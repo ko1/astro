@@ -807,3 +807,9 @@ class Enumerator
   # `for x in obj` with one target: x is the FIRST value of each yield (CRuby)
   def __for_firsts = map { |*a| a[0] }
 end
+
+class Array
+  # a blockless permutation / combination / repeated_*: #size counts the array as it is when asked (CRuby)
+  private def __comb_enum(meth, *args) = to_enum(meth, *args) { __comb_size(meth, *args) }
+  private :__comb_size
+end

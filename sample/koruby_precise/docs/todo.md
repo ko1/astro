@@ -5,6 +5,11 @@
 
 
 
+## 未: 正規表現のメモ化（CRuby 3.2 の ReDoS 対策）が無い (2026-10-17)
+`'test1-test2-test3-test4-test_5'.match?(/^([0-9a-zA-Z\-\/]*){1,256}$/)` が astrogre では指数時間で止まる（CRuby は
+Regexp のマッチキャッシュで線形）。CRuby の test/ruby/test_regexp.rb の test_cache_opcodes_* がこれで止まる。
+astrogre に (位置, 分岐点) のメモを入れる大きめの作業。
+
 ## 未: TracePoint の残り (2026-10-16) — スコープ表では範囲外、ベストエフォート
 100% 互換は狙わない（AOT の SD は実行中に解釈系へ戻れない）。rubyspec の core/tracepoint（76 例）は通過率に数えない。
 実装（builtins/tracepoint.c）: parse がユーザコードの文の先頭（prism の newline フラグ、1 行 1 回）と def / ブロック /

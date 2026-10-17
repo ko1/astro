@@ -1199,8 +1199,15 @@ class ARGFClass
     line
   end
 
+  # gets(0) answers "" forever, so a 0 limit is an error for the line iterators (CRuby)
+  private def __zero_limit_check(args, meth)
+    lim = args.reverse_each.find { |x| !x.is_a?(Hash) }
+    raise ArgumentError, "invalid limit: 0 for #{meth}" if lim == 0 && lim.is_a?(Integer)
+  end
+
   def each_line(*args, &blk)
     return to_enum(:each_line, *args) unless blk
+    __zero_limit_check(args, "each_line")
     while (line = gets(*args))
       blk.call(line)
     end
@@ -1210,6 +1217,7 @@ class ARGFClass
   alias_method :lines, :each_line
 
   def readlines(*args)
+    __zero_limit_check(args, "readlines")
     r = []
     while (line = gets(*args))
       r << line

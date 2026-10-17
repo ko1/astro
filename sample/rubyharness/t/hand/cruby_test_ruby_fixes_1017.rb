@@ -55,3 +55,34 @@ t { [lt.strftime("%_z"), lt.strftime("%_:z"), lt.strftime("%_::z"), lt.strftime(
 def us_foo(_ = 42, x, **_) = x
 def us_g(_ = 1, **_) = _
 t { [us_foo(1), us_foo(1, a: 0), us_foo(0, 1, a: 0), us_g, us_g(5), us_g(a: 1)] }
+
+# Method#inspect of anonymous params (CRuby proc.c's rules), Array#zip with an endless / shared enumerator (Bug #17814),
+# blockless permutation / combination sizes counted (and recounted after a change), Bignum Range#size / #count,
+# ARGF#readlines(0)
+def an1(*, **, &); end
+def an2(...); end
+def an3(a, ...); end
+def an4(*, &); end
+def an5(**); end
+def an6(a, **, &); end
+def an7(a, b = 1, *, d, &e); end
+t { %i[an1 an2 an3 an4 an5 an6 an7].map { |m| method(m).inspect.sub(/ \S+:\d+>\z/, ">") } }
+step = 0.step
+pe = Enumerator.produce { step.next }
+t { [%w(a b c).zip(pe), %w(a b c).zip(pe), [1, 2].zip(1..)] }
+t { [[0, 1, 2, 4].permutation.size, (1..42).to_a.permutation(30).size, (1..100).to_a.combination(42).size, (1..100).to_a.repeated_permutation(30).size] }
+ca = [1, 2, 3]
+t { (-1..4).map { |k| [ca.permutation(k).size, ca.combination(k).size, ca.repeated_permutation(k).size, ca.repeated_combination(k).size] } }
+cpe = ca.permutation(2)
+ca << 4
+t { [cpe.size, cpe.to_a.size, [].repeated_combination(0).size, [].repeated_combination(2).size] }
+t { [(1..2**100).size, (1...2**100).size, (2**100..1).size, (1..2**100).count, (2**64...2**64).count] }
+argf_path = File.join(__dir__, "argf_limit_tmp_#{$$}.txt")
+File.write(argf_path, "a\nb\n")
+begin
+  t { ARGF.class.new(argf_path).readlines(0) }
+  t { ARGF.class.new(argf_path).each_line(0).to_a }
+  t { ARGF.class.new(argf_path).readlines }
+ensure
+  File.delete(argf_path)
+end

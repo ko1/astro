@@ -1245,7 +1245,7 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
      * (or #to_a) is converted up-front. */
     slots[0] = UNWRAP(korb_ary_new(c, slots + 1, k));
     korb_ref cargs = KORB_REF_AT(&slots[0]);
-    const uint32_t to_ary_id = korb_intern_lit(c->vm, "to_ary", 6), to_a_id = korb_intern_lit(c->vm, "to_a", 4);
+    const uint32_t to_ary_id = korb_intern_lit(c->vm, "to_ary", 6);
     const uint32_t each_id = korb_intern_lit(c->vm, "each", 4), to_enum_id = korb_intern_lit(c->vm, "to_enum", 7);
     for (uint32_t j = 0; j < k; j++) {
         slots[1] = KORB_SLICE_GET(a, j);                     /* candidate (rooted) */
@@ -1258,12 +1258,14 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 if (KORB_ARRAY_P(r.value)) { slots[1] = r.value; done = true; }
             }
-            if (!done && korb_responds_to_coerce(c, slots + 2, slots[1], each_id)) {   /* responds to #each → arg.to_enum(:each).to_a */
+            if (!done && korb_responds_to_coerce(c, slots + 2, slots[1], each_id)) {   /* responds to #each → arg.to_enum(:each).first(self.size) */
                 slots[2] = ID2SYM(each_id);                   /* the :each argument to #to_enum */
                 RESULT er = korb_send_impl(c, slots + 3, to_enum_id, 0, 1, NULL, NULL, NULL);   /* recv=slots[1], arg=slots[2] */
                 if (UNLIKELY(er.state != KORB_NORMAL)) return er;
                 slots[2] = er.value;                          /* the enumerator (rooted) */
-                RESULT r = korb_send_impl(c, slots + 3, to_a_id, 0, 0, NULL, NULL, NULL);   /* recv at slots[2] */
+                /* only as many as self has (CRuby take_items): an endless one stops, a shared one resumes (Bug #17814) */
+                slots[3] = LONG2FIX((korb_sword_t)VAL2ARY(KORB_REF_GET(self))->len);
+                RESULT r = korb_send_impl(c, slots + 4, korb_intern_lit(c->vm, "first", 5), 0, 1, NULL, NULL, NULL);   /* recv at slots[2] */
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 if (KORB_ARRAY_P(r.value)) { slots[1] = r.value; done = true; }
             }

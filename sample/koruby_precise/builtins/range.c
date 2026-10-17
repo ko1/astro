@@ -82,6 +82,17 @@ static RESULT korb_m_range_begin(CTX *c, korb_value *slots, korb_ref self, korb_
 static RESULT korb_m_range_end(CTX *c, korb_value *slots, korb_ref self, korb_slice a)    { (void)c;(void)slots;(void)a; return RESULT_OK(SELF_RANGE->rend); }
 static RESULT korb_m_range_exclude(CTX *c, korb_value *slots, korb_ref self, korb_slice a){ (void)c;(void)slots;(void)a; return RESULT_OK(SELF_RANGE->exclude_end ? KORB_TRUE : KORB_FALSE); }
 
+/* end - begin (+1 unless exclusive), at least 0, for Integer ends one of which is a Bignum */
+static RESULT korb_range_big_size(CTX *c, korb_value *slots, const KorbRange *const r) {
+    korb_mp_t b, e; korb_to_mpz(r->rbegin, b); korb_to_mpz(r->rend, e);
+    korb_mp_sub(e, e, b);
+    if (!r->exclude_end) korb_mp_add_ui(e, e, 1);
+    if (korb_mp_sgn(e) < 0) korb_mp_set_ui(e, 0);
+    korb_mp_clear(b);
+    RESULT res = korb_big_from_mpz(c, slots, e);
+    korb_mp_clear(e);
+    return res;
+}
 static RESULT korb_m_range_size(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     korb_sword_t lo, hi;
@@ -93,8 +104,9 @@ static RESULT korb_m_range_size(CTX *c, korb_value *slots, korb_ref self, korb_s
             return korb_float_new(c, slots, INFINITY);
         if (r->rbegin == KORB_NIL)                       /* Ruby 3.4+: a beginless range is not iterable */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from NilClass");
+        if (KORB_INTEGER_P(r->rbegin) && KORB_INTEGER_P(r->rend)) return korb_range_big_size(c, slots, r);   /* a Bignum end */
         if (KORB_INTEGER_P(r->rbegin))
-            return RESULT_OK(KORB_NIL);                  /* Bignum-bounded integer range: exact count not computed (gap) */
+            return RESULT_OK(KORB_NIL);                  /* Bignum begin, Float end: not computed (gap) */
         /* other begin: iterable-by-succ (String/Symbol) → nil; else (nil/Array/…) can't iterate → TypeError */
         slots[0] = r->rbegin;                            /* root across the respond_to check */
         if (korb_responds_to(c, slots[0], korb_intern_lit(c->vm, "succ", 4)))
@@ -111,6 +123,9 @@ static RESULT korb_m_range_count(CTX *c, korb_value *slots, korb_ref self, korb_
     if (block == NULL && KORB_SLICE_LEN(a) == 0 &&
         (SELF_RANGE->rend == KORB_NIL || SELF_RANGE->rbegin == KORB_NIL))   /* (n..) / (..n): infinite → Float::INFINITY */
         return korb_flo(c, slots, (double)INFINITY);
+    if (block == NULL && KORB_SLICE_LEN(a) == 0 && KORB_INTEGER_P(SELF_RANGE->rbegin) && KORB_INTEGER_P(SELF_RANGE->rend) &&
+        !korb_range_int_bounds(SELF_RANGE, &lo, &hi))
+        return korb_range_big_size(c, slots, SELF_RANGE);   /* (1..2**100).count: counted, not iterated */
     if (block != NULL || !korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* block or non-int → via to_a */
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_count(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);

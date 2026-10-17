@@ -1032,21 +1032,50 @@ static RESULT korb_perm_rec(CTX *c, korb_value *scratch, korb_ref self, korb_ref
     }
     return RESULT_OK(KORB_NIL);
 }
-/* CRuby's blockless permutation/combination Enumerator re-reads the array when
- * it RUNS, so a later mutation shows through; handing it the tuples built now
- * freezes them.  Only #size is settled here, from the count just computed. */
-static RESULT korb_ary_enum_for(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
-                                const char *meth, korb_sword_t size) {
-    const bool has_arg = KORB_SLICE_LEN(a) > 0;
-    const korb_value arg = has_arg ? KORB_SLICE_GET(a, 0) : KORB_NIL;
+/* How many permutations (n! / (n-k)!) or combinations (C(n, k)) a blockless call would yield, without making
+ * them: (1..42).to_a.permutation(30).size is a 43-digit Integer.  0 when k is outside 0..n. */
+static RESULT korb_ary_npk(CTX *c, korb_value *slots, const korb_sword_t n, korb_sword_t k, const bool comb) {
+    if (k < 0 || k > n) return RESULT_OK(LONG2FIX(0));
+    if (comb && k > n - k) k = n - k;
+    korb_mp_t z; korb_mp_init_set_ui(z, 1);
+    for (korb_sword_t i = 0; i < k; i++) {
+        korb_mp_mul_ui(z, z, (unsigned long)(n - i));
+        if (comb) korb_mp_fdiv_q_ui(z, z, (unsigned long)(i + 1));   /* exact: i+1 consecutive factors */
+    }
+    RESULT r = korb_big_from_mpz(c, slots, z);
+    korb_mp_clear(z);
+    return r;
+}
+/* A blockless permutation / combination / repeated_*: prelude's Array#__comb_enum makes
+ * to_enum(meth, *args) { __comb_size(meth, *args) }, so #size counts the array as it is when asked (CRuby). */
+static RESULT korb_ary_comb_enum(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const char *meth) {
+    const uint32_t n = KORB_SLICE_LEN(a);
     slots[0] = KORB_REF_GET(self);
     slots[1] = ID2SYM(korb_intern(c->vm, meth, (uint32_t)strlen(meth)));
-    if (has_arg) slots[2] = arg;
-    const RESULT er = korb_send(c, slots + (has_arg ? 3 : 2), korb_intern_lit(c->vm, "to_enum", 7), 0, has_arg ? 2 : 1);
-    if (UNLIKELY(er.state != KORB_NORMAL)) return er;
-    slots[0] = er.value;
-    slots[1] = LONG2FIX(size);
-    return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__set_size", 10), 0, 1);
+    for (uint32_t i = 0; i < n; i++) slots[2 + i] = KORB_SLICE_GET(a, i);
+    return korb_send_impl(c, slots + 2 + n, korb_intern_lit(c->vm, "__comb_enum", 11), 0, 1 + n, NULL, NULL, NULL);
+}
+/* Array#__comb_size(meth [, k]) → the count meth(k) would yield now */
+static RESULT korb_m_ary_comb_size(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const korb_sword_t n = (korb_sword_t)SELF_ARY->len;
+    const char *const meth = KORB_SLICE_LEN(a) >= 1 && SYMBOL_P(KORB_SLICE_GET(a, 0)) ? korb_sym_name(c->vm, SYM2ID(KORB_SLICE_GET(a, 0))) : "";
+    korb_sword_t k = n;
+    if (KORB_SLICE_LEN(a) >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL) {
+        korb_value kv = KORB_SLICE_GET(a, 1);
+        if (UNLIKELY(!korb_to_index(kv, &k))) {
+            CHECK(korb_coerce_to_int(c, slots, &kv));
+            if (!korb_to_index(kv, &k)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+        }
+    }
+    if (strcmp(meth, "permutation") == 0) return korb_ary_npk(c, slots, n, k, false);
+    if (strcmp(meth, "combination") == 0) return korb_ary_npk(c, slots, n, k, true);
+    if (k < 0) return RESULT_OK(LONG2FIX(0));
+    if (strcmp(meth, "repeated_permutation") == 0) {   /* n ** k */
+        korb_mp_t z; korb_mp_init(z); korb_mp_ui_pow_ui(z, (unsigned long)n, (unsigned long)k);
+        RESULT r = korb_big_from_mpz(c, slots, z); korb_mp_clear(z); return r;
+    }
+    if (k == 0) return RESULT_OK(LONG2FIX(1));                  /* repeated_combination: C(n+k-1, k) */
+    return n == 0 ? RESULT_OK(LONG2FIX(0)) : korb_ary_npk(c, slots, n + k - 1, k, true);
 }
 static RESULT korb_m_ary_permutation(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     uint32_t len = SELF_ARY->len;
@@ -1054,6 +1083,7 @@ static RESULT korb_m_ary_permutation(CTX *c, korb_value *slots, korb_ref self, k
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
         { korb_value _iv = KORB_SLICE_GET(a, 0); if (UNLIKELY(!korb_to_index(_iv, &want))) { RESULT _cr = korb_coerce_to_int(c, slots, &_iv); if (UNLIKELY(_cr.state != KORB_NORMAL)) return _cr; if (!korb_to_index(_iv, &want)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer"); len = SELF_ARY->len; } }
     }
+    if (block == NULL) return korb_ary_comb_enum(c, slots, self, a, "permutation");
     slots[0] = UNWRAP(korb_ary_new(c, slots, 0));                   /* out: array of permutations */
     korb_ref out = KORB_REF_AT(&slots[0]);
     if (want >= 0 && (uint32_t)want <= len) {
@@ -1065,8 +1095,6 @@ static RESULT korb_m_ary_permutation(CTX *c, korb_value *slots, korb_ref self, k
         free(used);
         if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
     }
-    if (block == NULL)
-        return korb_ary_enum_for(c, slots + 2, self, a, "permutation", VAL2ARY(KORB_REF_GET(out))->len);
     for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(out))->len; i++) {
         korb_value e = korb_ary_ptr(VAL2ARY(KORB_REF_GET(out)))[i];
         RESULT r = korb_block_yield(c, slots + 1, block, def_env, &e, 1, cself);
@@ -1098,6 +1126,7 @@ static RESULT korb_m_ary_combination(CTX *c, korb_value *slots, korb_ref self, k
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
         { korb_value _iv = KORB_SLICE_GET(a, 0); if (UNLIKELY(!korb_to_index(_iv, &want))) { RESULT _cr = korb_coerce_to_int(c, slots, &_iv); if (UNLIKELY(_cr.state != KORB_NORMAL)) return _cr; if (!korb_to_index(_iv, &want)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer"); len = SELF_ARY->len; } }
     }
+    if (block == NULL) return korb_ary_comb_enum(c, slots, self, a, "combination");
     slots[0] = UNWRAP(korb_ary_new(c, slots, 0));                   /* out: array of combinations */
     korb_ref out = KORB_REF_AT(&slots[0]);
     if (want >= 0 && (uint32_t)want <= len) {
@@ -1105,8 +1134,6 @@ static RESULT korb_m_ary_combination(CTX *c, korb_value *slots, korb_ref self, k
         korb_ref cur = KORB_REF_AT(&slots[1]);
         CHECK(korb_comb_rec(c, slots + 2, self, out, cur, (uint32_t)want, 0, 0));
     }
-    if (block == NULL)
-        return korb_ary_enum_for(c, slots + 2, self, a, "combination", VAL2ARY(KORB_REF_GET(out))->len);
     for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(out))->len; i++) {
         korb_value e = korb_ary_ptr(VAL2ARY(KORB_REF_GET(out)))[i];
         RESULT r = korb_block_yield(c, slots + 1, block, def_env, &e, 1, cself);
@@ -1153,6 +1180,7 @@ static RESULT korb_m_ary_repeated(CTX *c, korb_value *slots, korb_ref self, korb
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
         { korb_value _iv = KORB_SLICE_GET(a, 0); if (UNLIKELY(!korb_to_index(_iv, &want))) { RESULT _cr = korb_coerce_to_int(c, slots, &_iv); if (UNLIKELY(_cr.state != KORB_NORMAL)) return _cr; if (!korb_to_index(_iv, &want)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer"); } }
     }
+    if (block == NULL) return korb_ary_comb_enum(c, slots, self, a, perm ? "repeated_permutation" : "repeated_combination");
     slots[0] = UNWRAP(korb_ary_new(c, slots, 0));                   /* out */
     korb_ref out = KORB_REF_AT(&slots[0]);
     if (want >= 0) {                                                /* want<0 → empty (size 0) */
@@ -1161,10 +1189,6 @@ static RESULT korb_m_ary_repeated(CTX *c, korb_value *slots, korb_ref self, korb
         CHECK(perm ? korb_rperm_rec(c, slots + 2, self, out, cur, (uint32_t)want, 0)
                    : korb_rcomb_rec(c, slots + 2, self, out, cur, (uint32_t)want, 0, 0));
     }
-    if (block == NULL)
-        return korb_ary_enum_for(c, slots + 2, self, a,
-                                 perm ? "repeated_permutation" : "repeated_combination",
-                                 VAL2ARY(KORB_REF_GET(out))->len);
     for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(out))->len; i++) {
         korb_value e = korb_ary_ptr(VAL2ARY(KORB_REF_GET(out)))[i];
         RESULT r = korb_block_yield(c, slots + 1, block, def_env, &e, 1, cself);

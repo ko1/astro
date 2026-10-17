@@ -18593,6 +18593,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_ARRAY, "to_a", korb_m_ary_to_a, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "to_h", korb_m_ary_to_h, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "cycle", korb_m_ary_cycle, -1);
+    korb_def_cmethod(c, KORB_C_ARRAY, "__comb_size", korb_m_ary_comb_size, -1);   /* prelude Array#__comb_enum's size block */
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "permutation", korb_m_ary_permutation, -1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "combination", korb_m_ary_combination, 1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "repeated_combination", korb_m_ary_repeated_combination, 1);
@@ -20554,22 +20555,46 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         /* parameter signature + source location for a Ruby-defined method (CRuby shape) */
         if (km != NULL && km->kind == KORB_METHOD_ISEQ) {
             const struct korb_param_info *const pi = (const struct korb_param_info *)km->param_info;
-            fputc('(', fp);
-            for (uint32_t i = 0; pi != NULL && i < pi->n; i++) {
-                if (i) fputs(", ", fp);
+            /* CRuby proc.c method_inspect, the same steps: exactly `*, **, &` is `...`; an anonymous `**` after
+             * another param and an anonymous `&` take back the ", " before them */
+            const uint32_t pn = pi != NULL ? pi->n : 0;
+            char *pb = NULL; size_t pbsz = 0;
+            FILE *const ps = open_memstream(&pb, &pbsz);
+            if (!ps) { fprintf(stderr, "koruby_precise: open_memstream failed\n"); abort(); }
+            const char *const pnm0 = pn == 3 && pi->e[0].name ? korb_sym_name(c->vm, pi->e[0].name) : "";
+            const char *const pnm1 = pn == 3 && pi->e[1].name ? korb_sym_name(c->vm, pi->e[1].name) : "";
+            const char *const pnm2 = pn == 3 && pi->e[2].name ? korb_sym_name(c->vm, pi->e[2].name) : "";
+            const bool fwd = pn == 3 && pi->e[0].kind == 2 && strcmp(pnm0, "*") == 0 && pi->e[1].kind == 5 &&
+                             strcmp(pnm1, "**") == 0 && pi->e[2].kind == 6 && strcmp(pnm2, "&") == 0;
+            fputc('(', ps);
+            for (uint32_t i = 0; i < pn; i++) {
                 const struct korb_param_entry *const e = &pi->e[i];
                 const char *const nm = e->name ? korb_sym_name(c->vm, e->name) : "";
                 switch (e->kind) {
-                  case 0: fputs(nm, fp); break;                 /* required */
-                  case 1: fprintf(fp, "%s=...", nm); break;     /* optional */
-                  case 2: fprintf(fp, "*%s", nm); break;        /* rest */
-                  case 3: fprintf(fp, "%s:", nm); break;        /* keyreq */
-                  case 4: fprintf(fp, "%s: ...", nm); break;    /* key */
-                  case 5: fprintf(fp, "**%s", nm); break;       /* keyrest */
-                  case 6: fprintf(fp, "&%s", nm); break;        /* block */
+                  case 0: fputs(*nm ? nm : "_", ps); break;                 /* required */
+                  case 1: fprintf(ps, "%s=...", *nm ? nm : "_"); break;     /* optional */
+                  case 2: fputs(fwd ? "..." : "*", ps); if (strcmp(nm, "*") != 0) fputs(nm, ps); break;   /* rest */
+                  case 3: fprintf(ps, "%s:", nm); break;                    /* keyreq */
+                  case 4: fprintf(ps, "%s: ...", nm); break;                /* key */
+                  case 5:                                                   /* keyrest */
+                    if (strcmp(nm, "**") != 0) fprintf(ps, "**%s", nm);
+                    else if (i > 0) { fflush(ps); fseeko(ps, -2, SEEK_CUR); }
+                    else fputs("**", ps);
+                    break;
+                  case 6:                                                   /* block */
+                    if (strcmp(nm, "&") != 0) fprintf(ps, "&%s", nm);
+                    else if (fwd) { fflush(ps); fseeko(ps, -2, SEEK_CUR); }
+                    else fputs("...", ps);
+                    break;
                 }
+                if (i + 1 < pn) fputs(", ", ps);
             }
-            fputc(')', fp);
+            fputc(')', ps);
+            fflush(ps);
+            const long pend = ftello(ps);
+            fclose(ps);
+            fwrite(pb, 1, pend >= 0 && (size_t)pend <= pbsz ? (size_t)pend : pbsz, fp);
+            free(pb);
             uint32_t fsym, line;
             if (km->body && korb_get_srcloc(c->vm, km->body, &fsym, &line))
                 fprintf(fp, " %s:%u", korb_sym_name(c->vm, fsym), line);
