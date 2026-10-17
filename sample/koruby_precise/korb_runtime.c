@@ -1718,8 +1718,15 @@ korb_str_interp(CTX *c, korb_value *slots, korb_ref aref, korb_value part, uint3
         UNLIKELY(vm->s2s_serial != vm->method_serial ? !korb_scalar_to_s_check(vm) : !vm->s2s_ok)) {
         RESULT tsr = korb_send(c, slots, korb_intern_lit(c->vm, "to_s", 4), 0, 0);   /* recv = pref slot */
         if (UNLIKELY(tsr.state != KORB_NORMAL)) return tsr;
-        if (UNLIKELY(!KORB_STRING_P(tsr.value)))        /* a non-String #to_s: Kernel#to_s's "#<C:0x…>" (CRuby's rb_obj_as_string) */
-            tsr = korb_m_obj_to_s(c, slots, pref, KORB_SLICE_MAKE(slots, 0));
+        if (UNLIKELY(!KORB_STRING_P(tsr.value))) {      /* a non-String #to_s: rb_any_to_s's "#<C:0x…>" (CRuby's rb_obj_as_string) */
+            const korb_value pv = KORB_REF_GET(pref);
+            if (!AROH_IS_GC_OBJECT(pv)) {               /* an immediate: Kernel#to_s would answer its own text */
+                char cn[192], b[240];
+                korb_class_qname_into(c, korb_class_obj_of(c, pv), cn, sizeof cn);
+                const int bl = snprintf(b, sizeof b, "#<%s:0x%016zx>", cn, (size_t)(uintptr_t)pv);
+                tsr = korb_str_new(c, slots, b, (uint32_t)bl);
+            } else tsr = korb_m_obj_to_s(c, slots, pref, KORB_SLICE_MAKE(slots, 0));
+        }
         if (UNLIKELY(tsr.state != KORB_NORMAL)) return tsr;
         KORB_REF_SET(pref, tsr.value);                  /* reuse the rooted slot to hold the result */
         return korb_str_interp_add(c, slots, aref, pref, owned);
@@ -3480,6 +3487,9 @@ static inline korb_value korb_builtin_class_obj(const struct korb_vm *vm, enum k
 
 static struct korb_method *korb_class_method_slot(struct korb_vm *vm, KorbClass *k, uint32_t mid);   /* fwd (defined below) */
 static void korb_check_basic_op_redef(CTX *c, korb_value klass, uint32_t mid);        /* fwd (defined below) */
+static void korb_perf_warn_flush(CTX *c, korb_value *slots, bool at_def);              /* fwd (defined below) */
+static void korb_perf_warn_flush_link(CTX *c, korb_value *slots, const korb_value *link);   /* fwd: … positioned by a caller link cell */
+static uint32_t korb_frames_snapshot(CTX *c, const korb_value *link_cell);            /* fwd (defined below) */
 static RESULT korb_comparable_cmp(CTX *c, korb_value *slots, korb_value self, korb_value other, int *out);   /* fwd (set.c) */
 /* CRuby forces these names PRIVATE at definition time, wherever they are
  * defined (vm_method.c): a later explicit `public :name` still wins, because
@@ -6142,6 +6152,7 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
         return korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",   /* CRuby: NameError, not NoMethodError */
                           korb_sym_name(c->vm, oldm), korb_type_name(klass));
     korb_check_basic_op_redef(c, klass, newm);          /* an alias can redefine a basic op too */
+    c->vm->perf_warn_mid = 0;                           /* … but CRuby does not warn for an alias */
     if (newm != oldm) {
         slots[0] = klass;                                 /* the warning may run Ruby (Warning.warn) */
         if (line != 0) korb_warn_method_redef_frame(c, slots + 1, klass, newm, where, line);
@@ -6286,6 +6297,7 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
             return korb_raise(c, slots, KORB_E_TYPE, 0, "bind argument must be a subclass of %s", onm);
         }
         korb_check_basic_op_redef(c, slots[0], mid);
+        korb_perf_warn_flush_link(c, slots + 2, a.p + KORB_FLINK_OFF);
         korb_warn_method_redef_caller(c, slots + 2, slots[0], mid, a.p + KORB_FLINK_OFF, 0);
         struct korb_method tmp = *src;                   /* src may dangle once the slot array grows; snapshot first */
         const char *const src_label = tmp.label_src ? tmp.label_src : korb_bt_label(c, tmp.mid, &tmp);
@@ -6320,6 +6332,7 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
     if (UNLIKELY(KORB_PROC_P(slots[1]) && VAL2PROC(slots[1])->refined_copy))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "cannot define a method from a refined Proc");
     korb_check_basic_op_redef(c, slots[0], mid);
+    korb_perf_warn_flush_link(c, slots + 2, a.p + KORB_FLINK_OFF);
     korb_warn_method_redef_caller(c, slots + 2, slots[0], mid, a.p + KORB_FLINK_OFF, 0);
     struct korb_method *m = korb_class_method_slot(c->vm, VAL2CLASS(slots[0]), mid);
     m->kind = KORB_METHOD_DM;
@@ -6356,10 +6369,146 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
  * other operator-ish methods (** << >> & | ^ [] []=) have no node fastpath, so
  * they already dispatch and honor reopening without a flag. */
 static bool korb_reflect_owner_mid_p(struct korb_vm *vm, korb_value owner, uint32_t mid);   /* fwd (symbol.c) */
+/* The methods CRuby's interpreter / JIT optimize (vm_opt_method_def_table, read off the reference ruby 4.1.0dev):
+ * redefining or undefining one warns once under Warning[:performance] (rb_vm_check_redefinition_opt_method). */
+static const struct { int cls; const char *cname, *mname; } korb_perf_bops[] = {
+    { KORB_C_INTEGER, "Integer", "%" },
+    { KORB_C_INTEGER, "Integer", "&" },
+    { KORB_C_INTEGER, "Integer", "*" },
+    { KORB_C_INTEGER, "Integer", "+" },
+    { KORB_C_INTEGER, "Integer", "-" },
+    { KORB_C_INTEGER, "Integer", "-@" },
+    { KORB_C_INTEGER, "Integer", "/" },
+    { KORB_C_INTEGER, "Integer", "<" },
+    { KORB_C_INTEGER, "Integer", "<<" },
+    { KORB_C_INTEGER, "Integer", "<=" },
+    { KORB_C_INTEGER, "Integer", "<=>" },
+    { KORB_C_INTEGER, "Integer", "==" },
+    { KORB_C_INTEGER, "Integer", "===" },
+    { KORB_C_INTEGER, "Integer", ">" },
+    { KORB_C_INTEGER, "Integer", ">=" },
+    { KORB_C_INTEGER, "Integer", ">>" },
+    { KORB_C_INTEGER, "Integer", "[]" },
+    { KORB_C_INTEGER, "Integer", "size" },
+    { KORB_C_INTEGER, "Integer", "succ" },
+    { KORB_C_INTEGER, "Integer", "|" },
+    { KORB_C_FLOAT, "Float", "%" },
+    { KORB_C_FLOAT, "Float", "*" },
+    { KORB_C_FLOAT, "Float", "+" },
+    { KORB_C_FLOAT, "Float", "-" },
+    { KORB_C_FLOAT, "Float", "-@" },
+    { KORB_C_FLOAT, "Float", "/" },
+    { KORB_C_FLOAT, "Float", "<" },
+    { KORB_C_FLOAT, "Float", "<=" },
+    { KORB_C_FLOAT, "Float", "<=>" },
+    { KORB_C_FLOAT, "Float", "==" },
+    { KORB_C_FLOAT, "Float", "===" },
+    { KORB_C_FLOAT, "Float", ">" },
+    { KORB_C_FLOAT, "Float", ">=" },
+    { KORB_C_FLOAT, "Float", "hash" },
+    { KORB_C_STRING, "String", "%" },
+    { KORB_C_STRING, "String", "*" },
+    { KORB_C_STRING, "String", "+" },
+    { KORB_C_STRING, "String", "-@" },
+    { KORB_C_STRING, "String", "<<" },
+    { KORB_C_STRING, "String", "<=>" },
+    { KORB_C_STRING, "String", "==" },
+    { KORB_C_STRING, "String", "===" },
+    { KORB_C_STRING, "String", "=~" },
+    { KORB_C_STRING, "String", "[]" },
+    { KORB_C_STRING, "String", "[]=" },
+    { KORB_C_STRING, "String", "empty?" },
+    { KORB_C_STRING, "String", "freeze" },
+    { KORB_C_STRING, "String", "hash" },
+    { KORB_C_STRING, "String", "length" },
+    { KORB_C_STRING, "String", "size" },
+    { KORB_C_STRING, "String", "succ" },
+    { KORB_C_ARRAY, "Array", "&" },
+    { KORB_C_ARRAY, "Array", "*" },
+    { KORB_C_ARRAY, "Array", "+" },
+    { KORB_C_ARRAY, "Array", "-" },
+    { KORB_C_ARRAY, "Array", "<<" },
+    { KORB_C_ARRAY, "Array", "<=>" },
+    { KORB_C_ARRAY, "Array", "==" },
+    { KORB_C_ARRAY, "Array", "[]" },
+    { KORB_C_ARRAY, "Array", "[]=" },
+    { KORB_C_ARRAY, "Array", "empty?" },
+    { KORB_C_ARRAY, "Array", "freeze" },
+    { KORB_C_ARRAY, "Array", "hash" },
+    { KORB_C_ARRAY, "Array", "include?" },
+    { KORB_C_ARRAY, "Array", "length" },
+    { KORB_C_ARRAY, "Array", "max" },
+    { KORB_C_ARRAY, "Array", "min" },
+    { KORB_C_ARRAY, "Array", "pack" },
+    { KORB_C_ARRAY, "Array", "size" },
+    { KORB_C_ARRAY, "Array", "|" },
+    { KORB_C_HASH, "Hash", "<" },
+    { KORB_C_HASH, "Hash", "<=" },
+    { KORB_C_HASH, "Hash", "==" },
+    { KORB_C_HASH, "Hash", ">" },
+    { KORB_C_HASH, "Hash", ">=" },
+    { KORB_C_HASH, "Hash", "[]" },
+    { KORB_C_HASH, "Hash", "[]=" },
+    { KORB_C_HASH, "Hash", "default" },
+    { KORB_C_HASH, "Hash", "empty?" },
+    { KORB_C_HASH, "Hash", "freeze" },
+    { KORB_C_HASH, "Hash", "hash" },
+    { KORB_C_HASH, "Hash", "length" },
+    { KORB_C_HASH, "Hash", "size" },
+    { KORB_C_SYMBOL, "Symbol", "<=>" },
+    { KORB_C_SYMBOL, "Symbol", "==" },
+    { KORB_C_SYMBOL, "Symbol", "===" },
+    { KORB_C_SYMBOL, "Symbol", "=~" },
+    { KORB_C_SYMBOL, "Symbol", "[]" },
+    { KORB_C_SYMBOL, "Symbol", "empty?" },
+    { KORB_C_SYMBOL, "Symbol", "length" },
+    { KORB_C_SYMBOL, "Symbol", "size" },
+    { KORB_C_SYMBOL, "Symbol", "succ" },
+    { KORB_C_NIL, "NilClass", "&" },
+    { KORB_C_NIL, "NilClass", "===" },
+    { KORB_C_NIL, "NilClass", "=~" },
+    { KORB_C_NIL, "NilClass", "nil?" },
+    { KORB_C_NIL, "NilClass", "|" },
+    { KORB_C_TRUE, "TrueClass", "&" },
+    { KORB_C_TRUE, "TrueClass", "===" },
+    { KORB_C_TRUE, "TrueClass", "|" },
+    { KORB_C_FALSE, "FalseClass", "&" },
+    { KORB_C_FALSE, "FalseClass", "===" },
+    { KORB_C_FALSE, "FalseClass", "|" },
+    { KORB_C_PROC, "Proc", "<<" },
+    { KORB_C_PROC, "Proc", "==" },
+    { KORB_C_PROC, "Proc", "===" },
+    { KORB_C_PROC, "Proc", "[]" },
+    { KORB_C_PROC, "Proc", "call" },
+    { KORB_C_PROC, "Proc", "hash" },
+    { KORB_C_PROC, "Proc", "yield" },
+    { KORB_C_REGEXP, "Regexp", "==" },
+    { KORB_C_REGEXP, "Regexp", "===" },
+    { KORB_C_REGEXP, "Regexp", "=~" },
+    { KORB_C_REGEXP, "Regexp", "hash" },
+};
+static void korb_perf_bop_note(struct korb_vm *const vm, const korb_value klass, const uint32_t mid)
+{
+    int cls = -1;
+    static const int cands[] = { KORB_C_INTEGER, KORB_C_FLOAT, KORB_C_STRING, KORB_C_ARRAY, KORB_C_HASH, KORB_C_SYMBOL,
+                                 KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE, KORB_C_PROC, KORB_C_REGEXP };
+    for (size_t i = 0; i < sizeof cands / sizeof cands[0]; i++)
+        if (klass == korb_builtin_class_obj(vm, cands[i])) { cls = cands[i]; break; }
+    if (cls < 0) return;
+    const char *const nm = korb_sym_name(vm, mid);
+    for (size_t i = 0; i < sizeof korb_perf_bops / sizeof korb_perf_bops[0]; i++) {
+        if (korb_perf_bops[i].cls != cls || strcmp(korb_perf_bops[i].mname, nm) != 0) continue;
+        if (vm->perf_warned[i / 8] & (1u << (i % 8))) return;   /* only the first undef / def of it (CRuby's bop flag) */
+        vm->perf_warned[i / 8] |= (uint8_t)(1u << (i % 8));
+        vm->perf_warn_mid = mid; vm->perf_warn_cname = korb_perf_bops[i].cname;
+        return;
+    }
+}
 static void
 korb_check_basic_op_redef(CTX *c, korb_value klass, uint32_t mid)
 {
     struct korb_vm *const vm = c->vm;
+    if (vm->boot_done) korb_perf_bop_note(vm, klass, mid);
     /* a method added to a module a builtin already includes / prepends counts as
      * redefining it there (`class Integer; prepend M; end`, then `M#+`) */
     if (vm->boot_done && KORB_CLASS_P(klass) && VAL2CLASS(klass)->is_module) {
@@ -6439,7 +6588,6 @@ korb_check_basic_op_redef(CTX *c, korb_value klass, uint32_t mid)
     for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++)
         if (strcmp(nm, ops[i]) == 0) {
             vm->basic_op_redefined = true;
-            if (vm->boot_done) { vm->perf_warn_mid = mid; vm->perf_warn_float = klass == korb_builtin_class_obj(vm, KORB_C_FLOAT); }
             return;
         }
 }
@@ -6960,22 +7108,44 @@ korb_vis_clone_refresh(struct korb_vm *const vm, const korb_value definee, const
     }
 }
 
+/* rb_vm_check_redefinition_opt_method's performance warning for the op korb_check_basic_op_redef left pending:
+ * at the def (the link node_def staged for method_added), or where the undef / remove_method runs */
+static void
+korb_perf_warn_flush(CTX *c, korb_value *slots, bool at_def)
+{
+    const uint32_t pm = c->vm->perf_warn_mid;
+    c->vm->perf_warn_mid = 0;
+    if (pm == 0 || !korb_warning_category_on(c, slots, "performance")) return;
+    char msg[160];
+    snprintf(msg, sizeof msg, "Redefining '%s#%s' disables interpreter and JIT optimizations",
+             c->vm->perf_warn_cname, korb_sym_name(c->vm, pm));
+    uint32_t fs = 0, ln = 0;
+    const bool at = at_def && c->carry_base != NULL && korb_cur_pos(c, slots, NULL, c->carry_base, c->carry_line_bits, &fs, &ln);
+    if (at) korb_warn_at(c, slots, korb_sym_name(c->vm, fs), ln, "%s", msg);
+    else korb_warn(c, slots, "%s", msg);
+}
+
+/* … positioned by `link` (a C method's caller link cell: define_method / remove_method) */
+static void
+korb_perf_warn_flush_link(CTX *c, korb_value *slots, const korb_value *link)
+{
+    if (c->vm->perf_warn_mid == 0) return;
+    if (korb_frames_snapshot(c, link) == 0) { korb_perf_warn_flush(c, slots, false); return; }
+    const struct korb_frame_rec *const r = &c->vm->fscratch[0];
+    const char *const file = r->file ? r->file : korb_bt_cur_file(c->vm);
+    const uint32_t ln = r->line;
+    const uint32_t pm = c->vm->perf_warn_mid;
+    c->vm->perf_warn_mid = 0;
+    if (!korb_warning_category_on(c, slots, "performance")) return;
+    korb_warn_at(c, slots, file, ln, "Redefining '%s#%s' disables interpreter and JIT optimizations",
+                 c->vm->perf_warn_cname, korb_sym_name(c->vm, pm));
+}
+
 RESULT
 korb_fire_method_added(CTX *c, korb_value *slots, korb_value definee, uint32_t mid)
 {
     if (UNLIKELY(c->vm->vis_clone_cnt != 0) && KORB_CLASS_P(definee)) korb_vis_clone_refresh(c->vm, definee, mid, 0);
-    if (UNLIKELY(c->vm->perf_warn_mid != 0)) {           /* rb_vm_check_redefinition_opt_method's performance warning */
-        const uint32_t pm = c->vm->perf_warn_mid;
-        c->vm->perf_warn_mid = 0;
-        if (korb_warning_category_on(c, slots, "performance")) {
-            char msg[160];
-            snprintf(msg, sizeof msg, "Redefining '%s#%s' disables interpreter and JIT optimizations",
-                     c->vm->perf_warn_float ? "Float" : "Integer", korb_sym_name(c->vm, pm));
-            uint32_t fs = 0, ln = 0;                     /* at the def: the link node_def staged for method_added */
-            const bool at = c->carry_base != NULL && korb_cur_pos(c, slots, NULL, c->carry_base, c->carry_line_bits, &fs, &ln);
-            korb_warn_at(c, slots, at ? korb_sym_name(c->vm, fs) : NULL, ln, "%s", msg);
-        }
-    }
+    if (UNLIKELY(c->vm->perf_warn_mid != 0)) korb_perf_warn_flush(c, slots, true);
     /* Both non-dispatching exits drop a staged link: node_def hands one over, and
      * a link nobody consumes would be picked up by an unrelated later dispatch. */
     if (!KORB_CLASS_P(definee)) { c->carry_base = NULL; return RESULT_OK(KORB_NIL); }

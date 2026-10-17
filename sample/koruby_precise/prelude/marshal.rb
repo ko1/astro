@@ -482,7 +482,7 @@ module Marshal
       out << ";"; _long(id, out); return
     end
     st[:syms][sym] = st[:syms].size
-    s = sym.to_s
+    s = SYM_NAME.bind_call(sym)                       # not #to_s: a program may have redefined it
     if s.ascii_only? || _str_enc_marker(s).nil?
       # ASCII symbol → bare; likewise a binary (ASCII-8BIT) symbol — no
       # encoding annotation exists for it (CRuby dumps just `:` + bytes).
@@ -731,6 +731,7 @@ module Marshal
   # raise the exception here and catch it back.
   EXC_INIT = Exception.instance_method(:initialize)
   RANGE_INIT = Range.instance_method(:initialize)
+  SYM_NAME = Symbol.instance_method(:name)
   SET_MERGE = Set.instance_method(:merge)
   def self._exc_with_cause(exc, cause)
     raise exc, cause: cause

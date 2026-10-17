@@ -163,3 +163,40 @@ class MyOX; end
 t { o = MyOX.new; o.singleton_class.prepend(PreMX); [Marshal.dump(o), mrt(o).singleton_class.ancestors.first(3).map { _1.to_s.sub(/0x\h+/, "") }] }
 t { [/#{"\xff\xe3\x81\x82".b}/n, Regexp.new("\xff".b), Regexp.new("a\xe3\x81\x82".b), Regexp.new("\x01\x7f".b), %r{a/b}, /é/i] }
 t { [Regexp.new("\xff".b).inspect.encoding, /a/.inspect.encoding, /é/.inspect.encoding, Regexp.new("é".encode("EUC-JP")).inspect.encoding] }
+
+# Warning[:performance] (test_optimization): CRuby's list of optimized methods, warned once each, at the undef /
+# def / define_method / remove_method line (not for an alias)
+perf_src = <<~'RUBY'
+  Warning[:performance] = true
+  class Integer
+    undef -
+    def -(x) = 1
+    def +(x) = 1
+    def +(x) = 2
+    undef ^
+    def ^(x) = 3
+  end
+  class String
+    alias length size
+  end
+  class Array
+    define_method(:max) { 0 }
+  end
+  class Hash
+    remove_method :empty?
+  end
+  class NilClass
+    undef nil?
+    def nil? = true
+  end
+RUBY
+t { IO.popen([RbConfig.ruby, "-e", perf_src], err: [:child, :out], &:read).lines.reject { _1.include?("method redefined") }.map { _1.sub(/\A-e/, "E") } }
+# "#{x}" with a redefined #to_s that answers a non-String: rb_any_to_s
+to_s_src = <<~'RUBY'
+  class Symbol; undef to_s; def to_s(*a) = a[0]; end
+  class NilClass; undef to_s; def to_s(*a) = a[0]; end
+  class Integer; undef to_s; def to_s(*a) = a[0]; end
+  p ["#{:foo}", "#{nil}", "#{-1}"].map { _1.sub(/0x\h+/, "0x") }
+  p Marshal.load(Marshal.dump([:a, :b, :a]))
+RUBY
+t { IO.popen([RbConfig.ruby, "-e", to_s_src], err: [:child, :out], &:read) }

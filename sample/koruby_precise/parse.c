@@ -5474,11 +5474,11 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                     uint32_t *const one = calloc(1, sizeof(uint32_t));   /* immortal (baked) */
                     if (!one) abort();
                     one[0] = korb_intern(tc->c->vm, (const char *)pm_string_source(&sn->unescaped), pm_string_length(&sn->unescaped));
-                    u = ALLOC_node_undef((const char *)(const void *)one, 1, -1 - tc->chain, -4 - tc->chain, cref_name);
+                    u = KP_LINK(tc, node_undef, (const char *)(const void *)one, 1, -1 - tc->chain, -4 - tc->chain, cref_name, kp_flink(tc, kp_line(tc, node)));
                     bake_add(tc, &u->u.node_undef.self_off);
                     bake_add(tc, &u->u.node_undef.dc_off);
                 } else {
-                    u = ALLOC_node_undef_dyn(transduce(tc, nm), -1 - tc->chain, -4 - tc->chain, cref_name);
+                    u = KP_LINK(tc, node_undef_dyn, transduce(tc, nm), -1 - tc->chain, -4 - tc->chain, cref_name, kp_flink(tc, kp_line(tc, node)));
                     bake_add(tc, &u->u.node_undef_dyn.self_off);
                     bake_add(tc, &u->u.node_undef_dyn.dc_off);
                 }
@@ -5493,7 +5493,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             const pm_symbol_node_t *s = (const pm_symbol_node_t *)nm;
             mids[i] = korb_intern(tc->c->vm, (const char *)pm_string_source(&s->unescaped), pm_string_length(&s->unescaped));
         }
-        NODE *nu = ALLOC_node_undef((const char *)(const void *)mids, cnt, -1 - tc->chain, -4 - tc->chain, cref_name);   /* self at base[-1], method entry at base[-4] */
+        NODE *nu = KP_LINK(tc, node_undef, (const char *)(const void *)mids, cnt, -1 - tc->chain, -4 - tc->chain, cref_name, kp_flink(tc, kp_line(tc, node)));   /* self at base[-1], method entry at base[-4] */
         bake_add(tc, &nu->u.node_undef.self_off);
         bake_add(tc, &nu->u.node_undef.dc_off);
         return nu;

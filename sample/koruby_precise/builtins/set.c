@@ -2435,6 +2435,9 @@ static RESULT korb_m_class_remove_method(CTX *c, korb_value *slots, korb_ref sel
         }
         c->vm->method_serial++;
         slots[0] = KORB_REF_GET(self);         /* the hook is Ruby code: re-root the class */
+        korb_check_basic_op_redef(c, slots[0], mid);   /* removing Hash#empty? is a redefinition too (CRuby warns) */
+        korb_perf_warn_flush_link(c, slots + 1, a.p + KORB_FLINK_OFF);
+        slots[0] = KORB_REF_GET(self);
         CHECK(korb_fire_def_hook(c, slots + 1, slots[0], mid, "method_removed", 14));
     }
     c->vm->method_serial++;                     /* method table changed → flush caches */
@@ -2488,6 +2491,8 @@ korb_undef_one(CTX *c, korb_value *slots, korb_value cls, uint32_t mid)
         korb_warn_serious(c, slots + 1, mid, true);
         korb_class_undef_slot(c->vm, VAL2CLASS(slots[0]), slots[0], mid);   /* re-read: the warn may have moved it */
         c->vm->method_serial++;
+        korb_check_basic_op_redef(c, slots[0], mid);   /* `undef -` on Integer is the redefinition CRuby warns about */
+        if (UNLIKELY(c->vm->perf_warn_mid != 0)) korb_perf_warn_flush(c, slots + 1, true);   /* at the `undef` node's staged link, if any */
     }
     CHECK(korb_fire_def_hook(c, slots + 1, slots[0], mid, "method_undefined", 16));   /* the hook is Ruby code too */
     return RESULT_OK(KORB_NIL);
