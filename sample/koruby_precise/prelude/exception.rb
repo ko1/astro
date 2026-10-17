@@ -90,6 +90,7 @@ class Exception
     site_bt = site ? ["#{site.path}:#{site.lineno}:in 'full_message'"] : []
     chunk = lambda do |exc|
       bt = exc.backtrace
+      raise TypeError, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location" unless bt.nil? || Array === bt
       bt = site_bt if bt.nil? || bt.empty?
       dm = exc.respond_to?(:detailed_message) ? exc.detailed_message(**dopts) : nil
       dm = dm.to_str if !dm.nil? && !dm.is_a?(String) && dm.respond_to?(:to_str)
@@ -267,6 +268,8 @@ module Warning
   # call `super`.
   # A categorised warning is suppressed when its category flag is off (CRuby).
   def warn(msg, category: nil)
+    raise TypeError, "wrong argument type #{msg.nil? ? 'nil' : msg.class} (expected String)" unless String === msg
+    raise Encoding::CompatibilityError, "ASCII incompatible encoding: #{msg.encoding}" unless msg.encoding.ascii_compatible?
     return nil if category && CATEGORIES__.key?(category) && !CATEGORIES__[category]
     # #write, not #print: CRuby's rb_write_error_str writes, and a replacement
     # $stderr that only counts writes (rspec-support's StdErrSplitter) must see it
@@ -274,6 +277,11 @@ module Warning
     nil
   end
   extend self
+  # categorised warnings from C (deprecated / performance): category: goes to a Warning.warn that is not arity 1 (CRuby)
+  def self.__korb_warn_cat(msg, category)
+    Warning.respond_to?(:warn) && Warning.method(:warn).arity != 1 ? Warning.warn(msg, category: category) : Warning.warn(msg)
+  end
+  private_class_method :__korb_warn_cat
 end
 
 module Kernel
@@ -324,7 +332,7 @@ module Kernel
     return ($stderr.write(msg) if $stderr) && nil if equal?(Warning)
     # CRuby's rule verbatim: a Warning.warn of arity 1 takes the message alone;
     # anything else is handed the category keyword too.
-    if Warning.method(:warn).arity != 1
+    if Warning.respond_to?(:warn) && Warning.method(:warn).arity != 1   # undefined: the call below is the NoMethodError
       Warning.warn(msg, category: category)
     else
       Warning.warn(msg)

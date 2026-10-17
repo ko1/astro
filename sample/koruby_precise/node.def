@@ -256,7 +256,9 @@ node_errinfo_bt(CTX *c, NODE *n, korb_value *slots, int32_t unused)
     const korb_value e = korb_errinfo_top(c);
     if (!KORB_EXC_P(e)) return RESULT_OK(KORB_NIL);
     slots[0] = e;
-    return korb_send(c, slots + 1, korb_intern_lit(c->vm, "backtrace", 9), 0, 0);
+    const korb_value bt = UNWRAP(korb_send(c, slots + 1, korb_intern_lit(c->vm, "backtrace", 9), 0, 0));
+    if (bt == KORB_NIL || KORB_ARRAY_P(bt)) return RESULT_OK(bt);   /* an overridden #backtrace answering anything else (CRuby's rb_check_backtrace) */
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
 }
 
 // `$@ = v` — set the current exception's backtrace (RuntimeError when `$!` is
@@ -327,7 +329,7 @@ node_deprecated_gvar_warn(CTX *c, NODE *n, korb_value *slots, const char *name, 
             if (UNLIKELY(wr.state != KORB_NORMAL)) return wr;
             dep_on = KORB_TRUTHY(wr.value);
         }
-        if (dep_on) korb_warn_ignore_verbose(c, slots + 1, "non-nil '%s' is deprecated", name);
+        if (dep_on) { c->vm->warn_category = "deprecated"; korb_warn_ignore_verbose(c, slots + 1, "non-nil '%s' is deprecated", name); }
         return RESULT_OK(slots[0]);                   /* re-read (may have moved) */
     }
     return RESULT_OK(val);

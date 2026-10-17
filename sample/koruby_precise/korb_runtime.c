@@ -2339,7 +2339,7 @@ korb_hash_merge_val(CTX *c, korb_value *slots, korb_ref href, korb_value src, co
 {
     if (src == KORB_NIL) return RESULT_OK(KORB_REF_GET(href));
     if (UNLIKELY(!KORB_HASH_P(src))) {                 /* `**obj` → obj.to_hash */
-        const char *const orig = korb_type_name(src);
+        const char *const orig = korb_coerce_name(c, src);   /* the class's qualified name (interned: survives the send) */
         const uint32_t to_hash = korb_intern_lit(c->vm, "to_hash", 7);
         if (KORB_OBJECT_P(src) && korb_responds_to_coerce_p(c, slots, &src, to_hash)) {
             slots[0] = src;
@@ -4185,8 +4185,8 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
         RESULT br = korb_block_yield(c, slots + 4, block, def_env, &slots[3], 1, &slots[2]);
         korb_cref_pop(c);
         VAL2CLASS(slots[2])->cur_visibility = 0;             /* the body's bare `private` dies with it (CRuby scopes it to the cref) */
-        if (br.state == KORB_BREAK && !korb_break_owned(c, block, def_env)) return br;   /* someone else's break passes through */
-        if (UNLIKELY(br.state != KORB_NORMAL && br.state != KORB_BREAK)) return br;
+        if (br.state == KORB_BREAK) return korb_break_owned(c, block, def_env) ? RESULT_OK(br.value) : br;   /* ours: its value is the result */
+        if (UNLIKELY(br.state != KORB_NORMAL)) return br;
     }
     return RESULT_OK(KORB_REF_GET(cls));
 }
@@ -4440,8 +4440,8 @@ static RESULT korb_data_define(CTX *c, korb_value *slots, korb_ref self, korb_sl
         RESULT br = korb_block_yield(c, slots + 3, block, def_env, NULL, 0, &slots[2]);
         korb_cref_pop(c);
         VAL2CLASS(slots[2])->cur_visibility = 0;             /* see korb_struct_define */
-        if (br.state == KORB_BREAK && !korb_break_owned(c, block, def_env)) return br;   /* someone else's break passes through */
-        if (UNLIKELY(br.state != KORB_NORMAL && br.state != KORB_BREAK)) return br;
+        if (br.state == KORB_BREAK) return korb_break_owned(c, block, def_env) ? RESULT_OK(br.value) : br;   /* ours: its value is the result */
+        if (UNLIKELY(br.state != KORB_NORMAL)) return br;
     }
     return RESULT_OK(KORB_REF_GET(cls));
 }
@@ -6296,10 +6296,10 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
             char onm[192]; korb_class_qname_into(c, owner, onm, sizeof onm);   /* name the CLASS, not "Class" */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "bind argument must be a subclass of %s", onm);
         }
+        struct korb_method tmp = *src;                   /* src may dangle once the slot array grows (the warnings run Ruby): snapshot first */
         korb_check_basic_op_redef(c, slots[0], mid);
         korb_perf_warn_flush_link(c, slots + 2, a.p + KORB_FLINK_OFF);
         korb_warn_method_redef_caller(c, slots + 2, slots[0], mid, a.p + KORB_FLINK_OFF, 0);
-        struct korb_method tmp = *src;                   /* src may dangle once the slot array grows; snapshot first */
         const char *const src_label = tmp.label_src ? tmp.label_src : korb_bt_label(c, tmp.mid, &tmp);
         struct korb_method *dst = korb_class_method_slot(c->vm, VAL2CLASS(slots[0]), mid);
         *dst = tmp;                                      /* copy the definition */
@@ -7121,6 +7121,7 @@ korb_perf_warn_flush(CTX *c, korb_value *slots, bool at_def)
              c->vm->perf_warn_cname, korb_sym_name(c->vm, pm));
     uint32_t fs = 0, ln = 0;
     const bool at = at_def && c->carry_base != NULL && korb_cur_pos(c, slots, NULL, c->carry_base, c->carry_line_bits, &fs, &ln);
+    c->vm->warn_category = "performance";
     if (at) korb_warn_at(c, slots, korb_sym_name(c->vm, fs), ln, "%s", msg);
     else korb_warn(c, slots, "%s", msg);
 }
@@ -7137,6 +7138,7 @@ korb_perf_warn_flush_link(CTX *c, korb_value *slots, const korb_value *link)
     const uint32_t pm = c->vm->perf_warn_mid;
     c->vm->perf_warn_mid = 0;
     if (!korb_warning_category_on(c, slots, "performance")) return;
+    c->vm->warn_category = "performance";
     korb_warn_at(c, slots, file, ln, "Redefining '%s#%s' disables interpreter and JIT optimizations",
                  c->vm->perf_warn_cname, korb_sym_name(c->vm, pm));
 }
@@ -7145,7 +7147,11 @@ RESULT
 korb_fire_method_added(CTX *c, korb_value *slots, korb_value definee, uint32_t mid)
 {
     if (UNLIKELY(c->vm->vis_clone_cnt != 0) && KORB_CLASS_P(definee)) korb_vis_clone_refresh(c->vm, definee, mid, 0);
-    if (UNLIKELY(c->vm->perf_warn_mid != 0)) korb_perf_warn_flush(c, slots, true);
+    if (UNLIKELY(c->vm->perf_warn_mid != 0)) {          /* the warning may run a Ruby Warning.warn: definee can move */
+        slots[0] = definee;
+        korb_perf_warn_flush(c, slots + 1, true);
+        definee = slots[0];
+    }
     /* Both non-dispatching exits drop a staged link: node_def hands one over, and
      * a link nobody consumes would be picked up by an unrelated later dispatch. */
     if (!KORB_CLASS_P(definee)) { c->carry_base = NULL; return RESULT_OK(KORB_NIL); }
@@ -13376,8 +13382,23 @@ korb_report_section(CTX *c, FILE *const fp, const KorbException *e, bool live, b
     }
 }
 
+static bool korb_shown_p(const korb_value shown, const korb_value e) {
+    if (!KORB_ARRAY_P(shown)) return false;
+    const KorbArray *const a = VAL2ARY(shown);
+    for (uint32_t i = 0; i < a->len; i++) if (korb_ary_ptr(a)[i] == e) return true;
+    return false;
+}
+/* `shown`: the causes already reported (an Array, or nil) — END / at_exit handlers share it so a chain
+ * is not printed again under each later error (CRuby's shown_causes) */
+static void
+korb_report_uncaught_fp_shown(CTX *c, FILE *const fp, korb_value exc, bool synth_main, const char *dm, const korb_value shown);
 static void
 korb_report_uncaught_fp(CTX *c, FILE *const fp, korb_value exc, bool synth_main, const char *dm)
+{
+    korb_report_uncaught_fp_shown(c, fp, exc, synth_main, dm, KORB_NIL);
+}
+static void
+korb_report_uncaught_fp_shown(CTX *c, FILE *const fp, korb_value exc, bool synth_main, const char *dm, const korb_value shown)
 {
     if (!KORB_EXC_P(exc)) {
         fprintf(fp, "%s: uncaught non-exception raise\n", korb_bt_cur_file(c->vm));
@@ -13388,7 +13409,7 @@ korb_report_uncaught_fp(CTX *c, FILE *const fp, korb_value exc, bool synth_main,
      * record; a cause was rescued and carries its own captured backtrace. */
     korb_report_section(c, fp, VAL2EXC(exc), true, synth_main, dm);
     korb_value cause = VAL2EXC(exc)->cause;
-    for (int depth = 0; depth < 16 && KORB_EXC_P(cause) && cause != exc; depth++) {
+    for (int depth = 0; depth < 16 && KORB_EXC_P(cause) && cause != exc && !korb_shown_p(shown, cause); depth++) {
         korb_report_section(c, fp, VAL2EXC(cause), false, synth_main, NULL);
         const korb_value next = VAL2EXC(cause)->cause;
         if (next == cause) break;
@@ -16361,8 +16382,8 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                 VAL2CLASS(slots[1])->cur_visibility = 0;     /* the body's bare `private` dies with it: a later
                                                               * define_method/attr on the class is public (CRuby
                                                               * keeps the default on the cref, koruby on the class) */
-                if (br.state == KORB_BREAK && !korb_break_owned(c, block, def_env)) return br;
-                if (UNLIKELY(br.state != KORB_NORMAL && br.state != KORB_BREAK)) return br;
+                if (br.state == KORB_BREAK) return korb_break_owned(c, block, def_env) ? RESULT_OK(br.value) : br;   /* Module.new { break v } is v */
+                if (UNLIKELY(br.state != KORB_NORMAL)) return br;
             }
             return RESULT_OK(slots[1]);
         }
@@ -22647,18 +22668,36 @@ korb_drain_at_exit_x(CTX *c, korb_value *slots, bool *exited)
     const korb_value ax = korb_const_get(c->vm, korb_intern_lit(c->vm, "$__at_exit", 10));
     if (!KORB_ARRAY_P(ax)) { draining = false; return -1; }
     slots[0] = ax;
+    slots[1] = KORB_NIL;                                   /* the causes already reported (CRuby's shown_causes) */
     /* pop from the end: reverse registration order, and a handler registering
      * another runs it right after itself (CRuby's nesting order) */
     while (VAL2ARY(slots[0])->len > 0) {
         const uint32_t last = VAL2ARY(slots[0])->len - 1;
-        slots[1] = korb_ary_ptr(VAL2ARY(slots[0]))[last];
+        slots[2] = korb_ary_ptr(VAL2ARY(slots[0]))[last];
         VAL2ARY(slots[0])->len = last;
-        RESULT er = korb_send(c, slots + 2, korb_intern_lit(c->vm, "call", 4), 0, 0);
+        RESULT er = korb_send(c, slots + 3, korb_intern_lit(c->vm, "call", 4), 0, 0);
+        if (er.state == KORB_RETURN) {                     /* `return` out of an END block (CRuby: no class, status 1) */
+            fprintf(stderr, "%s: unexpected return\n", c->vm->script_name ? c->vm->script_name : "-");
+            status = 1;
+            continue;
+        }
         if (er.state == KORB_RAISE) {
             const int st = korb_system_exit_status(c, er.value);
             if (st >= 0) { status = st; if (exited) *exited = true; continue; }   /* `exit` in a handler: status only */
-            korb_report_uncaught(c, er.value);
-            korb_errinfo_push(c, er.value);                /* later handlers see it as $! */
+            slots[3] = er.value;
+            if (slots[1] == KORB_NIL) {
+                const RESULT ar = korb_ary_new(c, slots + 4, 4);
+                if (ar.state == KORB_NORMAL) slots[1] = ar.value;
+            }
+            const korb_value prev = korb_errinfo_top(c);   /* what $! was: its chain counts as shown */
+            if (KORB_ARRAY_P(slots[1]))
+                for (korb_value cc = prev; KORB_EXC_P(cc) && !korb_shown_p(slots[1], cc); cc = VAL2EXC(cc)->cause) {
+                    slots[4] = cc;
+                    if (korb_ary_push_val(c, slots + 5, KORB_REF_AT(&slots[1]), slots[4]).state != KORB_NORMAL) break;
+                    cc = slots[4];
+                }
+            korb_report_uncaught_fp_shown(c, stderr, slots[3], false, NULL, slots[1]);   /* no synthetic <main> below a handler */
+            korb_errinfo_push(c, slots[3]);                /* later handlers see it as $! */
             status = 1;
         }
     }
@@ -22852,11 +22891,19 @@ static void korb_warn_emit(CTX *c, korb_value *slots, const char *msg, size_t le
         id_warning = korb_intern_lit(c->vm, "Warning", 7);
         id_warn    = korb_intern_lit(c->vm, "warn", 4);
     }
+    const char *const cat = c->vm->warn_category;
+    c->vm->warn_category = NULL;
     slots[0] = korb_const_get(c->vm, id_warning);
     if (KORB_CLASS_P(slots[0]) && korb_responds_to(c, slots[0], id_warn)) {
         const RESULT sr = korb_str_new(c, slots + 1, msg, (uint32_t)len);
         if (sr.state != KORB_NORMAL) return;
         slots[1] = sr.value;
+        const uint32_t id_cat = korb_intern_lit(c->vm, "__korb_warn_cat", 15);
+        if (cat != NULL && korb_responds_to(c, slots[0], id_cat)) {   /* category: for a Warning.warn that takes it (CRuby) */
+            slots[2] = ID2SYM(korb_intern(c->vm, cat, (uint32_t)strlen(cat)));
+            (void)korb_send(c, slots + 3, id_cat, 0, 2);
+            return;
+        }
         (void)korb_send(c, slots + 2, id_warn, 0, 1);
         return;
     }
@@ -22941,7 +22988,7 @@ korb_warn_method_redef_frame(CTX *c, korb_value *slots, korb_value klass, uint32
 }
 /* rb_warn with a source position: "file:line: warning: msg" (CRuby's shape). */
 void korb_warn_at(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *fmt, ...) {
-    if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL) return;
+    if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL) { c->vm->warn_category = NULL; return; }
     char body[240];
     va_list ap; va_start(ap, fmt);
     const int bl = vsnprintf(body, sizeof body, fmt, ap);
@@ -23062,16 +23109,18 @@ void korb_warn_deprecated(CTX *c, korb_value *slots, const char *msg) {
     if (LIKELY(ci != UINT32_MAX) && KORB_HASH_P(c->vm->const_vals[ci])) {
         const int32_t hi = korb_hash_find(VAL2HASH(c->vm->const_vals[ci]), ID2SYM(id_dep));
         if (hi < 0 || !KORB_TRUTHY(korb_hash_pairs(VAL2HASH(c->vm->const_vals[ci]))[2 * hi + 1])) return;
+        c->vm->warn_category = "deprecated";
         korb_warn_ignore_verbose(c, slots, "%s", msg);
         return;
     }
     slots[1] = ID2SYM(id_dep);
     const RESULT wr = korb_send(c, slots + 2, id_aref, 0, 1);
     if (wr.state != KORB_NORMAL || !KORB_TRUTHY(wr.value)) return;
+    c->vm->warn_category = "deprecated";
     korb_warn_ignore_verbose(c, slots, "%s", msg);
 }
 void korb_warn(CTX *c, korb_value *slots, const char *fmt, ...) {
-    if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL) return;
+    if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL) { c->vm->warn_category = NULL; return; }
     char body[240];
     va_list ap; va_start(ap, fmt);
     const int bl = vsnprintf(body, sizeof body, fmt, ap);
@@ -24997,6 +25046,25 @@ korb_exc_build_with_cause(CTX *c, korb_value *slots, korb_slice args)
         const KorbHash *const h = VAL2HASH(KORB_SLICE_GET(args, n - 1));
         const int32_t ci = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "cause", 5)));
         if (ci >= 0 && h->len == 1) { cause_val = korb_hash_pairs(h)[2 * ci + 1]; has_cause_kw = true; n--; }
+        else if (ci >= 0 && n <= 8) {                   /* cause: among other keywords: they stay the message Hash (CRuby) */
+            cause_val = korb_hash_pairs(h)[2 * ci + 1]; has_cause_kw = true;
+            korb_value *const na = slots + 1;           /* slots[0] roots the cause, na[0..n) the args, na[n..n+2) scratch */
+            slots[0] = cause_val;
+            for (uint32_t k = 0; k < n; k++) na[k] = KORB_SLICE_GET(args, k);
+            na[n - 1] = UNWRAP(korb_hash_new(c, na + n, 4));
+            const uint32_t len = VAL2HASH(KORB_SLICE_GET(args, n - 1))->len;
+            for (uint32_t k = 0; k < len; k++) {
+                const KorbHash *const src = VAL2HASH(KORB_SLICE_GET(args, n - 1));   /* re-read: korb_hash_set may GC */
+                if ((int32_t)k == ci) continue;
+                na[n] = korb_hash_pairs(src)[2 * k];
+                na[n + 1] = korb_hash_pairs(src)[2 * k + 1];
+                CHECK(korb_hash_set(c, na + n + 2, KORB_REF_AT(&na[n - 1]), KORB_REF_AT(&na[n]), na[n + 1]));
+            }
+            cause_val = slots[0];
+            args = KORB_SLICE_MAKE(na, n);
+            slots += n + 1;                             /* keep na[] below the cursor for the build */
+            slots[0] = cause_val;
+        }
     }
     if (has_cause_kw) {
         if (cause_val != KORB_NIL && !KORB_EXC_P(cause_val))     /* cause must be an Exception or nil */

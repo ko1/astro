@@ -730,7 +730,15 @@ module Marshal
   SYM_NAME = Symbol.instance_method(:name)
   SET_MERGE = Set.instance_method(:merge)
   def self._exc_with_cause(exc, cause)
+    cc = cause
+    while cc                                            # raise would silently drop a cycle; Marshal reports it (CRuby)
+      raise ArgumentError, "circular causes" if cc.equal?(exc)
+      cc = (cc.cause rescue nil)
+    end
     raise exc, cause: cause
+  rescue ArgumentError => e
+    raise if e.message == "circular causes"
+    e
   rescue Exception => e
     e
   end

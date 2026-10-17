@@ -5517,6 +5517,20 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         static const pm_constant_id_list_t no_locals = { 0 };
         NODE *entry = transduce_block_parts_shifted(tc, &no_locals, (const pm_node_t *)pe->statements);
         if (entry->head.kind != &kind_node_entry) return entry;
+        /* CRuby runs the body as a block inside a once-block: one level deeper ("block (2 levels) in <main>") */
+        if (entry->u.node_entry.blk_top_level != 0) entry->u.node_entry.blk_top_level++;
+        else if (entry->u.node_entry.blk_label != 0) {
+            const char *const lb = korb_sym_name(tc->c->vm, entry->u.node_entry.blk_label);
+            unsigned lv = 1; const char *owner = NULL;
+            if (strncmp(lb, "block in ", 9) == 0) owner = lb + 9;
+            else if (sscanf(lb, "block (%u levels) in ", &lv) == 1 && (owner = strstr(lb, ") in ")) != NULL) owner += 5;
+            if (owner) {
+                char buf[352];
+                const int len = snprintf(buf, sizeof buf, "block (%u levels) in %s", lv + 1, owner);
+                entry->u.node_entry.blk_label = korb_intern(tc->c->vm, buf, (size_t)(len >= (int)sizeof buf ? (int)sizeof buf - 1 : len));
+            }
+        }
+        korb_reg_srcloc(tc->c->vm, entry, korb_intern(tc->c->vm, tc->fname, strlen(tc->fname)), kp_line(tc, node));
         NODE *en = ALLOC_node_end_block(entry, -tc->chain, -1 - tc->chain);   /* the once cell lives in the node */
         bake_add(tc, &en->u.node_end_block.def_env_off);
         bake_add(tc, &en->u.node_end_block.self_off);

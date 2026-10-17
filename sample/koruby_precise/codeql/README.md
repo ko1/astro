@@ -104,7 +104,10 @@ the parameter case and stays quiet on the slot-parked one.  `value_param.ql` is
 NOT in the gate: run against the real koruby DB it did not finish within 9
 minutes — seeding on every korb_value parameter makes the `reach` recursion blow up.
 Closing the gap needs a narrower seed (e.g. only parameters of functions that
-themselves write `slots[]`), not just the query as it stands.
+themselves write `slots[]`), not just the query as it stands.  A second instance:
+2026-10-17 `korb_fire_method_added`'s `definee` was live across the performance
+warning, which can run a Ruby `Warning.warn` (STRESS SEGV on `def -(x) = super`
+in Integer under a redefined `Warning.warn`).
 
 ## Files
 

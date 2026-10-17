@@ -1136,9 +1136,10 @@ static RESULT korb_m_module_function(CTX *c, korb_value *slots, korb_ref self, k
         if (src == NULL)                                      /* a Kernel-private builtin (puts/require/…)
                                                                * lives in the global function table */
             src = korb_method_lookup(c->vm, mid);
-        if (UNLIKELY(src == NULL))
-            return korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for module '%s'",
-                              korb_sym_name(c->vm, mid), korb_type_name(slots[0]));
+        if (UNLIKELY(src == NULL)) {
+            char cnm[256]; korb_class_desc_into(c, slots[0], cnm, sizeof cnm);   /* "#<Module:0x…>" when anonymous */
+            return korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for module '%s'", korb_sym_name(c->vm, mid), cnm);
+        }
         const struct korb_method tmp = *src;                  /* snapshot before any slot-array grow */
         struct korb_method *sm = korb_class_method_slot(c->vm, VAL2CLASS(slots[1]), mid);   /* singleton = public copy */
         *sm = tmp; sm->mid = mid; sm->owner = slots[1]; sm->visibility = 0;
@@ -3422,12 +3423,16 @@ static RESULT korb_m_exc_set_backtrace(CTX *c, korb_value *slots, korb_ref self,
         bt = slots[1];
     } else if (KORB_ARRAY_P(bt)) {
         const KorbArray *const ary = VAL2ARY(bt);
+        uint32_t nstr = 0, nloc = 0;                      /* one kind or the other, not a mix (CRuby) */
         for (uint32_t i = 0; i < ary->len; i++) {
             const korb_value el = korb_ary_ptr(ary)[i];
-            if (KORB_STRING_P(el)) continue;
-            if (KORB_OBJECT_P(el) && korb_responds_to(c, el, korb_intern_lit(c->vm, "lineno", 6))) continue;
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
+            if (KORB_STRING_P(el)) { nstr++; continue; }
+            if (KORB_OBJECT_P(el) && korb_responds_to(c, el, korb_intern_lit(c->vm, "lineno", 6))) { nloc++; continue; }
+            nstr = nloc = 1;
+            break;
         }
+        if (nstr && nloc)
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
     } else if (bt != KORB_NIL) {
         return korb_raise(c, slots, KORB_E_TYPE, 0, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
     }
@@ -3505,6 +3510,22 @@ static RESULT korb_m_exc_inspect(CTX *c, korb_value *slots, korb_ref self, korb_
     RESULT tr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);
     if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
     slots[0] = KORB_STRING_P(tr.value) ? tr.value : KORB_NIL; /* park the message string */
+    if (KORB_STRING_P(slots[0]) && memchr(korb_str_ptr(VAL2STR(slots[0])), '\n', VAL2STR(slots[0])->len)) {
+        /* a multi-line message is shown quoted: #<Exception:"foo\nbar"> (CRuby 3.4) */
+        slots[1] = slots[0];
+        const RESULT ir = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "inspect", 7), 0, 0, NULL, NULL, NULL);
+        if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+        slots[0] = ir.value;
+        const KorbString *const qs = VAL2STR(slots[0]);
+        const size_t qneed = strlen(cnbuf) + qs->len + 8;
+        char *const qb = malloc(qneed);
+        if (!qb) abort();
+        const int qn = snprintf(qb, qneed, "#<%s:%.*s>", cnbuf, (int)qs->len, korb_str_ptr(qs));
+        RESULT qr = korb_str_new(c, slots + 1, qb, (uint32_t)qn);
+        free(qb);
+        if (LIKELY(qr.state == KORB_NORMAL)) KORB_STR_ENC_SET(qr.value, KORB_STR_ENC(slots[0]));
+        return qr;
+    }
     const KorbString *const ms = KORB_STRING_P(slots[0]) ? VAL2STR(slots[0]) : NULL;
     const size_t mlen = ms ? ms->len : 0;
     const size_t need = strlen(cnbuf) + mlen + 8;
