@@ -40,6 +40,9 @@
 - 一度だけの不一致: 2026-10-18 の make test（gate60、JOBS=12）で t/hand/hash_hints_after_compact.rb の 31 行目
   （delete_if の後の配列キー検索）が CRuby と違った。単独・並列 16 で計 340 回、STRESS+PURGE 2 回は全部一致で再現せず。
   ハッシュのキーヒントか移動 GC のタイミング依存を疑う（未確認）。再発したら出力を保存する。
+- 性能: ruby-bench run 92 で AOT のマイクロ系 9 本が 9/30 より遅い（fib 28 → 71 ms、structaref 24 → 57、attr_accessor 26 → 59 ほか）。
+  attr_accessor・structaref は手元でも 9/29 の木の倍の命令数で、9/29 〜 10/16 の間の退行。切り分け中: trials/2026-10-18-micro-aot-regress。
+  同じ run で fluentd（yajl の拡張が見つからない）・lobsters（exit 139）・shipit の AOT 焼き（4800 s 打ち切り）が取れず、原因未確認。
 - GC: 世代別 backend の STRESS が HEAD で壊れている（2026-10-18 確認、weak subclasses の変更前でも同じ）。
   copy_gen は `BARUBY_GC_STRESS=64 BARUBY_GC_PURGE=1 ./koruby_precise -e 'p 1'` が minor_gc の process_object_young で SEGV、
   mark_gen は `BARUBY_GC_STRESS=64` で起動中の RbConfig が "can't modify frozen NilClass"（値が nil に化けている）。immix_gen も STRESS で出力なし。

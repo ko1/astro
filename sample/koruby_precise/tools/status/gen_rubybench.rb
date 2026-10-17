@@ -10,9 +10,18 @@
 require "json"
 require "yaml"
 
+# --keep: start from the table already in <status.html> and lay the given runs on top (a refresh run
+# measured everything, so its numbers win, and a benchmark it could not measure keeps the earlier one).
+keep = ARGV.delete("--keep")
 html, list, yml, *specs = ARGV
-abort "usage: gen_rubybench.rb <status.html> <benchmarks.list> <benchmarks.yml> <label>=<dir>@<commit>@<date> ..." if specs.empty?
+abort "usage: gen_rubybench.rb [--keep] <status.html> <benchmarks.list> <benchmarks.yml> <label>=<dir>@<commit>@<date> ..." if specs.empty?
 meta = YAML.load_file(yml)
+base = { runs: [], rows: {} }
+if keep
+  old = JSON.parse(File.read(html)[%r{/\*RBENCH:BEGIN\*/(.*?)/\*RBENCH:END\*/}m, 1] || abort("no RBENCH markers in #{html}"))
+  base[:runs] = old["runs"].map { |r| r.transform_keys(&:to_sym) }
+  old["rows"].each { |r| base[:rows][r["b"]] = r.transform_keys { |k| %w[b cat desc bake bake_ok bakr].include?(k) ? k.to_sym : k } }
+end
 MODES = { "cruby" => "c", "yjit" => "y", "koruby" => "k", "koruby_aot" => "a" }
 runs = specs.map do |spec|
   label, rest = spec.split("=", 2)
@@ -21,7 +30,7 @@ runs = specs.map do |spec|
 end
 rows = File.readlines(list).map { |l| l.split("\t").first }.map do |b|
   m = meta[b] || {}
-  row = { b: b, cat: m["category"] || "other", desc: m["desc"] }
+  row = (base[:rows][b] || {}).merge(b: b, cat: m["category"] || "other", desc: m["desc"])
   runs.each do |r|
     MODES.each do |mode, key|
       f = File.join(r[:dir], "#{b}.#{mode}.log")
@@ -41,7 +50,7 @@ rows = File.readlines(list).map { |l| l.split("\t").first }.map do |b|
   end
   row
 end
-out = { runs: runs.map { |r| r.slice(:label, :commit, :date) }, rows: rows }
+out = { runs: base[:runs] + runs.map { |r| r.slice(:label, :commit, :date) }, rows: rows }
 src = File.read(html)
 src.sub!(%r{/\*RBENCH:BEGIN\*/.*?/\*RBENCH:END\*/}m) { "/*RBENCH:BEGIN*/#{JSON.generate(out)}/*RBENCH:END*/" } or abort "no RBENCH markers in #{html}"
 File.write(html, src)

@@ -70,14 +70,16 @@ AOT は先に焼いて（`--aot-compile`）から `--compiled-only` で測る。
 
 | ベンチ | koruby AOT | CRuby | YJIT | 計測 |
 |---|---:|---:|---:|---|
-| **railsbench**（Rails 8.1 + sqlite3、2000 リクエスト / 反復） | **1032〜1051 ms**（3 巡） | 1239 ms | 682 ms | 2026-10-17、3e7952b3（run 90・91） |
-| optcarrot | 725〜739 ms（91 の 2 巡） | 3181 ms | 724 ms | 同上 |
-| chunky-png | 167 ms | — | 211 ms | 2026-10-03、e10646b9（run 68） |
+| **railsbench**（Rails 8.1 + sqlite3、2000 リクエスト / 反復） | **1042 ms**（run 92）、1032〜1051 ms（run 90・91 の 3 巡） | 1239 ms | 682 ms | 2026-10-17、20b36a9c（run 92）・3e7952b3（90・91） |
+| optcarrot | 748 ms（run 92）、725〜739 ms（91 の 2 巡） | 3910 ms | 714 ms | 同上 |
+| chunky-png | 156 ms | 496 ms | 211 ms | 2026-10-17、20b36a9c（run 92） |
 
-- railsbench の AOT は CRuby の 0.85 倍の時間（CRuby より速い）、YJIT の 1.5 倍。10/3 朝の 1948 ms から約 −47%。
-- YJIT に勝っているもの（AOT / YJIT の時間比、run 68）: chunky-png 0.79、fannkuchredux 0.47、sudoku 0.87、rubykon 0.91。
-  負けているもの: psych-load 1.26、lee 1.25、liquid-render 1.66、liquid-compile 1.68。
-- インタプリタ（AOT なし）は 79 本中 23 本で CRuby より速く、68 本が CRuby の 2 倍以内（2026-09-30、754eaa48）。
+- railsbench の AOT は CRuby の 0.84 倍の時間（CRuby より速い）、YJIT の 1.5 倍。10/3 朝の 1948 ms から約 −47%。
+- YJIT に勝っているもの（AOT / YJIT の時間比、run 92）: chunky-png 0.74、fannkuchredux 0.35、rubykon 0.74、attr_accessor 0.76。
+  負けているもの: psych-load 1.19、liquid-render 1.34、liquid-compile 1.47、railsbench 1.53、optcarrot 1.05、lee 1.04、sudoku 1.03。
+- インタプリタ（AOT なし）は 77 本中 37 本で CRuby より速く、72 本が CRuby の 2 倍以内（run 92、9/30 の 754eaa48 は 78 本中 23 本 / 68 本）。
+- run 92 で取れなかったもの: fluentd（yajl/yajl の拡張が見つからず LoadError）、lobsters（exit 139）、shipit の AOT（焼きが 4800 s で打ち切り）。
+  AOT のマイクロ系（fib・structaref・attr_accessor・send_rubyfunc_inline ほか 9 本）が 9/30 の run 52・53 より遅い。どれも原因は未調査。
 - ベンチごとの表・方法・経過は `~/ruby/src/trials/2026-09-29-rubybench/README.md`、要約は [docs/status.html](./docs/status.html)。
   CRuby / YJIT は run 51（2026-09-29）の値で、同じ binary なので取り直していない。
 
