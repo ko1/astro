@@ -3835,12 +3835,15 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
                 deflt = transduce(tc, ok->value);    /* default runs at body cursor */
             } else { pop_frame(tc); return kp_unsupported(tc, kp, "keyword parameter form"); }
             kw_info->entries[j].mid  = kp_intern_cid(tc, name);
-            kw_info->entries[j].slot = lvar_index(tc, kp, name);
+            /* a repeated `_`-prefixed name owns a slot of its own (CRuby): `def f(_=1, _: 2)` */
+            kw_info->entries[j].slot = kp_param_repeated_before(tc, ps, kp, name) ? alloc_synth_local(tc) : lvar_index(tc, kp, name);
             kw_info->entries[j].deflt = deflt;
         }
         if (ps->keyword_rest && PM_NODE_TYPE_P(ps->keyword_rest, PM_KEYWORD_REST_PARAMETER_NODE)) {
             pm_constant_id_t kr = ((const pm_keyword_rest_parameter_node_t *)ps->keyword_rest)->name;
-            if (kr) kw_info->kwrest_slot = (int32_t)lvar_index(tc, ps->keyword_rest, kr);
+            if (kr && kp_param_repeated_before(tc, ps, ps->keyword_rest, kr))   /* `def foo(_=42, x, **_)` */
+                kw_info->kwrest_slot = (int32_t)alloc_synth_local(tc);
+            else if (kr) kw_info->kwrest_slot = (int32_t)lvar_index(tc, ps->keyword_rest, kr);
             else {                               /* anonymous `**` : collect into a synth local so bare `**` can forward it */
                 kw_info->kwrest_slot = (int32_t)alloc_synth_local(tc);
                 tc->frame->anon_kwrest_slot = kw_info->kwrest_slot;

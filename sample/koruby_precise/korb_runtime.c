@@ -25426,7 +25426,7 @@ korb_ctx_new(void)
 
     /* slots: virtual reservation, lazy commit, guard page at the end
      * (v2_design §3.5).  The buffer address is fixed for the CTX lifetime. */
-    size_t bytes = (size_t)8 << 20;                 /* 8 MiB default */
+    size_t bytes = (size_t)256 << 20;               /* 256 MiB reserved (touched pages only): f(*a) of 10M elements (CRuby Feature #10440) */
     const char *env = getenv("KORUBY_SLOTS_BYTES");
     if (env && *env) {
         long long req = atoll(env);

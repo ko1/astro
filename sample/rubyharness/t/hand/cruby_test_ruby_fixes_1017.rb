@@ -42,3 +42,16 @@ t { [0x7f, 0x80, 0x800, 0x10000, 0x10ffff, 0x110000, 0x200000, 0x4000000, 0x7fff
 t { [2**64].pack("U") }
 t { [-1].pack("U") }
 ["\x80", "\xC3\x41", "\xC0\x80", "\xE0\x80\x80", "\xFE", "\xC3", "a\xC3\xA9b"].each { |x| t { x.b.unpack("U*") } }
+
+# a splat past the old 1M-slot value stack (CRuby Feature #10440), strftime widths past 1 KiB and the ERANGE limit, `_` repeated across
+# an optional and a keyword-rest param
+def splat_rest(*a) = a.size
+t { splat_rest(*(1..3_000_000)) }
+tm = Time.utc(2000, 1, 2, 3, 4, 5)
+t { [tm.strftime("%8192z").size, tm.strftime("%3000Y").size, tm.strftime("%2000N").size, tm.strftime("a" * 3000).size] }
+t { tm.strftime("%100000000Y") }
+lt = Time.new(2000, 1, 2, 3, 4, 5, "-09:30")
+t { [lt.strftime("%_z"), lt.strftime("%_:z"), lt.strftime("%_::z"), lt.strftime("%_3z"), lt.strftime("%_6z"), lt.strftime("%-_z"), lt.strftime("%1500z")[-6..]] }
+def us_foo(_ = 42, x, **_) = x
+def us_g(_ = 1, **_) = _
+t { [us_foo(1), us_foo(1, a: 0), us_foo(0, 1, a: 0), us_g, us_g(5), us_g(a: 1)] }

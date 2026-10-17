@@ -1340,9 +1340,6 @@ static size_t korb_strftime_y(char *out, size_t sz, const char *fmt, const struc
 static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(!KORB_STRING_P(KORB_SLICE_GET(a, 0))))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
-    char fmt[512]; uint32_t fl = VAL2STR(KORB_SLICE_GET(a, 0))->len;
-    if (fl >= sizeof fmt) fl = sizeof fmt - 1;
-    memcpy(fmt, korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0))), fl); fmt[fl] = 0;   /* copy off the movable source */
     struct tm tm; korb_time_tm(c, KORB_REF_GET(self), &tm);
     const bool is_utc = korb_time_is_utc(c, KORB_REF_GET(self));
     if (is_utc) tm.tm_zone = "UTC";                          /* CRuby reports "UTC" (%Z), not libc's "GMT" */
@@ -1382,8 +1379,31 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
     }
     /* Pre-expand the directives libc strftime does not know (%L, %[w]N, %:z /
      * %::z, %v); everything else is copied verbatim for the strftime call. */
-    char efmt[1024]; size_t o = 0;
-    for (uint32_t i = 0; i < fl && o + 32 < sizeof efmt; i++) {
+    /* The output may be as wide as the widths ask, up to CRuby's limit of 1 MiB per format byte (else ERANGE). */
+    const uint32_t fl = VAL2STR(KORB_SLICE_GET(a, 0))->len;   /* the argument cell is rooted: read after the #abbr call */
+    size_t wsum = 0;
+    for (uint32_t i = 0; i < fl; ) {
+        const char ch = korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i];
+        if (ch < '0' || ch > '9') { i++; continue; }
+        size_t w = 0;
+        while (i < fl && korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i] >= '0' && korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i] <= '9') {
+            if (w < ((size_t)1 << 40)) w = w * 10 + (size_t)(korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i] - '0');
+            i++;
+        }
+        wsum += w;
+    }
+    const size_t limit = (size_t)(fl ? fl : 1) * ((size_t)1 << 20);
+    if (UNLIKELY(wsum > limit)) {
+        char fb[256]; const uint32_t n0 = fl < sizeof fb - 1 ? fl : (uint32_t)sizeof fb - 1;
+        memcpy(fb, korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0))), n0); fb[n0] = 0;
+        return korb_raise_errno(c, slots, ERANGE, NULL, fb);
+    }
+    const size_t ecap = (size_t)fl * 8 + wsum + 1024;
+    char *const fmt = malloc((size_t)fl + 1), *const efmt = malloc(ecap);
+    if (!fmt || !efmt) { fprintf(stderr, "koruby_precise: out of memory (strftime)\n"); abort(); }
+    memcpy(fmt, korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0))), fl); fmt[fl] = 0;
+    size_t o = 0;
+    for (uint32_t i = 0; i < fl && o + 32 < ecap; i++) {
         if (fmt[i] != '%') { efmt[o++] = fmt[i]; continue; }
         i++;
         bool f_dash = false, f_under = false, f_upper = false, f_swap = false;
@@ -1408,7 +1428,7 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
             char nb[16]; snprintf(nb, sizeof nb, "%09ld", nsec);   /* 9 digits */
             int wd = width >= 0 ? width : (spec == 'L' ? 3 : 9);
             __int128 x = srn;
-            for (int k = 0; k < wd && o + 1 < sizeof efmt; k++) {   /* truncate; past 9 digits from the exact rest */
+            for (int k = 0; k < wd && o + 1 < ecap; k++) {   /* truncate; past 9 digits from the exact rest */
                 if (k < 9) { efmt[o++] = nb[k]; continue; }
                 x *= 10; efmt[o++] = (char)('0' + (int)(x / srd)); x %= srd;
             }
@@ -1418,10 +1438,10 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
             const int nl = snprintf(nb, sizeof nb, "%llu", (unsigned long long)(sv < 0 ? -(uint64_t)sv : (uint64_t)sv));
             const int body = nl + (sv < 0 ? 1 : 0), wd = f_dash ? 0 : width;
             const char pad = f_pad ? f_pad : '0';
-            for (int k = body; pad == ' ' && k < wd && o + 1 < sizeof efmt; k++) efmt[o++] = ' ';
-            if (sv < 0 && o + 1 < sizeof efmt) efmt[o++] = '-';
-            for (int k = body; pad == '0' && k < wd && o + 1 < sizeof efmt; k++) efmt[o++] = '0';
-            for (int k = 0; k < nl && o + 1 < sizeof efmt; k++) efmt[o++] = nb[k];
+            for (int k = body; pad == ' ' && k < wd && o + 1 < ecap; k++) efmt[o++] = ' ';
+            if (sv < 0 && o + 1 < ecap) efmt[o++] = '-';
+            for (int k = body; pad == '0' && k < wd && o + 1 < ecap; k++) efmt[o++] = '0';
+            for (int k = 0; k < nl && o + 1 < ecap; k++) efmt[o++] = nb[k];
         } else if (spec == 'z') {                            /* %z / %:z / %::z, with Ruby's flags + width */
             const long ao = gmtoff < 0 ? -gmtoff : gmtoff;
             const int hh = (int)(ao/3600), mm = (int)((ao%3600)/60), ss = (int)(ao%60);
@@ -1432,44 +1452,46 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
              * sign (`%-_10z` → "      -000"). */
             const int rest = (ncolon >= 2) ? 6 : (ncolon == 1 ? 3 : 2);   /* chars after the hour */
             int hw = 2;
-            if (width >= 0) {
-                if (f_under) hw = 1;
-                else { hw = width - 1 - rest; if (hw < 2) hw = 2; }
+            if (f_under) {   /* the hour is blank-padded to two digits: ` -930`, `%_6z` → `  -930` */
+                hw = 1;
+                if (width < 3 + rest) width = 3 + rest;
+            } else if (width >= 0) { hw = width - 1 - rest; if (hw < 2) hw = 2; }
+            char hb[16], tb[16];
+            const int hn = snprintf(hb, sizeof hb, "%d", hh);
+            const int tn = ncolon >= 2 ? snprintf(tb, sizeof tb, ":%02d:%02d", mm, ss)
+                         : ncolon == 1 ? snprintf(tb, sizeof tb, ":%02d", mm) : snprintf(tb, sizeof tb, "%02d", mm);
+            const int hz = hw > hn ? hw - hn : 0;           /* the hour's leading zeros */
+            const int blen = hz + hn + tn;
+            const int pad = (width > blen + 1) ? width - blen - 1 : 0;
+            if (o + (size_t)(1 + pad + blen) + 32 < ecap) {
+                if (f_under) { for (int k = 0; k < pad; k++) efmt[o++] = ' '; efmt[o++] = sign; }
+                else { efmt[o++] = sign; for (int k = 0; k < pad; k++) efmt[o++] = '0'; }
+                for (int k = 0; k < hz; k++) efmt[o++] = '0';
+                memcpy(efmt + o, hb, (size_t)hn); o += (size_t)hn;
+                memcpy(efmt + o, tb, (size_t)tn); o += (size_t)tn;
             }
-            char body[40];
-            if (ncolon >= 2)      snprintf(body, sizeof body, "%0*d:%02d:%02d", hw, hh, mm, ss);
-            else if (ncolon == 1) snprintf(body, sizeof body, "%0*d:%02d", hw, hh, mm);
-            else                  snprintf(body, sizeof body, "%0*d%02d", hw, hh, mm);
-            char zb[64];
-            const int blen = (int)strlen(body);
-            int pad = (width > blen + 1) ? width - blen - 1 : 0;
-            char *w = zb;
-            if (f_under) { for (int k = 0; k < pad; k++) *w++ = ' '; *w++ = sign; }
-            else { *w++ = sign; for (int k = 0; k < pad; k++) *w++ = '0'; }
-            memcpy(w, body, (size_t)blen); w += blen; *w = '\0';
-            for (const char *p = zb; *p && o + 1 < sizeof efmt; p++) efmt[o++] = *p;
         } else if (spec == 'Z' && has_zname) {               /* the timezone object's own name */
-            for (const char *p = zbuf; *p && o + 1 < sizeof efmt; p++) efmt[o++] = *p;
+            for (const char *p = zbuf; *p && o + 1 < ecap; p++) efmt[o++] = *p;
         } else if (spec == 'v') {                            /* VMS date: " 3-FEB-2001" */
-            for (const char *p = "%e-%^b-"; *p && o + 1 < sizeof efmt; p++) efmt[o++] = *p;
+            for (const char *p = "%e-%^b-"; *p && o + 1 < ecap; p++) efmt[o++] = *p;
             char yb[24]; korb_year_str(yb, sizeof yb, (long)tm.tm_year + 1900, 4, 0, false);   /* width 4 with the sign */
-            for (const char *p = yb; *p && o + 1 < sizeof efmt; p++) efmt[o++] = *p;
+            for (const char *p = yb; *p && o + 1 < ecap; p++) efmt[o++] = *p;
         } else if ((spec == 'F' || spec == 'c') && width < 0) {   /* composites that contain %Y */
             char yb[24]; korb_year_str(yb, sizeof yb, (long)tm.tm_year + 1900, -1, 0, false);
             const char *const pre = spec == 'F' ? "" : f_upper ? "%^a %^b %e %H:%M:%S " : "%a %b %e %H:%M:%S ";
             const char *const post = spec == 'F' ? "-%m-%d" : "";
-            for (const char *p = pre; *p && o + 1 < sizeof efmt; p++) efmt[o++] = *p;
-            for (const char *p = yb; *p && o + 1 < sizeof efmt; p++) efmt[o++] = *p;
-            for (const char *p = post; *p && o + 1 < sizeof efmt; p++) efmt[o++] = *p;
+            for (const char *p = pre; *p && o + 1 < ecap; p++) efmt[o++] = *p;
+            for (const char *p = yb; *p && o + 1 < ecap; p++) efmt[o++] = *p;
+            for (const char *p = post; *p && o + 1 < ecap; p++) efmt[o++] = *p;
         } else if (spec == 'Y') {
-            char yb[40]; korb_year_str(yb, sizeof yb, (long)tm.tm_year + 1900, width, f_pad, f_dash);
-            for (const char *p = yb; *p && o + 1 < sizeof efmt; p++) efmt[o++] = *p;
+            korb_year_str(efmt + o, ecap - o, (long)tm.tm_year + 1900, width, f_pad, f_dash);   /* a width may be wide (%3000Y) */
+            o += strlen(efmt + o);
         } else {
             /* Re-emit with only the EFFECTIVE flags: `-` (no padding) wins over
              * any pad flag, otherwise the last of `_` / `0` decides.  glibc
              * applies repeated flags differently from Ruby, so normalising here
              * is what makes "%0-^5h" and "%_010h" agree with CRuby. */
-            if (o + 8 < sizeof efmt) {
+            if (o + 8 < ecap) {
                 efmt[o++] = '%';
                 if (f_dash)          efmt[o++] = '-';
                 else if (f_pad == ' ') efmt[o++] = '_';
@@ -1481,15 +1503,28 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
                 /* Ruby pads the year forms to 4 digits by default; glibc does not. */
                 int w = width;
                 if (w < 0 && !f_dash && f_pad != ' ' && (fmt[i] == 'Y' || fmt[i] == 'G')) w = 4;
-                if (w >= 0 && !f_dash) o += (uint32_t)snprintf(efmt + o, sizeof efmt - o, "%d", w);
-                if (o + 1 < sizeof efmt) efmt[o++] = fmt[i];
+                if (w >= 0 && !f_dash) o += (uint32_t)snprintf(efmt + o, ecap - o, "%d", w);
+                if (o + 1 < ecap) efmt[o++] = fmt[i];
             }
         }
     }
     efmt[o] = 0;
-    char out[1024];
-    const size_t n = strftime(out, sizeof out, efmt, &tm);
-    return korb_str_new(c, slots, out, (uint32_t)n);
+    free(fmt);
+    /* strftime(3) answers 0 both for "did not fit" and for an empty result: grow until it fits or the limit */
+    size_t ocap = o * 4 + 1024, n = 0;
+    char *out = NULL;
+    for (;;) {
+        char *const nb = realloc(out, ocap);
+        if (!nb) { fprintf(stderr, "koruby_precise: out of memory (strftime)\n"); abort(); }
+        out = nb;
+        n = strftime(out, ocap, efmt, &tm);
+        if (n > 0 || efmt[0] == '\0' || ocap > limit + 1024) break;
+        ocap *= 2;
+    }
+    free(efmt);
+    RESULT r = korb_str_new(c, slots, out, (uint32_t)n);
+    free(out);
+    return r;
 }
 /* asctime / ctime → the fixed C-locale "Www Mmm dd hh:mm:ss yyyy" form (day
  * space-padded to width 2, no trailing newline).  ctime is the local-time view. */
