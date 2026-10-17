@@ -74,6 +74,23 @@ static RESULT korb_re_check_enc(CTX *c, korb_value *slots, korb_value re, korb_v
             return korb_re_raise_enc_mismatch(c, slots, renc, senc);
     } else if ((VAL2RE(re)->flags & 128u) && senc != KORB_ENC_BINARY &&
                !korb_str_ascii_only_p(c->vm, subj)) {
+        bool high = false;                                /* a raw high byte, or a \xHH escape >= 0x80: fixed BINARY (CRuby) */
+        if (KORB_STRING_P(VAL2RE(re)->source)) {
+            const KorbString *const ss = VAL2STR(VAL2RE(re)->source);
+            const unsigned char *const sp = (const unsigned char *)korb_str_ptr(ss);
+            for (uint32_t i = 0; i < ss->len && !high; i++) {
+                if (sp[i] >= 0x80) high = true;
+                else if (sp[i] == '\\' && i + 1 < ss->len) {
+                    if (sp[i + 1] == 'x' && i + 2 < ss->len && isxdigit(sp[i + 2])) {
+                        int v = isdigit(sp[i + 2]) ? sp[i + 2] - '0' : (sp[i + 2] | 0x20) - 'a' + 10;
+                        if (i + 3 < ss->len && isxdigit(sp[i + 3])) v = v * 16 + (isdigit(sp[i + 3]) ? sp[i + 3] - '0' : (sp[i + 3] | 0x20) - 'a' + 10);
+                        high = v >= 0x80;
+                    }
+                    i++;                                  /* skip the escaped character */
+                }
+            }
+        }
+        if (high) return korb_re_raise_enc_mismatch(c, slots, KORB_ENC_BINARY, senc);
         korb_warn(c, slots, "historical binary regexp match /.../n against %s string",
                   korb_enc_idx_name(c->vm, senc));
     }
