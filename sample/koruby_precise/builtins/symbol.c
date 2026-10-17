@@ -296,8 +296,19 @@ static RESULT korb_m_obj_remove_ivar(CTX *c, korb_value *slots, korb_ref self, k
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     bool found;                                       /* true-remove from the shape / side hash */
     const korb_value old = korb_ivar_remove(c, KORB_REF_GET(self), sym, &found);
-    if (!found)
-        return korb_raise(c, slots, KORB_E_NAME, 0, "instance variable %s not defined", korb_sym_name(c->vm, SYM2ID(sym)));
+    if (!found) {                                     /* NameError#receiver / #name (CRuby) */
+        slots[0] = KORB_REF_GET(self);
+        RESULT r = korb_raise(c, slots + 1, KORB_E_NAME, 0, "instance variable %s not defined", korb_sym_name(c->vm, SYM2ID(sym)));
+        if (LIKELY(KORB_EXC_P(r.value))) {
+            slots[1] = r.value;
+            korb_ref eref = KORB_REF_AT(&slots[1]);
+            korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(c->vm, "@__name", 7)), sym);
+            korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(c->vm, "@__has_recv", 11)), KORB_TRUE);
+            korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(c->vm, "@__receiver", 11)), slots[0]);
+            r.value = KORB_REF_GET(eref);
+        }
+        return r;
+    }
     return RESULT_OK(old);
 }
 /* Object#instance_variables → [:@a, :@b, ...] in definition order. */

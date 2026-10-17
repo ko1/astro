@@ -586,13 +586,20 @@ static RESULT korb_m_obj_inspect(CTX *c, korb_value *slots, korb_ref self, korb_
         if (cyc) {
             fputs(" ...", ms);                               /* already being inspected → recursion marker */
         } else {
-            ((AroObjectHeader *)(uintptr_t)v0)->flags |= KORB_FL_JOIN_VISITING;
+            /* the values as they are now: an element's #inspect may remove the others (CRuby iterates a copy) */
+            const RESULT ar = korb_ary_new(c, slots + 1, n);
+            if (UNLIKELY(ar.state != KORB_NORMAL)) { fclose(ms); free(buf); return ar; }
+            slots[1] = ar.value;
+            for (uint32_t i = 0; i < n; i++) {
+                const RESULT pr = korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[1]), korb_ivar_get(c, slots[0], ID2SYM(syms[i])));
+                if (UNLIKELY(pr.state != KORB_NORMAL)) { fclose(ms); free(buf); return pr; }
+            }
+            ((AroObjectHeader *)(uintptr_t)slots[0])->flags |= KORB_FL_JOIN_VISITING;
             for (uint32_t i = 0; i < n; i++) {
                 fputs(i == 0 ? " " : ", ", ms);
                 fputs(korb_sym_name(c->vm, syms[i]), ms); fputc('=', ms);
-                /* by name, not by index: the hook may reorder / omit.  slots[0] is
-                 * re-read because the element dispatch below moves it. */
-                korb_fprint_inspect_d(c, slots + 2, ms, korb_ivar_get(c, slots[0], ID2SYM(syms[i])), 1);
+                /* slots[1] is re-read each step: the element dispatch below moves it */
+                korb_fprint_inspect_d(c, slots + 2, ms, korb_ary_ptr(VAL2ARY(slots[1]))[i], 1);
             }
             ((AroObjectHeader *)(uintptr_t)slots[0])->flags &= ~KORB_FL_JOIN_VISITING;
         }

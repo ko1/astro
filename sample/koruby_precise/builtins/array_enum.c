@@ -1847,8 +1847,10 @@ static RESULT korb_m_num_step(CTX *c, korb_value *slots, korb_ref self, korb_sli
         }
         return korb_arithseq_new(c, slots, KORB_REF_GET(self), limv0, stepv0, (uint8_t)((kw || na >= 2) ? 2 : na), 0);
     }
-    if (!numeric_step)
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step requires numeric arguments");
+    if (na >= 2 && KORB_SLICE_GET(a, 1) == KORB_NIL && kwstep == KORB_NIL)   /* a positional nil step (`by: nil` is fine) */
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "step must be numeric");
+    if (!numeric_step)                                /* CRuby asks `step < 0` through <=> */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "comparison of %s with 0 failed: comparator returned nil", korb_coerce_name(c, stepv0));
     korb_value selfv = KORB_REF_GET(self);
     korb_value limv = limv0;
     korb_value stepv = (stepv0 == KORB_NIL) ? LONG2FIX(1) : stepv0;   /* nil step ⇒ 1 for iteration */

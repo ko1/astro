@@ -88,7 +88,8 @@ static RESULT korb_m_flt_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slic
 }
 /* An integer-valued double → Fixnum, or Bignum when it exceeds the Fixnum range. */
 static RESULT korb_flt_int_result(CTX *c, korb_value *slots, double t) {
-    if (LIKELY(t >= (double)FIXNUM_MIN && t <= (double)FIXNUM_MAX)) return RESULT_OK(LONG2FIX((korb_sword_t)t));
+    /* [-2^62, 2^62): (double)FIXNUM_MAX rounds UP to 2^62, so `<=` it would wrap 2^62 into a negative Fixnum */
+    if (LIKELY(t >= -4611686018427387904.0 && t < 4611686018427387904.0)) return RESULT_OK(LONG2FIX((korb_sword_t)t));
     korb_mp_t z; korb_mp_init(z); korb_mp_set_d(z, t);            /* t is already integer-valued (floor/ceil/round/trunc) */
     RESULT r = korb_big_from_mpz(c, slots, z);
     korb_mp_clear(z);
@@ -131,11 +132,23 @@ static int korb_round_half_v(CTX *c, korb_slice a, uint32_t *npos, korb_value *b
     return 0;
 }
 static int korb_round_half(CTX *c, korb_slice a, uint32_t *npos) { korb_value bad; return korb_round_half_v(c, a, npos, &bad); }
+/* "invalid rounding mode: xxx" — CRuby's "% "PRIsVALUE: a String/Symbol shown as its inspect without the quotes ("\\0xxx"),
+ * anything else as its inspect ("Object") */
+static RESULT korb_raise_bad_rounding(CTX *c, korb_value *slots, korb_value bad) {
+    char *buf = NULL; size_t sz = 0;
+    FILE *const ms = open_memstream(&buf, &sz);
+    if (!ms) { fprintf(stderr, "koruby_precise: open_memstream failed\n"); abort(); }
+    if (SYMBOL_P(bad)) bad = UNWRAP(korb_str_new(c, slots, korb_sym_name(c->vm, SYM2ID(bad)), (uint32_t)strlen(korb_sym_name(c->vm, SYM2ID(bad)))));
+    korb_fprint_inspect(c, ms, bad);
+    fclose(ms);
+    const bool q = KORB_STRING_P(bad) && sz >= 2 && buf[0] == '"' && buf[sz - 1] == '"';
+    const RESULT r = korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid rounding mode: %.*s", (int)(q ? sz - 2 : sz), q ? buf + 1 : buf);
+    free(buf);
+    return r;
+}
 #define KORB_ROUND_CHECK_HALF(c, slots, a, npos) do { \
     korb_value _bad; (void)korb_round_half_v((c), (a), (npos), &_bad); \
-    if (UNLIKELY(_bad != KORB_NIL)) return korb_raise((c), (slots), KORB_E_ARGUMENT, 0, "invalid rounding mode: %s", \
-        SYMBOL_P(_bad) ? korb_sym_name((c)->vm, SYM2ID(_bad))                                  \
-        : (KORB_STRING_P(_bad) ? korb_str_ptr(VAL2STR(_bad)) : korb_type_name(_bad))); \
+    if (UNLIKELY(_bad != KORB_NIL)) return korb_raise_bad_rounding((c), (slots), _bad); \
 } while (0)
 /* CRuby's round_half_up / _down / _even (numeric.c): x * s rounded, then corrected
  * by the decimal the result stands for, so 1.005.round(2) is 1.01 and a value just
@@ -203,8 +216,12 @@ static RESULT korb_m_int_ceil(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static RESULT korb_flt_round_to(CTX *c, korb_value *slots, double d, int kind, korb_slice a) {
     uint32_t npos; const int half = korb_round_half(c, a, &npos); KORB_ROUND_CHECK_HALF(c, slots, a, &npos);
     korb_sword_t ndig = 0;
-    if (npos >= 1) {
-        if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &ndig))) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
+    if (npos >= 1 && UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &ndig))) {
+        korb_value dv = KORB_SLICE_GET(a, 0);
+        if (KORB_STRING_P(dv) || dv == KORB_NIL || !AROH_IS_GC_OBJECT(dv)) return korb_raise_no_int(c, slots, dv);
+        const RESULT cr = korb_coerce_to_int(c, slots, &dv);   /* an object with #to_int (CRuby's NUM2INT) */
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (!korb_to_index(dv, &ndig)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
     }
     if (ndig <= 0 && UNLIKELY(!isfinite(d)))                    /* Inf/NaN → Integer-returning form is out of domain */
         return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, isnan(d) ? "NaN" : (d < 0 ? "-Infinity" : "Infinity"));
