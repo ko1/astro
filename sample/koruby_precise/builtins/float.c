@@ -309,6 +309,7 @@ static RESULT korb_m_flt_remainder(CTX *c, korb_value *slots, korb_ref self, kor
      * of self and o differ.  This reconstruction (not a plain fmod) reproduces
      * CRuby's exact rounding, e.g. 0.333.remainder(-1) == 0.33299999999999996. */
     const double x = SELF_FLT;
+    if (isinf(o) && isfinite(x)) return korb_float_new(c, slots, x);   /* x.remainder(±Infinity) is x (CRuby) */
     double z = fmod(x, o);
     if (z != 0.0 && ((z < 0) != (o < 0))) z += o;             /* → floored mod */
     if (z != 0.0 && ((x < 0) != (o < 0))) z -= o;             /* differ-sign adjust back to dividend-signed */

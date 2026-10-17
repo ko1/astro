@@ -727,6 +727,18 @@ end
 # ArithmeticSequence is only ever produced by Numeric#step / Range#step /
 # Range#% — CRuby gives it neither an allocator nor .new.
 class Enumerator::ArithmeticSequence
+  # Enumerator's own iterators (CRuby's ArithmeticSequence is an Enumerator subclass)
+  def with_index(offset = 0, &b)
+    return to_enum(:with_index, offset) { size } unless b
+    offset = offset.nil? ? 0 : Integer(offset)
+    each_with_index { |x, i| b.call(x, i + offset) }
+    self
+  end
+  def with_object(memo, &b)
+    return to_enum(:with_object, memo) { size } unless b
+    each { |x| b.call(x, memo) }
+    memo
+  end
   class << self
     def new(*); raise NoMethodError, "undefined method 'new' for class Enumerator::ArithmeticSequence"; end
     def allocate; raise TypeError, "allocator undefined for Enumerator::ArithmeticSequence"; end

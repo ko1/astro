@@ -203,8 +203,11 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value *slots, korb_ref self, korb_s
     return RESULT_OK(KORB_REF_GET(dst));
 }
 static RESULT korb_m_aseq_last(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)a;
     slots[0] = UNWRAP(korb_aseq_to_array(c, slots, self));
+    if (KORB_SLICE_LEN(a) >= 1) {                      /* last(n): an Array, as Array#last(n) */
+        slots[1] = KORB_SLICE_GET(a, 0);
+        return korb_send(c, slots + 2, korb_intern_lit(c->vm, "last", 4), 0, 1);
+    }
     const KorbArray *d = VAL2ARY(slots[0]);
     return RESULT_OK(d->len ? korb_ary_ptr(d)[d->len - 1] : KORB_NIL);
 }
