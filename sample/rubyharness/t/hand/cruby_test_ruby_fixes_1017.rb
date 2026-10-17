@@ -219,3 +219,34 @@ t { sprintf("%*c", 2147483647, 0x80) }
 t { sprintf("%<location>s", Hash.new { |h, k| k.to_s }) }
 t { [sprintf("%c".encode("US-ASCII"), 0x80).encoding, sprintf("%c", 0x3042).encoding] }
 t { [4.9e-324, 2.2250738585072009e-308, 1.9999999, 1.5].map { |v| [sprintf("%a", v), sprintf("%.3a", v), sprintf("%.0a", v), sprintf("%20a", v)] } }
+
+# Module (test_module): an include into an already-included module adds nothing twice, what a prepended module
+# includes dedups like an include, Module#< sees a module prepended into an included one, const_get follows the
+# ancestry (a prepended module first), name checks (@@ / attr / const paths), a frozen class's constant visibility
+t {
+  m1 = Module.new { def foo = [:m1] + super }
+  m2 = Module.new { def foo = [:m2] + super }
+  c = Class.new { def foo = [:c] }
+  sc = Class.new(c) { include m2; def foo = [:sc] + super }
+  o = sc.new
+  sc.prepend m1
+  a = o.foo
+  m1.include m2
+  [a, o.foo]
+}
+t { a = Module.new; b = Module.new { prepend a }; c = Class.new { include b }; [c < b, c < a] }
+t { c = Class.new { const_set(:C, :c) }; m = Module.new { const_set(:C, :m) }; c.prepend m; sc = Class.new(c); [c.const_get(:C), sc.const_get(:C), sc::C] }
+ncls = Class.new
+t { ncls.class_variable_defined?(:"@@") }
+t { ncls.class_variable_set(:"@@1", 1) }
+t { ncls.class_eval { attr :"foo=" } }
+t { ncls.class_eval { attr_reader :"$foo" } }
+t { ncls.class_eval { attr_accessor :"あ$" } }
+t { ncls.class_eval { attr_reader :foo? } }
+t { ncls.class_eval { attr_reader :Foo, :_x, :"é" } }
+t { Object.const_get("String::") }
+t { Object.const_get("Math::PI::Foo") }
+t { Object.const_defined?("Math::PI::Foo") }
+t { Object.const_source_location("Math::PI::Foo") }
+t { [Object.const_defined?("Comparable::String"), Object.const_defined?("Kernel::Integer"), Comparable.const_defined?("String"), Object.const_defined?("Object::String")] }
+t { (Class.new { const_set(:A, 1) }.freeze.private_constant(:A) rescue $!.class) }

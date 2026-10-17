@@ -2811,8 +2811,16 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
                  : !strcmp(nm, "attr_accessor") ? 2 : -1;
         if (mode >= 0) {
             bool all_syms = true;
-            for (size_t i = 0; i < argc; i++)
+            for (size_t i = 0; i < argc && all_syms; i++) {
                 if (!PM_NODE_TYPE_P(args->arguments.nodes[i], PM_SYMBOL_NODE)) { all_syms = false; break; }
+                /* a name that is no local / constant identifier (`:"$foo"`, `:foo?`) takes the C method, which raises */
+                const pm_string_t *const us = &((const pm_symbol_node_t *)args->arguments.nodes[i])->unescaped;
+                const unsigned char *const sp = (const unsigned char *)pm_string_source(us);
+                const size_t sl = pm_string_length(us);
+                if (sl == 0 || (sp[0] >= '0' && sp[0] <= '9')) all_syms = false;
+                for (size_t k = 0; k < sl && all_syms; k++)
+                    if (!(sp[k] >= 0x80 || sp[k] == '_' || (sp[k] >= '0' && sp[k] <= '9') || ((sp[k] | 0x20) >= 'a' && (sp[k] | 0x20) <= 'z'))) all_syms = false;
+            }
             if (all_syms) {
                 uint32_t count = (uint32_t)argc * (mode == 2 ? 2u : 1u);
                 struct korb_attr_desc *descs = malloc(sizeof(*descs) * count);

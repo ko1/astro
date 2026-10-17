@@ -1283,6 +1283,13 @@ static RESULT korb_m_catch(CTX *c, korb_value *slots, korb_ref self, korb_slice 
  * the parser can't desugar at parse time; self is the class). */
 /* Define reader/writer accessors for a[0..n). Names may be Symbol/String, or a
  * #to_str-coercible object (TypeError otherwise). cls is kept rooted in slots[0]. */
+/* An identifier after the sigil(s): a letter, `_` or non-ASCII, then those or digits (CRuby's rb_is_*_name) */
+static bool korb_ident_name_p(const unsigned char *p, uint32_t n) {
+    if (n == 0 || (p[0] >= '0' && p[0] <= '9')) return false;
+    for (uint32_t i = 0; i < n; i++)
+        if (!(p[i] >= 0x80 || p[i] == '_' || isalnum(p[i]))) return false;
+    return true;
+}
 static RESULT korb_m_class_attr_n(CTX *c, korb_value *slots, korb_ref self, korb_slice a, uint32_t n, int reader, int writer) {
     struct korb_vm *const vm = c->vm;
     slots[0] = KORB_REF_GET(self);                          /* cls (rooted) */
@@ -1311,6 +1318,8 @@ static RESULT korb_m_class_attr_n(CTX *c, korb_value *slots, korb_ref self, korb
         }
         if (KORB_STRING_P(sym)) sym = ID2SYM(korb_intern_enc(vm, korb_str_ptr(VAL2STR(sym)), VAL2STR(sym)->len, KORB_STR_ENC(sym)));
         const char *nm = korb_sym_name(vm, SYM2ID(sym));
+        if (UNLIKELY(!korb_ident_name_p((const unsigned char *)nm, vm->sym_lens[SYM2ID(sym)])))   /* a local or constant name (CRuby) */
+            return korb_raise(c, slots + 2, KORB_E_NAME, 0, "invalid attribute name '%s'", nm);
         char buf[256]; snprintf(buf, sizeof buf, "@%s", nm); uint32_t ivar = korb_intern(vm, buf, strlen(buf));
         if (reader) { const uint32_t rid = korb_intern(vm, nm, strlen(nm)); KORB_ATTR_DEF(rid, 0); CHECK(korb_ary_push_val(c, slots + 2, res, ID2SYM(rid))); CHECK(korb_fire_method_added(c, slots + 2, slots[0], rid)); }
         if (writer) { snprintf(buf, sizeof buf, "%s=", nm); const uint32_t wid = korb_intern(vm, buf, strlen(buf)); KORB_ATTR_DEF(wid, 1); CHECK(korb_ary_push_val(c, slots + 2, res, ID2SYM(wid))); CHECK(korb_fire_method_added(c, slots + 2, slots[0], wid)); }
@@ -2041,24 +2050,8 @@ static RESULT korb_m_class_public_imethods(CTX *c, korb_value *slots, korb_ref s
 static RESULT korb_m_class_private_imethods(CTX *c, korb_value *slots, korb_ref self, korb_slice a)   { return korb_collect_imethods_own(c, slots, KORB_REF_GET(self), a, (1u<<1)); }
 static RESULT korb_m_class_protected_imethods(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_collect_imethods_own(c, slots, KORB_REF_GET(self), a, (1u<<2)); }
 /* true if `sub` is `sup` or has `sup` among its ancestors (class chain + modules). */
-static bool korb_class_is_descendant(korb_value sub, korb_value sup) {
-    korb_value cls = sub;
-    while (KORB_CLASS_P(cls)) {
-        if (cls == sup) return true;
-        korb_value pre = VAL2CLASS(cls)->prepended;
-        if (pre != KORB_NIL) {
-            const KorbArray *pa = VAL2ARY(pre);
-            for (uint32_t j = 0; j < pa->len; j++) if (korb_ary_ptr(pa)[j] == sup) return true;
-        }
-        korb_value inc = VAL2CLASS(cls)->included;
-        if (inc != KORB_NIL) {
-            const KorbArray *ia = VAL2ARY(inc);
-            for (uint32_t j = 0; j < ia->len; j++) if (korb_ary_ptr(ia)[j] == sup) return true;
-        }
-        cls = VAL2CLASS(cls)->superclass;
-    }
-    return false;
-}
+/* a module prepended into an included module counts too (`c < a` where c includes b, b prepends a) */
+static bool korb_class_is_descendant(korb_value sub, korb_value sup) { return korb_class_has_ancestor(sub, sup); }
 /* Module#< <= > >= : class/module hierarchy comparison (nil if unrelated).
  * rel: 0 '<', 1 '<=', 2 '>', 3 '>='. */
 static RESULT korb_class_cmp_rel(CTX *c, korb_value *slots, korb_ref self, korb_slice a, int rel) {
@@ -2292,7 +2285,8 @@ static RESULT korb_m_class_const_set(CTX *c, korb_value *slots, korb_ref self, k
  * #name (the given name verbatim) and #receiver (self) attached. */
 static RESULT korb_cvar_name_check(CTX *c, korb_value *slots, uint32_t id, korb_value self, korb_value orig_name) {
     const char *const nm = korb_sym_name(c->vm, id);
-    if (LIKELY(nm[0] == '@' && nm[1] == '@')) return RESULT_OK(KORB_NIL);
+    if (LIKELY(nm[0] == '@' && nm[1] == '@' && korb_ident_name_p((const unsigned char *)nm + 2, c->vm->sym_lens[id] - 2)))
+        return RESULT_OK(KORB_NIL);
     slots[0] = self; slots[1] = orig_name;
     RESULT ne = korb_raise(c, slots + 2, KORB_E_NAME, 0, "'%s' is not allowed as a class variable name", nm);
     if (LIKELY(KORB_EXC_P(ne.value))) {
@@ -2648,6 +2642,11 @@ static RESULT korb_m_mod_const_source_location(CTX *c, korb_value *slots, korb_r
             if (six == UINT32_MAX) return RESULT_OK(KORB_NIL);
             scope = vm->const_vals[six];
             nm += sep + 2; nlen -= sep + 2;
+            if (UNLIKELY(!KORB_CLASS_P(scope))) {         /* `Math::PI::Foo` (CRuby) */
+                const char *const whole = SYMBOL_P(name) ? korb_sym_name(vm, SYM2ID(name)) : korb_str_ptr(VAL2STR(name));
+                const int wl = SYMBOL_P(name) ? (int)strlen(whole) : (int)VAL2STR(name)->len;
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "%.*s does not refer to class/module", wl, whole);
+            }
         }
     }
     if (UNLIKELY(!korb_valid_const_name(nm, nlen)))
@@ -2792,19 +2791,17 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
         if (is_sym) q = end;                                             /* atomic: whole Symbol is one component */
         else while (q < end && !(q[0] == ':' && q + 1 < end && q[1] == ':')) q++;
         const uint32_t clen = (uint32_t)(q - p);
-        if (UNLIKELY(!korb_valid_const_name(p, clen)))
+        if (UNLIKELY(!korb_valid_const_name(p, clen) || (q < end && q + 2 >= end)))   /* `String::`: nothing after the last `::` */
             return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), buf, (uint32_t)strlen(buf));
+        if (UNLIKELY(!first && !KORB_CLASS_P(owner)))      /* `Math::PI::Foo` */
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "%s does not refer to class/module", buf);
         const uint32_t cid = is_sym ? SYM2ID(name) : korb_intern_enc(vm, p, clen, nenc);   /* a name keeps its encoding */
         uint32_t idx = UINT32_MAX;
         if (KORB_CLASS_P(owner)) {
-            if (inherit) for (korb_value o = owner; KORB_CLASS_P(o) && idx == UINT32_MAX; o = VAL2CLASS(o)->superclass) {
-                             idx = korb_const_index_owned(vm, cid, o);
-                             const korb_value inc = VAL2CLASS(o)->included;   /* also search included modules */
-                             if (idx == UINT32_MAX && inc != KORB_NIL)
-                                 for (int32_t j = (int32_t)VAL2ARY(inc)->len - 1; j >= 0 && idx == UINT32_MAX; j--)
-                                     if (KORB_CLASS_P(korb_ary_ptr(VAL2ARY(inc))[j]))
-                                         idx = korb_const_index_owned(vm, cid, korb_ary_ptr(VAL2ARY(inc))[j]);
-                         }
+            if (inherit) {   /* the receiver's own first, then the ancestry in order (a superclass's prepended module before it) */
+                idx = korb_const_index_owned(vm, cid, owner);
+                if (idx == UINT32_MAX) idx = korb_const_in_ancestry(vm, owner, cid);
+            }
             else         idx = korb_const_index_owned(vm, cid, owner);
         }
         /* being autoloaded by another thread: not there yet — wait in the require below */
@@ -2925,9 +2922,11 @@ static RESULT korb_mod_const_vis(CTX *c, korb_value *slots, korb_ref self, korb_
     return RESULT_OK(owner);
 }
 static RESULT korb_m_mod_private_constant(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (KORB_SLICE_LEN(a) > 0) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* a frozen class's constants keep their visibility */
     return korb_mod_const_vis(c, slots, self, a, true);
 }
 static RESULT korb_m_mod_public_constant(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (KORB_SLICE_LEN(a) > 0) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     return korb_mod_const_vis(c, slots, self, a, false);
 }
 /* Is `id` a constant of `owner` — its own table, then (with inherit) the whole
@@ -3010,8 +3009,14 @@ static RESULT korb_m_class_const_defined(CTX *c, korb_value *slots, korb_ref sel
                 return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), p + seg, (uint32_t)(i - seg));
             const uint32_t sid = korb_intern_enc(vm, p + seg, i - seg, nenc);
             korb_value val = KORB_NIL;
+            if (seg > 0 && !KORB_CLASS_P(slots[0]))       /* `Math::PI::Foo` */
+                return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "%.*s does not refer to class/module", (int)whole_len, nbuf);
             const korb_value owner = korb_autoload_owner(c, slots[0], sid, inherit);
-            if (owner != KORB_NIL) {
+            if (owner == KORB_NIL && seg > 0) {           /* an inner segment never reaches Object's own (rb_const_defined_from) */
+                const uint32_t ix = inherit ? korb_const_in_ancestry_scoped(vm, slots[0], sid) : korb_const_index_owned(vm, sid, slots[0]);
+                if (ix == UINT32_MAX) return RESULT_OK(KORB_FALSE);
+                val = vm->const_vals[ix];
+            } else if (owner != KORB_NIL) {
                 if (i == len) return RESULT_OK(KORB_TRUE);   /* the last segment: pending counts, nothing runs */
                 slots[1] = owner; slots[2] = ID2SYM(sid);   /* an inner segment: CRuby resolves it, which loads it */
                 const RESULT gr = korb_send(c, slots + 3, korb_intern_lit(vm, "const_get", 9), 0, 1);

@@ -8848,7 +8848,8 @@ korb_linearize_seg(korb_value klass, korb_value *buf, uint8_t *pre, int n, int m
         const int start = n;
         const KorbArray *const ia = VAL2ARY(k->included);
         for (int32_t j = (int32_t)ia->len - 1; j >= 0; j--) {
-            n = korb_linearize_seg(korb_ary_ptr(ia)[j], buf, pre, n, max, depth + 1, in_prep);
+            /* what a prepended module INCLUDES is an include like any other (only the prepended one is a fresh iclass) */
+            n = korb_linearize_seg(korb_ary_ptr(ia)[j], buf, pre, n, max, depth + 1, 0);
             /* include lists are flattened, so each child re-expands the ones after it: dedup as we
              * go (keep-last composes) or a chain of 8 nested includes fills the 256-entry buffer */
             n = start + korb_mro_dedup_pre(buf + start, pre + start, n - start);
