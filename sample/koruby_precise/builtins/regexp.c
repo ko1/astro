@@ -1472,18 +1472,23 @@ korb_re_start_char(CTX *c, korb_value subj, korb_value posv, long *out)
     return true;
 }
 static RESULT korb_m_str_match(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..2)");
     korb_value subj;
     if (UNWRAP(korb_re_subject(c, slots, KORB_REF_GET(self), &subj)) != KORB_TRUE) return RESULT_OK(KORB_NIL);
     slots[0] = subj; korb_value re; RESULT cr = korb_re_coerce_pat(c, slots + 1, KORB_SLICE_GET(a, 0), &re);
     if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
     slots[1] = re;
     if (UNLIKELY(KORB_REGEXP_P(KORB_SLICE_GET(a, 0)) && !korb_exact_class_p(c, re, KORB_C_REGEXP))) {
-        /* CRuby delegates to pattern.match(self[, pos]), so a subclass override is honoured */
-        const uint32_t argc = KORB_SLICE_LEN(a) >= 2 ? 2 : 1;
+        /* CRuby delegates to pattern.match(self, *rest), so a subclass override is honoured; the block gets its result */
+        const uint32_t argc = KORB_SLICE_LEN(a);
         slots[2] = re; slots[3] = KORB_REF_GET(self);
-        if (argc == 2) slots[4] = KORB_SLICE_GET(a, 1);
-        return korb_send_impl(c, slots + 3 + argc, korb_intern_lit(c->vm, "match", 5), 0, argc, block, def_env, cself);
+        for (uint32_t i = 1; i < argc; i++) slots[3 + i] = KORB_SLICE_GET(a, i);
+        slots[2] = UNWRAP(korb_send_impl(c, slots + 3 + argc, korb_intern_lit(c->vm, "match", 5), 0, argc, NULL, NULL, NULL));
+        if (block != NULL && slots[2] != KORB_NIL) return korb_block_yield(c, slots + 3, block, def_env, &slots[2], 1, cself);
+        return RESULT_OK(slots[2]);
     }
+    if (UNLIKELY(KORB_SLICE_LEN(a) > 2))   /* Regexp#match's own arity */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", (unsigned)KORB_SLICE_LEN(a));
     long startc = 0;
     if (KORB_SLICE_LEN(a) >= 2 && !korb_re_start_char(c, slots[0], KORB_SLICE_GET(a, 1), &startc))
         { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }   /* out of range → no match */
@@ -1768,6 +1773,10 @@ RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, 
             if (in_place && UNLIKELY(VAL2STR(slots[0])->len != sn)) {   /* the block resized self under us */
                 free(src); korb_bb_free(ms);
                 return korb_raise(c, slots + 4, KORB_E_RUNTIME, 0, "string modified");
+            }
+            if (in_place && UNLIKELY(((const AroObjectHeader *)(uintptr_t)slots[0])->flags & KORB_FL_FROZEN)) {   /* the block froze self */
+                free(src); korb_bb_free(ms);
+                KORB_CHECK_FROZEN(c, slots + 4, slots[0]);
             }
             slots[4] = yr.value;
             if (KORB_STRING_P(slots[4]) && !renc_bad && !korb_str_enc_fold(c->vm, &renc, &rasc, slots[4]))

@@ -1026,6 +1026,12 @@ module Marshal
         ivars.each { |name, val| IVAR_SET.bind_call(obj, name, val) if name.start_with?("@") }
         return obj
       end
+      if klass.equal?(Rational) || klass.equal?(Complex)   # the pre-1.9.3 ivar form (CRuby's compat loader)
+        ivars = {}
+        _rlong(st).times { name = _read0(st); ivars[name] = _read(st) }
+        return st[:objs][idx] = klass.equal?(Rational) ? Rational(ivars[:@numerator], ivars[:@denominator])
+                                                       : Complex.rect(ivars[:@real], ivars[:@image])
+      end
       if klass && !(klass <= Exception) && !(klass <= Set)
         # a plain object exists before its ivars, so a back-reference inside
         # them (o.@a = [o]) finds it (CRuby allocates, then reads the ivars)

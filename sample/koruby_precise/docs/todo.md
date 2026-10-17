@@ -19,6 +19,11 @@
   元のクラス側を引き直す。koruby は定義をその時点で写すだけなので、後から親で再定義・prepend・remove した変化に追従しない
   （test_refinement の *_zsuper_refinement_method_* 13 件）。可視性コピー（vis_clone）の refresh も refinement には届かない。
 - ARGF: dup した ARGF とのストリーム共有、rewind / `$.=` と lineno の相互作用、ARGF への puts / print（inplace）。
+- Rational: `Rational(2, "1e-99999999999999999999")` は CRuby では文字列側が Float 0.0 になり `2 / 0.0` で Infinity（koruby は ZeroDivisionError）。
+  指数が 2^28〜2^32 の `Rational("1e300000000")` は koruby が Integer#** と同じ上限で "exponent is too large"（CRuby は計算する、数秒〜数分）。
+  `RationalSub.convert(1)` と派生クラスを保つ演算（test_ratsub）、`Rational#coerce` 周りは未着手。
+- String#hash がエンコーディングを混ぜない（CRuby は非 ASCII のとき encoding index を混ぜる。`"\x80".b.hash ^ "\x80".hash` が文字ごとに違う、test_hash）。
+  Hash のキー計算の本道なので、計測してから入れる。
 
 ## 見送り: -str が frozen な受け手を自分自身でプールに入れない (2026-10-17)
 CRuby は全文字列リテラルの中身をコンパイル時に fstring にするので、`-("x#{rand}".freeze)` は受け手そのものを返し、
@@ -32,11 +37,6 @@ koruby は glibc の printf（正確な値の偶数丸め）、CRuby は missing
 （5.015 の正確な値は 5.01499…）、sprintf("%.3f", 144.40050000000002) が CRuby 144.400（正確な値は 144.4005 より大きい）。
 「最短表現を偶数丸め」「v*10**p を double で偶数丸め」の仮説はどちらも 20 万件中数百件ずれる（~/ruby/var/kz/fhyp*.rb）。
 合わせるには dtoa.c を持ち込む。test_sprintf の test_float_prec。
-
-## 未: UTF-16 / UTF-32 の tr の範囲・delete・squeeze・count がバイト単位 (2026-10-17)
-文字集合の処理（korb_charset_* / korb_tr_expand_cp）が UTF-8 か単バイトしか読まない。`"b".encode("UTF-16LE").tr("a-z", "*")`
-が "b"、delete / squeeze が壊れた文字列を返す。UTF-8 に直して処理し元に戻せば足りる。test_string の test_tr ほか。
-同じく `"안녕".byteslice(0, 4).grapheme_clusters` が末尾の壊れたバイトを 1 つの塊として返す（CRuby は ["안"]）。
 
 ## 未: define_method のブロックから外に出た Proc の super / eval の class 本体の __method__ (2026-10-17)
 - `define_method(:m) { Proc.new { super() } }` の Proc を m が戻った後に呼ぶと "super called outside of method"

@@ -1125,6 +1125,26 @@ class String
     grapheme_clusters.each(&blk)
     self
   end
+
+  # tr / delete / count / squeeze / tr_s (and the bang forms) of a UTF-16 / UTF-32 string, handed here by the
+  # C methods (which scan ASCII-compatible bytes): run on the UTF-8 form, result back in the string's encoding.
+  def __korb_wide_tr(m, *args)
+    e = encoding
+    args = args.map do |a|
+      raise Encoding::CompatibilityError, "incompatible character encodings: #{e} and #{a.encoding}" unless Encoding.compatible?(self, a)
+      a.encode(Encoding::UTF_8)
+    end
+    raise ArgumentError, "invalid byte sequence in #{e}" unless valid_encoding?
+    u = encode(Encoding::UTF_8)
+    r = u.__send__(m, *args)
+    if m.end_with?("!")
+      return nil if r.nil?
+      replace(u.encode(e))
+      return self
+    end
+    r.is_a?(String) ? r.encode(e) : r
+  end
+  private :__korb_wide_tr
 end
 
 class String

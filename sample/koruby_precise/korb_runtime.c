@@ -498,7 +498,12 @@ RESULT korb_int_rat_divmod(CTX *c, korb_value *slots, korb_value s, korb_value r
         slots[2] = ir.value;
     }
     if (op == 0) return RESULT_OK(slots[2]);                   /* div */
-    RESULT pr = korb_rat_arith(c, slots + 3, slots[1], slots[2], 2);   /* rat * q */
+    RESULT pr;
+    if (UNLIKELY(KORB_OBJECT_P(slots[1]))) {                   /* a coerced operand: its own #* (Numeric#% is x - y * x.div(y)) */
+        slots[3] = slots[1]; slots[4] = slots[2];
+        pr = korb_send(c, slots + 5, korb_intern_lit(c->vm, "*", 1), 0, 1);
+    }
+    else pr = korb_rat_arith(c, slots + 3, slots[1], slots[2], 2);   /* rat * q */
     if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
     slots[3] = pr.value;
     RESULT rr = korb_rat_arith(c, slots + 4, slots[0], slots[3], 1);   /* self - rat*q */
@@ -2949,8 +2954,11 @@ korb_ivar_set(CTX *c, korb_value *slots, korb_ref selfref, korb_value name_sym, 
             return korb_class_ivar_set(c, slots, selfref, name_sym, val);
         if (KORB_EXC_P(KORB_REF_GET(selfref)))       /* custom Exception subclass ivars → side hash */
             return korb_exc_ivar_set(c, slots, selfref, name_sym, val);
-        if (AROH_IS_GC_OBJECT(KORB_REF_GET(selfref)))   /* String/Array/Hash/Proc/... → generic-ivar table */
+        if (AROH_IS_GC_OBJECT(KORB_REF_GET(selfref))) {  /* String/Array/Hash/Proc/... → generic-ivar table */
+            if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)KORB_REF_GET(selfref))->flags & KORB_FL_FROZEN))
+                return korb_raise_frozen(c, slots, KORB_REF_GET(selfref));
             return korb_objivar_set(c, slots, selfref, name_sym, val);
+        }
         return korb_raise_frozen(c, slots, KORB_REF_GET(selfref));   /* immediates are frozen (CRuby) */
     }
     const uint32_t sym = SYM2ID(name_sym);
@@ -13365,9 +13373,13 @@ korb_raise_frozen_at(CTX *c, korb_value *slots, korb_value v, uint32_t line)
     FILE *ims = open_memstream(&ibuf, &ilen);
     if (ims) { korb_fprint_inspect_s(c, slots + 1, ims, slots[0]); fclose(ims); }
     c->in_frozen_msg = false;
+    char *kbuf = NULL; size_t klen = 0;                 /* a builtin's subclass is named as itself */
+    const korb_value k = korb_class_obj_of(c, slots[0]);
+    FILE *const kms = KORB_CLASS_P(k) && VAL2CLASS(k)->name_sym ? open_memstream(&kbuf, &klen) : NULL;
+    if (kms) { korb_fprint_class_qname(c, kms, k); fclose(kms); }
     RESULT r = korb_raise(c, slots + 1, KORB_E_FROZEN, line, "can't modify frozen %s: %s",
-                          korb_coerce_name(c, slots[0]), ibuf ? ibuf : "");
-    free(ibuf);
+                          kbuf ? kbuf : korb_coerce_name(c, slots[0]), ibuf ? ibuf : "");
+    free(ibuf); free(kbuf);
     return korb_frozen_with_recv(c, slots, r);
 }
 
@@ -23429,6 +23441,34 @@ korb_bi_rational(CTX *c, korb_value *slots, korb_slice args)
     }
     if (UNLIKELY(n < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
     korb_value nv = KORB_SLICE_GET(args, 0);
+    if (n == 2 && (KORB_OBJECT_P(nv) || KORB_OBJECT_P(KORB_SLICE_GET(args, 1)))) {
+        /* nurat_convert's operand pass: no #to_r → #to_int (failure ignored); a non-Numeric then needs #to_r */
+        const uint32_t to_r = korb_intern_lit(c->vm, "to_r", 4), to_int = korb_intern_lit(c->vm, "to_int", 6);
+        slots[0] = nv; slots[1] = KORB_SLICE_GET(args, 1);
+        for (int i = 0; i < 2; i++) {
+            if (!KORB_OBJECT_P(slots[i])) continue;
+            if (!korb_responds_to(c, slots[i], to_r) && korb_responds_to(c, slots[i], to_int)) {
+                slots[2] = slots[i];
+                const RESULT tr = korb_send(c, slots + 3, to_int, 0, 0);
+                if (tr.state == KORB_NORMAL && KORB_INTEGER_P(tr.value)) slots[i] = tr.value;
+            }
+            if (!KORB_OBJECT_P(slots[i]) || korb_obj_is_numeric(c, slots[i])) continue;
+            if (!korb_responds_to(c, slots[i], to_r)) { slots[i] = KORB_NIL; continue; }   /* "not an integer" below */
+            const char *const nm = korb_coerce_name(c, slots[i]);
+            slots[2] = slots[i];
+            const RESULT rr = korb_send(c, slots + 3, to_r, 0, 0);
+            if (UNLIKELY(rr.state != KORB_NORMAL)) return exc ? rr : RESULT_OK(KORB_NIL);
+            if (!KORB_RATIONAL_P(rr.value)) {
+                if (!exc) return RESULT_OK(KORB_NIL);
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Rational (%s#to_r gives %s)", nm, nm, korb_coerce_name(c, rr.value));
+            }
+            slots[i] = rr.value;
+        }
+        if (slots[0] == KORB_NIL || slots[1] == KORB_NIL)
+            return exc ? korb_raise(c, slots, KORB_E_TYPE, 0, "not an integer") : RESULT_OK(KORB_NIL);
+        if (!KORB_OBJECT_P(slots[0]) && !KORB_OBJECT_P(slots[1]))   /* a Numeric object stays on the paths below */
+            return korb_bi_rational(c, slots + 2, KORB_SLICE_MAKE(slots, 2));
+    }
     if (KORB_RATIONAL_P(nv) && n < 2) return RESULT_OK(nv);
     /* fast path: both Integer (preserves Bignum, no GMP rounding) */
     if (KORB_INTEGER_P(nv) && (n < 2 || KORB_INTEGER_P(KORB_SLICE_GET(args, 1))))
