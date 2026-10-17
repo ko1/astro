@@ -416,9 +416,9 @@ class Encoding
   end
 end
 class Encoding
-  # 実際の transcoding は未実装だが、フラグ定数は CRuby と同じ値を持たせて
-  # おく (ライブラリが Encoding::Converter::UNDEF_REPLACE 等を参照するだけの
-  # ケースが通る)。
+  # A port of CRuby's rb_econv (transcode.c): a chain of transcoders, each with its own output buffer, that
+  # reads one byte at a time and can stop and resume anywhere (destination full, source empty, after
+  # output, errors).  Each transcoder's character step is __tc_char (C) or a stateful one written here.
   class Converter
     INVALID_MASK                = 0x0f
     INVALID_REPLACE             = 0x02
@@ -428,345 +428,1184 @@ class Encoding
     PARTIAL_INPUT               = 0x20000
     AFTER_OUTPUT                = 0x40000
     UNIVERSAL_NEWLINE_DECORATOR = 0x100
+    LF_NEWLINE_DECORATOR        = 0x4000
     CRLF_NEWLINE_DECORATOR      = 0x1000
     CR_NEWLINE_DECORATOR        = 0x2000
-    LF_NEWLINE_DECORATOR        = 0x4000
     XML_TEXT_DECORATOR          = 0x8000
     XML_ATTR_CONTENT_DECORATOR  = 0x10000
     XML_ATTR_QUOTE_DECORATOR    = 0x100000
+    NEWLINE_MASK__ = 0x7f00
+    ERROR_HANDLER_MASK__ = 0xff
 
-    attr_reader :source_encoding, :destination_encoding, :replacement
+    # CRuby's transcoders in registration order (transdb.h): "src>dst <input unit><d|e|c>" (decoder,
+    # encoder, converter by asciicompat type); a decorator has an empty src.
+    TABLE__ = <<~'T'
+Big5>UTF-8 1c
+UTF-8>Big5 1c
+CP950>UTF-8 1c
+UTF-8>CP950 1c
+Big5-HKSCS>UTF-8 1c
+UTF-8>Big5-HKSCS 1c
+CP951>UTF-8 1c
+UTF-8>CP951 1c
+Big5-UAO>UTF-8 1c
+UTF-8>Big5-UAO 1c
+CESU-8>UTF-8 1d
+UTF-8>CESU-8 1e
+GB2312>UTF-8 1c
+GB12345>UTF-8 1c
+UTF-8>GB2312 1c
+UTF-8>GB12345 1c
+IBM037>ISO-8859-1 1d
+ISO-8859-1>IBM037 1e
+UTF8-DoCoMo>UTF8-KDDI 1c
+UTF8-DoCoMo>UTF8-SoftBank 1c
+UTF8-DoCoMo>UTF-8 1c
+UTF8-KDDI>UTF8-DoCoMo 1c
+UTF8-KDDI>UTF8-SoftBank 1c
+UTF8-KDDI>UTF-8 1c
+UTF8-SoftBank>UTF8-DoCoMo 1c
+UTF8-SoftBank>UTF8-KDDI 1c
+UTF8-SoftBank>UTF-8 1c
+UTF-8>UTF8-DoCoMo 1c
+UTF-8>UTF8-KDDI 1c
+UTF-8>UTF8-SoftBank 1c
+stateless-ISO-2022-JP-KDDI>UTF8-KDDI 1c
+UTF8-KDDI>stateless-ISO-2022-JP-KDDI 1c
+ISO-2022-JP-KDDI>stateless-ISO-2022-JP-KDDI 1d
+stateless-ISO-2022-JP-KDDI>ISO-2022-JP-KDDI 1e
+SJIS-DOCOMO>UTF8-DOCOMO 1c
+UTF8-DOCOMO>SJIS-DOCOMO 1c
+SJIS-KDDI>UTF8-KDDI 1c
+UTF8-KDDI>SJIS-KDDI 1c
+SJIS-SoftBank>UTF8-SoftBank 1c
+UTF8-SoftBank>SJIS-SoftBank 1c
+>amp_escape 1c
+>xml_text_escape 1c
+>xml_attr_content_escape 1c
+>xml_attr_quote 1e
+GB18030>UTF-8 1c
+UTF-8>GB18030 1c
+GBK>UTF-8 1c
+UTF-8>GBK 1c
+ISO-2022-JP>stateless-ISO-2022-JP 1d
+stateless-ISO-2022-JP>ISO-2022-JP 1e
+stateless-ISO-2022-JP>EUC-JP 1c
+EUC-JP>stateless-ISO-2022-JP 1c
+CP50220>cp51932 1d
+CP50221>cp51932 1d
+CP51932>CP50221 1e
+CP51932>CP50220 1e
+EUC-JP>Shift_JIS 1c
+Shift_JIS>EUC-JP 1c
+EUC-JP>UTF-8 1c
+eucJP-ms>UTF-8 1c
+CP51932>UTF-8 1c
+EUC-JIS-2004>UTF-8 1c
+UTF-8>EUC-JP 1c
+UTF-8>eucJP-ms 1c
+UTF-8>CP51932 1c
+UTF-8>EUC-JIS-2004 1c
+Shift_JIS>UTF-8 1c
+Windows-31J>UTF-8 1c
+UTF-8>Shift_JIS 1c
+UTF-8>Windows-31J 1c
+UTF-8>EUC-KR 1c
+EUC-KR>UTF-8 1c
+UTF-8>CP949 1c
+CP949>UTF-8 1c
+>universal_newline 1c
+>crlf_newline 1c
+>cr_newline 1c
+>lf_newline 1c
+US-ASCII>UTF-8 1c
+UTF-8>US-ASCII 1c
+ASCII-8BIT>UTF-8 1c
+UTF-8>ASCII-8BIT 1c
+ISO-8859-1>UTF-8 1c
+UTF-8>ISO-8859-1 1c
+ISO-8859-2>UTF-8 1c
+UTF-8>ISO-8859-2 1c
+ISO-8859-3>UTF-8 1c
+UTF-8>ISO-8859-3 1c
+ISO-8859-4>UTF-8 1c
+UTF-8>ISO-8859-4 1c
+ISO-8859-5>UTF-8 1c
+UTF-8>ISO-8859-5 1c
+ISO-8859-6>UTF-8 1c
+UTF-8>ISO-8859-6 1c
+ISO-8859-7>UTF-8 1c
+UTF-8>ISO-8859-7 1c
+ISO-8859-8>UTF-8 1c
+UTF-8>ISO-8859-8 1c
+ISO-8859-9>UTF-8 1c
+UTF-8>ISO-8859-9 1c
+ISO-8859-10>UTF-8 1c
+UTF-8>ISO-8859-10 1c
+ISO-8859-11>UTF-8 1c
+UTF-8>ISO-8859-11 1c
+ISO-8859-13>UTF-8 1c
+UTF-8>ISO-8859-13 1c
+ISO-8859-14>UTF-8 1c
+UTF-8>ISO-8859-14 1c
+ISO-8859-15>UTF-8 1c
+UTF-8>ISO-8859-15 1c
+ISO-8859-16>UTF-8 1c
+UTF-8>ISO-8859-16 1c
+WINDOWS-874>UTF-8 1c
+UTF-8>WINDOWS-874 1c
+WINDOWS-1250>UTF-8 1c
+UTF-8>WINDOWS-1250 1c
+WINDOWS-1251>UTF-8 1c
+UTF-8>WINDOWS-1251 1c
+WINDOWS-1252>UTF-8 1c
+UTF-8>WINDOWS-1252 1c
+WINDOWS-1253>UTF-8 1c
+UTF-8>WINDOWS-1253 1c
+WINDOWS-1254>UTF-8 1c
+UTF-8>WINDOWS-1254 1c
+WINDOWS-1255>UTF-8 1c
+UTF-8>WINDOWS-1255 1c
+WINDOWS-1256>UTF-8 1c
+UTF-8>WINDOWS-1256 1c
+WINDOWS-1257>UTF-8 1c
+UTF-8>WINDOWS-1257 1c
+IBM437>UTF-8 1c
+UTF-8>IBM437 1c
+IBM720>UTF-8 1c
+UTF-8>IBM720 1c
+IBM737>UTF-8 1c
+UTF-8>IBM737 1c
+IBM775>UTF-8 1c
+UTF-8>IBM775 1c
+IBM852>UTF-8 1c
+UTF-8>IBM852 1c
+IBM855>UTF-8 1c
+UTF-8>IBM855 1c
+IBM857>UTF-8 1c
+UTF-8>IBM857 1c
+IBM860>UTF-8 1c
+UTF-8>IBM860 1c
+IBM861>UTF-8 1c
+UTF-8>IBM861 1c
+IBM862>UTF-8 1c
+UTF-8>IBM862 1c
+IBM863>UTF-8 1c
+UTF-8>IBM863 1c
+IBM864>UTF-8 1c
+UTF-8>IBM864 1c
+IBM865>UTF-8 1c
+UTF-8>IBM865 1c
+IBM866>UTF-8 1c
+UTF-8>IBM866 1c
+IBM869>UTF-8 1c
+UTF-8>IBM869 1c
+MACCROATIAN>UTF-8 1c
+UTF-8>MACCROATIAN 1c
+MACCYRILLIC>UTF-8 1c
+UTF-8>MACCYRILLIC 1c
+MACGREEK>UTF-8 1c
+UTF-8>MACGREEK 1c
+MACICELAND>UTF-8 1c
+UTF-8>MACICELAND 1c
+MACROMAN>UTF-8 1c
+UTF-8>MACROMAN 1c
+MACROMANIA>UTF-8 1c
+UTF-8>MACROMANIA 1c
+MACTURKISH>UTF-8 1c
+UTF-8>MACTURKISH 1c
+MACUKRAINE>UTF-8 1c
+UTF-8>MACUKRAINE 1c
+KOI8-U>UTF-8 1c
+UTF-8>KOI8-U 1c
+KOI8-R>UTF-8 1c
+UTF-8>KOI8-R 1c
+TIS-620>UTF-8 1c
+UTF-8>TIS-620 1c
+CP850>UTF-8 1c
+UTF-8>CP850 1c
+CP852>UTF-8 1c
+UTF-8>CP852 1c
+CP855>UTF-8 1c
+UTF-8>CP855 1c
+UTF-8>UTF8-MAC 1c
+UTF8-MAC>UTF-8 1e
+UTF-16BE>UTF-8 2d
+UTF-8>UTF-16BE 1e
+UTF-16LE>UTF-8 2d
+UTF-8>UTF-16LE 1e
+UTF-32BE>UTF-8 4d
+UTF-8>UTF-32BE 1e
+UTF-32LE>UTF-8 4d
+UTF-8>UTF-32LE 1e
+UTF-16>UTF-8 2d
+UTF-32>UTF-8 4d
+UTF-8>UTF-16 1e
+UTF-8>UTF-32 1e
+    T
 
-    def self.__encname(v, what)
-      return v.name if v.is_a?(Encoding)
+    def self.__tab
+      @tab ||= begin
+        h = {}
+        TABLE__.each_line do |l|
+          sd, ut = l.split(" ")
+          s, d = sd.split(">", 2)
+          (h[s.downcase] ||= []) << [s, d, ut.to_i, { "d" => :decoder, "e" => :encoder }[ut[-1]] || :converter]
+        end
+        h
+      end
+    end
+
+    def self.__entry(s, d) = (__tab[s.downcase] || []).find { |r| r[1].casecmp?(d) }
+
+    # transcode_search_path: breadth first over the table, neighbours in registration order
+    def self.__search(s, d)
+      return nil if s.casecmp?(d)
+      tab = __tab
+      visited = { s.downcase => nil }
+      q = [s]
+      found = false
+      until q.empty?
+        e = q.shift
+        t2 = tab[e.downcase] or next
+        if t2.any? { |r| r[1].casecmp?(d) }
+          visited[d.downcase] = e; found = true
+          break
+        end
+        t2.each do |r|
+          k = r[1].downcase
+          next if visited.key?(k)
+          visited[k] = e; q << r[1]
+        end
+      end
+      return nil unless found
+      path = []
+      enc = d
+      while (prev = visited[enc.downcase])
+        path.unshift(__entry(prev, enc))
+        enc = prev
+      end
+      path
+    end
+
+    # One transcoder of the chain (rb_transcoding + its rb_econv_elem_t output buffer).
+    class Elem__
+      attr_reader :src, :dst, :unit, :type, :deco
+      attr_accessor :obuf, :last_result, :rec, :ra, :rbuf
+
+      def initialize(rec)
+        @src, @dst, @unit, @type = rec
+        @deco = @src.empty?
+        @impl = Converter.__impl(@src, @dst)
+        @finish = %i[iso_enc cp_enc universal_newline lf_newline xml_attr_quote].include?(@impl)
+        @st = 0
+        @pos = :top
+        @chr = "".b; @rec = 0; @ra = 0; @rbuf = "".b
+        @wbuf = "".b; @woff = 0; @wnext = :top
+        @obuf = "".b
+        @last_result = :source_buffer_empty
+      end
+
+      def ==(o) = o.is_a?(Elem__) && o.src == @src && o.dst == @dst
+
+      def __susp(res, ip, ra = 0)
+        @rbuf = @chr; @rec = @chr.bytesize - ra; @ra = ra
+        [res, ip]
+      end
+
+      # transcode_restartable: the read-again bytes of the last error go first
+      def run(ib, ip, istop, ob, olim, opt)
+        if @ra > 0
+          rab = @rbuf.byteslice(@rec, @ra)
+          @ra = 0
+          res, rp = run0(rab, 0, rab.bytesize, ob, olim, opt | PARTIAL_INPUT)
+          if res != :source_buffer_empty
+            rest = rab.byteslice(rp, rab.bytesize - rp)
+            @rbuf = @rbuf.byteslice(0, @rec + @ra) + rest
+            @ra += rest.bytesize
+            return [res, ip]
+          end
+        end
+        run0(ib, ip, istop, ob, olim, opt)
+      end
+
+      # transcode_restartable0, the resume labels as @pos
+      def run0(ib, ip, istop, ob, olim, opt)
+        partial = (opt & PARTIAL_INPUT) != 0
+        after = (opt & AFTER_OUTPUT) != 0
+        o0 = ob.bytesize
+        while true
+          case @pos
+          when :top
+            @chr = "".b
+            @pos = :top2
+            return __susp(:after_output, ip) if after && ob.bytesize != o0
+          when :top2
+            if ip >= istop
+              unless partial
+                @pos = :fin
+                next
+              end
+              @pos = :top
+              return __susp(:source_buffer_empty, ip)
+            end
+            @chr << ib.byteslice(ip, 1); ip += 1
+            @pos = :classify
+          when :classify
+            r = classify
+            if r.nil?
+              @pos = :more
+              return __susp(:after_output, ip) if after && ob.bytesize != o0
+            elsif r == false
+              @pos = :inv
+            elsif r == true
+              @pos = :top
+              return __susp(:undefined_conversion, ip)
+            else
+              @wbuf = r; @woff = 0; @wnext = :top; @pos = :write
+            end
+          when :more
+            if ip >= istop
+              unless partial
+                @pos = :top
+                return __susp(:incomplete_input, ip)
+              end
+              return __susp(:source_buffer_empty, ip)
+            end
+            @chr << ib.byteslice(ip, 1); ip += 1
+            @pos = :classify
+          when :inv
+            n = @chr.bytesize
+            if n > @unit
+              ra = n - ((n - 1) / @unit) * @unit
+              @pos = :top
+              return __susp(:invalid_byte_sequence, ip, ra)
+            end
+            @pos = :inv2
+            return __susp(:after_output, ip) if n < @unit && after && ob.bytesize != o0
+          when :inv2
+            if partial && @chr.bytesize + (istop - ip) < @unit
+              @chr << ib.byteslice(ip, istop - ip); ip = istop
+              return __susp(:source_buffer_empty, ip)
+            end
+            k = @unit - @chr.bytesize
+            k = istop - ip if istop - ip < k
+            @chr << ib.byteslice(ip, k); ip += k
+            @pos = :top
+            return __susp(:invalid_byte_sequence, ip)
+          when :write
+            rem = @wbuf.bytesize - @woff
+            if rem > 0
+              room = olim ? olim - ob.bytesize : rem
+              room = rem if room > rem
+              if room > 0
+                ob << @wbuf.byteslice(@woff, room); @woff += room
+              end
+              return __susp(:destination_buffer_full, ip) if room < rem
+            end
+            @pos = @wnext
+          when :fin
+            if @finish
+              return __susp(:destination_buffer_full, ip) if olim && ob.bytesize >= olim
+              @wbuf = finish_output; @woff = 0
+            else
+              @wbuf = "".b; @woff = 0
+            end
+            @wnext = :done; @pos = :write
+          else
+            return __susp(:finished, ip)
+          end
+        end
+      end
+
+      # nil: a valid prefix   false: invalid   true: undefined   String: the output of one character
+      def classify
+        c = @chr
+        b = c.getbyte(c.bytesize - 1)
+        case @impl
+        when :table then __tc_char(@src, @dst, c)
+        when :iso_dec then __iso_dec(c, b)
+        when :cp_dec then __cp_dec(c, b)
+        when :iso_enc, :cp_enc
+          b0 = c.getbyte(0)
+          if c.bytesize == 1 && b0 <= 0x7f && b0 != 0x0e && b0 != 0x0f && b0 != 0x1b
+            __jis_state(0) + c
+          elsif @impl == :iso_enc && (b0 == 0x90 || b0 == 0x92)
+            return false unless c.bytesize == 1 || (b >= 0xa1 && b <= 0xfe)
+            return nil if c.bytesize < 3
+            __jis_state(b0 == 0x90 ? 1 : 2) + [c.getbyte(1) & 0x7f, b & 0x7f].pack("C*")
+          elsif @impl == :cp_enc && b0 >= 0xa1 && b0 <= 0xfe
+            return false unless c.bytesize == 1 || (b >= 0xa1 && b <= 0xfe)
+            return nil if c.bytesize < 2
+            __jis_state(2) + [b0 & 0x7f, b & 0x7f].pack("C*")
+          elsif @impl == :cp_enc && b0 == 0x8e
+            return nil if c.bytesize < 2
+            return false unless b >= 0xa1 && b <= 0xfe
+            __jis_state(3) + [b & 0x7f].pack("C*")
+          elsif @impl == :cp_enc && (b0 == 0x0e || b0 == 0x0f || b0 == 0x1b)
+            true
+          else
+            false
+          end
+        when :sl2euc
+          b0 = c.getbyte(0)
+          if b0 <= 0x7f && b0 != 0x0e && b0 != 0x0f && b0 != 0x1b then c.dup
+          elsif b0 == 0x90 || b0 == 0x92
+            return false unless c.bytesize == 1 || (b >= 0xa1 && b <= 0xfe)
+            return nil if c.bytesize < 3
+            c.byteslice(1, 2)
+          else false
+          end
+        when :euc2sl
+          b0 = c.getbyte(0)
+          if b0 == 0x0e || b0 == 0x0f || b0 == 0x1b then true
+          elsif b0 <= 0x7f then c.dup
+          elsif b0 >= 0xa1 && b0 <= 0xfe
+            return false unless c.bytesize == 1 || (b >= 0xa1 && b <= 0xfe)
+            c.bytesize < 2 ? nil : "\x92".b + c
+          elsif b0 == 0x8e || b0 == 0x8f
+            return false unless c.bytesize == 1 || (b >= 0xa1 && b <= 0xfe)
+            c.bytesize < (b0 == 0x8e ? 2 : 3) ? nil : true
+          else false
+          end
+        when :universal_newline, :lf_newline
+          if b == 0x0a
+            @st = 0
+            "\n".b
+          else
+            o = @st == 1 ? "\n".b : "".b
+            if b == 0x0d then @st = 1
+            else
+              o << c; @st = 0
+            end
+            o
+          end
+        when :crlf_newline then b == 0x0a ? "\r\n".b : c.dup
+        when :cr_newline then b == 0x0a ? "\r".b : c.dup
+        when :xml_text_escape then XML_TEXT__[b] || c.dup
+        when :xml_attr_content_escape then XML_ATTR__[b] || c.dup
+        when :amp_escape then b == 0x26 ? "&amp;".b : c.dup
+        when :xml_attr_quote
+          o = @st == 0 ? "\"".b : "".b
+          @st = 1
+          o << c
+        else false
+        end
+      end
+      XML_TEXT__ = { 0x26 => "&amp;".b, 0x3c => "&lt;".b, 0x3e => "&gt;".b }.freeze
+      XML_ATTR__ = XML_TEXT__.merge(0x22 => "&quot;".b, 0x27 => "&apos;".b).freeze
+
+      # iso2022jp_decoder: ESC sequences switch G0; in JIS X 0208 two bytes 21-7E become 0x92/0x90 + EUC-JP
+      def __iso_dec(c, b)
+        b0 = c.getbyte(0)
+        return __jis_esc(c, b, false) if b0 == 0x1b
+        return false if b0 == 0x0e || b0 == 0x0f || b0 >= 0x80
+        if c.bytesize == 1
+          return c.dup if @st == 0
+          return (b0 >= 0x21 && b0 <= 0x7e) ? nil : false
+        end
+        return false unless b >= 0x21 && b <= 0x7e
+        [@st == 1 ? 0x90 : 0x92, b0 | 0x80, b | 0x80].pack("C*")
+      end
+
+      # cp50221_decoder: as above plus SO/SI and JIS X 0201 katakana, out to CP51932 (EUC)
+      def __cp_dec(c, b)
+        b0 = c.getbyte(0)
+        return __jis_esc(c, b, true) if b0 == 0x1b
+        if b0 == 0x0e || b0 == 0x0f
+          @st = b0 == 0x0e ? 3 : 0
+          return "".b
+        end
+        return false unless b0 <= 0x92 || (b0 >= 0xa1 && b0 <= 0xdf)
+        if c.bytesize == 1
+          case @st
+          when 0 then return (b0 >= 0xa1 && b0 <= 0xdf) ? [0x8e, b0 | 0x80].pack("C*") : c.dup
+          when 3
+            k = b0 & 0x7f
+            return (k >= 0x21 && k <= 0x5f) ? [0x8e, b0 | 0x80].pack("C*") : false
+          when 1 then return ((b0 >= 0x21 && b0 <= 0x28) || (b0 >= 0x30 && b0 <= 0x74)) ? nil : false
+          else
+            return ((b0 >= 0x21 && b0 <= 0x28) || b0 == 0x2d || (b0 >= 0x30 && b0 <= 0x74) || (b0 >= 0x79 && b0 <= 0x7c)) ? nil : false
+          end
+        end
+        return false unless b >= 0x21 && b <= 0x7e
+        [b0 | 0x80, b | 0x80].pack("C*")
+      end
+
+      def __jis_esc(c, b, kana)
+        return nil if c.bytesize == 1
+        b1 = c.getbyte(1)
+        return (b1 == 0x28 || b1 == 0x24) ? nil : false if c.bytesize == 2
+        if b1 == 0x28 && (b == 0x42 || b == 0x4a) then @st = 0
+        elsif kana && b1 == 0x28 && b == 0x49 then @st = 3
+        elsif b1 == 0x24 && (b == 0x40 || b == 0x42) then @st = b == 0x40 ? 1 : 2
+        else return false
+        end
+        "".b
+      end
+
+      def __jis_state(n)
+        return "".b if @st == n
+        @st = n
+        { 0 => "\e(B", 1 => "\e$@", 2 => "\e$B", 3 => "\e(I" }[n].b
+      end
+
+      def finish_output
+        case @impl
+        when :iso_enc, :cp_enc then __jis_state(0)
+        when :universal_newline, :lf_newline
+          o = @st == 1 ? "\n".b : "".b
+          @st = 0
+          o
+        when :xml_attr_quote
+          o = @st == 0 ? "\"\"".b : "\"".b
+          @st = 0
+          o
+        else "".b
+        end
+      end
+    end
+
+    def self.__impl(s, d)
+      return d.to_sym if s.empty?
+      case [s.downcase, d.downcase]
+      when ["iso-2022-jp", "stateless-iso-2022-jp"] then :iso_dec
+      when ["stateless-iso-2022-jp", "iso-2022-jp"] then :iso_enc
+      when ["stateless-iso-2022-jp", "euc-jp"] then :sl2euc
+      when ["euc-jp", "stateless-iso-2022-jp"] then :euc2sl
+      when ["cp50220", "cp51932"], ["cp50221", "cp51932"] then :cp_dec
+      when ["cp51932", "cp50220"], ["cp51932", "cp50221"] then :cp_enc
+      else (__transcodable?(s) && __transcodable?(d)) ? :table : nil
+      end
+    end
+
+    def self.__int(v)
+      return v if v.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.class} into Integer" unless v.respond_to?(:to_int)
+      v.to_int
+    end
+
+    def self.__strval(v)
       return v if v.is_a?(String)
-      raise TypeError, "no implicit conversion of #{v.class} into String" unless v.respond_to?(:to_str)
-      n = v.to_str
-      raise TypeError, "no implicit conversion of #{v.class} into String" unless n.is_a?(String)
-      n
-    end
-
-    def initialize(src, dst, opts = 0)
-      sname = Converter.__encname(src, :source)
-      dname = Converter.__encname(dst, :destination)
-      senc = Encoding.__find_or_nil(sname)
-      denc = Encoding.__find_or_nil(dname)
-      if senc.nil? || denc.nil? || senc == denc || !__transcodable?(sname) || !__transcodable?(dname)
-        raise Encoding::ConverterNotFoundError, "code converter not found (#{sname} to #{dname})"
-      end
-      @source_encoding = senc
-      @destination_encoding = denc
-      @src_name = senc.name
-      @dst_name = denc.name
-      @flags = 0
-      @crlf = false
-      repl = nil
-      if opts.is_a?(Hash)
-        @flags |= 1 if (opts[:invalid] == :replace) || opts[:invalid_replace]
-        @flags |= 2 if (opts[:undef] == :replace) || opts[:undef_replace]
-        @crlf = !!opts[:crlf_newline]
-        repl = opts[:replace]
-      elsif opts.is_a?(Integer)
-        @flags |= 1 if (opts & INVALID_MASK) == INVALID_REPLACE
-        @flags |= 2 if (opts & UNDEF_MASK) == UNDEF_REPLACE
-        @crlf = (opts & CRLF_NEWLINE_DECORATOR) != 0
-      end
-      # a stateful ISO-2022-JP target stays shifted across calls; #finish resets it
-      @jis = @dst_name == "ISO-2022-JP"
-      @jis_x0208 = false
-      if repl.nil?
-        @replacement = @dst_name == "UTF-8" ? "\u{fffd}".dup.force_encoding("UTF-8") : "?".dup.force_encoding("US-ASCII")
-      else
-        raise TypeError, "no implicit conversion of #{repl.class} into String" unless repl.respond_to?(:to_str)
-        r = repl.to_str
-        raise TypeError, "no implicit conversion of #{repl.class} into String" unless r.is_a?(String)
-        @replacement = r
-      end
-      @pending = +""
-      @finished = false
-      @errinfo = [:source_buffer_empty, nil, nil, nil, nil]
-      @last_error = nil
-    end
-
-    def replacement=(v)
-      raise TypeError, "no implicit conversion of #{v.class} into String" unless v.respond_to?(:to_str)
+      raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.class} into String" unless v.respond_to?(:to_str)
       r = v.to_str
-      raise TypeError, "no implicit conversion of #{v.class} into String" unless r.is_a?(String)
-      # CRuby stores the replacement already converted into the destination
-      # encoding, so a character that encoding cannot show raises here — and the
-      # old replacement is left in place.
-      @replacement = (r.encoding == @destination_encoding) ? r : r.encode(@destination_encoding)
+      raise TypeError, "can't convert #{v.class} to String (#{v.class}#to_str gives #{r.class})" unless r.is_a?(String)
+      r
     end
 
-    def inspect = "#<Encoding::Converter: #{@src_name} to #{@dst_name}>"
-    def ==(o) = o.is_a?(Converter) && o.source_encoding == @source_encoding && o.destination_encoding == @destination_encoding
-    def primitive_errinfo = @errinfo
-    def last_error = @last_error
-    # Encodings CRuby ships no transcoder for (measured against ruby 4.0): no
-    # conversion path reaches them, in either direction.
-    NO_TRANSCODER__ = ["EUC-TW", "Emacs-Mule", "GB1988", "ISO-2022-JP-2", "MacJapanese",
-                       "UTF-7", "Windows-1258", "macCentEuro", "macThai"].freeze
-    # CRuby routes every conversion through UTF-8 unless one side already is it
-    # (the direct legacy-to-legacy transcoders it also ships are not modelled).
-    def self.__convpath_pairs(s, d)
-      if s == d || NO_TRANSCODER__.include?(s.name) || NO_TRANSCODER__.include?(d.name)
-        raise Encoding::ConverterNotFoundError, "code converter not found (#{s.name} to #{d.name})"
+    # rb_to_encoding_index + StringValue: [name, Encoding or nil]
+    def self.__encarg(v)
+      return [v.name, v] if v.is_a?(Encoding)
+      n = __strval(v)
+      e = Encoding.__find_or_nil(n)
+      e ? [e.name, e] : [n, nil]
+    end
+
+    DECORATOR_NAMES__ = [[XML_TEXT_DECORATOR, "xml_text_escape"], [XML_ATTR_CONTENT_DECORATOR, "xml_attr_content_escape"],
+                         [XML_ATTR_QUOTE_DECORATOR, "xml_attr_quote"], [CRLF_NEWLINE_DECORATOR, "crlf_newline"],
+                         [CR_NEWLINE_DECORATOR, "cr_newline"], [LF_NEWLINE_DECORATOR, "lf_newline"],
+                         [UNIVERSAL_NEWLINE_DECORATOR, "universal_newline"]].freeze
+    def self.__decorators(flags)
+      return nil unless [0, UNIVERSAL_NEWLINE_DECORATOR, CRLF_NEWLINE_DECORATOR, CR_NEWLINE_DECORATOR,
+                         LF_NEWLINE_DECORATOR].include?(flags & NEWLINE_MASK__)
+      return nil if (flags & XML_TEXT_DECORATOR) != 0 && (flags & XML_ATTR_CONTENT_DECORATOR) != 0
+      DECORATOR_NAMES__.select { |f, _| (flags & f) != 0 }.map(&:last)
+    end
+
+    # econv_opts + rb_econv_prepare_options: [flags, replacement or nil]
+    def self.__opts(opt, flags = 0)
+      v = opt[:invalid]
+      if v == :replace then flags |= INVALID_REPLACE
+      elsif !v.nil? then raise ArgumentError, "unknown value for invalid character option"
       end
-      return [[s, d]] if s == Encoding::UTF_8 || d == Encoding::UTF_8
-      [[s, Encoding::UTF_8], [Encoding::UTF_8, d]]
-    end
-    def convpath
-      path = Converter.__convpath_pairs(@source_encoding, @destination_encoding)
-      @crlf ? path + ["crlf_newline"] : path
-    end
-    def self.search_convpath(src, dst, opts = nil)
-      path = __convpath_pairs(Encoding.find(__encname(src, :source)),
-                              Encoding.find(__encname(dst, :destination)))
-      (opts.is_a?(Hash) && opts[:crlf_newline]) ? path + ["crlf_newline"] : path
-    end
-    def self.asciicompat_encoding(enc)
-      e = enc.is_a?(Encoding) ? enc : Encoding.__find_or_nil(__encname(enc, :source))
-      return nil if e.nil?
-      return nil if e.ascii_compatible?
-      # the stateful ISO-2022 family has a stateless ASCII-compatible twin
-      e.name.start_with?("ISO-2022") ? Encoding.find("stateless-#{e.name}") : Encoding::UTF_8
-    end
-
-    # The replacement the primitive inserts has to already be in the target
-    # encoding (it is spliced into the byte stream verbatim).
-    def __repl_bytes
-      return @replacement if @replacement.encoding.name.casecmp(@dst_name) == 0
-      r = __transcode(@replacement, @replacement.encoding.name, @dst_name, 0, "")
-      r.is_a?(String) ? r : "?"
-    end
-    private :__repl_bytes
-
-    # __transcode flags plus the ISO-2022-JP shift state carried between calls
-    def __tflags
-      return @flags unless @jis
-      @jis_x0208 ? (@flags | 24) : (@flags | 16)
-    end
-    def __jis_track(out)
-      return unless @jis
-      a = out.b.rindex("\e$B"); r = out.b.rindex("\e(B")
-      @jis_x0208 = a > (r || -1) if a
-      @jis_x0208 = false if r && (a.nil? || r > a)
-    end
-    def __jis_reset
-      return +"" unless @jis && @jis_x0208
-      @jis_x0208 = false
-      "\e(B".b
-    end
-    private :__tflags, :__jis_track, :__jis_reset
-
-    def primitive_convert(src, dst, dst_offset = nil, dst_bytesize = nil, opts = nil)
-      raise FrozenError, "can't modify frozen String: #{dst.inspect}" if dst.frozen?
-      off = dst_offset.nil? ? dst.bytesize : dst_offset.to_int
-      raise ArgumentError, "too big destination byte offset" if off > dst.bytesize
-      max = dst_bytesize.nil? ? -1 : dst_bytesize.to_int
-      partial = opts.is_a?(Hash) ? !!opts[:partial_input] : false
-      # CRuby shortens the source buffer in place; its encoding never changes,
-      # so restore it after each #replace (which adopts the argument's).
-      src_enc = src.is_a?(String) ? src.encoding : nil
-      input = @pending + (src.nil? ? "" : src.dup.force_encoding(@src_name))
-      @pending = +""
-      r = __transcode(input, @src_name, @dst_name, __tflags, __repl_bytes, max)
-      if r.is_a?(String)
-        out, code, consumed, cp, errb = r, nil, input.bytesize, nil, nil
-      else
-        out, code, consumed, cp, errb = r
+      v = opt[:undef]
+      if v == :replace then flags |= UNDEF_REPLACE
+      elsif !v.nil? then raise ArgumentError, "unknown value for undefined character option"
       end
-      __jis_track(out)
-      out = out + __jis_reset if code.nil? && !partial
-      dst.replace(dst.byteslice(0, off).to_s + out)
-      dst.force_encoding(@dst_name)
-      if src.is_a?(String) && !src.frozen? then src.replace(+""); src.force_encoding(src_enc) end
-      rest = input.byteslice(consumed + (errb ? errb.bytesize : 0), input.bytesize).to_s
-      case code
-      when nil
-        @errinfo = [:finished, nil, nil, nil, nil]; @last_error = nil
-        :finished
-      when 0
-        again = __read_again(input, consumed, errb)
-        stage_dst = __decode_stage_dst
-        @errinfo = [:invalid_byte_sequence, @src_name.b, stage_dst.b, errb.b, again.b]
-        @last_error = Encoding::InvalidByteSequenceError.new("#{errb.b.inspect} followed by #{again.b.inspect} on #{@src_name}")
-                        .__set_info(@src_name, stage_dst, errb.b, again.b, false)
-        @putback_buf = again.b
-        if src.is_a?(String) && !src.frozen?
-          src.replace(rest.byteslice(again.bytesize, rest.bytesize).to_s); src.force_encoding(src_enc)
+      flags |= UNDEF_REPLACE if !opt[:replace].nil? && (flags & INVALID_REPLACE) == 0
+      v = opt[:xml]
+      unless v.nil?
+        if v == :text then flags |= XML_TEXT_DECORATOR | UNDEF_HEX_CHARREF
+        elsif v == :attr then flags |= XML_ATTR_CONTENT_DECORATOR | XML_ATTR_QUOTE_DECORATOR | UNDEF_HEX_CHARREF
+        elsif v.is_a?(Symbol) then raise ArgumentError, "unexpected value for xml option: #{v}"
+        else raise ArgumentError, "unexpected value for xml option"
         end
-        # the read-again bytes stay inside the converter (#putback takes them out)
-        @pending = again.dup.force_encoding(@src_name)
-        :invalid_byte_sequence
-      when 1
-        @errinfo = [:undefined_conversion, "UTF-8".b, @dst_name.b, __err_char(errb, cp).b, +"".b]
-        @last_error = Encoding::UndefinedConversionError.new(__undef_msg(format("U+%04X", cp), @dst_name))
-                        .__set_info("UTF-8", @dst_name, __err_char(errb, cp))
-        if src.is_a?(String) && !src.frozen? then src.replace(rest); src.force_encoding(src_enc) end
-        :undefined_conversion
-      when 4                                        # a source byte with no Unicode mapping (ASCII-8BIT)
-        @errinfo = [:undefined_conversion, @src_name.b, "UTF-8".b, errb.b, +"".b]
-        @last_error = Encoding::UndefinedConversionError.new(__undef_msg(errb.b.inspect, "UTF-8"))
-                        .__set_info(@src_name, "UTF-8", errb.b)
-        if src.is_a?(String) && !src.frozen? then src.replace(rest); src.force_encoding(src_enc) end
-        :undefined_conversion
-      when 2
-        @pending = input.byteslice(consumed, input.bytesize).to_s
-        @errinfo = [:destination_buffer_full, nil, nil, nil, nil]; @last_error = nil
-        :destination_buffer_full
+      end
+      nl = 0
+      v = opt[:newline]
+      unless v.nil?
+        nl = 2
+        flags &= ~NEWLINE_MASK__
+        case v
+        when :universal then flags |= UNIVERSAL_NEWLINE_DECORATOR
+        when :crlf then flags |= CRLF_NEWLINE_DECORATOR
+        when :cr then flags |= CR_NEWLINE_DECORATOR
+        when :lf then flags |= LF_NEWLINE_DECORATOR
+        else raise ArgumentError, v.is_a?(Symbol) ? "unexpected value for newline option: #{v}" : "unexpected value for newline option"
+        end
+      end
+      set = 0
+      [[:universal_newline, UNIVERSAL_NEWLINE_DECORATOR], [:crlf_newline, CRLF_NEWLINE_DECORATOR],
+       [:cr_newline, CR_NEWLINE_DECORATOR], [:lf_newline, LF_NEWLINE_DECORATOR]].each do |k, f|
+        v = opt[k]
+        set |= f if v
+        nl |= 1 unless v.nil?
+      end
+      if nl == 1
+        flags = (flags & ~NEWLINE_MASK__) | set
+      elsif nl == 3
+        warn ":newline option precedes other newline options" if $VERBOSE
+      end
+      repl = opt[:replace]
+      unless repl.nil?
+        repl = __strval(repl)
+        unless repl.valid_encoding?
+          raise ArgumentError, "replacement string is broken: #{repl.dump} as #{repl.encoding}"
+        end
+      end
+      [flags, repl]
+    end
+
+    def self.__description(s, d, flags)
+      m = +""
+      has = false
+      if !s.empty? || !d.empty?
+        m << (s.empty? ? d : d.empty? ? s : "#{s} to #{d}")
+        has = true
+      end
+      names = [[UNIVERSAL_NEWLINE_DECORATOR, "universal_newline"], [CRLF_NEWLINE_DECORATOR, "crlf_newline"],
+               [CR_NEWLINE_DECORATOR, "cr_newline"], [LF_NEWLINE_DECORATOR, "lf_newline"],
+               [XML_TEXT_DECORATOR, "xml_text"], [XML_ATTR_CONTENT_DECORATOR, "xml_attr_content"],
+               [XML_ATTR_QUOTE_DECORATOR, "xml_attr_quote"]].select { |f, _| (flags & f) != 0 }.map(&:last)
+      unless names.empty?
+        m << " with " if has
+        m << names.join(",")
+        has = true
+      end
+      m << "no-conversion" unless has
+      m
+    end
+
+    def self.__not_found(s, d, flags)
+      Encoding::ConverterNotFoundError.new("code converter not found (#{__description(s, d, flags)})")
+    end
+
+    # rb_econv_open: nil when there is no path (or koruby cannot run one of its transcoders)
+    def self.__open(s, d, flags, ec = allocate)
+      decos = __decorators(flags) or return nil
+      if s.empty? && d.empty?
+        path = []
       else
-        if partial
-          @pending = input.byteslice(consumed, input.bytesize).to_s
-          @errinfo = [:source_buffer_empty, nil, nil, nil, nil]; @last_error = nil
-          :source_buffer_empty
+        path = __search(s, d) or return nil
+      end
+      ec.__setup(path, s, d, flags & ERROR_HANDLER_MASK__)
+      decos.each { |n| ec.__decorate_at_last(n) or return nil }
+      ec.__add_flags(flags & ~ERROR_HANDLER_MASK__)
+      ec.__runnable? ? ec : nil
+    end
+
+    def __setup(path, s, d, flags)
+      @elems = path.map { |r| Elem__.new(r) }
+      @src_name = s; @dst_name = d; @flags = flags
+      @num_finished = 0
+      @in_buf = nil
+      @started = false
+      @replacement = nil; @repl_enc = nil
+      @le = nil; @le_result = :source_buffer_empty
+      @source_encoding = nil; @destination_encoding = nil
+    end
+    def __add_flags(f) = (@flags |= f)
+    def __runnable? = @elems.all? { |e| !e.instance_variable_get(:@impl).nil? }
+    def __set_encodings(se, de) = (@source_encoding = se; @destination_encoding = de)
+
+    def __last_tc = @elems.reverse_each.find { |e| !e.deco }
+
+    def __add_at(rec, i)
+      return false if @started || rec.nil?
+      @elems.insert(i, Elem__.new(rec))
+      true
+    end
+
+    def __decorate_at_last(name)
+      rec = Converter.__entry("", name)
+      return __add_at(rec, 0) if @elems.empty?
+      t = @elems[-1]
+      return __add_at(rec, @elems.size - 1) if !t.deco && t.type == :encoder
+      __add_at(rec, @elems.size)
+    end
+
+    def initialize(*args, **opt)
+      raise TypeError, "already initialized" if defined?(@elems) && @elems
+      if args.size == 1 && opt.empty? && (cp = Array.try_convert(args[0]))
+        __init_by_convpath(cp)
+        return
+      end
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 2..3)" unless args.size == 2 || args.size == 3
+      sv, dv, fv = args
+      if !fv.nil?
+        raise ArgumentError, "wrong number of arguments (given #{args.size + 1}, expected 2..3)" unless opt.empty?
+        flags = Converter.__int(fv); repl = nil
+      elsif !opt.empty?
+        flags, repl = Converter.__opts(opt)
+      else
+        flags = 0; repl = nil
+      end
+      s, se = Converter.__encarg(sv)
+      d, de = Converter.__encarg(dv)
+      ec = Converter.__open(s, d, flags, self)
+      raise Converter.__not_found(s, d, flags) if ec.nil? || (repl && !__set_replacement(repl.b, repl.encoding.name))
+      unless s.empty?
+        se ||= Encoding.__find_or_nil(s)
+        de ||= Encoding.__find_or_nil(d)
+      end
+      @source_encoding = se; @destination_encoding = de
+    end
+
+    def __init_by_convpath(cp)
+      __setup([], "", "", 0)
+      first = true
+      se = de = nil
+      cp.each do |elt|
+        pair = Array.try_convert(elt)
+        if pair
+          raise ArgumentError, "not a 2-element array in convpath" unless pair.size == 2
+          s, sx = Converter.__encarg(pair[0])
+          d, dx = Converter.__encarg(pair[1])
+          path = Converter.__search(s, d)
+          raise ArgumentError, "adding conversion failed: #{s} to #{d}" if path.nil?
+          j = @elems.size
+          path.each { |r| __add_at(r, @elems.size) or raise ArgumentError, "adding conversion failed: #{s} to #{d}" }
+          if first
+            first = false
+            se = sx
+            @src_name = @elems[j].src
+          end
+          de = dx
+          @dst_name = @elems[-1].dst
         else
-          @errinfo = [:incomplete_input, @src_name.b, __decode_stage_dst.b, errb.b, +"".b]
-          @last_error = Encoding::InvalidByteSequenceError.new("incomplete #{errb.b.inspect} on #{@src_name}")
-                          .__set_info(@src_name, __decode_stage_dst, errb.b, nil, true)
-          :incomplete_input
+          n = Converter.__strval(elt)
+          raise ArgumentError, "decoration failed: #{n}" unless __add_at(Converter.__entry("", n), @elems.size)
         end
       end
+      raise Converter.__not_found(@src_name, @dst_name, 0) unless __runnable?
+      @source_encoding = se; @destination_encoding = de
     end
 
-    # An invalid byte sequence is found while DECODING, i.e. on the src -> UTF-8
-    # leg of the pivot; CRuby names that leg's destination.  With a UTF-8 source
-    # there is no such leg and the real destination is reported.
-    def __decode_stage_dst
-      @src_name.upcase == "UTF-8" ? @dst_name : "UTF-8"
-    end
-    private :__decode_stage_dst
+    attr_reader :source_encoding, :destination_encoding
 
-    # CRuby reports the byte it had to read (and put back) to decide the
-    # sequence was invalid: only when the error bytes were a lead expecting more.
-    def __read_again(input, consumed, errb)
-      if errb.bytesize == 2 && @src_name.start_with?("UTF-16")   # a high surrogate reads the next unit to see it is no pair
-        hi = @src_name.end_with?("LE") ? errb.getbyte(1) : errb.getbyte(0)
-        return (hi & 0xFC) == 0xD8 ? input.byteslice(consumed + 2, 2).to_s.b : +""
-      end
-      nxt = input.byteslice(consumed + errb.bytesize, 1)
-      return +"" if nxt.nil? || nxt.empty?
-      b = errb.getbyte(0)
-      return +"" if b.nil? || b < 0x80
-      unless @src_name.upcase == "UTF-8"
-        return errb.bytesize == 1 ? nxt.b : +""     # a lead byte of any multi-byte encoding
-      end
-      return +"" if b < 0xC0
-      need = b < 0xE0 ? 2 : (b < 0xF0 ? 3 : 4)
-      errb.bytesize < need ? nxt.b : +""
-    end
-    private :__read_again
+    def inspect = "#<#{self.class}: #{Converter.__description(@src_name, @dst_name, @flags)}>"
 
-    # CRuby names the LEG that failed.  A conversion that pivots through UTF-8
-    # reads "<char> to <leg dst> in conversion from <src> to UTF-8 to <dst>";
-    # a single-leg one (either side already UTF-8) just "<char> from <src> to <dst>".
-    def __undef_msg(what, leg_dst)
-      if leg_dst == "UTF-8" && @dst_name.upcase == "UTF-8" && @src_name.match?(/\A(?:Windows-(?!31J)|mac)/)
-        "#{what} to UTF-8 in conversion from #{@src_name} to UTF-8"   # transcoder named WINDOWS-* / MAC* (see String#__undef_msg)
-      elsif @src_name.upcase == "UTF-8" || @dst_name.upcase == "UTF-8"
-        "#{what} from #{@src_name} to #{@dst_name}"
+    def convpath
+      @elems.map { |e| e.deco ? e.dst.dup : [Encoding.find(e.src), Encoding.find(e.dst)] }
+    end
+
+    def ==(o)
+      return nil unless o.is_a?(Converter)
+      @src_name == o.instance_variable_get(:@src_name) && @dst_name == o.instance_variable_get(:@dst_name) &&
+        @flags == o.instance_variable_get(:@flags) && @replacement == o.instance_variable_get(:@replacement) &&
+        @repl_enc == o.instance_variable_get(:@repl_enc) && @elems == o.instance_variable_get(:@elems)
+    end
+
+    def self.search_convpath(sv, dv, flags = nil, **opt)
+      if !flags.nil?
+        raise ArgumentError, "wrong number of arguments (given 4, expected 2..3)" unless opt.empty?
+        flags = __int(flags)
+      elsif !opt.empty?
+        flags, _ = __opts(opt)
       else
-        "#{what} to #{leg_dst} in conversion from #{@src_name} to UTF-8 to #{@dst_name}"
+        flags = 0
+      end
+      s, _ = __encarg(sv)
+      d, _ = __encarg(dv)
+      path = __search(s, d)
+      decos = __decorators(flags)
+      raise __not_found(s, d, flags) if path.nil? || decos.nil?
+      cp = path.map { |r| r[0].empty? ? r[1].dup : [Encoding.find(r[0]), Encoding.find(r[1])] }
+      unless decos.empty?
+        last = path[-1]
+        tail = (last && !last[0].empty? && last[3] == :encoder) ? [cp.pop] : []
+        cp = cp + decos + tail
+      end
+      cp
+    end
+
+    def self.asciicompat_encoding(enc)
+      n = enc.is_a?(Encoding) ? enc.name : (__strval(enc) rescue (return nil))
+      t2 = __tab[n.downcase] or return nil
+      return nil unless t2.size == 1
+      r = t2[0]
+      return nil if r[0].empty? || r[3] != :decoder
+      Encoding.__find_or_nil(r[1])
+    end
+
+    # --- the engine (rb_econv_convert and below); inp = [bytes, pos, stop], outp = [bytes, limit or nil]
+
+    def __sweep(inp, outp, flags, start)
+      n = @elems.size
+      try = true
+      while try
+        try = false
+        i = start
+        while i < n
+          te = @elems[i]
+          prev = i == 0 ? nil : @elems[i - 1]
+          if prev
+            ib = prev.obuf; ip = 0; is = ib.bytesize
+          else
+            ib, ip, is = inp
+          end
+          if i == n - 1
+            ob, olim = outp
+          else
+            ob = te.obuf; olim = 4096
+          end
+          f = flags
+          f |= PARTIAL_INPUT if @num_finished != i
+          if i == 0 && (flags & AFTER_OUTPUT) != 0
+            start = 1
+            flags &= ~AFTER_OUTPUT
+          end
+          f &= ~AFTER_OUTPUT if i != 0
+          ol = ob.bytesize
+          res, nip = te.run(ib, ip, is, ob, olim, f)
+          try = true if nip != ip || ob.bytesize != ol
+          if prev
+            prev.obuf = ib.byteslice(nip, ib.bytesize - nip) if nip > 0
+          else
+            inp[1] = nip
+          end
+          te.last_result = res
+          case res
+          when :invalid_byte_sequence, :incomplete_input, :undefined_conversion, :after_output then return i
+          when :finished then @num_finished = i + 1
+          end
+          i += 1
+        end
+      end
+      -1
+    end
+
+    def __trans_conv(inp, outp, flags)
+      inp ||= ["".b, 0, 0]
+      outp ||= ["".b, 0]
+      n = @elems.size
+      @elems[0].last_result = :source_buffer_empty if @elems[0].last_result == :after_output
+      sweep_start = nil
+      (n - 1).downto(0) do |i|
+        if %i[invalid_byte_sequence incomplete_input undefined_conversion after_output finished].include?(@elems[i].last_result)
+          sweep_start = i + 1
+          break
+        end
+      end
+      if sweep_start.nil?
+        if @elems[n - 1].last_result == :destination_buffer_full && (flags & AFTER_OUTPUT) != 0
+          res, pos = __trans_conv(nil, outp, (flags & ~AFTER_OUTPUT) | PARTIAL_INPUT)
+          return [res == :source_buffer_empty ? :after_output : res, pos]
+        end
+        sweep_start = 0
+      end
+      while true
+        nr = __sweep(inp, outp, flags, sweep_start)
+        sweep_start = nr + 1
+        break if nr == -1 || nr == n - 1
+      end
+      (n - 1).downto(0) do |i|
+        res = @elems[i].last_result
+        next if res == :source_buffer_empty
+        @elems[i].last_result = :source_buffer_empty if %i[invalid_byte_sequence incomplete_input undefined_conversion after_output].include?(res)
+        return [res, i]
+      end
+      [:source_buffer_empty, -1]
+    end
+
+    def __convert0(inp, outp, flags)
+      @le = nil
+      ob, olim = outp
+      after = (flags & AFTER_OUTPUT) != 0
+      if @elems.empty?
+        if @in_buf && !@in_buf.empty?
+          room = olim ? olim - ob.bytesize : @in_buf.bytesize
+          if room < @in_buf.bytesize
+            ob << @in_buf.byteslice(0, room); @in_buf = @in_buf.byteslice(room, @in_buf.bytesize - room)
+            return @le_result = :destination_buffer_full
+          end
+          ob << @in_buf; @in_buf = "".b
+          return @le_result = :after_output if after
+        end
+        ib, ip, is = inp
+        len = is - ip
+        len = olim - ob.bytesize if olim && olim - ob.bytesize < len
+        if len > 0 && after
+          ob << ib.byteslice(ip, 1); inp[1] = ip + 1
+          return @le_result = :after_output
+        end
+        ob << ib.byteslice(ip, len); inp[1] = ip + len
+        return @le_result = (inp[1] != is ? :destination_buffer_full : (flags & PARTIAL_INPUT) != 0 ? :source_buffer_empty : :finished)
+      end
+      last = @elems[-1]
+      has_output = false
+      unless last.obuf.empty?
+        data = last.obuf
+        room = olim ? olim - ob.bytesize : data.bytesize
+        if room < data.bytesize
+          ob << data.byteslice(0, room); last.obuf = data.byteslice(room, data.bytesize - room)
+          return @le_result = :destination_buffer_full
+        end
+        ob << data; last.obuf = "".b
+        has_output = true
+      end
+      res = pos = nil
+      if @in_buf && !@in_buf.empty?
+        ibp = [@in_buf, 0, @in_buf.bytesize]
+        res, pos = __trans_conv(ibp, outp, (flags & ~AFTER_OUTPUT) | PARTIAL_INPUT)
+        @in_buf = @in_buf.byteslice(ibp[1], @in_buf.bytesize - ibp[1])
+        return __gotresult(res, pos) if res != :source_buffer_empty
+      end
+      if has_output && after && inp[1] != inp[2]
+        cut = [inp[0], inp[1], inp[1]]
+        res, pos = __trans_conv(cut, outp, flags)
+        inp[1] = cut[1]
+        res = :after_output if res == :source_buffer_empty
+      elsif after || @elems.size == 1
+        res, pos = __trans_conv(inp, outp, flags)
+      else
+        flags |= AFTER_OUTPUT
+        begin
+          res, pos = __trans_conv(inp, outp, flags)
+        end while res == :after_output
+      end
+      __gotresult(res, pos)
+    end
+
+    def __gotresult(res, pos)
+      @le_result = res
+      if %i[invalid_byte_sequence incomplete_input undefined_conversion].include?(res)
+        tc = @elems[pos]
+        @le = [tc.src, tc.dst, tc.rbuf.byteslice(0, tc.rec), tc.rbuf.byteslice(tc.rec, tc.ra)]
+      end
+      res
+    end
+
+    def __convert(inp, outp, flags)
+      @started = true
+      while true
+        ret = __convert0(inp, outp, flags)
+        if (ret == :invalid_byte_sequence || ret == :incomplete_input) && (@flags & INVALID_MASK) == INVALID_REPLACE
+          next if __output_replacement
+        end
+        if ret == :undefined_conversion
+          case @flags & UNDEF_MASK
+          when UNDEF_REPLACE then next if __output_replacement
+          when UNDEF_HEX_CHARREF then next if __output_hex_charref
+          end
+        end
+        return ret
       end
     end
-    private :__undef_msg
 
-    # An undefined conversion is always detected on the Unicode side of the
-    # pivot, so CRuby reports UTF-8 as the failing stage's source encoding and
-    # the offending character in UTF-8 (ISO-8859-1 -> UTF-8 -> EUC-JP etc.).
-    def __err_char(errb, cp)
-      return cp.chr(Encoding::UTF_8) if cp
-      (errb || +"").dup.force_encoding(Encoding::UTF_8)
+    def __insert_enc
+      tc = __last_tc
+      return "" if tc.nil?
+      tc.type == :encoder ? tc.src : tc.dst
     end
-    private :__err_char
+
+    # allocate_converted_string: nil unless the whole string converts
+    def self.__conv_all(s, d, bytes)
+      ec = __open(s, d, 0) or return nil
+      out = "".b
+      ec.__convert([bytes.b, 0, bytes.bytesize], [out, nil], 0) == :finished ? out : nil
+    end
+
+    def __insert_output(bytes, enc)
+      @started = true
+      return true if bytes.empty?
+      ie = __insert_enc
+      ins = ie.casecmp?(enc) ? bytes.b : Converter.__conv_all(enc, ie, bytes)
+      return false if ins.nil?
+      if @elems.empty?
+        @in_buf = (@in_buf || "".b) + ins
+      elsif (tc = @elems[-1]).type == :encoder
+        tail = tc.ra > 0 ? tc.rbuf.byteslice(tc.rec, tc.ra) : "".b
+        tc.ra = 0
+        if @elems.size == 1
+          @in_buf = (@in_buf || "".b) + ins + tail
+        else
+          @elems[-2].obuf = @elems[-2].obuf + ins + tail
+        end
+      else
+        @elems[-1].obuf = @elems[-1].obuf + ins
+      end
+      true
+    end
+
+    def __make_replacement
+      return if @replacement
+      ie = __insert_enc
+      if ie.empty?
+        @replacement = "?".b; @repl_enc = ""
+      elsif ie.casecmp?("UTF-8")
+        @replacement = "\xEF\xBF\xBD".b; @repl_enc = "UTF-8"
+      else
+        @replacement = "?".b; @repl_enc = "US-ASCII"
+      end
+    end
+
+    def __set_replacement(bytes, enc)
+      ie = __insert_enc
+      if ie.empty? || ie.casecmp?(enc)
+        @replacement = bytes.b; @repl_enc = enc
+      else
+        r = Converter.__conv_all(enc, ie, bytes) or return false
+        @replacement = r; @repl_enc = ie
+      end
+      true
+    end
+
+    def __output_replacement
+      __make_replacement
+      __insert_output(@replacement, @repl_enc)
+    end
+
+    def __output_hex_charref
+      src, _, bytes, _ = @le
+      utf = src.casecmp?("UTF-32BE") ? bytes : Converter.__conv_all(src, "UTF-32BE", bytes)
+      return false if utf.nil? || utf.bytesize % 4 != 0
+      utf.unpack("N*").each { |u| return false unless __insert_output(format("&#x%X;", u).b, "US-ASCII") }
+      true
+    end
+
+    def __exception
+      return nil if @le.nil?
+      src, dst, bytes, again = @le
+      if @le_result == :undefined_conversion
+        dumped = nil
+        if src == "UTF-8"
+          u = bytes.dup.force_encoding(Encoding::UTF_8)
+          dumped = format("U+%04X", u.ord) if u.valid_encoding? && u.length == 1
+        end
+        dumped ||= bytes.dump
+        if src == @src_name && dst == @dst_name
+          msg = "#{dumped} from #{src} to #{dst}"
+        else
+          msg = "#{dumped} to #{dst} in conversion from #{@src_name}"
+          @elems.each { |e| msg << " to #{e.dst}" unless e.deco }
+        end
+        ch = bytes.dup
+        se = Encoding.__find_or_nil(src)
+        ch.force_encoding(se) if se
+        return Encoding::UndefinedConversionError.new(msg).__set_info(src, dst, ch)
+      end
+      incomplete = @le_result == :incomplete_input
+      msg = if incomplete then "incomplete #{bytes.dump} on #{src}"
+            elsif !again.empty? then "#{bytes.dump} followed by #{again.dump} on #{src}"
+            else "#{bytes.dump} on #{src}"
+            end
+      Encoding::InvalidByteSequenceError.new(msg).__set_info(src, dst, bytes.b, incomplete ? nil : again.b, incomplete)
+    end
+
+    def primitive_convert(src, dst, off = nil, size = nil, flags = nil, **opt)
+      if !flags.nil?
+        raise ArgumentError, "wrong number of arguments (given 6, expected 2..5)" unless opt.empty?
+        flags = Converter.__int(flags)
+      elsif !opt.empty?
+        flags = 0
+        flags |= PARTIAL_INPUT if opt[:partial_input]
+        flags |= AFTER_OUTPUT if opt[:after_output]
+      else
+        flags = 0
+      end
+      off = Converter.__int(off) unless off.nil?
+      bsize = size.nil? ? nil : Converter.__int(size)
+      dst = Converter.__strval(dst)
+      src = Converter.__strval(src) unless src.nil?
+      raise FrozenError.new("can't modify frozen String: #{dst.inspect}", receiver: dst) if dst.frozen?
+      if bsize.nil?
+        bsize = dst.bytesize < 32 ? 32 : dst.bytesize
+        bsize = src.bytesize if src && bsize < src.bytesize
+      end
+      inp = src.nil? ? ["".b, 0, 0] : [src.b, 0, src.bytesize]
+      ooff = off
+      while true
+        o = ooff.nil? ? dst.bytesize : ooff
+        raise ArgumentError, "negative output_byteoffset" if o < 0
+        raise ArgumentError, "output_byteoffset too big" if dst.bytesize < o
+        raise ArgumentError, "negative output_bytesize" if bsize < 0
+        ob = dst.b.byteslice(0, o)
+        res = __convert(inp, [ob, o + bsize], flags)
+        enc = dst.encoding
+        dst.replace(ob); dst.force_encoding(enc)
+        if size.nil? && res == :destination_buffer_full
+          bsize *= 2
+          ooff = nil
+          next
+        end
+        break
+      end
+      unless src.nil?
+        raise FrozenError.new("can't modify frozen String: #{src.inspect}", receiver: src) if src.frozen?
+        if inp[1] > 0
+          se = src.encoding
+          src.replace(src.b.byteslice(inp[1], src.bytesize - inp[1])); src.force_encoding(se)
+        end
+      end
+      dst.force_encoding(@destination_encoding) if @destination_encoding
+      res
+    end
 
     def convert(str)
-      raise ArgumentError, "converter already finished" if @finished
-      input = @pending + str.dup.force_encoding(@src_name)
-      @pending = +""
-      r = __transcode(input, @src_name, @dst_name, __tflags, __repl_bytes, -1)
-      if r.is_a?(String)
-        @errinfo = [:source_buffer_empty, nil, nil, nil, nil]; @last_error = nil
-        __jis_track(r)
-        r = r.gsub("\n", "\r\n") if @crlf && @destination_encoding.ascii_compatible?
-        return r.force_encoding(@dst_name)
-      end
-      out, code, consumed, cp, errb = r
-      __jis_track(out)
-      case code
-      when 0
-        again = __read_again(input, consumed, errb)
-        stage_dst = __decode_stage_dst
-        @errinfo = [:invalid_byte_sequence, @src_name.b, stage_dst.b, errb.b, again.b]
-        e = Encoding::InvalidByteSequenceError.new("#{errb.b.inspect} followed by #{again.b.inspect} on #{@src_name}")
-              .__set_info(@src_name, stage_dst, errb.b, again.b, false)
-        @last_error = e
-        raise e
-      when 1
-        @errinfo = [:undefined_conversion, "UTF-8".b, @dst_name.b, __err_char(errb, cp).b, +"".b]
-        e = Encoding::UndefinedConversionError.new(__undef_msg(format("U+%04X", cp), @dst_name))
-              .__set_info("UTF-8", @dst_name, __err_char(errb, cp))
-        @last_error = e
-        raise e
-      when 4                                        # a source byte with no Unicode mapping (ASCII-8BIT)
-        @errinfo = [:undefined_conversion, @src_name.b, "UTF-8".b, errb.b, +"".b]
-        e = Encoding::UndefinedConversionError.new(__undef_msg(errb.b.inspect, "UTF-8"))
-              .__set_info(@src_name, "UTF-8", errb.b)
-        @last_error = e
-        raise e
-      else                                          # truncated tail: keep it for the next call
-        @pending = input.byteslice(consumed, input.bytesize).to_s
-        @errinfo = [:source_buffer_empty, nil, nil, nil, nil]; @last_error = nil
-        out.force_encoding(@dst_name)
-      end
+      str = Converter.__strval(str)
+      dst = +""
+      ret = primitive_convert(str.dup, dst, nil, nil, PARTIAL_INPUT)
+      raise __exception if %i[invalid_byte_sequence undefined_conversion incomplete_input].include?(ret)
+      raise ArgumentError, "converter already finished" if ret == :finished
+      dst
     end
 
     def finish
-      @finished = true
-      r = @pending.empty? ? +"" : convert_finish_pending
-      @pending = +""
-      (r + __jis_reset).force_encoding(@dst_name)
+      dst = +""
+      ret = primitive_convert(nil, dst, nil, nil, 0)
+      raise __exception if %i[invalid_byte_sequence undefined_conversion incomplete_input].include?(ret)
+      dst
     end
-    def convert_finish_pending
-      input = @pending
-      r = __transcode(input, @src_name, @dst_name, __tflags, __repl_bytes, -1)
-      return r if r.is_a?(String)
-      out, code, consumed, _cp, errb = r
-      __jis_track(out)
-      if code == 3                                    # the input ended inside a character
-        @pending = +""
-        @errinfo = [:incomplete_input, @src_name.b, __decode_stage_dst.b, errb.b, +"".b]
-        e = Encoding::InvalidByteSequenceError.new("incomplete #{errb.b.inspect} on #{@src_name}")
-              .__set_info(@src_name, __decode_stage_dst, errb.b, nil, true)
-        @last_error = e
-        raise e
-      elsif code == 0
-        again = __read_again(input, consumed, errb)
-        @pending = +""
-        @errinfo = [:invalid_byte_sequence, @src_name.b, __decode_stage_dst.b, errb.b, again.b]
-        e = Encoding::InvalidByteSequenceError.new("#{errb.b.inspect} followed by #{again.b.inspect} on #{@src_name}")
-              .__set_info(@src_name, __decode_stage_dst, errb.b, again.b, false)
-        @last_error = e
-        raise e
-      end
-      out || +""
+
+    def primitive_errinfo
+      return [@le_result, nil, nil, nil, nil] if @le.nil?
+      s, d, b, a = @le
+      [@le_result, s.b, d.b, b.b, a.b]
     end
-    private :convert_finish_pending
+
+    def last_error = __exception
 
     def insert_output(str)
-      @pending_out = (@pending_out || +"") + str.to_s
+      str = Converter.__strval(str)
+      ie = __insert_enc
+      str = str.encode(ie) unless ie.empty?
+      raise ArgumentError, "too big string" unless __insert_output(str.b, ie)
       nil
     end
-    # After an :invalid_byte_sequence the read-ahead bytes are dropped from the
-    # source; #putback hands them back so conversion can resume from them.
-    def putback(n = nil)
-      buf = @putback_buf || +""
-      cnt = n.nil? ? buf.bytesize : n.to_int
-      cnt = buf.bytesize if cnt > buf.bytesize
-      r = buf.byteslice(0, cnt).to_s
-      @putback_buf = buf.byteslice(cnt, buf.bytesize).to_s
-      @pending = @pending.byteslice(cnt, @pending.bytesize).to_s if cnt > 0 && @pending.b.start_with?(r)
-      r.force_encoding(@src_name)
+
+    def putback(max = nil)
+      e = @elems[0]
+      able = e ? e.ra : 0
+      n = max.nil? ? able : max.to_int
+      n = able if n > able
+      r = n > 0 ? e.rbuf.byteslice(e.rec + e.ra - n, n) : "".b
+      e.ra -= n if n > 0
+      r.force_encoding(@source_encoding) if @source_encoding
+      r
+    end
+
+    def replacement
+      __make_replacement
+      e = @repl_enc.empty? ? nil : Encoding.__find_or_nil(@repl_enc)
+      r = @replacement.dup
+      e ? r.force_encoding(e) : r
+    end
+
+    def replacement=(v)
+      s = Converter.__strval(v)
+      raise Encoding::UndefinedConversionError, "replacement character setup failed" unless __set_replacement(s.b, s.encoding.name)
+      v
     end
   end
   class CompatibilityError < EncodingError; end
@@ -929,9 +1768,26 @@ class String
     if (tenc.nil? || senc.nil?) && !same
       raise Encoding::ConverterNotFoundError, "code converter not found (#{from_name} to #{to_name})"
     end
+    if (r = opts[:replace]) && !(r = Encoding::Converter.__strval(r)).valid_encoding?
+      raise ArgumentError, "replacement string is broken: #{r.dump} as #{r.encoding}"
+    end
+    xml = opts[:xml]
+    # escaping around a stateful or ASCII-incompatible side needs the decorator inside the econv chain
+    if xml && (__encode_econv?(from_name) || __encode_econv?(to_name) || /\A(?:ISO-?2022-JP)\z/i.match?(to_name) ||
+               (senc && !senc.ascii_compatible?) || (tenc && !tenc.ascii_compatible?))
+      # str_transcode0: two ASCII-incompatible sides meet in UTF-8; one encoding is decorators only
+      src = dup.force_encoding(from_name)
+      if senc && tenc && !senc.ascii_compatible? && !tenc.ascii_compatible?
+        src = src.encode(Encoding::UTF_8); from_name = "UTF-8"; senc = Encoding::UTF_8
+      end
+      from_name = to_name = "" if from_name.casecmp?(to_name) || (senc && senc == tenc)
+      return __encode_econv(src, from_name, to_name, opts).force_encoding(tenc || to_name)
+    end
+    if !same && (__encode_econv?(from_name) || __encode_econv?(to_name))
+      return __encode_econv(dup.force_encoding(from_name), from_name, to_name, opts)
+    end
     src = __encode_decorate(same ? dup : dup.force_encoding(from_name), opts)
 
-    xml = opts[:xml]
     if xml
       raise ArgumentError, "unexpected value for xml option: #{xml}" unless xml == :text || xml == :attr
       src = src.gsub("&", "&amp;").gsub("<", "&lt;").gsub(">", "&gt;")
@@ -983,11 +1839,13 @@ class String
       partial, code, idx, cp, ch = r
       out += partial
       if code == 0 || code == 3
+        __econv_raise(src, from_name, to_name, opts)
         raise Encoding::InvalidByteSequenceError.new("#{ch.b.inspect} on #{senc.name}")
                 .__set_info(senc.name, tenc.name, ch.b, nil, code == 3)
       end
       rep = __encode_fallback(fb, ch)
       if rep.nil?
+        __econv_raise(src, from_name, to_name, opts) if fb.nil?
         # code 4: a SOURCE byte with no Unicode mapping (ASCII-8BIT's high half),
         # so the failing leg is src -> UTF-8 and the char is the raw byte.
         raise Encoding::UndefinedConversionError
@@ -1004,9 +1862,58 @@ class String
     out.force_encoding(to_name)
   end
 
+  # stateless-ISO-2022-JP / CP5022x (rare) go through the econv: the C path maps via Unicode and loses JIS codes Unicode lacks
+  def __encode_econv?(name) = name.match?(/\Astateless-ISO-2022-JP\z|\ACP5022[01]\z/i)
+  private :__encode_econv?
+
+  # transcode_loop on an Encoding::Converter: decorators by flag, fallback: through insert_output
+  def __encode_econv(src, from_name, to_name, opts)
+    flags, repl = Encoding::Converter.__opts(opts)
+    ec = Encoding::Converter.allocate
+    if Encoding::Converter.__open(from_name, to_name, flags, ec).nil? || (repl && !ec.__set_replacement(repl.b, repl.encoding.name))
+      raise Encoding::Converter.__not_found(from_name, to_name, flags)
+    end
+    fb = opts[:fallback]
+    out = "".b
+    inp = [src.b, 0, src.bytesize]
+    while true
+      res = ec.__convert(inp, [out, nil], 0)
+      if res == :undefined_conversion && !fb.nil?
+        _, _, bytes, _ = ec.instance_variable_get(:@le)
+        se = Encoding.__find_or_nil(ec.instance_variable_get(:@le)[0])
+        rep = __encode_fallback(fb, se ? bytes.dup.force_encoding(se) : bytes.dup)
+        if rep
+          raise ArgumentError, "too big fallback string" unless ec.__insert_output(rep.b, rep.encoding.name)
+          next
+        end
+      end
+      raise ec.__exception unless res == :finished
+      break
+    end
+    to_name.empty? ? out : out.force_encoding(to_name)
+  end
+  private :__encode_econv
+
+  # CRuby builds String#encode's exception in the econv: on the error path, rerun the conversion there
+  def __econv_raise(src, from_name, to_name, opts)
+    flags = opts[:invalid] == :replace ? Encoding::Converter::INVALID_REPLACE : 0
+    flags |= Encoding::Converter::UNDEF_REPLACE if opts[:undef] == :replace
+    ec = Encoding::Converter.allocate
+    return if Encoding::Converter.__open(from_name, to_name, flags, ec).nil?
+    res = ec.__convert([src.b, 0, src.bytesize], ["".b, nil], 0)
+    e = res == :finished ? nil : ec.__exception
+    raise e if e
+  end
+  private :__econv_raise
+
   # newline decorators, applied before the conversion (all ASCII edits)
   def __encode_decorate(r, opts)
-    if opts[:universal_newline] then r.gsub(/\r\n|\r/, "\n")
+    nl = opts[:newline]
+    if nl
+      raise ArgumentError, nl.is_a?(Symbol) ? "unexpected value for newline option: #{nl}" : "unexpected value for newline option" unless %i[universal crlf cr lf].include?(nl)
+      opts = { "#{nl}_newline".to_sym => true }
+    end
+    if opts[:universal_newline] || opts[:lf_newline] then r.gsub(/\r\n|\r/, "\n")
     elsif opts[:cr_newline]     then r.gsub("\n", "\r")
     elsif opts[:crlf_newline]   then r.gsub("\n", "\r\n")
     else r

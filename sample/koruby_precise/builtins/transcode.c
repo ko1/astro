@@ -313,6 +313,9 @@ static bool korb_tc_truncated(const struct korb_tc *tc, const unsigned char *p, 
     }
 }
 
+static int korb_tc_prefix(const struct korb_tc *tc, const char *name, const unsigned char *p, size_t len, uint32_t *cp);
+static uint32_t korb_tc_errlen_unit(const struct korb_tc *tc, const char *name, const unsigned char *p, size_t len);
+
 /* Is the whole buffer a well-formed sequence in `enc`?  Encodings koruby has no
  * table for, and the stateful ISO-2022 family, answer true — there is nothing
  * better to say than what the caller already assumed. */
@@ -531,7 +534,7 @@ static RESULT korb_bi_transcode(CTX *c, korb_value *slots, korb_slice args)
             /* a truncated tail is only "incomplete input" when the caller
              * still wants to hear about it; invalid: :replace replaces it */
             if (!(flags & 1u) && korb_tc_truncated(&from, src + i, slen - i)) { errcode = 3; errpos = i; errlen = (uint32_t)(slen - i); break; }
-            const uint32_t bad = korb_tc_errlen(&from, src + i, slen - i);
+            const uint32_t bad = korb_tc_errlen_unit(&from, fromb, src + i, slen - i);
             if (!(flags & 1u)) { errcode = 0; errpos = i; errlen = bad; break; }
             korb_tc_put(&out, replb, repl_len);
             i += bad;
@@ -597,6 +600,137 @@ static RESULT korb_bi_transcodable(CTX *c, korb_value *slots, korb_slice args)
     struct korb_tc tc;
     (void)c;
     return RESULT_OK(korb_tc_find(nb, &tc) ? KORB_TRUE : KORB_FALSE);
+}
+
+/* Converter's view of the bytes read so far as one character of tc (CRuby's enc/trans byte patterns):
+ * 0 = a valid prefix, -1 = the last byte made it invalid, 1 = complete (*cp), 2 = complete but unmapped. */
+static int korb_tc_prefix(const struct korb_tc *const tc, const char *const name,
+                          const unsigned char *const p, const size_t len, uint32_t *const cp)
+{
+    const unsigned char b = p[len - 1];
+    switch (tc->kind) {
+      case KTC_UTF8: {
+        const unsigned char b0 = p[0];
+        if (b0 < 0x80) { *cp = b0; return 1; }
+        uint32_t need; unsigned char lo = 0x80, hi = 0xBF;
+        if (b0 >= 0xC2 && b0 <= 0xDF) need = 2;
+        else if (b0 >= 0xE0 && b0 <= 0xEF) { need = 3; if (b0 == 0xE0) lo = 0xA0; if (b0 == 0xED) hi = 0x9F; }
+        else if (b0 >= 0xF0 && b0 <= 0xF4) { need = 4; if (b0 == 0xF0) lo = 0x90; if (b0 == 0xF4) hi = 0x8F; }
+        else return -1;
+        if (len == 2 && (b < lo || b > hi)) return -1;
+        if (len > 2 && (b & 0xC0) != 0x80) return -1;
+        if (len < need) return 0;
+        uint32_t v = b0 & (need == 2 ? 0x1Fu : need == 3 ? 0x0Fu : 0x07u);
+        for (size_t i = 1; i < need; i++) v = (v << 6) | (uint32_t)(p[i] & 0x3F);
+        *cp = v; return 1;
+      }
+      case KTC_UTF16BE: case KTC_UTF16LE: {
+        const bool le = tc->kind == KTC_UTF16LE;
+        const size_t hb = le ? 1 : 0;                       /* the byte that tells a surrogate */
+        if (len == hb + 1 && b >= 0xDC && b <= 0xDF) return -1;
+        if (len < 2) return 0;
+        const unsigned char h = p[hb];
+        if (h < 0xD8 || h > 0xDB) { *cp = le ? ((uint32_t)p[1] << 8 | p[0]) : ((uint32_t)p[0] << 8 | p[1]); return 1; }
+        if (len == 3 + hb && (b < 0xDC || b > 0xDF)) return -1;
+        if (len < 4) return 0;
+        const uint32_t u = le ? ((uint32_t)p[1] << 8 | p[0]) : ((uint32_t)p[0] << 8 | p[1]);
+        const uint32_t l = le ? ((uint32_t)p[3] << 8 | p[2]) : ((uint32_t)p[2] << 8 | p[3]);
+        *cp = 0x10000u + ((u - 0xD800u) << 10) + (l - 0xDC00u); return 1;
+      }
+      case KTC_UTF32BE:
+        if (len == 1 && b != 0) return -1;
+        if (len == 2 && b > 0x10) return -1;
+        if (len == 3 && p[1] == 0 && b >= 0xD8 && b <= 0xDF) return -1;
+        if (len < 4) return 0;
+        *cp = (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; return 1;
+      case KTC_UTF32LE:
+        if (len == 3 && (b > 0x10 || (b == 0 && p[1] >= 0xD8 && p[1] <= 0xDF))) return -1;
+        if (len == 4 && b != 0) return -1;
+        if (len < 4) return 0;
+        *cp = (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0]; return 1;
+      case KTC_ASCII:  if (b < 0x80) { *cp = b; return 1; } return -1;
+      case KTC_BINARY: *cp = b; return b < 0x80 ? 1 : 2;
+      case KTC_SB:
+        if (b < 0x80) { *cp = b; return 1; }
+        if (tc->sb[b - 0x80] == 0xFFFF) return 2;
+        *cp = tc->sb[b - 0x80]; return 1;
+      case KTC_SB256: *cp = tc->sb[b]; return 1;
+      case KTC_MB: {
+        if (p[0] < 0x80) { *cp = p[0]; return 1; }
+        const signed char (*const tr)[256] = korb_enc_trans_by_name(name);
+        if (tr != NULL) {
+            int s = 0;
+            for (size_t i = 0; i < len; i++) {
+                s = tr[s][p[i]];
+                if (s == -2) return -1;
+                if (s == -1) {
+                    if (i + 1 != len) return -1;
+                    uint32_t v = 0;
+                    for (size_t k = 0; k < len; k++) v = (v << 8) | p[k];
+                    const struct korb_tc_pair *const e = korb_tc_mb_bytes(tc, v, (uint8_t)len);
+                    if (!e) return 2;
+                    *cp = e->cp; return 1;
+                }
+            }
+            return 0;
+        }
+        if (korb_tc_decode(tc, p, len, cp) == len) return 1;
+        return len < 4 ? 0 : -1;
+      }
+      default: return -1;
+    }
+}
+
+/* Bytes one invalid-replace swallows, as CRuby's transcoder: the prefix before the byte that broke it (that
+ * byte is read again), or one input unit when the very first unit is bad. */
+static uint32_t korb_tc_errlen_unit(const struct korb_tc *const tc, const char *const name,
+                                    const unsigned char *const p, const size_t len)
+{
+    const uint32_t unit = (tc->kind == KTC_UTF16LE || tc->kind == KTC_UTF16BE) ? 2
+                        : (tc->kind == KTC_UTF32LE || tc->kind == KTC_UTF32BE) ? 4 : 1;
+    if (tc->kind == KTC_ISO2022JP || tc->kind == KTC_STATELESS2022JP) return korb_tc_errlen(tc, p, len);
+    size_t n = 0;
+    for (size_t k = 1; k <= len && k <= 8; k++) {
+        uint32_t cp;
+        const int r = korb_tc_prefix(tc, name, p, k, &cp);
+        if (r < 0) { n = k; break; }
+        if (r > 0) return (uint32_t)k;
+    }
+    if (n == 0) return (uint32_t)(len < 8 ? len : 1);
+    if (n <= unit) return (uint32_t)(len < unit ? len : unit);
+    return (uint32_t)(((n - 1) / unit) * unit);
+}
+
+/* __tc_char(src, dst, bytes) — one character step of an Encoding::Converter transcoder.
+ * nil: read more   false: invalid   true: undefined in dst   String: the bytes to output */
+static RESULT korb_bi_tc_char(CTX *c, korb_value *slots, korb_slice args)
+{
+    if (UNLIKELY(KORB_SLICE_LEN(args) != 3 || !KORB_STRING_P(KORB_SLICE_GET(args, 0)) ||
+                 !KORB_STRING_P(KORB_SLICE_GET(args, 1)) || !KORB_STRING_P(KORB_SLICE_GET(args, 2))))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "__tc_char expects (String, String, String)");
+    char fromb[64], tob[64];
+    korb_tc_cstr(KORB_SLICE_GET(args, 0), fromb, sizeof fromb);
+    korb_tc_cstr(KORB_SLICE_GET(args, 1), tob, sizeof tob);
+    struct korb_tc from, to;
+    if (!korb_tc_find(fromb, &from) || !korb_tc_find(tob, &to))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "code converter not found (%s to %s)", fromb, tob);
+    const KorbString *const s = VAL2STR(KORB_SLICE_GET(args, 2));
+    const size_t len = s->len;
+    if (UNLIKELY(len == 0 || len > 8)) return RESULT_OK(KORB_FALSE);
+    unsigned char in[8];
+    memcpy(in, korb_str_ptr(s), len);
+    uint32_t cp = 0;
+    const int k = korb_tc_prefix(&from, fromb, in, len, &cp);
+    if (k == 0) return RESULT_OK(KORB_NIL);
+    if (k < 0) return RESULT_OK(KORB_FALSE);
+    if (k == 2) return RESULT_OK(KORB_TRUE);
+    unsigned char out[8];
+    uint32_t n = korb_tc_encode(&to, cp, out);
+    if ((to.kind == KTC_BINARY && cp >= 0x80) || to.kind == KTC_ISO2022JP) n = 0;
+    if (n == 0) return RESULT_OK(KORB_TRUE);
+    const RESULT r = korb_str_new(c, slots, (const char *)out, n);
+    if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, KORB_ENC_BINARY);
+    return r;
 }
 
 /* C-callable convenience: convert `src` from → to with no error handling.

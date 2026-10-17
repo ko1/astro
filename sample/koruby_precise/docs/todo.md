@@ -37,9 +37,18 @@
   登録するので、クラスが回収されてもノードが残る（`300_000.times { Class.new { attr_accessor :x } }` で 185MB、CRuby 20MB）。
   (ivar, 読み書き) で共有するとインラインキャッシュが多相になる。クラスの回収時にノードを code_repo から外す方が筋。
   test_module の test_complemented_method_entry_memory_leak（refine + using を繰り返す、1.5GB）も未調査。
+- t/hand/thread_time_quantum.rb はロード平均 30 以上で落ちる（子スレッドが :main2 より先に走る）。10/16 の binary でも
+  同じなので負荷による偽の失敗。make test が落ちたら負荷を見てから単独で再実行する。
 - 一度だけの不一致: 2026-10-18 の make test（gate60、JOBS=12）で t/hand/hash_hints_after_compact.rb の 31 行目
   （delete_if の後の配列キー検索）が CRuby と違った。単独・並列 16 で計 340 回、STRESS+PURGE 2 回は全部一致で再現せず。
   ハッシュのキーヒントか移動 GC のタイミング依存を疑う（未確認）。再発したら出力を保存する。
+- 変換（2026-10-17、Encoding::Converter を CRuby の econv の写しにした後の残り、test_transcode 5F/22E）:
+  GBK・GB2312・GB12345・GB18030・EUC-JIS-2004・eucJP-ms・Big5-HKSCS・Big5-UAO・EUC-KR・CP949 などの変換表が無い
+  （ConverterNotFoundError）。UTF8-MAC（NFD の合成）・CESU-8 は UTF-8 の別名扱い。CP51932→CP50220 の符号化器は
+  半角カナを保留して濁点と合成する処理が無く CP50221 と同じ（test_to_cp50220_partial_output）。
+  Converter は 1 バイトずつ Ruby で回すので CRuby の約 80 倍遅い（400KB で 1 秒）。String#encode は C の経路のままで、
+  エラーのときだけ Converter でやり直して例外を作り、stateless-ISO-2022-JP / CP5022x と ASCII 非互換・ISO-2022-JP 側の
+  `xml:` だけ Converter に回している。Converter を速くするなら Elem__#run0 の :table 経路を C にする。
 - 性能: ruby-bench run 92 で AOT のマイクロ系 9 本が 9/30 より遅い（fib 28 → 71 ms、structaref 24 → 57、attr_accessor 26 → 59 ほか）。
   attr_accessor・structaref は手元でも 9/29 の木の倍の命令数で、9/29 〜 10/16 の間の退行。切り分け中: trials/2026-10-18-micro-aot-regress。
   同じ run で fluentd（yajl の拡張が見つからない）・lobsters（exit 139）・shipit の AOT 焼き（4800 s 打ち切り）が取れず、原因未確認。

@@ -20292,7 +20292,7 @@ korb_enc_inspect_char(const struct korb_vm *const vm, const uint32_t enc, const 
 {
     if (KORB_ENC_SB(vm, enc)) { *cp = p[0]; return 1; }   /* byte == character == codepoint */
     struct korb_tc tc;
-    if (!korb_tc_find(korb_enc_name_of(vm, enc), &tc)) { *cp = p[0]; return 1; }   /* no table: byte at a time */
+    if (!korb_tc_find(korb_enc_name_of(vm, enc), &tc) || tc.kind == KTC_ISO2022JP) { *cp = p[0]; return 1; }   /* no table / a dummy: byte at a time */
     uint32_t u = 0;
     uint32_t n = korb_tc_decode(&tc, p, len, &u);
     if (n == 0 && !unicode) {                         /* well-formed but unmapped: still one character (CRuby \x{81C6}) */
@@ -26194,6 +26194,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__eval_bn", korb_bi_eval_bn, -1);
     korb_builtin_define(c, "__transcode",    korb_bi_transcode,  -1);
     korb_builtin_define(c, "__transcodable?", korb_bi_transcodable, 1);
+    korb_builtin_define(c, "__tc_char",      korb_bi_tc_char,    3);
     korb_builtin_define(c, "sleep", korb_bi_sleep, -1);   /* TIMER blop (thread.c) — 他 green thread は走れる */
     korb_builtin_define(c, "rand",  korb_bi_rand,  -1);
     korb_builtin_define(c, "srand", korb_bi_srand, -1);
