@@ -106,6 +106,26 @@ static korb_value korb_mt_sym(struct korb_vm *const vm)   { return ID2SYM(korb_i
 static korb_value korb_seed_sym(struct korb_vm *const vm) { return ID2SYM(korb_intern_lit(vm, "@__seed", 7)); }
 
 static KorbMT *korb_default_rng(struct korb_vm *vm);   /* fwd */
+static size_t korb_os_random(char *const buf, const size_t n);   /* fwd */
+/* CRuby's default seed: 128 bits of OS entropy */
+static void korb_entropy_key(uint32_t key[4], const void *salt) {
+    if (korb_os_random((char *)key, 4 * sizeof key[0]) != 4 * sizeof key[0])
+        for (int i = 0; i < 4; i++) key[i] = korb_mt_entropy((const char *)salt + i) * 2654435761u + (uint32_t)i;
+}
+static RESULT korb_key_to_int(CTX *c, korb_value *slots, const uint32_t key[4]) {
+    korb_mp_t z; korb_mp_init(z);
+    korb_mp_import(z, 4, -1, sizeof(uint32_t), 0, 0, key);
+    const RESULT r = korb_big_from_mpz(c, slots, z);
+    korb_mp_clear(z);
+    return r;
+}
+/* the default generator's seed as an Integer (materialized from the key on first ask) */
+static RESULT korb_default_rng_seed(CTX *c, korb_value *slots) {
+    (void)korb_default_rng(c->vm);
+    if (c->vm->default_rng_seed == KORB_UNDEF)
+        c->vm->default_rng_seed = UNWRAP(korb_key_to_int(c, slots, c->vm->default_rng_key));
+    return RESULT_OK(c->vm->default_rng_seed);
+}
 ARO_BORROW static KorbMT *korb_rng_of(CTX *const c, korb_value rndobj) {
     const korb_value s = korb_ivar_get(c, rndobj, korb_mt_sym(c->vm));
     return KORB_STRING_P(s) ? (KorbMT *)korb_str_ptr(VAL2STR(s)) : NULL;
@@ -220,7 +240,7 @@ static RESULT korb_rand_upto(CTX *const c, korb_value *slots, korb_slice a, uint
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", on);
     }
     if (UNLIKELY(v < 0 || (uintptr_t)v > bound))
-        return korb_raise(c, slots, KORB_E_RANGE, 0, "random number too big %ld", (long)v);
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "random number too %s %ld", v < 0 ? "small" : "big", (long)v);
     *out = (uint32_t)v;
     return RESULT_OK(KORB_NIL);
 }
@@ -336,6 +356,7 @@ static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value r
         const KorbRange *const r = VAL2RANGE(arg);
         const korb_value lo = r->rbegin, hi = r->rend;
         const bool excl = r->exclude_end;
+        if (UNLIKELY(lo == KORB_NIL || hi == KORB_NIL)) return korb_raise_errno(c, slots, EDOM, NULL, NULL);   /* endless (CRuby) */
         if (FIXNUM_P(lo) && FIXNUM_P(hi)) {           /* integer range → Integer */
             const korb_sword_t lv = FIX2LONG(lo), hv = FIX2LONG(hi);
             const korb_sword_t span = hv - lv + (excl ? 0 : 1);
@@ -425,6 +446,7 @@ static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value r
 
 /* Random#initialize(seed = nil). */
 static RESULT korb_m_random_init(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     korb_value seed = (KORB_SLICE_LEN(a) >= 1) ? KORB_SLICE_GET(a, 0) : KORB_NIL;
     if (seed != KORB_NIL && !FIXNUM_P(seed) && !KORB_BIGNUM_P(seed)) {
         /* any Numeric seed is truncated to an Integer (Float/Rational/Complex);
@@ -440,7 +462,10 @@ static RESULT korb_m_random_init(CTX *c, korb_value *slots, korb_ref self, korb_
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", on);
         seed = ir.value;
     }
-    if (seed == KORB_NIL) seed = LONG2FIX((korb_sword_t)(korb_mt_entropy(slots) & 0x3FFFFFFF));   /* #seed reports the drawn value */
+    if (seed == KORB_NIL) {                                   /* 128 bits of entropy; #seed reports them */
+        uint32_t key[4]; korb_entropy_key(key, slots);
+        seed = UNWRAP(korb_key_to_int(c, slots, key));
+    }
     CHECK(korb_ivar_set(c, slots, self, korb_seed_sym(c->vm), seed));   /* @__seed (may GC; seed re-read below) */
     KorbString *const s = korb_str_alloc(c, slots, (uint32_t)sizeof(KorbMT));   /* binary state buffer (may GC) */
     slots[0] = (korb_value)s;                                                /* root */
@@ -462,6 +487,9 @@ static RESULT korb_m_random_s_rand(CTX *c, korb_value *slots, korb_ref self, kor
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
     return korb_rand_core_x(c, slots, korb_default_rng(c->vm), KORB_NIL, a, true);
 }
+static RESULT korb_m_random_s_seed(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self; (void)a; return korb_default_rng_seed(c, slots);
+}
 static RESULT korb_m_random_seed(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots; (void)a;
     return RESULT_OK(korb_ivar_get(c, KORB_REF_GET(self), korb_seed_sym(c->vm)));
@@ -475,7 +503,8 @@ static RESULT korb_m_random_bytes(CTX *c, korb_value *slots, korb_ref self, korb
     if (KORB_SLICE_LEN(a) < 1 || UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
     if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative string size (or size too big)");
-    KorbMT *const st = korb_rng_of(c, KORB_REF_GET(self));
+    KorbMT *const st = KORB_CLASS_P(KORB_REF_GET(self)) ? korb_default_rng(c->vm)   /* Random.bytes */
+                                                        : korb_rng_of(c, KORB_REF_GET(self));
     if (UNLIKELY(st == NULL)) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "uninitialized Random");
     char *buf = (char *)malloc((size_t)(n ? n : 1));
     if (!buf) return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "out of memory");
@@ -504,21 +533,16 @@ static RESULT korb_m_random_state(CTX *c, korb_value *slots, korb_ref self, korb
 /* Random.new_seed — a fresh arbitrary seed, independent of Kernel#srand. */
 static RESULT korb_m_random_new_seed(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self; (void)a;
-    uint64_t v = 0;
-    if (korb_os_random((char *)&v, sizeof v) != sizeof v) v = 0;
-    if (v == 0) {
-        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-        v = ((uint64_t)getpid() << 32) ^ (uint64_t)ts.tv_nsec ^ 0x9e3779b97f4a7c15ULL;
-    }
-    return RESULT_OK(LONG2FIX((korb_sword_t)(v >> 3)));   /* >>3 keeps it FIXABLE */
+    uint32_t key[4]; korb_entropy_key(key, slots);
+    return korb_key_to_int(c, slots, key);
 }
 
 /* Kernel#rand / srand use a per-vm default generator (no GC edges). */
 static KorbMT *korb_default_rng(struct korb_vm *const vm) {
     if (!vm->default_rng_seeded) {                     /* the seed is remembered: the first srand returns it (CRuby) */
-        const uint32_t e = korb_mt_entropy(&vm->default_rng);
-        korb_mt_init_genrand(&vm->default_rng, e);
-        vm->default_rng_seed = LONG2FIX((korb_sword_t)e);
+        korb_entropy_key(vm->default_rng_key, &vm->default_rng);
+        korb_mt_init_by_array(&vm->default_rng, vm->default_rng_key, 4);
+        vm->default_rng_seed = KORB_UNDEF;
         vm->default_rng_seeded = true;
     }
     return &vm->default_rng;
@@ -534,29 +558,28 @@ static RESULT korb_bi_rand(CTX *c, korb_value *slots, korb_slice a) {
     return korb_rand_core(c, slots, korb_default_rng(c->vm), KORB_NIL, a);
 }
 static RESULT korb_bi_srand(CTX *c, korb_value *slots, korb_slice a) {
-    (void)korb_default_rng(c->vm);                     /* seeded (and its seed kept) before we replace it */
-    const korb_value old = c->vm->default_rng_seed;
+    slots[0] = UNWRAP(korb_default_rng_seed(c, slots));   /* seeded (and its seed kept) before we replace it */
     korb_value seed;
     if (KORB_SLICE_LEN(a) == 0) {                     /* a fresh seed, remembered for the next srand */
-        const uint32_t e = korb_mt_entropy(&c->vm->default_rng);
-        korb_mt_init_genrand(&c->vm->default_rng, e);
-        seed = LONG2FIX((korb_sword_t)e);
+        uint32_t key[4]; korb_entropy_key(key, slots);
+        seed = UNWRAP(korb_key_to_int(c, slots + 1, key));
+        korb_mt_init_by_array(&c->vm->default_rng, key, 4);
     } else {
         seed = KORB_SLICE_GET(a, 0);
         if (seed == KORB_NIL) return korb_raise_no_int(c, slots, seed);   /* an explicit nil is not "no seed" */
         if (KORB_FLOAT_P(seed)) {                      /* truncates, like Float#to_int */
-            slots[0] = seed;
-            seed = UNWRAP(korb_m_flt_to_i(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 0)));
+            slots[1] = seed;
+            seed = UNWRAP(korb_m_flt_to_i(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_SLICE_MAKE(&slots[2], 0)));
         } else if (!KORB_INTEGER_P(seed)) {            /* #to_int */
-            slots[0] = seed;
-            const RESULT cr = korb_coerce_to_int(c, slots + 1, &slots[0]);
+            slots[1] = seed;
+            const RESULT cr = korb_coerce_to_int(c, slots + 2, &slots[1]);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (cr.value != KORB_TRUE || !KORB_INTEGER_P(slots[0])) return korb_raise_no_int(c, slots + 1, seed);
-            seed = slots[0];
+            if (cr.value != KORB_TRUE || !KORB_INTEGER_P(slots[1])) return korb_raise_no_int(c, slots + 2, seed);
+            seed = slots[1];
         }
         korb_mt_seed_int(&c->vm->default_rng, seed);
     }
     c->vm->default_rng_seeded = true;
     c->vm->default_rng_seed = seed;
-    return RESULT_OK(old);
+    return RESULT_OK(slots[0]);
 }

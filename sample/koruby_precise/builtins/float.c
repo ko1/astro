@@ -549,6 +549,25 @@ static RESULT korb_m_int_bit_count(CTX *c, korb_value *slots, korb_ref self, kor
 }
 static RESULT korb_m_int_digits(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_sword_t base = 10;
+    if (KORB_SLICE_LEN(a) >= 1 && KORB_BIGNUM_P(KORB_SLICE_GET(a, 0))) {   /* a Bignum radix: divmod by it (CRuby) */
+        korb_mp_t bz; korb_to_mpz(KORB_SLICE_GET(a, 0), bz);
+        if (korb_mp_sgn(bz) < 0) { korb_mp_clear(bz); return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative radix"); }
+        if (KORB_BIGNUM_P(KORB_REF_GET(self)) ? korb_mp_sgn(VAL2BIG(KORB_REF_GET(self))->z) < 0 : SELF_INT < 0) {
+            korb_mp_clear(bz); return korb_raise(c, slots, KORB_E_MATH_DOMAIN, 0, "out of domain");
+        }
+        korb_mp_t z, r; korb_to_mpz(KORB_REF_GET(self), z); korb_mp_init(r);
+        korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
+        do {
+            korb_mp_fdiv_qr(z, r, z, bz);
+            const RESULT dr = korb_big_from_mpz(c, slots + 1, r);
+            if (UNLIKELY(dr.state != KORB_NORMAL)) { korb_mp_clear(z); korb_mp_clear(r); korb_mp_clear(bz); return dr; }
+            slots[1] = dr.value;
+            const RESULT pr = korb_ary_push_val(c, slots + 2, dst, slots[1]);
+            if (UNLIKELY(pr.state != KORB_NORMAL)) { korb_mp_clear(z); korb_mp_clear(r); korb_mp_clear(bz); return pr; }
+        } while (korb_mp_sgn(z) > 0);
+        korb_mp_clear(z); korb_mp_clear(r); korb_mp_clear(bz);
+        return RESULT_OK(KORB_REF_GET(dst));
+    }
     if (KORB_SLICE_LEN(a) >= 1) {
         korb_value bv = KORB_SLICE_GET(a, 0);
         if (UNLIKELY(!korb_to_index(bv, &base))) {       /* coerce the radix via #to_int (before self is read) */
@@ -565,10 +584,32 @@ static RESULT korb_m_int_digits(CTX *c, korb_value *slots, korb_ref self, korb_s
         korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 8)));
         if (korb_mp_sgn(z) == 0) {
             CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX(0)));
+        } else if ((base & (base - 1)) == 0 && base <= ((korb_sword_t)1 << 32)) {   /* a power of two: bit slices of one export */
+            const int bits = __builtin_ctzll((unsigned long long)base);
+            size_t nb = 0;
+            uint8_t *const by = (uint8_t *)korb_mp_export(NULL, &nb, -1, 1, 0, 0, z);
+            const uint64_t total = (uint64_t)nb * 8;
+            uint64_t top = total;                       /* past the highest set bit */
+            while (top > 0 && !((by[(top - 1) / 8] >> ((top - 1) % 8)) & 1)) top--;
+            for (uint64_t at = 0; at < top; at += (uint64_t)bits) {
+                uint64_t v = 0;
+                for (int k = 0; k < bits && at + (uint64_t)k < top; k++)
+                    v |= (uint64_t)((by[(at + (uint64_t)k) / 8] >> ((at + (uint64_t)k) % 8)) & 1) << k;
+                const RESULT pr = korb_ary_push_val(c, slots + 1, dst, LONG2FIX((korb_sword_t)v));
+                if (UNLIKELY(pr.state != KORB_NORMAL)) { free(by); korb_mp_clear(z); return pr; }
+            }
+            free(by);
         } else {
+            /* base^k per division (k digits of one remainder): a tenth of the passes over z for base 10 */
+            unsigned long bk = (unsigned long)base; int k = 1;
+            while (bk <= ULONG_MAX / (unsigned long)base) { bk *= (unsigned long)base; k++; }
             while (korb_mp_sgn(z) > 0) {
-                const unsigned long d = korb_mp_fdiv_q_ui(z, z, (unsigned long)base);   /* z = z/base, returns z%base */
-                CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX((korb_sword_t)d)));
+                unsigned long r = korb_mp_fdiv_q_ui(z, z, bk);   /* z = z/base^k, returns z%base^k */
+                for (int j = 0; j < k && (r > 0 || korb_mp_sgn(z) > 0); j++) {
+                    const RESULT pr = korb_ary_push_val(c, slots + 1, dst, LONG2FIX((korb_sword_t)(r % (unsigned long)base)));
+                    if (UNLIKELY(pr.state != KORB_NORMAL)) { korb_mp_clear(z); return pr; }
+                    r /= (unsigned long)base;
+                }
             }
         }
         korb_mp_clear(z);

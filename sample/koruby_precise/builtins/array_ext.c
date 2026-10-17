@@ -128,6 +128,39 @@ static RESULT korb_pack_mpz_val(CTX *c, korb_value *sc, korb_value e, korb_mp_t 
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error "korb_m_ary_pack's Fixnum fast path writes little-endian words"
 #endif
+/* z (>= 0) as 7-bit groups, least significant first, at least `minn` of them: one export, not a shift per group */
+static uint8_t *korb_mp_groups7(korb_mp_srcptr z, size_t minn, size_t *const ng) {
+    size_t nb = 0;
+    uint8_t *const by = korb_mp_sgn(z) ? (uint8_t *)korb_mp_export(NULL, &nb, -1, 1, 0, 0, z) : NULL;
+    const size_t nbits = nb * 8;
+    size_t n = (nbits + 6) / 7;
+    while (n > 0 && nbits > 0) {                         /* drop the high zero groups */
+        bool any = false;
+        for (size_t k = (n - 1) * 7; k < n * 7 && k < nbits; k++) if ((by[k / 8] >> (k % 8)) & 1) { any = true; break; }
+        if (any) break;
+        n--;
+    }
+    if (n < minn) n = minn;
+    if (n == 0) n = 1;
+    uint8_t *const g = calloc(n, 1);
+    if (!g) abort();
+    for (size_t k = 0; k < nbits && k < n * 7; k++) if ((by[k / 8] >> (k % 8)) & 1) g[k / 7] |= (uint8_t)(1u << (k % 7));
+    free(by);
+    *ng = n;
+    return g;
+}
+/* z (initialised) = the 7-bit groups get(0..n), least significant first */
+static void korb_mp_from_groups7(korb_mp_ptr z, const unsigned char *const src, const size_t n, const bool reversed) {
+    const size_t nb = (n * 7 + 7) / 8;
+    uint8_t *const by = calloc(nb ? nb : 1, 1);
+    if (!by) abort();
+    for (size_t k = 0; k < n * 7; k++) {
+        const unsigned char gv = (unsigned char)(src[reversed ? n - 1 - k / 7 : k / 7] & 0x7f);
+        if ((gv >> (k % 7)) & 1) by[k / 8] |= (uint8_t)(1u << (k % 8));
+    }
+    korb_mp_import(z, nb, -1, 1, 0, 0, by);
+    free(by);
+}
 static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     /* Template lives in slots[0] for the whole call (rooted) so it survives an
      * element #to_str dispatch; self is a rooted korb_ref (GC re-reads it), so
@@ -332,16 +365,10 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 korb_value e = korb_ary_ptr(ary)[ai++];
                 if (KORB_BIGNUM_P(e)) {                        /* beyond 64 bits: 7-bit groups off the mpz */
                     if (korb_mp_sgn(VAL2BIG(e)->z) < 0) { errtype = KORB_E_ARGUMENT; errmsg = "can't compress negative numbers"; break; }
-                    korb_mp_t z; korb_mp_init_set(z, VAL2BIG(e)->z);
-                    const size_t nb = korb_mp_sizeinbase(z, 2) / 7 + 2;
-                    uint8_t *const tmp = malloc(nb);
-                    if (!tmp) abort();
                     size_t n = 0;
-                    tmp[n++] = (uint8_t)(korb_mp_get_ui(z) & 0x7f); korb_mp_fdiv_q_2exp(z, z, 7);
-                    while (korb_mp_sgn(z) > 0) { tmp[n++] = (uint8_t)((korb_mp_get_ui(z) & 0x7f) | 0x80); korb_mp_fdiv_q_2exp(z, z, 7); }
-                    korb_mp_clear(z);
-                    while (n) PK_PUT(tmp[--n]);
-                    free(tmp);
+                    uint8_t *const g = korb_mp_groups7(VAL2BIG(e)->z, 1, &n);
+                    while (n) { n--; PK_PUT((uint8_t)(g[n] | (n ? 0x80 : 0))); }   /* big-endian, high bit on all but last */
+                    free(g);
                     continue;
                 }
                 int64_t iv;
@@ -379,15 +406,17 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 size_t nw = (nbits + 6) / 7; if (nw == 0) nw = 1;
                 const bool signext = (d == 'r' && nbits > 0 && nbits % 7 == 0);
                 const size_t start = olen;
-                korb_mp_t w, low, chunk;
-                korb_mp_init_set(w, z); korb_mp_init_set_ui(low, 0x7f); korb_mp_init(chunk);
-                for (size_t k = 0; k < nw; k++) {          /* 7-bit words, little-endian; 'r' rides mpz's two's complement */
-                    korb_mp_and(chunk, w, low);
-                    PK_PUT((uint8_t)korb_mp_get_ui(chunk));
-                    korb_mp_fdiv_q_2exp(w, w, 7);
+                const size_t total = nw + (signext ? 1 : 0);
+                if (sgn < 0) {                             /* two's complement over the emitted width */
+                    korb_mp_t m; korb_mp_init_set_ui(m, 1);
+                    korb_mp_mul_2exp(m, m, (korb_mp_bitcnt_t)(7 * total));
+                    korb_mp_add(z, z, m); korb_mp_clear(m);
                 }
-                korb_mp_clear(w); korb_mp_clear(low); korb_mp_clear(chunk); korb_mp_clear(z);
-                if (signext) PK_PUT(sgn < 0 ? 0x7f : 0x00);
+                size_t ng = 0;
+                uint8_t *const g = korb_mp_groups7(z, total, &ng);   /* 7-bit words, little-endian */
+                korb_mp_clear(z);
+                for (size_t k = 0; k < total; k++) PK_PUT(g[k]);
+                free(g);
                 for (size_t k = start; k + 1 < olen; k++) ob[k] |= 0x80;   /* continuation bit on all but the last */
             }
         } else if (d == 'P' || d == 'p') {                /* pointer: 1-based side-table index (0 = nil) */
@@ -856,10 +885,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
                 /* 7-bit words, little-endian; 'r' sign-extends from the last one.
                  * No allocation until the push, so the byte reads stay valid. */
                 korb_mp_t z; korb_mp_init(z);
-                for (uint32_t k = si; k > s0; k--) {
-                    korb_mp_mul_2exp(z, z, 7);
-                    korb_mp_add_ui(z, z, (unsigned long)((unsigned char)korb_str_ptr(VAL2STR(slots[1]))[k - 1] & 0x7f));
-                }
+                korb_mp_from_groups7(z, (const unsigned char *)korb_str_ptr(VAL2STR(slots[1])) + s0, si - s0, false);
                 if (d == 'r' && ((unsigned char)korb_str_ptr(VAL2STR(slots[1]))[si - 1] & 0x40)) {
                     korb_mp_t m; korb_mp_init_set_ui(m, 1);
                     korb_mp_mul_2exp(m, m, (korb_mp_bitcnt_t)(7 * (si - s0)));
@@ -884,13 +910,16 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
                 uint64_t v = 0;
                 bool big = false;
                 korb_mp_t z;
+                const uint32_t s0 = si;
+                bool done = false;
                 while (si < s->len) {
                     const unsigned char b = (unsigned char)korb_str_ptr(s)[si++];
-                    if (!big && (v >> 57)) { big = true; korb_mp_init(z); korb_mp_set_ui(z, v); }   /* 7 more bits would overflow */
-                    if (big) { korb_mp_mul_2exp(z, z, 7); korb_mp_add_ui(z, z, b & 0x7fu); }
-                    else v = (v << 7) | (uint64_t)(b & 0x7f);
-                    if (!(b & 0x80)) break;
+                    if (!big && (v >> 57)) big = true;     /* 7 more bits would overflow: the run goes through one import */
+                    if (!big) v = (v << 7) | (uint64_t)(b & 0x7f);
+                    if (!(b & 0x80)) { done = true; break; }
                 }
+                if (!done) break;                          /* an unterminated tail is dropped (CRuby) */
+                if (big) { korb_mp_init(z); korb_mp_from_groups7(z, (const unsigned char *)korb_str_ptr(s) + s0, si - s0, true); }
                 if (!big && v <= (uint64_t)FIXNUM_MAX) CHECK(korb_ary_push_val(c, slots + 3, res, LONG2FIX((korb_sword_t)v)));
                 else {
                     if (!big) { korb_mp_init(z); korb_mp_set_ui(z, v); }

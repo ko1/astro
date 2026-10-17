@@ -1637,7 +1637,8 @@ struct korb_vm {
      * binary String ivar — see builtins/random.c. */
     KorbMT default_rng;
     bool   default_rng_seeded;
-    korb_value  default_rng_seed;   /* last srand seed (for srand's return), FIX 0 initially */
+    korb_value  default_rng_seed;   /* last srand seed (for srand's return), FIX 0 initially; KORB_UNDEF = still default_rng_key */
+    uint32_t    default_rng_key[4]; /* the 128-bit entropy seed, made an Integer only when asked for */
 
     /* String#pack("P"/"p") side table.  CRuby packs a raw pointer to the
      * string's bytes; under our moving collector a real pointer would dangle,

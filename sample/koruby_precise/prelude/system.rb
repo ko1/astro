@@ -2853,15 +2853,21 @@ end
 class Random
   class << self
     def srand(*args) = Kernel.srand(*args)
-    def seed         = @__seed || Kernel.srand(Kernel.srand)
-    # new_seed is the C Random.new_seed (fresh OS entropy, independent of srand)
-    def bytes(n)     = Random.new(Kernel.srand(Kernel.srand)).bytes(n)
+    # seed / bytes / new_seed are C (the default generator; new_seed is fresh OS entropy)
     # Like #rand, except that 0 (and a 0.0 max) means "no bound" rather than
     # "the whole Float range is out" — Random::Formatter's entry point.
     def random_number(n = 0) = (n == 0 ? rand : rand(n))
   end
 
   def random_number(n = 0) = (n == 0 ? rand : rand(n))
+
+  # the state blob is the copy's own: a shallow ivar copy would make both draw from one generator
+  def initialize_copy(orig)
+    super
+    mt = orig.instance_variable_get(:@__mt)
+    instance_variable_set(:@__mt, mt.dup) if mt
+    self
+  end
 
   # Two generators are equal when they would produce the same sequence: same
   # class, same seed and same internal state (what Marshal round-trips).
@@ -2890,6 +2896,12 @@ class Random
   end
 
   def marshal_load(ary)
+    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
+    raise TypeError, "wrong argument type #{ary.class} (expected Array)" unless Array === ary
+    raise ArgumentError, "wrong dump data" unless (1..3) === ary.size
+    left = ary.size >= 2 ? ary[1] : 1
+    raise ArgumentError, "wrong value" if left.to_i > MT_N || left.to_i <= 0   # NUM2ULONG makes a negative huge
+    ary = [ary[0], left, ary.size >= 3 ? ary[2] : 0]
     n = ary[0].to_i
     w = Array.new(MT_N) { v = n & 0xffffffff; n >>= 32; v }
     w << MT_N + 1 - ary[1].to_i

@@ -523,14 +523,10 @@ module Marshal
   def self._bignum(n, out)
     out << "l"
     out << (n < 0 ? "-" : "+")
-    mag = n.abs
-    words = []
-    while mag > 0
-      words << (mag & 0xffff); mag >>= 16
-    end
-    words << 0 if words.empty?
-    _long(words.length, out)
-    words.each { |w| out << (w & 0xff).chr; out << ((w >> 8) & 0xff).chr }
+    hex = n.abs.to_s(16)                                 # one conversion: word-by-word shifting is quadratic
+    hex = "0" * (-hex.size % 4) + hex
+    _long(hex.size / 4, out)
+    out << [hex].pack("H*").reverse
   end
 
   def self._float_str(f)
@@ -835,8 +831,7 @@ module Marshal
     when 0x6c                                            # 'l' Bignum
       sign = _byte(st)
       nwords = _rlong(st)
-      mag = 0
-      nwords.times { |k| lo = _byte(st); hi = _byte(st); mag |= (lo | (hi << 8)) << (16 * k) }
+      mag = _bytes(st, 2 * nwords).reverse.unpack1("H*").to_i(16)
       _reg(st, sign == 0x2d ? -mag : mag)
     when 0x3a                                            # ':' symbol
       n = _rlong(st); sym = _bytes(st, n).b.to_sym     # raw bytes; an 'I' re-tags them

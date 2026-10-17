@@ -1821,6 +1821,7 @@ static RESULT korb_m_signal_signo(CTX *c, korb_value *slots, korb_ref self, korb
  * thread is marked dead, its pending blop dropped, and the run queue emptied. */
 static void korb_blop_cancel(struct korb_vm *vm, struct korb_blop *b, int neg_errno);   /* fwd (thread.c) */
 static void korb_fork_child_threads(struct korb_vm *vm) {
+    vm->default_rng_seeded = false; vm->default_rng_seed = LONG2FIX(0);   /* a child draws its own default numbers (CRuby) */
     /* $$ is a constant set at boot; the child has its own pid (concurrent-ruby's
        pools detect a fork by comparing it) */
     vm->pid_cache = (int32_t)getpid();

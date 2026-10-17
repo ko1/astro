@@ -2975,9 +2975,27 @@ static RESULT korb_m_str_to_i(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (big) { korb_mp_mul_ui(z, z, (unsigned long)base); korb_mp_add_ui(z, z, (unsigned long)dig); continue; }
         korb_sword_t nn;
         if (UNLIKELY(__builtin_mul_overflow(n, (korb_sword_t)base, &nn) || __builtin_add_overflow(nn, (korb_sword_t)dig, &nn))) {
-            korb_mp_init_set_si(z, n);                       /* overflow → keep parsing in GMP */
-            korb_mp_mul_ui(z, z, (unsigned long)base); korb_mp_add_ui(z, z, (unsigned long)dig);
-            big = true; continue;
+            /* overflow: the rest of the digits in one conversion (digit-by-digit is quadratic), z = n * base^k + rest */
+            char *const buf = malloc((size_t)(end - i) + 1);
+            if (!buf) { fprintf(stderr, "koruby_precise: out of memory (to_i)\n"); abort(); }
+            uint32_t k = 0;
+            for (; i < end; i++) {
+                const char ch2 = d[i];
+                if (ch2 == '_') { if (prev_us) break; prev_us = true; continue; }
+                int dg;
+                if (ch2 >= '0' && ch2 <= '9') dg = ch2 - '0';
+                else if ((ch2 | 0x20) >= 'a' && (ch2 | 0x20) <= 'z') dg = (ch2 | 0x20) - 'a' + 10;
+                else break;
+                if (dg >= base) break;
+                prev_us = false;
+                buf[k++] = ch2;
+            }
+            buf[k] = 0;
+            korb_mp_t rest, pw; korb_mp_init_set_str(rest, buf, base); free(buf);
+            korb_mp_init(pw); korb_mp_ui_pow_ui(pw, (unsigned long)base, k);
+            korb_mp_init_set_si(z, n); korb_mp_mul(z, z, pw); korb_mp_add(z, z, rest);
+            korb_mp_clear(rest); korb_mp_clear(pw);
+            big = true; break;
         }
         n = nn;
     }
@@ -3015,7 +3033,7 @@ static RESULT korb_str_radix_v(CTX *c, korb_value *slots, const char *const s, c
         if (pb && (any_prefix || pb == base)) { base = pb; i += 2; }
     }
     korb_sword_t acc = 0; bool any = false, prev_us = false, big = false;
-    korb_mp_t z;
+    korb_mp_t z; KorbDigits dg = { 0 };
     for (; i < len; i++) {
         const char ch = s[i];
         if (ch == '_') { if (!any || prev_us) break; prev_us = true; continue; }
@@ -3028,17 +3046,16 @@ static RESULT korb_str_radix_v(CTX *c, korb_value *slots, const char *const s, c
         if (!big) {
             korb_sword_t t;
             if (!__builtin_mul_overflow(acc, (korb_sword_t)base, &t) && !__builtin_add_overflow(t, (korb_sword_t)d, &t)) { acc = t; any = true; continue; }
-            korb_mp_init_set_si(z, (long)acc); big = true;
+            big = true;
         }
-        korb_mp_mul_ui(z, z, (unsigned long)base);
-        korb_mp_add_ui(z, z, (unsigned long)d);
+        korb_digits_push(&dg, ch);
         any = true;
     }
     if (!big) {
         const korb_sword_t v = neg ? -acc : acc;
         if (LIKELY(FIXABLE(v))) return RESULT_OK(LONG2FIX(v));
-        korb_mp_init_set_si(z, (long)acc);
     }
+    korb_digits_finish_si(z, acc, &dg, base);
     if (neg) korb_mp_neg(z, z);
     const RESULT r = korb_big_from_mpz(c, slots, z);
     korb_mp_clear(z);
@@ -3057,12 +3074,20 @@ static RESULT korb_m_str_oct(CTX *c, korb_value *slots, korb_ref self, korb_slic
 /* Digits with single '_' separators into z (z = z*10 + d); true if any. */
 static bool korb_to_r_digits(const char *const d, const uint32_t len, uint32_t *const pi, korb_mp_ptr z, uint32_t *const ndig) {
     uint32_t i = *pi; bool any = false;
+    KorbDigits dg = { 0 };
     while (i < len && isdigit((unsigned char)d[i])) {
-        korb_mp_mul_ui(z, z, 10); korb_mp_add_ui(z, z, (unsigned long)(d[i] - '0'));
+        korb_digits_push(&dg, d[i]);
         any = true; if (ndig) (*ndig)++; i++;
         if (i + 1 < len && d[i] == '_' && isdigit((unsigned char)d[i + 1])) i++;
     }
     *pi = i;
+    if (any) {                                           /* z = z * 10^k + the run, in one conversion */
+        const uint32_t k = dg.n;
+        korb_mp_t run; korb_digits_finish_si(run, 0, &dg, 10);
+        korb_mp_t pw; korb_mp_init(pw); korb_mp_ui_pow_ui(pw, 10, (unsigned long)k);
+        korb_mp_mul(z, z, pw); korb_mp_add(z, z, run);
+        korb_mp_clear(pw); korb_mp_clear(run);
+    }
     return any;
 }
 /* An unsigned decimal [digits][.digits][e[sign]digits] as num/den (rational.c read_num). */
@@ -3132,34 +3157,37 @@ static RESULT korb_m_str_to_r(CTX *c, korb_value *slots, korb_ref self, korb_sli
 /* 1 = parsed, 0 = no number here, -1 = raised (the exception is in *outslot: "3/0") */
 static int korb_str_parse_c_num(CTX *c, korb_value *outslot, const char *d, uint32_t len, uint32_t *pi) {
     uint32_t i = *pi;
-    char buf[520]; int bi = 0;   /* to_c copies at most 512 bytes */ bool digit = false, isf = false;
+    char *const buf = malloc((size_t)(len - i) + 2);   /* the number's text, as long as the input */
+    if (!buf) { fprintf(stderr, "koruby_precise: out of memory (to_c)\n"); abort(); }
+    uint32_t bi = 0; bool digit = false, isf = false;
     if (i < len && (d[i] == '+' || d[i] == '-')) buf[bi++] = d[i++];
     /* a single '_' between digits is a separator; "__" or a trailing '_' ends the number */
     #define KORB_C_DIGITS() do { \
-        while (i < len && isdigit((unsigned char)d[i])) { if (bi < 518) buf[bi++] = d[i]; digit = true; i++; \
+        while (i < len && isdigit((unsigned char)d[i])) { buf[bi++] = d[i]; digit = true; i++; \
             if (i + 1 < len && d[i] == '_' && isdigit((unsigned char)d[i+1])) i++; } \
     } while (0)
     KORB_C_DIGITS();
     if (i + 1 < len && d[i] == '.' && isdigit((unsigned char)d[i+1])) {   /* decimal fraction */
-        isf = true; if (bi < 518) buf[bi++] = '.'; i++;
+        isf = true; buf[bi++] = '.'; i++;
         KORB_C_DIGITS();
     }
-    if (!digit) return 0;
+    if (!digit) { free(buf); return 0; }
     if (i < len && (d[i] == 'e' || d[i] == 'E')) {                        /* scientific notation */
         uint32_t j = i + 1; if (j < len && (d[j] == '+' || d[j] == '-')) j++;
         if (j < len && isdigit((unsigned char)d[j])) {
-            isf = true; if (bi < 518) buf[bi++] = 'e'; i++;
-            if (i < len && (d[i] == '+' || d[i] == '-')) { if (bi < 518) buf[bi++] = d[i]; i++; }
+            isf = true; buf[bi++] = 'e'; i++;
+            if (i < len && (d[i] == '+' || d[i] == '-')) { buf[bi++] = d[i]; i++; }
             KORB_C_DIGITS();
         }
     }
     #undef KORB_C_DIGITS
     buf[bi] = '\0';
     if (!isf && i + 1 < len && d[i] == '/' && isdigit((unsigned char)d[i+1])) {   /* integer p/q rational */
-        uint32_t j = i + 1; char db[520]; int dbi = 0;
-        while (j < len && (isdigit((unsigned char)d[j]) || d[j] == '_')) { if (d[j] != '_' && dbi < 518) db[dbi++] = d[j]; j++; }
+        uint32_t j = i + 1; char *const db = malloc((size_t)(len - j) + 1); uint32_t dbi = 0;
+        if (!db) { fprintf(stderr, "koruby_precise: out of memory (to_c)\n"); abort(); }
+        while (j < len && (isdigit((unsigned char)d[j]) || d[j] == '_')) { if (d[j] != '_') db[dbi++] = d[j]; j++; }
         db[dbi] = '\0'; i = j; *pi = i;
-        korb_mp_t zn, zd; korb_mp_init_set_str(zn, buf[0] == '+' ? buf + 1 : buf, 10); korb_mp_init_set_str(zd, db, 10);
+        korb_mp_t zn, zd; korb_mp_init_set_str(zn, buf[0] == '+' ? buf + 1 : buf, 10); korb_mp_init_set_str(zd, db, 10); free(db); free(buf);
         outslot[0] = korb_big_from_mpz(c, outslot, zn).value; korb_mp_clear(zn);
         outslot[1] = korb_big_from_mpz(c, outslot + 1, zd).value; korb_mp_clear(zd);
         const RESULT rr = korb_rat_new_v(c, outslot + 2, outslot[0], outslot[1]);   /* a zero denominator raises (CRuby) */
@@ -3172,22 +3200,29 @@ static int korb_str_parse_c_num(CTX *c, korb_value *outslot, const char *d, uint
         korb_mp_t z; korb_mp_init_set_str(z, buf[0] == '+' ? buf + 1 : buf, 10);
         *outslot = korb_big_from_mpz(c, outslot, z).value; korb_mp_clear(z);
     }
+    free(buf);
     return 1;
 }
 /* String#to_c — real[±imag(i|j)] / pure "Ni" / bare "±i" / polar "m@a"; a
  * non-numeric string → (0+0i). */
+static RESULT korb_str_to_c_buf(CTX *c, korb_value *slots, const char *const d, const uint32_t len);
 static RESULT korb_m_str_to_c(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     CHECK(korb_str_need_ascii_compat(c, slots, KORB_REF_GET(self)));
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
-    const uint32_t len = s->len; uint32_t i = 0;
-    /* Copy the bytes to the stack: parsing allocates (Float/Rational/Complex),
-     * so a raw pointer into the String's buffer would go stale under moving GC. */
+    const uint32_t len = s->len;
+    /* a copy: parsing allocates (Float/Rational/Complex) and a moving GC would leave a pointer into the String stale */
     char sbuf[512];
+    char *const d = len < sizeof sbuf ? sbuf : malloc(len);
+    if (!d) { fprintf(stderr, "koruby_precise: out of memory (to_c)\n"); abort(); }
+    memcpy(d, korb_str_ptr(s), len);
+    const RESULT r = korb_str_to_c_buf(c, slots, d, len);
+    if (d != sbuf) free(d);
+    return r;
+}
+static RESULT korb_str_to_c_buf(CTX *c, korb_value *slots, const char *const d, const uint32_t len) {
+    uint32_t i = 0;
     slots[0] = LONG2FIX(0); slots[1] = LONG2FIX(0);
-    if (len >= sizeof(sbuf)) return korb_cpx_new(c, slots + 2, slots[0], slots[1]);   /* too long for a Complex literal → (0+0i) */
-    memcpy(sbuf, korb_str_ptr(s), len);
-    const char *const d = sbuf;
     while (i < len && isspace((unsigned char)d[i])) i++;
     #define IMAG_UNIT(ch) (((ch) | 0x20) == 'i' || ((ch) | 0x20) == 'j')
     const int p0 = korb_str_parse_c_num(c, &slots[2], d, len, &i);

@@ -19301,6 +19301,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_RANDOM, "bytes", korb_m_random_bytes, 1);      /* instance: MT-derived, seed-reproducible */
     korb_def_cmethod(c, KORB_C_RANDOM, "state", korb_m_random_state, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_RANDOM), "new_seed", korb_m_random_new_seed, 0);
+    korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_RANDOM), "seed", korb_m_random_s_seed, 0);
+    korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_RANDOM), "bytes", korb_m_random_bytes, 1);
     korb_def_cmethod(c, KORB_C_OBJECT, "<=>", korb_m_obj_cmp, 1);
     korb_def_cmethod(c, KORB_C_OBJECT, "to_s", korb_m_obj_to_s, 0);
     korb_def_cmethod(c, KORB_C_OBJECT, "inspect", korb_m_obj_inspect, 0);
@@ -24078,7 +24080,7 @@ korb_str_to_int(CTX *c, korb_value *slots, const char *s, uint32_t len, int base
     }
     if (base == 0) base = 10;
     korb_sword_t acc = 0; bool any = false, prev_us = false;
-    bool big = false; korb_mp_t z;
+    bool big = false; korb_mp_t z; KorbDigits dg = { 0 };
     for (; i < end; i++) {
         char ch = s[i];
         if (ch == '_') { if (!any || prev_us) goto bad; prev_us = true; continue; }
@@ -24089,16 +24091,16 @@ korb_str_to_int(CTX *c, korb_value *slots, const char *s, uint32_t len, int base
         else goto bad;
         if (d >= base) goto bad;
         any = true;
-        if (big) { korb_mp_mul_ui(z, z, (unsigned long)base); korb_mp_add_ui(z, z, (unsigned long)d); continue; }
+        if (big) { korb_digits_push(&dg, ch); continue; }
         korb_sword_t nn;
         if (UNLIKELY(__builtin_mul_overflow(acc, (korb_sword_t)base, &nn) || __builtin_add_overflow(nn, (korb_sword_t)d, &nn))) {
-            korb_mp_init_set_si(z, acc); korb_mp_mul_ui(z, z, (unsigned long)base); korb_mp_add_ui(z, z, (unsigned long)d);
-            big = true; continue;
+            korb_digits_push(&dg, ch); big = true; continue;
         }
         acc = nn;
     }
     if (!any || prev_us) goto bad;
     if (big) {
+        korb_digits_finish_si(z, acc, &dg, base);
         if (sign < 0) korb_mp_neg(z, z);
         RESULT r = korb_big_from_mpz(c, slots, z);
         korb_mp_clear(z);
@@ -24118,7 +24120,7 @@ korb_str_to_int(CTX *c, korb_value *slots, const char *s, uint32_t len, int base
     *out = LONG2FIX(acc);   /* in-range Fixnum (larger values promoted to Bignum above) */
     return true;
   bad:
-    if (big) korb_mp_clear(z);
+    free(dg.p);                                       /* z was never made: the digits wait in dg */
     return false;
 }
 

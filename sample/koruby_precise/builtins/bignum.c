@@ -5,6 +5,31 @@
  *
  * #included into korb_runtime.c's TU. */
 
+/* Digits past a word's worth, kept as text and converted once: z = z*base + d per digit is quadratic. */
+typedef struct { char *p; uint32_t n, cap; } KorbDigits;
+static void korb_digits_push(KorbDigits *const dg, const char ch) {
+    if (dg->n + 1 >= dg->cap) {
+        dg->cap = dg->cap ? dg->cap * 2 : 64;
+        char *const np = realloc(dg->p, dg->cap);
+        if (!np) { fprintf(stderr, "koruby_precise: out of memory (digits)\n"); abort(); }
+        dg->p = np;
+    }
+    dg->p[dg->n++] = ch;
+}
+/* z (initialised here) = head * base^n + the pushed digits; frees the buffer */
+static void korb_digits_finish_si(korb_mp_ptr z, const korb_sword_t head, KorbDigits *const dg, const int base) {
+    korb_mp_init_set_si(z, (long long)head);
+    if (dg->n) {
+        dg->p[dg->n] = 0;
+        korb_mp_t rest, pw;
+        korb_mp_init_set_str(rest, dg->p, base);
+        korb_mp_init(pw); korb_mp_ui_pow_ui(pw, (unsigned long)base, dg->n);
+        korb_mp_mul(z, z, pw); korb_mp_add(z, z, rest);
+        korb_mp_clear(rest); korb_mp_clear(pw);
+    }
+    free(dg->p); dg->p = NULL; dg->n = dg->cap = 0;
+}
+
 /* Initialise a local temp mpz from a Fixnum / Bignum korb_value.  Caller korb_mp_clear's
  * it.  The copy is independent of the GC heap, so it survives later allocs. */
 static void korb_to_mpz(korb_value v, korb_mp_t out) {
