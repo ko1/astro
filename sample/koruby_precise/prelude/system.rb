@@ -1178,11 +1178,11 @@ class ARGFClass
 
   # --- reading -------------------------------------------------------------
 
-  def gets(*args)
+  def gets(*args, **kw)
     loop do
       io = __stream
       return nil if io.nil?
-      line = io.gets(*args)
+      line = io.gets(*args, **kw)            # chomp: rides along as a keyword (CRuby)
       if line.nil?
         __finish_current
         next
@@ -1194,8 +1194,8 @@ class ARGFClass
     end
   end
 
-  def readline(*args)
-    line = gets(*args)
+  def readline(*args, **kw)
+    line = gets(*args, **kw)
     raise EOFError, "end of file reached" if line.nil?
     line
   end
@@ -1206,10 +1206,10 @@ class ARGFClass
     raise ArgumentError, "invalid limit: 0 for #{meth}" if lim == 0 && lim.is_a?(Integer)
   end
 
-  def each_line(*args, &blk)
-    return to_enum(:each_line, *args) unless blk
+  def each_line(*args, **kw, &blk)
+    return to_enum(:each_line, *args, **kw) unless blk
     __zero_limit_check(args, "each_line")
-    while (line = gets(*args))
+    while (line = gets(*args, **kw))
       blk.call(line)
     end
     self
@@ -1217,10 +1217,10 @@ class ARGFClass
   alias_method :each, :each_line
   alias_method :lines, :each_line
 
-  def readlines(*args)
+  def readlines(*args, **kw)
     __zero_limit_check(args, "readlines")
     r = []
-    while (line = gets(*args))
+    while (line = gets(*args, **kw))
       r << line
     end
     r
