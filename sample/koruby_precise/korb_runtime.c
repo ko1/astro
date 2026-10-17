@@ -21872,8 +21872,16 @@ korb_load_abspath_wrap(CTX *c, korb_value *slots, const char *abspath, bool dedu
         return r;
     }
     /* CRuby provides the feature AFTER the body ran: files it required come first */
-    if (dedup) { korb_loaded_features_push(c, slots, abspath); korb_loading_remove(vm, abspath);
-                 if (other_key) korb_loading_remove(vm, realkey); }
+    if (dedup) {
+        const korb_value lf = korb_const_get(vm, korb_intern_lit(vm, "$LOADED_FEATURES", 16));
+        if (UNLIKELY(AROH_IS_GC_OBJECT(lf) && (((const AroObjectHeader *)(uintptr_t)lf)->flags & KORB_FL_FROZEN))) {
+            korb_loading_remove(vm, abspath);
+            if (other_key) korb_loading_remove(vm, realkey);
+            return korb_raise(c, slots, KORB_E_RUNTIME, 0, "$LOADED_FEATURES is frozen; cannot append feature");   /* rb_provide_feature */
+        }
+        korb_loaded_features_push(c, slots, abspath); korb_loading_remove(vm, abspath);
+        if (other_key) korb_loading_remove(vm, realkey);
+    }
     *out = KORB_TRUE;
     return RESULT_OK(KORB_TRUE);
 }
@@ -22346,6 +22354,13 @@ korb_bi_require(CTX *c, korb_value *slots, korb_slice args)
     /* the exact name already in $LOADED_FEATURES → false, even when no such
      * file exists any more (CRuby) */
     if (korb_feature_loaded_p(c, namebuf)) return RESULT_OK(KORB_FALSE);
+    if (namebuf[0] != '/' && namebuf[0] != '.' && strchr(namebuf, '.') == NULL) {   /* "foo" against a bare "foo.rb" / "foo.so" entry */
+        char wext[4110];
+        snprintf(wext, sizeof wext, "%s.rb", namebuf);
+        if (korb_feature_loaded_p(c, wext)) return RESULT_OK(KORB_FALSE);
+        snprintf(wext, sizeof wext, "%s.so", namebuf);
+        if (korb_feature_loaded_p(c, wext)) return RESULT_OK(KORB_FALSE);
+    }
     /* Not on disk.  A handful of stdlib features are built into koruby (no .rb
      * on disk): a require of one of those succeeds as a no-op.  Any other
      * missing feature is a LoadError, matching CRuby. */

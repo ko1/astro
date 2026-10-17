@@ -1078,8 +1078,16 @@ static RESULT korb_set_visibility_alloc(CTX *c, korb_value *slots, const korb_va
 static RESULT korb_set_visibility(CTX *c, korb_value *slots, korb_ref self, korb_slice a, uint8_t vis) {
     const korb_value selfv = KORB_REF_GET(self);
     const uint32_t argc = KORB_SLICE_LEN(a);
+    /* main.private inside load(file, true) acts on the wrapper module (CRuby warns that it does) */
+    const bool wrapped = !KORB_CLASS_P(selfv) && KORB_OBJECT_P(selfv) && VAL2OBJ(selfv)->klass == KORB_NIL &&
+                         KORB_CLASS_P(c->eval_cref);
+    if (UNLIKELY(wrapped) && korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_TRUE) {
+        static const char *const vn[] = { "public", "private", "protected" };
+        korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "main.%s in the wrapped load is effective only in wrapper module", vn[vis < 3 ? vis : 1]);
+    }
     if (argc == 0) {                                  /* bare `private` → set the body's default */
         if (KORB_CLASS_P(selfv)) VAL2CLASS(selfv)->cur_visibility = vis;
+        else if (wrapped) VAL2CLASS(c->eval_cref)->cur_visibility = vis;
         else c->vm->main_public = (vis == 0);
         return RESULT_OK(KORB_NIL);
     }
@@ -1087,7 +1095,7 @@ static RESULT korb_set_visibility(CTX *c, korb_value *slots, korb_ref self, korb
     const bool array_arg = (argc == 1 && KORB_ARRAY_P(KORB_SLICE_GET(a, 0)));
     /* top-level `private :m` runs with self == main (not a class); CRuby defines
      * main#private to act on Object, so aim there when self is not a class. */
-    const korb_value target = KORB_CLASS_P(selfv) ? selfv : korb_builtin_class_obj(c->vm, KORB_C_OBJECT);
+    const korb_value target = KORB_CLASS_P(selfv) ? selfv : wrapped ? c->eval_cref : korb_builtin_class_obj(c->vm, KORB_C_OBJECT);
     if (KORB_CLASS_P(target)) {
         KorbClass *const k = VAL2CLASS(target);
         if (array_arg) {
