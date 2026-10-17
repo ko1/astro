@@ -17,6 +17,8 @@
   yield ノードに「自動 splat しない」印が要る（test_proc の test_proc_autosplat）。
 - `def h(&b) = lambda(&b)` に字面のブロックを渡すと CRuby は ArgumentError（the lambda method requires a literal block）。koruby は
   ブロック引数の転送で元のブロックをそのまま渡すので lambda から区別がつかず、lambda を作る（test_lambda_warning_pass_block）。
+- `module TM::Priv::X`（Priv が private_constant）が NameError にならない。cpath は字面の外側の入れ子を前に付けた 1 本の名前で
+  焼かれる（kp_qualify_owner）ので、どの区切りが書かれた `::` かが実行時に分からない。parse.c で書かれた段数を持たせる要。
 - attr_reader / attr_writer の Method#source_location が nil（CRuby は attr_* を呼んだ行）。合成ノードに srcloc を登録すれば出るが、
   上のノード残留と同じくクラスごとに表が伸びる。
 - test_proc の Proc#refined 系（master の新機能）、test_exception の SyntaxError#detailed_message 経由の表示・$DEBUG の errinfo、

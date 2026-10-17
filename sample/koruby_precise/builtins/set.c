@@ -879,7 +879,8 @@ static RESULT korb_m_obj_initialize_copy(CTX *c, korb_value *slots, korb_ref sel
     if (UNLIKELY(!AROH_IS_GC_OBJECT(sv))) return korb_raise_frozen(c, slots, sv);   /* immediates (Integer/Symbol/...) are frozen */
     KORB_CHECK_FROZEN(c, slots, sv);
     if (korb_class_of(sv) != korb_class_of(o) ||
-        (KORB_OBJECT_P(sv) && VAL2OBJ(sv)->klass != VAL2OBJ(o)->klass))
+        (KORB_OBJECT_P(sv) && VAL2OBJ(sv)->klass != VAL2OBJ(o)->klass) ||
+        (KORB_CLASS_P(sv) && korb_class_obj_of(c, sv) != korb_class_obj_of(c, o)))   /* a Module subclass's instance (builtin copies set their class after this hook) */
         return korb_raise(c, slots, KORB_E_TYPE, 0, "initialize_copy should take same class object");
     return RESULT_OK(sv);
 }
@@ -1001,6 +1002,7 @@ static RESULT korb_m_obj_extend(CTX *c, korb_value *slots, korb_ref self, korb_s
  * `private def foo`) or nil (bare `private`). */
 /* Module#deprecate_constant(*names) — mark each so a read warns. */
 static RESULT korb_m_deprecate_constant(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (KORB_SLICE_LEN(a) > 0) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     const korb_value owner = KORB_REF_GET(self);
     for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++) {
         uint32_t sym;
@@ -1019,6 +1021,7 @@ static RESULT korb_m_deprecate_constant(CTX *c, korb_value *slots, korb_ref self
  * with args set those named methods' visibility.  vis: 1 priv / 2 prot / 0 pub. */
 /* One name (Symbol/String) → set its visibility on self; NameError if undefined. */
 static RESULT korb_set_visibility1(CTX *c, korb_value *slots, korb_value selfv, KorbClass *k, korb_value arg, uint8_t vis) {
+    KORB_CHECK_FROZEN(c, slots, selfv);
     uint32_t mid;
     if (SYMBOL_P(arg)) mid = SYM2ID(arg);
     else if (KORB_STRING_P(arg)) { const KorbString *s = VAL2STR(arg); mid = korb_intern_enc(c->vm, korb_str_ptr(s), s->len, KORB_STR_ENC(arg)); }
@@ -1319,6 +1322,7 @@ static bool korb_ident_name_p(const unsigned char *p, uint32_t n) {
         if (!(p[i] >= 0x80 || p[i] == '_' || isalnum(p[i]))) return false;
     return true;
 }
+void korb_name_error_where(CTX *c, korb_value *slots, korb_value *excp, uint32_t name, korb_value recv);   /* fwd (below) */
 static RESULT korb_m_class_attr_n(CTX *c, korb_value *slots, korb_ref self, korb_slice a, uint32_t n, int reader, int writer) {
     struct korb_vm *const vm = c->vm;
     slots[0] = KORB_REF_GET(self);                          /* cls (rooted) */
@@ -1347,8 +1351,15 @@ static RESULT korb_m_class_attr_n(CTX *c, korb_value *slots, korb_ref self, korb
         }
         if (KORB_STRING_P(sym)) sym = ID2SYM(korb_intern_enc(vm, korb_str_ptr(VAL2STR(sym)), VAL2STR(sym)->len, KORB_STR_ENC(sym)));
         const char *nm = korb_sym_name(vm, SYM2ID(sym));
-        if (UNLIKELY(!korb_ident_name_p((const unsigned char *)nm, vm->sym_lens[SYM2ID(sym)])))   /* a local or constant name (CRuby) */
-            return korb_raise(c, slots + 2, KORB_E_NAME, 0, "invalid attribute name '%s'", nm);
+        if (UNLIKELY(!korb_ident_name_p((const unsigned char *)nm, vm->sym_lens[SYM2ID(sym)]))) {   /* a local or constant name (CRuby) */
+            RESULT er = korb_raise(c, slots + 2, KORB_E_NAME, 0, "invalid attribute name '%s'", nm);
+            if (er.state == KORB_RAISE && KORB_EXC_P(er.value)) {   /* #name is the offending name, #receiver the module */
+                slots[2] = er.value;
+                korb_name_error_where(c, slots + 3, &slots[2], SYM2ID(sym), slots[0]);
+                er.value = slots[2];
+            }
+            return er;
+        }
         char buf[256]; snprintf(buf, sizeof buf, "@%s", nm); uint32_t ivar = korb_intern(vm, buf, strlen(buf));
         if (reader) { const uint32_t rid = korb_intern(vm, nm, strlen(nm)); KORB_ATTR_DEF(rid, 0); CHECK(korb_ary_push_val(c, slots + 2, res, ID2SYM(rid))); CHECK(korb_fire_method_added(c, slots + 2, slots[0], rid)); }
         if (writer) { snprintf(buf, sizeof buf, "%s=", nm); const uint32_t wid = korb_intern(vm, buf, strlen(buf)); KORB_ATTR_DEF(wid, 1); CHECK(korb_ary_push_val(c, slots + 2, res, ID2SYM(wid))); CHECK(korb_fire_method_added(c, slots + 2, slots[0], wid)); }

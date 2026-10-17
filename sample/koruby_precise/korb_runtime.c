@@ -6763,6 +6763,7 @@ static enum korb_class korb_builtin_base_class(struct korb_vm *vm, korb_value cl
 static bool korb_user_enum_subclass_p(const struct korb_vm *vm, korb_value cls) {
     return !vm->boot_done || VAL2CLASS(cls)->serial > vm->boot_class_serial;
 }
+static void korb_klass_override_set(CTX *c, korb_value obj, korb_value cls);   /* fwd */
 RESULT
 korb_class_dup(CTX *c, korb_value *slots, korb_value src)
 {
@@ -6773,6 +6774,11 @@ korb_class_dup(CTX *c, korb_value *slots, korb_value src)
     slots[1] = nr.value;
     if (KORB_CLASS_P(VAL2CLASS(slots[1])->superclass) && !VAL2CLASS(slots[0])->is_module)
         CHECK(korb_register_subclass(c, slots + 2, VAL2CLASS(slots[1])->superclass, slots[1]));   /* a dup is a sibling (CRuby) */
+    if (VAL2CLASS(slots[0])->is_module && (((const AroObjectHeader *)(uintptr_t)slots[0])->flags & KORB_FL_HAS_KLASS)) {
+        korb_value k = korb_klass_override_get(c->vm, slots[0]);   /* an instance of a Module subclass: the copy is one too */
+        while (KORB_CLASS_P(k) && VAL2CLASS(k)->is_singleton) k = VAL2CLASS(k)->superclass;
+        if (KORB_CLASS_P(k) && k != korb_const_get(c->vm, korb_intern_lit(c->vm, "Module", 6))) korb_klass_override_set(c, slots[1], k);
+    }
     KorbClass *const d = VAL2CLASS(slots[1]);
     const KorbClass *const s = VAL2CLASS(slots[0]);
     d->is_module = s->is_module;
