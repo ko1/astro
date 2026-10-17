@@ -10,3 +10,10 @@ class B < A; public :a; end
 module R; refine A do public :a end; end
 using R
 p B.instance_method(:a).arity, A.instance_method(:a).parameters, A.new.a(3)
+def t = (yield rescue $!)
+M = Module.new
+p t { self.using M }
+class Foo; def go = (using M); end; p t { Foo.new.go }
+p t { eval("module MM; $main_self.send(:using, M); end") } if ($main_self = self)
+p t { eval("module MM2; Module.new.send(:using, M); end") }
+p t { Object.new.instance_eval { using M } }

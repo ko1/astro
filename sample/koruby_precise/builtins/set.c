@@ -3719,6 +3719,12 @@ static RESULT korb_m_mod_using(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (UNLIKELY(!KORB_CLASS_P(mod) || !VAL2CLASS(mod)->is_module))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Module)",
                           korb_type_name(mod));
+    {   /* only main and a module have #using: Kernel has none (CRuby) */
+        const korb_value sv = KORB_REF_GET(self);
+        if (UNLIKELY(!KORB_CLASS_P(sv) && !(KORB_OBJECT_P(sv) && VAL2OBJ(sv)->klass == KORB_NIL)))
+            return korb_raise(c, slots, KORB_E_NOMETHOD, 0, "undefined method 'using' for %s",
+                              korb_recv_desc(c, slots, sv, (char[128]){0}, 128));
+    }
     /* A Proc#refined body carries its own activation set and is not a toplevel
      * scope, so `using` there is refused (CRuby raises the same for a method). */
     if (UNLIKELY(c->refine_sealed != KORB_NIL && c->refinements == c->refine_sealed))
@@ -3730,6 +3736,8 @@ static RESULT korb_m_mod_using(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (caller != NULL && korb_frame_in_method_p(c, caller))
             return korb_raise(c, slots, KORB_E_RUNTIME, 0, KORB_CLASS_P(KORB_REF_GET(self)) ? "Module#using is not permitted in methods"
                                                                                        : "main.using is permitted only at toplevel");
+        if (caller != NULL && KORB_CLASS_P(KORB_REF_GET(self)) && caller[-1] != KORB_REF_GET(self))
+            return korb_raise(c, slots, KORB_E_RUNTIME, 0, "Module#using is not called on self");   /* Module.new.send(:using, M) in another body */
         if (caller != NULL && !KORB_CLASS_P(KORB_REF_GET(self)) && (korb_id_get(caller) & 7u) == KORB_FID_BLOCK) {
             const NODE *const e = (const NODE *)(uintptr_t)(korb_id_get(caller) & ~(korb_value)7u);
             if (korb_bt_known_ptr(c->vm, (uintptr_t)e) && e->head.kind == &kind_node_entry && e->u.node_entry.body_label != 0)
