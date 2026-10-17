@@ -7720,7 +7720,8 @@ korb_cc_intern(struct korb_vm *vm, uint64_t serial, korb_value klass, struct kor
  * remembered in vm->dc_tab (ic -> return address) so a refill can undo it.  A shared cache (acct45) is used by many
  * sites and a polymorphic one (poly) refills on every class change: neither binds.  Not inlined: the return
  * address IS the site. */
-struct korb_dc_ent { const struct korb_inlcache *ic; const void *ret; };
+#define KORB_DC_RETS 4   /* call instructions one cache can bind (an SD can call the same site from more than one place) */
+struct korb_dc_ent { const struct korb_inlcache *ic; const void *ret[KORB_DC_RETS]; };
 static struct korb_dc_ent *
 korb_dc_slot(struct korb_vm *vm, const struct korb_inlcache *ic)
 {
@@ -7792,9 +7793,12 @@ korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcach
     if (UNLIKELY(vm->dc_check)) { korb_dc_check(vm, ret, body, ic); return (*d)(c, body, slots); }
     if (!ic->poly && !ic->shared && d != korb_hot_tramp()) {
         struct korb_dc_ent *const e = korb_dc_slot(vm, ic);
-        if (e->ic == NULL && astro_ld_patch_call(ret, (uintptr_t)d, (uintptr_t)korb_entry_call)) {
-            e->ic = ic; e->ret = ret; vm->dc_n++; vm->dc_patches++;
-        } else vm->dc_unbound++;   /* out of stubs, or not a call site (a reset site is refused by poly above) */
+        uint32_t k = 0;
+        while (k < vm->dc_rets && e->ret[k] != NULL) k++;
+        if (k < vm->dc_rets && astro_ld_patch_call(ret, (uintptr_t)d, (uintptr_t)korb_entry_call)) {
+            if (e->ic == NULL) { e->ic = ic; vm->dc_n++; }
+            e->ret[k] = ret; vm->dc_patches++;
+        } else vm->dc_unbound++;   /* out of stubs, all KORB_DC_RETS bound, or not a call site (a reset site is refused by poly above) */
     } else vm->dc_unbound++;
     return (*d)(c, body, slots);
 }
@@ -7813,8 +7817,9 @@ korb_dc_refill(struct korb_vm *vm, struct korb_inlcache *ic, const struct korb_m
     struct korb_dc_ent *const e = korb_dc_slot(vm, ic);
     if (e->ic == NULL) return;
     if (m != NULL && ic->m == m && ic->body != NULL && (ic->body == m->simple_entry || korb_opt_entry_p(m, ic->body))) return;
-    astro_ld_call_reset(e->ret, (uintptr_t)korb_entry_call);
-    e->ret = NULL; ic->poly = 1; vm->dc_resets++;   /* the entry stays (a tombstone keyed by ic): the site is refused above */
+    for (uint32_t k = 0; k < KORB_DC_RETS; k++)
+        if (e->ret[k]) { astro_ld_call_reset(e->ret[k], (uintptr_t)korb_entry_call); e->ret[k] = NULL; }
+    ic->poly = 1; vm->dc_resets++;   /* the entry stays (a tombstone keyed by ic): the site is refused above */
 }
 void
 korb_cc_check_fail(const struct korb_inlcache *ic, uint8_t kind)
@@ -26103,6 +26108,8 @@ korb_ctx_new(void)
     korb_sdi_preinit(c->vm);
     { const char *const e = getenv("KORUBY_TYHINT"); c->vm->ty_observe = e && *e && strcmp(e, "0") != 0; }   /* EXPERIMENT KORB_TYHINT */
     { const char *const e = getenv("KORUBY_CC_SHARE"); c->vm->cc_share = (e && strcmp(e, "1") == 0); c->vm->cc_check = getenv("KORUBY_CC_CHECK") != NULL; }   /* EXPERIMENT acct45: off unless KORUBY_CC_SHARE=1 (on, no site binds acct48's direct call: +25 instructions a call) */
+    { const char *const e = getenv("KORUBY_DC_RETS"); const int n = e ? atoi(e) : KORB_DC_RETS;   /* =1: one call instruction per site, as before (A/B) */
+      c->vm->dc_rets = (uint8_t)(n < 0 ? 0 : n > KORB_DC_RETS ? KORB_DC_RETS : n); }
     { const char *const e = getenv("KORUBY_DC_CHECK"); c->vm->dc_check = e && e[0] && strcmp(e, "0") != 0 ? (uint8_t)atoi(e) : 0; }   /* EXPERIMENT acct48 audit: see korb_dc_check */
     { const char *const e = getenv("KORUBY_SEND_INL"); c->vm->send_inl = !(e && strcmp(e, "0") == 0); }   /* EXPERIMENT acct46: default on */
                                /* calloc's NULL would match a Ruby method's rfn */

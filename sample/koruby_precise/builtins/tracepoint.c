@@ -89,10 +89,9 @@ korb_dc_unbind_all(struct korb_vm *const vm)
 {
     for (uint32_t i = 0; i < vm->dc_cap; i++) {
         struct korb_dc_ent *const e = &vm->dc_tab[i];
-        if (e->ic == NULL || e->ret == NULL) continue;
-        astro_ld_call_reset(e->ret, (uintptr_t)korb_entry_call);
-        e->ret = NULL;
-        vm->dc_n--;
+        if (e->ic == NULL) continue;
+        for (uint32_t k = 0; k < KORB_DC_RETS; k++)   /* the entry stays keyed by its ic (dc_n counts entries), its slots free */
+            if (e->ret[k]) { astro_ld_call_reset(e->ret[k], (uintptr_t)korb_entry_call); e->ret[k] = NULL; }
     }
 }
 
