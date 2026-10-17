@@ -804,7 +804,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
     if (!fin_done) CHECK(korb_copy_finalizers(c, slots, self));   /* a copy with no hook to run */
     return RESULT_OK(slots[1]);
 }
-/* A copied Regexp comes back frozen: CRuby freezes it in #initialize_copy
+/* A copied Regexp (and Data) comes back frozen: CRuby freezes it in #initialize_copy
  * (re.c reg_copy), so even clone(freeze: false) is frozen.  A subclass instance
  * is the one exception, the same class test as every other Regexp path. */
 static RESULT korb_re_copy_freeze(const RESULT r) {
@@ -812,6 +812,8 @@ static RESULT korb_re_copy_freeze(const RESULT r) {
         KORB_OBJ_TYPE(r.value) == KORB_OBJ_REGEXP &&
         !(((const AroObjectHeader *)(uintptr_t)r.value)->flags & KORB_FL_HAS_KLASS))
         ((AroObjectHeader *)(uintptr_t)r.value)->flags |= KORB_FL_FROZEN;
+    else if (r.state == KORB_NORMAL && KORB_OBJECT_P(r.value) && KORB_CLASS_P(VAL2OBJ(r.value)->klass) && VAL2CLASS(VAL2OBJ(r.value)->klass)->is_data)
+        ((AroObjectHeader *)(uintptr_t)r.value)->flags |= KORB_FL_FROZEN;   /* so is a Data (data.c's initialize_copy) */
     return r;
 }
 static RESULT korb_m_obj_dup(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {

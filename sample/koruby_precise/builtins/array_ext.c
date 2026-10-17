@@ -291,6 +291,11 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
             for (uint32_t k = 0; k < emit; k++) {
                 if (ai >= ary->len) { errtype = KORB_E_ARGUMENT; errmsg = "too few arguments"; break; }
                 korb_value e = korb_ary_ptr(ary)[ai++];
+                if (KORB_BIGNUM_P(e)) {   /* not wrapped to 64 bits; one past `long` fails the conversion first (CRuby) */
+                    errtype = KORB_E_RANGE;
+                    errmsg = korb_mp_fits_slong_p(VAL2BIG(e)->z) ? "pack(U): value out of range" : "bignum too big to convert into 'long'";
+                    break;
+                }
                 int64_t cpv;
                 RESULT ir = korb_pack_int_val(c, slots + 2, e, &cpv);   /* #to_int coercion / TypeError */
                 if (UNLIKELY(ir.state != KORB_NORMAL)) { free(ob); return ir; }
@@ -716,17 +721,26 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
                 const KorbString *s = VAL2STR(slots[1]);
                 if (si >= s->len) break;                  /* nothing left: CRuby stops, no nil padding */
                 const unsigned char b0 = (unsigned char)korb_str_ptr(s)[si];
+                /* CRuby pack.c utf8_to_uv: the extended 5 / 6-byte forms up to 0x7fffffff */
+                static const uint32_t lim[7] = { 0x0, 0x80, 0x800, 0x10000, 0x200000, 0x4000000, 0x80000000u };
                 uint32_t cp; int len;
-                if (b0 < 0x80)            { cp = b0;        len = 1; }
+                if (b0 < 0x80)                { cp = b0;        len = 1; }
                 else if ((b0 & 0xE0) == 0xC0) { cp = b0 & 0x1F; len = 2; }
                 else if ((b0 & 0xF0) == 0xE0) { cp = b0 & 0x0F; len = 3; }
                 else if ((b0 & 0xF8) == 0xF0) { cp = b0 & 0x07; len = 4; }
-                else                      { cp = b0;        len = 1; }   /* invalid lead → one byte */
+                else if ((b0 & 0xFC) == 0xF8) { cp = b0 & 0x03; len = 5; }
+                else if ((b0 & 0xFE) == 0xFC) { cp = b0 & 0x01; len = 6; }
+                else return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "malformed UTF-8 character");   /* continuation / 0xFE / 0xFF lead */
                 if (UNLIKELY(si + (uint32_t)len > s->len))                /* truncated sequence */
                     return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0,
                                       "malformed UTF-8 character (expected %d bytes, given %u bytes)",
                                       len, s->len - si);
-                for (int k = 1; k < len; k++) cp = (cp << 6) | ((unsigned char)korb_str_ptr(s)[si + k] & 0x3F);
+                for (int k = 1; k < len; k++) {
+                    const unsigned char bk = (unsigned char)korb_str_ptr(s)[si + k];
+                    if (UNLIKELY((bk & 0xC0) != 0x80)) return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "malformed UTF-8 character");
+                    cp = (cp << 6) | (bk & 0x3F);
+                }
+                if (UNLIKELY(cp < lim[len - 1])) return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "redundant UTF-8 sequence");
                 si += (uint32_t)len;
                 CHECK(korb_ary_push_val(c, slots + 3, res, LONG2FIX((korb_sword_t)cp)));
             }

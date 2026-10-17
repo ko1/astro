@@ -797,7 +797,7 @@ typedef struct KorbClass {
     int32_t  exc_etype;              /* builtin exception class → its etype, else -1 */
     uint32_t method_cnt, method_capa;
     uint8_t  is_module;              /* 1 = module (mixin, not instantiable) */
-    uint8_t  no_new;                 /* 1 = ::new is undefined (Integer, Rational, BigDecimal, ...) */
+    uint8_t  no_new;                 /* 1 = ::new is undefined (Integer, Rational, BigDecimal, ...); 2 = on this class only, not its subclasses (Data) */
     uint8_t  dup_base;               /* a dup of a builtin class (String.dup): that builtin's enum + 1, else 0 */
     uint8_t  is_singleton;           /* 1 = per-object singleton class (transparent to .class) */
     uint8_t  sing_plain;             /* singleton of an object that is not a class / module / main: no other

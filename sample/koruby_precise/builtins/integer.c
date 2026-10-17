@@ -304,6 +304,7 @@ static RESULT korb_m_int_divmod(CTX *c, korb_value *slots, korb_ref self, korb_s
     korb_sword_t b = FIX2LONG(bv);
     if (UNLIKELY(b == 0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
     korb_sword_t av = SELF_INT;
+    if (UNLIKELY(b == -1 && av == FIXNUM_MIN)) return korb_int_intdiv(c, slots, KORB_REF_GET(self), bv, 2);   /* -2**62 / -1 is a Bignum */
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 2)));
     CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX(korb_int_fdiv(av, b))));
     CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX(korb_int_fmod(av, b))));
@@ -326,6 +327,7 @@ static RESULT korb_m_int_div(CTX *c, korb_value *slots, korb_ref self, korb_slic
         return korb_int_intdiv(c, slots, KORB_REF_GET(self), bv, 0);
     korb_sword_t b = FIX2LONG(bv);
     if (UNLIKELY(b == 0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
+    if (UNLIKELY(b == -1 && SELF_INT == FIXNUM_MIN)) return korb_int_intdiv(c, slots, KORB_REF_GET(self), bv, 0);   /* -2**62 / -1 is a Bignum */
     return RESULT_OK(LONG2FIX(korb_int_fdiv(SELF_INT, b)));
 }
 

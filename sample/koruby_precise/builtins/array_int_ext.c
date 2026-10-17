@@ -285,6 +285,8 @@ static RESULT korb_m_int_bitref(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (i >= 63) return RESULT_OK(LONG2FIX(n < 0 ? 1 : 0));   /* beyond Fixnum width = sign extension */
         return RESULT_OK(LONG2FIX((n >> i) & 1));
     }
+    /* bits below 0 are zero: a negative offset no wider than the mask needs no shift (GMP aborts on a huge one) */
+    if (i < 0 && (single_bit || zero || (mask_len > 0 && -(i + 1) >= mask_len - 1))) return RESULT_OK(LONG2FIX(0));
     {
         korb_mp_t z, r; korb_to_mpz(selfv, z); korb_mp_init(r);
         if (i >= 0) korb_mp_fdiv_q_2exp(r, z, (korb_mp_bitcnt_t)i);     /* self >> i (arith) */

@@ -4179,6 +4179,29 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
 
 /* ---- Data.define (Ruby 3.2+ immutable value class) ---------------------- */
 /* true if every key of `h` is a Symbol that names a member of data class `k`. */
+/* Data.new / #with keywords against the members: "missing keyword(s): :a, :b" (when `missing`), else
+ * "unknown keyword(s): ..." into buf.  false = nothing to report. */
+static bool korb_data_kw_error(const struct korb_vm *vm, const KorbArray *mm, const KorbHash *h, char *buf, size_t bsz, bool missing) {
+    uint32_t n = 0; int off = 0;
+    char list[480]; list[0] = '\0';
+    if (missing)
+        for (uint32_t k = 0; k < mm->len; k++) {
+            if (korb_hash_find(h, korb_ary_ptr(mm)[k]) >= 0) continue;
+            if (off < (int)sizeof list - 64) off += snprintf(list + off, sizeof list - (size_t)off, "%s:%s", n ? ", " : "", korb_sym_name(vm, SYM2ID(korb_ary_ptr(mm)[k])));
+            n++;
+        }
+    if (n > 0) { snprintf(buf, bsz, "missing keyword%s: %s", n > 1 ? "s" : "", list); return true; }
+    for (uint32_t j = 0; j < h->len; j++) {
+        const korb_value key = korb_hash_pairs(h)[2 * j];
+        bool found = false;
+        for (uint32_t k = 0; k < mm->len; k++) if (korb_ary_ptr(mm)[k] == key) { found = true; break; }
+        if (found || !SYMBOL_P(key)) continue;
+        if (off < (int)sizeof list - 64) off += snprintf(list + off, sizeof list - (size_t)off, "%s:%s", n ? ", " : "", korb_sym_name(vm, SYM2ID(key)));
+        n++;
+    }
+    if (n > 0) { snprintf(buf, bsz, "unknown keyword%s: %s", n > 1 ? "s" : "", list); return true; }
+    return false;
+}
 static bool korb_data_all_keys_members(const struct korb_vm *vm, const KorbClass *k, const KorbHash *h) {
     (void)vm;
     const KorbArray *mem = VAL2ARY(k->members);
@@ -4202,12 +4225,13 @@ static RESULT korb_m_data_initialize(CTX *c, korb_value *slots, korb_ref self, k
     const uint32_t mlen = VAL2ARY(slots[2])->len;
     const uint32_t argc = KORB_SLICE_LEN(a);
     const bool kw = (argc == 1 && KORB_HASH_P(KORB_SLICE_GET(a, 0)) &&
-                     korb_data_all_keys_members(vm, VAL2CLASS(VAL2OBJ(KORB_REF_GET(self))->klass), VAL2HASH(KORB_SLICE_GET(a, 0))));
+                     (korb_kwargs_hash_p(KORB_SLICE_GET(a, 0)) ||
+                      korb_data_all_keys_members(vm, VAL2CLASS(VAL2OBJ(KORB_REF_GET(self))->klass), VAL2HASH(KORB_SLICE_GET(a, 0)))));
     slots[0] = kw ? KORB_SLICE_GET(a, 0) : KORB_NIL;                     /* kwargs hash (rooted) */
     if (kw) {
-        for (uint32_t k = 0; k < VAL2ARY(slots[2])->len; k++)            /* missing keyword */
-            if (UNLIKELY(korb_hash_find(VAL2HASH(slots[0]), korb_ary_ptr(VAL2ARY(slots[2]))[k]) < 0))
-                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "missing keyword: :%s", korb_sym_name(vm, SYM2ID(korb_ary_ptr(VAL2ARY(slots[2]))[k])));
+        char kb[512];
+        if (korb_data_kw_error(vm, VAL2ARY(slots[2]), VAL2HASH(slots[0]), kb, sizeof kb, true))
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s", kb);
     } else if (UNLIKELY(argc != mlen)) {
         const KorbArray *const mm = VAL2ARY(slots[2]);
         if (argc < mlen) {                                               /* shortfall → the unfilled members are missing keywords */
@@ -4252,6 +4276,11 @@ static RESULT korb_m_data_with(CTX *c, korb_value *slots, korb_ref self, korb_sl
             slots[1] = slots[4];
         }
     }
+    if (slots[1] != KORB_NIL) {   /* a key that names no member */
+        char kb[512];
+        if (korb_data_kw_error(c->vm, VAL2ARY(VAL2CLASS(slots[0])->members), VAL2HASH(slots[1]), kb, sizeof kb, false))
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s", kb);
+    }
     slots[2] = UNWRAP(korb_obj_new(c, slots + 2, slots[0]));  /* new instance (rooted) */
     for (uint32_t i = 0; ; i++) {
         const KorbArray *mem = VAL2ARY(VAL2CLASS(slots[0])->members);   /* re-read (ivar_set may GC) */
@@ -4276,6 +4305,15 @@ static RESULT korb_m_data_with(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static void korb_fprint_inspect_d(CTX *c, korb_value *slots, FILE *fp, korb_value v, int depth);   /* fwd (defined far below) */
 static bool korb_fprint_class_qname(CTX *c, FILE *fp, korb_value cls);                         /* fwd */
 static bool korb_class_permanent_p(korb_value cls);                                            /* fwd */
+/* A local-variable or constant name (rb_is_local_id / rb_is_const_id): letters, digits, `_`, non-ASCII */
+static bool korb_plain_ident_p(const struct korb_vm *vm, const uint32_t id) {
+    const unsigned char *const p = (const unsigned char *)korb_sym_name(vm, id);
+    const uint32_t n = vm->sym_lens[id];
+    if (n == 0 || (p[0] >= '0' && p[0] <= '9')) return false;
+    for (uint32_t i = 0; i < n; i++)
+        if (!(p[i] >= 0x80 || p[i] == '_' || (p[i] >= 'a' && p[i] <= 'z') || (p[i] >= 'A' && p[i] <= 'Z') || (p[i] >= '0' && p[i] <= '9'))) return false;
+    return true;
+}
 static RESULT korb_struct_inspect_impl(CTX *c, korb_value *slots, korb_ref self, const char *kind) {
     const korb_value klass = VAL2OBJ(KORB_REF_GET(self))->klass;
     /* CRuby only prints the class name when its path is permanent: a struct
@@ -4295,7 +4333,8 @@ static RESULT korb_struct_inspect_impl(CTX *c, korb_value *slots, korb_ref self,
         const korb_value msym = korb_ary_ptr(mem)[i];
         const korb_value val = korb_ivar_get(c, sv, korb_member_ivar_sym(c->vm, msym));
         fputs(i == 0 ? " " : ", ", ms);
-        fputs(korb_sym_name(c->vm, SYM2ID(msym)), ms);
+        if (korb_plain_ident_p(c->vm, SYM2ID(msym))) fputs(korb_sym_name(c->vm, SYM2ID(msym)), ms);
+        else korb_fprint_inspect(c, ms, msym);                  /* `:b?=1`, `:@a=1` (CRuby: not a local / constant name) */
         fputc('=', ms);
         if (val == sv) {                                         /* direct self-reference → "#<kind QualName:...>" (CRuby cycle form) */
             fputc('#', ms); fputc('<', ms); fputs(kind, ms);
@@ -4355,9 +4394,20 @@ static RESULT korb_data_define(CTX *c, korb_value *slots, korb_ref self, korb_sl
     for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++) {
         korb_value sym = KORB_SLICE_GET(a, i);
         if (KORB_STRING_P(sym)) sym = ID2SYM(korb_intern_enc(vm, korb_str_ptr(VAL2STR(sym)), VAL2STR(sym)->len, KORB_STR_ENC(sym)));
-        if (!SYMBOL_P(sym)) continue;
+        if (!SYMBOL_P(sym)) {   /* a trailing `keyword_init: true` arrives as a Hash member too (CRuby) */
+            slots[2] = KORB_SLICE_GET(a, i);
+            RESULT ir = korb_send_impl(c, slots + 3, korb_intern_lit(vm, "inspect", 7), 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+            if (!KORB_STRING_P(ir.value)) return korb_raise(c, slots, KORB_E_TYPE, 0, "member is not a symbol nor a string");
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "%.*s is not a symbol nor a string",
+                              (int)VAL2STR(ir.value)->len, korb_str_ptr(VAL2STR(ir.value)));
+        }
         const char *nm = korb_sym_name(vm, SYM2ID(sym));
-        korb_class_def_attr(c, KORB_REF_GET(cls), korb_intern(vm, nm, strlen(nm)), korb_member_ivar_id(vm, nm), 0);   /* reader only (immutable) */
+        const size_t nl = strlen(nm);
+        if (nl > 0 && nm[nl - 1] == '=') return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid data member: %s", nm);
+        for (uint32_t j = 0; j < VAL2ARY(KORB_REF_GET(mem))->len; j++)
+            if (korb_ary_ptr(VAL2ARY(KORB_REF_GET(mem)))[j] == sym) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "duplicate member: %s", nm);
+        korb_class_def_attr(c, KORB_REF_GET(cls), korb_intern(vm, nm, vm->sym_lens[SYM2ID(sym)]), korb_member_ivar_id(vm, nm), 0);   /* reader only (immutable); a name may hold a NUL */
         CHECK(korb_ary_push_val(c, slots + 2, mem, sym));
     }
     ARO_STORE(c, VAL2CLASS(KORB_REF_GET(cls)), (korb_value *)(uintptr_t)&VAL2CLASS(KORB_REF_GET(cls))->members, KORB_REF_GET(mem));
@@ -4368,6 +4418,7 @@ static RESULT korb_data_define(CTX *c, korb_value *slots, korb_ref self, korb_sl
     slots[3] = UNWRAP(korb_obj_singleton(c, slots + 4, slots[2]));
     korb_class_def_cfn(c, slots[3], "members", korb_m_struct_class_members, 0);
     korb_class_def_cfn_blk(c, slots[3], "[]", korb_m_class_new_bracket, -1);   /* D[...] == D.new(...) */
+    korb_class_undef_slot(vm, VAL2CLASS(slots[3]), slots[3], korb_intern_lit(vm, "define", 6));   /* a defined class cannot define (CRuby) */
     if (block != NULL) {                                      /* Data.define(...) do ... end → class-body methods */
         slots[2] = KORB_REF_GET(cls);
         korb_cref_push(c);                            /* a class body: `def` lands on the class */
@@ -9387,7 +9438,7 @@ korb_new_undefined_p(CTX *c, korb_value cls)
 {
     korb_value k = cls;
     while (KORB_CLASS_P(k) && !VAL2CLASS(k)->no_new) k = VAL2CLASS(k)->superclass;
-    if (!KORB_CLASS_P(k)) return false;
+    if (!KORB_CLASS_P(k) || (VAL2CLASS(k)->no_new == 2 && k != cls)) return false;
     korb_value def = KORB_NIL;
     const struct korb_method *const m = korb_mcache_find(c->vm, korb_dispatch_class(c, cls), c->vm->mid_new, &def);
     return m == NULL || m->kind == KORB_METHOD_UNDEF;
@@ -9728,6 +9779,7 @@ korb_init_builtin_classes(CTX *c, korb_value *slots)
       slots[0] = korb_class_new(c, slots, s, korb_const_get(vm, object_sym)).value;
       korb_const_define(c, s, slots[0]);
       korb_def_data_common(c, &slots[0]);
+      VAL2CLASS(slots[0])->no_new = 2;                              /* Data.new is NoMethodError, a defined class has new */
       slots[1] = korb_obj_singleton(c, slots + 1, slots[0]).value;    /* Data's singleton holds `define` */
       korb_class_def_cfn_blk(c, slots[1], "define", korb_data_define, -1); }
     { uint32_t s = korb_intern_lit(vm, "Module", 6); vm->name_module = s; korb_const_define(c, s, korb_class_new(c, slots, s, korb_const_get(vm, object_sym)).value); }
@@ -16264,16 +16316,10 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                 const KorbHash *const h = VAL2HASH(slots[-(korb_sword_t)argc]);
                 bool all_sym = h->len > 0;
                 for (uint32_t j = 0; j < h->len; j++) if (!SYMBOL_P(korb_hash_pairs(h)[2 * j])) { all_sym = false; break; }
-                if (all_sym) {
-                    const KorbArray *const mm = VAL2ARY(VAL2CLASS(*recv_slot)->members);
-                    for (uint32_t j = 0; j < h->len; j++) {       /* unknown keyword: key names no member */
-                        bool found = false;
-                        for (uint32_t k2 = 0; k2 < mm->len; k2++) if (korb_ary_ptr(mm)[k2] == korb_hash_pairs(h)[2 * j]) { found = true; break; }
-                        if (UNLIKELY(!found)) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "unknown keyword: :%s", korb_sym_name(vm, SYM2ID(korb_hash_pairs(h)[2 * j])));
-                    }
-                    for (uint32_t k2 = 0; k2 < mm->len; k2++)     /* missing keyword: member absent */
-                        if (UNLIKELY(korb_hash_find(h, korb_ary_ptr(mm)[k2]) < 0))
-                            return korb_raise(c, slots, KORB_E_ARGUMENT, line, "missing keyword: :%s", korb_sym_name(vm, SYM2ID(korb_ary_ptr(mm)[k2])));
+                if (all_sym) {   /* every missing member first, then every unknown key (CRuby) */
+                    char kb[512];
+                    if (korb_data_kw_error(vm, VAL2ARY(VAL2CLASS(*recv_slot)->members), h, kb, sizeof kb, true))
+                        return korb_raise(c, slots, KORB_E_ARGUMENT, line, "%s", kb);
                 }
             }
             /* Data.new accepts positional OR keyword; the keyword form is a single
