@@ -6515,9 +6515,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         if (PM_NODE_TYPE_P(v, PM_CALL_NODE)) {                           /* method call */
             const pm_call_node_t *cn = (const pm_call_node_t *)v;
             if (cn->receiver != NULL) {                                  /* recv.meth: eval recv, check it responds */
-                if (PM_NODE_TYPE_P(cn->receiver, PM_SELF_NODE)) {         /* self.meth sees private/protected too */
-                    NODE *_d = ALLOC_node_defined(0, kp_intern_cid(tc, cn->name), self_off, INT32_MIN); bake_add(tc, &_d->u.node_defined.self_off); return _d;
-                }
+                /* `self.meth` too: a private one is nil, a protected one "method" (CRuby 4.1) */
                 NODE *recv = transduce(tc, cn->receiver);
                 NODE *_dc = ALLOC_node_defined_call(recv, kp_intern_cid(tc, cn->name), self_off);
                 bake_add(tc, &_dc->u.node_defined_call.self_off);   /* the caller's self decides protected visibility */

@@ -86,3 +86,28 @@ begin
 ensure
   File.delete(argf_path)
 end
+
+# defined?(self.x): a private one is nil, a protected one "method"; `def obj.m` / define_singleton_method stay public
+# inside `class << obj; private`; RubyVM is a Class; Queue#marshal_dump; Set::CoreSet
+class DefSelfX
+  def a = [defined?(self.pv), defined?(self.pt), defined?(self.pv = 1), defined?(pv), defined?(self.pub), defined?(self.nope)]
+  private def pv = 1
+  private def pv=(x); end
+  protected def pt = 1
+  def pub = 1
+end
+t { DefSelfX.new.a }
+VIS_O = Object.new
+class << VIS_O
+  private
+  VIS_O.define_singleton_method(:dsm) { 1 }
+  def VIS_O.dd; 2; end
+  def inner = 3
+  define_method(:dm) { 4 }
+end
+t { [(VIS_O.dsm rescue $!.class), (VIS_O.dd rescue $!.class), (VIS_O.inner rescue $!.class), (VIS_O.dm rescue $!.class)] }
+t { [RubyVM.class, (RubyVM.new rescue $!.class)] }
+t { [(Thread::Queue.new.marshal_dump rescue $!), Thread::Queue.instance_method(:marshal_dump).owner, (Marshal.dump(Thread::SizedQueue.new(1)) rescue $!)] }
+class MyCoreSet < Set::CoreSet; end
+class MyCompatSet < Set; end
+t { [MyCoreSet[[1, 2]], MyCoreSet.new([1]), Set::CoreSet.new([3]), Set::CoreSet.superclass, MyCompatSet[1], Set[1]] }

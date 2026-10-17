@@ -110,3 +110,8 @@ class Set
     q.text(empty? ? "Set[]" : "Set[...]")
   end
 end
+
+# Set::CoreSet: a Set subclass without the compatibility layer (CRuby 4.1); its subclasses inspect as Sub[a, b]
+class Set
+  CoreSet = Class.new(self)
+end

@@ -20283,9 +20283,18 @@ static void korb_fprint_hash(CTX *c, korb_value *slots, FILE *fp, korb_value v) 
 static void
 korb_fprint_set_d(CTX *c, korb_value *slots, FILE *fp, korb_value v, int depth)
 {
-    const korb_value sub = (VAL2SET(v)->head.flags & KORB_FL_HAS_KLASS)   /* a subclass renders as #<Sub: {a, b}> (CRuby 4.1) */
+    korb_value sub = (VAL2SET(v)->head.flags & KORB_FL_HAS_KLASS)   /* a subclass renders as #<Sub: {a, b}> (CRuby 4.1) */
                       ? korb_copy_klass(c, korb_klass_override_get(c->vm, v), v) : KORB_NIL;
-    if (sub != KORB_NIL) { fputs("#<", fp); korb_fprint_class_tostr(c, fp, sub); fputs(": {", fp); }
+    bool core_sub = false;                                     /* below Set::CoreSet (no compatibility layer): Sub[a, b] */
+    if (sub != KORB_NIL) {
+        const korb_value setc = korb_builtin_class_obj(c->vm, KORB_C_SET);
+        const uint32_t ci = KORB_CLASS_P(setc) ? korb_const_index_owned(c->vm, korb_intern_lit(c->vm, "CoreSet", 7), setc) : UINT32_MAX;
+        const korb_value core = ci != UINT32_MAX ? c->vm->const_vals[ci] : KORB_NIL;
+        for (korb_value k = sub; KORB_CLASS_P(core) && KORB_CLASS_P(k); k = VAL2CLASS(k)->superclass)
+            if (k == core) { core_sub = true; break; }
+    }
+    if (core_sub) { korb_fprint_class_tostr(c, fp, sub); fputc('[', fp); sub = KORB_NIL; }
+    else if (sub != KORB_NIL) { fputs("#<", fp); korb_fprint_class_tostr(c, fp, sub); fputs(": {", fp); }
     else fputs("Set[", fp);
     if (UNLIKELY((VAL2SET(v)->head.flags & KORB_FL_JOIN_VISITING) || depth >= KORB_PRINT_DEPTH_MAX)) { fputs(sub != KORB_NIL ? "...}>" : "...]", fp); return; }
     if (slots) slots[0] = v;

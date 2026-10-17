@@ -1816,7 +1816,12 @@ node_singleton_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *b
     korb_warn_serious(c, slots + 1, mid, false);
     korb_warn_method_redef_def(c, slots + 1, slots[0], mid, body);
     sing = slots[0];
-    korb_class_def_method(c, sing, mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, locals_cnt, uses_block, (struct Node **)opt_defaults, kw_info, param_info, locals_info);
+    {   /* `def obj.m` is public even inside obj's own `class << obj; private` body (CRuby) */
+        const uint8_t sv = VAL2CLASS(sing)->cur_visibility;
+        VAL2CLASS(sing)->cur_visibility = 0;
+        korb_class_def_method(c, sing, mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, locals_cnt, uses_block, (struct Node **)opt_defaults, kw_info, param_info, locals_info);
+        VAL2CLASS(sing)->cur_visibility = sv;
+    }
     korb_mark_sdef(sing, mid);
     if (UNLIKELY(in_eval_body)) korb_method_clear_def_cref(sing, mid);   /* `def self.y` in a class body of an eval */
     /* fire the BasicObject#singleton_method_added(name) hook — only when the

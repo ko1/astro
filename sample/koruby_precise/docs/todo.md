@@ -5,6 +5,12 @@
 
 
 
+## 未: define_method のブロックから外に出た Proc の super / eval の class 本体の __method__ (2026-10-17)
+- `define_method(:m) { Proc.new { super() } }` の Proc を m が戻った後に呼ぶと "super called outside of method"
+  （CRuby は親の m を呼ぶ、Bug #4881）。define_method の super は実行中の入口 c->dm_entry で探すので、戻った後は NULL。
+  Proc に入口を持たせると Proc 1 つ 8 バイトと呼び出しごとの分岐 1 つが増えるので見送り中。test_method の 1 件。
+- メソッドの中の `eval("class X; __method__; end")` が外側のメソッド名を返す（CRuby は nil）。test_method の test_callee。
+
 ## 未: 正規表現のメモ化（CRuby 3.2 の ReDoS 対策）が無い (2026-10-17)
 `'test1-test2-test3-test4-test_5'.match?(/^([0-9a-zA-Z\-\/]*){1,256}$/)` が astrogre では指数時間で止まる（CRuby は
 Regexp のマッチキャッシュで線形）。CRuby の test/ruby/test_regexp.rb の test_cache_opcodes_* がこれで止まる。

@@ -168,6 +168,7 @@ class Queue
   end
   private :__q_tmo
   def freeze; raise TypeError, "cannot freeze #{self}"; end
+  def marshal_dump = raise(TypeError, "can't dump #{self.class}")   # Thread::Queue's own (SizedQueue inherits it)
 end
 
 class ConditionVariable   # Thread::ConditionVariable (nested later)
@@ -2630,7 +2631,10 @@ end
 # defined? guard (csv's test_general: `RubyVM.const_defined?("YJIT")`).  Only the
 # predicates exist.  AbstractSyntaxTree is CRuby's prism-mode face: .of refuses
 # (as CRuby does for prism-compiled code), .parse has no parse.y to give.
-module RubyVM
+class RubyVM   # a Class in CRuby (`RubyVM.new` is undefined)
+  class << self
+    undef_method :new
+  end
   # eval keeps its source while set (Thread::Backtrace::Location#source_range reads it)
   def self.keep_script_lines = __keep_script_lines
   def self.keep_script_lines=(v)

@@ -873,7 +873,12 @@ static RESULT korb_m_obj_define_singleton_method(CTX *c, korb_value *slots, korb
     RESULT sc = korb_m_obj_singleton_class(c, slots, self, KORB_SLICE_MAKE(NULL, 0));
     if (UNLIKELY(sc.state != KORB_NORMAL)) return sc;
     slots[0] = sc.value;                                  /* root the singleton class across define_method */
-    return korb_m_define_method(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
+    /* always public, even inside that singleton's own `class << x; private` body (CRuby) */
+    const uint8_t sv = VAL2CLASS(slots[0])->cur_visibility;
+    VAL2CLASS(slots[0])->cur_visibility = 0;
+    const RESULT r = korb_m_define_method(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
+    VAL2CLASS(slots[0])->cur_visibility = sv;             /* re-read: define_method may have moved it */
+    return r;
 }
 /* (singleton class)#attached_object — reverse the obj→singleton table. */
 static RESULT korb_m_class_attached_object(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
