@@ -464,7 +464,8 @@ static RESULT korb_m_range_to_set(CTX *c, korb_value *slots, korb_ref self, korb
 static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
 static RESULT korb_m_proc_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const RESULT r = korb_m_obj_to_s(c, slots, self, a);
-    if (LIKELY(r.state == KORB_NORMAL) && KORB_STRING_P(r.value)) KORB_STR_ENC_SET(r.value, KORB_ENC_BINARY);
+    if (LIKELY(r.state == KORB_NORMAL) && KORB_STRING_P(r.value) && korb_str_ascii_only_p(c->vm, r.value))
+        KORB_STR_ENC_SET(r.value, KORB_ENC_BINARY);   /* CRuby: BINARY unless a non-ASCII class name / path made it UTF-8 */
     return r;
 }
 static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {

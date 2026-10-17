@@ -12,6 +12,13 @@
   イテレーションごとに同じ番地になるため。実体化した env の object_id を混ぜるかを検討。
 - `method(:putc).parameters` が `[[:req, :obj]]`（CRuby は C 定義なので `[[:req]]`）。prelude の Ruby 定義に名前無し引数の印が無い。
 - `yielder([[:a, :b], Hash.ruby2_keywords_hash({})]) {|a, b, **| }` の自動 splat（bug 19759）。
+  同じ根: `yield arg, **kw`（kw が空）は CRuby では引数 1 個 + kw_splat 印で、印があるとブロックの自動 splat をしない
+  （`|a, b = 0|` で [arg, 0]）。koruby は {} を位置引数で渡す。配列を組む経路に回すと空は消えるが自動 splat が起きるので、
+  yield ノードに「自動 splat しない」印が要る（test_proc の test_proc_autosplat）。
+- `def h(&b) = lambda(&b)` に字面のブロックを渡すと CRuby は ArgumentError（the lambda method requires a literal block）。koruby は
+  ブロック引数の転送で元のブロックをそのまま渡すので lambda から区別がつかず、lambda を作る（test_lambda_warning_pass_block）。
+- attr_reader / attr_writer の Method#source_location が nil（CRuby は attr_* を呼んだ行）。合成ノードに srcloc を登録すれば出るが、
+  上のノード残留と同じくクラスごとに表が伸びる。
 - test_proc の Proc#refined 系（master の新機能）、test_exception の SyntaxError#detailed_message 経由の表示・$DEBUG の errinfo、
   NameError メッセージ中の NUL、130000 引数の eval の SystemStackError。
 - END ブロック中の NameError をファイル実行したとき error_highlight の抜粋が出ない。

@@ -13387,7 +13387,9 @@ korb_frozen_with_recv(CTX *c, korb_value *slots, RESULT fe)
 static char *korb_class_label(CTX *c, korb_value *slots, korb_value v) {
     const korb_value k = korb_class_obj_of(c, v);
     if (!KORB_CLASS_P(k)) return NULL;
-    if (VAL2CLASS(k)->name_sym) {
+    const korb_value kd = korb_dispatch_class(c, k);
+    const struct korb_method *const ts = KORB_CLASS_P(kd) ? korb_find_method_c(c->vm, kd, korb_intern_lit(c->vm, "to_s", 4), NULL) : NULL;
+    if (VAL2CLASS(k)->name_sym && (ts == NULL || ts->kind == KORB_METHOD_CFUNC)) {   /* a user #to_s on the class is asked even when named */
         char *b = NULL; size_t n = 0;
         FILE *const f = open_memstream(&b, &n);
         if (f) { korb_fprint_class_qname(c, f, k); fclose(f); }
@@ -20903,15 +20905,19 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         korb_fprint_set_d(c, slots, fp, v, 0);
         return;
       case KORB_OBJ_PROC: {                            /* #<Proc:0x.. file:line (lambda)> */
+        char *kl = NULL;                                 /* a Proc subclass is named as itself (rb_obj_class, via #to_s) */
+        if (korb_class_obj_of(c, v) != korb_builtin_class_obj(c->vm, KORB_C_PROC)) { slots[0] = v; kl = korb_class_label(c, slots + 1, v); v = slots[0]; }
+        const char *const pn = kl ? kl : "Proc";
         const KorbProc *const p = VAL2PROC(v);
         const char *const lam = p->is_lambda ? " (lambda)" : "";
         uint32_t fsym, line;
         if (p->iseq && korb_get_srcloc(c->vm, p->iseq, &fsym, &line))
-            fprintf(fp, "#<Proc:0x%016lx %s:%u%s>", korb_inspect_addr(c, v), korb_sym_name(c->vm, fsym), line, lam);
+            fprintf(fp, "#<%s:0x%016lx %s:%u%s>", pn, korb_inspect_addr(c, v), korb_sym_name(c->vm, fsym), line, lam);
         else if (p->iseq == NULL && p->self == KORB_NIL)   /* Symbol#to_proc → #<Proc:0x..(&:name) (lambda)> */
-            fprintf(fp, "#<Proc:0x%016lx(&:%s)%s>", korb_inspect_addr(c, v), korb_sym_name(c->vm, p->sym_mid), lam);
+            fprintf(fp, "#<%s:0x%016lx(&:%s)%s>", pn, korb_inspect_addr(c, v), korb_sym_name(c->vm, p->sym_mid), lam);
         else
-            fprintf(fp, "#<Proc:0x%016lx%s>", korb_inspect_addr(c, v), lam);
+            fprintf(fp, "#<%s:0x%016lx%s>", pn, korb_inspect_addr(c, v), lam);
+        free(kl);
         return;
       }
       case KORB_OBJ_METHOD: {                          /* #<Method: Recv(DefiningModule)#name> */
