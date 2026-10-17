@@ -117,6 +117,14 @@ static RESULT korb_m_yielder_push_impl(CTX *c, korb_value *slots, korb_ref self,
     const uint32_t ac = KORB_SLICE_LEN(a);
     const korb_value csym = ID2SYM(korb_intern_lit(c->vm, "@__c", 4));   /* @__c = [collector, limit, ops, op_state] */
     slots[1] = korb_ivar_get(c, KORB_REF_GET(self), csym);     /* the tuple (rooted) */
+    if (UNLIKELY(!KORB_ARRAY_P(slots[1]))) {                   /* a Yielder.new { } of the program's own: its block gets the values */
+        slots[2] = korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__blk", 6)));
+        if (!KORB_PROC_P(slots[2])) return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "uninitialized yielder");
+        for (uint32_t i = 0; i < ac; i++) slots[3 + i] = KORB_SLICE_GET(a, i);
+        const RESULT br = korb_send_impl(c, slots + 3 + ac, korb_intern_lit(c->vm, "call", 4), 0, ac, NULL, NULL, NULL);
+        if (UNLIKELY(br.state != KORB_NORMAL) || want_value) return br;
+        return RESULT_OK(KORB_REF_GET(self));
+    }
     slots[0] = korb_ary_ptr(VAL2ARY(slots[1]))[0];              /* collector (rooted in slots[0]) */
     const korb_value limv = korb_ary_ptr(VAL2ARY(slots[1]))[1];     /* limit (fixnum, immediate) */
     korb_value v;

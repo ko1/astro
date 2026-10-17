@@ -2,6 +2,18 @@ class Enumerator
   # Populated from C (#yield / #<<) the first time a generator runs; declared
   # here so `&yielder` and rescue clauses can name the class.
   class Yielder
+    # Yielder.new { |*x| ... } built by hand (CRuby keeps it "for internal" use, but it works): the block
+    # receives what #yield / #<< pass.  The C #yield / #<< (bound on the first generator run) do the same.
+    def initialize(&blk)
+      raise LocalJumpError, "no block given" unless blk
+      @__blk = blk
+    end
+    def yield(*a) = @__blk.call(*a)
+    def <<(v)
+      @__blk.call(v)
+      self
+    end
+
     def to_proc
       y = self
       ->(*a) { y.yield(*a) }
@@ -26,6 +38,17 @@ class Enumerator
     Enumerable.instance_methods(false).each do |m|
       define_method(m, Enumerable.instance_method(m))
     end
+    # Enumerator's own iterators read the C enumerator struct as well, which a Ruby subclass lacks
+    def with_index(offset = 0, &b)
+      return to_enum(:with_index, offset) { size } unless b
+      i = offset.nil? ? 0 : offset.to_int
+      each { |*x| r = b.call(x.size <= 1 ? x[0] : x, i); i += 1; r }
+    end
+    def with_object(memo, &b)
+      return to_enum(:with_object, memo) { size } unless b
+      each { |*x| b.call(x.size <= 1 ? x[0] : x, memo) }
+      memo
+    end
   end
 
   def self.inherited(sub)
@@ -34,7 +57,8 @@ class Enumerator
   end
 
   def +(other)
-    Enumerator::Chain.new(self, other)
+    ch = Enumerator::Chain.new(self, other)
+    is_a?(Enumerator::Lazy) ? ch.lazy : ch   # a lazy chain stays lazy (CRuby's enum_plus)
   end
 
   # Enumerator::Chain — the concatenation of several enumerables.
