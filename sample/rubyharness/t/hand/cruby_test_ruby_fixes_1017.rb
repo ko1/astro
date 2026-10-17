@@ -200,3 +200,22 @@ to_s_src = <<~'RUBY'
   p Marshal.load(Marshal.dump([:a, :b, :a]))
 RUBY
 t { IO.popen([RbConfig.ruby, "-e", to_s_src], err: [:child, :out], &:read) }
+
+# sprintf (test_sprintf / test_sprintf_comb): NaN takes the sign flags, %#.No's precision zeros are the leading 0,
+# %f of an Integer / Rational is exact, the argument-mixing errors, NUM2INT on `*`, a second name in a directive,
+# %<name> uses a Hash default, US-ASCII "%c" % 0x80 is ASCII-8BIT, %a stays 0x1.… (subnormal, rounding carry)
+t { [sprintf("% -5.200g", Float::NAN), sprintf("%#+20.9999g", Float::NAN), sprintf("% f", Float::NAN), sprintf("%+a", Float::NAN)] }
+t { [sprintf("% #+-020.8o", 3), sprintf("%#o", 0), sprintf("%#.0o", 0), sprintf("%#x", 0)] }
+t { [sprintf("%f", 100**60), sprintf("%.60f", 0.1r), sprintf("%.3f", 1/3r), sprintf("%10.2f", -2/3r), sprintf("%.0f", -1/2r), sprintf("%#.0f", 5), sprintf("%f", 2**60)] }
+t { sprintf("%1$*d", 3) }
+t { sprintf("%1$<key2>s", key: "v") }
+t { sprintf("%1${key2}s", key: "v") }
+t { sprintf("%<key><key2>s", key: 1) }
+t { sprintf("%<key>{key2}", key: 1) }
+t { sprintf("%.*999999999999999999999999999999$d", 1) }
+t { sprintf("%.*d", 2**40, 1) }
+t { sprintf("%*d", -(2**40), 1) }
+t { sprintf("%*c", 2147483647, 0x80) }
+t { sprintf("%<location>s", Hash.new { |h, k| k.to_s }) }
+t { [sprintf("%c".encode("US-ASCII"), 0x80).encoding, sprintf("%c", 0x3042).encoding] }
+t { [4.9e-324, 2.2250738585072009e-308, 1.9999999, 1.5].map { |v| [sprintf("%a", v), sprintf("%.3a", v), sprintf("%.0a", v), sprintf("%20a", v)] } }

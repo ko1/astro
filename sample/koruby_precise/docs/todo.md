@@ -11,6 +11,13 @@ CRuby は全文字列リテラルの中身をコンパイル時に fstring に�
 リテラルと同じ中身の方が多いので後者に合わせている（rubyharness t/hand/string_literal_freeze_pool.rb）。
 test_string の test_uminus_dedup_in_place が落ちる。全リテラルを入れるとリテラル分のメモリが倍になる。
 
+## 未: sprintf("%.Nf", Float) の丸めが CRuby の dtoa と違う (2026-10-17)
+koruby は glibc の printf（正確な値の偶数丸め）、CRuby は missing/dtoa.c（David Gay）の BSD__dtoa mode 3 で、高速経路
+（double で 10 倍を繰り返す）の結果を返すので、正確な値と違う丸めが出る: sprintf("%.2f", 5.015) が CRuby 5.02 / koruby 5.01
+（5.015 の正確な値は 5.01499…）、sprintf("%.3f", 144.40050000000002) が CRuby 144.400（正確な値は 144.4005 より大きい）。
+「最短表現を偶数丸め」「v*10**p を double で偶数丸め」の仮説はどちらも 20 万件中数百件ずれる（~/ruby/var/kz/fhyp*.rb）。
+合わせるには dtoa.c を持ち込む。test_sprintf の test_float_prec。
+
 ## 未: UTF-16 / UTF-32 の tr の範囲・delete・squeeze・count がバイト単位 (2026-10-17)
 文字集合の処理（korb_charset_* / korb_tr_expand_cp）が UTF-8 か単バイトしか読まない。`"b".encode("UTF-16LE").tr("a-z", "*")`
 が "b"、delete / squeeze が壊れた文字列を返す。UTF-8 に直して処理し元に戻せば足りる。test_string の test_tr ほか。

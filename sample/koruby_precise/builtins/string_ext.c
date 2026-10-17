@@ -61,7 +61,7 @@ static void korb_fmt_radix(FILE *ms, const korb_mp_t z, int base, bool upper,
         /* octal `#` means "starts with 0", so it applies to 0 as well — but only
          * when the digits do not already begin with one ("%#o" % 0 is "0", not
          * "00", while "%#.0o" % 0 renders no digits and so needs the prefix). */
-        else if (!tc && (dlen == 0 || digits[0] != '0')) { altb[0] = '0'; altn = 1; }
+        else if (!tc && pad_digits == 0 && (dlen == 0 || digits[0] != '0')) { altb[0] = '0'; altn = 1; }   /* the precision's zeros lead already */
     }
     const int dots = tc ? 2 : 0;
     const int content = pi + altn + dots + pad_digits + (int)dlen;
@@ -111,6 +111,47 @@ static RESULT korb_fmt_float(CTX *c, korb_value *slots, korb_value arg, double *
     return r;
 }
 
+/* %f of an Integer / Rational, exactly (CRuby's sprintf.c): |num| * 10**prec / den rounded half away from zero, then
+ * the sign, the point and the width.  spec[1 .. si) holds the flags, width and precision as written. */
+static void korb_fmt_exact_f(FILE *ms, const char *spec, int si, korb_value arg) {
+    bool left = false, plus = false, space = false, zero = false, alt = false;
+    int k = 1, width = 0, prec = 6;
+    for (; k < si && strchr("-+ 0#", spec[k]); k++)
+        switch (spec[k]) { case '-': left = true; break; case '+': plus = true; break; case ' ': space = true; break;
+                           case '0': zero = true; break; default: alt = true; }
+    for (; k < si && isdigit((unsigned char)spec[k]); k++) width = width * 10 + (spec[k] - '0');
+    if (k < si && spec[k] == '.') { prec = 0; for (k++; k < si && isdigit((unsigned char)spec[k]); k++) prec = prec * 10 + (spec[k] - '0'); }
+    korb_mp_t num, den, t;
+    korb_mp_init(t);
+    if (KORB_RATIONAL_P(arg)) { korb_to_mpz(VAL2RAT(arg)->num, num); korb_to_mpz(VAL2RAT(arg)->den, den); }
+    else { korb_to_mpz(arg, num); korb_mp_init_set_ui(den, 1); }
+    const bool neg = korb_mp_sgn(num) < 0;
+    korb_mp_abs(num, num);
+    korb_mp_ui_pow_ui(t, 10, (unsigned long)prec);
+    korb_mp_mul(num, num, t);
+    korb_mp_fdiv_q_2exp(t, den, 1);                       /* + den / 2, then floor-divide: half away from zero */
+    korb_mp_add(num, num, t);
+    korb_mp_fdiv_q(num, num, den);
+    char *const d = korb_mp_get_str(NULL, 10, num);
+    korb_mp_clear(num); korb_mp_clear(den); korb_mp_clear(t);
+    size_t dl = strlen(d);
+    const int ilen = (int)dl > prec ? (int)dl - prec : 1;   /* integer digits ("0" when the value is below 1) */
+    (void)alt;                                            /* CRuby's exact path ignores `#`: no lone trailing point */
+    const int body = ilen + (prec > 0 ? 1 : 0) + prec;
+    const char sign = neg ? '-' : plus ? '+' : space ? ' ' : 0;
+    const int content = body + (sign ? 1 : 0);
+    const int pad = width > content ? width - content : 0;
+    if (!left && !zero) for (int p = 0; p < pad; p++) fputc(' ', ms);
+    if (sign) fputc(sign, ms);
+    if (!left && zero) for (int p = 0; p < pad; p++) fputc('0', ms);
+    if ((int)dl > prec) fwrite(d, 1, dl - (size_t)prec, ms); else fputc('0', ms);
+    if (prec > 0) fputc('.', ms);
+    for (int p = (int)dl; p < prec; p++) fputc('0', ms);   /* leading fraction zeros */
+    fwrite(d + ((int)dl > prec ? dl - (size_t)prec : 0), 1, (int)dl > prec ? (size_t)prec : dl, ms);
+    if (left) for (int p = 0; p < pad; p++) fputc(' ', ms);
+    free(d);
+}
+
 /* Parse a `%<name>` reference at fmt[*pi] (which must be '<').  The named
  * value comes from args[0] (a Hash).  Returns 1 and sets *out_arg on success
  * (advancing *pi past '>'); returns -1 with *out_err set on a bad-hash or
@@ -130,6 +171,12 @@ static int korb_fmt_named_arg(CTX *c, korb_value *slots, const char *fmt, uint32
     const korb_value key_sym = ID2SYM(korb_intern(c->vm, fmt + nstart, i - nstart));
     const int32_t hidx = korb_hash_find(VAL2HASH(nh), key_sym);
     if (UNLIKELY(hidx < 0)) {
+        if (VAL2HASH(nh)->default_proc != KORB_NIL || VAL2HASH(nh)->default_val != KORB_NIL) {   /* a default answers (as %{name}) */
+            slots[1] = nh; slots[2] = key_sym;
+            const RESULT dr = korb_send_impl(c, slots + 3, korb_intern_lit(c->vm, "[]", 2), 0, 1, NULL, NULL, NULL);
+            if (UNLIKELY(dr.state != KORB_NORMAL)) { *out_err = dr; return -1; }
+            if (dr.value != KORB_NIL) { *out_arg = dr.value; *pi = i + 1; return 2; }   /* 2: the caller re-reads its args */
+        }
         char km[256]; snprintf(km, sizeof km, "key<%.*s> not found", (int)(i - nstart), fmt + nstart);
         *out_err = korb_raise_key(c, slots + 1, nh, key_sym, km);  /* KeyError w/ #receiver + #key */
         return -1;
@@ -226,14 +273,23 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
          * reference may sit anywhere in the directive (before/after any of
          * flags, width, precision) — see TRY_NAMED, applied at each stage. */
         korb_value named_arg = KORB_NIL; bool has_named = false;
+        uint32_t named_open = 0, named_end = 0;            /* the `<name>` this directive already took (for a second one's error) */
         #define TRY_NAMED() do { \
-            if (!has_named && i < flen && fmt[i] == '<' && \
+            if (has_named && i < flen && (fmt[i] == '<' || fmt[i] == '{')) {   /* "named<key2> after <key>" (CRuby) */ \
+                const char cl_ = fmt[i] == '<' ? '>' : '}'; uint32_t e_ = i + 1; \
+                while (e_ < flen && fmt[e_] != cl_) e_++; \
+                snprintf(mixmsg, sizeof mixmsg, "named%.*s after %.*s", (int)((e_ < flen ? e_ + 1 : flen) - i), fmt + i, \
+                         (int)(named_end - named_open), fmt + named_open); \
+                errmsg = mixmsg; err = true; \
+            } else if (!has_named && i < flen && fmt[i] == '<' && \
                 (errmsg = korb_fmt_name_mix(mixmsg, sizeof mixmsg, fmt, flen, i, saw_unnumbered, saw_numbered, ai))) \
                 err = true; \
             else if (!has_named && i < flen && fmt[i] == '<') { \
+                named_open = i; \
                 int _nr = korb_fmt_named_arg(c, slots, fmt, flen, &i, args, argn, &named_arg, &coerce_err); \
+                named_end = i; \
                 if (_nr < 0) { has_coerce_err = true; err = true; } \
-                else if (_nr > 0) has_named = true; \
+                else if (_nr > 0) { has_named = true; if (_nr == 2) FMT_REREAD_ARGS(); } \
             } \
         } while (0)
         if (i < flen && fmt[i] == '{') {                   /* %{name}: to_s, no type/width/precision */
@@ -286,6 +342,10 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             else i = save;                                 /* plain width digits → reparse below */
         }
         if (explicit_idx == -2) { err = true; errmsg = "invalid index - 0$"; break; }   /* `%0$s`: indexes are 1-based */
+        #define FMT_NOTE_NUMBERED() do { if (explicit_idx >= 0 && !saw_unnumbered && !saw_named) saw_numbered = true; } while (0)
+        FMT_NOTE_NUMBERED();                               /* a `*` / <name> later in this directive sees it (CRuby's posarg) */
+        if (explicit_idx >= 0 && i < flen && fmt[i] == '{' &&
+            (errmsg = korb_fmt_name_mix(mixmsg, sizeof mixmsg, fmt, flen, i, saw_unnumbered, saw_numbered, ai))) { err = true; break; }
         while (i < flen && fmt[i] != '\0' && strchr("-+ 0#", fmt[i])) { if (si < 70) spec[si++] = fmt[i]; i++; }   /* strchr matches the terminator */
         if (explicit_idx < 0 && !has_named && i < flen && isdigit((unsigned char)fmt[i])) {
             const uint32_t save = i; int num = 0;          /* %-N$… : N$ may follow the flags */
@@ -294,6 +354,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             else i = save;                                 /* plain width digits → reparse below */
         }
         if (explicit_idx == -2) { err = true; errmsg = "invalid index - 0$"; break; }
+        FMT_NOTE_NUMBERED();
         TRY_NAMED(); if (err) break;                       /* %flags<name>… */
         if (i < flen && fmt[i] == '*') {                   /* dynamic width: `*` (next arg) or `*N$` (positional) */
             i++;
@@ -301,7 +362,10 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             { int wnum = 0; bool wany = false; const uint32_t sv = i;
               while (i < flen && isdigit((unsigned char)fmt[i])) { wnum = wnum * 10 + (fmt[i]-'0'); wany = true; i++; }
               if (wany && i < flen && fmt[i] == '$') { i++; wv = ((uint32_t)(wnum-1) < argn) ? args[wnum-1] : KORB_NIL; saw_numbered = true; }
-              else { i = sv; wv = (ai < argn) ? args[ai++] : KORB_NIL; saw_unnumbered = true; } }
+              else {
+                  if (saw_numbered) { snprintf(mixmsg, sizeof mixmsg, "unnumbered(%u) mixed with numbered", ai + 1); errmsg = mixmsg; err = true; break; }
+                  i = sv; wv = (ai < argn) ? args[ai++] : KORB_NIL; saw_unnumbered = true;
+              } }
             korb_sword_t w;
             if (!korb_to_index(wv, &w) && KORB_OBJECT_P(wv) && korb_responds_to(c, wv, fmt_to_int)) {
                 slots[1] = wv;                              /* a `*` width may be any #to_int object */
@@ -311,6 +375,11 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 wv = wr.value;
             }
             if (!korb_to_index(wv, &w)) { err = true; errmsg = "width too big"; break; }
+            if (w > 2147483647L || w < -2147483647L - 1) {   /* NUM2INT (CRuby) */
+                coerce_err = korb_raise(c, slots + 1, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)w, w > 0 ? "big" : "small");
+                has_coerce_err = true; err = true; break;
+            }
+            if (w == -2147483647L - 1) { err = true; errmsg = "width too big"; break; }
             if (w < 0) { if (si < 70) spec[si++] = '-'; w = -w; }                           /* negative width → left-justify */
             si += snprintf(spec + si, sizeof(spec) - (size_t)si, "%ld", (long)w);
         } else while (i < flen && isdigit((unsigned char)fmt[i])) { if (si < 70) spec[si++] = fmt[i]; i++; saw_width_digits = true; }
@@ -322,8 +391,12 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 korb_value pv;
                 { int pnum = 0; bool pany = false; const uint32_t sv = i;
                   while (i < flen && isdigit((unsigned char)fmt[i])) { pnum = pnum * 10 + (fmt[i]-'0'); pany = true; i++; }
+                  if (pany && i < flen && fmt[i] == '$' && (i - sv > 9)) { err = true; errmsg = "prec too big"; break; }   /* the index does not fit (CRuby) */
                   if (pany && i < flen && fmt[i] == '$') { i++; pv = ((uint32_t)(pnum-1) < argn) ? args[pnum-1] : KORB_NIL; saw_numbered = true; }
-                  else { i = sv; pv = (ai < argn) ? args[ai++] : KORB_NIL; saw_unnumbered = true; } }
+                  else {
+                      if (saw_numbered) { snprintf(mixmsg, sizeof mixmsg, "unnumbered(%u) mixed with numbered", ai + 1); errmsg = mixmsg; err = true; break; }
+                      i = sv; pv = (ai < argn) ? args[ai++] : KORB_NIL; saw_unnumbered = true;
+                  } }
                 korb_sword_t pl;
                 if (!korb_to_index(pv, &pl) && KORB_OBJECT_P(pv) && korb_responds_to(c, pv, fmt_to_int)) {
                     slots[1] = pv;                          /* a `*` precision may be any #to_int object, like the width */
@@ -333,6 +406,10 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                     pv = pr.value;
                 }
                 if (!korb_to_index(pv, &pl)) { err = true; errmsg = "precision too big"; break; }
+                if (pl > 2147483647L || pl < -2147483647L - 1) {   /* NUM2INT (CRuby) */
+                    coerce_err = korb_raise(c, slots + 1, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)pl, pl > 0 ? "big" : "small");
+                    has_coerce_err = true; err = true; break;
+                }
                 if (pl >= 0) si += snprintf(spec + si, sizeof(spec) - (size_t)si, ".%ld", (long)pl);   /* negative precision → ignored (CRuby) */
             } else {
                 { const uint32_t ps = i; long long pv2 = 0;      /* a literal precision must fit an int */
@@ -424,6 +501,12 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             break;
           }
           case 'f': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': {   /* a/A = hex float (C printf) */
+            if (conv == 'f' && (KORB_BIGNUM_P(arg) || KORB_RATIONAL_P(arg) ||   /* exact, not via a double (CRuby) */
+                                (FIXNUM_P(arg) && (FIX2LONG(arg) > (1L << 53) || FIX2LONG(arg) < -(1L << 53) ||
+                                                   memchr(spec, '#', (size_t)si) != NULL)))) {   /* a smaller one is exact in a double, but takes no `#` */
+                korb_fmt_exact_f(ms, spec, si, arg);
+                break;
+            }
             double v;
             if (UNLIKELY(!korb_num_to_d(arg, &v))) {     /* coerce via Kernel#Float (String parse / #to_f) */
                 RESULT fr = korb_fmt_float(c, slots, arg, &v);
@@ -444,8 +527,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                     else if (isdigit((unsigned char)sc)) { if (sc != '0' || width) width = width * 10 + (sc - '0'); }
                 }
                 char body[8]; int bi = 0;
-                if (isnan(v))            { /* NaN has no sign */ }
-                else if (v < 0)          body[bi++] = '-';
+                if (v < 0)               body[bi++] = '-';   /* false for a NaN: "+NaN" / " NaN" take the flags (CRuby) */
                 else if (plus)           body[bi++] = '+';
                 else if (space)          body[bi++] = ' ';
                 const char *word = isnan(v) ? "NaN" : "Inf";
@@ -456,6 +538,30 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 break;
             }
             spec[si++] = conv; spec[si] = '\0';
+            if (UNLIKELY(conv == 'a' || conv == 'A')) {
+                /* CRuby keeps the leading hex digit 1: a subnormal is normalized (0x1p-1074, glibc 0x0.0000000000001p-1022)
+                 * and a rounding carry moves into the exponent (%.0a of 1.5 is 0x1p+1, glibc 0x2p+0).  Format (a subnormal
+                 * times 2**64) with glibc, then fix the exponent. */
+                const bool sub = fpclassify(v) == FP_SUBNORMAL;
+                char hb[160];
+                const int hl = snprintf(hb, sizeof hb, spec, sub ? ldexp(v, 64) : v);
+                char *const x = hl > 0 && hl < (int)sizeof hb ? strpbrk(hb, "xX") : NULL;
+                char *const pp = x ? strpbrk(x, "pP") : NULL;
+                if (pp && x[1] && (sub || x[1] == '2')) {
+                    long ex = strtol(pp + 1, NULL, 10) - (sub ? 64 : 0);
+                    if (x[1] == '2') { x[1] = '1'; ex += 1; }
+                    char eb[24]; const int el = snprintf(eb, sizeof eb, "%+ld", ex);
+                    char *after = pp + 1; while (*after == '+' || *after == '-' || isdigit((unsigned char)*after)) after++;
+                    const int grow = el - (int)(after - (pp + 1));     /* a longer exponent eats leading blanks (right-justified width) */
+                    int lead = 0;
+                    while (grow > 0 && hb[lead] == ' ' && lead < grow) lead++;
+                    fwrite(hb + lead, 1, (size_t)(pp + 1 - (hb + lead)), ms);
+                    fwrite(eb, 1, (size_t)el, ms);
+                    fputs(after, ms);
+                    break;
+                }
+                if (hl > 0 && hl < (int)sizeof hb) { fwrite(hb, 1, (size_t)hl, ms); break; }
+            }
             fprintf(ms, spec, v);
             break;
           }
@@ -657,6 +763,12 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                     cbytes = enc;
                 }
             }
+            {   /* the padded character must fit an int (CRuby's CHECK): `%*c` of INT_MAX and a 2-byte char */
+                int k = 1; long w = 0;
+                while (k < si && strchr("-+ 0#", spec[k])) k++;
+                while (k < si && isdigit((unsigned char)spec[k])) { if (w < 4294967296L) w = w * 10 + (spec[k] - '0'); k++; }
+                if (w > 0 && w - 1 + cnbytes > 2147483647L) { err = true; errmsg = "width too big"; break; }
+            }
             korb_fmt_emit_c(ms, cbytes, cnbytes, spec, si);
             break;
           }
@@ -701,6 +813,8 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             korb_warn_caller(c, slots + 1, link, "too many arguments for format string");
     }
     RESULT r = korb_str_new(c, slots, out ? out : "", (uint32_t)outlen);
+    if (UNLIKELY(renc == KORB_ENC_USASCII) && LIKELY(r.state == KORB_NORMAL) && !korb_str_ascii_only_p(vm, r.value))
+        renc = KORB_ENC_BINARY;                           /* a US-ASCII format given "%c" % 0x80 is ASCII-8BIT (CRuby) */
     if (shared) vm->fmt_busy = false; else free(buf);
     /* the result carries the format's encoding, widened by the arguments (CRuby) */
     if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, renc);
