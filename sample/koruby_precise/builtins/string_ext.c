@@ -1602,12 +1602,16 @@ static RESULT korb_m_str_rindex(CTX *c, korb_value *slots, korb_ref self, korb_s
     { uint32_t ce;                                    /* incompatible encodings: CompatibilityError, not a miss */
       if (UNLIKELY(!korb_str_enc_combine(c->vm, KORB_REF_GET(self), sv, &ce)))
           return korb_raise_enc_compat(c, slots, KORB_STR_ENC(KORB_REF_GET(self)), KORB_STR_ENC(sv)); }
+    slots[0] = sv;
+    if (UNLIKELY(!korb_str_ascii_only_p(c->vm, sv)) && korb_str_broken_sep_p(c, slots + 1, sv)) return RESULT_OK(KORB_NIL);   /* a broken needle (CRuby) */
+    sv = slots[0];
     const KorbString *s = VAL2STR(KORB_REF_GET(self)), *n = VAL2STR(sv);
     if (n->len > s->len) return RESULT_OK(KORB_NIL);
     int32_t hi = (int32_t)(s->len - n->len);          /* last byte where a match can begin */
     if (have_stop && stopb < hi) hi = stopb;
     for (int32_t i = hi; i >= 0; i--)
-        if (memcmp(korb_str_ptr(s) + i, korb_str_ptr(n), n->len) == 0)
+        if (memcmp(korb_str_ptr(s) + i, korb_str_ptr(n), n->len) == 0 &&
+            korb_str_char_head_p(c->vm, KORB_REF_GET(self), (uint32_t)i))   /* not from inside a character */
             return RESULT_OK(LONG2FIX(korb_str_bchars(c, KORB_REF_GET(self), (uint32_t)i)));
     return RESULT_OK(KORB_NIL);
 }

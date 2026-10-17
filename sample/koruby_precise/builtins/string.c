@@ -1824,6 +1824,9 @@ static RESULT korb_m_str_chomp_b(CTX *c, korb_value *slots, korb_ref self, korb_
     if (KORB_SLICE_LEN(a) >= 1) {                    /* chomp!(sep) */
         korb_value sv = KORB_SLICE_GET(a, 0);
         if (sv == KORB_NIL) return RESULT_OK(KORB_NIL);   /* nil sep → no-op → nil */
+        { uint32_t ce;                               /* rb_enc_check(str, rs) */
+          if (UNLIKELY(!korb_str_enc_combine(c->vm, KORB_REF_GET(self), sv, &ce)))
+              return korb_raise_enc_compat(c, slots, KORB_STR_ENC(KORB_REF_GET(self)), KORB_STR_ENC(sv)); }
         const KorbString *sep = VAL2STR(sv);
         if (sep->len == 1 && korb_str_ptr(sep)[0] == '\n')   /* "\n" = universal: \r\n, \n, or \r */
             n -= korb_str_trailing_nl(c->vm, KORB_REF_GET(self));
@@ -2813,7 +2816,15 @@ static RESULT korb_m_str_include(CTX *c, korb_value *slots, korb_ref self, korb_
       if (UNLIKELY(!korb_str_enc_combine(c->vm, KORB_REF_GET(self), sv, &ce)))
           return korb_raise_enc_compat(c, slots, KORB_STR_ENC(KORB_REF_GET(self)), KORB_STR_ENC(sv)); }
     const KorbString *s = VAL2STR(KORB_REF_GET(self)), *n = VAL2STR(sv);
-    return RESULT_OK(korb_byte_find(korb_str_ptr(s), s->len, korb_str_ptr(n), n->len) >= 0 ? KORB_TRUE : KORB_FALSE);
+    if (UNLIKELY(!korb_str_ascii_only_p(c->vm, sv)) && korb_str_broken_sep_p(c, slots, sv)) return RESULT_OK(KORB_FALSE);   /* a broken needle never matches (CRuby) */
+    s = VAL2STR(KORB_REF_GET(self)); n = VAL2STR(sv);
+    uint32_t boff = 0;
+    int32_t b = korb_byte_find(korb_str_ptr(s), s->len, korb_str_ptr(n), n->len);
+    while (b >= 0 && UNLIKELY(!korb_str_char_head_p(c->vm, KORB_REF_GET(self), boff + (uint32_t)b))) {   /* a hit inside a character is no hit */
+        boff += (uint32_t)b + 1;
+        b = korb_byte_find(korb_str_ptr(s) + boff, s->len - boff, korb_str_ptr(n), n->len);
+    }
+    return RESULT_OK(b >= 0 ? KORB_TRUE : KORB_FALSE);
 }
 
 static RESULT korb_m_str_start_with(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -2928,6 +2939,9 @@ static RESULT korb_m_str_index(CTX *c, korb_value *slots, korb_ref self, korb_sl
     { uint32_t ce;                                    /* incompatible encodings: CompatibilityError, not a miss */
       if (UNLIKELY(!korb_str_enc_combine(c->vm, KORB_REF_GET(self), sv, &ce)))
           return korb_raise_enc_compat(c, slots, KORB_STR_ENC(KORB_REF_GET(self)), KORB_STR_ENC(sv)); }
+    slots[0] = sv;
+    if (UNLIKELY(!korb_str_ascii_only_p(c->vm, sv)) && korb_str_broken_sep_p(c, slots + 1, sv)) return RESULT_OK(KORB_NIL);   /* a broken needle (CRuby) */
+    sv = slots[0];
     const KorbString *const s = VAL2STR(KORB_REF_GET(self)), *n = VAL2STR(sv);   /* re-read s after coercion's GC */
     int32_t b = korb_byte_find(korb_str_ptr(s) + boff, s->len - boff, korb_str_ptr(n), n->len);
     while (b >= 0 && UNLIKELY(!korb_str_char_head_p(c->vm, KORB_REF_GET(self), boff + (uint32_t)b))) {   /* a hit inside a character is no hit (UTF-16 "\0>" …) */
@@ -3304,6 +3318,9 @@ static RESULT korb_m_str_chomp(CTX *c, korb_value *slots, korb_ref self, korb_sl
             if (UNLIKELY(!KORB_STRING_P(slots[1]))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
             self = KORB_REF_AT(&slots[0]); sv = slots[1];   /* self re-rooted; sv now the coerced String */
         }
+        { uint32_t ce;                               /* rb_enc_check(str, rs) */
+          if (UNLIKELY(!korb_str_enc_combine(c->vm, KORB_REF_GET(self), sv, &ce)))
+              return korb_raise_enc_compat(c, slots + 2, KORB_STR_ENC(KORB_REF_GET(self)), KORB_STR_ENC(sv)); }
         const KorbString *s = VAL2STR(KORB_REF_GET(self));
         uint32_t len = s->len;
         const KorbString *sep = VAL2STR(sv);
@@ -4080,6 +4097,14 @@ static bool korb_line_chomp(CTX *c, korb_slice a) {
 /* Coerce a non-String / non-nil line separator via #to_str (in place in `a`);
  * a Symbol or other non-convertible value → TypeError.  A trailing Hash is the
  * chomp: kwarg, not a separator, so it is left alone. */
+/* an explicit String separator must be encoding-compatible with the receiver (rb_enc_check) */
+static RESULT korb_line_sep_enc_check(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (KORB_SLICE_LEN(a) < 1 || !KORB_STRING_P(KORB_SLICE_GET(a, 0))) return RESULT_OK(KORB_NIL);
+    uint32_t ce;
+    if (UNLIKELY(!korb_str_enc_combine(c->vm, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), &ce)))
+        return korb_raise_enc_compat(c, slots, KORB_STR_ENC(KORB_REF_GET(self)), KORB_STR_ENC(KORB_SLICE_GET(a, 0)));
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_line_coerce_sep(CTX *c, korb_value *slots, korb_slice a) {
     if (KORB_SLICE_LEN(a) < 1) return RESULT_OK(KORB_NIL);
     korb_value s0 = KORB_SLICE_GET(a, 0);
@@ -4126,6 +4151,7 @@ static RESULT korb_m_str_each_line(CTX *c, korb_value *slots, korb_ref self, kor
     CHECK(korb_str_lines_argc(c, slots, a));
     if (SELF_STR->len > 0)
         { RESULT cr = korb_line_coerce_sep(c, slots, a); if (UNLIKELY(cr.state != KORB_NORMAL)) return cr; }
+        CHECK(korb_line_sep_enc_check(c, slots, self, a));
     if (korb_line_sep_is_nil(c, a)) {   /* nil separator (or $/ == nil) → yield the whole string once */
         slots[0] = UNWRAP(korb_str_slice_new(c, slots, self, 0, SELF_STR->len));
         CHECK(korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, captured_self));
@@ -4155,6 +4181,7 @@ static RESULT korb_m_str_lines(CTX *c, korb_value *slots, korb_ref self, korb_sl
     CHECK(korb_str_lines_argc(c, slots, a));
     if (SELF_STR->len > 0)   /* an empty string short-circuits to [] without validating the separator (CRuby) */
         { RESULT cr = korb_line_coerce_sep(c, slots, a); if (UNLIKELY(cr.state != KORB_NORMAL)) return cr; }
+        CHECK(korb_line_sep_enc_check(c, slots, self, a));
     if (korb_line_sep_is_nil(c, a)) {   /* nil sep (or $/ == nil) → whole string as one line */
         korb_ref d = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 1)));
         CHECK(korb_ary_push_val(c, slots + 1, d, UNWRAP(korb_str_slice_new(c, slots + 1, self, 0, VAL2STR(KORB_REF_GET(self))->len))));
