@@ -911,7 +911,7 @@ static bool korb_subclass_listed(const korb_value super_cls, const korb_value su
     if (list == KORB_NIL) return false;
     const KorbArray *const la = VAL2ARY(list);
     for (uint32_t i = 0; i < la->len; i++)
-        if (korb_ary_ptr(la)[i] == sub_cls) return true;
+        if (KORB_SUBCLS_DEC(korb_ary_ptr(la)[i]) == sub_cls) return true;
     return false;
 }
 /* Classes made in C (boot, lazily built ones) never went through
@@ -941,7 +941,7 @@ static RESULT korb_m_class_subclasses(CTX *c, korb_value *slots, korb_ref self, 
     if (list != KORB_NIL) {
         slots[1] = list;                                   /* root the source list */
         for (uint32_t i = 0; i < VAL2ARY(slots[1])->len; i++) {
-            const korb_value sub = korb_ary_ptr(VAL2ARY(slots[1]))[i];
+            const korb_value sub = KORB_SUBCLS_DEC(korb_ary_ptr(VAL2ARY(slots[1]))[i]);
             if (KORB_CLASS_P(sub) && !VAL2CLASS(sub)->is_singleton)
                 CHECK(korb_ary_push_val(c, slots + 2, dst, sub));
         }

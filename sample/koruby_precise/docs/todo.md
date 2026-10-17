@@ -24,6 +24,15 @@
   `RationalSub.convert(1)` と派生クラスを保つ演算（test_ratsub）、`Rational#coerce` 周りは未着手。
 - String#hash がエンコーディングを混ぜない（CRuby は非 ASCII のとき encoding index を混ぜる。`"\x80".b.hash ^ "\x80".hash` が文字ごとに違う、test_hash）。
   Hash のキー計算の本道なので、計測してから入れる。
+- メモリ: attr_reader / attr_writer / attr_accessor（Struct・Data のアクセサも）は 1 メソッドごとに入口ノードを合成して code_repo に
+  登録するので、クラスが回収されてもノードが残る（`300_000.times { Class.new { attr_accessor :x } }` で 185MB、CRuby 20MB）。
+  (ivar, 読み書き) で共有するとインラインキャッシュが多相になる。クラスの回収時にノードを code_repo から外す方が筋。
+  test_module の test_complemented_method_entry_memory_leak（refine + using を繰り返す、1.5GB）も未調査。
+- GC: 世代別 backend の STRESS が HEAD で壊れている（2026-10-18 確認、weak subclasses の変更前でも同じ）。
+  copy_gen は `BARUBY_GC_STRESS=64 BARUBY_GC_PURGE=1 ./koruby_precise -e 'p 1'` が minor_gc の process_object_young で SEGV、
+  mark_gen は `BARUBY_GC_STRESS=64` で起動中の RbConfig が "can't modify frozen NilClass"（値が nil に化けている）。immix_gen も STRESS で出力なし。
+  GC=mark_gen のビルドで korb_m_ary_rotate_bang（int_float_ext.c の n<=256 経路）の ARO_STORE_BULK に -Wstringop-overflow
+  （k < n なので誤検知。optcarrot の本道なので __builtin_unreachable を足すなら計測してから）。
 - private メソッドの呼び出し可否を「受け手の値が self か」で決めている（korb_check_call_vis）。CRuby は字面の `self.` だけを許すので、
   `(self).m` や `o = self; o.m` は NoMethodError（test_method の test_visibility）。呼び出し点に「字面が self」の印が要り、send の本道に触る。
 

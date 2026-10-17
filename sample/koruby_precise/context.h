@@ -852,7 +852,7 @@ typedef struct KorbClass {
     korb_value ARO_GC_EDGE cvars;         /* class variables: KorbHash sym→value, or nil */
     korb_value ARO_GC_EDGE class_ivars;   /* the class object's own instance variables: KorbHash sym→value, or nil */
     korb_value ARO_GC_EDGE enclosing;     /* lexically-enclosing module/class (for M::C names), or nil (top-level / anonymous) */
-    korb_value ARO_GC_EDGE subclasses;    /* KorbArray of direct subclass class-objects (for Class#subclasses), or nil */
+    korb_value ARO_GC_EDGE subclasses;    /* KorbArray of direct subclasses, each tagged by KORB_SUBCLS_ENC (weak: korb_weak_walk), or nil */
 } KorbClass;
 
 #define KORB_OBJ_TYPE(v)   (((AroObjectHeader *)(uintptr_t)KORB_SC(v))->flags & KORB_OBJ_TYPE_MASK)
@@ -1429,6 +1429,7 @@ struct korb_vm {
      * singleton class (val = the class), generic @ivars of String/Array/Hash/...
      * (val = a Hash {sym=>val}), and #object_id (val = the Fixnum id). */
     korb_wtab sklass;
+    korb_wtab sub_owners;         /* classes with a #subclasses list: weak keys; their lists hold tagged (weak) entries */
     korb_wtab objivar;
     korb_wtab oid;
     korb_wmap wmap;           /* ObjectSpace::WeakMap (no GC edges at all) */

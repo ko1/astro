@@ -2825,7 +2825,29 @@ static void korb_wmap_sweep(CTX *c, korb_wmap *restrict t)
     if (t->idx) korb_wmap_rebuild(t);
 }
 
+/* A #subclasses entry is a class address tagged as a Fixnum, so the list does not keep its classes alive
+ * (CRuby's subclass list is weak too: Class.new in a loop must not grow the heap). */
+#define KORB_SUBCLS_ENC(k) ((korb_value)((uintptr_t)(k) | 1u))
+#define KORB_SUBCLS_DEC(v) ((korb_value)((uintptr_t)(v) & ~(uintptr_t)1u))
+static void korb_subclasses_sweep(CTX *c) {
+    korb_wtab *const t = &c->vm->sub_owners;
+    korb_wtab_sweep(c, t);
+    for (uint32_t i = 0; i < t->cnt; i++) {
+        const korb_value list = VAL2CLASS(t->obj[i])->subclasses;   /* the edge is already forwarded */
+        if (!KORB_ARRAY_P(list)) continue;
+        KorbArray *const a = VAL2ARY(list);
+        korb_value *const e = korb_ary_ptr(a);
+        uint32_t w = 0;
+        for (uint32_t j = 0; j < a->len; j++) {
+            void *const np = aro_gc_finalize_check(c, (void *)(uintptr_t)KORB_SUBCLS_DEC(e[j]));
+            if (np != NULL) e[w++] = KORB_SUBCLS_ENC(np);
+        }
+        for (uint32_t j = w; j < a->len; j++) e[j] = KORB_NIL;
+        a->len = w;
+    }
+}
 void korb_weak_walk(CTX *c) {
+    korb_subclasses_sweep(c);
     korb_wtab_sweep(c, &c->vm->sklass);
     korb_wtab_sweep(c, &c->vm->objivar);
     korb_wtab_sweep(c, &c->vm->oid);
@@ -3118,8 +3140,10 @@ static RESULT korb_register_subclass(CTX *c, korb_value *slots, korb_value super
     korb_value ary = VAL2CLASS(slots[0])->subclasses;
     if (ary == KORB_NIL) ary = UNWRAP(korb_ary_new(c, slots + 2, 4));
     slots[2] = ary;
-    CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[1]));
+    CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), KORB_NIL));   /* grow first: a tagged address made before a moving GC would be stale */
+    { KorbArray *const sa = VAL2ARY(slots[2]); korb_ary_ptr(sa)[sa->len - 1] = KORB_SUBCLS_ENC(slots[1]); }
     ARO_STORE(c, VAL2CLASS(slots[0]), (korb_value *)(uintptr_t)&VAL2CLASS(slots[0])->subclasses, slots[2]);
+    korb_wtab_put(&c->vm->sub_owners, slots[0], KORB_NIL);
     return RESULT_OK(KORB_NIL);
 }
 
@@ -7160,7 +7184,7 @@ korb_vis_clone_refresh(struct korb_vm *const vm, const korb_value definee, const
     const korb_value list = dk->subclasses;
     if (!KORB_ARRAY_P(list)) return;
     for (uint32_t i = 0; i < VAL2ARY(list)->len; i++) {
-        const korb_value sub = korb_ary_ptr(VAL2ARY(list))[i];
+        const korb_value sub = KORB_SUBCLS_DEC(korb_ary_ptr(VAL2ARY(list))[i]);
         if (!KORB_CLASS_P(sub)) continue;
         KorbClass *const sk = VAL2CLASS(sub);
         const int32_t s = korb_mtab_slot(sk, mid);
