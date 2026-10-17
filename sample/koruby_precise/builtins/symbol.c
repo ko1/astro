@@ -1190,7 +1190,12 @@ static RESULT korb_param_push2(CTX *c, korb_value *slots, korb_ref res, const ch
  * Proc#parameters for a Method#to_proc (which carries no iseq of its own). */
 static RESULT korb_push_method_params(CTX *c, korb_value *slots, korb_ref res, const struct korb_method *km) {
     if (km == NULL) return RESULT_OK(KORB_REF_GET(res));
-    if (km->kind == KORB_METHOD_ATTR_W) { CHECK(korb_param_push(c, slots + 1, res, "req")); return RESULT_OK(KORB_REF_GET(res)); }
+    if (km->kind == KORB_METHOD_ATTR_W) {   /* a Struct member setter names its argument `_` (CRuby), attr_writer does not */
+        const char *const iv = korb_sym_name(c->vm, km->attr_ivar);
+        if (iv[0] == '@' && iv[1] == '!') CHECK(korb_param_push2(c, slots + 1, res, "req", korb_intern_lit(c->vm, "_", 1)));
+        else CHECK(korb_param_push(c, slots + 1, res, "req"));
+        return RESULT_OK(KORB_REF_GET(res));
+    }
     if (km->kind == KORB_METHOD_ATTR_R) return RESULT_OK(KORB_REF_GET(res));
     if (km->kind == KORB_METHOD_BUILTIN || km->kind == KORB_METHOD_CFUNC) {
         if (km->params_cnt < 0) { CHECK(korb_param_push(c, slots + 1, res, "rest")); }

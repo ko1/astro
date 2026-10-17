@@ -613,7 +613,7 @@ kp_gvar_readonly_write(struct kp_ctx *tc, const pm_node_t *at, pm_constant_id_t 
     const char *const r = korb_sym_name(tc->c->vm, resolved);
     bool ro = (r[0] == '$' && r[1] != '\0' && r[2] == '\0' &&
                (r[1] == '&' || r[1] == '`' || r[1] == '\'' || r[1] == '+' || r[1] == '!' ||
-                r[1] == ':' || r[1] == '"' || r[1] == '<' || r[1] == '?' ||
+                r[1] == ':' || r[1] == '"' || r[1] == '<' || r[1] == '?' || r[1] == '$' ||
                 (r[1] >= '1' && r[1] <= '9')));
     if (!ro) {                                           /* the multi-char read-only names */
         /* the prelude reaches these through __set_gvar, which bypasses the check */
@@ -5101,7 +5101,8 @@ kp_const_path_static_p(const pm_node_t *n)
 static bool
 const_path_static_owner(struct kp_ctx *tc, const pm_node_t *parent, uint32_t frame_default, uint32_t *owner_name)
 {
-    if (parent == NULL) { *owner_name = frame_default; return true; }   /* `::X` — top-level frame default */
+    (void)frame_default;
+    if (parent == NULL) { *owner_name = korb_intern(tc->c->vm, "Object", 6); return true; }   /* `::X` is Object's, wherever it is written */
     if (PM_NODE_TYPE_P(parent, PM_CONSTANT_READ_NODE)) { *owner_name = kp_intern_cid(tc, ((const pm_constant_read_node_t *)parent)->name); return true; }
     if (PM_NODE_TYPE_P(parent, PM_CONSTANT_PATH_NODE) && kp_const_path_static_p(parent)) {
         const uint32_t full = kp_intern_cpath(tc, parent);   /* the whole dotted path (see PM_CONSTANT_PATH_WRITE_NODE) */
@@ -6993,7 +6994,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         uint32_t name = kp_intern_cid(tc, ow->name);
         NODE *val;
         WITH_CHAIN(tc, kind_node_const_set.slot_count, (val = transduce(tc, ow->value)));
-        NODE *set = build_const_set(tc, name, val);
+        NODE *set = build_const_set_at(tc, name, val, node);
         /* `defined?(X) && X || (X = v)`: the `&&` short-circuits before the read
          * when X is undefined (no NameError); a truthy X is kept, else assign. */
         NODE *dfn = kp_defined_const(tc, name, -1 - tc->chain);
@@ -7005,7 +7006,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         uint32_t name = kp_intern_cid(tc, aw->name);
         NODE *val;
         WITH_CHAIN(tc, kind_node_const_set.slot_count, (val = transduce(tc, aw->value)));
-        NODE *set = build_const_set(tc, name, val);
+        NODE *set = build_const_set_at(tc, name, val, node);
         return ALLOC_node_and(build_const_read(tc, name, kp_line(tc, node)), set);
       }
       case PM_CONSTANT_OPERATOR_WRITE_NODE: {  /* `X op= v` → X = X op v (read raises if undefined) */
@@ -7019,7 +7020,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                        (lhs = build_const_read(tc, name, kp_line(tc, node)), rhs = transduce(tc, ow->value)));
             (op != KP_BINOP_NONE) ? alloc_binop(tc, op, lhs, rhs, line) : kp_send1(tc, opmid, line, lhs, rhs);
         }));
-        return build_const_set(tc, name, binop);
+        return build_const_set_at(tc, name, binop, node);
       }
       case PM_CONSTANT_PATH_WRITE_NODE: {   /* `A::B = expr` — flat const table → rightmost name,
                                              * owner = the path's parent (`A`) so B nests under A. */
@@ -7072,8 +7073,12 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         NODE *val;
         WITH_CHAIN(tc, kind_node_const_set.slot_count, (val = transduce(tc, ow->value)));
         NODE *set = kp_alloc_const_set(tc, name, owner, INT32_MIN, val);
-        /* guard the read with a flat defined? probe of the rightmost name (no NameError) */
-        NODE *dfn = kp_defined_const(tc, name, -1 - tc->chain);
+        korb_reg_srcloc(tc->c->vm, set, korb_intern(tc->c->vm, tc->fname, (uint32_t)strlen(tc->fname)), kp_line(tc, node));   /* the warning's location */
+        /* guard the read with a defined? probe that does not raise: owner-aware for `A::B` / `::B`,
+         * the flat one of the rightmost name for a longer path */
+        const pm_node_t *const op_parent = ow->target->parent;
+        NODE *dfn = (op_parent == NULL || PM_NODE_TYPE_P(op_parent, PM_CONSTANT_READ_NODE))
+                  ? ALLOC_node_defined_cpath(owner, name) : kp_defined_const(tc, name, -1 - tc->chain);
         NODE *guarded = ALLOC_node_and(dfn, KP_CONST(tc, name, owner, INT32_MIN, INT32_MIN, kp_line(tc, node)));
         return ALLOC_node_or(guarded, set);
       }
@@ -7087,6 +7092,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         NODE *val;
         WITH_CHAIN(tc, kind_node_const_set.slot_count, (val = transduce(tc, aw->value)));
         NODE *set = kp_alloc_const_set(tc, name, owner, INT32_MIN, val);
+        korb_reg_srcloc(tc->c->vm, set, korb_intern(tc->c->vm, tc->fname, (uint32_t)strlen(tc->fname)), kp_line(tc, node));   /* the warning's location */
         return ALLOC_node_and(KP_CONST(tc, name, owner, INT32_MIN, INT32_MIN, kp_line(tc, node)), set);
       }
       case PM_CONSTANT_PATH_OPERATOR_WRITE_NODE: {  /* `A::B op= v` (static owner) → A::B = A::B op v */
@@ -7119,7 +7125,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                        (lhs = KP_CONST(tc, name, owner, INT32_MIN, INT32_MIN, kp_line(tc, node)), rhs = transduce(tc, ow->value)));
             (op != KP_BINOP_NONE) ? alloc_binop(tc, op, lhs, rhs, line) : kp_send1(tc, opmid, line, lhs, rhs);
         }));
-        return kp_alloc_const_set(tc, name, owner, INT32_MIN, binop);
+        NODE *const set3 = kp_alloc_const_set(tc, name, owner, INT32_MIN, binop);
+        korb_reg_srcloc(tc->c->vm, set3, korb_intern(tc->c->vm, tc->fname, (uint32_t)strlen(tc->fname)), kp_line(tc, node));
+        return set3;
       }
 
       case PM_RESCUE_MODIFIER_NODE: {   /* `expr rescue fallback` (catch-all) */

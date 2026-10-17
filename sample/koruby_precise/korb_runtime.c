@@ -3502,7 +3502,10 @@ korb_cvar_set(CTX *c, korb_value *slots, korb_value self, korb_value entry_cell,
     int32_t idx;
     korb_value front;
     korb_value target = korb_cvar_owner_top(cref, sym, &idx, &front);   /* update the topmost ancestor, else define in cref */
-    if (target != KORB_NIL) CHECK(korb_cvar_check_overtaken(c, slots, front, target, sym_id));
+    if (target != KORB_NIL) {
+        CHECK(korb_cvar_check_overtaken(c, slots, front, target, sym_id));
+        if (target != cref) { RESULT fr = korb_check_def_frozen(c, slots, target); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* it lives in a frozen ancestor */
+    }
     else                  { target = cref; c->vm->cvar_serial++; }   /* a new variable may shadow a cached read below */
 
     /* Root target + val across the hash alloc/grow (both may GC/move). */
@@ -10649,8 +10652,12 @@ korb_value_eq(korb_value a, korb_value b)
                memcmp(korb_str_ptr(xs), korb_str_ptr(ys), xs->len) == 0;
     }
     if (KORB_RANGE_P(a) && KORB_RANGE_P(b)) {         /* Range#==: == begin/end + same exclude_end */
-        const KorbRange *const x = VAL2RANGE(a), *const y = VAL2RANGE(b);
-        return x->exclude_end == y->exclude_end && korb_value_eq(x->rbegin, y->rbegin) && korb_value_eq(x->rend, y->rend);
+        KorbRange *const x = VAL2RANGE(a); const KorbRange *const y = VAL2RANGE(b);
+        if (x->head.flags & KORB_FL_JOIN_VISITING) return true;   /* a range holding itself: CRuby's recursive pair counts as equal */
+        x->head.flags |= KORB_FL_JOIN_VISITING;
+        const bool eq = x->exclude_end == y->exclude_end && korb_value_eq(x->rbegin, y->rbegin) && korb_value_eq(x->rend, y->rend);
+        x->head.flags &= ~KORB_FL_JOIN_VISITING;
+        return eq;
     }
     if (KORB_COMPLEX_P(a) || KORB_COMPLEX_P(b)) {     /* complex == complex / == real(im 0) */
         if (KORB_COMPLEX_P(a) && KORB_COMPLEX_P(b))
@@ -20539,9 +20546,11 @@ korb_sym_inspect_bare(const char *nm)
 static void
 korb_fprint_range(CTX *c, korb_value *slots, FILE *fp, korb_value v, bool insp)
 {
+    if (VAL2RANGE(v)->head.flags & KORB_FL_JOIN_VISITING) { fputs("(... .. ...)", fp); return; }   /* a range inside itself (CRuby) */
     if (slots) slots[0] = v;                             /* root across the bound dispatch */
     korb_value *const bs = slots ? slots + 1 : NULL;
     #define KORB_RNG (slots ? VAL2RANGE(slots[0]) : VAL2RANGE(v))   /* re-read: dispatch may move it */
+    KORB_RNG->head.flags |= KORB_FL_JOIN_VISITING;
     const bool beg_nil = (KORB_RNG->rbegin == KORB_NIL), end_nil = (KORB_RNG->rend == KORB_NIL);
     const bool excl = KORB_RNG->exclude_end;
     if (insp) {   /* a bound's own #inspect wins (a Date range) */
@@ -20554,6 +20563,7 @@ korb_fprint_range(CTX *c, korb_value *slots, FILE *fp, korb_value v, bool insp)
         fputs(excl ? "..." : "..", fp);
         korb_fprint_to_s_s(c, bs, fp, KORB_RNG->rend);
     }
+    KORB_RNG->head.flags &= ~KORB_FL_JOIN_VISITING;
     #undef KORB_RNG
 }
 
@@ -23048,6 +23058,17 @@ static RESULT korb_bi_global_variables(CTX *c, korb_value *slots, korb_slice arg
     korb_ref arr = KORB_REF_AT(&slots[0]);
     for (uint32_t i = 0; korb_builtin_gvars[i]; i++)
         CHECK(korb_ary_push_val(c, slots + 1, arr, ID2SYM(korb_intern(vm, korb_builtin_gvars[i], (uint32_t)strlen(korb_builtin_gvars[i])))));
+    {   /* $1.. for the groups the current $~ matched (CRuby lists them) */
+        const korb_value md = korb_re_get_lastmatch(c);
+        if (md != 0 && KORB_MATCHDATA_P(md)) {
+            const int n = korb_md_ngroups(VAL2MD(md));
+            for (int i = 1; i < n; i++) {
+                if (korb_md_off(VAL2MD(korb_re_get_lastmatch(c)), i, 0) < 0) continue;
+                char nb[16]; const int l = snprintf(nb, sizeof nb, "$%d", i);
+                CHECK(korb_ary_push_val(c, slots + 1, arr, ID2SYM(korb_intern(vm, nb, (uint32_t)l))));
+            }
+        }
+    }
     for (uint32_t i = 0; i < vm->const_cnt; i++) {   /* then the program's own, in definition order */
         const char *const nm = korb_sym_name(vm, vm->const_names[i]);   /* const_names is append-only; re-read each iter */
         if (nm[0] != '$' || strncmp(nm, "$__", 3) == 0) continue;       /* $__x: koruby's internal state */
