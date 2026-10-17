@@ -2936,7 +2936,6 @@ class << ENV
   def to_a = to_h.to_a
   def dig(*args) = to_h.dig(*args)
   def rehash = nil
-  def freeze = self
   def first(n = nil) = n.nil? ? to_a.first : to_a.first(n)
   def any?(&b) = b ? to_h.any?(&b) : !empty?
   def none?(&b) = to_h.none?(&b)

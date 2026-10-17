@@ -23,6 +23,15 @@ ARO_BORROW static const char *korb_env_name_at(CTX *c, korb_value *slots, uint32
         }
     }
     slots[park] = v;                                  /* root: the pointer below borrows its bytes */
+    if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(v)))) {   /* UTF-16 / ISO-2022-JP: not an OS string */
+        *err = korb_raise(c, slots + park + 1, KORB_E_ARGUMENT, 0, "bad environment variable %s: ASCII incompatible encoding: %s",
+                          park == 1 ? "value" : "name", korb_enc_name_of(c->vm, KORB_STR_ENC(v)));
+        return NULL;
+    }
+    if (UNLIKELY(memchr(korb_str_ptr(VAL2STR(v)), '\0', VAL2STR(v)->len) != NULL)) {   /* park 1 is the value of ENV[]= */
+        *err = korb_raise(c, slots + park + 1, KORB_E_ARGUMENT, 0, "bad environment variable %s: contains null byte", park == 1 ? "value" : "name");
+        return NULL;
+    }
     err->state = KORB_NORMAL;
     uint32_t len; return korb_str_cstr_len(slots[park], &len);
 }
@@ -36,7 +45,15 @@ ARO_BORROW static const char *korb_env_name(CTX *c, korb_value *slots, korb_valu
  * getenv pointer is not held across it.  sp[0..] is scratch and holds the
  * result. */
 static RESULT korb_env_str_new(CTX *c, korb_value *sp, const char *p, uint32_t len) {
-    return korb_ext_str_new(c, sp, p, len, c->vm->enc_locale);
+    const RESULT r = korb_ext_str_new(c, sp, p, len, c->vm->enc_locale);
+    if (LIKELY(r.state == KORB_NORMAL) && KORB_STRING_P(r.value))
+        ((AroObjectHeader *)(uintptr_t)r.value)->flags |= KORB_FL_FROZEN;   /* CRuby: every ENV name / value is frozen */
+    return r;
+}
+/* ENV.freeze — CRuby refuses */
+static RESULT korb_m_env_freeze(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self; (void)a;
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "cannot freeze ENV");
 }
 
 /* ENV[name] → the value String, or nil. */
@@ -498,6 +515,7 @@ void korb_init_env(CTX *c, korb_value *slots) {
 #define ENVR(nm, fn, ar)  korb_class_def_cfn(c, env_sing, nm, korb_m_env_##fn, ar)
 #define ENVB(nm, fn, ar)  korb_class_def_cfn_blk(c, env_sing, nm, korb_m_env_##fn, ar)
     ENVR("[]", aref, 1);         ENVR("aref", aref, 1);
+    ENVR("freeze", freeze, 0);
     ENVR("[]=", aset, 2);        ENVR("store", aset, 2);
     ENVR("key?", key_p, 1);      ENVR("has_key?", key_p, 1);
     ENVR("include?", key_p, 1);  ENVR("member?", key_p, 1);
