@@ -2703,9 +2703,14 @@ class RubyVM   # a Class in CRuby (`RubyVM.new` is undefined)
   # with it because RUBY_ENGINE is "ruby").  No binary form: to_binary /
   # load_from_binary stay undefined so bootsnap-style probes keep their fallback.
   class InstructionSequence
-    def self.compile(source, file = "<compiled>", path = nil, line = 1, _options = nil)
+    def self.compile(source, file = "<compiled>", path = nil, line = 1, options = nil, **kw)
       src = source.respond_to?(:to_io) ? source.to_io.read : source.to_str
       __check_syntax(src, file, line)
+      opts = options.is_a?(Hash) ? options.merge(kw) : kw
+      if opts.key?(:frozen_string_literal)          # as the magic comment would, one line above the source
+        src = "# frozen_string_literal: #{opts[:frozen_string_literal] ? true : false}\n#{src}"
+        line -= 1
+      end
       new_iseq__(src, file, path || file, line)
     end
     def self.new(...) = compile(...)

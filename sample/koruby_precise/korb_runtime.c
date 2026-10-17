@@ -6647,7 +6647,7 @@ korb_check_basic_op_redef(CTX *c, korb_value klass, uint32_t mid)
     /* `==` reopened on a builtin whose values node_eq compares structurally
      * (korb_value_eq) instead of dispatching.  Deliberately NOT any class: a
      * singleton `==` (every mspec mock defines one) must not deopt the VM. */
-    if (!vm->value_eq_redefined && mid == vm->mid_eq) {
+    if (!vm->value_eq_redefined && (mid == vm->mid_eq || (vm->boot_done && mid == korb_intern_lit(vm, "!=", 2)))) {   /* node_neq compares these too */
         static const int eq_classes[] = { KORB_C_STRING, KORB_C_SYMBOL, KORB_C_RANGE,
                                           KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE,
                                           KORB_C_RATIONAL, KORB_C_COMPLEX };
