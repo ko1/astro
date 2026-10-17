@@ -78,7 +78,10 @@ static RESULT korb_m_obj_nil_q(CTX *c, korb_value *slots, korb_ref self, korb_sl
 /* Default BasicObject#method_missing(name, *args) — raises NoMethodError.  Lets a
  * user method_missing call `super` for the unhandled case (CRuby semantics). */
 static RESULT korb_m_obj_method_missing(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    const korb_value name = KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_NIL;
+    if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no method name given");
+    const korb_value name = KORB_SLICE_GET(a, 0);
+    if (UNLIKELY(!SYMBOL_P(name)))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "method name must be a Symbol but %s is given", korb_coerce_name(c, name));
     char nmbuf[256];   /* copy the method name: korb_recv_desc may dispatch #name → GC → move a String arg */
     if (SYMBOL_P(name))       snprintf(nmbuf, sizeof nmbuf, "%s", korb_sym_name(c->vm, SYM2ID(name)));
     else if (KORB_STRING_P(name)) snprintf(nmbuf, sizeof nmbuf, "%.*s", (int)VAL2STR(name)->len, korb_str_ptr(VAL2STR(name)));
@@ -159,11 +162,12 @@ static RESULT korb_m_obj_freeze(CTX *c, korb_value *slots, korb_ref self, korb_s
          * check fails → the (rare) slow path does the FrozenError raise.  Keeps
          * the hot `a << x` fast path free of any frozen test. */
         if (KORB_ARRAY_P(v)) VAL2ARY(v)->capa = VAL2ARY(v)->len;
-        /* an already-materialized singleton class freezes with its object (CRuby) */
-        if (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_KLASS) {
-            const korb_value ov = korb_klass_override_get(c->vm, v);
-            if (KORB_CLASS_P(ov) && VAL2CLASS(ov)->is_singleton)
-                ((AroObjectHeader *)(uintptr_t)ov)->flags |= KORB_FL_FROZEN;
+        /* already-materialized singleton classes freeze with their object, up the meta chain (CRuby, Bug #20319) */
+        for (korb_value o = v; ((const AroObjectHeader *)(uintptr_t)o)->flags & KORB_FL_HAS_KLASS; ) {
+            const korb_value ov = korb_klass_override_get(c->vm, o);
+            if (!KORB_CLASS_P(ov) || !VAL2CLASS(ov)->is_singleton || ov == o) break;
+            ((AroObjectHeader *)(uintptr_t)ov)->flags |= KORB_FL_FROZEN;
+            o = ov;
         }
     }
     return RESULT_OK(v);

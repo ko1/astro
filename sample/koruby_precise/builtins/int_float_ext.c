@@ -15,7 +15,7 @@ static RESULT korb_m_immed_clone(CTX *c, korb_value *slots, korb_ref self, korb_
         if (fi >= 0) {
             const korb_value fv = korb_hash_pairs(VAL2HASH(last))[2 * fi + 1];
             if (UNLIKELY(fv != KORB_NIL && fv != KORB_TRUE && fv != KORB_FALSE))
-                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unexpected value for freeze: %s", korb_type_name(fv));
+                return korb_raise_bad_freeze(c, slots, fv);
             if (fv == KORB_FALSE)
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "can't unfreeze %s", korb_type_name(KORB_REF_GET(self)));
         }
@@ -831,7 +831,7 @@ static RESULT korb_m_obj_clone(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (fi >= 0) {
             const korb_value fv = korb_hash_pairs(VAL2HASH(h))[2 * fi + 1];
             if (UNLIKELY(fv != KORB_NIL && fv != KORB_TRUE && fv != KORB_FALSE))   /* clone(freeze:) accepts only true/false/nil */
-                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unexpected value for freeze: %s", korb_type_name(fv));
+                return korb_raise_bad_freeze(c, slots, fv);
             fmode = (fv == KORB_NIL) ? -1 : (KORB_TRUTHY(fv) ? 1 : 0);
         }
     }

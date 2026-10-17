@@ -24,6 +24,8 @@
   `RationalSub.convert(1)` と派生クラスを保つ演算（test_ratsub）、`Rational#coerce` 周りは未着手。
 - String#hash がエンコーディングを混ぜない（CRuby は非 ASCII のとき encoding index を混ぜる。`"\x80".b.hash ^ "\x80".hash` が文字ごとに違う、test_hash）。
   Hash のキー計算の本道なので、計測してから入れる。
+- private メソッドの呼び出し可否を「受け手の値が self か」で決めている（korb_check_call_vis）。CRuby は字面の `self.` だけを許すので、
+  `(self).m` や `o = self; o.m` は NoMethodError（test_method の test_visibility）。呼び出し点に「字面が self」の印が要り、send の本道に触る。
 
 ## 見送り: -str が frozen な受け手を自分自身でプールに入れない (2026-10-17)
 CRuby は全文字列リテラルの中身をコンパイル時に fstring にするので、`-("x#{rand}".freeze)` は受け手そのものを返し、

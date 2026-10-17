@@ -2210,12 +2210,12 @@ class Object
     # which are ordinary classes -- so they never own a singleton method, however
     # `def nil.foo` looks.  Without this the ancestor walk below accepts them.
     if m && sc.singleton_class?
-      # The singleton class *and* the modules included/prepended into it count;
-      # the inherited part of the chain (from the first other Class on) does not.
-      sc.ancestors.each do |mod|
-        break if mod.is_a?(Class) && !mod.equal?(sc)
-        return m if mod.equal?(m.owner)
-      end
+      # The singleton class *and* the modules included/prepended into it count; the
+      # inherited part of the chain does not -- including a module prepended to a
+      # superclass's singleton, which comes before that class in the ancestors.
+      sup = sc.superclass
+      own = sup ? sc.ancestors - sup.ancestors : sc.ancestors
+      return m if own.any? { |mod| mod.equal?(m.owner) }
     end
     raise NameError.new("undefined singleton method '#{name}' for '#{inspect}'", sym)
   end

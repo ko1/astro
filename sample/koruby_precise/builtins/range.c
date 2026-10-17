@@ -1748,7 +1748,7 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
         /* An Integer step over a String range means "#succ that many times" and
          * falls through; anything else goes through #+, which is also how a Float
          * step gets the element type's own TypeError ("Float into String"). */
-        if (block != NULL && bg != KORB_NIL && !numeric_begin && !int_step) {
+        if (block != NULL && bg != KORB_NIL && !numeric_begin && !(int_step && (KORB_STRING_P(bg) || SYMBOL_P(bg)))) {   /* #succ stepping is String/Symbol only */
             const bool excl = rng->exclude_end;       /* value copy — safe across GC */
             const uint32_t mid_plus = korb_intern_lit(c->vm, "+", 1);
             slots[0] = bg;                            /* v    — all rooted (moving GC): the range,   */

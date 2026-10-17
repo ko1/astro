@@ -2228,7 +2228,7 @@ static RESULT korb_m_io_clone(CTX *c, korb_value *slots, korb_ref self, korb_sli
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n);
     }
     if (fz != KORB_NIL && fz != KORB_TRUE && fz != KORB_FALSE)
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unexpected value for freeze: %s", korb_coerce_name(c, fz));
+        return korb_raise_bad_freeze(c, slots, fz);
     const bool freeze = fz == KORB_NIL ? (((const AroObjectHeader *)(uintptr_t)KORB_REF_GET(self))->flags & KORB_FL_FROZEN) != 0
                                        : fz == KORB_TRUE;
     slots[0] = UNWRAP(korb_m_io_dup(c, slots + 1, self, KORB_SLICE_MAKE(NULL, 0)));

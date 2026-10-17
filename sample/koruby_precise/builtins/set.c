@@ -1945,7 +1945,7 @@ static RESULT korb_collect_methods_ex(CTX *c, korb_value *slots, korb_value star
             }
         }
         CHECK(korb_push_vis_methods(c, slots + 4, result, blocked, KORB_REF_AT(&slots[1]), vis_mask, priv_mids, priv_n));
-        if (inherit && VAL2CLASS(slots[1])->included != KORB_NIL) { /* mixed-in modules */
+        if ((inherit || (is_sing && !own_only)) && VAL2CLASS(slots[1])->included != KORB_NIL) {   /* mixed-in modules (a singleton's extends even for false, as CRuby's iclass walk) */
             const uint32_t mlen = VAL2ARY(VAL2CLASS(slots[1])->included)->len;
             for (uint32_t j = mlen; j-- > 0; ) {
                 slots[2] = korb_ary_ptr(VAL2ARY(VAL2CLASS(slots[1])->included))[j];   /* re-read (rooted class) */
@@ -2049,7 +2049,9 @@ static RESULT korb_m_obj_singleton_methods(CTX *c, korb_value *slots, korb_ref s
     const bool is_class = KORB_CLASS_P(KORB_REF_GET(self)) && !VAL2CLASS(KORB_REF_GET(self))->is_singleton;
     for (;;) {
         slots[1] = korb_dispatch_class(c, slots[3]);                /* singleton (if any) or real class */
-        if (KORB_CLASS_P(slots[1]) && VAL2CLASS(slots[1])->is_singleton) {
+        const bool own = AROH_IS_GC_OBJECT(slots[3]) && (((const AroObjectHeader *)(uintptr_t)slots[3])->flags & KORB_FL_HAS_KLASS) &&
+                         korb_klass_override_get(c->vm, slots[3]) == slots[1];   /* not an ancestor's metaclass a class dispatches through */
+        if (own && KORB_CLASS_P(slots[1]) && VAL2CLASS(slots[1])->is_singleton) {
             CHECK(korb_push_vis_methods(c, slots + 5, result, blocked, KORB_REF_AT(&slots[1]), mask, &mid_init, 1u));
             if (all && VAL2CLASS(slots[1])->prepended != KORB_NIL) { /* singleton_class.prepend(M) */
                 const uint32_t plen = VAL2ARY(VAL2CLASS(slots[1])->prepended)->len;

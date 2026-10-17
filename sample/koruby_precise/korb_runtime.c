@@ -9868,26 +9868,46 @@ korb_conv_check_funcall(CTX *c, korb_value *slots, korb_value *selfp, uint32_t m
  * overridden — a USER #method_missing gets the call; its NoMethodError means
  * "not convertible".  KORB_TRUE with *v = the result, KORB_FALSE (untouched),
  * or the raise.  slots: >= 6 free cells. */
+static korb_sword_t korb_method_arity(const struct korb_method *km);   /* fwd (symbol.c) */
 RESULT
 korb_check_funcall(CTX *c, korb_value *slots, korb_value *v, uint32_t mid)
 {
     struct korb_vm *const vm = c->vm;
-    bool via_mm = false;
-    if (!korb_responds_to_coerce_p(c, slots, v, mid)) {
+    bool via_mm = false, rtm_yes = false;
+    {   /* check_funcall_respond_to: an overridden #respond_to? is asked first, even when the method exists */
+        const korb_value dcls = korb_dispatch_class(c, *v);
+        const struct korb_method *const rt = KORB_CLASS_P(dcls) ? korb_find_method_c(vm, dcls, korb_intern_lit(vm, "respond_to?", 11), NULL) : NULL;
+        if (rt != NULL && !(rt->kind == KORB_METHOD_CFUNC && rt->rfn == korb_m_obj_respond_to)) {
+            const korb_sword_t ar = korb_method_arity(rt);
+            if (UNLIKELY(ar > 2))
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "respond_to? must accept 1 or 2 arguments (requires %ld)", (long)ar);
+            slots[0] = *v; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;
+            const RESULT r = korb_send_impl(c, slots + 3, korb_intern_lit(vm, "respond_to?", 11), 0, ar == 1 ? 1 : 2, NULL, NULL, NULL);
+            *v = slots[0];
+            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            if (!KORB_TRUTHY(r.value)) return RESULT_OK(KORB_FALSE);
+        }
+    }
+    if (!korb_responds_to(c, *v, mid)) {
         const korb_value dcls = korb_dispatch_class(c, *v);
         if (!KORB_CLASS_P(dcls)) return RESULT_OK(KORB_FALSE);
         korb_value rtm_def = KORB_NIL, mm_def = KORB_NIL;
-        const struct korb_method *const rt = korb_class_find_method(dcls, korb_intern_lit(vm, "respond_to?", 11), NULL);
-        if (rt != NULL && rt->kind != KORB_METHOD_CFUNC) return RESULT_OK(KORB_FALSE);   /* its own #respond_to? said no */
         if (korb_class_find_method(dcls, vm->mid_respond_to_missing, &rtm_def) != NULL &&
-            rtm_def != korb_const_get(vm, korb_intern_lit(vm, "Kernel", 6))) return RESULT_OK(KORB_FALSE);
-        const struct korb_method *const mm = korb_class_find_method(dcls, vm->mid_method_missing, &mm_def);
+            rtm_def != korb_const_get(vm, korb_intern_lit(vm, "Kernel", 6))) {   /* check_funcall_missing: a user #respond_to_missing? decides */
+            slots[0] = *v; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;
+            const RESULT r = korb_send_impl(c, slots + 3, vm->mid_respond_to_missing, 0, 2, NULL, NULL, NULL);
+            *v = slots[0];
+            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            if (!KORB_TRUTHY(r.value)) return RESULT_OK(KORB_FALSE);
+            rtm_yes = true;                              /* then method_missing's NoMethodError is not swallowed */
+        }
+        const struct korb_method *const mm = korb_class_find_method(korb_dispatch_class(c, *v), vm->mid_method_missing, &mm_def);
         if (mm == NULL || (mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing)) return RESULT_OK(KORB_FALSE);
         via_mm = true;
     }
     slots[0] = *v;                                       /* root the receiver across the dispatch */
     const RESULT r = korb_send_impl(c, slots + 1, mid, 0, 0, NULL, NULL, NULL);
-    if (via_mm && r.state == KORB_RAISE && KORB_EXC_P(r.value) && VAL2EXC(r.value)->etype == KORB_E_NOMETHOD) {
+    if (via_mm && !rtm_yes && r.state == KORB_RAISE && KORB_EXC_P(r.value) && VAL2EXC(r.value)->etype == KORB_E_NOMETHOD) {
         *v = slots[0];                                   /* method_missing declined → not convertible */
         return RESULT_OK(KORB_FALSE);
     }
@@ -13338,6 +13358,30 @@ korb_frozen_with_recv(CTX *c, korb_value *slots, RESULT fe)
  * none (0): CRuby reports that frame at its call site, which the dispatch fills
  * in.  An inline write (a[i]=, a << x, obj.attr=) has no dispatch to do that, so
  * it passes its own — without it the raise carries line 0 into the backtrace. */
+/* rb_obj_class(v) as %PRIsVALUE prints it: a named class by its path, an anonymous one through its own #to_s
+ * (a labeled class).  malloc'd, NULL = fall back to korb_coerce_name.  slots: >= 2 free cells. */
+static char *korb_class_label(CTX *c, korb_value *slots, korb_value v) {
+    const korb_value k = korb_class_obj_of(c, v);
+    if (!KORB_CLASS_P(k)) return NULL;
+    if (VAL2CLASS(k)->name_sym) {
+        char *b = NULL; size_t n = 0;
+        FILE *const f = open_memstream(&b, &n);
+        if (f) { korb_fprint_class_qname(c, f, k); fclose(f); }
+        return b;
+    }
+    slots[0] = k;
+    const RESULT r = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
+    if (r.state != KORB_NORMAL || !KORB_STRING_P(r.value)) return NULL;
+    return strndup(korb_str_ptr(VAL2STR(r.value)), VAL2STR(r.value)->len);
+}
+/* clone(freeze: x) with x not true/false/nil */
+static RESULT korb_raise_bad_freeze(CTX *c, korb_value *slots, korb_value fv) {
+    slots[0] = fv;
+    char *const kb = korb_class_label(c, slots + 1, fv);
+    const RESULT r = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "unexpected value for freeze: %s", kb ? kb : korb_coerce_name(c, slots[0]));
+    free(kb);
+    return r;
+}
 RESULT
 korb_raise_frozen_at(CTX *c, korb_value *slots, korb_value v, uint32_t line)
 {
@@ -13359,24 +13403,22 @@ korb_raise_frozen_at(CTX *c, korb_value *slots, korb_value v, uint32_t line)
                    korb_raise(c, slots + 1, KORB_E_FROZEN, line, "can't modify frozen %s",
                               korb_coerce_name(c, slots[0])));
     c->in_frozen_msg = true;
+    char *const kbuf = korb_class_label(c, slots + 1, slots[0]);
     if (KORB_OBJECT_P(slots[0])) {                     /* an object renders through its own #inspect */
         const RESULT ir = korb_send(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7), 0, 0);
         if (ir.state == KORB_NORMAL && KORB_STRING_P(ir.value)) {
             const KorbString *const is = VAL2STR(ir.value);
             c->in_frozen_msg = false;
-            return korb_frozen_with_recv(c, slots,
-                       korb_raise(c, slots + 1, KORB_E_FROZEN, line, "can't modify frozen %s: %.*s",
-                                  korb_coerce_name(c, slots[0]), (int)is->len, korb_str_ptr(is)));
+            const RESULT r = korb_raise(c, slots + 1, KORB_E_FROZEN, line, "can't modify frozen %s: %.*s",
+                                        kbuf ? kbuf : korb_coerce_name(c, slots[0]), (int)is->len, korb_str_ptr(is));
+            free(kbuf);
+            return korb_frozen_with_recv(c, slots, r);
         }
     }
     char *ibuf = NULL; size_t ilen = 0;
     FILE *ims = open_memstream(&ibuf, &ilen);
     if (ims) { korb_fprint_inspect_s(c, slots + 1, ims, slots[0]); fclose(ims); }
     c->in_frozen_msg = false;
-    char *kbuf = NULL; size_t klen = 0;                 /* a builtin's subclass is named as itself */
-    const korb_value k = korb_class_obj_of(c, slots[0]);
-    FILE *const kms = KORB_CLASS_P(k) && VAL2CLASS(k)->name_sym ? open_memstream(&kbuf, &klen) : NULL;
-    if (kms) { korb_fprint_class_qname(c, kms, k); fclose(kms); }
     RESULT r = korb_raise(c, slots + 1, KORB_E_FROZEN, line, "can't modify frozen %s: %s",
                           kbuf ? kbuf : korb_coerce_name(c, slots[0]), ibuf ? ibuf : "");
     free(ibuf); free(kbuf);
