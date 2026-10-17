@@ -79,6 +79,9 @@ module Marshal
       end
       # Bignum is a linkable object — fall through
     end
+    if o.equal?(ENV) || o.equal?(ARGF)                 # C-backed objects with no _dump_data (CRuby)
+      raise TypeError, "no _dump_data is defined for class #{o.equal?(ENV) ? "Object" : "ARGF.class"}"
+    end
     id = st[:objs][o]                                  # object link
     if id
       out << "@"; _long(id, out); return
@@ -124,10 +127,12 @@ module Marshal
       rnm = _class_name(o.class)
       raise TypeError, "can't dump anonymous class #{o.class}" if rnm.nil?
       out << "o"
-      _symdump(rnm.to_sym, out, st); _long(3, out)
+      uiv = o.instance_variables                     # a subclass's own (MyRange's @v) follow the three
+      _symdump(rnm.to_sym, out, st); _long(3 + uiv.length, out)
       _symdump(:excl, out, st);  _dump(o.exclude_end?, out, st)
       _symdump(:begin, out, st); _dump(o.begin, out, st)
       _symdump(:end, out, st);   _dump(o.end, out, st)
+      uiv.each { |iv| _symdump(iv, out, st); _dump(o.instance_variable_get(iv), out, st) }
     when Struct then _dump_struct(o, out, st)
     when Set                                           # CRuby: a plain object carrying @hash
       snm = _class_name(o.class)
@@ -172,6 +177,19 @@ module Marshal
       raise TypeError, "singleton can't be dumped"
     end
     exts = (sing ? (sing.included_modules - o.class.included_modules rescue []) : [])
+    unless exts.empty?
+      anc = sing.ancestors                             # [prepended…, sing, extended…, class…]
+      si = anc.index(sing) || 0
+      pre = anc[0...si] & exts
+      exts -= pre
+      pre.each do |m|
+        raise TypeError, "can't dump anonymous class #{m}" if m.name.nil?
+        out << "e"; _symdump(m.name.to_sym, out, st)
+      end
+      unless pre.empty?                                # the marker: the object's own class
+        out << "e"; _symdump(_class_name(_klass(o)).to_sym, out, st)
+      end
+    end
     exts.each do |m|
       nm = m.name
       raise TypeError, "can't dump anonymous class #{m}" if nm.nil?
@@ -385,7 +403,9 @@ module Marshal
     raise TypeError, "can't dump anonymous class #{o.class}" if name.nil?
     _wrap_prefix(o, o.class, out, st)
     out << "o"; _symdump(name.to_sym, out, st)
-    uiv = o.instance_variables - EXC_SKIP_IVARS__
+    uiv = IVARS_OF.bind_call(o)                          # the internal ones too (Exception#instance_variables hides them)
+    uiv -= EXC_SKIP_IVARS__ if NameError === o || FrozenError === o   # a KeyError keeps its receiver (CRuby)
+    uiv -= [:@__priv_call]
     cause = (o.cause rescue nil)                       # only set on a raised exception
     _long(2 + (cause ? 1 : 0) + uiv.length, out)
     _symdump(:mesg, out, st); _dump(o.respond_to?(:__raw_mesg, true) ? o.send(:__raw_mesg) : o.message, out, st)
@@ -676,8 +696,8 @@ module Marshal
       inner.each { |k, v| h[k] = v }
       h.compare_by_identity if inner.compare_by_identity?   # nested 'C:SubHash' + 'C:Hash'
       h
-    when Regexp
-      cls.new(inner.source, inner.options)
+    when Regexp                                        # the subclass's own #initialize may take other arguments
+      r = ALLOC.bind_call(cls); Regexp.instance_method(:initialize).bind_call(r, inner.source, inner.options); r   # looked up now: not yet defined when this file loads
     else inner
     end
   rescue StandardError
@@ -710,6 +730,7 @@ module Marshal
   # #cause has no setter — Kernel#raise's cause: keyword is the only builder, so
   # raise the exception here and catch it back.
   EXC_INIT = Exception.instance_method(:initialize)
+  RANGE_INIT = Range.instance_method(:initialize)
   SET_MERGE = Set.instance_method(:merge)
   def self._exc_with_cause(exc, cause)
     raise exc, cause: cause
@@ -736,7 +757,7 @@ module Marshal
     # and modules are left alone (CRuby does not freeze them), and Strings are
     # deduplicated the way rb_str_to_interned_str does.
     if st[:freeze] && !(Module === v)
-      if String === v
+      if v.instance_of?(String) && v.instance_variables.empty?   # only a plain String is interned (a subclass keeps its class)
         v = (st[:fstr][v] ||= (FREEZE.bind_call(v); v))
       else
         FREEZE.bind_call(v)
@@ -774,8 +795,18 @@ module Marshal
   def self._read_body(st)
     ext = st.delete(:ext)
     v = _read_body1(st, ext)
-    ext&.reverse_each { |m| _extend(v, m) }
+    _apply_ext(v, ext) if ext
     v
+  end
+
+  # 'e' wrappers, outermost first.  An 'e' naming the object's own class marks the
+  # ones before it as prepended to its singleton class (CRuby's w_extended).
+  def self._apply_ext(v, ext)
+    ci = ext.index { |m| m.is_a?(Class) }
+    return ext.reverse_each { |m| _extend(v, m) } if ci.nil?
+    _extend(v, ext[ci])                                  # checks the class
+    ext[(ci + 1)..].reverse_each { |m| _extend(v, m) }
+    ext[0...ci].reverse_each { |m| v.singleton_class.prepend(m) }
   end
 
   def self._extend(obj, m)
@@ -881,6 +912,14 @@ module Marshal
             obj.instance_variable_set(:@__tz, zname)
           end
         end
+        # a Time subclass: Time._load and the rebuilds above made a plain Time
+        if Time === obj && (tk = _const(cls)).is_a?(Class) && tk < Time && !(tk === obj)
+          t2 = tk.at(obj)
+          z = obj.zone
+          tzname = obj.instance_variable_get(:@__tz)
+          obj = obj.utc? ? t2.utc : t2.getlocal(z && !(String === z) ? z : obj.utc_offset)   # a timezone object stays
+          obj.instance_variable_set(:@__tz, tzname) if tzname
+        end
         # The payload's real ivars belong to the rebuilt object too (CRuby's
         # rb_copy_generic_ivar in time_mload).
         uiv.each { |name, val| obj.instance_variable_set(name, val) rescue nil }
@@ -924,7 +963,8 @@ module Marshal
       end
       v
     when 0x2f                                            # '/' Regexp
-      src = _bytes(st, _rlong(st)); opt = _byte(st)
+      src = _bytes(st, _rlong(st)).force_encoding(Encoding::BINARY)   # no :E / :encoding ivar → ASCII-8BIT, whatever the input's encoding
+      opt = _byte(st)
       _reg(st, Regexp.new(src, opt))
     when 0x43                                            # 'C' subclass wrapper
       idx = st[:objs].size; st[:objs] << nil
@@ -935,6 +975,8 @@ module Marshal
       _uclass_check(cls, inner)
       obj = _reclass(cls, inner)
       st[:objs][idx] = obj
+      st[:partial][obj] = true                           # an enclosing 'I' still sets its ivars: a self-link must not freeze it yet
+      obj
     when 0x65                                            # 'e' extend-module wrapper
       msym = _read0(st)
       k = _const(msym)
@@ -960,7 +1002,16 @@ module Marshal
     when 0x6f                                            # 'o' generic object
       idx = st[:objs].size; st[:objs] << nil
       cls = _read0(st)
-      klass = cls == :Range ? nil : _const(cls)
+      klass = cls == :Range ? Range : _const(cls)
+      if klass.is_a?(Class) && klass <= Range           # allocated first: an end may be the range itself (cyclic)
+        obj = st[:objs][idx] = ALLOC.bind_call(klass)
+        st[:partial][obj] = true
+        ivars = {}
+        _rlong(st).times { name = _read0(st); ivars[name] = _read(st) }
+        RANGE_INIT.bind_call(obj, ivars[:begin], ivars[:end], ivars[:excl])
+        ivars.each { |name, val| IVAR_SET.bind_call(obj, name, val) if name.start_with?("@") }
+        return obj
+      end
       if klass && !(klass <= Exception) && !(klass <= Set)
         # a plain object exists before its ivars, so a back-reference inside
         # them (o.@a = [o]) finds it (CRuby allocates, then reads the ivars)
@@ -1037,7 +1088,7 @@ module Marshal
             when :Complex  then Complex(data[0], data[1])
             else
               o = ALLOC.bind_call(_const(cls))
-              ext&.reverse_each { |m| _extend(o, m) }; ext&.clear
+              _apply_ext(o, ext) if ext; ext&.clear
               # CRuby calls it with rb_funcall, which ignores visibility —
               # OpenStruct#marshal_load is private, so a public-only probe
               # silently built an empty object.
@@ -1093,7 +1144,7 @@ module Marshal
     __resym _bignum _byte _bytes _check_o_type _class_name _const _dump _dump0 _dump_array
     _dump_class _dump_data _dump_exception _dump_generic _dump_hash _dump_ivars _dump_named
     _dump_regexp _dump_string _dump_struct _dump_udump _dump_umarshal _dump_val _enc_marker
-    _exc_with_cause _float_str _klass _long _need _raise_if_undumpable _undump_verdict _responds? _read _read0 _read_body _read_body1 _extend
+    _exc_with_cause _float_str _klass _long _need _raise_if_undumpable _undump_verdict _responds? _read _read0 _read_body _read_body1 _extend _apply_ext
     _reclass _reg _rlong _str_enc_marker _symdump _time_zone_name _uclass_check _udump_route?
     _wrap_prefix _write_enc
   ])

@@ -20719,23 +20719,9 @@ korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         }
         break;
       }
-      case KORB_OBJ_REGEXP: {                            /* inspect: /source/opts */
-        const KorbRegexp *const re = VAL2RE(v);
-        const KorbString *const src = KORB_STRING_P(re->source) ? VAL2STR(re->source) : NULL;
-        fputc('/', fp);
-        if (src) {   /* an unescaped '/' in the source is escaped in the literal form */
-            const char *const d = korb_str_ptr(src);
-            for (uint32_t i = 0; i < src->len; i++) {
-                if (d[i] == '/' && (i == 0 || d[i - 1] != '\\')) fputc('\\', fp);
-                fputc(d[i], fp);
-            }
-        }
-        fputc('/', fp);
-        if (re->flags & 16u) fputc('m', fp);             /* prism: MULTI_LINE */
-        if (re->flags & 4u)  fputc('i', fp);             /* IGNORE_CASE */
-        if (re->flags & 8u)  fputc('x', fp);             /* EXTENDED */
+      case KORB_OBJ_REGEXP:                              /* inspect: /source/opts */
+        korb_re_fprint_inspect(c, fp, VAL2RE(v));
         return;
-      }
       case KORB_OBJ_RATIONAL:                            /* inspect: (n/d) */
         fputc('(', fp); korb_fprint_to_s(c, fp, VAL2RAT(v)->num); fputc('/', fp); korb_fprint_to_s(c, fp, VAL2RAT(v)->den); fputc(')', fp);
         return;

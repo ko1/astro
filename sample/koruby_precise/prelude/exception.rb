@@ -1,5 +1,9 @@
 # Exception message helpers.
 class Exception
+  # koruby keeps an exception's internals in these ivars; CRuby's are hidden (NameError#instance_variables is [])
+  KORB_INTERNAL_IVARS__ = %i[@__name @__has_recv @__receiver @__args @__key @__priv_call @__lvars @__status @__path
+                             @__matchee @__callee @__caller @__exc @__bt_locs @__deco_loaded].freeze
+  def instance_variables = super - KORB_INTERNAL_IVARS__
   # true when stderr is a terminal — the default for :highlight.
   def self.to_tty?
     $stderr.tty?

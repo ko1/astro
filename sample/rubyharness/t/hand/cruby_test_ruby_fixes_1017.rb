@@ -135,3 +135,31 @@ def req.==(other) = "" == other
 t { ["" == req, "" != req, "".send(:==, req)] }
 dm = "あ".encode("ISO-2022-JP")
 %i[upcase downcase capitalize swapcase strip lstrip rstrip upcase! strip! lstrip! rstrip!].each { |m| t { dm.dup.send(m).encoding } }
+
+# Marshal (test_marshal): ENV / ARGF refuse, Range subclasses keep their ends and ivars, a cyclic Range, a Time
+# subclass, a Regexp record without an encoding ivar is ASCII-8BIT, exceptions hide koruby's internal ivars but
+# keep the data (a KeyError its receiver), freeze: true interns only plain Strings and freezes after the 'I' ivars,
+# a Regexp subclass is rebuilt without its own #initialize, prepended singleton modules; Regexp#inspect escapes
+def mrt(o, **kw) = Marshal.load(Marshal.dump(o), **kw)
+t { Marshal.dump(ENV) }
+t { Marshal.dump(ARGF) }
+class MyRangeX < Range; def initialize(v, *args) super(*args); @v = v; end end
+t { r = mrt(MyRangeX.new(4, 5, 8, false)); [r.class, r, r.instance_variables, r.instance_variable_get(:@v)] }
+class CyclicRangeX < Range; def <=>(other); true; end; end
+t { o1 = CyclicRangeX.allocate; o1.instance_eval { initialize(o1, o1) }; x = mrt(o1); [x.begin.equal?(x), x.end.equal?(x)] }
+class MyTimeX < Time; def initialize(v, *args) super(*args); @v = v; end end
+t { tm = mrt(MyTimeX.new(10)); [tm.class, tm.instance_variables] }
+t { tz = MyTimeX.at(100, 123456789, :nsec).getlocal("+05:30"); x = mrt(tz); [x.class, x == tz, x.utc_offset, x.nsec] }
+t { [Marshal.load("\004\b/\b\343\201\202\000").encoding, Marshal.load("\004\b/\b\343\201\202\000") == Regexp.new("あ".force_encoding("ASCII-8BIT"))] }
+t { e = (Object.new.no_such_method rescue $!); x = mrt(e); [e.instance_variables, x.instance_variables, x.name, x.args, (x.receiver rescue $!.class), x.message] }
+t { k = ({a: 1}.fetch(:b) rescue $!); y = mrt(k); [y.key, y.receiver, k.instance_variables] }
+class MyStringX < String; def initialize(v, *args) super(*args); @v = v; end end
+t { s = mrt(MyStringX.new(10, "a"), freeze: true); [s.class, s.frozen?, s.instance_variables] }
+t { str = MyStringX.new(10, "b"); str.instance_eval { @v = str }; s = mrt(str, freeze: true); [s.class, s.frozen?, s.instance_eval { @v }.equal?(s)] }
+class MyRegexpX < Regexp; def initialize(v, *args) super(*args); @v = v; end end
+t { r = mrt(MyRegexpX.new(10, "a")); [r.class, r.instance_variables, r.frozen?, mrt(MyRegexpX.new(1, "b"), freeze: true).frozen?] }
+module PreMX; end
+class MyOX; end
+t { o = MyOX.new; o.singleton_class.prepend(PreMX); [Marshal.dump(o), mrt(o).singleton_class.ancestors.first(3).map { _1.to_s.sub(/0x\h+/, "") }] }
+t { [/#{"\xff\xe3\x81\x82".b}/n, Regexp.new("\xff".b), Regexp.new("a\xe3\x81\x82".b), Regexp.new("\x01\x7f".b), %r{a/b}, /é/i] }
+t { [Regexp.new("\xff".b).inspect.encoding, /a/.inspect.encoding, /é/.inspect.encoding, Regexp.new("é".encode("EUC-JP")).inspect.encoding] }

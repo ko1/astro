@@ -1248,6 +1248,41 @@ static RESULT korb_m_re_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slic
     free(buf);
     return r;
 }
+/* /source/flags: Regexp#inspect and the C printer (p, Array#inspect) */
+static void korb_re_fprint_inspect(CTX *c, FILE *ms, const KorbRegexp *const re) {
+    const uint32_t f = re->flags;
+    const korb_value srcv = re->source;                /* nil for an allocate'd / never-compiled Regexp */
+    const KorbString *const src = KORB_STRING_P(srcv) ? VAL2STR(srcv) : NULL;
+    fputc('/', ms);
+    /* escape bare forward slashes; pass through existing "\x" escape pairs verbatim */
+    const char *p = src ? korb_str_ptr(src) : ""; const char *const end = p + (src ? src->len : 0);
+    /* CRuby rb_reg_expr_str: a printable character or a space as is, any other byte as \xHH (all of 0x80..
+     * in an ASCII-8BIT / US-ASCII Regexp, an invalid byte in a UTF-8 one) */
+    const uint32_t senc = src ? KORB_STR_ENC(srcv) : KORB_ENC_UTF8;
+    while (p < end) {
+        const unsigned char b = (unsigned char)*p;
+        if (b == '\\' && p + 1 < end) { fputc('\\', ms); fputc(p[1], ms); p += 2; continue; }
+        if (b == '/') { fputc('\\', ms); fputc('/', ms); p++; continue; }
+        if (b < 0x80) {
+            if (isprint(b) || isspace(b)) fputc(b, ms); else fprintf(ms, "\\x%02X", b);
+            p++; continue;
+        }
+        if (senc == KORB_ENC_BINARY || senc == KORB_ENC_USASCII) { fprintf(ms, "\\x%02X", b); p++; continue; }
+        if (senc == KORB_ENC_UTF8) {
+            uint32_t cl = 0;
+            (void)korb_utf8_decode(p, (uint32_t)(end - p), &cl);
+            if (cl > 1 && korb_enc_bytes_valid(c->vm, senc, p, cl)) { fwrite(p, 1, cl, ms); p += cl; }
+            else { fprintf(ms, "\\x%02X", b); p++; }
+            continue;
+        }
+        fputc(*p++, ms);
+    }
+    fputc('/', ms);
+    if (f & 16u) fputc('m', ms);
+    if (f & 4u) fputc('i', ms);
+    if (f & 8u) fputc('x', ms);
+    if (f & 128u) fputc('n', ms);   /* NOENCODING (/n) */
+}
 static RESULT korb_m_re_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(!KORB_REGEXP_P(KORB_REF_GET(self)) || (VAL2RE(KORB_REF_GET(self))->flags & KORB_RE_UNINIT))) {
         const korb_value k = korb_dispatch_class(c, KORB_REF_GET(self));   /* #<Regexp:0x…> (CRuby's rb_any_to_s) */
@@ -1257,24 +1292,16 @@ static RESULT korb_m_re_inspect(CTX *c, korb_value *slots, korb_ref self, korb_s
         return korb_str_new(c, slots, b, (uint32_t)n);
     }
     (void)a; slots[0] = KORB_REF_GET(self);
-    const uint32_t f = VAL2RE(slots[0])->flags;
-    const korb_value srcv = VAL2RE(slots[0])->source;                /* nil for an allocate'd / never-compiled Regexp */
-    const KorbString *const src = KORB_STRING_P(srcv) ? VAL2STR(srcv) : NULL;
     char *buf = NULL; size_t z = 0; FILE *ms = open_memstream(&buf, &z);
-    fputc('/', ms);
-    /* escape bare forward slashes; pass through existing "\x" escape pairs verbatim */
-    const char *p = src ? korb_str_ptr(src) : ""; const char *const end = p + (src ? src->len : 0);
-    while (p < end) {
-        if (*p == '\\' && p + 1 < end) { fputc('\\', ms); fputc(p[1], ms); p += 2; continue; }
-        if (*p == '/') { fputc('\\', ms); fputc('/', ms); p++; continue; }
-        fputc(*p++, ms);
-    }
-    fputc('/', ms);
-    if (f & 16u) fputc('m', ms);
-    if (f & 4u) fputc('i', ms);
-    if (f & 8u) fputc('x', ms);
-    if (f & 128u) fputc('n', ms);   /* NOENCODING (/n) */
-    fclose(ms); RESULT r = korb_str_new(c, slots + 1, buf, (uint32_t)z); free(buf); return r;
+    korb_re_fprint_inspect(c, ms, VAL2RE(slots[0]));
+    fclose(ms);
+    slots[1] = UNWRAP(korb_str_new(c, slots + 1, buf, (uint32_t)z)); free(buf);
+    /* the text is in the Regexp's #encoding (US-ASCII for a 7-bit pattern, EUC-JP for an EUC-JP one) */
+    slots[2] = slots[0];                                        /* recv: the Regexp */
+    const RESULT er = korb_send(c, slots + 3, korb_intern_lit(c->vm, "encoding", 8), 0, 0);
+    if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+    slots[2] = slots[1]; slots[3] = er.value;                   /* recv: the text, arg: the encoding */
+    return korb_send(c, slots + 4, korb_intern_lit(c->vm, "force_encoding", 14), 0, 1);
 }
 static RESULT korb_m_re_names(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a; KORB_RE_CHECK(c, slots, self); slots[0] = KORB_REF_GET(self); slots[1] = UNWRAP(korb_ary_new(c, slots + 1, 0));
