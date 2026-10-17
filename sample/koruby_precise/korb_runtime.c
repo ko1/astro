@@ -281,6 +281,9 @@ static void korb_fstr_put(struct korb_vm *const vm, const korb_value v) {
         korb_fstr_index_put(vm, vm->fstr_cnt - 1);
     }
 }
+korb_value korb_defined_str(CTX *c, korb_value *slots, const char *s) {
+    return korb_fstr_get(c, slots, s, (uint32_t)strlen(s), KORB_ENC_USASCII);
+}
 korb_value korb_fstr_get(CTX *c, korb_value *slots, const char *bytes, uint32_t len, uint32_t enc) {
     struct korb_vm *const vm = c->vm;
     { const korb_value hit = korb_fstr_find(vm, bytes, len, enc); if (hit) return hit; }

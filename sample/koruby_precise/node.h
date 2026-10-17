@@ -347,6 +347,7 @@ void   korb_const_define(CTX *c, uint32_t name_sym, korb_value val);
 korb_value  korb_const_get_path(struct korb_vm *vm, uint32_t name_sym);
 bool   korb_const_path_missing(struct korb_vm *vm, uint32_t name_sym, char *out, size_t outsz);   /* first unresolvable segment of a dotted path */
 korb_value  korb_fstr_get(CTX *c, korb_value *slots, const char *bytes, uint32_t len, uint32_t enc);
+korb_value  korb_defined_str(CTX *c, korb_value *slots, const char *s);   /* defined?'s answer: pooled, frozen, US-ASCII */
 uint32_t    korb_fstr_slot(const struct korb_vm *vm, korb_value v);
 korb_value  korb_fstr_find(const struct korb_vm *vm, const char *bytes, uint32_t len, uint32_t enc);   /* the pool entry, or 0 */
 void   korb_const_define_owned(CTX *c, uint32_t name_sym, korb_value val, korb_value owner);

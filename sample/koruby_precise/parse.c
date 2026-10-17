@@ -2603,6 +2603,46 @@ kp_block_entry(struct kp_ctx *tc, const pm_node_t *blk)
     return NULL;
 }
 
+static NODE *transduce(struct kp_ctx *tc, const pm_node_t *node);
+/* defined?(el) inside the defined? node `dn` (its shape reused). */
+static NODE *kp_defined_of(struct kp_ctx *tc, const pm_node_t *dn, const pm_node_t *el) {
+    pm_defined_node_t d = *(const pm_defined_node_t *)dn;
+    d.value = (pm_node_t *)el;
+    return transduce(tc, (const pm_node_t *)&d);
+}
+/* CRuby's defined? of a call / array / hash also asks each argument: `defined?(f(x))` is nil while x is
+ * undefined.  Splats and hash pairs are looked into; the result && -chains onto `chain` (NULL = nothing yet). */
+static NODE *kp_defined_args(struct kp_ctx *tc, const pm_node_t *dn, const pm_node_t *const *nodes, size_t n, NODE *chain) {
+    for (size_t i = 0; i < n; i++) {
+        const pm_node_t *a = nodes[i];
+        if (PM_NODE_TYPE_P(a, PM_SPLAT_NODE)) {
+            a = ((const pm_splat_node_t *)a)->expression;
+            if (a == NULL) continue;
+        } else if (PM_NODE_TYPE_P(a, PM_BLOCK_ARGUMENT_NODE)) {
+            a = ((const pm_block_argument_node_t *)a)->expression;
+            if (a == NULL || PM_NODE_TYPE_P(a, PM_SYMBOL_NODE)) continue;
+        } else if (PM_NODE_TYPE_P(a, PM_KEYWORD_HASH_NODE) || PM_NODE_TYPE_P(a, PM_HASH_NODE)) {
+            const pm_node_list_t *const el = PM_NODE_TYPE_P(a, PM_HASH_NODE) ? &((const pm_hash_node_t *)a)->elements
+                                                                              : &((const pm_keyword_hash_node_t *)a)->elements;
+            for (size_t j = 0; j < el->size; j++) {
+                const pm_node_t *const e = el->nodes[j];
+                if (PM_NODE_TYPE_P(e, PM_ASSOC_NODE)) {
+                    const pm_assoc_node_t *const an = (const pm_assoc_node_t *)e;
+                    const pm_node_t *const kv[2] = { an->key, an->value };
+                    chain = kp_defined_args(tc, dn, kv, an->value ? 2 : 1, chain);
+                } else if (PM_NODE_TYPE_P(e, PM_ASSOC_SPLAT_NODE) && ((const pm_assoc_splat_node_t *)e)->value) {
+                    const pm_node_t *const v1 = ((const pm_assoc_splat_node_t *)e)->value;
+                    chain = kp_defined_args(tc, dn, &v1, 1, chain);
+                }
+            }
+            continue;
+        } else if (PM_NODE_TYPE_P(a, PM_FORWARDING_ARGUMENTS_NODE) || PM_NODE_TYPE_P(a, PM_IMPLICIT_NODE)) continue;
+        NODE *const chk = kp_defined_of(tc, dn, a);
+        chain = chain ? ALLOC_node_and(chain, chk) : chk;
+    }
+    return chain;
+}
+
 static NODE *
 transduce_call_with_block(struct kp_ctx *tc, const pm_call_node_t *cn, uint32_t mid,
                           uint32_t line, const pm_arguments_node_t *args, size_t argc,
@@ -6489,9 +6529,10 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
          * statement inside (so `defined?((a, b = 1, 2))` sees the multi-assign). */
         while (PM_NODE_TYPE_P(v, PM_PARENTHESES_NODE)) {
             const pm_parentheses_node_t *pn = (const pm_parentheses_node_t *)v;
-            if (pn->body == NULL || !PM_NODE_TYPE_P(pn->body, PM_STATEMENTS_NODE)) break;
+            if (pn->body == NULL) return ALLOC_node_defined(8, 0, 0, INT32_MIN);   /* `defined?(())` is "nil" */
+            if (!PM_NODE_TYPE_P(pn->body, PM_STATEMENTS_NODE)) break;
             const pm_statements_node_t *st = (const pm_statements_node_t *)pn->body;
-            if (st->body.size == 0) break;
+            if (st->body.size == 0) return ALLOC_node_defined(8, 0, 0, INT32_MIN);
             v = st->body.nodes[st->body.size - 1];
         }
         const int32_t self_off = -1 - tc->chain;
@@ -6543,6 +6584,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 bake_add(tc, &_dc->u.node_defined_call.self_off);   /* the caller's self decides protected visibility */
                 /* the RECEIVER must be defined too: `defined?($unset.foo)` and
                  * `defined?(!@unset)` are both nil in CRuby */
+                NODE *const achk = cn->arguments ? kp_defined_args(tc, node, (const pm_node_t *const *)cn->arguments->arguments.nodes,
+                                                                    cn->arguments->arguments.size, NULL) : NULL;
+                if (achk) _dc = ALLOC_node_and(achk, _dc);
                 if (PM_NODE_TYPE_P(cn->receiver, PM_GLOBAL_VARIABLE_READ_NODE) ||
                     PM_NODE_TYPE_P(cn->receiver, PM_INSTANCE_VARIABLE_READ_NODE) ||
                     PM_NODE_TYPE_P(cn->receiver, PM_CLASS_VARIABLE_READ_NODE)) {
@@ -6556,8 +6600,11 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 }
                 return _dc;
             }
-            /* bareword (possibly with args): "method" iff self responds to it. */
-            NODE *_d = ALLOC_node_defined(0, kp_intern_cid(tc, cn->name), self_off, INT32_MIN); bake_add(tc, &_d->u.node_defined.self_off); return _d;
+            /* bareword (possibly with args): "method" iff self responds to it, and every argument is defined. */
+            NODE *_d = ALLOC_node_defined(0, kp_intern_cid(tc, cn->name), self_off, INT32_MIN); bake_add(tc, &_d->u.node_defined.self_off);
+            NODE *const achk = cn->arguments ? kp_defined_args(tc, node, (const pm_node_t *const *)cn->arguments->arguments.nodes,
+                                                                cn->arguments->arguments.size, NULL) : NULL;
+            return achk ? ALLOC_node_and(achk, _d) : _d;
         }
         if (PM_NODE_TYPE_P(v, PM_YIELD_NODE)) {   /* "yield" iff the enclosing METHOD got a block */
             struct kp_frame *mf = tc->frame;
@@ -6638,19 +6685,19 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             /* `defined?([a, b])` is nil when ANY element is undefined: fold the
              * elements' own defined? checks with && and answer "expression". */
             const pm_array_node_t *an = (const pm_array_node_t *)v;
-            NODE *chain = NULL;
-            for (size_t i = 0; i < an->elements.size; i++) {
-                const pm_node_t *el = an->elements.nodes[i];
-                if (PM_NODE_TYPE_P(el, PM_SPLAT_NODE) || PM_NODE_TYPE_P(el, PM_KEYWORD_HASH_NODE)) { chain = NULL; break; }
-                pm_defined_node_t dn = *(const pm_defined_node_t *)node;    /* reuse this node's shape */
-                dn.value = (pm_node_t *)el;
-                NODE *chk = transduce(tc, (const pm_node_t *)&dn);
-                chain = chain ? ALLOC_node_and(chain, chk) : chk;
-            }
+            NODE *const chain = kp_defined_args(tc, node, (const pm_node_t *const *)an->elements.nodes, an->elements.size, NULL);
             if (chain) {
                 NODE *expr;
                 WITH_CHAIN(tc, 1, (expr = ALLOC_node_defined(5, 0, 0, INT32_MIN)));
                 return ALLOC_node_and(chain, expr);                         /* nil if any element is undefined */
+            }
+        }
+        if (PM_NODE_TYPE_P(v, PM_HASH_NODE)) {                           /* `defined?({a => b})`: nil if a key or value is undefined */
+            NODE *const chain = kp_defined_args(tc, node, &v, 1, NULL);
+            if (chain) {
+                NODE *expr;
+                WITH_CHAIN(tc, 1, (expr = ALLOC_node_defined(5, 0, 0, INT32_MIN)));
+                return ALLOC_node_and(chain, expr);
             }
         }
         return ALLOC_node_defined(5, 0, 0, INT32_MIN);                             /* literals / expr → "expression" */
