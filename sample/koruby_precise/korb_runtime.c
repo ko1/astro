@@ -11541,6 +11541,9 @@ korb_mul_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t 
         korb_sword_t cnt = FIXNUM_P(rhs) ? FIX2LONG(rhs) : (korb_sword_t)korb_float_val(rhs);
         if (cnt < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "negative argument");
         uint32_t len = VAL2ARY(l)->len;
+        if (len == 0) cnt = 0;                                       /* [] * n is [] whatever n is */
+        if (UNLIKELY(len != 0 && (uint64_t)cnt > UINT32_MAX / len))   /* koruby's array length is 32-bit */
+            return korb_raise(c, slots, KORB_E_ARGUMENT, line, "argument too big");
         korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, (uint32_t)cnt * len)));
         for (korb_sword_t r = 0; r < cnt; r++)
             for (uint32_t i = 0; i < len; i++)

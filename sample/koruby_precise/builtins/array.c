@@ -309,6 +309,7 @@ static RESULT korb_ary_splice(CTX *c, korb_value *slots, korb_ref self, korb_swo
     korb_sword_t len = VAL2ARY(KORB_REF_GET(self))->len;
     if (start < 0) start += len;
     if (UNLIKELY(start < 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too small for array; minimum: -%ld", (long)(start - len + len), (long)len);
+    if (UNLIKELY(start >= (korb_sword_t)INT32_MAX)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too big", (long)start);   /* before start + n can overflow */
     if (dellen < 0) dellen = 0;
     bool splat = KORB_ARRAY_P(KORB_REF_GET(valref));
     /* fast path: same-length in-range replacement (a[i, n] = n-elem array, or a[i]=v).
@@ -447,8 +448,10 @@ static RESULT korb_m_ary_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
     korb_sword_t i;
     CHECK(korb_index_coerce(c, slots, iv, &i));          /* may GC (via #to_int) → read ary after */
     KorbArray *ary = SELF_ARY;
+    const korb_sword_t i0 = i;
     if (i < 0) i += ary->len;
-    if (UNLIKELY(i < 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too small for array; minimum: -%u", (long)i, ary->len);
+    if (UNLIKELY(i < 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too small for array; minimum: -%u", (long)i0, ary->len);
+    if (UNLIKELY(i >= (korb_sword_t)INT32_MAX)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too big", (long)i);   /* koruby's array length is 32-bit */
     if ((uint32_t)i >= ary->len) {
         CHECK(korb_ary_ensure(c, slots, self, (uint32_t)i + 1 - ary->len));
         ary = SELF_ARY;                                  /* re-read after grow GC */

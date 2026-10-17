@@ -1205,6 +1205,7 @@ static RESULT korb_m_ary_cycle(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (bounded && n <= 0) return RESULT_OK(KORB_NIL);
     if (SELF_ARY->len == 0) return RESULT_OK(KORB_NIL);
     for (korb_sword_t pass = 0; !bounded || pass < n; pass++) {
+        if (VAL2ARY(KORB_REF_GET(self))->len == 0) break;   /* emptied by the block (CRuby stops) */
         for (uint32_t i = 0; ; i++) {
             const KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
             if (i >= ary->len) break;
