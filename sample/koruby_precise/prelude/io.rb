@@ -419,7 +419,10 @@ class IO
 
   def each_codepoint(&blk)
     return to_enum(:each_codepoint) unless blk
-    each_char { |ch| blk.call(ch.ord) }
+    each_char do |ch|
+      blk.call(ch.ord)
+      raise IOError, "closed stream" if closed?   # the block closed it: the next read would be on a closed stream (CRuby)
+    end
     self
   end
 

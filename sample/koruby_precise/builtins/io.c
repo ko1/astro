@@ -1495,7 +1495,7 @@ static RESULT korb_io_close_half(CTX *c, korb_value *slots, korb_ref self, int k
          * socket (always duplex) a repeat is a no-op; a plain one-way stream is
          * "non-duplex". */
         const KorbIORep *const rep0 = korb_io_rep(c, KORB_REF_GET(self));
-        if (!korb_io_open_p(rep0)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+        if (!korb_io_open_p(rep0)) return RESULT_OK(KORB_NIL);   /* already closed: nil, no IOError (CRuby 2.3+) */
         if (rw == 0) return RESULT_OK(KORB_NIL);
         int sty0; socklen_t stl0 = sizeof sty0;
         if (getsockopt(rep0->fd, SOL_SOCKET, SO_TYPE, &sty0, &stl0) == 0) return RESULT_OK(KORB_NIL);
@@ -1674,6 +1674,8 @@ static RESULT korb_m_io_getbyte(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_io_sysseek(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (UNLIKELY(rep->rbuf != NULL && rep->rpos < rep->rlen))   /* read-ahead (an ungetc too) would be lost (CRuby) */
+        return korb_raise(c, slots, KORB_E_IOERROR, 0, "sysseek for buffered IO");
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..2)");
     if (UNLIKELY(KORB_BIGNUM_P(KORB_SLICE_GET(a, 0))))       /* wider than off_t */
