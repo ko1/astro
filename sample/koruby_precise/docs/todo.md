@@ -42,6 +42,9 @@
 - 一度だけの不一致: 2026-10-18 の make test（gate60、JOBS=12）で t/hand/hash_hints_after_compact.rb の 31 行目
   （delete_if の後の配列キー検索）が CRuby と違った。単独・並列 16 で計 340 回、STRESS+PURGE 2 回は全部一致で再現せず。
   ハッシュのキーヒントか移動 GC のタイミング依存を疑う（未確認）。再発したら出力を保存する。
+- EUC-JP / Windows-31J の正規表現を同じ符号化の文字列に照合すると、`/\xc2\xa1/e` のようなバイトの escape が合わない（nil）。
+  照合は UTF-8 に寄せて行うが、パターンの \xHH 列を元の符号化の 1 文字として読み替えていない（test_m17n の regexp_euc / sjis）。
+  `/#{s1}#{s2}/` の埋め込みごとの escape 検査（"too short escaped multibyte character"）も無い。
 - 変換（2026-10-17、Encoding::Converter を CRuby の econv の写しにした後の残り、test_transcode 5F/22E）:
   GBK・GB2312・GB12345・GB18030・EUC-JIS-2004・eucJP-ms・Big5-HKSCS・Big5-UAO・EUC-KR・CP949 などの変換表が無い
   （ConverterNotFoundError）。UTF8-MAC（NFD の合成）・CESU-8 は UTF-8 の別名扱い。CP51932→CP50220 の符号化器は
@@ -50,7 +53,9 @@
   エラーのときだけ Converter でやり直して例外を作り、stateless-ISO-2022-JP / CP5022x と ASCII 非互換・ISO-2022-JP 側の
   `xml:` だけ Converter に回している。Converter を速くするなら Elem__#run0 の :table 経路を C にする。
 - 性能: ruby-bench run 92 で AOT のマイクロ系 9 本が 9/30 より遅い（fib 28 → 71 ms、structaref 24 → 57、attr_accessor 26 → 59 ほか）。
-  attr_accessor・structaref は手元でも 9/29 の木の倍の命令数で、9/29 〜 10/16 の間の退行。切り分け中: trials/2026-10-18-micro-aot-regress。
+  attr_accessor・structaref は 18d5470a（CC_SHARE を既定で切った）で、直接呼び出しの束縛が 1 キャッシュ 1 か所だったのが原因。
+  2026-10-17 に 4 か所まで束縛するよう直し、sp4 で 61 → 26 ms・59 → 26 ms（nbody −9%、optcarrot −2%）。fib・send_rubyfunc_inline・
+  object-new・30k_variables・sudoku・throw は別の原因で、fib を二分探索中: trials/2026-10-18-micro-aot-regress。
   同じ run で fluentd（yajl の拡張が見つからない）・lobsters（exit 139）・shipit の AOT 焼き（4800 s 打ち切り）が取れず、原因未確認。
 - GC: 世代別 backend の STRESS が HEAD で壊れている（2026-10-18 確認、weak subclasses の変更前でも同じ）。
   copy_gen は `BARUBY_GC_STRESS=64 BARUBY_GC_PURGE=1 ./koruby_precise -e 'p 1'` が minor_gc の process_object_young で SEGV、

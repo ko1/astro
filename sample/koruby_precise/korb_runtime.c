@@ -4679,6 +4679,10 @@ static bool korb_re_src_u8fix(const struct korb_vm *const vm, const korb_value s
     const KorbString *const s = VAL2STR(src);
     return korb_re_bytes_u8fix((const unsigned char *)korb_str_ptr(s), s->len, KORB_STR_ENC(src));
 }
+/* a \u escape past ASCII (pins a literal to UTF-8 whatever the file's encoding) */
+bool korb_re_literal_uesc(const char *const bytes, const uint32_t len) {
+    return korb_re_bytes_u8fix((const unsigned char *)bytes, len, KORB_ENC_BINARY);
+}
 /* A literal's derived bits are baked into its node, so its (per-evaluation) Regexp skips the scan. */
 uint32_t korb_re_literal_derived(const char *const bytes, const uint32_t len, const uint32_t flags) {
     if (flags & (64u | 128u | 256u)) return KORB_RE_U8CHK;

@@ -329,6 +329,22 @@ static bool korb_str_enc_valid(const struct korb_vm *vm, const KorbString *s, ui
     if (enc == KORB_ENC_BINARY) return true;
     return korb_str_utf8_valid(s);
 }
+/* str_compat_and_valid: a replacement must be well formed and in self's encoding (7-bit is fine for an
+ * ASCII-compatible one).  slots[0] holds the replacement; slots[1..] is scratch. */
+static RESULT korb_scrub_repl_check(CTX *c, korb_value *slots, const uint32_t enc, const bool wide) {
+    const KorbString *const rs = VAL2STR(slots[0]);
+    const uint32_t renc = KORB_STR_ENC(slots[0]);
+    if (UNLIKELY(!korb_str_enc_valid(c->vm, rs, renc))) {
+        const RESULT ir = korb_send(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7), 0, 0);
+        if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+        const KorbString *const is = VAL2STR(ir.value);
+        return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "replacement must be valid byte sequence '%.*s'",
+                          (int)(is->len < 200 ? is->len : 200), korb_str_ptr(is));
+    }
+    const bool b7 = korb_enc_ascii_compat_idx(c->vm, renc) && korb_str_bytes_ascii_p(korb_str_ptr(rs), rs->len);
+    if (UNLIKELY(b7 ? wide : renc != enc)) return korb_raise_enc_compat(c, slots + 1, enc, renc);
+    return RESULT_OK(slots[0]);
+}
 static RESULT korb_m_str_scrub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     const uint32_t enc = KORB_STR_ENC(KORB_REF_GET(self));
     const bool us_ascii = (enc == KORB_ENC_USASCII);   /* US-ASCII: high bytes are invalid */
@@ -357,10 +373,9 @@ static RESULT korb_m_str_scrub(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (use_arg) {
         if (UNLIKELY(!KORB_STRING_P(KORB_SLICE_GET(a, 0))))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
-        const KorbString *const rs = VAL2STR(KORB_SLICE_GET(a, 0));
-        if (UNLIKELY(!korb_str_enc_valid(c->vm, rs, KORB_STR_ENC(KORB_SLICE_GET(a, 0)))))
-            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "replacement must be valid byte sequence '%.*s'",
-                              (int)(rs->len < 32 ? rs->len : 32), korb_str_ptr(rs));
+        slots[0] = KORB_SLICE_GET(a, 0);
+        CHECK(korb_scrub_repl_check(c, slots, enc, wunit != 0));
+        const KorbString *const rs = VAL2STR(slots[0]);
         replen = rs->len < sizeof repbuf ? rs->len : (uint32_t)sizeof repbuf;
         memcpy(repbuf, korb_str_ptr(rs), replen); rep = repbuf;
     }
@@ -395,22 +410,30 @@ static RESULT korb_m_str_scrub(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (l) { SCRUB_PUT(p + i, l); i += l; continue; }
         /* one replacement per maximal invalid sequence (US-ASCII: per byte) */
         bad_end = trans != NULL ? i + (uint32_t)-tl : i + 1;
-        if (trans == NULL && !us_ascii && p[i] >= 0xC2 && p[i] <= 0xF4)   /* truncated lead → consume its (too-few) continuations */
-            while (bad_end < n && (p[bad_end] & 0xC0) == 0x80) bad_end++;
+        if (trans == NULL && !us_ascii && p[i] >= 0xC2 && p[i] <= 0xF4) {   /* the valid prefix of a truncated character */
+            const unsigned char lo = p[i] == 0xE0 ? 0xA0 : p[i] == 0xF0 ? 0x90 : 0x80;
+            const unsigned char hi = p[i] == 0xED ? 0x9F : p[i] == 0xF4 ? 0x8F : 0xBF;
+            const uint32_t need = p[i] < 0xE0 ? 2u : p[i] < 0xF0 ? 3u : 4u;
+            while (bad_end < n && bad_end - i < need &&
+                   (bad_end == i + 1 ? (p[bad_end] >= lo && p[bad_end] <= hi) : (p[bad_end] & 0xC0) == 0x80)) bad_end++;
         }
-        if (use_blk) {                                   /* block form: bad bytes (BINARY) → replacement String */
+        }
+        if (use_blk) {                                   /* block form: the bad bytes (in self's encoding) → replacement String */
             char badbuf[64];                             /* stack copy: korb_str_new allocs first → p would be stale */
             const uint32_t badlen = bad_end - i < sizeof badbuf ? bad_end - i : (uint32_t)sizeof badbuf;
             memcpy(badbuf, p + i, badlen);
             slots[0] = UNWRAP(korb_str_new(c, slots, badbuf, badlen));
-            KORB_STR_ENC_SET(slots[0], KORB_ENC_BINARY);
+            KORB_STR_ENC_SET(slots[0], enc);
             RESULT br = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, captured_self);
             if (UNLIKELY(br.state != KORB_NORMAL)) { free(out); return br; }
             if (UNLIKELY(!KORB_STRING_P(br.value))) {
                 free(out);
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, br.value));
             }
-            const KorbString *const bs = VAL2STR(br.value);
+            slots[0] = br.value;
+            const RESULT cr = korb_scrub_repl_check(c, slots, enc, wunit != 0);
+            if (UNLIKELY(cr.state != KORB_NORMAL)) { free(out); return cr; }
+            const KorbString *const bs = VAL2STR(slots[0]);
             SCRUB_PUT(korb_str_ptr(bs), bs->len);
         } else {
             SCRUB_PUT(rep, replen);

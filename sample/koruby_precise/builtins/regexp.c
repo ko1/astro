@@ -29,8 +29,13 @@ static uint32_t korb_re_enc_idx(const struct korb_vm *vm, korb_value re, bool *o
         *out_fixed = false;
         return (KORB_STRING_P(srcv) && korb_str_ascii_only_p(vm, srcv)) ? KORB_ENC_USASCII : KORB_ENC_BINARY;
     }
-    if (f & (512u | KORB_RE_U8FIX)) { *out_fixed = true; return KORB_ENC_UTF8; }   /* /u, or \u >= 0x80 etc. */
-    if (f & (64u | 256u)) { *out_fixed = true; *out_known = false; return senc; }  /* /e, /s */
+    if (f & 512u) { *out_fixed = true; return KORB_ENC_UTF8; }                    /* /u */
+    if (f & KORB_RE_U8FIX) { *out_fixed = true; return senc >= KORB_ENC_OTHER_MIN ? senc : KORB_ENC_UTF8; }   /* \u >= 0x80, \p: the source's encoding */
+    if (f & (64u | 256u)) {                                                         /* /e, /s */
+        const uint32_t e = korb_enc_index_known(vm, (f & 64u) ? "EUC-JP" : "Windows-31J");
+        *out_fixed = true; *out_known = e != UINT32_MAX;
+        return e != UINT32_MAX ? e : senc;
+    }
     *out_fixed = (f & KORB_RE_FIXENC) != 0 || !korb_enc_ascii_compat_idx(vm, senc) ||
                  (KORB_STRING_P(srcv) && !korb_str_bytes_ascii(srcv));   /* non-ASCII source pins its encoding */
     return senc;
@@ -65,8 +70,9 @@ static RESULT korb_re_check_enc(CTX *c, korb_value *slots, korb_value re, korb_v
     if (!re_fixed && renc == KORB_ENC_UTF8 && KORB_STRING_P(VAL2RE(re)->source) && korb_str_bytes_ascii(VAL2RE(re)->source))
         renc = KORB_ENC_USASCII;                          /* CRuby tags a 7-bit pattern US-ASCII */
 
+    if (renc == senc) return RESULT_OK(KORB_NIL);         /* rule 1: the same encoding */
     /* Rule 2 of rb_reg_prepare_enc: an ASCII-incompatible subject (UTF-16 etc.)
-     * cannot be searched at all, whatever the pattern is. */
+     * cannot be searched by a pattern in another encoding. */
     if (!korb_enc_ascii_compat_idx(c->vm, senc)) {
         return korb_re_raise_enc_mismatch(c, slots, renc, senc);
     } else if (re_fixed && re_known && renc != senc) {
@@ -387,11 +393,11 @@ static RESULT korb_re_run(CTX *c, korb_value *slots, korb_value re, korb_value s
     const bool sb_subj = KORB_ENC_SB(c->vm, KORB_STR_ENC(subj));
     if (sb_subj) korb_re_u8_flags(c->vm, re);            /* U8FIX decides the pin and the mode below */
     if (UNLIKELY(korb_re_enc_pinned(re) || KORB_STR_ENC(subj) >= KORB_ENC_OTHER_MIN)) {
+        CHECK(korb_re_check_enc(c, slots, re, subj));
         if (KORB_STR_ENC(subj) >= KORB_ENC_OTHER_MIN && KORB_STRING_P(VAL2RE(re)->source)) {
             const RESULT wr = korb_re_run_wide(c, slots, re, subj, startb, m, fn);
             if (wr.state != KORB_NORMAL || wr.value != KORB_NIL) return wr;
         }
-        CHECK(korb_re_check_enc(c, slots, re, subj));
     }
     const KorbString *const pat = VAL2STR(VAL2RE(re)->source), *const s = VAL2STR(subj);
     if (startb > s->len) { m->matched = 0; return RESULT_OK(KORB_FALSE); }
@@ -2231,10 +2237,16 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
             free(ib);
         }
     }
+    if (KORB_STR_ENC(slots[0]) >= KORB_ENC_OTHER_MIN && !(flags & (64u | 128u | 256u | 512u))) {   /* a \p property pins EUC-JP etc. to itself */
+        const KorbString *const ps = VAL2STR(slots[0]);
+        const char *const pp = korb_str_ptr(ps);
+        for (uint32_t i = 0; i + 1 < ps->len; i++)
+            if (pp[i] == '\\') { if (pp[i + 1] == 'p' || pp[i + 1] == 'P') { flags |= KORB_RE_FIXENC; break; } i++; }
+    }
     /* CRuby tags a 7-bit ASCII pattern US-ASCII, and #source reports that — so
      * the pattern String cannot be shared with the caller's. */
     if (!(flags & (64u | 128u | 256u | 512u | KORB_RE_FIXENC)) &&   /* /n /u /e /s pin their own */
-        korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(slots[0])) &&  /* UTF-16LE etc. keep theirs */
+        korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(slots[0])) &&
         korb_str_bytes_ascii(slots[0]) && KORB_STR_ENC(slots[0]) != KORB_ENC_USASCII) {
         const RESULT dr = korb_str_dup_pub(c, slots + 1, &slots[0]);
         if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;

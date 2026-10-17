@@ -5450,7 +5450,23 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 }
             }
         }
-        return ALLOC_node_regexp(bytes, len, flags | korb_re_literal_derived(bytes, len, flags));
+        uint32_t derived = korb_re_literal_derived(bytes, len, flags);
+        if (UNLIKELY(tc->src_enc >= KORB_ENC_OTHER_MIN) &&
+            !(rn->base.flags & (PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT | PM_REGULAR_EXPRESSION_FLAGS_EUC_JP |
+                                PM_REGULAR_EXPRESSION_FLAGS_WINDOWS_31J | PM_REGULAR_EXPRESSION_FLAGS_UTF_8 |
+                                PM_REGULAR_EXPRESSION_FLAGS_FORCED_BINARY_ENCODING))) {
+            /* an EUC-JP / Windows-31J file pins a non-ASCII or \p literal to its own encoding (CRuby); prism
+             * read the source as UTF-8 and may have forced that instead */
+            const char *const en = korb_enc_name_of(tc->c->vm, tc->src_enc);
+            const uint32_t pin = !strcmp(en, "EUC-JP") ? 64u : (!strcmp(en, "Windows-31J") || !strcmp(en, "Shift_JIS")) ? 256u : 0u;
+            bool hi = (derived & KORB_RE_U8FIX) != 0 || (flags & PM_REGULAR_EXPRESSION_FLAGS_UTF_8) != 0;
+            for (uint32_t i = 0; i < len && !hi; i++) hi = (unsigned char)bytes[i] >= 0x80;
+            if (pin && hi && !korb_re_literal_uesc(bytes, len)) {
+                flags = (flags & ~(uint32_t)PM_REGULAR_EXPRESSION_FLAGS_UTF_8) | pin;
+                derived = korb_re_literal_derived(bytes, len, flags);
+            }
+        }
+        return ALLOC_node_regexp(bytes, len, flags | derived);
       }
       case PM_SYMBOL_NODE: {
         const pm_symbol_node_t *sn = (const pm_symbol_node_t *)node;
