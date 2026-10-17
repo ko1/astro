@@ -178,6 +178,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (UNLIKELY(cr.value != KORB_TRUE))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, tv));
     }
+    CHECK(korb_str_need_ascii_compat(c, slots + 1, slots[0]));   /* rb_must_asciicompat(fmt) */
     size_t bufbase = 0;                                  /* bytes already in `buffer:` */
     /* CRuby rejects a non-String `buffer:` before packing anything, so check it
      * up front rather than after the directives have had a chance to raise. */
@@ -244,7 +245,11 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
         bool star = false, has_cnt = false; long cnt = 1;
         if (ti < t->len && korb_str_ptr(t)[ti] == '*') { star = true; ti++; }
         else if (ti < t->len && korb_str_ptr(t)[ti] >= '0' && korb_str_ptr(t)[ti] <= '9') {
-            has_cnt = true; cnt = 0; while (ti < t->len && korb_str_ptr(t)[ti] >= '0' && korb_str_ptr(t)[ti] <= '9') cnt = cnt * 10 + (korb_str_ptr(t)[ti++] - '0');
+            has_cnt = true; cnt = 0;
+            while (ti < t->len && korb_str_ptr(t)[ti] >= '0' && korb_str_ptr(t)[ti] <= '9') {
+                if (cnt > (LONG_MAX - 9) / 10) { free(ob); return korb_raise(c, slots, KORB_E_RANGE, 0, "pack length too big"); }
+                cnt = cnt * 10 + (korb_str_ptr(t)[ti++] - '0');
+            }
         }
         /* Result encoding, CRuby's enc_info state machine: US-ASCII while every
          * directive is 7-bit-clean (U / M / m / u), UTF-8 if a U appeared, and
@@ -423,6 +428,10 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
             if (ai >= ary->len) { errtype = KORB_E_ARGUMENT; errmsg = "too few arguments"; break; }
             korb_value e = korb_ary_ptr(ary)[ai++];
             uint64_t idx = 0;
+            if (d == 'P' && KORB_STRING_P(e) && VAL2STR(e)->len < (uint32_t)(has_cnt ? cnt : 1)) {   /* the struct must be that long */
+                snprintf(errbuf, sizeof errbuf, "too short buffer for P(%u for %ld)", VAL2STR(e)->len, has_cnt ? cnt : 1L);
+                errtype = KORB_E_ARGUMENT; errmsg = errbuf; break;
+            }
             if (KORB_STRING_P(e)) {
                 const KorbString *es = VAL2STR(e); idx = korb_pack_ptr_register(c, korb_str_ptr(es), es->len);
                 if (ptr_lo == 0) ptr_lo = idx;
@@ -480,13 +489,16 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 else { const uint32_t want = (uint32_t)cnt; for (uint32_t k = 0; k < want; k++) PK_PUT(k < elen ? ed[k] : 0); }
             } else if (d == 'B' || d == 'b') {           /* bit string: bit = byte&1 */
                 uint32_t nbits = star ? elen : (uint32_t)cnt;
+                uint32_t pad = 0;                         /* CRuby: a count past the string adds (excess + 1) / 2 NULs */
+                if (nbits > elen) { pad = (nbits - elen + 1) / 2; nbits = elen; }
                 unsigned byte = 0, used = 0;
                 for (uint32_t k = 0; k < nbits; k++) {
-                    const unsigned bit = (k < elen) ? (unsigned)(ed[k] & 1) : 0u;
+                    const unsigned bit = (unsigned)(ed[k] & 1);
                     if (d == 'B') byte |= bit << (7 - used); else byte |= bit << used;
                     if (++used == 8) { PK_PUT(byte); byte = 0; used = 0; }
                 }
                 if (used) PK_PUT(byte);                   /* flush partial byte */
+                for (uint32_t k = 0; k < pad; k++) PK_PUT(0);
             } else if (d == 'H' || d == 'h') {           /* hex string */
                 uint32_t ndig = star ? elen : (uint32_t)cnt;
                 unsigned byte = 0, used = 0;
@@ -525,6 +537,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 else if (d == 'u' && has_cnt && cnt == 0) per = 45;
                 else per = has_cnt ? cnt : 45;
                 if (m_nowrap) per = elen > 0 ? (long)elen : 3;
+                else if (d == 'u' && per > 63) per = 63;  /* the length char can say at most 63 */
                 else { per = (per / 3) * 3; if (per < 3) per = 3; }
                 if (elen == 0) { /* empty → no output (both m and u) */ }
                 for (uint32_t off = 0; off < elen; off += (uint32_t)per) {
@@ -688,7 +701,11 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (ti < t->len && korb_str_ptr(t)[ti] == '*') { star = true; ti++; }
         else if (ti < t->len && korb_str_ptr(t)[ti] >= '0' && korb_str_ptr(t)[ti] <= '9') {
             ucnt = true;
-            cnt = 0; while (ti < t->len && korb_str_ptr(t)[ti] >= '0' && korb_str_ptr(t)[ti] <= '9') cnt = cnt * 10 + (korb_str_ptr(t)[ti++] - '0');
+            cnt = 0;
+            while (ti < t->len && korb_str_ptr(t)[ti] >= '0' && korb_str_ptr(t)[ti] <= '9') {
+                if (cnt > (LONG_MAX - 9) / 10) return korb_raise(c, slots + 3, KORB_E_RANGE, 0, "pack length too big");
+                cnt = cnt * 10 + (korb_str_ptr(t)[ti++] - '0');
+            }
         }
         const uint32_t slen = VAL2STR(slots[1])->len;
         if (d == 'a' || d == 'A' || d == 'Z') {          /* string slice (one value) */
@@ -710,7 +727,10 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
             si += take;
         } else if (d == 'x') {                            /* skip bytes forward (no value) */
             uint32_t skip = star ? (slen - si) : (uint32_t)cnt;
-            if (align) skip = (uint32_t)((si + (uint32_t)align - 1) / (uint32_t)align * (uint32_t)align) - si;
+            if (align) {                                 /* aligned from where this unpack started (offset:) */
+                const uint32_t rel = si - (uint32_t)off;
+                skip = (uint32_t)((rel + (uint32_t)align - 1) / (uint32_t)align * (uint32_t)align) - rel;
+            }
             if (UNLIKELY(si + skip > slen)) return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "x outside of string");
             si += skip;
         } else if (d == 'X') {                            /* move the read index back (no value) */
@@ -718,7 +738,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
             if (UNLIKELY(back > si)) return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "X outside of string");
             si -= back;
         } else if (d == '@') {                            /* absolute read index (no value) */
-            const uint32_t pos = align ? (si + (uint32_t)align - 1) / (uint32_t)align * (uint32_t)align
+            const uint32_t pos = align ? (si + (uint32_t)align - 1) / (uint32_t)align * (uint32_t)align   /* '@!' from the String's start, 'x!' from offset: */
                                        : (star ? (slen - si) : (uint32_t)cnt);
             if (UNLIKELY(pos > slen)) return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "@ outside of string");
             si = pos;
@@ -1010,22 +1030,27 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
         } else if (d == 'M') {                            /* quoted-printable decode (count/`*` ignored) */
             const KorbString *s = VAL2STR(slots[1]);
             unsigned char *const out = malloc((size_t)(s->len - si) + 4);
-            uint32_t olen = 0, k = si;
+            /* CRuby's qpdecode: an escape that does not decode stops it, and the rest from that '=' is kept as is */
+            #define KORB_HEXV(x) ((x) >= '0' && (x) <= '9' ? (x) - '0' : (x) >= 'A' && (x) <= 'F' ? (x) - 'A' + 10 : (x) >= 'a' && (x) <= 'f' ? (x) - 'a' + 10 : -1)
+            const char *const qp = korb_str_ptr(s);
+            uint32_t olen = 0, k = si, ss = si;
             while (k < s->len) {
-                const int ch = (unsigned char)korb_str_ptr(s)[k];
-                if (ch == '=' && k + 1 < s->len) {
-                    const int c1 = (unsigned char)korb_str_ptr(s)[k + 1];
-                    if (c1 == '\n') { k += 2; continue; }                                  /* soft line break */
-                    if (c1 == '\r' && k + 2 < s->len && korb_str_ptr(s)[k + 2] == '\n') { k += 3; continue; }
-                    #define KORB_HEXV(x) ((x) >= '0' && (x) <= '9' ? (x) - '0' : (x) >= 'A' && (x) <= 'F' ? (x) - 'A' + 10 : (x) >= 'a' && (x) <= 'f' ? (x) - 'a' + 10 : -1)
-                    if (k + 2 < s->len) {
-                        const int hi = KORB_HEXV(c1), lo = KORB_HEXV((unsigned char)korb_str_ptr(s)[k + 2]);
-                        if (hi >= 0 && lo >= 0) { out[olen++] = (unsigned char)(hi * 16 + lo); k += 3; continue; }
+                if (qp[k] == '=') {
+                    if (++k == s->len) break;
+                    if (k + 1 < s->len && qp[k] == '\r' && qp[k + 1] == '\n') k++;
+                    if (qp[k] != '\n') {
+                        const int hi = KORB_HEXV((unsigned char)qp[k]);
+                        if (hi < 0 || ++k == s->len) break;
+                        const int lo = KORB_HEXV((unsigned char)qp[k]);
+                        if (lo < 0) break;
+                        out[olen++] = (unsigned char)(hi * 16 + lo);
                     }
-                    #undef KORB_HEXV
-                    out[olen++] = '='; k++;                                                /* lone '=' kept */
-                } else { out[olen++] = (unsigned char)ch; k++; }
+                } else out[olen++] = (unsigned char)qp[k];
+                k++;
+                ss = k;
             }
+            #undef KORB_HEXV
+            memcpy(out + olen, qp + ss, s->len - ss); olen += s->len - ss;
             KorbString *r = korb_str_alloc(c, slots + 3, olen);   /* may move slots; out is libc-stable */
             memcpy(korb_str_ptr(r), out, olen); free(out);
             slots[3] = (korb_value)r;
@@ -1040,6 +1065,19 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
     return RESULT_OK(KORB_REF_GET(res));
 }
 /* String#unpack1(template) — the first value of unpack (or nil). */
+/* String#unpack with a block yields each value instead (CRuby), and returns nil. */
+static RESULT korb_m_str_unpack_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    if (block == NULL) return korb_m_str_unpack(c, slots, self, a);
+    const korb_value tv = KORB_SLICE_GET(a, 0);          /* nil is only padding for a short input, which a block does not get — unless p/P made it */
+    const bool ptrs = !KORB_STRING_P(tv) || memchr(korb_str_ptr(VAL2STR(tv)), 'p', VAL2STR(tv)->len) || memchr(korb_str_ptr(VAL2STR(tv)), 'P', VAL2STR(tv)->len);
+    slots[0] = UNWRAP(korb_m_str_unpack(c, slots, self, a));
+    for (uint32_t i = 0; i < VAL2ARY(slots[0])->len; i++) {
+        slots[1] = korb_ary_ptr(VAL2ARY(slots[0]))[i];
+        if (slots[1] == KORB_NIL && !ptrs) continue;
+        CHECK(korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, cself));
+    }
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_m_str_unpack1(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     RESULT r = korb_m_str_unpack(c, slots, self, a);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
