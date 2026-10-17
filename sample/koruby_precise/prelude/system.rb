@@ -28,7 +28,10 @@ class Thread
   def self.ignore_deadlock=(v); @__ignore_deadlock = v; end
   def self.exclusive; yield; end
   def self.exit; current.kill; end        # 明示定義 (無いと explicit-recv quirk で Kernel#exit に落ちる)
-  def self.kill(th); th.kill; end
+  def self.kill(th)
+    raise TypeError, "wrong argument type #{th.nil? ? 'nil' : th.class} (expected VM/thread)" unless th.is_a?(Thread)
+    th.kill
+  end
   def group; __group || ThreadGroup::Default; end
   # The running thread's frames are the ones Kernel#caller walks (__caller_strings
   # drops this very frame, so the offsets mean what CRuby's do: 0 = the caller of
@@ -70,7 +73,11 @@ class Thread
   # 非 blocking な点では配られない。
   def self.handle_interrupt(hash, &blk)
     raise ArgumentError, "block is needed" unless blk
-    raise ArgumentError, "unknown mask signature" unless hash.is_a?(Hash) && !hash.empty?
+    unless hash.is_a?(Hash)                  # rb_to_hash_type: anything else is a TypeError
+      raise TypeError, "no implicit conversion of #{hash.nil? ? 'nil' : hash.class} into Hash" unless hash.respond_to?(:to_hash)
+      hash = hash.to_hash
+    end
+    raise ArgumentError, "unknown mask signature" if hash.empty?
     hash.each do |k, v|
       raise TypeError, "class or module required for rescue clause" unless k.is_a?(Module)
       raise ArgumentError, "unknown mask signature" unless [:immediate, :on_blocking, :never].include?(v)

@@ -1023,12 +1023,21 @@ korb_m_thread_join(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
     struct korb_thread *const t = VAL2THREAD(KORB_REF_GET(self))->rep;
     struct korb_vm *const vm = c->vm;
-    double tmo = -1.0;
+    double tmo = -1.0;                              /* < 0: no limit */
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
-        const korb_value v = KORB_SLICE_GET(a, 0);
-        if (FIXNUM_P(v)) tmo = (double)FIX2LONG(v);
-        else if (KORB_FLOAT_P(v)) tmo = korb_float_val(v);
-        else return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into time interval", korb_coerce_name(c, v));
+        korb_value v = KORB_SLICE_GET(a, 0);
+        double d = 0;
+        if (!korb_num_to_d(v, &d)) {                /* Integer / Float / Rational, else #to_f (CRuby's rb_num2dbl) */
+            const uint32_t to_f = korb_intern_lit(c->vm, "to_f", 4);
+            if (KORB_STRING_P(v) || SYMBOL_P(v) || !AROH_IS_GC_OBJECT(v) || !korb_responds_to(c, v, to_f))
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into time interval", korb_coerce_name(c, v));
+            slots[0] = v;
+            const korb_value fv = UNWRAP(korb_send(c, slots + 1, to_f, 0, 0));
+            if (!korb_num_to_d(fv, &d))
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into time interval", korb_coerce_name(c, slots[0]));
+        }
+        if (isnan(d)) d = 0;
+        tmo = isinf(d) && d > 0 ? -1.0 : (d < 0 ? 0.0 : d);   /* a negative limit only polls once; +Infinity waits for good */
     }
     korb_thread_boot(c);
     if (UNLIKELY(!t->started && t->blk == KORB_NIL))
@@ -1440,7 +1449,12 @@ korb_m_thread_fetch(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
         return korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself);
     }
     if (KORB_SLICE_LEN(a) >= 2) return RESULT_OK(KORB_SLICE_GET(a, 1));
-    return korb_raise(c, slots, KORB_E_KEY, 0, "key not found");
+    char *ib = NULL; size_t il = 0;                    /* "key not found: :name" (CRuby) */
+    FILE *const ims = open_memstream(&ib, &il);
+    if (ims) { korb_fprint_inspect(c, ims, k); fclose(ims); }
+    const RESULT r = korb_raise(c, slots, KORB_E_KEY, 0, "key not found: %.*s", (int)il, ib ? ib : "");
+    free(ib);
+    return r;
 }
 
 static RESULT
