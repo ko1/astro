@@ -10295,6 +10295,14 @@ korb_raise_no_int(CTX *c, korb_value *slots, korb_value v)
 RESULT
 korb_raise_not_sym(CTX *c, korb_value *slots, korb_value v)
 {
+    if (AROH_IS_GC_OBJECT(v) && !KORB_STRING_P(v)) {           /* rb_inspect: an overridden #inspect names it (CRuby) */
+        slots[0] = v;
+        const RESULT ir = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7), 0, 0, NULL, NULL, NULL);
+        if (ir.state == KORB_NORMAL && KORB_STRING_P(ir.value))
+            return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "%.*s is not a symbol nor a string",
+                              (int)VAL2STR(ir.value)->len, korb_str_ptr(VAL2STR(ir.value)));
+        v = slots[0];
+    }
     char db[224]; korb_desc_inspect(c, v, db, sizeof db);
     return korb_raise(c, slots, KORB_E_TYPE, 0, "%s is not a symbol nor a string", db);
 }
@@ -19173,6 +19181,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_PROC, "__source_range_info", korb_m_proc_source_range_info, 0);   /* prelude wraps: Proc#source_range */
     korb_def_cmethod(c, KORB_C_PROC, "==",  korb_m_proc_eq, 1);     /* #eql? is an alias of #== (same rfn) */
     korb_def_cmethod(c, KORB_C_PROC, "eql?", korb_m_proc_eq, 1);
+    korb_def_cmethod(c, KORB_C_PROC, "hash", korb_m_proc_hash, 0);
     korb_def_cmethod(c, KORB_C_PROC, "to_s", korb_m_proc_to_s, 0);   /* #inspect is an alias of #to_s */
     korb_def_cmethod(c, KORB_C_PROC, "inspect", korb_m_proc_to_s, 0);
     korb_def_cmethod(c, KORB_C_METHOD, "receiver", korb_m_meth_recv, 0);
@@ -20740,6 +20749,10 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         if (km == NULL) km = korb_method_lookup(c->vm, m->mid);   /* top-level (global function) method */
         if (m->entry != NULL) km = m->entry;                      /* the pinned definition (a super_method's, not the override) */
         if (m->owner != KORB_NIL) def_cls = m->owner;             /* fixed owner (bound-from-unbound / super_method) */
+        if (km != NULL && km->vis_clone && KORB_CLASS_P(km->owner))
+            def_cls = km->owner;                                  /* a visibility copy (`private :foo` in a subclass) shows the original's */
+        else if (km != NULL && km->orig_mid && km->orig_mid != km->mid && KORB_CLASS_P(km->super_owner))
+            def_cls = km->super_owner;                            /* an alias: where the aliased body was defined */
         if (m->default_new) { km = NULL; def_cls = korb_builtin_class_obj(c->vm, KORB_C_CLASS); }   /* Class#new */
         { const korb_value ro = korb_reflect_owner(c, def_cls, m->mid); if (ro != KORB_NIL) def_cls = ro; }   /* Integer(Comparable)#clamp */
         fprintf(fp, "#<%s: ", m->unbound ? "UnboundMethod" : "Method");
@@ -20806,6 +20819,8 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
                     else if (fwd) { fflush(ps); fseeko(ps, -2, SEEK_CUR); }
                     else fputs("...", ps);
                     break;
+                  case 7: fputs("**nil", ps); break;                        /* nokey */
+                  case 8: fputs("&nil", ps); break;                         /* noblock */
                 }
                 if (i + 1 < pn) fputs(", ", ps);
             }

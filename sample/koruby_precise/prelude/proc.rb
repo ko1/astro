@@ -29,8 +29,13 @@ class Proc
     f = self   # capture the callee as a local so it survives instance_exec self-rebind
     lam = lambda?   # CRuby: the curried Proc keeps the callee's lambda-ness
     make = nil
-    step = ->(got, more) { all = got + more; all.length >= n ? f.call(*all) : make.call(all) }
-    make = ->(got) { __curried(lam ? ->(*more) { step.call(got, more) } : proc { |*more| step.call(got, more) }) }
+    step = ->(got, more, blk) do
+      all = got + more
+      next f.call(*all, &blk) if all.length >= n
+      warn "given block not used", uplevel: 0 if blk   # only the call that completes the arguments gets it (CRuby)
+      make.call(all)
+    end
+    make = ->(got) { __curried(lam ? ->(*more, &blk) { step.call(got, more, blk) } : proc { |*more, &blk| step.call(got, more, blk) }) }
     make.call([])
   end
 
@@ -59,8 +64,8 @@ class Proc
   # The result is a lambda iff the first-executed proc is (matches CRuby):
   # for >> that is self, for << that is the argument g.
   # A block given to the composition goes to whichever half runs FIRST (CRuby).
-  def >>(g); raise TypeError, "callable object is expected" unless g.respond_to?(:call); f = self; lambda? ? ->(*a, &b) { g.call(f.call(*a, &b)) } : proc { |*a, &b| g.call(f.call(*a, &b)) }; end
-  def <<(g); raise TypeError, "callable object is expected" unless g.respond_to?(:call); f = self; (g.respond_to?(:lambda?) ? g.lambda? : true) ? ->(*a, &b) { f.call(g.call(*a, &b)) } : proc { |*a, &b| f.call(g.call(*a, &b)) }; end
+  def >>(g); raise TypeError, "callable object is expected" unless g.respond_to?(:call); f = self; lambda? ? ->(*a, **kw, &b) { g.call(f.call(*a, **kw, &b)) } : proc { |*a, **kw, &b| g.call(f.call(*a, **kw, &b)) }; end
+  def <<(g); raise TypeError, "callable object is expected" unless g.respond_to?(:call); f = self; (g.respond_to?(:lambda?) ? g.lambda? : true) ? ->(*a, **kw, &b) { f.call(g.call(*a, **kw, &b)) } : proc { |*a, **kw, &b| f.call(g.call(*a, **kw, &b)) }; end
 end
 # Ruby 4.1 #source_range: where the `def` (or the define_method block) was
 # written, or nil for a method with no Ruby source.
@@ -72,8 +77,8 @@ class Method
     Koruby::BacktraceNode.node_of_range(source_range)
   end
 
-  def >>(g); raise TypeError, "callable object is expected" unless g.respond_to?(:call); m = self; ->(*a, &b) { g.call(m.call(*a, &b)) }; end
-  def <<(g); raise TypeError, "callable object is expected" unless g.respond_to?(:call); m = self; (g.respond_to?(:lambda?) ? g.lambda? : true) ? ->(*a, &b) { m.call(g.call(*a, &b)) } : proc { |*a, &b| m.call(g.call(*a, &b)) }; end
+  def >>(g); raise TypeError, "callable object is expected" unless g.respond_to?(:call); m = self; ->(*a, **kw, &b) { g.call(m.call(*a, **kw, &b)) }; end
+  def <<(g); raise TypeError, "callable object is expected" unless g.respond_to?(:call); m = self; (g.respond_to?(:lambda?) ? g.lambda? : true) ? ->(*a, **kw, &b) { m.call(g.call(*a, **kw, &b)) } : proc { |*a, **kw, &b| m.call(g.call(*a, **kw, &b)) }; end
   # Method#curry — curry the method's lambda form.  Uses the *method's* arity
   # (Method#to_proc wraps in a variadic forwarder, so its own arity is unreliable).
   def curry(*args)

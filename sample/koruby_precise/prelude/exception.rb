@@ -653,7 +653,7 @@ end
 # An orphan `return` (Proc#call after its method returned): the C raise path
 # stashes what CRuby exposes.
 class LocalJumpError
-  def reason = @reason
+  def reason = @reason.nil? && message == "no block given (yield)" ? :noreason : @reason   # CRuby tags the yield one :noreason
   def exit_value = @exit_value
 end
 

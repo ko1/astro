@@ -643,6 +643,16 @@ static RESULT korb_m_proc_eq(CTX *c, korb_value *slots, korb_ref self, korb_slic
                     x->refine_set == y->refine_set;   /* a Proc#refined copy is not its source */
     return RESULT_OK(eq ? KORB_TRUE : KORB_FALSE);
 }
+/* Proc#hash agrees with #== (p.dup.hash == p.hash): only the block itself, since env / self are heap
+ * objects a moving GC relocates and a hash must not change */
+static RESULT korb_m_proc_hash(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)c; (void)slots; (void)a;
+    const KorbProc *const p = VAL2PROC(KORB_REF_GET(self));
+    uint64_t h = (uint64_t)(uintptr_t)p->iseq * 0x9e3779b97f4a7c15ULL;
+    h ^= ((uint64_t)p->sym_mid << 1 | (uint64_t)p->is_lambda) * 0xff51afd7ed558ccdULL;
+    h ^= h >> 31;
+    return RESULT_OK(LONG2FIX((korb_sword_t)(h >> 2)));
+}
 static RESULT korb_m_proc_lambda_q(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)c;(void)slots;(void)a; return RESULT_OK(VAL2PROC(KORB_REF_GET(self))->is_lambda ? KORB_TRUE : KORB_FALSE);
 }
