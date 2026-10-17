@@ -5,6 +5,17 @@
 
 
 
+## 見送り: -str が frozen な受け手を自分自身でプールに入れない (2026-10-17)
+CRuby は全文字列リテラルの中身をコンパイル時に fstring にするので、`-("x#{rand}".freeze)` は受け手そのものを返し、
+`-("lit".dup.freeze)` はリテラルの方を返す。koruby のプールは frozen リテラルだけなので、どちらか片方しか合わせられない。
+リテラルと同じ中身の方が多いので後者に合わせている（rubyharness t/hand/string_literal_freeze_pool.rb）。
+test_string の test_uminus_dedup_in_place が落ちる。全リテラルを入れるとリテラル分のメモリが倍になる。
+
+## 未: UTF-16 / UTF-32 の tr の範囲・delete・squeeze・count がバイト単位 (2026-10-17)
+文字集合の処理（korb_charset_* / korb_tr_expand_cp）が UTF-8 か単バイトしか読まない。`"b".encode("UTF-16LE").tr("a-z", "*")`
+が "b"、delete / squeeze が壊れた文字列を返す。UTF-8 に直して処理し元に戻せば足りる。test_string の test_tr ほか。
+同じく `"안녕".byteslice(0, 4).grapheme_clusters` が末尾の壊れたバイトを 1 つの塊として返す（CRuby は ["안"]）。
+
 ## 未: define_method のブロックから外に出た Proc の super / eval の class 本体の __method__ (2026-10-17)
 - `define_method(:m) { Proc.new { super() } }` の Proc を m が戻った後に呼ぶと "super called outside of method"
   （CRuby は親の m を呼ぶ、Bug #4881）。define_method の super は実行中の入口 c->dm_entry で探すので、戻った後は NULL。

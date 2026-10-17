@@ -111,3 +111,27 @@ t { [(Thread::Queue.new.marshal_dump rescue $!), Thread::Queue.instance_method(:
 class MyCoreSet < Set::CoreSet; end
 class MyCompatSet < Set; end
 t { [MyCoreSet[[1, 2]], MyCoreSet.new([1]), Set::CoreSet.new([3]), Set::CoreSet.superclass, MyCompatSet[1], Set[1]] }
+
+# String (test_string): arity of [] / sub / gsub / bytesplice, String.new(capacity:) is ASCII-8BIT and
+# #initialize(capacity:) empties / refuses a frozen string, #undump keeps escapes #dump never makes, character
+# boundaries (a stray UTF-8 continuation byte, Shift_JIS / EUC trail bytes), an own #respond_to? decides String#==,
+# a dummy encoding refuses case mapping / strip (not lstrip), -str adopts a frozen receiver
+t { "foo"[] }
+t { "foo".sub }
+t { "foo".gsub }
+t { "hello".bytesplice(0, 5, "bye", 0) }
+t { [String.new.encoding, String.new(capacity: 10).encoding, String.new("", capacity: 10).encoding, String.new(encoding: "UTF-8", capacity: 5).encoding] }
+t { s = +"héllo"; s.send(:initialize, capacity: 100); [s, s.encoding] }
+t { "".freeze.send(:initialize, capacity: 1) }
+t { %q("\\q\\c\\z\\0\\a\\b\\v\\f\\#\\\\\\"\\s\\e\\C-a").undump }
+t { ["hello\xBE".start_with?("hello"), "\xFF\xFE".start_with?("\xFF"), "héllo".start_with?("h\xC3"), "o\xBE\xBE".start_with?("o\xBE")] }
+sj = "\x95\x5c".force_encoding("Shift_JIS")
+t { [sj.delete_prefix("\x95"), sj.dup.delete_suffix!("\x5c"), sj.end_with?("\x5c"), sj.start_with?("\x95")] }
+t { e = "\xA4\xA2".force_encoding("EUC-JP"); [e.start_with?("\xA4".force_encoding("EUC-JP")), e.end_with?("\xA2".force_encoding("EUC-JP"))] }
+req = Object.new
+def req.respond_to?(arg) = [:to_str].include?(arg) ? nil : super
+def req.to_str = ""
+def req.==(other) = "" == other
+t { ["" == req, "" != req, "".send(:==, req)] }
+dm = "あ".encode("ISO-2022-JP")
+%i[upcase downcase capitalize swapcase strip lstrip rstrip upcase! strip! lstrip! rstrip!].each { |m| t { dm.dup.send(m).encoding } }

@@ -912,6 +912,8 @@ static bool korb_str_bpos_ok(const KorbString *s, uint32_t p) {
     return p >= s->len || ((unsigned char)korb_str_ptr(s)[p] & 0xC0) != 0x80;
 }
 static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(KORB_SLICE_LEN(a) != 2 && KORB_SLICE_LEN(a) != 3 && KORB_SLICE_LEN(a) != 5))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2, 3, or 5)", KORB_SLICE_LEN(a));
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
     uint32_t bn = s->len;
@@ -1619,7 +1621,6 @@ static RESULT korb_m_str_undump(CTX *c, korb_value *slots, korb_ref self, korb_s
             case 'r': out[olen++] = '\r'; break;   case 'a': out[olen++] = 7;    break;
             case 'b': out[olen++] = 8;    break;   case 'v': out[olen++] = 11;   break;
             case 'f': out[olen++] = 12;   break;   case 'e': out[olen++] = 27;   break;
-            case 's': out[olen++] = ' ';  break;   case '0': out[olen++] = 0;    break;
             case '"': out[olen++] = '"';  break;   case '\\': out[olen++] = '\\'; break;
             case '#': out[olen++] = '#';  break;
             case 'x': {                            /* \xHH (1-2 hex digits, at least one) */
@@ -1651,7 +1652,7 @@ static RESULT korb_m_str_undump(CTX *c, korb_value *slots, korb_ref self, korb_s
                 else { out[olen++] = (unsigned char)(0xF0 | (cp >> 18)); out[olen++] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F)); out[olen++] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F)); out[olen++] = (unsigned char)(0x80 | (cp & 0x3F)); }
                 break;
             }
-            default: out[olen++] = (unsigned char)e; break;   /* unknown escape → literal */
+            default: out[olen++] = '\\'; out[olen++] = (unsigned char)e; break;   /* not one #dump makes (\s, \0, \c): kept as written (CRuby) */
         }
     }
     #undef KORB_HEXV

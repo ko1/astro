@@ -35,6 +35,7 @@ static bool korb_str_bytes_ascii(korb_value v) {
     return true;
 }
 static inline uint32_t korb_str_char_bytes(const struct korb_vm *vm, uint32_t enc, const unsigned char *p, uint32_t i, uint32_t n);   /* fwd */
+static RESULT korb_str_dummy_check(CTX *c, korb_value *slots, korb_value sv);   /* fwd */
 static bool korb_enc_char_steppable(const struct korb_vm *vm, uint32_t enc);   /* fwd */
 static uint32_t korb_enc_charcount(const struct korb_vm *vm, uint32_t enc, const char *b, uint32_t len);   /* fwd */
 static uint32_t korb_enc_byteoff(const struct korb_vm *vm, uint32_t enc, const char *b, uint32_t len, uint32_t ci);   /* fwd */
@@ -460,9 +461,9 @@ static RESULT korb_m_str_uminus(CTX *c, korb_value *slots, korb_ref self, korb_s
         return r;
     }
     { const korb_value hit = korb_fstr_find(vm, korb_str_ptr(s), len, enc); if (hit) return RESULT_OK(hit); }
-    /* CRuby never adopts the receiver: a frozen string that is not already a
-     * pool entry gets a fresh one (`"x".dup.freeze` then `-it` are different
-     * objects).  Only a literal's compile-time `.freeze` is the entry itself. */
+    /* CRuby adopts a frozen receiver only when no literal anywhere has its bytes (every literal's content is an
+     * fstring from compile time on); koruby pools frozen literals only, so it never adopts: `"lit".dup.freeze`
+     * then `-it` must give the literal's entry, not the receiver (docs/todo.md) */
     char *const bytes = malloc(len ? len : 1);          /* stable across the pool's alloc (self may move) */
     if (!bytes) abort();
     memcpy(bytes, korb_str_ptr(s), len);
@@ -723,6 +724,7 @@ static bool korb_str_case_invalid(CTX *c, korb_value v)
     return !korb_str_utf8_valid(s);
 }
 static RESULT korb_str_transform(CTX *c, korb_value *slots, korb_ref self, int op, int mode) {
+    CHECK(korb_str_dummy_check(c, slots, KORB_REF_GET(self)));   /* rb_str_check_dummy_enc */
     if (op >= 0 && op <= 3 && UNLIKELY(korb_str_case_invalid(c, KORB_REF_GET(self))))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "input string invalid");
     /* ASCII-8BIT / US-ASCII hold no multi-byte characters and no accented
@@ -923,6 +925,22 @@ static bool korb_enc_is_euc(const struct korb_vm *vm, uint32_t enc) {
            strcasecmp(nm, "CP51932") == 0 || strcasecmp(nm, "EUC-JIS-2004") == 0;
 }
 static uint32_t korb_utf8_decode(const char *p, uint32_t avail, uint32_t *clen);   /* fwd (below) */
+/* A dummy encoding (ISO-2022-JP, UTF-7, UTF-16 / UTF-32 without an order …) has no characters to case-map or
+ * strip: CRuby raises (rb_str_check_dummy_enc).  The names match Encoding#dummy? in prelude/encoding.rb. */
+static RESULT korb_str_dummy_check(CTX *c, korb_value *slots, korb_value sv) {
+    const struct korb_vm *const vm = c->vm;
+    const uint32_t enc = KORB_STR_ENC(sv);
+    if (LIKELY(enc < KORB_ENC_OTHER_MIN || enc >= KORB_STR_ENC_MAX || vm->str_enc_names[enc] == 0)) return RESULT_OK(KORB_NIL);
+    const char *const nm = korb_sym_name(vm, vm->str_enc_names[enc]);
+    if (strcasecmp(nm, "UTF-16") == 0 || strcasecmp(nm, "UTF-32") == 0 || strcasecmp(nm, "UTF-7") == 0 ||
+        strncasecmp(nm, "ISO-2022", 8) == 0 || strncasecmp(nm, "CP502", 5) == 0 || strcasecmp(nm, "IBM037") == 0)
+    {
+        char msg[160];
+        snprintf(msg, sizeof msg, "incompatible encoding with this operation: %s", nm);
+        return korb_raise_enc_compat_msg(c, slots, msg);
+    }
+    return RESULT_OK(KORB_NIL);
+}
 /* UTF8-MAC, UTF8-DoCoMo / KDDI / SoftBank, CESU-8: UTF-8 byte sequences, their
  * own codepoints (the carrier emoji live in the private use area) */
 static bool korb_enc_is_utf8_family(const struct korb_vm *vm, uint32_t enc) {
@@ -1049,10 +1067,27 @@ static bool korb_str_char_head_p(const struct korb_vm *vm, korb_value sv, uint32
     const uint32_t enc = KORB_STR_ENC(sv);
     if (KORB_ENC_SB(vm, enc)) return true;
     const unsigned char *const p = (const unsigned char *)korb_str_ptr(s);
-    if (enc == KORB_ENC_UTF8) return (p[off] & 0xC0) != 0x80;
+    if (enc == KORB_ENC_UTF8) {   /* Onigmo's right_adjust_char_head: back to a non-continuation byte, then that character's length */
+        if ((p[off] & 0xC0) != 0x80) return true;
+        uint32_t h = off;
+        while (h > 0 && (p[h] & 0xC0) == 0x80) h--;
+        const unsigned char b = p[h];
+        uint32_t len = (b & 0xC0) == 0x80 || b < 0x80 ? 1 : b <= 0xDF ? 2 : b <= 0xEF ? 3 : b <= 0xF7 ? 4 : b <= 0xFB ? 5 : b <= 0xFD ? 6 : 1;
+        uint32_t k = 1;                                   /* an invalid / cut-short sequence is one byte (mbclen_approximate) */
+        while (k < len && h + k < s->len && (p[h + k] & 0xC0) == 0x80) k++;
+        if (k < len) len = (h + k < s->len) ? 1 : k;
+        return h + len == off;
+    }
     bool be = true;
     const uint32_t unit = korb_enc_fixed_unit(vm, enc, &be);
-    if (unit == 0) return true;
+    if (unit == 0) {   /* Shift_JIS / EUC / GB…: a trail byte can look like a lead, so walk from the start */
+        uint32_t pos = 0;
+        while (pos < off) {
+            const uint32_t cl = korb_str_char_bytes(vm, enc, p, pos, s->len);
+            pos += cl ? cl : 1;
+        }
+        return pos == off;
+    }
     if (off % unit != 0) return false;
     if (unit == 2) {                     /* UTF-16: never split a surrogate pair */
         const uint32_t hi = be ? ((uint32_t)p[off - 2] << 8 | p[off - 1])
@@ -1273,6 +1308,10 @@ static RESULT korb_m_str_initialize(CTX *c, korb_value *slots, korb_ref self, ko
     const uint32_t na = KORB_SLICE_LEN(a);
     if (na == 0) return RESULT_OK(KORB_REF_GET(self));
     if (KORB_HASH_P(KORB_SLICE_GET(a, 0))) {           /* kwargs-only (encoding:/capacity:) */
+        const KorbHash *const kh = VAL2HASH(KORB_SLICE_GET(a, 0));
+        if (kh->len > 0) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+        if (korb_hash_find(kh, ID2SYM(korb_intern_lit(c->vm, "capacity", 8))) >= 0)
+            VAL2STR(KORB_REF_GET(self))->len = 0;     /* a capacity without a source empties the string (CRuby), the encoding stays */
         CHECK(korb_str_init_encoding(c, slots, self, KORB_SLICE_GET(a, 0)));
         return RESULT_OK(KORB_REF_GET(self));
     }
@@ -1346,6 +1385,7 @@ static RESULT korb_m_str_clear(CTX *c, korb_value *slots, korb_ref self, korb_sl
 /* in-place case/reverse (op: 0 upcase 1 downcase 2 capitalize 3 swapcase 4 reverse);
  * returns self if changed, else nil (Ruby bang convention) — reverse! always self. */
 static RESULT korb_str_transform_bang(CTX *c, korb_value *slots, korb_ref self, int op, int mode) {
+    CHECK(korb_str_dummy_check(c, slots, KORB_REF_GET(self)));   /* rb_str_check_dummy_enc */
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));     /* bang mutators check frozen upfront */
     if (op >= 0 && op <= 3 && UNLIKELY(korb_str_case_invalid(c, KORB_REF_GET(self))))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "input string invalid");
@@ -1742,6 +1782,7 @@ static RESULT korb_str_strip_enc_check(CTX *c, korb_value *slots, korb_value v, 
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_str_strip_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a, int mode) {
+    if (mode != 1) CHECK(korb_str_dummy_check(c, slots, KORB_REF_GET(self)));   /* rstrip_offset's rb_str_check_dummy_enc (lstrip has none) */
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     if (KORB_SLICE_LEN(a) == 0) CHECK(korb_str_strip_enc_check(c, slots, KORB_REF_GET(self), mode));
     else CHECK(korb_str_sets_prepare(c, slots, self, a));
@@ -2349,6 +2390,12 @@ static void korb_str_gsub_emit(FILE *ms, const char *rep, uint32_t rn, const cha
     }
 }
 static RESULT korb_str_gsub_into(CTX *c, korb_value *slots, korb_ref self, korb_slice a, bool global, bool in_place, NODE *block, korb_value *def_env, korb_value *cself) {
+    {   /* gsub: 1..2; sub: 2 without a block (rb_check_arity) */
+        const uint32_t n = KORB_SLICE_LEN(a), lo = (global || block != NULL) ? 1 : 2;
+        if (UNLIKELY(n < lo || n > 2))
+            return lo == 2 ? korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2)", n)
+                           : korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", n);
+    }
     if (in_place) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* gsub!/sub! on a frozen string → FrozenError, even when nothing matches */
     korb_value pv = KORB_SLICE_GET(a, 0);
     if (KORB_REGEXP_P(pv)) {                            /* regex pattern → astrogre engine (builtins/regexp.c) */
@@ -3186,6 +3233,7 @@ static RESULT korb_m_str_to_c(CTX *c, korb_value *slots, korb_ref self, korb_sli
 /* mode: 0=both 1=left 2=right. With a charset arg (Ruby 4.0), strip those chars
  * (delete/count-style set with ranges + ^) instead of whitespace. */
 static RESULT korb_str_strip(CTX *c, korb_value *slots, korb_ref self, korb_slice a, int mode) {
+    if (mode != 1) CHECK(korb_str_dummy_check(c, slots, KORB_REF_GET(self)));   /* rstrip_offset's rb_str_check_dummy_enc (lstrip has none) */
     if (KORB_SLICE_LEN(a) == 0) CHECK(korb_str_strip_enc_check(c, slots, KORB_REF_GET(self), mode));
     else CHECK(korb_str_sets_prepare(c, slots, self, a));
     uint32_t start, end;
@@ -3503,7 +3551,9 @@ static RESULT korb_m_str_eql(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_str_eq_pub(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value o = KORB_SLICE_GET(a, 0);
     if (KORB_STRING_P(o)) return korb_m_str_eql(c, slots, self, a);
-    if (KORB_OBJECT_P(o) && korb_responds_to_coerce_p(c, slots, &o, korb_intern_lit(c->vm, "to_str", 6))) {   /* respond_to_missing? too */
+    if (!KORB_OBJECT_P(o)) return RESULT_OK(KORB_FALSE);
+    const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
+    if (korb_respond_to_p(c, slots, &o, to_str)) {
         slots[0] = o;                                  /* a #to_str object answers for itself (CRuby) */
         slots[1] = KORB_REF_GET(self);
         const RESULT r = korb_send(c, slots + 2, c->vm->mid_eq, 0, 1);
@@ -3543,6 +3593,8 @@ static RESULT korb_str_idx_conv(CTX *c, korb_value *slots, korb_value v, korb_sw
     return korb_raise_no_int(c, slots, v);
 }
 static RESULT korb_m_str_aref(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || KORB_SLICE_LEN(a) > 2))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", KORB_SLICE_LEN(a));
     korb_value i0 = KORB_SLICE_GET(a, 0);
     if (KORB_REGEXP_P(i0))                              /* s[regexp] / s[regexp, group] → matched text (builtins/regexp.c) */
         return korb_re_str_aref(c, slots, self, i0, KORB_SLICE_LEN(a) >= 2 ? KORB_SLICE_GET(a, 1) : KORB_UNDEF);

@@ -262,12 +262,8 @@ void korb_once_set(struct korb_vm *const vm, const struct Node *const n, const k
     vm->once_keys[vm->once_cnt] = n;
     vm->once_vals[vm->once_cnt++] = v;
 }
-korb_value korb_fstr_get(CTX *c, korb_value *slots, const char *bytes, uint32_t len, uint32_t enc) {
-    struct korb_vm *const vm = c->vm;
-    { const korb_value hit = korb_fstr_find(vm, bytes, len, enc); if (hit) return hit; }
-    const korb_value v = korb_str_new(c, slots, bytes, len).value;   /* may GC; the pool is a root */
-    KORB_STR_ENC_SET(v, enc);
-    ((AroObjectHeader *)(uintptr_t)v)->flags |= KORB_FL_FROZEN;
+/* Enter the frozen String v in the pool (no entry for its bytes yet). */
+static void korb_fstr_put(struct korb_vm *const vm, const korb_value v) {
     if (vm->fstr_cnt == vm->fstr_capa) {
         vm->fstr_capa = vm->fstr_capa ? vm->fstr_capa * 2 : 16;
         vm->fstr_vals = realloc(vm->fstr_vals, sizeof(korb_value) * vm->fstr_capa);
@@ -284,6 +280,14 @@ korb_value korb_fstr_get(CTX *c, korb_value *slots, const char *bytes, uint32_t 
     } else {
         korb_fstr_index_put(vm, vm->fstr_cnt - 1);
     }
+}
+korb_value korb_fstr_get(CTX *c, korb_value *slots, const char *bytes, uint32_t len, uint32_t enc) {
+    struct korb_vm *const vm = c->vm;
+    { const korb_value hit = korb_fstr_find(vm, bytes, len, enc); if (hit) return hit; }
+    const korb_value v = korb_str_new(c, slots, bytes, len).value;   /* may GC; the pool is a root */
+    KORB_STR_ENC_SET(v, enc);
+    ((AroObjectHeader *)(uintptr_t)v)->flags |= KORB_FL_FROZEN;
+    korb_fstr_put(vm, v);
     return v;
 }
 
@@ -9563,6 +9567,18 @@ korb_responds_to_coerce_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t
     *selfp = slots[0];                                /* writeback: the dispatch may have moved the receiver */
     return r.state == KORB_NORMAL && KORB_TRUTHY(r.value);
 }
+/* CRuby's rb_respond_to: an own #respond_to? is authoritative (a mock answering nil for :to_str makes
+ * String#== false without calling the other's #==); otherwise as korb_responds_to_coerce_p. */
+bool
+korb_respond_to_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
+{
+    const korb_value dcls = korb_dispatch_class(c, *selfp);
+    if (!KORB_CLASS_P(dcls) || !korb_respond_to_overridden_p(c->vm, dcls)) return korb_responds_to_coerce_p(c, slots, selfp, mid);
+    slots[0] = *selfp; slots[1] = ID2SYM(mid);
+    const RESULT r = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "respond_to?", 11), 0, 1, NULL, NULL, NULL);
+    *selfp = slots[0];
+    return r.state == KORB_NORMAL && KORB_TRUTHY(r.value);
+}
 /* CRuby's rb_check_funcall (the #to_ary probe a block's auto-splat runs) asks
  * the receiver's OWN #respond_to? first whenever it is overridden — before the
  * method table is consulted at all — with include_all = true.  A mock or a
@@ -16559,6 +16575,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
              * slots[1], args below base — same layout as the subclass path. */
             slots[0] = *recv_slot;                              /* root recv (String class) */
             slots[1] = UNWRAP(korb_str_new(c, slots + 1, "", 0));   /* instance (rooted) */
+            KORB_STR_ENC_SET(slots[1], KORB_ENC_BINARY);      /* as String.allocate: String.new(capacity: n) stays ASCII-8BIT */
             RESULT ir = korb_m_str_initialize(c, slots + 2, KORB_REF_AT(&slots[1]),
                                               KORB_SLICE_MAKE(&slots[-(korb_sword_t)argc], argc));
             if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;   /* a raise, or return/throw/break aimed further out */
