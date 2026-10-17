@@ -1280,7 +1280,7 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
         slots[1] = KORB_SLICE_GET(a, j);                     /* candidate (rooted) */
         /* Array/Range/ArithSeq index lazily via korb_zip_elem; anything else is
          * materialized here (#to_ary, else #each via #to_enum → #to_a). */
-        if (!KORB_ARRAY_P(slots[1]) && !KORB_RANGE_P(slots[1]) && !KORB_ARITHSEQ_P(slots[1])) {
+        if (!KORB_ARRAY_P(slots[1]) && !(KORB_RANGE_P(slots[1]) && FIXNUM_P(VAL2RANGE(slots[1])->rbegin)) && !KORB_ARITHSEQ_P(slots[1])) {   /* korb_zip_elem indexes Integer ranges only */
             bool done = false;
             if (korb_responds_to_coerce(c, slots + 2, slots[1], to_ary_id)) {   /* #to_ary conversion (honors respond_to?) */
                 RESULT r = korb_send_impl(c, slots + 2, to_ary_id, 0, 0, NULL, NULL, NULL);

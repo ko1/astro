@@ -37,6 +37,9 @@
   登録するので、クラスが回収されてもノードが残る（`300_000.times { Class.new { attr_accessor :x } }` で 185MB、CRuby 20MB）。
   (ivar, 読み書き) で共有するとインラインキャッシュが多相になる。クラスの回収時にノードを code_repo から外す方が筋。
   test_module の test_complemented_method_entry_memory_leak（refine + using を繰り返す、1.5GB）も未調査。
+- 一度だけの不一致: 2026-10-18 の make test（gate60、JOBS=12）で t/hand/hash_hints_after_compact.rb の 31 行目
+  （delete_if の後の配列キー検索）が CRuby と違った。単独・並列 16 で計 340 回、STRESS+PURGE 2 回は全部一致で再現せず。
+  ハッシュのキーヒントか移動 GC のタイミング依存を疑う（未確認）。再発したら出力を保存する。
 - GC: 世代別 backend の STRESS が HEAD で壊れている（2026-10-18 確認、weak subclasses の変更前でも同じ）。
   copy_gen は `BARUBY_GC_STRESS=64 BARUBY_GC_PURGE=1 ./koruby_precise -e 'p 1'` が minor_gc の process_object_young で SEGV、
   mark_gen は `BARUBY_GC_STRESS=64` で起動中の RbConfig が "can't modify frozen NilClass"（値が nil に化けている）。immix_gen も STRESS で出力なし。

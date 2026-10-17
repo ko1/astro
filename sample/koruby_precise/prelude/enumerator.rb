@@ -422,7 +422,7 @@ class Enumerator::Lazy
   # Enumerator の mode で表すので、eager な Enumerator を作り直す。
   def eager
     src = self
-    Enumerator.new { |y| src.each { |*a| y.yield(*a) } }
+    Enumerator.new(-> { src.size }) { |y| src.each { |*a| y.yield(*a) } }
   end
 end
 
@@ -467,8 +467,22 @@ class Enumerator::Lazy
   alias collect_concat flat_map
   def uniq(&blk) = super
   def compact = super
-  def take(n) = super
+  def take(n)
+    raise ArgumentError, "attempt to take negative size" if n.is_a?(Integer) && n < 0
+    super
+  end
   def drop(n) = super
+  # tap_each { |x| ... } — run the block on each element as it streams past, passing it on unchanged
+  def tap_each(&blk)
+    raise ArgumentError, "tried to call lazy tap_each without a block" unless blk
+    src = self
+    __lazy_gen(-> { src.size }) do |y|
+      src.each do |*vs|
+        blk.call(vs.size <= 1 ? vs[0] : vs)
+        y.yield(*vs)
+      end
+    end
+  end
   def grep(pattern, &blk) = super
   def grep_v(pattern, &blk) = super
   def force(*args) = super
@@ -580,7 +594,7 @@ class Enumerator::Lazy
   end
 
   def zip(*others, &b)
-    return super if b                      # with a block it is Enumerable#zip: eager, returns nil (CRuby)
+    return to_a.zip(*others, &b) if b      # with a block it is Enumerable#zip: eager, returns nil (CRuby)
     # Only something with no way to iterate falls back to the eager
     # Enumerable#zip; an Enumerable argument is pulled lazily, one value per
     # row, so an infinite source still works.

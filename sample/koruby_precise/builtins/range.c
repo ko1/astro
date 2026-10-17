@@ -1444,7 +1444,12 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_range_zip(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     uint32_t k = KORB_SLICE_LEN(a);
     korb_sword_t lo, hi;
-    if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {     /* non-integer range → via to_a */
+    bool plain = true;                                      /* the index walk reads Arrays and Integer ranges only */
+    for (uint32_t j = 0; j < k && plain; j++) {
+        const korb_value av = KORB_SLICE_GET(a, j);
+        plain = KORB_ARRAY_P(av) || (KORB_RANGE_P(av) && FIXNUM_P(VAL2RANGE(av)->rbegin));
+    }
+    if (!plain || !korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* else via to_a and Array#zip's coercions */
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_zip(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
