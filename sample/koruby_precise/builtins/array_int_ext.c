@@ -247,7 +247,8 @@ static RESULT korb_m_int_bitref(CTX *c, korb_value *slots, korb_ref self, korb_s
         i = (rg->rbegin == KORB_NIL) ? 0 : (FIXNUM_P(rg->rbegin) ? FIX2LONG(rg->rbegin) : 0);   /* beginless ⇒ 0 */
         if (rg->rend != KORB_NIL && FIXNUM_P(rg->rend)) {
             korb_sword_t len = FIX2LONG(rg->rend) - i + (rg->exclude_end ? 0 : 1);
-            if (len > 0) mask_len = len;                                    /* reversed/empty ⇒ no upper mask */
+            if (len == 0 && rg->exclude_end) zero = true;                   /* i...i ⇒ 0 (5[0...0], -16[-66...-66]); 1..0 stays all bits */
+            else if (len > 0) mask_len = len;                               /* reversed ⇒ no upper mask */
         }                                                                  /* endless ⇒ no upper mask */
     } else {
         korb_value iv = KORB_SLICE_GET(a, 0);

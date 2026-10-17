@@ -554,6 +554,7 @@ static RESULT korb_block_to_proc(CTX *c, korb_value *slots, NODE *block, korb_va
 static RESULT korb_m_mod_autoload_relative(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* defined below */
 static RESULT korb_m_ary_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* array.c — for builtin Array subclass .new */
 static RESULT korb_m_str_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* string.c — for String.new(non-String source) */
+static RESULT korb_m_set_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* set.c — Set subclass .new */
 static RESULT korb_eval_run(CTX *c, korb_value *slots, NODE *ast, korb_value *cur, const char *fname, korb_value cref);   /* defined below */
 static const char *korb_recv_desc(CTX *c, korb_value *slots, korb_value v, char *buf, size_t bufsz);   /* fwd: "an instance of Foo" */
 static RESULT korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_val, const char *fname, int32_t line, korb_value cref);   /* defined below — for instance/class_eval(String) in set.c */
@@ -17047,14 +17048,10 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                     }
                     return RESULT_OK(slots[1]);
                 }
-                if (!uinit && base == KORB_C_SET && argc >= 1) {   /* Set subclass: populate from the enumerable */
-                    const korb_value src = korb_set_elems_of(slots[-(korb_sword_t)argc]);
-                    if (UNLIKELY(src == KORB_NIL)) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "value must be enumerable");
-                    slots[2] = src;
-                    RESULT sr = korb_set_from_array(c, slots + 3, KORB_REF_AT(&slots[2]));
-                    if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-                    slots[1] = sr.value;
-                    korb_klass_override_set(c, slots[1], slots[0]);   /* re-apply the subclass override to the populated set */
+                if (!uinit && base == KORB_C_SET && (argc >= 1 || block != NULL)) {   /* Set subclass: Set#initialize (its #add may be the subclass's) */
+                    RESULT ir = korb_m_set_initialize(c, slots + 2, KORB_REF_AT(&slots[1]),
+                                                      KORB_SLICE_MAKE(&slots[-(korb_sword_t)argc], argc), block, def_env, captured_self);
+                    KORB_NEW_INIT_CHECK(ir, block, def_env);
                     return RESULT_OK(slots[1]);
                 }
                 if (uinit) {

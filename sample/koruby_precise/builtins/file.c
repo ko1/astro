@@ -727,6 +727,10 @@ static RESULT korb_m_file_fnmatch(CTX *c, korb_value *slots, korb_ref self, korb
         if (UNLIKELY(!KORB_STRING_P(v)))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, i)));
     }
+    if (UNLIKELY(memchr(korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0))), '\0', VAL2STR(KORB_SLICE_GET(a, 0))->len) != NULL))   /* StringValueCStr */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string contains null byte");
+    if (UNLIKELY(memchr(korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 1))), '\0', VAL2STR(KORB_SLICE_GET(a, 1))->len) != NULL))   /* FilePathValue */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "path name contains null byte");
     long rf = 0;
     if (KORB_SLICE_LEN(a) >= 3) {                     /* the flags are NUM2INT: #to_int only */
         korb_value fv = KORB_SLICE_GET(a, 2);

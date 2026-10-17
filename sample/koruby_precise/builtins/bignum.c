@@ -190,7 +190,11 @@ RESULT korb_int_pow(CTX *c, korb_value *slots, korb_value base, korb_value expv,
     const int base_mag = korb_mp_cmpabs_ui(zb, 1);            /* <0: |base|=0, ==0: |base|=1, >0: |base|>=2 */
     if (base_mag <= 0) {                                  /* 0/1/-1 ** e is trivial even for a huge e */
         int res;
-        if (korb_mp_sgn(zb) == 0)      res = (expv == LONG2FIX(0)) ? 1 : 0;   /* 0**0 = 1, else 0 ** (e>0) = 0 */
+        if (korb_mp_sgn(zb) == 0) {                       /* 0**0 = 1, 0 ** (e>0) = 0, 0 ** (e<0) divides by zero */
+            const bool neg = FIXNUM_P(expv) ? FIX2LONG(expv) < 0 : (KORB_BIGNUM_P(expv) && korb_mp_sgn(VAL2BIG(expv)->z) < 0);
+            if (neg) { korb_mp_clear(zb); return korb_raise(c, slots, KORB_E_ZERODIV, line, "divided by 0"); }
+            res = (expv == LONG2FIX(0)) ? 1 : 0;
+        }
         else if (base_mag == 0 && korb_mp_sgn(zb) > 0) res = 1;   /* 1 ** e = 1 */
         else { bool even = FIXNUM_P(expv) ? (FIX2LONG(expv) % 2 == 0)   /* -1 ** e */
                                           : ({ korb_mp_t ze; korb_to_mpz(expv, ze); bool ev = korb_mp_even_p(ze); korb_mp_clear(ze); ev; });

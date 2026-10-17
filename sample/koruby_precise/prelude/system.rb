@@ -2166,7 +2166,14 @@ module Kernel
   def __trace_var_fire(name, value)
     hooks = $__traced_vars && $__traced_vars[name]
     return unless hooks
-    hooks.reverse_each { |cmd| cmd.is_a?(String) ? TOPLEVEL_BINDING.eval(cmd) : cmd.call(value) }
+    running = ($__trace_running ||= {})
+    return if running[name]                      # an assignment inside the hook does not fire it again (CRuby)
+    running[name] = true
+    begin
+      hooks.reverse_each { |cmd| cmd.is_a?(String) ? TOPLEVEL_BINDING.eval(cmd) : cmd.call(value) }
+    ensure
+      running.delete(name)
+    end
     nil
   end
   module_function :trace_var, :untrace_var, :__trace_var_fire

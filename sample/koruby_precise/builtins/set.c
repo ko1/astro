@@ -210,6 +210,9 @@ static RESULT korb_m_set_initialize(CTX *c, korb_value *slots, korb_ref self, ko
     CHECK(korb_set_other_elems(c, slots, KORB_SLICE_GET(a, 0), &src));
     if (UNLIKELY(src == KORB_NIL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "value must be enumerable");
     slots[0] = src;                                    /* root: the block below can allocate */
+    const uint32_t mid_add = korb_intern_lit(c->vm, "add", 3);
+    const struct korb_method *const am = korb_class_find_method(korb_dispatch_class(c, KORB_REF_GET(self)), mid_add, NULL);
+    const bool own_add = am != NULL && !(am->kind == KORB_METHOD_CFUNC && am->rfn == korb_m_set_add);   /* a subclass's #add is called (CRuby) */
     for (uint32_t i = 0; ; i++) {
         if (i >= VAL2ARY(slots[0])->len) break;
         slots[1] = korb_ary_ptr(VAL2ARY(slots[0]))[i];
@@ -217,6 +220,11 @@ static RESULT korb_m_set_initialize(CTX *c, korb_value *slots, korb_ref self, ko
             const RESULT br = korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, cself);
             if (UNLIKELY(br.state != KORB_NORMAL)) return br;
             slots[1] = br.value;
+        }
+        if (UNLIKELY(own_add)) {
+            slots[2] = KORB_REF_GET(self); slots[3] = slots[1];
+            CHECK(korb_send(c, slots + 4, mid_add, 0, 1));
+            continue;
         }
         const RESULT ar = korb_m_set_add(c, slots + 2, self, KORB_SLICE_MAKE(&slots[1], 1));
         if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
@@ -2280,6 +2288,11 @@ static RESULT korb_m_class_const_set(CTX *c, korb_value *slots, korb_ref self, k
     for (const char *p = cname + 1; *p; p++)              /* reject '=', '?', etc. after the first char */
         if (UNLIKELY(!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_' || (unsigned char)*p >= 0x80)))
             return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), cname, (uint32_t)strlen(cname));
+    if (UNLIKELY(KORB_CLASS_P(KORB_REF_GET(self)) && VAL2CLASS(KORB_REF_GET(self))->is_singleton)) {   /* a frozen object's singleton: the class itself is the receiver */
+        const korb_value att = korb_singleton_attached(c, KORB_REF_GET(self));
+        if (AROH_IS_GC_OBJECT(att) && (((const AroObjectHeader *)(uintptr_t)att)->flags & KORB_FL_FROZEN))
+            return korb_raise_frozen_at(c, slots, KORB_REF_GET(self), 0);
+    }
     { RESULT fr = korb_check_def_frozen(c, slots, KORB_REF_GET(self)); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* const_set on a frozen module → FrozenError */
     /* The warning below allocates, so keep BOTH the value and the owner in
      * scanned slots and re-read them afterwards (a bare korb_value goes stale). */
