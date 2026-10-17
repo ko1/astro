@@ -55,7 +55,9 @@
 - 性能: ruby-bench run 92 で AOT のマイクロ系 9 本が 9/30 より遅い（fib 28 → 71 ms、structaref 24 → 57、attr_accessor 26 → 59 ほか）。
   attr_accessor・structaref は 18d5470a（CC_SHARE を既定で切った）で、直接呼び出しの束縛が 1 キャッシュ 1 か所だったのが原因。
   2026-10-17 に 4 か所まで束縛するよう直し、sp4 で 61 → 26 ms・59 → 26 ms（nbody −9%、optcarrot −2%）。fib・send_rubyfunc_inline・
-  object-new・30k_variables・sudoku・throw は別の原因で、fib を二分探索中: trials/2026-10-18-micro-aot-regress。
+  object-new・30k_variables・sudoku・throw は別の原因。fib は速い（11.7 G 命令）・遅い（24.2 G）の二つの状態が中身と無関係な
+  ことで入れ替わる（同じ commit でも相対パスで渡すと遅い、別ディレクトリに置くと速い）。遅い側は korb_call_cached・
+  korb_dispatch_class・korb_klass_override_get が上位。速い側の経路は未特定: trials/2026-10-18-micro-aot-regress。
   同じ run で fluentd（yajl の拡張が見つからない）・lobsters（exit 139）・shipit の AOT 焼き（4800 s 打ち切り）が取れず、原因未確認。
 - GC: 世代別 backend の STRESS が HEAD で壊れている（2026-10-18 確認、weak subclasses の変更前でも同じ）。
   copy_gen は `BARUBY_GC_STRESS=64 BARUBY_GC_PURGE=1 ./koruby_precise -e 'p 1'` が minor_gc の process_object_young で SEGV、

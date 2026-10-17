@@ -198,7 +198,18 @@ class IO
   # the transcoding write path with the open options' invalid:/undef:/replace: (and
   # String#encode's exceptions when a conversion fails)
   private def __wencode(str, enc)
+    if (ac = Encoding::Converter.asciicompat_encoding(enc)) && ac.name.start_with?("stateless-")
+      # one econv per IO from the stateless twin: the shift state carries across writes, #close resets it
+      @__wconv ||= Encoding::Converter.__open(ac.name, enc.to_s, 0, Encoding::Converter.allocate)
+      s = @__ecopts ? str.encode(ac, **@__ecopts) : str.encode(ac)
+      return @__wconv.convert(s) if @__wconv
+    end
     @__ecopts ? str.encode(enc, **@__ecopts) : str.encode(enc)
+  end
+  private def __wfinish
+    w = @__wconv
+    @__wconv = nil
+    w ? w.finish : nil
   end
 
   # the read side of the same: the bytes came in `from`, the result is the internal encoding

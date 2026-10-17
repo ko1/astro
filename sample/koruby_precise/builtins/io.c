@@ -1034,6 +1034,8 @@ static RESULT korb_m_io_write(CTX *c, korb_value *slots, korb_ref self, korb_sli
     const bool xcode = wenc_idx >= 0;
     const char *const wenc = xcode ? korb_enc_name_of(c->vm, (uint32_t)wenc_idx) : NULL;
     const int nl = korb_io_write_newline(c, KORB_REF_GET(self), rep);
+    /* a stateful target keeps one converter across writes (CRuby's writeconv_asciicompat), so every string goes there */
+    const bool stateful = wenc && (strncasecmp(wenc, "ISO-2022-JP", 11) == 0 || strncasecmp(wenc, "CP5022", 6) == 0);
     size_t nb = 0;
     for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++) {
         korb_value v = KORB_SLICE_GET(a, i);
@@ -1046,10 +1048,10 @@ static RESULT korb_m_io_write(CTX *c, korb_value *slots, korb_ref self, korb_sli
             /* CRuby pivots every conversion through UTF-8, and an ASCII-8BIT
              * byte above 0x7F has no meaning there — hence the raise. */
             if (se == KORB_ENC_BINARY) CHECK(korb_io_check_ascii_only(c, slots + 1, v));
-            if (strcasecmp(korb_enc_name_of(c->vm, se), wenc) != 0) {
+            if (stateful || strcasecmp(korb_enc_name_of(c->vm, se), wenc) != 0) {
                 slots[1] = v; bool ok = false;
                 const bool ecopts = korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__ecopts", 9))) != KORB_NIL;
-                if (!ecopts) {
+                if (!ecopts && !stateful) {
                     const RESULT tr = korb_tc_convert(c, slots + 2, slots[1], korb_enc_name_of(c->vm, se), wenc, &ok);
                     if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
                     if (ok) v = tr.value;
@@ -1533,6 +1535,15 @@ static RESULT korb_m_io_close(CTX *c, korb_value *slots, korb_ref self, korb_sli
             /* A popen'd stream needs pclose so the child is reaped; keep its
                exit status for $? the way IO.popen's caller expects. */
             const korb_value pidv = korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__io_pid", 9)));
+            if (korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__wconv", 8))) != KORB_NIL) {
+                slots[0] = KORB_REF_GET(self);         /* the stateful converter's reset sequence ("\e(B") */
+                const RESULT fr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "__wfinish", 9), 0, 0);
+                if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
+                if (KORB_STRING_P(fr.value) && VAL2STR(fr.value)->len > 0) {
+                    slots[1] = fr.value; size_t fnb = 0;
+                    CHECK(korb_io_emit(c, slots + 2, slots[1], rep, &fnb));
+                }
+            }
             errno = 0;
             const bool epipe = !korb_io_flush_rep(rep) && errno == EPIPE;   /* pending bytes, reader gone */
             /* autoclose = false leaves the descriptor open for whoever else holds it */
