@@ -5,6 +5,17 @@
 
 
 
+## 未: test/ruby の残り（2026-10-17 に見送ったもの）
+- Time: 年が Bignum（`Time.new(2**64, 1)`）は TypeError。CRuby は 400 年周期で外挿する（test_time_tz 2 件、test_time の past/future/2038）。
+  `%s` の Bignum 秒、Rational の秒の 10 桁目以降（`Time.utc(…, "58.979…".to_r)` の `%N` が 0 埋め）、Marshal の壊れた月・offset。
+- Proc#hash: 同じブロックの別フレームの Proc が同じ hash（test_hash_uniqueness が 1/1000）。env がフレーム番地のハンドルで、
+  イテレーションごとに同じ番地になるため。実体化した env の object_id を混ぜるかを検討。
+- `method(:putc).parameters` が `[[:req, :obj]]`（CRuby は C 定義なので `[[:req]]`）。prelude の Ruby 定義に名前無し引数の印が無い。
+- `yielder([[:a, :b], Hash.ruby2_keywords_hash({})]) {|a, b, **| }` の自動 splat（bug 19759）。
+- test_proc の Proc#refined 系（master の新機能）、test_exception の SyntaxError#detailed_message 経由の表示・$DEBUG の errinfo、
+  NameError メッセージ中の NUL、130000 引数の eval の SystemStackError。
+- END ブロック中の NameError をファイル実行したとき error_highlight の抜粋が出ない。
+
 ## 見送り: -str が frozen な受け手を自分自身でプールに入れない (2026-10-17)
 CRuby は全文字列リテラルの中身をコンパイル時に fstring にするので、`-("x#{rand}".freeze)` は受け手そのものを返し、
 `-("lit".dup.freeze)` はリテラルの方を返す。koruby のプールは frozen リテラルだけなので、どちらか片方しか合わせられない。
@@ -99,6 +110,7 @@ CRuby の `$_` は `$~` と同じくメソッドのフレームごと。koruby �
 - korb_puts_one_to が変換の呼び出しの後で引数 `v` を根に戻していた（2cab5fb8 で修正、STRESS+PURGE で SEGV）。
   value_read_after_gc は局所変数だけを見るので検出しない。value_param.ql は README で「gate 外の実験」。
   全体に流すと 20 分以上かかり、件数・誤検出率は未計測。
+- 2 件目: korb_fire_method_added の definee が性能警告（ユーザの Warning.warn を呼びうる）をまたいでいた（2026-10-17 修正、STRESS で SEGV）。
 
 ## 未: `for x in obj` が obj.each を先に回し切ってから本体を回す (2026-10-15)
 - node_for は each を to_enum.to_a で配列にしてから回す。CRuby は each にブロックを渡すので、
