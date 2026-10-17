@@ -3767,6 +3767,20 @@ static RESULT korb_m_struct_class_members(CTX *c, korb_value *slots, korb_ref se
     return RESULT_OK(KORB_REF_GET(dst));
 }
 /* StructClass#keyword_init? — true / false (explicit) / nil (unspecified). */
+static void korb_fprint_class_tostr(CTX *c, FILE *fp, korb_value cls);   /* fwd */
+/* a keyword_init: true Struct class shows it: "Point(keyword_init: true)" (rb_struct_s_inspect) */
+static RESULT korb_m_struct_s_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)a;
+    char *buf = NULL; size_t sz = 0;
+    FILE *const ms = open_memstream(&buf, &sz);
+    if (!ms) { fprintf(stderr, "koruby_precise: open_memstream failed\n"); abort(); }
+    korb_fprint_class_tostr(c, ms, KORB_REF_GET(self));
+    if (KORB_CLASS_P(KORB_REF_GET(self)) && VAL2CLASS(KORB_REF_GET(self))->struct_kwinit == 1) fputs("(keyword_init: true)", ms);
+    fclose(ms);
+    const RESULT r = korb_str_new(c, slots, buf ? buf : "", (uint32_t)sz);
+    free(buf);
+    return r;
+}
 static RESULT korb_m_struct_keyword_init_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)c; (void)slots; (void)a;
     const uint8_t ki = VAL2CLASS(KORB_REF_GET(self))->struct_kwinit;
@@ -3898,9 +3912,13 @@ static RESULT korb_m_struct_each_pair(CTX *c, korb_value *slots, korb_ref self, 
     slots[1] = STRUCT_MEMBERS(self);
     const uint32_t n = VAL2ARY(slots[1])->len;
     for (uint32_t i = 0; i < n; i++) {
+        /* one [member, value] (CRuby's rb_assoc_new): |pair| sees the pair, |k, v| auto-splats it */
         const korb_value msym = korb_ary_ptr(VAL2ARY(slots[1]))[i];
-        korb_value argv[2] = { msym, korb_ivar_get(c, KORB_REF_GET(self), korb_member_ivar_sym(c->vm, msym)) };
-        RESULT r = korb_block_yield(c, slots + 2, block, def_env, argv, 2, cself);
+        slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 2));
+        CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), msym));
+        slots[3] = korb_ivar_get(c, KORB_REF_GET(self), korb_member_ivar_sym(c->vm, msym));
+        CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[2]), slots[3]));
+        RESULT r = korb_block_yield(c, slots + 3, block, def_env, &slots[2], 1, cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     }
     return RESULT_OK(KORB_REF_GET(self));
@@ -4087,7 +4105,10 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
         if (KORB_STRING_P(first)) {
             const KorbString *const ns = VAL2STR(first);
             bool valid = ns->len > 0 && korb_str_ptr(ns)[0] >= 'A' && korb_str_ptr(ns)[0] <= 'Z';
-            for (uint32_t k = 1; valid && k < ns->len; k++) { const char ch = korb_str_ptr(ns)[k]; if (!(isalnum((unsigned char)ch) || ch == '_')) valid = false; }
+            for (uint32_t k = 1; valid && k < ns->len; k++) {   /* a multibyte character is an identifier character too ("Résumé") */
+                const unsigned char ch = (unsigned char)korb_str_ptr(ns)[k];
+                if (!(isalnum(ch) || ch == '_' || ch >= 0x80)) valid = false;
+            }
             if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_NAME, 0, "identifier %.*s needs to be constant", (int)ns->len, korb_str_ptr(ns));
             name_id = korb_intern(vm, korb_str_ptr(ns), ns->len); has_name = true; mstart = 1;
         } else if (first == KORB_NIL) {
@@ -4113,6 +4134,7 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
             /* only keyword_init: is allowed; a plain Hash literal is a bad
              * member (TypeError), keyword syntax is a bad keyword. */
             const bool kw_syntax = (((const AroObjectHeader *)(uintptr_t)sym)->flags & KORB_FL_KWARGS) != 0;
+            if (!kw_syntax) return korb_raise_not_sym(c, slots, sym);   /* a positional Hash, even {} */
             for (uint32_t j = 0; j < h->len; j++)
                 if (korb_hash_pairs(h)[2 * j] != kw_sym) {
                     const korb_value bad = korb_hash_pairs(h)[2 * j];
@@ -4131,6 +4153,10 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
         if (KORB_STRING_P(sym)) sym = ID2SYM(korb_intern_enc(vm, korb_str_ptr(VAL2STR(sym)), VAL2STR(sym)->len, KORB_STR_ENC(sym)));
         if (UNLIKELY(!SYMBOL_P(sym)))                         /* member must be a Symbol/String */
             return korb_raise_not_sym(c, slots, KORB_SLICE_GET(a, i));
+        {   const char *const mn = korb_sym_name(vm, SYM2ID(sym)); const size_t ml = strlen(mn);
+            if (ml > 1 && mn[ml - 1] == '=' && mn[ml - 2] != '=' && mn[ml - 2] != '!' && mn[ml - 2] != '<' && mn[ml - 2] != '>')
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid struct member: %s", mn);   /* an attrset id (CRuby) */
+        }
         {   /* duplicate member → ArgumentError */
             const KorbArray *const mm = VAL2ARY(KORB_REF_GET(mem));
             for (uint32_t k = 0; k < mm->len; k++)
@@ -4145,8 +4171,10 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
         korb_value owner = VAL2CLASS(KORB_REF_GET(cls))->superclass;
         if (!KORB_CLASS_P(owner)) owner = korb_const_get(vm, korb_intern_lit(vm, "Struct", 6));
         slots[2] = KORB_CLASS_P(owner) ? owner : KORB_NIL;             /* root across the warning (it allocates) */
-        if (korb_const_index_owned(vm, name_id, slots[2]) != UINT32_MAX)
-            korb_warn_const_redef(c, slots + 3, name_id, slots[2]);    /* Struct.new("X") twice warns, like any reassignment */
+        if (korb_const_index_owned(vm, name_id, slots[2]) != UINT32_MAX) {   /* Struct.new("X") twice (CRuby's own wording) */
+            char qn[256]; korb_class_qname_into(c, slots[2], qn, sizeof qn);
+            korb_warn(c, slots + 3, "redefining constant %s::%s", qn, korb_sym_name(vm, name_id));
+        }
         korb_const_define_owned(c, name_id, KORB_REF_GET(cls), slots[2]);
     }
     ARO_STORE(c, VAL2CLASS(KORB_REF_GET(cls)), (korb_value *)(uintptr_t)&VAL2CLASS(KORB_REF_GET(cls))->members, KORB_REF_GET(mem));
@@ -4176,6 +4204,7 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
     slots[3] = UNWRAP(korb_obj_singleton(c, slots + 4, slots[2]));
     korb_class_def_cfn(c, slots[3], "members", korb_m_struct_class_members, 0);
     korb_class_def_cfn(c, slots[3], "keyword_init?", korb_m_struct_keyword_init_p, 0);
+    if (kwinit == 1) korb_class_def_cfn(c, slots[3], "inspect", korb_m_struct_s_inspect, 0);
     korb_class_def_cfn_blk(c, slots[3], "[]", korb_m_class_new_bracket, -1);   /* Rec[...] == Rec.new(...) */
     if (block != NULL) {                                      /* Struct.new(...) do ... end → class-body methods */
         slots[2] = KORB_REF_GET(cls);                       /* root the class as the block's self/cref */
@@ -9775,6 +9804,26 @@ korb_check_funcall_respond_to(CTX *c, korb_value *slots, korb_value *selfp, uint
     const RESULT r = korb_send_impl(c, slots + 3, rt_mid, 0, 2, NULL, NULL, NULL);
     *selfp = slots[0];                                   /* writeback: the dispatch may have moved it */
     return r.state == KORB_NORMAL && KORB_TRUTHY(r.value);
+}
+/* rb_check_funcall for an explicit conversion (Integer() / String() / Array()): an overridden #respond_to? decides,
+ * and a "yes" still needs the method itself, a #respond_to_missing?, or a user #method_missing (check_funcall_missing) */
+static bool
+korb_conv_check_funcall(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
+{
+    if (!korb_check_funcall_respond_to(c, slots, selfp, mid)) return false;
+    if (korb_responds_to(c, *selfp, mid)) return true;        /* the method table, not #respond_to? again */
+    const korb_value dcls = korb_dispatch_class(c, *selfp);
+    if (!KORB_CLASS_P(dcls)) return false;
+    korb_value rtm_def = KORB_NIL;
+    if (korb_find_method_c(c->vm, dcls, c->vm->mid_respond_to_missing, &rtm_def) != NULL &&
+        rtm_def != korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6))) {   /* a user #respond_to_missing? */
+        slots[0] = *selfp; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;
+        const RESULT r = korb_send_impl(c, slots + 3, c->vm->mid_respond_to_missing, 0, 2, NULL, NULL, NULL);
+        *selfp = slots[0];
+        if (r.state == KORB_NORMAL && KORB_TRUTHY(r.value)) return true;
+    }
+    const struct korb_method *const mm = korb_class_find_method(korb_dispatch_class(c, *selfp), c->vm->mid_method_missing, NULL);
+    return mm != NULL && !(mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing);
 }
 /* rb_check_funcall for the implicit-conversion protocols (#to_ary / #to_str /
  * #to_int …): call `mid` on *v when the object responds (an overridden
@@ -20426,7 +20475,9 @@ korb_fprint_user_inspect(CTX *c, korb_value *slots, FILE *fp, korb_value v)
     if (KORB_CLASS_P(v) ||                                       /* a class, or a builtin subclass's instance (Sexp < Array), */
         (!KORB_OBJECT_P(v) && AROH_IS_GC_OBJECT(v) && (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_KLASS))) {
         const struct korb_method *const m = korb_class_find_method(korb_dispatch_class(c, v), korb_intern_lit(c->vm, "inspect", 7), NULL);
-        if (m == NULL || (m->kind != KORB_METHOD_ISEQ && m->kind != KORB_METHOD_DM)) return false;   /* only when #inspect is Ruby-defined */
+        if (m == NULL || (m->kind != KORB_METHOD_ISEQ && m->kind != KORB_METHOD_DM &&
+                          !(m->kind == KORB_METHOD_CFUNC && m->rfn == korb_m_struct_s_inspect)))
+            return false;   /* only when #inspect is Ruby-defined (or a keyword_init Struct's) */
     } else if (!KORB_OBJECT_P(v) || VAL2OBJ(v)->klass == KORB_NIL) return false;
     slots[0] = v;                                                /* root across the dispatch; stays the object,
                                                                   * so a false return leaves the caller a live
@@ -24286,16 +24337,23 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
         INT_FAIL(KORB_E_TYPE, 0, "can't convert nil into Integer");
     if (KORB_OBJECT_P(a0)) {                               /* user object → #to_int, then #to_str, then #to_i (CRuby) */
         const char *const onm = korb_coerce_name(c, a0);   /* interned: the dispatches below may move a0 */
-        korb_value v = a0;
+        /* rb_check_funcall: an overridden #respond_to? answering false hides each conversion */
+        const bool ovr = korb_respond_to_overridden_p(c->vm, korb_dispatch_class(c, a0));
+        slots[0] = a0;
+        if (!ovr || korb_conv_check_funcall(c, slots + 1, &slots[0], korb_intern_lit(c->vm, "to_int", 6))) {
+        korb_value v = slots[0];
         /* a wrong-typed #to_int must not raise here: CRuby goes on to #to_str and
          * #to_i (Integer(obj) is 42 when #to_int gives "s" but #to_str gives "42") */
         RESULT ci = korb_coerce_to_int_x(c, slots, &v, false);   /* dispatches #to_int */
         if (UNLIKELY(ci.state != KORB_NORMAL)) return exc ? ci : RESULT_OK(KORB_NIL);
         if (ci.value == KORB_TRUE) return RESULT_OK(v);
         if (KORB_BIGNUM_P(v)) return RESULT_OK(v);          /* #to_int returned a Bignum (out of the index range) */
+        }
         slots[0] = KORB_SLICE_GET(args, 0);   /* re-read: #to_int dispatched, so `a0` is stale */
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
-        if (korb_responds_to_coerce(c, slots + 1, slots[0], to_str)) {   /* #to_str → parse as a String (honours base) */
+        if (ovr ? korb_conv_check_funcall(c, slots + 1, &slots[0], to_str)
+                : korb_responds_to_coerce(c, slots + 1, slots[0], to_str)) {   /* #to_str → parse as a String (honours base) */
+            slots[0] = KORB_SLICE_GET(args, 0);
             RESULT r = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return exc ? r : RESULT_OK(KORB_NIL);
             if (KORB_STRING_P(r.value)) {
@@ -24310,7 +24368,8 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
         }
         const uint32_t to_i = korb_intern_lit(c->vm, "to_i", 4);
         slots[0] = KORB_SLICE_GET(args, 0);
-        if (korb_responds_to_coerce(c, slots + 1, slots[0], to_i)) {   /* honors respond_to_missing? (proxies/mocks) */
+        if (ovr ? korb_conv_check_funcall(c, slots + 1, &slots[0], to_i)
+                : korb_responds_to_coerce(c, slots + 1, slots[0], to_i)) {   /* honors respond_to_missing? (proxies/mocks) */
             slots[0] = KORB_SLICE_GET(args, 0);                 /* re-root (coerce used slots+1 scratch) */
             RESULT r = korb_send_impl(c, slots + 1, to_i, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return exc ? r : RESULT_OK(KORB_NIL);
@@ -24395,8 +24454,9 @@ korb_bi_array(CTX *c, korb_value *slots, korb_slice args)
     slots[0] = a0;                                        /* root across to_ary/to_a dispatch + alloc */
     const uint32_t conv[2] = { korb_intern_lit(c->vm, "to_ary", 6), korb_intern_lit(c->vm, "to_a", 4) };
     const char *const cname[2] = { "to_ary", "to_a" };
+    const bool ovr = korb_respond_to_overridden_p(c->vm, korb_dispatch_class(c, a0));   /* rb_check_funcall: it decides */
     for (int k = 0; k < 2; k++) {                         /* CRuby: to_ary, then to_a; an Array result wins */
-        if (korb_responds_to(c, slots[0], conv[k])) {
+        if (ovr ? korb_conv_check_funcall(c, slots + 1, &slots[0], conv[k]) : korb_responds_to(c, slots[0], conv[k])) {
             slots[1] = slots[0];                          /* receiver */
             const char *const onm = korb_coerce_name(c, slots[0]);   /* the real class, as CRuby names it */
             const RESULT r = korb_send_impl(c, slots + 2, conv[k], 0, 0, NULL, NULL, NULL);
@@ -24444,7 +24504,11 @@ korb_bi_string(CTX *c, korb_value *slots, korb_slice args)
     const korb_value dcls0 = korb_dispatch_class(c, a0);
     const struct korb_method *const mm0 = KORB_CLASS_P(dcls0) ? korb_class_find_method(dcls0, c->vm->mid_method_missing, NULL) : NULL;
     const bool mm_default = mm0 == NULL || (mm0->kind == KORB_METHOD_CFUNC && mm0->rfn == korb_m_obj_method_missing);
-    if (!(mm_default && !korb_responds_to(c, a0, korb_intern_lit(c->vm, "to_str", 6)))) {
+    slots[0] = a0;
+    const bool ovr_rt = korb_respond_to_overridden_p(c->vm, dcls0);
+    if (ovr_rt ? korb_conv_check_funcall(c, slots + 1, &slots[0], korb_intern_lit(c->vm, "to_str", 6))
+               : !(mm_default && !korb_responds_to(c, a0, korb_intern_lit(c->vm, "to_str", 6)))) {
+        a0 = slots[0];
         /* CRuby's rb_String asks #to_str FIRST; only an object without one falls
          * through to #to_s (a #to_str that gives a non-String is an error). */
         korb_value sv = a0;
