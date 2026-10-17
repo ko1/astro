@@ -1663,7 +1663,7 @@ static RESULT korb_str_target_span(CTX *c, korb_value *slots, korb_ref self, kor
 static RESULT korb_m_str_aset(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     uint32_t na = KORB_SLICE_LEN(a);
-    if (UNLIKELY(na < 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
+    if (UNLIKELY(na < 2 || na > 3)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2..3)", na);
     korb_value idx = KORB_SLICE_GET(a, 0);
     korb_value len_v = (na == 3) ? KORB_SLICE_GET(a, 1) : KORB_NIL;
     /* Which comes first, locating the target or converting the replacement?
@@ -1798,6 +1798,12 @@ static RESULT korb_str_strip_bang(CTX *c, korb_value *slots, korb_ref self, korb
 static RESULT korb_m_str_strip_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { return korb_str_strip_bang(c, slots, self, a, 0); }
 static RESULT korb_m_str_lstrip_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_str_strip_bang(c, slots, self, a, 1); }
 static RESULT korb_m_str_rstrip_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_str_strip_bang(c, slots, self, a, 2); }
+/* a broken separator never matches (CRuby's chompped_length: is_broken_string(rs)) */
+static bool korb_str_broken_sep_p(CTX *c, korb_value *slots, korb_value sv) {
+    slots[0] = sv;
+    const RESULT r = korb_m_str_valid_encoding(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0));
+    return r.state == KORB_NORMAL && r.value == KORB_FALSE;
+}
 static RESULT korb_m_str_chomp_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     if (VAL2STR(KORB_REF_GET(self))->len == 0) return RESULT_OK(KORB_NIL);   /* empty → nil, before any sep check (CRuby) */
@@ -1822,8 +1828,11 @@ static RESULT korb_m_str_chomp_b(CTX *c, korb_value *slots, korb_ref self, korb_
         if (sep->len == 1 && korb_str_ptr(sep)[0] == '\n')   /* "\n" = universal: \r\n, \n, or \r */
             n -= korb_str_trailing_nl(c->vm, KORB_REF_GET(self));
         else if (sep->len == 0) { while (n >= 1 && korb_str_ptr(s)[n-1] == '\n') { if (n >= 2 && korb_str_ptr(s)[n-2] == '\r') n--; n--; } }
-        else if (n >= sep->len && memcmp(korb_str_ptr(s) + n - sep->len, korb_str_ptr(sep), sep->len) == 0) n -= sep->len;
+        else if (n >= sep->len && memcmp(korb_str_ptr(s) + n - sep->len, korb_str_ptr(sep), sep->len) == 0 &&
+                 korb_str_char_head_p(c->vm, KORB_REF_GET(self), n - sep->len) &&
+                 !korb_str_broken_sep_p(c, slots + 1, sv)) n -= sep->len;   /* not from inside a character, not a broken sep (CRuby) */
         if (n == s->len) return RESULT_OK(KORB_NIL);
+        KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* again: the separator's #to_str may have frozen it */
         s->len = n; korb_str_ptr(s)[n] = '\0';
         return RESULT_OK(KORB_REF_GET(self));
     }
@@ -1999,6 +2008,7 @@ static RESULT korb_str_delfix(CTX *c, korb_value *slots, korb_ref self, korb_sli
     }
     if (!in_place) return korb_str_slice_new(c, slots, self, bs, be - bs);
     if (!match) return RESULT_OK(KORB_NIL);
+    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* again: the argument's #to_str may have frozen it (CRuby's str_modify) */
     KorbString *m = VAL2STR(KORB_REF_GET(self));
     uint32_t nlen = be - bs;
     if (bs) memmove(korb_str_ptr(m), korb_str_ptr(m) + bs, nlen);
@@ -3302,8 +3312,10 @@ static RESULT korb_m_str_chomp(CTX *c, korb_value *slots, korb_ref self, korb_sl
         } else if (sep->len == 0) {                   /* "" → strip all trailing \n / \r\n */
             while (len >= 2 && korb_str_ptr(s)[len-2] == '\r' && korb_str_ptr(s)[len-1] == '\n') len -= 2;
             while (len >= 1 && korb_str_ptr(s)[len-1] == '\n') len -= 1;
-        } else if (len >= sep->len && memcmp(korb_str_ptr(s) + len - sep->len, korb_str_ptr(sep), sep->len) == 0) {
-            len -= sep->len;                          /* one trailing occurrence */
+        } else if (len >= sep->len && memcmp(korb_str_ptr(s) + len - sep->len, korb_str_ptr(sep), sep->len) == 0 &&
+                   korb_str_char_head_p(c->vm, KORB_REF_GET(self), len - sep->len) &&
+                   !korb_str_broken_sep_p(c, slots + 2, sv)) {
+            len -= sep->len;                          /* one trailing occurrence, not from inside a character (CRuby) */
         }
         return korb_str_slice_new(c, slots + 2, self, 0, len);   /* slots[0]=self, slots[1]=sep may be live */
     }

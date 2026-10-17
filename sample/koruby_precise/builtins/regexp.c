@@ -1590,7 +1590,9 @@ static RESULT korb_m_str_scan(CTX *c, korb_value *slots, korb_ref self, korb_sli
 }
 
 /* ---- String#gsub/sub with a Regexp (forward-declared for string.c) -------- */
-static void korb_re_expand_repl(CTX *c, struct korb_bb *const ms, const char *rep, uint32_t rn, const char *subj, uint32_t slen, const korb_re_match_t *m, korb_value re) {
+/* 0, or a \k<name> CRuby rejects: 1 = no such group (*bad_at / *bad_len name it), 2 = malformed */
+static int korb_re_expand_repl(CTX *c, struct korb_bb *const ms, const char *rep, uint32_t rn, const char *subj, uint32_t slen, const korb_re_match_t *m, korb_value re,
+                               uint32_t *const bad_at, uint32_t *const bad_len) {
     for (uint32_t i = 0; i < rn; i++) {
         if (rep[i] == '\\' && i + 1 < rn) {
             char nx = rep[i + 1];
@@ -1602,6 +1604,7 @@ static void korb_re_expand_repl(CTX *c, struct korb_bb *const ms, const char *re
             else if (nx == '\\') { korb_bb_putc(ms, '\\'); i++; continue; }
             else if (nx == 'k' && i + 2 < rn && rep[i + 2] == '<') {
                 uint32_t j = i + 3; while (j < rn && rep[j] != '>') j++;
+                if (j >= rn || j == i + 3) return 2;          /* "\k<" with no name / no closing '>' */
                 int gi = -1; korb_re_named_fn_t nf = (korb_re_named_fn_t)c->vm->re_named_fn;
                 if (nf && KORB_REGEXP_P(re)) { const KorbString *pat = VAL2STR(VAL2RE(re)->source); const uint32_t fl = VAL2RE(re)->flags;
                     /* A name may be on SEVERAL groups (one per alternative, as in
@@ -1613,12 +1616,14 @@ static void korb_re_expand_repl(CTX *c, struct korb_bb *const ms, const char *re
                         if (strlen(gn) != j - (i + 3) || memcmp(gn, rep + i + 3, j - (i + 3)) != 0) continue;
                         if (idx <= m->n_groups && m->starts[idx] >= 0) gi = idx;   /* participated */
                         else if (gi < 0) gi = idx; } }
-                if (gi >= 0 && gi <= m->n_groups && m->starts[gi] >= 0) korb_bb_put(ms, subj + m->starts[gi], (size_t)(m->ends[gi] - m->starts[gi]));
+                if (gi < 0) { *bad_at = i + 3; *bad_len = j - (i + 3); return 1; }   /* no group of that name (a String pattern has none) */
+                if (gi <= m->n_groups && m->starts[gi] >= 0) korb_bb_put(ms, subj + m->starts[gi], (size_t)(m->ends[gi] - m->starts[gi]));
                 i = j; continue;
             }
         }
         korb_bb_putc(ms, rep[i]);
     }
+    return 0;
 }
 /* korb_re_expand_repl for a UTF-16/32 replacement: `\\1` etc. are code units,
  * not bytes.  (\\k<name> is not expanded here.) */
@@ -1774,7 +1779,17 @@ RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, 
             bool rbe = false;
             const uint32_t runit = UNLIKELY(senc >= KORB_ENC_OTHER_MIN) ? korb_re_enc_unit(c->vm, senc, &rbe) : 0;
             if (UNLIKELY(runit)) korb_re_expand_repl_wide(ms, rep, rn, src, sn, &m, runit, rbe);
-            else korb_re_expand_repl(c, ms, rep, rn, src, sn, &m, slots[1]);
+            else {
+                uint32_t bad_at = 0, bad_len = 0;
+                const int bad = korb_re_expand_repl(c, ms, rep, rn, src, sn, &m, slots[1], &bad_at, &bad_len);
+                if (UNLIKELY(bad != 0)) {
+                    char nm[256]; const uint32_t nl = bad_len < sizeof nm - 1 ? bad_len : (uint32_t)sizeof nm - 1;
+                    if (bad == 1) memcpy(nm, rep + bad_at, nl);
+                    free(src); free(rep); korb_bb_free(ms);
+                    if (bad == 2) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "invalid group name reference format");
+                    return korb_raise(c, slots, KORB_E_INDEX, 0, "undefined group name reference: %.*s", (int)nl, nm);
+                }
+            }
         }
         replaced = true;
         if (me0 > ms0) off = me0;
