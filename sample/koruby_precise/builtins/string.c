@@ -3114,10 +3114,26 @@ static bool korb_to_r_digits(const char *const d, const uint32_t len, uint32_t *
     }
     return any;
 }
-/* An unsigned decimal [digits][.digits][e[sign]digits] as num/den (rational.c read_num). */
-static bool korb_to_r_decimal(const char *const d, const uint32_t len, uint32_t *const pi, korb_mp_ptr num, korb_mp_ptr den) {
+/* A decimal exponent as rational.c sees it; saturates far beyond Fixnum, where parse_rat gives up. */
+typedef __int128 korb_exp10_t;
+#define KORB_EXP10_SAT ((korb_exp10_t)1 << 100)
+static inline void korb_exp10_digit(korb_exp10_t *const x, const int d) { if (*x < KORB_EXP10_SAT) *x = *x * 10 + d; }
+enum { KORB_EXP10_OK, KORB_EXP10_ZERO, KORB_EXP10_INF, KORB_EXP10_BIG };
+/* parse_rat's num * 10**x: beyond Fixnum it is a Float (0.0 / Infinity); else Integer#**'s size limit. */
+static int korb_apply_exp10(const korb_exp10_t x, korb_mp_ptr num, korb_mp_ptr den) {
+    if (x == 0) return KORB_EXP10_OK;
+    const korb_exp10_t ax = x < 0 ? -x : x;
+    if (ax > (korb_exp10_t)FIXNUM_MAX) return x > 0 ? KORB_EXP10_INF : KORB_EXP10_ZERO;
+    if (ax * 4 > ((korb_exp10_t)1 << 30)) return KORB_EXP10_BIG;   /* korb_int_pow's limit for 10**n */
+    korb_mp_t p; korb_mp_init(p); korb_mp_ui_pow_ui(p, 10, (unsigned long)ax);
+    if (x > 0) korb_mp_mul(num, num, p); else korb_mp_mul(den, den, p);
+    korb_mp_clear(p);
+    return KORB_EXP10_OK;
+}
+/* An unsigned decimal [digits][.digits][e[sign]digits | r] as num/den * 10**exp (rational.c read_num). */
+static bool korb_to_r_decimal(const char *const d, const uint32_t len, uint32_t *const pi, korb_mp_ptr num, korb_mp_ptr den, korb_exp10_t *const exp) {
     uint32_t i = *pi;
-    korb_mp_set_ui(num, 0); korb_mp_set_ui(den, 1);
+    korb_mp_set_ui(num, 0); korb_mp_set_ui(den, 1); *exp = 0;
     bool any = korb_to_r_digits(d, len, &i, num, NULL);
     if (i + 1 < len && d[i] == '.' && isdigit((unsigned char)d[i + 1])) {   /* "5." stops at the dot */
         i++;
@@ -3126,19 +3142,18 @@ static bool korb_to_r_decimal(const char *const d, const uint32_t len, uint32_t 
         korb_mp_t p; korb_mp_init(p); korb_mp_ui_pow_ui(p, 10, nf); korb_mp_mul(den, den, p); korb_mp_clear(p);
     }
     if (!any) return false;
-    if (i < len && (d[i] == 'e' || d[i] == 'E')) {
+    if (i < len && (d[i] == 'r' || d[i] == 'R')) i++;
+    else if (i < len && (d[i] == 'e' || d[i] == 'E')) {
         uint32_t j = i + 1; bool eneg = false;
         if (j < len && (d[j] == '+' || d[j] == '-')) { eneg = d[j] == '-'; j++; }
         if (j < len && isdigit((unsigned char)d[j])) {
-            unsigned long e = 0;
+            korb_exp10_t e = 0;
             while (j < len && isdigit((unsigned char)d[j])) {
-                if (e < 100000000ul) e = e * 10 + (unsigned long)(d[j] - '0');
+                korb_exp10_digit(&e, d[j] - '0');
                 j++;
                 if (j + 1 < len && d[j] == '_' && isdigit((unsigned char)d[j + 1])) j++;
             }
-            korb_mp_t p; korb_mp_init(p); korb_mp_ui_pow_ui(p, 10, e);
-            if (eneg) korb_mp_mul(den, den, p); else korb_mp_mul(num, num, p);
-            korb_mp_clear(p);
+            *exp = eneg ? -e : e;
             i = j;
         }
     }
@@ -3155,12 +3170,21 @@ static RESULT korb_m_str_to_r(CTX *c, korb_value *slots, korb_ref self, korb_sli
     bool neg = false;
     if (i < len && (d[i] == '+' || d[i] == '-')) { neg = d[i] == '-'; i++; }
     korb_mp_t n1, d1; korb_mp_init(n1); korb_mp_init(d1);
-    if (!korb_to_r_decimal(d, len, &i, n1, d1)) { korb_mp_clear(n1); korb_mp_clear(d1); return korb_rat_new(c, slots, 0, 1); }
+    korb_exp10_t x;
+    if (!korb_to_r_decimal(d, len, &i, n1, d1, &x)) { korb_mp_clear(n1); korb_mp_clear(d1); return korb_rat_new(c, slots, 0, 1); }
     if (i < len && d[i] == '/') {                            /* a denominator: itself a decimal (1/2.5, 1/3e2) */
         uint32_t j = i + 1;
         korb_mp_t n2, d2; korb_mp_init(n2); korb_mp_init(d2);
-        if (korb_to_r_decimal(d, len, &j, n2, d2)) { korb_mp_mul(n1, n1, d2); korb_mp_mul(d1, d1, n2); }
+        korb_exp10_t x2;
+        if (korb_to_r_decimal(d, len, &j, n2, d2, &x2)) { korb_mp_mul(n1, n1, d2); korb_mp_mul(d1, d1, n2); x -= x2; }
         korb_mp_clear(n2); korb_mp_clear(d2);
+    }
+    const int ek = korb_mp_sgn(d1) == 0 ? KORB_EXP10_OK : korb_apply_exp10(x, n1, d1);
+    if (UNLIKELY(ek != KORB_EXP10_OK)) {
+        korb_mp_clear(n1); korb_mp_clear(d1);
+        if (ek == KORB_EXP10_ZERO) return korb_float_new(c, slots, neg ? -0.0 : 0.0);   /* CRuby answers a Float here */
+        if (ek == KORB_EXP10_INF) return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, "Infinity");
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");
     }
     if (neg) korb_mp_neg(n1, n1);
     /* no GC above: the parse only touched libc memory; korb_rat_new_v reduces and raises on a zero denominator */

@@ -23319,8 +23319,8 @@ static uint32_t korb_rat_digits(const char *restrict *const sp, const char *cons
     *sp = s;
     return k;
 }
-/* One Rational() operand "[digits][.digits][e[+-]digits]" as mantissa digits + power of ten. */
-static bool korb_rat_decimal(const char *restrict *const sp, const char *const e, char *restrict dst, uint32_t *restrict dn, long *restrict exp10) {
+/* One Rational() operand "[digits][.digits][e[+-]digits | r]" as mantissa digits + power of ten. */
+static bool korb_rat_decimal(const char *restrict *const sp, const char *const e, char *restrict dst, uint32_t *restrict dn, korb_exp10_t *restrict exp10) {
     const char *s = *sp;
     const uint32_t ni = korb_rat_digits(&s, e, dst, dn);
     uint32_t nf = 0;
@@ -23330,25 +23330,26 @@ static bool korb_rat_decimal(const char *restrict *const sp, const char *const e
         if (nf == 0 && s < e && *s != 'r' && *s != 'R') return false;   /* "5." only at the end */
     }
     if (ni + nf == 0) return false;
-    long x = 0;
-    if (s < e && (*s == 'e' || *s == 'E')) {
+    korb_exp10_t x = 0;
+    if (s < e && (*s == 'r' || *s == 'R')) s++;
+    else if (s < e && (*s == 'e' || *s == 'E')) {
         s++;
         bool neg = false;
         if (s < e && (*s == '+' || *s == '-')) neg = *s++ == '-';
         if (s >= e || !isdigit((unsigned char)*s)) return false;
-        while (s < e && isdigit((unsigned char)*s)) {       /* saturates: the caller rejects a huge one */
-            if (x < 10000000) x = x * 10 + (*s - '0');
+        while (s < e && isdigit((unsigned char)*s)) {
+            korb_exp10_digit(&x, *s - '0');
             s++;
             if (s + 1 < e && *s == '_' && isdigit((unsigned char)s[1])) s++;
         }
         if (neg) x = -x;
     }
-    *exp10 = x - (long)nf;
+    *exp10 = x - nf;
     *sp = s;
     return true;
 }
-/* CRuby's strict Rational(String): [sign] decimal [/ decimal] [r], blanks around.
- * 1 = parsed, 0 = invalid, -1 = zero denominator. */
+/* CRuby's strict Rational(String): [sign] decimal [/ decimal], blanks around.
+ * 1 = parsed (a vanishing exponent reads as 0), 0 = invalid, -1 = zero denominator, -KORB_EXP10_INF/BIG. */
 static int korb_str_to_mpq(const char *b, const char *e, korb_mq_t out) {
     while (b < e && isspace((unsigned char)*b)) b++;
     while (e > b && isspace((unsigned char)e[-1])) e--;
@@ -23357,43 +23358,53 @@ static int korb_str_to_mpq(const char *b, const char *e, korb_mq_t out) {
     const size_t cap = (size_t)(e - b) + 2;
     char *const nb = malloc(cap), *const db = malloc(cap);
     if (!nb || !db) abort();
-    uint32_t nn = 0, dn = 0; long nx = 0, dx = 0;
+    uint32_t nn = 0, dn = 0; korb_exp10_t nx = 0, dx = 0;
     int st = 0;
     if (!korb_rat_decimal(&b, e, nb, &nn, &nx)) goto done;
     if (b < e && *b == '/') { b++; if (!korb_rat_decimal(&b, e, db, &dn, &dx)) goto done; }
     else { db[dn++] = '1'; }
-    if (b < e && (*b == 'r' || *b == 'R')) b++;
-    if (b != e || nx - dx > 100000 || dx - nx > 100000) goto done;
+    if (b != e) goto done;
     nb[nn] = 0; db[dn] = 0;
-    korb_mp_t zn, zd, p;
-    korb_mp_init_set_str(zn, nb, 10); korb_mp_init_set_str(zd, db, 10); korb_mp_init(p);
+    korb_mp_t zn, zd;
+    korb_mp_init_set_str(zn, nb, 10); korb_mp_init_set_str(zd, db, 10);
     if (korb_mp_sgn(zd) == 0) { st = -1; }
     else {
-        const long x = nx - dx;
-        korb_mp_ui_pow_ui(p, 10, (unsigned long)(x < 0 ? -x : x));
-        if (x > 0) korb_mp_mul(zn, zn, p); else if (x < 0) korb_mp_mul(zd, zd, p);
-        if (neg) korb_mp_neg(zn, zn);
-        korb_mq_set_num(out, zn); korb_mq_set_den(out, zd); korb_mq_canonicalize(out);
-        st = 1;
+        const int ek = korb_apply_exp10(nx - dx, zn, zd);
+        if (ek == KORB_EXP10_ZERO) { korb_mp_set_ui(zn, 0); korb_mp_set_ui(zd, 1); }
+        if (ek == KORB_EXP10_OK || ek == KORB_EXP10_ZERO) {
+            if (neg) korb_mp_neg(zn, zn);
+            korb_mq_set_num(out, zn); korb_mq_set_den(out, zd); korb_mq_canonicalize(out);
+        }
+        st = ek == KORB_EXP10_OK || ek == KORB_EXP10_ZERO ? 1 : -ek;
     }
-    korb_mp_clear(zn); korb_mp_clear(zd); korb_mp_clear(p);
+    korb_mp_clear(zn); korb_mp_clear(zd);
 done:
     free(nb); free(db);
     return st;
 }
-static bool korb_arg_to_mpq(korb_value v, korb_mq_t out) {
-    if (FIXNUM_P(v)) { korb_mq_set_si(out, (long long)FIX2LONG(v), 1); return true; }
-    if (KORB_BIGNUM_P(v)) { korb_mp_t z; korb_to_mpz(v, z); korb_mq_set_z(out, z); korb_mp_clear(z); return true; }
+/* 1 = converted; 0 = not convertible; < 0 = a FloatDomainError / "exponent is too large" (korb_rat_arg_raise). */
+static int korb_arg_to_mpq(korb_value v, korb_mq_t out) {
+    if (FIXNUM_P(v)) { korb_mq_set_si(out, (long long)FIX2LONG(v), 1); return 1; }
+    if (KORB_BIGNUM_P(v)) { korb_mp_t z; korb_to_mpz(v, z); korb_mq_set_z(out, z); korb_mp_clear(z); return 1; }
     if (KORB_RATIONAL_P(v)) { korb_mp_t zn, zd; korb_to_mpz(VAL2RAT(v)->num, zn); korb_to_mpz(VAL2RAT(v)->den, zd);
-                              korb_mq_set_num(out, zn); korb_mq_set_den(out, zd); korb_mp_clear(zn); korb_mp_clear(zd); korb_mq_canonicalize(out); return true; }
-    if (KORB_FLOAT_P(v)) { double d = korb_float_val(v); if (!isfinite(d)) return false; korb_mq_set_d(out, d); return true; }
+                              korb_mq_set_num(out, zn); korb_mq_set_den(out, zd); korb_mp_clear(zn); korb_mp_clear(zd); korb_mq_canonicalize(out); return 1; }
+    if (KORB_FLOAT_P(v)) {
+        const double d = korb_float_val(v);
+        if (!isfinite(d)) return isnan(d) ? -10 : d < 0 ? -12 : -11;
+        korb_mq_set_d(out, d); return 1;
+    }
     if (KORB_STRING_P(v)) {
         const KorbString *const s = VAL2STR(v);
         const char *const d = korb_str_ptr(s);
-        if (memchr(d, 0, s->len)) return false;
-        return korb_str_to_mpq(d, d + s->len, out) == 1;
+        if (memchr(d, 0, s->len)) return 0;
+        const int st = korb_str_to_mpq(d, d + s->len, out);
+        return st == -KORB_EXP10_INF || st == -KORB_EXP10_BIG ? st : st == 1;
     }
-    return false;
+    return 0;
+}
+static RESULT korb_rat_arg_raise(CTX *c, korb_value *slots, const int st) {
+    if (st == -KORB_EXP10_BIG) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");
+    return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, "%s", st == -10 ? "NaN" : st == -12 ? "-Infinity" : "Infinity");
 }
 static RESULT
 korb_bi_rational(CTX *c, korb_value *slots, korb_slice args)
@@ -23424,10 +23435,12 @@ korb_bi_rational(CTX *c, korb_value *slots, korb_slice args)
         return korb_rat_new_v(c, slots, nv, n >= 2 ? KORB_SLICE_GET(args, 1) : LONG2FIX(1));
     {
         korb_mq_t q0, q1; korb_mq_init(q0);
-        if (!korb_arg_to_mpq(nv, q0)) { korb_mq_clear(q0); goto bad; }
+        const int s0 = korb_arg_to_mpq(nv, q0);
+        if (s0 != 1) { korb_mq_clear(q0); if (s0 == 0) goto bad; goto domain; }
         if (n >= 2) {
             korb_mq_init(q1);
-            if (!korb_arg_to_mpq(KORB_SLICE_GET(args, 1), q1)) { korb_mq_clear(q0); korb_mq_clear(q1); goto bad; }
+            const int s1 = korb_arg_to_mpq(KORB_SLICE_GET(args, 1), q1);
+            if (s1 != 1) { korb_mq_clear(q0); korb_mq_clear(q1); if (s1 == 0) goto bad; goto domain; }
             if (korb_mq_sgn(q1) == 0) { korb_mq_clear(q0); korb_mq_clear(q1); return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0"); }
             korb_mq_div(q0, q0, q1); korb_mq_clear(q1);
         }
@@ -23436,6 +23449,19 @@ korb_bi_rational(CTX *c, korb_value *slots, korb_slice args)
         slots[1] = UNWRAP(korb_big_from_mpz(c, slots + 1, korb_mq_denref(q0))); /* den */
         korb_mq_clear(q0);
         return korb_rat_new_v(c, slots + 2, slots[0], slots[1]);
+    }
+domain: {
+        /* a Float operand always raises; a String's Infinity is nil under exception: false */
+        int st = 0;
+        for (uint32_t i = 0; i < n && i < 2 && st == 0; i++) {
+            korb_mq_t q; korb_mq_init(q);
+            const int si = korb_arg_to_mpq(KORB_SLICE_GET(args, i), q);
+            korb_mq_clear(q);
+            if (si < 0) st = si;
+            else if (si == 0) goto bad;
+        }
+        if (!exc && st == -KORB_EXP10_INF) return RESULT_OK(KORB_NIL);
+        return korb_rat_arg_raise(c, slots, st);
     }
 bad:
     /* Rational(Complex) — CRuby routes the one-argument form through #to_r, so a
