@@ -461,7 +461,7 @@ module Marshal
 
   def self._write_enc(enc, out, st)
     if enc[0] == :E
-      _symdump(:E, out, st); _dump(enc[1], out, st)
+      _symdump(:E, out, st); _dump0(enc[1], out, st)   # the encoding marker costs no depth (CRuby's w_encoding)
     else
       _symdump(:encoding, out, st)
       # the name is an object of the stream: one per encoding, a repeat links (CRuby)
@@ -566,6 +566,9 @@ module Marshal
     end
     from_io = false
     io = nil
+    unless data.is_a?(String) || data.respond_to?(:to_str) || (data.respond_to?(:read) && data.respond_to?(:getc))
+      raise TypeError, "instance of IO needed"
+    end
     if data.respond_to?(:read) && !data.is_a?(String)
       from_io = true
       data.binmode if data.respond_to?(:binmode)   # CRuby switches the stream to bytes first
@@ -888,6 +891,7 @@ module Marshal
           uiv << [name, val] if name.to_s.start_with?("@")
           data.instance_variable_set(name, val) rescue nil   # :offset / :zone have no '@'
         end
+        raise TypeError, "class #{cls} needs to have method '_load'" unless _const(cls).respond_to?(:_load, true)
         obj = _const(cls).__send__(:_load, data)
         if Time === obj && Integer === nano_num && Integer === nano_den && nano_den > 0
           t2 = Time.at(obj.to_i, obj.usec * 1000 + Rational(nano_num, nano_den), :nsec)   # exact, below one ns too
@@ -933,6 +937,7 @@ module Marshal
         st[:nocb][obj] = true                            # ivar-wrapped _load result: link is silent
         return obj
       end
+      st[:ivar_regexp] = true if st[:s].getbyte(st[:i]) == 0x2f   # its encoding ivar follows
       v = _read0(st)                                     # transparent: caller's proc sees the object
       ni = _rlong(st)
       ni.times do
@@ -958,6 +963,9 @@ module Marshal
           (tgt.force_encoding(val) rescue nil) if tgt.respond_to?(:force_encoding)
           next
         end
+        if Module === v                                 # CRuby: a class/module's own ivars are never overwritten by data
+          raise TypeError, "can't override instance variable of #{v.is_a?(Class) ? 'class' : 'module'} '#{v.name}'"
+        end
         begin
           v.instance_variable_set(name, val)
         rescue FrozenError
@@ -968,6 +976,8 @@ module Marshal
       v
     when 0x2f                                            # '/' Regexp
       src = _bytes(st, _rlong(st)).force_encoding(Encoding::BINARY)   # no :E / :encoding ivar → ASCII-8BIT, whatever the input's encoding
+      # no encoding ivar: a 1.8 dump — an odd backslash before an escape 1.8 did not have is dropped (CRuby's r_object)
+      src = src.gsub(/(\\+)([ghijklmopquyEFHIJKLNOPQRSTUVXY])/n) { $1.size.odd? ? $1[0...-1] + $2 : $1 + $2 } unless st.delete(:ivar_regexp)
       opt = _byte(st)
       _reg(st, Regexp.new(src, opt))
     when 0x43                                            # 'C' subclass wrapper
@@ -1058,7 +1068,9 @@ module Marshal
       idx = st[:objs].size; st[:objs] << nil
       cls = _read0(st)
       data = _bytes(st, _rlong(st))
-      obj = _const(cls).__send__(:_load, data)
+      k = _const(cls)
+      raise TypeError, "class #{cls} needs to have method '_load'" unless k.respond_to?(:_load, true)
+      obj = k.__send__(:_load, data)
       st[:nocb][obj] = true                              # a link to a _load-built object is silent
       st[:objs][idx] = obj
     when 0x53                                            # 'S' Struct
@@ -1066,15 +1078,29 @@ module Marshal
       cls = _read0(st)
       n = _rlong(st)
       k = _const(cls)
+      raise TypeError, "struct #{cls} not compatible (struct size differs)" if k.is_a?(Class) && k <= Range   # a T_STRUCT in CRuby, with no members to match
+      raise TypeError, "class #{cls} not a struct" unless k.is_a?(Class) && (k < Struct || k < Data)
+      raise TypeError, "struct #{cls} not compatible (struct size differs)" if k.members.size != n
+      expected = k.members
       unless k.respond_to?(:members) && k.ancestors.include?(Data)
         # registered before its members, so one referring back to it finds it
         o = st[:objs][idx] = k.allocate
         st[:partial][o] = true
-        _elems(st, n, 2) { nm = _read0(st); v = _read(st); (o[nm] = v) rescue nil }
+        j = 0
+        _elems(st, n, 2) do
+          nm = _read0(st)
+          raise TypeError, "struct #{cls} not compatible (:#{nm} for :#{expected[j]})" unless nm == expected[j]
+          j += 1
+          v = _read(st); (o[nm] = v) rescue nil
+        end
         return o
       end
       names = []; vals = []
-      _elems(st, n, 2) { names << _read0(st); vals << _read(st) }
+      _elems(st, n, 2) do
+        nm = _read0(st)
+        raise TypeError, "struct #{cls} not compatible (:#{nm} for :#{expected[names.size]})" unless nm == expected[names.size]
+        names << nm; vals << _read(st)
+      end
       # CRuby fills the members directly — a user-defined #initialize must NOT
       # run.  Data has no member writer, so it goes through .new (kwargs).
       o = if k.respond_to?(:members) && k.ancestors.include?(Data)
@@ -1087,6 +1113,10 @@ module Marshal
       idx = st[:objs].size; st[:objs] << nil
       cls = _read0(st)
       data = _read(st)
+      if cls == :Rational || cls == :Complex
+        raise TypeError, "wrong argument type #{data.class} (expected Array)" unless Array === data
+        raise ArgumentError, "marshaled #{cls.to_s.downcase} must have an array whose length is 2 but #{data.size}" unless data.size == 2
+      end
       obj = case cls
             when :Rational then Rational(data[0], data[1])
             when :Complex  then Complex(data[0], data[1])
@@ -1096,7 +1126,8 @@ module Marshal
               # CRuby calls it with rb_funcall, which ignores visibility —
               # OpenStruct#marshal_load is private, so a public-only probe
               # silently built an empty object.
-              o.__send__(:marshal_load, data) if _responds?(o, :marshal_load, true)
+              raise TypeError, "instance of #{cls} needs to have method 'marshal_load'" unless _responds?(o, :marshal_load, true)
+              o.__send__(:marshal_load, data)
               o
             end
       st[:nocb][obj] = true                              # ditto for marshal_load-built objects
