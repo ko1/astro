@@ -15,6 +15,10 @@
 - test_proc の Proc#refined 系（master の新機能）、test_exception の SyntaxError#detailed_message 経由の表示・$DEBUG の errinfo、
   NameError メッセージ中の NUL、130000 引数の eval の SystemStackError。
 - END ブロック中の NameError をファイル実行したとき error_highlight の抜粋が出ない。
+- refine の中の `public :m`（継承した private メソッドの可視性だけを変える）は CRuby では ZSUPER エントリで、呼ぶたびに
+  元のクラス側を引き直す。koruby は定義をその時点で写すだけなので、後から親で再定義・prepend・remove した変化に追従しない
+  （test_refinement の *_zsuper_refinement_method_* 13 件）。可視性コピー（vis_clone）の refresh も refinement には届かない。
+- ARGF: dup した ARGF とのストリーム共有、rewind / `$.=` と lineno の相互作用、ARGF への puts / print（inplace）。
 
 ## 見送り: -str が frozen な受け手を自分自身でプールに入れない (2026-10-17)
 CRuby は全文字列リテラルの中身をコンパイル時に fstring にするので、`-("x#{rand}".freeze)` は受け手そのものを返し、

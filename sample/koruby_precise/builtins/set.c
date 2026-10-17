@@ -1021,6 +1021,10 @@ static RESULT korb_set_visibility1(CTX *c, korb_value *slots, korb_value selfv, 
      * visibility, keeping the original owner so `super` still resolves above it. */
     korb_value adef = KORB_NIL;
     const struct korb_method *src = korb_class_find_method(selfv, mid, &adef);
+    if (src == NULL && UNLIKELY(c->vm->refinements_active)) {   /* `refine C do public :m end`: m from C's ancestry (CRuby's zsuper entry) */
+        const korb_value tgt = korb_refinement_target(c->vm, selfv);
+        if (KORB_CLASS_P(tgt)) src = korb_class_find_method(tgt, mid, &adef);
+    }
     if (src == NULL) {
         /* a Kernel-level method (they all live on Kernel after boot), an Object
          * instance method, or a top-level def in the global function table:
