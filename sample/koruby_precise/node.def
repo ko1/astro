@@ -2227,7 +2227,14 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
         for (korb_value o = KORB_CLASS_P(c->eval_cref) ? VAL2CLASS(c->eval_cref)->enclosing : KORB_NIL;
              eidx == UINT32_MAX && KORB_CLASS_P(o); o = VAL2CLASS(o)->enclosing)
             eidx = korb_const_index_owned(vm, name_sym, o);
-        if (eidx != UINT32_MAX) return RESULT_OK(vm->const_vals[eidx]);
+        if (eidx != UINT32_MAX) {
+            if (UNLIKELY(vm->deprconst_cnt != 0) && korb_const_deprecated_p(vm, vm->const_owners[eidx], name_sym)) {   /* `c.class_eval "FOO"` */
+                slots[0] = vm->const_vals[eidx];
+                korb_const_deprecated_warn(c, slots + 1, vm->const_owners[eidx], name_sym);
+                return RESULT_OK(slots[0]);
+            }
+            return RESULT_OK(vm->const_vals[eidx]);
+        }
     }
     uint32_t idx;
     korb_value miss_cref = KORB_NIL;                       /* the cref a miss must report / hand const_missing */
@@ -2437,6 +2444,11 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
             nr.value = slots[0];
         }
         return nr;
+    }
+    if (UNLIKELY(vm->deprconst_cnt != 0) && korb_const_deprecated_p(vm, vm->const_owners[idx], name_sym)) {   /* warns every time: not cached */
+        slots[0] = vm->const_vals[idx];
+        korb_const_deprecated_warn(c, slots + 1, vm->const_owners[idx], name_sym);
+        return RESULT_OK(slots[0]);
     }
     if (LIKELY(c->eval_cref == KORB_NIL && self_off == INT32_MIN)) {   /* eval-scoped answers are context-dependent */
         cache->idx_plus1 = idx + 1;

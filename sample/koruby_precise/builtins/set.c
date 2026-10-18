@@ -1151,7 +1151,10 @@ static RESULT korb_m_module_function(CTX *c, korb_value *slots, korb_ref self, k
         return korb_raise(c, slots, KORB_E_TYPE, 0, "module_function must be called for modules");
     const uint32_t argc = KORB_SLICE_LEN(a);
     if (argc == 0) {
-        slots[0] = mod;
+        {   const korb_value *const fb = korb_link_base(c, a.p + KORB_FLINK_OFF);   /* called from a method's body */
+            if (fb != NULL && (korb_id_get(fb) & 7u) == KORB_FID_METHOD)
+                korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "calling module_function without arguments inside a method may not have the intended effect"); }
+        slots[0] = KORB_REF_GET(self);
         (void)UNWRAP(korb_obj_singleton(c, slots + 1, slots[0]));   /* create the singleton now so the (slots-less) def path can copy into it without allocating */
         VAL2CLASS(slots[0])->cur_visibility = 3;
         return RESULT_OK(KORB_NIL);
@@ -1192,8 +1195,10 @@ static RESULT korb_m_module_function(CTX *c, korb_value *slots, korb_ref self, k
 static RESULT korb_set_class_visibility(CTX *c, korb_value *slots, korb_ref self, korb_slice a, uint8_t vis) {
     const korb_value selfv = KORB_REF_GET(self);
     if (!KORB_CLASS_P(selfv)) return RESULT_OK(selfv);            /* CRuby returns self */
+    const bool frozen = (((const AroObjectHeader *)(uintptr_t)selfv)->flags & KORB_FL_FROZEN) != 0;
     slots[0] = UNWRAP(korb_obj_singleton(c, slots + 1, selfv));   /* self's OWN singleton (created if absent → copy-down never touches a parent's) */
     if (!KORB_CLASS_P(slots[0])) return RESULT_OK(KORB_REF_GET(self));
+    if (UNLIKELY(frozen) && KORB_SLICE_LEN(a) > 0) return korb_raise_frozen_at(c, slots + 1, slots[0], 0);   /* its singleton is frozen with it */
     /* a lone Array argument is the list of names (like private/public) */
     const bool array_arg = KORB_SLICE_LEN(a) == 1 && KORB_ARRAY_P(KORB_SLICE_GET(a, 0));
     slots[1] = array_arg ? KORB_SLICE_GET(a, 0) : KORB_NIL;      /* root the name array across the loop's allocs */
@@ -2298,7 +2303,7 @@ static RESULT korb_m_class_const_set(CTX *c, korb_value *slots, korb_ref self, k
     uint32_t id;   /* Symbol/String, or #to_str-coercible */
     { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, 0), &id); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
     const char *const cname = korb_sym_name(c->vm, id);   /* [A-Z][A-Za-z0-9_]* (or an uppercase non-ASCII head) */
-    if (UNLIKELY(!korb_const_name_head_upper(cname)))
+    if (UNLIKELY(!korb_const_name_head_upper(cname) || c->vm->sym_lens[id] != strlen(cname)))   /* a NUL inside: UTF-16 / UTF-32 */
         return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), cname, (uint32_t)strlen(cname));
     for (const char *p = cname + 1; *p; p++)              /* reject '=', '?', etc. after the first char */
         if (UNLIKELY(!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_' || (unsigned char)*p >= 0x80)))
@@ -2850,7 +2855,8 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
         if (KORB_CLASS_P(owner)) {
             if (inherit) {   /* the receiver's own first, then the ancestry in order (a superclass's prepended module before it) */
                 idx = korb_const_index_owned(vm, cid, owner);
-                if (idx == UINT32_MAX) idx = korb_const_in_ancestry(vm, owner, cid);
+                if (idx == UINT32_MAX)   /* an inner segment is a scoped read: `A::String` does not reach Object's */
+                    idx = first ? korb_const_in_ancestry(vm, owner, cid) : korb_const_in_ancestry_scoped(vm, owner, cid);
             }
             else         idx = korb_const_index_owned(vm, cid, owner);
         }
@@ -2973,6 +2979,8 @@ static RESULT korb_mod_const_vis(CTX *c, korb_value *slots, korb_ref self, korb_
 }
 static RESULT korb_m_mod_private_constant(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (KORB_SLICE_LEN(a) > 0) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* a frozen class's constants keep their visibility */
+    else if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_TRUE)   /* rb_warning: -w only */
+        korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "private_constant with no argument is just ignored");
     return korb_mod_const_vis(c, slots, self, a, true);
 }
 static RESULT korb_m_mod_public_constant(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {

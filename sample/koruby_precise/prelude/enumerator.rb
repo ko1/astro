@@ -155,14 +155,16 @@ class Enumerator
     # reports an Integer (or one reports Infinity, which wins).
     def size
       total = 1
+      inf = nil
       @__enums.each do |e|
         return nil unless e.respond_to?(:size)
         s = e.size
-        return s if s.is_a?(Float) && s.infinite?
+        return 0 if s == 0                              # an empty factor makes the product empty, infinite or not
+        if s.is_a?(Float) && s.infinite? then inf ||= s; next end
         return nil unless s.is_a?(Integer)
         total *= s
       end
-      total
+      inf || total
     end
 
     def inspect
@@ -778,6 +780,11 @@ class Enumerator
       return Enumerator.new(Float::INFINITY) { |y| src.each { |v| y.yield(v, i); i += 1 } } unless blk
       src.each { |v| blk.call(v, i); i += 1 }       # runs until the block breaks
     end
+    unless i.between?(-(1 << 61), (1 << 61))      # past a Fixnum: count in Ruby
+      return to_enum(:with_index, offset) { size } unless blk
+      src = defined?(@__src_recv) ? @__src_recv.to_enum(@__src_meth, *@__src_args) : self
+      return src.each { |*vs| r = blk.call(vs.size <= 1 ? vs[0] : vs, i); i += 1; r }
+    end
     return __with_index_c(i, &blk) unless blk && defined?(@__src_recv)
     @__src_recv.send(@__src_meth, *@__src_args) { |*vs|
       r = blk.call(vs.size <= 1 ? vs[0] : vs, i)
@@ -892,4 +899,8 @@ class Array
   # a blockless permutation / combination / repeated_*: #size counts the array as it is when asked (CRuby)
   private def __comb_enum(meth, *args) = to_enum(meth, *args) { __comb_size(meth, *args) }
   private :__comb_size
+end
+
+class Enumerator::Chain
+  undef_method :feed, :next, :next_values, :peek, :peek_values   # no external iteration (CRuby)
 end

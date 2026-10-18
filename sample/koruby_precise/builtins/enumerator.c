@@ -217,7 +217,7 @@ static RESULT korb_enum_gen_new(CTX *c, korb_value *slots, korb_value proc, korb
     e->size = FIXNUM_P(size) ? size : KORB_NIL;          /* known Fixnum size → Enumerator#size directly */
     if (KORB_FLOAT_P(size) && isinf(korb_float_val(size)) && korb_float_val(size) > 0) e->size_inf = 1;   /* +Infinity size */
     else if (!FIXNUM_P(size) && size != KORB_NIL &&
-             korb_responds_to_coerce(c, slots + 3, size, korb_intern_lit(c->vm, "call", 4))) {   /* honors #respond_to?/mocks */
+             (KORB_BIGNUM_P(size) || korb_responds_to_coerce(c, slots + 3, size, korb_intern_lit(c->vm, "call", 4)))) {   /* honors #respond_to?/mocks */
         e = VAL2ENUM(slots[2]); size = slots[1];         /* re-read enum + size after the (GC-capable) respond_to? dispatch */
         ARO_STORE(c, e, (korb_value *)(uintptr_t)&e->size_proc, size);   /* a callable size → invoked lazily by #size */
     }
@@ -841,6 +841,7 @@ static RESULT korb_m_enum_size(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_float_new(c, slots, (double)INFINITY);
     }
     if (e->size_proc != KORB_NIL) {                                             /* a callable size — call it fresh each time */
+        if (KORB_BIGNUM_P(e->size_proc)) return RESULT_OK(e->size_proc);       /* Enumerator.new(1 << 70) (the size slot is not a GC edge) */
         slots[0] = e->size_proc;
         return korb_send(c, slots + 1, korb_intern_lit(c->vm, "call", 4), 0, 0);
     }
@@ -962,7 +963,7 @@ static RESULT korb_m_enum_initialize(CTX *c, korb_value *slots, korb_ref self, k
     const korb_value sz = slots[1];
     if (FIXNUM_P(sz)) e->size = sz;
     else if (KORB_FLOAT_P(sz) && isinf(korb_float_val(sz)) && korb_float_val(sz) > 0) e->size_inf = 1;
-    else if (sz != KORB_NIL && korb_responds_to_coerce(c, slots + 2, sz, korb_intern_lit(c->vm, "call", 4)))
+    else if (KORB_BIGNUM_P(sz) || (sz != KORB_NIL && korb_responds_to_coerce(c, slots + 2, sz, korb_intern_lit(c->vm, "call", 4))))
         ARO_STORE(c, VAL2ENUM(slots[0]), (korb_value *)(uintptr_t)&VAL2ENUM(slots[0])->size_proc, slots[1]);
     return RESULT_OK(slots[0]);
 }

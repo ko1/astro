@@ -13288,6 +13288,7 @@ korb_const_deprecated_warn(CTX *c, korb_value *slots, korb_value owner, uint32_t
         if (hi < 0 || !KORB_TRUTHY(korb_hash_pairs(VAL2HASH(vm->const_vals[ci]))[2 * hi + 1])) return;
     }
     char qn[256]; korb_class_desc_into(c, owner, qn, sizeof qn);
+    vm->warn_category = "deprecated";                  /* Warning.warn(msg, category: :deprecated) */
     korb_warn(c, slots, "constant %s::%s is deprecated", qn, korb_sym_name(vm, sym));
 }
 bool
@@ -17093,8 +17094,11 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                     RESULT ir = korb_invoke_method(c, slots, tinit, argc, line, vm->mid_initialize,
                                                    slots[1], tidef, block, def_env, KORB_CSELF_VAL(captured_self));
                     KORB_NEW_INIT_CHECK(ir, block, def_env);
-                    if (UNLIKELY(VAL2THREAD(ibase[-1])->rep->blk == KORB_NIL))   /* initialize が super を呼ばなかった */
-                        return korb_raise_thread_error(c, slots, "uninitialized thread - check 'initialize'");
+                    if (UNLIKELY(VAL2THREAD(ibase[-1])->rep->blk == KORB_NIL)) {   /* initialize が super を呼ばなかった */
+                        char cn[256]; korb_class_desc_into(c, korb_class_obj_of(c, ibase[-1]), cn, sizeof cn);
+                        char msg[320]; snprintf(msg, sizeof msg, "uninitialized thread - check '%s#initialize'", cn);
+                        return korb_raise_thread_error(c, slots, msg);
+                    }
                     return RESULT_OK(ibase[-1]);
                 }
                 RESULT ir = korb_thread_init_body(c, slots + 2, KORB_REF_AT(&slots[1]),
@@ -26902,9 +26906,11 @@ korb_const_path_miss(CTX *c, korb_value *slots, uint32_t name, uint32_t line, in
     if (LIKELY(idx != UINT32_MAX)) {
         /* only this constant's own deprecation skips the cache: any deprecate_constant anywhere (Rails has
          * some) left every A::B uncached (railsbench) */
-        if (UNLIKELY(vm->deprconst_cnt != 0) && korb_const_deprecated_p(vm, slots[0], name)) {
+        if (UNLIKELY(vm->deprconst_cnt != 0) &&            /* the owner may be an ancestor (`Class.new(c)::FOO`) */
+            (korb_const_deprecated_p(vm, slots[0], name) || korb_const_deprecated_p(vm, vm->const_owners[idx], name))) {
+            const korb_value downer = korb_const_deprecated_p(vm, slots[0], name) ? slots[0] : vm->const_owners[idx];
             slots[1] = vm->const_vals[idx];               /* park: the warning path allocates */
-            korb_const_deprecated_warn(c, slots + 2, slots[0], name);
+            korb_const_deprecated_warn(c, slots + 2, downer, name);
             return RESULT_OK(slots[1]);
         }
         /* the plain answer (no autoload pending, not private, not deprecated) is cached */
