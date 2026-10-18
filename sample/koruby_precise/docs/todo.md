@@ -59,7 +59,8 @@
     equal_value_spec が落ちる。フレームごとに env を使い回す必要あり、test_proc の test_eq）。Proc#refined の中で作った
     lambda がメソッドの中だと外側の精製を引き継がない（test_refined_nested_proc）、memo の警告まわり。
   - Module: include と prepend を組み合わせた祖先の並び（test_module の include_with_prepend / prepend_after_include）。
-  - Range: bsearch の Float / Bignum、begin / end / exclude_end? だけを持つ duck な範囲（Array#[] / String#[]）、Time の step。
+  - Range: 10/18 夜に bsearch・duck な範囲・step を直して残りは test_last_with_redefine_each（Range#each を差し替えても
+    last(n) が Integer の近道を通る）だけ。
   - Enumerator: delete_if などの Enumerator に with_object を付けたとき元のメソッドの意味で動かない（値を先に集めるため）。
     Enumerator::Product の空の要素の size、Chain の each に lambda。
 - test_io の残り（10/18、268 件中 3F/5E。うち 2E は CRuby も落ちる -test-/file 拡張）: IO の finalizer が無い（GC で回収された
@@ -77,6 +78,22 @@
   delete が ArgumentError を出さない（coderange のキャッシュが無いので毎回走査になるため見送り）、UTF-16 の succ と chomp(rs) の
   符号化、ISO-8859-x の casecmp?、EUC-JP の each_line(sep)、split / scan / sub の不正なパターン文字列の RegexpError。
   EUC-JP / Shift_JIS の tr / delete / squeeze / count は prelude の __korb_wide_tr（文字ごとの代用コードポイントで UTF-8 経路）に回す。
+- test_process の残り（10/18 夜、164 件中 12F/3E）: GC.stat / ObjectSpace の内部（warmup 系 5 件・rlimit_nofile の
+  Test::Sanitizers）、Process._fork のフック（popen・raise は after_fork）、duplex な popen IO をリダイレクトに渡したときの
+  ArgumentError（socketpair 1 本では見分けられない）、setgroups / initgroups の ArgumentError、wait_and_sigchild の self-pipe、
+  popen_fork_ensure（fork した子の ensure の出力）、argv0_keep_alive。
+- test_argf の残り（10/18 夜、4F）: `$.` と ARGF.lineno の連動（CRuby は IO#gets が大域 ARGF の last_lineno を書き、
+  `$. =` が ARGF.lineno も変える。dup した ARGF の gets では `$.` がファイルごとの行番号）、$FILENAME の参照で次のファイルを
+  開く（CRuby の getter は next_argv を呼ぶ）、標準入力のスクリプトの shebang 行の -i（test_inplace_bug_17117）。
+- test_pattern_matching の残り（1E）: パターンの #=== に精製が効かない（C から korb_send した先は呼び出し側の精製を見ない）。
+- test_time（16）: Time が double の秒なので年が Bignum の時刻（test_future / test_past / test_2038 / strftime の年 /
+  marshal の遠い年）は表せない。表現の作り直しが要る。小さいもの: Inexact のメッセージ、utc_or_local の RangeError、
+  marshal した offset の復元。
+- Lazy の残り: Enumerator::Lazy.new(…, size).with_index.size が nil、"foo".each_char.lazy.inspect が値の Array を見せる
+  （C の lazy は元の Enumerator を覚えていない）、lazy.each(4) の引数が元の #each に渡らない。
+- test_io_m17n の残り（31F）: "rt" で読んだ途中の binmode（変換済みの先読みを生のバイトに戻せない）、読みの変換での
+  InvalidByteSequenceError（getc / gets / read の invalid 系）、ISO-2022-JP など状態を持つ変換の行区切り、ungetc の
+  変換後の位置、BOM の検査（Unsupported encoding / BOM のエラー）。
 - test_regexp の残り（10/18、打ち切り系を除く 143 件中 24F/2E）: マッチキャッシュ（test_cache_opcodes_* と linear_performance が
   指数時間で止まる）、Regexp.timeout 系（打ち切り）、可変長の後読み（astrogre は are の機能として受け付け、CRuby は
   "invalid pattern in look-behind"）、複数文字の大文字小文字畳み込み（/(?i:ss)/ と ſS、/\u00df/i と "ss"）、ISO-8859-1 などの /i、

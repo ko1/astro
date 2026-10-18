@@ -14235,6 +14235,10 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                                           argc + 1, block, def_env, captured_self);
                 }
             }
+            if (UNLIKELY(mid == vm->mid_method_missing)) {   /* an undef'd #method_missing called by hand: CRuby's rb_method_missing */
+                if (argc == 0) return korb_raise(c, slots + 1, KORB_E_ARGUMENT, line, "no method name given");
+                if (SYMBOL_P(slots[-(korb_sword_t)argc])) mid = (uint32_t)SYM2ID(slots[-(korb_sword_t)argc]);   /* names the method it was given */
+            }
             slots[0] = self;                               /* root receiver across raise + ivar_set */
             char rdbuf2[256];
             const char *const rd2 = (KORB_OBJECT_P(slots[0]) && VAL2OBJ(slots[0])->klass == KORB_NIL)
@@ -17416,6 +17420,10 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                 for (uint32_t j = 0; j < argc; j++) slots[5 + j] = slots[-(korb_sword_t)argc + (korb_sword_t)j];
                 return korb_dispatch_method(c, slots + argc + 5, mm, mm_mid, line, argc + 1, mm_def, block, def_env, captured_self, true);
             }
+        }
+        if (UNLIKELY(mid == vm->mid_method_missing)) {     /* an undef'd #method_missing called by hand: CRuby's rb_method_missing */
+            if (argc == 0) return korb_raise(c, slots + 1, KORB_E_ARGUMENT, line, "no method name given");
+            if (SYMBOL_P(slots[-(korb_sword_t)argc])) mid = (uint32_t)SYM2ID(slots[-(korb_sword_t)argc]);   /* names the method it was given */
         }
         slots[0] = self;                                   /* root receiver across the raise + ivar_set allocs */
         char rdbuf[256];

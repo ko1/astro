@@ -566,7 +566,11 @@ static RESULT korb_lazy_run(CTX *c, korb_value *slots, korb_ref self, korb_value
         const KorbArray *pair = VAL2ARY(korb_ary_ptr(ops)[oi]);
         const char *const opn = korb_sym_name(c->vm, SYM2ID(korb_ary_ptr(pair)[0]));
         if (!strcmp(opn, "drop")) { if (oi < 64 && op_state[oi] > 0) { op_state[oi]--; return RESULT_OK(KORB_NIL); } continue; }
-        if (!strcmp(opn, "take")) { if (oi >= 64 || op_state[oi] <= 0) { *term = true; return RESULT_OK(KORB_NIL); } op_state[oi]--; continue; }
+        if (!strcmp(opn, "take")) {                            /* the N-th value finishes the chain, then the source stops */
+            if (oi >= 64 || op_state[oi] <= 0) { *term = true; return RESULT_OK(KORB_NIL); }
+            if (--op_state[oi] == 0) *term = true;             /* no N+1-th value through the earlier ops (CRuby) */
+            continue;
+        }
         if (!strcmp(opn, "compact")) { if (slots[0] == KORB_NIL) return RESULT_OK(KORB_NIL); continue; }
         if (!strcmp(opn, "grep") || !strcmp(opn, "grep_v")) {
             const bool gwant = (opn[4] == '\0');
@@ -631,11 +635,21 @@ static RESULT korb_lazy_run(CTX *c, korb_value *slots, korb_ref self, korb_value
                 if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
                 if (KORB_ARRAY_P(ir.value)) slots[1] = ir.value;
             }
+            if (!KORB_ARRAY_P(slots[1]) && KORB_OBJECT_P(slots[1]) &&   /* CRuby's rb_check_array_type: #to_ary */
+                korb_responds_to(c, slots[1], korb_intern_lit(c->vm, "to_ary", 6))) {
+                slots[2] = slots[1];
+                RESULT ar = korb_send(c, slots + 3, korb_intern_lit(c->vm, "to_ary", 6), 0, 0);
+                if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
+                if (KORB_ARRAY_P(ar.value)) slots[1] = ar.value;
+            }
             if (KORB_ARRAY_P(slots[1])) {                     /* Array → flatten one level: each elem re-enters ops[oi+1..] */
+                const bool outer_term = *term;                /* an earlier take's last value: still fanned out in full */
+                *term = false;
                 for (uint32_t k = 0; !*term && k < VAL2ARY(slots[1])->len; k++) {   /* re-read len/elem each iter (recursion GCs) */
                     RESULT r = korb_lazy_run(c, slots + 2, self, korb_ary_ptr(VAL2ARY(slots[1]))[k], oi + 1, op_state, seen, res, limit, produced, term, sink);
                     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 }
+                *term = *term || outer_term;
                 return RESULT_OK(KORB_NIL);                   /* fanout handled here; don't push slots[0] */
             }
             slots[0] = slots[1];                              /* non-Array → a single value; continue downstream */
@@ -668,20 +682,21 @@ static RESULT korb_lazy_run(CTX *c, korb_value *slots, korb_ref self, korb_value
  * if limit<0) into a fresh Array.  `self` rooted.  `sink` (non-null) yields each
  * instead of collecting (for lazy#each). */
 static RESULT korb_enum_gen_run(CTX *c, korb_value *slots, korb_ref self, korb_sword_t limit);   /* fwd */
+/* The op chain has a take(0): nothing is wanted from the source. */
+static bool korb_lazy_take0_p(CTX *c, const korb_value ops) {
+    if (!KORB_ARRAY_P(ops)) return false;
+    const KorbArray *const oa = VAL2ARY(ops);
+    for (uint32_t oi = 0; oi < oa->len; oi++) {
+        const KorbArray *const pr = VAL2ARY(korb_ary_ptr(oa)[oi]);
+        if (!strcmp(korb_sym_name(c->vm, SYM2ID(korb_ary_ptr(pr)[0])), "take") && korb_ary_ptr(pr)[1] == LONG2FIX(0))
+            return true;
+    }
+    return false;
+}
 static RESULT korb_lazy_drive_sink(CTX *c, korb_value *slots, korb_ref self, korb_sword_t limit, struct korb_lazy_sink *sink) {
     /* A `take(0)` (or first(0)) wants nothing, so the source must not run at
      * all — CRuby never enters the generator. */
-    {   const korb_value ops0 = SELF_ENUM->ops;
-        if (KORB_ARRAY_P(ops0)) {
-            const KorbArray *const oa = VAL2ARY(ops0);
-            for (uint32_t oi = 0; oi < oa->len; oi++) {
-                const KorbArray *const pr = VAL2ARY(korb_ary_ptr(oa)[oi]);
-                if (!strcmp(korb_sym_name(c->vm, SYM2ID(korb_ary_ptr(pr)[0])), "take") &&
-                    korb_ary_ptr(pr)[1] == LONG2FIX(0))
-                    return korb_ary_new(c, slots, 0);
-            }
-        }
-    }
+    if (korb_lazy_take0_p(c, SELF_ENUM->ops)) return korb_ary_new(c, slots, 0);
     if (SELF_ENUM->mode == 3 || SELF_ENUM->mode == 4) return korb_enum_gen_run(c, slots, self, limit);   /* (lazy) generator */
     slots[0] = UNWRAP(korb_ary_new(c, slots, limit > 0 ? (uint32_t)limit : 8));
     korb_ref res = KORB_REF_AT(&slots[0]);                     /* result (rooted) */
@@ -878,6 +893,8 @@ static RESULT korb_m_enum_each(CTX *c, korb_value *slots, korb_ref self, korb_sl
     (void)a;
     if (block == NULL) return RESULT_OK(KORB_REF_GET(self));
     if (SELF_ENUM->mode == 3 || SELF_ENUM->mode == 4) {  /* generator: stream (break/StopIteration safe on infinite sources) */
+        if (korb_lazy_take0_p(c, SELF_ENUM->ops))        /* take(0): the generator never runs */
+            return RESULT_OK(SELF_ENUM->mode == 4 ? KORB_REF_GET(self) : KORB_NIL);
         RESULT r = korb_enum_gen_each_stream(c, slots, self, block, def_env, cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         if (SELF_ENUM->mode == 4) return RESULT_OK(KORB_REF_GET(self));   /* Enumerator::Lazy#each returns the lazy enum */

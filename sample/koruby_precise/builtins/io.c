@@ -1534,18 +1534,12 @@ static RESULT korb_m_io_each_line(CTX *c, korb_value *slots, korb_ref self, korb
     if (UNLIKELY(la.limit == 0))                        /* would yield "" forever */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid limit: 0 for each_line");
     const korb_ref sepref = KORB_REF_AT(&slots[0]);
-    if (block == NULL) {   /* no block → an Enumerator over the remaining records */
-        slots[1] = UNWRAP(korb_ary_new(c, slots + 1, 16));
-        const korb_ref arr = KORB_REF_AT(&slots[1]);
-        for (;;) {
-            rep = korb_io_rep(c, KORB_REF_GET(self));
-            slots[2] = UNWRAP(korb_io_read_sep(c, slots + 2, rep, sepref, &la));
-            if (slots[2] == KORB_NIL) break;
-            CHECK(korb_ary_push_val(c, slots + 3, arr, slots[2]));
-        }
-        const RESULT er = korb_enum_new(c, slots + 2, KORB_REF_GET(arr), KORB_NIL);
-        if (LIKELY(er.state == KORB_NORMAL)) VAL2ENUM(er.value)->size_unknown = 1;   /* CRuby: #size is nil */
-        return er;
+    if (block == NULL) {   /* no block → an Enumerator that reads as it is driven (so #lineno moves then, as in CRuby) */
+        const uint32_t n = KORB_SLICE_LEN(a);
+        slots[1] = KORB_REF_GET(self);
+        slots[2] = ID2SYM(korb_intern_lit(c->vm, "each_line", 9));
+        for (uint32_t i = 0; i < n; i++) slots[3 + i] = KORB_SLICE_GET(a, i);
+        return korb_send(c, slots + 3 + n, korb_intern_lit(c->vm, "to_enum", 7), 0, 1 + n);
     }
     RESULT rr = RESULT_OK(KORB_NIL);
     for (;;) {

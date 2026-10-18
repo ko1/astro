@@ -1103,7 +1103,13 @@ static RESULT korb_set_visibility(CTX *c, korb_value *slots, korb_ref self, korb
         korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "main.%s in the wrapped load is effective only in wrapper module", vn[vis < 3 ? vis : 1]);
     }
     if (argc == 0) {                                  /* bare `private` → set the body's default */
-        if (KORB_CLASS_P(selfv)) VAL2CLASS(selfv)->cur_visibility = vis;
+        {   const korb_value *const fb = korb_link_base(c, a.p + KORB_FLINK_OFF);   /* called from a method's body */
+            if (fb != NULL && (korb_id_get(fb) & 7u) == KORB_FID_METHOD) {
+                static const char *const vn[] = { "public", "private", "protected" };
+                korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "calling %s without arguments inside a method may not have the intended effect", vn[vis < 3 ? vis : 1]);
+            } }
+        const korb_value sv = KORB_REF_GET(self);      /* re-read: the warning ran Ruby (Warning.warn) and may have moved it */
+        if (KORB_CLASS_P(sv)) VAL2CLASS(sv)->cur_visibility = vis;
         else if (wrapped) VAL2CLASS(c->eval_cref)->cur_visibility = vis;
         else c->vm->main_public = (vis == 0);
         return RESULT_OK(KORB_NIL);
@@ -1112,7 +1118,8 @@ static RESULT korb_set_visibility(CTX *c, korb_value *slots, korb_ref self, korb
     const bool array_arg = (argc == 1 && KORB_ARRAY_P(KORB_SLICE_GET(a, 0)));
     /* top-level `private :m` runs with self == main (not a class); CRuby defines
      * main#private to act on Object, so aim there when self is not a class. */
-    const korb_value target = KORB_CLASS_P(selfv) ? selfv : wrapped ? c->eval_cref : korb_builtin_class_obj(c->vm, KORB_C_OBJECT);
+    const korb_value selfv2 = KORB_REF_GET(self);       /* the wrapped-load warning above may have moved it */
+    const korb_value target = KORB_CLASS_P(selfv2) ? selfv2 : wrapped ? c->eval_cref : korb_builtin_class_obj(c->vm, KORB_C_OBJECT);
     if (KORB_CLASS_P(target)) {
         KorbClass *const k = VAL2CLASS(target);
         if (array_arg) {
@@ -2064,7 +2071,9 @@ static RESULT korb_m_obj_singleton_methods(CTX *c, korb_value *slots, korb_ref s
      * the (user) superclass chain when `all`, stopping before Object so builtin class
      * methods don't leak in. */
     const korb_value obj_cls = korb_builtin_class_obj(c->vm, KORB_C_OBJECT);
-    const bool is_class = KORB_CLASS_P(KORB_REF_GET(self)) && !VAL2CLASS(KORB_REF_GET(self))->is_singleton;
+    /* an object's singleton class inherits from that object's class, whose class methods count too (CRuby) */
+    const bool is_class = KORB_CLASS_P(KORB_REF_GET(self)) &&
+                          (!VAL2CLASS(KORB_REF_GET(self))->is_singleton || VAL2CLASS(KORB_REF_GET(self))->sing_plain);
     for (;;) {
         slots[1] = korb_dispatch_class(c, slots[3]);                /* singleton (if any) or real class */
         const bool own = AROH_IS_GC_OBJECT(slots[3]) && (((const AroObjectHeader *)(uintptr_t)slots[3])->flags & KORB_FL_HAS_KLASS) &&

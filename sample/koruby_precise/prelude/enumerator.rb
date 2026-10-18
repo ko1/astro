@@ -513,6 +513,8 @@ class Enumerator::Lazy
         if r.is_a?(Array) ||
            (r.respond_to?(:each) && r.respond_to?(:force) && !r.instance_of?(::Enumerator))
           r.each { |e| y << e }
+        elsif (ra = Array.try_convert(r))       # CRuby's rb_check_array_type: #to_ary
+          ra.each { |e| y << e }
         else
           y << r
         end
@@ -658,7 +660,7 @@ class Enumerator::Lazy
     end
     lists = others.map { |o| o.is_a?(Array) ? o : (o.respond_to?(:to_ary) ? o.to_ary : nil) }
     src = self
-    z = __lazy_gen(size) do |y|
+    z = __lazy_gen(-> { src.size }) do |y|   # asked when wanted: #size may have to run the source
       iters = others.each_with_index.map { |o, k| lists[k] ? nil : o.to_enum(:each) }
       i = 0
       src.each do |*__vs|
@@ -729,7 +731,14 @@ class Enumerator::Lazy
   def cycle(n = nil, &b)
     return super if b
     src = self
-    __lazy_gen { |y| src.cycle(n) { |x| y << x } }
+    sz = lambda do                              # CRuby's enum_cycle_size
+      s = src.size
+      next s if s.nil? || s == 0
+      next Float::INFINITY if n.nil?
+      m = n.to_int
+      m <= 0 ? 0 : s * m
+    end
+    __lazy_gen(sz) { |y| src.cycle(n) { |x| y << x } }
   end
 
   # CRuby's lazy_use_super_method: for the lazy op set, #to_enum drives the
