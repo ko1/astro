@@ -7108,7 +7108,7 @@ korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body, NODE *
     korb_method_changed_in(c->vm, klass, mid);
 }
 
-void
+struct korb_method *
 korb_class_def_attr(CTX *c, korb_value klass, uint32_t mid, uint32_t ivar_sym, int is_writer)
 {
     KorbClass *const k = VAL2CLASS(klass);
@@ -7119,6 +7119,7 @@ korb_class_def_attr(CTX *c, korb_value klass, uint32_t mid, uint32_t ivar_sym, i
     m->attr_ivar = ivar_sym;
     m->body = NULL;
     m->bfn = NULL;
+    m->def_file = NULL;   /* the caller records the attr_* line (#source_location) */
     m->visibility = k->cur_visibility;   /* attr_reader/writer inside `private`/`protected` inherits it */
     if (m->visibility == 0 && !k->is_singleton && UNLIKELY(korb_auto_private_name_p(c->vm, mid))) m->visibility = 1;
     /* The entry is the ivar access itself (reader: recv = slots[-1]; writer: recv =
@@ -7132,6 +7133,7 @@ korb_class_def_attr(CTX *c, korb_value klass, uint32_t mid, uint32_t ivar_sym, i
     korb_synth_node_ready(entry);
     m->simple_entry = entry;
     korb_method_changed_in(c->vm, klass, mid);
+    return m;
 }
 
 /* CRuby warns when a program redefines or undefines the identity primitives.

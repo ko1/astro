@@ -254,14 +254,19 @@ module Warning
   # error rather than a silent false, so a typo does not quietly disable.
   CATEGORIES__ = { deprecated: false, experimental: true, performance: false,
                    strict_unused_block: false }
+  # Hash's own methods, taken now: the performance warning for `class Hash; undef []` fires while Hash#[] is gone
+  HASH_GET__ = Hash.instance_method(:[])
+  HASH_SET__ = Hash.instance_method(:[]=)
+  HASH_KEY__ = Hash.instance_method(:key?)
+  private_constant :HASH_GET__, :HASH_SET__, :HASH_KEY__
   def self.__category!(category)
     raise TypeError, "wrong argument type #{category.class} (expected Symbol)" unless category.is_a?(Symbol)
-    raise ArgumentError, "unknown category: #{category}" unless CATEGORIES__.key?(category)
+    raise ArgumentError, "unknown category: #{category}" unless HASH_KEY__.bind_call(CATEGORIES__, category)
     category
   end
   def self.categories; CATEGORIES__.keys.sort; end
-  def self.[](category); CATEGORIES__[__category!(category)]; end
-  def self.[]=(category, flag); CATEGORIES__[__category!(category)] = flag ? true : false; flag; end
+  def self.[](category); HASH_GET__.bind_call(CATEGORIES__, __category!(category)); end
+  def self.[]=(category, flag); HASH_SET__.bind_call(CATEGORIES__, __category!(category), flag ? true : false); flag; end
   # #warn is an *instance* method made available on the module by `extend self`,
   # exactly as CRuby has it: that is what makes Warning.method(:warn).owner
   # Warning (not its singleton) and lets a program reopen `module Warning` and
@@ -270,7 +275,7 @@ module Warning
   def warn(msg, category: nil)
     raise TypeError, "wrong argument type #{msg.nil? ? 'nil' : msg.class} (expected String)" unless String === msg
     raise Encoding::CompatibilityError, "ASCII incompatible encoding: #{msg.encoding}" unless msg.encoding.ascii_compatible?
-    return nil if category && CATEGORIES__.key?(category) && !CATEGORIES__[category]
+    return nil if category && HASH_GET__.bind_call(CATEGORIES__, category).equal?(false)   # an unknown one is not suppressed
     # #write, not #print: CRuby's rb_write_error_str writes, and a replacement
     # $stderr that only counts writes (rspec-support's StdErrSplitter) must see it
     $stderr.write(msg) if $stderr

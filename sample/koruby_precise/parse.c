@@ -2902,6 +2902,8 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
                 }
                 { NODE *_na = ALLOC_node_attr(-1 - tc->chain, descs, count, kp_line(tc, (const pm_node_t *)cn),
                                               kp_intern_cid(tc, cn->name), names, (uint32_t)argc);
+                  korb_reg_srcloc(tc->c->vm, _na, korb_intern(tc->c->vm, tc->fname, (uint32_t)strlen(tc->fname)),
+                                  kp_line(tc, (const pm_node_t *)cn));   /* the methods' #source_location */
                   bake_add(tc, &_na->u.node_attr.self_off); return _na; }
             }
         }

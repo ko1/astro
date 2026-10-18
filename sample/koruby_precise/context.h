@@ -1231,6 +1231,8 @@ struct korb_method {
     korb_value       bt_label_owner;   /* compared only, never dereferenced (a copy re-owned by alias / module_function must not keep the memo) */
     uint64_t    bt_label_serial;
     struct korb_method *occ_next;   /* the copy running as the next occurrence (korb_method_occ), or NULL */
+    const char *def_file;    /* attr_*: where the call that made it was written (#source_location); NULL otherwise */
+    uint32_t    def_line;
 };
 
 struct korb_bt_entry {       /* one unwind frame for the uncaught-exception report */

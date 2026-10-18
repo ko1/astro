@@ -1970,7 +1970,6 @@ node_attr(CTX *c, NODE *n, korb_value *slots, int32_t self_off, void *descs, uin
         return korb_raise(c, slots, KORB_E_RUNTIME, 0, "attr accessor called outside a class body");
     { RESULT fr = korb_check_def_frozen(c, slots, cls); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* attr_* in a frozen class → FrozenError */
     const struct korb_attr_desc *d = (const struct korb_attr_desc *)descs;
-    (void)n;
     /* a class (or a module it extends) may define attr_reader itself — then the
      * call is an ordinary send, not this node (equatable collects the names that
      * way).  Only a RUBY-level definition counts: the builtin is this node. */
@@ -1979,10 +1978,13 @@ node_attr(CTX *c, NODE *n, korb_value *slots, int32_t self_off, void *descs, uin
         for (uint32_t i = 0; i < nnames; i++) slots[1 + i] = ID2SYM(((const uint32_t *)names)[i]);
         return korb_send(c, slots + 1 + nnames, attr_mid, line, nnames);
     }
+    uint32_t def_fs = 0, def_ln = 0;                      /* #source_location: this attr_* line */
+    if (!korb_get_srcloc(c->vm, n, &def_fs, &def_ln)) def_fs = 0;
     for (uint32_t i = 0; i < count; i++) {
         /* re-read self each round: the method_added hook is Ruby code and may move the class */
         korb_warn_method_redef_frame(c, slots, slots[self_off], d[i].mid, &slots[self_off + 1], line);
-        korb_class_def_attr(c, slots[self_off], d[i].mid, d[i].ivar, d[i].is_writer);
+        struct korb_method *const dm = korb_class_def_attr(c, slots[self_off], d[i].mid, d[i].ivar, d[i].is_writer);
+        if (def_fs != 0) { dm->def_file = korb_sym_name(c->vm, def_fs); dm->def_line = def_ln; }
         /* hand the hook THIS frame, as node_def does: without it its
          * caller_locations is empty (test-unit reads [0].absolute_path) */
         korb_flink_stage_at(c, &slots[self_off + 1], line);

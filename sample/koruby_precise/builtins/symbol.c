@@ -954,6 +954,13 @@ static RESULT korb_m_meth_arity(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_meth_source_location(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     const struct korb_method *const km = korb_meth_resolve(c, VAL2METH(KORB_REF_GET(self)));
+    if (km != NULL && km->def_file != NULL && korb_method_srcloc_node(km) == NULL) {   /* attr_*: where it was called */
+        slots[0] = UNWRAP(korb_ary_new(c, slots, 2));
+        slots[1] = UNWRAP(korb_str_new(c, slots + 1, km->def_file, (uint32_t)strlen(km->def_file)));
+        CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[0]), slots[1]));
+        CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[0]), LONG2FIX(km->def_line)));
+        return RESULT_OK(slots[0]);
+    }
     return korb_srcloc_result(c, slots, korb_method_srcloc_node(km));
 }
 /* Method/UnboundMethod#__source_range_info — see the Proc one. */

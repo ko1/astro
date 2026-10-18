@@ -433,7 +433,7 @@ void   korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body,
                              uint32_t params_cnt, uint32_t req_cnt, uint32_t post_cnt, int32_t rest_slot, uint32_t locals_cnt,
                              uint32_t uses_block, struct Node **opt_defaults, void *kw_info, void *param_info, void *locals_info);
 /* attr_reader/writer/accessor: define a getter/setter on the class. */
-void   korb_class_def_attr(CTX *c, korb_value klass, uint32_t mid, uint32_t ivar_sym, int is_writer);
+struct korb_method *korb_class_def_attr(CTX *c, korb_value klass, uint32_t mid, uint32_t ivar_sym, int is_writer);
 RESULT korb_fire_method_added(CTX *c, korb_value *slots, korb_value definee, uint32_t mid);
 korb_value korb_object_class(const struct korb_vm *vm);
 RESULT korb_fire_def_hook(CTX *c, korb_value *slots, korb_value mod, uint32_t mid, const char *hook, uint32_t hook_len);

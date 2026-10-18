@@ -94,6 +94,18 @@
 - test_io_m17n の残り（31F）: "rt" で読んだ途中の binmode（変換済みの先読みを生のバイトに戻せない）、読みの変換での
   InvalidByteSequenceError（getc / gets / read の invalid 系）、ISO-2022-JP など状態を持つ変換の行区切り、ungetc の
   変換後の位置、BOM の検査（Unsupported encoding / BOM のエラー）。
+- 二重 include（test_super の double_include 2 件、10/19）: `B.include M` の後で `A.include M`（A は B の親）すると、CRuby は
+  include 時点の判断で両方を残す（ancestors = [B, M, A, M, Base]）。koruby は線形化のたびに重複を消すので B の M が消える。
+  include 時に「その時点で上に居ない」を記録する形にすると直るが、MRO キャッシュと railsbench に響くので未着手。
+- eval した文字列の裸の `super`（`binding.eval("super")`、test_super の from_eval）: Kernel#eval は通るが Binding#eval は
+  "super outside a method body"。束縛のメソッドの引数情報（param_info）を eval の transduce に渡せば組める。
+- zsuper（`public :a` で作る可視性の写し）の再解決（test_refinement 9 件・test_method の zsuper_method_removed 系）: 親での再定義は
+  korb_vis_clone_refresh で写すが、remove_method・include・prepend で親側が変わったのは追わない。
+- `Method#inspect` が受け手のクラスの #inspect を呼ばない（EnvUtil.labeled_class の名前が出ない、test_method 2 件）。
+  C の fprint 経路なので Ruby を呼べない。
+- String#hash が非 ASCII でエンコーディングを混ぜない（"\x80".b.hash == "\x80".hash、CRuby は違う）。ASCII 判定の走査が
+  hash の熱い経路に乗るので保留（coderange の印があれば安い）。
+- String / Array / Hash / Integer の `.try_convert` が `singleton_methods` / `respond_to?` に出ない（C の特別扱いで、表に無い）。
 - test_regexp の残り（10/18、打ち切り系を除く 143 件中 24F/2E）: マッチキャッシュ（test_cache_opcodes_* と linear_performance が
   指数時間で止まる）、Regexp.timeout 系（打ち切り）、可変長の後読み（astrogre は are の機能として受け付け、CRuby は
   "invalid pattern in look-behind"）、複数文字の大文字小文字畳み込み（/(?i:ss)/ と ſS、/\u00df/i と "ss"）、ISO-8859-1 などの /i、
