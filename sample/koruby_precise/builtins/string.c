@@ -2139,6 +2139,8 @@ static RESULT korb_str_delete_into(CTX *c, korb_value *slots, korb_ref self, kor
         return in_place ? RESULT_OK(KORB_NIL) : korb_str_slice_new(c, slots, self, 0, 0);
     }
     CHECK(korb_str_sets_prepare(c, slots, self, a));   /* #to_str, encoding compatibility, ranges: even when empty (CRuby) */
+    if (UNLIKELY(VAL2STR(KORB_REF_GET(self))->len != 0 && korb_str_case_invalid(c, KORB_REF_GET(self))))   /* CRuby's codepoint loop */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_REF_GET(self))));
     if (VAL2STR(KORB_REF_GET(self))->len == 0)
         return in_place ? RESULT_OK(KORB_NIL) : korb_str_slice_new(c, slots, self, 0, 0);
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
@@ -2858,6 +2860,8 @@ static RESULT korb_m_str_count(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
     KORB_STR_WIDE_TR("count");
     CHECK(korb_str_sets_prepare(c, slots, self, a));   /* #to_str, encoding compatibility, ranges */
+    if (UNLIKELY(VAL2STR(KORB_REF_GET(self))->len != 0 && korb_str_case_invalid(c, KORB_REF_GET(self))))   /* CRuby's codepoint loop */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_REF_GET(self))));
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
     korb_sword_t cnt = 0;
     const bool bytes = KORB_ENC_SB(c->vm, KORB_STR_ENC(KORB_REF_GET(self)));
@@ -2891,6 +2895,8 @@ static RESULT korb_str_squeeze_into(CTX *c, korb_value *slots, korb_ref self, ko
     if (VAL2STR(KORB_REF_GET(self))->len == 0)          /* empty → ""/nil, args unvalidated (CRuby) */
         return in_place ? RESULT_OK(KORB_NIL) : korb_str_slice_new(c, slots, self, 0, 0);
     CHECK(korb_str_sets_prepare(c, slots, self, a));   /* #to_str, encoding compatibility, ranges */
+    if (UNLIKELY(VAL2STR(KORB_REF_GET(self))->len != 0 && korb_str_case_invalid(c, KORB_REF_GET(self))))   /* CRuby's codepoint loop */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_REF_GET(self))));
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
     uint32_t n = s->len;
     bool has_set = KORB_SLICE_LEN(a) > 0;

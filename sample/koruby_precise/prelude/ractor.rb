@@ -100,7 +100,13 @@ class Ractor
     raise ArgumentError, "specify at least one port" if ports.empty?
     spins = 0
     while true                             # not `loop`: it would swallow ClosedError (a StopIteration)
-      ports.each { |pt| return [pt, pt.receive] if pt.__ready? || pt.closed? }   # closed and empty: ClosedError
+      ports.each do |pt|
+        if pt.is_a?(Ractor)                    # a Ractor: ready once it has finished, with its value (Ruby 3.5)
+          return [pt, pt.value] if pt.__send__(:__done?)
+        elsif pt.__ready? || pt.closed?        # closed and empty: ClosedError
+          return [pt, pt.receive]
+        end
+      end
       # no multi-queue wait: back off so a select nobody answers does not burn a CPU
       (spins += 1) < 64 ? Thread.pass : sleep(0.001)
     end
@@ -233,6 +239,7 @@ class Ractor
     end
   end
   def join = (value; self)
+  private def __done? = !@thread.equal?(Thread.main) && !@thread.alive?
 
 
   def inspect
