@@ -784,7 +784,9 @@ static RESULT korb_m_hash_transform_values_b(CTX *c, korb_value *slots, korb_ref
         slots[0] = korb_hash_pairs(h)[2 * i + 1];
         RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* the block may freeze it */
         h = VAL2HASH(KORB_REF_GET(self));                 /* re-read after yield */
+        if (UNLIKELY(i >= h->len)) break;                 /* ... or shrink it */
         ARO_STORE(c, korb_hash_owner(h), &korb_hash_pairs(h)[2 * i + 1], r.value);
     }
     return RESULT_OK(KORB_REF_GET(self));
@@ -850,7 +852,8 @@ static RESULT korb_m_hash_compact(CTX *c, korb_value *slots, korb_ref self, korb
 }
 static RESULT korb_m_hash_flatten(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_sword_t depth = 1;                                   /* default flattens one level (pairs → k,v,...) */
-    if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
+    if (KORB_SLICE_LEN(a) >= 1) {                             /* flatten(nil) is a TypeError, as is any non-Integer */
         korb_value dv = KORB_SLICE_GET(a, 0);
         if (UNLIKELY(!korb_to_index(dv, &depth))) {       /* coerce depth via #to_int, else TypeError */
             RESULT cr = korb_coerce_to_int(c, slots, &dv);
@@ -895,25 +898,38 @@ static RESULT korb_m_hash_invert(CTX *c, korb_value *slots, korb_ref self, korb_
     return RESULT_OK(KORB_REF_GET(dst));
 }
 static RESULT korb_m_hash_replace(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd */
-/* Hash#rehash — recompute every key's hash (keys may have mutated) and drop
- * duplicates: park the pairs in an Array, clear self, re-insert in order
- * (korb_hash_set dedups by #eql?).  One #hash call per key, like CRuby. */
+/* Hash#rehash — re-bucket after keys were mutated; equal keys collapse to the last pair.  The pairs go into a
+ * fresh Hash while self still holds them (a key that contains self hashes as CRuby's does), then move back. */
 static RESULT korb_m_hash_rehash(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     if (UNLIKELY(VAL2HASH(KORB_REF_GET(self))->iter_lev != 0)) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "rehash during iteration");
     const uint32_t n = VAL2HASH(KORB_REF_GET(self))->len;
-    slots[0] = UNWRAP(korb_ary_new(c, slots + 1, 2 * n + 1));
+    slots[0] = UNWRAP(korb_hash_new(c, slots, n));
+    if (((const AroObjectHeader *)(uintptr_t)KORB_REF_GET(self))->flags & KORB_FL_CMP_BY_ID)
+        ((AroObjectHeader *)(uintptr_t)slots[0])->flags |= KORB_FL_CMP_BY_ID;
     korb_ref tmp = KORB_REF_AT(&slots[0]);
-    for (uint32_t i = 0; i < 2 * n; i++)
-        CHECK(korb_ary_push_val(c, slots + 1, tmp, korb_hash_pairs(VAL2HASH(KORB_REF_GET(self)))[i]));
+    for (uint32_t i = 0; i < n && i < VAL2HASH(KORB_REF_GET(self))->len; i++) {
+        slots[1] = korb_hash_pairs(VAL2HASH(KORB_REF_GET(self)))[2 * i];          /* key (rooted across set) */
+        const korb_value val = korb_hash_pairs(VAL2HASH(KORB_REF_GET(self)))[2 * i + 1];
+        CHECK(korb_hash_set(c, slots + 2, tmp, KORB_REF_AT(&slots[1]), val));
+    }
     KORB_HASH_DROP_INDEX(VAL2HASH(KORB_REF_GET(self)));
     VAL2HASH(KORB_REF_GET(self))->len = 0;
-    for (uint32_t i = 0; i < n; i++) {
-        slots[1] = korb_ary_ptr(VAL2ARY(slots[0]))[2 * i];          /* key (rooted across set) */
-        const korb_value val = korb_ary_ptr(VAL2ARY(slots[0]))[2 * i + 1];
-        CHECK(korb_hash_set(c, slots + 2, self, KORB_REF_AT(&slots[1]), val));
+    const uint32_t m = VAL2HASH(KORB_REF_GET(tmp))->len;
+    CHECK(korb_hash_ensure(c, slots + 1, self, m));
+    {
+        KorbHash *const h = VAL2HASH(KORB_REF_GET(self));
+        const KorbHash *const t = VAL2HASH(KORB_REF_GET(tmp));
+        ARO_STORE_BULK(c, korb_hash_owner(h), korb_hash_pairs(h), korb_hash_pairs(t), (size_t)m * 2);
+        h->len = m;
+        h->head.flags = (uint16_t)((h->head.flags & ~KORB_FL_HASH_NOINDEX) | (t->head.flags & KORB_FL_HASH_NOINDEX));
     }
+    if (VAL2HASH(KORB_REF_GET(tmp))->khints && VAL2HASH(KORB_REF_GET(tmp))->khint_len == m)
+        for (uint32_t i = 0; i < m; i++)                  /* the hints computed above, in the same order */
+            CHECK(korb_hash_khint_put(c, slots + 1, self, i, ((const uint64_t *)korb_strbuf_data(VAL2HASH(KORB_REF_GET(tmp))->khints))[i]));
+    if (m >= KORB_HASH_INDEX_THRESHOLD && !(VAL2HASH(KORB_REF_GET(self))->head.flags & KORB_FL_HASH_NOINDEX))
+        CHECK(korb_hash_index_build(c, slots + 1, self));
     return RESULT_OK(KORB_REF_GET(self));
 }
 /* Hash#replace(other) — replace self's contents with other's, in place; returns self. */
@@ -1152,35 +1168,88 @@ static RESULT korb_m_hash_map(CTX *c, korb_value *slots, korb_ref self, korb_sli
     return RESULT_OK(KORB_REF_GET(dst));
 }
 /* select(keep=1)/reject(keep=0) → new Hash */
-static RESULT korb_hash_filter(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_value *def_env, korb_value *captured_self, bool keep) {
-    if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "select", 6)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
-    korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_hash_new(c, slots, 4)));
-    if (VAL2HASH(KORB_REF_GET(self))->head.flags & KORB_FL_CMP_BY_ID)   /* select/reject retain compare_by_identity */
-        ((AroObjectHeader *)(uintptr_t)KORB_REF_GET(dst))->flags |= KORB_FL_CMP_BY_ID;
-    struct korb_yseq ys;
-    CHECK(korb_yseq_init(c, slots + 1, &ys, block, def_env, captured_self));
-    for (uint32_t i = 0; ; i++) {
-        const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
-        if (i >= h->len) break;
-        korb_value k = korb_hash_pairs(h)[2*i], v = korb_hash_pairs(h)[2*i+1];
+/* A copy of one of a Hash's raw side buffers (index / key hints): `bytes` long, the first `used` from the
+ * source's field at `field`, re-read after the alloc.  NULL when the GC dropped the source's buffer meanwhile. */
+static KorbStrBuf *korb_hash_side_copy(CTX *c, korb_value *slots, korb_ref self, const size_t field, const size_t bytes, const size_t used) {
+    KorbStrBuf *const nb = korb_alloc(c, slots, sizeof(KorbStrBuf) + bytes, KORB_OBJ_STR_BUF);
+    KorbStrBuf *const sb = *(KorbStrBuf *const *)(const void *)((const char *)VAL2HASH(KORB_REF_GET(self)) + field);
+    if (sb == NULL) return NULL;
+    memcpy(korb_strbuf_data(nb), korb_strbuf_data(sb), used);
+    memset((char *)korb_strbuf_data(nb) + used, 0, bytes - used);
+    return nb;
+}
+/* A new plain Hash with self's pairs, compare_by_identity, index and key hints as they are (CRuby's st_copy:
+ * no key is re-hashed, and a key mutated in the source stays lost).  Not the default value / proc. */
+static RESULT korb_hash_copy_table(CTX *c, korb_value *slots, korb_ref self) {
+    const uint32_t n = VAL2HASH(KORB_REF_GET(self))->len;
+    slots[0] = UNWRAP(korb_hash_new(c, slots, n));
+    if (VAL2HASH(KORB_REF_GET(self))->head.flags & KORB_FL_CMP_BY_ID)   /* re-fetch: korb_hash_new may have moved it */
+        ((AroObjectHeader *)(uintptr_t)slots[0])->flags |= KORB_FL_CMP_BY_ID;
+    {   /* pairs, index and key hints as they are (CRuby st_copy: a key mutated in the source stays lost) */
+        KorbHash *dh = VAL2HASH(slots[0]);
+        const KorbHash *const sh = VAL2HASH(KORB_REF_GET(self));
+        dh->head.flags |= sh->head.flags & KORB_FL_HASH_NOINDEX;
+        ARO_STORE_BULK(c, korb_hash_owner(dh), korb_hash_pairs(dh), korb_hash_pairs(sh), (size_t)n * 2);
+        dh->len = n;
+        const uint32_t imask = sh->idx_mask | sh->id_mask, kmask = sh->kidx_mask;
+        const bool hints = sh->khints && sh->khint_len == n && n;
+        if (sh->index && imask) {
+            KorbStrBuf *const b = korb_hash_side_copy(c, slots + 1, self, offsetof(KorbHash, index), (size_t)(imask + 1) * sizeof(uint32_t), (size_t)(imask + 1) * sizeof(uint32_t));
+            dh = VAL2HASH(slots[0]);
+            if (b) { ARO_STORE(c, dh, (korb_value *)(uintptr_t)&dh->index, (korb_value)(uintptr_t)b);
+                     if (dh->head.flags & KORB_FL_CMP_BY_ID) dh->id_mask = imask; else dh->idx_mask = imask; }
+        }
+        if (hints) {
+            KorbStrBuf *const b = korb_hash_side_copy(c, slots + 1, self, offsetof(KorbHash, khints), (size_t)dh->capa * sizeof(uint64_t), (size_t)n * sizeof(uint64_t));
+            dh = VAL2HASH(slots[0]);
+            if (b) { ARO_STORE(c, dh, (korb_value *)(uintptr_t)&dh->khints, (korb_value)(uintptr_t)b); dh->khint_len = n; dh->khint_capa = dh->capa; }
+        }
+        if (hints && dh->khints && kmask && VAL2HASH(KORB_REF_GET(self))->kindex) {
+            KorbStrBuf *const b = korb_hash_side_copy(c, slots + 1, self, offsetof(KorbHash, kindex), (size_t)(kmask + 1) * sizeof(uint32_t), (size_t)(kmask + 1) * sizeof(uint32_t));
+            dh = VAL2HASH(slots[0]);
+            if (b) { ARO_STORE(c, dh, (korb_value *)(uintptr_t)&dh->kindex, (korb_value)(uintptr_t)b); dh->kidx_mask = kmask; }
+        }
+    }
+    return RESULT_OK(slots[0]);
+}
+/* Hash#select / #reject: CRuby copies the table and drops pairs from the copy, so no key is re-hashed and
+ * what the block does to self does not reach the result. */
+static RESULT korb_hash_filter(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_value *def_env, korb_value *captured_self, bool keep, const char *meth) {
+    if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern(c->vm, meth, (uint32_t)strlen(meth))); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
+    korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_hash_copy_table(c, slots, self)));
+    struct korb_yseq ys;                                  /* its frame is above the k, v kept in slots[0..1] */
+    CHECK(korb_yseq_init(c, slots + 2, &ys, block, def_env, captured_self));
+    const uint32_t n = VAL2HASH(KORB_REF_GET(dst))->len;
+    bool hints_moved = VAL2HASH(KORB_REF_GET(dst))->khints && VAL2HASH(KORB_REF_GET(dst))->khint_len == n;
+    uint32_t w = 0;
+    for (uint32_t r = 0; r < n; r++) {
+        const KorbHash *h = VAL2HASH(KORB_REF_GET(dst));
+        slots[0] = korb_hash_pairs(h)[2*r];               /* root k, v across the yield (dst only shrinks at the end) */
+        slots[1] = korb_hash_pairs(h)[2*r+1];
         /* CRuby Hash#select/reject yield |key, value| as TWO values (a 1-param
          * block gets the key), unlike each/map which gather the [k,v] pair. */
-        RESULT r = korb_hash_yield_ys(c, &ys, slots + 1, block, def_env, captured_self, 2, k, v);
-        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        if (KORB_TRUTHY(r.value) == keep) {
-            /* re-read BOTH key and value fresh from self: the block ran (and may
-             * have GC'd, moving the heap key/value) — the pre-yield `k`/`v` locals
-             * are stale.  (v was already re-read; k was not → STRESS+PURGE SEGV.) */
-            const KorbHash *const hh = VAL2HASH(KORB_REF_GET(self));
-            slots[0] = korb_hash_pairs(hh)[2*i];
-            korb_value vv = korb_hash_pairs(hh)[2*i+1];
-            CHECK(korb_hash_set(c, slots + 1, dst, KORB_REF_AT(&slots[0]), vv));
+        RESULT res = korb_hash_yield_ys(c, &ys, slots + 2, block, def_env, captured_self, 2, slots[0], slots[1]);
+        if (UNLIKELY(res.state != KORB_NORMAL)) return res;
+        if (KORB_TRUTHY(res.value) == keep) {
+            KorbHash *const h2 = VAL2HASH(KORB_REF_GET(dst));
+            if (w != r) {
+                ARO_STORE(c, korb_hash_owner(h2), &korb_hash_pairs(h2)[2*w],   slots[0]);
+                ARO_STORE(c, korb_hash_owner(h2), &korb_hash_pairs(h2)[2*w+1], slots[1]);
+                if (hints_moved) { uint64_t *const hints = (uint64_t *)korb_strbuf_data(h2->khints); hints[w] = hints[r]; }
+            }
+            w++;
         }
+    }
+    if (w != n) {
+        KorbHash *const h = VAL2HASH(KORB_REF_GET(dst));
+        for (uint32_t i = 2*w; i < 2*n; i++) ARO_STORE(c, korb_hash_owner(h), &korb_hash_pairs(h)[i], KORB_NIL);
+        h->len = w;
+        korb_hash_compacted(h, hints_moved);
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
-static RESULT korb_m_hash_select(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) { (void)a; return korb_hash_filter(c, slots, self, block, def_env, captured_self, true); }
-static RESULT korb_m_hash_reject(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) { (void)a; return korb_hash_filter(c, slots, self, block, def_env, captured_self, false); }
+static RESULT korb_m_hash_select(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) { (void)a; return korb_hash_filter(c, slots, self, block, def_env, captured_self, true, "select"); }
+static RESULT korb_m_hash_reject(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) { (void)a; return korb_hash_filter(c, slots, self, block, def_env, captured_self, false, "reject"); }
 /* any?(0)/all?(1)/none?(2) */
 static RESULT korb_hash_quant(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self, int mode) {
     if (UNLIKELY(KORB_SLICE_LEN(a) > 1))                 /* all?/any?/none?/one? take at most one pattern arg */
@@ -1225,6 +1294,22 @@ static RESULT korb_m_hash_any(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static RESULT korb_m_hash_all(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self)  { return korb_hash_quant(c, slots, self, a, block, def_env, captured_self, 1); }
 static RESULT korb_m_hash_none(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) { return korb_hash_quant(c, slots, self, a, block, def_env, captured_self, 2); }
 /* in-place select!/filter!(keep_truthy=1) and reject!/delete_if(keep_truthy=0) */
+/* select!/keep_if/reject!/delete_if compact in place: pairs [0, w) are kept, [w, r) are stale until the end.
+ * Every way out (the end, break/raise, a FrozenError) moves the unvisited [r, len) down to w first. */
+static void korb_hash_filter_flush(CTX *c, KorbHash *const h, const uint32_t w, const uint32_t r, bool hints_moved, const uint32_t len0) {
+    hints_moved = hints_moved && h->len == len0 && h->khints && h->khint_len == len0;
+    void *const own = korb_hash_owner(h); korb_value *const p = korb_hash_pairs(h);
+    uint32_t d = w;
+    if (w != r) {
+        for (uint32_t i = r; i < h->len; i++, d++) {
+            ARO_STORE(c, own, &p[2*d], p[2*i]); ARO_STORE(c, own, &p[2*d+1], p[2*i+1]);
+            if (hints_moved) { uint64_t *const hints = (uint64_t *)korb_strbuf_data(h->khints); hints[d] = hints[i]; }
+        }
+    } else d = h->len;
+    for (uint32_t i = 2*d; i < 2*h->len; i++) ARO_STORE(c, own, &p[i], KORB_NIL);
+    h->len = d;
+    korb_hash_compacted(h, hints_moved);
+}
 static RESULT korb_hash_filter_bang(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_value *def_env, korb_value *cself, bool keep_truthy, bool ret_nil_if_unchanged, const char *meth) {
     if (UNLIKELY(block == NULL)) {                       /* no block → an Enumerator (to_enum(:meth)) — even when frozen */
         slots[0] = KORB_REF_GET(self);
@@ -1235,30 +1320,42 @@ static RESULT korb_hash_filter_bang(CTX *c, korb_value *slots, korb_ref self, NO
     uint32_t w = 0; bool changed = false;
     const uint32_t len0 = VAL2HASH(KORB_REF_GET(self))->len;
     bool hints_moved = VAL2HASH(KORB_REF_GET(self))->khints && VAL2HASH(KORB_REF_GET(self))->khint_len == len0;
-    for (uint32_t r = 0; ; r++) {
+    for (uint32_t r = 0; ; ) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
         if (r >= h->len) break;
+        const uint32_t len1 = h->len;
         slots[0] = korb_hash_pairs(h)[2*r];                    /* root k,v across the yield */
         slots[1] = korb_hash_pairs(h)[2*r+1];
         /* select!/reject!/keep_if/delete_if yield |key, value| as TWO values */
         RESULT res = korb_hash_yield(c, slots + 2, block, def_env, cself, 2, slots[0], slots[1]);
-        if (UNLIKELY(res.state != KORB_NORMAL)) return res;
+        KorbHash *h2 = VAL2HASH(KORB_REF_GET(self));
+        if (UNLIKELY(res.state != KORB_NORMAL)) { korb_hash_filter_flush(c, h2, w, r, hints_moved, len0); return res; }
+        if (UNLIKELY(h2->len != len1 || korb_hash_pairs(h2)[2*r] != slots[0])) {   /* the block reshaped it */
+            if (w != r) { korb_hash_filter_flush(c, h2, w, r, hints_moved, len0);
+                          return korb_raise(c, slots, KORB_E_RUNTIME, 0, "hash modified during iteration"); }
+            hints_moved = false;
+            if (r >= h2->len || korb_hash_pairs(h2)[2*r] != slots[0]) { w = r; continue; }   /* the current pair is gone */
+        }
         if (KORB_TRUTHY(res.value) == keep_truthy) {
-            KorbHash *h2 = VAL2HASH(KORB_REF_GET(self));
-            hints_moved = hints_moved && h2->len == len0 && h2->khints && h2->khint_len == len0;   /* the block may reshape the Hash */
             if (w != r) {
                 ARO_STORE(c, korb_hash_owner(h2), &korb_hash_pairs(h2)[2*w],   slots[0]);
                 ARO_STORE(c, korb_hash_owner(h2), &korb_hash_pairs(h2)[2*w+1], slots[1]);
-                if (hints_moved) { uint64_t *const hints = (uint64_t *)korb_strbuf_data(h2->khints); hints[w] = hints[r]; }
+                if (hints_moved && h2->khints && h2->khint_len == len0) { uint64_t *const hints = (uint64_t *)korb_strbuf_data(h2->khints); hints[w] = hints[r]; }
             }
             w++;
-        } else changed = true;
+        } else {
+            if (UNLIKELY(h2->head.flags & KORB_FL_FROZEN)) {     /* frozen by the block: what is dropped so far stays dropped */
+                korb_hash_filter_flush(c, h2, w, r, hints_moved, len0);
+                KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+            }
+            changed = true;
+        }
+        r++;
     }
-    KorbHash *h = VAL2HASH(KORB_REF_GET(self));
-    hints_moved = hints_moved && h->len == len0 && h->khints && h->khint_len == len0;
-    for (uint32_t r = 2*w; r < 2*h->len; r++) ARO_STORE(c, korb_hash_owner(h), &korb_hash_pairs(h)[r], KORB_NIL);
-    h->len = w;
-    korb_hash_compacted(h, hints_moved);
+    {
+        KorbHash *h = VAL2HASH(KORB_REF_GET(self));
+        korb_hash_filter_flush(c, h, w, h->len, hints_moved, len0);
+    }
     if (ret_nil_if_unchanged && !changed) return RESULT_OK(KORB_NIL);
     return RESULT_OK(KORB_REF_GET(self));
 }

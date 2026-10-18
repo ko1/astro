@@ -18740,6 +18740,7 @@ KORB_HASH_ITER_FN(korb_m_hash_find)
 KORB_HASH_ITER_FN(korb_m_hash_find_all)
 KORB_HASH_ITER_FN(korb_m_hash_find_index)
 KORB_HASH_ITER_FN(korb_m_hash_group_by)
+KORB_HASH_ITER_FN(korb_m_hash_transform_values_b)
 #include "builtins/prism_bridge.c"
 #include "builtins/yaml_bridge.c"
 #include "builtins/marshal_fast.c"
@@ -19249,6 +19250,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_HASH, "invert", korb_m_hash_invert, 0);
     korb_def_cmethod(c, KORB_C_HASH, "rehash", korb_m_hash_rehash, 0);
     korb_def_cmethod(c, KORB_C_HASH, "replace", korb_m_hash_replace, 1);
+    korb_def_cmethod(c, KORB_C_HASH, "initialize_copy", korb_m_hash_replace, 1);   /* rb_hash_replace, as in CRuby */
     korb_def_cmethod_blk(c, KORB_C_HASH, "drop_while", korb_m_hash_drop_while__it, 0);
     korb_def_cmethod(c, KORB_C_HASH, "deconstruct_keys", korb_m_ary_self, 1);   /* pattern-match hook → self; requires exactly 1 arg (keys) */
     korb_def_cmethod(c, KORB_C_HASH, "first", korb_m_hash_first, -1);
@@ -19269,7 +19271,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_HASH, "compact", korb_m_hash_compact, 0);
     korb_def_cmethod(c, KORB_C_HASH, "minmax", korb_m_hash_minmax, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "transform_values", korb_m_hash_transform_values, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "transform_values!", korb_m_hash_transform_values_b, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "transform_values!", korb_m_hash_transform_values_b__it, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "transform_keys", korb_m_hash_transform_keys, -1);
     korb_def_cmethod_blk(c, KORB_C_HASH, "transform_keys!", korb_m_hash_transform_keys_b, -1);
     korb_def_cmethod(c, KORB_C_HASH, "compact!", korb_m_hash_compact_bang, 0);

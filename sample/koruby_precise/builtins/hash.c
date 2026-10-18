@@ -128,8 +128,14 @@ static bool korb_has_user_hash(CTX *c, korb_value v) {
 static RESULT korb_deep_hash_r(CTX *c, korb_value *slots, korb_value v, uint32_t depth, bool *cycle, uint64_t *out) {
     if (depth >= KORB_DEEP_HASH_MAX) { *out = 0xC0FFEEULL; return RESULT_OK(KORB_NIL); }
     if (depth > 0 && korb_has_user_hash(c, v)) {
+        /* a user object re-entered through its own #hash (Struct x.hash → [x', ""].hash → x.hash): CRuby's
+         * rb_exec_recursive_outer answers 0 there instead of recursing until the stack runs out */
+        const bool mark = KORB_OBJECT_P(v);
+        if (mark && (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_JOIN_VISITING)) { *out = 0; return RESULT_OK(KORB_NIL); }
         slots[0] = v;
+        if (mark) ((AroObjectHeader *)(uintptr_t)v)->flags |= KORB_FL_JOIN_VISITING;
         RESULT r = korb_send(c, slots + 1, korb_intern_lit(c->vm, "hash", 4), 0, 0);
+        if (mark) ((AroObjectHeader *)(uintptr_t)slots[0])->flags &= ~KORB_FL_JOIN_VISITING;   /* re-read: it may have moved */
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         if (!KORB_INTEGER_P(r.value)) {                   /* a non-Integer #hash goes through #to_int (CRuby rb_hash) */
             slots[0] = r.value;
@@ -368,7 +374,14 @@ static RESULT korb_m_hash_eq(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_hash_eql(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value other = KORB_SLICE_GET(a, 0);
     if (KORB_REF_GET(self) == other) return RESULT_OK(KORB_TRUE);
-    if (!KORB_HASH_P(other)) return RESULT_OK(KORB_FALSE);
+    if (!KORB_HASH_P(other)) {                            /* Hash-like (responds to #to_hash) → other.eql?(self) */
+        korb_value o = other;
+        if (!korb_ary_respond_to_pub(c, slots, &o, korb_intern_lit(c->vm, "to_hash", 7))) return RESULT_OK(KORB_FALSE);
+        slots[0] = o; slots[1] = KORB_REF_GET(self);
+        const RESULT r = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "eql?", 4), 0, 1, NULL, NULL, NULL);
+        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        return RESULT_OK(KORB_TRUTHY(r.value) ? KORB_TRUE : KORB_FALSE);
+    }
     if (VAL2HASH(KORB_REF_GET(self))->len != VAL2HASH(other)->len) return RESULT_OK(KORB_FALSE);
     if (VAL2HASH(KORB_REF_GET(self))->head.flags & KORB_FL_JOIN_VISITING) return RESULT_OK(KORB_TRUE);   /* recursive → assume equal */
     slots[0] = KORB_REF_GET(self); slots[1] = other;
@@ -419,6 +432,12 @@ static __attribute__((noinline, cold)) RESULT
 korb_hash_fetch_miss(CTX *c, korb_value *slots, korb_ref self, const korb_value key) {
     char *kb = NULL; size_t ksz = 0; FILE *km = open_memstream(&kb, &ksz);
     if (km) { korb_fprint_inspect(c, km, key); fclose(km); }
+    if (kb) {                                             /* rb_str_ellipsize(desc, 65): 62 characters + "..." */
+        size_t nch = 0, cut = 0;
+        for (size_t i = 0; kb[i]; i++)
+            if (((unsigned char)kb[i] & 0xC0) != 0x80 && ++nch == 63) cut = i;
+        if (nch > 65) memcpy(kb + cut, "...", 4);
+    }
     char msg[512]; snprintf(msg, sizeof msg, "key not found: %s", kb ? kb : "");
     free(kb);
     return korb_raise_key(c, slots, KORB_REF_GET(self), key, msg);
@@ -559,13 +578,17 @@ static RESULT korb_hash_each_kv(CTX *c, korb_value *slots, korb_ref self, NODE *
     }
     SELF_HASH->iter_lev++;
     RESULT r = RESULT_OK(KORB_REF_GET(self));
-    for (uint32_t i = 0; ; i++) {
+    for (uint32_t i = 0; ; ) {
         const KorbHash *h = SELF_HASH;
         if (i >= h->len) break;
+        slots[0] = korb_hash_pairs(h)[2 * i];             /* key — rooted for the post-yield advance check */
         korb_value e = korb_hash_pairs(h)[2 * i + (want_key ? 0 : 1)];
-        r = korb_block_yield(c, slots, block, def_env, &e, 1, cself);
+        r = korb_block_yield(c, slots + 1, block, def_env, &e, 1, cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) break;
         r.value = KORB_REF_GET(self);
+        const KorbHash *h2 = SELF_HASH;                    /* the block deleted the current key: the next one is at i */
+        if (i >= h2->len || korb_hash_pairs(h2)[2 * i] != slots[0]) continue;
+        i++;
     }
     SELF_HASH->iter_lev--;
     return r;
@@ -653,9 +676,12 @@ static RESULT korb_m_hash_update(CTX *c, korb_value *slots, korb_ref self, korb_
                 if (idx >= 0) {                                  /* conflict → yield(key, old, new) */
                     slots[3] = korb_hash_pairs(VAL2HASH(KORB_REF_GET(self)))[2 * idx + 1];
                     korb_value argv[3] = { slots[1], slots[3], slots[2] };
+                    VAL2HASH(KORB_REF_GET(self))->iter_lev++;    /* CRuby's RHASH_UPDATE: self is being iterated here */
                     RESULT r = korb_block_yield(c, slots + 4, block, def_env, argv, 3, cself);
+                    VAL2HASH(KORB_REF_GET(self))->iter_lev--;
                     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                     slots[2] = r.value;
+                    KORB_CHECK_FROZEN(c, slots + 4, KORB_REF_GET(self));   /* the block may freeze it */
                 }
             }
             CHECK(korb_hash_set(c, slots + 4, self, KORB_REF_AT(&slots[1]), slots[2]));

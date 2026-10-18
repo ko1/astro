@@ -55,6 +55,12 @@
   - Range: bsearch の Float / Bignum、begin / end / exclude_end? だけを持つ duck な範囲（Array#[] / String#[]）、Time の step。
   - Enumerator: delete_if などの Enumerator に with_object を付けたとき元のメソッドの意味で動かない（値を先に集めるため）。
     Enumerator::Product の空の要素の size、Chain の each に lambda。
+- test_hash の残り（10/18、311 件中 11F/1E）: String のキーを fstring で共有しない（`a["abc"] = 1; b["abc"] = 1` で
+  a.keys[0] と b.keys[0] が別物。CRuby は rb_fstring で同じオブジェクト）、memsize_of が delete 後に縮まない、
+  リテラルの Hash を大量に作ったときの rss の伸び（2.8 倍、test_st_literal_memory_leak）と replace の繰り返しが 10 秒で終わらない。
+  小さい Hash（CRuby の ar 表）で keep_if / delete_if のブロックが凍結すると CRuby は黙って反復を止めるが、koruby は大きい Hash
+  （st 表）と同じく次の削除で FrozenError。delete_if 中の `h.size` は CRuby では減っていくが koruby は最後に詰めるので減らない。
+  Hash#filter の Enumerator が :select と名乗る（cfunc から呼ばれた名前が取れない。select と同じ入口であることは rubyspec が要求）。
 - Hash の反復中の新キー（iter_lev）は 10/18 に入れた。残り: `e = h.each; e.next` で止めている間は CRuby では反復中のままで
   `h[:new] = 1` が RuntimeError（koruby の Enumerator は先に配列に取るので通る）。Hash#select / #reject は CRuby では開始時の複製を
   回るのでブロック中に足したキーは結果に入らないが、koruby は元の Hash を回るので入る。
