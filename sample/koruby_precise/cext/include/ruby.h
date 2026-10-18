@@ -22,6 +22,10 @@
 #include <errno.h>
 #include <ctype.h>
 #include <math.h>
+#include <sys/types.h>
+#include <sys/stat.h>   /* struct stat (rb_stat_new, -test-/file) */
+#include <fcntl.h>
+#include <unistd.h>
 #include <assert.h>
 #include <alloca.h>
 #include <strings.h>
@@ -584,6 +588,15 @@ VALUE rb_external_str_new_with_enc(const char *ptr, long len, rb_encoding *enc);
 int   rb_enc_str_asciionly_p(VALUE str);
 VALUE rb_obj_encoding(VALUE obj);
 VALUE rb_str_encode(VALUE str, VALUE to, int ecflags, VALUE ecopts);
+/* paths and files (CRuby's intern/file.h, intern/io.h) */
+VALUE rb_get_path(VALUE obj);
+#define FilePathValue(v) (RB_GC_GUARD(v) = rb_get_path(v))
+VALUE rb_str_encode_ospath(VALUE path);
+VALUE rb_stat_new(const struct stat *st);
+VALUE rb_file_open(const char *fname, const char *modestr);
+VALUE rb_io_fdopen(int fd, int flags, const char *path);
+int rb_cloexec_open(const char *pathname, int flags, mode_t mode);
+void rb_update_max_fd(int fd);
 VALUE rb_str_conv_enc(VALUE str, rb_encoding *from, rb_encoding *to);
 VALUE rb_str_export_to_enc(VALUE str, rb_encoding *enc);
 #define rb_enc_raise(enc, klass, ...) rb_raise((klass), __VA_ARGS__)

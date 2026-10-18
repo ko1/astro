@@ -1041,6 +1041,7 @@ rb_str_new(const char *ptr, long len)
 }
 static void kcx_set_enc(KVALUE h, uint32_t idx) { KORB_STR_ENC_SET(K(h), idx); }
 KCX_API KVALUE rb_str_new_cstr(const char *ptr) { return rb_str_new(ptr, (long)strlen(ptr)); }
+
 KCX_API KVALUE rb_usascii_str_new(const char *ptr, long len) { const KVALUE r = rb_str_new(ptr, len); kcx_set_enc(r, KORB_ENC_USASCII); return r; }
 KCX_API KVALUE rb_usascii_str_new_cstr(const char *ptr) { return rb_usascii_str_new(ptr, (long)strlen(ptr)); }
 KCX_API KVALUE rb_utf8_str_new(const char *ptr, long len) { const KVALUE r = rb_str_new(ptr, len); kcx_set_enc(r, KORB_ENC_UTF8); return r; }
@@ -2281,6 +2282,39 @@ rb_funcall(KVALUE recv, KVALUE mid, int n, ...)
     va_end(ap);
     return rb_funcallv(recv, mid, n, a);
 }
+
+/* ---- paths and files ---------------------------------------------------------- */
+KCX_API KVALUE rb_get_path(KVALUE obj)                /* #to_path / #to_str, as File.open takes it */
+{
+    CTX *const c = kcx_c();
+    korb_value v = K(obj);
+    if (KORB_STRING_P(v)) return obj;
+    korb_value *const s = kcx_slots(c);
+    s[0] = v;
+    (void)kcx_check(c, korb_file_path_arg(c, s + 1, &s[0]));
+    return W(s[0]);
+}
+KCX_API KVALUE rb_str_encode_ospath(KVALUE path) { return path; }   /* the filesystem encoding is the string's own here */
+KCX_API KVALUE rb_stat_new(const struct stat *st)
+{
+    CTX *const c = kcx_c();
+    return W(kcx_check(c, korb_stat_make(c, kcx_slots(c), st)));
+}
+KCX_API KVALUE rb_file_open(const char *fname, const char *modestr)
+{
+    return rb_funcall(rb_cFile, rb_intern("open"), 2, rb_str_new_cstr(fname), rb_str_new_cstr(modestr));
+}
+KCX_API KVALUE rb_io_fdopen(int fd, int flags, const char *path)   /* a File on fd, its mode from the open(2) flags */
+{
+    (void)path;
+    CTX *const c = kcx_c();
+    const int acc = flags & O_ACCMODE;
+    const char *const mode = acc == O_RDONLY ? "r" : acc == O_WRONLY ? ((flags & O_APPEND) ? "a" : "w")
+                                                   : ((flags & O_APPEND) ? "a+" : "r+");
+    return rb_funcall(rb_cFile, rb_intern("for_fd"), 2, W(LONG2FIX(fd)), rb_str_new_cstr(mode));
+}
+KCX_API int rb_cloexec_open(const char *pathname, int flags, mode_t mode) { return open(pathname, flags | O_CLOEXEC, mode); }
+KCX_API void rb_update_max_fd(int fd) { (void)fd; }
 KCX_API KVALUE
 rb_funcallv_public(KVALUE recv, KVALUE mid, int argc, const KVALUE *argv)
 {
