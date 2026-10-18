@@ -1224,14 +1224,19 @@ static RESULT korb_m_enum_map(CTX *c, korb_value *slots, korb_ref self, korb_sli
 }
 /* with_index(off=0): yield (value, off+i).  With a block → mapped array;
  * without → a new Enumerator of [value, off+i] pairs. */
-/* off + i as an Integer: a Fixnum, else a Bignum (with_index from an offset past 2**62) */
-static RESULT korb_int_off_add(CTX *c, korb_value *slots, const korb_sword_t off, const uint64_t i) {
-    korb_sword_t v;
-    if (LIKELY(!__builtin_add_overflow(off, (korb_sword_t)i, &v) && FIXABLE(v))) return RESULT_OK(LONG2FIX(v));
-    korb_mp_t z; korb_mp_init_set_si(z, off); korb_mp_add_ui(z, z, i);
+/* a 128-bit value as an Integer: a Fixnum, else a Bignum (hi * 2**64 + lo) */
+static RESULT korb_int_from_i128(CTX *c, korb_value *slots, const __int128 v) {
+    if (LIKELY(v >= FIXNUM_MIN && v <= FIXNUM_MAX)) return RESULT_OK(LONG2FIX((korb_sword_t)v));
+    korb_mp_t z; korb_mp_init_set_si(z, (long)(v >> 64));
+    korb_mp_mul_ui(z, z, 1ul << 32); korb_mp_mul_ui(z, z, 1ul << 32);
+    korb_mp_add_ui(z, z, (unsigned long)(uint64_t)v);
     const RESULT r = korb_big_from_mpz(c, slots, z);
     korb_mp_clear(z);
     return r;
+}
+/* off + i as an Integer (with_index from an offset past 2**62) */
+static RESULT korb_int_off_add(CTX *c, korb_value *slots, const korb_sword_t off, const uint64_t i) {
+    return korb_int_from_i128(c, slots, (__int128)off + (__int128)i);
 }
 static RESULT korb_m_enum_with_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     korb_sword_t off = 0;

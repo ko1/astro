@@ -140,13 +140,20 @@ static RESULT korb_m_aseq_each(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (FIXNUM_P(bv) && FIXNUM_P(sv) && FIX2LONG(sv) != 0 && (lv == KORB_NIL || FIXNUM_P(lv))) {
             const korb_sword_t st = FIX2LONG(sv), lim = lv == KORB_NIL ? 0 : FIX2LONG(lv);
             const bool endless = (lv == KORB_NIL);
-            for (korb_sword_t i = FIX2LONG(bv); FIXABLE(i); i += st) {   /* past the Fixnum range: stop (bounded ones end first) */
-                if (!endless && (st > 0 ? (excl ? i >= lim : i > lim) : (excl ? i <= lim : i < lim))) break;
+            korb_sword_t i = FIX2LONG(bv);
+            for (; FIXABLE(i); i += st) {                 /* |i|, |st| <= 2**62: no int64 overflow */
+                if (!endless && (st > 0 ? (excl ? i >= lim : i > lim) : (excl ? i <= lim : i < lim))) return RESULT_OK(KORB_REF_GET(self));
                 korb_value iv = LONG2FIX(i);
                 const RESULT r = korb_block_yield(c, slots, block, def_env, &iv, 1, cself);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             }
-            return RESULT_OK(KORB_REF_GET(self));
+            if (!endless) return RESULT_OK(KORB_REF_GET(self));   /* a Fixnum limit was passed first */
+            slots[0] = UNWRAP(korb_int_from_i128(c, slots, (__int128)i)); slots[1] = sv;   /* endless: on as Bignums */
+            for (;;) {
+                const RESULT r = korb_block_yield(c, slots + 2, block, def_env, &slots[0], 1, cself);
+                if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+                slots[0] = UNWRAP(korb_plus_slow(c, slots + 2, KORB_REF_AT(&slots[0]), slots[1], 0));
+            }
         }
     }
     slots[0] = UNWRAP(korb_aseq_to_array(c, slots, self));     /* materialize (rooted) */
@@ -191,9 +198,10 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value *slots, korb_ref self, korb_s
             slots[1] = UNWRAP(korb_float_new(c, slots + 1, d));
             CHECK(korb_ary_push_val(c, slots + 2, dst, slots[1]));
         } else {
-            korb_sword_t d = is + i * ist;
+            const __int128 d = (__int128)is + (__int128)i * ist;   /* exact: past a Fixnum it goes on as a Bignum */
             if (!endless && (ist > 0 ? (excl ? d >= ilim : d > ilim) : (excl ? d <= ilim : d < ilim))) break;
-            CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX(d)));
+            slots[1] = UNWRAP(korb_int_from_i128(c, slots + 1, d));
+            CHECK(korb_ary_push_val(c, slots + 2, dst, slots[1]));
         }
     }
     if (!want_n) {   /* first → element or nil */

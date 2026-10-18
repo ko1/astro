@@ -391,7 +391,10 @@ static RESULT korb_m_range_eql(CTX *c, korb_value *slots, korb_ref self, korb_sl
 /* build an array of `take` consecutive ints from `from`, step +1 (asc) or -1 (desc). */
 static RESULT korb_range_seq(CTX *c, korb_value *slots, korb_sword_t from, uint32_t take, int step) {
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, take)));
-    for (uint32_t i = 0; i < take; i++) CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX(from + step * (korb_sword_t)i)));
+    for (uint32_t i = 0; i < take; i++) {               /* past a Fixnum the values go on as Bignums */
+        slots[1] = UNWRAP(korb_int_from_i128(c, slots + 1, (__int128)from + (__int128)step * i));
+        CHECK(korb_ary_push_val(c, slots + 2, dst, slots[1]));
+    }
     return RESULT_OK(KORB_REF_GET(dst));
 }
 static RESULT korb_m_range_min(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
