@@ -923,7 +923,7 @@ static korb_sword_t korb_method_arity(const struct korb_method *km) {
         const NODE *e = p->iseq;
         bool kreq, kopt, kwrest; korb_kw_arity_flags(e->u.node_entry.kw_info, &kreq, &kopt, &kwrest);
         const bool varpos = (e->u.node_entry.opt_defaults != NULL) || (e->u.node_entry.rest_slot >= 0 || e->u.node_entry.rest_slot == -2);
-        const uint32_t req = (varpos ? e->u.node_entry.req_cnt : e->u.node_entry.params_cnt) + (kreq ? 1u : 0u);
+        const uint32_t req = (varpos ? e->u.node_entry.req_cnt + e->u.node_entry.post_cnt : e->u.node_entry.params_cnt) + (kreq ? 1u : 0u);   /* |x, *y, z| is -3 */
         const bool var = varpos || ((kopt || kwrest) && !kreq);
         return var ? -((korb_sword_t)req + 1) : (korb_sword_t)req;
       }
