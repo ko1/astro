@@ -25277,8 +25277,7 @@ korb_bi_print(CTX *c, korb_value *slots, korb_slice args)
 {
     uint32_t n = KORB_SLICE_LEN(args);
     if (n == 0) {                                        /* no arguments: the last line read ($_) */
-        slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "$_", 2));
-        if (slots[0] == KORB_NIL) return RESULT_OK(KORB_NIL);
+        slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "$_", 2));   /* nil prints as "" (then $\) */
         args = KORB_SLICE_MAKE(&slots[0], 1);
         slots++;
         n = 1;
@@ -25288,7 +25287,16 @@ korb_bi_print(CTX *c, korb_value *slots, korb_slice args)
      * involved); the bytes then make one trip to the sink. */
     char *buf = NULL; size_t sz = 0; FILE *const ms = open_memstream(&buf, &sz);
     if (!ms) return RESULT_OK(KORB_NIL);
-    for (uint32_t i = 0; i < n; i++) korb_fprint_to_s_s(c, slots, ms, KORB_SLICE_GET(args, i));   /* slots: a user #to_s is dispatched */
+    /* rb_io_print: $, between the arguments, $\ after them.  Read each time: a #to_s may run Ruby (and move them) */
+    for (uint32_t i = 0; i < n; i++) {
+        const korb_value ofs = korb_const_get(c->vm, korb_intern_lit(c->vm, "$,", 2));
+        if (i > 0 && KORB_STRING_P(ofs)) fwrite(korb_str_ptr(VAL2STR(ofs)), 1, VAL2STR(ofs)->len, ms);
+        korb_fprint_to_s_s(c, slots, ms, KORB_SLICE_GET(args, i));   /* slots: a user #to_s is dispatched */
+    }
+    {
+        const korb_value ors = korb_const_get(c->vm, korb_intern_lit(c->vm, "$\\", 2));
+        if (KORB_STRING_P(ors)) fwrite(korb_str_ptr(VAL2STR(ors)), 1, VAL2STR(ors)->len, ms);
+    }
     fclose(ms);
     { const RESULT pe = korb_inspect_take_exc(c);        /* an element's #inspect raised: propagate it, print nothing */
       if (UNLIKELY(pe.state != KORB_NORMAL)) { free(buf); return pe; } }

@@ -1462,8 +1462,7 @@ korb_io_line_args(CTX *c, korb_value *slots, korb_slice a, uint32_t from, struct
             slots[0] = UNWRAP(korb_str_new(c, slots, "\n", 1));
             return RESULT_OK(slots[0]);
         }
-        slots[0] = sep;
-        return RESULT_OK(sep);
+        if (VAL2STR(sep)->len != 0) { slots[0] = sep; return RESULT_OK(sep); }   /* $/ = "" falls through: paragraph mode */
     }
     if (!KORB_STRING_P(sep)) {                                         /* #to_str */
         slots[0] = sep;

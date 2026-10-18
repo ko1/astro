@@ -623,7 +623,7 @@ astro_print_build_help(FILE *fp)
     fprintf(fp,
         "ASTro common flags (handled by framework):\n"
         "  --plain          run without using compiled code\n"
-        "  --compiled-only  run only compiled code; abort on interpreter dispatch (compile-miss detect)\n"
+        "  --compiled-only  run only compiled code; abort on an interpreter dispatch\n"
         "  --aot-compile    AOT-compile (does not run unless --run is given)\n"
         "  --pg-compile     profile-guided compile (implies --run)\n"
         "  --run            execute the program\n"

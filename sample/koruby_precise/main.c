@@ -58,6 +58,9 @@ usage(FILE *fp)
 }
 
 
+/* argv[0], which CRuby's own messages start with ("/usr/bin/ruby: invalid option ...") */
+static const char *korb_progname = "ruby";
+
 /* --enable=NAME / --disable-NAME.  CRuby matches NAME as a prefix of a known
  * feature and treats '-' and '_' alike, so `--enable=gem` reaches `gems`. */
 static void
@@ -90,10 +93,10 @@ koruby_apply_feature(const char *const name, const bool on)
         else if (strcmp(features[k], "error_highlight") == 0)  OPTION.no_error_highlight = !on;
         return;                                          /* the rest are accepted no-ops */
     }
-    fprintf(stderr, "koruby_precise: warning: unknown argument for --%s: '%s'\n",
+    fprintf(stderr, "%s: warning: unknown argument for --%s: '%s'\n", korb_progname,
             on ? "enable" : "disable", name);
-    fprintf(stderr, "koruby_precise: warning: features are [gems, error_highlight, did_you_mean, "
-                    "syntax_suggest, rubyopt, frozen_string_literal, yjit, zjit].\n");
+    fprintf(stderr, "%s: warning: features are [gems, error_highlight, did_you_mean, "
+                    "syntax_suggest, rubyopt, frozen_string_literal, yjit, zjit].\n", korb_progname);
 }
 
 /* -I / -r lists: CRuby caps neither, and a fixed array silently DROPS the
@@ -185,9 +188,10 @@ koruby_apply_flag(const char *a, const char *next_arg,
         OPTION.backtrace_limit_given = true;
         return a[17] == '=' ? 1 : 2;
     }
-    if (strncmp(a, "-E", 2) == 0 || strncmp(a, "--encoding=", 11) == 0) {
-        const char *spec = a[1] == 'E' ? (a[2] ? a + 2 : next_arg) : a + 11;
-        const bool used_next = (a[1] == 'E' && !a[2] && spec);
+    if (strncmp(a, "-E", 2) == 0 || strncmp(a, "--encoding=", 11) == 0 || strcmp(a, "--encoding") == 0) {
+        const bool word = strcmp(a, "--encoding") == 0;   /* `--encoding ext:int` */
+        const char *spec = word ? next_arg : a[1] == 'E' ? (a[2] ? a + 2 : next_arg) : a + 11;
+        const bool used_next = (word || (a[1] == 'E' && !a[2])) && spec;
         if (!spec) return 1;
         char *const dup = strdup(spec);
         if (!dup) abort();
@@ -205,6 +209,7 @@ koruby_apply_flag(const char *a, const char *next_arg,
     /* $-a / $-p / $-l are read-only reflections of the switches; the loop
      * wrapper sets them through __set_gvar. */
     if (strcmp(a, "-l") == 0) { OPTION.chomp_lines = true; return 1; }
+    if (a[0] == '-' && a[1] == 'F' && a[2]) { OPTION.field_sep = a + 2; return 1; }   /* -Fpattern (joined only, as CRuby) */
     if (strncmp(a, "-x", 2) == 0) {                     /* -x[DIR]: DIR is chdir'd into first */
         OPTION.skip_to_ruby = true;
         const char *const dir = a[2] ? a + 2 : NULL;
@@ -213,7 +218,7 @@ koruby_apply_flag(const char *a, const char *next_arg,
     }
     if (strncmp(a, "-C", 2) == 0 || strncmp(a, "-X", 2) == 0) {   /* chdir before running */
         const char *const dir = a[2] ? a + 2 : next_arg;
-        if (dir && chdir(dir) != 0) { fprintf(stderr, "koruby_precise: %s: %s\n", dir, strerror(errno)); exit(1); }
+        if (dir && chdir(dir) != 0) { fprintf(stderr, "%s: Can't chdir to %s (fatal)\n", korb_progname, dir); exit(1); }
         return (a[2] || !dir) ? 1 : 2;
     }
     if (strcmp(a, "-c") == 0) { OPTION.syntax_check = true; return 1; }
@@ -223,7 +228,7 @@ koruby_apply_flag(const char *a, const char *next_arg,
         if (a[2] && nd == 0) return 0;                  /* -0x… is not a flag */
         OPTION.rec_sep_given = true;
         if (nd == 0)        { OPTION.rec_sep = "\0"; OPTION.rec_sep_len = 1; }   /* bare -0 → NUL */
-        else if (v == 0)    { OPTION.rec_sep = "\n\n"; OPTION.rec_sep_len = 2; } /* -00 → paragraph mode */
+        else if (v == 0)    { OPTION.rec_sep = ""; OPTION.rec_sep_len = 0; }     /* -00 → paragraph mode ($/ = "") */
         else if (v > 0377u) { OPTION.rec_sep = NULL; OPTION.rec_sep_len = 0; }    /* -0777 → slurp (nil) */
         else { static char sep[2]; sep[0] = (char)v; sep[1] = '\0'; OPTION.rec_sep = sep; OPTION.rec_sep_len = 1; }
         return 1;
@@ -231,12 +236,17 @@ koruby_apply_flag(const char *a, const char *next_arg,
     if (strncmp(a, "--disable", 9) == 0 || strncmp(a, "--enable", 8) == 0) {
         const bool on = a[2] == 'e';
         const char *feat = a + (on ? 8 : 9);
+        int took = 1;
         if (*feat == '=' || *feat == '-') feat++;
         else if (*feat != '\0') return false;            /* --enablefoo is not a flag */
+        else if (next_arg != NULL) { feat = next_arg; took = 2; }   /* `--enable all` */
+        else { fprintf(stderr, "%s: missing argument for --%s (RuntimeError)\n", korb_progname, on ? "enable" : "disable"); exit(1); }
         koruby_apply_feature(feat, on);
-        return 1;
+        return took;
     }
     if (strcmp(a, "--copyright") == 0) return 1;
+    if (strncmp(a, "--parser=", 9) == 0) return 1;        /* prism is the only parser here (parse.y is accepted too) */
+    if (strcmp(a, "-\r") == 0) return 1;                  /* a lone CR (a DOS shebang line): ignored, as CRuby */
     return 0;
 }
 
@@ -272,7 +282,7 @@ read_file_all(const char *path, size_t *len_out)
     const int fd = strcmp(path, "-") == 0 ? STDIN_FILENO : open(path, O_RDONLY);
     if (fd < 0) {
         /* CRuby's wording, which scripts and specs match on: it is a LoadError */
-        fprintf(stderr, "ruby: %s -- %s (LoadError)\n", strerror(errno), path);
+        fprintf(stderr, "%s: %s -- %s (LoadError)\n", korb_progname, strerror(errno), path);
         exit(1);
     }
     size_t capa = 1 << 16, len = 0;
@@ -1330,6 +1340,7 @@ main(int argc, char *argv[])
         title_area = argv[0]; title_len = (size_t)(hi - argv[0]);
         for (int k = 0; k < argc; k++) { argv[k] = strdup(argv[k]); if (!argv[k]) abort(); }
     }
+    if (argc > 0 && argv[0] != NULL) korb_progname = argv[0];
     struct astro_build_config bcfg = ASTRO_BUILD_CONFIG_INIT;
     /* `-v` is Ruby's "print the version banner and be verbose"; the ASTro
      * framework spells its own diagnostic switch --verbose, so tell them apart
@@ -1346,7 +1357,7 @@ main(int argc, char *argv[])
 
     if (bcfg.help_requested)    { usage(stdout); return 0; }
     if (bcfg.version_requested) {
-        printf("%s\n", ruby_dash_v ? KORUBY_RUBY_DESCRIPTION : "koruby_precise " ASTRO_VERSION);
+        printf("%s\n", KORUBY_RUBY_DESCRIPTION);   /* RUBY_DESCRIPTION, as `ruby --version` */
         return 0;
     }
     if (ruby_dash_v) {                       /* `-v prog`: banner first, then $VERBOSE = true */
@@ -1385,13 +1396,30 @@ main(int argc, char *argv[])
     int handled;
     for (; i < argc; i++) {
         const char *a = argv[i];
+        /* Ruby's switches cluster: `-we CODE`, `-cw`, `-an`, `-0e`.  An argument-less one is applied and the rest of the
+         * word goes round again as its own switch. */
+        if (a[0] == '-' && a[1] && a[1] != '-' && a[2] && (strchr("acdlnpsUw", a[1]) || a[1] == '0')) {
+            size_t k = 2;
+            if (a[1] == '0') while (a[k] >= '0' && a[k] <= '7' && k < 5) k++;
+            if (a[k]) {
+                char head[8];
+                memcpy(head, a, k); head[k] = '\0';
+                (void)koruby_apply_flag(head, NULL, &load_dirs, &req_libs);
+                char *const rest = malloc(strlen(a + k) + 2);
+                if (!rest) abort();
+                rest[0] = '-'; strcpy(rest + 1, a + k);
+                argv[i] = rest;
+                i--;
+                continue;
+            }
+        }
         if (strncmp(a, "-e", 2) == 0) {
             /* CRuby takes both `-e code` and the JOINED `-ecode` (a gem shelling
              * out writes `-e'...'`), and CONCATENATES repeats with a newline. */
             const char *piece;
             if (a[2]) piece = a + 2;
             else {
-                if (i + 1 >= argc) { fprintf(stderr, "koruby_precise: -e requires an argument\n"); return 2; }
+                if (i + 1 >= argc) { fprintf(stderr, "%s: no code specified for -e (RuntimeError)\n", korb_progname); return 1; }
                 piece = argv[++i];
             }
             if (eval_code == NULL) eval_code = piece;
@@ -1430,10 +1458,21 @@ main(int argc, char *argv[])
                                               &load_dirs, &req_libs)) != 0) {
             if (handled == 2) i++;                      /* the flag took the next argv word */
         }
-        else if (a[0] == '-' && a[1] != '\0') {
-            fprintf(stderr, "koruby_precise: unknown flag %s\n", a);
-            usage(stderr);
-            return 2;
+        else if (a[0] == '-' && a[1] != '\0') {           /* CRuby's wording */
+            fprintf(stderr, "%s: invalid option ", korb_progname);
+            /* a long option is named whole; a short one is `-` and its one character (all of a UTF-8 one) */
+            const unsigned char *const u = (const unsigned char *)a;
+            size_t end = strlen(a);
+            if (a[1] != '-') { end = 2; while (u[end] && (u[end] & 0xC0) == 0x80) end++; }
+            for (size_t k = 0; k < end; k++) {
+                if (u[k] == '\r') fputs("\\r", stderr);
+                else if (u[k] == '\n') fputs("\\n", stderr);
+                else if (u[k] == '\t') fputs("\\t", stderr);
+                else if (u[k] < 0x20 || u[k] == 0x7f) fprintf(stderr, "\\x%02x", u[k]);
+                else fputc(u[k], stderr);
+            }
+            fputs("  (-h will show valid options) (RuntimeError)\n", stderr);
+            return 1;
         }
         else {
             break;   /* first positional = script; rest = ARGV */
@@ -1777,6 +1816,9 @@ main(int argc, char *argv[])
         c->vm->main_public = false;             /* a bare `public` in the prelude does not reach the script */
         korb_seed_provided_features(c, pcur);   /* CRuby-parity: fiber/pathname preload + pseudo $LOADED_FEATURES */
         if (OPTION.debug) korb_const_define(c, korb_intern(c->vm, "$DEBUG", 6), KORB_TRUE);
+        korb_const_define(c, korb_intern(c->vm, "$-p", 3), OPTION.loop_print ? KORB_TRUE : KORB_FALSE);   /* the switches, false unset */
+        korb_const_define(c, korb_intern(c->vm, "$-l", 3), OPTION.chomp_lines ? KORB_TRUE : KORB_FALSE);
+        korb_const_define(c, korb_intern(c->vm, "$-a", 3), OPTION.auto_split ? KORB_TRUE : KORB_FALSE);
         if (OPTION.kcode || OPTION.extenc || OPTION.intenc) {   /* -K<letter> / -E ext[:int] / -U */
             const char *const ext = OPTION.extenc ? OPTION.extenc : OPTION.kcode;
             if (ext) {
@@ -1878,6 +1920,15 @@ main(int argc, char *argv[])
                 while (dirs.n-- > 0) korb_load_path_unshift(c, toplevel_cursor, dirs.v[dirs.n]);
                 free(dirs.v);
                 free(dup);
+            }
+        }
+        if (OPTION.field_sep) {                 /* -Fpattern: $; = Regexp.new(pattern) (ruby.c's rb_reg_new) */
+            toplevel_cursor[0] = korb_const_get(c->vm, korb_intern(c->vm, "Regexp", 6));
+            const RESULT sr = korb_str_new(c, toplevel_cursor + 1, OPTION.field_sep, (uint32_t)strlen(OPTION.field_sep));
+            if (sr.state == KORB_NORMAL) {
+                toplevel_cursor[1] = sr.value;
+                const RESULT rr = korb_send(c, toplevel_cursor + 2, korb_intern(c->vm, "new", 3), 0, 1);
+                if (rr.state == KORB_NORMAL) korb_const_define(c, korb_intern(c->vm, "$;", 2), rr.value);
             }
         }
         if (OPTION.rec_sep_given) {             /* -0[octal]: $/ (and its alias $-0), frozen */

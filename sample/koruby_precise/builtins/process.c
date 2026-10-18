@@ -9,6 +9,7 @@
  * filename String, an Integer fd, an IO, [:child, fd] or :close.
  */
 #include <sys/wait.h>
+#include <sys/resource.h>   /* setrlimit: spawn's rlimit_* and Process.setrlimit */
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/signalfd.h>
@@ -293,6 +294,8 @@ struct korb_spawn_plan {
     uint32_t nredir;
     int   pgroup;                           /* setpgid(0, pgroup) in the child; -1 = inherit */
     int   umask_val;                        /* umask() in the child; -1 = keep ours */
+    struct { int res; rlim_t cur, max; } rlim[16];   /* rlimit_<name>: setrlimit in the child */
+    uint32_t nrlim;
     char  exec_path[512];                   /* [cmdname, argv0] form; empty = argv[0] */
     bool  exception;                        /* Kernel#system's exception: true */
 };
@@ -570,6 +573,28 @@ static RESULT korb_spawn_plan_build(CTX *c, korb_value *slots, korb_slice a, str
                     strcmp(kn, "newline") == 0 || strcmp(kn, "universal_newline") == 0 ||
                     strcmp(kn, "cr_newline") == 0 || strcmp(kn, "crlf_newline") == 0) continue;
             }
+            if (SYMBOL_P(k) && strncmp(korb_sym_name(c->vm, SYM2ID(k)), "rlimit_", 7) == 0) {   /* rlimit_core: n / [cur, max] */
+                static const struct { const char *n; int r; } rl[] = {
+                    {"as", RLIMIT_AS}, {"core", RLIMIT_CORE}, {"cpu", RLIMIT_CPU}, {"data", RLIMIT_DATA},
+                    {"fsize", RLIMIT_FSIZE}, {"memlock", RLIMIT_MEMLOCK}, {"msgqueue", RLIMIT_MSGQUEUE},
+                    {"nice", RLIMIT_NICE}, {"nofile", RLIMIT_NOFILE}, {"nproc", RLIMIT_NPROC}, {"rss", RLIMIT_RSS},
+                    {"rtprio", RLIMIT_RTPRIO}, {"sigpending", RLIMIT_SIGPENDING}, {"stack", RLIMIT_STACK},
+                };
+                const char *const rn = korb_sym_name(c->vm, SYM2ID(k)) + 7;
+                int res = -1;
+                for (size_t r = 0; r < sizeof rl / sizeof rl[0]; r++) if (strcmp(rn, rl[r].n) == 0) { res = rl[r].r; break; }
+                if (res < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec option symbol: %s", korb_sym_name(c->vm, SYM2ID(k)));
+                korb_value cv = v, mv = v;
+                if (KORB_ARRAY_P(v) && VAL2ARY(v)->len >= 1) { cv = korb_ary_ptr(VAL2ARY(v))[0]; mv = VAL2ARY(v)->len >= 2 ? korb_ary_ptr(VAL2ARY(v))[1] : cv; }
+                if (!FIXNUM_P(cv) || !FIXNUM_P(mv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+                if (p->nrlim < sizeof p->rlim / sizeof p->rlim[0]) {
+                    p->rlim[p->nrlim].res = res;
+                    p->rlim[p->nrlim].cur = FIX2LONG(cv) < 0 ? RLIM_INFINITY : (rlim_t)FIX2LONG(cv);
+                    p->rlim[p->nrlim].max = FIX2LONG(mv) < 0 ? RLIM_INFINITY : (rlim_t)FIX2LONG(mv);
+                    p->nrlim++;
+                }
+                continue;
+            }
             if (SYMBOL_P(k) && (uint32_t)SYM2ID(k) == umask_id) {
                 if (UNLIKELY(!FIXNUM_P(v)))
                     return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
@@ -703,6 +728,10 @@ static bool korb_spawn_child_setup(const struct korb_spawn_plan *p, int keep_fd,
     korb_child_reset_signals();                     /* the mask survives execve — the child must not start with signals blocked */
     if (p->pgroup >= 0 && setpgid(0, p->pgroup) != 0) return false;
     if (p->umask_val >= 0) umask((mode_t)p->umask_val);
+    for (uint32_t r = 0; r < p->nrlim; r++) {
+        const struct rlimit rl = { p->rlim[r].cur, p->rlim[r].max };
+        if (setrlimit(p->rlim[r].res, &rl) != 0) return false;
+    }
     if (p->chdir[0] != '\0' && chdir(p->chdir) != 0) {
         if (at_chdir != NULL) *at_chdir = true;     /* the parent names the directory, not the command */
         return false;
@@ -1502,7 +1531,6 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
 }
 
 /* ---- resource limits ------------------------------------------------------ */
-#include <sys/resource.h>
 
 static const struct { const char *name; int res; } korb_rlimit_tab[] = {
     { "RLIMIT_CPU", RLIMIT_CPU }, { "RLIMIT_FSIZE", RLIMIT_FSIZE },

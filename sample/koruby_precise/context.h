@@ -2571,6 +2571,7 @@ struct koruby_option {
     bool skip_to_ruby;   /* -x: ignore everything before the first #!...ruby line */
     bool search_path;    /* -S: look the script up in $RUBYPATH, then $PATH */
     bool syntax_check;   /* -c: parse only, print "Syntax OK" */
+    const char *field_sep;   /* -Fpattern: $; becomes Regexp.new(pattern); NULL = not given */
     bool rec_sep_given;  /* -0[octal] was given: rec_sep/rec_sep_len are $/ (NULL = nil) */
     const char *rec_sep;
     uint32_t rec_sep_len;
