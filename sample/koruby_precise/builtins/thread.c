@@ -1453,8 +1453,8 @@ korb_m_thread_fetch(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
     if (KORB_SLICE_LEN(a) >= 2) return RESULT_OK(KORB_SLICE_GET(a, 1));
     char *ib = NULL; size_t il = 0;                    /* "key not found: :name" (CRuby) */
     FILE *const ims = open_memstream(&ib, &il);
-    if (ims) { korb_fprint_inspect(c, ims, k); fclose(ims); }
-    const RESULT r = korb_raise(c, slots, KORB_E_KEY, 0, "key not found: %.*s", (int)il, ib ? ib : "");
+    if (ims) { fputs("key not found: ", ims); korb_fprint_inspect(c, ims, k); fclose(ims); }
+    const RESULT r = korb_raise_key(c, slots, KORB_REF_GET(self), k, ib ? ib : "key not found");   /* with #receiver / #key */
     free(ib);
     return r;
 }
@@ -1691,6 +1691,8 @@ korb_m_thread_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     char cn[160] = "Thread";                          /* the subclass it is (Process::Waiter) */
     { const korb_value cls = korb_class_obj_of(c, KORB_REF_GET(self));
       if (KORB_CLASS_P(cls) && cls != korb_builtin_class_obj(c->vm, KORB_C_THREAD)) korb_desc_inspect(c, cls, cn, sizeof cn); }
+    for (const char *q = cn; name_enc < 0 && *q; q++)   /* a non-ASCII class name makes it UTF-8 too */
+        if ((unsigned char)*q >= 0x80) name_enc = (int)KORB_ENC_UTF8;
     const int len = snprintf(buf, sizeof buf, "#<%s:0x%016lx%s%s%s %s>",   /* zero-padded like any #<X:0x…> */
                              cn, (unsigned long)(uintptr_t)t, nb[0] ? "@" : "", nb, loc, st);
     RESULT r = korb_str_new(c, slots, buf, (uint32_t)len);

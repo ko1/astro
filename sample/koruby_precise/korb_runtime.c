@@ -15567,15 +15567,17 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
     if (splat_conv != KORB_UNDEF) { conv_buf[0] = splat_conv; argv = conv_buf; }
     const uint8_t *spec = korb_entry_destructure_spec(block);
     uint32_t dn = korb_entry_destructure_n(block);
-    if (spec != NULL && korb_entry_rest_slot(block) < 0 && korb_entry_rest_slot(block) != -4) {   /* mixed scalar + destructuring params, e.g. |a, (k, v)| or |(a, (b, c))| */
+    if (spec != NULL && korb_entry_rest_slot(block) < 0 && korb_entry_rest_slot(block) != -4 &&
+        korb_entry_post_cnt(block) == 0) {             /* mixed scalar + destructuring params, e.g. |a, (k, v)| or |(a, (b, c))| */
         const uint32_t np = korb_entry_params_cnt(block);   /* logical param count */
         const korb_value *src = argv; uint32_t srcn = argc;
-        if (!is_lambda && np > 1 && argc == 1 && KORB_ARRAY_P(argv[0])) {  /* auto-splat one yielded Array across params */
+        /* auto-splat one yielded Array across params (`|(a, b),|` / `|(a, b), *|` count as several) */
+        if (!is_lambda && (np > 1 || korb_entry_rest_slot(block) <= -2) && argc == 1 && KORB_ARRAY_P(argv[0])) {
             const KorbArray *ar = VAL2ARY(argv[0]); src = korb_ary_ptr(ar); srcn = ar->len;
         }
         for (uint32_t i = 0; i < blocals; i++) bf[1 + i] = KORB_NIL;   /* leaves write by local index */
         uint32_t loc = 0;
-        const uint8_t *sp = spec;
+        const uint8_t *sp = spec + (korb_entry_rest_slot(block) <= -2 ? 1 : 0);   /* `|(a), *|` / `|(a),|`: skip the header byte */
         for (uint32_t p = 0; p < np; p++)
             sp = korb_bind_destr_entry(c, bf, bf + 1 + blocals, &loc, sp, (p < srcn) ? src[p] : KORB_NIL);
     } else if (dn > 0) {                                /* |(a, b, ...)| — splat the array arg */
@@ -15603,7 +15605,7 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
                               : ((np > npost + 1) ? np - npost - 1 : 0);
         /* posts go right after the rest local, or after the front when there is none */
         const uint32_t rs = anon_rest ? nfront - 1 : (uint32_t)korb_entry_rest_slot(block);
-        const bool splat = (!is_lambda && np > 1 && argc == 1 && KORB_ARRAY_P(argv[0]));   /* auto-splat one Array (lambda: never) */
+        const bool splat = (!is_lambda && (np > 1 || spec != NULL || korb_entry_rest_slot(block) == -2) && argc == 1 && KORB_ARRAY_P(argv[0]));   /* auto-splat one Array (lambda: never; a spec here means a destructured param beside the rest) */
         const uint32_t srcn = splat ? VAL2ARY(argv[0])->len : argc;
         /* Copy the source args into block-frame scratch FIRST (rooted): argv may
          * point at non-scanned C-locals (builtin yielders pass &elem) that the
@@ -15648,7 +15650,7 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
                 bf[1 + i] = dr.value;
             } else bf[1 + i] = KORB_NIL;
         }
-        if (fsp && korb_entry_rest_slot(block) != -4) {   /* the rest param's own entry is 0x00 <local> */
+        if (fsp && korb_entry_rest_slot(block) >= 0) {    /* the rest param's own entry is 0x00 <local> */
             bf[1 + fsp[1]] = KORB_REF_GET(rarr);
             fsp += 2; sploc++;
         } else if (!anon_rest) {
@@ -16525,7 +16527,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
         korb_klass_override_set(c, slots[1], slots[0]);
         return RESULT_OK(slots[1]);
     }
-    else if (KORB_CLASS_P(self) && self == korb_builtin_class_obj(vm, KORB_C_ARRAY) &&
+    else if (KORB_CLASS_P(self) && korb_builtin_base_class(vm, self) == KORB_C_ARRAY &&   /* a subclass inherits it */
              mid == korb_intern_lit(vm, "try_convert", 11)) {                  /* Array.try_convert(obj) */
         korb_value arg = argc >= 1 ? slots[-(korb_sword_t)argc] : KORB_NIL;
         if (KORB_ARRAY_P(arg)) return RESULT_OK(arg);
@@ -16540,7 +16542,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
         }
         return RESULT_OK(KORB_NIL);
     }
-    else if (KORB_CLASS_P(self) && self == korb_builtin_class_obj(vm, KORB_C_INTEGER) &&
+    else if (KORB_CLASS_P(self) && korb_builtin_base_class(vm, self) == KORB_C_INTEGER &&   /* a subclass inherits it */
              mid == korb_intern_lit(vm, "try_convert", 11)) {                  /* Integer.try_convert(obj) → obj/to_int/nil */
         korb_value arg = argc >= 1 ? slots[-(korb_sword_t)argc] : KORB_NIL;
         if (KORB_INTEGER_P(arg)) return RESULT_OK(arg);
@@ -16555,7 +16557,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
         }
         return RESULT_OK(KORB_NIL);
     }
-    else if (KORB_CLASS_P(self) && self == korb_builtin_class_obj(vm, KORB_C_STRING) &&
+    else if (KORB_CLASS_P(self) && korb_builtin_base_class(vm, self) == KORB_C_STRING &&   /* a subclass inherits it */
              mid == korb_intern_lit(vm, "try_convert", 11)) {                  /* String.try_convert(obj) → obj/to_str/nil */
         korb_value arg = argc >= 1 ? slots[-(korb_sword_t)argc] : KORB_NIL;
         if (KORB_STRING_P(arg)) return RESULT_OK(arg);
@@ -16570,7 +16572,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
         }
         return RESULT_OK(KORB_NIL);
     }
-    else if (KORB_CLASS_P(self) && self == korb_builtin_class_obj(vm, KORB_C_HASH) &&
+    else if (KORB_CLASS_P(self) && korb_builtin_base_class(vm, self) == KORB_C_HASH &&   /* a subclass inherits it */
              mid == korb_intern_lit(vm, "try_convert", 11)) {                  /* Hash.try_convert(obj) → obj/to_hash/nil */
         korb_value arg = argc >= 1 ? slots[-(korb_sword_t)argc] : KORB_NIL;
         if (KORB_HASH_P(arg)) return RESULT_OK(arg);
@@ -22711,6 +22713,13 @@ korb_bi_require(CTX *c, korb_value *slots, korb_slice args)
             }
             char dir[4096]; uint32_t dl = VAL2STR(e)->len; if (dl >= sizeof dir) dl = sizeof dir - 1;
             memcpy(dir, korb_str_ptr(VAL2STR(e)), dl); dir[dl] = '\0';
+            if (dir[0] == '~' && (dir[1] == '\0' || dir[1] == '/')) {   /* "~" expands against the current HOME each time (CRuby) */
+                const char *const home = getenv("HOME");
+                char ex[4096];
+                const int el = home && *home ? snprintf(ex, sizeof ex, "%s%s", home, dir + 1) : -1;
+                if (el < 0 || (size_t)el >= sizeof ex) continue;
+                memcpy(dir, ex, (size_t)el + 1);
+            }
             if (dir[0] == '/') { const char *const r = korb_lp_real(c->vm, dir); if (r != dir) snprintf(dir, sizeof dir, "%s", r); }
             if (pass == 1) {
                 if (korb_resolve_so(dir, namebuf, abspath, sizeof abspath)) return korb_require_so(c, slots, abspath);

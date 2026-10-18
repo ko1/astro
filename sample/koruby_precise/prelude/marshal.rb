@@ -391,8 +391,8 @@ module Marshal
       b1 = (sub % 10) << 4
       extra.unshift([:submicro, (b1 == 0 ? [b0] : [b0, b1]).pack("C*")])
     end
-    if Time === o && (subns = o.instance_variable_get(:@__subns))
-      nano = o.nsec % 1000 + subns                        # below the microsecond, exactly (CRuby's nano_num / nano_den)
+    if Time === o && (nano = o.nsec % 1000 + (o.instance_variable_get(:@__subns) || 0)) != 0
+      # below the microsecond, exactly (CRuby's nano_num / nano_den, written whenever it is not zero)
       extra.unshift([:nano_num, nano.numerator], [:nano_den, nano.denominator])
     end
     if enc || !ivars.empty? || !extra.empty? || !own.empty?
@@ -906,7 +906,7 @@ module Marshal
         _rlong(st).times do
           name = _read0(st); val = _read(st)
           next if name == :E || name == :encoding
-          offset = val if name == :offset
+          offset = val if name == :offset && ((Time.at(0).getlocal(val); true) rescue false)   # an invalid one is dropped (CRuby)
           submicro = val if name == :submicro
           nano_num = val if name == :nano_num
           nano_den = val if name == :nano_den

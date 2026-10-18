@@ -1062,6 +1062,14 @@ static RESULT korb_m_str_match_op(CTX *c, korb_value *slots, korb_ref self, korb
         slots[0] = pat; slots[1] = KORB_REF_GET(self);
         return korb_send(c, slots + 2, korb_intern_lit(c->vm, "=~", 2), 0, 1);
     }
+    if (UNLIKELY(SYMBOL_P(KORB_REF_GET(self)) && !KORB_REGEXP_P(pat))) {   /* Symbol#=~ is its String's (CRuby rb_sym_match) */
+        if (KORB_STRING_P(pat)) return korb_raise(c, slots, KORB_E_TYPE, 0, "type mismatch: String given");
+        korb_value subj;
+        if (KORB_OBJECT_P(pat) && UNWRAP(korb_re_subject(c, slots, KORB_REF_GET(self), &subj)) == KORB_TRUE) {
+            slots[1] = subj; slots[0] = KORB_SLICE_GET(a, 0);
+            return korb_send(c, slots + 2, korb_intern_lit(c->vm, "=~", 2), 0, 1);
+        }
+    }
     return korb_re_match_set(c, slots, pat, KORB_REF_GET(self));
 }
 /* `Regexp.allocate` leaves a plain object behind, and a subclass whose
@@ -1521,7 +1529,7 @@ static RESULT korb_m_str_match(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (UNLIKELY(KORB_REGEXP_P(KORB_SLICE_GET(a, 0)) && !korb_exact_class_p(c, re, KORB_C_REGEXP))) {
         /* CRuby delegates to pattern.match(self, *rest), so a subclass override is honoured; the block gets its result */
         const uint32_t argc = KORB_SLICE_LEN(a);
-        slots[2] = re; slots[3] = KORB_REF_GET(self);
+        slots[2] = re; slots[3] = slots[0];             /* the subject String (a Symbol's too) */
         for (uint32_t i = 1; i < argc; i++) slots[3 + i] = KORB_SLICE_GET(a, i);
         slots[2] = UNWRAP(korb_send_impl(c, slots + 3 + argc, korb_intern_lit(c->vm, "match", 5), 0, argc, NULL, NULL, NULL));
         if (block != NULL && slots[2] != KORB_NIL) return korb_block_yield(c, slots + 3, block, def_env, &slots[2], 1, cself);

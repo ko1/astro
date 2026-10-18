@@ -2358,7 +2358,6 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
                     loc++;
                 }
                 bparams = loc;                              /* req + opt + rest(1) + post */
-                if (rest_slot == -2 && post_cnt > 0 && needs_spec) { pop_frame(tc); return kp_unsupported(tc, ps->rest, "anonymous block rest with destructuring params"); }
                 if (needs_spec) {
                     /* one entry per logical param (the rest param is a scalar
                      * entry); leaves carry their target local index. */
@@ -2387,7 +2386,8 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
                     if (rest_slot == -1) {                 /* no rest: still the general binder (front + optionals + posts) */
                         rest_slot = -4;
                         bparams = (uint32_t)(ps->requireds.size + ps->optionals.size + ps->posts.size);
-                    }
+                    } else if (rest_slot < 0)              /* `|(a), *|` / `|(a),|`: the logical params (no rest local) */
+                        bparams = (uint32_t)(ps->requireds.size + ps->optionals.size + ps->posts.size);
                 }
             }
             /* single |(a, b, ...)| → destructure the one array arg into N locals

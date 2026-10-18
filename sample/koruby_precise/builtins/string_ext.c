@@ -113,6 +113,87 @@ static RESULT korb_fmt_float(CTX *c, korb_value *slots, korb_value arg, double *
 
 /* %f of an Integer / Rational, exactly (CRuby's sprintf.c): |num| * 10**prec / den rounded half away from zero, then
  * the sign, the point and the width.  spec[1 .. si) holds the flags, width and precision as written. */
+/* CRuby's BSD__dtoa (missing/dtoa.c) tries floating-point digit generation first; when the dropped part is
+ * within its error bound of one half it rounds half-to-even on the digits, so sprintf("%.2f", 5.015) is "5.02"
+ * and "%.2f" of 5.025 (5.02500000000000035...) is "5.02" where glibc rounds exactly.  Returns the double to hand
+ * glibc so that it prints CRuby's digits: `v` itself unless that quick path hit the half case.  For %g a kept
+ * (not bumped) half case leaves its trailing zeros, which glibc would strip: *g_keep is then the digit count and
+ * *g_exp the decimal exponent, else *g_keep is 0. */
+static double
+korb_fmt_cruby_round(const double v, const char conv, const int prec, int *const g_keep, int *const g_exp)
+{
+    static const double tens[] = { 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+                                   1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22 };
+    static const double bigtens[] = { 1e16, 1e32, 1e64, 1e128, 1e256 };
+    const double x = fabs(v);
+    *g_keep = 0;
+    if (x == 0.0 || !isfinite(x)) return v;
+    const bool is_g = conv == 'g' || conv == 'G';
+    const bool integral = x == floor(x);
+    if (integral && x < 1e15 && !is_g) return v;               /* dtoa's exact small-integer path: glibc agrees */
+    char eb[40];
+    int bexp;
+    const double m2 = 2.0 * frexp(x, &bexp);                   /* dtoa's estimate of floor(log10(x)), maybe 1 high */
+    const double kd = (m2 - 1.5) * 0.289529654602168 + 0.1760912590558 + (bexp - 1) * 0.301029995663981;
+    int k = (int)kd;
+    if (kd < 0.0 && kd != k) k--;
+    bool k_check = true;
+    if (k >= 0 && k <= 22) { if (x < tens[k]) k--; k_check = false; }
+    int ilim, ilim1;
+    if (conv == 'f') { ilim = prec + k + 1; ilim1 = ilim - 1; }
+    else ilim = ilim1 = (conv == 'e' || conv == 'E') ? prec + 1 : (prec <= 0 ? 1 : prec);
+    if (ilim <= 0 || ilim > 14) return v;                      /* no quick path (Quick_max), or ilim 0: no half case */
+    double d = x;
+    int ieps = 2, i = 0;
+    if (k > 0) {
+        double ds = tens[k & 0xf];
+        int j = k >> 4;
+        if (j & 0x10) { j &= 0x10 - 1; d /= bigtens[4]; ieps++; }
+        for (; j; j >>= 1, i++) if (j & 1) { ieps++; ds *= bigtens[i]; }
+        d /= ds;
+    } else if (k < 0) {
+        const int j1 = -k;
+        d *= tens[j1 & 0xf];
+        for (int j = j1 >> 4; j; j >>= 1, i++) if (j & 1) { ieps++; d *= bigtens[i]; }
+    }
+    if (k_check && d < 1.0) { if (ilim1 <= 0) return v; ilim = ilim1; k--; d *= 10.0; ieps++; }
+    double eps = ldexp(ieps * d + 7.0, -52) * tens[ilim - 1];
+    char dg[16];
+    for (i = 1;; i++, d *= 10.0) {
+        const long L = (long)d;
+        d -= (double)L;
+        dg[i - 1] = (char)('0' + L);
+        if (d == 0.0 || i == ilim) break;
+    }
+    if (i < ilim || d > 0.5 + eps || d < 0.5 - eps) return v;   /* not the half case: dtoa rounds exactly, as glibc */
+    const bool up = (dg[ilim - 1] - '0') & 1;                  /* half-even: an odd last digit goes up */
+    if (up) {
+        int q = ilim - 1;
+        while (q >= 0 && dg[q] == '9') dg[q--] = '0';
+        if (q < 0) { dg[0] = '1'; k++; } else dg[q]++;
+    }
+    /* step to the neighbouring double glibc rounds to those digits (the value is within a few ulps of the tie) */
+    char want[40];
+    {
+        int wl = 0;
+        want[wl++] = dg[0];
+        if (ilim > 1) { want[wl++] = '.'; memcpy(want + wl, dg + 1, (size_t)(ilim - 1)); wl += ilim - 1; }
+        snprintf(want + wl, sizeof want - (size_t)wl, "e%+03d", k);
+    }
+    if (is_g && !up && ilim > 1) {
+        /* the small-integer path never trims; the big-number path keeps them when the exact value is above the tie */
+        snprintf(eb, sizeof eb, "%.*e", ilim - 1, x);
+        if ((integral && k <= 14) || strcmp(eb, want) != 0) { *g_keep = ilim; *g_exp = k; }
+    }
+    double y = x;
+    for (int step = 0; step < 64; step++) {
+        snprintf(eb, sizeof eb, "%.*e", ilim - 1, y);
+        if (strcmp(eb, want) == 0) return v < 0 ? -y : y;
+        y = nextafter(y, up ? INFINITY : 0.0);
+    }
+    return v;
+}
+
 static void korb_fmt_exact_f(FILE *ms, const char *spec, int si, korb_value arg) {
     bool left = false, plus = false, space = false, zero = false, alt = false;
     int k = 1, width = 0, prec = 6;
@@ -157,7 +238,18 @@ static void korb_fmt_exact_f(FILE *ms, const char *spec, int si, korb_value arg)
  * (advancing *pi past '>'); returns -1 with *out_err set on a bad-hash or
  * missing-key error.  `<name>` may appear anywhere in a directive (before or
  * after flags/width/precision), so this is called at each parse point. */
-static int korb_fmt_named_arg(CTX *c, korb_value *slots, const char *fmt, uint32_t flen,
+/* An error naming a %<name> / %{name}: its message is in the format's encoding, as CRuby's. */
+static RESULT korb_fmt_msg_enc(RESULT r, const uint32_t fenc) {
+    if (r.state == KORB_RAISE && KORB_EXC_P(r.value) && KORB_STRING_P(VAL2EXC(r.value)->msg)) {
+        const korb_value m = VAL2EXC(r.value)->msg;
+        const unsigned char *const mp = (const unsigned char *)korb_str_ptr(VAL2STR(m));
+        for (uint32_t j = 0; j < VAL2STR(m)->len; j++)
+            if (mp[j] >= 0x80) { KORB_STR_ENC_SET(m, fenc); break; }
+    }
+    return r;
+}
+
+static int korb_fmt_named_arg(CTX *c, korb_value *slots, const char *fmt, uint32_t flen, const uint32_t fenc,
                               uint32_t *const pi, const korb_value *args, uint32_t argn,
                               korb_value *const out_arg, RESULT *const out_err) {
     uint32_t i = *pi;
@@ -168,7 +260,7 @@ static int korb_fmt_named_arg(CTX *c, korb_value *slots, const char *fmt, uint32
         *out_err = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, i >= flen ? "malformed name - unmatched parenthesis" : "one hash required");
         return -1;
     }
-    const korb_value key_sym = ID2SYM(korb_intern(c->vm, fmt + nstart, i - nstart));
+    const korb_value key_sym = ID2SYM(korb_intern_enc(c->vm, fmt + nstart, i - nstart, fenc));
     const int32_t hidx = korb_hash_find(VAL2HASH(nh), key_sym);
     if (UNLIKELY(hidx < 0)) {
         if (VAL2HASH(nh)->default_proc != KORB_NIL || VAL2HASH(nh)->default_val != KORB_NIL) {   /* a default answers (as %{name}) */
@@ -178,7 +270,7 @@ static int korb_fmt_named_arg(CTX *c, korb_value *slots, const char *fmt, uint32
             if (dr.value != KORB_NIL) { *out_arg = dr.value; *pi = i + 1; return 2; }   /* 2: the caller re-reads its args */
         }
         char km[256]; snprintf(km, sizeof km, "key<%.*s> not found", (int)(i - nstart), fmt + nstart);
-        *out_err = korb_raise_key(c, slots + 1, nh, key_sym, km);  /* KeyError w/ #receiver + #key */
+        *out_err = korb_fmt_msg_enc(korb_raise_key(c, slots + 1, nh, key_sym, km), fenc);  /* KeyError w/ #receiver + #key */
         return -1;
     }
     *out_arg = korb_hash_pairs(VAL2HASH(nh))[2 * hidx + 1];
@@ -255,6 +347,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
     /* the result's encoding: the format's, widened by every String argument that
      * is not plain 7-bit (CRuby's rb_enc_check per argument) */
     uint32_t renc = KORB_STR_ENC(KORB_REF_GET(self)), enc_a = 0, enc_b = 0;
+    const uint32_t fenc = renc;                          /* the format's own (a %<name>'s Symbol, the error messages) */
     korb_value enc_src = KORB_REF_GET(self);
     bool enc_err = false;
     /* CRuby refuses to mix `%1$s` with `%s` in one format string; which one came
@@ -286,7 +379,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 err = true; \
             else if (!has_named && i < flen && fmt[i] == '<') { \
                 named_open = i; \
-                int _nr = korb_fmt_named_arg(c, slots, fmt, flen, &i, args, argn, &named_arg, &coerce_err); \
+                int _nr = korb_fmt_named_arg(c, slots, fmt, flen, fenc, &i, args, argn, &named_arg, &coerce_err); \
                 named_end = i; \
                 if (_nr < 0) { has_coerce_err = true; err = true; } \
                 else if (_nr > 0) { has_named = true; if (_nr == 2) FMT_REREAD_ARGS(); } \
@@ -300,7 +393,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             const korb_value nh = (argn >= 1) ? args[0] : KORB_NIL;
             if (i >= flen) { err = true; errmsg = "malformed name - unmatched parenthesis"; break; }
             if (!KORB_HASH_P(nh)) { err = true; errmsg = "one hash required"; break; }
-            const korb_value key_sym = ID2SYM(korb_intern(c->vm, fmt + nstart, i - nstart));
+            const korb_value key_sym = ID2SYM(korb_intern_enc(c->vm, fmt + nstart, i - nstart, fenc));
             const int32_t hidx = korb_hash_find(VAL2HASH(nh), key_sym);
             if (hidx >= 0) {
                 named_arg = korb_hash_pairs(VAL2HASH(nh))[2 * hidx + 1];
@@ -315,7 +408,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 }
                 if (dv == KORB_NIL) {                       /* no default, or default gave nil → KeyError (w/ #receiver + #key) */
                     char km[256]; snprintf(km, sizeof km, "key{%.*s} not found", (int)(i - nstart), fmt + nstart);
-                    coerce_err = korb_raise_key(c, slots + 1, nh, key_sym, km);
+                    coerce_err = korb_fmt_msg_enc(korb_raise_key(c, slots + 1, nh, key_sym, km), fenc);
                     has_coerce_err = true; err = true; break;
                 }
                 named_arg = dv;
@@ -447,11 +540,11 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             const korb_value nh = (argn >= 1) ? args[0] : KORB_NIL;
             if (i >= flen) { err = true; errmsg = "malformed name - unmatched parenthesis"; break; }
             if (!KORB_HASH_P(nh)) { err = true; errmsg = "one hash required"; break; }
-            const korb_value ksym = ID2SYM(korb_intern(c->vm, fmt + nstart, i - nstart));
+            const korb_value ksym = ID2SYM(korb_intern_enc(c->vm, fmt + nstart, i - nstart, fenc));
             const int32_t hidx = korb_hash_find(VAL2HASH(nh), ksym);
             if (UNLIKELY(hidx < 0)) {
                 char km[256]; snprintf(km, sizeof km, "key{%.*s} not found", (int)(i - nstart), fmt + nstart);
-                coerce_err = korb_raise_key(c, slots + 1, nh, ksym, km);  /* KeyError w/ #receiver + #key */
+                coerce_err = korb_fmt_msg_enc(korb_raise_key(c, slots + 1, nh, ksym, km), fenc);  /* KeyError w/ #receiver + #key */
                 has_coerce_err = true; err = true; break;
             }
             named_arg = korb_hash_pairs(VAL2HASH(nh))[2 * hidx + 1]; has_named = true; conv = 's';   /* i at '}'; loop i++ steps past it */
@@ -561,6 +654,19 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                     break;
                 }
                 if (hl > 0 && hl < (int)sizeof hb) { fwrite(hb, 1, (size_t)hl, ms); break; }
+            }
+            {
+                int fprec = 6, g_keep, g_exp;
+                char *const dot = memchr(spec, '.', (size_t)si);
+                if (dot != NULL) fprec = atoi(dot + 1);
+                v = korb_fmt_cruby_round(v, conv, fprec, &g_keep, &g_exp);
+                if (g_keep > 0 && memchr(spec, '#', (size_t)si) == NULL) {   /* print exactly those digits */
+                    const int expt = g_exp + 1;
+                    const bool estyle = expt <= -4 || (expt > fprec && expt > 1);
+                    char *const at = dot != NULL ? dot : spec + si - 1;
+                    sprintf(at, ".%d%c", estyle ? g_keep - 1 : (g_keep - expt > 0 ? g_keep - expt : 0),
+                            estyle ? (conv == 'G' ? 'E' : 'e') : 'f');
+                }
             }
             fprintf(ms, spec, v);
             break;
@@ -830,7 +936,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
     if (err) {
         if (shared) vm->fmt_busy = false; else free(buf);
         if (enc_err) return korb_raise_enc_compat(c, slots, enc_a, enc_b);
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s", errmsg ? errmsg : "format error");
+        return korb_fmt_msg_enc(korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s", errmsg ? errmsg : "format error"), fenc);
     }
     if (UNLIKELY(!saw_numbered && !saw_named && !lone_kwargs && ai < argn &&
                  korb_const_get(vm, korb_intern_lit(vm, "$VERBOSE", 8)) == KORB_TRUE))   /* only in verbose mode (CRuby) */
@@ -1854,12 +1960,13 @@ static RESULT korb_m_str_undump(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (seen_u) enc = KORB_ENC_UTF8;
     if (i < s->len) {                                           /* only a `.force_encoding("NAME")` suffix may follow */
         static const char pre[] = ".force_encoding(\"";
-        if (seen_u) UNDUMP_FAIL("dumped string contained Unicode escape but used force_encoding");
         if (s->len - i > 4 && memcmp(korb_str_ptr(s) + i, ".dup", 4) == 0) i += 4;   /* 4.1 dumps `.dup.force_encoding` */
         const char *const rest = korb_str_ptr(s) + i;
         const uint32_t rlen = s->len - i;
-        if (rlen <= sizeof pre - 1 + 2 || strncmp(rest, pre, sizeof pre - 1) != 0 ||
-            rest[rlen - 2] != '"' || rest[rlen - 1] != ')')
+        if (rlen <= sizeof pre - 1 || strncmp(rest, pre, sizeof pre - 1) != 0)   /* the form first, as CRuby */
+            UNDUMP_FAIL("invalid dumped string; not wrapped with '\"' nor '\"...\".force_encoding(\"...\")' form");
+        if (seen_u) UNDUMP_FAIL("dumped string contained Unicode escape but used force_encoding");
+        if (rlen <= sizeof pre - 1 + 2 || rest[rlen - 2] != '"' || rest[rlen - 1] != ')')
             UNDUMP_FAIL("invalid dumped string; not wrapped with '\"' nor '\"...\".force_encoding(\"...\")' form");
         char ename[64];
         const uint32_t elen = rlen - (uint32_t)(sizeof pre - 1) - 2;

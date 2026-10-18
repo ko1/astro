@@ -48,15 +48,26 @@ class Time
   # marks the "broken-down" form — utc flag, year-1900, month-1, mday and hour
   # in the first word; min, sec and usec in the second.  A zone offset rides on
   # the payload String as @offset / @zone, which Marshal attaches before _load.
+  # A year outside 1900..1900+0xffff is clamped there and its distance appended
+  # (a marshaled length, then little-endian bytes), as CRuby's time_mdump.
   def _dump(limit = -1)
     g = utc? ? self : getutc          # the broken-down fields are always UTC
     y = g.year
-    raise ArgumentError, "year too big to marshal: #{y}" if y - 1900 > 0xffff || y - 1900 < 0
+    ext = nil
+    if y > 1900 + 0xffff then ext = y - (1900 + 0xffff); y = 1900 + 0xffff
+    elsif y < 1900 then ext = 1900 - y; y = 1900
+    end
     p = (1 << 31) | ((utc? ? 1 : 0) << 30) | ((y - 1900) << 14) |
         ((g.mon - 1) << 10) | (g.mday << 5) | g.hour
     s = (g.min << 26) | (g.sec << 20) | g.usec
     str = [p & 0xff, (p >> 8) & 0xff, (p >> 16) & 0xff, (p >> 24) & 0xff,
            s & 0xff, (s >> 8) & 0xff, (s >> 16) & 0xff, (s >> 24) & 0xff].pack("C*")
+    if ext
+      eb = []
+      while ext > 0 do eb << (ext & 0xff); ext >>= 8 end
+      raise ArgumentError, "year too #{y == 1900 ? 'small' : 'big'} to marshal: #{g.year} UTC" if eb.size > 122
+      str << [eb.size + 5].pack("C") << eb.pack("C*")
+    end
     str
   end
 
@@ -67,7 +78,17 @@ class Time
     s = b[4] | (b[5] << 8) | (b[6] << 16) | (b[7] << 24)
     return Time.at(p, s) if (p & (1 << 31)).zero?      # plain epoch seconds + usec
     utc = !(p & (1 << 30)).zero?
-    t = Time.utc(((p >> 14) & 0xffff) + 1900, ((p >> 10) & 0xf) + 1,
+    year = ((p >> 14) & 0xffff) + 1900
+    if b.length > 8                                    # the year's distance beyond 1900 / 1900+0xffff
+      ys = b[8] - 5
+      raise TypeError, "marshaled time format differ" if b[8] < 6 || b[8] > 127 || ys > b.length - 9
+      ext = 0
+      ys.times { |i| ext |= b[9 + i] << (8 * i) }
+      year = year == 1900 ? year - ext : year + ext
+    end
+    mon = (p >> 10) & 0xf
+    if mon >= 12 then mon -= 12; year += 1 end         # a broken month carries into the year (CRuby)
+    t = Time.utc(year, mon + 1,
                  (p >> 5) & 0x1f, p & 0x1f,
                  (s >> 26) & 0x3f, (s >> 20) & 0x3f, s & 0xfffff)
     return t if utc

@@ -597,6 +597,13 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (in_zv == KORB_NIL) {
         slots[0] = UNWRAP(korb_time_make_ns(c, slots, KORB_REF_GET(self), (double)sec, nsec, src_utc));
         CHECK(korb_time_set_subns(c, slots + 1, KORB_REF_AT(&slots[0]), rn, rd));
+        if (first_is_time && !src_utc) {                         /* Time.at(time) keeps a fixed offset / zone object */
+            const korb_value zs[3] = { korb_time_off_sym(c->vm), korb_time_tz_sym(c->vm), korb_time_offx_sym(c->vm) };
+            for (int k = 0; k < 3; k++) {
+                const korb_value iv = korb_ivar_get(c, KORB_SLICE_GET(a, 0), zs[k]);
+                if (iv != KORB_NIL) CHECK(korb_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), zs[k], iv));
+            }
+        }
         return RESULT_OK(slots[0]);
     }
     korb_sword_t off; bool utcish;                                   /* Time.at(x, in: zone) */
