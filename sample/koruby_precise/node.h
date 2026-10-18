@@ -816,6 +816,7 @@ RESULT korb_autoload_fire(CTX *c, korb_value *slots, korb_value mod, uint32_t sy
 void korb_const_set_private(CTX *c, korb_value owner, uint32_t sym, bool private_p);   /* private_constant */
 bool korb_const_private_p(const struct korb_vm *vm, korb_value owner, uint32_t sym);
 RESULT korb_check_const_path_private(CTX *c, korb_value *slots, korb_value enclosing, uint32_t sym, bool scoped);
+RESULT korb_check_const_path_chain_private(CTX *c, korb_value *slots, uint32_t path_sym, uint32_t steps);
 RESULT korb_undef_one(CTX *c, korb_value *slots, korb_value cls, uint32_t mid);   /* `undef` / undef_method, one name */
 const char *korb_re_literal_error(CTX *c, const char *pat, uint32_t len, uint32_t flags);   /* NULL = the engine accepts it */
 const char *korb_re_literal_warning(CTX *c);   /* the accepted literal's compile warning, or NULL */

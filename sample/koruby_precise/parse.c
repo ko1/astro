@@ -4119,6 +4119,16 @@ kp_qualify_owner(struct kp_ctx *tc, uint32_t path_owner)
 
 /* `class Name ... end` → node_class carrying the class name + a node_entry for
  * the body (its own scope, run with self = the class). */
+/* How many `A::B` steps a written constant path has (`A::B::C` → 2, `::A::B` → 1, `A` → 0). */
+static uint32_t
+kp_cpath_steps(const pm_node_t *p)
+{
+    uint32_t n = 0;
+    for (; p != NULL && PM_NODE_TYPE_P(p, PM_CONSTANT_PATH_NODE); p = ((const pm_constant_path_node_t *)p)->parent)
+        if (((const pm_constant_path_node_t *)p)->parent != NULL) n++;
+    return n;
+}
+
 static NODE *
 transduce_class(struct kp_ctx *tc, const pm_class_node_t *cn)
 {
@@ -4138,7 +4148,8 @@ transduce_class(struct kp_ctx *tc, const pm_class_node_t *cn)
         path_owner = kp_intern_cpath(tc, parent);
         if (path_owner == 0 && !abs_top) dyn_base = parent;
     }
-    const uint32_t path_kind = dyn_base ? 1u : (path_owner ? 2u : abs_top ? 3u : 0u);   /* 0 none / 1 dynamic base / 2 explicit A::B / 3 ::C */
+    uint32_t path_kind = dyn_base ? 1u : (path_owner ? 2u : abs_top ? 3u : 0u);   /* 0 none / 1 dynamic base / 2 explicit A::B / 3 ::C */
+    if (path_kind == 2) path_kind |= kp_cpath_steps(((const pm_constant_path_node_t *)cn->constant_path)->parent) << 8;   /* private-constant check of each step */
     const uint32_t nest_sym = kp_nesting_sym(tc, path_owner, name_sym);   /* before the lexical-owner fallback below */
     if (!abs_top) path_owner = kp_qualify_owner(tc, path_owner);
 
@@ -4646,7 +4657,8 @@ transduce_module(struct kp_ctx *tc, const pm_module_node_t *mn)
         path_owner = kp_intern_cpath(tc, parent);
         if (path_owner == 0 && !abs_top) dyn_base = parent;
     }
-    const uint32_t path_kind = dyn_base ? 1u : (path_owner ? 2u : abs_top ? 3u : 0u);   /* 0 none / 1 dynamic base / 2 explicit A::B / 3 ::C */
+    uint32_t path_kind = dyn_base ? 1u : (path_owner ? 2u : abs_top ? 3u : 0u);   /* 0 none / 1 dynamic base / 2 explicit A::B / 3 ::C */
+    if (path_kind == 2) path_kind |= kp_cpath_steps(((const pm_constant_path_node_t *)mn->constant_path)->parent) << 8;   /* private-constant check of each step */
     const uint32_t nest_sym = kp_nesting_sym(tc, path_owner, name_sym);   /* before the lexical-owner fallback below */
     if (!abs_top) path_owner = kp_qualify_owner(tc, path_owner);
     bool lex_top = abs_top;                          /* see node_class: lexical nesting inside a block */

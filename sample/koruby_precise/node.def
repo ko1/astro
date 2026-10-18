@@ -1853,12 +1853,13 @@ node_singleton_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *b
 NODE_DEF @noinline
 node_class(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym@sym, uint64_t flink, NODE *body, int32_t self_off, uint32_t path_owner@sym, uint32_t dyn_base, korb_ref path_base@child, korb_ref super@child)
 {
+    const uint32_t kind = dyn_base & 0xffu, steps = dyn_base >> 8;   /* steps: the `A::B` written before the name */
     (void)body_dispatcher;
     /* enclosing = the path's parent module: a baked const name (`class M::C`),
      * or the staged base expression when the path is dynamic (`class m::C`);
-     * else the lexical self (`module M; class C`).  dyn_base says the staged
+     * else the lexical self (`module M; class C`).  kind says the staged
      * child is real, so `class nil::C` is a TypeError, not a top-level class. */
-    if (UNLIKELY(dyn_base == 1 && !KORB_CLASS_P(KORB_REF_GET(path_base)))) {
+    if (UNLIKELY(kind == 1 && !KORB_CLASS_P(KORB_REF_GET(path_base)))) {
         char db[224]; korb_desc_inspect(c, KORB_REF_GET(path_base), db, sizeof db);
         return korb_raise(c, slots, KORB_E_TYPE, 0, "%s is not a class/module", db);
     }
@@ -1866,29 +1867,30 @@ node_class(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym@sym, uint64_t f
         return korb_raise(c, slots, KORB_E_TYPE, 0, "can't make subclass of singleton class");
     /* self_off == INT32_MIN: written inside a block whose lexical scope is the
      * top level, so it nests there even if `self` is some other class. */
-    korb_value enclosing = dyn_base == 1 ? KORB_REF_GET(path_base)
+    korb_value enclosing = kind == 1 ? KORB_REF_GET(path_base)
                     : (path_owner ? korb_const_get_path(c->vm, path_owner)
                                   : (self_off == INT32_MIN ? KORB_NIL : korb_eval_body_ns(c, slots[self_off])));
     /* `class Top::Mid::Leaf` where `Top::Mid` is only an autoload registration:
      * the path walk cannot run Ruby, so fire it here and resolve again. */
-    if (UNLIKELY(enclosing == KORB_NIL && path_owner && dyn_base != 1)) {
+    if (UNLIKELY(enclosing == KORB_NIL && path_owner && kind != 1)) {
         bool fired = false;
         CHECK(korb_const_path_autoload(c, slots, path_owner, &fired));
         if (fired) enclosing = korb_const_get_path(c->vm, path_owner);
     }
-    if (UNLIKELY(dyn_base == 2 && !KORB_CLASS_P(enclosing))) {   /* `class A::B` where A is not a module */
+    if (UNLIKELY(kind == 2 && !KORB_CLASS_P(enclosing))) {   /* `class A::B` where A is not a module */
         char miss[256];
         if (enclosing == KORB_NIL && korb_const_path_missing(c->vm, path_owner, miss, sizeof miss))
             return korb_raise(c, slots, KORB_E_NAME, 0, "uninitialized constant %s", miss);
         char db[224]; korb_desc_inspect(c, enclosing, db, sizeof db);
         return korb_raise(c, slots, KORB_E_TYPE, 0, "%s is not a class/module", db);
     }
-    CHECK(korb_check_const_path_private(c, slots, enclosing, name_sym, dyn_base == 1 || dyn_base == 2));
+    if (steps != 0) CHECK(korb_check_const_path_chain_private(c, slots, path_owner, steps));
+    CHECK(korb_check_const_path_private(c, slots, enclosing, name_sym, kind == 1 || kind == 2));
     { uint32_t fs, ln;                                    /* Module#const_source_location: the FIRST definition wins */
       const korb_value loc_owner = KORB_CLASS_P(enclosing) ? enclosing : KORB_NIL;
       if (korb_const_index_owned(c->vm, name_sym, loc_owner) == UINT32_MAX &&
           korb_get_srcloc(c->vm, n, &fs, &ln)) korb_const_reg_loc(c->vm, name_sym, loc_owner, fs, ln); }
-    { RESULT br = korb_class_body(c, slots, name_sym, body, KORB_REF_GET(super), dyn_base == 3 ? KORB_CB_TOP : 0, enclosing,
+    { RESULT br = korb_class_body(c, slots, name_sym, body, KORB_REF_GET(super), kind == 3 ? KORB_CB_TOP : 0, enclosing,
                                   korb_flink_base(flink, slots), korb_flink_line(flink));
       /* a class/module body is its own return-capturing scope: a `return`
        * reaching here (from a block inside it) is a LocalJumpError, not a
@@ -1921,36 +1923,38 @@ node_sclass(CTX *c, NODE *n, korb_value *slots, uint64_t flink, NODE *body, int3
 NODE_DEF @noinline
 node_module(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym@sym, uint64_t flink, NODE *body, int32_t self_off, uint32_t path_owner@sym, uint32_t dyn_base, korb_ref path_base@child)
 {
+    const uint32_t kind = dyn_base & 0xffu, steps = dyn_base >> 8;   /* steps: the `A::B` written before the name */
     (void)body_dispatcher;
     /* enclosing = the path's parent (`module M::Inner`), the staged base when it
      * is a dynamic expression (`module m::Inner`), else lexical self. */
-    if (UNLIKELY(dyn_base == 1 && !KORB_CLASS_P(KORB_REF_GET(path_base)))) {
+    if (UNLIKELY(kind == 1 && !KORB_CLASS_P(KORB_REF_GET(path_base)))) {
         char db[224]; korb_desc_inspect(c, KORB_REF_GET(path_base), db, sizeof db);
         return korb_raise(c, slots, KORB_E_TYPE, 0, "%s is not a class/module", db);
     }
-    korb_value enclosing = dyn_base == 1 ? KORB_REF_GET(path_base)
+    korb_value enclosing = kind == 1 ? KORB_REF_GET(path_base)
                     : (path_owner ? korb_const_get_path(c->vm, path_owner)
                                   : (self_off == INT32_MIN ? KORB_NIL : korb_eval_body_ns(c, slots[self_off])));
     /* `class Top::Mid::Leaf` where `Top::Mid` is only an autoload registration:
      * the path walk cannot run Ruby, so fire it here and resolve again. */
-    if (UNLIKELY(enclosing == KORB_NIL && path_owner && dyn_base != 1)) {
+    if (UNLIKELY(enclosing == KORB_NIL && path_owner && kind != 1)) {
         bool fired = false;
         CHECK(korb_const_path_autoload(c, slots, path_owner, &fired));
         if (fired) enclosing = korb_const_get_path(c->vm, path_owner);
     }
-    if (UNLIKELY(dyn_base == 2 && !KORB_CLASS_P(enclosing))) {   /* `class A::B` where A is not a module */
+    if (UNLIKELY(kind == 2 && !KORB_CLASS_P(enclosing))) {   /* `class A::B` where A is not a module */
         char miss[256];
         if (enclosing == KORB_NIL && korb_const_path_missing(c->vm, path_owner, miss, sizeof miss))
             return korb_raise(c, slots, KORB_E_NAME, 0, "uninitialized constant %s", miss);
         char db[224]; korb_desc_inspect(c, enclosing, db, sizeof db);
         return korb_raise(c, slots, KORB_E_TYPE, 0, "%s is not a class/module", db);
     }
-    CHECK(korb_check_const_path_private(c, slots, enclosing, name_sym, dyn_base == 1 || dyn_base == 2));
+    if (steps != 0) CHECK(korb_check_const_path_chain_private(c, slots, path_owner, steps));
+    CHECK(korb_check_const_path_private(c, slots, enclosing, name_sym, kind == 1 || kind == 2));
     { uint32_t fs, ln;                                    /* Module#const_source_location: the FIRST definition wins */
       const korb_value loc_owner = KORB_CLASS_P(enclosing) ? enclosing : KORB_NIL;
       if (korb_const_index_owned(c->vm, name_sym, loc_owner) == UINT32_MAX &&
           korb_get_srcloc(c->vm, n, &fs, &ln)) korb_const_reg_loc(c->vm, name_sym, loc_owner, fs, ln); }
-    { RESULT br = korb_class_body(c, slots, name_sym, body, KORB_NIL, KORB_CB_MODULE | (dyn_base == 3 ? KORB_CB_TOP : 0), enclosing,
+    { RESULT br = korb_class_body(c, slots, name_sym, body, KORB_NIL, KORB_CB_MODULE | (kind == 3 ? KORB_CB_TOP : 0), enclosing,
                                   korb_flink_base(flink, slots), korb_flink_line(flink));
       /* a class/module body is its own return-capturing scope: a `return`
        * reaching here (from a block inside it) is a LocalJumpError, not a

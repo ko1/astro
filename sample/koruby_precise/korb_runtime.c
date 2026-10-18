@@ -13394,6 +13394,29 @@ bool korb_user_const_missing_p(CTX *c, korb_value mod)
 /* `class A::B` / `module A::B` reopening a constant B that A marked private is a
  * NameError, same as reading it.  `scoped` is false for a plain `class B` in a
  * lexical body, which stays legal. */
+/* `class A::B::C` / `module A::B::C`: each scoped step of the path (A::B here) is a reference too */
+RESULT
+korb_check_const_path_chain_private(CTX *c, korb_value *slots, uint32_t path_sym, const uint32_t steps)
+{
+    struct korb_vm *const vm = c->vm;
+    if (LIKELY(vm->privconst_cnt == 0) || path_sym == 0) return RESULT_OK(KORB_NIL);
+    const char *const path = korb_sym_name(vm, path_sym);
+    const size_t plen = vm->sym_lens[path_sym];
+    uint32_t nsep = 0;                                   /* the parser may have put a lexical prefix in front */
+    for (const char *q = strstr(path, "::"); q != NULL; q = strstr(q + 2, "::")) if (q != path) nsep++;
+    uint32_t k = 0;
+    for (const char *sep = strstr(path, "::"); sep != NULL; sep = strstr(sep + 2, "::")) {
+        if (sep == path) continue;                                         /* a leading `::` */
+        if (k++ < nsep - (steps < nsep ? steps : nsep)) continue;          /* only the steps as written */
+        const char *const seg = sep + 2;
+        const char *const next = strstr(seg, "::");
+        const size_t sl = next ? (size_t)(next - seg) : plen - (size_t)(seg - path);
+        const korb_value owner = korb_const_get_path(vm, korb_intern(vm, path, (uint32_t)(sep - path)));
+        CHECK(korb_check_const_path_private(c, slots, owner, korb_intern(vm, seg, (uint32_t)sl), true));
+    }
+    return RESULT_OK(KORB_NIL);
+}
+
 RESULT
 korb_check_const_path_private(CTX *c, korb_value *slots, korb_value enclosing, uint32_t sym, bool scoped)
 {
