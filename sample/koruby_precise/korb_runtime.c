@@ -328,6 +328,7 @@ static korb_sword_t korb_gcd_pos(korb_sword_t a, korb_sword_t b) {   /* gcd of |
  * forward-declare so the Rational core can reduce Bignum num/den. */
 static void korb_to_mpz(korb_value v, korb_mp_t out);
 static RESULT korb_big_from_mpz(CTX *c, korb_value *slots, const korb_mp_t src);
+static RESULT korb_enum_size_arg(CTX *c, korb_value *slots, korb_value *const szp);   /* fwd (builtins/enumerator.c) */
 static void korb_cref_push(CTX *c);   /* fwd — park (def_definee, cvar_cref, eval_cref) where the GC visits them */
 static void korb_cref_pop(CTX *c);    /* fwd */
 static RESULT korb_coerce_to_int(CTX *c, korb_value *slots, korb_value *v);   /* fwd (string.c) — #to_int coercion, usable from the main body */
@@ -17046,6 +17047,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
             return pr;
         }
         if (self == korb_builtin_class_obj(vm, KORB_C_ENUMERATOR) && block != NULL) {   /* Enumerator.new([size]) { |y| ... } — deferred generator */
+            if (argc >= 1) CHECK(korb_enum_size_arg(c, slots, &slots[-(korb_sword_t)argc]));
             slots[0] = UNWRAP(korb_block_to_proc(c, slots, block, def_env, captured_self));
             const korb_value gsize = (argc >= 1) ? slots[-(korb_sword_t)argc] : KORB_NIL;   /* optional leading size arg — re-read after proc alloc (may be a heap callable) */
             return korb_enum_gen_new(c, slots + 1, slots[0], gsize);   /* store the block + known/callable size; terminals drive it (bounded) */

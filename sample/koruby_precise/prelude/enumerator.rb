@@ -121,7 +121,8 @@ class Enumerator
   # Enumerator::Product — the Cartesian product of several enumerables.  The
   # last enumerable varies fastest.  Constituents are driven with #each_entry.
   class Product < Enumerator
-    def initialize(*enums)
+    def initialize(*enums, **kw)
+      raise ArgumentError, "unknown keyword#{'s' if kw.size > 1}: #{kw.keys.map(&:inspect).join(', ')}" unless kw.empty?
       raise FrozenError, "can't modify frozen #{self.class}" if frozen?
       @__enums = enums
       self
@@ -154,17 +155,18 @@ class Enumerator
     # The product of the constituents' sizes; nil unless every one of them
     # reports an Integer (or one reports Infinity, which wins).
     def size
-      total = 1
-      inf = nil
-      @__enums.each do |e|
-        return nil unless e.respond_to?(:size)
-        s = e.size
+      sizes = @__enums.map do |e|
+        s = e.respond_to?(:size) ? e.size : nil
         return 0 if s == 0                              # an empty factor makes the product empty, infinite or not
-        if s.is_a?(Float) && s.infinite? then inf ||= s; next end
-        return nil unless s.is_a?(Integer)
+        s
+      end
+      total = 1
+      sizes.each do |s|
+        return s if s.nil? || (s.is_a?(Float) && s.infinite?)   # the first unknown / infinite factor answers (CRuby)
+        return nil unless s.is_a?(Integer)                       # NaN, 1.0, :symbol …: unknown
         total *= s
       end
-      inf || total
+      total
     end
 
     def inspect

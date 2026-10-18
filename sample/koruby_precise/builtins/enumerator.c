@@ -208,6 +208,22 @@ static RESULT korb_m_yielder_push_impl(CTX *c, korb_value *slots, korb_ref self,
 /* A deferred generator enumerator: stores the block as a proc in `source`, mode 3.
  * Terminals re-run the proc (bounded by a limit via the yielder) — so infinite
  * generators work for first/take/next without eager materialization. */
+/* CRuby's convert_to_feasible_size_value: nil, a callable, Float::INFINITY, else #to_int (TypeError otherwise).
+ * *szp is updated in place (it must be a rooted cell). */
+static RESULT korb_enum_size_arg(CTX *c, korb_value *slots, korb_value *const szp) {
+    const korb_value sz = *szp;
+    if (sz == KORB_NIL || FIXNUM_P(sz) || KORB_BIGNUM_P(sz)) return RESULT_OK(KORB_NIL);
+    if (KORB_FLOAT_P(sz) && isinf(korb_float_val(sz)) && korb_float_val(sz) > 0) return RESULT_OK(KORB_NIL);
+    if (korb_responds_to_coerce(c, slots, sz, korb_intern_lit(c->vm, "call", 4))) return RESULT_OK(KORB_NIL);
+    if (KORB_FLOAT_P(sz) && isfinite(korb_float_val(sz)) && fabs(korb_float_val(sz)) < 4.6e18) {   /* Float#to_int */
+        *szp = LONG2FIX((korb_sword_t)korb_float_val(sz));
+        return RESULT_OK(KORB_NIL);
+    }
+    CHECK(korb_coerce_to_int_pub(c, slots, szp));
+    if (!KORB_INTEGER_P(*szp))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, sz));
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_enum_gen_new(CTX *c, korb_value *slots, korb_value proc, korb_value size) {
     slots[0] = proc; slots[1] = size;                    /* root both across alloc */
     KorbEnumerator *e = korb_alloc(c, slots + 2, sizeof(KorbEnumerator), KORB_OBJ_ENUMERATOR);
@@ -971,6 +987,7 @@ static RESULT korb_m_enum_initialize(CTX *c, korb_value *slots, korb_ref self, k
     KORB_CHECK_FROZEN(c, slots, ev);
     slots[0] = ev;                                          /* root across make_proc alloc */
     slots[1] = KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_NIL;   /* declared #size */
+    CHECK(korb_enum_size_arg(c, slots + 2, &slots[1]));
     const korb_value proc = UNWRAP(korb_block_to_proc(c, slots + 2, block, def_env, cself));
     KorbEnumerator *const e = VAL2ENUM(slots[0]);           /* re-derive: make_proc may have moved it */
     e->mode = 3; e->cursor = 0;

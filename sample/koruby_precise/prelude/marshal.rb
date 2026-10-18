@@ -1218,4 +1218,5 @@ module Marshal
     _reclass _reg _rlong _str_enc_marker _symdump _time_zone_name _uclass_check _udump_route? _user_marshal?
     _wrap_prefix _write_enc
   ])
+  private_constant(*(constants - %i[MAJOR_VERSION MINOR_VERSION]))   # the dumper's own tables: CRuby's Marshal has only these two
 end
