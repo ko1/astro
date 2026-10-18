@@ -2214,9 +2214,18 @@ static bool korb_dir_closed_p(CTX *c, korb_value s) { return korb_ivar_get(c, s,
     do { if (UNLIKELY(korb_dir_closed_p((c), KORB_REF_GET(self))))                    \
              return korb_raise((c), (slots), KORB_E_IOERROR, 0, "closed directory"); } while (0)
 /* Read `path` into the cursor ivars of an existing Dir (or subclass) instance. */
-static RESULT korb_dir_fill(CTX *c, korb_value *slots, korb_ref obj, const char *path, uint32_t plen, uint32_t enc) {
+/* a failed Dir.open/new names the path in the message, in the path's own encoding */
+static RESULT korb_dir_open_err(CTX *c, korb_value *slots, const int e, const char *path, const korb_value arg) {
+    const uint32_t enc = KORB_STRING_P(arg) ? KORB_STR_ENC(arg) : UINT32_MAX;   /* before the raise allocates */
+    RESULT r = korb_raise_errno(c, slots, e, "dir_initialize", path);
+    if (enc != UINT32_MAX && LIKELY(KORB_EXC_P(r.value)) && KORB_STRING_P(VAL2EXC(r.value)->msg))
+        KORB_STR_ENC_SET(VAL2EXC(r.value)->msg, enc);
+    return r;
+}
+static RESULT korb_dir_fill(CTX *c, korb_value *slots, korb_ref obj, const char *path, uint32_t plen, uint32_t enc,
+                            const korb_value arg) {
     DIR *d = opendir(path);
-    if (!d) return korb_raise_errno(c, slots, errno, "opendir", path);
+    if (!d) return korb_dir_open_err(c, slots, errno, path, arg);
     slots[0] = UNWRAP(korb_ary_new(c, slots, 16));            /* entries (rooted) */
     /* names come from the OS: the `encoding:` option (or the locale) says what
      * they are, Encoding.default_internal says what they must become */
@@ -2234,10 +2243,11 @@ static RESULT korb_dir_fill(CTX *c, korb_value *slots, korb_ref obj, const char 
     return RESULT_OK(KORB_REF_GET(obj));
 }
 /* Build a Dir instance over `path` (rooted in the caller's slots on return). */
-static RESULT korb_dir_make(CTX *c, korb_value *slots, korb_value cls, const char *path, uint32_t plen, uint32_t enc) {
+static RESULT korb_dir_make(CTX *c, korb_value *slots, korb_value cls, const char *path, uint32_t plen, uint32_t enc,
+                            const korb_value arg) {
     if (!KORB_CLASS_P(cls)) cls = korb_const_get(c->vm, korb_intern_lit(c->vm, "Dir", 3));
     slots[0] = UNWRAP(korb_obj_new(c, slots + 1, cls));          /* the Dir (rooted); a subclass keeps its class */
-    return korb_dir_fill(c, slots + 1, KORB_REF_AT(&slots[0]), path, plen, enc);
+    return korb_dir_fill(c, slots + 1, KORB_REF_AT(&slots[0]), path, plen, enc, arg);
 }
 /* Dir#initialize(path) — Dir.new goes through the C builder, but Marshal's 'd'
  * record and a subclass's own #initialize need this entry point. */
@@ -2250,7 +2260,7 @@ static RESULT korb_m_dir_initialize(CTX *c, korb_value *slots, korb_ref self, ko
     RESULT err; const char *path = korb_path_arg(c, slots, a, &err); if (!path) return err;
     char pbuf[4096]; size_t pl = strlen(path); if (pl >= sizeof pbuf) pl = sizeof pbuf - 1;
     memcpy(pbuf, path, pl); pbuf[pl] = '\0';                     /* path is a movable interior ptr */
-    CHECK(korb_dir_fill(c, slots, self, pbuf, (uint32_t)pl, denc));
+    CHECK(korb_dir_fill(c, slots, self, pbuf, (uint32_t)pl, denc, KORB_SLICE_GET(a, 0)));
     if (KORB_STRING_P(KORB_SLICE_GET(a, 0))) {                  /* #to_path answers in the argument's encoding */
         const korb_value pv = korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_dir_path_id(c)));
         if (KORB_STRING_P(pv)) KORB_STR_ENC_SET(pv, KORB_STR_ENC(KORB_SLICE_GET(a, 0)));
@@ -2283,7 +2293,7 @@ static RESULT korb_m_dir_open(CTX *c, korb_value *slots, korb_ref self, korb_sli
     RESULT err; const char *path = korb_path_arg(c, slots, a, &err); if (!path) return err;
     char pbuf[4096]; size_t pl = strlen(path); if (pl >= sizeof pbuf) pl = sizeof pbuf - 1;
     memcpy(pbuf, path, pl); pbuf[pl] = '\0';                     /* path is a movable interior ptr */
-    slots[0] = UNWRAP(korb_dir_make(c, slots, KORB_REF_GET(self), pbuf, (uint32_t)pl, denc));
+    slots[0] = UNWRAP(korb_dir_make(c, slots, KORB_REF_GET(self), pbuf, (uint32_t)pl, denc, KORB_SLICE_GET(a, 0)));
     korb_ref dir = KORB_REF_AT(&slots[0]);
     if (KORB_STRING_P(KORB_SLICE_GET(a, 0))) {                  /* #to_path answers in the argument's encoding */
         const korb_value pv = korb_ivar_get(c, KORB_REF_GET(dir), ID2SYM(korb_dir_path_id(c)));
@@ -2355,6 +2365,13 @@ static RESULT korb_m_dir_inspect(CTX *c, korb_value *slots, korb_ref self, korb_
     if (n < 0) n = 0;
     const RESULT r = korb_str_new(c, slots + 1, buf, (uint32_t)n);
     free(buf);
+    if (LIKELY(r.state == KORB_NORMAL)) {               /* CRuby's buffer is ASCII-8BIT until a non-ASCII path joins it */
+        const KorbString *const ps2 = VAL2STR(slots[0]);
+        const unsigned char *const pp = (const unsigned char *)korb_str_ptr(ps2);
+        bool ascii = true;
+        for (uint32_t i = 0; i < ps2->len && ascii; i++) ascii = pp[i] < 0x80;
+        KORB_STR_ENC_SET(r.value, ascii ? KORB_ENC_BINARY : KORB_STR_ENC(slots[0]));
+    }
     return r;
 }
 static RESULT korb_m_dir_pos(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -2477,9 +2494,30 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
     /* a double star recurses only when a '/' follows it; a trailing one is just a
      * star, and ".**" is a plain pattern (CRuby's ".**" + slash yields only "./") */
     const bool rec = slashed[si] && !strcmp(seg, "**");
+    bool after_star2 = via_star2;                       /* anywhere behind a `**`, CRuby lists */
+    for (int j = 0; j < si && !after_star2; j++) after_star2 = slashed[j] && !strcmp(segs[j], "**");
+    if (!rec && !after_star2 && strpbrk(seg, "*?[\\") == NULL) {
+        /* a segment without magic is looked up, not listed (CRuby's plain segment, casefold or not):
+         * a directory that can be searched but not read still leads on (mode 0300) */
+        const size_t nl = strlen(seg);
+        if (rlen + nl + 2 >= PATH_MAX) return RESULT_OK(KORB_NIL);
+        const size_t save = rlen;
+        rlen = korb_glob_sep(rel, rlen, slashed, si);
+        memcpy(rel + rlen, seg, nl); rlen += nl; rel[rlen] = '\0';
+        char lp[PATH_MAX]; korb_glob_fspath(g, rel, lp, sizeof lp);
+        struct stat lst;
+        RESULT lr = RESULT_OK(KORB_NIL);
+        if (lstat(lp, &lst) == 0 && (si + 1 == nseg || korb_glob_isdir(g, rel)))
+            lr = korb_glob_walk(g, slots, rel, rlen, segs, slashed, nseg, si + 1, dir_only, at_base, false);
+        rlen = save; rel[rlen] = '\0';
+        return lr;
+    }
     char fp[PATH_MAX]; korb_glob_fspath(g, rel, fp, sizeof fp);
     struct dirent **ents = NULL;
     const int nent = scandir(fp, &ents, korb_glob_dsel, alphasort);     /* sorted, as CRuby lists */
+    if (nent < 0 && errno == EACCES &&                                   /* CRuby's sys_warning, $VERBOSE only */
+        korb_const_get(g->c->vm, korb_intern_lit(g->c->vm, "$VERBOSE", 8)) == KORB_TRUE)
+        korb_warn(g->c, slots, "%s: Permission denied", fp[0] == '/' && fp[1] == '/' ? fp + 1 : fp);
     RESULT r = RESULT_OK(KORB_NIL);
     if (rec) {
         /* zero directories: an explicit base: is itself a hit ("/"); without one
