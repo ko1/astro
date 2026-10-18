@@ -55,6 +55,10 @@
   - Range: bsearch の Float / Bignum、begin / end / exclude_end? だけを持つ duck な範囲（Array#[] / String#[]）、Time の step。
   - Enumerator: delete_if などの Enumerator に with_object を付けたとき元のメソッドの意味で動かない（値を先に集めるため）。
     Enumerator::Product の空の要素の size、Chain の each に lambda。
+- test_fiber の残り（10/18、36 件中 4F/1E）: Fiber の中で fork した子で、CRuby は今の Fiber を根にする（rb_fiber_atfork）。
+  koruby の根は running_fiber == NULL で表すので、子で転送した Fiber が終わると fork 前の main に戻ってしまう
+  （test_fork_from_fiber、子が ECHILD）。他は -test-/fatal 拡張、Fiber の stack pool の上限、`method(:nesting)`。
+- at_exit の handler の中で `raise 'x' rescue nil` の後の `$!` は CRuby では nil、koruby は handler に入ったときの $!（SystemExit）。
 - test_enum の残り（10/18、84 件中 1F）: `empty.first` の後で each に渡ったブロックを呼ぶと CRuby は C の rb_iter_break 由来の
   "unexpected break"、koruby は prelude の Ruby の break なので "break from proc-closure"（行番号も 0 になる）。
   組の印（ENUM_MULTI）は Enumerator#to_a では外れたが、find / sort_by / select などの結果に入った組は印付きのまま。その配列から

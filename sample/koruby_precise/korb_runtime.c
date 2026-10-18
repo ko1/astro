@@ -17181,6 +17181,12 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                     }
                     return RESULT_OK(slots[1]);
                 }
+                if (!uinit && base == KORB_C_STRING && argc >= 1 && !(argc == 1 && KORB_STRING_P(slots[-(korb_sword_t)argc]))) {
+                    /* a #to_str source, encoding: / capacity:, or a TypeError: String#initialize, as String.new */
+                    RESULT ir = korb_m_str_initialize(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_SLICE_MAKE(&slots[-(korb_sword_t)argc], argc));
+                    if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+                    return RESULT_OK(slots[1]);
+                }
                 if (!uinit && base == KORB_C_SET && (argc >= 1 || block != NULL)) {   /* Set subclass: Set#initialize (its #add may be the subclass's) */
                     RESULT ir = korb_m_set_initialize(c, slots + 2, KORB_REF_AT(&slots[1]),
                                                       KORB_SLICE_MAKE(&slots[-(korb_sword_t)argc], argc), block, def_env, captured_self);
@@ -22811,7 +22817,7 @@ korb_bi_load(CTX *c, korb_value *slots, korb_slice args)
  * Integer → that code).  Runs the registered at_exit blocks first (reverse order),
  * matching CRuby's exit (exit! skips them). */
 int korb_drain_at_exit(CTX *c, korb_value *slots);   /* fwd (defined below; called from main.c) */
-int korb_drain_at_exit_x(CTX *c, korb_value *slots, bool *exited);   /* fwd; *exited = a handler called exit */
+int korb_drain_at_exit_x(CTX *c, korb_value *slots, bool *exited, int *sig);   /* fwd; *exited = a handler called exit */
 /* If `exc` is a SystemExit, its status (>= 0); otherwise -1.  main.c uses this
  * to end the program quietly with the requested code. */
 int
@@ -22969,10 +22975,11 @@ korb_bi_abort(CTX *c, korb_value *slots, korb_slice args)
  * in a handler decides the process status, and any other exception is reported
  * and makes it 1 — the remaining handlers still run, seeing it as $!. */
 int
-korb_drain_at_exit_x(CTX *c, korb_value *slots, bool *exited)
+korb_drain_at_exit_x(CTX *c, korb_value *slots, bool *exited, int *sig)
 {
     static bool draining = false;
     if (exited) *exited = false;
+    if (sig) *sig = 0;
     if (draining) return -1;
     draining = true;
     int status = -1;
@@ -22994,7 +23001,11 @@ korb_drain_at_exit_x(CTX *c, korb_value *slots, bool *exited)
         }
         if (er.state == KORB_RAISE) {
             const int st = korb_system_exit_status(c, er.value);
-            if (st >= 0) { status = st; if (exited) *exited = true; continue; }   /* `exit` in a handler: status only */
+            if (st >= 0) {                                 /* `exit` in a handler: the status, and $! for the later ones */
+                status = st; if (exited) *exited = true;
+                korb_errinfo_push(c, er.value);
+                continue;
+            }
             slots[3] = er.value;
             if (slots[1] == KORB_NIL) {
                 const RESULT ar = korb_ary_new(c, slots + 4, 4);
@@ -23010,6 +23021,9 @@ korb_drain_at_exit_x(CTX *c, korb_value *slots, bool *exited)
             korb_report_uncaught_fp_shown(c, stderr, slots[3], false, NULL, slots[1]);   /* no synthetic <main> below a handler */
             korb_errinfo_push(c, slots[3]);                /* later handlers see it as $! */
             status = 1;
+            bool q;                                        /* a SignalException ends the process by that signal (CRuby) */
+            const int sg = korb_uncaught_signo(c, slots[3], &q);
+            if (sig && sg > 0) *sig = sg;
         }
     }
     draining = false;
@@ -23018,7 +23032,7 @@ korb_drain_at_exit_x(CTX *c, korb_value *slots, bool *exited)
 int
 korb_drain_at_exit(CTX *c, korb_value *slots)
 {
-    return korb_drain_at_exit_x(c, slots, NULL);
+    return korb_drain_at_exit_x(c, slots, NULL, NULL);
 }
 
 /* Kernel#warn(*msgs) — write each message + newline to stderr (a trailing

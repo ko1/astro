@@ -1947,7 +1947,7 @@ main(int argc, char *argv[])
         if (UNLIKELY(c->vm->syntax_report != NULL)) {   /* the main script did not parse: report, then at_exit */
             fputs(c->vm->syntax_report, stderr);
             bool ex = false;
-            const int hs = korb_drain_at_exit_x(c, toplevel_cursor + 4, &ex);
+            const int hs = korb_drain_at_exit_x(c, toplevel_cursor + 4, &ex, NULL);
             korb_io_flush_all(c->vm);
             return hs >= 0 ? hs : 1;
         }
@@ -1998,7 +1998,8 @@ main(int argc, char *argv[])
             }
         }
         bool handler_exited = false;
-        const int handler_status = korb_drain_at_exit_x(c, toplevel_cursor + 4, &handler_exited);
+        int handler_sig = 0;
+        const int handler_status = korb_drain_at_exit_x(c, toplevel_cursor + 4, &handler_exited, &handler_sig);
         if (handler_status >= 0) exit_status = handler_status;   /* a handler's exit wins */
         bool other_threads = false;
         for (const struct korb_thread *t = c->vm->thread_list; t; t = t->next)
@@ -2008,7 +2009,7 @@ main(int argc, char *argv[])
             (void)korb_send(c, toplevel_cursor + 5, korb_intern_lit(c->vm, "__terminate_all", 15), 0, 0);   /* errors there are dropped (CRuby) */
         }
         bool sig_quiet = false;
-        const int die_sig = uncaught ? korb_uncaught_signo(c, toplevel_cursor[0], &sig_quiet) : 0;
+        const int die_sig = handler_sig > 0 ? handler_sig : uncaught ? korb_uncaught_signo(c, toplevel_cursor[0], &sig_quiet) : 0;
         /* CRuby reports the uncaught exception AFTER at_exit, and not at all when
          * a handler called exit.  A handler that merely RAISED does not suppress
          * it — both are printed.  Read the (possibly moved) exception back. */

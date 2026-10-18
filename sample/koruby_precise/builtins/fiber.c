@@ -157,6 +157,7 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
 
     ucontext_t here;
     rep->resume_uctx = &here;
+    rep->resumer = prev;
     if (rep->fstate == 0) {                            /* first resume → build context */
         getcontext((ucontext_t *)rep->uctx);
         ((ucontext_t *)rep->uctx)->uc_stack.ss_sp = rep->cstack;
@@ -198,8 +199,8 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
     korb_re_sync_floor(c);   /* restore the outer stack's floor */
     if (prev == NULL) c->vm->main_slots = NULL;
 
-    if (UNLIKELY(c->vm->xfer_to != NULL)) {            /* a transfer to the root is passing through */
-        if (prev == NULL) c->vm->xfer_to = NULL;       /* arrived: the root takes the value */
+    if (UNLIKELY(c->vm->xfer_to != NULL)) {            /* a transfer down the C stack is passing through */
+        if (prev == NULL || prev == c->vm->xfer_to) c->vm->xfer_to = NULL;   /* arrived: the target takes the value */
         else { prev->transfer = rep->transfer; return korb_fiber_suspend(c, slots, prev); }   /* step aside too */
     }
 
@@ -263,6 +264,20 @@ korb_m_fiber_transfer(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     if (UNLIKELY(rep == self_rep || (self_rep == NULL && rep == c->vm->root_fiber)))
         return korb_fiber_pack(c, slots + 1, a);       /* to itself: hands the values straight back (CRuby) */
     if (UNLIKELY(rep == c->vm->root_fiber)) {          /* down to the root, which sits at the bottom of the C stack */
+        const KorbFiberRep *k = self_rep;
+        while (k->resumer != NULL) k = k->resumer;
+        if (!k->transferred) return korb_raise_fiber_error(c, slots, "attempt to transfer to a resuming fiber");
+        self_rep->transfer = UNWRAP(korb_fiber_pack(c, slots + 1, a));
+        self_rep->transferred = 1;
+        c->vm->xfer_to = rep;
+        return korb_fiber_suspend(c, slots + 1, self_rep);
+    }
+    if (UNLIKELY(rep->fstate == 1)) {                  /* a fiber below us on the C stack: step aside down to it, as for the root */
+        for (const KorbFiberRep *k = self_rep; k != NULL; k = k->resumer)
+            if (k->resumer == rep) {
+                if (!k->transferred) return korb_raise_fiber_error(c, slots, "attempt to transfer to a resuming fiber");
+                break;
+            }
         self_rep->transfer = UNWRAP(korb_fiber_pack(c, slots + 1, a));
         self_rep->transferred = 1;
         c->vm->xfer_to = rep;
