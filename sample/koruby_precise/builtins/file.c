@@ -1256,7 +1256,11 @@ static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (fd < 0) return korb_raise_errno(c, slots + 1, errno, "rb_sysopen", path);
     { struct stat rst;                                 /* open(2) opens a directory; read(2) is what fails */
       if (fstat(fd, &rst) == 0 && S_ISDIR(rst.st_mode)) { close(fd); return korb_raise_errno(c, slots + 1, EISDIR, "io_fread", path); } }
-    if (has_off) (void)lseek(fd, (off_t)off, SEEK_SET);
+    if (has_off && lseek(fd, (off_t)off, SEEK_SET) < 0) {   /* a negative offset: EINVAL (CRuby's rb_io_seek) */
+        const int e = errno;
+        close(fd);
+        return korb_raise_errno(c, slots + 2, e, "rb_io_seek", path);
+    }
     RESULT r;
     if (has_len) {                                                    /* bounded read */
         char *const b = malloc((size_t)want + 1);
@@ -1376,7 +1380,11 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
                        (oa.mode[0] == 'a' ? O_APPEND : (oa.mode[0] == 'w' ? O_TRUNC : 0));
     const int fd = open(path, oflags, perm);
     if (fd < 0) return korb_raise_errno(c, slots + 2, errno, "rb_sysopen", path);
-    if (has_off) (void)lseek(fd, (off_t)off, SEEK_SET);
+    if (has_off && lseek(fd, (off_t)off, SEEK_SET) < 0) {   /* a negative offset: EINVAL (CRuby's rb_io_seek) */
+        const int e = errno;
+        close(fd);
+        return korb_raise_errno(c, slots + 2, e, "rb_io_seek", path);
+    }
     const KorbString *const ds = VAL2STR(slots[1]);
     const size_t w = korb_fd_write_all(fd, korb_str_ptr(ds), ds->len);   /* libc only: no GC below */
     close(fd);

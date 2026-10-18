@@ -910,6 +910,13 @@ static RESULT korb_m_io_s_pipe(CTX *c, korb_value *slots, korb_ref self, korb_sl
             slots[4] = KORB_SLICE_GET(a, an - 1);
             const RESULT or_ = korb_send(c, slots + 5, korb_intern_lit(c->vm, "__apply_open_opts", 17), 0, 1);
             if (UNLIKELY(or_.state != KORB_NORMAL)) return or_;
+            slots[3] = slots[1];                          /* binmode: true applies to the write end too (CRuby) */
+            const RESULT br = korb_send(c, slots + 4, korb_intern_lit(c->vm, "binmode?", 8), 0, 0);
+            if (UNLIKELY(br.state != KORB_NORMAL)) return br;
+            if (br.value == KORB_TRUE) {
+                slots[3] = slots[2];
+                CHECK(korb_send(c, slots + 4, korb_intern_lit(c->vm, "binmode", 7), 0, 0));
+            }
         }
     }
     slots[3] = UNWRAP(korb_ary_new(c, slots + 3, 2));
@@ -936,6 +943,12 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
 /* IO#initialize — `super` from an IO subclass's own #initialize.  An IO's whole
  * state is ivars, so wrap the descriptor the same way IO.new does and adopt it;
  * doing it by hand here dropped mode: / binmode: / path:. */
+/* File#initialize on an open stream: CRuby's "reinitializing File" (IO#initialize may re-associate) */
+static RESULT korb_io_reinit_check(CTX *c, korb_value *slots, korb_ref self) {
+    if (FIXNUM_P(korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_io_fp_mid(c)))))
+        return korb_raise(c, slots, KORB_E_RUNTIME, 0, "reinitializing %s", korb_coerce_name(c, KORB_REF_GET(self)));
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_m_io_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "IO", 2));   /* IO, not the subclass: that re-enters here */
     const RESULT nr = korb_m_io_s_new_fd(c, slots + 1, KORB_REF_AT(&slots[0]), a, NULL, NULL, NULL);
@@ -947,6 +960,7 @@ static RESULT korb_m_io_initialize(CTX *c, korb_value *slots, korb_ref self, kor
 /* File#initialize — `super` from a File subclass's own #initialize.  File.open
  * (no block) does the path/mode work; the fresh IO's ivars are the whole state. */
 static RESULT korb_m_file_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    CHECK(korb_io_reinit_check(c, slots, self));
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..3)");
     slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "File", 4));   /* File, not the subclass: that re-enters here */
@@ -1360,6 +1374,14 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
     return RESULT_OK(KORB_REF_GET(sref));
 }
 
+/* rb_io_getline's check: a non-ASCII separator in another encoding than the stream's cannot match */
+static RESULT korb_io_rs_check(CTX *c, korb_value *slots, korb_ref self, const korb_value sep) {
+    if (!KORB_STRING_P(sep) || korb_str_ascii_only_p(c->vm, sep)) return RESULT_OK(KORB_NIL);
+    const uint32_t re = korb_io_read_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self)));
+    if (re == KORB_STR_ENC(sep)) return RESULT_OK(KORB_NIL);
+    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "encoding mismatch: %s IO with %s RS",
+                      korb_enc_name_of(c->vm, re), korb_enc_name_of(c->vm, KORB_STR_ENC(sep)));
+}
 /* IO#gets(sep = $/, limit = nil, chomp: false) → the next record, nil at EOF. */
 static RESULT korb_m_io_gets(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KorbIORep *rep = korb_io_rep(c, KORB_REF_GET(self));
@@ -1367,6 +1389,7 @@ static RESULT korb_m_io_gets(CTX *c, korb_value *slots, korb_ref self, korb_slic
     KORB_IO_NEED_READ(c, slots, self);
     struct korb_line_args la;
     CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
+    CHECK(korb_io_rs_check(c, slots + 1, self, slots[0]));
     rep = korb_io_rep(c, KORB_REF_GET(self));          /* the parse may dispatch #to_str/#to_int */
     rep->line_rd = 1;
     RESULT r = korb_io_read_sep(c, slots + 1, rep, KORB_REF_AT(&slots[0]), &la);
@@ -1415,6 +1438,7 @@ static RESULT korb_m_io_readlines(CTX *c, korb_value *slots, korb_ref self, korb
     KORB_IO_NEED_READ(c, slots, self);
     struct korb_line_args la;
     CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
+    CHECK(korb_io_rs_check(c, slots + 1, self, slots[0]));
     if (UNLIKELY(la.limit == 0))                        /* would yield "" forever */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid limit: 0 for readlines");
     const korb_ref sepref = KORB_REF_AT(&slots[0]);
@@ -1440,6 +1464,7 @@ static RESULT korb_m_io_each_line(CTX *c, korb_value *slots, korb_ref self, korb
     KORB_IO_NEED_READ(c, slots, self);
     struct korb_line_args la;
     CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
+    CHECK(korb_io_rs_check(c, slots + 1, self, slots[0]));
     if (UNLIKELY(la.limit == 0))                        /* would yield "" forever */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid limit: 0 for each_line");
     const korb_ref sepref = KORB_REF_AT(&slots[0]);
@@ -1528,6 +1553,8 @@ static RESULT korb_m_io_close_write(CTX *c, korb_value *slots, korb_ref self, ko
 static RESULT korb_m_io_close(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     const korb_value idxv = korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_io_fp_mid(c)));
+    if (UNLIKELY(idxv == KORB_NIL || idxv == KORB_UNDEF) && KORB_OBJECT_P(KORB_REF_GET(self)))   /* IO.allocate.close */
+        return korb_raise(c, slots, KORB_E_IOERROR, 0, "uninitialized stream");
     if (FIXNUM_P(idxv)) {
         const korb_sword_t idx = FIX2LONG(idxv);
         KorbIORep *const rep = ((uint32_t)idx < c->vm->io_cnt) ? c->vm->io_reps[idx] : NULL;
@@ -1738,6 +1765,7 @@ static RESULT korb_m_io_fsync(CTX *c, korb_value *slots, korb_ref self, korb_sli
 /* IO#advise(advice, offset = 0, len = 0) — posix_fadvise; the advice symbols
  * follow CRuby's names.  Advice is advisory: unknown offsets never raise. */
 static RESULT korb_m_io_advise(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 3);   /* before the closed check (CRuby) */
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
     const korb_value av = KORB_SLICE_GET(a, 0);
