@@ -57,6 +57,11 @@
   - Range: bsearch の Float / Bignum、begin / end / exclude_end? だけを持つ duck な範囲（Array#[] / String#[]）、Time の step。
   - Enumerator: delete_if などの Enumerator に with_object を付けたとき元のメソッドの意味で動かない（値を先に集めるため）。
     Enumerator::Product の空の要素の size、Chain の each に lambda。
+- test_regexp の残り（10/18、打ち切り系を除く 143 件中 24F/2E）: マッチキャッシュ（test_cache_opcodes_* と linear_performance が
+  指数時間で止まる）、Regexp.timeout 系（打ち切り）、可変長の後読み（astrogre は are の機能として受け付け、CRuby は
+  "invalid pattern in look-behind"）、複数文字の大文字小文字畳み込み（/(?i:ss)/ と ſS、/\u00df/i と "ss"）、ISO-8859-1 などの /i、
+  未定義の後方参照・{,n} の解釈・重複した文字クラスの警告などの細かいエラーと警告、/o の多スレッド。
+  astrogre の tests/regex_test.rb はバイナリの文字クラス Regexp.new("[\xc3]".b) で CRuby 拡張の compile が失敗して途中で止まる（既存）。
 - test_fiber の残り（10/18、36 件中 4F/1E）: Fiber の中で fork した子で、CRuby は今の Fiber を根にする（rb_fiber_atfork）。
   koruby の根は running_fiber == NULL で表すので、子で転送した Fiber が終わると fork 前の main に戻ってしまう
   （test_fork_from_fiber、子が ECHILD）。他は -test-/fatal 拡張、Fiber の stack pool の上限、`method(:nesting)`。
