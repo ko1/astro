@@ -339,10 +339,26 @@ koruby_search_script(const char *const name)
         if (!list) continue;
         for (const char *p = list; *p; ) {
             const char *const sep = strchr(p, ':');
-            const size_t dlen = sep ? (size_t)(sep - p) : strlen(p);
-            if (dlen > 0 && dlen + strlen(name) + 2 < PATH_MAX) {
+            size_t dlen = sep ? (size_t)(sep - p) : strlen(p);
+            const char *dir = p;
+            char home_dir[PATH_MAX * 2];
+            if (dlen > 0 && p[0] == '~' && (dlen == 1 || p[1] == '/')) {   /* dln_find: "~" is $HOME */
+                const char *const home = getenv("HOME");
+                if (home != NULL) {
+                    const int hl = snprintf(home_dir, sizeof home_dir, "%s%.*s", home, (int)(dlen - 1), p + 1);
+                    if (hl > 0 && (size_t)hl < sizeof home_dir) { dir = home_dir; dlen = (size_t)hl; }
+                }
+            }
+            if (dlen > 0 && dlen + strlen(name) + 2 >= PATH_MAX) {
+                if (OPTION.verbose_warn == 1) {               /* CRuby's dln_warning, -w only */
+                    const size_t nl = strlen(name);
+                    fprintf(stderr, "%s: warning: openpath: pathname too long (ignored)\n\tDirectory \"%.*s\"%s\n\tFile \"%.*s\"%s\n",
+                            korb_progname, (int)(dlen > 100 ? 100 : dlen), dir, dlen > 100 ? "..." : "",
+                            (int)(nl > 100 ? 100 : nl), name, nl > 100 ? "..." : "");
+                }
+            } else if (dlen > 0) {
                 char buf[PATH_MAX];
-                memcpy(buf, p, dlen);
+                memcpy(buf, dir, dlen);
                 buf[dlen] = '/';
                 strcpy(buf + dlen + 1, name);
                 if (access(buf, R_OK) == 0) return strdup(buf);

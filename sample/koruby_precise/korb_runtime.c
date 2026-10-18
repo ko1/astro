@@ -22026,6 +22026,7 @@ static bool korb_mark_loaded(struct korb_vm *vm, const char *abspath) {
     return true;
 }
 static RESULT korb_raise_load_error(CTX *c, korb_value *slots, const char *path);   /* fwd (defined with require) */
+static RESULT korb_raise_load_error_enc(CTX *c, korb_value *slots, const char *path, uint32_t enc);   /* fwd */
 
 /* Drop the last `abspath` entry from the C-side loaded list (a load that raised). */
 static void korb_unmark_loaded(struct korb_vm *vm, const char *abspath)
@@ -22444,12 +22445,23 @@ korb_bi_dir(CTX *c, korb_value *slots, korb_slice args)
 static RESULT
 korb_raise_load_error(CTX *c, korb_value *slots, const char *path)
 {
+    return korb_raise_load_error_enc(c, slots, path, UINT32_MAX);
+}
+/* … the message and #path in `enc` (the feature name's own) when the name is not ASCII (CRuby) */
+static RESULT
+korb_raise_load_error_enc(CTX *c, korb_value *slots, const char *path, const uint32_t enc)
+{
+    bool ascii = true;
+    for (const unsigned char *q = (const unsigned char *)path; *q && ascii; q++) ascii = *q < 0x80;
+    const bool tag = !ascii && enc != UINT32_MAX;
     RESULT r = korb_raise(c, slots, KORB_E_LOADERR, 0, "cannot load such file -- %s", path);
     if (LIKELY(KORB_EXC_P(r.value))) {
+        if (tag && KORB_STRING_P(VAL2EXC(r.value)->msg)) KORB_STR_ENC_SET(VAL2EXC(r.value)->msg, enc);
         slots[0] = r.value;
         korb_ref eref = KORB_REF_AT(&slots[0]);
         const RESULT pr = korb_str_new(c, slots + 1, path, (uint32_t)strlen(path));
         if (LIKELY(pr.state == KORB_NORMAL)) {
+            if (tag) KORB_STR_ENC_SET(pr.value, enc);
             slots[1] = pr.value;
             korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(c->vm, "@__path", 7)), slots[1]);
         }
@@ -22705,6 +22717,7 @@ korb_bi_require(CTX *c, korb_value *slots, korb_slice args)
      * fabricated one-slot window would leave the frame link aimed at a cell no
      * call site reserved, and the backtrace would stop at this file. */
     if (UNLIKELY(!KORB_STRING_P(nv))) { CHECK(korb_load_path_arg(c, slots, &nv)); slots[0] = nv; }
+    const uint32_t name_enc = KORB_STR_ENC(nv);           /* for the LoadError's text */
     char namebuf[4096]; uint32_t nl = VAL2STR(nv)->len;
     if (nl >= sizeof namebuf) nl = sizeof namebuf - 1;
     memcpy(namebuf, korb_str_ptr(VAL2STR(nv)), nl); namebuf[nl] = '\0';
@@ -22848,7 +22861,7 @@ korb_bi_require(CTX *c, korb_value *slots, korb_slice args)
             return korb_raise(c, slots, KORB_E_LOADERR, 0, "%s - %s", why ? why : "cannot load", so);
         }
     }
-    return korb_raise_load_error(c, slots, namebuf);
+    return korb_raise_load_error_enc(c, slots, namebuf, name_enc);
 }
 /* The $LOADED_FEATURES entry for a built-in feature: rbconfig is a real file in
  * CRuby (<rubyarchdir>/rbconfig.rb), and libraries match on that name (rspec's
@@ -22927,6 +22940,7 @@ korb_bi_require_relative(CTX *c, korb_value *slots, korb_slice args)
 {
     korb_value nv = KORB_SLICE_GET(args, 0);
     if (UNLIKELY(!KORB_STRING_P(nv))) { CHECK(korb_load_path_arg(c, slots, &nv)); slots[0] = nv; }
+    const uint32_t name_enc = KORB_STR_ENC(nv);           /* for the LoadError's text */
     char namebuf[4096]; uint32_t nl = VAL2STR(nv)->len;
     if (nl >= sizeof namebuf) nl = sizeof namebuf - 1;
     memcpy(namebuf, korb_str_ptr(VAL2STR(nv)), nl); namebuf[nl] = '\0';
@@ -22973,7 +22987,7 @@ korb_bi_require_relative(CTX *c, korb_value *slots, korb_slice args)
             snprintf(full, sizeof full, "%s/%s/%s", cwd, basedir, namebuf);
         }
         korb_path_lexnorm(full, norm, sizeof norm);
-        return korb_raise_load_error(c, slots, norm);
+        return korb_raise_load_error_enc(c, slots, norm, name_enc);
     }
 }
 /* autoload_relative(const, file) — Ruby 4.1.  Resolve `file` against the
