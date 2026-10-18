@@ -2,7 +2,7 @@
 # specs that mention Encoding::X in setup don't crash.  Per-string encoding
 # tracking is out of scope (String#encoding returns UTF-8, the default).
 class Encoding
-  def initialize(name); @name = name; end
+  def initialize(name); @name = name.dup.force_encoding("US-ASCII").freeze; end   # frozen US-ASCII, as CRuby's
   def name; @name; end
   def to_s; @name; end
   def inspect
@@ -348,7 +348,7 @@ class Encoding
       'euc-jp-ms'            => 'eucJP-ms', 'eucCN'                => 'GB2312', 'eucJP'                => 'EUC-JP',
       'eucKR'                => 'EUC-KR', 'eucTW'                => 'EUC-TW',
       'external' => default_external.name, 'locale' => default_external.name,
-      'filesystem' => default_external.name }
+      'filesystem' => default_external.name, 'internal' => default_internal&.name }.compact
   end
   def self.list
     r = []; constants.each { |cn| e = const_get(cn); r << e if e.is_a?(Encoding) && !r.include?(e) }; r
@@ -2036,22 +2036,100 @@ class String
   # tr / delete / count / squeeze / tr_s (and the bang forms) of a UTF-16 / UTF-32 string, handed here by the
   # C methods (which scan ASCII-compatible bytes): run on the UTF-8 form, result back in the string's encoding.
   def __korb_wide_tr(m, *args)
-    e = encoding
-    args = args.map do |a|
-      raise Encoding::CompatibilityError, "incompatible character encodings: #{e} and #{a.encoding}" unless Encoding.compatible?(self, a)
-      a.encode(Encoding::UTF_8)
+    if empty? && (m.start_with?("tr") || m.start_with?("delete"))   # CRuby returns before reading the sets
+      return m.end_with?("!") ? nil : dup
     end
-    raise ArgumentError, "invalid byte sequence in #{e}" unless valid_encoding?
-    u = encode(Encoding::UTF_8)
+    cur = self                                         # the string whose encoding the result takes
+    args.each do |a|
+      unless Encoding.compatible?(cur, a)
+        n1, n2 = [cur.encoding, a.encoding].map { |x| x == Encoding::BINARY ? "BINARY (ASCII-8BIT)" : x.name }
+        raise Encoding::CompatibilityError, "incompatible character encodings: #{n1} and #{n2}"
+      end
+      cur = a if !a.ascii_only? && cur.ascii_only?       # "a".b.tr("a", euc) is EUC-JP
+    end
+    e = m.start_with?("tr") ? cur.encoding : encoding  # delete / squeeze keep the receiver's
+    raise ArgumentError, "invalid byte sequence in #{encoding}" unless valid_encoding?
+    return m.end_with?("!") ? nil : dup if m.start_with?("tr") && args[0].empty?   # nothing to translate
+    args.each { |a| raise ArgumentError, "invalid byte sequence in #{a.encoding}" unless a.valid_encoding? }
+    if !cur.equal?(self) && ascii_only? && cur.encoding.name.match?(/\AUTF-8\z|\AUS-ASCII\z/)
+      u = dup.force_encoding(cur.encoding)               # an ASCII receiver taking a UTF-8 argument's encoding
+      r = u.__send__(m, *args)
+      unless m.start_with?("tr")                         # delete / squeeze keep the receiver's
+        u.force_encoding(e)
+        r.force_encoding(e) if r.is_a?(String) && !r.equal?(u)
+      end
+      return r unless m.end_with?("!")
+      return nil if r.nil?
+      return replace(u)
+    end
+    # EUC-JP / Shift_JIS …: each character becomes a stand-in code point in the same order as its own
+    # (CRuby compares tr ranges by the encoding's code), so the UTF-8 path does the work; nothing unmapped is lost
+    if e.ascii_compatible? && (st = __korb_mb_standin(self)) && (sargs = args.map { |a| __korb_mb_standin(a, true) }).all?
+      u, args = st, sargs
+      back = ->(x) { __korb_mb_from_standin(x, e) }
+    else
+      args = args.map { |a| a.encode(Encoding::UTF_8) }
+      u = encode(Encoding::UTF_8)
+      back = ->(x) { x.encode(e) }
+    end
     r = u.__send__(m, *args)
     if m.end_with?("!")
       return nil if r.nil?
-      replace(u.encode(e))
+      replace(back.(u))
       return self
     end
-    r.is_a?(String) ? r.encode(e) : r
+    r.is_a?(String) ? back.(r) : r
   end
   private :__korb_wide_tr
+  # code ≤ 0xFF as is, two bytes at +0x10000, EUC's 0x8F three bytes from 0x20000 (nil: a longer character)
+  private def __korb_mb_map(cp)
+    if cp < 0x100 then cp
+    elsif cp < 0x10000 then cp + 0x10000
+    elsif (cp >> 16) == 0x8F && cp <= 0x8FFFFF then cp - 0x8F0000 + 0x20000
+    end
+  end
+  # a tr set's "x-y" between multibyte characters takes only the codes that are characters (Shift_JIS has no 0x837F)
+  private def __korb_mb_standin(str, set = false)
+    e = str.encoding
+    chars = str.each_char.to_a
+    cps = []
+    i = 0
+    while i < chars.size
+      ch = chars[i]
+      cp = (ch.valid_encoding? ? __korb_mb_map(ch.ord) : ch.getbyte(0)) or return nil
+      if set && ch == "\\" && i + 1 < chars.size
+        c2 = __korb_mb_map(chars[i + 1].valid_encoding? ? chars[i + 1].ord : chars[i + 1].getbyte(0)) or return nil
+        cps << cp << c2; i += 2; next
+      end
+      if set && chars[i + 1] == "-" && i + 2 < chars.size && !(ch.ascii_only? && chars[i + 2].ascii_only?) &&
+         ch.valid_encoding? && chars[i + 2].valid_encoding? && (lo = ch.ord) <= (hi = chars[i + 2].ord)
+        (lo..hi).each do |code|
+          k = code > 0xFFFF ? 3 : code > 0xFF ? 2 : 1
+          b = "".b
+          (k - 1).downto(0) { |sh| b << ((code >> (8 * sh)) & 0xFF) }
+          b.force_encoding(e)
+          next unless b.valid_encoding? && b.length == 1
+          m = __korb_mb_map(code) or return nil
+          cps << m
+        end
+        i += 3
+        next
+      end
+      cps << cp
+      i += 1
+    end
+    cps.pack("U*")
+  end
+  private def __korb_mb_from_standin(u, e)
+    out = "".b
+    u.each_codepoint do |cp|
+      if cp < 0x100 then out << cp
+      elsif cp < 0x20000 then cp -= 0x10000; out << (cp >> 8) << (cp & 0xFF)
+      else cp -= 0x20000; out << 0x8F << (cp >> 8) << (cp & 0xFF)
+      end
+    end
+    out.force_encoding(e)
+  end
 end
 
 class String

@@ -1032,7 +1032,7 @@ static size_t korb_fd_write_all(int fd, const char *p, size_t n) {
  * other option).  An `open_args:` without a mode leaves the default "r" in
  * place — that is exactly why `IO.write(f, s, open_args: [{…}])` is an IOError. */
 static const char *korb_io_bom_at(const char *p, uint32_t n, uint32_t *blen);   /* fwd (builtins/io.c) */
-struct korb_open_args { char mode[32]; int enc; int enc2; bool bom; int8_t univ; bool text; int8_t wnl; };   /* wnl: write decorator 0 / 1 crlf / 2 cr / 3 lf */
+struct korb_open_args { char mode[32]; int enc; int enc2; bool bom; int8_t univ; bool text; int8_t wnl; int iflags; };   /* iflags: an Integer open_args mode (-1 = none) */   /* wnl: write decorator 0 / 1 crlf / 2 cr / 3 lf */
 static RESULT korb_io_apply_newline(CTX *c, korb_value *slots, korb_value v, int nl);   /* fwd (builtins/io.c) */   /* enc2: internal (transcode target); bom: a "BOM|enc" mode prefix; univ: -1 unset / newline option says 0|1; text: textmode: true */
 
 /* Universal newline in place: \r\n and \r become \n.  *nl_skip carries a trailing
@@ -1163,6 +1163,7 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
     o->univ = -1;
     o->text = false;
     o->wnl = 0;
+    o->iflags = -1;
     if (!KORB_HASH_P(opts)) return RESULT_OK(KORB_NIL);
     const int32_t ox = korb_hash_find(VAL2HASH(opts), ID2SYM(korb_intern_lit(c->vm, "open_args", 9)));
     if (ox >= 0 && KORB_ARRAY_P(korb_hash_pairs(VAL2HASH(opts))[2 * ox + 1])) {
@@ -1172,6 +1173,10 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
         for (uint32_t i = 0; i < n; i++) {
             const korb_value el = korb_ary_ptr(VAL2ARY(slots[0]))[i];
             if (KORB_STRING_P(el)) snprintf(o->mode, sizeof o->mode, "%.*s", (int)VAL2STR(el)->len, korb_str_ptr(VAL2STR(el)));
+            else if (FIXNUM_P(el)) {
+                o->iflags = (int)FIX2LONG(el);
+                snprintf(o->mode, sizeof o->mode, "%s", (o->iflags & 3) == O_WRONLY ? "w" : (o->iflags & 3) == O_RDWR ? "r+" : "r");
+            }
             else if (KORB_HASH_P(el)) CHECK(korb_open_args_hash(c, slots + 1, el, o));
         }
     } else {
@@ -1562,9 +1567,14 @@ static RESULT korb_io_lines_mode_check(CTX *c, korb_value *slots, korb_slice a, 
     if (!KORB_HASH_P(last) || !korb_kwargs_hash_p(last)) return RESULT_OK(KORB_NIL);
     struct korb_open_args oa;
     CHECK(korb_io_open_args(c, slots, last, "r", &oa));
-    if (korb_mode_readable(oa.mode)) return RESULT_OK(KORB_NIL);
     char pb[PATH_MAX];
     snprintf(pb, sizeof pb, "%s", path);
+    if (UNLIKELY(oa.iflags >= 0) && korb_mode_readable(oa.mode)) {   /* O_NOFOLLOW and the like: the open itself must fail */
+        const int pfd = open(pb, oa.iflags & ~(O_TRUNC | O_CREAT), 0666);
+        if (pfd < 0) return korb_raise_errno(c, slots, errno, "rb_sysopen", pb);
+        close(pfd);
+    }
+    if (korb_mode_readable(oa.mode)) return RESULT_OK(KORB_NIL);
     const bool plus = strchr(oa.mode, '+') != NULL;
     const int fl = (oa.mode[0] == 'a') ? ((plus ? O_RDWR : O_WRONLY) | O_CREAT | O_APPEND)
                                        : ((plus ? O_RDWR : O_WRONLY) | O_CREAT | O_TRUNC);

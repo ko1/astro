@@ -639,10 +639,11 @@ static RESULT korb_m_obj_inspect(CTX *c, korb_value *slots, korb_ref self, korb_
     /* CRuby: US-ASCII until an element's inspect brings an encoding of its own (a
      * String's is the default external — US-ASCII when that is not ASCII-compatible) */
     if (LIKELY(r.state == KORB_NORMAL) && !KORB_STRING_P(KORB_REF_GET(self))) {
-        const bool ext_ok = korb_enc_ascii_compat_idx(c->vm, c->vm->enc_external);
+        const uint32_t resenc = korb_inspect_resenc(c->vm);   /* default_internal, else default_external */
+        const bool ext_ok = korb_enc_ascii_compat_idx(c->vm, c->vm->enc_internal != UINT32_MAX ? c->vm->enc_internal : c->vm->enc_external);
         const int first = ascii ? korb_inspect_first_text(c->vm, KORB_REF_GET(self), 0) : -1;
-        if (ascii) KORB_STR_ENC_SET(r.value, (first >= 0 ? first == 1 : text) && ext_ok ? c->vm->enc_external : KORB_ENC_USASCII);
-        else if (ext_ok) KORB_STR_ENC_SET(r.value, c->vm->enc_external);   /* raw bytes are in the external's encoding */
+        if (ascii) KORB_STR_ENC_SET(r.value, (first >= 0 ? first == 1 : text) && ext_ok ? resenc : KORB_ENC_USASCII);
+        else if (ext_ok) KORB_STR_ENC_SET(r.value, resenc);   /* raw bytes are in the result encoding */
     }
     if (LIKELY(r.state == KORB_NORMAL) && KORB_STRING_P(KORB_REF_GET(self)) && UNLIKELY(c->vm->enc_external != KORB_ENC_UTF8 || c->vm->enc_internal != UINT32_MAX))
         KORB_STR_ENC_SET(r.value, korb_inspect_resenc(c->vm));   /* String#inspect: CRuby's resenc */

@@ -57,6 +57,16 @@
   - Range: bsearch の Float / Bignum、begin / end / exclude_end? だけを持つ duck な範囲（Array#[] / String#[]）、Time の step。
   - Enumerator: delete_if などの Enumerator に with_object を付けたとき元のメソッドの意味で動かない（値を先に集めるため）。
     Enumerator::Product の空の要素の size、Chain の each に lambda。
+- test_io の残り（10/18、268 件中 3F/5E。うち 2E は CRuby も落ちる -test-/file 拡張）: IO の finalizer が無い（GC で回収された
+  IO が fd を閉じない、test_autoclose_true_closed_by_finalizer）。`$stdout` が 1 引数の #write しか持たないときの
+  "write is outdated" 警告（puts は writev 相当で 2 引数を渡す）。popen "r+" は socketpair 1 本なので、dup した側の
+  close_write が元の側の書き込みも止める（CRuby はパイプ 2 本、test_dup）。select の rss（test_select_memory_leak）と
+  test_cross_thread_close_stdio の打ち切りは未調査。test_set_stdout は EUC-JP のソースを eval したときの定数名の符号化。
+- test_m17n / test_m17n_comb の残り（10/18、13F / 12F+1E）: 大半は正規表現（EUC-JP / Shift_JIS の \xHH、埋め込みの escape 検査、
+  Regexp.union の符号化の不一致、/ሴ#{"\x80"}/ の SyntaxError）。それ以外: 不正な UTF-8 の受け手で count / squeeze /
+  delete が ArgumentError を出さない（coderange のキャッシュが無いので毎回走査になるため見送り）、UTF-16 の succ と chomp(rs) の
+  符号化、ISO-8859-x の casecmp?、EUC-JP の each_line(sep)、split / scan / sub の不正なパターン文字列の RegexpError。
+  EUC-JP / Shift_JIS の tr / delete / squeeze / count は prelude の __korb_wide_tr（文字ごとの代用コードポイントで UTF-8 経路）に回す。
 - test_regexp の残り（10/18、打ち切り系を除く 143 件中 24F/2E）: マッチキャッシュ（test_cache_opcodes_* と linear_performance が
   指数時間で止まる）、Regexp.timeout 系（打ち切り）、可変長の後読み（astrogre は are の機能として受け付け、CRuby は
   "invalid pattern in look-behind"）、複数文字の大文字小文字畳み込み（/(?i:ss)/ と ſS、/\u00df/i と "ss"）、ISO-8859-1 などの /i、

@@ -1543,7 +1543,9 @@ main(int argc, char *argv[])
     /* DATA: only the main script's own `__END__` defines it, and the offset is
      * into the file on disk, so take it before -x / -n rewrite the buffer. */
     long data_offset = -1;
-    if (script) {
+    const bool stdin_script = !eval_code && (!script || strcmp(script, "-") == 0);
+    char *stdin_data = NULL; size_t stdin_data_len = 0;   /* a script from stdin: DATA is $stdin with the rest (CRuby) */
+    if (script || stdin_script) {
         for (size_t p = 0; p + 7 <= src_len; ) {
             if ((p == 0 || src[p - 1] == '\n') && memcmp(src + p, "__END__", 7) == 0 &&
                 (p + 7 == src_len || src[p + 7] == '\n')) {
@@ -1553,6 +1555,11 @@ main(int argc, char *argv[])
             const char *const nl = memchr(src + p, '\n', src_len - p);
             if (!nl) break;
             p = (size_t)(nl - src) + 1;
+        }
+        if (stdin_script && data_offset >= 0) {
+            stdin_data_len = src_len - (size_t)data_offset;
+            stdin_data = malloc(stdin_data_len + 1);
+            if (stdin_data) memcpy(stdin_data, src + data_offset, stdin_data_len);
         }
     }
     /* A script whose shebang names some other interpreter is run from its first
@@ -1951,7 +1958,13 @@ main(int argc, char *argv[])
             toplevel_cursor[1] = korb_str_new(c, toplevel_cursor + 1, OPTION.inplace, (uint32_t)strlen(OPTION.inplace)).value;
             (void)korb_send(c, toplevel_cursor + 2, korb_intern(c->vm, "inplace_mode=", 13), 0, 1);
         }
-        if (data_offset >= 0) {                 /* DATA = the script itself, seeked past __END__ */
+        if (stdin_script) {
+            if (stdin_data) {
+                korb_io_stdin_unread(c->vm, stdin_data, stdin_data_len);
+                free(stdin_data);
+                korb_const_define(c, korb_intern(c->vm, "DATA", 4), korb_const_get(c->vm, korb_intern(c->vm, "STDIN", 5)));
+            }
+        } else if (data_offset >= 0) {          /* DATA = the script itself, seeked past __END__ */
             toplevel_cursor[0] = korb_const_get(c->vm, korb_intern(c->vm, "File", 4));
             toplevel_cursor[1] = korb_str_new(c, toplevel_cursor + 1, src_name, (uint32_t)strlen(src_name)).value;
             const RESULT fr = korb_send(c, toplevel_cursor + 2, korb_intern(c->vm, "open", 4), 0, 1);

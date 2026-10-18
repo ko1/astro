@@ -495,6 +495,9 @@ class IO
       dst_io, dst_opened = __cs_io(dst, "wb")
       begin
         saved = nil
+        if src_offset && !src_io.is_a?(IO)
+          raise ArgumentError, "cannot specify src_offset for non-IO"
+        end
         if src_offset
           saved = src_io.pos
           src_io.seek(src_offset)
@@ -512,12 +515,12 @@ class IO
           begin
             if partial
               begin
-                data = src_io.readpartial(want, +"")   # CRuby passes a buffer: (size, buf)
+                data = src_io.readpartial(want, "".b)  # CRuby passes a buffer: (size, buf), ASCII-8BIT
               rescue EOFError
                 break
               end
             else
-              data = src_io.read(want, +"")
+              data = src_io.read(want, "".b)
             end
           rescue Errno::EBADF
             raise IOError, "not opened for reading" if src_io.is_a?(IO)
@@ -557,7 +560,13 @@ class IO
 
   # → [io, opened_here?].  path (String / #to_path) のときだけ open する。
   def self.__cs_io(obj, mode)
-    if !obj.is_a?(String) && (mode == "rb" ? (obj.respond_to?(:readpartial) || obj.respond_to?(:read)) : obj.respond_to?(:write))
+    # an IO as is; a String or #to_path (Pathname has #read too) is a path; else duck-typed (CRuby)
+    return [obj, false] if obj.is_a?(IO) || obj.equal?(ARGF)
+    if !obj.is_a?(String) && obj.respond_to?(:to_path) && (io = IO.try_convert(obj))
+      return [io, false]                       # rb_io_check_io first: a Tempfile is its File
+    end
+    if !obj.is_a?(String) && !obj.respond_to?(:to_path) &&
+       (mode == "rb" ? (obj.respond_to?(:readpartial) || obj.respond_to?(:read)) : obj.respond_to?(:write))
       return [obj, false]
     end
     path = obj

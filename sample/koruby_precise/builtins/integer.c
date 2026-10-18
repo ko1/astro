@@ -84,6 +84,8 @@ static RESULT korb_m_int_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
     KORB_STR_ENC_SET(s, KORB_ENC_USASCII);
     return RESULT_OK(s);
 }
+static const signed char (*korb_enc_trans_by_name(const char *nm))[256];   /* fwd: builtins/string.c */
+static int32_t korb_enc_trans_len(const signed char (*trans)[256], const unsigned char *restrict p, uint32_t i, uint32_t n);   /* fwd */
 static RESULT korb_m_int_chr(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(KORB_BIGNUM_P(KORB_REF_GET(self))))          /* CRuby: "bignum out of char range" */
         return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum out of char range");
@@ -130,14 +132,21 @@ static RESULT korb_m_int_chr(CTX *c, korb_value *slots, korb_ref self, korb_slic
         }
     }
     if (kind == 2) {                                  /* encode the codepoint in the requested encoding */
-        if (n < 0 || n > 0x10FFFF) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)n);
+        if (n < 0 || n > 0xFFFFFFFFL) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)n);
         unsigned char b[8];
         const char *const ename = (want_enc != UINT32_MAX) ? korb_enc_name_of(c->vm, want_enc) : "UTF-8";
         /* Unicode targets take a codepoint; every other encoding takes the
          * integer as its own byte sequence (CRuby's rb_enc_uint_chr). */
         bool unicode = false;
         uint32_t len = korb_tc_bytes_chr(ename, (uint32_t)n, b, &unicode);
+        if (unicode && n > 0x10FFFF) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)n);
         if (unicode) len = (n >= 0xD800 && n <= 0xDFFF) ? 0 : korb_tc_encode_name(ename, (uint32_t)n, b);   /* a surrogate is no character */
+        else if (len == 0) {                          /* no converter (GB18030 3/4-byte, EUC-JP 0x8F…): the byte structure decides */
+            const signed char (*const tr)[256] = korb_enc_trans_by_name(ename);
+            uint32_t k = 0;
+            for (int sh = 24; sh >= 0; sh -= 8) if (k || (n >> sh) & 0xFF || sh == 0) b[k++] = (unsigned char)((n >> sh) & 0xFF);
+            if (tr != NULL && korb_enc_trans_len(tr, b, 0, k) == (int32_t)k) len = k;
+        }
         if (len == 0)
             return korb_raise(c, slots, KORB_E_RANGE, 0, "invalid codepoint 0x%lX in %s", (unsigned long)n, ename);
         RESULT ur = korb_str_new(c, slots, (const char *)b, len);

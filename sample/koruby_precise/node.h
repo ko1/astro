@@ -720,6 +720,7 @@ int    korb_uncaught_signo(CTX *c, korb_value exc, bool *quiet);   /* signal an 
 void   korb_die_by_signal(int sig);   /* returns only if the default action does not kill */
 int    korb_drain_at_exit(CTX *c, korb_value *slots);   /* run at_exit blocks (main.c); >=0 = exit status a handler asked for */
 int    korb_drain_at_exit_x(CTX *c, korb_value *slots, bool *exited, int *sig);   /* same, plus "a handler called exit" / the signal a handler raised */
+void   korb_io_stdin_unread(struct korb_vm *vm, const char *p, size_t n);   /* DATA of a script read from stdin */
 void   korb_io_flush_std(struct korb_vm *vm);     /* flush stdout/stderr (no stdio to do it at exit) */
 void   korb_io_flush_all(struct korb_vm *vm);     /* every open stream: the process is leaving */
 

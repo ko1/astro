@@ -1727,7 +1727,16 @@ static RESULT korb_str_append_negotiated(CTX *c, korb_value *slots, korb_ref sel
 /* acc + the String in pref.  owned (node_dstr_concat): 0 a copy; 1 acc is the chain's own fresh String,
  * append in place; 2 the first step of a longer chain, a copy with room for the steps that append. */
 static inline RESULT korb_str_interp_add(CTX *c, korb_value *slots, korb_ref aref, korb_ref pref, uint32_t owned) {
-    if (owned == 1) return korb_str_append_negotiated(c, slots, aref, pref);
+    if (owned == 1) {
+        const uint32_t pe = KORB_STR_ENC(KORB_REF_GET(pref));
+        const bool us = KORB_STR_ENC(KORB_REF_GET(aref)) == KORB_ENC_USASCII;
+        const RESULT r = korb_str_append_negotiated(c, slots, aref, pref);
+        /* rb_str_concat_literals: a US-ASCII result takes the first other part's encoding */
+        if (UNLIKELY(us && pe != KORB_ENC_USASCII) && r.state == KORB_NORMAL && KORB_STR_ENC(KORB_REF_GET(aref)) == KORB_ENC_USASCII &&
+            korb_enc_ascii_compat_idx(c->vm, pe))
+            KORB_STR_ENC_SET(KORB_REF_GET(aref), pe);
+        return r;
+    }
     if (owned >= 2) {   /* the first part of several starts the result in ITS encoding (CRuby's rb_str_concat_literals: no seed) */
         const uint32_t n = VAL2STR(KORB_REF_GET(pref))->len, est = owned - 2;   /* parse-time size estimate */
         KorbString *const s = korb_str_alloc_capa(c, slots, n, est > n ? est : n);
@@ -20372,7 +20381,16 @@ korb_enc_inspect_char(const struct korb_vm *const vm, const uint32_t enc, const 
 {
     if (KORB_ENC_SB(vm, enc)) { *cp = p[0]; return 1; }   /* byte == character == codepoint */
     struct korb_tc tc;
-    if (!korb_tc_find(korb_enc_name_of(vm, enc), &tc) || tc.kind == KTC_ISO2022JP) { *cp = p[0]; return 1; }   /* no table / a dummy: byte at a time */
+    if (!korb_tc_find(korb_enc_name_of(vm, enc), &tc) || tc.kind == KTC_ISO2022JP) {
+        const signed char (*const tr)[256] = unicode ? NULL : korb_enc_trans_by_name(korb_enc_name_of(vm, enc));
+        if (tr != NULL) {                             /* no converter (GB18030 …), but the byte structure is known */
+            const int32_t sl = korb_enc_trans_len(tr, p, 0, len);
+            if (sl <= 0) return 0;
+            uint32_t v = 0; for (int32_t i = 0; i < sl; i++) v = (v << 8) | p[i];
+            *cp = v; return (uint32_t)sl;
+        }
+        *cp = p[0]; return 1;                         /* no table / a dummy: byte at a time */
+    }
     uint32_t u = 0;
     uint32_t n = korb_tc_decode(&tc, p, len, &u);
     if (n == 0 && !unicode) {                         /* well-formed but unmapped: still one character (CRuby \x{81C6}) */
@@ -23204,7 +23222,9 @@ korb_bi_warn(CTX *c, korb_value *slots, korb_slice args)
  * (fast direct-fwrite path applies).  gv = "$stdout"/"$stderr". */
 static korb_value korb_out_target(CTX *c, const char *gv, uint32_t gvlen, bool *is_default) {
     const korb_value o = korb_const_get(c->vm, korb_intern(c->vm, gv, gvlen));
-    *is_default = KORB_OBJECT_P(o) && (((const AroObjectHeader *)(uintptr_t)o)->flags & KORB_FL_DEFAULT_IO);
+    *is_default = KORB_OBJECT_P(o) && (((const AroObjectHeader *)(uintptr_t)o)->flags & KORB_FL_DEFAULT_IO) &&
+                  /* the flag is on both STDOUT and STDERR: `$stdout = STDERR` must not take fd 1 */
+                  o == korb_const_get(c->vm, gv[4] == 'o' ? korb_intern_lit(c->vm, "STDOUT", 6) : korb_intern_lit(c->vm, "STDERR", 6));
     return o;
 }
 /* Emit a byte run to a reassigned/mocked output object via #write. */
