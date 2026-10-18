@@ -710,6 +710,9 @@ static RESULT korb_m_io_truncate(CTX *c, korb_value *slots, korb_ref self, korb_
     korb_sword_t len;
     CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &len));
     (void)korb_io_flush_rep(rep);
+    if (rep->rpos < rep->rlen) {                         /* CRuby's io_unread: the read-ahead may be cut off */
+        if (lseek(rep->fd, -(off_t)(rep->rlen - rep->rpos), SEEK_CUR) >= 0) rep->rpos = rep->rlen = 0;
+    }
     if (ftruncate(korb_io_fd(c, KORB_REF_GET(self)), (off_t)len) != 0) return korb_raise_errno(c, slots, errno, "ftruncate", "");
     return RESULT_OK(LONG2FIX(0));
 }
@@ -3246,6 +3249,11 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         { fopts_idx = (int32_t)npos - 1; fopts = KORB_SLICE_GET(a, npos - 1); npos--; }   /* kwargs only */
     if (UNLIKELY(npos > 3))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..3)", npos);
+    if (npos >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL && KORB_HASH_P(fopts)) {   /* File.open(path, "w", mode: "r") */
+        const int32_t mi = korb_hash_find(VAL2HASH(fopts), ID2SYM(korb_intern_lit(c->vm, "mode", 4)));
+        if (mi >= 0 && korb_hash_pairs(VAL2HASH(fopts))[2 * mi + 1] != KORB_NIL)
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "mode specified twice");
+    }
     int extra_flags = 0;
     if (KORB_HASH_P(fopts)) {                              /* flags: OR'd into the open(2) flags */
         const int32_t fi = korb_hash_find(VAL2HASH(fopts), ID2SYM(korb_intern_lit(c->vm, "flags", 5)));

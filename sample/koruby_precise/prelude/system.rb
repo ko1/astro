@@ -2340,7 +2340,7 @@ class File
       end
     end
 
-    def empty?(path) = __process_test("z".ord, File.path(path), nil)
+    def empty?(path) = IO === path ? path.stat.zero? : __process_test("z".ord, File.path(path), nil)   # an IO is fstat'ed (CRuby)
     alias_method :zero?, :empty?      # CRuby: File.zero? IS File.empty?
     def identical?(a, b)
       if a.is_a?(IO) || b.is_a?(IO)         # an open file is fstat'ed: it may have been renamed (Logger's shift)
@@ -2352,16 +2352,16 @@ class File
     rescue Errno::ENOENT, SystemCallError
       false
     end
-    def pipe?(path)      = __process_test("p".ord, File.path(path), nil)
-    def socket?(path)    = __process_test("S".ord, File.path(path), nil)
-    def blockdev?(path)  = __process_test("b".ord, File.path(path), nil)
-    def chardev?(path)   = __process_test("c".ord, File.path(path), nil)
-    def sticky?(path)    = __process_test("k".ord, File.path(path), nil)
-    def setuid?(path)    = __process_test("u".ord, File.path(path), nil)
-    def setgid?(path)    = __process_test("g".ord, File.path(path), nil)
-    def owned?(path)     = __process_test("o".ord, File.path(path), nil)
+    def pipe?(path)      = IO === path ? path.stat.pipe?     : __process_test("p".ord, File.path(path), nil)
+    def socket?(path)    = IO === path ? path.stat.socket?   : __process_test("S".ord, File.path(path), nil)
+    def blockdev?(path)  = IO === path ? path.stat.blockdev? : __process_test("b".ord, File.path(path), nil)
+    def chardev?(path)   = IO === path ? path.stat.chardev?  : __process_test("c".ord, File.path(path), nil)
+    def sticky?(path)    = IO === path ? path.stat.sticky?   : __process_test("k".ord, File.path(path), nil)
+    def setuid?(path)    = IO === path ? path.stat.setuid?   : __process_test("u".ord, File.path(path), nil)
+    def setgid?(path)    = IO === path ? path.stat.setgid?   : __process_test("g".ord, File.path(path), nil)
+    def owned?(path)     = IO === path ? path.stat.owned?    : __process_test("o".ord, File.path(path), nil)
     # any of the process's groups (File::Stat#grpowned? knows the supplementary ones)
-    def grpowned?(path)  = (File.stat(File.path(path)).grpowned? rescue false)
+    def grpowned?(path)  = ((IO === path ? path.stat : File.stat(File.path(path))).grpowned? rescue false)
     # The _real? family uses real (not effective) ids; with no setuid in play
     # access(2) already answers with the real ids' rights on this runtime.
     def readable_real?(path)   = __process_test("r".ord, File.path(path), nil)

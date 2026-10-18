@@ -592,7 +592,7 @@ static RESULT korb_m_proc_call(CTX *c, korb_value *slots, korb_ref self, korb_sl
      * forward it so &b binds to it — via the full path (the hot wrapper is
      * untouched; a no-block call leaves &b nil). */
     RESULT r;
-    if (block != NULL && block != KORB_BLK_CPROC && block->head.kind == &kind_node_entry &&
+    if (block != NULL && (block == KORB_BLK_CPROC || block->head.kind == &kind_node_entry) &&   /* a Method#to_proc too */
         korb_entry_blk_param_slot(entry) >= 0)
         r = korb_block_yield_full(c, slots + 1 + argc, entry, (korb_value *)(uintptr_t)penv,
                                   &slots[1], argc, &slots[0], block, def_env, cself, is_lam);
