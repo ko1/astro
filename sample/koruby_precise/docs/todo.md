@@ -55,6 +55,9 @@
   - Range: bsearch の Float / Bignum、begin / end / exclude_end? だけを持つ duck な範囲（Array#[] / String#[]）、Time の step。
   - Enumerator: delete_if などの Enumerator に with_object を付けたとき元のメソッドの意味で動かない（値を先に集めるため）。
     Enumerator::Product の空の要素の size、Chain の each に lambda。
+- Hash の反復中の新キー（iter_lev）は 10/18 に入れた。残り: `e = h.each; e.next` で止めている間は CRuby では反復中のままで
+  `h[:new] = 1` が RuntimeError（koruby の Enumerator は先に配列に取るので通る）。Hash#select / #reject は CRuby では開始時の複製を
+  回るのでブロック中に足したキーは結果に入らないが、koruby は元の Hash を回るので入る。
 - Array#join は CRuby の rb_ary_join と違い、長さを数える最初の走査で to_str を呼ばない。to_str の中で配列を書き換える
   場合に CRuby はその内容で続ける（test_array の join_recheck_array_length / elements_type）。Array#pack の書式文字列を
   処理中に書き換えると CRuby は RuntimeError（test_pack_format_mutation）。callcc（continuation）は無い（*_with_callcc 8 件）。

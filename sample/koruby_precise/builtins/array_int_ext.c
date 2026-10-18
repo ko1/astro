@@ -901,6 +901,7 @@ static RESULT korb_m_hash_replace(CTX *c, korb_value *slots, korb_ref self, korb
 static RESULT korb_m_hash_rehash(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    if (UNLIKELY(VAL2HASH(KORB_REF_GET(self))->iter_lev != 0)) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "rehash during iteration");
     const uint32_t n = VAL2HASH(KORB_REF_GET(self))->len;
     slots[0] = UNWRAP(korb_ary_new(c, slots + 1, 2 * n + 1));
     korb_ref tmp = KORB_REF_AT(&slots[0]);
@@ -919,6 +920,8 @@ static RESULT korb_m_hash_rehash(CTX *c, korb_value *slots, korb_ref self, korb_
 static RESULT korb_m_hash_replace(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     korb_value ov = KORB_SLICE_GET(a, 0);
+    if (UNLIKELY(VAL2HASH(KORB_REF_GET(self))->iter_lev != 0) && ov != KORB_REF_GET(self))
+        return korb_raise(c, slots, KORB_E_RUNTIME, 0, "can't replace hash during iteration");
     if (UNLIKELY(!KORB_HASH_P(ov))) {                            /* coerce via #to_hash (Hash subclasses are already KORB_HASH_P) */
         const uint32_t to_hash = korb_intern_lit(c->vm, "to_hash", 7);
         if (KORB_OBJECT_P(ov) && korb_responds_to_coerce_p(c, slots, &ov, to_hash)) {

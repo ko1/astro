@@ -729,6 +729,7 @@ typedef struct KorbHash {
      * Valid only while every pair has a recorded hint (kidx_mask != 0). */
     KorbStrBuf *ARO_GC_EDGE kindex;
     uint32_t kidx_mask;
+    uint32_t iter_lev;               /* block iterations running over it: adding a key is a RuntimeError (CRuby) */
 } KorbHash;
 /* Drop the lookup index — call after any structural mutation that removes or
  * reorders pairs (delete/shift/clear/reject!) so pair indices can't go stale.

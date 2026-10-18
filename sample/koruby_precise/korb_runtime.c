@@ -2411,6 +2411,8 @@ korb_hash_set(CTX *c, korb_value *slots, korb_ref href, korb_ref kref, korb_valu
         ARO_STORE(c, it, &it_d[2 * idx + 1], KORB_REF_GET(vref));
         return RESULT_OK(KORB_REF_GET(href));
     }
+    if (UNLIKELY(h->iter_lev != 0))
+        return korb_raise(c, slots, KORB_E_RUNTIME, 0, "can't add a new key into hash during iteration");
     /* CRuby stores a frozen private copy of a mutable String key (rb_hash_aset →
      * rb_str_new_frozen), so mutating the caller's String can't strand the pair
      * in another bucket.  Insert only; compare_by_identity keeps the caller's
@@ -18695,6 +18697,49 @@ RESULT korb_fiber_thread_end(CTX *c, korb_value *slots) {
 #include "builtins/fiber.c"
 #include "builtins/thread.c"
 #include "builtins/arithseq.c"
+/* Hash's block iterators bump iter_lev for the block's run (CRuby's hash_foreach): a new key then raises.
+ * #each / #each_key / #each_value bump it themselves (this call costs ~20 instructions a call); #select / #reject
+ * iterate a copy in CRuby, so they are left out. */
+static inline RESULT korb_hash_iter(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block,
+                                    korb_value *def_env, korb_value *cself, const korb_method_blk_fn fn) {
+    if (block == NULL || !KORB_HASH_P(KORB_REF_GET(self))) return fn(c, slots, self, a, block, def_env, cself);
+    VAL2HASH(KORB_REF_GET(self))->iter_lev++;
+    const RESULT r = fn(c, slots, self, a, block, def_env, cself);
+    VAL2HASH(KORB_REF_GET(self))->iter_lev--;          /* re-read: the block may have moved it */
+    return r;
+}
+#define KORB_HASH_ITER_FN(f) static RESULT f##__it(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, \
+                                                   korb_value *def_env, korb_value *cself) \
+    { return korb_hash_iter(c, slots, self, a, block, def_env, cself, f); }
+KORB_HASH_ITER_FN(korb_m_hash_count)
+KORB_HASH_ITER_FN(korb_m_hash_to_h)
+KORB_HASH_ITER_FN(korb_m_hash_each_with_index)
+KORB_HASH_ITER_FN(korb_m_hash_cycle)
+KORB_HASH_ITER_FN(korb_m_hash_drop_while)
+KORB_HASH_ITER_FN(korb_m_hash_map)
+KORB_HASH_ITER_FN(korb_m_hash_flat_map)
+KORB_HASH_ITER_FN(korb_m_hash_any)
+KORB_HASH_ITER_FN(korb_m_hash_all)
+KORB_HASH_ITER_FN(korb_m_hash_none)
+KORB_HASH_ITER_FN(korb_m_hash_reduce)
+KORB_HASH_ITER_FN(korb_m_hash_each_wo)
+KORB_HASH_ITER_FN(korb_m_hash_sum)
+KORB_HASH_ITER_FN(korb_m_hash_take_while)
+KORB_HASH_ITER_FN(korb_m_hash_select_bang)
+KORB_HASH_ITER_FN(korb_m_hash_keep_if)
+KORB_HASH_ITER_FN(korb_m_hash_reject_bang)
+KORB_HASH_ITER_FN(korb_m_hash_delete_if)
+KORB_HASH_ITER_FN(korb_m_hash_one)
+KORB_HASH_ITER_FN(korb_m_hash_sort_by)
+KORB_HASH_ITER_FN(korb_m_hash_min_by)
+KORB_HASH_ITER_FN(korb_m_hash_max_by)
+KORB_HASH_ITER_FN(korb_m_hash_minmax_by)
+KORB_HASH_ITER_FN(korb_m_hash_filter_map)
+KORB_HASH_ITER_FN(korb_m_hash_partition)
+KORB_HASH_ITER_FN(korb_m_hash_find)
+KORB_HASH_ITER_FN(korb_m_hash_find_all)
+KORB_HASH_ITER_FN(korb_m_hash_find_index)
+KORB_HASH_ITER_FN(korb_m_hash_group_by)
 #include "builtins/prism_bridge.c"
 #include "builtins/yaml_bridge.c"
 #include "builtins/marshal_fast.c"
@@ -19168,7 +19213,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_HASH, "compare_by_identity", korb_m_hash_cmp_by_id, 0);
     korb_def_cmethod(c, KORB_C_HASH, "compare_by_identity?", korb_m_hash_cmp_by_id_q, 0);
     korb_def_cmethod(c, KORB_C_HASH, "length", korb_m_hash_size, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "count", korb_m_hash_count, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "count", korb_m_hash_count__it, -1);
     korb_def_cmethod(c, KORB_C_HASH, "empty?", korb_m_hash_empty, 0);
     korb_def_cmethod(c, KORB_C_HASH, "key?", korb_m_hash_key_q, 1);
     korb_def_cmethod(c, KORB_C_HASH, "has_key?", korb_m_hash_key_q, 1);
@@ -19192,19 +19237,19 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_HASH, "<=", korb_m_hash_le, 1);
     korb_def_cmethod(c, KORB_C_HASH, ">", korb_m_hash_gt, 1);
     korb_def_cmethod(c, KORB_C_HASH, ">=", korb_m_hash_ge, 1);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "to_h", korb_m_hash_to_h, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "to_h", korb_m_hash_to_h__it, 0);
     korb_def_cmethod(c, KORB_C_HASH, "to_hash", korb_m_hash_self, 0);
     korb_def_cmethod(c, KORB_C_HASH, "to_a", korb_m_hash_to_a, 0);
     korb_def_cmethod(c, KORB_C_HASH, "entries", korb_m_hash_to_a, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "each_entry", korb_m_hash_each, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "reverse_each", korb_m_hash_reverse_each, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "each_with_index", korb_m_hash_each_with_index, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "cycle", korb_m_hash_cycle, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "each_with_index", korb_m_hash_each_with_index__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "cycle", korb_m_hash_cycle__it, -1);
     korb_def_cmethod(c, KORB_C_HASH, "tally", korb_m_hash_tally, -1);
     korb_def_cmethod(c, KORB_C_HASH, "invert", korb_m_hash_invert, 0);
     korb_def_cmethod(c, KORB_C_HASH, "rehash", korb_m_hash_rehash, 0);
     korb_def_cmethod(c, KORB_C_HASH, "replace", korb_m_hash_replace, 1);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "drop_while", korb_m_hash_drop_while, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "drop_while", korb_m_hash_drop_while__it, 0);
     korb_def_cmethod(c, KORB_C_HASH, "deconstruct_keys", korb_m_ary_self, 1);   /* pattern-match hook → self; requires exactly 1 arg (keys) */
     korb_def_cmethod(c, KORB_C_HASH, "first", korb_m_hash_first, -1);
     korb_def_cmethod(c, KORB_C_HASH, "take", korb_m_hash_take, 1);
@@ -19240,38 +19285,38 @@ korb_register_core_methods(CTX *c)
                                                                               * has no invoked-mid accessor in a cfunc, so it says "each". */
     korb_def_cmethod_blk(c, KORB_C_HASH, "each_value", korb_m_hash_each_value, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "each_key", korb_m_hash_each_key, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "map", korb_m_hash_map, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "collect", korb_m_hash_map, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "flat_map", korb_m_hash_flat_map, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "collect_concat", korb_m_hash_flat_map, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "map", korb_m_hash_map__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "collect", korb_m_hash_map__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "flat_map", korb_m_hash_flat_map__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "collect_concat", korb_m_hash_flat_map__it, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "select", korb_m_hash_select, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "filter", korb_m_hash_select, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "reject", korb_m_hash_reject, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "any?", korb_m_hash_any, -1);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "all?", korb_m_hash_all, -1);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "none?", korb_m_hash_none, -1);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "reduce", korb_m_hash_reduce, -1);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "inject", korb_m_hash_reduce, -1);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "each_with_object", korb_m_hash_each_wo, 1);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "sum", korb_m_hash_sum, -1);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "take_while", korb_m_hash_take_while, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "select!", korb_m_hash_select_bang, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "filter!", korb_m_hash_select_bang, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "keep_if", korb_m_hash_keep_if, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "reject!", korb_m_hash_reject_bang, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "delete_if", korb_m_hash_delete_if, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "one?", korb_m_hash_one, -1);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "sort_by", korb_m_hash_sort_by, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "min_by", korb_m_hash_min_by, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "max_by", korb_m_hash_max_by, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "minmax_by", korb_m_hash_minmax_by, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "filter_map", korb_m_hash_filter_map, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "partition", korb_m_hash_partition, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "find", korb_m_hash_find, -1);     /* find([ifnone]) */
-    korb_def_cmethod_blk(c, KORB_C_HASH, "detect", korb_m_hash_find, -1);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "find_all", korb_m_hash_find_all, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "find_index", korb_m_hash_find_index, -1);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "group_by", korb_m_hash_group_by, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "any?", korb_m_hash_any__it, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "all?", korb_m_hash_all__it, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "none?", korb_m_hash_none__it, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "reduce", korb_m_hash_reduce__it, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "inject", korb_m_hash_reduce__it, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "each_with_object", korb_m_hash_each_wo__it, 1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "sum", korb_m_hash_sum__it, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "take_while", korb_m_hash_take_while__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "select!", korb_m_hash_select_bang__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "filter!", korb_m_hash_select_bang__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "keep_if", korb_m_hash_keep_if__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "reject!", korb_m_hash_reject_bang__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "delete_if", korb_m_hash_delete_if__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "one?", korb_m_hash_one__it, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "sort_by", korb_m_hash_sort_by__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "min_by", korb_m_hash_min_by__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "max_by", korb_m_hash_max_by__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "minmax_by", korb_m_hash_minmax_by__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "filter_map", korb_m_hash_filter_map__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "partition", korb_m_hash_partition__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "find", korb_m_hash_find__it, -1);     /* find([ifnone]) */
+    korb_def_cmethod_blk(c, KORB_C_HASH, "detect", korb_m_hash_find__it, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "find_all", korb_m_hash_find_all__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "find_index", korb_m_hash_find_index__it, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "group_by", korb_m_hash_group_by__it, 0);
     korb_def_cmethod(c, KORB_C_HASH, "max", korb_m_hash_max, -1);
     korb_def_cmethod(c, KORB_C_HASH, "min", korb_m_hash_min, -1);
     korb_def_cmethod_blk(c, KORB_C_HASH, "zip", korb_m_hash_zip, -1);

@@ -244,10 +244,11 @@ static RESULT korb_m_hash_default(CTX *c, korb_value *slots, korb_ref self, korb
 
 static RESULT korb_m_hash_cmp_by_id(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     korb_value v = KORB_REF_GET(self);
-    if (!(((AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_CMP_BY_ID))
-        KORB_HASH_DROP_INDEX(VAL2HASH(v));                /* built by value: rebuilt by address on the next insert */
+    if (((AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_CMP_BY_ID) return RESULT_OK(v);
+    KORB_CHECK_FROZEN(c, slots, v);
+    if (UNLIKELY(VAL2HASH(v)->iter_lev != 0)) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "compare_by_identity during iteration");
+    KORB_HASH_DROP_INDEX(VAL2HASH(v));                    /* built by value: rebuilt by address on the next insert */
     ((AroObjectHeader *)(uintptr_t)v)->flags |= KORB_FL_CMP_BY_ID;
     return RESULT_OK(v);
 }
@@ -468,6 +469,8 @@ static RESULT korb_m_hash_delete(CTX *c, korb_value *slots, korb_ref self, korb_
 }
 
 static RESULT korb_m_hash_each_named(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self, const char *ename);
+static inline __attribute__((always_inline)) RESULT
+korb_hash_each_loop(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_value *def_env, korb_value *captured_self);
 static RESULT korb_m_hash_each(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     return korb_m_hash_each_named(c, slots, self, a, block, def_env, captured_self, "each");
 }
@@ -489,6 +492,13 @@ static RESULT korb_m_hash_each_named(CTX *c, korb_value *slots, korb_ref self, k
         const RESULT er = korb_enum_new(c, slots + 2, KORB_REF_GET(arr), slots[1]);
         return korb_enum_each_like(c, er, KORB_REF_GET(self));
     }
+    SELF_HASH->iter_lev++;                               /* a new key in the block raises (CRuby's hash_foreach) */
+    const RESULT r = korb_hash_each_loop(c, slots, self, block, def_env, captured_self);
+    SELF_HASH->iter_lev--;
+    return r;
+}
+static inline __attribute__((always_inline)) RESULT
+korb_hash_each_loop(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_value *def_env, korb_value *captured_self) {
     /* a forwarded lambda (&lam / &obj.method(:m)) gets ONE [k, v] argument, so
      * its arity check sees 1 (CRuby yields the pair; only a proc block unpacks) */
     const bool lambda_blk = def_env == KORB_BLK_FWD && KORB_PROC_P(*captured_self) && VAL2PROC(*captured_self)->is_lambda;
@@ -547,14 +557,18 @@ static RESULT korb_hash_each_kv(CTX *c, korb_value *slots, korb_ref self, NODE *
         const RESULT er = korb_enum_new(c, slots + 2, slots[0], slots[1]);
         return korb_enum_each_like(c, er, KORB_REF_GET(self));
     }
+    SELF_HASH->iter_lev++;
+    RESULT r = RESULT_OK(KORB_REF_GET(self));
     for (uint32_t i = 0; ; i++) {
         const KorbHash *h = SELF_HASH;
         if (i >= h->len) break;
         korb_value e = korb_hash_pairs(h)[2 * i + (want_key ? 0 : 1)];
-        RESULT r = korb_block_yield(c, slots, block, def_env, &e, 1, cself);
-        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        r = korb_block_yield(c, slots, block, def_env, &e, 1, cself);
+        if (UNLIKELY(r.state != KORB_NORMAL)) break;
+        r.value = KORB_REF_GET(self);
     }
-    return RESULT_OK(KORB_REF_GET(self));
+    SELF_HASH->iter_lev--;
+    return r;
 }
 static RESULT korb_m_hash_each_value(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     (void)a; return korb_hash_each_kv(c, slots, self, block, def_env, cself, 0);
