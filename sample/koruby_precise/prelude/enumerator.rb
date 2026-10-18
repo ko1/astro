@@ -238,26 +238,34 @@ class Enumerator
   def __c_ext? = ((m = __enum_mode) == 0 || m == 2)
   private :__c_ext?
 
+  # external iteration changes the enumerator's state: a frozen one refuses (rb_check_frozen)
+  private def __check_frozen_ext = (raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?)
+
   def next
+    __check_frozen_ext
     return __c_next if __c_ext? && !@__ext_fed
     vals = __ext_next_values
     vals.size <= 1 ? vals[0] : vals
   end
 
+  # peek hands back a copy: the caller may modify it without touching the lookahead (CRuby rb_ary_dup)
   def peek
+    __check_frozen_ext
     return __c_peek if __c_ext?
     vals = __ext_peek_values
-    vals.size <= 1 ? vals[0] : vals
+    vals.size <= 1 ? vals[0] : vals.dup
   end
 
   def next_values
+    __check_frozen_ext
     return __c_next_values if __c_ext?
     __ext_next_values
   end
 
   def peek_values
+    __check_frozen_ext
     return __c_peek_values if __c_ext?
-    __ext_peek_values
+    __ext_peek_values.dup
   end
 
   def rewind
@@ -365,7 +373,28 @@ class Enumerator
   # CRuby wraps `Enumerator.new`'s block in one of these.  koruby keeps the Proc
   # itself as the source, but the constant has to exist and #inspect has to name
   # it (a gem may match on the shape).
-  class Generator; end
+  # Enumerator.new's block in CRuby lives in one of these; koruby's own enumerators keep the Proc, but a
+  # Generator built by hand works as CRuby's: #each calls it with a Yielder over the block (and args)
+  class Generator
+    include Enumerable
+    def initialize(pr = (no_arg = true; nil), &blk)
+      raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
+      if blk
+        @__proc = blk
+      else
+        raise LocalJumpError, "no block given" if no_arg
+        raise TypeError, "wrong argument type #{pr.class} (expected Proc)" unless pr.is_a?(Proc)
+        @__proc = pr
+      end
+    end
+    def initialize_copy(o)
+      super
+      @__proc = o.instance_variable_get(:@__proc)
+    end
+    def each(*args, &blk) = @__proc.call(Yielder.new(&blk), *args)
+    def instance_variables = []
+    private def instance_variables_to_inspect = []
+  end
 
   # CRuby names an enum_for/to_enum enumerator after what built it, arguments
   # and all ("#<Enumerator: #<OpenStruct a=1>:each_pair>").  The C printer only

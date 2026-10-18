@@ -1224,6 +1224,15 @@ static RESULT korb_m_enum_map(CTX *c, korb_value *slots, korb_ref self, korb_sli
 }
 /* with_index(off=0): yield (value, off+i).  With a block → mapped array;
  * without → a new Enumerator of [value, off+i] pairs. */
+/* off + i as an Integer: a Fixnum, else a Bignum (with_index from an offset past 2**62) */
+static RESULT korb_int_off_add(CTX *c, korb_value *slots, const korb_sword_t off, const uint64_t i) {
+    korb_sword_t v;
+    if (LIKELY(!__builtin_add_overflow(off, (korb_sword_t)i, &v) && FIXABLE(v))) return RESULT_OK(LONG2FIX(v));
+    korb_mp_t z; korb_mp_init_set_si(z, off); korb_mp_add_ui(z, z, i);
+    const RESULT r = korb_big_from_mpz(c, slots, z);
+    korb_mp_clear(z);
+    return r;
+}
 static RESULT korb_m_enum_with_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     korb_sword_t off = 0;
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {   /* nil ≡ no argument (offset 0) */
@@ -1258,7 +1267,8 @@ static RESULT korb_m_enum_with_index(CTX *c, korb_value *slots, korb_ref self, k
         if (i >= v->len) break;
         slots[2] = korb_ary_ptr(v)[i];
         if (block != NULL) {
-            korb_value argv[2] = { slots[2], LONG2FIX(off + (korb_sword_t)i) };
+            const korb_value idx = UNWRAP(korb_int_off_add(c, slots + 3, off, i));   /* may allocate: before reading slots[2] */
+            korb_value argv[2] = { slots[2], idx };
             RESULT r = korb_block_yield(c, slots + 3, block, def_env, argv, 2, cself);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             if (opc == 0 || opc == 5) CHECK(korb_ary_push_val(c, slots + 3, dst, r.value));   /* map/each: collect block result */
@@ -1278,7 +1288,8 @@ static RESULT korb_m_enum_with_index(CTX *c, korb_value *slots, korb_ref self, k
         } else {                                       /* build [value, idx] pair */
             slots[3] = UNWRAP(korb_ary_new(c, slots + 3, 2));
             CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), slots[2]));
-            CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), LONG2FIX(off + (korb_sword_t)i)));
+            slots[4] = UNWRAP(korb_int_off_add(c, slots + 4, off, i));
+            CHECK(korb_ary_push_val(c, slots + 5, KORB_REF_AT(&slots[3]), slots[4]));
             if (!lazy_src) korb_enum_mark_multi(slots[3]);  /* [value, idx] keeps its arity (not for Lazy) */
             CHECK(korb_ary_push_val(c, slots + 4, dst, slots[3]));
         }
