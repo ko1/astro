@@ -2263,7 +2263,7 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
                                    : (int32_t)lvar_index(tc, bpn, ((const pm_block_parameter_node_t *)bpn)->name);
             }
             if (ps->keywords.size || ps->keyword_rest) {   /* keyword params (built after positional) */
-                kw_info = malloc(sizeof(*kw_info));
+                kw_info = calloc(1, sizeof(*kw_info));
                 if (!kw_info) abort();
                 kw_info->count = (uint32_t)ps->keywords.size;
                 kw_info->kwrest_slot = -1;
@@ -3892,7 +3892,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
     struct korb_kw_info *kw_info = NULL;
     if (ps && (ps->keywords.size ||
                (ps->keyword_rest && !PM_NODE_TYPE_P(ps->keyword_rest, PM_FORWARDING_PARAMETER_NODE)))) {
-        kw_info = malloc(sizeof(*kw_info));
+        kw_info = calloc(1, sizeof(*kw_info));
         if (!kw_info) abort();
         kw_info->count = (uint32_t)ps->keywords.size;
         kw_info->kwrest_slot = -1;

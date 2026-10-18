@@ -8007,6 +8007,26 @@ korb_eval_param_default(CTX *c, NODE *dflt, korb_value *restrict cursor)
     return r;
 }
 
+/* CRuby assigns a keyword's literal default (`k: 3`, `k: :s`, not a String) before any default
+ * expression runs, so `a: eval("k")` sees it.  `skip`: the keywords given (bit j). */
+static inline void
+korb_kw_static_fill(const struct korb_kw_info *const kw, korb_value *const base, const uint64_t skip)
+{
+    if (LIKELY(kw->mixed_defaults == 1)) return;
+    if (kw->mixed_defaults == 0) {                       /* worked out once per parameter list */
+        bool lit = false, dyn = false;
+        for (uint32_t j = 0; j < kw->count; j++)
+            if (kw->entries[j].deflt != NULL) { if (kw->entries[j].deflt->head.kind == &kind_node_lit) lit = true; else dyn = true; }
+        ((struct korb_kw_info *)(uintptr_t)kw)->mixed_defaults = (lit && dyn) ? 2 : 1;   /* a cache in the immortal table */
+        if (kw->mixed_defaults == 1) return;
+    }
+    for (uint32_t j = 0; j < kw->count; j++) {
+        if (j < 64 && (skip & (1ull << j))) continue;
+        const NODE *const d = kw->entries[j].deflt;
+        if (d != NULL && d->head.kind == &kind_node_lit) base[kw->entries[j].slot] = d->u.node_lit.v;
+    }
+}
+
 /* Set up an ISEQ frame (args at slots[-argc..]) with `self` and `def_class`
  * (the class that defines this method — for `super`), and dispatch.  Shared by
  * instance dispatch, implicit self-calls, global calls, super, and new's init.
@@ -8207,6 +8227,7 @@ korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
     /* fill missing optional params by evaluating their defaults in method scope
      * (cursor = body cursor; defaults may reference earlier params + self). */
     RESULT opt_err = RESULT_OK(KORB_NIL);
+    if (kw != NULL && avail < opt_params_cnt) korb_kw_static_fill(kw, base, 0);   /* the given ones overwrite these below */
     for (uint32_t pi = avail; pi < opt_params_cnt; pi++) {   /* optionals past the provided front get defaults */
         NODE *const dflt = opt_defaults[pi - opt_req_cnt];
         RESULT dr = korb_eval_param_default(c, dflt, base + locals_cnt);
@@ -8235,6 +8256,7 @@ korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
         if (kw->kwrest_slot == -1 && kwhash != KORB_NIL &&          /* no **rest: every key must be declared */
             (kw->count > 64 || (uint32_t)__builtin_popcountll(present) != VAL2HASH(kwhash)->len))   /* all found: none unknown */
             CHECK(korb_check_unknown_kw(c, slots, m, mid, line, kwhash, kw));
+        korb_kw_static_fill(kw, base, present);
         for (uint32_t j = 0; j < kw->count; j++) {                  /* pass 2: defaults (kwhash is done with) */
             if (j < 64 && (present & (1ull << j))) continue;
             RESULT dr = korb_eval_param_default(c, kw->entries[j].deflt, base + locals_cnt);
@@ -8361,11 +8383,13 @@ korb_invoke_kw_simple_body(CTX *c, korb_value *slots, struct korb_method *m, uin
             else { ok = false; break; }
         }
         if (LIKELY(ok && p == kw_argc)) {
+            if (pos_argc < (uint32_t)m->params_cnt) korb_kw_static_fill(kw, base, ~gaps);
             for (uint32_t pi = pos_argc; pi < (uint32_t)m->params_cnt; pi++) {   /* optional positional defaults */
                 const RESULT dr = korb_eval_param_default(c, m->opt_defaults[pi - m->req_cnt], base + locals_cnt);
                 if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
                 base[pi] = dr.value;
             }
+            korb_kw_static_fill(kw, base, ~gaps);
             for (uint32_t j = 0; j < kw->count; j++) {
                 if (!(gaps & (1ull << j))) continue;
                 const RESULT dr = korb_eval_param_default(c, kw->entries[j].deflt, base + locals_cnt);
@@ -8393,12 +8417,14 @@ korb_invoke_kw_simple_body(CTX *c, korb_value *slots, struct korb_method *m, uin
         if (UNLIKELY(!declared)) return korb_raise_unknown_kw_syms(c, slots, m, mid, line, kw, kw_syms, kw_argc);
     }
     /* optional positional defaults (after the provided positionals) */
+    if (pos_argc < (uint32_t)m->params_cnt) korb_kw_static_fill(kw, base, present);
     for (uint32_t pi = pos_argc; pi < (uint32_t)m->params_cnt; pi++) {
         NODE *const dflt = m->opt_defaults[pi - m->req_cnt];
         RESULT dr = korb_eval_param_default(c, dflt, base + locals_cnt);
         if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
         base[pi] = dr.value;
     }
+    korb_kw_static_fill(kw, base, present);
     for (uint32_t j = 0; j < kw->count; j++) {               /* keyword defaults */
         if (j < 64 && (present & (1ull << j))) continue;
         RESULT dr = korb_eval_param_default(c, kw->entries[j].deflt, base + locals_cnt);
@@ -26816,6 +26842,7 @@ void *
 korb_embed_kw_info(CTX *c, uint32_t count, int32_t kwrest_slot, ...)
 {
     struct korb_kw_info *const kw = korb_embed_alloc(sizeof(*kw));
+    kw->mixed_defaults = 0;
     kw->count = count;
     kw->kwrest_slot = kwrest_slot;
     kw->entries = korb_embed_alloc(sizeof(struct korb_kw_entry) * (count ? count : 1));

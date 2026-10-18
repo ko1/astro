@@ -626,7 +626,8 @@ static inline bool korb_break_owned(CTX *c, const struct Node *block, const korb
 /* keyword-parameter metadata for a method (NULL on the method if no keywords).
  * `slot` is the local index; `deflt` NULL = required keyword. */
 struct korb_kw_entry { uint32_t mid; uint32_t slot; struct Node *deflt; };
-struct korb_kw_info  { uint32_t count; int32_t kwrest_slot; struct korb_kw_entry *entries; };
+struct korb_kw_info  { uint32_t count; int32_t kwrest_slot; struct korb_kw_entry *entries;
+                       uint8_t mixed_defaults; };   /* 0 not yet known, 1 no, 2 literal and computed defaults both */
 
 /* method machinery */
 bool   korb_fstring_p(const struct korb_vm *vm, korb_value v);
