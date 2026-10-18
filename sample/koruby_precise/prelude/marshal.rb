@@ -207,8 +207,14 @@ module Marshal
     uiv = o.instance_variables
     out << "I" unless uiv.empty?
     _wrap_prefix(o, Array, out, st)
-    out << "["; _long(o.length, out)
-    o.each { |e| _dump(e, out, st) }
+    n = o.length
+    out << "["; _long(n, out)
+    i = 0
+    while i < n                                        # an element's _dump may change the array (CRuby checks each step)
+      _dump(o[i], out, st)
+      raise RuntimeError, "array modified during dump" if o.length != n
+      i += 1
+    end
     _dump_ivars(o, uiv, out, st) unless uiv.empty?
   end
 
@@ -331,6 +337,7 @@ module Marshal
     name = _class_name(_klass(o))
     raise TypeError, "can't dump anonymous class #{_klass(o)}" if name.nil?
     d = o.__send__(:marshal_dump)                      # any visibility (ai4r's is protected)
+    raise RuntimeError, "#{_klass(o)}#marshal_dump returned same class instance" if _klass(d).equal?(_klass(o))
     out << "U"; _symdump(name.to_sym, out, st); _dump(d, out, st)
   end
 
@@ -566,7 +573,7 @@ module Marshal
     end
     from_io = false
     io = nil
-    unless data.is_a?(String) || data.respond_to?(:to_str) || (data.respond_to?(:read) && data.respond_to?(:getc))
+    unless data.is_a?(String) || data.respond_to?(:to_str) || (data.respond_to?(:read) && data.respond_to?(:getbyte))   # CRuby: #getbyte + #read
       raise TypeError, "instance of IO needed"
     end
     if data.respond_to?(:read) && !data.is_a?(String)
@@ -644,8 +651,8 @@ module Marshal
     return if have >= n
     rd = st[:readable]
     if !bytes && have == 0 && rd <= 0
-      b = io.read(1)
-      raise EOFError, "end of file reached" if b.nil? || b.empty?
+      b = io.getbyte                                   # CRuby's r_byte with nothing pending
+      raise EOFError, "end of file reached" if b.nil?
       st[:s] << b
       return
     end
@@ -963,6 +970,7 @@ module Marshal
           (tgt.force_encoding(val) rescue nil) if tgt.respond_to?(:force_encoding)
           next
         end
+        next if Symbol === v                            # a Symbol takes only its encoding (r_symreal)
         if Module === v                                 # CRuby: a class/module's own ivars are never overwritten by data
           raise TypeError, "can't override instance variable of #{v.is_a?(Class) ? 'class' : 'module'} '#{v.name}'"
         end
@@ -1134,6 +1142,11 @@ module Marshal
               # silently built an empty object.
               raise TypeError, "instance of #{cls} needs to have method 'marshal_load'" unless _responds?(o, :marshal_load, true)
               o.__send__(:marshal_load, data)
+              unless data.nil? || data == true || data == false || data.is_a?(Integer) || data.is_a?(Symbol) || data.is_a?(Float)
+                data.instance_variables.each do |iv|   # r_copy_ivar: the payload's own ivars the object lacks
+                  o.instance_variable_set(iv, data.instance_variable_get(iv)) unless o.instance_variable_defined?(iv)
+                end
+              end
               o
             end
       st[:nocb][obj] = true                              # ditto for marshal_load-built objects

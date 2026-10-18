@@ -51,8 +51,13 @@
   - IO の読み込みの変換（readconv）: CRuby は IO ごとに econv と文字バッファを持ち、gets / getc / read で不正なバイトに当たると
     InvalidByteSequenceError を出して続きから読める。koruby は塊ごとに String#encode するので出ない（test_io_m17n の
     gets_invalid / getc_invalid / read_all_invalid、ungetc_stateful_conversion ほか）。書き込みの ISO-2022-JP の状態は 10/18 に対応済み。
-  - Marshal: 構造体の大きさの違いの TypeError、marshal_dump / _dump の再帰の検出、ivar 付き文字列と Symbol のリンク、
-    #getbyte / #read だけを持つ読み込み元（IO 以外）、名前が非 ASCII のクラス、dump 中の配列の変更（test_marshal の 20 件）。
+  - Marshal（10/18 に 16F/4E → 11F/1E）: 構造体の大きさの違いの TypeError（'C' で付け替えた Struct）、_dump の再帰の検出
+    （Time.utc(0) は年 0 を dump できず手前で落ちる）、名前が非 ASCII のクラス・モジュール（Symbol が UTF-8 で作れない）、
+    UTF-16 の Symbol の不正バイト、bad link の検出、_dump 中の ivar 削除、Data の dump / load の TypeError、--debug=frozen-string-literal。
+  - Proc: 同じブロックを 1 回の呼び出しの中で 2 度 Proc にしたものが == にならない（ローカルを捕まえないブロックは
+    Proc にするたびに身元だけの env を作るので。構造で比べると別の呼び出しの Proc まで等しくなり rubyspec の
+    equal_value_spec が落ちる。フレームごとに env を使い回す必要あり、test_proc の test_eq）。Proc#refined の中で作った
+    lambda がメソッドの中だと外側の精製を引き継がない（test_refined_nested_proc）、memo の警告まわり。
   - Module: include と prepend を組み合わせた祖先の並び（test_module の include_with_prepend / prepend_after_include）。
   - Range: bsearch の Float / Bignum、begin / end / exclude_end? だけを持つ duck な範囲（Array#[] / String#[]）、Time の step。
   - Enumerator: delete_if などの Enumerator に with_object を付けたとき元のメソッドの意味で動かない（値を先に集めるため）。

@@ -653,9 +653,15 @@ static RESULT korb_m_proc_eq(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (s == o) return RESULT_OK(KORB_TRUE);
     if (!KORB_PROC_P(o)) return RESULT_OK(KORB_FALSE);
     const KorbProc *const x = VAL2PROC(s), *const y = VAL2PROC(o);
+    bool same_set = x->refine_set == y->refine_set;    /* a Proc#refined copy is not its source */
+    if (!same_set && KORB_ARRAY_P(x->refine_set) && KORB_ARRAY_P(y->refine_set) &&   /* two copies refined alike */
+        VAL2ARY(x->refine_set)->len == VAL2ARY(y->refine_set)->len) {
+        same_set = true;
+        for (uint32_t i = 0; i < VAL2ARY(x->refine_set)->len && same_set; i++)
+            same_set = korb_ary_ptr(VAL2ARY(x->refine_set))[i] == korb_ary_ptr(VAL2ARY(y->refine_set))[i];
+    }
     const bool eq = x->iseq == y->iseq && x->env == y->env && x->self == y->self &&
-                    x->sym_mid == y->sym_mid && x->is_lambda == y->is_lambda &&
-                    x->refine_set == y->refine_set;   /* a Proc#refined copy is not its source */
+                    x->sym_mid == y->sym_mid && x->is_lambda == y->is_lambda && same_set;
     return RESULT_OK(eq ? KORB_TRUE : KORB_FALSE);
 }
 /* Proc#hash agrees with #== (p.dup.hash == p.hash): only the block itself, since env / self are heap
@@ -922,6 +928,8 @@ static korb_sword_t korb_method_arity(const struct korb_method *km) {
         if (p->iseq == NULL) return -2;
         const NODE *e = p->iseq;
         bool kreq, kopt, kwrest; korb_kw_arity_flags(e->u.node_entry.kw_info, &kreq, &kopt, &kwrest);
+        {   const struct korb_param_info *const pi = (const struct korb_param_info *)e->u.node_entry.param_info;   /* |**| keeps no slot */
+            for (uint32_t i = 0; pi != NULL && i < pi->n && !kwrest; i++) kwrest = pi->e[i].kind == 5; }
         const bool varpos = (e->u.node_entry.opt_defaults != NULL) || (e->u.node_entry.rest_slot >= 0 || e->u.node_entry.rest_slot == -2);
         const uint32_t req = (varpos ? e->u.node_entry.req_cnt + e->u.node_entry.post_cnt : e->u.node_entry.params_cnt) + (kreq ? 1u : 0u);   /* |x, *y, z| is -3 */
         const bool var = varpos || ((kopt || kwrest) && !kreq);

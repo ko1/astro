@@ -15160,6 +15160,8 @@ korb_block_yield(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
     if (UNLIKELY(block == NULL || block == KORB_BLK_CPROC)) 
         return korb_block_yield_full(c, slots, block, def_env, argv, argc, captured_self, NULL, NULL, NULL, 0);   /* NULL → _full raises; keeps the cold epilogue out of the hot path */
     if (UNLIKELY(!block->head.flags.yield_simple)) {
+        if (def_env == KORB_BLK_FWD && UNLIKELY(VAL2PROC(*captured_self)->refined_copy) && VAL2PROC(*captured_self)->refine_set != c->refinements)
+            return korb_block_yield_refined(c, slots, block, def_env, argv, argc, captured_self, VAL2PROC(*captured_self)->refine_set);
         if (UNLIKELY(c->vm->refine_cross_cnt != 0) && korb_refine_cross_p(c->vm, block)) {   /* stays off the fast path */
             const korb_value set = korb_block_home_refinements(c, def_env, captured_self);
             if (set != KORB_UNDEF && set != c->refinements)
@@ -15181,6 +15183,9 @@ korb_block_yield(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
         return korb_block_yield_full(c, slots, block, def_env, argv, argc, captured_self, NULL, NULL, NULL, 0);
 
     const bool fwd = (def_env == KORB_BLK_FWD);
+    /* `each(&pr.refined(M))`: the body runs under the copy's set (the source shares the block node) */
+    if (fwd && UNLIKELY(VAL2PROC(*captured_self)->refined_copy) && VAL2PROC(*captured_self)->refine_set != c->refinements)
+        return korb_block_yield_refined(c, slots, block, def_env, argv, argc, captured_self, VAL2PROC(*captured_self)->refine_set);
     /* A lambda forwarded as a block (`m(&lam); yield`) enforces arity and never
      * auto-splats — unlike a plain block/proc, which is lenient.  (Only the FWD
      * path can carry a lambda; its proc is reachable via captured_self.) */
