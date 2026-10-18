@@ -885,6 +885,25 @@ static uint32_t agre_fold_cp(const uint32_t cp)
     }
     return (lo < AGRE_FOLD_N && agre_fold_tab[lo].cp == cp) ? agre_fold_tab[lo].fold : cp;
 }
+size_t agre_backref_ci_len(const uint8_t *const cap, const size_t cap_len, const uint8_t *const s, const size_t avail)
+{
+    size_t i = 0, j = 0;
+    while (i < cap_len) {
+        uint32_t a, b;
+        const int la = agre_utf8_decode(cap + i, cap_len - i, &a);
+        if (j >= avail) return SIZE_MAX;
+        const int lb = agre_utf8_decode(s + j, avail - j, &b);
+        if (la <= 0 || lb <= 0) {                     /* broken bytes compare as bytes */
+            if (cap[i] != s[j]) return SIZE_MAX;
+            i++; j++; continue;
+        }
+        if (a < 0x80 && a >= 'A' && a <= 'Z') a += 32;      /* the fold table holds only non-ASCII */
+        if (b < 0x80 && b >= 'A' && b <= 'Z') b += 32;
+        if (a != b && agre_fold_cp(a) != agre_fold_cp(b)) return SIZE_MAX;
+        i += (size_t)la; j += (size_t)lb;
+    }
+    return j;
+}
 static bool cls_has_cp(const uint64_t bm[4], const agre_cpsetb_t *const cps, const uint32_t cp)
 {
     if (cp < 0x80) return (bm[cp >> 6] >> (cp & 63)) & 1u;
@@ -1170,10 +1189,11 @@ static bool parse_braces(re_parser_t *q, int32_t *out_min, int32_t *out_max, boo
     int32_t mn = 0, mx = 0;
     bool have_mn = false, have_mx = false, comma = false;
 
-    while (q->p < q->end && isdigit(*q->p)) { mn = mn * 10 + (*q->p++ - '0'); have_mn = true; }
+    #define ASTROGRE_MAX_REPEAT 100000                /* Onigmo's ONIG_MAX_REPEAT_NUM */
+    while (q->p < q->end && isdigit(*q->p)) { if (mn <= ASTROGRE_MAX_REPEAT) mn = mn * 10 + (*q->p - '0'); q->p++; have_mn = true; }
     if (q->p < q->end && *q->p == ',') {
         q->p++; comma = true;
-        while (q->p < q->end && isdigit(*q->p)) { mx = mx * 10 + (*q->p++ - '0'); have_mx = true; }
+        while (q->p < q->end && isdigit(*q->p)) { if (mx <= ASTROGRE_MAX_REPEAT) mx = mx * 10 + (*q->p - '0'); q->p++; have_mx = true; }
     } else {
         mx = mn; have_mx = have_mn;   /* `{n}`; `{}` names no bound */
     }
@@ -1181,6 +1201,7 @@ static bool parse_braces(re_parser_t *q, int32_t *out_min, int32_t *out_max, boo
     if (!have_mn && !have_mx) return false;
     if (q->p >= q->end || *q->p != '}') return false;
     q->p++;
+    if (mn > ASTROGRE_MAX_REPEAT || (have_mx && mx > ASTROGRE_MAX_REPEAT)) re_error(q, "too big number for repeat range");
 
     *out_min = mn;
     *out_max = have_mx ? mx : -1;
@@ -1235,7 +1256,8 @@ static ire_node_t *parse_atom(re_parser_t *q) {
                     if (*q->p == '\\' && q->p + 1 < q->end) q->p++;
                     q->p++;
                 }
-                if (q->p < q->end) q->p++;  /* consume ')' */
+                if (q->p >= q->end) { re_error(q, "end pattern in group"); return NULL; }   /* no ')' (Onigmo) */
+                q->p++;  /* consume ')' */
                 return ire_new(IRE_EMPTY);
             } else if (q->p < q->end && *q->p == ':') {
                 q->p++; capture = false; nc = true;
@@ -1286,6 +1308,7 @@ static ire_node_t *parse_atom(re_parser_t *q) {
                 } else {
                     no_branch = ire_new(IRE_EMPTY);
                 }
+                if (q->p < q->end && *q->p == '|') { re_error(q, "invalid conditional pattern"); return NULL; }   /* a third branch */
                 if (q->p >= q->end || *q->p != ')') { re_error(q, "expected ) closing conditional"); return NULL; }
                 q->p++;
                 ire_node_t *cnode = ire_new(IRE_CONDITIONAL);
@@ -1483,6 +1506,20 @@ static ire_node_t *parse_atom(re_parser_t *q) {
             ire_node_t *alt = ire_new(IRE_ALT);
             alt->u.alt.l = crlf;
             alt->u.alt.r = cls;
+            if (q->encoding == AGRE_ENC_UTF8) {       /* and U+0085 / U+2028 / U+2029, as Onigmo's */
+                static const char *const nl[3] = { "\xC2\x85", "\xE2\x80\xA8", "\xE2\x80\xA9" };
+                for (int k = 2; k >= 0; k--) {
+                    ire_node_t *const lit = ire_new(IRE_LIT);
+                    const size_t n = strlen(nl[k]);
+                    lit->u.lit.bytes = (char *)malloc(n);
+                    memcpy(lit->u.lit.bytes, nl[k], n);
+                    lit->u.lit.len = (uint32_t)n;
+                    lit->u.lit.ci = false;
+                    ire_node_t *const a2 = ire_new(IRE_ALT);
+                    a2->u.alt.l = alt; a2->u.alt.r = lit;
+                    alt = a2;
+                }
+            }
             return alt;
         }
         case 'g': case 'k': {
@@ -1500,6 +1537,19 @@ static ire_node_t *parse_atom(re_parser_t *q) {
             ire_node_t *n = ire_new(kind == REF_CALL ? IRE_SUBROUTINE : IRE_BACKREF);
             if (kind == REF_CALL) { n->u.sub.idx = idx; q->n_subcalls++; }
             else                { n->u.backref.idx = idx; n->u.backref.lv0 = q->ref_lv0; n->u.backref.lvl = q->ref_lvl; q->n_backrefs++; q->n_lv0_refs += q->ref_lv0; }
+            if (kind == REF_BACKREF && !q->ref_lv0 && !ref_all_digits(ns, nend)) {
+                /* a name several groups share: any of them, the last first (Onigmo's multiplex backref) */
+                const size_t nl = (size_t)(nend - ns);
+                for (int i = 0; i < q->n_names; i++) {
+                    if (q->name_idx[i] == idx || strlen(q->names[i]) != nl || memcmp(q->names[i], ns, nl) != 0) continue;
+                    ire_node_t *const b = ire_new(IRE_BACKREF);
+                    b->u.backref.idx = q->name_idx[i]; b->u.backref.lv0 = false; b->u.backref.lvl = 0;
+                    q->n_backrefs++;
+                    ire_node_t *const alt = ire_new(IRE_ALT);
+                    alt->u.alt.l = b; alt->u.alt.r = n;   /* names are in definition order: the later one goes first */
+                    n = alt;
+                }
+            }
             return n;
         }
         case '0': case '1': case '2': case '3': case '4':
@@ -2972,7 +3022,9 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
     /* PR_FLAGS_UTF_8 also maps to UTF-8 here (default). */
 
     /* Detect leading \A so search loop can early-out on first iteration. */
-    bool anchored_bos = (pat_len >= 2 && pat[0] == '\\' && pat[1] == 'A');
+    /* `\A?` / `\A*` / `\A{0,n}` may repeat the anchor zero times: not anchored then (conservatively any `{`) */
+    const bool opt_q = pat_len >= 3 && (pat[2] == '?' || pat[2] == '*' || pat[2] == '{');
+    bool anchored_bos = (pat_len >= 2 && pat[0] == '\\' && pat[1] == 'A') && !opt_q;
 
     ire_node_t *ir = parse_alt(&q);
     /* `\A'|'\z` starts with \A but only its FIRST branch is anchored: the
@@ -2980,7 +3032,7 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
      * must replace both ends).  A top-level alternation is never bos-anchored. */
     if (anchored_bos && ir != NULL && ir->kind == IRE_ALT) anchored_bos = false;
     /* A leading \G (StringScanner's anchored scan) matches only at the start position. */
-    const bool anchored_g = pat_len >= 2 && pat[0] == '\\' && pat[1] == 'G' && ir != NULL && ir->kind != IRE_ALT;
+    const bool anchored_g = pat_len >= 2 && pat[0] == '\\' && pat[1] == 'G' && !opt_q && ir != NULL && ir->kind != IRE_ALT;
     /* Numeric references are only checkable now that the group count is
      * final — and a single named group turns them all into errors. */
     if (!q.error && q.used_num_ref) {

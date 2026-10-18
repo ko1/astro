@@ -209,6 +209,8 @@ typedef struct CTX_struct {
 /* astrogre_set_timeout's limit (0 = none).  No Ruby runs inside a search, so it
  * cannot change mid-search: non-zero means this search's deadline is armed. */
 extern uint64_t agre_timeout_ns __attribute__((visibility("hidden")));
+/* /i backreference in UTF-8: the bytes at `s` (`avail` long) that match `cap` by simple case folding, or SIZE_MAX (parse.c) */
+size_t agre_backref_ci_len(const uint8_t *cap, size_t cap_len, const uint8_t *s, size_t avail) __attribute__((visibility("hidden")));
 /* When the next backtrack needs agre_bt_slow: the memo threshold until the memo
  * exists, and every 1024 backtracks while a deadline is set. */
 static inline void astrogre_bt_next(CTX *const c) {

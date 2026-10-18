@@ -1399,7 +1399,7 @@ rep_cont_inner(CTX *c, struct rep_frame *f)
             f->last_pos = saved_last_pos;
             f->last_capsig = saved_capsig;
         }
-        if (f->min == 0) {
+        if (f->min == 0 || empty_iter) {   /* an empty iteration stands for the rest of min (Onigmo) */
             struct rep_frame *const prev = f->prev;
             c->rep_top = prev;
             const VALUE r = EVAL(c, f->outer_next);
@@ -1408,7 +1408,7 @@ rep_cont_inner(CTX *c, struct rep_frame *f)
         }
         return MR_FAIL;
     } else {
-        if (f->min == 0) {
+        if (f->min == 0 || empty_iter) {   /* an empty iteration stands for the rest of min (Onigmo) */
             struct rep_frame *const prev = f->prev;
             c->rep_top = prev;
             const VALUE r = EVAL(c, f->outer_next);
@@ -1647,6 +1647,14 @@ node_re_backref(CTX * restrict c, NODE * restrict n, uint32_t idx, NODE *next)
     size_t s = c->starts[idx];
     size_t e = c->ends[idx];
     size_t cap_len = e - s;
+    if (c->case_insensitive && c->encoding == AGRE_ENC_UTF8) {   /* folded per character: the lengths may differ */
+        const size_t m = agre_backref_ci_len(c->str + s, cap_len, c->str + c->pos, c->str_len - c->pos);
+        if (m == SIZE_MAX) return MR_FAIL;
+        c->pos += m;
+        VALUE r = EVAL_ARG(c, next);
+        if (!r) c->pos -= m;
+        return r;
+    }
     if (c->pos + cap_len > c->str_len) return MR_FAIL;
     if (c->case_insensitive) {
         for (size_t i = 0; i < cap_len; i++) {
@@ -1682,6 +1690,14 @@ node_re_backref_lv(CTX * restrict c, NODE * restrict n, uint32_t idx, uint32_t l
     }
     if (!v) return MR_FAIL;
     size_t cap_len = e - s;
+    if (c->case_insensitive && c->encoding == AGRE_ENC_UTF8) {   /* folded per character: the lengths may differ */
+        const size_t m = agre_backref_ci_len(c->str + s, cap_len, c->str + c->pos, c->str_len - c->pos);
+        if (m == SIZE_MAX) return MR_FAIL;
+        c->pos += m;
+        VALUE r = EVAL_ARG(c, next);
+        if (!r) c->pos -= m;
+        return r;
+    }
     if (c->pos + cap_len > c->str_len) return MR_FAIL;
     if (c->case_insensitive) {
         for (size_t i = 0; i < cap_len; i++) {
