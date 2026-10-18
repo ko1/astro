@@ -272,6 +272,7 @@ struct korb_redir {
     int to;                 /* -1 = use path, -2 = close */
     char path[512];
     int  oflags;
+    bool child;             /* [:child, fd]: `to` is the child's fd after the other redirects */
 };
 
 struct korb_spawn_plan {
@@ -288,7 +289,7 @@ struct korb_spawn_plan {
     bool  unsetenv_others;                  /* start the child from an empty environment */
     char *unsetv[64];                       /* names to remove (a nil value in the env Hash) */
     uint32_t nunset;
-    struct korb_redir redir[8];
+    struct korb_redir redir[32];
     uint32_t nredir;
     int   pgroup;                           /* setpgid(0, pgroup) in the child; -1 = inherit */
     int   umask_val;                        /* umask() in the child; -1 = keep ours */
@@ -388,7 +389,7 @@ static int korb_redir_key_fd(CTX *c, korb_value k) {
 static bool korb_redir_value(CTX *c, struct korb_spawn_plan *p, int from, korb_value v) {
     if (p->nredir >= sizeof p->redir / sizeof p->redir[0]) return false;
     struct korb_redir *r = &p->redir[p->nredir];
-    r->from = from; r->to = -1; r->path[0] = '\0'; r->oflags = 0;
+    r->from = from; r->to = -1; r->path[0] = '\0'; r->oflags = 0; r->child = false;
     if (FIXNUM_P(v)) { r->to = (int)FIX2LONG(v); p->nredir++; return true; }
     if (SYMBOL_P(v)) {
         const uint32_t id = (uint32_t)SYM2ID(v);
@@ -421,6 +422,7 @@ static bool korb_redir_value(CTX *c, struct korb_spawn_plan *p, int from, korb_v
                 else if (tid == korb_intern_lit(c->vm, "err", 3)) r->to = 2;
                 else return false;
             } else return false;
+            r->child = true;
             p->nredir++;
             return true;
         }
@@ -604,7 +606,11 @@ static RESULT korb_spawn_plan_build(CTX *c, korb_value *slots, korb_slice a, str
                     if (fd < 0) continue;
                     /* the rest share the first descriptor: opening the file twice
                        would give the two streams independent offsets */
-                    if (korb_redir_value(c, p, fd, first < 0 ? slots[1] : LONG2FIX(first)) && first < 0) first = fd;
+                    const bool shared = first >= 0;
+                    if (korb_redir_value(c, p, fd, shared ? LONG2FIX(first) : slots[1])) {
+                        if (shared) p->redir[p->nredir - 1].child = true;   /* the child's `first`, once it is set up */
+                        else first = fd;
+                    }
                 }
                 continue;
             }
@@ -701,10 +707,23 @@ static bool korb_spawn_child_setup(const struct korb_spawn_plan *p, int keep_fd,
         if (at_chdir != NULL) *at_chdir = true;     /* the parent names the directory, not the command */
         return false;
     }
+    /* fd → fd redirects act at once, as CRuby's: a cycle (3→4, 4→3) must not see an fd already overwritten,
+     * so every source is first copied above them all (close-on-exec copies, gone after the exec) */
+    int src[sizeof p->redir / sizeof p->redir[0]];
     for (uint32_t i = 0; i < p->nredir; i++) {
+        const int to = p->redir[i].to;
+        src[i] = to;
+        if (to < 0 || to == p->redir[i].from || p->redir[i].child) continue;
+        bool clobbered = false;
+        for (uint32_t j = 0; j < p->nredir; j++) if (p->redir[j].from == to) { clobbered = true; break; }
+        if (clobbered && (src[i] = fcntl(to, F_DUPFD_CLOEXEC, 1000)) < 0) return false;
+    }
+    for (uint32_t k = 0; k < 2 * p->nredir; k++) {            /* the [:child, fd] ones last */
+        const uint32_t i = k % p->nredir;
         const struct korb_redir *r = &p->redir[i];
+        if (r->child != (k >= p->nredir)) continue;
         if (r->to == -2) { close(r->from); continue; }
-        int fd = r->to;
+        int fd = src[i];
         if (fd == -1) {
             fd = open(r->path, r->oflags, 0666);
             if (fd < 0) return false;
@@ -808,6 +827,10 @@ static int korb_spawn_resolve(const char *const file, char *const *env, char *co
 /* A relative PATH entry names a directory relative to the child's cwd, which a
  * chdir: option changes after the parent's lookup: leave those to execvp. */
 static bool korb_spawn_needs_fork(const struct korb_spawn_plan *p) {
+    for (uint32_t i = 0; i < p->nredir; i++) {             /* opening a FIFO waits for its other end: under vfork that */
+        struct stat st;                                     /* would stop us too, the thread that will open it included */
+        if (p->redir[i].to == -1 && stat(p->redir[i].path, &st) == 0 && S_ISFIFO(st.st_mode)) return true;
+    }
     if (p->chdir[0] == '\0' || strchr(korb_spawn_file(p), '/') != NULL) return false;
     const char *const path = getenv("PATH");
     if (path == NULL || p->have_env) return true;          /* can't tell cheaply: stay on the old path */
@@ -823,7 +846,22 @@ static bool korb_spawn_needs_fork(const struct korb_spawn_plan *p) {
  * caller wants it) receives the errno the child died of, 0 when the exec took.
  * Only the child can see a chdir or a PATH-from-env failure, so it reports one
  * through a close-on-exec pipe — the same trick CRuby uses. */
-static pid_t korb_spawn_run_r(const struct korb_spawn_plan *p, int *cerr, bool *cchdir) {
+/* The child's report pipe: wait for it (EOF = the exec took) letting the other green threads run, since the
+ * child may sit in a redirect's open(2) until one of them opens the FIFO's other end. */
+static ssize_t korb_spawn_read_report(CTX *c, korb_value *slots, const int fd, int msg[2], RESULT *const intr) {
+    for (;;) {
+        struct pollfd pf = { .fd = fd, .events = POLLIN, .revents = 0 };
+        if (poll(&pf, 1, 0) > 0) break;
+        ssize_t ready = 0;
+        const RESULT pr = korb_blop_poll_wait(c, slots, &pf, 1, -1.0, &ready);
+        if (UNLIKELY(pr.state != KORB_NORMAL)) { *intr = pr; return 0; }   /* a trap raised: the caller gives up on the child */
+    }
+    ssize_t n;
+    do { n = read(fd, msg, 2 * sizeof(int)); } while (n < 0 && errno == EINTR);
+    return n;
+}
+static pid_t korb_spawn_run_r(CTX *c, korb_value *slots, const struct korb_spawn_plan *p, int *cerr, bool *cchdir, RESULT *const intr) {
+    *intr = RESULT_OK(KORB_NIL);
     int ep[2] = { -1, -1 };
     if (cerr != NULL) {
         *cerr = 0;
@@ -869,7 +907,7 @@ static pid_t korb_spawn_run_r(const struct korb_spawn_plan *p, int *cerr, bool *
             if (ep[1] >= 0) {
                 close(ep[1]);
                 int msg[2] = { 0, 0 };
-                const ssize_t n = read(ep[0], msg, sizeof msg);  /* EOF: the exec took */
+                const ssize_t n = korb_spawn_read_report(c, slots, ep[0], msg, intr);   /* EOF: the exec took */
                 close(ep[0]);
                 if (n == (ssize_t)sizeof msg) {
                     *cerr = msg[0];
@@ -904,8 +942,13 @@ static pid_t korb_spawn_run_r(const struct korb_spawn_plan *p, int *cerr, bool *
     if (ep[1] >= 0) {
         close(ep[1]);
         int msg[2] = { 0, 0 };
-        const ssize_t n = read(ep[0], msg, sizeof msg);  /* EOF: the exec took */
+        const ssize_t n = korb_spawn_read_report(c, slots, ep[0], msg, intr);   /* EOF: the exec took */
         close(ep[0]);
+        if (UNLIKELY(intr->state != KORB_NORMAL)) {          /* not exec'd yet (still in a redirect's open): as if never started */
+            kill(pid, SIGKILL);
+            while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) { }
+            return -1;
+        }
         if (n == (ssize_t)sizeof msg) {
             *cerr = msg[0];
             if (cchdir != NULL) *cchdir = msg[1] != 0;
@@ -1006,7 +1049,9 @@ static RESULT korb_m_process_spawn(CTX *c, korb_value *slots, korb_ref self, kor
     korb_io_flush_std(c->vm);   /* the child inherits our write buffer: drain it first */
     int cerr = 0;
     bool cchdir = false;
-    const pid_t pid = korb_spawn_run_r(&plan, &cerr, &cchdir);
+    RESULT intr;
+    const pid_t pid = korb_spawn_run_r(c, slots, &plan, &cerr, &cchdir, &intr);
+    if (UNLIKELY(intr.state != KORB_NORMAL)) return intr;
     if (pid < 0) return korb_raise_errno(c, slots, errno, "spawn", plan.argv[0]);
     if (cerr != 0) {            /* the fork happened, so its 127 exit still lands in $? */
         int raw = 0;
@@ -1067,7 +1112,9 @@ static RESULT korb_m_kernel_system(CTX *c, korb_value *slots, korb_ref self, kor
        an exception (the child's 127 exit below is what surfaces it) */
     korb_io_flush_std(c->vm);   /* the child inherits our write buffer: drain it first */
     int cerr = 0;
-    const pid_t pid = korb_spawn_run_r(&plan, &cerr, NULL);
+    RESULT intr;
+    const pid_t pid = korb_spawn_run_r(c, slots, &plan, &cerr, NULL, &intr);
+    if (UNLIKELY(intr.state != KORB_NORMAL)) return intr;
     if (pid < 0) return RESULT_OK(KORB_NIL);
     int raw = 0; pid_t got;
     CHECK(korb_waitpid_park(c, slots, pid, 0, &raw, &got));
@@ -1240,8 +1287,16 @@ static RESULT korb_m_process_kill(CTX *c, korb_value *slots, korb_ref self, korb
         if (sig < 0) { sig = -sig; group = true; }
     } else {
         char nm[32];
-        if (!korb_signal_name_arg(c, sv, nm, sizeof nm))
-            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "bad signal type");
+        korb_value sn = sv;
+        if (KORB_OBJECT_P(sn)) {                          /* a #to_str-able name (CRuby's rb_check_string_type) */
+            const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
+            if (korb_responds_to(c, sn, to_str)) {
+                slots[0] = sn;
+                sn = UNWRAP(korb_send(c, slots + 1, to_str, 0, 0));
+            }
+        }
+        if (!korb_signal_name_arg(c, sn, nm, sizeof nm))
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "bad signal type %s", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
         const char *base = nm;
         if (*base == '-') { group = true; base++; }
         sig = strcmp(base, "0") == 0 ? 0 : korb_signo_of_name(base);
@@ -1395,19 +1450,21 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
         plan.nredir += pipe_n;
         if (duplex) {
             struct korb_redir *const r0 = &plan.redir[0];
-            r0->from = 0; r0->to = fds[1]; r0->path[0] = '\0'; r0->oflags = 0;
+            r0->from = 0; r0->to = fds[1]; r0->path[0] = '\0'; r0->oflags = 0; r0->child = false;
             struct korb_redir *const r1 = &plan.redir[1];
-            r1->from = 1; r1->to = fds[1]; r1->path[0] = '\0'; r1->oflags = 0;
+            r1->from = 1; r1->to = fds[1]; r1->path[0] = '\0'; r1->oflags = 0; r1->child = false;
         } else {
             (void)fcntl(fds[reading ? 0 : 1], F_SETFD, FD_CLOEXEC);
             struct korb_redir *const r = &plan.redir[0];
             r->from = reading ? 1 : 0;
             r->to = fds[reading ? 1 : 0];
-            r->path[0] = '\0'; r->oflags = 0;
+            r->path[0] = '\0'; r->oflags = 0; r->child = false;
         }
         korb_io_flush_std(c->vm);   /* the child inherits our write buffer: drain it first */
         int cerr = 0;
-        pid = korb_spawn_run_r(&plan, &cerr, NULL);
+        RESULT intr;
+        pid = korb_spawn_run_r(c, slots, &plan, &cerr, NULL, &intr);
+        if (UNLIKELY(intr.state != KORB_NORMAL)) { close(fds[0]); close(fds[1]); return intr; }
         if (pid > 0 && cerr != 0) {                     /* exec failed: CRuby raises, e.g. EACCES */
             close(fds[0]); close(fds[1]);
             int raw = 0; pid_t got;
@@ -1742,6 +1799,15 @@ static int korb_signo_of_name(const char *const nm) {
         {"TSTP", SIGTSTP}, {"CONT", SIGCONT}, {"CHLD", SIGCHLD}, {"TTIN", SIGTTIN},
         {"TTOU", SIGTTOU}, {"XCPU", SIGXCPU}, {"XFSZ", SIGXFSZ}, {"VTALRM", SIGVTALRM},
         {"PROF", SIGPROF}, {"WINCH", SIGWINCH}, {"USR1", SIGUSR1}, {"USR2", SIGUSR2},
+#ifdef SIGIO
+        {"IO", SIGIO},
+#endif
+#ifdef SIGPOLL
+        {"POLL", SIGPOLL},
+#endif
+#ifdef SIGPWR
+        {"PWR", SIGPWR},
+#endif
         {"EXIT", 0},
     };
     for (size_t i = 0; i < sizeof tab / sizeof tab[0]; i++)
@@ -1799,6 +1865,12 @@ static RESULT korb_m_signal_signame(CTX *c, korb_value *slots, korb_ref self, ko
         {"TSTP", SIGTSTP}, {"CONT", SIGCONT}, {"CHLD", SIGCHLD}, {"TTIN", SIGTTIN},
         {"TTOU", SIGTTOU}, {"XCPU", SIGXCPU}, {"XFSZ", SIGXFSZ}, {"VTALRM", SIGVTALRM},
         {"PROF", SIGPROF}, {"WINCH", SIGWINCH}, {"USR1", SIGUSR1}, {"USR2", SIGUSR2},
+#ifdef SIGIO
+        {"IO", SIGIO},
+#endif
+#ifdef SIGPWR
+        {"PWR", SIGPWR},
+#endif
     };
     for (size_t i = 0; i < sizeof tab / sizeof tab[0]; i++)
         if (tab[i].s == want) return korb_str_new(c, slots, tab[i].n, (uint32_t)strlen(tab[i].n));

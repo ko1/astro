@@ -18658,7 +18658,7 @@ static RESULT korb_waitpid_park(CTX *c, korb_value *slots, const pid_t want, con
     }
     int pfd = -1;
 #if defined(__linux__) && defined(SYS_pidfd_open)
-    if (want > 0) pfd = (int)syscall(SYS_pidfd_open, want, 0);
+    if (want > 0 && !(flags & (WUNTRACED | WCONTINUED))) pfd = (int)syscall(SYS_pidfd_open, want, 0);   /* a pidfd wakes on exit only */
 #endif
     double nap = 0.001;
     for (;;) {

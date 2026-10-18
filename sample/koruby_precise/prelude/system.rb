@@ -2058,6 +2058,7 @@ module Signal
   # The default disposition raises — unless Thread.handle_interrupt masks the
   # exception, which then waits in the thread's pending interrupts (CRuby 4.1).
   def self.__raise_default(signo)
+    return nil if signo == Signal.list["CONT"] || signo == Signal.list["WINCH"]   # no Ruby handler: the OS default ignores them
     e = signo == Signal.list["INT"] ? Interrupt.new("") : SignalException.new(signo)
     raise e unless Thread.send(:__signal_defer, e)
     nil
@@ -2067,13 +2068,19 @@ module Signal
   def self.signame(signo) = __signal_signame(signo)
   def self.signo(sig) = sig.is_a?(Integer) ? sig : __signal_signo(sig)
 
-  def self.list
-    h = {}
-    (1..31).each { |n| (nm = __signal_signame(n)) && h[nm] = n }
-    h["EXIT"] = 0
-    h["CLD"] = h["CHLD"] if h.key?("CHLD")     # historical aliases CRuby keeps
-    h["IOT"] = h["ABRT"] if h.key?("ABRT")
-    h
+  def self.list                                 # the names are the same frozen Strings every call (CRuby's fstrings)
+    @__list ||= begin
+      h = { "EXIT" => 0 }                       # CRuby's order: a historical alias right after its signal, POLL last
+      (1..31).each do |n|
+        next unless (nm = __signal_signame(n))
+        h[-nm] = n
+        h["IOT"] = n if nm == "ABRT"
+        h["CLD"] = n if nm == "CHLD"
+      end
+      h["POLL"] = h["IO"] if h.key?("IO")
+      h.freeze
+    end
+    @__list.dup
   end
 end
 
@@ -2082,13 +2089,13 @@ end
 class SignalException < Exception
   attr_reader :signo, :signm
 
-  def initialize(sig = nil, msg = nil)
-    if sig.nil?
-      @signo = nil
-      @signm = self.class.name
-    elsif sig.is_a?(Integer)
+  def initialize(*args)
+    raise ArgumentError, "wrong number of arguments (given 0, expected 1)" if args.empty?
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)" if args.size > 2
+    sig, msg = args
+    if sig.is_a?(Integer)
       nm = Signal.signame(sig)
-      raise ArgumentError, "invalid signal number #{sig}" if nm.nil?
+      raise ArgumentError, "invalid signal number (#{sig})" if nm.nil?
       @signo = sig
       @signm = msg || "SIG#{nm}"
     elsif sig.is_a?(String) || sig.is_a?(Symbol)
