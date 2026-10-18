@@ -1482,9 +1482,10 @@ main(int argc, char *argv[])
         /* Ruby's switches cluster: `-we CODE`, `-cw`, `-an`, `-0e`.  An argument-less one is applied and the rest of the
          * word goes round again as its own switch. */
         if (a[0] == '-' && a[1] && a[1] != '-' && a[2] &&
-            (strchr("acdlnpsUwvy", a[1]) || a[1] == '0' || (a[1] == 'W' && !strchr("012:", a[2])))) {   /* -We is -W -e */
+            (strchr("acdlnpsUwvy", a[1]) || a[1] == '0' || (a[1] == 'W' && a[2] != ':'))) {   /* -We is -W -e, -W0c is -W0 -c */
             size_t k = 2;
             if (a[1] == '0') while (a[k] >= '0' && a[k] <= '7' && k < 5) k++;
+            else if (a[1] == 'W' && strchr("012", a[2]) != NULL) k = 3;
             if (a[k]) {
                 char head[8];
                 memcpy(head, a, k); head[k] = '\0';
@@ -1830,7 +1831,15 @@ main(int argc, char *argv[])
     const size_t script_warns_len = c->vm->parse_warns_len;
     c->vm->parse_warns = NULL; c->vm->parse_warns_len = 0;
 
-    if (OPTION.syntax_check) {              /* -c: the parse above is the check */
+    if (OPTION.syntax_check) {              /* -c: the parse above is the check, its warnings too ($VERBOSE as the flags set it) */
+        for (size_t i = 0; i < script_warns_len; ) {
+            const char *const nl = memchr(script_warns + i, '\n', script_warns_len - i);
+            const size_t e = nl ? (size_t)(nl - script_warns) + 1 : script_warns_len;
+            if (OPTION.verbose_warn >= 0 && (script_warns[i] == 'D' || OPTION.verbose_warn == 1))
+                fwrite(script_warns + i + 1, 1, e - i - 1, stderr);
+            i = e;
+        }
+        free(script_warns);
         printf("Syntax OK\n");
         return 0;
     }
