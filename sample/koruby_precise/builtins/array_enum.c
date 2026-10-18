@@ -868,9 +868,18 @@ static RESULT korb_m_ary_sort_bang(CTX *c, korb_value *slots, korb_ref self, kor
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_ary_tally(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    if (KORB_SLICE_LEN(a) >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, 0)))
-        slots[0] = KORB_SLICE_GET(a, 0);              /* tally(hash): accumulate into it */
-    else
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
+    if (KORB_SLICE_LEN(a) >= 1) {                     /* tally(hash): accumulate into it (rb_to_hash_type, then frozen?) */
+        korb_value hv = KORB_SLICE_GET(a, 0);
+        if (UNLIKELY(!KORB_HASH_P(hv))) {
+            const RESULT cr = korb_coerce_to_hash(c, slots, &hv);
+            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+            if (UNLIKELY(cr.value != KORB_TRUE))
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Hash", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
+        }
+        KORB_CHECK_FROZEN(c, slots, hv);
+        slots[0] = hv;
+    } else
         slots[0] = UNWRAP(korb_hash_new(c, slots, 4));
     korb_ref h = KORB_REF_AT(&slots[0]);
     for (uint32_t i = 0; ; i++) {
@@ -2020,6 +2029,7 @@ static RESULT korb_m_ary_reduce(CTX *c, korb_value *slots, korb_ref self, korb_s
     /* argc 2 → sym form (op=a[1], init=a[0]), block IGNORED; argc 1 + no block →
      * sym form (op=a[0]); argc 1 + block → block form with init; argc 0 → block. */
     const uint32_t na0 = KORB_SLICE_LEN(a);
+    if (UNLIKELY(na0 > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", na0);
     bool sym_form = false;
     if (UNLIKELY(na0 >= 2 && block != NULL)) korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "given block not used");
     if (na0 >= 2 || (na0 == 1 && block == NULL)) {
@@ -2028,7 +2038,7 @@ static RESULT korb_m_ary_reduce(CTX *c, korb_value *slots, korb_ref self, korb_s
         sym_form = true;
     }
     if (block == NULL && !sym_form)
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no block or operator symbol given");
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..2)");   /* rb_check_arity, as CRuby */
     if (sym_form) {                                        /* reduce(:+) / reduce(init, :+) [block ignored] */
         uint32_t na = na0;
         uint32_t i = 0;
@@ -2038,7 +2048,7 @@ static RESULT korb_m_ary_reduce(CTX *c, korb_value *slots, korb_ref self, korb_s
             const KorbArray *ary = SELF_ARY;
             if (i >= ary->len) break;
             slots[1] = slots[0]; slots[2] = korb_ary_ptr(ary)[i];   /* acc, elem (recv+arg) */
-            RESULT r = korb_send_impl(c, slots + 3, op_mid, 0, 1, NULL, NULL, NULL);
+            RESULT r = korb_send_impl_vis(c, slots + 3, op_mid, 0, 1, NULL, NULL, NULL, KORB_VIS_OUTSIDE);   /* public only (Bug #13592) */
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             slots[0] = r.value;
         }

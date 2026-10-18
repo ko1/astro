@@ -1437,7 +1437,8 @@ korb_num_arith(CTX *c, korb_value *slots, korb_value l, korb_value rhs, int op, 
     if (UNLIKELY(!korb_num_to_d(rhs, &b))) {  /* rhs not numeric → coerce protocol, else coercion error */
         bool h; RESULT cr = korb_try_coerce(c, slots, l, &rhs, opn[op], line, &h);
         if (h) return cr;
-        return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into Float", korb_coerce_name(c, rhs));
+        return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into %s", korb_coerce_name(c, rhs),
+                          korb_coerce_name(c, l));   /* the receiver's class: Integer for `1.send(:+, [])` */
     }
     (void)korb_num_to_d(l, &a);
     double r;
@@ -15145,9 +15146,17 @@ korb_block_yield(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
         return korb_raise(c, slots, KORB_E_SYSSTACK, 0, "stack level too deep");
     if (UNLIKELY(resv > c->slots_high_water)) c->slots_high_water = resv;
     const uint32_t np = block->u.node_entry.params_cnt;   /* fast path: block is a node_entry (CPROC/non-entry went to _full above) */
-    if (UNLIKELY(is_lambda && argc != np))                /* lambda: exact arity (fast path = all-required, no rest/opt) */
+    if (UNLIKELY(is_lambda && argc != np)) {              /* lambda: exact arity (fast path = all-required, no rest/opt) */
+        /* a packed multi-value element (each_with_index's [x, i]) is spread, as rb_yield_force_blockarg does */
+        if (argc == 1 && KORB_ARRAY_P(argv[0]) && (((const AroObjectHeader *)(uintptr_t)argv[0])->flags & KORB_FL_ENUM_MULTI) &&
+            VAL2ARY(argv[0])->len == np && np <= 8) {
+            korb_value sp[8];
+            for (uint32_t i = 0; i < np; i++) sp[i] = korb_ary_ptr(VAL2ARY(argv[0]))[i];
+            return korb_block_yield(c, slots, block, def_env, sp, np, captured_self);
+        }
         return korb_block_arity_raise(c, block, bf, prev, c->carry_base, blocals,
                                       "wrong number of arguments (given %u, expected %u)", argc, np);
+    }
     bf[-3] = (korb_value)(uintptr_t)block + KORB_FID_BLOCK;              /* B[-4] identity (8-aligned: + == |, and folds into the address) */
     bf[-2] = korb_block_flink(c, block, prev, bf - 2, c->carry_base);   /* B[-3] frame link (backtrace); the carry is read late, at the store */
     bf[-1] = prev;                                                  /* B[-2] EP / PREV link */
@@ -19257,7 +19266,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_HASH, "take", korb_m_hash_take, 1);
     korb_def_cmethod(c, KORB_C_HASH, "clear", korb_m_hash_clear, 0);
     korb_def_cmethod(c, KORB_C_HASH, "shift", korb_m_hash_shift, 0);
-    korb_def_cmethod(c, KORB_C_HASH, "uniq", korb_m_hash_uniq, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "uniq", korb_m_hash_uniq, 0);
     korb_def_cmethod(c, KORB_C_HASH, "flatten", korb_m_hash_flatten, -1);
     korb_def_cmethod_blk(c, KORB_C_HASH, "sort", korb_m_hash_sort, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "fetch_values", korb_m_hash_fetch_values, -1);
@@ -19365,7 +19374,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_RANGE, "slice_when", korb_m_range_slice_when, 0);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "each_cons", korb_m_range_each_cons, 1);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "chunk", korb_m_range_chunk, 0);
-    korb_def_cmethod(c, KORB_C_RANGE, "uniq", korb_m_range_uniq, 0);
+    korb_def_cmethod_blk(c, KORB_C_RANGE, "uniq", korb_m_range_uniq, 0);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "sort", korb_m_range_sort_cmp, 0);   /* int range already ascending */
     korb_def_cmethod(c, KORB_C_RANGE, "compact", korb_m_range_to_a, 0); /* no nils in an int range */
     korb_def_cmethod_blk(c, KORB_C_RANGE, "sort_by", korb_m_range_sort_by, 0);

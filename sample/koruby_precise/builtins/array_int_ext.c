@@ -1026,9 +1026,9 @@ static RESULT korb_m_hash_to_a(CTX *c, korb_value *slots, korb_ref self, korb_sl
     return RESULT_OK(KORB_REF_GET(dst));
 }
 static RESULT korb_m_ary_uniq(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
-static RESULT korb_m_hash_uniq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {   /* Enumerable#uniq over [k,v] pairs */
+static RESULT korb_m_hash_uniq(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {   /* Enumerable#uniq over [k,v] pairs */
     slots[0] = UNWRAP(korb_m_hash_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
-    return korb_m_ary_uniq(c, slots + 1, KORB_REF_AT(&slots[0]), a);
+    return korb_m_ary_uniq_b(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
 static RESULT korb_m_hash_slice(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { return korb_hash_pick(c, slots, self, a, true); }
 static RESULT korb_m_hash_except(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_hash_pick(c, slots, self, a, false); }
@@ -1255,6 +1255,7 @@ static RESULT korb_hash_quant(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (UNLIKELY(KORB_SLICE_LEN(a) > 1))                 /* all?/any?/none?/one? take at most one pattern arg */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
     if (KORB_SLICE_LEN(a) >= 1) {                        /* pattern === [k,v] pair */
+        if (UNLIKELY(block != NULL)) korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "given block not used");   /* the pattern wins */
         for (uint32_t i = 0; ; i++) {
             const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
             if (i >= h->len) break;
@@ -1370,6 +1371,7 @@ static RESULT korb_m_hash_one(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (UNLIKELY(KORB_SLICE_LEN(a) > 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
     bool has_pat = KORB_SLICE_LEN(a) >= 1;
+    if (UNLIKELY(has_pat && block != NULL)) korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "given block not used");   /* the pattern wins */
     if (!has_pat && UNLIKELY(block == NULL)) {        /* no block, no pattern → exactly one pair */
         return RESULT_OK(VAL2HASH(KORB_REF_GET(self))->len == 1 ? KORB_TRUE : KORB_FALSE);
     }
@@ -1724,6 +1726,7 @@ static RESULT korb_m_hash_reduce(CTX *c, korb_value *slots, korb_ref self, korb_
      * sym form (op=a[0]); argc 1 + block → block form with init (the arg is the
      * seed even when it is a String — `h.inject("") { … }`); argc 0 → block. */
     const uint32_t na0 = KORB_SLICE_LEN(a);
+    if (UNLIKELY(na0 > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", na0);
     bool sym_form = false;
     if (UNLIKELY(na0 >= 2 && block != NULL)) korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "given block not used");
     if (na0 >= 2 || (na0 == 1 && block == NULL)) {
@@ -1732,7 +1735,7 @@ static RESULT korb_m_hash_reduce(CTX *c, korb_value *slots, korb_ref self, korb_
         sym_form = true;
     }
     if (block == NULL && !sym_form)
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no block or operator symbol given");
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..2)");   /* rb_check_arity, as CRuby */
     if (sym_form) {                               /* reduce(:+) / reduce(init, :+) on [k,v] pairs [block ignored] */
         uint32_t na = na0;
         bool have_acc = (na >= 2);
@@ -1746,7 +1749,7 @@ static RESULT korb_m_hash_reduce(CTX *c, korb_value *slots, korb_ref self, korb_
             CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), slots[2]));
             if (!have_acc) { slots[0] = slots[3]; have_acc = true; continue; }
             slots[4] = slots[0]; slots[5] = slots[3];           /* recv=acc, arg=pair */
-            RESULT r = korb_send_impl(c, slots + 6, op_mid, 0, 1, NULL, NULL, NULL);
+            RESULT r = korb_send_impl_vis(c, slots + 6, op_mid, 0, 1, NULL, NULL, NULL, KORB_VIS_OUTSIDE);   /* public only (Bug #13592) */
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             slots[0] = r.value;
         }

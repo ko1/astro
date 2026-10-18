@@ -1379,7 +1379,7 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
                 if (KORB_ARRAY_P(r.value)) { slots[1] = r.value; done = true; }
             }
             if (UNLIKELY(!done))                              /* neither Array-like nor iterable */
-                return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "wrong argument type %s (must respond to :each)", korb_type_name(KORB_SLICE_GET(a, j)));
+                return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "wrong argument type %s (must respond to :each)", KORB_OBJECT_P(KORB_SLICE_GET(a, j)) ? korb_coerce_name(c, KORB_SLICE_GET(a, j)) : korb_type_name(KORB_SLICE_GET(a, j)));
         }
         CHECK(korb_ary_push_val(c, slots + 2, cargs, slots[1]));
     }
@@ -1393,7 +1393,15 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
         for (uint32_t j = 0; j < k; j++)
             CHECK(korb_ary_push_val(c, slots + 3, row, korb_zip_elem(korb_ary_ptr(VAL2ARY(KORB_REF_GET(cargs)))[j], i)));
         if (block != NULL) {
-            RESULT r = korb_block_yield(c, slots + 3, block, def_env, &slots[2], 1, cself);
+            const KorbArray *const ra = VAL2ARY(slots[2]);
+            RESULT r;
+            if (UNLIKELY(def_env == KORB_BLK_FWD && VAL2PROC(*cself)->is_lambda && ra->len <= 8 &&
+                         korb_entry_params_cnt(block) >= 2 && !korb_entry_has_rest(block) &&
+                         korb_entry_opt_defaults(block) == NULL)) {   /* a lambda of 2+ required params gets the row spread (CRuby) */
+                korb_value sp[8];
+                for (uint32_t j = 0; j < ra->len; j++) sp[j] = korb_ary_ptr(ra)[j];
+                r = korb_block_yield(c, slots + 3, block, def_env, sp, ra->len, cself);
+            } else r = korb_block_yield(c, slots + 3, block, def_env, &slots[2], 1, cself);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         } else {
             CHECK(korb_ary_push_val(c, slots + 3, dst, slots[2]));

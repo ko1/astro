@@ -798,9 +798,27 @@ __attribute__((cold, noinline)) static RESULT korb_m_enum_to_a_args(CTX *c, korb
     slots[0] = UNWRAP(korb_send(c, slots + 1 + n, korb_intern_lit(c->vm, "each", 4), 0, n));
     return korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_a", 4), 0, 0);
 }
+/* Enumerator#to_a: a new Array each call (the buffer itself would let `e.to_a << x` change e), and a packed
+ * multi-value pair is a new plain Array, as rb_enum_values_pack makes one — the marked one stays inside */
 static RESULT korb_m_enum_to_a_m(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(KORB_SLICE_LEN(a) != 0)) return korb_m_enum_to_a_args(c, slots, self, a);
-    return korb_m_enum_to_a(c, slots, self, a);
+    slots[0] = UNWRAP(korb_m_enum_to_a(c, slots, self, a));
+    if (SELF_ENUM->mode != 0 || !KORB_ARRAY_P(slots[0])) return RESULT_OK(slots[0]);   /* lazy: already a fresh Array */
+    const uint32_t n = VAL2ARY(slots[0])->len;
+    korb_ref dst = KORB_REF_AT(&slots[1]);
+    slots[1] = UNWRAP(korb_ary_new(c, slots + 2, n));
+    for (uint32_t i = 0; i < n && i < VAL2ARY(slots[0])->len; i++) {
+        slots[2] = korb_ary_ptr(VAL2ARY(slots[0]))[i];
+        if (UNLIKELY(korb_enum_el_multi(slots[2]))) {
+            const uint32_t m = VAL2ARY(slots[2])->len;
+            slots[3] = UNWRAP(korb_ary_new(c, slots + 4, m));
+            for (uint32_t k = 0; k < m && k < VAL2ARY(slots[2])->len; k++)
+                CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), korb_ary_ptr(VAL2ARY(slots[2]))[k]));
+            slots[2] = slots[3];
+        }
+        CHECK(korb_ary_push_val(c, slots + 3, dst, slots[2]));
+    }
+    return RESULT_OK(KORB_REF_GET(dst));
 }
 /* Enumerator#__set_size(n) — the size a block-less builtin knows for its own
  * enumerator (Object#__to_enum_sized).  Returns self so it can tail a to_enum. */

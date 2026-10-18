@@ -55,6 +55,11 @@
   - Range: bsearch の Float / Bignum、begin / end / exclude_end? だけを持つ duck な範囲（Array#[] / String#[]）、Time の step。
   - Enumerator: delete_if などの Enumerator に with_object を付けたとき元のメソッドの意味で動かない（値を先に集めるため）。
     Enumerator::Product の空の要素の size、Chain の each に lambda。
+- test_enum の残り（10/18、84 件中 1F）: `empty.first` の後で each に渡ったブロックを呼ぶと CRuby は C の rb_iter_break 由来の
+  "unexpected break"、koruby は prelude の Ruby の break なので "break from proc-closure"（行番号も 0 になる）。
+  組の印（ENUM_MULTI）は Enumerator#to_a では外れたが、find / sort_by / select などの結果に入った組は印付きのまま。その配列から
+  また Enumerator を作ると（`e.each_with_index.sort_by { }.each.map { |x| }`）組が広がって x が先頭の要素になる。
+  `->(x, *a)` のような可変長の lambda には C の経路では組を広げない（CRuby は広げる）。
 - test_hash の残り（10/18、311 件中 11F/1E）: String のキーを fstring で共有しない（`a["abc"] = 1; b["abc"] = 1` で
   a.keys[0] と b.keys[0] が別物。CRuby は rb_fstring で同じオブジェクト）、memsize_of が delete 後に縮まない、
   リテラルの Hash を大量に作ったときの rss の伸び（2.8 倍、test_st_literal_memory_leak）と replace の繰り返しが 10 秒で終わらない。

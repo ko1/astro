@@ -1298,9 +1298,9 @@ static RESULT korb_m_range_each_cons(CTX *c, korb_value *slots, korb_ref self, k
     if (block != NULL && r.state == KORB_NORMAL) return RESULT_OK(KORB_REF_GET(self));   /* block form → self (the range) */
     return r;
 }
-static RESULT korb_m_range_uniq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+static RESULT korb_m_range_uniq(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
-    return korb_m_ary_uniq(c, slots + 1, KORB_REF_AT(&slots[0]), a);
+    return korb_m_ary_uniq_b(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
 static RESULT korb_m_range_minmax_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     (void)a;
@@ -1556,6 +1556,7 @@ static RESULT korb_m_range_one(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_one(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
+    if (UNLIKELY(has_pat && block != NULL)) korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "given block not used");   /* the pattern wins */
     uint32_t cnt = 0;
     for (korb_sword_t i = lo; i < hi; i++) {
         korb_value iv = LONG2FIX(i);
@@ -1597,6 +1598,7 @@ static RESULT korb_m_range_find_index(CTX *c, korb_value *slots, korb_ref self, 
 static RESULT korb_m_ary_reduce(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);
 static RESULT korb_m_range_reduce(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     korb_sword_t lo, hi;
+    if (UNLIKELY(KORB_SLICE_LEN(a) > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", KORB_SLICE_LEN(a));
     if (UNLIKELY(KORB_SLICE_LEN(a) >= 2 && block != NULL)) {   /* (init, sym) wins over the block */
         korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "given block not used");
         block = NULL;
@@ -1607,14 +1609,16 @@ static RESULT korb_m_range_reduce(CTX *c, korb_value *slots, korb_ref self, korb
     }
     if (block == NULL) {                                   /* symbol form */
         uint32_t na = KORB_SLICE_LEN(a), op_mid;
-        if (UNLIKELY(na < 1 || !korb_reduce_op(c, KORB_SLICE_GET(a, na - 1), &op_mid)))
-            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no block or operator symbol given");
+        if (UNLIKELY(na < 1 || !korb_reduce_op(c, KORB_SLICE_GET(a, na - 1), &op_mid))) {   /* arity / #to_str / TypeError: Array's */
+            slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+            return korb_m_ary_reduce(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, captured_self);
+        }
         korb_sword_t i = lo;
         if (na >= 2) slots[0] = KORB_SLICE_GET(a, 0);
         else { if (lo >= hi) return RESULT_OK(KORB_NIL); slots[0] = LONG2FIX(lo); i = lo + 1; }
         for (; i < hi; i++) {
             slots[1] = slots[0]; slots[2] = LONG2FIX(i);
-            RESULT r = korb_send_impl(c, slots + 3, op_mid, 0, 1, NULL, NULL, NULL);
+            RESULT r = korb_send_impl_vis(c, slots + 3, op_mid, 0, 1, NULL, NULL, NULL, KORB_VIS_OUTSIDE);   /* public only (Bug #13592) */
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             slots[0] = r.value;
         }
@@ -1693,6 +1697,7 @@ static RESULT korb_range_quant(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return (mode == 0 ? korb_m_ary_any : mode == 1 ? korb_m_ary_all : korb_m_ary_none)(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, captured_self);
     }
+    if (UNLIKELY(has_pat && block != NULL)) korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "given block not used");   /* the pattern wins */
     for (korb_sword_t i = lo; i < hi; i++) {
         korb_value iv = LONG2FIX(i);
         bool t;
