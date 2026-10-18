@@ -109,14 +109,14 @@ svg text { fill:var(--mute); font-size:11px; }
 <script>
 // ---- 更新はここ --------------------------------------------------------------
 const DATA = {
-  updated: "2026-10-18 20:15 JST",
-  master: "koruby-rspec fa0b1d3d（master 68f15d81 から 70 commit 先、未 merge）",
+  updated: "2026-10-18 22:32 JST",
+  master: "koruby-rspec 7fb9cb3e（master 68f15d81 から 76 commit 先、未 merge）",
   compat: [
     { label: "rubyspec（core / language / library 全 3747 ファイル）", value: "99.997%", cls: "ok", sub: "32,363 / 32,364 例（TracePoint の 76 例を除く。含めると 32,438 / 32,440）。10/15 の 98.55%（31,894 / 32,364）から: source_range、割り当て追跡、未使用ブロック・再定義の警告、for、IO::Buffer、astrogre の後方参照ほか。残り 1 例は Proc#binding（直すと Proc 生成 +270 命令で見送り）", date: "2026-10-17", commit: "20b36a9c", mode: "interp",
       note: "本物の mspec で spec ファイルを 1 つずつ実行（tools/spec_sweep/sweep.rb）。経過は trials/2026-10-15-koruby-rubyspec の README" },
     { label: "CRuby の test/rubygems（162 ファイル・3,541 テスト）", value: "koruby だけ落ちる 3 件", cls: "ok", sub: "失敗・エラーの合計は koruby・CRuby とも 14（CRuby 自身が落ちる分は、この流し方での環境の差とみているが未調査）。koruby だけの 3 件は意図した違い: Gem.user_dir（~/.gem/koruby）、Gem.prefix（rubygems を起動時に root/ から読む）、ビルドできない拡張を抜いて入れる。10/17 に直した差は 112 件（bindir・ENV.replace・format %p・Hash#sort の <=>・defined? の字句スコープ・特異クラスの dup・Marshal・Date ほか）", date: "2026-10-17", commit: "20b36a9c", mode: "interp",
       note: "tools/cruby_tests.sh rubygems（1 ファイルずつ koruby と CRuby master で流して要約を比べる）" },
-    { label: "CRuby の test/ruby（135 ファイル・9,897 テスト）", value: "失敗 + エラー 904", cls: "warn", sub: "test_ast・test_compile_prism（CRuby の AST / コンパイラの内部、エラー 2,734 / 179）を除いて数えた koruby の失敗とエラーの合計。10/18 朝（tr8full）の 1,112 から: IO（ungetc・reopen・close の EBADF・copy_stream ほか）、EUC-JP / Shift_JIS の文字単位の操作、精製（undef・used_modules・method / instance_method・super_method・eval の中の using）。打ち切り・完走しないのは test_parse と test_regexp の 2 本", date: "2026-10-18", commit: "fa0b1d3d", mode: "interp",
+    { label: "CRuby の test/ruby（135 ファイル・9,897 テスト）", value: "失敗 + エラー 819", cls: "warn", sub: "test_ast・test_compile_prism（CRuby の AST / コンパイラの内部）を除いて数えた koruby の失敗とエラーの合計。同日夕方（tr9）の 904 から: spawn / system / popen のリダイレクトと引数の上限（test_process 38 → 15）、ARGF（21 → 4）、Range の duck typing・bsearch・step（13 → 1）、パターンマッチの失敗理由（9 → 1）、Module / Enumerator / Proc / Marshal の細部。朝（tr8full）は 1,112。集計できないのは test_parse（出力に非 UTF-8 が混じる）と test_regexp（時間切れ）で、どちらも前回と同じ扱い", date: "2026-10-18", commit: "7fb9cb3e", mode: "interp",
       note: "tools/cruby_tests.sh ruby（1 ファイルずつ koruby と CRuby master で流して要約を比べる、~/ruby/var/kz/tr9）" },
     { label: "Rails 8.1", value: "動く", cls: "ok", sub: "rails new / bundle install / scaffold / db:migrate / ActiveRecord（sqlite3）/ 画面・JSON・開発環境のエラー画面が CRuby と同じ結果。nokogiri・sqlite3・puma・json・bigdecimal の C 拡張は gem install でビルド", date: "2026-09-29", commit: "bea119ac", mode: "interp",
       note: "/tmp の試しのアプリを CRuby と diff（trials/2026-09-19-gem-dropin/PROGRESS.md）" },
@@ -178,9 +178,9 @@ const DATA = {
     "Ripper の構文エラー回復（CRuby の parse.y は誤りの後も木を組み立てる）",
   ],
   recent: [
-    ["この commit", "status 更新（koruby-rspec fa0b1d3d: CRuby の test/ruby の失敗 + エラー 1,112 → 904（test_ast・test_compile_prism を除く）。test_io 24F/6E → 3F/5E、test_m17n 32F/3E → 13F、test_m17n_comb 26F/6E → 12F/1E、test_refinement 35F/3E → 22F。rubyspec は 32,438 / 32,440 のまま、gem 131 本は 10/18 朝と同じ）"],
-    ["前の status 更新", "status 更新（ruby-bench 全 79 本の取り直し run 92 = koruby-rspec 20b36a9c: railsbench AOT 1042 ms / interp 1209 ms、optcarrot AOT 748 ms、chunky-png AOT 156 ms（YJIT の 0.74 倍）。interp は 77 本中 37 本で CRuby より速い。fluentd・lobsters・shipit の AOT は取れず、AOT のマイクロ系 9 本が 9/30 より遅い（原因未調査）。koruby-rspec の互換作業は 12eca19e まで: test/ruby の F+E 1199 → 1130、test_array / test_range / test_enumerator が時間切れ・SEGV で止まっていたのを完走に、Class.new の繰り返しでクラスが回収されなかったのを修正）"],
-    ["その前", "status 更新（koruby-rspec 20b36a9c: rubyspec 99.997%（10/15 の 98.55% から、TracePoint はベストエフォートで数に入れない）、CRuby の test/rubygems で koruby だけ落ちるのは 3 件、手書き回帰テスト 17,725 行一致。性能: optcarrot AOT 278.2 fps（YJIT の 0.93 倍）、railsbench AOT 1032〜1051 ms（run 90・91）。ruby-bench 全体の取り直し（run 92）を sp4 で開始）"],
+    ["この commit", "status 更新（koruby-rspec 7fb9cb3e: CRuby の test/ruby の失敗 + エラー 904 → 819（test_ast・test_compile_prism を除く）。test_process 35F/3E → 12F/3E、test_argf 19F/2E → 4F、test_range 7F/6E → 1F、test_pattern_matching 8F/1E → 1E、test_module 16F/2E → 10F/2E。rubyspec は 32,438 / 32,440 のまま、gem 131 本は 10/18 朝と同じ）"],
+    ["前の status 更新", "status 更新（koruby-rspec fa0b1d3d: CRuby の test/ruby の失敗 + エラー 1,112 → 904（test_ast・test_compile_prism を除く）。test_io 24F/6E → 3F/5E、test_m17n 32F/3E → 13F、test_m17n_comb 26F/6E → 12F/1E、test_refinement 35F/3E → 22F。rubyspec は 32,438 / 32,440 のまま、gem 131 本は 10/18 朝と同じ）"],
+    ["その前", "status 更新（ruby-bench 全 79 本の取り直し run 92 = koruby-rspec 20b36a9c: railsbench AOT 1042 ms / interp 1209 ms、optcarrot AOT 748 ms、chunky-png AOT 156 ms（YJIT の 0.74 倍）。interp は 77 本中 37 本で CRuby より速い。fluentd・lobsters・shipit の AOT は取れず、AOT のマイクロ系 9 本が 9/30 より遅い（原因未調査）。koruby-rspec の互換作業は 12eca19e まで: test/ruby の F+E 1199 → 1130、test_array / test_range / test_enumerator が時間切れ・SEGV で止まっていたのを完走に、Class.new の繰り返しでクラスが回収されなかったのを修正）"],
     ["さらに前", "status 更新（ruby-bench 83〜87: railsbench AOT 1209 / 1205 / 1230 / 1176 ms、optcarrot 754 / 752 / 755 / 1208（外れ値、87 で 730 / 732）ms。master は 4bde6dc4 まで: よく呼ばれる操作を 1 つずつ CRuby / YJIT と比べた — Hash / Array / String#dup、ブロック付き送りの C メソッド直呼び、Hash#fetch / key? / delete、AOT インライン送りの当たり判定と to_s / frozen?、定数読み出し、呼び出しのトランポリン、String#==）"],
     ["さらに前", "status 更新（ruby-bench 80 / 81 / 82: railsbench AOT 1229 / 1241 / 1199 ms、optcarrot 730 / 743 / 761 ms。master は f2cc2547 まで: 呼び出しを CRuby と突き合わせて見つけた prelude の encode / encode! / Encoding.find / WeakKeyMap / Monitor の近道（引数なし encode! と Rails の default_internal も）、Klass.new(k:) の直接束縛、文字列補間の確保、Hash キーの既定 #hash を同一性で）"],
     ["さらに前", "status 更新（ruby-bench 77 / 78 / 79: railsbench AOT 1272 / 1261 / 1261 ms、optcarrot 787 / 782 / 748 ms。master は fb09c812 まで: 渡すだけの &blk を Proc にしない（block param proxy）、小さい Array / String / Hash の中身の埋め込み（確保 −39%）、埋め込みの読み出しの分岐をなくして optcarrot を戻した）"],
