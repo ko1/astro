@@ -654,6 +654,7 @@ static bool korb_case_transform_buf(const struct korb_vm *vm, uint32_t enc,
      * and leave anything wider than one byte (or >= 0x80) alone. */
     const bool stepped = enc != KORB_ENC_UTF8 && !KORB_ENC_SB(vm, enc) && korb_enc_ascii_compat_idx(vm, enc);
     const bool turkic = (mode == 3);
+    const bool single_byte = enc != KORB_ENC_UTF8 && KORB_ENC_SB(vm, enc);
     if (mode == 2 && op == 1) op = 4;                   /* downcase(:fold) */
     /* worst case is 3x (a 1-byte cp mapping to a 3-byte one, or ß → SS), +1 NUL */
     char *const dst = malloc((size_t)len * 3 + 4);
@@ -667,6 +668,8 @@ static bool korb_case_transform_buf(const struct korb_vm *vm, uint32_t enc,
             clen = korb_str_char_bytes(vm, enc, (const unsigned char *)src, i, len);
             if (!clen) clen = 1;
             if (clen > 1 || b >= 0x80) { memcpy(dst + w, src + i, clen); w += clen; i += clen; ci++; continue; }
+        } else if (single_byte) {
+            clen = 1;                                   /* ASCII-8BIT, Latin-1 & co.: every byte is a character */
         } else {
             clen = b < 0x80 ? 1 : b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;
             if (i + clen > len) clen = 1;
@@ -740,8 +743,11 @@ static RESULT korb_str_case_wide(CTX *c, korb_value *sp, korb_ref self, int op, 
     const char *const ename = korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_REF_GET(self)));
     bool ok = false;
     sp[0] = UNWRAP(korb_tc_convert(c, sp, KORB_REF_GET(self), ename, "UTF-8", &ok));
-    if (!ok) return RESULT_OK(KORB_NIL);
     char *buf; uint32_t blen;
+    if (!ok) {
+        if (!KORB_ENC_SB(c->vm, KORB_STR_ENC(KORB_REF_GET(self)))) return RESULT_OK(KORB_NIL);
+        goto per_char;                                  /* a byte with no Unicode mapping (Windows-1252 0x81) */
+    }
     { const KorbString *const u = VAL2STR(sp[0]);
       korb_case_transform_buf(c->vm, KORB_ENC_UTF8, korb_str_ptr(u), u->len, op, mode, &buf, &blen); }
     const RESULT nr = korb_str_new(c, sp + 1, buf, blen);
@@ -750,7 +756,59 @@ static RESULT korb_str_case_wide(CTX *c, korb_value *sp, korb_ref self, int op, 
     sp[0] = nr.value;
     KORB_STR_ENC_SET(sp[0], KORB_ENC_UTF8);
     sp[0] = UNWRAP(korb_tc_convert(c, sp + 1, sp[0], "UTF-8", ename, &ok));
-    return RESULT_OK(ok ? sp[0] : KORB_NIL);
+    if (ok || !KORB_ENC_SB(c->vm, KORB_STR_ENC(KORB_REF_GET(self)))) return RESULT_OK(ok ? sp[0] : KORB_NIL);
+  per_char:;
+    /* a single-byte string whose mapped form leaves its repertoire (Latin-1 "µ".upcase is U+039C):
+     * map character by character, keeping one that does not come back (CRuby's tables have no such pair) */
+    const uint32_t enc = KORB_STR_ENC(KORB_REF_GET(self));
+    const uint32_t len = VAL2STR(KORB_REF_GET(self))->len;
+    unsigned char *const src = malloc(len ? len : 1);
+    unsigned char *const out = malloc((size_t)len * 3 + 1);
+    if (!src || !out) abort();
+    memcpy(src, korb_str_ptr(VAL2STR(KORB_REF_GET(self))), len);
+    uint32_t w = 0;
+    RESULT err = RESULT_OK(KORB_NIL);
+    for (uint32_t i = 0; i < len && err.state == KORB_NORMAL; i++) {
+        const int cop = op == 2 ? (i == 0 ? 0 : 1) : op;    /* capitalize: the first up, the rest down */
+        sp[0] = UNWRAP(korb_str_new(c, sp + 1, (const char *)src + i, 1));
+        KORB_STR_ENC_SET(sp[0], enc);
+        bool k1 = false, k2 = false;
+        RESULT r1 = korb_tc_convert(c, sp + 1, sp[0], ename, "UTF-8", &k1);
+        if (r1.state != KORB_NORMAL) { err = r1; break; }
+        if (k1) {
+            const KorbString *const u = VAL2STR(r1.value);
+            korb_case_transform_buf(c->vm, KORB_ENC_UTF8, korb_str_ptr(u), u->len, cop, mode, &buf, &blen);
+            const RESULT mr = korb_str_new(c, sp + 1, buf, blen);
+            free(buf);
+            if (mr.state != KORB_NORMAL) { err = mr; break; }
+            sp[1] = mr.value;
+            KORB_STR_ENC_SET(sp[1], KORB_ENC_UTF8);
+            RESULT r2 = korb_tc_convert(c, sp + 2, sp[1], "UTF-8", ename, &k2);
+            if (r2.state != KORB_NORMAL) { err = r2; break; }
+            if (!k2) {                                  /* "İ".downcase is "i" + U+0307: its first character (CRuby's table) */
+                const KorbString *const m1 = VAL2STR(sp[1]);
+                const unsigned char m0 = m1->len ? (unsigned char)korb_str_ptr(m1)[0] : 0;
+                const uint32_t fl = m0 < 0x80 ? 1u : m0 >= 0xF0 ? 4u : m0 >= 0xE0 ? 3u : 2u;
+                if (m1->len == fl + 2 && (unsigned char)korb_str_ptr(m1)[fl] == 0xCC &&
+                    (unsigned char)korb_str_ptr(m1)[fl + 1] == 0x87) {   /* only a trailing U+0307 is dropped */
+                    const RESULT fr1 = korb_str_new(c, sp + 2, korb_str_ptr(m1), fl);
+                    if (fr1.state != KORB_NORMAL) { err = fr1; break; }
+                    sp[2] = fr1.value;
+                    KORB_STR_ENC_SET(sp[2], KORB_ENC_UTF8);
+                    r2 = korb_tc_convert(c, sp + 3, sp[2], "UTF-8", ename, &k2);
+                    if (r2.state != KORB_NORMAL) { err = r2; break; }
+                }
+            }
+            if (k2) { const KorbString *const m = VAL2STR(r2.value); memcpy(out + w, korb_str_ptr(m), m->len); w += m->len; continue; }
+        }
+        out[w++] = src[i];
+    }
+    free(src);
+    if (err.state != KORB_NORMAL) { free(out); return err; }
+    const RESULT fr = korb_str_new(c, sp, (const char *)out, w);
+    free(out);
+    if (fr.state == KORB_NORMAL) KORB_STR_ENC_SET(fr.value, enc);
+    return fr;
 }
 
 /* transform-into-new-string helper (op: 0=upcase 1=downcase 2=capitalize 3=swapcase, else reverse) */
@@ -767,22 +825,37 @@ static bool korb_str_case_invalid(CTX *c, korb_value v)
     const KorbString *const s = VAL2STR(v);
     return !korb_str_enc_valid(c->vm, s, enc);         /* as #valid_encoding? (an unmapped EUC-JP code is still valid) */
 }
+/* The single-byte encodings CRuby case-maps beyond ASCII (Onigmo's ISO-8859 / Windows-125x case tables);
+ * KOI8-R, the IBM / mac pages, Windows-1255 ... map ASCII only. */
+static bool korb_sb_enc_cases_p(const struct korb_vm *vm, const uint32_t enc) {
+    static const char *const names[] = { "ISO-8859-1", "ISO-8859-2", "ISO-8859-3", "ISO-8859-4", "ISO-8859-5", "ISO-8859-7",
+        "ISO-8859-9", "ISO-8859-10", "ISO-8859-13", "ISO-8859-14", "ISO-8859-15", "ISO-8859-16",
+        "Windows-1250", "Windows-1251", "Windows-1252", "Windows-1253", "Windows-1254", "Windows-1257", NULL };
+    const char *const n = korb_enc_name_of(vm, enc);
+    for (size_t i = 0; names[i]; i++) if (strcmp(n, names[i]) == 0) return true;
+    return false;
+}
 static RESULT korb_str_transform(CTX *c, korb_value *slots, korb_ref self, int op, int mode) {
     CHECK(korb_str_dummy_check(c, slots, KORB_REF_GET(self)));   /* rb_str_check_dummy_enc */
     if (op >= 0 && op <= 3 && UNLIKELY(korb_str_case_invalid(c, KORB_REF_GET(self))))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "input string invalid");
     /* ASCII-8BIT / US-ASCII hold no multi-byte characters and no accented
      * repertoire: CRuby maps only the ASCII range and leaves high bytes alone. */
-    if (op >= 0 && op <= 3 && mode == 0) {
+    if (op >= 0 && op <= 3 && mode != 1) {             /* … and so do the single-byte pages CRuby has no case table for */
         const uint32_t e_ = KORB_STR_ENC(KORB_REF_GET(self));
-        if (e_ == KORB_ENC_BINARY || e_ == KORB_ENC_USASCII) mode = 1;
+        if (e_ == KORB_ENC_BINARY || e_ == KORB_ENC_USASCII ||
+            (KORB_ENC_SB(c->vm, e_) && e_ != KORB_ENC_BINARY && e_ != KORB_ENC_USASCII && !korb_sb_enc_cases_p(c->vm, e_)))
+            mode = 1;
     }
     uint32_t len = SELF_STR->len;
     KorbString *r = korb_str_alloc(c, slots, len);
     const KorbString *s = SELF_STR;   /* re-read after alloc (GC may have moved it) */
     KORB_STR_ENC_SET((korb_value)r, KORB_STR_ENC((korb_value)s));   /* preserve encoding */
     if (op >= 0 && op <= 4) {                       /* the mapped form may be longer, so build it first */
-        if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_REF_GET(self))))) {
+        const uint32_t ce_ = KORB_STR_ENC(KORB_REF_GET(self));
+        if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, ce_) ||   /* Latin-1 & co.: case-map through UTF-8 and back */
+                     (KORB_ENC_SB(c->vm, ce_) && ce_ != KORB_ENC_BINARY && ce_ != KORB_ENC_USASCII && mode != 1 &&
+                      !korb_str_bytes_ascii(KORB_REF_GET(self))))) {
             const RESULT wr = korb_str_case_wide(c, slots, self, op, mode);
             if (UNLIKELY(wr.state != KORB_NORMAL) || wr.value != KORB_NIL) return wr;
         }
@@ -1440,9 +1513,11 @@ static RESULT korb_str_transform_bang(CTX *c, korb_value *slots, korb_ref self, 
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "input string invalid");
     /* ASCII-8BIT / US-ASCII hold no multi-byte characters and no accented
      * repertoire: CRuby maps only the ASCII range and leaves high bytes alone. */
-    if (op >= 0 && op <= 3 && mode == 0) {
+    if (op >= 0 && op <= 3 && mode != 1) {             /* … and so do the single-byte pages CRuby has no case table for */
         const uint32_t e_ = KORB_STR_ENC(KORB_REF_GET(self));
-        if (e_ == KORB_ENC_BINARY || e_ == KORB_ENC_USASCII) mode = 1;
+        if (e_ == KORB_ENC_BINARY || e_ == KORB_ENC_USASCII ||
+            (KORB_ENC_SB(c->vm, e_) && e_ != KORB_ENC_BINARY && e_ != KORB_ENC_USASCII && !korb_sb_enc_cases_p(c->vm, e_)))
+            mode = 1;
     }
     KorbString *s = VAL2STR(KORB_REF_GET(self));
     uint32_t len = s->len; bool changed = false;

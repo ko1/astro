@@ -1036,6 +1036,18 @@ static RESULT korb_m_str_casecmp_p(CTX *c, korb_value *slots, korb_ref self, kor
      * #casecmp which compares the simple lowercase forms.  Non-Unicode
      * encodings fold ASCII only. */
     const int mode = korb_casecmp_fold_mode(c, KORB_REF_GET(self), o);
+    {   /* Latin-1 & co. fold in their own repertoire: compare the two downcase(:fold) forms */
+        const uint32_t e1 = KORB_STR_ENC(KORB_REF_GET(self)), e2 = KORB_STR_ENC(o);
+        const bool sb1 = KORB_ENC_SB(c->vm, e1) && e1 != KORB_ENC_BINARY && e1 != KORB_ENC_USASCII && !korb_str_bytes_ascii(KORB_REF_GET(self));
+        const bool sb2 = KORB_ENC_SB(c->vm, e2) && e2 != KORB_ENC_BINARY && e2 != KORB_ENC_USASCII && !korb_str_bytes_ascii(o);
+        if (UNLIKELY(sb1 || sb2)) {
+            slots[0] = o;
+            slots[1] = UNWRAP(korb_str_transform(c, slots + 2, self, 1, 2));
+            slots[2] = UNWRAP(korb_str_transform(c, slots + 3, KORB_REF_AT(&slots[0]), 1, 2));
+            const KorbString *const fa = VAL2STR(slots[1]), *const fb = VAL2STR(slots[2]);
+            return RESULT_OK(fa->len == fb->len && memcmp(korb_str_ptr(fa), korb_str_ptr(fb), fa->len) == 0 ? KORB_TRUE : KORB_FALSE);
+        }
+    }
     const KorbString *s = VAL2STR(KORB_REF_GET(self)), *t = VAL2STR(o);
     char *fa, *fb; uint32_t la, lb;
     korb_case_transform_buf(c->vm, KORB_STR_ENC(KORB_REF_GET(self)), korb_str_ptr(s), s->len, 1, mode, &fa, &la);

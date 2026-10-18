@@ -1588,6 +1588,17 @@ static RESULT korb_re_coerce_pat_literal(CTX *c, korb_value *slots, korb_value p
     if (KORB_STRING_P(pv)) {                             /* a Symbol is a TypeError, like any non-String */
         const char *b = korb_str_ptr(VAL2STR(pv)); const uint32_t n = VAL2STR(pv)->len;
         const uint32_t penc = KORB_STR_ENC(pv);          /* read before any alloc moves pv */
+        if (UNLIKELY(!KORB_ENC_SB(c->vm, penc) && !korb_str_enc_valid(c->vm, VAL2STR(pv), penc))) {
+            /* CRuby quotes the String into a Regexp, which refuses the broken character */
+            char mb[200]; size_t mz = 0;
+            for (uint32_t i = 0; i < n && mz + 5 < sizeof mb; i++) {
+                const unsigned char ch = (unsigned char)b[i];
+                if (ch >= 0x20 && ch < 0x7F) mb[mz++] = (char)ch;
+                else mz += (size_t)snprintf(mb + mz, sizeof mb - mz, "\\x%02X", ch);
+            }
+            mb[mz] = '\0';
+            return korb_raise(c, slots, KORB_E_REGEXP, 0, "invalid multibyte character: /%s/", mb);
+        }
         /* escaping at most doubles it: a plain buffer, not a stdio stream (str.sub("x", y) paid fputc / fwrite per char) */
         char sbuf[256];
         const size_t cap = (size_t)n * 2u + 1u;
