@@ -2980,9 +2980,9 @@ korb_ivar_set(CTX *c, korb_value *slots, korb_ref selfref, korb_value name_sym, 
         if (KORB_EXC_P(KORB_REF_GET(selfref)))       /* custom Exception subclass ivars → side hash */
             return korb_exc_ivar_set(c, slots, selfref, name_sym, val);
         if (AROH_IS_GC_OBJECT(KORB_REF_GET(selfref))) {  /* String/Array/Hash/Proc/... → generic-ivar table */
-            if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)KORB_REF_GET(selfref))->flags & KORB_FL_FROZEN))
-                return korb_raise_frozen(c, slots, KORB_REF_GET(selfref));
-            return korb_objivar_set(c, slots, selfref, name_sym, val);
+            korb_ref vref = SLOTS_PUSH(slots, val);      /* a chilled literal warns, drops the mark and takes the ivar */
+            KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(selfref));
+            return korb_objivar_set(c, slots, selfref, name_sym, KORB_REF_GET(vref));
         }
         return korb_raise_frozen(c, slots, KORB_REF_GET(selfref));   /* immediates are frozen (CRuby) */
     }

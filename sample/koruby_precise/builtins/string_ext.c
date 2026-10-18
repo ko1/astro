@@ -1464,7 +1464,10 @@ static RESULT korb_m_str_byteindex(CTX *c, korb_value *slots, korb_ref self, kor
         }
         const korb_sword_t slen = (korb_sword_t)VAL2STR(KORB_REF_GET(self))->len;
         if (start < 0) start += slen;
-        if (start < 0 || start > slen) return RESULT_OK(KORB_NIL);
+        if (start < 0 || start > slen) {                 /* a Regexp that could not run still clears $~ */
+            if (KORB_REGEXP_P(KORB_SLICE_GET(a, 0))) korb_re_set_lastmatch(c, KORB_NIL);
+            return RESULT_OK(KORB_NIL);
+        }
         if (!korb_str_char_head_p(c->vm, KORB_REF_GET(self), (uint32_t)start))
             return korb_raise(c, slots + 1, KORB_E_INDEX, 0, "offset %lld does not land on character boundary", (long long)start);
     }
@@ -1496,7 +1499,10 @@ static RESULT korb_m_str_byterindex(CTX *c, korb_value *slots, korb_ref self, ko
         }
         const korb_sword_t slen = (korb_sword_t)VAL2STR(KORB_REF_GET(self))->len;
         if (stop < 0) stop += slen;
-        if (stop < 0) return RESULT_OK(KORB_NIL);
+        if (stop < 0) {
+            if (KORB_REGEXP_P(KORB_SLICE_GET(a, 0))) korb_re_set_lastmatch(c, KORB_NIL);
+            return RESULT_OK(KORB_NIL);
+        }
         if (KORB_STR_ENC(KORB_REF_GET(self)) == KORB_ENC_UTF8 && stop < slen &&
             ((unsigned char)korb_str_ptr(VAL2STR(KORB_REF_GET(self)))[stop] & 0xC0) == 0x80)
             return korb_raise(c, slots + 1, KORB_E_INDEX, 0, "offset %lld does not land on character boundary", (long long)stop);

@@ -3902,11 +3902,114 @@ static uint32_t korb_utf8_valid_len(const unsigned char *const p, const uint32_t
     if (need == 3) return (!(c0 == 0xE0 && c1 < 0xA0) && !(c0 == 0xED && c1 >= 0xA0)) ? 3 : 0;
     return (c0 <= 0xF4 && !(c0 == 0xF0 && c1 < 0x90) && !(c0 == 0xF4 && c1 > 0x8F)) ? 4 : 0;
 }
+/* ---- String#succ on UTF-8: CRuby's str_succ / enc_succ_alnum_char, with Onigmo's Unicode alpha / digit */
+#include "unicode_alnum.h"
+static bool korb_uc_range_has(const uint32_t (*const t)[2], const uint32_t n, const uint32_t cp) {
+    uint32_t lo = 0, hi = n;
+    while (lo < hi) {
+        const uint32_t m = lo + (hi - lo) / 2;
+        if (cp < t[m][0]) hi = m; else if (cp > t[m][1]) lo = m + 1; else return true;
+    }
+    return false;
+}
+static int korb_u8_ctype(const uint32_t cp) {          /* 1 digit, 2 alpha, 0 neither (DIGIT is asked first) */
+    if (cp < 0x80) return (cp >= '0' && cp <= '9') ? 1 : ((cp | 0x20) >= 'a' && (cp | 0x20) <= 'z') ? 2 : 0;
+    if (korb_uc_range_has(korb_uc_digit, sizeof korb_uc_digit / sizeof korb_uc_digit[0], cp)) return 1;
+    return korb_uc_range_has(korb_uc_alpha, sizeof korb_uc_alpha / sizeof korb_uc_alpha[0], cp) ? 2 : 0;
+}
+enum { KORB_NB_NOT = 0, KORB_NB_FOUND, KORB_NB_WRAPPED };
+static const uint32_t korb_u8_lo[5] = { 0, 0x00, 0x80, 0x800, 0x10000 }, korb_u8_hi[5] = { 0, 0x7F, 0x7FF, 0xFFFF, 0x10FFFF };
+/* enc_succ_char / enc_pred_char: the neighbour of the same byte length (surrogates skipped), wrapping at the ends */
+static int korb_u8_succ_cp(uint32_t *const cp, const uint32_t len) {
+    uint32_t v = *cp + 1;
+    if (v >= 0xD800 && v <= 0xDFFF) v = 0xE000;
+    if (v > korb_u8_hi[len]) { *cp = korb_u8_lo[len]; return KORB_NB_WRAPPED; }
+    *cp = v; return KORB_NB_FOUND;
+}
+static int korb_u8_pred_cp(uint32_t *const cp, const uint32_t len) {
+    if (*cp <= korb_u8_lo[len]) return KORB_NB_WRAPPED;
+    uint32_t v = *cp - 1;
+    if (v >= 0xD800 && v <= 0xDFFF) v = 0xD7FF;
+    *cp = v; return KORB_NB_FOUND;
+}
+static int korb_u8_succ_alnum(uint32_t *const cp, const uint32_t len, uint32_t *const carry) {
+    const int ct = korb_u8_ctype(*cp);
+    if (ct == 0) return KORB_NB_NOT;
+    const uint32_t save = *cp;
+    for (int t = 0; t <= 1; t++)                       /* max_gaps = 1: skips U+03A2 between the Greek capitals */
+        if (korb_u8_succ_cp(cp, len) == KORB_NB_FOUND && korb_u8_ctype(*cp) == ct) return KORB_NB_FOUND;
+    *cp = save;
+    uint32_t range = 1;                                /* wrap to the first of this run of the same kind */
+    for (;;) {
+        const uint32_t s2 = *cp;
+        if (korb_u8_pred_cp(cp, len) != KORB_NB_FOUND || korb_u8_ctype(*cp) != ct) { *cp = s2; break; }
+        range++;
+    }
+    if (range == 1) return KORB_NB_NOT;
+    *carry = *cp;
+    if (ct == 1) korb_u8_succ_cp(carry, len);          /* a digit run carries its "1" */
+    return KORB_NB_WRAPPED;
+}
+static RESULT korb_u8_str_succ(CTX *c, korb_value *slots, korb_ref self) {
+    const KorbString *const s0 = VAL2STR(KORB_REF_GET(self));
+    const uint32_t n = s0->len;
+    char *const buf = malloc((size_t)n * 2 + 8);       /* n bytes, then up to 4 of carry */
+    uint32_t *const st = malloc(sizeof(uint32_t) * (2 * (size_t)n + 1));
+    if (!buf || !st) abort();
+    memcpy(buf, korb_str_ptr(s0), n);
+    uint32_t *const ln = st + n, nch = 0;
+    for (uint32_t i = 0; i < n; ) {                    /* characters; a broken byte is a 1-byte non-character */
+        const uint32_t l = korb_utf8_valid_len((const unsigned char *)buf + i, n - i);
+        st[nch] = i; ln[nch++] = l; i += l ? l : 1;
+    }
+    char carry[4] = { 1, 0, 0, 0 }; uint32_t carry_len = 1, carry_pos = 0;
+    int neighbor = KORB_NB_FOUND; int32_t last_alnum = -1; bool found = false, done = false;
+    for (uint32_t k = nch; k-- > 0 && !done; ) {
+        if (neighbor == KORB_NB_NOT && last_alnum >= 0) {   /* a run of letters and one of digits do not carry into each other */
+            const unsigned char la = (unsigned char)buf[st[last_alnum]], b = (unsigned char)buf[st[k]];
+            const bool la_al = (la | 0x20) >= 'a' && (la | 0x20) <= 'z', la_dg = la >= '0' && la <= '9';
+            const bool b_al = (b | 0x20) >= 'a' && (b | 0x20) <= 'z', b_dg = b >= '0' && b <= '9';
+            if (la_al ? b_dg : la_dg ? b_al : false) break;
+        }
+        if (ln[k] == 0) continue;
+        uint32_t cl, cp = korb_utf8_decode(buf + st[k], ln[k], &cl), cy = 0;
+        neighbor = korb_u8_succ_alnum(&cp, ln[k], &cy);
+        if (neighbor == KORB_NB_NOT) continue;
+        (void)korb_utf8_encode(cp, buf + st[k]);
+        if (neighbor == KORB_NB_FOUND) { done = true; break; }
+        last_alnum = (int32_t)k; found = true;
+        carry_pos = st[k]; carry_len = korb_utf8_encode(cy, carry);
+    }
+    if (!done && !found) {                              /* no alnum: step the last character itself, carrying left */
+        for (uint32_t k = nch; k-- > 0; ) {
+            if (ln[k] == 0) continue;
+            uint32_t cl, cp = korb_utf8_decode(buf + st[k], ln[k], &cl);
+            const int r = korb_u8_succ_cp(&cp, ln[k]);
+            (void)korb_utf8_encode(cp, buf + st[k]);
+            if (r == KORB_NB_FOUND) { done = true; break; }
+            carry_pos = st[k];
+        }
+    }
+    uint32_t outn = n;
+    if (!done) {                                        /* insert the carry */
+        memmove(buf + carry_pos + carry_len, buf + carry_pos, n - carry_pos);
+        memcpy(buf + carry_pos, carry, carry_len);
+        outn = n + carry_len;
+    }
+    free(st);
+    const RESULT r = korb_str_new(c, slots, buf, outn);
+    free(buf);
+    if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, KORB_STR_ENC(KORB_REF_GET(self)));
+    return r;
+}
 static RESULT korb_m_str_succ(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     const KorbString *s0 = VAL2STR(KORB_REF_GET(self));
     uint32_t n = s0->len;
     if (n == 0) return korb_str_new(c, slots, "", 0);
+    /* non-ASCII UTF-8: CRuby's Unicode-aware rule (7-bit strings keep the byte loop below, which agrees and is faster) */
+    if (KORB_STR_ENC(KORB_REF_GET(self)) == KORB_ENC_UTF8 && !korb_str_bytes_ascii(KORB_REF_GET(self)))
+        return korb_u8_str_succ(c, slots, self);
     char *buf = malloc(n + 2); memcpy(buf, korb_str_ptr(s0), n);
     bool has_alnum = false;
     for (uint32_t i = 0; i < n; i++) {
@@ -3922,7 +4025,7 @@ static RESULT korb_m_str_succ(CTX *c, korb_value *slots, korb_ref self, korb_sli
             const uint32_t cl = korb_utf8_valid_len((const unsigned char *)buf + i, n - i);
             if (cl) i += cl; else has_invalid = true;
         }
-    if (!has_alnum && has_invalid) {
+    if (!has_alnum && (has_invalid || KORB_STR_ENC(KORB_REF_GET(self)) == KORB_ENC_UTF8)) {   /* character-wise for any UTF-8 */
         /* CRuby's enc_succ_char: the rightmost valid character steps within its
          * own byte length, wrapping to the smallest one and carrying left; invalid
          * bytes stay as they are; no valid character left → "\x01" in front. */
@@ -4401,20 +4504,24 @@ static RESULT korb_m_str_upto(CTX *c, korb_value *slots, korb_ref self, korb_sli
             goto done;
         }
     }
+    slots[0] = UNWRAP(korb_str_dup_pub(c, slots + 3, &slots[0]));   /* the block gets a copy, never self (rb_str_dup(beg)) */
     for (int guard = 0; guard < 100000000; guard++) {
         const uint32_t curlen = VAL2STR(slots[0])->len, endlen = VAL2STR(slots[1])->len;
         if (curlen > endlen) break;                                        /* succ grew past end length */
         const int cmp = korb_cmp_values(slots[0], slots[1]);
         if (cmp > 0) break;
         if (excl && cmp == 0) break;
+        /* the successor is taken BEFORE the yield (rb_str_upto_each): a block that rewrites the yielded
+         * String does not steer the iteration */
+        slots[3] = cmp == 0 ? KORB_NIL : UNWRAP(korb_m_str_succ(c, slots + 3, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0)));
         if (block) {
-            RESULT r = korb_block_yield(c, slots + 3, block, def_env, &slots[0], 1, cself);
+            RESULT r = korb_block_yield(c, slots + 4, block, def_env, &slots[0], 1, cself);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         } else {
-            CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[0]));
+            CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[2]), slots[0]));
         }
-        if (cmp == 0) break;                                               /* inclusive end reached */
-        slots[0] = UNWRAP(korb_m_str_succ(c, slots + 3, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0)));
+        if (slots[3] == KORB_NIL) break;                                   /* inclusive end reached */
+        slots[0] = slots[3];
     }
 done:
     if (block == NULL) {
