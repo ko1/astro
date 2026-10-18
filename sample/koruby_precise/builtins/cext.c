@@ -2448,6 +2448,12 @@ KCX_API KVALUE rb_block_call_kw(KVALUE obj, KVALUE mid, int argc, const KVALUE *
     const int n = kcx_kw_args(kcx_c(), argc, argv, kw, ka);
     return rb_block_call(obj, mid, n, ka, func, data2);
 }
+/* a block function that passes what it got on to the C method's own block (CRuby's vm_yield_with_block) */
+KCX_API KVALUE rb_yield_block(KVALUE yielded_arg, KVALUE callback_arg, int argc, const KVALUE *argv, KVALUE blockarg)
+{
+    (void)yielded_arg; (void)callback_arg; (void)blockarg;
+    return rb_yield_values2(argc, argv);
+}
 
 /* super from the running extension method: args below the cursor, as a `super` node stages them */
 KCX_API KVALUE

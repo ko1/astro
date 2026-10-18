@@ -741,13 +741,13 @@ module GC
   # 返して、参照するだけのコードが NoMethodError にならないようにする。
   CONFIG_KEYS__ = [:rgengc_allow_full_mark].freeze         # 書き込み可能な既知キー
   def self.config(hash = nil)
-    @__gc_config ||= { implementation: "koruby-precise" }
+    @__gc_config ||= { rgengc_allow_full_mark: true, implementation: "koruby-precise" }   # the key CRuby's default GC reports
     if hash
       raise ArgumentError, "expected keyword arguments" unless hash.is_a?(Hash)
       hash.each do |k, v|
         ks = k.to_sym
         raise ArgumentError, "Attempting to set read-only key \"Implementation\"" if ks == :implementation
-        @__gc_config[ks] = v if CONFIG_KEYS__.include?(ks)  # 未知キーは無視 (CRuby)
+        @__gc_config[ks] = v ? true : false if CONFIG_KEYS__.include?(ks)  # 未知キーは無視、値は真偽に (CRuby)
       end
     end
     @__gc_config.dup

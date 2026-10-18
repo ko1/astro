@@ -116,6 +116,9 @@
   Hash が同じ C 関数 korb_m_obj_inspect を共有）。CRuby は rb_obj_inspect（ivar があれば `#<C:0x… @a=1>`）。test_object の inspect_complex。
 - `String.clone` で作ったクラスのインスタンスを Marshal すると普通のオブジェクトとして書く（CRuby は 'C' + 文字列）。
   is_a?(String) が偽なので _dump_val の `when String` を通らない。組み込みの型を見る経路が要る（test_class の cloned_class）。
+- 空の `**h` をブロックに渡す: 一般の束縛（korb_block_yield_full）は捨てて自動展開もしない（10/19）が、単純な引数のブロックの
+  速い経路（korb_block_yield の yield_simple）は空ハッシュを位置引数のまま渡す（`def m(**kw) = yield(**kw); m { |x| x }` が {}、
+  CRuby は nil）。速い経路に検査を足すと全 yield が払うので保留。`pr.call(x, **{})` もリテラルの空 ** が呼び出し側で消えて自動展開する。
 - test_regexp の残り（10/18、打ち切り系を除く 143 件中 24F/2E）: マッチキャッシュ（test_cache_opcodes_* と linear_performance が
   指数時間で止まる）、Regexp.timeout 系（打ち切り）、可変長の後読み（astrogre は are の機能として受け付け、CRuby は
   "invalid pattern in look-behind"）、複数文字の大文字小文字畳み込み（/(?i:ss)/ と ſS、/\u00df/i と "ss"）、ISO-8859-1 などの /i、

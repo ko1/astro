@@ -15516,6 +15516,7 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
     if (UNLIKELY(kw != NULL && kw->kwrest_slot == -3 && argc >= 1 && korb_kwargs_hash_p(argv[argc - 1])))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no keywords accepted");
     const bool has_kw_hash = (kw && kw->kwrest_slot != -3 && argc >= 1 && korb_kwargs_hash_p(argv[argc - 1]));
+    bool kw_dropped = false;   /* an empty `**h` went away: no auto-splat of what is left (CRuby's kw_splat) */
     if (has_kw_hash) argc--;   /* positional binding below sees only positionals */
     else if (argc >= 1 && UNLIKELY(korb_kwargs_hash_p(argv[argc - 1]))) {
         /* Proc#ruby2_keywords (and a ruby2_keywords'd define_method body) — same
@@ -15523,12 +15524,14 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
         const struct korb_param_info *const r2pi = (const struct korb_param_info *)korb_entry_param_info(block);
         if ((fwd && VAL2PROC(*captured_self)->ruby2_kw) || (r2pi != NULL && r2pi->r2k))
             korb_r2k_set(argv[argc - 1]);
-        korb_kwargs_unmark(argv[argc - 1]);
+        if (VAL2HASH(argv[argc - 1])->len == 0) { argc--; kw_dropped = true; }
+        else korb_kwargs_unmark(argv[argc - 1]);
     }
     /* A lambda forwarded as a block enforces its positional arity (unlike a plain
      * block/proc) and never auto-splats a single Array.  The proc is reachable via
      * captured_self on the FWD path (the only path that can carry a lambda). */
     const bool is_lambda = is_lam || (fwd && VAL2PROC(*captured_self)->is_lambda);   /* explicit (proc.call) or forwarded &lam */
+    const bool no_splat = is_lambda || kw_dropped;
     /* is_lam == 2: a define_method'd body.  Method semantics for auto-splat
      * (`|a,|` keeps the Array) but the caller already ran the method-shaped
      * arity check, which also covers the keyword cases this one skips. */
@@ -15561,7 +15564,7 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
         /* A lambda never auto-splats, but a DESTRUCTURING param (`|(a, b)|`)
          * still converts its argument through #to_ary — that is the param's own
          * decomposition, not auto-splat (CRuby). */
-        const bool auto_splat = !is_lambda && ((np0 > 1) ||
+        const bool auto_splat = !no_splat && ((np0 > 1) ||
                                 (np0 == 1 && korb_entry_rest_slot(block) <= -2));   /* |x,| / |x,*| are multi-param for auto-splat */
         /* `|(a, b)|` alone converts inside the block (CRuby shows its frame); auto-splat does it before */
         const bool in_frame = !auto_splat && (korb_entry_destructure_n(block) > 0 || korb_entry_destructure_spec(block) != NULL);
@@ -15604,7 +15607,7 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
         const uint32_t np = korb_entry_params_cnt(block);   /* logical param count */
         const korb_value *src = argv; uint32_t srcn = argc;
         /* auto-splat one yielded Array across params (`|(a, b),|` / `|(a, b), *|` count as several) */
-        if (!is_lambda && (np > 1 || korb_entry_rest_slot(block) <= -2) && argc == 1 && KORB_ARRAY_P(argv[0])) {
+        if (!no_splat && (np > 1 || korb_entry_rest_slot(block) <= -2) && argc == 1 && KORB_ARRAY_P(argv[0])) {
             const KorbArray *ar = VAL2ARY(argv[0]); src = korb_ary_ptr(ar); srcn = ar->len;
         }
         for (uint32_t i = 0; i < blocals; i++) bf[1 + i] = KORB_NIL;   /* leaves write by local index */
@@ -15637,7 +15640,7 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
                               : ((np > npost + 1) ? np - npost - 1 : 0);
         /* posts go right after the rest local, or after the front when there is none */
         const uint32_t rs = anon_rest ? nfront - 1 : (uint32_t)korb_entry_rest_slot(block);
-        const bool splat = (!is_lambda && (np > 1 || spec != NULL || korb_entry_rest_slot(block) == -2) && argc == 1 && KORB_ARRAY_P(argv[0]));   /* auto-splat one Array (lambda: never; a spec here means a destructured param beside the rest) */
+        const bool splat = (!no_splat && (np > 1 || spec != NULL || korb_entry_rest_slot(block) == -2) && argc == 1 && KORB_ARRAY_P(argv[0]));   /* auto-splat one Array (lambda: never; a spec here means a destructured param beside the rest) */
         const uint32_t srcn = splat ? VAL2ARY(argv[0])->len : argc;
         /* Copy the source args into block-frame scratch FIRST (rooted): argv may
          * point at non-scanned C-locals (builtin yielders pass &elem) that the
@@ -15706,7 +15709,7 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
         const uint32_t npost = korb_entry_post_cnt(block);
         const uint32_t nfront = (np > npost) ? np - npost : 0;   /* req + opt (posts bind from the end) */
         struct Node **const opts = korb_entry_opt_defaults(block);
-        const bool splat = (!is_lambda && np > 1 && argc == 1 && KORB_ARRAY_P(argv[0]));
+        const bool splat = (!no_splat && np > 1 && argc == 1 && KORB_ARRAY_P(argv[0]));
         const uint32_t srcn = splat ? VAL2ARY(argv[0])->len : argc;
         const korb_value *const src = splat ? korb_ary_ptr(VAL2ARY(argv[0])) : argv;
         /* CRuby order: required front, then as many optionals as the surplus
@@ -15733,7 +15736,7 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
         for (uint32_t i = np; i < blocals; i++) bf[1 + i] = KORB_NIL;
     } else if (korb_entry_rest_slot(block) <= -2) {     /* |s,| / |s,*| — discard extras, splat like np+1 params */
         const uint32_t np = korb_entry_params_cnt(block);
-        if (!is_lambda && np + 1 > 1 && argc == 1 && KORB_ARRAY_P(argv[0])) {
+        if (!no_splat && np + 1 > 1 && argc == 1 && KORB_ARRAY_P(argv[0])) {
             const KorbArray *ar = VAL2ARY(argv[0]);
             for (uint32_t i = 0; i < np; i++) bf[1 + i] = i < ar->len ? korb_ary_ptr(ar)[i] : KORB_NIL;
         } else {
@@ -15742,7 +15745,7 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
         for (uint32_t i = np; i < blocals; i++) bf[1 + i] = KORB_NIL;
     } else {
         const uint32_t np = korb_entry_params_cnt(block);   /* np <= blocals - 1 */
-        if (!is_lambda && np > 1 && argc == 1 && KORB_ARRAY_P(argv[0])) {  /* auto-splat: |a,b| yielded one Array */
+        if (!no_splat && np > 1 && argc == 1 && KORB_ARRAY_P(argv[0])) {  /* auto-splat: |a,b| yielded one Array */
             const KorbArray *ar = VAL2ARY(argv[0]);
             for (uint32_t i = 0; i < np; i++) bf[1 + i] = i < ar->len ? korb_ary_ptr(ar)[i] : KORB_NIL;
         } else {

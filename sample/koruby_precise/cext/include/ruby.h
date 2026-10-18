@@ -6,6 +6,10 @@
 #ifndef KORUBY_RUBY_H
 #define KORUBY_RUBY_H 1
 
+#ifdef RUBY_EXTCONF_H            /* mkmf's create_header (CRuby's ruby/internal/config.h does the same) */
+# include RUBY_EXTCONF_H
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 #include <stdarg.h>
@@ -901,6 +905,8 @@ typedef rb_block_call_func *rb_block_call_func_t;
 #define RB_BLOCK_CALL_FUNC_ARGLIST(yielded_arg, callback_arg) \
     VALUE yielded_arg, VALUE callback_arg, int argc, const VALUE *argv, VALUE blockarg
 VALUE rb_block_call(VALUE obj, ID mid, int argc, const VALUE *argv, rb_block_call_func_t bl_proc, VALUE data2);
+VALUE rb_block_call_kw(VALUE obj, ID mid, int argc, const VALUE *argv, rb_block_call_func_t bl_proc, VALUE data2, int kw_splat);
+VALUE rb_yield_block(VALUE yielded_arg, VALUE callback_arg, int argc, const VALUE *argv, VALUE blockarg);
 VALUE rb_proc_new(rb_block_call_func_t func, VALUE val);
 VALUE rb_proc_call(VALUE proc, VALUE args);
 VALUE rb_proc_call_with_block(VALUE proc, int argc, const VALUE *argv, VALUE passed_proc);

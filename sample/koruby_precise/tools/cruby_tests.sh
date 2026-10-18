@@ -8,14 +8,22 @@ KO=$(cd "$(dirname "$0")/.." && pwd)/koruby_precise
 SRC=${CRUBY_SRC:-$HOME/ruby/src/master}
 CR=${CRUBY:-$HOME/ruby/install/master/bin/ruby}
 mkdir -p "$OUT"
+# The C extensions under ext/-test-/ that test files require: koruby's built by tools/build_cruby_testext.sh
+# (KO_TESTEXT, skipped when absent), CRuby's from its build tree (only -test-, linked into OUT so nothing
+# else of .ext shadows the installed ruby's own extensions).
+KO_TESTEXT=${KO_TESTEXT:-$HOME/ruby/var/kz/testext/lib}
+KO_INC=""; [ -d "$KO_TESTEXT/-test-" ] && KO_INC="-I $KO_TESTEXT"
+CR_INC=""
+crext=$(ls -d "$SRC"/.ext/*/-test- 2>/dev/null | head -1)
+if [ -n "$crext" ]; then mkdir -p "$OUT/.crext"; ln -sfn "$crext" "$OUT/.crext/-test-"; CR_INC="-I $OUT/.crext"; fi
 one() {
   local f=$1 b; b=$(basename "$f" .rb)
   for k in ko cr; do
-    local r=$KO; [ $k = cr ] && r=$CR
-    (cd "$SRC" && timeout -s KILL 300 "$r" -I tool/lib -I test/lib tool/test/runner.rb "$f" > "$OUT/$b.$k" 2>&1); echo "rc=$?" >> "$OUT/$b.$k"
+    local r=$KO inc=$KO_INC; [ $k = cr ] && { r=$CR; inc=$CR_INC; }
+    (cd "$SRC" && timeout -s KILL 300 "$r" $inc -I tool/lib -I test/lib tool/test/runner.rb "$f" > "$OUT/$b.$k" 2>&1); echo "rc=$?" >> "$OUT/$b.$k"
   done
 }
-export -f one; export OUT KO SRC CR
+export -f one; export OUT KO SRC CR KO_INC CR_INC
 ls "$SRC"/test/"$DIR"/test_*.rb | sed "s|$SRC/||" | xargs -P "$J" -I{} bash -c 'one {}'
 for f in "$OUT"/*.ko; do
   b=$(basename "$f" .ko)
