@@ -63,6 +63,7 @@ static const char *korb_progname = "ruby";
 
 /* --enable=NAME / --disable-NAME.  CRuby matches NAME as a prefix of a known
  * feature and treats '-' and '_' alike, so `--enable=gem` reaches `gems`. */
+#define KORUBY_COPYRIGHT_YEAR 2026   /* RUBY_RELEASE_YEAR of the CRuby it follows */
 static bool koruby_fsl_given;   /* --enable/--disable named frozen_string_literal (or all): the cli's then beats RUBYOPT's */
 static void
 koruby_apply_feature(const char *const name, const bool on)
@@ -279,7 +280,10 @@ koruby_apply_flag(const char *a, const char *next_arg,
         koruby_apply_feature(feat, on);
         return took;
     }
-    if (strcmp(a, "--copyright") == 0) return 1;
+    if (strcmp(a, "--copyright") == 0) {                  /* CRuby's ruby_show_copyright: the line, then exit */
+        printf("ruby - Copyright (C) 1993-%d Yukihiro Matsumoto\n", KORUBY_COPYRIGHT_YEAR);
+        exit(0);
+    }
     if (strncmp(a, "--parser=", 9) == 0) return 1;        /* prism is the only parser here (parse.y is accepted too) */
     if (strcmp(a, "-\r") == 0) return 1;                  /* a lone CR (a DOS shebang line): ignored, as CRuby */
     return 0;

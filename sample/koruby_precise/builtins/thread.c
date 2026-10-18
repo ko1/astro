@@ -921,6 +921,9 @@ korb_thread_init_body(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
         return korb_raise_thread_error(c, slots, "already initialized thread");
     if (UNLIKELY(block == NULL))
         return korb_raise_thread_error(c, slots, "must be called with a block");
+    { const korb_value g = c->vm->cur_thread ? c->vm->cur_thread->tgroup : KORB_NIL;   /* the creator's group (CRuby) */
+      if (UNLIKELY(AROH_IS_GC_OBJECT(g) && (((const AroObjectHeader *)(uintptr_t)g)->flags & KORB_FL_FROZEN)))
+          return korb_raise_thread_error(c, slots, "can't start a new thread (frozen ThreadGroup)"); }
     const uint32_t n = KORB_SLICE_LEN(a);
     slots[0] = UNWRAP(korb_ary_new(c, slots, n ? n : 1));   /* args (rooted) */
     { korb_ref ar = KORB_REF_AT(&slots[0]);

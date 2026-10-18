@@ -10,8 +10,10 @@ class ThreadGroup
   def enclose; @enclosed = true; self; end
   def enclosed?; @enclosed ? true : false; end
   def add(thread)
+    raise ThreadError, "can't move to the frozen thread group" if frozen?
     raise ThreadError, "can't move to the enclosed thread group" if @enclosed
     g = thread.group
+    raise ThreadError, "can't move from the frozen thread group" if g&.frozen?
     raise ThreadError, "can't move from the enclosed thread group" if g && g.enclosed?
     thread.send(:__set_group, self)
     self

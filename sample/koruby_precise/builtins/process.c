@@ -1278,8 +1278,8 @@ static RESULT korb_m_kernel_system(CTX *c, korb_value *slots, korb_ref self, kor
     KORB_SPAWN_PLAN plan = {0};
     CHECK(korb_spawn_plan_build(c, slots, a, &plan));
     CHECK(korb_spawn_resolve_child(c, slots, &plan));
-    /* no exec probe here: Kernel#system reports a failure to run as nil, not as
-       an exception (the child's 127 exit below is what surfaces it) */
+    /* a failure to run comes back through the exec-error pipe (cerr), as CRuby's: a 127 exit is
+       just a status (the shell's "not found" is false, `exit 127` too) */
     korb_io_flush_std(c->vm);   /* the child inherits our write buffer: drain it first */
     int cerr = 0, fail_at = 0;
     RESULT intr;
@@ -1292,10 +1292,6 @@ static RESULT korb_m_kernel_system(CTX *c, korb_value *slots, korb_ref self, kor
     CHECK(korb_status_make(c, slots, pid, raw));
     if (cerr != 0) {                                                            /* never ran */
         if (plan.exception) return korb_raise_errno(c, slots, cerr, NULL, korb_spawn_fail_name(&plan, fail_at));
-        return RESULT_OK(KORB_NIL);
-    }
-    if (WIFEXITED(raw) && WEXITSTATUS(raw) == 127) {                             /* exec failed */
-        if (plan.exception) return korb_raise_errno(c, slots, ENOENT, NULL, korb_spawn_file(&plan));
         return RESULT_OK(KORB_NIL);
     }
     if (plan.exception && !(WIFEXITED(raw) && WEXITSTATUS(raw) == 0)) {

@@ -23853,7 +23853,7 @@ korb_bi_rational(CTX *c, korb_value *slots, korb_slice args)
             exc = (ev == KORB_TRUE); n--;
         }
     }
-    if (UNLIKELY(n < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
+    if (UNLIKELY(n < 1 || n > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", n);
     korb_value nv = KORB_SLICE_GET(args, 0);
     if (n == 2 && (KORB_OBJECT_P(nv) || KORB_OBJECT_P(KORB_SLICE_GET(args, 1)))) {
         /* nurat_convert's operand pass: no #to_r → #to_int (failure ignored); a non-Numeric then needs #to_r */
@@ -23866,7 +23866,15 @@ korb_bi_rational(CTX *c, korb_value *slots, korb_slice args)
                 const RESULT tr = korb_send(c, slots + 3, to_int, 0, 0);
                 if (tr.state == KORB_NORMAL && KORB_INTEGER_P(tr.value)) slots[i] = tr.value;
             }
-            if (!KORB_OBJECT_P(slots[i]) || korb_obj_is_numeric(c, slots[i])) continue;
+            if (!KORB_OBJECT_P(slots[i])) continue;
+            if (korb_obj_is_numeric(c, slots[i])) {          /* a Numeric: its #to_r if it works, then the division (Bug #16518) */
+                if (korb_responds_to(c, slots[i], to_r)) {
+                    slots[2] = slots[i];
+                    const RESULT nr = korb_send(c, slots + 3, to_r, 0, 0);
+                    if (nr.state == KORB_NORMAL && KORB_RATIONAL_P(nr.value)) slots[i] = nr.value;
+                }
+                continue;
+            }
             if (!korb_responds_to(c, slots[i], to_r)) { slots[i] = KORB_NIL; continue; }   /* "not an integer" below */
             const char *const nm = korb_coerce_name(c, slots[i]);
             slots[2] = slots[i];
@@ -24146,8 +24154,7 @@ korb_bi_complex(CTX *c, korb_value *slots, korb_slice args)
             exc = (ev == KORB_TRUE); n--;
         }
     }
-    if (UNLIKELY(n < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
-    if (UNLIKELY(n > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", n);
+    if (UNLIKELY(n < 1 || n > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", n);
     korb_value re = KORB_SLICE_GET(args, 0);
     korb_value im = (n >= 2) ? KORB_SLICE_GET(args, 1) : LONG2FIX(0);
     /* nil in either position is rejected before anything else (CRuby) */
