@@ -8523,6 +8523,15 @@ korb_call_ret_cold(CTX *c, RESULT r, korb_value flink, uint32_t mid, korb_value 
  * node.h as an always_inline so it folds into the code_store SDs too (node_call
  * inlines its own fast path). */
 
+/* rb_check_inheritable's "(given an instance of X)": nil / true / false are named by their class too */
+static const char *
+korb_super_desc(CTX *c, korb_value *slots, korb_value v, char *buf, size_t bsz)
+{
+    if (v == KORB_NIL)   return "an instance of NilClass";
+    if (v == KORB_TRUE)  return "an instance of TrueClass";
+    if (v == KORB_FALSE) return "an instance of FalseClass";
+    return korb_recv_desc(c, slots, v, buf, bsz);
+}
 static bool korb_autoload_busy_self(const struct korb_vm *vm, korb_value owner, uint32_t name);   /* fwd (builtins/set.c) */
 RESULT
 korb_class_body(CTX *c, korb_value *slots, uint32_t name_sym, NODE *body_entry, korb_value superclass, int flags, korb_value enclosing,
@@ -8539,7 +8548,7 @@ korb_class_body(CTX *c, korb_value *slots, uint32_t name_sym, NODE *body_entry, 
         { char rdb[224];
           if (KORB_CLASS_P(superclass) && VAL2CLASS(superclass)->is_module)   /* CRuby names the CLASS of the value */
               return korb_raise(c, slots, KORB_E_TYPE, caller_line, "superclass must be an instance of Class (given an instance of Module)");
-          return korb_raise(c, slots, KORB_E_TYPE, caller_line, "superclass must be an instance of Class (given %s)", korb_recv_desc(c, slots + 1, superclass, rdb, sizeof rdb)); }
+          return korb_raise(c, slots, KORB_E_TYPE, caller_line, "superclass must be an instance of Class (given %s)", korb_super_desc(c, slots + 1, superclass, rdb, sizeof rdb)); }
     if (UNLIKELY(superclass != KORB_NIL && VAL2CLASS(superclass)->uninit))
         return korb_raise(c, slots, KORB_E_TYPE, caller_line, "can't inherit uninitialized class");
     const bool super_given = (superclass != KORB_NIL);   /* `class C < X` vs plain `class C` */
@@ -16734,7 +16743,9 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                 { char rdb[224];   /* a Module or a metaclass is not a valid superclass */
                   if (KORB_CLASS_P(slots[0]) && VAL2CLASS(slots[0])->is_module)   /* CRuby names the CLASS of the value */
                       return korb_raise(c, slots, KORB_E_TYPE, line, "superclass must be an instance of Class (given an instance of Module)");
-                  return korb_raise(c, slots, KORB_E_TYPE, line, "superclass must be an instance of Class (given %s)", korb_recv_desc(c, slots + 1, slots[0], rdb, sizeof rdb)); }
+                  if (KORB_CLASS_P(slots[0]))                                    /* a metaclass (rb_check_inheritable) */
+                      return korb_raise(c, slots, KORB_E_TYPE, line, "can't make subclass of singleton class");
+                  return korb_raise(c, slots, KORB_E_TYPE, line, "superclass must be an instance of Class (given %s)", korb_super_desc(c, slots + 1, slots[0], rdb, sizeof rdb)); }
             /* Only Class is un-subclassable.  `Class.new(Module)` IS legal — its
              * instances are Modules (rspec-mocks builds its prepended module
              * that way), the same shape the literal `class X < Module` takes. */

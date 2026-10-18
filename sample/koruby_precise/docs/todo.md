@@ -110,6 +110,12 @@
   stop_exc を覚えて新しい例外の cause にする）、next した後の Enumerator#dup が TypeError にならない、
   `(0..10).each_cons(2).inspect` が値の Array を見せる（C の enumerator は元の Range を覚えていない）、
   Hash から作った Enumerator の size、chain の each に lambda を渡したときの lambda?。
+- private の判定が実行時の値比べ（recv == self）: `(self).priv` や `o = self; o.priv` も通る（CRuby は字面が `self.` の
+  呼び出しだけ）。直すには構文上の印を send に持たせる要があり、熱い経路なので保留（test_method の test_visibility）。
+- `Kernel.instance_method(:inspect).bind_call(文字列のサブクラスのインスタンス)` が String#inspect になる（Kernel / String / Array /
+  Hash が同じ C 関数 korb_m_obj_inspect を共有）。CRuby は rb_obj_inspect（ivar があれば `#<C:0x… @a=1>`）。test_object の inspect_complex。
+- `String.clone` で作ったクラスのインスタンスを Marshal すると普通のオブジェクトとして書く（CRuby は 'C' + 文字列）。
+  is_a?(String) が偽なので _dump_val の `when String` を通らない。組み込みの型を見る経路が要る（test_class の cloned_class）。
 - test_regexp の残り（10/18、打ち切り系を除く 143 件中 24F/2E）: マッチキャッシュ（test_cache_opcodes_* と linear_performance が
   指数時間で止まる）、Regexp.timeout 系（打ち切り）、可変長の後読み（astrogre は are の機能として受け付け、CRuby は
   "invalid pattern in look-behind"）、複数文字の大文字小文字畳み込み（/(?i:ss)/ と ſS、/\u00df/i と "ss"）、ISO-8859-1 などの /i、
