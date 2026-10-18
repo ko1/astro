@@ -2690,6 +2690,17 @@ transduce_func_call(struct kp_ctx *tc, const pm_call_node_t *cn)
     return call;
 }
 
+/* `**h` in a call's keyword arguments: it may be empty, and only the args-Array builder drops an empty one */
+static bool
+kp_kwsplat_arg_p(const pm_node_t *const a)
+{
+    if (!PM_NODE_TYPE_P(a, PM_KEYWORD_HASH_NODE)) return false;
+    const pm_keyword_hash_node_t *const kh = (const pm_keyword_hash_node_t *)a;
+    for (size_t i = 0; i < kh->elements.size; i++)
+        if (PM_NODE_TYPE_P(kh->elements.nodes[i], PM_ASSOC_SPLAT_NODE)) return true;
+    return false;
+}
+
 static NODE *
 transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
 {
@@ -2973,7 +2984,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
                                           : alloc_synth_local(tc);
                 bool has_splat = false;
                 for (size_t i = 0; i < argc; i++)
-                    if (PM_NODE_TYPE_P(args->arguments.nodes[i], PM_SPLAT_NODE)) { has_splat = true; break; }
+                    if (PM_NODE_TYPE_P(args->arguments.nodes[i], PM_SPLAT_NODE)) { has_splat = true; break; }   /* (an empty `**h`: the node drops it) */
                 /* CRuby evaluates `&expr` LAST (after the arguments).  Only
                  * materialize that when something here can observe the order —
                  * otherwise keep the cheap shape. */
@@ -3033,7 +3044,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
         {
             bool has_splat = false;
             for (size_t i = 0; i < argc; i++)
-                if (PM_NODE_TYPE_P(args->arguments.nodes[i], PM_SPLAT_NODE)) { has_splat = true; break; }
+                if (PM_NODE_TYPE_P(args->arguments.nodes[i], PM_SPLAT_NODE) || kp_kwsplat_arg_p(args->arguments.nodes[i])) { has_splat = true; break; }
             if (has_splat) {
                 int32_t self_off = -1 - tc->chain - 1;   /* one staged child: the args array */
                 int32_t def_env_off = -tc->chain - 1;    /* caller frame base (tagged |1 at eval) */
@@ -3073,7 +3084,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
     {
         bool has_splat = false;
         for (size_t i = 0; i < argc; i++)
-            if (PM_NODE_TYPE_P(args->arguments.nodes[i], PM_SPLAT_NODE)) { has_splat = true; break; }
+            if (PM_NODE_TYPE_P(args->arguments.nodes[i], PM_SPLAT_NODE) || kp_kwsplat_arg_p(args->arguments.nodes[i])) { has_splat = true; break; }
         if (has_splat) {
             int32_t self_off = -1 - tc->chain - 1;       /* one staged child: the args array */
             NODE *arr;
@@ -3253,7 +3264,8 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
      * else deopt to a real send).  No block, no splat args. */
     if (!cn->block && !sn) {
         if (mid == tc->c->vm->mid_aref && argc == 1 &&
-            kp_no_splat_p(cn->arguments->arguments.nodes, 1)) {
+            kp_no_splat_p(cn->arguments->arguments.nodes, 1) &&
+            !PM_NODE_TYPE_P(cn->arguments->arguments.nodes[0], PM_KEYWORD_HASH_NODE)) {   /* `x[**h]`: the send drops an empty one */
             NODE *recv, *idx;
             WITH_CHAIN(tc, kind_node_aref.slot_count,
                        (recv = transduce(tc, cn->receiver),
@@ -3352,7 +3364,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
                                           : alloc_synth_local(tc);
                 bool has_splat = false;
                 for (size_t i = 0; i < argc; i++)
-                    if (PM_NODE_TYPE_P(cn->arguments->arguments.nodes[i], PM_SPLAT_NODE)) { has_splat = true; break; }
+                    if (PM_NODE_TYPE_P(cn->arguments->arguments.nodes[i], PM_SPLAT_NODE)) { has_splat = true; break; }   /* (an empty `**h`: the node drops it) */
                 /* CRuby evaluates `&expr` LAST (after the receiver and the
                  * arguments).  Only materialize that when something here can
                  * observe the order — otherwise keep the cheap shape. */
@@ -3420,7 +3432,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         {
             bool has_splat = false;
             for (size_t i = 0; i < argc; i++)
-                if (PM_NODE_TYPE_P(cn->arguments->arguments.nodes[i], PM_SPLAT_NODE)) { has_splat = true; break; }
+                if (PM_NODE_TYPE_P(cn->arguments->arguments.nodes[i], PM_SPLAT_NODE) || kp_kwsplat_arg_p(cn->arguments->arguments.nodes[i])) { has_splat = true; break; }
             if (has_splat) {
                 int32_t self_off = -tc->chain - 3;       /* caller self (base[-1]), 2 staged children */
                 int32_t def_env_off = -tc->chain - 2;    /* caller frame base (tagged |1 at eval) */
@@ -3480,7 +3492,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
     {
         bool has_splat = false;
         for (size_t i = 0; i < argc; i++)
-            if (PM_NODE_TYPE_P(cn->arguments->arguments.nodes[i], PM_SPLAT_NODE)) { has_splat = true; break; }
+            if (PM_NODE_TYPE_P(cn->arguments->arguments.nodes[i], PM_SPLAT_NODE) || kp_kwsplat_arg_p(cn->arguments->arguments.nodes[i])) { has_splat = true; break; }
         if (has_splat) {
             const int32_t sn_tmp = sn ? (int32_t)alloc_synth_local(tc) : -1;
             const int32_t splat_self_off = -tc->chain - 3;   /* caller self (base[-1]), 2 staged children */

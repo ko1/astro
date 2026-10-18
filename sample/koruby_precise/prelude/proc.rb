@@ -6,7 +6,7 @@ class Proc
   # keyrest, or a post argument after the *rest.
   def ruby2_keywords
     if __set_ruby2_keywords(self) == 2        # the shape check is C (see Module#ruby2_keywords)
-      warn "Skipping set of ruby2_keywords flag for proc (proc accepts keywords or proc does not accept argument splat)"
+      warn "Skipping set of ruby2_keywords flag for proc (proc accepts keywords or post arguments or proc does not accept argument splat)", uplevel: 1
     end
     self
   end

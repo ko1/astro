@@ -9280,17 +9280,18 @@ korb_dm_call_check(CTX *const c, korb_value *const slots, const NODE *const iseq
     if (iseq == NULL || iseq == KORB_BLK_CPROC || iseq->head.kind != &kind_node_entry) return RESULT_OK(KORB_NIL);
     if (UNLIKELY(has_block) && korb_pi_no_block(iseq->u.node_entry.param_info))
         return korb_raise(c, slots, KORB_E_ARGUMENT, line, "no block accepted");
-    if (iseq->u.node_entry.kw_info != NULL) return RESULT_OK(KORB_NIL);
+    /* with keywords the keyword Hash (marked at the call site) is not a positional */
+    const uint32_t npos = (iseq->u.node_entry.kw_info != NULL && argc >= 1 && korb_kwargs_hash_p(slots[-1])) ? argc - 1 : argc;
     const uint32_t pc = iseq->u.node_entry.params_cnt;
     const bool has_rest = iseq->u.node_entry.rest_slot >= 0 || iseq->u.node_entry.rest_slot == -2;   /* -2: anonymous `*` */
     const bool variable = (iseq->u.node_entry.opt_defaults != NULL) || has_rest;
     const uint32_t req = variable ? iseq->u.node_entry.req_cnt : pc;
-    if (UNLIKELY(argc < req || (!has_rest && argc > pc))) {
+    if (UNLIKELY(npos < req || (!has_rest && npos > pc))) {
         char exp[32];
         if (has_rest)       snprintf(exp, sizeof exp, "%u+", req);
         else if (req == pc) snprintf(exp, sizeof exp, "%u", req);
         else                snprintf(exp, sizeof exp, "%u..%u", req, pc);
-        return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected %s)", argc, exp);
+        return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected %s)", npos, exp);
     }
     return RESULT_OK(KORB_NIL);
 }
@@ -13269,7 +13270,7 @@ korb_r2k_shape_ok(const struct korb_method *const m)
  * prelude asked the target module for #method_defined? / #instance_method, and a
  * partial double stubbing those (rspec-mocks does) saw those calls.
  * 0 = no such method (NameError), 1 = flagged, 2 = shape cannot carry it (warn),
- * 3 = the name is neither a Symbol nor a String (TypeError). */
+ * 3 = the name is neither a Symbol nor a String (TypeError), 4 = defined in another module (warn). */
 static RESULT
 korb_bi_set_ruby2_keywords(CTX *c, korb_value *slots, korb_slice args)
 {
@@ -13294,8 +13295,13 @@ korb_bi_set_ruby2_keywords(CTX *c, korb_value *slots, korb_slice args)
     else                         return RESULT_OK(LONG2FIX(3));   /* not a Symbol nor a String */
     korb_value def = KORB_NIL;
     struct korb_method *m = korb_class_find_method(tgt, mid, &def);
-    if (m == NULL && tgt == korb_builtin_class_obj(c->vm, KORB_C_OBJECT)) m = (struct korb_method *)(uintptr_t)korb_toplevel_def(c->vm, mid);   /* a top-level def (main.ruby2_keywords); entries are mutable */
+    bool foreign = m != NULL && KORB_CLASS_P(def) && def != tgt;    /* found in an ancestor (CRuby: owner != module) */
+    if (m == NULL) {                                                  /* a top-level def (main.ruby2_keywords); entries are mutable */
+        m = (struct korb_method *)(uintptr_t)korb_toplevel_def(c->vm, mid);
+        foreign = m != NULL && tgt != korb_builtin_class_obj(c->vm, KORB_C_OBJECT);
+    }
     if (m == NULL || m->kind == KORB_METHOD_UNDEF) return RESULT_OK(LONG2FIX(0));
+    if (foreign) return RESULT_OK(LONG2FIX(4));
     if (!korb_r2k_shape_ok(m)) return RESULT_OK(LONG2FIX(2));
     m->ruby2_kw = 1;
     if (KORB_PROC_P(m->dm_proc)) {        /* define_method body: the flag belongs to its ISEQ */

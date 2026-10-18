@@ -311,7 +311,8 @@ class Module
       when 0 then raise NameError.new("undefined method '#{n}' for class '#{self}'", n)
       when 3 then raise TypeError, "#{n.inspect} is not a symbol nor a string"
       when 2 then warn "Skipping set of ruby2_keywords flag for #{n} (method accepts keywords " \
-                       "or method does not accept argument splat)", uplevel: 1
+                       "or post arguments or method does not accept argument splat)", uplevel: 1
+      when 4 then warn "Skipping set of ruby2_keywords flag for #{n} (can only set in method defining module)", uplevel: 1
       end
     end
     nil
