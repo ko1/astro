@@ -1730,7 +1730,7 @@ static RESULT korb_m_str_undump(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (!out) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "out of memory");
     if (s->len < 1 || korb_str_ptr(s)[0] != '"')
         UNDUMP_FAIL("invalid dumped string; not wrapped with '\"' nor '\"...\".force_encoding(\"...\")' form");
-    uint32_t olen = 0, i = 1; bool closed = false;
+    uint32_t olen = 0, i = 1; bool closed = false, seen_u = false, seen_bin = false;   /* \u / a non-ASCII \x seen */
     #define KORB_HEXV(x) ((x) >= '0' && (x) <= '9' ? (x) - '0' : (x) >= 'A' && (x) <= 'F' ? (x) - 'A' + 10 : (x) >= 'a' && (x) <= 'f' ? (x) - 'a' + 10 : -1)
     while (i < s->len) {
         const int ch = (unsigned char)korb_str_ptr(s)[i];
@@ -1747,33 +1747,43 @@ static RESULT korb_m_str_undump(CTX *c, korb_value *slots, korb_ref self, korb_s
             case 'f': out[olen++] = 12;   break;   case 'e': out[olen++] = 27;   break;
             case '"': out[olen++] = '"';  break;   case '\\': out[olen++] = '\\'; break;
             case '#': out[olen++] = '#';  break;
-            case 'x': {                            /* \xHH (1-2 hex digits, at least one) */
+            case 'x': {                            /* \xHH: exactly two hex digits */
                 const int hi = i < s->len ? KORB_HEXV((unsigned char)korb_str_ptr(s)[i]) : -1;
-                if (hi < 0) UNDUMP_FAIL("invalid hex escape");
-                i++;
-                int v = hi;
-                const int lo = i < s->len ? KORB_HEXV((unsigned char)korb_str_ptr(s)[i]) : -1;
-                if (lo >= 0) { v = v * 16 + lo; i++; }
-                else if (i < s->len && isalnum((unsigned char)korb_str_ptr(s)[i]))
-                    UNDUMP_FAIL("invalid hex escape");          /* \x3y */
+                const int lo = i + 1 < s->len ? KORB_HEXV((unsigned char)korb_str_ptr(s)[i + 1]) : -1;
+                if (hi < 0 || lo < 0) UNDUMP_FAIL("invalid hex escape");
+                i += 2;
+                const int v = hi * 16 + lo;
+                if (v >= 0x80) { if (seen_u) UNDUMP_FAIL("hex escape and Unicode escape are mixed"); seen_bin = true; }
                 out[olen++] = (unsigned char)v; break;
             }
-            case 'u': {                            /* \uHHHH or \u{HHHH ...} → UTF-8 */
-                uint32_t cp = 0; bool brace = (i < s->len && korb_str_ptr(s)[i] == '{');
+            case 'u': {                            /* \uHHHH or \u{H.. H..} (blank-separated) → UTF-8; the result is UTF-8 */
+                if (seen_bin) UNDUMP_FAIL("hex escape and Unicode escape are mixed");
+                seen_u = true;
+                if (i >= s->len) UNDUMP_FAIL("invalid Unicode escape");
+                const bool brace = korb_str_ptr(s)[i] == '{';
                 if (brace) i++;
-                int nd = 0; while (i < s->len) { const int hv = KORB_HEXV((unsigned char)korb_str_ptr(s)[i]); if (hv < 0) break; cp = cp * 16 + (uint32_t)hv; i++; nd++; if (!brace && nd == 4) break; }
-                if (brace) {
-                    if (nd == 0 || i >= s->len || korb_str_ptr(s)[i] != '}')
-                        UNDUMP_FAIL("invalid Unicode escape");
-                    i++;
-                } else if (nd != 4) {
-                    UNDUMP_FAIL("invalid Unicode escape");
+                for (;;) {
+                    if (brace) {
+                        if (i >= s->len) UNDUMP_FAIL("unterminated Unicode escape");
+                        const char bc = korb_str_ptr(s)[i];
+                        if (bc == '}') { i++; break; }
+                        if (bc == ' ' || bc == '\t' || bc == '\n' || bc == '\v' || bc == '\f' || bc == '\r') { i++; continue; }
+                    }
+                    uint32_t cp = 0; int nd = 0;
+                    while (i < s->len && nd < (brace ? 7 : 4)) {
+                        const int hv = KORB_HEXV((unsigned char)korb_str_ptr(s)[i]);
+                        if (hv < 0) break;
+                        cp = cp * 16 + (uint32_t)hv; i++; nd++;
+                    }
+                    if (brace ? (nd == 0 || nd > 6) : nd != 4) UNDUMP_FAIL("invalid Unicode escape");
+                    if (cp > 0x10FFFF) UNDUMP_FAIL("invalid Unicode codepoint (too large)");
+                    if (cp >= 0xD800 && cp <= 0xDFFF) UNDUMP_FAIL("invalid Unicode codepoint");
+                    if (cp < 0x80) out[olen++] = (unsigned char)cp;
+                    else if (cp < 0x800) { out[olen++] = (unsigned char)(0xC0 | (cp >> 6)); out[olen++] = (unsigned char)(0x80 | (cp & 0x3F)); }
+                    else if (cp < 0x10000) { out[olen++] = (unsigned char)(0xE0 | (cp >> 12)); out[olen++] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F)); out[olen++] = (unsigned char)(0x80 | (cp & 0x3F)); }
+                    else { out[olen++] = (unsigned char)(0xF0 | (cp >> 18)); out[olen++] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F)); out[olen++] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F)); out[olen++] = (unsigned char)(0x80 | (cp & 0x3F)); }
+                    if (!brace) break;
                 }
-                if (cp > 0x10FFFF) UNDUMP_FAIL("invalid Unicode codepoint");
-                if (cp < 0x80) out[olen++] = (unsigned char)cp;
-                else if (cp < 0x800) { out[olen++] = (unsigned char)(0xC0 | (cp >> 6)); out[olen++] = (unsigned char)(0x80 | (cp & 0x3F)); }
-                else if (cp < 0x10000) { out[olen++] = (unsigned char)(0xE0 | (cp >> 12)); out[olen++] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F)); out[olen++] = (unsigned char)(0x80 | (cp & 0x3F)); }
-                else { out[olen++] = (unsigned char)(0xF0 | (cp >> 18)); out[olen++] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F)); out[olen++] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F)); out[olen++] = (unsigned char)(0x80 | (cp & 0x3F)); }
                 break;
             }
             default: out[olen++] = '\\'; out[olen++] = (unsigned char)e; break;   /* not one #dump makes (\s, \0, \c): kept as written (CRuby) */
@@ -1781,8 +1791,10 @@ static RESULT korb_m_str_undump(CTX *c, korb_value *slots, korb_ref self, korb_s
     }
     #undef KORB_HEXV
     if (!closed) UNDUMP_FAIL("unterminated dumped string");
+    if (seen_u) enc = KORB_ENC_UTF8;
     if (i < s->len) {                                           /* only a `.force_encoding("NAME")` suffix may follow */
         static const char pre[] = ".force_encoding(\"";
+        if (seen_u) UNDUMP_FAIL("dumped string contained Unicode escape but used force_encoding");
         if (s->len - i > 4 && memcmp(korb_str_ptr(s) + i, ".dup", 4) == 0) i += 4;   /* 4.1 dumps `.dup.force_encoding` */
         const char *const rest = korb_str_ptr(s) + i;
         const uint32_t rlen = s->len - i;

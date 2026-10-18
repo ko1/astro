@@ -2716,6 +2716,23 @@ class RubyVM   # a Class in CRuby (`RubyVM.new` is undefined)
       new_iseq__(src, file, path || file, line)
     end
     def self.new(...) = compile(...)
+    # CRuby's compiler knobs.  koruby has no bytecode compiler, so they are only remembered (tests save and restore them).
+    COMPILE_OPTION_KEYS__ = %i[inline_const_cache peephole_optimization tailcall_optimization specialized_instruction
+                               operands_unification instructions_unification debug_frozen_string_literal coverage_enabled].freeze
+    COMPILE_OPTION_DEFAULT__ = { inline_const_cache: true, peephole_optimization: true, tailcall_optimization: false,
+                                 specialized_instruction: true, operands_unification: true, instructions_unification: false,
+                                 debug_frozen_string_literal: false, coverage_enabled: true, debug_level: 0, frozen_string_literal: nil }.freeze
+    def self.compile_option = (@compile_option__ ||= COMPILE_OPTION_DEFAULT__.dup).dup
+    def self.compile_option=(opt)
+      cur = (@compile_option__ ||= COMPILE_OPTION_DEFAULT__.dup)
+      case opt
+      when Hash then opt.each { |k, v| cur[k.to_sym] = v if cur.key?(k.to_sym) }
+      when true, false then COMPILE_OPTION_KEYS__.each { |k| cur[k] = opt }
+      when nil then @compile_option__ = COMPILE_OPTION_DEFAULT__.dup
+      else raise TypeError, "Compile option must be Hash/true/false/nil"
+      end
+      opt
+    end
     def self.compile_file(path, _options = nil)
       compile(File.read(path), path, File.expand_path(path), 1)
     end

@@ -314,10 +314,9 @@ NODE_DEF @noinline
 node_deprecated_gvar_warn(CTX *c, NODE *n, korb_value *slots, const char *name, korb_value val@child)
 {
     (void)n;
-    /* Gated on Warning[:deprecated] ALONE — CRuby's category flag is sticky and
-     * independent of $VERBOSE (mspec's `complain` matcher sets $VERBOSE=false
-     * while still expecting deprecation warnings). */
-    if (val != KORB_NIL) {
+    /* Gated on Warning[:deprecated] and a non-nil $VERBOSE — false still warns
+     * (mspec's `complain` matcher sets $VERBOSE=false and expects them). */
+    if (val != KORB_NIL && korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) != KORB_NIL) {   /* -W0: none */
         slots[0] = val;                               /* park: the Warning[] dispatch and the warning itself
                                                        * run Ruby ($stderr can be a mock), so `val` cannot
                                                        * stay a C local across them */

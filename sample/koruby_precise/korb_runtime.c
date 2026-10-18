@@ -23422,18 +23422,19 @@ void korb_warn_ignore_verbose(CTX *c, korb_value *slots, const char *fmt, ...) {
     if (ml < 0) return;
     korb_warn_emit(c, slots, msg, (size_t)(ml < (int)sizeof msg ? ml : (int)sizeof msg - 1));
 }
-/* rb_warn_deprecated: gated on Warning[:deprecated] ALONE (the category flag is
- * independent of $VERBOSE — mspec's `complain` sets $VERBOSE=false and still
- * expects deprecation warnings). */
+/* rb_warn_deprecated: gated on Warning[:deprecated] and a non-nil $VERBOSE (false still warns —
+ * mspec's `complain` sets $VERBOSE=false and expects deprecation warnings). */
 void korb_warn_deprecated(CTX *c, korb_value *slots, const char *msg) {
     /* Chilled-literal mutation reaches this once per object, so keep the name
      * lookups out of it — only the Warning[] dispatch itself remains. */
-    static uint32_t id_warning, id_dep, id_aref;
+    static uint32_t id_warning, id_dep, id_aref, id_verbose;
     if (UNLIKELY(id_warning == 0)) {
+        id_verbose = korb_intern_lit(c->vm, "$VERBOSE", 8);
         id_warning = korb_intern_lit(c->vm, "Warning", 7);
         id_dep     = korb_intern_lit(c->vm, "deprecated", 10);
         id_aref    = korb_intern_lit(c->vm, "[]", 2);
     }
+    if (korb_const_get(c->vm, id_verbose) == KORB_NIL) return;   /* -W0: none (deprecation_warning_enabled) */
     slots[0] = korb_const_get(c->vm, id_warning);
     if (!KORB_CLASS_P(slots[0])) return;
     /* Read Warning::CATEGORIES__ directly: Warning[] is a Ruby method with two
