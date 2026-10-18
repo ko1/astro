@@ -348,3 +348,7 @@ end
 class MatchData
   alias_method :deconstruct, :captures
 end
+
+# CRuby's are C: Refinement#import_methods refuses them
+__korb_mark_native(Enumerable)
+__korb_mark_native(Comparable)

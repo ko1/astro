@@ -1070,6 +1070,7 @@ bake_cvar_set(struct kp_ctx *tc, uint32_t name, NODE *val)
     NODE *n = ALLOC_node_cvar_set(-1 - tc->chain, -4 - tc->chain, name, val, kp_cur_line(tc));
     bake_add(tc, &n->u.node_cvar_set.self_off);
     bake_add(tc, &n->u.node_cvar_set.dc_off);
+    korb_reg_srcloc(tc->c->vm, n, korb_intern(tc->c->vm, tc->fname, (uint32_t)strlen(tc->fname)), kp_cur_line(tc));   /* the refine-block warning */
     return n;
 }
 

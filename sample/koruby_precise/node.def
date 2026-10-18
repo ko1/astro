@@ -4532,7 +4532,9 @@ node_cvar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, int32_t dc_o
     (void)n;
     korb_value self = slots[self_off];
     if (UNLIKELY(((uintptr_t)slots[dc_off] & 7u) == KORB_FID_BLOCK)) {
-        slots[0] = val;                                   /* park: no GC below, but keep the operand rooted */
+        slots[0] = val;                                   /* park: the warning below runs Ruby */
+        if (UNLIKELY(c->def_definee != KORB_NIL)) korb_warn_refine_outer(c, slots + 1, n, line);   /* `@@x = 1` in a refine block */
+        self = slots[self_off];
         const korb_value lc = korb_cvar_block_cref(c, KORB_FBASE_AT(slots, dc_off));
         if (KORB_CLASS_P(lc)) self = lc;
         val = slots[0];

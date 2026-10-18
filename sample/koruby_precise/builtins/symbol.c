@@ -1108,7 +1108,9 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
      * (m->owner), but super has to start from the original module. */
     const korb_value cur_owner = (km != NULL && km->owner != KORB_NIL) ? km->owner : m->owner;
     if (!KORB_CLASS_P(cur_owner)) return RESULT_OK(KORB_NIL);
-    const korb_value start = m->unbound ? m->recv : korb_dispatch_class(c, m->recv);
+    korb_value start = m->unbound ? m->recv : korb_dispatch_class(c, m->recv);
+    { const korb_value st = korb_refinement_target(c->vm, start);   /* instance_method under `using`: the refined class's chain */
+      if (KORB_CLASS_P(st)) start = st; }
     /* CRuby searches for the ORIGINAL name: an alias's super is what the
      * aliased definition's own super was, not what shadows the alias name. */
     const uint32_t mid = (km != NULL && km->orig_mid != 0) ? km->orig_mid : m->mid;
@@ -1129,7 +1131,11 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
     }
     int di = -1;
     for (int i = 0; i < n; i++) if (mro[i] == cur_owner) { di = i; break; }
-    if (di < 0) return RESULT_OK(KORB_NIL);
+    {   const korb_value tgt = di < 0 ? korb_refinement_target(c->vm, cur_owner) : KORB_NIL;
+        if (KORB_CLASS_P(tgt))                                      /* a refinement's super: the refined class's own, then up */
+            for (int i = 0; i < n; i++) if (mro[i] == tgt) { di = i - 1; break; }
+        if (di < 0 && !(KORB_CLASS_P(tgt) && n > 0 && mro[0] == tgt)) return RESULT_OK(KORB_NIL);
+    }
     if (mid != m->mid)                                              /* alias: descend past the original definition first */
         for (int i = di + 1; i < n; i++)
             if (KORB_CLASS_P(mro[i]) && korb_class_owns_method(VAL2CLASS(mro[i]), mid, km)) { di = i; break; }
@@ -1255,6 +1261,11 @@ static RESULT korb_m_class_instance_method(CTX *c, korb_value *slots, korb_ref s
     uint32_t mid;                                        /* Symbol/String, or #to_str-coercible */
     { RESULT r = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, 0), &mid); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
     const korb_value cls = KORB_REF_GET(self);
+    if (UNLIKELY(c->vm->refinements_active) && KORB_CLASS_P(cls)) {   /* an active refinement wins over the class's own */
+        korb_value rdef = KORB_NIL;
+        const struct korb_method *const rm = korb_refined_find(c, cls, mid, &rdef);
+        if (rm != NULL && rm->kind != KORB_METHOD_UNDEF && KORB_CLASS_P(rdef)) return korb_unbound_new(c, slots, rdef, mid);
+    }
     if (UNLIKELY(!KORB_CLASS_P(cls) || korb_class_find_method(cls, mid, NULL) == NULL)) {
         /* subsystems registered after boot can still land Kernel-level methods on
          * Object (korb_relocate_object_methods runs once); look there too. */
@@ -1284,7 +1295,8 @@ static RESULT korb_m_class_instance_method(CTX *c, korb_value *slots, korb_ref s
          * UnboundMethod's #owner is the refinement (docs/refinements.md) */
         if (UNLIKELY(c->vm->refinements_active) && KORB_CLASS_P(cls)) {
             korb_value rdef = KORB_NIL;
-            if (korb_refined_find(c, cls, mid, &rdef) != NULL && KORB_CLASS_P(rdef))
+            const struct korb_method *const rm = korb_refined_find(c, cls, mid, &rdef);
+            if (rm != NULL && rm->kind != KORB_METHOD_UNDEF && KORB_CLASS_P(rdef))
                 return korb_unbound_new(c, slots, rdef, mid);
         }
         char cnm[256]; korb_class_desc_into(c, cls, cnm, sizeof cnm);
@@ -1351,8 +1363,12 @@ static bool korb_meth_bind_ok(CTX *c, korb_value *slots, uint32_t mid) {
         if (e != NULL && KORB_CLASS_P(e->owner)) slots[0] = e->owner;
     }
     if (korb_case_eq(c, slots[0], slots[1])) return true;            /* owner === obj  ⇔  obj.is_a?(owner) */
-    if (KORB_CLASS_P(slots[0]) && VAL2CLASS(slots[0])->is_module)
-        return true;                                                 /* a module's method binds to any object (Ruby 3.0+) */
+    if (KORB_CLASS_P(slots[0]) && VAL2CLASS(slots[0])->is_module) {
+        const korb_value tgt = korb_refinement_target(c->vm, slots[0]);   /* a refinement's: an instance of what it refines */
+        if (!KORB_CLASS_P(tgt)) return true;                         /* a module's method binds to any object (Ruby 3.0+) */
+        slots[0] = tgt;
+        return korb_case_eq(c, slots[0], slots[1]);
+    }
     if (KORB_CLASS_P(slots[0]) && VAL2CLASS(slots[0])->is_singleton && KORB_CLASS_P(slots[1])) {
         const RESULT sr = korb_obj_singleton(c, slots + 2, slots[1]);   /* a class method binds to a subclass */
         if (sr.state == KORB_NORMAL) return korb_class_has_ancestor(sr.value, slots[0]);

@@ -4738,12 +4738,22 @@ korb_toplevel_over_kernel(struct korb_vm *const vm, const uint32_t mid, struct k
  * runs.  Entries are immortal, so the raw pointer survives a redefinition or a
  * remove_method.  `owner` doubles as the class #call dispatches from, so a
  * caller that already fixed one (bind, super_method) re-pins from there. */
+static struct korb_method *korb_refined_find(CTX *c, korb_value klass, uint32_t mid, korb_value *out_def);   /* fwd */
 static void korb_meth_pin(CTX *const c, const korb_value mv) {
     KorbMethod *const m = VAL2METH(mv);
     if (m->missing) return;                      /* lives behind method_missing */
     const korb_value from = (m->owner != KORB_NIL) ? m->owner
                      : (m->unbound ? m->recv : korb_dispatch_class(c, m->recv));
     korb_value def = KORB_NIL;
+    if (UNLIKELY(c->vm->refinements_active) && m->owner == KORB_NIL && !m->unbound && KORB_CLASS_P(from)) {
+        struct korb_method *const rm = korb_refined_find(c, from, m->mid, &def);   /* `obj.method(:m)` under `using` */
+        if (rm != NULL && rm->kind != KORB_METHOD_UNDEF && KORB_CLASS_P(def)) {
+            m->entry = rm; rm->pinned = 1;
+            ARO_STORE(c, m, (korb_value *)(uintptr_t)&m->owner, def);
+            return;
+        }
+        def = KORB_NIL;
+    }
     struct korb_method *const km =
         KORB_CLASS_P(from) ? korb_class_find_method(from, m->mid, &def) : NULL;
     if (km == NULL) {
@@ -7931,8 +7941,13 @@ korb_refined_try(korb_value klass, korb_value target, korb_value refi, uint32_t 
     if (!KORB_CLASS_P(target) || !KORB_CLASS_P(refi)) return NULL;
     if (!korb_class_has_ancestor(klass, target)) return NULL;
     korb_value rdef = KORB_NIL;
-    struct korb_method *const m = korb_class_find_method(refi, mid, &rdef);
-    if (m == NULL) return NULL;
+    struct korb_method *m = korb_class_find_method(refi, mid, &rdef);
+    if (m == NULL) {                                 /* `undef` in the refine block: the tombstone itself (callers raise) */
+        const KorbClass *const rk = VAL2CLASS(refi);
+        for (uint32_t j = 0; j < rk->method_cnt && m == NULL; j++)
+            if (rk->methods[j]->mid == mid && rk->methods[j]->kind == KORB_METHOD_UNDEF) { m = rk->methods[j]; rdef = refi; }
+        if (m == NULL) return NULL;
+    }
     /* A refinement is spliced in just above the class it refines, so a definition
      * BELOW that class (subclass / singleton / a module included later) wins. */
     korb_value own_def = KORB_NIL;
@@ -9775,7 +9790,9 @@ korb_responds_to(CTX *c, korb_value self, uint32_t mid)
     if (korb_find_method_c(c->vm, start, mid, NULL) != NULL) return true;
     /* a refinement active in the running scope also answers (#respond_to? /
      * #method / #public_method all come through here) */
-    return UNLIKELY(c->vm->refinements_active) && korb_refined_find(c, start, mid, NULL) != NULL;
+    if (LIKELY(!c->vm->refinements_active)) return false;
+    const struct korb_method *const rm = korb_refined_find(c, start, mid, NULL);
+    return rm != NULL && rm->kind != KORB_METHOD_UNDEF;
 }
 /* true when `mod` overrides a Module hook (const_added).  Module's own default
  * answers nil, so firing it would cost a dispatch per constant for nothing. */
@@ -14302,17 +14319,35 @@ korb_invoke_self(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc
  * prologue + send/__send__ probe + mcache hash.  Everything else (main/global via
  * cc, builtin self, CFUNC, method_missing) falls to korb_call_impl; those sites
  * don't fill `ic`. */
+static __attribute__((noinline, cold)) RESULT
+korb_raise_refined_undef(CTX *c, korb_value *slots, korb_value recv, uint32_t mid, uint32_t line)
+{
+    char rd[256];
+    slots[0] = recv;
+    const char *const desc = korb_nomethod_recv_desc(c, slots + 1, slots[0], rd, sizeof rd);
+    return korb_raise(c, slots + 1, KORB_E_NOMETHOD, line, "undefined method '%s' for %s", korb_sym_name(c->vm, mid), desc);
+}
 /* Refinement probe for a receiver dispatch site (recv staged at slots[-argc-1]).
  * Returns true (with *out set) when an active refinement supplies `mid`. */
+static RESULT korb_check_call_vis(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid,
+                                  uint32_t line, korb_value recv, korb_value caller_self, korb_value def_class,
+                                  uint32_t argc, bool *mm_handled, korb_value link);   /* fwd */
 static __attribute__((noinline)) bool
 korb_refined_dispatch(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                       korb_value recv, NODE *block, korb_value *def_env, korb_value *captured_self, RESULT *out,
-                      bool framed)
+                      bool framed, korb_value caller_self)
 {
     if (c->refinements == KORB_NIL) return false;
     korb_value rdef = KORB_NIL;
     struct korb_method *const m = korb_refined_find(c, korb_dispatch_class(c, recv), mid, &rdef);
     if (m == NULL) return false;
+    if (UNLIKELY(m->kind == KORB_METHOD_UNDEF)) { *out = korb_raise_refined_undef(c, slots, recv, mid, line); return true; }
+    if (UNLIKELY(m->visibility != 0 && caller_self != KORB_UNDEF)) {   /* `42.m` of a refined private method */
+        bool mm_handled = false;
+        const korb_value tgt = korb_refinement_target(c->vm, rdef);   /* protected: the caller is_a? the REFINED class */
+        const RESULT vr = korb_check_call_vis(c, slots, m, mid, line, recv, caller_self, KORB_CLASS_P(tgt) ? tgt : rdef, argc, &mm_handled, 0);
+        if (mm_handled || vr.state != KORB_NORMAL) { *out = vr; return true; }
+    }
     *out = korb_dispatch_method(c, slots, m, mid, line, argc, rdef, block, def_env, captured_self, framed);
     return true;
 }
@@ -14325,6 +14360,7 @@ korb_refined_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32
     if (c->refinements == KORB_NIL) return false;
     korb_value rdef = KORB_NIL;
     struct korb_method *const m = korb_refined_find(c, korb_dispatch_class(c, self), mid, &rdef);
+    if (m != NULL && UNLIKELY(m->kind == KORB_METHOD_UNDEF)) { *out = korb_raise_refined_undef(c, slots, self, mid, line); return true; }
     if (m == NULL || m->kind != KORB_METHOD_ISEQ) return false;
     m->is_simple = 0; m->simple_entry = NULL; m->opt_entries = NULL;                       /* the callee needs its own refinement set */
     *out = korb_invoke_method(c, slots, m, argc, line, mid, self, rdef, NULL, NULL, KORB_NIL);
@@ -14731,8 +14767,13 @@ RESULT korb_blockarg_to_proc(CTX *c, korb_value *slots, korb_value *restrict psl
     if (LIKELY(KORB_PROC_P(pv)) || pv == KORB_NIL) return RESULT_OK(pv);
     const uint32_t to_proc = korb_intern_lit(c->vm, "to_proc", 7);
     const char *const pnm = korb_coerce_name(c, pv);   /* interned: outlives the dispatch */
-    if (UNLIKELY(!korb_responds_to_coerce_p(c, slots, &pv, to_proc)))
-        return korb_raise(c, slots, KORB_E_TYPE, line, "no implicit conversion of %s into Proc", pnm);
+    if (UNLIKELY(!korb_responds_to_coerce_p(c, slots, &pv, to_proc))) {
+        /* rb_check_funcall: an own #method_missing (with the default #respond_to_missing?) is asked too */
+        const korb_value k = korb_dispatch_class(c, pv);
+        const struct korb_method *const mm = KORB_CLASS_P(k) ? korb_class_find_method(k, c->vm->mid_method_missing, NULL) : NULL;
+        if (mm == NULL || mm->kind != KORB_METHOD_ISEQ)
+            return korb_raise(c, slots, KORB_E_TYPE, line, "no implicit conversion of %s into Proc", pnm);
+    }
     slots[0] = pv;
     const RESULT r = korb_send_impl(c, slots + 1, to_proc, line, 0, NULL, NULL, NULL);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
@@ -16167,6 +16208,10 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                 const korb_value dcls = korb_dispatch_class(c, self);
                 korb_value mdef = KORB_NIL;
                 const struct korb_method *me = KORB_CLASS_P(dcls) ? korb_class_find_method(dcls, rmid, &mdef) : NULL;
+                if (UNLIKELY(vm->refinements_active) && c->refinements != KORB_NIL && KORB_CLASS_P(dcls)) {
+                    const struct korb_method *const rm = korb_refined_find(c, dcls, rmid, &mdef);   /* a refined private one too */
+                    if (rm != NULL && rm->kind != KORB_METHOD_UNDEF) me = rm;
+                }
                 if (me == NULL && korb_kernel_reachable_p(c, dcls)) me = korb_toplevel_def(vm, rmid);
                 if (me != NULL && me->visibility != 0) {   /* the receiver as a plain call describes it */
                     const uint8_t vis = me->visibility;
@@ -16185,7 +16230,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
 
     if (UNLIKELY(vm->refinements_active) && c->refinements != KORB_NIL) {   /* refined dispatch (also covers send/__send__/public_send, which re-enter here) */
         RESULT rr;
-        if (korb_refined_dispatch(c, slots, mid, line, argc, self, block, def_env, captured_self, &rr, true)) return rr;
+        if (korb_refined_dispatch(c, slots, mid, line, argc, self, block, def_env, captured_self, &rr, true, caller_self)) return rr;
         self = *recv_slot;   /* Defensive, NOT a fix for a live bug: every `return false` inside
                               * korb_refined_dispatch sits BEFORE its only allocating call
                               * (korb_dispatch_method), so today the fall-through path cannot
@@ -16619,6 +16664,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                 c->def_definee = slots[1];
                 slots[2] = slots[1];                        /* CRuby passes the new class/module to the block */
                 RESULT br;
+                korb_flink_hand_on(c, slots - (korb_sword_t)argc - 3);   /* the body links to the .new call site, not an outer `each` */
                 if (def_env == KORB_BLK_FWD && block != KORB_BLK_CPROC) {
                     slots[3] = VAL2PROC(KORB_CSELF_VAL(captured_self))->env;   /* keep ITS closure env, rebind self */
                     br = korb_block_yield(c, slots + 4, block, (korb_value *)(uintptr_t)slots[3], &slots[2], 1, &slots[1]);
@@ -17814,7 +17860,7 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
     if (UNLIKELY(vm->refinements_active) && c->refinements != KORB_NIL) {   /* refined receiver dispatch (only under `using`) */
         RESULT rr;
-        if (korb_refined_dispatch(c, slots, mid, korb_flink_line(flink), argc, recv, NULL, NULL, NULL, &rr, framed)) return rr;
+        if (korb_refined_dispatch(c, slots, mid, korb_flink_line(flink), argc, recv, NULL, NULL, NULL, &rr, framed, caller_self)) return rr;
     }
     /* Receiver → class for the common shapes (plain user instance, fixnum, flonum,
      * plain Array/String/Hash) and the ic check come first: a hot builtin send
@@ -21510,6 +21556,15 @@ korb_warn_const_redef_at(CTX *c, korb_value *slots, uint32_t name_sym, korb_valu
     if (korb_const_get_loc(c->vm, name_sym, slots[0], &fsym, &line))
         korb_warn_at(c, slots + 1, korb_sym_name(c->vm, fsym), line, "previous definition of %s was here", nm);
 }
+/* A constant / class variable written in a refine block is the outer module's (CRuby warns) */
+void korb_warn_refine_outer(CTX *c, korb_value *slots, const struct Node *n, uint32_t line)
+{
+    if (!KORB_CLASS_P(korb_refinement_target(c->vm, c->def_definee))) return;
+    uint32_t wf, wl;
+    if (korb_get_srcloc(c->vm, n, &wf, &wl))
+        korb_warn_at(c, slots, korb_sym_name(c->vm, wf), line ? line : wl, "not defined at the refinement, but at the outer class/module");
+    else korb_warn(c, slots, "not defined at the refinement, but at the outer class/module");
+}
 /* The common tail of a constant assignment at node `n`: warn on reassignment
  * (with the assignment's position), define, record the position for
  * Module#const_source_location, and fire a custom const_added. */
@@ -21538,6 +21593,11 @@ korb_const_assign_at(CTX *c, korb_value *slots, const struct Node *n, uint32_t n
         c->vm->const_vals[idx] = val;                    /* root cell (scanned); no WB needed */
         if (UNLIKELY(c->vm->gvar_traced)) return korb_gvar_trace_fire(c, slots, name_sym, val);
         return RESULT_OK(val);
+    }
+    if (UNLIKELY(!gvar && c->def_definee != KORB_NIL)) {   /* `FOO = 1` in a refine block lands on the outer module */
+        slots[0] = val; slots[1] = ownc;
+        korb_warn_refine_outer(c, slots + 2, n, 0);
+        val = slots[0]; ownc = slots[1];
     }
     if (UNLIKELY(idx != UINT32_MAX) && !gvar)
         { uint32_t wf, wl;                                /* warn with this assignment's position */
@@ -24413,11 +24473,19 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
  * class's own #eval gets only what was written.  self sits in the window header. */
 static RESULT korb_bi_eval(CTX *c, korb_value *slots, korb_slice args);   /* fwd */
 static RESULT korb_binding_at_frame(CTX *c, korb_value *slots, korb_value *fbase, korb_value self, uint32_t bfile, uint32_t bline);   /* fwd */
+static RESULT korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args);   /* fwd */
+static void korb_refine_push(CTX *c);
+static void korb_refine_pop(CTX *c);
 static RESULT korb_bi_eval_b(CTX *c, korb_value *slots, korb_slice args, const bool one) {
     const korb_value self = args.p[-1];
     const korb_value k = korb_dispatch_class(c, self);
     const struct korb_method *const m = KORB_CLASS_P(k) ? korb_class_find_method(k, korb_intern_lit(c->vm, "eval", 4), NULL) : NULL;
-    if (LIKELY(m == NULL || (m->kind == KORB_METHOD_BUILTIN && m->bfn == korb_bi_eval))) return korb_bi_eval(c, slots, args);
+    if (LIKELY(m == NULL || (m->kind == KORB_METHOD_BUILTIN && m->bfn == korb_bi_eval))) {
+        korb_refine_push(c);                          /* the hidden binding: a `using` in the string stays in it */
+        const RESULT r = korb_bi_eval_body(c, slots, args);
+        korb_refine_pop(c);
+        return r;
+    }
     uint32_t n = 0;
     slots[n++] = self;
     slots[n++] = KORB_SLICE_GET(args, 0);
@@ -24429,8 +24497,19 @@ static RESULT korb_bi_eval_b(CTX *c, korb_value *slots, korb_slice args, const b
 }
 static RESULT korb_bi_eval_b1(CTX *c, korb_value *slots, korb_slice args) { return korb_bi_eval_b(c, slots, args, true); }
 static RESULT korb_bi_eval_bn(CTX *c, korb_value *slots, korb_slice args) { return korb_bi_eval_b(c, slots, args, false); }
+/* a `using` inside the evaluated string ends with it (the caller's scope keeps its own set) */
 static RESULT
 korb_bi_eval(CTX *c, korb_value *slots, korb_slice args)
+{
+    if (KORB_SLICE_LEN(args) >= 2 && KORB_BINDING_P(KORB_SLICE_GET(args, 1)))
+        return korb_bi_eval_body(c, slots, args);   /* an explicit Binding shares its scope's set (CRuby) */
+    korb_refine_push(c);
+    const RESULT r = korb_bi_eval_body(c, slots, args);
+    korb_refine_pop(c);
+    return r;
+}
+static RESULT
+korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args)
 {
     if (UNLIKELY(KORB_SLICE_LEN(args) < 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..3)");

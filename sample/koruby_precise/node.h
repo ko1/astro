@@ -947,6 +947,7 @@ void korb_warn_serious(CTX *c, korb_value *slots, uint32_t mid, bool undefining)
 void korb_warn_ignore_verbose(CTX *c, korb_value *slots, const char *fmt, ...);   /* category warnings ($VERBOSE-independent) */
 void korb_warn_deprecated(CTX *c, korb_value *slots, const char *msg);   /* gated on Warning[:deprecated] */
 void korb_warn_at(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *fmt, ...);
+void korb_warn_refine_outer(CTX *c, korb_value *slots, const struct Node *n, uint32_t line);   /* FOO = / @@x = in a refine block */
 void korb_flush_parse_warnings(CTX *c, korb_value *slots);
 void korb_set_proctitle(struct korb_vm *vm, const char *s, size_t n);   /* $0 = */
 RESULT korb_re_validate_pub(CTX *c, korb_value *slots, korb_value src, uint32_t flags);   /* RegexpError for a bad pattern */

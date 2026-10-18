@@ -2514,7 +2514,9 @@ korb_undef_one(CTX *c, korb_value *slots, korb_value cls, uint32_t mid)
         KorbClass *const k = VAL2CLASS(cls);
         KORB_CHECK_FROZEN(c, slots, cls);             /* undef on a frozen class → FrozenError (even for a missing name) */
         korb_value mdef = KORB_NIL;                         /* NameError only when the method exists nowhere (self/ancestors/global/Object/intrinsic) */
-        if (UNLIKELY(korb_class_find_method(cls, mid, &mdef) == NULL && korb_method_lookup(c->vm, mid) == NULL)) {
+        const korb_value rtgt = k->is_module ? korb_class_ivar_get(cls, ID2SYM(korb_intern_lit(c->vm, "@__refine_target", 16))) : KORB_NIL;
+        if (UNLIKELY(korb_class_find_method(cls, mid, &mdef) == NULL && korb_method_lookup(c->vm, mid) == NULL) &&
+            !(KORB_CLASS_P(rtgt) && korb_class_find_method(rtgt, mid, NULL) != NULL)) {   /* a refinement undefs the refined class's */
             const korb_value objc = korb_builtin_class_obj(c->vm, KORB_C_OBJECT);
             const bool on_object = KORB_CLASS_P(objc) && korb_class_find_method(objc, mid, NULL) != NULL;
             const char *const nm = korb_sym_name(c->vm, mid);
@@ -3842,10 +3844,17 @@ static RESULT korb_used_column(CTX *c, korb_value *slots, uint32_t col)
 {
     slots[0] = UNWRAP(korb_ary_new(c, slots + 1, 4));
     korb_ref dst = KORB_REF_AT(&slots[0]);
-    for (uint32_t i = col; ; i += 3) {
+    /* CRuby keeps one chain per refined class, classes in the order first refined, each chain newest first */
+    const uint32_t n = KORB_ARRAY_P(c->refinements) ? VAL2ARY(c->refinements)->len / 3 : 0;
+    for (uint32_t g = 0; g < n; g++)
+    for (uint32_t t = n; t-- > 0; ) {
         const korb_value cur = c->refinements;
-        if (!KORB_ARRAY_P(cur) || i >= VAL2ARY(cur)->len) break;
-        const korb_value v = korb_ary_ptr(VAL2ARY(cur))[i];
+        if (!KORB_ARRAY_P(cur) || 3 * n > VAL2ARY(cur)->len) break;
+        const korb_value *const tr = korb_ary_ptr(VAL2ARY(cur));
+        bool first = true;                           /* g leads its group: no earlier triple has its target */
+        for (uint32_t h = 0; h < g && first; h++) if (tr[3 * h] == tr[3 * g]) first = false;
+        if (!first || tr[3 * t] != tr[3 * g]) continue;
+        const korb_value v = tr[3 * t + col];
         if (v == KORB_NIL) continue;                 /* a late-bound refine-block entry */
         bool seen = false;
         const KorbArray *const d = VAL2ARY(KORB_REF_GET(dst));
