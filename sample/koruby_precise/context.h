@@ -2572,6 +2572,7 @@ struct koruby_option {
     bool skip_to_ruby;   /* -x: ignore everything before the first #!...ruby line */
     bool search_path;    /* -S: look the script up in $RUBYPATH, then $PATH */
     bool syntax_check;   /* -c: parse only, print "Syntax OK" */
+    uint8_t dump_mode;   /* --dump= / -y: parse only — 1 prints the parse tree, 2 nothing (insns / yydebug have no koruby form) */
     const char *field_sep;   /* -Fpattern: $; becomes Regexp.new(pattern); NULL = not given */
     bool rec_sep_given;  /* -0[octal] was given: rec_sep/rec_sep_len are $/ (NULL = nil) */
     const char *rec_sep;
@@ -2579,7 +2580,7 @@ struct koruby_option {
     const char *wcat[8]; /* -W:[no-]category in order ("no-" kept), applied as Warning[cat] = !no after -w */
     uint32_t wcat_cnt;
     bool backtrace_limit_given;  /* --backtrace-limit=N was passed (0 is a valid N) */
-    int32_t backtrace_limit;     /* how many "from" lines an uncaught-exception report may print */
+    long backtrace_limit;        /* how many "from" lines an uncaught-exception report may print */
     const char *kcode;   /* -K<letter>: the default external encoding name, or NULL */
     const char *extenc;  /* -E ext[:int] external encoding name, or NULL */
     const char *intenc;  /* -E's internal encoding name, or NULL */

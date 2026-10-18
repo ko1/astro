@@ -292,6 +292,7 @@ node_gvar_coerce(CTX *c, NODE *n, korb_value *slots, uint32_t kind, korb_value v
 {
     (void)n;
     if (kind == 0) return RESULT_OK(val == KORB_NIL ? KORB_NIL : (KORB_TRUTHY(val) ? KORB_TRUE : KORB_FALSE));
+    if (kind == 3) return RESULT_OK(LONG2FIX(val == KORB_NIL ? 0 : KORB_TRUTHY(val) ? 2 : 1));   /* reading $-W: the level $VERBOSE stands for */
     if (kind == 2) {                                   /* $0 / $PROGRAM_NAME: String or #to_str */
         slots[0] = val;
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);

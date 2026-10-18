@@ -134,6 +134,12 @@ strvec_push_path_list(struct strvec *const sv, const char *const s)
     }
 }
 
+/* CRuby's need_argument: a long option given no value. */
+static __attribute__((noreturn)) void koruby_missing_arg(const char *const name, const int n) {
+    fprintf(stderr, "%s: missing argument for --%.*s (RuntimeError)\n", korb_progname, n, name);
+    exit(1);
+}
+
 /* One CRuby-compatible command-line flag.  Shared by the argv loop and RUBYOPT
  * (which accepts a subset).  `next_arg` supplies the separate-word form of
  * -I/-r/-E/--*-encoding when there is one; RUBYOPT passes NULL (only the joined
@@ -176,23 +182,47 @@ koruby_apply_flag(const char *a, const char *next_arg,
     }
     if (strncmp(a, "--external-encoding", 19) == 0 || strncmp(a, "--internal-encoding", 19) == 0) {
         const bool ext = a[2] == 'e';
-        const char *const spec = a[19] == '=' ? a + 20 : (a[19] == '\0' ? next_arg : NULL);
-        if (!spec) return a[19] == '\0' ? 1 : 0;
+        if (a[19] != '\0' && a[19] != '=') return 0;
+        const char *const spec = a[19] == '=' ? a + 20 : next_arg;
+        if (!spec || !*spec) koruby_missing_arg(a + 2, 17);
         if (ext) OPTION.extenc = spec; else OPTION.intenc = spec;
         return a[19] == '=' ? 1 : 2;
     }
-    if (strncmp(a, "--backtrace-limit", 17) == 0) {
-        const char *const spec = a[17] == '=' ? a + 18 : (a[17] == '\0' ? next_arg : NULL);
-        if (!spec) return a[17] == '\0' ? 1 : 0;
-        OPTION.backtrace_limit = (int32_t)strtol(spec, NULL, 10);
+    if (strncmp(a, "--backtrace-limit", 17) == 0 && (a[17] == '\0' || a[17] == '=')) {
+        const char *const spec = a[17] == '=' ? a + 18 : next_arg;
+        if (!spec || !*spec) koruby_missing_arg("backtrace-limit", 15);
+        char *e; errno = 0;
+        const long n = strtol(spec, &e, 10);
+        if (errno == ERANGE || n < -1 || *e) {           /* CRuby's BACKTRACE_LENGTH_LIMIT_VALID_P */
+            fprintf(stderr, "%s: wrong limit for backtrace length (RuntimeError)\n", korb_progname);
+            exit(1);
+        }
+        OPTION.backtrace_limit = n;
         OPTION.backtrace_limit_given = true;
         return a[17] == '=' ? 1 : 2;
     }
+    if (strncmp(a, "--dump", 6) == 0 && (a[6] == '\0' || a[6] == '=')) {   /* parse only (and show what koruby can) */
+        const char *const spec = a[6] == '=' ? a + 7 : next_arg;
+        if (!spec || !*spec) koruby_missing_arg("dump", 4);
+        for (const char *w = spec; *w; ) {               /* words: "parsetree+error_tolerant", "syntax,insns" */
+            size_t n = strcspn(w, ",+ ");
+            if (n == 6 && strncmp(w, "syntax", 6) == 0) OPTION.syntax_check = true;
+            else if ((n == 9 && strncmp(w, "parsetree", 9) == 0) || (n == 5 && strncmp(w, "parse", 5) == 0)) OPTION.dump_mode = 1;
+            else if (n > 0 && OPTION.dump_mode == 0 && strncmp(w, "error_tolerant", n) != 0) OPTION.dump_mode = 2;
+            w += n;
+            if (*w) w++;
+        }
+        return a[6] == '=' ? 1 : 2;
+    }
+    if (strcmp(a, "-y") == 0 || strcmp(a, "--yydebug") == 0) { if (OPTION.dump_mode == 0) OPTION.dump_mode = 2; return 1; }
     if (strncmp(a, "-E", 2) == 0 || strncmp(a, "--encoding=", 11) == 0 || strcmp(a, "--encoding") == 0) {
         const bool word = strcmp(a, "--encoding") == 0;   /* `--encoding ext:int` */
         const char *spec = word ? next_arg : a[1] == 'E' ? (a[2] ? a + 2 : next_arg) : a + 11;
         const bool used_next = (word || (a[1] == 'E' && !a[2])) && spec;
-        if (!spec) return 1;
+        if (!spec || !*spec) {
+            if (a[1] == 'E') { fprintf(stderr, "%s: missing argument for -E (RuntimeError)\n", korb_progname); exit(1); }
+            koruby_missing_arg("encoding", 8);
+        }
         char *const dup = strdup(spec);
         if (!dup) abort();
         char *const colon = strchr(dup, ':');
@@ -218,8 +248,9 @@ koruby_apply_flag(const char *a, const char *next_arg,
     }
     if (strncmp(a, "-C", 2) == 0 || strncmp(a, "-X", 2) == 0) {   /* chdir before running */
         const char *const dir = a[2] ? a + 2 : next_arg;
-        if (dir && chdir(dir) != 0) { fprintf(stderr, "%s: Can't chdir to %s (fatal)\n", korb_progname, dir); exit(1); }
-        return (a[2] || !dir) ? 1 : 2;
+        if (!dir) { fprintf(stderr, "%s: Can't chdir (fatal)\n", korb_progname); exit(1); }
+        if (chdir(dir) != 0) { fprintf(stderr, "%s: Can't chdir to %s (fatal)\n", korb_progname, dir); exit(1); }
+        return a[2] ? 1 : 2;
     }
     if (strcmp(a, "-c") == 0) { OPTION.syntax_check = true; return 1; }
     if (a[0] == '-' && a[1] == '0') {                   /* -0[octal]: the input record separator */
@@ -248,6 +279,45 @@ koruby_apply_flag(const char *a, const char *next_arg,
     if (strncmp(a, "--parser=", 9) == 0) return 1;        /* prism is the only parser here (parse.y is accepted too) */
     if (strcmp(a, "-\r") == 0) return 1;                  /* a lone CR (a DOS shebang line): ignored, as CRuby */
     return 0;
+}
+
+/* The switches on a `#!...ruby -s -pi.bak` line (CRuby's load_file_internal): the words after the one naming
+ * ruby, clustered the way the command line clusters them, up to the first word that is not a switch. */
+static void
+koruby_apply_shebang(const char *const line, const size_t n, struct strvec *const load_dirs, struct strvec *const req_libs)
+{
+    if (n > 0 && line[n - 1] == '\r')
+        fprintf(stderr, "%s:1: warning: shebang line ending with \\r may cause problems\n", korb_progname);
+    const char *const r = memmem(line, n, "ruby", 4);
+    if (r == NULL) return;
+    const char *p = r + 4, *const end = line + n;
+    while (p < end && *p != ' ' && *p != '\t') p++;     /* the rest of the interpreter's own word */
+    for (;;) {
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\r')) p++;
+        if (p >= end || *p != '-') return;
+        const char *q = p;
+        while (q < end && *q != ' ' && *q != '\t' && *q != '\r') q++;
+        if (q - p == 2 && p[1] == '-') return;            /* "--" ends them */
+        char *const w0 = strndup(p, (size_t)(q - p));      /* kept: a flag may keep pointing into it (-i.bak) */
+        if (!w0) abort();
+        char *w = w0;
+        while (w[0] == '-' && w[1]) {
+            if (w[1] != '-' && w[2] && (strchr("acdlnpsUw", w[1]) || w[1] == '0')) {
+                size_t k = 2;
+                if (w[1] == '0') while (w[k] >= '0' && w[k] <= '7' && k < 5) k++;
+                if (w[k]) {
+                    char head[8];
+                    memcpy(head, w, k); head[k] = '\0';
+                    (void)koruby_apply_flag(head, NULL, load_dirs, req_libs);
+                    w += k - 1; w[0] = '-';
+                    continue;
+                }
+            }
+            (void)koruby_apply_flag(w, NULL, load_dirs, req_libs);
+            break;
+        }
+        p = q;
+    }
 }
 
 /* -S: resolve a bare script name against $RUBYPATH then $PATH.  CRuby looks for
@@ -285,6 +355,11 @@ read_file_all(const char *path, size_t *len_out)
         fprintf(stderr, "%s: %s -- %s (LoadError)\n", korb_progname, strerror(errno), path);
         exit(1);
     }
+    {   struct stat st;                                 /* a directory opens fine but is no script */
+        if (fd != STDIN_FILENO && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
+            fprintf(stderr, "%s: %s -- %s (LoadError)\n", korb_progname, strerror(EISDIR), path);
+            exit(1);
+        } }
     size_t capa = 1 << 16, len = 0;
     char *buf = malloc(capa);
     if (!buf) abort();
@@ -1349,7 +1424,7 @@ main(int argc, char *argv[])
     for (int k = 1; k < argc; k++) {                 /* the option words only: stop at the script */
         const char *const a = argv[k];
         if (strcmp(a, "--") == 0 || a[0] != '-' || a[1] == '\0') break;
-        if (strcmp(a, "-v") == 0) ruby_dash_v = true;
+        if (strcmp(a, "-v") == 0 || (a[1] == 'v' && strspn(a + 1, "vwcdlnpsaUe") == strlen(a + 1))) ruby_dash_v = true;   /* -vve */
         else if (strcmp(a, "--verbose") == 0) framework_verbose = true;
         else if (a[2] == '\0' && strchr("eIrCEF", a[1])) k++;   /* takes the next word (`-e CODE -v`) */
     }
@@ -1398,7 +1473,8 @@ main(int argc, char *argv[])
         const char *a = argv[i];
         /* Ruby's switches cluster: `-we CODE`, `-cw`, `-an`, `-0e`.  An argument-less one is applied and the rest of the
          * word goes round again as its own switch. */
-        if (a[0] == '-' && a[1] && a[1] != '-' && a[2] && (strchr("acdlnpsUw", a[1]) || a[1] == '0')) {
+        if (a[0] == '-' && a[1] && a[1] != '-' && a[2] &&
+            (strchr("acdlnpsUwvy", a[1]) || a[1] == '0' || (a[1] == 'W' && !strchr("012:", a[2])))) {   /* -We is -W -e */
             size_t k = 2;
             if (a[1] == '0') while (a[k] >= '0' && a[k] <= '7' && k < 5) k++;
             if (a[k]) {
@@ -1482,6 +1558,8 @@ main(int argc, char *argv[])
      * settings ($VERBOSE etc.) and CLI -r runs before RUBYOPT -r.  Only the
      * subset CRuby allows there is accepted; -a/-p/-n are refused. */
     const int cli_verbose_warn = OPTION.verbose_warn;
+    const bool cli_bt_given = OPTION.backtrace_limit_given;      /* the cli's --backtrace-limit wins over RUBYOPT's */
+    const long cli_bt = OPTION.backtrace_limit;
     char *rubyopt_buf = NULL;
     {
         const char *const ro = OPTION.no_rubyopt ? NULL : getenv("RUBYOPT");
@@ -1516,6 +1594,7 @@ main(int argc, char *argv[])
             }
         }
     }
+    if (cli_bt_given) { OPTION.backtrace_limit = cli_bt; OPTION.backtrace_limit_given = true; }
 
     if (!eval_code && !script && i < argc) {
         script = argv[i];
@@ -1565,25 +1644,27 @@ main(int argc, char *argv[])
     /* A script whose shebang names some other interpreter is run from its first
      * `#!...ruby` line onwards, exactly as -x does (CRuby's load_file_internal). */
     const bool xflag = OPTION.skip_to_ruby;
-    if (!xflag && script && src_len > 2 && src[0] == '#' && src[1] == '!') {
+    if (!xflag && (script || stdin_script) && src_len >= 2 && src[0] == '#' && src[1] == '!') {
         const char *const eol = memchr(src, '\n', src_len);
         const size_t first = eol ? (size_t)(eol - src) : src_len;
-        if (memmem(src, first, "ruby", 4) == NULL) OPTION.skip_to_ruby = true;
+        if (memmem(src, first, "ruby", 4) == NULL) OPTION.skip_to_ruby = first > 2;   /* a bare "#!" is just a comment */
+        else koruby_apply_shebang(src, first, &load_dirs, &req_libs);
     }
-    if (OPTION.skip_to_ruby) {                          /* -x: start at the first #!...ruby line */
+    if (OPTION.skip_to_ruby && !eval_code) {            /* -x: start at the first #!...ruby line (never for -e) */
         char *p = src, *found = NULL;
         while (p && *p) {
             char *const nl = strchr(p, '\n');
             /* "ruby" must be on the shebang line itself, not anywhere after it */
             if (p[0] == '#' && p[1] == '!' &&
                 memmem(p, nl ? (size_t)(nl - p) : strlen(p), "ruby", 4) != NULL) {
+                koruby_apply_shebang(p, nl ? (size_t)(nl - p) : strlen(p), &load_dirs, &req_libs);
                 found = nl ? nl + 1 : NULL;
                 break;
             }
             p = nl ? nl + 1 : NULL;
         }
-        if (found) { memmove(src, found, strlen(found) + 1); src_len = strlen(src); }
-        else if (xflag) {
+        if (found) { for (char *k = src; k < found; k++) if (*k != '\n') *k = ' '; }   /* blanked, not cut: __LINE__ counts them */
+        else {
             fprintf(stderr, "%s: no Ruby script found in input (LoadError)\n", src_name);
             return 1;
         }
@@ -1723,7 +1804,7 @@ main(int argc, char *argv[])
     NODE *ast = koruby_parse_source(c, src, src_len, src_name, true);
     c->vm->defer_syntax_exit = false;
     if (UNLIKELY(c->vm->syntax_report != NULL)) {   /* reported after -r (below); -c / --dump-ast stop here */
-        if (OPTION.syntax_check || OPTION.dump_ast) { fputs(c->vm->syntax_report, stderr); return 1; }
+        if (OPTION.syntax_check || OPTION.dump_ast || OPTION.dump_mode) { fputs(c->vm->syntax_report, stderr); return 1; }
         ast = ALLOC_node_lit(KORB_NIL);
     }
 #endif /* KORUBY_EMBED */
@@ -1738,8 +1819,9 @@ main(int argc, char *argv[])
         printf("Syntax OK\n");
         return 0;
     }
+    if (OPTION.dump_mode == 2) return 0;    /* --dump=insns / -y: parsed, nothing to show, never run */
 
-    if (OPTION.dump_ast) {
+    if (OPTION.dump_ast || OPTION.dump_mode == 1) {   /* --dump=parsetree: koruby's own tree */
         DUMP(stdout, ast, true);
         printf("\n");
         korb_io_flush_all(c->vm);   /* stdio is gone: the std streams flush here */
@@ -1831,12 +1913,18 @@ main(int argc, char *argv[])
             if (ext) {
                 pcur[0] = korb_const_get(c->vm, korb_intern(c->vm, "Encoding", 8));
                 pcur[1] = korb_str_new(c, pcur + 1, ext, (uint32_t)strlen(ext)).value;
-                (void)korb_send(c, pcur + 2, korb_intern(c->vm, "default_external=", 17), 0, 1);
+                if (korb_send(c, pcur + 2, korb_intern(c->vm, "default_external=", 17), 0, 1).state != KORB_NORMAL) {
+                    fprintf(stderr, "%s: unknown encoding name - %s (RuntimeError)\n", korb_progname, ext);
+                    return 1;
+                }
             }
             if (OPTION.intenc) {
                 pcur[0] = korb_const_get(c->vm, korb_intern(c->vm, "Encoding", 8));
                 pcur[1] = korb_str_new(c, pcur + 1, OPTION.intenc, (uint32_t)strlen(OPTION.intenc)).value;
-                (void)korb_send(c, pcur + 2, korb_intern(c->vm, "default_internal=", 17), 0, 1);
+                if (korb_send(c, pcur + 2, korb_intern(c->vm, "default_internal=", 17), 0, 1).state != KORB_NORMAL) {
+                    fprintf(stderr, "%s: unknown encoding name - %s (RuntimeError)\n", korb_progname, OPTION.intenc);
+                    return 1;
+                }
             }
         }
         if (OPTION.verbose_warn != 0) {         /* -w / -W2 → $VERBOSE = true (every Warning category on); -W0 → nil, -W1 → false */

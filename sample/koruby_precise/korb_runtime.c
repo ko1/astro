@@ -13677,7 +13677,7 @@ korb_report_section(CTX *c, FILE *const fp, const KorbException *e, bool live, b
     uint32_t skip_start = UINT32_MAX, skip_len = 0;
     if (e->etype == KORB_E_SYSSTACK && n > 18) { skip_start = 9; skip_len = n - 13; }
     if (OPTION.backtrace_limit_given && OPTION.backtrace_limit >= 0 && (uint64_t)n > (uint64_t)OPTION.backtrace_limit + 2) {
-        skip_start = (uint32_t)OPTION.backtrace_limit + 1; skip_len = n - skip_start;
+        skip_start = (uint32_t)OPTION.backtrace_limit + 1; skip_len = n - skip_start;   /* < n here, so it fits */
     }
     for (uint32_t i = 1; i < n; i++) {
         if (i == skip_start) {
@@ -26333,7 +26333,12 @@ static RESULT
 korb_bi_backtrace_limit(CTX *c, korb_value *slots, korb_slice args)
 {
     (void)c; (void)slots; (void)args;
-    return RESULT_OK(LONG2FIX(OPTION.backtrace_limit_given ? OPTION.backtrace_limit : -1));
+    const long n = OPTION.backtrace_limit_given ? OPTION.backtrace_limit : -1;
+    if (FIXABLE(n)) return RESULT_OK(LONG2FIX(n));
+    korb_mp_t z; korb_mp_init_set_si(z, n);              /* --backtrace-limit=LONG_MAX */
+    const RESULT r = korb_big_from_mpz(c, slots, z);
+    korb_mp_clear(z);
+    return r;
 }
 
 /* ---------------------------------------------------------------------------

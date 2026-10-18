@@ -6916,6 +6916,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         if (gn == korb_intern(tc->c->vm, "$+", 2)) { kp_note_backref(tc); return ALLOC_node_backref(3); }
         if (gn == korb_intern(tc->c->vm, "$=", 2))                /* removed: warns, always false */
             return ALLOC_node_dollar_eq(0, ALLOC_node_lit(KORB_FALSE));
+        if (gn == korb_intern(tc->c->vm, "$-W", 3)) {             /* 0 / 1 / 2 from $VERBOSE (CRuby's opt_W_getter) */
+            return ALLOC_node_gvar_coerce(3, KP_CONST(tc, korb_intern(tc->c->vm, "$VERBOSE", 8), 0, INT32_MIN, INT32_MIN, 0));
+        }
         return KP_CONST(tc, gn, 0, INT32_MIN, INT32_MIN, 0);
       }
       case PM_NUMBERED_REFERENCE_READ_NODE: {   /* $1..$9 → group n of the last match ($~) */
