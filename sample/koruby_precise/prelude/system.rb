@@ -134,6 +134,7 @@ class Queue
     end
   end
   def push(x)
+    __q_ready
     @__mutex.synchronize do
       raise ClosedQueueError, "queue closed" if @__closed
       @__items << x
@@ -174,6 +175,7 @@ class Queue
   def closed?; @__closed; end
   def num_waiting; @__cond.send(:__num_waiting); end
   def __q_tmo(t)                      # CRuby: 入口で Float 化 (nil のみ「無期限」)
+    __q_ready                         # every pop / SizedQueue#push enters here first
     return nil if t.nil?
     unless t.is_a?(Numeric)
       d = (t == true || t == false) ? t.inspect : t.class
@@ -183,6 +185,9 @@ class Queue
   end
   private :__q_tmo
   def freeze; raise TypeError, "cannot freeze #{self}"; end
+  # Thread::Queue.allocate: no state until #initialize (CRuby raises rather than crashing)
+  private def __q_ready = (@__mutex or raise TypeError, "#{inspect} not initialized")
+  undef_method :initialize_copy                     # CRuby: a queue cannot be dup'd
   def marshal_dump = raise(TypeError, "can't dump #{self.class}")   # Thread::Queue's own (SizedQueue inherits it)
 end
 

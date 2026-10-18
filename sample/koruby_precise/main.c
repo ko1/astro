@@ -171,6 +171,9 @@ koruby_apply_flag(const char *a, const char *next_arg,
         return 1;
     }
     if (strcmp(a, "-d") == 0 || strcmp(a, "--debug") == 0) { OPTION.debug = true; OPTION.verbose_warn = 1; return 1; }
+    /* --debug=frozen-string-literal / --debug-frozen-string-literal: CRuby's "created at" note on a FrozenError,
+     * which koruby does not record; accepted so the run goes on (other words are CRuby's internal ones) */
+    if (strncmp(a, "--debug=", 8) == 0 || strncmp(a, "--debug-", 8) == 0) return 1;
     if (strncmp(a, "-K", 2) == 0) {
         switch (a[2]) {
           case 'a': case 'A': case 'n': case 'N': case '\0': OPTION.kcode = "ASCII-8BIT"; break;

@@ -6823,7 +6823,8 @@ korb_class_dup(CTX *c, korb_value *slots, korb_value src)
     d->exc_etype = s->exc_etype;
     d->cur_visibility = 0;                            /* a fresh body starts public */
     ARO_STORE(c, d, (korb_value *)(uintptr_t)&d->members,   s->members);      /* Struct members never change after definition */
-    ARO_STORE(c, d, (korb_value *)(uintptr_t)&d->enclosing, s->enclosing);
+    /* no enclosing: the copy is anonymous until a constant names it, under that constant's owner
+     * (`DQ = Thread::Queue.dup` is DQ, not Thread::DQ) */
     /* The mutable containers get COPIES: the copy must be able to include a
      * module, set a class ivar or a class variable without writing through to
      * the source (`K.dup.instance_variable_set(:@x, 1)` changed K). */
@@ -22640,6 +22641,17 @@ korb_bi_require(CTX *c, korb_value *slots, korb_slice args)
                 snprintf(so, sizeof so, "%s.so", provided[i]);
                 if (korb_feature_loaded_p(c, so) || korb_feature_basename_loaded_p(c, so)) return RESULT_OK(KORB_FALSE);
             }
+    }
+    /* a bare entry someone pushed onto $LOADED_FEATURES ($" << "target.rb") already provides it: CRuby's
+     * rb_feature_p looks there before searching the load path */
+    if (namebuf[0] != '/' && namebuf[0] != '.' && namebuf[0] != '~') {   /* (a bare "x" entry does not count for x.rb) */
+        const char *const base = strrchr(namebuf, '/');
+        const char *const dot = strrchr(base ? base : namebuf, '.');
+        char wext[4110];
+        if (dot == NULL) snprintf(wext, sizeof wext, "%s.rb", namebuf);
+        else if (strcmp(dot, ".rb") == 0) snprintf(wext, sizeof wext, "%s", namebuf);
+        else wext[0] = '\0';
+        if (wext[0] && korb_feature_loaded_p(c, wext)) return RESULT_OK(KORB_FALSE);
     }
     char abspath[4096];
     if (namebuf[0] == '~') {                               /* shell-style tilde expansion (CRuby expand_path) */

@@ -96,13 +96,24 @@ module Marshal
   # Will `o` take the _dump_udump route in _dump_val?  Mirrors its dispatch.
   def self._udump_route?(o)
     case o
-    when Class, Module, Integer, String, Float, Regexp, Array, Hash, Range, Struct, Rational, Complex
+    when Class, Module, Integer, Float, Rational, Complex
       false
+    when String, Regexp, Array, Hash, Range, Struct
+      _user_marshal?(o) && !_responds?(o, :marshal_dump, true)
     else
       return false if defined?(Data) && Data === o
       return false if _responds?(o, :marshal_dump, true)
       _responds?(o, :_dump, true)   # CRuby asks with include_private (Time#_dump is private)
     end
+  end
+
+  # A String / Array / Hash / Regexp / Range subclass or a Struct with its own #marshal_dump or #_dump: dumped by
+  # that, as CRuby does, not by the builtin layout.  The builtin classes themselves are never asked (the common case).
+  PLAIN_LAYOUT__ = { String => true, Array => true, Hash => true, Regexp => true, Range => true }.compare_by_identity.freeze
+  def self._user_marshal?(o)
+    return false unless String === o || Array === o || Hash === o || Regexp === o || Range === o || Struct === o
+    return false if PLAIN_LAYOUT__[_klass(o)]
+    _responds?(o, :marshal_dump, true) || _responds?(o, :_dump, true)
   end
 
   def self._dump_val(o, out, st)
@@ -113,6 +124,10 @@ module Marshal
       raise TypeError, "can't dump anonymous module #{o}" if n.nil?
       _dump_named(o, "m", n, out, st)
       return
+    end
+    if _user_marshal?(o)                               # CRuby's w_object asks these before the builtin layout
+      return _dump_umarshal(o, out, st) if _responds?(o, :marshal_dump, true)
+      return _dump_udump(o, out, st)
     end
     case o
     when Integer then _bignum(o, out)                  # Bignum only reaches here
@@ -424,6 +439,7 @@ module Marshal
   end
 
   def self._dump_generic(o, out, st)
+    raise TypeError, "no _dump_data is defined for class #{o.class}" if _responds?(o, :__q_ready, true)   # a Queue (or a dup of the class): C data in CRuby
     k = _klass(o)
     name = _class_name(k)
     raise TypeError, "can't dump anonymous class #{k}" if name.nil?
@@ -1199,7 +1215,7 @@ module Marshal
     _dump_class _dump_data _dump_exception _dump_generic _dump_hash _dump_ivars _dump_named
     _dump_regexp _dump_string _dump_struct _dump_udump _dump_umarshal _dump_val _enc_marker
     _exc_with_cause _float_str _klass _long _need _raise_if_undumpable _undump_verdict _responds? _read _read0 _read_body _read_body1 _extend _apply_ext
-    _reclass _reg _rlong _str_enc_marker _symdump _time_zone_name _uclass_check _udump_route?
+    _reclass _reg _rlong _str_enc_marker _symdump _time_zone_name _uclass_check _udump_route? _user_marshal?
     _wrap_prefix _write_enc
   ])
 end
