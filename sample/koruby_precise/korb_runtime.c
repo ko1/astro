@@ -13296,7 +13296,8 @@ korb_r2k_shape_ok(const struct korb_method *const m)
  * prelude asked the target module for #method_defined? / #instance_method, and a
  * partial double stubbing those (rspec-mocks does) saw those calls.
  * 0 = no such method (NameError), 1 = flagged, 2 = shape cannot carry it (warn),
- * 3 = the name is neither a Symbol nor a String (TypeError), 4 = defined in another module (warn). */
+ * 3 = the name is neither a Symbol nor a String (TypeError), 4 = defined in another module (warn),
+ * 5 / 6 = a Symbol / Method proc (warn: no Ruby body). */
 static RESULT
 korb_bi_set_ruby2_keywords(CTX *c, korb_value *slots, korb_slice args)
 {
@@ -13304,7 +13305,8 @@ korb_bi_set_ruby2_keywords(CTX *c, korb_value *slots, korb_slice args)
     const korb_value tgt = KORB_SLICE_GET(args, 0);
     if (KORB_PROC_P(tgt)) {
         NODE *const iseq = VAL2PROC(tgt)->iseq;
-        if (iseq == NULL || iseq == KORB_BLK_CPROC ||
+        if (iseq == NULL) return RESULT_OK(LONG2FIX(VAL2PROC(tgt)->meth != 0 ? 6 : 5));   /* a Method / Symbol proc */
+        if (iseq == KORB_BLK_CPROC ||
             !korb_entry_has_rest(iseq) || korb_entry_post_cnt(iseq) != 0 || korb_entry_kw_info(iseq) != NULL)
             return RESULT_OK(LONG2FIX(2));
         VAL2PROC(tgt)->ruby2_kw = 1;

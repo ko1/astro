@@ -304,6 +304,7 @@ class Module
   # private, like CRuby: rspec-mocks gates its proxy on
   # `Module.private_method_defined?(:ruby2_keywords)`.
   private def ruby2_keywords(*names)
+    raise ArgumentError, "wrong number of arguments (given 0, expected 1+)" if names.empty?
     names.each do |n|
       # the lookup and the shape check are C: asking SELF for #method_defined? /
       # #instance_method would be visible to a partial double stubbing them

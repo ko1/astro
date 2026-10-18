@@ -5,7 +5,11 @@ class Proc
   # skips) when the shape cannot carry the flag: no *rest, or any keyword/
   # keyrest, or a post argument after the *rest.
   def ruby2_keywords
-    if __set_ruby2_keywords(self) == 2        # the shape check is C (see Module#ruby2_keywords)
+    raise FrozenError.new("can't modify frozen Proc: #{inspect}", receiver: self) if frozen?
+    case __set_ruby2_keywords(self)           # the shape check is C (see Module#ruby2_keywords)
+    when 5 then warn "Skipping set of ruby2_keywords flag for proc (proc not defined in Ruby)", uplevel: 1
+    when 6 then warn "Skipping set of ruby2_keywords flag for proc (proc created from method)", uplevel: 1
+    when 2
       warn "Skipping set of ruby2_keywords flag for proc (proc accepts keywords or post arguments or proc does not accept argument splat)", uplevel: 1
     end
     self

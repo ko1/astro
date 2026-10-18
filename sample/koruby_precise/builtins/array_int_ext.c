@@ -110,10 +110,19 @@ static RESULT korb_m_ary_fetch(CTX *c, korb_value *slots, korb_ref self, korb_sl
  * defines #dig (e.g. a Struct or a user object), else TypeError. */
 static RESULT korb_dig_dispatch(CTX *c, korb_value *slots, korb_value cur, korb_slice a, uint32_t k) {
     const uint32_t dig_id = korb_intern_lit(c->vm, "dig", 3);
-    if (LIKELY(korb_responds_to(c, cur, dig_id))) {
+    bool can = korb_responds_to(c, cur, dig_id);
+    if (!can) {                                           /* rb_check_funcall: a user #method_missing answers too */
+        const korb_value cls = korb_dispatch_class(c, cur);
+        korb_value mm_def = KORB_NIL;
+        const struct korb_method *const mm =
+            KORB_CLASS_P(cls) ? korb_mcache_find(c->vm, cls, korb_intern_lit(c->vm, "method_missing", 14), &mm_def) : NULL;
+        can = mm != NULL && !(mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing);
+    }
+    if (LIKELY(can)) {
         const uint32_t rest = KORB_SLICE_LEN(a) - k;
         slots[0] = cur;                                   /* receiver at base[-(rest+1)] */
         for (uint32_t j = 0; j < rest; j++) slots[1 + j] = KORB_SLICE_GET(a, k + j);   /* args at base[-rest..-1] */
+        if (rest != 0) korb_kwargs_unmark(slots[rest]);   /* rb_obj_dig passes positionals: a `**h` arrives as a Hash */
         return korb_send_impl(c, slots + rest + 1, dig_id, 0, rest, NULL, NULL, NULL);
     }
     return korb_raise(c, slots, KORB_E_TYPE, 0, "%s does not have #dig method", korb_type_name(cur));
