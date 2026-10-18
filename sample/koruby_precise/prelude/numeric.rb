@@ -368,6 +368,9 @@ class Range
 
   # A #succ-driven generator for an endless non-Integer range ("a".. etc.);
   # Range#each (C) returns this when it cannot materialize.
+  # reverse_each with no block on a range it cannot walk backwards: the Enumerator still comes back,
+  # its #size and #each raise (CRuby)
+  def __reverse_each_bad_enum(msg) = to_enum(:reverse_each) { raise TypeError, msg }
   def __each_endless_enum
     r = self
     # CRuby's Range#each enumerator sizes a numeric range as Infinity and a
