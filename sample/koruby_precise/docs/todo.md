@@ -31,6 +31,9 @@
   Enumerator を返す。後から元を変えても size・to_a・inspect が古い（test_enumerator の size_for_enum_created_from_hash、
   `(0..10).each_cons(2)` の inspect が Array になる）。源を持って each を呼び直す Enumerator にすると直るが、外部反復の
   速さとの兼ね合いを測ってから。同じ組で StopIteration#cause（peek の後の next で前の例外を cause にする）も無い。
+- Lazy#with_index（ブロックなし）の `[v, i]` は CRuby では「詰めた値」の印付きで、後段の lazy の map / select などの proc には
+  展開して 2 引数で渡る（`with_index(2).map(&->(i, j) {})`）。koruby の生成器は印を持たないので lambda が 1 引数で落ちる
+  （test_lazy_enumerator の test_with_index。rubyspec の lazy/with_index_spec は 1 個の配列で渡すことを要求）。
 - `1.step(10, {by: "1"})`（波括弧の Hash を位置引数で渡す）を koruby はキーワードとして読む。default_internal が US-ASCII のときの
   Symbol#inspect（`:"\u3042"`）も未対応（test_numeric）。
 - test/ruby の assert_no_memory_leak 30 件（test_hash 7・test_string 5・test_eval / test_method / test_class / test_struct / test_module ほか）は

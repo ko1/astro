@@ -185,6 +185,12 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (na >= 2 && KORB_HASH_P(KORB_SLICE_GET(a, na - 1))) {
         const KorbHash *const kh = VAL2HASH(KORB_SLICE_GET(a, na - 1));
         const int32_t bi = korb_hash_find(kh, ID2SYM(korb_intern_lit(c->vm, "buffer", 6)));
+        for (uint32_t k = 0; k < kh->len; k++) {          /* pack(fmt, buffer: nil): any other key, or a bare {} */
+            const korb_value kk = korb_hash_pairs(kh)[2 * k];
+            if (SYMBOL_P(kk) && kk != ID2SYM(korb_intern_lit(c->vm, "buffer", 6)))
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(kk)));
+        }
+        if (kh->len == 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1)", na);
         if (bi >= 0) {
             const korb_value bv = korb_hash_pairs(kh)[2 * bi + 1];
             if (UNLIKELY(!KORB_STRING_P(bv)))
@@ -193,6 +199,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
         }
     }
     const KorbString *t = VAL2STR(slots[0]);
+    const uint32_t tlen0 = t->len;                        /* an element's #to_int may change the format (CRuby raises) */
     const KorbArray *ary = SELF_ARY;
     uint8_t *ob = NULL; size_t olen = 0, ocap = 0;
     #define PK_RESERVE(n) do { if (olen + (size_t)(n) > ocap) { ocap = (olen + (size_t)(n)) * 2 + 64; ob = (uint8_t *)realloc(ob, ocap); if (!ob) { fprintf(stderr, "koruby_precise: pack OOM\n"); abort(); } } } while (0)
@@ -268,7 +275,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 int64_t b;
                 RESULT ir = korb_pack_int_val(c, slots + 2, e, &b);
                 if (UNLIKELY(ir.state != KORB_NORMAL)) { free(ob); return ir; }
-                ary = SELF_ARY; t = VAL2STR(slots[0]);   /* re-read: the #to_int dispatch may have moved BOTH */
+                ary = SELF_ARY; t = VAL2STR(slots[0]); if (UNLIKELY(t->len != tlen0)) { free(ob); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "format string modified"); }   /* re-read: the #to_int dispatch may have moved BOTH */
                 PK_PUT(b & 0xFF);
             }
         } else if (d == 'N' || d == 'n' || d == 'V' || d == 'v' || d == 'L' || d == 'l' ||
@@ -300,7 +307,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 int64_t iv;
                 RESULT ir = korb_pack_int_val(c, slots + 2, e, &iv);
                 if (UNLIKELY(ir.state != KORB_NORMAL)) { free(ob); return ir; }
-                ary = SELF_ARY; t = VAL2STR(slots[0]);   /* re-read: the #to_int dispatch may have moved BOTH */
+                ary = SELF_ARY; t = VAL2STR(slots[0]); if (UNLIKELY(t->len != tlen0)) { free(ob); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "format string modified"); }   /* re-read: the #to_int dispatch may have moved BOTH */
                 const uint64_t v = (uint64_t)iv;
                 for (int b = 0; b < sz; b++) PK_PUT((v >> (8 * (big ? (sz - 1 - b) : b))) & 0xFF);
             }
@@ -337,7 +344,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 int64_t cpv;
                 RESULT ir = korb_pack_int_val(c, slots + 2, e, &cpv);   /* #to_int coercion / TypeError */
                 if (UNLIKELY(ir.state != KORB_NORMAL)) { free(ob); return ir; }
-                ary = SELF_ARY; t = VAL2STR(slots[0]);   /* re-read: the #to_int dispatch may have moved BOTH */
+                ary = SELF_ARY; t = VAL2STR(slots[0]); if (UNLIKELY(t->len != tlen0)) { free(ob); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "format string modified"); }   /* re-read: the #to_int dispatch may have moved BOTH */
                 if (cpv < 0 || cpv > 0x7FFFFFFF) { errtype = KORB_E_RANGE; errmsg = "pack(U): value out of range"; break; }
                 const uint32_t cp = (uint32_t)cpv;
                 if (cp < 0x80) PK_PUT(cp);
@@ -379,7 +386,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 int64_t iv;
                 RESULT ir = korb_pack_int_val(c, slots + 2, e, &iv);   /* #to_int; nil/true/false → TypeError */
                 if (UNLIKELY(ir.state != KORB_NORMAL)) { free(ob); return ir; }
-                ary = SELF_ARY; t = VAL2STR(slots[0]);   /* re-read: the #to_int dispatch may have moved BOTH */
+                ary = SELF_ARY; t = VAL2STR(slots[0]); if (UNLIKELY(t->len != tlen0)) { free(ob); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "format string modified"); }   /* re-read: the #to_int dispatch may have moved BOTH */
                 if (iv < 0) { errtype = KORB_E_ARGUMENT; errmsg = "can't compress negative numbers"; break; }
                 uint64_t v = (uint64_t)iv;
                 uint8_t tmp[16]; int n = 0;
@@ -395,7 +402,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 korb_mp_t z;
                 const RESULT ir = korb_pack_mpz_val(c, slots + 2, e, z);
                 if (UNLIKELY(ir.state != KORB_NORMAL)) { free(ob); return ir; }
-                ary = SELF_ARY; t = VAL2STR(slots[0]);   /* re-read: the #to_int dispatch may have moved BOTH */
+                ary = SELF_ARY; t = VAL2STR(slots[0]); if (UNLIKELY(t->len != tlen0)) { free(ob); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "format string modified"); }   /* re-read: the #to_int dispatch may have moved BOTH */
                 const int sgn = korb_mp_sgn(z);
                 if (d == 'R' && sgn < 0) {
                     korb_mp_clear(z);
@@ -461,7 +468,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 if (!KORB_STRING_P(sr.value)) { errtype = KORB_E_TYPE; errmsg = "no implicit conversion into String"; break; }
                 slots[1] = sr.value;                      /* root the coerced String; ed used immediately (no GC before emit) */
                 ed = korb_str_ptr(VAL2STR(slots[1])); elen = VAL2STR(slots[1])->len;
-                ary = SELF_ARY; t = VAL2STR(slots[0]);    /* re-read: the dispatch may have moved them */
+                ary = SELF_ARY; t = VAL2STR(slots[0]); if (UNLIKELY(t->len != tlen0)) { free(ob); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "format string modified"); }    /* re-read: the dispatch may have moved them */
             }
             else if (coerce) {                            /* M/m/u: coerce any other value via #to_s (Bignum/Array/object) */
                 slots[1] = e;
@@ -474,7 +481,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                     elen = (uint32_t)dsz; if (elen >= sizeof cobuf) elen = sizeof cobuf - 1;
                     memcpy(cobuf, db ? db : "", elen); free(db); ed = cobuf;
                 }
-                ary = SELF_ARY; t = VAL2STR(slots[0]);
+                ary = SELF_ARY; t = VAL2STR(slots[0]); if (UNLIKELY(t->len != tlen0)) { free(ob); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "format string modified"); }
             }
             else {
                 snprintf(errbuf, sizeof errbuf, "no implicit conversion of %s into String", korb_coerce_name(c, e));
@@ -641,6 +648,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (UNLIKELY(!KORB_STRING_P(slots[0])))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
     }
+    CHECK(korb_str_need_ascii_compat(c, slots + 1, slots[0]));   /* rb_must_asciicompat(fmt) */
     const korb_value tv = slots[0];
     long off = 0;                                        /* optional offset: keyword */
     if (na >= 2 && KORB_HASH_P(KORB_SLICE_GET(a, na - 1))) {
@@ -795,37 +803,35 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
             }
         } else if (d == 'u') {                            /* uuencode decode (one value, consumes rest) */
             const KorbString *s = VAL2STR(slots[1]);
-            unsigned char *const out = malloc((size_t)(s->len - si) + 4);
-            uint32_t olen = 0, k = si;
-            while (k < s->len) {
-                /* each line: a length byte (chars-32), then 4-char groups of 6 bits */
-                int nbytes = ((unsigned char)korb_str_ptr(s)[k++] - ' ') & 0x3F;
-                while (nbytes > 0 && k < s->len) {
-                    int q[4] = {0, 0, 0, 0};
-                    int got = 0;
-                    while (got < 4 && k < s->len) {
-                        const int ch = (unsigned char)korb_str_ptr(s)[k];
-                        if (ch == '\n' || ch == '\r') break;
-                        q[got++] = (ch - ' ') & 0x3F;
-                        k++;
-                    }
-                    const unsigned char trio[3] = {
-                        (unsigned char)((q[0] << 2) | (q[1] >> 4)),
-                        (unsigned char)((q[1] << 4) | (q[2] >> 2)),
-                        (unsigned char)((q[2] << 6) | q[3]),
+            const char *const sp = korb_str_ptr(s);
+            const uint32_t send = s->len, cap = (uint32_t)(((uint64_t)(send - si) * 3) / 4);   /* pack.c sizes the result this way */
+            unsigned char *const out = malloc((size_t)cap + 4);
+            uint32_t olen = 0, k = si, total = 0;
+            #define UU_CH(ch) ((unsigned char)(ch) >= ' ' && (unsigned char)(ch) < 'a')
+            while (k < send && (unsigned char)sp[k] > ' ' && (unsigned char)sp[k] < 'a') {   /* pack.c's 'u' loop */
+                uint32_t len = ((unsigned char)sp[k++] - ' ') & 077;
+                total += len;
+                if (total > cap) { len -= total - cap; total = cap; }
+                while (len > 0) {
+                    const uint32_t mlen = len > 3 ? 3 : len;
+                    int q[4];
+                    for (int j = 0; j < 4; j++) q[j] = (k < send && UU_CH(sp[k])) ? (((unsigned char)sp[k++] - ' ') & 077) : 0;
+                    const unsigned char hunk[3] = {
+                        (unsigned char)(q[0] << 2 | q[1] >> 4), (unsigned char)(q[1] << 4 | q[2] >> 2), (unsigned char)(q[2] << 6 | q[3]),
                     };
-                    for (int j = 0; j < 3 && nbytes > 0; j++, nbytes--) out[olen++] = trio[j];
-                    if (got < 4) break;                   /* line ended early */
+                    memcpy(out + olen, hunk, mlen); olen += mlen; len -= mlen;
                 }
-                while (k < s->len && korb_str_ptr(s)[k] != '\n') k++;   /* skip the line's tail */
-                if (k < s->len) k++;                                             /* and the newline */
+                if (k < send && sp[k] != '\r' && sp[k] != '\n') k++;   /* a checksum byte */
+                if (k < send && sp[k] == '\r') k++;
+                if (k < send && sp[k] == '\n') k++;
             }
+            #undef UU_CH
             KorbString *r = korb_str_alloc(c, slots + 3, olen);   /* may move slots; out is libc-stable */
             memcpy(korb_str_ptr(r), out, olen); free(out);
             slots[3] = (korb_value)r;
             KORB_STR_ENC_SET(slots[3], KORB_ENC_BINARY);
             CHECK(korb_ary_push_val(c, slots + 4, res, slots[3]));
-            si = VAL2STR(slots[1])->len;
+            si = k;
         } else if (d == 'P' || d == 'p') {                /* pointer: recover bytes via side table */
             uint64_t idx = 0;
             if (si + 8 > VAL2STR(slots[1])->len) continue;   /* fewer than a pointer's bytes left: nothing, nothing consumed (CRuby) */

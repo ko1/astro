@@ -1068,6 +1068,17 @@ static RESULT korb_m_ary_join(CTX *c, korb_value *slots, korb_ref self, korb_sli
             return RESULT_OK((korb_value)out);
         }
     }
+    {   /* rb_ary_join's sizing scan calls #to_str on the first non-String element, and the join calls it again */
+        const KorbArray *const ar = SELF_ARY;
+        uint32_t i = 0;
+        while (i < ar->len && KORB_STRING_P(korb_ary_ptr(ar)[i])) i++;
+        if (i < ar->len && KORB_OBJECT_P(korb_ary_ptr(ar)[i]) && !KORB_ARRAY_P(korb_ary_ptr(ar)[i])) {
+            const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
+            slots[1] = korb_ary_ptr(ar)[i];
+            if (korb_responds_to_coerce(c, slots + 2, slots[1], to_str))
+                CHECK(korb_send_impl(c, slots + 2, to_str, 0, 0, NULL, NULL, NULL));
+        }
+    }
     struct korb_bb bb; korb_bb_init(&bb);
     slots[1] = KORB_REF_GET(self);                                 /* root the array across element #to_s GC */
     bool first = true;

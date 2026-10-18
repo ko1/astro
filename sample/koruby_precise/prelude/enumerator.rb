@@ -730,14 +730,38 @@ class Enumerator::Lazy
     src = self
     __lazy_gen { |y| src.with_object(o) { |x, m| y << [x, m] } }
   end
+  # lazy_with_index: the value and its index go on as one [v, i]; with a block,
+  # the block sees each pair and the value passes through unchanged
+  def with_index(offset = 0, &b)
+    off = offset.nil? ? 0 : __wi_offset(offset)
+    src = self
+    __lazy_gen(-> { src.size }) do |y|
+      i = off
+      src.each do |*vs|
+        v = vs.size <= 1 ? vs[0] : vs
+        if b
+          b.call(v, i)
+          y.yield(*vs)
+        else
+          y << [v, i]            # one packed value (CRuby marks it so later lazy ops unpack it; koruby cannot)
+        end
+        i += 1
+      end
+    end
+  end
+  def each_with_index(&b) = with_index(0, &b)
+
   def cycle(n = nil, &b)
     return super if b
     src = self
     sz = lambda do                              # CRuby's enum_cycle_size
+      unless n.nil?                             # NUM2LONG(n) comes before the size
+        raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.respond_to?(:to_int)
+        m = n.to_int
+      end
       s = src.size
       next s if s.nil? || s == 0
       next Float::INFINITY if n.nil?
-      m = n.to_int
       m <= 0 ? 0 : s * m
     end
     __lazy_gen(sz) { |y| src.cycle(n) { |x| y << x } }
