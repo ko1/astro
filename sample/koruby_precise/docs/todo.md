@@ -45,6 +45,16 @@
 - EUC-JP / Windows-31J の正規表現を同じ符号化の文字列に照合すると、`/\xc2\xa1/e` のようなバイトの escape が合わない（nil）。
   照合は UTF-8 に寄せて行うが、パターンの \xHH 列を元の符号化の 1 文字として読み替えていない（test_m17n の regexp_euc / sjis）。
   `/#{s1}#{s2}/` の埋め込みごとの escape 検査（"too short escaped multibyte character"）も無い。
+- 2026-10-18 に test/ruby を回して残したもの（tr7 以降）:
+  - IO の読み込みの変換（readconv）: CRuby は IO ごとに econv と文字バッファを持ち、gets / getc / read で不正なバイトに当たると
+    InvalidByteSequenceError を出して続きから読める。koruby は塊ごとに String#encode するので出ない（test_io_m17n の
+    gets_invalid / getc_invalid / read_all_invalid、ungetc_stateful_conversion ほか）。書き込みの ISO-2022-JP の状態は 10/18 に対応済み。
+  - Marshal: 構造体の大きさの違いの TypeError、marshal_dump / _dump の再帰の検出、ivar 付き文字列と Symbol のリンク、
+    #getbyte / #read だけを持つ読み込み元（IO 以外）、名前が非 ASCII のクラス、dump 中の配列の変更（test_marshal の 20 件）。
+  - Module: include と prepend を組み合わせた祖先の並び（test_module の include_with_prepend / prepend_after_include）。
+  - Range: bsearch の Float / Bignum、begin / end / exclude_end? だけを持つ duck な範囲（Array#[] / String#[]）、Time の step。
+  - Enumerator: delete_if などの Enumerator に with_object を付けたとき元のメソッドの意味で動かない（値を先に集めるため）。
+    Enumerator::Product の空の要素の size、Chain の each に lambda。
 - Array#join は CRuby の rb_ary_join と違い、長さを数える最初の走査で to_str を呼ばない。to_str の中で配列を書き換える
   場合に CRuby はその内容で続ける（test_array の join_recheck_array_length / elements_type）。Array#pack の書式文字列を
   処理中に書き換えると CRuby は RuntimeError（test_pack_format_mutation）。callcc（continuation）は無い（*_with_callcc 8 件）。
