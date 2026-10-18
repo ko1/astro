@@ -3838,6 +3838,21 @@ static RESULT korb_str_idx_conv(CTX *c, korb_value *slots, korb_value v, korb_sw
     }
     return korb_raise_no_int(c, slots, v);
 }
+/* CRuby's rb_range_values: an object answering #begin, #end and #exclude_end? indexes like a Range
+ * (tried before #to_int).  The equivalent Range, or KORB_NIL. */
+static RESULT korb_duck_range(CTX *c, korb_value *slots, const korb_value v) {
+    if (!KORB_OBJECT_P(v)) return RESULT_OK(KORB_NIL);
+    static const char *const names[3] = { "begin", "end", "exclude_end?" };
+    slots[0] = v;
+    for (int k = 0; k < 3; k++)
+        if (!korb_responds_to(c, slots[0], korb_intern_lit(c->vm, names[k], (uint32_t)strlen(names[k])))) return RESULT_OK(KORB_NIL);
+    for (int k = 0; k < 3; k++) {
+        slots[4] = slots[0];
+        slots[1 + k] = UNWRAP(korb_send(c, slots + 5, korb_intern_lit(c->vm, names[k], (uint32_t)strlen(names[k])), 0, 0));
+    }
+    return korb_range_new(c, slots + 4, KORB_REF_AT(&slots[1]), slots[2], KORB_TRUTHY(slots[3]) ? 1u : 0u);
+}
+
 static RESULT korb_m_str_aref(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || KORB_SLICE_LEN(a) > 2))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", KORB_SLICE_LEN(a));
@@ -3846,6 +3861,10 @@ static RESULT korb_m_str_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
         return korb_re_str_aref(c, slots, self, i0, KORB_SLICE_LEN(a) >= 2 ? KORB_SLICE_GET(a, 1) : KORB_UNDEF);
     if (UNLIKELY(KORB_SLICE_LEN(a) >= 2 && (KORB_STRING_P(i0) || KORB_RANGE_P(i0))))   /* the (start, len) form needs an Integer index, not a String/Range */
         return korb_raise_no_int(c, slots, i0);
+    if (KORB_SLICE_LEN(a) == 1 && !KORB_STRING_P(i0) && !KORB_RANGE_P(i0) && !FIXNUM_P(i0)) {   /* s[duck_range] */
+        slots[0] = UNWRAP(korb_duck_range(c, slots, i0));
+        if (slots[0] != KORB_NIL) return korb_m_str_aref(c, slots + 1, self, KORB_SLICE_MAKE(slots, 1));
+    }
     if (!KORB_STRING_P(i0) && !KORB_RANGE_P(i0)) {     /* coerce a non-String/Range index via #to_int (before reading self) */
         RESULT cr = korb_coerce_to_int(c, slots, &i0);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;

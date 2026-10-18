@@ -49,7 +49,7 @@ static RESULT korb_aseq_to_array(CTX *c, korb_value *slots, korb_ref self) {
     /* Non-numeric (e.g. String) range stepped by a positive Integer: materialize
      * the whole range via #succ (Range#to_a), then stride by the step.  Numeric
      * ranges fall through to the scalar paths below. */
-    if (KORB_RANGE_P(as->recv) && !FIXNUM_P(beginv) && !KORB_FLOAT_P(beginv)
+    if (KORB_RANGE_P(as->recv) && !FIXNUM_P(beginv) && !KORB_FLOAT_P(beginv) && !korb_range_num_p(c, beginv)
         && FIXNUM_P(stepv) && FIX2LONG(stepv) > 0) {
         const uintptr_t st = (uintptr_t)FIX2LONG(stepv);
         slots[0] = VAL2ASEQ(KORB_REF_GET(self))->recv;            /* root the range across to_a's alloc */

@@ -2387,7 +2387,8 @@ static RESULT korb_m_io_dup(CTX *c, korb_value *slots, korb_ref self, korb_slice
     korb_io_rep(c, slots[0])->univ = univ;
     /* the copy keeps the original byte semantics and name (CRuby copies the fptr) */
     if (bin) CHECK(korb_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), ID2SYM(korb_io_bin_mid(c)), KORB_TRUE));
-    static const char *const copied[] = { "@__io_path", "@__io_timeout" };
+    static const char *const copied[] = { "@__io_path", "@__io_timeout", "@__io_modestr", "@__enc", "@__enc2", "@__enc_done",
+                                          "@__ecopts", "@__ext_enc0", "@__int_enc0", "@__nl" };
     for (size_t i = 0; i < sizeof copied / sizeof copied[0]; i++) {
         const uint32_t id = korb_intern_lit(c->vm, copied[i], (uint32_t)strlen(copied[i]));
         const korb_value v = korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(id));

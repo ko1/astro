@@ -154,7 +154,13 @@ static RESULT korb_m_math_log(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (UNLIKELY(!korb_math_frexp_val(KORB_SLICE_GET(a, 1), &db, &eb))) {
             RESULT _cr = korb_math_coerce_d(c, slots, KORB_SLICE_GET(a, 1), &db); if (UNLIKELY(_cr.state != KORB_NORMAL)) return _cr; eb = 0;
         }
-        return korb_float_new(c, slots, lnx / (log(db) + (double)eb * M_LN2));
+        /* CRuby's rb_math_log: a value a double holds is used as is (so log(2**101 + 1, 2) is 101.0) */
+        if (e != 0 && e < DBL_MAX_EXP) { d = ldexp(d, (int)e); e = 0; } else if (e != 0) { d = ldexp(d, DBL_MANT_DIG); e -= DBL_MANT_DIG; }
+        if (eb != 0 && eb < DBL_MAX_EXP) { db = ldexp(db, (int)eb); eb = 0; } else if (eb != 0) { db = ldexp(db, DBL_MANT_DIG); eb -= DBL_MANT_DIG; }
+        if (UNLIKELY(db < 0)) return korb_raise(c, slots, KORB_E_MATH_DOMAIN, 0, "Numerical argument is out of domain - log");
+        if (d == 0.0) return korb_float_new(c, slots, db != 0.0 ? -HUGE_VAL : NAN);
+        if (db == 0.0) return korb_float_new(c, slots, -0.0);
+        return korb_float_new(c, slots, log2(d) / log2(db) + (double)(e - eb) / log2(db));
     }
     return korb_float_new(c, slots, lnx);
 }

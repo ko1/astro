@@ -156,8 +156,8 @@ class IO
       ext, int = ext.split(":", 2)
       if int == "-" then int = nil; int_none = true end
     end
-    ext = Encoding.find(ext) if ext.is_a?(String)
-    int = Encoding.find(int) if int.is_a?(String)
+    ext = __open_enc(ext)                     # an unknown name only warns (CRuby: "Unsupported encoding … ignored")
+    int = __open_enc(int)
     # CRuby's validate_enc_binmode: an unset external encoding still means
     # default_external here, so `set_encoding(nil)` is checked too.
     eff = ext.is_a?(Encoding) ? ext : Encoding.default_external
@@ -268,10 +268,13 @@ class IO
   # String#force_encoding is the strict one (CRuby rb_io_extract_modeenc).
   private def __open_enc(v)
     return v unless v.is_a?(String)
-    Encoding.find(v)
-  rescue ArgumentError
-    warn("Unsupported encoding #{v} ignored", uplevel: 2)
-    nil
+    raise ArgumentError, "invalid encoding name (NUL byte)" if v.include?("\0")   # read as a C string
+    begin
+      Encoding.find(v)
+    rescue ArgumentError
+      warn("Unsupported encoding #{v} ignored", uplevel: 0)   # prelude frames do not count
+      nil
+    end
   end
 
   private def __apply_open_opts(opts)

@@ -261,39 +261,57 @@ class Complex
 end
 
 class Range
-  # Range#bsearch with a Bignum bound (builtins/range.c searches fixnum ranges itself)
-  def __bsearch_int
+  # Range#bsearch with a Bignum or open bound (builtins/range.c searches fixnum ranges itself): CRuby's
+  # bsearch_integer_range, probing an open side by doubling steps first.
+  def __bsearch_int(&blk)
     lo, hi = self.begin, self.end
-    hi -= 1 if hi && exclude_end?
     if hi.nil?
       d = 1
-      d *= 2 until __bsearch_left?(yield(lo + d))
-      hi = lo + d
-    elsif lo.nil?
-      d = 1
-      d *= 2 while __bsearch_left?(yield(hi - d))
-      lo = hi - d
-    end
-    found = nil
-    while lo <= hi
-      mid = lo + (hi - lo) / 2
-      v = yield mid
-      if v == true then found = mid; hi = mid - 1
-      elsif v == false || v.nil? then lo = mid + 1
-      elsif !v.is_a?(Numeric) then raise TypeError, "wrong argument type #{v.class} (must be numeric, true, false or nil)"
-      elsif v == 0 then return mid
-      elsif v < 0 then hi = mid - 1
-      else lo = mid + 1
+      loop do
+        mid = lo + d
+        r = __bsearch_check(mid, &blk)
+        return mid if r == :hit
+        return __bsearch_range(lo, mid, false, &blk) if r
+        d *= 2
       end
+    elsif lo.nil?
+      d = -1
+      loop do
+        mid = hi + d
+        r = __bsearch_check(mid, &blk)
+        return mid if r == :hit
+        return __bsearch_range(mid, hi, false, &blk) unless r
+        d *= 2
+      end
+    end
+    __bsearch_range(lo, hi, exclude_end?, &blk)
+  end
+  def __bsearch_range(lo, hi, excl, &blk)
+    found = nil
+    hi += 1 unless excl
+    lo -= 1
+    while lo + 1 < hi
+      mid = (hi + lo).div(2)
+      r = __bsearch_check(mid, &blk)
+      return mid if r == :hit
+      found = mid if r == :sat
+      if r then hi = mid else lo = mid end
     end
     found
   end
-  def __bsearch_left?(v)
-    return v if v == true || v == false || v.nil?
-    raise TypeError, "wrong argument type #{v.class} (must be numeric, true, false or nil)" unless v.is_a?(Numeric)
-    v <= 0
+  # → :hit (0), :sat (true: a candidate, go smaller), true (go smaller), false (go bigger)
+  def __bsearch_check(val)
+    v = yield val
+    case v
+    when true then :sat
+    when false, nil then false
+    when Numeric
+      cmp = v <=> 0
+      cmp == 0 ? :hit : cmp < 0
+    else raise TypeError, "wrong argument type #{v.class} (must be numeric, true, false or nil)"
+    end
   end
-  private :__bsearch_int, :__bsearch_left?
+  private :__bsearch_int, :__bsearch_range, :__bsearch_check
   # Range#lazy over a non-Integer begin (builtins/enumerator.c): a generator, so an endless range streams
   def __lazy_each = Enumerator.new { |y| each { |x| y << x } }.lazy
   # Ruby 4.1: a new Range with both bounds clamped to min/max (or to another

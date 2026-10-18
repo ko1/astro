@@ -261,6 +261,10 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
         }
         return RESULT_OK(KORB_REF_GET(out));
     }
+    if (KORB_SLICE_LEN(a) == 1 && !FIXNUM_P(i0)) {                 /* a[duck_range] */
+        slots[0] = UNWRAP(korb_duck_range(c, slots, i0));
+        if (slots[0] != KORB_NIL) return korb_m_ary_aref(c, slots + 1, self, KORB_SLICE_MAKE(slots, 1));
+    }
     korb_sword_t i;
     if (UNLIKELY(!korb_to_index(i0, &i))) {
         if (KORB_INTEGER_P(i0)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
@@ -419,6 +423,10 @@ static RESULT korb_m_ary_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (UNLIKELY(dellen < 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "negative length (%ld)", (long)dellen);
         CHECK(korb_ary_aset_rhs(c, slots, KORB_SLICE_GET(a, 2)));   /* → slots[0] */
         return korb_ary_splice(c, slots + 1, self, start, dellen, KORB_REF_AT(&slots[0]));
+    }
+    if (!FIXNUM_P(iv) && !KORB_RANGE_P(iv)) {             /* a[duck_range] = val */
+        slots[0] = UNWRAP(korb_duck_range(c, slots, iv));
+        if (slots[0] != KORB_NIL) { slots[1] = KORB_SLICE_GET(a, 1); return korb_m_ary_aset(c, slots + 2, self, KORB_SLICE_MAKE(slots, 2)); }
     }
     if (KORB_RANGE_P(iv)) {                               /* a[b..e] = val (incl. beginless/endless) */
         const KorbRange *r = VAL2RANGE(iv);

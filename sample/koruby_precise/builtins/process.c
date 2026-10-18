@@ -1514,9 +1514,14 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (hi > lo && KORB_HASH_P(KORB_SLICE_GET(a, hi - 1))) hi--;
     if (UNLIKELY(hi <= lo)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
     char mode[16] = "r";
+    char modestr[64] = "";                               /* "r:ext:int" in full: the prelude resolves the encodings */
     if (hi - lo >= 2) {
         korb_value mv = KORB_SLICE_GET(a, lo + 1);
         if (mv != KORB_NIL) CHECK(korb_io_mode_coerce(c, slots, &mv, mode, sizeof mode));   /* #to_str / #to_int */
+        if (KORB_STRING_P(mv)) {
+            uint32_t ml; const char *const ms = korb_str_cstr_len(mv, &ml);
+            if (memchr(ms, ':', ml) != NULL && ml < sizeof modestr) { memcpy(modestr, ms, ml); modestr[ml] = '\0'; }
+        }
     }
     /* `IO.popen("-")` forks without exec: the child continues here and gets nil
      * back, with the pipe wired to its std stream. */
@@ -1661,6 +1666,10 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
     }
     if (strchr(mode, 'b'))
         CHECK(korb_ivar_set(c, slots + 1, io, ID2SYM(korb_io_bin_mid(c)), KORB_TRUE));
+    if (modestr[0] != '\0') {
+        slots[1] = UNWRAP(korb_str_new(c, slots + 1, modestr, (uint32_t)strlen(modestr)));
+        CHECK(korb_ivar_set(c, slots + 2, io, ID2SYM(korb_intern_lit(c->vm, "@__io_modestr", 13)), slots[1]));
+    }
     if (korb_mode_univ(mode)) korb_io_rep(c, KORB_REF_GET(io))->univ = 1;   /* popen "rt" */
     if (block == NULL) return RESULT_OK(KORB_REF_GET(io));
     slots[1] = KORB_REF_GET(io);
