@@ -875,6 +875,13 @@ RESULT korb_check_def_frozen(CTX *c, korb_value *slots, korb_value definee);   /
     }                                                                          \
 } while (0)
 #define KORB_CHECK_FROZEN(c, slots, v) KORB_CHECK_FROZEN_AT((c), (slots), (v), 0)
+/* rb_check_arity for a variadic C method: n positional arguments in lo..hi (one unsigned compare) */
+RESULT korb_raise_argc(CTX *c, korb_value *slots, uint32_t n, uint32_t lo, uint32_t hi);
+#define KORB_ARGC_CHECK(c, slots, n, lo, hi) do {                                         \
+    const uint32_t _an = (n);                                                               \
+    if (UNLIKELY(_an - (uint32_t)(lo) > (uint32_t)(hi) - (uint32_t)(lo)))                 \
+        return korb_raise_argc((c), (slots), _an, (lo), (hi));                              \
+} while (0)
 /* leaner variant for hot paths where `v` is already known to be a heap object
  * of a known type (skips the tag check). */
 #define KORB_CHECK_FROZEN_HEAP_AT(c, slots, v, tname, line) do {               \

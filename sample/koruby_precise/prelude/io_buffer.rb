@@ -170,7 +170,7 @@ class IO
     def self.string(length)
       raise LocalJumpError, "no block given" unless block_given?
       raise TypeError, "not an Integer" unless length.is_a?(Integer)
-      raise RangeError, "bignum too big to convert into `long'" if length > 0x7fff_ffff_ffff_ffff
+      raise RangeError, "bignum too big to convert into 'long'" if length > 0x7fff_ffff_ffff_ffff
       raise ArgumentError, "negative string size (or size too big)" if length < 0
       backing = "\0".b * length
       buffer = __wrap(backing, 0, length, EXTERNAL, true).__mark_string_backed

@@ -70,8 +70,8 @@ module Enumerable
       raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.respond_to?(:to_int)
       n = n.to_int
     end
-    raise ArgumentError, "negative array size" if n < 0
-    raise RangeError, "bignum too big to convert into `long'" if n > 0x7fffffffffffffff
+    raise ArgumentError, "attempt to take negative size" if n < 0
+    raise RangeError, "bignum too big to convert into 'long'" if n > 0x7fffffffffffffff
     return [] if n == 0                    # CRuby never calls #each at all
     r = []; c = 0
     __each_el { |e| r << e; c += 1; break if c >= n }   # break on the n-th, not on the (n+1)-th yield

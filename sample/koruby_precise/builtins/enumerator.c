@@ -1185,8 +1185,12 @@ static RESULT korb_m_enum_take_l(CTX *c, korb_value *slots, korb_ref self, korb_
 static RESULT korb_m_enum_first(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const bool has_n = KORB_SLICE_LEN(a) >= 1;
     korb_sword_t n = 1;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (has_n && UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+    if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to take negative size");
+    if (UNLIKELY(n > (korb_sword_t)(INT64_MAX / (korb_sword_t)sizeof(korb_value))))   /* CRuby preallocates the result */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "array size too big");
     if (SELF_ENUM->mode != 0) {
         RESULT d = korb_lazy_drive(c, slots, self, n < 0 ? 0 : n);
         if (UNLIKELY(d.state != KORB_NORMAL)) return d;

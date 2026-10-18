@@ -961,7 +961,7 @@ static RESULT korb_m_file_umask(CTX *c, korb_value *slots, korb_ref self, korb_s
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)",
                           KORB_SLICE_LEN(a));
     if (KORB_SLICE_LEN(a) >= 1 && !FIXNUM_P(KORB_SLICE_GET(a, 0)) && KORB_BIGNUM_P(KORB_SLICE_GET(a, 0)))
-        return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into `long'");
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
     if (KORB_SLICE_LEN(a) >= 1 && FIXNUM_P(KORB_SLICE_GET(a, 0))) {
         const korb_sword_t m = FIX2LONG(KORB_SLICE_GET(a, 0));
         if (UNLIKELY(m < 0 || m > 07777))                      /* CRuby: mode_t range, not a silent truncation */
@@ -1430,7 +1430,7 @@ korb_io_line_args(CTX *c, korb_value *slots, korb_slice a, uint32_t from, struct
     if (lim != KORB_NIL) {
         korb_sword_t n2;
         if (UNLIKELY(KORB_BIGNUM_P(lim)))
-            return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into `long'");
+            return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
         if (FIXNUM_P(lim)) n2 = FIX2LONG(lim);
         else if (!korb_to_index(lim, &n2)) {
             if (!KORB_OBJECT_P(lim) || !korb_responds_to(c, lim, korb_intern_lit(c->vm, "to_int", 6)))
@@ -1439,7 +1439,7 @@ korb_io_line_args(CTX *c, korb_value *slots, korb_slice a, uint32_t from, struct
             const RESULT ir = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0);
             if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
             if (!FIXNUM_P(ir.value))
-                return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into `long'");
+                return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
             n2 = FIX2LONG(ir.value);
         }
         o->limit = n2 < 0 ? -1 : n2;                                   /* a negative limit means "no limit" */

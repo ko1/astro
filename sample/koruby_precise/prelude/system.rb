@@ -744,6 +744,8 @@ module GC
   def self.auto_compact=(v); @__auto_compact = v; v; end
   # the collector moves objects on every collection, so compacting is a full GC; per-type counts are not kept
   def self.compact; __gc_start; latest_compact_info; end
+  # CRuby checks its heap invariants here; koruby's checks are build-time (STRESS / PURGE builds)
+  def self.verify_internal_consistency = nil
   def self.latest_compact_info; { considered: {}, moved: {}, moved_up: {}, moved_down: {} }; end
   def self.verify_compaction_references(toward: nil, double_heap: false, expand_heap: false); compact; end
   def self.latest_gc_info(arg = nil); arg.is_a?(Symbol) ? nil : {}; end

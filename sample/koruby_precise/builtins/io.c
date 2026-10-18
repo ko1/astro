@@ -666,7 +666,7 @@ static void korb_io_class_name(CTX *c, korb_value v, char *const buf, size_t sz)
 static RESULT korb_io_arg_int(CTX *c, korb_value *slots, korb_value v, korb_sword_t *out) {
     if (LIKELY(korb_to_index(v, out))) return RESULT_OK(KORB_TRUE);
     if (UNLIKELY(KORB_BIGNUM_P(v)))                    /* an Integer, just not one that fits a C off_t */
-        return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into `long'");
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
     const char *const cls = korb_coerce_name(c, v);    /* capture before dispatch (v may move) */
     korb_value t = v;
     const RESULT r = korb_coerce_to_int(c, slots, &t);
@@ -1404,7 +1404,7 @@ static RESULT korb_m_io_lineno_set(CTX *c, korb_value *slots, korb_ref self, kor
     if (KORB_FLOAT_P(slots[0])) n = (korb_sword_t)korb_float_val(slots[0]);
     else CHECK(korb_io_arg_int(c, slots + 1, slots[0], &n));
     if (UNLIKELY(n > INT32_MAX || n < INT32_MIN))       /* CRuby stores it in a C int */
-        return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too big to convert to `int'", (long)n);
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too big to convert to 'int'", (long)n);
     korb_io_rep(c, KORB_REF_GET(self))->lineno = (int32_t)n;   /* re-fetch: #to_int may have GC'd */
     return RESULT_OK(slots[0]);
 }

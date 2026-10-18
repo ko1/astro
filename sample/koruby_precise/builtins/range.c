@@ -604,10 +604,24 @@ static RESULT korb_m_range_sum(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_sum_b(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
-    korb_sword_t init = (KORB_SLICE_LEN(a) >= 1 && FIXNUM_P(KORB_SLICE_GET(a, 0))) ? FIX2LONG(KORB_SLICE_GET(a, 0)) : 0;
-    korb_sword_t acc = init;
-    for (korb_sword_t i = lo; i < hi; i++) acc += i;   /* small ranges; Bignum unneeded here */
-    return RESULT_OK(LONG2FIX(acc));
+    const korb_value initv = KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : LONG2FIX(0);
+    if (hi <= lo) return RESULT_OK(initv);
+    /* the arithmetic series in closed form (CRuby): n * (lo + last) / 2, exact in 128 bits */
+    const __int128 sum = (__int128)(hi - lo) * ((__int128)lo + (hi - 1)) / 2 + FIX2LONG(initv);
+    if (LIKELY(sum >= FIXNUM_MIN && sum <= FIXNUM_MAX)) return RESULT_OK(LONG2FIX((korb_sword_t)sum));
+    /* past a Fixnum: the same formula on Integers (Bignum); recv at slots[0], arg at slots[1] */
+    const uint32_t plus = korb_intern_lit(c->vm, "+", 1);
+    slots[0] = LONG2FIX(hi - 1); slots[1] = LONG2FIX(lo);
+    slots[0] = UNWRAP(korb_send(c, slots + 2, korb_intern_lit(c->vm, "-", 1), 0, 1));   /* last - lo */
+    slots[1] = LONG2FIX(1);
+    slots[0] = UNWRAP(korb_send(c, slots + 2, plus, 0, 1));                              /* n */
+    slots[1] = LONG2FIX(lo); slots[2] = LONG2FIX(hi - 1);
+    slots[1] = UNWRAP(korb_send(c, slots + 3, plus, 0, 1));                              /* lo + last */
+    slots[0] = UNWRAP(korb_send(c, slots + 2, korb_intern_lit(c->vm, "*", 1), 0, 1));
+    slots[1] = LONG2FIX(2);
+    slots[0] = UNWRAP(korb_send(c, slots + 2, korb_intern_lit(c->vm, "/", 1), 0, 1));
+    slots[1] = initv;
+    return korb_send(c, slots + 2, plus, 0, 1);
 }
 static RESULT korb_m_range_frozen(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)c;(void)slots;(void)a;                          /* frozen literals/Range.new carry the flag; a dup'd Range does not */
@@ -1067,7 +1081,7 @@ static RESULT korb_m_range_bsearch(CTX *c, korb_value *slots, korb_ref self, kor
             korb_value fv = UNWRAP(korb_float_new(c, slots, korb_u2d(mid)));
             RESULT r = korb_block_yield(c, slots + 1, block, def_env, &fv, 1, cself);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_type_name(r.value));
+            bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_coerce_name(c, r.value));
             if (dir == 0) return korb_float_new(c, slots, korb_u2d(mid));
             if (dir < 0) { hi = mid; if (cand) { found = true; ans = korb_u2d(mid); } }
             else lo = mid + 1;
@@ -1089,7 +1103,7 @@ static RESULT korb_m_range_bsearch(CTX *c, korb_value *slots, korb_ref self, kor
             korb_value iv = LONG2FIX(have_lo ? lo + diff : diff);
             RESULT r = korb_block_yield(c, slots, block, def_env, &iv, 1, cself);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_type_name(r.value));
+            bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_coerce_name(c, r.value));
             if (dir <= 0) { hi = (have_lo ? lo + diff : diff) + 1; break; }
             if (diff > (INTPTR_MAX / 2)) { hi = INTPTR_MAX; break; }
             diff *= 2;
@@ -1103,7 +1117,7 @@ static RESULT korb_m_range_bsearch(CTX *c, korb_value *slots, korb_ref self, kor
             korb_value iv = LONG2FIX(probe);
             RESULT r = korb_block_yield(c, slots, block, def_env, &iv, 1, cself);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_type_name(r.value));
+            bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_coerce_name(c, r.value));
             if (dir > 0) { lo = probe + 1; break; }       /* predicate goes right here → bound below is lo */
             if (diff > (INTPTR_MAX / 2)) { lo = INTPTR_MIN; break; }
             diff *= 2;
@@ -1115,7 +1129,7 @@ static RESULT korb_m_range_bsearch(CTX *c, korb_value *slots, korb_ref self, kor
         korb_value iv = LONG2FIX(mid);
         RESULT r = korb_block_yield(c, slots, block, def_env, &iv, 1, cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_type_name(r.value));
+        bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_coerce_name(c, r.value));
         if (dir == 0) return RESULT_OK(LONG2FIX(mid));
         if (dir < 0) { hi = mid; if (cand) { found = true; ans = mid; } }
         else lo = mid + 1;

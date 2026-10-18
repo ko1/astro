@@ -444,8 +444,8 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value *slots, korb_ref self, korb_sli
         }
         korb_value pos1 = KORB_SLICE_LEN(a) > base + 1 ? KORB_SLICE_GET(a, base + 1) : KORB_NIL;
         if (pos1 != KORB_NIL) {
-            if (UNLIKELY(KORB_BIGNUM_P(pos1)))           /* a Bignum length can't fit → RangeError (CRuby) */
-                return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into `long'");
+            if (UNLIKELY(korb_big_over_long(pos1)))      /* a length no long holds → RangeError; one that fits is "too big" below */
+                return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
             if (UNLIKELY(!korb_to_index(pos1, &len))) {
                 RESULT cr = korb_coerce_to_int(c, slots, &pos1);
                 if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;

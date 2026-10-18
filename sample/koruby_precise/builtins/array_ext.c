@@ -1088,7 +1088,7 @@ static RESULT korb_m_str_unpack1(CTX *c, korb_value *slots, korb_ref self, korb_
 static RESULT korb_m_ary_take(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value nv = KORB_SLICE_GET(a, 0);
     korb_sword_t n;
-    if (UNLIKELY(korb_big_over_long(nv))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into `long'");
+    if (UNLIKELY(korb_big_over_long(nv))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
     if (UNLIKELY(!korb_to_index(nv, &n))) {              /* coerce count via #to_int (like Array#drop) */
         RESULT cr = korb_coerce_to_int(c, slots, &nv);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
@@ -1103,14 +1103,40 @@ static RESULT korb_m_ary_take(CTX *c, korb_value *slots, korb_ref self, korb_sli
  * sample (no arg): one random element.  sample(n), n<=10: CRuby's rnds[] +
  * sorted-insertion distinct-index algorithm (bit-exact).  n>10: copy + partial
  * Fisher-Yates (random but not CRuby-bit-exact). */
+/* shuffle / sample: the positional count, the trailing options Hash checked as CRuby's keywords (only random:) */
+static RESULT korb_rand_opts_argc(CTX *c, korb_value *slots, korb_slice a, uint32_t *npos) {
+    uint32_t n = KORB_SLICE_LEN(a);
+    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) {
+        slots[0] = KORB_SLICE_GET(a, n - 1);
+        const korb_value rk = ID2SYM(korb_intern_lit(c->vm, "random", 6));
+        char msg[256]; uint32_t o = 0, bad = 0;
+        for (uint32_t i = 0; i < VAL2HASH(slots[0])->len; i++) {
+            const korb_value k = korb_hash_pairs(VAL2HASH(slots[0]))[2 * i];
+            if (k == rk) continue;
+            slots[1] = k;
+            const RESULT ir = korb_send(c, slots + 2, korb_intern_lit(c->vm, "inspect", 7), 0, 0);
+            if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+            const KorbString *const is = VAL2STR(ir.value);
+            const int w = snprintf(msg + o, sizeof msg - o, "%s%.*s", bad++ ? ", " : "", (int)is->len, korb_str_ptr(is));
+            if (w > 0 && (uint32_t)w < sizeof msg - o) o += (uint32_t)w;
+        }
+        if (bad) return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", bad > 1 ? "s" : "", msg);
+        n--;
+    }
+    *npos = n;
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_m_ary_sample(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    uint32_t argc = KORB_SLICE_LEN(a);
-    if (argc >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, argc - 1))) argc--;   /* random: kwargs */
+    uint32_t argc;
+    CHECK(korb_rand_opts_argc(c, slots, a, &argc));   /* random: kwargs */
+    KORB_ARGC_CHECK(c, slots, argc, 0, 1);
     const uint32_t len = VAL2ARY(KORB_REF_GET(self))->len;
     if (argc == 0) {   /* one random element */
         if (len == 0) return RESULT_OK(KORB_NIL);
         uint32_t idx; CHECK(korb_rand_upto(c, slots, a, len - 1, &idx));
-        return RESULT_OK(korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[idx]);   /* re-read self after any #rand GC */
+        /* re-read self after #rand: it may have run Ruby that shrank the array (CRuby: nil past the end) */
+        if (idx >= VAL2ARY(KORB_REF_GET(self))->len) return RESULT_OK(KORB_NIL);
+        return RESULT_OK(korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[idx]);
     }
     korb_sword_t n;
     if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) {   /* count coerces via #to_int */
@@ -1129,6 +1155,10 @@ static RESULT korb_m_ary_sample(CTX *c, korb_value *slots, korb_ref self, korb_s
          * rng buffer), then build distinct indices, then materialize. */
         long rnds[10], idx[10], sorted[10];
         for (korb_sword_t i = 0; i < n; i++) { uint32_t rv; CHECK(korb_rand_upto(c, slots, a, (uint32_t)(len - i - 1), &rv)); rnds[i] = (long)rv; }
+        {   /* #rand may have run Ruby that shrank the array: CRuby answers [] for a draw past the new end */
+            const uint32_t nl = VAL2ARY(KORB_REF_GET(self))->len;
+            if (nl < len) for (korb_sword_t i = 0; i < n; i++) if (rnds[i] >= (long)nl) return korb_ary_new(c, slots, 0);
+        }
         sorted[0] = idx[0] = rnds[0];
         for (korb_sword_t i = 1; i < n; i++) {
             long k = rnds[i], j;
@@ -1140,8 +1170,11 @@ static RESULT korb_m_ary_sample(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
         slots[0] = rr.value;
         korb_ref dst = KORB_REF_AT(&slots[0]);
-        const KorbArray *const src = VAL2ARY(KORB_REF_GET(self));
-        for (korb_sword_t i = 0; i < n; i++) CHECK(korb_ary_push_val(c, slots + 1, dst, korb_ary_ptr(src)[idx[i]]));
+        for (korb_sword_t i = 0; i < n; i++) {
+            const KorbArray *const src = VAL2ARY(KORB_REF_GET(self));   /* re-read: the push may GC */
+            if (UNLIKELY(idx[i] >= (long)src->len)) return korb_ary_new(c, slots + 1, 0);
+            CHECK(korb_ary_push_val(c, slots + 1, dst, korb_ary_ptr(src)[idx[i]]));
+        }
         return RESULT_OK(KORB_REF_GET(dst));
     }
     /* n>10: copy then partial Fisher-Yates (random, not CRuby-bit-exact). */
@@ -1160,6 +1193,9 @@ static RESULT korb_m_ary_sample(CTX *c, korb_value *slots, korb_ref self, korb_s
 /* Array#shuffle([random:]) — CRuby-exact Fisher-Yates over a copy, driven by the
  * MT19937 generator (the `random:` kwarg's Random, else the default). */
 static RESULT korb_m_ary_shuffle(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    uint32_t argc;
+    CHECK(korb_rand_opts_argc(c, slots, a, &argc));
+    KORB_ARGC_CHECK(c, slots, argc, 0, 0);
     const uint32_t len = VAL2ARY(KORB_REF_GET(self))->len;
     const RESULT cp = korb_ary_subseq(c, slots, self, 0, len);   /* copy (may GC) */
     if (UNLIKELY(cp.state != KORB_NORMAL)) return cp;
@@ -1172,10 +1208,15 @@ static RESULT korb_m_ary_shuffle(CTX *c, korb_value *slots, korb_ref self, korb_
     return RESULT_OK(slots[0]);
 }
 static RESULT korb_m_ary_shuffle_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    uint32_t argc;
+    CHECK(korb_rand_opts_argc(c, slots, a, &argc));
+    KORB_ARGC_CHECK(c, slots, argc, 0, 0);
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     const uint32_t len = VAL2ARY(KORB_REF_GET(self))->len;
     for (uint32_t i = len; i > 1; i--) {                          /* in-place Fisher-Yates */
         uint32_t j; CHECK(korb_rand_upto(c, slots, a, i - 1, &j));
+        if (UNLIKELY(VAL2ARY(KORB_REF_GET(self))->len != len))     /* #rand ran Ruby that resized it */
+            return korb_raise(c, slots, KORB_E_RUNTIME, 0, "modified during shuffle");
         korb_value *const it_d = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)));   /* re-read after any #rand GC */
         const korb_value t = it_d[i - 1]; it_d[i - 1] = it_d[j]; it_d[j] = t;
     }
@@ -1184,7 +1225,7 @@ static RESULT korb_m_ary_shuffle_bang(CTX *c, korb_value *slots, korb_ref self, 
 static RESULT korb_m_ary_drop(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value nv = KORB_SLICE_GET(a, 0);
     korb_sword_t n;
-    if (UNLIKELY(korb_big_over_long(nv))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into `long'");
+    if (UNLIKELY(korb_big_over_long(nv))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
     if (UNLIKELY(!korb_to_index(nv, &n))) {              /* coerce count via #to_int */
         RESULT cr = korb_coerce_to_int(c, slots, &nv);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
@@ -1280,6 +1321,7 @@ static RESULT korb_m_ary_rindex(CTX *c, korb_value *slots, korb_ref self, korb_s
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_ary_rotate(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     korb_sword_t sh = 1;
     if (KORB_SLICE_LEN(a) >= 1) {
         korb_value cv = KORB_SLICE_GET(a, 0);

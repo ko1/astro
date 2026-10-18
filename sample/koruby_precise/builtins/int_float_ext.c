@@ -292,6 +292,7 @@ static RESULT korb_ary_filter_bang(CTX *c, korb_value *slots, korb_ref self, NOD
              * ones ([w,r)); then propagate the non-normal state. */
             KorbArray *a2 = VAL2ARY(KORB_REF_GET(self));
             if (w < r) {                                   /* left-shift the tail down over the deleted gap */
+                KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* frozen in the block: CRuby's ensure raises */
                 const uint32_t tail = a2->len - r;
                 for (uint32_t k = 0; k < tail; k++) ARO_STORE(c, korb_ary_owner(a2), &korb_ary_ptr(a2)[w + k], korb_ary_ptr(a2)[r + k]);
                 const uint32_t newlen = w + tail;
@@ -303,11 +304,15 @@ static RESULT korb_ary_filter_bang(CTX *c, korb_value *slots, korb_ref self, NOD
         bool kept = (KORB_TRUTHY(res.value) == keep_truthy);
         if (kept) {
             KorbArray *a2 = VAL2ARY(KORB_REF_GET(self));
-            if (w != r) ARO_STORE(c, korb_ary_owner(a2), &korb_ary_ptr(a2)[w], slots[0]);
+            if (w != r) {
+                KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* the block may have frozen it (rb_ary_store) */
+                ARO_STORE(c, korb_ary_owner(a2), &korb_ary_ptr(a2)[w], slots[0]);
+            }
             w++;
         } else changed = true;
     }
     KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
+    if (w < ary->len) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     for (uint32_t r = w; r < ary->len; r++) ARO_STORE(c, korb_ary_owner(ary), &korb_ary_ptr(ary)[r], KORB_NIL);
     ary->len = w;
     if (ret_nil_if_unchanged && !changed) return RESULT_OK(KORB_NIL);
@@ -884,6 +889,7 @@ static RESULT korb_m_ary_reverse_bang(CTX *c, korb_value *slots, korb_ref self, 
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_ary_rotate_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     korb_sword_t cnt = 1;
     if (KORB_SLICE_LEN(a) >= 1) {
@@ -945,8 +951,12 @@ static RESULT korb_m_ary_product(CTX *c, korb_value *slots, korb_ref self, korb_
         /* CRuby raises RangeError when the number of products can't fit; koruby
          * array sizes are uint32, so cap at INT32_MAX (also avoids uint64 overflow
          * silently wrapping and then looping to exhaustion). */
-        if (lens[j] != 0 && total > (uint64_t)0x7fffffff / lens[j])
-            return korb_raise(c, slots, KORB_E_RANGE, 0, "too big to product");
+        if (lens[j] != 0 && total > (uint64_t)0x7fffffff / lens[j]) {
+            if (block == NULL) return korb_raise(c, slots, KORB_E_RANGE, 0, "too big to product");
+            total = UINT64_MAX;                       /* with a block nothing is collected: just iterate (CRuby) */
+            for (uint32_t r = j; r < k; r++) { lens[r] = ARR_J(r)->len; if (lens[r] == 0) total = 0; }
+            break;
+        }
         total *= lens[j];
     }
     /* with a block: yield each combination, return self (no result array) */

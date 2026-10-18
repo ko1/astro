@@ -124,12 +124,12 @@ static RESULT korb_m_ary_first(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
     if (KORB_SLICE_LEN(a) >= 1) {                    /* first(n) → first n as array */
         korb_sword_t n;
-        if (UNLIKELY(korb_big_over_long(KORB_SLICE_GET(a, 0)))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into `long'");
+        if (UNLIKELY(korb_big_over_long(KORB_SLICE_GET(a, 0)))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
         if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) {   /* coerce count via #to_int */
             korb_value nv = KORB_SLICE_GET(a, 0);
             RESULT cr = korb_coerce_to_int(c, slots, &nv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (UNLIKELY(korb_big_over_long(nv))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into `long'");
+            if (UNLIKELY(korb_big_over_long(nv))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
             if (!korb_to_index(nv, &n)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
         }
         if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size");
@@ -148,7 +148,7 @@ static RESULT korb_m_ary_last(CTX *c, korb_value *slots, korb_ref self, korb_sli
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
     if (KORB_SLICE_LEN(a) >= 1) {                    /* last(n) → last n as array */
         korb_sword_t n;
-        if (UNLIKELY(korb_big_over_long(KORB_SLICE_GET(a, 0)))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into `long'");
+        if (UNLIKELY(korb_big_over_long(KORB_SLICE_GET(a, 0)))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
         if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) {   /* coerce count via #to_int */
             korb_value nv = KORB_SLICE_GET(a, 0);
             RESULT cr = korb_coerce_to_int(c, slots, &nv);
@@ -175,8 +175,7 @@ static RESULT korb_ary_subseq(CTX *c, korb_value *slots, korb_ref self, uint32_t
 }
 static RESULT korb_index_coerce(CTX *c, korb_value *slots, korb_value v, korb_sword_t *out);   /* fwd (defined below) */
 static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 1))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..2)");
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     uint32_t n = SELF_ARY->len;
     korb_value i0 = KORB_SLICE_GET(a, 0);
     if (KORB_RANGE_P(i0)) {                                 /* a[b..e] → subarray (incl. beginless/endless) */
@@ -410,8 +409,8 @@ static RESULT korb_ary_aset_rhs(CTX *c, korb_value *slots, korb_value rhs) {
     return RESULT_OK(cv);
 }
 static RESULT korb_m_ary_aset(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 2, 3);   /* rb_ary_aset: arity before the frozen check */
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2..3)", KORB_SLICE_LEN(a));
     korb_value iv = KORB_SLICE_GET(a, 0);
     if (KORB_SLICE_LEN(a) >= 3) {                        /* a[start, len] = val */
         korb_sword_t start, dellen;
@@ -466,7 +465,7 @@ static RESULT korb_m_ary_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
 
 /* slice!: remove and return element (single index) or subarray (range/start,len). */
 static RESULT korb_m_ary_slice_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* CRuby raises FrozenError upfront */
     korb_value iv = KORB_SLICE_GET(a, 0);
     korb_sword_t n = VAL2ARY(KORB_REF_GET(self))->len;

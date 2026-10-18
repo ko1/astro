@@ -401,7 +401,7 @@ static RESULT korb_int_round_to(CTX *c, korb_value *slots, korb_sword_t v, int k
         }
     }
     if (UNLIKELY(ndig > INT32_MAX || ndig < INT32_MIN)) /* ndigits must fit in a C int (CRuby) */
-        return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too big to convert to `int'", (long)ndig);
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too big to convert to 'int'", (long)ndig);
     if (ndig >= 0) return RESULT_OK(LONG2FIX(v));      /* no fractional digits in an Integer */
     korb_sword_t f = 1;
     for (korb_sword_t k = 0; k < -ndig; k++) {
