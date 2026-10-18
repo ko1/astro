@@ -1432,6 +1432,15 @@ static RESULT korb_m_class_allocate(CTX *c, korb_value *slots, korb_ref self, ko
     (void)a;
     if (KORB_CLASS_P(KORB_REF_GET(self)) && korb_class_alloc_plain(c, KORB_REF_GET(self)))
         return korb_obj_new(c, slots, KORB_REF_GET(self));
+    if (UNLIKELY(KORB_CLASS_P(KORB_REF_GET(self)) && VAL2CLASS(KORB_REF_GET(self))->uninit))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "can't instantiate uninitialized class");
+    if (UNLIKELY(KORB_REF_GET(self) == korb_builtin_class_obj(c->vm, KORB_C_CLASS))) {   /* Class.allocate: a class with nothing above it */
+        slots[0] = UNWRAP(korb_class_new(c, slots, 0, KORB_NIL));
+        VAL2CLASS(slots[0])->uninit = 1;
+        VAL2CLASS(slots[0])->new_kind = 2;               /* .new takes the slow path, which raises */
+        VAL2CLASS(slots[0])->alloc_plain = 2;
+        return RESULT_OK(slots[0]);
+    }
     if (KORB_CLASS_P(KORB_REF_GET(self))) {             /* immediate classes have no allocator */
         if (UNLIKELY(VAL2CLASS(KORB_REF_GET(self))->is_singleton))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't create instance of singleton class");
@@ -2288,6 +2297,20 @@ static RESULT korb_raise_wrong_const_name(CTX *c, korb_value *slots, korb_value 
     RESULT r = korb_raise(c, slots + 2, KORB_E_NAME, 0, "wrong constant name %s", korb_sym_name(c->vm, sym));
     if (r.state == KORB_RAISE && KORB_EXC_P(r.value)) {
         slots[0] = r.value;
+        if (UNLIKELY(memchr(nm, '\0', len) != NULL)) {   /* the C format stopped at the NUL: keep the whole name (CRuby) */
+            const uint32_t sl = c->vm->sym_lens[sym];
+            char *const mb = malloc(sl + 32);
+            if (mb != NULL) {
+                memcpy(mb, "wrong constant name ", 20);
+                memcpy(mb + 20, korb_sym_name(c->vm, sym), sl);
+                const RESULT mr = korb_str_new(c, slots + 2, mb, 20 + sl);
+                free(mb);
+                if (UNLIKELY(mr.state != KORB_NORMAL)) return mr;
+                slots[2] = mr.value;
+                if (korb_str_bytes_ascii(slots[2])) KORB_STR_ENC_SET(slots[2], KORB_ENC_USASCII);   /* as CRuby's message */
+                ARO_STORE(c, VAL2EXC(slots[0]), &VAL2EXC(slots[0])->msg, slots[2]);
+            }
+        }
         korb_name_error_where(c, slots + 2, &slots[0], sym, slots[1]);
         r.value = slots[0];
     }
@@ -2831,8 +2854,8 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
     /* copy the name bytes off the movable String/interned name; resolution below
      * does no allocation (read-only const-table scans). */
     char buf[512]; uint32_t len;
-    if (SYMBOL_P(name)) { const char *nm = korb_sym_name(vm, SYM2ID(name)); len = (uint32_t)strlen(nm); }
-    else                { len = VAL2STR(name)->len; }
+    if (SYMBOL_P(name)) len = vm->sym_lens[SYM2ID(name)];        /* a NUL inside is part of the name */
+    else                len = VAL2STR(name)->len;
     if (len >= sizeof buf) len = sizeof buf - 1;
     if (SYMBOL_P(name)) memcpy(buf, korb_sym_name(vm, SYM2ID(name)), len);
     else                memcpy(buf, korb_str_ptr(VAL2STR(name)), len);
@@ -2856,7 +2879,7 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
         else while (q < end && !(q[0] == ':' && q + 1 < end && q[1] == ':')) q++;
         const uint32_t clen = (uint32_t)(q - p);
         if (UNLIKELY(!korb_valid_const_name(p, clen) || (q < end && q + 2 >= end)))   /* `String::`: nothing after the last `::` */
-            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), buf, (uint32_t)strlen(buf));
+            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), buf, len);   /* len: a NUL stays in the name */
         if (UNLIKELY(!first && !KORB_CLASS_P(owner)))      /* `Math::PI::Foo` */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "%s does not refer to class/module", buf);
         const uint32_t cid = is_sym ? SYM2ID(name) : korb_intern_enc(vm, p, clen, nenc);   /* a name keeps its encoding */

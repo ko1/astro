@@ -8536,6 +8536,8 @@ korb_class_body(CTX *c, korb_value *slots, uint32_t name_sym, NODE *body_entry, 
           if (KORB_CLASS_P(superclass) && VAL2CLASS(superclass)->is_module)   /* CRuby names the CLASS of the value */
               return korb_raise(c, slots, KORB_E_TYPE, caller_line, "superclass must be an instance of Class (given an instance of Module)");
           return korb_raise(c, slots, KORB_E_TYPE, caller_line, "superclass must be an instance of Class (given %s)", korb_recv_desc(c, slots + 1, superclass, rdb, sizeof rdb)); }
+    if (UNLIKELY(superclass != KORB_NIL && VAL2CLASS(superclass)->uninit))
+        return korb_raise(c, slots, KORB_E_TYPE, caller_line, "can't inherit uninitialized class");
     const bool super_given = (superclass != KORB_NIL);   /* `class C < X` vs plain `class C` */
     /* a class with no explicit superclass derives from Object, so its instances'
      * MRO reaches the universal Object methods (==, freeze, method, ...). */
@@ -16682,6 +16684,8 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
             /* Only Class is un-subclassable.  `Class.new(Module)` IS legal — its
              * instances are Modules (rspec-mocks builds its prepended module
              * that way), the same shape the literal `class X < Module` takes. */
+            if (UNLIKELY(!is_mod && VAL2CLASS(slots[0])->uninit))
+                return korb_raise(c, slots, KORB_E_TYPE, line, "can't inherit uninitialized class");
             if (UNLIKELY(!is_mod && slots[0] == korb_builtin_class_obj(vm, KORB_C_CLASS)))
                 return korb_raise(c, slots, KORB_E_TYPE, line, "can't make subclass of Class");
             slots[1] = UNWRAP(korb_class_new(c, slots + 1, 0, is_mod ? KORB_NIL : slots[0]));   /* anonymous (name_sym 0) */
@@ -17357,6 +17361,8 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
         }
 
         uint32_t init_mid = vm->mid_initialize;
+        if (UNLIKELY(KORB_CLASS_P(*recv_slot) && VAL2CLASS(*recv_slot)->uninit))   /* Class.allocate's */
+            return korb_raise(c, slots, KORB_E_TYPE, line, "can't instantiate uninitialized class");
         korb_value obj = UNWRAP(korb_obj_new(c, slots, *recv_slot));   /* klass=class (rooted) */
         /* find initialize AFTER the alloc-GC, re-reading the class from the
          * rooted recv slot (the pre-alloc class pointer would be stale). */
@@ -17479,7 +17485,7 @@ static uint8_t korb_class_new_kind(CTX *const c, const korb_value cls) {
     KorbClass *const k = VAL2CLASS(cls);
     if (LIKELY(k->new_kind != 0 && k->new_kind_serial == vm->method_serial)) return k->new_kind;
     uint8_t kind = 1;
-    if (k->is_module || k->is_singleton ||   /* a metaclass takes the slow path, which raises */
+    if (k->is_module || k->is_singleton || k->uninit ||   /* a metaclass / Class.allocate's takes the slow path, which raises */
         k->members != KORB_NIL || cls == korb_builtin_class_obj(vm, KORB_C_FIBER) ||
         cls == korb_builtin_class_obj(vm, KORB_C_THREAD) ||
         cls == korb_builtin_class_obj(vm, KORB_C_MUTEX) || cls == korb_builtin_class_obj(vm, KORB_C_CONDVAR) ||
@@ -25696,11 +25702,48 @@ korb_exc_build_with_cause(CTX *c, korb_value *slots, korb_slice args)
     }
     return rr;
 }
+/* $DEBUG: CRuby reports every raise on $stderr as it happens ("Exception 'E' at file:line - message"). */
+static __attribute__((noinline, cold)) RESULT
+korb_raise_debug_report(CTX *c, korb_value *slots, korb_value *excp, const korb_value *link)
+{
+    const korb_value se = korb_const_get(c->vm, korb_intern_lit(c->vm, "SystemExit", 10));
+    if (KORB_CLASS_P(se) && korb_class_has_ancestor(korb_class_obj_of(c, *excp), se)) return RESULT_OK(KORB_NIL);
+    /* built with String#<< so the class name and the message keep their own encodings (CRuby's rb_sprintf) */
+    uint32_t fs = 0, ln = 0;
+    const char *const file = link != NULL && korb_caller_pos(c, link, &fs, &ln) ? korb_sym_name(c->vm, fs) : NULL;
+    char at[600];
+    if (file) snprintf(at, sizeof at, "' at %s:%u - ", file, ln); else snprintf(at, sizeof at, "' - ");
+    const uint32_t mid_cat = korb_intern_lit(c->vm, "<<", 2), mid_to_s = korb_intern_lit(c->vm, "to_s", 4);
+    slots[0] = UNWRAP(korb_str_new(c, slots, "Exception '", 11));
+    for (int part = 0; part < 4; part++) {
+        if (part == 0) { slots[2] = korb_class_obj_of(c, *excp); slots[2] = UNWRAP(korb_send(c, slots + 3, mid_to_s, 0, 0)); }
+        else if (part == 1) slots[2] = UNWRAP(korb_str_new(c, slots + 2, at, (uint32_t)strlen(at)));
+        else if (part == 2) { slots[2] = *excp; slots[2] = UNWRAP(korb_send(c, slots + 3, mid_to_s, 0, 0)); }
+        else slots[2] = UNWRAP(korb_str_new(c, slots + 2, "\n", 1));
+        if (!KORB_STRING_P(slots[2])) return RESULT_OK(KORB_NIL);
+        slots[1] = slots[0];
+        slots[0] = UNWRAP(korb_send(c, slots + 3, mid_cat, 0, 1));   /* recv slots[1], arg slots[2] */
+    }
+    bool def; const korb_value out = korb_out_target(c, "$stderr", 7, &def);
+    if (!AROH_IS_GC_OBJECT(out)) {                       /* the process's own stderr */
+        (void)korb_io_wr(korb_io_std_rep(c->vm, 2), korb_str_ptr(VAL2STR(slots[0])), VAL2STR(slots[0])->len);
+        return RESULT_OK(KORB_NIL);
+    }
+    slots[1] = out;
+    slots[2] = slots[0];
+    const RESULT er = korb_send(c, slots + 3, korb_intern_lit(c->vm, "write", 5), 0, 1);
+    return er.state == KORB_NORMAL ? RESULT_OK(KORB_NIL) : er;
+}
 /* Kernel#raise — build, then deliver in the calling context. */
 static RESULT
 korb_bi_raise(CTX *c, korb_value *slots, korb_slice args)
 {
     RESULT r = korb_exc_build_with_cause(c, slots, args);
+    if (UNLIKELY(KORB_TRUTHY(korb_const_get(c->vm, korb_intern_lit(c->vm, "$DEBUG", 6)))) && r.state == KORB_NORMAL) {
+        slots[0] = r.value;
+        CHECK(korb_raise_debug_report(c, slots + 1, &slots[0], args.p + KORB_FLINK_OFF));
+        r.value = slots[0];
+    }
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_RAISE) && r.state == KORB_NORMAL) {
         slots[0] = r.value;
         korb_value *const fb = korb_link_base(c, args.p + KORB_FLINK_OFF);

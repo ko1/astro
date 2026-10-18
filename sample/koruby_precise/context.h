@@ -824,6 +824,7 @@ typedef struct KorbClass {
     uint32_t send_serial;            /* method_serial send_user was computed at */
     uint8_t  struct_kwinit;          /* Struct.new(..., keyword_init: true) → .new takes a kwargs hash */
     uint8_t  is_data;                /* 1 = Data.define class (immutable; .new accepts positional OR keyword) */
+    uint8_t  uninit;                 /* Class.allocate's: no superclass yet, so no instances or subclasses (TypeError) */
     uint8_t  cur_visibility;         /* default visibility for `def` in this class body: 0 pub / 1 priv / 2 prot */
     uint8_t  owns_consts;            /* a row of the constant table was ever owned by this class (sticky) */
     uint8_t  mro_dup;                /* a module landed at two depths in this chain (rake, dry-types): the
