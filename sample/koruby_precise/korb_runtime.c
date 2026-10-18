@@ -10861,6 +10861,12 @@ static void korb_pat_note_eqq(CTX *const c, const korb_value pat, const korb_val
 {
     c->pat_fail_kind = 2; c->pat_fail_a = pat; c->pat_fail_b = subj;
 }
+/* 3 = length mismatch against "n+", 4/5 = no #deconstruct / #deconstruct_keys, 6 = no find-pattern position,
+ * 7 = `in {}` on a non-empty Hash, 8 = `**nil` with entries left, 9 = the guard after a match */
+static void korb_pat_note(CTX *const c, const uint8_t kind, const korb_value a)
+{
+    c->pat_fail_kind = kind; c->pat_fail_a = a; c->pat_fail_b = KORB_NIL;
+}
 
 /* Entry point for node_match_pred/req.  kind 255 is the synthetic always-fail
  * descriptor parse.c puts at the tail of an else-less `case/in`; it must not
@@ -10868,13 +10874,20 @@ static void korb_pat_note_eqq(CTX *const c, const korb_value pat, const korb_val
 RESULT
 korb_pat_match(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, const struct korb_pat *p)
 {
-    if (p->kind == 255) return RESULT_OK(KORB_FALSE);
+    if (p->kind == 255) {                                    /* only a single-clause case/in explains itself (CRuby) */
+        if (p->n == 0) { c->pat_fail_kind = 0; c->pat_fail_a = c->pat_fail_b = KORB_NIL; c->pat_key_mid = 0; c->pat_key_hash = KORB_NIL; }
+        return RESULT_OK(KORB_FALSE);
+    }
     c->pat_key_mid = 0; c->pat_key_hash = KORB_NIL;
     c->pat_fail_kind = 0; c->pat_fail_a = KORB_NIL; c->pat_fail_b = KORB_NIL;
     korb_value *const saved_dc = c->pat_dc;                   /* a value pattern may run another case/in */
     c->pat_dc = p->dc_off ? &base[p->dc_off] : NULL;
     const RESULT r = korb_pat_match_1(c, base, cur, subjref, p);
     c->pat_dc = saved_dc;
+    if (r.state == KORB_NORMAL && r.value == KORB_TRUE) {    /* a guard may still turn the clause down */
+        korb_pat_note(c, 9, KORB_REF_GET(subjref));
+        c->pat_key_mid = 0; c->pat_key_hash = KORB_NIL;
+    }
     if (UNLIKELY(p->outw != NULL) && r.state == KORB_NORMAL && r.value == KORB_TRUE) {   /* outer-scope binds */
         const RESULT wr = EVAL(c, p->outw, cur);
         if (UNLIKELY(wr.state != KORB_NORMAL)) return wr;
@@ -10926,7 +10939,9 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
             cur[0] = pv.value; cur[1] = KORB_REF_GET(subjref);
             RESULT er = korb_send(c, cur + 2, korb_intern_lit(c->vm, "===", 3), p->line, 1);
             if (UNLIKELY(er.state != KORB_NORMAL)) return er;
-            return RESULT_OK(KORB_TRUTHY(er.value) ? KORB_TRUE : KORB_FALSE);
+            if (KORB_TRUTHY(er.value)) return RESULT_OK(KORB_TRUE);
+            korb_pat_note_eqq(c, cur[0], KORB_REF_GET(subjref));
+            return RESULT_OK(KORB_FALSE);
         }
         if (korb_case_eq(c, pv.value, KORB_REF_GET(subjref))) return RESULT_OK(KORB_TRUE);
         korb_pat_note_eqq(c, pv.value, KORB_REF_GET(subjref));
@@ -10938,16 +10953,18 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
                                                           * scratch write, so the subject at base[0] survives. */
         RESULT pv = EVAL(c, p->value_node, base);
         if (UNLIKELY(pv.state != KORB_NORMAL)) return pv;
-        return RESULT_OK(korb_case_eq(c, pv.value, KORB_REF_GET(subjref)) ? KORB_TRUE : KORB_FALSE);
+        if (korb_case_eq(c, pv.value, KORB_REF_GET(subjref))) return RESULT_OK(KORB_TRUE);
+        korb_pat_note_eqq(c, pv.value, KORB_REF_GET(subjref));
+        return RESULT_OK(KORB_FALSE);
       }
       case 2: {                                          /* array pattern [e0..en) — Array, else #deconstruct'd to one */
         if (p->value_node) { RESULT cv = EVAL(c, p->value_node, cur); if (UNLIKELY(cv.state != KORB_NORMAL)) return cv;   /* `Const[…]` → Const === subject */
-                             if (!korb_case_eq(c, cv.value, KORB_REF_GET(subjref))) return RESULT_OK(KORB_FALSE); }
+                             if (!korb_case_eq(c, cv.value, KORB_REF_GET(subjref))) { korb_pat_note_eqq(c, cv.value, KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); } }
         if (korb_pat_plain_array(c, KORB_REF_GET(subjref))) {
             cur[0] = KORB_REF_GET(subjref);
         } else {
             bool has_dc = false; CHECK(korb_pat_deconstruct(c, cur, subjref, &has_dc, p->line));   /* → cur[0] */
-            if (!has_dc) return RESULT_OK(KORB_FALSE);
+            if (!has_dc) { korb_pat_note(c, 4, KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); }
         }
         if (VAL2ARY(cur[0])->len != p->n) {
             korb_pat_note_len(c, cur[0], VAL2ARY(cur[0])->len, p->n);
@@ -10963,7 +10980,7 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
       }
       case 3: {                                          /* hash pattern {k: e ...} */
         if (p->value_node) { RESULT cv = EVAL(c, p->value_node, cur); if (UNLIKELY(cv.state != KORB_NORMAL)) return cv;   /* `Const(k: …)` → Const === subject */
-                             if (!korb_case_eq(c, cv.value, KORB_REF_GET(subjref))) return RESULT_OK(KORB_FALSE); }
+                             if (!korb_case_eq(c, cv.value, KORB_REF_GET(subjref))) { korb_pat_note_eqq(c, cv.value, KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); } }
         /* materialize the hash at cur[0]: a real Hash directly, else via the
          * object's #deconstruct_keys (Struct/Data/custom pattern-match hook). */
         if (KORB_HASH_P(KORB_REF_GET(subjref)) && !UNLIKELY(c->vm->refinements_active)) {
@@ -10972,11 +10989,11 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
         else {
             const uint32_t mid_dk = korb_intern_lit(c->vm, "deconstruct_keys", 16);
             bool has_dk = false; CHECK(korb_pat_responds_to(c, cur, subjref, mid_dk, &has_dk));
-            if (!has_dk) return RESULT_OK(KORB_FALSE);
+            if (!has_dk) { korb_pat_note(c, 5, KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); }
             cur[0] = KORB_REF_GET(subjref);              /* recv (scanned slot) */
             /* CRuby passes the pattern's keys as an Array so the object may build
              * a minimal hash; a *named* **rest needs every key → pass nil. */
-            if (p->npost == 1 && p->bind_off != INT32_MIN) {
+            if ((p->npost == 1 && p->bind_off != INT32_MIN) || (p->n == 0 && p->npost != 1)) {   /* `in {}` too (but `{**}` is []) */
                 cur[1] = KORB_NIL;
             } else {
                 cur[1] = UNWRAP(korb_ary_new(c, cur + 1, p->n));
@@ -10989,8 +11006,11 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
                 return korb_raise(c, cur, KORB_E_TYPE, p->line, "deconstruct_keys must return Hash");
             cur[0] = dr.value;
         }
-        if (p->n == 0 && p->npost == 0)                   /* `in {}` matches only an empty hash */
-            return RESULT_OK(VAL2HASH(cur[0])->len == 0 ? KORB_TRUE : KORB_FALSE);
+        if (p->n == 0 && p->npost == 0) {                 /* `in {}` matches only an empty hash */
+            if (VAL2HASH(cur[0])->len == 0) return RESULT_OK(KORB_TRUE);
+            korb_pat_note(c, 7, cur[0]);
+            return RESULT_OK(KORB_FALSE);
+        }
         for (uint32_t i = 0; i < p->n; i++) {
             const int32_t idx = korb_hash_find(VAL2HASH(cur[0]), p->keys[i]);
             if (idx < 0) {                                /* note it: the case/in tail raises NoMatchingPatternKeyError */
@@ -11003,7 +11023,21 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
             if (r.value != KORB_TRUE) return RESULT_OK(KORB_FALSE);
         }
         if (p->npost == 2) {                              /* **nil: forbid any unmatched entries */
-            if (VAL2HASH(cur[0])->len != p->n) return RESULT_OK(KORB_FALSE);
+            if (VAL2HASH(cur[0])->len != p->n) {
+                if (p->n == 0) { korb_pat_note(c, 8, cur[0]); return RESULT_OK(KORB_FALSE); }
+                cur[1] = UNWRAP(korb_hash_new(c, cur + 1, 4));   /* the entries left over, for the message */
+                korb_ref rh = KORB_REF_AT(&cur[1]);
+                for (uint32_t i = 0; i < VAL2HASH(cur[0])->len; i++) {
+                    const korb_value k = korb_hash_pairs(VAL2HASH(cur[0]))[2 * i];
+                    bool matched = false;
+                    for (uint32_t j = 0; j < p->n; j++) if (k == p->keys[j]) { matched = true; break; }
+                    if (matched) continue;
+                    cur[2] = k; cur[3] = korb_hash_pairs(VAL2HASH(cur[0]))[2 * i + 1];
+                    CHECK(korb_hash_set(c, cur + 4, rh, KORB_REF_AT(&cur[2]), cur[3]));
+                }
+                korb_pat_note(c, 8, KORB_REF_GET(rh));
+                return RESULT_OK(KORB_FALSE);
+            }
         } else if (p->npost == 1 && p->bind_off != INT32_MIN) {   /* **rest: bind a Hash of the unmatched entries */
             cur[1] = UNWRAP(korb_hash_new(c, cur + 1, 4));
             korb_ref rh = KORB_REF_AT(&cur[1]);
@@ -11022,15 +11056,20 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
       }
       case 8: {                                          /* find pattern [*left, mid..., *right] */
         if (p->value_node) { RESULT cv = EVAL(c, p->value_node, cur); if (UNLIKELY(cv.state != KORB_NORMAL)) return cv;   /* `Const[*, …, *]` */
-                             if (!korb_case_eq(c, cv.value, KORB_REF_GET(subjref))) return RESULT_OK(KORB_FALSE); }
+                             if (!korb_case_eq(c, cv.value, KORB_REF_GET(subjref))) { korb_pat_note_eqq(c, cv.value, KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); } }
         if (korb_pat_plain_array(c, KORB_REF_GET(subjref))) {
             cur[0] = KORB_REF_GET(subjref);
         } else {
             bool has_dc = false; CHECK(korb_pat_deconstruct(c, cur, subjref, &has_dc, p->line));   /* → cur[0] */
-            if (!has_dc) return RESULT_OK(KORB_FALSE);
+            if (!has_dc) { korb_pat_note(c, 4, KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); }
         }
         const uint32_t len = VAL2ARY(cur[0])->len;
         const int32_t right_off = (int32_t)p->npost;
+        if (len < p->n) {
+            korb_pat_note_len(c, cur[0], len, p->n);
+            c->pat_fail_kind = 3;
+            return RESULT_OK(KORB_FALSE);
+        }
         for (uint32_t s = 0; p->n <= len && s <= len - p->n; s++) {   /* try the mid run at each position */
             bool all = true;
             for (uint32_t i = 0; i < p->n; i++) {
@@ -11055,6 +11094,7 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
             }
             return RESULT_OK(KORB_TRUE);
         }
+        korb_pat_note(c, 6, cur[0]);
         return RESULT_OK(KORB_FALSE);
       }
       case 4: {                                          /* capture: inner pattern, then bind */
@@ -11074,17 +11114,21 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
       }
       case 6: {                                          /* array w/ rest: [pre..., *rest, post...] — Array or #deconstruct'd */
         if (p->value_node) { RESULT cv = EVAL(c, p->value_node, cur); if (UNLIKELY(cv.state != KORB_NORMAL)) return cv;   /* `Const[…, *rest, …]` */
-                             if (!korb_case_eq(c, cv.value, KORB_REF_GET(subjref))) return RESULT_OK(KORB_FALSE); }
+                             if (!korb_case_eq(c, cv.value, KORB_REF_GET(subjref))) { korb_pat_note_eqq(c, cv.value, KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); } }
         if (korb_pat_plain_array(c, KORB_REF_GET(subjref))) {
             cur[0] = KORB_REF_GET(subjref);
         } else {
             bool has_dc = false; CHECK(korb_pat_deconstruct(c, cur, subjref, &has_dc, p->line));   /* → cur[0] */
-            if (!has_dc) return RESULT_OK(KORB_FALSE);
+            if (!has_dc) { korb_pat_note(c, 4, KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); }
         }
         korb_ref aref = KORB_REF_AT(&cur[0]);          /* the subject array, parked + rooted at cur[0] */
         korb_value *const cur2 = cur + 1;                     /* working slots above the parked array */
         const uint32_t len = VAL2ARY(KORB_REF_GET(aref))->len;
-        if (len < p->n + p->npost) return RESULT_OK(KORB_FALSE);
+        if (len < p->n + p->npost) {
+            korb_pat_note_len(c, KORB_REF_GET(aref), len, p->n + p->npost);
+            c->pat_fail_kind = 3;
+            return RESULT_OK(KORB_FALSE);
+        }
         for (uint32_t i = 0; i < p->n; i++) {            /* pre */
             cur2[0] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(aref)))[i];
             RESULT r = korb_pat_match_1(c, base, cur2 + 1, KORB_REF_AT(&cur2[0]), p->elems[i]);
@@ -12934,15 +12978,22 @@ korb_raise(CTX *c, korb_value *slots, unsigned int etype, uint32_t line,
         char *ib = NULL; size_t il = 0;
         FILE *const ms = open_memstream(&ib, &il);
         if (ms) {
-            if (c->pat_fail_kind == 1) {
+            const uint8_t k = c->pat_fail_kind;
+            if (k == 9) fputs("guard clause does not return true", ms);
+            else {
+                if (k == 8) fputs("rest of ", ms);
                 korb_fprint_inspect_s(c, slots, ms, c->pat_fail_a);
-                fprintf(ms, " length mismatch (given %u, expected %u)",
-                        c->pat_fail_given, c->pat_fail_expected);
-            } else {
-                korb_fprint_inspect_s(c, slots, ms, c->pat_fail_a);
-                fputs(" === ", ms);
-                korb_fprint_inspect_s(c, slots, ms, c->pat_fail_b);
-                fputs(" does not return true", ms);
+                if (k == 1 || k == 3)
+                    fprintf(ms, " length mismatch (given %u, expected %u%s)", c->pat_fail_given, c->pat_fail_expected, k == 3 ? "+" : "");
+                else if (k == 2) {
+                    fputs(" === ", ms);
+                    korb_fprint_inspect_s(c, slots, ms, c->pat_fail_b);
+                    fputs(" does not return true", ms);
+                }
+                else if (k == 4) fputs(" does not respond to #deconstruct", ms);
+                else if (k == 5) fputs(" does not respond to #deconstruct_keys", ms);
+                else if (k == 6) fputs(" does not match to find pattern", ms);
+                else fputs(" is not empty", ms);
             }
             fclose(ms);
             const size_t n = strlen(buf);

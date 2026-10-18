@@ -1949,7 +1949,7 @@ struct CTX_struct {
     /* Why the last `in` clause failed, for NoMatchingPatternError's message
      * (CRuby appends ": <reason>").  Recorded without allocating — a failing
      * clause is the common case — and rendered only if a raise happens.
-     * 0 = none, 1 = length mismatch, 2 = `===` returned false. */
+     * 0 = none, 1 = length mismatch, 2 = `===` returned false, 3.. see korb_pat_note. */
     uint8_t   pat_fail_kind;
     uint32_t  pat_fail_given, pat_fail_expected;
     korb_value     pat_fail_a;     /* kind 1: the deconstructed Array; kind 2: the pattern */

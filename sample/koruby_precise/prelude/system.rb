@@ -1049,20 +1049,41 @@ class ARGFClass
 
   attr_reader :argv
 
+  def initialize_copy(other)
+    super
+    @argv = other.argv.dup
+  end
+
   def to_s; "ARGF"; end
   alias_method :inspect, :to_s
 
   # --- stream plumbing -----------------------------------------------------
 
   def __next_file
-    __inplace_close
-    if @argv.empty?
-      return false if @opened_any            # ARGV exhausted (or stdin already used)
-      @current = $stdin
-      @current_name = "-"
-    else
-      @current_name = @argv.shift.to_s
-      @current = @current_name == "-" ? $stdin : @inplace ? __inplace_open(@current_name) : File.open(@current_name, @binmode ? "rb" : "r")
+    @stdin_mode = @argv.empty? if @stdin_mode.nil?   # CRuby's init_p: stdin only when ARGV was empty at the start
+    loop do
+      if @argv.empty?
+        return false if @opened_any || !@stdin_mode   # ARGV exhausted (or stdin already used)
+        @current = $stdin
+        @current_name = "-"
+        warn("Can't do inplace edit for stdio; skipping") if __inplace
+      else
+        name = @argv.shift
+        name = name.to_path if !name.is_a?(String) && name.respond_to?(:to_path)
+        name = name.to_str if !name.is_a?(String) && name.respond_to?(:to_str)
+        raise TypeError, "no implicit conversion of #{name.nil? ? 'nil' : name.class} into String" unless name.is_a?(String)
+        @current_name = name
+        if name == "-"
+          warn("Can't do inplace edit for stdio; skipping") if __inplace
+          @current = $stdin
+        elsif __inplace
+          @current = __inplace_open(name)
+          next unless @current                 # could not rename: skipped
+        else
+          @current = File.open(name, @binmode ? "rb" : "r")
+        end
+      end
+      break
     end
     @opened_any = true
     @advance = false
@@ -1076,15 +1097,28 @@ class ARGFClass
   def __kernel_io = (@argv.empty? && (@current.nil? || @current_name == "-")) ? $stdin : self
   private :__kernel_io
 
+  # the -i suffix in effect: the global ARGF follows $-i
+  def __inplace = equal?(ARGF) ? $-i : @inplace
+  private :__inplace
+
   # -i: read the original (renamed to name+ext, or unlinked) while $stdout writes the new file
   def __inplace_open(name)
+    __inplace_close
     mode = File.stat(name).mode
-    if @inplace.empty?
+    ext = __inplace
+    if ext.empty?
       io = File.open(name, @binmode ? "rb" : "r")
       File.unlink(name)
     else
-      File.rename(name, name + @inplace)
-      io = File.open(name + @inplace, @binmode ? "rb" : "r")
+      ext = ext.encode(name.encoding) unless Encoding.compatible?(name, ext)
+      bak = name + ext
+      begin
+        File.rename(name, bak)
+      rescue SystemCallError => e
+        warn("Can't rename #{name} to #{bak}: #{e.message.sub(/ @ .*\z/m, '')}, skipping file")
+        return nil
+      end
+      io = File.open(bak, @binmode ? "rb" : "r")
     end
     @inplace_out = File.open(name, "w", mode & 0o7777)
     $stdout = @inplace_out
@@ -1163,7 +1197,8 @@ class ARGFClass
   end
 
   def eof?
-    io = file
+    __next_file if @current.nil? || @advance
+    io = @current
     raise IOError, "stream closed" if io.nil? || io.closed?
     io.eof?
   end
@@ -1193,7 +1228,7 @@ class ARGFClass
 
   def set_encoding(*args); file.set_encoding(*args); self; end
   def external_encoding; @current ? file.external_encoding : Encoding.default_external; end
-  def internal_encoding; @current ? file.internal_encoding : Encoding.default_internal; end
+  def internal_encoding; @current ? file.internal_encoding : Encoding.default_external; end
 
   def lineno; @lineno; end
   def lineno=(n); @lineno = n; $. = n; n; end
@@ -1251,6 +1286,9 @@ class ARGFClass
 
   def read(length = nil, buffer = nil)
     if length.nil?
+      if (@current.nil? || @advance) && !__next_file   # nothing left to read at all: nil (CRuby next_argv)
+        return(buffer ? buffer.replace("") : nil)
+      end
       res = nil                              # the first chunk sets the encoding
       while (io = __stream)
         s = io.read.to_s
@@ -1370,16 +1408,18 @@ class ARGFClass
     self
   end
 
-  def write(*args); STDOUT.write(*args); end
-  def print(*args); STDOUT.print(*args); end
-  def printf(*args); STDOUT.printf(*args); end
-  def putc(c); STDOUT.putc(c); end
-  def puts(*args); STDOUT.puts(*args); end
+  def write(*args); $stdout.write(*args); end
+  def print(*args); $stdout.print(*args); end
+  def printf(*args); $stdout.printf(*args); end
+  def putc(c); $stdout.putc(c); end
+  def puts(*args); $stdout.puts(*args); end
 
-  def inplace_mode; @inplace; end
+  def inplace_mode = __inplace
   def inplace_mode=(ext)
-    @inplace = ext ? ext.to_str.dup : nil
-    __set_gvar("$-i", @inplace)
+    ext = ext.to_str.dup if ext
+    raise ArgumentError, "string contains null byte" if ext&.each_char&.any? { |ch| ch.bytes.all?(&:zero?) }   # a NUL character, in any encoding
+    @inplace = ext
+    __set_gvar("$-i", ext) if equal?(ARGF)
     self
   end
 end
