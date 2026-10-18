@@ -1319,7 +1319,19 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
         }
         if (la->limit >= 0 && len >= (uint32_t)la->limit) break;
     }
-    if (la->limit >= 0 && len == (uint32_t)la->limit) {
+    if (la->limit >= 0 && len == (uint32_t)la->limit && la->unit > 1 && len % la->unit != 0) {
+        /* a UTF-16/32 stream: round the limit up to the whole unit */
+        uint32_t need = la->unit - len % la->unit;
+        while (need > 0) {
+            const uint32_t avail = KORB_IO_FILL_TXT(c, slots + 1, rep, &err);
+            if (UNLIKELY(err.state != KORB_NORMAL)) return err;
+            if (avail == 0) break;
+            const uint32_t take = need < avail ? need : avail;
+            KorbString *const s2 = korb_str_ensure(c, slots + 1, sref, len + take);
+            memcpy(korb_str_ptr(s2) + len, rep->rbuf + rep->rpos, take);
+            rep->rpos += take; len += take; need -= take; s2->len = len;
+        }
+    } else if (la->limit >= 0 && len == (uint32_t)la->limit) {
         /* a byte limit must not split a character: take the continuation bytes of
          * a truncated UTF-8 sequence as well (CRuby) */
         /* …again while the bytes taken leave another sequence open, at most 16 extra bytes in all */
@@ -1375,10 +1387,14 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
 }
 
 /* rb_io_getline's check: a non-ASCII separator in another encoding than the stream's cannot match */
-static RESULT korb_io_rs_check(CTX *c, korb_value *slots, korb_ref self, const korb_value sep) {
-    if (!KORB_STRING_P(sep) || korb_str_ascii_only_p(c->vm, sep)) return RESULT_OK(KORB_NIL);
+static RESULT korb_io_rs_check(CTX *c, korb_value *slots, korb_ref self, const korb_value sep, korb_slice a) {
+    if (!KORB_STRING_P(sep)) return RESULT_OK(KORB_NIL);
+    const korb_value a0 = KORB_SLICE_LEN(a) ? KORB_SLICE_GET(a, 0) : KORB_UNDEF;   /* the default $/ becomes the stream's "\n" */
+    if (a0 == KORB_UNDEF || FIXNUM_P(a0) || (KORB_HASH_P(a0) && korb_kwargs_hash_p(a0))) return RESULT_OK(KORB_NIL);
     const uint32_t re = korb_io_read_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self)));
     if (re == KORB_STR_ENC(sep)) return RESULT_OK(KORB_NIL);
+    if (korb_str_ascii_only_p(c->vm, sep) && (VAL2STR(sep)->len == 0 || korb_enc_ascii_compat(c->vm, re)))
+        return RESULT_OK(KORB_NIL);                       /* an ASCII separator suits an ASCII-compatible stream */
     return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "encoding mismatch: %s IO with %s RS",
                       korb_enc_name_of(c->vm, re), korb_enc_name_of(c->vm, KORB_STR_ENC(sep)));
 }
@@ -1389,7 +1405,8 @@ static RESULT korb_m_io_gets(CTX *c, korb_value *slots, korb_ref self, korb_slic
     KORB_IO_NEED_READ(c, slots, self);
     struct korb_line_args la;
     CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
-    CHECK(korb_io_rs_check(c, slots + 1, self, slots[0]));
+    CHECK(korb_io_rs_check(c, slots + 1, self, slots[0], a));
+    { bool be_; la.unit = korb_re_enc_unit(c->vm, korb_io_read_enc(c, slots + 1, self, korb_io_rep(c, KORB_REF_GET(self))), &be_); }
     rep = korb_io_rep(c, KORB_REF_GET(self));          /* the parse may dispatch #to_str/#to_int */
     rep->line_rd = 1;
     RESULT r = korb_io_read_sep(c, slots + 1, rep, KORB_REF_AT(&slots[0]), &la);
@@ -1438,7 +1455,8 @@ static RESULT korb_m_io_readlines(CTX *c, korb_value *slots, korb_ref self, korb
     KORB_IO_NEED_READ(c, slots, self);
     struct korb_line_args la;
     CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
-    CHECK(korb_io_rs_check(c, slots + 1, self, slots[0]));
+    CHECK(korb_io_rs_check(c, slots + 1, self, slots[0], a));
+    { bool be_; la.unit = korb_re_enc_unit(c->vm, korb_io_read_enc(c, slots + 1, self, korb_io_rep(c, KORB_REF_GET(self))), &be_); }
     if (UNLIKELY(la.limit == 0))                        /* would yield "" forever */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid limit: 0 for readlines");
     const korb_ref sepref = KORB_REF_AT(&slots[0]);
@@ -1464,7 +1482,8 @@ static RESULT korb_m_io_each_line(CTX *c, korb_value *slots, korb_ref self, korb
     KORB_IO_NEED_READ(c, slots, self);
     struct korb_line_args la;
     CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
-    CHECK(korb_io_rs_check(c, slots + 1, self, slots[0]));
+    CHECK(korb_io_rs_check(c, slots + 1, self, slots[0], a));
+    { bool be_; la.unit = korb_re_enc_unit(c->vm, korb_io_read_enc(c, slots + 1, self, korb_io_rep(c, KORB_REF_GET(self))), &be_); }
     if (UNLIKELY(la.limit == 0))                        /* would yield "" forever */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid limit: 0 for each_line");
     const korb_ref sepref = KORB_REF_AT(&slots[0]);
@@ -2570,8 +2589,9 @@ static RESULT korb_io_take_buffered(CTX *c, korb_value *slots, KorbIORep *const 
 static RESULT korb_m_io_readpartial(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KorbIORep *rep = korb_io_rep(c, KORB_REF_GET(self));
     if (UNLIKELY(!korb_io_open_p(rep))) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 1))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..2)");
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);    /* no keywords: `exception: false` is one more positional */
+    if (UNLIKELY(KORB_SLICE_LEN(a) == 2 && KORB_HASH_P(KORB_SLICE_GET(a, 1))))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of Hash into String");
     korb_sword_t want;
     CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &want));
     rep = korb_io_rep(c, KORB_REF_GET(self));                    /* #to_int may have GC'd */
@@ -2827,6 +2847,7 @@ static RESULT korb_m_io_fcntl(CTX *c, korb_value *slots, korb_ref self, korb_sli
         r = fcntl(korb_io_rep(c, KORB_REF_GET(self))->fd, (int)cmd, (long)iv);
     }
     if (r < 0) return korb_raise_errno(c, slots + 2, errno, "fcntl", "");
+    if (cmd == F_DUPFD && r > 2) (void)fcntl(r, F_SETFD, fcntl(r, F_GETFD) | FD_CLOEXEC);   /* rb_maygvl_fd_fix_cloexec */
     return RESULT_OK(LONG2FIX(r));
 }
 

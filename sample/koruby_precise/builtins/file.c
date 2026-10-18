@@ -1398,7 +1398,7 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
  * byte limit otherwise; `nil` slurps to EOF and `""` selects paragraph mode
  * (records end at a blank line, and the run of newlines after it is consumed).
  * The limit counts bytes of the returned String, separator included. */
-struct korb_line_args { bool slurp, paragraph, chomp, limit_hit; korb_sword_t limit; };   /* limit_hit: out, the read stopped at the limit */
+struct korb_line_args { bool slurp, paragraph, chomp, limit_hit; korb_sword_t limit; uint32_t unit; };   /* limit_hit: out, the read stopped at the limit; unit: 2/4 for a UTF-16/32 stream (else 0) */
 
 /* Parse them, starting at positional index `from`.  The separator is left in
  * slots[0] (rooted, so a reader that allocates can re-read its bytes through the
@@ -1408,7 +1408,7 @@ static RESULT
 korb_io_line_args(CTX *c, korb_value *slots, korb_slice a, uint32_t from, struct korb_line_args *o)
 {
     o->slurp = o->paragraph = o->chomp = o->limit_hit = false;
-    o->limit = -1;
+    o->limit = -1; o->unit = 0;
     uint32_t n = KORB_SLICE_LEN(a);
     /* only real keyword args are options — a positional Hash falls through to
      * the limit position and TypeErrors there (CRuby) */
@@ -1665,6 +1665,8 @@ static RESULT korb_m_file_readlines(CTX *c, korb_value *slots, korb_ref self, ko
 static RESULT korb_m_file_foreach(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                   struct Node *block, korb_value *def_env, korb_value *captured_self) {
     (void)self;
+    if (UNLIKELY(KORB_SLICE_LEN(a) == 0 || (KORB_SLICE_LEN(a) == 1 && KORB_HASH_P(KORB_SLICE_GET(a, 0)) && korb_kwargs_hash_p(KORB_SLICE_GET(a, 0)))))
+        return korb_raise_argc(c, slots, 0, 1, 3);
     korb_value pv;
     KORB_PATH_ARG(c, slots, a, 0, pv);
     slots[0] = pv;                                     /* park: parsing the arguments dispatches */
