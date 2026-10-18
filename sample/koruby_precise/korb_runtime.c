@@ -23530,6 +23530,8 @@ static RESULT korb_bi_setproctitle(CTX *c, korb_value *slots, korb_slice args)
 {
     const korb_value v = KORB_SLICE_GET(args, 0);
     if (!KORB_STRING_P(v)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, v));
+    if (UNLIKELY(memchr(korb_str_ptr(VAL2STR(v)), '\0', VAL2STR(v)->len) != NULL))   /* StringValueCStr */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string contains null byte");
     korb_set_proctitle(c->vm, korb_str_ptr(VAL2STR(v)), VAL2STR(v)->len);
     return RESULT_OK(v);
 }

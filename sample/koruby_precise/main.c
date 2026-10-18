@@ -63,6 +63,7 @@ static const char *korb_progname = "ruby";
 
 /* --enable=NAME / --disable-NAME.  CRuby matches NAME as a prefix of a known
  * feature and treats '-' and '_' alike, so `--enable=gem` reaches `gems`. */
+static bool koruby_fsl_given;   /* --enable/--disable named frozen_string_literal (or all): the cli's then beats RUBYOPT's */
 static void
 koruby_apply_feature(const char *const name, const bool on)
 {
@@ -77,7 +78,7 @@ koruby_apply_feature(const char *const name, const bool on)
     if (n == 0) return;
 
     if (strcmp(norm, "all") == 0) {
-        OPTION.frozen_literals = on;
+        OPTION.frozen_literals = on; koruby_fsl_given = true;
         OPTION.no_rubyopt = !on;
         OPTION.no_gems = !on;
         OPTION.no_did_you_mean = !on;
@@ -86,7 +87,7 @@ koruby_apply_feature(const char *const name, const bool on)
     }
     for (size_t k = 0; k < sizeof(features) / sizeof(features[0]); k++) {
         if (n >= strlen(features[k]) + 1 || strncmp(norm, features[k], n) != 0) continue;
-        if (strcmp(features[k], "frozen_string_literal") == 0) OPTION.frozen_literals = on;
+        if (strcmp(features[k], "frozen_string_literal") == 0) { OPTION.frozen_literals = on; koruby_fsl_given = true; }
         else if (strcmp(features[k], "rubyopt") == 0)          OPTION.no_rubyopt = !on;
         else if (strcmp(features[k], "gems") == 0)             OPTION.no_gems = !on;
         else if (strcmp(features[k], "did_you_mean") == 0)     OPTION.no_did_you_mean = !on;
@@ -1559,6 +1560,7 @@ main(int argc, char *argv[])
      * subset CRuby allows there is accepted; -a/-p/-n are refused. */
     const int cli_verbose_warn = OPTION.verbose_warn;
     const bool cli_bt_given = OPTION.backtrace_limit_given;      /* the cli's --backtrace-limit wins over RUBYOPT's */
+    const bool cli_fsl_given = koruby_fsl_given, cli_fsl = OPTION.frozen_literals;   /* and so does its frozen_string_literal */
     const long cli_bt = OPTION.backtrace_limit;
     char *rubyopt_buf = NULL;
     {
@@ -1569,7 +1571,7 @@ main(int argc, char *argv[])
             char *save = NULL;
             for (char *tok = strtok_r(rubyopt_buf, " \t", &save); tok;
                  tok = strtok_r(NULL, " \t", &save)) {
-                if (tok[0] != '-') continue;
+                if (tok[0] != '-' || tok[1] == '\0') continue;   /* a lone "-" is no switch (CRuby skips it) */
                 /* RUBYOPT takes only the switches that decorate the run; anything
                  * that drives the program (or exits before it) is refused. */
                 static const char *const long_ok[] = {
@@ -1595,6 +1597,7 @@ main(int argc, char *argv[])
         }
     }
     if (cli_bt_given) { OPTION.backtrace_limit = cli_bt; OPTION.backtrace_limit_given = true; }
+    if (cli_fsl_given) OPTION.frozen_literals = cli_fsl;
 
     if (!eval_code && !script && i < argc) {
         script = argv[i];
@@ -1757,6 +1760,11 @@ main(int argc, char *argv[])
             char gname[256];
             const size_t nlen = eq ? (size_t)(eq - sw) : strlen(sw);
             if (nlen == 0 || nlen + 2 >= sizeof gname) break;
+            for (size_t k = 0; k < nlen; k++)                    /* rb_gv_set's name check */
+                if (!isalnum((unsigned char)sw[k]) && sw[k] != '_' && sw[k] != '-' && !((unsigned char)sw[k] & 0x80)) {
+                    fprintf(stderr, "%s: invalid name for global variable - -%.*s (NameError)\n", src_name, (int)nlen, sw);
+                    return 1;
+                }
             gname[0] = '$';
             memcpy(gname + 1, sw, nlen);
             for (size_t k = 1; k <= nlen; k++) if (gname[k] == '-') gname[k] = '_';

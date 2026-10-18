@@ -7470,6 +7470,7 @@ koruby_parse_source_at(CTX *c, const char *src, size_t len, const char *fname, i
     pm_options_t *const options = pm_options_new();
     if (OPTION.frozen_literals) pm_options_frozen_string_literal_set(options, true);   /* --enable-frozen-string-literal */
     pm_options_filepath_set(options, fname);
+    if (!in_eval && strcmp(fname, "-e") == 0) pm_options_command_line_set(options, PM_OPTIONS_COMMAND_LINE_E);   /* no unused-variable warnings at its top level */
     /* eval(str): the program starts in the STRING's encoding, which a magic
      * comment on the first line may then override (prism applies the same
      * first-line rule CRuby does).  NULL = the parser's own default (UTF-8). */
