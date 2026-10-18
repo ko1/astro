@@ -228,7 +228,7 @@ static RESULT korb_m_int_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
     }
     if (UNLIKELY(!KORB_INTEGER_P(ev))) {
         if (KORB_OBJECT_P(ev) || KORB_COMPLEX_P(ev)) { bool h; RESULT cr = korb_try_coerce(c, slots, selfv, &ev, "**", 0, &h); if (h) return cr; }   /* obj#coerce → a ** b */
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_name(c, ev));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, ev));
     }
     if (KORB_SLICE_LEN(a) >= 2 && !(FIXNUM_P(selfv) && FIXNUM_P(ev) && FIXNUM_P(KORB_SLICE_GET(a, 1)))) {
         korb_value mv = KORB_SLICE_GET(a, 1);              /* pow(exp, mod) with a Bignum operand → GMP modular exponentiation */
@@ -251,7 +251,7 @@ static RESULT korb_m_int_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
     korb_sword_t exp = FIX2LONG(ev);
     if (KORB_SLICE_LEN(a) >= 2) {                    /* pow(exp, mod): modular exponentiation */
         korb_value mv = KORB_SLICE_GET(a, 1);
-        if (UNLIKELY(!FIXNUM_P(mv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_name(c, mv));
+        if (UNLIKELY(!FIXNUM_P(mv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, mv));
         korb_sword_t mod = FIX2LONG(mv);
         if (UNLIKELY(mod == 0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
         if (UNLIKELY(exp < 0)) return korb_raise(c, slots, KORB_E_RANGE, 0, "Integer#pow() 1st argument cannot be negative when 2nd argument specified");
@@ -306,7 +306,7 @@ static RESULT korb_m_int_divmod(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (KORB_RATIONAL_P(bv)) return korb_int_rat_divmod(c, slots, KORB_REF_GET(self), bv, 2);
     if (UNLIKELY(!KORB_INTEGER_P(bv))) {                  /* a, b = bv.coerce(self); a.divmod(b) */
         if (KORB_OBJECT_P(bv)) { bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &bv, "divmod", 0, &h); if (h) return cr; }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_name(c, bv));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
     }
     if (UNLIKELY(!FIXNUM_P(KORB_REF_GET(self)) || !FIXNUM_P(bv)))   /* Bignum operand/self → GMP */
         return korb_int_intdiv(c, slots, KORB_REF_GET(self), bv, 2);
@@ -330,7 +330,7 @@ static RESULT korb_m_int_div(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (KORB_RATIONAL_P(bv)) return korb_int_rat_divmod(c, slots, KORB_REF_GET(self), bv, 0);
     if (UNLIKELY(!KORB_INTEGER_P(bv))) {                  /* a, b = bv.coerce(self); a.div(b) */
         if (KORB_OBJECT_P(bv)) { bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &bv, "div", 0, &h); if (h) return cr; }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_name(c, bv));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
     }
     if (UNLIKELY(!FIXNUM_P(KORB_REF_GET(self)) || !FIXNUM_P(bv)))   /* Bignum operand/self → GMP */
         return korb_int_intdiv(c, slots, KORB_REF_GET(self), bv, 0);
@@ -343,7 +343,7 @@ static RESULT korb_m_int_div(CTX *c, korb_value *slots, korb_ref self, korb_slic
 
 static RESULT korb_m_int_gcd(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value bv = KORB_SLICE_GET(a, 0), sv = KORB_REF_GET(self);
-    if (UNLIKELY(!KORB_INTEGER_P(bv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_name(c, bv));
+    if (UNLIKELY(!KORB_INTEGER_P(bv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
     if (FIXNUM_P(sv) && FIXNUM_P(bv)) {
         korb_sword_t g = korb_int_gcd(FIX2LONG(sv), FIX2LONG(bv));
         if (LIKELY(FIXABLE(g))) return RESULT_OK(LONG2FIX(g));   /* non-fixable only when both are the min Fixnum (g == 2^62) */
@@ -359,7 +359,7 @@ static RESULT korb_m_int_gcd(CTX *c, korb_value *slots, korb_ref self, korb_slic
 
 static RESULT korb_m_int_lcm(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value bv = KORB_SLICE_GET(a, 0), sv = KORB_REF_GET(self);
-    if (UNLIKELY(!KORB_INTEGER_P(bv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_name(c, bv));
+    if (UNLIKELY(!KORB_INTEGER_P(bv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
     if (FIXNUM_P(sv) && FIXNUM_P(bv)) {
         korb_sword_t av = FIX2LONG(sv), b = FIX2LONG(bv);
         if (av == 0 || b == 0) return RESULT_OK(LONG2FIX(0));
@@ -390,7 +390,7 @@ static RESULT korb_m_int_fdiv(CTX *c, korb_value *slots, korb_ref self, korb_sli
             bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &bv, "fdiv", 0, &h);
             if (h) return cr;
         }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_name(c, bv));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
     }
     return korb_float_new(c, slots, s / o);
 }
@@ -419,7 +419,7 @@ static RESULT korb_m_int_ceildiv(CTX *c, korb_value *slots, korb_ref self, korb_
         slots[0] = UNWRAP(korb_send(c, slots + 2, korb_intern_lit(c->vm, "div", 3), 0, 1));
         return korb_send(c, slots + 1, korb_intern_lit(c->vm, "-@", 2), 0, 0);
     }
-    if (UNLIKELY(!KORB_INTEGER_P(bv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_name(c, bv));
+    if (UNLIKELY(!KORB_INTEGER_P(bv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
     if (KORB_BIGNUM_P(KORB_REF_GET(self)) || KORB_BIGNUM_P(bv)) {   /* ceiling division in GMP (no korb_sword_t overflow) */
         korb_mp_t za, zb, zq;
         korb_to_mpz(KORB_REF_GET(self), za); korb_to_mpz(bv, zb);

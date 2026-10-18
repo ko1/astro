@@ -92,7 +92,7 @@ static RESULT korb_m_flt_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &e))) {
         korb_value ev = KORB_SLICE_GET(a, 0);
         if (KORB_OBJECT_P(ev) || KORB_COMPLEX_P(ev)) { bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &ev, "**", 0, &h); if (h) return cr; }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_name(c, ev));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, ev));
     }
     double base = korb_float_val(KORB_REF_GET(self));
     if (base < 0 && e != floor(e)) {                  /* negative base ^ non-integer → Complex */

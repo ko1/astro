@@ -701,7 +701,7 @@ node_div(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@
     if (KORB_INTEGER_P(l)) {                            /* Fixnum or Bignum: coerce protocol, else TypeError */
         bool h; RESULT cr = korb_try_coerce(c, slots, l, &rhs, "/", korb_flink_line(flink), &h);
         if (h) return cr;
-        return KP_OPD(c, flink, slots, lhs, "/", korb_raise(c, slots, KORB_E_TYPE, korb_flink_line(flink), "%s can't be coerced into Integer", korb_type_name(rhs)));
+        return KP_OPD(c, flink, slots, lhs, "/", korb_raise(c, slots, KORB_E_TYPE, korb_flink_line(flink), "%s can't be coerced into Integer", korb_coerce_fail_name(c, rhs)));
     }
     { bool h; RESULT ur = korb_user_binop(c, slots, l, rhs, "/", &h); if (h) return ur; }
     return KP_OPD(c, flink, slots, lhs, "/", korb_raise_op_nomethod(c, slots, korb_flink_line(flink), "/", l, rhs));
@@ -730,8 +730,8 @@ node_mod(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@
             return KP_OPD(c, flink, slots, lhs, "%", korb_raise(c, slots, KORB_E_ZERODIV, korb_flink_line(flink), "divided by 0"));
         return KP_OPD(c, flink, slots, lhs, "%", korb_num_arith(c, slots, l, rhs, 4, korb_flink_line(flink)));
     }
-    if (KORB_INTEGER_P(l) && !KORB_OBJECT_P(rhs))       /* Integer % non-object (nil/true/...) → TypeError, not NoMethodError */
-        return KP_OPD(c, flink, slots, lhs, "%", korb_raise(c, slots, KORB_E_TYPE, korb_flink_line(flink), "%s can't be coerced into Integer", korb_type_name(rhs)));
+    if (KORB_INTEGER_P(l) && !KORB_OBJECT_P(rhs) && !KORB_RATIONAL_P(rhs) && !KORB_COMPLEX_P(rhs))   /* Integer % non-object (nil/true/...) → TypeError, not NoMethodError */
+        return KP_OPD(c, flink, slots, lhs, "%", korb_raise(c, slots, KORB_E_TYPE, korb_flink_line(flink), "%s can't be coerced into Integer", korb_coerce_fail_name(c, rhs)));
     slots[0] = l; slots[1] = rhs;                       /* Integer#% (coerces obj#coerce) / Range#% / user-defined % via dispatch */
     return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, "%", 1), korb_flink_line(flink), 1));
 }

@@ -11,7 +11,11 @@ class Numeric
   def abs; self < 0 ? -self : self; end
   alias magnitude abs                     # CRuby: #magnitude is an alias of #abs (same UnboundMethod)
   # CRuby Numeric#-@: 0 - self via #coerce (subtract 2nd from 1st).
-  def -@; a, b = self.coerce(0); a - b; end
+  def -@
+    r = coerce(0)
+    raise TypeError, "coerce must return [x, y]" unless r.is_a?(Array) && r.size == 2
+    r[0] - r[1]
+  end
   def abs2; self * self; end
   # angle: 0 for non-negative reals, PI for negative (Float/Integer have their own)
   def arg; self < 0 ? Math::PI : 0; end
@@ -61,17 +65,22 @@ class Numeric
     a, b = self, other
     a, b = other.coerce(self) unless other.is_a?(Numeric)
     z = a % b
-    if z != 0 && ((a < 0 && b > 0) || (a > 0 && b < 0))
+    cmp0 = ->(v, op) { v.respond_to?(op) ? v.__send__(op, 0) : raise(ArgumentError, "comparison of #{v.class} with 0 failed: unable to compare with zero") }   # rb_num_negative_int_p
+    if z != 0 && ((cmp0.(a, :<) && cmp0.(b, :>)) || (cmp0.(a, :>) && cmp0.(b, :<)))
       return a if b.is_a?(Float) && b.infinite?
       z - b
     else
       z
     end
   end
+  alias __num_remainder remainder   # Integer#remainder(a coercible object) goes here
+  private :__num_remainder
   def fdiv(other); self.to_f.fdiv(other); end
   # CRuby num_quo converts through rb_convert_type, so a #to_r that returns a
   # non-Rational is a TypeError rather than silently going on.
   def quo(other)
+    return fdiv(other) if other.is_a?(Float)
+    raise TypeError, "can't convert #{self.class} into Rational" unless respond_to?(:to_r)
     r = self.to_r
     unless r.is_a?(Rational)
       raise TypeError, "can't convert #{self.class} into Rational " \
@@ -414,7 +423,7 @@ class Complex
   undef_method :i if method_defined?(:i)   # CRuby: Complex has no #i
 
   # nucomp_cmp when other is not a builtin number (the C #<=> calls this)
-  def __cmp_other(o)
+  private def __cmp_other(o)
     unless o.is_a?(Numeric)
       return nil unless o.respond_to?(:coerce)
       a, b = o.coerce(self)

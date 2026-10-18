@@ -305,7 +305,7 @@ static RESULT korb_m_flt_fdiv(CTX *c, korb_value *slots, korb_ref self, korb_sli
             slots[0] = KORB_REF_GET(self); slots[1] = arg;
             return korb_send(c, slots + 2, korb_intern_lit(c->vm, "/", 1), 0, 1);
         }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_name(c, arg));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, arg));
     }
     return korb_float_new(c, slots, SELF_FLT / o);
 }
@@ -313,7 +313,7 @@ static RESULT korb_m_flt_div(CTX *c, korb_value *slots, korb_ref self, korb_slic
     double o; if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &o))) {
         korb_value ov = KORB_SLICE_GET(a, 0);
         if (KORB_OBJECT_P(ov)) { bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &ov, "div", 0, &h); if (h) return cr; }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_name(c, ov));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, ov));
     }
     if (UNLIKELY(o == 0.0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
     return korb_flt_toint(c, slots, floor(SELF_FLT / o), 3);   /* floor → Integer */
@@ -322,7 +322,7 @@ static RESULT korb_m_flt_modulo(CTX *c, korb_value *slots, korb_ref self, korb_s
     double o; if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &o))) {
         korb_value ov = KORB_SLICE_GET(a, 0);
         if (KORB_OBJECT_P(ov)) { bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &ov, "%", 0, &h); if (h) return cr; }   /* obj#coerce → a % b */
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_name(c, ov));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, ov));
     }
     if (UNLIKELY(o == 0.0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
     double r = fmod(SELF_FLT, o);
@@ -333,7 +333,7 @@ static RESULT korb_m_flt_remainder(CTX *c, korb_value *slots, korb_ref self, kor
     double o; if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &o))) {
         korb_value ov = KORB_SLICE_GET(a, 0);
         if (KORB_OBJECT_P(ov)) { bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &ov, "remainder", 0, &h); if (h) return cr; }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_name(c, ov));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, ov));
     }
     /* CRuby Numeric#remainder: z = self % o (floored), then z - o when the signs
      * of self and o differ.  This reconstruction (not a plain fmod) reproduces
@@ -352,7 +352,7 @@ static RESULT korb_m_flt_divmod(CTX *c, korb_value *slots, korb_ref self, korb_s
     double o; if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &o))) {
         korb_value ov = KORB_SLICE_GET(a, 0);
         if (KORB_OBJECT_P(ov)) { bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &ov, "divmod", 0, &h); if (h) return cr; }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_name(c, ov));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, ov));
     }
     if (UNLIKELY(o == 0.0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
     /* CRuby's flodivmod: -4.2.divmod(Float::INFINITY) is [-1, Infinity] */

@@ -811,6 +811,7 @@ const char *korb_a_type_name(korb_value v);
 /* coercion-error form: nil/true/false spelled out, a user instance as its own
  * class name rather than the generic "Object" */
 const char *korb_coerce_name(CTX *c, korb_value v);
+const char *korb_coerce_fail_name(CTX *c, korb_value v);   /* inspect for Symbol/Float/Fixnum */
 /* a constant name registered for autoload on `mod` but not yet loaded */
 bool korb_autoload_registered_p(CTX *c, korb_value mod, uint32_t sym);
 RESULT korb_autoload_fire(CTX *c, korb_value *slots, korb_value mod, uint32_t sym, uint32_t line, const korb_value *fbase);

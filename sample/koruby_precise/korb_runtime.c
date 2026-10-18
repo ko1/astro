@@ -406,7 +406,7 @@ RESULT korb_rat_arith(CTX *c, korb_value *slots, korb_value l, korb_value r, int
             static const char *const ratop[] = { "+", "-", "*", "/", "%" };
             bool h; RESULT cr = korb_try_coerce(c, slots, l, &r, ratop[op], 0, &h); if (h) return cr;
         }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Rational", korb_coerce_name(c, KORB_RATIONAL_P(l) ? r : l));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Rational", korb_coerce_fail_name(c, KORB_RATIONAL_P(l) ? r : l));
     }
     /* Modulo is not a variant of division: it needs the floored quotient, which
      * korb_int_rat_divmod computes (it only ever calls back with ops 1/2/3). */
@@ -829,8 +829,8 @@ static RESULT korb_m_rat_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
         double ex;
         if (KORB_FLOAT_P(e)) ex = korb_float_val(e);
         else if (KORB_RATIONAL_P(e)) { korb_mp_t a2, b2; korb_to_mpz(VAL2RAT(e)->num, a2); korb_to_mpz(VAL2RAT(e)->den, b2); ex = korb_mp_get_d(a2) / korb_mp_get_d(b2); korb_mp_clear(a2); korb_mp_clear(b2); }
-        else if (KORB_OBJECT_P(e) || KORB_COMPLEX_P(e)) { bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &e, "**", 0, &h); if (h) return cr; return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Rational", korb_coerce_name(c, e)); }
-        else return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Rational", korb_coerce_name(c, e));
+        else if (KORB_OBJECT_P(e) || KORB_COMPLEX_P(e)) { bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &e, "**", 0, &h); if (h) return cr; return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Rational", korb_coerce_fail_name(c, e)); }
+        else return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Rational", korb_coerce_fail_name(c, e));
         /* 0 ** negative: an exact (Rational) exponent diverges → ZeroDivisionError;
          * a Float exponent stays in the float domain → pow(0.0, neg) = Infinity. */
         if (base == 0.0 && ex < 0 && KORB_RATIONAL_P(e)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
@@ -1199,7 +1199,7 @@ RESULT korb_cpx_arith(CTX *c, korb_value *slots, korb_value l, korb_value r, int
             bool h; RESULT cr = korb_try_coerce(c, slots, l, &r, op == 3 ? "quo" : opn[op], 0, &h);   /* nucomp_div coerces with quo */
             if (h) return cr;
         }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Complex", korb_coerce_name(c, KORB_COMPLEX_P(l) ? r : l));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Complex", korb_coerce_fail_name(c, KORB_COMPLEX_P(l) ? r : l));
     }
     if (UNLIKELY(KORB_OBJECT_P(lre) || KORB_OBJECT_P(lim) || KORB_OBJECT_P(rre) || KORB_OBJECT_P(rim))) {
         static const char *const opn[] = { "+", "-", "*", "/" };   /* a part is a BigDecimal: prelude Complex#__arith */
@@ -1296,7 +1296,7 @@ static RESULT korb_m_cpx_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
             bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &ev, "**", 0, &h);
             if (h) return cr;
         }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Complex", korb_coerce_name(c, ev));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Complex", korb_coerce_fail_name(c, ev));
     }
     const double r = hypot(zre, zim), th = atan2(zim, zre);
     double nr, nth;
@@ -1525,7 +1525,7 @@ korb_num_arith(CTX *c, korb_value *slots, korb_value l, korb_value rhs, int op, 
     if (UNLIKELY(!korb_num_to_d(rhs, &b))) {  /* rhs not numeric → coerce protocol, else coercion error */
         bool h; RESULT cr = korb_try_coerce(c, slots, l, &rhs, opn[op], line, &h);
         if (h) return cr;
-        return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into %s", korb_coerce_name(c, rhs),
+        return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into %s", korb_coerce_fail_name(c, rhs),
                           korb_coerce_name(c, l));   /* the receiver's class: Integer for `1.send(:+, [])` */
     }
     (void)korb_num_to_d(l, &a);
@@ -10492,6 +10492,20 @@ korb_range_new(CTX *c, korb_value *slots, korb_ref bref, korb_value end, uint32_
 /* Class name for coercion errors: nil/true/false render as "nil"/"true"/"false",
  * a user instance as its actual class name (not the generic "Object"). */
 static bool korb_fprint_class_qname(CTX *c, FILE *fp, korb_value cls);   /* fwd (below) */
+/* coerce_failed: a Symbol / Float / Fixnum is shown by its inspect (":foo can't be coerced into Integer") */
+const char *
+korb_coerce_fail_name(CTX *c, korb_value v)
+{
+    if (!SYMBOL_P(v) && !KORB_FLOAT_P(v) && !FIXNUM_P(v)) return korb_coerce_name(c, v);
+    char *ib = NULL; size_t il = 0;
+    FILE *const ms = open_memstream(&ib, &il);
+    if (!ms) return korb_coerce_name(c, v);
+    korb_fprint_inspect(c, ms, v);
+    fclose(ms);
+    const uint32_t id = korb_intern(c->vm, ib ? ib : "", (uint32_t)il);   /* interned: outlives the raise */
+    free(ib);
+    return korb_sym_name(c->vm, id);
+}
 const char *
 korb_coerce_name(CTX *c, korb_value v)
 {
@@ -11634,7 +11648,7 @@ korb_plus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t
     if (KORB_INTEGER_P(l)) {                          /* Fixnum or Bignum: coerce protocol, else TypeError */
         bool h; RESULT cr = korb_try_coerce(c, slots, l, &rhs, "+", line, &h);
         if (h) return cr;
-        return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into Integer", korb_coerce_name(c, rhs));
+        return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into Integer", korb_coerce_fail_name(c, rhs));
     }
     if (KORB_STRING_P(l)) {                          /* String + non-String → coerce via #to_str */
         const uint32_t to_str_mid = korb_intern_lit(c->vm, "to_str", 6);
@@ -11733,7 +11747,7 @@ korb_minus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_
     if (KORB_INTEGER_P(l)) {                          /* Fixnum or Bignum: coerce protocol, else TypeError */
         bool h; RESULT cr = korb_try_coerce(c, slots, l, &rhs, "-", line, &h);
         if (h) return cr;
-        return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into Integer", korb_coerce_name(c, rhs));
+        return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into Integer", korb_coerce_fail_name(c, rhs));
     }
     { bool h; RESULT ur = korb_user_binop(c, slots, l, rhs, "-", &h); if (h) return ur; }
     return korb_raise_op_nomethod(c, slots, line, "-", l, rhs);
@@ -11807,7 +11821,7 @@ korb_mul_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t 
     if (KORB_INTEGER_P(l)) {                          /* Fixnum or Bignum: coerce protocol, else TypeError */
         bool h; RESULT cr = korb_try_coerce(c, slots, l, &rhs, "*", line, &h);
         if (h) return cr;
-        return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into Integer", korb_coerce_name(c, rhs));
+        return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into Integer", korb_coerce_fail_name(c, rhs));
     }
     if (KORB_STRING_P(l)) return korb_raise_no_int(c, slots, rhs);
     { bool h; RESULT ur = korb_user_binop(c, slots, l, rhs, "*", &h); if (h) return ur; }

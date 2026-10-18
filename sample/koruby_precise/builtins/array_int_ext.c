@@ -323,7 +323,7 @@ static RESULT korb_int_bitop(CTX *c, korb_value *slots, korb_ref self, korb_slic
             bool h; RESULT cr = korb_try_coerce(c, slots, s, &o, kind == 0 ? "&" : kind == 1 ? "|" : "^", 0, &h);
             if (h) return cr;
         }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_name(c, o));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, o));
     }
     return korb_int_bitwise(c, slots, s, o, kind);     /* Bignum operand → GMP two's-complement bitop */
 }
@@ -350,8 +350,11 @@ static RESULT korb_m_int_remainder(CTX *c, korb_value *slots, korb_ref self, kor
     }
     if (KORB_RATIONAL_P(o)) return korb_int_rat_divmod(c, slots, KORB_REF_GET(self), o, 3);
     if (UNLIKELY(!KORB_INTEGER_P(o))) {                /* non-numeric arg → the coerce protocol */
-        if (KORB_OBJECT_P(o)) { bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &o, "remainder", 0, &h); if (h) return cr; }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_name(c, o));
+        if (KORB_OBJECT_P(o)) {                         /* num_remainder: coerce, then % and the sign tests */
+            slots[0] = KORB_REF_GET(self); slots[1] = o;
+            return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__num_remainder", 15), 0, 1);
+        }
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, o));
     }
     if (UNLIKELY(!FIXNUM_P(KORB_REF_GET(self)) || !FIXNUM_P(o)))   /* Bignum operand/self → GMP truncated */
         return korb_int_intdiv(c, slots, KORB_REF_GET(self), o, 3);

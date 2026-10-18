@@ -1848,6 +1848,7 @@ static RESULT korb_m_num_step(CTX *c, korb_value *slots, korb_ref self, korb_sli
             if (na >= 2 && bi >= 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step is given twice"); /* positional step + by: */
         }
     }
+    if (UNLIKELY(na > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..2)", na);
     const korb_value limv0 = na >= 1 ? KORB_SLICE_GET(a, 0) : kwlim;                       /* limit (nil ⇒ endless) */
     const korb_value stepv0 = na >= 2 ? KORB_SLICE_GET(a, 1) : (kwstep != KORB_NIL ? kwstep : LONG2FIX(1));
     /* a non-nil non-Numeric step — a String (even a numeric-looking "1") — is an
@@ -1859,6 +1860,8 @@ static RESULT korb_m_num_step(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (block == NULL) {
         /* a non-numeric step defers the error to iteration time, so the result is
          * a plain Enumerator rather than an ArithmeticSequence (CRuby) */
+        if (stepv0 == LONG2FIX(0) || (KORB_FLOAT_P(stepv0) && korb_float_val(stepv0) == 0.0))   /* Feature #15573 */
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
         if (!numeric_step) {
             slots[0] = KORB_REF_GET(self);
             slots[1] = limv0;
@@ -1879,8 +1882,9 @@ static RESULT korb_m_num_step(CTX *c, korb_value *slots, korb_ref self, korb_sli
     korb_ref dst = {0};
     if (use_float) {
         double s, lim, st;
-        if (!korb_num_to_d(selfv, &s) || !korb_num_to_d(limv, &lim) || !korb_num_to_d(stepv, &st))
+        if (!korb_num_to_d(selfv, &s) || !korb_num_to_d(stepv, &st) || (limv != KORB_NIL && !korb_num_to_d(limv, &lim)))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "step requires numeric arguments");
+        if (limv == KORB_NIL) lim = st < 0 ? -HUGE_VAL : HUGE_VAL;   /* endless */
         if (st == 0.0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
         if (collect) { slots[0] = UNWRAP(korb_ary_new(c, slots, 8)); dst = KORB_REF_AT(&slots[0]); }  /* after reading the doubles */
         /* An infinite/NaN step (`s + 0*Inf = NaN`) can make no progress, so yield

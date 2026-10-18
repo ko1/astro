@@ -156,6 +156,18 @@ static RESULT korb_m_aseq_each(CTX *c, korb_value *slots, korb_ref self, korb_sl
             }
         }
     }
+    {   /* an endless Float sequence streams too (ruby_float_step: begin + i * step) */
+        korb_value bv, lv, sv; bool excl;
+        korb_aseq_params(VAL2ASEQ(KORB_REF_GET(self)), &bv, &lv, &sv, &excl);
+        double b, st;
+        if (lv == KORB_NIL && (KORB_FLOAT_P(bv) || KORB_FLOAT_P(sv)) && korb_num_to_d(bv, &b) && korb_num_to_d(sv, &st) && st != 0.0) {
+            for (double i = 0;; i++) {
+                slots[0] = UNWRAP(korb_float_new(c, slots, i * st + b));
+                const RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself);
+                if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            }
+        }
+    }
     slots[0] = UNWRAP(korb_aseq_to_array(c, slots, self));     /* materialize (rooted) */
     korb_ref arr = KORB_REF_AT(&slots[0]);
     for (uint32_t i = 0; ; i++) {
