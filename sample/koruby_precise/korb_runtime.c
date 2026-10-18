@@ -9560,7 +9560,11 @@ static inline struct korb_ovc_ent *korb_ovc_slot(const struct korb_vm *vm, const
 static korb_value korb_klass_override_get(const struct korb_vm *vm, korb_value obj) {
     if (obj == vm->top_self && vm->top_sclass != 0) return vm->top_sclass;
     struct korb_ovc_ent *const e = korb_ovc_slot(vm, obj);
-    if (LIKELY(e->obj == obj && e->epoch == vm->gc_serial_bumps + 1)) return e->klass;   /* +1: a zeroed entry never matches */
+    if (LIKELY(e->obj == obj && e->epoch == vm->gc_serial_bumps + 1)) {   /* +1: a zeroed entry never matches */
+        /* main's entry may never miss: fill top_sclass here too, or main's calls stay on this lookup by luck */
+        if (UNLIKELY(obj == vm->top_self) && obj != 0 && e->klass != KORB_NIL) ((struct korb_vm *)(uintptr_t)vm)->top_sclass = e->klass;
+        return e->klass;
+    }
     const int32_t i = korb_wtab_find(&vm->sklass, obj);
     const korb_value r = i >= 0 ? vm->sklass.val[i] : KORB_NIL;
     e->obj = obj; e->klass = r; e->epoch = vm->gc_serial_bumps + 1;   /* a cache: the vm is not otherwise changed */
@@ -14319,6 +14323,10 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
         RESULT rr;
         if (korb_refined_call(c, slots, mid, korb_flink_line(flink), argc, self, &rr)) return rr;
     }
+    /* main's top-level def (fib): its singleton class is cached in top_sclass, so skip the dispatch-class lookup */
+    if (self == vm->top_self && vm->top_sclass != 0 && ic->serial == vm->method_serial && ic->klass == vm->top_sclass &&
+        ic->m == NULL && ic->kind == KORB_IC_INSTANCE && cc->serial == vm->method_serial && cc->dispatch)
+        return korb_invoke_entry_cc(c, slots, cc, argc, mid);
     if (LIKELY(KORB_OBJECT_P(self))) {
         /* A receiverless call still dispatches through the object's SINGLETON
          * class when it has one (`def obj.m` / `obj.extend`), so key the cache on
