@@ -106,6 +106,10 @@
 - String#hash が非 ASCII でエンコーディングを混ぜない（"\x80".b.hash == "\x80".hash、CRuby は違う）。ASCII 判定の走査が
   hash の熱い経路に乗るので保留（coderange の印があれば安い）。
 - String / Array / Hash / Integer の `.try_convert` が `singleton_methods` / `respond_to?` に出ない（C の特別扱いで、表に無い）。
+- test_enumerator の残り（10/19、5F/1E）: 尽きた後の 2 回目の StopIteration が 1 回目を #cause に持たない（CRuby は
+  stop_exc を覚えて新しい例外の cause にする）、next した後の Enumerator#dup が TypeError にならない、
+  `(0..10).each_cons(2).inspect` が値の Array を見せる（C の enumerator は元の Range を覚えていない）、
+  Hash から作った Enumerator の size、chain の each に lambda を渡したときの lambda?。
 - test_regexp の残り（10/18、打ち切り系を除く 143 件中 24F/2E）: マッチキャッシュ（test_cache_opcodes_* と linear_performance が
   指数時間で止まる）、Regexp.timeout 系（打ち切り）、可変長の後読み（astrogre は are の機能として受け付け、CRuby は
   "invalid pattern in look-behind"）、複数文字の大文字小文字畳み込み（/(?i:ss)/ と ſS、/\u00df/i と "ss"）、ISO-8859-1 などの /i、

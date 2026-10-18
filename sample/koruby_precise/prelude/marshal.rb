@@ -367,6 +367,16 @@ module Marshal
   def self._dump_udump(o, out, st)
     name = _class_name(_klass(o))
     raise TypeError, "can't dump anonymous class #{_klass(o)}" if name.nil?
+    busy = (st[:udump] ||= {}.compare_by_identity)
+    raise RuntimeError, "can't dump recursive object using _dump()" if busy.key?(o)
+    busy[o] = true
+    begin
+      _dump_udump0(o, name, out, st)
+    ensure
+      busy.delete(o)
+    end
+  end
+  def self._dump_udump0(o, name, out, st)
     d = o.__send__(:_dump, -1)
     unless String === d
       raise TypeError, "_dump() must return string, not #{d.class}"
@@ -445,10 +455,11 @@ module Marshal
     raise TypeError, "can't dump anonymous class #{k}" if name.nil?
     _wrap_prefix(o, k, out, st)                        # 'e' extends only ('o' carries the name)
     ivars = IVARS_OF.bind_call(o)
+    vals = ivars.map { |iv| IVAR_GET.bind_call(o, iv) }   # read first: a child's marshal_dump may change them (Bug #15968)
     __marshal_mark_plain(o)                            # its next instances can take the C dumper
     out << "o"
     _symdump(name.to_sym, out, st); _long(ivars.length, out)
-    ivars.each { |iv| _symdump(iv, out, st); _dump(IVAR_GET.bind_call(o, iv), out, st) }
+    ivars.each_with_index { |iv, i| _symdump(iv, out, st); _dump(vals[i], out, st) }
   end
 
   def self._dump_string(o, out, st)
@@ -905,7 +916,11 @@ module Marshal
         offset = nil; submicro = nil; zname = nil; uiv = []; nano_num = nil; nano_den = nil
         _rlong(st).times do
           name = _read0(st); val = _read(st)
-          next if name == :E || name == :encoding
+          if name == :E || name == :encoding                # the payload's encoding (CRuby's r_ivar)
+            enc = name == :E ? (val ? Encoding::UTF_8 : Encoding::US_ASCII) : (Encoding.find(val) rescue nil)
+            data.force_encoding(enc) if enc
+            next
+          end
           offset = val if name == :offset && ((Time.at(0).getlocal(val); true) rescue false)   # an invalid one is dropped (CRuby)
           submicro = val if name == :submicro
           nano_num = val if name == :nano_num
@@ -1213,7 +1228,7 @@ module Marshal
   private_class_method(*%i[
     __resym _bignum _byte _bytes _check_o_type _class_name _const _dump _dump0 _dump_array
     _dump_class _dump_data _dump_exception _dump_generic _dump_hash _dump_ivars _dump_named
-    _dump_regexp _dump_string _dump_struct _dump_udump _dump_umarshal _dump_val _enc_marker
+    _dump_regexp _dump_string _dump_struct _dump_udump _dump_udump0 _dump_umarshal _dump_val _enc_marker
     _exc_with_cause _float_str _klass _long _need _raise_if_undumpable _undump_verdict _responds? _read _read0 _read_body _read_body1 _extend _apply_ext
     _reclass _reg _rlong _str_enc_marker _symdump _time_zone_name _uclass_check _udump_route? _user_marshal?
     _wrap_prefix _write_enc
