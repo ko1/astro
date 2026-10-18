@@ -187,21 +187,25 @@ module Enumerable
   def any?(*a, &blk); raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 0..1)" if a.size > 1; if a.size > 0; warn("given block not used", uplevel: 1) if blk; pt = a[0]; __each_el { |x| return true if pt === x }; elsif blk; hit = false; each { |*ar| if blk.call(*ar); hit = true; break; end }; return hit; else; __each_el { |x| return true if x }; end; false; end
   def none?(*a, &blk); raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 0..1)" if a.size > 1; if a.size > 0; warn("given block not used", uplevel: 1) if blk; pt = a[0]; __each_el { |x| return false if pt === x }; elsif blk; hit = false; each { |*ar| if blk.call(*ar); hit = true; break; end }; return !hit; else; __each_el { |x| return false if x }; end; true; end
   def one?(*a, &blk); raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 0..1)" if a.size > 1; n = 0; if a.size > 0; warn("given block not used", uplevel: 1) if blk; pt = a[0]; __each_el { |x| (n += 1; break if n > 1) if pt === x }; elsif blk; each { |*ar| (n += 1; break if n > 1) if blk.call(*ar) }; else; __each_el { |x| (n += 1; break if n > 1) if x }; end; n == 1; end
+  private def __korb_cycle_count(n)
+    if n.is_a?(Integer) then n
+    elsif n.respond_to?(:to_int) then n.to_int
+    else raise TypeError, "no implicit conversion of #{n.class} into Integer"
+    end
+  end
   def cycle(n = nil, &blk)                                          # delegate to Array#cycle (break handled there)
     # no block → Enumerator (each not called until iterated); its size is the
     # receiver's times n, or Infinity when cycling forever
     unless blk
-      return to_enum(:cycle, n) { s = respond_to?(:size) ? size : nil
+      return to_enum(:cycle, n) { m = n.nil? ? nil : __korb_cycle_count(n)   # the count first, as enum_cycle_size
+                                  s = respond_to?(:size) ? size : nil
                                   next nil if s.nil?
                                   next 0 if s == 0                 # nothing to cycle → 0, even forever
-                                  n.nil? ? Float::INFINITY : s * (n < 0 ? 0 : n) }
+                                  m.nil? ? Float::INFINITY : s * (m < 0 ? 0 : m) }
     end
     ni = nil
     unless n.nil?
-      ni = if n.is_a?(Integer) then n
-           elsif n.respond_to?(:to_int) then n.to_int
-           else raise TypeError, "no implicit conversion of #{n.class} into Integer"
-           end
+      ni = __korb_cycle_count(n)
       return nil if ni <= 0                                        # non-positive count → nil, without iterating
     end
     # the first pass yields straight off #each (CRuby only buffers as it goes;

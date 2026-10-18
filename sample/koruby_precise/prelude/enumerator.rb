@@ -785,6 +785,8 @@ class Enumerator
   end
 
   def with_index(offset = 0, &blk)
+    # CRuby converts the offset only when there is a block: the blockless enumerator converts it as it runs
+    return to_enum(:with_index, offset) { size } if !blk && defined?(@__src_recv) && __enum_mode != 2
     i = __wi_offset(offset)
     if __enum_mode == 2                             # `ary.cycle.with_index` is infinite: stream it
       src = self
@@ -796,17 +798,31 @@ class Enumerator
       src = defined?(@__src_recv) ? @__src_recv.to_enum(@__src_meth, *@__src_args) : self
       return src.each { |*vs| r = blk.call(vs.size <= 1 ? vs[0] : vs, i); i += 1; r }
     end
-    return __with_index_c(i, &blk) unless blk && defined?(@__src_recv)
-    @__src_recv.send(@__src_meth, *@__src_args) { |*vs|
-      r = blk.call(vs.size <= 1 ? vs[0] : vs, i)
-      i += 1
-      r
-    }
+    if defined?(@__src_recv)
+      return @__src_recv.send(@__src_meth, *@__src_args) { |*vs|
+        r = blk.call(vs.size <= 1 ? vs[0] : vs, i)
+        i += 1
+        r
+      }
+    end
+    __with_index_c(i, &blk)
   end
 
   def each_with_index(&blk)
     with_index(0, &blk)
   end
+
+  # with_object the same way: the block's value goes back to the source method
+  # (ary.delete_if.with_object(seen) { ... } deletes), and the memo is returned.
+  alias_method :__with_object_c, :with_object
+  private :__with_object_c
+  def with_object(memo, &blk)
+    return to_enum(__callee__, memo) { size } unless blk        # named as called, with its memo (CRuby's inspect)
+    return __with_object_c(memo, &blk) unless defined?(@__src_recv)
+    @__src_recv.send(@__src_meth, *@__src_args) { |*vs| blk.call(vs.size <= 1 ? vs[0] : vs, memo) }
+    memo
+  end
+  alias_method :each_with_object, :with_object
 end
 
 # ArithmeticSequence is only ever produced by Numeric#step / Range#step /
