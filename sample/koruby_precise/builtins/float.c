@@ -61,6 +61,7 @@ static RESULT korb_m_flt_nan(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_flt_inf(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { (void)c;(void)slots;(void)a; double d = SELF_FLT; return RESULT_OK(isinf(d) ? LONG2FIX(d < 0 ? -1 : 1) : KORB_NIL); }
 static RESULT korb_m_flt_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value ov = KORB_SLICE_GET(a, 0);
+    if (KORB_COMPLEX_P(ov) && !korb_cpx_real_part(ov, &ov)) return RESULT_OK(KORB_NIL);
     double o;
     if (!korb_num_to_d(ov, &o)) {                            /* coercible object → a, b = o.coerce(self); a <=> b */
         const double si = SELF_FLT;
@@ -83,6 +84,10 @@ static RESULT korb_m_flt_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (KORB_BIGNUM_P(ov)) {                                 /* Float <=> Bignum: exact (invert Integer<=>Float) */
         const int cmp = korb_big_flo_cmp(ov, s);
         return RESULT_OK(cmp == 2 ? KORB_NIL : LONG2FIX(-cmp));
+    }
+    if (FIXNUM_P(ov) && fabs(s) >= 9007199254740992.0 && fabs(s) < 9223372036854775808.0) {   /* past 2**53 the Fixnum is not exact as a double */
+        const int64_t sv = (int64_t)s, iv = (int64_t)FIX2LONG(ov);                            /* s is integral there */
+        return RESULT_OK(LONG2FIX((sv > iv) - (sv < iv)));
     }
     return RESULT_OK(LONG2FIX((s > o) - (s < o)));
 }
@@ -119,6 +124,7 @@ static int korb_round_half_v(CTX *c, korb_slice a, uint32_t *npos, korb_value *b
         const int32_t idx = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "half", 4)));
         if (idx >= 0) {
             const korb_value hv = korb_hash_pairs(h)[2 * idx + 1];
+            if (KORB_STRING_P(hv) && !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(hv))) { *bad = hv; return 0; }
             const char *nm = SYMBOL_P(hv) ? korb_sym_name(c->vm, SYM2ID(hv))
                            : (KORB_STRING_P(hv) ? korb_str_ptr(VAL2STR(hv)) : NULL);
             if (nm) {
@@ -135,6 +141,10 @@ static int korb_round_half(CTX *c, korb_slice a, uint32_t *npos) { korb_value ba
 /* "invalid rounding mode: xxx" — CRuby's "% "PRIsVALUE: a String/Symbol shown as its inspect without the quotes ("\\0xxx"),
  * anything else as its inspect ("Object") */
 static RESULT korb_raise_bad_rounding(CTX *c, korb_value *slots, korb_value bad) {
+    if (KORB_STRING_P(bad) && !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(bad))) {   /* rb_must_asciicompat */
+        char m[96]; snprintf(m, sizeof m, "ASCII incompatible encoding: %s", korb_enc_name_of(c->vm, KORB_STR_ENC(bad)));
+        return korb_raise_enc_compat_msg(c, slots, m);
+    }
     char *buf = NULL; size_t sz = 0;
     FILE *const ms = open_memstream(&buf, &sz);
     if (!ms) { fprintf(stderr, "koruby_precise: open_memstream failed\n"); abort(); }
@@ -238,6 +248,26 @@ static RESULT korb_flt_round_to(CTX *c, korb_value *slots, double d, int kind, k
         slots[0] = UNWRAP(korb_flt_toint(c, slots, d, ik));
         return ik == 0 ? korb_m_int_floor(c, slots + 1, KORB_REF_AT(&slots[0]), a)
                        : korb_m_int_ceil(c, slots + 1, KORB_REF_AT(&slots[0]), a);
+    }
+    if (ndig > 0 && isfinite(d)) {                         /* CRuby's rb_float_floor / rb_float_ceil, step for step */
+        const int fk = kind == 3 ? (d < 0 ? 1 : 0) : kind;   /* truncate: toward zero */
+        if (d == 0.0) return korb_float_new(c, slots, d);
+        int binexp; (void)frexp(d, &binexp);
+        if (ndig >= (DBL_DIG + 2) - (binexp > 0 ? binexp / 4 : binexp / 3 - 1)) return korb_float_new(c, slots, d);   /* float_round_overflow */
+        if ((fk == 0 ? d > 0.0 : d < 0.0) && ndig < -(binexp > 0 ? binexp / 3 + 1 : binexp / 4))
+            return korb_float_new(c, slots, 0.0);                                                                  /* float_round_underflow */
+        if (ndig >= DBL_DIG) {                             /* !ACCURATE_POW10: through the exact Rational */
+            slots[0] = UNWRAP(korb_flt_to_rat(c, slots, d));
+            slots[1] = LONG2FIX(ndig);
+            slots[0] = UNWRAP(korb_send(c, slots + 2, korb_intern_lit(c->vm, fk == 0 ? "floor" : "ceil", fk == 0 ? 5 : 4), 0, 1));
+            return korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_f", 4), 0, 0);
+        }
+        const double f10 = pow(10.0, (double)ndig);
+        if (fk == 1) return korb_float_new(c, slots, ceil(d * f10) / f10);
+        const double mul = floor(d * f10);
+        double res = (mul + 1) / f10;
+        if (res > d) res = mul / f10;
+        return korb_float_new(c, slots, res);
     }
     double f = pow(10.0, (double)(ndig < 0 ? -ndig : ndig));
     if (ndig > 0 && (isinf(f) || !isfinite(d * f))) return korb_float_new(c, slots, d);   /* beyond float precision → self */

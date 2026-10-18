@@ -194,7 +194,15 @@ class Complex
   # to_i/to_f require an *exact* zero imaginary part: a Float 0.0 raises (unlike to_r).
   def to_i; (imaginary.zero? && !imaginary.is_a?(Float)) ? real.to_i : raise(RangeError, "can't convert #{self} into Integer"); end
   def to_f; (imaginary.zero? && !imaginary.is_a?(Float)) ? real.to_f : raise(RangeError, "can't convert #{self} into Float"); end
-  def to_r; imaginary.zero? ? real.to_r : raise(RangeError, "can't convert #{self} into Rational"); end
+  # nucomp_to_r: 0.0 or an exact zero (`== 0`), else the imaginary part's #to_r must be 0
+  def to_r
+    im = imaginary
+    unless im.is_a?(Float) ? im == 0.0 : im == 0
+      r = im.respond_to?(:to_r) ? im.to_r : nil
+      raise RangeError, "can't convert #{self} into Rational" unless r.is_a?(Rational) && r == 0
+    end
+    real.to_r
+  end
   def finite?; real.finite? && imaginary.finite?; end
   def infinite?; (real.infinite? || imaginary.infinite?) ? 1 : nil; end
   def real?; false; end
@@ -404,6 +412,40 @@ end
 
 class Complex
   undef_method :i if method_defined?(:i)   # CRuby: Complex has no #i
+
+  # nucomp_cmp when other is not a builtin number (the C #<=> calls this)
+  def __cmp_other(o)
+    unless o.is_a?(Numeric)
+      return nil unless o.respond_to?(:coerce)
+      a, b = o.coerce(self)
+      return a <=> b
+    end
+    return nil unless imaginary == 0 && !imaginary.is_a?(Float) || imaginary == 0.0
+    return real <=> o if o.real?
+    return nil unless o.respond_to?(:coerce)
+    a, b = o.coerce(real)
+    a <=> b
+  end
+
+  # f_divide(self, other, f_fdiv)
+  def fdiv(o)
+    if o.is_a?(Complex)
+      a, b, c, d = real, imaginary, o.real, o.imaginary
+      if c.abs > d.abs
+        r = d.fdiv(c); n = c * (1 + r * r)
+        Complex.rect((a + b * r).fdiv(n), (b - a * r).fdiv(n))
+      else
+        r = c.fdiv(d); n = d * (1 + r * r)
+        Complex.rect((a * r + b).fdiv(n), (b * r - a).fdiv(n))
+      end
+    elsif o.is_a?(Numeric) && o.real?
+      Complex.rect(real.fdiv(o), imaginary.fdiv(o))
+    else
+      raise TypeError, "#{o.nil? ? 'nil' : o.class} can't be coerced into Complex" unless o.respond_to?(:coerce)
+      a, b = o.coerce(self)
+      a.fdiv(b)
+    end
+  end
 
   # CRuby complex_pow_for_special_angle (the C Complex#** calls this when the base
   # is on an axis or a diagonal): exact components, ((2+0i)**-1 is ((1/2)+(0/1)*i)).

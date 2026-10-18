@@ -381,45 +381,8 @@ static RESULT korb_m_int_lcm(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_int_fdiv(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value sv = KORB_REF_GET(self);
     korb_value bv = KORB_SLICE_GET(a, 0);   /* korb_try_coerce writes back a moved bv */
-    /* Integer#fdiv(Integer) when a plain double/double would lose precision (a
-     * Bignum operand, or a Fixnum past 2^53): divide as an exact rational so the
-     * result is correctly rounded — handles subnormals (1.fdiv(10**323)) and
-     * magnitudes a double can't represent.  CRuby does the same. */
-    if (KORB_INTEGER_P(bv)) {
-        bool exact = KORB_BIGNUM_P(bv) || KORB_BIGNUM_P(sv);
-        if (!exact) {
-            const korb_sword_t si = FIX2LONG(sv), bi = FIX2LONG(bv);
-            const korb_sword_t lim = (korb_sword_t)1 << 53;
-            exact = si > lim || si < -lim || bi > lim || bi < -lim;
-        }
-        if (exact) {
-            korb_mp_t zn, zd; korb_to_mpz(sv, zn); korb_to_mpz(bv, zd);
-            if (korb_mp_sgn(zd) != 0) {                       /* zero divisor → Float ±Inf/NaN below */
-                korb_mq_t q; korb_mq_init(q);
-                korb_mq_set_num(q, zn); korb_mq_set_den(q, zd); korb_mq_canonicalize(q);
-                double r = korb_mq_get_d(q);                  /* GMP truncates toward zero — round to nearest below */
-                if (isfinite(r)) {
-                    const double r2 = nextafter(r, r >= 0 ? HUGE_VAL : -HUGE_VAL);   /* next double away from zero */
-                    if (isfinite(r2)) {
-                        korb_mq_t qr, qr2, mid; korb_mq_init(qr); korb_mq_init(qr2); korb_mq_init(mid);
-                        korb_mq_set_d(qr, r); korb_mq_set_d(qr2, r2);
-                        korb_mq_add(mid, qr, qr2); korb_mq_div_2exp(mid, mid, 1);            /* (r + r2) / 2 */
-                        const int cmp = korb_mq_cmp(q, mid);
-                        if (cmp == 0) {                                            /* exact tie → round half to even */
-                            uint64_t bits; memcpy(&bits, &r, sizeof bits);
-                            if (bits & 1u) r = r2;
-                        } else if ((cmp > 0) == (r >= 0)) {                        /* exact beyond the midpoint → round away from zero */
-                            r = r2;
-                        }
-                        korb_mq_clear(qr); korb_mq_clear(qr2); korb_mq_clear(mid);
-                    }
-                }
-                korb_mq_clear(q); korb_mp_clear(zn); korb_mp_clear(zd);
-                return korb_float_new(c, slots, r);
-            }
-            korb_mp_clear(zn); korb_mp_clear(zd);
-        }
-    }
+    if (KORB_INTEGER_P(bv) && bv != LONG2FIX(0))          /* rb_int_fdiv_double, rounding as CRuby does */
+        return korb_float_new(c, slots, korb_cr_int_fdiv(sv, bv));
     double s; korb_num_to_d(sv, &s);                      /* self may be a Bignum */
     double o;
     if (UNLIKELY(!korb_num_to_d(bv, &o))) {               /* non-numeric arg → the coerce protocol (a,b = arg.coerce(self); a.fdiv(b)) */
@@ -448,6 +411,13 @@ static RESULT korb_m_int_ceildiv(CTX *c, korb_value *slots, korb_ref self, korb_
         RESULT out = korb_big_from_mpz(c, slots, res);
         korb_mp_clear(za); korb_mp_clear(zp); korb_mp_clear(zq); korb_mp_clear(prod); korb_mp_clear(res);
         return out;
+    }
+    if (KORB_OBJECT_P(bv)) {                           /* CRuby's -div(0 - other): the coerce protocol */
+        slots[0] = LONG2FIX(0); slots[1] = bv;
+        slots[1] = UNWRAP(korb_send(c, slots + 2, korb_intern_lit(c->vm, "-", 1), 0, 1));
+        slots[0] = KORB_REF_GET(self);
+        slots[0] = UNWRAP(korb_send(c, slots + 2, korb_intern_lit(c->vm, "div", 3), 0, 1));
+        return korb_send(c, slots + 1, korb_intern_lit(c->vm, "-@", 2), 0, 0);
     }
     if (UNLIKELY(!KORB_INTEGER_P(bv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_name(c, bv));
     if (KORB_BIGNUM_P(KORB_REF_GET(self)) || KORB_BIGNUM_P(bv)) {   /* ceiling division in GMP (no korb_sword_t overflow) */
@@ -498,6 +468,8 @@ static RESULT korb_m_int_coerce(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_int_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value selfv = KORB_REF_GET(self), o = KORB_SLICE_GET(a, 0);
     if (KORB_INTEGER_P(o)) return RESULT_OK(LONG2FIX(korb_int_cmp(selfv, o)));   /* exact */
+    if (KORB_COMPLEX_P(o) && !korb_cpx_real_part(o, &o)) return RESULT_OK(KORB_NIL);
+    if (KORB_INTEGER_P(o)) return RESULT_OK(LONG2FIX(korb_int_cmp(selfv, o)));
     double y, x;
     if (!korb_num_to_d(o, &y)) {                            /* coercible object → a, b = o.coerce(self); a <=> b */
         if (KORB_OBJECT_P(o)) { bool h; RESULT cr = korb_try_coerce(c, slots, selfv, &o, "<=>", 0, &h); if (h) return cr; }

@@ -232,11 +232,12 @@ static RESULT korb_m_int_bitref(CTX *c, korb_value *slots, korb_ref self, korb_s
              * j<0 ⇒ empty range ⇒ 0; endless j ⇒ all bits ⇒ any nonzero self. */
             bool nz;
             const bool endless = (rg->rend == KORB_NIL);
-            const bool small_j = !endless && FIXNUM_P(rg->rend) && FIX2LONG(rg->rend) < 62;
+            const korb_sword_t xe = rg->exclude_end ? 1 : 0;              /* ..j covers bits [0,j], ...j bits [0,j-1] */
+            const bool small_j = !endless && FIXNUM_P(rg->rend) && FIX2LONG(rg->rend) - xe < 62;
             if (small_j && FIXNUM_P(selfv)) {
-                const korb_sword_t j = FIX2LONG(rg->rend);
+                const korb_sword_t j = FIX2LONG(rg->rend) - xe;
                 nz = (j < 0) ? false : (FIX2LONG(selfv) & ((((korb_sword_t)1) << (j + 1)) - 1)) != 0;
-            } else if (small_j && FIX2LONG(rg->rend) < 0) {
+            } else if (small_j && FIX2LONG(rg->rend) - xe < 0) {
                 nz = false;                                                 /* Bignum self, empty range */
             } else {
                 korb_mp_t zn; korb_to_mpz(selfv, zn);                            /* Fixnum or Bignum self, into two's-complement mpz */
@@ -244,7 +245,7 @@ static RESULT korb_m_int_bitref(CTX *c, korb_value *slots, korb_ref self, korb_s
                     nz = korb_mp_sgn(zn) != 0;
                 } else {                                                    /* mask = (1<<(j+1))-1, nz = (self & mask) != 0 */
                     korb_mp_t mask, tmp; korb_mp_init(mask); korb_mp_init(tmp);
-                    korb_mp_ui_pow_ui(mask, 2, (unsigned long)(FIX2LONG(rg->rend) + 1)); korb_mp_sub_ui(mask, mask, 1);
+                    korb_mp_ui_pow_ui(mask, 2, (unsigned long)(FIX2LONG(rg->rend) - xe + 1)); korb_mp_sub_ui(mask, mask, 1);
                     korb_mp_and(tmp, zn, mask); nz = korb_mp_sgn(tmp) != 0;
                     korb_mp_clear(mask); korb_mp_clear(tmp);
                 }
