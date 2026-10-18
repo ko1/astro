@@ -779,6 +779,8 @@ static RESULT
 korb_bi_sleep(CTX *c, korb_value *slots, korb_slice args)
 {
     double sec = -1.0;                              /* forever */
+    if (UNLIKELY(KORB_SLICE_LEN(args) > 1))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(args));
     if (KORB_SLICE_LEN(args) >= 1 && KORB_SLICE_GET(args, 0) != KORB_NIL)
         CHECK(korb_thread_tmo_arg(c, slots, KORB_SLICE_GET(args, 0), &sec));   /* validates negative / NaN */
     /* A Fiber scheduler takes over sleeping for a NON-blocking fiber (CRuby):

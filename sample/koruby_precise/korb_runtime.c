@@ -23048,6 +23048,15 @@ korb_bi_abort(CTX *c, korb_value *slots, korb_slice args)
             if (UNLIKELY(er.state != KORB_NORMAL)) return er;
         }
     }
+    if (!has_msg && KORB_EXC_P(korb_errinfo_top(c))) {     /* abort inside a rescue reports $! (CRuby error_print) */
+        slots[0] = korb_errinfo_top(c);
+        char *buf = NULL; size_t sz = 0; FILE *const ms = open_memstream(&buf, &sz);
+        if (ms) { korb_report_uncaught_fp(c, ms, slots[0], false, NULL); fclose(ms); }
+        bool def; const korb_value out = korb_out_target(c, "$stderr", 7, &def);
+        const RESULT er = korb_out_emit(c, slots + 1, out, 2, buf ? buf : "", buf ? sz : 0);
+        free(buf);
+        if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+    }
     RESULT r = korb_make_system_exit(c, slots + 1, 1);
     if (has_msg && KORB_EXC_P(r.value)) {   /* CRuby: the SystemExit carries the message */
         slots[1] = r.value;

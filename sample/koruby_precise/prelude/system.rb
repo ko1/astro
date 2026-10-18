@@ -444,8 +444,20 @@ module Process
   def self.gid  = __process_ids[2]
   def self.egid = __process_ids[3]
   def self.ppid = __process_ids[4]
+  CLOCK_EMULATIONS__ = {
+    GETTIMEOFDAY_BASED_CLOCK_REALTIME: CLOCK_REALTIME, TIME_BASED_CLOCK_REALTIME: CLOCK_REALTIME,
+    GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID: CLOCK_PROCESS_CPUTIME_ID,
+    TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID: CLOCK_PROCESS_CPUTIME_ID,
+    CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID: CLOCK_PROCESS_CPUTIME_ID, TIMES_BASED_CLOCK_MONOTONIC: CLOCK_MONOTONIC,
+  }.freeze
+  private_constant :CLOCK_EMULATIONS__
+  def self.__clock_id(clk, who)
+    return clk if clk.is_a?(Integer)
+    CLOCK_EMULATIONS__.fetch(clk) { raise Errno::EINVAL, "#{who}(#{clk.inspect})" }
+  end
+  private_class_method :__clock_id
   def self.clock_gettime(clk = CLOCK_MONOTONIC, unit = :float_second)
-    t = __clock_gettime(clk.is_a?(Integer) ? clk : CLOCK_MONOTONIC)
+    t = __clock_gettime(__clock_id(clk, :clock_gettime))
     case unit
     when :float_second, nil then t          # nil は既定 (:float_second)
     when :float_millisecond then t * 1000.0
@@ -519,6 +531,7 @@ module Process
   private_constant :PSEUDO_CLOCK_RES__
 
   def self.clock_getres(_clk = CLOCK_MONOTONIC, unit = :float_second)
+    __clock_id(_clk, :clock_getres)
     ns = PSEUDO_CLOCK_RES__[_clk] || 1
     case unit
     when :float_second      then ns / 1_000_000_000.0
@@ -1887,20 +1900,29 @@ module Process
     def initialize(pid, raw)
       @pid = pid
       @raw = raw
+      freeze
     end
 
     def pid = @pid
     def to_i = @raw
-    def to_s = exitstatus ? "pid #{@pid} exit #{exitstatus}" : "pid #{@pid} SIG#{termsig}"
-    def inspect = "#<Process::Status: #{to_s}>"
+    def to_s                                  # CRuby's pst_message
+      s = +"pid #{@pid}"
+      sig_desc = ->(n) { (nm = Signal.signame(n)) ? "SIG#{nm} (signal #{n})" : "signal #{n}" }
+      s << " stopped #{sig_desc.(stopsig)}" if stopped?
+      s << " #{sig_desc.(termsig)}" if signaled?
+      s << " exit #{exitstatus}" if exited?
+      s << " (core dumped)" if coredump?
+      s
+    end
+    def inspect = @raw.nil? ? "#<Process::Status: uninitialized>" : "#<Process::Status: #{to_s}>"
     def exited? = (@raw & 0x7f) == 0
     def exitstatus = exited? ? ((@raw >> 8) & 0xff) : nil
-    def signaled? = ((@raw & 0x7f) + 1) >> 1 > 0
+    def signaled? = !stopped? && (@raw & 0x7f) != 0
     def termsig = signaled? ? (@raw & 0x7f) : nil
     def stopped? = (@raw & 0xff) == 0x7f
     def stopsig = stopped? ? ((@raw >> 8) & 0xff) : nil
     def success? = exited? ? exitstatus == 0 : nil
-    def coredump? = false
+    def coredump? = signaled? && (@raw & 0x80) != 0
     def ==(other) = other.is_a?(Status) ? to_i == other.to_i : to_i == other
     def &(mask) = @raw & mask
     def >>(n) = @raw >> n

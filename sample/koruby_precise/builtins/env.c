@@ -253,6 +253,7 @@ void korb_define_argv(CTX *c, int n, char *const *args, const char *prog) {
     korb_const_define(c, korb_intern_lit(c->vm, "ARGV", 4), KORB_REF_GET(arr));
     if (prog) {   /* $0 / $PROGRAM_NAME (globals share the const table with a '$' name) */
         slots[1] = korb_str_new(c, slots + 1, prog, (uint32_t)strlen(prog)).value;
+        ((AroObjectHeader *)(uintptr_t)slots[1])->flags |= KORB_FL_FROZEN;   /* frozen, as CRuby's */
         korb_const_define(c, korb_intern_lit(c->vm, "$0", 2), slots[1]);
         korb_const_define(c, korb_intern_lit(c->vm, "$PROGRAM_NAME", 13), slots[1]);
     }

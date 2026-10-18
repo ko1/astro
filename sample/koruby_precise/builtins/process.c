@@ -14,6 +14,8 @@
 #include <signal.h>
 #include <sys/signalfd.h>
 #include <grp.h>        /* setgroups(2) */
+#include <pwd.h>
+#include <sys/syscall.h>
 
 #define KORB_SPAWN_MAX_ARGV 256
 
@@ -274,14 +276,17 @@ struct korb_redir {
     char path[512];
     int  oflags;
     bool child;             /* [:child, fd]: `to` is the child's fd after the other redirects */
+    bool shared;            /* [:out, :err] => x: the rest take the first one's fd */
+    int  perm;              /* open(2)'s mode for a path */
 };
 
 struct korb_spawn_plan {
     char  chdir[512];
     bool  close_others;
-    char *argv[KORB_SPAWN_MAX_ARGV];
-    char  argbuf[8192];
-    size_t argbuf_len;
+    char **argv;                            /* heap, NULL-terminated; freed by korb_spawn_plan_free */
+    uint32_t argc, argv_cap;
+    char  *argbuf;
+    size_t argbuf_len, argbuf_cap;
     bool  use_shell;
     char *envp[KORB_SPAWN_MAX_ARGV];
     char  envbuf[8192];
@@ -294,6 +299,7 @@ struct korb_spawn_plan {
     uint32_t nredir;
     int   pgroup;                           /* setpgid(0, pgroup) in the child; -1 = inherit */
     int   umask_val;                        /* umask() in the child; -1 = keep ours */
+    long  uid, gid;                         /* uid: / gid: — set in the child; -1 = keep ours */
     struct { int res; rlim_t cur, max; } rlim[16];   /* rlimit_<name>: setrlimit in the child */
     uint32_t nrlim;
     char  exec_path[512];                   /* [cmdname, argv0] form; empty = argv[0] */
@@ -304,17 +310,37 @@ struct korb_spawn_plan {
 /* CRuby rejects an argument containing a NUL before it ever reaches execve. */
 static bool korb_spawn_arg_has_nul(const char *s, uint32_t n) { return memchr(s, '\0', n) != NULL; }
 
+/* No length limit of our own: an over-long command fails in execve with E2BIG, as in CRuby. */
 static bool korb_spawn_push_arg(struct korb_spawn_plan *p, const char *s, uint32_t n) {
-    uint32_t i = 0;
-    while (p->argv[i] != NULL && i < KORB_SPAWN_MAX_ARGV - 1) i++;
-    if (i >= KORB_SPAWN_MAX_ARGV - 1 || p->argbuf_len + n + 1 > sizeof p->argbuf) return false;
-    char *dst = p->argbuf + p->argbuf_len;
+    if (p->argc + 2 > p->argv_cap) {
+        const uint32_t cap = p->argv_cap ? p->argv_cap * 2 : 16;
+        char **const nv = realloc(p->argv, sizeof(char *) * cap);
+        if (nv == NULL) return false;
+        p->argv = nv; p->argv_cap = cap;
+    }
+    if (p->argbuf_len + n + 1 > p->argbuf_cap) {
+        size_t cap = p->argbuf_cap ? p->argbuf_cap * 2 : 1024;
+        while (cap < p->argbuf_len + n + 1) cap *= 2;
+        char *const nb = malloc(cap);
+        if (nb == NULL) return false;
+        if (p->argbuf_len) memcpy(nb, p->argbuf, p->argbuf_len);
+        for (uint32_t i = 0; i < p->argc; i++) p->argv[i] = nb + (p->argv[i] - p->argbuf);
+        free(p->argbuf);
+        p->argbuf = nb; p->argbuf_cap = cap;
+    }
+    char *const dst = p->argbuf + p->argbuf_len;
     memcpy(dst, s, n); dst[n] = '\0';
     p->argbuf_len += n + 1;
-    p->argv[i] = dst;
-    p->argv[i + 1] = NULL;
+    p->argv[p->argc++] = dst;
+    p->argv[p->argc] = NULL;
     return true;
 }
+
+static void korb_spawn_plan_free(struct korb_spawn_plan *const p) {
+    free(p->argv);
+    free(p->argbuf);
+}
+#define KORB_SPAWN_PLAN __attribute__((cleanup(korb_spawn_plan_free))) struct korb_spawn_plan
 
 static bool korb_spawn_push_env(struct korb_spawn_plan *p, const char *k, uint32_t kn,
                                 const char *v, uint32_t vn) {
@@ -372,7 +398,7 @@ static bool korb_spawn_split(struct korb_spawn_plan *p, const char *s, uint32_t 
         while (i < n && s[i] != ' ' && s[i] != '\t') i++;
         if (!korb_spawn_push_arg(p, s + start, i - start)) return false;
     }
-    return p->argv[0] != NULL;
+    return p->argc > 0;
 }
 
 /* :in / :out / :err (or an Integer fd) → the child fd it names. */
@@ -384,15 +410,15 @@ static int korb_redir_key_fd(CTX *c, korb_value k) {
         if (id == korb_intern_lit(c->vm, "out", 3)) return 1;
         if (id == korb_intern_lit(c->vm, "err", 3)) return 2;
     }
+    if (KORB_OBJECT_P(k) && korb_io_open_p(korb_io_rep(c, k))) return korb_io_rep(c, k)->fd;   /* [STDOUT, STDERR] => … */
     return -1;
 }
 
-/* Record one redirection target.  Returns false for a form koruby does not
- * model (the caller then leaves the fd alone). */
+/* Record one redirection target.  Returns false for a form CRuby rejects (ArgumentError). */
 static bool korb_redir_value(CTX *c, struct korb_spawn_plan *p, int from, korb_value v) {
     if (p->nredir >= sizeof p->redir / sizeof p->redir[0]) return false;
     struct korb_redir *r = &p->redir[p->nredir];
-    r->from = from; r->to = -1; r->path[0] = '\0'; r->oflags = 0; r->child = false;
+    r->from = from; r->to = -1; r->path[0] = '\0'; r->oflags = 0; r->child = false; r->shared = false; r->perm = 0644;
     if (FIXNUM_P(v)) { r->to = (int)FIX2LONG(v); p->nredir++; return true; }
     if (SYMBOL_P(v)) {
         const uint32_t id = (uint32_t)SYM2ID(v);
@@ -424,6 +450,8 @@ static bool korb_redir_value(CTX *c, struct korb_spawn_plan *p, int from, korb_v
                 else if (tid == korb_intern_lit(c->vm, "out", 3)) r->to = 1;
                 else if (tid == korb_intern_lit(c->vm, "err", 3)) r->to = 2;
                 else return false;
+            } else if (KORB_OBJECT_P(tv) && korb_io_open_p(korb_io_rep(c, tv))) {
+                r->to = korb_io_rep(c, tv)->fd;                /* [:child, STDOUT] */
             } else return false;
             r->child = true;
             p->nredir++;
@@ -438,7 +466,12 @@ static bool korb_redir_value(CTX *c, struct korb_spawn_plan *p, int from, korb_v
                 uint32_t ml; const char *m = korb_str_cstr_len(korb_ary_ptr(ar)[1], &ml);
                 if (ml > 0 && m[0] == 'a') r->oflags = O_WRONLY | O_CREAT | O_APPEND;
                 else if (ml > 0 && m[0] == 'r') r->oflags = O_RDONLY;
+                else if (ml > 0 && m[0] == 'w') r->oflags = O_WRONLY | O_CREAT | O_TRUNC;
+                if (ml > 1 && memchr(m, '+', ml) != NULL) r->oflags = (r->oflags & ~(O_RDONLY | O_WRONLY)) | O_RDWR;
+            } else if (ar->len >= 2 && FIXNUM_P(korb_ary_ptr(ar)[1])) {
+                r->oflags = (int)FIX2LONG(korb_ary_ptr(ar)[1]);      /* File::WRONLY|File::APPEND… */
             }
+            if (ar->len >= 3 && FIXNUM_P(korb_ary_ptr(ar)[2])) r->perm = (int)FIX2LONG(korb_ary_ptr(ar)[2]);
             p->nredir++;
             return true;
         }
@@ -470,10 +503,17 @@ static RESULT korb_spawn_to_str(CTX *c, korb_value *s) {
 
 /* Build a spawn plan from the Ruby argument list.  Returns a raised RESULT on a
  * type error; `*ok` is false when the arguments are not a command at all. */
+static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, struct korb_spawn_plan *p, bool argv_form);
 static RESULT korb_spawn_plan_build(CTX *c, korb_value *slots, korb_slice a, struct korb_spawn_plan *p) {
+    return korb_spawn_plan_build_x(c, slots, a, p, false);
+}
+/* argv_form: IO.popen's Array command — even a lone String is the program, never a shell line. */
+static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, struct korb_spawn_plan *p, const bool argv_form) {
+    korb_spawn_plan_free(p);
     memset(p, 0, sizeof *p);
     p->pgroup = -1;
     p->umask_val = -1;
+    p->uid = p->gid = -1;
     uint32_t lo = 0, hi = KORB_SLICE_LEN(a);
     /* a leading Hash (or anything with #to_hash) is the environment */
     if (hi > 0 && !KORB_HASH_P(KORB_SLICE_GET(a, 0)) && KORB_OBJECT_P(KORB_SLICE_GET(a, 0)) &&
@@ -532,6 +572,15 @@ static RESULT korb_spawn_plan_build(CTX *c, korb_value *slots, korb_slice a, str
             slots[1] = korb_hash_pairs(h)[2 * i + 1];     /* value (parked) */
             const korb_value k = slots[0];
             korb_value v = slots[1];
+            if (SYMBOL_P(k) && UNLIKELY(strlen(korb_sym_name(c->vm, SYM2ID(k))) != c->vm->sym_lens[SYM2ID(k)])) {
+                char nm[256]; uint32_t o = 0;                   /* a NUL in the name shows as \0 */
+                const char *const sn = korb_sym_name(c->vm, SYM2ID(k));
+                for (uint32_t i = 0; i < c->vm->sym_lens[SYM2ID(k)] && o + 3 < sizeof nm; i++) {
+                    if (sn[i] == '\0') { nm[o++] = '\\'; nm[o++] = '0'; } else nm[o++] = sn[i];
+                }
+                nm[o] = '\0';
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec option symbol: %s", nm);
+            }
             /* these two are strictly boolean; CRuby rejects anything else before
                it forks (and Process.exec would otherwise replace this process) */
             if (SYMBOL_P(k) && ((uint32_t)SYM2ID(k) == close_others_id || (uint32_t)SYM2ID(k) == unsetenv_id ||
@@ -585,7 +634,9 @@ static RESULT korb_spawn_plan_build(CTX *c, korb_value *slots, korb_slice a, str
                 for (size_t r = 0; r < sizeof rl / sizeof rl[0]; r++) if (strcmp(rn, rl[r].n) == 0) { res = rl[r].r; break; }
                 if (res < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec option symbol: %s", korb_sym_name(c->vm, SYM2ID(k)));
                 korb_value cv = v, mv = v;
-                if (KORB_ARRAY_P(v) && VAL2ARY(v)->len >= 1) { cv = korb_ary_ptr(VAL2ARY(v))[0]; mv = VAL2ARY(v)->len >= 2 ? korb_ary_ptr(VAL2ARY(v))[1] : cv; }
+                if (KORB_ARRAY_P(v) && (VAL2ARY(v)->len == 0 || VAL2ARY(v)->len > 2))
+                    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec rlimit option");
+                if (KORB_ARRAY_P(v)) { cv = korb_ary_ptr(VAL2ARY(v))[0]; mv = VAL2ARY(v)->len >= 2 ? korb_ary_ptr(VAL2ARY(v))[1] : cv; }
                 if (!FIXNUM_P(cv) || !FIXNUM_P(mv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
                 if (p->nrlim < sizeof p->rlim / sizeof p->rlim[0]) {
                     p->rlim[p->nrlim].res = res;
@@ -593,6 +644,25 @@ static RESULT korb_spawn_plan_build(CTX *c, korb_value *slots, korb_slice a, str
                     p->rlim[p->nrlim].max = FIX2LONG(mv) < 0 ? RLIM_INFINITY : (rlim_t)FIX2LONG(mv);
                     p->nrlim++;
                 }
+                continue;
+            }
+            if (SYMBOL_P(k) && (strcmp(korb_sym_name(c->vm, SYM2ID(k)), "uid") == 0 ||
+                                strcmp(korb_sym_name(c->vm, SYM2ID(k)), "gid") == 0)) {
+                const bool is_uid = korb_sym_name(c->vm, SYM2ID(k))[0] == 'u';
+                long id;
+                if (FIXNUM_P(v)) id = FIX2LONG(v);
+                else if (KORB_STRING_P(v)) {                 /* a name: looked up here, not in the (vfork) child */
+                    char nm[256];
+                    uint32_t nl; const char *const ns = korb_str_cstr_len(v, &nl);
+                    snprintf(nm, sizeof nm, "%.*s", (int)nl, ns);
+                    if (is_uid) { const struct passwd *const pw = getpwnam(nm); id = pw ? (long)pw->pw_uid : -1; }
+                    else { const struct group *const gr = getgrnam(nm); id = gr ? (long)gr->gr_gid : -1; }
+                    if (UNLIKELY(id < 0))
+                        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "can't find %s for %s", is_uid ? "user" : "group", nm);
+                } else {
+                    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_type_name(v));
+                }
+                if (is_uid) p->uid = id; else p->gid = id;
                 continue;
             }
             if (SYMBOL_P(k) && (uint32_t)SYM2ID(k) == umask_id) {
@@ -628,12 +698,12 @@ static RESULT korb_spawn_plan_build(CTX *c, korb_value *slots, korb_slice a, str
                 int first = -1;
                 for (uint32_t j = 0; j < ka->len; j++) {
                     const int fd = korb_redir_key_fd(c, korb_ary_ptr(ka)[j]);
-                    if (fd < 0) continue;
+                    if (UNLIKELY(fd < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec redirect");
                     /* the rest share the first descriptor: opening the file twice
                        would give the two streams independent offsets */
                     const bool shared = first >= 0;
                     if (korb_redir_value(c, p, fd, shared ? LONG2FIX(first) : slots[1])) {
-                        if (shared) p->redir[p->nredir - 1].child = true;   /* the child's `first`, once it is set up */
+                        if (shared) p->redir[p->nredir - 1].child = p->redir[p->nredir - 1].shared = true;   /* the child's `first`, once it is set up */
                         else first = fd;
                     }
                 }
@@ -650,7 +720,8 @@ static RESULT korb_spawn_plan_build(CTX *c, korb_value *slots, korb_slice a, str
                                       korb_sym_name(c->vm, SYM2ID(k)));
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec option");
             }
-            (void)korb_redir_value(c, p, from, v);
+            if (UNLIKELY(!korb_redir_value(c, p, from, v)))
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec redirect action");
         }
         hi--;
     }
@@ -664,7 +735,7 @@ static RESULT korb_spawn_plan_build(CTX *c, korb_value *slots, korb_slice a, str
         UNWRAP(korb_spawn_to_str(c, slots + 1));
         KORB_REF_SET(KORB_SLICE_REF(a, lo), slots[1]);
     }
-    if (hi - lo == 1 && KORB_STRING_P(KORB_SLICE_GET(a, lo))) {
+    if (hi - lo == 1 && KORB_STRING_P(KORB_SLICE_GET(a, lo)) && !argv_form) {
         uint32_t n; const char *s = korb_str_cstr_len(KORB_SLICE_GET(a, lo), &n);
         if (UNLIKELY(korb_spawn_arg_has_nul(s, n)))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string contains null byte");
@@ -717,46 +788,97 @@ static RESULT korb_spawn_plan_build(CTX *c, korb_value *slots, korb_slice a, str
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string contains null byte");
         if (!korb_spawn_push_arg(p, s, n)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "command too long");
     }
-    if (UNLIKELY(p->argv[0] == NULL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no command given");
+    if (UNLIKELY(p->argc == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no command given");
+    return RESULT_OK(KORB_NIL);
+}
+
+/* The highest descriptor a redirect sets up in the child (2 at least). */
+static int korb_spawn_max_from(const struct korb_spawn_plan *const p) {
+    int top = 2;
+    for (uint32_t i = 0; i < p->nredir; i++) if (p->redir[i].from > top) top = p->redir[i].from;
+    return top;
+}
+
+/* [:child, fd] names the child's fd after the other redirects: follow a chain of them to the plain redirect at
+ * its end (CRuby raises for a target nothing sets up, and for a cycle). */
+static RESULT korb_spawn_resolve_child(CTX *c, korb_value *slots, struct korb_spawn_plan *const p) {
+    for (uint32_t i = 0; i < p->nredir; i++)            /* IO.popen's own pipe counts: popen(cmd, out: x) */
+        for (uint32_t j = 0; j < i; j++)
+            if (UNLIKELY(p->redir[j].from == p->redir[i].from))
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "fd %d specified twice", p->redir[i].from);
+    for (uint32_t i = 0; i < p->nredir; i++) {
+        struct korb_redir *const r = &p->redir[i];
+        if (!r->child || r->shared) continue;
+        int to = r->to;
+        for (uint32_t hops = 0; ; hops++) {
+            const struct korb_redir *hit = NULL;
+            for (uint32_t j = 0; j < p->nredir; j++) if (p->redir[j].from == to) { hit = &p->redir[j]; break; }
+            if (UNLIKELY(hit == NULL))
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "child fd %d is not redirected", r->to);
+            if (UNLIKELY(hit == r || hops > p->nredir))
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "cyclic child fd redirection from %d", r->to);
+            if (hit->shared) { to = hit->to; break; }          /* the first of [:out, :err]: a plain one */
+            if (!hit->child) break;
+            to = hit->to;
+        }
+        r->to = to;
+    }
     return RESULT_OK(KORB_NIL);
 }
 
 /* Everything a child does between fork and exec: signal mask, chdir, redirects,
  * descriptor hygiene, environment.  Returns false with errno set instead of
  * exiting, because Process.exec runs this in the calling process itself. */
-static bool korb_spawn_child_setup(const struct korb_spawn_plan *p, int keep_fd, bool *at_chdir, const bool apply_env) {
+static bool korb_spawn_child_setup(const struct korb_spawn_plan *p, int keep_fd, int *fail_at, const bool apply_env) {
     korb_child_reset_signals();                     /* the mask survives execve — the child must not start with signals blocked */
     if (p->pgroup >= 0 && setpgid(0, p->pgroup) != 0) return false;
     if (p->umask_val >= 0) umask((mode_t)p->umask_val);
+    /* raw syscalls: glibc's setuid would signal every thread to follow, and a vfork child shares them with us */
+    if (p->gid >= 0 && syscall(SYS_setgid, (gid_t)p->gid) != 0) return false;
+    if (p->uid >= 0 && syscall(SYS_setuid, (uid_t)p->uid) != 0) return false;
     for (uint32_t r = 0; r < p->nrlim; r++) {
         const struct rlimit rl = { p->rlim[r].cur, p->rlim[r].max };
         if (setrlimit(p->rlim[r].res, &rl) != 0) return false;
     }
-    if (p->chdir[0] != '\0' && chdir(p->chdir) != 0) {
-        if (at_chdir != NULL) *at_chdir = true;     /* the parent names the directory, not the command */
-        return false;
-    }
     /* fd → fd redirects act at once, as CRuby's: a cycle (3→4, 4→3) must not see an fd already overwritten,
      * so every source is first copied above them all (close-on-exec copies, gone after the exec) */
+    const int top = korb_spawn_max_from(p);
     int src[sizeof p->redir / sizeof p->redir[0]];
     for (uint32_t i = 0; i < p->nredir; i++) {
         const int to = p->redir[i].to;
         src[i] = to;
-        if (to < 0 || to == p->redir[i].from || p->redir[i].child) continue;
+        if (to < 0 || p->redir[i].child) continue;
+        if (fcntl(to, F_GETFD) < 0) {                /* EBADF: CRuby checks before it execs */
+            if (fail_at != NULL) *fail_at = -1;
+            return false;
+        }
+        if (to == p->redir[i].from) continue;
         bool clobbered = false;
         for (uint32_t j = 0; j < p->nredir; j++) if (p->redir[j].from == to) { clobbered = true; break; }
-        if (clobbered && (src[i] = fcntl(to, F_DUPFD_CLOEXEC, 1000)) < 0) return false;
+        if (clobbered && (src[i] = fcntl(to, F_DUPFD_CLOEXEC, top + 1)) < 0) return false;
+    }
+    /* files open before the chdir (CRuby opens them in the parent), above every target so none is clobbered */
+    for (uint32_t i = 0; i < p->nredir; i++) {
+        if (p->redir[i].to != -1) continue;
+        const int fd = open(p->redir[i].path, p->redir[i].oflags | O_CLOEXEC, p->redir[i].perm);
+        if (fd < 0) {
+            if (fail_at != NULL) *fail_at = 2 + (int)i;
+            return false;
+        }
+        src[i] = fd > top ? fd : fcntl(fd, F_DUPFD_CLOEXEC, top + 1);
+        if (src[i] != fd) close(fd);
+        if (src[i] < 0) return false;
+    }
+    if (p->chdir[0] != '\0' && chdir(p->chdir) != 0) {
+        if (fail_at != NULL) *fail_at = 1;          /* the parent names the directory, not the command */
+        return false;
     }
     for (uint32_t k = 0; k < 2 * p->nredir; k++) {            /* the [:child, fd] ones last */
         const uint32_t i = k % p->nredir;
         const struct korb_redir *r = &p->redir[i];
         if (r->child != (k >= p->nredir)) continue;
         if (r->to == -2) { close(r->from); continue; }
-        int fd = src[i];
-        if (fd == -1) {
-            fd = open(r->path, r->oflags, 0666);
-            if (fd < 0) return false;
-        }
+        const int fd = src[i];
         if (fd != r->from) dup2(fd, r->from);
         if (r->to == -1) close(fd);
         /* An explicitly redirected descriptor must survive the exec even though
@@ -889,13 +1011,20 @@ static ssize_t korb_spawn_read_report(CTX *c, korb_value *slots, const int fd, i
     do { n = read(fd, msg, 2 * sizeof(int)); } while (n < 0 && errno == EINTR);
     return n;
 }
-static pid_t korb_spawn_run_r(CTX *c, korb_value *slots, const struct korb_spawn_plan *p, int *cerr, bool *cchdir, RESULT *const intr) {
+static pid_t korb_spawn_run_r(CTX *c, korb_value *slots, const struct korb_spawn_plan *p, int *cerr, int *cchdir, RESULT *const intr) {
     *intr = RESULT_OK(KORB_NIL);
     int ep[2] = { -1, -1 };
     if (cerr != NULL) {
         *cerr = 0;
-        if (cchdir != NULL) *cchdir = false;
+        if (cchdir != NULL) *cchdir = 0;
         if (pipe2(ep, O_CLOEXEC) != 0) { ep[0] = ep[1] = -1; }
+        else {                                      /* out of the redirects' way */
+            const int top = korb_spawn_max_from(p);
+            for (int e = 0; e < 2; e++) if (ep[e] <= top) {
+                const int nfd = fcntl(ep[e], F_DUPFD_CLOEXEC, top + 1);
+                if (nfd >= 0) { close(ep[e]); ep[e] = nfd; }
+            }
+        }
     }
     fflush(NULL);
     if (!korb_spawn_needs_fork(p)) {
@@ -915,15 +1044,15 @@ static pid_t korb_spawn_run_r(CTX *c, korb_value *slots, const struct korb_spawn
             if (vpid == 0) {                                  /* only syscalls from here: our memory is shared */
                 if (ep[0] >= 0) close(ep[0]);
                 int msg[2] = { 0, 0 };
-                bool at_chdir = false;
-                if (!korb_spawn_child_setup(p, ep[1], &at_chdir, false)) msg[0] = errno;
+                int fail_at = 0;
+                if (!korb_spawn_child_setup(p, ep[1], &fail_at, false)) msg[0] = errno;
                 else if (rerr != 0) msg[0] = rerr;
                 else {
                     execve(path, p->argv, env);
                     if (errno == ENOEXEC) execve("/bin/sh", sh_argv, env);
                     msg[0] = errno;
                 }
-                msg[1] = at_chdir ? 1 : 0;
+                msg[1] = fail_at;
                 if (ep[1] >= 0) { const ssize_t w = write(ep[1], msg, sizeof msg); (void)w; }
                 _exit(127);
             }
@@ -940,7 +1069,7 @@ static pid_t korb_spawn_run_r(CTX *c, korb_value *slots, const struct korb_spawn
                 close(ep[0]);
                 if (n == (ssize_t)sizeof msg) {
                     *cerr = msg[0];
-                    if (cchdir != NULL) *cchdir = msg[1] != 0;
+                    if (cchdir != NULL) *cchdir = msg[1];
                 }
             }
             return vpid;
@@ -956,15 +1085,15 @@ static pid_t korb_spawn_run_r(CTX *c, korb_value *slots, const struct korb_spawn
     if (pid == 0) {
         if (ep[0] >= 0) close(ep[0]);
         int msg[2] = { 0, 0 };
-        bool at_chdir = false;
-        if (!korb_spawn_child_setup(p, ep[1], &at_chdir, true)) msg[0] = errno;
+        int fail_at = 0;
+        if (!korb_spawn_child_setup(p, ep[1], &fail_at, true)) msg[0] = errno;
         else {
             execvp(korb_spawn_file(p), p->argv);
             /* CRuby searches PATH itself, so a file that is there but not
                executable counts as "not found" rather than as a permission error */
             msg[0] = (errno == EACCES && strchr(korb_spawn_file(p), '/') == NULL) ? ENOENT : errno;
         }
-        msg[1] = at_chdir ? 1 : 0;
+        msg[1] = fail_at;
         if (ep[1] >= 0) { const ssize_t w = write(ep[1], msg, sizeof msg); (void)w; }
         _exit(127);
     }
@@ -980,7 +1109,7 @@ static pid_t korb_spawn_run_r(CTX *c, korb_value *slots, const struct korb_spawn
         }
         if (n == (ssize_t)sizeof msg) {
             *cerr = msg[0];
-            if (cchdir != NULL) *cchdir = msg[1] != 0;
+            if (cchdir != NULL) *cchdir = msg[1];
         }
     }
     return pid;
@@ -1043,12 +1172,21 @@ static RESULT korb_m_process_set_last_status(CTX *c, korb_value *slots, korb_ref
 
 /* ---- Ruby entry points ---------------------------------------------------- */
 
+/* What a child's failure names: the chdir directory, a redirect's file or descriptor, or the command. */
+static const char *korb_spawn_fail_name(const struct korb_spawn_plan *const p, const int at) {
+    if (at == 1) return p->chdir;
+    if (at == -1) return "fcntl(F_GETFD)";
+    if (at >= 2 && (uint32_t)(at - 2) < p->nredir) return p->redir[at - 2].path;
+    return korb_spawn_file(p);
+}
+
 /* Process.exec / Kernel#exec — spawn's arguments, but this process is replaced.
  * Only the failure path returns. */
 static RESULT korb_m_process_exec(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
-    struct korb_spawn_plan plan;
+    KORB_SPAWN_PLAN plan = {0};
     CHECK(korb_spawn_plan_build(c, slots, a, &plan));
+    CHECK(korb_spawn_resolve_child(c, slots, &plan));
     /* `fd => fd` keeps that descriptor across the exec: CRuby clears its close-on-exec in this
      * process before trying, so the change stays even when the exec fails */
     for (uint32_t i = 0; i < plan.nredir; i++)
@@ -1063,21 +1201,23 @@ static RESULT korb_m_process_exec(CTX *c, korb_value *slots, korb_ref self, korb
     sigset_t mask_old;
     (void)sigaction(SIGPIPE, NULL, &pipe_old);
     (void)pthread_sigmask(SIG_SETMASK, NULL, &mask_old);
-    const bool setup_ok = korb_spawn_child_setup(&plan, -1, NULL, true);
+    int fail_at = 0;
+    const bool setup_ok = korb_spawn_child_setup(&plan, -1, &fail_at, true);
     if (setup_ok) execvp(korb_spawn_file(&plan), plan.argv);
     const int e = errno;
     (void)sigaction(SIGPIPE, &pipe_old, NULL);
     (void)pthread_sigmask(SIG_SETMASK, &mask_old, NULL);
-    return korb_raise_errno(c, slots, e, NULL, korb_spawn_file(&plan));
+    return korb_raise_errno(c, slots, e, NULL, korb_spawn_fail_name(&plan, fail_at));
 }
 
 static RESULT korb_m_process_spawn(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
-    struct korb_spawn_plan plan;
+    KORB_SPAWN_PLAN plan = {0};
     CHECK(korb_spawn_plan_build(c, slots, a, &plan));
+    CHECK(korb_spawn_resolve_child(c, slots, &plan));
     korb_io_flush_std(c->vm);   /* the child inherits our write buffer: drain it first */
     int cerr = 0;
-    bool cchdir = false;
+    int cchdir = 0;
     RESULT intr;
     const pid_t pid = korb_spawn_run_r(c, slots, &plan, &cerr, &cchdir, &intr);
     if (UNLIKELY(intr.state != KORB_NORMAL)) return intr;
@@ -1086,7 +1226,7 @@ static RESULT korb_m_process_spawn(CTX *c, korb_value *slots, korb_ref self, kor
         int raw = 0;
         while (waitpid(pid, &raw, 0) < 0 && errno == EINTR) { }
         CHECK(korb_status_make(c, slots, pid, raw));
-        return korb_raise_errno(c, slots, cerr, NULL, cchdir ? plan.chdir : korb_spawn_file(&plan));
+        return korb_raise_errno(c, slots, cerr, NULL, korb_spawn_fail_name(&plan, cchdir));
     }
     return RESULT_OK(LONG2FIX(pid));
 }
@@ -1135,14 +1275,15 @@ static RESULT korb_m_process_wait2(CTX *c, korb_value *slots, korb_ref self, kor
 /* Kernel#system → true (exit 0), false (non-zero), nil (could not run). */
 static RESULT korb_m_kernel_system(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
-    struct korb_spawn_plan plan;
+    KORB_SPAWN_PLAN plan = {0};
     CHECK(korb_spawn_plan_build(c, slots, a, &plan));
+    CHECK(korb_spawn_resolve_child(c, slots, &plan));
     /* no exec probe here: Kernel#system reports a failure to run as nil, not as
        an exception (the child's 127 exit below is what surfaces it) */
     korb_io_flush_std(c->vm);   /* the child inherits our write buffer: drain it first */
-    int cerr = 0;
+    int cerr = 0, fail_at = 0;
     RESULT intr;
-    const pid_t pid = korb_spawn_run_r(c, slots, &plan, &cerr, NULL, &intr);
+    const pid_t pid = korb_spawn_run_r(c, slots, &plan, &cerr, &fail_at, &intr);
     if (UNLIKELY(intr.state != KORB_NORMAL)) return intr;
     if (pid < 0) return RESULT_OK(KORB_NIL);
     int raw = 0; pid_t got;
@@ -1150,7 +1291,7 @@ static RESULT korb_m_kernel_system(CTX *c, korb_value *slots, korb_ref self, kor
     if (got < 0) return RESULT_OK(KORB_NIL);
     CHECK(korb_status_make(c, slots, pid, raw));
     if (cerr != 0) {                                                            /* never ran */
-        if (plan.exception) return korb_raise_errno(c, slots, cerr, NULL, korb_spawn_file(&plan));
+        if (plan.exception) return korb_raise_errno(c, slots, cerr, NULL, korb_spawn_fail_name(&plan, fail_at));
         return RESULT_OK(KORB_NIL);
     }
     if (WIFEXITED(raw) && WEXITSTATUS(raw) == 127) {                             /* exec failed */
@@ -1411,26 +1552,26 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
             merged = slots[2];
         }
     }
-    struct korb_spawn_plan plan;
+    KORB_SPAWN_PLAN plan = {0};
     if (!dash) {
         /* Re-slice to (env?, cmd…, opts?) so the plan builder sees no mode word.  For
          * IO.popen an Array command IS the argv list (unlike spawn's [cmd, argv0]),
          * so expand it. */
-        korb_value av[64]; uint32_t an = 0;
-        if (lo == 1) av[an++] = KORB_SLICE_GET(a, 0);
-        const korb_value cmdv = KORB_SLICE_GET(a, lo);
-        if (KORB_ARRAY_P(cmdv)) {
-            const uint32_t cn = VAL2ARY(cmdv)->len;
-            for (uint32_t i = 0; i < cn && an < 62; i++) av[an++] = korb_ary_ptr(VAL2ARY(cmdv))[i];
-            if (merged != KORB_NIL) av[an - 1] = merged;              /* replaces the array's own opts Hash */
-        } else {
-            av[an++] = cmdv;
-        }
-        if (hi < KORB_SLICE_LEN(a) && merged == KORB_NIL) av[an++] = KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1);
         /* the plan builder dispatches #to_path / #to_io, so the argument slice
          * must live in scanned slots — a C array would go stale under a move */
-        for (uint32_t i = 0; i < an; i++) slots[i] = av[i];
-        CHECK(korb_spawn_plan_build(c, slots + an, KORB_SLICE_MAKE(slots, an), &plan));
+        uint32_t an = 0;
+        const korb_value cmdv = KORB_SLICE_GET(a, lo);
+        const korb_value merged_v = merged;
+        if (lo == 1) slots[an++] = KORB_SLICE_GET(a, 0);
+        if (KORB_ARRAY_P(cmdv)) {
+            const uint32_t cn = VAL2ARY(cmdv)->len;
+            for (uint32_t i = 0; i < cn; i++) slots[an++] = korb_ary_ptr(VAL2ARY(cmdv))[i];
+            if (merged_v != KORB_NIL) slots[an - 1] = merged_v;      /* replaces the array's own opts Hash */
+        } else {
+            slots[an++] = cmdv;
+        }
+        if (hi < KORB_SLICE_LEN(a) && merged_v == KORB_NIL) slots[an++] = KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1);
+        CHECK(korb_spawn_plan_build_x(c, slots + an, KORB_SLICE_MAKE(slots, an), &plan, KORB_ARRAY_P(cmdv)));
     }
 
     const bool reading = (mode[0] == 'r');
@@ -1479,27 +1620,29 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
         plan.nredir += pipe_n;
         if (duplex) {
             struct korb_redir *const r0 = &plan.redir[0];
-            r0->from = 0; r0->to = fds[1]; r0->path[0] = '\0'; r0->oflags = 0; r0->child = false;
+            r0->from = 0; r0->to = fds[1]; r0->path[0] = '\0'; r0->oflags = 0; r0->child = r0->shared = false;
             struct korb_redir *const r1 = &plan.redir[1];
-            r1->from = 1; r1->to = fds[1]; r1->path[0] = '\0'; r1->oflags = 0; r1->child = false;
+            r1->from = 1; r1->to = fds[1]; r1->path[0] = '\0'; r1->oflags = 0; r1->child = r1->shared = false;
         } else {
             (void)fcntl(fds[reading ? 0 : 1], F_SETFD, FD_CLOEXEC);
             struct korb_redir *const r = &plan.redir[0];
             r->from = reading ? 1 : 0;
             r->to = fds[reading ? 1 : 0];
-            r->path[0] = '\0'; r->oflags = 0; r->child = false;
+            r->path[0] = '\0'; r->oflags = 0; r->child = r->shared = false;
         }
+        const RESULT rr = korb_spawn_resolve_child(c, slots, &plan);
+        if (UNLIKELY(rr.state != KORB_NORMAL)) { close(fds[0]); close(fds[1]); return rr; }
         korb_io_flush_std(c->vm);   /* the child inherits our write buffer: drain it first */
-        int cerr = 0;
+        int cerr = 0, fail_at = 0;
         RESULT intr;
-        pid = korb_spawn_run_r(c, slots, &plan, &cerr, NULL, &intr);
+        pid = korb_spawn_run_r(c, slots, &plan, &cerr, &fail_at, &intr);
         if (UNLIKELY(intr.state != KORB_NORMAL)) { close(fds[0]); close(fds[1]); return intr; }
         if (pid > 0 && cerr != 0) {                     /* exec failed: CRuby raises, e.g. EACCES */
             close(fds[0]); close(fds[1]);
             int raw = 0; pid_t got;
             CHECK(korb_waitpid_park(c, slots, pid, 0, &raw, &got));
             if (got == pid) CHECK(korb_status_make(c, slots, pid, raw));
-            return korb_raise_errno(c, slots, cerr, NULL, korb_spawn_file(&plan));
+            return korb_raise_errno(c, slots, cerr, NULL, korb_spawn_fail_name(&plan, fail_at));
         }
     }
     if (pid < 0) { close(fds[0]); close(fds[1]); return korb_raise_errno(c, slots, errno, "fork", ""); }

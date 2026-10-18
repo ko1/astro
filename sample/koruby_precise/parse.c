@@ -243,6 +243,14 @@ static void kp_stash_warn_line(CTX *c, char level, const char *fname, const char
 static NODE *transduce(struct kp_ctx *tc, const pm_node_t *node);
 static bool kp_kernel_const_p(struct kp_ctx *tc, const pm_node_t *recv);
 static NODE *build_const_set(struct kp_ctx *tc, uint32_t name_cid, NODE *val);
+/* A few globals normalize what they store. */
+static NODE *kp_gvar_coerce_wrap(struct kp_ctx *tc, const uint32_t name, NODE *const val) {
+    const char *const rn = korb_sym_name(tc->c->vm, name);
+    if (strcmp(rn, "$VERBOSE") == 0 || strcmp(rn, "$DEBUG") == 0) return ALLOC_node_gvar_coerce(0, val);
+    if (strcmp(rn, "$.") == 0) return ALLOC_node_gvar_coerce(1, val);
+    if (strcmp(rn, "$0") == 0) return ALLOC_node_gvar_coerce(2, val);
+    return val;
+}
 /* Is the class/module body enclosing the one just pushed an unnamed one (`class << obj`, or itself
  * inside one)?  Then the new body's name means a different class on each run. */
 static bool kp_enclosing_body_anon(const struct kp_ctx *tc)
@@ -4358,7 +4366,7 @@ assign_target_from_synth_r(struct kp_ctx *tc, const pm_node_t *t, uint32_t src_l
     if (PM_NODE_TYPE_P(t, PM_GLOBAL_VARIABLE_TARGET_NODE)) {
         uint32_t name = (kp_gvar_alias_seed(tc), kp_gvar_resolve)(kp_intern_cid(tc, ((const pm_global_variable_target_node_t *)t)->name));
         NODE *v; WITH_CHAIN(tc, kind_node_const_set.slot_count, (v = bake_lget(tc, src_local)));
-        return build_const_set(tc, name, v);
+        return build_const_set(tc, name, kp_gvar_coerce_wrap(tc, name, v));   /* `a, $0 = …` */
     }
     if (PM_NODE_TYPE_P(t, PM_CALL_TARGET_NODE)) {
         const pm_call_target_node_t *ct = (const pm_call_target_node_t *)t;
@@ -6961,13 +6969,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         }
         NODE *val;
         WITH_CHAIN(tc, kind_node_const_set.slot_count, (val = transduce(tc, gw->value)));
-        {   /* a few globals normalize what they store */
-            const char *const rn = korb_sym_name(tc->c->vm, name);
-            if (strcmp(rn, "$VERBOSE") == 0 || strcmp(rn, "$DEBUG") == 0) val = ALLOC_node_gvar_coerce(0, val);
-            else if (strcmp(rn, "$.") == 0)                               val = ALLOC_node_gvar_coerce(1, val);
-            else if (strcmp(rn, "$0") == 0)                               val = ALLOC_node_gvar_coerce(2, val);
-        }
-        return build_const_set(tc, name, val);
+        return build_const_set(tc, name, kp_gvar_coerce_wrap(tc, name, val));
       }
       case PM_GLOBAL_VARIABLE_OPERATOR_WRITE_NODE: {     /* `$x op= v` */
         const pm_global_variable_operator_write_node_t *gw =
