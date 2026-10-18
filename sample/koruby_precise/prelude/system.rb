@@ -104,7 +104,15 @@ class Thread
   def self.each_caller_location(*args, **kw, &blk)
     raise ArgumentError, "unknown keyword: #{kw.keys.first.inspect}" unless kw.empty?
     raise LocalJumpError, "no block given" unless blk
-    (caller_locations(2) || []).each(&blk)
+    # caller_locations' (start = 1, length = nil) / range, one frame further out (this method's own)
+    a = args.dup
+    if a[0].is_a?(Range)
+      r = a[0]
+      a[0] = Range.new(r.begin.nil? ? 2 : r.begin + 1, r.end.nil? ? nil : (r.end < 0 ? r.end : r.end + 1), r.exclude_end?)
+    else
+      a[0] = (a[0].nil? ? 1 : a[0]) + 1
+    end
+    (caller_locations(*a) || []).each(&blk)
     nil
   end
 end
@@ -2433,10 +2441,46 @@ class Dir
     nil
   end
 
-  # Dir.chdir with no argument goes to the home directory (CRuby)
-  def self.chdir(path = nil, &blk)
-    __chdir(path.nil? ? home : path, &blk)
+  # Dir.chdir with no argument goes to $HOME (or $LOGDIR).  CRuby's chdir_lock: while a block form runs, another
+  # thread's chdir is a RuntimeError and this thread's plain one only warns (naming where the block began).
+  def self.chdir(path = (no_arg = true; nil), &blk)
+    if no_arg
+      path = ENV["HOME"] || ENV["LOGDIR"]
+      raise ArgumentError, "HOME/LOGDIR not set" unless path
+    end
+    __chdir_guard(!blk.nil?)
+    return __chdir(path) unless blk
+    __chdir_enter(caller_locations(1, 1)&.first)   # the block goes straight to C: no prelude block frames in a backtrace
+    begin
+      __chdir(path, &blk)
+    ensure
+      __chdir_leave
+    end
   end
+
+  def self.__chdir_guard(block_given)
+    lk = @__chdir_lock
+    return unless lk && lk[1] > 0
+    raise RuntimeError, "conflicting chdir during another chdir block" unless lk[0].equal?(Thread.current)
+    return if block_given
+    note = lk[2] ? "\n#{lk[2].path}:#{lk[2].lineno}: note: previous chdir was here" : ""
+    warn("conflicting chdir during another chdir block#{note}", uplevel: 0)   # prelude frames do not count
+  end
+
+  def self.__chdir_enter(loc)
+    lk = (@__chdir_lock ||= [nil, 0, nil])
+    if lk[1] == 0
+      lk[0] = Thread.current
+      lk[2] = loc
+    end
+    lk[1] += 1
+  end
+  def self.__chdir_leave
+    lk = @__chdir_lock
+    lk[1] -= 1
+    lk[0] = lk[2] = nil if lk[1] == 0
+  end
+  private_class_method :__chdir_guard, :__chdir_enter, :__chdir_leave
 
   # `encoding:` only names the encoding of the returned strings, so it is
   # accepted and forwarded rather than being an arity error.
@@ -2486,7 +2530,16 @@ class Dir
 
   # CRuby 3.3+: Dir#chdir — change into this directory by its descriptor; the
   # block form returns to where it was even if that path no longer exists.
-  def chdir(&blk) = Dir.fchdir(fileno, &blk)
+  def chdir(&blk)
+    Dir.send(:__chdir_guard, !blk.nil?)
+    return Dir.fchdir(fileno) unless blk
+    Dir.send(:__chdir_enter, caller_locations(1, 1)&.first)
+    begin
+      Dir.fchdir(fileno, &blk)
+    ensure
+      Dir.send(:__chdir_leave)
+    end
+  end
 
   # dirfd(3) equivalent: an fd opened on the directory, created lazily and
   # owned by this Dir (closed with GC; koruby Dir has no explicit close of it).

@@ -2128,7 +2128,15 @@ static RESULT korb_m_dir_rmdir(CTX *c, korb_value *slots, korb_ref self, korb_sl
 /* `encoding:` from a trailing kwargs Hash → encoding index, UINT32_MAX if absent. */
 static RESULT korb_dir_enc_kw(CTX *c, korb_value *slots, korb_value h, uint32_t *out) {
     *out = UINT32_MAX;
-    const int32_t ix = korb_hash_find(VAL2HASH(h), ID2SYM(korb_intern_lit(c->vm, "encoding", 8)));
+    const korb_value enc_sym = ID2SYM(korb_intern_lit(c->vm, "encoding", 8));
+    for (uint32_t i = 0; i < VAL2HASH(h)->len; i++) {        /* encoding: is the only keyword */
+        const korb_value k = korb_hash_pairs(VAL2HASH(h))[2 * i];
+        if (UNLIKELY(k != enc_sym)) {
+            if (SYMBOL_P(k)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(k)));
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
+        }
+    }
+    const int32_t ix = korb_hash_find(VAL2HASH(h), enc_sym);
     if (ix < 0) return RESULT_OK(KORB_NIL);
     const korb_value v = korb_hash_pairs(VAL2HASH(h))[2 * ix + 1];
     if (v == KORB_NIL) return RESULT_OK(KORB_NIL);
@@ -2543,9 +2551,17 @@ static RESULT korb_glob_one(struct korb_glob *g, korb_value *slots, const char *
     char *segs[256]; uint8_t slashed[256];
     int nseg = 0;
     for (char *q = p; *q && nseg < 256; ) {
-        char *sl = strchr(q, '/');
-        if (sl) *sl = '\0';
+        char *sl = q;                                  /* the next '/' outside a closed [...] ("[abc/def]" is one class) */
+        while (*sl && *sl != '/') {
+            if (*sl == '\\' && sl[1]) { sl += 2; continue; }
+            if (*sl == '[') { char *const cb = strchr(sl + 1, ']'); if (cb) { sl = cb + 1; continue; } }
+            sl++;
+        }
+        if (*sl) *sl = '\0'; else sl = NULL;
         if (*q) {
+            size_t ql = strlen(q), nb = 0;              /* a trailing lone '\\' escapes nothing: CRuby drops it */
+            while (nb < ql && q[ql - 1 - nb] == '\\') nb++;
+            if (nb % 2 == 1) q[ql - 1] = '\0';
             segs[nseg] = q;
             /* CRuby echoes a repeated separator back in the result, so keep the
              * run length rather than collapsing it to one '/' */

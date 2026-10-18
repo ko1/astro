@@ -8897,6 +8897,7 @@ korb_do_include(CTX *c, korb_value *slots, korb_value klass, korb_slice mods)
 /* `prepend mod...` in a class/module body: append each module to klass->prepended
  * (searched before the class's own methods; most-recently-prepended first).  A
  * method in a prepended module sees the class itself as its `super`. */
+static bool korb_obj_kind_of_p(CTX *c, korb_value obj, korb_value cls);   /* fwd (set.c) */
 RESULT
 korb_do_prepend(CTX *c, korb_value *slots, korb_value klass, korb_slice mods)
 {
@@ -9328,6 +9329,7 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
                 korb_value entry_cell, korb_value self, NODE *block, korb_value *def_env, korb_value captured_self,
                 const korb_value *frame_base, struct korb_supcache *const sc)
 {
+    bool in_block = false;                        /* a block's self need not be the method's (instance_eval) */
     if (UNLIKELY(mid == c->vm->mid_dm_super)) {   /* `super` in a define_method body */
         if (UNLIKELY(c->dm_entry == NULL))
             return korb_raise(c, slots, KORB_E_NOMETHOD, line, "super called outside of method");
@@ -9337,7 +9339,9 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
          * orig_mid == mid. */
         mid = c->dm_entry->orig_mid ? c->dm_entry->orig_mid : c->dm_entry->mid;
         entry_cell = (korb_value)((uintptr_t)c->dm_entry | 1u);
+        in_block = true;                              /* the body is a block: an instance_eval inside rebinds self */
     } else if (UNLIKELY(!(((uintptr_t)entry_cell & 7u) == KORB_FID_METHOD))) {
+        in_block = true;
         /* A block that BECAME a method body: `define_method(:x, &blk)` where blk
          * was written inside some other method bakes THAT method's name (the
          * parser cannot know the block's fate), but at run time the body IS this
@@ -9402,6 +9406,17 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
     } else m = korb_super_find(c, mid, entry_cell, self, &found_def);
     const korb_value def_class = (((uintptr_t)entry_cell & 7u) == KORB_FID_METHOD)
         ? ((const struct korb_method *)((uintptr_t)entry_cell & ~(uintptr_t)7u))->owner : KORB_NIL;
+    if (UNLIKELY(in_block) && KORB_CLASS_P(def_class) && !VAL2CLASS(def_class)->is_module &&
+        !VAL2CLASS(def_class)->is_singleton && !korb_obj_kind_of_p(c, self, def_class)) {   /* `obj.instance_eval { super }` */
+        const uint32_t mid_to_s = korb_intern_lit(c->vm, "to_s", 4);   /* the classes' own #to_s, as CRuby's PRIsVALUE */
+        slots[0] = korb_class_obj_of(c, self);
+        slots[1] = def_class;
+        slots[3] = slots[0]; slots[2] = UNWRAP(korb_send(c, slots + 4, mid_to_s, 0, 0));
+        slots[3] = slots[1]; slots[3] = UNWRAP(korb_send(c, slots + 4, mid_to_s, 0, 0));
+        if (!KORB_STRING_P(slots[2]) || !KORB_STRING_P(slots[3])) return korb_raise(c, slots + 4, KORB_E_TYPE, line, "self has wrong type to call super in this context");
+        return korb_raise(c, slots + 4, KORB_E_TYPE, line, "self has wrong type to call super in this context: %.*s (expected %.*s)",
+                          (int)VAL2STR(slots[2])->len, korb_str_ptr(VAL2STR(slots[2])), (int)VAL2STR(slots[3])->len, korb_str_ptr(VAL2STR(slots[3])));
+    }
     if (m == NULL && mid == c->vm->mid_new && KORB_CLASS_P(self)) {
         /* super from a user `def Klass.new`: the default allocator is a dispatch
          * special-case with no table entry, so route the super straight into a
@@ -9460,8 +9475,18 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
                                   argc + 1, block, def_env, &slots[0]);
         }
         { char rdb[128];
-          return korb_raise(c, slots, KORB_E_NOMETHOD, line, "super: no superclass method '%s' for %s",
-                            korb_sym_name(vm, mid), korb_recv_desc(c, slots, self, rdb, sizeof rdb)); }
+          slots[0] = self;                                 /* root across the raise + ivar_set allocs */
+          RESULT r = korb_raise(c, slots + 1, KORB_E_NOMETHOD, line, "super: no superclass method '%s' for %s",
+                                korb_sym_name(vm, mid), korb_recv_desc(c, slots + 1, self, rdb, sizeof rdb));
+          if (LIKELY(KORB_EXC_P(r.value))) {               /* NoMethodError#name / #receiver */
+              slots[1] = r.value;
+              const korb_ref eref = KORB_REF_AT(&slots[1]);
+              korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(vm, "@__name", 7)), ID2SYM(mid));
+              korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(vm, "@__has_recv", 11)), KORB_TRUE);
+              korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(vm, "@__receiver", 11)), slots[0]);
+              r.value = KORB_REF_GET(eref);
+          }
+          return r; }
     }
     if (m->kind == KORB_METHOD_ATTR_R) {
         if (UNLIKELY(argc != 0)) return korb_raise_attr_arity(c, slots, line, argc);
@@ -25837,6 +25862,7 @@ korb_caller_common(CTX *c, korb_value *slots, korb_slice args, const korb_value 
         if (len < 0) len = 0;
     } else {
         if (!has_len) len = (korb_sword_t)total;
+        if (has_len && len == 0) return korb_ary_new(c, slots, 0);   /* caller(lev, 0) is [] at any depth (CRuby) */
         if (start > (korb_sword_t)total) return RESULT_OK(KORB_NIL);
     }
     if (start + len > (korb_sword_t)total) len = (korb_sword_t)total - start;

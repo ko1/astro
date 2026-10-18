@@ -2729,11 +2729,13 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
         const char *const nm = kp_cid_cstr(tc, cn->name);
         if (strcmp(nm, "__method__") == 0 || strcmp(nm, "__callee__") == 0) {
             uint32_t mid = 0;                            /* walk out through block frames to the enclosing method */
+            bool in_class = false;                       /* a class body in between: no method (eval'd one too) */
             for (const struct kp_frame *f = tc->frame; f; f = f->prev) {
                 if (f->dm_body) return ALLOC_node_dm_name();   /* define_method: named at run time */
                 if (f->method_mid) { mid = f->method_mid; break; }
+                if ((f->class_name_sym || f->anon_class_body) && f->prev != NULL) { in_class = true; break; }   /* not eval's own seeded top */
             }
-            if (mid == 0) mid = tc->eval_method_mid;   /* eval(str, binding): the binding's method */
+            if (mid == 0 && !in_class) mid = tc->eval_method_mid;   /* eval(str, binding): the binding's method */
             /* `__callee__` is the name the frame was CALLED under, which an alias
              * or `define_method(name, unbound)` copy renames — read it off the
              * frame's method entry.  (`__method__` stays the definition name.)
