@@ -1756,9 +1756,15 @@ class String
     end
     if to_name.nil?
       di = Encoding.default_internal
-      if di.nil?   # no conversion; invalid: :replace still scrubs (CRuby)
+      if di.nil?   # no conversion; invalid: :replace still scrubs and xml: still escapes (CRuby)
         s = __encode_decorate(dup, opts).force_encoding(from_name)
-        return opts[:invalid] == :replace ? s.scrub(*[opts[:replace]].compact) : s
+        s = s.scrub(*[opts[:replace]].compact) if opts[:invalid] == :replace
+        if (xml = opts[:xml])
+          raise ArgumentError, "unexpected value for xml option: #{xml}" unless xml == :text || xml == :attr
+          s = s.gsub("&", "&amp;").gsub("<", "&lt;").gsub(">", "&gt;")
+          s = %Q{"#{s.gsub('"', "&quot;").gsub("'", "&apos;")}"} if xml == :attr
+        end
+        return s
       end
       to_name = di.name
     end
@@ -1791,7 +1797,7 @@ class String
     if xml
       raise ArgumentError, "unexpected value for xml option: #{xml}" unless xml == :text || xml == :attr
       src = src.gsub("&", "&amp;").gsub("<", "&lt;").gsub(">", "&gt;")
-      src = %Q{"#{src.gsub('"', "&quot;")}"} if xml == :attr
+      src = %Q{"#{src.gsub('"', "&quot;").gsub("'", "&apos;")}"} if xml == :attr
     end
 
     # Same encoding on both sides: CRuby does no conversion at all — invalid

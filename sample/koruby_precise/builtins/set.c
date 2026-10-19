@@ -1152,19 +1152,19 @@ static RESULT korb_set_visibility(CTX *c, korb_value *slots, korb_ref self, korb
     const korb_value selfv2 = KORB_REF_GET(self);       /* the wrapped-load warning above may have moved it */
     const korb_value target = KORB_CLASS_P(selfv2) ? selfv2 : wrapped ? c->eval_cref : korb_builtin_class_obj(c->vm, KORB_C_OBJECT);
     if (KORB_CLASS_P(target)) {
-        KorbClass *const k = VAL2CLASS(target);
-        if (array_arg) {
-            slots[0] = KORB_SLICE_GET(a, 0);         /* root the name array across NameError alloc */
-            for (uint32_t i = 0; i < VAL2ARY(slots[0])->len; i++) {
-                bool done;
-                CHECK(korb_set_visibility_alloc(c, slots + 1, target, korb_ary_ptr(VAL2ARY(slots[0]))[i], vis, &done));
-                if (!done) CHECK(korb_set_visibility1(c, slots + 1, target, k, korb_ary_ptr(VAL2ARY(slots[0]))[i], vis));
-            }
-        } else {
-            for (uint32_t i = 0; i < argc; i++) {
-                bool done;
-                CHECK(korb_set_visibility_alloc(c, slots, target, KORB_SLICE_GET(a, i), vis, &done));
-                if (!done) CHECK(korb_set_visibility1(c, slots, target, k, KORB_SLICE_GET(a, i), vis));
+        /* the class and the name array are rooted and re-read each step: a clone, its method_added hook
+         * or a NameError allocates */
+        slots[0] = target;
+        slots[1] = array_arg ? KORB_SLICE_GET(a, 0) : KORB_NIL;
+        const uint32_t cnt = array_arg ? VAL2ARY(slots[1])->len : argc;
+        for (uint32_t i = 0; i < cnt; i++) {
+            if (array_arg && i >= VAL2ARY(slots[1])->len) break;
+            const korb_value nm = array_arg ? korb_ary_ptr(VAL2ARY(slots[1]))[i] : KORB_SLICE_GET(a, i);
+            bool done;
+            CHECK(korb_set_visibility_alloc(c, slots + 2, slots[0], nm, vis, &done));
+            if (!done) {
+                const korb_value nm2 = array_arg ? korb_ary_ptr(VAL2ARY(slots[1]))[i] : KORB_SLICE_GET(a, i);
+                CHECK(korb_set_visibility1(c, slots + 2, slots[0], VAL2CLASS(slots[0]), nm2, vis));
             }
         }
         c->vm->method_serial++;

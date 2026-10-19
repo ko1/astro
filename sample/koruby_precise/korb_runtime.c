@@ -21926,9 +21926,13 @@ korb_puts_one_to(CTX *c, korb_value *slots, korb_value v, struct KorbIORep *rep)
     }
     if (KORB_STRING_P(v)) {
         const KorbString *s = VAL2STR(v);
+        bool be = true;                                  /* "ends with a newline" is a character test: U+010A in UTF-32BE is not one */
+        const uint32_t u = korb_enc_fixed_unit(c->vm, KORB_STR_ENC(v), &be);
+        const bool nl = u ? (s->len >= u && s->len % u == 0 &&
+                             korb_fixed_ascget((const unsigned char *)korb_str_ptr(s), s->len - u, u, be) == '\n')
+                          : (s->len > 0 && korb_str_ptr(s)[s->len - 1] == '\n');
         CHECK(korb_io_wr_checked(c, slots, rep, korb_str_ptr(s), s->len));
-        if (s->len == 0 || korb_str_ptr(s)[s->len - 1] != '\n')
-            CHECK(korb_io_wr_checked(c, slots, rep, "\n", 1));
+        if (!nl) CHECK(korb_io_wr_checked(c, slots, rep, "\n", 1));
         return RESULT_OK(KORB_NIL);
     }
     /* Everything else renders through the FILE*-based printer, which builds a

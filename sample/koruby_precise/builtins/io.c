@@ -1294,8 +1294,56 @@ static korb_value korb_io_sep_global(CTX *c, const char *name, uint32_t len) {
     const korb_value v = korb_const_get(c->vm, korb_intern(c->vm, name, len));
     return KORB_STRING_P(v) ? v : KORB_NIL;
 }
+/* a converting stream (and #write not redefined): each String goes to #write on its own, in its own
+ * encoding — CRuby's rb_io_writev converts the pieces one by one (a UTF-16BE string, then the ASCII "\n") */
+static RESULT korb_io_write_piece(CTX *c, korb_value *slots, korb_ref self, korb_value v) {
+    slots[0] = KORB_REF_GET(self); slots[1] = v;
+    CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "write", 5), 0, 1));
+    return RESULT_OK(KORB_NIL);
+}
+static RESULT korb_io_print_pieces(CTX *c, korb_value *slots, korb_ref self, korb_slice a, bool puts) {
+    const uint32_t n = KORB_SLICE_LEN(a);
+    if (puts && n == 0) return korb_io_write_piece(c, slots, self, UNWRAP(korb_str_new(c, slots, "\n", 1)));
+    for (uint32_t i = 0; i < n; i++) {
+        if (!puts && i > 0) {
+            slots[0] = korb_io_sep_global(c, "$,", 2);
+            if (slots[0] != KORB_NIL) CHECK(korb_io_write_piece(c, slots + 1, self, slots[0]));
+        }
+        const korb_value v = KORB_SLICE_GET(a, i);
+        if (KORB_STRING_P(v)) {
+            CHECK(korb_io_write_piece(c, slots, self, v));
+            if (puts) {
+                const korb_value v2 = KORB_SLICE_GET(a, i);      /* re-read: the write may have moved it */
+                const KorbString *const vs = VAL2STR(v2);
+                bool be = true;
+                const uint32_t u = korb_enc_fixed_unit(c->vm, KORB_STR_ENC(v2), &be);
+                const bool nl = u ? (vs->len >= u && vs->len % u == 0 &&
+                                     korb_fixed_ascget((const unsigned char *)korb_str_ptr(vs), vs->len - u, u, be) == '\n')
+                                  : (vs->len > 0 && korb_str_ptr(vs)[vs->len - 1] == '\n');
+                if (!nl) CHECK(korb_io_write_piece(c, slots, self, UNWRAP(korb_str_new(c, slots, "\n", 1))));
+            }
+            continue;
+        }
+        KorbIORep mem = KORB_IO_MEM_SINK;
+        size_t nb = 0;
+        const RESULT r = puts ? korb_puts_one_to(c, slots, v, &mem) : korb_io_emit(c, slots, v, &mem, &nb);
+        if (UNLIKELY(r.state != KORB_NORMAL)) { free(mem.wbuf); return r; }
+        if (mem.wlen == 0) { free(mem.wbuf); continue; }
+        const RESULT sr = korb_str_new(c, slots, mem.wbuf, (uint32_t)mem.wlen);
+        free(mem.wbuf);
+        CHECK(korb_io_write_piece(c, slots, self, UNWRAP(sr)));
+    }
+    if (!puts) {
+        slots[0] = korb_io_sep_global(c, "$\\", 2);
+        if (slots[0] != KORB_NIL) CHECK(korb_io_write_piece(c, slots + 1, self, slots[0]));
+    }
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_m_io_print(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    if (!korb_io_write_redefined(c, KORB_REF_GET(self)) && korb_io_open_p(rep) && KORB_SLICE_LEN(a) > 0 &&
+        korb_io_wconv(c, slots, self, rep))
+        return korb_io_print_pieces(c, slots, self, a, false);
     const bool via_write = korb_io_write_redefined(c, KORB_REF_GET(self)) ||
                            (korb_io_open_p(rep) && korb_io_wconv(c, slots, self, rep));
     if (!via_write) {
@@ -1355,6 +1403,8 @@ static RESULT korb_m_io_puts(CTX *c, korb_value *slots, korb_ref self, korb_slic
     /* an empty puts still goes through the stream's newline: decorator */
     const char *const eol = "\n";                      /* a converting stream decorates it in #write */
     const size_t eoln = 1;
+    if (!korb_io_write_redefined(c, KORB_REF_GET(self)) && korb_io_open_p(rep) && korb_io_wconv(c, slots, self, rep))
+        return korb_io_print_pieces(c, slots, self, a, true);
     if (korb_io_write_redefined(c, KORB_REF_GET(self)) ||   /* render into memory, hand the text to #write */
         (korb_io_open_p(rep) && korb_io_wconv(c, slots, self, rep))) {
         KorbIORep mem = KORB_IO_MEM_SINK;
