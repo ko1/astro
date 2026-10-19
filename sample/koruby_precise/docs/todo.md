@@ -63,6 +63,19 @@
   koruby は UTF-8（名前は UTF-8 に変換して書く）。--debug=frozen-string-literal の "created at" も未対応（test_rubyoptions 2 件）。
 - test_call の test_call_rb_call_bmethod_large_array_splat_fail がテストの順序で落ちる（`--seed=26325` で再現、単独では通る）:
   `TypeError: wrong argument type nil (expected koruby/cblock)`。902e2c99 の binary でも同じなので今日の変更による退行ではない（10/19 確認）。
+- test/ruby の残り（10/19 に見て見送ったもの）:
+  - `String#-@` は凍結したリテラル以外を自分自身として表に入れない（test_string の dedup 3 件、test_hash の fstring キー 3 件）。
+  - gvar の alias 経由の代入エラーが元の名前で出る（`alias $分列 $;` 後の `$分列 = []` は CRuby だと `$分列` を名乗る）。
+    gvar alias はパース時に解決しているので、名前を node に残す必要がある（test_string test_rs / test_fs）。
+  - astrogre の捕獲グループは 256 個まで（CRuby は 32767）。配列が固定長（context.h ASTROGRE_MAX_GROUPS）。
+  - `Proc#refined` の入れ子: refined 本体の中で作った Proc を refined すると外側の refinement を引き継がない
+    （Proc が作られた時点の字句的な refinement を持っていない）。test_proc の refined 系 9 件もこの機能まわり。
+  - `obj.instance_eval { super() }` が module のメソッド内だと NoMethodError（CRuby は TypeError、期待クラスは include 先）。
+  - `module it::Foo; X; end` を別の外側で 2 回: 定数表が平らなので 2 回目も最初の `Foo::X` を読む（test_class、Bug #20948）。
+  - private の判定が「受け手 == self」なので `(self).priv` や `o = self; o.priv` も通ってしまう（CRuby は字句的な `self.` だけ）。
+  - `Enumerator#lazy` が元の Enumerator を配列にしてしまう（`"foo".each_char.lazy.inspect`）。
+- test_time_tz の test_america_managua が不安定（10/19 HEAD で 3 回中 1 回 `Time.local(1993,1,1)` が -0600 になる）。
+  以前の binary で出るかは未確認。
 - ARGF: dup した ARGF とのストリーム共有、rewind / `$.=` と lineno の相互作用、ARGF への puts / print（inplace）。
 - Rational: `Rational(2, "1e-99999999999999999999")` は CRuby では文字列側が Float 0.0 になり `2 / 0.0` で Infinity（koruby は ZeroDivisionError）。
   指数が 2^28〜2^32 の `Rational("1e300000000")` は koruby が Integer#** と同じ上限で "exponent is too large"（CRuby は計算する、数秒〜数分）。
