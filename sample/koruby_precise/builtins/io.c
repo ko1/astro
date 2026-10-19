@@ -1419,7 +1419,7 @@ static RESULT korb_m_io_read(CTX *c, korb_value *slots, korb_ref self, korb_slic
         KORB_CHECK_FROZEN(c, slots + 1, slots[0]);
     }
     const korb_ref bufref = KORB_REF_AT(&slots[0]);
-    if (!bounded && !korb_io_is_binary(c, KORB_REF_GET(self)))   /* sets up the read converter before reading */
+    if (!bounded)                                        /* sets up the read converter before reading */
         (void)korb_io_read_enc(c, slots + 1, self, korb_io_rep(c, KORB_REF_GET(self)));
     rep = korb_io_rep(c, KORB_REF_GET(self));          /* the coercions above dispatch */
     if (bounded && UNLIKELY(rep->rconv != NULL) && !korb_io_rconv_bytes(rep))
@@ -1436,7 +1436,7 @@ static RESULT korb_m_io_read(CTX *c, korb_value *slots, korb_ref self, korb_slic
     const bool eof = bounded && got == 0 && want > 0;
     /* a read with a size is always ASCII-8BIT (it counts bytes, not characters);
      * an unbounded read carries the stream's own encoding */
-    if (bounded || korb_io_is_binary(c, KORB_REF_GET(self)))
+    if (bounded)                                         /* "rb" with no encoding resolves to ASCII-8BIT below */
         KORB_STR_ENC_SET(slots[1], KORB_ENC_BINARY);
     else {
         const uint32_t re = korb_io_read_enc(c, slots + 2, self, korb_io_rep(c, KORB_REF_GET(self)));
@@ -1858,7 +1858,7 @@ static RESULT korb_m_io_eof_p(CTX *c, korb_value *slots, korb_ref self, korb_sli
     (void)a;
     KORB_IO_NEED_OPEN(c, slots, self);
     KORB_IO_NEED_READ(c, slots, self);
-    if (!korb_io_is_binary(c, KORB_REF_GET(self))) (void)korb_io_read_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self)));
+    (void)korb_io_read_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self)));
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     RESULT err = RESULT_OK(KORB_NIL);
     const uint32_t avail = KORB_IO_FILL_TXT(c, slots, rep, &err);   /* blocks (by parking) until data or EOF */
@@ -1905,9 +1905,21 @@ static RESULT korb_m_io_getc(CTX *c, korb_value *slots, korb_ref self, korb_slic
         cl = 1;
     } else if (benc == KORB_ENC_UTF8) {
         const unsigned char u = (unsigned char)b0;
-        cl = u < 0x80 ? 1 : u >= 0xF0 ? 4 : u >= 0xE0 ? 3 : u >= 0xC0 ? 2 : 1;
-        for (uint32_t k = 1; k < cl; k++) { const int b = korb_io_getb_text_p(c, slots, rep, &gerr); if (b < 0) { cl = k; break; } cbuf[k] = (char)b; }
+        cl = u < 0x80 ? 1 : u >= 0xF8 ? 1 : u >= 0xF0 ? 4 : u >= 0xE0 ? 3 : u >= 0xC2 ? 2 : 1;
+        uint32_t have = 1;
+        for (uint32_t k = 1; k < cl; k++) {
+            const int b = korb_io_getb_text_p(c, slots, rep, &gerr);
+            if (b < 0) break;
+            cbuf[have++] = (char)b;
+            if (((unsigned char)b & 0xC0) != 0x80) break;   /* not a continuation: the lead stands alone */
+        }
         if (UNLIKELY(gerr.state != KORB_NORMAL)) return gerr;
+        const bool broken = have > 1 && ((unsigned char)cbuf[have - 1] & 0xC0) != 0x80;
+        if (broken || (have < cl && rep->univ)) {        /* broken, or cut off on a text-mode stream: one byte (CRuby) */
+            if (have > 1 && !korb_io_unget(rep, cbuf + 1, have - 1))
+                return korb_raise(c, slots, KORB_E_IOERROR, 0, "getc failed");
+            cl = 1;
+        } else cl = have;                                /* cut off at EOF on a plain stream: what there is */
     } else {
         /* a table-driven encoding: keep pulling bytes until they form a
          * character, then push back whatever the lead byte did not need */
@@ -2108,6 +2120,20 @@ static RESULT korb_m_io_rewind(CTX *c, korb_value *slots, korb_ref self, korb_sl
     return RESULT_OK(LONG2FIX(0));
 }
 /* IO#each_char { |ch| } — yield each UTF-8 character (of the rest); no block → Enumerator. */
+/* The length of the character at p[i] in `enc`, as String#each_char splits: an
+ * invalid or cut-off sequence is one byte. */
+static uint32_t korb_io_char_len(CTX *c, const uint32_t enc, const unsigned char *const p, const uint32_t i, const uint32_t len) {
+    if (KORB_ENC_SB(c->vm, enc)) return 1;
+    if (enc == KORB_ENC_UTF8) {
+        const unsigned char b = p[i];
+        const uint32_t cl = b < 0x80 ? 1 : b >= 0xF8 ? 1 : b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC2 ? 2 : 1;
+        if (i + cl > len) return 1;
+        for (uint32_t k = 1; k < cl; k++) if ((p[i + k] & 0xC0) != 0x80) return 1;
+        return cl;
+    }
+    const uint32_t cl = korb_tc_char_len(korb_enc_name_of(c->vm, enc), p + i, len - i);
+    return cl == 0 || i + cl > len ? 1 : cl;
+}
 static RESULT korb_m_io_each_char(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                   struct Node *block, korb_value *def_env, korb_value *captured_self) {
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
@@ -2128,11 +2154,10 @@ static RESULT korb_m_io_each_char(CTX *c, korb_value *slots, korb_ref self, korb
         korb_ref arr = KORB_REF_AT(&slots[1]);
         const KorbString *s = VAL2STR(KORB_REF_GET(sref));
         for (uint32_t i = 0; i < s->len; ) {
-            const unsigned char b = (unsigned char)korb_str_ptr(s)[i];
-            uint32_t cl = b < 0x80 ? 1 : b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;
-            if (i + cl > s->len) cl = 1;
+            const uint32_t cl = korb_io_char_len(c, KORB_STR_ENC(KORB_REF_GET(sref)), (const unsigned char *)korb_str_ptr(s), i, s->len);
             char cbuf[8]; memcpy(cbuf, korb_str_ptr(s) + i, cl);   /* copy before str_new's alloc moves `s` */
             slots[2] = UNWRAP(korb_str_new(c, slots + 2, cbuf, cl));
+            KORB_STR_ENC_SET(slots[2], KORB_STR_ENC(KORB_REF_GET(sref)));
             CHECK(korb_ary_push_val(c, slots + 3, arr, slots[2]));
             s = VAL2STR(KORB_REF_GET(sref));            /* re-read: push GC'd */
             i += cl;
@@ -2141,11 +2166,10 @@ static RESULT korb_m_io_each_char(CTX *c, korb_value *slots, korb_ref self, korb
     }
     const KorbString *s = VAL2STR(KORB_REF_GET(sref));
     for (uint32_t i = 0; i < s->len; ) {
-        const unsigned char b = (unsigned char)korb_str_ptr(s)[i];
-        uint32_t cl = b < 0x80 ? 1 : b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;
-        if (i + cl > s->len) cl = 1;
+        const uint32_t cl = korb_io_char_len(c, KORB_STR_ENC(KORB_REF_GET(sref)), (const unsigned char *)korb_str_ptr(s), i, s->len);
         char cbuf[8]; memcpy(cbuf, korb_str_ptr(s) + i, cl);   /* copy before str_new's alloc moves `s` */
         slots[1] = korb_str_new(c, slots + 1, cbuf, cl).value;
+        KORB_STR_ENC_SET(slots[1], KORB_STR_ENC(KORB_REF_GET(sref)));
         RESULT yr = korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, captured_self);
         if (yr.state != KORB_NORMAL) return yr;
         s = VAL2STR(KORB_REF_GET(sref));                /* re-read after yield GC */
@@ -2575,6 +2599,16 @@ static RESULT korb_m_io_reopen(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (oms != KORB_NIL)   { slots[1] = oms;   CHECK(korb_ivar_set(c, slots + 2, self, ID2SYM(korb_intern_lit(c->vm, "@__io_modestr", 13)), slots[1])); }
         if (opath != KORB_NIL) { slots[1] = opath; CHECK(korb_ivar_set(c, slots + 2, self, ID2SYM(korb_intern_lit(c->vm, "@__io_path", 10)), slots[1])); }
         CHECK(korb_ivar_set(c, slots + 1, self, ID2SYM(korb_io_bin_mid(c)), korb_io_is_binary(c, slots[0]) ? KORB_TRUE : KORB_FALSE));
+        {   /* the other stream's encodings come along (CRuby copies fptr->encs) */
+            static const char *const encs[] = { "@__enc_done", "@__enc", "@__enc2" };
+            for (size_t i = 0; i < sizeof encs / sizeof encs[0]; i++) {
+                const korb_value ek = ID2SYM(korb_intern_lit(c->vm, encs[i], (uint32_t)strlen(encs[i])));
+                slots[1] = korb_ivar_get(c, slots[0], ek);
+                CHECK(korb_ivar_set(c, slots + 2, self, ek, slots[1]));
+            }
+            KorbIORep *const erp = korb_io_rep(c, KORB_REF_GET(self));
+            if (erp) { erp->enc_idx = erp->benc_idx = -1; erp->wenc_idx = KORB_IO_ENC_UNSET; korb_io_rconv_free(erp); }
+        }
     }
     /* CRuby retags the receiver with the donor's class (File.open(..).reopen(io) is an IO) */
     if (KORB_OBJECT_P(KORB_REF_GET(self))) {
@@ -2663,7 +2697,7 @@ static RESULT korb_m_io_ungetc(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (UNLIKELY(!korb_io_open_p(korb_io_rep(c, KORB_REF_GET(self))))) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
     KORB_IO_NEED_READ(c, slots, self);
     slots[0] = KORB_SLICE_GET(a, 0);                    /* the converter goes up before the push-back (it is text) */
-    if (!korb_io_is_binary(c, KORB_REF_GET(self))) (void)korb_io_read_enc(c, slots + 1, self, korb_io_rep(c, KORB_REF_GET(self)));
+    (void)korb_io_read_enc(c, slots + 1, self, korb_io_rep(c, KORB_REF_GET(self)));
     a = KORB_SLICE_MAKE(&slots[0], 1);
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     const korb_value v = KORB_SLICE_GET(a, 0);
@@ -2671,10 +2705,19 @@ static RESULT korb_m_io_ungetc(CTX *c, korb_value *slots, korb_ref self, korb_sl
         const korb_sword_t cp = FIX2LONG(v);
         const uint32_t be = cp > 0x7f ? korb_io_byte_enc(c, slots + 1, self, rep) : KORB_ENC_UTF8;
         KorbIORep *const rp = korb_io_rep(c, KORB_REF_GET(self));   /* the encoding lookup may dispatch */
-        char b[4]; uint32_t bn = 1;
+        char b[8]; uint32_t bn = 1;
         if (be == KORB_ENC_UTF8 && cp > 0x7f && cp <= 0x10ffff) bn = korb_utf8_encode((uint32_t)cp, b);
+        else if (cp > 0xff && !KORB_ENC_SB(c->vm, be)) {   /* a multibyte character of the stream's encoding: Integer#chr */
+            slots[1] = LONG2FIX(cp);
+            const char *const en = korb_enc_name_of(c->vm, be);
+            slots[2] = UNWRAP(korb_str_new(c, slots + 3, en, (uint32_t)strlen(en)));
+            const korb_value ch = UNWRAP(korb_send(c, slots + 3, korb_intern_lit(c->vm, "chr", 3), 0, 1));
+            if (!KORB_STRING_P(ch) || VAL2STR(ch)->len > sizeof b) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)cp);
+            bn = VAL2STR(ch)->len; memcpy(b, korb_str_ptr(VAL2STR(ch)), bn);
+        }
         else b[0] = (char)(cp & 0xff);
-        if (!korb_io_unget_user(rp, b, bn)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "ungetbyte failed");
+        KorbIORep *const rp2 = korb_io_rep(c, KORB_REF_GET(self));
+        if (!korb_io_unget_user(rp2 ? rp2 : rp, b, bn)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "ungetbyte failed");
     } else if (KORB_STRING_P(v)) {
         uint32_t n; const char *const p = korb_str_cstr_len(v, &n);
         if (n == 0) return RESULT_OK(KORB_NIL);
@@ -3602,6 +3645,10 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[1] = UNWRAP(korb_str_new(c, slots + 1, modestr, (uint32_t)strlen(modestr)));
         CHECK(korb_ivar_set(c, slots + 2, io, ID2SYM(korb_intern_lit(c->vm, "@__io_modestr", 13)), slots[1]));
         korb_io_rep(c, KORB_REF_GET(io))->univ = korb_mode_univ(modestr);
+        if (strchr(modestr, ':') != NULL && !korb_modestr_has_bom(modestr)) {   /* "r:UTF-16BE" needs binmode (CRuby checks at open) */
+            slots[1] = KORB_REF_GET(io);
+            CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "__check_open_enc", 16), 0, 0));
+        }
         if (UNLIKELY(korb_modestr_has_bom(modestr))) {   /* eat the BOM now, not on the first encoding query */
             const char *bp = modestr;
             while (*bp && strncasecmp(bp, "bom|", 4) != 0) bp++;

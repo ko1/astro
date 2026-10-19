@@ -43,6 +43,12 @@
   CRuby の約 2 倍の時間（手元の下見: 4 MB の EUC-JP→UTF-8 で 0.23 s 対 0.11 s、read 一括は 0.073 s 対 0.017 s。sp4 では未計測）。
   内部エンコーディングが UTF-16/32 か ISO-2022-JP、または invalid: / undef: 指定のときは従来の「読んでから String#encode」の経路のまま
   （区切りの検索が ASCII 前提のため）。test_io_m17n の残り 21 件（BOM、xml:、newline と binmode の組み合わせ、書き込み側ほか）。
+- test_io のリーク検査が koruby だけ警告する fd: 遅延で作る signalfd（fd 100、test_sysread_with_not_empty_buffer の後）と、
+  `reopen(path, autoclose: false)` が残す元の fd（test_reopen_opt）。失敗にはならないが、後続テストの ObjectSpace 走査を誘発する
+  （その走査で `closed?` を undef した IO の inspect が落ちていた。2026-10-19 に inspect / autoclose? を C の closed? に固定して修正）。
+- test_io_m17n の残り 9 件: "rt" で読んだ後の binmode（universal newline をかたまりで変換済みなので \r が残っていない）、
+  書き込み側（xml: :attr、w の変換、ASCII 非互換の内部エンコーディングでの binmode 書き込み、UTF-32 の puts）、test_cbuf、
+  test_error_nonascii（例外メッセージのエンコーディング）。
 - `1.step(10, {by: "1"})`（波括弧の Hash を位置引数で渡す）を koruby はキーワードとして読む。default_internal が US-ASCII のときの
   Symbol#inspect（`:"\u3042"`）も未対応（test_numeric）。
 - test/ruby の assert_no_memory_leak 30 件（test_hash 7・test_string 5・test_eval / test_method / test_class / test_struct / test_module ほか）は

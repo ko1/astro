@@ -38,3 +38,21 @@ Dir.mktmpdir do |d|
   r = File.read(path, encoding: "BOM|UTF-8"); p r, r.encoding, r.valid_encoding?
   r = File.read(path, encoding: "BOM|UTF-8:UTF-8"); p r, r.valid_encoding?
 end
+# "rb:ext[:int]" keeps the encodings; ungetc(Integer) in a multibyte encoding; each_char / getc split as String does
+Dir.mktmpdir do |d|
+  path = File.join(d, "t")
+  File.binwrite(path, "a\r\n\xc2\xa2")
+  p %w[rb rb:euc-jp rb:euc-jp:utf-8 r].map { |m| File.open(path, m) { |f| r = f.read; [r.b, r.encoding.to_s] } }
+  File.binwrite(path, "A")
+  p File.open(path, "r:GB18030") { |f| f.ungetc(0x8431A439); s = f.read; [s.b, s.encoding.to_s] }, File.open(path, "r:euc-jp") { |f| f.ungetc(0xa4a2); f.read.b }
+  File.open(File::NULL, "rt:us-ascii") { |f| f.ungetc("あ"); p f.each_char.map { |c| [c.b, c.encoding.to_s] } }
+  File.binwrite(path, "\xE3\x81")
+  p %w[r rt].map { |m| File.open(path, m) { |f| [f.getc, f.getc, f.getc] } }
+  File.binwrite(path, "a\xE3\x41あ\xF0\x9F\x98\x80\xC3")
+  p File.open(path) { |f| f.each_char.to_a }
+  p((File.open(path, "r:utf-16be") {} rescue $!.class), File.open(path, "rb:utf-16be") { |f| f.external_encoding.to_s })
+  f1 = File.open(path, "rb:UTF-16LE"); f2 = File.open(path, "r:UTF-8"); f1.reopen(f2); p f1.external_encoding; f1.close; f2.close
+end
+r, w = IO.pipe; r.close; w.close
+class << r; undef_method :closed?; end
+p r.inspect, (r.autoclose? rescue $!.class)

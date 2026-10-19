@@ -28,9 +28,13 @@ class IO
   NULL = '/dev/null'    # the platform's null device
   TimeoutError = Class.new(IOError)   # raised by the timeout-bearing IO ops
 
+  # the C closed? itself: an undef'd or redefined #closed? on the object does not change these (CRuby reads the fd)
+  CLOSED_P__ = instance_method(:closed?)
+  private_constant :CLOSED_P__
+
   # CRuby: "#<File:/path>", "#<IO:fd 3>", "#<IO:<STDOUT>>", " (closed)" suffix.
   def inspect
-    shut = closed?
+    shut = CLOSED_P__.bind_call(self)
     name = if defined?(@__io_std_name) && @__io_std_name
              "<#{@__io_std_name}>"
            elsif defined?(@__io_path) && @__io_path
@@ -163,6 +167,18 @@ class IO
     ext = Encoding::BINARY if ext.nil? && __io_binmode_raw?
     # the defaults as they were when the stream was created (captured in C)
     __enc_pair(ext, int, @__ext_enc0 || Encoding.default_external, @__int_enc0)
+  end
+
+  # CRuby's validate_enc_binmode at open: a readable stream in an ASCII-incompatible
+  # encoding with nothing to convert it to must be binary (called from the C open path).
+  private def __check_open_enc
+    __resolve_enc
+    ext = @__enc
+    m = @__io_modestr.to_s
+    readable = m.start_with?("r") || m.include?("+")
+    return if ext.nil? || ext.ascii_compatible? || @__enc2 || __io_binmode_raw? || !readable
+    close
+    raise ArgumentError, "ASCII incompatible encoding needs binmode"
   end
 
   # A leading byte-order mark decides the external encoding (and is consumed).
@@ -521,11 +537,11 @@ class IO
 
   # koruby always closes the descriptor with the IO; record the preference.
   def autoclose?
-    raise IOError, "closed stream" if closed?
+    raise IOError, "closed stream" if CLOSED_P__.bind_call(self)
     @autoclose.nil? ? true : @autoclose
   end
   def autoclose=(v)
-    raise IOError, "closed stream" if closed?
+    raise IOError, "closed stream" if CLOSED_P__.bind_call(self)
     @autoclose = v ? true : false
     v
   end
