@@ -39,6 +39,10 @@
   cvar 専用の欄を足すかを決めてから。extend したモジュールの @@x が特異クラスの class_variables に出る件も同じ組。
 - `lambda do Proc.new { return } end.call.call` が LocalJumpError にならない（`->` は正しい）。`lambda` は呼び出しなので
   parse 時に return の境界にできず、実行時にも lambda の枠を飛び先として見ていない（test_lambda 2 件）。
+- IO の読み出し変換（builtins/io.c korb_io_fill_conv_p、2026-10-19）は CRuby と同じく 1 文字ずつ変換するので、変換しながらの gets が
+  CRuby の約 2 倍の時間（手元の下見: 4 MB の EUC-JP→UTF-8 で 0.23 s 対 0.11 s、read 一括は 0.073 s 対 0.017 s。sp4 では未計測）。
+  内部エンコーディングが UTF-16/32 か ISO-2022-JP、または invalid: / undef: 指定のときは従来の「読んでから String#encode」の経路のまま
+  （区切りの検索が ASCII 前提のため）。test_io_m17n の残り 21 件（BOM、xml:、newline と binmode の組み合わせ、書き込み側ほか）。
 - `1.step(10, {by: "1"})`（波括弧の Hash を位置引数で渡す）を koruby はキーワードとして読む。default_internal が US-ASCII のときの
   Symbol#inspect（`:"\u3042"`）も未対応（test_numeric）。
 - test/ruby の assert_no_memory_leak 30 件（test_hash 7・test_string 5・test_eval / test_method / test_class / test_struct / test_module ほか）は

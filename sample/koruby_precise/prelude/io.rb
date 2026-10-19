@@ -1,4 +1,30 @@
 class IO
+  # The read converter's error (builtins/io.c korb_io_fill_conv_p), with CRuby's econv
+  # wording: a conversion between two non-UTF-8 encodings goes by way of UTF-8.
+  def self.__rconv_error(code, from, to, bytes, after, cp)
+    b = bytes.b
+    via = from != "UTF-8" && to != "UTF-8"
+    case code
+    when 0, 3
+      dst = via ? "UTF-8" : to
+      msg = if code == 3 then "incomplete #{b.dump} on #{from}"
+            elsif after.empty? then "#{b.dump} on #{from}"
+            else "#{b.dump} followed by #{after.b.dump} on #{from}"
+            end
+      raise Encoding::InvalidByteSequenceError.new(msg).__set_info(from, dst, b, code == 3 ? nil : after.b, code == 3)
+    else
+      if code == 1 && from == "UTF-8"
+        msg = format("U+%04X from UTF-8 to %s", cp, to)
+        raise Encoding::UndefinedConversionError.new(msg).__set_info("UTF-8", to, cp.chr(Encoding::UTF_8))
+      elsif code == 1 && via
+        msg = format("U+%04X to %s in conversion from %s to UTF-8 to %s", cp, to, from, to)
+        raise Encoding::UndefinedConversionError.new(msg).__set_info("UTF-8", to, cp.chr(Encoding::UTF_8))
+      else
+        msg = "#{b.dump} from #{from} to #{via ? "UTF-8" : to}"
+        raise Encoding::UndefinedConversionError.new(msg).__set_info(from, via ? "UTF-8" : to, b.dup.force_encoding(from))
+      end
+    end
+  end
   NULL = '/dev/null'    # the platform's null device
   TimeoutError = Class.new(IOError)   # raised by the timeout-bearing IO ops
 

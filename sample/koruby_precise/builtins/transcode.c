@@ -447,12 +447,93 @@ static void korb_tc_put(struct korb_tc_out *o, const void *p, size_t n)
     o->len += n;
 }
 
+/* The conversion loop of __transcode, resumable: converts src[0, slen) until it ends or
+ * a character fails, keeping the ISO-2022-JP shift states in *smode / *dmode.  Returns the
+ * bytes consumed; on a failure *errcode (see __transcode) and the offending position. */
+static size_t korb_tc_run(const struct korb_tc *const from, const char *const fromb, const struct korb_tc *const to,
+                          const unsigned char *const src, const size_t slen, const uint32_t flags,
+                          const char *const replb, const uint32_t repl_len, const korb_sword_t maxb,
+                          struct korb_tc_out *const out, uint8_t *const smode, uint8_t *const dmode,
+                          int *const perrcode, size_t *const perrpos, uint32_t *const perrcp, uint32_t *const perrlen)
+{
+    size_t i = 0;
+    int errcode = -1; size_t errpos = 0; uint32_t errcp = 0, errlen = 0;
+    while (i < slen) {
+        uint32_t cp = 0;
+        if (from->kind == KTC_ISO2022JP) {
+            const uint32_t esc = korb_tc_jis_esc(src + i, slen - i, smode);
+            if (esc) { i += esc; continue; }
+        }
+        /* CRuby has no ASCII-8BIT→X converter for the high half: such a byte is
+         * an UNDEFINED CONVERSION naming the raw byte, not a Latin-1 codepoint. */
+        if (UNLIKELY(from->kind == KTC_BINARY && to->kind != KTC_BINARY && src[i] >= 0x80)) {
+            if (!(flags & 2u)) { errcode = 4; errpos = i; errcp = 0; errlen = 1; break; }
+            korb_tc_put(out, replb, repl_len);
+            i += 1;
+            continue;
+        }
+        const uint32_t used = (from->kind == KTC_ISO2022JP)
+            ? korb_tc_jis_decode(from, src + i, slen - i, &cp, *smode)
+            : korb_tc_decode(from, src + i, slen - i, &cp);
+        if (used == 0) {
+            /* well-formed in the source encoding but with no Unicode mapping: an
+             * undefined conversion of the whole character, not invalid bytes (CRuby) */
+            const signed char (*const tr)[256] = korb_enc_trans_by_name(fromb);
+            const int32_t sl = (from->kind == KTC_SB || from->kind == KTC_SB256) ? 1   /* every byte of a single-byte encoding is well-formed */
+                             : tr != NULL ? korb_enc_trans_len(tr, src, (uint32_t)i, (uint32_t)slen) : 0;
+            if (sl > 0) {
+                if (!(flags & 2u)) { errcode = 4; errpos = i; errcp = 0; errlen = (uint32_t)sl; break; }
+                korb_tc_put(out, replb, repl_len);
+                i += (size_t)sl;
+                continue;
+            }
+        }
+        if (used == 0) {                                  /* invalid byte sequence in the source */
+            /* a truncated tail is only "incomplete input" when the caller
+             * still wants to hear about it; invalid: :replace replaces it */
+            if (!(flags & 1u) && korb_tc_truncated(from, src + i, slen - i)) { errcode = 3; errpos = i; errlen = (uint32_t)(slen - i); break; }
+            const uint32_t bad = korb_tc_errlen_unit(from, fromb, src + i, slen - i);
+            if (!(flags & 1u)) { errcode = 0; errpos = i; errlen = bad; break; }
+            korb_tc_put(out, replb, repl_len);
+            i += bad;
+            continue;
+        }
+        unsigned char buf[8];
+        uint32_t wrote = (to->kind == KTC_ISO2022JP)
+            ? korb_tc_jis_encode(to, cp, buf, dmode)
+            : korb_tc_encode(to, cp, buf);
+        /* ASCII-8BIT is a destination only for bytes that ARE ASCII: CRuby has no
+         * X→ASCII-8BIT converter for U+0080.. (a BINARY→BINARY copy is identity). */
+        if (UNLIKELY(wrote > 0 && to->kind == KTC_BINARY && from->kind != KTC_BINARY && cp >= 0x80)) wrote = 0;
+        if (wrote > 0 && maxb >= 0 && (korb_sword_t)(out->len + wrote) > maxb) { errcode = 2; errpos = i; errlen = 0; break; }
+        if (wrote == 0) {                                 /* not representable in the target */
+            if (flags & 4u) {                             /* xml: :text / :attr → numeric charref */
+                char cr[16]; const int n = snprintf(cr, sizeof cr, "&#x%X;", cp);
+                if (n > 0) korb_tc_put(out, cr, (size_t)n);
+                i += used;
+                continue;
+            }
+            if (!(flags & 2u)) { errcode = 1; errpos = i; errcp = cp; errlen = used; break; }
+            korb_tc_put(out, replb, repl_len);
+            i += used;
+            continue;
+        }
+        korb_tc_put(out, buf, wrote);
+        i += used;
+        if (flags & 32u) break;                           /* one character at a time (a reader's getc) */
+    }
+
+    *perrcode = errcode; *perrpos = errpos; *perrcp = errcp; *perrlen = errlen;
+    return i;
+}
+
 /* __transcode(str, from, to, flags, replacement[, max_bytes]) — the single
  * primitive behind String#encode and Encoding::Converter.
  *
  *   flags bit0 invalid: :replace   bit1 undef: :replace   bit2 xml charrefs
  *         bit3 ISO-2022-JP target starts shifted to JIS X 0208
  *         bit4 ISO-2022-JP target keeps its shift state (Converter: reset at #finish)
+ *         bit5 stop after one converted character (IO's getc; korb_tc_run only)
  *   max_bytes: cap on the output (nil / negative = unlimited)
  *
  * Returns the converted String when the whole input converted.  Otherwise an
@@ -497,72 +578,10 @@ static RESULT korb_bi_transcode(CTX *c, korb_value *slots, korb_slice args)
     src[slen] = 0;
 
     struct korb_tc_out out = { NULL, 0, 0 };
-    size_t i = 0;
     uint8_t smode = KTC_JIS_ASCII, dmode = (flags & 8u) ? KTC_JIS_X0208 : KTC_JIS_ASCII;   /* ISO-2022-JP shift state */
     int errcode = -1; size_t errpos = 0; uint32_t errcp = 0, errlen = 0;
-    while (i < slen) {
-        uint32_t cp = 0;
-        if (from.kind == KTC_ISO2022JP) {
-            const uint32_t esc = korb_tc_jis_esc(src + i, slen - i, &smode);
-            if (esc) { i += esc; continue; }
-        }
-        /* CRuby has no ASCII-8BIT→X converter for the high half: such a byte is
-         * an UNDEFINED CONVERSION naming the raw byte, not a Latin-1 codepoint. */
-        if (UNLIKELY(from.kind == KTC_BINARY && to.kind != KTC_BINARY && src[i] >= 0x80)) {
-            if (!(flags & 2u)) { errcode = 4; errpos = i; errcp = 0; errlen = 1; break; }
-            korb_tc_put(&out, replb, repl_len);
-            i += 1;
-            continue;
-        }
-        const uint32_t used = (from.kind == KTC_ISO2022JP)
-            ? korb_tc_jis_decode(&from, src + i, slen - i, &cp, smode)
-            : korb_tc_decode(&from, src + i, slen - i, &cp);
-        if (used == 0) {
-            /* well-formed in the source encoding but with no Unicode mapping: an
-             * undefined conversion of the whole character, not invalid bytes (CRuby) */
-            const signed char (*const tr)[256] = korb_enc_trans_by_name(fromb);
-            const int32_t sl = (from.kind == KTC_SB || from.kind == KTC_SB256) ? 1   /* every byte of a single-byte encoding is well-formed */
-                             : tr != NULL ? korb_enc_trans_len(tr, src, (uint32_t)i, (uint32_t)slen) : 0;
-            if (sl > 0) {
-                if (!(flags & 2u)) { errcode = 4; errpos = i; errcp = 0; errlen = (uint32_t)sl; break; }
-                korb_tc_put(&out, replb, repl_len);
-                i += (size_t)sl;
-                continue;
-            }
-        }
-        if (used == 0) {                                  /* invalid byte sequence in the source */
-            /* a truncated tail is only "incomplete input" when the caller
-             * still wants to hear about it; invalid: :replace replaces it */
-            if (!(flags & 1u) && korb_tc_truncated(&from, src + i, slen - i)) { errcode = 3; errpos = i; errlen = (uint32_t)(slen - i); break; }
-            const uint32_t bad = korb_tc_errlen_unit(&from, fromb, src + i, slen - i);
-            if (!(flags & 1u)) { errcode = 0; errpos = i; errlen = bad; break; }
-            korb_tc_put(&out, replb, repl_len);
-            i += bad;
-            continue;
-        }
-        unsigned char buf[8];
-        uint32_t wrote = (to.kind == KTC_ISO2022JP)
-            ? korb_tc_jis_encode(&to, cp, buf, &dmode)
-            : korb_tc_encode(&to, cp, buf);
-        /* ASCII-8BIT is a destination only for bytes that ARE ASCII: CRuby has no
-         * X→ASCII-8BIT converter for U+0080.. (a BINARY→BINARY copy is identity). */
-        if (UNLIKELY(wrote > 0 && to.kind == KTC_BINARY && from.kind != KTC_BINARY && cp >= 0x80)) wrote = 0;
-        if (wrote > 0 && maxb >= 0 && (korb_sword_t)(out.len + wrote) > maxb) { errcode = 2; errpos = i; errlen = 0; break; }
-        if (wrote == 0) {                                 /* not representable in the target */
-            if (flags & 4u) {                             /* xml: :text / :attr → numeric charref */
-                char cr[16]; const int n = snprintf(cr, sizeof cr, "&#x%X;", cp);
-                if (n > 0) korb_tc_put(&out, cr, (size_t)n);
-                i += used;
-                continue;
-            }
-            if (!(flags & 2u)) { errcode = 1; errpos = i; errcp = cp; errlen = used; break; }
-            korb_tc_put(&out, replb, repl_len);
-            i += used;
-            continue;
-        }
-        korb_tc_put(&out, buf, wrote);
-        i += used;
-    }
+    (void)korb_tc_run(&from, fromb, &to, src, slen, flags, replb, repl_len, maxb, &out, &smode, &dmode,
+                      &errcode, &errpos, &errcp, &errlen);
 
     if (errcode < 0 && to.kind == KTC_ISO2022JP && dmode != KTC_JIS_ASCII && !(flags & 16u))
         korb_tc_put(&out, "\x1B(B", 3);                    /* ISO-2022-JP must end in ASCII mode */

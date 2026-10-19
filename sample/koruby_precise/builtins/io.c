@@ -42,7 +42,56 @@ typedef struct KorbIORep {
     char    *rbuf; uint32_t rpos, rlen, rcapa;   /* read-ahead: live bytes are [rpos, rlen) */
     uint32_t cvt;                    /* univ: rbuf[..cvt) is already newline-converted */
     char    *wbuf; uint32_t wlen, wcapa;         /* write-behind: wlen bytes pending */
+    struct korb_io_rconv *rconv;     /* ext→int on read: rbuf then holds converted text (CRuby's cbuf); NULL = none */
 } KorbIORep;
+
+/* The read side of a transcoding stream (CRuby's readconv).  Raw bytes wait in
+ * `raw` (a split character, or what follows an error); an error is raised once
+ * the text converted before it has been read. */
+struct korb_io_rconv {
+    struct korb_tc from, to;
+    char fromb[64], tob[64];
+    uint8_t smode, dmode;            /* ISO-2022-JP shift states */
+    uint8_t starved;                 /* raw ends in a split character: read more before converting */
+    uint8_t chunk;                   /* convert all there is (a read to the end); else one character per fill,
+                                        CRuby's ECONV_AFTER_OUTPUT: what follows stays raw for set_encoding / byte reads */
+    uint8_t rbuf_raw;                /* rbuf holds raw bytes handed to a byte reader (not converted text) */
+    int8_t pend;                     /* -1, or the __transcode code of the waiting error */
+    char pend_bytes[16]; uint32_t pend_len;
+    char pend_after[16]; uint32_t pend_alen;
+    uint32_t pend_cp;                /* the codepoint of an undefined conversion */
+    unsigned char *raw; uint32_t rawlen, rawcapa;
+};
+static void korb_io_rconv_reset(KorbIORep *const rep) {   /* a seek: the stream starts over */
+    struct korb_io_rconv *const rc = rep->rconv;
+    if (!rc) return;
+    rc->rawlen = 0; rc->pend = -1; rc->starved = 0;
+    rc->smode = rc->dmode = KTC_JIS_ASCII;
+}
+/* A byte reader on a converting stream: an empty text buffer lets it read on in the raw
+ * bytes (CRuby reads them from rbuf); text in the buffer is CRuby's "byte oriented read
+ * for character buffered IO".  Returns false for the latter. */
+static bool korb_io_rconv_bytes(KorbIORep *const rep) {
+    struct korb_io_rconv *const rc = rep->rconv;
+    if (rc == NULL || rc->rbuf_raw) return true;
+    if (rep->rpos < rep->rlen) return false;
+    if (rc->rawlen > 0) {
+        if (rc->rawlen > rep->rcapa) {
+            char *const nb = realloc(rep->rbuf, rc->rawlen);
+            if (!nb) { fprintf(stderr, "koruby_precise: oom (read converter)\n"); abort(); }
+            rep->rbuf = nb; rep->rcapa = rc->rawlen;
+        }
+        memcpy(rep->rbuf, rc->raw, rc->rawlen);
+        rep->rpos = 0; rep->rlen = rc->rawlen; rep->cvt = 0;
+        rc->rawlen = 0; rc->starved = 0;
+    }
+    rc->rbuf_raw = 1;
+    return true;
+}
+static void korb_io_rconv_free(KorbIORep *const rep) {
+    if (!rep->rconv) return;
+    free(rep->rconv->raw); free(rep->rconv); rep->rconv = NULL;
+}
 
 /* An in-memory sink: writes accumulate in wbuf and are never flushed.  Used
  * where output has to be captured as a String (a reassigned $stdout) rather
@@ -395,7 +444,9 @@ static int korb_io_getb_p(CTX *c, korb_value *slots, KorbIORep *const rep, RESUL
 
 /* korb_io_fill_p for the text readers of a universal-newline stream: the bytes
  * handed out are converted (the byte readers keep using the raw fill). */
+static uint32_t korb_io_fill_conv_p(CTX *c, korb_value *slots, KorbIORep *const rep, RESULT *perr);
 static __attribute__((noinline)) uint32_t korb_io_fill_text_p(CTX *c, korb_value *slots, KorbIORep *const rep, RESULT *perr) {
+    if (rep->rconv) return korb_io_fill_conv_p(c, slots, rep, perr);
     for (;;) {
         const uint32_t avail = korb_io_fill_p(c, slots, rep, perr);
         if (avail == 0 || rep->cvt >= rep->rlen) return avail;
@@ -409,7 +460,110 @@ static __attribute__((noinline)) uint32_t korb_io_fill_text_p(CTX *c, korb_value
     }
 }
 #define KORB_IO_FILL_TXT(c_, slots_, rep_, perr_) \
-    (UNLIKELY((rep_)->univ) ? korb_io_fill_text_p((c_), (slots_), (rep_), (perr_)) : korb_io_fill_p((c_), (slots_), (rep_), (perr_)))
+    (UNLIKELY((rep_)->univ || (rep_)->rconv) ? korb_io_fill_text_p((c_), (slots_), (rep_), (perr_)) : korb_io_fill_p((c_), (slots_), (rep_), (perr_)))
+/* The converting fill: rbuf holds converted text only.  When it runs dry, convert the raw
+ * bytes waiting (reading more when they end inside a character); an error found
+ * while converting is raised after the text before it has been read, as CRuby does. */
+static uint32_t korb_io_fill_conv_p(CTX *c, korb_value *slots, KorbIORep *const rep, RESULT *perr) {
+    struct korb_io_rconv *const rc = rep->rconv;
+    if (UNLIKELY(rc->rbuf_raw)) {                         /* back to text after a byte read: the raw rest is converted */
+        rc->rbuf_raw = 0;
+        const uint32_t n = rep->rlen - rep->rpos;
+        if (n > 0) {
+            if (rc->rawlen + n > rc->rawcapa) {
+                uint32_t nc = rc->rawcapa ? rc->rawcapa : 64;
+                while (nc < rc->rawlen + n) nc *= 2;
+                unsigned char *const nr = realloc(rc->raw, nc);
+                if (!nr) { fprintf(stderr, "koruby_precise: oom (read converter)\n"); abort(); }
+                rc->raw = nr; rc->rawcapa = nc;
+            }
+            memmove(rc->raw + n, rc->raw, rc->rawlen);
+            memcpy(rc->raw, rep->rbuf + rep->rpos, n);
+            rc->rawlen += n; rc->starved = 0;
+        }
+        rep->rpos = rep->rlen = rep->cvt = 0;
+    }
+    for (;;) {
+        if (rep->rpos < rep->rlen) {
+            if (rep->cvt < rep->rlen) rep->cvt = rep->rlen;   /* pushed-back text is already converted */
+            return rep->rlen - rep->rpos;
+        }
+        rep->rpos = rep->rlen = rep->cvt = 0;
+        if (rc->pend >= 0) {                              /* Encoding::InvalidByteSequenceError / UndefinedConversionError */
+            const int code = rc->pend;
+            rc->pend = -1;
+            if (perr && c != NULL) {
+                slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "IO", 2));
+                slots[1] = LONG2FIX(code);
+                const char *const sv[4] = { rc->fromb, rc->tob, rc->pend_bytes, rc->pend_after };
+                const uint32_t sl[4] = { (uint32_t)strlen(rc->fromb), (uint32_t)strlen(rc->tob), rc->pend_len, rc->pend_alen };
+                for (int k = 0; k < 4; k++) {
+                    const RESULT sr = korb_str_new(c, slots + 2 + k, sv[k], sl[k]);
+                    if (UNLIKELY(sr.state != KORB_NORMAL)) { *perr = sr; return 0; }
+                    slots[2 + k] = sr.value;
+                }
+                slots[6] = LONG2FIX((korb_sword_t)rc->pend_cp);
+                *perr = korb_send(c, slots + 7, korb_intern_lit(c->vm, "__rconv_error", 13), 0, 6);
+            }
+            return 0;
+        }
+        if (rc->rawlen > 0 && !rc->starved) {
+            struct korb_tc_out out = { rep->rbuf, 0, rep->rcapa };   /* straight into rbuf (empty here) */
+            int ec = -1; size_t epos = 0; uint32_t ecp = 0, elen = 0;
+            const size_t used = korb_tc_run(&rc->from, rc->fromb, &rc->to, rc->raw, rc->rawlen, rc->chunk ? 16u : 48u, "", 0, -1, &out,
+                                            &rc->smode, &rc->dmode, &ec, &epos, &ecp, &elen);
+            size_t drop = used;
+            if (ec == 3) rc->starved = 1;                 /* a split character: wait for the rest */
+            else if (ec >= 0) {                           /* the error, after the text before it */
+                rc->pend = (int8_t)ec; rc->pend_cp = ecp;
+                rc->pend_len = elen < sizeof rc->pend_bytes ? elen : (uint32_t)sizeof rc->pend_bytes;
+                memcpy(rc->pend_bytes, rc->raw + epos, rc->pend_len);
+                const size_t rest = rc->rawlen - (epos + elen);
+                rc->pend_alen = 0;
+                if (ec == 0 && rest > 0) {                /* CRuby names one byte of what follows */
+                    rc->pend_after[0] = (char)rc->raw[epos + elen]; rc->pend_alen = 1;
+                }
+                drop = epos + elen;
+            }
+            memmove(rc->raw, rc->raw + drop, rc->rawlen - drop);
+            rc->rawlen -= (uint32_t)drop;
+            rep->rbuf = out.b; rep->rcapa = (uint32_t)out.capa;   /* korb_tc_put may have grown it */
+            if (out.len > 0) {
+                rep->rpos = 0; rep->rlen = (uint32_t)out.len;
+                if (rep->univ) {
+                    uint8_t skip = rep->nl_skip;
+                    rep->rlen = korb_univ_nl_inplace(rep->rbuf, rep->rlen, &skip);
+                    rep->nl_skip = skip;
+                }
+                rep->cvt = rep->rlen;
+            }
+            continue;
+        }
+        const uint32_t n = korb_io_fill_p(c, slots, rep, perr);   /* raw bytes into rbuf */
+        if (perr && perr->state != KORB_NORMAL) return 0;
+        if (n == 0) {                                     /* EOF */
+            if (rc->rawlen > 0) {                         /* a character cut off at the end */
+                rc->pend = 3;
+                rc->pend_len = rc->rawlen < sizeof rc->pend_bytes ? rc->rawlen : (uint32_t)sizeof rc->pend_bytes;
+                memcpy(rc->pend_bytes, rc->raw, rc->pend_len);
+                rc->pend_alen = 0; rc->rawlen = 0; rc->starved = 0;
+                continue;
+            }
+            return 0;
+        }
+        if (rc->rawlen + n > rc->rawcapa) {
+            uint32_t nc = rc->rawcapa ? rc->rawcapa : 64;
+            while (nc < rc->rawlen + n) nc *= 2;
+            unsigned char *const nr = realloc(rc->raw, nc);
+            if (!nr) { fprintf(stderr, "koruby_precise: oom (read converter)\n"); abort(); }
+            rc->raw = nr; rc->rawcapa = nc;
+        }
+        memcpy(rc->raw + rc->rawlen, rep->rbuf + rep->rpos, n);
+        rc->rawlen += n;
+        rep->rpos = rep->rlen = rep->cvt = 0;
+        rc->starved = 0;
+    }
+}
 /* "rt" / "r+t": a readable text-mode stream reads with universal newline (CRuby, also on Unix) */
 static uint8_t korb_mode_univ(const char *const m) {
     bool t = false, b = false, plus = false;
@@ -417,7 +571,7 @@ static uint8_t korb_mode_univ(const char *const m) {
     return (uint8_t)(t && !b && m != NULL && (m[0] == 'r' || plus));
 }
 static int korb_io_getb_text_p(CTX *c, korb_value *slots, KorbIORep *const rep, RESULT *perr) {
-    if ((rep->rpos >= rep->rlen || UNLIKELY(rep->univ && rep->cvt < rep->rlen)) && KORB_IO_FILL_TXT(c, slots, rep, perr) == 0) return -1;
+    if ((rep->rpos >= rep->rlen || UNLIKELY((rep->univ || rep->rconv) && rep->cvt < rep->rlen)) && KORB_IO_FILL_TXT(c, slots, rep, perr) == 0) return -1;
     return (unsigned char)rep->rbuf[rep->rpos++];
 }
 
@@ -496,7 +650,7 @@ static bool korb_io_unget_user(KorbIORep *const rep, const char *p, uint32_t n) 
 }
 
 /* Discard the read-ahead — the descriptor is about to move under us. */
-static void korb_io_drop_rbuf(KorbIORep *const rep) { rep->rpos = rep->rlen = rep->cvt = 0; rep->eof = 0; rep->nl_skip = 0; rep->noseek = 0; }
+static void korb_io_drop_rbuf(KorbIORep *const rep) { rep->rpos = rep->rlen = rep->cvt = 0; rep->eof = 0; rep->nl_skip = 0; rep->noseek = 0; korb_io_rconv_reset(rep); }
 
 /* The logical file position: where the descriptor is, less the bytes we read
  * ahead of the caller, plus the bytes we have not written out yet. */
@@ -541,6 +695,7 @@ static int korb_io_close_rep_fd(struct korb_vm *const vm, KorbIORep *const rep, 
     rep->fd = -1;
     free(rep->rbuf); rep->rbuf = NULL; rep->rcapa = rep->rpos = rep->rlen = 0;
     free(rep->wbuf); rep->wbuf = NULL; rep->wcapa = rep->wlen = 0;
+    korb_io_rconv_free(rep);
     rep->eof = 0;
     return err;
 }
@@ -1262,11 +1417,17 @@ static RESULT korb_m_io_read(CTX *c, korb_value *slots, korb_ref self, korb_slic
         KORB_CHECK_FROZEN(c, slots + 1, slots[0]);
     }
     const korb_ref bufref = KORB_REF_AT(&slots[0]);
+    if (!bounded && !korb_io_is_binary(c, KORB_REF_GET(self)))   /* sets up the read converter before reading */
+        (void)korb_io_read_enc(c, slots + 1, self, korb_io_rep(c, KORB_REF_GET(self)));
     rep = korb_io_rep(c, KORB_REF_GET(self));          /* the coercions above dispatch */
+    if (bounded && UNLIKELY(rep->rconv != NULL) && !korb_io_rconv_bytes(rep))
+        return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "byte oriented read for character buffered IO");
     uint32_t got = 0;
     const bool locked = korb_io_buf_lock(KORB_REF_GET(bufref));   /* the read may park */
+    if (!bounded && rep->rconv) rep->rconv->chunk = 1;
     RESULT r = bounded ? korb_io_read_bytes(c, slots + 1, rep, (uint32_t)want, &got)
                        : korb_io_read_all_bytes(c, slots + 1, rep);
+    if (rep->rconv) rep->rconv->chunk = 0;
     korb_io_buf_unlock(KORB_REF_GET(bufref), locked);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     slots[1] = r.value;
@@ -1436,12 +1597,16 @@ static void korb_io_line_unit(CTX *c, korb_value *slots, korb_ref self, struct k
     }
 }
 /* rb_io_getline's check: a non-ASCII separator in another encoding than the stream's cannot match */
-static RESULT korb_io_rs_check(CTX *c, korb_value *slots, korb_ref self, korb_value sep, korb_slice a) {
-    if (!KORB_STRING_P(sep)) return RESULT_OK(KORB_NIL);
-    const korb_value a0 = KORB_SLICE_LEN(a) ? KORB_SLICE_GET(a, 0) : KORB_UNDEF;   /* the default $/ becomes the stream's "\n" */
-    if (a0 == KORB_UNDEF || FIXNUM_P(a0) || (KORB_HASH_P(a0) && korb_kwargs_hash_p(a0))) return RESULT_OK(KORB_NIL);
+static RESULT korb_io_rs_check(CTX *c, korb_value *slots, korb_ref self, korb_ref sepref, korb_slice a) {
+    if (!KORB_STRING_P(KORB_REF_GET(sepref))) return RESULT_OK(KORB_NIL);
+    {
+        const korb_value a0 = KORB_SLICE_LEN(a) ? KORB_SLICE_GET(a, 0) : KORB_UNDEF;   /* the default $/ becomes the stream's "\n" */
+        if (a0 == KORB_UNDEF || FIXNUM_P(a0) || (KORB_HASH_P(a0) && korb_kwargs_hash_p(a0))) return RESULT_OK(KORB_NIL);
+    }
+    const uint32_t re = korb_io_read_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self)));   /* may GC: read the values after it */
+    korb_value sep = KORB_REF_GET(sepref);
+    const korb_value a0 = KORB_SLICE_GET(a, 0);
     if (KORB_STRING_P(a0) && VAL2STR(a0)->len == 0) sep = a0;   /* paragraph mode: the "" as given, not its "\n\n" */
-    const uint32_t re = korb_io_read_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self)));
     if (re == KORB_STR_ENC(sep)) return RESULT_OK(KORB_NIL);
     if (korb_str_ascii_only_p(c->vm, sep) && (VAL2STR(sep)->len == 0 || korb_enc_ascii_compat(c->vm, re)))
         return RESULT_OK(KORB_NIL);                       /* an ASCII separator suits an ASCII-compatible stream */
@@ -1455,7 +1620,7 @@ static RESULT korb_m_io_gets(CTX *c, korb_value *slots, korb_ref self, korb_slic
     KORB_IO_NEED_READ(c, slots, self);
     struct korb_line_args la;
     CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
-    CHECK(korb_io_rs_check(c, slots + 1, self, slots[0], a));
+    CHECK(korb_io_rs_check(c, slots + 1, self, KORB_REF_AT(&slots[0]), a));
     korb_io_line_unit(c, slots + 1, self, &la);
     rep = korb_io_rep(c, KORB_REF_GET(self));          /* the parse may dispatch #to_str/#to_int */
     rep->line_rd = 1;
@@ -1505,7 +1670,7 @@ static RESULT korb_m_io_readlines(CTX *c, korb_value *slots, korb_ref self, korb
     KORB_IO_NEED_READ(c, slots, self);
     struct korb_line_args la;
     CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
-    CHECK(korb_io_rs_check(c, slots + 1, self, slots[0], a));
+    CHECK(korb_io_rs_check(c, slots + 1, self, KORB_REF_AT(&slots[0]), a));
     korb_io_line_unit(c, slots + 1, self, &la);
     if (UNLIKELY(la.limit == 0))                        /* would yield "" forever */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid limit: 0 for readlines");
@@ -1532,7 +1697,7 @@ static RESULT korb_m_io_each_line(CTX *c, korb_value *slots, korb_ref self, korb
     KORB_IO_NEED_READ(c, slots, self);
     struct korb_line_args la;
     CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
-    CHECK(korb_io_rs_check(c, slots + 1, self, slots[0], a));
+    CHECK(korb_io_rs_check(c, slots + 1, self, KORB_REF_AT(&slots[0]), a));
     korb_io_line_unit(c, slots + 1, self, &la);
     if (UNLIKELY(la.limit == 0))                        /* would yield "" forever */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid limit: 0 for each_line");
@@ -1676,6 +1841,7 @@ static RESULT korb_m_io_eof_p(CTX *c, korb_value *slots, korb_ref self, korb_sli
     (void)a;
     KORB_IO_NEED_OPEN(c, slots, self);
     KORB_IO_NEED_READ(c, slots, self);
+    if (!korb_io_is_binary(c, KORB_REF_GET(self))) (void)korb_io_read_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self)));
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     RESULT err = RESULT_OK(KORB_NIL);
     const uint32_t avail = KORB_IO_FILL_TXT(c, slots, rep, &err);   /* blocks (by parking) until data or EOF */
@@ -1765,6 +1931,7 @@ static RESULT korb_m_io_getbyte(CTX *c, korb_value *slots, korb_ref self, korb_s
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
     KORB_IO_NEED_READ(c, slots, self);
+    if (UNLIKELY(rep->rconv != NULL)) (void)korb_io_rconv_bytes(rep);   /* CRuby's getbyte takes a buffered character's bytes too */
     RESULT gerr = RESULT_OK(KORB_NIL);
     const int b = korb_io_getb_p(c, slots, rep, &gerr);
     if (UNLIKELY(gerr.state != KORB_NORMAL)) return gerr;
@@ -2006,6 +2173,7 @@ static RESULT korb_m_io_set_enc_by_bom(CTX *c, korb_value *slots, korb_ref self,
  * no ext→int pair, in which case the result is just tagged). */
 static RESULT korb_io_apply_read_enc(CTX *c, korb_value *slots, korb_ref io, korb_value *vslot, uint32_t tag) {
     KORB_STR_ENC_SET(*vslot, tag);
+    { const KorbIORep *const rp = korb_io_rep(c, KORB_REF_GET(io)); if (rp && rp->rconv) return RESULT_OK(*vslot); }   /* converted as read */
     slots[0] = KORB_REF_GET(io);
     const RESULT xr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "__io_read_xenc_name", 19), 0, 0);
     if (UNLIKELY(xr.state != KORB_NORMAL)) return xr;
@@ -2039,18 +2207,56 @@ static uint32_t korb_io_ask_enc(CTX *c, korb_value *slots, korb_ref io, const ch
     }
     return idx;
 }
+/* With an ext→int pair the stream converts as it reads (korb_io_fill_conv_p), so every
+ * text reader sees the internal encoding.  The invalid: / undef: / replace: options keep
+ * String#encode's path (korb_io_apply_read_enc). */
+static void korb_io_rconv_setup(CTX *c, korb_value *slots, korb_ref io, const uint32_t tag) {
+    slots[0] = KORB_REF_GET(io);
+    const RESULT xr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "__io_read_xenc_name", 19), 0, 0);
+    if (xr.state != KORB_NORMAL || !KORB_STRING_P(xr.value)) return;
+    char xb[64]; korb_tc_cstr(xr.value, xb, sizeof xb);
+    const char *const tb = korb_enc_name_of(c->vm, tag);
+    if (strcasecmp(xb, tb) == 0) return;
+    if (korb_ivar_get(c, KORB_REF_GET(io), ID2SYM(korb_intern_lit(c->vm, "@__ecopts", 9))) != KORB_NIL) return;
+    struct korb_tc from, to;
+    if (!korb_tc_find(xb, &from) || !korb_tc_find(tb, &to)) return;
+    /* the line readers look for ASCII separators: a UTF-16/32 or stateful internal encoding keeps the per-read path */
+    if (to.kind == KTC_ISO2022JP || !korb_enc_ascii_compat_idx(c->vm, tag)) return;
+    KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(io));
+    if (rep == NULL || rep->rconv != NULL) return;
+    struct korb_io_rconv *const rc = calloc(1, sizeof *rc);
+    if (!rc) { fprintf(stderr, "koruby_precise: oom (read converter)\n"); abort(); }
+    rc->from = from; rc->to = to;
+    snprintf(rc->fromb, sizeof rc->fromb, "%s", xb); snprintf(rc->tob, sizeof rc->tob, "%s", tb);
+    rc->smode = rc->dmode = KTC_JIS_ASCII; rc->pend = -1;
+    rep->rconv = rc;
+    rep->benc_idx = (int)tag;
+    if (rep->rpos < rep->rlen) {                         /* bytes read ahead raw: they are converted first */
+        const uint32_t n = rep->rlen - rep->rpos;
+        rc->raw = malloc(n > 64 ? n : 64);
+        if (!rc->raw) { fprintf(stderr, "koruby_precise: oom (read converter)\n"); abort(); }
+        memcpy(rc->raw, rep->rbuf + rep->rpos, n); rc->rawlen = n; rc->rawcapa = n > 64 ? n : 64;
+        rep->rpos = rep->rlen = rep->cvt = 0;
+    }
+}
 static uint32_t korb_io_read_enc(CTX *c, korb_value *slots, korb_ref io, KorbIORep *rep) {
     if (rep == NULL) return KORB_ENC_UTF8;
     if (rep->enc_idx >= 0) return (uint32_t)rep->enc_idx;
     const uint32_t idx = korb_io_ask_enc(c, slots, io, "__io_read_enc_name", 18);
     rep = korb_io_rep(c, KORB_REF_GET(io));            /* the dispatch may have moved things */
     if (rep) rep->enc_idx = (int)idx;
+    if (rep && rep->rconv == NULL && (korb_io_rw(c, KORB_REF_GET(io)) & 1)) korb_io_rconv_setup(c, slots, io, idx);
     return idx;
 }
 /* The encoding the stream's raw BYTES are in — the external one.  #getc needs
  * it to size a character before it can tag (and transcode) the result. */
 static uint32_t korb_io_byte_enc(CTX *c, korb_value *slots, korb_ref io, KorbIORep *rep) {
     if (rep == NULL) return KORB_ENC_UTF8;
+    if (rep->enc_idx < 0) {                              /* resolves the read converter too */
+        (void)korb_io_read_enc(c, slots, io, rep);
+        rep = korb_io_rep(c, KORB_REF_GET(io));
+        if (rep == NULL) return KORB_ENC_UTF8;
+    }
     if (rep->benc_idx >= 0) return (uint32_t)rep->benc_idx;
     const uint32_t idx = korb_io_ask_enc(c, slots, io, "__io_byte_enc_name", 18);
     rep = korb_io_rep(c, KORB_REF_GET(io));
@@ -2079,7 +2285,22 @@ static int korb_io_write_enc(CTX *c, korb_value *slots, korb_ref io, KorbIORep *
 static RESULT korb_m_io_enc_reset(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots; (void)a;
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (rep) { rep->enc_idx = rep->benc_idx = -1; rep->wenc_idx = KORB_IO_ENC_UNSET; }
+    if (rep) {
+        rep->enc_idx = rep->benc_idx = -1; rep->wenc_idx = KORB_IO_ENC_UNSET;
+        struct korb_io_rconv *const rc = rep->rconv;
+        if (rc && rc->rawlen > 0) {                     /* the bytes not converted yet are read again under the new encodings */
+            const uint32_t live = rep->rlen - rep->rpos;
+            if (live + rc->rawlen > rep->rcapa) {
+                char *const nb = realloc(rep->rbuf, live + rc->rawlen);
+                if (!nb) { fprintf(stderr, "koruby_precise: oom (read converter)\n"); abort(); }
+                rep->rbuf = nb; rep->rcapa = live + rc->rawlen;
+            }
+            memmove(rep->rbuf, rep->rbuf + rep->rpos, live);
+            memcpy(rep->rbuf + live, rc->raw, rc->rawlen);
+            rep->rpos = 0; rep->rlen = live + rc->rawlen; rep->cvt = 0; rep->eof = 0;
+        }
+        korb_io_rconv_free(rep);
+    }
     return RESULT_OK(KORB_NIL);
 }
 
@@ -2413,13 +2634,16 @@ static RESULT korb_m_io_set_univ(CTX *c, korb_value *slots, korb_ref self, korb_
 
 /* IO#ungetc / IO#ungetbyte — push one byte back onto the read buffer. */
 static RESULT korb_m_io_ungetc(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (UNLIKELY(!korb_io_open_p(rep))) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (UNLIKELY(!korb_io_open_p(korb_io_rep(c, KORB_REF_GET(self))))) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
     KORB_IO_NEED_READ(c, slots, self);
+    slots[0] = KORB_SLICE_GET(a, 0);                    /* the converter goes up before the push-back (it is text) */
+    if (!korb_io_is_binary(c, KORB_REF_GET(self))) (void)korb_io_read_enc(c, slots + 1, self, korb_io_rep(c, KORB_REF_GET(self)));
+    a = KORB_SLICE_MAKE(&slots[0], 1);
+    KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     const korb_value v = KORB_SLICE_GET(a, 0);
     if (FIXNUM_P(v)) {                                /* a codepoint, in the external encoding (rb_enc_uint_chr) */
         const korb_sword_t cp = FIX2LONG(v);
-        const uint32_t be = cp > 0x7f ? korb_io_byte_enc(c, slots, self, rep) : KORB_ENC_UTF8;
+        const uint32_t be = cp > 0x7f ? korb_io_byte_enc(c, slots + 1, self, rep) : KORB_ENC_UTF8;
         KorbIORep *const rp = korb_io_rep(c, KORB_REF_GET(self));   /* the encoding lookup may dispatch */
         char b[4]; uint32_t bn = 1;
         if (be == KORB_ENC_UTF8 && cp > 0x7f && cp <= 0x10ffff) bn = korb_utf8_encode((uint32_t)cp, b);
@@ -2671,6 +2895,8 @@ static RESULT korb_m_io_readpartial(CTX *c, korb_value *slots, korb_ref self, ko
     korb_sword_t want;
     CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &want));
     rep = korb_io_rep(c, KORB_REF_GET(self));                    /* #to_int may have GC'd */
+    if (UNLIKELY(rep->rconv != NULL) && !korb_io_rconv_bytes(rep))
+        return korb_raise(c, slots, KORB_E_IOERROR, 0, "byte oriented read for character buffered IO");
     if (UNLIKELY(want < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative length %ld given", (long)want);
     slots[0] = KORB_SLICE_LEN(a) >= 2 ? KORB_SLICE_GET(a, 1) : KORB_NIL;   /* park the buffer argument */
     if (want == 0) {
@@ -2751,6 +2977,8 @@ static RESULT korb_m_io_read_nonblock(CTX *c, korb_value *slots, korb_ref self, 
     korb_sword_t want;
     CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &want));
     rep = korb_io_rep(c, KORB_REF_GET(self));                    /* #to_int may have GC'd */
+    if (UNLIKELY(rep->rconv != NULL) && !korb_io_rconv_bytes(rep))
+        return korb_raise(c, slots, KORB_E_IOERROR, 0, "byte oriented read for character buffered IO");
     if (UNLIKELY(want < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative length %ld given", (long)want);
     bool exc = true;
     slots[0] = KORB_NIL;                       /* park the buffer argument: every alloc below moves it */
