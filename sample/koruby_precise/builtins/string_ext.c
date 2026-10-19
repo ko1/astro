@@ -1317,6 +1317,7 @@ static RESULT korb_m_str_setbyte(CTX *c, korb_value *slots, korb_ref self, korb_
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         if (cr.value == KORB_FALSE || !korb_to_index(iv, &i)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
     }
+    bv = KORB_SLICE_GET(a, 1);                             /* the index's #to_int may have moved it */
     if (UNLIKELY(KORB_BIGNUM_P(bv))) {                   /* only the low byte matters (rb_int_and(w, 0xff)) */
         slots[1] = bv; slots[2] = LONG2FIX(0xff);
         bv = UNWRAP(korb_send(c, slots + 3, korb_intern_lit(c->vm, "&", 1), 0, 1));

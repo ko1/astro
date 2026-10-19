@@ -702,8 +702,9 @@ node_div(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@
         if (h) return cr;
         return KP_OPD(c, flink, slots, lhs, "/", korb_raise(c, slots, KORB_E_TYPE, korb_flink_line(flink), "%s can't be coerced into Integer", korb_coerce_fail_name(c, rhs)));
     }
-    { bool h; RESULT ur = korb_user_binop(c, slots, l, rhs, "/", &h); if (h) return ur; }
-    return KP_OPD(c, flink, slots, lhs, "/", korb_raise_op_nomethod(c, slots, korb_flink_line(flink), "/", l, rhs));
+    slots[0] = rhs;                                      /* rooted: the user-op probes may run Ruby */
+    { bool h; RESULT ur = korb_user_binop(c, slots + 1, l, rhs, "/", &h); if (h) return ur; }
+    return KP_OPD(c, flink, slots, lhs, "/", korb_raise_op_nomethod(c, slots + 1, korb_flink_line(flink), "/", KORB_REF_GET(lhs), slots[0]));
 }
 
 NODE_DEF
@@ -1816,6 +1817,7 @@ node_singleton_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *b
     }
     if (UNLIKELY(korb_fstring_p(c->vm, obj))) return korb_raise(c, slots, KORB_E_TYPE, 0, "can't define singleton");   /* before the frozen check (CRuby) */
     KORB_CHECK_FROZEN(c, slots, obj);                    /* `def frozen_obj.m` → FrozenError */
+    obj = KORB_REF_GET(recv);                            /* the check is a may-GC call */
     korb_value sing = UNWRAP(korb_obj_singleton(c, slots, obj));
     slots[0] = sing;                                     /* park: the check formats the receiver */
     { RESULT fr = korb_check_def_frozen(c, slots + 1, slots[0]); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* `obj.singleton_class.freeze` */
@@ -1974,6 +1976,7 @@ node_attr(CTX *c, NODE *n, korb_value *slots, int32_t self_off, void *descs, uin
     if (UNLIKELY(!KORB_CLASS_P(cls)))
         return korb_raise(c, slots, KORB_E_RUNTIME, 0, "attr accessor called outside a class body");
     { RESULT fr = korb_check_def_frozen(c, slots, cls); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* attr_* in a frozen class → FrozenError */
+    cls = slots[self_off];                               /* the check is a may-GC call */
     const struct korb_attr_desc *d = (const struct korb_attr_desc *)descs;
     /* a class (or a module it extends) may define attr_reader itself — then the
      * call is an ordinary send, not this node (equatable collects the names that
@@ -2801,6 +2804,7 @@ node_const_set(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym@sym, uint32
     /* the typed predefined globals are checked on assignment (CRuby) */
     { const char *const gn = korb_sym_name(c->vm, name_sym);
       if (UNLIKELY(gn[0] == '$')) {
+          ownc = KORB_NOT_REF(ownc);                    /* a global has no owner (nil): the checks below may run Ruby */
           if (strcmp(gn, "$stdout") == 0 || strcmp(gn, "$stderr") == 0) {
               slots[0] = val;                       /* park: #respond_to_missing? can run Ruby */
               /* a mock answers through its own #respond_to? / #respond_to_missing?

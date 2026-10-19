@@ -29,12 +29,11 @@ runq()     { "$CQ" query run --database="$1" "$HERE/$2" 2>/dev/null; }
 # 0 now that every payload access goes through an ARO_BORROW accessor.
 ENCAP_BASELINE=0
 
-# value-read-after-gc ratchet.  Unlike the others this one is NOT at zero: a
-# korb_value taken out of a slot / field / argument and used after a may-GC call is
-# everywhere, and the query cannot tell an immediate (which never moves) from a
-# heap object.  40 on 2026-10-15 (43 on 2026-09-29, 71 on 2026-09-07; 189 before korb_send_impl re-read
+# value-read-after-gc ratchet.  The query cannot tell an immediate (which never
+# moves) from a heap object, so re-derive even Fixnums after a may-GC call.
+# 0 on 2026-10-19 (92 before the cleanup that day), 40 on 2026-10-15 (43 on 2026-09-29, 71 on 2026-09-07; 189 before korb_send_impl re-read
 # `self` after the refined dispatch); the number may only go down.
-VRAG_BASELINE=40
+VRAG_BASELINE=0
 
 # ---- fixture DBs (borrow_cases.c for temporal; annotation_cases.c for escape/unused) ----
 FDB=$DBDIR/fixture

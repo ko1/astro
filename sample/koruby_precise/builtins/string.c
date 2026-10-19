@@ -1841,6 +1841,8 @@ static RESULT korb_m_str_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (cr.value != KORB_TRUE) return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, repl));
     }
     if (!span_first) {
+        idx = KORB_SLICE_GET(a, 0);                    /* #to_str may have moved them */
+        len_v = (na == 3) ? KORB_SLICE_GET(a, 1) : KORB_NIL;
         uint32_t ce;                                   /* an incompatible replacement before the index (CRuby) */
         if (UNLIKELY(!korb_str_enc_combine(c->vm, KORB_REF_GET(self), slots[0], &ce)))
             return korb_raise_enc_compat(c, slots + 1, KORB_STR_ENC(KORB_REF_GET(self)), KORB_STR_ENC(slots[0]));
@@ -3091,10 +3093,11 @@ static RESULT korb_m_str_start_with(CTX *c, korb_value *slots, korb_ref self, ko
         korb_value pv = KORB_SLICE_GET(a, i);
         if (KORB_REGEXP_P(pv)) {                          /* Regexp prefix: matches iff it anchors at byte 0 */
             korb_re_match_t m;
-            RESULT rr = korb_re_run(c, slots, pv, KORB_REF_GET(self), 0, &m);
+            slots[1] = pv;
+            RESULT rr = korb_re_run(c, slots + 2, pv, KORB_REF_GET(self), 0, &m);
             if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
             if (rr.value == KORB_TRUE && m.matched && m.starts[0] == 0) {
-                slots[0] = KORB_REF_GET(self); slots[1] = pv;
+                slots[0] = KORB_REF_GET(self);
                 korb_value md = UNWRAP(korb_re_build_md(c, slots + 2, slots[0], slots[1], &m));
                 korb_re_set_lastmatch(c, md);            /* start_with? sets $~ on a true match */
                 return RESULT_OK(KORB_TRUE);
@@ -3980,6 +3983,7 @@ static RESULT korb_m_str_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (KORB_SLICE_LEN(a) == 1 && !KORB_STRING_P(i0) && !KORB_RANGE_P(i0) && !FIXNUM_P(i0)) {   /* s[duck_range] */
         slots[0] = UNWRAP(korb_duck_range(c, slots, i0));
         if (slots[0] != KORB_NIL) return korb_m_str_aref(c, slots + 1, self, KORB_SLICE_MAKE(slots, 1));
+        i0 = KORB_SLICE_GET(a, 0);
     }
     if (!KORB_STRING_P(i0) && !KORB_RANGE_P(i0)) {     /* coerce a non-String/Range index via #to_int (before reading self) */
         RESULT cr = korb_coerce_to_int(c, slots, &i0);

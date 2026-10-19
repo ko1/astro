@@ -574,7 +574,7 @@ static RESULT korb_bi_srand(CTX *c, korb_value *slots, korb_slice a) {
             slots[1] = seed;
             const RESULT cr = korb_coerce_to_int(c, slots + 2, &slots[1]);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (cr.value != KORB_TRUE || !KORB_INTEGER_P(slots[1])) return korb_raise_no_int(c, slots + 2, seed);
+            if (cr.value != KORB_TRUE || !KORB_INTEGER_P(slots[1])) return korb_raise_no_int(c, slots + 2, KORB_SLICE_GET(a, 0));
             seed = slots[1];
         }
         korb_mt_seed_int(&c->vm->default_rng, seed);

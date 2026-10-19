@@ -124,7 +124,7 @@ static RESULT korb_path_nul_check(CTX *c, korb_value *slots, korb_value v) {
 }
 static RESULT korb_path_coerce(CTX *c, korb_value *slots, korb_slice a, uint32_t idx) {
     korb_value v = KORB_SLICE_GET(a, idx);
-    if (LIKELY(KORB_STRING_P(v))) { CHECK(korb_path_enc_check(c, slots, v)); return korb_path_nul_check(c, slots, v); }
+    if (LIKELY(KORB_STRING_P(v))) { CHECK(korb_path_enc_check(c, slots, v)); return korb_path_nul_check(c, slots, KORB_SLICE_GET(a, idx)); }
     const char *const tname = korb_coerce_name(c, v);   /* interned: capture before any dispatch can move `v` */
     static const struct { const char *name; uint32_t len; } conv[] = { { "to_path", 7 }, { "to_str", 6 } };
     for (size_t i = 0; i < sizeof conv / sizeof conv[0] && !KORB_STRING_P(v); i++) {
@@ -726,16 +726,16 @@ static RESULT korb_m_file_fnmatch(CTX *c, korb_value *slots, korb_ref self, korb
         if (KORB_OBJECT_P(v)) {
             static const char *const mids[2] = { "to_path", "to_str" };
             for (int m = 0; m < 2; m++) {
-                korb_value cv = v;
+                korb_value cv = KORB_SLICE_GET(a, i);   /* re-read: the previous probe may have run Ruby */
                 if (korb_responds_to_coerce_p(c, slots, &cv, korb_intern(c->vm, mids[m], (uint32_t)strlen(mids[m])))) {
                     slots[0] = cv;
                     RESULT sr = korb_send_impl(c, slots + 1, korb_intern(c->vm, mids[m], (uint32_t)strlen(mids[m])), 0, 0, NULL, NULL, NULL);
                     if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-                    if (KORB_STRING_P(sr.value)) { KORB_REF_SET(KORB_SLICE_REF(a, i), sr.value); v = sr.value; break; }
+                    if (KORB_STRING_P(sr.value)) { KORB_REF_SET(KORB_SLICE_REF(a, i), sr.value); break; }
                 }
             }
         }
-        if (UNLIKELY(!KORB_STRING_P(v)))
+        if (UNLIKELY(!KORB_STRING_P(KORB_SLICE_GET(a, i))))   /* the cell, not `v`: the probes dispatched */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, i)));
     }
     if (UNLIKELY(memchr(korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0))), '\0', VAL2STR(KORB_SLICE_GET(a, 0))->len) != NULL))   /* StringValueCStr */
@@ -1795,8 +1795,9 @@ static bool korb_file_pathbuf(korb_value v, char *buf, size_t bufsz) {
 /* File.link(old, new) → 0 (hard link). */
 static RESULT korb_m_file_link(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self; char ob[4096], nb[4096];
-    korb_value ov = KORB_SLICE_GET(a, 0), nv = KORB_SLICE_GET(a, 1);
+    korb_value ov = KORB_SLICE_GET(a, 0);
     CHECK(korb_file_path_arg(c, slots, &ov)); slots[0] = ov;
+    korb_value nv = KORB_SLICE_GET(a, 1);                  /* after the first coercion's dispatch */
     CHECK(korb_file_path_arg(c, slots + 1, &nv)); slots[1] = nv;
     if (!korb_file_pathbuf(slots[0], ob, sizeof ob) || !korb_file_pathbuf(slots[1], nb, sizeof nb))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
@@ -1806,8 +1807,9 @@ static RESULT korb_m_file_link(CTX *c, korb_value *slots, korb_ref self, korb_sl
 /* File.symlink(old, new) → 0 (symbolic link). */
 static RESULT korb_m_file_symlink(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self; char ob[4096], nb[4096];
-    korb_value ov = KORB_SLICE_GET(a, 0), nv = KORB_SLICE_GET(a, 1);
+    korb_value ov = KORB_SLICE_GET(a, 0);
     CHECK(korb_file_path_arg(c, slots, &ov)); slots[0] = ov;
+    korb_value nv = KORB_SLICE_GET(a, 1);                  /* after the first coercion's dispatch */
     CHECK(korb_file_path_arg(c, slots + 1, &nv)); slots[1] = nv;
     if (!korb_file_pathbuf(slots[0], ob, sizeof ob) || !korb_file_pathbuf(slots[1], nb, sizeof nb))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");

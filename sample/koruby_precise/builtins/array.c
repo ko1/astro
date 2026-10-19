@@ -264,6 +264,7 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (KORB_SLICE_LEN(a) == 1 && !FIXNUM_P(i0)) {                 /* a[duck_range] */
         slots[0] = UNWRAP(korb_duck_range(c, slots, i0));
         if (slots[0] != KORB_NIL) return korb_m_ary_aref(c, slots + 1, self, KORB_SLICE_MAKE(slots, 1));
+        i0 = KORB_SLICE_GET(a, 0);                       /* the duck-range probe dispatched */
     }
     korb_sword_t i;
     if (UNLIKELY(!korb_to_index(i0, &i))) {
@@ -427,6 +428,7 @@ static RESULT korb_m_ary_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (!FIXNUM_P(iv) && !KORB_RANGE_P(iv)) {             /* a[duck_range] = val */
         slots[0] = UNWRAP(korb_duck_range(c, slots, iv));
         if (slots[0] != KORB_NIL) { slots[1] = KORB_SLICE_GET(a, 1); return korb_m_ary_aset(c, slots + 2, self, KORB_SLICE_MAKE(slots, 2)); }
+        iv = KORB_SLICE_GET(a, 0);                       /* the duck-range probe dispatched */
     }
     if (KORB_RANGE_P(iv)) {                               /* a[b..e] = val (incl. beginless/endless) */
         const KorbRange *r = VAL2RANGE(iv);
@@ -496,12 +498,12 @@ static RESULT korb_m_ary_slice_bang(CTX *c, korb_value *slots, korb_ref self, ko
         start = b; dellen = last - b + 1; if (dellen < 0) dellen = 0;
         subseq_form = true;
     } else if (KORB_SLICE_LEN(a) >= 2) {
-        korb_value lv = KORB_SLICE_GET(a, 1);
         if (UNLIKELY(!korb_to_index(iv, &start))) {        /* coerce start via #to_int */
             RESULT cr = korb_coerce_to_int(c, slots, &iv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (!korb_to_index(iv, &start)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
         }
+        korb_value lv = KORB_SLICE_GET(a, 1);              /* after the start's #to_int (it may have moved) */
         if (UNLIKELY(!korb_to_index(lv, &dellen))) {       /* coerce length via #to_int */
             RESULT cr = korb_coerce_to_int(c, slots, &lv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;

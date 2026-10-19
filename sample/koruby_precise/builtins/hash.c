@@ -259,6 +259,7 @@ static RESULT korb_m_hash_cmp_by_id(CTX *c, korb_value *slots, korb_ref self, ko
     korb_value v = KORB_REF_GET(self);
     if (((AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_CMP_BY_ID) return RESULT_OK(v);
     KORB_CHECK_FROZEN(c, slots, v);
+    v = KORB_REF_GET(self);                               /* the check is a may-GC call */
     if (UNLIKELY(VAL2HASH(v)->iter_lev != 0)) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "compare_by_identity during iteration");
     KORB_HASH_DROP_INDEX(VAL2HASH(v));                    /* built by value: rebuilt by address on the next insert */
     ((AroObjectHeader *)(uintptr_t)v)->flags |= KORB_FL_CMP_BY_ID;

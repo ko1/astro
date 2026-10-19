@@ -3646,7 +3646,7 @@ korb_cvar_set(CTX *c, korb_value *slots, korb_value self, korb_value entry_cell,
     korb_value front;
     korb_value target = korb_cvar_owner_top(cref, sym, &idx, &front);   /* update the topmost ancestor, else define in cref */
     if (target != KORB_NIL) {
-        CHECK(korb_cvar_check_overtaken(c, slots, front, target, sym_id));
+        if (UNLIKELY(front != target)) return korb_cvar_check_overtaken(c, slots, front, target, sym_id);   /* raises */
         if (target != cref) { RESULT fr = korb_check_def_frozen(c, slots, target); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* it lives in a frozen ancestor */
     }
     else                  { target = cref; c->vm->cvar_serial++; }   /* a new variable may shadow a cached read below */
@@ -11769,14 +11769,20 @@ RESULT korb_mul_slow_n(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, 
     return korb_mul_slow(c, slots, lhs, rhs, line);
 }
 
+/* The user's own operator, else NoMethodError: rhs rides in a slot and lhs is re-read, since the probes
+ * (respond_to? / method_missing) may run Ruby. */
+RESULT korb_binop_or_nomethod(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, const char *op, uint32_t line) {
+    slots[0] = rhs;
+    bool h; const RESULT ur = korb_user_binop(c, slots + 1, KORB_REF_GET(lhs), rhs, op, &h);
+    if (h) return ur;
+    return korb_raise_op_nomethod(c, slots + 1, line, op, KORB_REF_GET(lhs), slots[0]);
+}
 RESULT
 korb_plus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t line)
 {
     korb_value l = KORB_REF_GET(lhs);
     if (KORB_OBJECT_P(l)) {                          /* a user/builtin object (Time, ...) → dispatch its own + */
-        bool h; RESULT ur = korb_user_binop(c, slots, l, rhs, "+", &h);
-        if (h) return ur;
-        return korb_raise_op_nomethod(c, slots, line, "+", l, rhs);
+        return korb_binop_or_nomethod(c, slots, lhs, rhs, "+", line);
     }
     if (KORB_STRING_P(l) && KORB_STRING_P(rhs)) {
         korb_ref r = SLOTS_PUSH(slots, rhs);   /* root rhs before allocating */
@@ -11833,8 +11839,7 @@ korb_plus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t
         korb_ref r = SLOTS_PUSH(slots, tr.value);   /* the coerced String (lhs stays rooted) */
         return korb_str_plus_ref(c, slots, lhs, r);
     }
-    { bool h; RESULT ur = korb_user_binop(c, slots, l, rhs, "+", &h); if (h) return ur; }
-    return korb_raise_op_nomethod(c, slots, line, "+", l, rhs);
+    return korb_binop_or_nomethod(c, slots, lhs, rhs, "+", line);
 }
 
 /* `@x += v` / `@x -= v` off node_ivar_arith's tagged-fixnum fast path: read the
@@ -11903,9 +11908,7 @@ korb_minus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_
 {
     korb_value l = KORB_REF_GET(lhs);
     if (KORB_OBJECT_P(l)) {                          /* a user/builtin object (Time, ...) → dispatch its own - */
-        bool h; RESULT ur = korb_user_binop(c, slots, l, rhs, "-", &h);
-        if (h) return ur;
-        return korb_raise_op_nomethod(c, slots, line, "-", l, rhs);
+        return korb_binop_or_nomethod(c, slots, lhs, rhs, "-", line);
     }
     if (KORB_INTEGER_P(l) && KORB_INTEGER_P(rhs)) return korb_int_arith(c, slots, l, rhs, 1, line);   /* fixnum overflow / bignum */
     if (KORB_COMPLEX_P(l) || KORB_COMPLEX_P(rhs)) return korb_cpx_arith(c, slots, l, rhs, 1);
@@ -11917,8 +11920,7 @@ korb_minus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_
         if (h) return cr;
         return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into Integer", korb_coerce_fail_name(c, rhs));
     }
-    { bool h; RESULT ur = korb_user_binop(c, slots, l, rhs, "-", &h); if (h) return ur; }
-    return korb_raise_op_nomethod(c, slots, line, "-", l, rhs);
+    return korb_binop_or_nomethod(c, slots, lhs, rhs, "-", line);
 }
 
 static RESULT korb_m_ary_join(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
@@ -11992,8 +11994,7 @@ korb_mul_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t 
         return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into Integer", korb_coerce_fail_name(c, rhs));
     }
     if (KORB_STRING_P(l)) return korb_raise_no_int(c, slots, rhs);
-    { bool h; RESULT ur = korb_user_binop(c, slots, l, rhs, "*", &h); if (h) return ur; }
-    return korb_raise_op_nomethod(c, slots, line, "*", l, rhs);
+    return korb_binop_or_nomethod(c, slots, lhs, rhs, "*", line);
 }
 
 /* ---------------------------------------------------------------------------
@@ -23514,15 +23515,14 @@ static RESULT korb_exit_status_arg(CTX *c, korb_value *slots, korb_slice args, i
     if (FIXNUM_P(s))     { *out = (int)FIX2LONG(s); return RESULT_OK(KORB_TRUE); }
     if (KORB_FLOAT_P(s)) { *out = (int)korb_float_val(s); return RESULT_OK(KORB_TRUE); }
     {
-        const char *const cls = korb_type_name(s);
+        const char *const cls = s == KORB_NIL ? "nil" : korb_type_name(s);   /* before the #to_int dispatch */
         korb_value t = s;
         if (KORB_OBJECT_P(t)) {
             const RESULT cr = korb_coerce_to_int(c, slots, &t);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (cr.value == KORB_TRUE && FIXNUM_P(t)) { *out = (int)FIX2LONG(t); return RESULT_OK(KORB_TRUE); }
         }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
-                          s == KORB_NIL ? "nil" : cls);
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", cls);
     }
 }
 static RESULT
@@ -24304,6 +24304,7 @@ korb_bi_rational(CTX *c, korb_value *slots, korb_slice args)
             return exc ? korb_raise(c, slots, KORB_E_TYPE, 0, "not an integer") : RESULT_OK(KORB_NIL);
         if (!KORB_OBJECT_P(slots[0]) && !KORB_OBJECT_P(slots[1]))   /* a Numeric object stays on the paths below */
             return korb_bi_rational(c, slots + 2, KORB_SLICE_MAKE(slots, 2));
+        nv = slots[0];                                        /* the conversions dispatched: the rooted (converted) one */
     }
     if (KORB_RATIONAL_P(nv) && n < 2) return RESULT_OK(nv);
     /* fast path: both Integer (preserves Bignum, no GMP rounding) */
@@ -25312,7 +25313,7 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
             else if (KORB_OBJECT_P(b)) {                    /* #to_int on the base */
                 korb_value bv = b; RESULT bc = korb_coerce_to_int(c, slots, &bv);
                 if (UNLIKELY(bc.state != KORB_NORMAL)) return bc;
-                if (bc.value != KORB_TRUE || !FIXNUM_P(bv)) return korb_raise_no_int(c, slots, b);
+                if (bc.value != KORB_TRUE || !FIXNUM_P(bv)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(args, 1));
                 bi = FIX2LONG(bv);
             }
             else return korb_raise_no_int(c, slots, b);
@@ -25330,7 +25331,7 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
         const KorbString *s = VAL2STR(a0);
         korb_value v;
         if (UNLIKELY(!korb_str_to_int(c, slots, korb_str_ptr(s), s->len, base, &v)))
-            return exc ? korb_raise_bad_integer(c, slots, a0) : RESULT_OK(KORB_NIL);
+            return exc ? korb_raise_bad_integer(c, slots, KORB_SLICE_GET(args, 0)) : RESULT_OK(KORB_NIL);
         return RESULT_OK(v);
     }
     /* A base with a non-String value is an error (checked after String above). */
@@ -25642,16 +25643,16 @@ korb_bi_float(CTX *c, korb_value *slots, korb_slice args)
     }
     if (KORB_OBJECT_P(a0)) {                                  /* object with #to_f → use it (nil/true/false excluded: not objects) */
         const uint32_t to_f = korb_intern_lit(c->vm, "to_f", 4);
+        slots[0] = a0;                                        /* rooted: the probe honours respond_to_missing? (Ruby) */
         if (korb_responds_to_coerce(c, slots + 1, a0, to_f)) {   /* honors respond_to_missing? (proxies/mocks) */
-            const char *const cls = korb_type_name(a0);       /* capture before dispatch (a0 may move) */
-            slots[0] = a0;
+            const char *const cls = korb_type_name(slots[0]);
             RESULT r = korb_send_impl(c, slots + 1, to_f, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return !exc && r.state == KORB_RAISE ? RESULT_OK(KORB_NIL) : r;   /* rb_protect */
             if (UNLIKELY(!KORB_FLOAT_P(r.value))) FLT_FAIL(KORB_E_TYPE, 0, "can't convert %s into Float (%s#to_f gives %s)", cls, cls, korb_coerce_name(c, r.value));
             return RESULT_OK(r.value);
         }
     }
-    FLT_FAIL(KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, a0));
+    FLT_FAIL(KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, KORB_SLICE_GET(args, 0)));
 #undef FLT_FAIL
 }
 

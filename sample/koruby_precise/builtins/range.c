@@ -1000,9 +1000,9 @@ static RESULT korb_range_by(CTX *c, korb_value *slots, korb_ref self, NODE *bloc
         korb_value iv = LONG2FIX(i);
         RESULT r = korb_block_yield(c, slots + 2, block, def_env, &iv, 1, cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        if (!have) { slots[0] = iv; slots[1] = r.value; have = true; continue; }
+        if (!have) { slots[0] = LONG2FIX(i); slots[1] = r.value; have = true; continue; }
         int cmp = korb_cmp_full(c, r.value, slots[1]);
-        if (cmp == want) { slots[0] = iv; slots[1] = r.value; }
+        if (cmp == want) { slots[0] = LONG2FIX(i); slots[1] = r.value; }
     }
     return RESULT_OK(slots[0]);
 }
@@ -1337,7 +1337,7 @@ static RESULT korb_m_range_partition(CTX *c, korb_value *slots, korb_ref self, k
         korb_value iv = LONG2FIX(i);
         RESULT r = korb_block_yield(c, slots + 2, block, def_env, &iv, 1, cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(KORB_TRUTHY(r.value) ? &slots[0] : &slots[1]), iv));
+        CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(KORB_TRUTHY(r.value) ? &slots[0] : &slots[1]), LONG2FIX(i)));
     }
     slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 2));
     CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[0]));
