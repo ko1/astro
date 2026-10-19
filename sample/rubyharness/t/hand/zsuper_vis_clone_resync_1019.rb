@@ -47,3 +47,6 @@ begin
 rescue ArgumentError => e
   p e.message
 end
+c = Class.new { def foo = :ok; def bar = :ng; private :foo }
+d = Class.new(c) { public :foo; alias bar foo }
+p d.new.bar

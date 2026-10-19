@@ -6455,6 +6455,7 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
     const struct korb_method tmp = *src;
     struct korb_method *dst = korb_class_method_slot(c->vm, VAL2CLASS(klass), newm);   /* libc alloc, no GC */
     *dst = tmp; dst->mid = newm;
+    dst->vis_clone = 0;                                  /* an alias of `public :m`'s clone is that body, not a clone of newm */
     /* `super` from the alias resumes after the ORIGINAL defining class (CRuby's
      * defined_class); `owner` stays the aliasing class, which is what
      * UnboundMethod#owner reports.  A chained alias keeps the first origin. */
