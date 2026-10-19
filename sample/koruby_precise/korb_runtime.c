@@ -1170,8 +1170,10 @@ RESULT korb_cpx_arith(CTX *c, korb_value *slots, korb_value l, korb_value r, int
             /* A REAL Numeric applies per component (CRuby's f_add(dat->real, other)):
              * the component send then runs the coerce protocol itself. */
             const uint32_t real_p = korb_intern_lit(c->vm, "real?", 5);
+            bool sent_real = false;
             if (korb_obj_is_numeric(c, r) && korb_responds_to(c, r, real_p)) {
                 slots[0] = l; slots[1] = r;                 /* root across the dispatches */
+                sent_real = true;
                 RESULT rp = korb_send(c, slots + 2, real_p, 0, 0);
                 if (UNLIKELY(rp.state != KORB_NORMAL)) return rp;
                 if (KORB_TRUTHY(rp.value)) {
@@ -1196,6 +1198,7 @@ RESULT korb_cpx_arith(CTX *c, korb_value *slots, korb_value l, korb_value r, int
                     return korb_cpx_new(c, slots + 4, slots[2], slots[3]);
                 }
             }
+            if (sent_real) { l = slots[0]; r = slots[1]; }   /* #real? ran Ruby: re-read */
             bool h; RESULT cr = korb_try_coerce(c, slots, l, &r, op == 3 ? "quo" : opn[op], 0, &h);   /* nucomp_div coerces with quo */
             if (h) return cr;
         }

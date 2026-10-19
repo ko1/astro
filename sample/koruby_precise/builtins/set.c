@@ -2348,11 +2348,12 @@ void korb_name_error_where(CTX *c, korb_value *slots, korb_value *excp, uint32_t
  * rb_name_err_raise).  The name is interned before anything allocates. */
 static RESULT korb_raise_wrong_const_name(CTX *c, korb_value *slots, korb_value recv, const char *nm, uint32_t len) {
     const uint32_t sym = korb_intern(c->vm, nm, len);
+    const bool has_nul = memchr(nm, '\0', len) != NULL;   /* before any alloc: nm may be a movable String's bytes */
     slots[1] = recv;
     RESULT r = korb_raise(c, slots + 2, KORB_E_NAME, 0, "wrong constant name %s", korb_sym_name(c->vm, sym));
     if (r.state == KORB_RAISE && KORB_EXC_P(r.value)) {
         slots[0] = r.value;
-        if (UNLIKELY(memchr(nm, '\0', len) != NULL)) {   /* the C format stopped at the NUL: keep the whole name (CRuby) */
+        if (UNLIKELY(has_nul)) {   /* the C format stopped at the NUL: keep the whole name (CRuby) */
             const uint32_t sl = c->vm->sym_lens[sym];
             char *const mb = malloc(sl + 32);
             if (mb != NULL) {

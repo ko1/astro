@@ -920,6 +920,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
     }
     /* A lone trailing Hash is keyword arguments, never a surplus operand (CRuby
      * bug #20593): `format("test", k: 1)` must not complain. */
+    FMT_REREAD_ARGS();                                   /* an Array operand list moves with the GC (the loop dispatched) */
     const bool lone_kwargs = argn == 1 && KORB_HASH_P(args[0]);
     #undef FMT_REREAD_ARGS
     if (has_coerce_err) {                                /* a #to_int/#to_f arg coercion raised → propagate it */

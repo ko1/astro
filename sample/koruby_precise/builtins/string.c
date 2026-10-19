@@ -3695,6 +3695,13 @@ static RESULT korb_m_str_split(CTX *c, korb_value *slots, korb_ref self, korb_sl
     }
     if ((limit > 0 && limit > INT32_MAX) || (limit < 0 && limit < INT32_MIN))
         return korb_raise(c, slots, KORB_E_RANGE, 0, "integer overflow: limit too big for int");
+    if (KORB_SLICE_LEN(a) >= 2) {                             /* re-read: the limit's #to_int may have moved the separator */
+        sepv = KORB_SLICE_GET(a, 0);
+        if (sepv == KORB_NIL) {
+            const uint32_t fs = korb_const_index(c->vm, korb_intern_lit(c->vm, "$;", 2));
+            if (fs != UINT32_MAX) sepv = c->vm->const_vals[fs];
+        }
+    }
     if (limit == 1) {                                         /* whole string (sep untouched); empty → [] */
         const uint32_t slen = VAL2STR(KORB_REF_GET(self))->len;
         korb_ref d1 = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 1)));

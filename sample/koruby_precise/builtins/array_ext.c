@@ -477,7 +477,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 if (KORB_STRING_P(sr.value)) { slots[1] = sr.value; ed = korb_str_ptr(VAL2STR(slots[1])); elen = VAL2STR(slots[1])->len; }
                 else {                                    /* #to_s gave a non-String → the default object representation */
                     char *db = NULL; size_t dsz = 0; FILE *dms = open_memstream(&db, &dsz);
-                    if (dms) { korb_fprint_to_s(c, dms, e); fclose(dms); }
+                    if (dms) { korb_fprint_to_s(c, dms, slots[1]); fclose(dms); }   /* slots[1]: `e` went stale in the dispatch */
                     elen = (uint32_t)dsz; if (elen >= sizeof cobuf) elen = sizeof cobuf - 1;
                     memcpy(cobuf, db ? db : "", elen); free(db); ed = cobuf;
                 }
