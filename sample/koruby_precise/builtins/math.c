@@ -7,6 +7,14 @@
  * #to_f (CRuby rb_to_float semantics — accepts any object that defines #to_f).
  * Returns a RAISE result (TypeError, or whatever #to_f raised) on failure. */
 static RESULT korb_math_coerce_d(CTX *c, korb_value *slots, korb_value v, double *out) {
+    if (UNLIKELY(c->vm->num_to_f_redefined) && !KORB_FLOAT_P(v) && korb_num_to_d(v, out)) {   /* an Integer / Rational */
+        slots[0] = v;
+        const RESULT fr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_f", 4), 0, 0);
+        if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
+        if (LIKELY(korb_num_to_d(fr.value, out))) return RESULT_OK(KORB_NIL);
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s to Float (%s#to_f gives %s)",
+                          korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, fr.value));
+    }
     if (LIKELY(korb_num_to_d(v, out))) return RESULT_OK(KORB_NIL);
     slots[0] = v;                                   /* root for the dispatch + error message */
     /* CRuby rb_to_float: only a Numeric (subclass) is coerced via #to_f — a plain
@@ -113,16 +121,20 @@ static RESULT korb_m_math_gamma(CTX *c, korb_value *slots, korb_ref self, korb_s
  * |d| in [0.5, 1) for a Bignum (via GMP, no double overflow) or the plain double
  * (e = 0) otherwise.  This lets Math.log{,2,10} stay finite for Bignums that
  * exceed the double range (e.g. Math.log2(2**10000) == 10000.0, not Infinity). */
-static bool korb_math_frexp_val(korb_value v, double *d, long *e) {
-    if (KORB_BIGNUM_P(v)) { *d = korb_mp_get_d_2exp(e, VAL2BIG(v)->z); return true; }   /* v = d·2^e */
+/* false (coerce via #to_f) also when a reopened to_f must be called: a value a double holds */
+static bool korb_math_frexp_val(const CTX *const c, const korb_value v, double *const d, long *const e) {
+    if (KORB_BIGNUM_P(v)) {                                   /* v = d·2^e */
+        *d = korb_mp_get_d_2exp(e, VAL2BIG(v)->z);
+        return !(UNLIKELY(c->vm->num_to_f_redefined) && *e < DBL_MAX_EXP);
+    }
     double x;
-    if (!korb_num_to_d(v, &x)) return false;
+    if (!korb_num_to_d(v, &x) || (UNLIKELY(c->vm->num_to_f_redefined) && !KORB_FLOAT_P(v))) return false;
     *d = x; *e = 0;
     return true;
 }
 static RESULT korb_m_math_log2(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self; double d; long e;
-    if (UNLIKELY(!korb_math_frexp_val(KORB_SLICE_GET(a, 0), &d, &e))) {
+    if (UNLIKELY(!korb_math_frexp_val(c, KORB_SLICE_GET(a, 0), &d, &e))) {
         RESULT _cr = korb_math_coerce_d(c, slots, KORB_SLICE_GET(a, 0), &d); if (UNLIKELY(_cr.state != KORB_NORMAL)) return _cr; e = 0;
     }
     const double r2 = log2(d) + (double)e;
@@ -131,7 +143,7 @@ static RESULT korb_m_math_log2(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 static RESULT korb_m_math_log10(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self; double d; long e;
-    if (UNLIKELY(!korb_math_frexp_val(KORB_SLICE_GET(a, 0), &d, &e))) {
+    if (UNLIKELY(!korb_math_frexp_val(c, KORB_SLICE_GET(a, 0), &d, &e))) {
         RESULT _cr = korb_math_coerce_d(c, slots, KORB_SLICE_GET(a, 0), &d); if (UNLIKELY(_cr.state != KORB_NORMAL)) return _cr; e = 0;
     }
     const double r10 = log10(d) + (double)e * 0.301029995663981195213738894724; /* + e·log10(2) */
@@ -144,14 +156,14 @@ KORB_MATH2(atan2, atan2) KORB_MATH2(hypot, hypot)
  * decomposition so ln stays finite past the double range. */
 static RESULT korb_m_math_log(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self; double d; long e;
-    if (UNLIKELY(!korb_math_frexp_val(KORB_SLICE_GET(a, 0), &d, &e))) {
+    if (UNLIKELY(!korb_math_frexp_val(c, KORB_SLICE_GET(a, 0), &d, &e))) {
         RESULT _cr = korb_math_coerce_d(c, slots, KORB_SLICE_GET(a, 0), &d); if (UNLIKELY(_cr.state != KORB_NORMAL)) return _cr; e = 0;
     }
     const double lnx = log(d) + (double)e * M_LN2;   /* ln(d·2^e) */
     if (UNLIKELY(isnan(lnx) && !isnan(d))) return korb_raise(c, slots, KORB_E_MATH_DOMAIN, 0, "Numerical argument is out of domain - log");
     if (KORB_SLICE_LEN(a) >= 2) {
         double db; long eb;
-        if (UNLIKELY(!korb_math_frexp_val(KORB_SLICE_GET(a, 1), &db, &eb))) {
+        if (UNLIKELY(!korb_math_frexp_val(c, KORB_SLICE_GET(a, 1), &db, &eb))) {
             RESULT _cr = korb_math_coerce_d(c, slots, KORB_SLICE_GET(a, 1), &db); if (UNLIKELY(_cr.state != KORB_NORMAL)) return _cr; eb = 0;
         }
         /* CRuby's rb_math_log: a value a double holds is used as is (so log(2**101 + 1, 2) is 101.0) */

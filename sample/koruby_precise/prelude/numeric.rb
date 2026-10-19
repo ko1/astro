@@ -103,12 +103,44 @@ class Numeric
   # Numeric#step fallback (Integer/Float have C impls that take precedence).
   # Supports positional (limit, step) and keyword (by:, to:) forms; without a
   # block returns an Enumerator.
-  # `1.step(5, "foo")` with no block defers the "step requires numeric arguments"
-  # error to iteration — and to #size, which CRuby also raises from.
+  # A non-Numeric limit or step: CRuby's num_step makes a plain sized Enumerator,
+  # and iterating or sizing it asks the operands themselves (num_step_scan_args,
+  # ruby_num_interval_step_size), so the errors are theirs.
   private def __step_bad_enum(limit, st)
-    e = to_enum(:step, limit, st)
-    def e.size = raise(ArgumentError, "step requires numeric arguments")
-    e
+    to_enum(:step, limit, st) { __step_generic_size(limit, st) }
+  end
+  private def __step_negative?(st)   # num_step_negative_p
+    return st < 0 if st.is_a?(Integer)
+    raise TypeError, "0 can't be coerced into #{st.class}" unless st.respond_to?(:>)   # coerce_failed(step, 0)
+    !(st > 0)
+  end
+  private def __step_generic(limit, st)
+    raise ArgumentError, "step can't be 0" if st == 0
+    desc = __step_negative?(st)
+    limit = desc ? -Float::INFINITY : Float::INFINITY if limit.nil?
+    if is_a?(Float) || limit.is_a?(Float) || st.is_a?(Float)   # ruby_float_step: NUM2DBL each
+      Float(self); Float(limit); Float(st)
+    end
+    cmp = desc ? :< : :>
+    i = self
+    until i.__send__(cmp, limit)
+      yield i
+      i += st
+    end
+    self
+  end
+  private def __step_generic_size(limit, st)
+    desc = __step_negative?(st)
+    limit = desc ? -Float::INFINITY : Float::INFINITY if limit.nil?
+    return (Float(self); Float(limit); Float(st); nil) if is_a?(Float) || limit.is_a?(Float) || st.is_a?(Float)
+    cmp = case st <=> 0
+          when 0 then return Float::INFINITY
+          when -1 then :<
+          else :>
+          end
+    return 0 if __send__(cmp, limit)
+    n = (limit - self).div(st)
+    n + 1
   end
 
   def step(limit = (no_lim = true; nil), step_by = (no_st = true; nil), by: nil, to: nil, &block)

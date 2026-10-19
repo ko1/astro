@@ -731,7 +731,7 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
         }
         hi--;
     }
-    if (UNLIKELY(hi <= lo)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
+    if (UNLIKELY(hi <= lo)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1+)");
 
     if (hi - lo == 1 && !KORB_STRING_P(KORB_SLICE_GET(a, lo)) && KORB_OBJECT_P(KORB_SLICE_GET(a, lo)) &&
         !korb_responds_to(c, KORB_SLICE_GET(a, lo), korb_intern_lit(c->vm, "to_ary", 6)) &&
@@ -1450,7 +1450,8 @@ static RESULT korb_m_kernel_backtick(CTX *c, korb_value *slots, korb_ref self, k
  * instead; kill(2) spells that as a negative pid. */
 static RESULT korb_m_process_kill(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
+    if (UNLIKELY(KORB_SLICE_LEN(a) < 2))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2+)", (unsigned)KORB_SLICE_LEN(a));
     int sig = 0;
     bool group = false;
     const korb_value sv = KORB_SLICE_GET(a, 0);
@@ -1514,7 +1515,7 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
     uint32_t lo = 0, hi = KORB_SLICE_LEN(a);
     if (hi > 0 && KORB_HASH_P(KORB_SLICE_GET(a, 0))) lo = 1;
     if (hi > lo && KORB_HASH_P(KORB_SLICE_GET(a, hi - 1))) hi--;
-    if (UNLIKELY(hi <= lo)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
+    if (UNLIKELY(hi <= lo)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", hi - lo);
     char mode[16] = "r";
     char modestr[64] = "";                               /* "r:ext:int" in full: the prelude resolves the encodings */
     if (hi - lo >= 2) {

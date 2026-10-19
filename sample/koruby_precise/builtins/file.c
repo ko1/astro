@@ -400,6 +400,22 @@ static RESULT korb_m_file_absolute_path(CTX *c, korb_value *slots, korb_ref self
  * trailing separators on the left, otherwise one is inserted when the left does
  * not already end with it.  No allocation happens here, so the interior string
  * pointers stay valid for the whole walk. */
+/* CRuby's fs_enc_check(result, part) for File.join: rb_enc_check, then a US-ASCII
+ * answer taken from either side.  The result so far is buf[0, rlen). */
+static RESULT korb_join_enc_step(CTX *c, korb_value *slots, uint32_t *const enc, const char *const buf, const size_t rlen,
+                                 const uint32_t e, const size_t plen, const bool pa) {
+    const uint32_t r = *enc;
+    uint32_t m = r;
+    if (r != e && plen != 0) {
+        bool ra = true;
+        for (size_t i = 0; i < rlen && ra; i++) ra = (unsigned char)buf[i] < 0x80;
+        if (rlen == 0 || pa) m = (rlen == 0 && !pa) ? e : r;
+        else if (ra) m = e;
+        else return korb_raise_enc_compat(c, slots, r, e);
+    }
+    *enc = m == KORB_ENC_USASCII ? (r != KORB_ENC_USASCII ? r : e) : m;
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_file_join_str(CTX *c, korb_value *slots, korb_value pv, char *buf, size_t cap, size_t *d, bool *first, uint32_t *enc) {
     if (UNLIKELY(!KORB_STRING_P(pv))) {
         /* #to_path first, then #to_str (CRuby's rb_get_path_check).  The result
@@ -417,9 +433,10 @@ static RESULT korb_file_join_str(CTX *c, korb_value *slots, korb_value pv, char 
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, pv));
         slots[0] = pv;                                  /* root: buf below borrows its bytes */
     }
-    { const uint32_t e = KORB_STR_ENC(pv);             /* the result takes the first non-default component encoding */
-      if (*enc == KORB_ENC_UTF8 && e != KORB_ENC_UTF8 && e != KORB_ENC_USASCII) *enc = e; }
     CHECK(korb_path_enc_check(c, slots + 1, slots[0] = pv));   /* rooted for the message's #inspect */
+    pv = slots[0];
+    CHECK(korb_join_enc_step(c, slots + 1, enc, buf, *d, KORB_STR_ENC(pv), VAL2STR(pv)->len,   /* before borrowing the bytes: it may raise */
+                             VAL2STR(pv)->len == 0 || korb_str_ascii_only_p(c->vm, pv)));
     pv = slots[0];
     uint32_t plen; const char *p = korb_str_cstr_len(pv, &plen);
     if (UNLIKELY(memchr(p, '\0', plen) != NULL))
@@ -443,17 +460,22 @@ static RESULT korb_file_join_val(CTX *c, korb_value *slots, korb_value pv, char 
     if (n == 0) {
         if (!*first && !(*d > 0 && buf[*d - 1] == '/') && *d + 1 < cap) buf[(*d)++] = '/';
         *first = false;
-        return RESULT_OK(KORB_NIL);
+        return korb_join_enc_step(c, slots, enc, buf, *d, KORB_ENC_BINARY, 0, true);   /* joins to rb_str_new(0, 0) */
     }
+    /* the array joins on its own first (CRuby recurses), then meets the result as one part */
+    const size_t d0 = *d;
+    uint32_t sub = KORB_ENC_USASCII;
     for (uint32_t i = 0; i < n; i++)
-        CHECK(korb_file_join_val(c, slots, korb_ary_ptr(VAL2ARY(pv))[i], buf, cap, d, first, depth + 1, enc));
-    return RESULT_OK(KORB_NIL);
+        CHECK(korb_file_join_val(c, slots, korb_ary_ptr(VAL2ARY(pv))[i], buf, cap, d, first, depth + 1, &sub));
+    bool sa = true;
+    for (size_t i = d0; i < *d && sa; i++) sa = (unsigned char)buf[i] < 0x80;
+    return korb_join_enc_step(c, slots, enc, buf, d0, sub, *d - d0, sa);
 }
 
 static RESULT korb_m_file_join(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
     char buf[8192]; size_t d = 0; bool first = true;
-    uint32_t enc = KORB_ENC_UTF8;
+    uint32_t enc = KORB_SLICE_LEN(a) == 0 ? KORB_ENC_BINARY : KORB_ENC_USASCII;   /* rb_str_new(0, 0) / the buffer's */
     for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++)
         CHECK(korb_file_join_val(c, slots, KORB_SLICE_GET(a, i), buf, sizeof buf, &d, &first, 0, &enc));
     RESULT r = korb_str_new(c, slots, buf, (uint32_t)d);
@@ -553,7 +575,9 @@ static RESULT korb_m_file_basename(CTX *c, korb_value *slots, korb_ref self, kor
     if (KORB_SLICE_LEN(a) >= 2 && KORB_STRING_P(KORB_SLICE_GET(a, 1))) {
         uint32_t sl; const char *suf = korb_str_cstr_len(KORB_SLICE_GET(a, 1), &sl);
         if (sl == 2 && suf[0] == '.' && suf[1] == '*') {           /* ".*" → drop any extension */
-            for (int32_t i = (int32_t)blen - 1; i > 0; i--) if (base[i] == '.') { blen = (uint32_t)i; break; }
+            uint32_t lead = 0;                                     /* leading dots are no extension (CRuby's find_basename) */
+            while (lead < blen && base[lead] == '.') lead++;
+            for (uint32_t i = blen; i-- > lead; ) if (base[i] == '.') { blen = i; break; }
         } else if (sl > 0 && sl < blen && memcmp(base + blen - sl, suf, sl) == 0 &&
                    korb_str_char_head_p(c->vm, pv, (uint32_t)(s + blen - sl))) {   /* not from inside a character */
             blen -= sl;

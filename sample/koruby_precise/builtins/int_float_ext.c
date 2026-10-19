@@ -138,7 +138,7 @@ static RESULT korb_m_flt_clamp(CTX *c, korb_value *slots, korb_ref self, korb_sl
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_ary_insert(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
+    if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1+)");
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));    /* insert checks frozen upfront (even with no values) */
     korb_value iv = KORB_SLICE_GET(a, 0);
     korb_sword_t idx;

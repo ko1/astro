@@ -1076,7 +1076,8 @@ static RESULT korb_byteslice_bound(CTX *c, korb_value *slots, korb_value v, korb
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_str_byteslice(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
+    if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || KORB_SLICE_LEN(a) > 2))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", (unsigned)KORB_SLICE_LEN(a));
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
     uint32_t bn = s->len;
     korb_value iv = KORB_SLICE_GET(a, 0);
@@ -2008,7 +2009,8 @@ static RESULT korb_m_str_swapcase(CTX *c, korb_value *slots, korb_ref self, korb
 }
 /* ljust(0)/rjust(1)/center(2) — char-width padding via a transient buffer */
 static RESULT korb_str_pad(CTX *c, korb_value *slots, korb_ref self, korb_slice a, int mode) {
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
+    if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || KORB_SLICE_LEN(a) > 2))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", (unsigned)KORB_SLICE_LEN(a));
     korb_value wv = KORB_SLICE_GET(a, 0);
     { RESULT cr = korb_coerce_to_int(c, slots, &wv); if (UNLIKELY(cr.state != KORB_NORMAL)) return cr; }   /* width #to_int */
     korb_sword_t width;

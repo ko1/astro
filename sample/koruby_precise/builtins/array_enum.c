@@ -210,7 +210,7 @@ static RESULT korb_ary_minmax_blk(CTX *c, korb_value *slots, korb_ref self, int 
 }
 /* min(n)/max(n): the n smallest (want=-1) / largest (want=1), sorted accordingly. */
 static RESULT korb_ary_minmax_n(CTX *c, korb_value *slots, korb_ref self, int want, korb_sword_t n, NODE *block, korb_value *def_env, korb_value *cself) {
-    if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size");
+    if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative size (%ld)", (long)n);   /* rb_nmin_run */
     if (n == 0) return korb_ary_new(c, slots, 0);          /* max(0)/min(0) → [] (no comparison) */
     uint32_t len = SELF_ARY->len;
     slots[0] = UNWRAP(korb_ary_new(c, slots, len));        /* sorted-ascending working copy */
@@ -1846,18 +1846,33 @@ static RESULT korb_m_num_step(CTX *c, korb_value *slots, korb_ref self, korb_sli
      * limit / step (limit nil ⇒ endless). */
     uint32_t na = KORB_SLICE_LEN(a);
     korb_value kwlim = KORB_NIL, kwstep = KORB_NIL; bool kw = false;
-    if (na >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, na - 1))) {
+    uint8_t kwbits = 0;
+    if (na >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, na - 1)) &&
+        (((const AroObjectHeader *)(uintptr_t)KORB_SLICE_GET(a, na - 1))->flags & KORB_FL_KWARGS)) {   /* a braced Hash is the step */
         const korb_value h = KORB_SLICE_GET(a, na - 1);
         const int32_t ti = korb_hash_find(VAL2HASH(h), ID2SYM(korb_intern_lit(c->vm, "to", 2)));
         const int32_t bi = korb_hash_find(VAL2HASH(h), ID2SYM(korb_intern_lit(c->vm, "by", 2)));
-        if (ti >= 0 || bi >= 0) {
-            kw = true;
-            if (ti >= 0) kwlim  = korb_hash_pairs(VAL2HASH(h))[2 * ti + 1];
-            if (bi >= 0) kwstep = korb_hash_pairs(VAL2HASH(h))[2 * bi + 1];
-            na--;
-            if (na >= 1 && ti >= 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "to is given twice");   /* positional limit + to: */
-            if (na >= 2 && bi >= 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step is given twice"); /* positional step + by: */
+        const KorbHash *const kh = VAL2HASH(h);
+        if (UNLIKELY(kh->len > (uint32_t)(ti >= 0) + (uint32_t)(bi >= 0))) {   /* rb_get_kwargs: the rest are unknown */
+            char buf[256]; int off = 0; uint32_t nu = 0;
+            for (uint32_t i = 0; i < kh->len; i++) {
+                if ((int32_t)i == ti || (int32_t)i == bi) continue;
+                const korb_value key = korb_hash_pairs(kh)[2 * i];
+                if (off < (int)sizeof buf - 1)
+                    off += snprintf(buf + off, sizeof buf - off, "%s%s%s", nu ? ", " : "", SYMBOL_P(key) ? ":" : "",
+                                    SYMBOL_P(key) ? korb_sym_name(c->vm, SYM2ID(key)) : korb_coerce_name(c, key));
+                nu++;
+            }
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", nu > 1 ? "s" : "", buf);
         }
+        na--;
+        kw = ti >= 0 || bi >= 0;
+        if (kw) kwbits = (uint8_t)((ti >= 0 ? KORB_ASEQ_KW_TO : 0u) | (bi >= 0 ? KORB_ASEQ_KW_BY : 0u) |
+                                   (bi >= 0 && ti >= 0 && bi < ti ? KORB_ASEQ_KW_BYTO : 0u) | (na << KORB_ASEQ_POS_SHIFT));
+        if (ti >= 0) kwlim  = korb_hash_pairs(kh)[2 * ti + 1];
+        if (bi >= 0) kwstep = korb_hash_pairs(kh)[2 * bi + 1];
+        if (na >= 1 && ti >= 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "to is given twice");   /* positional limit + to: */
+        if (na >= 2 && bi >= 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step is given twice"); /* positional step + by: */
     }
     if (UNLIKELY(na > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..2)", na);
     const korb_value limv0 = na >= 1 ? KORB_SLICE_GET(a, 0) : kwlim;                       /* limit (nil ⇒ endless) */
@@ -1866,7 +1881,7 @@ static RESULT korb_m_num_step(CTX *c, korb_value *slots, korb_ref self, korb_sli
      * ArgumentError in CRuby.  nil is allowed and means a default step of 1 (but
      * is preserved verbatim for the ArithmeticSequence's inspect). */
     #define KORB_NUM_P(v) (FIXNUM_P(v) || KORB_FLOAT_P(v) || KORB_BIGNUM_P(v) || KORB_RATIONAL_P(v) || KORB_COMPLEX_P(v))
-    const bool numeric_step = (stepv0 == KORB_NIL) || KORB_NUM_P(stepv0);
+    const bool numeric_step = ((stepv0 == KORB_NIL) || KORB_NUM_P(stepv0)) && (limv0 == KORB_NIL || KORB_NUM_P(limv0));
     #undef KORB_NUM_P
     if (block == NULL) {
         /* a non-numeric step defers the error to iteration time, so the result is
@@ -1879,12 +1894,16 @@ static RESULT korb_m_num_step(CTX *c, korb_value *slots, korb_ref self, korb_sli
             slots[2] = stepv0;
             return korb_send(c, slots + 3, korb_intern_lit(c->vm, "__step_bad_enum", 15), 0, 2);
         }
-        return korb_arithseq_new(c, slots, KORB_REF_GET(self), limv0, stepv0, (uint8_t)((kw || na >= 2) ? 2 : na), 0);
+        return korb_arithseq_new(c, slots, KORB_REF_GET(self), limv0, stepv0, (uint8_t)((kw || na >= 2) ? 2 : na), kwbits);
     }
     if (na >= 2 && KORB_SLICE_GET(a, 1) == KORB_NIL && kwstep == KORB_NIL)   /* a positional nil step (`by: nil` is fine) */
         return korb_raise(c, slots, KORB_E_TYPE, 0, "step must be numeric");
-    if (!numeric_step)                                /* CRuby asks `step < 0` through <=> */
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "comparison of %s with 0 failed: comparator returned nil", korb_coerce_name(c, stepv0));
+    if (!numeric_step) {                              /* the operands' own comparisons decide (num_step's generic loop) */
+        slots[0] = KORB_REF_GET(self);
+        slots[1] = limv0;
+        slots[2] = stepv0;
+        return korb_send_blk(c, slots + 3, korb_intern_lit(c->vm, "__step_generic", 14), 0, 2, block, def_env, cself, 0, KORB_UNDEF);
+    }
     korb_value selfv = KORB_REF_GET(self);
     korb_value limv = limv0;
     korb_value stepv = (stepv0 == KORB_NIL) ? LONG2FIX(1) : stepv0;   /* nil step ⇒ 1 for iteration */

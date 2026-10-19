@@ -3397,12 +3397,30 @@ korb_block_home_base(const struct korb_vm *const vm, const korb_value *const bas
     if (korb_block_bodied_p(vm, (uintptr_t)(korb_id_get(base) & ~(korb_value)7u))) return NULL;
     korb_value h = korb_ep_get(base);
     if (h != 0 && (h & 7u) == 0 && !VAL2ENV(h)->closed && VAL2ENV(h)->loc == base) h = VAL2ENV(h)->prev;   /* its own env */
+    return korb_ep_home_base(vm, h);
+}
+/* The same from an outer-scope link `h` (an EP cell's value). */
+const korb_value *
+korb_ep_home_base(const struct korb_vm *const vm, korb_value h)
+{
     for (int d = 0; d < 64 && h != 0; d++) {
         const korb_value *fb;
         if (h & 1u) fb = (const korb_value *)(uintptr_t)(h & ~(uintptr_t)1u);
         else if (!VAL2ENV(h)->closed && VAL2ENV(h)->loc != NULL) fb = VAL2ENV(h)->loc;   /* open: the frame is live */
+        else if ((VAL2ENV(h)->id & 7u) == KORB_FID_MAIN && KORB_ENV_P(VAL2ENV(h)->prev)) {   /* a returned binding eval */
+            h = VAL2ENV(h)->prev;                       /* only an env: a slot link out of a closed scope is dead */
+            continue;
+        }
         else return NULL;
         const korb_value id = korb_id_get(fb);
+        if ((id & 7u) == KORB_FID_MAIN && (id & KORB_FID_MAIN_REQUIRED)) {   /* an eval in a binding links on to the binding's scope
+                                                                            * (the main script's frame has no EP cell to read) */
+            korb_value next = korb_ep_get(fb);
+            if (KORB_ENV_P(next) && !VAL2ENV(next)->closed && VAL2ENV(next)->loc == fb) next = VAL2ENV(next)->prev;
+            if (!KORB_ENV_P(next)) return fb;            /* only a binding's env links on (other evals keep other cells there) */
+            h = next;
+            continue;
+        }
         if ((id & 7u) != KORB_FID_BLOCK) return fb;     /* a method or the top level */
         if (korb_block_bodied_p(vm, (uintptr_t)(id & ~(korb_value)7u))) return NULL;
         korb_value next = korb_ep_get(fb);
@@ -6522,9 +6540,9 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
         if (korb_vis_setter_frame_p(c, korb_link_base(c, a.p + KORB_FLINK_OFF), VAL2CLASS(klass)->cur_vis_frame))
             scope_vis = VAL2CLASS(klass)->cur_visibility;
     }
+    if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || KORB_SLICE_LEN(a) > 2))   /* before the name's type (rb_check_arity) */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", (unsigned)KORB_SLICE_LEN(a));
     KORB_CHECK_FROZEN(c, slots, klass);                  /* def on a frozen module/class → FrozenError */
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 1))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..2)");
     korb_value nv = KORB_SLICE_GET(a, 0);
     uint32_t mid;
     if (SYMBOL_P(nv))            mid = SYM2ID(nv);
@@ -6862,6 +6880,12 @@ korb_check_basic_op_redef(CTX *c, korb_value klass, uint32_t mid)
         for (size_t i = 0; i < sizeof(eq_classes) / sizeof(eq_classes[0]); i++)
             if (klass == korb_builtin_class_obj(vm, eq_classes[i])) { vm->value_eq_redefined = true; break; }
     }
+    if (!vm->exc_backtrace_redefined && vm->boot_done && mid == korb_intern_lit(vm, "backtrace", 9) && KORB_CLASS_P(klass) &&
+        korb_class_has_ancestor(klass, korb_builtin_class_obj(vm, KORB_C_EXCEPTION)))
+        vm->exc_backtrace_redefined = true;
+    if (!vm->num_to_f_redefined && vm->boot_done && mid == korb_intern_lit(vm, "to_f", 4) &&
+        (klass == korb_builtin_class_obj(vm, KORB_C_INTEGER) || klass == korb_builtin_class_obj(vm, KORB_C_RATIONAL)))
+        vm->num_to_f_redefined = true;
     if (!vm->eqq_redefined && vm->boot_done && mid == vm->mid_eqq) {
         static const int eqq_classes[] = { KORB_C_STRING, KORB_C_SYMBOL, KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE,
                                            KORB_C_ARRAY, KORB_C_HASH, KORB_C_RATIONAL, KORB_C_COMPLEX };
@@ -12394,12 +12418,12 @@ korb_bt_label_slow(CTX *c, uint32_t mid, const struct korb_method *m)
         owner = att;
     }
     const KorbClass *const k = VAL2CLASS(owner);
-    if (k->name_sym == 0) return nm;                         /* anonymous class/module */
+    if (!korb_class_permanent_p(owner)) return nm;           /* anonymous, or only a temporary path (gen_method_name) */
     char buf[320];
     int len;
-    if (k->temp_name_sym == 0 && !(k->enclosing != KORB_NIL && KORB_CLASS_P(k->enclosing))) {
+    if (!(k->enclosing != KORB_NIL && KORB_CLASS_P(k->enclosing))) {
         len = snprintf(buf, sizeof buf, "%s%c%s", korb_sym_name(vm, k->name_sym), sep, nm);
-    } else {                                                 /* nested or temporarily named: build the full path */
+    } else {                                                 /* nested: build the full path */
         char qn[256];
         korb_class_qname_into(c, owner, qn, sizeof qn);
         if (qn[0] == '\0') return nm;
@@ -21059,14 +21083,19 @@ korb_fprint_str_escape(const struct korb_vm *const vm, FILE *const fp,
 
 /* An element's #inspect result as rb_inspect hands it on: verbatim when the output
  * encoding can show it (ASCII-only, or already that encoding), else escaped. */
+/* The encoding an #inspect result is rendered for (CRuby's resenc). */
+static uint32_t korb_inspect_resenc(const struct korb_vm *const vm)
+{
+    const uint32_t t = vm->enc_internal != UINT32_MAX ? vm->enc_internal : vm->enc_external;
+    return korb_enc_ascii_compat_idx(vm, t) ? t : KORB_ENC_USASCII;
+}
 /* CRuby rb_str_symname_p: a Symbol name the output can show verbatim (else it is
- * printed quoted): no NUL, and UTF-8 under a UTF-8 external or plain ASCII. */
+ * printed quoted): no NUL, and in the result encoding (default_internal, else external) or plain ASCII. */
 static bool
 korb_sym_shows_raw(const struct korb_vm *const vm, const char *const nm, const uint32_t len, const uint32_t enc)
 {
     return len == strlen(nm) &&
-        ((enc == KORB_ENC_UTF8 && (vm->enc_external == KORB_ENC_UTF8 || korb_str_bytes_ascii_p(nm, len))) ||
-         (korb_enc_ascii_compat_idx(vm, enc) && (enc == vm->enc_external || korb_str_bytes_ascii_p(nm, len))));
+        korb_enc_ascii_compat_idx(vm, enc) && (enc == korb_inspect_resenc(vm) || korb_str_bytes_ascii_p(nm, len));
 }
 
 static void
@@ -21088,12 +21117,6 @@ korb_fwrite_inspected(CTX *const c, FILE *const fp, const korb_value s)
 
 /* #inspect of a string whose encoding is NOT the result's (koruby always
  * renders into UTF-8), i.e. CRuby's rb_str_inspect with enc != resenc. */
-/* The encoding an #inspect result is rendered for (CRuby's resenc). */
-static uint32_t korb_inspect_resenc(const struct korb_vm *const vm)
-{
-    const uint32_t t = vm->enc_internal != UINT32_MAX ? vm->enc_internal : vm->enc_external;
-    return korb_enc_ascii_compat_idx(vm, t) ? t : KORB_ENC_USASCII;
-}
 static void
 korb_fprint_quoted_other(const struct korb_vm *const vm, FILE *const fp,
                          const char *const bytes, const uint32_t len, const uint32_t enc)
@@ -21380,7 +21403,7 @@ korb_fprint_hash_d(CTX *c, korb_value *slots, FILE *fp, korb_value v, int depth)
             const char *const nm = korb_sym_name(c->vm, id);
             const uint32_t len = c->vm->sym_lens[id], enc = c->vm->sym_encs[id];
             if (korb_sym_shows_raw(c->vm, nm, len, enc) && korb_sym_label_bare_enc(c->vm, nm, len, enc)) fputs(nm, fp);
-            else if (enc == KORB_ENC_UTF8 && c->vm->enc_external == KORB_ENC_UTF8) korb_fprint_quoted(fp, nm, len);
+            else if (enc == KORB_ENC_UTF8 && korb_inspect_resenc(c->vm) == KORB_ENC_UTF8) korb_fprint_quoted(fp, nm, len);
             else korb_fprint_quoted_other(c->vm, fp, nm, len, enc);   /* {"\u3042": 1} under a non-UTF-8 external */
             fputs(": ", fp);
         } else {
@@ -21794,7 +21817,7 @@ korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         const bool shows_raw = korb_sym_shows_raw(c->vm, nm, len, enc);
         fputc(':', fp);
         if (shows_raw && (korb_sym_inspect_bare(nm) || korb_sym_label_bare_enc(c->vm, nm, len, enc))) fputs(nm, fp);
-        else if (enc == KORB_ENC_UTF8 && c->vm->enc_external == KORB_ENC_UTF8) korb_fprint_quoted(fp, nm, len);
+        else if (enc == KORB_ENC_UTF8 && korb_inspect_resenc(c->vm) == KORB_ENC_UTF8) korb_fprint_quoted(fp, nm, len);
         else korb_fprint_quoted_other(c->vm, fp, nm, len, enc);
         return;
     }
@@ -21804,11 +21827,11 @@ korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         const KorbString *const s = VAL2STR(v);
         const uint32_t enc = KORB_STR_ENC(v);
         c->inspect_text = true;
-        /* CRuby's resenc is Encoding.default_external; a string whose encoding is
+        /* CRuby's resenc is default_internal, else default_external; a string whose encoding is
          * not that one takes the escaping path (rubocop renders `%W(\u0412…)`
          * from it under a US-ASCII external).  koruby renders into UTF-8, so the
          * verbatim path also needs the external to BE UTF-8. */
-        if (enc == KORB_ENC_UTF8 && c->vm->enc_external == KORB_ENC_UTF8)
+        if (enc == KORB_ENC_UTF8 && korb_inspect_resenc(c->vm) == KORB_ENC_UTF8)
             korb_fprint_quoted(fp, korb_str_ptr(s), s->len);
         else korb_fprint_quoted_other(c->vm, fp, korb_str_ptr(s), s->len, enc);
         return;
@@ -21891,8 +21914,25 @@ korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         if (rng) fputc('(', fp);
         korb_fprint_to_s(c, fp, as->recv);               /* CRuby prints the receiver with #to_s: (1/2.step) */
         if (rng) fputc(')', fp);
-        fputs(as->is_pct ? ".%" : ".step", fp);
-        if (as->nargs >= 1) {
+        fputs((as->is_pct & 1u) ? ".%" : ".step", fp);
+        if (as->is_pct & (KORB_ASEQ_KW_TO | KORB_ASEQ_KW_BY)) {   /* step(10, by: 2): the keywords as written */
+            const uint32_t pos = as->is_pct >> KORB_ASEQ_POS_SHIFT;
+            const korb_value kv[2] = { as->a0, as->a1 };
+            const char *const kn[2] = { "to: ", "by: " };
+            const bool kg[2] = { (as->is_pct & KORB_ASEQ_KW_TO) != 0, (as->is_pct & KORB_ASEQ_KW_BY) != 0 };
+            const int ord[2] = { (as->is_pct & KORB_ASEQ_KW_BYTO) ? 1 : 0, (as->is_pct & KORB_ASEQ_KW_BYTO) ? 0 : 1 };
+            fputc('(', fp);
+            for (uint32_t i = 0; i < pos; i++) { if (i) fputs(", ", fp); korb_fprint_inspect(c, fp, kv[i]); }
+            bool any = pos != 0;
+            for (int j = 0; j < 2; j++) {
+                const int k = ord[j];
+                if (!kg[k]) continue;
+                if (any) fputs(", ", fp);
+                fputs(kn[k], fp); korb_fprint_to_s(c, fp, kv[k]);   /* CRuby appends the keyword values with #to_s */
+                any = true;
+            }
+            fputc(')', fp);
+        } else if (as->nargs >= 1) {
             fputc('(', fp);
             korb_fprint_inspect(c, fp, as->a0);
             if (as->nargs >= 2) { fputs(", ", fp); korb_fprint_inspect(c, fp, as->a1); }
@@ -25048,7 +25088,20 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     c->eval_mid = bind_mid;
     const bool refined = VAL2BIND(*bind_slot)->refine_set != KORB_NIL;
     if (UNLIKELY(refined)) { korb_refine_push(c); c->refinements = VAL2BIND(*bind_slot)->refine_set; }   /* `using` where it was taken */
+    /* `$~` in the string is the binding's method's, which a later method may have parked */
+    const korb_value *const bhome = outer_levels ? korb_ep_home_base(c->vm, korb_ep_get(fb)) : NULL;
+    const uint32_t bk = korb_bref_home_index(c, bhome);
+    if (UNLIKELY(bk != UINT32_MAX)) {
+        korb_value *const cell = korb_re_tilde_cell(c);
+        korb_bref_push(c, *cell, (const korb_value *)((uintptr_t)bhome | 1u));
+        *cell = c->bref_saved[bk];
+    }
     RESULT er = EVAL(c, entry, cur);
+    if (UNLIKELY(bk != UINT32_MAX)) {
+        korb_value *const cell = korb_re_tilde_cell(c);
+        c->bref_saved[bk] = *cell;
+        *cell = korb_bref_pop(c);
+    }
     if (UNLIKELY(refined)) korb_refine_pop(c);
     /* the eval frame goes away here: a closure over its locals needs its env
      * closed (heap-copied) first, or it reads a dead stack later.  fb stays
@@ -26297,6 +26350,13 @@ korb_bi_raise(CTX *c, korb_value *slots, korb_slice args)
     if (UNLIKELY(KORB_TRUTHY(korb_const_get(c->vm, korb_intern_lit(c->vm, "$DEBUG", 6)))) && r.state == KORB_NORMAL) {
         slots[0] = r.value;
         CHECK(korb_raise_debug_report(c, slots + 1, &slots[0], args.p + KORB_FLINK_OFF));
+        r.value = slots[0];
+    }
+    if (UNLIKELY(c->vm->exc_backtrace_redefined) && r.state == KORB_NORMAL) {   /* rb_get_backtrace: a reopened one runs */
+        slots[0] = r.value;
+        const struct korb_method *const bm = korb_class_find_method(korb_dispatch_class(c, slots[0]), korb_intern_lit(c->vm, "backtrace", 9), NULL);
+        if (bm != NULL && !(bm->kind == KORB_METHOD_CFUNC && bm->rfn == korb_m_exc_backtrace))
+            (void)korb_send(c, slots + 1, korb_intern_lit(c->vm, "backtrace", 9), 0, 0);   /* what it raises is dropped (setup_exception's tag) */
         r.value = slots[0];
     }
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_RAISE) && r.state == KORB_NORMAL) {

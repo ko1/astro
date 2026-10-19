@@ -3859,17 +3859,7 @@ node_bref_block(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t frame_s
     (void)n;
     const korb_value *const base = slots - frame_size;
     const korb_value *const hb = korb_block_home_base(c->vm, base);
-    /* From the top: the lowest method entry above the home frame holds the home's
-     * value; a marker this node left for the same home (tag bit 1) means the
-     * cell already holds it (a block inside such a block, e.g. under gsub). */
-    uint32_t k = UINT32_MAX;
-    if (hb != NULL && hb >= c->slots && hb < c->slots_limit)   /* the same stack as the bref entries */
-        for (uint32_t i = c->bref_n; i-- > 0; ) {
-            const uintptr_t eb = (uintptr_t)c->bref_base[i];
-            if (eb & 1u) { if ((const korb_value *)(eb & ~(uintptr_t)1u) == hb) break; continue; }
-            if ((const korb_value *)eb <= hb) break;
-            k = i;
-        }
+    const uint32_t k = korb_bref_home_index(c, hb);
     if (LIKELY(k == UINT32_MAX)) return EVAL_ARG(c, body);
     korb_value *cell = korb_re_tilde_cell(c);
     korb_bref_push(c, *cell, (const korb_value *)((uintptr_t)hb | 1u));   /* the yielding method's $~ (rooted), marked with the home */

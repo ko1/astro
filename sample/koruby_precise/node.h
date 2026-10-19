@@ -1320,7 +1320,22 @@ static inline void korb_bref_push(CTX *c, korb_value v, const korb_value *const 
     c->bref_saved[c->bref_n++] = v;
 }
 const korb_value *korb_block_home_base(const struct korb_vm *vm, const korb_value *base);   /* korb_runtime.c */
+const korb_value *korb_ep_home_base(const struct korb_vm *vm, korb_value h);   /* korb_runtime.c */
 uint32_t korb_dregx_src_enc(struct korb_vm *vm, korb_value src, uint32_t flags);   /* korb_runtime.c */
+/* The bref entry parking home frame `hb`'s `$~` (UINT32_MAX: the cell is already
+ * its own).  From the top: the lowest method entry above the home holds it; a
+ * marker node_bref_block left for the same home (tag bit 1) means the cell does. */
+static inline uint32_t korb_bref_home_index(const CTX *const c, const korb_value *const hb) {
+    uint32_t k = UINT32_MAX;
+    if (hb == NULL || hb < c->slots || hb >= c->slots_limit) return k;   /* not the stack the entries are on */
+    for (uint32_t i = c->bref_n; i-- > 0; ) {
+        const uintptr_t eb = (uintptr_t)c->bref_base[i];
+        if (eb & 1u) { if ((const korb_value *)(eb & ~(uintptr_t)1u) == hb) break; continue; }
+        if ((const korb_value *)eb <= hb) break;
+        k = i;
+    }
+    return k;
+}
 static inline korb_value korb_bref_pop(CTX *c) {
     return LIKELY(c->bref_n != 0) ? c->bref_saved[--c->bref_n] : KORB_NIL;
 }

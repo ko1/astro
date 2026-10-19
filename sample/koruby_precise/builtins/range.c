@@ -22,7 +22,8 @@ long korb_float_step_n(double beg, double end, double unit, bool excl) {
     const double d = (n + 1) * unit + beg;
     if (beg < end) { if (excl ? d < end : d <= end) n++; }
     else if (beg > end) { if (excl ? d > end : d >= end) n++; }
-    return (long)n + 1;
+    const double r = n + 1;                       /* in doubles, as CRuby: past 2**53 the +1 can vanish */
+    return r >= (double)LONG_MAX ? LONG_MAX : (long)r;
 }
 double korb_float_step_at(double beg, double end, double unit, long i, bool excl) {
     if (UNLIKELY(isinf(unit))) return beg;        /* only i == 0 exists; 0 * inf is NaN */
@@ -430,7 +431,7 @@ static RESULT korb_m_range_min(CTX *c, korb_value *slots, korb_ref self, korb_sl
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
                                   korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
         }
-        if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size");
+        if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");   /* range_first */
         if (!korb_range_int_bounds(r, &lo, &hi)) {
             /* Integer begin but endless / Bignum end: min(n) = first n ascending
              * from begin (capped by a Fixnum end); no materialization. */
@@ -484,7 +485,7 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
                                   korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
         }
-            if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size");
+            if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");   /* range_first */
             const korb_sword_t top = FIX2LONG(r->rend) - (r->exclude_end ? 1 : 0);
             return korb_range_seq(c, slots, top, (uint32_t)n, -1);
         }
@@ -505,7 +506,7 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
             KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
             korb_sword_t n;
             CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));
-            if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size");
+            if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");   /* range_first */
             const int cmp = korb_int_cmp(SELF_RANGE->rbegin, SELF_RANGE->rend);
             if (cmp > 0 || (SELF_RANGE->exclude_end && cmp == 0)) return korb_ary_new(c, slots, 0);
             slots[0] = SELF_RANGE->rend;                  /* rooted: bignum arithmetic allocates */
@@ -1260,31 +1261,53 @@ static RESULT korb_m_range_sort_cmp(CTX *c, korb_value *slots, korb_ref self, ko
     if (block == NULL) return RESULT_OK(slots[0]);
     return korb_m_ary_sort(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0), block, def_env, cself);
 }
+/* rb_call_super from Range#<name>: the next <name> in self's ancestry after Range's own.  The prelude's
+ * Enumerable one is not what CRuby runs there (its C version compares via rb_cmpint and walks once), so
+ * that target keeps the C path; only a user's method (or none: NoMethodError) gets the real super. */
+static bool korb_range_super_core_p(CTX *c, korb_ref self, const uint32_t mid, korb_value *const entry) {
+    const struct korb_method *const me = korb_class_find_method(korb_builtin_class_obj(c->vm, KORB_C_RANGE), mid, NULL);
+    *entry = (korb_value)((uintptr_t)me | KORB_FID_METHOD);
+    const struct korb_method *const sm = korb_super_find(c, mid, *entry, KORB_REF_GET(self), NULL);
+    return sm != NULL && sm->core;
+}
+static RESULT korb_range_super(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env,
+                               korb_value *cself, const uint32_t mid, const korb_value entry) {
+    const uint32_t n = KORB_SLICE_LEN(a);
+    for (uint32_t i = 0; i < n; i++) slots[i] = KORB_SLICE_GET(a, i);
+    return korb_super(c, slots + n, mid, 0, n, entry, KORB_REF_GET(self), block, def_env, cself ? *cself : KORB_NIL, NULL, NULL);
+}
 static RESULT korb_m_range_min_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                    NODE *block, korb_value *def_env, korb_value *cself) {
-    if (block == NULL || (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL))
-        return korb_m_range_min(c, slots, self, a);
+    if (block == NULL) return korb_m_range_min(c, slots, self, a);
     if (UNLIKELY(SELF_RANGE->rbegin == KORB_NIL))     /* an open side can't be scanned with a comparator */
         return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the minimum of beginless range");
     if (UNLIKELY(SELF_RANGE->rend == KORB_NIL))
         return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the minimum of endless range with custom comparison method");
+    korb_value entry;
+    if (!korb_range_super_core_p(c, self, korb_intern_lit(c->vm, "min", 3), &entry))
+        return korb_range_super(c, slots, self, a, block, def_env, cself, korb_intern_lit(c->vm, "min", 3), entry);
     slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
-    return korb_m_ary_min(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0), block, def_env, cself);
+    return korb_m_ary_min(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);   /* min(n) { } too */
 }
 static RESULT korb_m_range_max_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                    NODE *block, korb_value *def_env, korb_value *cself) {
-    if (block == NULL || (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL))
-        return korb_m_range_max(c, slots, self, a);
+    if (block == NULL) return korb_m_range_max(c, slots, self, a);
     if (UNLIKELY(SELF_RANGE->rend == KORB_NIL))       /* an open side can't be scanned with a comparator */
         return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the maximum of endless range");
     if (UNLIKELY(SELF_RANGE->rbegin == KORB_NIL))
         return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the maximum of beginless range with custom comparison method");
+    korb_value entry;
+    if (!korb_range_super_core_p(c, self, korb_intern_lit(c->vm, "max", 3), &entry))
+        return korb_range_super(c, slots, self, a, block, def_env, cself, korb_intern_lit(c->vm, "max", 3), entry);
     slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
-    return korb_m_ary_max(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0), block, def_env, cself);
+    return korb_m_ary_max(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);   /* max(n) { } too */
 }
 static RESULT korb_m_range_minmax_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                       NODE *block, korb_value *def_env, korb_value *cself) {
     if (block == NULL) return korb_m_range_minmax(c, slots, self, a);
+    korb_value entry;
+    if (!korb_range_super_core_p(c, self, korb_intern_lit(c->vm, "minmax", 6), &entry))
+        return korb_range_super(c, slots, self, a, block, def_env, cself, korb_intern_lit(c->vm, "minmax", 6), entry);
     slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     return korb_m_ary_minmax(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0), block, def_env, cself);
 }
@@ -1433,7 +1456,7 @@ static RESULT korb_m_range_take_while(CTX *c, korb_value *slots, korb_ref self, 
 static RESULT korb_m_ary_grep(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
 static RESULT korb_m_ary_grep_v(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
 static RESULT korb_range_grep(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, bool keep) {
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
+    if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)");
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));

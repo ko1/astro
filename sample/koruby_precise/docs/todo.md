@@ -74,6 +74,14 @@
   - `module it::Foo; X; end` を別の外側で 2 回: 定数表が平らなので 2 回目も最初の `Foo::X` を読む（test_class、Bug #20948）。
   - private の判定が「受け手 == self」なので `(self).priv` や `o = self; o.priv` も通ってしまう（CRuby は字句的な `self.` だけ）。
   - `Enumerator#lazy` が元の Enumerator を配列にしてしまう（`"foo".each_char.lazy.inspect`）。
+  - NoMethodError#private_call? が `self.foo` で false（CRuby は字句的な `self.` を FCALL として true）。上の `(self).priv` と同じく構文の印が要る。
+  - `Kernel.instance_method(:inspect).bind_call(str)`（String / Array / Hash のサブクラス）が型ごとの inspect になる（CRuby は rb_obj_inspect: `#<C:0x… @a=1>`、ivar なしは rb_any_to_s）。test_object test_inspect_complex。
+  - `BasicObject` のサブクラスでの `instance_eval("Object")` が NameError にならない（eval の cref で top-level 定数を引いてしまう）。test_name_error test_info_const。
+  - `(1..5).max(-1)`（ブロックなし、Fixnum の範囲）の文言が "negative array size"（CRuby は "… (or size too big)"）。
+- 10/20 03:07 JST に ~/ruby/src/master が d568c61094（9/14）→ e4e11a7147 に更新され、~/ruby/install/master も入れ直された。
+  新しい基準で 49f64e95（作業前）を測り直すと rubyspec は 3,752 ファイル pass 32,436 / fail 49 / err 51、
+  make test は CRuby と違う行 60（syntax_tree_nodes・uncaught_detailed_message・io_buffer_slices ほか、新しい CRuby の変化への追従待ち）。
+  gate の基準は /tmp/kz/b49.sweep.tsv と gems_b49.tsv に切り替える。
 - test_time_tz の test_america_managua が不安定（10/19 HEAD で 3 回中 1 回 `Time.local(1993,1,1)` が -0600 になる）。
   以前の binary で出るかは未確認。
 - ARGF: dup した ARGF とのストリーム共有、rewind / `$.=` と lineno の相互作用、ARGF への puts / print（inplace）。
