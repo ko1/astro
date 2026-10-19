@@ -395,7 +395,8 @@ class Enumerator
       super
       @__proc = o.instance_variable_get(:@__proc)
     end
-    def each(*args, &blk) = @__proc.call(Yielder.new(&blk), *args)
+    # no block: the generator still runs (it may not yield); a yield then has nothing to call (CRuby's yielder_new)
+    def each(*args, **kw, &blk) = @__proc.call(blk ? Yielder.new(&blk) : Yielder.new { |*| raise LocalJumpError, "no block given" }, *args, **kw)
     def instance_variables = []
     private def instance_variables_to_inspect = []
   end

@@ -154,34 +154,6 @@ static RESULT korb_file_path_arg(CTX *c, korb_value *slots, korb_value *v);   /*
         (out) = _pr.value;                                                     \
     } while (0)
 
-/* Normalize an absolute path in `src` (length n) into `dst`: collapse "//", drop
- * "." segments, resolve ".." by popping, keep a single leading "/".  Returns the
- * normalized length.  `dst` must hold at least n+1 bytes. */
-static size_t korb_path_normalize(const char *src, size_t n, char *dst) {
-    /* segment offsets within dst (each segment is "/name"); a ".." pops the last. */
-    size_t segs[1024]; uint32_t ns = 0;
-    size_t d = 0;
-    size_t i = 0;
-    while (i < n) {
-        while (i < n && src[i] == '/') i++;          /* skip separators */
-        size_t s = i;
-        while (i < n && src[i] != '/') i++;           /* one segment [s, i) */
-        const size_t seglen = i - s;
-        if (seglen == 0) continue;
-        if (seglen == 1 && src[s] == '.') continue;   /* "." → drop */
-        if (seglen == 2 && src[s] == '.' && src[s + 1] == '.') {
-            if (ns > 0) { d = segs[--ns]; }           /* ".." → pop last segment */
-            continue;
-        }
-        if (ns < 1024) segs[ns++] = d;
-        dst[d++] = '/';
-        memcpy(dst + d, src + s, seglen); d += seglen;
-    }
-    if (d == 0) { dst[d++] = '/'; }                   /* root */
-    dst[d] = 0;
-    return d;
-}
-
 ARO_BORROW static const char *korb_str_cstr_len(korb_value v, uint32_t *len) {
     *len = VAL2STR(v)->len;
     return korb_str_ptr(VAL2STR(v));
@@ -317,8 +289,9 @@ static RESULT korb_file_expand(CTX *c, korb_value *slots, korb_slice a, bool til
         slots[1] = bv;
     } else slots[1] = KORB_NIL;
     pv = slots[0];
-    const uint32_t penc = KORB_STR_ENC(pv);            /* the result keeps the path's encoding (CRuby) */
+    uint32_t penc = KORB_STR_ENC(pv);                  /* the result keeps the path's encoding (CRuby) */
     uint32_t plen; const char *path = korb_str_cstr_len(pv, &plen);
+    if (tilde && plen > 0 && path[0] == '~') penc = KORB_ENC_UTF8;   /* a home directory is in the filesystem's */
 
     char raw[8192]; size_t r = 0;
     if (plen > 0 && path[0] == '/') {                 /* already absolute */
@@ -356,6 +329,18 @@ static RESULT korb_file_expand(CTX *c, korb_value *slots, korb_slice a, bool til
                 size_t hl = strlen(home);
                 memcpy(basebuf, home, hl); bl = hl;
                 if (blen > 1) { memcpy(basebuf + bl, base + 1, blen - 1); bl += blen - 1; }
+            } else if (blen > 1 && base[0] == '~') {  /* ~user as the base */
+                size_t nl = 1;
+                while (nl < blen && base[nl] != '/') nl++;
+                char user[256];
+                if (nl - 1 >= sizeof user) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "user name too long");
+                memcpy(user, base + 1, nl - 1); user[nl - 1] = '\0';
+                const struct passwd *const pw = getpwnam(user);
+                if (!pw) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "user %s doesn't exist", user);
+                bl = strlen(pw->pw_dir);
+                if (bl + blen >= sizeof basebuf) bl = sizeof basebuf - blen - 1;
+                memcpy(basebuf, pw->pw_dir, bl);
+                memcpy(basebuf + bl, base + nl, blen - nl); bl += blen - nl;
             } else {                                  /* relative base → cwd + base */
                 if (getcwd(basebuf, sizeof basebuf)) bl = strlen(basebuf); else { basebuf[0] = '/'; bl = 1; }
                 basebuf[bl++] = '/'; memcpy(basebuf + bl, base, blen); bl += blen;
@@ -370,19 +355,35 @@ static RESULT korb_file_expand(CTX *c, korb_value *slots, korb_slice a, bool til
         memcpy(raw + r, path, plen); r += plen;
     }
     if (r >= sizeof raw) r = sizeof raw - 1;
-    char out[8192];
-    size_t olen = korb_path_normalize(raw, r, out);
-    /* CRuby keeps a leading run of separators verbatim ("////a" stays "////a"),
-     * unlike #dirname; korb_path_normalize collapses it, so put it back. */
+    /* CRuby keeps the leading run of separators as the root ("//", "////a") until a ".." pops the
+     * first component under it ("//a/.." is "/"); a ".." at the root itself stays there */
     size_t lead = 0;
     while (lead < r && raw[lead] == '/') lead++;
-    if (lead < r && raw[lead] == '.') lead = 1;        /* "/" + "../x": the run is the base, not the path */
-    if (lead > 1 && olen + lead < sizeof out) {
-        memmove(out + lead - 1, out, olen + 1);
-        for (size_t k = 0; k < lead - 1; k++) out[k] = '/';
-        olen += lead - 1;
+    char out[8192];
+    size_t ol = 0, starts[1024];
+    uint32_t depth = 0;
+    bool collapsed = false;
+    for (size_t i = lead; i < r; ) {
+        size_t j = i;
+        while (j < r && raw[j] != '/') j++;
+        const size_t n = j - i;
+        if (n == 0 || (n == 1 && raw[i] == '.')) {
+            /* skip */
+        } else if (n == 2 && raw[i] == '.' && raw[i + 1] == '.') {
+            if (depth > 0) { ol = starts[--depth]; if (depth == 0) collapsed = true; }
+        } else if (depth < sizeof starts / sizeof starts[0] && ol + n + 2 < sizeof out) {
+            starts[depth++] = ol;
+            if (ol > 0) out[ol++] = '/';
+            memcpy(out + ol, raw + i, n); ol += n;
+        }
+        i = j + 1;
     }
-    RESULT er = korb_str_new(c, slots, out, (uint32_t)olen);
+    const size_t root = (lead >= 2 && !collapsed) ? lead : 1;
+    char res[8192 + 64];
+    size_t olen = 0;
+    for (size_t k = 0; k < root && olen < 64; k++) res[olen++] = '/';
+    memcpy(res + olen, out, ol); olen += ol;
+    RESULT er = korb_str_new(c, slots, res, (uint32_t)olen);
     if (LIKELY(er.state == KORB_NORMAL)) KORB_STR_ENC_SET(er.value, penc);
     return er;
 }
@@ -418,6 +419,8 @@ static RESULT korb_file_join_str(CTX *c, korb_value *slots, korb_value pv, char 
     }
     { const uint32_t e = KORB_STR_ENC(pv);             /* the result takes the first non-default component encoding */
       if (*enc == KORB_ENC_UTF8 && e != KORB_ENC_UTF8 && e != KORB_ENC_USASCII) *enc = e; }
+    CHECK(korb_path_enc_check(c, slots + 1, slots[0] = pv));   /* rooted for the message's #inspect */
+    pv = slots[0];
     uint32_t plen; const char *p = korb_str_cstr_len(pv, &plen);
     if (UNLIKELY(memchr(p, '\0', plen) != NULL))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string contains null byte");
@@ -533,6 +536,13 @@ static RESULT korb_m_file_basename(CTX *c, korb_value *slots, korb_ref self, kor
         KORB_REF_SET(KORB_SLICE_REF(a, 1), slots[0]);
         KORB_PATH_ARG(c, slots, a, 0, pv);              /* re-read: the coercion may have moved it */
     }
+    if (KORB_SLICE_LEN(a) >= 2 && KORB_STRING_P(KORB_SLICE_GET(a, 1))) {   /* the suffix: ASCII-compatible, no NUL */
+        CHECK(korb_path_enc_check(c, slots, KORB_SLICE_GET(a, 1)));
+        const KorbString *const ss = VAL2STR(KORB_SLICE_GET(a, 1));
+        if (UNLIKELY(memchr(korb_str_ptr(ss), '\0', ss->len) != NULL))
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string contains null byte");
+        KORB_PATH_ARG(c, slots, a, 0, pv);              /* re-read: the message may have moved it */
+    }
     uint32_t n; const char *p = korb_str_cstr_len(pv, &n);
     if (n == 0) return korb_str_new(c, slots, "", 0);   /* basename("") → "" */
     while (n > 1 && p[n - 1] == '/') n--;             /* strip trailing slashes */
@@ -544,7 +554,8 @@ static RESULT korb_m_file_basename(CTX *c, korb_value *slots, korb_ref self, kor
         uint32_t sl; const char *suf = korb_str_cstr_len(KORB_SLICE_GET(a, 1), &sl);
         if (sl == 2 && suf[0] == '.' && suf[1] == '*') {           /* ".*" → drop any extension */
             for (int32_t i = (int32_t)blen - 1; i > 0; i--) if (base[i] == '.') { blen = (uint32_t)i; break; }
-        } else if (sl > 0 && sl < blen && memcmp(base + blen - sl, suf, sl) == 0) {
+        } else if (sl > 0 && sl < blen && memcmp(base + blen - sl, suf, sl) == 0 &&
+                   korb_str_char_head_p(c->vm, pv, (uint32_t)(s + blen - sl))) {   /* not from inside a character */
             blen -= sl;
         }
     }
