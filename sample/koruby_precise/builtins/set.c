@@ -3239,6 +3239,7 @@ static RESULT korb_obj_exec_impl(CTX *c, korb_value *slots, korb_ref self, korb_
     /* a non-class receiver stays the definee itself: korb_definee_class makes its
      * singleton at the first `def` (or raises then for a value that has none) */
     korb_value definee = slots[0];
+    if (definee == KORB_NIL) definee = korb_bi_class(c->vm, KORB_C_NIL);   /* nil's singleton is NilClass (a nil definee means none) */
     if (singleton_definee && KORB_CLASS_P(slots[0])) {
         const RESULT sr = korb_obj_singleton_for_eval(c, slots + 1 + argc, slots[0]);
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;   /* nothing pushed yet */
@@ -3392,6 +3393,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
      * there is a singleton method); class_eval/module_eval → the class itself
      * (a plain instance method).  Restored on the way out. */
     korb_value definee = slots[0];
+    if (definee == KORB_NIL) definee = korb_bi_class(c->vm, KORB_C_NIL);   /* nil's singleton is NilClass (a nil definee means none) */
     if (singleton_definee && KORB_CLASS_P(slots[0])) {   /* see korb_obj_exec_impl: other receivers get theirs lazily */
         const RESULT sr = korb_obj_singleton_for_eval(c, slots + 1, slots[0]);
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;       /* nothing pushed yet */

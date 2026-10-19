@@ -24618,6 +24618,8 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
                        const char *fname, int32_t eline, korb_value *self_slot, korb_value cref,
                        bool soft_definee)
 {
+    if (KORB_STRING_P(*src_slot) && UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(*src_slot))))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid source encoding");   /* UTF-16/32 source (CRuby's parser) */
     if (strcmp(fname, "(eval)") == 0) {                 /* CRuby 3.3+: default is "(eval at FILE:LINE)" (callsite ≈ the binding's site) */
         const struct Node *const sn = VAL2BIND(*bind_slot)->src_node;
         uint32_t fsym = VAL2BIND(*bind_slot)->src_file, ln = VAL2BIND(*bind_slot)->src_line;

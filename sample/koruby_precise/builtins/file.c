@@ -2481,6 +2481,19 @@ static RESULT korb_glob_emit(struct korb_glob *g, korb_value *slots, const char 
     return korb_ary_push_val(g->c, slots + 1, g->arr, slots[0]);
 }
 
+/* A result path below `rel` (rlen bytes): 0 when its first component there is `nm`
+ * (nm NULL: when it has none, i.e. it is the level itself), else nonzero. */
+static int korb_glob_comp_cmp(const korb_value v, const size_t rlen, const char *const nm) {
+    const KorbString *const s = VAL2STR(v);
+    const char *const p = korb_str_ptr(s);
+    size_t i = rlen < s->len ? rlen : s->len;
+    while (i < s->len && p[i] == '/') i++;
+    size_t e = i;
+    while (e < s->len && p[e] != '/') e++;
+    if (nm == NULL) return e == i || (e - i == 1 && p[i] == '.') ? 0 : 1;
+    return (strlen(nm) == e - i && memcmp(p + i, nm, e - i) == 0) ? 0 : 1;
+}
+
 /* "." and ".." are only ever produced by a segment that spells them out (".*"
  * counts as spelling "." — CRuby returns it, but never ".."). */
 static bool korb_glob_skip_dot(const char *name, const char *seg, bool dotmatch) {
@@ -2544,11 +2557,28 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
     RESULT r = RESULT_OK(KORB_NIL);
     if (rec) {
         /* zero directories: an explicit base: is itself a hit ("/"); without one
-         * the process cwd is not, so at the base only a longer pattern continues */
+         * the process cwd is not, so at the base only a longer pattern continues.
+         * CRuby takes each entry in turn — its own match, then the walk into it —
+         * so this level's matches are held back and handed out entry by entry. */
+        const uint32_t z0 = VAL2ARY(KORB_REF_GET(g->arr))->len;
         if (si + 1 < nseg || g->has_base || rel[0] != '\0')
-            r = korb_glob_walk(g, slots, rel, rlen, segs, slashed, nseg, si + 1, dir_only, at_base, true);
+            r = korb_glob_walk(g, slots + 1, rel, rlen, segs, slashed, nseg, si + 1, dir_only, at_base, true);
+        slots[0] = KORB_NIL;
+        uint32_t zj = 0, zn = 0;
+        if (r.state == KORB_NORMAL && VAL2ARY(KORB_REF_GET(g->arr))->len > z0 && nent > 0) {
+            zn = VAL2ARY(KORB_REF_GET(g->arr))->len - z0;
+            slots[0] = UNWRAP(korb_ary_new(g->c, slots + 1, zn));
+            for (uint32_t k = 0; k < zn; k++)
+                CHECK(korb_ary_push_val(g->c, slots + 1, KORB_REF_AT(&slots[0]), korb_ary_ptr(VAL2ARY(KORB_REF_GET(g->arr)))[z0 + k]));
+            VAL2ARY(KORB_REF_GET(g->arr))->len = z0;
+            /* a match that is not under an entry (the level itself) comes first */
+            while (zj < zn && korb_glob_comp_cmp(korb_ary_ptr(VAL2ARY(slots[0]))[zj], rlen, NULL) == 0)
+                CHECK(korb_ary_push_val(g->c, slots + 1, g->arr, korb_ary_ptr(VAL2ARY(slots[0]))[zj++]));
+        }
         for (int i = 0; nent > 0 && i < nent && r.state == KORB_NORMAL; i++) {
             const char *const nm = ents[i]->d_name;
+            while (zj < zn && korb_glob_comp_cmp(korb_ary_ptr(VAL2ARY(slots[0]))[zj], rlen, nm) == 0)
+                CHECK(korb_ary_push_val(g->c, slots + 1, g->arr, korb_ary_ptr(VAL2ARY(slots[0]))[zj++]));
             if (!strcmp(nm, ".") || !strcmp(nm, "..")) continue;
             if (!g->dotmatch && nm[0] == '.') continue;
             const size_t nl = strlen(nm);
@@ -2563,9 +2593,11 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
             memcpy(rel + rlen, nm, nl); rlen += nl; rel[rlen] = '\0';
             /* CRuby lists "." only for the level the pattern names, never for a
              * directory `**` walked into */
-            r = korb_glob_walk(g, slots, rel, rlen, segs, slashed, nseg, si, dir_only, false, true);   /* still `**` */
+            r = korb_glob_walk(g, slots + 1, rel, rlen, segs, slashed, nseg, si, dir_only, false, true);   /* still `**` */
             rlen = save; rel[rlen] = '\0';
         }
+        while (r.state == KORB_NORMAL && zj < zn)          /* matches the entries did not account for */
+            CHECK(korb_ary_push_val(g->c, slots + 1, g->arr, korb_ary_ptr(VAL2ARY(slots[0]))[zj++]));
     } else {
         for (int i = 0; nent > 0 && i < nent && r.state == KORB_NORMAL; i++) {
             const char *const nm = ents[i]->d_name;
@@ -2778,8 +2810,7 @@ static RESULT korb_m_dir_glob(CTX *c, korb_value *slots, korb_ref self, korb_sli
             continue;
     }
     slots[1] = KORB_SLICE_GET(a, ai);
-    const uint32_t np = KORB_ARRAY_P(slots[1]) ? VAL2ARY(slots[1])->len : 1u;
-    for (uint32_t i = 0; i < np; i++) {
+    for (uint32_t i = 0; i < (KORB_ARRAY_P(slots[1]) ? VAL2ARY(slots[1])->len : 1u); i++) {   /* re-read: a #to_path may shrink it */
         korb_value pv = KORB_ARRAY_P(slots[1]) ? korb_ary_ptr(VAL2ARY(slots[1]))[i] : slots[1];
         if (!KORB_STRING_P(pv)) {
             slots[2] = pv;
