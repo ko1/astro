@@ -21,7 +21,7 @@ srand(5); p srand(7), Random.seed
 r = Random.new(3); d = r.dup; p r.rand == d.rand, r == d
 r = IO.popen("-") { |io| io ? io.read : (print Random.rand; exit!) }
 p r != Random.rand.to_s
-srand(1); a = fork { exit!(rand(1000) == Random.new(1).rand(1000) ? 1 : 0) }; Process.wait(a); p $?.exitstatus
+srand(1); a = fork { r1 = Random.new(1); exit!(Array.new(4) { rand(1000) } == Array.new(4) { r1.rand(1000) } ? 1 : 0) }; Process.wait(a); p $?.exitstatus   # 4 draws: a chance match is 1e-12
 def (gen = Object.new).rand(*) = -1
 p(([1,2,3].sample(random: gen) rescue $!))
 def (gen2 = Object.new).rand(*) = 100

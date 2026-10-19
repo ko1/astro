@@ -24644,7 +24644,9 @@ static RESULT
 korb_raise_syntax_at(CTX *c, korb_value *slots, const char *generic, const char *fname)
 {
     const char *const detail = c->vm->last_syntax_msg;
-    c->vm->last_syntax_msg = NULL;
+    const bool argerr = detail != NULL && c->vm->last_syntax_argerr;   /* CRuby raises a bad magic comment as ArgumentError */
+    c->vm->last_syntax_msg = NULL; c->vm->last_syntax_argerr = false;
+    if (argerr) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s", detail);
     RESULT r = korb_raise(c, slots, KORB_E_SYNTAX, 0, "%s", detail ? detail : generic);
     if (fname != NULL && LIKELY(KORB_EXC_P(r.value))) {
         slots[0] = r.value;

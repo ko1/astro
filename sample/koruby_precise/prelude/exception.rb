@@ -38,16 +38,11 @@ class Exception
       text = cls.equal?(RuntimeError) ? 'unhandled exception' : (cn || cls.to_s)
       return highlight ? "\e[1;4m#{text}\e[m" : text
     end
-    # the class name goes at the end of the FIRST line; later lines are
-    # decorated on their own (CRuby).
-    lines = if m.valid_encoding?
-              m.split("\n", -1)
-            else                                     # a broken message still prints (split would raise)
-              enc = m.encoding
-              m.b.split("\n", -1).map { |l| l.force_encoding(enc) }
-            end
-    lines.pop if lines.length > 1 && lines[-1].empty?
-    first = lines[0]
+    # the class name goes at the end of the FIRST line; what follows the first
+    # newline is kept as it is, trailing newlines too (CRuby's rb_decorate_message)
+    nl = m.b.index("\n")
+    first = nl ? m.byteslice(0, nl) : m
+    tail = nl ? m.byteslice(nl + 1, m.bytesize - nl - 1) : ""
     head = if cn.nil?
              highlight ? "\e[1m#{first}\e[m" : first
            elsif highlight
@@ -55,8 +50,10 @@ class Exception
            else
              "#{first} (#{cn})"
            end
-    return head if lines.length == 1
-    ([head] + lines[1..-1].map { |l| highlight ? "\e[1m#{l}\e[m" : l }).join("\n")
+    return head if tail.empty?
+    return "#{head}\n#{tail}" unless highlight
+    enc = tail.encoding
+    "#{head}\n" + tail.b.split("\n", -1).map { |l| l.empty? ? l : "\e[1m#{l.force_encoding(enc)}\e[m" }.join("\n")
   end
 
   # the message the top-level error printer shows (main.c): #detailed_message with

@@ -7436,6 +7436,9 @@ kp_stash_warnings(CTX *const c, const pm_parser_t *const parser, const char *con
     pm_parser_warnings_each(parser, kp_warn_one, &w);
 }
 
+static void kp_note_argerr(const pm_diagnostic_t *const d, void *const data) {
+    if (pm_diagnostic_error_level(d) == PM_ERROR_LEVEL_ARGUMENT) *(bool *)data = true;
+}
 /* Keep the parser's diagnostics for the SyntaxError the eval path raises, in
  * prism's own wording and layout (what CRuby's message is made of). */
 static void
@@ -7454,6 +7457,9 @@ kp_stash_syntax_msg(CTX *c, const pm_parser_t *parser)
     free(msg);
     msg = m;
     c->vm->last_syntax_msg = msg;
+    bool argerr = false;
+    pm_parser_errors_each(parser, kp_note_argerr, &argerr);
+    c->vm->last_syntax_argerr = argerr;
 }
 
 /* An explicit `# frozen_string_literal: false` opts the file out of chilled
@@ -7530,12 +7536,17 @@ koruby_parse_source_at(CTX *c, const char *src, size_t len, const char *fname, i
         char *rep = NULL; size_t rlen = 0;
         FILE *const rf = open_memstream(&rep, &rlen);
         if (!rf) abort();
-        if (c->vm->last_syntax_msg) {   /* the snippet only: the summary line below says the rest */
-            const char *const nl = strchr(c->vm->last_syntax_msg, '\n');
-            fputs(nl ? nl + 1 : c->vm->last_syntax_msg, rf);
+        if (c->vm->last_syntax_msg && c->vm->last_syntax_argerr) {   /* a bad magic comment: CRuby's ArgumentError report */
+            const char *const m = c->vm->last_syntax_msg, *const nl = strchr(m, '\n');
+            fprintf(rf, "%s: %.*s (ArgumentError)\n%s\n", fname, (int)(nl ? nl - m : (long)strlen(m)), m, nl ? nl + 1 : "");
+        } else {
+            if (c->vm->last_syntax_msg) {   /* the snippet only: the summary line below says the rest */
+                const char *const nl = strchr(c->vm->last_syntax_msg, '\n');
+                fputs(nl ? nl + 1 : c->vm->last_syntax_msg, rf);
+            }
+            fprintf(rf, "%s:%d: syntax error%s found (SyntaxError)\n",
+                    fname, line0, pm_parser_errors_size(parser) > 1 ? "s" : "");
         }
-        fprintf(rf, "%s:%d: syntax error%s found (SyntaxError)\n",
-                fname, line0, pm_parser_errors_size(parser) > 1 ? "s" : "");
         fclose(rf);
         if (c->vm->defer_syntax_exit) {             /* -r libraries and at_exit handlers still run (CRuby) */
             free(c->vm->syntax_report);

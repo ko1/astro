@@ -240,10 +240,6 @@ class の本体を記録し（head.line = 記録番号）、有効化した瞬�
 常に写すと proc を作るメソッドの return がすべて遅くなる。rubyspec core/proc/binding_spec 1 例。
 2026-10-16 に実装して測った: 非捕捉ブロックの Proc 生成 1 回 +約 270 命令（+22%）で却下（~/ruby/src/ideas/rejected/koruby-proc-binding-nocapture.md）。
 
-## 未: 1 行目の `# Encoding::...` が CRuby は ArgumentError、koruby は SyntaxError (2026-10-16)
-マジックコメント扱いで encoding 名が不正になる。CRuby は "unknown or invalid encoding in the magic comment
-(ArgumentError)"、koruby は prism のエラーを SyntaxError で出す。
-
 ## 既存: WASI ビルドが execinfo.h で止まる (2026-10-16 確認)
 korb_runtime.c の `#include <execinfo.h>`（EXPERIMENT acct45、2026-10-09 master）が wasm32-wasip1 に無い。
 正規表現部分（build/libkoruby-regex-wasm.a）だけは今回の変更後もビルドできることを確認。
