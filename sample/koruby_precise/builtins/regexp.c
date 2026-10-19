@@ -37,6 +37,206 @@ static uint32_t korb_re_enc_idx(const struct korb_vm *vm, korb_value re, bool *o
                  (KORB_STRING_P(srcv) && !korb_str_bytes_ascii(srcv));   /* non-ASCII source pins its encoding */
     return senc;
 }
+/* rb_reg_preprocess's checks (re.c) without its rewrite.  Character length of
+ * p[0..n) in enc: > 0 found, 0 needs more bytes, -1 invalid. */
+static int korb_re_pp_mbclen(const uint32_t enc, const signed char (*const trans)[256],
+                             const unsigned char *const restrict p, const size_t n)
+{
+    if (n == 0) return 0;
+    if (p[0] < 0x80) return 1;
+    if (enc == KORB_ENC_USASCII) return -1;
+    if (enc == KORB_ENC_UTF8) {
+        const unsigned char b = p[0];
+        const int l = (b >= 0xC2 && b <= 0xDF) ? 2 : (b >= 0xE0 && b <= 0xEF) ? 3 : (b >= 0xF0 && b <= 0xF4) ? 4 : 0;
+        if (l == 0) return -1;
+        for (int k = 1; k < l; k++) {
+            if ((size_t)k >= n) return 0;
+            if ((p[k] & 0xC0) != 0x80) return -1;
+            if (k == 1 && ((b == 0xE0 && p[1] < 0xA0) || (b == 0xED && p[1] >= 0xA0) ||
+                           (b == 0xF0 && p[1] < 0x90) || (b == 0xF4 && p[1] >= 0x90))) return -1;
+        }
+        return l;
+    }
+    if (trans == NULL) return 1;                          /* single-byte */
+    int s = 0;
+    for (size_t k = 0; k < n; k++) {
+        s = trans[s][p[k]];
+        if (s == -1) return (int)k + 1;
+        if (s == -2) return -1;
+    }
+    return 0;
+}
+
+/* re.c read_escaped_byte: one `\x..` / `\NNN` / `\c` / `\C-` / `\M-` byte, or -1 with *err. */
+static int korb_re_pp_esc_byte(const unsigned char **const pp, const unsigned char *const end, const char **const err)
+{
+    const unsigned char *p = *pp;
+    int code = 0;
+    bool meta = false, ctrl = false;
+    if (p == end || *p++ != '\\') { *err = "too short escaped multibyte character"; return -1; }
+again:
+    if (p == end) { *err = "too short escape sequence"; return -1; }
+    switch (*p++) {
+      case '\\': code = '\\'; break;
+      case 'n': code = '\n'; break;
+      case 't': code = '\t'; break;
+      case 'r': code = '\r'; break;
+      case 'f': code = '\f'; break;
+      case 'v': code = '\013'; break;
+      case 'a': code = '\007'; break;
+      case 'e': code = '\033'; break;
+      case '0': case '1': case '2': case '3': case '4': case '5': case '6': case '7':
+        p--;
+        for (int k = 0; k < 3 && p < end && *p >= '0' && *p <= '7'; k++) code = code * 8 + (*p++ - '0');
+        break;
+      case 'x': {
+        int k = 0;
+        for (; k < 2 && p < end && isxdigit(*p); k++, p++) code = code * 16 + (isdigit(*p) ? *p - '0' : (*p | 0x20) - 'a' + 10);
+        if (k == 0) { *err = "invalid hex escape"; return -1; }
+        break;
+      }
+      case 'M':
+        if (meta) { *err = "duplicate meta escape"; return -1; }
+        meta = true;
+        if (p + 1 < end && *p++ == '-' && (*p & 0x80) == 0) {
+            if (*p == '\\') { p++; goto again; }
+            code = *p++;
+            break;
+        }
+        *err = "too short meta escape"; return -1;
+      case 'C':
+        if (p == end || *p++ != '-') { *err = "too short control escape"; return -1; }
+        /* fallthrough */
+      case 'c':
+        if (ctrl) { *err = "duplicate control escape"; return -1; }
+        ctrl = true;
+        if (p < end && (*p & 0x80) == 0) {
+            if (*p == '\\') { p++; goto again; }
+            code = *p++;
+            break;
+        }
+        *err = "too short control escape"; return -1;
+      default:
+        *err = "unexpected escape sequence"; return -1;
+    }
+    if (code > 0xff) { *err = "invalid escape code"; return -1; }
+    if (ctrl) code &= 0x1f;
+    if (meta) code |= 0x80;
+    *pp = p;
+    return code;
+}
+
+static bool korb_re_pp_pin(uint32_t *const fixed, const uint32_t enc, const char *const msg, const char **const err) {
+    if (*fixed == UINT32_MAX) { *fixed = enc; return true; }
+    if (*fixed != enc) { *err = msg; return false; }
+    return true;
+}
+
+static bool korb_re_pp_utf8(const unsigned long cp, uint32_t *const fixed, const char **const err) {
+    if ((cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) { *err = "invalid Unicode range"; return false; }
+    return cp < 0x80 || korb_re_pp_pin(fixed, KORB_ENC_UTF8, "UTF-8 character in non UTF-8 regexp", err);
+}
+
+/* NULL when the pattern reads in `enc` (*fixed = the encoding its non-ASCII
+ * content pins it to, UINT32_MAX for none), else CRuby's reason. */
+const char *korb_re_preprocess_check(const struct korb_vm *const vm, const char *const bytes, const uint32_t len,
+                                     const uint32_t enc, const bool extended, uint32_t *const fixed)
+{
+    *fixed = UINT32_MAX;
+    if (!korb_enc_ascii_compat_idx(vm, enc)) { *fixed = enc; return NULL; }
+    const signed char (*const trans)[256] = korb_enc_trans_of(vm, enc);
+    const unsigned char *p = (const unsigned char *)bytes, *const end = p + len;
+    const char *err = NULL;
+    int in_class = 0;
+    bool has_property = false;
+    while (p < end) {
+        int chlen = korb_re_pp_mbclen(enc, trans, p, (size_t)(end - p));
+        if (chlen <= 0) return "invalid multibyte character";
+        if (chlen > 1 || (*p & 0x80)) {
+            if (!korb_re_pp_pin(fixed, enc, "non ASCII character in UTF-8 regexp", &err)) return err;
+            p += chlen;
+            continue;
+        }
+        const unsigned char c = *p++;
+        if (c == '[') { in_class++; continue; }
+        if (c == ']') { if (in_class) in_class--; continue; }
+        if (c == '#' && extended && !in_class) { while (p < end && *p != '\n') p++; continue; }
+        if (c == '(' && !in_class && p + 1 < end && p[0] == '?' && p[1] == '#') {
+            while (p < end && *p != ')') p++;
+            continue;
+        }
+        if (c != '\\') continue;
+        if (p == end) return "too short escape sequence";
+        chlen = korb_re_pp_mbclen(enc, trans, p, (size_t)(end - p));
+        if (chlen <= 0) return "invalid multibyte character";
+        if (chlen > 1) {
+            if (!korb_re_pp_pin(fixed, enc, "non ASCII character in UTF-8 regexp", &err)) return err;
+            p += chlen;
+            continue;
+        }
+        const unsigned char e = *p++;
+        switch (e) {
+          case '1': case '2': case '3': case '4': case '5': case '6': case '7': {
+            int v = 0;
+            for (const unsigned char *q = p - 1; q < end && q < p + 2 && *q >= '0' && *q <= '7'; q++) v = v * 8 + (*q - '0');
+            if (v <= 0177) break;                          /* a backref or a 7-bit octal */
+          }
+            /* fallthrough */
+          case '0': case 'x': case 'c': case 'C': case 'M': {
+            p -= 2;
+            if (enc == KORB_ENC_USASCII) {
+                if (korb_re_pp_esc_byte(&p, end, &err) < 0) return err;
+                break;
+            }
+            unsigned char ch[4];
+            size_t n = 0;
+            int b = korb_re_pp_esc_byte(&p, end, &err);
+            if (b < 0) return err;
+            ch[n++] = (unsigned char)b;
+            while (n < 4 && korb_re_pp_mbclen(enc, trans, ch, n) == 0) {
+                if ((b = korb_re_pp_esc_byte(&p, end, &err)) < 0) return err;
+                ch[n++] = (unsigned char)b;
+            }
+            if (korb_re_pp_mbclen(enc, trans, ch, n) < 0) return "invalid multibyte escape";
+            if ((n > 1 || (ch[0] & 0x80)) && !korb_re_pp_pin(fixed, enc, "escaped non ASCII character in UTF-8 regexp", &err)) return err;
+            break;
+          }
+          case 'u':
+            if (p == end) return "too short escape sequence";
+            if (*p == '{') {
+                p++;
+                bool any = false;
+                for (;;) {
+                    while (p < end && isspace(*p)) p++;
+                    unsigned long cp = 0;
+                    size_t k = 0;
+                    for (; p < end && isxdigit(*p); k++, p++) cp = cp * 16 + (unsigned long)(isdigit(*p) ? *p - '0' : (*p | 0x20) - 'a' + 10);
+                    if (k == 0) break;
+                    if (k > 6) return "invalid Unicode range";
+                    if (!korb_re_pp_utf8(cp, fixed, &err)) return err;
+                    any = true;
+                }
+                if (!any) return "invalid Unicode list";
+                if (p == end || *p++ != '}') return "invalid Unicode list";
+            } else {
+                unsigned long cp = 0;
+                for (int k = 0; k < 4; k++, p++) {
+                    if (p >= end || !isxdigit(*p)) return "invalid Unicode escape";
+                    cp = cp * 16 + (unsigned long)(isdigit(*p) ? *p - '0' : (*p | 0x20) - 'a' + 10);
+                }
+                if (!korb_re_pp_utf8(cp, fixed, &err)) return err;
+            }
+            break;
+          case 'p': case 'P':
+            if (*fixed == UINT32_MAX) has_property = true;
+            break;
+          default:
+            break;
+        }
+    }
+    if (has_property && *fixed == UINT32_MAX) *fixed = enc;
+    return NULL;
+}
 /* CRuby's message shape for a regexp/subject encoding mismatch. */
 static RESULT korb_re_raise_enc_mismatch(CTX *c, korb_value *slots, uint32_t renc, uint32_t senc)
 {
@@ -1314,6 +1514,7 @@ static void korb_re_u8_to_wide(FILE *const ms, const char *const b, const uint32
         i += cl ? cl : 1;
     }
 }
+static bool korb_re_part_enc(CTX *c, korb_value *slots, korb_ref reref, uint32_t *idx, bool *fixed);   /* fwd */
 static RESULT korb_m_re_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a; KORB_RE_CHECK(c, slots, self); slots[0] = KORB_REF_GET(self);
     if (KORB_STRING_P(VAL2RE(slots[0])->to_s)) {   /* kept from an earlier call (Rails composes patterns with /#{re}/ per request) */
@@ -1335,8 +1536,11 @@ static RESULT korb_m_re_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slic
         char *wbuf = NULL; size_t wz = 0; FILE *const ws = open_memstream(&wbuf, &wz);
         korb_re_u8_to_wide(ws, buf, (uint32_t)z, wunit, wbe); fclose(ws); free(buf); buf = wbuf; z = wz;
     }
+    uint32_t renc = wunit ? senc : UINT32_MAX;            /* else Regexp#encoding (CRuby: /a/ US-ASCII, /\xa4\xa2/e EUC-JP) */
+    bool rfixed;
+    if (!wunit && (!korb_re_part_enc(c, slots + 1, KORB_REF_AT(&slots[0]), &renc, &rfixed) || renc == UINT32_MAX)) renc = UINT32_MAX;
     RESULT r = korb_str_new(c, slots + 1, buf, (uint32_t)z);
-    if (LIKELY(r.state == KORB_NORMAL) && wunit) KORB_STR_ENC_SET(r.value, senc);
+    if (LIKELY(r.state == KORB_NORMAL) && renc != UINT32_MAX) KORB_STR_ENC_SET(r.value, renc);
     if (LIKELY(r.state == KORB_NORMAL)) {                 /* keep a private copy for the next call */
         slots[1] = r.value;
         const RESULT k = korb_str_new(c, slots + 2, buf, (uint32_t)z);
@@ -2336,6 +2540,13 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
         for (uint32_t i = 0; i + 1 < ps->len; i++)
             if (pp[i] == '\\') { if (pp[i + 1] == 'p' || pp[i + 1] == 'P') { flags |= KORB_RE_FIXENC; break; } i++; }
     }
+    if (!(flags & (64u | 128u | 256u | 512u))) {          /* rb_reg_preprocess: bad escapes, and what pins the encoding */
+        const KorbString *const ps = VAL2STR(slots[0]);
+        uint32_t fixed;
+        const char *const why = korb_re_preprocess_check(c->vm, korb_str_ptr(ps), ps->len, KORB_STR_ENC(slots[0]), (flags & 8u) != 0, &fixed);
+        if (UNLIKELY(why != NULL)) return korb_raise(c, slots, KORB_E_REGEXP, 0, "%s: /%.*s/", why, (int)ps->len, korb_str_ptr(ps));
+        if (fixed != UINT32_MAX && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(slots[0]))) flags |= KORB_RE_FIXENC;
+    }
     /* CRuby tags a 7-bit ASCII pattern US-ASCII, and #source reports that — so
      * the pattern String cannot be shared with the caller's. */
     if (!(flags & (64u | 128u | 256u | 512u | KORB_RE_FIXENC)) &&   /* /n /u /e /s pin their own */
@@ -2559,7 +2770,10 @@ static RESULT korb_m_re_union(CTX *c, korb_value *slots, korb_ref self, korb_sli
     }
     slots[0] = UNWRAP(korb_str_new(c, slots, buf ? buf : "", (uint32_t)z)); free(buf);
     if (renc != UINT32_MAX) KORB_STR_ENC_SET(slots[0], renc);   /* the union carries the imposed encoding */
-    return korb_re_alloc(c, slots + 1, slots[0], 0);      /* CRuby builds it from the source alone */
+    uint32_t ufix = UINT32_MAX;                           /* CRuby builds it from the source alone: what pins it is in there */
+    if (incompat == UINT32_MAX && korb_re_preprocess_check(c->vm, korb_str_ptr(VAL2STR(slots[0])), VAL2STR(slots[0])->len,
+                                                           KORB_STR_ENC(slots[0]), false, &ufix) != NULL) ufix = UINT32_MAX;
+    return korb_re_alloc(c, slots + 1, slots[0], ufix != UINT32_MAX ? KORB_RE_FIXENC : 0);
 }
 static RESULT korb_m_re_last_match(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self; korb_value md = korb_re_get_lastmatch(c);

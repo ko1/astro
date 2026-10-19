@@ -295,6 +295,11 @@ static const char *korb_fmt_name_mix(char *buf, size_t bsz, const char *fmt, uin
 /* `link` is the calling frame's link cell, or NULL when an operator node staged
  * the frame in c->carry_base instead — only needed to place a warning. */
 static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const korb_value *link) {
+    if (UNLIKELY(KORB_STRING_P(KORB_REF_GET(self)) && !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_REF_GET(self))))) {
+        char msg[96];
+        snprintf(msg, sizeof msg, "ASCII incompatible encoding: %s", korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_REF_GET(self))));
+        return korb_raise_enc_compat_msg(c, slots, msg);
+    }
     const korb_value *const carry = link ? NULL : c->carry_base;
     const uint32_t carry_lb = c->carry_line_bits;
     korb_value single = KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_NIL;

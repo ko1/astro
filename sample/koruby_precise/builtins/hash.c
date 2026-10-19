@@ -20,6 +20,12 @@ static inline uint64_t korb_hash_vis(uint64_t h) {
     return (uint64_t)(korb_sword_t)FIX2LONG(LONG2FIX((korb_sword_t)(h >> 2)));
 }
 static uint64_t korb_deep_hash_d(CTX *c, korb_value v, uint32_t depth, bool *cycle) {
+    if (UNLIKELY(KORB_STRING_P(v)) && KORB_STR_ENC(v) != KORB_ENC_UTF8 && KORB_STR_ENC(v) != KORB_ENC_USASCII &&
+        !korb_str_bytes_ascii(v)) {                     /* rb_str_hash: a non-ASCII string's encoding is part of its hash */
+        uint64_t h = korb_value_hash(v) ^ ((uint64_t)KORB_STR_ENC(v) * 0x9E3779B97F4A7C15ULL);
+        h ^= h >> 31; h *= 0xbf58476d1ce4e5b9ULL; h ^= h >> 27;
+        return h;
+    }
     if (FIXNUM_P(v) || SYMBOL_P(v) || KORB_STRING_P(v) || v == KORB_NIL || v == KORB_TRUE || v == KORB_FALSE)
         return korb_value_hash(v);
     if (KORB_FLOAT_P(v)) {

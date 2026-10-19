@@ -3802,6 +3802,14 @@ node_dstr_concat(CTX *c, NODE *n, korb_value *slots, uint32_t owned, korb_ref ac
     return korb_str_interp(c, slots, acc, part, owned);
 }
 
+// A dynamic regexp's interpolation step: the piece is checked in its own encoding first.
+NODE_DEF
+node_dregx_concat(CTX *c, NODE *n, korb_value *slots, uint32_t owned, uint32_t flags, korb_ref acc@child, korb_value part@child)
+{
+    (void)n;
+    return korb_dregx_interp(c, slots, acc, part, owned, flags);
+}
+
 // ---- blocks / yield / closures (M1, docs/v2_blocks_design.md) ---------------
 
 // `body_label` (backtraces only): 0 for an ordinary block; otherwise this entry

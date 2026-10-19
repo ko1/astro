@@ -1850,6 +1850,7 @@ static NODE *kp_make_binding_node(struct kp_ctx *tc, uint32_t line);
 static NODE *kp_make_binding_node_x(struct kp_ctx *tc, uint32_t line, uint32_t user_dispatch);
 extern const struct NodeKind kind_node_hash_merge;   /* hash literal ** splat chain */
 extern const struct NodeKind kind_node_dstr_concat;  /* string-interp concat chain */
+extern const struct NodeKind kind_node_dregx_concat;  /* the same for a dynamic regexp source */
 extern const struct NodeKind kind_node_hash_set;     /* hash-literal set chain */
 extern const struct NodeKind kind_node_hash_set_sym; /* hash-literal set chain, distinct Symbol keys */
 extern const struct NodeKind kind_node_range_new;    /* range literal */
@@ -4980,6 +4981,35 @@ kp_re_forced_flags(pm_node_flags_t flags)
     return 0;
 }
 
+/* rb_reg_check_preprocess on a regexp literal (or one literal piece of an
+ * interpolated one) read in the encoding its modifier or the file gives it;
+ * a bad escape is CRuby's compile-time SyntaxError. */
+static bool
+kp_re_preprocess(struct kp_ctx *tc, const pm_node_t *at, const char *bytes, uint32_t len, uint32_t flags, uint32_t enc)
+{
+    if (tc->syntax_err != NULL) return true;
+    if (flags & PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT) enc = KORB_ENC_BINARY;
+    else if (flags & PM_REGULAR_EXPRESSION_FLAGS_UTF_8) enc = KORB_ENC_UTF8;
+    else if (flags & (PM_REGULAR_EXPRESSION_FLAGS_EUC_JP | PM_REGULAR_EXPRESSION_FLAGS_WINDOWS_31J)) {
+        enc = korb_enc_index_pub(tc->c->vm, (flags & PM_REGULAR_EXPRESSION_FLAGS_EUC_JP) ? "EUC-JP" : "Windows-31J");
+        if (enc == UINT32_MAX) return true;
+    }
+    uint32_t fixed;
+    const char *const why = korb_re_preprocess_check(tc->c->vm, bytes, len, enc, (flags & PM_REGULAR_EXPRESSION_FLAGS_EXTENDED) != 0, &fixed);
+    if (why == NULL) return true;
+    static char buf[512];
+    int w = snprintf(buf, sizeof buf, "%s:%u: %s: /", tc->fname, kp_line(tc, at), why);
+    for (uint32_t i = 0; i < len && w > 0 && (size_t)w + 6 < sizeof buf; i++) {
+        const unsigned char ch = (unsigned char)bytes[i];
+        w += (ch >= 0x80 && (enc == KORB_ENC_BINARY || enc == KORB_ENC_USASCII))
+             ? snprintf(buf + w, sizeof buf - (size_t)w, "\\x%02X", ch) : snprintf(buf + w, sizeof buf - (size_t)w, "%c", ch);
+    }
+    if (w > 0 && (size_t)w + 2 < sizeof buf) { buf[w++] = '/'; buf[w] = 0; }
+    tc->syntax_err = buf;
+    tc->syntax_error = true;
+    return false;
+}
+
 /* `Kernel` / `::Kernel` written as a call receiver (Kernel.block_given? etc). */
 static bool
 kp_kernel_const_p(struct kp_ctx *tc, const pm_node_t *recv)
@@ -5017,6 +5047,16 @@ build_dstr_enc_n(struct kp_ctx *tc, struct pm_node **parts, size_t n, uint8_t se
     /* 1: acc is an inner concat's fresh String (append in place); 2 + est: the first step of a longer chain,
      * room for est bytes (a short result then stays one embedded String) */
     return ALLOC_node_dstr_concat(n > 1 ? 1 : (total > 1 ? 2 + est : 0), acc, part);
+}
+/* build_dstr_enc_n for a dynamic regexp's source: node_dregx_concat checks each piece. */
+static NODE *
+build_dregx_n(struct kp_ctx *tc, struct pm_node **parts, size_t n, uint8_t seed_enc, size_t total, uint32_t flags)
+{
+    if (n == 0) return seed_enc != KORB_ENC_UTF8 ? ALLOC_node_str_enc("", 0, seed_enc, 0) : ALLOC_node_str("", 0);
+    NODE *acc, *part;
+    WITH_CHAIN(tc, kind_node_dregx_concat.slot_count, (acc  = build_dregx_n(tc, parts, n - 1, seed_enc, total, flags),
+                                                      part = transduce(tc, parts[n - 1])));
+    return ALLOC_node_dregx_concat(n > 1 ? 1 : (total > 1 ? 2 : 0), flags, acc, part);
 }
 static NODE *
 build_dstr_enc(struct kp_ctx *tc, struct pm_node **parts, size_t n, uint8_t seed_enc)
@@ -5469,6 +5509,8 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                                            PM_REGULAR_EXPRESSION_FLAGS_WINDOWS_31J |
                                            PM_REGULAR_EXPRESSION_FLAGS_UTF_8);
         flags |= kp_re_forced_flags(rn->base.flags);
+        kp_re_preprocess(tc, (const pm_node_t *)rn, bytes, len, rn->base.flags,   /* a forced UTF-8 still reads in the file's */
+                         (rn->base.flags & PM_REGULAR_EXPRESSION_FLAGS_FORCED_BINARY_ENCODING) ? KORB_ENC_BINARY : tc->src_enc);
         /* CRuby rejects a bad pattern while COMPILING, so a literal the engine
          * refuses is a SyntaxError, not a first-evaluation RegexpError. */
         if (tc->syntax_err == NULL) {
@@ -5869,14 +5911,22 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                                            PM_REGULAR_EXPRESSION_FLAGS_WINDOWS_31J |
                                            PM_REGULAR_EXPRESSION_FLAGS_UTF_8);
         flags |= kp_re_forced_flags(in->base.flags);
+        for (size_t i = 0; i < in->parts.size; i++) {
+            const pm_node_t *const part = in->parts.nodes[i];
+            if (!PM_NODE_TYPE_P(part, PM_STRING_NODE)) continue;
+            const pm_string_t *const us = &((const pm_string_node_t *)part)->unescaped;
+            kp_re_preprocess(tc, part, (const char *)pm_string_source(us), (uint32_t)pm_string_length(us),
+                             in->base.flags & ~(pm_node_flags_t)PM_REGULAR_EXPRESSION_FLAGS_FORCED_BINARY_ENCODING,
+                             kp_forced_enc(part->flags, tc->src_enc));
+        }
         NODE *src;
         if (in->base.flags & PM_REGULAR_EXPRESSION_FLAGS_ONCE) {   /* `/.../o`: the interpolation runs once */
-            src = build_dstr_enc(tc, in->parts.nodes, in->parts.size, KORB_ENC_UTF8);   /* EVAL'd at this node's own cursor */
+            src = build_dregx_n(tc, in->parts.nodes, in->parts.size, KORB_ENC_UTF8, in->parts.size, flags);   /* EVAL'd at this node's own cursor */
             return ALLOC_node_regexp_once(flags, src);
         }
         /* the /u /e /s /n modifier decides, not the file; a US-ASCII file keeps its pieces' encoding for korb_dregx_src_enc */
         const uint8_t base = tc->src_enc == KORB_ENC_USASCII && !(flags & (64u | 128u | 256u | 512u)) ? KORB_ENC_USASCII : KORB_ENC_UTF8;
-        WITH_CHAIN(tc, kind_node_regexp_dyn.slot_count, (src = build_dstr_enc(tc, in->parts.nodes, in->parts.size, base)));
+        WITH_CHAIN(tc, kind_node_regexp_dyn.slot_count, (src = build_dregx_n(tc, in->parts.nodes, in->parts.size, base, in->parts.size, flags)));
         return ALLOC_node_regexp_dyn(flags, src);
       }
       case PM_EMBEDDED_STATEMENTS_NODE: {

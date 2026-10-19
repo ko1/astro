@@ -282,6 +282,7 @@ double korb_int_ratio_to_d(korb_value num, korb_value den);   /* nearest double 
 
 /* string interpolation step: acc (String) + to_s(part) → new String */
 RESULT korb_str_interp(CTX *c, korb_value *slots, korb_ref acc, korb_value part, uint32_t owned);
+RESULT korb_dregx_interp(CTX *c, korb_value *slots, korb_ref acc, korb_value part, uint32_t owned, uint32_t flags);
 
 /* Array (korb_runtime.c) */
 RESULT korb_ary_new(CTX *c, korb_value *slots, uint32_t capa);
@@ -826,6 +827,7 @@ const char *korb_re_literal_warning(CTX *c);   /* the accepted literal's compile
 uint32_t korb_re_literal_derived(const char *bytes, uint32_t len, uint32_t flags);
 bool korb_re_literal_uesc(const char *bytes, uint32_t len);
 bool korb_re_literal_high(const char *bytes, uint32_t len);
+const char *korb_re_preprocess_check(const struct korb_vm *vm, const char *bytes, uint32_t len, uint32_t enc, bool extended, uint32_t *fixed);
 korb_value korb_exc_ivar_get_pub(korb_value exc, korb_value name_sym);   /* an Exception's side-hash ivar */
 void korb_const_set_deprecated(CTX *c, korb_value owner, uint32_t sym);
 bool korb_const_deprecated_p(const struct korb_vm *vm, korb_value owner, uint32_t sym);

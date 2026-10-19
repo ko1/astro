@@ -3342,6 +3342,40 @@ korb_block_home_method(const struct korb_vm *const vm, const korb_value *const b
  * from "\xc1" in an `# encoding: ASCII` file) makes the whole pattern binary (CRuby),
  * not an invalid UTF-8 string. */
 static bool korb_str_enc_valid(const struct korb_vm *vm, const KorbString *s, uint32_t enc);   /* fwd (builtins/string.c) */
+/* One interpolation step of a dynamic regexp (rb_reg_preprocess_dregexp): each
+ * piece is checked in its own encoding before it is appended, and a piece that
+ * pins an encoding pins the result. */
+RESULT
+korb_dregx_interp(CTX *c, korb_value *slots, korb_ref aref, korb_value part, uint32_t owned, uint32_t flags)
+{
+    korb_ref pref = SLOTS_PUSH(slots, part);
+    if (!KORB_STRING_P(KORB_REF_GET(pref))) {            /* its #to_s, in its own encoding */
+        korb_ref eref = SLOTS_PUSH(slots, UNWRAP(korb_str_new(c, slots, "", 0)));
+        const korb_value ps = UNWRAP(korb_str_interp(c, slots, eref, KORB_REF_GET(pref), 2));
+        KORB_REF_SET(pref, ps);
+    }
+    struct korb_vm *const vm = c->vm;
+    const KorbString *const ps = VAL2STR(KORB_REF_GET(pref));
+    uint32_t penc = KORB_STR_ENC(KORB_REF_GET(pref));
+    if ((flags & 128u) && penc != KORB_ENC_BINARY) {
+        if (!korb_str_ascii_only_p(vm, KORB_REF_GET(pref)))
+            return korb_raise(c, slots, KORB_E_REGEXP, 0, "/.../n has a non escaped non ASCII character in non ASCII-8BIT script");
+        penc = KORB_ENC_BINARY;
+    }
+    uint32_t pfix, afix = UINT32_MAX;
+    const char *const why = korb_re_preprocess_check(vm, korb_str_ptr(ps), ps->len, penc, (flags & 8u) != 0, &pfix);
+    if (UNLIKELY(why != NULL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s", why);
+    if (pfix != UINT32_MAX) {
+        const KorbString *const as = VAL2STR(KORB_REF_GET(aref));
+        if (korb_re_preprocess_check(vm, korb_str_ptr(as), as->len, KORB_STR_ENC(KORB_REF_GET(aref)), (flags & 8u) != 0, &afix) == NULL &&
+            afix != UINT32_MAX && afix != pfix)
+            return korb_raise(c, slots, KORB_E_REGEXP, 0, "encoding mismatch in dynamic regexp : %s and %s",
+                              korb_enc_name_of(vm, afix), korb_enc_name_of(vm, pfix));
+    }
+    const korb_value r = UNWRAP(korb_str_interp_add(c, slots, aref, pref, owned));
+    if (pfix != UINT32_MAX && korb_enc_ascii_compat_idx(vm, pfix)) KORB_STR_ENC_SET(r, pfix);
+    return RESULT_OK(r);
+}
 uint32_t korb_dregx_src_enc(struct korb_vm *vm, korb_value src, const uint32_t flags) {
     if (!KORB_STRING_P(src)) return flags;
     if (KORB_STR_ENC(src) == KORB_ENC_UTF8 && !korb_str_enc_valid(vm, VAL2STR(src), KORB_ENC_UTF8))
