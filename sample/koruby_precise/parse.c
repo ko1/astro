@@ -6709,7 +6709,8 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                     return _d;
                 }
                 m_mid = mf->method_mid;
-                if (m_mid == 0 || depth == 0) return ALLOC_node_lit(KORB_NIL);   /* top level */
+                if (depth == 0) return ALLOC_node_lit(KORB_NIL);                 /* top level */
+                /* m_mid == 0 (a block at the top level): nil unless it runs as a define_method body */
                 /* the outer method's entry is its base[-4], whatever its size */
                 NODE *ds = ALLOC_node_defined_super_outer(m_mid, -2 - tc->chain, depth, KORB_ID_OFF);
                 bake_add(tc, &ds->u.node_defined_super_outer.prev_off);

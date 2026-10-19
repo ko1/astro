@@ -919,7 +919,8 @@ korb_intern_lit(struct korb_vm *const vm, const char *const lit, const size_t le
 /* intern under an explicit encoding (symbol literals carry their file's). */
 uint32_t korb_intern_enc(struct korb_vm *vm, const char *name, size_t len, uint32_t enc);
 bool korb_responds_to_public(CTX *c, korb_value self, uint32_t mid);
-bool korb_responds_to_coerce(CTX *c, korb_value *slots, korb_value self, uint32_t mid);   /* defined in korb_runtime.c; called from node_eval.c (defined?) */
+bool korb_responds_to_coerce(CTX *c, korb_value *slots, korb_value self, uint32_t mid);
+bool korb_dm_body_frame_p(CTX *c, korb_value entry_cell, const korb_value *frame_base);   /* a block running as a define_method body */   /* defined in korb_runtime.c; called from node_eval.c (defined?) */
 bool korb_responds_to_coerce_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid);
 bool korb_respond_to_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid);   /* rb_respond_to: an own #respond_to? decides */
 RESULT korb_massign_coerce(CTX *c, korb_value *slots, uint32_t line);   /* to_ary for multiple assignment (node_eval.c) */

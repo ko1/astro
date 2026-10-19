@@ -9371,6 +9371,43 @@ korb_home_method_id(CTX *c, const korb_value *const frame_base)
     }
     return KORB_NIL;
 }
+/* A block that BECAME a method body: `define_method(:x, &blk)` where blk was
+ * written inside some other method bakes THAT method's name (the parser cannot
+ * know the block's fate), but at run time the body IS this entry.  The frame's
+ * block identity naming the entry's own proc is what says so — rspec's
+ * define_user_override builds its matchers this way. */
+bool
+korb_dm_body_frame_p(CTX *c, korb_value entry_cell, const korb_value *frame_base)
+{
+    bool in_dm_body = false;
+    if (UNLIKELY(c->dm_entry != NULL && KORB_PROC_P(c->dm_entry->dm_proc) &&
+                 VAL2PROC(c->dm_entry->dm_proc)->iseq != NULL && frame_base != NULL)) {
+        /* The body's own frame, or any block WRITTEN inside it: the same
+         * lexical walk the backtrace uses for "block in Foo#bar" reaches that
+         * frame's identity.  (rspec's `match` block sits two blocks deep
+         * inside the define_method'd body.) */
+        const korb_value want = (korb_value)((uintptr_t)VAL2PROC(c->dm_entry->dm_proc)->iseq | (korb_value)KORB_FID_BLOCK);
+        in_dm_body = (entry_cell == want);
+        const korb_value *const lo = c->slots;
+        const korb_value *limit = frame_base;
+        korb_value prev = korb_bt_outer_handle(korb_ep_get(frame_base), frame_base);
+        for (int guard = 0; !in_dm_body && guard < 32; guard++) {
+            korb_value id;
+            if (prev & 1u) {                          /* the defining frame is still live */
+                const korb_value *const dbase = (const korb_value *)(uintptr_t)(prev & ~(korb_value)1u);
+                if (dbase < lo || dbase >= limit) break;
+                limit = dbase;
+                id = korb_id_get(dbase);
+                prev = korb_bt_outer_handle(korb_ep_get(dbase), dbase);
+            } else if (KORB_ENV_P(prev)) {            /* it returned; the env keeps its identity */
+                id = VAL2ENV(prev)->id;
+                prev = VAL2ENV(prev)->prev;
+            } else break;
+            if (id == want) in_dm_body = true;
+        }
+    }
+    return in_dm_body;
+}
 /* `super` — invoke `mid` starting from after def_class in self's MRO, keeping
  * self.  `entry_cell` is the frame's fs-2 cell: the running method's entry
  * (tagged korb_method*); its owner is the def_class whose MRO successor runs. */
@@ -9469,38 +9506,7 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
         in_block = true;                              /* the body is a block: an instance_eval inside rebinds self */
     } else if (UNLIKELY(!(((uintptr_t)entry_cell & 7u) == KORB_FID_METHOD))) {
         in_block = true;
-        /* A block that BECAME a method body: `define_method(:x, &blk)` where blk
-         * was written inside some other method bakes THAT method's name (the
-         * parser cannot know the block's fate), but at run time the body IS this
-         * entry.  The frame's block identity naming the entry's own proc is what
-         * says so — rspec's define_user_override builds its matchers this way. */
-        bool in_dm_body = false;
-        if (UNLIKELY(c->dm_entry != NULL && KORB_PROC_P(c->dm_entry->dm_proc) &&
-                     VAL2PROC(c->dm_entry->dm_proc)->iseq != NULL && frame_base != NULL)) {
-            /* The body's own frame, or any block WRITTEN inside it: the same
-             * lexical walk the backtrace uses for "block in Foo#bar" reaches that
-             * frame's identity.  (rspec's `match` block sits two blocks deep
-             * inside the define_method'd body.) */
-            const korb_value want = (korb_value)((uintptr_t)VAL2PROC(c->dm_entry->dm_proc)->iseq | (korb_value)KORB_FID_BLOCK);
-            in_dm_body = (entry_cell == want);
-            const korb_value *const lo = c->slots;
-            const korb_value *limit = frame_base;
-            korb_value prev = korb_bt_outer_handle(korb_ep_get(frame_base), frame_base);
-            for (int guard = 0; !in_dm_body && guard < 32; guard++) {
-                korb_value id;
-                if (prev & 1u) {                          /* the defining frame is still live */
-                    const korb_value *const dbase = (const korb_value *)(uintptr_t)(prev & ~(korb_value)1u);
-                    if (dbase < lo || dbase >= limit) break;
-                    limit = dbase;
-                    id = korb_id_get(dbase);
-                    prev = korb_bt_outer_handle(korb_ep_get(dbase), dbase);
-                } else if (KORB_ENV_P(prev)) {            /* it returned; the env keeps its identity */
-                    id = VAL2ENV(prev)->id;
-                    prev = VAL2ENV(prev)->prev;
-                } else break;
-                if (id == want) in_dm_body = true;
-            }
-        }
+        const bool in_dm_body = korb_dm_body_frame_p(c, entry_cell, frame_base);
         if (in_dm_body) {
             mid = c->dm_entry->orig_mid ? c->dm_entry->orig_mid : c->dm_entry->mid;
             entry_cell = (korb_value)((uintptr_t)c->dm_entry | 1u);
