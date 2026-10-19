@@ -3050,8 +3050,8 @@ korb_const_defined_in(CTX *c, korb_value owner, uint32_t id, bool inherit, korb_
 static korb_value korb_autoload_owner(CTX *c, korb_value mod, uint32_t id, bool inherit) {
     if (korb_autoload_registered_p(c, mod, id)) return mod;
     if (!inherit || !KORB_CLASS_P(mod)) return KORB_NIL;
-    for (korb_value k = VAL2CLASS(mod)->superclass; KORB_CLASS_P(k); k = VAL2CLASS(k)->superclass)
-        if (korb_autoload_registered_p(c, k, id)) return k;
+    korb_value al = KORB_NIL;                            /* the ancestry with included modules, as the constant read walks it */
+    if (korb_const_in_ancestry_scoped_al(c, mod, id, &al) == UINT32_MAX && al != KORB_NIL) return al;
     const korb_value objc = korb_const_get(c->vm, c->vm->class_name[KORB_C_OBJECT]);
     return korb_autoload_registered_p(c, objc, id) ? objc : KORB_NIL;
 }

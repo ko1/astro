@@ -320,7 +320,8 @@ static uint32_t kp_block_label(const struct kp_ctx *tc, uint32_t *const top_leve
         }
         if (!f->block_body) {
             if (f->prev != NULL) return 0;   /* a method body: the owner is a run-time question */
-            *top_level = level;              /* the program scope (PM_PROGRAM_NODE is the root frame) */
+            if (!tc->in_eval) *top_level = level;   /* the program scope (PM_PROGRAM_NODE is the root frame); an eval's
+                                                       top is the frame it runs in, which the run-time walk finds */
             return 0;
         }
     }

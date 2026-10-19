@@ -12325,7 +12325,9 @@ korb_bt_block_label(CTX *c, const struct Node *e, const korb_value *base, const 
         }
         const uintptr_t ptr = (uintptr_t)(id & ~(korb_value)7u);
         if ((id & 7u) == KORB_FID_MAIN) {               /* a file's top level */
-            owner = (id & KORB_FID_MAIN_REQUIRED) ? "<top (required)>" : "<main>";
+            if (id & KORB_FID_MAIN_LABEL)                /* an eval: the label it borrowed from where it runs ("Object#m") */
+                owner = (id >> 32) ? korb_sym_name(vm, (uint32_t)(id >> 32)) : "<main>";
+            else owner = (id & KORB_FID_MAIN_REQUIRED) ? "<top (required)>" : "<main>";
             break;
         }
         if (!korb_bt_known_ptr(vm, ptr)) break;
@@ -15906,14 +15908,17 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
             if (idx >= 0) { bf[1 + kw->entries[j].slot] = korb_hash_pairs(VAL2HASH(kwhash))[2 * idx + 1]; if (j < 64) present |= (1ull << j); }
         }
         /* errors before any default runs, missing over unknown (as for methods) */
+        /* CRuby raises these in the block's own frame, at the line it starts */
         for (uint32_t j = 0; j < kw->count; j++)
             if (!(j < 64 && (present & (1ull << j))) && !kw->entries[j].deflt)
-                return korb_raise_missing_kw(c, slots, NULL, 0, 0, kw, present);
+                return korb_block_unrun_frame(c, block, bf, fwd ? VAL2PROC(*captured_self)->env : (korb_value)(uintptr_t)def_env, cb,
+                                              korb_raise_missing_kw(c, bf + 1 + blocals, NULL, 0, 0, kw, present));
         if (kw->kwrest_slot == -1 && kwhash != KORB_NIL) {
             char ukb[512];
             const uint32_t ukn = korb_unknown_kw_list(c, VAL2HASH(kwhash), kw, ukb, sizeof ukb);
             if (UNLIKELY(ukn != 0))
-                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", ukn > 1 ? "s" : "", ukb);
+                return korb_block_unrun_frame(c, block, bf, fwd ? VAL2PROC(*captured_self)->env : (korb_value)(uintptr_t)def_env, cb,
+                                              korb_raise(c, bf + 1 + blocals, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", ukn > 1 ? "s" : "", ukb));
         }
         for (uint32_t j = 0; j < kw->count; j++) {      /* pass 2: defaults */
             if (j < 64 && (present & (1ull << j))) continue;
