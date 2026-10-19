@@ -550,12 +550,10 @@ static RESULT korb_m_str_plus_at(CTX *c, korb_value *slots, korb_ref self, korb_
 }
 /* String#to_sym — the Symbol keeps self's encoding (an ASCII-only name normalises
  * to US-ASCII inside korb_intern_enc), and malformed bytes are refused. */
-static RESULT korb_m_str_to_sym(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)a;
-    const korb_value sv = KORB_REF_GET(self);
+RESULT korb_raise_sym_enc(CTX *c, korb_value *slots, korb_value sv) {
     const KorbString *const s = VAL2STR(sv);
     const uint32_t enc = KORB_STR_ENC(sv);
-    if (UNLIKELY(!korb_str_enc_valid(c->vm, s, enc))) {
+    {
         const char *const d = korb_str_ptr(s);
         char esc[128];
         uint32_t o = 0;
@@ -573,6 +571,13 @@ static RESULT korb_m_str_to_sym(CTX *c, korb_value *slots, korb_ref self, korb_s
             ARO_STORE(c, VAL2EXC(r.value), (korb_value *)(uintptr_t)&VAL2EXC(r.value)->exc_class, slots[0]);
         return r;
     }
+}
+static RESULT korb_m_str_to_sym(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)a;
+    const korb_value sv = KORB_REF_GET(self);
+    const KorbString *const s = VAL2STR(sv);
+    const uint32_t enc = KORB_STR_ENC(sv);
+    if (UNLIKELY(!korb_str_enc_valid(c->vm, s, enc))) return korb_raise_sym_enc(c, slots, sv);
     return RESULT_OK(ID2SYM(korb_intern_enc(c->vm, korb_str_ptr(s), s->len, enc)));
 }
 /* Validate case-mapping options (the mapping itself stays ASCII-only).  op:

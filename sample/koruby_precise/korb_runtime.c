@@ -9570,6 +9570,39 @@ korb_dm_body_frame_p(CTX *c, korb_value entry_cell, const korb_value *frame_base
     }
     return in_dm_body;
 }
+/* `super` in a proc that outlived its define_method'd body: the entry in self's MRO
+ * whose body proc is a block on the lexical chain (c->dm_entry is gone by then). */
+static const struct korb_method *
+korb_dm_entry_on_chain(CTX *c, korb_value self, const korb_value *const frame_base)
+{
+    korb_value mro[256];
+    const int n = korb_linearize_mro(korb_dispatch_class(c, self), mro, 256);
+    const korb_value *const lo = c->slots;
+    const korb_value *limit = frame_base;
+    korb_value id = korb_id_get(frame_base);
+    korb_value prev = korb_bt_outer_handle(korb_ep_get(frame_base), frame_base);
+    for (int guard = 0; guard < 64 && ((uintptr_t)id & 7u) == KORB_FID_BLOCK; guard++) {
+        for (int i = 0; i < n; i++) {
+            const KorbClass *const k = VAL2CLASS(mro[i]);
+            for (uint32_t j = 0; j < k->method_cnt; j++) {
+                const struct korb_method *const m = k->methods[j];
+                if (m->kind == KORB_METHOD_DM && KORB_PROC_P(m->dm_proc) && VAL2PROC(m->dm_proc)->iseq != NULL &&
+                    id == ((korb_value)(uintptr_t)VAL2PROC(m->dm_proc)->iseq | (korb_value)KORB_FID_BLOCK)) return m;
+            }
+        }
+        if (prev & 1u) {
+            const korb_value *const dbase = (const korb_value *)(uintptr_t)(prev & ~(korb_value)1u);
+            if (dbase < lo || dbase >= limit) break;
+            limit = dbase;
+            id = korb_id_get(dbase);
+            prev = korb_bt_outer_handle(korb_ep_get(dbase), dbase);
+        } else if (KORB_ENV_P(prev)) {
+            id = VAL2ENV(prev)->id;
+            prev = VAL2ENV(prev)->prev;
+        } else break;
+    }
+    return NULL;
+}
 /* `super` — invoke `mid` starting from after def_class in self's MRO, keeping
  * self.  `entry_cell` is the frame's fs-2 cell: the running method's entry
  * (tagged korb_method*); its owner is the def_class whose MRO successor runs. */
@@ -9657,14 +9690,16 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
 {
     bool in_block = false;                        /* a block's self need not be the method's (instance_eval) */
     if (UNLIKELY(mid == c->vm->mid_dm_super)) {   /* `super` in a define_method body */
-        if (UNLIKELY(c->dm_entry == NULL))
+        const struct korb_method *const dm = c->dm_entry != NULL ? c->dm_entry
+                                           : frame_base != NULL ? korb_dm_entry_on_chain(c, self, frame_base) : NULL;
+        if (UNLIKELY(dm == NULL))
             return korb_raise(c, slots, KORB_E_NOMETHOD, line, "super called outside of method");
         /* An ALIAS of a define_method'd method carries the alias name in `mid`;
          * `super` must search for the name the body was DEFINED under (CRuby
          * uses the entry's original id), so use orig_mid.  A plain entry has
          * orig_mid == mid. */
-        mid = c->dm_entry->orig_mid ? c->dm_entry->orig_mid : c->dm_entry->mid;
-        entry_cell = (korb_value)((uintptr_t)c->dm_entry | 1u);
+        mid = dm->orig_mid ? dm->orig_mid : dm->mid;
+        entry_cell = (korb_value)((uintptr_t)dm | 1u);
         in_block = true;                              /* the body is a block: an instance_eval inside rebinds self */
     } else if (UNLIKELY(!(((uintptr_t)entry_cell & 7u) == KORB_FID_METHOD))) {
         in_block = true;

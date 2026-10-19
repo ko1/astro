@@ -5136,7 +5136,11 @@ build_const_set(struct kp_ctx *tc, uint32_t name_cid, NODE *val)
      * land on Object; the owner is the enclosing lexical class body.  Only the
      * block case is redirected — kp_lexical_class_owner returns false for a
      * `class << obj` body (self names that cref) and when no block intervenes. */
-    const bool anon = tc->frame->anon_class_body;
+    bool anon = false;
+    for (const struct kp_frame *f = tc->frame; f; f = f->prev) {
+        if (f->anon_class_body) { anon = true; break; }
+        if (f->class_name_sym || !f->block_body) break;
+    }
     uint32_t owner = anon ? 0 : tc->frame->class_name_sym;   /* an unnamed-cref body is named by self, never by name */
     if (owner == 0 && !anon) {
         uint32_t lex = 0;

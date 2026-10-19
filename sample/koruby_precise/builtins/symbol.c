@@ -229,6 +229,7 @@ static bool korb_valid_ivar_name(struct korb_vm *vm, uint32_t sym) {
 /* Resolve an ivar-name argument to a Symbol: Symbol/String direct, else via
  * #to_str; *ok is set false when it's none of those. */
 static RESULT korb_ivar_name_arg(CTX *c, korb_value *slots, korb_value name, korb_value *out_sym, bool *ok) {
+    if (KORB_STRING_P(name) && UNLIKELY(!korb_str_enc_valid(c->vm, VAL2STR(name), KORB_STR_ENC(name)))) return korb_raise_sym_enc(c, slots, name);
     if (korb_name_to_sym(c, name, out_sym)) { *ok = true; return RESULT_OK(KORB_NIL); }
     if (KORB_OBJECT_P(name) && korb_responds_to_coerce_p(c, slots, &name, korb_intern_lit(c->vm, "to_str", 6))) {
         slots[0] = name;
@@ -745,6 +746,7 @@ static RESULT korb_m_proc_binding(CTX *c, korb_value *slots, korb_ref self, korb
         const struct korb_method *mkm = KORB_CLASS_P(mklass) ? korb_class_find_method(mklass, p->sym_mid, NULL) : NULL;
         if (mkm == NULL) mkm = korb_method_lookup(c->vm, p->sym_mid);
         b->src_node = korb_method_srcloc_node(mkm);
+        if (mkm != NULL && KORB_CLASS_P(mkm->owner)) ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->cref, mkm->owner);
     }
     b->src_file = 0; b->src_line = 0;
     ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->env,  p->env);

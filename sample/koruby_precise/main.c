@@ -1648,7 +1648,7 @@ main(int argc, char *argv[])
     if (cli_fsl_given) OPTION.frozen_literals = cli_fsl;
 
     if (!eval_code && !script && i < argc) {
-        script = argv[i];
+        script = argv[i][0] ? argv[i] : "-";             /* `ruby ""` reads stdin (CRuby) */
         i++;
     }
     if (OPTION.kcode && OPTION.verbose_warn == 1)        /* CRuby's -K warning, under -w */

@@ -2910,6 +2910,7 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
         name = sr.value;
     }
+    if (KORB_STRING_P(name) && UNLIKELY(!korb_str_enc_valid(vm, VAL2STR(name), KORB_STR_ENC(name)))) return korb_raise_sym_enc(c, slots, name);
     /* copy the name bytes off the movable String/interned name; resolution below
      * does no allocation (read-only const-table scans). */
     char buf[512]; uint32_t len;
@@ -3124,6 +3125,7 @@ static RESULT korb_m_class_const_defined(CTX *c, korb_value *slots, korb_ref sel
             name = sr.value;
         } else return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, name));
     }
+    if (KORB_STRING_P(name) && UNLIKELY(!korb_str_enc_valid(vm, VAL2STR(name), KORB_STR_ENC(name)))) return korb_raise_sym_enc(c, slots, name);
     const bool inherit = (KORB_SLICE_LEN(a) < 2) || KORB_TRUTHY(KORB_SLICE_GET(a, 1));   /* coerce the inherit flag to a boolean (nil/false → no inherit) */
     if (SYMBOL_P(name)) {
         const uint32_t id = SYM2ID(name);
