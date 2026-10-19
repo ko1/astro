@@ -1873,6 +1873,11 @@ static RESULT korb_m_str_slice_bang(CTX *c, korb_value *slots, korb_ref self, ko
     RESULT sp = korb_str_target_span(c, slots, self, idx, len_v, &found, &bs, &be, false);
     if (UNLIKELY(sp.state != KORB_NORMAL)) return sp;
     if (!found) return RESULT_OK(KORB_NIL);
+    {   /* an index's #to_int may have shortened the string: the span meets the current text (CRuby) */
+        const uint32_t cur = VAL2STR(KORB_REF_GET(self))->len;
+        if (UNLIKELY(bs > cur)) return RESULT_OK(KORB_NIL);
+        if (UNLIKELY(be > cur)) be = cur;
+    }
     if (re_idx) CHECK(korb_re_lastmatch_detach(c, slots));   /* $~ keeps the pre-slice text */
     slots[0] = UNWRAP(korb_str_slice_new(c, slots, self, bs, be - bs));   /* removed part */
     if (KORB_STRING_P(KORB_SLICE_GET(a, 0))) KORB_STR_ENC_SET(slots[0], KORB_STR_ENC(KORB_SLICE_GET(a, 0)));   /* a copy of the argument (rb_str_aref) */

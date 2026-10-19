@@ -1778,6 +1778,7 @@ module RbConfig
     "_Decimal64" => 8,
     "_Decimal128" => 16,
     "__float80" => 16,
+    "rb_len_t" => 8,
   }.freeze
 
   LIMITS = {
