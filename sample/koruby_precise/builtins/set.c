@@ -1599,6 +1599,22 @@ static void korb_unname_nested(struct korb_vm *const vm, const korb_value mod, c
         korb_unname_nested(vm, v, depth + 1);
     }
 }
+/* set_temporary_name gives the nested modules a path again: ones reachable only through a constant of `mod`
+ * that a set_temporary_name(nil) (or an anonymous namespace) left nameless ("fake_name::N" in CRuby) */
+static void korb_rename_nested(CTX *c, const korb_value mod, const uint32_t depth)
+{
+    struct korb_vm *const vm = c->vm;
+    if (depth > 64) return;
+    for (uint32_t i = 0; i < vm->const_cnt; i++) {
+        const korb_value v = vm->const_vals[i];
+        if (vm->const_owners[i] != mod || !KORB_CLASS_P(v) || v == mod) continue;
+        KorbClass *const k = VAL2CLASS(v);
+        if (k->name_sym != 0 || k->temp_name_sym != 0) continue;
+        k->name_sym = vm->const_names[i];
+        ARO_STORE(c, k, (korb_value *)(uintptr_t)&k->enclosing, mod);
+        korb_rename_nested(c, v, depth + 1);
+    }
+}
 /* Module#set_temporary_name(name|nil) — assign/clear a temporary name on an
  * (anonymous) module; the name may not be a constant path (contain "::"). */
 static RESULT korb_m_module_set_temp_name(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -1626,7 +1642,9 @@ static RESULT korb_m_module_set_temp_name(CTX *c, korb_value *slots, korb_ref se
         }
         if (cpath) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "the temporary name must not be a constant path to avoid confusion");
     }
-    VAL2CLASS(sv)->temp_name_sym = korb_intern(c->vm, korb_str_ptr(s), s->len); KORB_NAMING_CHANGED(c->vm);
+    VAL2CLASS(sv)->temp_name_sym = korb_intern(c->vm, korb_str_ptr(s), s->len);
+    korb_rename_nested(c, sv, 0);
+    KORB_NAMING_CHANGED(c->vm);
     return RESULT_OK(sv);
 }
 /* Module#name → the class/module name (a frozen String), nil if anonymous. */
@@ -2552,7 +2570,7 @@ static RESULT korb_m_class_remove_method(CTX *c, korb_value *slots, korb_ref sel
             return korb_raise(c, slots, KORB_E_NAME, 0, "method '%s' not defined in %s", korb_sym_name(c->vm, mid), cnm);
         }
         c->vm->method_serial++;
-        if (UNLIKELY(c->vm->vis_clone_cnt != 0)) korb_vis_clones_resync(c->vm);   /* a clone of it falls back to the next one up */
+        if (UNLIKELY(c->vm->vis_clone_cnt != 0)) korb_vis_clones_resync(c->vm, mid);   /* a clone of it falls back to the next one up */
         slots[0] = KORB_REF_GET(self);         /* the hook is Ruby code: re-root the class */
         korb_check_basic_op_redef(c, slots[0], mid);   /* removing Hash#empty? is a redefinition too (CRuby warns) */
         korb_perf_warn_flush_link(c, slots + 1, a.p + KORB_FLINK_OFF);
@@ -3750,6 +3768,8 @@ static RESULT korb_m_mod_refine(CTX *c, korb_value *slots, korb_ref self, korb_s
                           korb_type_name(KORB_SLICE_GET(a, 0)));
     if (UNLIKELY(block == NULL))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no block given");
+    if (UNLIKELY(def_env == KORB_BLK_FWD || block == KORB_BLK_CPROC))   /* `refine(C, &pr)` */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "can't pass a Proc as a block to Module#refine");
 
     korb_ref oref = SLOTS_PUSH(slots, KORB_REF_GET(self));      /* the owner module M */
     korb_ref tref = SLOTS_PUSH(slots, KORB_SLICE_GET(a, 0));    /* the refined class/module */

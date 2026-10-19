@@ -4554,6 +4554,7 @@ static RESULT korb_m_data_with(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static void korb_fprint_inspect_d(CTX *c, korb_value *slots, FILE *fp, korb_value v, int depth);   /* fwd (defined far below) */
 static bool korb_fprint_class_qname(CTX *c, FILE *fp, korb_value cls);                         /* fwd */
 static bool korb_class_permanent_p(korb_value cls);                                            /* fwd */
+static void korb_fprint_class_desc(CTX *c, FILE *fp, korb_value cls);                          /* fwd */
 /* A local-variable or constant name (rb_is_local_id / rb_is_const_id): letters, digits, `_`, non-ASCII */
 static bool korb_plain_ident_p(const struct korb_vm *vm, const uint32_t id) {
     const unsigned char *const p = (const unsigned char *)korb_sym_name(vm, id);
@@ -6085,6 +6086,13 @@ korb_const_define_owned(CTX *c, uint32_t name_sym, korb_value val, korb_value ow
         if (KORB_CLASS_P(owner) && owner != objc && !cyclic)
             ARO_STORE(c, VAL2CLASS(val), (korb_value *)(uintptr_t)&VAL2CLASS(val)->enclosing, owner);
         else if (owner == objc) VAL2CLASS(val)->enclosing = KORB_NIL;   /* rooted at top level */
+        else if (cyclic) {   /* `m.const_set(:R, m)`: no permanent name, the path as a temporary one ("#<Module:0x…>::R") */
+            VAL2CLASS(val)->name_sym = 0;
+            char *pb = NULL; size_t pz = 0;
+            FILE *const ms = open_memstream(&pb, &pz);
+            if (ms) { korb_fprint_class_desc(c, ms, owner); fprintf(ms, "::%s", korb_sym_name(vm, name_sym)); fclose(ms); }
+            if (pb) { VAL2CLASS(val)->temp_name_sym = korb_intern(vm, pb, (uint32_t)pz); free(pb); }
+        }
        
         KORB_NAMING_CHANGED(c->vm);   /* the qualified name may have changed */
     }
@@ -7415,7 +7423,7 @@ korb_vis_clone_source(struct korb_vm *const vm, const korb_value holder, const u
 /* Every visibility clone re-reads its source (CRuby's ZSUPER entry resolves at the call): after a def,
  * remove_method, undef, include or prepend anywhere.  Cold: only once a clone exists. */
 static __attribute__((noinline, cold)) void
-korb_vis_clones_resync(struct korb_vm *const vm)
+korb_vis_clones_resync(struct korb_vm *const vm, const uint32_t only_mid)   /* only_mid: a def / removal of it (UINT32_MAX: all) */
 {
     const korb_value list = vm->vis_clone_holders;
     if (!KORB_ARRAY_P(list)) return;
@@ -7424,7 +7432,9 @@ korb_vis_clones_resync(struct korb_vm *const vm)
         const korb_value holder = korb_ary_ptr(VAL2ARY(list))[h];
         if (!KORB_CLASS_P(holder)) continue;
         KorbClass *const k = VAL2CLASS(holder);
-        for (uint32_t j = 0; j < k->method_cnt; j++) {
+        const int32_t one = only_mid != UINT32_MAX ? korb_mtab_slot(k, only_mid) : -1;
+        if (only_mid != UINT32_MAX && one < 0) continue;
+        for (uint32_t j = one >= 0 ? (uint32_t)one : 0; j < (one >= 0 ? (uint32_t)one + 1 : k->method_cnt); j++) {
             struct korb_method *const cm = k->methods[j];
             if (!cm->vis_clone) continue;
             const struct korb_method *const src = korb_vis_clone_source(vm, holder, cm->mid);
@@ -7504,7 +7514,7 @@ korb_fire_method_added(CTX *c, korb_value *slots, korb_value definee, uint32_t m
 {
     if (UNLIKELY(c->vm->vis_clone_cnt != 0) && KORB_CLASS_P(definee)) {
         korb_vis_clone_refresh(c->vm, definee, mid, 0);
-        korb_vis_clones_resync(c->vm);
+        korb_vis_clones_resync(c->vm, mid);
     }
     if (UNLIKELY(c->vm->perf_warn_mid != 0)) {          /* the warning may run a Ruby Warning.warn: definee can move */
         slots[0] = definee;
@@ -9074,7 +9084,7 @@ static RESULT
 korb_include_apply(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, korb_value mod, bool prepend)
 {
     const RESULT r = korb_include_apply_raw(c, slots, cref, dst, mod, prepend);
-    if (UNLIKELY(c->vm->vis_clone_cnt != 0) && r.state == KORB_NORMAL) korb_vis_clones_resync(c->vm);   /* a clone's source may be in mod now */
+    if (UNLIKELY(c->vm->vis_clone_cnt != 0) && r.state == KORB_NORMAL) korb_vis_clones_resync(c->vm, UINT32_MAX);   /* a clone's source may be in mod now */
     return r;
 }
 static RESULT

@@ -42,3 +42,8 @@ p D.new.c
 C.send(:remove_method, :c)
 p D.new.c
 p B.public_instance_methods(false).include?(:a), B.private_instance_methods(false).include?(:a)
+begin
+  Module.new { refine(String, &Proc.new {}) }
+rescue ArgumentError => e
+  p e.message
+end
