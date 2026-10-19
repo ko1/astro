@@ -6382,6 +6382,11 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
     if (UNLIKELY(!KORB_CLASS_P(klass)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "alias on a non-class");
     { RESULT fr = korb_check_def_frozen(c, slots, klass); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* alias in a frozen class → FrozenError */
+    if (UNLIKELY(newm == c->vm->mid_object_id || newm == c->vm->mid___id__ || newm == c->vm->mid___send__)) {
+        slots[0] = klass;                                /* the warning is Ruby (Warning.warn) */
+        korb_warn_serious_redef(c, slots + 1, slots[0], newm);
+        klass = slots[0];
+    }
     const struct korb_method *src = korb_class_find_method(klass, oldm, NULL);
     if (src == NULL) src = korb_method_lookup(c->vm, oldm);
     if (src == NULL && KORB_CLASS_P(klass) && VAL2CLASS(klass)->is_module) {
@@ -6528,7 +6533,7 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
         klass = KORB_REF_GET(self);                     /* to_str dispatch may have moved the class (self is rooted) */
     }
     slots[0] = klass;                                    /* root class across allocs */
-    korb_warn_serious(c, slots + 1, mid, false);         /* redefining __send__ / __id__ / object_id */
+    korb_warn_serious_redef(c, slots + 1, slots[0], mid);   /* redefining __send__ / __id__ / object_id */
     klass = slots[0];                                    /* re-read: the warning is Ruby (Warning.warn) */
     /* An explicit 2nd argument wins over a block (CRuby): `define_method(:x, pr) { }`
      * defines pr, not the block. */
@@ -7307,6 +7312,18 @@ korb_warn_serious(CTX *c, korb_value *slots, uint32_t mid, bool undefining)
     if (LIKELY(!ident && !(undefining && mid == vm->mid_initialize))) return;
     if (undefining) korb_warn(c, slots, "undefining '%s' may cause serious problems", korb_sym_name(vm, mid));
     if (ident)      korb_warn(c, slots, "redefining '%s' may cause serious problems", korb_sym_name(vm, mid));
+}
+
+/* korb_warn_serious for a definition on `klass` (rooted by the caller): only when it replaces one the
+ * class already has (CRuby's search_method) — a BasicObject subclass may define its own #object_id. */
+void
+korb_warn_serious_redef(CTX *c, korb_value *slots, korb_value klass, uint32_t mid)
+{
+    const struct korb_vm *const vm = c->vm;
+    if (LIKELY(mid != vm->mid___send__ && mid != vm->mid___id__ && mid != vm->mid_object_id)) return;
+    /* __send__ / __id__ are BasicObject's (the former has no table entry here); object_id is Kernel's */
+    if (mid == vm->mid_object_id && KORB_CLASS_P(klass) && korb_class_find_method(klass, mid, NULL) == NULL) return;
+    korb_warn_serious(c, slots, mid, false);
 }
 
 /* Install an undef tombstone for `mid` on `k` (owner `cls`). */

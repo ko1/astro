@@ -664,13 +664,19 @@ static RESULT korb_m_proc_eq(CTX *c, korb_value *slots, korb_ref self, korb_slic
                     x->sym_mid == y->sym_mid && x->is_lambda == y->is_lambda && same_set;
     return RESULT_OK(eq ? KORB_TRUE : KORB_FALSE);
 }
-/* Proc#hash agrees with #== (p.dup.hash == p.hash): only the block itself, since env / self are heap
- * objects a moving GC relocates and a hash must not change */
+/* Proc#hash agrees with #== (p.dup.hash == p.hash): the block and its env.  The env is a heap object a
+ * moving GC relocates, so it enters by its #object_id serial, not its address. */
 static RESULT korb_m_proc_hash(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)c; (void)slots; (void)a;
+    (void)slots; (void)a;
     const KorbProc *const p = VAL2PROC(KORB_REF_GET(self));
     uint64_t h = (uint64_t)(uintptr_t)p->iseq * 0x9e3779b97f4a7c15ULL;
     h ^= ((uint64_t)p->sym_mid << 1 | (uint64_t)p->is_lambda) * 0xff51afd7ed558ccdULL;
+    const korb_value e = p->env;
+    if (e != 0 && (e & 7u) == 0 && AROH_IS_GC_OBJECT(e)) {
+        korb_value id = korb_oid_find(c->vm, e);
+        if (id == KORB_NIL) id = korb_oid_assign(c->vm, e);   /* libc only, no GC */
+        h ^= (uint64_t)FIX2LONG(id) * 0xc2b2ae3d27d4eb4fULL;
+    } else if (e != 0) h ^= (uint64_t)e * 0xc2b2ae3d27d4eb4fULL;   /* a raw frame does not move */
     h ^= h >> 31;
     return RESULT_OK(LONG2FIX((korb_sword_t)(h >> 2)));
 }

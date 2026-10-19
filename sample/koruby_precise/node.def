@@ -1766,7 +1766,7 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
          * protected scope the enclosing class body was left in (CRuby) */
         const uint8_t saved_vis = VAL2CLASS(slots[0])->cur_visibility;
         if (nested) VAL2CLASS(slots[0])->cur_visibility = 0;
-        korb_warn_serious(c, slots + 1, mid, false);   /* redefining __send__ / __id__ / object_id */
+        korb_warn_serious_redef(c, slots + 1, slots[0], mid);   /* redefining __send__ / __id__ / object_id */
         korb_warn_method_redef_def(c, slots + 1, slots[0], mid, body);
         korb_class_def_method(c, slots[0], mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, locals_cnt, uses_block, (struct Node **)opt_defaults, kw_info, param_info, locals_info);
         if (UNLIKELY(sclass_cref & 2u)) korb_method_clear_def_cref(slots[0], mid);   /* inside a class body of an eval */
@@ -1820,7 +1820,7 @@ node_singleton_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *b
     slots[0] = sing;                                     /* park: the check formats the receiver */
     { RESULT fr = korb_check_def_frozen(c, slots + 1, slots[0]); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* `obj.singleton_class.freeze` */
     sing = slots[0];
-    korb_warn_serious(c, slots + 1, mid, false);
+    korb_warn_serious_redef(c, slots + 1, slots[0], mid);
     korb_warn_method_redef_def(c, slots + 1, slots[0], mid, body);
     sing = slots[0];
     {   /* `def obj.m` is public even inside obj's own `class << obj; private` body (CRuby) */

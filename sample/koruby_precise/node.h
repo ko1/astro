@@ -952,7 +952,8 @@ void korb_relocate_object_methods(CTX *c, korb_value *slots);
 RESULT korb_singleton_copy(CTX *c, korb_value *slots, korb_value dst, korb_value src_sing);
 RESULT korb_class_dup(CTX *c, korb_value *slots, korb_value src);
 void korb_warn(CTX *c, korb_value *slots, const char *fmt, ...);
-void korb_warn_serious(CTX *c, korb_value *slots, uint32_t mid, bool undefining);   /* __send__ / __id__ / object_id / initialize */
+void korb_warn_serious(CTX *c, korb_value *slots, uint32_t mid, bool undefining);
+void korb_warn_serious_redef(CTX *c, korb_value *slots, korb_value klass, uint32_t mid);   /* only over an existing one */   /* __send__ / __id__ / object_id / initialize */
 void korb_warn_ignore_verbose(CTX *c, korb_value *slots, const char *fmt, ...);   /* category warnings ($VERBOSE-independent) */
 void korb_warn_deprecated(CTX *c, korb_value *slots, const char *msg);   /* gated on Warning[:deprecated] */
 void korb_warn_at(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *fmt, ...);

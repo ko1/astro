@@ -1382,7 +1382,7 @@ static RESULT korb_m_class_attr_n(CTX *c, korb_value *slots, korb_ref self, korb
             return er;
         }
         char buf[256]; snprintf(buf, sizeof buf, "@%s", nm); uint32_t ivar = korb_intern(vm, buf, strlen(buf));
-        if (reader) { const uint32_t rid = korb_intern(vm, nm, strlen(nm)); KORB_ATTR_DEF(rid, 0); CHECK(korb_ary_push_val(c, slots + 2, res, ID2SYM(rid))); CHECK(korb_fire_method_added(c, slots + 2, slots[0], rid)); }
+        if (reader) { const uint32_t rid = korb_intern(vm, nm, strlen(nm)); korb_warn_serious_redef(c, slots + 2, slots[0], rid); KORB_ATTR_DEF(rid, 0); CHECK(korb_ary_push_val(c, slots + 2, res, ID2SYM(rid))); CHECK(korb_fire_method_added(c, slots + 2, slots[0], rid)); }
         if (writer) { snprintf(buf, sizeof buf, "%s=", nm); const uint32_t wid = korb_intern(vm, buf, strlen(buf)); KORB_ATTR_DEF(wid, 1); CHECK(korb_ary_push_val(c, slots + 2, res, ID2SYM(wid))); CHECK(korb_fire_method_added(c, slots + 2, slots[0], wid)); }
     }
     #undef KORB_ATTR_DEF
@@ -2508,6 +2508,8 @@ static RESULT korb_m_class_remove_method(CTX *c, korb_value *slots, korb_ref sel
         uint32_t mid;   /* Symbol/String, or #to_str-coercible — checked BEFORE frozen-ness (CRuby order) */
         { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, ai), &mid); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
         { RESULT fr = korb_check_def_frozen(c, slots, KORB_REF_GET(self)); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }
+        if (UNLIKELY(mid == c->vm->mid_object_id || mid == c->vm->mid___id__ || mid == c->vm->mid___send__ || mid == c->vm->mid_initialize))
+            korb_warn(c, slots, "removing '%s' may cause serious problems", korb_sym_name(c->vm, mid));   /* before the lookup (CRuby) */
         KorbClass *const k = VAL2CLASS(KORB_REF_GET(self));   /* re-read: the coercion may have GC-moved the class */
         bool found = false;
         for (uint32_t i = 0; i < k->method_cnt; i++)

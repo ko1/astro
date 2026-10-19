@@ -1305,6 +1305,8 @@ kp_bpt_visit(const pm_node_t *node, void *data)
         const pm_call_node_t *const cn = (const pm_call_node_t *)node;
         if (kp_cid_is(st->tc, cn->name, "binding") || kp_cid_is(st->tc, cn->name, "eval") ||
             kp_cid_is(st->tc, cn->name, "local_variables")) { st->ok = false; return false; }
+        if (kp_cid_is(st->tc, cn->name, "lambda") && cn->block &&
+            PM_NODE_TYPE_P(cn->block, PM_BLOCK_ARGUMENT_NODE)) { st->ok = false; return false; }   /* lambda(&b) must see a Proc, not the literal block */
         if (cn->block && PM_NODE_TYPE_P(cn->block, PM_BLOCK_ARGUMENT_NODE)) {
             const pm_node_t *const ex = ((const pm_block_argument_node_t *)cn->block)->expression;
             if (ex && PM_NODE_TYPE_P(ex, PM_LOCAL_VARIABLE_READ_NODE) &&
