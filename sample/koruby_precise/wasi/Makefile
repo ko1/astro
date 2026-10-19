@@ -72,7 +72,7 @@ $(BUILD)/obj/main.o: CPPFLAGS += -DKORUBY_PRELUDE_BLOB
 
 # korb_runtime.c #includes builtins/*.c; node.c #includes the generated
 # node_*.c and the runtime's astro_*.c.  List them so edits rebuild.
-$(BUILD)/obj/korb_runtime.o: $(wildcard $(SRC)/builtins/*.c) $(SRC)/korb_runtime.h
+$(BUILD)/obj/korb_runtime.o: $(wildcard $(SRC)/builtins/*.c) $(SRC)/korb_send.c $(SRC)/korb_runtime.h
 $(BUILD)/obj/node.o: $(wildcard $(SRC)/node_*.c) $(SRC)/node.h $(SRC)/node_head.h \
                      $(RUNTIME)/astro_node.c $(RUNTIME)/astro_code_store.c
 $(CORE_OBJS): $(SRC)/context.h Makefile
