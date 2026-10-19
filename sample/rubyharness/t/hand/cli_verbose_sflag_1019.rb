@@ -1,6 +1,16 @@
 # --verbose is Ruby's ($VERBOSE = true, no banner); -s sets $DEBUG too; an unknown --debug-* is an invalid option; a tty's ^D is not sticky
 require "rbconfig"; require "tmpdir"
-run = ->(*args, input: "") { IO.popen([RbConfig.ruby, *args], "r+", err: [:child, :out]) { |io| io.write(input); io.close_write; io.read.gsub(RbConfig.ruby, "RUBY").gsub(/^ruby \d.*$/, "BANNER") } }
+# a child that does not read its stdin may exit before the write: EPIPE then is timing, not a difference
+run = ->(*args, input: "") do
+  IO.popen([RbConfig.ruby, *args], "r+", err: [:child, :out]) do |io|
+    begin
+      io.write(input) unless input.empty?
+      io.close_write
+    rescue Errno::EPIPE, IOError
+    end
+    io.read.gsub(RbConfig.ruby, "RUBY").gsub(/^ruby \d.*$/, "BANNER")
+  end
+end
 puts run.("--verbose", "-e", "p $VERBOSE")
 puts run.("--verbose", input: "p [$VERBOSE, 1]")
 puts run.("-s", "-e", "p $foo, $bar_baz", "--", "-foo=1", "-bar-baz")
@@ -29,4 +39,12 @@ end
 Dir.mktmpdir do |d|
   File.write(File.join(d, "kreq.rb"), "p __ENCODING__\n")
   puts run.("-Ke", "-e", "require #{File.join(d, "kreq").inspect}; p __ENCODING__, eval('__ENCODING__')")
+end
+# the command line's -E / -K win over RUBYOPT's; Process.argv0 stays the script's name after $0 =
+ENV["RUBYOPT"] = "-Eus-ascii -KN"
+puts run.("-Eutf-8", "-KU", input: "p 'あ'")
+ENV.delete("RUBYOPT")
+Dir.mktmpdir do |d|
+  File.write(File.join(d, "test-script"), "$0 = 'hello world'; p File.basename(Process.argv0), $0")
+  puts run.(File.join(d, "test-script"))
 end

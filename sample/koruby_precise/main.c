@@ -1595,6 +1595,8 @@ main(int argc, char *argv[])
     char *rubyopt_buf = NULL;
     {
         const char *const ro = OPTION.no_rubyopt ? NULL : getenv("RUBYOPT");
+        /* the command line's -K / -E win over RUBYOPT's (applied after them here) */
+        const char *const cli_kcode = OPTION.kcode, *const cli_extenc = OPTION.extenc, *const cli_intenc = OPTION.intenc;
         if (ro && *ro) {
             rubyopt_buf = strdup(ro);
             if (!rubyopt_buf) abort();
@@ -1625,6 +1627,8 @@ main(int argc, char *argv[])
                 if (cli_verbose_warn != 0) OPTION.verbose_warn = before;   /* the cli switch wins */
             }
         }
+        if (cli_kcode) OPTION.kcode = cli_kcode;
+        if (cli_extenc) { OPTION.extenc = cli_extenc; OPTION.intenc = cli_intenc; }
     }
     if (cli_bt_given) { OPTION.backtrace_limit = cli_bt; OPTION.backtrace_limit_given = true; }
     if (cli_fsl_given) OPTION.frozen_literals = cli_fsl;

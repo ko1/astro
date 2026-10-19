@@ -558,7 +558,8 @@ module Process
     end
   end
 
-  def self.argv0 = (@__argv0 ||= $0.dup.freeze)   # the original name: setting $0 later does not change it
+  @__argv0 = $0.dup.freeze                        # the original name, taken before the script can set $0
+  def self.argv0 = @__argv0
 
   # Reap the child in the background; the thread's value is its Process::Status.
   # CRuby: the reaper is a Process::Waiter (a Thread) whose #pid reads the
