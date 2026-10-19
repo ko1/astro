@@ -521,6 +521,24 @@ static int korb_inspect_first_text(const struct korb_vm *const vm, korb_value v,
     }
     return -1;
 }
+/* An ivar name in Kernel#inspect's UTF-8 result: a name in another encoding is transcoded (CRuby shows `@う=6`). */
+static void korb_fput_name_u8(const struct korb_vm *const vm, FILE *const ms, const uint32_t id) {
+    const unsigned char *const p = (const unsigned char *)korb_sym_name(vm, id);
+    const uint32_t len = vm->sym_lens[id];
+    struct korb_tc from, to;
+    bool hi = false;
+    for (uint32_t i = 0; i < len && !hi; i++) hi = p[i] >= 0x80;
+    if (!hi || vm->sym_encs[id] < KORB_ENC_OTHER_MIN || !korb_tc_find(korb_enc_name_of(vm, vm->sym_encs[id]), &from) ||
+        from.kind == KTC_ISO2022JP || !korb_tc_find("UTF-8", &to)) { fwrite(p, 1, len, ms); return; }
+    for (uint32_t i = 0; i < len; ) {
+        uint32_t cp; unsigned char ob[8];
+        const uint32_t used = korb_tc_decode(&from, p + i, len - i, &cp);
+        const uint32_t wrote = used ? korb_tc_encode(&to, cp, ob) : 0;
+        if (wrote == 0) { fwrite(p + i, 1, len - i, ms); return; }
+        fwrite(ob, 1, wrote, ms);
+        i += used;
+    }
+}
 static RESULT korb_m_obj_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     /* Start clean: a formatter call that does NOT re-raise (korb_raise_frozen_at
@@ -606,7 +624,7 @@ static RESULT korb_m_obj_inspect(CTX *c, korb_value *slots, korb_ref self, korb_
             ((AroObjectHeader *)(uintptr_t)slots[0])->flags |= KORB_FL_JOIN_VISITING;
             for (uint32_t i = 0; i < n; i++) {
                 fputs(i == 0 ? " " : ", ", ms);
-                fputs(korb_sym_name(c->vm, syms[i]), ms); fputc('=', ms);
+                korb_fput_name_u8(c->vm, ms, syms[i]); fputc('=', ms);
                 /* slots[1] is re-read each step: the element dispatch below moves it */
                 korb_fprint_inspect_d(c, slots + 2, ms, korb_ary_ptr(VAL2ARY(slots[1]))[i], 1);
             }

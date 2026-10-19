@@ -166,7 +166,14 @@ koruby_apply_flag(const char *a, const char *next_arg,
             if (OPTION.wcat_cnt < sizeof OPTION.wcat / sizeof OPTION.wcat[0]) OPTION.wcat[OPTION.wcat_cnt++] = a + 3;
             return 1;
         }
-        if (strcmp(a, "-w") == 0 || strcmp(a, "-W") == 0 || strcmp(a, "-W2") == 0) OPTION.verbose_warn = 1;
+        if (strcmp(a, "-w") == 0 || strcmp(a, "-W") == 0 || strcmp(a, "-W2") == 0) {
+            OPTION.verbose_warn = 1;
+            /* a later -w turns back on what an earlier -W:no-deprecated turned off (CRuby applies them in order) */
+            if (OPTION.wcat_cnt != 0 && OPTION.wcat_cnt + 2 <= sizeof OPTION.wcat / sizeof OPTION.wcat[0]) {
+                OPTION.wcat[OPTION.wcat_cnt++] = "deprecated";
+                OPTION.wcat[OPTION.wcat_cnt++] = "experimental";
+            }
+        }
         else if (strcmp(a, "-W0") == 0) OPTION.verbose_warn = -1;
         else if (strcmp(a, "-W1") == 0) OPTION.verbose_warn = 2;       /* explicit default ($VERBOSE=false) */
         return 1;
@@ -1441,6 +1448,8 @@ main(int argc, char *argv[])
         for (int k = 0; k < argc; k++) { argv[k] = strdup(argv[k]); if (!argv[k]) abort(); }
     }
     if (argc > 0 && argv[0] != NULL) korb_progname = argv[0];
+    if (getenv("RUBY_FREE_AT_EXIT") && *getenv("RUBY_FREE_AT_EXIT"))   /* accepted and ignored, with CRuby's notice */
+        fprintf(stderr, "%s: warning: Free at exit is experimental and may be unstable\n", korb_progname);
     struct astro_build_config bcfg = ASTRO_BUILD_CONFIG_INIT;
     /* `-v` is Ruby's "print the version banner and be verbose" and `--verbose` Ruby's
      * "be verbose"; the ASTro framework's own diagnostics (--verbose to it) are asked for
@@ -1603,6 +1612,11 @@ main(int argc, char *argv[])
             char *save = NULL;
             for (char *tok = strtok_r(rubyopt_buf, " \t", &save); tok;
                  tok = strtok_r(NULL, " \t", &save)) {
+                if (tok[0] != '-') {                         /* `RUBYOPT=w`: the hyphen may be left off (kept: -I / -r hold it) */
+                    char *const d = malloc(strlen(tok) + 2);
+                    if (!d) abort();
+                    d[0] = '-'; strcpy(d + 1, tok); tok = d;
+                }
                 if (tok[0] != '-' || tok[1] == '\0') continue;   /* a lone "-" is no switch (CRuby skips it) */
                 /* RUBYOPT takes only the switches that decorate the run; anything
                  * that drives the program (or exits before it) is refused. */
