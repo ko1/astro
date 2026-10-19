@@ -5498,12 +5498,18 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
              * read the source as UTF-8 and may have forced that instead */
             const char *const en = korb_enc_name_of(tc->c->vm, tc->src_enc);
             const uint32_t pin = !strcmp(en, "EUC-JP") ? 64u : (!strcmp(en, "Windows-31J") || !strcmp(en, "Shift_JIS")) ? 256u : 0u;
-            bool hi = (derived & KORB_RE_U8FIX) != 0 || (flags & PM_REGULAR_EXPRESSION_FLAGS_UTF_8) != 0;
-            for (uint32_t i = 0; i < len && !hi; i++) hi = (unsigned char)bytes[i] >= 0x80;
+            const bool hi = (derived & KORB_RE_U8FIX) != 0 || (flags & PM_REGULAR_EXPRESSION_FLAGS_UTF_8) != 0 ||
+                            korb_re_literal_high(bytes, len);
             if (pin && hi && !korb_re_literal_uesc(bytes, len)) {
                 flags = (flags & ~(uint32_t)PM_REGULAR_EXPRESSION_FLAGS_UTF_8) | pin;
                 derived = korb_re_literal_derived(bytes, len, flags);
             }
+        }
+        if (UNLIKELY(tc->src_enc == KORB_ENC_BINARY) && !(flags & (PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT | PM_REGULAR_EXPRESSION_FLAGS_EUC_JP |
+                                                                   PM_REGULAR_EXPRESSION_FLAGS_WINDOWS_31J | PM_REGULAR_EXPRESSION_FLAGS_UTF_8)) &&
+            korb_re_literal_high(bytes, len) && !korb_re_literal_uesc(bytes, len)) {
+            flags |= PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT;   /* a binary file's high bytes pin the literal to binary (CRuby) */
+            derived = korb_re_literal_derived(bytes, len, flags);
         }
         return ALLOC_node_regexp(bytes, len, flags | derived);
       }
@@ -5868,7 +5874,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             src = build_dstr_enc(tc, in->parts.nodes, in->parts.size, KORB_ENC_UTF8);   /* EVAL'd at this node's own cursor */
             return ALLOC_node_regexp_once(flags, src);
         }
-        WITH_CHAIN(tc, kind_node_regexp_dyn.slot_count, (src = build_dstr_enc(tc, in->parts.nodes, in->parts.size, KORB_ENC_UTF8)));   /* the /u /e /s /n modifier decides, not the file */
+        /* the /u /e /s /n modifier decides, not the file; a US-ASCII file keeps its pieces' encoding for korb_dregx_src_enc */
+        const uint8_t base = tc->src_enc == KORB_ENC_USASCII && !(flags & (64u | 128u | 256u | 512u)) ? KORB_ENC_USASCII : KORB_ENC_UTF8;
+        WITH_CHAIN(tc, kind_node_regexp_dyn.slot_count, (src = build_dstr_enc(tc, in->parts.nodes, in->parts.size, base)));
         return ALLOC_node_regexp_dyn(flags, src);
       }
       case PM_EMBEDDED_STATEMENTS_NODE: {

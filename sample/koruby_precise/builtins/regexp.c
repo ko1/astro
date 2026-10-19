@@ -11,9 +11,6 @@
 static const char *korb_re_arg_type(korb_value v);   /* fwd (defined below) */
 static const char *korb_enc_idx_name(const struct korb_vm *vm, uint32_t idx);   /* fwd */
 
-/* Regexp::FIXEDENCODING passed to Regexp.new: no prism flag says "fixed to the
- * source's own encoding", so koruby carries it in a private bit. */
-#define KORB_RE_FIXENC 0x10000u
 
 /* The pattern's own encoding, for the match-time compatibility check.  Only the
  * cases the prelude's Regexp#encoding is sure about are reported; /e and /s name
@@ -227,6 +224,47 @@ static bool korb_re_mb_decode(const struct korb_vm *const vm, const uint32_t enc
     out->u8 = u8; out->back = back; out->len = w;
     return true;
 }
+/* Runs of `\xHH` in a pattern for an ASCII-compatible multi-byte encoding name
+ * that encoding's bytes; the engine sees UTF-8, so turn each complete character
+ * into its UTF-8 form (Onigmo reads them as one character). */
+static bool korb_re_mb_hex_escapes(const struct korb_vm *const vm, const uint32_t enc, korb_re_wide_buf *const restrict pw)
+{
+    const signed char (*const trans)[256] = korb_enc_trans_of(vm, enc);
+    if (trans == NULL || memmem(pw->u8, pw->len, "\\x", 2) == NULL) return true;
+    struct korb_tc tc;
+    const bool have_tc = korb_tc_find(korb_enc_name_of(vm, enc), &tc) && tc.kind == KTC_MB;
+    const char *const src = pw->u8;
+    const uint32_t n = pw->len;
+    char *const out = malloc((size_t)n + 1);
+    if (out == NULL) return false;
+    uint32_t w = 0, i = 0;
+    while (i < n) {
+        if (src[i] != '\\' || i + 1 >= n) { out[w++] = src[i++]; continue; }
+        if (src[i + 1] != 'x') { out[w++] = src[i++]; out[w++] = src[i++]; continue; }
+        unsigned char b[64]; uint32_t pos[65], nb = 0, j = i;
+        while (nb < 64 && j + 3 < n && src[j] == '\\' && src[j + 1] == 'x' && isxdigit((unsigned char)src[j + 2]) && isxdigit((unsigned char)src[j + 3])) {
+            const char h[3] = { src[j + 2], src[j + 3], 0 };
+            pos[nb] = j; b[nb++] = (unsigned char)strtoul(h, NULL, 16); j += 4;
+        }
+        pos[nb] = j;
+        if (nb == 0) { out[w++] = src[i++]; out[w++] = src[i++]; continue; }
+        uint32_t k = 0;
+        while (k < nb) {
+            const int32_t l = b[k] < 0x80 ? 1 : korb_enc_trans_len(trans, b, k, nb);
+            uint32_t cp;
+            if (l > 1 && have_tc && korb_tc_decode(&tc, b + k, (size_t)l, &cp) == (uint32_t)l && cp >= 0x80) {
+                char u[4];
+                const uint32_t ul = korb_re_u8_put(u, cp);
+                if (ul <= pos[k + l] - pos[k]) { memcpy(out + w, u, ul); w += ul; k += (uint32_t)l; continue; }
+            }
+            memcpy(out + w, src + pos[k], pos[k + 1] - pos[k]); w += pos[k + 1] - pos[k]; k++;
+        }
+        i = j;
+    }
+    free(pw->u8);
+    pw->u8 = out; pw->len = w;
+    return true;
+}
 /* The code unit (2/4) when `re` is a UTF-16/32 pattern and `senc` is its own
  * encoding; 1 for an ASCII-compatible multi-byte `senc` with a pattern in it or
  * ASCII-only; else 0. */
@@ -299,6 +337,7 @@ korb_re_exec_wide(struct korb_vm *const vm, const korb_re_exec_fn_t fn, const ko
         memcpy(pw.u8, korb_str_ptr(pat), pat->len);
     } else if (!(unit == 1 ? korb_re_mb_decode(vm, senc, (const unsigned char *)korb_str_ptr(pat), pat->len, false, &pw)
                            : korb_re_wide_decode((const unsigned char *)korb_str_ptr(pat), pat->len, unit, be, false, &pw))) return -4;
+    if (unit == 1 && !korb_re_mb_hex_escapes(vm, senc, &pw)) { free(pw.u8); return -4; }
     const korb_re_wide_buf *const sw = korb_re_wide_subject(vm, sb, slen, senc, unit, be);
     if (sw == NULL) { free(pw.u8); return -3; }
     uint32_t lo = 0, hi = sw->len;                       /* first UTF-8 offset whose character starts at/after startb */

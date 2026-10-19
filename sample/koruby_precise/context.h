@@ -1046,6 +1046,9 @@ static inline bool korb_eq_send_p_(bool redef, korb_value a, korb_value b) {
  * valid empty String so nothing dereferences nil; the bit is what makes Regexp
  * methods refuse it, and it is invisible to #options. */
 #define KORB_RE_UNINIT     0x20000u
+/* Regexp::FIXEDENCODING passed to Regexp.new: no prism flag says "fixed to the
+ * source's own encoding", so koruby carries it in a private bit. */
+#define KORB_RE_FIXENC     0x10000u
 /* Derived from the source on first need (U8CHK = computed): CRuby fixes the pattern
  * to UTF-8 (\u >= 0x80, \p, a non-ASCII UTF-8 source), so a single-byte subject
  * must not switch it to byte mode.  Neither is part of the Regexp's identity. */

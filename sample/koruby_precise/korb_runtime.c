@@ -3342,9 +3342,15 @@ korb_block_home_method(const struct korb_vm *const vm, const korb_value *const b
  * from "\xc1" in an `# encoding: ASCII` file) makes the whole pattern binary (CRuby),
  * not an invalid UTF-8 string. */
 static bool korb_str_enc_valid(const struct korb_vm *vm, const KorbString *s, uint32_t enc);   /* fwd (builtins/string.c) */
-void korb_dregx_src_enc(struct korb_vm *vm, korb_value src) {
-    if (KORB_STRING_P(src) && KORB_STR_ENC(src) == KORB_ENC_UTF8 && !korb_str_enc_valid(vm, VAL2STR(src), KORB_ENC_UTF8))
+uint32_t korb_dregx_src_enc(struct korb_vm *vm, korb_value src, const uint32_t flags) {
+    if (!KORB_STRING_P(src)) return flags;
+    if (KORB_STR_ENC(src) == KORB_ENC_UTF8 && !korb_str_enc_valid(vm, VAL2STR(src), KORB_ENC_UTF8))
         KORB_STR_ENC_SET(src, KORB_ENC_BINARY);
+    else if ((flags & 512u) && KORB_STR_ENC(src) != KORB_ENC_UTF8 && korb_str_ascii_only_p(vm, src))
+        KORB_STR_ENC_SET(src, KORB_ENC_UTF8);         /* /u: a forced-binary escape piece is still UTF-8 text */
+    if ((flags & (64u | 128u | 256u | 512u)) || !korb_re_literal_high(korb_str_ptr(VAL2STR(src)), VAL2STR(src)->len)) return flags;
+    if (KORB_STR_ENC(src) == KORB_ENC_USASCII) KORB_STR_ENC_SET(src, KORB_ENC_BINARY);   /* CRuby: a high escape makes it binary */
+    return flags | KORB_RE_FIXENC;                    /* and pins the pattern to that encoding */
 }
 /* The base of the live frame a block at `base` was written in (its home method,
  * or the file's top level); NULL when that frame has returned or cannot be told. */
@@ -4782,6 +4788,22 @@ static bool korb_re_src_u8fix(const struct korb_vm *const vm, const korb_value s
 /* a \u escape past ASCII (pins a literal to UTF-8 whatever the file's encoding) */
 bool korb_re_literal_uesc(const char *const bytes, const uint32_t len) {
     return korb_re_bytes_u8fix((const unsigned char *)bytes, len, KORB_ENC_BINARY);
+}
+/* a raw byte or a `\xHH` / octal escape above 0x7F (pins a literal to an MB or binary source's encoding) */
+bool korb_re_literal_high(const char *const bytes, const uint32_t len) {
+    const unsigned char *const p = (const unsigned char *)bytes;
+    for (uint32_t i = 0; i < len; i++) {
+        if (p[i] >= 0x80) return true;
+        if (p[i] != '\\' || i + 1 >= len) continue;
+        const unsigned char e = p[++i];
+        if (e == 'x' && i + 1 < len && isxdigit(p[i + 1])) {
+            const bool two = i + 2 < len && isxdigit(p[i + 2]);
+            if (two && (p[i + 1] >= '8')) return true;
+        } else if (e >= '2' && e <= '3' && i + 2 < len && p[i + 1] >= '0' && p[i + 1] <= '7' && p[i + 2] >= '0' && p[i + 2] <= '7') {
+            return true;
+        }
+    }
+    return false;
 }
 /* A literal's derived bits are baked into its node, so its (per-evaluation) Regexp skips the scan. */
 uint32_t korb_re_literal_derived(const char *const bytes, const uint32_t len, const uint32_t flags) {

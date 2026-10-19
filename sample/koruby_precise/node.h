@@ -825,6 +825,7 @@ const char *korb_re_literal_error(CTX *c, const char *pat, uint32_t len, uint32_
 const char *korb_re_literal_warning(CTX *c);   /* the accepted literal's compile warning, or NULL */
 uint32_t korb_re_literal_derived(const char *bytes, uint32_t len, uint32_t flags);
 bool korb_re_literal_uesc(const char *bytes, uint32_t len);
+bool korb_re_literal_high(const char *bytes, uint32_t len);
 korb_value korb_exc_ivar_get_pub(korb_value exc, korb_value name_sym);   /* an Exception's side-hash ivar */
 void korb_const_set_deprecated(CTX *c, korb_value owner, uint32_t sym);
 bool korb_const_deprecated_p(const struct korb_vm *vm, korb_value owner, uint32_t sym);
@@ -1311,7 +1312,7 @@ static inline void korb_bref_push(CTX *c, korb_value v, const korb_value *const 
     c->bref_saved[c->bref_n++] = v;
 }
 const korb_value *korb_block_home_base(const struct korb_vm *vm, const korb_value *base);   /* korb_runtime.c */
-void korb_dregx_src_enc(struct korb_vm *vm, korb_value src);   /* korb_runtime.c */
+uint32_t korb_dregx_src_enc(struct korb_vm *vm, korb_value src, uint32_t flags);   /* korb_runtime.c */
 static inline korb_value korb_bref_pop(CTX *c) {
     return LIKELY(c->bref_n != 0) ? c->bref_saved[--c->bref_n] : KORB_NIL;
 }

@@ -155,10 +155,10 @@ NODE_DEF
 node_regexp_dyn(CTX *c, NODE *n, korb_value *slots, uint32_t flags, korb_value src@child)
 {
     (void)n;
-    korb_dregx_src_enc(c->vm, src);
+    const uint32_t fl = korb_dregx_src_enc(c->vm, src, flags);
     slots[0] = src;
-    CHECK(korb_re_validate_pub(c, slots + 1, slots[0], flags));
-    return korb_regexp_new(c, slots + 1, slots[0], flags);
+    CHECK(korb_re_validate_pub(c, slots + 1, slots[0], fl));
+    return korb_regexp_new(c, slots + 1, slots[0], fl);
 }
 
 // `/...#{ }.../o` — interpolated and compiled on the first run only; later runs
@@ -169,8 +169,7 @@ node_regexp_once(CTX *c, NODE *n, korb_value *slots, uint32_t flags, NODE *src)
     const korb_value hit = korb_once_get(c->vm, n);
     if (hit) return RESULT_OK(hit);
     slots[0] = UNWRAP(EVAL_ARG(c, src));
-    korb_dregx_src_enc(c->vm, slots[0]);
-    const korb_value re = UNWRAP(korb_regexp_new(c, slots + 1, slots[0], flags));
+    const korb_value re = UNWRAP(korb_regexp_new(c, slots + 1, slots[0], korb_dregx_src_enc(c->vm, slots[0], flags)));
     const korb_value again = korb_once_get(c->vm, n);      /* the interpolation itself may have run this node */
     if (again) return RESULT_OK(again);
     korb_once_set(c->vm, n, re);
