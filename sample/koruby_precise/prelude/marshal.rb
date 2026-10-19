@@ -173,6 +173,13 @@ module Marshal
         _dump_umarshal(o, out, st)
       elsif _responds?(o, :_dump, true)
         _dump_udump(o, out, st)
+      elsif Time === o                                 # a T_DATA in CRuby: only _dump_data can dump it ('d')
+        raise TypeError, "no _dump_data is defined for class #{o.class}" unless _responds?(o, :_dump_data, true)
+        name = _class_name(o.class)
+        raise TypeError, "can't dump anonymous class #{o.class}" if name.nil?
+        v = o.__send__(:_dump_data)
+        out << "d"; _symdump(name.to_sym, out, st)
+        _dump(v, out, st)
       elsif Exception === o
         _dump_exception(o, out, st)
       else
@@ -782,7 +789,7 @@ module Marshal
 
   # 'd' rebuilds an object that wraps native state (CRuby's T_DATA).  koruby has
   # no such type tag, so the classes that qualify are named here.
-  DATA_CLASSES = [Dir].freeze
+  DATA_CLASSES = [Dir, Time].freeze
 
   # Object#freeze itself, so a user-defined #freeze is not called (CRuby freezes
   # internally).
@@ -818,7 +825,9 @@ module Marshal
   # retag a Symbol.  The symbol table entry it already took is rewritten too, so
   # later ';' links resolve to the same Symbol.
   def self.__resym(st, sym, enc)
-    re = (sym.to_s.dup.force_encoding(enc).to_sym rescue sym)
+    s = sym.to_s.dup.force_encoding(enc)
+    raise ArgumentError, "invalid byte sequence in #{s.encoding}: #{s.inspect}" unless s.valid_encoding?   # r_symreal
+    re = (s.to_sym rescue sym)
     i = st[:syms].rindex(sym)
     st[:syms][i] = re if i
     re
@@ -868,6 +877,7 @@ module Marshal
     when 0x69 then _rlong(st)                            # 'i' Fixnum
     when 0x40                                            # '@' object link
       li = _rlong(st)
+      raise ArgumentError, "dump format error (unlinked)" unless li >= 0 && li < st[:objs].size
       v = st[:objs][li]
       # A link to a finished object is a normal value (it freezes and fires the
       # proc again); one to an unfinished object, or to a _load result, is not.
@@ -1025,6 +1035,9 @@ module Marshal
       st[:reuse] = idx
       st[:cbi] = true if cls == Hash && [0x7b, 0x7d].include?(st[:s].getbyte(st[:i]))
       inner = _read(st)
+      if inner.is_a?(Struct) && cls.is_a?(Class) && cls <= Struct && inner.size != cls.members.size
+        raise TypeError, "struct #{cls.name} not compatible (struct size differs)"
+      end
       _uclass_check(cls, inner)
       obj = _reclass(cls, inner)
       st[:objs][idx] = obj
