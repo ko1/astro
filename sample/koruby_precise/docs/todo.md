@@ -54,12 +54,11 @@
   close_write / 半分だけ閉じる挙動まで揃えるなら KorbIORep に書き込み用の fd を持たせる。
 - `1.step(10, {by: "1"})`（波括弧の Hash を位置引数で渡す）を koruby はキーワードとして読む。default_internal が US-ASCII のときの
   Symbol#inspect（`:"\u3042"`）も未対応（test_numeric）。
-- test/ruby の assert_no_memory_leak 30 件（test_hash 7・test_string 5・test_eval / test_method / test_class / test_struct / test_module ほか）は
-  どれも RSS が約 19 MB → 52 MB で、比 2.0 の上限を超える。漏れではなく copy GC（runtime/precise_gc/gc_copy.c）の性質:
-  しきい値が最低 16 MiB（GC_THRESHOLD_MIN）で、2 つの半空間を交互に使い、GC 後に古い側を OS に返さないので両方が常駐する
-  （220 万回の小さな割り当てで GC 10 回・RSS +33 MB、CRuby は GC 72 回・+2 MB）。直すなら GC 後に古い半空間を
-  MADV_DONTNEED するか、しきい値を小さく始めて伸ばす。どちらもページフォールトとゼロ埋めの費用が GC ごとに乗り、全サンプル共通の
-  runtime なので、optcarrot / railsbench で費用を測ってから決める（2026-10-19 調査、未計測）。
+- test/ruby の assert_no_memory_leak: copy GC の発動しきい値の下限を 16 MiB → 4 MiB にして（Makefile の -DGC_THRESHOLD_MIN、
+  2026-10-19、trials/2026-10-19-koruby-gc-threshold-min）、半空間 2 つの常駐で比 2.0 を超えていた分は通るようになった。
+  残りは本当に伸びるもの: eval を 10 万回まわすと 19 → 100 MB（eval したコードのノードが残る。test_eval の
+  test_syntax_error_no_memory_leak、test_method の test_kwarg_eval_memory_leak）、test_string の start_with の timeout
+  （捕獲グループ数の上限で子が落ちる）、test_module の refine + using（下の項目）。
 - ARGF: dup した ARGF とのストリーム共有、rewind / `$.=` と lineno の相互作用、ARGF への puts / print（inplace）。
 - Rational: `Rational(2, "1e-99999999999999999999")` は CRuby では文字列側が Float 0.0 になり `2 / 0.0` で Infinity（koruby は ZeroDivisionError）。
   指数が 2^28〜2^32 の `Rational("1e300000000")` は koruby が Integer#** と同じ上限で "exponent is too large"（CRuby は計算する、数秒〜数分）。

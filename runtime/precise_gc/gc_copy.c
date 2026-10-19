@@ -93,7 +93,9 @@ fwd_overlay_set(AroObjectHeader *h, void *new_payload)
 
 /* Adaptive GC trigger.  Match the mark / immix policy: trigger at
  * `bytes_since_gc > gc_threshold`, gc_threshold = max(16 MiB, 2 × live_post_cheney). */
+#ifndef GC_THRESHOLD_MIN             /* koruby_precise builds with 4 MiB (its Makefile) */
 #define GC_THRESHOLD_MIN     (16u * 1024u * 1024u)
+#endif
 #define GC_THRESHOLD_FACTOR  2
 
 /* Large-object threshold.  Payloads >= this go to a separately-malloc'd
@@ -166,6 +168,8 @@ typedef struct ASTroGC {
     /* Adaptive trigger state */
     size_t bytes_since_gc;
     size_t gc_threshold;
+    size_t threshold_min;       /* GC_THRESHOLD_MIN, or ASTRO_GC_THRESHOLD_MIN (bytes) */
+    int    release_from;        /* ASTRO_GC_RELEASE_FROM: MADV_DONTNEED the retired semispace after each GC */
 
     /* Reserved region size — stress mode uses a much smaller region. */
     size_t region_bytes;
@@ -236,7 +240,11 @@ aro_gc_init(CTX *c)
     ASTroGC *gc = (ASTroGC *)calloc(1, sizeof(ASTroGC));
     if (!gc) { perror("calloc ASTroGC"); abort(); }
     gc->ctx = c;
-    gc->gc_threshold = GC_THRESHOLD_MIN;
+    gc->threshold_min = GC_THRESHOLD_MIN;
+    {   const char *const tm = getenv("ASTRO_GC_THRESHOLD_MIN");
+        if (tm != NULL && strtoull(tm, NULL, 10) > 0) gc->threshold_min = (size_t)strtoull(tm, NULL, 10); }
+    gc->gc_threshold = gc->threshold_min;
+    gc->release_from = getenv("ASTRO_GC_RELEASE_FROM") != NULL;
     c->astro_gc = gc;             /* CTX → ASTroGC を bind */
     /* ASTRO_GC_* is the canonical name; BARUBY_GC_* kept as a fallback
      * (shared runtime — other precise samples still use the old name). */
@@ -948,7 +956,10 @@ gc_collect_internal(CTX *c)
             perror("gc_collect: madvise retire"); abort();
         }
     }
-    (void)from_top_pre;
+    else if (gc->release_from && from_top_pre > from_base) {   /* hand the dead semispace's pages back (RSS = one space) */
+        const size_t pg = 4096, n = ((size_t)(from_top_pre - from_base) + pg - 1) & ~(pg - 1);
+        (void)madvise(from_base, n, MADV_DONTNEED);
+    }
 
     gc->bytes_since_gc = 0;
     /* stress keeps threshold at 0 → force GC every alloc.  Non-stress
@@ -956,7 +967,7 @@ gc_collect_internal(CTX *c)
     if (!ARO_GC_COMMON(c)->stress) {
         size_t live = ARO_GC_COMMON(c)->stats.heap_bytes;
         size_t next = live * GC_THRESHOLD_FACTOR;
-        gc->gc_threshold = next < GC_THRESHOLD_MIN ? GC_THRESHOLD_MIN : next;
+        gc->gc_threshold = next < gc->threshold_min ? gc->threshold_min : next;
     }
 
     ARO_GC_COMMON(c)->stats.gc_count++;
