@@ -692,6 +692,12 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
                 if (ir.state == KORB_NORMAL) slots[1] = ir.value;
                 v = slots[1];
             }
+            {   /* an "r+" popen is one fd for two directions: CRuby refuses it on either side */
+                const KorbIORep *const kr = KORB_OBJECT_P(k) && !KORB_STRING_P(k) && !KORB_ARRAY_P(k) ? korb_io_rep(c, k) : NULL;
+                const KorbIORep *const vr = KORB_OBJECT_P(v) && !KORB_STRING_P(v) && !KORB_ARRAY_P(v) ? korb_io_rep(c, v) : NULL;
+                if (UNLIKELY((kr && kr->popen_duplex) || (vr && vr->popen_duplex)))
+                    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "duplex IO redirection");
+            }
             /* [:out, :err] => target sets up each listed descriptor */
             if (KORB_ARRAY_P(k)) {
                 const KorbArray *const ka = VAL2ARY(k);
@@ -1592,9 +1598,12 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
     pid_t pid;
     if (dash) {
         korb_io_flush_std(c->vm);   /* the child would otherwise re-emit our buffer */
-        pid = fork();
-        if (pid == 0) {                                  /* child: nil back, pipe as its std stream */
-            korb_fork_child_threads(c->vm);
+        slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Process", 7));   /* through Process._fork: a hook sees it (Feature #17795) */
+        const RESULT fr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "_fork", 5), 0, 0);
+        if (UNLIKELY(fr.state != KORB_NORMAL)) { close(fds[0]); close(fds[1]); return fr; }
+        if (UNLIKELY(!FIXNUM_P(fr.value))) { close(fds[0]); close(fds[1]); return korb_raise_no_int(c, slots, fr.value); }
+        pid = (pid_t)FIX2LONG(fr.value);
+        if (pid == 0) {                                  /* child: nil back, pipe as its std stream (_fork reset the threads) */
             const int keep = duplex ? fds[1] : fds[reading ? 1 : 0];
             const int drop = duplex ? fds[0] : fds[reading ? 0 : 1];
             if (duplex) { (void)dup2(keep, 0); (void)dup2(keep, 1); }
@@ -2153,7 +2162,7 @@ static RESULT korb_m_process_setgroups(CTX *c, korb_value *slots, korb_ref self,
     const korb_value av = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_ARRAY_P(av))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Array");
     const KorbArray *const ar = VAL2ARY(av);
-    if (UNLIKELY(ar->len > NGROUPS_MAX)) return korb_raise_errno(c, slots, EINVAL, "setgroups", "");
+    if (UNLIKELY(ar->len > NGROUPS_MAX)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "too many groups, %d max", (int)NGROUPS_MAX);
     gid_t buf[NGROUPS_MAX];
     for (uint32_t i = 0; i < ar->len; i++) {
         const korb_value g = korb_ary_ptr(ar)[i];
@@ -2167,6 +2176,9 @@ static RESULT korb_m_process_setgroups(CTX *c, korb_value *slots, korb_ref self,
 /* Process.initgroups(user, gid) — initgroups(3), then report the new list. */
 static RESULT korb_m_process_initgroups(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     char user[256];
+    if (KORB_STRING_P(KORB_SLICE_GET(a, 0)) &&
+        memchr(korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0))), 0, VAL2STR(KORB_SLICE_GET(a, 0))->len) != NULL)
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string contains null byte");   /* StringValueCStr */
     if (!korb_cstr_arg(KORB_SLICE_GET(a, 0), user, sizeof user))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
     const korb_value g = KORB_SLICE_GET(a, 1);

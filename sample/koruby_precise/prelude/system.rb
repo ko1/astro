@@ -23,11 +23,10 @@ end
 ThreadGroup::Default = ThreadGroup.new
 
 class Thread
-  # koruby は runnable が居なくなったら fatal で落ちる (deadlock 検出は常時)。
-  # この flag は CRuby 互換の getter/setter だけで、検出の有無は変えられない。
+  # true にすると runnable が居なくなっても fatal にせず、シグナル（trap）を待ち続ける（CRuby と同じ）。
   @__ignore_deadlock = false
   def self.ignore_deadlock; @__ignore_deadlock; end
-  def self.ignore_deadlock=(v); @__ignore_deadlock = v; end
+  def self.ignore_deadlock=(v); __ignore_deadlock_set(v); @__ignore_deadlock = v; end
   def self.exclusive; yield; end
   def self.exit; current.kill; end        # 明示定義 (無いと explicit-recv quirk で Kernel#exit に落ちる)
   def self.kill(th)
@@ -137,6 +136,12 @@ class Queue
   end
   def push(x)
     __q_ready
+    if __in_trap?                  # a trap may have interrupted a holder of the mutex: green threads, so no lock is needed
+      raise ClosedQueueError, "queue closed" if @__closed
+      @__items << x
+      @__cond.signal
+      return self
+    end
     @__mutex.synchronize do
       raise ClosedQueueError, "queue closed" if @__closed
       @__items << x

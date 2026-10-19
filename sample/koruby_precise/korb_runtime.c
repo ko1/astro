@@ -20057,6 +20057,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_THREAD, "inspect", korb_m_thread_to_s, 0);
     korb_def_cmethod(c, KORB_C_MUTEX, "lock", korb_m_mutex_lock, 0);
     korb_class_def_cfn(c, korb_builtin_class_obj(c->vm, KORB_C_OBJECT), "__trap_ctx", korb_m_trap_ctx, 1);
+    korb_class_def_cfn(c, korb_builtin_class_obj(c->vm, KORB_C_OBJECT), "__in_trap?", korb_m_in_trap_p, 0);
     korb_def_cmethod(c, KORB_C_MUTEX, "unlock", korb_m_mutex_unlock, 0);
     korb_def_cmethod(c, KORB_C_MUTEX, "try_lock", korb_m_mutex_try_lock, 0);
     korb_def_cmethod(c, KORB_C_MUTEX, "locked?", korb_m_mutex_locked_p, 0);
@@ -20068,6 +20069,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_CONDVAR, "broadcast", korb_m_condvar_broadcast, 0);
     korb_def_cmethod(c, KORB_C_CONDVAR, "__num_waiting", korb_m_condvar_num_waiting, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "current", korb_m_thread_s_current, 0);
+    korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "__ignore_deadlock_set", korb_m_thread_s_ignore_deadlock_set, 1);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "main", korb_m_thread_s_main, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "pass", korb_m_thread_s_pass, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "list", korb_m_thread_s_list, 0);

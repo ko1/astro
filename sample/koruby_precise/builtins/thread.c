@@ -499,6 +499,7 @@ korb_thread_deadlock(CTX *c, korb_value *slots)
 static bool
 korb_blop_deadlocked(struct korb_vm *const vm)
 {
+    if (vm->ignore_deadlock) return false;
     korb_signal_park_pending(vm);            /* a trapped signal still pending in the kernel counts too */
     if (vm->sig_caught != 0) return false;   /* a signal is on its way to the main thread */
     for (const struct korb_blop *b = vm->blop_pending; b; b = b->bl_next)
@@ -506,6 +507,11 @@ korb_blop_deadlocked(struct korb_vm *const vm)
     return true;
 }
 
+static RESULT korb_m_thread_s_ignore_deadlock_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)slots; (void)self;
+    c->vm->ignore_deadlock = KORB_TRUTHY(KORB_SLICE_GET(a, 0));
+    return RESULT_OK(KORB_SLICE_GET(a, 0));
+}
 /* 現 thread から離れる。呼び出し側が cur->state を設定済みであること
  * (Thread.pass: READY + runq_push 済 / #join: PENDED + joiners 登録済)。
  * `slots` = 生きた cursor (suspend 中の GC scan top)。
@@ -1804,6 +1810,14 @@ korb_mutex_unlock_core(CTX *c, korb_value *slots, korb_ref self)
     return RESULT_OK(KORB_REF_GET(self));
 }
 
+/* __in_trap? — inside a trap handler (Queue#push skips its mutex there, as CRuby's C Queue may be pushed to) */
+static RESULT
+korb_m_in_trap_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
+{
+    (void)slots; (void)self; (void)a;
+    korb_thread_boot(c);
+    return RESULT_OK(c->vm->cur_thread->in_trap > 0 ? KORB_TRUE : KORB_FALSE);
+}
 /* __trap_ctx(bool) — Signal.__deliver brackets a trap handler with it */
 static RESULT
 korb_m_trap_ctx(CTX *c, korb_value *slots, korb_ref self, korb_slice a)

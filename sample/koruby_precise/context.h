@@ -1530,6 +1530,7 @@ struct korb_vm {
     int64_t blop_next_poll_ns;         /* earliest next non-blocking pump while others are runnable */
     uint32_t block_tick;               /* block returns since the last preemption check (korb_block_preempt) */
     uint8_t sched_busy;                /* runq_head || blop_npending: one load for the preemption guards */
+    uint8_t ignore_deadlock;           /* Thread.ignore_deadlock = true: no `fatal`, the pump waits (for a signal) */
     uint64_t slice_start_ns;           /* when the running thread was switched in: preemption waits out a quantum */
     uint32_t tl_gv_sym[3];             /* $_ / $? / $~ — swapped per thread at a switch */
     int sigfd;                         /* signalfd(2): pending-signal readiness for the pump. -1 = not armed */
