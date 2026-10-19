@@ -24,3 +24,17 @@ IO.pipe do |r, w|
   w << "\xa4\xa2\xa4\xa4\n"; w.close
   p r.gets, r.gets
 end
+# invalid: / undef: :replace on a converting read; gets(limit) does not split a character; File.read's encoding: "BOM|..."
+Dir.mktmpdir do |d|
+  path = File.join(d, "t")
+  File.binwrite(path, "a\x80b")
+  p File.open(path, "r:utf-8:euc-jp", invalid: :replace, &:read), File.open(path, "r:utf-8:euc-jp", invalid: :replace, replace: "", &:read)
+  p File.open(path, "r:utf-8:euc-jp", undef: :replace) { |f| [(f.read rescue $!.class), f.read] }
+  File.binwrite(path, "a�b")
+  p File.open(path, "r:utf-8:euc-jp", undef: :replace, &:read), File.open(path, "r:utf-8:euc-jp", invalid: :replace) { |f| [(f.read rescue $!.class), f.read] }
+  File.binwrite(path, "\xa4\xa2\xa4\xa4\xa4\xa6\n\xa4\xa8")
+  p (1..6).map { |n| File.open(path, "r:euc-jp") { |f| f.gets(n).bytesize } }
+  File.binwrite(path, "﻿a\xff")
+  r = File.read(path, encoding: "BOM|UTF-8"); p r, r.encoding, r.valid_encoding?
+  r = File.read(path, encoding: "BOM|UTF-8:UTF-8"); p r, r.valid_encoding?
+end

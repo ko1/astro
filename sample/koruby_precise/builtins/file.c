@@ -1073,6 +1073,7 @@ static RESULT korb_open_enc_name(CTX *c, korb_value *slots, korb_value v, char *
 }
 
 /* mode / encoding out of one options Hash (also used for an open_args element) */
+static void korb_open_bom_warn(CTX *c, korb_value *slots, const char *ename);   /* fwd */
 static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struct korb_open_args *o) {
     const KorbHash *const hh = VAL2HASH(h);
     bool mode_has_enc = false;
@@ -1119,9 +1120,11 @@ static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struc
         if (i == 2) { o->enc2 = (int)korb_enc_index_for_name(c->vm, nm); continue; }   /* internal_encoding: */
         /* `encoding: "EUC-JP:UTF-8"` names BOTH sides — the read is tagged with
          * the first and transcoded into the second (CRuby rb_io_ext_int_to_encs). */
-        char *const colon = strchr(nm, ':');
+        char *en = nm;
+        if (i == 0 && strncasecmp(en, "BOM|", 4) == 0) { o->bom = true; en += 4; korb_open_bom_warn(c, slots, en); }   /* encoding: "BOM|UTF-8" as in a mode string */
+        char *const colon = strchr(en, ':');
         if (colon) { *colon = '\0'; if (colon[1]) o->enc2 = (int)korb_enc_index_for_name(c->vm, colon + 1); }
-        o->enc = (int)korb_enc_index_for_name(c->vm, nm);
+        o->enc = (int)korb_enc_index_for_name(c->vm, en);
     }
     return RESULT_OK(KORB_NIL);
 }
@@ -1152,6 +1155,26 @@ korb_io_check_bt_opts(CTX *c, korb_value *slots, const char *mode, korb_value op
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "both textmode and binmode specified");
     }
     return RESULT_OK(KORB_NIL);
+}
+
+/* parse_mode_enc's warnings for a "BOM|" prefix: only a UTF encoding has a BOM to look for */
+static void korb_open_bom_warn(CTX *c, korb_value *slots, const char *const ename) {
+    if (strncasecmp(ename, "utf-", 4) != 0) korb_warn(c, slots, "BOM with non-UTF encoding %s is nonsense", ename);
+    else {
+        const char *const colon = strchr(ename, ':');
+        const size_t n = colon ? (size_t)(colon - ename) : strlen(ename);
+        bool known = false;
+        if (n < 64) {                                    /* ENCODING_MAXNAMELEN */
+            slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
+            const RESULT nr = korb_str_new(c, slots + 1, ename, (uint32_t)n);
+            if (nr.state == KORB_NORMAL) {
+                slots[1] = nr.value;
+                const RESULT fr = korb_send(c, slots + 2, korb_intern_lit(c->vm, "__find_or_nil", 13), 0, 1);
+                known = fr.state == KORB_NORMAL && fr.value != KORB_NIL;
+            }
+        }
+        if (!known) korb_warn(c, slots, "Unsupported encoding %.*s ignored", (int)(n > 200 ? 200 : n), ename);
+    }
 }
 
 static RESULT
@@ -1188,7 +1211,7 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
     if (colon) {
         *colon = '\0';
         char *ename = colon + 1;
-        if (strncasecmp(ename, "BOM|", 4) == 0) { o->bom = true; ename += 4; }
+        if (strncasecmp(ename, "BOM|", 4) == 0) { o->bom = true; ename += 4; korb_open_bom_warn(c, slots, ename); }
         char *const colon2 = strchr(ename, ':');       /* "r:ext:int" — the second names the internal one */
         if (colon2) { *colon2 = '\0'; if (colon2[1]) o->enc2 = (int)korb_enc_index_for_name(c->vm, colon2 + 1); }
         if (*ename) o->enc = (int)korb_enc_index_for_name(c->vm, ename);
@@ -1403,7 +1426,7 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
  * byte limit otherwise; `nil` slurps to EOF and `""` selects paragraph mode
  * (records end at a blank line, and the run of newlines after it is consumed).
  * The limit counts bytes of the returned String, separator included. */
-struct korb_line_args { bool slurp, paragraph, chomp, limit_hit; korb_sword_t limit; uint32_t unit; };   /* limit_hit: out, the read stopped at the limit; unit: 2/4 for a UTF-16/32 stream (else 0) */
+struct korb_line_args { bool slurp, paragraph, chomp, limit_hit; korb_sword_t limit; uint32_t unit; const char *mbenc; };   /* limit_hit: out, the read stopped at the limit; unit: 2/4 for a UTF-16/32 stream (else 0); mbenc: a table-driven multibyte encoding a limit must not split */
 
 /* Parse them, starting at positional index `from`.  The separator is left in
  * slots[0] (rooted, so a reader that allocates can re-read its bytes through the
@@ -1413,7 +1436,7 @@ static RESULT
 korb_io_line_args(CTX *c, korb_value *slots, korb_slice a, uint32_t from, struct korb_line_args *o)
 {
     o->slurp = o->paragraph = o->chomp = o->limit_hit = false;
-    o->limit = -1; o->unit = 0;
+    o->limit = -1; o->unit = 0; o->mbenc = NULL;
     uint32_t n = KORB_SLICE_LEN(a);
     /* only real keyword args are options — a positional Hash falls through to
      * the limit position and TypeErrors there (CRuby) */

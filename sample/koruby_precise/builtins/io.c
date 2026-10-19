@@ -52,6 +52,8 @@ struct korb_io_rconv {
     struct korb_tc from, to;
     char fromb[64], tob[64];
     uint8_t smode, dmode;            /* ISO-2022-JP shift states */
+    uint32_t flags;                  /* __transcode's invalid: / undef: :replace bits */
+    char repl[32]; uint32_t repl_len;   /* the replacement, in the internal encoding */
     uint8_t starved;                 /* raw ends in a split character: read more before converting */
     uint8_t chunk;                   /* convert all there is (a read to the end); else one character per fill,
                                         CRuby's ECONV_AFTER_OUTPUT: what follows stays raw for set_encoding / byte reads */
@@ -510,7 +512,7 @@ static uint32_t korb_io_fill_conv_p(CTX *c, korb_value *slots, KorbIORep *const 
         if (rc->rawlen > 0 && !rc->starved) {
             struct korb_tc_out out = { rep->rbuf, 0, rep->rcapa };   /* straight into rbuf (empty here) */
             int ec = -1; size_t epos = 0; uint32_t ecp = 0, elen = 0;
-            const size_t used = korb_tc_run(&rc->from, rc->fromb, &rc->to, rc->raw, rc->rawlen, rc->chunk ? 16u : 48u, "", 0, -1, &out,
+            const size_t used = korb_tc_run(&rc->from, rc->fromb, &rc->to, rc->raw, rc->rawlen, (rc->chunk ? 16u : 48u) | rc->flags, rc->repl, rc->repl_len, -1, &out,
                                             &rc->smode, &rc->dmode, &ec, &epos, &ecp, &elen);
             size_t drop = used;
             if (ec == 3) rc->starved = 1;                 /* a split character: wait for the rest */
@@ -1528,6 +1530,19 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
             memcpy(korb_str_ptr(s2) + len, rep->rbuf + rep->rpos, take);
             rep->rpos += take; len += take; need -= take; s2->len = len;
         }
+    } else if (la->limit >= 0 && len == (uint32_t)la->limit && la->mbenc != NULL) {
+        for (int guard = 0; guard < 8; guard++) {           /* at most a few bytes: the last character's tail */
+            const unsigned char *const d = (const unsigned char *)korb_str_ptr(VAL2STR(KORB_REF_GET(sref)));
+            uint32_t i = 0, cl = 1;
+            while (i < len && (cl = korb_tc_char_len(la->mbenc, d + i, len - i)) != 0) i += cl;
+            if (i >= len) break;                            /* ends on a character boundary */
+            const uint32_t avail = KORB_IO_FILL_TXT(c, slots + 1, rep, &err);
+            if (UNLIKELY(err.state != KORB_NORMAL)) return err;
+            if (avail == 0) break;
+            KorbString *const s2 = korb_str_ensure(c, slots + 1, sref, len + 1);
+            korb_str_ptr(s2)[len] = rep->rbuf[rep->rpos];
+            rep->rpos += 1; len += 1; s2->len = len;
+        }
     } else if (la->limit >= 0 && len == (uint32_t)la->limit) {
         /* a byte limit must not split a character: take the continuation bytes of
          * a truncated UTF-8 sequence as well (CRuby) */
@@ -1588,6 +1603,8 @@ static void korb_io_line_unit(CTX *c, korb_value *slots, korb_ref self, struct k
     bool be_;
     const uint32_t re = korb_io_read_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self)));
     la->unit = korb_re_enc_unit(c->vm, re, &be_);
+    if (re != KORB_ENC_UTF8 && !KORB_ENC_SB(c->vm, re) && la->unit <= 1 && korb_enc_ascii_compat_idx(c->vm, re))
+        la->mbenc = korb_enc_name_of(c->vm, re);       /* EUC-JP, Shift_JIS ...: a limit rounds up to a whole character */
     if (la->unit > 1 && la->limit > 0) {
         const uint32_t xe = korb_io_byte_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self)));
         if (xe != re && korb_re_enc_unit(c->vm, xe, &be_) <= 1) {
@@ -2217,7 +2234,15 @@ static void korb_io_rconv_setup(CTX *c, korb_value *slots, korb_ref io, const ui
     char xb[64]; korb_tc_cstr(xr.value, xb, sizeof xb);
     const char *const tb = korb_enc_name_of(c->vm, tag);
     if (strcasecmp(xb, tb) == 0) return;
-    if (korb_ivar_get(c, KORB_REF_GET(io), ID2SYM(korb_intern_lit(c->vm, "@__ecopts", 9))) != KORB_NIL) return;
+    slots[0] = KORB_REF_GET(io);
+    { const RESULT tr = korb_str_new(c, slots + 2, tb, (uint32_t)strlen(tb)); if (tr.state != KORB_NORMAL) return; slots[1] = tr.value; }
+    const RESULT orr = korb_send(c, slots + 2, korb_intern_lit(c->vm, "__io_rconv_opts", 15), 0, 1);
+    if (orr.state != KORB_NORMAL || !KORB_ARRAY_P(orr.value) || VAL2ARY(orr.value)->len != 2) return;
+    const korb_value fv = korb_ary_ptr(VAL2ARY(orr.value))[0], rv = korb_ary_ptr(VAL2ARY(orr.value))[1];
+    if (!FIXNUM_P(fv) || !KORB_STRING_P(rv) || VAL2STR(rv)->len > 32) return;
+    char replb[32]; const uint32_t repl_len = VAL2STR(rv)->len;
+    memcpy(replb, korb_str_ptr(VAL2STR(rv)), repl_len);
+    const uint32_t oflags = (uint32_t)FIX2LONG(fv) & 3u;
     struct korb_tc from, to;
     if (!korb_tc_find(xb, &from) || !korb_tc_find(tb, &to)) return;
     /* the line readers look for ASCII separators: a UTF-16/32 or stateful internal encoding keeps the per-read path */
@@ -2229,6 +2254,7 @@ static void korb_io_rconv_setup(CTX *c, korb_value *slots, korb_ref io, const ui
     rc->from = from; rc->to = to;
     snprintf(rc->fromb, sizeof rc->fromb, "%s", xb); snprintf(rc->tob, sizeof rc->tob, "%s", tb);
     rc->smode = rc->dmode = KTC_JIS_ASCII; rc->pend = -1;
+    rc->flags = oflags; memcpy(rc->repl, replb, repl_len); rc->repl_len = repl_len;
     rep->rconv = rc;
     rep->benc_idx = (int)tag;
     if (rep->rpos < rep->rlen) {                         /* bytes read ahead raw: they are converted first */
@@ -3577,6 +3603,9 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         CHECK(korb_ivar_set(c, slots + 2, io, ID2SYM(korb_intern_lit(c->vm, "@__io_modestr", 13)), slots[1]));
         korb_io_rep(c, KORB_REF_GET(io))->univ = korb_mode_univ(modestr);
         if (UNLIKELY(korb_modestr_has_bom(modestr))) {   /* eat the BOM now, not on the first encoding query */
+            const char *bp = modestr;
+            while (*bp && strncasecmp(bp, "bom|", 4) != 0) bp++;
+            if (*bp) korb_open_bom_warn(c, slots + 1, bp + 4);
             slots[1] = KORB_REF_GET(io);
             CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "__apply_bom_opt", 15), 0, 0));
         }

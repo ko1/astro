@@ -76,6 +76,30 @@ class IO
   private :__io_byte_enc_name
   # When an ext→int pair is set, the bytes arrive in the EXTERNAL encoding and
   # the C read path converts them to the tagged (internal) one.  nil = no pair.
+  # The read converter's invalid: / undef: / replace: (builtins/io.c korb_io_rconv_setup) as
+  # [flags, the replacement in the internal encoding]; nil leaves xml: / fallback: to String#encode.
+  def __io_rconv_opts(to_name)
+    o = @__ecopts
+    return [0, "".b] if o.nil?
+    return nil if o[:xml] || o[:fallback]
+    flags = 0
+    flags |= 1 if o[:invalid] == :replace
+    flags |= 2 if o[:undef] == :replace
+    repl = o[:replace]
+    if repl.nil?                                   # CRuby: U+FFFD where the target has it, else "?"
+      repl = __transcode("\uFFFD", "UTF-8", to_name, 0, "")
+      repl = __transcode("?", "UTF-8", to_name, 0, "") unless repl.is_a?(String)
+    else
+      repl = repl.to_str unless repl.is_a?(String)
+      if repl.encoding.name.casecmp(to_name) != 0
+        repl = __transcode(repl, repl.encoding.name, to_name, 0, "")
+        return nil unless repl.is_a?(String)
+      end
+    end
+    return nil if repl.bytesize > 32
+    [flags, repl.b]
+  end
+  private :__io_rconv_opts
   def __io_read_xenc_name
     __resolve_enc
     return nil unless @__enc2
@@ -130,8 +154,8 @@ class IO
       # "r:bom|utf-8": the BOM prefix only asks that a leading BOM be honoured
       bom = e.is_a?(String) && e.downcase.start_with?("bom|")
       e = e[4..-1] if bom
-      ext = Encoding.find(e) if e && !e.empty? && e != "-"
-      int = Encoding.find(n) if n && !n.empty? && n != "-"
+      ext = Encoding.__find_or_nil(e) if e && !e.empty? && e != "-"   # an unknown name was warned about at open
+      int = Encoding.__find_or_nil(n) if n && !n.empty? && n != "-"
       if bom && (name = __io_bom_encoding)
         ext = Encoding.find(name)                 # the BOM wins over the named encoding (CRuby)
       end
@@ -276,8 +300,12 @@ class IO
   private def __enc_opt(v)
     v = v.to_str if !v.nil? && !v.is_a?(Encoding) && !v.is_a?(String) && v.respond_to?(:to_str)
     if v.is_a?(String) && v.downcase.start_with?("bom|")   # BOM は読み取り時の話
-      @__bom_req = true
       v = v[4..-1]
+      if v.downcase.start_with?("utf-")
+        @__bom_req = true
+      else
+        warn("BOM with non-UTF encoding #{v} is nonsense", uplevel: 0)   # parse_mode_enc
+      end
     end
     v == "-" ? nil : v      # "-" は「指定なし」を意味する (CRuby)
   end
