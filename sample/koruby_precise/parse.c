@@ -7361,6 +7361,14 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 if (m_mid == 0) depth++;
             }
         }
+        bool outer_bare = tc->in_eval && tc->eval_method_mid != 0;   /* the binding's method has no locals: no params */
+        for (uint32_t lv = 0; outer_bare && lv < tc->eval_outer_cnt; lv++)
+            if (tc->eval_outer[lv].locals != NULL && tc->eval_outer[lv].locals->size != 0) outer_bare = false;
+        if (m_mid == 0 && outer_bare && !fn->block) {
+            NODE *earr;
+            WITH_CHAIN(tc, 1, (earr = build_array(tc, NULL, 0, 0)));
+            return emit_super_fwd(tc, tc->eval_method_mid, kp_line(tc, node), earr);
+        }
         if (m_mid == 0) return kp_unsupported(tc, node, "super outside a method body");
         uint32_t line = kp_line(tc, node);
         /* `def m(...)` has no named params to walk: everything the caller passed

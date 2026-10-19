@@ -1303,12 +1303,13 @@ static RESULT korb_m_range_slice_when(CTX *c, korb_value *slots, korb_ref self, 
     slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     return korb_m_ary_slice_when(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
+static RESULT korb_enum_redesc(CTX *c, korb_value *slots, korb_ref self, RESULT r, const char *meth, korb_slice a);   /* fwd (array_enum.c) */
 static RESULT korb_m_range_each_cons(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "each_cons", a, block, def_env, cself);
     slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     RESULT r = korb_m_ary_each_cons(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     if (block != NULL && r.state == KORB_NORMAL) return RESULT_OK(KORB_REF_GET(self));   /* block form → self (the range) */
-    return r;
+    return korb_enum_redesc(c, slots, self, r, "each_cons", a);
 }
 static RESULT korb_m_range_uniq(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));

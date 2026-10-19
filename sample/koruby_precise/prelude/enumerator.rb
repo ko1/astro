@@ -289,6 +289,7 @@ class Enumerator
   # buffered belong to the original (CRuby resets them in initialize_copy).
   def initialize_copy(other)
     raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen? && !other.equal?(self)
+    raise TypeError, "can't copy execution context" if other.instance_variable_defined?(:@__ext_fiber) && other.instance_variable_get(:@__ext_fiber)&.alive?
     %i[@__ext_fiber @__ext_started @__ext_fresh @__ext_buf @__ext_have
        @__ext_done @__ext_feed @__ext_fed].each do |iv|
       remove_instance_variable(iv) if instance_variable_defined?(iv)

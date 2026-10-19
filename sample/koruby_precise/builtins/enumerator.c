@@ -1434,13 +1434,21 @@ static RESULT korb_m_enum_mode(CTX *c, korb_value *slots, korb_ref self, korb_sl
 /* An eager enumerator ran out: StopIteration whose #result is what `each` returned (the receiver, for the
  * each-like ones; unknown otherwise, nil) */
 static RESULT korb_enum_stop(CTX *c, korb_value *slots, korb_ref self) {
+    const korb_value stop_sym = ID2SYM(korb_intern_lit(c->vm, "@__stop_exc", 11));
     slots[0] = (SELF_ENUM->op == 6) ? SELF_ENUM->source : KORB_NIL;
-    RESULT r = korb_raise(c, slots + 2, KORB_E_STOP_ITERATION, 0, "iteration reached an end");
-    if (slots[0] != KORB_NIL && LIKELY(KORB_EXC_P(r.value))) {
-        slots[1] = r.value;
-        korb_exc_ivar_set(c, slots + 2, KORB_REF_AT(&slots[1]), ID2SYM(korb_intern_lit(c->vm, "@result", 7)), slots[0]);
-        r.value = slots[1];
+    slots[2] = korb_ivar_get(c, KORB_REF_GET(self), stop_sym);   /* the first StopIteration, once there was one */
+    RESULT r = korb_raise(c, slots + 3, KORB_E_STOP_ITERATION, 0, "iteration reached an end");
+    if (UNLIKELY(!KORB_EXC_P(r.value))) return r;
+    slots[1] = r.value;
+    if (KORB_EXC_P(slots[2])) {
+        ARO_STORE(c, VAL2EXC(slots[1]), (korb_value *)(uintptr_t)&VAL2EXC(slots[1])->cause, slots[2]);
+    } else {
+        RESULT sr = korb_ivar_set(c, slots + 3, self, stop_sym, slots[1]);
+        if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
     }
+    if (slots[0] != KORB_NIL)
+        korb_exc_ivar_set(c, slots + 3, KORB_REF_AT(&slots[1]), ID2SYM(korb_intern_lit(c->vm, "@result", 7)), slots[0]);
+    r.value = slots[1];
     return r;
 }
 static RESULT korb_m_enum_next(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -1460,8 +1468,10 @@ static RESULT korb_m_enum_peek(CTX *c, korb_value *slots, korb_ref self, korb_sl
     return RESULT_OK(korb_ary_ptr(v)[e->cursor]);
 }
 static RESULT korb_m_enum_rewind(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)c;(void)slots;(void)a;
+    (void)a;
     SELF_ENUM->cursor = 0;
+    if (korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__stop_exc", 11))) != KORB_NIL)
+        CHECK(korb_ivar_set(c, slots, self, ID2SYM(korb_intern_lit(c->vm, "@__stop_exc", 11)), KORB_NIL));
     return RESULT_OK(KORB_REF_GET(self));
 }
 /* next_values / peek_values: the yielded value(s) as an Array.  A multi-value
