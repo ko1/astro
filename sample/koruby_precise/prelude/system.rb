@@ -917,7 +917,7 @@ $/ = "\n".encode(Encoding::US_ASCII).freeze   # input record separator (CRuby: f
 $\ = nil         # output record separator
 $, = nil         # output field separator
 $; = nil         # input field separator
-$DEBUG = false
+$DEBUG = false if $DEBUG.nil?   # ruby -s -DEBUG=x set it before the prelude ran
 $VERBOSE = false
 $stdin  = STDIN  if defined?(STDIN)
 $stdout = STDOUT if defined?(STDOUT)

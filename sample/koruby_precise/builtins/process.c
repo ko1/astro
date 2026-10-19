@@ -1653,6 +1653,7 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
                                    duplex ? 3 : (reading ? 1 : 2)));
     korb_io_set_nonblock(korb_io_rep(c, slots[0]));   /* our end only; the child got the other */
     korb_io_rep(c, slots[0])->sync = 1;                /* popen is FMODE_SYNC in CRuby */
+    if (duplex) korb_io_rep(c, slots[0])->popen_duplex = 1;
     korb_ref io = KORB_REF_AT(&slots[0]);
     CHECK(korb_ivar_set(c, slots + 1, io, ID2SYM(korb_intern_lit(c->vm, "@__io_pid", 9)), LONG2FIX(pid)));
     if (hi < KORB_SLICE_LEN(a)) {                    /* encoding: / autoclose: → the prelude */

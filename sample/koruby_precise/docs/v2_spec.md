@@ -55,7 +55,7 @@ koruby_precise            # 引数なし: stdin からスクリプトを読む (
 | `--pg-compile` | PG (profile-guided) bake。実行を伴う |
 | `--build OUT` | 単体実行ファイルを OUT に出力 (`--generate-executable` 系) |
 | `-q` / `--quiet` | 静粛 (バナー・統計を抑止) |
-| `-v` / `--verbose` | 冗長 (GC/AOT の統計、bake ログ) |
+| `--astro-verbose` | 冗長 (GC/AOT の統計、bake ログ)。`-v` / `--verbose` は CRuby と同じ（$VERBOSE = true、`-v` は版も表示） |
 | `-h` / `--help` | usage を表示して exit 0 |
 | `--version` | `koruby_precise <ASTRO_VERSION>` を表示して exit 0 |
 

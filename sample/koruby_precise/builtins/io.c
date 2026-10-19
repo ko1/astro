@@ -43,7 +43,10 @@ typedef struct KorbIORep {
     uint32_t cvt;                    /* univ: rbuf[..cvt) is already newline-converted */
     char    *wbuf; uint32_t wlen, wcapa;         /* write-behind: wlen bytes pending */
     struct korb_io_rconv *rconv;     /* ext→int on read: rbuf then holds converted text (CRuby's cbuf); NULL = none */
+    uint8_t  popen_duplex;           /* an "r+" IO.popen over a socketpair: the child closing with input unread is EOF, not ECONNRESET */
 } KorbIORep;
+/* read(2) failed: a duplex popen's ECONNRESET reads as EOF (CRuby's two pipes give EOF) */
+#define KORB_IO_DUPLEX_EOF(rep_) (errno == ECONNRESET && (rep_)->popen_duplex)
 
 /* The read side of a transcoding stream (CRuby's readconv).  Raw bytes wait in
  * `raw` (a split character, or what follows an error); an error is raised once
@@ -412,7 +415,8 @@ static uint32_t korb_io_fill_p(CTX *c, korb_value *slots, KorbIORep *const rep, 
         if (UNLIKELY(wr.state != KORB_NORMAL)) { if (perr) *perr = wr; return 0; }
     }
     for (;;) {
-        const ssize_t n = read(rep->fd, rep->rbuf, want);
+        const ssize_t n0 = read(rep->fd, rep->rbuf, want);
+        const ssize_t n = (n0 < 0 && KORB_IO_DUPLEX_EOF(rep)) ? 0 : n0;
         if (n < 0) {
             if (errno == EINTR) continue;
             if (korb_io_would_block(errno) && rep->nonblk && c != NULL) {
@@ -432,7 +436,7 @@ static uint32_t korb_io_fill_p(CTX *c, korb_value *slots, KorbIORep *const rep, 
             }
             return 0;
         }
-        if (n == 0) { rep->eof = 1; return 0; }
+        if (n == 0) { if (!korb_io_tty_p(rep)) rep->eof = 1; return 0; }   /* a terminal's ^D is not the end: it reads on */
         rep->rlen = (uint32_t)n;
         return rep->rlen;
     }
@@ -755,7 +759,8 @@ static RESULT korb_io_read_bytes(CTX *c, korb_value *slots, KorbIORep *rep, uint
             size_t chunk = want - len;
             if (!rep->nonblk) CHECK(korb_io_slow_wait(c, slots + 1, rep, &chunk));   /* may GC: sref is rooted */
             KorbString *const s = VAL2STR(KORB_REF_GET(sref));
-            const ssize_t n = read(rep->fd, korb_str_ptr(s) + len, chunk);
+            const ssize_t n0 = read(rep->fd, korb_str_ptr(s) + len, chunk);
+            const ssize_t n = (n0 < 0 && KORB_IO_DUPLEX_EOF(rep)) ? 0 : n0;
             if (n < 0) {
                 if (errno == EINTR) continue;
                 if (korb_io_would_block(errno) && rep->nonblk) {
@@ -2815,6 +2820,7 @@ static RESULT korb_m_io_sysread(CTX *c, korb_value *slots, korb_ref self, korb_s
            read(2) itself allocates nothing, so the borrow is safe up to it. */
         KorbString *const sb = VAL2STR(slots[0]);
         r = read(rep->fd, korb_str_ptr(sb), (size_t)want);
+        if (r < 0 && KORB_IO_DUPLEX_EOF(rep)) r = 0;
         if (r >= 0) break;
         if (errno == EINTR) continue;
         /* sysread blocks in CRuby; on a descriptor koruby made non-blocking we
@@ -3071,6 +3077,7 @@ static RESULT korb_m_io_read_nonblock(CTX *c, korb_value *slots, korb_ref self, 
     if (!rep->nonblk) korb_io_set_nonblock(rep);      /* CRuby's read_nonblock puts the fd in O_NONBLOCK for good */
     ssize_t n;
     do { n = read(rep->fd, stackbuf, cap); } while (n < 0 && errno == EINTR);
+    if (n < 0 && KORB_IO_DUPLEX_EOF(rep)) n = 0;
     if (n < 0) {
         if (korb_io_would_block(errno))
             return exc ? korb_io_raise_wait(c, slots + 1, true)

@@ -49,6 +49,9 @@
 - test_io_m17n の残り 9 件: "rt" で読んだ後の binmode（universal newline をかたまりで変換済みなので \r が残っていない）、
   書き込み側（xml: :attr、w の変換、ASCII 非互換の内部エンコーディングでの binmode 書き込み、UTF-32 の puts）、test_cbuf、
   test_error_nonascii（例外メッセージのエンコーディング）。
+- IO.popen("r+") は 1 本の fd で双方向にするため socketpair を使う。子が入力を読まずに閉じると read が ECONNRESET になるので、
+  その IO（popen_duplex）では EOF と読み替えている（2026-10-19）。CRuby は 2 本のパイプ（tied_io_for_writing）。
+  close_write / 半分だけ閉じる挙動まで揃えるなら KorbIORep に書き込み用の fd を持たせる。
 - `1.step(10, {by: "1"})`（波括弧の Hash を位置引数で渡す）を koruby はキーワードとして読む。default_internal が US-ASCII のときの
   Symbol#inspect（`:"\u3042"`）も未対応（test_numeric）。
 - test/ruby の assert_no_memory_leak 30 件（test_hash 7・test_string 5・test_eval / test_method / test_class / test_struct / test_module ほか）は

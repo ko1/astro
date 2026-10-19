@@ -172,9 +172,10 @@ koruby_apply_flag(const char *a, const char *next_arg,
         return 1;
     }
     if (strcmp(a, "-d") == 0 || strcmp(a, "--debug") == 0) { OPTION.debug = true; OPTION.verbose_warn = 1; return 1; }
+    if (strcmp(a, "--verbose") == 0) { OPTION.verbose_warn = 1; return 1; }   /* RUBYOPT=--verbose */
     /* --debug=frozen-string-literal / --debug-frozen-string-literal: CRuby's "created at" note on a FrozenError,
      * which koruby does not record; accepted so the run goes on (other words are CRuby's internal ones) */
-    if (strncmp(a, "--debug=", 8) == 0 || strncmp(a, "--debug-", 8) == 0) return 1;
+    if (strncmp(a, "--debug=", 8) == 0 || strcmp(a, "--debug-frozen-string-literal") == 0) return 1;
     if (strncmp(a, "-K", 2) == 0) {
         switch (a[2]) {
           case 'a': case 'A': case 'n': case 'N': case '\0': OPTION.kcode = "ASCII-8BIT"; break;
@@ -1441,15 +1442,20 @@ main(int argc, char *argv[])
     }
     if (argc > 0 && argv[0] != NULL) korb_progname = argv[0];
     struct astro_build_config bcfg = ASTRO_BUILD_CONFIG_INIT;
-    /* `-v` is Ruby's "print the version banner and be verbose"; the ASTro
-     * framework spells its own diagnostic switch --verbose, so tell them apart
-     * before the framework eats the flag. */
-    bool ruby_dash_v = false, framework_verbose = false;
+    /* `-v` is Ruby's "print the version banner and be verbose" and `--verbose` Ruby's
+     * "be verbose"; the ASTro framework's own diagnostics (--verbose to it) are asked for
+     * with --astro-verbose, so tell them apart before the framework eats the flag. */
+    bool ruby_dash_v = false, framework_verbose = false, ruby_verbose_opt = false;
     for (int k = 1; k < argc; k++) {                 /* the option words only: stop at the script */
         const char *const a = argv[k];
         if (strcmp(a, "--") == 0 || a[0] != '-' || a[1] == '\0') break;
         if (strcmp(a, "-v") == 0 || (a[1] == 'v' && strspn(a + 1, "vwcdlnpsaUe") == strlen(a + 1))) ruby_dash_v = true;   /* -vve */
-        else if (strcmp(a, "--verbose") == 0) framework_verbose = true;
+        else if (strcmp(a, "--astro-verbose") == 0) { framework_verbose = true; argv[k] = (char *)"--verbose"; }
+        else if (strcmp(a, "--verbose") == 0) {      /* Ruby's: $VERBOSE = true, no banner; the framework never sees it */
+            OPTION.verbose_warn = 1; ruby_verbose_opt = true;
+            for (int j = k; j + 1 < argc; j++) argv[j] = argv[j + 1];
+            argc--; k--;
+        }
         else if (a[2] == '\0' && strchr("eIrCEF", a[1])) k++;   /* takes the next word (`-e CODE -v`) */
     }
     if (astro_build_extract_flags(&argc, argv, &bcfg) != 0) return 2;
@@ -1470,7 +1476,7 @@ main(int argc, char *argv[])
     if (bcfg.aot_compile)   OPTION.aot_compile   = true;
     if (bcfg.pg_compile)  OPTION.pg_compile  = true;   /* M0: same bake as AOT */
     if (bcfg.quiet)       OPTION.quiet       = true;
-    if (bcfg.verbose && (framework_verbose || !ruby_dash_v)) OPTION.verbose = true;   /* Ruby's -v is not the framework's chatter */
+    if (bcfg.verbose && framework_verbose) OPTION.verbose = true;   /* Ruby's -v / --verbose are not the framework's chatter */
 
     /* Run convention (docs/sample_cli.md): `--aot-compile` alone bakes WITHOUT
      * running; `--run` (or `--pg-compile`) opts the run back in.  koruby
@@ -1627,6 +1633,7 @@ main(int argc, char *argv[])
         script = argv[i];
         i++;
     }
+    if ((ruby_dash_v || ruby_verbose_opt) && !eval_code && !script) { fflush(stdout); return 0; }   /* `ruby -v` / `--verbose` alone: no stdin script (CRuby) */
     if (script && OPTION.search_path) script = koruby_search_script(script);
     /* argv[i..] would be Ruby ARGV — M0 has no ARGV object yet. */
 
