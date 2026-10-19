@@ -7393,6 +7393,52 @@ static bool korb_warning_category_on(CTX *c, korb_value *slots, const char *cat)
     const int32_t hi = korb_hash_find(VAL2HASH(vm->const_vals[ci]), ID2SYM(korb_intern(vm, cat, (uint32_t)strlen(cat))));
     return hi >= 0 && KORB_TRUTHY(korb_hash_pairs(VAL2HASH(vm->const_vals[ci]))[2 * hi + 1]);
 }
+static struct korb_method *korb_class_own_method(korb_value cls, uint32_t mid);   /* fwd */
+static int korb_linearize_mro(korb_value klass, korb_value *buf, int max);   /* fwd */
+/* What a visibility clone in `holder` stands for now: the method above holder in its own ancestry, or
+ * for a refinement's `public :m`, the refined class's own m (NULL: none any more). */
+static const struct korb_method *
+korb_vis_clone_source(struct korb_vm *const vm, const korb_value holder, const uint32_t mid)
+{
+    const korb_value tgt = korb_refinement_target(vm, holder);
+    if (KORB_CLASS_P(tgt)) return korb_class_find_method(tgt, mid, NULL);
+    korb_value mro[256];
+    const int n = korb_linearize_mro(holder, mro, (int)(sizeof mro / sizeof mro[0]));
+    int i = 0;
+    while (i < n && mro[i] != holder) i++;
+    for (i++; i < n; i++) {
+        const struct korb_method *const m = korb_class_own_method(mro[i], mid);
+        if (m) return m->kind == KORB_METHOD_UNDEF ? NULL : m;
+    }
+    return NULL;
+}
+/* Every visibility clone re-reads its source (CRuby's ZSUPER entry resolves at the call): after a def,
+ * remove_method, undef, include or prepend anywhere.  Cold: only once a clone exists. */
+static __attribute__((noinline, cold)) void
+korb_vis_clones_resync(struct korb_vm *const vm)
+{
+    const korb_value list = vm->vis_clone_holders;
+    if (!KORB_ARRAY_P(list)) return;
+    bool changed = false;
+    for (uint32_t h = 0; h < VAL2ARY(list)->len; h++) {
+        const korb_value holder = korb_ary_ptr(VAL2ARY(list))[h];
+        if (!KORB_CLASS_P(holder)) continue;
+        KorbClass *const k = VAL2CLASS(holder);
+        for (uint32_t j = 0; j < k->method_cnt; j++) {
+            struct korb_method *const cm = k->methods[j];
+            if (!cm->vis_clone) continue;
+            const struct korb_method *const src = korb_vis_clone_source(vm, holder, cm->mid);
+            if (src == NULL || src == cm || (src->body == cm->body && src->owner == cm->owner && src->kind == cm->kind &&
+                                             src->rfn == cm->rfn)) continue;
+            const struct korb_method tmp = *src;
+            const uint32_t mid = cm->mid;
+            const uint8_t vis = cm->visibility;
+            *cm = tmp; cm->mid = mid; cm->visibility = vis; cm->vis_clone = 1; cm->pinned = 0;
+            changed = true;
+        }
+    }
+    if (changed) vm->method_serial++;
+}
 /* `definee` (re)defined mid: a descendant's visibility clone of it (`public :mid` in a subclass)
  * runs the new body with its own visibility, as CRuby's ZSUPER entry does.  Cold: only after a clone. */
 static __attribute__((noinline, cold)) void
@@ -7456,7 +7502,10 @@ korb_perf_warn_flush_link(CTX *c, korb_value *slots, const korb_value *link)
 RESULT
 korb_fire_method_added(CTX *c, korb_value *slots, korb_value definee, uint32_t mid)
 {
-    if (UNLIKELY(c->vm->vis_clone_cnt != 0) && KORB_CLASS_P(definee)) korb_vis_clone_refresh(c->vm, definee, mid, 0);
+    if (UNLIKELY(c->vm->vis_clone_cnt != 0) && KORB_CLASS_P(definee)) {
+        korb_vis_clone_refresh(c->vm, definee, mid, 0);
+        korb_vis_clones_resync(c->vm);
+    }
     if (UNLIKELY(c->vm->perf_warn_mid != 0)) {          /* the warning may run a Ruby Warning.warn: definee can move */
         slots[0] = definee;
         korb_perf_warn_flush(c, slots + 1, true);
@@ -9020,8 +9069,16 @@ korb_include_collect(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, kor
  * ancestor, the sub-modules it has gained since must land directly below it in
  * the MRO, not at the top.  The list is reverse-iterated (last = nearest), so
  * that means rotating the freshly appended block down to mod's index. */
+static RESULT korb_include_apply_raw(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, korb_value mod, bool prepend);
 static RESULT
 korb_include_apply(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, korb_value mod, bool prepend)
+{
+    const RESULT r = korb_include_apply_raw(c, slots, cref, dst, mod, prepend);
+    if (UNLIKELY(c->vm->vis_clone_cnt != 0) && r.state == KORB_NORMAL) korb_vis_clones_resync(c->vm);   /* a clone's source may be in mod now */
+    return r;
+}
+static RESULT
+korb_include_apply_raw(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, korb_value mod, bool prepend)
 {
     c->vm->mro_serial++;   /* every cached MRO that reaches the target changes */
     /* a module bringing a basic operator into Integer/String/... deopts its fast path, like a def there */

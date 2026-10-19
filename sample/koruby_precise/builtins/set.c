@@ -1092,6 +1092,17 @@ static RESULT korb_set_visibility1(CTX *c, korb_value *slots, korb_value selfv, 
     *dst = tmp; dst->mid = mid; dst->visibility = vis;          /* keep tmp.owner for super */
     dst->vis_clone = 1; dst->pinned = 0; c->vm->vis_clone_cnt++;
     slots[0] = selfv;                                           /* the hook is Ruby code: root the class */
+    {   /* korb_vis_clones_resync's list */
+        bool listed = false;
+        if (KORB_ARRAY_P(c->vm->vis_clone_holders))
+            for (uint32_t i = 0; i < VAL2ARY(c->vm->vis_clone_holders)->len && !listed; i++)
+                listed = korb_ary_ptr(VAL2ARY(c->vm->vis_clone_holders))[i] == slots[0];
+        if (!listed) {
+            if (!KORB_ARRAY_P(c->vm->vis_clone_holders)) c->vm->vis_clone_holders = UNWRAP(korb_ary_new(c, slots + 1, 4));
+            slots[1] = c->vm->vis_clone_holders;
+            CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[1]), slots[0]));
+        }
+    }
     return korb_fire_method_added(c, slots + 1, slots[0], mid); /* cloning an ancestor method IS a definition */
 }
 static RESULT korb_set_class_visibility(CTX *c, korb_value *slots, korb_ref self, korb_slice a, uint8_t vis);   /* fwd */
@@ -2541,6 +2552,7 @@ static RESULT korb_m_class_remove_method(CTX *c, korb_value *slots, korb_ref sel
             return korb_raise(c, slots, KORB_E_NAME, 0, "method '%s' not defined in %s", korb_sym_name(c->vm, mid), cnm);
         }
         c->vm->method_serial++;
+        if (UNLIKELY(c->vm->vis_clone_cnt != 0)) korb_vis_clones_resync(c->vm);   /* a clone of it falls back to the next one up */
         slots[0] = KORB_REF_GET(self);         /* the hook is Ruby code: re-root the class */
         korb_check_basic_op_redef(c, slots[0], mid);   /* removing Hash#empty? is a redefinition too (CRuby warns) */
         korb_perf_warn_flush_link(c, slots + 1, a.p + KORB_FLINK_OFF);
