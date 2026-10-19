@@ -778,8 +778,11 @@ static inline void korb_r2k_set(korb_value v) {
 /* A splat call site (`f(*args)`) is the one place a ruby2_keywords-marked Hash
  * becomes keywords again: re-arm the call-scoped mark on the last spread
  * element.  Everywhere else the persistent mark is inert. */
-static inline void korb_splat_kwmark(korb_value *const last) {
-    if (UNLIKELY(korb_r2k_hash_p(*last))) ((AroObjectHeader *)(uintptr_t)*last)->flags |= KORB_FL_KWARGS;
+static inline bool korb_splat_kwmark(korb_value *const last) {   /* true: an empty one, which the caller drops */
+    if (LIKELY(!korb_r2k_hash_p(*last))) return false;
+    if (VAL2HASH(*last)->len == 0) return true;
+    ((AroObjectHeader *)(uintptr_t)*last)->flags |= KORB_FL_KWARGS;
+    return false;
 }
 
 enum korb_etype {

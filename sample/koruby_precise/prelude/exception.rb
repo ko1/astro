@@ -362,7 +362,8 @@ class Object
     # CRuby's #to_a / #force are Enumerable's, so they drive `self.each` — an
     # `each` defined on the *enumerator* (a singleton) is what runs.  Consult it
     # only when the receiver has no such method, so the usual path is unchanged.
-    e = Enumerator.new(sz_block) { |y|
+    sz = (sz_block && !args.empty?) ? proc { sz_block.call(*args) } : sz_block   # the size block sees the args (CRuby)
+    e = Enumerator.new(sz) { |y|
       src = this.respond_to?(meth, true) ? this : e
       src.send(meth, *args) { |*vs| y.yield(*vs) }
     }

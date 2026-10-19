@@ -2046,9 +2046,9 @@ node_super_splat(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint32_t 
     const korb_value arr  = slots[-1];                         /* the staged args array */
     const korb_value dc   = slots[dc_off];
     const korb_value self = slots[self_off];
-    const uint32_t N = VAL2ARY(arr)->len;
+    uint32_t N = VAL2ARY(arr)->len;
     for (uint32_t i = 0; i < N; i++) slots[i] = korb_ary_ptr(VAL2ARY(arr))[i];
-    if (N != 0) korb_splat_kwmark(&slots[N - 1]);   /* a splatted ruby2_keywords Hash is keywords again */
+    if (N != 0 && korb_splat_kwmark(&slots[N - 1])) N--;   /* a splatted ruby2_keywords Hash is keywords again */
     return korb_super(c, slots + N, mid, line, N, dc, self, NULL, NULL, KORB_NIL, KORB_FBASE_AT(slots, dc_off), sc);
 }
 
@@ -2064,9 +2064,9 @@ node_super_blk(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint32_t li
     const korb_value arr  = slots[-1];                         /* the staged args array */
     const korb_value dc   = slots[dc_off];
     const korb_value self = slots[self_off];
-    const uint32_t N = VAL2ARY(arr)->len;
+    uint32_t N = VAL2ARY(arr)->len;
     for (uint32_t i = 0; i < N; i++) slots[i] = korb_ary_ptr(VAL2ARY(arr))[i];
-    if (N != 0) korb_splat_kwmark(&slots[N - 1]);   /* a splatted ruby2_keywords Hash is keywords again */
+    if (N != 0 && korb_splat_kwmark(&slots[N - 1])) N--;   /* a splatted ruby2_keywords Hash is keywords again */
     korb_value *const denv = (korb_value *)((uintptr_t)&slots[def_env_off] | 1u);
     RESULT r = korb_super(c, slots + N, mid, line, N, dc, self, block, denv, self, KORB_FBASE_AT(slots, dc_off), sc);
     if (r.state == KORB_BREAK && korb_break_owned(c, block, denv)) r.state = KORB_NORMAL;   /* `super { break v }` = v */
@@ -2085,10 +2085,10 @@ node_super_blkproc(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint32_
     const korb_value arr  = slots[-1];                         /* the staged args array */
     const korb_value dc   = slots[dc_off];
     const korb_value self = slots[self_off];
-    const uint32_t N = VAL2ARY(arr)->len;
+    uint32_t N = VAL2ARY(arr)->len;
     const korb_value pv = slots[proc_off];
     for (uint32_t i = 0; i < N; i++) slots[i] = korb_ary_ptr(VAL2ARY(arr))[i];
-    if (N != 0) korb_splat_kwmark(&slots[N - 1]);   /* a splatted ruby2_keywords Hash is keywords again */
+    if (N != 0 && korb_splat_kwmark(&slots[N - 1])) N--;   /* a splatted ruby2_keywords Hash is keywords again */
     if (pv == KORB_NIL)                                   /* &nil → no block at all */
         return korb_super(c, slots + N, mid, line, N, dc, self, NULL, NULL, KORB_NIL, KORB_FBASE_AT(slots, dc_off), sc);
     NODE *iseq = VAL2PROC(pv)->iseq;
@@ -2116,9 +2116,9 @@ node_super_fwd(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint32_t li
         def_env = (korb_value *)(uintptr_t)slots[def_env_off]; /* forward the block's original env verbatim */
         cself   = slots[cself_off];
     }
-    const uint32_t N = VAL2ARY(arr)->len;
+    uint32_t N = VAL2ARY(arr)->len;
     for (uint32_t i = 0; i < N; i++) slots[i] = korb_ary_ptr(VAL2ARY(arr))[i];
-    if (N != 0) korb_splat_kwmark(&slots[N - 1]);   /* a splatted ruby2_keywords Hash is keywords again */
+    if (N != 0 && korb_splat_kwmark(&slots[N - 1])) N--;   /* a splatted ruby2_keywords Hash is keywords again */
     return korb_super(c, slots + N, mid, line, N, dc, self, block, def_env, cself, KORB_FBASE_AT(slots, dc_off), sc);
 }
 
@@ -2142,7 +2142,8 @@ node_super_fwd_lv(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint32_t
      * callee reads below the window (a C global's caller link at [-3]) are where they were */
     korb_value *const w = slots + 1;
     for (uint32_t i = 0; i < np; i++) w[i] = slots[loc0_off + (int32_t)i];
-    if (np != 0) korb_splat_kwmark(&w[np - 1]);   /* as node_super_fwd: a ruby2_keywords Hash is keywords again */
+    if (np != 0 && korb_splat_kwmark(&w[np - 1]))   /* as node_super_fwd; np is an operand, so an empty one stays as empty keywords */
+        ((AroObjectHeader *)(uintptr_t)w[np - 1])->flags |= KORB_FL_KWARGS;
     return korb_super(c, w + np, mid, line, np, dc, self, block, def_env, cself, KORB_FBASE_AT(slots, dc_off), sc);
 }
 
@@ -2170,9 +2171,9 @@ node_super_fwd_outer(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint3
         def_env = KORB_BLK_FWD;
         cself   = bproc;
     }
-    const uint32_t N = VAL2ARY(arr)->len;
+    uint32_t N = VAL2ARY(arr)->len;
     for (uint32_t i = 0; i < N; i++) slots[i] = korb_ary_ptr(VAL2ARY(arr))[i];
-    if (N != 0) korb_splat_kwmark(&slots[N - 1]);   /* a splatted ruby2_keywords Hash is keywords again */
+    if (N != 0 && korb_splat_kwmark(&slots[N - 1])) N--;   /* a splatted ruby2_keywords Hash is keywords again */
     return korb_super(c, slots + N, mid, line, N, dc, self, block, def_env, cself, KORB_FBASE_AT(slots, dc_off), sc);
 }
 
@@ -2958,7 +2959,7 @@ node_call_splat(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t f
     slots[2] = 0;                                       /* base[-2] (EP)    */
     slots[3] = self;                                    /* base[-1] (self)  */
     for (uint32_t i = 0; i < N; i++) slots[4 + i] = korb_ary_ptr(VAL2ARY(arr))[i];
-    if (N != 0) korb_splat_kwmark(&slots[4 + N - 1]);   /* a splatted ruby2_keywords Hash is keywords again */
+    if (N != 0 && korb_splat_kwmark(&slots[4 + N - 1])) N--;   /* a splatted ruby2_keywords Hash is keywords again */
     return korb_call(c, slots + 4 + N, mid, line, cc, N, self);
 }
 
@@ -2979,13 +2980,13 @@ node_call_splat_blk(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64
     (void)n; (void)args; (void)block_dispatcher;
     const korb_value self = slots[self_off];
     const korb_value arr = slots[-1];                          /* the staged args array */
-    const uint32_t N = VAL2ARY(arr)->len;
+    uint32_t N = VAL2ARY(arr)->len;
     slots[0] = 0;                                         /* base[-4] (identity) */
     slots[1] = flink;                                     /* base[-3] (frame link) */
     slots[2] = 0;                                         /* base[-2] (EP)    */
     slots[3] = self;                                      /* base[-1] (self)  */
     for (uint32_t i = 0; i < N; i++) slots[4 + i] = korb_ary_ptr(VAL2ARY(arr))[i];
-    if (N != 0) korb_splat_kwmark(&slots[4 + N - 1]);   /* a splatted ruby2_keywords Hash is keywords again */
+    if (N != 0 && korb_splat_kwmark(&slots[4 + N - 1])) N--;   /* a splatted ruby2_keywords Hash is keywords again */
     return korb_call_blk(c, slots + 4 + N, mid, line, cc, N, self, block,
                          (korb_value *)((uintptr_t)&slots[def_env_off] | 1u), &slots[self_off]);
 }
@@ -3002,13 +3003,13 @@ node_call_splat_blkproc(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, ui
     const korb_value pv = slots[proc_off];
     const korb_value self = slots[self_off];
     const korb_value arr = slots[-1];
-    const uint32_t N = VAL2ARY(arr)->len;
+    uint32_t N = VAL2ARY(arr)->len;
     slots[0] = 0;                                         /* base[-4] (identity) */
     slots[1] = flink;                                     /* base[-3] (frame link) */
     slots[2] = 0;                                         /* base[-2] (EP)    */
     slots[3] = self;                                      /* base[-1] (self)  */
     for (uint32_t i = 0; i < N; i++) slots[4 + i] = korb_ary_ptr(VAL2ARY(arr))[i];
-    if (N != 0) korb_splat_kwmark(&slots[4 + N - 1]);   /* a splatted ruby2_keywords Hash is keywords again */
+    if (N != 0 && korb_splat_kwmark(&slots[4 + N - 1])) N--;   /* a splatted ruby2_keywords Hash is keywords again */
     if (pv == KORB_NIL) return korb_call(c, slots + 4 + N, mid, line, cc, N, self);   /* &nil → no block */
     NODE *iseq = VAL2PROC(pv)->iseq;
     if (iseq == NULL) iseq = KORB_BLK_CPROC;
@@ -3420,13 +3421,13 @@ node_send_splat(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t f
     (void)n; (void)recv; (void)args;
     const korb_value rv = slots[-2];
     const korb_value arr = slots[-1];
-    const uint32_t N = VAL2ARY(arr)->len;
+    uint32_t N = VAL2ARY(arr)->len;
     /* the callee's bottom header below the receiver, as node_call_splat lays it (parse.c bakes the link's
      * distance from slots[1]): the site's cache then applies — korb_send_vis looked the method up on every
      * call (railsbench: 19k `recv.m(*a)` an iteration) */
     slots[0] = 0; slots[1] = flink; slots[2] = 0; slots[3] = rv;
     for (uint32_t i = 0; i < N; i++) slots[4 + i] = korb_ary_ptr(VAL2ARY(arr))[i];
-    if (N != 0) korb_splat_kwmark(&slots[4 + N - 1]);   /* a splatted ruby2_keywords Hash is keywords again */
+    if (N != 0 && korb_splat_kwmark(&slots[4 + N - 1])) N--;   /* a splatted ruby2_keywords Hash is keywords again */
     return korb_send_cached(c, slots + 4 + N, mid, flink, N, ic, self_off == INT32_MIN ? KORB_UNDEF : slots[self_off], NULL);
 }
 
@@ -3440,10 +3441,10 @@ node_send_splat_aset(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint6
     (void)n; (void)recv; (void)args;
     const korb_value rv = slots[-2];
     const korb_value arr = slots[-1];
-    const uint32_t N = VAL2ARY(arr)->len;
+    uint32_t N = VAL2ARY(arr)->len;
     slots[0] = rv;
     for (uint32_t i = 0; i < N; i++) slots[1 + i] = korb_ary_ptr(VAL2ARY(arr))[i];
-    if (N != 0) korb_splat_kwmark(&slots[1 + N - 1]);   /* a splatted ruby2_keywords Hash is keywords again */
+    if (N != 0 && korb_splat_kwmark(&slots[1 + N - 1])) N--;   /* a splatted ruby2_keywords Hash is keywords again */
     CHECK(korb_send(c, slots + N + 1, mid, line, N));
     /* re-read from the staged args array (slots[-1] is scanned, so a GC during
      * the call forwarded it): its last element is the assigned value */
@@ -3463,10 +3464,10 @@ node_send_splat_blk(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64
     (void)n; (void)recv; (void)args; (void)block_dispatcher;
     const korb_value rv = slots[-2];
     const korb_value arr = slots[-1];
-    const uint32_t N = VAL2ARY(arr)->len;
+    uint32_t N = VAL2ARY(arr)->len;
     slots[0] = 0; slots[1] = flink; slots[2] = 0; slots[3] = rv;   /* the callee's header, as node_send_splat */
     for (uint32_t i = 0; i < N; i++) slots[4 + i] = korb_ary_ptr(VAL2ARY(arr))[i];
-    if (N != 0) korb_splat_kwmark(&slots[4 + N - 1]);   /* a splatted ruby2_keywords Hash is keywords again */
+    if (N != 0 && korb_splat_kwmark(&slots[4 + N - 1])) N--;   /* a splatted ruby2_keywords Hash is keywords again */
     return korb_send_blk_ic(c, slots + 4 + N, mid, line, N, block,
                             (korb_value *)((uintptr_t)&slots[def_env_off] | 1u), &slots[self_off], flink, slots[self_off], ic);
 }
@@ -3486,12 +3487,12 @@ node_send_splat_blkproc(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, ui
     const korb_value pv = slots[proc_off];
     const korb_value rv = slots[-2];
     const korb_value arr = slots[-1];
-    const uint32_t N = VAL2ARY(arr)->len;
+    uint32_t N = VAL2ARY(arr)->len;
     /* the callee's header, as node_send_splat: through the site's cache — `m(*args, &block)` forwarding
      * looked the method up on every call (railsbench: 85k an iteration, acct60) */
     slots[0] = 0; slots[1] = flink; slots[2] = 0; slots[3] = rv;
     for (uint32_t i = 0; i < N; i++) slots[4 + i] = korb_ary_ptr(VAL2ARY(arr))[i];
-    if (N != 0) korb_splat_kwmark(&slots[4 + N - 1]);   /* a splatted ruby2_keywords Hash is keywords again */
+    if (N != 0 && korb_splat_kwmark(&slots[4 + N - 1])) N--;   /* a splatted ruby2_keywords Hash is keywords again */
     if (pv == KORB_NIL) {   /* &nil → no block; the link still has to reach this frame (as node_send_blkproc) */
         korb_flink_stage(c, flink, &slots[1]);
         return korb_send_vis(c, slots + 4 + N, mid, line, N, slots[self_off]);
@@ -4355,9 +4356,9 @@ node_yield_splat(CTX *c, NODE *n, korb_value *slots, uint64_t flink, int32_t bis
     const korb_value arr = slots[-1];                          /* the staged args array */
     const korb_value biseq = slots[biseq_off];
     const korb_value denv  = slots[def_env_off];
-    const uint32_t N = VAL2ARY(arr)->len;
+    uint32_t N = VAL2ARY(arr)->len;
     for (uint32_t i = 0; i < N; i++) slots[i] = korb_ary_ptr(VAL2ARY(arr))[i];
-    if (N != 0) korb_splat_kwmark(&slots[N - 1]);   /* a splatted ruby2_keywords Hash is keywords again */
+    if (N != 0 && korb_splat_kwmark(&slots[N - 1])) N--;   /* a splatted ruby2_keywords Hash is keywords again */
     return korb_yield(c, slots + N, N, line, biseq, denv, &slots[cself_off]);
 }
 
@@ -4399,9 +4400,9 @@ node_yield_outer_splat(CTX *c, NODE *n, korb_value *slots, uint32_t line, int32_
     (void)n; (void)args;
     const korb_value arr = slots[-1];
     const korb_value *const ep = &slots[prev_off];
-    const uint32_t N = VAL2ARY(arr)->len;
+    uint32_t N = VAL2ARY(arr)->len;
     for (uint32_t i = 0; i < N; i++) slots[i] = korb_ary_ptr(VAL2ARY(arr))[i];
-    if (N != 0) korb_splat_kwmark(&slots[N - 1]);   /* a splatted ruby2_keywords Hash is keywords again */
+    if (N != 0 && korb_splat_kwmark(&slots[N - 1])) N--;   /* a splatted ruby2_keywords Hash is keywords again */
     korb_flink_stage_at(c, &slots[prev_off - KORB_EP_OFF], line);   /* the block frame links to THIS (block) frame */
     return korb_yield_outer(c, slots + N, N, line, ep, depth, trio_base);
 }
