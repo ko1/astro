@@ -281,6 +281,8 @@ CRuby の `$_` は `$~` と同じくメソッドのフレームごと。koruby �
   value_read_after_gc は局所変数だけを見るので検出しない。value_param.ql は README で「gate 外の実験」。
   全体に流すと 20 分以上かかり、件数・誤検出率は未計測。
 - 2 件目: korb_fire_method_added の definee が性能警告（ユーザの Warning.warn を呼びうる）をまたいでいた（2026-10-17 修正、STRESS で SEGV）。
+- 3 件目: korb_io_rs_check の区切り `sep` が korb_io_read_enc（読み出し変換器の用意で send・割り当て）をまたいでいた（2026-10-19 修正、STRESS+PURGE で SEGV）。
+  3 件とも「引数の値 → may-GC 呼び出し → 引数を使う」で、gate 化の費用（全体 20 分超）を測る価値は上がっている。
 
 ## 未: `for x in obj` が obj.each を先に回し切ってから本体を回す (2026-10-15)
 - node_for は each を to_enum.to_a で配列にしてから回す。CRuby は each にブロックを渡すので、
