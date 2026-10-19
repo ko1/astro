@@ -1473,6 +1473,8 @@ struct korb_vm {
     /* Enumerator::Yielder class (block arg of Enumerator.new); KORB_NIL until
      * the enum init runs.  A GC root (forwarded in AROH_VISIT_ROOTS). */
     korb_value     yielder_class;
+    korb_value     sym_proc_cache[64];   /* Symbol#to_proc's Procs by id (CRuby's sym_proc_cache: the same Proc back) */
+    uint32_t       sym_proc_mid[64];
     /* Active streaming-each sink for a (possibly infinite) generator enumerator.
      * When non-NULL, Enumerator::Yielder#<< feeds each value straight to a user
      * block and honours break/StopIteration instead of materializing into an
@@ -2183,6 +2185,9 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
      * as part of the slot range above — no separate registry. */               \
     /* Enumerator::Yielder class object (KORB_NIL before enum init). */        \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->yielder_class);            \
+    for (uint32_t _pi = 0; _pi < 64; _pi++)                                  \
+        if ((c)->vm->sym_proc_mid[_pi] != 0)                                 \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->sym_proc_cache[_pi]); \
     /* Enumerator::Lazy class object. */                                       \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->lazy_class);               \
     /* cached frozen nil/true/false #to_s strings. */                          \

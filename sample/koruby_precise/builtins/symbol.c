@@ -642,7 +642,7 @@ static RESULT korb_m_sym_to_proc(CTX *c, korb_value *slots, korb_ref self, korb_
     p->iseq = NULL; p->sym_mid = mid; p->is_lambda = 1;   /* CRuby: Symbol#to_proc returns a lambda */
     ARO_STORE(c, p, (korb_value *)(uintptr_t)&p->env, 0);
     ARO_STORE(c, p, (korb_value *)(uintptr_t)&p->self, KORB_NIL);
-    return RESULT_OK((korb_value)p);
+    return RESULT_OK(korb_sym_proc_cached(c, (korb_value)p));
 }
 /* Proc#== / #eql? — CRuby 3.2+: two Procs are equal when they are the same
  * block with the same captured environment, so `p.dup == p`. */

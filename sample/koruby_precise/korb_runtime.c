@@ -4950,6 +4950,16 @@ static void korb_proc_capture_refinements(CTX *const c, KorbProc *const p, const
     if (home != KORB_UNDEF) set = home;
     if (set != KORB_NIL) ARO_STORE(c, p, (korb_value *)(uintptr_t)&p->refine_set, set);
 }
+/* The Proc a plain Symbol#to_proc / `&:sym` hands back: one per symbol while it stays in the
+ * table (CRuby's sym_proc_cache), so `:x.to_proc.equal?(:x.to_proc)` */
+korb_value korb_sym_proc_cached(CTX *c, korb_value fresh)
+{
+    struct korb_vm *const vm = c->vm;
+    const uint32_t mid = VAL2PROC(fresh)->sym_mid, k = (mid * 2654435761u) >> 26;   /* 64 buckets */
+    if (vm->sym_proc_mid[k] == mid) return vm->sym_proc_cache[k];
+    vm->sym_proc_cache[k] = fresh; vm->sym_proc_mid[k] = mid;
+    return fresh;
+}
 RESULT korb_make_proc(CTX *c, korb_value *slots, struct Node *entry, korb_value *def_env, korb_value self_val, uint32_t is_lambda) {
     /* uncompilable block params (e.g. `|&b|`) → node_unsupported placeholder, not a
      * node_entry; surface the NotImplementedError rather than reading a bad union. */
@@ -4964,6 +4974,7 @@ RESULT korb_make_proc(CTX *c, korb_value *slots, struct Node *entry, korb_value 
         ARO_STORE(c, sp, (korb_value *)(uintptr_t)&sp->env, 0);
         ARO_STORE(c, sp, (korb_value *)(uintptr_t)&sp->self, KORB_NIL);
         korb_proc_capture_refinements(c, sp, entry, def_env);
+        if (sp->refine_set == KORB_NIL) return RESULT_OK(korb_sym_proc_cached(c, (korb_value)sp));
         return RESULT_OK((korb_value)sp);
     }
     /* def_env is a live slots base; some callers (node_send_blk → a builtin that
