@@ -7551,6 +7551,8 @@ koruby_parse_source_at(CTX *c, const char *src, size_t len, const char *fname, i
         if (c->vm->defer_syntax_exit) {             /* -r libraries and at_exit handlers still run (CRuby) */
             free(c->vm->syntax_report);
             c->vm->syntax_report = rep;
+            free(c->vm->syntax_main_msg);
+            c->vm->syntax_main_msg = (c->vm->last_syntax_msg && !c->vm->last_syntax_argerr) ? strdup(c->vm->last_syntax_msg) : NULL;
             kp_parser_free(parser, arena, options);
             return NULL;
         }

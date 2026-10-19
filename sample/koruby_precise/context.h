@@ -1699,6 +1699,8 @@ struct korb_vm {
     size_t title_len;
     bool defer_syntax_exit;          /* main script: a SyntaxError is reported after -r and at_exit run, not at once */
     char *syntax_report;             /* that report (malloc'd), NULL = none */
+    const char *report_bare_file;    /* the error report's "file: " for an exception with no frames (the main script's SyntaxError) */
+    char *syntax_main_msg;           /* the main script's SyntaxError message (malloc'd), for a #detailed_message a -r library overrides */
     char *parse_warns;               /* prism's warnings from the last parse, emitted by the caller: "V"/"D" + line + '\n' each */
     size_t parse_warns_len;
     /* Module#const_source_location: where each (name, owner) constant was assigned. */

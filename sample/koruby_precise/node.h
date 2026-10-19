@@ -715,6 +715,7 @@ RESULT korb_raise_op_nomethod(CTX *c, korb_value *slots, uint32_t line, const ch
 RESULT korb_raise(CTX *c, korb_value *slots, unsigned int etype, uint32_t line,
                   const char *fmt, ...) __attribute__((format(printf, 5, 6)));
 void   korb_report_uncaught(CTX *c, korb_value exc);
+bool   korb_report_main_syntax(CTX *c, korb_value *slots, const char *fname);   /* via a redefined SyntaxError#detailed_message */
 void   korb_report_uncaught_detailed(CTX *c, korb_value *slots, korb_value exc);
 int    korb_system_exit_status(CTX *c, korb_value exc);   /* SystemExit → its status, else -1 */
 int    korb_uncaught_signo(CTX *c, korb_value exc, bool *quiet);   /* signal an uncaught exc dies by, else 0 */

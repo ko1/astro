@@ -13917,6 +13917,7 @@ korb_report_section(CTX *c, FILE *const fp, const KorbException *e, bool live, b
     const KorbArray *const cap = KORB_ARRAY_P(e->backtrace) ? VAL2ARY(e->backtrace) : NULL;
     const uint32_t n = cap ? cap->len : (live ? vm->bt_cnt + (synth_main ? 1u : 0u) : 0);
     if (n != 0) fprintf(fp, "%s: ", korb_report_line(c, cap, e, 0, buf, sizeof buf));
+    else if (live && vm->report_bare_file) fprintf(fp, "%s: ", vm->report_bare_file);
     if (dm != NULL) fprintf(fp, "%s\n", dm);            /* #detailed_message, already decorated */
     else korb_report_message(fp, msg, nl, cls, anon);
     /* CRuby's print_backtrace: only a SystemStackError has its middle elided
@@ -13973,11 +13974,34 @@ korb_report_uncaught_fp_shown(CTX *c, FILE *const fp, korb_value exc, bool synth
 /* The usual sink is the process's own stderr: the top-level handler runs while
  * the VM is already unwinding, so it must not dispatch Ruby to reach $stderr. */
 void korb_report_uncaught(CTX *c, korb_value exc) { korb_report_uncaught_fp(c, stderr, exc, true, NULL); }
+/* The main script did not parse and a -r library redefined SyntaxError#detailed_message: report it as
+ * the SyntaxError CRuby raises (#path = the script), through that method.  false = report the text. */
+static void korb_report_uncaught_detailed_x(CTX *c, korb_value *slots, korb_value exc, bool synth_main);   /* fwd */
+bool korb_report_main_syntax(CTX *c, korb_value *slots, const char *fname)
+{
+    struct korb_vm *const vm = c->vm;
+    if (vm->syntax_main_msg == NULL) return false;
+    const korb_value cls = korb_const_get(vm, korb_intern_lit(vm, "SyntaxError", 11));
+    korb_value def = KORB_NIL;
+    if (!KORB_CLASS_P(cls) || korb_class_find_method(cls, korb_intern_lit(vm, "detailed_message", 16), &def) == NULL ||
+        def == korb_const_get(vm, korb_intern_lit(vm, "Exception", 9)))
+        return false;
+    vm->last_syntax_msg = vm->syntax_main_msg;
+    vm->last_syntax_argerr = false;
+    const RESULT r = korb_raise_syntax_at(c, slots, "syntax error", fname);
+    vm->bt_cnt = 0;                                       /* the parse ran no Ruby frame: "file: message" */
+    vm->report_bare_file = fname;
+    korb_report_uncaught_detailed_x(c, slots + 1, r.value, false);
+    vm->report_bare_file = NULL;
+    return true;
+}
 /* The main program's uncaught exception, as CRuby's error printer does it: the
  * message is #detailed_message (did_you_mean and user overrides decorate it),
  * asked of Ruby once the program — at_exit handlers included — has finished.
  * Anything unusable falls back to the built-in rendering. */
-void korb_report_uncaught_detailed(CTX *c, korb_value *slots, korb_value exc)
+static void korb_report_uncaught_detailed_x(CTX *c, korb_value *slots, korb_value exc, bool synth_main);
+void korb_report_uncaught_detailed(CTX *c, korb_value *slots, korb_value exc) { korb_report_uncaught_detailed_x(c, slots, exc, true); }
+static void korb_report_uncaught_detailed_x(CTX *c, korb_value *slots, korb_value exc, bool synth_main)
 {
     char *dm = NULL;
     struct korb_vm *const vm = c->vm;
@@ -14000,7 +14024,7 @@ void korb_report_uncaught_detailed(CTX *c, korb_value *slots, korb_value exc)
             vm->bt_cnt = bt_n;
         } else { free(dm); dm = NULL; }                 /* could not restore: fall back to the built-in text */
     }
-    korb_report_uncaught_fp(c, stderr, exc, true, dm);
+    korb_report_uncaught_fp(c, stderr, exc, synth_main, dm);
     free(dm);
     free(bt_save);
 }

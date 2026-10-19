@@ -2137,7 +2137,8 @@ main(int argc, char *argv[])
             if (rr.state == KORB_RAISE) { korb_report_uncaught(c, rr.value); korb_io_flush_all(c->vm); return 1; }
         }
         if (UNLIKELY(c->vm->syntax_report != NULL)) {   /* the main script did not parse: report, then at_exit */
-            fputs(c->vm->syntax_report, stderr);
+            if (!korb_report_main_syntax(c, toplevel_cursor + 4, c->vm->script_name ? c->vm->script_name : "-"))
+                fputs(c->vm->syntax_report, stderr);
             bool ex = false;
             const int hs = korb_drain_at_exit_x(c, toplevel_cursor + 4, &ex, NULL);
             korb_io_flush_all(c->vm);
