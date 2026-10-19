@@ -826,6 +826,7 @@ typedef struct KorbClass {
     uint8_t  is_data;                /* 1 = Data.define class (immutable; .new accepts positional OR keyword) */
     uint8_t  uninit;                 /* Class.allocate's: no superclass yet, so no instances or subclasses (TypeError) */
     uint8_t  cur_visibility;         /* default visibility for `def` in this class body: 0 pub / 1 priv / 2 prot */
+    uintptr_t cur_vis_frame;         /* identity of the frame whose bare private/protected set cur_visibility (0 = unknown) */
     uint8_t  owns_consts;            /* a row of the constant table was ever owned by this class (sticky) */
     uint8_t  mro_dup;                /* a module landed at two depths in this chain (rake, dry-types): the
                                       * segment DFS would answer from the shallow copy, so lookups here must

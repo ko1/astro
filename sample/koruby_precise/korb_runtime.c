@@ -6423,6 +6423,8 @@ static RESULT korb_m_class_alias_method(CTX *c, korb_value *slots, korb_ref self
 }
 static korb_value korb_klass_override_get(const struct korb_vm *vm, korb_value obj);   /* fwd */
 static uint8_t korb_define_method_scope_vis(CTX *c, const korb_value *link, uint8_t body_vis);   /* fwd (below the frame walk) */
+static korb_value *korb_link_base(const CTX *c, const korb_value *cell);   /* fwd */
+static bool korb_vis_setter_frame_p(CTX *c, const korb_value *fb, uintptr_t setter);   /* fwd */
 static const char *korb_bt_label(CTX *c, uint32_t mid, const struct korb_method *m);   /* fwd (backtrace) */
 static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     korb_value klass = KORB_REF_GET(self);
@@ -6430,7 +6432,12 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
         return korb_raise(c, slots, KORB_E_TYPE, 0, "define_method called on a non-class");
     /* the default visibility is the CALLING scope's: a bare `private` in the body reaches a
      * define_method written there, not one run from inside a method (parslet's `rule`) */
-    const uint8_t scope_vis = korb_define_method_scope_vis(c, a.p - 3, VAL2CLASS(klass)->cur_visibility);
+    uint8_t scope_vis = korb_define_method_scope_vis(c, a.p - 3, VAL2CLASS(klass)->cur_visibility);
+    if (scope_vis == 0 && VAL2CLASS(klass)->cur_visibility != 0 && VAL2CLASS(klass)->cur_vis_frame != 0) {
+        /* the frame that said `private` calling define_method itself (a Class.new block run inside a method) */
+        if (korb_vis_setter_frame_p(c, korb_link_base(c, a.p + KORB_FLINK_OFF), VAL2CLASS(klass)->cur_vis_frame))
+            scope_vis = VAL2CLASS(klass)->cur_visibility;
+    }
     KORB_CHECK_FROZEN(c, slots, klass);                  /* def on a frozen module/class → FrozenError */
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..2)");
@@ -12711,6 +12718,31 @@ korb_caller_method_cref(CTX *c, const korb_value *link_cell)
     return korb_const_cref(c->vm, fb[-1], id);
 }
 
+/* define_method's caller is the frame whose bare private/protected set the class's default, or a block written
+ * in it (the same scope in CRuby): the lexical walk from fb looks for that frame's identity. */
+static bool
+korb_vis_setter_frame_p(CTX *const c, const korb_value *fb, const uintptr_t setter)
+{
+    if (fb == NULL || setter == 0) return false;
+    korb_value id = korb_id_get(fb);
+    const korb_value *limit = fb;
+    korb_value prev = korb_bt_outer_handle(korb_ep_get(fb), fb);
+    for (int guard = 0; guard < 16; guard++) {
+        if ((uintptr_t)id == setter) return true;
+        if ((id & 7u) != KORB_FID_BLOCK) return false;
+        if (prev & 1u) {
+            const korb_value *const dbase = (const korb_value *)(uintptr_t)(prev & ~(korb_value)1u);
+            if (dbase < c->slots || dbase >= limit) return false;
+            limit = dbase;
+            id = korb_id_get(dbase);
+            prev = korb_bt_outer_handle(korb_ep_get(dbase), dbase);
+        } else if (KORB_ENV_P(prev)) {
+            id = VAL2ENV(prev)->id;
+            prev = VAL2ENV(prev)->prev;
+        } else return false;
+    }
+    return false;
+}
 /* define_method's default visibility: the class body's current one when the Ruby
  * code that called it is that body (or a block written in it), public when it runs
  * inside a method (CRuby takes the calling frame's scope visibility). */

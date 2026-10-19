@@ -1103,13 +1103,15 @@ static RESULT korb_set_visibility(CTX *c, korb_value *slots, korb_ref self, korb
         korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "main.%s in the wrapped load is effective only in wrapper module", vn[vis < 3 ? vis : 1]);
     }
     if (argc == 0) {                                  /* bare `private` → set the body's default */
+        uintptr_t setter = 0;
         {   const korb_value *const fb = korb_link_base(c, a.p + KORB_FLINK_OFF);   /* called from a method's body */
+            if (fb != NULL) setter = (uintptr_t)korb_id_get(fb);
             if (fb != NULL && (korb_id_get(fb) & 7u) == KORB_FID_METHOD) {
                 static const char *const vn[] = { "public", "private", "protected" };
                 korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "calling %s without arguments inside a method may not have the intended effect", vn[vis < 3 ? vis : 1]);
             } }
         const korb_value sv = KORB_REF_GET(self);      /* re-read: the warning ran Ruby (Warning.warn) and may have moved it */
-        if (KORB_CLASS_P(sv)) VAL2CLASS(sv)->cur_visibility = vis;
+        if (KORB_CLASS_P(sv)) { VAL2CLASS(sv)->cur_visibility = vis; VAL2CLASS(sv)->cur_vis_frame = setter; }
         else if (wrapped) VAL2CLASS(c->eval_cref)->cur_visibility = vis;
         else c->vm->main_public = (vis == 0);
         return RESULT_OK(KORB_NIL);
@@ -1158,12 +1160,15 @@ static RESULT korb_m_module_function(CTX *c, korb_value *slots, korb_ref self, k
         return korb_raise(c, slots, KORB_E_TYPE, 0, "module_function must be called for modules");
     const uint32_t argc = KORB_SLICE_LEN(a);
     if (argc == 0) {
+        uintptr_t setter = 0;
         {   const korb_value *const fb = korb_link_base(c, a.p + KORB_FLINK_OFF);   /* called from a method's body */
+            if (fb != NULL) setter = (uintptr_t)korb_id_get(fb);
             if (fb != NULL && (korb_id_get(fb) & 7u) == KORB_FID_METHOD)
                 korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "calling module_function without arguments inside a method may not have the intended effect"); }
         slots[0] = KORB_REF_GET(self);
         (void)UNWRAP(korb_obj_singleton(c, slots + 1, slots[0]));   /* create the singleton now so the (slots-less) def path can copy into it without allocating */
         VAL2CLASS(slots[0])->cur_visibility = 3;
+        VAL2CLASS(slots[0])->cur_vis_frame = setter;
         return RESULT_OK(KORB_NIL);
     }
     slots[0] = mod;                                            /* root module across singleton alloc */
