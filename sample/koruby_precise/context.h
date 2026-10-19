@@ -1694,6 +1694,7 @@ struct korb_vm {
      * encoding-name symbol per index (0 = free).  Character-level ops on these
      * raise NotImplementedError; #encoding still round-trips via the name. */
     const char *last_syntax_msg;     /* parse-time SyntaxError detail (static string), NULL if none */
+    bool        parsing_main;        /* the main script is being parsed: -K sets its source encoding (not the prelude's, a require's) */
     bool        last_syntax_argerr;  /* that detail is an ArgumentError in CRuby (PM_ERROR_LEVEL_ARGUMENT: a bad magic comment) */
     char *title_area;                /* the original argv strings' memory, which ps shows ($0 = / setproctitle) */
     size_t title_len;

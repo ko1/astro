@@ -221,7 +221,7 @@ kp_src_enc(CTX *c, const pm_parser_t *parser, const char *const src, const size_
     const char *const name = kp_enc_comment_first_line(src, len) ? pm_parser_encoding_name(parser) : NULL;
     /* -K<letter> sets the script encoding too, unless a magic comment already
      * picked one. */
-    if (OPTION.kcode && (name == NULL || strcmp(name, "UTF-8") == 0))
+    if (OPTION.kcode && c->vm->parsing_main && (name == NULL || strcmp(name, "UTF-8") == 0))
         return (uint8_t)korb_enc_index_pub(c->vm, OPTION.kcode);
     if (name == NULL) return seed ? (uint8_t)korb_enc_index_pub(c->vm, seed) : KORB_ENC_UTF8;
     return (uint8_t)korb_enc_index_pub(c->vm, name);
@@ -7515,6 +7515,7 @@ koruby_parse_source_at(CTX *c, const char *src, size_t len, const char *fname, i
      * comment on the first line may then override (prism applies the same
      * first-line rule CRuby does).  NULL = the parser's own default (UTF-8). */
     if (src_enc) pm_options_encoding_set(options, src_enc);
+    else if (OPTION.kcode && c->vm->parsing_main) pm_options_encoding_set(options, OPTION.kcode);   /* -K: the main script's source encoding */
     pm_options_line_set(options, first_line);
 
     pm_arena_t *const arena = pm_arena_new();

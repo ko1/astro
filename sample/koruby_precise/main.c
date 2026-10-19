@@ -1633,6 +1633,8 @@ main(int argc, char *argv[])
         script = argv[i];
         i++;
     }
+    if (OPTION.kcode && OPTION.verbose_warn == 1)        /* CRuby's -K warning, under -w */
+        fprintf(stderr, "%s: warning: -K is specified; it is for 1.8 compatibility and may cause odd behavior\n", korb_progname);
     if ((ruby_dash_v || ruby_verbose_opt) && !eval_code && !script) { fflush(stdout); return 0; }   /* `ruby -v` / `--verbose` alone: no stdin script (CRuby) */
     if (script && OPTION.search_path) script = koruby_search_script(script);
     /* argv[i..] would be Ruby ARGV — M0 has no ARGV object yet. */
@@ -1840,7 +1842,9 @@ main(int argc, char *argv[])
     g_prelude_repo_count = code_repo_count();
 
     c->vm->defer_syntax_exit = req_libs.n > 0;
+    c->vm->parsing_main = true;
     NODE *ast = koruby_parse_source(c, src, src_len, src_name, true);
+    c->vm->parsing_main = false;
     c->vm->defer_syntax_exit = false;
     if (UNLIKELY(c->vm->syntax_report != NULL)) {   /* reported after -r (below); -c / --dump-ast stop here */
         if (OPTION.syntax_check || OPTION.dump_ast || OPTION.dump_mode) { fputs(c->vm->syntax_report, stderr); return 1; }

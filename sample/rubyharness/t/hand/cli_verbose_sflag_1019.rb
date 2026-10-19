@@ -1,5 +1,5 @@
 # --verbose is Ruby's ($VERBOSE = true, no banner); -s sets $DEBUG too; an unknown --debug-* is an invalid option; a tty's ^D is not sticky
-require "rbconfig"
+require "rbconfig"; require "tmpdir"
 run = ->(*args, input: "") { IO.popen([RbConfig.ruby, *args], "r+", err: [:child, :out]) { |io| io.write(input); io.close_write; io.read.gsub(RbConfig.ruby, "RUBY").gsub(/^ruby \d.*$/, "BANNER") } }
 puts run.("--verbose", "-e", "p $VERBOSE")
 puts run.("--verbose", input: "p [$VERBOSE, 1]")
@@ -23,4 +23,10 @@ begin
   end
 rescue LoadError
   puts "\"zzz\\n\""
+end
+# -K sets the main script's source encoding only (not the prelude's or a require's); -w adds CRuby's warning
+%w[-Ke -KE -Ks -KS -Ku -KU -Kn -KN -wKe].each { |k| puts run.(k, '-eputs"\xc2\xa1".encoding').gsub(/^.*: warning: /, "W: ") }
+Dir.mktmpdir do |d|
+  File.write(File.join(d, "kreq.rb"), "p __ENCODING__\n")
+  puts run.("-Ke", "-e", "require #{File.join(d, "kreq").inspect}; p __ENCODING__, eval('__ENCODING__')")
 end
