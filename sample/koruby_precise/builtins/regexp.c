@@ -311,6 +311,8 @@ static RESULT korb_re_check_enc(CTX *c, korb_value *slots, korb_value re, korb_v
 static bool korb_str_utf8_valid(const KorbString *s);   /* fwd (builtins/string.c) */
 static RESULT korb_re_check_subject(CTX *c, korb_value *slots, korb_value subj)
 {
+    if (UNLIKELY(KORB_STRING_P(subj) && korb_str_mb_broken_p(c->vm, subj)))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, KORB_STR_ENC(subj)));
     if (LIKELY(!KORB_STRING_P(subj) || KORB_STR_ENC(subj) != KORB_ENC_UTF8)) return RESULT_OK(KORB_NIL);
     /* a frozen subject cannot change: remember it was valid (graphql's lexer matches one
      * frozen 100 KB query at thousands of positions — the walk was 15% of its time) */
@@ -1882,6 +1884,11 @@ static RESULT korb_m_str_scan(CTX *c, korb_value *slots, korb_ref self, korb_sli
     korb_re_set_lastmatch(c, KORB_NIL);              /* $~ ← nil, then last match (or stays nil if none) */
     slots[0] = KORB_REF_GET(self); slots[1] = re;
     CHECK(korb_re_check_subject(c, slots + 2, slots[0]));
+    if (KORB_STRING_P(KORB_SLICE_GET(a, 0))) {          /* a String pattern, once neither is broken: rb_enc_check(str, pat) */
+        uint32_t ce;
+        if (UNLIKELY(!korb_str_enc_combine(c->vm, slots[0], KORB_SLICE_GET(a, 0), &ce)))
+            return korb_raise_enc_compat(c, slots + 2, KORB_STR_ENC(slots[0]), KORB_STR_ENC(KORB_SLICE_GET(a, 0)));
+    }
     slots[2] = block ? KORB_NIL : UNWRAP(korb_ary_new(c, slots + 2, 0));
     long off = 0;
     for (;;) {

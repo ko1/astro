@@ -64,8 +64,6 @@
 - Rational: `Rational(2, "1e-99999999999999999999")` は CRuby では文字列側が Float 0.0 になり `2 / 0.0` で Infinity（koruby は ZeroDivisionError）。
   指数が 2^28〜2^32 の `Rational("1e300000000")` は koruby が Integer#** と同じ上限で "exponent is too large"（CRuby は計算する、数秒〜数分）。
   `RationalSub.convert(1)` と派生クラスを保つ演算（test_ratsub）、`Rational#coerce` 周りは未着手。
-- String#hash がエンコーディングを混ぜない（CRuby は非 ASCII のとき encoding index を混ぜる。`"\x80".b.hash ^ "\x80".hash` が文字ごとに違う、test_hash）。
-  Hash のキー計算の本道なので、計測してから入れる。
 - メモリ: attr_reader / attr_writer / attr_accessor（Struct・Data のアクセサも）は 1 メソッドごとに入口ノードを合成して code_repo に
   登録するので、クラスが回収されてもノードが残る（`300_000.times { Class.new { attr_accessor :x } }` で 185MB、CRuby 20MB）。
   (ivar, 読み書き) で共有するとインラインキャッシュが多相になる。クラスの回収時にノードを code_repo から外す方が筋。
@@ -136,8 +134,6 @@
   korb_vis_clone_refresh で写すが、remove_method・include・prepend で親側が変わったのは追わない。
 - `Method#inspect` が受け手のクラスの #inspect を呼ばない（EnvUtil.labeled_class の名前が出ない、test_method 2 件）。
   C の fprint 経路なので Ruby を呼べない。
-- String#hash が非 ASCII でエンコーディングを混ぜない（"\x80".b.hash == "\x80".hash、CRuby は違う）。ASCII 判定の走査が
-  hash の熱い経路に乗るので保留（coderange の印があれば安い）。
 - String / Array / Hash / Integer の `.try_convert` が `singleton_methods` / `respond_to?` に出ない（C の特別扱いで、表に無い）。
 - test_enumerator の残り（10/19、5F/1E）: 尽きた後の 2 回目の StopIteration が 1 回目を #cause に持たない（CRuby は
   stop_exc を覚えて新しい例外の cause にする）、next した後の Enumerator#dup が TypeError にならない、
