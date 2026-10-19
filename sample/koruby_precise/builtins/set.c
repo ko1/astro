@@ -2406,8 +2406,11 @@ static RESULT korb_m_class_const_set(CTX *c, korb_value *slots, korb_ref self, k
      * scanned slots and re-read them afterwards (a bare korb_value goes stale). */
     slots[0] = KORB_SLICE_GET(a, 1);
     slots[1] = KORB_CLASS_P(KORB_REF_GET(self)) ? KORB_REF_GET(self) : KORB_NIL;   /* cowner */
-    if (UNLIKELY(korb_const_index_owned(c->vm, id, slots[1]) != UINT32_MAX))
-        korb_warn_const_redef(c, slots + 2, id, slots[1]);   /* CRuby warns on reassignment */
+    if (UNLIKELY(korb_const_index_owned(c->vm, id, slots[1]) != UINT32_MAX)) {   /* CRuby warns on reassignment, at the call */
+        uint32_t wfs, wln;
+        if (korb_caller_pos(c, a.p - 3, &wfs, &wln)) korb_warn_const_redef_at(c, slots + 2, id, slots[1], korb_sym_name(c->vm, wfs), wln);
+        else korb_warn_const_redef(c, slots + 2, id, slots[1]);
+    }
     korb_const_define_owned(c, id, slots[0], slots[1]);   /* libc realloc only → no GC move */
     {   /* Module#const_source_location reports the const_set CALL site (CRuby) */
         uint32_t fsym, cline;

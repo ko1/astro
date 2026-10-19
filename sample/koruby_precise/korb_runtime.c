@@ -7042,13 +7042,17 @@ korb_class_dup(CTX *c, korb_value *slots, korb_value src)
         struct korb_method *const dm = korb_class_method_slot(c->vm, VAL2CLASS(slots[1]), src_m.mid);
         *dm = src_m;
         dm->owner = slots[1];
+        if (!KORB_CLASS_P(dm->def_cref)) dm->def_cref = src_m.owner;   /* a copied body keeps its cref: @@vars stay the source's (CRuby) */
     }
     /* constants defined under the source module come along (Module#constants) */
     struct korb_vm *const vm = c->vm;
     const uint32_t cn = vm->const_cnt;                /* the loop appends; only copy the originals */
     for (uint32_t i = 0; i < cn; i++)
-        if (vm->const_owners[i] == slots[0])
+        if (vm->const_owners[i] == slots[0]) {
             korb_const_define_owned(c, vm->const_names[i], vm->const_vals[i], slots[1]);
+            uint32_t lfs, lln;                        /* and where it was defined (a redefinition warning names it) */
+            if (korb_const_get_loc(vm, vm->const_names[i], slots[0], &lfs, &lln)) korb_const_reg_loc(vm, vm->const_names[i], slots[1], lfs, lln);
+        }
     /* module/class methods live on the singleton class; copy the source's own
      * (inherited ones already reach the copy through the metaclass chain). */
     korb_value ssing = KORB_NIL;
