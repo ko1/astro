@@ -34,6 +34,11 @@
 - Lazy#with_index（ブロックなし）の `[v, i]` は CRuby では「詰めた値」の印付きで、後段の lazy の map / select などの proc には
   展開して 2 引数で渡る（`with_index(2).map(&->(i, j) {})`）。koruby の生成器は印を持たないので lambda が 1 引数で落ちる
   （test_lazy_enumerator の test_with_index。rubyspec の lazy/with_index_spec は 1 個の配列で渡すことを要求）。
+- clone したクラスに写したメソッドの @@x が clone 側を引く（CRuby は元のクラス、test_variable の test_cloned_allows_setting_cvar）。
+  korb_class_dup で def_cref に元の owner を入れれば cvar は直るが、def_cref は eval の cref として定数の探索にも使うので、
+  cvar 専用の欄を足すかを決めてから。extend したモジュールの @@x が特異クラスの class_variables に出る件も同じ組。
+- `lambda do Proc.new { return } end.call.call` が LocalJumpError にならない（`->` は正しい）。`lambda` は呼び出しなので
+  parse 時に return の境界にできず、実行時にも lambda の枠を飛び先として見ていない（test_lambda 2 件）。
 - `1.step(10, {by: "1"})`（波括弧の Hash を位置引数で渡す）を koruby はキーワードとして読む。default_internal が US-ASCII のときの
   Symbol#inspect（`:"\u3042"`）も未対応（test_numeric）。
 - test/ruby の assert_no_memory_leak 30 件（test_hash 7・test_string 5・test_eval / test_method / test_class / test_struct / test_module ほか）は

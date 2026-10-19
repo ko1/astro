@@ -6410,7 +6410,8 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         tc->pending_lambda_body = false;
         if (entry->head.kind != &kind_node_entry) return entry;   /* unsupported params → propagate (don't reify a non-entry) */
         entry->head.flags.lambda_lit = 1;
-        korb_reg_srcloc(tc->c->vm, entry, korb_intern(tc->c->vm, tc->fname, strlen(tc->fname)), kp_line(tc, node));   /* Proc#source_location */
+        korb_reg_srcloc(tc->c->vm, entry, korb_intern(tc->c->vm, tc->fname, strlen(tc->fname)),
+                        kp_line_off(tc, ln->opening_loc.start));   /* Proc#source_location: the line of `{` / `do` */
         kp_reg_srcrange(tc, entry, node);   /* Proc#source_range: the whole `-> () { }` */
         entry->u.node_entry.def_line = kp_line(tc, node);
         int32_t self_off = -1 - tc->chain;

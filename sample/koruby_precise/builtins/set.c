@@ -3417,7 +3417,11 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
         slots[1] = slots[0];                             /* arg0 = receiver */
         if (def_env == KORB_BLK_FWD) {                    /* forwarded Proc: keep ITS closure env, rebind self only */
             slots[2] = VAL2PROC(*cself)->env;
-            r = korb_block_yield(c, slots + 3, block, (korb_value *)(uintptr_t)slots[2], &slots[1], 1, &slots[0]);
+            if (UNLIKELY(VAL2PROC(*cself)->is_lambda))    /* a lambda's return stays in it, and its arity is checked */
+                r = korb_block_yield_full(c, slots + 3, block, (korb_value *)(uintptr_t)slots[2], &slots[1], 1,
+                                          &slots[0], NULL, NULL, NULL, 1);
+            else
+                r = korb_block_yield(c, slots + 3, block, (korb_value *)(uintptr_t)slots[2], &slots[1], 1, &slots[0]);
         } else {
             r = korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, &slots[0]);
         }
