@@ -880,7 +880,8 @@ korb_thread_trampoline(unsigned hi, unsigned lo)
              * thread even without abort_on_exception (CRuby). */
             const bool sysexit = korb_system_exit_status(c, r.value) >= 0;
             if (t->roe && !sysexit) korb_thread_report(c, base, t);   /* report BEFORE the hand-off (CRuby) */
-            if (t->aoe || c->vm->thread_aoe_global || sysexit) {   /* abort_on_exception: main へ転送 */
+            if (t->aoe || c->vm->thread_aoe_global || sysexit ||   /* abort_on_exception: main へ転送 */
+                KORB_TRUTHY(korb_const_get(c->vm, korb_intern_lit(c->vm, "$DEBUG", 6)))) {   /* -d aborts too (CRuby's ruby_debug) */
                 if (c->vm->main_thread != t)
                     (void)korb_thread_interrupt(c, c->slots, c->vm->main_thread, t->exc);
             }
@@ -1103,8 +1104,18 @@ korb_m_thread_value(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 static RESULT
 korb_m_thread_alive(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
-    (void)c; (void)slots; (void)a;
-    return RESULT_OK(VAL2THREAD(KORB_REF_GET(self))->rep->state != KORB_TH_DEAD ? KORB_TRUE : KORB_FALSE);
+    (void)slots; (void)a;
+    const struct korb_thread *const t = VAL2THREAD(KORB_REF_GET(self))->rep;
+    if (UNLIKELY(c->vm->main_exiting) && t == c->vm->main_thread) return RESULT_OK(KORB_FALSE);
+    return RESULT_OK(t->state != KORB_TH_DEAD ? KORB_TRUE : KORB_FALSE);
+}
+/* Thread.__main_exiting: the main thread has finished; at exit the others see it dead (CRuby's terminate_all) */
+static RESULT
+korb_m_thread_s_main_exiting(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
+{
+    (void)slots; (void)self; (void)a;
+    c->vm->main_exiting = 1;
+    return RESULT_OK(KORB_NIL);
 }
 
 static RESULT
@@ -1112,6 +1123,7 @@ korb_m_thread_status(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
     (void)a;
     const struct korb_thread *const t = VAL2THREAD(KORB_REF_GET(self))->rep;
+    if (UNLIKELY(c->vm->main_exiting) && t == c->vm->main_thread) return RESULT_OK(KORB_FALSE);
     if (t->state == KORB_TH_DEAD) return RESULT_OK(t->raised ? KORB_NIL : KORB_FALSE);
     if (t->state == KORB_TH_PENDED) return korb_str_new(c, slots, "sleep", 5);
     if (t->aborting) return korb_str_new(c, slots, "aborting", 8);   /* #kill 済みで ensure 走行中 */
@@ -1956,7 +1968,8 @@ korb_m_condvar_num_waiting(CTX *c, korb_value *slots, korb_ref self, korb_slice 
 {
     (void)c; (void)slots; (void)a;
     long n = 0;
-    for (const struct korb_thread *t = VAL2CONDVAR(KORB_REF_GET(self))->wq_head; t; t = t->join_next) n++;
+    for (const struct korb_thread *t = VAL2CONDVAR(KORB_REF_GET(self))->wq_head; t; t = t->join_next)
+        n += t->state != KORB_TH_DEAD;   /* a forked child's queue: the parent's waiters are gone */
     return RESULT_OK(LONG2FIX(n));
 }
 

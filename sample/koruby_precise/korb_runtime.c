@@ -20070,6 +20070,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_CONDVAR, "__num_waiting", korb_m_condvar_num_waiting, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "current", korb_m_thread_s_current, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "__ignore_deadlock_set", korb_m_thread_s_ignore_deadlock_set, 1);
+    korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "__main_exiting", korb_m_thread_s_main_exiting, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "main", korb_m_thread_s_main, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "pass", korb_m_thread_s_pass, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "list", korb_m_thread_s_list, 0);

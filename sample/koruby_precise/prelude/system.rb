@@ -98,6 +98,7 @@ class Thread
   # suspended (CRuby's rb_thread_terminate_all).
   def self.__terminate_all
     others = list.reject { |t| t.equal?(main) }
+    __main_exiting
     others.each { |t| t.kill }
     others.each { |t| begin; t.join; rescue Exception; end }
     nil
@@ -219,6 +220,7 @@ class SizedQueue < Queue
     @__cond_full = ConditionVariable.new
   end
   def num_waiting; @__cond.send(:__num_waiting) + @__cond_full.send(:__num_waiting); end
+  def clear; @__mutex.synchronize { @__items.clear; @__cond_full.broadcast }; self; end   # the full-queue pushers may go on
   def max; @__max; end
   def max=(v)
     v = __q_int(v)
