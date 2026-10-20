@@ -190,8 +190,17 @@ static void korb_io_buf_unlock(korb_value bufv, const bool locked) {
     if (locked && KORB_STRING_P(bufv) && KORB_STR_TMPLOCKED_P(((AroObjectHeader *)(uintptr_t)bufv)->flags))
         ((AroObjectHeader *)(uintptr_t)bufv)->flags &= (uint16_t)~(KORB_FL_FROZEN | KORB_FL_CHILLED_SYM);
 }
+/* IO.allocate has no stream at all (CRuby's rb_io_check_initialized), a closed one had */
+static bool korb_io_uninit_p(CTX *c, const korb_value self) {
+    if (!KORB_OBJECT_P(self)) return false;
+    const korb_value v = korb_ivar_get(c, self, ID2SYM(korb_io_fp_mid(c)));
+    return v == KORB_NIL || v == KORB_UNDEF;
+}
+static RESULT korb_io_raise_closed(CTX *c, korb_value *slots, const korb_value self) {
+    return korb_raise(c, slots, KORB_E_IOERROR, 0, korb_io_uninit_p(c, self) ? "uninitialized stream" : "closed stream");
+}
 #define KORB_IO_NEED_OPEN(c, slots, self) do { if (UNLIKELY(!korb_io_open_p(korb_io_rep((c), KORB_REF_GET(self))))) \
-    return korb_raise((c), (slots), KORB_E_IOERROR, 0, "closed stream"); } while (0)
+    return korb_io_raise_closed((c), (slots), KORB_REF_GET(self)); } while (0)
 /* Put a stream into the parking regime: its descriptor goes non-blocking, so a
  * would-be blocking read/write parks the green thread instead of stalling every
  * thread in the process.  Only for descriptors koruby owns both ends of the
@@ -717,10 +726,12 @@ void korb_io_flush_std(struct korb_vm *const vm) {
 }
 /* At exit every stream still open gets its pending output out (CRuby finalizes
  * each IO), not only the std ones: `IO.open(3).puts` in a spawned child. */
+/* A sync-mode stream's leftover is abandoned, as #close does (CRuby's fptr_finalize_flush). */
 void korb_io_flush_all(struct korb_vm *const vm) {
-    korb_io_flush_std(vm);                             /* first, as in CRuby */
-    for (uint32_t i = 3; i < vm->io_cnt; i++)
-        if (vm->io_reps[i] && vm->io_reps[i]->wlen > 0 && vm->io_reps[i]->fd >= 0) (void)korb_io_flush_rep(vm->io_reps[i]);
+    for (uint32_t i = 0; i < vm->io_cnt; i++) {        /* the std streams first, as in CRuby */
+        KorbIORep *const rep = vm->io_reps[i];
+        if (rep && rep->wlen > 0 && rep->fd >= 0 && !rep->sync) (void)korb_io_flush_rep(rep);
+    }
 }
 /* new IO/File instance of `klass` bound to `fd`.  slots[0..] scratch; result rooted by caller. */
 static uint32_t korb_io_read_enc(CTX *c, korb_value *slots, korb_ref io, KorbIORep *rep);   /* fwd */
@@ -867,7 +878,7 @@ static RESULT korb_io_arg_int(CTX *c, korb_value *slots, korb_value v, korb_swor
 /* IO#truncate(len) → 0 (ftruncate the descriptor). */
 static RESULT korb_m_io_truncate(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     KORB_IO_NEED_WRITE(c, slots, self);
     korb_sword_t len;
     CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &len));
@@ -1016,7 +1027,7 @@ static RESULT korb_m_io_tty_winsize(CTX *c, korb_value *slots, korb_ref self, ko
 static RESULT korb_m_io_fileno(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     return RESULT_OK(LONG2FIX(korb_io_fd(c, KORB_REF_GET(self))));
 }
 static RESULT korb_m_io_tty_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -1029,7 +1040,7 @@ static RESULT korb_m_io_tty_p(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static RESULT korb_m_io_stat(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     struct stat st;
     if (fstat(korb_io_fd(c, KORB_REF_GET(self)), &st) != 0) return korb_raise_errno(c, slots, errno, "fstat", "");
     return korb_stat_make(c, slots, &st);
@@ -1040,7 +1051,7 @@ static RESULT korb_bi_format(CTX *c, korb_value *slots, korb_slice args);   /* f
 static RESULT korb_m_io_printf(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no format string given");
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     KORB_IO_NEED_WRITE(c, slots, self);
     slots[0] = KORB_REF_GET(self);                      /* root self across the format dispatch (may GC) */
     RESULT fr = korb_bi_format(c, slots + 1, a);
@@ -1229,7 +1240,7 @@ static bool korb_io_wconv(CTX *c, korb_value *slots, korb_ref io, KorbIORep *rep
 }
 static RESULT korb_m_io_write(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     {   /* writing nothing never checks writability (CRuby) */
         bool empty = true;
         for (uint32_t i = 0; i < KORB_SLICE_LEN(a) && empty; i++) {
@@ -1347,7 +1358,7 @@ static RESULT korb_m_io_print(CTX *c, korb_value *slots, korb_ref self, korb_sli
     const bool via_write = korb_io_write_redefined(c, KORB_REF_GET(self)) ||
                            (korb_io_open_p(rep) && korb_io_wconv(c, slots, self, rep));
     if (!via_write) {
-        if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+        if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
         KORB_IO_NEED_WRITE(c, slots, self);
     }
     KorbIORep mem = KORB_IO_MEM_SINK;
@@ -1384,7 +1395,7 @@ static RESULT korb_m_io_print(CTX *c, korb_value *slots, korb_ref self, korb_sli
 /* IO#<<(obj) → self. */
 static RESULT korb_m_io_lshift(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     KORB_IO_NEED_WRITE(c, slots, self);
     if (UNLIKELY(korb_io_wconv(c, slots, self, rep))) {   /* newline / transcoding: #write's path */
         slots[0] = KORB_REF_GET(self); slots[1] = KORB_SLICE_GET(a, 0);
@@ -1422,7 +1433,7 @@ static RESULT korb_m_io_puts(CTX *c, korb_value *slots, korb_ref self, korb_slic
         CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "write", 5), 0, 1));
         return RESULT_OK(KORB_NIL);
     }
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     KORB_IO_NEED_WRITE(c, slots, self);
     if (n == 0) { KORB_IO_WR(c, slots, rep, eol, eoln); return RESULT_OK(KORB_NIL); }
     for (uint32_t i = 0; i < n; i++)
@@ -1434,7 +1445,7 @@ static RESULT korb_m_io_puts(CTX *c, korb_value *slots, korb_ref self, korb_slic
  * returned; it is cleared (and nil returned) when the read hits EOF. */
 static RESULT korb_m_io_read(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KorbIORep *rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     KORB_IO_NEED_READ(c, slots, self);
     rep->line_rd = 0;
     const uint32_t na = KORB_SLICE_LEN(a);
@@ -1688,7 +1699,7 @@ static RESULT korb_io_rs_check(CTX *c, korb_value *slots, korb_ref self, korb_re
 /* IO#gets(sep = $/, limit = nil, chomp: false) → the next record, nil at EOF. */
 static RESULT korb_m_io_gets(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KorbIORep *rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     KORB_IO_NEED_READ(c, slots, self);
     struct korb_line_args la;
     CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
@@ -1718,7 +1729,7 @@ static RESULT korb_m_io_gets(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_io_lineno(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     const KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     KORB_IO_NEED_READ(c, slots, self);                  /* #lineno is about records read */
     return RESULT_OK(LONG2FIX((korb_sword_t)rep->lineno));
 }
@@ -1738,7 +1749,7 @@ static RESULT korb_m_io_lineno_set(CTX *c, korb_value *slots, korb_ref self, kor
 /* IO#readlines / IO#each_line — the remaining records, same arguments as #gets. */
 static RESULT korb_m_io_readlines(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KorbIORep *rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     KORB_IO_NEED_READ(c, slots, self);
     struct korb_line_args la;
     CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
@@ -1765,7 +1776,7 @@ static RESULT korb_m_io_readlines(CTX *c, korb_value *slots, korb_ref self, korb
 static RESULT korb_m_io_each_line(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                   struct Node *block, korb_value *def_env, korb_value *captured_self) {
     KorbIORep *rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     KORB_IO_NEED_READ(c, slots, self);
     struct korb_line_args la;
     CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
@@ -1872,6 +1883,7 @@ static RESULT korb_m_io_close(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 }
             }
             errno = 0;
+            if (rep->sync) rep->wlen = 0;          /* sync mode: what is left was written before it, abandoned (CRuby 4.1) */
             const bool epipe = !korb_io_flush_rep(rep) && errno == EPIPE;   /* pending bytes, reader gone */
             /* autoclose = false leaves the descriptor open for whoever else holds it */
             const korb_value acv = korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@autoclose", 10)));
@@ -1896,8 +1908,13 @@ static RESULT korb_m_io_close(CTX *c, korb_value *slots, korb_ref self, korb_sli
     }
     return RESULT_OK(KORB_NIL);
 }
-static RESULT korb_m_io_closed_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+static RESULT korb_m_io_uninit_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots; (void)a;
+    return RESULT_OK(korb_io_uninit_p(c, KORB_REF_GET(self)) ? KORB_TRUE : KORB_FALSE);
+}
+static RESULT korb_m_io_closed_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)a;
+    if (UNLIKELY(korb_io_uninit_p(c, KORB_REF_GET(self)))) return korb_raise(c, slots, KORB_E_IOERROR, 0, "uninitialized stream");
     return RESULT_OK(korb_io_open_p(korb_io_rep(c, KORB_REF_GET(self))) ? KORB_FALSE : KORB_TRUE);
 }
 static RESULT korb_m_io_flush(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -1934,8 +1951,7 @@ static RESULT korb_m_io_sync_set(CTX *c, korb_value *slots, korb_ref self, korb_
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     const korb_value v = KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_TRUE;
     if (rep) {
-        rep->sync = KORB_TRUTHY(v) ? 1 : 0;
-        if (rep->sync) (void)korb_io_flush_rep(rep);
+        rep->sync = KORB_TRUTHY(v) ? 1 : 0;   /* no flush (rb_io_set_sync): the next write or close decides */
     }
     return RESULT_OK(v);
 }
@@ -2013,7 +2029,7 @@ static RESULT korb_io_raise_eof(CTX *c, korb_value *slots) {
 static RESULT korb_m_io_getbyte(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     KORB_IO_NEED_READ(c, slots, self);
     if (UNLIKELY(rep->rconv != NULL)) (void)korb_io_rconv_bytes(rep);   /* CRuby's getbyte takes a buffered character's bytes too */
     RESULT gerr = RESULT_OK(KORB_NIL);
@@ -2026,7 +2042,7 @@ static RESULT korb_m_io_getbyte(CTX *c, korb_value *slots, korb_ref self, korb_s
  * are unread buffered bytes rather than silently desyncing them. */
 static RESULT korb_m_io_sysseek(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     if (UNLIKELY(rep->rbuf != NULL && rep->rpos < rep->rlen))   /* read-ahead (an ungetc too) would be lost (CRuby) */
         return korb_raise(c, slots, KORB_E_IOERROR, 0, "sysseek for buffered IO");
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1))
@@ -2070,7 +2086,7 @@ static RESULT korb_m_io_sysseek(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_io_fsync(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     korb_io_flush_rep(rep);
     if (rep->fd >= 0 && fsync(rep->fd) != 0 && errno != EINVAL)   /* EINVAL: pipes/ttys can't sync */
         return korb_raise_errno(c, slots, errno, "fsync", "");
@@ -2082,7 +2098,7 @@ static RESULT korb_m_io_fsync(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static RESULT korb_m_io_advise(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 3);   /* before the closed check (CRuby) */
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     const korb_value av = KORB_SLICE_GET(a, 0);
     if (!SYMBOL_P(av)) return korb_raise(c, slots, KORB_E_TYPE, 0, "advice must be a Symbol");
     const char *const nm = korb_sym_name(c->vm, SYM2ID(av));
@@ -2131,7 +2147,7 @@ static RESULT korb_m_io_readchar(CTX *c, korb_value *slots, korb_ref self, korb_
 /* IO#seek(offset, whence = SEEK_SET) → 0. */
 static RESULT korb_m_io_seek(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");   /* any mode may seek */
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));   /* any mode may seek */
     korb_sword_t off;
     CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &off));   /* #to_int coercion */
     int whence = SEEK_SET;
@@ -2154,7 +2170,7 @@ static RESULT korb_m_io_seek(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_io_pos(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     if (rep->fd >= 0 && lseek(rep->fd, 0, SEEK_CUR) < 0)   /* a pipe / socket / tty: ESPIPE (CRuby) */
         return korb_raise_errno(c, slots, errno, NULL, NULL);
     return RESULT_OK(LONG2FIX((korb_sword_t)korb_io_tell_rep(rep)));
@@ -2531,6 +2547,8 @@ static RESULT korb_io_mode_coerce(CTX *c, korb_value *slots, korb_value *mv, cha
  * file or descriptor, keeping the same IO object identity. */
 static RESULT korb_m_io_reopen(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    if (UNLIKELY(rep == NULL && korb_io_uninit_p(c, KORB_REF_GET(self))))
+        return korb_raise(c, slots, KORB_E_IOERROR, 0, "uninitialized stream");
     const bool was_closed = !korb_io_open_p(rep);      /* a path can reopen a closed stream (CRuby) */
     if (rep != NULL) {
         rep->sig_epipe = 0;                             /* CRuby's reopen drops FMODE_SIGNAL_ON_EPIPE */
@@ -3777,7 +3795,7 @@ void korb_init_io(CTX *c, korb_value *slots) {
     IOM("puts", puts, -1);       IOM("read", read, -1);     IOM("gets", gets, -1);
     IOM("readlines", readlines, -1);                        IOB("each_line", each_line, -1);
     IOB("each", each_line, -1);
-    IOM("close", close, 0);      IOM("closed?", closed_p, 0);
+    IOM("close", close, 0);      IOM("closed?", closed_p, 0);   IOM("__io_uninit?", uninit_p, 0);
     IOM("close_read", close_read, 0);   IOM("close_write", close_write, 0);
     IOM("stat", stat, 0);        IOM("fileno", fileno, 0);   IOM("to_i", fileno, 0);
     IOM("tty?", tty_p, 0);       IOM("isatty", tty_p, 0);

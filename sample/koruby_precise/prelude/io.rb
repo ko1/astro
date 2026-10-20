@@ -31,9 +31,11 @@ class IO
   # the C closed? itself: an undef'd or redefined #closed? on the object does not change these (CRuby reads the fd)
   CLOSED_P__ = instance_method(:closed?)
   private_constant :CLOSED_P__
+  private :__io_uninit?
 
   # CRuby: "#<File:/path>", "#<IO:fd 3>", "#<IO:<STDOUT>>", " (closed)" suffix.
   def inspect
+    return Kernel.instance_method(:to_s).bind_call(self) if __io_uninit?   # IO.allocate: rb_any_to_s
     shut = CLOSED_P__.bind_call(self)
     name = if defined?(@__io_std_name) && @__io_std_name
              "<#{@__io_std_name}>"
@@ -113,6 +115,7 @@ class IO
   private :__io_read_xenc_name
 
   def external_encoding
+    raise IOError, "uninitialized stream" if __io_uninit?
     __resolve_enc
     return @__enc2 if @__enc2
     return @__enc if __io_writable?          # a write stream reports nothing when unset
@@ -120,6 +123,7 @@ class IO
   end
 
   def internal_encoding
+    raise IOError, "uninitialized stream" if __io_uninit?
     __resolve_enc
     return nil unless @__enc2
     @__enc || Encoding.default_external
