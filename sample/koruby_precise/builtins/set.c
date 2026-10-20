@@ -484,6 +484,10 @@ static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
         fputs("#<", ms);                                  /* rb_any_to_s: this IS Kernel#to_s, so no user #to_s */
         korb_fprint_class_desc(c, ms, VAL2OBJ(v)->klass);
         fprintf(ms, ":0x%016lx>", korb_inspect_addr(c, v));
+    } else if (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_ARITHSEQ) {   /* its #inspect is its own; this is rb_any_to_s */
+        fputs("#<", ms);
+        korb_fprint_class_desc(c, ms, korb_dispatch_class(c, v));
+        fprintf(ms, ":0x%016lx>", korb_inspect_addr(c, v));
     } else {
         korb_fprint_to_s_s(c, slots, ms, v);            /* containers dispatch element #inspect (may GC) */
     }
@@ -602,8 +606,15 @@ static RESULT korb_m_obj_inspect(CTX *c, korb_value *slots, korb_ref self, korb_
         if (!listed) {
             const uint32_t sid0 = VAL2OBJ(v0)->shape_id;
             const uint32_t nvv = c->vm->shapes[sid0].ivar_count;
-            n = nvv < 64 ? nvv : 64;
-            for (uint32_t sid = sid0; sid; ) { const struct korb_shape *s = &c->vm->shapes[sid]; if (s->ivar_count >= 1 && s->ivar_count <= n) syms[s->ivar_count - 1] = s->edge_sym; sid = s->parent; }
+            const uint32_t nall = nvv < 64 ? nvv : 64;
+            uint32_t all[64];
+            for (uint32_t sid = sid0; sid; ) { const struct korb_shape *s = &c->vm->shapes[sid]; if (s->ivar_count >= 1 && s->ivar_count <= nall) all[s->ivar_count - 1] = s->edge_sym; sid = s->parent; }
+            for (uint32_t i = 0; i < nall; i++) {           /* the ivars #instance_variables shows (korb_m_obj_ivars) */
+                const char *const nm = korb_sym_name(c->vm, all[i]);
+                if (nm == NULL || nm[0] != '@') continue;
+                if (nm[1] == '_' && nm[2] == '_' && all[i] < c->vm->boot_sym_cnt) continue;
+                syms[n++] = all[i];
+            }
         }
         fputs("#<", ms);
         korb_fprint_class_desc(c, ms, VAL2OBJ(v0)->klass);

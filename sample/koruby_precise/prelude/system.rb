@@ -6,12 +6,12 @@
 # Thread 本体 (new/join/value/pass/current/...) は C 実装 (builtins/thread.c、
 # green thread M:1 — docs/io_design.md)。ここは Ruby で足りる補助だけ。
 class ThreadGroup
-  def initialize; @enclosed = false; end
-  def enclose; @enclosed = true; self; end
-  def enclosed?; @enclosed ? true : false; end
+  def initialize; @__enclosed = false; end
+  def enclose; @__enclosed = true; self; end
+  def enclosed?; @__enclosed ? true : false; end
   def add(thread)
     raise ThreadError, "can't move to the frozen thread group" if frozen?
-    raise ThreadError, "can't move to the enclosed thread group" if @enclosed
+    raise ThreadError, "can't move to the enclosed thread group" if @__enclosed
     g = thread.group
     raise ThreadError, "can't move from the frozen thread group" if g&.frozen?
     raise ThreadError, "can't move from the enclosed thread group" if g && g.enclosed?
@@ -2339,7 +2339,7 @@ class File
 
     def inspect
       return "#<File::Stat: uninitialized>" unless instance_variable_defined?(:@__mode)
-      s = +"#<File::Stat dev=0x#{dev.to_s(16)}, ino=#{ino}, mode=#{sprintf("%07o", mode)}, nlink=#{nlink}"
+      s = +"#<File::Stat dev=0x#{dev.to_s(16)}, ino=#{ino}, mode=0#{mode.to_s(8)}, nlink=#{nlink}"
       s << ", uid=#{uid}, gid=#{gid}, rdev=0x#{rdev.to_s(16)}, size=#{size}, blksize=#{blksize.inspect}"
       s << ", blocks=#{blocks.inspect}, atime=#{atime.inspect}, mtime=#{mtime.inspect}, ctime=#{ctime.inspect}"
       s << ">"

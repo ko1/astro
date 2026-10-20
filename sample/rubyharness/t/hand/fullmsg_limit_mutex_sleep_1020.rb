@@ -7,7 +7,7 @@ begin; r1020(2); rescue => e; puts e.full_message(highlight: false, order: :bott
 
 m = Thread::Mutex.new; cv = Thread::ConditionVariable.new
 p m.synchronize { cv.wait(m, 0.01) }, m.synchronize { m.sleep(0.01) }
-t = Thread.new { m.synchronize { cv.wait(m, 5) } }; sleep 0.1; m.synchronize { cv.signal }; p t.value
+t = Thread.new { m.synchronize { cv.wait(m, 5) } }; sleep 0.1; m.synchronize { cv.signal }; p t.value.class   # whole seconds slept
 p((cv.dup rescue $!.message), (cv.clone rescue $!.class))
 mo = Monitor.new; c = mo.new_cond; p mo.synchronize { c.wait(0.01) }
 t = Thread.new { mo.synchronize { c.wait(5) } }; sleep 0.1; mo.synchronize { c.signal }; p t.value

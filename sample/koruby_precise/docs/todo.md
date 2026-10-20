@@ -86,6 +86,10 @@ test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc 
 - `Kernel.instance_method(:inspect / :to_s).bind_call("ab")`、`module Kernel; alias_method :k, :inspect; end; 1.k` が型ごとの印字になる
   （CRuby は rb_obj_inspect / rb_any_to_s の "#<String:0x… @a=1>"）。koruby の Kernel#inspect / #to_s は String#inspect などと同じ汎用の C 関数で、
   呼ばれた経路を区別できない。Kernel 用を別関数にし、自前の inspect を持たない MatchData・ArithmeticSequence に汎用のものを登録し直す必要がある。test_object の test_inspect_complex。
+- Enumerator::Lazy#inspect が元の受け手と連なりを出さない（`"foo".each_char.lazy` が `#<Enumerator::Lazy: ["f", "o", "o"]>`、
+  `(1..10).lazy.map {}` が `#<Enumerator::Lazy: 1..10>`。CRuby は `#<Enumerator::Lazy: #<Enumerator::Lazy: 1..10>:map>`）。
+  korb_lazy_new が受け手を写した配列だけを持つので、元の受け手と op 名を GC 対象の欄に持たせる必要がある。
+  lazy.to_enum(:take_while / :drop_while) のブロック無しの細部も違う（test_lazy_enumerator）。
 - `C.singleton_class.class_variable_set(:@@x, v)` が C に置かれる（korb_cvar_scope が特異クラスを持ち主のクラスに読み替える）。
   CRuby は特異クラス自身に置き、C.class_variables にも C.singleton_class.class_variables にも出ない。
 

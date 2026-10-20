@@ -76,7 +76,27 @@ class Ractor
     __deep_copy(obj)
   end
 
-  def self.__deep_copy(obj)
+  def self.__deep_copy(obj, seen = {}.compare_by_identity)
+    return obj if shareable?(obj)                     # CRuby hands a shareable value over as it is
+    return seen[obj] if seen.key?(obj)
+    if obj.instance_of?(String)
+      c = seen[obj] = obj.dup
+    elsif obj.instance_of?(Array)
+      c = seen[obj] = []
+      obj.each { |e| c << __deep_copy(e, seen) }
+    elsif obj.instance_of?(Hash) && obj.default_proc.nil?
+      c = seen[obj] = {}
+      c.compare_by_identity if obj.compare_by_identity?
+      c.default = __deep_copy(obj.default, seen)
+      obj.each { |k, v| c[__deep_copy(k, seen)] = __deep_copy(v, seen) }
+    else
+      return seen[obj] = __marshal_copy(obj)
+    end
+    c.freeze if obj.frozen?                           # the copy keeps the frozen flag
+    c
+  end
+
+  def self.__marshal_copy(obj)
     Marshal.load(Marshal.dump(obj))
   rescue StandardError
     begin

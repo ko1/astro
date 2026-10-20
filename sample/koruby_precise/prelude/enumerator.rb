@@ -76,7 +76,7 @@ class Enumerator
       raise ArgumentError, "uninitialized chain" unless @__enums
       @__enums.each_with_index do |e, i|
         @__pos = i
-        e.each { |*x| block.call(*x) }
+        e.each(&block)                   # the caller's block itself: a lambda stays a lambda (CRuby)
       end
       self
     end
@@ -115,7 +115,6 @@ class Enumerator
         @__inspecting = false
       end
     end
-    alias_method :to_s, :inspect
   end
 
   # Enumerator::Product — the Cartesian product of several enumerables.  The
@@ -179,7 +178,6 @@ class Enumerator
         @__inspecting = false
       end
     end
-    alias_method :to_s, :inspect
 
     private
 
