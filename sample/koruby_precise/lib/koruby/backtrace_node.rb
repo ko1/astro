@@ -53,6 +53,18 @@ module Koruby
       [src, 1]
     end
 
+    # [source, first line] for #syntax_tree, nil where CRuby has none: -e and eval without
+    # RubyVM.keep_script_lines, a file changed since it was parsed (its __END__ data aside)
+    def self.tree_source_of(path, abs)
+      kind, kept, first_line, = __source_record(path, nil)
+      return (kept && RubyVM.keep_script_lines ? [kept, first_line] : nil) if kind == 2
+      return (kept ? [kept, first_line] : nil) if kind == 1
+      return nil unless abs && File.file?(abs)
+      src = File.binread(abs)
+      return nil if kind == 0 && __source_record(path, src)[3] == false
+      [src, 1]
+    end
+
     def self.eval_path?(path)
       kind, = __source_record(path, nil)
       kind == 1 || kind == 2
@@ -62,7 +74,7 @@ module Koruby
     # (CRuby's iseq node), never an implicit-parameter node of the same extent
     def self.node_of_range(range)
       return nil unless range
-      src, first_line = source_of(range.path, range.absolute_path)
+      src, first_line = tree_source_of(range.path, range.absolute_path)
       return nil unless src
       key = [range.start_line, range.start_column, range.end_line, range.end_column]
       stack = [[Ruby::Prism.parse(src, line: first_line).value, nil]]

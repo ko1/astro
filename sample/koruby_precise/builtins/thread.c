@@ -913,6 +913,10 @@ korb_thread_alloc_handle(CTX *c, korb_value *slots)
     t->roe = !c->vm->thread_roe_off;         /* a new thread takes the class-level default (CRuby) */
     t->state = KORB_TH_DEAD;                 /* 初期化まで scheduler から不可視 (queue にも入れない) */
     t->next = c->vm->thread_list; c->vm->thread_list = t;
+    if (c->vm->cur_thread && c->vm->cur_thread->int_masks != KORB_NIL) {   /* the creator's handle_interrupt masks */
+        slots[0] = c->vm->cur_thread->int_masks;
+        t->int_masks = UNWRAP(korb_ary_subseq(c, slots + 1, KORB_REF_AT(&slots[0]), 0, VAL2ARY(slots[0])->len));
+    }
     CHECK(korb_thread_handle(c, slots, t));
     return RESULT_OK(t->thval);
 }
@@ -1056,6 +1060,8 @@ korb_m_thread_join(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
         return korb_raise_thread_error(c, slots, "uninitialized thread");
     if (UNLIKELY(t == vm->cur_thread))
         return korb_raise_thread_error(c, slots, "Target thread must not be current thread");
+    if (UNLIKELY(t == vm->main_thread))
+        return korb_raise_thread_error(c, slots, "Target thread must not be main thread");
     while (t->state != KORB_TH_DEAD) {
         struct korb_thread *const cur = vm->cur_thread;
         struct korb_blop tb;                        /* join(timeout): TIMER blop を併走 */

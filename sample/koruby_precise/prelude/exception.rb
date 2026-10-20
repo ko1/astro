@@ -219,9 +219,10 @@ class Thread
 
       # Ruby 4.1: the precise extent of the operation this frame was running (lib/koruby/backtrace_node.rb)
       # the Prism node of this position, found again in the source (lib/koruby/backtrace_node.rb)
-      def syntax_tree
-        return nil unless absolute_path   # CRuby keeps no source for -e, a script on stdin or eval
-        __syntax_node
+      def syntax_tree   # nil where CRuby keeps no source (-e, eval) or it changed
+        require "koruby/backtrace_node"
+        src, first_line = Koruby::BacktraceNode.tree_source_of(path, absolute_path)
+        src && Koruby::BacktraceNode.find(self, src, first_line)
       end
 
       private def __syntax_node

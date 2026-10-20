@@ -22847,7 +22847,19 @@ korb_raise_line_fill(CTX *const c, const RESULT r, const uint32_t line)
 }
 
 enum { KORB_SRC_FILE, KORB_SRC_EVAL, KORB_SRC_E };
-static uint64_t korb_src_digest(const char *const restrict s, const size_t n)
+static uint64_t korb_src_digest_bytes(const char *const restrict s, const size_t n);
+/* the code before an `__END__` line: the data after it may change without the source being "modified" */
+static uint64_t korb_src_digest(const char *const restrict s, size_t n)
+{
+    for (size_t p = 0; p + 7 <= n; ) {
+        if (memcmp(s + p, "__END__", 7) == 0 && (p + 7 == n || s[p + 7] == '\n' || s[p + 7] == '\r')) { n = p; break; }
+        const char *const nl = memchr(s + p, '\n', n - p);
+        if (!nl) break;
+        p = (size_t)(nl - s) + 1;
+    }
+    return korb_src_digest_bytes(s, n);
+}
+static uint64_t korb_src_digest_bytes(const char *const restrict s, const size_t n)
 {
     uint64_t h = 1469598103934665603ULL ^ n;              /* 8 bytes a step: every loaded file pays for it */
     size_t i = 0;

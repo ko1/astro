@@ -60,10 +60,8 @@ class Proc
   def source_range = Ruby::SourceRange.__send__(:__build, __source_range_info)
   private :__source_range_info
   def syntax_tree
-    r = source_range
-    return nil unless r&.absolute_path   # CRuby keeps no source for -e, a script on stdin or eval
     require "koruby/backtrace_node"
-    Koruby::BacktraceNode.node_of_range(r)
+    Koruby::BacktraceNode.node_of_range(source_range)   # nil where CRuby keeps no source (-e, eval) or it changed
   end
 
   # Function composition: (f >> g).(x) == g(f(x)); (f << g).(x) == f(g(x)).
@@ -79,10 +77,8 @@ class Method
   def source_range = Ruby::SourceRange.__send__(:__build, __source_range_info)
   private :__source_range_info
   def syntax_tree
-    r = source_range
-    return nil unless r&.absolute_path   # CRuby keeps no source for -e, a script on stdin or eval
     require "koruby/backtrace_node"
-    Koruby::BacktraceNode.node_of_range(r)
+    Koruby::BacktraceNode.node_of_range(source_range)   # nil where CRuby keeps no source (-e, eval) or it changed
   end
 
   def >>(g); raise TypeError, "callable object is expected" unless g.respond_to?(:call); m = self; ->(*a, **kw, &b) { g.call(m.call(*a, **kw, &b)) }; end
@@ -114,9 +110,7 @@ class UnboundMethod
   def source_range = Ruby::SourceRange.__send__(:__build, __source_range_info)
   private :__source_range_info
   def syntax_tree
-    r = source_range
-    return nil unless r&.absolute_path   # CRuby keeps no source for -e, a script on stdin or eval
     require "koruby/backtrace_node"
-    Koruby::BacktraceNode.node_of_range(r)
+    Koruby::BacktraceNode.node_of_range(source_range)   # nil where CRuby keeps no source (-e, eval) or it changed
   end
 end
