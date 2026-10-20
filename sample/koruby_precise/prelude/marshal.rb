@@ -711,6 +711,9 @@ module Marshal
     b
   end
 
+  PENDING__ = Object.new.freeze                        # a reserved entry whose object is not built yet (CRuby's Qundef)
+  private_constant :PENDING__
+
   def self._reg(st, obj)                               # register a linkable object
     if (i = st[:reuse])
       st[:reuse] = nil                                 # a 'C'/'e' wrapper reserved this slot
@@ -879,6 +882,7 @@ module Marshal
       li = _rlong(st)
       raise ArgumentError, "dump format error (unlinked)" unless li >= 0 && li < st[:objs].size
       v = st[:objs][li]
+      raise ArgumentError, "dump format error (bad link)" if v.equal?(PENDING__)
       # A link to a finished object is a normal value (it freezes and fires the
       # proc again); one to an unfinished object, or to a _load result, is not.
       st[:link] = true if st[:partial].key?(v) || st[:nocb].key?(v)
@@ -988,6 +992,10 @@ module Marshal
       st[:ivar_regexp] = true if st[:s].getbyte(st[:i]) == 0x2f   # its encoding ivar follows
       v = _read0(st)                                     # transparent: caller's proc sees the object
       ni = _rlong(st)
+      # CRuby builds the Regexp only after its ivars (they are its source's encoding):
+      # a link to it from among them finds no object yet
+      ri = Regexp === v ? st.delete(:regexp_idx) : nil
+      st[:objs][ri] = PENDING__ if ri
       ni.times do
         name = _read0(st); val = _read(st)              # ivar name is structural; value is data
         tgt = (Regexp === v) ? v.source : v             # a Regexp keeps its encoding on its source
@@ -1022,12 +1030,14 @@ module Marshal
         rescue StandardError
         end
       end
+      st[:objs][ri] = v if ri
       v
     when 0x2f                                            # '/' Regexp
       src = _bytes(st, _rlong(st)).force_encoding(Encoding::BINARY)   # no :E / :encoding ivar → ASCII-8BIT, whatever the input's encoding
       # no encoding ivar: a 1.8 dump — an odd backslash before an escape 1.8 did not have is dropped (CRuby's r_object)
       src = src.gsub(/(\\+)([ghijklmopquyEFHIJKLNOPQRSTUVXY])/n) { $1.size.odd? ? $1[0...-1] + $2 : $1 + $2 } unless st.delete(:ivar_regexp)
       opt = _byte(st)
+      st[:regexp_idx] = st[:reuse] || st[:objs].size
       _reg(st, Regexp.new(src, opt))
     when 0x43                                            # 'C' subclass wrapper
       idx = st[:objs].size; st[:objs] << nil

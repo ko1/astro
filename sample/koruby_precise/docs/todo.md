@@ -72,6 +72,9 @@ lib/koruby/backtrace_node.rb の推定で、`1.time {}` の NoMethodError がブ
 test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc / Binding / クラスの受け手が "an instance of Object" になる）。
 
 ## 未: 2026-10-20 に見つけた小さな差（まとめ）
+- Enumerator::Lazy#with_index（ブロック無し）の値: CRuby は [v, i] を 1 つにまとめて渡し、後の lazy 演算のブロックが lambda なら (v, i) に展開する
+  （`lazy.with_index.map(&->(v, i) { })`、test_lazy_enumerator の test_with_index）。koruby はまとめたまま渡して lambda が ArgumentError。
+  2 値で渡すと rubyspec の lazy/with_index_spec（each { |*a| } が [[v, i]]）が落ちる。
 - `$stdout = obj` の TypeError（test_io の test_set_stdout）: `alias $標準出力 $stdout` 経由の代入でも名前が `$stdout` になる（CRuby は書いた名前）、
   EUC-JP のクラス名をそのままのバイトで UTF-8 の文言に入れる（CRuby は変換する）。
 - `RbConfig::LIMITS` が `require "rbconfig/sizeof"` なしで定義されている（CRuby は NameError）。
