@@ -65,6 +65,7 @@ module Enumerable
     e = to_enum(:each).lazy
     src = self
     e.instance_variable_set(:@__lazy_size, -> { src.respond_to?(:size) ? src.size : nil })   # lazyenum_size
+    e.instance_variable_set(:@__lazy_src, src)                                               # #each(*args) re-drives it
     e
   end
   def to_h(*args, &blk); h = {}; each(*args) { |*a| pair = blk ? blk.call(*a) : (a.size <= 1 ? a[0] : a); pair = pair.to_ary if !pair.is_a?(Array) && pair.respond_to?(:to_ary); raise TypeError, "wrong element type #{pair.class} (expected array)" unless pair.is_a?(Array); raise ArgumentError, "element has wrong array length (expected 2, was #{pair.size})" unless pair.size == 2; h[pair[0]] = pair[1] }; h; end

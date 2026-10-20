@@ -470,6 +470,14 @@ class Enumerator::Lazy
   end
   private :initialize
 
+  # `obj.lazy.each(*args)`: obj's #each with those arguments (CRuby appends them to the source call)
+  def each(*extra, &blk)
+    return super if extra.empty? || !defined?(@__lazy_src)
+    src = @__lazy_src
+    e = Enumerator.new { |y| src.each(*extra) { |*vs| y.yield(*vs) } }
+    blk ? e.each(&blk) : e.lazy
+  end
+
   # Only a Lazy built through #initialize carries an explicit size; every
   # derived lazy keeps the builtin behaviour.
   def size
@@ -516,7 +524,7 @@ class Enumerator::Lazy
         # flatten it (the spec keeps `each_char` elements whole).
         if r.is_a?(Array) ||
            (r.respond_to?(:each) && r.respond_to?(:force) && !r.instance_of?(::Enumerator))
-          r.each { |e| y << e }
+          r.each { |e| y << e; e }   # a kept #each block answers the value (lazy_flat_map_i)
         elsif (ra = Array.try_convert(r))       # CRuby's rb_check_array_type: #to_ary
           ra.each { |e| y << e }
         else

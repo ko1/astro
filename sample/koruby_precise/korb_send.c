@@ -3019,6 +3019,14 @@ static RESULT korb_cproc_call_blk(CTX *c, korb_value *restrict slots, korb_value
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no receiver is available");
     }
     for (int32_t i = (int32_t)argc - 1; i >= 0; i--) slots[i] = argv[i];
+    if (UNLIKELY(p->refine_set != KORB_NIL)) {           /* the refinements where `&:sym` was written */
+        const korb_value set = p->refine_set;
+        korb_refine_push(c);
+        c->refinements = set;
+        const RESULT r = korb_send_impl_vis(c, slots + argc, mid, 0, argc - 1, block, def_env, cself, KORB_VIS_OUTSIDE);
+        korb_refine_pop(c);
+        return r;
+    }
     return korb_send_impl_vis(c, slots + argc, mid, 0, argc - 1, block, def_env, cself, KORB_VIS_OUTSIDE);   /* public only */
 }
 
