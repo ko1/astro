@@ -1767,14 +1767,17 @@ static RESULT korb_str_target_span(CTX *c, korb_value *slots, korb_ref self, kor
     }
     korb_sword_t st, ln, st_raw = 0;
     if (KORB_RANGE_P(idx)) {
+        slots[0] = idx;                                 /* the bounds' #to_int may GC: re-derive the Range and self after each */
         const KorbRange *r = VAL2RANGE(idx);
         const bool beginless = (r->rbegin == KORB_NIL);
         const bool endless   = (r->rend   == KORB_NIL);
         korb_sword_t b, e;
         if (beginless) b = 0;
-        else { RESULT cr = korb_str_idx_conv(c, slots, r->rbegin, &b); if (UNLIKELY(cr.state != KORB_NORMAL)) return cr; }
+        else { RESULT cr = korb_str_idx_conv(c, slots + 1, r->rbegin, &b); if (UNLIKELY(cr.state != KORB_NORMAL)) return cr; }
+        r = VAL2RANGE(slots[0]); s = VAL2STR(KORB_REF_GET(self));
         if (endless) e = (korb_sword_t)korb_span_ncp(c, s, enc, &ncp_cache);
-        else { RESULT cr = korb_str_idx_conv(c, slots, r->rend, &e); if (UNLIKELY(cr.state != KORB_NORMAL)) return cr; }
+        else { RESULT cr = korb_str_idx_conv(c, slots + 1, r->rend, &e); if (UNLIKELY(cr.state != KORB_NORMAL)) return cr; }
+        r = VAL2RANGE(slots[0]); s = VAL2STR(KORB_REF_GET(self)); idx = slots[0];
         const korb_sword_t b_raw = b;
         if (b < 0) b += korb_span_ncp(c, s, enc, &ncp_cache);
         if (write && (b < 0 || b > (korb_sword_t)korb_span_ncp(c, s, enc, &ncp_cache))) {     /* []= : an out-of-range Range begin is a RangeError (not IndexError) */
@@ -3677,8 +3680,8 @@ static RESULT korb_m_str_split(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (sepv == KORB_NIL) {                                  /* default: $; (deprecated; warns when set) */
         const uint32_t fs = korb_const_index(c->vm, korb_intern_lit(c->vm, "$;", 2));
         if (fs != UINT32_MAX && c->vm->const_vals[fs] != KORB_NIL) {
-            sepv = c->vm->const_vals[fs];
             if (korb_warn_deprecated_p(c->vm)) korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "$; is set to non-nil value");
+            sepv = c->vm->const_vals[fs];                    /* after the warning: it runs Ruby (may GC) */
         }
     }
     {   /* an invalid self can't be split (CRuby) */
@@ -4024,8 +4027,10 @@ static RESULT korb_m_str_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
         korb_sword_t b, e;                                     /* Float/to_int bounds coerce via korb_to_index */
         if (beginless) b = 0;
         else { RESULT cr = korb_str_idx_conv(c, slots, r->rbegin, &b); if (UNLIKELY(cr.state != KORB_NORMAL)) return cr; }
+        r = VAL2RANGE(KORB_SLICE_GET(a, 0)); s = VAL2STR(KORB_REF_GET(self));   /* #to_int may have GC'd */
         if (endless) e = (korb_sword_t)korb_span_ncp(c, s, enc, &ncp_cache);
         else { RESULT cr = korb_str_idx_conv(c, slots, r->rend, &e); if (UNLIKELY(cr.state != KORB_NORMAL)) return cr; }
+        r = VAL2RANGE(KORB_SLICE_GET(a, 0)); s = VAL2STR(KORB_REF_GET(self)); i0 = KORB_SLICE_GET(a, 0);
         if (b < 0) b += korb_span_ncp(c, s, enc, &ncp_cache);
         if (!endless && e < 0) e += korb_span_ncp(c, s, enc, &ncp_cache);
         if (b < 0) return RESULT_OK(KORB_NIL);
