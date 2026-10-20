@@ -405,6 +405,17 @@ class Enumerator
   # knows the desc string a BUILTIN enumerator carries, so use the recorded
   # source when there is one.
   def inspect
+    seen = (Thread.current[:__enum_inspect] ||= {}.compare_by_identity)   # rb_exec_recursive
+    return "#<#{self.class}: ...>" if seen[self]
+    seen[self] = true
+    begin
+      __inspect_src
+    ensure
+      seen.delete(self)
+    end
+  end
+
+  def __inspect_src
     return __inspect_orig unless defined?(@__src_recv)
     r = @__src_recv.inspect
     s = +"#<#{self.class}: #{r}:#{@__src_meth}"
@@ -419,6 +430,7 @@ class Enumerator
   rescue NoMethodError
     __inspect_orig
   end
+  private :__inspect_src
 
   # Remember what an enum_for/to_enum enumerator was built from, so
   # `enum.each(extra...)` can re-drive `receiver.meth(*args, *extra)` (CRuby).

@@ -20434,6 +20434,44 @@ void korb_warn(CTX *c, korb_value *slots, const char *fmt, ...) {
     if (ml < 0) return;
     korb_warn_emit(c, slots, msg, (size_t)(ml < (int)sizeof msg ? ml : (int)sizeof msg - 1));
 }
+/* rb_io_writev for a redirected $stdout: write(data, "\n") when nl, else write(data).  A #write that
+ * takes one argument gets the parts one by one, with CRuby's deprecation warning ($VERBOSE true). */
+static RESULT
+korb_out_writev(CTX *c, korb_value *slots, const korb_value *const link, const char *data, size_t len, size_t nl)
+{
+    bool def; korb_value out = korb_out_target(c, "$stdout", 7, &def);
+    if (nl == 0 || !AROH_IS_GC_OBJECT(out)) {
+        CHECK(korb_out_emit(c, slots, out, 1, data, len));
+        if (nl) { out = korb_out_target(c, "$stdout", 7, &def); CHECK(korb_out_emit(c, slots, out, 1, "\n", 1)); }
+        return RESULT_OK(KORB_NIL);
+    }
+    const uint32_t mid_write = korb_intern_lit(c->vm, "write", 5);
+    const korb_value kl = korb_dispatch_class(c, out);
+    const struct korb_method *const wm = korb_class_find_method(kl, mid_write, NULL);
+    if (wm != NULL && korb_method_arity(wm) == 1) {
+        bool d2; const korb_value err = korb_out_target(c, "$stderr", 7, &d2);
+        if (out != err && korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_TRUE) {
+            slots[0] = out;
+            if (korb_warning_category_on(c, slots + 1, "deprecated")) {
+                char nm[192];
+                const bool sing = VAL2CLASS(korb_dispatch_class(c, slots[0]))->is_singleton;
+                if (sing) korb_desc_inspect(c, slots[0], nm, sizeof nm);
+                else korb_class_qname_into(c, korb_class_obj_of(c, slots[0]), nm, sizeof nm);
+                c->vm->warn_category = "deprecated";
+                korb_warn_caller(c, slots + 1, link, "%s%cwrite is outdated interface which accepts just one argument", nm, sing ? '.' : '#');
+            }
+            out = korb_out_target(c, "$stdout", 7, &def);
+        }
+        CHECK(korb_out_emit(c, slots, out, 1, data, len));
+        out = korb_out_target(c, "$stdout", 7, &def);
+        return korb_out_emit(c, slots, out, 1, "\n", 1);
+    }
+    slots[0] = out;
+    slots[1] = UNWRAP(korb_str_new(c, slots + 1, data, (uint32_t)len));
+    slots[2] = UNWRAP(korb_str_new(c, slots + 2, "\n", 1));
+    const RESULT r = korb_send(c, slots + 3, mid_write, 0, 2);
+    return r.state == KORB_NORMAL ? RESULT_OK(KORB_NIL) : r;
+}
 static RESULT
 korb_bi_puts(CTX *c, korb_value *slots, korb_slice args)
 {
@@ -20465,16 +20503,20 @@ korb_bi_puts(CTX *c, korb_value *slots, korb_slice args)
             }
         }
     }
-    /* otherwise capture and hand the bytes to $stdout.write */
-    KorbIORep mem = KORB_IO_MEM_SINK;
-    if (n == 0) (void)korb_io_wr(&mem, "\n", 1);
-    else for (uint32_t i = 0; i < n; i++) {
-        RESULT pr = korb_puts_one_to(c, slots, KORB_SLICE_GET(args, i), &mem);
+    /* otherwise $stdout.write, one call per argument: a String without its "\n" as write(str, "\n") (rb_io_writev) */
+    if (n == 0) return korb_out_writev(c, slots, args.p + KORB_FLINK_OFF, "\n", 1, 0);
+    for (uint32_t i = 0; i < n; i++) {
+        KorbIORep mem = KORB_IO_MEM_SINK;
+        const korb_value v = KORB_SLICE_GET(args, i);
+        const uint32_t sl = KORB_STRING_P(v) ? VAL2STR(v)->len : 0;
+        RESULT pr = korb_puts_one_to(c, slots, v, &mem);
         if (UNLIKELY(pr.state != KORB_NORMAL)) { free(mem.wbuf); return pr; }
+        const size_t nl = KORB_STRING_P(v) && mem.wlen == (size_t)sl + 1 ? 1 : 0;   /* puts appended the newline */
+        RESULT er = korb_out_writev(c, slots, args.p + KORB_FLINK_OFF, mem.wbuf, mem.wlen - nl, nl);
+        free(mem.wbuf);
+        CHECK(er);
     }
-    bool def2; const korb_value out = korb_out_target(c, "$stdout", 7, &def2);   /* re-read: buffering may have GC'd */
-    RESULT er = korb_out_emit(c, slots, out, 1, mem.wbuf, mem.wlen); free(mem.wbuf);
-    return er;
+    return RESULT_OK(KORB_NIL);
 }
 
 /* Integer/Bignum/Rational/Float/String → canonical mpq.  false = unconvertible. */
@@ -22322,6 +22364,23 @@ korb_bi_print(CTX *c, korb_value *slots, korb_slice args)
         n = 1;
     }
     bool def; (void)korb_out_target(c, "$stdout", 7, &def);
+    if (!def) {   /* redirected: rb_io_print writes $, / each argument / $\ with one #write each */
+        for (uint32_t i = 0; i <= n; i++) {
+            const korb_value sep = korb_const_get(c->vm, korb_intern_lit(c->vm, i == n ? "$\\" : "$,", 2));
+            if ((i > 0 || i == n) && KORB_STRING_P(sep)) {
+                slots[0] = sep;
+                bool d; const korb_value out = korb_out_target(c, "$stdout", 7, &d);
+                CHECK(korb_out_emit(c, slots + 1, out, 1, korb_str_ptr(VAL2STR(slots[0])), VAL2STR(slots[0])->len));
+            }
+            if (i == n) break;
+            bool d; const korb_value out = korb_out_target(c, "$stdout", 7, &d);
+            if (!AROH_IS_GC_OBJECT(out)) continue;
+            slots[0] = out;
+            slots[1] = KORB_SLICE_GET(args, i);                      /* the object itself (rb_io_write) */
+            CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "write", 5), 0, 1));
+        }
+        return RESULT_OK(KORB_NIL);
+    }
     /* Rendering goes through the FILE*-based printer into memory (no descriptor
      * involved); the bytes then make one trip to the sink. */
     char *buf = NULL; size_t sz = 0; FILE *const ms = open_memstream(&buf, &sz);
