@@ -253,6 +253,15 @@ class Thread
 end
 
 module Kernel
+  # SCRIPT_LINES__[path] = the file's lines, tagged with its magic-comment encoding
+  def self.__script_lines(path, src)
+    head = src.b.lines.first(2).join
+    enc = head[/coding[:=]\s*([\w.-]+)/, 1]
+    enc = (Encoding.find(enc) rescue nil) if enc
+    src.force_encoding(enc || Encoding::UTF_8)
+    ::SCRIPT_LINES__[path] = src.lines
+  end
+
   # "loading in progress" with where the circular require is and the chain of requires below it, outermost first
   def self.__warn_circular_require(path)
     locs = caller_locations(0) || []

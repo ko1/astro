@@ -18935,6 +18935,13 @@ korb_load_abspath_wrap(CTX *c, korb_value *slots, const char *abspath, bool dedu
     size_t got = 0;
     char *buf = korb_file_slurp(abspath, &got);
     if (!buf) return korb_raise_load_error(c, slots, abspath);
+    if (UNLIKELY(KORB_HASH_P(korb_const_get(vm, korb_intern_lit(vm, "SCRIPT_LINES__", 14))))) {   /* CRuby's debug hook */
+        slots[0] = vm->kernel_mod;
+        RESULT sr = korb_str_new(c, slots + 1, abspath, (uint32_t)strlen(abspath));
+        if (sr.state == KORB_NORMAL) { slots[1] = sr.value; sr = korb_str_new(c, slots + 2, buf, (uint32_t)got); }
+        if (sr.state == KORB_NORMAL) { slots[2] = sr.value; sr = korb_send(c, slots + 3, korb_intern_lit(vm, "__script_lines", 14), 0, 2); }
+        if (UNLIKELY(sr.state != KORB_NORMAL)) { free(buf); return sr; }
+    }
     /* record before eval so a circular require returns false rather than reloading. */
     if (dedup) {
         korb_mark_loaded(vm, abspath);
