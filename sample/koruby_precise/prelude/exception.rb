@@ -253,6 +253,15 @@ class Thread
 end
 
 module Kernel
+  # "loading in progress" with where the circular require is and the chain of requires below it, outermost first
+  def self.__warn_circular_require(path)
+    locs = caller_locations(0) || []
+    pre = locs[0] ? "#{locs[0].path}:#{locs[0].lineno}: " : ""
+    msg = +"#{pre}warning: loading in progress, circular require considered harmful - #{path}\n"
+    locs.reverse_each { |l| msg << "\tfrom #{l.path}:#{l.lineno}:in  '#{l.base_label}'\n" }   # (rb_backtrace_each's form)
+    Warning.warn(msg)
+  end
+
   # rb_obj_inspect for a core value with ivars, reached through Kernel#inspect (bind_call / alias / super)
   def self.__obj_inspect_default(o)
     ivs = Kernel.instance_method(:instance_variables).bind_call(o).reject { |iv| iv.start_with?("@!") }   # Struct members

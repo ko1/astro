@@ -13572,6 +13572,8 @@ bool korb_report_main_syntax(CTX *c, korb_value *slots, const char *fname)
  * asked of Ruby once the program — at_exit handlers included — has finished.
  * Anything unusable falls back to the built-in rendering. */
 static void korb_report_uncaught_detailed_x(CTX *c, korb_value *slots, korb_value exc, bool synth_main);
+static korb_value korb_out_target(CTX *c, const char *gv, uint32_t gvlen, bool *is_default);   /* fwd */
+static RESULT korb_out_emit(CTX *c, korb_value *slots, korb_value out, uint32_t stdidx, const char *data, size_t len);   /* fwd */
 void korb_report_uncaught_detailed(CTX *c, korb_value *slots, korb_value exc) { korb_report_uncaught_detailed_x(c, slots, exc, true); }
 static void korb_report_uncaught_detailed_x(CTX *c, korb_value *slots, korb_value exc, bool synth_main)
 {
@@ -13596,7 +13598,28 @@ static void korb_report_uncaught_detailed_x(CTX *c, korb_value *slots, korb_valu
             vm->bt_cnt = bt_n;
         } else { free(dm); dm = NULL; }                 /* could not restore: fall back to the built-in text */
     }
-    korb_report_uncaught_fp(c, stderr, exc, synth_main, dm);
+    bool def;
+    slots[0] = exc;
+    slots[1] = korb_out_target(c, "$stderr", 7, &def);
+    if (!def && AROH_IS_GC_OBJECT(slots[1])) {           /* a reassigned $stderr gets the report through #write (CRuby) */
+        char *buf = NULL; size_t sz = 0;
+        FILE *const ms = open_memstream(&buf, &sz);
+        if (ms) {
+            korb_report_uncaught_fp(c, ms, slots[0], synth_main, dm);
+            fclose(ms);
+            const korb_value msg = KORB_EXC_P(slots[0]) ? VAL2EXC(slots[0])->msg : KORB_NIL;
+            const RESULT sr = korb_str_new(c, slots + 2, buf ? buf : "", (uint32_t)sz);
+            free(buf);
+            if (sr.state == KORB_NORMAL) {
+                slots[2] = sr.value;                     /* in the message's encoding, so the stream transcodes it */
+                if (KORB_STRING_P(msg) && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(msg)))
+                    KORB_STR_ENC_SET(slots[2], KORB_STR_ENC(msg));
+                const korb_value str = slots[2];
+                slots[2] = slots[1]; slots[3] = str;
+                (void)korb_send(c, slots + 4, korb_intern_lit(c->vm, "write", 5), 0, 1);
+            }
+        } else korb_report_uncaught_fp(c, stderr, slots[0], synth_main, dm);
+    } else korb_report_uncaught_fp(c, stderr, exc, synth_main, dm);
     free(dm);
     free(bt_save);
 }
@@ -18890,8 +18913,11 @@ korb_load_abspath_wrap(CTX *c, korb_value *slots, const char *abspath, bool dedu
          * $VERBOSE true — korb_warn's gate is the laxer "not nil") and returns false */
         const struct korb_thread *const self_owner = korb_loading_owner(vm, abspath);
         if (self_owner != NULL && self_owner == vm->cur_thread &&
-            korb_const_get(vm, korb_intern_lit(vm, "$VERBOSE", 8)) == KORB_TRUE)
-            korb_warn(c, slots, "loading in progress, circular require considered harmful - %s", abspath);
+            korb_const_get(vm, korb_intern_lit(vm, "$VERBOSE", 8)) == KORB_TRUE) {
+            slots[0] = vm->kernel_mod;                   /* the prelude adds the require chain */
+            slots[1] = UNWRAP(korb_str_new(c, slots + 1, abspath, (uint32_t)strlen(abspath)));
+            CHECK(korb_send(c, slots + 2, korb_intern_lit(vm, "__warn_circular_require", 23), 0, 1));
+        }
         if (self_owner != NULL && self_owner == vm->cur_thread) { *out = KORB_FALSE; return RESULT_OK(KORB_FALSE); }
     }
     if (dedup && korb_feature_loaded_p(c, abspath)) { *out = KORB_FALSE; return RESULT_OK(KORB_FALSE); }

@@ -2023,6 +2023,16 @@ main(int argc, char *argv[])
                     fprintf(stderr, "%s: unknown encoding name - %s (RuntimeError)\n", korb_progname, OPTION.intenc);
                     return 1;
                 }
+                /* rb_stdio_set_default_encoding: the standard streams take the new defaults (and so transcode) */
+                static const char *const stdios[3] = { "STDIN", "STDOUT", "STDERR" };
+                for (int k = 0; k < 3; k++) {
+                    pcur[0] = korb_const_get(c->vm, korb_intern(c->vm, stdios[k], 5 + (k == 0 ? 0 : 1)));
+                    pcur[1] = KORB_NIL;
+                    (void)korb_send(c, pcur + 2, korb_intern(c->vm, "set_encoding", 12), 0, 1);
+                    /* puts / p / print then go through #write, which transcodes (the fd shortcut would not) */
+                    const korb_value io = korb_const_get(c->vm, korb_intern(c->vm, stdios[k], 5 + (k == 0 ? 0 : 1)));
+                    if (k > 0 && AROH_IS_GC_OBJECT(io)) ((AroObjectHeader *)(uintptr_t)io)->flags &= (uint16_t)~KORB_FL_DEFAULT_IO;
+                }
             }
         }
         if (OPTION.verbose_warn != 0) {         /* -w / -W2 → $VERBOSE = true (every Warning category on); -W0 → nil, -W1 → false */
