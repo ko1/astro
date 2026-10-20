@@ -23059,6 +23059,21 @@ korb_bi_source_record(CTX *c, korb_value *slots, korb_slice args)
     return RESULT_OK(KORB_REF_GET(a));
 }
 
+/* __proc_isolation(proc) — why Ractor.new cannot isolate the block: :outer (it reads outer
+ * variables), :yield (it yields to the enclosing method), or nil (parse-time capture info). */
+static RESULT
+korb_bi_proc_isolation(CTX *c, korb_value *slots, korb_slice args)
+{
+    (void)slots;
+    const korb_value pv = KORB_SLICE_GET(args, 0);
+    if (!KORB_PROC_P(pv)) return RESULT_OK(KORB_NIL);
+    const NODE *const e = VAL2PROC(pv)->iseq;
+    if (e == NULL || e == KORB_BLK_CPROC || e->head.kind != &kind_node_entry) return RESULT_OK(KORB_NIL);
+    if (e->u.node_entry.cap_yield > 0) return RESULT_OK(ID2SYM(korb_intern_lit(c->vm, "yield", 5)));   /* first: a yield reaches out too */
+    if (e->u.node_entry.cap_depth > 0) return RESULT_OK(ID2SYM(korb_intern_lit(c->vm, "outer", 5)));
+    return RESULT_OK(KORB_NIL);
+}
+
 /* __keep_script_lines(v) — RubyVM.keep_script_lines; with an argument, sets it. */
 static RESULT
 korb_bi_keep_script_lines(CTX *c, korb_value *slots, korb_slice args)
@@ -23205,6 +23220,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__caller_strings", korb_bi_caller_strings, -1);   /* the prelude's caller_locations reads this */
     korb_builtin_define(c, "__source_abs_path", korb_bi_source_abs_path, 1);   /* Location#absolute_path (prelude) */
     korb_builtin_define(c, "__source_record", korb_bi_source_record, 2);       /* Location#source_range (prelude) */
+    korb_builtin_define(c, "__proc_isolation", korb_bi_proc_isolation, 1);     /* Ractor.new (prelude) */
     korb_builtin_define(c, "__keep_script_lines", korb_bi_keep_script_lines, -1);   /* RubyVM.keep_script_lines */
     korb_builtin_define(c, "__backtrace_limit", korb_bi_backtrace_limit, 0);   /* Thread::Backtrace.limit (prelude) */
     /* frame locals by name — the debugger C API, exposed for its tests */

@@ -33,8 +33,9 @@ class Ractor
       self
     end
     alias << send
-    def receive
+    def receive(timeout: nil)
       raise ClosedError, "The port was already closed" if @q.closed? && @q.empty?
+      return @q.pop(timeout: timeout) if timeout   # nil when nothing came in time (Ruby 4.1)
       v = @q.pop
       raise ClosedError, "The port was already closed" if v.nil? && @q.closed? && @q.empty?
       v
@@ -60,6 +61,10 @@ class Ractor
       end
     end
     raise TypeError, "no implicit conversion of #{name.class} into String" unless name.nil? || name.is_a?(String)
+    case __proc_isolation(blk)                        # what CRuby's rb_proc_isolate refuses
+    when :outer then raise IsolationError, "can not isolate a Proc because it accesses outer variables."
+    when :yield then raise IsolationError, "can not isolate a Proc because it uses 'yield'."
+    end
     r = allocate
     r.__send__(:__init, name, args.map { |a| __copy_arg(a) }, blk)
     r
@@ -67,6 +72,11 @@ class Ractor
 
   def self.__copy_arg(obj)
     return obj if shareable?(obj)
+    raise Error, "can not copy #{obj.class} object." unless __copyable?(obj, {}.compare_by_identity)
+    __deep_copy(obj)
+  end
+
+  def self.__deep_copy(obj)
     Marshal.load(Marshal.dump(obj))
   rescue StandardError
     begin
@@ -74,6 +84,17 @@ class Ractor
     rescue StandardError
       obj
     end
+  end
+
+  # what CRuby's deep copy refuses: an unshareable Proc anywhere inside (it names the outermost object)
+  def self.__copyable?(obj, seen)
+    case obj
+    when nil, true, false, Integer, Float, Symbol, Module, Ractor, Ractor::Port then return true
+    end
+    return true if seen.key?(obj)
+    seen[obj] = true
+    return false if obj.is_a?(Proc) && !shareable?(obj)
+    __refs(obj).all? { |o| __copyable?(o, seen) }
   end
 
   def self.main
@@ -87,12 +108,12 @@ class Ractor
   def self.main? = current.equal?(main)
   def self.count = 1 + Thread.list.count { |t| t.instance_variable_get(:@__ractor) && t.alive? }
 
-  def self.receive = current.default_port.receive
+  def self.receive(timeout: nil) = current.default_port.receive(timeout: timeout)
   class << self
     alias recv receive
   end
   # `receive` inside the Ractor.new block (self is the ractor): the current one's
-  private def receive = Ractor.receive
+  private def receive(timeout: nil) = Ractor.receive(timeout: timeout)
   private def recv = Ractor.receive
 
   # the first of `ports` with a value waiting: [port, value]
@@ -130,6 +151,7 @@ class Ractor
     when nil, true, false, Integer, Float, Symbol, Module, Ractor, Ractor::Port then return true
     end
     return true if seen.key?(obj)
+    return false if obj.is_a?(IO)                     # never shareable, frozen or not
     return false unless obj.frozen?
     seen[obj] = true
     __refs(obj).all? { |o| __shareable?(o, seen) }
@@ -147,6 +169,10 @@ class Ractor
     end
     return if seen.key?(obj)
     seen[obj] = true
+    raise Error, "can not make shareable object for #{obj.inspect}" if obj.is_a?(IO)
+    if (obj.is_a?(Method) || obj.is_a?(UnboundMethod)) && obj.is_a?(Method) && !shareable?(obj.receiver)
+      raise Error, "can not make shareable object for #{obj.inspect} because it refers unshareable objects"
+    end
     if obj.is_a?(Proc)
       unless __shareable?(obj.binding.receiver, {}.compare_by_identity)
         raise IsolationError, "Proc's self is not shareable: #{obj.inspect}"
