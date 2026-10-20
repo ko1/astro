@@ -16450,8 +16450,8 @@ korb_register_core_methods(CTX *c)
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_RANDOM), "seed", korb_m_random_s_seed, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_RANDOM), "bytes", korb_m_random_bytes, 1);
     korb_def_cmethod(c, KORB_C_OBJECT, "<=>", korb_m_obj_cmp, 1);
-    korb_def_cmethod(c, KORB_C_OBJECT, "to_s", korb_m_obj_to_s, 0);
-    korb_def_cmethod(c, KORB_C_OBJECT, "inspect", korb_m_obj_inspect, 0);
+    korb_def_cmethod(c, KORB_C_OBJECT, "to_s", korb_m_kernel_to_s, 0);
+    korb_def_cmethod(c, KORB_C_OBJECT, "inspect", korb_m_kernel_inspect, 0);
     /* The generic implementation also serves these, but CRuby OWNS #inspect /
      * #hash / #to_s on the class itself — and code reads that: pp's
      * ObjectMixin#pretty_print falls back to pp_object when the owner is

@@ -253,6 +253,17 @@ class Thread
 end
 
 module Kernel
+  # rb_obj_inspect for a core value with ivars, reached through Kernel#inspect (bind_call / alias / super)
+  def self.__obj_inspect_default(o)
+    ivs = Kernel.instance_method(:instance_variables).bind_call(o).reject { |iv| iv.start_with?("@!") }   # Struct members
+    base = Kernel.instance_method(:to_s).bind_call(o)
+    return base if ivs.empty?
+    getter = Kernel.instance_method(:instance_variable_get)
+    "#{base.chop} #{ivs.map { |iv| "#{iv}=#{getter.bind_call(o, iv).inspect}" }.join(", ")}>"
+  end
+end
+
+module Kernel
   # caller() with each position wrapped in a Thread::Backtrace::Location.
   # __caller_strings drops this frame itself, so the arguments mean what they
   # would to a caller() written at the call site.

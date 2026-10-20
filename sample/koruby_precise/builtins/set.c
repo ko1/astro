@@ -496,6 +496,49 @@ static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
     free(buf);
     return r;
 }
+/* Kernel#to_s / #inspect reached for a core value whose class has its own (String#inspect …): only bind_call,
+ * an alias or super get here, and CRuby answers rb_any_to_s / rb_obj_inspect, not the type's own rendering. */
+static bool korb_kernel_bypassed(CTX *c, const korb_value v, const char *const name, const uint32_t len) {
+    if (KORB_CLASS_P(v)) return false;
+    if (KORB_OBJECT_P(v) && (VAL2OBJ(v)->klass == KORB_NIL || !KORB_ARRAY_P(VAL2CLASS(VAL2OBJ(v)->klass)->members))) return false;   /* a plain object: Kernel's own */
+    korb_value def = KORB_NIL;
+    const korb_value dcls = korb_dispatch_class(c, v);
+    const struct korb_method *const m = KORB_CLASS_P(dcls) ? korb_class_find_method(dcls, korb_intern(c->vm, name, len), &def) : NULL;
+    return m != NULL && KORB_CLASS_P(def) && def != c->vm->kernel_mod;
+}
+static RESULT korb_any_to_s(CTX *c, korb_value *slots, const korb_value v) {
+    char *buf = NULL; size_t sz = 0;
+    FILE *ms = open_memstream(&buf, &sz);
+    if (!ms) { fprintf(stderr, "koruby_precise: open_memstream failed\n"); abort(); }
+    korb_value k = korb_dispatch_class(c, v);
+    while (KORB_CLASS_P(k) && VAL2CLASS(k)->is_singleton) k = VAL2CLASS(k)->superclass;   /* rb_obj_class */
+    fputs("#<", ms);
+    korb_fprint_class_desc(c, ms, k);
+    fprintf(ms, ":0x%016lx>", korb_inspect_addr(c, v));
+    fclose(ms);
+    const RESULT r = korb_str_new(c, slots, buf ? buf : "", (uint32_t)sz);
+    free(buf);
+    return r;
+}
+static RESULT korb_m_kernel_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(korb_kernel_bypassed(c, KORB_REF_GET(self), "to_s", 4))) return korb_any_to_s(c, slots, KORB_REF_GET(self));
+    return korb_m_obj_to_s(c, slots, self, a);
+}
+static RESULT korb_m_obj_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (below) */
+static RESULT korb_m_kernel_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const korb_value v = KORB_REF_GET(self);
+    const bool ivars = AROH_IS_GC_OBJECT(v) && !KORB_OBJECT_P(v) && !KORB_CLASS_P(v) &&
+                       (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_IVARS) &&
+                       KORB_OBJ_TYPE(v) != KORB_OBJ_MATCHDATA && KORB_OBJ_TYPE(v) != KORB_OBJ_ARITHSEQ;   /* own #inspect in CRuby */
+    const bool bypassed = korb_kernel_bypassed(c, v, "inspect", 7);
+    if (LIKELY(!bypassed && !ivars)) return korb_m_obj_inspect(c, slots, self, a);
+    if (ivars || (bypassed && KORB_OBJECT_P(v))) {
+        slots[0] = c->vm->kernel_mod;                    /* rb_obj_inspect with ivars: the prelude lists them */
+        slots[1] = v;
+        return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__obj_inspect_default", 21), 0, 1);
+    }
+    return korb_any_to_s(c, slots, v);
+}
 static bool korb_sym_shows_raw(const struct korb_vm *vm, const char *nm, uint32_t len, uint32_t enc);   /* fwd */
 static bool korb_sym_label_bare_enc(const struct korb_vm *vm, const char *nm, uint32_t len, uint32_t enc);   /* fwd */
 static uint32_t korb_inspect_resenc(const struct korb_vm *vm);   /* fwd */
