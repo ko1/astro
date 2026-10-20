@@ -16,12 +16,19 @@ class Set
   def __flatten(seen)
     raise ArgumentError, "tried to flatten recursive Set" if seen.any? { |s| s.equal?(self) }
     seen.push(self)
-    r = self.class.new
+    r = __same_kind
     each { |e| e.is_a?(Set) ? e.send(:__flatten, seen).each { |x| r << x } : (r << e) }
     seen.pop
     r
   end
   private :__flatten
+  # an empty Set of self's class that compares as self does (Ruby 4.1 results keep compare_by_identity)
+  def __same_kind
+    r = self.class.new
+    r.compare_by_identity if compare_by_identity?
+    r
+  end
+  private :__same_kind
   # subtract — remove every element of the enumerable in place, returning self.
   def subtract(enum)
     raise ArgumentError, "value must be enumerable" unless enum.respond_to?(:each)
@@ -34,9 +41,9 @@ class Set
   def reject!; return to_enum(:reject!) { size } unless block_given?; n = size; delete_if { |x| yield(x) }; size == n ? nil : self; end
   def select!; return to_enum(:select!) { size } unless block_given?; n = size; keep_if { |x| yield(x) }; size == n ? nil : self; end
   alias filter! select!                    # CRuby: #filter! is the same UnboundMethod as #select!
-  def collect!; return to_enum(:collect!) { size } unless block_given?; old = []; each { |x| old << x }; nw = old.map { |e| yield(e) }; clear; __set_unidentity if compare_by_identity?; nw.each { |x| self << x }; self; end
+  def collect!; return to_enum(:collect!) { size } unless block_given?; old = []; each { |x| old << x }; nw = old.map { |e| yield(e) }; clear; nw.each { |x| self << x }; self; end
   alias map! collect!                      # CRuby: #map! and #collect! share one UnboundMethod
-  def classify; return to_enum(:classify) { size } unless block_given?; h = {}; each { |e| k = yield(e); (h[k] ||= self.class.new) << e }; h; end
+  def classify; return to_enum(:classify) { size } unless block_given?; h = {}; each { |e| k = yield(e); (h[k] ||= __same_kind) << e }; h; end
   # replace self's contents with the given enumerable's, in place.
   def replace(enum)
     raise ArgumentError, "value must be enumerable" unless enum.respond_to?(:each)
@@ -88,7 +95,7 @@ class Set
         end
       end
       els.each_index { |i| strongconnect.call(i) if idx[i].nil? }
-      self.class.new(comps.map { |g| self.class.new(g) })
+      self.class.new(comps.map { |g| __same_kind.merge(g) })
     else
       groups = {}
       each do |e|
@@ -96,7 +103,7 @@ class Set
         groups[k] = [] unless groups.key?(k)
         groups[k] << e
       end
-      self.class.new(groups.values.map { |g| self.class.new(g) })
+      self.class.new(groups.values.map { |g| __same_kind.merge(g) })
     end
   end
   # to_set with a block builds a new Set of the block's results; a Set subclass converts.

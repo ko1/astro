@@ -7506,6 +7506,18 @@ korb_vis_clone_source(struct korb_vm *const vm, const korb_value holder, const u
     }
     return NULL;
 }
+/* the clone in k->methods[slot] about to take its source's new body: a pinned one stays with its Method */
+static struct korb_method *korb_vis_clone_unpinned(struct korb_vm *const vm, KorbClass *const k, const uint32_t slot)
+{
+    struct korb_method *const cm = k->methods[slot];
+    if (!cm->pinned) return cm;
+    korb_vm_orphan_method(vm, cm);
+    struct korb_method *const nm = calloc(1, sizeof(struct korb_method));
+    if (!nm) { fprintf(stderr, "koruby_precise: oom (method entry)\n"); abort(); }
+    korb_bt_note_ptr(vm, nm);
+    k->methods[slot] = nm;
+    return nm;
+}
 /* Every visibility clone re-reads its source (CRuby's ZSUPER entry resolves at the call): after a def,
  * remove_method, undef, include or prepend anywhere.  Cold: only once a clone exists. */
 static __attribute__((noinline, cold)) void
@@ -7529,7 +7541,8 @@ korb_vis_clones_resync(struct korb_vm *const vm, const uint32_t only_mid)   /* o
             const struct korb_method tmp = *src;
             const uint32_t mid = cm->mid;
             const uint8_t vis = cm->visibility;
-            *cm = tmp; cm->mid = mid; cm->visibility = vis; cm->vis_clone = 1; cm->pinned = 0;
+            struct korb_method *const dm = korb_vis_clone_unpinned(vm, k, j);
+            *dm = tmp; dm->mid = mid; dm->visibility = vis; dm->vis_clone = 1; dm->pinned = 0;
             changed = true;
         }
     }
@@ -7551,9 +7564,9 @@ korb_vis_clone_refresh(struct korb_vm *const vm, const korb_value definee, const
         KorbClass *const sk = VAL2CLASS(sub);
         const int32_t s = korb_mtab_slot(sk, mid);
         if (s >= 0 && sk->methods[s]->vis_clone && sk->methods[s]->owner == definee) {
-            struct korb_method *const cm = sk->methods[s];
             const struct korb_method src = *dk->methods[ds];
-            const uint8_t vis = cm->visibility;
+            const uint8_t vis = sk->methods[s]->visibility;
+            struct korb_method *const cm = korb_vis_clone_unpinned(vm, sk, (uint32_t)s);
             *cm = src; cm->mid = mid; cm->visibility = vis; cm->vis_clone = 1; cm->pinned = 0;
             vm->method_serial++;
         } else if (s < 0) korb_vis_clone_refresh(vm, sub, mid, depth + 1);   /* a clone further down */

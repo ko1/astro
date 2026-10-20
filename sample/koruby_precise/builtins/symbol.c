@@ -1423,6 +1423,7 @@ static RESULT korb_m_meth_bind(CTX *c, korb_value *slots, korb_ref self, korb_sl
     ARO_STORE(c, VAL2METH(r.value), (korb_value *)(uintptr_t)&VAL2METH(r.value)->owner, slots[0]);   /* fix the dispatch to the unbound's owner */
     korb_meth_pin(c, r.value);
     if (pinned != NULL) VAL2METH(r.value)->entry = pinned;         /* the bind must not re-resolve a redefined name */
+    VAL2METH(r.value)->from_super = 1;                             /* #inspect: the defining module, not recv's class */
     if (VAL2METH(KORB_REF_GET(self))->default_new) {   /* rebinding Class#new runs the ALLOCATOR on the target, not its
                                              * own `def self.new` — rspec-mocks reaches the original this way */
         KorbMethod *const bm = VAL2METH(r.value);

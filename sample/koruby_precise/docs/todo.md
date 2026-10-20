@@ -5,6 +5,18 @@
 
 
 
+## 未: chilled 文字列の警告に位置が無い・--debug-frozen-string-literal の「created at」が無い (2026-10-20)
+`"foo" << "bar"` の deprecated 警告が `warning: literal string ...` だけで、CRuby の `fs.rb:1: ` が付かない
+（korb_unchill → korb_warn_deprecated → korb_warn_ignore_verbose は位置を持たない。C の呼び出し元から今の行を引く口が無い）。
+--debug-frozen-string-literal の「info: the string was created here」と FrozenError の「, created at FILE:LINE」も未実装
+（リテラルごとに作成位置を持たせる必要がある）。test_rubyoptions の test_frozen_string_literal_debug 2 件。
+
+## 未: 外側の変数を読まないブロックの Proc 同士が == にならない (2026-10-20)
+`def m(&b) = [m0(&b), m0(&b)]` に `{}` を渡すと、CRuby では別オブジェクトだが == は真（同じブロック・同じ呼び出しの env）。
+koruby は cap_depth 0 のブロックを Proc にするたびに識別用の KorbEnv を新しく作るので、env のポインタが違い偽になる。
+env の (loc, id) で比べる案は試して取り下げた: 同じメソッドを 2 回呼ぶと frame の番地が同じになり、
+core/proc/equal_value_spec の「別の呼び出しなら偽」を落とす。呼び出しごとの一意な印が frame に要る。test_proc の test_eq。
+
 ## 未: 変数経由の self に private が呼べる (2026-10-20)
 `o = self; o.priv` / `recv = self; recv.using M` が通る（CRuby は文法上の `self.` だけ許す）。
 送信サイトは呼び手の self を渡し、可視性検査は `recv != caller_self` で見ているので、値が同じなら通ってしまう。

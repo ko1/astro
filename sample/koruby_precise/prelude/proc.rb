@@ -1,5 +1,10 @@
 # Proc#curry — partial application.
 class Proc
+  def self.__curry_arity(n)
+    i = Integer.try_convert(n)
+    raise TypeError, "no implicit conversion of #{n.class} into Integer" if i.nil?
+    i
+  end
   def to_proc; self; end
   # Mark this Proc so a bare kwargs Hash flows through *args.  CRuby warns (and
   # skips) when the shape cannot carry the flag: no *rest, or any keyword/
@@ -14,7 +19,8 @@ class Proc
     end
     self
   end
-  def curry(n = (arity < 0 ? -arity - 1 : arity))
+  def curry(n = nil)
+    n = n.nil? ? (arity < 0 ? -arity - 1 : arity) : Proc.__curry_arity(n)
     # A lambda accepts curry(n) only for an n it could actually be called with:
     # at least its required count and, unless it takes a *rest, at most req+opt.
     if lambda?
@@ -88,10 +94,10 @@ class Method
   def curry(*args)
     a = arity
     req = a < 0 ? -a - 1 : a
-    if args.empty?
+    if args.empty? || args[0].nil?
       n = req
     else
-      n = args[0]
+      n = Proc.__curry_arity(args[0])
       # n must be at least the required count, and — unless the method takes a
       # rest arg (unbounded) — no more than req+opt (its maximum). CRuby raises
       # ArgumentError otherwise.

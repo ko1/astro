@@ -637,6 +637,30 @@ static RESULT korb_time_str_comp(CTX *c, korb_value *slots, korb_value str, bool
     return RESULT_OK(KORB_TRUE);
 }
 
+/* mon..sec as CRuby's time_arg reads them: obj2ubits' bit width, then validate_vtm's ranges */
+static RESULT korb_time_validate(CTX *c, korb_value *slots, const korb_sword_t *const comp) {
+    static const unsigned bits[6] = { 0, 4, 5, 5, 6, 6 };
+    static const char *const names[6] = { "year", "mon", "mday", "hour", "min", "sec" };
+    for (int i = 1; i < 6; i++) {
+        if (comp[i] > INT32_MAX) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too big to convert to 'int'", (long)comp[i]);
+        if (comp[i] < INT32_MIN) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too small to convert to 'int'", (long)comp[i]);
+        const unsigned rv = (unsigned)(int)comp[i];
+        if ((rv & ((1u << bits[i]) - 1)) != rv) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "argument out of range");
+    }
+    const korb_sword_t lo[6] = { 0, 1, 1, 0, 0, 0 }, hi[6] = { 0, 12, 31, 24, comp[3] == 24 ? 0 : 59, comp[3] == 24 ? 0 : 60 };
+    for (int i = 1; i < 6; i++)
+        if (comp[i] < lo[i] || comp[i] > hi[i]) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s out of range", names[i]);
+    return RESULT_OK(KORB_NIL);
+}
+/* a Float component as NUM2INT reads it: past a long it names the float */
+static RESULT korb_time_float_comp(CTX *c, korb_value *slots, const double d, korb_sword_t *const out) {
+    if (!(d > -9223372036854775808.0 && d < 9223372036854775808.0)) {
+        char fb[40]; korb_float_to_s(d, fb);
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", fb);
+    }
+    *out = (korb_sword_t)d;
+    return RESULT_OK(KORB_NIL);
+}
 /* dst_hint: -1 none, else the isdst a repeated wall-clock hour resolves to */
 static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, korb_slice a, bool utc, int dst_hint) {
     struct tm tm; memset(&tm, 0, sizeof tm);
@@ -651,11 +675,26 @@ static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, ko
     slots[0] = cls;                                          /* root cls across #to_int/#to_str dispatch */
     for (korb_sword_t i = 0; i < 6 && i < defs; i++) {
         korb_value cv = KORB_SLICE_GET(a, cstyle ? cidx[i] : (uint32_t)i);
+        if (i == 5 && KORB_OBJECT_P(cv) && korb_responds_to(c, cv, korb_intern_lit(c->vm, "to_r", 4))) {
+            /* CRuby's num_exact: a #to_r answer counts only from something that also has #to_int */
+            slots[1] = cv;
+            const RESULT rr = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_r", 4), 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
+            cls = slots[0];
+            const bool num = korb_responds_to(c, slots[1], korb_intern_lit(c->vm, "to_int", 6));
+            if (num && FIXNUM_P(rr.value)) { comp[5] = FIX2LONG(rr.value); continue; }
+            if (!num || !KORB_RATIONAL_P(rr.value))
+                return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "can't convert %s into an exact number", korb_coerce_name(c, slots[1]));
+            cv = rr.value;
+        }
         if (i == 5 && !FIXNUM_P(cv) && (KORB_FLOAT_P(cv) || KORB_RATIONAL_P(cv))) {  /* fractional seconds */
             __int128 tt; int64_t xn, xd;
             if (korb_exact_ns(cv, 1000000000, &tt, &xn, &xd) && tt >= 0 && tt < (__int128)61 * 1000000000) {
                 comp[5] = (korb_sword_t)(tt / 1000000000); exact_ns = (long)(tt % 1000000000); srn = xn; srd = xd;
-            } else { double sv = 0; if (korb_num_to_d(cv, &sv)) { comp[5] = (korb_sword_t)sv; subsec = sv - (double)comp[5]; } }
+            } else { double sv = 0; if (korb_num_to_d(cv, &sv)) {
+                if (!(sv > -9223372036854775808.0 && sv < 9223372036854775808.0))   /* divmod makes a Bignum */
+                    return korb_raise(c, slots + 1, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+                comp[5] = (korb_sword_t)sv; subsec = sv - (double)comp[5]; } }
             continue;
         }
         if (cv == KORB_NIL) {                                /* nil year is a TypeError; later nils keep the default */
@@ -663,7 +702,8 @@ static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, ko
             continue;
         }
         if (FIXNUM_P(cv)) { comp[i] = FIX2LONG(cv); continue; }
-        if (KORB_FLOAT_P(cv)) { comp[i] = (korb_sword_t)korb_float_val(cv); continue; }
+        if (KORB_FLOAT_P(cv)) { CHECK(korb_time_float_comp(c, slots + 1, korb_float_val(cv), &comp[i])); continue; }
+        if (i > 0 && KORB_BIGNUM_P(cv)) return korb_raise(c, slots + 1, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
         if (!KORB_STRING_P(cv)) {                            /* coerce: #to_int, else #to_str → parse */
             if (korb_responds_to(c, cv, korb_intern_lit(c->vm, "to_int", 6))) {
                 slots[1] = cv;
@@ -671,6 +711,7 @@ static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, ko
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 if (FIXNUM_P(r.value)) { comp[i] = FIX2LONG(r.value); cls = slots[0]; continue; }
                 if (KORB_FLOAT_P(r.value)) { comp[i] = (korb_sword_t)korb_float_val(r.value); cls = slots[0]; continue; }
+                if (i > 0 && KORB_BIGNUM_P(r.value)) return korb_raise(c, slots + 1, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
                 cv = slots[1];                               /* re-read: the send can move it */
             }
             if (korb_responds_to(c, cv, korb_intern_lit(c->vm, "to_str", 6))) {
@@ -702,9 +743,7 @@ static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, ko
     }
     cls = slots[0];                                          /* re-read after any GC move */
     /* CRuby raises ArgumentError for out-of-range components (no mktime rollover). */
-    if (comp[1] < 1 || comp[1] > 12 || comp[2] < 1 || comp[2] > 31 ||
-        comp[3] < 0 || comp[3] > 24 || comp[4] < 0 || comp[4] > 59 || comp[5] < 0 || comp[5] > 60)
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "argument out of range");
+    CHECK(korb_time_validate(c, slots, comp));
     tm.tm_year = (int)comp[0] - 1900; tm.tm_mon = (int)comp[1] - 1; tm.tm_mday = (int)comp[2];
     tm.tm_hour = (int)comp[3]; tm.tm_min = (int)comp[4]; tm.tm_sec = (int)comp[5];
     tm.tm_isdst = -1;
@@ -966,9 +1005,7 @@ static RESULT korb_m_time_new(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 CHECK(korb_time_str_comp(c, slots + 8, cv, i == 1, &comp[i]));
             }
         }
-        if (comp[1] < 1 || comp[1] > 12 || comp[2] < 1 || comp[2] > 31 ||
-            comp[3] < 0 || comp[3] > 24 || comp[4] < 0 || comp[4] > 59 || comp[5] < 0 || comp[5] > 60)
-            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "argument out of range");
+        CHECK(korb_time_validate(c, slots, comp));
         tm.tm_year = (int)comp[0] - 1900; tm.tm_mon = (int)comp[1] - 1; tm.tm_mday = (int)comp[2];
         tm.tm_hour = (int)comp[3]; tm.tm_min = (int)comp[4]; tm.tm_sec = (int)comp[5];
         /* the components are wall clock in the given zone: `wall` is them read as

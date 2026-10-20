@@ -363,13 +363,12 @@ class Object
   end
 end
 
-class Class
-  # Reachable only through an explicit `send(:initialize)`: Class.new builds the
-  # class in C without going through it, so any call here is a re-initialization.
-  def initialize(_superclass = nil)
-    raise TypeError, "already initialized class"
+class Module
+  # Module.new builds the module in C; this is what a Module subclass's #initialize reaches with super
+  private def initialize(&blk)
+    module_eval(&blk) if blk
+    nil
   end
-  private :initialize
 end
 
 # The anonymous module `Module#refine` creates (docs/refinements.md).  Its

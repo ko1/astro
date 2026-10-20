@@ -304,9 +304,9 @@ static RESULT korb_m_set_iterating_p(CTX *c, korb_value *slots, korb_ref self, k
     return RESULT_OK(SELF_SET->iter_lev ? KORB_TRUE : KORB_FALSE);
 }
 /* set ops: op 0=union 1=intersection 2=difference 3=xor.  Member order and the
- * compare_by_identity carry-over follow CRuby 4.x (& drops the flag). */
+ * compare_by_identity carry-over follow CRuby 4.1 (every op keeps the flag). */
 static RESULT korb_set_binop(CTX *c, korb_value *slots, korb_ref self, korb_slice a, int op) {
-    const bool by_id = op != 1 && SELF_SET->by_identity;
+    const bool by_id = SELF_SET->by_identity;
     const bool other_is_set = KORB_SET_P(KORB_SLICE_GET(a, 0));
     CHECK(korb_set_other_set(c, slots, KORB_SLICE_GET(a, 0), by_id));     /* slots[0] = other as a Set */
     korb_ref oref = KORB_REF_AT(&slots[0]);
