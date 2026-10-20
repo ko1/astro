@@ -5,6 +5,13 @@
 
 
 
+## 未: ruby-bench の lobsters が SEGV（10/17 の run 92 から、手元でも再現）(2026-10-20)
+`bundle check` の後、`class_eval(&pr)` のブロックの中の refine 付き呼び出しで korb_refined_find が `c->refinements` を読んで落ちる。
+その値は 0x100000000（古い番地ではなく、配列でも nil でもない値）。refine_saved は全部 nil。新しく作る KorbProc は確保時に 0 で埋まるので
+未初期化の欄ではない。c->refinements に代入する経路（Proc の refine_set、メソッドの refine_set、set.c の using の組み立て）のどれかが
+korb_value でないものを入れている。再現: trials/2026-09-29-rubybench/ruby-bench/benchmarks/lobsters で
+`GEM_HOME=GEM_PATH=/tmp/kz/rb_gems BUNDLE_GEMFILE=Gemfile WARMUP_ITRS=1 MIN_BENCH_ITRS=1 koruby --plain benchmark.rb`。
+
 ## 未: chilled 文字列の警告に位置が無い (2026-10-20)
 `"foo" << "bar"` の deprecated 警告が `warning: literal string ...` だけで、CRuby の `fs.rb:1: ` が付かない
 （korb_unchill → korb_warn_deprecated → korb_warn_ignore_verbose は位置を持たない。C の呼び出し元から今の行を引く口が無い）。
