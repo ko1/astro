@@ -3,6 +3,8 @@
 # The database side reads /etc/passwd and /etc/group directly: koruby links no
 # NSS, so getpwnam(3) would see exactly these files anyway.  uname/sysconf/
 # confstr/getlogin come from C primitives (builtins/process.c).
+# CRuby's etc is a C extension: rb_define_module names the class of whatever already holds the name
+raise TypeError, "Etc is not a module (#{::Etc.class})" if defined?(::Etc) && !::Etc.is_a?(Module)
 module Etc
   # the real File, taken at load: fakefs swaps ::File for its own, and CRuby's getpwuid
   # reads the system database whatever Ruby's File is

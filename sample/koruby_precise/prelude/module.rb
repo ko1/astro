@@ -1,6 +1,10 @@
 # Module/Class introspection layered on the C core (ancestors/instance_method/
 # attached_object).
 class Module
+  # Reached only reflectively (`Module.method(:nesting)`, send): a literal `Module.nesting` is compiled to
+  # node_nesting, which knows the lexical scope.  With no Ruby frame behind it CRuby answers [] too.
+  def self.nesting = []
+
   # The default #const_added hook: nil.  Defining it makes the name show up in
   # Module.private_instance_methods; the C side only dispatches when a module
   # overrides it (korb_mod_hook_custom).

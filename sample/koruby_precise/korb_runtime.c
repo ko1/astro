@@ -6418,6 +6418,39 @@ static RESULT korb_m_alias_send2(CTX *c, korb_value *slots, korb_ref self, korb_
 static RESULT korb_m_alias_public_send(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself)
 { return korb_send_alias_tramp(c, slots, self, a, block, def_env, cself, c->vm->mid_public_send); }
 
+static int korb_linearize_mro(korb_value klass, korb_value *buf, int max);   /* fwd */
+static bool korb_warning_category_on(CTX *c, korb_value *slots, const char *cat);   /* fwd */
+static uint32_t korb_frames_snapshot_at(CTX *c, const korb_value *lo, const korb_value *hi,
+                                        const korb_value *fbase, uint32_t line0, const korb_value *link_cell);   /* fwd */
+/* Ruby 4.1: aliasing a method that comes from a module prepended to the class is deprecated (rb_alias).
+ * `where`/`line` as korb_do_alias has them: a frame base and its line, or a C method's caller link. */
+static void
+korb_warn_alias_prepended(CTX *c, korb_value *slots, const korb_value klass, const uint32_t oldm,
+                          const korb_value owner, const korb_value *const where, const uint32_t line)
+{
+    korb_value mro[64];
+    const int n = korb_linearize_mro(klass, mro, 64);
+    bool prepended = false;
+    for (int i = 0; i < n && mro[i] != klass && !prepended; i++) prepended = (mro[i] == owner);
+    if (!prepended) return;
+    slots[0] = klass; slots[1] = owner;
+    if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL ||
+        !korb_warning_category_on(c, slots + 2, "deprecated")) return;
+    char kn[192], mn[192];
+    korb_class_qname_into(c, slots[0], kn, sizeof kn);
+    korb_class_qname_into(c, slots[1], mn, sizeof mn);
+    c->vm->warn_category = "deprecated";
+    if (line != 0) {
+        const char *file = korb_bt_cur_file(c->vm);
+        if (korb_frames_snapshot_at(c, c->slots, c->slots_limit, where, line, NULL) != 0 && c->vm->fscratch[0].file)
+            file = c->vm->fscratch[0].file;
+        korb_warn_at(c, slots + 2, file, line, "aliasing %s#%s defined in a prepended module %s is deprecated and will be removed in Ruby 4.3",
+                     kn, korb_sym_name(c->vm, oldm), mn);
+    } else {
+        korb_warn_caller(c, slots + 2, where, "aliasing %s#%s defined in a prepended module %s is deprecated and will be removed in Ruby 4.3",
+                         kn, korb_sym_name(c->vm, oldm), mn);
+    }
+}
 RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm, uint32_t oldm,
                      const korb_value *const where, const uint32_t line) {
     if (!KORB_CLASS_P(klass)) klass = korb_class_obj_of(c, klass);   /* top-level (self=main) → alias on its class (Object), not main's singleton */
@@ -6474,6 +6507,11 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
     if (UNLIKELY(src == NULL))
         return korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",   /* CRuby: NameError, not NoMethodError */
                           korb_sym_name(c->vm, oldm), korb_type_name(klass));
+    if (UNLIKELY(VAL2CLASS(klass)->prepended != KORB_NIL) && KORB_CLASS_P(src->owner)) {
+        slots[0] = klass;                                 /* the warning may run Ruby (Warning.warn) */
+        korb_warn_alias_prepended(c, slots + 1, slots[0], oldm, src->owner, where, line);
+        klass = slots[0];                                 /* entries are libc: src stays put */
+    }
     korb_check_basic_op_redef(c, klass, newm);          /* an alias can redefine a basic op too */
     c->vm->perf_warn_mid = 0;                           /* … but CRuby does not warn for an alias */
     if (newm != oldm) {
