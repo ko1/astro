@@ -27,6 +27,6 @@ t(:valid_string_freed) { b = IO::Buffer.for("alive"); s = b.slice(0, 2); r = [s.
 t(:for_invalidates) { sl = nil; IO::Buffer.for(+"string") { |b| sl = b.slice(0, 2) }; [sl.valid?, (sl.get_string rescue $!.class)] }
 t(:freeze) do
   b = IO::Buffer.new(4).freeze
-  [b.frozen?, (b.free rescue $!.class), (b.resize(8) rescue $!.class), b.set_string("x"), b.get_string]
+  [b.frozen?, (b.free rescue $!.class), (b.resize(8) rescue $!.class), (b.set_string("x") rescue $!.class), b.get_string]
 end
 t(:for_freeze) { s = +"test"; b = IO::Buffer.for(s, &:freeze); [b.null?, b.frozen?, s << "!"] }

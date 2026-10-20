@@ -1,4 +1,8 @@
 # IO::Buffer — byte-buffer emulation on top of a binary backing String.
+# Ruby 4.1: IO::Buffer::Storage holds the bytes (Buffer.new / .for / .map make one); IO::Buffer::Slice is a view
+# relative to its immediate parent (@parent, @rel, @size), so it survives the parent being resized or relocated.
+# A slice resolves its bytes at each access by walking up to its Storage (__resolve); every view on the way must
+# fit its parent's current range, or the slice is invalid until it fits again.
 # CRuby の IO::Buffer は malloc/mmap 領域だが、koruby では共有参照される
 # String (@source) + オフセットで表現する:
 #   - .for(string) / #slice は同じ String オブジェクトを参照するので
@@ -60,17 +64,64 @@ class IO
       @parent = parent          # slice の親 Buffer (validity 追跡)
       @parent_gen = parent ? parent.__gen : nil
       @gen = 0                  # free/transfer で bump → 子 slice が invalid 化
-      # Ruby 4.1: a slice shares its root's allocation — the lock count lives on
-      # the root, and a slice is valid while the root still holds the String it
-      # was cut from and the slice's range lies inside the root.
-      @root = parent ? parent.__root : self
+      @rel = 0                  # a slice's offset into its parent's view
+      @visible = nil            # Storage#source: the String a .for buffer stands for
       @lock_count = 0
       @addr = addr || (source ? ((object_id << 6) & 0xffff_ffff_ffff) | 0x7000_0000_0000 : 0)
       self
     end
 
     def __gen; @gen; end
-    def __root; @root; end
+    def __root; __storage; end
+    def __parent; @parent; end
+    def __rel; @rel; end
+    def __flags; @flags; end
+    def __set_rel(r); @rel = r; self; end
+    def __set_visible(v); @visible = v; self; end
+    def __visible; @visible; end
+
+    # the Storage at the end of the parent chain (iterative: views nest thousands deep)
+    def __storage
+      b = self
+      while (pb = b.__parent)
+        b = pb
+      end
+      b
+    end
+
+    # [storage, absolute offset] while every view on the way fits its parent's current range, else nil
+    def __resolve
+      return [self, @offset] unless @parent
+      chain = []
+      b = self
+      while (pb = b.__parent)
+        chain << b
+        b = pb
+      end
+      abs = b.__offset
+      avail = b.size
+      i = chain.size - 1
+      while i >= 0
+        v = chain[i]
+        return nil if v.__rel + v.size > avail
+        abs += v.__rel
+        avail = v.size
+        i -= 1
+      end
+      [b, abs]
+    end
+
+    # a slice picks up its Storage's current bytes and its absolute offset; false when it does not fit
+    private def __sync
+      return true unless @parent
+      r = __resolve
+      return false unless r
+      @source = r[0].__source
+      @offset = r[1]
+      true
+    end
+
+    def source = @parent || @visible
     def __lock_count; @lock_count; end
     def __lock_add(n); @lock_count += n; end
     def __source; @source; end
@@ -79,7 +130,30 @@ class IO
     def __mark_string_backed; @string_backed = true; self; end
 
     def self.__wrap(source, offset, size, flags, slice, parent = nil, addr = nil)
-      allocate.__setup(source, offset, size, flags, slice, parent, addr)
+      klass = parent ? Slice : (self <= Storage ? self : Storage)   # a Storage subclass's .map keeps its class
+      klass.allocate.__setup(source, offset, size, flags, slice, parent, addr)
+    end
+
+    class << self
+      # IO::Buffer is the abstract interface: Buffer.new makes a Storage, and the base is never allocated
+      def new(*args, **kw, &blk)
+        return Storage.new(*args, **kw, &blk) if equal?(IO::Buffer)
+        __experimental
+        super
+      end
+      def allocate
+        raise TypeError, "allocator undefined for IO::Buffer" if equal?(IO::Buffer)
+        __experimental
+        super
+      end
+      # once per process, from CRuby's allocator (Class#new reaches it without calling #allocate)
+      private def __experimental
+        return if IO::Buffer.instance_variable_get(:@__warned)
+        IO::Buffer.instance_variable_set(:@__warned, true)
+        return if $VERBOSE.nil? || !Warning[:experimental]
+        loc = caller_locations(1, 1)&.first
+        Warning.warn("#{loc&.path}:#{loc&.lineno}: warning: IO::Buffer is experimental and both the Ruby and C interface may change in the future!\n", category: :experimental)
+      end
     end
 
     def initialize(size = DEFAULT_SIZE, flags = nil)
@@ -117,6 +191,11 @@ class IO
 
     # dup/clone は writable な INTERNAL コピーに detach する (CRuby 同様)。
     def initialize_copy(other)
+      if other.__parent                                 # a Slice: the same range of the same parent, no bytes copied
+        __setup(nil, 0, other.size, 0, true, other.__parent)
+        @rel = other.__rel
+        return
+      end
       data = other.null? ? nil : other.__source.byteslice(other.__offset, other.size)
       __setup(data, 0, other.size, data ? INTERNAL : 0, false, nil)
     end
@@ -128,7 +207,7 @@ class IO
     private def __splice(pos, len, str)
       relock = @source.__send__(:__tmpunlock)
       @source.bytesplice(pos, len, str)
-      @root.__map_out(pos, str)
+      __storage.__map_out(pos, str)
     ensure
       @source.__send__(:__tmplock) if relock
     end
@@ -140,7 +219,7 @@ class IO
       @map_io.pwrite(str, @map_base + pos) if @map_io && !@map_io.closed? && !str.empty?
     end
     private def __map_in(pos, len)
-      root = @root
+      root = __storage
       io = root.instance_variable_get(:@map_io)
       return unless io && !io.closed? && len > 0
       data = io.pread(len, root.instance_variable_get(:@map_base) + pos) rescue return
@@ -152,10 +231,11 @@ class IO
       unless block_given?
         # コピーだが「String がメモリを保持する」性質は同じ: free 後も
         # slice は有効なまま (CRuby と同じ扱い)。
-        return __wrap(string.b, 0, string.bytesize, EXTERNAL | READONLY, true).__mark_string_backed
+        buffer = __wrap(string.b, 0, string.bytesize, EXTERNAL | READONLY, true).__mark_string_backed
+        return buffer.__set_visible(string.frozen? ? string : string.dup.freeze)
       end
       flags = EXTERNAL | (string.frozen? ? READONLY : 0)
-      buffer = __wrap(string, 0, string.bytesize, flags, true).__mark_string_backed
+      buffer = __wrap(string, 0, string.bytesize, flags, true).__mark_string_backed.__set_visible(string)
       locked = string.__send__(:__tmplock)   # the String can't be modified while the buffer points at it
       begin
         yield buffer
@@ -223,8 +303,9 @@ class IO
       end
       # PRIVATE (= copy-on-write) は読み取り専用ファイルでも許される。共有
       # マップだけが書き込み権限を要求する。
+      __experimental                             # the Storage is allocated before the mmap (CRuby)
       if (flags & (READONLY | PRIVATE)) == 0 && !__writable_io?(file)
-        raise Errno::EACCES, "io_buffer_map_file:mmap"
+        raise Errno::EACCES, "io_buffer_storage_map_file:mmap"
       end
       size ||= total - offset
       pos = file.pos
@@ -252,30 +333,59 @@ class IO
     private_class_method :__writable_io?
 
     def size; @size; end
-    def null?; @source.nil?; end
+    def null?; __storage.__source.nil?; end
     def empty?; @size == 0; end
     def external?; (@flags & EXTERNAL) != 0; end
     def internal?; (@flags & INTERNAL) != 0; end
     def mapped?; (@flags & MAPPED) != 0; end
     def shared?; (@flags & SHARED) != 0; end
-    def locked?; (@flags & LOCKED) != 0 || @root.__lock_count > 0; end
+    def locked?
+      st = __storage
+      (st.__flags & LOCKED) != 0 || st.__lock_count > 0
+    end
     def private?; (@flags & PRIVATE) != 0; end
-    def readonly?; (@flags & READONLY) != 0; end
+    # a view is read-only when a buffer it views is frozen, or its Storage is READONLY (its own freeze is a FrozenError)
+    def readonly?
+      b = self
+      while (pb = b.__parent)
+        return true if pb.frozen?
+        b = pb
+      end
+      (b.__flags & READONLY) != 0
+    end
 
     def valid?
-      return true if @root.equal?(self)
-      @root.__source.equal?(@source) && @offset + @size <= @root.__offset + @root.size
+      return true unless @parent
+      r = __resolve
+      !r.nil? && (!r[0].__source.nil? || @size == 0)
     end
 
     # 親が free / transfer / 縮小された slice への操作は InvalidatedError。
     def __valid!
-      raise InvalidatedError, "Buffer has been invalidated!" unless valid?
+      raise InvalidatedError, "Buffer has been invalidated!" unless valid? && __sync
+    end
+
+    # Only a view of memory it does not own can move forward: a Slice, or an EXTERNAL Storage.
+    def advance(n)
+      __frozen!
+      raise TypeError, "not an Integer" unless n.is_a?(Integer)
+      raise ArgumentError, "Amount can't be negative!" if n < 0
+      raise AccessError, "Cannot advance an owning buffer!" if !@parent && (@flags & EXTERNAL) == 0
+      __valid! if @parent
+      raise ArgumentError, "Advance amount exceeds buffer size!" if n > @size
+      if @parent
+        @rel += n
+      else
+        @offset += n
+      end
+      @size -= n
+      self
     end
 
     # Locks nest, and a slice and its root share one lock (Ruby 4.1).
     def locked
       __valid!
-      root = @root
+      root = __storage
       root.__lock_add(1)
       begin
         yield self
@@ -290,7 +400,7 @@ class IO
     def freeze; @__frozen = true; self; end
     def frozen?; @__frozen == true; end
     private def __frozen!
-      raise FrozenError.new("can't modify frozen IO::Buffer: #{inspect}", receiver: self) if @__frozen
+      raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if @__frozen
     end
 
     def free
@@ -302,6 +412,7 @@ class IO
       raise LockedError, "Buffer is locked!" if locked?
       @gen += 1
       @source = nil
+      @visible = nil
       @offset = 0
       @size = 0
       @flags = 0
@@ -315,6 +426,8 @@ class IO
       raise LockedError, "Cannot transfer ownership of locked buffer!" if locked?
       moved = self.class.__wrap(@source, @offset, @size, @flags, @slice, nil, @addr)
       moved.__mark_string_backed if @string_backed
+      moved.__set_visible(@visible)
+      @visible = nil
       @gen += 1
       @source = nil
       @offset = 0
@@ -326,7 +439,7 @@ class IO
 
     def resize(new_size)
       __frozen!
-      return __resize_view(new_size) unless @root.equal?(self)
+      return __resize_view(new_size) if @parent
       raise LockedError, "Cannot resize locked buffer!" if locked?
       raise TypeError, "not an Integer" unless new_size.is_a?(Integer)
       raise ArgumentError, "Size can't be negative!" if new_size < 0
@@ -354,15 +467,15 @@ class IO
       self
     end
 
-    # A slice resizes as a view: it stays inside its root's allocation (no copy,
+    # A slice resizes as a view: it stays inside its parent's current range (no copy,
     # flags and the lock untouched).
     def __resize_view(new_size)
       raise TypeError, "not an Integer" unless new_size.is_a?(Integer)
       raise ArgumentError, "Size can't be negative!" if new_size < 0
-      __valid!
-      if @offset + new_size > @root.__offset + @root.size
-        raise ArgumentError, "Resized slice exceeds its source buffer!"
+      if !@parent.valid? || @rel > @parent.size
+        raise InvalidatedError, "Buffer has been invalidated!"
       end
+      raise ArgumentError, "Resized slice exceeds its source buffer!" if @rel + new_size > @parent.size
       @size = new_size
       self
     end
@@ -375,8 +488,10 @@ class IO
       if offset + length > @size
         raise ArgumentError, "Specified offset+length is bigger than the buffer size!"
       end
-      child = self.class.__wrap(@source, @offset + offset, length,
+      __valid! if @parent
+      child = IO::Buffer.__wrap(@source, @offset + offset, length,
                                 (@flags & ~(INTERNAL | LOCKED)), true, self)
+      child.__set_rel(offset)
       child.__mark_string_backed if @string_backed
       child
     end
@@ -528,7 +643,7 @@ class IO
         raise TypeError, "wrong argument type #{__type_name(mask)} (expected IO::Buffer)"
       end
       raise MaskError, "Zero-length mask given!" if mask.size == 0
-      result = self.class.new(@size == 0 ? 0 : @size)
+      result = IO::Buffer.new(@size == 0 ? 0 : @size)
       i = 0
       msize = mask.size
       while i < @size
@@ -543,7 +658,7 @@ class IO
     def ^(mask); __mask_op(mask) { |a, b| a ^ b }; end
 
     def ~
-      result = self.class.new(@size == 0 ? 0 : @size)
+      result = IO::Buffer.new(@size == 0 ? 0 : @size)
       i = 0
       while i < @size
         result.set_value(:U8, i, ~get_value(:U8, i) & 0xff)
@@ -562,6 +677,13 @@ class IO
       end
       raise MaskError, "Zero-length mask given!" if mask.size == 0
       __writable!
+      if @size > 0 && mask.valid?
+        mr = mask.__resolve
+        mine = __resolve
+        if mr && mine && mr[0].equal?(mine[0]) && mr[1] < mine[1] + @size && mine[1] < mr[1] + mask.size
+          raise MaskError, "Mask overlaps source buffer!"
+        end
+      end
       i = 0
       msize = mask.size
       while i < @size
@@ -609,21 +731,23 @@ class IO
     # CRuby の flag 表示順: NULL EXTERNAL INTERNAL MAPPED SHARED LOCKED PRIVATE
     # READONLY SLICE
     def __flags_string
+      st = __storage
+      f = @parent ? (st.__flags & ~(INTERNAL | LOCKED)) : @flags
       names = []
-      names << "NULL" if @source.nil?
-      names << "EXTERNAL" if external?
-      names << "INTERNAL" if internal?
-      names << "MAPPED" if mapped?
-      names << "SHARED" if shared?
+      names << "NULL" if st.__source.nil?
+      names << "EXTERNAL" if (f & EXTERNAL) != 0
+      names << "INTERNAL" if (f & INTERNAL) != 0
+      names << "MAPPED" if (f & MAPPED) != 0
+      names << "SHARED" if (f & SHARED) != 0
       names << "LOCKED" if locked?
-      names << "PRIVATE" if private?
+      names << "PRIVATE" if (f & PRIVATE) != 0
       names << "READONLY" if readonly?
       names << "SLICE" if @slice
       names.join(" ")
     end
 
     def to_s
-      format("#<IO::Buffer 0x%016x+%d %s>", @addr, @size, __flags_string)
+      format("#<%s 0x%016x+%d %s>", self.class, @addr, @size, __flags_string)
     end
 
     def inspect
@@ -697,9 +821,27 @@ class IO
 
     def __writable!
       __valid!
+      __frozen!
       raise AccessError, "Buffer is not writable!" if readonly? || @source.nil?
     end
 
     private :__mask_op, :__mask_op!, :__type, :__type_name, :__bounds, :__writable!
+
+    class Storage < Buffer
+    end
+
+    class Slice < Buffer
+      def initialize(parent, offset = 0, length = nil)
+        raise TypeError, "wrong argument type #{__type_name(parent)} (expected IO::Buffer)" unless parent.is_a?(IO::Buffer)
+        s = parent.slice(offset, length)
+        __setup(s.__source, s.__offset, s.size, s.__flags, true, parent)
+        @rel = s.__rel
+        __mark_string_backed if s.__string_backed
+      end
+      undef_method :internal?, :external?, :mapped?, :shared?, :private?, :free, :transfer
+      class << self
+        undef_method :for, :map, :string
+      end
+    end
   end
 end
