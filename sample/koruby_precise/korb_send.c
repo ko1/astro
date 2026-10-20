@@ -4190,34 +4190,58 @@ korb_super_find_slow(CTX *c, uint32_t mid, korb_value entry_cell, korb_value sel
     if (out_def_class) *out_def_class = def_class;
     korb_value found_def = KORB_NIL;
     struct korb_method *m = NULL;
-    /* `super` in a refinement method continues in the REFINED class's own chain,
-     * skipping every refinement — including other active ones (CRuby). */
-    if (UNLIKELY(c->vm->refinements_active) && KORB_CLASS_P(def_class) &&
-        KORB_CLASS_P(korb_refinement_target(c->vm, def_class))) {
-        m = korb_class_find_method(korb_dispatch_class(c, self), mid, &found_def);
-        if (out_def_class) *out_def_class = found_def;
-        return m;
+    /* Refinements active where the super is written (cur's scope) apply to each class the search passes
+     * (CRuby's refined method entries); a refinement method's own super goes on to the next refinement of
+     * its target, then the target itself, at the occurrence it ran as. */
+    const korb_value act = (cur != NULL && UNLIKELY(c->vm->refinements_active)) ? cur->refine_set : KORB_NIL;
+    const korb_value rtarget = UNLIKELY(c->vm->refinements_active) && KORB_CLASS_P(def_class)
+        ? korb_refinement_target(c->vm, def_class) : KORB_NIL;
+    if (KORB_CLASS_P(rtarget)) {
+        m = korb_refined_exact(c->vm, act, rtarget, mid, def_class, cur, &found_def);
+        if (m != NULL) {
+            if (cur->mro_occ) m = korb_method_occ(c->vm, m, cur->mro_occ);
+            if (out_def_class) *out_def_class = found_def;
+            return m;
+        }
     }
+    const korb_value walk_from = KORB_CLASS_P(rtarget) ? rtarget : def_class;
     /* Walk self's linearized MRO and resume the search strictly after def_class.
      * This is what makes `super` from a PREPENDED module reach the class itself
      * (MRO [M, C, ...]); for plain inheritance / include it is equivalent to the
-     * def_class.included-then-superclass walk. */
-    if (KORB_CLASS_P(def_class)) {
+     * def_class.included-then-superclass walk.  From a refinement: at its target, inclusive. */
+    if (KORB_CLASS_P(walk_from)) {
         korb_value mro[256];
         const int n = korb_linearize_mro(korb_dispatch_class(c, self), mro, 256);
         int di = -1;
         for (int i = 0, seen = 0; i < n; i++)            /* the occurrence this frame runs as */
-            if (mro[i] == def_class) { di = i; if (seen++ == (int)cur->mro_occ) break; }
+            if (mro[i] == walk_from) { di = i; if (seen++ == (int)(cur ? cur->mro_occ : 0)) break; }
+        if (di < 0 && KORB_CLASS_P(rtarget)) {           /* the target is not self's ancestor any more */
+            m = korb_class_find_method(korb_dispatch_class(c, self), mid, &found_def);
+            if (out_def_class) *out_def_class = found_def;
+            return m;
+        }
+        int from = di + 1;
+        if (di >= 0 && KORB_CLASS_P(rtarget)) {          /* the target's own lookup: its prepended modules first */
+            korb_value tm[256];
+            const int tn = korb_linearize_mro(rtarget, tm, 256);
+            int p = 0;
+            while (p < tn && tm[p] != rtarget) p++;
+            from = (p < tn && di - p >= 0) ? di - p : di;
+        }
         if (di >= 0) {
             int fi = -1;
-            for (int i = di + 1; i < n && m == NULL; i++) {
+            for (int i = from; i < n && m == NULL; i++) {
+                if (KORB_ARRAY_P(act) && !(KORB_CLASS_P(rtarget) && i == di)) {
+                    m = korb_refined_exact(c->vm, act, mro[i], mid, KORB_NIL, cur, &found_def);
+                    if (m != NULL) { fi = i; break; }
+                }
                 const KorbClass *const mk = VAL2CLASS(mro[i]);
                 const int32_t q = korb_mtab_slot(mk, mid);   /* the class's index, not a scan of its table (Rails classes hold hundreds) */
                 if (q >= 0) { m = mk->methods[q]; found_def = mro[i]; fi = i; }
             }
             if (m != NULL) {                              /* found in a module that also sits earlier */
                 uint32_t occ = 0;
-                for (int i = 0; i < fi; i++) occ += (mro[i] == found_def);
+                for (int i = 0; i < fi; i++) occ += (mro[i] == mro[fi]);
                 if (UNLIKELY(occ != 0)) m = korb_method_occ(c->vm, m, occ);
             }
         } else {

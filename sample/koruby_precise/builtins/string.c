@@ -1855,6 +1855,8 @@ static RESULT korb_m_str_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (UNLIKELY(sp.state != KORB_NORMAL)) return sp;
     } else {                                           /* #to_str could have shortened self meanwhile */
         const uint32_t slen = VAL2STR(KORB_REF_GET(self))->len;
+        if (UNLIKELY(KORB_REGEXP_P(KORB_SLICE_GET(a, 0)) && found && be > slen))   /* rb_str_subpat_set */
+            return korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "string modified");
         if (bs > slen) bs = slen;
         if (be > slen) be = slen;
     }
@@ -4600,18 +4602,6 @@ static uint32_t korb_str_line_span(const KorbString *s, uint32_t pos, const char
     }
     return ll;
 }
-/* resolve the line separator arg (a[0]) → bytes; default $/ (usually "\n"). */
-ARO_BORROW static const char *korb_line_sep(CTX *c, korb_slice a, uint32_t *seplen) {
-    if (KORB_SLICE_LEN(a) >= 1 && KORB_STRING_P(KORB_SLICE_GET(a, 0))) {
-        const KorbString *sp = VAL2STR(KORB_SLICE_GET(a, 0));
-        *seplen = sp->len; return korb_str_ptr(sp);
-    }
-    if (KORB_SLICE_LEN(a) == 0 || KORB_HASH_P(KORB_SLICE_GET(a, 0))) {   /* no explicit sep → $/ */
-        const korb_value rs = korb_const_get(c->vm, korb_intern_lit(c->vm, "$/", 2));
-        if (KORB_STRING_P(rs)) { const KorbString *sp = VAL2STR(rs); *seplen = sp->len; return korb_str_ptr(sp); }
-    }
-    *seplen = 1; return "\n";
-}
 /* no explicit separator and $/ == nil → the whole string is one line. */
 static bool korb_line_sep_is_nil(CTX *c, korb_slice a) {
     if (KORB_SLICE_LEN(a) >= 1 && !KORB_HASH_P(KORB_SLICE_GET(a, 0)))
@@ -4656,20 +4646,27 @@ static RESULT korb_line_coerce_sep(CTX *c, korb_value *slots, korb_slice a) {
  * turns "\n" into a sequence that does not occur in the subject — the dummy
  * UTF-16/32 forms even carry a BOM — and it is where an encoding with no
  * converter (UTF-7) reports Encoding::ConverterNotFoundError. */
-static RESULT korb_line_sep_conv(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
-                                 char *sepbuf, uint32_t *seplen) {
+/* The separator as a private String in slots[0] (the caller's may be mutated by the block), converted to an
+ * ASCII-incompatible receiver's encoding when it came from $/ or the default; slots[1] keeps the source String
+ * (KORB_NIL for the default) for the "string modified" check. */
+static RESULT korb_line_sep_str(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    slots[1] = KORB_NIL;
+    if (KORB_SLICE_LEN(a) >= 1 && KORB_STRING_P(KORB_SLICE_GET(a, 0))) slots[1] = KORB_SLICE_GET(a, 0);
+    else if (KORB_SLICE_LEN(a) == 0 || KORB_HASH_P(KORB_SLICE_GET(a, 0))) {   /* no explicit sep → $/ */
+        const korb_value rs = korb_const_get(c->vm, korb_intern_lit(c->vm, "$/", 2));
+        if (KORB_STRING_P(rs)) slots[1] = rs;
+    }
+    if (slots[1] != KORB_NIL) slots[0] = UNWRAP(korb_str_slice_new(c, slots + 2, KORB_REF_AT(&slots[1]), 0, VAL2STR(slots[1])->len));
+    else slots[0] = UNWRAP(korb_str_new(c, slots + 2, "\n", 1));
     const uint32_t enc = KORB_STR_ENC(KORB_REF_GET(self));
     if (LIKELY(korb_enc_ascii_compat(c->vm, enc))) return RESULT_OK(KORB_NIL);
     if (KORB_SLICE_LEN(a) >= 1 && KORB_STRING_P(KORB_SLICE_GET(a, 0))) return RESULT_OK(KORB_NIL);
     const char *const en = korb_enc_name_of(c->vm, enc);
-    slots[0] = UNWRAP(korb_str_new(c, slots, sepbuf, *seplen));                  /* receiver */
-    slots[1] = UNWRAP(korb_str_new(c, slots + 1, en, (uint32_t)strlen(en)));     /* argument */
-    const RESULT r = korb_send(c, slots + 2, korb_intern_lit(c->vm, "encode", 6), 0, 1);
+    slots[2] = slots[0];                                                          /* receiver */
+    slots[3] = UNWRAP(korb_str_new(c, slots + 3, en, (uint32_t)strlen(en)));     /* argument */
+    const RESULT r = korb_send(c, slots + 4, korb_intern_lit(c->vm, "encode", 6), 0, 1);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (UNLIKELY(!KORB_STRING_P(r.value))) return RESULT_OK(KORB_NIL);
-    const KorbString *const cs = VAL2STR(r.value);
-    *seplen = cs->len < 64 ? cs->len : 63;
-    memcpy(sepbuf, korb_str_ptr(cs), *seplen);
+    if (KORB_STRING_P(r.value)) slots[0] = r.value;
     return RESULT_OK(KORB_NIL);
 }
 /* String#lines / #each_line take no limit, unlike IO#each_line */
@@ -4720,23 +4717,24 @@ static RESULT korb_m_str_each_line(CTX *c, korb_value *slots, korb_ref self, kor
         CHECK(korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, captured_self));
         return RESULT_OK(KORB_REF_GET(self));
     }
-    char sepbuf[64]; uint32_t seplen;
-    { const char *sp = korb_line_sep(c, a, &seplen); if (seplen > 63) seplen = 63; memcpy(sepbuf, sp, seplen); }
-    CHECK(korb_line_sep_conv(c, slots, self, a, sepbuf, &seplen));
+    CHECK(korb_line_sep_str(c, slots, self, a));     /* slots[0] the separator, slots[1] its source */
+    const uint32_t srclen = slots[1] != KORB_NIL ? VAL2STR(slots[1])->len : 0;
     const bool chomp = korb_line_chomp(c, a);
     const bool universal = !(KORB_SLICE_LEN(a) >= 1 && KORB_STRING_P(KORB_SLICE_GET(a, 0)));   /* default $/ → \r\n chomped as a unit */
     /* iterate over a snapshot (CRuby: rb_str_new_frozen): the block may mutate self */
-    slots[0] = UNWRAP(korb_str_slice_new(c, slots, self, 0, SELF_STR->len));
-    const korb_ref snap = KORB_REF_AT(&slots[0]);
+    slots[2] = UNWRAP(korb_str_slice_new(c, slots + 2, self, 0, SELF_STR->len));
+    const korb_ref snap = KORB_REF_AT(&slots[2]);
     uint32_t pos = 0;
     for (;;) {
-        const KorbString *s = VAL2STR(KORB_REF_GET(snap));
+        const KorbString *s = VAL2STR(KORB_REF_GET(snap)), *const sep = VAL2STR(slots[0]);
         if (pos >= s->len) break;
-        uint32_t ll; uint32_t yl = korb_str_line_span(s, pos, sepbuf, seplen, chomp, universal, &ll);
-        if (UNLIKELY(korb_line_midchar_skip(c->vm, KORB_REF_GET(snap), pos, ll, sepbuf, seplen, &pos))) continue;
-        slots[1] = UNWRAP(korb_str_slice_new(c, slots + 1, snap, pos, yl));   /* root the line (chomped if requested) */
-        RESULT r = korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, captured_self);
+        uint32_t ll; uint32_t yl = korb_str_line_span(s, pos, korb_str_ptr(sep), sep->len, chomp, universal, &ll);
+        if (UNLIKELY(korb_line_midchar_skip(c->vm, KORB_REF_GET(snap), pos, ll, korb_str_ptr(sep), sep->len, &pos))) continue;
+        slots[3] = UNWRAP(korb_str_slice_new(c, slots + 3, snap, pos, yl));   /* root the line (chomped if requested) */
+        RESULT r = korb_block_yield(c, slots + 4, block, def_env, &slots[3], 1, captured_self);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        if (UNLIKELY(slots[1] != KORB_NIL && VAL2STR(slots[1])->len != srclen))   /* str_mod_check(rs) */
+            return korb_raise(c, slots + 4, KORB_E_RUNTIME, 0, "string modified");
         pos += ll;
     }
     return RESULT_OK(KORB_REF_GET(self));
@@ -4751,18 +4749,18 @@ static RESULT korb_m_str_lines(CTX *c, korb_value *slots, korb_ref self, korb_sl
         CHECK(korb_ary_push_val(c, slots + 1, d, UNWRAP(korb_str_slice_new(c, slots + 1, self, 0, VAL2STR(KORB_REF_GET(self))->len))));
         return RESULT_OK(KORB_REF_GET(d));
     }
-    char sepbuf[64]; uint32_t seplen;
-    { const char *sp = korb_line_sep(c, a, &seplen); if (seplen > 63) seplen = 63; memcpy(sepbuf, sp, seplen); }
-    CHECK(korb_line_sep_conv(c, slots, self, a, sepbuf, &seplen));
+    CHECK(korb_line_sep_str(c, slots, self, a));     /* slots[0] the separator */
+    const korb_ref sepr = KORB_REF_AT(&slots[0]);
+    slots++;
     const bool chomp = korb_line_chomp(c, a);
     const bool universal = !(KORB_SLICE_LEN(a) >= 1 && KORB_STRING_P(KORB_SLICE_GET(a, 0)));   /* default $/ → \r\n chomped as a unit */
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
     uint32_t pos = 0;
     for (;;) {
-        const KorbString *s = SELF_STR;
+        const KorbString *s = SELF_STR, *const sep = VAL2STR(KORB_REF_GET(sepr));
         if (pos >= s->len) break;
-        uint32_t ll; uint32_t yl = korb_str_line_span(s, pos, sepbuf, seplen, chomp, universal, &ll);
-        if (UNLIKELY(korb_line_midchar_skip(c->vm, KORB_REF_GET(self), pos, ll, sepbuf, seplen, &pos))) continue;
+        uint32_t ll; uint32_t yl = korb_str_line_span(s, pos, korb_str_ptr(sep), sep->len, chomp, universal, &ll);
+        if (UNLIKELY(korb_line_midchar_skip(c->vm, KORB_REF_GET(self), pos, ll, korb_str_ptr(sep), sep->len, &pos))) continue;
         CHECK(korb_ary_push_val(c, slots + 1, dst, UNWRAP(korb_str_slice_new(c, slots + 1, self, pos, yl))));
         pos += ll;
     }

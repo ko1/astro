@@ -1136,8 +1136,8 @@ static RESULT korb_m_ary_sample(CTX *c, korb_value *slots, korb_ref self, korb_s
     uint32_t argc;
     CHECK(korb_rand_opts_argc(c, slots, a, &argc));   /* random: kwargs */
     KORB_ARGC_CHECK(c, slots, argc, 0, 1);
-    const uint32_t len = VAL2ARY(KORB_REF_GET(self))->len;
     if (argc == 0) {   /* one random element */
+        const uint32_t len = VAL2ARY(KORB_REF_GET(self))->len;
         if (len == 0) return RESULT_OK(KORB_NIL);
         uint32_t idx; CHECK(korb_rand_upto(c, slots, a, len - 1, &idx));
         /* re-read self after #rand: it may have run Ruby that shrank the array (CRuby: nil past the end) */
@@ -1153,6 +1153,7 @@ static RESULT korb_m_ary_sample(CTX *c, korb_value *slots, korb_ref self, korb_s
             return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
     }
     if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative sample number");
+    const uint32_t len = VAL2ARY(KORB_REF_GET(self))->len;   /* after #to_int, which may resize self */
     if (n > (korb_sword_t)len) n = (korb_sword_t)len;   /* clamp before narrowing */
     if (n == 0) return korb_ary_new(c, slots, 0);
 
@@ -1368,12 +1369,16 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
          * materialized here (#to_ary, else #each via #to_enum → #to_a). */
         if (!KORB_ARRAY_P(slots[1]) && !(KORB_RANGE_P(slots[1]) && FIXNUM_P(VAL2RANGE(slots[1])->rbegin)) && !KORB_ARITHSEQ_P(slots[1])) {   /* korb_zip_elem indexes Integer ranges only */
             bool done = false;
-            if (korb_responds_to_coerce(c, slots + 2, slots[1], to_ary_id)) {   /* #to_ary conversion (honors respond_to?) */
-                RESULT r = korb_send_impl(c, slots + 2, to_ary_id, 0, 0, NULL, NULL, NULL);
+            {   /* #to_ary (rb_check_array_type: respond_to? and a user method_missing count) */
+                korb_value cv = slots[1];
+                const RESULT r = korb_check_funcall(c, slots + 2, &cv, to_ary_id);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-                if (KORB_ARRAY_P(r.value)) { slots[1] = r.value; done = true; }
+                if (r.value == KORB_TRUE && KORB_ARRAY_P(cv)) { slots[1] = cv; done = true; }
             }
-            if (!done && korb_responds_to_coerce(c, slots + 2, slots[1], each_id)) {   /* responds to #each → arg.to_enum(:each).first(self.size) */
+            const struct korb_method *const mm = KORB_CLASS_P(korb_dispatch_class(c, slots[1]))
+                ? korb_class_find_method(korb_dispatch_class(c, slots[1]), c->vm->mid_method_missing, NULL) : NULL;
+            const bool user_mm = mm != NULL && !(mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing);
+            if (!done && (user_mm || korb_responds_to_coerce(c, slots + 2, slots[1], each_id))) {   /* #each (or method_missing) → arg.to_enum(:each).first(self.size) */
                 slots[2] = ID2SYM(each_id);                   /* the :each argument to #to_enum */
                 RESULT er = korb_send_impl(c, slots + 3, to_enum_id, 0, 1, NULL, NULL, NULL);   /* recv=slots[1], arg=slots[2] */
                 if (UNLIKELY(er.state != KORB_NORMAL)) return er;

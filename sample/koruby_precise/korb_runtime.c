@@ -8450,6 +8450,43 @@ korb_refined_find(CTX *c, korb_value klass, uint32_t mid, korb_value *out_def)
     return NULL;
 }
 
+/* For `super`: the refinement of exactly `target` in the activation set `act` that defines `mid`, latest
+ * `using` first, starting after the refinement module `after` (KORB_NIL: from the start).  CRuby chains the
+ * refinements of one class in activation order, ending at the class itself.  `skip` (the running method)
+ * is never the answer. */
+static struct korb_method *
+korb_refined_exact(struct korb_vm *vm, const korb_value act, const korb_value target, const uint32_t mid,
+                   const korb_value after, const struct korb_method *const skip, korb_value *out_def)
+{
+    if (!KORB_ARRAY_P(act) || !KORB_CLASS_P(target)) return NULL;
+    bool passed = (after == KORB_NIL);
+    const KorbArray *const a = VAL2ARY(act);
+    for (int32_t i = (int32_t)a->len - 3; i >= 0; i -= 3) {
+        const korb_value *const av = korb_ary_ptr(a);
+        korb_value one[2] = { av[i], av[i + 1] };
+        const korb_value *pairs = one;
+        int32_t np = 1;
+        if (av[i] == KORB_NIL) {                         /* a refine block: its owner's whole table */
+            const korb_value ra = korb_mod_refinements_ary(vm, av[i + 2]);
+            if (!KORB_ARRAY_P(ra)) continue;
+            pairs = korb_ary_ptr(VAL2ARY(ra));
+            np = (int32_t)VAL2ARY(ra)->len / 2;
+        }
+        for (int32_t j = np - 1; j >= 0; j--) {
+            const korb_value t = pairs[2 * j], refi = pairs[2 * j + 1];
+            if (t != target || !KORB_CLASS_P(refi)) continue;
+            if (refi == after) { passed = true; continue; }
+            if (!passed) continue;
+            korb_value rdef = KORB_NIL;
+            struct korb_method *const m = korb_class_find_method(refi, mid, &rdef);
+            if (m == NULL || m == skip || m->kind == KORB_METHOD_UNDEF) continue;
+            if (out_def) *out_def = rdef;
+            return m;
+        }
+    }
+    return NULL;
+}
+
 /* A parameter default runs in METHOD scope, so a `def` written inside it lands
  * on the method's class — an enclosing instance_eval's definee must not reach it
  * (the body's own clearing happens later, after every default is evaluated). */
@@ -15653,7 +15690,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_STRING, "bytesplice", korb_m_str_bytesplice, -1);
     korb_def_cmethod(c, KORB_C_STRING, "insert", korb_m_str_insert, 2);
     korb_def_cmethod(c, KORB_C_STRING, "setbyte", korb_m_str_setbyte, 2);
-    korb_def_cmethod(c, KORB_C_STRING, "bit_count", korb_m_str_bit_count, 0);
+    korb_def_cmethod(c, KORB_C_STRING, "bit_count", korb_m_str_bit_count, -1);
     korb_def_cmethod(c, KORB_C_STRING, "bit_get", korb_m_str_bit_get, -1);
     korb_def_cmethod(c, KORB_C_STRING, "bit_set?", korb_m_str_bit_setp, -1);
     korb_def_cmethod(c, KORB_C_STRING, "bit_set", korb_m_str_bit_set, -1);

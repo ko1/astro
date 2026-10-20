@@ -1370,68 +1370,165 @@ static RESULT korb_str_bit_kw(CTX *c, korb_value *slots, const korb_value kw, bo
     return RESULT_OK(KORB_NIL);
 }
 
-/* Shared front end of bit_get/bit_set?/bit_set/bit_clear/bit_flip: one
- * positional offset plus the optional keyword.  Parks self at slots[0] (the
- * #to_int dispatch can move it), so callers re-read it from there. */
-static RESULT korb_str_bit_args(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
-                                korb_sword_t *const off, bool *const lsb_first) {
-    slots[0] = KORB_REF_GET(self);
-    const uint32_t n = KORB_SLICE_LEN(a);
-    const bool has_kw = (n >= 2 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1)));
-    const uint32_t pos = has_kw ? n - 1 : n;
-    if (UNLIKELY(pos != 1))
-        return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1)", pos);
-    if (has_kw) CHECK(korb_str_bit_kw(c, slots + 1, KORB_SLICE_GET(a, n - 1), lsb_first));
-    korb_value iv = KORB_SLICE_GET(a, 0);
-    if (UNLIKELY(KORB_BIGNUM_P(iv)))                       /* no byte string is that long */
-        return korb_mp_sgn(VAL2BIG(iv)->z) < 0
-             ? korb_raise(c, slots + 1, KORB_E_INDEX, 0, "bit index out of range")
-             : korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "bit index out of representable range");
-    if (LIKELY(korb_to_index(iv, off))) return RESULT_OK(KORB_NIL);
-    RESULT cr = korb_coerce_to_int(c, slots + 1, &iv);     /* Float truncates; #to_int otherwise */
-    if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-    if (UNLIKELY(cr.value == KORB_FALSE || !korb_to_index(iv, off)))
-        return korb_raise_no_int(c, slots + 1, KORB_SLICE_GET(a, 0));
+/* CRuby's str_bit_offset_from_index / str_bit_length_from_index: #to_int, then a non-negative
+ * offset (a length when is_len); a Bignum within uint64 saturates (it is past any string). */
+static RESULT korb_str_bit_u64(CTX *c, korb_value *slots, korb_value v, const bool is_len, uint64_t *const out) {
+    if (!KORB_INTEGER_P(v)) {
+        const korb_value orig = v;
+        const RESULT cr = korb_coerce_to_int(c, slots, &v);   /* Float truncates; #to_int otherwise */
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (UNLIKELY(cr.value == KORB_FALSE || !KORB_INTEGER_P(v))) return korb_raise_no_int(c, slots, orig);
+    }
+    const bool neg = FIXNUM_P(v) ? FIX2LONG(v) < 0 : korb_mp_sgn(VAL2BIG(v)->z) < 0;
+    if (UNLIKELY(neg))
+        return is_len ? korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative bit length")
+                      : korb_raise(c, slots, KORB_E_INDEX, 0, "bit index out of range");
+    if (FIXNUM_P(v)) { *out = (uint64_t)FIX2LONG(v); return RESULT_OK(KORB_NIL); }
+    if (UNLIKELY(korb_mp_sizeinbase(VAL2BIG(v)->z, 2) > 64))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "bit %s out of representable range", is_len ? "length" : "index");
+    *out = UINT64_MAX;
     return RESULT_OK(KORB_NIL);
 }
-
-static RESULT korb_m_str_bit_count(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)c;(void)slots;(void)a;
-    const KorbString *const s = VAL2STR(KORB_REF_GET(self));
-    return RESULT_OK(LONG2FIX(korb_popcount_bytes((const unsigned char *)korb_str_ptr(s), s->len)));
+/* The positional count and lsb_first: of a bit_* call (a trailing keyword Hash). */
+static RESULT korb_str_bit_split(CTX *c, korb_value *slots, korb_slice a, uint32_t *const npos, bool *const lsb_first) {
+    uint32_t n = KORB_SLICE_LEN(a);
+    *lsb_first = true;
+    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1)) &&
+        (((const AroObjectHeader *)(uintptr_t)KORB_SLICE_GET(a, n - 1))->flags & KORB_FL_KWARGS)) {
+        CHECK(korb_str_bit_kw(c, slots, KORB_SLICE_GET(a, n - 1), lsb_first));
+        n--;
+    }
+    *npos = n;
+    return RESULT_OK(KORB_NIL);
+}
+/* str_bit_range_to_offsets: the Range's endpoints as bit offsets; the string's length is read only after. */
+static RESULT korb_str_bit_range(CTX *c, korb_value *slots, const korb_value range, uint64_t *const beg,
+                                 uint64_t *const end_excl, bool *const end_open) {
+    slots[0] = range;
+    *beg = 0;
+    if (VAL2RANGE(slots[0])->rbegin != KORB_NIL) CHECK(korb_str_bit_u64(c, slots + 1, VAL2RANGE(slots[0])->rbegin, false, beg));
+    const korb_value e = VAL2RANGE(slots[0])->rend;
+    *end_open = (e == KORB_NIL);
+    *end_excl = 0;
+    if (e != KORB_NIL) {
+        uint64_t ev;
+        CHECK(korb_str_bit_u64(c, slots + 1, e, false, &ev));
+        *end_excl = (VAL2RANGE(slots[0])->exclude_end || ev == UINT64_MAX) ? ev : ev + 1;
+    }
+    return RESULT_OK(KORB_NIL);
+}
+/* str_bit_region_byte_mask: logical in-byte positions lo..hi of one byte. */
+static inline unsigned char korb_str_bit_mask(const unsigned lo, const unsigned hi, const bool lsb) {
+    return lsb ? (unsigned char)((0xFFu >> (7 - hi)) & (0xFFu << lo)) : (unsigned char)((0xFFu >> lo) & (0xFFu << (7 - hi)));
+}
+static inline void korb_str_bit_apply(unsigned char *const p, const unsigned char m, const int op) {
+    *p = (unsigned char)(op > 0 ? (*p | m) : op < 0 ? (*p & (unsigned char)~m) : (*p ^ m));
 }
 
 /* bit_get → 0/1, bit_set? → true/false; past the end is nil for both. */
 static RESULT korb_str_bit_read(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const bool as_bool) {
-    korb_sword_t off = 0; bool lsb = true;
-    CHECK(korb_str_bit_args(c, slots, self, a, &off, &lsb));
-    if (UNLIKELY(off < 0)) return korb_raise(c, slots + 1, KORB_E_INDEX, 0, "bit index out of range");
-    const KorbString *const s = VAL2STR(slots[0]);
-    if ((uint64_t)off >= (uint64_t)s->len * 8u) return RESULT_OK(KORB_NIL);
-    const unsigned char b = (unsigned char)korb_str_ptr(s)[off >> 3];
-    const bool on = (b & KORB_STR_BITMASK(off, lsb)) != 0;
+    uint32_t pos; bool lsb;
+    CHECK(korb_str_bit_split(c, slots, a, &pos, &lsb));
+    KORB_ARGC_CHECK(c, slots, pos, 1, 1);
+    uint64_t off;
+    CHECK(korb_str_bit_u64(c, slots, KORB_SLICE_GET(a, 0), false, &off));
+    const KorbString *const s = VAL2STR(KORB_REF_GET(self));   /* after #to_int */
+    if (off / 8 >= (uint64_t)s->len) return RESULT_OK(KORB_NIL);
+    const bool on = ((unsigned char)korb_str_ptr(s)[off >> 3] & KORB_STR_BITMASK(off, lsb)) != 0;
     return RESULT_OK(as_bool ? (on ? KORB_TRUE : KORB_FALSE) : LONG2FIX(on ? 1 : 0));
 }
 static RESULT korb_m_str_bit_get(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { return korb_str_bit_read(c, slots, self, a, false); }
 static RESULT korb_m_str_bit_setp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_str_bit_read(c, slots, self, a, true); }
 
-/* op: +1 set, -1 clear, 0 flip.  CRuby checks the range before frozenness, so
- * a frozen receiver with a bad offset still reports IndexError. */
+/* op: +1 set, -1 clear, 0 flip (CRuby's str_mutate_bit).  The frozen check (a chilled string's warning
+ * can run Ruby that resizes self) and the bounds check both come after the arguments' #to_int. */
 static RESULT korb_str_bit_write(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const int op) {
-    korb_sword_t off = 0; bool lsb = true;
-    CHECK(korb_str_bit_args(c, slots, self, a, &off, &lsb));
-    if (UNLIKELY(off < 0 || (uint64_t)off >= (uint64_t)VAL2STR(slots[0])->len * 8u))
-        return korb_raise(c, slots + 1, KORB_E_INDEX, 0, "bit index out of range");
-    KORB_CHECK_FROZEN(c, slots + 1, slots[0]);
-    char *const p = &korb_str_ptr(VAL2STR(slots[0]))[off >> 3];
-    const unsigned char m = KORB_STR_BITMASK(off, lsb);
-    const unsigned char v = (unsigned char)*p;
-    *p = (char)(op > 0 ? (v | m) : op < 0 ? (v & (unsigned char)~m) : (v ^ m));
-    return RESULT_OK(slots[0]);
+    uint32_t pos; bool lsb;
+    CHECK(korb_str_bit_split(c, slots, a, &pos, &lsb));
+    KORB_ARGC_CHECK(c, slots, pos, 1, 2);
+    const korb_value target = KORB_SLICE_GET(a, 0);
+    const bool is_range = KORB_RANGE_P(target);
+    uint64_t beg = 0, len = 0, end_excl = 0;
+    bool end_open = false;
+    if (pos == 1 && !is_range) {
+        CHECK(korb_str_bit_u64(c, slots, target, false, &beg));
+        KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+        KorbString *const s = VAL2STR(KORB_REF_GET(self));
+        if (beg / 8 >= (uint64_t)s->len) return korb_raise(c, slots, KORB_E_INDEX, 0, "bit index out of range");
+        korb_str_bit_apply((unsigned char *)&korb_str_ptr(s)[beg >> 3], KORB_STR_BITMASK(beg, lsb), op);
+        return RESULT_OK(KORB_REF_GET(self));
+    }
+    if (is_range) {
+        if (UNLIKELY(pos == 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "bit length not allowed with a Range");
+        CHECK(korb_str_bit_range(c, slots, target, &beg, &end_excl, &end_open));
+    } else {
+        CHECK(korb_str_bit_u64(c, slots, target, false, &beg));
+        CHECK(korb_str_bit_u64(c, slots, KORB_SLICE_GET(a, 1), true, &len));
+    }
+    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* even for an empty region */
+    KorbString *const s = VAL2STR(KORB_REF_GET(self));
+    const uint64_t total = (uint64_t)s->len * 8u;
+    if (is_range) {   /* str_bit_range_resolve */
+        uint64_t e = end_open ? total : end_excl;
+        if (e < beg) e = beg;
+        len = e - beg;
+    }
+    if (beg > total || len > total - beg) return korb_raise(c, slots, KORB_E_INDEX, 0, "bit range out of range");
+    if (len == 0) return RESULT_OK(KORB_REF_GET(self));
+    unsigned char *const p = (unsigned char *)korb_str_ptr(s);
+    const uint64_t last = beg + len - 1, fb = beg / 8, lb = last / 8;
+    if (fb == lb) {
+        korb_str_bit_apply(p + fb, korb_str_bit_mask((unsigned)(beg & 7), (unsigned)(last & 7), lsb), op);
+        return RESULT_OK(KORB_REF_GET(self));
+    }
+    korb_str_bit_apply(p + fb, korb_str_bit_mask((unsigned)(beg & 7), 7, lsb), op);
+    for (uint64_t i = fb + 1; i < lb; i++) p[i] = op > 0 ? 0xFF : op < 0 ? 0 : (unsigned char)~p[i];
+    korb_str_bit_apply(p + lb, korb_str_bit_mask(0, (unsigned)(last & 7), lsb), op);
+    return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_str_bit_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a)   { return korb_str_bit_write(c, slots, self, a, +1); }
 static RESULT korb_m_str_bit_clear(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_str_bit_write(c, slots, self, a, -1); }
 static RESULT korb_m_str_bit_flip(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { return korb_str_bit_write(c, slots, self, a, 0); }
+/* bit_count / bit_count(offset, length) / bit_count(range): reads clamp to the bits that exist. */
+static RESULT korb_m_str_bit_count(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    uint32_t pos; bool lsb;
+    CHECK(korb_str_bit_split(c, slots, a, &pos, &lsb));
+    KORB_ARGC_CHECK(c, slots, pos, 0, 2);
+    if (pos == 0) {
+        const KorbString *const s = VAL2STR(KORB_REF_GET(self));
+        return RESULT_OK(LONG2FIX(korb_popcount_bytes((const unsigned char *)korb_str_ptr(s), s->len)));
+    }
+    const korb_value target = KORB_SLICE_GET(a, 0);
+    const bool is_range = KORB_RANGE_P(target);
+    uint64_t beg = 0, len = 0, end_excl = 0;
+    bool end_open = false;
+    if (is_range) {
+        if (UNLIKELY(pos == 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "bit length not allowed with a Range");
+        CHECK(korb_str_bit_range(c, slots, target, &beg, &end_excl, &end_open));
+    } else if (pos == 1) {
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no bit length given");
+    } else {
+        CHECK(korb_str_bit_u64(c, slots, target, false, &beg));
+        CHECK(korb_str_bit_u64(c, slots, KORB_SLICE_GET(a, 1), true, &len));
+    }
+    const KorbString *const s = VAL2STR(KORB_REF_GET(self));   /* after #to_int */
+    const uint64_t total = (uint64_t)s->len * 8u;
+    if (is_range) {
+        if (beg > total) return RESULT_OK(LONG2FIX(0));
+        uint64_t e = end_open ? total : end_excl;
+        if (e < beg) e = beg;
+        len = e - beg;
+    } else if (beg >= total) return RESULT_OK(LONG2FIX(0));
+    if (len > total - beg) len = total - beg;
+    if (len == 0) return RESULT_OK(LONG2FIX(0));
+    const unsigned char *const p = (const unsigned char *)korb_str_ptr(s);
+    const uint64_t last = beg + len - 1, fb = beg / 8, lb = last / 8;
+    if (fb == lb) return RESULT_OK(LONG2FIX(__builtin_popcount(p[fb] & korb_str_bit_mask((unsigned)(beg & 7), (unsigned)(last & 7), lsb))));
+    korb_sword_t n = __builtin_popcount(p[fb] & korb_str_bit_mask((unsigned)(beg & 7), 7, lsb));
+    n += korb_popcount_bytes(p + fb + 1, (uint32_t)(lb - fb - 1));
+    n += __builtin_popcount(p[lb] & korb_str_bit_mask(0, (unsigned)(last & 7), lsb));
+    return RESULT_OK(LONG2FIX(n));
+}
 
 /* op: 0 and, 1 or, 2 xor, 3 not (no operand).  The non-bang forms always answer
  * a fresh BINARY String; the bang forms rewrite self and keep its encoding. */

@@ -316,9 +316,12 @@ node_gvar_coerce(CTX *c, NODE *n, korb_value *slots, uint32_t kind, korb_value v
 }
 
 NODE_DEF @noinline
-node_deprecated_gvar_warn(CTX *c, NODE *n, korb_value *slots, const char *name, korb_value val@child)
+node_deprecated_gvar_warn(CTX *c, NODE *n, korb_value *slots, const char *name, uint32_t line, uint32_t regexp_ok, korb_value val@child)
 {
     (void)n;
+    /* the setter checks the type first, naming the variable as written (an alias too) */
+    if (UNLIKELY(val != KORB_NIL && !KORB_STRING_P(val) && !(regexp_ok && KORB_REGEXP_P(val))))
+        return korb_raise(c, slots, KORB_E_TYPE, line, "value of %s must be String%s", name, regexp_ok ? " or Regexp" : "");
     /* Gated on Warning[:deprecated] and a non-nil $VERBOSE — false still warns
      * (mspec's `complain` matcher sets $VERBOSE=false and expects them). */
     if (val != KORB_NIL && korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) != KORB_NIL) {   /* -W0: none */
@@ -333,7 +336,7 @@ node_deprecated_gvar_warn(CTX *c, NODE *n, korb_value *slots, const char *name, 
             if (UNLIKELY(wr.state != KORB_NORMAL)) return wr;
             dep_on = KORB_TRUTHY(wr.value);
         }
-        if (dep_on) { c->vm->warn_category = "deprecated"; korb_warn_ignore_verbose(c, slots + 1, "non-nil '%s' is deprecated", name); }
+        if (dep_on) { c->vm->warn_category = "deprecated"; korb_warn_at(c, slots + 1, korb_bt_cur_file(c->vm), line, "non-nil '%s' is deprecated", name); }
         return RESULT_OK(slots[0]);                   /* re-read (may have moved) */
     }
     return RESULT_OK(val);

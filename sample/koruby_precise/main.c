@@ -392,7 +392,7 @@ read_file_all(const char *path, size_t *len_out)
             fprintf(stderr, "%s: %s -- %s (LoadError)\n", korb_progname, strerror(EISDIR), path);
             exit(1);
         } }
-    size_t capa = 1 << 16, len = 0;
+    size_t capa = 1 << 16, len = 0, line = 0;   /* line: start of the first line not yet checked for __END__ */
     char *buf = malloc(capa);
     if (!buf) abort();
     for (;;) {
@@ -405,6 +405,14 @@ read_file_all(const char *path, size_t *len_out)
         if (n < 0) { if (errno == EINTR) continue; break; }
         if (n == 0) break;
         len += (size_t)n;
+        if (fd != STDIN_FILENO) continue;
+        /* stdin stops at a complete __END__ line: the rest stays readable (DATA, or a pipe the parent keeps talking on) */
+        bool end_seen = false;
+        for (const char *nl; !end_seen && (nl = memchr(buf + line, '\n', len - line)) != NULL; line = (size_t)(nl - buf) + 1) {
+            const size_t ll = (size_t)(nl - buf) - line;
+            end_seen = (ll == 7 || (ll == 8 && buf[line + 7] == '\r')) && memcmp(buf + line, "__END__", 7) == 0;
+        }
+        if (end_seen) break;
     }
     if (fd != STDIN_FILENO) close(fd);
     buf[len] = '\0';
@@ -1681,8 +1689,8 @@ main(int argc, char *argv[])
     if (script || stdin_script) {
         for (size_t p = 0; p + 7 <= src_len; ) {
             if ((p == 0 || src[p - 1] == '\n') && memcmp(src + p, "__END__", 7) == 0 &&
-                (p + 7 == src_len || src[p + 7] == '\n')) {
-                data_offset = (long)(p + 7 == src_len ? p + 7 : p + 8);
+                (p + 7 == src_len || src[p + 7] == '\n' || (src[p + 7] == '\r' && p + 8 < src_len && src[p + 8] == '\n'))) {
+                data_offset = (long)(p + 7 == src_len ? p + 7 : src[p + 7] == '\r' ? p + 9 : p + 8);
                 break;
             }
             const char *const nl = memchr(src + p, '\n', src_len - p);

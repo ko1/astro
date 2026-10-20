@@ -365,24 +365,42 @@ static RESULT korb_m_int_remainder(CTX *c, korb_value *slots, korb_ref self, kor
 static RESULT korb_m_true_lit2(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)self;(void)a; return RESULT_OK(KORB_TRUE); }
 static RESULT korb_m_flt_abs2(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)a; double d = korb_float_val(KORB_REF_GET(self)); return korb_float_new(c, slots, d * d); }
 
+/* CRuby's append_values_at_single: a Range (or #begin/#end/#exclude_end? duck) is resolved against the
+ * length at entry (rb_range_beg_len, err 1), then copied from self as it is after the bound conversions. */
 static RESULT korb_m_ary_values_at(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    uint32_t k = KORB_SLICE_LEN(a);
+    const uint32_t k = KORB_SLICE_LEN(a);
+    const korb_sword_t olen = VAL2ARY(KORB_REF_GET(self))->len;
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, k)));
     for (uint32_t j = 0; j < k; j++) {
         korb_value iv = KORB_SLICE_GET(a, j);
-        if (KORB_RANGE_P(iv)) {                       /* values_at(range): each index in the range */
+        if (!FIXNUM_P(iv) && !KORB_RANGE_P(iv)) {
+            const korb_value dr = UNWRAP(korb_duck_range(c, slots, iv));
+            if (dr != KORB_NIL) iv = dr;
+            else iv = KORB_SLICE_GET(a, j);
+        }
+        if (KORB_RANGE_P(iv)) {
+            slots[0] = iv;
             const KorbRange *r = VAL2RANGE(iv);
-            slots[0] = r->rbegin; slots[1] = r->rend;   /* root the bounds across any #to_int dispatch */
-            const bool excl = r->exclude_end != 0;
-            const korb_sword_t len0 = VAL2ARY(KORB_REF_GET(self))->len;
-            korb_sword_t b, e2, last;
-            if (slots[0] == KORB_NIL) b = 0;          /* beginless → 0 */
-            else { if (!korb_to_index(slots[0], &b)) { RESULT cr = korb_coerce_to_int(c, slots + 2, &slots[0]); if (UNLIKELY(cr.state != KORB_NORMAL)) return cr; if (!korb_to_index(slots[0], &b)) continue; } if (b < 0) b += len0; }
-            if (slots[1] == KORB_NIL) last = len0 - 1; /* endless → to end */
-            else { if (!korb_to_index(slots[1], &e2)) { RESULT cr = korb_coerce_to_int(c, slots + 2, &slots[1]); if (UNLIKELY(cr.state != KORB_NORMAL)) return cr; if (!korb_to_index(slots[1], &e2)) continue; } if (e2 < 0) e2 += len0; last = excl ? e2 - 1 : e2; }
-            for (korb_sword_t i = b; i <= last; i++) {
+            const bool excl = r->exclude_end != 0 && r->rend != KORB_NIL;
+            slots[1] = r->rend;
+            korb_sword_t beg = 0, end = -1;
+            if (r->rbegin != KORB_NIL) CHECK(korb_index_coerce(c, slots + 2, r->rbegin, &beg));
+            if (slots[1] != KORB_NIL) CHECK(korb_index_coerce(c, slots + 2, slots[1], &end));
+            if (beg < 0) {
+                beg += olen;
+                if (beg < 0) {
+                    char *ib = NULL; size_t isz = 0; FILE *im = open_memstream(&ib, &isz);
+                    if (im) { korb_fprint_inspect(c, im, KORB_SLICE_GET(a, j)); fclose(im); }
+                    const RESULT rr = korb_raise(c, slots + 2, KORB_E_RANGE, 0, "%s out of range", ib ? ib : "");
+                    free(ib);
+                    return rr;
+                }
+            }
+            if (end < 0) end += olen;
+            if (!excl) end++;
+            for (korb_sword_t i = beg; i < end; i++) {   /* self's current length: the conversions may have resized it */
                 const KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
-                CHECK(korb_ary_push_val(c, slots + 2, dst, (i >= 0 && (uint32_t)i < ary->len) ? korb_ary_ptr(ary)[i] : KORB_NIL));
+                CHECK(korb_ary_push_val(c, slots + 2, dst, i < (korb_sword_t)ary->len ? korb_ary_ptr(ary)[i] : KORB_NIL));
             }
             continue;
         }

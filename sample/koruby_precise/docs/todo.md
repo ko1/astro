@@ -5,6 +5,45 @@
 
 
 
+## 未: 変数経由の self に private が呼べる (2026-10-20)
+`o = self; o.priv` / `recv = self; recv.using M` が通る（CRuby は文法上の `self.` だけ許す）。
+送信サイトは呼び手の self を渡し、可視性検査は `recv != caller_self` で見ているので、値が同じなら通ってしまう。
+直すには受け手が `self` ノードかどうかをサイトに持たせる（node_send 系の全サイト。SD のホットパスに触るので計測つき）。
+test_refinement の test_main_using_is_private。
+
+## 未: Method#super_method / Kernel#method / instance_method が refinement を見ない (2026-10-20)
+super 本体（korb_super_find_slow）は 10/20 に CRuby の規則（super を書いたメソッドのスコープで有効な refinement を、
+探索で通る各クラスについて調べる。同じ対象の refinement は using の新しい順に連なり、最後に対象そのもの）に合わせた。
+Method オブジェクトの側（builtins/symbol.c の korb_m_meth_super_method、`o.method(:m)` の owner）は独自の探索のままで、
+refinement の連なりも出現位置（mro_occ）も持たない。test_refinement の super_method 系 13 件
+（Feature #22309 と、その後の 2026-09 の一連の修正で増えたテスト）。
+
+## 未: astrogre のキャプチャ数の上限が 256 (2026-10-20)
+`Regexp.new("(a*)" * 10_000)` が RegexpError（Onigmo は 32767）。context.h / parse.h の固定長配列
+（starts / ends / valid / open_cnt / cap_lvl）なので、可変長にするには一致の状態の持ち方から変える。
+test_string の test_start_with_timeout_memory_leak。
+
+## 未: 子プロセスを待つ signalfd が test の「漏れた fd」に出る (2026-10-20)
+最初の子プロセスを待つときに signalfd を作るので、tool/test の fd 漏れ検査がその test で `[signalfd]` を報告する
+（失敗にはならない）。起動時に作るか、CRuby の timer thread の fd と同じく検査対象から外れる番号に置く。
+
+## 未: テスト用 C 拡張 -test-/string の半分が作れない (2026-10-20)
+capacity.c cstr.c ellipsize.c enc_dummy.c enc_str_buf_cat.c fstring.c modify.c new.c normalize.c qsort.c
+rb_str_dup.c set_len.c（rb_str_capacity などの内部 API が Track A に無い）。test_string の capacity / cstr_term 系 4 件。
+
+## 未: 変換表に無いエンコーディング (2026-10-20)
+tools/gen_transcode.rb の MULTI は Shift_JIS / Windows-31J / EUC-JP / CP51932 / Big5 だけ。GBK・GB2312・GB18030（4 バイト、
+範囲で写す部分がある）・EUC-KR・CP949・Big5-HKSCS・Big5-UAO・EUC-JIS-2004（1 つのバイト列が 2 文字になる）・eucJP-ms・
+CP50220/50221・SJIS-KDDI ほか絵文字系・BOM 付き UTF-16 / UTF-32 の変換器が無い。test_transcode の 24 件の大半。
+表で足すとバイナリが数 MB 増える。
+
+## 未: include / prepend の組み合わせで MRO が CRuby と違う (2026-10-20)
+CRuby は include / prepend の時点で iclass の鎖を確定し、既に鎖にあるモジュールは入れない。koruby は毎回 included / prepended
+の一覧から線形化し直すので、(1) prepend したモジュールが include しているモジュールが落ちる
+（`m1.include m0; sc.include m1; sc.prepend m; sc.prepend m1` で m1 の後の m0 が無い）、(2) include 先で prepend を持つ
+モジュールが重複する（test_module の test_include_with_prepend: `[:p, :a, :s, :q, :q, :p, :r, :c]`）。
+test_module の test_prepend_after_include / test_include_with_prepend。
+
 ## 未: test/ruby の残り（2026-10-17 に見送ったもの）
 - Time: 年が Bignum（`Time.new(2**64, 1)`）は TypeError。CRuby は 400 年周期で外挿する（test_time_tz 2 件、test_time の past/future/2038）。
   `%s` の Bignum 秒、Rational の秒の 10 桁目以降（`Time.utc(…, "58.979…".to_r)` の `%N` が 0 埋め）、Marshal の壊れた月・offset。

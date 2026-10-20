@@ -7064,7 +7064,8 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                  * ITS child one deeper (its own slot_count on top). */
                 WITH_CHAIN(tc, kind_node_const_set.slot_count,
                            ({ NODE *inner = transduce(tc, gw->value);   /* @child: evaluated at this cursor */
-                              warn = ALLOC_node_deprecated_gvar_warn(msgname, inner); v2 = warn; }));
+                              warn = ALLOC_node_deprecated_gvar_warn(msgname, kp_line(tc, node),
+                                                                     rn[1] == ';' || strcmp(rn, "$-F") == 0, inner); v2 = warn; }));
                 (void)v2;
                 return build_const_set(tc, name, warn);
             }

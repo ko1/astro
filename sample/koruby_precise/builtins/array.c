@@ -184,17 +184,21 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
         const KorbRange *r = VAL2RANGE(i0);
         const bool beginless = (r->rbegin == KORB_NIL);    /* a[..e] → from 0 */
         const bool endless   = (r->rend   == KORB_NIL);    /* a[b..] → to the end */
+        const bool excl      = (r->exclude_end != 0);      /* before #to_int moves r */
+        slots[0] = r->rend;
         korb_sword_t b = 0, e;                                 /* coerce endpoints via #to_int */
-        if (!beginless) CHECK(korb_index_coerce(c, slots, r->rbegin, &b));
-        if (!endless)   CHECK(korb_index_coerce(c, slots, r->rend, &e));
-        n = SELF_ARY->len;                                 /* re-read after any #to_int GC */
-        if (endless) e = (korb_sword_t)n;
+        if (!beginless) CHECK(korb_index_coerce(c, slots + 1, r->rbegin, &b));
+        if (!endless)   CHECK(korb_index_coerce(c, slots + 1, slots[0], &e));
+        if (endless) e = (korb_sword_t)n;                  /* n: the length before #to_int (rb_range_beg_len) */
         if (b < 0) b += n;
         if (!endless && e < 0) e += n;
         if (b < 0 || b > (korb_sword_t)n) return RESULT_OK(KORB_NIL);
-        korb_sword_t last = (endless || r->exclude_end) ? e - 1 : e, cnt = last - b + 1;   /* endless end is exclusive of n */
+        korb_sword_t last = (endless || excl) ? e - 1 : e, cnt = last - b + 1;   /* endless end is exclusive of n */
         if (cnt < 0) cnt = 0;
         if (b + cnt > (korb_sword_t)n) cnt = (korb_sword_t)n - b;
+        const korb_sword_t cur = SELF_ARY->len;            /* #to_int may have shrunk self: ary_subseq_len */
+        if (b > cur) cnt = 0, b = 0;
+        else if (b + cnt > cur) cnt = cur - b;
         return korb_ary_subseq(c, slots, self, (uint32_t)b, (uint32_t)cnt);
     }
     if (KORB_ARITHSEQ_P(i0)) {                             /* a[(b..e).step(s)] → strided subarray */
@@ -205,8 +209,13 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (UNLIKELY(!FIXNUM_P(sv))) return korb_raise_no_int(c, slots, sv);
         korb_sword_t s = FIX2LONG(sv);
         if (UNLIKELY(s == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
-        if (UNLIKELY((bv != KORB_NIL && !FIXNUM_P(bv)) || (ev != KORB_NIL && !FIXNUM_P(ev))))
-            return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+        if ((bv != KORB_NIL && !FIXNUM_P(bv)) || (ev != KORB_NIL && !FIXNUM_P(ev))) {   /* bounds via #to_int (NUM2LONG) */
+            slots[0] = i0; slots[1] = ev;
+            korb_sword_t t;
+            if (bv != KORB_NIL && !FIXNUM_P(bv)) { CHECK(korb_index_coerce(c, slots + 2, bv, &t)); bv = LONG2FIX(t); }
+            if (slots[1] != KORB_NIL && !FIXNUM_P(slots[1])) { CHECK(korb_index_coerce(c, slots + 2, slots[1], &t)); slots[1] = LONG2FIX(t); }
+            ev = slots[1];
+        }
         /* CRuby (rb_arithmetic_sequence_beg_len_step): a negative step reverses the
          * range first, folding the exclusion into the new begin.  The usual
          * range→(begin,len) conversion then runs *unclamped* when |step| > 1, so a
@@ -238,7 +247,11 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
             free(ib);
             return rr;
         }
-        if (beg + slen > (korb_sword_t)n) slen = (korb_sword_t)n - beg;   /* ary_subseq_len */
+        {   /* ary_subseq_len against the current length: #to_int may have shrunk self */
+            const korb_sword_t cur = SELF_ARY->len;
+            if (beg > cur) slen = -1;
+            else if (beg + slen > cur) slen = cur - beg;
+        }
         if (slen <= 0) return korb_ary_new(c, slots, 0);
         /* ary_make_partial_step: a step at least as long as the slice yields just
          * the first element; a too-negative step is clamped to the slice length. */
@@ -629,7 +642,7 @@ static RESULT korb_m_ary_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice
     if (VAL2ARY(KORB_REF_GET(self))->len != VAL2ARY(other)->len) return RESULT_OK(KORB_FALSE);
     if (VAL2ARY(KORB_REF_GET(self))->head.flags & KORB_FL_JOIN_VISITING) return RESULT_OK(KORB_TRUE);   /* recursive: CRuby assumes equal */
     slots[0] = KORB_REF_GET(self); slots[1] = other;     /* root both across element == dispatch */
-    const uint32_t n = VAL2ARY(slots[0])->len;
+    uint32_t n = VAL2ARY(slots[0])->len;
     VAL2ARY(slots[0])->head.flags |= KORB_FL_JOIN_VISITING;
     korb_value result = KORB_TRUE;
     const bool eqr = KORB_EQ_REDEF(c);   /* read once: the loop calls out of line */
@@ -641,12 +654,16 @@ static RESULT korb_m_ary_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice
             RESULT r = korb_send_impl(c, slots + 4, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) { VAL2ARY(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING; return r; }
             if (!KORB_TRUTHY(r.value)) { result = KORB_FALSE; break; }
+            n = VAL2ARY(slots[0])->len;                  /* the element's method may resize either array */
+            if (n != VAL2ARY(slots[1])->len) { result = KORB_FALSE; break; }
         } else if (!korb_value_eq(v, v2)) {
             if (!korb_eq_opaque(v) && !korb_eq_opaque(v2)) { result = KORB_FALSE; break; }
             slots[2] = v; slots[3] = v2;
             RESULT r = korb_send_impl(c, slots + 4, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) { VAL2ARY(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING; return r; }
             if (!KORB_TRUTHY(r.value)) { result = KORB_FALSE; break; }
+            n = VAL2ARY(slots[0])->len;                  /* the element's method may resize either array */
+            if (n != VAL2ARY(slots[1])->len) { result = KORB_FALSE; break; }
         }
     }
     VAL2ARY(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING;   /* re-deref: dispatch may have moved self */
@@ -662,7 +679,7 @@ static RESULT korb_m_ary_eql(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (VAL2ARY(KORB_REF_GET(self))->head.flags & KORB_FL_JOIN_VISITING) return RESULT_OK(KORB_TRUE);   /* recursive */
     slots[0] = KORB_REF_GET(self); slots[1] = other;
     const uint32_t mid_eql = korb_intern_lit(c->vm, "eql?", 4);
-    const uint32_t n = VAL2ARY(slots[0])->len;
+    uint32_t n = VAL2ARY(slots[0])->len;
     VAL2ARY(slots[0])->head.flags |= KORB_FL_JOIN_VISITING;
     korb_value result = KORB_TRUE;
     for (uint32_t i = 0; i < n; i++) {
@@ -673,12 +690,16 @@ static RESULT korb_m_ary_eql(CTX *c, korb_value *slots, korb_ref self, korb_slic
             RESULT r = korb_send_impl(c, slots + 4, mid_eql, 0, 1, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) { VAL2ARY(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING; return r; }
             if (!KORB_TRUTHY(r.value)) { result = KORB_FALSE; break; }
+            n = VAL2ARY(slots[0])->len;                  /* the element's method may resize either array */
+            if (n != VAL2ARY(slots[1])->len) { result = KORB_FALSE; break; }
         } else if (!korb_value_eql(v, v2)) {
             if (!korb_eq_opaque(v) && !korb_eq_opaque(v2)) { result = KORB_FALSE; break; }
             slots[2] = v; slots[3] = v2;
             RESULT r = korb_send_impl(c, slots + 4, mid_eql, 0, 1, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) { VAL2ARY(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING; return r; }
             if (!KORB_TRUTHY(r.value)) { result = KORB_FALSE; break; }
+            n = VAL2ARY(slots[0])->len;                  /* the element's method may resize either array */
+            if (n != VAL2ARY(slots[1])->len) { result = KORB_FALSE; break; }
         }
     }
     VAL2ARY(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING;
