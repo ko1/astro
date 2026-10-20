@@ -99,6 +99,25 @@ node_str_frozen(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint32_t 
     return RESULT_OK(korb_str_frozen_fill(c, slots, bytes, len, fc));   /* first evaluation: shared, out of line (sdi29) */
 }
 
+// --debug-frozen-string-literal: each evaluation makes its own frozen String that knows where it was made
+// (a hidden ivar [self, "PATH:LINE"]; FrozenError appends ", created at PATH:LINE"), as CRuby does instead of
+// the shared one.  The ivar names the String itself so a copy (+str, dup) that carries it over is not taken for it.
+NODE_DEF
+node_str_frozen_dbg(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint32_t len, const char *path, uint32_t line)
+{
+    (void)n;
+    slots[0] = UNWRAP(korb_str_new(c, slots, bytes, len));
+    char at[512];
+    const int an = snprintf(at, sizeof at, "%s:%u", path, line);
+    slots[1] = UNWRAP(korb_str_new(c, slots + 1, at, (uint32_t)(an < (int)sizeof at ? an : (int)sizeof at - 1)));
+    slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 2));
+    CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[0]));
+    CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[1]));
+    CHECK(korb_ivar_set(c, slots + 3, KORB_REF_AT(&slots[0]), ID2SYM(korb_intern_lit(c->vm, "__debug_created_info", 20)), slots[2]));
+    ((AroObjectHeader *)(uintptr_t)slots[0])->flags |= KORB_FL_FROZEN;
+    return RESULT_OK(slots[0]);
+}
+
 // `"lit".freeze`: the pool entry, unless String#freeze was reopened — then a fresh copy gets the send
 // (CRuby's opt_str_freeze).
 NODE_DEF

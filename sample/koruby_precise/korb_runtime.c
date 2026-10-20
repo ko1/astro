@@ -13377,8 +13377,16 @@ korb_raise_frozen_at(CTX *c, korb_value *slots, korb_value v, uint32_t line)
     FILE *ims = open_memstream(&ibuf, &ilen);
     if (ims) { korb_fprint_inspect_s(c, slots + 1, ims, slots[0]); fclose(ims); }
     c->in_frozen_msg = false;
-    RESULT r = korb_raise(c, slots + 1, KORB_E_FROZEN, line, "can't modify frozen %s: %s",
-                          kbuf ? kbuf : korb_coerce_name(c, slots[0]), ibuf ? ibuf : "");
+    korb_value made = KORB_NIL;                         /* --debug-frozen-string-literal's "created at" */
+    if (UNLIKELY(OPTION.debug_fsl) && KORB_STRING_P(slots[0]) && (((AroObjectHeader *)(uintptr_t)slots[0])->flags & KORB_FL_HAS_IVARS))
+        made = korb_ivar_get(c, slots[0], ID2SYM(korb_intern_lit(c->vm, "__debug_created_info", 20)));
+    made = KORB_ARRAY_P(made) && VAL2ARY(made)->len == 2 && korb_ary_ptr(VAL2ARY(made))[0] == slots[0]
+         ? korb_ary_ptr(VAL2ARY(made))[1] : KORB_NIL;   /* the literal itself, not a copy that carried the ivar */
+    RESULT r = KORB_STRING_P(made)
+        ? korb_raise(c, slots + 1, KORB_E_FROZEN, line, "can't modify frozen %s: %s, created at %.*s",
+                     kbuf ? kbuf : korb_coerce_name(c, slots[0]), ibuf ? ibuf : "", (int)VAL2STR(made)->len, korb_str_ptr(VAL2STR(made)))
+        : korb_raise(c, slots + 1, KORB_E_FROZEN, line, "can't modify frozen %s: %s",
+                     kbuf ? kbuf : korb_coerce_name(c, slots[0]), ibuf ? ibuf : "");
     free(ibuf); free(kbuf);
     return korb_frozen_with_recv(c, slots, r);
 }

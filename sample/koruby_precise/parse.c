@@ -3181,6 +3181,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         uint32_t slen;
         const char *const sbytes = kp_strdup_pm(&sn->unescaped, &slen);
         const uint8_t senc = kp_forced_enc(sn->base.flags, tc->src_enc);
+        if (senc == KORB_ENC_UTF8 && UNLIKELY(OPTION.debug_fsl)) return ALLOC_node_str_frozen_dbg(sbytes, slen, tc->fname, line);
         return (senc != KORB_ENC_UTF8) ? ALLOC_node_str_enc(sbytes, slen, senc, 2u)
                                        : ALLOC_node_str_freeze_lit(sbytes, slen, line);
     }
@@ -5489,6 +5490,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
          * chilled (Ruby 3.4+); an explicit `false` opts out. */
         const uint32_t mode = (sn->base.flags & PM_STRING_FLAGS_FROZEN) ? 2u : (tc->fsl_false ? 0u : 1u);
         if (lenc != KORB_ENC_UTF8) return ALLOC_node_str_enc(bytes, len, lenc, mode);
+        if (mode == 2 && UNLIKELY(OPTION.debug_fsl)) return ALLOC_node_str_frozen_dbg(bytes, len, tc->fname, kp_line(tc, node));
         if (mode == 2) return ALLOC_node_str_frozen(bytes, len);
         if (mode == 1) return ALLOC_node_str_chilled(bytes, len);
         return ALLOC_node_str(bytes, len);
@@ -7641,7 +7643,7 @@ koruby_parse_source_at(CTX *c, const char *src, size_t len, const char *fname, i
         .c = c,
         .fname = fname,
         .src_enc = kp_src_enc(c, parser, src, len, src_enc),
-        .fsl_false = kp_fsl_false(src, len) || kp_internal_source(fname),
+        .fsl_false = kp_fsl_false(src, len) || kp_internal_source(fname) || OPTION.fsl_off,
         .fsl_true = kp_fsl_true(src, len) || OPTION.frozen_literals,
         .seed_class_name = cref_name,
         .seed_chain = cref_chain,
@@ -7859,7 +7861,7 @@ kp_parse_binding_eval_src(CTX *c, const char *src, size_t len, const char *fname
         outer[lv].locals = ls;
     }
     struct kp_ctx tc = { .parser = parser, .c = c, .fname = fname, .src_enc = kp_src_enc(c, parser, src, len, src_enc),
-                         .fsl_false = kp_fsl_false(src, len), .fsl_true = kp_fsl_true(src, len) || OPTION.frozen_literals,
+                         .fsl_false = kp_fsl_false(src, len) || OPTION.fsl_off, .fsl_true = kp_fsl_true(src, len) || OPTION.frozen_literals,
                          .eval_method_mid = method_mid,
                          .seed_class_name = cref_name, .seed_chain = cref_chain, .seed_chain_len = cref_chain_len,
                          .seed_cref_is_caller = cref_is_caller,

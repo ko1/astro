@@ -79,7 +79,7 @@ koruby_apply_feature(const char *const name, const bool on)
     if (n == 0) return;
 
     if (strcmp(norm, "all") == 0) {
-        OPTION.frozen_literals = on; koruby_fsl_given = true;
+        OPTION.frozen_literals = on; koruby_fsl_given = true;   /* (CRuby's --disable=all still chills literals) */
         OPTION.no_rubyopt = !on;
         OPTION.no_gems = !on;
         OPTION.no_did_you_mean = !on;
@@ -88,7 +88,7 @@ koruby_apply_feature(const char *const name, const bool on)
     }
     for (size_t k = 0; k < sizeof(features) / sizeof(features[0]); k++) {
         if (n >= strlen(features[k]) + 1 || strncmp(norm, features[k], n) != 0) continue;
-        if (strcmp(features[k], "frozen_string_literal") == 0) { OPTION.frozen_literals = on; koruby_fsl_given = true; }
+        if (strcmp(features[k], "frozen_string_literal") == 0) { OPTION.frozen_literals = on; OPTION.fsl_off = !on; koruby_fsl_given = true; }
         else if (strcmp(features[k], "rubyopt") == 0)          OPTION.no_rubyopt = !on;
         else if (strcmp(features[k], "gems") == 0)             OPTION.no_gems = !on;
         else if (strcmp(features[k], "did_you_mean") == 0)     OPTION.no_did_you_mean = !on;
@@ -191,11 +191,12 @@ koruby_apply_flag(const char *a, const char *next_arg,
         else if (strcmp(a, "-W1") == 0) OPTION.verbose_warn = 2;       /* explicit default ($VERBOSE=false) */
         return 1;
     }
-    if (strcmp(a, "-d") == 0 || strcmp(a, "--debug") == 0) { OPTION.debug = true; OPTION.verbose_warn = 1; return 1; }
+    if (strcmp(a, "-d") == 0 || strcmp(a, "--debug") == 0) { OPTION.debug = true; OPTION.verbose_warn = 1; OPTION.debug_fsl = true; return 1; }
     if (strcmp(a, "--verbose") == 0) { OPTION.verbose_warn = 1; return 1; }   /* RUBYOPT=--verbose */
-    /* --debug=frozen-string-literal / --debug-frozen-string-literal: CRuby's "created at" note on a FrozenError,
-     * which koruby does not record; accepted so the run goes on (other words are CRuby's internal ones) */
-    if (strncmp(a, "--debug=", 8) == 0 || strcmp(a, "--debug-frozen-string-literal") == 0) return 1;
+    /* --debug=frozen-string-literal / --debug-frozen-string-literal: CRuby's "created at" note on a FrozenError
+     * (the other --debug= words are CRuby's internal ones, accepted so the run goes on) */
+    if (strcmp(a, "--debug-frozen-string-literal") == 0 || strcmp(a, "--debug=frozen-string-literal") == 0) { OPTION.debug_fsl = true; return 1; }
+    if (strncmp(a, "--debug=", 8) == 0) return 1;
     if (strncmp(a, "-K", 2) == 0) {
         switch (a[2]) {
           case 'a': case 'A': case 'n': case 'N': case '\0': OPTION.kcode = "ASCII-8BIT"; break;
@@ -1625,7 +1626,7 @@ main(int argc, char *argv[])
      * subset CRuby allows there is accepted; -a/-p/-n are refused. */
     const int cli_verbose_warn = OPTION.verbose_warn;
     const bool cli_bt_given = OPTION.backtrace_limit_given;      /* the cli's --backtrace-limit wins over RUBYOPT's */
-    const bool cli_fsl_given = koruby_fsl_given, cli_fsl = OPTION.frozen_literals;   /* and so does its frozen_string_literal */
+    const bool cli_fsl_given = koruby_fsl_given, cli_fsl = OPTION.frozen_literals, cli_fsl_off = OPTION.fsl_off;   /* and so does its frozen_string_literal */
     const long cli_bt = OPTION.backtrace_limit;
     char *rubyopt_buf = NULL;
     {
@@ -1673,7 +1674,7 @@ main(int argc, char *argv[])
         if (cli_intenc) OPTION.intenc = cli_intenc;
     }
     if (cli_bt_given) { OPTION.backtrace_limit = cli_bt; OPTION.backtrace_limit_given = true; }
-    if (cli_fsl_given) OPTION.frozen_literals = cli_fsl;
+    if (cli_fsl_given) { OPTION.frozen_literals = cli_fsl; OPTION.fsl_off = cli_fsl_off; }
 
     if (!eval_code && !script && i < argc) {
         script = argv[i][0] ? argv[i] : "-";             /* `ruby ""` reads stdin (CRuby) */

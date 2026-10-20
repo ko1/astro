@@ -5,11 +5,12 @@
 
 
 
-## 未: chilled 文字列の警告に位置が無い・--debug-frozen-string-literal の「created at」が無い (2026-10-20)
+## 未: chilled 文字列の警告に位置が無い (2026-10-20)
 `"foo" << "bar"` の deprecated 警告が `warning: literal string ...` だけで、CRuby の `fs.rb:1: ` が付かない
 （korb_unchill → korb_warn_deprecated → korb_warn_ignore_verbose は位置を持たない。C の呼び出し元から今の行を引く口が無い）。
---debug-frozen-string-literal の「info: the string was created here」と FrozenError の「, created at FILE:LINE」も未実装
-（リテラルごとに作成位置を持たせる必要がある）。test_rubyoptions の test_frozen_string_literal_debug 2 件。
+--debug-frozen-string-literal の chilled 側の「info: the string was created here」も同じ理由で未実装。
+FrozenError の「, created at FILE:LINE」は 10/20 に実装済み（parse 時に node_str_frozen_dbg に切り替える）。
+test_rubyoptions の test_frozen_string_literal_debug_chilled_strings、rubyspec command_line/frozen_strings の 1 例。
 
 ## 未: 外側の変数を読まないブロックの Proc 同士が == にならない (2026-10-20)
 `def m(&b) = [m0(&b), m0(&b)]` に `{}` を渡すと、CRuby では別オブジェクトだが == は真（同じブロック・同じ呼び出しの env）。

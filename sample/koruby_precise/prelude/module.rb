@@ -157,12 +157,16 @@ class Module
   private def __autoload_warn_parent(name, path)
     return if const_defined?(name, false)
     scope = __lexical_parent
+    scope = Object if scope.nil? && !equal?(Object)   # a top-level module's enclosing scope is Object
     while scope
       if scope.const_defined?(name, false)
-        warn "warning: Expected #{path} to define #{self}::#{name} but it didn't"
+        loc = caller_locations(0, 1)&.first             # the reference that fired the autoload (prelude frames are hidden)
+        pre = loc ? "#{loc.path}:#{loc.lineno}: " : ""
+        Warning.warn("#{pre}warning: Expected #{path} to define #{self}::#{name} but it didn't\n")
         return
       end
-      scope = scope.send(:__lexical_parent)
+      nxt = scope.send(:__lexical_parent)
+      scope = nxt.nil? && !scope.equal?(Object) ? Object : nxt
     end
   end
 

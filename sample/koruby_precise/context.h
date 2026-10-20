@@ -2585,6 +2585,8 @@ struct koruby_option {
     int  verbose_warn;   /* -w/-W2 → 1 ($VERBOSE=true), -W0 → -1 (nil), 0 = default */
     bool debug;          /* -d / --debug: $DEBUG = true */
     bool frozen_literals;/* --enable-frozen-string-literal */
+    bool debug_fsl;      /* --debug-frozen-string-literal (or --debug): a frozen literal remembers where it was made */
+    bool fsl_off;        /* --disable-frozen-string-literal: literals are plain, not chilled */
     bool no_rubyopt;     /* --disable-rubyopt / --disable-all: ignore $RUBYOPT */
     bool no_gems;        /* --disable-gems: do not define Gem */
     bool no_did_you_mean;/* --disable-did_you_mean: do not define DidYouMean */
