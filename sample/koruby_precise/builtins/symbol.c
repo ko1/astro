@@ -1160,7 +1160,10 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
         }
     }
     int di = -1;
-    for (int i = 0; i < n; i++) if (mro[i] == cur_owner) { di = i; break; }
+    const uint16_t pos = m->mro_pos;
+    if (pos != 0 && pos <= n && mro[pos - 1] == cur_owner) di = pos - 1;   /* the occurrence this Method came from */
+    else if (pos != 0 && pos <= n && mro[pos - 1] == korb_refinement_target(c->vm, cur_owner)) di = pos - 2;   /* a refinement: walk on from its class */
+    else for (int i = 0; i < n; i++) if (mro[i] == cur_owner) { di = i; break; }
     {   const korb_value tgt = di < 0 ? korb_refinement_target(c->vm, cur_owner) : KORB_NIL;
         if (KORB_CLASS_P(tgt))                                      /* a refinement's super: the refined class's own, then up */
             for (int i = 0; i < n; i++) if (mro[i] == tgt) { di = i - 1; break; }
@@ -1169,8 +1172,27 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
     if (mid != m->mid)                                              /* alias: descend past the original definition first */
         for (int i = di + 1; i < n; i++)
             if (KORB_CLASS_P(mro[i]) && korb_class_owns_method(VAL2CLASS(mro[i]), mid, km)) { di = i; break; }
+    /* the refinements active where the method was written (its cref, not the caller's) refine the classes
+     * further up too; after a refinement comes the next one of the same class, then the class itself */
+    const korb_value rset = (km != NULL && KORB_ARRAY_P(km->refine_set)) ? km->refine_set : KORB_NIL;
+    const korb_value cur_tgt = korb_refinement_target(c->vm, cur_owner);
     for (int i = di + 1; i < n; i++) {
         if (!KORB_CLASS_P(mro[i])) continue;
+        korb_value rdef = KORB_NIL;
+        const struct korb_method *const rm = rset == KORB_NIL ? NULL
+            : korb_refined_exact(c->vm, rset, mro[i], mid, mro[i] == cur_tgt ? cur_owner : KORB_NIL, km, &rdef);
+        if (UNLIKELY(rm != NULL && KORB_CLASS_P(rdef))) {
+            slots[0] = rdef;
+            slots[1] = start;
+            RESULT r = unbound ? korb_unbound_new(c, slots + 2, slots[1], mid) : korb_method_new(c, slots + 2, recv, mid);
+            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            ARO_STORE(c, VAL2METH(r.value), (korb_value *)(uintptr_t)&VAL2METH(r.value)->owner, slots[0]);
+            VAL2METH(r.value)->from_super = 1;
+            VAL2METH(r.value)->mro_pos = (uint16_t)(i + 1);   /* the refined class's place: its next is that class */
+            VAL2METH(r.value)->entry = (struct korb_method *)(uintptr_t)rm;
+            ((struct korb_method *)(uintptr_t)rm)->pinned = 1;
+            return r;
+        }
         if (!korb_class_owns_method(VAL2CLASS(mro[i]), mid, NULL)) continue;
         slots[0] = mro[i];                                          /* root super-owner across the alloc */
         slots[1] = start;                                           /* the class whose MRO the chain walks */
@@ -1182,6 +1204,7 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         ARO_STORE(c, VAL2METH(r.value), (korb_value *)(uintptr_t)&VAL2METH(r.value)->owner, slots[0]);   /* #owner is where the super definition lives */
         VAL2METH(r.value)->from_super = 1;
+        VAL2METH(r.value)->mro_pos = (uint16_t)(i + 1);
         /* Pin to the definition mro[i] OWNS.  Resolving by name from that class
          * instead would walk its own prepends and hand back the very method we
          * are stepping off — `m = m.super_method` then never terminates
@@ -1286,6 +1309,19 @@ static RESULT korb_m_meth_parameters(CTX *c, korb_value *slots, korb_ref self, k
     }
     return korb_push_method_params(c, slots, res, km);
 }
+/* An UnboundMethod of a refined definition: #owner is the refinement, but it stays an UnboundMethod OF `cls`
+ * (bind checks and #super_method walk cls's chain; from the refinement itself the chain ended at the refined module). */
+static RESULT korb_unbound_refined(CTX *c, korb_value *slots, const korb_value cls, const korb_value rdef,
+                                   const struct korb_method *const rm, const uint32_t mid) {
+    slots[0] = rdef;
+    RESULT r = korb_unbound_new(c, slots + 1, cls, mid);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    KorbMethod *const um = VAL2METH(r.value);
+    ARO_STORE(c, um, (korb_value *)(uintptr_t)&um->owner, slots[0]);
+    um->entry = (struct korb_method *)(uintptr_t)rm;
+    ((struct korb_method *)(uintptr_t)rm)->pinned = 1;
+    return r;
+}
 /* Module#instance_method(name) → UnboundMethod owned by the class. */
 static RESULT korb_m_class_instance_method(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     uint32_t mid;                                        /* Symbol/String, or #to_str-coercible */
@@ -1294,7 +1330,7 @@ static RESULT korb_m_class_instance_method(CTX *c, korb_value *slots, korb_ref s
     if (UNLIKELY(c->vm->refinements_active) && KORB_CLASS_P(cls)) {   /* an active refinement wins over the class's own */
         korb_value rdef = KORB_NIL;
         const struct korb_method *const rm = korb_refined_find(c, cls, mid, &rdef);
-        if (rm != NULL && rm->kind != KORB_METHOD_UNDEF && KORB_CLASS_P(rdef)) return korb_unbound_new(c, slots, rdef, mid);
+        if (rm != NULL && rm->kind != KORB_METHOD_UNDEF && KORB_CLASS_P(rdef)) return korb_unbound_refined(c, slots, cls, rdef, rm, mid);
     }
     if (UNLIKELY(!KORB_CLASS_P(cls) || korb_class_find_method(cls, mid, NULL) == NULL)) {
         /* subsystems registered after boot can still land Kernel-level methods on
@@ -1327,7 +1363,7 @@ static RESULT korb_m_class_instance_method(CTX *c, korb_value *slots, korb_ref s
             korb_value rdef = KORB_NIL;
             const struct korb_method *const rm = korb_refined_find(c, cls, mid, &rdef);
             if (rm != NULL && rm->kind != KORB_METHOD_UNDEF && KORB_CLASS_P(rdef))
-                return korb_unbound_new(c, slots, rdef, mid);
+                return korb_unbound_refined(c, slots, cls, rdef, rm, mid);
         }
         char cnm[256]; korb_class_desc_into(c, cls, cnm, sizeof cnm);
         RESULT ne = korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for %s '%s'",   /* CRuby: NameError, not NoMethodError */
@@ -1380,6 +1416,13 @@ static RESULT korb_m_meth_unbind(CTX *c, korb_value *slots, korb_ref self, korb_
      * up a later redefinition (rspec-mocks unbinds the stashed original) */
     struct korb_method *const pinned = VAL2METH(KORB_REF_GET(self))->entry;   /* re-read after the alloc */
     if (LIKELY(r.state == KORB_NORMAL) && pinned != NULL) VAL2METH(r.value)->entry = pinned;
+    if (LIKELY(r.state == KORB_NORMAL)) {               /* a super_method's (or refined) fixed owner and its MRO place carry over */
+        const KorbMethod *const src = VAL2METH(KORB_REF_GET(self));
+        KorbMethod *const um = VAL2METH(r.value);
+        if (src->owner != KORB_NIL) ARO_STORE(c, um, (korb_value *)(uintptr_t)&um->owner, src->owner);
+        um->from_super = src->from_super;
+        um->mro_pos = src->mro_pos;
+    }
     return r;
 }
 /* CRuby's bind check, shared by #bind and #bind_call.  slots[0] holds the class

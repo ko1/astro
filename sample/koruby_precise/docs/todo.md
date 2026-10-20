@@ -91,6 +91,9 @@ test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc 
   `(1..10).lazy.map {}` が `#<Enumerator::Lazy: 1..10>`。CRuby は `#<Enumerator::Lazy: #<Enumerator::Lazy: 1..10>:map>`）。
   korb_lazy_new が受け手を写した配列だけを持つので、元の受け手と op 名を GC 対象の欄に持たせる必要がある。
   lazy.to_enum(:take_while / :drop_while) のブロック無しの細部も違う（test_lazy_enumerator）。
+- 継承順に 2 回出るモジュール（C と SC の両方に prepend した M）の 2 回目の Method を #call すると、中の super が 1 回目の位置から辿る
+  （`SC.new.method(:m).super_method.super_method.call` が CRuby は [:M, :C]、koruby は [:M, :SC, :M, :C]）。#super_method の連なり自体は
+  10/20 に KorbMethod#mro_pos で直した。呼び出しの super 解決に位置を渡す口が要る。
 - `C.singleton_class.class_variable_set(:@@x, v)` が C に置かれる（korb_cvar_scope が特異クラスを持ち主のクラスに読み替える）。
   CRuby は特異クラス自身に置き、C.class_variables にも C.singleton_class.class_variables にも出ない。
 

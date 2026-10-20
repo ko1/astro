@@ -470,6 +470,8 @@ typedef struct KorbMethod {
     uint8_t  default_new;            /* `new` on a class: a dispatch special case with no table entry, so
                                       * #call must run the default allocator even if `def self.new` came later */
     uint8_t  from_super;             /* made by #super_method or #bind: #inspect names the class it was found in */
+    uint16_t mro_pos;                /* #super_method: 1 + where in the walked class's MRO the owner was met (a module
+                                      * prepended twice is there twice; 0 = search by owner) */
 } KorbMethod;
 
 /* Closure env (one captured scope activation), materialized when a Proc escapes

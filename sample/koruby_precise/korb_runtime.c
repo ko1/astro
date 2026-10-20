@@ -4961,7 +4961,7 @@ static void korb_meth_pin(CTX *const c, const korb_value mv) {
 RESULT korb_method_new(CTX *c, korb_value *slots, korb_value recv, uint32_t mid) {
     korb_ref rref = SLOTS_PUSH(slots, recv);            /* root recv across alloc */
     KorbMethod *m = korb_alloc(c, slots, sizeof(KorbMethod), KORB_OBJ_METHOD);
-    m->mid = mid; m->unbound = 0; m->missing = 0; m->default_new = 0; m->from_super = 0; m->entry = NULL;
+    m->mid = mid; m->unbound = 0; m->missing = 0; m->default_new = 0; m->from_super = 0; m->mro_pos = 0; m->entry = NULL;
     ARO_STORE(c, m, (korb_value *)(uintptr_t)&m->recv, KORB_REF_GET(rref));
     korb_meth_pin(c, (korb_value)m);
     return RESULT_OK((korb_value)m);
