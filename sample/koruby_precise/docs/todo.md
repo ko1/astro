@@ -72,8 +72,10 @@ lib/koruby/backtrace_node.rb の推定で、`1.time {}` の NoMethodError がブ
 test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc / Binding / クラスの受け手が "an instance of Object" になる）。
 
 ## 未: 2026-10-20 に見つけた小さな差（まとめ）
-- GC 負荷（STRESS=64 + PURGE）の make test 全体でだけ、hand/cruby_test_ruby_fixes_1017.rb の 88 行目（Marshal.dump の
-  `e:` 拡張の並び、"#<Class:#<MyOX:>>"）が CRuby と違う（10/20 の s117・s118 で 2 回）。単独では 12 並列でも再現しない。原因は未調査。
+- 特異クラスが持ち主（attached object）を生かさない: `sc = Obj.new.singleton_class; GC.start` の後 sc.to_s が "#<Class:>"、
+  attached_object が TypeError（CRuby は特異クラスが持ち主を保持）。vm->sklass は持ち主を弱く・特異クラスを根として強く持つので、
+  特異クラスから持ち主へ辺を張ると特異クラスを持つ物が回収されなくなる。ephemeron の扱いが要る。hand/cruby_test_ruby_fixes_1017.rb
+  の 88 行目（`mrt(o).singleton_class`、持ち主が一時オブジェクト）が GC 負荷で違うのはこれ（make test 全体の時機でだけ GC が当たる）。
 - `(0..obj)` / `Range.new(1, "a")` の "bad value for range" の位置が行 0（korb_range_new が `<=>` を line 0 で送り、その後の raise が呼び出し元の行を失う）。
   CRuby は範囲リテラルなら書いた行、Range.new なら `Range#initialize` の段も出す。
 - Enumerator::Lazy#with_index（ブロック無し）の値: CRuby は [v, i] を 1 つにまとめて渡し、後の lazy 演算のブロックが lambda なら (v, i) に展開する
