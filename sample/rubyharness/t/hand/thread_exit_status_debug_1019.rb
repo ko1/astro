@@ -15,6 +15,6 @@ puts run.(<<~'RUBY')
   }
   q.pop
 RUBY
-code = "p Thread.abort_on_exception; begin; t = Thread.new { raise }; Thread.pass until t.stop?; p 1; rescue; p 2; end"
+code = "p Thread.abort_on_exception; begin; t = Thread.new { raise }; Thread.pass until t.stop?; sleep 0.2; p 1; rescue; p 2; end"   # the abort reaches main asynchronously (CRuby 4.1)
 puts run.("-d", code)
 puts run.(code)

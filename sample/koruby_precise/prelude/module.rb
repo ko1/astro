@@ -416,3 +416,9 @@ def Object.__korb_main_setup(main)
   end
   nil
 end
+
+class Class
+  # Ruby 4.1 gives Class its own #dup / #clone (the copy of a class runs its initialize_copy hooks there)
+  def dup = super
+  def clone(*, **) = super
+end

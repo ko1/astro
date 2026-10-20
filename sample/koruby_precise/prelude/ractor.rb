@@ -225,6 +225,7 @@ class Ractor
 
   def __init(name, args, blk)
     @name = name
+    @__loc = (l = blk&.source_location) ? "#{l[0]}:#{l[1]}" : nil   # where the block was written (CRuby's inspect)
     @id = Ractor.__next_id
     @port = Port.__default_for(self)
     @port_seq = 0
@@ -258,11 +259,11 @@ class Ractor
 
   def __next_port_id = (@port_seq += 1)
   def __store = @store
-  def __notify(what) = @monitors.each { |pt| pt << what rescue nil }
+  def __notify(what) = @monitors.each { |pt| pt << [self, what] rescue nil }   # [ractor, :exited | :aborted] (Ruby 4.1)
   private :__store, :__notify, :__next_port_id
 
   def default_port = @port
-  def monitor(port) = (@thread.alive? ? @monitors << port : port << (@thread.status.nil? ? :aborted : :exited); true)
+  def monitor(port) = (@thread.alive? ? @monitors << port : port << [self, (@thread.status.nil? ? :aborted : :exited)]; true)
   def unmonitor(port) = (@monitors.delete(port); nil)
   def close = (was = @port.closed?; @port.close; was)
 
@@ -290,7 +291,7 @@ class Ractor
 
   def inspect
     st = @thread.equal?(Thread.main) ? "running" : (@thread.alive? ? "running" : "terminated")
-    "#<Ractor:##{@id}#{@name ? " #{@name}" : ""} #{st}>"
+    "#<Ractor:##{@id}#{@name ? " #{@name}" : ""}#{@__loc ? " #{@__loc}" : ""} #{st}>"
   end
   alias to_s inspect
 end

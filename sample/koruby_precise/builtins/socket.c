@@ -115,10 +115,19 @@ static int korb_sock_fill_addr(int family, const char *host, int port, int flags
     return korb_sock_fill_addr_s(family, host, portbuf, flags, ss, len);
 }
 
-/* Socket::ResolutionError for a failed getaddrinfo(3). */
-static RESULT korb_sock_raise_gai(CTX *c, korb_value *slots, int gr) {
-    char m[192];
-    snprintf(m, sizeof m, "getaddrinfo: %s", gai_strerror(gr));
+/* Socket::ResolutionError for a failed getaddrinfo(3), with the host as given appended, inspected
+ * (CRuby's rsock_raise_resolution_error_for_host) */
+static RESULT korb_sock_raise_gai_host(CTX *c, korb_value *slots, int gr, korb_value hostv) {
+    char m[768];
+    const int ml = snprintf(m, sizeof m, "getaddrinfo: %s", gai_strerror(gr));
+    if (hostv != KORB_NIL && hostv != KORB_FALSE && ml > 0 && (size_t)ml < sizeof m) {
+        slots[0] = hostv;
+        const RESULT ir = korb_send(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7), 0, 0);
+        if (ir.state == KORB_NORMAL && KORB_STRING_P(ir.value)) {
+            uint32_t n; const char *const p = korb_str_cstr_len(ir.value, &n);
+            snprintf(m + ml, sizeof m - (size_t)ml, " %.*s", (int)n, p);
+        }
+    }
     return korb_raise_resolution_error_code(c, slots, m, gr);
 }
 
@@ -200,7 +209,7 @@ static RESULT korb_m_sock_connect(CTX *c, korb_value *slots, korb_ref self, korb
     korb_sock_serv_arg(c, KORB_SLICE_GET(a, 3), serv, sizeof serv);
     struct sockaddr_storage ss; socklen_t len = 0;
     { const int gr = korb_sock_fill_addr_s(fam, host, serv, 0, &ss, &len);
-      if (gr != 0) return korb_sock_raise_gai(c, slots, gr); }
+      if (gr != 0) return korb_sock_raise_gai_host(c, slots, gr, KORB_SLICE_GET(a, 2)); }
     double tmo = -1.0;                                 /* optional 5th arg: seconds, or nil for no limit */
     const korb_value tv = (KORB_SLICE_LEN(a) >= 5) ? KORB_SLICE_GET(a, 4) : KORB_NIL;
     if (tv != KORB_NIL && !korb_num_to_d(tv, &tmo)) tmo = -1.0;
@@ -248,7 +257,7 @@ static RESULT korb_m_sock_bind(CTX *c, korb_value *slots, korb_ref self, korb_sl
     korb_sock_serv_arg(c, KORB_SLICE_GET(a, 3), serv, sizeof serv);
     struct sockaddr_storage ss; socklen_t len = 0;
     { const int gr = korb_sock_fill_addr_s(fam, host, serv, AI_PASSIVE, &ss, &len);
-      if (gr != 0) return korb_sock_raise_gai(c, slots, gr); }
+      if (gr != 0) return korb_sock_raise_gai_host(c, slots, gr, KORB_SLICE_GET(a, 2)); }
     if (bind(fd, (struct sockaddr *)&ss, len) != 0) return korb_raise_errno(c, slots, errno, "bind", host);
     return RESULT_OK(LONG2FIX(0));
 }
@@ -354,7 +363,7 @@ static RESULT korb_m_sock_getaddrinfo(CTX *c, korb_value *slots, korb_ref self, 
     else if (host[0] == '\0' || !strcmp(host, "<any>")) { hp = "0.0.0.0"; hints.ai_flags |= AI_NUMERICHOST; }
     else if (!strcmp(host, "<broadcast>")) { hp = "255.255.255.255"; hints.ai_flags |= AI_NUMERICHOST; }
     const int gr = getaddrinfo(hp, portbuf[0] ? portbuf : NULL, &hints, &res);
-    if (gr != 0) { char m[192]; snprintf(m, sizeof m, "getaddrinfo: %s", gai_strerror(gr)); return korb_raise_resolution_error_code(c, slots, m, gr); }
+    if (gr != 0) return korb_sock_raise_gai_host(c, slots, gr, KORB_SLICE_GET(a, 0));
     slots[0] = UNWRAP(korb_ary_new(c, slots, 4));
     korb_ref list = KORB_REF_AT(&slots[0]);
     for (ai = res; ai != NULL; ai = ai->ai_next) {
@@ -668,7 +677,7 @@ static RESULT korb_m_sock_sendto(CTX *c, korb_value *slots, korb_ref self, korb_
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
         korb_sock_serv_arg(c, KORB_SLICE_LEN(a) >= 6 ? KORB_SLICE_GET(a, 5) : KORB_NIL, serv, sizeof serv);
         { const int gr = korb_sock_fill_addr_s(fam, host, serv, 0, &ss, &alen);
-          if (gr != 0) return korb_sock_raise_gai(c, slots, gr); }
+          if (gr != 0) return korb_sock_raise_gai_host(c, slots, gr, KORB_SLICE_GET(a, 4)); }
     }
     uint32_t n; const char *const p = korb_str_cstr_len(sv, &n);   /* nothing allocates before the send */
     const ssize_t w = alen ? sendto(fd, p, n, fl, (struct sockaddr *)&ss, alen)
@@ -692,7 +701,7 @@ static RESULT korb_m_sock_hostent(CTX *c, korb_value *slots, korb_ref self, korb
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = AI_CANONNAME;
     const int gr = getaddrinfo(host, NULL, &hints, &res);
-    if (gr != 0) { char m[192]; snprintf(m, sizeof m, "getaddrinfo: %s", gai_strerror(gr)); return korb_raise_resolution_error_code(c, slots, m, gr); }
+    if (gr != 0) return korb_sock_raise_gai_host(c, slots, gr, KORB_SLICE_GET(a, 0));
     const char *const canon = (res && res->ai_canonname) ? res->ai_canonname : host;
     const int fam = res ? res->ai_family : AF_INET;
     slots[0] = UNWRAP(korb_str_new(c, slots, canon, (uint32_t)strlen(canon)));
@@ -817,7 +826,7 @@ static RESULT korb_m_sock_pack(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
     struct sockaddr_storage ss; socklen_t len = 0;
     { const int gr = korb_sock_fill_addr(fam, hv == KORB_NIL ? NULL : host, port, 0, &ss, &len);
-      if (gr != 0) return korb_sock_raise_gai(c, slots, gr); }
+      if (gr != 0) return korb_sock_raise_gai_host(c, slots, gr, KORB_SLICE_GET(a, 2)); }
     const RESULT sr = korb_str_new(c, slots, (const char *)&ss, (uint32_t)len);
     if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
     KORB_STR_ENC_SET(sr.value, KORB_ENC_BINARY);
