@@ -410,7 +410,7 @@ class Object
     sz = (sz_block && !args.empty?) ? proc { sz_block.call(*args) } : sz_block   # the size block sees the args (CRuby)
     e = Enumerator.new(sz) { |y|
       src = this.respond_to?(meth, true) ? this : e
-      src.send(meth, *args) { |*vs| y.yield(*vs) }
+      src.__send__(meth, *args) { |*vs| y.yield(*vs) }
     }
     e.send(:__set_source, this, meth, args)                        # Enumerator#each(*extra) re-drives the source
     e

@@ -4995,7 +4995,8 @@ static KorbEnv *korb_open_env_find(korb_value *loc) {
     const korb_value pv = korb_ep_get(loc);
     if (pv != 0 && (pv & 7u) == 0) {
         KorbEnv *e = VAL2ENV(pv);
-        if (!e->closed && e->loc == loc) return e;
+        /* id: another scope's env can sit in this EP with the same loc (openssl test_ts); only our scope's is ours */
+        if (!e->closed && e->loc == loc && e->id == korb_id_get(loc)) return e;
     }
     return NULL;
 }

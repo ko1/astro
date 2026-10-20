@@ -1563,6 +1563,7 @@ static RESULT
 korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, struct korb_line_args *la)
 {
     RESULT err = RESULT_OK(KORB_NIL);
+    if (la->limit == 0) return korb_str_new(c, slots, "", 0);   /* even at EOF (CRuby) */
     if (la->paragraph) {                               /* skip a leading run of blank lines */
         for (;;) {
             const uint32_t avail = KORB_IO_FILL_TXT(c, slots, rep, &err);
@@ -1576,7 +1577,6 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
     }
     if (KORB_IO_FILL_TXT(c, slots, rep, &err) == 0)
         return UNLIKELY(err.state != KORB_NORMAL) ? err : RESULT_OK(KORB_NIL);
-    if (la->limit == 0) return korb_str_new(c, slots, "", 0);
     slots[0] = (korb_value)korb_str_alloc(c, slots, 0);
     const korb_ref sref = KORB_REF_AT(&slots[0]);
     uint32_t len = 0;
@@ -1672,7 +1672,7 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
         }
     }
     la->limit_hit = !hit_sep && la->limit >= 0 && len >= (uint32_t)la->limit;   /* lineno counts records only */
-    if (hit_sep && la->paragraph) {                    /* swallow the blank lines after the record */
+    if (la->paragraph) {                               /* swallow the blank lines after the record, also after a limit */
         for (;;) {
             const uint32_t avail = KORB_IO_FILL_TXT(c, slots + 1, rep, &err);
             if (UNLIKELY(err.state != KORB_NORMAL)) return err;
@@ -2822,11 +2822,19 @@ static RESULT korb_m_io_ungetc(CTX *c, korb_value *slots, korb_ref self, korb_sl
     const korb_value v = KORB_SLICE_GET(a, 0);
     if (FIXNUM_P(v)) {                                /* a codepoint, in the external encoding (rb_enc_uint_chr) */
         const korb_sword_t cp = FIX2LONG(v);
-        const uint32_t be = cp > 0x7f ? korb_io_byte_enc(c, slots + 1, self, rep) : KORB_ENC_UTF8;
+        if (UNLIKELY(cp > (korb_sword_t)UINT32_MAX || cp < -(korb_sword_t)UINT32_MAX))   /* FIX2UINT */
+            return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'unsigned int'", (long)cp, cp < 0 ? "small" : "big");
+        const uint32_t u = (uint32_t)cp;
+        const uint32_t be = u > 0x7f ? korb_io_byte_enc(c, slots + 1, self, rep) : KORB_ENC_UTF8;
         KorbIORep *const rp = korb_io_rep(c, KORB_REF_GET(self));   /* the encoding lookup may dispatch */
         char b[8]; uint32_t bn = 1;
-        if (be == KORB_ENC_UTF8 && cp > 0x7f && cp <= 0x10ffff) bn = korb_utf8_encode((uint32_t)cp, b);
-        else if (cp > 0xff && !KORB_ENC_SB(c->vm, be)) {   /* a multibyte character of the stream's encoding: Integer#chr */
+        /* rb_enc_uint_chr: Onigmo's code_to_mbclen decides between the two messages */
+        const bool sb = be != KORB_ENC_UTF8 && KORB_ENC_SB(c->vm, be);
+        if ((be == KORB_ENC_UTF8 && (u >= 0xfffffffeu || (u >= 0xd800 && u <= 0xdfff))) || (sb && u > 0xff))
+            return korb_raise(c, slots, KORB_E_RANGE, 0, "invalid codepoint 0x%X in %s", (unsigned)u, korb_enc_name_of(c->vm, be));
+        if (be == KORB_ENC_UTF8 && u > 0x10ffff) return korb_raise(c, slots, KORB_E_RANGE, 0, "%u out of char range", (unsigned)u);
+        if (be == KORB_ENC_UTF8 && u > 0x7f) bn = korb_utf8_encode(u, b);
+        else if (u > 0xff && !sb) {   /* a multibyte character of the stream's encoding: Integer#chr */
             slots[1] = LONG2FIX(cp);
             const char *const en = korb_enc_name_of(c->vm, be);
             slots[2] = UNWRAP(korb_str_new(c, slots + 3, en, (uint32_t)strlen(en)));
@@ -3181,8 +3189,8 @@ static RESULT korb_m_io_read_nonblock(CTX *c, korb_value *slots, korb_ref self, 
         return slots[0] == KORB_NIL ? korb_str_new(c, slots + 1, "", 0) : RESULT_OK(slots[0]);
     }
     if (rep->rpos < rep->rlen) return korb_io_take_buffered(c, slots + 1, rep, (uint32_t)want, slots[0]);
-    korb_io_clear_buf(slots[0]);                                  /* CRuby empties it before anything can fail */
     if (rep->eof) {
+        korb_io_clear_buf(slots[0]);                              /* emptied at EOF and on errors, kept while it would block (CRuby) */
         if (!exc) return RESULT_OK(KORB_NIL);
         return korb_io_raise_eof(c, slots + 1);
     }
@@ -3196,10 +3204,13 @@ static RESULT korb_m_io_read_nonblock(CTX *c, korb_value *slots, korb_ref self, 
         if (korb_io_would_block(errno))
             return exc ? korb_io_raise_wait(c, slots + 1, true)
                        : RESULT_OK(ID2SYM(korb_intern_lit(c->vm, "wait_readable", 13)));
-        return korb_raise_errno(c, slots + 1, errno, "read", "");
+        const int e = errno;
+        korb_io_clear_buf(slots[0]);
+        return korb_raise_errno(c, slots + 1, e, "read", "");
     }
     if (n == 0) {
         rep->eof = 1;
+        korb_io_clear_buf(slots[0]);
         if (!exc) return RESULT_OK(KORB_NIL);
         return korb_io_raise_eof(c, slots + 1);
     }

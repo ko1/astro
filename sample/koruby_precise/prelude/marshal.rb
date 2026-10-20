@@ -329,7 +329,7 @@ module Marshal
     out << "S"; _symdump(name.to_sym, out, st)
     mem = o.class.members
     _long(mem.length, out)
-    mem.each { |m| _symdump(m, out, st); _dump(o.send(m), out, st) }
+    mem.each { |m| _symdump(m, out, st); _dump(o.__send__(m), out, st) }
   end
 
   def self._dump_ivars(o, ivars, out, st)

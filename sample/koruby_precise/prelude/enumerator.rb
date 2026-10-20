@@ -433,14 +433,14 @@ class Enumerator
   def each(*extra, &block)
     return self if block.nil? && extra.empty?
     if !extra.empty? && defined?(@__src_recv)
-      return @__src_recv.send(@__src_meth, *@__src_args, *extra, &block) if block
+      return @__src_recv.__send__(@__src_meth, *@__src_args, *extra, &block) if block
       recv, meth, args = @__src_recv, @__src_meth, @__src_args + extra
-      return Enumerator.new { |y| recv.send(meth, *args) { |*vs| y << (vs.size <= 1 ? vs[0] : vs) } }
+      return Enumerator.new { |y| recv.__send__(meth, *args) { |*vs| y << (vs.size <= 1 ? vs[0] : vs) } }
     end
     # Re-drive the source method with the caller's own block, like CRuby: the
     # generator would wrap it in a |*vs| forwarder, and the source would then see
     # arity -1 instead of the block's real arity (Set#divide branches on it).
-    return @__src_recv.send(@__src_meth, *@__src_args, &block) if block && defined?(@__src_recv)
+    return @__src_recv.__send__(@__src_meth, *@__src_args, &block) if block && defined?(@__src_recv)
     return __each_orig(&block) if block
     self
   end
@@ -797,7 +797,7 @@ class Enumerator::Lazy
       off = (meth == :with_index && !args.empty? && args[0]) ? args[0] : 0
       __lazy_gen(sz) { |y| i = off; src.each { |*vs| y << [(vs.size <= 1 ? vs[0] : vs), i]; i += 1 } }
     else
-      __lazy_gen(sz) { |y| src.send(meth, *args) { |*vs| y << (vs.size <= 1 ? vs[0] : vs) } }
+      __lazy_gen(sz) { |y| src.__send__(meth, *args) { |*vs| y << (vs.size <= 1 ? vs[0] : vs) } }
     end
   end
   alias enum_for to_enum   # a real alias: #method(:enum_for) == #method(:to_enum)
@@ -837,7 +837,7 @@ class Enumerator
       return src.each { |*vs| r = blk.call(vs.size <= 1 ? vs[0] : vs, i); i += 1; r }
     end
     if defined?(@__src_recv)
-      return @__src_recv.send(@__src_meth, *@__src_args) { |*vs|
+      return @__src_recv.__send__(@__src_meth, *@__src_args) { |*vs|
         r = blk.call(vs.size <= 1 ? vs[0] : vs, i)
         i += 1
         r
@@ -857,7 +857,7 @@ class Enumerator
   def with_object(memo, &blk)
     return to_enum(__callee__, memo) { size } unless blk        # named as called, with its memo (CRuby's inspect)
     return __with_object_c(memo, &blk) unless defined?(@__src_recv)
-    @__src_recv.send(@__src_meth, *@__src_args) { |*vs| blk.call(vs.size <= 1 ? vs[0] : vs, memo) }
+    @__src_recv.__send__(@__src_meth, *@__src_args) { |*vs| blk.call(vs.size <= 1 ? vs[0] : vs, memo) }
     memo
   end
   alias_method :each_with_object, :with_object
