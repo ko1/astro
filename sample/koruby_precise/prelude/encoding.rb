@@ -1484,10 +1484,11 @@ UTF-8>UTF-32 1e
           dumped = format("U+%04X", u.ord) if u.valid_encoding? && u.length == 1
         end
         dumped ||= bytes.dump
-        if src == @src_name && dst == @dst_name
+        if src.casecmp?(@src_name) && dst.casecmp?(@dst_name)
           msg = "#{dumped} from #{src} to #{dst}"
         else
-          msg = "#{dumped} to #{dst} in conversion from #{@src_name}"
+          first = @elems.find { |e| !e.deco }
+          msg = "#{dumped} to #{dst} in conversion from #{first ? first.src : @src_name}"
           @elems.each { |e| msg << " to #{e.dst}" unless e.deco }
         end
         ch = bytes.dup
@@ -1684,11 +1685,10 @@ class String
   # UTF-8 reads "<char> to <leg dst> in conversion from <src> to UTF-8 to <dst>",
   # a single-leg one (either side already UTF-8) just "<char> from <src> to <dst>".
   def __undef_msg(what, leg_dst, src, dst)
-    # CRuby registers the Windows-* / mac* transcoders as WINDOWS-* / MAC*, so the
-    # failing leg never matches the converter's names and gets the long form
-    if leg_dst == "UTF-8" && dst.upcase == "UTF-8" && src.match?(/\A(?:Windows-(?!31J)|mac)/)
-      "#{what} to UTF-8 in conversion from #{src} to UTF-8"
-    elsif src.upcase == "UTF-8" || dst.upcase == "UTF-8"
+    # the message names the transcoders, which CRuby registers as WINDOWS-* / MAC*
+    tc = ->(n) { n.match?(/\A(?:Windows-(?!31J)|mac)/) ? n.upcase : n }
+    src = tc.(src); dst = tc.(dst); leg_dst = tc.(leg_dst)
+    if src.upcase == "UTF-8" || dst.upcase == "UTF-8"
       "#{what} from #{src} to #{dst}"
     else
       "#{what} to #{leg_dst} in conversion from #{src} to UTF-8 to #{dst}"
