@@ -1934,6 +1934,20 @@ static RESULT korb_m_bind_lvars_own(CTX *c, korb_value *slots, korb_ref self, ko
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
+/* __it_flags: 1 = this scope's `it` is the implicit parameter, 2 = some scope has a local variable named `it` */
+static RESULT korb_m_bind_it_flags(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)slots; (void)a;
+    const KorbBinding *const b = VAL2BIND(KORB_REF_GET(self));
+    const uint32_t it = korb_intern_lit(c->vm, "it", 2);
+    korb_sword_t f = 0;
+    for (uint32_t i = 0; i < b->name_cnt; i++) {
+        const uint32_t *const t = KORB_BIND_TRIPLE(b, i);
+        if (t[0] != it || (t[1] & KORB_BIND_ANON)) continue;
+        if (t[1] & KORB_BIND_IMPLICIT) { if (KORB_BIND_DEPTH(t) == 0) f |= 1; }
+        else f |= 2;
+    }
+    return RESULT_OK(LONG2FIX(f));
+}
 /* Module#instance_methods(inherit=true) → public/protected method names (symbols).
  * Excludes the private `initialize`; dedups across the ancestor chain. */
 static RESULT korb_m_class_instance_methods(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {

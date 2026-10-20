@@ -616,23 +616,27 @@ class Binding
   end
 
   alias_method :__lvars_all, :local_variables
+  # `it` is the implicit parameter only where the table marks it so; `it = 1` makes a plain local (CRuby)
   def local_variables
-    __lvars_all.reject { |n| IMPLICIT_PARAM_NAMES__.include?(n) }
+    f = __it_flags
+    __lvars_all.reject { |n| n == :it ? (f & 2).zero? : IMPLICIT_PARAM_NAMES__.include?(n) }
   end
 
   # 暗黙パラメータはスコープ厳密: 外側スコープのものは見えない
   # (#__lvars_own)。
   def implicit_parameters
-    __lvars_own.select { |n| IMPLICIT_PARAM_NAMES__.include?(n) }.sort
+    f = __it_flags
+    __lvars_own.select { |n| n == :it ? (f & 1) != 0 : IMPLICIT_PARAM_NAMES__.include?(n) }.uniq.sort
   end
 
   def implicit_parameter_defined?(name)
-    __lvars_own.include?(__implicit_param_name(name))
+    n = __implicit_param_name(name)
+    n == :it ? (__it_flags & 1) != 0 : __lvars_own.include?(n)
   end
 
   def implicit_parameter_get(name)
     n = __implicit_param_name(name)
-    unless __lvars_own.include?(n)
+    unless n == :it ? (__it_flags & 1) != 0 : __lvars_own.include?(n)
       raise NameError, "implicit parameter '#{n}' is not defined for #{inspect}"
     end
     __lvget_implicit(n)   # local_variable_get rejects _1.._9 outright

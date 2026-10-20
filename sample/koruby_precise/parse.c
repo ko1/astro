@@ -4838,9 +4838,10 @@ kp_binding_scope_tbl(struct kp_ctx *tc, uint32_t *out_name_cnt)
             const uint32_t sym = (it_slot && i == 0)
                 ? korb_intern(tc->c->vm, "it", 2)
                 : kp_intern_cid(tc, cid);
-            bool shadowed = false;                       /* inner name wins */
+            const uint32_t imp = (it_slot && i == 0) ? KORB_BIND_IMPLICIT : 0u;
+            bool shadowed = false;                       /* inner name wins; the implicit `it` and a local `it` are both kept */
             for (uint32_t k = 0; k < cnt; k++)
-                if (tbl[1 + L + 3 * k] == sym) { shadowed = true; break; }
+                if (tbl[1 + L + 3 * k] == sym && (tbl[1 + L + 3 * k + 1] & KORB_BIND_IMPLICIT) == imp) { shadowed = true; break; }
             if (shadowed) continue;
             tbl[1 + L + 3 * cnt]     = sym;
             /* `it` is reachable through #implicit_parameter_* but is not a local

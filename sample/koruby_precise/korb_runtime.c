@@ -16337,6 +16337,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_BINDING, "local_variable_defined?", korb_m_bind_lvdefined, 1);
     korb_def_cmethod(c, KORB_C_BINDING, "local_variables", korb_m_bind_lvars, 0);
     korb_def_cmethod(c, KORB_C_BINDING, "__lvars_own", korb_m_bind_lvars_own, 0);
+    korb_def_cmethod(c, KORB_C_BINDING, "__it_flags", korb_m_bind_it_flags, 0);
     korb_def_cmethod(c, KORB_C_BINDING, "receiver", korb_m_bind_recv, 0);
     korb_def_cmethod(c, KORB_C_BINDING, "source_location", korb_m_bind_source_location, 0);
     korb_def_cmethod(c, KORB_C_CLASS, "inherited", korb_m_lit_nil, 1);   /* default no-op hook (so user inherited can call super) */
