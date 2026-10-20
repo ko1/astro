@@ -544,6 +544,7 @@ static korb_value korb_copy_klass(CTX *c, korb_value ov, korb_value src)
     if (!KORB_CLASS_P(ov)) return KORB_NIL;
     return (ov == korb_builtin_class_obj(c->vm, korb_class_of(src))) ? KORB_NIL : ov;
 }
+static RESULT korb_mutex_s_new(CTX *c, korb_value *slots);   /* fwd (thread.c) */
 static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint32_t hook_mid, const korb_value *hook_kw) {
     bool fin_done = false;   /* finalizers copied (korb_copy_hook does it before the hook) */
     const korb_value v = KORB_REF_GET(self);
@@ -747,6 +748,14 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         slots[2] = KORB_REF_GET(self);                   /* orig (arg); recv = the new object at slots[1] */
         RESULT icr = korb_copy_hook(c, slots, self, hook_mid, hook_kw, &fin_done);
         if (UNLIKELY(icr.state != KORB_NORMAL)) return icr;
+    } else if (KORB_MUTEX_P(v)) {                          /* Mutex → a fresh unlocked one, not the same lock */
+        slots[1] = UNWRAP(korb_mutex_s_new(c, slots + 1));
+        CHECK(korb_copy_gen_ivars(c, slots + 2, self, &slots[1]));
+        gen_done = true;
+        if (sub) {
+            const korb_value dk = korb_copy_klass(c, slots[0], KORB_REF_GET(self));
+            if (dk != KORB_NIL) { slots[0] = dk; korb_klass_override_set(c, slots[1], slots[0]); } }
+        CHECK(korb_copy_hook(c, slots, self, hook_mid, hook_kw, &fin_done));
     } else if (KORB_CLASS_P(v)) {                          /* Module/Class → anonymous copy with its own method table */
         if (UNLIKELY(VAL2CLASS(v)->is_singleton)) return korb_raise(c, slots, KORB_E_TYPE, 0, "can't copy singleton class");
         RESULT cr = korb_class_dup(c, slots + 1, v);

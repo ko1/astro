@@ -2327,7 +2327,18 @@ class File
   class Stat
     include Comparable
 
+    # File::Stat.allocate: every reader is "uninitialized File::Stat" until #initialize fills it (CRuby's get_stat)
+    prepend(Module.new do
+      (File::Stat.instance_methods(false) - %i[initialize initialize_copy inspect]).each do |m|
+        define_method(m) do |*a, &b|
+          raise TypeError, "uninitialized File::Stat" unless instance_variable_defined?(:@__mode)
+          super(*a, &b)
+        end
+      end
+    end)
+
     def inspect
+      return "#<File::Stat: uninitialized>" unless instance_variable_defined?(:@__mode)
       s = +"#<File::Stat dev=0x#{dev.to_s(16)}, ino=#{ino}, mode=#{sprintf("%07o", mode)}, nlink=#{nlink}"
       s << ", uid=#{uid}, gid=#{gid}, rdev=0x#{rdev.to_s(16)}, size=#{size}, blksize=#{blksize.inspect}"
       s << ", blocks=#{blocks.inspect}, atime=#{atime.inspect}, mtime=#{mtime.inspect}, ctime=#{ctime.inspect}"

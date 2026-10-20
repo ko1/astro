@@ -497,27 +497,19 @@ static RESULT korb_m_hash_delete(CTX *c, korb_value *slots, korb_ref self, korb_
 static RESULT korb_m_hash_each_named(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self, const char *ename);
 static inline __attribute__((always_inline)) RESULT
 korb_hash_each_loop(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_value *def_env, korb_value *captured_self);
+/* A blockless #each / #each_key / #each_value re-drives the Hash, so keys added later are seen and #size
+ * asks again (CRuby's sized enumerator): the prelude's to_enum(meth) { size } */
+static RESULT korb_hash_live_enum(CTX *c, korb_value *slots, korb_ref self, const char *const meth) {
+    slots[0] = KORB_REF_GET(self);
+    slots[1] = ID2SYM(korb_intern(c->vm, meth, (uint32_t)strlen(meth)));
+    return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
+}
 static RESULT korb_m_hash_each(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     return korb_m_hash_each_named(c, slots, self, a, block, def_env, captured_self, "each");
 }
 static RESULT korb_m_hash_each_named(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self, const char *ename) {
     (void)a;
-    if (block == NULL) {                                 /* no block → Enumerator over [k,v] pairs */
-        slots[0] = UNWRAP(korb_ary_new(c, slots, SELF_HASH->len));
-        korb_ref arr = KORB_REF_AT(&slots[0]);
-        for (uint32_t i = 0; ; i++) {
-            const KorbHash *h = SELF_HASH;
-            if (i >= h->len) break;
-            slots[1] = korb_hash_pairs(h)[2 * i]; slots[2] = korb_hash_pairs(h)[2 * i + 1];
-            slots[3] = UNWRAP(korb_ary_new(c, slots + 3, 2));
-            CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), slots[1]));
-            CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), slots[2]));
-            CHECK(korb_ary_push_val(c, slots + 4, arr, slots[3]));
-        }
-        slots[1] = UNWRAP(korb_enum_desc(c, slots + 1, KORB_REF_GET(self), ename));
-        const RESULT er = korb_enum_new(c, slots + 2, KORB_REF_GET(arr), slots[1]);
-        return korb_enum_each_like(c, er, KORB_REF_GET(self));
-    }
+    if (block == NULL) return korb_hash_live_enum(c, slots, self, ename);
     SELF_HASH->iter_lev++;                               /* a new key in the block raises (CRuby's hash_foreach) */
     const RESULT r = korb_hash_each_loop(c, slots, self, block, def_env, captured_self);
     SELF_HASH->iter_lev--;
@@ -574,15 +566,7 @@ static RESULT korb_m_hash_shift(CTX *c, korb_value *slots, korb_ref self, korb_s
 }
 /* Hash#each_value / each_key — yield each value (resp. key); return self. */
 static RESULT korb_hash_each_kv(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_value *def_env, korb_value *cself, int want_key) {
-    if (block == NULL) {                                  /* no block → Enumerator over the keys/values */
-        slots[0] = UNWRAP(korb_ary_new(c, slots, SELF_HASH->len));   /* capacity >= len → pushes below never grow/GC */
-        korb_ref arr = KORB_REF_AT(&slots[0]);
-        for (uint32_t i = 0; i < SELF_HASH->len; i++)     /* SELF_HASH stable: no GC in this loop */
-            UNWRAP(korb_ary_push_val(c, slots + 1, arr, korb_hash_pairs(SELF_HASH)[2 * i + (want_key ? 0 : 1)]));
-        slots[1] = UNWRAP(korb_enum_desc(c, slots + 1, KORB_REF_GET(self), want_key ? "each_key" : "each_value"));
-        const RESULT er = korb_enum_new(c, slots + 2, slots[0], slots[1]);
-        return korb_enum_each_like(c, er, KORB_REF_GET(self));
-    }
+    if (block == NULL) return korb_hash_live_enum(c, slots, self, want_key ? "each_key" : "each_value");
     SELF_HASH->iter_lev++;
     RESULT r = RESULT_OK(KORB_REF_GET(self));
     for (uint32_t i = 0; ; ) {

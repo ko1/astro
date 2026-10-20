@@ -298,8 +298,22 @@ static RESULT korb_m_range_include(CTX *c, korb_value *slots, korb_ref self, kor
                 const unsigned char b = (unsigned char)korb_str_ptr(bs)[0], e = (unsigned char)korb_str_ptr(es)[0],
                                     v = (unsigned char)korb_str_ptr(vs)[0];
                 if (b < 0x80 && e < 0x80 && v < 0x80)
-                    return RESULT_OK((b <= v && v < e) || (!excl && v == e) ? KORB_TRUE : KORB_FALSE);
+                    return RESULT_OK(b <= e && ((b <= v && v < e) || (!excl && v == e)) ? KORB_TRUE : KORB_FALSE);
             }
+            /* rb_str_upto_each: a begin past the end (or equal to an excluded end) yields nothing — unless both
+             * are digit strings, which it counts as numbers ("9".."10") */
+            bool digits = bs->len > 0 && es->len > 0;
+            for (uint32_t k = 0; digits && k < bs->len; k++) digits = korb_str_ptr(bs)[k] >= '0' && korb_str_ptr(bs)[k] <= '9';
+            for (uint32_t k = 0; digits && k < es->len; k++) digits = korb_str_ptr(es)[k] >= '0' && korb_str_ptr(es)[k] <= '9';
+            const char *bp = korb_str_ptr(bs), *ep = korb_str_ptr(es);
+            uint32_t bl = bs->len, ell = es->len;
+            if (digits) {                                /* as numbers: drop leading zeros, then the longer is larger */
+                while (bl > 1 && *bp == '0') { bp++; bl--; }
+                while (ell > 1 && *ep == '0') { ep++; ell--; }
+            }
+            const int cmp = digits && bl != ell ? (bl > ell ? 1 : -1) : memcmp(bp, ep, bl < ell ? bl : ell);
+            const int ord = cmp != 0 ? cmp : (bl > ell) - (bl < ell);
+            if (ord > 0 || (excl && ord == 0)) return RESULT_OK(KORB_FALSE);
         }
         slots[3] = end;                                  /* end (rooted) */
         const uint32_t el = korb_utf8_count(korb_str_ptr(VAL2STR(end)), VAL2STR(end)->len);

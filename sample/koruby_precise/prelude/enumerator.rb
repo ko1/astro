@@ -410,7 +410,13 @@ class Enumerator
     return __inspect_orig unless defined?(@__src_recv)
     r = @__src_recv.inspect
     s = +"#<#{self.class}: #{r}:#{@__src_meth}"
-    s << "(#{@__src_args.map(&:inspect).join(', ')})" if @__src_args && !@__src_args.empty?
+    if @__src_args && !@__src_args.empty?
+      args = @__src_args
+      kw = args.last.is_a?(Hash) && !args.last.empty? && args.last.each_key.all?(Symbol) ? args.last : nil
+      parts = (kw ? args[0...-1] : args).map(&:inspect)
+      kw&.each { |k, v| parts << "#{k}: #{v.inspect}" }   # keywords as CRuby prints them
+      s << "(#{parts.join(', ')})"
+    end
     s << ">"
   rescue NoMethodError
     __inspect_orig

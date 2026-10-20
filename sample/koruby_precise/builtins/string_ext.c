@@ -294,6 +294,7 @@ static const char *korb_fmt_name_mix(char *buf, size_t bsz, const char *fmt, uin
 
 /* `link` is the calling frame's link cell, or NULL when an operator node staged
  * the frame in c->carry_base instead — only needed to place a warning. */
+static void korb_free_charp(char **const p) { free(*p); }
 static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const korb_value *link) {
     if (UNLIKELY(KORB_STRING_P(KORB_REF_GET(self)) && !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_REF_GET(self))))) {
         char msg[96];
@@ -324,13 +325,22 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
     /* Copy the format string to a stack buffer so it is immune to any GC a
      * per-directive #to_int/#to_f arg coercion may trigger; a format > the buffer
      * (essentially never) keeps the raw pointer and skips that coercion. */
-    char fmtbuf[1024]; const char *fmt; const bool fmt_stable = flen < sizeof(fmtbuf);
-    if (fmt_stable) { memcpy(fmtbuf, korb_str_ptr(fs), flen); fmtbuf[flen] = '\0'; fmt = fmtbuf; }
+    char fmtbuf[1024]; const char *fmt;
+    char *fmtheap __attribute__((cleanup(korb_free_charp))) = NULL;   /* a longer format: a heap copy, freed on any return */
+    if (flen >= sizeof(fmtbuf)) fmtheap = malloc((size_t)flen + 1);
+    const bool fmt_stable = flen < sizeof(fmtbuf) || fmtheap != NULL;
+    char *const fdst = flen < sizeof(fmtbuf) ? fmtbuf : fmtheap;
+    if (fmt_stable) { memcpy(fdst, korb_str_ptr(fs), flen); fdst[flen] = '\0'; fmt = fdst; }
     else fmt = korb_str_ptr(fs);
     slots[0] = single;                                   /* root the args source for the whole loop */
     const korb_value *args; uint32_t argn;
-    #define FMT_REREAD_ARGS() do { if (KORB_ARRAY_P(slots[0])) { args = korb_ary_ptr(VAL2ARY(slots[0])); argn = VAL2ARY(slots[0])->len; } else { args = &slots[0]; argn = KORB_SLICE_LEN(a); } } while (0)
+    /* an Array operand list resized by a conversion is "array modified during formatting" (CRuby's format_args_check) */
+    uint32_t ary_len0 = UINT32_MAX; bool ary_mod = false;
+    #define FMT_REREAD_ARGS() do { if (KORB_ARRAY_P(slots[0])) { args = korb_ary_ptr(VAL2ARY(slots[0])); argn = VAL2ARY(slots[0])->len; \
+                                       if (argn != ary_len0 && ary_len0 != UINT32_MAX) ary_mod = true; } \
+                                   else { args = &slots[0]; argn = KORB_SLICE_LEN(a); } } while (0)
     FMT_REREAD_ARGS();
+    if (KORB_ARRAY_P(slots[0])) ary_len0 = argn;
     /* Reuse the vm's cached memstream (rewind) instead of mallocing+zeroing a
      * fresh stdio buffer per call.  A re-entrant format (via a user #to_s /
      * #inspect inside %s/%p) takes its own open_memstream. */
@@ -916,13 +926,17 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             snprintf(mixmsg, sizeof mixmsg, "malformed format string - %%%c", conv);
             errmsg = mixmsg; err = true; break;
         }
-        if (err) break;
+        if (err || ary_mod) break;
     }
     /* A lone trailing Hash is keyword arguments, never a surplus operand (CRuby
      * bug #20593): `format("test", k: 1)` must not complain. */
     FMT_REREAD_ARGS();                                   /* an Array operand list moves with the GC (the loop dispatched) */
     const bool lone_kwargs = argn == 1 && KORB_HASH_P(args[0]);
     #undef FMT_REREAD_ARGS
+    if (UNLIKELY(ary_mod) && !has_coerce_err) {
+        if (shared) vm->fmt_busy = false; else { fclose(ms); free(buf); }
+        return korb_raise(c, slots, KORB_E_RUNTIME, 0, "array modified during formatting");
+    }
     if (has_coerce_err) {                                /* a #to_int/#to_f arg coercion raised → propagate it */
         if (shared) vm->fmt_busy = false; else free(buf);
         return coerce_err;

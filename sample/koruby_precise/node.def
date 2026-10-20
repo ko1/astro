@@ -1654,6 +1654,7 @@ node_return_outer(CTX *c, NODE *n, korb_value *slots, int32_t prev_off, uint32_t
     korb_value *t = korb_outer_frame_base_at(&slots[prev_off - KORB_EP_OFF], slots[prev_off], depth);
     if (UNLIKELY(c->vm->lambda_lit_any)) {             /* a lambda by call on the way out ends the return there */
         korb_value *const lt = korb_return_lambda_stop(&slots[prev_off - KORB_EP_OFF], slots[prev_off], depth);
+        if (lt == KORB_RETURN_LAMBDA_GONE) return korb_raise(c, slots, KORB_E_LOCALJUMP, line, "unexpected return");
         if (lt != NULL) t = lt;
     }
     if (UNLIKELY(t != NULL && (t < c->slots || t >= c->slots_limit)))

@@ -83,7 +83,9 @@ test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc 
   koruby の Array#group_by は C で直接回すので無い（test_backtrace の cfunc_iseq_no_pc 2 件）。
 - IO の m17n: binmode の CRLF・段落モードの幅広文字・xml: :attr の書き出し（test_io_m17n 9 件）。
 - Thread.handle_interrupt の :on_blocking と、IO への書き出しを配送点にすること（test_thread 2 件）。
-- Thread::Mutex#dup / #clone が同じオブジェクトを返す（korb_obj_copy_impl の「特別な写しの無い型」で self）。CRuby は別の Mutex を作る。
+- `Kernel.instance_method(:inspect / :to_s).bind_call("ab")`、`module Kernel; alias_method :k, :inspect; end; 1.k` が型ごとの印字になる
+  （CRuby は rb_obj_inspect / rb_any_to_s の "#<String:0x… @a=1>"）。koruby の Kernel#inspect / #to_s は String#inspect などと同じ汎用の C 関数で、
+  呼ばれた経路を区別できない。Kernel 用を別関数にし、自前の inspect を持たない MatchData・ArithmeticSequence に汎用のものを登録し直す必要がある。test_object の test_inspect_complex。
 - `C.singleton_class.class_variable_set(:@@x, v)` が C に置かれる（korb_cvar_scope が特異クラスを持ち主のクラスに読み替える）。
   CRuby は特異クラス自身に置き、C.class_variables にも C.singleton_class.class_variables にも出ない。
 

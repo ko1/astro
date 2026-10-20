@@ -6451,6 +6451,29 @@ korb_warn_alias_prepended(CTX *c, korb_value *slots, const korb_value klass, con
                          kn, korb_sym_name(c->vm, oldm), mn);
     }
 }
+static const struct korb_method *korb_vis_clone_source(struct korb_vm *vm, korb_value holder, uint32_t mid);   /* fwd */
+/* Ruby 4.1 (Bug #22276): a module's alias of a method only Object has is deprecated */
+static void
+korb_warn_alias_object_fallback(CTX *c, korb_value *slots, const korb_value klass, const uint32_t oldm,
+                                const korb_value *const where, const uint32_t line)
+{
+    slots[0] = klass;
+    if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL ||
+        !korb_warning_category_on(c, slots + 1, "deprecated")) return;
+    char kn[192];
+    if (VAL2CLASS(slots[0])->name_sym) korb_class_qname_into(c, slots[0], kn, sizeof kn); else korb_desc_inspect(c, slots[0], kn, sizeof kn);
+    c->vm->warn_category = "deprecated";
+    if (line != 0) {
+        const char *file = korb_bt_cur_file(c->vm);
+        if (korb_frames_snapshot_at(c, c->slots, c->slots_limit, where, line, NULL) != 0 && c->vm->fscratch[0].file)
+            file = c->vm->fscratch[0].file;
+        korb_warn_at(c, slots + 1, file, line, "the fallback to Object for alias of '%s' in module '%s' is deprecated and will be removed in Ruby 4.3",
+                     korb_sym_name(c->vm, oldm), kn);
+    } else {
+        korb_warn_caller(c, slots + 1, where, "the fallback to Object for alias of '%s' in module '%s' is deprecated and will be removed in Ruby 4.3",
+                         korb_sym_name(c->vm, oldm), kn);
+    }
+}
 RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm, uint32_t oldm,
                      const korb_value *const where, const uint32_t line) {
     if (!KORB_CLASS_P(klass)) klass = korb_class_obj_of(c, klass);   /* top-level (self=main) → alias on its class (Object), not main's singleton */
@@ -6462,14 +6485,26 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
         korb_warn_serious_redef(c, slots + 1, slots[0], newm);
         klass = slots[0];
     }
-    const struct korb_method *src = korb_class_find_method(klass, oldm, NULL);
+    korb_value src_def = KORB_NIL;
+    const struct korb_method *src = korb_class_find_method(klass, oldm, &src_def);
+    if (src != NULL && src->vis_clone && VAL2CLASS(klass)->is_module && KORB_CLASS_P(src_def) &&
+        korb_vis_clone_source(c->vm, src_def, oldm) == NULL)
+        src = NULL;                                     /* `private :class` in a module stands for nothing it can reach */
     if (src == NULL) src = korb_method_lookup(c->vm, oldm);
     if (src == NULL && KORB_CLASS_P(klass) && VAL2CLASS(klass)->is_module) {
         /* Kernel/Object instance methods live on Object in koruby; a module
          * (e.g. `module Kernel; alias_method ...`) aliasing one resolves it
          * there (mirrors define_method's Method-form fallback). */
         const korb_value objc = korb_const_get(c->vm, c->vm->class_name[KORB_C_OBJECT]);
-        if (KORB_CLASS_P(objc)) src = korb_class_find_method(objc, oldm, NULL);
+        const bool kernel = klass == korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6));
+        if (KORB_CLASS_P(objc) && (src_def == KORB_NIL || kernel)) {
+            src = korb_class_find_method(objc, oldm, NULL);
+            if (src != NULL && !kernel) {
+                slots[0] = klass;
+                korb_warn_alias_object_fallback(c, slots + 1, slots[0], oldm, where, line);
+                klass = slots[0];
+            }
+        }
     }
     if (src == NULL && UNLIKELY(c->vm->refinements_active)) {
         /* `alias`/`alias_method` inside a refine block resolves the source in the
@@ -6504,9 +6539,12 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
         c->vm->method_serial++;
         return RESULT_OK(KORB_NIL);
     }
-    if (UNLIKELY(src == NULL))
-        return korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",   /* CRuby: NameError, not NoMethodError */
-                          korb_sym_name(c->vm, oldm), korb_type_name(klass));
+    if (UNLIKELY(src == NULL)) {
+        char kn[192];
+        if (VAL2CLASS(klass)->name_sym) korb_class_qname_into(c, klass, kn, sizeof kn); else korb_desc_inspect(c, klass, kn, sizeof kn);
+        return korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for %s '%s'",   /* CRuby: NameError, not NoMethodError */
+                          korb_sym_name(c->vm, oldm), VAL2CLASS(klass)->is_module ? "module" : "class", kn);
+    }
     if (UNLIKELY(VAL2CLASS(klass)->prepended != KORB_NIL) && KORB_CLASS_P(src->owner)) {
         slots[0] = klass;                                 /* the warning may run Ruby (Warning.warn) */
         korb_warn_alias_prepended(c, slots + 1, slots[0], oldm, src->owner, where, line);
@@ -14660,7 +14698,8 @@ korb_outer_frame_base_at(korb_value *frame_base, korb_value prev_handle, uint32_
     return e->closed ? NULL : e->loc;
 }
 /* A block's `return` aimed `depth` levels out stops at a lambda-by-call body on the
- * way (this frame included): the frame base of the first one, else NULL. */
+ * way (this frame included): the frame base of the first one, KORB_RETURN_LAMBDA_GONE when
+ * that lambda has already returned (CRuby: LocalJumpError), else NULL. */
 static bool korb_id_lambda_lit(const korb_value id) {
     return (id & 7u) == KORB_FID_BLOCK && ((const NODE *)(uintptr_t)(id & ~(korb_value)7u))->head.flags.lambda_lit;
 }
@@ -14678,7 +14717,7 @@ korb_return_lambda_stop(korb_value *frame_base, korb_value prev_handle, uint32_t
             if (h != 0 && (h & 7u) == 0 && VAL2ENV(h)->closed == 0 && VAL2ENV(h)->loc == fb) h = VAL2ENV(h)->prev;
         } else if ((h & 7u) == 0) {
             const KorbEnv *const e = VAL2ENV(h);
-            if (korb_id_lambda_lit(e->id)) return e->closed ? NULL : e->loc;
+            if (korb_id_lambda_lit(e->id)) return e->closed ? KORB_RETURN_LAMBDA_GONE : e->loc;
             h = e->prev;
         } else return NULL;
     }

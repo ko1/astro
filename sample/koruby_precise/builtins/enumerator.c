@@ -791,9 +791,20 @@ static RESULT korb_enum_desc_args(CTX *c, korb_value *slots, korb_value recv, co
     if (ms) {
         fputs("#<Enumerator: ", ms); korb_fprint_inspect(c, ms, recv); fprintf(ms, ":%s", meth);
         const uint32_t n = KORB_SLICE_LEN(args);
-        for (uint32_t i = 0; i < n; i++) {
+        /* a last non-empty Hash with only Symbol keys prints as keywords (CRuby's append_method_args) */
+        const korb_value last = n ? KORB_SLICE_GET(args, n - 1) : KORB_NIL;
+        bool kw = KORB_HASH_P(last) && VAL2HASH(last)->len > 0;
+        for (uint32_t j = 0; kw && j < VAL2HASH(last)->len; j++) kw = SYMBOL_P(korb_hash_pairs(VAL2HASH(last))[2 * j]);
+        for (uint32_t i = 0; i < n - (kw ? 1u : 0u); i++) {
             fputs(i ? ", " : "(", ms);
             korb_fprint_inspect(c, ms, KORB_SLICE_GET(args, i));
+        }
+        for (uint32_t j = 0; kw && j < VAL2HASH(last)->len; j++) {
+            fputs(j || n > 1 ? ", " : "(", ms);
+            const uint32_t id = SYM2ID(korb_hash_pairs(VAL2HASH(last))[2 * j]);
+            fwrite(korb_sym_name(c->vm, id), 1, c->vm->sym_lens[id], ms);   /* the bare name, unquoted (CRuby) */
+            fputs(": ", ms);
+            korb_fprint_inspect(c, ms, korb_hash_pairs(VAL2HASH(last))[2 * j + 1]);
         }
         if (n) fputc(')', ms);
         fputc('>', ms);
