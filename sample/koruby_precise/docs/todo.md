@@ -83,6 +83,7 @@ test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc 
   koruby の Array#group_by は C で直接回すので無い（test_backtrace の cfunc_iseq_no_pc 2 件）。
 - IO の m17n: binmode の CRLF・段落モードの幅広文字・xml: :attr の書き出し（test_io_m17n 9 件）。
 - Thread.handle_interrupt の :on_blocking と、IO への書き出しを配送点にすること（test_thread 2 件）。
+- Thread::Mutex#dup / #clone が同じオブジェクトを返す（korb_obj_copy_impl の「特別な写しの無い型」で self）。CRuby は別の Mutex を作る。
 - `C.singleton_class.class_variable_set(:@@x, v)` が C に置かれる（korb_cvar_scope が特異クラスを持ち主のクラスに読み替える）。
   CRuby は特異クラス自身に置き、C.class_variables にも C.singleton_class.class_variables にも出ない。
 

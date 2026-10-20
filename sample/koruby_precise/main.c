@@ -142,6 +142,19 @@ static __attribute__((noreturn)) void koruby_missing_arg(const char *const name,
     exit(1);
 }
 
+/* ruby.c's set_option_encoding_once: a different second name for the same default is an error */
+static void koruby_enc_once(const bool ext, const char *const e, const size_t n)
+{
+    const char **const slot = ext ? &OPTION.extenc : &OPTION.intenc;
+    if (*slot != NULL && (strlen(*slot) != n || strncasecmp(*slot, e, n) != 0)) {
+        fprintf(stderr, "%s: default_%s already set to %s (RuntimeError)\n", korb_progname, ext ? "external" : "internal", *slot);
+        exit(1);
+    }
+    char *const d = strndup(e, n);
+    if (!d) abort();
+    *slot = d;
+}
+
 /* One CRuby-compatible command-line flag.  Shared by the argv loop and RUBYOPT
  * (which accepts a subset).  `next_arg` supplies the separate-word form of
  * -I/-r/-E/--*-encoding when there is one; RUBYOPT passes NULL (only the joined
@@ -198,7 +211,7 @@ koruby_apply_flag(const char *a, const char *next_arg,
         if (a[19] != '\0' && a[19] != '=') return 0;
         const char *const spec = a[19] == '=' ? a + 20 : next_arg;
         if (!spec || !*spec) koruby_missing_arg(a + 2, 17);
-        if (ext) OPTION.extenc = spec; else OPTION.intenc = spec;
+        koruby_enc_once(ext, spec, strlen(spec));
         return a[19] == '=' ? 1 : 2;
     }
     if (strncmp(a, "--backtrace-limit", 17) == 0 && (a[17] == '\0' || a[17] == '=')) {
@@ -236,14 +249,19 @@ koruby_apply_flag(const char *a, const char *next_arg,
             if (a[1] == 'E') { fprintf(stderr, "%s: missing argument for -E (RuntimeError)\n", korb_progname); exit(1); }
             koruby_missing_arg("encoding", 8);
         }
-        char *const dup = strdup(spec);
-        if (!dup) abort();
-        char *const colon = strchr(dup, ':');
-        if (colon) { *colon = '\0'; if (colon[1]) OPTION.intenc = colon + 1; }
-        if (*dup) OPTION.extenc = dup;
+        const char *const c1 = strchr(spec, ':');
+        if (c1 == NULL) { koruby_enc_once(true, spec, strlen(spec)); return used_next ? 2 : 1; }
+        if (c1 > spec) koruby_enc_once(true, spec, (size_t)(c1 - spec));
+        const char *const in = c1 + 1, *const c2 = strchr(in, ':');
+        if (c2 == NULL) { if (*in) koruby_enc_once(false, in, strlen(in)); return used_next ? 2 : 1; }
+        if (c2 > in) koruby_enc_once(false, in, (size_t)(c2 - in));
+        if (c2[1]) {
+            fprintf(stderr, "%s: extra argument for %s: %s (RuntimeError)\n", korb_progname, a[1] == 'E' ? "-E" : "--encoding", c2 + 1);
+            exit(1);
+        }
         return used_next ? 2 : 1;
     }
-    if (strcmp(a, "-U") == 0) { OPTION.intenc = "UTF-8"; return 1; }
+    if (strcmp(a, "-U") == 0) { koruby_enc_once(false, "UTF-8", 5); return 1; }
     if (strcmp(a, "-s") == 0) { OPTION.switch_args = true; return 1; }
     if (a[0] == '-' && a[1] == 'i') { OPTION.inplace = a + 2; return 1; }
     if (strcmp(a, "-n") == 0) { OPTION.loop_gets = true; return 1; }
@@ -1614,6 +1632,7 @@ main(int argc, char *argv[])
         const char *const ro = OPTION.no_rubyopt ? NULL : getenv("RUBYOPT");
         /* the command line's -K / -E win over RUBYOPT's (applied after them here) */
         const char *const cli_kcode = OPTION.kcode, *const cli_extenc = OPTION.extenc, *const cli_intenc = OPTION.intenc;
+        OPTION.extenc = OPTION.intenc = NULL;                /* RUBYOPT's -E / -U conflict only among themselves */
         if (ro && *ro) {
             rubyopt_buf = strdup(ro);
             if (!rubyopt_buf) abort();
@@ -1650,7 +1669,8 @@ main(int argc, char *argv[])
             }
         }
         if (cli_kcode) OPTION.kcode = cli_kcode;
-        if (cli_extenc) { OPTION.extenc = cli_extenc; OPTION.intenc = cli_intenc; }
+        if (cli_extenc) OPTION.extenc = cli_extenc;
+        if (cli_intenc) OPTION.intenc = cli_intenc;
     }
     if (cli_bt_given) { OPTION.backtrace_limit = cli_bt; OPTION.backtrace_limit_given = true; }
     if (cli_fsl_given) OPTION.frozen_literals = cli_fsl;

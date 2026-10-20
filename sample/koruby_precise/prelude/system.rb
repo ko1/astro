@@ -201,6 +201,10 @@ end
 
 class ConditionVariable   # Thread::ConditionVariable (nested later)
   def marshal_dump = raise(TypeError, "can't dump #{self.class}")
+  undef_method :initialize_copy                     # CRuby: a condition variable cannot be dup'd
+  # the C copy hands back self for this type without asking #initialize_copy, so refuse here as CRuby's would
+  def dup = raise(NoMethodError.new("undefined method 'initialize_copy' for an instance of #{self.class}", :initialize_copy))
+  def clone(freeze: nil) = dup
 end
 
 class SizedQueue < Queue
@@ -379,7 +383,7 @@ class Monitor
     @__owner = nil
     @__count = 0
     begin
-      cond.__wait(@__mutex, timeout)
+      cond.__wait(@__mutex, timeout) ? true : false   # CRuby: whether it was woken
     ensure
       @__owner = Thread.current
       @__count = count

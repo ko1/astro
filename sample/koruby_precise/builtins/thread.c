@@ -1917,10 +1917,12 @@ korb_m_mutex_sleep(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     else b.flags |= KORB_BLOP_F_DEADLOCKABLE;
     struct timespec t0; korb_blop_now(&t0);
     RESULT sr = korb_blop_wait(c, slots, &b);
+    struct timespec t1; korb_blop_now(&t1);
+    const bool timed_out = korb_blop_deadline_passed(&b, &t1);   /* CRuby: nil when nothing woke it */
     RESULT lr = korb_mutex_lock_core(c, slots, self, false);     /* raise でも必ず再 lock を試す */
     if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
     if (UNLIKELY(lr.state != KORB_NORMAL)) return lr;
-    struct timespec t1; korb_blop_now(&t1);
+    if (timed_out) return RESULT_OK(KORB_NIL);
     long slept = (long)(t1.tv_sec - t0.tv_sec);
     const long nd = t1.tv_nsec - t0.tv_nsec;
     if (nd > 500000000L) slept++; else if (nd < -500000000L) slept--;

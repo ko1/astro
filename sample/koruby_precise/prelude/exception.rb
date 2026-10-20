@@ -107,17 +107,27 @@ class Exception
       chain << cs; seen[cs.object_id] = true; e = cs
     end
     sections = chain.map { |exc| chunk.call(exc) }
+    limit = Thread::Backtrace.limit
     if order == :bottom
       lines = [hl ? "\e[1mTraceback\e[m (most recent call last):" : "Traceback (most recent call last):"]
       sections.reverse_each do |body, rest|
-        rest.reverse_each { |l| lines << "\tfrom #{l}" }
+        shown = limit >= 0 && rest.length > limit + 1 ? limit : rest.length
+        w = rest.length.to_s.length          # CRuby numbers the lines, the outermost first
+        i = rest.length
+        while i > rest.length - shown
+          lines << "\t#{i.to_s.rjust(w)}: from #{rest[i - 1]}"
+          i -= 1
+        end
+        lines << "\t ... #{rest.length - shown} levels..." if shown < rest.length
         lines << body
       end
     else
       lines = []
       sections.each do |body, rest|
         lines << body
-        rest.each { |l| lines << "\tfrom #{l}" }
+        shown = limit >= 0 && rest.length > limit + 1 ? limit : rest.length
+        rest.first(shown).each { |l| lines << "\tfrom #{l}" }
+        lines << "\t ... #{rest.length - shown} levels..." if shown < rest.length
       end
     end
     lines.join("\n") + "\n"
