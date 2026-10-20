@@ -44,6 +44,20 @@ CRuby は include / prepend の時点で iclass の鎖を確定し、既に鎖�
 モジュールが重複する（test_module の test_include_with_prepend: `[:p, :a, :s, :q, :q, :p, :r, :c]`）。
 test_module の test_prepend_after_include / test_include_with_prepend。
 
+## 未: 捨てられた File / IO の fd を GC が閉じない (2026-10-20)
+CRuby は到達できなくなった IO を GC で閉じ、記述子が尽きたとき（EMFILE）は GC してから 1 回やり直す（rb_gc_for_fd）。
+koruby は閉じないので、close し忘れるプログラムは長く動くと fd が尽きる。`tap { 50.times { File.open("/dev/null") } }; GC.start`
+の後も 50 本開いたまま。test_dir の test_glob_gc_for_fd。IO の一覧を弱参照で持ち、GC の後に死んだものを閉じる仕組みが要る。
+
+## 未: fstring プールが弱参照でない (2026-10-20)
+vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= は素の String キーを fstring にする
+（test_hash の test_ASET_fstring_key / NEWHASH_fstring_key）が、koruby で同じことをするとキーの数だけプールが育つ。
+プールを弱参照にしてからキーを入れる。
+
+## 未: error_highlight の位置がブロック付きの呼び出しなどで外れる (2026-10-20)
+lib/koruby/backtrace_node.rb の推定で、`1.time {}` の NoMethodError がブロックの `{` を指す（CallNode でなく BlockNode を選ぶ）。
+test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc / Binding / クラスの受け手が "an instance of Object" になる）。
+
 ## 未: test/ruby の残り（2026-10-17 に見送ったもの）
 - Time: 年が Bignum（`Time.new(2**64, 1)`）は TypeError。CRuby は 400 年周期で外挿する（test_time_tz 2 件、test_time の past/future/2038）。
   `%s` の Bignum 秒、Rational の秒の 10 桁目以降（`Time.utc(…, "58.979…".to_r)` の `%N` が 0 埋め）、Marshal の壊れた月・offset。

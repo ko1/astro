@@ -2811,28 +2811,27 @@ class RubyVM   # a Class in CRuby (`RubyVM.new` is undefined)
       line = loc.lineno
       exc = loc.instance_variable_get(:@__exc)
       name = exc.name if exc.is_a?(NameError)
-      require "prism"
       on_line = []
-      stack = [Prism.parse_file(path).value]
+      stack = [Ruby::Prism.parse_file(path).value]
       until stack.empty?
         n = stack.pop
         next unless n.location.start_line <= line && line <= n.location.end_line
         on_line << n if n.location.start_line == line
         stack.concat(n.compact_child_nodes)
       end
-      picks = on_line.select { |n| n.is_a?(Prism::CallNode) || (name && n.class.name.include?("Constant")) }
+      picks = on_line.select { |n| n.is_a?(Ruby::Prism::CallNode) || (name && n.class.name.include?("Constant")) }
       picks = picks.select { |n| n.respond_to?(:name) && n.name == name } if name
       # a call whose BLOCK holds another candidate is not the one that failed (`t { 1 + nil }`);
       # one nested in the ARGUMENTS stays ambiguous
       if picks.size > 1
         picks = picks.reject do |c|
-          blk = c.is_a?(Prism::CallNode) && c.block
+          blk = c.is_a?(Ruby::Prism::CallNode) && c.block
           blk && picks.any? { |o| !o.equal?(c) && blk.location.start_offset <= o.location.start_offset && o.location.end_offset <= blk.location.end_offset }
         end
       end
       if picks.empty?                     # the callee's own line (ArgumentError): its def
         m = loc.base_label.to_s.sub(/\A.*[#.]/, "")
-        picks = on_line.select { |n| n.is_a?(Prism::DefNode) && n.name.to_s == m }
+        picks = on_line.select { |n| n.is_a?(Ruby::Prism::DefNode) && n.name.to_s == m }
       end
       picks.size == 1 ? picks[0].node_id : nil
     end
@@ -2914,6 +2913,7 @@ end
 
 # Ruby 3.5+: RUBY_* 定数の Module 名前空間ミラー。
 module Ruby
+  autoload :Prism, "ruby/prism"   # the parser that parsed the running program (CRuby's prism_init.c)
   VERSION        = RUBY_VERSION
   PATCHLEVEL     = RUBY_PATCHLEVEL
   COPYRIGHT      = RUBY_COPYRIGHT

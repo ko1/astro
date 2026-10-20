@@ -19184,7 +19184,8 @@ korb_prefer_own_lib(const char *const restrict name, char *const restrict abspat
     /* koruby's own lib/, and prism/lib (its prism: a gem's serialize.rb next to koruby's
      * parse_result.rb is a version mix — ActionView's error page crashed on it) */
     if (korb_resolve_load(KORUBY_SRC_DIR "/lib", name, own, sizeof own) ||
-        korb_resolve_load(KORUBY_SRC_DIR "/prism/lib", name, own, sizeof own)) snprintf(abspath, sz, "%s", own);
+        korb_resolve_load(KORUBY_SRC_DIR "/prism/lib", name, own, sizeof own) ||
+        korb_resolve_load(KORUBY_SRC_DIR "/ruby_prism", name, own, sizeof own)) snprintf(abspath, sz, "%s", own);
 }
 
 /* A C extension (.so): load once, dlopen + Init_<name> (builtins/cext.c). */

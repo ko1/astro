@@ -1,7 +1,7 @@
 # Thread::Backtrace::Location#source_range support (Ruby 4.1), loaded on first use.
 #
 # CRuby keeps the node id of every backtrace position; koruby's backtrace is
-# "path:line:in 'label'" only, so the node is found again in the file with Prism:
+# "path:line:in 'label'" only, so the node is found again in the file with Ruby::Prism:
 # the operation that can raise (a call, an operator assignment, a constant, a
 # pattern, a class body, ...) that covers the line, inside the frame's own code —
 # the innermost scope of the label's kind (a block, a method, a class body or the
@@ -9,35 +9,34 @@
 # there can raise, the frame's own scope (a method or block arity error).
 # Ambiguous when one line of one scope holds nested calls (`foo(bar())`): the
 # innermost is taken.
-require "prism"
 
 module Koruby
   module BacktraceNode
-    SCOPES = [Prism::ProgramNode, Prism::DefNode, Prism::BlockNode, Prism::LambdaNode,
-              Prism::ClassNode, Prism::ModuleNode, Prism::SingletonClassNode].freeze
-    RAISERS = [Prism::CallNode, Prism::CallOperatorWriteNode, Prism::CallOrWriteNode, Prism::CallAndWriteNode,
-               Prism::CallTargetNode, Prism::IndexOperatorWriteNode, Prism::IndexOrWriteNode, Prism::IndexAndWriteNode,
-               Prism::IndexTargetNode, Prism::ConstantReadNode, Prism::ConstantPathNode, Prism::ConstantPathWriteNode,
-               Prism::ConstantPathTargetNode, Prism::ConstantPathOperatorWriteNode, Prism::ConstantPathOrWriteNode,
-               Prism::ConstantPathAndWriteNode, Prism::ConstantOperatorWriteNode, Prism::ConstantOrWriteNode,
-               Prism::ConstantAndWriteNode, Prism::ClassVariableReadNode, Prism::ClassVariableOperatorWriteNode,
-               Prism::ClassVariableOrWriteNode, Prism::ClassVariableAndWriteNode, Prism::LocalVariableOperatorWriteNode,
-               Prism::InstanceVariableOperatorWriteNode, Prism::GlobalVariableOperatorWriteNode,
-               Prism::HashPatternNode, Prism::ArrayPatternNode, Prism::FindPatternNode, Prism::KeywordHashNode, Prism::InterpolatedSymbolNode, Prism::InterpolatedStringNode,
-               Prism::SuperNode, Prism::ForwardingSuperNode, Prism::YieldNode,
-               Prism::ClassNode, Prism::ModuleNode, Prism::SingletonClassNode, Prism::DefNode,
-               Prism::BlockNode, Prism::LambdaNode].freeze
+    SCOPES = [Ruby::Prism::ProgramNode, Ruby::Prism::DefNode, Ruby::Prism::BlockNode, Ruby::Prism::LambdaNode,
+              Ruby::Prism::ClassNode, Ruby::Prism::ModuleNode, Ruby::Prism::SingletonClassNode].freeze
+    RAISERS = [Ruby::Prism::CallNode, Ruby::Prism::CallOperatorWriteNode, Ruby::Prism::CallOrWriteNode, Ruby::Prism::CallAndWriteNode,
+               Ruby::Prism::CallTargetNode, Ruby::Prism::IndexOperatorWriteNode, Ruby::Prism::IndexOrWriteNode, Ruby::Prism::IndexAndWriteNode,
+               Ruby::Prism::IndexTargetNode, Ruby::Prism::ConstantReadNode, Ruby::Prism::ConstantPathNode, Ruby::Prism::ConstantPathWriteNode,
+               Ruby::Prism::ConstantPathTargetNode, Ruby::Prism::ConstantPathOperatorWriteNode, Ruby::Prism::ConstantPathOrWriteNode,
+               Ruby::Prism::ConstantPathAndWriteNode, Ruby::Prism::ConstantOperatorWriteNode, Ruby::Prism::ConstantOrWriteNode,
+               Ruby::Prism::ConstantAndWriteNode, Ruby::Prism::ClassVariableReadNode, Ruby::Prism::ClassVariableOperatorWriteNode,
+               Ruby::Prism::ClassVariableOrWriteNode, Ruby::Prism::ClassVariableAndWriteNode, Ruby::Prism::LocalVariableOperatorWriteNode,
+               Ruby::Prism::InstanceVariableOperatorWriteNode, Ruby::Prism::GlobalVariableOperatorWriteNode,
+               Ruby::Prism::HashPatternNode, Ruby::Prism::ArrayPatternNode, Ruby::Prism::FindPatternNode, Ruby::Prism::KeywordHashNode, Ruby::Prism::InterpolatedSymbolNode, Ruby::Prism::InterpolatedStringNode,
+               Ruby::Prism::SuperNode, Ruby::Prism::ForwardingSuperNode, Ruby::Prism::YieldNode,
+               Ruby::Prism::ClassNode, Ruby::Prism::ModuleNode, Ruby::Prism::SingletonClassNode, Ruby::Prism::DefNode,
+               Ruby::Prism::BlockNode, Ruby::Prism::LambdaNode].freeze
 
-    CONSTANTS = [Prism::ConstantReadNode, Prism::ConstantPathNode].freeze
+    CONSTANTS = [Ruby::Prism::ConstantReadNode, Ruby::Prism::ConstantPathNode].freeze
 
     # an implicit conversion that failed (the exception's message, or the method the frame called) is the
     # node that converts, by kind in order of preference
     CONVERSIONS = {
-      to_a: [Prism::ArrayNode, Prism::SplatNode], to_ary: [Prism::MultiWriteNode, Prism::MultiTargetNode],
-      to_hash: [Prism::KeywordHashNode, Prism::AssocSplatNode, Prism::HashNode],
-      hash: [Prism::KeywordHashNode, Prism::HashNode], deconstruct_keys: [Prism::HashPatternNode],
-      deconstruct: [Prism::ArrayPatternNode, Prism::FindPatternNode], to_proc: [Prism::BlockArgumentNode],
-      to_s: [Prism::InterpolatedStringNode, Prism::InterpolatedSymbolNode], to_sym: [Prism::InterpolatedSymbolNode],
+      to_a: [Ruby::Prism::ArrayNode, Ruby::Prism::SplatNode], to_ary: [Ruby::Prism::MultiWriteNode, Ruby::Prism::MultiTargetNode],
+      to_hash: [Ruby::Prism::KeywordHashNode, Ruby::Prism::AssocSplatNode, Ruby::Prism::HashNode],
+      hash: [Ruby::Prism::KeywordHashNode, Ruby::Prism::HashNode], deconstruct_keys: [Ruby::Prism::HashPatternNode],
+      deconstruct: [Ruby::Prism::ArrayPatternNode, Ruby::Prism::FindPatternNode], to_proc: [Ruby::Prism::BlockArgumentNode],
+      to_s: [Ruby::Prism::InterpolatedStringNode, Ruby::Prism::InterpolatedSymbolNode], to_sym: [Ruby::Prism::InterpolatedSymbolNode],
     }.freeze
 
     # [source, first line] of the code at `path`: the copy kept for eval / -e, else the file read back, which
@@ -66,13 +65,13 @@ module Koruby
       src, first_line = source_of(range.path, range.absolute_path)
       return nil unless src
       key = [range.start_line, range.start_column, range.end_line, range.end_column]
-      stack = [[Prism.parse(src, line: first_line).value, nil]]
+      stack = [[Ruby::Prism.parse(src, line: first_line).value, nil]]
       until stack.empty?
         n, parent = stack.pop
         l = n.location
         if [l.start_line, l.start_column, l.end_line, l.end_column] == key
-          return parent if n.is_a?(Prism::BlockNode) && parent.is_a?(Prism::CallNode)
-          return n if n.is_a?(Prism::DefNode) || n.is_a?(Prism::LambdaNode) || n.is_a?(Prism::ForNode)
+          return parent if n.is_a?(Ruby::Prism::BlockNode) && parent.is_a?(Ruby::Prism::CallNode)
+          return n if n.is_a?(Ruby::Prism::DefNode) || n.is_a?(Ruby::Prism::LambdaNode) || n.is_a?(Ruby::Prism::ForNode)
         end
         n.compact_child_nodes.each { |ch| stack << [ch, n] }
       end
@@ -81,7 +80,7 @@ module Koruby
 
     def self.find(loc, source = nil, first_line = 1)
       line = loc.lineno
-      result = source ? Prism.parse(source, line: first_line) : Prism.parse_file(loc.absolute_path)
+      result = source ? Ruby::Prism.parse(source, line: first_line) : Ruby::Prism.parse_file(loc.absolute_path)
       raise SyntaxError, result.errors.map(&:message).join("\n") unless result.success?
       root = result.value
       kind = scope_kind(loc.label)
@@ -102,16 +101,16 @@ module Koruby
       hint = name_hint(loc)
       # a method label with no def of that name here (nor a define_method block) is a C method: its position is
       # the call in its caller's code
-      if kind.include?(Prism::DefNode) && !cfunc_scope?(chain, loc.base_label)
+      if kind.include?(Ruby::Prism::DefNode) && !cfunc_scope?(chain, loc.base_label)
         caller = loc.instance_variable_get(:@__caller)
         kind = scope_kind(caller ? caller.label : '')
-        kind = [Prism::DefNode, Prism::BlockNode, Prism::LambdaNode, Prism::ProgramNode] if kind.include?(Prism::DefNode)
+        kind = [Ruby::Prism::DefNode, Ruby::Prism::BlockNode, Ruby::Prism::LambdaNode, Ruby::Prism::ProgramNode] if kind.include?(Ruby::Prism::DefNode)
         hint = loc.base_label.to_sym unless (exc = loc.instance_variable_get(:@__exc)) && exc.is_a?(NameError) && exc.name
       end
       # the innermost scope of the label's kind, the kinds tried in order (a method label: its def, else the
       # block a define_method made it from)
       scope = nil
-      if kind.include?(Prism::LambdaNode)                 # a block label: the innermost block or lambda
+      if kind.include?(Ruby::Prism::LambdaNode)                 # a block label: the innermost block or lambda
         scope = chain.reverse.find { |s| kind.any? { |k| s.is_a?(k) } }
       else
         kind.each { |k| break if (scope = chain.reverse.find { |s| s.is_a?(k) }) }
@@ -125,7 +124,7 @@ module Koruby
         until stack.empty?
           n = stack.pop
           next unless covers?(n, line)
-          vals = n.is_a?(Prism::WhenNode) ? n.conditions : n.is_a?(Prism::InNode) ? [n.pattern] : nil
+          vals = n.is_a?(Ruby::Prism::WhenNode) ? n.conditions : n.is_a?(Ruby::Prism::InNode) ? [n.pattern] : nil
           hit = vals&.find { |v| covers?(v, line) }
           return hit if hit
           stack.concat(n.compact_child_nodes) unless SCOPES.any? { |k| n.is_a?(k) }
@@ -141,7 +140,7 @@ module Koruby
           stack.concat(n.compact_child_nodes) unless SCOPES.any? { |k| n.is_a?(k) }
         end
         # `(a, b), c = x, 1`: the list is spread as it is, so the conversion is the nested target's
-        kinds = kinds.reverse if hint == :to_ary && all.any? { |n| n.is_a?(Prism::MultiWriteNode) && n.value.is_a?(Prism::ArrayNode) }
+        kinds = kinds.reverse if hint == :to_ary && all.any? { |n| n.is_a?(Ruby::Prism::MultiWriteNode) && n.value.is_a?(Ruby::Prism::ArrayNode) }
         kinds.each do |k|
           hit = all.select { |n| n.is_a?(k) }.min_by { |n| n.location.end_offset - n.location.start_offset }
           return hit if hit
@@ -155,12 +154,12 @@ module Koruby
         nested = SCOPES.any? { |k| n.is_a?(k) }
         # a nested class / module body is an operation of this scope (its superclass check, its reopen);
         # a nested block / method / lambda is not
-        cands << n if RAISERS.any? { |k| n.is_a?(k) } && !(nested && !n.is_a?(Prism::ClassNode) && !n.is_a?(Prism::ModuleNode) && !n.is_a?(Prism::SingletonClassNode))
+        cands << n if RAISERS.any? { |k| n.is_a?(k) } && !(nested && !n.is_a?(Ruby::Prism::ClassNode) && !n.is_a?(Ruby::Prism::ModuleNode) && !n.is_a?(Ruby::Prism::SingletonClassNode))
         stack.concat(n.compact_child_nodes) unless nested
       end
       # a constant raises only NameError, for its own name
       cands.reject! { |n| CONSTANTS.any? { |k| n.is_a?(k) } && node_name(n) != hint }
-      return scope unless scope.is_a?(Prism::ProgramNode) || !cands.empty?
+      return scope unless scope.is_a?(Ruby::Prism::ProgramNode) || !cands.empty?
       # the name that failed: the exception's (the raising position), else the method the frame called
       if hint
         named = cands.select { |n| node_name(n) == hint }
@@ -174,9 +173,9 @@ module Koruby
     # the method / constant a node names: an assignment target's own name, an index target's []=
     def self.node_name(n)
       case n
-      when Prism::IndexTargetNode, Prism::IndexOperatorWriteNode, Prism::IndexOrWriteNode, Prism::IndexAndWriteNode then :[]=
-      when Prism::ConstantPathOperatorWriteNode, Prism::ConstantPathOrWriteNode, Prism::ConstantPathAndWriteNode,
-           Prism::ConstantPathWriteNode
+      when Ruby::Prism::IndexTargetNode, Ruby::Prism::IndexOperatorWriteNode, Ruby::Prism::IndexOrWriteNode, Ruby::Prism::IndexAndWriteNode then :[]=
+      when Ruby::Prism::ConstantPathOperatorWriteNode, Ruby::Prism::ConstantPathOrWriteNode, Ruby::Prism::ConstantPathAndWriteNode,
+           Ruby::Prism::ConstantPathWriteNode
         n.target.name
       else n.respond_to?(:name) ? n.name : nil
       end
@@ -187,15 +186,15 @@ module Koruby
     def self.cfunc_scope?(chain, name)
       return true if name.nil?
       sym = name.to_sym
-      chain.any? { |s| s.is_a?(Prism::DefNode) && s.name == sym } ||
-        chain.each_cons(2).any? { |o, s| s.is_a?(Prism::BlockNode) && dm_block?(o, s) }
+      chain.any? { |s| s.is_a?(Ruby::Prism::DefNode) && s.name == sym } ||
+        chain.each_cons(2).any? { |o, s| s.is_a?(Ruby::Prism::BlockNode) && dm_block?(o, s) }
     end
 
     def self.dm_block?(outer, blk)
       stack = [outer]
       until stack.empty?
         n = stack.pop
-        return %i[define_method define_singleton_method].include?(n.name) if n.is_a?(Prism::CallNode) && n.block.equal?(blk)
+        return %i[define_method define_singleton_method].include?(n.name) if n.is_a?(Ruby::Prism::CallNode) && n.block.equal?(blk)
         stack.concat(n.compact_child_nodes)
       end
       false
@@ -221,12 +220,12 @@ module Koruby
 
     def self.scope_kind(label)
       case label.to_s
-      when /\Ablock /                then [Prism::BlockNode, Prism::LambdaNode]
-      when /\A<top/, /\A<main>/, ''  then [Prism::ProgramNode]
-      when /\A<class:/               then [Prism::ClassNode]
-      when /\A<module:/              then [Prism::ModuleNode]
-      when /\Asingleton class/       then [Prism::SingletonClassNode]
-      else                                [Prism::DefNode, Prism::BlockNode]   # define_method bodies are blocks
+      when /\Ablock /                then [Ruby::Prism::BlockNode, Ruby::Prism::LambdaNode]
+      when /\A<top/, /\A<main>/, ''  then [Ruby::Prism::ProgramNode]
+      when /\A<class:/               then [Ruby::Prism::ClassNode]
+      when /\A<module:/              then [Ruby::Prism::ModuleNode]
+      when /\Asingleton class/       then [Ruby::Prism::SingletonClassNode]
+      else                                [Ruby::Prism::DefNode, Ruby::Prism::BlockNode]   # define_method bodies are blocks
       end
     end
   end

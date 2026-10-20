@@ -4,7 +4,7 @@
 # is tracked through a marker file so `make GC=foo` after `make GC=bar`
 # relinks even when no source changed.
 
-all: koruby_precise koruby_regex.so
+all: koruby_precise koruby_regex.so ruby_prism/.done
 
 # root/: CRuby's stdlib + rubygems + the bundled gems, so koruby alone requires what
 # CRuby would (tools/make_root.sh; needs a CRuby of the same version, CRUBY=).
@@ -116,6 +116,9 @@ BUILTINS_INCLUDED = $(wildcard builtins/*.c) $(wildcard builtins/*.h)
 PRISM_LIB := ./prism/build/libprism.a
 $(PRISM_LIB):
 	cd prism && ruby templates/template.rb && $(MAKE) static
+# Ruby::Prism (CRuby's lib/ruby/prism*): prism/lib under the Ruby::Prism namespace
+ruby_prism/.done: $(PRISM_LIB) tools/gen_ruby_prism.rb lib/prism/prism.rb
+	ruby tools/gen_ruby_prism.rb . ruby_prism && touch $@
 
 KORUBY_DEPS = $(PRISM_LIB) .built_gc Makefile $(SRCS) korb_send.c context.h node.h korb_runtime.h $(BUILTINS_INCLUDED) $(NODE_GENFILES) \
               $(GC_COMMON_SRC) $(GC_SRC) $(PRECISE_GC_DIR)/gc.h $(PRECISE_GC_DIR)/gc_types.h \

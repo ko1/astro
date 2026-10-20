@@ -263,9 +263,10 @@ void korb_define_argv(CTX *c, int n, char *const *args, const char *prog) {
     /* bundled pure-Ruby stdlib: `require 'delegate'` etc. resolve to koruby's
      * own lib/ regardless of CWD (compiled-in absolute src dir). */
     /* prism/lib は CRuby の default gem "prism" と同じ位置づけ: Prism の Ruby API
-     * 一式が載り、lib/ripper.rb がその Translation::Ripper を使う。 */
+     * 一式が載り、lib/ripper.rb がその Translation::Ripper を使う。ruby_prism/ は同じものを
+     * Ruby::Prism にした版（CRuby の lib/ruby/prism*、tools/gen_ruby_prism.rb が作る）。 */
     {
-        static const char *const dirs[] = { KORUBY_SRC_DIR "/lib", KORUBY_SRC_DIR "/prism/lib" };
+        static const char *const dirs[] = { KORUBY_SRC_DIR "/lib", KORUBY_SRC_DIR "/prism/lib", KORUBY_SRC_DIR "/ruby_prism" };
         for (uint32_t i = 0; i < sizeof dirs / sizeof dirs[0]; i++) {
             slots[2] = korb_str_new(c, slots + 2, dirs[i], (uint32_t)strlen(dirs[i])).value;
             korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[1]), slots[2]);
