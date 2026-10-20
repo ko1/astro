@@ -4030,18 +4030,36 @@ static RESULT korb_raise_struct_member(CTX *c, korb_value *slots, korb_value rec
     }
     return r;
 }
+/* rb_struct_pos for a key that is not a name: NUM2LONG (a Bignum past long is a RangeError; #to_int), then the
+ * IndexError for a position outside the members. */
+static RESULT korb_struct_pos(CTX *c, korb_value *slots, korb_ref self, korb_value k, korb_sword_t *out) {
+    korb_sword_t orig;
+    if (KORB_FLOAT_P(k)) orig = (korb_sword_t)korb_float_val(k);
+    else if (!korb_to_index(k, &orig)) {
+        if (!KORB_INTEGER_P(k)) {
+            const korb_value ok = k;
+            const RESULT cr = korb_coerce_to_int(c, slots, &k);
+            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+            if (cr.value == KORB_FALSE) return korb_raise_no_int(c, slots, ok);
+        }
+        if (!korb_to_index(k, &orig)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+    }
+    const uint32_t len = VAL2ARY(STRUCT_MEMBERS(self))->len;   /* after #to_int */
+    korb_sword_t i = orig; if (i < 0) i += len;
+    if (UNLIKELY(i < 0 || i >= (korb_sword_t)len))
+        return korb_raise(c, slots, KORB_E_INDEX, 0, orig < 0 ? "offset %ld too small for struct(size:%u)" : "offset %ld too large for struct(size:%u)", (long)orig, len);
+    *out = i;
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_m_struct_aref(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    const korb_value mems = STRUCT_MEMBERS(self);
-    const KorbArray *mem = VAL2ARY(mems);
     korb_value k = KORB_SLICE_GET(a, 0);
-    if (FIXNUM_P(k) || KORB_FLOAT_P(k)) {                /* integer/Float(truncated) position */
-        const korb_sword_t orig = FIXNUM_P(k) ? FIX2LONG(k) : (korb_sword_t)korb_float_val(k);
-        korb_sword_t i = orig; if (i < 0) i += mem->len;
-        if (UNLIKELY(i < 0 || (uint32_t)i >= mem->len)) return korb_raise(c, slots, KORB_E_INDEX, 0, orig < 0 ? "offset %ld too small for struct(size:%u)" : "offset %ld too large for struct(size:%u)", (long)orig, mem->len);
+    if (!SYMBOL_P(k) && !KORB_STRING_P(k)) {             /* a position (Float truncates, #to_int) */
+        korb_sword_t i;
+        CHECK(korb_struct_pos(c, slots, self, k, &i));
+        const KorbArray *const mem = VAL2ARY(STRUCT_MEMBERS(self));
         return RESULT_OK(korb_ivar_get(c, KORB_REF_GET(self), korb_member_ivar_sym(c->vm, korb_ary_ptr(mem)[i])));
     }
-    if (UNLIKELY(!SYMBOL_P(k) && !KORB_STRING_P(k)))      /* not Integer/Float/Symbol/String → no implicit Integer conversion */
-        return korb_raise_no_int(c, slots, k);
+    const KorbArray *mem = VAL2ARY(STRUCT_MEMBERS(self));
     uint32_t sym = SYMBOL_P(k) ? SYM2ID(k) : korb_intern_enc(c->vm, korb_str_ptr(VAL2STR(k)), VAL2STR(k)->len, KORB_STR_ENC(k));
     for (uint32_t i = 0; i < mem->len; i++)
         if (SYM2ID(korb_ary_ptr(mem)[i]) == sym) return RESULT_OK(korb_ivar_get(c, KORB_REF_GET(self), korb_member_ivar_sym(c->vm, korb_ary_ptr(mem)[i])));
@@ -4077,21 +4095,16 @@ static RESULT korb_m_struct_dig(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_struct_aset(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));     /* []= on a frozen struct → FrozenError */
     const KorbArray *mem = VAL2ARY(STRUCT_MEMBERS(self));
-    korb_value k = KORB_SLICE_GET(a, 0), v = KORB_SLICE_GET(a, 1);
+    korb_value k = KORB_SLICE_GET(a, 0);
     korb_sword_t idx = -1;
-    if (FIXNUM_P(k) || KORB_FLOAT_P(k)) {                 /* integer position → IndexError when out of range */
-        korb_sword_t i = FIXNUM_P(k) ? FIX2LONG(k) : (korb_sword_t)korb_float_val(k);
-        const korb_sword_t orig = i; if (i < 0) i += mem->len;
-        if (UNLIKELY(i < 0 || (uint32_t)i >= mem->len)) return korb_raise(c, slots, KORB_E_INDEX, 0, "offset %ld too large for struct(size:%u)", (long)orig, mem->len);
-        idx = i;
-    } else if (SYMBOL_P(k) || KORB_STRING_P(k)) {         /* member name → NameError when unknown */
+    if (SYMBOL_P(k) || KORB_STRING_P(k)) {                /* member name → NameError when unknown */
         const uint32_t sym = SYMBOL_P(k) ? SYM2ID(k) : korb_intern_enc(c->vm, korb_str_ptr(VAL2STR(k)), VAL2STR(k)->len, KORB_STR_ENC(k));
+        mem = VAL2ARY(STRUCT_MEMBERS(self));             /* after intern */
         for (uint32_t i = 0; i < mem->len; i++) if (SYM2ID(korb_ary_ptr(mem)[i]) == sym) { idx = i; break; }
         if (UNLIKELY(idx < 0)) return korb_raise_struct_member(c, slots, KORB_REF_GET(self), sym, k);
-    } else {                                              /* neither Integer/Float nor a name → no implicit Integer conversion */
-        return korb_raise_no_int(c, slots, k);
-    }
-    slots[0] = v;
+    } else CHECK(korb_struct_pos(c, slots, self, k, &idx));   /* a position */
+    mem = VAL2ARY(STRUCT_MEMBERS(self));
+    slots[0] = KORB_SLICE_GET(a, 1);
     CHECK(korb_ivar_set(c, slots + 1, self, korb_member_ivar_sym(c->vm, korb_ary_ptr(mem)[idx]), slots[0]));
     return RESULT_OK(slots[0]);
 }
@@ -6883,6 +6896,9 @@ korb_check_basic_op_redef(CTX *c, korb_value klass, uint32_t mid)
     if (!vm->exc_backtrace_redefined && vm->boot_done && mid == korb_intern_lit(vm, "backtrace", 9) && KORB_CLASS_P(klass) &&
         korb_class_has_ancestor(klass, korb_builtin_class_obj(vm, KORB_C_EXCEPTION)))
         vm->exc_backtrace_redefined = true;
+    if (!vm->str_freeze_redefined && vm->boot_done && klass == korb_builtin_class_obj(vm, KORB_C_STRING) &&
+        mid == korb_intern_lit(vm, "freeze", 6))
+        vm->str_freeze_redefined = true;
     if (!vm->num_to_f_redefined && vm->boot_done && mid == korb_intern_lit(vm, "to_f", 4) &&
         (klass == korb_builtin_class_obj(vm, KORB_C_INTEGER) || klass == korb_builtin_class_obj(vm, KORB_C_RATIONAL)))
         vm->num_to_f_redefined = true;

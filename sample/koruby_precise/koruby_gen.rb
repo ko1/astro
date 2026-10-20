@@ -809,6 +809,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       BYTES_LEN = {
         %w[node_str bytes]        => 'len',
         %w[node_str_frozen bytes] => 'len',
+        %w[node_str_freeze_lit bytes] => 'len',
         %w[node_str_enc bytes]    => 'len',
         %w[node_bignum digits]    => 'len',
         %w[node_regexp bytes]     => 'len',

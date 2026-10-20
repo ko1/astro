@@ -2451,9 +2451,8 @@ class Dir
 
   def scan(&blk)
     dir = path
-    pairs = children.map { |n| [n, Dir.__entry_type(dir, n)] }
-    return pairs unless blk
-    pairs.each { |n, t| blk.call(n, t) }
+    return children.map { |n| [n, Dir.__entry_type(dir, n)] } unless blk
+    __each_raw { |n| blk.call(n, Dir.__entry_type(dir, n)) unless n == "." || n == ".." }   # a close in the block: IOError
     nil
   end
 
@@ -2533,7 +2532,7 @@ class Dir
 
   def each_child(&blk)
     return to_enum(:each_child) unless blk
-    children.each(&blk)
+    __each_raw { |n| blk.call(n) unless n == "." || n == ".." }   # a close in the block: IOError
     self
   end
 

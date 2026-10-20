@@ -1378,8 +1378,9 @@ struct korb_vm {
      * from basic_op_redefined so it costs one cold branch, not the arithmetic
      * fast paths. */
     bool value_eq_redefined;
-    bool num_to_f_redefined;
-    bool exc_backtrace_redefined;   /* some Exception class reopened #backtrace: raise sends it (rb_get_backtrace) */     /* Integer#to_f / Rational#to_f reopened: Math sends it (rb_to_float's basic_to_f_p) */
+    bool num_to_f_redefined;        /* Integer#to_f / Rational#to_f reopened: Math sends it (rb_to_float's basic_to_f_p) */
+    bool exc_backtrace_redefined;   /* some Exception class reopened #backtrace: raise sends it (rb_get_backtrace) */
+    bool str_freeze_redefined;      /* String#freeze reopened: "lit".freeze sends it (opt_str_freeze) */
     /* every source parsed, newest last (korb_note_source): Location#source_range */
     struct korb_srcrec { uint32_t fsym; uint8_t kind; int32_t first_line; uint64_t digest; char *src; uint32_t len; } *srcrecs;
     uint32_t srcrec_cnt, srcrec_cap;

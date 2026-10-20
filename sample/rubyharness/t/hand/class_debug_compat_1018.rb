@@ -1,13 +1,8 @@
-# Class.allocate is a class with nothing above it: no instances, no subclasses, no superclass (TypeError).
+# Class.allocate is a TypeError (Ruby 4.1: no uninitialized classes); Class#allocate still allocates others.
 # A constant name with a NUL keeps it in the NameError message.  $DEBUG reports every raise on $stderr.
 def t(tag); r = yield; puts "#{tag}: #{r.inspect}"; rescue Exception => e; puts "#{tag}: #{e.class}: #{e.message.inspect}"; end
-c = Class.allocate
-t(:alloc_class) { c.class }
-t(:alloc_new) { c.new }
-t(:alloc_new_arg) { c.new(1) }
-t(:alloc_super) { c.superclass }
-t(:alloc_inherit) { Class.new(c) }
-t(:alloc_alloc) { c.allocate }
+t(:alloc_class) { Class.allocate }
+t(:alloc_bind) { Class.instance_method(:allocate).bind_call(Class) }
 t(:rational_alloc) { Class.instance_method(:allocate).bind_call(Rational).class }
 t(:const_nul_get) { Object.const_get("String\0") }
 t(:const_nul_defined) { Object.const_defined?("String\0") }

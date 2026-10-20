@@ -3182,7 +3182,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         const char *const sbytes = kp_strdup_pm(&sn->unescaped, &slen);
         const uint8_t senc = kp_forced_enc(sn->base.flags, tc->src_enc);
         return (senc != KORB_ENC_UTF8) ? ALLOC_node_str_enc(sbytes, slen, senc, 2u)
-                                       : ALLOC_node_str_frozen(sbytes, slen);
+                                       : ALLOC_node_str_freeze_lit(sbytes, slen, line);
     }
 
     /* `recv.attr = v` is an assignment: it yields v, not whatever the setter
@@ -4189,6 +4189,7 @@ transduce_class(struct kp_ctx *tc, const pm_class_node_t *cn)
      * `Module.new { instance_eval(parser_src) }`) */
     if (kp_enclosing_body_anon(tc)) tc->frame->anon_class_body = true;   /* `class << obj; class X`: X's name is per run */
     if (tc->in_eval && (tc->seed_class_name == 0 || tc->seed_cref_is_caller)) tc->frame->anon_class_body = true;
+    if (dyn_base != NULL) tc->frame->anon_class_body = true;   /* `class m::X`: which X is per run */
     const uint32_t blabel = tc->frame->body_label = kp_body_label(tc, 'c', name_sym);   /* backtrace label; blocks inside read it */
     NODE *body;
     if (cn->body == NULL)
@@ -4690,6 +4691,7 @@ transduce_module(struct kp_ctx *tc, const pm_module_node_t *mn)
     tc->frame->class_name_sym = nest_sym;       /* for Module.nesting (the whole path for `class A::B`) */
     if (kp_enclosing_body_anon(tc)) tc->frame->anon_class_body = true;   /* `class << obj; class X`: X's name is per run */
     if (tc->in_eval && (tc->seed_class_name == 0 || tc->seed_cref_is_caller)) tc->frame->anon_class_body = true;   /* see the class body */
+    if (dyn_base != NULL) tc->frame->anon_class_body = true;   /* `module m::X`: which X is per run */
     const uint32_t blabel = tc->frame->body_label = kp_body_label(tc, 'm', name_sym);
     NODE *body;
     if (mn->body == NULL)

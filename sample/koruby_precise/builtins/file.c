@@ -2399,6 +2399,7 @@ static RESULT korb_m_dir_each(CTX *c, korb_value *slots, korb_ref self, korb_sli
         slots[1] = korb_ary_ptr(VAL2ARY(slots[0]))[i];           /* re-read: yield may GC */
         RESULT r = korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, captured_self);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        KORB_DIR_CHECK_OPEN(c, slots + 2, self);              /* the next readdir of a Dir the block closed */
     }
     /* the walk consumed the directory: #read afterwards is at EOF (CRuby) */
     CHECK(korb_ivar_set(c, slots + 1, self, ID2SYM(korb_dir_pos_id(c)), LONG2FIX(n)));
@@ -2554,10 +2555,18 @@ static size_t korb_glob_sep(char *rel, size_t rlen, const uint8_t *slashed, int 
     return rlen;
 }
 
+/* `***`: the directories on the current walk (CRuby's glob_directory), so a symlink back to one is not entered */
+struct korb_glob_anc { dev_t dev; ino_t ino; const struct korb_glob_anc *parent; };
+static bool korb_glob_anc_seen(const struct korb_glob_anc *a, const struct stat *const st) {
+    for (; a; a = a->parent) if (a->dev == st->st_dev && a->ino == st->st_ino) return true;
+    return false;
+}
+static bool korb_glob_rec_p(const char *const seg) { return !strcmp(seg, "**") || !strcmp(seg, "***"); }
+
 static RESULT
 korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
                char *const *segs, const uint8_t *slashed, int nseg, int si, bool dir_only,
-               bool at_base, bool via_star2)
+               bool at_base, bool via_star2, const struct korb_glob_anc *anc)
 {
     if (si == nseg) {                                  /* pattern exhausted → a hit */
         if (dir_only && !korb_glob_isdir(g, rel)) return RESULT_OK(KORB_NIL);
@@ -2566,9 +2575,18 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
     const char *const seg = segs[si];
     /* a double star recurses only when a '/' follows it; a trailing one is just a
      * star, and ".**" is a plain pattern (CRuby's ".**" + slash yields only "./") */
-    const bool rec = slashed[si] && !strcmp(seg, "**");
+    const bool rec = slashed[si] && korb_glob_rec_p(seg);
+    const bool follow = rec && seg[2] == '*';           /* `***`: into directory symlinks too */
     bool after_star2 = via_star2;                       /* anywhere behind a `**`, CRuby lists */
-    for (int j = 0; j < si && !after_star2; j++) after_star2 = slashed[j] && !strcmp(segs[j], "**");
+    for (int j = 0; j < si && !after_star2; j++) after_star2 = slashed[j] && korb_glob_rec_p(segs[j]);
+    struct korb_glob_anc here;
+    if (follow || anc != NULL) {                        /* this level joins the walk's ancestors */
+        char dp[PATH_MAX]; korb_glob_fspath(g, rel, dp, sizeof dp);
+        struct stat dst;
+        if (stat(dp, &dst) != 0 || !S_ISDIR(dst.st_mode)) return RESULT_OK(KORB_NIL);
+        here.dev = dst.st_dev; here.ino = dst.st_ino; here.parent = anc;
+        anc = &here;
+    }
     if (!rec && !after_star2 && strpbrk(seg, "*?[\\") == NULL) {
         /* a segment without magic is looked up, not listed (CRuby's plain segment, casefold or not):
          * a directory that can be searched but not read still leads on (mode 0300) */
@@ -2581,13 +2599,15 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
         struct stat lst;
         RESULT lr = RESULT_OK(KORB_NIL);
         if (lstat(lp, &lst) == 0 && (si + 1 == nseg || korb_glob_isdir(g, rel)))
-            lr = korb_glob_walk(g, slots, rel, rlen, segs, slashed, nseg, si + 1, dir_only, at_base, false);
+            lr = korb_glob_walk(g, slots, rel, rlen, segs, slashed, nseg, si + 1, dir_only, at_base, false, anc);
         rlen = save; rel[rlen] = '\0';
         return lr;
     }
     char fp[PATH_MAX]; korb_glob_fspath(g, rel, fp, sizeof fp);
     struct dirent **ents = NULL;
     const int nent = scandir(fp, &ents, korb_glob_dsel, alphasort);     /* sorted, as CRuby lists */
+    if (nent < 0 && (errno == EMFILE || errno == ENFILE))               /* out of descriptors: CRuby raises, not skips */
+        return korb_raise_errno(g->c, slots, errno, NULL, "");
     if (nent < 0 && errno == EACCES &&                                   /* CRuby's sys_warning, $VERBOSE only */
         korb_const_get(g->c->vm, korb_intern_lit(g->c->vm, "$VERBOSE", 8)) == KORB_TRUE)
         korb_warn(g->c, slots, "%s: Permission denied", fp[0] == '/' && fp[1] == '/' ? fp + 1 : fp);
@@ -2599,7 +2619,7 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
          * so this level's matches are held back and handed out entry by entry. */
         const uint32_t z0 = VAL2ARY(KORB_REF_GET(g->arr))->len;
         if (si + 1 < nseg || g->has_base || rel[0] != '\0')
-            r = korb_glob_walk(g, slots + 1, rel, rlen, segs, slashed, nseg, si + 1, dir_only, at_base, true);
+            r = korb_glob_walk(g, slots + 1, rel, rlen, segs, slashed, nseg, si + 1, dir_only, at_base, true, anc);
         slots[0] = KORB_NIL;
         uint32_t zj = 0, zn = 0;
         if (r.state == KORB_NORMAL && VAL2ARY(KORB_REF_GET(g->arr))->len > z0 && nent > 0) {
@@ -2622,7 +2642,14 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
             if (rlen + nl + 2 >= PATH_MAX) continue;
             char sub[PATH_MAX]; struct stat lst;
             snprintf(sub, sizeof sub, "%s/%s", fp, nm);
-            if (lstat(sub, &lst) != 0 || !S_ISDIR(lst.st_mode)) continue;   /* lstat: never follow symlinks */
+            if (lstat(sub, &lst) != 0) continue;
+            bool cycle = false;
+            if (!S_ISDIR(lst.st_mode)) {                   /* `**` never follows a symlink; `***` one to a directory */
+                struct stat tst;
+                if (!follow || !S_ISLNK(lst.st_mode) || stat(sub, &tst) != 0 || !S_ISDIR(tst.st_mode)) continue;
+                cycle = korb_glob_anc_seen(anc, &tst);
+                if (cycle && !(dir_only && si + 1 == nseg)) continue;   /* a link to an ancestor: matched as a directory, not entered */
+            }
             const size_t save = rlen;
             /* the pattern's separator run applies once, entering `**`; the levels
              * `**` then walks are plain single slashes */
@@ -2630,7 +2657,8 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
             memcpy(rel + rlen, nm, nl); rlen += nl; rel[rlen] = '\0';
             /* CRuby lists "." only for the level the pattern names, never for a
              * directory `**` walked into */
-            r = korb_glob_walk(g, slots + 1, rel, rlen, segs, slashed, nseg, si, dir_only, false, true);   /* still `**` */
+            r = cycle ? korb_glob_walk(g, slots + 1, rel, rlen, segs, slashed, nseg, si + 1, dir_only, false, true, anc)
+                      : korb_glob_walk(g, slots + 1, rel, rlen, segs, slashed, nseg, si, dir_only, false, true, anc);   /* still `**` */
             rlen = save; rel[rlen] = '\0';
         }
         while (r.state == KORB_NORMAL && zj < zn)          /* matches the entries did not account for */
@@ -2652,7 +2680,7 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
             rlen = korb_glob_sep(rel, rlen, slashed, si);
             memcpy(rel + rlen, nm, nl); rlen += nl; rel[rlen] = '\0';
             if (si + 1 == nseg || korb_glob_isdir(g, rel))                  /* only a dir can carry more */
-                r = korb_glob_walk(g, slots, rel, rlen, segs, slashed, nseg, si + 1, dir_only, at_base, false);
+                r = korb_glob_walk(g, slots, rel, rlen, segs, slashed, nseg, si + 1, dir_only, at_base, false, anc);
             rlen = save; rel[rlen] = '\0';
         }
     }
@@ -2704,9 +2732,21 @@ static RESULT korb_glob_one(struct korb_glob *g, korb_value *slots, const char *
         q = sl + 1;
         while (*q == '/') q++;
     }
+    {   /* adjacent recursive segments are one (CRuby's glob_make_pattern); any `***` among them follows symlinks */
+        int w = 0;
+        for (int r = 0; r < nseg; r++) {
+            if (w > 0 && slashed[w - 1] && slashed[r] && korb_glob_rec_p(segs[w - 1]) && korb_glob_rec_p(segs[r])) {
+                if (segs[r][2] == '*') segs[w - 1] = (char *)"***";
+                slashed[w - 1] = 1;
+                continue;
+            }
+            segs[w] = segs[r]; slashed[w] = slashed[r]; w++;
+        }
+        nseg = w;
+    }
     if (nseg == 0) return RESULT_OK(KORB_NIL);
     char rel[PATH_MAX]; rel[0] = '\0';
-    RESULT r = korb_glob_walk(&gl, slots, rel, 0, segs, slashed, nseg, 0, dir_only, true, false);
+    RESULT r = korb_glob_walk(&gl, slots, rel, 0, segs, slashed, nseg, 0, dir_only, true, false, NULL);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     if (absolute) {                                    /* re-prefix the '/' the walk dropped */
         const uint32_t n = VAL2ARY(KORB_REF_GET(g->arr))->len;

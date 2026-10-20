@@ -5,7 +5,7 @@ module Enumerable
   # stays as-is.  Collection/search use the gathered element; methods that call a
   # user block forward the raw values so block arity destructures them.  For a
   # single-value each, `a.size == 1` so behaviour is unchanged.
-  def __each_el; each { |*a| yield(a.size <= 1 ? a[0] : a) }; end
+  def __each_el; each { |*a| yield(a.size <= 1 ? a[0] : a); nil }; end   # nil: a kept block answers nil (a C block function)
   # rb_yield_force_blockarg: a lambda taking more than one positional gets the values of a multi-value yield spread
   # (`each_with_index.find(&->(x, i) { })`); a single yielded Array stays whole.  `w` is the yield's values.
   def __fb_spread?(blk) = blk.lambda? && ((ar = blk.arity) > 1 || ar < -1)
@@ -47,7 +47,7 @@ module Enumerable
   def to_a(*args, **kw)
     r = []
     unless kw.empty?                                     # each(foo:) — the keywords go to #each too
-      each(*args, **kw) { |*a| r << (a.size <= 1 ? a[0] : a) }
+      each(*args, **kw) { |*a| r << (a.size <= 1 ? a[0] : a); nil }
       return r
     end
     if args.empty?   # __each_el indirection: a literal block handed straight to a
@@ -55,7 +55,7 @@ module Enumerable
                      # to_enum-forwarded (CPROC) block — see todo.md
       __each_el { |e| r << e }
     else
-      each(*args) { |*a| r << (a.size <= 1 ? a[0] : a) }   # extra args go to #each (CRuby)
+      each(*args) { |*a| r << (a.size <= 1 ? a[0] : a); nil }   # extra args go to #each (CRuby)
     end
     r
   end
@@ -137,6 +137,7 @@ module Enumerable
       else
         s = s + x
       end
+      nil
     end
     fl ? f + comp : s
   end
@@ -182,10 +183,11 @@ module Enumerable
   def sort_by(&blk)
     return __to_enum_sized(:sort_by) unless blk
     if __fb_spread?(blk)                                 # keys from the spread values, then the elements in key order
-      xs = []; ks = []; each { |*w| xs << (w.size <= 1 ? w[0] : w); ks << __fbc(blk, w) }
-      return (0...xs.size).sort_by { |i| ks[i] }.map! { |i| xs[i] }
+      xs = []; ks = []; each { |*w| xs << (w.size <= 1 ? w[0] : w); ks << __fbc(blk, w); nil }
+      return (0...xs.size).to_a.sort_by! { |i| ks[i] }.map! { |i| xs[i] }
     end
-    a = []; __each_el { |x| a << x }; a.sort_by { |x| yield(x) }
+    a = []; ks = []; __each_el { |x| a << x; ks << yield(x) }   # keys while #each runs (sort_by_i): a kept block still calls it
+    (0...a.size).to_a.sort_by! { |i| ks[i] }.map! { |i| a[i] }
   end
   # all?/any?/none?/one? accept an optional pattern (uses pattern === x), else a block, else truthiness.
   def all?(*a, &blk); raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 0..1)" if a.size > 1; if a.size > 0; warn("given block not used", uplevel: 1) if blk; pt = a[0]; __each_el { |x| return false unless pt === x }; elsif blk; ok = true; each { |*ar| unless blk.call(*ar); ok = false; break; end }; return ok; else; __each_el { |x| return false unless x }; end; true; end

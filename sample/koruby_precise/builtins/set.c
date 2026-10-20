@@ -1471,13 +1471,8 @@ static RESULT korb_m_class_allocate(CTX *c, korb_value *slots, korb_ref self, ko
         return korb_obj_new(c, slots, KORB_REF_GET(self));
     if (UNLIKELY(KORB_CLASS_P(KORB_REF_GET(self)) && VAL2CLASS(KORB_REF_GET(self))->uninit))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "can't instantiate uninitialized class");
-    if (UNLIKELY(KORB_REF_GET(self) == korb_builtin_class_obj(c->vm, KORB_C_CLASS))) {   /* Class.allocate: a class with nothing above it */
-        slots[0] = UNWRAP(korb_class_new(c, slots, 0, KORB_NIL));
-        VAL2CLASS(slots[0])->uninit = 1;
-        VAL2CLASS(slots[0])->new_kind = 2;               /* .new takes the slow path, which raises */
-        VAL2CLASS(slots[0])->alloc_plain = 2;
-        return RESULT_OK(slots[0]);
-    }
+    if (UNLIKELY(KORB_REF_GET(self) == korb_builtin_class_obj(c->vm, KORB_C_CLASS)))   /* Ruby 4.1: no uninitialized classes */
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "allocator undefined for Class");
     if (KORB_CLASS_P(KORB_REF_GET(self))) {             /* immediate classes have no allocator */
         if (UNLIKELY(VAL2CLASS(KORB_REF_GET(self))->is_singleton))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't create instance of singleton class");
