@@ -206,11 +206,12 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of Enumerator::ArithmeticSequence into Integer");
         korb_value bv, ev, sv; bool excl;
         korb_aseq_params(VAL2ASEQ(i0), &bv, &ev, &sv, &excl);
+        slots[0] = i0;
         if (UNLIKELY(!FIXNUM_P(sv))) return korb_raise_no_int(c, slots, sv);
         korb_sword_t s = FIX2LONG(sv);
         if (UNLIKELY(s == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
         if ((bv != KORB_NIL && !FIXNUM_P(bv)) || (ev != KORB_NIL && !FIXNUM_P(ev))) {   /* bounds via #to_int (NUM2LONG) */
-            slots[0] = i0; slots[1] = ev;
+            slots[1] = ev;
             korb_sword_t t;
             if (bv != KORB_NIL && !FIXNUM_P(bv)) { CHECK(korb_index_coerce(c, slots + 2, bv, &t)); bv = LONG2FIX(t); }
             if (slots[1] != KORB_NIL && !FIXNUM_P(slots[1])) { CHECK(korb_index_coerce(c, slots + 2, slots[1], &t)); slots[1] = LONG2FIX(t); }
@@ -242,7 +243,7 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (UNLIKELY(oor)) {
             if (!strict) return RESULT_OK(KORB_NIL);        /* |step| <= 1 → nil, not an error */
             char *ib = NULL; size_t isz = 0; FILE *im = open_memstream(&ib, &isz);
-            if (im) { korb_fprint_inspect(c, im, i0); fclose(im); }
+            if (im) { korb_fprint_inspect(c, im, slots[0]); fclose(im); }   /* parked above: the #to_int calls may have moved it */
             RESULT rr = korb_raise(c, slots, KORB_E_RANGE, 0, "%s out of range", ib ? ib : "");
             free(ib);
             return rr;

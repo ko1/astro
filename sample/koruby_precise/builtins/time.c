@@ -680,7 +680,6 @@ static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, ko
             slots[1] = cv;
             const RESULT rr = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_r", 4), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
-            cls = slots[0];
             const bool num = korb_responds_to(c, slots[1], korb_intern_lit(c->vm, "to_int", 6));
             if (num && FIXNUM_P(rr.value)) { comp[5] = FIX2LONG(rr.value); continue; }
             if (!num || !KORB_RATIONAL_P(rr.value))
@@ -709,8 +708,8 @@ static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, ko
                 slots[1] = cv;
                 RESULT r = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-                if (FIXNUM_P(r.value)) { comp[i] = FIX2LONG(r.value); cls = slots[0]; continue; }
-                if (KORB_FLOAT_P(r.value)) { comp[i] = (korb_sword_t)korb_float_val(r.value); cls = slots[0]; continue; }
+                if (FIXNUM_P(r.value)) { comp[i] = FIX2LONG(r.value); continue; }
+                if (KORB_FLOAT_P(r.value)) { comp[i] = (korb_sword_t)korb_float_val(r.value); continue; }
                 if (i > 0 && KORB_BIGNUM_P(r.value)) return korb_raise(c, slots + 1, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
                 cv = slots[1];                               /* re-read: the send can move it */
             }
@@ -718,14 +717,12 @@ static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, ko
                 slots[1] = cv;
                 RESULT r = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-                cls = slots[0];
                 if (KORB_STRING_P(r.value)) cv = r.value;
                 else return korb_raise_no_int(c, slots + 1, KORB_SLICE_GET(a, cstyle ? cidx[i] : (uint32_t)i));
             } else return korb_raise_no_int(c, slots + 1, cv);
         }
         if (KORB_STRING_P(cv)) {                             /* String component → parse (month accepts names) */
             CHECK(korb_time_str_comp(c, slots + 1, cv, i == 1, &comp[i]));
-            cls = slots[0];
         }
     }
     if (defs >= 7 && !cstyle) {                              /* Time.utc/local 7th arg = microseconds */
@@ -741,7 +738,6 @@ static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, ko
         if (korb_exact_ns(uv, 1000, &tt, &xn, &xd) && tt >= 0 && tt < 1000000000) { exact_ns = (long)tt; srn = xn; srd = xd; }
         else { exact_ns = -1; srn = 0; srd = 1; }
     }
-    cls = slots[0];                                          /* re-read after any GC move */
     /* CRuby raises ArgumentError for out-of-range components (no mktime rollover). */
     CHECK(korb_time_validate(c, slots, comp));
     tm.tm_year = (int)comp[0] - 1900; tm.tm_mon = (int)comp[1] - 1; tm.tm_mday = (int)comp[2];
@@ -769,7 +765,7 @@ static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, ko
     /* exact nsec from the small fractional part (accurate), not the large epoch. */
     long nsec = exact_ns >= 0 ? exact_ns : (long)(subsec * 1e9 + 0.5);
     if (nsec < 0) nsec = 0; else if (nsec > 999999999) nsec = 999999999;
-    slots[1] = UNWRAP(korb_time_make_ns(c, slots + 1, cls, (double)e, nsec, utc));
+    slots[1] = UNWRAP(korb_time_make_ns(c, slots + 1, slots[0], (double)e, nsec, utc));   /* the class, re-read: validate may GC */
     CHECK(korb_time_set_subns(c, slots + 2, KORB_REF_AT(&slots[1]), srn, srd));
     return RESULT_OK(slots[1]);
 }

@@ -13609,12 +13609,13 @@ static void korb_report_uncaught_detailed_x(CTX *c, korb_value *slots, korb_valu
             korb_report_uncaught_fp(c, ms, slots[0], synth_main, dm);
             fclose(ms);
             const korb_value msg = KORB_EXC_P(slots[0]) ? VAL2EXC(slots[0])->msg : KORB_NIL;
+            const bool menc_ok = KORB_STRING_P(msg) && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(msg));
+            const uint32_t menc = menc_ok ? (uint32_t)KORB_STR_ENC(msg) : 0;   /* read before the alloc moves msg */
             const RESULT sr = korb_str_new(c, slots + 2, buf ? buf : "", (uint32_t)sz);
             free(buf);
             if (sr.state == KORB_NORMAL) {
                 slots[2] = sr.value;                     /* in the message's encoding, so the stream transcodes it */
-                if (KORB_STRING_P(msg) && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(msg)))
-                    KORB_STR_ENC_SET(slots[2], KORB_STR_ENC(msg));
+                if (menc_ok) KORB_STR_ENC_SET(slots[2], menc);
                 const korb_value str = slots[2];
                 slots[2] = slots[1]; slots[3] = str;
                 (void)korb_send(c, slots + 4, korb_intern_lit(c->vm, "write", 5), 0, 1);
