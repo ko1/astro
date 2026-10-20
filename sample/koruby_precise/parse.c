@@ -348,6 +348,7 @@ static NODE *kp_sdi_tag(struct kp_ctx *tc, NODE *call, uint32_t mid, uint32_t ar
     call->head.flags.sd_inl = korb_sdi_kind(tc->c->vm, mid, argc);
     return call;
 }
+static bool kp_internal_source(const char *const fname);   /* fwd (below) */
 static NODE *kp_send0(struct kp_ctx *tc, uint32_t mid, uint32_t line, NODE *recv) {
     NODE **argv = malloc(sizeof(NODE *)); if (!argv) abort();
     argv[0] = recv;
@@ -6688,7 +6689,8 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             const uint32_t gn = kp_intern_cid(tc, ((const pm_global_variable_read_node_t *)v)->name);
             if (gn == korb_intern(tc->c->vm, "$~", 2) ||        /* always-defined specials */
                 gn == korb_intern(tc->c->vm, "$!", 2) ||
-                gn == korb_intern(tc->c->vm, "$@", 2))
+                gn == korb_intern(tc->c->vm, "$@", 2) ||
+                gn == korb_intern(tc->c->vm, "$FILENAME", 9))   /* virtual: ARGF.filename */
                 return ALLOC_node_defined(12, 200, 0, INT32_MIN);
             return ALLOC_node_defined(3, gn, 0, INT32_MIN);
         }
@@ -7019,6 +7021,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         if (gn == korb_intern(tc->c->vm, "$+", 2)) { kp_note_backref(tc); return ALLOC_node_backref(3); }
         if (gn == korb_intern(tc->c->vm, "$=", 2))                /* removed: warns, always false */
             return ALLOC_node_dollar_eq(0, ALLOC_node_lit(KORB_FALSE));
+        if (gn == korb_intern(tc->c->vm, "$FILENAME", 9))         /* virtual: ARGF.filename (opens the first file) */
+            return kp_send0(tc, korb_intern(tc->c->vm, "filename", 8), kp_line(tc, node),
+                            KP_CONST(tc, korb_intern(tc->c->vm, "ARGF", 4), 0, INT32_MIN, INT32_MIN, 0));
         if (gn == korb_intern(tc->c->vm, "$-W", 3)) {             /* 0 / 1 / 2 from $VERBOSE (CRuby's opt_W_getter) */
             return ALLOC_node_gvar_coerce(3, KP_CONST(tc, korb_intern(tc->c->vm, "$VERBOSE", 8), 0, INT32_MIN, INT32_MIN, 0));
         }
@@ -7053,6 +7058,12 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         }
         const pm_global_variable_write_node_t *gw = (const pm_global_variable_write_node_t *)node;
         uint32_t name = (kp_gvar_alias_seed(tc), kp_gvar_resolve)(kp_intern_cid(tc, gw->name));
+        if (name == korb_intern(tc->c->vm, "$.", 2) && !kp_internal_source(tc->fname)) {   /* `$. = n` → ARGF.__dot_set(n) */
+            NODE *recv, *arg;
+            WITH_CHAIN(tc, KP_SEND1_SC, (recv = KP_CONST(tc, korb_intern(tc->c->vm, "ARGF", 4), 0, INT32_MIN, INT32_MIN, 0),
+                                         arg = transduce(tc, gw->value)));
+            return kp_send1(tc, korb_intern(tc->c->vm, "__dot_set", 9), kp_line(tc, node), recv, arg);
+        }
         if (strcmp(korb_sym_name(tc->c->vm, name), "$=") == 0)   /* write is warned and dropped */
             return ALLOC_node_dollar_eq(1, transduce(tc, gw->value));
         {   /* deprecated separator globals warn (verbose) on a non-nil write */

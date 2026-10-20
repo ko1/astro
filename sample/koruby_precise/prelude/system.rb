@@ -1258,7 +1258,15 @@ class ARGFClass
   def internal_encoding; @current ? file.internal_encoding : Encoding.default_external; end
 
   def lineno; @lineno; end
-  def lineno=(n); @lineno = n; $. = n; n; end
+  def lineno=(n); @lineno = n; $. = n if equal?(::ARGF); n; end
+  # `$. = n` in a program (parse.c): $. and the global ARGF's count (CRuby's argf_lineno_setter)
+  def __dot_set(n)
+    i = Integer.try_convert(n)                      # NUM2INT: a Float truncates, else #to_int
+    raise TypeError, "no implicit conversion of #{n.nil? ? "nil" : n.class} into Integer" if i.nil?
+    @lineno = i if equal?(::ARGF)
+    __set_gvar("$.", i)
+    n
+  end
 
   # --- reading -------------------------------------------------------------
 
@@ -1273,7 +1281,7 @@ class ARGFClass
       end
       @lineno += 1
       @file_lineno += 1
-      $. = @lineno
+      $. = equal?(::ARGF) ? @lineno : io.lineno   # another ARGF object leaves $. at its file's line (CRuby's IO#gets)
       return line
     end
   end
