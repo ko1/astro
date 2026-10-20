@@ -373,7 +373,7 @@ RESULT korb_raise_nested(CTX *c, korb_value *slots, const char *owner, const cha
 korb_value  korb_const_get(struct korb_vm *vm, uint32_t name_sym);   /* nil if absent */
 /* command-line -I / -r: prepend a directory to $LOAD_PATH, and require a
  * feature by name (the same path search `require` itself does) */
-void   korb_load_path_unshift(CTX *c, korb_value *slots, const char *dir);
+void   korb_load_path_unshift(CTX *c, korb_value *slots, const char *dir, bool expand);
 RESULT korb_require_feature(CTX *c, korb_value *slots, const char *name);
 void korb_seed_provided_features(CTX *c, korb_value *slots);   /* CRuby-parity pre-required features */
 /* `$!` stack (per-CTX, GC-visited): push the exception on entering a rescue

@@ -1076,11 +1076,17 @@ static RESULT korb_m_str_unpack_b(CTX *c, korb_value *slots, korb_ref self, korb
     if (block == NULL) return korb_m_str_unpack(c, slots, self, a);
     const korb_value tv = KORB_SLICE_GET(a, 0);          /* nil is only padding for a short input, which a block does not get — unless p/P made it */
     const bool ptrs = !KORB_STRING_P(tv) || memchr(korb_str_ptr(VAL2STR(tv)), 'p', VAL2STR(tv)->len) || memchr(korb_str_ptr(VAL2STR(tv)), 'P', VAL2STR(tv)->len);
-    slots[0] = UNWRAP(korb_m_str_unpack(c, slots, self, a));
+    const uint32_t slen0 = VAL2STR(KORB_REF_GET(self))->len, flen0 = KORB_STRING_P(tv) ? VAL2STR(tv)->len : 0;
+    slots[2] = tv;                                       /* the format, rooted across the yields */
+    slots[0] = UNWRAP(korb_m_str_unpack(c, slots + 3, self, a));
     for (uint32_t i = 0; i < VAL2ARY(slots[0])->len; i++) {
+        if (i > 0 && KORB_STRING_P(slots[2]) && VAL2STR(slots[2])->len != flen0)
+            return korb_raise(c, slots + 3, KORB_E_RUNTIME, 0, "format string modified");
+        if (i > 0 && VAL2STR(KORB_REF_GET(self))->len != slen0)
+            return korb_raise(c, slots + 3, KORB_E_RUNTIME, 0, "string modified");
         slots[1] = korb_ary_ptr(VAL2ARY(slots[0]))[i];
         if (slots[1] == KORB_NIL && !ptrs) continue;
-        CHECK(korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, cself));
+        CHECK(korb_block_yield(c, slots + 3, block, def_env, &slots[1], 1, cself));
     }
     return RESULT_OK(KORB_NIL);
 }

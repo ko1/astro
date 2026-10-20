@@ -83,6 +83,8 @@ test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc 
   koruby の Array#group_by は C で直接回すので無い（test_backtrace の cfunc_iseq_no_pc 2 件）。
 - IO の m17n: binmode の CRLF・段落モードの幅広文字・xml: :attr の書き出し（test_io_m17n 9 件）。
 - Thread.handle_interrupt の :on_blocking と、IO への書き出しを配送点にすること（test_thread 2 件）。
+- `C.singleton_class.class_variable_set(:@@x, v)` が C に置かれる（korb_cvar_scope が特異クラスを持ち主のクラスに読み替える）。
+  CRuby は特異クラス自身に置き、C.class_variables にも C.singleton_class.class_variables にも出ない。
 
 ## 未: test/ruby の残り（2026-10-17 に見送ったもの）
 - Time: 年が Bignum（`Time.new(2**64, 1)`）は TypeError。CRuby は 400 年周期で外挿する（test_time_tz 2 件、test_time の past/future/2038）。

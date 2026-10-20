@@ -19465,15 +19465,19 @@ korb_builtin_feature_path(CTX *c, const char *stem, char *buf, size_t bsz)
     return stem;
 }
 /* -I DIR: prepend to $LOAD_PATH (CRuby order: the last -I ends up first). */
-void korb_load_path_unshift(CTX *c, korb_value *slots, const char *dir)
+void korb_load_path_unshift(CTX *c, korb_value *slots, const char *dir, const bool expand)
 {
     const korb_value lp = korb_const_get(c->vm, korb_intern_lit(c->vm, "$LOAD_PATH", 10));
     if (!KORB_ARRAY_P(lp)) return;
     slots[0] = lp;
-    /* CRuby expands a -I path at startup (ruby_incpush_expand), so $LOAD_PATH
-     * entries are absolute whatever the process later chdir's to. */
+    /* CRuby expands a -I path at startup (ruby_incpush_expand) except one written "./…"; RUBYLIB stays as is */
     char abs[4096], buf[4096];
-    if (dir[0] != '/') {
+    const char *const home = getenv("HOME");
+    if (expand && dir[0] == '~' && (dir[1] == '/' || dir[1] == '\0') && home != NULL) {
+        snprintf(buf, sizeof buf, "%s%s", home, dir + 1);
+        korb_path_lexnorm(buf, abs, sizeof abs);
+        dir = abs;
+    } else if (expand && dir[0] != '/' && !(dir[0] == '.' && dir[1] == '/')) {
         char cwd[4096];
         if (getcwd(cwd, sizeof cwd)) {
             snprintf(buf, sizeof buf, "%s/%s", cwd, dir);

@@ -2089,7 +2089,7 @@ main(int argc, char *argv[])
                 char *save = NULL;
                 for (char *t = strtok_r(dup, ":", &save); t; t = strtok_r(NULL, ":", &save))
                     if (*t) strvec_push(&dirs, t);
-                while (dirs.n-- > 0) korb_load_path_unshift(c, toplevel_cursor, dirs.v[dirs.n]);
+                while (dirs.n-- > 0) korb_load_path_unshift(c, toplevel_cursor, dirs.v[dirs.n], false);
                 free(dirs.v);
                 free(dup);
             }
@@ -2141,7 +2141,7 @@ main(int argc, char *argv[])
                     korb_const_define(c, korb_intern(c->vm, "DATA", 4), toplevel_cursor[0]);
             }
         }
-        for (int k = load_dirs.n; k-- > 0; ) korb_load_path_unshift(c, toplevel_cursor, load_dirs.v[k]);
+        for (int k = load_dirs.n; k-- > 0; ) korb_load_path_unshift(c, toplevel_cursor, load_dirs.v[k], true);
         /* CRuby loads rubygems at startup unless --disable-gems, and a program
          * that requires a gem by name needs its Kernel#require hook installed
          * before -r and before the program runs.  A koruby install with no

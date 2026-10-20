@@ -2438,9 +2438,19 @@ static RESULT korb_cvar_name_check(CTX *c, korb_value *slots, uint32_t id, korb_
     }
     return ne;
 }
+/* CRuby's cvar_front_klass: the singleton of a Class/Module answers for the class itself */
+static korb_value korb_cvar_front(CTX *c, const korb_value cls) {
+    if (!KORB_CLASS_P(cls) || !VAL2CLASS(cls)->is_singleton) return cls;
+    const korb_value att = korb_singleton_attached_vm(c->vm, cls);
+    return KORB_CLASS_P(att) ? att : cls;
+}
 /* Module#class_variable_get(name) — name is :@@x / "@@x" (koruby keys cvars by
  * the full @@-prefixed symbol); searches self + ancestors, NameError if absent. */
 static RESULT korb_m_class_cvar_get(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    {   /* a Class/Module's singleton reads the attached one's class variables */
+        const korb_value fr = korb_cvar_front(c, KORB_REF_GET(self));
+        if (UNLIKELY(fr != KORB_REF_GET(self))) { slots[0] = fr; return korb_m_class_cvar_get(c, slots + 1, KORB_REF_AT(&slots[0]), a); }
+    }
     uint32_t id;   /* Symbol/String, or #to_str-coercible */
     { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, 0), &id); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
     { RESULT r = korb_cvar_name_check(c, slots, id, KORB_REF_GET(self), KORB_SLICE_GET(a, 0)); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
@@ -2500,6 +2510,10 @@ static RESULT korb_m_class_remove_cvar(CTX *c, korb_value *slots, korb_ref self,
 }
 /* Module#class_variable_defined?(name) → true if defined on self or an ancestor. */
 static RESULT korb_m_class_cvar_defined(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    {   /* a Class/Module's singleton reads the attached one's class variables */
+        const korb_value fr = korb_cvar_front(c, KORB_REF_GET(self));
+        if (UNLIKELY(fr != KORB_REF_GET(self))) { slots[0] = fr; return korb_m_class_cvar_defined(c, slots + 1, KORB_REF_AT(&slots[0]), a); }
+    }
     uint32_t id;   /* Symbol/String, or #to_str-coercible */
     { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, 0), &id); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
     { RESULT r = korb_cvar_name_check(c, slots, id, KORB_REF_GET(self), KORB_SLICE_GET(a, 0)); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
@@ -2511,6 +2525,10 @@ static RESULT korb_m_class_cvar_defined(CTX *c, korb_value *slots, korb_ref self
 /* Module#class_variables(inherit = true) → symbols of the class variables of
  * self (and ancestors unless inherit is false), each listed once. */
 static RESULT korb_m_class_cvars(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    {   /* a Class/Module's singleton reads the attached one's class variables */
+        const korb_value fr = korb_cvar_front(c, KORB_REF_GET(self));
+        if (UNLIKELY(fr != KORB_REF_GET(self))) { slots[0] = fr; return korb_m_class_cvars(c, slots + 1, KORB_REF_AT(&slots[0]), a); }
+    }
     const bool inherit = (KORB_SLICE_LEN(a) < 1) || KORB_TRUTHY(KORB_SLICE_GET(a, 0));
     /* inherited: every ancestor, included modules too (CRuby), in MRO order */
     slots[3] = KORB_NIL;

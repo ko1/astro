@@ -752,6 +752,9 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         RESULT cr = korb_class_dup(c, slots + 1, v);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         slots[1] = cr.value;
+        CHECK(korb_copy_gen_ivars(c, slots + 2, self, &slots[1]));   /* before the hook, which may read them */
+        gen_done = true;
+        CHECK(korb_copy_hook(c, slots, self, hook_mid, hook_kw, &fin_done));
     } else {
         return RESULT_OK(v);   /* immediate / no special copy */
     }
