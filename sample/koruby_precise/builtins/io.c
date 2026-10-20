@@ -44,6 +44,9 @@ typedef struct KorbIORep {
     char    *wbuf; uint32_t wlen, wcapa;         /* write-behind: wlen bytes pending */
     struct korb_io_rconv *rconv;     /* ext→int on read: rbuf then holds converted text (CRuby's cbuf); NULL = none */
     uint8_t  popen_duplex;           /* an "r+" IO.popen over a socketpair: the child closing with input unread is EOF, not ECONNRESET */
+    uint8_t  has_timeout;            /* IO#timeout is set: a park waits at most timeout_s, then IO::TimeoutError */
+    uint8_t  timed_out;              /* the last park gave up: a read puts back what it had (CRuby keeps it buffered) */
+    double   timeout_s;
 } KorbIORep;
 /* read(2) failed: a duplex popen's ECONNRESET reads as EOF (CRuby's two pipes give EOF) */
 #define KORB_IO_DUPLEX_EOF(rep_) (errno == ECONNRESET && (rep_)->popen_duplex)
@@ -246,10 +249,32 @@ static KorbIORep *korb_io_std_rep(struct korb_vm *const vm, uint32_t which) {
  * Parking may GC — other threads allocate while we are away — so no caller
  * may hold a pointer into a movable object across this.  That is why the
  * transfer buffers live in the rep, which libc allocated and never moves. */
+/* IO::TimeoutError — a Ruby-side class, so raise a plain exception carrying it. */
+static RESULT
+korb_raise_io_timeout(CTX *c, korb_value *slots, const char *msg)
+{
+    const korb_value io = korb_const_get(c->vm, korb_intern_lit(c->vm, "IO", 2));
+    korb_value cls = KORB_NIL;
+    if (KORB_CLASS_P(io)) {
+        const uint32_t ix = korb_const_index_owned(c->vm, korb_intern_lit(c->vm, "TimeoutError", 12), io);
+        if (ix != UINT32_MAX) cls = c->vm->const_vals[ix];
+    }
+    slots[0] = KORB_CLASS_P(cls) ? cls : KORB_NIL;
+    RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "%s", msg);
+    if (KORB_CLASS_P(slots[0]) && KORB_EXC_P(r.value))
+        ARO_STORE(c, VAL2EXC(r.value), (korb_value *)(uintptr_t)&VAL2EXC(r.value)->exc_class, slots[0]);
+    return r;
+}
 static RESULT korb_io_park(CTX *c, korb_value *slots, const KorbIORep *const rep, short events) {
     struct pollfd pf; pf.fd = rep->fd; pf.events = events; pf.revents = 0;
     ssize_t ready = 0;
-    return korb_blop_poll_wait(c, slots, &pf, 1, -1.0, &ready);
+    const double tmo = rep->has_timeout ? rep->timeout_s : -1.0;
+    CHECK(korb_blop_poll_wait(c, slots, &pf, 1, tmo, &ready));
+    if (UNLIKELY(tmo >= 0.0 && ready == 0)) {
+        ((KorbIORep *)(uintptr_t)rep)->timed_out = 1;
+        return korb_raise_io_timeout(c, slots, "Blocking operation timed out!");
+    }
+    return RESULT_OK(KORB_NIL);
 }
 /* true when the errno from a just-failed syscall means "would block". */
 static bool korb_io_would_block(int e) { return e == EAGAIN || e == EWOULDBLOCK; }
@@ -760,15 +785,19 @@ static RESULT korb_io_read_bytes(CTX *c, korb_value *slots, KorbIORep *rep, uint
     const korb_ref sref = KORB_REF_AT(&slots[0]);
     uint32_t len = 0;
     RESULT err = RESULT_OK(KORB_NIL);
+    /* an IO#timeout mid-read leaves what was read in the stream (CRuby keeps it buffered) */
+    #define KORB_RB_FAIL(r_) do { const RESULT fr_ = (r_); \
+        if (rep->timed_out && len > 0) { (void)korb_io_unget(rep, korb_str_ptr(VAL2STR(KORB_REF_GET(sref))), len); } \
+        rep->timed_out = 0; return fr_; } while (0)
     while (len < want) {
         /* Buffer empty and a real descriptor: read straight into the result so
          * the descriptor is left exactly `want` bytes in.  Reading ahead here
          * would make a following #sysread skip what we buffered (CRuby). */
         if (rep->rpos >= rep->rlen && !rep->eof && korb_io_open_p(rep) && rep->fd >= 0) {
             if (rep->wlen > 0) (void)korb_io_flush_rep(rep);        /* duplex: don't deadlock the peer */
-            CHECK(korb_io_fifo_wait(c, slots + 1, rep));           /* may GC: sref is rooted */
+            { const RESULT fr = korb_io_fifo_wait(c, slots + 1, rep); if (UNLIKELY(fr.state != KORB_NORMAL)) KORB_RB_FAIL(fr); }   /* may GC: sref is rooted */
             size_t chunk = want - len;
-            if (!rep->nonblk) CHECK(korb_io_slow_wait(c, slots + 1, rep, &chunk));   /* may GC: sref is rooted */
+            if (!rep->nonblk) { const RESULT wr = korb_io_slow_wait(c, slots + 1, rep, &chunk); if (UNLIKELY(wr.state != KORB_NORMAL)) KORB_RB_FAIL(wr); }
             KorbString *const s = VAL2STR(KORB_REF_GET(sref));
             const ssize_t n0 = read(rep->fd, korb_str_ptr(s) + len, chunk);
             const ssize_t n = (n0 < 0 && KORB_IO_DUPLEX_EOF(rep)) ? 0 : n0;
@@ -776,7 +805,7 @@ static RESULT korb_io_read_bytes(CTX *c, korb_value *slots, KorbIORep *rep, uint
                 if (errno == EINTR) continue;
                 if (korb_io_would_block(errno) && rep->nonblk) {
                     const RESULT pr = korb_io_park(c, slots + 1, rep, POLLIN);   /* may GC */
-                    if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
+                    if (UNLIKELY(pr.state != KORB_NORMAL)) KORB_RB_FAIL(pr);
                     if (UNLIKELY(!korb_io_open_p(rep)))   /* closed by another green thread */
                         return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "stream closed in another thread");
                     continue;
@@ -790,7 +819,7 @@ static RESULT korb_io_read_bytes(CTX *c, korb_value *slots, KorbIORep *rep, uint
             continue;
         }
         const uint32_t avail = korb_io_fill_p(c, slots + 1, rep, &err);   /* may park → may GC */
-        if (UNLIKELY(err.state != KORB_NORMAL)) return err;
+        if (UNLIKELY(err.state != KORB_NORMAL)) KORB_RB_FAIL(err);
         if (avail == 0) break;
         const uint32_t take = (want - len) < avail ? (want - len) : avail;
         KorbString *const s = VAL2STR(KORB_REF_GET(sref));   /* re-derive: the fill may have moved it */
@@ -804,6 +833,7 @@ static RESULT korb_io_read_bytes(CTX *c, korb_value *slots, KorbIORep *rep, uint
     korb_str_ptr(s)[len] = '\0';
     *got_out = len;
     return RESULT_OK(KORB_REF_GET(sref));
+    #undef KORB_RB_FAIL
 }
 
 /* Read to EOF into one String, growing as needed. */
@@ -814,7 +844,11 @@ static RESULT korb_io_read_all_bytes(CTX *c, korb_value *slots, KorbIORep *rep) 
     RESULT err = RESULT_OK(KORB_NIL);
     for (;;) {
         const uint32_t avail = KORB_IO_FILL_TXT(c, slots + 1, rep, &err);   /* may park → may GC */
-        if (UNLIKELY(err.state != KORB_NORMAL)) return err;
+        if (UNLIKELY(err.state != KORB_NORMAL)) {         /* a timeout: what was read stays in the stream (CRuby) */
+            if (rep->timed_out && len > 0) (void)korb_io_unget(rep, korb_str_ptr(VAL2STR(KORB_REF_GET(sref))), len);
+            rep->timed_out = 0;
+            return err;
+        }
         if (avail == 0) break;
         /* keep s->len in step: korb_str_ensure's grow copies only s->len bytes,
            so a stale 0 here would drop everything read so far. */
@@ -1907,6 +1941,18 @@ static RESULT korb_m_io_close(CTX *c, korb_value *slots, korb_ref self, korb_sli
         }
     }
     return RESULT_OK(KORB_NIL);
+}
+/* IO#__io_timeout_set(seconds | nil): the limit korb_io_park waits for (IO#timeout= validates) */
+static RESULT korb_m_io_timeout_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    const korb_value v = KORB_SLICE_GET(a, 0);
+    double d = 0;
+    if (rep != NULL) {
+        rep->has_timeout = v != KORB_NIL && korb_num_to_d(v, &d);
+        rep->timeout_s = d;
+    }
+    (void)slots;
+    return RESULT_OK(v);
 }
 static RESULT korb_m_io_uninit_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots; (void)a;
@@ -3796,6 +3842,7 @@ void korb_init_io(CTX *c, korb_value *slots) {
     IOM("readlines", readlines, -1);                        IOB("each_line", each_line, -1);
     IOB("each", each_line, -1);
     IOM("close", close, 0);      IOM("closed?", closed_p, 0);   IOM("__io_uninit?", uninit_p, 0);
+    IOM("__io_timeout_set", timeout_set, 1);
     IOM("close_read", close_read, 0);   IOM("close_write", close_write, 0);
     IOM("stat", stat, 0);        IOM("fileno", fileno, 0);   IOM("to_i", fileno, 0);
     IOM("tty?", tty_p, 0);       IOM("isatty", tty_p, 0);

@@ -174,23 +174,6 @@ static RESULT korb_m_sock_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
  * completes asynchronously.  Park on POLLOUT and then read SO_ERROR — that is
  * the only way to learn whether it actually connected.  `host` is a stack
  * buffer, so it survives the park's GC. */
-/* IO::TimeoutError — a Ruby-side class, so raise a plain exception carrying it. */
-static RESULT
-korb_raise_io_timeout(CTX *c, korb_value *slots, const char *msg)
-{
-    const korb_value io = korb_const_get(c->vm, korb_intern_lit(c->vm, "IO", 2));
-    korb_value cls = KORB_NIL;
-    if (KORB_CLASS_P(io)) {
-        const uint32_t ix = korb_const_index_owned(c->vm, korb_intern_lit(c->vm, "TimeoutError", 12), io);
-        if (ix != UINT32_MAX) cls = c->vm->const_vals[ix];
-    }
-    slots[0] = KORB_CLASS_P(cls) ? cls : KORB_NIL;
-    RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "%s", msg);
-    if (KORB_CLASS_P(slots[0]) && KORB_EXC_P(r.value))
-        ARO_STORE(c, VAL2EXC(r.value), (korb_value *)(uintptr_t)&VAL2EXC(r.value)->exc_class, slots[0]);
-    return r;
-}
-
 static RESULT korb_sock_finish_connect(CTX *c, korb_value *slots, int fd, const char *host, double timeout) {
     struct pollfd pf; pf.fd = fd; pf.events = POLLOUT; pf.revents = 0;
     ssize_t ready = 0;

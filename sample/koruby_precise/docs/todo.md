@@ -58,6 +58,20 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 lib/koruby/backtrace_node.rb の推定で、`1.time {}` の NoMethodError がブロックの `{` を指す（CallNode でなく BlockNode を選ぶ）。
 test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc / Binding / クラスの受け手が "an instance of Object" になる）。
 
+## 未: 2026-10-20 に見つけた小さな差（まとめ）
+- `RbConfig::LIMITS` が `require "rbconfig/sizeof"` なしで定義されている（CRuby は NameError）。
+- Lazy#with_index が詰めた [v, i] に印を付けられないので、後の `map(&->(i, j) {})` のようなラムダに展開されない
+  （CRuby は印付きの値だけ rb_yield_values で展開する。test_lazy_enumerator の test_with_index）。
+  Array のサブクラスで印を付けると to_a の要素の class が変わって見えるので未着手。
+- `"foo".each_char` などブロック無しの C の列挙が値を並べた配列を持つので、Lazy#inspect が
+  `#<Enumerator::Lazy: ["f", "o", "o"]>` になる（CRuby は `#<Enumerator: "foo":each_char>`）。
+- 古い形の write（引数 1 つ）を持つ $stdout に puts したときの非推奨警告（"write is outdated interface"）が出ない。
+- Proc#refined のメモ化・警告まわり（test_proc の test_refined_memo_* / chain_warning / first_call_error_in_fiber ほか 6 件）。
+- caller_locations の C メソッドの段: CRuby の Enumerable#group_by は #each を経るので "each" の段があるが、
+  koruby の Array#group_by は C で直接回すので無い（test_backtrace の cfunc_iseq_no_pc 2 件）。
+- IO の m17n: binmode の CRLF・段落モードの幅広文字・xml: :attr の書き出し（test_io_m17n 9 件）。
+- Thread.handle_interrupt の :on_blocking と、IO への書き出しを配送点にすること（test_thread 2 件）。
+
 ## 未: test/ruby の残り（2026-10-17 に見送ったもの）
 - Time: 年が Bignum（`Time.new(2**64, 1)`）は TypeError。CRuby は 400 年周期で外挿する（test_time_tz 2 件、test_time の past/future/2038）。
   `%s` の Bignum 秒、Rational の秒の 10 桁目以降（`Time.utc(…, "58.979…".to_r)` の `%N` が 0 埋め）、Marshal の壊れた月・offset。

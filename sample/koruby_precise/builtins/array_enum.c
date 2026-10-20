@@ -1261,8 +1261,9 @@ static RESULT korb_m_ary_to_h(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static RESULT korb_m_ary_cycle(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     const bool bounded = KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL;
     korb_sword_t n = 0;
+    korb_value nv = KORB_NIL;
     if (bounded) {
-        korb_value nv = KORB_SLICE_GET(a, 0);
+        nv = KORB_SLICE_GET(a, 0);
         if (UNLIKELY(!korb_to_index(nv, &n))) {          /* coerce count via #to_int */
             RESULT cr = korb_coerce_to_int(c, slots, &nv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
@@ -1270,15 +1271,9 @@ static RESULT korb_m_ary_cycle(CTX *c, korb_value *slots, korb_ref self, korb_sl
         }
     }
     if (block == NULL) {
-        if (bounded) {                                  /* finite → eager Enumerator of repeated elements */
-            const uint32_t blen = VAL2ARY(KORB_REF_GET(self))->len;
-            slots[0] = UNWRAP(korb_ary_new(c, slots, (n > 0 ? (uint32_t)n : 0) * blen));
-            korb_ref out = KORB_REF_AT(&slots[0]);
-            for (korb_sword_t pass = 0; pass < n; pass++)
-                for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(self))->len; i++)
-                    CHECK(korb_ary_push_val(c, slots + 1, out, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
-            slots[1] = UNWRAP(korb_enum_desc(c, slots + 1, KORB_REF_GET(self), "cycle"));
-            return korb_enum_new(c, slots + 2, KORB_REF_GET(out), slots[1]);
+        if (bounded) {                                  /* finite → a sized enumerator that cycles when run (never n copies up front) */
+            slots[0] = KORB_REF_GET(self); slots[1] = nv;   /* the Integer itself: a count past a Fixnum stays exact */
+            return korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "__cycle_nb", 10), 0, 1, NULL, NULL, NULL);
         }
         {   /* unbounded → infinite lazy enum; #size is Infinity unless self is empty */
             RESULT lr = korb_lazy_new(c, slots, KORB_REF_GET(self), 2);

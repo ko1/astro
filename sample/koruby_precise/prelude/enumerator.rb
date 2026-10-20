@@ -960,6 +960,8 @@ class Array
   # a blockless permutation / combination / repeated_*: #size counts the array as it is when asked (CRuby)
   private def __comb_enum(meth, *args) = to_enum(meth, *args) { __comb_size(meth, *args) }
   private :__comb_size
+  # a blockless cycle(n): cycles when run, sized as the array times n (rb_ary_cycle_size)
+  private def __cycle_nb(n) = to_enum(:cycle, n) { n <= 0 ? 0 : size * n }
 end
 
 class Enumerator::Chain

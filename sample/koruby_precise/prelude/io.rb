@@ -480,8 +480,10 @@ class IO
       raise TypeError, "can't convert #{v == true || v == false ? v.inspect : v.class} into time interval" unless v.is_a?(Numeric)
       raise ArgumentError, "time interval must not be negative" if v < 0
     end
+    __io_timeout_set(v)   # what a blocking wait on this stream gives up after
     @__io_timeout = v
   end
+  private :__io_timeout_set
 end
 
 class IO
