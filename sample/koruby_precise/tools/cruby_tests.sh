@@ -20,7 +20,8 @@ one() {
   local f=$1 b; b=$(basename "$f" .rb)
   for k in ko cr; do
     local r=$KO inc=$KO_INC; [ $k = cr ] && { r=$CR; inc=$CR_INC; }
-    (cd "$SRC" && timeout -s KILL 300 "$r" $inc -I tool/lib -I test/lib tool/test/runner.rb "$f" > "$OUT/$b.$k" 2>&1); echo "rc=$?" >> "$OUT/$b.$k"
+    # RUBYLIB too: a test's child ruby (assert_in_out_err) gets no -I, and -r-test-/fatal must load there
+    (cd "$SRC" && RUBYLIB=${inc#-I } timeout -s KILL 300 "$r" $inc -I tool/lib -I test/lib tool/test/runner.rb "$f" > "$OUT/$b.$k" 2>&1); echo "rc=$?" >> "$OUT/$b.$k"
   done
 }
 export -f one; export OUT KO SRC CR KO_INC CR_INC

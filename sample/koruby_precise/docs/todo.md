@@ -151,6 +151,29 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   （`sc.class_variable_set/get/defined?/class_variables`）は 10/21 に CRuby の cvar_front_klass に合わせた。
 
 ## 未: test/ruby の残り（2026-10-17 に見送ったもの）
+- `open(f, "rt:utf-16be:iso-2022-jp")` の read で `\r\n` が `\n\n`（CRuby の test_io_m17n の test_read_mode）: 内部が
+  ISO-2022-JP（や UTF-16/32）のときは C の読み取り変換器（rconv）を使わず読むたびに変換する経路で、universal newline を
+  変換前の生の UTF-16 のバイト列に掛けている（`\0\r\0\n` の `\r` を単独と見る）。直すならコード単位で（チャンクの切れ目の
+  半端なバイトに注意）。
+- 非 ASCII の Shift_JIS 名で require したファイルの `__FILE__` が UTF-8（CRuby は require に渡した名前の符号化:
+  test_require の test_require_nonascii_path_shift_jis）。koruby はファイル名を UTF-8 の Symbol で持つ。
+- include / prepend の入れ子で祖先列が CRuby と違う（test_module の test_include_with_prepend / test_prepend_after_include、
+  test_method の test_super_method_alias_to_prepended_module）: `r` が `prepend q`（q は p を include）、`s` が r を include、
+  `a` が `prepend p; include s` → CRuby [p, a, s, q, r, c]、koruby [p, a, s, q, q, p, r, c]。koruby は引くときに include /
+  prepend のリストを展開して重複を落とす近似（korb_linearize_seg / korb_mro_dedup）で、CRuby の「挿入の時点で既に祖先に
+  ある module は入れない」を再現していない。直すなら include 時の祖先で決める形にする（dry-types の Equalizer の経路に注意）。
+- private の判定が実行時の同一性（korb_check_call_vis の `recv != caller_self`）: `recv = self; recv.priv` が通る
+  （CRuby は構文上の `self.` / 暗黙の受け手だけ許す。test_module の test_private_top_methods）。直すには node_send 系に
+  「受け手が self リテラル」の印が要る（高速経路は visibility != 0 で外れるので、読むのは冷えた側だけにできる）。
+  同じ所で `recv.include`（引数なし）は可視性より先に引数の数を見て ArgumentError、`public_send(:public)` が通る。
+- ブロックへの yield とキーワード（CRuby の test_proc bug_19759）: korb_block_yield の高速経路（yield_simple）は末尾の
+  kwargs Hash を見ないので、`yield([1, 2], **{})` の `|a, b|` に空 Hash が位置引数で入る（CRuby は落として autosplat）、
+  キーワードを受けるブロックにキーワードが渡ったとき autosplat してしまう（CRuby はしない: `yield [1, 2], k: 1` の
+  `|a, b, k:|` は [[1, 2], nil, 1]）、ruby2_keywords の Hash を splat した yield も同じ。全 yield に検査を足さずに直すには、
+  キーワードを渡す yield の場所（パース時に分かる）だけ korb_block_yield_full へ回す。
+- `trap(:ABRT) { }` のブロックが呼ばれない（無視になる）: SIGABRT が korb_sig_deliverable に無い。CRuby は handler を呼ぶ。
+  足すなら abort() との兼ね合い（glibc は SIGABRT を外して raise し直す）と、DEFAULT で bug report の handler に戻すこと。
+- crash report の Control frame / Ruby level backtrace は空（handler から CTX を引く手段が無い: 大域の current ctx は禁止）。
 - Time: 年が Bignum（`Time.new(2**64, 1)`）は TypeError。CRuby は 400 年周期で外挿する（test_time_tz 2 件、test_time の past/future/2038）。
   `%s` の Bignum 秒、Rational の秒の 10 桁目以降（`Time.utc(…, "58.979…".to_r)` の `%N` が 0 埋め）、Marshal の壊れた月・offset。
 - Proc#hash の一意性は上の「Proc 同士が == にならない」の節にまとめた。

@@ -4068,6 +4068,7 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
         else {                                            /* a module's method: the class it was called through (CRuby's iclass) */
             const korb_value *const home = frame_base ? korb_block_home_base(c->vm, frame_base) : NULL;
             if (home != NULL) expected = korb_class_obj_of(c, home[-1]);
+            if (KORB_CLASS_P(expected) && korb_obj_kind_of_p(c, self, expected)) expected = KORB_NIL;   /* a refinement's: self is the refined class's */
         }
     }
     if (UNLIKELY(KORB_CLASS_P(expected))) {
@@ -4324,7 +4325,8 @@ korb_super_find_slow(CTX *c, uint32_t mid, korb_value entry_cell, korb_value sel
         for (int i = 0, seen = 0; i < n; i++)            /* the occurrence this frame runs as */
             if (mro[i] == walk_from) { di = i; if (seen++ == (int)(cur ? cur->mro_occ : 0)) break; }
         if (di < 0 && KORB_CLASS_P(rtarget)) {           /* the target is not self's ancestor any more */
-            m = korb_class_find_method(korb_dispatch_class(c, self), mid, &found_def);
+            /* a refined module's method bound onto an object without it: the refinement's superclass is the module */
+            m = korb_class_find_method(VAL2CLASS(rtarget)->is_module ? rtarget : korb_dispatch_class(c, self), mid, &found_def);
             if (out_def_class) *out_def_class = found_def;
             return m;
         }

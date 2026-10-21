@@ -769,7 +769,7 @@ class Enumerator::Lazy
           b.call(v, i)
           y.yield(*vs)
         else
-          y << [v, i]            # one packed value (CRuby marks it so later lazy ops unpack it; koruby cannot)
+          y.__send__(:__packed, v, i)   # CRuby's packed memo: a 2-param lambda downstream takes it apart, #each sees [v, i]
         end
         i += 1
       end

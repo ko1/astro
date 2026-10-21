@@ -1462,6 +1462,147 @@ extern const char koruby_embed_src_name[];
 extern void koruby_embed_setup(CTX *c);
 #endif
 
+#ifndef __wasi__
+#include <execinfo.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+
+/* A fatal signal's bug report, CRuby's layout (rb_bug_for_fatal_signal): to RUBY_CRASH_REPORT's file or
+ * `| command`, else stderr.  The main script's name is read back from /proc (no state kept for the handler). */
+static const char *korb_crash_script(char *buf, size_t sz) {
+    const int fd = open("/proc/self/cmdline", O_RDONLY);
+    if (fd < 0) return "-";
+    const ssize_t n = read(fd, buf, sz - 1);
+    close(fd);
+    if (n <= 0) return "-";
+    buf[n] = '\0';
+    const char *const end = buf + n;
+    const char *a = buf + strlen(buf) + 1;   /* past argv[0] */
+    for (; a < end; a += strlen(a) + 1) {
+        if (strcmp(a, "--") == 0) { a += strlen(a) + 1; break; }
+        if (a[0] != '-' || a[1] == '\0') break;
+        if (a[1] == 'e') return "-e";
+        if (a[2] == '\0' && strchr("IrCEF", a[1])) a += strlen(a) + 1;   /* takes the next word */
+    }
+    return a < end ? a : "-";
+}
+
+static char *korb_crash_put(char *p, char *const pe, const char *s, bool base, bool bang) {
+    if (base) { const char *const sl = strrchr(s, '/'); if (sl) s = sl + 1; }
+    for (; *s && p < pe; s++) {
+        if (bang && *s == '/') { if (p[-1] != '!') *p++ = '!'; }   /* `/` → `!`, runs squeezed */
+        else *p++ = *s;
+    }
+    return p;
+}
+
+/* One word (or the whole template) with %e %E %f %F %p %t %% expanded; NULL at the end. */
+static const char *korb_crash_expand(const char *t, char *buf, size_t sz, bool word, const char *script) {
+    char *p = buf, *const pe = buf + sz - 1;
+    *p++ = '\0';   /* a sentinel for the `!` squeeze */
+    char *const start = p;
+    if (!*t) return NULL;
+    for (; *t && p < pe; t++) {
+        if (word && (*t == ' ' || *t == '\t')) break;
+        if (*t != '%') { *p++ = *t; continue; }
+        switch (*++t) {
+          case 'e': p = korb_crash_put(p, pe, korb_progname, true, false); break;
+          case 'E': p = korb_crash_put(p, pe, korb_progname, false, true); break;
+          case 'f': p = korb_crash_put(p, pe, script, true, false); break;
+          case 'F': p = korb_crash_put(p, pe, script, false, true); break;
+          case 'p': p += snprintf(p, (size_t)(pe - p), "%d", (int)getpid()); break;
+          case 't': p += snprintf(p, (size_t)(pe - p), "%lld", (long long)time(NULL)); break;
+          case '\0': t--; break;
+          default: *p++ = *t; break;
+        }
+        if (p > pe) p = pe;
+    }
+    *p = '\0';
+    memmove(buf, start, (size_t)(p - start) + 1);
+    return t;
+}
+
+static FILE *korb_crash_open(pid_t *child) {
+    const char *t = getenv("RUBY_CRASH_REPORT");
+    if (!t || !*t) return NULL;
+    char cmd[4096], words[16][256];
+    const char *const script = korb_crash_script(cmd, sizeof cmd);
+    if (*t != '|') {
+        char path[1024];
+        korb_crash_expand(t, path, sizeof path, false, script);
+        return fopen(path, "w");
+    }
+    char *av[16];
+    int ac = 0;
+    for (t++; ac < 15; ac++) {
+        while (*t == ' ' || *t == '\t') t++;
+        if (!*t) break;
+        t = korb_crash_expand(t, words[ac], sizeof words[ac], true, script);
+        av[ac] = words[ac];
+    }
+    av[ac] = NULL;
+    int fds[2];
+    if (ac == 0 || pipe(fds) != 0) return NULL;
+    const pid_t pid = fork();
+    if (pid == 0) {
+        dup2(fds[0], 0);
+        close(fds[0]); close(fds[1]);
+        execv(av[0], av);   /* no PATH search (CRuby's ruby_popen_writer) */
+        _exit(127);
+    }
+    close(fds[0]);
+    if (pid < 0) { close(fds[1]); return NULL; }
+    *child = pid;
+    return fdopen(fds[1], "w");
+}
+
+static void korb_crash_handler(int sig, siginfo_t *si, void *uc) {
+    (void)uc;
+    pid_t child = 0;
+    FILE *const rep = korb_crash_open(&child);
+    FILE *const out = rep ? rep : stderr;
+    setvbuf(out, NULL, _IONBF, 0);
+    const char *const what = sig == SIGSEGV ? "Segmentation fault" : sig == SIGBUS ? "Bus Error" :
+                             sig == SIGABRT ? "Aborted" : "Illegal instruction";
+    char from[64] = "";   /* kill(2) / tgkill from another process names it */
+    if ((si->si_code == SI_USER || si->si_code == SI_TKILL) && si->si_pid != getpid())
+        snprintf(from, sizeof from, si->si_pid ? " (sent by pid %d)" : " (sent by another process)", (int)si->si_pid);
+    fprintf(out, "[BUG] %s at %p%s\n%s\n\n", what, si->si_addr, from, KORUBY_RUBY_DESCRIPTION);
+    fputs("-- Control frame information -----------------------------------------------\n\n", out);
+    fputs("-- C level backtrace information -------------------------------------------\n", out);
+    void *bt[64];
+    backtrace_symbols_fd(bt, backtrace(bt, 64), fileno(out));
+    fputs("\n-- Other runtime information -----------------------------------------------\n\n", out);
+    char cmd[4096];
+    fprintf(out, "* Loaded script: %s\n\n", korb_crash_script(cmd, sizeof cmd));
+    if (rep) {
+        fclose(rep);
+        if (child > 0) waitpid(child, NULL, 0);
+    }
+    raise(sig);   /* SA_RESETHAND: delivered on return with the default action, so the exit status is the signal's */
+}
+
+static void korb_crash_install(void) {
+    const size_t sz = 64 * 1024;   /* its own stack: a stack overflow faults on the guard page */
+    void *const stk = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (stk != MAP_FAILED) {
+        const stack_t ss = { .ss_sp = stk, .ss_size = sz, .ss_flags = 0 };
+        (void)sigaltstack(&ss, NULL);
+    }
+    void *bt[1];
+    (void)backtrace(bt, 1);   /* loads libgcc now: the first call allocates */
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = korb_crash_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+    sigemptyset(&sa.sa_mask);
+    (void)sigaction(SIGSEGV, &sa, NULL);
+    (void)sigaction(SIGBUS, &sa, NULL);
+    (void)sigaction(SIGILL, &sa, NULL);
+    (void)sigaction(SIGABRT, &sa, NULL);
+}
+#endif
 
 int
 main(int argc, char *argv[])
@@ -1475,6 +1616,9 @@ main(int argc, char *argv[])
         for (int k = 0; k < argc; k++) { argv[k] = strdup(argv[k]); if (!argv[k]) abort(); }
     }
     if (argc > 0 && argv[0] != NULL) korb_progname = argv[0];
+#ifndef __wasi__
+    korb_crash_install();
+#endif
     if (getenv("RUBY_FREE_AT_EXIT") && *getenv("RUBY_FREE_AT_EXIT"))   /* accepted and ignored, with CRuby's notice */
         fprintf(stderr, "%s: warning: Free at exit is experimental and may be unstable\n", korb_progname);
     struct astro_build_config bcfg = ASTRO_BUILD_CONFIG_INIT;

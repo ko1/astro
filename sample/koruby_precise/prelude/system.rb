@@ -1637,6 +1637,7 @@ module RbConfig
     "MINOR" => RUBY_VERSION.split(".")[1], "TEENY" => RUBY_VERSION.split(".")[2],
   }
   CONFIG["PATCHLEVEL"] = RUBY_PATCHLEVEL.to_s
+  CONFIG["modular_gc_dir"] = ""             # no loadable GC (CRuby's configure without --with-modular-gc)
   CONFIG["UNICODE_VERSION"] = "17.0.0"      # the tables in builtins/unicode_case.h
   CONFIG["UNICODE_EMOJI_VERSION"] = "17.0"
   CONFIG["DLEXT"] = "kompat.so"          # CRuby extensions rebuilt for koruby's compatibility layer (builtins/cext.c)

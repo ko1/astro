@@ -20175,6 +20175,7 @@ korb_bi_load(CTX *c, korb_value *slots, korb_slice args)
 {
     korb_value nv = KORB_SLICE_GET(args, 0);
     if (UNLIKELY(!KORB_STRING_P(nv))) { CHECK(korb_load_path_arg(c, slots, &nv)); slots[0] = nv; }
+    const uint32_t name_enc = KORB_STR_ENC(nv);           /* for the LoadError's text */
     char namebuf[4096]; uint32_t nl = VAL2STR(nv)->len;
     if (nl >= sizeof namebuf) nl = sizeof namebuf - 1;
     memcpy(namebuf, korb_str_ptr(VAL2STR(nv)), nl); namebuf[nl] = '\0';
@@ -20205,6 +20206,7 @@ korb_bi_load(CTX *c, korb_value *slots, korb_slice args)
         }
         if (!found) snprintf(abspath, sizeof abspath, "%s", namebuf);
     }
+    { struct stat st; if (stat(abspath, &st) != 0 && errno == ENOENT) return korb_raise_load_error_enc(c, slots, abspath, name_enc); }
     korb_value wrap = KORB_NIL;
     if (KORB_SLICE_LEN(args) >= 2) {                  /* load(file, true) / load(file, Module) */
         const korb_value w = KORB_SLICE_GET(args, 1);

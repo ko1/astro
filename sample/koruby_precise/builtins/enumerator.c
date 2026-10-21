@@ -100,6 +100,14 @@ static RESULT korb_m_yielder_push(CTX *c, korb_value *slots, korb_ref self, korb
 static RESULT korb_m_yielder_yield(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     return korb_m_yielder_push_impl(c, slots, self, a, true);
 }
+/* Yielder#__packed(v, i) — one packed [v, i] (CRuby's LAZY_MEMO_PACKED, Lazy#with_index): a 2-param lambda
+ * downstream takes it apart, a final #each sees the one Array */
+static RESULT korb_m_yielder_packed(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    slots[0] = UNWRAP(korb_ary_new(c, slots, KORB_SLICE_LEN(a)));
+    for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++) CHECK(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_GET(a, i)));
+    korb_enum_mark_multi(slots[0]);
+    return korb_m_yielder_push_impl(c, slots + 1, self, KORB_SLICE_MAKE(&slots[0], 1), false);
+}
 /* The yielder hit its bound: a StopIteration only the drive that owns this
  * yielder's tuple (slots[1]) catches — not a generator nested inside it, and
  * not a `loop` in the generator body (CRuby stops with rb_iter_break). */
@@ -255,6 +263,7 @@ static RESULT korb_enum_gen_run(CTX *c, korb_value *slots, korb_ref self, korb_s
             slots[0] = UNWRAP(korb_class_new(c, slots, 0, korb_builtin_class_obj(vm, KORB_C_OBJECT)));
         korb_class_def_cfn(c, slots[0], "yield", korb_m_yielder_yield, -1);
         korb_class_def_cfn(c, slots[0], "<<",    korb_m_yielder_push, -1);
+        korb_class_def_cfn(c, slots[0], "__packed", korb_m_yielder_packed, -1);
         vm->yielder_class = slots[0];
     }
     /* deferred lazy ops carried by the generator + a fresh per-run op_state
@@ -466,7 +475,7 @@ static RESULT korb_call_spread(CTX *c, korb_value *slots, korb_value proc, korb_
 /* Ops whose block CRuby calls with a multi-yield's raw values (so a
  * 1-parameter block sees the first one); the rest get the gathered Array. */
 static bool korb_lazy_op_raw_values(const char *opn) {
-    return !strcmp(opn, "map") || !strcmp(opn, "collect")
+    return !strcmp(opn, "map") || !strcmp(opn, "collect") || !strcmp(opn, "filter_map")
         || !strcmp(opn, "flat_map") || !strcmp(opn, "collect_concat")
         || !strcmp(opn, "take_while") || !strcmp(opn, "drop_while");
 }
@@ -542,9 +551,11 @@ static RESULT korb_lazy_apply(CTX *c, korb_value *slots, uint32_t voff, uint32_t
          * Only the head op still sees the source's raw values; from there on the
          * chain carries one value (same as CRuby's stage-to-stage yielding). */
         slots[voff + 3] = korb_ary_ptr(pair)[1];                /* proc */
-        RESULT cr = (oi == 0 && src_ac > 1 && korb_lazy_op_raw_values(opn))
-                  ? korb_call_spread(c, slots + voff + 4, slots[voff + 3], slots[voff], src_ac)
-                  : korb_call1(c, slots + voff + 4, slots[voff + 3], slots[voff]);
+        /* a packed pair (Lazy#with_index's) is raw values as well, at any stage */
+        const bool packed = korb_enum_el_multi(slots[voff]) && VAL2ARY(slots[voff])->len <= 8;
+        const bool raw = korb_lazy_op_raw_values(opn) && ((oi == 0 && src_ac > 1) || packed);
+        RESULT cr = raw ? korb_call_spread(c, slots + voff + 4, slots[voff + 3], slots[voff], packed ? VAL2ARY(slots[voff])->len : src_ac)
+                        : korb_call1(c, slots + voff + 4, slots[voff + 3], slots[voff]);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         const korb_value rv = cr.value;
         if (!strcmp(opn, "select") || !strcmp(opn, "filter")) { if (!KORB_TRUTHY(rv)) { *keep = false; return RESULT_OK(KORB_NIL); } }
@@ -675,7 +686,9 @@ static RESULT korb_lazy_run(CTX *c, korb_value *slots, korb_ref self, korb_value
         }
         /* block ops (select/reject/map/filter_map/take_while/drop_while) */
         slots[1] = korb_ary_ptr(pair)[1];
-        RESULT cr = korb_call1(c, slots + 2, slots[1], slots[0]);
+        const bool packed = korb_enum_el_multi(slots[0]) && VAL2ARY(slots[0])->len <= 8 && korb_lazy_op_raw_values(opn);   /* see korb_lazy_apply */
+        RESULT cr = packed ? korb_call_spread(c, slots + 2, slots[1], slots[0], VAL2ARY(slots[0])->len)
+                           : korb_call1(c, slots + 2, slots[1], slots[0]);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         const korb_value rv = cr.value;
         if (!strcmp(opn, "select") || !strcmp(opn, "filter")) { if (!KORB_TRUTHY(rv)) return RESULT_OK(KORB_NIL); }

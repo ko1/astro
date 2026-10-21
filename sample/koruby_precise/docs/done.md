@@ -5,6 +5,49 @@
 
 ## 2026-10-22 に入れたもの
 
+### IO#gets の区切りは文字の境目で（CRuby の test_io_m17n の test_gets_rs_char_boundary）
+
+- EUC-JP / Shift_JIS などの多バイトの読み取り符号化で、区切り（`\xa4\xa4`）が 2 文字にまたがる位置に一致していた。
+  一致の位置が文字の境目でなければ次を探す（UTF-8 は自己同期なので見ない）。hand: gets_rs_char_boundary_1022。
+
+### LoadError まわり: load の名前の符号化、`require "optionparser"`
+
+- `load` で見つからないファイルの LoadError は名前を引数の符号化で（CRuby の test_load_ospath: Windows-31J の名前が
+  UTF-8 の文言に入り、Regexp との照合が invalid byte sequence）。hand: load_error_enc_1022（optionparser も）。
+- make_root.sh は koruby の lib/ に無い stdlib を CRuby から写す。optionparser.rb（中身は `require_relative 'optparse'`）は
+  写されたが、相手の optparse は koruby の lib/ 側なので root/ からは見えない。lib/optionparser.rb を置いた（root/ は make root で
+  作り直す）。root/lib/ruby/4.1.0 の他の *.rb は全部 require できることを確認。
+
+### Enumerator::Lazy#with_index は値と番号を 2 値で渡す（CRuby の test_lazy_enumerator 3 → 2）
+
+- `y << [v, i]`（ただの配列）だったので、`.with_index(2).map(&->(i, j) { })` の 2 引数 lambda が ArgumentError、
+  `.with_index.map { |x| x }` が組を受けていた（CRuby は要素）。CRuby の LAZY_MEMO_PACKED に合わせ、組は KORB_FL_ENUM_MULTI
+  の印付きの 1 値（Yielder#__packed）で流し、map / filter_map / flat_map（raw values の op）はどの段でも展開して渡す。
+  select / reject などは組のまま、最後の #each も組を 1 値で受ける（`e.lazy.with_index.each { |*x| }` は [[[1, 2], 0]]）。
+- 一度 Yielder#yield(v, i)（2 値）にしたら、最後の each が 2 値を受けて hand の pack_lazy_join_1019 と rubyspec の
+  lazy/with_index_spec が落ちた（gate g1022e）。上の形に直した。
+
+### refinement の中の super（CRuby の test_refinement 14 → 11）
+
+- refine したメソッドのブロックの中の super が「self has wrong type to call super in this context: C (expected C)」:
+  refinement は無名 module なので、module の経路で「呼ばれたクラス」を expected にし、self がその kind_of でも弾いていた。
+- refine した module のメソッドを、その module を持たないオブジェクトに bind_call したときの super は module 自身へ
+  （CRuby の refinement の superclass は対象の module）。koruby は受け手のクラスから探して NoMethodError だった。
+- hand: refine_super_block_1022。
+
+### 致命的なシグナルの bug report（CRuby の test_rubyoptions 12 + 3 → 3 + 1）
+
+- SIGSEGV / SIGBUS / SIGILL / SIGABRT で CRuby の形の報告を書く: `[BUG] Segmentation fault at 0x…`（他プロセスから送られた
+  ものは ` (sent by pid N)`）、RUBY_DESCRIPTION、Control frame（空）/ C level backtrace（backtrace_symbols_fd）/
+  Other runtime information の節。以前は何も出さずに落ちていた。代替スタックの上で走る（スタック溢れでも書ける）。
+- RUBY_CRASH_REPORT: `%e %E %f %F %p %t` を展開したファイル名へ、`| command` なら PATH を引かずに起動して標準入力へ。
+  指定があれば stderr には書かない（CRuby）。
+- 最後は元のシグナルで落ちる（SA_RESETHAND で戻ってから既定動作）。終了状態は従来どおりシグナル（CRuby は abort）。
+- 報告のためのプロセス全体の状態は持たない: argv0 は既存の korb_progname、主スクリプト名は /proc/self/cmdline から。
+- RbConfig::CONFIG["modular_gc_dir"] = ""（test_enabled_gc）。
+- tools/cruby_tests.sh は子の ruby にも RUBYLIB で -test- の拡張を見せる（assert_in_out_err の子は -I を受けず、CRuby 側も
+  `-r-test-/fatal` の 9 件が落ちていた）。hand: crash_report_1022。
+
 ### Ripper: parser event を CRuby の還元の順に（yard 122 → 141 / 143 ファイル、残り 2 本は rbs_extension）
 
 - Ripper の下位クラスが受けるイベントを CRuby の還元の時機に寄せた（yard はトークンの位置とこの順でノードの source を決める）:

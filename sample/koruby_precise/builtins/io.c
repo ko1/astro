@@ -1609,6 +1609,11 @@ static RESULT korb_m_io_read(CTX *c, korb_value *slots, korb_ref self, korb_slic
  * Both the separator and the accumulating result are read back through their
  * slots on every pass: filling the buffer and growing the String are GC points,
  * and a cached `char *` into either would go stale under a moving collector. */
+static bool korb_io_char_boundary_p(const char *const enc, const char *const data, const uint32_t off) {
+    uint32_t i = 0, cl;
+    while (i < off && (cl = korb_tc_char_len(enc, (const unsigned char *)data + i, off - i)) != 0) i += cl;
+    return i == off;
+}
 static RESULT
 korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, struct korb_line_args *la)
 {
@@ -1656,7 +1661,12 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
                  * back into what was already accumulated */
                 const char *const data = korb_str_ptr(VAL2STR(KORB_REF_GET(sref)));
                 const uint32_t from = (len - take >= sl - 1) ? (len - take) - (sl - 1) : 0;
-                const char *const hit = memmem(data + from, len - from, korb_str_ptr(sp), sl);
+                const char *hit = memmem(data + from, len - from, korb_str_ptr(sp), sl);
+                /* EUC-JP / Shift_JIS ...: a match across two characters is no separator (CRuby) */
+                while (hit != NULL && la->mbenc != NULL && !korb_io_char_boundary_p(la->mbenc, data, (uint32_t)(hit - data))) {
+                    const uint32_t next = (uint32_t)(hit - data) + 1;
+                    hit = next + sl <= len ? memmem(data + next, len - next, korb_str_ptr(sp), sl) : NULL;
+                }
                 if (hit) {
                     const uint32_t end = (uint32_t)(hit - data) + sl;
                     rep->rpos -= len - end;            /* hand the overshoot back to the buffer */
