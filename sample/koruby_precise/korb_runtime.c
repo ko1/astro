@@ -20951,6 +20951,7 @@ korb_out_writev(CTX *c, korb_value *slots, const korb_value *const link, const c
 static RESULT
 korb_bi_puts(CTX *c, korb_value *slots, korb_slice args)
 {
+    KORB_IO_WRITE_CHECK_INTS(c, slots);
     uint32_t n = KORB_SLICE_LEN(args);
     bool def; const korb_value dout = korb_out_target(c, "$stdout", 7, &def);
     /* default $stdout → straight to the descriptor, unless it has a singleton (`def STDOUT.puts`) */
@@ -22918,6 +22919,7 @@ korb_bi_clock_gettime(CTX *c, korb_value *slots, korb_slice args)
 static RESULT
 korb_bi_print(CTX *c, korb_value *slots, korb_slice args)
 {
+    KORB_IO_WRITE_CHECK_INTS(c, slots);
     uint32_t n = KORB_SLICE_LEN(args);
     if (n == 0) {                                        /* no arguments: the last line read ($_) */
         slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "$_", 2));   /* nil prints as "" (then $\) */

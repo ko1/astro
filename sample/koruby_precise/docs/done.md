@@ -5,6 +5,20 @@
 
 ## 2026-10-22 に入れたもの
 
+### Thread.handle_interrupt と配送点（CRuby の test_thread の handle_interrupt 10 件が全部通る）
+
+- 自スレッドへの Thread#raise（`Thread.current.raise`）もいったん積み、その場の配送点を通す: :on_blocking / :never のマスクの
+  中では遅れる（以前は即 raise）。待ち（korb_blop_wait: sleep・Queue#pop・IO）は眠る前にも配送点を通す（積んだ割り込みを
+  見ずに眠り続けていた）。
+- IO#write / print / puts と Kernel#puts / print は配送点（書く前に :on_blocking の割り込みを受ける）。Kernel#p は CRuby と
+  同じく配送点でない。hand: thread_self_raise_masked_1022、thread_interrupt_io_point_1022。
+
+### Enumerator#first が別スレッドから値を受けたときの止め方（CRuby の test_thread 5 → 3、Bug #18649）
+
+- `to_enum(:foo).first` の foo が `Thread.new { yield 42 }` だと、止めるための StopIteration がそのスレッドで rescue されていた。
+  駆動を始めたスレッドを組に持ち、別スレッドで止めるときは LocalJumpError（break from proc-closure、CRuby のスレッドを
+  またぐ break）。値は first に届く。hand: enum_first_cross_thread_1022。
+
 ### `# shareable_constant_value:` ほか構文まわり（CRuby の test_parse 17 → 8）
 
 - マジックコメントが無視されていた。prism は対象の定数代入を ShareableConstantNode で包むので、parse.c がその値を

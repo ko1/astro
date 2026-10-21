@@ -1318,7 +1318,13 @@ static RESULT korb_io_apply_newline(CTX *c, korb_value *slots, korb_value v, int
 static bool korb_io_wconv(CTX *c, korb_value *slots, korb_ref io, KorbIORep *rep) {
     return (rep != NULL && rep->xml) || korb_io_write_newline(c, KORB_REF_GET(io), rep) != 0 || korb_io_write_enc(c, slots, io, rep) >= 0;
 }
+static RESULT korb_thread_check_ints(CTX *c, korb_value *slots);   /* fwd (thread.c) */
+/* write / print / puts are interrupt points (an :on_blocking Thread#raise lands before the text; Kernel#p is not) */
+#define KORB_IO_WRITE_CHECK_INTS(c_, slots_) do { \
+    if (UNLIKELY((c_)->vm->cur_thread != NULL && (c_)->vm->cur_thread->pending_ints != KORB_NIL)) \
+        CHECK(korb_thread_check_ints((c_), (slots_))); } while (0)
 static RESULT korb_m_io_write(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_IO_WRITE_CHECK_INTS(c, slots);
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     {   /* writing nothing never checks writability (CRuby) */
@@ -1435,6 +1441,7 @@ static RESULT korb_io_print_pieces(CTX *c, korb_value *slots, korb_ref self, kor
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_io_print(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_IO_WRITE_CHECK_INTS(c, slots);
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     if (!korb_io_write_redefined(c, KORB_REF_GET(self)) && korb_io_open_p(rep) && KORB_SLICE_LEN(a) > 0 &&
         korb_io_wconv(c, slots, self, rep))
@@ -1493,6 +1500,7 @@ static RESULT korb_m_io_lshift(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 /* IO#puts(*args) → nil. */
 static RESULT korb_m_io_puts(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_IO_WRITE_CHECK_INTS(c, slots);
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     const uint32_t n = KORB_SLICE_LEN(a);
     /* an empty puts still goes through the stream's newline: decorator */

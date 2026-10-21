@@ -782,6 +782,10 @@ korb_blop_wait(CTX *c, korb_value *slots, struct korb_blop *b)
     struct korb_vm *const vm = c->vm;
     korb_thread_boot(c);
     b->waiter = vm->cur_thread;
+    if (UNLIKELY(vm->cur_thread->pending_ints != KORB_NIL)) {   /* an :on_blocking interrupt waits for this point: before parking */
+        const RESULT r0 = korb_thread_check_ints(c, slots);
+        if (UNLIKELY(r0.state != KORB_NORMAL)) return r0;
+    }
     for (;;) {
         korb_blop_prep(vm, b);
         while (!(b->flags & KORB_BLOP_F_DONE)) {
@@ -1361,7 +1365,10 @@ korb_m_thread_raise(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
         slots[0] = r.value;
     }
     if (t->state == KORB_TH_DEAD) return RESULT_OK(KORB_NIL);   /* CRuby: dead へは無視 */
-    if (t == c->vm->cur_thread) return RESULT_RAISE_(slots[0]); /* 自分: 即 raise */
+    if (t == c->vm->cur_thread) {                          /* 自分: 積んでその場で配送点 (handle_interrupt のマスクなら遅らせる) */
+        CHECK(korb_thread_interrupt(c, slots + 1, t, slots[0]));
+        return korb_thread_check_ints_at(c, slots + 1, false);
+    }
     CHECK(korb_thread_interrupt(c, slots + 1, t, slots[0]));
     return RESULT_OK(KORB_NIL);
 }

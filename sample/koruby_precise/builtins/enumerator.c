@@ -111,7 +111,14 @@ static RESULT korb_m_yielder_packed(CTX *c, korb_value *slots, korb_ref self, ko
 /* The yielder hit its bound: a StopIteration only the drive that owns this
  * yielder's tuple (slots[1]) catches — not a generator nested inside it, and
  * not a `loop` in the generator body (CRuby stops with rb_iter_break). */
+static korb_value korb_gen_thread_id(const struct korb_vm *const vm) {   /* the green thread a drive runs in (0 = main) */
+    return LONG2FIX((korb_sword_t)((vm->cur_thread == vm->main_thread ? 0 : (uintptr_t)vm->cur_thread) >> 3));
+}
 static RESULT korb_gen_bound_raise(CTX *c, korb_value *slots) {
+    /* the value came from another thread (`Thread.new { yield v }` under first): CRuby's break across threads */
+    const KorbArray *const tup = VAL2ARY(slots[1]);
+    if (tup->len > 5 && korb_ary_ptr(tup)[5] != korb_gen_thread_id(c->vm))
+        return korb_raise(c, slots + 2, KORB_E_LOCALJUMP, 0, "break from proc-closure");
     RESULT r = korb_raise(c, slots + 2, KORB_E_STOP_ITERATION, 0, "iteration reached limit");
     if (LIKELY(KORB_EXC_P(r.value))) {
         VAL2EXC(r.value)->gen_bound = 1;
@@ -294,7 +301,8 @@ static RESULT korb_enum_gen_run(CTX *c, korb_value *slots, korb_ref self, korb_s
       CHECK(korb_ary_push_val(c, slots + 4, pr, slots[1]));
       /* this run's sink is the one installed now; a nested drive gets its own */
       CHECK(korb_ary_push_val(c, slots + 4, pr,
-                              LONG2FIX(vm->gen_sink ? (korb_sword_t)vm->gen_sink->depth : 0))); }
+                              LONG2FIX(vm->gen_sink ? (korb_sword_t)vm->gen_sink->depth : 0)));
+      CHECK(korb_ary_push_val(c, slots + 4, pr, korb_gen_thread_id(vm))); }
     slots[4] = UNWRAP(korb_obj_new(c, slots + 4, vm->yielder_class));
     /* korb_ivar_set/get take a SYMBOL, not a raw ID: passing the ID stored the
      * tuple under SYM2ID(id), so reflection named it after an unrelated symbol. */

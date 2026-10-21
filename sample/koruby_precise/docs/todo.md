@@ -98,6 +98,9 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 - `def m(&b) = b.call`（`b[]` / `b.yield` / `b === x` も）が呼ぶたびに Proc を作る。CRuby は &b が受け手にしか
   使われないとき getblockparamproxy で Proc を作らない（test_optimization の test_block_param_proxy_should_not_create_objects:
   1000 回で 4000 個）。parse 時に &b の使われ方を見て yield 相当にする。性能の話なので sp4 で測ってから（10/21）。
+- gate の make test（g1022h）で一度だけ: crash_report_1022 の 7〜10 行目（SIGBUS の `| /bin/cat` と、他プロセスからの
+  SIGABRT）。単独 5 回・ハーネス経由 3 回・16 並列 16 回（CRuby / koruby とも）・make test 全体 2 回で再現しない。その時刻は
+  別の木の -j16 ビルドと spec を同時に流していた（負荷の下の揺れの候補。CRuby 側か koruby 側かも未確認）。
 - gate の make test（g1021o、GC 負荷なし）で一度だけ: hash_mutated_key が 6 行違い（中身は残っていない）。Hash#shift の off を
   入れた回なので疑わしいが、同じ binary で単独 12 回・GC 負荷 14 段 × パス長 4 通り 56 回・16 並列 400 回・make test 全体 2 回で
   再現しない（10/21）。10/22 の gate g1022g の STRESS（64 + PURGE）で 2 回目: 1・3・4 行目（変更後のキーで引いた memo[o] が
