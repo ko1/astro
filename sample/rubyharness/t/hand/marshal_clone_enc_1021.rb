@@ -24,3 +24,7 @@ p "a#{y}b".encoding, "#{y}=".encoding
 
 o = Object.new; def o.inspect = "r\xe9".force_encoding("ISO-8859-1")
 p o
+
+sv = st.new(1)
+i = sv.inspect
+p i.encoding, i.valid_encoding?, sv, [sv], [sv].inspect.encoding

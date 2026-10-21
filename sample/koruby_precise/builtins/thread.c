@@ -889,6 +889,13 @@ korb_thread_trampoline(unsigned hi, unsigned lo)
     } else {
         t->result = r.value;                  /* NORMAL (break/return unwinds folded in M1) */
     }
+#ifndef KORB_WASI
+    if (UNLIKELY(t->fork_root)) {             /* the child's main thread ended: so does the process (CRuby) */
+        int die_sig = 0; bool rep = false;
+        const int status = r.state == KORB_RAISE && r.value != KORB_THREAD_KILL ? korb_child_uncaught(c, r.value, &die_sig, &rep) : 0;
+        korb_child_end(c, base + 1, status, die_sig, rep ? r.value : KORB_NIL);
+    }
+#endif
     t->state = KORB_TH_DEAD;
     korb_thread_joiners_wake(c->vm, t);
     t->saved_hw = c->slots_high_water;        /* how much of the value stack a reuse must clear */

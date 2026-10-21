@@ -3738,17 +3738,23 @@ kp_param_first_locals(struct kp_ctx *tc, const pm_constant_id_list_t *locals,
     return out;
 }
 
-/* Does a def use its block, as CRuby counts it (use_block): yield (also in defined?), super of any form,
- * a block parameter or `...`.  block_given? / binding / Proc.new do not count. */
+/* Does a def use its block, as CRuby counts it (use_block): yield (also in defined?), a super that passes
+ * no block of its own, a block parameter or `...`.  block_given? / binding / Proc.new do not count. */
 static bool
 kp_blk_use_visit(const pm_node_t *node, void *data)
 {
     switch (PM_NODE_TYPE(node)) {
       case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE:
         return false;                                        /* a scope of its own */
-      case PM_YIELD_NODE: case PM_SUPER_NODE: case PM_FORWARDING_SUPER_NODE:
+      case PM_YIELD_NODE:
         *(bool *)data = true;
         return false;
+      case PM_SUPER_NODE: case PM_FORWARDING_SUPER_NODE: {   /* `super(&nil)` / `super {}` hand over another block */
+        const pm_node_t *const blk = PM_NODE_TYPE_P(node, PM_SUPER_NODE) ? ((const pm_super_node_t *)node)->block
+                                                                         : (const pm_node_t *)((const pm_forwarding_super_node_t *)node)->block;
+        if (blk == NULL) { *(bool *)data = true; return false; }
+        return true;
+      }
       default:
         return !*(bool *)data;
     }

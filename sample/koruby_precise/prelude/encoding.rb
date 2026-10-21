@@ -13,12 +13,15 @@ class Encoding
   # ASCII-compatible = one byte per ASCII char, mapping to itself.  The UTF-16 /
   # UTF-32 families (including the explicit-endian variants), UTF-7 and the
   # stateful ISO-2022 / CP502xx encodings are not.
+  NON_AC_NAMES__ = { "UTF-7" => true, "IBM037" => true }.freeze   # IBM037: EBCDIC
+  private_constant :NON_AC_NAMES__
   def ascii_compatible?
     ac = @__ac   # computed once per Encoding: ActionView asks on every buffer append (13 a request)
     return ac unless ac.nil?
     n = @name.upcase
-    @__ac = !(n.start_with?("UTF-16") || n.start_with?("UTF-32") || n == "UTF-7" ||
-              n.start_with?("ISO-2022") || n.start_with?("CP502") || n == "IBM037")   # IBM037: EBCDIC
+    # no String#==: the performance warning for `class String; undef ==` asks this while it is gone
+    @__ac = !(n.start_with?("UTF-16") || n.start_with?("UTF-32") || NON_AC_NAMES__.key?(n) ||
+              n.start_with?("ISO-2022") || n.start_with?("CP502"))
   end
   def dummy?
     n = @name.upcase
@@ -830,27 +833,25 @@ UTF-8>UTF-32 1e
         when :table then __tc_char(@src, @dst, c)
         when :iso_dec then __iso_dec(c, b)
         when :cp_dec then __cp_dec(c, b)
-        when :iso_enc, :cp_enc
-          b0 = c.getbyte(0)
-          if c.bytesize == 1 && b0 <= 0x7f && b0 != 0x0e && b0 != 0x0f && b0 != 0x1b
-            __jis_state(0) + c
-          elsif @impl == :iso_enc && (b0 == 0x90 || b0 == 0x92)
-            return false unless c.bytesize == 1 || (b >= 0xa1 && b <= 0xfe)
-            return nil if c.bytesize < 3
-            __jis_state(b0 == 0x90 ? 1 : 2) + [c.getbyte(1) & 0x7f, b & 0x7f].pack("C*")
-          elsif @impl == :cp_enc && b0 >= 0xa1 && b0 <= 0xfe
-            return false unless c.bytesize == 1 || (b >= 0xa1 && b <= 0xfe)
-            return nil if c.bytesize < 2
-            __jis_state(2) + [b0 & 0x7f, b & 0x7f].pack("C*")
-          elsif @impl == :cp_enc && b0 == 0x8e
-            return nil if c.bytesize < 2
-            return false unless b >= 0xa1 && b <= 0xfe
-            __jis_state(3) + [b & 0x7f].pack("C*")
-          elsif @impl == :cp_enc && (b0 == 0x0e || b0 == 0x0f || b0 == 0x1b)
-            true
-          else
-            false
+        when :bom_enc                                   # big-endian, the BOM before the first character
+          r = __tc_char("UTF-8", @dst == "UTF-16" ? "UTF-16BE" : "UTF-32BE", c)
+          return r unless r.is_a?(String)
+          return r if @st == 1
+          @st = 1
+          (@dst == "UTF-16" ? "\xFE\xFF" : "\x00\x00\xFE\xFF").b + r
+        when :bom_dec                                   # the BOM picks the byte order
+          w = @src == "UTF-16" ? 2 : 4
+          if @st == 0
+            return nil if c.bytesize < w
+            be = w == 2 ? "\xFE\xFF".b : "\x00\x00\xFE\xFF".b
+            le = w == 2 ? "\xFF\xFE".b : "\xFF\xFE\x00\x00".b
+            return false unless c.b == be || c.b == le
+            @st = c.b == be ? 1 : 2
+            return "".b
           end
+          __tc_char("#{@src}#{@st == 1 ? "BE" : "LE"}", "UTF-8", c)
+        when :iso_enc, :cp_enc
+          @dst.casecmp?("CP50220") ? __cp50220(c, b) : __jis_char(c, b)
         when :sl2euc
           b0 = c.getbyte(0)
           if b0 <= 0x7f && b0 != 0x0e && b0 != 0x0f && b0 != 0x1b then c.dup
@@ -948,6 +949,59 @@ UTF-8>UTF-32 1e
         "".b
       end
 
+      # One character of the CP51932 → ISO-2022-JP / CP50221 encoders (fun_so_iso2022jp_encoder / cp5022x)
+      def __jis_char(c, b)
+        b0 = c.getbyte(0)
+        if c.bytesize == 1 && b0 <= 0x7f && b0 != 0x0e && b0 != 0x0f && b0 != 0x1b
+          __jis_state(0) + c
+        elsif @impl == :iso_enc && (b0 == 0x90 || b0 == 0x92)
+          return false unless c.bytesize == 1 || (b >= 0xa1 && b <= 0xfe)
+          return nil if c.bytesize < 3
+          __jis_state(b0 == 0x90 ? 1 : 2) + [c.getbyte(1) & 0x7f, b & 0x7f].pack("C*")
+        elsif @impl == :cp_enc && b0 >= 0xa1 && b0 <= 0xfe
+          return false unless c.bytesize == 1 || (b >= 0xa1 && b <= 0xfe)
+          return nil if c.bytesize < 2
+          __jis_state(2) + [b0 & 0x7f, b & 0x7f].pack("C*")
+        elsif @impl == :cp_enc && b0 == 0x8e
+          return nil if c.bytesize < 2
+          return false unless b >= 0xa1 && b <= 0xfe
+          __jis_state(3) + [b & 0x7f].pack("C*")
+        elsif @impl == :cp_enc && (b0 == 0x0e || b0 == 0x0f || b0 == 0x1b)
+          true
+        else
+          false
+        end
+      end
+
+      # JIS X 0201 katakana → JIS X 0208 (CRuby iso2022.trans tbl0208), for CP50220
+      KANA0208__ = "!#!V!W!\"!&%r%!%#%%%'%)%c%e%g%C!<%\"%$%&%(%*%+%-%/%1%3%5%7%9%;%=%?%A%D%F%H%J%K%L%M%N%O%R%U%X%[%^%_%`%a%b%d%f%h%i%j%k%l%m%o%s!+!,".b.freeze
+
+      # fun_so_cp50220_encoder: half-width katakana go out full-width; one that a sound mark may follow is held
+      def __cp50220(c, b)
+        b0 = c.getbyte(0)
+        if @held
+          return nil if b0 == 0x8e && c.bytesize < 2
+          h = @held; @held = nil
+          k = KANA0208__.byteslice((h - 0xa1) * 2, 2)
+          o = __jis_state(2) + k.byteslice(0, 1)
+          if b0 == 0x8e && c.bytesize == 2 && (b == 0xde || (b == 0xdf && h >= 0xca && h <= 0xce))
+            return o + (k.getbyte(1) + (b == 0xde ? 1 : 2)).chr
+          end
+          o << k.byteslice(1, 1)
+          r = __cp50220(c, b)
+          return r.is_a?(String) ? o + r : r
+        end
+        return __jis_char(c, b) unless b0 == 0x8e
+        return nil if c.bytesize < 2
+        return false unless b >= 0xa1 && b <= 0xfe
+        return __jis_state(3) + (b & 0x7f).chr if b > 0xdf
+        if (b >= 0xb6 && b <= 0xc4) || (b >= 0xca && b <= 0xce)
+          @held = b
+          return "".b
+        end
+        __jis_state(2) + KANA0208__.byteslice((b - 0xa1) * 2, 2)
+      end
+
       def __jis_state(n)
         return "".b if @st == n
         @st = n
@@ -956,7 +1010,12 @@ UTF-8>UTF-32 1e
 
       def finish_output
         case @impl
-        when :iso_enc, :cp_enc then __jis_state(0)
+        when :iso_enc, :cp_enc
+          o = "".b
+          if @held                                          # finish_cp50220_encoder
+            o << __jis_state(2) << KANA0208__.byteslice((@held - 0xa1) * 2, 2); @held = nil
+          end
+          o << __jis_state(0)
         when :universal_newline, :lf_newline
           o = @st == 1 ? "\n".b : "".b
           @st = 0
@@ -979,6 +1038,8 @@ UTF-8>UTF-32 1e
       when ["euc-jp", "stateless-iso-2022-jp"] then :euc2sl
       when ["cp50220", "cp51932"], ["cp50221", "cp51932"] then :cp_dec
       when ["cp51932", "cp50220"], ["cp51932", "cp50221"] then :cp_enc
+      when ["utf-8", "utf-16"], ["utf-8", "utf-32"] then :bom_enc
+      when ["utf-16", "utf-8"], ["utf-32", "utf-8"] then :bom_dec
       else (__transcodable?(s) && __transcodable?(d)) ? :table : nil
       end
     end
@@ -1771,6 +1832,7 @@ class String
         return s
       end
       to_name = di.name
+      opts = opts.merge(invalid: :replace, undef: :replace) if args.empty?   # str_transcode0's argc == 0
     end
     tenc = Encoding.__find_or_nil(to_name)
     senc = Encoding.__find_or_nil(from_name)
@@ -1840,6 +1902,7 @@ class String
     fb = opts[:fallback]
     out = +""
     pos_src = src
+    olen = bytesize
     loop do
       r = __transcode(pos_src, from_name, to_name, flags, repl)
       if r.is_a?(String)
@@ -1854,6 +1917,11 @@ class String
                 .__set_info(senc.name, tenc.name, ch.b, nil, code == 3)
       end
       rep = __encode_fallback(fb, ch)
+      raise RuntimeError, "string modified" if bytesize != olen   # transcode_loop (Bug #22330)
+      if rep.nil? && code == 5                         # a direct converter (EUC-JP <-> Shift_JIS): the raw char
+        raise Encoding::UndefinedConversionError.new("#{ch.b.inspect} from #{senc.name} to #{tenc.name}")
+                .__set_info(senc.name, tenc.name, ch.dup.force_encoding(senc))
+      end
       if rep.nil?
         __econv_raise(src, from_name, to_name, opts) if fb.nil?
         # code 4: a SOURCE byte with no Unicode mapping (ASCII-8BIT's high half),
@@ -1879,6 +1947,8 @@ class String
   # transcode_loop on an Encoding::Converter: decorators by flag, fallback: through insert_output
   def __encode_econv(src, from_name, to_name, opts)
     flags, repl = Encoding::Converter.__opts(opts)
+    from_name = Encoding.__find_or_nil(from_name)&.name || from_name unless from_name.empty?   # "sjis" is Windows-31J
+    to_name = Encoding.__find_or_nil(to_name)&.name || to_name unless to_name.empty?
     ec = Encoding::Converter.allocate
     if Encoding::Converter.__open(from_name, to_name, flags, ec).nil? || (repl && !ec.__set_replacement(repl.b, repl.encoding.name))
       raise Encoding::Converter.__not_found(from_name, to_name, flags)

@@ -574,6 +574,7 @@ typedef struct KorbFiberRep {
     uint8_t start_splat;             /* the first resume passed several values (`transfer` is their Array); 2 = none */
     uint8_t killing;                 /* Fiber#kill: unwind the fiber at its suspension point */
     uint8_t blocking;                /* Fiber.new(blocking: true) — #blocking? and Fiber.blocking? */
+    uint8_t fork_root;               /* a fork's child was made in it: it is that process's root, its end ends the process */
     struct KorbFiberRep *link;       /* vm fiber list (stable ptrs) */
     struct KorbFiberRep *resumer;    /* the fiber below it on the C stack while it runs (NULL = the root) */
     struct korb_thread *owner;       /* creating green thread — resume from another is a FiberError */
@@ -629,6 +630,8 @@ struct korb_thread {
     uint8_t started;                 /* trampoline が走るまで 0 */
     uint8_t raised;                  /* body が例外で終了 */
     uint8_t roe;                     /* Thread#report_on_exception (default 1) */
+    uint8_t fork_root;               /* a fork's child was made in it: that process's main, its end ends the process */
+    uint8_t fork_orphan;             /* stopped by a fork in the child: dead, but closures may still read its frames */
     uint8_t aoe;                     /* Thread#abort_on_exception (死時に main へ例外転送) */
     uint8_t defer_ints;              /* >0 = handle_interrupt(:never) 区間 (配送延期) */
     uint8_t aborting;                /* #kill 配送済みで ensure を走行中 (#status "aborting") */
@@ -1178,6 +1181,7 @@ struct korb_method {
     uint8_t  hidden;         /* koruby's own `__` plumbing (C builtins, prelude defs at boot): reflection skips it */
     uint8_t  vis_clone;      /* made by `public :m` & co. for an inherited m: a redefinition in its owner
                               * reaches it (CRuby's ZSUPER entry), see korb_vis_clone_refresh */
+    uint8_t  zsuper_gone;    /* a vis_clone whose source is gone: an UNDEF to dispatch, still listed (CRuby's ZSUPER) */
     uint8_t  pinned;         /* a live Method/UnboundMethod was made from this entry: a redefinition
                               * must leave it intact (korb_class_method_slot orphans it instead) */
     uint8_t  retired;        /* a top-level `def` this entry shadowed is gone: a bare-name call must
@@ -2270,7 +2274,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
     /* every green thread rep's roots + (suspended) stack range.  The running \
      * thread's stack is the c->slots scan above; an unstarted thread has no  \
      * stack yet (args root covers its inputs); a DEAD thread's stack is      \
-     * freed (result/exc stay as roots). */                                   \
+     * freed (result/exc stay as roots), except one a fork stopped. */         \
     for (struct korb_thread *_t = (c)->vm->thread_list; _t; _t = _t->next) {  \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_t->thval);                     \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_t->args);                      \
@@ -2288,7 +2292,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_t->tgroup);                     \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_t->int_masks);                  \
         KORB_SCOPE_STACKS_VISIT(&_t->ss, ctx, edge_visit);                    \
-        if (_t != (c)->vm->cur_thread && _t->started && _t->state != KORB_TH_DEAD) { \
+        if (_t != (c)->vm->cur_thread && _t->started && (_t->state != KORB_TH_DEAD || _t->fork_orphan)) { \
             for (korb_value *_p = _t->saved_base - 4; _p < _t->saved_top; _p++)    \
                 ARO_GC_VISIT_EDGE((ctx), edge_visit, _p);                     \
         }                                                                    \

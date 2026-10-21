@@ -157,12 +157,21 @@ static size_t korb_os_random(char *const buf, const size_t n) {
     if (fd >= 0) { got += korb_fd_read_n(fd, buf + got, n - got); close(fd); }
     return got;
 }
+/* The byte count of urandom / bytes as NUM2LONG reads it: a Bignum is a RangeError, else #to_int. */
+static RESULT korb_rand_len_arg(CTX *c, korb_value *slots, korb_slice a, korb_sword_t *const n) {
+    if (UNLIKELY(korb_big_over_long(KORB_SLICE_GET(a, 0)))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+    if (LIKELY(korb_to_index(KORB_SLICE_GET(a, 0), n))) return RESULT_OK(KORB_NIL);
+    korb_value nv = KORB_SLICE_GET(a, 0);
+    CHECK(korb_coerce_to_int(c, slots, &nv));
+    if (UNLIKELY(korb_big_over_long(nv))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+    if (!korb_to_index(nv, n)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));   /* re-read: #to_int ran Ruby */
+    return RESULT_OK(KORB_NIL);
+}
 /* Random.urandom(n) → n bytes of OS entropy as an ASCII-8BIT String. */
 static RESULT korb_m_random_urandom(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
     korb_sword_t n = 0;
-    if (KORB_SLICE_LEN(a) < 1 || UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n)))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+    CHECK(korb_rand_len_arg(c, slots, a, &n));
     if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative string size (or size too big)");
     char *buf = (char *)malloc((size_t)(n ? n : 1));
     if (!buf) return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "out of memory");
@@ -500,8 +509,7 @@ static RESULT korb_m_random_seed(CTX *c, korb_value *slots, korb_ref self, korb_
  * its low bytes). */
 static RESULT korb_m_random_bytes(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_sword_t n = 0;
-    if (KORB_SLICE_LEN(a) < 1 || UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n)))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+    CHECK(korb_rand_len_arg(c, slots, a, &n));
     if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative string size (or size too big)");
     KorbMT *const st = KORB_CLASS_P(KORB_REF_GET(self)) ? korb_default_rng(c->vm)   /* Random.bytes */
                                                         : korb_rng_of(c, KORB_REF_GET(self));

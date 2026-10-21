@@ -1970,7 +1970,7 @@ static RESULT korb_push_vis_methods(CTX *c, korb_value *slots, korb_ref result, 
         if (UNLIKELY(core) && m->kind != KORB_METHOD_UNDEF &&
             korb_reflect_owner(c, KORB_REF_GET(klass_ref), m->mid) != KORB_NIL) continue;   /* listed by that ancestor */
         const korb_value sym = ID2SYM(m->mid);
-        if (m->kind == KORB_METHOD_UNDEF) { CHECK(korb_ary_push_val(c, slots, blocked, sym)); continue; }
+        if (m->kind == KORB_METHOD_UNDEF && !m->zsuper_gone) { CHECK(korb_ary_push_val(c, slots, blocked, sym)); continue; }
         { const KorbArray *const b = VAL2ARY(KORB_REF_GET(blocked));
           bool hid = false;
           for (uint32_t j = 0; j < b->len; j++) if (korb_ary_ptr(b)[j] == sym) { hid = true; break; }
@@ -2732,6 +2732,7 @@ korb_undef_one(CTX *c, korb_value *slots, korb_value cls, uint32_t mid)
         korb_warn_serious(c, slots + 1, mid, true);
         korb_class_undef_slot(c->vm, VAL2CLASS(slots[0]), slots[0], mid);   /* re-read: the warn may have moved it */
         c->vm->method_serial++;
+        if (UNLIKELY(c->vm->vis_clone_cnt != 0)) korb_vis_clones_resync(c->vm, mid);   /* a clone of it loses its source */
         korb_check_basic_op_redef(c, slots[0], mid);   /* `undef -` on Integer is the redefinition CRuby warns about */
         if (UNLIKELY(c->vm->perf_warn_mid != 0)) korb_perf_warn_flush(c, slots + 1, true);   /* at the `undef` node's staged link, if any */
     }
@@ -3654,8 +3655,9 @@ static RESULT korb_m_exc_receiver(CTX *c, korb_value *slots, korb_ref self, korb
 /* NoMethodError#args → the arguments passed to the missing method (or []). */
 static RESULT korb_m_nme_args(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
+    (void)slots;
     const korb_value v = korb_exc_ivar_get(KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__args", 7)));
-    return KORB_ARRAY_P(v) ? RESULT_OK(v) : korb_ary_new(c, slots, 0);
+    return RESULT_OK(KORB_ARRAY_P(v) ? v : KORB_NIL);   /* NoMethodError.new(msg, name): nil (CRuby) */
 }
 /* Exception#backtrace_locations, three answers for the prelude: the Location
  * Array a `raise obj, msg, locs` / set_backtrace stored; `false` when the user

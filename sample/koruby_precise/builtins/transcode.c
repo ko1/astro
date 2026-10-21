@@ -36,6 +36,7 @@ enum korb_tc_kind {
     KTC_NONE = 0, KTC_UTF8, KTC_ASCII, KTC_BINARY,
     KTC_UTF16LE, KTC_UTF16BE, KTC_UTF32LE, KTC_UTF32BE,
     KTC_SB, KTC_MB, KTC_ISO2022JP, KTC_STATELESS2022JP, KTC_SB256,
+    KTC_CESU8,                                /* UTF-8 with U+10000.. as a surrogate pair of 3-byte units */
 };
 
 /* legacy multi-byte families whose byte STRUCTURE is wider than the set of
@@ -47,6 +48,7 @@ enum korb_tc_kind {
 struct korb_tc {
     uint8_t kind;
     uint8_t fam;
+    uint8_t ejsj;                             /* source side of a direct EUC-JP (1) / Shift_JIS (2) pair, 0 = via Unicode */
     const uint16_t *sb;                       /* KTC_SB: 0x80..0xFF → codepoint; KTC_SB256: every byte */
     const struct korb_tc_pair *by_bytes, *by_cp;   /* KTC_MB */
     uint32_t nb, n;
@@ -59,7 +61,7 @@ static const struct { const char *alias, *real; } korb_tc_alias[] = {
     { "SJIS", "Windows-31J" }, { "PCK", "Windows-31J" }, { "CP932", "Windows-31J" }, { "csWindows31J", "Windows-31J" },
     { "eucJP", "EUC-JP" }, { "euc-jp-ms", "eucJP-ms" },
     { "UTF8-MAC", "UTF-8" }, { "UTF8-DoCoMo", "UTF-8" }, { "UTF8-KDDI", "UTF-8" },
-    { "UTF8-SoftBank", "UTF-8" }, { "CESU-8", "UTF-8" },
+    { "UTF8-SoftBank", "UTF-8" },
     { "ISO-2022-JP-KDDI", "ISO-2022-JP" }, { "stateless-ISO-2022-JP-KDDI", "stateless-ISO-2022-JP" },   /* without the carrier emoji */
     { "CP50220", "ISO-2022-JP" }, { "CP50221", "ISO-2022-JP" }, { "ISO2022-JP", "ISO-2022-JP" },
     { "CP1250", "Windows-1250" }, { "CP1251", "Windows-1251" }, { "CP1252", "Windows-1252" },
@@ -71,6 +73,49 @@ static const struct { const char *alias, *real; } korb_tc_alias[] = {
     { NULL, NULL },
 };
 
+static const char *korb_tc_real_name(const char *name)
+{
+    for (size_t i = 0; korb_tc_alias[i].alias; i++)
+        if (strcasecmp(name, korb_tc_alias[i].alias) == 0) return korb_tc_alias[i].real;
+    return name;
+}
+
+/* EUC-JP <-> Shift_JIS without Unicode (CRuby japanese.trans): the JIS row/cell arithmetic, which also carries
+ * the unassigned rows.  Bytes consumed (*olen out), 0 = invalid; *undef for a well-formed char with no counterpart. */
+static uint32_t korb_tc_ejsj_char(const unsigned char *const p, const size_t len, const uint8_t dir,
+                                  unsigned char *const o, uint32_t *const olen, bool *const undef)
+{
+    *undef = false;
+    const unsigned char b = p[0];
+    if (b < 0x80) { o[0] = b; *olen = 1; return 1; }
+    if (dir == 1) {
+        if (b == 0x8E) {
+            if (len < 2 || p[1] < 0xA1 || p[1] > 0xFE) return 0;
+            if (p[1] > 0xDF) { *undef = true; return 2; }
+            o[0] = p[1]; *olen = 1; return 2;
+        }
+        if (b == 0x8F) {   /* JIS X 0212: no Shift_JIS form */
+            if (len < 3 || p[1] < 0xA1 || p[1] > 0xFE || p[2] < 0xA1 || p[2] > 0xFE) return 0;
+            *undef = true; return 3;
+        }
+        if (b < 0xA1 || b > 0xFE || len < 2 || p[1] < 0xA1 || p[1] > 0xFE) return 0;
+        const uint32_t j1 = b & 0x7Fu, j2 = p[1] & 0x7Fu;
+        o[0] = (unsigned char)(((j1 + 1) >> 1) + (j1 <= 0x5E ? 0x70 : 0xB0));
+        o[1] = (unsigned char)(j2 + ((j1 & 1) ? (j2 >= 0x60 ? 0x20 : 0x1F) : 0x7E));
+        *olen = 2; return 2;
+    }
+    if (b >= 0xA1 && b <= 0xDF) { o[0] = 0x8E; o[1] = b; *olen = 2; return 1; }
+    if (!((b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xFC)) || len < 2) return 0;
+    const unsigned char t = p[1];
+    if (t < 0x40 || t > 0xFC || t == 0x7F) return 0;
+    if (b >= 0xF0) { *undef = true; return 2; }
+    uint32_t j1 = (uint32_t)(b - (b <= 0x9F ? 0x70 : 0xB0)) << 1, j2;
+    if (t < 0x9F) { j1 -= 1; j2 = t - (t >= 0x80 ? 0x20u : 0x1Fu); }
+    else j2 = t - 0x7Eu;
+    o[0] = (unsigned char)(j1 | 0x80); o[1] = (unsigned char)(j2 | 0x80);
+    *olen = 2; return 2;
+}
+
 /* Resolve an encoding name to a converter.  false = koruby can't transcode it. */
 static bool korb_tc_find(const char *name, struct korb_tc *out)
 {
@@ -78,6 +123,7 @@ static bool korb_tc_find(const char *name, struct korb_tc *out)
         if (strcasecmp(name, korb_tc_alias[i].alias) == 0) { name = korb_tc_alias[i].real; break; }
     memset(out, 0, sizeof *out);
     if (strcasecmp(name, "UTF-8") == 0)      { out->kind = KTC_UTF8;    return true; }
+    if (strcasecmp(name, "CESU-8") == 0)     { out->kind = KTC_CESU8;   return true; }
     if (strcasecmp(name, "US-ASCII") == 0)   { out->kind = KTC_ASCII;   return true; }
     if (strcasecmp(name, "ASCII-8BIT") == 0) { out->kind = KTC_BINARY;  return true; }
     if (strcasecmp(name, "UTF-16LE") == 0)   { out->kind = KTC_UTF16LE; return true; }
@@ -171,6 +217,16 @@ static uint32_t korb_tc_decode(const struct korb_tc *tc, const unsigned char *p,
 {
     if (len == 0) return 0;
     switch (tc->kind) {
+      case KTC_CESU8:
+        if (p[0] == 0xED && len >= 6 && p[1] >= 0xA0 && p[1] <= 0xAF && (p[2] & 0xC0) == 0x80 &&
+            p[3] == 0xED && p[4] >= 0xB0 && p[4] <= 0xBF && (p[5] & 0xC0) == 0x80) {
+            const uint32_t hi = 0xD000u | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3Fu);
+            const uint32_t lo = 0xD000u | ((uint32_t)(p[4] & 0x3F) << 6) | (p[5] & 0x3Fu);
+            *cp = 0x10000u + ((hi - 0xD800u) << 10) + (lo - 0xDC00u);
+            return 6;
+        }
+        if ((p[0] & 0xF8) == 0xF0) return 0;              /* no 4-byte form */
+        /* fall through */
       case KTC_UTF8: {
         const unsigned char b = p[0];
         if (b < 0x80) { *cp = b; return 1; }
@@ -247,7 +303,7 @@ static uint32_t korb_tc_errlen(const struct korb_tc *tc, const unsigned char *p,
 {
     if ((tc->kind == KTC_UTF16LE || tc->kind == KTC_UTF16BE) && len >= 2) return 2;   /* one code unit (a lone surrogate) */
     if ((tc->kind == KTC_UTF32LE || tc->kind == KTC_UTF32BE) && len >= 4) return 4;
-    if (tc->kind != KTC_UTF8) return 1;
+    if (tc->kind != KTC_UTF8 && tc->kind != KTC_CESU8) return 1;
     const unsigned char b = p[0];
     uint32_t need;
     if ((b & 0xE0) == 0xC0) need = 2;
@@ -264,7 +320,10 @@ static uint32_t korb_tc_errlen(const struct korb_tc *tc, const unsigned char *p,
 static uint32_t korb_tc_jis_decode(const struct korb_tc *tc, const unsigned char *p, size_t len, uint32_t *cp, uint8_t mode)
 {
     if (len == 0) return 0;
-    if (mode == KTC_JIS_ASCII) { if (p[0] < 0x80) { *cp = p[0]; return 1; } return 0; }
+    if (mode == KTC_JIS_ASCII) {   /* SO / SI / an unknown ESC are invalid (CRuby iso2022.trans) */
+        if (p[0] < 0x80 && p[0] != 0x0E && p[0] != 0x0F && p[0] != 0x1B) { *cp = p[0]; return 1; }
+        return 0;
+    }
     if (len < 2 || p[0] < 0x21 || p[0] > 0x7E || p[1] < 0x21 || p[1] > 0x7E) return 0;
     const uint32_t euc = ((uint32_t)(p[0] | 0x80) << 8) | (uint32_t)(p[1] | 0x80);
     const struct korb_tc_pair *const e = korb_tc_mb_bytes(tc, euc, 2);
@@ -295,7 +354,7 @@ static uint32_t korb_tc_jis_encode(const struct korb_tc *tc, uint32_t cp, unsign
 static bool korb_tc_truncated(const struct korb_tc *tc, const unsigned char *p, size_t len)
 {
     switch (tc->kind) {
-      case KTC_UTF8: {
+      case KTC_UTF8: case KTC_CESU8: {
         const unsigned char b = p[0];
         uint32_t need;
         if ((b & 0xE0) == 0xC0) need = 2;
@@ -365,6 +424,17 @@ static uint32_t korb_tc_char_len(const char *const enc, const unsigned char *con
 static uint32_t korb_tc_encode(const struct korb_tc *tc, uint32_t cp, unsigned char *out)
 {
     switch (tc->kind) {
+      case KTC_CESU8:
+        if (cp >= 0x10000 && cp <= 0x10FFFF) {
+            const uint32_t v = cp - 0x10000u, u[2] = { 0xD800u | (v >> 10), 0xDC00u | (v & 0x3FFu) };
+            for (int k = 0; k < 2; k++) {
+                out[3 * k] = (unsigned char)(0xE0 | (u[k] >> 12));
+                out[3 * k + 1] = (unsigned char)(0x80 | ((u[k] >> 6) & 0x3F));
+                out[3 * k + 2] = (unsigned char)(0x80 | (u[k] & 0x3F));
+            }
+            return 6;
+        }
+        /* fall through */
       case KTC_UTF8:
         if (cp < 0x80)    { out[0] = (unsigned char)cp; return 1; }
         if (cp < 0x800)   { out[0] = (unsigned char)(0xC0 | (cp >> 6)); out[1] = (unsigned char)(0x80 | (cp & 0x3F)); return 2; }
@@ -480,6 +550,29 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
     int errcode = -1; size_t errpos = 0; uint32_t errcp = 0, errlen = 0;
     while (i < slen) {
         uint32_t cp = 0;
+        if (UNLIKELY(from->ejsj != 0)) {
+            unsigned char ob[2]; uint32_t olen = 0; bool undef;
+            const uint32_t n = korb_tc_ejsj_char(src + i, slen - i, from->ejsj, ob, &olen, &undef);
+            if (n > 0 && undef) {
+                if (!(flags & 2u)) { errcode = 5; errpos = i; errlen = n; break; }
+                korb_tc_put(out, replb, repl_len);
+                i += n;
+                continue;
+            }
+            if (n > 0) {
+                if (maxb >= 0 && (korb_sword_t)(out->len + olen) > maxb) { errcode = 2; errpos = i; errlen = 0; break; }
+                korb_tc_put(out, ob, olen);
+                i += n;
+                if (flags & 32u) break;
+                continue;
+            }
+            if (!(flags & 1u) && korb_tc_truncated(from, src + i, slen - i)) { errcode = 3; errpos = i; errlen = (uint32_t)(slen - i); break; }
+            const uint32_t bad = korb_tc_errlen_unit(from, fromb, src + i, slen - i);
+            if (!(flags & 1u)) { errcode = 0; errpos = i; errlen = bad; break; }
+            korb_tc_put(out, replb, repl_len);
+            i += bad;
+            continue;
+        }
         if (from->kind == KTC_ISO2022JP) {
             const uint32_t esc = korb_tc_jis_esc(src + i, slen - i, smode);
             if (esc) { i += esc; continue; }
@@ -560,6 +653,7 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
  * Array [partial_output, code, consumed_bytes, codepoint, error_bytes] with
  *   code 0 = invalid byte sequence   1 = undefined conversion
  *        2 = destination buffer full 3 = incomplete input (truncated char)
+ *        4 = a source byte with no Unicode mapping  5 = undefined in a direct (no Unicode) converter
  * so the caller can raise with CRuby's exact message, run a `fallback:`, or
  * drive a streaming converter. */
 static RESULT korb_bi_transcode(CTX *c, korb_value *slots, korb_slice args)
@@ -588,6 +682,11 @@ static RESULT korb_bi_transcode(CTX *c, korb_value *slots, korb_slice args)
     struct korb_tc from, to;
     if (!korb_tc_find(fromb, &from) || !korb_tc_find(tob, &to))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "code converter not found (%s to %s)", fromb, tob);
+    {   /* CRuby converts this pair directly (search_convpath gives one step) */
+        const char *const fr = korb_tc_real_name(fromb), *const tr = korb_tc_real_name(tob);
+        if (strcasecmp(fr, "EUC-JP") == 0 && strcasecmp(tr, "Shift_JIS") == 0) from.ejsj = 1;
+        else if (strcasecmp(fr, "Shift_JIS") == 0 && strcasecmp(tr, "EUC-JP") == 0) from.ejsj = 2;
+    }
 
     /* copy the source bytes out: building the result String allocates */
     const KorbString *const s = VAL2STR(srcv);
@@ -648,6 +747,16 @@ static int korb_tc_prefix(const struct korb_tc *const tc, const char *const name
 {
     const unsigned char b = p[len - 1];
     switch (tc->kind) {
+      case KTC_CESU8:
+        if (p[0] == 0xED && len >= 2 && p[1] >= 0xA0 && p[1] <= 0xAF) {   /* a high surrogate: its pair follows */
+            if (len == 3 || len == 6) { if ((b & 0xC0) != 0x80) return -1; }
+            else if (len == 4) { if (b != 0xED) return -1; }
+            else if (len == 5) { if (b < 0xB0 || b > 0xBF) return -1; }
+            if (len < 6) return 0;
+            return korb_tc_decode(tc, p, len, cp) == 6 ? 1 : -1;
+        }
+        if (p[0] >= 0xF0) return -1;
+        /* fall through */
       case KTC_UTF8: {
         const unsigned char b0 = p[0];
         if (b0 < 0x80) { *cp = b0; return 1; }
@@ -843,7 +952,7 @@ static uint32_t korb_tc_bytes_chr(const char *enc, uint32_t v, unsigned char *ou
     struct korb_tc tc;
     *unicode = false;
     if (!korb_tc_find(enc, &tc)) return 0;
-    if (tc.kind == KTC_UTF8 || tc.kind == KTC_UTF16LE || tc.kind == KTC_UTF16BE ||
+    if (tc.kind == KTC_UTF8 || tc.kind == KTC_CESU8 || tc.kind == KTC_UTF16LE || tc.kind == KTC_UTF16BE ||
         tc.kind == KTC_UTF32LE || tc.kind == KTC_UTF32BE) { *unicode = true; return 0; }
     uint32_t n = 1;
     if (v > 0xFFFFFF) n = 4; else if (v > 0xFFFF) n = 3; else if (v > 0xFF) n = 2;

@@ -13,9 +13,56 @@
 - Module#name が名前の Symbol のエンコーディングを持つ（`const_set("R\xe9sum\xe9".force_encoding("ISO-8859-1"), …)` が ISO-8859-1）。
   `"#{sym}"` も Symbol のエンコーディング。Marshal の 'c' / 'o' は印の無いバイト列で来るので、外れたらバイトの一致で定数を引く。
 - `p` の #inspect の結果を rb_inspect と同じく、出力のエンコーディングで見せられなければエスケープする。
+  Struct#inspect は名前のエンコーディングの文字列（ISO-8859-1）、配列の要素として印字するときはその名前をエスケープする。
 - Range#each を差し替えると to_a / entries / last(n) / for-in もそれを通る（CRuby は rb_cRange の each が元のままの間だけ
   C で数える）。判定は korb_range_each_booted（method_serial ごとに覚える）。test_range の last_with_redefine_each。
 - GC::INTERNAL_CONSTANTS（CRuby x86_64 の値。test_struct の larger_than_largest_pool が大きさを計算する）。
+- Fixnum の + / * の相手が Complex なら Complex 側で計算する（fix_plus / fix_mul の rb_complex_mul(y, x)）: `1 * 1.0i` が
+  (0+1.0i)（前は (0.0+1.0i)）。Complex の step は ArithmeticSequence（`(1..).step(1i)`）、Float の始点でも Ruby の汎用の経路。
+  beginless の step の first は nil、first(n) は TypeError（CRuby の文言）。test_arithmetic_sequence の 2 件。
+- fork の子で抜けた例外は at_exit の後に $stderr へ報告し、Kernel#fork の段と下の生きた段を backtrace に入れる。
+- File.fnmatch はパターンのエンコーディングの文字単位で進む（`?` / `[a-あ]` / `*` / リテラル。前はバイト単位）。
+  File::TMPFILE で開いた File の #path は nil。test_fnmatch の test_unicode、test_file の test_open_tempfile_path。
+- NoMethodError.new(msg, name) の #args は nil（前は []。実際の呼び出しで起きたものは呼び出しの引数のまま）。
+- Marshal.dump の不可の判定: clone した組み込みクラス（ConditionVariable.dup）のインスタンスは元の型で判定し、
+  marshal_dump が残っていれば "can't dump X"、無ければ "no _dump_data"。ObjectSpace::WeakMap / WeakKeyMap も不可。
+- Random.urandom / Random#bytes の大きさ: Bignum は RangeError、ほかは #to_int（nil は "of nil" の文言）。
+- ObjectSpace の finalizer の表を identity Hash に（配列の find で 100 万件の登録が二乗、60 s の timeout）。終了時は
+  まとめて取り出して回す（Hash#shift が O(n) のため）。private な #call を持つオブジェクトも finalizer にできる。
+- finalizer の例外の報告: "<script>: warning: Exception in finalizer …" の後に full_message（前は "RuntimeError: foo"）。
+  prelude の reverse_each と at_exit ブロックの段が backtrace に出ないようにした。
+- Time.at の "can't convert X into an exact number" の X はクラスの #to_s（名前の無いクラスは #<Class:0x…>、
+  EnvUtil.labeled_class はそのラベル。前は "Object"）。test_time の test_num_exact_error。
+- 継承した private の上の `public :foo`（CRuby の ZSUPER の項目）は、元を remove_method / undef すると呼び出しと
+  instance_method が失敗し、名前は instance_methods に残る（写しを UNDEF にして zsuper_gone の印、一覧は印を見て残す）。
+  上の祖先や親での再定義には付け替わる。undef でも写しを引き直すようにした（前は remove_method だけ）。
+  UnboundMethod#inspect のクラスの部分は、そのクラスが自前の #inspect を持てばそれを呼ぶ（rb_inspect、EnvUtil.labeled_class）。
+  test_method の zsuper_method_removed 2 件・super_method_removed_public。
+- root でない fiber の中の fork: 子ではその fiber が root になり（rb_fiber_atfork）、終われば子プロセスも終わる
+  （at_exit を走らせ、抜けた例外は報告して 1）。前は resumer の続きに戻ってスクリプトの残りを走っていた。
+  transfer で入った fiber で fork した子では、その中で transfer した fiber が終わると親の流れの fiber に戻っていた。
+  fiber から抜けた例外の backtrace は fiber の段だけ（trampoline で確定させる。前は Fiber#resume と resumer の段が付いた）。
+  test_fiber の test_fork_from_fiber。
+  main でないスレッドの中の fork も同じ: 子ではそのスレッドが main（rb_thread_atfork）で、終われば子も終わる。前は
+  元の main の join に戻って "No live threads left. Deadlock?"（test_thread の test_fork_in_thread、IO.popen("-")）。
+  そのとき見つかった GC の穴（前からあった）: 子で止めたスレッドは DEAD になり GC がスタックを走査しなくなるが、
+  スタック自体は残っていて、at_exit のブロックなどがその上の（main の）局所変数を読む。STRESS で `w.puts` が SEGV。
+  fork で止めたスレッドに fork_orphan の印を付け、走査を続ける。
+- Kernel#binding を C のメソッド（Method#call、メソッドの Proc）が呼んだら RuntimeError（呼び手のリンクが CFRAME）。
+  prelude で作った Proc（CRuby では C の Hash#to_proc・Proc#curry の Proc）は source_location が nil、binding が
+  ArgumentError、inspect に位置を出さない。`p binding` が `#<Object>` だった。最上位の self への NoMethodError は "main"。
+  test_proc の test_binding_error_unless_ruby_frame。
+- 未使用ブロックの警告: 自前のブロックを渡す super（`super(&nil)` / `super() {}` / `super {}`）はメソッドのブロックを
+  使わない（CRuby の use_block は block の無い super だけ）。test_method の test_warn_unused_block。
+- `class String; undef ==` の性能警告が --disable=gems のとき出なかった: 警告の経路が Encoding#ascii_compatible? を呼び、
+  その prelude が String#== を使っていた（gem ありでは UTF-8 の答えが先にキャッシュされていて表に出ない）。
+  test_optimization の test_string_eq_neq。
+- 変換（test_transcode 24 → 14、残りは表の無い符号化）: EUC-JP ↔ Shift_JIS は Unicode を経ず JIS の区点の計算で写す
+  （CRuby の直接の変換器。未割り当ての区も写る、写せない文字は失敗コード 5 で生のバイトを名乗る）。CESU-8（U+10000 以上は
+  サロゲートの組）。CP50220 は半角カナを全角にし、濁点が付きうるカナは 1 文字保留して合成する。Converter の UTF-8 ↔ UTF-16 /
+  UTF-32（BOM 付き）。ISO-2022-JP の ASCII 状態の SO / SI / 知らない ESC は不正なバイト。引数なしの encode は不正・未定義を
+  置き換える（str_transcode0 の argc == 0）。fallback が元の文字列を変えたら RuntimeError。encode の CP5022x 経路が "sjis" などの
+  別名で変換器を引けなかった。
 - -n / -p の Kernel#chomp / chop / sub / gsub を prelude に移した（`$_` をフレーム局所にしたので、-e に足した Ruby の定義は
   自分の `$_` を読んでいた。rubyspec core/kernel/chomp・chop の 9 例）。
 

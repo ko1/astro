@@ -3772,9 +3772,13 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
     }
     uint32_t plen; const char *path = korb_str_cstr_len(pv, &plen);
     int rw = 0; bool binary = false; int fd;
+    bool anon = false;                                     /* O_TMPFILE: an unnamed file, #path is nil (CRuby) */
     char pbuf[4096];                                       /* stack copy: the open may park → GC moves the String */
     if (mode_is_int) {                                          /* integer O_* flags → open(2) */
         const int fl = (int)mode_int;
+#ifdef O_TMPFILE
+        anon = (fl & O_TMPFILE) == O_TMPFILE;
+#endif
         const mode_t perm = korb_file_perm_val(c, a, npos, fopts_idx);
         const int acc = fl & 3;   /* O_RDONLY=0 / O_WRONLY=1 / O_RDWR=2 */
         rw = acc == 1 ? 2 : acc == 2 ? 3 : 1;
@@ -3821,8 +3825,9 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
     korb_ref io = KORB_REF_AT(&slots[0]);
     if (binary)   /* remember binary mode → reads produce ASCII-8BIT strings */
         CHECK(korb_ivar_set(c, slots + 1, io, ID2SYM(korb_io_bin_mid(c)), KORB_TRUE));
-    CHECK(korb_ivar_set(c, slots + 1, io, ID2SYM(korb_intern_lit(c->vm, "@__io_path", 10)),
-                        KORB_SLICE_GET(a, 0)));   /* File#path / #to_path */
+    if (!anon)
+        CHECK(korb_ivar_set(c, slots + 1, io, ID2SYM(korb_intern_lit(c->vm, "@__io_path", 10)),
+                            KORB_SLICE_GET(a, 0)));   /* File#path / #to_path */
     if (have_modestr) {                                  /* the prelude parses the encoding suffix back off this */
         slots[1] = UNWRAP(korb_str_new(c, slots + 1, modestr, (uint32_t)strlen(modestr)));
         CHECK(korb_ivar_set(c, slots + 2, io, ID2SYM(korb_intern_lit(c->vm, "@__io_modestr", 13)), slots[1]));

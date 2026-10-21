@@ -1491,17 +1491,21 @@ static RESULT korb_m_process_kill(CTX *c, korb_value *slots, korb_ref self, korb
 
 /* A forked child's uncaught `exc`: its exit status, reported unless CRuby is
  * quiet about it; *die_sig = the signal it should end by instead (or 0). */
-static int korb_child_uncaught(CTX *c, korb_value exc, int *die_sig) {
+static int korb_child_uncaught(CTX *c, korb_value exc, int *die_sig, bool *report) {
+    *report = false;
     const int se = korb_system_exit_status(c, exc);      /* exit(n) in the block: n is the status */
     if (se >= 0) return se;
     bool quiet = false;
     *die_sig = korb_uncaught_signo(c, exc, &quiet);
-    if (!quiet) korb_report_uncaught(c, exc);
+    *report = !quiet;
     return 1;
 }
 
-static _Noreturn void korb_child_end(CTX *c, korb_value *slots, const int status, const int die_sig) {
-    korb_drain_at_exit(c, slots);
+/* `report`: the escaped exception, written after at_exit to $stderr (CRuby's ruby_cleanup), or nil */
+static _Noreturn void korb_child_end(CTX *c, korb_value *slots, const int status, const int die_sig, const korb_value report) {
+    slots[0] = report;                                   /* rooted across the at_exit blocks */
+    korb_drain_at_exit(c, slots + 1);
+    if (slots[0] != KORB_NIL) korb_report_uncaught_detailed(c, slots + 1, slots[0]);
     korb_io_flush_std(c->vm);
     if (die_sig > 0) korb_die_by_signal(die_sig);
     _exit(status);
@@ -1615,9 +1619,9 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
             if (block == NULL) return RESULT_OK(KORB_NIL);
             slots[0] = KORB_NIL;
             RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, captured_self);
-            int status = 0, die_sig = 0;                 /* CRuby's child exits when the block returns */
-            if (r.state == KORB_RAISE) status = korb_child_uncaught(c, r.value, &die_sig);
-            korb_child_end(c, slots, status, die_sig);
+            int status = 0, die_sig = 0; bool rep = false;   /* CRuby's child exits when the block returns */
+            if (r.state == KORB_RAISE) status = korb_child_uncaught(c, r.value, &die_sig, &rep);
+            korb_child_end(c, slots, status, die_sig, rep ? r.value : KORB_NIL);
         }
     } else {
         /* The pipe redirect is applied BEFORE the option ones, so `err: [:child, :out]`
@@ -2080,6 +2084,10 @@ static RESULT korb_m_signal_signo(CTX *c, korb_value *slots, korb_ref self, korb
  * thread is marked dead, its pending blop dropped, and the run queue emptied. */
 static void korb_blop_cancel(struct korb_vm *vm, struct korb_blop *b, int neg_errno);   /* fwd (thread.c) */
 static void korb_fork_child_threads(struct korb_vm *vm) {
+    if (vm->running_fiber != NULL) {   /* rb_fiber_atfork: the root now, so a finished transfer comes back to it */
+        vm->running_fiber->fork_root = 1;
+        vm->running_fiber->transferred = 0;
+    }
     vm->default_rng_seeded = false; vm->default_rng_seed = LONG2FIX(0);   /* a child draws its own default numbers (CRuby) */
     /* $$ is a constant set at boot; the child has its own pid (concurrent-ruby's
        pools detect a fork by comparing it) */
@@ -2092,9 +2100,11 @@ static void korb_fork_child_threads(struct korb_vm *vm) {
     vm->sig_caught = 0;   /* the parent's, as pending signals are */
     struct korb_thread *const me = vm->cur_thread;
     if (me == NULL) return;
+    me->fork_root = 1;   /* rb_thread_atfork: the forking thread is the child's main */
     for (struct korb_thread *t = vm->thread_list; t; t = t->next) {
         if (t == me) continue;
         if (t->blop) korb_blop_cancel(vm, t->blop, -ECANCELED);
+        if (t->state != KORB_TH_DEAD) t->fork_orphan = 1;   /* its stack stays: an at_exit block may read main's locals */
         t->state = KORB_TH_DEAD;
         t->joiners = NULL;
     }
@@ -2119,15 +2129,15 @@ static RESULT korb_m_process_fork_raw(CTX *c, korb_value *slots, korb_ref self, 
 static RESULT korb_m_process_fork_finish(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
     const korb_value v = KORB_SLICE_GET(a, 0);
-    int status = 0, die_sig = 0;
+    int status = 0, die_sig = 0; bool rep = false;
     if (FIXNUM_P(v)) status = (int)FIX2LONG(v);
-    else if (KORB_EXC_P(v)) status = korb_child_uncaught(c, v, &die_sig);
-    korb_child_end(c, slots, status, die_sig);
+    else if (KORB_EXC_P(v)) status = korb_child_uncaught(c, v, &die_sig, &rep);
+    korb_child_end(c, slots, status, die_sig, rep ? v : KORB_NIL);
 }
 
 static RESULT korb_m_process_fork(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                   NODE *block, korb_value *def_env, korb_value *cself) {
-    (void)self; (void)a;
+    (void)self;
     /* the fork itself is Process._fork, so a prepended hook sees Kernel#fork too
      * (connection_pool drops its connections in the child that way) */
     slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Process", 7));
@@ -2138,9 +2148,19 @@ static RESULT korb_m_process_fork(CTX *c, korb_value *slots, korb_ref self, korb
     if (pid == 0) {                                 /* child */
         if (block == NULL) return RESULT_OK(KORB_NIL);
         RESULT r = korb_block_yield(c, slots, block, def_env, NULL, 0, cself);
-        int status = 0, die_sig = 0;
-        if (r.state == KORB_RAISE) status = korb_child_uncaught(c, r.value, &die_sig);
-        korb_child_end(c, slots, status, die_sig);
+        int status = 0, die_sig = 0; bool rep = false;
+        if (r.state == KORB_RAISE) {
+            uint32_t fs = 0, ln = 0;                       /* the raise stops here: name this C frame as a return through it would */
+            if (korb_caller_pos(c, a.p - 3, &fs, &ln) && KORB_EXC_P(r.value)) {
+                korb_bt_push(c->vm, NULL, ln, "Kernel#fork");
+                VAL2EXC(r.value)->line = ln;
+                slots[0] = r.value;                        /* fixed now, with the live frames below the fork */
+                (void)korb_capture_backtrace(c, slots, korb_link_base(c, a.p - 3));
+                r.value = slots[0];
+            }
+            status = korb_child_uncaught(c, r.value, &die_sig, &rep);
+        }
+        korb_child_end(c, slots, status, die_sig, rep ? r.value : KORB_NIL);
     }
     /* Process._fork's hook point in CRuby; koruby has no at_fork callbacks. */
     return RESULT_OK(LONG2FIX((korb_sword_t)pid));

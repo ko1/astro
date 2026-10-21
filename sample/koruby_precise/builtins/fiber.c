@@ -58,6 +58,18 @@ korb_fiber_trampoline(unsigned hi, unsigned lo)
         r = korb_raise(c, c->slots, KORB_E_LOCALJUMP, 0, "%s",
                        r.state == KORB_RETURN ? "unexpected return" : "break from proc-closure");
     if (r.state == KORB_RAISE && r.value == KORB_UNDEF) r = RESULT_OK(KORB_NIL);   /* #kill sentinel */
+    if (r.state == KORB_RAISE && KORB_EXC_P(r.value)) {   /* fixed now: its bottom is the block, not the resumer's frames */
+        base[0] = r.value;
+        (void)korb_capture_backtrace_thread(c, base);
+        r.value = base[0];
+    }
+#ifndef KORB_WASI
+    if (UNLIKELY(rep->fork_root)) {                   /* the child's root fiber ended: so does the process (CRuby) */
+        int die_sig = 0; bool rep = false;
+        const int status = r.state == KORB_RAISE ? korb_child_uncaught(c, r.value, &die_sig, &rep) : 0;
+        korb_child_end(c, c->slots, status, die_sig, rep ? r.value : KORB_NIL);
+    }
+#endif
     rep->raised = (r.state == KORB_RAISE) ? 1u : 0u;
     rep->transfer = (r.state == KORB_NORMAL || r.state == KORB_RAISE) ? r.value : KORB_NIL;
     if (rep->resumer_mask_gen != c->vm->sigmask_gen) korb_signal_park_pending(c->vm);

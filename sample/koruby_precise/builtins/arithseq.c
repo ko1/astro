@@ -63,6 +63,8 @@ static RESULT korb_aseq_to_array(CTX *c, korb_value *slots, korb_ref self) {
         }
         return RESULT_OK(KORB_REF_GET(dst));
     }
+    if (UNLIKELY(KORB_COMPLEX_P(beginv) || KORB_COMPLEX_P(limv) || KORB_COMPLEX_P(stepv)))
+        return korb_aseq_generic(c, slots, self, "__generic_to_a", 0, KORB_NIL);   /* begin + i*step, in Ruby */
     const bool use_float = KORB_FLOAT_P(beginv) || KORB_FLOAT_P(limv) || KORB_FLOAT_P(stepv);
     /* Extract all scalars BEFORE allocating — under STRESS the array alloc GCs and
      * would move the Float operands (beginv/limv/stepv) out from under us. */
@@ -195,6 +197,14 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value *slots, korb_ref self, korb_s
     korb_sword_t n = 1;
     if (want_n && UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+    if (UNLIKELY(beginv == KORB_NIL)) {                  /* (..10).step(2): no first element; taking one adds to nil */
+        if (!want_n) return RESULT_OK(KORB_NIL);
+        if (n == 0) return korb_ary_new(c, slots, 0);
+        if (KORB_FLOAT_P(stepv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of nil into Float");
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "nil can't be coerced into %s", korb_type_name(stepv));
+    }
+    if (UNLIKELY(KORB_COMPLEX_P(beginv) || KORB_COMPLEX_P(limv) || KORB_COMPLEX_P(stepv)))
+        return korb_aseq_generic(c, slots, self, "__generic_first", want_n ? 1 : 0, want_n ? LONG2FIX(n) : KORB_NIL);
     const bool use_float = KORB_FLOAT_P(beginv) || KORB_FLOAT_P(limv) || KORB_FLOAT_P(stepv);
     double s = 0, lim = 0, st = 0; korb_sword_t is = 0, ilim = 0, ist = 0; bool endless = (limv == KORB_NIL);
     if (use_float) {

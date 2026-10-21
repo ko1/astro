@@ -5,6 +5,16 @@
 
 
 
+## 未（性能）: Hash の 2 つの O(n²) (2026-10-21 計測、手元・参考)
+- #hash / #eql? が Kernel のままのオブジェクトをキーにすると、挿入も検索も線形の探索（moving GC で番地が変わるので
+  korb_key_indexable が偽、korb_hash_find の最後のループ）。`h[Object.new] = 1` を n 回: 1 万 0.73 s / 2 万 2.9 s / 4 万 11.3 s
+  （CRuby 4 万 0.012 s）。Set にオブジェクトを入れる場合も同じ。identity の Hash（番地の索引を GC で捨てて作り直す）は 4 万 0.012 s。
+  案: 既定の #hash は object_id 由来で GC で変わらないので、C でその値を求めて khints / kindex の経路に載せる（Ruby を呼ばない）。
+  挿入の熱い経路に触るので railsbench / gem で sp4 計測してから。
+- Hash#shift / #delete が 1 回 O(n)（korb_hash_remove_at が pair を詰め直して索引を引き直す）。shift で 4 万を空にする: 15.7 s
+  （CRuby 0.012 s）。LRU キャッシュの shift などで効く。墓標 + まとめての詰め直しに変えると、pair を回す全ループに触る。
+  （ObjectSpace の finalizer の表はこの 2 つを避けて identity Hash + まとめて取り出すようにした。test_objectspace の test_finalizer）
+
 ## 要計測: `$_` をフレーム局所にした費用 (2026-10-21)
 `$_` を `$~` と同じ退避（korb_bref_push / pop）に載せた。`$_` を使わないメソッドでは bref_base のビットを 1 回見るだけのはず
 だが、未計測。手元の下見（正規表現を使うメソッドを 300 万回呼ぶ、命令数）は wt-rspec と wt-cqgap という別の木どうしで
@@ -24,6 +34,9 @@ test_rubyoptions の test_frozen_string_literal_debug_chilled_strings、rubyspec
 koruby は cap_depth 0 のブロックを Proc にするたびに識別用の KorbEnv を新しく作るので、env のポインタが違い偽になる。
 env の (loc, id) で比べる案は試して取り下げた: 同じメソッドを 2 回呼ぶと frame の番地が同じになり、
 core/proc/equal_value_spec の「別の呼び出しなら偽」を落とす。呼び出しごとの一意な印が frame に要る。test_proc の test_eq。
+逆向きの差も同じ根（10/21 確認）: `Array.new(1000) { capture { :foo } }` の Proc が全部 == で hash も 1 種類（CRuby は 1000）。
+外のブロックのフレームが毎回同じ番地なので、&block で受けた Proc の env（生のフレーム）が揃う。test_proc の test_hash_uniqueness。
+印は呼び出しごとに 1 store 増えるので sp4 で測ってから。
 
 ## 未: 変数経由の self に private が呼べる (2026-10-20)
 `o = self; o.priv` / `recv = self; recv.using M` が通る（CRuby は文法上の `self.` だけ許す）。
@@ -57,8 +70,8 @@ rb_str_ellipsize、rb_define_dummy_encoding、rb_str_conv_enc_opts、ruby_qsort 
 ## 未: 変換表に無いエンコーディング (2026-10-20)
 tools/gen_transcode.rb の MULTI は Shift_JIS / Windows-31J / EUC-JP / CP51932 / Big5 だけ。GBK・GB2312・GB18030（4 バイト、
 範囲で写す部分がある）・EUC-KR・CP949・Big5-HKSCS・Big5-UAO・EUC-JIS-2004（1 つのバイト列が 2 文字になる）・eucJP-ms・
-CP50220/50221・SJIS-KDDI ほか絵文字系・BOM 付き UTF-16 / UTF-32 の変換器が無い。test_transcode の 24 件の大半。
-表で足すとバイナリが数 MB 増える。
+SJIS-KDDI ほか絵文字系の変換器が無い。UTF8-MAC は UTF-8 の別名で、NFD との合成・分解の表が無い。
+表で足すとバイナリが数 MB 増える。test_transcode の残り 14 件はすべてこれ（10/21 に 24 → 14）。
 
 ## 未: include / prepend の組み合わせで MRO が CRuby と違う (2026-10-20)
 CRuby は include / prepend の時点で iclass の鎖を確定し、既に鎖にあるモジュールは入れない。koruby は毎回 included / prepended
@@ -73,6 +86,12 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 プールを弱参照にしてからキーを入れる。
 
 ## 未: 2026-10-20 に見つけた小さな差（まとめ）
+- ファイル名のエンコーディング: パスが UTF-8 以外（EUC-JP の "\xA4\xA2"）でも、システム呼び出しにはそのバイトを渡す
+  （CRuby は rb_str_encode_ospath でファイルシステムの符号化へ直す）。`-EUTF-8:EUC-JP` の Dir.entries も名前を
+  default_internal へ直さない。パスの入口（korb_file_pathbuf / korb_path_coerce / String の近道）が多いので一括で要る
+  （test_dir_m17n の extutf8_inteucjp 2 件、test_require の nonascii_path_shift_jis / load_ospath）。
+- C から出す警告（korb_warn / korb_warn_at、void）は Warning.warn が raise した例外を捨てる（CRuby の rb_warn は伝える）。
+  10/21 に String#== を undef した後の性能警告が黙って消えたのはこれが隠していた。呼び手が多いので RESULT 化は別途。
 - 特異クラスが持ち主（attached object）を生かさない: `sc = Obj.new.singleton_class; GC.start` の後 sc.to_s が "#<Class:>"、
   attached_object が TypeError（CRuby は特異クラスが持ち主を保持）。vm->sklass は持ち主を弱く・特異クラスを根として強く持つので、
   特異クラスから持ち主へ辺を張ると特異クラスを持つ物が回収されなくなる。ephemeron の扱いが要る。hand/cruby_test_ruby_fixes_1017.rb
@@ -105,8 +124,7 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 ## 未: test/ruby の残り（2026-10-17 に見送ったもの）
 - Time: 年が Bignum（`Time.new(2**64, 1)`）は TypeError。CRuby は 400 年周期で外挿する（test_time_tz 2 件、test_time の past/future/2038）。
   `%s` の Bignum 秒、Rational の秒の 10 桁目以降（`Time.utc(…, "58.979…".to_r)` の `%N` が 0 埋め）、Marshal の壊れた月・offset。
-- Proc#hash: 同じブロックの別フレームの Proc が同じ hash（test_hash_uniqueness が 1/1000）。env がフレーム番地のハンドルで、
-  イテレーションごとに同じ番地になるため。実体化した env の object_id を混ぜるかを検討。
+- Proc#hash の一意性は上の「Proc 同士が == にならない」の節にまとめた。
 - `method(:putc).parameters` が `[[:req, :obj]]`（CRuby は C 定義なので `[[:req]]`）。prelude の Ruby 定義に名前無し引数の印が無い。
 - `yielder([[:a, :b], Hash.ruby2_keywords_hash({})]) {|a, b, **| }` の自動 splat（bug 19759）。
   同じ根: `yield arg, **kw`（kw が空）は CRuby では引数 1 個 + kw_splat 印で、印があるとブロックの自動 splat をしない
@@ -252,10 +270,6 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   Hash から作った Enumerator の size、chain の each に lambda を渡したときの lambda?。
 - private の判定が実行時の値比べ（recv == self）: `(self).priv` や `o = self; o.priv` も通る（CRuby は字面が `self.` の
   呼び出しだけ）。直すには構文上の印を send に持たせる要があり、熱い経路なので保留（test_method の test_visibility）。
-- `Kernel.instance_method(:inspect).bind_call(文字列のサブクラスのインスタンス)` が String#inspect になる（Kernel / String / Array /
-  Hash が同じ C 関数 korb_m_obj_inspect を共有）。CRuby は rb_obj_inspect（ivar があれば `#<C:0x… @a=1>`）。test_object の inspect_complex。
-- Struct / Data の #inspect（C の korb_fprint_inspect）が部品のエンコーディングを調停しない: ISO-8859-1 の名前の
-  Struct が UTF-8 の不正な文字列になる（CRuby は ISO-8859-1、`p` は `\xE9` と出す）。test_marshal の nonascii_class の表示側。
 - `ruby -n -e 'sub(/x/, "z"); p $~'` が nil（CRuby は MatchData）。-n の sub / gsub は prelude の Ruby メソッドで、
   自分の `$~` を持つ（2026-10-21 に `$_` 側は呼び手に書くよう直した。`$~` が前から nil だったかは未確認）。
 - 空の `**h` をブロックに渡す: 一般の束縛（korb_block_yield_full）は捨てて自動展開もしない（10/19）が、単純な引数のブロックの

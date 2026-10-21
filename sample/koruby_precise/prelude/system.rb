@@ -836,12 +836,12 @@ module ObjectSpace
   # only timing CRuby actually guarantees.  The registry holds the object itself
   # (both to keep it alive and because object_id is not stable across a moving
   # GC), so entries are matched by identity, not by id.
-  FINALIZERS__ = []                      # [[obj, [callable, ...]], ...]
+  FINALIZERS__ = {}.compare_by_identity   # obj => [callable, ...] (an Array scan made a million of them quadratic)
 
   def self.define_finalizer(obj, callable = nil, &blk)
     callable = blk if callable.nil?
     raise ArgumentError, "no finalizer given" if callable.nil?
-    unless callable.respond_to?(:call)
+    unless callable.respond_to?(:call, true)           # rb_obj_respond_to(…, TRUE): a private #call counts
       raise ArgumentError, "wrong type argument #{callable.class} (should be callable)"
     end
     # only a real (heap) object can carry one; immediates cannot be finalized
@@ -854,18 +854,14 @@ module ObjectSpace
     # warns about it.  The receiver is the Proc's self / the Method's receiver.
     __warn_self_referential_finalizer__(obj, callable)
     obj.__id__                     # an object with a finalizer always has an id: #dup / #clone ask only those
-    entry = FINALIZERS__.find { |e| e[0].equal?(obj) }
-    if entry.nil?
-      entry = [obj, []]
-      FINALIZERS__ << entry
-    end
+    list = (FINALIZERS__[obj] ||= [])
     # CRuby registers a given callable once per object and hands back the one it
     # already holds, so re-registering an equal callable is a no-op.
-    existing = entry[1].find { |f| f.equal?(callable) || f == callable }
+    existing = list.find { |f| f.equal?(callable) || f == callable }
     if existing
       [0, existing]
     else
-      entry[1] << callable
+      list << callable
       __install_finalizer_hook__
       __finalizers_active__        # lets #clone know it has to copy entries
       [0, callable]
@@ -886,16 +882,16 @@ module ObjectSpace
   # in init_copy, which both share).  Called from the C copy path, so it skips
   # define_finalizer's frozen and immediate checks -- the copy is what it is.
   def self.__copy_finalizers__(orig, copy)
-    entry = FINALIZERS__.find { |e| e[0].equal?(orig) }
-    return copy if entry.nil? || entry[1].empty?
+    list = FINALIZERS__[orig]
+    return copy if list.nil? || list.empty?
     copy.__id__
-    FINALIZERS__ << [copy, entry[1].dup]
+    FINALIZERS__[copy] = list.dup
     copy
   end
 
   def self.undefine_finalizer(obj)
     raise FrozenError, "can't modify frozen #{obj.class}: #{obj.inspect}" if obj.frozen?
-    FINALIZERS__.reject! { |e| e[0].equal?(obj) }
+    FINALIZERS__.delete(obj)
     obj
   end
 
@@ -904,16 +900,25 @@ module ObjectSpace
   # is empty.  An exception from one is reported and the rest still run.
   def self.__run_finalizers__
     until FINALIZERS__.empty?
-      obj, list = FINALIZERS__.shift
-      id = obj.object_id
-      list.reverse_each do |f|
-        begin
-          f.call(id)
-        rescue Exception => e
-          # rb_warn's wording and gating: silent only when $VERBOSE is nil (-W0).
-          unless $VERBOSE.nil?
-            warn "warning: Exception in finalizer #{f.inspect}"
-            warn "#{e.class}: #{e.message}"
+      batch = FINALIZERS__.to_a                           # taken whole: one Hash#shift per object was quadratic
+      FINALIZERS__.clear
+      j = 0
+      while j < batch.size
+        obj, list = batch[j]
+        j += 1
+        id = obj.object_id
+        i = list.size
+        while (i -= 1) >= 0                                 # not reverse_each: its frame would show in the report
+          f = list[i]
+          begin
+            f.__send__(:call, id)
+          rescue Exception => e
+            # rb_warn's wording and gating: silent only when $VERBOSE is nil (-W0).
+            unless $VERBOSE.nil?   # rb_warn at exit names the script, then rb_ec_error_print's report
+              warn "#{$0}: warning: Exception in finalizer #{f.inspect}"
+              # run from C in CRuby: nothing below the finalizer, so the '<main>' the prelude's caller adds goes
+              warn e.full_message(highlight: false).sub(/^\tfrom [^\n]*:in '<main>'\n\z/, "")
+            end
           end
         end
       end
@@ -923,7 +928,7 @@ module ObjectSpace
   def self.__install_finalizer_hook__
     return if @finalizer_hook
     @finalizer_hook = true
-    at_exit { ObjectSpace.__run_finalizers__ }
+    at_exit(&ObjectSpace.method(:__run_finalizers__))   # a method proc: no prelude block frame under a finalizer's backtrace
   end
 end
 

@@ -729,10 +729,16 @@ static const uint32_t *korb_proc_binding_tbl(struct korb_vm *const vm, const kor
     if (L == 0) return korb_proc_binding_scope_tbl;
     return korb_bind_tbl_from_levels(vm, lis, L, VAL2ENV(env)->id, cnt);
 }
+/* A Proc the prelude made where CRuby's is C (Hash#to_proc, Proc#curry's): no source, no binding */
+static bool korb_proc_prelude_p(struct korb_vm *const vm, const KorbProc *const p) {
+    uint32_t fs = 0, ln = 0;
+    return p->iseq != NULL && p->iseq != KORB_BLK_CPROC && korb_get_srcloc(vm, p->iseq, &fs, &ln) &&
+           strcmp(korb_sym_name(vm, fs), KORB_PRELUDE_FILE) == 0;
+}
 static RESULT korb_m_proc_binding(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     slots[0] = KORB_REF_GET(self);                       /* root proc across alloc */
     {   const KorbProc *const p0 = VAL2PROC(slots[0]);     /* Symbol#to_proc has no Ruby body at all */
-        if (p0->iseq == NULL && p0->self == KORB_NIL)
+        if ((p0->iseq == NULL && p0->self == KORB_NIL) || korb_proc_prelude_p(c->vm, p0))
             return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "Can't create Binding from C level Proc");   }
     korb_value *const home = korb_proc_live_home(c, VAL2PROC(slots[0])->env, a.p - 3);
     if (home != NULL) {
@@ -825,6 +831,7 @@ static RESULT korb_m_proc_source_location(CTX *c, korb_value *slots, korb_ref se
         if (km == NULL) km = korb_method_lookup(c->vm, p->sym_mid);
         return korb_srcloc_result(c, slots, korb_method_srcloc_node(km));
     }
+    if (korb_proc_prelude_p(c->vm, p)) return RESULT_OK(KORB_NIL);
     return korb_srcloc_result(c, slots, p->iseq);
 }
 /* Proc#__source_range_info — [path, start_line, start_column, end_line, end_column]

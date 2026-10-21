@@ -540,8 +540,13 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
             char cls[192];
             const korb_value bad = KORB_SLICE_GET(a, 0);
             const korb_value k = KORB_OBJECT_P(bad) ? VAL2OBJ(bad)->klass : KORB_NIL;
-            if (KORB_CLASS_P(k) && VAL2CLASS(k)->name_sym) korb_class_qname_into(c, k, cls, sizeof cls);
-            else snprintf(cls, sizeof cls, "%s", korb_type_name(bad));
+            snprintf(cls, sizeof cls, "%s", korb_type_name(bad));   /* before the #to_s dispatch below */
+            if (KORB_CLASS_P(k)) {                       /* PRIsVALUE of rb_obj_class: the class's (overridable) #to_s */
+                slots[0] = k;
+                const RESULT tr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
+                if (tr.state == KORB_NORMAL && KORB_STRING_P(tr.value))
+                    snprintf(cls, sizeof cls, "%.*s", (int)VAL2STR(tr.value)->len, korb_str_ptr(VAL2STR(tr.value)));
+            }
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into an exact number", cls);
         }
     }

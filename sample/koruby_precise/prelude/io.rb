@@ -13,6 +13,7 @@ class IO
             end
       raise Encoding::InvalidByteSequenceError.new(msg).__set_info(from, dst, b, code == 3 ? nil : after.b, code == 3)
     else
+      via = false if code == 5                       # a direct converter (EUC-JP <-> Shift_JIS)
       if code == 1 && from == "UTF-8"
         msg = format("U+%04X from UTF-8 to %s", cp, to)
         raise Encoding::UndefinedConversionError.new(msg).__set_info("UTF-8", to, cp.chr(Encoding::UTF_8))

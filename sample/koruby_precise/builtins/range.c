@@ -36,7 +36,7 @@ double korb_float_step_at(double beg, double end, double unit, long i, bool excl
 
 /* Numeric? — CRuby's rb_obj_is_kind_of(v, rb_cNumeric), immediates included. */
 static bool korb_range_num_p(CTX *c, korb_value v) {
-    if (FIXNUM_P(v) || KORB_FLOAT_P(v) || KORB_BIGNUM_P(v) || KORB_RATIONAL_P(v)) return true;
+    if (FIXNUM_P(v) || KORB_FLOAT_P(v) || KORB_BIGNUM_P(v) || KORB_RATIONAL_P(v) || KORB_COMPLEX_P(v)) return true;
     return korb_obj_is_numeric(c, v);
 }
 
@@ -1803,7 +1803,7 @@ static RESULT korb_m_range_none(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self, uint8_t is_pct) {
     uint8_t na = KORB_SLICE_LEN(a) >= 1 ? 1 : 0;
     korb_value sv = na ? KORB_SLICE_GET(a, 0) : LONG2FIX(1);
-    if (na && !FIXNUM_P(sv) && !KORB_FLOAT_P(sv) && !KORB_BIGNUM_P(sv) && !KORB_RATIONAL_P(sv)) {   /* coerce a non-numeric step via #to_int */
+    if (na && !FIXNUM_P(sv) && !KORB_FLOAT_P(sv) && !KORB_BIGNUM_P(sv) && !KORB_RATIONAL_P(sv) && !KORB_COMPLEX_P(sv)) {   /* coerce a non-numeric step via #to_int */
         const uint32_t to_int = korb_intern_lit(c->vm, "to_int", 6);
         bool got = false;
         if (KORB_OBJECT_P(sv) && korb_responds_to_coerce_p(c, slots, &sv, to_int)) {

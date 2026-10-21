@@ -291,7 +291,8 @@ module Marshal
   # CRuby raises TypeError for objects with no _dump_data (unmarshalable core types).
   # (StringIO, StringScanner, Monitor ... are Ruby here but C data objects there.)
   UNDUMPABLE = %w[MatchData Thread Mutex Thread::Mutex Binding Method UnboundMethod
-                  StringIO StringScanner File::Stat Enumerator Dir Fiber Ractor::Port Monitor].freeze
+                  StringIO StringScanner File::Stat Enumerator Dir Fiber Ractor::Port Monitor
+                  ObjectSpace::WeakMap ObjectSpace::WeakKeyMap].freeze
   # these say "can't dump X" instead
   CANT_DUMP = %w[IO Thread::Queue Thread::ConditionVariable].freeze
   # the verdict per class (keyed by object_id: stable under a moving GC); a class
@@ -312,6 +313,12 @@ module Marshal
       k = (Object.const_get(n) rescue nil)
       # Module#=== , not #is_a? — a BasicObject subclass has no #is_a?.
       return "no _dump_data is defined for class #{o.class}" if k && k === o
+    end
+    # an instance of a cloned core class (ConditionVariable.dup): the T_DATA of the original, its #marshal_dump if kept
+    b = __builtin_base(Kernel.instance_method(:class).bind_call(o))
+    if b && (bn = b.name)
+      return (_responds?(o, :marshal_dump, true) ? "can't dump #{o.class}" : "no _dump_data is defined for class #{o.class}") if CANT_DUMP.include?(bn)
+      return "no _dump_data is defined for class #{o.class}" if UNDUMPABLE.include?(bn)
     end
     nil
   end
