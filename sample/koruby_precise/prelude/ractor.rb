@@ -201,7 +201,31 @@ class Ractor
       end
     end
     obj.freeze
+    raise Error, "#freeze does not freeze object correctly" unless obj.frozen?
     __refs(obj).each { |o| __freeze_deep(o, seen) }
+  end
+
+  # `# shareable_constant_value: literal`: the parser describes the value's literal shape (L literal, N anything
+  # else, [..] Array, {..} Hash pairs); literals are made shareable, the rest must already be (CRuby's compile.c).
+  def self.__share_lit(v, shape, i, name)
+    case shape[i]
+    when "L"
+      make_shareable(v)
+      i + 1
+    when "["
+      i += 1
+      v.each { |e| i = __share_lit(e, shape, i, name) }
+      v.freeze
+      i + 1
+    when "{"
+      i += 1
+      v.each { |k, x| i = __share_lit(x, shape, __share_lit(k, shape, i, name), name) }
+      v.freeze
+      i + 1
+    else
+      raise IsolationError, "cannot assign unshareable object to #{name}" unless shareable?(v)
+      i + 1
+    end
   end
 
   def self.__refs(obj)
@@ -301,3 +325,18 @@ class Ractor
 end
 
 Ractor.main   # the main Ractor is #1
+
+module Kernel
+  # The value of a constant assignment under `# shareable_constant_value:` (the parser adds the call):
+  # spec = mode ("E" experimental_everything / "C" experimental_copy / "L" literal) + name + "\x01" + shape.
+  private def __korb_shareable(spec)
+    case spec[0]
+    when "E" then Ractor.make_shareable(self)
+    when "C" then Ractor.make_shareable(self, copy: true)
+    else
+      name, shape = spec[1..].split("\x01", 2)
+      Ractor.__share_lit(self, shape, 0, name)
+      self
+    end
+  end
+end

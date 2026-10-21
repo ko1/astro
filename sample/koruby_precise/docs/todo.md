@@ -100,7 +100,11 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   1000 回で 4000 個）。parse 時に &b の使われ方を見て yield 相当にする。性能の話なので sp4 で測ってから（10/21）。
 - gate の make test（g1021o、GC 負荷なし）で一度だけ: hash_mutated_key が 6 行違い（中身は残っていない）。Hash#shift の off を
   入れた回なので疑わしいが、同じ binary で単独 12 回・GC 負荷 14 段 × パス長 4 通り 56 回・16 並列 400 回・make test 全体 2 回で
-  再現しない（10/21）。
+  再現しない（10/21）。10/22 の gate g1022g の STRESS（64 + PURGE）で 2 回目: 1・3・4 行目（変更後のキーで引いた memo[o] が
+  nil でなく "PHASE1"、||= で増えない）。同じ binary で GC 負荷 64 を 40 回・間隔 28 通りでも再現しない。読んだ範囲では、
+  Hash のキーは #hash を送る経路（korb_hash_find_ctx_h）で、線形探索は khints があれば格納時の hint で外れるが、khints が
+  無い / khint_len != len だと同一オブジェクトの近道で当たる。その状態になる経路は未特定（仮説。khints を捨てる / 記録しない
+  時機を観測点で出させて切り分ける）。
 - STRESS の gate（g1021k）で一度だけ: builtin_subclass_hash_eql_caseeq が 7 行違い（同じ binary の STRESS 全体 4 回・単独 20 回・
   パス長を変えた 18 回では再現しない、10/21）。dir_glob_enc_1019 の WHOLE_CRASH は BARUBY_GC_STRESS=1 で毎回再現し、直した（done）。
   間隔の短い STRESS（=1〜8）を hand テストに一通り当てると、64 では隠れる取りこぼしが出る。
@@ -155,6 +159,14 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   ISO-2022-JP（や UTF-16/32）のときは C の読み取り変換器（rconv）を使わず読むたびに変換する経路で、universal newline を
   変換前の生の UTF-16 のバイト列に掛けている（`\0\r\0\n` の `\r` を単独と見る）。直すならコード単位で（チャンクの切れ目の
   半端なバイトに注意）。
+- Proc#refined の細部（CRuby の test_proc の test_refined_* 7 件）: 本体の using の文言（「using is not permitted in a proc with
+  refinements」）、copy の memo と Warning[:performance] の警告の回数、ruby2_keywords が兄弟の copy に漏れない、fiber の中の
+  初回呼び出しのエラー。CRuby master で入ったばかりの機能の実装詳細に寄った試験。
+- `alias $& $foo` を eval で実行した後も、先にコンパイル済みの `$&` は直前のマッチを読む（gvar の別名をパース時に解決している。
+  CRuby の test_parse の test_global_variable）。警告「global variable '$-x' not initialized」に位置（`(eval at f:4):1: `）が無い。
+- 非 UTF-8 の定数名（ISO-8859-15 の `Þ`、cp932 / EUC-JP の `Α`）: const_defined? / const_get が「wrong constant name」
+  （korb_valid_const_name が UTF-8 前提で先頭の大文字を見る）。CRuby の test_parse の test_nonascii_constant / const_set。
+  直すには名前の符号化での大文字判定、符号化つきの Symbol、その符号化の文字列を eval するときのソースの扱いまで要る。
 - 非 ASCII の Shift_JIS 名で require したファイルの `__FILE__` が UTF-8（CRuby は require に渡した名前の符号化:
   test_require の test_require_nonascii_path_shift_jis）。koruby はファイル名を UTF-8 の Symbol で持つ。
 - include / prepend の入れ子で祖先列が CRuby と違う（test_module の test_include_with_prepend / test_prepend_after_include、

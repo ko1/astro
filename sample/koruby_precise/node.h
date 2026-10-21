@@ -966,6 +966,11 @@ bool korb_srcloc_find(const struct korb_vm *vm, const struct Node *node, uint32_
 /* Record what `path` resolves to now (Location#absolute_path); NULL if no such file. */
 const char *korb_reg_abspath(struct korb_vm *vm, const char *path);
 bool korb_get_srcloc(struct korb_vm *vm, const struct Node *node, uint32_t *file_sym, uint32_t *line);
+/* the line a def body was written at (0 = unknown): for a raise from the def statement itself */
+static inline uint32_t korb_body_line(struct korb_vm *const vm, const struct Node *const body) {
+    uint32_t f = 0, l = 0;
+    return korb_get_srcloc(vm, body, &f, &l) ? l : 0;
+}
 /* Ruby 4.1 #source_range: the extent of a def/block/lambda node (see korb_srcrange). */
 void korb_reg_srcrange(struct korb_vm *vm, struct Node *node, uint32_t start_col, uint32_t end_line, uint32_t end_col);
 bool korb_get_srcrange(const struct korb_vm *restrict vm, const struct Node *node,

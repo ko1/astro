@@ -112,6 +112,8 @@ struct kp_hoist {
 
 struct kp_ctx {
     const pm_node_t *cur_node;    /* the prism node being transduced: its line names a raise from a helper (kp_cur_line) */
+    const pm_node_t *share_val;   /* `# shareable_constant_value:`: the constant's value node, wrapped when reached */
+    char *share_spec;             /* its __korb_shareable argument: mode, name, shape */
     const pm_parser_t *parser;
     const pm_node_t *void_stmt;   /* the statement being transduced whose value is discarded (not the last one) */
     CTX *c;
@@ -224,6 +226,7 @@ kp_src_enc(CTX *c, const pm_parser_t *parser, const char *const src, const size_
      * picked one. */
     if (OPTION.kcode && c->vm->parsing_main && (name == NULL || strcmp(name, "UTF-8") == 0))
         return (uint8_t)korb_enc_index_pub(c->vm, OPTION.kcode);
+    if (name == NULL && len >= 3 && memcmp(src, "\xEF\xBB\xBF", 3) == 0) return KORB_ENC_UTF8;   /* a BOM names UTF-8 (eval of a binary String) */
     if (name == NULL) return seed ? (uint8_t)korb_enc_index_pub(c->vm, seed) : KORB_ENC_UTF8;
     return (uint8_t)korb_enc_index_pub(c->vm, name);
 }
@@ -5392,10 +5395,120 @@ kp_for_block(struct kp_ctx *tc, const pm_for_node_t *fn)
 static NODE *
 transduce(struct kp_ctx *tc, const pm_node_t *node)
 {
+    if (UNLIKELY(node == tc->share_val && node != NULL)) {   /* value.__korb_shareable(spec) */
+        char *const spec = tc->share_spec;
+        tc->share_val = NULL;
+        NODE *recv;
+        WITH_CHAIN(tc, KP_SEND1_SC, (recv = transduce(tc, node)));
+        return kp_send1(tc, korb_intern(tc->c->vm, "__korb_shareable", 16), kp_line(tc, node), recv,
+                        ALLOC_node_str(spec, (uint32_t)strlen(spec)));
+    }
     const pm_node_t *const outer = tc->cur_node;
     tc->cur_node = node;
     NODE *const r = transduce_1(tc, node);
     tc->cur_node = outer;
+    return r;
+}
+
+/* The literal shape of a `shareable_constant_value: literal` value (Ractor.__share_lit reads it): L a literal,
+ * N anything else, [..] an Array literal's elements, {..} a Hash literal's key / value pairs. */
+static void
+kp_share_shape(const pm_node_t *n, char **buf, size_t *len, size_t *cap)
+{
+    if (*len + 4 > *cap) { *cap = *cap * 2 + 64; *buf = realloc(*buf, *cap); if (!*buf) abort(); }
+    switch (PM_NODE_TYPE(n)) {
+      case PM_INTEGER_NODE: case PM_FLOAT_NODE: case PM_RATIONAL_NODE: case PM_IMAGINARY_NODE:
+      case PM_SYMBOL_NODE: case PM_INTERPOLATED_SYMBOL_NODE: case PM_STRING_NODE: case PM_INTERPOLATED_STRING_NODE:
+      case PM_REGULAR_EXPRESSION_NODE: case PM_NIL_NODE: case PM_TRUE_NODE: case PM_FALSE_NODE:
+        (*buf)[(*len)++] = 'L';
+        return;
+      case PM_ARRAY_NODE: {
+        const pm_node_list_t *const el = &((const pm_array_node_t *)n)->elements;
+        for (size_t i = 0; i < el->size; i++)
+            if (PM_NODE_TYPE_P(el->nodes[i], PM_SPLAT_NODE)) { (*buf)[(*len)++] = 'N'; return; }
+        (*buf)[(*len)++] = '[';
+        for (size_t i = 0; i < el->size; i++) kp_share_shape(el->nodes[i], buf, len, cap);
+        (*buf)[(*len)++] = ']';
+        return;
+      }
+      case PM_HASH_NODE: {
+        const pm_node_list_t *const el = &((const pm_hash_node_t *)n)->elements;
+        for (size_t i = 0; i < el->size; i++)
+            if (!PM_NODE_TYPE_P(el->nodes[i], PM_ASSOC_NODE)) { (*buf)[(*len)++] = 'N'; return; }
+        (*buf)[(*len)++] = '{';
+        for (size_t i = 0; i < el->size; i++) {
+            const pm_assoc_node_t *const a = (const pm_assoc_node_t *)el->nodes[i];
+            kp_share_shape(a->key, buf, len, cap);
+            kp_share_shape(a->value, buf, len, cap);
+        }
+        (*buf)[(*len)++] = '}';
+        return;
+      }
+      default:
+        (*buf)[(*len)++] = 'N';
+    }
+}
+
+/* `# shareable_constant_value: literal / experimental_everything / experimental_copy` over a constant write:
+ * the value goes through Kernel#__korb_shareable (prelude/ractor.rb) on its way into the constant. */
+static NODE *
+transduce_shareable(struct kp_ctx *tc, const pm_shareable_constant_node_t *sn)
+{
+    const pm_node_t *const w = sn->write;
+    const pm_node_t *val = NULL;
+    char name[512] = "";
+    switch (PM_NODE_TYPE(w)) {
+      case PM_CONSTANT_WRITE_NODE:
+        val = ((const pm_constant_write_node_t *)w)->value;
+        snprintf(name, sizeof name, "%s", kp_cid_cstr(tc, ((const pm_constant_write_node_t *)w)->name)); break;
+      case PM_CONSTANT_OR_WRITE_NODE:
+        val = ((const pm_constant_or_write_node_t *)w)->value;
+        snprintf(name, sizeof name, "%s", kp_cid_cstr(tc, ((const pm_constant_or_write_node_t *)w)->name)); break;
+      case PM_CONSTANT_AND_WRITE_NODE:
+        val = ((const pm_constant_and_write_node_t *)w)->value;
+        snprintf(name, sizeof name, "%s", kp_cid_cstr(tc, ((const pm_constant_and_write_node_t *)w)->name)); break;
+      case PM_CONSTANT_OPERATOR_WRITE_NODE:
+        val = ((const pm_constant_operator_write_node_t *)w)->value;
+        snprintf(name, sizeof name, "%s", kp_cid_cstr(tc, ((const pm_constant_operator_write_node_t *)w)->name)); break;
+      case PM_CONSTANT_PATH_WRITE_NODE: case PM_CONSTANT_PATH_OR_WRITE_NODE:
+      case PM_CONSTANT_PATH_AND_WRITE_NODE: case PM_CONSTANT_PATH_OPERATOR_WRITE_NODE: {
+        const pm_constant_path_node_t *tg;
+        switch (PM_NODE_TYPE(w)) {
+          case PM_CONSTANT_PATH_WRITE_NODE:    tg = ((const pm_constant_path_write_node_t *)w)->target;    val = ((const pm_constant_path_write_node_t *)w)->value; break;
+          case PM_CONSTANT_PATH_OR_WRITE_NODE: tg = ((const pm_constant_path_or_write_node_t *)w)->target; val = ((const pm_constant_path_or_write_node_t *)w)->value; break;
+          case PM_CONSTANT_PATH_AND_WRITE_NODE: tg = ((const pm_constant_path_and_write_node_t *)w)->target; val = ((const pm_constant_path_and_write_node_t *)w)->value; break;
+          default: tg = ((const pm_constant_path_operator_write_node_t *)w)->target; val = ((const pm_constant_path_operator_write_node_t *)w)->value; break;
+        }
+        bool stat = true;   /* `B::C` / `::B::C` name themselves; an expression prefix is `...::C` (CRuby) */
+        for (const pm_node_t *p = tg->parent; p != NULL; p = ((const pm_constant_path_node_t *)p)->parent) {
+            if (PM_NODE_TYPE_P(p, PM_CONSTANT_READ_NODE)) break;
+            if (!PM_NODE_TYPE_P(p, PM_CONSTANT_PATH_NODE)) { stat = false; break; }
+        }
+        if (stat) snprintf(name, sizeof name, "%.*s", (int)tg->base.location.length, (const char *)pm_parser_start(tc->parser) + tg->base.location.start);
+        else snprintf(name, sizeof name, "...::%s", kp_cid_cstr(tc, tg->name));
+        break;
+      }
+      default:
+        return transduce(tc, w);
+    }
+    const pm_node_flags_t f = sn->base.flags;
+    const char mode = (f & PM_SHAREABLE_CONSTANT_NODE_FLAGS_EXPERIMENTAL_EVERYTHING) ? 'E'
+                    : (f & PM_SHAREABLE_CONSTANT_NODE_FLAGS_EXPERIMENTAL_COPY) ? 'C' : 'L';
+    size_t cap = 64, len = 0;
+    char *shape = malloc(cap); if (!shape) abort();
+    kp_share_shape(val, &shape, &len, &cap);
+    const size_t nl = strlen(name);
+    char *const spec = malloc(1 + nl + 1 + len + 1); if (!spec) abort();
+    spec[0] = mode;
+    memcpy(spec + 1, name, nl);
+    spec[1 + nl] = '\x01';
+    memcpy(spec + 2 + nl, shape, len);
+    spec[2 + nl + len] = '\0';
+    free(shape);
+    const pm_node_t *const save_v = tc->share_val; char *const save_s = tc->share_spec;
+    tc->share_val = val; tc->share_spec = spec;
+    NODE *const r = transduce(tc, w);
+    tc->share_val = save_v; tc->share_spec = save_s;
     return r;
 }
 
@@ -7488,7 +7601,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
        * has no Ractors, so shareability is a no-op — but the write itself must
        * still run (CRuby's time.rb carries the comment). */
       case PM_SHAREABLE_CONSTANT_NODE:
-        return transduce(tc, ((const pm_shareable_constant_node_t *)node)->write);
+        return transduce_shareable(tc, (const pm_shareable_constant_node_t *)node);
 
       default: {
         char what[64];

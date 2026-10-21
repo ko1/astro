@@ -5,6 +5,20 @@
 
 ## 2026-10-22 に入れたもの
 
+### `# shareable_constant_value:` ほか構文まわり（CRuby の test_parse 17 → 8）
+
+- マジックコメントが無視されていた。prism は対象の定数代入を ShareableConstantNode で包むので、parse.c がその値を
+  `value.__korb_shareable(spec)` に通す（prelude/ractor.rb）。experimental_everything は Ractor.make_shareable、
+  experimental_copy は copy: true。literal はパース時に値の形（リテラル / それ以外 / 配列 / Hash の組）を spec に書き、
+  リテラルの部分を凍結し、それ以外が共有可能でなければ「cannot assign unshareable object to C」（名前は `B::C`・`::C`・
+  動的な前置きは `...::C`、CRuby と同じ）。
+- RubyVM::AbstractSyntaxTree.parse / parse_file: 構文エラーのあるソースは先に SyntaxError（CRuby の文言、ISeq.compile と同じ）。
+  エラーの無いものは従来どおり NotImplementedError（parse.y の木は無い）。`x = 1; def (x).m` の TypeError は def の行
+  （0 だった）。hand: singleton_def_literal_1022。
+- UTF-8 の BOM で始まる（binary の）String を eval するとソースは UTF-8（test_utf8_bom）。hand: eval_utf8_bom_1022。
+- Ractor.make_shareable: #freeze が凍結しないオブジェクトは Ractor::Error「#freeze does not freeze object correctly」。
+- hand: shareable_constant_value_1022。
+
 ### IO#gets の区切りは文字の境目で（CRuby の test_io_m17n の test_gets_rs_char_boundary）
 
 - EUC-JP / Shift_JIS などの多バイトの読み取り符号化で、区切り（`\xa4\xa4`）が 2 文字にまたがる位置に一致していた。

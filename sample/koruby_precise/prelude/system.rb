@@ -2709,8 +2709,15 @@ class RubyVM   # a Class in CRuby (`RubyVM.new` is undefined)
     def self.of(_body, keep_script_lines: false, error_tolerant: false, keep_tokens: false)
       raise RuntimeError, "cannot get AST for ISEQ compiled by prism"
     end
-    def self.parse(*, **) = raise(NotImplementedError, "RubyVM::AbstractSyntaxTree.parse: koruby has no parse.y AST (use Prism)")
-    def self.parse_file(*, **) = raise(NotImplementedError, "RubyVM::AbstractSyntaxTree.parse_file: koruby has no parse.y AST (use Prism)")
+    # A source with a syntax error raises its SyntaxError first, as CRuby's parse does (test_parse checks the messages).
+    def self.parse(src, error_tolerant: false, **)
+      RubyVM::InstructionSequence.compile(src) if src.is_a?(String) && !error_tolerant
+      raise(NotImplementedError, "RubyVM::AbstractSyntaxTree.parse: koruby has no parse.y AST (use Prism)")
+    end
+    def self.parse_file(path, error_tolerant: false, **)
+      RubyVM::InstructionSequence.compile_file(path) if !error_tolerant && File.file?(path.to_s)
+      raise(NotImplementedError, "RubyVM::AbstractSyntaxTree.parse_file: koruby has no parse.y AST (use Prism)")
+    end
     # CRuby keeps the node id of every backtrace position; koruby's backtrace has the
     # line only, so error_highlight's id is found again in the file with Prism: the
     # call / constant on that line named like the exception (NameError), else the only
