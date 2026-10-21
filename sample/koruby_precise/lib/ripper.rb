@@ -87,9 +87,66 @@ class Ripper
       k = Prism::Translation::Ripper
       k::Lexer.send(:remove_const, :State)
       k::Lexer.const_set(:State, Lexer::State)
+      k.prepend(SourceOrder__)
       k
     end
   end
+
+  # The translator gives a few keywords before what precedes them in the source (`while c do ... end`'s `do`
+  # and `end`, `x rescue y`'s `rescue`); a handler that counts characters as tokens come (yard) needs them in place.
+  module SourceOrder__
+    def visit_while_node(node)
+      return super unless __loop_with_body_after?(node)
+      __visit_loop(node, node.while_keyword_loc, "while") { |pr, st| on_while(pr, st) }
+    end
+
+    def visit_until_node(node)
+      return __visit_loop(node, node.until_keyword_loc, "until") { |pr, st| on_until(pr, st) } if __loop_with_body_after?(node)
+      statements = visit(node.statements.body.first)   # `body until cond`: the keyword after the body (super gives it first)
+      bounds(node.until_keyword_loc)
+      on_kw("until")
+      predicate = visit(node.predicate)
+      bounds(node.location)
+      on_until_mod(predicate, statements)
+    end
+
+    def visit_rescue_modifier_node(node)
+      expression = visit_write_value(node.expression)
+      bounds(node.keyword_loc)
+      on_kw("rescue")
+      rescue_expression = visit(node.rescue_expression)
+      bounds(node.location)
+      on_rescue_mod(expression, rescue_expression)
+    end
+
+    private def __loop_with_body_after?(node)   # not the `body while cond` modifier
+      node.statements.nil? || node.predicate.location.start_offset < node.statements.location.start_offset
+    end
+
+    private def __visit_loop(node, kw_loc, kw)
+      bounds(kw_loc)
+      on_kw(kw)
+      predicate = visit(node.predicate)
+      if node.do_keyword_loc
+        bounds(node.do_keyword_loc)
+        on_kw("do")
+      end
+      statements =
+        if node.statements.nil?
+          bounds(node.location)
+          on_stmts_add(on_stmts_new, on_void_stmt)
+        else
+          visit(node.statements)
+        end
+      if node.end_keyword_loc
+        bounds(node.end_keyword_loc)
+        on_kw("end")
+      end
+      bounds(node.location)
+      yield predicate, statements
+    end
+  end
+  private_constant :SourceOrder__
 
   IMPL_CONSTS__ = %i[SexpBuilder SexpBuilderPP PARSER_EVENT_TABLE SCANNER_EVENT_TABLE PARSER_EVENTS SCANNER_EVENTS EVENTS].freeze
   private_constant :IMPL_CONSTS__
@@ -102,6 +159,139 @@ class Ripper
   # Ripper object the user made; the translator instance forwards them there.
   FWD_EXTRA__ = %i[compile_error warn warning].freeze
   private_constant :FWD_EXTRA__
+
+  # The translator omits some scanner events (sp, semicolon, comma, nl, ...) and gives all comments up front.
+  # A subclass that handles scanner events (yard counts characters with them) gets them from Ripper.lex,
+  # each just before the event that follows it in the source, as CRuby's lexer would.
+  FILL__ = %i[on_sp on_semicolon on_comma on_nl on_ignored_nl on_comment
+              on_embdoc_beg on_embdoc on_embdoc_end].freeze
+  private_constant :FILL__
+  module ScanFill__
+    PATIENCE = 32   # a token the translator has not given after this many later ones never comes
+
+    def initialize(src, filename = "(ripper)", lineno = 1)
+      super
+      @__sorted = __undent(Ripper.lex(src, filename, lineno))
+      @__toks = __lex_order(@__sorted)
+      @__at = {}
+      @__toks.each_with_index { |t, i| @__at[t[0]] ||= i }
+      @__done = {}
+      @__ti = 0
+      @__wait = 0
+      @__filling = false
+    end
+
+    def self.__define_events   # on first use: naming the events loads prism, which require "ripper" must not
+      return if @__defined
+      @__defined = true
+      Ripper.__impl::SCANNER_EVENTS.each do |ev|
+      m = :"on_#{ev}"
+      define_method(m) do |tok|
+        return tok if FILL__.include?(m) && !@__filling   # the translator's own: given in its place below
+        return super(tok) if @__filling
+        k = @__at[[@lineno, @column]]
+        __settle(k)
+        r = super(tok)
+        @__done[k] = true if k
+        @__wait += 1 if k.nil? || k > @__ti
+        r
+      end
+      private m
+      end
+    end
+
+    def on_program(*a)
+      __settle(nil, true)
+      super
+    end
+    private :on_program
+
+    # A <<~ body line is one tstring_content to the parser; Ripper::Lexer splits its indent off as ignored_sp.
+    private def __undent(toks)
+      out = []
+      toks.each do |t|
+        pr = out.last
+        if pr && pr[1] == :on_ignored_sp && t[1] == :on_tstring_content && pr[0][0] == t[0][0]
+          out[-1] = [pr[0], :on_tstring_content, pr[2] + t[2], t[3]]
+        else
+          out[-1] = [pr[0], :on_tstring_content, pr[2], pr[3], :fill] if pr && pr[1] == :on_ignored_sp   # before `#{`: the translator omits it
+          out << t
+        end
+      end
+      out
+    end
+
+    # Ripper.lex is sorted by position; CRuby's lexer reads a heredoc's body right after its opener and then
+    # comes back for the rest of that line.
+    private def __lex_order(sorted)
+      toks = sorted.dup
+      out = []
+      i = 0
+      while i < toks.size
+        t = toks[i]
+        out << t
+        i += 1
+        next unless t[1] == :on_heredoc_beg
+        line = t[0][0]
+        rest = []
+        rest << toks.delete_at(i) while i < toks.size && toks[i][0][0] == line
+        while i < toks.size
+          b = toks[i]
+          out << b
+          i += 1
+          break if b[1] == :on_heredoc_end
+        end
+        toks.insert(i, *rest)
+      end
+      out
+    end
+
+    # Give the omitted tokens that come before token `k` (the one about to be dispatched), as far as every
+    # token before them has been dispatched: the translator gives some out of order (a loop's `end` first).
+    private def __settle(k, all = false)
+      while (t = @__toks[@__ti])
+        if FILL__.include?(t[1]) || t[4] == :fill
+          __fill_nl_or_one(t)
+          next
+        end
+        break if !all && @__ti == k
+        unless @__done[@__ti] || all || @__wait >= PATIENCE
+          break
+        end
+        @__ti += 1
+        @__wait = 0
+      end
+    end
+
+    private def __fill_nl_or_one(t)
+      @__ti += 1
+      if t[1] == :on_nl                # CRuby reads the comment lines after a newline (a leading `.`?) before it
+        j = @__ti
+        loop do
+          k = j
+          k += 1 if @__toks[k]&.[](1) == :on_sp
+          break unless @__toks[k]&.[](1) == :on_comment
+          j = k + 1
+        end
+        (@__ti...j).each { |i| __fill_one(@__toks[i]) }
+        @__ti = j
+      end
+      __fill_one(t)
+    end
+
+    private def __fill_one(t)
+      sl, sc = @lineno, @column
+      @lineno, @column = t[0]
+      @__filling = true
+      begin
+        __send__(t[1], t[2])
+      ensure
+        @__filling = false
+        @lineno, @column = sl, sc
+      end
+    end
+  end
+  private_constant :ScanFill__
   def self.__impl_for(klass)
     (@__impl_for ||= {})[klass] ||= begin
       names = (klass.instance_methods + klass.private_instance_methods).uniq.select do |n|
@@ -111,8 +301,13 @@ class Ripper
       if names.empty?
         __impl
       else
+        scan = names.any? { |n| __impl::SCANNER_EVENTS.include?(n.to_s.delete_prefix("on_").to_sym) }
         Class.new(__impl) do
           names.each { |n| define_method(n) { |*a, &b| @__outer.__send__(n, *a, &b) } }
+          if scan
+            ScanFill__.__define_events
+            prepend ScanFill__
+          end
         end
       end
     end

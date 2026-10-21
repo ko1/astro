@@ -77,6 +77,16 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 プールを弱参照にしてからキーを入れる。
 
 ## 未: 2026-10-20 に見つけた小さな差（まとめ）
+- koruby の標準ライブラリ（lib/erb.rb など）は $LOAD_PATH に木の lib/ そのままで載るので、backtrace のパスが `/lib/ruby/<ver>/` の
+  形にならない。rspec の既定の backtrace の除外（`/lib\d*\/ruby\//`）にかからず、ERB#result の段が CRuby より多く出る
+  （rspec-core の documentation / progress formatter の spec 2 本）。root/lib/ruby/<ver>/ に lib を載せて $LOAD_PATH をそちらに
+  するのが筋だが、AOT の profile の key がパスを含むので要計測（10/22）。
+- Ripper（prism の翻訳器）のイベントの順序と位置: 10/22 に、省かれた scanner event（sp / semicolon / comma / nl / ignored_nl /
+  comment / embdoc）を Ripper.lex から CRuby の字句の順（heredoc の本文は開始の直後）で補い、while / until / rescue 修飾の
+  キーワードを本文の後に出すようにした（stdlib 401 ファイルで scanner event の列が CRuby と一致）。残り: 閉じのトークンが
+  親の parser event の後に出る（`"…"` の tstring_end が string_literal の後）、parser event の lineno / column がノードの先頭
+  （CRuby は字句解析器の現在位置）。yard の spec は 143 中 122 ファイルが CRuby と一致（以前 89）。直すなら翻訳器の各 visit_* で
+  閉じのトークンを親の event の前に出す。
 - #to_str が String 以外を返したときの文言: 手書きの変換が多く、「no implicit conversion of X into String」と出す所が残る
   （string.c だけで 20 か所余り。10/21 に Regexp のパターン・String#index・force_encoding・Regexp.union は
   korb_raise_conv_mismatch に直した）。共通の korb_coerce_to_str に寄せると揃う。

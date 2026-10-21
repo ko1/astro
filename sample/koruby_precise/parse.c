@@ -3765,7 +3765,8 @@ kp_def_uses_block(const pm_def_node_t *const dn)
     const pm_parameters_node_t *const ps = dn->parameters;
     if (ps && (ps->block || (ps->keyword_rest && PM_NODE_TYPE_P(ps->keyword_rest, PM_FORWARDING_PARAMETER_NODE)))) return true;
     bool used = false;
-    if (dn->body) pm_visit_node(dn->body, kp_blk_use_visit, &used);
+    if (ps) pm_visit_node((const pm_node_t *)ps, kp_blk_use_visit, &used);   /* `def m(s = Proc.new { yield })` (rspec-core) */
+    if (dn->body && !used) pm_visit_node(dn->body, kp_blk_use_visit, &used);
     return used;
 }
 static NODE *

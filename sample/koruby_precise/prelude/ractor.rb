@@ -137,8 +137,9 @@ class Ractor
   private def recv = Ractor.receive
 
   # the first of `ports` with a value waiting: [port, value]
-  def self.select(*ports)
+  def self.select(*ports, timeout: nil)
     raise ArgumentError, "specify at least one port" if ports.empty?
+    deadline = timeout && Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
     spins = 0
     while true                             # not `loop`: it would swallow ClosedError (a StopIteration)
       ports.each do |pt|
@@ -148,6 +149,7 @@ class Ractor
           return [pt, pt.receive]
         end
       end
+      return nil if deadline && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline   # timed out: nil (CRuby)
       # no multi-queue wait: back off so a select nobody answers does not burn a CPU
       (spins += 1) < 64 ? Thread.pass : sleep(0.001)
     end
@@ -234,6 +236,8 @@ class Ractor
     me = self
     @thread = Thread.new do
       Thread.current.instance_variable_set(:@__ractor, me)
+      Fiber.current.storage&.clear          # Thread.new copied the creator's storage; a Ractor starts with none (CRuby)
+      ThreadGroup.new.add(Thread.current)   # each Ractor has its own default group; its threads inherit it
       begin
         v = me.instance_exec(*args, &blk)
       rescue Exception

@@ -20223,6 +20223,26 @@ korb_bi_load(CTX *c, korb_value *slots, korb_slice args)
  * Integer → that code).  Runs the registered at_exit blocks first (reverse order),
  * matching CRuby's exit (exit! skips them). */
 int korb_drain_at_exit(CTX *c, korb_value *slots);   /* fwd (defined below; called from main.c) */
+/* korb_drain_at_exit_x's report of the exception in slots[4] to `fp` (slots[1]: the causes shown so far). */
+static void korb_drain_report(CTX *c, korb_value *slots, int *sig, FILE *fp)
+{
+    if (slots[1] == KORB_NIL) {
+        const RESULT ar = korb_ary_new(c, slots + 5, 4);
+        if (ar.state == KORB_NORMAL) slots[1] = ar.value;
+    }
+    const korb_value prev = korb_errinfo_top(c);   /* what $! was: its chain counts as shown */
+    if (KORB_ARRAY_P(slots[1]))
+        for (korb_value cc = prev; KORB_EXC_P(cc) && !korb_shown_p(slots[1], cc); cc = VAL2EXC(cc)->cause) {
+            slots[5] = cc;
+            if (korb_ary_push_val(c, slots + 6, KORB_REF_AT(&slots[1]), slots[5]).state != KORB_NORMAL) break;
+            cc = slots[5];
+        }
+    korb_report_uncaught_fp_shown(c, fp, slots[4], false, NULL, slots[1]);   /* no synthetic <main> below a handler */
+    korb_errinfo_push(c, slots[4]);                /* later handlers see it as $! */
+    bool q;                                        /* a SignalException ends the process by that signal (CRuby) */
+    const int sg = korb_uncaught_signo(c, slots[4], &q);
+    if (sig && sg > 0) *sig = sg;
+}
 int korb_drain_at_exit_x(CTX *c, korb_value *slots, bool *exited, int *sig);   /* fwd; *exited = a handler called exit */
 /* If `exc` is a SystemExit, its status (>= 0); otherwise -1.  main.c uses this
  * to end the program quietly with the requested code. */
@@ -20401,13 +20421,16 @@ korb_drain_at_exit_x(CTX *c, korb_value *slots, bool *exited, int *sig)
     if (!KORB_ARRAY_P(ax)) { draining = false; return -1; }
     slots[0] = ax;
     slots[1] = KORB_NIL;                                   /* the causes already reported (CRuby's shown_causes) */
+    char *trap_msg = NULL; size_t trap_len = 0;          /* the EXIT trap's error, written after the rest (CRuby's errinfo) */
     /* pop from the end: reverse registration order, and a handler registering
      * another runs it right after itself (CRuby's nesting order) */
     while (VAL2ARY(slots[0])->len > 0) {
         const uint32_t last = VAL2ARY(slots[0])->len - 1;
-        slots[2] = korb_ary_ptr(VAL2ARY(slots[0]))[last];
+        slots[3] = korb_ary_ptr(VAL2ARY(slots[0]))[last];
         VAL2ARY(slots[0])->len = last;
-        RESULT er = korb_send(c, slots + 3, korb_intern_lit(c->vm, "call", 4), 0, 0);
+        const bool trap = slots[3] == korb_const_get(c->vm, korb_intern_lit(c->vm, "$__exit_trap", 12));
+        slots[4] = LONG2FIX(0);                            /* the EXIT trap's handler gets 0 (CRuby) */
+        RESULT er = korb_send(c, slots + 4 + (trap ? 1 : 0), korb_intern_lit(c->vm, "call", 4), 0, trap ? 1u : 0u);
         if (er.state == KORB_RETURN) {                     /* `return` out of an END block (CRuby: no class, status 1) */
             fprintf(stderr, "%s: unexpected return\n", c->vm->script_name ? c->vm->script_name : "-");
             status = 1;
@@ -20420,26 +20443,18 @@ korb_drain_at_exit_x(CTX *c, korb_value *slots, bool *exited, int *sig)
                 korb_errinfo_push(c, er.value);
                 continue;
             }
-            slots[3] = er.value;
-            if (slots[1] == KORB_NIL) {
-                const RESULT ar = korb_ary_new(c, slots + 4, 4);
-                if (ar.state == KORB_NORMAL) slots[1] = ar.value;
+            slots[4] = er.value;
+            if (trap && trap_msg == NULL) {                /* formatted now, while the frames are its own */
+                FILE *const ms = open_memstream(&trap_msg, &trap_len);
+                if (ms) { korb_drain_report(c, slots, sig, ms); fclose(ms); }
+                else korb_drain_report(c, slots, sig, stderr);
+            } else {
+                korb_drain_report(c, slots, sig, stderr);
             }
-            const korb_value prev = korb_errinfo_top(c);   /* what $! was: its chain counts as shown */
-            if (KORB_ARRAY_P(slots[1]))
-                for (korb_value cc = prev; KORB_EXC_P(cc) && !korb_shown_p(slots[1], cc); cc = VAL2EXC(cc)->cause) {
-                    slots[4] = cc;
-                    if (korb_ary_push_val(c, slots + 5, KORB_REF_AT(&slots[1]), slots[4]).state != KORB_NORMAL) break;
-                    cc = slots[4];
-                }
-            korb_report_uncaught_fp_shown(c, stderr, slots[3], false, NULL, slots[1]);   /* no synthetic <main> below a handler */
-            korb_errinfo_push(c, slots[3]);                /* later handlers see it as $! */
             status = 1;
-            bool q;                                        /* a SignalException ends the process by that signal (CRuby) */
-            const int sg = korb_uncaught_signo(c, slots[3], &q);
-            if (sig && sg > 0) *sig = sg;
         }
     }
+    if (trap_msg) { fwrite(trap_msg, 1, trap_len, stderr); free(trap_msg); status = 1; if (exited) *exited = false; }   /* it is the last word */
     draining = false;
     return status;
 }

@@ -451,7 +451,10 @@ module Process
   class << self
     # CRuby と同じく fork(2) 本体は Process._fork にあり、fork はそれを呼ぶ
     # (差し替えれば fork の側にも効く)。
-    def _fork = __fork_raw
+    def _fork
+      raise Ractor::IsolationError, "can not fork from non-main Ractors" if Thread.current.instance_variable_get(:@__ractor)
+      __fork_raw
+    end
     def fork(&blk)
       pid = _fork
       return pid unless pid == 0
@@ -1793,6 +1796,7 @@ module Kernel
 
   def at_exit(&block)
     raise ArgumentError, "called without a block" unless block
+    raise Ractor::IsolationError, "can not call at_exit from non-main Ractors" if Thread.current.instance_variable_get(:@__ractor)
     if $__exit_trap && $__at_exit.last.equal?($__exit_trap)
       $__at_exit.insert(-2, block)      # stay below the EXIT trap
     else
@@ -1801,6 +1805,15 @@ module Kernel
     block
   end
   module_function :at_exit   # private Kernel#at_exit and public Kernel.at_exit, as in CRuby
+  private def __end_block(pr)   # END { } (node_end_block), the first time it runs
+    raise Ractor::IsolationError, "can not use END{} in non-main Ractors" if Thread.current.instance_variable_get(:@__ractor)
+    if $__exit_trap && $__at_exit.last.equal?($__exit_trap)
+      $__at_exit.insert(-2, pr)         # below the EXIT trap, as at_exit
+    else
+      $__at_exit << pr
+    end
+    nil
+  end
 end
 
 # #pretty_inspect / #pretty_print exist only once pp is loaded (CRuby); Kernel#pp
@@ -1968,7 +1981,7 @@ module Signal
       # at_exit block.  Here it is parked at the tail of $__at_exit (the drain
       # pops from the end) and Kernel#at_exit inserts underneath it.
       $__at_exit.pop if $__exit_trap && $__at_exit.last.equal?($__exit_trap)
-      $__exit_trap = h.respond_to?(:call) ? h : nil
+      $__exit_trap = h.respond_to?(:call) ? h : nil   # what it raises is reported after the rest (korb_drain_at_exit_x)
       $__at_exit << $__exit_trap if $__exit_trap
       return prev
     end

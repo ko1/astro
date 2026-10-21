@@ -26,6 +26,34 @@
   シグナル）に関わらず 0 で終わり、例外を表示せず at_exit も走らない（exit! だけは自分の値）。koruby は例外を表示して 1 だった。
 - hand: trap_chld_1022、popen_dash_child_exit_1022。
 
+### Ripper: 翻訳器が省く scanner event を補う（yard 89 → 122 / 143 ファイル）
+
+- prism の翻訳器（Prism::Translation::Ripper）は sp / semicolon / comma / nl / ignored_nl を出さず、コメントは parse の最初に
+  まとめて出す。scanner event を自分で受ける Ripper の下位クラス（yard は受けたトークンの長さで文字位置を数える）には、
+  Ripper.lex の列から、翻訳器が出すトークンの直前に CRuby の字句の順で補う（lib/ripper.rb の ScanFill__）。
+  前の非補完トークンがまだ出ていなければ待つ（翻訳器は `while` の `end` を本文より先に出す）。32 個先まで来ない物は来ないとみなす。
+- CRuby の字句の順に寄せたもの: heredoc の本文は開始の直後、改行の後のコメント行は改行より先（行頭の `.` の先読み）、
+  `<<~` の字下げは ignored_sp ではなく tstring_content。翻訳器の while / until / rescue 修飾のキーワードの位置も本文の後に直した
+  （Ripper.sexp は変わらない: stdlib 200 ファイルで前後一致）。stdlib 401 ファイルで scanner event の列が CRuby と一致。
+- 下位クラスが scanner event を受けない場合（Ripper.lex / sexp）はこれまでどおり。require "ripper" で prism は読まない。
+- hand: ripper_scanner_fill_1022。
+
+### 未使用ブロックの警告: 既定引数の中の yield（rspec-core の register_ordering）
+
+- `def m(s = Proc.new { yield })` はブロックを使う。kp_def_uses_block が本体しか見ず「may be ignored」を出していた。
+  rspec-support の警告検査で rspec-core の spec が落ちていた。hand: unused_block_default_arg_1022。
+
+### Ractor: 主でない Ractor の at_exit / fork / END、select の timeout:
+
+- 主でない Ractor の中の at_exit・fork（Process.fork / Kernel#fork とも Process._fork を通る）・END は Ractor::IsolationError
+  （CRuby の文言）。END は node_end_block が Kernel#__end_block を呼んで登録する形にし、そのついでに EXIT の trap の下に
+  入れるようにした（以前は上に積まれ、trap("EXIT") より先に END が走っていた）。
+- EXIT の trap は先に走るが、それが raise した例外は END / at_exit を全部済ませた後に表示し、終了の状態も 1 にする（CRuby は
+  errinfo に取っておく）。END を trap の下に入れたことで順序が CRuby どおりになった分、表示の時機を合わせた（その場で文字列に
+  整形してから最後に書く: 後で整形するとフレームが別物になっている）。trap の handler には 0 を渡す。hand: exit_trap_error_last_1022。
+- Ractor.select(*ports, timeout:) は期限までに何も来なければ nil。Ractor の中は Fiber の storage を引き継がず（空から）、ThreadGroup も自分のもの。
+- CRuby の test_ractor: 14 → 8。hand: ractor_isolation_end_1022、ractor_select_timeout_1022。
+
 ## 2026-10-21 に入れたもの
 
 ### 引数の korb_value を GC の後に使う経路（codeql param_after_gc.ql を足した）
