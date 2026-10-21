@@ -28,7 +28,7 @@ export -f one; export OUT KO SRC CR KO_INC CR_INC
 ls "$SRC"/test/"$DIR"/test_*.rb | sed "s|$SRC/||" | xargs -P "$J" -I{} bash -c 'one {}'
 for f in "$OUT"/*.ko; do
   b=$(basename "$f" .ko)
-  s() { grep -E '^[0-9]+ tests, ' "$1" | tail -1 | sed -E 's/([0-9]+) tests, [0-9]+ assertions, ([0-9]+) failures, ([0-9]+) errors, ([0-9]+) skips.*/\1 \2 \3 \4/'; }
+  s() { grep -aE '^[0-9]+ tests, ' "$1" | tail -1 | sed -E 's/([0-9]+) tests, [0-9]+ assertions, ([0-9]+) failures, ([0-9]+) errors, ([0-9]+) skips.*/\1 \2 \3 \4/'; }
   k=$(s "$f"); c=$(s "$OUT/$b.cr")
   echo "$b ko=[${k:-NONE $(tail -1 "$f")}] cr=[${c:-NONE $(tail -1 "$OUT/$b.cr")}]"
 done > "$OUT/summary.txt"
