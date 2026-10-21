@@ -3820,10 +3820,10 @@ node_hash_merge(CTX *c, NODE *n, korb_value *slots, korb_ref hash@child, korb_va
 // `b..e` / `b...e`.  begin staged (korb_ref), end in a register.
 
 NODE_DEF
-node_range_new(CTX *c, NODE *n, korb_value *slots, uint32_t exclude_end, korb_ref rbegin@child, korb_value rend@child)
+node_range_new(CTX *c, NODE *n, korb_value *slots, uint32_t exclude_end, korb_ref rbegin@child, korb_value rend@child, uint64_t flink)
 {
     (void)n;
-    return korb_range_new(c, slots, rbegin, rend, exclude_end);
+    return korb_range_new_at(c, slots, rbegin, rend, exclude_end, korb_flink_line(flink));   /* "bad value for range" names this line */
 }
 
 // `1..3` / `1..` / `..3`: bounds are Integer literals or nil, so the Range is

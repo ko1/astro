@@ -3574,6 +3574,13 @@ korb_value korb_cvar_self_class_pub(CTX *c, korb_value self) {
     return KORB_CLASS_P(self) ? self : korb_cvar_self_class(c, self);
 }
 static korb_value korb_cvar_scope_of(CTX *c, korb_value self, korb_value entry_cell);
+/* A singleton class's OWN @@var: class_variable_get/set on the singleton look there first, then
+ * at the attached class (CRuby's cvar_front_klass); a new one is made on the singleton.  -1 = none. */
+static int32_t korb_cvar_own_index(const korb_value k, const korb_value sym)
+{
+    if (!KORB_CLASS_P(k) || !VAL2CLASS(k)->is_singleton || !KORB_HASH_P(VAL2CLASS(k)->cvars)) return -1;
+    return korb_hash_find(VAL2HASH(VAL2CLASS(k)->cvars), sym);
+}
 static korb_value korb_cvar_scope(CTX *c, korb_value cref)
 {
     if (!KORB_CLASS_P(cref) || !VAL2CLASS(cref)->is_singleton) return cref;
@@ -3681,7 +3688,14 @@ korb_cvar_set(CTX *c, korb_value *slots, korb_value self, korb_value entry_cell,
     int32_t idx;
     korb_value front;
     korb_value target = korb_cvar_owner_top(cref, sym, &idx, &front);   /* update the topmost ancestor, else define in cref */
-    if (target != KORB_NIL) {
+    if (entry_cell == KORB_UNDEF && KORB_CLASS_P(self) && VAL2CLASS(self)->is_singleton &&
+        (target == KORB_NIL || korb_cvar_own_index(self, sym) >= 0)) {   /* class_variable_set on a singleton: its own, unless the attached chain has it */
+        const bool fresh = korb_cvar_own_index(self, sym) < 0;
+        { RESULT fr = korb_check_def_frozen(c, slots, self); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }
+        if (fresh) c->vm->cvar_serial++;
+        target = self;                                    /* after the check: nothing runs before it is rooted below */
+    }
+    else if (target != KORB_NIL) {
         if (UNLIKELY(front != target)) return korb_cvar_check_overtaken(c, slots, front, target, sym_id);   /* raises */
         if (target != cref) { RESULT fr = korb_check_def_frozen(c, slots, target); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* it lives in a frozen ancestor */
     }
@@ -10067,6 +10081,12 @@ korb_init_exception_classes(CTX *c, korb_value *slots)
 RESULT
 korb_range_new(CTX *c, korb_value *slots, korb_ref bref, korb_value end, uint32_t exclude_end)
 {
+    return korb_range_new_at(c, slots, bref, end, exclude_end, 0);
+}
+/* `line`: where "bad value for range" is reported (a literal's own line; 0 = the caller's) */
+RESULT
+korb_range_new_at(CTX *c, korb_value *slots, korb_ref bref, korb_value end, uint32_t exclude_end, uint32_t line)
+{
     /* CRuby: two non-nil bounds must be comparable (begin <=> end != nil).
      * Skip the dispatch for trivially-comparable same-family bounds (the common
      * literal case: integer/float/string/symbol ranges). */
@@ -10080,7 +10100,7 @@ korb_range_new(CTX *c, korb_value *slots, korb_ref bref, korb_value end, uint32_
             slots[0] = bv; slots[1] = end;
             RESULT cr = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "<=>", 3), 0, 1, NULL, NULL, NULL);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (cr.value == KORB_NIL) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "bad value for range");
+            if (cr.value == KORB_NIL) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "bad value for range");
             bref = KORB_REF_AT(&slots[0]); end = slots[1];   /* re-read after dispatch (GC) */
             slots += 2;                                       /* consume the begin/end staging cells (bref points into them) */
         }

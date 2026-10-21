@@ -16,6 +16,19 @@ Proc は、もう返ったかもしれない定義元のフレームへの生の
 すべて korb_bt_known_method で確かめるようにした。lobsters は最後まで走る（手元、1 反復 1,691 ms）。
 小さな再現は作れていない（返ったフレームの同じ位置に `iseq | 1` が残る並びが要る）。
 
+### Class#new の例外の段と行、範囲リテラルの "bad value for range" の行
+
+組み込みの #initialize（Range / String / Array / Struct.new ほか）が投げた例外が、`X#initialize` / `X.new` の段を持たず
+行 0 で出ていた（呼び出しの経路が korb_bt_unwind を呼ばない）。korb_send_impl_vis の `new` の分岐を
+korb_send_new_cascade に切り出し、Range.new の分岐・korb_new_with_init と合わせて、名前の付いていない例外に
+`X#initialize`（と専用の new を持つ String / Array / Thread / Proc は `X.new`）の段と呼び出し行を付ける。
+クラスは呼ぶ前に読んでおく（korb_new_frames_of、クラス自身が動くため）。範囲リテラルは node_range_new に flink を足した。
+
+### 特異クラスへの class_variable_* と RbConfig::SIZEOF / LIMITS
+
+`C.singleton_class.class_variable_set/get/defined?/class_variables` は特異クラス自身の表を先に見て、なければ持ち主
+（CRuby の cvar_front_klass）。新しいものは特異クラスに置く。RbConfig::SIZEOF / LIMITS は `require "rbconfig/sizeof"` の後だけ定義。
+
 ### CodeQL の GC 規則の拡張と、それで見つかった GC の後の古い値 約 100 組
 
 codeql/README.md §8。`const korb_value`、`if` の後の使用（φ）、`VAL2*` のオブジェクトのポインタ、slot に

@@ -5831,7 +5831,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         uint32_t sc = kind_node_range_new.slot_count;
         WITH_CHAIN(tc, sc, (b = rn->left  ? transduce(tc, rn->left)  : lit_nil(),
                             e = rn->right ? transduce(tc, rn->right) : lit_nil()));
-        return ALLOC_node_range_new(excl, b, e);
+        return KP_LINK(tc, node_range_new, excl, b, e, kp_flink_at(tc, kp_cur_line(tc), sc));
       }
 
       case PM_HASH_NODE: {

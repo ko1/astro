@@ -2515,12 +2515,14 @@ static korb_value korb_cvar_front(CTX *c, const korb_value cls) {
 /* Module#class_variable_get(name) — name is :@@x / "@@x" (koruby keys cvars by
  * the full @@-prefixed symbol); searches self + ancestors, NameError if absent. */
 static RESULT korb_m_class_cvar_get(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    {   /* a Class/Module's singleton reads the attached one's class variables */
-        const korb_value fr = korb_cvar_front(c, KORB_REF_GET(self));
-        if (UNLIKELY(fr != KORB_REF_GET(self))) { slots[0] = fr; return korb_m_class_cvar_get(c, slots + 1, KORB_REF_AT(&slots[0]), a); }
-    }
     uint32_t id;   /* Symbol/String, or #to_str-coercible */
     { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, 0), &id); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
+    {   /* a Class/Module's singleton reads its own, then the attached one's class variables */
+        const int32_t oi = korb_cvar_own_index(KORB_REF_GET(self), ID2SYM(id));
+        if (oi >= 0) return RESULT_OK(korb_hash_pairs(VAL2HASH(VAL2CLASS(KORB_REF_GET(self))->cvars))[2 * oi + 1]);
+        const korb_value fr = korb_cvar_front(c, KORB_REF_GET(self));
+        if (UNLIKELY(fr != KORB_REF_GET(self))) { slots[0] = fr; self = KORB_REF_AT(&slots[0]); slots++; }
+    }
     { RESULT r = korb_cvar_name_check(c, slots, id, KORB_REF_GET(self), KORB_SLICE_GET(a, 0)); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
     const korb_value cls = KORB_REF_GET(self);
     int32_t idx = -1;
@@ -2578,12 +2580,13 @@ static RESULT korb_m_class_remove_cvar(CTX *c, korb_value *slots, korb_ref self,
 }
 /* Module#class_variable_defined?(name) → true if defined on self or an ancestor. */
 static RESULT korb_m_class_cvar_defined(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    {   /* a Class/Module's singleton reads the attached one's class variables */
-        const korb_value fr = korb_cvar_front(c, KORB_REF_GET(self));
-        if (UNLIKELY(fr != KORB_REF_GET(self))) { slots[0] = fr; return korb_m_class_cvar_defined(c, slots + 1, KORB_REF_AT(&slots[0]), a); }
-    }
     uint32_t id;   /* Symbol/String, or #to_str-coercible */
     { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, 0), &id); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
+    {   /* a Class/Module's singleton reads its own, then the attached one's class variables */
+        if (korb_cvar_own_index(KORB_REF_GET(self), ID2SYM(id)) >= 0) return RESULT_OK(KORB_TRUE);
+        const korb_value fr = korb_cvar_front(c, KORB_REF_GET(self));
+        if (UNLIKELY(fr != KORB_REF_GET(self))) { slots[0] = fr; self = KORB_REF_AT(&slots[0]); slots++; }
+    }
     { RESULT r = korb_cvar_name_check(c, slots, id, KORB_REF_GET(self), KORB_SLICE_GET(a, 0)); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
     const korb_value cls = KORB_REF_GET(self);
     int32_t idx = -1;
@@ -2593,9 +2596,23 @@ static RESULT korb_m_class_cvar_defined(CTX *c, korb_value *slots, korb_ref self
 /* Module#class_variables(inherit = true) → symbols of the class variables of
  * self (and ancestors unless inherit is false), each listed once. */
 static RESULT korb_m_class_cvars(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    {   /* a Class/Module's singleton reads the attached one's class variables */
+    {   /* a Class/Module's singleton: its own, then (inherit) the attached one's */
         const korb_value fr = korb_cvar_front(c, KORB_REF_GET(self));
-        if (UNLIKELY(fr != KORB_REF_GET(self))) { slots[0] = fr; return korb_m_class_cvars(c, slots + 1, KORB_REF_AT(&slots[0]), a); }
+        if (UNLIKELY(fr != KORB_REF_GET(self))) {
+            const bool inh = (KORB_SLICE_LEN(a) < 1) || KORB_TRUTHY(KORB_SLICE_GET(a, 0));
+            slots[0] = fr;
+            slots[1] = inh ? UNWRAP(korb_m_class_cvars(c, slots + 2, KORB_REF_AT(&slots[0]), a)) : UNWRAP(korb_ary_new(c, slots + 2, 0));
+            slots[2] = UNWRAP(korb_ary_new(c, slots + 3, 4));
+            for (uint32_t i = 0; KORB_HASH_P(VAL2CLASS(KORB_REF_GET(self))->cvars) && i < VAL2HASH(VAL2CLASS(KORB_REF_GET(self))->cvars)->len; i++)
+                CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), korb_hash_pairs(VAL2HASH(VAL2CLASS(KORB_REF_GET(self))->cvars))[2 * i]));
+            for (uint32_t i = 0; i < VAL2ARY(slots[1])->len; i++) {
+                const korb_value k = korb_ary_ptr(VAL2ARY(slots[1]))[i];
+                bool dup = false;
+                for (uint32_t j = 0; j < VAL2ARY(slots[2])->len && !dup; j++) dup = korb_ary_ptr(VAL2ARY(slots[2]))[j] == k;
+                if (!dup) CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), k));
+            }
+            return RESULT_OK(slots[2]);
+        }
     }
     const bool inherit = (KORB_SLICE_LEN(a) < 1) || KORB_TRUTHY(KORB_SLICE_GET(a, 0));
     /* inherited: every ancestor, included modules too (CRuby), in MRO order */

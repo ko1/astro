@@ -76,14 +76,11 @@ test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc 
   attached_object が TypeError（CRuby は特異クラスが持ち主を保持）。vm->sklass は持ち主を弱く・特異クラスを根として強く持つので、
   特異クラスから持ち主へ辺を張ると特異クラスを持つ物が回収されなくなる。ephemeron の扱いが要る。hand/cruby_test_ruby_fixes_1017.rb
   の 88 行目（`mrt(o).singleton_class`、持ち主が一時オブジェクト）が GC 負荷で違うのはこれ（make test 全体の時機でだけ GC が当たる）。
-- `(0..obj)` / `Range.new(1, "a")` の "bad value for range" の位置が行 0（korb_range_new が `<=>` を line 0 で送り、その後の raise が呼び出し元の行を失う）。
-  CRuby は範囲リテラルなら書いた行、Range.new なら `Range#initialize` の段も出す。
 - Enumerator::Lazy#with_index（ブロック無し）の値: CRuby は [v, i] を 1 つにまとめて渡し、後の lazy 演算のブロックが lambda なら (v, i) に展開する
   （`lazy.with_index.map(&->(v, i) { })`、test_lazy_enumerator の test_with_index）。koruby はまとめたまま渡して lambda が ArgumentError。
   2 値で渡すと rubyspec の lazy/with_index_spec（each { |*a| } が [[v, i]]）が落ちる。
 - `$stdout = obj` の TypeError（test_io の test_set_stdout）: `alias $標準出力 $stdout` 経由の代入でも名前が `$stdout` になる（CRuby は書いた名前）、
   EUC-JP のクラス名をそのままのバイトで UTF-8 の文言に入れる（CRuby は変換する）。
-- `RbConfig::LIMITS` が `require "rbconfig/sizeof"` なしで定義されている（CRuby は NameError）。
 - Lazy#with_index が詰めた [v, i] に印を付けられないので、後の `map(&->(i, j) {})` のようなラムダに展開されない
   （CRuby は印付きの値だけ rb_yield_values で展開する。test_lazy_enumerator の test_with_index）。
   Array のサブクラスで印を付けると to_a の要素の class が変わって見えるので未着手。
@@ -102,8 +99,10 @@ test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc 
 - 継承順に 2 回出るモジュール（C と SC の両方に prepend した M）の 2 回目の Method を #call すると、中の super が 1 回目の位置から辿る
   （`SC.new.method(:m).super_method.super_method.call` が CRuby は [:M, :C]、koruby は [:M, :SC, :M, :C]）。#super_method の連なり自体は
   10/20 に KorbMethod#mro_pos で直した。呼び出しの super 解決に位置を渡す口が要る。
-- `C.singleton_class.class_variable_set(:@@x, v)` が C に置かれる（korb_cvar_scope が特異クラスを持ち主のクラスに読み替える）。
-  CRuby は特異クラス自身に置き、C.class_variables にも C.singleton_class.class_variables にも出ない。
+- 最上位の `class << C` の本体に書いた `@@y = 2` が C に入る（CRuby は cref から特異クラスを飛ばして最上位に着き
+  "class variable access from toplevel"。`class C; class << self; @@y = 2; end; end` なら C）。korb_cvar_scope が特異クラスを
+  持ち主に読み替えるので、字面の外側（特異クラスの本体を開いた場所）を cref に持たせる必要がある。リフレクション
+  （`sc.class_variable_set/get/defined?/class_variables`）は 10/21 に CRuby の cvar_front_klass に合わせた。
 
 ## 未: test/ruby の残り（2026-10-17 に見送ったもの）
 - Time: 年が Bignum（`Time.new(2**64, 1)`）は TypeError。CRuby は 400 年周期で外挿する（test_time_tz 2 件、test_time の past/future/2038）。

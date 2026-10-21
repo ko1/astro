@@ -310,6 +310,7 @@ RESULT korb_hash_merge_val(CTX *c, korb_value *slots, korb_ref href, korb_value 
 
 /* Range (korb_runtime.c) — begin staged (rooted), end by value */
 RESULT korb_range_new(CTX *c, korb_value *slots, korb_ref bref, korb_value end, uint32_t exclude_end);
+RESULT korb_range_new_at(CTX *c, korb_value *slots, korb_ref bref, korb_value end, uint32_t exclude_end, uint32_t line);
 
 /* alias new old (and Module#alias_method) — copy a method under a new name. */
 RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm, uint32_t oldm,
