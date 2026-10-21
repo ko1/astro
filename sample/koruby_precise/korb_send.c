@@ -818,15 +818,17 @@ korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct k
         }
     }
     korb_value *const cur = slots;                   /* materialize the kwargs Hash (as korb_call_kw) */
-    cur[0] = UNWRAP(korb_hash_new(c, cur, kw_argc));
-    korb_ref h = KORB_REF_AT(&cur[0]);
+    cur[0] = caller_self;                            /* parked: the Hash moves it (a protected call's check reads it) */
+    cur[1] = UNWRAP(korb_hash_new(c, cur + 1, kw_argc));
+    korb_ref h = KORB_REF_AT(&cur[1]);
     for (uint32_t p = 0; p < kw_argc; p++) {
-        cur[1] = ID2SYM(kw_syms[p]); cur[2] = base[pos_argc + p];
-        CHECK(korb_hash_set(c, cur + 3, h, KORB_REF_AT(&cur[1]), cur[2]));
+        cur[2] = ID2SYM(kw_syms[p]); cur[3] = base[pos_argc + p];
+        CHECK(korb_hash_set(c, cur + 4, h, KORB_REF_AT(&cur[2]), cur[3]));
     }
     base[pos_argc] = KORB_REF_GET(h);
     ((AroObjectHeader *)(uintptr_t)base[pos_argc])->flags |= KORB_FL_KWARGS;   /* written as keywords */
-    return korb_send_cached(c, base + pos_argc + 1, mid, flink, pos_argc + 1, ic, caller_self, NULL);
+    const korb_value cs = cur[0];                    /* before the callee window, which may reuse the cell */
+    return korb_send_cached(c, base + pos_argc + 1, mid, flink, pos_argc + 1, ic, cs, NULL);
 }
 
 RESULT

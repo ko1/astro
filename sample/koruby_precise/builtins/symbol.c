@@ -602,6 +602,7 @@ static RESULT korb_m_proc_call(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (UNLIKELY(p->ruby2_kw || (r2pi != NULL && r2pi->r2k)) && argc >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, argc - 1)))
         korb_r2k_set(KORB_SLICE_GET(a, argc - 1));
     slots[0] = p->self;                                  /* captured self (rooted) */
+    korb_value *const denv = (korb_value *)(uintptr_t)penv;   /* a closed env moves: korb_block_yield_full parks it across #to_ary */
     for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
     /* If this proc has a `|&b|` param and the call site passed a (real) block,
      * forward it so &b binds to it — via the full path (the hot wrapper is
@@ -609,13 +610,11 @@ static RESULT korb_m_proc_call(CTX *c, korb_value *slots, korb_ref self, korb_sl
     RESULT r;
     if (block != NULL && (block == KORB_BLK_CPROC || block->head.kind == &kind_node_entry) &&   /* a Method#to_proc too */
         korb_entry_blk_param_slot(entry) >= 0)
-        r = korb_block_yield_full(c, slots + 1 + argc, entry, (korb_value *)(uintptr_t)penv,
-                                  &slots[1], argc, &slots[0], block, def_env, cself, is_lam);
+        r = korb_block_yield_full(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0], block, def_env, cself, is_lam);
     else if (is_lam)   /* a lambda enforces arity + never auto-splats a single Array → the full path with is_lam */
-        r = korb_block_yield_full(c, slots + 1 + argc, entry, (korb_value *)(uintptr_t)penv,
-                                  &slots[1], argc, &slots[0], NULL, NULL, NULL, 1);
+        r = korb_block_yield_full(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 1);
     else
-        r = korb_block_yield(c, slots + 1 + argc, entry, (korb_value *)(uintptr_t)penv, &slots[1], argc, &slots[0]);
+        r = korb_block_yield(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0]);
     if (UNLIKELY(refined)) korb_refine_pop(c);
     /* A lambda consumes only a `return` aimed at a frame staged above this call's
      * cursor — its own body, or a block inside it.  One a plain proc the lambda

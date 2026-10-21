@@ -45,6 +45,7 @@ typedef struct KorbIORep {
     struct korb_io_rconv *rconv;     /* ext→int on read: rbuf then holds converted text (CRuby's cbuf); NULL = none */
     uint8_t  popen_duplex;           /* an "r+" IO.popen over a socketpair: the child closing with input unread is EOF, not ECONNRESET */
     uint8_t  wr_shut;                /* popen_duplex: #close_write was called on this IO */
+    uint8_t  xml;                    /* opened with xml: — every write goes through the prelude's escaping converter */
     uint8_t  has_timeout;            /* IO#timeout is set: a park waits at most timeout_s, then IO::TimeoutError */
     uint8_t  timed_out;              /* the last park gave up: a read puts back what it had (CRuby keeps it buffered) */
     uint8_t  keep_fd;                /* autoclose = false: an IO collected unclosed leaves the descriptor open */
@@ -146,6 +147,7 @@ static void korb_io_weak_walk(CTX *c) {
         KorbIORep *const rep = vm->io_reps[i];
         if (rep == NULL || rep->fd < 0 || rep->keep_fd) continue;
         (void)korb_io_flush_rep(rep);                    /* libc only: no allocation inside the GC */
+        if (rep->fd <= 2) continue;                      /* IO.open(1) dropped: stdio stays open (CRuby's finalizer) */
         close(rep->fd);
         rep->fd = -1;
     }
@@ -1224,12 +1226,20 @@ static RESULT korb_io_reinit_check(CTX *c, korb_value *slots, korb_ref self) {
         return korb_raise(c, slots, KORB_E_RUNTIME, 0, "reinitializing %s", korb_coerce_name(c, KORB_REF_GET(self)));
     return RESULT_OK(KORB_NIL);
 }
+/* #initialize built a fresh IO and took over its ivars: the descriptor now belongs to `obj`, or the GC
+ * would close it with the dropped temporary */
+static void korb_io_own_adopted(CTX *c, const korb_value obj) {
+    const korb_value idxv = korb_ivar_get(c, obj, ID2SYM(korb_io_fp_mid(c)));
+    if (FIXNUM_P(idxv) && FIX2LONG(idxv) >= 0) korb_io_own(c->vm, (uint32_t)FIX2LONG(idxv), obj);
+}
 static RESULT korb_m_io_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "IO", 2));   /* IO, not the subclass: that re-enters here */
     const RESULT nr = korb_m_io_s_new_fd(c, slots + 1, KORB_REF_AT(&slots[0]), a, NULL, NULL, NULL);
     if (UNLIKELY(nr.state != KORB_NORMAL)) return nr;
     slots[1] = nr.value;
-    return korb_adopt_ivars(c, slots + 2, self, KORB_REF_AT(&slots[1]));
+    CHECK(korb_adopt_ivars(c, slots + 2, self, KORB_REF_AT(&slots[1])));
+    korb_io_own_adopted(c, KORB_REF_GET(self));
+    return RESULT_OK(KORB_REF_GET(self));
 }
 
 /* File#initialize — `super` from a File subclass's own #initialize.  File.open
@@ -1242,7 +1252,9 @@ static RESULT korb_m_file_initialize(CTX *c, korb_value *slots, korb_ref self, k
     const RESULT fr = korb_m_file_open(c, slots + 1, KORB_REF_AT(&slots[0]), a, NULL, NULL, NULL);
     if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
     slots[1] = fr.value;
-    return korb_adopt_ivars(c, slots + 2, self, KORB_REF_AT(&slots[1]));
+    CHECK(korb_adopt_ivars(c, slots + 2, self, KORB_REF_AT(&slots[1])));
+    korb_io_own_adopted(c, KORB_REF_GET(self));
+    return RESULT_OK(KORB_REF_GET(self));
 }
 
 /* An ASCII-8BIT String on its way into a transcoding stream: CRuby routes every
@@ -1304,7 +1316,7 @@ static RESULT korb_io_apply_newline(CTX *c, korb_value *slots, korb_value v, int
 /* Does a write to this stream convert (newline decorator or external encoding)?
  * print / puts / << / printf then go through #write's converting path. */
 static bool korb_io_wconv(CTX *c, korb_value *slots, korb_ref io, KorbIORep *rep) {
-    return korb_io_write_newline(c, KORB_REF_GET(io), rep) != 0 || korb_io_write_enc(c, slots, io, rep) >= 0;
+    return (rep != NULL && rep->xml) || korb_io_write_newline(c, KORB_REF_GET(io), rep) != 0 || korb_io_write_enc(c, slots, io, rep) >= 0;
 }
 static RESULT korb_m_io_write(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
@@ -1332,7 +1344,11 @@ static RESULT korb_m_io_write(CTX *c, korb_value *slots, korb_ref self, korb_sli
             slots[1] = v;
             v = UNWRAP(korb_io_apply_newline(c, slots + 2, slots[1], nl));
         }
-        if (xcode && KORB_STRING_P(v)) {
+        if (UNLIKELY(rep->xml) && KORB_STRING_P(v)) {   /* xml: escapes (and quotes) the whole stream, transcoding included */
+            slots[2] = KORB_REF_GET(self); slots[3] = v;
+            v = UNWRAP(korb_send(c, slots + 4, korb_intern_lit(c->vm, "__wxml", 6), 0, 1));
+        }
+        else if (xcode && KORB_STRING_P(v)) {
             const uint32_t se = KORB_STR_ENC(v);
             /* CRuby pivots every conversion through UTF-8, and an ASCII-8BIT
              * byte above 0x7F has no meaning there — hence the raise. */
@@ -2862,6 +2878,13 @@ static RESULT korb_m_io_binmode(CTX *c, korb_value *slots, korb_ref self, korb_s
     return RESULT_OK(KORB_REF_GET(self));
 }
 /* IO#__io_set_univ(bool) — the prelude's newline:/universal_newline:/textmode: rule */
+/* IO#__io_set_xml(bool) — the open options had xml: (prelude's __record_ecopts) */
+static RESULT korb_m_io_set_xml(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)slots;
+    KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    if (rep != NULL) rep->xml = KORB_TRUTHY(KORB_SLICE_GET(a, 0)) ? 1 : 0;
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_m_io_set_univ(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots;
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
@@ -3951,7 +3974,7 @@ void korb_init_io(CTX *c, korb_value *slots) {
     IOM("__init_fd", init_fd, -1);
     IOM("ioctl", ioctl, -1);   IOM("fcntl", fcntl, -1);
     IOM("binmode", binmode, 0);      IOM("ungetc", ungetc, 1);
-    IOM("__io_set_univ", set_univ, 1); IOM("__io_wnl_reset", wnl_reset, 0);
+    IOM("__io_set_univ", set_univ, 1); IOM("__io_wnl_reset", wnl_reset, 0); IOM("__io_set_xml", set_xml, 1);
     IOM("ungetbyte", ungetbyte, 1);
     IOM("syswrite", syswrite, 1);    IOM("sysread", sysread, -1);
     IOM("pread", pread, -1);         IOM("pwrite", pwrite, -1);

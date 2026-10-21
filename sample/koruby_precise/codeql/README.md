@@ -105,7 +105,8 @@ NOT in the gate: run against the real koruby DB it did not finish within 9
 minutes — seeding on every korb_value parameter makes the `reach` recursion blow up.
 Closing the gap needs a narrower seed (e.g. only parameters of functions that
 themselves write `slots[]`), not just the query as it stands.  2026-10-21: that
-narrower seed is `parked_param_after_gc.ql` (§8); a parameter never parked is still unseen.  A second instance:
+narrower seed is `parked_param_after_gc.ql` (§8); a parameter never parked is still unseen. 2026-10-21: builtins/file.c
+`korb_dir_make(…, const korb_value arg)` allocated the Dir, then handed `arg` on to read its encoding (SEGV under STRESS=1).  A second instance:
 2026-10-17 `korb_fire_method_added`'s `definee` was live across the performance
 warning, which can run a Ruby `Warning.warn` (STRESS SEGV on `def -(x) = super`
 in Integer under a redefined `Warning.warn`).
@@ -133,6 +134,10 @@ test/                       fixtures
 
 
 ## 6. unsequenced-gc-arg (`unsequenced_gc_arg.ql`)
+
+2026-10-21: korb_value 同士の `c ? a : b` は型が下の `long` になるので、
+`korb_block_unrun_frame(…, fwd ? VAL2PROC(*cs)->env : (korb_value)def_env, cb, korb_raise(…))` が見えていなかった
+（STRESS=3 の hand 一巡で backtrace を辿るところの SEGV として出た）。`valueTyped` で分岐の中まで見る。fixture は bad4。
 
 **一つの引数リストに、GC を起こしうる呼び出しと、GC が動かす korb_value の読みが
 同居していないか。** C は引数の評価順を規定しないので、korb_value の読みが先に

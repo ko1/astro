@@ -25,6 +25,11 @@ void bad2(void) { define(intern("X"), slots[1], prod()); }
  * second one collects. */
 void bad3(void) { sink2(prod(), prod()); }
 
+/* BAD 4: the movable read is a `c ? a : b`, which types as the underlying long (2026-10-21,
+ * korb_block_unrun_frame(…, fwd ? proc->env : def_env, korb_raise(…))). */
+int flag;
+void bad4(void) { define(intern("ENV"), flag ? slots[0] : slots[1], prod()); }
+
 /* GOOD 1: hoisted — the allocation finishes before the slot is read. */
 void good1(void) { slots[2] = prod(); define(intern("NULL"), slots[2], slots[1]); }
 

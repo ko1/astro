@@ -470,6 +470,8 @@ korb_thread_deadlock_fatal(void)
     exit(1);
 }
 static RESULT korb_thread_interrupt(CTX *c, korb_value *slots, struct korb_thread *t, korb_value exc);
+static RESULT korb_m_thread_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a);        /* fwd */
+static RESULT korb_m_thread_backtrace(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd */
 /* CRuby raises `fatal` in the main thread, so its ensure / at_exit run.  An
  * interrupt main has not taken (masked) means nothing can change any more. */
 static void
@@ -480,15 +482,36 @@ korb_thread_deadlock(CTX *c, korb_value *slots)
         || (main->pending_ints != KORB_NIL && VAL2ARY(main->pending_ints)->len > 0)) korb_thread_deadlock_fatal();
     const korb_value cls = korb_const_get(c->vm, korb_intern_lit(c->vm, "fatal", 5));
     slots[0] = KORB_CLASS_P(cls) ? cls : KORB_NIL;
-    char dump[400];   /* CRuby's message carries a thread dump; this is its outline */
     uint32_t n = 0;
     for (const struct korb_thread *t = c->vm->thread_list; t; t = t->next) n += t->state != KORB_TH_DEAD;
-    int len = snprintf(dump, sizeof dump, "%u threads, %u sleeps current:%p main thread:%p\n",
-                       n, n, (const void *)c->vm->cur_thread, (const void *)main);
-    for (const struct korb_thread *t = c->vm->thread_list; t && len > 0 && (size_t)len < sizeof dump; t = t->next)
-        if (t->state != KORB_TH_DEAD)
-            len += snprintf(dump + len, sizeof dump - (size_t)len, "* #<Thread:%p sleep_forever>\n", (const void *)t);
-    const RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "No live threads left. Deadlock?\n%s", dump);
+    /* CRuby's thread dump: each live thread (main first) as #inspect shows it, then where it waits */
+    char *dump = NULL; size_t dsz = 0;
+    FILE *const ms = open_memstream(&dump, &dsz);
+    if (ms == NULL) korb_thread_deadlock_fatal();
+    fprintf(ms, "%u threads, %u sleeps current:%p main thread:%p\n", n, n, (const void *)c->vm->cur_thread, (const void *)main);
+    for (int pass = 0; pass < 2; pass++)
+        for (const struct korb_thread *t = c->vm->thread_list; t; t = t->next) {
+            if (t->state == KORB_TH_DEAD || (pass == 0) != (t == main) || !KORB_THREAD_P(t->thval)) continue;
+            slots[1] = t->thval;
+            const RESULT ir = korb_m_thread_to_s(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_SLICE_MAKE(NULL, 0));
+            if (ir.state == KORB_NORMAL && KORB_STRING_P(ir.value))
+                fprintf(ms, "* %.*s\n", (int)VAL2STR(ir.value)->len, korb_str_ptr(VAL2STR(ir.value)));
+            RESULT br;
+            if (t == c->vm->cur_thread && c->cfunc_link != 0) {   /* the one that found the deadlock: its live frames */
+                const uint32_t d = korb_frames_snapshot_at(c, c->slots, c->slots_limit, korb_flink_ptr(c->cfunc_link), 0, NULL);
+                br = d > 0 ? korb_caller_ary(c, slots + 2, d, 0, d) : RESULT_OK(KORB_NIL);
+            }
+            else br = korb_m_thread_backtrace(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_SLICE_MAKE(NULL, 0));
+            if (br.state != KORB_NORMAL || !KORB_ARRAY_P(br.value)) continue;
+            slots[2] = br.value;
+            for (uint32_t i = 0; i < VAL2ARY(slots[2])->len; i++) {
+                const korb_value fl = korb_ary_ptr(VAL2ARY(slots[2]))[i];
+                if (KORB_STRING_P(fl)) fprintf(ms, "   %.*s\n", (int)VAL2STR(fl)->len, korb_str_ptr(VAL2STR(fl)));
+            }
+        }
+    fclose(ms);
+    const RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "No live threads left. Deadlock?\n%s", dump ? dump : "");
+    free(dump);
     if (!KORB_CLASS_P(slots[0]) || !KORB_EXC_P(r.value)) korb_thread_deadlock_fatal();
     ARO_STORE(c, VAL2EXC(r.value), (korb_value *)(uintptr_t)&VAL2EXC(r.value)->exc_class, slots[0]);
     if (korb_thread_interrupt(c, slots, main, r.value).state != KORB_NORMAL) korb_thread_deadlock_fatal();

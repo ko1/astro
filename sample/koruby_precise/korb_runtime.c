@@ -12106,7 +12106,8 @@ static int korb_fb_done(struct korb_fmtbuf *const b) { b->p[b->len] = '\0'; retu
 /* "FILE:LINE:in 'LABEL'" */
 static int korb_fmt_loc(char *const buf, const size_t bufsz, const char *const file, const int32_t line, const char *const label) {
     struct korb_fmtbuf b = { buf, bufsz, 0 };
-    korb_fb_str(&b, file); korb_fb_str(&b, ":"); korb_fb_int(&b, line);
+    korb_fb_str(&b, file);
+    if (line != 0) { korb_fb_str(&b, ":"); korb_fb_int(&b, line); }   /* no line: "file:in 'label'" (CRuby's location_format) */
     korb_fb_str(&b, ":in '"); korb_fb_str(&b, label); korb_fb_str(&b, "'");
     return korb_fb_done(&b);
 }
@@ -12290,6 +12291,11 @@ korb_bt_push(struct korb_vm *const vm, const char *const file, const uint32_t li
     if (korb_bt_internal_frame_p(file, name)) return;
     /* a prelude frame shows at its caller's position, like a C frame (CRuby's <internal:>) */
     const bool prelude = file != NULL && strcmp(file, KORB_PRELUDE_FILE) == 0;
+    if (prelude && vm->bt_cnt > 0 && vm->bt[vm->bt_cnt - 1].file == NULL && name != NULL && vm->bt[vm->bt_cnt - 1].name != NULL &&
+        strcmp(vm->bt[vm->bt_cnt - 1].name, name) == 0) {   /* Enumerator#next over its C __c_next: one frame (CRuby's is C) */
+        for (uint32_t i = vm->bt_cnt; i > 0 && vm->bt[i - 1].file == NULL; ) vm->bt[--i].borrow_line = 1;   /* they sat at a prelude line */
+        return;
+    }
     vm->bt[vm->bt_cnt].line = line;
     vm->bt[vm->bt_cnt].name = name;
     vm->bt[vm->bt_cnt].file = prelude ? NULL : file;
@@ -12510,10 +12516,10 @@ korb_frames_snapshot_at(CTX *c, const korb_value *const lo, const korb_value *co
     /* A prelude frame stands in for a CRuby core method written in Ruby, whose
      * <internal:...> frame CRuby likewise shows at its caller's position. */
     for (uint32_t i = n; i-- > 0; )
-        if ((vm->fscratch[i].kind == KORB_FID_CFUNC ||
-             (vm->fscratch[i].file != NULL && strcmp(vm->fscratch[i].file, KORB_PRELUDE_FILE) == 0)) && i + 1 < n) {
-            vm->fscratch[i].file = vm->fscratch[i + 1].file;
-            vm->fscratch[i].line = vm->fscratch[i + 1].line;
+        if (vm->fscratch[i].kind == KORB_FID_CFUNC ||
+            (vm->fscratch[i].file != NULL && strcmp(vm->fscratch[i].file, KORB_PRELUDE_FILE) == 0)) {
+            if (i + 1 < n) { vm->fscratch[i].file = vm->fscratch[i + 1].file; vm->fscratch[i].line = vm->fscratch[i + 1].line; }
+            else if (vm->fscratch[i].file != NULL) { vm->fscratch[i].file = NULL; vm->fscratch[i].line = 0; }   /* a fiber's bottom: nothing to borrow */
         }
     /* An eval frame with no borrowed label wears its caller's (past the C frame
      * of `eval` itself), which is the scope CRuby compiled the string into. */
@@ -12923,6 +12929,12 @@ korb_bt_entry_fmt(const struct korb_vm *vm, uint32_t i, const char *const below,
 {
     const struct korb_bt_entry *const e = &vm->bt[i];
     const char *const file = e->file ? e->file : below;
+    if (UNLIKELY(e->file == NULL && e->borrow_line && below_line == 0 && below == NULL)) {   /* nothing below (a fiber's bottom): no line, as a C frame */
+        struct korb_fmtbuf b = { buf, bufsz, 0 };
+        korb_fb_str(&b, korb_bt_cur_file(vm)); korb_fb_str(&b, ":in '"); korb_fb_str(&b, e->name); korb_fb_str(&b, "'");
+        const int nl = korb_fb_done(&b);
+        return nl < 0 ? 0 : nl < (int)bufsz ? nl : (int)bufsz - 1;
+    }
     const uint32_t line = (e->file == NULL && e->borrow_line && below_line != 0) ? below_line : e->line;
     int len = korb_fmt_loc(buf, bufsz, file ? file : korb_bt_cur_file(vm), (int32_t)line, e->name);
     if (len < 0) len = 0;
@@ -12979,7 +12991,8 @@ korb_capture_backtrace_core(CTX *c, korb_value *slots, const korb_value *fbase, 
         /* nothing live (an uncaught raise, captured after the unwind): the outermost
          * position is the script's own, which a core (prelude) frame reports as CRuby
          * reports a C method's — not the prelude's line */
-        const int len = d == 0 ? korb_bt_entry_fmt(vm, i, korb_bt_cur_file(vm), VAL2EXC(slots[0])->line, buf, sizeof buf)
+        const int len = d == 0 ? (main_closer ? korb_bt_entry_fmt(vm, i, korb_bt_cur_file(vm), VAL2EXC(slots[0])->line, buf, sizeof buf)
+                                              : korb_bt_entry_fmt(vm, i, NULL, 0, buf, sizeof buf))   /* a fiber's / thread's bottom: no caller */
                                : korb_frames_at(c, nb, d, i, buf, sizeof buf);
         slots[2] = UNWRAP(korb_str_new(c, slots + 2, buf, (uint32_t)len));
         UNWRAP(korb_ary_push_val(c, slots, KORB_REF_AT(&slots[1]), slots[2]));
@@ -14729,16 +14742,24 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
         const bool in_frame = !auto_splat && (korb_entry_destructure_n(block) > 0 || korb_entry_destructure_spec(block) != NULL);
         if ((auto_splat || in_frame) && KORB_OBJECT_P(argv[0])) {
             const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
-            korb_value recv = argv[0];                        /* parked in slots[0] by the probe below */
-            if (korb_check_funcall_respond_to(c, slots, &recv, to_ary)) {
-                slots[0] = recv;                         /* re-park: the probe may have moved it */
-                RESULT ar = korb_send_impl(c, slots + 1, to_ary, 0, 0, NULL, NULL, NULL);
+            /* a closed env (a heap KorbEnv) moves while #to_ary runs: park def_env below the probe, take it back */
+            const bool park = !fwd && def_env != NULL;
+            korb_value *const ps = park ? slots + 1 : slots;
+            if (park) slots[0] = (korb_value)(uintptr_t)def_env;
+            korb_value recv = argv[0];                        /* parked in ps[0] by the probe below */
+            const bool resp = korb_check_funcall_respond_to(c, ps, &recv, to_ary);
+            if (park) def_env = (korb_value *)(uintptr_t)slots[0];
+            if (resp) {
+                ps[0] = recv;                            /* re-park: the probe may have moved it */
+                RESULT ar = korb_send_impl(c, ps + 1, to_ary, 0, 0, NULL, NULL, NULL);
+                if (park) def_env = (korb_value *)(uintptr_t)slots[0];
                 if (UNLIKELY(ar.state != KORB_NORMAL))
                     return in_frame ? korb_block_unrun_frame(c, block, bf, fwd ? VAL2PROC(*captured_self)->env : (korb_value)(uintptr_t)def_env, cb, ar) : ar;
                 if (ar.value != KORB_NIL) {
                     if (UNLIKELY(!KORB_ARRAY_P(ar.value))) {
-                        const RESULT tr = korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)",
-                                                     korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, ar.value));
+                        const RESULT tr = korb_raise(c, ps + 1, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)",
+                                                     korb_coerce_name(c, ps[0]), korb_coerce_name(c, ps[0]), korb_coerce_name(c, ar.value));
+                        if (park) def_env = (korb_value *)(uintptr_t)slots[0];
                         return in_frame ? korb_block_unrun_frame(c, block, bf, fwd ? VAL2PROC(*captured_self)->env : (korb_value)(uintptr_t)def_env, cb, tr) : tr;
                     }
                     splat_conv = ar.value;
@@ -14929,15 +14950,17 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
         /* errors before any default runs, missing over unknown (as for methods) */
         /* CRuby raises these in the block's own frame, at the line it starts */
         for (uint32_t j = 0; j < kw->count; j++)
-            if (!(j < 64 && (present & (1ull << j))) && !kw->entries[j].deflt)
-                return korb_block_unrun_frame(c, block, bf, fwd ? VAL2PROC(*captured_self)->env : (korb_value)(uintptr_t)def_env, cb,
-                                              korb_raise_missing_kw(c, bf + 1 + blocals, NULL, 0, 0, kw, present));
+            if (!(j < 64 && (present & (1ull << j))) && !kw->entries[j].deflt) {
+                const RESULT kr = korb_raise_missing_kw(c, bf + 1 + blocals, NULL, 0, 0, kw, present);
+                return korb_block_unrun_frame(c, block, bf, bf[-1], cb, kr);   /* the header's EP: the GC kept it current */
+            }
         if (kw->kwrest_slot == -1 && kwhash != KORB_NIL) {
             char ukb[512];
             const uint32_t ukn = korb_unknown_kw_list(c, VAL2HASH(kwhash), kw, ukb, sizeof ukb);
-            if (UNLIKELY(ukn != 0))
-                return korb_block_unrun_frame(c, block, bf, fwd ? VAL2PROC(*captured_self)->env : (korb_value)(uintptr_t)def_env, cb,
-                                              korb_raise(c, bf + 1 + blocals, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", ukn > 1 ? "s" : "", ukb));
+            if (UNLIKELY(ukn != 0)) {
+                const RESULT kr = korb_raise(c, bf + 1 + blocals, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", ukn > 1 ? "s" : "", ukb);
+                return korb_block_unrun_frame(c, block, bf, bf[-1], cb, kr);   /* the header's EP: the GC kept it current */
+            }
         }
         for (uint32_t j = 0; j < kw->count; j++) {      /* pass 2: defaults */
             if (j < 64 && (present & (1ull << j))) continue;
@@ -18046,6 +18069,7 @@ korb_fprint_inspect_d(CTX *c, korb_value *slots, FILE *fp, korb_value v, int dep
         (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_KLASS)) {
         slots[0] = v;                                  /* it may return false before rooting v itself */
         if (korb_fprint_user_inspect(c, slots, fp, v)) return;
+        if (c->inspect_exc != KORB_NIL) return;        /* its #inspect raised: the caller raises it, no second try */
         v = slots[0];
     }
     if (AROH_IS_GC_OBJECT(v)) {
@@ -18177,12 +18201,13 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
          * and then build nested names with Array#join) */
         if (slots != NULL) {
             const uint32_t mid_ts = korb_intern_lit(c->vm, "to_s", 4);
+            slots[0] = v;                              /* the lookup allocates (the singleton, the method table): v moves */
             const korb_value sing = korb_dispatch_class(c, v);
             korb_value def = KORB_NIL;
             const struct korb_method *const m =
                 KORB_CLASS_P(sing) ? korb_class_find_method(sing, mid_ts, &def) : NULL;
+            v = slots[0];
             if (m != NULL && m->kind != KORB_METHOD_CFUNC) {   /* a CFUNC to_s is Module#to_s → the printer below */
-                slots[0] = v;
                 const RESULT tsr = korb_send(c, slots + 1, mid_ts, 0, 0);
                 if (tsr.state == KORB_NORMAL && KORB_STRING_P(tsr.value)) {
                     const KorbString *const ts = VAL2STR(tsr.value);
@@ -18563,8 +18588,13 @@ korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         /* Module#inspect is its OWN method in CRuby: a class that overrides only
          * #to_s still inspects as `#<Class:0x…>`, so this must not fall through
          * to the to_s printer (which does honour the override). */
-        if (korb_fprint_user_inspect(c, slots, fp, v)) return;   /* `def self.inspect` */
-        korb_fprint_class_tostr(c, fp, v);
+        if (slots != NULL) {
+            slots[0] = v;                              /* it may return false before rooting v itself */
+            if (korb_fprint_user_inspect(c, slots, fp, v)) return;   /* `def self.inspect` */
+            korb_fprint_class_tostr(c, fp, slots[0]);  /* the #inspect ran Ruby: re-read */
+        } else {
+            korb_fprint_class_tostr(c, fp, v);
+        }
         return;
     }
     korb_fprint_to_s_s(c, slots, fp, v);
@@ -22639,6 +22669,29 @@ korb_bi_byte_find(CTX *c, korb_value *slots, korb_slice args)
     return RESULT_OK(at < 0 ? KORB_NIL : LONG2FIX(off + at));
 }
 
+/* __objspace_type_counts — live heap objects by header type tag (index = KORB_OBJ_*; 31 = modules, 30 = a C
+ * extension's T_DATA, both taken out of their tag's count): ObjectSpace.count_objects */
+static void
+korb_objspace_count_visit(void *arg, void *payload)
+{
+    uint64_t *const n = (uint64_t *)arg;
+    const AroObjectHeader *const h = (const AroObjectHeader *)payload;
+    const uint32_t t = h->flags & KORB_OBJ_TYPE_MASK;
+    if (t == KORB_OBJ_CLASS && VAL2CLASS((korb_value)(uintptr_t)payload)->is_module) n[31]++;
+    else if (t == KORB_OBJ_OBJECT && (h->flags & KORB_FL_CDATA)) n[30]++;
+    else n[t]++;
+}
+static RESULT
+korb_bi_objspace_type_counts(CTX *c, korb_value *slots, korb_slice args)
+{
+    (void)args;
+    uint64_t n[32] = { 0 };
+    if (!aro_gc_each_object(c, korb_objspace_count_visit, n)) return RESULT_OK(KORB_NIL);
+    slots[0] = UNWRAP(korb_ary_new(c, slots, 32));
+    for (uint32_t i = 0; i < 32; i++) CHECK(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&slots[0]), LONG2FIX((korb_sword_t)n[i])));
+    return RESULT_OK(slots[0]);
+}
+
 /* __heap_objects__(mod) — Array of every heap object that `is_a? mod`
  * (mod = nil → all of them).  Backs ObjectSpace.each_object.  Like CRuby's
  * heap walk this can also surface garbage that has not been collected yet. */
@@ -22929,6 +22982,11 @@ korb_exc_build(CTX *c, korb_value *slots, korb_slice args)
             r = korb_raise(c, slots + 1, (unsigned)et, 0, "%s", cname);
             if (n >= 2 && KORB_SLICE_GET(args, 1) != KORB_NIL && KORB_EXC_P(r.value))   /* non-String message → store the object; #message #to_s's it */
                 ARO_STORE(c, VAL2EXC(r.value), &VAL2EXC(r.value)->msg, KORB_SLICE_GET(args, 1));
+            else if (KORB_EXC_P(r.value)) {          /* a non-ASCII name: no message, so #to_s gives the name in its own encoding (CRuby's nil mesg) */
+                bool ascii = true;
+                for (const char *q = cname; *q; q++) if ((unsigned char)*q >= 0x80) { ascii = false; break; }
+                if (!ascii) ARO_STORE(c, VAL2EXC(r.value), &VAL2EXC(r.value)->msg, KORB_NIL);
+            }
         }
         slots[1] = r.value;                          /* root the exception */
         if (VAL2CLASS(slots[0])->exc_etype < 0)      /* user subclass → tag the instance with it */
@@ -23929,6 +23987,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__json_parse", korb_bi_json_parse, 3);   /* lib/json/ext/parser.rb fast path */
     korb_builtin_define(c, "__json_generate", korb_bi_json_generate, 9);   /* lib/json/ext/generator.rb fast path */
     korb_builtin_define(c, "__heap_objects__", korb_bi_heap_objects, -1);
+    korb_builtin_define(c, "__objspace_type_counts", korb_bi_objspace_type_counts, 0);   /* prelude/system.rb: count_objects */
     korb_builtin_define(c, "__objspace_reachable", korb_bi_objspace_reachable, 1);   /* lib/objspace.rb */
     korb_builtin_define(c, "__objspace_slot_size", korb_bi_objspace_slot_size, 1);   /* lib/objspace.rb */
     korb_builtin_define(c, "__objspace_memsize", korb_bi_objspace_memsize, 1);       /* lib/objspace.rb */

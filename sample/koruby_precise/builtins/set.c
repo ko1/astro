@@ -3740,7 +3740,9 @@ static RESULT korb_m_exc_message(CTX *c, korb_value *slots, korb_ref self, korb_
      * name so a namespaced exception reads "Mod::Err", not "Err". */
     if (e->exc_class != KORB_NIL && KORB_CLASS_P(e->exc_class)) {
         char qn[256]; korb_class_qname_into(c, e->exc_class, qn, sizeof qn);
-        if (qn[0] == '\0') {                             /* anonymous class → its #to_s ("#<Class:0x...>") */
+        bool ascii = true;
+        for (const char *q = qn; *q; q++) if ((unsigned char)*q >= 0x80) { ascii = false; break; }
+        if (qn[0] == '\0' || !ascii) {                  /* anonymous → its #to_s ("#<Class:0x...>"); non-ASCII keeps the name's encoding */
             slots[0] = e->exc_class;
             return korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);
         }

@@ -39,9 +39,17 @@ predicate containsGc(Expr e) {
 /** A korb_value the collector can relocate: constants (KORB_NIL, LONG2FIX of a
  *  literal) are immediates and never move, so they are not interesting. */
 predicate movableValueRead(Expr e) {
-  e.getType().getName() = "korb_value" and
+  valueTyped(e) and
   not e.isConstant() and
   not containsGc(e)
+}
+
+/** korb_value-typed — a `c ? a : b` of two korb_values types as the underlying `long` (2026-10-21:
+ *  `fwd ? VAL2PROC(*cs)->env : (korb_value)def_env` beside a korb_raise in korb_block_unrun_frame's args). */
+predicate valueTyped(Expr e) {
+  e.getType().getName() = "korb_value"
+  or
+  valueTyped(e.(ConditionalExpr).getThen()) or valueTyped(e.(ConditionalExpr).getElse())
 }
 
 from Call fc, Expr gcArg, Expr other

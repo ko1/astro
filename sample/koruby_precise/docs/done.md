@@ -5,6 +5,59 @@
 
 ## 2026-10-21 に入れたもの
 
+### 間隔の短い GC 負荷（STRESS=3）で hand テストを一通り: 見つかった取りこぼし
+
+trials/2026-10-20-koruby-status-reeval/src/stress_hand.sh（1,420 本、logs/stress3-11）。gate の STRESS=64 では隠れていたもの:
+
+- 配列の中のクラスの #inspect が raise したとき、korb_fprint_inspect_d と inspect_s の 2 か所で 2 回呼び、2 回目の後で古い
+  ポインタのクラスを印字していた（SEGV）。例外を預けたら 2 度目は呼ばない（CRuby も 1 回）、呼んだ後は slots から読み直す。
+  素のクラスの inspect で slots[0] を根付ける前に読んでいたのを同時に直した（`p ArgumentError` が `#<Class:0x…>` に化けた中間の誤り）。
+- ブロックのキーワード引数の誤り（missing / unknown keyword）: korb_raise と env の読み出しが 1 つの引数並びにあり順序が
+  不定（unsequenced）。raise を先に済ませ、env は書き込み済みのフレームの EP（GC が直す）から。codeql の
+  unsequenced_gc_arg.ql は `c ? a : b` の型が long になるので見えていなかった: 分岐の中まで見るようにした（修正前の木で 2 件 = この 2 か所）。
+- 閉じた env の Proc / define_method の本体に #to_ary を持つ Object を渡すと、変換の間の GC で env が動き、フレームが古い env を
+  指したまま走る（**GC 負荷なしでも** 捕獲した変数が別の値になる: `proc { |a, b| [a, b, x] }.call(o)` の x が o）。
+  korb_block_yield_full は #to_ary の前に def_env を根付いた cell に置き、後で取り戻す。
+- `recv.m(k: v)` の kwargs Hash を作る間に caller_self（protected の判定に使う）が古くなる（korb_send_kw、SEGV）。slots に置く。
+- `IO.open(1)` を捨てると GC が fd 1 を閉じ、$stdout が書けなくなる（**GC 負荷なしでも** GC.start で起きる）。fd 0〜2 は閉じない。
+- IO / File のサブクラスの #initialize: C 側が作った一時の IO が fd の持ち主のまま捨てられ、GC がその fd を閉じる
+  （SubPipeIO.pipe の読み口が closed stream）。#initialize の後に持ち主を self へ移す（korb_io_own_adopted）。
+- hand: proc_env_to_ary_gc_1021、io_gc_owner_1021（どちらも修正前は GC 負荷なしで CRuby と違う）。
+- gate（make test STRESS=1、g1021m）で: `File.read(path, encoding: Encoding::X)` の options Hash を C ローカルのまま
+  3 つの鍵（encoding / external_encoding / internal_encoding）を回し、#to_s の後に古い Hash を引いていた（io_read_conv_1019 が SEGV）。
+  korb_open_args_hash は Hash を slots[0] に置く。同じ回の codeql（parked-param 21 > 20）: 素のクラスの inspect で、
+  根付けた v を読み直す代入を分岐の外に置いていた形を if / else に分けた（中身は同じ）。
+
+### backtrace: 行の無い位置、fiber の底、Enumerator#next の 2 段
+
+- 位置の行が 0 なら「file:in 'label'」（CRuby の location_format）。`eval(s, nil, "f", 0)` の `f:0:in` が `f:in` に。
+- fiber / thread の底にある C・prelude の段は、下に借りる位置が無いので行を付けない（外部イテレータの例外の
+  `-:830:in 'Enumerator#each'` が `-:in 'Enumerator#each'`。test_backtrace の test_caller_to_enum）。境で固めるとき
+  （korb_capture_backtrace_thread）と、生きているフレームを歩くとき（korb_frames_snapshot_at の後処理）の両方。
+- prelude の Enumerator#next が C の __c_next を呼ぶので同じ名前の段が 2 つ並んでいた。C の段の直上の同名の prelude の段は
+  積まない（C の段は呼び手の位置を借りる）。hand: bt_fiber_bottom_1021。
+
+### 非 ASCII の名前の例外クラスの既定のメッセージ
+
+- `raise Klass`（メッセージ無し）と Exception#to_s の既定値（クラス名）が、名前が非 ASCII のとき C の文字列から作った UTF-8 だった。
+  名前のエンコーディング（EUC-JP など）のまま返す（raise は mesg を nil にして #to_s に任せる、CRuby と同じ。ASCII の名前は従来どおり）。
+  $DEBUG の「Exception '…' at …」で名前（EUC-JP）とメッセージ（UTF-8）を繋げず CompatibilityError になっていた。
+  test_exception の test_errinfo_encoding_in_debug。hand: exc_name_enc_debug_1021。
+
+### IO の xml: :attr / :text
+
+- `open(path, "w…", xml: :attr)` の書き出しを、ストリーム全体で 1 つの変換器（xml の decorator つき）に通す。:attr は最初の
+  書き込みで開きの引用符、#close で閉じの引用符（__wfinish）。外部エンコーディングが無い・同じなら "" → "" の decorator だけ、
+  ISO-2022-JP のような状態つきの先は、stateless の双子へ decorator つきで変換してから本体へ（CRuby の writeconv_asciicompat）。
+  KorbIORep#xml があれば print / puts も変換つきの #write の道を通る。test_io_m17n の test_w_xml_attr。hand: io_xml_write_1021。
+
+### デッドロックの fatal にスレッドごとの位置
+
+- 「No live threads left. Deadlock?」の本文に、生きているスレッドを main から順に #inspect の形（作った位置つき）で書き、
+  その下に待っている場所の backtrace を 3 字下げで並べる（CRuby の thread dump の形）。切り替えで退避したスレッドは保存した
+  フレームの連なりから、デッドロックを見つけたスレッド自身は今のフレームから。test_thread の test_deadlock_backtrace。
+  hand: deadlock_dump_1021。
+
 ### Kernel#Array の respond_to_missing?、`def self.[]` の super、BasicObject#!= の refinement
 
 - Kernel#Array: メソッドが無くても利用者の #respond_to_missing?(:to_ary, true) が真なら送る（method_missing が答える）。
@@ -13,7 +66,7 @@
 - BasicObject#!= の中の == は呼び手の refinement を見ない（C のメソッドなので CRuby も外）。refine した != 自身は効く。
 - hand: super_aref_rtm_neq_1021。いずれも 10/04〜05 の todo。
 
-### C ローカルの korb_value 配列を GC は見ない（Psych の SEGV、ブロックの分割代入）
+### C ローカルの korb_value 配列を GC は見ない（Psych の SEGV、ブロックの分割代入）、Dir.open の失敗の SEGV
 
 - Psych の文法エラー: yaml_bridge.c が [:error, problem, context, …] を C ローカルの `e[6]` に作って korb_yaml_ev に渡し、
   そこがイベント配列を確保してから e[1] / e[2] を読んでいた。GC の後の古い String で Psych::SyntaxError#initialize の
@@ -26,6 +79,10 @@
 - codeql/local_value_array.ql: C ローカルの korb_value 配列を may-GC な関数に渡す呼び出し。修正前の木で 37 行
   （yaml_bridge.c を含む）。残りは即値だけの配列（Symbol / Fixnum）と korb_fprint_* の系統で、ラチェットにした。
 - hand: block_destr_rest_gc_1021（STRESS の gate で効く）。psych_stream_classpath が STRESS で落ちていたのが前者。
+- Dir.open / Dir.new の失敗: 経路の文字列（引数の korb_value）を korb_dir_make → korb_dir_fill → korb_dir_open_err と値で渡し、
+  Dir の確保（korb_obj_new）の後に KORB_STR_ENC を読んでいた。STRESS の gate で dir_glob_enc_1019 が 2 回 WHOLE_CRASH
+  （BARUBY_GC_STRESS=1 / 2 で毎回再現）。引数のエンコーディング（uint32）を呼び手が確保の前に取って渡す。引数で入ってきた値は
+  codeql の既知の穴（README「parameter」）で、parked_param も「slots に置いた引数」しか見ない。
 
 ### #hash の再帰は一番外まで戻る（rb_exec_recursive_outer）
 
@@ -69,8 +126,11 @@
 
 - RubyVM.stat（nil / Hash / Symbol、未知の鍵は ArgumentError、それ以外は TypeError）。鍵は CRuby と同じ 5 つで、
   koruby には定数キャッシュも shape も無いので値は全部 0（数えていない、の意味）。
-- ObjectSpace.count_objects: Hash 以外は TypeError、渡した Hash の鍵を 0 にして返す（種類ごとの数は持たないので足さない）。
-- test_rubyvm、test_objectspace の test_count_objects。hand: rubyvm_stat_1021。
+- ObjectSpace.count_objects: Hash 以外は TypeError。ヒープを歩いて（`__objspace_type_counts`、aro_gc_each_object）見出しの型ごとに数え、
+  CRuby の型名（T_STRING / T_ARRAY / T_DATA = Proc・Method・Fiber… / T_IMEMO = Array・Hash の中身や String のバイト列、閉包の env）で返す。
+  copy GC なので FREE は 0。渡した Hash の既存の鍵は 0 にしてから入れる。
+- test_rubyvm、test_objectspace の test_count_objects、test_optimization の test_block_parameter_should_not_create_objects
+  （`def foo(&b)` に `{}` を渡しても Proc は作られない）。hand: rubyvm_stat_1021。
 
 ### astrogre: 文法エラーの手前で作った節の解放
 

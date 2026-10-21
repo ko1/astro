@@ -76,17 +76,17 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 プールを弱参照にしてからキーを入れる。
 
 ## 未: 2026-10-20 に見つけた小さな差（まとめ）
-- STRESS の gate（g1021k）で一度だけ: dir_glob_enc_1019 が WHOLE_CRASH、builtin_subclass_hash_eql_caseeq が 7 行違い。
-  同じ binary の STRESS 全体 4 回・単独 20 回・パス長を変えた 18 回では再現しない（10/21）。Psych の C 配列の件
-  （上の done）と同じ種類の取りこぼしがまだあるかもしれない。また出たら gdb で止める。
+- `def m(&b) = b.call`（`b[]` / `b.yield` / `b === x` も）が呼ぶたびに Proc を作る。CRuby は &b が受け手にしか
+  使われないとき getblockparamproxy で Proc を作らない（test_optimization の test_block_param_proxy_should_not_create_objects:
+  1000 回で 4000 個）。parse 時に &b の使われ方を見て yield 相当にする。性能の話なので sp4 で測ってから（10/21）。
+- STRESS の gate（g1021k）で一度だけ: builtin_subclass_hash_eql_caseeq が 7 行違い（同じ binary の STRESS 全体 4 回・単独 20 回・
+  パス長を変えた 18 回では再現しない、10/21）。dir_glob_enc_1019 の WHOLE_CRASH は BARUBY_GC_STRESS=1 で毎回再現し、直した（done）。
+  間隔の短い STRESS（=1〜8）を hand テストに一通り当てると、64 では隠れる取りこぼしが出る。
 - korb_fprint_* の系統（inspect / to_s を FILE に書く）は slots を持たず、#inspect を呼んだ後に C ローカルの値や
   VAL2* のポインタを使い続ける（arithseq の kv など）。codeql の objptr / local_value_array のラチェットに入っている分。
 - `obj.send(:foo)` / `__send__` で外れた NoMethodError の private_call? が偽（CRuby は真、send は FCALL）。send の再送は
   caller_self を持たない（KORB_UNDEF = 可視性を見ない）ので public_send と区別できない。印を CTX に置くと、見つかったメソッドの
   中の同名の外れに残る。再送に「send 経由」を渡す口が要る（10/21）。
-- 外部イテレータ（Enumerator#next の fiber）の底の C の段に prelude の行番号が付く: `-:830:in 'Enumerator#each'`
-  （CRuby は行なしの `-:in 'Enumerator#each'`）。prelude の中から呼んだ C の段は、下の本当の段の行を借り、借り先が無ければ
-  行を省く必要がある（test_backtrace の test_caller_to_enum）。
 - C 拡張の C のブロック（rb_block_call / rb_proc_new の ifunc）は Ruby 側で `|*a, &b|` に受けるので、keyword 引数が
   位置引数の Hash になる（rb_yield_block の kw_splat が運べない）。test_keyword の test_rb_yield_block_kwsplat。
 - 1 引数の #respond_to? への非推奨の警告（10/21）: 1 行目に呼んだ位置が付かない（c->carry_base が無い経路）。暗黙の変換
@@ -112,7 +112,9 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 - Proc#refined のメモ化・警告まわり（test_proc の test_refined_memo_* / chain_warning / first_call_error_in_fiber ほか 6 件）。
 - caller_locations の C メソッドの段: CRuby の Enumerable#group_by は #each を経るので "each" の段があるが、
   koruby の Array#group_by は C で直接回すので無い（test_backtrace の cfunc_iseq_no_pc 2 件）。
-- IO の m17n: binmode の CRLF・段落モードの幅広文字・xml: :attr の書き出し（test_io_m17n 9 件）。
+- IO の m17n（test_io_m17n 8 件、xml: の書き出しは 10/21 に直した）: binmode の CRLF（読み先の変換は rbuf を埋めるときに
+  済ませるので、途中の #binmode で生のバイトに戻せない）、段落モードの幅広文字、`rt:utf-16be:iso-2022-jp` だけ \r\n が 2 つの改行に
+  なる（euc-jp / utf-8 の内部なら正しい。状態つきの先の変換の区切りと nl_skip の関係、未調査）。
 - Thread.handle_interrupt の :on_blocking と、IO への書き出しを配送点にすること（test_thread 2 件）。
 - Enumerator::Lazy#inspect: C の演算の連なり（map / select / take(n) / grep …）は 10/21 に CRuby の入れ子の形にした。残り:
   `"foo".each_char.lazy` が `#<Enumerator::Lazy: ["f", "o", "o"]>`（korb_lazy_new が受け手を写した配列だけを持つ）、

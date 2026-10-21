@@ -1162,6 +1162,7 @@ static RESULT korb_open_enc_name(CTX *c, korb_value *slots, korb_value v, char *
 /* mode / encoding out of one options Hash (also used for an open_args element) */
 static void korb_open_bom_warn(CTX *c, korb_value *slots, const char *ename);   /* fwd */
 static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struct korb_open_args *o) {
+    slots[0] = h;                                      /* park: an encoding's #to_s and the BOM warning may GC */
     const KorbHash *const hh = VAL2HASH(h);
     bool mode_has_enc = false;
     {   /* newline: wins over the *_newline: flags; nil means not given (CRuby) */
@@ -1197,18 +1198,18 @@ static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struc
     static const struct { const char *nm; uint32_t len; } ek[] = {
         { "encoding", 8 }, { "external_encoding", 17 }, { "internal_encoding", 17 } };
     for (size_t i = 0; i < 3; i++) {
-        ix = korb_hash_find(VAL2HASH(h), ID2SYM(korb_intern(c->vm, ek[i].nm, ek[i].len)));
+        ix = korb_hash_find(VAL2HASH(slots[0]), ID2SYM(korb_intern(c->vm, ek[i].nm, ek[i].len)));
         if (ix < 0) continue;
         if (mode_has_enc)                              /* "w:UTF-16BE" plus encoding: (CRuby) */
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "encoding specified twice");
         char nm[64];
-        CHECK(korb_open_enc_name(c, slots, korb_hash_pairs(VAL2HASH(h))[2 * ix + 1], nm, sizeof nm));
+        CHECK(korb_open_enc_name(c, slots + 1, korb_hash_pairs(VAL2HASH(slots[0]))[2 * ix + 1], nm, sizeof nm));
         if (!nm[0]) continue;
         if (i == 2) { o->enc2 = (int)korb_enc_index_for_name(c->vm, nm); continue; }   /* internal_encoding: */
         /* `encoding: "EUC-JP:UTF-8"` names BOTH sides — the read is tagged with
          * the first and transcoded into the second (CRuby rb_io_ext_int_to_encs). */
         char *en = nm;
-        if (i == 0 && strncasecmp(en, "BOM|", 4) == 0) { o->bom = true; en += 4; korb_open_bom_warn(c, slots, en); }   /* encoding: "BOM|UTF-8" as in a mode string */
+        if (i == 0 && strncasecmp(en, "BOM|", 4) == 0) { o->bom = true; en += 4; korb_open_bom_warn(c, slots + 1, en); }   /* encoding: "BOM|UTF-8" as in a mode string */
         char *const colon = strchr(en, ':');
         if (colon) { *colon = '\0'; if (colon[1]) o->enc2 = (int)korb_enc_index_for_name(c->vm, colon + 1); }
         o->enc = (int)korb_enc_index_for_name(c->vm, en);
@@ -2335,19 +2336,19 @@ static bool korb_dir_closed_p(CTX *c, korb_value s) { return korb_ivar_get(c, s,
              return korb_raise((c), (slots), KORB_E_IOERROR, 0, "closed directory"); } while (0)
 /* Read `path` into the cursor ivars of an existing Dir (or subclass) instance. */
 /* a failed Dir.open/new names the path in the message, in the path's own encoding */
-static RESULT korb_dir_open_err(CTX *c, korb_value *slots, const int e, const char *path, const korb_value arg) {
-    const uint32_t enc = KORB_STRING_P(arg) ? KORB_STR_ENC(arg) : UINT32_MAX;   /* before the raise allocates */
+static RESULT korb_dir_open_err(CTX *c, korb_value *slots, const int e, const char *path, const uint32_t enc) {
     RESULT r = korb_raise_errno(c, slots, e, "dir_initialize", path);
     if (enc != UINT32_MAX && LIKELY(KORB_EXC_P(r.value)) && KORB_STRING_P(VAL2EXC(r.value)->msg))
         KORB_STR_ENC_SET(VAL2EXC(r.value)->msg, enc);
     return r;
 }
+/* aenc: the path argument's encoding (UINT32_MAX: not a String), taken by the caller before anything allocates */
 static RESULT korb_dir_fill(CTX *c, korb_value *slots, korb_ref obj, const char *path, uint32_t plen, uint32_t enc,
-                            const korb_value arg) {
+                            const uint32_t aenc) {
     DIR *d = opendir(path);
     char pcopy[PATH_MAX]; const char *rp;
     if (!d && (rp = korb_gc_for_fd_path(c, slots, errno, path, pcopy, sizeof pcopy)) != NULL) { path = rp; d = opendir(path); }
-    if (!d) return korb_dir_open_err(c, slots, errno, path, arg);
+    if (!d) return korb_dir_open_err(c, slots, errno, path, aenc);
     slots[0] = UNWRAP(korb_ary_new(c, slots, 16));            /* entries (rooted) */
     /* names come from the OS: the `encoding:` option (or the locale) says what
      * they are, Encoding.default_internal says what they must become */
@@ -2366,10 +2367,10 @@ static RESULT korb_dir_fill(CTX *c, korb_value *slots, korb_ref obj, const char 
 }
 /* Build a Dir instance over `path` (rooted in the caller's slots on return). */
 static RESULT korb_dir_make(CTX *c, korb_value *slots, korb_value cls, const char *path, uint32_t plen, uint32_t enc,
-                            const korb_value arg) {
+                            const uint32_t aenc) {
     if (!KORB_CLASS_P(cls)) cls = korb_const_get(c->vm, korb_intern_lit(c->vm, "Dir", 3));
     slots[0] = UNWRAP(korb_obj_new(c, slots + 1, cls));          /* the Dir (rooted); a subclass keeps its class */
-    return korb_dir_fill(c, slots + 1, KORB_REF_AT(&slots[0]), path, plen, enc, arg);
+    return korb_dir_fill(c, slots + 1, KORB_REF_AT(&slots[0]), path, plen, enc, aenc);
 }
 /* Dir#initialize(path) — Dir.new goes through the C builder, but Marshal's 'd'
  * record and a subclass's own #initialize need this entry point. */
@@ -2382,7 +2383,8 @@ static RESULT korb_m_dir_initialize(CTX *c, korb_value *slots, korb_ref self, ko
     RESULT err; const char *path = korb_path_arg(c, slots, a, &err); if (!path) return err;
     char pbuf[4096]; size_t pl = strlen(path); if (pl >= sizeof pbuf) pl = sizeof pbuf - 1;
     memcpy(pbuf, path, pl); pbuf[pl] = '\0';                     /* path is a movable interior ptr */
-    CHECK(korb_dir_fill(c, slots, self, pbuf, (uint32_t)pl, denc, KORB_SLICE_GET(a, 0)));
+    CHECK(korb_dir_fill(c, slots, self, pbuf, (uint32_t)pl, denc,
+                        KORB_STRING_P(KORB_SLICE_GET(a, 0)) ? KORB_STR_ENC(KORB_SLICE_GET(a, 0)) : UINT32_MAX));
     if (KORB_STRING_P(KORB_SLICE_GET(a, 0))) {                  /* #to_path answers in the argument's encoding */
         const korb_value pv = korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_dir_path_id(c)));
         if (KORB_STRING_P(pv)) KORB_STR_ENC_SET(pv, KORB_STR_ENC(KORB_SLICE_GET(a, 0)));
@@ -2415,7 +2417,8 @@ static RESULT korb_m_dir_open(CTX *c, korb_value *slots, korb_ref self, korb_sli
     RESULT err; const char *path = korb_path_arg(c, slots, a, &err); if (!path) return err;
     char pbuf[4096]; size_t pl = strlen(path); if (pl >= sizeof pbuf) pl = sizeof pbuf - 1;
     memcpy(pbuf, path, pl); pbuf[pl] = '\0';                     /* path is a movable interior ptr */
-    slots[0] = UNWRAP(korb_dir_make(c, slots, KORB_REF_GET(self), pbuf, (uint32_t)pl, denc, KORB_SLICE_GET(a, 0)));
+    slots[0] = UNWRAP(korb_dir_make(c, slots, KORB_REF_GET(self), pbuf, (uint32_t)pl, denc,
+                                    KORB_STRING_P(KORB_SLICE_GET(a, 0)) ? KORB_STR_ENC(KORB_SLICE_GET(a, 0)) : UINT32_MAX));
     korb_ref dir = KORB_REF_AT(&slots[0]);
     if (KORB_STRING_P(KORB_SLICE_GET(a, 0))) {                  /* #to_path answers in the argument's encoding */
         const korb_value pv = korb_ivar_get(c, KORB_REF_GET(dir), ID2SYM(korb_dir_path_id(c)));

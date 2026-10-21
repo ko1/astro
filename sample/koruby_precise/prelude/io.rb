@@ -279,8 +279,10 @@ class IO
   end
   private def __wfinish
     w = @__wconv
-    @__wconv = nil
-    w ? w.finish : nil
+    x = @__wxconv
+    @__wconv = @__wxconv = nil
+    return w ? w.finish : nil unless x
+    w.convert(x.finish) + w.finish                 # the decorator's tail (the closing quote) through the second stage
   end
 
   # the read side of the same: the bytes came in `from`, the result is the internal encoding
@@ -291,6 +293,29 @@ class IO
   private def __record_ecopts(opts)
     ec = opts.slice(:invalid, :undef, :replace, :fallback, :xml).compact
     @__ecopts = ec unless ec.empty?
+    __io_set_xml(true) if ec[:xml]
+  end
+
+  # xml: — one converter with the decorator for the whole stream (:attr opens the quote on the first write,
+  # #close closes it through __wfinish), to the external encoding when there is one
+  private def __wxml(str)
+    unless @__wconv
+      __resolve_enc
+      e = @__enc2 || @__enc
+      src = str.ascii_only? || str.encoding == Encoding::BINARY ? Encoding::UTF_8 : str.encoding
+      ac = e && Encoding::Converter.asciicompat_encoding(e)
+      if ac && ac.name.start_with?("stateless-")   # a stateful target: decorate on the way to its stateless twin (CRuby)
+        @__wxconv = Encoding::Converter.new(src, ac, xml: @__ecopts[:xml])
+        @__wconv = Encoding::Converter.__open(ac.name, e.to_s, 0, Encoding::Converter.allocate)
+      else
+        @__wconv = e && e != Encoding::BINARY && e != src ? Encoding::Converter.new(src, e, xml: @__ecopts[:xml])
+                                                          : Encoding::Converter.new("", "", xml: @__ecopts[:xml])   # the decorator alone
+      end
+    end
+    first = @__wxconv || @__wconv
+    se = first.source_encoding
+    s = first.convert(se && !str.ascii_only? && str.encoding != se ? str.encode(se) : str)
+    @__wxconv ? @__wconv.convert(s) : s
   end
 
   # universal newline on read: an explicit newline: wins, then the *_newline: flags, then textmode:

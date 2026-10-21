@@ -114,10 +114,10 @@ NVG=$(runq "$KDB" value_after_gc.ql | n_hits)
 echo "value-after-gc:         self-test 3 TP / 4 TN,  koruby 0 hazards        ok"
 
 # 6. unsequenced-gc-arg  (one argument list holding a may-GC call AND a movable korb_value)
-[ "$(runq "$UDB" unsequenced_gc_arg.ql | n_unseq)" -eq 3 ] || fail "unsequenced_gc_arg self-test != 3"
+[ "$(runq "$UDB" unsequenced_gc_arg.ql | n_unseq)" -eq 4 ] || fail "unsequenced_gc_arg self-test != 4"
 NUQ=$(runq "$KDB" unsequenced_gc_arg.ql | n_unseq)
 [ "$NUQ" -eq 0 ] || { runq "$KDB" unsequenced_gc_arg.ql; fail "$NUQ unsequenced may-GC argument list(s)"; }
-echo "unsequenced-gc-arg:     self-test 3 TP / 4 TN,  koruby 0 hazards        ok"
+echo "unsequenced-gc-arg:     self-test 4 TP / 4 TN,  koruby 0 hazards        ok"
 
 # 7. value-read-after-gc  (ratchet: a korb_value merely READ OUT and used after a GC)
 [ "$(runq "$GDB" value_after_gc.ql | n_hits)" -eq 0 ] || fail "gap fixture should be invisible to value_after_gc.ql"

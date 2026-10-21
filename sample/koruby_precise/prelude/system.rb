@@ -811,11 +811,21 @@ module ObjectSpace
     objs.each { |o| blk.call(o) }
     objs.size
   end
-  # koruby keeps no per-type counts: the given Hash's keys are zeroed (as CRuby clears it) and nothing is added
+  # the live heap by CRuby's type names (a copying GC has no free slots: FREE 0).  Index = koruby's header
+  # type tag; internal buffers (Array/Hash payloads, String bytes, closure envs) count as T_IMEMO
+  COUNT_TYPES__ = [nil, :T_STRING, :T_OBJECT, :T_ARRAY, :T_IMEMO, :T_HASH, :T_STRUCT, :T_OBJECT, :T_CLASS, :T_FLOAT,
+                   :T_IMEMO, :T_RATIONAL, :T_COMPLEX, :T_DATA, :T_DATA, :T_REGEXP, :T_DATA, :T_DATA, :T_DATA, :T_BIGNUM,
+                   :T_IMEMO, :T_DATA, :T_MATCH, :T_DATA, :T_DATA, :T_DATA, :T_DATA, nil, nil, nil, :T_DATA, :T_MODULE].freeze
   def self.count_objects(h = nil)
     raise TypeError, "non-hash given" unless h.nil? || h.is_a?(Hash)
     h ||= {}
     h.each_key { |k| h[k] = 0 }
+    counts = __objspace_type_counts or return h
+    by = Hash.new(0)
+    counts.each_with_index { |n, i| t = COUNT_TYPES__[i]; by[t] += n if t && n > 0 }
+    h[:TOTAL] = by.sum { _2 }
+    h[:FREE] = 0
+    by.each { |t, n| h[t] = n }
     h
   end
   def self.garbage_collect(*); nil; end
