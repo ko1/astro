@@ -718,10 +718,12 @@ typedef struct KorbHash {
     AroObjectHeader head;            /* KORB_OBJ_HASH */
     uint32_t len, capa;              /* pair count / pair capacity */
     KorbArrayItems *ARO_GC_EDGE items_priv;  /* 2*capa korb_values: the payload, or the Hash itself (pairs inline) */
+    uint32_t off;                    /* pairs shifted off the front (O(1) #shift); `index` holds positions from the base */
+    uint32_t iter_lev;               /* block iterations running over it: adding a key is a RuntimeError (CRuby) */
     korb_value ARO_GC_EDGE default_val;   /* [] miss result (nil unless set) */
     korb_value ARO_GC_EDGE default_proc;  /* Hash.new { |h,k| } block (nil unless set); called on [] miss */
     /* O(1) lookup index for large hashes: open-addressing table of pair indices
-     * (slot = pair_idx + 1; 0 = empty), a raw KORB_OBJ_STR_BUF of uint32.  NULL
+     * (slot = off + pair_idx + 1; 0 = empty), a raw KORB_OBJ_STR_BUF of uint32.  NULL
      * for small hashes (linear scan is faster) or when KORB_FL_HASH_NOINDEX is
      * set (a key whose value-equality is ambiguous to hash, e.g. Float/heap). */
     KorbStrBuf *ARO_GC_EDGE index;
@@ -740,7 +742,6 @@ typedef struct KorbHash {
      * Valid only while every pair has a recorded hint (kidx_mask != 0). */
     KorbStrBuf *ARO_GC_EDGE kindex;
     uint32_t kidx_mask;
-    uint32_t iter_lev;               /* block iterations running over it: adding a key is a RuntimeError (CRuby) */
 } KorbHash;
 /* Drop the lookup index — call after any structural mutation that removes or
  * reorders pairs (delete/shift/clear/reject!) so pair indices can't go stale.
@@ -970,9 +971,10 @@ static inline void *korb_ary_owner(const KorbArray *a) { return (void *)a->items
 /* A Hash's [k0,v0,k1,v1,...] (inline after the object, or the payload's) and the object a write into them is barriered against. */
 #define KORB_HASH_EMBED_MAX 4u   /* pairs */
 #define KORB_HASH_DATA_OFF sizeof(KorbHash)   /* the pairs' offset in the object items_priv points at (payload padded to match) */
-static inline ARO_BORROW korb_value *korb_hash_pairs(const KorbHash *h) {
+static inline ARO_BORROW korb_value *korb_hash_pairs_base(const KorbHash *h) {   /* before `off` (index positions) */
     return (korb_value *)(uintptr_t)((char *)h->items_priv + KORB_HASH_DATA_OFF);
 }
+static inline ARO_BORROW korb_value *korb_hash_pairs(const KorbHash *h) { return korb_hash_pairs_base(h) + 2 * (size_t)h->off; }
 static inline void *korb_hash_owner(const KorbHash *h) { return (void *)h->items_priv; }
 static inline ARO_BORROW char *korb_str_ptr(const KorbString *s) {
     return (char *)(uintptr_t)s->buf + KORB_STR_DATA_OFF;

@@ -521,6 +521,7 @@ static RESULT korb_m_hash_value_q(CTX *c, korb_value *slots, korb_ref self, korb
 /* KeyError (#receiver + #key) for a missed fetch: out of line, so a hit pays no message buffer / stack guard */
 static __attribute__((noinline, cold)) RESULT
 korb_hash_fetch_miss(CTX *c, korb_value *slots, korb_ref self, const korb_value key) {
+    slots[0] = key;                                       /* root across the print */
     char *kb = NULL; size_t ksz = 0; FILE *km = open_memstream(&kb, &ksz);
     if (km) { korb_fprint_inspect(c, km, key); fclose(km); }
     if (kb) {                                             /* rb_str_ellipsize(desc, 65): 62 characters + "..." */
@@ -531,7 +532,7 @@ korb_hash_fetch_miss(CTX *c, korb_value *slots, korb_ref self, const korb_value 
     }
     char msg[512]; snprintf(msg, sizeof msg, "key not found: %s", kb ? kb : "");
     free(kb);
-    return korb_raise_key(c, slots, KORB_REF_GET(self), key, msg);
+    return korb_raise_key(c, slots + 1, KORB_REF_GET(self), slots[0], msg);
 }
 static RESULT korb_m_hash_fetch(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || KORB_SLICE_LEN(a) > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", (unsigned)KORB_SLICE_LEN(a));

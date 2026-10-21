@@ -90,7 +90,7 @@ static RESULT korb_pack_int_val(CTX *c, korb_value *sc, korb_value e, int64_t *o
         korb_mp_clear(z); return RESULT_OK(KORB_NIL);
     }
     if (KORB_BIGNUM_P(e)) { korb_mp_t z; korb_to_mpz(e, z); uint64_t lo = (uint64_t)korb_mp_get_ui(z); *out = (korb_mp_sgn(z) < 0) ? -(int64_t)lo : (int64_t)lo; korb_mp_clear(z); return RESULT_OK(KORB_NIL); }
-    if (KORB_OBJECT_P(e) && korb_responds_to_coerce(c, sc, e, korb_intern_lit(c->vm, "to_int", 6))) {
+    if (KORB_OBJECT_P(e) && korb_responds_to_coerce_p(c, sc, &e, korb_intern_lit(c->vm, "to_int", 6))) {
         const char *const on = korb_coerce_name(c, e);   /* interned: survives the dispatch below, unlike `e` */
         sc[0] = e;
         RESULT r = korb_send_impl(c, sc + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
@@ -115,7 +115,7 @@ static RESULT korb_pack_mpz_val(CTX *c, korb_value *sc, korb_value e, korb_mp_t 
         korb_mp_init_set_d(out, dv);                       /* truncates toward zero */
         return RESULT_OK(KORB_NIL);
     }
-    if (KORB_OBJECT_P(e) && korb_responds_to_coerce(c, sc, e, korb_intern_lit(c->vm, "to_int", 6))) {
+    if (KORB_OBJECT_P(e) && korb_responds_to_coerce_p(c, sc, &e, korb_intern_lit(c->vm, "to_int", 6))) {
         const char *const on = korb_coerce_name(c, e);     /* interned: survives the dispatch below */
         sc[0] = e;
         const RESULT r = korb_send_impl(c, sc + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);

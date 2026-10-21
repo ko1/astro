@@ -344,7 +344,12 @@ class IO
   # だけを先に見て、残りをここに渡す。
   # encoding option の値: Encoding / nil はそのまま、他は #to_str で String に。
   private def __enc_opt(v)
-    v = v.to_str if !v.nil? && !v.is_a?(Encoding) && !v.is_a?(String) && v.respond_to?(:to_str)
+    if !v.nil? && !v.is_a?(Encoding) && !v.is_a?(String)   # rb_to_encoding: #to_str only, never #to_s
+      raise TypeError, "no implicit conversion of #{v == true || v == false ? v : v.class} into String" unless v.respond_to?(:to_str)
+      s = v.to_str
+      raise TypeError, "can't convert #{v.class} into String (#{v.class}#to_str gives #{s.class})" unless s.is_a?(String)
+      v = s
+    end
     if v.is_a?(String) && v.downcase.start_with?("bom|")   # BOM は読み取り時の話
       v = v[4..-1]
       if v.downcase.start_with?("utf-")

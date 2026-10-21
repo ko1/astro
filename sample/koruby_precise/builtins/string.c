@@ -6,6 +6,8 @@ static RESULT korb_m_str_len(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_str_empty(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; return RESULT_OK(SELF_STR->len == 0 ? KORB_TRUE : KORB_FALSE); }
 static RESULT korb_m_str_self(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; return RESULT_OK(KORB_REF_GET(self)); }
 static bool korb_exact_class_p(CTX *c, korb_value v, int cls);   /* fwd (array.c) */
+static RESULT korb_raise_conv_mismatch(CTX *c, korb_value *slots, korb_value recv, korb_value got,
+                                       const char *target, const char *meth);   /* fwd (below) */
 /* String#to_s — self, but a SUBCLASS instance converts to a plain String (CRuby). */
 static RESULT korb_m_str_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
@@ -207,7 +209,7 @@ static RESULT korb_m_str_force_encoding(CTX *c, korb_value *slots, korb_ref self
             slots[0] = enc;
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-            if (!KORB_STRING_P(sr.value)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
+            if (!KORB_STRING_P(sr.value)) return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
             enc = sr.value;
         } else {
             const korb_value nm = KORB_OBJECT_P(enc) ? korb_ivar_get(c, enc, ID2SYM(korb_intern_lit(c->vm, "@name", 5))) : KORB_NIL;
@@ -1737,9 +1739,11 @@ static RESULT korb_str_target_span(CTX *c, korb_value *slots, korb_ref self, kor
         return korb_re_str_span(c, slots, self, idx, len_v, found, bs, be, write);
     if (!KORB_STRING_P(idx) && !KORB_RANGE_P(idx)) {   /* coerce a non-String/Range index via #to_int (before reading self) */
         slots[0] = idx;                                /* the original, rooted for the message */
-        RESULT cr = korb_coerce_to_int(c, slots + 1, &idx);
+        slots[1] = len_v;
+        RESULT cr = korb_coerce_to_int(c, slots + 2, &idx);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        if (cr.value == KORB_FALSE) return korb_raise_no_int(c, slots + 1, slots[0]);   /* no #to_int, or it gave a non-Integer */
+        if (cr.value == KORB_FALSE) return korb_raise_no_int(c, slots + 2, slots[0]);   /* no #to_int, or it gave a non-Integer */
+        len_v = slots[1];
     }
     if (len_v != KORB_NIL) {
         slots[0] = len_v; slots[1] = idx;              /* both rooted across the #to_int */
@@ -2682,7 +2686,7 @@ static RESULT korb_str_gsub_into(CTX *c, korb_value *slots, korb_ref self, korb_
             slots[0] = pv;                             /* recv for the #to_str dispatch (self stays the caller's rooted korb_ref) */
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-            if (!KORB_STRING_P(sr.value)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
+            if (!KORB_STRING_P(sr.value)) return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
             pv = sr.value;                             /* the coerced String pattern; downstream roots it like the literal-String path */
         } else return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Regexp)", korb_type_name(pv));
     }
@@ -3212,8 +3216,7 @@ static RESULT korb_m_str_index(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[0] = sv;
         RESULT cr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        if (UNLIKELY(!KORB_STRING_P(cr.value)))
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, slots[0]));
+        if (UNLIKELY(!KORB_STRING_P(cr.value))) return korb_raise_conv_mismatch(c, slots + 1, slots[0], cr.value, "String", "to_str");
         sv = cr.value;
     }
     { uint32_t ce;                                    /* incompatible encodings: CompatibilityError, not a miss */
@@ -3968,13 +3971,13 @@ static RESULT korb_str_idx_conv(CTX *c, korb_value *slots, korb_value v, korb_sw
         *out = korb_big_to_d(v) < 0 ? -((korb_sword_t)1 << 40) : ((korb_sword_t)1 << 40);   /* beyond any string; sign is what matters */
         return RESULT_OK(KORB_NIL);
     }
+    korb_value cv = v;                             /* re-read by the coercion (v is stale after it) */
     if (KORB_OBJECT_P(v)) {                        /* #to_int-convertible index (Range bounds etc.) */
-        korb_value cv = v;
         RESULT cr = korb_coerce_to_int(c, slots, &cv);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         if (korb_to_index(cv, out)) return RESULT_OK(KORB_NIL);
     }
-    return korb_raise_no_int(c, slots, v);
+    return korb_raise_no_int(c, slots, cv);
 }
 /* CRuby's rb_range_values: an object answering #begin, #end and #exclude_end? indexes like a Range
  * (tried before #to_int).  The equivalent Range, or KORB_NIL. */

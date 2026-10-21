@@ -1227,7 +1227,10 @@ static RESULT korb_hash_copy_table(CTX *c, korb_value *slots, korb_ref self) {
         dh->len = n;
         const uint32_t imask = sh->idx_mask | sh->id_mask, kmask = sh->kidx_mask;
         const bool hints = sh->khints && sh->khint_len == n && n;
-        if (sh->index && imask) {
+        if (sh->off && imask) {                      /* its positions count from the source's base: index afresh */
+            CHECK(korb_hash_index_build(c, slots + 1, KORB_REF_AT(&slots[0])));
+            dh = VAL2HASH(slots[0]);
+        } else if (sh->index && imask) {
             KorbStrBuf *const b = korb_hash_side_copy(c, slots + 1, self, offsetof(KorbHash, index), (size_t)(imask + 1) * sizeof(uint32_t), (size_t)(imask + 1) * sizeof(uint32_t));
             dh = VAL2HASH(slots[0]);
             if (b) { ARO_STORE(c, dh, (korb_value *)(uintptr_t)&dh->index, (korb_value)(uintptr_t)b);

@@ -498,8 +498,9 @@ static RESULT korb_file_join_val(CTX *c, korb_value *slots, korb_value pv, char 
     /* the array joins on its own first (CRuby recurses), then meets the result as one part */
     const size_t d0 = *d;
     uint32_t sub = KORB_ENC_USASCII;
+    slots[0] = pv;                                     /* park: an element's #to_path / #to_str may GC */
     for (uint32_t i = 0; i < n; i++)
-        CHECK(korb_file_join_val(c, slots, korb_ary_ptr(VAL2ARY(pv))[i], buf, cap, d, first, depth + 1, &sub));
+        CHECK(korb_file_join_val(c, slots + 1, korb_ary_ptr(VAL2ARY(slots[0]))[i], buf, cap, d, first, depth + 1, &sub));
     bool sa = true;
     for (size_t i = d0; i < *d && sa; i++) sa = (unsigned char)buf[i] < 0x80;
     return korb_join_enc_step(c, slots, enc, buf, d0, sub, *d - d0, sa);
@@ -1152,10 +1153,18 @@ static RESULT korb_open_enc_name(CTX *c, korb_value *slots, korb_value v, char *
     out[0] = '\0';
     if (KORB_STRING_P(v)) { snprintf(out, cap, "%.*s", (int)VAL2STR(v)->len, korb_str_ptr(VAL2STR(v))); return RESULT_OK(KORB_NIL); }
     if (v == KORB_NIL) return RESULT_OK(KORB_NIL);
-    slots[0] = v;
-    const RESULT r = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
-    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (KORB_STRING_P(r.value)) snprintf(out, cap, "%.*s", (int)VAL2STR(r.value)->len, korb_str_ptr(VAL2STR(r.value)));
+    const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);   /* rb_to_encoding: an Encoding, or a String via #to_str */
+    if (KORB_OBJECT_P(v) && korb_responds_to_coerce_p(c, slots, &v, to_str)) {
+        slots[0] = v;
+        const RESULT r = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
+        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        if (!KORB_STRING_P(r.value)) return korb_raise_conv_mismatch(c, slots + 1, slots[0], r.value, "String", "to_str");
+        snprintf(out, cap, "%.*s", (int)VAL2STR(r.value)->len, korb_str_ptr(VAL2STR(r.value)));
+        return RESULT_OK(KORB_NIL);
+    }
+    const korb_value nm = KORB_OBJECT_P(v) ? korb_ivar_get(c, v, ID2SYM(korb_intern_lit(c->vm, "@name", 5))) : KORB_NIL;   /* an Encoding */
+    if (!KORB_STRING_P(nm)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, v));
+    snprintf(out, cap, "%.*s", (int)VAL2STR(nm)->len, korb_str_ptr(VAL2STR(nm)));
     return RESULT_OK(KORB_NIL);
 }
 

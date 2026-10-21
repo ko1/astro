@@ -149,9 +149,10 @@ static RESULT korb_raise_bad_rounding(CTX *c, korb_value *slots, korb_value bad)
     FILE *const ms = open_memstream(&buf, &sz);
     if (!ms) { fprintf(stderr, "koruby_precise: open_memstream failed\n"); abort(); }
     if (SYMBOL_P(bad)) bad = UNWRAP(korb_str_new(c, slots, korb_sym_name(c->vm, SYM2ID(bad)), (uint32_t)strlen(korb_sym_name(c->vm, SYM2ID(bad)))));
+    const bool is_str = KORB_STRING_P(bad);           /* before the print (a may-GC call to the analysis) */
     korb_fprint_inspect(c, ms, bad);
     fclose(ms);
-    const bool q = KORB_STRING_P(bad) && sz >= 2 && buf[0] == '"' && buf[sz - 1] == '"';
+    const bool q = is_str && sz >= 2 && buf[0] == '"' && buf[sz - 1] == '"';
     const RESULT r = korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid rounding mode: %.*s", (int)(q ? sz - 2 : sz), q ? buf + 1 : buf);
     free(buf);
     return r;
@@ -382,8 +383,15 @@ static RESULT korb_m_flt_coerce(CTX *c, korb_value *slots, korb_ref self, korb_s
             RESULT fr = korb_bi_float(c, slots, a);
             if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
             o = korb_float_val(fr.value);
+        } else if (KORB_OBJECT_P(KORB_SLICE_GET(a, 0)) && korb_responds_to(c, KORB_SLICE_GET(a, 0), korb_intern_lit(c->vm, "to_f", 4))) {
+            slots[0] = KORB_SLICE_GET(a, 0);             /* rb_Float: #to_f, which must give a Float */
+            const RESULT fr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_f", 4), 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
+            if (UNLIKELY(!KORB_FLOAT_P(fr.value)))
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, slots[0]));
+            o = korb_float_val(fr.value);
         } else {
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "can't coerce %s into Float", korb_type_name(KORB_SLICE_GET(a, 0)));
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
         }
     }
     double s = SELF_FLT;

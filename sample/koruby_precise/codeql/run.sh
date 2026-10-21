@@ -25,6 +25,7 @@ n_unused() { grep -c "marked ARO_BORROW but" 2>/dev/null || true; }
 n_unseq()  { grep -c "unsequenced: this argument list" 2>/dev/null || true; }
 n_parked() { grep -c "parked in a slot, a may-GC call ran" 2>/dev/null || true; }
 n_larr()   { grep -c "not scanned by the GC" 2>/dev/null || true; }
+n_param()  { grep -c "used after a may-GC call without being re-read" 2>/dev/null || true; }
 runq()     { "$CQ" query run --database="$1" "$HERE/$2" 2>/dev/null; }
 
 # interior-encapsulation ratchet: fail if direct interior accesses EXCEED this.
@@ -38,13 +39,16 @@ ENCAP_BASELINE=0
 # 2026-10-21: the query now also sees `const korb_value` locals and uses through an
 # if-merge (phi): 868 rows before that day's fixes, 301 after.  Every row left was
 # read and judged not a bug (README "value-read-after-gc 2"); the number may only go down.
-VRAG_BASELINE=296
-# objptr-after-gc / parked-param-after-gc ratchets (2026-10-21), same triage.
+VRAG_BASELINE=291
+# objptr-after-gc / parked-param-after-gc ratchets (2026-10-21), same triage (value 296 → 291, parked 20 → 8 with §10).
 OBJPTR_BASELINE=194
-PARKED_BASELINE=20
+PARKED_BASELINE=8
 # local-value-array ratchet (2026-10-21): 37 rows before that day's fixes (the yaml_bridge.c one was a SEGV);
 # what is left is immediates-only arrays (Symbols / Fixnums) and the korb_fprint_* family (README).
 LARR_BASELINE=8
+# param-after-gc ratchet (2026-10-21): every korb_value parameter, parked or not (the korb_open_args_hash SEGV
+# was a parameter never parked); 309 rows on the day it was added, 219 after fixing 18 functions; the rest read (README §10).
+PARAM_BASELINE=219
 
 # ---- fixture DBs (borrow_cases.c for temporal; annotation_cases.c for escape/unused) ----
 FDB=$DBDIR/fixture
@@ -71,6 +75,11 @@ VDB=$DBDIR/vfix
 ( cd "$HERE/test" && "$CQ" database create "$VDB" --language=cpp --overwrite \
     --command="gcc -c value_cases.c -o value_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/value_cases.o"
+
+PDB=$DBDIR/pfix
+( cd "$HERE/test" && "$CQ" database create "$PDB" --language=cpp --overwrite \
+    --command="gcc -c param_cases.c -o param_cases.o" ) >/dev/null 2>&1
+rm -f "$HERE/test/param_cases.o"
 
 LDB=$DBDIR/lfix
 ( cd "$HERE/test" && "$CQ" database create "$LDB" --language=cpp --overwrite \
@@ -144,3 +153,9 @@ echo "parked-param-after-gc:  self-test 1 TP / 1 TN,  koruby $NPP (<= $PARKED_BA
 NLA=$(runq "$KDB" local_value_array.ql | n_larr)
 [ "$NLA" -le "$LARR_BASELINE" ] || { runq "$KDB" local_value_array.ql | grep "not scanned"; fail "local-value-array $NLA > baseline $LARR_BASELINE"; }
 echo "local-value-array:      self-test 1 TP / 2 TN,  koruby $NLA (<= $LARR_BASELINE)   ok"
+
+# 11. param-after-gc  (ratchet: a korb_value parameter used after a may-GC call, parked or not)
+[ "$(runq "$PDB" param_after_gc.ql | n_param)" -eq 1 ] || fail "param_after_gc self-test != 1"
+NPA=$(runq "$KDB" param_after_gc.ql | n_param)
+[ "$NPA" -le "$PARAM_BASELINE" ] || { runq "$KDB" param_after_gc.ql | grep "without being re-read"; fail "param-after-gc $NPA > baseline $PARAM_BASELINE"; }
+echo "param-after-gc:         self-test 1 TP / 3 TN,  koruby $NPA (<= $PARAM_BASELINE)   ok"

@@ -454,7 +454,7 @@ static RESULT korb_m_int_coerce(CTX *c, korb_value *slots, korb_ref self, korb_s
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, slots[0]));
             slots[0] = fr.value;
         } else {
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "can't coerce %s into Integer", korb_type_name(o));
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, o));   /* rb_Float */
         }
         double sd = 0; (void)korb_num_to_d(KORB_REF_GET(self), &sd);
         slots[1] = UNWRAP(korb_float_new(c, slots + 1, sd));

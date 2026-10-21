@@ -5,6 +5,48 @@
 
 ## 2026-10-21 に入れたもの
 
+### 引数の korb_value を GC の後に使う経路（codeql param_after_gc.ql を足した）
+
+STRESS=1 の gate で SEGV した `File.read(path, encoding: X)`（options Hash を引数のまま #to_s の後に引いた）は、
+どの codeql 規則にも出ない形（一度も slot に置かない引数）だった。全ての korb_value 引数を種にする規則を足し（309 行）、
+読んで本物を直した（codeql/README §10）。主なもの:
+
+- `File.join(["a", obj], …)` の入れ子の配列: 要素の #to_path の後に古い配列を読む（**GC 負荷なしでも** `GC.start` を
+  #to_path に書くと `string contains null byte`）。
+- ブロックの入れ子の分割代入 `|((a, *b), c), d|`: 内側の rest の配列を作った後に外側の要素を古いポインタで読む。
+- #coerce の手前の #respond_to? が GC した後の左辺（`korb_try_coerce_p(&l)` を足して、拒まれた後に左辺を使う
+  Rational / Float / 比較の 3 か所をそちらに）。Complex の safe_mul（Rational(0) と Float の組）、Struct.new の名前の
+  #to_str の後の基底クラス、eval の構文警告（Warning.warn）の後の文字列・self・cref、`str[idx, len]` の idx の #to_int の間の
+  len、#to_int / #to_str の後のエラー文言（index / pack / Regexp の型名）、chilled の警告の前に class ivar の値を根付ける。
+- korb_fprint_* の「`slots ? slots[0] : v`」を根の cell へのポインタ 1 本に揃えた（value-read の指摘 296 → 282）。
+- hand: param_gc_paths_1021（各経路を利用者のコールバックの `GC.start` で通す。修正前の binary は STRESS で SEGV、
+  GC 負荷なしでも File.join が落ちる）。
+
+### 互換: #coerce が nil を返す・#to_str が String 以外を返す・encoding: の値
+
+- 算術（+ - * / % ** divmod fdiv & …）で相手の #coerce が nil: CRuby は「coerce must return [x, y]」（do_coerce の err=TRUE）。
+  比較（< <= > >= <=>）だけが従来どおり比較の失敗 / nil。
+- Integer#coerce / Float#coerce は rb_Float と同じく #to_f を使い、だめなら「can't convert X into Float」（Float 側は #to_f が無かった）。
+- #to_str が String 以外を返したとき「can't convert X into String (X#to_str gives Y)」: Regexp のパターン（match / scan /
+  sub / gsub / index / Regexp.union）、String#index、force_encoding。「wrong argument type」の型名が利用者のクラスでも
+  "Object" と出ていたのを、クラス名に（regexp.c の korb_re_arg_type を korb_coerce_name に置き換え）。
+- `encoding:` / `external_encoding:` は Encoding か #to_str（CRuby の rb_to_encoding）。#to_s で読んでいたので、
+  Symbol や #to_s だけのオブジェクトが通っていた（CRuby は TypeError）。
+
+### Hash#shift を O(1) に、真ん中の #delete は定数を 1/5 に
+
+- KorbHash に `off`（先頭から外した pair の数）を足し、korb_hash_pairs は base + off を返す。pair を回す 321 か所はそのまま。
+  外すときは「消す位置より前」を 1 つ後ろへずらして off を 1 進める（#shift はずらす物が無いので O(1)）。
+- 索引は base からの位置を持つ。外した pair の索引の項は、鍵が KORB_UNDEF（どの鍵とも eql? でない）の死んだ位置を指す墓標に
+  なり、探索はそのまま素通りする。ずらした分は索引の整数を +1 するだけで、鍵の再ハッシュはしない（16 本ずつの固定長の内側
+  ループで -O2 でもベクトル化）。墓標は「索引の項 = len + off」で数え、索引を作り直すとき・容量を広げるとき・off が容量の
+  1/4 を超えたときに pair を base へ戻して 0 にする。key hints（Ruby 定義の #hash の鍵）を持つ Hash は従来の詰め直しのまま。
+- 手元（参考、trials/2026-10-21-hash-shift-off）: 4 万の Hash を shift で空にする 15.7 s → 0.004 s（CRuby 0.004 s）、
+  shift + 追加の LRU 20 万回 0.07 s（CRuby 0.28 s）、真ん中の delete + 再追加 4 万で 440 → 89 µs/回（CRuby 0.24 µs、まだ O(n)）、
+  1,000 で 5.8 → 2.9 µs。Hash の引き・回しだけの microbench で命令数 +0.72%（off の足し算、sp4 で未確認）。
+- hand: hash_shift_off_1021（shift / delete / 追加 / dup / compare_by_identity / nil 鍵 / 回しながらの shift を乱数で混ぜ、
+  毎回 Array の写しと突き合わせる）。
+
 ### 間隔の短い GC 負荷（STRESS=3）で hand テストを一通り: 見つかった取りこぼし
 
 trials/2026-10-20-koruby-status-reeval/src/stress_hand.sh（1,420 本、logs/stress3-11）。gate の STRESS=64 では隠れていたもの:

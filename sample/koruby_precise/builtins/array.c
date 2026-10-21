@@ -410,7 +410,7 @@ static RESULT korb_index_coerce(CTX *c, korb_value *slots, korb_value v, korb_sw
     if (ci.value == KORB_TRUE && korb_to_index(cv, out)) return RESULT_OK(KORB_TRUE);
     if (UNLIKELY(ci.value == KORB_TRUE && KORB_BIGNUM_P(cv)))
         return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-    return korb_raise_no_int(c, slots, v);
+    return korb_raise_no_int(c, slots, cv);            /* cv: re-read by the coercion (v is stale after it) */
 }
 /* The rhs of a multi-element `a[i, n] = rhs` / `a[r] = rhs`: an Array is spread;
  * a #to_ary object (respond_to?/method_missing-aware) spreads its result; any

@@ -9,8 +9,9 @@
 - （10/21 に対処）#hash / #eql? が Kernel のままのオブジェクトのキー: 16 件以上の Hash では #hash を hint にして kindex で引く。
   残り: Class のキー（Hash#[] の速い経路が CTX なしの線形探索に直行する。条件を足すと全キーの経路が伸びる）、
   キーの型が混ざった Hash（String と並ぶと kindex が作れない）、Array#uniq（自前の重複除去。2 万で 0.39 s、CRuby 0.003 s）。
-- Hash#shift / #delete が 1 回 O(n)（korb_hash_remove_at が pair を詰め直して索引を引き直す）。shift で 4 万を空にする: 15.7 s
-  （CRuby 0.012 s）。LRU キャッシュの shift などで効く。墓標 + まとめての詰め直しに変えると、pair を回す全ループに触る。
+- （10/21 に対処）Hash#shift は O(1)（先頭の off）。残り: 真ん中の #delete は O(n) のまま（前の部分をずらして索引の整数を
+  直す。4 万で 89 µs/回、CRuby 0.24 µs）。pair の墓標にすると pair を回す全ループ（321 か所）に触る。key hints を持つ Hash
+  （Ruby 定義の #hash の鍵）は shift も従来の詰め直しで O(n)。off の足し算の費用（手元の microbench で命令 +0.72%）を sp4 で確かめる。
   （ObjectSpace の finalizer の表はこの 2 つを避けて identity Hash + まとめて取り出すようにした。test_objectspace の test_finalizer）
 
 ## 要計測: `$_` をフレーム局所にした費用 (2026-10-21)
@@ -76,9 +77,18 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 プールを弱参照にしてからキーを入れる。
 
 ## 未: 2026-10-20 に見つけた小さな差（まとめ）
+- #to_str が String 以外を返したときの文言: 手書きの変換が多く、「no implicit conversion of X into String」と出す所が残る
+  （string.c だけで 20 か所余り。10/21 に Regexp のパターン・String#index・force_encoding・Regexp.union は
+  korb_raise_conv_mismatch に直した）。共通の korb_coerce_to_str に寄せると揃う。
+- codeql param_after_gc の残り（10/21、ラチェット）: 例外の時だけ GC する検査の後・flink・速い経路の self / caller_self など、
+  読んで誤検出と判断したもの。速い経路（korb_call_cached / korb_send_cached_full）の self は、間に GC が入らないことを
+  構造で示せていない（libc の表引きだけ、と読んだ）。
 - `def m(&b) = b.call`（`b[]` / `b.yield` / `b === x` も）が呼ぶたびに Proc を作る。CRuby は &b が受け手にしか
   使われないとき getblockparamproxy で Proc を作らない（test_optimization の test_block_param_proxy_should_not_create_objects:
   1000 回で 4000 個）。parse 時に &b の使われ方を見て yield 相当にする。性能の話なので sp4 で測ってから（10/21）。
+- gate の make test（g1021o、GC 負荷なし）で一度だけ: hash_mutated_key が 6 行違い（中身は残っていない）。Hash#shift の off を
+  入れた回なので疑わしいが、同じ binary で単独 12 回・GC 負荷 14 段 × パス長 4 通り 56 回・16 並列 400 回・make test 全体 2 回で
+  再現しない（10/21）。
 - STRESS の gate（g1021k）で一度だけ: builtin_subclass_hash_eql_caseeq が 7 行違い（同じ binary の STRESS 全体 4 回・単独 20 回・
   パス長を変えた 18 回では再現しない、10/21）。dir_glob_enc_1019 の WHOLE_CRASH は BARUBY_GC_STRESS=1 で毎回再現し、直した（done）。
   間隔の短い STRESS（=1〜8）を hand テストに一通り当てると、64 では隠れる取りこぼしが出る。

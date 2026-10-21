@@ -8,7 +8,6 @@
  * byte offsets [b0,e0,b1,e1,...] (-1 for a group that didn't participate).  $~
  * (and thus $1..$9, $&, $`, $') is kept in the flat const table under "$~". */
 
-static const char *korb_re_arg_type(korb_value v);   /* fwd (defined below) */
 static const char *korb_enc_idx_name(const struct korb_vm *vm, uint32_t idx);   /* fwd */
 
 
@@ -950,7 +949,7 @@ static RESULT korb_m_md_values_at(CTX *c, korb_value *slots, korb_ref self, korb
                 korb_value iv = arg;
                 if (KORB_OBJECT_P(iv)) CHECK(korb_coerce_to_int_pub(c, slots + 2, &iv));
                 if (!korb_to_index(iv, &i))
-                    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_re_arg_type(KORB_SLICE_GET(a, j)));   /* #to_int may GC */
+                    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, KORB_SLICE_GET(a, j)));   /* #to_int may GC */
             }
             if (i < 0) i += n;
             if (i >= 0 && i < n) g = UNWRAP(korb_md_group(c, slots + 2, slots[0], (int)i));
@@ -991,7 +990,7 @@ static RESULT korb_md_arg_gi(CTX *c, korb_value *slots, korb_value mdv, korb_val
         korb_value av = arg; RESULT cr = korb_coerce_to_int(c, slots + 1, &av);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         mdv = slots[0];                                   /* re-read the (moved) MatchData */
-        if (!korb_to_index(av, &i)) return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_re_arg_type(av));
+        if (!korb_to_index(av, &i)) return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, av));
     }
     const int n = korb_md_ngroups(VAL2MD(mdv));           /* begin/end/offset take no negative index */
     if (i < 0 || i >= n) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %d out of matches", (int)i);
@@ -1206,7 +1205,7 @@ static RESULT korb_m_md_hash(CTX *c, korb_value *slots, korb_ref self, korb_slic
  * or an Array selecting a subset; returns {} early if a requested key is absent). */
 static RESULT korb_m_md_deconstruct_keys(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value keys = KORB_SLICE_GET(a, 0);
-    if (keys != KORB_NIL && !KORB_ARRAY_P(keys)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Array)", korb_re_arg_type(keys));
+    if (keys != KORB_NIL && !KORB_ARRAY_P(keys)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Array)", korb_coerce_name(c, keys));
     slots[0] = KORB_REF_GET(self); slots[1] = UNWRAP(korb_hash_new(c, slots + 1, 0));
     KorbMatchData *md = VAL2MD(slots[0]);
     korb_re_named_fn_t nf = (korb_re_named_fn_t)c->vm->re_named_fn;
@@ -1223,7 +1222,7 @@ static RESULT korb_m_md_deconstruct_keys(CTX *c, korb_value *slots, korb_ref sel
         if (klen > ng) return RESULT_OK(slots[1]);
         for (uint32_t i = 0; i < klen; i++) {
             const korb_value kv = korb_ary_ptr(VAL2ARY(KORB_SLICE_GET(a, 0)))[i];   /* re-fetch (moving GC) */
-            if (!SYMBOL_P(kv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Symbol)", korb_re_arg_type(kv));
+            if (!SYMBOL_P(kv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Symbol)", korb_coerce_name(c, kv));
             const char *nm = korb_sym_name(c->vm, SYM2ID(kv)); const uint32_t nl = (uint32_t)strlen(nm);
             const int gi = korb_md_name_idx(c, slots[0], nm, nl);
             if (gi < 0) break;                            /* unknown key → stop (partial match) */
@@ -1247,12 +1246,6 @@ static RESULT korb_m_md_deconstruct_keys(CTX *c, korb_value *slots, korb_ref sel
 }
 
 /* ---- Regexp instance methods --------------------------------------------- */
-static const char *korb_re_arg_type(korb_value v) {
-    if (v == KORB_NIL) return "nil";
-    if (v == KORB_TRUE) return "true";
-    if (v == KORB_FALSE) return "false";
-    return korb_type_name(v);
-}
 /* coerce arg → subject String (Symbol → name), or nil for non-strings. */
 static RESULT korb_re_subject(CTX *c, korb_value *slots, korb_value v, korb_value *out) {
     if (KORB_STRING_P(v)) { *out = v; return RESULT_OK(KORB_TRUE); }
@@ -1668,7 +1661,7 @@ static RESULT korb_m_re_match(CTX *c, korb_value *slots, korb_ref self, korb_sli
     slots[0] = KORB_REF_GET(self); korb_value subj;
     if (KORB_SLICE_GET(a, 0) == KORB_NIL) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
     if (UNWRAP(korb_re_subject(c, slots + 2, KORB_SLICE_GET(a, 0), &subj)) != KORB_TRUE)
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_re_arg_type(KORB_SLICE_GET(a, 0)));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
     slots[1] = subj;
     long startc = 0;
     if (KORB_SLICE_LEN(a) >= 2) {                  /* pos: #to_int'd, not silently ignored */
@@ -1710,7 +1703,7 @@ static RESULT korb_m_re_match_byte(CTX *c, korb_value *slots, korb_ref self, kor
     slots[0] = KORB_REF_GET(self);
     korb_value subj;
     if (UNWRAP(korb_re_subject(c, slots + 2, KORB_SLICE_GET(a, 0), &subj)) != KORB_TRUE)
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_re_arg_type(KORB_SLICE_GET(a, 0)));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
     slots[1] = subj;
     korb_sword_t off = 0;
     if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 1), &off)))
@@ -1731,8 +1724,8 @@ static RESULT korb_m_re_match_byte(CTX *c, korb_value *slots, korb_ref self, kor
 static RESULT korb_re_coerce_pat(CTX *c, korb_value *slots, korb_value pv, korb_value *out) {
     if (KORB_REGEXP_P(pv)) { *out = pv; return RESULT_OK(KORB_TRUE); }
     if (KORB_STRING_P(pv)) { slots[0] = pv; *out = UNWRAP(korb_re_alloc(c, slots + 1, slots[0], 0)); return RESULT_OK(KORB_TRUE); }
+    korb_value cv = pv;                                  /* re-read across the probe / #to_str (pv goes stale) */
     if (KORB_OBJECT_P(pv)) {                             /* a #to_str object is the pattern source */
-        korb_value cv = pv;
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
         if (korb_responds_to_coerce_p(c, slots, &cv, to_str)) {
             slots[0] = cv;
@@ -1743,9 +1736,10 @@ static RESULT korb_re_coerce_pat(CTX *c, korb_value *slots, korb_value pv, korb_
                 *out = UNWRAP(korb_re_alloc(c, slots + 1, slots[0], 0));
                 return RESULT_OK(KORB_TRUE);
             }
+            return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
         }
     }
-    return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Regexp)", korb_re_arg_type(pv));
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Regexp)", korb_coerce_name(c, cv));
 }
 /* `str.match(pat, pos)` — a NEGATIVE pos counts characters back from the end;
  * once out of range on either side there is no match at all.  Returns false when
@@ -1866,17 +1860,18 @@ static RESULT korb_re_coerce_pat_literal(CTX *c, korb_value *slots, korb_value p
         *out = UNWRAP(korb_re_alloc(c, slots + 1, slots[0], 0));
         return RESULT_OK(KORB_TRUE);
     }
+    korb_value cv = pv;                                  /* re-read across the probe / #to_str (pv goes stale) */
     if (KORB_OBJECT_P(pv)) {                             /* #to_str-convertible pattern (matches literally) */
-        korb_value cv = pv;
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
         if (korb_responds_to_coerce_p(c, slots, &cv, to_str)) {
             slots[0] = cv;
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
             if (KORB_STRING_P(sr.value)) return korb_re_coerce_pat_literal(c, slots, sr.value, out);
+            return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
         }
     }
-    return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Regexp)", korb_re_arg_type(pv));
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Regexp)", korb_coerce_name(c, cv));
 }
 static RESULT korb_m_str_scan(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     korb_value re = KORB_NIL; RESULT cr = korb_re_coerce_pat_literal(c, slots, KORB_SLICE_GET(a, 0), &re);
@@ -2404,9 +2399,9 @@ static RESULT korb_m_re_escape(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[0] = UNWRAP(korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL));
         if (!KORB_STRING_P(slots[0]))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)",
-                              korb_re_arg_type(KORB_SLICE_GET(a, 0)), korb_re_arg_type(KORB_SLICE_GET(a, 0)), korb_re_arg_type(slots[0]));
+                              korb_coerce_name(c, KORB_SLICE_GET(a, 0)), korb_coerce_name(c, KORB_SLICE_GET(a, 0)), korb_coerce_name(c, slots[0]));
     }
-    else return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_re_arg_type(v));
+    else return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, v));
     const KorbString *s = VAL2STR(slots[0]);
     char *buf = NULL; size_t z = 0; FILE *ms = open_memstream(&buf, &z);
     bool wbe = false;
@@ -2699,7 +2694,7 @@ static RESULT korb_m_re_union(CTX *c, korb_value *slots, korb_ref self, korb_sli
             if (UNLIKELY(rr.state != KORB_NORMAL)) { fclose(ms); free(buf); return rr; }
             if (UNLIKELY(!KORB_REGEXP_P(rr.value))) {
                 fclose(ms); free(buf);
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Regexp", korb_re_arg_type(slots[4]));
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Regexp", korb_coerce_name(c, slots[4]));
             }
             slots[4] = rr.value;
         }
@@ -2719,8 +2714,7 @@ static RESULT korb_m_re_union(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 if (UNLIKELY(sr.state != KORB_NORMAL)) { fclose(ms); free(buf); return sr; }
                 if (UNLIKELY(!KORB_STRING_P(sr.value))) {
                     fclose(ms); free(buf);
-                    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String",
-                                      korb_re_arg_type(slots[4]));
+                    return korb_raise_conv_mismatch(c, slots + 5, slots[4], sr.value, "String", "to_str");
                 }
                 slots[4] = sr.value;
             }
@@ -2747,7 +2741,7 @@ static RESULT korb_m_re_union(CTX *c, korb_value *slots, korb_ref self, korb_sli
         } else {
             fclose(ms); free(buf);
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String",
-                              korb_re_arg_type(slots[4]));
+                              korb_coerce_name(c, slots[4]));
         }
         if (!korb_re_enc_ascii_compat(c->vm, e)) {
             if (incompat == UINT32_MAX) incompat = e;

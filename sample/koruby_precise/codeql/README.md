@@ -90,7 +90,7 @@ statically.  If so, add the rule and a BUG/OK fixture case (with the expected
 self-test count in `run.sh`) and note here which bug it came from; if not,
 write down why (e.g. the hazard only exists through a function pointer).
 
-## Known blind spot: a korb_value that arrives as a parameter
+## Known blind spot: a korb_value that arrives as a parameter (closed by §10 on 2026-10-21)
 
 `value_after_gc.ql` only tracks a korb_value whose defining value is a may-GC call
 *inside the same function* (`korb_value v = korb_str_new(...)`).  A korb_value the caller
@@ -123,6 +123,7 @@ value_param.ql              EXPERIMENT: same for korb_value parameters (not in t
 value_read_after_gc.ql      ratchet: any korb_value local (const too, through phi) held across a may-GC call
 objptr_after_gc.ql          ratchet: a VAL2* object pointer held across a may-GC call
 parked_param_after_gc.ql    ratchet: a parameter parked in a slot, then used bare (§8)
+param_after_gc.ql           ratchet: any korb_value parameter used after a may-GC call (§10)
 local_value_array.ql        ratchet: a C-local korb_value array handed to a may-GC callee (§9)
 gc_reach.qll                shared may-GC reachability (Stale<seed>) for the three above
 interior_encapsulation.ql   spatial check
@@ -264,3 +265,28 @@ korb_yaml_ev に渡し、そこがイベント配列を確保してから読ん�
   修正後の行数を上限（LARR_BASELINE）にした。
 - 自己テスト: test/localarr_cases.c（悪い 1: C 配列を確保してから読む関数へ。良い 2: slots に置く、GC しない関数へ）。
 
+## 10. param-after-gc (`param_after_gc.ql`) — ラチェット (2026-10-21)
+
+§8 の parked-param は「関数が自分で slot に置いた引数」だけを種にしていた。STRESS=1 の gate で SEGV した
+`korb_open_args_hash`（`File.read(path, encoding: X)` の options Hash `h` を C ローカルのまま 3 つの鍵で回し、#to_s の後に
+古い Hash を引いた）は一度も置かない引数で、どの規則にも出なかった。全ての korb_value 引数を種にして、関数の入口から
+`Stale<seed>` で辿る（`value_param.ql` は自前の到達判定で終わらなかったが、共有の判定なら 69 秒）。
+
+- 修正前の木（wt-rspec ea69a0a2 + batch 12）で 309 行・76 組（関数, 引数）。読んで直した（本物）:
+  `korb_open_args_hash`（SEGV）、`korb_file_join_val`（入れ子の配列の #to_path の後、GC 負荷なしでも
+  `string contains null byte`）、`korb_bind_destr_entry`（`|((a, *b), c), d|`: 内側の rest の確保の後に外側の要素を読む）、
+  `korb_try_coerce`（#respond_to? の後に l を #coerce の引数へ。`korb_try_coerce_p(&l)` を足し、拒まれた後に l を使う
+  rat / num / cmp の 3 か所をそちらへ）、`korb_cpx_safe_mul` / `korb_cpx_arith`（Rational(0) の相方が Float の確保で古くなる）、
+  `korb_struct_define`（名前の #to_str の後の base）、`korb_eval_str_self`（構文警告の Warning.warn の後の str / self / cref）、
+  `korb_str_target_span`（idx の #to_int の間に len_v）、`korb_re_coerce_pat*`（#to_str の後の型名の表示）、
+  `korb_index_coerce` / `korb_str_idx_conv` / `korb_pack_*_val`（変換の後のエラー文言・`_p(&e)` へ）、`korb_class_ivar_set`
+  （chilled の警告の前に根付ける）、`korb_hash_fetch_miss` / `korb_raise_bad_rounding`（表示の後）。
+- 直した後は 219 行（PARAM_BASELINE）。同じ修正で value-read 296 → 291、parked-param 20 → 8。
+- 誤検出として残したもの: 例外を投げるときにしか GC しない検査（`korb_check_def_frozen`・`KORB_CHECK_FROZEN` の後の
+  do_alias / cvar_set / set_visibility1 / undef_one / aset_body など）、`flink`（タグ付きのフレームリンク。`korb_value` と
+  宣言している引数）、呼び出しの速い経路の `self` / `caller_self`（間の呼び出しは libc の表引きだけ。経路が熱いので触らない）、
+  Symbol（即値）の `name_sym`、正規表現エンジンの関数ポインタ（GC しない）、実行時に通らない分岐（time の zone_arg、
+  undef_cref）。
+- 落とし穴: `&v` を取ると SSA が v の再代入を定義として扱わなくなり、後の使用が全部出る（fprint_inspect_d で 2 → 16 行）。
+  根の cell を指すポインタには別のローカルを使う。
+- 自己テスト: test/param_cases.c（悪い 1: 引数を GC の後に使う。良い 3: slot に置いて読む、引数に読み直す、`&v` で渡す）。
