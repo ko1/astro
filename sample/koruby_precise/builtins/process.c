@@ -2365,8 +2365,8 @@ void korb_init_process(CTX *c, korb_value *slots) {
     korb_class_def_cfn(c, obj, "__etc_getlogin",   korb_m_etc_getlogin,    0);
     const korb_value io_cls = korb_const_get(c->vm, korb_intern_lit(c->vm, "IO", 2));
     if (KORB_CLASS_P(io_cls)) {
-        korb_value sl[4]; sl[0] = io_cls;
-        const korb_value io_sing = korb_obj_singleton(c, sl + 1, io_cls).value;
+        slots[0] = io_cls;                                /* scratch: the caller's slots, not a C array */
+        const korb_value io_sing = korb_obj_singleton(c, slots + 1, slots[0]).value;
         korb_class_def_cfn_blk(c, io_sing, "popen", korb_m_io_s_popen, -1);
     }
 }

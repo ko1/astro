@@ -2670,6 +2670,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
      * normalization hangs off it).  The builtin classes have no table entry for
      * `[]`, so a hit here is always a user definition. */
     else if (KORB_CLASS_P(self) && mid == vm->mid_aref &&
+             !(UNLIKELY(vm->super_aref_skip) && !(vm->super_aref_skip = false)) &&   /* consumed once */
              ({ const korb_value _sing = korb_dispatch_class(c, self);
                 KORB_CLASS_P(_sing) && korb_find_method_c(vm, _sing, mid, NULL) != NULL; })) {
         korb_value dc = KORB_NIL;
@@ -4114,6 +4115,19 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
             slots[1] = self;                               /* recv below the shifted args */
             c->carry_base = frame_base; c->carry_line_bits = korb_flink_line_bits(line);   /* the frame this `super` is in (the restage loses the cell) */
             return korb_send_impl(c, slots + argc + 1, rmid, line, argc - 1, block, def_env, &slots[0]);
+        }
+        if (mid == vm->mid_aref && KORB_CLASS_P(self)) {   /* the builtin Array.[] / Hash.[] / Set.[] has no table entry */
+            const enum korb_class bb = korb_builtin_base_class(vm, self);
+            if (bb == KORB_C_ARRAY || bb == KORB_C_HASH || bb == KORB_C_SET) {
+                for (uint32_t j = 0; j < argc; j++) slots[2 + j] = slots[-(korb_sword_t)argc + j];
+                slots[0] = captured_self;                  /* park in a scanned slot for the cself ptr */
+                slots[1] = self;
+                vm->super_aref_skip = true;                /* the user's own `[]` is skipped once */
+                c->carry_base = frame_base; c->carry_line_bits = korb_flink_line_bits(line);
+                const RESULT r = korb_send_impl(c, slots + 2 + argc, mid, line, argc, block, def_env, &slots[0]);
+                vm->super_aref_skip = false;
+                return r;
+            }
         }
         /* Nothing above def_class: CRuby runs the #method_missing protocol (the
          * default one is what raises NoMethodError), so a user-defined

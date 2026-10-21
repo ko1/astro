@@ -989,8 +989,7 @@ static RESULT korb_m_range_each_with_object(CTX *c, korb_value *slots, korb_ref 
     }
     slots[0] = KORB_SLICE_GET(a, 0);                 /* memo (rooted) */
     for (korb_sword_t i = lo; i < hi; i++) {
-        korb_value argv[2] = { LONG2FIX(i), slots[0] };
-        RESULT r = korb_block_yield(c, slots + 1, block, def_env, argv, 2, cself);
+        RESULT r = korb_block_yield2(c, slots + 1, block, def_env, LONG2FIX(i), slots[0], cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     }
     return RESULT_OK(slots[0]);
@@ -1712,8 +1711,7 @@ static RESULT korb_m_range_reduce(CTX *c, korb_value *slots, korb_ref self, korb
         slots[0] = LONG2FIX(lo); i = lo + 1;
     }
     for (; i < hi; i++) {
-        korb_value argv[2] = { slots[0], LONG2FIX(i) };
-        RESULT r = korb_block_yield(c, slots + 1, block, def_env, argv, 2, captured_self);
+        RESULT r = korb_block_yield2(c, slots + 1, block, def_env, slots[0], LONG2FIX(i), captured_self);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         slots[0] = r.value;
     }

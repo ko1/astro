@@ -1414,9 +1414,9 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
             if (UNLIKELY(def_env == KORB_BLK_FWD && VAL2PROC(*cself)->is_lambda && ra->len <= 8 &&
                          korb_entry_params_cnt(block) >= 2 && !korb_entry_has_rest(block) &&
                          korb_entry_opt_defaults(block) == NULL)) {   /* a lambda of 2+ required params gets the row spread (CRuby) */
-                korb_value sp[8];
-                for (uint32_t j = 0; j < ra->len; j++) sp[j] = korb_ary_ptr(ra)[j];
-                r = korb_block_yield(c, slots + 3, block, def_env, sp, ra->len, cself);
+                const uint32_t rn = ra->len;
+                for (uint32_t j = 0; j < rn; j++) slots[3 + j] = korb_ary_ptr(ra)[j];   /* the row spread in rooted cells */
+                r = korb_block_yield(c, slots + 3 + rn, block, def_env, &slots[3], rn, cself);
             } else r = korb_block_yield(c, slots + 3, block, def_env, &slots[2], 1, cself);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         } else {

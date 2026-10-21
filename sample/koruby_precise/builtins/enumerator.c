@@ -1358,8 +1358,7 @@ static RESULT korb_m_enum_with_index(CTX *c, korb_value *slots, korb_ref self, k
         slots[2] = korb_ary_ptr(v)[i];
         if (block != NULL) {
             const korb_value idx = UNWRAP(korb_int_off_add(c, slots + 3, off, i));   /* may allocate: before reading slots[2] */
-            korb_value argv[2] = { slots[2], idx };
-            RESULT r = korb_block_yield(c, slots + 3, block, def_env, argv, 2, cself);
+            RESULT r = korb_block_yield2(c, slots + 3, block, def_env, slots[2], idx, cself);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             if (opc == 0 || opc == 5) CHECK(korb_ary_push_val(c, slots + 3, dst, r.value));   /* map/each: collect block result */
             else if (opc == 6) { }                                               /* each-like: the receiver, below */
@@ -1427,8 +1426,7 @@ static RESULT korb_m_enum_with_object(CTX *c, korb_value *slots, korb_ref self, 
     for (uint32_t i = 0; ; i++) {
         const KorbArray *v = VAL2ARY(KORB_REF_GET(vals));
         if (i >= v->len) break;
-        korb_value argv[2] = { korb_ary_ptr(v)[i], slots[1] };
-        RESULT r = korb_block_yield(c, slots + 2, block, def_env, argv, 2, cself);
+        RESULT r = korb_block_yield2(c, slots + 2, block, def_env, korb_ary_ptr(v)[i], slots[1], cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     }
     return RESULT_OK(slots[1]);

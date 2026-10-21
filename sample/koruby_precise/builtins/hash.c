@@ -19,6 +19,13 @@ static inline uint64_t korb_hash_vis(uint64_t h) {
     h ^= h >> 33; h *= 0xff51afd7ed558ccdULL; h ^= h >> 29;
     return (uint64_t)(korb_sword_t)FIX2LONG(LONG2FIX((korb_sword_t)(h >> 2)));
 }
+/* A cycle anywhere ends the whole computation at this thread's outermost #hash, which then gives its own
+ * recursive answer (CRuby's rb_exec_recursive_outer throws to the first frame of the :hash list) */
+static __attribute__((noinline, cold)) void korb_hash_note_cycle(CTX *const c) {
+    const void *const me = c->vm->cur_thread;
+    for (uint32_t i = 0; i < c->hash_outer_n && i < c->hash_cycle_min; i++)
+        if (c->hash_outer_owner[i] == me) { c->hash_cycle_min = i; return; }
+}
 static uint64_t korb_deep_hash_d(CTX *c, korb_value v, uint32_t depth, bool *cycle) {
     if (UNLIKELY(KORB_STRING_P(v)) && KORB_STR_ENC(v) != KORB_ENC_UTF8 && KORB_STR_ENC(v) != KORB_ENC_USASCII &&
         !korb_str_bytes_ascii(v)) {                     /* rb_str_hash: a non-ASCII string's encoding is part of its hash */
@@ -37,7 +44,7 @@ static uint64_t korb_deep_hash_d(CTX *c, korb_value v, uint32_t depth, bool *cyc
     if (depth >= KORB_DEEP_HASH_MAX) return 0xC0FFEEULL;   /* recursion guard */
     if (KORB_ARRAY_P(v)) {
         KorbArray *const a = VAL2ARY(v);
-        if (a->head.flags & KORB_FL_JOIN_VISITING) { *cycle = true; return 0xC0FFEEULL; }   /* recursive → constant (no exponential blowup) */
+        if (a->head.flags & KORB_FL_JOIN_VISITING) { *cycle = true; korb_hash_note_cycle(c); return 0xC0FFEEULL; }   /* recursive → constant (no exponential blowup) */
         a->head.flags |= KORB_FL_JOIN_VISITING;
         uint64_t h = 0x345678ULL + a->len;
         for (uint32_t i = 0; i < a->len; i++) h = h * 31u + korb_hash_vis(korb_deep_hash_d(c, korb_ary_ptr(a)[i], depth + 1, cycle));
@@ -46,7 +53,7 @@ static uint64_t korb_deep_hash_d(CTX *c, korb_value v, uint32_t depth, bool *cyc
     }
     if (KORB_HASH_P(v)) {                              /* order-independent (xor) */
         KorbHash *const hh = VAL2HASH(v);
-        if (hh->head.flags & KORB_FL_JOIN_VISITING) { *cycle = true; return 0xBEEFULL; }   /* recursive hash */
+        if (hh->head.flags & KORB_FL_JOIN_VISITING) { *cycle = true; korb_hash_note_cycle(c); return 0xBEEFULL; }   /* recursive hash */
         hh->head.flags |= KORB_FL_JOIN_VISITING;
         uint64_t h = 0x9e3779b9ULL + hh->len;
         for (uint32_t i = 0; i < hh->len; i++)
@@ -137,7 +144,7 @@ static RESULT korb_deep_hash_r(CTX *c, korb_value *slots, korb_value v, uint32_t
         /* a user object re-entered through its own #hash (Struct x.hash → [x', ""].hash → x.hash): CRuby's
          * rb_exec_recursive_outer answers 0 there instead of recursing until the stack runs out */
         const bool mark = KORB_OBJECT_P(v);
-        if (mark && (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_JOIN_VISITING)) { *out = 0; return RESULT_OK(KORB_NIL); }
+        if (mark && (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_JOIN_VISITING)) { korb_hash_note_cycle(c); *out = 0; return RESULT_OK(KORB_NIL); }
         slots[0] = v;
         if (mark) ((AroObjectHeader *)(uintptr_t)v)->flags |= KORB_FL_JOIN_VISITING;
         RESULT r = korb_send(c, slots + 1, korb_intern_lit(c->vm, "hash", 4), 0, 0);
@@ -158,7 +165,7 @@ static RESULT korb_deep_hash_r(CTX *c, korb_value *slots, korb_value v, uint32_t
         const bool set = !KORB_ARRAY_P(v);
         slots[0] = set ? VAL2SET(v)->elems : v;            /* root: a dispatch below may move it */
         KorbArray *const a0 = VAL2ARY(slots[0]);
-        if (a0->head.flags & KORB_FL_JOIN_VISITING) { *cycle = true; *out = 0xC0FFEEULL; return RESULT_OK(KORB_NIL); }
+        if (a0->head.flags & KORB_FL_JOIN_VISITING) { *cycle = true; korb_hash_note_cycle(c); *out = 0xC0FFEEULL; return RESULT_OK(KORB_NIL); }
         a0->head.flags |= KORB_FL_JOIN_VISITING;
         uint64_t h = (set ? 0x517cc1b7ULL : 0x345678ULL) + a0->len;
         RESULT err = RESULT_OK(KORB_NIL);
@@ -177,7 +184,7 @@ static RESULT korb_deep_hash_r(CTX *c, korb_value *slots, korb_value v, uint32_t
     if (KORB_HASH_P(v)) {
         slots[0] = v;
         KorbHash *const h0 = VAL2HASH(slots[0]);
-        if (h0->head.flags & KORB_FL_JOIN_VISITING) { *cycle = true; *out = 0xBEEFULL; return RESULT_OK(KORB_NIL); }
+        if (h0->head.flags & KORB_FL_JOIN_VISITING) { *cycle = true; korb_hash_note_cycle(c); *out = 0xBEEFULL; return RESULT_OK(KORB_NIL); }
         h0->head.flags |= KORB_FL_JOIN_VISITING;
         uint64_t h = 0x9e3779b9ULL + h0->len;
         RESULT err = RESULT_OK(KORB_NIL);
@@ -206,11 +213,44 @@ static RESULT korb_deep_hash_r(CTX *c, korb_value *slots, korb_value v, uint32_t
     return RESULT_OK(KORB_NIL);
 }
 
+/* #hash of a container: note it as being worked on (UINT32_MAX = not noted: the table is full) */
+static uint32_t korb_hash_outer_enter(CTX *const c, const korb_ref self, uint32_t *const saved_min) {
+    *saved_min = c->hash_cycle_min;
+    const uint32_t me = c->hash_outer_n;
+    if (me >= 64) return UINT32_MAX;
+    c->hash_outer[me] = self; c->hash_outer_owner[me] = c->vm->cur_thread;
+    c->hash_outer_n = me + 1; c->hash_cycle_min = UINT32_MAX;
+    return me;
+}
+/* ... and done: a throw aimed at this call is the recursive answer (*cycle); a cycle that reached an outer
+ * call's container instead ends every call up to that one (CRuby's rb_exec_recursive_outer) */
+static inline RESULT korb_hash_outer_leave(CTX *const c, const uint32_t me, const uint32_t saved_min, RESULT r, bool *const cycle) {
+    if (me == UINT32_MAX) return r;
+    const uint32_t hit = c->hash_cycle_min;
+    c->hash_outer_n = me; c->hash_cycle_min = saved_min;
+    if (LIKELY(r.state == KORB_NORMAL && hit >= me)) return r;
+    const korb_value tag = ID2SYM(korb_intern_lit(c->vm, "__korb_hash_outer", 17));
+    if (r.state == KORB_THROW && c->throw_tag == tag && r.value == LONG2FIX(me)) {
+        c->throw_tag = KORB_NIL;
+        *cycle = true;
+        return RESULT_OK(KORB_NIL);
+    }
+    if (r.state == KORB_NORMAL) {                       /* hit < me */
+        c->throw_tag = tag;
+        return (RESULT){ LONG2FIX(hit), KORB_THROW };
+    }
+    return r;
+}
 static RESULT korb_m_obj_hash(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     bool cycle = false;
     uint64_t h;
-    const RESULT r = korb_deep_hash_r(c, slots, KORB_REF_GET(self), 0, &cycle, &h);
+    const korb_value sv0 = KORB_REF_GET(self);
+    uint32_t saved_min = 0;
+    const uint32_t me = (KORB_ARRAY_P(sv0) || KORB_HASH_P(sv0) || KORB_SET_P(sv0))   /* only containers can cycle */
+                      ? korb_hash_outer_enter(c, self, &saved_min) : UINT32_MAX;
+    RESULT r = korb_deep_hash_r(c, slots, KORB_REF_GET(self), 0, &cycle, &h);
+    r = korb_hash_outer_leave(c, me, saved_min, r, &cycle);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     /* CRuby drives Array#hash through rb_exec_recursive_outer: a cycle anywhere
      * below collapses the WHOLE result to a function of the outermost length. */
@@ -220,6 +260,48 @@ static RESULT korb_m_obj_hash(CTX *c, korb_value *slots, korb_ref self, korb_sli
     h ^= korb_hash_salt();
     h ^= h >> 33; h *= 0xff51afd7ed558ccdULL; h ^= h >> 29;
     return RESULT_OK(LONG2FIX((korb_sword_t)(h >> 2)));   /* >>2 keeps it FIXABLE */
+}
+
+/* Struct/Data#hash — the class and the member values (dispatching their #hash), tracked like a container's */
+static inline __attribute__((always_inline)) bool korb_hash_simple_p(const korb_value v) {   /* no #hash to ask (the old walk's rule) */
+    return FIXNUM_P(v) || SYMBOL_P(v) || v == KORB_NIL || v == KORB_TRUE || v == KORB_FALSE || KORB_FLOAT_P(v) ||
+           (KORB_STRING_P(v) && KORB_PLAIN_BUILTIN(v));
+}
+static RESULT korb_struct_hash_r(CTX *c, korb_value *slots, korb_ref self) {
+    bool cycle = false;
+    uint64_t h = 14695981039346656037ULL;
+    h ^= (uint64_t)VAL2CLASS(VAL2OBJ(KORB_REF_GET(self))->klass)->serial; h *= 1099511628211ULL;   /* anonymous classes differ */
+    const uint64_t h_class = h;                         /* the recursive answer: the class alone */
+    {   /* only simple members (the usual case): nothing runs Ruby, nothing to track */
+        const KorbArray *const mem = VAL2ARY(VAL2CLASS(VAL2OBJ(KORB_REF_GET(self))->klass)->members);
+        uint32_t i = 0;
+        for (; i < mem->len; i++) {
+            const korb_value iv = korb_ivar_get(c, KORB_REF_GET(self), korb_member_ivar_sym(c->vm, korb_ary_ptr(mem)[i]));
+            if (!korb_hash_simple_p(iv)) break;
+            h ^= korb_value_hash(iv); h *= 1099511628211ULL;
+        }
+        if (i == mem->len) return RESULT_OK(LONG2FIX((korb_sword_t)(h & 0x3FFFFFFFFFFFFFFFULL)));
+    }
+    h = h_class;
+    uint32_t saved_min = 0;
+    const uint32_t me = korb_hash_outer_enter(c, self, &saved_min);
+    RESULT r = RESULT_OK(KORB_NIL);
+    for (uint32_t i = 0; ; i++) {
+        const KorbArray *const mem = VAL2ARY(VAL2CLASS(VAL2OBJ(KORB_REF_GET(self))->klass)->members);   /* re-read: a #hash may move it */
+        if (i >= mem->len) break;
+        uint64_t eh;
+        const korb_value iv = korb_ivar_get(c, KORB_REF_GET(self), korb_member_ivar_sym(c->vm, korb_ary_ptr(mem)[i]));
+        if (korb_hash_simple_p(iv)) eh = korb_value_hash(iv);   /* as the first pass */
+        else {
+            r = korb_deep_hash_r(c, slots, iv, 1, &cycle, &eh);
+            if (UNLIKELY(r.state != KORB_NORMAL)) break;
+        }
+        h ^= eh; h *= 1099511628211ULL;
+    }
+    r = korb_hash_outer_leave(c, me, saved_min, r, &cycle);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (cycle) h = h_class;
+    return RESULT_OK(LONG2FIX((korb_sword_t)(h & 0x3FFFFFFFFFFFFFFFULL)));
 }
 
 /* ---- Hash methods -------------------------------------------------------- */
@@ -532,7 +614,7 @@ korb_hash_each_loop(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_
         korb_value v = korb_hash_pairs(h)[2 * i + 1];
         RESULT r;
         if (np >= 2) {                       /* |k, v| — fast path, no pair alloc */
-            korb_value argv[2] = { slots[0], v };
+            korb_value argv[2] = { slots[0], v };   /* korb_yseq_call copies it before anything collects */
             r = korb_yseq_call(c, &ys, argv, 2);
         } else {                             /* |pair| — yield a [k, v] array */
             slots[1] = v;                                            /* root v (key already at slots[0]) */
@@ -630,8 +712,7 @@ static RESULT korb_m_hash_merge(CTX *c, korb_value *slots, korb_ref self, korb_s
                 int32_t idx = korb_hash_find(VAL2HASH(KORB_REF_GET(dst)), slots[2]);
                 if (idx >= 0) {                                  /* conflict → yield(key, old, new) */
                     slots[4] = korb_hash_pairs(VAL2HASH(KORB_REF_GET(dst)))[2 * idx + 1];
-                    korb_value argv[3] = { slots[2], slots[4], slots[3] };
-                    RESULT r = korb_block_yield(c, slots + 5, block, def_env, argv, 3, cself);
+                    RESULT r = korb_block_yield3(c, slots + 5, block, def_env, slots[2], slots[4], slots[3], cself);
                     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                     slots[3] = r.value;
                 }
@@ -668,9 +749,8 @@ static RESULT korb_m_hash_update(CTX *c, korb_value *slots, korb_ref self, korb_
                 int32_t idx = korb_hash_find(VAL2HASH(KORB_REF_GET(self)), slots[1]);
                 if (idx >= 0) {                                  /* conflict → yield(key, old, new) */
                     slots[3] = korb_hash_pairs(VAL2HASH(KORB_REF_GET(self)))[2 * idx + 1];
-                    korb_value argv[3] = { slots[1], slots[3], slots[2] };
                     VAL2HASH(KORB_REF_GET(self))->iter_lev++;    /* CRuby's RHASH_UPDATE: self is being iterated here */
-                    RESULT r = korb_block_yield(c, slots + 4, block, def_env, argv, 3, cself);
+                    RESULT r = korb_block_yield3(c, slots + 4, block, def_env, slots[1], slots[3], slots[2], cself);
                     VAL2HASH(KORB_REF_GET(self))->iter_lev--;
                     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                     slots[2] = r.value;

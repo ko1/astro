@@ -2096,8 +2096,7 @@ static RESULT korb_m_ary_reduce(CTX *c, korb_value *slots, korb_ref self, korb_s
     for (; ; i++) {
         const KorbArray *ary = SELF_ARY;
         if (i >= ary->len) break;
-        korb_value argv[2] = { slots[0], korb_ary_ptr(ary)[i] };  /* acc, elem */
-        RESULT r = korb_block_yield(c, slots + 1, block, def_env, argv, 2, captured_self);
+        RESULT r = korb_block_yield2(c, slots + 1, block, def_env, slots[0], korb_ary_ptr(ary)[i], captured_self);   /* acc, elem */
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         slots[0] = r.value;                                /* root new acc */
     }

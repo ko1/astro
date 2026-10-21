@@ -1068,7 +1068,7 @@ static RESULT korb_m_hash_except(CTX *c, korb_value *slots, korb_ref self, korb_
 
 /* yield (k, v) to a Hash block: np>=2 → two args; else a single [k, v] pair. */
 static RESULT korb_hash_yield(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb_value *cself, uint32_t np, korb_value k, korb_value v) {
-    if (np >= 2) { korb_value argv[2] = { k, v }; return korb_block_yield(c, slots, block, def_env, argv, 2, cself); }
+    if (np >= 2) return korb_block_yield2(c, slots, block, def_env, k, v, cself);
     slots[0] = k; slots[1] = v;
     korb_value pair = UNWRAP(korb_ary_new(c, slots + 2, 2));
     slots[2] = pair;
@@ -1135,8 +1135,7 @@ static RESULT korb_m_hash_each_with_index(CTX *c, korb_value *slots, korb_ref se
         slots[2] = pair;
         CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[0]));
         CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[1]));
-        korb_value argv[2] = { slots[2], LONG2FIX((korb_sword_t)i) };
-        CHECK(korb_block_yield(c, slots + 3, block, def_env, argv, 2, cself));
+        CHECK(korb_block_yield2(c, slots + 3, block, def_env, slots[2], LONG2FIX((korb_sword_t)i), cself));
     }
     return RESULT_OK(KORB_REF_GET(self));
 }
@@ -1803,8 +1802,8 @@ static RESULT korb_m_hash_reduce(CTX *c, korb_value *slots, korb_ref self, korb_
         CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), slots[1]));
         CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), slots[2]));
         if (!have_acc) { slots[0] = slots[3]; have_acc = true; continue; }
-        korb_value argv[2] = { slots[0], slots[3] };
-        RESULT r = korb_block_yield(c, slots + 4, block, def_env, argv, np >= 2 ? 2 : 1, captured_self);
+        slots[4] = slots[0]; slots[5] = slots[3];
+        RESULT r = korb_block_yield(c, slots + 6, block, def_env, &slots[4], np >= 2 ? 2 : 1, captured_self);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         slots[0] = r.value;
     }
@@ -1827,8 +1826,7 @@ static RESULT korb_m_hash_each_wo(CTX *c, korb_value *slots, korb_ref self, korb
         slots[3] = pair;
         CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), slots[1]));
         CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), slots[2]));
-        korb_value argv[2] = { slots[3], slots[0] };   /* (pair, memo) */
-        RESULT r = korb_block_yield(c, slots + 4, block, def_env, argv, 2, captured_self);
+        RESULT r = korb_block_yield2(c, slots + 4, block, def_env, slots[3], slots[0], captured_self);   /* (pair, memo) */
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     }
     return RESULT_OK(slots[0]);

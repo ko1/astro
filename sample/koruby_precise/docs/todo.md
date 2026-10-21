@@ -76,6 +76,11 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 プールを弱参照にしてからキーを入れる。
 
 ## 未: 2026-10-20 に見つけた小さな差（まとめ）
+- STRESS の gate（g1021k）で一度だけ: dir_glob_enc_1019 が WHOLE_CRASH、builtin_subclass_hash_eql_caseeq が 7 行違い。
+  同じ binary の STRESS 全体 4 回・単独 20 回・パス長を変えた 18 回では再現しない（10/21）。Psych の C 配列の件
+  （上の done）と同じ種類の取りこぼしがまだあるかもしれない。また出たら gdb で止める。
+- korb_fprint_* の系統（inspect / to_s を FILE に書く）は slots を持たず、#inspect を呼んだ後に C ローカルの値や
+  VAL2* のポインタを使い続ける（arithseq の kv など）。codeql の objptr / local_value_array のラチェットに入っている分。
 - `obj.send(:foo)` / `__send__` で外れた NoMethodError の private_call? が偽（CRuby は真、send は FCALL）。send の再送は
   caller_self を持たない（KORB_UNDEF = 可視性を見ない）ので public_send と区別できない。印を CTX に置くと、見つかったメソッドの
   中の同名の外れに残る。再送に「send 経由」を渡す口が要る（10/21）。
@@ -425,14 +430,7 @@ for は obj.each にブロックを渡して回す（korb_for_each）。範囲�
 `GC=immix_gen` は素では通るが BARUBY_GC_STRESS=64 で食い違い、STRESS=1+PURGE では両方とも起動直後に SEGV。
 既定の copy だけが検査されている。README の GC 比較の数字（mark_gen / immix 等）は古い版のもの。
 
-## 未: Kernel#Array が #respond_to? / #respond_to_missing? で答える #to_ary を使わない (2026-10-05)
-- `respond_to?(:to_ary)` が true で `method_missing` が配列を返すオブジェクトに `Array(obj)` が `[obj]` を返す（CRuby は `obj.to_ary` の結果）。`[obj].flatten` は CRuby と同じ。09-29 のバイナリでも同じなので既存の差。
-## 未: refine した #== が BasicObject#!= の中まで効く (2026-10-04)
-- `refine Plain do; def ==(o) = :refined; end` の後の `a != b` が false（CRuby は true: #!= の中の == 呼び出しは refinement の外）。
-  korb_m_obj_neq が korb_send で == を送るとき、呼び出し元の refinement が見えている。
-
 ## 未: `[]` まわりの小さな互換差 (2026-10-04)
-- `"abc"[1, 2, 3]` が ArgumentError にならない（CRuby: wrong number of arguments (given 3, expected 1..2)）。
 - Hash の既定値ブロックが `h[:x]` の中で raise したとき、backtrace_locations に CRuby に無い `Hash#[]` の C フレームが 1 段多い（[1, 3, 3] vs [1, 3]）。
   （行番号 0 になっていた不具合は ea2307d7 の次の commit で修正: korb_cfunc_ic_call が flink 用の関数に生の行番号を渡していた）
 
@@ -441,11 +439,6 @@ for は obj.each にブロックを渡して回す（korb_for_each）。範囲�
 - クラスの特異メソッドでも同じ（2026-10-05 確認）: `class << Reg; private :[]; end` の後の `Reg[3]` が通る（CRuby は NoMethodError）。
 - 同じことが演算子と明示 `.==` でも起きる（2026-10-05 確認）: `private def ==` に対し `x == 1` も `x.==(1)` も true を返す（CRuby は両方 NoMethodError）。node_eq の deopt も korb_send。
   `self[k]` は private でも許されるので、直すにはパーサから「受け手が self リテラルか」を渡す必要がある。
-
-## 未: 利用者の `def self.[]` から組み込みの Array.[] / Hash.[] / Set.[] へ super できない (2026-10-04)
-- `class Hd < Hash; def self.[](h) = super(...); end` が `super: no superclass method '[]'`（CRuby は Hash.[] に届く）。
-  組み込みの `Klass[]` は korb_send_impl の特例で表エントリが無いため korb_super_find が見つけられない。
-  super_new_skip と同じく、特例を呼ぶ時に利用者の self.[] を飛ばす印が要る。
 
 ## 未: t/hand/hash_mutated_key.rb がまれに CRuby と食い違う (2026-10-04 記録、2026-10-05 に 4 回目)
 - 2026-10-20 の make test（s95、並列 16）でも 1, 3, 4 行目が食い違った。単独 5 回は一致。

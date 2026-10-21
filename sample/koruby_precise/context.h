@@ -1358,6 +1358,7 @@ struct korb_vm {
      * ancestry.  Reassigning an existing constant does not move its index, so it
      * does not need one. */
     uint64_t const_serial;
+    bool       super_aref_skip;   /* transient: `super` in a user `def self.[]` reaches the builtin Array/Hash/Set.[] */
     korb_value super_new_skip;    /* transient: the singleton whose `def self.new` is
                               * super-ing right now — korb_send_impl skips that
                               * override once so the default allocator runs.
@@ -1973,6 +1974,12 @@ struct CTX_struct {
     korb_value     inspect_exc;
     bool      inspect_text;     /* the #inspect being built showed a String (or a non-US-ASCII element result): not US-ASCII */
     korb_value     throw_tag;     /* active `throw` tag while a KORB_THROW unwinds (GC-visited) */
+    /* the containers #hash is working on, outermost first (rooted cells), and the green thread of each: a
+     * cycle back to an outer one ends the inner calls (CRuby's rb_exec_recursive_outer) */
+    korb_ref       hash_outer[64];
+    const void    *hash_outer_owner[64];
+    uint32_t       hash_outer_n;
+    uint32_t       hash_cycle_min;  /* outermost hash_outer index a cycle reached (UINT32_MAX: none) */
     korb_value    *catch_tags;    /* stack of tags of the active `catch` blocks (GC-visited) */
     const void **catch_owner;   /* the green thread each tag's catch runs in: the CTX is shared, so a
                                  * thread's throw looks only at its own, and pops only its own */

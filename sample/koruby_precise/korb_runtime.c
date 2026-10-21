@@ -4090,17 +4090,10 @@ static RESULT korb_m_struct_deconstruct_keys(CTX *c, korb_value *slots, korb_ref
 }
 /* Struct/Data#hash — deterministic over class + member values (so #eql? values
  * hash equal).  Not bit-compatible with CRuby, only self-consistent. */
+static RESULT korb_struct_hash_r(CTX *c, korb_value *slots, korb_ref self);   /* fwd (builtins/hash.c) */
 static RESULT korb_m_struct_hash(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)slots; (void)a;
-    const korb_value klass = VAL2OBJ(KORB_REF_GET(self))->klass;
-    uint64_t h = 14695981039346656037ULL;
-    h ^= (uint64_t)VAL2CLASS(klass)->serial; h *= 1099511628211ULL;   /* per-class identity (distinguishes anonymous Struct/Data classes) */
-    const KorbArray *const mem = VAL2ARY(VAL2CLASS(klass)->members);
-    for (uint32_t i = 0; i < mem->len; i++) {
-        const korb_value iv = korb_ivar_get(c, KORB_REF_GET(self), korb_member_ivar_sym(c->vm, korb_ary_ptr(mem)[i]));
-        h ^= korb_value_hash(iv); h *= 1099511628211ULL;
-    }
-    return RESULT_OK(LONG2FIX((korb_sword_t)(h & 0x3FFFFFFFFFFFFFFFULL)));
+    (void)a;
+    return korb_struct_hash_r(c, slots, self);
 }
 static RESULT korb_m_struct_members(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
@@ -14488,9 +14481,9 @@ korb_block_yield(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
         /* a packed multi-value element (each_with_index's [x, i]) is spread, as rb_yield_force_blockarg does */
         if (argc == 1 && KORB_ARRAY_P(argv[0]) && (((const AroObjectHeader *)(uintptr_t)argv[0])->flags & KORB_FL_ENUM_MULTI) &&
             VAL2ARY(argv[0])->len == np && np <= 8) {
-            korb_value sp[8];
-            for (uint32_t i = 0; i < np; i++) sp[i] = korb_ary_ptr(VAL2ARY(argv[0]))[i];
-            return korb_block_yield(c, slots, block, def_env, sp, np, captured_self);
+            const korb_value pk = argv[0];
+            for (uint32_t i = 0; i < np; i++) slots[i] = korb_ary_ptr(VAL2ARY(pk))[i];   /* spread into rooted cells */
+            return korb_block_yield(c, slots + np, block, def_env, slots, np, captured_self);
         }
         return korb_block_arity_raise(c, block, bf, prev, c->carry_base, blocals,
                                       "wrong number of arguments (given %u, expected %u)", argc, np);
@@ -14596,8 +14589,10 @@ static inline __attribute__((always_inline)) RESULT
 korb_yseq_call(CTX *c, const struct korb_yseq *ys, korb_value *argv, const uint32_t argc)
 {
     const uint32_t np = ys->np;
-    if (UNLIKELY(!ys->fast) || UNLIKELY(argc == 1 && np > 1 && (KORB_ARRAY_P(argv[0]) || KORB_OBJECT_P(argv[0]))))
-        return korb_block_yield(c, ys->slots, ys->block, ys->def_env, argv, argc, ys->cself);
+    if (UNLIKELY(!ys->fast) || UNLIKELY(argc == 1 && np > 1 && (KORB_ARRAY_P(argv[0]) || KORB_OBJECT_P(argv[0])))) {
+        for (uint32_t k = 0; k < argc; k++) ys->slots[k] = argv[k];   /* the callers' argv is a C array: root it first */
+        return korb_block_yield(c, ys->slots + argc, ys->block, ys->def_env, ys->slots, argc, ys->cself);
+    }
     NODE *const block = ys->block;
     korb_value *const bf = ys->slots + 3;
     bf[-3] = (korb_value)(uintptr_t)block + KORB_FID_BLOCK;
@@ -14777,8 +14772,11 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
         for (uint32_t i = 0; i < blocals; i++) bf[1 + i] = KORB_NIL;   /* leaves write by local index */
         uint32_t loc = 0;
         const uint8_t *sp = spec + (korb_entry_rest_slot(block) <= -2 ? 1 : 0);   /* `|(a), *|` / `|(a),|`: skip the header byte */
+        /* stage the values first: a `*rest` group allocates, and src is the caller's C array or an Array's items */
+        korb_value *const stage = bf + 1 + blocals;
+        for (uint32_t p = 0; p < np; p++) stage[p] = (p < srcn) ? src[p] : KORB_NIL;
         for (uint32_t p = 0; p < np; p++)
-            sp = korb_bind_destr_entry(c, bf, bf + 1 + blocals, &loc, sp, (p < srcn) ? src[p] : KORB_NIL);
+            sp = korb_bind_destr_entry(c, bf, stage + np, &loc, sp, stage[p]);
     } else if (dn > 0) {                                /* |(a, b, ...)| — splat the array arg */
         korb_value arr = (argc >= 1) ? argv[0] : KORB_NIL;
         if (KORB_ARRAY_P(arr)) {
@@ -22224,6 +22222,19 @@ korb_bi_printf(CTX *c, korb_value *slots, korb_slice args)
 }
 
 /* Kernel#Array(arg) — nil→[], Array→itself, else [arg]. */
+/* A user #respond_to_missing?(mid, true) says yes (rb_check_funcall's check_funcall_missing): *selfp re-read */
+static bool
+korb_user_rtm_true_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
+{
+    const korb_value dcls = korb_dispatch_class(c, *selfp);
+    korb_value def = KORB_NIL;
+    if (!KORB_CLASS_P(dcls) || korb_find_method_c(c->vm, dcls, c->vm->mid_respond_to_missing, &def) == NULL ||
+        def == korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6))) return false;
+    slots[0] = *selfp; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;
+    const RESULT r = korb_send_impl(c, slots + 3, c->vm->mid_respond_to_missing, 0, 2, NULL, NULL, NULL);
+    *selfp = slots[0];
+    return r.state == KORB_NORMAL && KORB_TRUTHY(r.value);
+}
 static RESULT
 korb_bi_array(CTX *c, korb_value *slots, korb_slice args)
 {
@@ -22237,7 +22248,8 @@ korb_bi_array(CTX *c, korb_value *slots, korb_slice args)
     const char *const cname[2] = { "to_ary", "to_a" };
     const bool ovr = korb_respond_to_overridden_p(c->vm, korb_dispatch_class(c, a0));   /* rb_check_funcall: it decides */
     for (int k = 0; k < 2; k++) {                         /* CRuby: to_ary, then to_a; an Array result wins */
-        if (ovr ? korb_conv_check_funcall(c, slots + 1, &slots[0], conv[k]) : korb_responds_to(c, slots[0], conv[k])) {
+        if (ovr ? korb_conv_check_funcall(c, slots + 1, &slots[0], conv[k])
+                : (korb_responds_to(c, slots[0], conv[k]) || korb_user_rtm_true_p(c, slots + 1, &slots[0], conv[k]))) {
             slots[1] = slots[0];                          /* receiver */
             const char *const onm = korb_coerce_name(c, slots[0]);   /* the real class, as CRuby names it */
             const RESULT r = korb_send_impl(c, slots + 2, conv[k], 0, 0, NULL, NULL, NULL);

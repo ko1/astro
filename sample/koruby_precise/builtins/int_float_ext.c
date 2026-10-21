@@ -227,8 +227,7 @@ static RESULT korb_m_hash_to_h(CTX *c, korb_value *slots, korb_ref self, korb_sl
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
         if (i >= h->len) break;
         slots[1] = korb_hash_pairs(h)[2*i]; slots[2] = korb_hash_pairs(h)[2*i+1];
-        korb_value argv[2] = { slots[1], slots[2] };
-        RESULT r = korb_block_yield(c, slots + 3, block, def_env, argv, 2, cself);
+        RESULT r = korb_block_yield(c, slots + 3, block, def_env, &slots[1], 2, cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         slots[3] = r.value;
         if (UNLIKELY(!KORB_ARRAY_P(slots[3]))) {          /* a pair may be any #to_ary object */

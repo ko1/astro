@@ -183,8 +183,7 @@ static RESULT korb_m_env_each(CTX *c, korb_value *slots, korb_ref self, korb_sli
         uint32_t klen; const char *val; const char *key = korb_env_split(*e, &klen, &val);
         slots[0] = UNWRAP(korb_env_str_new(c, slots, key, klen));
         slots[1] = UNWRAP(korb_env_str_new(c, slots + 1, val, (uint32_t)strlen(val)));
-        korb_value argv[2] = { slots[0], slots[1] };
-        CHECK(korb_block_yield(c, slots + 2, block, def_env, argv, 2, captured_self));
+        CHECK(korb_block_yield(c, slots + 2, block, def_env, &slots[0], 2, captured_self));
     }
     return RESULT_OK(KORB_REF_GET(self));
 }
@@ -291,8 +290,7 @@ static RESULT korb_m_env_selrej(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (i >= snap->len) break;
         slots[2] = korb_hash_pairs(snap)[2 * i];
         slots[3] = korb_hash_pairs(snap)[2 * i + 1];
-        korb_value argv[2] = { slots[2], slots[3] };
-        RESULT yr = korb_block_yield(c, slots + 4, block, def_env, argv, 2, cself);
+        RESULT yr = korb_block_yield(c, slots + 4, block, def_env, &slots[2], 2, cself);
         if (UNLIKELY(yr.state != KORB_NORMAL)) return yr;
         if (KORB_TRUTHY(yr.value) == sel) CHECK(korb_hash_set(c, slots + 4, KORB_REF_AT(&slots[0]), KORB_REF_AT(&slots[2]), slots[3]));
     }
@@ -312,8 +310,7 @@ static RESULT korb_m_env_keepdel(CTX *c, korb_value *slots, korb_ref self, korb_
         if (i >= snap->len) break;
         slots[1] = korb_hash_pairs(snap)[2 * i];
         slots[2] = korb_hash_pairs(snap)[2 * i + 1];
-        korb_value argv[2] = { slots[1], slots[2] };
-        RESULT yr = korb_block_yield(c, slots + 3, block, def_env, argv, 2, cself);
+        RESULT yr = korb_block_yield(c, slots + 3, block, def_env, &slots[1], 2, cself);
         if (UNLIKELY(yr.state != KORB_NORMAL)) return yr;
         const bool remove = keep ? !KORB_TRUTHY(yr.value) : KORB_TRUTHY(yr.value);
         if (remove) {
@@ -348,14 +345,12 @@ static RESULT korb_m_env_merge_bang(CTX *c, korb_value *slots, korb_ref self, ko
                 const char *old = getenv(name);
                 if (old != NULL) {
                     slots[3] = UNWRAP(korb_env_str_new(c, slots + 4, old, (uint32_t)strlen(old)));
-                    korb_value argv[3] = { slots[1], slots[3], slots[2] };
-                    RESULT yr = korb_block_yield(c, slots + 4, block, def_env, argv, 3, cself);
+                    RESULT yr = korb_block_yield3(c, slots + 4, block, def_env, slots[1], slots[3], slots[2], cself);
                     if (UNLIKELY(yr.state != KORB_NORMAL)) return yr;
                     slots[2] = yr.value;
                 }
             }
-            korb_value pair[2] = { slots[1], slots[2] };
-            CHECK(korb_m_env_aset(c, slots + 3, self, KORB_SLICE_MAKE(pair, 2)));
+            CHECK(korb_m_env_aset(c, slots + 3, self, KORB_SLICE_MAKE(&slots[1], 2)));
         }
     }
     return RESULT_OK(KORB_REF_GET(self));
@@ -503,8 +498,7 @@ static RESULT korb_m_env_replace(CTX *c, korb_value *slots, korb_ref self, korb_
         if (i >= h->len) break;
         slots[1] = korb_hash_pairs(h)[2 * i];
         slots[2] = korb_hash_pairs(h)[2 * i + 1];
-        korb_value pair[2] = { slots[1], slots[2] };
-        CHECK(korb_m_env_aset(c, slots + 3, self, KORB_SLICE_MAKE(pair, 2)));
+        CHECK(korb_m_env_aset(c, slots + 3, self, KORB_SLICE_MAKE(&slots[1], 2)));
     }
     return RESULT_OK(KORB_REF_GET(self));
 }

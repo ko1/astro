@@ -892,9 +892,8 @@ static RESULT korb_ary_chunk_impl(CTX *c, korb_value *slots, korb_ref self, NODE
         korb_ref cur = KORB_REF_AT(&slots[2]);
         CHECK(korb_ary_push_val(c, slots + 3, cur, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[0]));
         for (uint32_t i = 1; i < len; i++) {
-            korb_value argv[2] = { korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i - 1],
-                              korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i] };
-            RESULT r = korb_block_yield(c, slots + 3, block, def_env, argv, 2, &slots[1]);
+            RESULT r = korb_block_yield2(c, slots + 3, block, def_env, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i - 1],
+                                         korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i], &slots[1]);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             bool boundary = KORB_TRUTHY(r.value) ? slice_when : !slice_when;
             if (boundary) {                                         /* close chunk */

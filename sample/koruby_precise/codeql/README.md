@@ -122,6 +122,7 @@ value_param.ql              EXPERIMENT: same for korb_value parameters (not in t
 value_read_after_gc.ql      ratchet: any korb_value local (const too, through phi) held across a may-GC call
 objptr_after_gc.ql          ratchet: a VAL2* object pointer held across a may-GC call
 parked_param_after_gc.ql    ratchet: a parameter parked in a slot, then used bare (§8)
+local_value_array.ql        ratchet: a C-local korb_value array handed to a may-GC callee (§9)
 gc_reach.qll                shared may-GC reachability (Stale<seed>) for the three above
 interior_encapsulation.ql   spatial check
 borrow_escape.ql            escape check
@@ -241,3 +242,20 @@ heap 値の到達だけで反証される。
 この思い込みで「安全」と仕分けた 18 組を読み直し、8 組が本物だった。表は直した。
 `t/hand/gc_stale_paths_1021.rb` は、利用者のコールバックの中で `GC.start` を呼んで移動を起こし、これらの経路を通す
 （修正前のビルドは Hash#== が false を返し、その後 SEGV する）。
+
+## 9. local-value-array (`local_value_array.ql`) — ラチェット (2026-10-21)
+
+GC は C のスタックを見ないので、`korb_value e[N]` は値の写しを持つだけ。それを may-GC な関数に渡すと、相手が確保してから
+`e[i]` を読んだとき古い値になる。STRESS の gate で Psych::SyntaxError の join が SEGV したのがこれ（yaml_bridge.c の `e[6]` を
+korb_yaml_ev に渡し、そこがイベント配列を確保してから読んでいた。09-27 から潜在）。同じ形を探すと、ブロックの分割代入
+`|(a, *b), m|` で *rest の確保の後に呼び手の `argv[2]` を読む経路も出た（STRESS で m が nil）。
+
+- 規則: C ローカルの korb_value 配列（const も）への参照を引数に含み、呼ぶ相手が may-GC な呼び出し。
+  受け取った argv を確保の前に根付いた cell に写す korb_yseq_call / korb_symproc_yield は除く。
+- 修正前の木で 37 行。直したのは yaml_bridge.c、block_yield に argv を渡していた約 20 か所（korb_block_yield2 / 3 に）、
+  korb_yseq_call の遅い経路、Array#zip の行の展開、korb_block_yield 自身の展開、ENV の pair、process.c の初期化の scratch。
+- 誤検出として残したもの: 即値だけの配列（tracepoint の局所変数名の Symbol、Time の ivar 名、coverage の Fixnum）、
+  ancestors の MRO（push のたびに self から取り直している）、korb_fprint_* の系統（slots を持たない。todo）。
+  修正後の行数を上限（LARR_BASELINE）にした。
+- 自己テスト: test/localarr_cases.c（悪い 1: C 配列を確保してから読む関数へ。良い 2: slots に置く、GC しない関数へ）。
+

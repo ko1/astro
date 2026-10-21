@@ -5,6 +5,39 @@
 
 ## 2026-10-21 に入れたもの
 
+### Kernel#Array の respond_to_missing?、`def self.[]` の super、BasicObject#!= の refinement
+
+- Kernel#Array: メソッドが無くても利用者の #respond_to_missing?(:to_ary, true) が真なら送る（method_missing が答える）。
+- 利用者の `def self.[]` の `super` が組み込みの Array.[] / Hash.[] / Set.[] に届く。組み込みの `[]` は表に無いので、
+  super で見つからないとき vm->super_aref_skip を立てて送り直し、利用者の `[]` の分岐を 1 回だけ飛ばす（super_new_skip と同じ形）。
+- BasicObject#!= の中の == は呼び手の refinement を見ない（C のメソッドなので CRuby も外）。refine した != 自身は効く。
+- hand: super_aref_rtm_neq_1021。いずれも 10/04〜05 の todo。
+
+### C ローカルの korb_value 配列を GC は見ない（Psych の SEGV、ブロックの分割代入）
+
+- Psych の文法エラー: yaml_bridge.c が [:error, problem, context, …] を C ローカルの `e[6]` に作って korb_yaml_ev に渡し、
+  そこがイベント配列を確保してから e[1] / e[2] を読んでいた。GC の後の古い String で Psych::SyntaxError#initialize の
+  join が SEGV（09-27 から潜在。10/21 の STRESS で、テストを置くパスの長さで確保の巡り合わせが変わって表面化）。値は slots に置く。
+- ブロックの分割代入 `|(a, *b), m|`: *rest の配列を確保した後に、残りの引数を呼び手の C 配列（each_with_object の
+  `argv[2]`）から読んでいた。STRESS で m が nil。korb_block_yield_full は束縛の前に引数を根付いた cell に写す。
+- 呼び手の側: C ローカルの argv を korb_block_yield に渡していたところ（env / hash / enumerator / range / array の
+  each_with_* など約 20 か所）を、cursor の先頭の cell に置く korb_block_yield2 / 3 に。korb_yseq_call の遅い経路は
+  受け取った argv を枠の下に写してから渡す（速い経路は確保の前に枠へ写すので元から安全）。
+- codeql/local_value_array.ql: C ローカルの korb_value 配列を may-GC な関数に渡す呼び出し。修正前の木で 37 行
+  （yaml_bridge.c を含む）。残りは即値だけの配列（Symbol / Fixnum）と korb_fprint_* の系統で、ラチェットにした。
+- hand: block_destr_rest_gc_1021（STRESS の gate で効く）。psych_stream_classpath が STRESS で落ちていたのが前者。
+
+### #hash の再帰は一番外まで戻る（rb_exec_recursive_outer）
+
+- Array / Hash / Set の #hash と Struct / Data#hash は、そのスレッドで作業中の #hash を CTX の小さな表に積む（根付けた cell の
+  korb_ref と green thread）。どこかで循環に当たったら、内側の #hash は終わったところで一番外の呼び出しまで内部の throw
+  （タグ :__korb_hash_outer、値は表の位置）で抜け、一番外が自分の再帰の答えを返す。間の利用者の #hash（`super` の後）は
+  続きを走らない。test_thread の test_recursive_outer、core/struct/hash_spec の「recursive structs」。
+- Struct#hash がメンバの #hash を呼ぶようになった（中の Array・利用者のオブジェクトの #hash を尋ねる。前は内部の
+  korb_value_hash だけ）。メンバが即値・素の String だけなら前と同じ計算で、表にも積まない。
+- 費用（手元・参考、命令数、N=6M と 3M の差から 1 回あたり）: 2 メンバの Struct#hash 731 → 776、[1,2,3].hash は同じ木の
+  前後で +6。sp4 では未計測。hand: hash_recursive_outer_1021。
+
 ### "r+" の IO.popen を #dup したときの close_write
 
 - 双方向の popen は socketpair 1 本で、close_write は shutdown(SHUT_WR)。shutdown はソケットそのものに効くので、#dup した

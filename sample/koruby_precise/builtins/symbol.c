@@ -135,7 +135,10 @@ static RESULT korb_m_obj_eql(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_obj_neq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     /* BasicObject#!= is !(self == other) — dispatch #== so a user-defined == is honoured. */
     slots[0] = KORB_REF_GET(self); slots[1] = KORB_SLICE_GET(a, 0);
+    const bool refined = UNLIKELY(c->vm->refinements_active) && c->refinements != KORB_NIL;
+    if (refined) { korb_refine_push(c); c->refinements = KORB_NIL; }   /* a C method: the caller's refinements do not reach its == */
     RESULT r = korb_send(c, slots + 2, c->vm->mid_eq, 0, 1);
+    if (refined) korb_refine_pop(c);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     return RESULT_OK(KORB_TRUTHY(r.value) ? KORB_FALSE : KORB_TRUE);
 }

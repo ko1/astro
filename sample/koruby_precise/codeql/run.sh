@@ -24,6 +24,7 @@ n_escape() { grep -c "escapes non-accessor" 2>/dev/null || true; }
 n_unused() { grep -c "marked ARO_BORROW but" 2>/dev/null || true; }
 n_unseq()  { grep -c "unsequenced: this argument list" 2>/dev/null || true; }
 n_parked() { grep -c "parked in a slot, a may-GC call ran" 2>/dev/null || true; }
+n_larr()   { grep -c "not scanned by the GC" 2>/dev/null || true; }
 runq()     { "$CQ" query run --database="$1" "$HERE/$2" 2>/dev/null; }
 
 # interior-encapsulation ratchet: fail if direct interior accesses EXCEED this.
@@ -41,6 +42,9 @@ VRAG_BASELINE=296
 # objptr-after-gc / parked-param-after-gc ratchets (2026-10-21), same triage.
 OBJPTR_BASELINE=194
 PARKED_BASELINE=20
+# local-value-array ratchet (2026-10-21): 37 rows before that day's fixes (the yaml_bridge.c one was a SEGV);
+# what is left is immediates-only arrays (Symbols / Fixnums) and the korb_fprint_* family (README).
+LARR_BASELINE=8
 
 # ---- fixture DBs (borrow_cases.c for temporal; annotation_cases.c for escape/unused) ----
 FDB=$DBDIR/fixture
@@ -67,6 +71,11 @@ VDB=$DBDIR/vfix
 ( cd "$HERE/test" && "$CQ" database create "$VDB" --language=cpp --overwrite \
     --command="gcc -c value_cases.c -o value_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/value_cases.o"
+
+LDB=$DBDIR/lfix
+( cd "$HERE/test" && "$CQ" database create "$LDB" --language=cpp --overwrite \
+    --command="gcc -c localarr_cases.c -o localarr_cases.o" ) >/dev/null 2>&1
+rm -f "$HERE/test/localarr_cases.o"
 
 # ---- real koruby DB (build trace) ----
 KDB=$DBDIR/koruby
@@ -129,3 +138,9 @@ echo "objptr-after-gc:        self-test 1 TP / 1 TN,  koruby $NOP (<= $OBJPTR_BA
 NPP=$(runq "$KDB" parked_param_after_gc.ql | n_parked)
 [ "$NPP" -le "$PARKED_BASELINE" ] || { runq "$KDB" parked_param_after_gc.ql | grep "parked in"; fail "parked-param-after-gc $NPP > baseline $PARKED_BASELINE"; }
 echo "parked-param-after-gc:  self-test 1 TP / 1 TN,  koruby $NPP (<= $PARKED_BASELINE)   ok"
+
+# 10. local-value-array  (ratchet: a C-local korb_value array handed to a may-GC callee)
+[ "$(runq "$LDB" local_value_array.ql | n_larr)" -eq 1 ] || fail "local_value_array self-test != 1"
+NLA=$(runq "$KDB" local_value_array.ql | n_larr)
+[ "$NLA" -le "$LARR_BASELINE" ] || { runq "$KDB" local_value_array.ql | grep "not scanned"; fail "local-value-array $NLA > baseline $LARR_BASELINE"; }
+echo "local-value-array:      self-test 1 TP / 2 TN,  koruby $NLA (<= $LARR_BASELINE)   ok"

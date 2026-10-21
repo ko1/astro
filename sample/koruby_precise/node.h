@@ -608,6 +608,18 @@ RESULT korb_send_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,   /
  * `captured_self`.  NEXT is folded to NORMAL. */
 RESULT korb_block_yield(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
                         const korb_value *argv, uint32_t argc, korb_value *captured_self);
+/* Yield values held in C locals: they go into the cursor's first cells (rooted) before anything can
+ * collect.  `argv` itself must not be a C array — the GC does not scan the C stack. */
+static inline RESULT korb_block_yield2(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
+                                       const korb_value a0, const korb_value a1, korb_value *captured_self) {
+    slots[0] = a0; slots[1] = a1;
+    return korb_block_yield(c, slots + 2, block, def_env, slots, 2, captured_self);
+}
+static inline RESULT korb_block_yield3(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
+                                       const korb_value a0, const korb_value a1, const korb_value a2, korb_value *captured_self) {
+    slots[0] = a0; slots[1] = a1; slots[2] = a2;
+    return korb_block_yield(c, slots + 3, block, def_env, slots, 3, captured_self);
+}
 
 /* `break` ownership — see CTX::break_blk.  The innermost block yield a break
  * passes through claims it by recording which block entry raised it; the call
