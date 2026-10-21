@@ -1310,6 +1310,8 @@ struct korb_vm {
      * FILE* lives here (raw C pointers, not korb_values → no GC scan/forward). */
     struct KorbIORep **io_reps;   /* open streams (libc-stable reps; the IO object holds the index) */
     uint32_t io_cnt, io_capa;
+    korb_value *io_owner;         /* io_owner[idx]: the IO object (weak: korb_weak_walk closes a dead one's fd), 0 = none */
+    uint32_t io_owner_capa;
 
     /* global function table (no-receiver calls: puts, p, user `def foo`) */
     struct korb_method **methods;

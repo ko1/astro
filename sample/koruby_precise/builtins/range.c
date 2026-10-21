@@ -482,6 +482,8 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
     /* An exclusive numeric range needs end-1, which only exists for an Integer end. */
     if (UNLIKELY(r->exclude_end && !KORB_INTEGER_P(r->rend) && korb_range_num_p(c, r->rend)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "cannot exclude non Integer end value");
+    if (KORB_SLICE_LEN(a) >= 1 && FIXNUM_P(KORB_SLICE_GET(a, 0)) && FIX2LONG(KORB_SLICE_GET(a, 0)) < 0)   /* any range, before Enumerable#max's wording */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");
     if (UNLIKELY(SELF_RANGE->rbegin == KORB_NIL)) {       /* beginless: count down from the end */
         r = SELF_RANGE;
         if (KORB_SLICE_LEN(a) == 0 || KORB_SLICE_GET(a, 0) == KORB_NIL) {   /* max → the end */
@@ -556,7 +558,7 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
                                   korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
         }
-        if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size");
+        if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");   /* range_max */
         if (!korb_range_int_bounds(r, &lo, &hi)) return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate");
         if (n > hi - lo) n = hi > lo ? hi - lo : 0;   /* clamp before narrowing */
         const uint32_t take = (uint32_t)n;
@@ -637,7 +639,13 @@ static RESULT korb_m_range_initialize(CTX *c, korb_value *slots, korb_ref self, 
 static RESULT korb_m_range_first(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(SELF_RANGE->rbegin == KORB_NIL))
         return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the first element of beginless range");
-    if (KORB_SLICE_LEN(a) >= 1) return korb_m_range_take(c, slots, self, a);
+    if (KORB_SLICE_LEN(a) >= 1) {                         /* range_first's own check, before #take's wording */
+        korb_sword_t n;
+        CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));
+        if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");
+        slots[0] = LONG2FIX(n);
+        return korb_m_range_take(c, slots + 1, self, KORB_SLICE_MAKE(slots, 1));
+    }
     return RESULT_OK(SELF_RANGE->rbegin);
 }
 static RESULT korb_m_range_last(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  {

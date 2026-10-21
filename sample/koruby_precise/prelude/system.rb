@@ -45,7 +45,7 @@ class Thread
   def backtrace_locations(*args)
     strs = equal?(Thread.current) ? __bt_current('Thread#backtrace_locations', args)
                                   : __backtrace_other(*args)
-    strs && strs.map { |s| Thread::Backtrace::Location.new(s) }
+    strs && strs.map { |s| Thread::Backtrace::Location.__new(s) }
   end
   # CRuby reports the call to #backtrace itself as position 0: the same place as
   # the caller's, labelled with the method.  Below it is Kernel#caller's list.

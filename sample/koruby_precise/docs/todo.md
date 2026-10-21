@@ -5,9 +5,10 @@
 
 
 
-## 未: chilled 文字列の警告に位置が無い (2026-10-20)
-`"foo" << "bar"` の deprecated 警告が `warning: literal string ...` だけで、CRuby の `fs.rb:1: ` が付かない
-（korb_unchill → korb_warn_deprecated → korb_warn_ignore_verbose は位置を持たない。C の呼び出し元から今の行を引く口が無い）。
+## 未: chilled 文字列の警告に位置が無い（演算子 `<<` の形だけ）(2026-10-20、10/21 に一部)
+`s.upcase!` / `s.concat(x)` / `s.send(:<<, x)` など送信で呼ぶ形は 10/21 に位置が付いた（いちばん内側の C の枠の self が
+その文字列なら、枠のリンクが呼び出し行を持つ。korb_unchill_pos）。`a << "bar"` は node_shl が枠を作らずに直接追記するので
+まだ `warning: ...` だけ。行は flink から分かるが、ファイル（そのフレームのメソッドのファイル）を引く口が要る。
 --debug-frozen-string-literal の chilled 側の「info: the string was created here」も同じ理由で未実装。
 FrozenError の「, created at FILE:LINE」は 10/20 に実装済み（parse 時に node_str_frozen_dbg に切り替える）。
 test_rubyoptions の test_frozen_string_literal_debug_chilled_strings、rubyspec command_line/frozen_strings の 1 例。
@@ -40,9 +41,12 @@ test_string の test_start_with_timeout_memory_leak。
 最初の子プロセスを待つときに signalfd を作るので、tool/test の fd 漏れ検査がその test で `[signalfd]` を報告する
 （失敗にはならない）。起動時に作るか、CRuby の timer thread の fd と同じく検査対象から外れる番号に置く。
 
-## 未: テスト用 C 拡張 -test-/string の半分が作れない (2026-10-20)
-capacity.c cstr.c ellipsize.c enc_dummy.c enc_str_buf_cat.c fstring.c modify.c new.c normalize.c qsort.c
-rb_str_dup.c set_len.c（rb_str_capacity などの内部 API が Track A に無い）。test_string の capacity / cstr_term 系 4 件。
+## 未: テスト用 C 拡張 -test-/string の半分が作れない (2026-10-20、10/21 に中身を確認)
+capacity.c cstr.c fstring.c normalize.c は CRuby の内部ヘッダ（internal.h / internal/string.h / internal/file.h）、
+rb_str_dup.c は RString の内部（RSTRING_NOEMBED・RUBY_ELTS_SHARED）を使うので Track A では組めない。test_string の
+capacity / cstr_term 系 4 件はこちら。公開 API で足りないのは NUM2LEN / rb_len_t（ellipsize・modify・new・set_len）、
+rb_str_ellipsize、rb_define_dummy_encoding、rb_str_conv_enc_opts、ruby_qsort で、使うのは test/-ext- のテストだけ
+（実際の gem で見たことはない）。
 
 ## 未: 変換表に無いエンコーディング (2026-10-20)
 tools/gen_transcode.rb の MULTI は Shift_JIS / Windows-31J / EUC-JP / CP51932 / Big5 だけ。GBK・GB2312・GB18030（4 バイト、
@@ -56,11 +60,6 @@ CRuby は include / prepend の時点で iclass の鎖を確定し、既に鎖�
 （`m1.include m0; sc.include m1; sc.prepend m; sc.prepend m1` で m1 の後の m0 が無い）、(2) include 先で prepend を持つ
 モジュールが重複する（test_module の test_include_with_prepend: `[:p, :a, :s, :q, :q, :p, :r, :c]`）。
 test_module の test_prepend_after_include / test_include_with_prepend。
-
-## 未: 捨てられた File / IO の fd を GC が閉じない (2026-10-20)
-CRuby は到達できなくなった IO を GC で閉じ、記述子が尽きたとき（EMFILE）は GC してから 1 回やり直す（rb_gc_for_fd）。
-koruby は閉じないので、close し忘れるプログラムは長く動くと fd が尽きる。`tap { 50.times { File.open("/dev/null") } }; GC.start`
-の後も 50 本開いたまま。test_dir の test_glob_gc_for_fd。IO の一覧を弱参照で持ち、GC の後に死んだものを閉じる仕組みが要る。
 
 ## 未: fstring プールが弱参照でない (2026-10-20)
 vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= は素の String キーを fstring にする
@@ -136,8 +135,6 @@ test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc 
 - clone したクラスに写したメソッドの @@x が clone 側を引く（CRuby は元のクラス、test_variable の test_cloned_allows_setting_cvar）。
   korb_class_dup で def_cref に元の owner を入れれば cvar は直るが、def_cref は eval の cref として定数の探索にも使うので、
   cvar 専用の欄を足すかを決めてから。extend したモジュールの @@x が特異クラスの class_variables に出る件も同じ組。
-- `lambda do Proc.new { return } end.call.call` が LocalJumpError にならない（`->` は正しい）。`lambda` は呼び出しなので
-  parse 時に return の境界にできず、実行時にも lambda の枠を飛び先として見ていない（test_lambda 2 件）。
 - IO の読み出し変換（builtins/io.c korb_io_fill_conv_p、2026-10-19）は CRuby と同じく 1 文字ずつ変換するので、変換しながらの gets が
   CRuby の約 2 倍の時間（手元の下見: 4 MB の EUC-JP→UTF-8 で 0.23 s 対 0.11 s、read 一括は 0.073 s 対 0.017 s。sp4 では未計測）。
   内部エンコーディングが UTF-16/32 か ISO-2022-JP、または invalid: / undef: 指定のときは従来の「読んでから String#encode」の経路のまま
@@ -169,14 +166,10 @@ test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc 
   - astrogre の捕獲グループは 256 個まで（CRuby は 32767）。配列が固定長（context.h ASTROGRE_MAX_GROUPS）。
   - `Proc#refined` の入れ子: refined 本体の中で作った Proc を refined すると外側の refinement を引き継がない
     （Proc が作られた時点の字句的な refinement を持っていない）。test_proc の refined 系 9 件もこの機能まわり。
-  - `obj.instance_eval { super() }` が module のメソッド内だと NoMethodError（CRuby は TypeError、期待クラスは include 先）。
   - `module it::Foo; X; end` を別の外側で 2 回: 定数表が平らなので 2 回目も最初の `Foo::X` を読む（test_class、Bug #20948）。
   - private の判定が「受け手 == self」なので `(self).priv` や `o = self; o.priv` も通ってしまう（CRuby は字句的な `self.` だけ）。
   - `Enumerator#lazy` が元の Enumerator を配列にしてしまう（`"foo".each_char.lazy.inspect`）。
   - NoMethodError#private_call? が `self.foo` で false（CRuby は字句的な `self.` を FCALL として true）。上の `(self).priv` と同じく構文の印が要る。
-  - `Kernel.instance_method(:inspect).bind_call(str)`（String / Array / Hash のサブクラス）が型ごとの inspect になる（CRuby は rb_obj_inspect: `#<C:0x… @a=1>`、ivar なしは rb_any_to_s）。test_object test_inspect_complex。
-  - `BasicObject` のサブクラスでの `instance_eval("Object")` が NameError にならない（eval の cref で top-level 定数を引いてしまう）。test_name_error test_info_const。
-  - `(1..5).max(-1)`（ブロックなし、Fixnum の範囲）の文言が "negative array size"（CRuby は "… (or size too big)"）。
 - 10/20 03:07 JST に ~/ruby/src/master が d568c61094（9/14）→ e4e11a7147 に更新され、~/ruby/install/master も入れ直された。
   新しい基準で 49f64e95（作業前）を測り直すと rubyspec は 3,752 ファイル pass 32,436 / fail 49 / err 51、
   make test は CRuby と違う行 60（syntax_tree_nodes・uncaught_detailed_message・io_buffer_slices ほか、新しい CRuby の変化への追従待ち）。

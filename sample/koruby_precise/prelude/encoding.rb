@@ -262,6 +262,10 @@ class Encoding
   STATELESS_ISO_2022_JP = Encoding.new("stateless-ISO-2022-JP") unless const_defined?(:STATELESS_ISO_2022_JP, false)
   Stateless_ISO_2022_JP = STATELESS_ISO_2022_JP unless const_defined?(:Stateless_ISO_2022_JP, false)
   STATELESS_ISO_2022_JP_KDDI = Encoding.new("stateless-ISO-2022-JP-KDDI") unless const_defined?(:STATELESS_ISO_2022_JP_KDDI, false)
+  class << self   # CRuby has no Encoding.new: the prelude above made every instance it needs
+    alias_method :__new, :new
+    undef_method :new
+  end
   Stateless_ISO_2022_JP_KDDI = STATELESS_ISO_2022_JP_KDDI unless const_defined?(:Stateless_ISO_2022_JP_KDDI, false)
   @@__default_external = @@__locale = UTF_8
   @@__default_internal = nil

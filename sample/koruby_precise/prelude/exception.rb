@@ -141,7 +141,7 @@ class Exception
     unless raw
       b = backtrace
       return nil if b.nil?
-      raw = b.map { |s| s.is_a?(String) ? Thread::Backtrace::Location.new(s) : s }
+      raw = b.map { |s| s.is_a?(String) ? Thread::Backtrace::Location.__new(s) : s }
     end
     # the raising position knows its exception: RubyVM::AbstractSyntaxTree.node_id_for_backtrace_location
     # picks the node by the exception's name (koruby's positions carry no node id)
@@ -185,6 +185,10 @@ class Thread
     # A backtrace position.  koruby builds backtraces as "path:lineno:in 'label'"
     # strings, so a Location is that string with the three fields split back out.
     class Location
+      class << self   # made only by #caller_locations / #backtrace_locations (CRuby has no Location.new)
+        alias_method :__new, :new
+        undef_method :new
+      end
       def initialize(str)
         @str = str
         i = str.rindex(":in '")
@@ -287,7 +291,7 @@ module Kernel
   # would to a caller() written at the call site.
   private def caller_locations(*args)
     strs = __caller_strings(*args)
-    strs && strs.map { |s| Thread::Backtrace::Location.new(s) }
+    strs && strs.map { |s| Thread::Backtrace::Location.__new(s) }
   end
 end
 
@@ -627,6 +631,7 @@ end
 # ここで振り分ける: 暗黙パラメータは #local_variables には出さず、
 # #implicit_parameter_get / #implicit_parameters から見せる。
 class Binding
+  class << self; undef_method :new; end   # made only by #binding (CRuby)
   IMPLICIT_PARAM_NAMES__ = [:it, :_1, :_2, :_3, :_4, :_5, :_6, :_7, :_8, :_9].freeze
 
   def eval(src, *rest)

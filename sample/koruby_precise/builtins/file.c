@@ -1315,8 +1315,10 @@ static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "negative offset %ld given", (long)off);
     if (UNLIKELY(has_len && want < 0))
         return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "negative length %ld given", (long)want);
-    uint32_t plen; const char *const path = korb_str_cstr_len(slots[0], &plen);   /* re-read: it may have moved */
-    const int fd = open(path, O_RDONLY);
+    uint32_t plen; const char *path = korb_str_cstr_len(slots[0], &plen);   /* re-read: it may have moved */
+    int fd = open(path, O_RDONLY);
+    char pcopy[PATH_MAX]; const char *rp;
+    if (fd < 0 && (rp = korb_gc_for_fd_path(c, slots + 1, errno, path, pcopy, sizeof pcopy)) != NULL) { path = rp; fd = open(path, O_RDONLY); }
     if (fd < 0) return korb_raise_errno(c, slots + 1, errno, "rb_sysopen", path);
     { struct stat rst;                                 /* open(2) opens a directory; read(2) is what fails */
       if (fstat(fd, &rst) == 0 && S_ISDIR(rst.st_mode)) { close(fd); return korb_raise_errno(c, slots + 1, EISDIR, "io_fread", path); } }
@@ -1440,10 +1442,12 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (pi >= 0 && FIXNUM_P(korb_hash_pairs(oh)[2 * pi + 1]))
             perm = (mode_t)FIX2LONG(korb_hash_pairs(oh)[2 * pi + 1]);
     }
-    uint32_t plen; const char *const path = korb_str_cstr_len(slots[0], &plen);   /* re-read: they may have moved */
+    uint32_t plen; const char *path = korb_str_cstr_len(slots[0], &plen);   /* re-read: they may have moved */
     const int oflags = O_WRONLY | O_CREAT |
                        (oa.mode[0] == 'a' ? O_APPEND : (oa.mode[0] == 'w' ? O_TRUNC : 0));
-    const int fd = open(path, oflags, perm);
+    int fd = open(path, oflags, perm);
+    char pcopy[PATH_MAX]; const char *rp;
+    if (fd < 0 && (rp = korb_gc_for_fd_path(c, slots + 2, errno, path, pcopy, sizeof pcopy)) != NULL) { path = rp; fd = open(path, oflags, perm); }
     if (fd < 0) return korb_raise_errno(c, slots + 2, errno, "rb_sysopen", path);
     if (has_off && lseek(fd, (off_t)off, SEEK_SET) < 0) {   /* a negative offset: EINVAL (CRuby's rb_io_seek) */
         const int e = errno;
@@ -2219,6 +2223,8 @@ static RESULT korb_dir_list(CTX *c, korb_value *slots, korb_slice a, bool with_d
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1)", KORB_SLICE_LEN(a));
     RESULT err; const char *path = korb_path_arg(c, slots, a, &err); if (!path) return err;
     DIR *d = opendir(path);
+    char pcopy[PATH_MAX]; const char *rp;
+    if (!d && (rp = korb_gc_for_fd_path(c, slots, errno, path, pcopy, sizeof pcopy)) != NULL) { path = rp; d = opendir(path); }
     if (!d) return korb_raise_errno(c, slots, errno, "opendir", path);
     slots[0] = UNWRAP(korb_ary_new(c, slots, 16));
     korb_ref arr = KORB_REF_AT(&slots[0]);
@@ -2287,6 +2293,8 @@ static RESULT korb_dir_open_err(CTX *c, korb_value *slots, const int e, const ch
 static RESULT korb_dir_fill(CTX *c, korb_value *slots, korb_ref obj, const char *path, uint32_t plen, uint32_t enc,
                             const korb_value arg) {
     DIR *d = opendir(path);
+    char pcopy[PATH_MAX]; const char *rp;
+    if (!d && (rp = korb_gc_for_fd_path(c, slots, errno, path, pcopy, sizeof pcopy)) != NULL) { path = rp; d = opendir(path); }
     if (!d) return korb_dir_open_err(c, slots, errno, path, arg);
     slots[0] = UNWRAP(korb_ary_new(c, slots, 16));            /* entries (rooted) */
     /* names come from the OS: the `encoding:` option (or the locale) says what
@@ -2607,8 +2615,9 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
     }
     char fp[PATH_MAX]; korb_glob_fspath(g, rel, fp, sizeof fp);
     struct dirent **ents = NULL;
-    const int nent = scandir(fp, &ents, korb_glob_dsel, alphasort);     /* sorted, as CRuby lists */
-    if (nent < 0 && (errno == EMFILE || errno == ENFILE))               /* out of descriptors: CRuby raises, not skips */
+    int nent = scandir(fp, &ents, korb_glob_dsel, alphasort);           /* sorted, as CRuby lists */
+    if (nent < 0 && korb_gc_for_fd(g->c, slots, errno)) nent = scandir(fp, &ents, korb_glob_dsel, alphasort);
+    if (nent < 0 && (errno == EMFILE || errno == ENFILE))               /* still out of descriptors: CRuby raises, not skips */
         return korb_raise_errno(g->c, slots, errno, NULL, "");
     if (nent < 0 && errno == EACCES &&                                   /* CRuby's sys_warning, $VERBOSE only */
         korb_const_get(g->c->vm, korb_intern_lit(g->c->vm, "$VERBOSE", 8)) == KORB_TRUE)

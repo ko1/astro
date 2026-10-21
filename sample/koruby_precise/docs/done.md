@@ -16,6 +16,23 @@ Proc は、もう返ったかもしれない定義元のフレームへの生の
 すべて korb_bt_known_method で確かめるようにした。lobsters は最後まで走る（手元、1 反復 1,691 ms）。
 小さな再現は作れていない（返ったフレームの同じ位置に `iseq | 1` が残る並びが要る）。
 
+### 捨てられた IO の fd を GC が閉じる / 記述子切れで GC してやり直す
+
+IO オブジェクトを番号 → 持ち主の弱い表（vm->io_owner）に載せ、korb_weak_walk で死んだ持ち主の fd を書き出して閉じる
+（autoclose = false は rep の keep_fd に写す）。open / opendir / scandir が EMFILE / ENFILE なら 1 回 GC してやり直す
+（korb_gc_for_fd、CRuby の rb_gc_for_fd。借りたパスは先に写す）。test_dir の test_glob_gc_for_fd の形が通る。
+
+### 受け手の文言・`.new` の無いクラス・error_highlight など
+
+- NoMethodError の受け手: Proc / Method / Thread ほか組み込みの種類と、そのサブクラスは本当のクラスの名前
+  （"an instance of Object" と出ていた）。演算子（`Q + 1`）はクラスなら "class Q"。
+- Binding / Method / UnboundMethod / Encoding / Thread::Backtrace::Location は `.new` を持たない（内部は `__new`、起動時の
+  `__` の別名は反射から隠す）。
+- error_highlight: 1 行に入れ子のブロック（`t { 1.time {} }`）があるとき、失敗した呼び出しを持つブロックを選ぶ。
+  test/error_highlight は 11 → 2 失敗。
+- chilled 文字列の警告に位置（送信で呼ぶ形）、BasicObject 系の受け手への instance_eval(String) で最上位の定数を引かない、
+  モジュールのメソッドの中の `obj.instance_eval { super }` の TypeError、Range#first / #max の負の件数の文言。
+
 ### Class#new の例外の段と行、範囲リテラルの "bad value for range" の行
 
 組み込みの #initialize（Range / String / Array / Struct.new ほか）が投げた例外が、`X#initialize` / `X.new` の段を持たず

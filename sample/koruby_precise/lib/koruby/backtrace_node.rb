@@ -128,6 +128,12 @@ module Koruby
         kind.each { |k| break if (scope = chain.reverse.find { |s| s.is_a?(k) }) }
       end
       scope ||= chain.last
+      # one line holding nested blocks (`t { 1.time {} }`): the frame's block is the one whose own code
+      # makes the failed call, not merely the innermost (the block handed to that call)
+      if hint && kind.include?(Ruby::Prism::LambdaNode) && cands_in(scope, line).none? { |n| node_name(n) == hint }
+        better = chain.reverse.find { |s| kind.any? { |k| s.is_a?(k) } && cands_in(s, line).any? { |n| node_name(n) == hint } }
+        scope = better if better
+      end
       # candidates: raisers covering the line in the scope's own code (nested scopes are
       # candidates themselves but are not entered)
       # a `when` value / an `in` pattern called with #===: that value
@@ -158,17 +164,7 @@ module Koruby
           return hit if hit
         end
       end
-      cands = []
-      stack = scope.compact_child_nodes.dup
-      until stack.empty?
-        n = stack.pop
-        next unless covers?(n, line)
-        nested = SCOPES.any? { |k| n.is_a?(k) }
-        # a nested class / module body is an operation of this scope (its superclass check, its reopen);
-        # a nested block / method / lambda is not
-        cands << n if RAISERS.any? { |k| n.is_a?(k) } && !(nested && !n.is_a?(Ruby::Prism::ClassNode) && !n.is_a?(Ruby::Prism::ModuleNode) && !n.is_a?(Ruby::Prism::SingletonClassNode))
-        stack.concat(n.compact_child_nodes) unless nested
-      end
+      cands = cands_in(scope, line)
       # a constant raises only NameError, for its own name
       cands.reject! { |n| CONSTANTS.any? { |k| n.is_a?(k) } && node_name(n) != hint }
       return scope unless scope.is_a?(Ruby::Prism::ProgramNode) || !cands.empty?
@@ -180,6 +176,22 @@ module Koruby
         return named.max_by { |n| n.location.end_offset - n.location.start_offset } unless named.empty?
       end
       cands.min_by { |n| n.location.end_offset - n.location.start_offset }
+    end
+
+    # raisers covering the line in the scope's own code (nested scopes are candidates themselves but are not entered)
+    def self.cands_in(scope, line)
+      cands = []
+      stack = scope.compact_child_nodes.dup
+      until stack.empty?
+        n = stack.pop
+        next unless covers?(n, line)
+        nested = SCOPES.any? { |k| n.is_a?(k) }
+        # a nested class / module body is an operation of this scope (its superclass check, its reopen);
+        # a nested block / method / lambda is not
+        cands << n if RAISERS.any? { |k| n.is_a?(k) } && !(nested && !n.is_a?(Ruby::Prism::ClassNode) && !n.is_a?(Ruby::Prism::ModuleNode) && !n.is_a?(Ruby::Prism::SingletonClassNode))
+        stack.concat(n.compact_child_nodes) unless nested
+      end
+      cands
     end
 
     # the method / constant a node names: an assignment target's own name, an index target's []=

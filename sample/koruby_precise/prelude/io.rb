@@ -353,7 +353,10 @@ class IO
 
   private def __apply_open_opts(opts)
     return self unless opts.is_a?(Hash) && !opts.empty?
-    @autoclose = opts[:autoclose] ? true : false if opts.key?(:autoclose)
+    if opts.key?(:autoclose)
+      @autoclose = opts[:autoclose] ? true : false
+      __keep_fd(!@autoclose)
+    end
     # the newline decorator is rejected against the mode the stream was OPENED
     # with, before :binmode below can turn a text stream binary
     __check_newline_opt(opts[:newline]) unless opts[:newline].nil?   # nil = not given (CRuby)
@@ -549,6 +552,7 @@ class IO
   def autoclose=(v)
     raise IOError, "closed stream" if CLOSED_P__.bind_call(self)
     @autoclose = v ? true : false
+    __keep_fd(!@autoclose)
     v
   end
 

@@ -7,7 +7,7 @@ predicate calls(Function f, Function g) {
 }
 
 predicate mayGcFn(Function f) {
-  f.hasName("korb_alloc")
+  f.hasName("korb_alloc") or f.hasName("aro_gc_collect")   /* GC.start, korb_gc_for_fd */
   or
   exists(Function g | mayGcFn(g) and calls(f, g))
 }

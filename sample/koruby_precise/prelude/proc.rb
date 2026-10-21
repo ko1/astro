@@ -80,6 +80,7 @@ end
 # Ruby 4.1 #source_range: where the `def` (or the define_method block) was
 # written, or nil for a method with no Ruby source.
 class Method
+  class << self; undef_method :new; end   # made only by #method (CRuby)
   def source_range = Ruby::SourceRange.__send__(:__build, __source_range_info)
   private :__source_range_info
   def syntax_tree
@@ -113,6 +114,7 @@ class Method
 end
 
 class UnboundMethod
+  class << self; undef_method :new; end   # made only by #instance_method / #unbind (CRuby)
   def source_range = Ruby::SourceRange.__send__(:__build, __source_range_info)
   private :__source_range_info
   def syntax_tree

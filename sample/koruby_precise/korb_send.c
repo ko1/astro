@@ -4055,11 +4055,18 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
     } else m = korb_super_find(c, mid, entry_cell, self, &found_def);
     const korb_value def_class = (((uintptr_t)entry_cell & 7u) == KORB_FID_METHOD)
         ? ((const struct korb_method *)((uintptr_t)entry_cell & ~(uintptr_t)7u))->owner : KORB_NIL;
-    if (UNLIKELY(in_block) && KORB_CLASS_P(def_class) && !VAL2CLASS(def_class)->is_module &&
-        !VAL2CLASS(def_class)->is_singleton && !korb_obj_kind_of_p(c, self, def_class)) {   /* `obj.instance_eval { super }` */
+    korb_value expected = KORB_NIL;                     /* `obj.instance_eval { super }`: the class self must be of */
+    if (UNLIKELY(in_block) && KORB_CLASS_P(def_class) && !VAL2CLASS(def_class)->is_singleton && !korb_obj_kind_of_p(c, self, def_class)) {
+        if (!VAL2CLASS(def_class)->is_module) expected = def_class;
+        else {                                            /* a module's method: the class it was called through (CRuby's iclass) */
+            const korb_value *const home = frame_base ? korb_block_home_base(c->vm, frame_base) : NULL;
+            if (home != NULL) expected = korb_class_obj_of(c, home[-1]);
+        }
+    }
+    if (UNLIKELY(KORB_CLASS_P(expected))) {
         const uint32_t mid_to_s = korb_intern_lit(c->vm, "to_s", 4);   /* the classes' own #to_s, as CRuby's PRIsVALUE */
+        slots[1] = expected;
         slots[0] = korb_class_obj_of(c, self);
-        slots[1] = def_class;
         slots[3] = slots[0]; slots[2] = UNWRAP(korb_send(c, slots + 4, mid_to_s, 0, 0));
         slots[3] = slots[1]; slots[3] = UNWRAP(korb_send(c, slots + 4, mid_to_s, 0, 0));
         if (!KORB_STRING_P(slots[2]) || !KORB_STRING_P(slots[3])) return korb_raise(c, slots + 4, KORB_E_TYPE, line, "self has wrong type to call super in this context");

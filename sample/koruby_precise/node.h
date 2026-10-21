@@ -311,6 +311,8 @@ RESULT korb_hash_merge_val(CTX *c, korb_value *slots, korb_ref href, korb_value 
 /* Range (korb_runtime.c) — begin staged (rooted), end by value */
 RESULT korb_range_new(CTX *c, korb_value *slots, korb_ref bref, korb_value end, uint32_t exclude_end);
 RESULT korb_range_new_at(CTX *c, korb_value *slots, korb_ref bref, korb_value end, uint32_t exclude_end, uint32_t line);
+bool   korb_gc_for_fd(CTX *c, korb_value *slots, int err);   /* EMFILE / ENFILE: collect once (dead IOs close), caller retries */
+const char *korb_gc_for_fd_path(CTX *c, korb_value *slots, int err, const char *path, char *buf, size_t bufsz);   /* same, path copied first */
 
 /* alias new old (and Module#alias_method) — copy a method under a new name. */
 RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm, uint32_t oldm,

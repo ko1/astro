@@ -2286,6 +2286,15 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
         for (korb_value o = KORB_CLASS_P(c->eval_cref) ? VAL2CLASS(c->eval_cref)->enclosing : KORB_NIL;
              eidx == UINT32_MAX && KORB_CLASS_P(o); o = VAL2CLASS(o)->enclosing)
             eidx = korb_const_index_owned(vm, name_sym, o);
+        if (eidx == UINT32_MAX && owner_name == 0 && line != 0 && !korb_const_object_fallback_p(vm, c->eval_cref)) {
+            /* a BasicObject-rooted receiver: no top-level fallback either (CRuby: "uninitialized constant B::Object").
+             * line 0 = a read the parser made up (`::X` reads Object through one) */
+            const korb_value ec = c->eval_cref;
+            slots[0] = VAL2CLASS(ec)->is_singleton && KORB_CLASS_P(VAL2CLASS(ec)->superclass) ? VAL2CLASS(ec)->superclass : ec;
+            slots[1] = ID2SYM(name_sym);
+            korb_flink_stage_at(c, &slots[fb_off], line);
+            return korb_send(c, slots + 2, korb_intern_lit(vm, "const_missing", 13), line, 1);
+        }
         if (eidx != UINT32_MAX) {
             if (UNLIKELY(vm->deprconst_cnt != 0) && korb_const_deprecated_p(vm, vm->const_owners[eidx], name_sym)) {   /* `c.class_eval "FOO"` */
                 slots[0] = vm->const_vals[eidx];

@@ -1498,12 +1498,15 @@ korb_float_to_s(double d, char *buf)
 
 /* An operator the receiver does not have ("undefined method '+' for nil"), with the #name / #receiver / #args
  * a missed send carries.  `arg` is KORB_UNDEF for a unary operator. */
+static const char *korb_nomethod_recv_desc(CTX *c, korb_value *scratch, korb_value v, char *buf, size_t sz);   /* fwd */
 RESULT
 korb_raise_op_nomethod(CTX *c, korb_value *slots, uint32_t line, const char *op, korb_value recv, korb_value arg)
 {
     struct korb_vm *const vm = c->vm;
     slots[0] = recv; slots[1] = arg;                   /* rooted across the raise + ivar_set allocs */
-    RESULT r = korb_raise(c, slots + 2, KORB_E_NOMETHOD, line, "undefined method '%s' for %s", op, korb_a_type_name(recv));
+    char rd[256];                                      /* "class Q", "an instance of Proc" (a class's #name may run Ruby) */
+    const char *const desc = korb_nomethod_recv_desc(c, slots + 2, recv, rd, sizeof rd);
+    RESULT r = korb_raise(c, slots + 2, KORB_E_NOMETHOD, line, "undefined method '%s' for %s", op, desc);
     if (UNLIKELY(!KORB_EXC_P(r.value))) return r;
     slots[2] = r.value;
     const korb_ref eref = KORB_REF_AT(&slots[2]);
@@ -2969,7 +2972,9 @@ static void korb_subclasses_sweep(CTX *c) {
         a->len = w;
     }
 }
+static void korb_io_weak_walk(CTX *c);   /* builtins/io.c */
 void korb_weak_walk(CTX *c) {
+    korb_io_weak_walk(c);
     korb_subclasses_sweep(c);
     korb_wtab_sweep(c, &c->vm->sklass);
     korb_wtab_sweep(c, &c->vm->objivar);
@@ -5687,7 +5692,8 @@ static RESULT korb_bind_lvget_sym(CTX *c, korb_value *slots, korb_ref self, uint
     if (i >= 0) return RESULT_OK(korb_bind_env_get(b, (uint32_t)i));
     korb_value xv;
     if (korb_bind_extra_get(b, sym, &xv)) return RESULT_OK(xv);
-    return korb_raise(c, slots, KORB_E_NAME, 0, "local variable '%s' is not defined for %s", korb_sym_name(c->vm, sym), "an instance of Binding");
+    return korb_raise(c, slots, KORB_E_NAME, 0, "local variable '%s' is not defined for #<Binding:0x%016zx>",   /* CRuby names the binding by its #inspect */
+                      korb_sym_name(c->vm, sym), korb_inspect_addr(c, KORB_REF_GET(self)));
 }
 static RESULT korb_m_bind_lvget(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     uint32_t sym;   /* Symbol/String, or #to_str-coercible */
@@ -6558,6 +6564,7 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
         dst->rest_slot = -1; dst->uses_block = 1;          /* `Foo.orig_new { }` hands the block to #initialize */
         dst->owner = KORB_NIL; dst->dm_proc = KORB_NIL;
         dst->rbfn = korb_m_class_new_alias;
+        dst->hidden = !c->vm->boot_done && korb_internal_helper_name_p(korb_sym_name(c->vm, newm));   /* the prelude's `alias_method :__new, :new` */
         c->vm->method_serial++;
         return RESULT_OK(KORB_NIL);
     }
@@ -6600,6 +6607,7 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
     const struct korb_method tmp = *src;
     struct korb_method *dst = korb_class_method_slot(c->vm, VAL2CLASS(klass), newm);   /* libc alloc, no GC */
     *dst = tmp; dst->mid = newm;
+    if (!c->vm->boot_done && korb_internal_helper_name_p(korb_sym_name(c->vm, newm))) dst->hidden = 1;   /* the prelude's own `__` alias */
     dst->vis_clone = 0;                                  /* an alias of `public :m`'s clone is that body, not a clone of newm */
     /* `super` from the alias resumes after the ORIGINAL defining class (CRuby's
      * defined_class); `owner` stays the aliasing class, which is what
@@ -10329,6 +10337,16 @@ korb_recv_desc(CTX *c, korb_value *scratch, korb_value v, char *buf, size_t sz)
         else snprintf(buf, sz, "an instance of #<Class:0x%016zx>", korb_inspect_addr(c, cls));
         return buf;
     }
+    if (AROH_IS_GC_OBJECT(v)) {                          /* a builtin kind (Proc, Method, Thread, a String subclass, …): its real class */
+        korb_value cls = korb_class_obj_of(c, v);
+        char nm[192];
+        if (KORB_CLASS_P(cls)) {
+            if (korb_class_display_name(c, scratch, cls, nm, sizeof nm)) snprintf(buf, sz, "an instance of %s", nm);
+            else if (cls = scratch[0], VAL2CLASS(cls)->name_sym) { korb_class_qname_into(c, cls, nm, sizeof nm); snprintf(buf, sz, "an instance of %s", nm); }
+            else snprintf(buf, sz, "an instance of #<Class:0x%016zx>", korb_inspect_addr(c, cls));
+            return buf;
+        }
+    }
     return korb_a_type_name(v);
 }
 
@@ -13334,9 +13352,25 @@ korb_const_path_autoload(CTX *c, korb_value *const slots, const uint32_t path_sy
 
 /* A CHILLED String literal (Ruby 3.4+) is not really frozen: warn once for this
  * object, drop the mark, and let the caller mutate it. */
+static bool korb_caller_pos(CTX *c, const korb_value *link, uint32_t *file_sym, uint32_t *line);
+static void korb_warn_deprecated_at(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *msg);
+/* Where the mutation was written: only when the innermost C frame is the method called ON this String
+ * (its self cell), whose link names the call site.  An operator node (`s << x`) enters no frame: none. */
+static const char *
+korb_unchill_pos(CTX *c, const korb_value v, uint32_t *const line)
+{
+    const korb_value cl = c->cfunc_link;
+    if ((cl & 7u) != 7u) return NULL;
+    const korb_value *const base = (const korb_value *)(uintptr_t)(cl & ~(korb_value)7u);
+    uint32_t fs = 0;
+    if (base[-1] != v || !korb_caller_pos(c, base + KORB_FLINK_OFF, &fs, line)) return NULL;
+    return korb_sym_name(c->vm, fs);
+}
 RESULT
 korb_unchill(CTX *c, korb_value *slots, korb_value v)
 {
+    uint32_t line = 0;
+    const char *const file = korb_unchill_pos(c, v, &line);
     const uint16_t fl = ((AroObjectHeader *)(uintptr_t)v)->flags;
     ((AroObjectHeader *)(uintptr_t)v)->flags &= (uint16_t)~(KORB_FL_CHILLED | KORB_FL_CHILLED_SYM | KORB_FL_FROZEN);
     if (fl & KORB_FL_CHILLED_SYM) {
@@ -13346,11 +13380,11 @@ korb_unchill(CTX *c, korb_value *slots, korb_value v)
         const int n = (int)(s->len > 250 ? 250 : s->len);
         snprintf(msg, sizeof msg, "string returned by :%.*s.to_s will be frozen in the future",
                  n, (const char *)korb_str_ptr(s));
-        korb_warn_deprecated(c, slots, msg);
+        korb_warn_deprecated_at(c, slots, file, line, msg);
         return RESULT_OK(KORB_NIL);
     }
-    korb_warn_deprecated(c, slots, "literal string will be frozen in the future "
-                                   "(run with --debug-frozen-string-literal for more information)");
+    korb_warn_deprecated_at(c, slots, file, line, "literal string will be frozen in the future "
+                                                  "(run with --debug-frozen-string-literal for more information)");
     return RESULT_OK(KORB_NIL);
 }
 
@@ -20434,20 +20468,25 @@ void korb_flush_parse_warnings(CTX *c, korb_value *slots) {
     free(buf);
 }
 /* like korb_warn, but for category warnings whose own flag is the gate */
+static void korb_warn_ignore_verbose_at(CTX *c, korb_value *slots, const char *const file, const uint32_t line, const char *body) {
+    char msg[512];
+    const int ml = file ? snprintf(msg, sizeof msg, "%s:%u: warning: %s\n", file, line, body)
+                        : snprintf(msg, sizeof msg, "warning: %s\n", body);
+    if (ml < 0) return;
+    korb_warn_emit(c, slots, msg, (size_t)(ml < (int)sizeof msg ? ml : (int)sizeof msg - 1));
+}
 void korb_warn_ignore_verbose(CTX *c, korb_value *slots, const char *fmt, ...) {
     char body[240];
     va_list ap; va_start(ap, fmt);
     const int bl = vsnprintf(body, sizeof body, fmt, ap);
     va_end(ap);
     if (bl < 0) return;
-    char msg[256];
-    const int ml = snprintf(msg, sizeof msg, "warning: %s\n", body);
-    if (ml < 0) return;
-    korb_warn_emit(c, slots, msg, (size_t)(ml < (int)sizeof msg ? ml : (int)sizeof msg - 1));
+    korb_warn_ignore_verbose_at(c, slots, NULL, 0, body);
 }
 /* rb_warn_deprecated: gated on Warning[:deprecated] and a non-nil $VERBOSE (false still warns —
  * mspec's `complain` sets $VERBOSE=false and expects deprecation warnings). */
-void korb_warn_deprecated(CTX *c, korb_value *slots, const char *msg) {
+void korb_warn_deprecated(CTX *c, korb_value *slots, const char *msg) { korb_warn_deprecated_at(c, slots, NULL, 0, msg); }
+static void korb_warn_deprecated_at(CTX *c, korb_value *slots, const char *const file, const uint32_t line, const char *msg) {
     /* Chilled-literal mutation reaches this once per object, so keep the name
      * lookups out of it — only the Warning[] dispatch itself remains. */
     static uint32_t id_warning, id_dep, id_aref, id_verbose;
@@ -20470,14 +20509,14 @@ void korb_warn_deprecated(CTX *c, korb_value *slots, const char *msg) {
         const int32_t hi = korb_hash_find(VAL2HASH(c->vm->const_vals[ci]), ID2SYM(id_dep));
         if (hi < 0 || !KORB_TRUTHY(korb_hash_pairs(VAL2HASH(c->vm->const_vals[ci]))[2 * hi + 1])) return;
         c->vm->warn_category = "deprecated";
-        korb_warn_ignore_verbose(c, slots, "%s", msg);
+        korb_warn_ignore_verbose_at(c, slots, file, line, msg);
         return;
     }
     slots[1] = ID2SYM(id_dep);
     const RESULT wr = korb_send(c, slots + 2, id_aref, 0, 1);
     if (wr.state != KORB_NORMAL || !KORB_TRUTHY(wr.value)) return;
     c->vm->warn_category = "deprecated";
-    korb_warn_ignore_verbose(c, slots, "%s", msg);
+    korb_warn_ignore_verbose_at(c, slots, file, line, msg);
 }
 void korb_warn(CTX *c, korb_value *slots, const char *fmt, ...) {
     if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL) { c->vm->warn_category = NULL; return; }
@@ -22152,6 +22191,29 @@ korb_bi_gc_stat_raw(CTX *c, korb_value *slots, korb_slice args)
     CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX((korb_sword_t)aro_gc_total_bytes(c))));
     CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX((korb_sword_t)(aro_gc_total_seconds(c) * 1e9))));
     return RESULT_OK(KORB_REF_GET(dst));
+}
+/* Out of descriptors: collect once, so the IOs nobody holds any more close theirs (korb_io_weak_walk),
+ * and let the caller try again (CRuby's rb_gc_for_fd).  A GC point like korb_alloc. */
+bool
+korb_gc_for_fd(CTX *c, korb_value *slots, const int err)
+{
+    if (err != EMFILE && err != ENFILE) return false;
+    c->slots_top = slots;
+    if (slots > c->slots_high_water) c->slots_high_water = slots;
+    aro_gc_collect(c);
+    return true;
+}
+/* korb_gc_for_fd for a call on a borrowed path: its bytes go to `buf` first (the collection moves the
+ * String they live in).  The copy to retry with, or NULL (no retry). */
+const char *
+korb_gc_for_fd_path(CTX *c, korb_value *slots, const int err, const char *const path, char *const buf, const size_t bufsz)
+{
+    if (err != EMFILE && err != ENFILE) return NULL;
+    const size_t n = strlen(path);
+    if (n >= bufsz) return NULL;
+    memcpy(buf, path, n + 1);
+    (void)korb_gc_for_fd(c, slots, err);
+    return buf;
 }
 /* __gc_start() — force a full collection (backs GC.start). */
 static RESULT

@@ -46,6 +46,7 @@ typedef struct KorbIORep {
     uint8_t  popen_duplex;           /* an "r+" IO.popen over a socketpair: the child closing with input unread is EOF, not ECONNRESET */
     uint8_t  has_timeout;            /* IO#timeout is set: a park waits at most timeout_s, then IO::TimeoutError */
     uint8_t  timed_out;              /* the last park gave up: a read puts back what it had (CRuby keeps it buffered) */
+    uint8_t  keep_fd;                /* autoclose = false: an IO collected unclosed leaves the descriptor open */
     double   timeout_s;
 } KorbIORep;
 /* read(2) failed: a duplex popen's ECONNRESET reads as EOF (CRuby's two pipes give EOF) */
@@ -118,6 +119,36 @@ static uint32_t korb_io_register_rep(struct korb_vm *vm, KorbIORep *rep) {
     return vm->io_cnt++;
 }
 
+/* The IO object `idx` belongs to, held weakly: when the GC finds it dead, its descriptor is
+ * flushed and closed (CRuby's fptr finalizer), so a program that drops Files unclosed does not run out. */
+static bool korb_io_flush_rep(KorbIORep *const rep);   /* fwd */
+static void korb_io_own(struct korb_vm *const vm, const uint32_t idx, const korb_value obj) {
+    if (idx < 3) return;                                 /* STDIN / STDOUT / STDERR stay open */
+    if (idx >= vm->io_owner_capa) {
+        const uint32_t nc = vm->io_capa > idx ? vm->io_capa : idx + 1;
+        korb_value *const no = realloc(vm->io_owner, sizeof(korb_value) * nc);
+        if (!no) { fprintf(stderr, "koruby_precise: oom (io owners)\n"); abort(); }
+        memset(no + vm->io_owner_capa, 0, sizeof(korb_value) * (nc - vm->io_owner_capa));
+        vm->io_owner = no; vm->io_owner_capa = nc;
+    }
+    vm->io_owner[idx] = obj;
+}
+static void korb_io_weak_walk(CTX *c) {
+    struct korb_vm *const vm = c->vm;
+    const uint32_t n = vm->io_cnt < vm->io_owner_capa ? vm->io_cnt : vm->io_owner_capa;
+    for (uint32_t i = 3; i < n; i++) {
+        const korb_value o = vm->io_owner[i];
+        if (o == 0) continue;
+        void *const np = aro_gc_finalize_check(c, (void *)(uintptr_t)o);
+        if (np != NULL) { vm->io_owner[i] = (korb_value)(uintptr_t)np; continue; }
+        vm->io_owner[i] = 0;
+        KorbIORep *const rep = vm->io_reps[i];
+        if (rep == NULL || rep->fd < 0 || rep->keep_fd) continue;
+        (void)korb_io_flush_rep(rep);                    /* libc only: no allocation inside the GC */
+        close(rep->fd);
+        rep->fd = -1;
+    }
+}
 static uint32_t korb_io_register(struct korb_vm *vm, int fd, bool sync) {
     KorbIORep *rep = calloc(1, sizeof(KorbIORep));
     if (!rep) { fprintf(stderr, "koruby_precise: oom (io rep)\n"); abort(); }
@@ -769,6 +800,7 @@ static RESULT korb_io_make(CTX *c, korb_value *slots, korb_value klass, int fd, 
     slots[0] = UNWRAP(korb_obj_new(c, slots, klass));
     CHECK(korb_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), ID2SYM(korb_io_fp_mid(c)), LONG2FIX((korb_sword_t)idx)));
     CHECK(korb_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), ID2SYM(korb_io_mode_mid(c)), LONG2FIX(rw)));
+    korb_io_own(c->vm, idx, slots[0]);
     return RESULT_OK(slots[0]);
 }
 
@@ -1955,6 +1987,13 @@ static RESULT korb_m_io_timeout_set(CTX *c, korb_value *slots, korb_ref self, ko
     (void)slots;
     return RESULT_OK(v);
 }
+/* IO#__keep_fd(flag): autoclose = false, mirrored on the rep, where the finalizer of a collected IO reads it */
+static RESULT korb_m_io_keep_fd(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)slots;
+    KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    if (rep) rep->keep_fd = KORB_TRUTHY(KORB_SLICE_GET(a, 0)) ? 1u : 0u;
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_m_io_uninit_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots; (void)a;
     return RESULT_OK(korb_io_uninit_p(c, KORB_REF_GET(self)) ? KORB_TRUE : KORB_FALSE);
@@ -3015,6 +3054,7 @@ static RESULT korb_m_io_init_fd(CTX *c, korb_value *slots, korb_ref self, korb_s
       } }
     CHECK(korb_ivar_set(c, slots, self, ID2SYM(korb_io_fp_mid(c)), LONG2FIX((korb_sword_t)idx)));
     CHECK(korb_ivar_set(c, slots, self, ID2SYM(korb_io_mode_mid(c)), LONG2FIX(korb_io_mode_rw(mode))));
+    korb_io_own(c->vm, idx, KORB_REF_GET(self));
     if (strchr(mode, 'b'))
         CHECK(korb_ivar_set(c, slots, self, ID2SYM(korb_io_bin_mid(c)), KORB_TRUE));
     return RESULT_OK(KORB_REF_GET(self));
@@ -3447,7 +3487,9 @@ static RESULT korb_m_io_s_sysopen(CTX *c, korb_value *slots, korb_ref self, korb
     }
     mode_t perm = 0666;
     if (KORB_SLICE_LEN(a) >= 3 && FIXNUM_P(KORB_SLICE_GET(a, 2))) perm = (mode_t)FIX2LONG(KORB_SLICE_GET(a, 2));
-    const int fd = open(path, flags, perm);
+    int fd = open(path, flags, perm);
+    char pcopy[PATH_MAX]; const char *rp;
+    if (fd < 0 && (rp = korb_gc_for_fd_path(c, slots, errno, path, pcopy, sizeof pcopy)) != NULL) { path = rp; fd = open(path, flags, perm); }
     if (fd < 0) return korb_raise_errno(c, slots, errno, "rb_sysopen", path);
     (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
     return RESULT_OK(LONG2FIX(fd));
@@ -3573,7 +3615,14 @@ static RESULT korb_m_io_s_new_fd(CTX *c, korb_value *slots, korb_ref self, korb_
  * So FIFOs are opened O_NONBLOCK: reads succeed immediately; writes get ENXIO
  * until a reader exists, which we turn into park-and-retry.  The flag is
  * cleared again after the open (the rep layer manages its own nonblocking). */
+static int korb_open_no_stall_1(CTX *c, korb_value *slots, const char *path, int flags, mode_t perm, RESULT *perr);
+/* out of descriptors: collect once (unreferenced IOs close theirs) and try again */
 static int korb_open_no_stall(CTX *c, korb_value *slots, const char *path, int flags, mode_t perm, RESULT *perr) {
+    const int fd = korb_open_no_stall_1(c, slots, path, flags, perm, perr);
+    if (fd < 0 && korb_gc_for_fd(c, slots, errno)) return korb_open_no_stall_1(c, slots, path, flags, perm, perr);
+    return fd;
+}
+static int korb_open_no_stall_1(CTX *c, korb_value *slots, const char *path, int flags, mode_t perm, RESULT *perr) {
     perr->state = KORB_NORMAL;
     struct stat st;
     if (stat(path, &st) != 0 || !S_ISFIFO(st.st_mode))
@@ -3853,7 +3902,7 @@ void korb_init_io(CTX *c, korb_value *slots) {
     IOM("puts", puts, -1);       IOM("read", read, -1);     IOM("gets", gets, -1);
     IOM("readlines", readlines, -1);                        IOB("each_line", each_line, -1);
     IOB("each", each_line, -1);
-    IOM("close", close, 0);      IOM("closed?", closed_p, 0);   IOM("__io_uninit?", uninit_p, 0);
+    IOM("close", close, 0);      IOM("closed?", closed_p, 0);   IOM("__io_uninit?", uninit_p, 0);   IOM("__keep_fd", keep_fd, 1);
     IOM("__io_timeout_set", timeout_set, 1);
     IOM("close_read", close_read, 0);   IOM("close_write", close_write, 0);
     IOM("stat", stat, 0);        IOM("fileno", fileno, 0);   IOM("to_i", fileno, 0);
