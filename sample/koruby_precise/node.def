@@ -2661,7 +2661,8 @@ node_defined_const(CTX *c, NODE *n, korb_value *slots, uint32_t id@sym, int32_t 
         i = korb_const_index_owned(vm, id, o);
         found = i != UINT32_MAX || korb_autoload_registered_p(c, o, id);
     }
-    if (!found && KORB_CLASS_P(inner)) found = korb_const_in_ancestry(vm, inner, id) != UINT32_MAX;
+    if (!found && KORB_CLASS_P(inner)) found = korb_const_in_ancestry(vm, inner, id) != UINT32_MAX ||
+                                               korb_autoload_in_ancestry_p(c, inner, id);   /* `autoload :A` on a superclass */
     /* a class below BasicObject but not Object (and no module) never reaches the top level (rb_const_get) */
     if (!found && korb_const_object_fallback_p(vm, inner)) {
         found = korb_const_index_owned(vm, id, KORB_NIL) != UINT32_MAX;

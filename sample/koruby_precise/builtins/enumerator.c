@@ -909,6 +909,25 @@ static RESULT korb_m_enum_inspect(CTX *c, korb_value *slots, korb_ref self, korb
             /* Enumerator.new { |y| … }: CRuby wraps the block in an
              * Enumerator::Generator and names the enumerator after it. */
             fprintf(ms, "#<%s: #<Enumerator::Generator:0x%016zx>:each>", nm, korb_inspect_addr(c, SELF_ENUM->source));
+        else if (SELF_ENUM->mode == 1 && KORB_ARRAY_P(SELF_ENUM->ops) && VAL2ARY(SELF_ENUM->ops)->len > 0) {
+            /* a lazy chain: each op wraps the one before it, "#<Enumerator::Lazy: #<…: 1..10>:map>" (CRuby) */
+            const uint32_t nops = VAL2ARY(SELF_ENUM->ops)->len;
+            for (uint32_t i = 0; i <= nops; i++) fprintf(ms, "#<%s: ", nm);
+            korb_fprint_inspect(c, ms, SELF_ENUM->source);
+            fputc('>', ms);
+            for (uint32_t i = 0; i < nops; i++) {           /* re-read each time: an #inspect runs Ruby (GC moves) */
+                const korb_value ov = SELF_ENUM->ops;
+                const korb_value pr = KORB_ARRAY_P(ov) && i < VAL2ARY(ov)->len ? korb_ary_ptr(VAL2ARY(ov))[i] : KORB_NIL;
+                if (!KORB_ARRAY_P(pr) || VAL2ARY(pr)->len < 2 || !SYMBOL_P(korb_ary_ptr(VAL2ARY(pr))[0])) { fputc('>', ms); continue; }
+                const char *const op = korb_sym_name(c->vm, SYM2ID(korb_ary_ptr(VAL2ARY(pr))[0]));
+                const korb_value arg = korb_ary_ptr(VAL2ARY(pr))[1];
+                fprintf(ms, ":%s", op);
+                const bool shown = !strcmp(op, "take") || !strcmp(op, "drop") || !strcmp(op, "grep") ||
+                                   !strcmp(op, "grep_v") || !strcmp(op, "with_index");
+                if (shown && !KORB_PROC_P(arg)) { fputc('(', ms); korb_fprint_inspect(c, ms, arg); fputc(')', ms); }
+                fputc('>', ms);
+            }
+        }
         else if (SELF_ENUM->source != KORB_NIL) { fprintf(ms, "#<%s: ", nm); korb_fprint_inspect(c, ms, SELF_ENUM->source); fputc('>', ms); }
         else fprintf(ms, "#<%s>", nm);
         fclose(ms);

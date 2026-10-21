@@ -17,6 +17,21 @@
 - Range#each を差し替えると to_a / entries / last(n) / for-in もそれを通る（CRuby は rb_cRange の each が元のままの間だけ
   C で数える）。判定は korb_range_each_booted（method_serial ごとに覚える）。test_range の last_with_redefine_each。
 - GC::INTERNAL_CONSTANTS（CRuby x86_64 の値。test_struct の larger_than_largest_pool が大きさを計算する）。
+- #hash / #eql? が Kernel のままのオブジェクトをキーにした Hash が線形探索だった（moving GC で番地が変わるので索引に入れられない）。
+  16 件に届いたら Object#hash（object_id 由来で GC で変わらない）を各 pair の hint にし、kindex で引く（korb_hash_find_obj_hinted、
+  16 件未満は前と同じ処理）。手元（参考）: `h[Object.new] = 1` 4 万回 11.3 s → 0.010 s、Set.new(2 万) 3.4 s → 0.007 s、
+  group_by 5.5 s → 0.004 s、tally 6.4 s → 0.004 s。命令数（手元、最も不利な形 = 8 件の Hash をオブジェクトのキーで引く／
+  作る）: 検索 +3 / 回、挿入 +9 / 回、Symbol / String のキーは同じ。KORB_HASH_OBJ_HINT=0 で前の動き（A/B 用）。
+- Enumerator::Lazy#inspect が連なりを出す（`#<Enumerator::Lazy: #<Enumerator::Lazy: 1..10>:map>`、take(3) / grep(1) は引数つき）。
+- C 拡張: rb_block_call / rb_proc_new の C のブロックの中の rb_yield（rb_yield_block など）は、そのブロックを作った C の
+  メソッド自身のブロックに届く（CRuby の ifunc の ep）。前は "no block given"。test_call の large_array_splat 2 件。
+- Module#ruby2_keywords: C のメソッドは "(method not defined in Ruby)" の警告、UTF-16 の名前も文言に読める形で入る、
+  Module は Object からも探す（Kernel#system は "can only set in method defining module"）、凍結したものは FrozenError。
+  Set の繰り返し中の compare_by_identity / reset は RuntimeError。test_keyword の test_ruby2_keywords、test_set。
+- defined?(A) は祖先（特異クラスなら元のクラスの祖先も）に登録された autoload も "constant" と数える（読み込まない）。
+  test_defined の test_autoloaded_subclass。
+- 1 引数の #respond_to? を private 込みで聞くとき（defined?(obj.foo) の respond_to_missing?、暗黙の変換の check_funcall）は
+  非推奨の警告と定義の位置を出す（Warning[:deprecated]）。test_defined の test_respond_to。
 - Fixnum の + / * の相手が Complex なら Complex 側で計算する（fix_plus / fix_mul の rb_complex_mul(y, x)）: `1 * 1.0i` が
   (0+1.0i)（前は (0.0+1.0i)）。Complex の step は ArithmeticSequence（`(1..).step(1i)`）、Float の始点でも Ruby の汎用の経路。
   beginless の step の first は nil、first(n) は TypeError（CRuby の文言）。test_arithmetic_sequence の 2 件。

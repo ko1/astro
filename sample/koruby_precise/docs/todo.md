@@ -5,12 +5,10 @@
 
 
 
-## 未（性能）: Hash の 2 つの O(n²) (2026-10-21 計測、手元・参考)
-- #hash / #eql? が Kernel のままのオブジェクトをキーにすると、挿入も検索も線形の探索（moving GC で番地が変わるので
-  korb_key_indexable が偽、korb_hash_find の最後のループ）。`h[Object.new] = 1` を n 回: 1 万 0.73 s / 2 万 2.9 s / 4 万 11.3 s
-  （CRuby 4 万 0.012 s）。Set にオブジェクトを入れる場合も同じ。identity の Hash（番地の索引を GC で捨てて作り直す）は 4 万 0.012 s。
-  案: 既定の #hash は object_id 由来で GC で変わらないので、C でその値を求めて khints / kindex の経路に載せる（Ruby を呼ばない）。
-  挿入の熱い経路に触るので railsbench / gem で sp4 計測してから。
+## 未（性能）: Hash の O(n²) (2026-10-21 計測、手元・参考)
+- （10/21 に対処）#hash / #eql? が Kernel のままのオブジェクトのキー: 16 件以上の Hash では #hash を hint にして kindex で引く。
+  残り: Class のキー（Hash#[] の速い経路が CTX なしの線形探索に直行する。条件を足すと全キーの経路が伸びる）、
+  キーの型が混ざった Hash（String と並ぶと kindex が作れない）、Array#uniq（自前の重複除去。2 万で 0.39 s、CRuby 0.003 s）。
 - Hash#shift / #delete が 1 回 O(n)（korb_hash_remove_at が pair を詰め直して索引を引き直す）。shift で 4 万を空にする: 15.7 s
   （CRuby 0.012 s）。LRU キャッシュの shift などで効く。墓標 + まとめての詰め直しに変えると、pair を回す全ループに触る。
   （ObjectSpace の finalizer の表はこの 2 つを避けて identity Hash + まとめて取り出すようにした。test_objectspace の test_finalizer）
@@ -86,6 +84,13 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 プールを弱参照にしてからキーを入れる。
 
 ## 未: 2026-10-20 に見つけた小さな差（まとめ）
+- 外部イテレータ（Enumerator#next の fiber）の底の C の段に prelude の行番号が付く: `-:830:in 'Enumerator#each'`
+  （CRuby は行なしの `-:in 'Enumerator#each'`）。prelude の中から呼んだ C の段は、下の本当の段の行を借り、借り先が無ければ
+  行を省く必要がある（test_backtrace の test_caller_to_enum）。
+- C 拡張の C のブロック（rb_block_call / rb_proc_new の ifunc）は Ruby 側で `|*a, &b|` に受けるので、keyword 引数が
+  位置引数の Hash になる（rb_yield_block の kw_splat が運べない）。test_keyword の test_rb_yield_block_kwsplat。
+- 1 引数の #respond_to? への非推奨の警告（10/21）: 1 行目に呼んだ位置が付かない（c->carry_base が無い経路）。暗黙の変換
+  のうち korb_check_funcall を通らないもの（Array#concat の to_ary など）では警告が出ない。
 - ファイル名のエンコーディング: パスが UTF-8 以外（EUC-JP の "\xA4\xA2"）でも、システム呼び出しにはそのバイトを渡す
   （CRuby は rb_str_encode_ospath でファイルシステムの符号化へ直す）。`-EUTF-8:EUC-JP` の Dir.entries も名前を
   default_internal へ直さない。パスの入口（korb_file_pathbuf / korb_path_coerce / String の近道）が多いので一括で要る
@@ -109,9 +114,9 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   koruby の Array#group_by は C で直接回すので無い（test_backtrace の cfunc_iseq_no_pc 2 件）。
 - IO の m17n: binmode の CRLF・段落モードの幅広文字・xml: :attr の書き出し（test_io_m17n 9 件）。
 - Thread.handle_interrupt の :on_blocking と、IO への書き出しを配送点にすること（test_thread 2 件）。
-- Enumerator::Lazy#inspect が元の受け手と連なりを出さない（`"foo".each_char.lazy` が `#<Enumerator::Lazy: ["f", "o", "o"]>`、
-  `(1..10).lazy.map {}` が `#<Enumerator::Lazy: 1..10>`。CRuby は `#<Enumerator::Lazy: #<Enumerator::Lazy: 1..10>:map>`）。
-  korb_lazy_new が受け手を写した配列だけを持つので、元の受け手と op 名を GC 対象の欄に持たせる必要がある。
+- Enumerator::Lazy#inspect: C の演算の連なり（map / select / take(n) / grep …）は 10/21 に CRuby の入れ子の形にした。残り:
+  `"foo".each_char.lazy` が `#<Enumerator::Lazy: ["f", "o", "o"]>`（korb_lazy_new が受け手を写した配列だけを持つ）、
+  prelude の Lazy.new で作る with_index / zip / flat_map.uniq は source が Proc に見える、別名（collect / filter）は元の名前で出る。
   lazy.to_enum(:take_while / :drop_while) のブロック無しの細部も違う（test_lazy_enumerator）。
 - 継承順に 2 回出るモジュール（C と SC の両方に prepend した M）の 2 回目の Method を #call すると、中の super が 1 回目の位置から辿る
   （`SC.new.method(:m).super_method.super_method.call` が CRuby は [:M, :C]、koruby は [:M, :SC, :M, :C]）。#super_method の連なり自体は

@@ -313,15 +313,22 @@ class Module
   # `Module.private_method_defined?(:ruby2_keywords)`.
   private def ruby2_keywords(*names)
     raise ArgumentError, "wrong number of arguments (given 0, expected 1+)" if names.empty?
+    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?   # rb_check_frozen
     names.each do |n|
       # the lookup and the shape check are C: asking SELF for #method_defined? /
       # #instance_method would be visible to a partial double stubbing them
-      case __set_ruby2_keywords(self, n)
+      r = __set_ruby2_keywords(self, n)
+      if r == 2 || r == 4 || r == 7                     # a UTF-16 name goes into the message readable
+        nm = n.to_s
+        nm = (nm.encode(Encoding::UTF_8) rescue nm.b) unless nm.encoding.ascii_compatible?
+      end
+      case r
       when 0 then raise NameError.new("undefined method '#{n}' for class '#{self}'", n)
       when 3 then raise TypeError, "#{n.inspect} is not a symbol nor a string"
-      when 2 then warn "Skipping set of ruby2_keywords flag for #{n} (method accepts keywords " \
+      when 2 then warn "Skipping set of ruby2_keywords flag for #{nm} (method accepts keywords " \
                        "or post arguments or method does not accept argument splat)", uplevel: 1
-      when 4 then warn "Skipping set of ruby2_keywords flag for #{n} (can only set in method defining module)", uplevel: 1
+      when 4 then warn "Skipping set of ruby2_keywords flag for #{nm} (can only set in method defining module)", uplevel: 1
+      when 7 then warn "Skipping set of ruby2_keywords flag for #{nm} (method not defined in Ruby)", uplevel: 1
       end
     end
     nil

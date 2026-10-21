@@ -2440,14 +2440,19 @@ kcx_cblock_proc(KVALUE (*func)(KVALUE, KVALUE, int, const KVALUE *, KVALUE), KVA
     if (!x->cblock_maker) {
         const KVALUE mod = rb_define_module("KorubyCextBlock");
         rb_define_singleton_method(mod, "call", kcx_cblock_call, 3);
-        x->cblock_maker = rb_eval_string("[->(cd) { proc { |*a, &b| KorubyCextBlock.call(cd, a, b) } },"
-                                         " ->(cd) { lambda { |*a, &b| KorubyCextBlock.call(cd, a, b) } }]");
+        /* `ob`: the creating C method's own block, the one rb_yield inside func reaches (an ifunc's ep) */
+        x->cblock_maker = rb_eval_string("[->(cd, ob) { proc { |*a, &b| KorubyCextBlock.call(cd, a, b, &ob) } },"
+                                         " ->(cd, ob) { lambda { |*a, &b| KorubyCextBlock.call(cd, a, b, &ob) } }]");
         rb_gc_register_mark_object(x->cblock_maker);
     }
+    const struct korb_cext_frame *const f = c->cext_top;
+    const KVALUE ob = (f != NULL && f->block != NULL && (f->def_env == KORB_BLK_FWD || f->block != KORB_BLK_CPROC))
+                      ? rb_block_proc() : KQnil;
     struct kcx_cblock *const b = ruby_xcalloc(1, sizeof *b);
     b->func = func; b->data2 = data2;
     const KVALUE cd = rb_data_typed_object_wrap(0, b, &kcx_cblock_type);
-    return rb_funcall(rb_ary_entry(x->cblock_maker, lambda ? 1 : 0), rb_intern("call"), 1, cd);
+    const KVALUE margs[2] = { cd, ob };
+    return rb_funcallv(rb_ary_entry(x->cblock_maker, lambda ? 1 : 0), rb_intern("call"), 2, margs);
 }
 KCX_API KVALUE rb_proc_new(void *func, KVALUE val) { return kcx_cblock_proc(func, val, true); }
 /* rb_block_call runs the call inside `catch`, keeping the tag in the catch block's frame,

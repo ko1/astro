@@ -120,7 +120,9 @@ static RESULT korb_set_make_identity(CTX *c, korb_value *slots, korb_ref sref) {
 static RESULT korb_m_set_cbi(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
-    if (!SELF_SET->by_identity) CHECK(korb_set_make_identity(c, slots, self));
+    if (SELF_SET->by_identity) return RESULT_OK(KORB_REF_GET(self));
+    if (UNLIKELY(SELF_SET->iter_lev)) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "compare_by_identity during iteration");
+    CHECK(korb_set_make_identity(c, slots, self));
     return RESULT_OK(KORB_REF_GET(self));
 }
 /* __set_unidentity — back to value comparison.  Only for an EMPTY set (Set#replace
@@ -266,6 +268,7 @@ static RESULT korb_m_set_clear(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_m_set_reset(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    if (UNLIKELY(SELF_SET->iter_lev)) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "reset during iteration");
     slots[0] = SELF_SET->elems;
     slots[1] = UNWRAP(korb_set_from_array_id(c, slots + 1, KORB_REF_AT(&slots[0]), SELF_SET->by_identity));
     KorbSet *const s = SELF_SET;

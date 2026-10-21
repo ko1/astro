@@ -2290,11 +2290,14 @@ korb_hash_find(const KorbHash *h, korb_value key)
 }
 
 static RESULT korb_m_obj_hash(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (builtins/hash.c) */
+#ifndef KORB_HASH_OBJ_HINT
+#define KORB_HASH_OBJ_HINT 1   /* default-#hash object keys go in kindex (0: the old linear scan, for A/B) */
+#endif
 static korb_value korb_dispatch_class(CTX *c, korb_value self);   /* fwd */
 static inline struct korb_method *korb_mcache_find(struct korb_vm *vm, korb_value klass, uint32_t mid, korb_value *out_def);   /* fwd */
 static RESULT korb_m_obj_eql(CTX *c, korb_value *slots, korb_ref self, korb_slice a);    /* fwd (builtins/symbol.c) */
 /* `key`'s class answers #hash and #eql? with Kernel's own (identity) */
-static bool korb_key_default_hash_eql_p(CTX *c, const korb_value key) {
+static inline __attribute__((always_inline)) bool korb_key_default_hash_eql_p(CTX *c, const korb_value key) {   /* inlined: the backfill calls it too */
     const korb_value cls = korb_dispatch_class(c, key);
     if (!KORB_CLASS_P(cls)) return false;
     korb_value def = KORB_NIL;
@@ -2303,6 +2306,67 @@ static bool korb_key_default_hash_eql_p(CTX *c, const korb_value key) {
     const struct korb_method *const me = korb_mcache_find(c->vm, cls, c->vm->mid_eql, &def);
     return me != NULL && me->kind == KORB_METHOD_CFUNC && me->rfn == korb_m_obj_eql;
 }
+#if KORB_HASH_OBJ_HINT
+static RESULT korb_hash_khint_put(CTX *c, korb_value *slots, korb_ref href, uint32_t pi, uint64_t hint);   /* fwd */
+/* A Hash reaching the index threshold with only default-#hash object / class keys: record each pair's #hash
+ * as its hint (as the dispatching insert does), so kindex can be built.  *done = every pair got one. */
+static RESULT
+korb_hash_obj_hint_backfill(CTX *c, korb_value *slots, korb_ref href, bool *done)
+{
+    *done = false;
+    const uint32_t n = VAL2HASH(KORB_REF_GET(href))->len;
+    for (uint32_t i = 0; i < n; i++) {
+        const korb_value k = korb_hash_pairs(VAL2HASH(KORB_REF_GET(href)))[2 * i];
+        if (!(KORB_OBJECT_P(k) || KORB_CLASS_P(k)) || !korb_key_default_hash_eql_p(c, k)) return RESULT_OK(KORB_NIL);
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        slots[0] = korb_hash_pairs(VAL2HASH(KORB_REF_GET(href)))[2 * i];   /* re-read: the hint buffer allocates */
+        const RESULT hr = korb_m_obj_hash(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0));
+        if (UNLIKELY(hr.state != KORB_NORMAL)) return hr;
+        CHECK(korb_hash_khint_put(c, slots + 1, href, i, korb_value_hash(hr.value) | 1u));
+    }
+    *done = VAL2HASH(KORB_REF_GET(href))->khint_len == n;
+    return RESULT_OK(KORB_NIL);
+}
+#endif
+#if KORB_HASH_OBJ_HINT
+/* A default-#hash object key in a Hash that indexes them: its #hash (object_id based, GC-stable) is the pair's
+ * hint, probed in kindex; an insert gets it back in *out_hint to record (the pairs so far get theirs first). */
+static __attribute__((noinline)) int32_t
+korb_hash_find_obj_hinted(CTX *c, korb_value *slots, korb_ref href, korb_value key, RESULT *out_err, uint64_t *out_hint)
+{
+    const KorbHash *const h0 = VAL2HASH(KORB_REF_GET(href));
+    const bool probe = h0->kidx_mask != 0;
+    bool record = out_hint != NULL && (h0->khints != NULL || h0->len + 1 >= KORB_HASH_INDEX_THRESHOLD);
+    if (record && h0->khints == NULL && h0->len > 0) {
+        slots[0] = key;
+        bool done = false;
+        const RESULT br = korb_hash_obj_hint_backfill(c, slots + 1, href, &done);
+        if (UNLIKELY(br.state != KORB_NORMAL)) { *out_err = br; return -1; }
+        key = slots[0];
+        record = done;
+    }
+    if (probe || record) {
+        slots[0] = key;
+        const RESULT hr = korb_m_obj_hash(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0));
+        if (UNLIKELY(hr.state != KORB_NORMAL)) { *out_err = hr; return -1; }
+        key = slots[0];
+        const uint64_t khint = korb_value_hash(hr.value) | 1u;
+        if (record) *out_hint = khint;
+        const KorbHash *const h = VAL2HASH(KORB_REF_GET(href));
+        if (h->kidx_mask) {
+            const uint32_t *const tab = (const uint32_t *)korb_strbuf_data(h->kindex);
+            const uint64_t *const hints = (const uint64_t *)korb_strbuf_data(h->khints);
+            for (uint32_t slot = (uint32_t)(khint >> 1) & h->kidx_mask; ; slot = (slot + 1) & h->kidx_mask) {
+                const uint32_t e = tab[slot];
+                if (e == 0) return -1;
+                if (hints[e - 1] == khint && korb_hash_pairs(h)[2 * (e - 1)] == key) return (int32_t)(e - 1);
+            }
+        }
+    }
+    return korb_hash_find(VAL2HASH(KORB_REF_GET(href)), key);
+}
+#endif
 /* CTX-aware find: a key whose equality Ruby code owns (a user object, or a
  * container holding one) is matched by dispatching `stored.eql?(searched)` over
  * a linear scan; every other key type uses the CTX-free fast find.  `href` is
@@ -2327,8 +2391,15 @@ korb_hash_find_ctx_h(CTX *c, korb_value *slots, korb_ref href, korb_value key, R
         return korb_hash_find(VAL2HASH(KORB_REF_GET(href)), key);
     /* an object (or class) whose #hash and #eql? are still Kernel's: identity, as CRuby's rb_any_hash
      * skips the call (railsbench: 35 #hash sends a request on class keys and plain objects) */
-    if ((KORB_OBJECT_P(key) || KORB_CLASS_P(key)) && korb_key_default_hash_eql_p(c, key))
+    if ((KORB_OBJECT_P(key) || KORB_CLASS_P(key)) && korb_key_default_hash_eql_p(c, key)) {
+#if KORB_HASH_OBJ_HINT
+        /* a big Hash of such keys probes kindex by their #hash (n = 40k was 11 s); below the threshold, as before */
+        const KorbHash *const h0 = VAL2HASH(KORB_REF_GET(href));
+        if (UNLIKELY(h0->kidx_mask != 0 || (out_hint != NULL && (h0->khints != NULL || h0->len + 1 >= KORB_HASH_INDEX_THRESHOLD))))
+            return korb_hash_find_obj_hinted(c, slots, href, key, out_err, out_hint);
+#endif
         return korb_hash_find(VAL2HASH(KORB_REF_GET(href)), key);
+    }
     slots[0] = key;                                       /* root searched key across dispatch */
     const uint32_t eqm = c->vm->mid_eql;
     const uint32_t hashm = c->vm->mid_hash;
@@ -9804,24 +9875,60 @@ korb_conv_check_funcall(CTX *c, korb_value *slots, korb_value *selfp, uint32_t m
  * "not convertible".  KORB_TRUE with *v = the result, KORB_FALSE (untouched),
  * or the raise.  slots: >= 6 free cells. */
 static korb_sword_t korb_method_arity(const struct korb_method *km);   /* fwd (symbol.c) */
+static void korb_warn_deprecated_at(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *msg);   /* fwd */
+/* vm_respond_to with priv: an overridden #respond_to? asked for mid (a 2-arity one with true).  A 1-arity one is the
+ * deprecated signature, warned under Warning[:deprecated] with where it is defined.  -1 = not overridden, else 0 / 1. */
+static int
+korb_user_respond_to(CTX *c, korb_value *slots, korb_value *v, const uint32_t mid, RESULT *err)
+{
+    struct korb_vm *const vm = c->vm;
+    *err = RESULT_OK(KORB_NIL);
+    const uint32_t rtid = korb_intern_lit(vm, "respond_to?", 11);
+    const korb_value dcls = korb_dispatch_class(c, *v);
+    const struct korb_method *const rt = KORB_CLASS_P(dcls) ? korb_find_method_c(vm, dcls, rtid, NULL) : NULL;
+    if (rt == NULL || (rt->kind == KORB_METHOD_CFUNC && rt->rfn == korb_m_obj_respond_to)) return -1;
+    const korb_sword_t ar = korb_method_arity(rt);
+    if (UNLIKELY(ar > 2)) {
+        *err = korb_raise(c, slots, KORB_E_ARGUMENT, 0, "respond_to? must accept 1 or 2 arguments (requires %ld)", (long)ar);
+        return 0;
+    }
+    if (UNLIKELY(ar == 1) && korb_const_get(vm, korb_intern_lit(vm, "$VERBOSE", 8)) != KORB_NIL) {
+        uint32_t dfile = 0, dline = 0;                   /* rt's entry is immortal: read before any dispatch */
+        const bool have_loc = rt->body != NULL && korb_get_srcloc(vm, rt->body, &dfile, &dline);
+        const bool sing = VAL2CLASS(dcls)->is_singleton;
+        slots[0] = *v;                                   /* the warning runs Ruby: park the receiver */
+        char who[256];
+        if (sing) {                                      /* PRIsVALUE of the object: its #to_s */
+            const RESULT ts = korb_send(c, slots + 1, korb_intern_lit(vm, "to_s", 4), 0, 0);
+            snprintf(who, sizeof who, "%.*s", ts.state == KORB_NORMAL && KORB_STRING_P(ts.value) ? (int)VAL2STR(ts.value)->len : 0,
+                     ts.state == KORB_NORMAL && KORB_STRING_P(ts.value) ? korb_str_ptr(VAL2STR(ts.value)) : "");
+        } else korb_class_qname_into(c, korb_dispatch_class(c, slots[0]), who, sizeof who);
+        char msg[512];
+        snprintf(msg, sizeof msg, "%s%crespond_to?(:%s) uses the deprecated method signature, which takes one parameter",
+                 who, sing ? '.' : '#', korb_sym_name(vm, mid));
+        uint32_t cf = 0, cl = 0;                         /* rb_category_warn names where the question was asked */
+        if (c->carry_base != NULL && korb_cur_pos(c, slots + 1, NULL, c->carry_base, c->carry_line_bits, &cf, &cl))
+            korb_warn_deprecated_at(c, slots + 1, korb_sym_name(vm, cf), cl, msg);
+        else korb_warn_deprecated(c, slots + 1, msg);
+        if (have_loc) korb_warn_deprecated_at(c, slots + 1, korb_sym_name(vm, dfile), dline, "respond_to? is defined here");
+        *v = slots[0];
+    }
+    slots[0] = *v; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;
+    const RESULT r = korb_send_impl(c, slots + 3, rtid, 0, ar == 1 ? 1 : 2, NULL, NULL, NULL);
+    *v = slots[0];
+    if (UNLIKELY(r.state != KORB_NORMAL)) { *err = r; return 0; }
+    return KORB_TRUTHY(r.value) ? 1 : 0;
+}
 RESULT
 korb_check_funcall(CTX *c, korb_value *slots, korb_value *v, uint32_t mid)
 {
     struct korb_vm *const vm = c->vm;
     bool via_mm = false, rtm_yes = false;
     {   /* check_funcall_respond_to: an overridden #respond_to? is asked first, even when the method exists */
-        const korb_value dcls = korb_dispatch_class(c, *v);
-        const struct korb_method *const rt = KORB_CLASS_P(dcls) ? korb_find_method_c(vm, dcls, korb_intern_lit(vm, "respond_to?", 11), NULL) : NULL;
-        if (rt != NULL && !(rt->kind == KORB_METHOD_CFUNC && rt->rfn == korb_m_obj_respond_to)) {
-            const korb_sword_t ar = korb_method_arity(rt);
-            if (UNLIKELY(ar > 2))
-                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "respond_to? must accept 1 or 2 arguments (requires %ld)", (long)ar);
-            slots[0] = *v; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;
-            const RESULT r = korb_send_impl(c, slots + 3, korb_intern_lit(vm, "respond_to?", 11), 0, ar == 1 ? 1 : 2, NULL, NULL, NULL);
-            *v = slots[0];
-            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            if (!KORB_TRUTHY(r.value)) return RESULT_OK(KORB_FALSE);
-        }
+        RESULT err;
+        const int ur = korb_user_respond_to(c, slots, v, mid, &err);
+        if (UNLIKELY(err.state != KORB_NORMAL)) return err;
+        if (ur == 0) return RESULT_OK(KORB_FALSE);
     }
     if (!korb_responds_to(c, *v, mid)) {
         const korb_value dcls = korb_dispatch_class(c, *v);
@@ -9909,8 +10016,15 @@ korb_defined_call_p(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off)
         }
     }
     const uint32_t rtm = c->vm->mid_respond_to_missing;
-    if (!korb_responds_to(c, recv, rtm)) return false;
-    slots[1] = recv;                                          /* recv + args just below the cursor */
+    {   /* check_respond_to_missing → rb_check_funcall: an overridden #respond_to? is asked for respond_to_missing? */
+        korb_value rv = recv; RESULT err;
+        const int ur = korb_user_respond_to(c, slots + 1, &rv, rtm, &err);
+        slots[0] = rv;
+        if (ur == 0) return false;                            /* a raise there makes defined? nil too */
+    }
+    const korb_value recv2 = slots[0];
+    if (!korb_responds_to(c, recv2, rtm)) return false;
+    slots[1] = recv2;                                         /* recv + args just below the cursor */
     slots[2] = ID2SYM(mid);
     slots[3] = KORB_FALSE;
     const RESULT r = korb_send(c, slots + 4, rtm, 0, 2);
@@ -13164,7 +13278,7 @@ korb_r2k_shape_ok(const struct korb_method *const m)
  * partial double stubbing those (rspec-mocks does) saw those calls.
  * 0 = no such method (NameError), 1 = flagged, 2 = shape cannot carry it (warn),
  * 3 = the name is neither a Symbol nor a String (TypeError), 4 = defined in another module (warn),
- * 5 / 6 = a Symbol / Method proc (warn: no Ruby body). */
+ * 5 / 6 = a Symbol / Method proc (warn: no Ruby body), 7 = a C method (warn). */
 static RESULT
 korb_bi_set_ruby2_keywords(CTX *c, korb_value *slots, korb_slice args)
 {
@@ -13195,8 +13309,13 @@ korb_bi_set_ruby2_keywords(CTX *c, korb_value *slots, korb_slice args)
         m = (struct korb_method *)(uintptr_t)korb_toplevel_def(c->vm, mid);
         foreign = m != NULL && tgt != korb_builtin_class_obj(c->vm, KORB_C_OBJECT);
     }
+    if (m == NULL && VAL2CLASS(tgt)->is_module) {                     /* a module looks in Object too (rb_mod_ruby2_keywords) */
+        m = korb_class_find_method(korb_builtin_class_obj(c->vm, KORB_C_OBJECT), mid, &def);
+        foreign = m != NULL;
+    }
     if (m == NULL || m->kind == KORB_METHOD_UNDEF) return RESULT_OK(LONG2FIX(0));
     if (foreign) return RESULT_OK(LONG2FIX(4));
+    if (m->kind == KORB_METHOD_CFUNC || m->kind == KORB_METHOD_BUILTIN) return RESULT_OK(LONG2FIX(7));   /* a C method */
     if (!korb_r2k_shape_ok(m)) return RESULT_OK(LONG2FIX(2));
     m->ruby2_kw = 1;
     if (KORB_PROC_P(m->dm_proc)) {        /* define_method body: the flag belongs to its ISEQ */
@@ -13363,6 +13482,16 @@ korb_autoload_registered_p(CTX *c, korb_value mod, uint32_t sym)
      * undefined and #autoload? as nil). */
     const korb_value pathv = korb_hash_pairs(VAL2HASH(t))[2 * idx + 1];
     return !(KORB_STRING_P(pathv) && korb_autoload_feature_loaded_p(c, pathv));
+}
+
+/* A pending autoload of sym on cls or an ancestor of it (defined? counts it without loading) */
+bool
+korb_autoload_in_ancestry_p(CTX *c, const korb_value cls, const uint32_t sym)
+{
+    korb_value mro[256];
+    const int n = korb_linearize_mro(cls, mro, (int)(sizeof mro / sizeof mro[0]));
+    for (int i = 0; i < n; i++) if (korb_autoload_registered_p(c, mro[i], sym)) return true;
+    return false;
 }
 
 /* Run a pending autoload on `mod` for `sym` (the prelude hook requires the file
