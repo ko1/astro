@@ -79,8 +79,8 @@ module Marshal
       end
       # Bignum is a linkable object — fall through
     end
-    if o.equal?(ENV) || o.equal?(ARGF)                 # C-backed objects with no _dump_data (CRuby)
-      raise TypeError, "no _dump_data is defined for class #{o.equal?(ENV) ? "Object" : "ARGF.class"}"
+    if ENV.equal?(o) || ARGF.equal?(o)                 # C-backed objects with no _dump_data (CRuby)
+      raise TypeError, "no _dump_data is defined for class #{ENV.equal?(o) ? "Object" : "ARGF.class"}"
     end
     id = st[:objs][o]                                  # object link
     if id
@@ -900,7 +900,7 @@ module Marshal
       li = _rlong(st)
       raise ArgumentError, "dump format error (unlinked)" unless li >= 0 && li < st[:objs].size
       v = st[:objs][li]
-      raise ArgumentError, "dump format error (bad link)" if v.equal?(PENDING__)
+      raise ArgumentError, "dump format error (bad link)" if PENDING__.equal?(v)
       # A link to a finished object is a normal value (it freezes and fires the
       # proc again); one to an unfinished object, or to a _load result, is not.
       st[:link] = true if st[:partial].key?(v) || st[:nocb].key?(v)

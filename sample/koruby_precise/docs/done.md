@@ -5,6 +5,29 @@
 
 ## 2026-10-22 に入れたもの
 
+### Ripper: parser event を CRuby の還元の順に（yard 122 → 141 / 143 ファイル、残り 2 本は rbs_extension）
+
+- Ripper の下位クラスが受けるイベントを CRuby の還元の時機に寄せた（yard はトークンの位置とこの順でノードの source を決める）:
+  - 文字列の閉じ（tstring_end）は string_literal / xstring_literal / dyna_symbol の前。単純な文字列は中身を組んでから閉じる。
+    `:''` は閉じの後に string_content。heredoc の終端は本文の後のまま。
+  - `%w() %i() %W() %I()` の `*_new` と各 `*_add` は 1 トークン遅れ（次の要素の最初のトークンの後、最後は閉じの後）。
+  - rescue / ensure / bodystmt は後ろのキーワード（end / else / ensure）を読んでから。lineno もそのキーワードの位置。
+  - 下位クラスの parser event の lineno / column はノードの終端（CRuby は字句解析器の現在位置）。stdlib 60 ファイルで
+    (event, lineno) の一致が 77,690 → 83,963 / 89,686。
+  - メソッドの中の定数代入（dynamic constant assignment）は parse_error ではなく assign_error で対象を包み、解析を続ける
+    （error? は true）。prism はこれを構文エラーにするので、翻訳器は木を辿らず nil だった。
+- 下位クラスが on_string_literal 等を自分で定義すると、prepend した hook は呼ばれない。閉じを出す所は `bounds(node.location)`
+  （完成のイベントの直前に必ず来る）に置いた。Ripper.sexp / sexp_raw は stdlib 200 ファイルで前後一致、scanner event の列も一致。
+- Marshal.dump が ENV / ARGF との同一性を `o.equal?(ENV)` で見ていた: 利用者の equal?（yard の Proxy は other.path を呼ぶ）が
+  ARGF.path → ARGV[0] を開いた。`ENV.equal?(o)` に。hand: marshal_user_equal_1022。
+- hand: ripper_reduce_order_1022。
+
+### File.read(path, mode: "rb") が UTF-8 だった（chunky_png 20 → 21 / 21）
+
+- キーワードの `mode: "rb"`・`binmode: true` で符号化を名指ししないとき、File.read / IO.read / readlines / foreach は BINARY
+  （CRuby）。位置引数の "rb" や File.open は既に BINARY だった。chunky_png は参照画像をこれで読み、== が符号化の違いで偽。
+  hand: file_read_rb_binary_1022。
+
 ### 変換表: GBK / GB2312 / GB18030 / EUC-KR / CP949 / Big5-HKSCS / Big5-UAO / eucJP-ms / EUC-JIS-2004 / SJIS の携帯 3 社
 
 - tools/gen_transcode.rb の MULTI に足した（CRuby に全コードポイントを変換させて表にする）。GB18030 は 2 バイトの表と、

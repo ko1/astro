@@ -14,7 +14,8 @@ t(:sma_undef) {
 }
 module WrapIncM; end
 t(:wrapped_include) {
-  path = File.join(__dir__, "wrapped_include_tmp_#{$$}.rb")
+  require "tmpdir"
+  path = File.join(Dir.tmpdir, "wrapped_include_tmp_#{$$}.rb")   # not next to the tests: a killed run leaves it behind
   File.write(path, "include WrapIncM\n")
   begin
     load(path, true)

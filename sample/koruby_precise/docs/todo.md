@@ -11,7 +11,8 @@
   キーの型が混ざった Hash（String と並ぶと kindex が作れない）、Array#uniq（自前の重複除去。2 万で 0.39 s、CRuby 0.003 s）。
 - （10/21 に対処）Hash#shift は O(1)（先頭の off）。残り: 真ん中の #delete は O(n) のまま（前の部分をずらして索引の整数を
   直す。4 万で 89 µs/回、CRuby 0.24 µs）。pair の墓標にすると pair を回す全ループ（321 か所）に触る。key hints を持つ Hash
-  （Ruby 定義の #hash の鍵）は shift も従来の詰め直しで O(n)。off の足し算の費用（手元の microbench で命令 +0.72%）を sp4 で確かめる。
+  （Ruby 定義の #hash の鍵）は shift も従来の詰め直しで O(n)。off の足し算の費用（手元の microbench で命令 +0.72%）は sp4 の ruby-bench 5 本の実時間では見えない（10/22、旧版どうしの差 ~1% の中。
+  trials/2026-10-21-hash-shift-off）。同じ木での cycles 比較は未。
   （ObjectSpace の finalizer の表はこの 2 つを避けて identity Hash + まとめて取り出すようにした。test_objectspace の test_finalizer）
 
 ## 要計測: `$_` をフレーム局所にした費用 (2026-10-21)
@@ -83,10 +84,11 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   するのが筋だが、AOT の profile の key がパスを含むので要計測（10/22）。
 - Ripper（prism の翻訳器）のイベントの順序と位置: 10/22 に、省かれた scanner event（sp / semicolon / comma / nl / ignored_nl /
   comment / embdoc）を Ripper.lex から CRuby の字句の順（heredoc の本文は開始の直後）で補い、while / until / rescue 修飾の
-  キーワードを本文の後に出すようにした（stdlib 401 ファイルで scanner event の列が CRuby と一致）。残り: 閉じのトークンが
-  親の parser event の後に出る（`"…"` の tstring_end が string_literal の後）、parser event の lineno / column がノードの先頭
-  （CRuby は字句解析器の現在位置）。yard の spec は 143 中 122 ファイルが CRuby と一致（以前 89）。直すなら翻訳器の各 visit_* で
-  閉じのトークンを親の event の前に出す。
+  キーワードを本文の後に出すようにした（stdlib 401 ファイルで scanner event の列が CRuby と一致）。同日、文字列の閉じ・
+  %w() の要素・rescue / ensure / bodystmt を CRuby の還元の順にし、parser event の lineno をノードの終端に（yard 141 / 143、
+  done.md）。残り: 一般の先読み 1 個ぶんの遅れ（`x = 1` の var_field が `=` の後、vcall が次のトークンの後、`def x()` の
+  params が rparen の後、`A::C ||= 2` の const_path_field が値の後）、stmts_new が先頭で出る、補間で始まる `:"#{x}"` の
+  string_content が embexpr_beg の前。stdlib 60 ファイルの (event, lineno) 一致は 83,963 / 89,686。
 - #to_str が String 以外を返したときの文言: 手書きの変換が多く、「no implicit conversion of X into String」と出す所が残る
   （string.c だけで 20 か所余り。10/21 に Regexp のパターン・String#index・force_encoding・Regexp.union は
   korb_raise_conv_mismatch に直した）。共通の korb_coerce_to_str に寄せると揃う。

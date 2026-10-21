@@ -1120,7 +1120,7 @@ static size_t korb_fd_write_all(int fd, const char *p, size_t n) {
  * other option).  An `open_args:` without a mode leaves the default "r" in
  * place — that is exactly why `IO.write(f, s, open_args: [{…}])` is an IOError. */
 static const char *korb_io_bom_at(const char *p, uint32_t n, uint32_t *blen);   /* fwd (builtins/io.c) */
-struct korb_open_args { char mode[32]; int enc; int enc2; bool bom; int8_t univ; bool text; int8_t wnl; int iflags; };   /* iflags: an Integer open_args mode (-1 = none) */   /* wnl: write decorator 0 / 1 crlf / 2 cr / 3 lf */
+struct korb_open_args { char mode[32]; int enc; int enc2; bool bom; int8_t univ; bool text; bool bin; int8_t wnl; int iflags; };   /* iflags: an Integer open_args mode (-1 = none) */   /* wnl: write decorator 0 / 1 crlf / 2 cr / 3 lf */
 static RESULT korb_io_apply_newline(CTX *c, korb_value *slots, korb_value v, int nl);   /* fwd (builtins/io.c) */   /* enc2: internal (transcode target); bom: a "BOM|enc" mode prefix; univ: -1 unset / newline option says 0|1; text: textmode: true */
 
 /* Universal newline in place: \r\n and \r become \n.  *nl_skip carries a trailing
@@ -1195,6 +1195,8 @@ static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struc
         }
         const int32_t tx = korb_hash_find(hh, ID2SYM(korb_intern_lit(c->vm, "textmode", 8)));
         if (tx >= 0 && KORB_TRUTHY(korb_hash_pairs(hh)[2 * tx + 1])) o->text = true;
+        const int32_t bx = korb_hash_find(hh, ID2SYM(korb_intern_lit(c->vm, "binmode", 7)));
+        if (bx >= 0 && KORB_TRUTHY(korb_hash_pairs(hh)[2 * bx + 1])) o->bin = true;
     }
     int32_t ix = korb_hash_find(hh, ID2SYM(korb_intern_lit(c->vm, "mode", 4)));
     if (ix >= 0) {
@@ -1282,6 +1284,7 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
     o->bom = false;
     o->univ = -1;
     o->text = false;
+    o->bin = false;
     o->wnl = 0;
     o->iflags = -1;
     if (!KORB_HASH_P(opts)) return RESULT_OK(KORB_NIL);
@@ -1406,6 +1409,7 @@ static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (!buf) return korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "out of memory reading %s", path);
     char *data = buf;
     int enc = oa.enc;
+    if (enc < 0 && (oa.bin || strchr(oa.mode, 'b') != NULL)) enc = KORB_ENC_BINARY;   /* "rb" / binmode: with no encoding named */
     if (enc < 0) enc = korb_file_default_ext_enc(c, slots + 1);   /* Encoding.default_external (CRuby) */
     const bool univ = korb_open_univ(&oa);
     if (oa.bom) {                                        /* "r:BOM|enc": the mark decides and is dropped */
@@ -1729,6 +1733,7 @@ static RESULT korb_file_line_enc(CTX *c, korb_value *slots, korb_slice a, int *e
         struct korb_open_args oa;
         CHECK(korb_io_open_args(c, slots, last, "r", &oa));
         *ext = oa.enc; *intr = oa.enc2; *univ = korb_open_univ(&oa);
+        if (*ext < 0 && (oa.bin || strchr(oa.mode, 'b') != NULL)) *ext = (int)KORB_ENC_BINARY;   /* "rb" / binmode: */
     }
     korb_file_line_enc_defaults(c->vm, ext, intr);
     return RESULT_OK(KORB_NIL);

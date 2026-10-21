@@ -119,6 +119,197 @@ class Ripper
       on_rescue_mod(expression, rescue_expression)
     end
 
+    # A string's closing token comes before the event that completes it (CRuby's lexer reads `'` before the
+    # parser reduces the literal); the translator gives it after.
+    private def with_string_bounds(node)
+      opening = node.opening
+      return super if !opening&.include?(":") && node.closing&.end_with?(":")   # `"bar": baz`: as it is
+      if opening&.start_with?("<<")
+        bounds(node.opening_loc)
+        on_heredoc_beg(opening)
+      elsif opening&.start_with?(":", "%s")
+        bounds(node.opening_loc)
+        on_symbeg(opening)
+      elsif opening&.start_with?("`", "%x")
+        bounds(node.opening_loc)
+        on_backtick(opening)
+      elsif opening && !opening.start_with?("?")
+        bounds(node.opening_loc)
+        on_tstring_beg(opening)
+      end
+      entry = [node, opening&.start_with?("<<")]   # a heredoc's end comes after its body, as the translator gives it
+      (@__closings ||= []) << entry
+      begin
+        result = yield
+      ensure
+        @__closings.pop
+      end
+      entry[1] = false if opening&.start_with?("<<")
+      __close_string(entry)
+      result
+    end
+
+    # The event that completes a string follows `bounds(node.location)`; the closing goes just before it (a hook
+    # on on_string_literal would not run when a subclass defines that handler).
+    private def bounds(location)
+      @__last_loc = location
+      e = @__closings&.last
+      if e && !e[1]
+        n = e[0].location
+        at_node = n.start_offset == location.start_offset && n.length == location.length
+        empty_body = location.length == 0 && e[0].is_a?(Prism::SymbolNode) &&
+                     e[0].closing_loc&.start_offset == location.start_offset   # `:''`
+        __close_string(e) if at_node || empty_body
+      end
+      super
+    end
+
+    # %w() and friends: CRuby reduces an element when it reads the next one's first token (the last one after
+    # the closing), so `*_new` and each `*_add` come one token late.
+    WORDS__ = { "%w" => :qwords, "%i" => :qsymbols, "%W" => :words, "%I" => :symbols }.freeze
+
+    def visit_array_node(node)
+      kind = node.opening && WORDS__[node.opening[0, 2]] or return super
+      opening_loc = node.opening_loc
+      bounds(opening_loc)
+      __send__(:"on_#{kind}_beg", node.opening)
+      list = pending = previous = nil
+      started = false
+      flush = lambda do
+        list = started ? __send__(:"on_#{kind}_add", list, pending) : __send__(:"on_#{kind}_new")
+        started = true
+      end
+      node.elements.each do |el|
+        visit_words_sep(opening_loc, previous, el)
+        if kind == :qwords || kind == :qsymbols
+          bounds(el.location)
+          pending = on_tstring_content(el.content).tap { flush.() }
+        else
+          word = nil
+          (el.respond_to?(:parts) ? el.parts : [el]).each_with_index do |part, i|
+            literal = part.is_a?(Prism::StringNode) || part.is_a?(Prism::SymbolNode)
+            if literal
+              bounds(part.location)
+              wp = on_tstring_content(part.content)
+            end
+            if i == 0
+              flush.()
+              word = on_word_new
+            end
+            wp = visit(part) unless literal
+            word = on_word_add(word, wp)
+          end
+          pending = word
+        end
+        previous = el
+      end
+      visit_words_sep(opening_loc, node.elements.last, node.closing_loc)
+      bounds(node.closing_loc)
+      on_tstring_end(node.closing)
+      flush.()
+      bounds(node.location)
+      on_array(list)
+    end
+
+    # :"a#{b}": CRuby reads the leading literal before it starts the content (a string starts it first).
+    def visit_interpolated_symbol_node(node)
+      first, *rest = node.parts
+      return super unless first.is_a?(Prism::StringNode)
+      with_string_bounds(node) do
+        head = visit_string_content(first)
+        bounds(first.location)
+        parts = rest.inject(on_string_add(on_string_content, head)) { |c, part| on_string_add(c, visit_string_content(part)) }
+        bounds(node.location)
+        on_dyna_symbol(parts)
+      end
+    end
+
+    # The plain cases build the content before the closing, as CRuby reduces them.
+    def visit_string_node(node)
+      opening = node.opening
+      return super if opening.nil? || opening == "?" || opening.start_with?("<<") || node.closing&.end_with?(":")
+      with_string_bounds(node) do
+        bounds(node.content_loc)
+        content = on_string_content
+        content = on_string_add(content, on_tstring_content(node.content)) unless node.content.empty?
+        __close_string(@__closings.last)
+        bounds(node.location)
+        on_string_literal(content)
+      end
+    end
+
+    def visit_x_string_node(node)
+      return super if node.opening.start_with?("<<")
+      with_string_bounds(node) do
+        bounds(node.content_loc)
+        content = on_xstring_new
+        content = on_xstring_add(content, on_tstring_content(node.content)) unless node.unescaped.empty?
+        __close_string(@__closings.last)
+        bounds(node.location)
+        on_xstring_literal(content)
+      end
+    end
+
+    private def __close_string(entry)
+      return if entry[1]
+      entry[1] = true
+      node = entry[0]
+      return unless node.closing_loc
+      bounds(node.closing_loc)
+      node.opening&.start_with?("<<") ? on_heredoc_end(node.closing) : on_tstring_end(node.closing)
+    end
+
+    # A constant assigned in a method is reported on the target (assign_error) and the parse goes on, as in
+    # CRuby; prism counts it as an error and the translator would give only parse_error.
+    def parse
+      errs = error? ? result.errors : []
+      return super if errs.empty? || errs.any? { |e| e.type != :write_target_in_method }
+      @__dyn_const = errs.to_h { |e| [e.location.start_offset, e.message] }
+      @__lenient = true
+      begin
+        super
+      ensure
+        @__lenient = false
+      end
+    end
+
+    def error?
+      @__lenient ? false : super
+    end
+
+    %i[visit_constant_write_node visit_constant_operator_write_node visit_constant_and_write_node
+       visit_constant_or_write_node].each do |m|
+      define_method(m) do |node|
+        return super(node) unless @__dyn_const&.key?(node.location.start_offset)
+        bounds(node.name_loc)
+        target = __assign_error(node, on_var_field(on_const(node.name.to_s)))
+        if node.is_a?(Prism::ConstantWriteNode)
+          bounds(node.operator_loc)
+          on_op("=")
+        else
+          bounds(node.respond_to?(:binary_operator_loc) ? node.binary_operator_loc : node.operator_loc)
+          operator = on_op(node.respond_to?(:binary_operator) ? "#{node.binary_operator}=" : node.operator_loc.slice)
+        end
+        value = visit_write_value(node.value)
+        bounds(node.location)
+        node.is_a?(Prism::ConstantWriteNode) ? on_assign(target, value) : on_opassign(target, operator, value)
+      end
+    end
+
+    def visit_constant_target_node(node)
+      __assign_error(node, super)
+    end
+
+    private def visit_constant_path_write_node_target(node)
+      __assign_error(node, super)
+    end
+
+    private def __assign_error(node, target)
+      mesg = @__dyn_const&.delete(node.location.start_offset) or return target
+      bounds(node.location)
+      on_assign_error(mesg, target)
+    end
+
     private def __loop_with_body_after?(node)   # not the `body while cond` modifier
       node.statements.nil? || node.predicate.location.start_offset < node.statements.location.start_offset
     end
@@ -190,6 +381,7 @@ class Ripper
         return tok if FILL__.include?(m) && !@__filling   # the translator's own: given in its place below
         return super(tok) if @__filling
         k = @__at[[@lineno, @column]]
+        return tok if k && @__early&.delete(k)   # given already, before the clause it closes
         __settle(k)
         r = super(tok)
         @__done[k] = true if k
@@ -205,6 +397,33 @@ class Ripper
       super
     end
     private :on_program
+
+    # CRuby reduces a body or a rescue / ensure clause on reading the keyword after it (`end`, `else`,
+    # `ensure`), so that keyword comes first (yard's rescue source ends with `end`) and lineno is at it.
+    %i[on_rescue on_ensure on_bodystmt].each do |m|
+      define_method(m) do |*a|
+        __early_kw
+        super(*a)
+      end
+      private m
+    end
+
+    private def __early_kw
+      i = @__ti
+      i += 1 while (t = @__toks[i]) && (@__done[i] || FILL__.include?(t[1]) || t[4] == :fill)
+      return unless t && t[1] == :on_kw && %w[end else ensure].include?(t[2])
+      sl, sc = @lineno, @column
+      @lineno, @column = t[0]
+      begin
+        on_kw(t[2])
+      ensure
+        @lineno, @column = sl, sc
+      end
+      (@__early ||= {})[i] = true
+      src = result.source
+      off = src.offsets[t[0][0] - src.start_line] + t[0][1]
+      @__last_loc = Prism::Location.new(src, off, t[2].bytesize)
+    end
 
     # A <<~ body line is one tstring_content to the parser; Ripper::Lexer splits its indent off as ignored_sp.
     private def __undent(toks)
@@ -302,8 +521,25 @@ class Ripper
         __impl
       else
         scan = names.any? { |n| __impl::SCANNER_EVENTS.include?(n.to_s.delete_prefix("on_").to_sym) }
+        parser = __impl::PARSER_EVENTS.to_h { |e| [:"on_#{e}", true] }
         Class.new(__impl) do
-          names.each { |n| define_method(n) { |*a, &b| @__outer.__send__(n, *a, &b) } }
+          names.each do |n|
+            if parser[n]
+              # CRuby reduces after reading the node's last token, so lineno/column are at its end
+              define_method(n) do |*a, &b|
+                l = @__last_loc or return @__outer.__send__(n, *a, &b)
+                sl, sc = @lineno, @column
+                @lineno, @column = l.end_line, l.end_column
+                begin
+                  @__outer.__send__(n, *a, &b)
+                ensure
+                  @lineno, @column = sl, sc
+                end
+              end
+            else
+              define_method(n) { |*a, &b| @__outer.__send__(n, *a, &b) }
+            end
+          end
           if scan
             ScanFill__.__define_events
             prepend ScanFill__
