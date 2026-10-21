@@ -1799,12 +1799,15 @@ class String
   end
   private :__encode_noop?
 
-  def encode(*args)
+  def __encode_ecopts(to, opts) = encode(to, **opts)   # rb_str_encode(str, to, ecflags, ecopts) from a C extension
+  private :__encode_ecopts
+
+  def encode(*args, **opts)
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..2)" if args.size > 2
     # nothing to convert (CRuby copies): the string's own encoding, or no target while default_internal is
     # unset or is that encoding (Rails sets it to UTF-8; ActionView's OutputBuffer does `encode!` with no
     # argument) — no Encoding.find either side
-    return dup if __encode_noop?(args)
-    opts = args.last.is_a?(Hash) ? args.pop : {}
+    return dup if opts.empty? && __encode_noop?(args)   # a positional Hash is an encoding argument (TypeError), not the options
     to_name   = __enc_arg(args[0])
     from_name = __enc_arg(args[1]) || encoding.name
     bt = __bom_dummy(to_name)
@@ -1815,8 +1818,8 @@ class String
         from_name, body = __bom_strip(dup.force_encoding("ASCII-8BIT"), bf)
         src = body.force_encoding(from_name)
       end
-      return src.encode(to_name, from_name, opts) unless bt
-      out = src.encode(bt, from_name, opts)
+      return src.encode(to_name, from_name, **opts) unless bt
+      out = src.encode(bt, from_name, **opts)
       return (BOM_BYTES__[bt] + out.b).force_encoding(to_name)
     end
     if to_name.nil?

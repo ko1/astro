@@ -10,7 +10,7 @@ FILES = {
   "gb18030"    => %w[GB18030],
   "big5"       => %w[Big5 Big5-HKSCS Big5-UAO CP950 CP951],
   "gbk"        => %w[GBK CP936],
-  "euc_kr"     => %w[EUC-KR eucKR],
+  "euc_kr"     => %w[EUC-KR eucKR GB2312 EUC-CN eucCN],   # gb2312.c replicates EUC-KR
   "cp949"      => %w[CP949],
   "euc_tw"     => %w[EUC-TW eucTW],
   # Windows-31J and the carrier variants share Shift_JIS's structure (shift_jis.h)

@@ -3408,7 +3408,7 @@ rb_str_encode(KVALUE str, KVALUE to, int ecflags, KVALUE ecopts)
     (void)ecflags;
     CTX *const c = kcx_c();
     const KVALUE a[2] = { to, ecopts };
-    return W(kcx_send_name(c, K(str), "encode", ecopts == KQnil ? 1 : 2, a));
+    return W(kcx_send_name(c, K(str), ecopts == KQnil ? "encode" : "__encode_ecopts", ecopts == KQnil ? 1 : 2, a));
 }
 static KVALUE kcx_conv_thunk(KVALUE p) { const KVALUE *const a = (const KVALUE *)(uintptr_t)p; CTX *const c = kcx_c(); return W(kcx_send_name(c, K(a[0]), "encode", 2, a + 1)); }
 KCX_API KVALUE

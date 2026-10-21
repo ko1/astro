@@ -3,6 +3,29 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-22 に入れたもの
+
+### 変換表: GBK / GB2312 / GB18030 / EUC-KR / CP949 / Big5-HKSCS / Big5-UAO / eucJP-ms / EUC-JIS-2004 / SJIS の携帯 3 社
+
+- tools/gen_transcode.rb の MULTI に足した（CRuby に全コードポイントを変換させて表にする）。GB18030 は 2 バイトの表と、
+  4 バイトの線形番号の範囲 206 本（korb_gb18030_r）、U+10000 以降は算術（90 30 81 30 = U+10000）。
+- 表の要素 korb_tc_pair を 12 → 8 バイトに（n と cp をビットフィールドで 1 語に）。text は 6.00 → 8.38 MB（rodata）。
+- GB2312 / EUC-CN のバイト構造の表（CRuby の gb2312.c は EUC-KR の複製）: 割り当ての無い 2 バイトが
+  「incomplete」ではなく UndefinedConversionError になる。
+- ISO-2022-JP へ書く置換文字は JIS の途中なら ESC ( B で戻してから（CRuby と同じ）。
+- String#encode の options をキーワードに: `encode("UTF-8", {invalid: :replace})` の波括弧の Hash は
+  符号化の引数（TypeError）、位置引数 3 つは ArgumentError。C 拡張の rb_str_encode は __encode_ecopts で ** に展開する。
+- CRuby の test_transcode: 失敗 + エラー 14 → 1（UTF8-MAC のみ）。test_m17n / m17n_comb / io_m17n / encoding / econv は変わらず。
+- hand: transcode_cjk_1022、encode_kwargs_1022。
+
+### プロセスとシグナル（CRuby の test_process の 2 件）
+
+- `trap(:CHLD) { }` が呼ばれなかった: SIGCHLD を trap で塞いでも、取り出す側（korb_signal_reap の集合）に入っていなかった。
+  集合に足し、trap(:CHLD, "DEFAULT") は CONT / WINCH と同じく何もしない（OS の既定は無視。raise して黙って exit 1 になっていた）。
+- `IO.popen("-") { }` の子: CRuby は rb_protect(rb_yield) の後 _exit(0) なので、ブロックを抜けた理由（raise / exit 3 / throw /
+  シグナル）に関わらず 0 で終わり、例外を表示せず at_exit も走らない（exit! だけは自分の値）。koruby は例外を表示して 1 だった。
+- hand: trap_chld_1022、popen_dash_child_exit_1022。
+
 ## 2026-10-21 に入れたもの
 
 ### 引数の korb_value を GC の後に使う経路（codeql param_after_gc.ql を足した）

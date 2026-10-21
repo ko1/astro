@@ -2017,7 +2017,7 @@ module Signal
   # The default disposition raises — unless Thread.handle_interrupt masks the
   # exception, which then waits in the thread's pending interrupts (CRuby 4.1).
   def self.__raise_default(signo)
-    return nil if signo == Signal.list["CONT"] || signo == Signal.list["WINCH"]   # no Ruby handler: the OS default ignores them
+    return nil if signo == Signal.list["CONT"] || signo == Signal.list["WINCH"] || signo == Signal.list["CHLD"]   # no Ruby handler: the OS default ignores them
     e = signo == Signal.list["INT"] ? Interrupt.new("") : SignalException.new(signo)
     raise e unless Thread.send(:__signal_defer, e)
     nil

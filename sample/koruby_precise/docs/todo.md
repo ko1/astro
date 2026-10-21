@@ -58,11 +58,11 @@ capacity / cstr_term 系 4 件はこちら。公開 API で足りないのは NU
 rb_str_ellipsize、rb_define_dummy_encoding、rb_str_conv_enc_opts、ruby_qsort で、使うのは test/-ext- のテストだけ
 （実際の gem で見たことはない）。
 
-## 未: 変換表に無いエンコーディング (2026-10-20)
-tools/gen_transcode.rb の MULTI は Shift_JIS / Windows-31J / EUC-JP / CP51932 / Big5 だけ。GBK・GB2312・GB18030（4 バイト、
-範囲で写す部分がある）・EUC-KR・CP949・Big5-HKSCS・Big5-UAO・EUC-JIS-2004（1 つのバイト列が 2 文字になる）・eucJP-ms・
-SJIS-KDDI ほか絵文字系の変換器が無い。UTF8-MAC は UTF-8 の別名で、NFD との合成・分解の表が無い。
-表で足すとバイナリが数 MB 増える。test_transcode の残り 14 件はすべてこれ（10/21 に 24 → 14）。
+## 未: UTF8-MAC の合成・分解 (2026-10-20、10/22 に他は対処)
+UTF8-MAC は UTF-8 の別名で、NFD との合成・分解の表が無い（test_transcode の残り 1 件）。unicode_normalize では代えられない:
+CRuby の UTF8-MAC は HFS+ の除外と古い表で、NFD と違うコードポイントが 1,128（U+0390・U+1F71・U+2000〜 など）、NFC と違う合成が 92。
+CRuby に全コードポイントを変換させて、分解の表（cp → 列）と 2 つずつの合成の表（(a, b) → c）を作る必要がある。EUC-JIS-2004 の「1 つのバイト列が
+2 文字（基底 + 結合文字）」の行も表に入れていない（1 文字の行だけ）。
 
 ## 未: include / prepend の組み合わせで MRO が CRuby と違う (2026-10-20)
 CRuby は include / prepend の時点で iclass の鎖を確定し、既に鎖にあるモジュールは入れない。koruby は毎回 included / prepended

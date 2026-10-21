@@ -6,10 +6,11 @@
  * the target.  Tables come from CRuby itself (tools/gen_transcode.rb).
  */
 
-struct korb_tc_pair { uint32_t bytes; uint8_t n; uint32_t cp; };
+struct korb_tc_pair { uint32_t bytes; uint32_t n : 8, cp : 24; };   /* 8 bytes: a codepoint fits in 21 bits */
 struct korb_tc_sb_ent { const char *name; const uint16_t *tab; };
 struct korb_tc_mb_ent { const char *name; const struct korb_tc_pair *by_bytes, *by_cp; uint32_t nb, n; };   /* nb: by_bytes also holds the many-to-one decodes */
 
+struct korb_gb_range { uint32_t idx, cp, len; };   /* GB18030 four-byte codes: a run of the linear index */
 #include "transcode_tables.h"
 
 /* IBM037 (EBCDIC): all 256 bytes → codepoint, from CRuby 4.1.0 (EBCDIC is not ASCII-transparent). */
@@ -44,6 +45,7 @@ enum korb_tc_kind {
 #define KTC_FAM_NONE 0u
 #define KTC_FAM_SJIS 1u
 #define KTC_FAM_EUC  2u
+#define KTC_FAM_GB18030 3u   /* two-byte codes in the table, four-byte ones by korb_gb18030_* */
 
 struct korb_tc {
     uint8_t kind;
@@ -167,9 +169,11 @@ static bool korb_tc_find(const char *name, struct korb_tc *out)
             out->n        = korb_tc_mb_table[i].n;
             out->nb       = korb_tc_mb_table[i].nb;
             out->fam = (strncasecmp(korb_tc_mb_table[i].name, "Shift_JIS", 9) == 0 ||
-                        strncasecmp(korb_tc_mb_table[i].name, "Windows-31J", 11) == 0) ? KTC_FAM_SJIS
+                        strncasecmp(korb_tc_mb_table[i].name, "Windows-31J", 11) == 0 ||
+                        strncasecmp(korb_tc_mb_table[i].name, "SJIS-", 5) == 0) ? KTC_FAM_SJIS
                      : (strncasecmp(korb_tc_mb_table[i].name, "EUC", 3) == 0 ||
-                        strncasecmp(korb_tc_mb_table[i].name, "CP51932", 7) == 0) ? KTC_FAM_EUC : KTC_FAM_NONE;
+                        strncasecmp(korb_tc_mb_table[i].name, "CP51932", 7) == 0) ? KTC_FAM_EUC
+                     : strcasecmp(korb_tc_mb_table[i].name, "GB18030") == 0 ? KTC_FAM_GB18030 : KTC_FAM_NONE;
             return true;
         }
     return false;
@@ -196,6 +200,41 @@ static const struct korb_tc_pair *korb_tc_mb_cp(const struct korb_tc *tc, uint32
         if (tc->by_cp[mid].cp < cp) lo = mid + 1; else hi = mid;
     }
     return (lo < tc->n && tc->by_cp[lo].cp == cp) ? &tc->by_cp[lo] : NULL;
+}
+
+/* GB18030 four-byte codes b1 b2 b3 b4 (81-FE 30-39 81-FE 30-39) number a linear index: the BMP part through
+ * korb_gb18030_r, the supplementary planes from 90 30 81 30 = U+10000 on. */
+#define KORB_GB_SUPP 189000u                       /* the linear index of 90 30 81 30 */
+static bool korb_gb18030_dec4(const unsigned char *p, uint32_t *cp)
+{
+    if (p[0] < 0x81 || p[0] > 0xFE || p[1] < 0x30 || p[1] > 0x39 || p[2] < 0x81 || p[2] > 0xFE || p[3] < 0x30 || p[3] > 0x39) return false;
+    const uint32_t i = (((uint32_t)(p[0] - 0x81) * 10 + (p[1] - 0x30)) * 126 + (p[2] - 0x81)) * 10 + (p[3] - 0x30);
+    if (i >= KORB_GB_SUPP) { if (i - KORB_GB_SUPP > 0xFFFFFu) return false; *cp = 0x10000u + (i - KORB_GB_SUPP); return true; }
+    const size_t nr = sizeof korb_gb18030_r / sizeof korb_gb18030_r[0];
+    size_t lo = 0, hi = nr;
+    while (lo < hi) { const size_t m = lo + (hi - lo) / 2; if (korb_gb18030_r[m].idx + korb_gb18030_r[m].len <= i) lo = m + 1; else hi = m; }
+    if (lo == nr || i < korb_gb18030_r[lo].idx) return false;
+    *cp = korb_gb18030_r[lo].cp + (i - korb_gb18030_r[lo].idx);
+    return true;
+}
+static uint32_t korb_gb18030_enc4(uint32_t cp, unsigned char *out)
+{
+    uint32_t i;
+    if (cp >= 0x10000) {
+        if (cp > 0x10FFFF) return 0;
+        i = KORB_GB_SUPP + (cp - 0x10000u);
+    } else {
+        const size_t nr = sizeof korb_gb18030_r / sizeof korb_gb18030_r[0];
+        size_t lo = 0, hi = nr;
+        while (lo < hi) { const size_t m = lo + (hi - lo) / 2; if (korb_gb18030_r[m].cp + korb_gb18030_r[m].len <= cp) lo = m + 1; else hi = m; }
+        if (lo == nr || cp < korb_gb18030_r[lo].cp) return 0;
+        i = korb_gb18030_r[lo].idx + (cp - korb_gb18030_r[lo].cp);
+    }
+    out[3] = (unsigned char)(0x30 + i % 10); i /= 10;
+    out[2] = (unsigned char)(0x81 + i % 126); i /= 126;
+    out[1] = (unsigned char)(0x30 + i % 10); i /= 10;
+    out[0] = (unsigned char)(0x81 + i);
+    return 4;
 }
 
 /* ISO-2022-JP mode: 0 = ASCII/JIS-Roman, 1 = JIS X 0208 (two bytes per char). */
@@ -262,6 +301,8 @@ static uint32_t korb_tc_decode(const struct korb_tc *tc, const unsigned char *p,
       }
       case KTC_MB: {
         if (p[0] < 0x80) { *cp = p[0]; return 1; }
+        if (tc->fam == KTC_FAM_GB18030 && len >= 2 && p[1] >= 0x30 && p[1] <= 0x39)
+            return (len >= 4 && korb_gb18030_dec4(p, cp)) ? 4 : 0;
         uint32_t v = 0;
         for (uint8_t n = 1; n <= 4 && n <= len; n++) {
             v = (v << 8) | p[n - 1];
@@ -462,7 +503,7 @@ static uint32_t korb_tc_encode(const struct korb_tc *tc, uint32_t cp, unsigned c
       case KTC_MB: {
         if (cp < 0x80) { out[0] = (unsigned char)cp; return 1; }
         const struct korb_tc_pair *const e = korb_tc_mb_cp(tc, cp);
-        if (!e) return 0;
+        if (!e) return tc->fam == KTC_FAM_GB18030 ? korb_gb18030_enc4(cp, out) : 0;
         for (uint8_t i = 0; i < e->n; i++) out[i] = (unsigned char)((e->bytes >> (8 * (e->n - 1 - i))) & 0xFF);
         return e->n;
       }
@@ -537,6 +578,14 @@ korb_tc_to_utf8_dup(const char *const enc_name, const unsigned char *const src, 
     return out.b;
 }
 
+/* The replacement is ASCII: an ISO-2022-JP destination shifts back before it (CRuby). */
+static void korb_tc_put_repl(const struct korb_tc *const to, struct korb_tc_out *const out, uint8_t *const dmode,
+                             const char *const replb, const uint32_t repl_len)
+{
+    if (to->kind == KTC_ISO2022JP && *dmode != KTC_JIS_ASCII && repl_len) { korb_tc_put(out, "\x1b(B", 3); *dmode = KTC_JIS_ASCII; }
+    korb_tc_put(out, replb, repl_len);
+}
+
 /* The conversion loop of __transcode, resumable: converts src[0, slen) until it ends or
  * a character fails, keeping the ISO-2022-JP shift states in *smode / *dmode.  Returns the
  * bytes consumed; on a failure *errcode (see __transcode) and the offending position. */
@@ -555,7 +604,7 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
             const uint32_t n = korb_tc_ejsj_char(src + i, slen - i, from->ejsj, ob, &olen, &undef);
             if (n > 0 && undef) {
                 if (!(flags & 2u)) { errcode = 5; errpos = i; errlen = n; break; }
-                korb_tc_put(out, replb, repl_len);
+                korb_tc_put_repl(to, out, dmode, replb, repl_len);
                 i += n;
                 continue;
             }
@@ -569,7 +618,7 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
             if (!(flags & 1u) && korb_tc_truncated(from, src + i, slen - i)) { errcode = 3; errpos = i; errlen = (uint32_t)(slen - i); break; }
             const uint32_t bad = korb_tc_errlen_unit(from, fromb, src + i, slen - i);
             if (!(flags & 1u)) { errcode = 0; errpos = i; errlen = bad; break; }
-            korb_tc_put(out, replb, repl_len);
+            korb_tc_put_repl(to, out, dmode, replb, repl_len);
             i += bad;
             continue;
         }
@@ -581,7 +630,7 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
          * an UNDEFINED CONVERSION naming the raw byte, not a Latin-1 codepoint. */
         if (UNLIKELY(from->kind == KTC_BINARY && to->kind != KTC_BINARY && src[i] >= 0x80)) {
             if (!(flags & 2u)) { errcode = 4; errpos = i; errcp = 0; errlen = 1; break; }
-            korb_tc_put(out, replb, repl_len);
+            korb_tc_put_repl(to, out, dmode, replb, repl_len);
             i += 1;
             continue;
         }
@@ -596,7 +645,7 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
                              : tr != NULL ? korb_enc_trans_len(tr, src, (uint32_t)i, (uint32_t)slen) : 0;
             if (sl > 0) {
                 if (!(flags & 2u)) { errcode = 4; errpos = i; errcp = 0; errlen = (uint32_t)sl; break; }
-                korb_tc_put(out, replb, repl_len);
+                korb_tc_put_repl(to, out, dmode, replb, repl_len);
                 i += (size_t)sl;
                 continue;
             }
@@ -607,7 +656,7 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
             if (!(flags & 1u) && korb_tc_truncated(from, src + i, slen - i)) { errcode = 3; errpos = i; errlen = (uint32_t)(slen - i); break; }
             const uint32_t bad = korb_tc_errlen_unit(from, fromb, src + i, slen - i);
             if (!(flags & 1u)) { errcode = 0; errpos = i; errlen = bad; break; }
-            korb_tc_put(out, replb, repl_len);
+            korb_tc_put_repl(to, out, dmode, replb, repl_len);
             i += bad;
             continue;
         }
@@ -627,7 +676,7 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
                 continue;
             }
             if (!(flags & 2u)) { errcode = 1; errpos = i; errcp = cp; errlen = used; break; }
-            korb_tc_put(out, replb, repl_len);
+            korb_tc_put_repl(to, out, dmode, replb, repl_len);
             i += used;
             continue;
         }

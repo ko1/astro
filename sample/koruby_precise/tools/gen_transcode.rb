@@ -21,10 +21,11 @@ SINGLE = %w[
   macThai macTurkish macUkraine
 ]
 
-# Kept deliberately small: the Japanese legacy encodings the specs and real code use,
-# plus Big5 (the specs' ConverterNotFoundError cases).  GBK/EUC-KR would grow the
-# table further for encodings nothing here exercises.
-MULTI = %w[Shift_JIS Windows-31J EUC-JP CP51932 Big5]
+# The CJK legacy encodings, one codepoint per character (EUC-JIS-2004's two-codepoint
+# rows are left out; UTF8-MAC's composition is not a table).  GB18030 keeps its two-byte
+# codes here and its four-byte codes as ranges of a linear index (korb_gb18030_r).
+MULTI = %w[Shift_JIS Windows-31J SJIS-DoCoMo SJIS-KDDI SJIS-SoftBank EUC-JP CP51932 eucJP-ms EUC-JIS-2004
+           Big5 Big5-HKSCS Big5-UAO GBK GB2312 GB18030 EUC-KR CP949]
 
 def cname(n) = n.gsub(/[^A-Za-z0-9]/, "_").upcase
 
@@ -49,7 +50,7 @@ end
 def multi_pairs(name)
   enc = Encoding.find(name)
   pairs = []
-  ranges = [0x80..0xD7FF, 0xE000..0xFFFD, 0x10000..0x10FFFF]
+  ranges = [0x80..0xD7FF, 0xE000..0xFFFF, 0x10000..0x10FFFF]
   ranges.each do |r|
     r.each do |cp|
       s = begin
@@ -79,14 +80,16 @@ end
 def decode_pairs(name)
   enc = Encoding.find(name)
   seqs = []
-  if name =~ /\A(Shift_JIS|Windows-31J)\z/
+  if name =~ /\A(Shift_JIS|Windows-31J|SJIS-DoCoMo|SJIS-KDDI|SJIS-SoftBank)\z/
     (0xA1..0xDF).each { |b| seqs << [b] }
     lead = (0x81..0x9F).to_a + (0xE0..0xFC).to_a
     trail = (0x40..0x7E).to_a + (0x80..0xFC).to_a
     lead.each { |a| trail.each { |b| seqs << [a, b] } }
-  else                                               # EUC-JP / CP51932
+  elsif name =~ /\A(EUC-JP|CP51932|eucJP-ms|EUC-JIS-2004)\z/
     (0xA1..0xDF).each { |b| seqs << [0x8E, b] }
     (0xA1..0xFE).each { |a| (0xA1..0xFE).each { |b| seqs << [a, b]; seqs << [0x8F, a, b] } }
+  else                                               # Big5 / GBK / EUC-KR / CP949 family: two bytes
+    (0x81..0xFE).each { |a| (0x40..0xFE).each { |b| seqs << [a, b] } }
   end
   seqs.filter_map do |bytes|
     str = bytes.pack("C*").force_encoding(enc)
@@ -121,10 +124,22 @@ end
 puts
 
 multi_ok = []
+gb_ranges = nil
 MULTI.each do |name|
   next unless (Encoding.find(name) rescue nil)
   pairs = multi_pairs(name)
   next if pairs.empty?
+  if name == "GB18030"
+    four = pairs.select { |_v, n, cp| n == 4 && cp <= 0xFFFF }
+    pairs = pairs.reject { |_v, n, _cp| n == 4 }
+    lin = ->(v) { b = [v].pack("N").bytes; (((b[0] - 0x81) * 10 + (b[1] - 0x30)) * 126 + (b[2] - 0x81)) * 10 + (b[3] - 0x30) }
+    ranges = []
+    four.sort_by { |_v, _n, cp| cp }.each do |v, _n, cp|
+      i = lin.(v)
+      if (r = ranges.last) && r[0] + r[2] == i && r[1] + r[2] == cp then r[2] += 1 else ranges << [i, cp, 1] end
+    end
+    gb_ranges = ranges
+  end
   seen = pairs.to_h { |v, n, _cp| [[v, n], true] }
   dec = pairs + decode_pairs(name).reject { |v, n, _cp| seen[[v, n]] }
   multi_ok << [name, dec.size, pairs.size]
@@ -144,6 +159,13 @@ MULTI.each do |name|
 end
 puts
 
+if gb_ranges
+  puts "/* GB18030 four-byte codes in the BMP: {linear index, first codepoint, count} (both ascend) */"
+  puts "static const struct korb_gb_range korb_gb18030_r[#{gb_ranges.size}] = {"
+  gb_ranges.each_slice(6) { |row| puts "    " + row.map { |i, cp, n| format("{%d,0x%04X,%d}", i, cp, n) }.join(",") + "," }
+  puts "};"
+  puts
+end
 puts "static const struct korb_tc_sb_ent korb_tc_sb_table[] = {"
 single_ok.each { |name| puts %(    { "#{name}", korb_sb_#{cname(name)} },) }
 puts "    { NULL, NULL },"

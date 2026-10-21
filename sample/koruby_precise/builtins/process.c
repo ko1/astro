@@ -41,7 +41,7 @@
 static void korb_fork_child_threads(struct korb_vm *vm);   /* fwd: every child that goes on running Ruby */
 static const int korb_sig_deliverable[] = {
     SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM,
-    SIGVTALRM, SIGXCPU, SIGXFSZ, SIGPROF, SIGWINCH, SIGCONT,
+    SIGVTALRM, SIGXCPU, SIGXFSZ, SIGPROF, SIGWINCH, SIGCONT, SIGCHLD,
 };
 
 /* Everything koruby is willing to reap.  Reaping is by wait-set, so listing an
@@ -1618,10 +1618,11 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
             korb_io_std_rep(c->vm, 1)->sync = 1;          /* CRuby synchronizes the child's stdout: `puts; exit!` arrives */
             if (block == NULL) return RESULT_OK(KORB_NIL);
             slots[0] = KORB_NIL;
-            RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, captured_self);
-            int status = 0, die_sig = 0; bool rep = false;   /* CRuby's child exits when the block returns */
-            if (r.state == KORB_RAISE) status = korb_child_uncaught(c, r.value, &die_sig, &rep);
-            korb_child_end(c, slots, status, die_sig, rep ? r.value : KORB_NIL);
+            /* CRuby's rb_protect(rb_yield) + _exit(0): whatever ends the block (exit, raise, throw, a signal) is
+             * dropped and at_exit does not run; only exit! keeps its status */
+            (void)korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, captured_self);
+            korb_io_flush_std(c->vm);
+            _exit(0);
         }
     } else {
         /* The pipe redirect is applied BEFORE the option ones, so `err: [:child, :out]`
