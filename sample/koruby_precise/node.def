@@ -118,6 +118,24 @@ node_str_frozen_dbg(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint3
     return RESULT_OK(slots[0]);
 }
 
+// --debug-frozen-string-literal on a chilled literal: the same note, so the first mutation's warning can say where
+// the String was made ("info: the string was created here").
+NODE_DEF
+node_str_chilled_dbg(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint32_t len, const char *path, uint32_t line)
+{
+    (void)n;
+    slots[0] = UNWRAP(korb_str_new(c, slots, bytes, len));
+    char at[512];
+    const int an = snprintf(at, sizeof at, "%s:%u", path, line);
+    slots[1] = UNWRAP(korb_str_new(c, slots + 1, at, (uint32_t)(an < (int)sizeof at ? an : (int)sizeof at - 1)));
+    slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 2));
+    CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[0]));
+    CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[1]));
+    CHECK(korb_ivar_set(c, slots + 3, KORB_REF_AT(&slots[0]), ID2SYM(korb_intern_lit(c->vm, "__debug_created_info", 20)), slots[2]));
+    ((AroObjectHeader *)(uintptr_t)slots[0])->flags |= (KORB_FL_FROZEN | KORB_FL_CHILLED);
+    return RESULT_OK(slots[0]);
+}
+
 // `"lit".freeze`: the pool entry, unless String#freeze was reopened — then a fresh copy gets the send
 // (CRuby's opt_str_freeze).
 NODE_DEF
@@ -853,7 +871,11 @@ korb_shl_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, struct
     if (LIKELY(KORB_STRING_P(l) && KORB_PLAIN_BUILTIN(l) && KORB_STRING_P(rhs) && !c->vm->str_shl_redefined &&
                !(UNLIKELY(c->vm->refinements_active) && c->refinements != KORB_NIL)))   /* liquid-il: 1.8M `out << str` per iteration */
     {
-        KORB_CHECK_FROZEN_HEAP_AT(c, slots + 1, l, "String", korb_flink_line(flink));   /* scratch above the staged rhs: a chilled literal's warning dispatches */
+        if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)l)->flags & KORB_FL_FROZEN)) {
+            if (((const AroObjectHeader *)(uintptr_t)l)->flags & KORB_FL_CHILLED)   /* the staged frame names where the warning points */
+                CHECK(KP_DEOPT(c, flink, slots, korb_unchill(c, slots + 1, l)));   /* no longer frozen after; l may have moved */
+            else KORB_CHECK_FROZEN_HEAP_AT(c, slots + 1, l, "String", korb_flink_line(flink));   /* scratch above the staged rhs */
+        }
         return KP_OPD(c, flink, slots, lhs, "<<", korb_str_shl_str(c, slots + 1, lhs, KORB_REF_AT(&slots[0])));   /* an encoding error names String#<< as the send did */
     }
     if (LIKELY(KORB_STRING_P(l) && KORB_PLAIN_BUILTIN(l)))   /* hot String#<< (a CFUNC) keeps its inline cache; a subclass's own #<< needs the frame below */

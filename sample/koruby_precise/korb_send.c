@@ -486,7 +486,7 @@ korb_check_call_vis(CTX *c, korb_value *slots, const struct korb_method *m, uint
             slots[2] = 0;
             slots[3] = recv;
             slots[4] = ID2SYM(mid);
-            c->mm_vcall_mid = 0;                           /* `recv.priv` is not a bare-name miss */
+            c->mm_vcall_mid = 0; c->mm_fcall_mid = 0;      /* `recv.priv` is not a bare-name miss */
             c->mm_vis_mid = mid; c->mm_vis = m->visibility;
             for (uint32_t j = 0; j < argc; j++) slots[5 + j] = slots[-(korb_sword_t)argc + (korb_sword_t)j];
             *mm_handled = true;
@@ -1434,7 +1434,7 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                     slots[0] = self;                       /* recv, then :name, then the args */
                     slots[1] = ID2SYM(mid);
                     c->mm_vcall_mid = (site != NULL && site->head.flags.is_vcall) ? mid : 0;   /* `super` from a user mm lands on the default raiser */
-                    c->mm_vis_mid = 0;
+                    c->mm_fcall_mid = mid; c->mm_vis_mid = 0;
                     korb_flink_hand_on(c, slots - (korb_sword_t)argc - 3);   /* the call site's frame, past the restage */
                     return korb_send_impl(c, slots + 2 + argc, vm->mid_method_missing, line,
                                           argc + 1, block, def_env, captured_self);
@@ -2946,7 +2946,8 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                 slots[2] = 0;                                  /* base[-2] (EP)       */
                 slots[3] = self;                               /* base[-1] (self)  */
                 slots[4] = ID2SYM(mid);                        /* arg0 = missing method name */
-                c->mm_vcall_mid = 0; c->mm_vis_mid = 0;        /* a receiver'd miss: a `super` here is a NoMethodError */
+                c->mm_vcall_mid = 0; c->mm_vis_mid = 0;       /* a receiver'd miss: a `super` here is a NoMethodError */
+                c->mm_fcall_mid = caller_self == self ? mid : 0;   /* `self.foo` is a private call */
                 for (uint32_t j = 0; j < argc; j++) slots[5 + j] = slots[-(korb_sword_t)argc + (korb_sword_t)j];
                 return korb_dispatch_method(c, slots + argc + 5, mm, mm_mid, line, argc + 1, mm_def, block, def_env, captured_self, true);
             }
@@ -2955,6 +2956,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
             if (argc == 0) return korb_raise(c, slots + 1, KORB_E_ARGUMENT, line, "no method name given");
             if (SYMBOL_P(slots[-(korb_sword_t)argc])) mid = (uint32_t)SYM2ID(slots[-(korb_sword_t)argc]);   /* names the method it was given */
         }
+        const bool self_call = caller_self == self;       /* `self.foo`: #private_call? */
         slots[0] = self;                                   /* root receiver across the raise + ivar_set allocs */
         char rdbuf[256];
         const char *const rd = korb_nomethod_recv_desc(c, slots + 2, slots[0], rdbuf, sizeof rdbuf);
@@ -2975,6 +2977,8 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                     korb_ary_push_val(c, slots + 3, argsref, slots[-(korb_sword_t)argc + j]);
                 korb_exc_ivar_set(c, slots + 3, eref, ID2SYM(korb_intern_lit(vm, "@__args", 7)), KORB_REF_GET(argsref));
             }
+            if (self_call)
+                korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(vm, "@__priv_call", 12)), KORB_TRUE);
             r.value = KORB_REF_GET(eref);
         }
         return r;
@@ -4124,7 +4128,7 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
             slots[0] = captured_self;                      /* park in a scanned slot for the cself ptr */
             slots[1] = self;                               /* recv, then :name, then the args */
             slots[2] = ID2SYM(mid);
-            c->mm_vcall_mid = 0;                           /* `super` is never a bare-name miss */
+            c->mm_vcall_mid = 0; c->mm_fcall_mid = 0;      /* `super` is never a bare-name miss */
             c->mm_vis_mid = 0;
             c->carry_base = frame_base; c->carry_line_bits = korb_flink_line_bits(line);   /* the frame this `super` is in (the restage loses the cell) */
             return korb_send_impl(c, slots + 3 + argc, vm->mid_method_missing, line,
@@ -4182,11 +4186,14 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
         slots[0] = self;                          /* receiver in scratch (rooted below the rfn cursor) */
         const korb_ref recv = KORB_REF_AT(&slots[0]);
         const korb_slice args = KORB_SLICE_MAKE(&slots[-(korb_sword_t)argc], argc);
+        RESULT r;
         if (m->uses_block) {
             slots[1] = captured_self;             /* park in scanned slot for rbfn cself ptr */
-            return m->rbfn(c, slots + 2, recv, args, block, def_env, &slots[1]);
+            r = m->rbfn(c, slots + 2, recv, args, block, def_env, &slots[1]);
         }
-        return m->rfn(c, slots + 1, recv, args);
+        else r = m->rfn(c, slots + 1, recv, args);
+        if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), line, mid, m);   /* the C frame, at the `super` line */
+        return r;
     }
     if (m->kind == KORB_METHOD_DM) {              /* super into a define_method'd method → run its Proc body */
         const KorbProc *const p = VAL2PROC(m->dm_proc);

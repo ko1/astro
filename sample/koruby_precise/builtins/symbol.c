@@ -87,21 +87,23 @@ static RESULT korb_m_obj_method_missing(CTX *c, korb_value *slots, korb_ref self
     else if (KORB_STRING_P(name)) snprintf(nmbuf, sizeof nmbuf, "%.*s", (int)VAL2STR(name)->len, korb_str_ptr(VAL2STR(name)));
     else                      snprintf(nmbuf, sizeof nmbuf, "(unknown)");
     const char *const nm = nmbuf;
+    const uint32_t nid = SYMBOL_P(name) ? (uint32_t)SYM2ID(name) : 0;   /* before anything runs Ruby */
     const korb_value recv = KORB_REF_GET(self);
     char buf[256];   /* CRuby-shaped: "class Foo" / "module Bar" / "an instance of Foo" / … */
     const char *tn = korb_nomethod_recv_desc(c, slots, recv, buf, sizeof buf);
     /* A bare-name miss the user's #method_missing handed on with `super` keeps
      * CRuby's NameError shape; the mid must match, so a stale mark is inert. */
-    const bool vcall = c->mm_vcall_mid != 0 && SYMBOL_P(name) && SYM2ID(name) == c->mm_vcall_mid;
-    const bool vis = c->mm_vis_mid != 0 && SYMBOL_P(name) && SYM2ID(name) == c->mm_vis_mid;
-    c->mm_vcall_mid = 0; c->mm_vis_mid = 0;
+    const bool vcall = nid != 0 && nid == c->mm_vcall_mid;
+    const bool vis = nid != 0 && nid == c->mm_vis_mid;
+    const bool fcall = nid != 0 && nid == c->mm_fcall_mid;
+    c->mm_vcall_mid = 0; c->mm_fcall_mid = 0; c->mm_vis_mid = 0;
     RESULT r = vcall ? korb_raise(c, slots, KORB_E_NAME, 0, "undefined local variable or method '%s' for %s", nm, tn)
              : vis   ? korb_raise(c, slots, KORB_E_NOMETHOD, 0, "%s method '%s' called for %s", c->mm_vis == 1 ? "private" : "protected", nm, tn)
                      : korb_raise(c, slots, KORB_E_NOMETHOD, 0, "undefined method '%s' for %s", nm, tn);
     if (LIKELY(KORB_EXC_P(r.value))) {                    /* attach #name / #receiver metadata */
         slots[0] = r.value;
         korb_ref eref = KORB_REF_AT(&slots[0]);
-        korb_exc_ivar_set(c, slots + 1, eref, ID2SYM(korb_intern_lit(c->vm, "@__name", 7)), name);   /* Symbol immediate */
+        korb_exc_ivar_set(c, slots + 1, eref, ID2SYM(korb_intern_lit(c->vm, "@__name", 7)), ID2SYM(nid));   /* a Symbol (checked above) */
         korb_exc_ivar_set(c, slots + 1, eref, ID2SYM(korb_intern_lit(c->vm, "@__has_recv", 11)), KORB_TRUE);
         korb_exc_ivar_set(c, slots + 1, eref, ID2SYM(korb_intern_lit(c->vm, "@__receiver", 11)), KORB_REF_GET(self));
         const uint32_t na = KORB_SLICE_LEN(a);            /* @__args = args after the name (method_missing(name, *args)) */
@@ -113,6 +115,7 @@ static RESULT korb_m_obj_method_missing(CTX *c, korb_value *slots, korb_ref self
                 korb_ary_push_val(c, slots + 2, argsref, KORB_SLICE_GET(a, j));
             korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(c->vm, "@__args", 7)), KORB_REF_GET(argsref));
         }
+        if (fcall) korb_exc_ivar_set(c, slots + 1, eref, ID2SYM(korb_intern_lit(c->vm, "@__priv_call", 12)), KORB_TRUE);
         r.value = KORB_REF_GET(eref);
     }
     return r;

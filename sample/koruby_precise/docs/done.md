@@ -5,6 +5,30 @@
 
 ## 2026-10-21 に入れたもの
 
+### Object#clone が特異クラスの特異クラスも写す
+
+- `o.singleton_class.singleton_class` にメソッド・モジュール・定数があれば、clone の特異クラスにも自分の特異クラスを作って写す
+  （korb_singleton_copy の再帰。空なら作らない）。Class#clone はメタクラスの特異クラスを写さない（CRuby と同じ）。
+  test_class の test_clone_when_method_exists_on_singleton_class_of_singleton_class。hand: clone_sclass_sclass_1021。
+
+### NoMethodError#private_call? と、C のメソッドへの super の backtrace
+
+- 受け手なしの呼び出し（`foo(1)`）が利用者の #method_missing に回り、そこから `super` で既定の method_missing に届いたときも
+  private_call? が真（CTX の mm_fcall_mid、mm_vcall_mid と同じく mid が合うときだけ効く）。`self.foo` の外れも真
+  （caller_self == self。GC の前に比べておく）。test_name_error の test_info_method_missing。
+- `super` で C のメソッド（CFUNC）に入って raise したとき、その C の段を super の行で記録する（BUILTIN 側は既にそうしていた）。
+  既定の method_missing の段は見えないので、`def method_missing(*) = super` の段の行が 0 だったのが CRuby と同じ行になる。
+- hand: mm_fcall_super_bt_1021。
+
+### chilled 文字列の警告の位置と --debug-frozen-string-literal
+
+- 演算子の `s << x` でも警告に「file:line:」が付く。node_shl は枠を作らないので、unchill の前に KP_DEOPT で
+  自分のフレームを渡し（carry_base）、korb_unchill_pos がそこから位置を引く。ファイルはそのフレームのメソッドのもの
+  （別ファイルで定義したメソッドの中なら定義側）。chilled の判定は FROZEN の分岐の中に入れ、速い経路の検査は増やしていない。
+- --debug-frozen-string-literal では chilled リテラルを node_str_chilled_dbg で作り、作った位置を持たせる。
+  警告は「literal string will be frozen in the future」と「FILE:LINE: info: the string was created here」の 2 行（CRuby と同じ）。
+- test_rubyoptions の frozen_string 3 件、rubyspec command_line/frozen_strings が通る。hand: chilled_pos_1021。
+
 ### clone した組み込みクラスの Marshal、別のエンコーディングのクラス名
 
 - `String.clone` / `Array.clone` / `Hash.clone` / `Regexp.clone` のインスタンスを 'C' + 組み込みの書式で書いて読む
@@ -21,7 +45,8 @@
   16 件に届いたら Object#hash（object_id 由来で GC で変わらない）を各 pair の hint にし、kindex で引く（korb_hash_find_obj_hinted、
   16 件未満は前と同じ処理）。手元（参考）: `h[Object.new] = 1` 4 万回 11.3 s → 0.010 s、Set.new(2 万) 3.4 s → 0.007 s、
   group_by 5.5 s → 0.004 s、tally 6.4 s → 0.004 s。命令数（手元、最も不利な形 = 8 件の Hash をオブジェクトのキーで引く／
-  作る）: 検索 +3 / 回、挿入 +9 / 回、Symbol / String のキーは同じ。KORB_HASH_OBJ_HINT=0 で前の動き（A/B 用）。
+  作る）: 検索 +3 / 回、挿入 +9 / 回、Symbol / String のキーは同じ。replay8（railsbench を模す、interp、手元 2 回）は
+  511.4M → 510.3M 命令。KORB_HASH_OBJ_HINT=0 で前の動き（A/B 用）。
 - Enumerator::Lazy#inspect が連なりを出す（`#<Enumerator::Lazy: #<Enumerator::Lazy: 1..10>:map>`、take(3) / grep(1) は引数つき）。
 - C 拡張: rb_block_call / rb_proc_new の C のブロックの中の rb_yield（rb_yield_block など）は、そのブロックを作った C の
   メソッド自身のブロックに届く（CRuby の ifunc の ep）。前は "no block given"。test_call の large_array_splat 2 件。

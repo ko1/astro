@@ -7219,6 +7219,14 @@ korb_singleton_copy(CTX *c, korb_value *slots, korb_value dst, korb_value src_si
     for (uint32_t i = 0; i < cn; i++)
         if (vm->const_owners[i] == slots[1])
             korb_const_define_owned(c, vm->const_names[i], vm->const_vals[i], slots[2]);
+    if (!KORB_CLASS_P(slots[0]) && (((const AroObjectHeader *)(uintptr_t)slots[1])->flags & KORB_FL_HAS_KLASS)) {   /* an object's: the singleton's own singleton too (not for Class#clone) */
+        const korb_value ss = korb_klass_override_get(vm, slots[1]);
+        if (KORB_CLASS_P(ss) && VAL2CLASS(ss)->is_singleton &&
+            (VAL2CLASS(ss)->method_cnt || KORB_ARRAY_P(VAL2CLASS(ss)->included) || KORB_ARRAY_P(VAL2CLASS(ss)->prepended) || VAL2CLASS(ss)->owns_consts)) {
+            slots[3] = ss;
+            CHECK(korb_singleton_copy(c, slots + 4, slots[2], slots[3]));
+        }
+    }
     if (!fresh) vm->method_serial++;
     return RESULT_OK(slots[2]);
 }
@@ -13557,23 +13565,27 @@ korb_const_path_autoload(CTX *c, korb_value *const slots, const uint32_t path_sy
  * object, drop the mark, and let the caller mutate it. */
 static bool korb_caller_pos(CTX *c, const korb_value *link, uint32_t *file_sym, uint32_t *line);
 static void korb_warn_deprecated_at(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *msg);
-/* Where the mutation was written: only when the innermost C frame is the method called ON this String
- * (its self cell), whose link names the call site.  An operator node (`s << x`) enters no frame: none. */
+/* Where the mutation was written: the call site of the C method called ON this String (its self cell),
+ * else the frame an operator node (`s << x`) staged for its deopt.  `scratch`: one free cell. */
 static const char *
-korb_unchill_pos(CTX *c, const korb_value v, uint32_t *const line)
+korb_unchill_pos(CTX *c, korb_value *const scratch, const korb_value v, uint32_t *const line)
 {
     const korb_value cl = c->cfunc_link;
-    if ((cl & 7u) != 7u) return NULL;
-    const korb_value *const base = (const korb_value *)(uintptr_t)(cl & ~(korb_value)7u);
     uint32_t fs = 0;
-    if (base[-1] != v || !korb_caller_pos(c, base + KORB_FLINK_OFF, &fs, line)) return NULL;
-    return korb_sym_name(c->vm, fs);
+    if ((cl & 7u) == 7u) {
+        const korb_value *const base = (const korb_value *)(uintptr_t)(cl & ~(korb_value)7u);
+        if (base[-1] == v && korb_caller_pos(c, base + KORB_FLINK_OFF, &fs, line)) return korb_sym_name(c->vm, fs);
+    }
+    if (c->carry_base != NULL && korb_cur_pos(c, scratch, NULL, c->carry_base, c->carry_line_bits, &fs, line))
+        return korb_sym_name(c->vm, fs);
+    return NULL;
 }
+static void korb_warn_emit(CTX *c, korb_value *slots, const char *msg, size_t len);   /* fwd */
 RESULT
 korb_unchill(CTX *c, korb_value *slots, korb_value v)
 {
     uint32_t line = 0;
-    const char *const file = korb_unchill_pos(c, v, &line);
+    const char *const file = korb_unchill_pos(c, slots, v, &line);
     const uint16_t fl = ((AroObjectHeader *)(uintptr_t)v)->flags;
     ((AroObjectHeader *)(uintptr_t)v)->flags &= (uint16_t)~(KORB_FL_CHILLED | KORB_FL_CHILLED_SYM | KORB_FL_FROZEN);
     if (fl & KORB_FL_CHILLED_SYM) {
@@ -13586,8 +13598,23 @@ korb_unchill(CTX *c, korb_value *slots, korb_value v)
         korb_warn_deprecated_at(c, slots, file, line, msg);
         return RESULT_OK(KORB_NIL);
     }
-    korb_warn_deprecated_at(c, slots, file, line, "literal string will be frozen in the future "
-                                                  "(run with --debug-frozen-string-literal for more information)");
+    korb_value made = KORB_NIL;                          /* --debug-frozen-string-literal: where the literal was made */
+    if (UNLIKELY(OPTION.debug_fsl) && (fl & KORB_FL_HAS_IVARS)) {
+        const korb_value di = korb_ivar_get(c, v, ID2SYM(korb_intern_lit(c->vm, "__debug_created_info", 20)));
+        if (KORB_ARRAY_P(di) && VAL2ARY(di)->len == 2 && korb_ary_ptr(VAL2ARY(di))[0] == v) made = korb_ary_ptr(VAL2ARY(di))[1];
+    }
+    if (!KORB_STRING_P(made)) {
+        korb_warn_deprecated_at(c, slots, file, line, "literal string will be frozen in the future "
+                                                      "(run with --debug-frozen-string-literal for more information)");
+        return RESULT_OK(KORB_NIL);
+    }
+    slots[0] = made;                                     /* the warning runs Ruby */
+    korb_warn_deprecated_at(c, slots + 1, file, line, "literal string will be frozen in the future");
+    char info[600];
+    const int il = snprintf(info, sizeof info, "%.*s: info: the string was created here\n",
+                            (int)VAL2STR(slots[0])->len, korb_str_ptr(VAL2STR(slots[0])));
+    c->vm->warn_category = "deprecated";
+    korb_warn_emit(c, slots + 1, info, (size_t)(il < (int)sizeof info ? il : (int)sizeof info - 1));
     return RESULT_OK(KORB_NIL);
 }
 

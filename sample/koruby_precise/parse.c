@@ -5519,6 +5519,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         if (lenc != KORB_ENC_UTF8) return ALLOC_node_str_enc(bytes, len, lenc, mode);
         if (mode == 2 && UNLIKELY(OPTION.debug_fsl)) return ALLOC_node_str_frozen_dbg(bytes, len, tc->fname, kp_line(tc, node));
         if (mode == 2) return ALLOC_node_str_frozen(bytes, len);
+        if (mode == 1 && UNLIKELY(OPTION.debug_fsl)) return ALLOC_node_str_chilled_dbg(bytes, len, tc->fname, kp_line(tc, node));
         if (mode == 1) return ALLOC_node_str_chilled(bytes, len);
         return ALLOC_node_str(bytes, len);
       }

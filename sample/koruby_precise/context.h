@@ -2027,6 +2027,7 @@ struct CTX_struct {
      * (CRuby's ec->method_missing_reason).  Matching the mid keeps a stale value
      * inert; the default raiser clears it. */
     uint32_t     mm_vcall_mid;
+    uint32_t     mm_fcall_mid;            /* any receiverless miss: NoMethodError#private_call? */
     /* same for a private/protected call routed to a user #method_missing: `super`
      * there reports "private method 'x' called" (ostruct) */
     uint32_t     mm_vis_mid;

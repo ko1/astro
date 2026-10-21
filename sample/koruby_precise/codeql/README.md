@@ -234,7 +234,7 @@ heap 値の到達だけで反証される。
      bsearch の戻り値、sprintf の `enc_src`）
 - 誤検出として残したもの: 条件の相関（GC する分岐が必ず return する、配列の容量が足りて push が伸びない）、
   例外を投げるときにしか GC しない検査（`korb_check_def_frozen` 等）、slots を渡さない inspect は送信しない、など。
-  静的には区別できないので上限（ラチェット）で持つ: value 301・objptr 194・parked 20（行の数）。
+  静的には区別できないので上限（ラチェット）で持つ: value 296・objptr 194・parked 20（行の数。value は 10/21 に 301 → 296）。
   条件の相関だけで安全だった数か所（IO.new の opts、spawn の k、split の sepv）は、条件なしに読み直す形に変えて消した。
 
 `docs/rooting_guide.md` の「Hash / Proc / Method / Binding は動かない」は誤りだった（どれも `korb_alloc`）。

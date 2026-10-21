@@ -19,14 +19,6 @@
 比べてしまい、+0.5% と出たものの astrogre / koruby_regex のビルド差が混ざっている（profile の関数の並びが違った）。
 同じ木の前後で、sp4 の ruby-bench（正規表現の多いもの）で確かめる。
 
-## 未: chilled 文字列の警告に位置が無い（演算子 `<<` の形だけ）(2026-10-20、10/21 に一部)
-`s.upcase!` / `s.concat(x)` / `s.send(:<<, x)` など送信で呼ぶ形は 10/21 に位置が付いた（いちばん内側の C の枠の self が
-その文字列なら、枠のリンクが呼び出し行を持つ。korb_unchill_pos）。`a << "bar"` は node_shl が枠を作らずに直接追記するので
-まだ `warning: ...` だけ。行は flink から分かるが、ファイル（そのフレームのメソッドのファイル）を引く口が要る。
---debug-frozen-string-literal の chilled 側の「info: the string was created here」も同じ理由で未実装。
-FrozenError の「, created at FILE:LINE」は 10/20 に実装済み（parse 時に node_str_frozen_dbg に切り替える）。
-test_rubyoptions の test_frozen_string_literal_debug_chilled_strings、rubyspec command_line/frozen_strings の 1 例。
-
 ## 未: 外側の変数を読まないブロックの Proc 同士が == にならない (2026-10-20)
 `def m(&b) = [m0(&b), m0(&b)]` に `{}` を渡すと、CRuby では別オブジェクトだが == は真（同じブロック・同じ呼び出しの env）。
 koruby は cap_depth 0 のブロックを Proc にするたびに識別用の KorbEnv を新しく作るので、env のポインタが違い偽になる。
@@ -84,6 +76,9 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 プールを弱参照にしてからキーを入れる。
 
 ## 未: 2026-10-20 に見つけた小さな差（まとめ）
+- `obj.send(:foo)` / `__send__` で外れた NoMethodError の private_call? が偽（CRuby は真、send は FCALL）。send の再送は
+  caller_self を持たない（KORB_UNDEF = 可視性を見ない）ので public_send と区別できない。印を CTX に置くと、見つかったメソッドの
+  中の同名の外れに残る。再送に「send 経由」を渡す口が要る（10/21）。
 - 外部イテレータ（Enumerator#next の fiber）の底の C の段に prelude の行番号が付く: `-:830:in 'Enumerator#each'`
   （CRuby は行なしの `-:in 'Enumerator#each'`）。prelude の中から呼んだ C の段は、下の本当の段の行を借り、借り先が無ければ
   行を省く必要がある（test_backtrace の test_caller_to_enum）。
@@ -178,7 +173,7 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   test_syntax_error_no_memory_leak、test_method の test_kwarg_eval_memory_leak）、test_string の start_with の timeout
   （捕獲グループ数の上限で子が落ちる）、test_module の refine + using（下の項目）。
 - Kernel#inspect の結果のエンコーディング: 非 ASCII の ivar 名が UTF-8 以外だけのとき、CRuby はその名前のエンコーディング（EUC-JP 等）で返すが
-  koruby は UTF-8（名前は UTF-8 に変換して書く）。--debug=frozen-string-literal の "created at" も未対応（test_rubyoptions 2 件）。
+  koruby は UTF-8（名前は UTF-8 に変換して書く）。
 - test_call の test_call_rb_call_bmethod_large_array_splat_fail がテストの順序で落ちる（`--seed=26325` で再現、単独では通る）:
   `TypeError: wrong argument type nil (expected koruby/cblock)`。902e2c99 の binary でも同じなので今日の変更による退行ではない（10/19 確認）。
 - test/ruby の残り（10/19 に見て見送ったもの）:
@@ -420,7 +415,6 @@ for は obj.each にブロックを渡して回す（korb_for_each）。範囲�
 
 ## 未: prelude の Ruby 実装が backtrace / 警告の位置に出る (2026-10-06)
 - Monitor#mon_exit を所有者以外が呼ぶと、CRuby は 'Thread::Monitor#exit' 1 段、koruby は 'Monitor#mon_check_owner' と '#exit' の 2 段。
-- chilled な文字列リテラルへの破壊的操作（"x".encode!("UTF-8") など）の deprecated 警告に、CRuby は "file:line: " を付けるが koruby は付けない（master でも同じ）。
 
 ## 未: copy 以外の GC backend が master でも動かない (2026-10-05)
 9783214a を `make GC=mark_compact` でビルドすると t/hand/array_embed.rb 等が STRESS なしでも CRuby と食い違い、
