@@ -104,17 +104,17 @@ svg text { fill:var(--mute); font-size:11px; }
 <script>
 // ---- 更新はここ --------------------------------------------------------------
 const DATA = {
-  updated: "2026-10-21 06:25 JST",
-  master: "koruby-rspec（計測は 9adc7034・ベンチは 312f590d。この status の commit で master 68f15d81 から 194 commit 先、未 merge）",
+  updated: "2026-10-22 00:15 JST",
+  master: "koruby-rspec（rubyspec と手書きテストは bf41897d、それ以外は 9adc7034・ベンチは 312f590d。この status の commit で master 68f15d81 から 206 commit 先、未 merge）",
   compat: [
-    {"label": "rubyspec（core / language / library）", "value": "99.99%", "cls": "ok", "sub": "32,546 / 32,548 例（3,752 ファイル）。残りは Proc#binding と TracePoint#inspect の 1 例ずつ。command_line は 176 / 177", "date": "2026-10-20", "commit": "9adc7034", "mode": "interp", "note": "本物の mspec で spec ファイルを 1 つずつ（tools/spec_sweep/sweep.rb）。trials/2026-10-15-koruby-rubyspec"},
+    {"label": "rubyspec（core / language / library）", "value": "99.99%", "cls": "ok", "sub": "32,546 / 32,548 例（3,752 ファイル）。残りは Proc#binding と TracePoint#inspect の 1 例ずつ。command_line は 177 / 177", "date": "2026-10-21", "commit": "bf41897d", "mode": "interp", "note": "本物の mspec で spec ファイルを 1 つずつ（tools/spec_sweep/sweep.rb）。trials/2026-10-15-koruby-rubyspec"},
     {"label": "CRuby の test/ruby", "value": "失敗 + エラー 513", "cls": "warn", "sub": "7,594 テスト（131 ファイル）。うち 204 は範囲外（Box 71・GC.compact 15・ISeq 56・TracePoint 62）。範囲内で多いもの: gc 28、transcode 24、optimization 18、string 16。CRuby 自身は 17", "date": "2026-10-20", "commit": "9adc7034", "mode": "interp", "note": "tools/cruby_tests.sh ruby（1 ファイルずつ koruby と CRuby master で流して要約を比べる）。test_ast・test_compile_prism と、koruby で 1 件も動かないファイルは数えない"},
     {"label": "CRuby の test/rubygems", "value": "失敗 + エラー 14（CRuby 14）", "cls": "ok", "sub": "3,578 テスト。koruby だけが落とすのは 2 件で、どちらも意図した違い（Gem.user_dir の置き場所、ビルドできない拡張を抜いて入れる）", "date": "2026-10-20", "commit": "9adc7034", "mode": "interp", "note": "tools/cruby_tests.sh rubygems"},
     {"label": "CRuby の C 拡張（互換層、無改造で再ビルド）", "value": "openssl 35 / 35・digest 3 / 3", "cls": "ok", "sub": "CRuby の test/openssl・test/digest をファイルごとに CRuby と比べて同じ要約。C API の試験 207 ケースは出力が CRuby と一致（GC 負荷でも 0 差）。gem install で 16 本の拡張がビルドされる", "date": "2026-10-20", "commit": "9adc7034", "mode": "interp", "note": "make cext-test、cext/test/openssl.sh"},
     {"label": "Rails 8.1", "value": "動く", "cls": "ok", "sub": "ruby-bench の railsbench（Rails 8.1 + sqlite3、2,000 リクエスト / 反復）が走る（10/20 sp4）。rails new から scaffold までの手順の確認は 9/29", "date": "2026-10-20", "commit": "312f590d", "mode": "AOT", "note": "trials/2026-09-29-rubybench/logs/93-all-r1"},
   ],
   health: [
-    {"label": "手書きの回帰テスト（rubyharness/t）", "value": "2", "cls": "ok", "sub": "CRuby master と違う行 ／ 23,702 行。内訳は下の表", "date": "2026-10-20", "commit": "9adc7034", "mode": "interp", "note": "make test RUBY=CRuby master"},
+    {"label": "手書きの回帰テスト（rubyharness/t）", "value": "2", "cls": "ok", "sub": "CRuby master と違うファイル ／ 24,352 行（1,426 ファイル）。内訳は下の表。間隔の短い GC 負荷（3 alloc ごと）でも CRASH 0", "date": "2026-10-21", "commit": "bf41897d", "mode": "interp", "note": "make test RUBY=CRuby master"},
     {"label": "GC 負荷（64 alloc ごとに moving GC + 旧領域の保護）", "value": "4", "cls": "ok", "sub": "同じ手書きテスト 23,702 行で CRuby と違う行。普通の実行との差は 特異クラスが持ち主を生かさない件の 1 行（todo）、時間に依存するテストの 1 行", "date": "2026-10-20", "commit": "9adc7034", "mode": "interp", "note": "make test STRESS=1 GC_STRESS_ENV=\"BARUBY_GC_STRESS=64 BARUBY_GC_PURGE=1\""},
     {"label": "GC 負荷の rubyspec 全体（STRESS=64 + PURGE）", "value": "2 ファイル", "cls": "ok", "sub": "通常の実行と結果が違うファイル（32,544 例が通る）。残りは GC.stress の値を見る spec と、変数を読まないブロックが外の環境を保たない each_object の 1 例", "date": "2026-10-20", "commit": "9adc7034", "mode": "interp", "note": "BARUBY_GC_STRESS=64 BARUBY_GC_PURGE=1 で tools/spec_sweep/sweep.rb、通常の sweep と突き合わせ"},
     {"label": "DOOM 60 frame", "value": "一致", "cls": "ok", "sub": "画素の checksum が CRuby と同じ（interp・AOT とも）", "date": "2026-10-20", "commit": "9adc7034", "mode": "interp / AOT", "note": "make doom / doom-aot"},
