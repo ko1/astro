@@ -878,11 +878,11 @@ static RESULT korb_m_md_aref(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (!korb_to_index(k, &i)) {
         korb_value kv = k;
         if (KORB_OBJECT_P(kv)) CHECK(korb_coerce_to_int_pub(c, slots, &kv));
-        if (!korb_to_index(kv, &i)) return korb_raise_no_int(c, slots, k);
+        if (!korb_to_index(kv, &i)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));   /* #to_int may GC: re-read */
     }
     if (i < 0) i += n;
     if (i < 0 || i >= n) return RESULT_OK(KORB_NIL);
-    return korb_md_group(c, slots, mdv, (int)i);
+    return korb_md_group(c, slots, KORB_REF_GET(self), (int)i);
 }
 static RESULT korb_m_md_to_a(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
@@ -950,7 +950,7 @@ static RESULT korb_m_md_values_at(CTX *c, korb_value *slots, korb_ref self, korb
                 korb_value iv = arg;
                 if (KORB_OBJECT_P(iv)) CHECK(korb_coerce_to_int_pub(c, slots + 2, &iv));
                 if (!korb_to_index(iv, &i))
-                    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_re_arg_type(arg));
+                    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_re_arg_type(KORB_SLICE_GET(a, j)));   /* #to_int may GC */
             }
             if (i < 0) i += n;
             if (i >= 0 && i < n) g = UNWRAP(korb_md_group(c, slots + 2, slots[0], (int)i));
@@ -2490,7 +2490,7 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
             slots[0] = r.value;
         } else return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, src));
     }
-    korb_value timeout_v = KORB_NIL;                           /* Regexp.new(src, timeout:) */
+    int32_t timeout_ti = -1;                                   /* Regexp.new(src, timeout:): its pair in a[1] */
     /* A Regexp first argument carries its own options; any 2nd/3rd arg is ignored (with a warning, as in CRuby). */
     if (from_regexp && KORB_SLICE_LEN(a) >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL)
         korb_warn_caller(c, slots + 1, a.p + KORB_FLINK_OFF, "flags ignored");
@@ -2529,7 +2529,7 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
                                   SYMBOL_P(key) ? korb_sym_name(c->vm, SYM2ID(key)) : "?");
             }
             const int32_t ti = korb_hash_find(VAL2HASH(opt), ID2SYM(korb_intern_lit(c->vm, "timeout", 7)));
-            if (ti >= 0) timeout_v = korb_hash_pairs(VAL2HASH(opt))[2 * ti + 1];
+            timeout_ti = ti;
         }
         else {
             flags |= 4u;                                  /* any other truthy value → IGNORECASE, with CRuby's warning */
@@ -2585,8 +2585,10 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
     }
     const RESULT rr = korb_re_alloc(c, slots + 1, slots[0], flags);
     if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
-    if (timeout_v != KORB_NIL)                            /* no alloc between here and the store */
-        ARO_STORE(c, (KorbRegexp *)(uintptr_t)rr.value, &VAL2RE(rr.value)->timeout, timeout_v);
+    if (timeout_ti >= 0) {                                /* read after the allocs: a Rational / Float timeout moves */
+        const korb_value tv = korb_hash_pairs(VAL2HASH(KORB_SLICE_GET(a, 1)))[2 * timeout_ti + 1];
+        if (tv != KORB_NIL) ARO_STORE(c, (KorbRegexp *)(uintptr_t)rr.value, &VAL2RE(rr.value)->timeout, tv);
+    }
     /* Regexp subclass: tag the instance with the receiver class (the same
      * side-table route Range/String/Array subclasses take). */
     if (KORB_CLASS_P(KORB_REF_GET(self)) &&

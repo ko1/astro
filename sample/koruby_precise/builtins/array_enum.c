@@ -82,7 +82,7 @@ static RESULT korb_m_ary_sum(CTX *c, korb_value *slots, korb_ref self, korb_slic
         bool from_init = init_float;
         for (;;) {
             double x;
-            if (from_init) { x = korb_float_val(init); from_init = false; }
+            if (from_init) { x = korb_float_val(slots[2]); from_init = false; }   /* a boxed Float moves */
             else {
                 if (i >= SELF_ARY->len) break;
                 const korb_value e = korb_ary_ptr(SELF_ARY)[i];
@@ -1740,16 +1740,16 @@ static bool korb_bsearch_num_sign(korb_value rv, int *const sign) {
 static RESULT korb_m_ary_bsearch(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     if (UNLIKELY(block == NULL)) return korb_ary_to_enum_unsized(c, slots, self, "bsearch", a);   /* CRuby: no size fn */
     uint32_t lo = 0, hi = VAL2ARY(KORB_REF_GET(self))->len;
-    korb_value found = KORB_NIL; bool have = false;
+    slots[1] = KORB_NIL; bool have = false;               /* the last hit, parked: each yield may GC */
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2;
         slots[0] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[mid];
-        RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, captured_self);
+        RESULT r = korb_block_yield(c, slots + 2, block, def_env, &slots[0], 1, captured_self);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         korb_value rv = r.value;
         int cmp;
         if (rv == KORB_TRUE || rv == KORB_FALSE || rv == KORB_NIL) {   /* find-minimum */
-            if (KORB_TRUTHY(rv)) { found = slots[0]; have = true; hi = mid; }
+            if (KORB_TRUTHY(rv)) { slots[1] = slots[0]; have = true; hi = mid; }
             else lo = mid + 1;
         } else if (korb_bsearch_num_sign(rv, &cmp)) {                  /* find-any (numeric) */
             if (cmp == 0) return RESULT_OK(slots[0]);
@@ -1759,7 +1759,7 @@ static RESULT korb_m_ary_bsearch(CTX *c, korb_value *slots, korb_ref self, korb_
             return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_coerce_name(c, rv));
         }
     }
-    return RESULT_OK(have ? found : KORB_NIL);
+    return RESULT_OK(have ? slots[1] : KORB_NIL);
 }
 
 static RESULT korb_m_ary_bsearch_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
@@ -1810,10 +1810,10 @@ static RESULT korb_int_step_wide_x(CTX *c, korb_value *slots, korb_ref self, kor
     slots[1] = limv;
     slots[2] = stepv;
     slots[3] = collect ? UNWRAP(korb_ary_new(c, slots + 3, 8)) : KORB_NIL;
-    slots[4] = stepv; slots[5] = LONG2FIX(0);
+    slots[4] = slots[2]; slots[5] = LONG2FIX(0);         /* the step from its slot: a Bignum moves */
     if (KORB_TRUTHY(UNWRAP(korb_send(c, slots + 6, korb_intern_lit(vm, "==", 2), 0, 1))))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
-    slots[4] = stepv; slots[5] = LONG2FIX(0);
+    slots[4] = slots[2]; slots[5] = LONG2FIX(0);
     const bool down = KORB_TRUTHY(UNWRAP(korb_send(c, slots + 6, korb_intern_lit(vm, "<", 1), 0, 1)));
     const uint32_t past = excl ? korb_intern(vm, down ? "<=" : ">=", 2) : korb_intern(vm, down ? "<" : ">", 1);
     const uint32_t plus = korb_intern_lit(vm, "+", 1);
@@ -2049,6 +2049,7 @@ static RESULT korb_reduce_resolve_op(CTX *c, korb_value *slots, korb_value v, ui
         RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(sr.state != KORB_NORMAL)) { *ok = false; return sr; }
         if (KORB_STRING_P(sr.value)) { *op_mid = korb_intern_enc(c->vm, korb_str_ptr(VAL2STR(sr.value)), VAL2STR(sr.value)->len, KORB_STR_ENC(sr.value)); return RESULT_OK(KORB_NIL); }
+        v = slots[0];                                    /* the send may have moved it */
     }
     *ok = false;
     return korb_raise_not_sym(c, slots, v);

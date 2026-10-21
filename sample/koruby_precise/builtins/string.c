@@ -188,8 +188,8 @@ static RESULT korb_m_str_enc_same_p(CTX *c, korb_value *slots, korb_ref self, ko
 }
 /* String#__set_encoding_tag(n) → set the encoding index in place, return self. */
 static RESULT korb_m_str_set_enc_tag(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    const korb_value s = KORB_REF_GET(self);
-    KORB_CHECK_FROZEN(c, slots, s);          /* chilled → warn and carry on, frozen → raise */
+    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* chilled → warn and carry on, frozen → raise */
+    const korb_value s = KORB_REF_GET(self);           /* after it: the warning may GC */
     const uint32_t n = FIXNUM_P(KORB_SLICE_GET(a, 0)) ? (uint32_t)FIX2LONG(KORB_SLICE_GET(a, 0)) : 0;
     KORB_STR_ENC_SET(s, n);
     return RESULT_OK(s);
@@ -1442,8 +1442,8 @@ static RESULT korb_m_str_initialize(CTX *c, korb_value *slots, korb_ref self, ko
     const uint32_t na = KORB_SLICE_LEN(a);
     if (na == 0) return RESULT_OK(KORB_REF_GET(self));
     if (KORB_HASH_P(KORB_SLICE_GET(a, 0))) {           /* kwargs-only (encoding:/capacity:) */
-        const KorbHash *const kh = VAL2HASH(KORB_SLICE_GET(a, 0));
-        if (kh->len > 0) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+        if (VAL2HASH(KORB_SLICE_GET(a, 0))->len > 0) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+        const KorbHash *const kh = VAL2HASH(KORB_SLICE_GET(a, 0));   /* after it: a chilled receiver warns (may GC) */
         if (korb_hash_find(kh, ID2SYM(korb_intern_lit(c->vm, "capacity", 8))) >= 0)
             VAL2STR(KORB_REF_GET(self))->len = 0;     /* a capacity without a source empties the string (CRuby), the encoding stays */
         CHECK(korb_str_init_encoding(c, slots, self, KORB_SLICE_GET(a, 0)));
@@ -1558,6 +1558,7 @@ static RESULT korb_str_transform_bang(CTX *c, korb_value *slots, korb_ref self, 
             CHECK(korb_str_append_str(c, slots + 1, self, KORB_REF_AT(&slots[0])));
             return RESULT_OK(KORB_REF_GET(self));
         }
+        s = VAL2STR(KORB_REF_GET(self));               /* the wide attempt allocates */
     }
     /* the mapped bytes can be longer ("ß".upcase! is "SS"), so build into a
      * scratch buffer and splice the result back in */
@@ -1735,16 +1736,17 @@ static RESULT korb_str_target_span(CTX *c, korb_value *slots, korb_ref self, kor
     if (KORB_REGEXP_P(idx))                            /* str[re] / str[re, capture] → matched byte span (sets $~) */
         return korb_re_str_span(c, slots, self, idx, len_v, found, bs, be, write);
     if (!KORB_STRING_P(idx) && !KORB_RANGE_P(idx)) {   /* coerce a non-String/Range index via #to_int (before reading self) */
-        const korb_value orig = idx;
-        RESULT cr = korb_coerce_to_int(c, slots, &idx);
+        slots[0] = idx;                                /* the original, rooted for the message */
+        RESULT cr = korb_coerce_to_int(c, slots + 1, &idx);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        if (cr.value == KORB_FALSE) return korb_raise_no_int(c, slots, orig);   /* no #to_int, or it gave a non-Integer */
+        if (cr.value == KORB_FALSE) return korb_raise_no_int(c, slots + 1, slots[0]);   /* no #to_int, or it gave a non-Integer */
     }
     if (len_v != KORB_NIL) {
-        const korb_value orig = len_v;
-        RESULT cr = korb_coerce_to_int(c, slots, &len_v);
+        slots[0] = len_v; slots[1] = idx;              /* both rooted across the #to_int */
+        RESULT cr = korb_coerce_to_int(c, slots + 2, &len_v);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        if (cr.value == KORB_FALSE) return korb_raise_no_int(c, slots, orig);
+        if (cr.value == KORB_FALSE) return korb_raise_no_int(c, slots + 2, slots[0]);
+        idx = slots[1];
     }
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
     const uint32_t enc = KORB_STR_ENC(KORB_REF_GET(self));
@@ -2048,6 +2050,7 @@ static RESULT korb_m_str_chomp_b(CTX *c, korb_value *slots, korb_ref self, korb_
         s = VAL2STR(KORB_REF_GET(self));
         if (n == s->len) return RESULT_OK(KORB_NIL);
         KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* again: the separator's #to_str may have frozen it */
+        s = VAL2STR(KORB_REF_GET(self));                  /* a chilled warning may GC */
         s->len = n; korb_str_ptr(s)[n] = '\0';
         return RESULT_OK(KORB_REF_GET(self));
     }
@@ -3713,8 +3716,8 @@ static RESULT korb_m_str_split(CTX *c, korb_value *slots, korb_ref self, korb_sl
     }
     if ((limit > 0 && limit > INT32_MAX) || (limit < 0 && limit < INT32_MIN))
         return korb_raise(c, slots, KORB_E_RANGE, 0, "integer overflow: limit too big for int");
-    if (KORB_SLICE_LEN(a) >= 2) {                             /* re-read: the limit's #to_int may have moved the separator */
-        sepv = KORB_SLICE_GET(a, 0);
+    {                                                         /* re-read: the limit's #to_int may have moved the separator */
+        sepv = KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_NIL;
         if (sepv == KORB_NIL) {
             const uint32_t fs = korb_const_index(c->vm, korb_intern_lit(c->vm, "$;", 2));
             if (fs != UINT32_MAX) sepv = c->vm->const_vals[fs];
@@ -3741,6 +3744,7 @@ static RESULT korb_m_str_split(CTX *c, korb_value *slots, korb_ref self, korb_sl
                 RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
                 if (LIKELY(KORB_STRING_P(sr.value))) { KORB_REF_SET(KORB_SLICE_REF(a, 0), sr.value); sepv = sr.value; }
+                else sepv = slots[0];                        /* the send may have moved it */
             }
             if (UNLIKELY(!KORB_STRING_P(sepv)))
                 return SYMBOL_P(sepv) ? korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type Symbol (expected Regexp)")

@@ -188,18 +188,19 @@ korb_time_zone_arg(CTX *c, korb_value *slots, korb_value zv, korb_value recv, do
     if (KORB_STRING_P(zv)) {
         const korb_value timec = KORB_CLASS_P(recv) ? recv : korb_class_obj_of(c, recv);
         const uint32_t ftz = korb_intern_lit(c->vm, "find_timezone", 13);
+        slots[2] = zv;                                     /* parked for the message: the hook may GC */
         if (KORB_CLASS_P(timec) && korb_responds_to(c, timec, ftz)) {
-            slots[2] = timec; slots[3] = zv;
-            const RESULT tr = korb_send(c, slots + 4, ftz, 0, 1);
+            slots[3] = timec; slots[4] = zv;
+            const RESULT tr = korb_send(c, slots + 5, ftz, 0, 1);
             if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
             if (tr.value != KORB_NIL && tr.value != KORB_FALSE) {
-                slots[2] = tr.value;                        /* the timezone object */
+                slots[3] = tr.value;                        /* the timezone object */
                 bool handled = false;
-                CHECK(korb_tz_convert(c, slots + 3, slots[2], base, to_utc, off, &handled));
-                if (handled) { slots[0] = slots[2]; return RESULT_OK(KORB_NIL); }
+                CHECK(korb_tz_convert(c, slots + 4, slots[3], base, to_utc, off, &handled));
+                if (handled) { slots[0] = slots[3]; return RESULT_OK(KORB_NIL); }
             }
         }
-        return korb_raise_bad_utc_offset(c, slots + 2, zv);
+        return korb_raise_bad_utc_offset(c, slots + 3, slots[2]);
     }
     {
         slots[2] = zv;                                     /* park: every path below dispatches (a GC point) */
@@ -500,6 +501,15 @@ static bool korb_epoch_parts_x(korb_value v, int64_t *sec, long *nsec, int64_t *
     *rn = 0; *rd = 1;
     return korb_epoch_parts(v, sec, nsec);
 }
+/* The `in:` keyword read afresh from the trailing Hash: a zone String / object moves with the GC. */
+static korb_value korb_time_kw_in(CTX *c, const korb_slice a)
+{
+    const uint32_t n = KORB_SLICE_LEN(a);
+    if (n == 0 || !KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) return KORB_NIL;
+    const KorbHash *const h = VAL2HASH(KORB_SLICE_GET(a, n - 1));
+    const int32_t ix = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "in", 2)));
+    return ix >= 0 ? korb_hash_pairs(h)[2 * ix + 1] : KORB_NIL;
+}
 static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     int64_t sec = 0; long nsec = 0;
     int64_t rn = 0, rd = 1;                                        /* below one ns (@__subns) */
@@ -607,7 +617,7 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
         return RESULT_OK(slots[0]);
     }
     korb_sword_t off; bool utcish;                                   /* Time.at(x, in: zone) */
-    CHECK(korb_time_zone_arg(c, slots, in_zv, KORB_REF_GET(self), (double)sec, false, &off, &utcish));
+    CHECK(korb_time_zone_arg(c, slots, korb_time_kw_in(c, a), KORB_REF_GET(self), (double)sec, false, &off, &utcish));   /* the coercions above may GC */
     slots[2] = UNWRAP(korb_time_make_ns(c, slots + 2, KORB_REF_GET(self), (double)sec, nsec, utcish));
     CHECK(korb_time_set_subns(c, slots + 3, KORB_REF_AT(&slots[2]), rn, rd));
     return korb_time_set_zone(c, slots + 3, KORB_REF_AT(&slots[2]), off,
@@ -954,7 +964,7 @@ static RESULT korb_m_time_new(CTX *c, korb_value *slots, korb_ref self, korb_sli
          * regular zone resolution (offset / military letter / timezone object). */
         slots[0] = slots[1] = KORB_NIL;                    /* zone obj / exact offset */
         if (zl > 0) slots[5] = UNWRAP(korb_str_slice_new(c, slots + 6, KORB_REF_AT(&slots[4]), zs, zl));
-        else slots[5] = in_zv;
+        else slots[5] = korb_time_kw_in(c, a);             /* not in_zv: the precision's #to_int may GC */
         const bool eff_has = (slots[5] != KORB_NIL);
         korb_sword_t eff_off = 0; bool utcish = false;
         if (eff_has) {
@@ -1010,7 +1020,7 @@ static RESULT korb_m_time_new(CTX *c, korb_value *slots, korb_ref self, korb_sli
         struct tm tmw = tm;                                  /* timegm normalizes in place */
         const double wall = (double)timegm(&tmw);
         korb_sword_t off; bool utcish;
-        CHECK(korb_time_zone_arg(c, slots, pos_off ? KORB_SLICE_GET(a, 6) : in_zv, KORB_REF_GET(self), wall, true, &off, &utcish));
+        CHECK(korb_time_zone_arg(c, slots, pos_off ? KORB_SLICE_GET(a, 6) : korb_time_kw_in(c, a), KORB_REF_GET(self), wall, true, &off, &utcish));
         double offd = (double)off;
         if (slots[1] != KORB_NIL) korb_num_to_d(slots[1], &offd);      /* exact fractional offset */
         long nsec = exact_ns >= 0 ? exact_ns : (long)(subsec * 1e9 + 0.5);
@@ -1291,7 +1301,7 @@ static RESULT korb_m_time_plus(CTX *c, korb_value *slots, korb_ref self, korb_sl
                 return korb_time_shift(c, slots + 1, self, slots[0], +1);
             }
         }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into an exact number", korb_coerce_name(c, o));   /* String / non-Numeric */
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into an exact number", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));   /* String / non-Numeric */
     }
     return korb_time_shift(c, slots, self, o, +1);
 }
@@ -1320,7 +1330,7 @@ static RESULT korb_m_time_minus(CTX *c, korb_value *slots, korb_ref self, korb_s
                 return korb_time_shift(c, slots + 1, self, slots[0], -1);
             }
         }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into an exact number", korb_coerce_name(c, o));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into an exact number", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));   /* the probes may GC */
     }
     return korb_time_shift(c, slots, self, o, -1);
 }

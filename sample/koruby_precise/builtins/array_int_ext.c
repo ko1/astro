@@ -465,9 +465,10 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value *slots, korb_ref self, korb_sli
         }
         v = slots[0];                                    /* reload the (possibly GC-moved) filler */
     } else {
+        slots[0] = v;                                    /* root the filler across the #to_int dispatch */
         if (pos0 != KORB_NIL) {
             if (UNLIKELY(!korb_to_index(pos0, &beg))) {   /* coerce start via #to_int (self is a korb_ref; n is a value) */
-                RESULT cr = korb_coerce_to_int(c, slots, &pos0);
+                RESULT cr = korb_coerce_to_int(c, slots + 1, &pos0);
                 if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
                 if (!korb_to_index(pos0, &beg)) return korb_raise_no_int(c, slots, pos0);
                 n = VAL2ARY(KORB_REF_GET(self))->len;
@@ -478,7 +479,7 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value *slots, korb_ref self, korb_sli
             if (UNLIKELY(korb_big_over_long(pos1)))      /* a length no long holds → RangeError; one that fits is "too big" below */
                 return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
             if (UNLIKELY(!korb_to_index(pos1, &len))) {
-                RESULT cr = korb_coerce_to_int(c, slots, &pos1);
+                RESULT cr = korb_coerce_to_int(c, slots + 1, &pos1);
                 if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
                 if (!korb_to_index(pos1, &len)) return korb_raise_no_int(c, slots, pos1);
                 n = VAL2ARY(KORB_REF_GET(self))->len;
@@ -487,6 +488,7 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value *slots, korb_ref self, korb_sli
         }
         if (beg < 0) { beg += n; if (beg < 0) beg = 0; }
         if (!have_len) len = n - beg;                    /* default: to end of array */
+        v = slots[0];
     }
     if (len < 0) len = 0;
     /* a fill region that would grow the array past what its uint32 index can hold

@@ -947,10 +947,11 @@ static RESULT korb_m_obj_singleton_class(CTX *c, korb_value *slots, korb_ref sel
 /* Object#initialize_copy / initialize_clone (private) — the default hook: type-
  * check + return self (the actual ivar copy is done by dup/clone). */
 static RESULT korb_m_obj_initialize_copy(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    const korb_value sv = KORB_REF_GET(self), o = KORB_SLICE_GET(a, 0);
+    korb_value sv = KORB_REF_GET(self), o = KORB_SLICE_GET(a, 0);
     if (sv == o) return RESULT_OK(sv);
     if (UNLIKELY(!AROH_IS_GC_OBJECT(sv))) return korb_raise_frozen(c, slots, sv);   /* immediates (Integer/Symbol/...) are frozen */
     KORB_CHECK_FROZEN(c, slots, sv);
+    sv = KORB_REF_GET(self); o = KORB_SLICE_GET(a, 0);   /* a chilled receiver warns (may GC) */
     if (korb_class_of(sv) != korb_class_of(o) ||
         (KORB_OBJECT_P(sv) && VAL2OBJ(sv)->klass != VAL2OBJ(o)->klass) ||
         (KORB_CLASS_P(sv) && korb_class_obj_of(c, sv) != korb_class_obj_of(c, o)))   /* a Module subclass's instance (builtin copies set their class after this hook) */
@@ -1076,10 +1077,10 @@ static RESULT korb_m_obj_extend(CTX *c, korb_value *slots, korb_ref self, korb_s
 /* Module#deprecate_constant(*names) — mark each so a read warns. */
 static RESULT korb_m_deprecate_constant(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (KORB_SLICE_LEN(a) > 0) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
-    const korb_value owner = KORB_REF_GET(self);
     for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++) {
         uint32_t sym;
         { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, i), &sym); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
+        const korb_value owner = KORB_REF_GET(self);      /* after the name's #to_str (it may GC) */
         if (UNLIKELY(korb_const_index_owned(c->vm, sym, owner) == UINT32_MAX &&
                      !korb_autoload_registered_p(c, owner, sym) &&
                      korb_const_in_ancestry(c->vm, owner, sym) == UINT32_MAX)) {
@@ -2154,7 +2155,7 @@ static RESULT korb_m_obj_public_methods(CTX *c, korb_value *slots, korb_ref self
     const korb_value sv = KORB_REF_GET(self);
     RESULT r = korb_collect_methods_from(c, slots, korb_dispatch_class(c, sv), a, (1u << 0));
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (sv == korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6))) {   /* Kernel.Array/.puts/... are public singleton methods */
+    if (KORB_REF_GET(self) == korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6))) {   /* Kernel.Array/.puts/... are public singleton methods; self re-read: the collection allocates */
         slots[0] = r.value;
         const korb_ref res = KORB_REF_AT(&slots[0]);
         for (uint32_t i = 0; i < c->vm->method_cnt; i++) {
@@ -2197,7 +2198,6 @@ static RESULT korb_m_obj_singleton_methods(CTX *c, korb_value *slots, korb_ref s
     /* A Class inherits class methods from its superclasses' singleton classes; walk
      * the (user) superclass chain when `all`, stopping before Object so builtin class
      * methods don't leak in. */
-    const korb_value obj_cls = korb_builtin_class_obj(c->vm, KORB_C_OBJECT);
     /* an object's singleton class inherits from that object's class, whose class methods count too (CRuby) */
     const bool is_class = KORB_CLASS_P(KORB_REF_GET(self)) &&
                           (!VAL2CLASS(KORB_REF_GET(self))->is_singleton || VAL2CLASS(KORB_REF_GET(self))->sing_plain);
@@ -2224,7 +2224,7 @@ static RESULT korb_m_obj_singleton_methods(CTX *c, korb_value *slots, korb_ref s
         }
         if (!all || !is_class) break;
         const korb_value sup = VAL2CLASS(slots[3])->superclass;
-        if (!KORB_CLASS_P(sup) || sup == obj_cls) break;           /* stop before Object */
+        if (!KORB_CLASS_P(sup) || sup == korb_builtin_class_obj(c->vm, KORB_C_OBJECT)) break;   /* stop before Object (read here: Object moves) */
         slots[3] = sup;
     }
     return RESULT_OK(KORB_REF_GET(result));
@@ -3139,10 +3139,10 @@ static RESULT korb_m_class_remove_const(CTX *c, korb_value *slots, korb_ref self
 /* Module#const_defined?(sym|str) — flat table membership. */
 /* Module#private_constant(*names) / #public_constant(*names). */
 static RESULT korb_mod_const_vis(CTX *c, korb_value *slots, korb_ref self, korb_slice a, bool private_p) {
-    const korb_value owner = KORB_REF_GET(self);
     for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++) {
         uint32_t sym;
         { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, i), &sym); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
+        const korb_value owner = KORB_REF_GET(self);      /* after the name's #to_str (it may GC) */
         /* the constant must be defined in self — an inherited one is a NameError */
         if (UNLIKELY(korb_const_index_owned(c->vm, sym, owner) == UINT32_MAX &&
                      !korb_autoload_registered_p(c, owner, sym))) {
@@ -3151,7 +3151,7 @@ static RESULT korb_mod_const_vis(CTX *c, korb_value *slots, korb_ref self, korb_
         }
         korb_const_set_private(c, owner, sym, private_p);
     }
-    return RESULT_OK(owner);
+    return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_mod_private_constant(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (KORB_SLICE_LEN(a) > 0) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* a frozen class's constants keep their visibility */
@@ -3493,6 +3493,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
             }
             line = (int32_t)l;
         }
+        src = KORB_SLICE_GET(a, 0);                      /* the coercions above may GC; a converted source was stored there */
         /* the eval'd string runs under a cref: instance_eval → the receiver's
          * singleton class, class_eval/module_eval → the module itself */
         korb_value cref = KORB_NIL;

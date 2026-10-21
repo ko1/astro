@@ -362,6 +362,7 @@ const char *korb_enc_inspect_name_of(const struct korb_vm *vm, uint32_t idx);   
 uint32_t korb_enc_index_pub(struct korb_vm *vm, const char *name);   /* encoding name → header index (registers) */            /* encoding index → name */
 bool   korb_enc_ascii_compat_idx(const struct korb_vm *vm, uint32_t idx);        /* ASCII-compatible encoding? */
 bool   korb_str_enc_combine(const struct korb_vm *vm, korb_value a, korb_value b, uint32_t *out);   /* shared encoding */
+bool   korb_str_enc_combine_lraw(const struct korb_vm *vm, uint32_t ea, bool a_empty, bool a_asc, korb_value b, uint32_t *out);
 /* CRuby rb_cmperr: "comparison of <class of l> with <inspect-or-class of r>
  * failed: <coercion was not possible | comparator returned nil>". */
 RESULT korb_raise_cmperr(CTX *c, korb_value *slots, uint32_t line, korb_value l, korb_value r, bool coercion);
@@ -429,7 +430,7 @@ RESULT korb_trace_dispatch(CTX *c, struct Node *n, korb_value *slots);
 void korb_trace_new_code(CTX *c, struct Node *root);   /* code parsed while tracing joins in */
 RESULT korb_trace_event(CTX *c, korb_value *sc, uint32_t ev, korb_value *base, korb_value self, korb_value val);   /* raise / rescue / thread / script events */
 void korb_ub_mid_used_note(struct korb_vm *vm, uint32_t mid);   /* a def by this name uses its block */
-void korb_unused_block_warn(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid, uint32_t line, uint32_t argc, uint32_t shape, bool passed);
+void korb_unused_block_warn(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid, uint32_t line, uint32_t argc, uint32_t shape, bool passed, korb_value *keep);
 void   korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body, NODE *entry,
                              uint32_t params_cnt, uint32_t req_cnt, uint32_t post_cnt, int32_t rest_slot, uint32_t locals_cnt,
                              uint32_t uses_block, struct Node **opt_defaults, void *kw_info, void *param_info, void *locals_info);
@@ -1240,8 +1241,10 @@ static inline korb_value korb_fid_main(uint32_t fsym, bool required) {
  * names itself here for as long as it runs: a load, three stores and a restore
  * per C call, which is what a backtrace that does not stop at `puts` costs.
  * `base` is the argument window = the callee frame's locals base. */
-static inline korb_value korb_cframe_enter(CTX *c, korb_value *const base, const struct korb_method *const m) {
-    const korb_value saved = c->cfunc_link;
+/* A tagged frame link (odd, or 0): never a heap reference, so the CodeQL GC rules do not follow it. */
+typedef korb_value korb_flink_t;
+static inline korb_flink_t korb_cframe_enter(CTX *c, korb_value *const base, const struct korb_method *const m) {
+    const korb_flink_t saved = c->cfunc_link;
     korb_id_set(base, (korb_value)((uintptr_t)m | KORB_FID_CFUNC));
     c->cfunc_link = korb_flink_cframe(base);
     return saved;
@@ -1252,7 +1255,7 @@ static inline korb_value korb_cframe_enter(CTX *c, korb_value *const base, const
  * the GC root scan skips it either way.  (Parking `saved` in the frame's unused
  * EP cell instead of a C local was tried and measured WORSE: methodchain
  * +4.01% vs +3.18%.) */
-static inline void korb_cframe_leave(CTX *c, const korb_value saved) {
+static inline void korb_cframe_leave(CTX *c, const korb_flink_t saved) {
     c->cfunc_link = saved;
 }
 
@@ -1286,6 +1289,7 @@ void   korb_synth_node_ready(NODE *n);
 void   korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node **es);   /* parse.c: the per-argc entries it built */
 void   korb_bt_unwind(CTX *c, KorbException *e, uint32_t line, uint32_t mid, const struct korb_method *m);
 void   korb_bt_note_ptr(struct korb_vm *vm, const void *p);   /* a frame-top marker target (cold: definition time) */
+void   korb_bt_note_method(struct korb_vm *vm, const struct korb_method *m);
 const char *korb_bt_cur_file(const struct korb_vm *vm);
 void   korb_dispatchers_swapped(struct korb_vm *vm);   /* code-store swap → refill fat inline caches */
 

@@ -1339,10 +1339,9 @@ static RESULT korb_m_ary_rotate(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (KORB_SLICE_LEN(a) >= 1) {
         korb_value cv = KORB_SLICE_GET(a, 0);
         if (UNLIKELY(!korb_to_index(cv, &sh))) {         /* coerce via #to_int */
-            const korb_value orig = cv;
             RESULT cr = korb_coerce_to_int(c, slots, &cv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(cv, &sh)) return korb_raise_no_int(c, slots, orig);
+            if (!korb_to_index(cv, &sh)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));   /* the original, re-read */
         }
     }
     const uint32_t len = VAL2ARY(KORB_REF_GET(self))->len;   /* read after any coercion dispatch */

@@ -3,6 +3,24 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-21 に入れたもの
+
+### ruby-bench の lobsters の SEGV（refine 付き呼び出しで `c->refinements` が 0x100000000）
+
+Proc を作るときの refinement の取り込み（korb_block_home_refinements）が、外側へ辿ったフレームの識別子
+`base[-4]` を METHOD（`m | 1`）と読んで `korb_method->refine_set` を返していた。外側の変数を読まないブロックの
+Proc は、もう返ったかもしれない定義元のフレームへの生のリンクを持つので、そのセルには別のフレームの値が
+残りうる。lobsters では `uses_block` のフレームのブロックの欄（`node_entry | 1`）がそこにあり、
+`korb_bt_known_ptr` は Node も登録しているので通ってしまい、node_entry の 32 バイト目を refine_set として読んだ。
+メソッドの入口を `m | KORB_FID_METHOD` でも登録し（korb_bt_note_method）、METHOD / CFUNC の印で引く箇所は
+すべて korb_bt_known_method で確かめるようにした。lobsters は最後まで走る（手元、1 反復 1,691 ms）。
+小さな再現は作れていない（返ったフレームの同じ位置に `iseq | 1` が残る並びが要る）。
+
+### CodeQL の GC 規則の拡張と、それで見つかった GC の後の古い値 約 100 組
+
+codeql/README.md §8。`const korb_value`、`if` の後の使用（φ）、`VAL2*` のオブジェクトのポインタ、slot に
+置いた引数を見るようにし、出たものを全部読んで仕分けた。本物は直し、残りは上限で持つ。
+
 ## 2026-09-07 に入れたもの
 
 ### gc_copy: アリーナ外のポインタ候補をデリファレンスしない (SEGV 修正)

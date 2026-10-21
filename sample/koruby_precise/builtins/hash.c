@@ -360,10 +360,11 @@ static RESULT korb_m_hash_eq(CTX *c, korb_value *slots, korb_ref self, korb_slic
     const bool eqr = KORB_EQ_REDEF(c);   /* read once: the loop calls out of line */
     for (uint32_t i = 0; i < n; i++) {
         const KorbHash *x = VAL2HASH(slots[0]);
-        const korb_value k = korb_hash_pairs(x)[2 * i], v = korb_hash_pairs(x)[2 * i + 1];
+        const korb_value k = korb_hash_pairs(x)[2 * i];
         RESULT ferr; const int32_t j = korb_hash_find_ctx(c, slots + 2, KORB_REF_AT(&slots[1]), k, &ferr);   /* key match = #hash + #eql? (user keys dispatch) */
         if (UNLIKELY(ferr.state != KORB_NORMAL)) { VAL2HASH(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING; return ferr; }
         if (j < 0) { result = KORB_FALSE; break; }
+        const korb_value v = korb_hash_pairs(VAL2HASH(slots[0]))[2 * i + 1];   /* after the find: user #hash may GC */
         const korb_value v2 = korb_hash_pairs(VAL2HASH(slots[1]))[2 * j + 1];
         if (korb_eq_send_p_(eqr, v, v2)) {   /* value == via dispatch (recurses for nested) */
             slots[2] = v; slots[3] = v2;
@@ -398,10 +399,11 @@ static RESULT korb_m_hash_eql(CTX *c, korb_value *slots, korb_ref self, korb_sli
     korb_value result = KORB_TRUE;
     for (uint32_t i = 0; i < n; i++) {
         const KorbHash *x = VAL2HASH(slots[0]);
-        const korb_value k = korb_hash_pairs(x)[2 * i], v = korb_hash_pairs(x)[2 * i + 1];
+        const korb_value k = korb_hash_pairs(x)[2 * i];
         RESULT ferr; const int32_t j = korb_hash_find_ctx(c, slots + 2, KORB_REF_AT(&slots[1]), k, &ferr);   /* key match = #hash + #eql? (user keys dispatch) */
         if (UNLIKELY(ferr.state != KORB_NORMAL)) { VAL2HASH(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING; return ferr; }
         if (j < 0) { result = KORB_FALSE; break; }
+        const korb_value v = korb_hash_pairs(VAL2HASH(slots[0]))[2 * i + 1];   /* after the find: user #hash may GC */
         const korb_value v2 = korb_hash_pairs(VAL2HASH(slots[1]))[2 * j + 1];
         if (v == v2) continue;                           /* rb_eql: the same object is eql? (a shared NaN) */
         if (korb_eq_needs_send(v) || korb_eq_needs_send(v2)) {

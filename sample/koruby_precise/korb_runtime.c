@@ -1199,8 +1199,10 @@ RESULT korb_cpx_arith(CTX *c, korb_value *slots, korb_value l, korb_value r, int
                 }
             }
             if (sent_real) { l = slots[0]; r = slots[1]; }   /* #real? ran Ruby: re-read */
-            bool h; RESULT cr = korb_try_coerce(c, slots, l, &r, op == 3 ? "quo" : opn[op], 0, &h);   /* nucomp_div coerces with quo */
+            slots[0] = l; slots[1] = r;                     /* rooted across the coerce */
+            bool h; RESULT cr = korb_try_coerce(c, slots + 2, slots[0], &slots[1], op == 3 ? "quo" : opn[op], 0, &h);   /* nucomp_div coerces with quo */
             if (h) return cr;
+            l = slots[0]; r = slots[1];
         }
         return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Complex", korb_coerce_fail_name(c, KORB_COMPLEX_P(l) ? r : l));
     }
@@ -1269,6 +1271,7 @@ static RESULT korb_m_cpx_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
             slots[0] = KORB_REF_GET(self); slots[1] = ev;
             const RESULT sr = korb_send(c, slots + 2, korb_intern_lit(c->vm, "__pow_special", 13), 0, 1);
             if (sr.state != KORB_NORMAL || sr.value != KORB_NIL) return sr;
+            ev = slots[1];                                   /* the send may have moved a Bignum */
         }
     }
     if (KORB_FLOAT_P(ev) || KORB_RATIONAL_P(ev) || KORB_BIGNUM_P(ev)) {   /* real exponent: |z|**w exactly, then polar (prelude) */
@@ -1686,6 +1689,20 @@ korb_str_enc_combine(const struct korb_vm *vm, korb_value av, korb_value bv, uin
     if (!ca || !cb) return false;
     if (korb_str_ascii_only_p(vm, bv)) { *out = ea; return true; }   /* a 7-bit right side yields, US-ASCII included */
     if (korb_str_ascii_only_p(vm, av)) { *out = eb; return true; }
+    return false;
+}
+/* The same, with the left side carried as (encoding, empty, 7-bit): no String to keep alive across a GC. */
+bool
+korb_str_enc_combine_lraw(const struct korb_vm *vm, const uint32_t ea, const bool a_empty, const bool a_asc, korb_value bv, uint32_t *out)
+{
+    const uint32_t eb = KORB_STR_ENC(bv);
+    if (ea == eb) { *out = ea; return true; }
+    const bool ca = korb_enc_ascii_compat_idx(vm, ea), cb = korb_enc_ascii_compat_idx(vm, eb);
+    if (VAL2STR(bv)->len == 0) { *out = ea; return true; }
+    if (a_empty) { *out = (ca && korb_str_ascii_only_p(vm, bv)) ? ea : eb; return true; }
+    if (!ca || !cb) return false;
+    if (korb_str_ascii_only_p(vm, bv)) { *out = ea; return true; }
+    if (a_asc) { *out = eb; return true; }
     return false;
 }
 /* Fold one more String into a running result encoding (gsub/join-style
@@ -3305,6 +3322,7 @@ korb_const_cref(const struct korb_vm *const vm, korb_value self, korb_value entr
     return korb_cvar_cref(self, entry_cell);
 }
 static bool korb_bt_known_ptr(const struct korb_vm *vm, uintptr_t p);   /* fwd */
+static bool korb_bt_known_method(const struct korb_vm *vm, uintptr_t p);   /* fwd */
 /* The method a block frame at `base` was written in (its EP chain's first
  * method frame or env), or NULL (a block at top level / in a class body). */
 extern const struct NodeKind kind_node_entry;   /* node_alloc.c; distinguishes a real block entry from a node_unsupported placeholder */
@@ -3335,7 +3353,7 @@ korb_block_home_method(const struct korb_vm *const vm, const korb_value *const b
             next = VAL2ENV(h)->prev;
         }
         const uintptr_t p = (uintptr_t)(id & ~(korb_value)7u);
-        if ((id & 7u) == KORB_FID_METHOD) return korb_bt_known_ptr(vm, p) ? (const struct korb_method *)p : NULL;
+        if ((id & 7u) == KORB_FID_METHOD) return korb_bt_known_method(vm, p) ? (const struct korb_method *)p : NULL;
         if ((id & 7u) != KORB_FID_BLOCK || korb_block_bodied_p(vm, p)) return NULL;
         h = next;
     }
@@ -3435,7 +3453,7 @@ korb_frame_home_method(const struct korb_vm *const vm, const korb_value *const b
 {
     const korb_value id = korb_id_get(base);
     if ((id & 7u) == KORB_FID_METHOD)
-        return korb_bt_known_ptr(vm, (uintptr_t)(id & ~(korb_value)7u)) ? (const struct korb_method *)(uintptr_t)(id & ~(korb_value)7u) : NULL;
+        return korb_bt_known_method(vm, (uintptr_t)(id & ~(korb_value)7u)) ? (const struct korb_method *)(uintptr_t)(id & ~(korb_value)7u) : NULL;
     return (id & 7u) == KORB_FID_BLOCK ? korb_block_home_method(vm, base) : NULL;
 }
 /* korb_const_cref through the identity cell: a block's cref is its home
@@ -3919,9 +3937,9 @@ static RESULT korb_m_struct_deconstruct_keys(CTX *c, korb_value *slots, korb_ref
                 else return korb_raise(c, slots + 5, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)",
                                        knm, knm, korb_coerce_name(c, sr.value));
             } else {
-                char db[64];
-                if (FIXNUM_P(key)) snprintf(db, sizeof db, "%ld", (long)FIX2LONG(key));
-                else               snprintf(db, sizeof db, "%s", korb_type_name(key));
+                char db[64];                                   /* kv, not key: the respond_to? probe may GC */
+                if (FIXNUM_P(kv)) snprintf(db, sizeof db, "%ld", (long)FIX2LONG(kv));
+                else              snprintf(db, sizeof db, "%s", korb_type_name(kv));
                 return korb_raise(c, slots + 5, KORB_E_TYPE, 0, "%s is not a symbol nor a string", db);
             }
         }
@@ -3945,6 +3963,7 @@ static RESULT korb_m_struct_deconstruct_keys(CTX *c, korb_value *slots, korb_ref
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", knm);
             }
             const KorbArray *const mem2 = VAL2ARY(slots[0]);   /* re-read after coerce GC */
+            outkey = korb_ary_ptr(VAL2ARY(slots[1]))[k];       /* the key as given, re-read likewise */
             if (idx < 0) idx += mem2->len;
             if (idx < 0 || (uint32_t)idx >= mem2->len) break;
             msym = korb_ary_ptr(mem2)[idx];
@@ -4037,10 +4056,10 @@ static RESULT korb_struct_pos(CTX *c, korb_value *slots, korb_ref self, korb_val
     if (KORB_FLOAT_P(k)) orig = (korb_sword_t)korb_float_val(k);
     else if (!korb_to_index(k, &orig)) {
         if (!KORB_INTEGER_P(k)) {
-            const korb_value ok = k;
-            const RESULT cr = korb_coerce_to_int(c, slots, &k);
+            slots[0] = k;                                /* the original, rooted for the message */
+            const RESULT cr = korb_coerce_to_int(c, slots + 1, &k);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (cr.value == KORB_FALSE) return korb_raise_no_int(c, slots, ok);
+            if (cr.value == KORB_FALSE) return korb_raise_no_int(c, slots + 1, slots[0]);
         }
         if (!korb_to_index(k, &orig)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
     }
@@ -5410,6 +5429,7 @@ RESULT korb_make_binding(CTX *c, korb_value *slots, korb_value *frame_base, cons
  * the binding's method, not the eval's).  Walks out of block levels to the
  * method frame the env chain recorded; 0 at top level or past a closed chain. */
 static bool korb_bt_known_ptr(const struct korb_vm *vm, uintptr_t p);   /* fwd: defined with the backtrace walk */
+static bool korb_bt_known_method(const struct korb_vm *vm, uintptr_t p);
 static uint32_t korb_bind_method_mid(const struct korb_vm *const vm, const KorbBinding *const b)
 {
     (void)vm;
@@ -5427,7 +5447,7 @@ korb_eval_return_target(const struct korb_vm *const vm, const KorbBinding *const
         const korb_value id = e->id;
         const uintptr_t p = (uintptr_t)(id & ~(korb_value)7u);
         if (e->vals != 0 || e->loc == NULL) return NULL;          /* closed: that frame has returned */
-        if ((id & 7u) == KORB_FID_METHOD) return korb_bt_known_ptr(vm, p) ? e->loc : NULL;
+        if ((id & 7u) == KORB_FID_METHOD) return korb_bt_known_method(vm, p) ? e->loc : NULL;
         if ((id & 7u) != KORB_FID_BLOCK) return NULL;
         if (((const NODE *)p)->head.flags.lambda_lit) return e->loc;
         ev = e->prev;
@@ -5446,7 +5466,7 @@ korb_bind_zsuper_args(const struct korb_vm *const vm, const KorbBinding *const b
     for (uint32_t d = 0; d < 64 && ev != 0 && (ev & 7u) == 0 && m == NULL; d++) {
         const korb_value id = VAL2ENV(ev)->id;
         const uintptr_t p = (uintptr_t)(id & ~(korb_value)7u);
-        if ((id & 7u) == KORB_FID_METHOD) { if (!korb_bt_known_ptr(vm, p)) return NULL; m = (const struct korb_method *)p; break; }
+        if ((id & 7u) == KORB_FID_METHOD) { if (!korb_bt_known_method(vm, p)) return NULL; m = (const struct korb_method *)p; break; }
         if ((id & 7u) != KORB_FID_BLOCK) return NULL;
         ev = VAL2ENV(ev)->prev;
     }
@@ -5485,7 +5505,7 @@ static uint32_t korb_bind_method_mid_walk(const struct korb_vm *const vm, const 
         const korb_value id = VAL2ENV(ev)->id;
         const uintptr_t p = (uintptr_t)(id & ~(korb_value)7u);
         if ((id & 7u) == KORB_FID_METHOD)
-            return korb_bt_known_ptr(vm, p) ? ((const struct korb_method *)p)->mid : 0;
+            return korb_bt_known_method(vm, p) ? ((const struct korb_method *)p)->mid : 0;
         if ((id & 7u) != KORB_FID_BLOCK) return 0;      /* class body / file top: no method */
         ev = VAL2ENV(ev)->prev;
     }
@@ -5503,7 +5523,7 @@ static korb_value korb_env_chain_method_owner(const struct korb_vm *const vm, ko
         const korb_value id = VAL2ENV(ev)->id;
         const uintptr_t p = (uintptr_t)(id & ~(korb_value)7u);
         if ((id & 7u) == KORB_FID_METHOD) {
-            if (!korb_bt_known_ptr(vm, p) || ((const struct korb_method *)p)->sdef) return KORB_NIL;
+            if (!korb_bt_known_method(vm, p) || ((const struct korb_method *)p)->sdef) return KORB_NIL;
             return ((const struct korb_method *)p)->owner;
         }
         if ((id & 7u) != KORB_FID_BLOCK) return KORB_NIL;
@@ -5701,9 +5721,9 @@ static RESULT korb_m_bind_lvars(CTX *c, korb_value *slots, korb_ref self, korb_s
     korb_ref dst = KORB_REF_AT(&slots[0]);
     /* innermost scope first (CRuby): names added through the binding live in a
      * scope of their own, inside the captured chain the baked table lists. */
-    const korb_value ex = VAL2BIND(KORB_REF_GET(self))->extra;
-    if (ex != KORB_NIL) for (uint32_t i = 0; i < VAL2HASH(ex)->len; i++)
-        CHECK(korb_ary_push_val(c, slots + 1, dst, korb_hash_pairs(VAL2HASH(VAL2BIND(KORB_REF_GET(self))->extra))[2 * i]));
+    if (VAL2BIND(KORB_REF_GET(self))->extra != KORB_NIL)   /* the length re-read each round: a growing push moves the Hash */
+        for (uint32_t i = 0; i < VAL2HASH(VAL2BIND(KORB_REF_GET(self))->extra)->len; i++)
+            CHECK(korb_ary_push_val(c, slots + 1, dst, korb_hash_pairs(VAL2HASH(VAL2BIND(KORB_REF_GET(self))->extra))[2 * i]));
     for (uint32_t i = 0; i < VAL2BIND(KORB_REF_GET(self))->name_cnt; i++) {
         const uint32_t *const t = KORB_BIND_TRIPLE(VAL2BIND(KORB_REF_GET(self)), i);
         if (t[1] & (KORB_BIND_IMPLICIT | KORB_BIND_ANON)) continue;
@@ -6282,7 +6302,7 @@ korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mi
         m = NULL;
         struct korb_method *const nm = calloc(1, sizeof(struct korb_method));
         if (!nm) { fprintf(stderr, "koruby_precise: oom (method entry)\n"); abort(); }
-        korb_bt_note_ptr(vm, nm);
+        korb_bt_note_method(vm, nm);
         nm->mid = mid; nm->orig_mid = mid;
         k->methods[slot] = nm;
         m = nm;
@@ -6297,7 +6317,7 @@ korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mi
         }
         m = calloc(1, sizeof(struct korb_method));
         if (!m) { fprintf(stderr, "koruby_precise: oom (method entry)\n"); abort(); }
-        korb_bt_note_ptr(vm, m);   /* backtrace: a frame-top marker may point here */
+        korb_bt_note_method(vm, m);   /* backtrace: a frame-top marker may point here */
         m->mid = mid; m->orig_mid = mid;
         k->methods[k->method_cnt++] = m;
         korb_mtab_appended(k);
@@ -7553,7 +7573,7 @@ static struct korb_method *korb_vis_clone_unpinned(struct korb_vm *const vm, Kor
     korb_vm_orphan_method(vm, cm);
     struct korb_method *const nm = calloc(1, sizeof(struct korb_method));
     if (!nm) { fprintf(stderr, "koruby_precise: oom (method entry)\n"); abort(); }
-    korb_bt_note_ptr(vm, nm);
+    korb_bt_note_method(vm, nm);
     k->methods[slot] = nm;
     return nm;
 }
@@ -8153,7 +8173,7 @@ korb_dispatch_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t 
 static inline bool korb_blk_passed(const NODE *block, const korb_value *def_env, const korb_value *cself);
 __attribute__((noinline, cold)) void
 korb_unused_block_warn(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid, uint32_t line,
-                       uint32_t argc, uint32_t shape, bool passed);
+                       uint32_t argc, uint32_t shape, bool passed, korb_value *keep);
 void korb_ub_mid_used_note(struct korb_vm *const vm, const uint32_t mid);
 static __attribute__((no_stack_protector)) RESULT
 korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc,
@@ -8699,7 +8719,7 @@ korb_class_body(CTX *c, korb_value *slots, uint32_t name_sym, NODE *body_entry, 
     korb_ref encl_ref = SLOTS_PUSH(slots, enclosing);   /* root the lexical namespace below; slots advances past it */
     /* find-or-create owner-aware: reopen the class/module of the SAME namespace
      * (M::C reopens M::C, not a top-level C). */
-    const korb_value find_owner = KORB_CLASS_P(enclosing) ? enclosing : KORB_NIL;
+    korb_value find_owner = KORB_CLASS_P(enclosing) ? enclosing : KORB_NIL;
     uint32_t fidx = korb_const_index_owned(c->vm, name_sym, find_owner);
     if (fidx == UINT32_MAX && korb_autoload_registered_p(c, find_owner, name_sym) && !korb_autoload_busy_self(c->vm, find_owner, name_sym)) {
         /* reopening a name that is only registered as an autoload: require the
@@ -8711,7 +8731,8 @@ korb_class_body(CTX *c, korb_value *slots, uint32_t name_sym, NODE *body_entry, 
         CHECK(korb_send(c, slots + 3, korb_intern_lit(c->vm, "__autoload_open", 15), 0, 1));
         superclass = slots[0];
         enclosing = KORB_REF_GET(encl_ref);          /* the require may have moved it */
-        fidx = korb_const_index_owned(c->vm, name_sym, KORB_CLASS_P(enclosing) ? enclosing : KORB_NIL);
+        find_owner = KORB_CLASS_P(enclosing) ? enclosing : KORB_NIL;
+        fidx = korb_const_index_owned(c->vm, name_sym, find_owner);
     }
     korb_value cls = (fidx != UINT32_MAX) ? c->vm->const_vals[fidx] : KORB_NIL;
     if (fidx != UINT32_MAX) {                    /* the name is taken: it must be the right KIND */
@@ -11384,8 +11405,8 @@ korb_mul_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t 
                                   korb_coerce_name(c, slots[1]), korb_coerce_name(c, slots[1]), korb_coerce_name(c, ir.value));
             if (UNLIKELY(!FIXNUM_P(ir.value))) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "argument too big");
             rhs = ir.value;                              /* now a Fixnum → fall into the repeat path */
-            l = KORB_REF_GET(lhs);                      /* re-read: the dispatch may have moved the array */
         }
+        l = KORB_REF_GET(lhs);                          /* re-read: the probes and the dispatch may have moved the array */
     }
     if (KORB_ARRAY_P(l) && (FIXNUM_P(rhs) || KORB_FLOAT_P(rhs))) {   /* Array * n → repeated array (Float coerced via to_int) */
         korb_sword_t cnt = FIXNUM_P(rhs) ? FIX2LONG(rhs) : (korb_sword_t)korb_float_val(rhs);
@@ -11567,7 +11588,7 @@ korb_method_slot(CTX *c, uint32_t mid)
     }
     struct korb_method *m = calloc(1, sizeof(struct korb_method));   /* immortal entry */
     if (!m) { fprintf(stderr, "koruby_precise: out of memory (method entry)\n"); abort(); }
-    korb_bt_note_ptr(vm, m);   /* backtrace: a frame-top marker may point here */
+    korb_bt_note_method(vm, m);   /* backtrace: a frame-top marker may point here */
     m->mid = mid; m->orig_mid = mid;
     vm->methods[vm->method_cnt++] = m;
     return m;
@@ -11697,6 +11718,21 @@ static bool korb_bt_known_ptr(const struct korb_vm *vm, uintptr_t p)
 {
     if (p < vm->bt_lo || p >= vm->bt_hi) return false;           /* cheap reject first */
     return vm->bt_ptrs[korb_bt_ptr_slot(vm->bt_ptrs, vm->bt_ptr_cap, p)] == p;
+}
+
+/* A method entry is recorded a second time as `m | KORB_FID_METHOD`.  A cell of a
+ * returned frame can hold a block's `iseq | 1`, which looks like a method identity
+ * and points at a known node (lobsters: refine_set read off a node_entry). */
+void
+korb_bt_note_method(struct korb_vm *vm, const struct korb_method *m)
+{
+    korb_bt_note_ptr(vm, m);
+    korb_bt_note_ptr(vm, (const char *)m + KORB_FID_METHOD);
+}
+
+static bool korb_bt_known_method(const struct korb_vm *vm, uintptr_t p)
+{
+    return korb_bt_known_ptr(vm, p | KORB_FID_METHOD);
 }
 
 /* The file the running program is currently reading frames out of: a required /
@@ -11915,6 +11951,7 @@ korb_bt_block_label(CTX *c, const struct Node *e, const korb_value *base, const 
         }
         if (!korb_bt_known_ptr(vm, ptr)) break;
         if ((id & 7u) == KORB_FID_METHOD) {
+            if (!korb_bt_known_method(vm, ptr)) break;
             const struct korb_method *const m = (const struct korb_method *)ptr;
             owner = korb_bt_label(c, m->mid, m);
             break;
@@ -11964,6 +12001,7 @@ korb_bt_id_label(CTX *const c, const korb_value id, const korb_value *const base
     }
     if (!korb_bt_known_ptr(vm, ptr)) return NULL;
     if ((id & 7u) == KORB_FID_METHOD || (id & 7u) == KORB_FID_CFUNC) {
+        if (!korb_bt_known_method(vm, ptr)) return NULL;
         const struct korb_method *const m = (const struct korb_method *)ptr;
         return korb_bt_label(c, m->mid, m);
     }
@@ -12176,7 +12214,7 @@ korb_frames_snapshot_at(CTX *c, const korb_value *const lo, const korb_value *co
         r->mid = 0;
         link_cell = fbase + KORB_FLINK_OFF;      /* every frame's next link, whatever kind it is */
         fwd_hops = 0;
-        if ((r->kind == KORB_FID_METHOD || r->kind == KORB_FID_CFUNC) && korb_bt_known_ptr(vm, ptr)) {
+        if ((r->kind == KORB_FID_METHOD || r->kind == KORB_FID_CFUNC) && korb_bt_known_method(vm, ptr)) {
             const struct korb_method *const m = (const struct korb_method *)ptr;
             /* Neither Proc#call nor a define_method'd method is a frame of its
              * own in CRuby: the block body they run stands in its place. */
@@ -12290,7 +12328,7 @@ korb_caller_method_cref(CTX *c, const korb_value *link_cell)
     const korb_value *const fb = korb_caller_ruby_frame(c, link_cell);
     if (fb == NULL) return KORB_NIL;
     const korb_value id = korb_id_get(fb);
-    if ((id & 7u) != KORB_FID_METHOD || !korb_bt_known_ptr(c->vm, (uintptr_t)(id & ~(korb_value)7u))) return KORB_NIL;
+    if ((id & 7u) != KORB_FID_METHOD || !korb_bt_known_method(c->vm, (uintptr_t)(id & ~(korb_value)7u))) return KORB_NIL;
     return korb_const_cref(c->vm, fb[-1], id);
 }
 
@@ -12426,7 +12464,7 @@ korb_scope_locals(const struct korb_vm *const vm, const struct korb_scope_level 
     const uintptr_t p = (uintptr_t)(lv->id & ~(korb_value)7u);
     if (!korb_bt_known_ptr(vm, p)) return NULL;
     switch (lv->id & 7u) {
-      case KORB_FID_METHOD: return ((const struct korb_method *)p)->locals_info;
+      case KORB_FID_METHOD: return korb_bt_known_method(vm, p) ? ((const struct korb_method *)p)->locals_info : NULL;
       case KORB_FID_BLOCK: {
         const struct Node *const e = (const struct Node *)p;
         return e->head.kind == &kind_node_entry ? e->u.node_entry.locals_info : NULL;
@@ -14079,7 +14117,7 @@ korb_block_home_refinements(CTX *c, const korb_value *def_env, korb_value *captu
         } else break;
         const uintptr_t ptr = (uintptr_t)(id & ~(korb_value)7u);
         if ((id & 7u) == KORB_FID_MAIN || !korb_bt_known_ptr(c->vm, ptr)) break;
-        if ((id & 7u) == KORB_FID_METHOD) return ((const struct korb_method *)ptr)->refine_set;
+        if ((id & 7u) == KORB_FID_METHOD) return korb_bt_known_method(c->vm, ptr) ? ((const struct korb_method *)ptr)->refine_set : KORB_UNDEF;
         if ((id & 7u) != KORB_FID_BLOCK) break;
         const struct Node *const e = (const struct Node *)ptr;
         if (e->head.kind != &kind_node_entry || e->u.node_entry.def_top_off != KORB_ID_OFF) break;
@@ -14618,7 +14656,7 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
         }
         if (kw->kwrest_slot >= 0) {                      /* collect undeclared keys into **rest (like korb_invoke_method) */
             korb_value *cur = bf + 1 + blocals;              /* scratch above the block frame */
-            bf[1 + kw->kwrest_slot] = kwhash;          /* park (scanned) for re-read across the alloc below */
+            bf[1 + kw->kwrest_slot] = has_kw_hash ? argv[orig_argc - 1] : KORB_NIL;   /* not kwhash: the defaults ran Ruby; parked for the alloc below */
             cur[0] = UNWRAP(korb_hash_new(c, cur, 4));
             korb_ref kr = KORB_REF_AT(&cur[0]);
             const korb_value kh = bf[1 + kw->kwrest_slot];
@@ -17701,7 +17739,7 @@ korb_fprint_inspect_d(CTX *c, korb_value *slots, FILE *fp, korb_value v, int dep
           case KORB_OBJ_HASH:  korb_fprint_hash_d(c, slots, fp, v, depth); return;
           case KORB_OBJ_SET:   korb_fprint_set_d(c, slots, fp, v, depth);  return;
           case KORB_OBJ_OBJECT: {                                   /* Struct/Data element → "#<struct Name f=v, …>" */
-            const korb_value klass = VAL2OBJ(v)->klass;
+            korb_value klass = VAL2OBJ(v)->klass;
             /* ... unless the struct class (or a subclass) defines #inspect in Ruby:
              * `Struct.new(:text) { def inspect = text }` is a common formatter idiom
              * and CRuby dispatches it like any other object. */
@@ -17710,7 +17748,7 @@ korb_fprint_inspect_d(CTX *c, korb_value *slots, FILE *fp, korb_value v, int dep
                     korb_class_find_method(klass, korb_intern_lit(c->vm, "inspect", 7), NULL);
                 if (um != NULL && (um->kind == KORB_METHOD_ISEQ || um->kind == KORB_METHOD_DM)) {
                     if (korb_fprint_user_inspect(c, slots, fp, v)) return;
-                    if (slots) v = slots[0];
+                    if (slots) { v = slots[0]; klass = VAL2OBJ(v)->klass; }   /* the #inspect ran Ruby */
                 }
             }
             if (klass != KORB_NIL && KORB_ARRAY_P(VAL2CLASS(klass)->members)) {
@@ -20351,7 +20389,7 @@ static RESULT korb_bi_syscall(CTX *c, korb_value *slots, korb_slice args)
     for (uint32_t i = 0; i < n; i++) {
         const korb_value v = KORB_SLICE_GET(args, i);
         if (FIXNUM_P(v)) a[i] = (long)FIX2LONG(v);
-        else if (KORB_STRING_P(v) && i > 0) { KORB_CHECK_FROZEN(c, slots, v); a[i] = (long)(uintptr_t)korb_str_ptr(VAL2STR(v)); }
+        else if (KORB_STRING_P(v) && i > 0) { KORB_CHECK_FROZEN(c, slots, v); a[i] = (long)(uintptr_t)korb_str_ptr(VAL2STR(KORB_SLICE_GET(args, i))); }   /* a chilled warning may GC */
         else return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, v));
     }
     const long r = syscall(a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
@@ -20509,10 +20547,11 @@ korb_bi_puts(CTX *c, korb_value *slots, korb_slice args)
     for (uint32_t i = 0; i < n; i++) {
         KorbIORep mem = KORB_IO_MEM_SINK;
         const korb_value v = KORB_SLICE_GET(args, i);
-        const uint32_t sl = KORB_STRING_P(v) ? VAL2STR(v)->len : 0;
+        const bool vstr = KORB_STRING_P(v);              /* read before #to_s, which may GC */
+        const uint32_t sl = vstr ? VAL2STR(v)->len : 0;
         RESULT pr = korb_puts_one_to(c, slots, v, &mem);
         if (UNLIKELY(pr.state != KORB_NORMAL)) { free(mem.wbuf); return pr; }
-        const size_t nl = KORB_STRING_P(v) && mem.wlen == (size_t)sl + 1 ? 1 : 0;   /* puts appended the newline */
+        const size_t nl = vstr && mem.wlen == (size_t)sl + 1 ? 1 : 0;   /* puts appended the newline */
         RESULT er = korb_out_writev(c, slots, args.p + KORB_FLINK_OFF, mem.wbuf, mem.wlen - nl, nl);
         free(mem.wbuf);
         CHECK(er);
@@ -21222,6 +21261,8 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
                        const char *fname, int32_t eline, korb_value *self_slot, korb_value cref,
                        bool soft_definee)
 {
+    korb_value *const cref_cell = slots++;               /* parked: the parse warnings and TracePoint below run Ruby */
+    *cref_cell = cref;
     if (KORB_STRING_P(*src_slot) && UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(*src_slot))))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid source encoding");   /* UTF-16/32 source (CRuby's parser) */
     if (strcmp(fname, "(eval)") == 0) {                 /* CRuby 3.3+: default is "(eval at FILE:LINE)" (callsite ≈ the binding's site) */
@@ -21334,6 +21375,12 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     const uint32_t ncnt = koruby_toplevel_local_cnt;
     const uint32_t *const nsyms = koruby_toplevel_local_syms;   /* stable malloc'd array; capture before EVAL */
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) CHECK(korb_trace_event(c, slots, KORB_TRE_SCRIPT_COMPILED, NULL, KORB_NIL, *src_slot));
+    cref = *cref_cell;                                   /* both re-read after the Ruby above */
+    bcref = VAL2BIND(*bind_slot)->cref;
+    if (KORB_CLASS_P(bcref) && VAL2CLASS(bcref)->is_singleton) {
+        const korb_value at = korb_singleton_attached(c, bcref);
+        if (KORB_CLASS_P(at)) bcref = at;
+    }
     slots[0] = 0; slots[1] = 0; slots[2] = 0; slots[3] = 0;   /* eval frame meta: fb[-4..-1] */
     korb_value *const fb = slots + 4;
     korb_value *const cur = fb + L;
@@ -21479,6 +21526,7 @@ korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args)
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
             if (KORB_STRING_P(sr.value)) { KORB_REF_SET(KORB_SLICE_REF(args, 0), sr.value); sv = sr.value; }
+            else sv = slots[0];                            /* the send may have moved it */
         }
         if (UNLIKELY(!KORB_STRING_P(sv)))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, sv));
@@ -21551,7 +21599,8 @@ korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args)
     if (UNLIKELY(ast == NULL)) return korb_raise_syntax_at(c, slots, "syntax error in eval string", fname);
     korb_load_time_specialize(c, ast, repo_before, fname);   /* AOT: bind (+ compile when producing), as a loaded file */
     const uint32_t locals = koruby_toplevel_locals_cnt;
-    if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) CHECK(korb_trace_event(c, slots, KORB_TRE_SCRIPT_COMPILED, NULL, KORB_NIL, sv));
+    if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED))   /* the source from its slot: the parse warnings may GC */
+        CHECK(korb_trace_event(c, slots, KORB_TRE_SCRIPT_COMPILED, NULL, KORB_NIL, KORB_SLICE_GET(args, 0)));
     slots[0] = 0; slots[1] = 0; slots[2] = 0; slots[3] = 0;   /* eval frame meta: fb[-4..-1] */
     korb_value *const fb = slots + 4;
     korb_value *const cur = fb + locals;                     /* the eval program's body cursor */
@@ -21902,9 +21951,10 @@ korb_bi_string(CTX *c, korb_value *slots, korb_slice args)
     const bool mm_default = mm0 == NULL || (mm0->kind == KORB_METHOD_CFUNC && mm0->rfn == korb_m_obj_method_missing);
     slots[0] = a0;
     const bool ovr_rt = korb_respond_to_overridden_p(c->vm, dcls0);
-    if (ovr_rt ? korb_conv_check_funcall(c, slots + 1, &slots[0], korb_intern_lit(c->vm, "to_str", 6))
-               : !(mm_default && !korb_responds_to(c, a0, korb_intern_lit(c->vm, "to_str", 6)))) {
-        a0 = slots[0];
+    const bool has_to_str = ovr_rt ? korb_conv_check_funcall(c, slots + 1, &slots[0], korb_intern_lit(c->vm, "to_str", 6))
+                                   : !(mm_default && !korb_responds_to(c, a0, korb_intern_lit(c->vm, "to_str", 6)));
+    a0 = slots[0];                                        /* the respond_to? probe may GC */
+    if (has_to_str) {
         /* CRuby's rb_String asks #to_str FIRST; only an object without one falls
          * through to #to_s (a #to_str that gives a non-String is an error). */
         korb_value sv = a0;
@@ -22811,7 +22861,7 @@ korb_bi_caller_cref(CTX *c, korb_value *slots, korb_slice args)
     if (fb && (korb_id_get(fb) & 7u) == KORB_FID_BLOCK) {   /* a block run by instance_eval / class_eval: that cref */
         const korb_value *const cb = korb_link_base(c, fb + KORB_FLINK_OFF);
         const korb_value cid = cb ? korb_id_get(cb) : 0;
-        if ((cid & 7u) == KORB_FID_CFUNC && korb_bt_known_ptr(c->vm, (uintptr_t)(cid & ~(korb_value)7u))) {
+        if ((cid & 7u) == KORB_FID_CFUNC && korb_bt_known_method(c->vm, (uintptr_t)(cid & ~(korb_value)7u))) {
             const char *const nm = korb_sym_name(c->vm, ((const struct korb_method *)(uintptr_t)(cid & ~(korb_value)7u))->mid);
             if (strcmp(nm, "instance_exec") == 0 || strcmp(nm, "instance_eval") == 0)
                 return RESULT_OK(korb_class_obj_of(c, fb[-1]));
@@ -22831,7 +22881,7 @@ korb_bi_caller_cref(CTX *c, korb_value *slots, korb_slice args)
         }
         id = lv.id;
     }
-    if ((id & 7u) == KORB_FID_METHOD && korb_bt_known_ptr(c->vm, (uintptr_t)(id & ~(korb_value)7u))) {
+    if ((id & 7u) == KORB_FID_METHOD && korb_bt_known_method(c->vm, (uintptr_t)(id & ~(korb_value)7u))) {
         const korb_value k = korb_body_cref(c, fb[-1], id, 0);
         if (KORB_CLASS_P(k)) return RESULT_OK(k);
     }
@@ -22934,7 +22984,7 @@ korb_bi_block_given_p(CTX *c, korb_value *slots, korb_slice args)
     while (korb_scope_outer(&lv, &nx)) lv = nx;      /* block_given? asks about the enclosing METHOD */
     if (lv.loc == NULL || (lv.id & 7u) != KORB_FID_METHOD) return RESULT_OK(KORB_FALSE);
     const struct korb_method *const m = (const struct korb_method *)(uintptr_t)(lv.id & ~(korb_value)7u);
-    if (!korb_bt_known_ptr(c->vm, (uintptr_t)m) || !m->uses_block) return RESULT_OK(KORB_FALSE);
+    if (!korb_bt_known_method(c->vm, (uintptr_t)m) || !m->uses_block) return RESULT_OK(KORB_FALSE);
     return RESULT_OK(((uintptr_t)lv.loc[(korb_sword_t)m->locals_cnt - 3] & 1u) ? KORB_TRUE : KORB_FALSE);
 }
 
@@ -22981,7 +23031,7 @@ korb_binding_at_frame(CTX *c, korb_value *slots, korb_value *fbase, korb_value s
     /* The lexical class: korb_make_binding resolves a cref NAME, which only the
      * parser has.  The outermost level's method entry carries the class itself. */
     if (LIKELY(r.state == KORB_NORMAL) && KORB_BINDING_P(r.value) && (oid & 7u) == KORB_FID_METHOD &&
-        korb_bt_known_ptr(c->vm, (uintptr_t)(oid & ~(korb_value)7u))) {
+        korb_bt_known_method(c->vm, (uintptr_t)(oid & ~(korb_value)7u))) {
         const korb_value ow = ((const struct korb_method *)(uintptr_t)(oid & ~(korb_value)7u))->owner;
         if (KORB_CLASS_P(ow)) {
             KorbBinding *const b = VAL2BIND(r.value);
@@ -23860,7 +23910,7 @@ korb_cvar_block_cref(CTX *c, const korb_value *const frame_base)
 {
     if (frame_base == NULL) return KORB_NIL;
     const korb_value id = korb_home_method_id(c, frame_base);
-    if (((uintptr_t)id & 7u) != KORB_FID_METHOD || !korb_bt_known_ptr(c->vm, (uintptr_t)(id & ~(korb_value)7u))) return KORB_NIL;
+    if (((uintptr_t)id & 7u) != KORB_FID_METHOD || !korb_bt_known_method(c->vm, (uintptr_t)(id & ~(korb_value)7u))) return KORB_NIL;
     const struct korb_method *const m = (const struct korb_method *)(uintptr_t)(id & ~(korb_value)7u);
     korb_value k = KORB_CLASS_P(m->def_cref) ? m->def_cref : m->owner;
     if (KORB_CLASS_P(k) && VAL2CLASS(k)->is_singleton) {         /* `def self.for`: the class itself */

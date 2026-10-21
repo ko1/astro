@@ -818,7 +818,7 @@ static RESULT korb_m_obj_clone(CTX *c, korb_value *slots, korb_ref self, korb_sl
                              !(KORB_STRING_P(sv) && KORB_STR_TMPLOCKED_P(((const AroObjectHeader *)(uintptr_t)sv)->flags));   /* locked, not frozen */
     RESULT r = korb_obj_copy_impl(c, slots + 1, self, korb_intern_lit(c->vm, "initialize_clone", 16), &slots[0]);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    const korb_value sv2 = KORB_REF_GET(self);   /* re-fetch: korb_m_obj_dup GC-moved the receiver; `sv` is stale */
+    korb_value sv2 = KORB_REF_GET(self);   /* re-fetch: korb_m_obj_dup GC-moved the receiver; `sv` is stale */
     /* clone (unlike dup) carries the singleton class, so singleton methods
      * survive.  A Module/Class copy already got its own from korb_class_dup. */
     const bool self_sub = AROH_IS_GC_OBJECT(sv2) && !KORB_CLASS_P(sv2) &&
@@ -826,7 +826,7 @@ static RESULT korb_m_obj_clone(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (self_sub && AROH_IS_GC_OBJECT(r.value)) {   /* a copy whose kind ran no hook: attach it now */
         slots[1] = r.value;
         CHECK(korb_clone_singleton(c, slots, self));
-        r.value = slots[1];
+        r.value = slots[1]; sv2 = KORB_REF_GET(self);     /* the singleton copy allocates */
     }
     if (((fmode == 1) || (fmode == -1 && self_frozen)) && AROH_IS_GC_OBJECT(r.value))
         ((AroObjectHeader *)(uintptr_t)r.value)->flags |= KORB_FL_FROZEN;
@@ -865,10 +865,10 @@ static RESULT korb_m_ary_rotate_bang(CTX *c, korb_value *slots, korb_ref self, k
     if (KORB_SLICE_LEN(a) >= 1) {
         korb_value cv = KORB_SLICE_GET(a, 0);
         if (UNLIKELY(!korb_to_index(cv, &cnt))) {        /* coerce via #to_int */
-            const korb_value orig = cv;
-            RESULT cr = korb_coerce_to_int(c, slots, &cv);
+            slots[0] = cv;                                /* the original, rooted for the message */
+            RESULT cr = korb_coerce_to_int(c, slots + 1, &cv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(cv, &cnt)) return korb_raise_no_int(c, slots, orig);
+            if (!korb_to_index(cv, &cnt)) return korb_raise_no_int(c, slots + 1, slots[0]);
         }
     }
     KorbArray *ary = VAL2ARY(KORB_REF_GET(self));

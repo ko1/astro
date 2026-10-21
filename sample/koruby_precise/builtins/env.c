@@ -497,7 +497,7 @@ static RESULT korb_m_env_replace(CTX *c, korb_value *slots, korb_ref self, korb_
     const korb_value hv = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_HASH_P(hv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Hash", korb_coerce_name(c, hv));
     { RESULT cr = korb_m_env_clear(c, slots, self, KORB_SLICE_MAKE(NULL, 0)); if (UNLIKELY(cr.state != KORB_NORMAL)) return cr; }
-    slots[0] = hv;                                           /* root the source hash */
+    slots[0] = KORB_SLICE_GET(a, 0);                         /* root the source hash (re-read: the clear allocates) */
     for (uint32_t i = 0; ; i++) {
         const KorbHash *h = VAL2HASH(slots[0]);
         if (i >= h->len) break;

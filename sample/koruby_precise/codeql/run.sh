@@ -23,6 +23,7 @@ n_viol()   { grep -c "outside an ARO_BORROW" 2>/dev/null || true; }
 n_escape() { grep -c "escapes non-accessor" 2>/dev/null || true; }
 n_unused() { grep -c "marked ARO_BORROW but" 2>/dev/null || true; }
 n_unseq()  { grep -c "unsequenced: this argument list" 2>/dev/null || true; }
+n_parked() { grep -c "parked in a slot, a may-GC call ran" 2>/dev/null || true; }
 runq()     { "$CQ" query run --database="$1" "$HERE/$2" 2>/dev/null; }
 
 # interior-encapsulation ratchet: fail if direct interior accesses EXCEED this.
@@ -33,7 +34,13 @@ ENCAP_BASELINE=0
 # moves) from a heap object, so re-derive even Fixnums after a may-GC call.
 # 0 on 2026-10-19 (92 before the cleanup that day), 40 on 2026-10-15 (43 on 2026-09-29, 71 on 2026-09-07; 189 before korb_send_impl re-read
 # `self` after the refined dispatch); the number may only go down.
-VRAG_BASELINE=0
+# 2026-10-21: the query now also sees `const korb_value` locals and uses through an
+# if-merge (phi): 868 rows before that day's fixes, 301 after.  Every row left was
+# read and judged not a bug (README "value-read-after-gc 2"); the number may only go down.
+VRAG_BASELINE=301
+# objptr-after-gc / parked-param-after-gc ratchets (2026-10-21), same triage.
+OBJPTR_BASELINE=194
+PARKED_BASELINE=20
 
 # ---- fixture DBs (borrow_cases.c for temporal; annotation_cases.c for escape/unused) ----
 FDB=$DBDIR/fixture
@@ -52,6 +59,10 @@ UDB=$DBDIR/ufix
 ( cd "$HERE/test" && "$CQ" database create "$UDB" --language=cpp --overwrite \
     --command="gcc -c unseq_cases.c -o unseq_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/unseq_cases.o"
+SDB=$DBDIR/sfix
+( cd "$HERE/test" && "$CQ" database create "$SDB" --language=cpp --overwrite \
+    --command="gcc -c stale2_cases.c -o stale2_cases.o" ) >/dev/null 2>&1
+rm -f "$HERE/test/stale2_cases.o"
 VDB=$DBDIR/vfix
 ( cd "$HERE/test" && "$CQ" database create "$VDB" --language=cpp --overwrite \
     --command="gcc -c value_cases.c -o value_cases.o" ) >/dev/null 2>&1
@@ -102,6 +113,19 @@ echo "unsequenced-gc-arg:     self-test 3 TP / 4 TN,  koruby 0 hazards        ok
 # 7. value-read-after-gc  (ratchet: a korb_value merely READ OUT and used after a GC)
 [ "$(runq "$GDB" value_after_gc.ql | n_hits)" -eq 0 ] || fail "gap fixture should be invisible to value_after_gc.ql"
 [ "$(runq "$GDB" value_read_after_gc.ql | n_hits)" -eq 2 ] || fail "value_read_after_gc self-test != 2"
+[ "$(runq "$SDB" value_read_after_gc.ql | n_hits)" -eq 2 ] || fail "value_read_after_gc const/phi self-test != 2"
 NVR=$(runq "$KDB" value_read_after_gc.ql | n_hits)
-[ "$NVR" -le "$VRAG_BASELINE" ] || fail "value-read-after-gc $NVR > baseline $VRAG_BASELINE"
-echo "value-read-after-gc:    self-test 2 TP / 2 TN,  koruby $NVR (<= $VRAG_BASELINE)   ok"
+[ "$NVR" -le "$VRAG_BASELINE" ] || { runq "$KDB" value_read_after_gc.ql | grep "stale under"; fail "value-read-after-gc $NVR > baseline $VRAG_BASELINE"; }
+echo "value-read-after-gc:    self-test 4 TP / 3 TN,  koruby $NVR (<= $VRAG_BASELINE)   ok"
+
+# 8. objptr-after-gc  (ratchet: a VAL2* object pointer held across a may-GC call)
+[ "$(runq "$SDB" objptr_after_gc.ql | n_hits)" -eq 1 ] || fail "objptr_after_gc self-test != 1"
+NOP=$(runq "$KDB" objptr_after_gc.ql | n_hits)
+[ "$NOP" -le "$OBJPTR_BASELINE" ] || { runq "$KDB" objptr_after_gc.ql | grep "stale under"; fail "objptr-after-gc $NOP > baseline $OBJPTR_BASELINE"; }
+echo "objptr-after-gc:        self-test 1 TP / 1 TN,  koruby $NOP (<= $OBJPTR_BASELINE)   ok"
+
+# 9. parked-param-after-gc  (ratchet: a parameter parked in a slot, then used bare after a may-GC call)
+[ "$(runq "$SDB" parked_param_after_gc.ql | n_parked)" -eq 1 ] || fail "parked_param_after_gc self-test != 1"
+NPP=$(runq "$KDB" parked_param_after_gc.ql | n_parked)
+[ "$NPP" -le "$PARKED_BASELINE" ] || { runq "$KDB" parked_param_after_gc.ql | grep "parked in"; fail "parked-param-after-gc $NPP > baseline $PARKED_BASELINE"; }
+echo "parked-param-after-gc:  self-test 1 TP / 1 TN,  koruby $NPP (<= $PARKED_BASELINE)   ok"

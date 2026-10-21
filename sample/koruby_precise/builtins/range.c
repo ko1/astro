@@ -49,11 +49,11 @@ static const char *korb_range_iter_name(CTX *c, korb_value v, char *buf, size_t 
 /* A count argument (first(n)/last(n)/take(n)): Integer, else #to_int (CRuby). */
 static RESULT korb_range_count_arg(CTX *c, korb_value *slots, korb_value v, korb_sword_t *out) {
     if (LIKELY(korb_to_index(v, out))) return RESULT_OK(KORB_TRUE);
-    slots[0] = v;
-    RESULT cr = korb_coerce_to_int(c, slots + 1, &slots[0]);
+    slots[0] = v; slots[1] = v;                          /* the original stays in slots[0] for the message */
+    RESULT cr = korb_coerce_to_int(c, slots + 2, &slots[1]);
     if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-    if (cr.value != KORB_TRUE || !korb_to_index(slots[0], out))
-        return korb_raise_no_int(c, slots + 1, v);
+    if (cr.value != KORB_TRUE || !korb_to_index(slots[1], out))
+        return korb_raise_no_int(c, slots + 2, slots[0]);
     return RESULT_OK(KORB_TRUE);
 }
 
@@ -628,7 +628,7 @@ static RESULT korb_m_range_initialize(CTX *c, korb_value *slots, korb_ref self, 
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         if (UNLIKELY(cr.value == KORB_NIL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "bad value for range");
     }
-    KorbRange *const r = VAL2RANGE(rv);
+    KorbRange *const r = VAL2RANGE(KORB_REF_GET(self));   /* `<=>` may have moved it */
     ARO_STORE(c, r, &r->rbegin, KORB_SLICE_GET(a, 0));
     ARO_STORE(c, r, &r->rend,   KORB_SLICE_GET(a, 1));
     r->exclude_end = (n >= 3 && KORB_TRUTHY(KORB_SLICE_GET(a, 2))) ? 1u : 0u;

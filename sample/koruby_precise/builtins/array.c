@@ -455,7 +455,7 @@ static RESULT korb_m_ary_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
         else CHECK(korb_index_coerce(c, slots, r->rbegin, &b));
         const korb_sword_t braw = b;                           /* original begin (for the out-of-range message) */
         if (endless) e = len;
-        else CHECK(korb_index_coerce(c, slots, r->rend, &e));
+        else CHECK(korb_index_coerce(c, slots, VAL2RANGE(KORB_SLICE_GET(a, 0))->rend, &e));   /* the begin's #to_int may have moved r */
         const korb_sword_t eraw = e;
         if (b < 0) b += len;
         if (UNLIKELY(b < 0)) {                              /* begin below the array start → RangeError */

@@ -144,7 +144,7 @@ korb_trace_frame_keys(const struct korb_vm *const vm, const korb_value *const ba
     while (n < max) {
         const uintptr_t p = (uintptr_t)(id & ~(korb_value)7u);
         if ((id & 7u) == KORB_FID_METHOD) {
-            if (korb_bt_known_ptr(vm, p)) out[n++] = LONG2FIX((long)(uintptr_t)((const struct korb_method *)p)->body);
+            if (korb_bt_known_method(vm, p)) out[n++] = LONG2FIX((long)(uintptr_t)((const struct korb_method *)p)->body);
             break;
         }
         if ((id & 7u) != KORB_FID_BLOCK) break;

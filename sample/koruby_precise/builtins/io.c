@@ -877,8 +877,9 @@ static RESULT korb_io_emit(CTX *c, korb_value *slots, korb_value v, KorbIORep *r
     }
     if (KORB_STRING_P(v)) {
         const KorbString *const s = VAL2STR(v);
-        KORB_IO_WR(c, slots, rep, korb_str_ptr(s), s->len);
-        *nbytes += s->len;
+        const uint32_t n = s->len;                       /* a parked write may GC */
+        KORB_IO_WR(c, slots, rep, korb_str_ptr(s), n);
+        *nbytes += n;
     }
     return RESULT_OK(KORB_NIL);
 }
@@ -1495,7 +1496,7 @@ static RESULT korb_m_io_read(CTX *c, korb_value *slots, korb_ref self, korb_slic
             const RESULT ir = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0);
             if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
             if (!FIXNUM_P(ir.value))
-                return korb_raise_no_int(c, slots, lv);
+                return korb_raise_no_int(c, slots + 1, slots[0]);   /* the send may have moved lv */
             want = FIX2LONG(ir.value);
         }
         if (UNLIKELY(want < 0))
@@ -2705,9 +2706,7 @@ static RESULT korb_m_io_reopen(CTX *c, korb_value *slots, korb_ref self, korb_sl
      * `w.reopen(r)` works and #path reports the new file. */
     {
         const uint32_t mode_mid = korb_io_mode_mid(c);
-        const korb_value orw = korb_ivar_get(c, slots[0], ID2SYM(mode_mid));
-        const korb_value oms = korb_ivar_get(c, slots[0], ID2SYM(korb_intern_lit(c->vm, "@__io_modestr", 13)));
-        const korb_value opath = korb_ivar_get(c, slots[0], ID2SYM(korb_intern_lit(c->vm, "@__io_path", 10)));
+        const korb_value orw = korb_ivar_get(c, slots[0], ID2SYM(mode_mid));   /* a Fixnum; the Strings below are read at their store */
         if (orw != KORB_NIL) CHECK(korb_ivar_set(c, slots + 1, self, ID2SYM(mode_mid), orw));
         else {                                          /* std streams carry no ivar: ask the fd */
             const int fl = fcntl(rep->fd, F_GETFL);
@@ -2715,8 +2714,10 @@ static RESULT korb_m_io_reopen(CTX *c, korb_value *slots, korb_ref self, korb_sl
             CHECK(korb_ivar_set(c, slots + 1, self, ID2SYM(mode_mid),
                                 LONG2FIX(acc == O_WRONLY ? 2 : acc == O_RDWR ? 3 : 1)));
         }
-        if (oms != KORB_NIL)   { slots[1] = oms;   CHECK(korb_ivar_set(c, slots + 2, self, ID2SYM(korb_intern_lit(c->vm, "@__io_modestr", 13)), slots[1])); }
-        if (opath != KORB_NIL) { slots[1] = opath; CHECK(korb_ivar_set(c, slots + 2, self, ID2SYM(korb_intern_lit(c->vm, "@__io_path", 10)), slots[1])); }
+        slots[1] = korb_ivar_get(c, slots[0], ID2SYM(korb_intern_lit(c->vm, "@__io_modestr", 13)));
+        if (slots[1] != KORB_NIL) CHECK(korb_ivar_set(c, slots + 2, self, ID2SYM(korb_intern_lit(c->vm, "@__io_modestr", 13)), slots[1]));
+        slots[1] = korb_ivar_get(c, slots[0], ID2SYM(korb_intern_lit(c->vm, "@__io_path", 10)));
+        if (slots[1] != KORB_NIL) CHECK(korb_ivar_set(c, slots + 2, self, ID2SYM(korb_intern_lit(c->vm, "@__io_path", 10)), slots[1]));
         CHECK(korb_ivar_set(c, slots + 1, self, ID2SYM(korb_io_bin_mid(c)), korb_io_is_binary(c, slots[0]) ? KORB_TRUE : KORB_FALSE));
         {   /* the other stream's encodings come along (CRuby copies fptr->encs) */
             static const char *const encs[] = { "@__enc_done", "@__enc", "@__enc2" };
@@ -3475,13 +3476,13 @@ static RESULT korb_m_io_s_new_fd(CTX *c, korb_value *slots, korb_ref self, korb_
         korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "%s::new() does not take block; use %s::open() instead", cls, cls);
     }
     uint32_t n = KORB_SLICE_LEN(a);
-    korb_value opts = KORB_NIL;
-    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1)) && korb_kwargs_hash_p(KORB_SLICE_GET(a, n - 1)))
-        { opts = KORB_SLICE_GET(a, n - 1); n--; }   /* only a kwargs Hash; a positional one is an arity error */
+    const bool has_opts = n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1)) && korb_kwargs_hash_p(KORB_SLICE_GET(a, n - 1));
+    if (has_opts) n--;                                   /* only a kwargs Hash; a positional one is an arity error */
     if (UNLIKELY(n < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..2)");
     if (UNLIKELY(n > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", n);
     korb_sword_t fdv;
     CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &fdv));
+    korb_value opts = has_opts ? KORB_SLICE_GET(a, n) : KORB_NIL;   /* after the fd's #to_int (it may GC) */
     const int fd = (int)fdv;   /* a negative or stale fd falls out of the fcntl check below as EBADF */
     /* The mode may come from the positional argument or from `mode:`; a
      * positional nil defers to the option (CRuby accepts both spellings). */

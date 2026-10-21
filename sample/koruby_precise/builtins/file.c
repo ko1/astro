@@ -1268,7 +1268,7 @@ static RESULT korb_io_int_arg(CTX *c, korb_value *slots, korb_value v, bool *giv
     const RESULT r = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     if (!FIXNUM_P(r.value))
-        return korb_raise_no_int(c, slots, v);
+        return korb_raise_no_int(c, slots + 1, slots[0]);   /* the send may have moved v */
     *out = FIX2LONG(r.value); *given = true;
     return RESULT_OK(KORB_NIL);
 }
@@ -1303,6 +1303,7 @@ static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_sl
     KORB_PATH_ARG(c, slots, a, 0, pv);
     slots[0] = pv;                                     /* park: the option walk dispatches */
     struct korb_open_args oa;
+    if (opts != KORB_NIL) opts = KORB_SLICE_GET(a, na);   /* the path's #to_path / #to_str may GC */
     CHECK(korb_io_open_args(c, slots + 1, opts, "r", &oa));
     if (UNLIKELY(!korb_mode_readable(oa.mode)))
         return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "not opened for reading");
@@ -1407,6 +1408,7 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
     struct korb_open_args oa;
     /* an offset without an explicit mode means "r+": writing at a position is
      * meant to leave the rest of the file alone */
+    if (opts != KORB_NIL) opts = KORB_SLICE_GET(a, na);   /* the offset's #to_int may GC */
     CHECK(korb_io_open_args(c, slots + 1, opts, has_off ? "r+" : "w", &oa));
     if (UNLIKELY(!korb_mode_writable(oa.mode)))
         return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "not opened for writing");
@@ -2453,7 +2455,7 @@ static RESULT korb_m_dir_pos_set(CTX *c, korb_value *slots, korb_ref self, korb_
     KORB_DIR_CHECK_OPEN(c, slots, self);
     const korb_value nv = KORB_SLICE_GET(a, 0);
     CHECK(korb_ivar_set(c, slots, self, ID2SYM(korb_dir_pos_id(c)), FIXNUM_P(nv) ? nv : LONG2FIX(0)));
-    return RESULT_OK(nv);
+    return RESULT_OK(KORB_SLICE_GET(a, 0));              /* the ivar store may GC */
 }
 static RESULT korb_m_dir_close(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;                                     /* closing twice is not an error (CRuby) */

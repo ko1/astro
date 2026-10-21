@@ -1179,7 +1179,7 @@ korb_thread_tls_key(CTX *c, korb_value *slots, korb_value k, korb_value *out)
             slots[0] = k;
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-            if (KORB_STRING_P(sr.value)) k = sr.value;
+            k = KORB_STRING_P(sr.value) ? sr.value : slots[0];   /* the send may have moved k */
         }
         if (UNLIKELY(!KORB_STRING_P(k))) {            /* CRuby は inspect 形式で報告 */
             char kb[64]; kb[0] = '?'; kb[1] = 0;

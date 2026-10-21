@@ -62,18 +62,17 @@ Every object allocated through `aro_gc_alloc` moves. In koruby_precise that is:
 | Object (T_OBJECT) | `struct korb_object` | **yes** | |
 | Bignum | `struct korb_bignum` | **yes** | |
 | Float (boxed T_FLOAT) | | **yes** | flonums are immediate (safe) |
+| Hash, Proc, Method, Binding, MatchData, Enumerator, Fiber handle, Rational, Complex | | **yes** | all `korb_alloc` (corrected 2026-10-21: this table said Hash / Proc / Method / Binding were libc and stable) |
 
 **NOT moving (safe to hold in a C-local across GC):**
 - Immediates: Fixnum, Symbol, flonum, `true`/`false`/`nil`, `Qundef`.
-- **Hash** (`struct korb_hash`) — libc-allocated, address-stable.
-- **Proc / Method / Binding / Fiber** — libc-allocated (but their *contents*,
-  e.g. `p->env` slots, hold moving handles the GC forwards separately).
-- **korb_method / korb_cref** — libc (but `def_cref->klass` is a moving class).
+- Large objects (the copy GC pins them), but code cannot tell which ones are large.
+- **struct korb_method / korb_cref** — libc (but `def_cref->klass` is a moving class).
 - AST `NODE` — HEAP_IMMORTAL, never moves.
+- Tagged frame links (`korb_flink_t`, odd) — not references at all.
 - libc-atomic byte buffers (`->ptr` of a String) — stable even when the handle moves.
 
-> Rule of thumb: if `BUILTIN_TYPE(v)` of a value can be Array / String / Range /
-> Class / Module / Object / Bignum / boxed-Float, it is a moving handle.
+> Rule of thumb: every heap value (`AROH_IS_GC_OBJECT(v)`) is a moving handle.
 
 ## 2. What is a *GC point*?
 

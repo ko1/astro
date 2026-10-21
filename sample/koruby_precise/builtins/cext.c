@@ -1589,10 +1589,10 @@ kcx_rescue(KVALUE (*b_proc)(KVALUE), KVALUE data1, KVALUE (*r_proc)(KVALUE, KVAL
     for (int i = 0; i < ncls && !hit; i++) hit = RTEST_K(rb_obj_is_kind_of(exc, classes[i]));
     if (!hit) kcx_throw(c, (RESULT){ K(exc), KORB_RAISE });
     struct korb_cext_vm *const x = kcx_vm(c->vm);
-    const korb_value saved = x->errinfo;
+    const KVALUE saved = W(x->errinfo);                 /* a handle: r_proc runs Ruby */
     x->errinfo = K(exc);
     const KVALUE r = r_proc ? r_proc(data2, exc) : KQnil;
-    x->errinfo = saved;
+    x->errinfo = K(saved);
     return r;
 }
 KCX_API KVALUE
@@ -1827,7 +1827,7 @@ rb_cmpint(KVALUE val, KVALUE a, KVALUE b)
     CTX *const c = kcx_c();
     const KVALUE zero = (KVALUE)LONG2FIX(0);
     if (RTEST_K(W(kcx_send_name(c, v, ">", 1, &zero)))) return 1;
-    return RTEST_K(W(kcx_send_name(c, v, "<", 1, &zero))) ? -1 : 0;
+    return RTEST_K(W(kcx_send_name(c, K(val), "<", 1, &zero))) ? -1 : 0;   /* `>` may have GC'd v */
 }
 /* CRuby: base 0 checks the whole string (Integer()), any other base reads a prefix (#to_i) */
 KCX_API KVALUE
@@ -2800,8 +2800,8 @@ rb_range_values(KVALUE range, KVALUE *begp, KVALUE *endp, int *exclp)
         if (!korb_responds_to(c, v, b) || !korb_responds_to(c, v, e) || !korb_responds_to(c, v, x)) return 0;
     }
     *begp = W(kcx_send_name(c, v, "begin", 0, NULL));
-    *endp = W(kcx_send_name(c, v, "end", 0, NULL));
-    *exclp = RTEST_K(W(kcx_send_name(c, v, "exclude_end?", 0, NULL)));
+    *endp = W(kcx_send_name(c, K(range), "end", 0, NULL));             /* each send may GC v */
+    *exclp = RTEST_K(W(kcx_send_name(c, K(range), "exclude_end?", 0, NULL)));
     return (int)KQtrue;                                  /* CRuby returns (int)Qtrue */
 }
 /* CRuby's rb_range_beg_len: Qfalse not a range, Qnil out of range (err 0), Qtrue with *begp / *lenp */

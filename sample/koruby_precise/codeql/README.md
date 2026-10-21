@@ -104,7 +104,8 @@ the parameter case and stays quiet on the slot-parked one.  `value_param.ql` is
 NOT in the gate: run against the real koruby DB it did not finish within 9
 minutes — seeding on every korb_value parameter makes the `reach` recursion blow up.
 Closing the gap needs a narrower seed (e.g. only parameters of functions that
-themselves write `slots[]`), not just the query as it stands.  A second instance:
+themselves write `slots[]`), not just the query as it stands.  2026-10-21: that
+narrower seed is `parked_param_after_gc.ql` (§8); a parameter never parked is still unseen.  A second instance:
 2026-10-17 `korb_fire_method_added`'s `definee` was live across the performance
 warning, which can run a Ruby `Warning.warn` (STRESS SEGV on `def -(x) = super`
 in Integer under a redefined `Warning.warn`).
@@ -118,6 +119,10 @@ cqbuild.sh                  clean, ccache-disabled build for DB extraction
 borrow_after_gc.ql          temporal check (raw pointer)
 value_after_gc.ql           temporal check (bare korb_value)
 value_param.ql              EXPERIMENT: same for korb_value parameters (not in the gate)
+value_read_after_gc.ql      ratchet: any korb_value local (const too, through phi) held across a may-GC call
+objptr_after_gc.ql          ratchet: a VAL2* object pointer held across a may-GC call
+parked_param_after_gc.ql    ratchet: a parameter parked in a slot, then used bare (§8)
+gc_reach.qll                shared may-GC reachability (Stale<seed>) for the three above
 interior_encapsulation.ql   spatial check
 borrow_escape.ql            escape check
 aro_borrow_unused.ql        annotation-hygiene check
@@ -194,3 +199,45 @@ heap 値の到達だけで反証される。
 **文の形ではなく代入**にすること、`korb_not_ref` を**全ビルドで実関数**にすることの
 2 点が要る (この DB は release ビルドから作られるので、消えるマクロは見えない)。
 詳細と実測は [../docs/done.md](../docs/done.md) の 2026-09-07 節。
+
+## 8. value-read-after-gc の拡張・objptr-after-gc・parked-param-after-gc (2026-10-21)
+
+2026-10-20 の GC 負荷の rubyspec 全体などで、GC の後に古い値を読む不具合が 7 件見つかった。そのうち
+上の規則で拾えていたのは 2 件だけ（Time の組み立て、Array#[] の ArithmeticSequence）。残り 5 件を
+直す前のソースに戻して DB を作り、なぜ漏れたかを確かめた（`~/ruby/var/kz/cqgap`、作業用 worktree `wt-cqgap`）。
+
+| 漏れた不具合 | 漏れた理由 | 対処 |
+|---|---|---|
+| 例外の報告の `msg`（korb_runtime.c） | `const korb_value` は型名が `korb_value` でなく、源から外れていた | `isValueType` が const も見る |
+| split の `sepv` | `if` の後の使用は φ を読むので、`def.getAUse` で届かなかった | φ を辿る（`flowsTo`） |
+| String#[] の `KorbRange *r` / `KorbString *s` | korb_value でも payload でもない、`VAL2*` で取ったオブジェクトのポインタ | `objptr_after_gc.ql` |
+| `"s" == obj` の `l` / `rhs` | 引数は追っていなかった（下の既知の穴） | `parked_param_after_gc.ql`: 関数自身が `slots[i] = 引数` と置いた引数だけを種にする |
+
+`value_param.ql` は全引数を種にして終わらなかったが、「自分で slot に置いた引数」は数十しかなく 30 秒で終わる。
+`&v` を渡した呼び出しは呼び先が書き戻すので再定義として扱う（`korb_responds_to_coerce_p(c, slots, &v, ...)`）。
+到達の判定は `gc_reach.qll` の `Stale<seed>` にまとめ、3 本は種（seed）だけが違う。
+修正前の DB では 5 件とも出て、`test/stale2_cases.c`（BAD 4 / GOOD 3）で自己テストする。
+
+### 仕分けと結果
+
+直した後の木で、(ファイル, 関数, 変数, 定義行) で束ねて 353 組（value 299・objptr 36・parked 18）。
+`KORB_SDI_DIRECT` の `link` / `saved`（49 か所に展開、98 組）はタグ付きのフレームリンクで、
+`korb_flink_t`（`korb_value` の typedef、ヒープを指さない印）にして規則から外した。残り 255 組は読んで仕分けた
+（4 つの sub-agent が分担し、本物とされたものはすべて自分で読み直した。誤判定 2 件は採らなかった）。
+
+- 本物: 約 100 組（関数で 70 余り）。すべて直した。多い形は 4 つ:
+  1. `#to_int` / `#to_str` の後、エラー文言のために元の値を古いまま使う（`korb_raise_no_int(c, slots, orig)`）
+  2. 未使用ブロックの警告（`-w` で Ruby が走る）の後の `self` / `def_class`（korb_send.c の 5 か所。
+     `korb_unused_block_warn` に `keep` を足した）
+  3. chilled な文字列の `KORB_CHECK_FROZEN`（警告で Ruby が走る）の後の `KorbString *s`
+  4. 利用者の `#hash` / `#<=>` / `#inspect` の後（Hash#== / #eql? の値、Range#initialize が古い Range に書く、
+     bsearch の戻り値、sprintf の `enc_src`）
+- 誤検出として残したもの: 条件の相関（GC する分岐が必ず return する、配列の容量が足りて push が伸びない）、
+  例外を投げるときにしか GC しない検査（`korb_check_def_frozen` 等）、slots を渡さない inspect は送信しない、など。
+  静的には区別できないので上限（ラチェット）で持つ: value 301・objptr 194・parked 20（行の数）。
+  条件の相関だけで安全だった数か所（IO.new の opts、spawn の k、split の sepv）は、条件なしに読み直す形に変えて消した。
+
+`docs/rooting_guide.md` の「Hash / Proc / Method / Binding は動かない」は誤りだった（どれも `korb_alloc`）。
+この思い込みで「安全」と仕分けた 18 組を読み直し、8 組が本物だった。表は直した。
+`t/hand/gc_stale_paths_1021.rb` は、利用者のコールバックの中で `GC.start` を呼んで移動を起こし、これらの経路を通す
+（修正前のビルドは Hash#== が false を返し、その後 SEGV する）。

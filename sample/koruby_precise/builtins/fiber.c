@@ -470,7 +470,7 @@ static RESULT korb_fiber_storage_key(CTX *c, korb_value *slots, korb_value k, ko
         slots[0] = k;                                   /* #to_str-able key (CRuby coerces) */
         const RESULT sr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_str", 6), 0, 0);
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-        if (KORB_STRING_P(sr.value)) k = sr.value;
+        k = KORB_STRING_P(sr.value) ? sr.value : slots[0];   /* the send may have moved k */
     }
     if (KORB_STRING_P(k)) {
         *out = ID2SYM(korb_intern_enc(c->vm, korb_str_ptr(VAL2STR(k)), VAL2STR(k)->len, KORB_STR_ENC(k)));

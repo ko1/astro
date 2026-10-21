@@ -493,8 +493,9 @@ static RESULT korb_m_meth_call(CTX *c, korb_value *slots, korb_ref self, korb_sl
             for (uint32_t i = 0; i < argc; i++) slots[4 + i] = KORB_SLICE_GET(a, i);
             if (UNLIKELY(entry->blk_unused) && (block != NULL || cself != NULL))
                 korb_unused_block_warn(c, slots + 4 + argc, entry, mid, 0, argc, KORB_UB_METHOD_CALL,
-                                       block != NULL || (cself != NULL && KORB_PROC_P(*cself)));
-            return korb_invoke_method(c, slots + 4 + argc, entry, argc, 0, mid, slots[3], owner, block, def_env, KORB_CSELF_VAL(cself));
+                                       block != NULL || (cself != NULL && KORB_PROC_P(*cself)), NULL);
+            return korb_invoke_method(c, slots + 4 + argc, entry, argc, 0, mid, slots[3], VAL2METH(KORB_REF_GET(self))->owner,   /* the warning may GC */
+                                      block, def_env, KORB_CSELF_VAL(cself));
         }
         if (entry != NULL) {                             /* builtin (cfunc/attr): still the CAPTURED entry — the
                                                           * receiver may not even respond to the name (a Kernel
@@ -1479,7 +1480,7 @@ static RESULT korb_m_meth_bind(CTX *c, korb_value *slots, korb_ref self, korb_sl
  * along like Method#call's (tilt binds a compiled template method and yields). */
 static RESULT korb_m_meth_bind_call(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                     NODE *block, korb_value *def_env, korb_value *cself) {
-    const KorbMethod *const m = VAL2METH(KORB_REF_GET(self));
+    const KorbMethod *m = VAL2METH(KORB_REF_GET(self));
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
     const uint32_t mid = m->mid, argc = KORB_SLICE_LEN(a) - 1;
     slots[0] = m->unbound ? m->recv : m->owner;            /* unbound: recv is the owner class */
@@ -1502,6 +1503,7 @@ static RESULT korb_m_meth_bind_call(CTX *c, korb_value *slots, korb_ref self, ko
     if (owner != KORB_NIL && KORB_CLASS_P(owner)) {        /* invoke the FIXED method from its owner */
         /* the entry PINNED at capture, not a fresh name lookup: tilt captures a
          * compiled template method and removes it right away, then binds it */
+        m = VAL2METH(KORB_REF_GET(self));                 /* the bind check may allocate a singleton class */
         struct korb_method *const entry = m->entry ? (struct korb_method *)(uintptr_t)m->entry
                                                    : korb_class_find_method(owner, mid, NULL);
         /* the callee window is built here, so its header (identity / link / EP)

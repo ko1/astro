@@ -141,7 +141,7 @@ korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, u
 {
     korb_value *const cbase = &slots[-(korb_sword_t)argc];
     const bool framed = KORB_FLINK_FRAMED(flink);
-    const korb_value saved = LIKELY(framed) ? korb_cframe_enter(c, cbase, m) : 0;
+    const korb_flink_t saved = LIKELY(framed) ? korb_cframe_enter(c, cbase, m) : 0;
     const RESULT r = m->uses_block
         ? m->rbfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc), NULL, NULL, NULL)
         : m->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc));
@@ -179,7 +179,7 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint
             ic->klass != KORB_NIL && ic->klass == korb_send_builtin_klass(c->vm, recv) && !korb_site_refined(c)) {
             korb_value *const cbase = &slots[-(korb_sword_t)argc];
             const bool framed = KORB_FLINK_FRAMED(flink);
-            const korb_value saved = LIKELY(framed) ? korb_cframe_enter(c, cbase, m) : 0;
+            const korb_flink_t saved = LIKELY(framed) ? korb_cframe_enter(c, cbase, m) : 0;
             const RESULT r = m->uses_block   /* a block-taking builtin (Hash#delete / #fetch): called without one */
                 ? m->rbfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc), NULL, NULL, NULL)
                 : m->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc));
@@ -200,7 +200,7 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint
             (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)) {
             korb_value *const cbase = &slots[-(korb_sword_t)argc];
             const bool framed = KORB_FLINK_FRAMED(flink);
-            const korb_value saved = LIKELY(framed) ? korb_cframe_enter(c, cbase, m) : 0;
+            const korb_flink_t saved = LIKELY(framed) ? korb_cframe_enter(c, cbase, m) : 0;
             const RESULT r = m->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc));
             if (LIKELY(framed)) korb_cframe_leave(c, saved);
             if (LIKELY(r.state == KORB_NORMAL)) return r;
@@ -244,7 +244,7 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint
             if (m->kind == KORB_METHOD_CFUNC && ic->kind == KORB_IC_INSTANCE && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)) {
                 korb_value *const cbase = &slots[-(korb_sword_t)argc];
                 const bool framed = KORB_FLINK_FRAMED(flink);
-                const korb_value saved = LIKELY(framed) ? korb_cframe_enter(c, cbase, m) : 0;
+                const korb_flink_t saved = LIKELY(framed) ? korb_cframe_enter(c, cbase, m) : 0;
                 const RESULT r = m->uses_block ? m->rbfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc), NULL, NULL, NULL)
                                                : m->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc));
                 if (LIKELY(framed)) korb_cframe_leave(c, saved);
@@ -285,7 +285,7 @@ korb_send_ic_dispatch(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
     if (m->kind == KORB_METHOD_CFUNC &&                         /* builtin (Array#<</[], String#.., Proc#call) — inline the CFUNC call, skip dispatch_method */
         LIKELY(m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)) {
         korb_value *const cbase = &slots[-(korb_sword_t)argc];
-        const korb_value saved = framed ? korb_cframe_enter(c, cbase, m) : 0;
+        const korb_flink_t saved = framed ? korb_cframe_enter(c, cbase, m) : 0;
         RESULT r = m->uses_block ? m->rbfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc), NULL, NULL, NULL)   /* no block at this site */
                                  : m->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc));
         if (framed) korb_cframe_leave(c, saved);
@@ -301,10 +301,11 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
 {
     struct korb_vm *const vm = c->vm;
     const bool framed = KORB_FLINK_FRAMED(flink);   /* node_shl stages flush: no header to mark */
-    const korb_value recv = slots[-(korb_sword_t)argc - 1];
+    korb_value recv = slots[-(korb_sword_t)argc - 1];
     if (UNLIKELY(vm->refinements_active) && c->refinements != KORB_NIL) {   /* refined receiver dispatch (only under `using`) */
         RESULT rr;
         if (korb_refined_dispatch(c, slots, mid, korb_flink_line(flink), argc, recv, NULL, NULL, NULL, &rr, framed, caller_self)) return rr;
+        recv = slots[-(korb_sword_t)argc - 1];          /* not handled: it may still have run Ruby (as in korb_send_impl) */
     }
     /* Receiver → class for the common shapes (plain user instance, fixnum, flonum,
      * plain Array/String/Hash) and the ic check come first: a hot builtin send
@@ -334,7 +335,7 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
         if (LIKELY(m->kind == KORB_METHOD_CFUNC && !m->uses_block &&
                    (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc))) {
             korb_value *const cbase = &slots[-(korb_sword_t)argc];
-            const korb_value saved = LIKELY(framed) ? korb_cframe_enter(c, cbase, m) : 0;
+            const korb_flink_t saved = LIKELY(framed) ? korb_cframe_enter(c, cbase, m) : 0;
             const RESULT r = m->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc));
             if (LIKELY(framed)) korb_cframe_leave(c, saved);
             if (LIKELY(r.state == KORB_NORMAL)) return r;
@@ -621,7 +622,7 @@ korb_invoke_dm_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t
     c->dm_entry = m;
     korb_value *const dmbase = &slots[-(korb_sword_t)argc];
     const bool framed = KORB_FLINK_FRAMED(flink);
-    const korb_value dm_link_saved = framed ? korb_cframe_enter(c, dmbase, m) : 0;
+    const korb_flink_t dm_link_saved = framed ? korb_cframe_enter(c, dmbase, m) : 0;
     RESULT r = korb_dm_yield_simple(c, slots, p->iseq, p->env, dmbase, argc, &slots[-(korb_sword_t)argc - 1]);
     if (framed) korb_cframe_leave(c, dm_link_saved);
     c->dm_entry = dm_saved;
@@ -816,7 +817,7 @@ korb_send_blk_ic_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                    korb_value caller_self, struct korb_inlcache *ic, const bool own)
 {
     struct korb_vm *const vm = c->vm;
-    const korb_value recv = slots[-(korb_sword_t)argc - 1];
+    korb_value recv = slots[-(korb_sword_t)argc - 1];
     if (LIKELY(flink != 0 && !korb_site_refined(c) && !KORB_CLASS_P(recv) &&
                mid != vm->mid_send && mid != vm->mid___send__ && mid != vm->mid_public_send)) {
         korb_value klass = KORB_OBJECT_P(recv) ? korb_obj_dispatch_klass(vm, recv) : korb_send_builtin_klass(vm, recv);
@@ -830,9 +831,11 @@ korb_send_blk_ic_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                 def_class = KORB_NIL;
                 m = korb_mcache_find(vm, klass, mid, &def_class);
                 korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, UINT32_MAX);   /* no entry fast path: a block call never takes it */
-                if (UNLIKELY(m != NULL && m->kind == KORB_METHOD_ISEQ && m->blk_unused) && (block != NULL || captured_self != NULL || !own))
+                if (UNLIKELY(m != NULL && m->kind == KORB_METHOD_ISEQ && m->blk_unused) && (block != NULL || captured_self != NULL || !own)) {
                     korb_unused_block_warn(c, slots, m, mid, line, argc, (!own || block == NULL || def_env == KORB_BLK_FWD) ? KORB_UB_BLOCKARG : 0u,
-                                           own && korb_blk_passed(block, def_env, captured_self));
+                                           own && korb_blk_passed(block, def_env, captured_self), &def_class);
+                    recv = slots[-(korb_sword_t)argc - 1];   /* the warning may GC */
+                }
                 /* !own (`&blk` passing the method's own block on): CRuby fills that cache on the site's first call,
                  * usually one without a block, and never warns after; so never here (a false warning breaks the
                  * "no warnings" checks of test suites) */
@@ -868,7 +871,7 @@ korb_blk_cfunc_call(CTX *c, korb_value *slots, struct korb_method *const m, uint
     if (UNLIKELY(!(m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)))
         return korb_dispatch_method(c, slots, m, mid, line, argc, def_class, block, def_env, captured_self, true);
     korb_value *const cbase = &slots[-(korb_sword_t)argc];
-    const korb_value saved = korb_cframe_enter(c, cbase, m);
+    const korb_flink_t saved = korb_cframe_enter(c, cbase, m);
     const RESULT r = m->rbfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc), block, def_env, captured_self);
     korb_cframe_leave(c, saved);
     if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), line, mid, m);
@@ -969,7 +972,7 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
                  * korb_send_ic_dispatch does instead of re-dispatching as a full send */
                 korb_value *const cbase = &slots[-(korb_sword_t)argc];
                 const bool framed = KORB_FLINK_FRAMED(flink);
-                const korb_value saved = framed ? korb_cframe_enter(c, cbase, m) : 0;
+                const korb_flink_t saved = framed ? korb_cframe_enter(c, cbase, m) : 0;
                 RESULT r = m->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc));
                 if (framed) korb_cframe_leave(c, saved);
                 if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), korb_flink_line(flink), mid, m);
@@ -1007,7 +1010,7 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
                 const struct korb_method *const cm = ic->m;
                 korb_value *const cbase = &slots[-(korb_sword_t)argc];
                 const bool framed = KORB_FLINK_FRAMED(flink);
-                const korb_value saved = framed ? korb_cframe_enter(c, cbase, cm) : 0;
+                const korb_flink_t saved = framed ? korb_cframe_enter(c, cbase, cm) : 0;
                 RESULT r = cm->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc));
                 if (framed) korb_cframe_leave(c, saved);
                 if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), korb_flink_line(flink), mid, cm);
@@ -1033,7 +1036,7 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
                 (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)) {   /* as the user-instance case above */
                 korb_value *const cbase = &slots[-(korb_sword_t)argc];
                 const bool framed = KORB_FLINK_FRAMED(flink);
-                const korb_value saved = framed ? korb_cframe_enter(c, cbase, m) : 0;
+                const korb_flink_t saved = framed ? korb_cframe_enter(c, cbase, m) : 0;
                 RESULT r = m->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc));
                 if (framed) korb_cframe_leave(c, saved);
                 if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), korb_flink_line(flink), mid, m);
@@ -1175,9 +1178,11 @@ korb_call_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct 
                 def_class = KORB_NIL;
                 m = korb_mcache_find(vm, klass, mid, &def_class);
                 korb_ic_fill(vm, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, UINT32_MAX);   /* a miss is cached too */
-                if (UNLIKELY(m != NULL && m->kind == KORB_METHOD_ISEQ && m->blk_unused) && (block != NULL || captured_self != NULL))
+                if (UNLIKELY(m != NULL && m->kind == KORB_METHOD_ISEQ && m->blk_unused) && (block != NULL || captured_self != NULL)) {
                     korb_unused_block_warn(c, slots, m, mid, line, argc, (block == NULL || def_env == KORB_BLK_FWD) ? KORB_UB_BLOCKARG : 0u,
-                                           korb_blk_passed(block, def_env, captured_self));
+                                           korb_blk_passed(block, def_env, captured_self), &def_class);
+                    self = slots[-(korb_sword_t)argc - 1];   /* the warning may GC */
+                }
             }
             if (m != NULL && (m->kind == KORB_METHOD_ISEQ || (m->kind == KORB_METHOD_CFUNC && m->uses_block))) {
                 RESULT r = m->kind != KORB_METHOD_ISEQ
@@ -1274,9 +1279,11 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                 return RESULT_OK(slots[-(korb_sword_t)argc]);
             }
             if (um->kind == KORB_METHOD_ISEQ) {
-                if (UNLIKELY(block != NULL || captured_self != NULL) && um->blk_unused)
+                if (UNLIKELY(block != NULL || captured_self != NULL) && um->blk_unused) {
                     korb_unused_block_warn(c, slots, um, mid, line, argc, (block == NULL || def_env == KORB_BLK_FWD) ? KORB_UB_BLOCKARG : 0u,
-                                           korb_blk_passed(block, def_env, captured_self));
+                                           korb_blk_passed(block, def_env, captured_self), &def_class);
+                    self = slots[-(korb_sword_t)argc - 1];   /* the warning may GC */
+                }
                 if (LIKELY(um->is_simple))
                     return korb_invoke_simple(c, slots, um, argc, line, mid, self, def_class);
                 if (um->simple_blk && argc == (uint32_t)um->params_cnt && LIKELY(!vm->refinements_active)) {
@@ -1447,9 +1454,11 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
             return nmr;
         }
         korb_cc_fill(cc, korb_ic_serial(c, mid), m, argc);
-        if (UNLIKELY(m->kind == KORB_METHOD_ISEQ && m->blk_unused) && (block != NULL || captured_self != NULL))
+        if (UNLIKELY(m->kind == KORB_METHOD_ISEQ && m->blk_unused) && (block != NULL || captured_self != NULL)) {
             korb_unused_block_warn(c, slots, m, mid, line, argc, (block == NULL || def_env == KORB_BLK_FWD) ? KORB_UB_BLOCKARG : 0u,
-                                   korb_blk_passed(block, def_env, captured_self));
+                                   korb_blk_passed(block, def_env, captured_self), NULL);
+            self = slots[-(korb_sword_t)argc - 1];   /* the warning may GC */
+        }
     }
 
     korb_value *const base = slots - argc;     /* staged args = parameter window */
@@ -1460,7 +1469,7 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                                     "wrong number of arguments (given %u, expected %d)",
                                     argc, m->params_cnt);
         }
-        const korb_value bsaved = korb_cframe_enter(c, base, m);   /* the frame `puts` shows as */
+        const korb_flink_t bsaved = korb_cframe_enter(c, base, m);   /* the frame `puts` shows as */
         RESULT r = m->bfn(c, slots, KORB_SLICE_MAKE(base, argc));
         korb_cframe_leave(c, bsaved);
         if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), line, m->mid, m);
@@ -1790,7 +1799,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
             if (gm->kind == KORB_METHOD_BUILTIN) {                            /* global C builtin (Integer/Float/p/...) */
                 if (UNLIKELY(gm->params_cnt >= 0 && (uint32_t)gm->params_cnt != argc))
                     return korb_raise_arity(c, slots, gm, mid, line, "wrong number of arguments (given %u, expected %d)", argc, gm->params_cnt);
-                const korb_value bsaved = korb_cframe_enter(c, base, gm);
+                const korb_flink_t bsaved = korb_cframe_enter(c, base, gm);
                 RESULT r = gm->bfn(c, slots, KORB_SLICE_MAKE(base, argc));
                 korb_cframe_leave(c, bsaved);
                 if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), line, mid, gm);
@@ -3040,13 +3049,13 @@ korb_dispatch_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t 
                      NODE *block, korb_value *def_env, korb_value *captured_self, bool framed)
 {
     korb_value *const recv_slot = &slots[-(korb_sword_t)argc - 1];
-    const korb_value self = *recv_slot;
+    korb_value self = *recv_slot;
     switch (m->kind) {
       case KORB_METHOD_BUILTIN: {   /* global C function reached via send / method_missing / Kernel.x */
         if (UNLIKELY(m->params_cnt >= 0 && (uint32_t)m->params_cnt != argc))
             return korb_raise_arity(c, slots, m, mid, line, "wrong number of arguments (given %u, expected %d)", argc, m->params_cnt);
         korb_value *const bbase = &slots[-(korb_sword_t)argc];
-        const korb_value bsaved = framed ? korb_cframe_enter(c, bbase, m) : 0;
+        const korb_flink_t bsaved = framed ? korb_cframe_enter(c, bbase, m) : 0;
         const korb_value *const cb_saved = c->bi_caller_base;
         const uint32_t cl_saved = c->bi_caller_line;
         c->bi_caller_base = NULL; c->bi_caller_line = 0;   /* this path has the link cell; don't inherit a `super`'s frame */
@@ -3079,7 +3088,7 @@ korb_dispatch_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t 
          * "Kernel#respond_to?") — what a block it runs, or a Ruby method it calls
          * back into, links to.  See korb_cframe_enter. */
         korb_value *const cbase = &slots[-(korb_sword_t)argc];
-        const korb_value saved = framed ? korb_cframe_enter(c, cbase, m) : 0;
+        const korb_flink_t saved = framed ? korb_cframe_enter(c, cbase, m) : 0;
         RESULT r = m->uses_block ? m->rbfn(c, slots, recv, args, block, def_env, captured_self)
                                  : m->rfn(c, slots, recv, args);
         if (framed) korb_cframe_leave(c, saved);
@@ -3124,7 +3133,7 @@ korb_dispatch_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t 
          * mark the arg window so the block frame links to it (as for a
          * block-taking builtin above) */
         korb_value *const dmbase = &slots[-(korb_sword_t)argc];
-        const korb_value dm_link_saved = framed ? korb_cframe_enter(c, dmbase, m) : 0;
+        const korb_flink_t dm_link_saved = framed ? korb_cframe_enter(c, dmbase, m) : 0;
         /* the body runs under the refinements of where the block was written
          * (minitest's `it` blocks under a `using` file), not the caller's */
         const bool dm_refine = UNLIKELY(c->vm->refinements_active) && p->refine_set != KORB_NIL &&
@@ -3167,9 +3176,11 @@ korb_dispatch_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t 
         if (UNLIKELY(c->blk_site != 0)) {              /* korb_send_blk_x's call (a class receiver, a send): once, for this callee */
             const uint8_t bs = c->blk_site;
             c->blk_site = 0;
-            if (m->blk_unused)
+            if (m->blk_unused) {
                 korb_unused_block_warn(c, slots, m, mid, line, argc, (bs == 2 || block == NULL || def_env == KORB_BLK_FWD) ? KORB_UB_BLOCKARG : 0u,
-                                       bs == 1 && korb_blk_passed(block, def_env, captured_self));
+                                       bs == 1 && korb_blk_passed(block, def_env, captured_self), &def_class);
+                self = *recv_slot;                     /* the warning may GC */
+            }
         }
         if (LIKELY(m->is_simple)) {
             /* korb_invoke_simple cannot install the callee's refinement set, so
@@ -3201,7 +3212,7 @@ static inline bool korb_blk_passed(const NODE *block, const korb_value *def_env,
  * shared call caches give it.  Only the lookup paths reach here, not a filled inline cache. */
 __attribute__((noinline, cold)) void
 korb_unused_block_warn(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid, uint32_t line,
-                       uint32_t argc, uint32_t shape, bool passed)
+                       uint32_t argc, uint32_t shape, bool passed, korb_value *keep)
 {
     struct korb_vm *const vm = c->vm;
     if (m->core || m->hidden) return;
@@ -3220,10 +3231,13 @@ korb_unused_block_warn(CTX *c, korb_value *slots, const struct korb_method *m, u
     uint32_t dfs = 0, dln = 0, cfs = 0, cln = 0;
     const char *const label = korb_bt_label(c, mid, m);
     const char *const cfile = korb_caller_pos(c, &slots[-(korb_sword_t)argc - 3], &cfs, &cln) ? korb_sym_name(vm, cfs) : korb_bt_cur_file(vm);
+    korb_value *const ws = keep ? slots + 1 : slots;   /* keep: the caller's value parked across the warning (it runs Ruby) */
+    if (keep) slots[0] = *keep;
     if (korb_srcloc_find(vm, m->body, &dfs, &dln))
-        korb_warn_at(c, slots, cfile, line ? line : cln, "the block passed to '%s' defined at %s:%u may be ignored", label, korb_sym_name(vm, dfs), dln);
+        korb_warn_at(c, ws, cfile, line ? line : cln, "the block passed to '%s' defined at %s:%u may be ignored", label, korb_sym_name(vm, dfs), dln);
     else
-        korb_warn_at(c, slots, cfile, line ? line : cln, "the block may be ignored because '%s' does not use a block", label);
+        korb_warn_at(c, ws, cfile, line ? line : cln, "the block may be ignored because '%s' does not use a block", label);
+    if (keep) *keep = slots[0];
 }
 
 void korb_ub_mid_used_note(struct korb_vm *const vm, const uint32_t mid) {
@@ -4086,7 +4100,7 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
             return korb_raise_arity(c, slots, m, mid, line,
                                     "wrong number of arguments (given %u, expected %d)", argc, m->params_cnt);
         korb_value *const bbase = &slots[-(korb_sword_t)argc];
-        const korb_value bsaved = korb_cframe_enter(c, bbase, m);
+        const korb_flink_t bsaved = korb_cframe_enter(c, bbase, m);
         /* This dispatch reserves no header cells, so the callee cannot be handed
          * a link in its window; the frame the `super` is in travels in CTX. */
         const korb_value *const cb_saved = c->bi_caller_base;

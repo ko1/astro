@@ -3236,10 +3236,10 @@ EVAL_node_send_inl_##K(CTX *c, NODE *n, korb_value *slots, uint32_t mid, uint64_
 #define KORB_SDI_DIRECT(ARGC) { \
         if (UNLIKELY(!ich)) return korb_send_site(c, slots, mid, self_off, argv_cnt, ic, &n->u.node_send.ic);   /* m is the cache's */ \
         const struct korb_method *const m = ic->m; \
-        const korb_value link = slots[-(korb_sword_t)argv_cnt - 2]; \
+        const korb_flink_t link = slots[-(korb_sword_t)argv_cnt - 2]; \
         const bool framed = KORB_FLINK_FRAMED(link); \
         korb_value *const cbase = &slots[-(korb_sword_t)(ARGC)]; \
-        const korb_value saved = framed ? korb_cframe_enter(c, cbase, m) : 0; \
+        const korb_flink_t saved = framed ? korb_cframe_enter(c, cbase, m) : 0; \
         const RESULT rr = m->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, (ARGC))); \
         if (framed) korb_cframe_leave(c, saved); \
         if (LIKELY(rr.state == KORB_NORMAL)) return rr; \
@@ -3944,12 +3944,12 @@ NODE_DEF
 node_undef(CTX *c, NODE *n, korb_value *slots, const char *mids, uint32_t cnt, int32_t self_off, int32_t dc_off, uint32_t cref_name@sym, uint64_t flink)
 {
     (void)n;
-    const korb_value cls = UNWRAP(korb_undef_cref(c, slots, slots[self_off], slots[dc_off], cref_name));
+    slots[0] = UNWRAP(korb_undef_cref(c, slots, slots[self_off], slots[dc_off], cref_name));   /* parked: each undef may GC */
     const uint32_t *const ids = (const uint32_t *)(const void *)mids;
     /* `undef` is undef_method: it leaves a tombstone, so an INHERITED method is
      * hidden too (and `super` past it finds nothing).  The staged link names this
      * line for the performance warning (`undef -` on Integer). */
-    for (uint32_t j = 0; j < cnt; j++) { korb_flink_stage(c, flink, slots); CHECK(korb_undef_one(c, slots, cls, ids[j])); }
+    for (uint32_t j = 0; j < cnt; j++) { korb_flink_stage(c, flink, slots); CHECK(korb_undef_one(c, slots + 1, slots[0], ids[j])); }
     c->carry_base = NULL;
     c->vm->method_serial++;                             /* method table changed → flush caches */
     return RESULT_OK(KORB_NIL);

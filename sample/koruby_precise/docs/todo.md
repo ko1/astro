@@ -5,13 +5,6 @@
 
 
 
-## 未: ruby-bench の lobsters が SEGV（10/17 の run 92 から、手元でも再現）(2026-10-20)
-`bundle check` の後、`class_eval(&pr)` のブロックの中の refine 付き呼び出しで korb_refined_find が `c->refinements` を読んで落ちる。
-その値は 0x100000000（古い番地ではなく、配列でも nil でもない値）。refine_saved は全部 nil。新しく作る KorbProc は確保時に 0 で埋まるので
-未初期化の欄ではない。c->refinements に代入する経路（Proc の refine_set、メソッドの refine_set、set.c の using の組み立て）のどれかが
-korb_value でないものを入れている。再現: trials/2026-09-29-rubybench/ruby-bench/benchmarks/lobsters で
-`GEM_HOME=GEM_PATH=/tmp/kz/rb_gems BUNDLE_GEMFILE=Gemfile WARMUP_ITRS=1 MIN_BENCH_ITRS=1 koruby --plain benchmark.rb`。
-
 ## 未: chilled 文字列の警告に位置が無い (2026-10-20)
 `"foo" << "bar"` の deprecated 警告が `warning: literal string ...` だけで、CRuby の `fs.rb:1: ` が付かない
 （korb_unchill → korb_warn_deprecated → korb_warn_ignore_verbose は位置を持たない。C の呼び出し元から今の行を引く口が無い）。
@@ -415,6 +408,8 @@ CRuby の `$_` は `$~` と同じくメソッドのフレームごと。koruby �
 - 2 件目: korb_fire_method_added の definee が性能警告（ユーザの Warning.warn を呼びうる）をまたいでいた（2026-10-17 修正、STRESS で SEGV）。
 - 3 件目: korb_io_rs_check の区切り `sep` が korb_io_read_enc（読み出し変換器の用意で send・割り当て）をまたいでいた（2026-10-19 修正、STRESS+PURGE で SEGV）。
   3 件とも「引数の値 → may-GC 呼び出し → 引数を使う」で、gate 化の費用（全体 20 分超）を測る価値は上がっている。
+- 2026-10-21: 種を「関数自身が slot に置いた引数」に絞った parked_param_after_gc.ql を gate に入れた（30 秒、codeql/README §8）。
+  slot に置かない引数（上の 3 件の形）はまだ見えない。
 
 ## 未: `for x in obj` が obj.each を先に回し切ってから本体を回す (2026-10-15)
 - node_for は each を to_enum.to_a で配列にしてから回す。CRuby は each にブロックを渡すので、

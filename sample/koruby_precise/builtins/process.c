@@ -570,7 +570,7 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
             if (i >= h->len) break;
             slots[0] = korb_hash_pairs(h)[2 * i];         /* key   (parked) */
             slots[1] = korb_hash_pairs(h)[2 * i + 1];     /* value (parked) */
-            const korb_value k = slots[0];
+            korb_value k = slots[0];
             korb_value v = slots[1];
             if (SYMBOL_P(k) && UNLIKELY(strlen(korb_sym_name(c->vm, SYM2ID(k))) != c->vm->sym_lens[SYM2ID(k)])) {
                 char nm[256]; uint32_t o = 0;                   /* a NUL in the name shows as \0 */
@@ -690,8 +690,8 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
                 slots[2] = v;
                 const RESULT ir = korb_send(c, slots + 3, korb_intern_lit(c->vm, "to_io", 5), 0, 0);
                 if (ir.state == KORB_NORMAL) slots[1] = ir.value;
-                v = slots[1];
             }
+            v = slots[1]; k = slots[0];                   /* the checks and the send above may have moved both */
             {   /* an "r+" popen is one fd for two directions: CRuby refuses it on either side */
                 const KorbIORep *const kr = KORB_OBJECT_P(k) && !KORB_STRING_P(k) && !KORB_ARRAY_P(k) ? korb_io_rep(c, k) : NULL;
                 const KorbIORep *const vr = KORB_OBJECT_P(v) && !KORB_STRING_P(v) && !KORB_ARRAY_P(v) ? korb_io_rep(c, v) : NULL;

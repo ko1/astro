@@ -2043,7 +2043,7 @@ main(int argc, char *argv[])
                 if (KORB_CLASS_P(wm)) {
                     static const char *const cats[] = { "deprecated", "experimental", NULL };   /* -w does NOT enable :performance (CRuby) */
                     for (uint32_t ci = 0; cats[ci]; ci++) {
-                        pcur[0] = wm;
+                        pcur[0] = korb_const_get(c->vm, korb_intern(c->vm, "Warning", 7));   /* each send may move it */
                         pcur[1] = ID2SYM(korb_intern(c->vm, cats[ci], (uint32_t)strlen(cats[ci])));
                         pcur[2] = KORB_TRUE;
                         (void)korb_send(c, pcur + 3, korb_intern(c->vm, "[]=", 3), 0, 2);
@@ -2052,8 +2052,8 @@ main(int argc, char *argv[])
             }
         }
         if (OPTION.wcat_cnt != 0) {             /* -W:performance / -W:no-deprecated ... (an unknown name warns, as in CRuby) */
-            const korb_value wm = korb_const_get(c->vm, korb_intern(c->vm, "Warning", 7));
-            for (uint32_t wi = 0; KORB_CLASS_P(wm) && wi < OPTION.wcat_cnt; wi++) {
+            korb_value wm = korb_const_get(c->vm, korb_intern(c->vm, "Warning", 7));
+            for (uint32_t wi = 0; KORB_CLASS_P(wm) && wi < OPTION.wcat_cnt; wi++, wm = korb_const_get(c->vm, korb_intern(c->vm, "Warning", 7))) {   /* each send may move it */
                 const char *nm = OPTION.wcat[wi];
                 const bool on = strncmp(nm, "no-", 3) != 0;
                 if (!on) nm += 3;
