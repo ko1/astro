@@ -91,7 +91,7 @@ module ObjectSpace
            when Module then "MODULE"
            else DUMP_TYPES.find { |k, _| obj.is_a?(k) }&.last || "OBJECT"
            end
-    f = { "address" => format("0x%x", obj.__id__), "type" => type }
+    f = { "address" => format("0x%x", obj.__id__), "type" => type, "slot_size" => __objspace_slot_size(obj) }
     f["class"] = format("0x%x", obj.class.__id__) unless obj.is_a?(Module)
     case obj
     when String

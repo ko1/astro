@@ -67,18 +67,16 @@ korb_bi_yaml_parse(CTX *c, korb_value *slots, korb_slice args)
             const size_t line = parser.context_mark.line + 1, col = parser.context_mark.column + 1;
             const size_t off = parser.problem_offset;
             yaml_parser_delete(&parser); free(src);
-            korb_value e[6];
-            e[0] = ID2SYM(korb_intern_lit(c->vm, "error", 5));
-            e[1] = KORB_NIL; e[2] = KORB_NIL;
-            e[3] = LONG2FIX((korb_sword_t)line);
-            e[4] = LONG2FIX((korb_sword_t)col);
-            e[5] = LONG2FIX((korb_sword_t)off);
             /* appended after the events parsed so far: libyaml streams, so a handler that
              * stops at the first document never reaches a later syntax error */
-            slots[1] = has_p ? UNWRAP(korb_str_new(c, slots + 1, pbuf, (uint32_t)strlen(pbuf))) : KORB_NIL;
-            slots[2] = has_c ? UNWRAP(korb_str_new(c, slots + 2, cbuf, (uint32_t)strlen(cbuf))) : KORB_NIL;
-            e[1] = slots[1]; e[2] = slots[2];
-            CHECK(korb_yaml_ev(c, slots + 3, out, e, 6));   /* [..., [:error, problem, context, line, col, offset]] */
+            slots[1] = ID2SYM(korb_intern_lit(c->vm, "error", 5));
+            slots[2] = has_p ? UNWRAP(korb_str_new(c, slots + 2, pbuf, (uint32_t)strlen(pbuf))) : KORB_NIL;
+            slots[3] = has_c ? UNWRAP(korb_str_new(c, slots + 3, cbuf, (uint32_t)strlen(cbuf))) : KORB_NIL;
+            slots[4] = LONG2FIX((korb_sword_t)line);
+            slots[5] = LONG2FIX((korb_sword_t)col);
+            slots[6] = LONG2FIX((korb_sword_t)off);
+            /* the event's values stay in slots: korb_yaml_ev allocates before it reads them */
+            CHECK(korb_yaml_ev(c, slots + 7, out, &slots[1], 6));   /* [..., [:error, problem, context, line, col, offset]] */
             return RESULT_OK(slots[0]);
         }
         /* alloc を跨いで C ローカルに korb_value を持たない: イベント配列を先に作り、

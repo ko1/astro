@@ -811,7 +811,13 @@ module ObjectSpace
     objs.each { |o| blk.call(o) }
     objs.size
   end
-  def self.count_objects(*); {}; end
+  # koruby keeps no per-type counts: the given Hash's keys are zeroed (as CRuby clears it) and nothing is added
+  def self.count_objects(h = nil)
+    raise TypeError, "non-hash given" unless h.nil? || h.is_a?(Hash)
+    h ||= {}
+    h.each_key { |k| h[k] = 0 }
+    h
+  end
   def self.garbage_collect(*); nil; end
 
   # Deprecated in Ruby 4.0 and warned about on every call.  The immediate ids
@@ -2656,6 +2662,18 @@ class RubyVM   # a Class in CRuby (`RubyVM.new` is undefined)
   class << self
     undef_method :new
   end
+  # CRuby's VM counters.  koruby has no constant caches or shapes to count: the keys are CRuby's, every value 0.
+  STAT_KEYS__ = %i[constant_cache_invalidations constant_cache_misses global_cvar_state next_shape_id shape_cache_size].freeze
+  def self.stat(arg = nil)
+    case arg
+    when nil then STAT_KEYS__.to_h { [_1, 0] }
+    when Hash then STAT_KEYS__.each { arg[_1] = 0 }; arg
+    when Symbol
+      raise ArgumentError, "unknown key: #{arg}" unless STAT_KEYS__.include?(arg)
+      0
+    else raise TypeError, "non-hash or symbol given"
+    end
+  end
   # eval keeps its source while set (Thread::Backtrace::Location#source_range reads it)
   def self.keep_script_lines = __keep_script_lines
   def self.keep_script_lines=(v)
@@ -2717,7 +2735,10 @@ class RubyVM   # a Class in CRuby (`RubyVM.new` is undefined)
         src = "# frozen_string_literal: #{opts[:frozen_string_literal] ? true : false}\n#{src}"
         line -= 1
       end
-      new_iseq__(src, file, path || file, line)
+      i = new_iseq__(src, file, path || file, line)
+      dbg = opts.fetch(:debug_frozen_string_literal) { (@compile_option__ || COMPILE_OPTION_DEFAULT__)[:debug_frozen_string_literal] }
+      i.instance_variable_set(:@debug_fsl, true) if dbg
+      i
     end
     def self.new(...) = compile(...)
     # CRuby's compiler knobs.  koruby has no bytecode compiler, so they are only remembered (tests save and restore them).
@@ -2753,7 +2774,15 @@ class RubyVM   # a Class in CRuby (`RubyVM.new` is undefined)
     end
     private_class_method :__check_syntax, :__fresh_binding, :new_iseq__
 
-    def eval = TOPLEVEL_BINDING.eval(@src, @path, @line)
+    def eval
+      return TOPLEVEL_BINDING.eval(@src, @path, @line) unless @debug_fsl
+      old = __parse_debug_fsl(true)                 # the literals remember where they were made
+      begin
+        TOPLEVEL_BINDING.eval(@src, @path, @line)
+      ensure
+        __parse_debug_fsl(old)
+      end
+    end
     def path = @file
     def absolute_path = @path
     def label = "<compiled>"

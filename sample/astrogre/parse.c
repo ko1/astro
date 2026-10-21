@@ -1804,7 +1804,7 @@ static ire_node_t *parse_concat(re_parser_t *q) {
         int c = re_peek(q);
         if (c < 0 || c == '|' || c == ')') break;
         ire_node_t *atom = parse_atom(q);
-        if (q->error || !atom) return cat;
+        if (q->error || !atom) { ire_free(atom); return cat; }   /* an atom built before the error is no one's */
         /* Loop to allow stacked quantifiers — e.g. `\d{2,4}+` parses
          * as `(\d{2,4})+` (nested rep), not possessive. */
         for (;;) {

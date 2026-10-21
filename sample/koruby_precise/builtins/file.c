@@ -219,6 +219,39 @@ static RESULT korb_file_realpath(CTX *c, korb_value *slots, korb_ref self, korb_
             korb_path_clean(cleaned);
             ok = realpath(cleaned, real) != NULL;
         }
+        /* glibc's realpath(3) fails with ENOENT on a path that exists (/dev/fd/N of a pipe): resolve the last
+         * component by hand, and a link whose target is not a path ("pipe:[…]") stands for itself (CRuby). */
+        struct stat est;
+        if (!ok && e1 == ENOENT && stat(joined, &est) == 0) {
+            char cur[4096];
+            snprintf(cur, sizeof cur, "%s", joined);
+            for (int i = 0; i < 32 && !ok; i++) {
+                char head[4096];
+                snprintf(head, sizeof head, "%s", cur);
+                char *const slash = strrchr(head, '/');
+                if (slash == NULL) break;
+                const char *const tail = cur + (slash - head) + 1;
+                if (slash == head) head[1] = '\0'; else *slash = '\0';
+                char dreal[4096];
+                if (!realpath(head, dreal)) break;
+                char full[4096];
+                snprintf(full, sizeof full, "%s%s%s", dreal, strcmp(dreal, "/") ? "/" : "", tail);
+                struct stat lst;
+                if (lstat(full, &lst) != 0) break;
+                if (S_ISLNK(lst.st_mode)) {
+                    char lnk[4096];
+                    const ssize_t n = readlink(full, lnk, sizeof lnk - 1);
+                    if (n < 0) break;
+                    lnk[n] = '\0';
+                    char next[4096];
+                    if (lnk[0] == '/') snprintf(next, sizeof next, "%s", lnk);
+                    else snprintf(next, sizeof next, "%s/%s", dreal, lnk);
+                    if (lstat(next, &lst) == 0) { snprintf(cur, sizeof cur, "%s", next); continue; }
+                }
+                snprintf(real, sizeof real, "%s", full);
+                ok = true;
+            }
+        }
         /* realdirpath: only the directory part has to exist.  The last component
          * is still followed if it is a symlink, so a dangling link resolves to
          * its (absent) target — and a link whose *directory* is absent still

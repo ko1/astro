@@ -9576,6 +9576,15 @@ static enum korb_class korb_builtin_base_class(struct korb_vm *vm, korb_value cl
     if (vm->boot_done) k->bi_base = (uint8_t)(r + 1);   /* builtin classes are still being registered during boot */
     return r;
 }
+/* __parse_debug_fsl(flag) → the previous value: parses while it is set remember where literals were made */
+static RESULT
+korb_bi_parse_debug_fsl(CTX *c, korb_value *slots, korb_slice args)
+{
+    (void)slots;
+    const bool old = c->vm->parse_debug_fsl;
+    c->vm->parse_debug_fsl = KORB_TRUTHY(KORB_SLICE_GET(args, 0));
+    return RESULT_OK(old ? KORB_TRUE : KORB_FALSE);
+}
 /* __builtin_base(cls) → the core class cls's instances are laid out as (String for String.clone), or nil */
 static RESULT
 korb_bi_builtin_base(CTX *c, korb_value *slots, korb_slice args)
@@ -13599,7 +13608,7 @@ korb_unchill(CTX *c, korb_value *slots, korb_value v)
         return RESULT_OK(KORB_NIL);
     }
     korb_value made = KORB_NIL;                          /* --debug-frozen-string-literal: where the literal was made */
-    if (UNLIKELY(OPTION.debug_fsl) && (fl & KORB_FL_HAS_IVARS)) {
+    if (fl & KORB_FL_HAS_IVARS) {                      /* the ivar is the mark: set only by a debug parse */
         const korb_value di = korb_ivar_get(c, v, ID2SYM(korb_intern_lit(c->vm, "__debug_created_info", 20)));
         if (KORB_ARRAY_P(di) && VAL2ARY(di)->len == 2 && korb_ary_ptr(VAL2ARY(di))[0] == v) made = korb_ary_ptr(VAL2ARY(di))[1];
     }
@@ -13701,7 +13710,7 @@ korb_raise_frozen_at(CTX *c, korb_value *slots, korb_value v, uint32_t line)
     if (ims) { korb_fprint_inspect_s(c, slots + 1, ims, slots[0]); fclose(ims); }
     c->in_frozen_msg = false;
     korb_value made = KORB_NIL;                         /* --debug-frozen-string-literal's "created at" */
-    if (UNLIKELY(OPTION.debug_fsl) && KORB_STRING_P(slots[0]) && (((AroObjectHeader *)(uintptr_t)slots[0])->flags & KORB_FL_HAS_IVARS))
+    if (KORB_STRING_P(slots[0]) && (((AroObjectHeader *)(uintptr_t)slots[0])->flags & KORB_FL_HAS_IVARS))
         made = korb_ivar_get(c, slots[0], ID2SYM(korb_intern_lit(c->vm, "__debug_created_info", 20)));
     made = KORB_ARRAY_P(made) && VAL2ARY(made)->len == 2 && korb_ary_ptr(VAL2ARY(made))[0] == slots[0]
          ? korb_ary_ptr(VAL2ARY(made))[1] : KORB_NIL;   /* the literal itself, not a copy that carried the ivar */
@@ -18986,7 +18995,7 @@ static RESULT
 korb_srcloc_pair(CTX *c, korb_value *slots, uint32_t fsym, uint32_t line)
 {
     const char *fname = korb_sym_name(c->vm, fsym);
-    slots[0] = UNWRAP(korb_str_new(c, slots, fname, (uint32_t)strlen(fname)));
+    slots[0] = korb_fstr_get(c, slots, fname, (uint32_t)strlen(fname), KORB_ENC_UTF8);   /* frozen and shared (CRuby's iseq path) */
     /* the table holds the line as uint32_t, but eval(str, file, -100) stores a
      * negative one: widen through int32_t so it comes back negative, not 4.29e9 */
     slots[1] = LONG2FIX((korb_sword_t)(int32_t)line);
@@ -22734,6 +22743,16 @@ korb_bi_objspace_memsize(CTX *c, korb_value *slots, korb_slice args)
     return RESULT_OK(LONG2FIX((korb_sword_t)e.bytes));
 }
 
+/* __objspace_slot_size(obj) — the object's own GC cell (ObjectSpace.dump's "slot_size"), nil for an immediate */
+static RESULT
+korb_bi_objspace_slot_size(CTX *c, korb_value *slots, korb_slice args)
+{
+    (void)c; (void)slots;
+    const korb_value obj = KORB_SLICE_GET(args, 0);
+    if (!AROH_IS_GC_OBJECT(obj)) return RESULT_OK(KORB_NIL);
+    return RESULT_OK(LONG2FIX((korb_sword_t)((const AroObjectHeader *)(uintptr_t)obj)->gc_size));
+}
+
 /* __clock_gettime(id) — seconds as Float from the clock the id names (backs
  * Process.clock_gettime).  0 = REALTIME, 2 = PROCESS_CPUTIME, 3 = THREAD_CPUTIME,
  * anything else = MONOTONIC (the prelude's own numbering). */
@@ -23890,6 +23909,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__wmap_op", korb_bi_wmap_op, -1);          /* ObjectSpace::WeakMap */   /* lib/io/console.rb IO::ConsoleMode */
     korb_builtin_define(c, "__marshal_mark_plain", korb_bi_marshal_mark_plain, 1);
     korb_builtin_define(c, "__builtin_base", korb_bi_builtin_base, 1);   /* prelude/marshal.rb: cloned core classes */
+    korb_builtin_define(c, "__parse_debug_fsl", korb_bi_parse_debug_fsl, 1);   /* prelude/system.rb: ISeq#eval */
     korb_builtin_define(c, "__clock_gettime", korb_bi_clock_gettime, -1);
     korb_builtin_define(c, "__gc_stat_raw", korb_bi_gc_stat_raw, 0);
     korb_builtin_define(c, "__gc_start", korb_bi_gc_start, 0);
@@ -23898,6 +23918,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__json_generate", korb_bi_json_generate, 9);   /* lib/json/ext/generator.rb fast path */
     korb_builtin_define(c, "__heap_objects__", korb_bi_heap_objects, -1);
     korb_builtin_define(c, "__objspace_reachable", korb_bi_objspace_reachable, 1);   /* lib/objspace.rb */
+    korb_builtin_define(c, "__objspace_slot_size", korb_bi_objspace_slot_size, 1);   /* lib/objspace.rb */
     korb_builtin_define(c, "__objspace_memsize", korb_bi_objspace_memsize, 1);       /* lib/objspace.rb */
     korb_builtin_define(c, "__undef_new", korb_bi_undef_new, 1);
     korb_builtin_define(c, "__byte_find", korb_bi_byte_find, 3);   /* prelude/stringio.rb #gets */

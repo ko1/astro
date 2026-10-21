@@ -3200,7 +3200,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         uint32_t slen;
         const char *const sbytes = kp_strdup_pm(&sn->unescaped, &slen);
         const uint8_t senc = kp_forced_enc(sn->base.flags, tc->src_enc);
-        if (senc == KORB_ENC_UTF8 && UNLIKELY(OPTION.debug_fsl)) return ALLOC_node_str_frozen_dbg(sbytes, slen, tc->fname, line);
+        if (senc == KORB_ENC_UTF8 && UNLIKELY(OPTION.debug_fsl || tc->c->vm->parse_debug_fsl)) return ALLOC_node_str_frozen_dbg(sbytes, slen, tc->fname, line);
         return (senc != KORB_ENC_UTF8) ? ALLOC_node_str_enc(sbytes, slen, senc, 2u)
                                        : ALLOC_node_str_freeze_lit(sbytes, slen, line);
     }
@@ -5517,9 +5517,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
          * chilled (Ruby 3.4+); an explicit `false` opts out. */
         const uint32_t mode = (sn->base.flags & PM_STRING_FLAGS_FROZEN) ? 2u : (tc->fsl_false ? 0u : 1u);
         if (lenc != KORB_ENC_UTF8) return ALLOC_node_str_enc(bytes, len, lenc, mode);
-        if (mode == 2 && UNLIKELY(OPTION.debug_fsl)) return ALLOC_node_str_frozen_dbg(bytes, len, tc->fname, kp_line(tc, node));
+        if (mode == 2 && UNLIKELY(OPTION.debug_fsl || tc->c->vm->parse_debug_fsl)) return ALLOC_node_str_frozen_dbg(bytes, len, tc->fname, kp_line(tc, node));
         if (mode == 2) return ALLOC_node_str_frozen(bytes, len);
-        if (mode == 1 && UNLIKELY(OPTION.debug_fsl)) return ALLOC_node_str_chilled_dbg(bytes, len, tc->fname, kp_line(tc, node));
+        if (mode == 1 && UNLIKELY(OPTION.debug_fsl || tc->c->vm->parse_debug_fsl)) return ALLOC_node_str_chilled_dbg(bytes, len, tc->fname, kp_line(tc, node));
         if (mode == 1) return ALLOC_node_str_chilled(bytes, len);
         return ALLOC_node_str(bytes, len);
       }

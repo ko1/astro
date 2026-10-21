@@ -172,6 +172,10 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   残りは本当に伸びるもの: eval を 10 万回まわすと 19 → 100 MB（eval したコードのノードが残る。test_eval の
   test_syntax_error_no_memory_leak、test_method の test_kwarg_eval_memory_leak）、test_string の start_with の timeout
   （捕獲グループ数の上限で子が落ちる）、test_module の refine + using（下の項目）。
+  10/21: test_syntax_error_no_memory_leak の `eval("/[/=~s")` は 1 回 540 B 伸びていた。うち astrogre の parse が
+  エラーの手前で作った節を捨てていた分（parse_concat、`[[:alpha:]` で 1 回 8 KB）は直した。残り約 200 B は prism を通った後に
+  koruby の正規表現の検査で SyntaxError になる経路で、それまでに作ったノード（不死の設計、node.c）と vm->srcrecs の 1 件が残る。
+  ノードを解放するなら、ノードの番地を鍵にする表（srcloc など）から同時に消す必要がある。
 - Kernel#inspect の結果のエンコーディング: 非 ASCII の ivar 名が UTF-8 以外だけのとき、CRuby はその名前のエンコーディング（EUC-JP 等）で返すが
   koruby は UTF-8（名前は UTF-8 に変換して書く）。
 - test_call の test_call_rb_call_bmethod_large_array_splat_fail がテストの順序で落ちる（`--seed=26325` で再現、単独では通る）:

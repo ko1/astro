@@ -44,6 +44,7 @@ typedef struct KorbIORep {
     char    *wbuf; uint32_t wlen, wcapa;         /* write-behind: wlen bytes pending */
     struct korb_io_rconv *rconv;     /* ext→int on read: rbuf then holds converted text (CRuby's cbuf); NULL = none */
     uint8_t  popen_duplex;           /* an "r+" IO.popen over a socketpair: the child closing with input unread is EOF, not ECONNRESET */
+    uint8_t  wr_shut;                /* popen_duplex: #close_write was called on this IO */
     uint8_t  has_timeout;            /* IO#timeout is set: a park waits at most timeout_s, then IO::TimeoutError */
     uint8_t  timed_out;              /* the last park gave up: a read puts back what it had (CRuby keeps it buffered) */
     uint8_t  keep_fd;                /* autoclose = false: an IO collected unclosed leaves the descriptor open */
@@ -1883,6 +1884,18 @@ static RESULT korb_m_io_each_line(CTX *c, korb_value *slots, korb_ref self, korb
  * and the descriptor is closed once neither direction is left (which is what a
  * pipe end or a one-way File does on the first call). */
 static RESULT korb_m_io_close(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
+/* Another open IO on the same duplex-popen socket still writes (a #dup): CRuby's two pipes keep the child's
+ * input open until every writer closes, so shutting the shared socket down now would cut that one off. */
+static bool korb_io_duplex_other_writer(const struct korb_vm *const vm, const KorbIORep *const rep) {
+    struct stat a, b;
+    if (fstat(rep->fd, &a) != 0) return false;
+    for (uint32_t i = 0; i < vm->io_cnt; i++) {
+        const KorbIORep *const r = vm->io_reps[i];
+        if (r == NULL || r == rep || !korb_io_open_p(r) || !r->popen_duplex || r->wr_shut) continue;
+        if (fstat(r->fd, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino) return true;
+    }
+    return false;
+}
 static RESULT korb_io_close_half(CTX *c, korb_value *slots, korb_ref self, int keep_bit, const char *what) {
     const int rw = korb_io_rw(c, KORB_REF_GET(self));
     const int drop_bit = (keep_bit == 1) ? 2 : 1;
@@ -1913,7 +1926,9 @@ static RESULT korb_io_close_half(CTX *c, korb_value *slots, korb_ref self, int k
             /* On a socket (a duplex IO.popen, a socketpair, …) closing one
              * direction must reach the peer, or the other end never sees EOF. */
             int sty; socklen_t stl = sizeof sty;
-            if (getsockopt(rep->fd, SOL_SOCKET, SO_TYPE, &sty, &stl) == 0)
+            const bool shared = drop_bit == 2 && rep->popen_duplex && korb_io_duplex_other_writer(c->vm, rep);
+            if (drop_bit == 2) rep->wr_shut = 1;
+            if (!shared && getsockopt(rep->fd, SOL_SOCKET, SO_TYPE, &sty, &stl) == 0)
                 (void)shutdown(rep->fd, drop_bit == 2 ? SHUT_WR : SHUT_RD);
         }
     }
@@ -1954,6 +1969,8 @@ static RESULT korb_m_io_close(CTX *c, korb_value *slots, korb_ref self, korb_sli
             const bool epipe = !korb_io_flush_rep(rep) && errno == EPIPE;   /* pending bytes, reader gone */
             /* autoclose = false leaves the descriptor open for whoever else holds it */
             const korb_value acv = korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@autoclose", 10)));
+            if (rep->popen_duplex && !rep->wr_shut && acv != KORB_FALSE && !korb_io_duplex_other_writer(c->vm, rep))
+                (void)shutdown(rep->fd, SHUT_WR);  /* the last writer: a dup that only half-closed keeps the socket open */
             const int ce = korb_io_close_rep_fd(c->vm, rep, acv == KORB_FALSE);
             if (epipe) return korb_raise_errno(c, slots, EPIPE, "write", "");
             if (UNLIKELY(ce)) return korb_raise_errno(c, slots, ce, rep->path ? "fptr_finalize_flush" : NULL, rep->path);   /* the path outlives the fd */
@@ -2822,6 +2839,7 @@ static RESULT korb_m_io_dup(CTX *c, korb_value *slots, korb_ref self, korb_slice
     const uint8_t univ = rep->univ;
     slots[0] = UNWRAP(korb_io_make(c, slots, korb_class_obj_of(c, KORB_REF_GET(self)), fd, rw));
     korb_io_rep(c, slots[0])->univ = univ;
+    korb_io_rep(c, slots[0])->popen_duplex = korb_io_rep(c, KORB_REF_GET(self))->popen_duplex;   /* re-read: the make may move reps */
     /* the copy keeps the original byte semantics and name (CRuby copies the fptr) */
     if (bin) CHECK(korb_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), ID2SYM(korb_io_bin_mid(c)), KORB_TRUE));
     static const char *const copied[] = { "@__io_path", "@__io_timeout", "@__io_modestr", "@__enc", "@__enc2", "@__enc_done",

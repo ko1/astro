@@ -1862,7 +1862,14 @@ static RESULT korb_m_process_test(CTX *c, korb_value *slots, korb_ref self, korb
       case 'k': return RESULT_OK((ok && (st.st_mode & S_ISVTX)) ? KORB_TRUE : KORB_FALSE);
       case 'o': return RESULT_OK((ok && st.st_uid == geteuid()) ? KORB_TRUE : KORB_FALSE);
       case 'O': return RESULT_OK((ok && st.st_uid == getuid()) ? KORB_TRUE : KORB_FALSE);
-      case 'G': return RESULT_OK((ok && st.st_gid == getgid()) ? KORB_TRUE : KORB_FALSE);
+      case 'G': {                                        /* the effective gid or a supplementary group (File.grpowned?) */
+        if (!ok) return RESULT_OK(KORB_FALSE);
+        if (st.st_gid == getegid()) return RESULT_OK(KORB_TRUE);
+        gid_t groups[256];
+        const int n = getgroups((int)(sizeof groups / sizeof groups[0]), groups);
+        for (int i = 0; i < n; i++) if (groups[i] == st.st_gid) return RESULT_OK(KORB_TRUE);
+        return RESULT_OK(KORB_FALSE);
+      }
       case 'M': case 'A': case 'C': {
         if (!ok) return korb_raise_errno(c, slots, ENOENT, "stat", path);
         /* File.{m,a,c}time に委譲: 秒だけの Time.at では sub-second が落ちる */

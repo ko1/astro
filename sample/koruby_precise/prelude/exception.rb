@@ -201,10 +201,10 @@ class Thread
         end
         j = head.rindex(':')
         if j && head[(j + 1)..-1] =~ /\A-?\d+\z/   # eval(str, file, -100) reports negative lines
-          @path = head[0, j]
+          @path = -head[0, j]   # frozen and shared, as CRuby's iseq path
           @lineno = head[(j + 1)..-1].to_i
         else
-          @path = head
+          @path = -head
           @lineno = 0
         end
       end

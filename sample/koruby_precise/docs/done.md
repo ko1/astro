@@ -5,6 +5,61 @@
 
 ## 2026-10-21 に入れたもの
 
+### "r+" の IO.popen を #dup したときの close_write
+
+- 双方向の popen は socketpair 1 本で、close_write は shutdown(SHUT_WR)。shutdown はソケットそのものに効くので、#dup した
+  もう一方の書き込みまで切れていた（子に "bar" が届かず、後の close が EPIPE）。dup は popen_duplex を引き継ぎ、close_write は
+  同じソケットに書き込み側を閉じていない別の IO があれば shutdown しない（KorbIORep#wr_shut）。最後の書き手が close で
+  閉じるときは shutdown する（close_write しただけの IO が fd を握っていても子は EOF を見る）。CRuby の 2 本のパイプと同じ。
+  test_io の test_dup。hand: popen_dup_close_write_1021。
+
+### Kernel#test(?G) の補助グループ、ObjectSpace.dump の slot_size
+
+- test(?G) が実 gid だけと比べていた。実効 gid と補助グループ（getgroups）を見る（File::Stat#grpowned? と同じ）。
+- ObjectSpace.dump に "slot_size"（その物の GC の区画の大きさ、`__objspace_slot_size`）。memsize_of はこれに中の
+  バッファの区画を足したもの。test_file_exhaustive の test_test / test_expand_path_memsize、test/objspace も 1 件増。
+  hand: test_G_slot_size_1021。
+
+### File.realpath: 存在するのに realpath(3) が ENOENT を返すパス
+
+- `/dev/fd/N`（パイプ）は glibc の realpath(3) が ENOENT。stat で存在するなら最後の段を手で辿り、行き先がパスでない
+  リンク（"pipe:[…]"）はリンク自身を答える（CRuby の rb_check_realpath_emulate の fallback）。test_file の
+  test_realpath_special_symlink。hand: realpath_magic_link_1021。
+
+### attr_* の名前のエンコーディング
+
+- attr_reader / writer / accessor の ivar 名（`@名前`）と writer 名（`名前=`）を、名前の Symbol のエンコーディングで intern する
+  （reader は元の Symbol そのもの）。ISO-8859-1 の名前の writer が UTF-8 の別の ivar に書き、同じ見た目の ivar が 2 つできて
+  Marshal.load が「invalid byte sequence」で落ちていた。test_marshal の test_nonascii_class_instance。hand: attr_name_enc_1021。
+
+### RubyVM.stat、ObjectSpace.count_objects の引数
+
+- RubyVM.stat（nil / Hash / Symbol、未知の鍵は ArgumentError、それ以外は TypeError）。鍵は CRuby と同じ 5 つで、
+  koruby には定数キャッシュも shape も無いので値は全部 0（数えていない、の意味）。
+- ObjectSpace.count_objects: Hash 以外は TypeError、渡した Hash の鍵を 0 にして返す（種類ごとの数は持たないので足さない）。
+- test_rubyvm、test_objectspace の test_count_objects。hand: rubyvm_stat_1021。
+
+### astrogre: 文法エラーの手前で作った節の解放
+
+- parse_concat がエラーのときに、parse_atom が返した節（その時点で誰も持っていない）を捨てていた。`Regexp.new("[[:alpha:]")`
+  が 1 回 8 KB、`Regexp.new("[")` / `"("` が数十 B 伸びていた（10 万回で 806 MB）。直した後は 0。
+  eval の文法エラーの残り（ノードが残る分）は todo。
+
+### #source_location / Location#path のパスを凍った共有の文字列に
+
+- Method / UnboundMethod / Proc / Binding の #source_location と caller_locations の #path が、凍った同じ String を返す
+  （korb_srcloc_pair と attr_* の分岐は korb_fstr_get、Location は `-head`）。パスの数はファイルの数までなので、
+  弱参照でない fstring プールでも増え続けない。`__FILE__` は CRuby と同じく凍らない新しい String のまま。
+  test_eval の test_eval_location_fstring。hand: srcloc_fstring_1021。
+
+### RubyVM::InstructionSequence.compile の debug_frozen_string_literal
+
+- `compile(src, f, f, n, debug_frozen_string_literal: true)`（または compile_option の同じ鍵）を #eval すると、その間だけ
+  vm->parse_debug_fsl を立てて parse し、凍ったリテラルが作った位置を持つ（FrozenError の「, created at f:n」）。
+  eval の実行中の別の parse（require など）にも効くのは CRuby と違うが、デバッグ用の印なので害は無い。
+  位置を読む側（FrozenError・chilled の警告）は OPTION.debug_fsl を見ず、ivar（debug の parse だけが付ける）の有無で判断する。
+  test_literal の test_debug_frozen_string 2 件。hand: iseq_debug_fsl_1021。
+
 ### Object#clone が特異クラスの特異クラスも写す
 
 - `o.singleton_class.singleton_class` にメソッド・モジュール・定数があれば、clone の特異クラスにも自分の特異クラスを作って写す
