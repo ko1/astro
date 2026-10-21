@@ -3506,7 +3506,7 @@ korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
         if (block != NULL && block != KORB_BLK_CPROC && block->head.kind == &kind_node_entry) korb_refine_cross_mark(vm, block);
     }
     const bool bref_scope = UNLIKELY(m->uses_backref != 0);   /* $~ is per method frame */
-    if (bref_scope) { korb_value *const bcell = korb_re_tilde_cell(c); korb_bref_push(c, *bcell, base); *bcell = KORB_NIL; }
+    if (bref_scope) { korb_value *const bcell = korb_re_tilde_cell(c); korb_bref_push(c, *bcell, base, (m->uses_backref & 2u) != 0); *bcell = KORB_NIL; }
     RESULT r = (*body->head.dispatcher)(c, body, base + locals_cnt);
     if (bref_scope) *korb_re_tilde_cell(c) = korb_bref_pop(c);
     if (cref_scope) korb_cref_pop(c);
@@ -3767,7 +3767,7 @@ korb_invoke_kw_simple_body(CTX *c, korb_value *slots, struct korb_method *m, uin
         base[kw->entries[j].slot] = dr.value;
     }
   run_body:;
-    if (bref_scope) { korb_value *const bcell = korb_re_tilde_cell(c); korb_bref_push(c, *bcell, base); *bcell = KORB_NIL; }
+    if (bref_scope) { korb_value *const bcell = korb_re_tilde_cell(c); korb_bref_push(c, *bcell, base, (m->uses_backref & 2u) != 0); *bcell = KORB_NIL; }
     RESULT r = (*body->head.dispatcher)(c, body, base + locals_cnt);
     if (bref_scope) *korb_re_tilde_cell(c) = korb_bref_pop(c);
     if (r.state == KORB_RETURN) { if (c->return_target == NULL || c->return_target == base) { r.state = KORB_NORMAL; c->return_target = NULL; } }

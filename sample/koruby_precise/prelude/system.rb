@@ -706,6 +706,9 @@ __rlimit_table.each do |name, num|
 end
 
 module GC
+  # CRuby's heap layout numbers (tests size objects from them); koruby has no such heap, so CRuby's x86_64 values
+  INTERNAL_CONSTANTS = { DEBUG: false, RVALUE_SIZE: 40, RBASIC_SIZE: 16, RVALUE_OVERHEAD: 0, HEAP_PAGE_BITMAP_SIZE: 256,
+                         HEAP_PAGE_SIZE: 65536, HEAP_COUNT: 12, RVARGC_MAX_ALLOCATE_SIZE: 1024, RVALUE_OLD_AGE: 3 }.freeze
   def self.start(*); __gc_start; nil; end
   def self.enable; prev = @__disabled; @__disabled = false; __gc_disable(false); !!prev; end
   def self.disable; prev = @__disabled; @__disabled = true; __gc_disable(true); !!prev; end

@@ -1903,9 +1903,11 @@ korb_str_interp(CTX *c, korb_value *slots, korb_ref aref, korb_value part, uint3
     if (owned == 1 && !SYMBOL_P(p) && korb_enc_ascii_compat_idx(vm, KORB_STR_ENC(KORB_REF_GET(aref))))
         return korb_str_cat(c, slots, aref, src, slen);   /* src: the stack buffer or a static literal */
     const bool sym = SYMBOL_P(p);                       /* before the alloc: a Float `p` moves */
+    const uint32_t senc = sym ? vm->sym_encs[SYM2ID(p)] : KORB_ENC_USASCII;
     const korb_value tmp = UNWRAP(korb_str_new(c, slots, src, slen));
     /* nil / true / false / Integer / Float#to_s are US-ASCII, a Symbol's is its own (US-ASCII when 7-bit) */
     if (owned >= 2 && (!sym || korb_str_ascii_only_p(vm, tmp))) KORB_STR_ENC_SET(tmp, KORB_ENC_USASCII);
+    else if (sym && !korb_str_ascii_only_p(vm, tmp)) KORB_STR_ENC_SET(tmp, senc);
     korb_ref tref = SLOTS_PUSH(slots, tmp);
     return korb_str_interp_add(c, slots, aref, tref, owned);
 }
@@ -3421,6 +3423,18 @@ korb_block_home_base(const struct korb_vm *const vm, const korb_value *const bas
     korb_value h = korb_ep_get(base);
     if (h != 0 && (h & 7u) == 0 && !VAL2ENV(h)->closed && VAL2ENV(h)->loc == base) h = VAL2ENV(h)->prev;   /* its own env */
     return korb_ep_home_base(vm, h);
+}
+/* korb_block_home_base for `$~` / `$_`: a block written at the main script's top level has that frame
+ * as its home, and it never returns (a required file's or a class body's may have). */
+const korb_value *
+korb_block_bref_home(CTX *c, const korb_value *const base)
+{
+    const korb_value *const hb = korb_block_home_base(c->vm, base);
+    if (hb != NULL) return hb;
+    korb_value h = korb_ep_get(base);
+    if (h != 0 && (h & 7u) == 0 && !VAL2ENV(h)->closed && VAL2ENV(h)->loc == base) h = VAL2ENV(h)->prev;   /* its own env */
+    const korb_value *const fb = korb_ep_home_base(c->vm, h);
+    return fb == c->slots ? fb : NULL;
 }
 /* The same from an outer-scope link `h` (an EP cell's value). */
 const korb_value *
@@ -7379,7 +7393,7 @@ korb_opt_entries_build(CTX *c, const struct korb_method *m, uint32_t uses_block)
         NODE *b = m->body;
         for (uint32_t pi = np; pi-- > a; )
             b = ALLOC_node_seq(ALLOC_node_lset((int32_t)pi - (int32_t)m->locals_cnt, dflts[pi - req]), b);
-        NODE *const e = ALLOC_node_simple_entry(b, a, m->locals_cnt, (uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u);
+        NODE *const e = ALLOC_node_simple_entry(b, a, m->locals_cnt, ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
         code_repo_add("opt_entry", e, true);
         korb_synth_node_ready(e);
         es[a - req] = e;
@@ -7405,7 +7419,7 @@ korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body, NODE *
      * level: a `class P; def m` inside it has P as its cref */
     m->def_cref = KORB_CLASS_P(c->eval_cref) ? c->eval_cref : KORB_NIL;   /* node_def clears it for a def inside a class body of the eval */
     m->uses_block = (uint8_t)(uses_block & KORB_DEFF_USES_BLOCK);
-    m->uses_backref = (uint8_t)((uses_block & KORB_DEFF_USES_BACKREF) != 0);
+    m->uses_backref = (uint8_t)(((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
     m->ruby2_kw = (uint8_t)((uses_block & KORB_DEFF_FWD_ALL) != 0);   /* `def m(...)` carries keywords through its synth *rest */
     m->blk_unused = (uint8_t)((uses_block & KORB_DEFF_BLK_UNUSED) != 0);
     uses_block &= ~KORB_DEFF_BLK_UNUSED;
@@ -8911,6 +8925,22 @@ korb_fprint_class_qname_d(CTX *c, FILE *fp, korb_value cls, int depth)
     return true;
 }
 static bool korb_fprint_class_qname(CTX *c, FILE *fp, korb_value cls) { return korb_fprint_class_qname_d(c, fp, cls, 0); }
+/* The encoding of a non-ASCII qualified name: the first component interned in neither UTF-8 nor US-ASCII. */
+static uint32_t
+korb_class_qname_enc(const struct korb_vm *const vm, korb_value cls)
+{
+    for (int d = 0; d <= 32 && KORB_CLASS_P(cls); d++) {
+        const KorbClass *const k = VAL2CLASS(cls);
+        const bool temp = k->temp_name_sym != 0 && !korb_class_permanent_p(cls);
+        const uint32_t id = temp ? k->temp_name_sym : k->name_sym;
+        if (id == 0) break;
+        const uint32_t e = vm->sym_encs[id];
+        if (e != KORB_ENC_UTF8 && e != KORB_ENC_USASCII) return e;
+        if (temp) break;
+        cls = k->enclosing;
+    }
+    return KORB_ENC_UTF8;
+}
 /* Build the qualified name as a fresh String (nil for anonymous).  For Class#name. */
 static RESULT
 korb_class_qname_str(CTX *c, korb_value *slots, korb_value cls)
@@ -8921,9 +8951,12 @@ korb_class_qname_str(CTX *c, korb_value *slots, korb_value cls)
     if (!ms) { fprintf(stderr, "koruby_precise: open_memstream failed\n"); abort(); }
     korb_fprint_class_qname(c, ms, cls);
     fclose(ms);
+    const uint32_t qenc = korb_class_qname_enc(c->vm, cls);   /* before the alloc: cls moves */
     RESULT r = korb_str_new(c, slots, buf ? buf : "", (uint32_t)sz);
     if (LIKELY(r.state == KORB_NORMAL) && korb_str_bytes_ascii_p(buf ? buf : "", (uint32_t)sz))
         KORB_STR_ENC_SET(r.value, KORB_ENC_USASCII);                  /* CRuby: an ASCII name is US-ASCII */
+    else if (LIKELY(r.state == KORB_NORMAL))
+        KORB_STR_ENC_SET(r.value, qenc);   /* const_set("R\xe9sum\xe9" in ISO-8859-1) */
     free(buf);
     return r;
 }
@@ -9438,6 +9471,14 @@ static enum korb_class korb_builtin_base_class(struct korb_vm *vm, korb_value cl
     const enum korb_class r = korb_builtin_base_class_walk(vm, cls);   /* every uncached Klass.new asked (Range check): 29 compares a level */
     if (vm->boot_done) k->bi_base = (uint8_t)(r + 1);   /* builtin classes are still being registered during boot */
     return r;
+}
+/* __builtin_base(cls) → the core class cls's instances are laid out as (String for String.clone), or nil */
+static RESULT
+korb_bi_builtin_base(CTX *c, korb_value *slots, korb_slice args)
+{
+    (void)slots;
+    const enum korb_class e = korb_builtin_base_class(c->vm, KORB_SLICE_GET(args, 0));
+    return RESULT_OK(e == KORB_NCLASS || e == KORB_C_OBJECT ? KORB_NIL : korb_builtin_class_obj(c->vm, e));
 }
 
 /* class object of `self` (for `.class` / is_a?).  User objects → their klass;
@@ -10143,6 +10184,7 @@ korb_coerce_fail_name(CTX *c, korb_value v)
     free(ib);
     return korb_sym_name(c->vm, id);
 }
+static char *korb_tc_to_utf8_dup(const char *enc_name, const unsigned char *src, size_t slen);   /* builtins/transcode.c */
 const char *
 korb_coerce_name(CTX *c, korb_value v)
 {
@@ -10158,6 +10200,12 @@ korb_coerce_name(CTX *c, korb_value v)
             if (qf != NULL) {
                 korb_fprint_class_qname(c, qf, k);
                 fclose(qf);
+                /* a name in another encoding (`class Xほげ` in EUC-JP source) goes into the UTF-8 message converted (CRuby) */
+                const uint32_t ne = c->vm->sym_encs[VAL2CLASS(k)->name_sym];
+                if (qb && ne != KORB_ENC_UTF8 && ne != KORB_ENC_USASCII && ne != KORB_ENC_BINARY && !korb_str_bytes_ascii_p(qb, (uint32_t)qz)) {
+                    char *const u = korb_tc_to_utf8_dup(korb_enc_name_of(c->vm, ne), (const unsigned char *)qb, qz);
+                    if (u) { free(qb); qb = u; qz = strlen(u); }
+                }
                 const uint32_t id = korb_intern(c->vm, qb ? qb : "", (uint32_t)qz);
                 free(qb);
                 return korb_sym_name(c->vm, id);
@@ -11643,7 +11691,7 @@ korb_method_define(CTX *c, uint32_t mid, NODE *body, NODE *entry,
     m->refine_set = c->refinements;   /* see korb_class_def_method */
     m->def_cref = KORB_CLASS_P(c->eval_cref) ? c->eval_cref : KORB_NIL;
     m->uses_block = (uint8_t)(uses_block & KORB_DEFF_USES_BLOCK);
-    m->uses_backref = (uint8_t)((uses_block & KORB_DEFF_USES_BACKREF) != 0);
+    m->uses_backref = (uint8_t)(((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
     m->ruby2_kw = (uint8_t)((uses_block & KORB_DEFF_FWD_ALL) != 0);   /* `def m(...)` carries keywords through its synth *rest */
     m->blk_unused = (uint8_t)((uses_block & KORB_DEFF_BLK_UNUSED) != 0);
     uses_block &= ~KORB_DEFF_BLK_UNUSED;
@@ -15338,7 +15386,18 @@ korb_bref_grow(CTX *c)
     c->bref_cap = c->bref_cap ? c->bref_cap * 2 : 64;
     c->bref_saved = realloc(c->bref_saved, sizeof(korb_value) * c->bref_cap);
     c->bref_base = realloc(c->bref_base, sizeof(*c->bref_base) * c->bref_cap);
-    if (!c->bref_saved || !c->bref_base) { fprintf(stderr, "koruby_precise: out of memory (backref scopes)\n"); abort(); }
+    c->bref_ll = realloc(c->bref_ll, sizeof(korb_value) * c->bref_cap);
+    if (!c->bref_saved || !c->bref_base || !c->bref_ll) { fprintf(stderr, "koruby_precise: out of memory (backref scopes)\n"); abort(); }
+}
+/* the const-table row of `$_`, made on first use (as korb_re_tilde_cell does for `$~`) */
+__attribute__((noinline, cold)) void
+korb_lastline_resolve(CTX *c)
+{
+    struct korb_vm *const vm = c->vm;
+    const uint32_t sym = korb_intern_lit(vm, "$_", 2);
+    uint32_t ix = korb_const_index(vm, sym);
+    if (ix == UINT32_MAX) { korb_const_define(c, sym, KORB_NIL); ix = korb_const_index(vm, sym); }
+    vm->lastline_idx1 = ix + 1;
 }
 
 /* korb_sdi_klass for all but a plain instance: one shared copy for the SDs built with KORB_SD_SHARE_KL */
@@ -21156,12 +21215,12 @@ korb_bi_p(CTX *c, korb_value *slots, korb_slice args)
             slots[0] = v;
             RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) { fclose(ms); free(buf); return r; }
-            if (LIKELY(KORB_STRING_P(r.value))) fwrite(korb_str_ptr(VAL2STR(r.value)), 1, VAL2STR(r.value)->len, out);
+            if (LIKELY(KORB_STRING_P(r.value))) korb_fwrite_inspected(c, out, r.value);   /* rb_inspect escapes what $stdout cannot show */
             else {                                   /* non-String #inspect → #to_s, as rb_inspect does */
                 slots[1] = r.value;
                 RESULT r2 = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r2.state != KORB_NORMAL)) { fclose(ms); free(buf); return r2; }
-                if (KORB_STRING_P(r2.value)) fwrite(korb_str_ptr(VAL2STR(r2.value)), 1, VAL2STR(r2.value)->len, out);
+                if (KORB_STRING_P(r2.value)) korb_fwrite_inspected(c, out, r2.value);
                 else korb_fprint_inspect(c, out, slots[1]);
             }
         } else {
@@ -21488,16 +21547,18 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     if (UNLIKELY(refined)) { korb_refine_push(c); c->refinements = VAL2BIND(*bind_slot)->refine_set; }   /* `using` where it was taken */
     /* `$~` in the string is the binding's method's, which a later method may have parked */
     const korb_value *const bhome = outer_levels ? korb_ep_home_base(c->vm, korb_ep_get(fb)) : NULL;
-    const uint32_t bk = korb_bref_home_index(c, bhome);
+    const uint32_t bk = korb_bref_home_index(c, bhome), bkl = korb_bref_home_index_ll(c, bhome);
     if (UNLIKELY(bk != UINT32_MAX)) {
         korb_value *const cell = korb_re_tilde_cell(c);
-        korb_bref_push(c, *cell, (const korb_value *)((uintptr_t)bhome | 1u));
+        korb_bref_push(c, *cell, (const korb_value *)((uintptr_t)bhome | 1u), bkl != UINT32_MAX);
         *cell = c->bref_saved[bk];
+        if (bkl != UINT32_MAX) *korb_lastline_cell(c) = c->bref_ll[bkl];
     }
     RESULT er = EVAL(c, entry, cur);
     if (UNLIKELY(bk != UINT32_MAX)) {
         korb_value *const cell = korb_re_tilde_cell(c);
         c->bref_saved[bk] = *cell;
+        if (bkl != UINT32_MAX) c->bref_ll[bkl] = *korb_lastline_cell(c);
         *cell = korb_bref_pop(c);
     }
     if (UNLIKELY(refined)) korb_refine_pop(c);
@@ -23616,6 +23677,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__termios_op", korb_bi_termios_op, 3);
     korb_builtin_define(c, "__wmap_op", korb_bi_wmap_op, -1);          /* ObjectSpace::WeakMap */   /* lib/io/console.rb IO::ConsoleMode */
     korb_builtin_define(c, "__marshal_mark_plain", korb_bi_marshal_mark_plain, 1);
+    korb_builtin_define(c, "__builtin_base", korb_bi_builtin_base, 1);   /* prelude/marshal.rb: cloned core classes */
     korb_builtin_define(c, "__clock_gettime", korb_bi_clock_gettime, -1);
     korb_builtin_define(c, "__gc_stat_raw", korb_bi_gc_stat_raw, 0);
     korb_builtin_define(c, "__gc_start", korb_bi_gc_start, 0);

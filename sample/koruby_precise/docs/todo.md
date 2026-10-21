@@ -5,6 +5,12 @@
 
 
 
+## 要計測: `$_` をフレーム局所にした費用 (2026-10-21)
+`$_` を `$~` と同じ退避（korb_bref_push / pop）に載せた。`$_` を使わないメソッドでは bref_base のビットを 1 回見るだけのはず
+だが、未計測。手元の下見（正規表現を使うメソッドを 300 万回呼ぶ、命令数）は wt-rspec と wt-cqgap という別の木どうしで
+比べてしまい、+0.5% と出たものの astrogre / koruby_regex のビルド差が混ざっている（profile の関数の並びが違った）。
+同じ木の前後で、sp4 の ruby-bench（正規表現の多いもの）で確かめる。
+
 ## 未: chilled 文字列の警告に位置が無い（演算子 `<<` の形だけ）(2026-10-20、10/21 に一部)
 `s.upcase!` / `s.concat(x)` / `s.send(:<<, x)` など送信で呼ぶ形は 10/21 に位置が付いた（いちばん内側の C の枠の self が
 その文字列なら、枠のリンクが呼び出し行を持つ。korb_unchill_pos）。`a << "bar"` は node_shl が枠を作らずに直接追記するので
@@ -66,10 +72,6 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 （test_hash の test_ASET_fstring_key / NEWHASH_fstring_key）が、koruby で同じことをするとキーの数だけプールが育つ。
 プールを弱参照にしてからキーを入れる。
 
-## 未: error_highlight の位置がブロック付きの呼び出しなどで外れる (2026-10-20)
-lib/koruby/backtrace_node.rb の推定で、`1.time {}` の NoMethodError がブロックの `{` を指す（CallNode でなく BlockNode を選ぶ）。
-test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc / Binding / クラスの受け手が "an instance of Object" になる）。
-
 ## 未: 2026-10-20 に見つけた小さな差（まとめ）
 - 特異クラスが持ち主（attached object）を生かさない: `sc = Obj.new.singleton_class; GC.start` の後 sc.to_s が "#<Class:>"、
   attached_object が TypeError（CRuby は特異クラスが持ち主を保持）。vm->sklass は持ち主を弱く・特異クラスを根として強く持つので、
@@ -78,14 +80,11 @@ test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc 
 - Enumerator::Lazy#with_index（ブロック無し）の値: CRuby は [v, i] を 1 つにまとめて渡し、後の lazy 演算のブロックが lambda なら (v, i) に展開する
   （`lazy.with_index.map(&->(v, i) { })`、test_lazy_enumerator の test_with_index）。koruby はまとめたまま渡して lambda が ArgumentError。
   2 値で渡すと rubyspec の lazy/with_index_spec（each { |*a| } が [[v, i]]）が落ちる。
-- `$stdout = obj` の TypeError（test_io の test_set_stdout）: `alias $標準出力 $stdout` 経由の代入でも名前が `$stdout` になる（CRuby は書いた名前）、
-  EUC-JP のクラス名をそのままのバイトで UTF-8 の文言に入れる（CRuby は変換する）。
 - Lazy#with_index が詰めた [v, i] に印を付けられないので、後の `map(&->(i, j) {})` のようなラムダに展開されない
   （CRuby は印付きの値だけ rb_yield_values で展開する。test_lazy_enumerator の test_with_index）。
   Array のサブクラスで印を付けると to_a の要素の class が変わって見えるので未着手。
 - `"foo".each_char` などブロック無しの C の列挙が値を並べた配列を持つので、Lazy#inspect が
   `#<Enumerator::Lazy: ["f", "o", "o"]>` になる（CRuby は `#<Enumerator: "foo":each_char>`）。
-- 古い形の write（引数 1 つ）を持つ $stdout に puts したときの非推奨警告（"write is outdated interface"）が出ない。
 - Proc#refined のメモ化・警告まわり（test_proc の test_refined_memo_* / chain_warning / first_call_error_in_fiber ほか 6 件）。
 - caller_locations の C メソッドの段: CRuby の Enumerable#group_by は #each を経るので "each" の段があるが、
   koruby の Array#group_by は C で直接回すので無い（test_backtrace の cfunc_iseq_no_pc 2 件）。
@@ -161,8 +160,6 @@ test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc 
   `TypeError: wrong argument type nil (expected koruby/cblock)`。902e2c99 の binary でも同じなので今日の変更による退行ではない（10/19 確認）。
 - test/ruby の残り（10/19 に見て見送ったもの）:
   - `String#-@` は凍結したリテラル以外を自分自身として表に入れない（test_string の dedup 3 件、test_hash の fstring キー 3 件）。
-  - gvar の alias 経由の代入エラーが元の名前で出る（`alias $分列 $;` 後の `$分列 = []` は CRuby だと `$分列` を名乗る）。
-    gvar alias はパース時に解決しているので、名前を node に残す必要がある（test_string test_rs / test_fs）。
   - astrogre の捕獲グループは 256 個まで（CRuby は 32767）。配列が固定長（context.h ASTROGRE_MAX_GROUPS）。
   - `Proc#refined` の入れ子: refined 本体の中で作った Proc を refined すると外側の refinement を引き継がない
     （Proc が作られた時点の字句的な refinement を持っていない）。test_proc の refined 系 9 件もこの機能まわり。
@@ -206,8 +203,6 @@ test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc 
     equal_value_spec が落ちる。フレームごとに env を使い回す必要あり、test_proc の test_eq）。Proc#refined の中で作った
     lambda がメソッドの中だと外側の精製を引き継がない（test_refined_nested_proc）、memo の警告まわり。
   - Module: include と prepend を組み合わせた祖先の並び（test_module の include_with_prepend / prepend_after_include）。
-  - Range: 10/18 夜に bsearch・duck な範囲・step を直して残りは test_last_with_redefine_each（Range#each を差し替えても
-    last(n) が Integer の近道を通る）だけ。
   - Enumerator: delete_if などの Enumerator に with_object を付けたとき元のメソッドの意味で動かない（値を先に集めるため）。
     Enumerator::Product の空の要素の size、Chain の each に lambda。
 - test_io の残り（10/18、268 件中 3F/5E。うち 2E は CRuby も落ちる -test-/file 拡張）: IO の finalizer が無い（GC で回収された
@@ -259,8 +254,10 @@ test/error_highlight の 11 件（ほかに受け手の説明文の違い: Proc 
   呼び出しだけ）。直すには構文上の印を send に持たせる要があり、熱い経路なので保留（test_method の test_visibility）。
 - `Kernel.instance_method(:inspect).bind_call(文字列のサブクラスのインスタンス)` が String#inspect になる（Kernel / String / Array /
   Hash が同じ C 関数 korb_m_obj_inspect を共有）。CRuby は rb_obj_inspect（ivar があれば `#<C:0x… @a=1>`）。test_object の inspect_complex。
-- `String.clone` で作ったクラスのインスタンスを Marshal すると普通のオブジェクトとして書く（CRuby は 'C' + 文字列）。
-  is_a?(String) が偽なので _dump_val の `when String` を通らない。組み込みの型を見る経路が要る（test_class の cloned_class）。
+- Struct / Data の #inspect（C の korb_fprint_inspect）が部品のエンコーディングを調停しない: ISO-8859-1 の名前の
+  Struct が UTF-8 の不正な文字列になる（CRuby は ISO-8859-1、`p` は `\xE9` と出す）。test_marshal の nonascii_class の表示側。
+- `ruby -n -e 'sub(/x/, "z"); p $~'` が nil（CRuby は MatchData）。-n の sub / gsub は prelude の Ruby メソッドで、
+  自分の `$~` を持つ（2026-10-21 に `$_` 側は呼び手に書くよう直した。`$~` が前から nil だったかは未確認）。
 - 空の `**h` をブロックに渡す: 一般の束縛（korb_block_yield_full）は捨てて自動展開もしない（10/19）が、単純な引数のブロックの
   速い経路（korb_block_yield の yield_simple）は空ハッシュを位置引数のまま渡す（`def m(**kw) = yield(**kw); m { |x| x }` が {}、
   CRuby は nil）。速い経路に検査を足すと全 yield が払うので保留。`pr.call(x, **{})` もリテラルの空 ** が呼び出し側で消えて自動展開する。
@@ -317,13 +314,6 @@ CRuby は全文字列リテラルの中身をコンパイル時に fstring に�
 `-("lit".dup.freeze)` はリテラルの方を返す。koruby のプールは frozen リテラルだけなので、どちらか片方しか合わせられない。
 リテラルと同じ中身の方が多いので後者に合わせている（rubyharness t/hand/string_literal_freeze_pool.rb）。
 test_string の test_uminus_dedup_in_place が落ちる。全リテラルを入れるとリテラル分のメモリが倍になる。
-
-## 未: sprintf("%.Nf", Float) の丸めが CRuby の dtoa と違う (2026-10-17)
-koruby は glibc の printf（正確な値の偶数丸め）、CRuby は missing/dtoa.c（David Gay）の BSD__dtoa mode 3 で、高速経路
-（double で 10 倍を繰り返す）の結果を返すので、正確な値と違う丸めが出る: sprintf("%.2f", 5.015) が CRuby 5.02 / koruby 5.01
-（5.015 の正確な値は 5.01499…）、sprintf("%.3f", 144.40050000000002) が CRuby 144.400（正確な値は 144.4005 より大きい）。
-「最短表現を偶数丸め」「v*10**p を double で偶数丸め」の仮説はどちらも 20 万件中数百件ずれる（~/ruby/var/kz/fhyp*.rb）。
-合わせるには dtoa.c を持ち込む。test_sprintf の test_float_prec。
 
 ## 未: define_method のブロックから外に出た Proc の super / eval の class 本体の __method__ (2026-10-17)
 - `define_method(:m) { Proc.new { super() } }` の Proc を m が戻った後に呼ぶと "super called outside of method"
@@ -388,11 +378,6 @@ const_get / const_source_location は読み込み中のスレッド以外には�
   parse、eval の最上位の `return` は binding の鎖の最初の lambda 本体かメソッドへ。匿名の `*` / `**` / `&` を
   持つメソッドからの eval の素の `super` は未対応のまま。
 
-## 未: `$_` がフレーム局所でなくグローバル（require の中の readline が main に漏れる） (2026-10-15)
-`require "json"` の後で main の `$_` が "\n" になる（rubygems の StubSpecification が gemspec を readline で読む）。
-CRuby の `$_` は `$~` と同じくメソッドのフレームごと。koruby は `$_` を大域の定数表に置いている。`$~` の仕組み
-（kp_note_backref とフレームの backref セル）に載せれば直る見込み。
-
 ## 検討: codeql の value_param.ql（引数の korb_value を may-GC 呼び出しの後に使う）を gate に入れるか (2026-10-15)
 - korb_puts_one_to が変換の呼び出しの後で引数 `v` を根に戻していた（2cab5fb8 で修正、STRESS+PURGE で SEGV）。
   value_read_after_gc は局所変数だけを見るので検出しない。value_param.ql は README で「gate 外の実験」。
@@ -403,12 +388,10 @@ CRuby の `$_` は `$~` と同じくメソッドのフレームごと。koruby �
 - 2026-10-21: 種を「関数自身が slot に置いた引数」に絞った parked_param_after_gc.ql を gate に入れた（30 秒、codeql/README §8）。
   slot に置かない引数（上の 3 件の形）はまだ見えない。
 
-## 未: `for x in obj` が obj.each を先に回し切ってから本体を回す (2026-10-15)
-- node_for は each を to_enum.to_a で配列にしてから回す。CRuby は each にブロックを渡すので、
-  `def o.each; yield 1; puts "after yield"; yield 2; end; for x in o; puts x; end` の出力順が違う
-  （CRuby: 1 / after yield / 2、koruby: after yield / 1 / 2）。無限の each も止まらない。
-  each に渡るブロックの Proc#source_range / #syntax_tree（ForNode）も prelude を指す（rubyspec 2 例）。
-  直すには for 本体をブロックとして組む（本体の局所変数は外側のフレームのまま）必要がある。
+## 未: `for x in obj` の each に渡るブロックの Proc#source_range / #syntax_tree (2026-10-15、10/21 に残りを整理)
+for は obj.each にブロックを渡して回す（korb_for_each）。範囲も 10/21 から、両端が Integer なら配列を作らずに数え、
+それ以外（endless・Float・String）は each で回す（前は to_a で、`for i in 1..` が止まらなかった）。残りは each に渡る
+ブロックの Proc#source_range / #syntax_tree（ForNode）が prelude を指すこと（rubyspec 2 例）。
 
 ## 未: `--compiled-only` の DOOM が master でも compile-miss (2026-10-14)
 - 合併前の確認で見つけた既存の差。原因未調査。

@@ -5,6 +5,20 @@
 
 ## 2026-10-21 に入れたもの
 
+### clone した組み込みクラスの Marshal、別のエンコーディングのクラス名
+
+- `String.clone` / `Array.clone` / `Hash.clone` / `Regexp.clone` のインスタンスを 'C' + 組み込みの書式で書いて読む
+  （CRuby は T_STRING などの型で見る。is_a?(String) は CRuby でも偽）。`__builtin_base(cls)` が clone の元（dup_base）を返す。
+  Hash.ruby2_keywords_hash? も同じ型を受ける。
+- Module#name が名前の Symbol のエンコーディングを持つ（`const_set("R\xe9sum\xe9".force_encoding("ISO-8859-1"), …)` が ISO-8859-1）。
+  `"#{sym}"` も Symbol のエンコーディング。Marshal の 'c' / 'o' は印の無いバイト列で来るので、外れたらバイトの一致で定数を引く。
+- `p` の #inspect の結果を rb_inspect と同じく、出力のエンコーディングで見せられなければエスケープする。
+- Range#each を差し替えると to_a / entries / last(n) / for-in もそれを通る（CRuby は rb_cRange の each が元のままの間だけ
+  C で数える）。判定は korb_range_each_booted（method_serial ごとに覚える）。test_range の last_with_redefine_each。
+- GC::INTERNAL_CONSTANTS（CRuby x86_64 の値。test_struct の larger_than_largest_pool が大きさを計算する）。
+- -n / -p の Kernel#chomp / chop / sub / gsub を prelude に移した（`$_` をフレーム局所にしたので、-e に足した Ruby の定義は
+  自分の `$_` を読んでいた。rubyspec core/kernel/chomp・chop の 9 例）。
+
 ### ruby-bench の lobsters の SEGV（refine 付き呼び出しで `c->refinements` が 0x100000000）
 
 Proc を作るときの refinement の取り込み（korb_block_home_refinements）が、外側へ辿ったフレームの識別子
@@ -15,6 +29,15 @@ Proc は、もう返ったかもしれない定義元のフレームへの生の
 メソッドの入口を `m | KORB_FID_METHOD` でも登録し（korb_bt_note_method）、METHOD / CFUNC の印で引く箇所は
 すべて korb_bt_known_method で確かめるようにした。lobsters は最後まで走る（手元、1 反復 1,691 ms）。
 小さな再現は作れていない（返ったフレームの同じ位置に `iseq | 1` が残る並びが要る）。
+
+### `$_` をフレーム局所に、別名の gvar の文言、別のエンコーディングのクラス名
+
+- `$_` は `$~` と同じくメソッドのフレームごと（CRuby の svar）。`$_` を読み書きする / gets / readline を呼ぶメソッドは、
+  `$~` の退避（korb_bref_push / pop）で呼び手の `$_` も退避して nil から始める（bref_base のビット 2 で印、bref_ll に値）。
+  ブロックは家のメソッドの値を見る。main の最上位のブロックも家として扱う（前は `$~` も最上位では効いていなかった）。
+  prelude の gets は CRuby の C メソッドの代わりなので印を付けない（呼び手の `$_` に書く）。
+- `$> = v` / `alias $out $stdout` 経由の代入の TypeError は書かれた名前（node_gvar_out_check）。
+- EUC-JP などのクラス名は UTF-8 の文言に変換して入れる（korb_coerce_name、test_io の test_set_stdout）。
 
 ### 捨てられた IO の fd を GC が閉じる / 記述子切れで GC してやり直す
 

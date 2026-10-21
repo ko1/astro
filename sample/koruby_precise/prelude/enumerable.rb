@@ -364,3 +364,11 @@ end
 # CRuby's are C: Refinement#import_methods refuses them
 __korb_mark_native(Enumerable)
 __korb_mark_native(Comparable)
+
+class Range
+  ENUM_TO_A__ = Enumerable.instance_method(:to_a)
+  private_constant :ENUM_TO_A__
+  # Range#to_a / #last(n) once Range#each is redefined (builtins/range.c): Enumerable's over that each, as CRuby's rb_call_super
+  def __each_to_a = ENUM_TO_A__.bind_call(self)
+  private :__each_to_a
+end

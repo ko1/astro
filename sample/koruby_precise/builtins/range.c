@@ -648,10 +648,15 @@ static RESULT korb_m_range_first(CTX *c, korb_value *slots, korb_ref self, korb_
     }
     return RESULT_OK(SELF_RANGE->rbegin);
 }
+static RESULT korb_range_each_to_a(CTX *c, korb_value *slots, korb_ref self);  /* fwd */
 static RESULT korb_m_range_last(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  {
     if (UNLIKELY(SELF_RANGE->rend == KORB_NIL))
         return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the last element of endless range");
     if (KORB_SLICE_LEN(a) == 0) return RESULT_OK(SELF_RANGE->rend);
+    if (UNLIKELY(!korb_range_each_booted(c->vm))) {
+        slots[0] = UNWRAP(korb_range_each_to_a(c, slots, self));
+        return korb_m_ary_last(c, slots + 1, KORB_REF_AT(&slots[0]), a);
+    }
     korb_sword_t lo, hi;
     if (SELF_RANGE->rbegin == KORB_NIL && FIXNUM_P(SELF_RANGE->rend)) {   /* (..10).last(3): counted down from the end */
         korb_sword_t n;
@@ -833,10 +838,27 @@ static RESULT korb_m_range_each(CTX *c, korb_value *slots, korb_ref self, korb_s
 }
 static RESULT korb_m_range_to_a(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (defined below) */
 
+/* CRuby counts in C only while Range#each is rb_cRange's own (range_last); else Enumerable#to_a over the new each. */
+bool korb_range_each_booted(struct korb_vm *const vm) {
+    if (LIKELY(vm->reach_serial == vm->method_serial)) return vm->reach_ok;
+    const uint32_t mid = korb_intern_lit(vm, "each", 4);
+    korb_value d = KORB_NIL;
+    const struct korb_method *const m = korb_class_find_method(korb_builtin_class_obj(vm, KORB_C_RANGE), mid, &d);
+    korb_mid_looked(vm, mid);
+    vm->reach_serial = vm->method_serial;
+    vm->reach_ok = !vm->boot_done || (m != NULL && m->kind == KORB_METHOD_CFUNC && m->rbfn == korb_m_range_each);
+    return vm->reach_ok;
+}
+static RESULT korb_range_each_to_a(CTX *c, korb_value *slots, korb_ref self) {
+    slots[0] = KORB_REF_GET(self);
+    return korb_send(c, slots + 1, korb_intern_lit(c->vm, "__each_to_a", 11), 0, 0);   /* prelude/enumerable.rb */
+}
+
 static RESULT korb_m_range_to_a(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     if (SELF_RANGE->rend == KORB_NIL && SELF_RANGE->rbegin != KORB_NIL)   /* endless range → can't materialize */
         return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot convert endless range to an array");
+    if (UNLIKELY(!korb_range_each_booted(c->vm))) return korb_range_each_to_a(c, slots, self);
     if (KORB_OBJECT_P(SELF_RANGE->rbegin) || KORB_OBJECT_P(SELF_RANGE->rend)) {
         slots[0] = UNWRAP(korb_range_strish(c, slots, self));
         if (slots[0] != KORB_NIL) return korb_m_range_to_a(c, slots + 1, KORB_REF_AT(&slots[0]), a);

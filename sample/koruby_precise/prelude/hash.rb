@@ -16,12 +16,12 @@ class Hash
   # real methods, respond_to? / method see them (grape asks before calling).
   class << Hash
     def ruby2_keywords_hash?(hash)
-      raise TypeError, "wrong argument type #{hash.class} (expected Hash)" unless hash.is_a?(Hash)
+      raise TypeError, "wrong argument type #{hash.class} (expected Hash)" unless hash.is_a?(Hash) || __builtin_base(hash.class) == Hash
       hash.__send__(:__kwargs_marked?)
     end
 
     def ruby2_keywords_hash(hash)
-      raise TypeError, "wrong argument type #{hash.class} (expected Hash)" unless hash.is_a?(Hash)
+      raise TypeError, "wrong argument type #{hash.class} (expected Hash)" unless hash.is_a?(Hash) || __builtin_base(hash.class) == Hash
       hash.dup.__send__(:__kwargs_mark!)
     end
   end

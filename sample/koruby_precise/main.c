@@ -1800,16 +1800,7 @@ main(int argc, char *argv[])
         const char *const flags = flagbuf;
         /* -n/-p also give Kernel the $_-editing helpers (CRuby ruby.c), as
          * module functions: private instance methods + public on Kernel. */
-        const char *const dollar_us =
-            "module Kernel\n"
-            "  module_function\n"
-            "  def chomp(*a) = ($_ = $_.chomp(*a))\n"
-            "  def chop = ($_ = $_.chop)\n"
-            "  def sub(*a, &b) = ($_ = $_.sub(*a, &b))\n"
-            "  def gsub(*a, &b) = ($_ = $_.gsub(*a, &b))\n"
-            "  def sub!(*a, &b) = $_.sub!(*a, &b)\n"
-            "  def gsub!(*a, &b) = $_.gsub!(*a, &b)\n"
-            "end\n";
+        const char *const dollar_us = "Kernel.__send__(:__dash_n_helpers)\n";   /* prelude/io.rb */
         const char *const tail = OPTION.loop_print ? "\n;print $_; end\n" : "\n;end\n";
         const size_t nl = strlen(dollar_us) + strlen(flags) + strlen(head) + strlen(split) + src_len + strlen(tail) + 1;
         char *const wrapped = malloc(nl);

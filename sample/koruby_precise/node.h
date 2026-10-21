@@ -402,6 +402,8 @@ RESULT korb_definee_class(CTX *c, korb_value *slots);   /* c->def_definee, an in
 #define KORB_DEFF_FWD_ALL      4u
 /* the body never uses a block (no yield / &b / `...` / super): CRuby's unused-block warning */
 #define KORB_DEFF_BLK_UNUSED   8u
+/* the body touches `$_` (or calls gets / readline): the invoke parks the caller's (uses_backref bit 2) */
+#define KORB_DEFF_USES_LASTLINE 16u
 /* the unused-block warning for a call to m with a block (shape: how it was passed, KORB_UB_*) */
 #define KORB_UB_BLOCKARG 1u
 #define KORB_UB_METHOD_CALL 2u
@@ -513,6 +515,7 @@ bool   korb_value_eq(korb_value a, korb_value b);
 
 /* ---- receiver method dispatch (x.foo) — enum/fn in context.h ------------- */
 enum korb_class korb_class_of(korb_value v);
+bool korb_range_each_booted(struct korb_vm *vm);   /* Range#each not redefined (for-in, to_a, last(n) count in C) */
 korb_value korb_class_obj_of(CTX *c, korb_value self);   /* the class object of a value (NilClass for nil, etc.) */
 const char *korb_class_name(enum korb_class cls);
 void   korb_def_cmethod(CTX *c, enum korb_class cls, const char *name,
@@ -1322,12 +1325,27 @@ void korb_frame_audit_ep(const korb_value *base, uint32_t mid, const char *where
  * frame: an ISEQ invoke parks the caller's and starts at nil. */
 korb_value *korb_re_tilde_cell(CTX *c);
 void korb_bref_grow(CTX *c);   /* korb_runtime.c: out of line, every method entry with a backref scope inlines the push (sdi29) */
-static inline void korb_bref_push(CTX *c, korb_value v, const korb_value *const base) {
+void korb_lastline_resolve(CTX *c);   /* korb_runtime.c */
+/* `$_` is per method frame too (CRuby's svar): it rides the same save / restore as `$~`. */
+static inline korb_value *korb_lastline_cell(CTX *c) {
+    if (UNLIKELY(c->vm->lastline_idx1 == 0)) korb_lastline_resolve(c);
+    return &c->vm->const_vals[c->vm->lastline_idx1 - 1];
+}
+/* bref_base tag bit 2: the entry parked a `$_` too (bref_ll holds it; bit 1 is node_bref_block's marker) */
+#define KORB_BREF_LL 2u
+/* ll: the scope touches `$_` too: park the caller's and start at nil */
+static inline void korb_bref_push(CTX *c, korb_value v, const korb_value *const base, const bool ll) {
     if (UNLIKELY(c->bref_n == c->bref_cap)) korb_bref_grow(c);
-    c->bref_base[c->bref_n] = base;
+    if (UNLIKELY(ll)) {
+        korb_value *const cell = korb_lastline_cell(c);
+        c->bref_ll[c->bref_n] = *cell; *cell = KORB_NIL;
+        c->bref_base[c->bref_n] = (const korb_value *)((uintptr_t)base | KORB_BREF_LL);
+    }
+    else c->bref_base[c->bref_n] = base;
     c->bref_saved[c->bref_n++] = v;
 }
 const korb_value *korb_block_home_base(const struct korb_vm *vm, const korb_value *base);   /* korb_runtime.c */
+const korb_value *korb_block_bref_home(CTX *c, const korb_value *base);   /* korb_runtime.c: the same, the main top level too */
 const korb_value *korb_ep_home_base(const struct korb_vm *vm, korb_value h);   /* korb_runtime.c */
 uint32_t korb_dregx_src_enc(struct korb_vm *vm, korb_value src, uint32_t flags);   /* korb_runtime.c */
 /* The bref entry parking home frame `hb`'s `$~` (UINT32_MAX: the cell is already
@@ -1338,14 +1356,29 @@ static inline uint32_t korb_bref_home_index(const CTX *const c, const korb_value
     if (hb == NULL || hb < c->slots || hb >= c->slots_limit) return k;   /* not the stack the entries are on */
     for (uint32_t i = c->bref_n; i-- > 0; ) {
         const uintptr_t eb = (uintptr_t)c->bref_base[i];
-        if (eb & 1u) { if ((const korb_value *)(eb & ~(uintptr_t)1u) == hb) break; continue; }
-        if ((const korb_value *)eb <= hb) break;
+        if (eb & 1u) { if ((const korb_value *)(eb & ~(uintptr_t)3u) == hb) break; continue; }
+        if ((const korb_value *)(eb & ~(uintptr_t)KORB_BREF_LL) <= hb) break;
         k = i;
     }
     return k;
 }
+/* korb_bref_home_index for `$_`: the lowest entry above the home that parked a `$_` (UINT32_MAX: the cell is the home's) */
+static inline uint32_t korb_bref_home_index_ll(const CTX *const c, const korb_value *const hb) {
+    uint32_t k = UINT32_MAX;
+    if (hb == NULL || hb < c->slots || hb >= c->slots_limit) return k;
+    for (uint32_t i = c->bref_n; i-- > 0; ) {
+        const uintptr_t eb = (uintptr_t)c->bref_base[i];
+        if (eb & 1u) { if ((const korb_value *)(eb & ~(uintptr_t)3u) == hb) break; continue; }
+        if ((const korb_value *)(eb & ~(uintptr_t)KORB_BREF_LL) <= hb) break;
+        if (eb & KORB_BREF_LL) k = i;
+    }
+    return k;
+}
 static inline korb_value korb_bref_pop(CTX *c) {
-    return LIKELY(c->bref_n != 0) ? c->bref_saved[--c->bref_n] : KORB_NIL;
+    if (UNLIKELY(c->bref_n == 0)) return KORB_NIL;
+    --c->bref_n;
+    if (UNLIKELY((uintptr_t)c->bref_base[c->bref_n] & KORB_BREF_LL)) *korb_lastline_cell(c) = c->bref_ll[c->bref_n];
+    return c->bref_saved[c->bref_n];
 }
 
 static inline bool korb_frame_escaped(const korb_value *base) {
@@ -1390,7 +1423,7 @@ korb_invoke_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
     (void)def_class; (void)self;
     NODE *const body = m->body;
     const bool bref_scope = UNLIKELY(m->uses_backref != 0);   /* $~ is per method frame */
-    if (bref_scope) { korb_value *const bcell = korb_re_tilde_cell(c); korb_bref_push(c, *bcell, base); *bcell = KORB_NIL; }
+    if (bref_scope) { korb_value *const bcell = korb_re_tilde_cell(c); korb_bref_push(c, *bcell, base, (m->uses_backref & 2u) != 0); *bcell = KORB_NIL; }
     RESULT r = (*body->head.dispatcher)(c, body, base + locals_cnt);
     if (bref_scope) *korb_re_tilde_cell(c) = korb_bref_pop(c);   /* re-read: the table may have grown */
     if (r.state == KORB_RETURN) {

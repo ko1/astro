@@ -348,6 +348,19 @@ node_gvar_coerce(CTX *c, NODE *n, korb_value *slots, uint32_t kind, korb_value v
     return RESULT_OK(slots[0]);
 }
 
+// `$> = v` / an alias of $stdout or $stderr: the write-method check names the variable as written (CRuby);
+// node_const_set checks again under the real name, which then passes.
+NODE_DEF @noinline
+node_gvar_out_check(CTX *c, NODE *n, korb_value *slots, uint32_t shown@sym, korb_value val@child)
+{
+    (void)n;
+    slots[0] = val;                                     /* park: #respond_to_missing? can run Ruby */
+    if (korb_responds_to_coerce_p(c, slots + 1, &slots[0], korb_intern_lit(c->vm, "write", 5))) return RESULT_OK(slots[0]);
+    const korb_value v = slots[0];
+    const char *const vn = (v == KORB_NIL) ? "NilClass" : (v == KORB_TRUE) ? "TrueClass" : (v == KORB_FALSE) ? "FalseClass" : korb_coerce_name(c, v);
+    return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "%s must have write method, %s given", korb_sym_name(c->vm, shown), vn);
+}
+
 NODE_DEF @noinline
 node_deprecated_gvar_warn(CTX *c, NODE *n, korb_value *slots, const char *name, uint32_t line, uint32_t regexp_ok, korb_value val@child)
 {
@@ -1591,7 +1604,23 @@ node_for(CTX *c, NODE *n, korb_value *slots, int32_t orig_off, int32_t iter_off,
     if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
     slots[orig_off] = cr.value;                             /* the original collection (for's value) */
     slots[iter_off] = cr.value;
-    if ((one & 2u) && !KORB_ARRAY_P(slots[iter_off]) && !KORB_RANGE_P(slots[iter_off])) {   /* obj.each { body } (CRuby) */
+    if (KORB_RANGE_P(slots[iter_off]) && FIXNUM_P(VAL2RANGE(slots[iter_off])->rbegin) && FIXNUM_P(VAL2RANGE(slots[iter_off])->rend) &&
+        LIKELY(korb_range_each_booted(c->vm))) {
+        /* an Integer range counts without an Array (`for i in 1..10**9`) */
+        const KorbRange *const r = VAL2RANGE(slots[iter_off]);
+        const korb_sword_t hi = FIX2LONG(r->rend) - (r->exclude_end ? 1 : 0);
+        for (korb_sword_t i = FIX2LONG(r->rbegin); i <= hi; i++) {
+            slots[var_off] = LONG2FIX(i);
+            RESULT br;
+            do { br = EVAL_ARG(c, body); } while (UNLIKELY(br.state == KORB_REDO));
+            if (UNLIKELY(br.state != KORB_NORMAL)) {
+                if (br.state == KORB_BREAK && c->break_blk == NULL) return RESULT_OK(br.value);
+                if (br.state != KORB_NEXT) return br;
+            }
+        }
+        return RESULT_OK(slots[orig_off]);
+    }
+    if ((one & 2u) && !KORB_ARRAY_P(slots[iter_off])) {   /* obj.each { body } (CRuby): an endless / Float / String range too */
         slots[0] = slots[iter_off];
         const RESULT er = korb_for_each(c, slots, blk, &slots[base_off], &slots[self_off], line);
         if (UNLIKELY(er.state != KORB_NORMAL)) return er;
@@ -1748,7 +1777,7 @@ node_simple_entry(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t param
         for (uint32_t i = params_cnt; i < locals_cnt; i++) base[i] = 0;   /* body locals start nil */
     slots = base + locals_cnt;                  /* the body runs above the frame */
     const bool bref_scope = UNLIKELY(uses_backref != 0);   /* $~ is per method frame */
-    if (bref_scope) { korb_value *const bcell = korb_re_tilde_cell(c); korb_bref_push(c, *bcell, base); *bcell = KORB_NIL; }
+    if (bref_scope) { korb_value *const bcell = korb_re_tilde_cell(c); korb_bref_push(c, *bcell, base, (uses_backref & 2u) != 0); *bcell = KORB_NIL; }
     RESULT r = EVAL_ARG(c, body);
     if (bref_scope) *korb_re_tilde_cell(c) = korb_bref_pop(c);
     /* a plain return with no env made: here; a RETURN to consume, an escaped frame, a RAISE: the shared
@@ -2286,9 +2315,10 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
         for (korb_value o = KORB_CLASS_P(c->eval_cref) ? VAL2CLASS(c->eval_cref)->enclosing : KORB_NIL;
              eidx == UINT32_MAX && KORB_CLASS_P(o); o = VAL2CLASS(o)->enclosing)
             eidx = korb_const_index_owned(vm, name_sym, o);
-        if (eidx == UINT32_MAX && owner_name == 0 && line != 0 && !korb_const_object_fallback_p(vm, c->eval_cref)) {
-            /* a BasicObject-rooted receiver: no top-level fallback either (CRuby: "uninitialized constant B::Object").
-             * line 0 = a read the parser made up (`::X` reads Object through one) */
+        if (eidx == UINT32_MAX && line != 0 && !korb_const_object_fallback_p(vm, c->eval_cref)) {
+            /* a BasicObject-rooted receiver: no top-level fallback either (CRuby: "uninitialized constant B::Object");
+             * the lexical scopes were searched above, each its own table.  line 0 = a read the parser made up
+             * (`::X` reads Object through one) */
             const korb_value ec = c->eval_cref;
             slots[0] = VAL2CLASS(ec)->is_singleton && KORB_CLASS_P(VAL2CLASS(ec)->superclass) ? VAL2CLASS(ec)->superclass : ec;
             slots[1] = ID2SYM(name_sym);
@@ -3909,15 +3939,18 @@ node_bref_block(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t frame_s
 {
     (void)n;
     const korb_value *const base = slots - frame_size;
-    const korb_value *const hb = korb_block_home_base(c->vm, base);
+    const korb_value *const hb = korb_block_bref_home(c, base);
     const uint32_t k = korb_bref_home_index(c, hb);
     if (LIKELY(k == UINT32_MAX)) return EVAL_ARG(c, body);
     korb_value *cell = korb_re_tilde_cell(c);
-    korb_bref_push(c, *cell, (const korb_value *)((uintptr_t)hb | 1u));   /* the yielding method's $~ (rooted), marked with the home */
+    const uint32_t kl = korb_bref_home_index_ll(c, hb);   /* the home's `$_`, where one was parked */
+    korb_bref_push(c, *cell, (const korb_value *)((uintptr_t)hb | 1u), kl != UINT32_MAX);   /* the yielding method's (rooted), marked with the home */
     *cell = c->bref_saved[k];
+    if (kl != UINT32_MAX) *korb_lastline_cell(c) = c->bref_ll[kl];
     const RESULT r = EVAL_ARG(c, body);
     cell = korb_re_tilde_cell(c);                       /* re-read: the table may have grown */
     c->bref_saved[k] = *cell;
+    if (kl != UINT32_MAX) c->bref_ll[kl] = *korb_lastline_cell(c);
     *cell = korb_bref_pop(c);
     return r;
 }

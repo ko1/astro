@@ -670,6 +670,19 @@ module Kernel
   private def putc(obj)
     $stdout.putc(obj)
   end
+
+  # -n/-p's $_-editing helpers (CRuby ruby.c), defined by main.c's wrapper.  Here, not in that
+  # wrapper: the prelude's $_ is the caller's, like the C methods these stand for.
+  def self.__dash_n_helpers
+    def chomp(*a) = ($_ = $_.chomp(*a))
+    def chop = ($_ = $_.chop)
+    def sub(*a, &b) = ($_ = $_.sub(*a, &b))
+    def gsub(*a, &b) = ($_ = $_.gsub(*a, &b))
+    def sub!(*a, &b) = $_.sub!(*a, &b)
+    def gsub!(*a, &b) = $_.gsub!(*a, &b)
+    module_function :chomp, :chop, :sub, :gsub, :sub!, :gsub!
+  end
+  private_class_method :__dash_n_helpers
 end
 
 class IO

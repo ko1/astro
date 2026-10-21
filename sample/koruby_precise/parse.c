@@ -36,6 +36,7 @@ struct kp_frame {
     bool uses_block;          /* yield / block_given? seen → reserve 2 frame-top cells */
     bool uses_backref;        /* the body can set `$~` (regexp literal / =~ / a matching method
                                * name) → the invoke path saves and restores the caller's */
+    bool uses_lastline;       /* … and `$_` (read / written, gets / readline): it is parked too */
     bool block_backref;       /* a block (or a frame between it and its method) touches `$~`:
                                * node_bref_block points the cell at the home method's */
     bool it_param;            /* `{ it * 2 }` — slot 0 is the implicit `it` (prism lists no name for it) */
@@ -655,6 +656,7 @@ push_frame(struct kp_ctx *tc, const pm_constant_id_list_t *locals)
     f->synth_cnt = 0;
     f->uses_block = false;
     f->uses_backref = false;
+    f->uses_lastline = false;
     f->blk_fwd_name = 0;
     f->block_backref = false;
     f->it_param = false;
@@ -709,6 +711,16 @@ static void kp_note_backref(struct kp_ctx *tc) {
     while (mf && mf->method_mid == 0 && !mf->dm_body && mf->prev) { mf->block_backref = true; mf = mf->prev; }
     if (mf) mf->uses_backref = true;
 }
+/* The same for `$_` (CRuby's other svar): the method frame also parks the caller's `$_`.  Not in the
+ * prelude, whose gets stands for CRuby's C method and sets the caller's. */
+static bool kp_internal_source(const char *const fname);   /* fwd */
+static void kp_note_lastline(struct kp_ctx *tc) {
+    if (kp_internal_source(tc->fname)) return;
+    kp_note_backref(tc);
+    struct kp_frame *mf = tc->frame;
+    while (mf && mf->method_mid == 0 && !mf->dm_body && mf->prev) mf = mf->prev;
+    if (mf) mf->uses_lastline = true;
+}
 /* Method names whose builtin sets `$~` (CRuby sets the backref in the CALLER's
  * frame from a C method, so a Ruby method that calls one must own the save).
  * A regexp literal in the same body already marks it; this catches the shapes
@@ -717,10 +729,16 @@ static void kp_note_backref_call(struct kp_ctx *tc, const char *name) {
     static const char *const setters[] = {
         "=~", "!~", "match", "scan", "gsub", "gsub!", "sub", "sub!", "split",
         "grep", "grep_v", "index", "rindex", "byteindex", "byterindex", "partition", "rpartition",
-        "last_match", "start_with?", "end_with?", "slice", "slice!", NULL,
+        "last_match", "start_with?", "end_with?", "slice", "slice!",
+        "gets", "readline",                                  /* these set the caller's `$_` */
+        NULL,
     };
     for (uint32_t i = 0; setters[i]; i++)
-        if (strcmp(name, setters[i]) == 0) { kp_note_backref(tc); return; }
+        if (strcmp(name, setters[i]) == 0) {
+            if (strcmp(name, "gets") == 0 || strcmp(name, "readline") == 0) kp_note_lastline(tc);
+            else kp_note_backref(tc);
+            return;
+        }
 }
 static void kp_needs_definee(struct kp_ctx *tc) {
     struct kp_frame *mf = tc->frame;
@@ -4024,6 +4042,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
     if (def_blk_used && tc->fname && strcmp(tc->fname, KORB_PRELUDE_FILE) != 0) korb_ub_mid_used_note(tc->c->vm, kp_intern_cid(tc, dn->name));   /* not the prelude's (CRuby's builtins are C) */
     uint32_t uses_block = (tc->frame->uses_block ? KORB_DEFF_USES_BLOCK : 0u) |
                           (tc->frame->uses_backref ? KORB_DEFF_USES_BACKREF : 0u) |
+                          (tc->frame->uses_lastline ? KORB_DEFF_USES_LASTLINE : 0u) |
                           (tc->frame->fwd_slot >= 0 ? KORB_DEFF_FWD_ALL : 0u) |
                           (!def_blk_used && kp_intern_cid(tc, dn->name) != tc->c->vm->mid_initialize ? KORB_DEFF_BLK_UNUSED : 0u);
     void *const linfo = build_locals_info(tc);   /* before pop_frame: it frees the frame */
@@ -4046,7 +4065,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
     NODE *entry = NULL;
     if (kw_info == NULL && rest_slot < 0 && post_cnt == 0 && req_cnt == params_cnt)
         entry = ALLOC_node_simple_entry(body, params_cnt, frame_size,
-                                        (uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u);
+                                        ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
 
     /* self at the def site (enclosing frame) = the default definee.  A `def`
      * inside a block has no method entry of its own to name the cref, so bake
@@ -4088,7 +4107,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
             NODE *b = body;
             for (uint32_t pi = params_cnt; pi-- > a; )
                 b = ALLOC_node_seq(ALLOC_node_lset((int32_t)pi - (int32_t)frame_size, opt_defaults[pi - req_cnt]), b);
-            es[a - req_cnt] = ALLOC_node_simple_entry(b, a, frame_size, (uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u);
+            es[a - req_cnt] = ALLOC_node_simple_entry(b, a, frame_size, ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
             code_repo_add("opt_entry", es[a - req_cnt], true);
         }
         korb_optent_put(tc->c->vm, body, es);   /* the def reuses these nodes (korb_opt_entries_build) */
@@ -7015,6 +7034,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         if (gn == korb_intern(tc->c->vm, "$!", 2)) return ALLOC_node_errinfo();   /* $! = current exception */
         if (gn == korb_intern(tc->c->vm, "$@", 2)) return ALLOC_node_errinfo_bt(0);   /* $@ = $!.backtrace */
         if (gn == korb_intern(tc->c->vm, "$~", 2)) kp_note_backref(tc);           /* reading it starts the frame at nil */
+        if (gn == korb_intern(tc->c->vm, "$_", 2)) kp_note_lastline(tc);
         if (gn == korb_intern(tc->c->vm, "$&", 2)) { kp_note_backref(tc); return ALLOC_node_backref(0); }  /* alias 経由 ($MATCH 等) */
         if (gn == korb_intern(tc->c->vm, "$`", 2)) { kp_note_backref(tc); return ALLOC_node_backref(1); }
         if (gn == korb_intern(tc->c->vm, "$'", 2)) { kp_note_backref(tc); return ALLOC_node_backref(2); }
@@ -7047,8 +7067,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       }
       case PM_GLOBAL_VARIABLE_WRITE_NODE: {
         { NODE *ro = kp_gvar_readonly_write(tc, node, ((const pm_global_variable_write_node_t *)node)->name); if (ro) return ro; }
-        if ((kp_gvar_alias_seed(tc), kp_gvar_resolve)(kp_intern_cid(tc, ((const pm_global_variable_write_node_t *)node)->name))
-            == korb_intern(tc->c->vm, "$~", 2)) kp_note_backref(tc);   /* `$~ = v` is frame-local too */
+        { const uint32_t wn = (kp_gvar_alias_seed(tc), kp_gvar_resolve)(kp_intern_cid(tc, ((const pm_global_variable_write_node_t *)node)->name));
+          if (wn == korb_intern(tc->c->vm, "$~", 2)) kp_note_backref(tc);   /* `$~ = v` is frame-local too */
+          if (wn == korb_intern(tc->c->vm, "$_", 2)) kp_note_lastline(tc); }
         if ((kp_gvar_alias_seed(tc), kp_gvar_resolve)(kp_intern_cid(tc, ((const pm_global_variable_write_node_t *)node)->name))
             == korb_intern(tc->c->vm, "$@", 2)) {                /* `$@ = v` → $!.set_backtrace(v) */
             /* the value is an @child evaluated at this node's own cursor
@@ -7088,6 +7109,12 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         }
         NODE *val;
         WITH_CHAIN(tc, kind_node_const_set.slot_count, (val = transduce(tc, gw->value)));
+        {   /* `$> = v` / `alias $out $stdout; $out = v`: the TypeError names what was written */
+            const uint32_t written = kp_intern_cid(tc, gw->name);
+            const char *const rn = korb_sym_name(tc->c->vm, name);
+            if (written != name && (strcmp(rn, "$stdout") == 0 || strcmp(rn, "$stderr") == 0))
+                val = ALLOC_node_gvar_out_check(written, val);
+        }
         return build_const_set(tc, name, kp_gvar_coerce_wrap(tc, name, val));
       }
       case PM_GLOBAL_VARIABLE_OPERATOR_WRITE_NODE: {     /* `$x op= v` */

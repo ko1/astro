@@ -182,6 +182,13 @@ module Marshal
         _dump(v, out, st)
       elsif Exception === o
         _dump_exception(o, out, st)
+      elsif (b = __builtin_base(_klass(o)))            # String.clone's instances: CRuby goes by the T_STRING layout
+        if b == String then _dump_string(o, out, st)
+        elsif b == Array then _dump_array(o, out, st)
+        elsif b == Hash then _dump_hash(o, out, st)
+        elsif b == Regexp then _dump_regexp(o, out, st)
+        else _dump_generic(o, out, st)
+        end
       else
         _dump_generic(o, out, st)
       end
@@ -659,6 +666,10 @@ module Marshal
     segs.each_with_index.reduce(Object) do |m, (n, i)|
       m.const_get(n, false)
     rescue NameError
+      # a name interned in another encoding (ISO-8859-1 "R\xE9sum\xE9"): the path carries no tag, match the bytes
+      if !n.ascii_only? && (hit = (m.constants(false) rescue []).find { |s| s.to_s.b == n.b })
+        next m.const_get(hit, false)
+      end
       # CRuby names the path up to the missing segment, "::" included when more follow
       raise ArgumentError, "undefined class/module #{segs[0..i].join("::")}#{i < segs.size - 1 ? "::" : ""}"
     end
@@ -740,7 +751,7 @@ module Marshal
       h.compare_by_identity if inner.compare_by_identity?   # nested 'C:SubHash' + 'C:Hash'
       h
     when Regexp                                        # the subclass's own #initialize may take other arguments
-      r = ALLOC.bind_call(cls); Regexp.instance_method(:initialize).bind_call(r, inner.source, inner.options); r   # looked up now: not yet defined when this file loads
+      r = ALLOC.bind_call(cls); (cls <= Regexp ? Regexp : cls).instance_method(:initialize).bind_call(r, inner.source, inner.options); r   # Regexp.clone: its own copy   # looked up now: not yet defined when this file loads
     else inner
     end
   rescue StandardError
@@ -767,7 +778,7 @@ module Marshal
            when Hash   then Hash
            when Regexp then Regexp
            end
-    raise ArgumentError, "dump format error (user class)" if base.nil? || !(cls <= base)
+    raise ArgumentError, "dump format error (user class)" if base.nil? || !(cls <= base || __builtin_base(cls) == base)
   end
 
   # #cause has no setter — Kernel#raise's cause: keyword is the only builder, so

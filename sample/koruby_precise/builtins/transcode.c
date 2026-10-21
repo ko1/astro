@@ -447,6 +447,26 @@ static void korb_tc_put(struct korb_tc_out *o, const void *p, size_t n)
     o->len += n;
 }
 
+static size_t korb_tc_run(const struct korb_tc *from, const char *fromb, const struct korb_tc *to,
+                          const unsigned char *src, size_t slen, uint32_t flags, const char *replb, uint32_t repl_len,
+                          korb_sword_t maxb, struct korb_tc_out *out, uint8_t *smode, uint8_t *dmode,
+                          int *perrcode, size_t *perrpos, uint32_t *perrcp, uint32_t *perrlen);   /* fwd */
+/* Bytes in encoding `enc_name` as a malloc'd, NUL-terminated UTF-8 copy (a class name put into a UTF-8
+ * message), or NULL: no converter, or the bytes do not convert. */
+static char *
+korb_tc_to_utf8_dup(const char *const enc_name, const unsigned char *const src, const size_t slen)
+{
+    struct korb_tc from, to;
+    if (!korb_tc_find(enc_name, &from) || !korb_tc_find("UTF-8", &to)) return NULL;
+    struct korb_tc_out out = { NULL, 0, 0 };
+    uint8_t smode = KTC_JIS_ASCII, dmode = KTC_JIS_ASCII;
+    int errcode = -1; size_t errpos = 0; uint32_t errcp = 0, errlen = 0;
+    (void)korb_tc_run(&from, enc_name, &to, src, slen, 0, NULL, 0, -1, &out, &smode, &dmode, &errcode, &errpos, &errcp, &errlen);
+    if (errcode >= 0) { free(out.b); return NULL; }
+    korb_tc_put(&out, "", 1);                            /* the terminator */
+    return out.b;
+}
+
 /* The conversion loop of __transcode, resumable: converts src[0, slen) until it ends or
  * a character fails, keeping the ISO-2022-JP shift states in *smode / *dmode.  Returns the
  * bytes consumed; on a failure *errcode (see __transcode) and the offending position. */

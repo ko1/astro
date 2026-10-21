@@ -534,6 +534,7 @@ struct korb_scope_stacks {
     korb_value *cref_saved;   uint32_t cref_n, cref_cap;
     korb_value *bref_saved;   uint32_t bref_n, bref_cap;
     const korb_value **bref_base;
+    korb_value *bref_ll;
     korb_value *errinfo;      uint32_t errinfo_n, errinfo_cap;
     /* the current cref state (what korb_cref_push saves): a fiber that yields
      * inside class_eval must not leave its definee to the resumer */
@@ -1346,6 +1347,8 @@ struct korb_vm {
     korb_method_fn s2s_fn[6];
     uint64_t s2s_serial;
     bool     s2s_ok;
+    uint64_t reach_serial;   /* Range#each still the booted one (to_a / last(n) count in C), cached for that method_serial */
+    bool     reach_ok;
     /* bumped whenever constant *resolution* could change: a new (name, owner)
      * entry, a remove_const, or an include/prepend/extend that alters an
      * ancestry.  Reassigning an existing constant does not move its index, so it
@@ -1415,6 +1418,7 @@ struct korb_vm {
     uint32_t *const_names;
     korb_value    *const_vals;
     uint32_t  tilde_idx1;            /* const-table index of "$~", +1 (0 = not resolved yet) */
+    uint32_t  lastline_idx1;         /* the same for "$_" */
     korb_value    *const_owners;
     uint32_t  const_cnt, const_capa;
     /* Open-addressed index over the table above: (name_sym, owner class serial)
@@ -1949,6 +1953,7 @@ struct CTX_struct {
     korb_value    *bref_saved;
     uint32_t  bref_n, bref_cap;
     const korb_value **bref_base;   /* per entry: the frame that parked it (a block finds its home's $~ by it) */
+    korb_value    *bref_ll;         /* per entry: the caller's `$_`, parked with its `$~` (both are per method frame) */
     korb_value    *errinfo;
     uint32_t  errinfo_n, errinfo_cap;
     /* An exception a container's element #inspect / #to_s raised.  The formatter
@@ -2037,13 +2042,13 @@ static inline void korb_scope_stacks_swap(CTX *const c, struct korb_scope_stacks
     const struct korb_scope_stacks t = *s;
     s->refine_saved = c->refine_saved; s->refine_n = c->refine_n; s->refine_cap = c->refine_cap;
     s->cref_saved = c->cref_saved;     s->cref_n = c->cref_n;     s->cref_cap = c->cref_cap;
-    s->bref_saved = c->bref_saved;     s->bref_n = c->bref_n;     s->bref_cap = c->bref_cap; s->bref_base = c->bref_base;
+    s->bref_saved = c->bref_saved;     s->bref_n = c->bref_n;     s->bref_cap = c->bref_cap; s->bref_base = c->bref_base; s->bref_ll = c->bref_ll;
     s->errinfo = c->errinfo;           s->errinfo_n = c->errinfo_n; s->errinfo_cap = c->errinfo_cap;
     s->def_definee = c->def_definee; s->cvar_cref = c->cvar_cref; s->eval_cref = c->eval_cref;
     s->eval_outer_cref = c->eval_outer_cref; s->kwargs_park = c->kwargs_park;
     c->refine_saved = t.refine_saved; c->refine_n = t.refine_n; c->refine_cap = t.refine_cap;
     c->cref_saved = t.cref_saved;     c->cref_n = t.cref_n;     c->cref_cap = t.cref_cap;
-    c->bref_saved = t.bref_saved;     c->bref_n = t.bref_n;     c->bref_cap = t.bref_cap; c->bref_base = t.bref_base;
+    c->bref_saved = t.bref_saved;     c->bref_n = t.bref_n;     c->bref_cap = t.bref_cap; c->bref_base = t.bref_base; c->bref_ll = t.bref_ll;
     c->errinfo = t.errinfo;           c->errinfo_n = t.errinfo_n; c->errinfo_cap = t.errinfo_cap;
     c->def_definee = t.def_definee; c->cvar_cref = t.cvar_cref; c->eval_cref = t.eval_cref;
     c->eval_outer_cref = t.eval_outer_cref; c->kwargs_park = t.kwargs_park;
@@ -2086,9 +2091,12 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
     for (uint32_t _k = 0; _k < (s)->cref_n; _k++)                            \
         if ((s)->cref_saved[_k] != KORB_NIL)                                 \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &(s)->cref_saved[_k]);      \
-    for (uint32_t _k = 0; _k < (s)->bref_n; _k++)                            \
+    for (uint32_t _k = 0; _k < (s)->bref_n; _k++) {                          \
         if ((s)->bref_saved[_k] != KORB_NIL && (s)->bref_saved[_k] != 0)     \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &(s)->bref_saved[_k]);      \
+        if (((uintptr_t)(s)->bref_base[_k] & 2u) && (s)->bref_ll[_k] != KORB_NIL) \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &(s)->bref_ll[_k]);         \
+    }                                                                        \
     for (uint32_t _k = 0; _k < (s)->errinfo_n; _k++)                         \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(s)->errinfo[_k]);             \
     korb_value *const _cr[5] = { &(s)->def_definee, &(s)->cvar_cref, &(s)->eval_cref, \
@@ -2176,9 +2184,12 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
     for (uint32_t _ci = 0; _ci < (c)->cref_n; _ci++)                         \
         if ((c)->cref_saved[_ci] != KORB_NIL)                                \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->cref_saved[_ci]);     \
-    for (uint32_t _bi = 0; _bi < (c)->bref_n; _bi++)                         \
+    for (uint32_t _bi = 0; _bi < (c)->bref_n; _bi++) {                       \
         if ((c)->bref_saved[_bi] != KORB_NIL && (c)->bref_saved[_bi] != 0)   \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->bref_saved[_bi]);     \
+        if (((uintptr_t)(c)->bref_base[_bi] & 2u) && (c)->bref_ll[_bi] != KORB_NIL) \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->bref_ll[_bi]);        \
+    }                                                                        \
     for (uint32_t _ri = 0; _ri < (c)->refine_n; _ri++) {                     \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->refine_saved[_ri]);       \
     }                                                                        \
