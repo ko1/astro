@@ -274,6 +274,10 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   （CRuby は Onigmo の gb18030 の後ろ向き状態機械 left_adjust_char_head で文字の頭を探す。koruby は前から数える）。
   shift_jis は 10/23 に 0（done）。
 - test/ruby の残り（10/19 に見て見送ったもの）:
+  - Proc#== で、外の変数を捕まえないブロックを `&blk` の素通し（kp_blk_passthru）で 2 回受け取った Proc どうしが等しくない
+    （test_proc の test_eq、Feature #14627: `def m(&b) = [n(&b), n(&b)]` が CRuby は ==）。深さ 0 の Proc は作るたびに
+    識別用の env（korb_make_proc、backtrace のため）を新しく作るので env が違う。frame の番地で比べると別の呼び出しの Proc
+    まで等しくなるので、直すならフレームごとに識別用の env を使い回す（EP セルとの関係を要検討）。
   - Hash の String キーを fstring にしない（test_hash の fstring キー 3 件）。プールが強い根なので、キーを全部入れると消えなくなる
     （CRuby の fstring 表は弱参照）。`String#-@` の受け手を入れない件は 10/22 に直した（done.md）。
   - astrogre の捕獲グループは 256 個まで（CRuby は 32767）。配列が固定長（context.h ASTROGRE_MAX_GROUPS）。
