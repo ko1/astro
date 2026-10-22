@@ -393,6 +393,13 @@ uint32_t korb_const_in_ancestry_al(CTX *c, korb_value cref, uint32_t name_sym, k
 uint32_t korb_const_in_ancestry_scoped_al(CTX *c, korb_value recv, uint32_t name_sym, korb_value *al_mod);   /* scoped, same */    /* same; stops at a pending autoload */
 uint32_t korb_const_in_ancestry_scoped(const struct korb_vm *vm, korb_value recv, uint32_t name_sym);   /* Recv::NAME — skips Object */
 RESULT korb_obj_singleton(CTX *c, korb_value *slots, korb_value obj);
+RESULT korb_cfunc_sigs_apply(CTX *c, korb_value *slots);   /* prelude/cfunc_sigs.rb, once */
+void korb_lit_note(struct korb_vm *vm, const char *bytes, uint32_t len);          /* parse: a string literal's bytes */
+bool korb_lit_maybe(const struct korb_vm *vm, const char *bytes, uint32_t len);   /* some literal may have these bytes */
+void korb_fstr_adopt(struct korb_vm *vm, korb_value v);                            /* v becomes the pool entry */
+korb_value *korb_blk_receiver(const CTX *c, korb_value *base, const korb_value *denv);    /* node_blkparam's break target */
+#define KORB_CFUNC_SIGS_ENSURE(c_, slots_) do { \
+    if (UNLIKELY(!(c_)->vm->cfunc_sigs_done) && (c_)->vm->boot_done) CHECK(korb_cfunc_sigs_apply((c_), (slots_))); } while (0)
 RESULT korb_definee_class(CTX *c, korb_value *slots);   /* c->def_definee, an instance_eval receiver's singleton made on first use */
 /* `uses_block` operand of node_def/node_singleton_def: a small flags word. */
 #define KORB_DEFF_USES_BLOCK   1u

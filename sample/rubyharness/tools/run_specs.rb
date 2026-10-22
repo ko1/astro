@@ -67,6 +67,7 @@ end
 #          :whole_crash — SEGV that couldn't be localized (not all `p` lines, or
 #                         exceeded MAX_RECOVER); the file's tail is lost
 #          :timeout
+#          :ref_timeout — the CRuby reference run timed out: its output is cut short, not a comparison
 def classify_diff(file, interp, ref, secs, tmp)
   src        = File.readlines(file, chomp: true)
   exec_lines = src.each_index.select { |i| s = src[i].strip; !s.empty? && !s.start_with?('#') }
@@ -93,7 +94,10 @@ def classify_diff(file, interp, ref, secs, tmp)
       return { status: :whole_crash, crash_lines: crash_lines }
     end
     # completed: diff vs CRuby on the SAME (skipped) content so lines align.
-    ref_out, = run(ref + [tmp], secs)
+    # the reference only makes the expected output: more time (CRuby's crash report writes a C backtrace, seconds),
+    # and a cut-short one must not read as koruby FAIL lines (crash_report_1022 under load, 10/22)
+    ref_out, rcode = run(ref + [tmp], secs * 3)
+    return { status: :ref_timeout } if rcode == 124
     a = out.lines
     b = ref_out.lines
     pass = fail = 0
@@ -134,7 +138,7 @@ workers = Array.new([opts[:jobs], files.size].min) do |w|
             end
         mutex.synchronize { results[file] = r }
         tick.call({ ok: (r[:fail].to_i + r[:crash].to_i).zero? ? '.' : (r[:crash].to_i > 0 ? 'x' : 'F'),
-                    whole_crash: 'X', timeout: 'T', pass: '.', fail: 'F', err: 'E', crash: 'X' }[r[:status]] || '?')
+                    whole_crash: 'X', timeout: 'T', ref_timeout: 'R', pass: '.', fail: 'F', err: 'E', crash: 'X' }[r[:status]] || '?')
       end
     ensure
       File.delete(tmp) if File.exist?(tmp)
@@ -164,12 +168,14 @@ if opts[:diff]
       tally[c][:wcrash] += 1; tally[:TOTAL][:wcrash] += 1
     when :timeout
       tally[c][:timeout] += 1; tally[:TOTAL][:timeout] += 1
+    when :ref_timeout
+      tally[c][:ref_timeout] += 1; tally[:TOTAL][:ref_timeout] += 1
     end
   end
-  cols = %i[pass fail crash wcrash timeout]
-  puts format('%-18s %8s %6s %6s %7s %6s', 'category', 'PASS', 'FAIL', 'CRASH', 'WCRASH', 'TIMEO')
+  cols = %i[pass fail crash wcrash timeout ref_timeout]
+  puts format('%-18s %8s %6s %6s %7s %6s %6s', 'category', 'PASS', 'FAIL', 'CRASH', 'WCRASH', 'TIMEO', 'REFTO')
   tally.sort_by { |k, _| k == :TOTAL ? 'zzz' : k.to_s }.each do |c, h|
-    puts format('%-18s %8d %6d %6d %7d %6d', c, *cols.map { |k| h[k] })
+    puts format('%-18s %8d %6d %6d %7d %6d %6d', c, *cols.map { |k| h[k] })
   end
   # TODO lists
   failed = results.select { |_, r| r[:status] == :ok && r[:fail].to_i > 0 }
@@ -182,14 +188,14 @@ if opts[:diff]
     puts "\nrecovered CRASH assertions (file: lines) — #{recov.values.sum { |r| r[:crash] }} total:"
     recov.sort.first(40).each { |f, r| puts "  #{f}: #{r[:crash_lines].join(', ')}" }
   end
-  %i[whole_crash timeout].each do |st|
+  %i[whole_crash timeout ref_timeout].each do |st|
     bad = results.select { |_, r| r[:status] == st }.keys.sort
     next if bad.empty?
     puts "\n#{st.to_s.upcase} (#{bad.size}):"
     bad.first(40).each { |f| puts "  #{f}" }
   end
   t = tally[:TOTAL]
-  exit(t[:fail] + t[:crash] + t[:wcrash] + t[:timeout] == 0 ? 0 : 1)
+  exit(t[:fail] + t[:crash] + t[:wcrash] + t[:timeout] + t[:ref_timeout] == 0 ? 0 : 1)
 else
   results.each { |file, r| c = cat_of.call(file); tally[c][r[:status]] += 1; tally[:TOTAL][r[:status]] += 1 }
   cols = %i[pass fail err crash timeout]

@@ -3202,6 +3202,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         const pm_string_node_t *const sn = (const pm_string_node_t *)cn->receiver;
         uint32_t slen;
         const char *const sbytes = kp_strdup_pm(&sn->unescaped, &slen);
+        korb_lit_note(tc->c->vm, sbytes, slen);
         const uint8_t senc = kp_forced_enc(sn->base.flags, tc->src_enc);
         if (senc == KORB_ENC_UTF8 && UNLIKELY(OPTION.debug_fsl || tc->c->vm->parse_debug_fsl)) return ALLOC_node_str_frozen_dbg(sbytes, slen, tc->fname, line);
         return (senc != KORB_ENC_UTF8) ? ALLOC_node_str_enc(sbytes, slen, senc, 2u)
@@ -5623,6 +5624,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         const pm_string_node_t *sn = (const pm_string_node_t *)node;
         uint32_t len;
         const char *bytes = kp_strdup_pm(&sn->unescaped, &len);
+        korb_lit_note(tc->c->vm, bytes, len);
         /* An escape can force the literal away from the file's encoding: `\uNNNN`
          * above U+7F makes it UTF-8, and `\xNN` above 0x7F in a US-ASCII source
          * makes it binary (prism already decided which). */
@@ -5991,6 +5993,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         const pm_x_string_node_t *xn = (const pm_x_string_node_t *)node;
         uint32_t len;
         const char *bytes = kp_strdup_pm(&xn->unescaped, &len);
+        korb_lit_note(tc->c->vm, bytes, len);
         const uint32_t bt = korb_intern(tc->c->vm, "`", 1);
         NODE *recv, *arg;
         /* a non-interpolated command literal hands a FROZEN String to `` (CRuby) */
@@ -6034,6 +6037,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                     off += l;
                 }
                 bytes[total] = '\0';
+                korb_lit_note(tc->c->vm, bytes, (uint32_t)total);
                 const uint32_t mode = ((in->base.flags & PM_STRING_FLAGS_FROZEN) || tc->fsl_true) ? 2u
                                     : (tc->fsl_false ? 0u : 1u);
                 if (lenc != KORB_ENC_UTF8) return ALLOC_node_str_enc(bytes, (uint32_t)total, lenc, mode);

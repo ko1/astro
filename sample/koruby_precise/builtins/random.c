@@ -275,6 +275,12 @@ static korb_sword_t korb_rand_below(KorbMT *st, uintptr_t n) {
     return (korb_sword_t)v;
 }
 static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value rng_owner, korb_slice a);   /* fwd */
+/* After a call that may collect: the state of Random `owner` again (it lives in a movable String; nil = the default
+ * generator, which does not move and keeps `st`). */
+#define KORB_RNG_REFIND(c_, slots_, owner_, st_) do { \
+    if ((owner_) != KORB_NIL) { \
+        (st_) = korb_rng_of((c_), (owner_)); \
+        if (UNLIKELY((st_) == NULL)) return korb_raise((c_), (slots_), KORB_E_RUNTIME, 0, "uninitialized Random"); } } while (0)
 /* draw an Integer in [0, n) for a Bignum n (rejection sampling on whole limbs). */
 static RESULT korb_rand_below_big(CTX *c, korb_value *slots, KorbMT *st, const korb_mp_t n) {
     /* CRuby's limited_big_rand on limit = n - 1: 32-bit words from the top, the
@@ -357,9 +363,12 @@ static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value r
     korb_value arg = KORB_SLICE_GET(a, 0);
     if (KORB_BIGNUM_P(arg)) {                         /* Kernel#rand(big): below its magnitude */
         if (korb_mp_sgn(VAL2BIG(arg)->z) > 0) return korb_rand_below_big(c, slots, st, VAL2BIG(arg)->z);
-        const RESULT ar = korb_big_neg(c, slots, arg);   /* not a send: Integer#abs may be reopened */
+        slots[0] = rng_owner;                         /* root: the state String moves under the allocation */
+        const RESULT ar = korb_big_neg(c, slots + 1, arg);   /* not a send: Integer#abs may be reopened */
         if (UNLIKELY(ar.state != KORB_NORMAL) || !KORB_BIGNUM_P(ar.value)) return ar;
-        return korb_rand_below_big(c, slots, st, VAL2BIG(ar.value)->z);
+        slots[1] = ar.value;
+        KORB_RNG_REFIND(c, slots + 2, slots[0], st);
+        return korb_rand_below_big(c, slots + 2, st, VAL2BIG(slots[1])->z);
     }
     if (KORB_RANGE_P(arg)) {                          /* rand(a..b) / rand(a...b) */
         const KorbRange *const r = VAL2RANGE(arg);
@@ -404,10 +413,7 @@ static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value r
                 slots[2] = ir.value;
             }
         }
-        if (slots[0] != KORB_NIL) {                       /* the dispatches above may have relocated the state */
-            st = korb_rng_of(c, slots[0]);
-            if (UNLIKELY(st == NULL)) return korb_raise(c, slots + 4, KORB_E_RUNTIME, 0, "uninitialized Random");
-        }
+        KORB_RNG_REFIND(c, slots + 4, slots[0], st);   /* the dispatches above may have relocated the state */
         if (!KORB_FLOAT_P(slots[2]) && korb_to_index(slots[2], &n)) {
             const korb_sword_t top = n - (excl ? 1 : 0);
             if (top < 0) return RESULT_OK(KORB_NIL);
@@ -431,12 +437,17 @@ static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value r
         slots[2] = VAL2RANGE(slots[1])->rbegin;           /* re-read: the dispatches above may have moved it */
         return korb_send(c, slots + 4, korb_intern_lit(c->vm, "+", 1), 0, 1);
     }
-    if (!FIXNUM_P(arg) && !KORB_FLOAT_P(arg) && KORB_OBJECT_P(arg) &&    /* coerce via #to_int */
-        korb_responds_to_coerce_p(c, slots, &arg, korb_intern_lit(c->vm, "to_int", 6))) {
-        slots[0] = arg;
-        RESULT ir = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
-        if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-        arg = ir.value;
+    if (!FIXNUM_P(arg) && !KORB_FLOAT_P(arg) && KORB_OBJECT_P(arg)) {   /* coerce via #to_int */
+        slots[0] = rng_owner;                         /* root: the state String moves under the dispatches */
+        if (korb_responds_to_coerce_p(c, slots + 1, &arg, korb_intern_lit(c->vm, "to_int", 6))) {
+            slots[1] = arg;
+            RESULT ir = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+            arg = ir.value;
+        }
+        slots[1] = arg;
+        KORB_RNG_REFIND(c, slots + 2, slots[0], st);   /* the respond_to? probe dispatches too */
+        arg = slots[1];
     }
     if (FIXNUM_P(arg)) {
         korb_sword_t n = FIX2LONG(arg);

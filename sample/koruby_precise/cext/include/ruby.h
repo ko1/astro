@@ -764,7 +764,7 @@ RUBY_EXTERN VALUE rb_cBasicObject, rb_cObject, rb_cModule, rb_cClass, rb_cString
                   rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cNumeric, rb_cNilClass,
                   rb_cTrueClass, rb_cFalseClass, rb_cProc, rb_cMethod, rb_cRange, rb_cIO, rb_cFile,
                   rb_cTime, rb_cStruct, rb_cRational, rb_cComplex, rb_cRegexp, rb_cMatch,
-                  rb_cEncoding, rb_cData, rb_cThread, rb_cRandom;
+                  rb_cEncoding, rb_cThread, rb_cRandom;   /* no rb_cData, as CRuby: rbtree's have_func picks rb_cObject */
 RUBY_EXTERN VALUE rb_eIOTimeoutError, rb_mWaitReadable, rb_mWaitWritable;
 RUBY_EXTERN VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eArgError, rb_eTypeError,
                   rb_eNameError, rb_eNoMethodError, rb_eIndexError, rb_eKeyError, rb_eRangeError,
@@ -846,6 +846,81 @@ void  rb_check_frozen(VALUE obj);
 #define RB_OBJ_FROZEN_RAW(v) OBJ_FROZEN(v)
 #define OBJ_FROZEN_RAW(v) OBJ_FROZEN(v)
 #define OBJ_FREEZE_RAW(v) ((void)rb_obj_freeze(v))
+/* Object flags: koruby keeps only the user bits (FL_USER0..19) and answers FL_FREEZE from the frozen state. */
+#define RUBY_FL_USHIFT 12
+#define RUBY_FL_FREEZE ((VALUE)1 << 11)
+#define RUBY_FL_USER_N(n) ((VALUE)1 << (RUBY_FL_USHIFT + (n)))
+#define RUBY_FL_USER0  RUBY_FL_USER_N(0)
+#define RUBY_FL_USER1  RUBY_FL_USER_N(1)
+#define RUBY_FL_USER2  RUBY_FL_USER_N(2)
+#define RUBY_FL_USER3  RUBY_FL_USER_N(3)
+#define RUBY_FL_USER4  RUBY_FL_USER_N(4)
+#define RUBY_FL_USER5  RUBY_FL_USER_N(5)
+#define RUBY_FL_USER6  RUBY_FL_USER_N(6)
+#define RUBY_FL_USER7  RUBY_FL_USER_N(7)
+#define RUBY_FL_USER8  RUBY_FL_USER_N(8)
+#define RUBY_FL_USER9  RUBY_FL_USER_N(9)
+#define RUBY_FL_USER10 RUBY_FL_USER_N(10)
+#define RUBY_FL_USER11 RUBY_FL_USER_N(11)
+#define RUBY_FL_USER12 RUBY_FL_USER_N(12)
+#define RUBY_FL_USER13 RUBY_FL_USER_N(13)
+#define RUBY_FL_USER14 RUBY_FL_USER_N(14)
+#define RUBY_FL_USER15 RUBY_FL_USER_N(15)
+#define RUBY_FL_USER16 RUBY_FL_USER_N(16)
+#define RUBY_FL_USER17 RUBY_FL_USER_N(17)
+#define RUBY_FL_USER18 RUBY_FL_USER_N(18)
+#define RUBY_FL_USER19 RUBY_FL_USER_N(19)
+#define FL_USHIFT RUBY_FL_USHIFT
+#define FL_FREEZE RUBY_FL_FREEZE
+#define FL_USER0  RUBY_FL_USER0
+#define FL_USER1  RUBY_FL_USER1
+#define FL_USER2  RUBY_FL_USER2
+#define FL_USER3  RUBY_FL_USER3
+#define FL_USER4  RUBY_FL_USER4
+#define FL_USER5  RUBY_FL_USER5
+#define FL_USER6  RUBY_FL_USER6
+#define FL_USER7  RUBY_FL_USER7
+#define FL_USER8  RUBY_FL_USER8
+#define FL_USER9  RUBY_FL_USER9
+#define FL_USER10 RUBY_FL_USER10
+#define FL_USER11 RUBY_FL_USER11
+#define FL_USER12 RUBY_FL_USER12
+#define FL_USER13 RUBY_FL_USER13
+#define FL_USER14 RUBY_FL_USER14
+#define FL_USER15 RUBY_FL_USER15
+#define FL_USER16 RUBY_FL_USER16
+#define FL_USER17 RUBY_FL_USER17
+#define FL_USER18 RUBY_FL_USER18
+#define FL_USER19 RUBY_FL_USER19
+VALUE rb_kx_fl_test(VALUE obj, VALUE flags);   /* the set bits of flags */
+void  rb_kx_fl_set(VALUE obj, VALUE flags);
+void  rb_kx_fl_unset(VALUE obj, VALUE flags);
+#define RB_FL_ABLE(o)        (!RB_SPECIAL_CONST_P(o))
+#define RB_FL_TEST_RAW(o, f) rb_kx_fl_test((VALUE)(o), (VALUE)(f))
+#define RB_FL_TEST(o, f)     (RB_FL_ABLE(o) ? RB_FL_TEST_RAW((o), (f)) : 0)
+#define RB_FL_ANY_RAW(o, f)  (RB_FL_TEST_RAW((o), (f)) != 0)
+#define RB_FL_ANY(o, f)      (RB_FL_TEST((o), (f)) != 0)
+#define RB_FL_ALL_RAW(o, f)  (RB_FL_TEST_RAW((o), (f)) == (VALUE)(f))
+#define RB_FL_ALL(o, f)      (RB_FL_TEST((o), (f)) == (VALUE)(f))
+#define RB_FL_SET_RAW(o, f)  rb_kx_fl_set((VALUE)(o), (VALUE)(f))
+#define RB_FL_SET(o, f)      (RB_FL_ABLE(o) ? rb_kx_fl_set((VALUE)(o), (VALUE)(f)) : (void)0)
+#define RB_FL_UNSET_RAW(o, f) rb_kx_fl_unset((VALUE)(o), (VALUE)(f))
+#define RB_FL_UNSET(o, f)    (RB_FL_ABLE(o) ? rb_kx_fl_unset((VALUE)(o), (VALUE)(f)) : (void)0)
+#define FL_ABLE      RB_FL_ABLE
+#define FL_TEST_RAW  RB_FL_TEST_RAW
+#define FL_TEST      RB_FL_TEST
+#define FL_ANY_RAW   RB_FL_ANY_RAW
+#define FL_ANY       RB_FL_ANY
+#define FL_ALL_RAW   RB_FL_ALL_RAW
+#define FL_ALL       RB_FL_ALL
+#define FL_SET_RAW   RB_FL_SET_RAW
+#define FL_SET       RB_FL_SET
+#define FL_UNSET_RAW RB_FL_UNSET_RAW
+#define FL_UNSET     RB_FL_UNSET
+VALUE rb_exec_recursive(VALUE (*func)(VALUE obj, VALUE arg, int recur), VALUE obj, VALUE arg);
+VALUE rb_exec_recursive_paired(VALUE (*func)(VALUE obj, VALUE arg, int recur), VALUE obj, VALUE paired, VALUE arg);
+VALUE rb_proc_lambda_p(VALUE proc);
+VALUE rb_ary_resize(VALUE ary, long len);
 VALUE rb_obj_dup(VALUE obj);
 VALUE rb_obj_clone(VALUE obj);
 VALUE rb_obj_id(VALUE obj);

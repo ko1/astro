@@ -779,6 +779,7 @@ static void korb_kw_arity_flags(const void *kwp, bool *req, bool *opt, bool *kwr
  * it variable.  (Symbol#to_proc → -2, matching CRuby.) */
 static korb_sword_t korb_method_arity(const struct korb_method *km);   /* fwd (defined below) */
 static RESULT korb_m_proc_arity(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_CFUNC_SIGS_ENSURE(c, slots);
     (void)c;(void)slots;(void)a;
     const KorbProc *p = VAL2PROC(KORB_REF_GET(self));
     if (p->iseq == NULL) {
@@ -828,6 +829,7 @@ static struct Node *korb_method_srcloc_node(const struct korb_method *km) {
 /* Proc#source_location → [file, line] where the block was written, or nil.
  * A Method#to_proc proc has no body of its own and reports the method's. */
 static RESULT korb_m_proc_source_location(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_CFUNC_SIGS_ENSURE(c, slots);
     (void)a;
     const KorbProc *const p = VAL2PROC(KORB_REF_GET(self));
     if (p->iseq == NULL && p->self != KORB_NIL) {          /* method proc: recv + mid, no body */
@@ -857,6 +859,7 @@ static RESULT korb_m_proc_source_range_info(CTX *c, korb_value *slots, korb_ref 
  * positional as :opt (CRuby semantics); keyreq/rest/block keep their kind. */
 static RESULT korb_push_method_params(CTX *c, korb_value *slots, korb_ref res, const struct korb_method *km);   /* fwd (below) */
 static RESULT korb_m_proc_parameters(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_CFUNC_SIGS_ENSURE(c, slots);
     /* Capture everything off the proc BEFORE the first alloc — korb_ary_new GCs
      * and may move the KorbObject, so `p` must not be dereferenced afterwards.
      * pi (node param_info) and the booleans are all stable values. */
@@ -946,6 +949,7 @@ static void korb_kw_arity_flags(const void *kwp, bool *req, bool *opt, bool *kwr
  * it positive; only-optional-kw or **kwrest (with no required kw) make it
  * variadic, like optional positionals / *rest. */
 static korb_sword_t korb_method_arity(const struct korb_method *km) {
+    if (UNLIKELY(km->c_like)) return km->c_arity;
     switch (km->kind) {
       case KORB_METHOD_ATTR_R: return 0;
       case KORB_METHOD_ATTR_W: return 1;
@@ -973,6 +977,7 @@ static korb_sword_t korb_method_arity(const struct korb_method *km) {
     }
 }
 static RESULT korb_m_meth_arity(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_CFUNC_SIGS_ENSURE(c, slots);
     (void)slots;(void)a;
     const struct korb_method *km = korb_meth_resolve(c, VAL2METH(KORB_REF_GET(self)));
     return RESULT_OK(LONG2FIX(km ? korb_method_arity(km) : -1));
@@ -980,8 +985,10 @@ static RESULT korb_m_meth_arity(CTX *c, korb_value *slots, korb_ref self, korb_s
 /* Method/UnboundMethod#source_location → [file, line] of the def, or nil for a
  * C-defined (builtin/attr) method. */
 static RESULT korb_m_meth_source_location(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_CFUNC_SIGS_ENSURE(c, slots);
     (void)a;
     const struct korb_method *const km = korb_meth_resolve(c, VAL2METH(KORB_REF_GET(self)));
+    if (km != NULL && UNLIKELY(km->c_like)) return RESULT_OK(KORB_NIL);   /* C in CRuby */
     if (km != NULL && km->def_file != NULL && korb_method_srcloc_node(km) == NULL) {   /* attr_*: where it was called */
         slots[0] = UNWRAP(korb_ary_new(c, slots, 2));
         slots[1] = korb_fstr_get(c, slots + 1, km->def_file, (uint32_t)strlen(km->def_file), KORB_ENC_UTF8);
@@ -990,6 +997,61 @@ static RESULT korb_m_meth_source_location(CTX *c, korb_value *slots, korb_ref se
         return RESULT_OK(slots[0]);
     }
     return korb_srcloc_result(c, slots, korb_method_srcloc_node(km));
+}
+/* __korb_cfunc_sigs([mod, "#name arity .name arity ...", ...]) (prelude/cfunc_sigs.rb, generated from CRuby by
+ * tools/gen_cfunc_sigs.rb): kept until korb_cfunc_sigs_apply.  KORUBY_CFUNC_SIGS=0 drops it (the generator's own view). */
+static RESULT korb_bi_cfunc_sigs(CTX *c, korb_value *slots, korb_slice a) {
+    (void)slots;
+    const char *const e = getenv("KORUBY_CFUNC_SIGS");
+    if (KORB_SLICE_LEN(a) == 1 && KORB_ARRAY_P(KORB_SLICE_GET(a, 0)) && !(e && strcmp(e, "0") == 0))
+        c->vm->cfunc_sigs = KORB_SLICE_GET(a, 0);
+    return RESULT_OK(KORB_NIL);
+}
+/* Mark mod's own prelude-defined method `mid` as C-like with CRuby's arity */
+static void korb_cfunc_sig_mark(const korb_value mod, const uint32_t mid, const int arity) {
+    korb_value def = KORB_NIL;
+    struct korb_method *const km = korb_class_find_method(mod, mid, &def);
+    if (km != NULL && def == mod && (km->kind == KORB_METHOD_ISEQ || km->kind == KORB_METHOD_DM)) {   /* the table lists prelude methods only */
+        km->c_like = 1;
+        km->c_arity = (int8_t)arity;
+    }
+}
+/* The marks, made in C only: the first reflection read can come after user code redefined anything
+ * (a warning raised after `class String; undef ==` asks Warning.warn's arity). */
+__attribute__((noinline, cold)) RESULT korb_cfunc_sigs_apply(CTX *c, korb_value *slots) {
+    struct korb_vm *const vm = c->vm;
+    vm->cfunc_sigs_done = true;
+    if (vm->cfunc_sigs == 0 || !KORB_ARRAY_P(vm->cfunc_sigs)) { vm->cfunc_sigs = 0; return RESULT_OK(KORB_NIL); }
+    slots[0] = vm->cfunc_sigs;
+    vm->cfunc_sigs = 0;
+    for (uint32_t i = 0; i + 1 < VAL2ARY(slots[0])->len; i += 2) {
+        slots[1] = korb_ary_ptr(VAL2ARY(slots[0]))[i];
+        const korb_value sv = korb_ary_ptr(VAL2ARY(slots[0]))[i + 1];
+        if (!KORB_CLASS_P(slots[1]) || !KORB_STRING_P(sv)) continue;
+        const uint32_t len = VAL2STR(sv)->len;
+        char *const buf = malloc(len + 1);              /* the String may move at the singleton's alloc */
+        if (!buf) abort();
+        memcpy(buf, korb_str_ptr(VAL2STR(sv)), len);
+        buf[len] = '\0';
+        slots[2] = 0;                                   /* the singleton class, made at the first `.name` */
+        for (char *p = buf; *p; ) {
+            while (*p == ' ') p++;
+            const char sep = *p;
+            if (sep != '#' && sep != '.') break;
+            char *const name = ++p;
+            while (*p && *p != ' ') p++;
+            const uint32_t nlen = (uint32_t)(p - name);
+            const int arity = (int)strtol(p, &p, 10);
+            if (sep == '.' && slots[2] == 0) {
+                const RESULT sr = korb_obj_singleton(c, slots + 3, slots[1]);
+                if (sr.state != KORB_NORMAL) { free(buf); return sr; }
+                slots[2] = sr.value;
+            }
+            korb_cfunc_sig_mark(sep == '.' ? slots[2] : slots[1], korb_intern(vm, name, nlen), arity);
+        }
+        free(buf);
+    }
+    return RESULT_OK(KORB_NIL);
 }
 /* Method/UnboundMethod#__source_range_info — see the Proc one. */
 static RESULT korb_m_meth_source_range_info(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -1262,6 +1324,11 @@ static RESULT korb_param_push2(CTX *c, korb_value *slots, korb_ref res, const ch
  * Proc#parameters for a Method#to_proc (which carries no iseq of its own). */
 static RESULT korb_push_method_params(CTX *c, korb_value *slots, korb_ref res, const struct korb_method *km) {
     if (km == NULL) return RESULT_OK(KORB_REF_GET(res));
+    if (UNLIKELY(km->c_like)) {                    /* C in CRuby: nameless, from the arity */
+        if (km->c_arity < 0) { CHECK(korb_param_push(c, slots + 1, res, "rest")); }
+        else for (int i = 0; i < km->c_arity; i++) CHECK(korb_param_push(c, slots + 1, res, "req"));
+        return RESULT_OK(KORB_REF_GET(res));
+    }
     if (km->kind == KORB_METHOD_ATTR_W) {   /* a Struct member setter names its argument `_` (CRuby), attr_writer does not */
         const char *const iv = korb_sym_name(c->vm, km->attr_ivar);
         if (iv[0] == '@' && iv[1] == '!') CHECK(korb_param_push2(c, slots + 1, res, "req", korb_intern_lit(c->vm, "_", 1)));
@@ -1310,6 +1377,7 @@ static RESULT korb_push_method_params(CTX *c, korb_value *slots, korb_ref res, c
     return RESULT_OK(KORB_REF_GET(res));
 }
 static RESULT korb_m_meth_parameters(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_CFUNC_SIGS_ENSURE(c, slots);
     (void)a;
     const bool missing = VAL2METH(KORB_REF_GET(self))->missing;
     const struct korb_method *const km = korb_meth_resolve(c, VAL2METH(KORB_REF_GET(self)));

@@ -315,6 +315,7 @@ typedef struct KorbCData {
     void *data;
     void (*dmark)(void *);
     void (*dfree)(void *);
+    KVALUE user_flags;                          /* FL_USER0..19 (FL_SET / FL_TEST) */
 } KorbCData;
 
 struct rb_data_type_struct {
@@ -572,7 +573,7 @@ KCX_API KVALUE rb_cBasicObject, rb_cObject, rb_cModule, rb_cClass, rb_cString, r
                rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cNumeric, rb_cNilClass,
                rb_cTrueClass, rb_cFalseClass, rb_cProc, rb_cMethod, rb_cRange, rb_cIO, rb_cFile,
                rb_cTime, rb_cStruct, rb_cRational, rb_cComplex, rb_cRegexp, rb_cMatch,
-               rb_cEncoding, rb_cData, rb_cThread, rb_cRandom;
+               rb_cEncoding, rb_cThread, rb_cRandom;   /* no rb_cData: CRuby keeps it static (struct.c) */
 KCX_API KVALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eArgError, rb_eTypeError,
                rb_eNameError, rb_eNoMethodError, rb_eIndexError, rb_eKeyError, rb_eRangeError,
                rb_eIOError, rb_eEOFError, rb_eLoadError, rb_eNotImpError, rb_eFrozenError,
@@ -602,7 +603,7 @@ kcx_init_globals(CTX *c)
         { &rb_cProc, "Proc" }, { &rb_cMethod, "Method" }, { &rb_cRange, "Range" }, { &rb_cIO, "IO" },
         { &rb_cFile, "File" }, { &rb_cTime, "Time" }, { &rb_cStruct, "Struct" }, { &rb_cRational, "Rational" },
         { &rb_cComplex, "Complex" }, { &rb_cRegexp, "Regexp" }, { &rb_cMatch, "MatchData" },
-        { &rb_cEncoding, "Encoding" }, { &rb_cData, "Data" }, { &rb_cThread, "Thread" }, { &rb_cRandom, "Random" },
+        { &rb_cEncoding, "Encoding" }, { &rb_cThread, "Thread" }, { &rb_cRandom, "Random" },
         { &rb_eException, "Exception" }, { &rb_eStandardError, "StandardError" }, { &rb_eRuntimeError, "RuntimeError" },
         { &rb_eArgError, "ArgumentError" }, { &rb_eTypeError, "TypeError" }, { &rb_eNameError, "NameError" },
         { &rb_eNoMethodError, "NoMethodError" }, { &rb_eIndexError, "IndexError" }, { &rb_eKeyError, "KeyError" },
@@ -2392,6 +2393,41 @@ rb_proc_call(KVALUE proc, KVALUE args)
     return rb_funcallv(proc, rb_intern("call"), (int)n, a);
 }
 KCX_API KVALUE rb_obj_is_proc(KVALUE o) { return rb_obj_is_kind_of(o, rb_cProc); }
+KCX_API KVALUE rb_proc_lambda_p(KVALUE proc) { return rb_funcall(proc, rb_intern("lambda?"), 0); }
+KCX_API KVALUE rb_ary_resize(KVALUE ary, long len) {
+    const long n = rb_array_len(ary);
+    if (len < 0) rb_raise(rb_eIndexError, "negative array size: %ld", len);   /* CRuby does not check: a broken Array */
+    if (len > n) rb_ary_store(ary, len - 1, KQnil);
+    else if (len < n) { CTX *const c = kcx_c(); rb_funcall(ary, rb_intern("pop"), 1, W(LONG2FIX(n - len))); }
+    return ary;
+}
+/* rb_exec_recursive: func(obj, arg, recur) with recur = 1 when the same func is already running for obj (and paired)
+ * on this context — how C extensions guard #inspect / #== / #hash against cycles. */
+struct kcx_recursion { struct kcx_recursion *prev; KVALUE (*func)(KVALUE, KVALUE, int); KVALUE obj, paired; bool has_paired; };
+struct kcx_rec_call { struct kcx_recursion *node; KVALUE arg; };
+static KVALUE kcx_rec_body(KVALUE p) {
+    const struct kcx_rec_call *const rc = (const struct kcx_rec_call *)(uintptr_t)p;
+    return rc->node->func(rc->node->obj, rc->arg, 0);
+}
+static KVALUE kcx_rec_pop(KVALUE p) {
+    const struct kcx_rec_call *const rc = (const struct kcx_rec_call *)(uintptr_t)p;
+    kcx_c()->cext_recursion = rc->node->prev;
+    return KQnil;
+}
+static KVALUE kcx_exec_recursive(KVALUE (*func)(KVALUE, KVALUE, int), KVALUE obj, KVALUE paired, bool has_paired, KVALUE arg) {
+    CTX *const c = kcx_c();
+    for (const struct kcx_recursion *r = c->cext_recursion; r; r = r->prev)
+        if (r->func == func && K(r->obj) == K(obj) && r->has_paired == has_paired && (!has_paired || K(r->paired) == K(paired)))
+            return func(obj, arg, 1);
+    struct kcx_recursion node = { c->cext_recursion, func, obj, paired, has_paired };
+    struct kcx_rec_call rc = { &node, arg };
+    c->cext_recursion = &node;
+    return rb_ensure(kcx_rec_body, (KVALUE)(uintptr_t)&rc, kcx_rec_pop, (KVALUE)(uintptr_t)&rc);
+}
+KCX_API KVALUE rb_exec_recursive(KVALUE (*func)(KVALUE, KVALUE, int), KVALUE obj, KVALUE arg)
+{ return kcx_exec_recursive(func, obj, KQnil, false, arg); }
+KCX_API KVALUE rb_exec_recursive_paired(KVALUE (*func)(KVALUE, KVALUE, int), KVALUE obj, KVALUE paired, KVALUE arg)
+{ return kcx_exec_recursive(func, obj, paired, true, arg); }
 struct rb_data_type_struct;
 void  *rb_check_typeddata(KVALUE obj, const struct rb_data_type_struct *type);
 KVALUE rb_data_typed_object_wrap(KVALUE klass, void *datap, const struct rb_data_type_struct *type);
@@ -2844,7 +2880,7 @@ kcx_cdata_new(KVALUE klass, const struct rb_data_type_struct *type, void *data, 
     d->obj.shape_id = 1;
     d->obj.head.flags |= KORB_FL_CDATA;
     if (s[0] != KORB_NIL) ARO_STORE(c, d, (korb_value *)(uintptr_t)&d->obj.klass, s[0]);
-    d->type = type; d->data = data; d->dmark = dmark; d->dfree = dfree;
+    d->type = type; d->data = data; d->dmark = dmark; d->dfree = dfree; d->user_flags = 0;
     if (dfree) aro_gc_finalize_register(c, d);
     return W((korb_value)d);
 }
@@ -2865,6 +2901,39 @@ kcx_cdata(KVALUE h)
     return (KorbCData *)(uintptr_t)v;
 }
 KCX_API int rb_data_p(KVALUE h) { return kcx_cdata(h) != NULL; }
+/* FL_USER bits: a T_DATA keeps them in the object, anything else in a hidden ivar (an Integer). */
+#define KCX_FL_USER_MASK (((KVALUE)1 << (12 + 20)) - ((KVALUE)1 << 12))
+static KVALUE kcx_fl_user_get(KVALUE obj) {
+    const KorbCData *const d = kcx_cdata(obj);
+    if (d) return d->user_flags;
+    const KVALUE v = rb_ivar_get(obj, rb_intern("__kcx_fl_user"));
+    return FIXNUM_P(K(v)) ? (KVALUE)FIX2LONG(K(v)) : 0;
+}
+static void kcx_fl_user_put(KVALUE obj, const KVALUE bits) {
+    KorbCData *const d = kcx_cdata(obj);
+    if (d) { d->user_flags = bits; return; }
+    CTX *const c = kcx_c();
+    korb_value *const s = kcx_slots(c);
+    s[0] = K(obj);
+    (void)kcx_check(c, korb_ivar_set(c, s + 1, KORB_REF_AT(&s[0]), ID2SYM(korb_intern_lit(c->vm, "__kcx_fl_user", 13)),
+                                     LONG2FIX((long)bits)));
+}
+KCX_API KVALUE rb_kx_fl_test(KVALUE obj, KVALUE flags) {
+    if (kcx_imm_p(obj)) return 0;
+    KVALUE r = kcx_fl_user_get(obj) & flags & KCX_FL_USER_MASK;
+    if ((flags & ((KVALUE)1 << 11)) && RTEST_K(rb_obj_frozen_p(obj))) r |= (KVALUE)1 << 11;   /* FL_FREEZE */
+    return r;
+}
+KCX_API void rb_kx_fl_set(KVALUE obj, KVALUE flags) {
+    if (kcx_imm_p(obj)) return;
+    if (flags & ((KVALUE)1 << 11)) rb_obj_freeze(obj);
+    if (flags & KCX_FL_USER_MASK) kcx_fl_user_put(obj, kcx_fl_user_get(obj) | (flags & KCX_FL_USER_MASK));
+}
+KCX_API void rb_kx_fl_unset(KVALUE obj, KVALUE flags) {
+    if (kcx_imm_p(obj) || !(flags & KCX_FL_USER_MASK)) return;
+    const KVALUE cur = kcx_fl_user_get(obj);
+    if (cur & flags) kcx_fl_user_put(obj, cur & ~flags);
+}
 KCX_API const struct rb_data_type_struct *rb_typeddata_type(KVALUE h) { const KorbCData *const d = kcx_cdata(h); return d ? d->type : NULL; }
 KCX_API void *rb_data_get_ptr(KVALUE h) { KorbCData *const d = kcx_cdata(h); return d ? d->data : NULL; }
 KCX_API void rb_data_set_ptr(KVALUE h, void *p) { KorbCData *const d = kcx_cdata(h); if (d) d->data = p; }
@@ -2946,7 +3015,15 @@ rb_require(const char *feature)
     CTX *const c = kcx_c();
     return W(kcx_check(c, korb_require_feature(c, kcx_slots(c), feature)));
 }
-KCX_API KVALUE rb_f_require(KVALUE self, KVALUE fname) { (void)self; return rb_require(rb_string_value_cstr(&fname)); }
+KCX_API KVALUE rb_f_require(KVALUE self, KVALUE fname) {
+    (void)self;
+    const char *const p = rb_string_value_cstr(&fname);   /* borrowed: the require allocates before it is done reading */
+    char buf[4096];
+    const size_t n = strlen(p);
+    if (n >= sizeof buf) rb_raise(rb_eLoadError, "cannot load such file -- %.64s...", p);
+    memcpy(buf, p, n + 1);
+    return rb_require(buf);
+}
 KCX_API void rb_provide(const char *feature) { CTX *const c = kcx_c(); (void)korb_mark_loaded(c->vm, feature); korb_loaded_features_push(c, kcx_slots(c), feature); }
 KCX_API void *
 rb_ext_resolve_symbol(const char *feature, const char *symbol)

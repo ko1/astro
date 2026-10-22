@@ -515,9 +515,12 @@ static RESULT korb_m_str_uminus(CTX *c, korb_value *slots, korb_ref self, korb_s
         return r;
     }
     { const korb_value hit = korb_fstr_find(vm, korb_str_ptr(s), len, enc); if (hit) return RESULT_OK(hit); }
-    /* CRuby adopts a frozen receiver only when no literal anywhere has its bytes (every literal's content is an
-     * fstring from compile time on); koruby pools frozen literals only, so it never adopts: `"lit".dup.freeze`
-     * then `-it` must give the literal's entry, not the receiver (docs/todo.md) */
+    /* CRuby adopts a frozen receiver when no literal anywhere has its bytes (every literal's content is an fstring
+     * from compile time on): `"lit".dup.freeze` then `-it` gives the literal's entry, `-("x#{rand}".freeze)` itself */
+    if (frozen && !korb_lit_maybe(vm, korb_str_ptr(s), len)) {
+        korb_fstr_adopt(vm, sv);
+        return RESULT_OK(sv);
+    }
     char *const bytes = malloc(len ? len : 1);          /* stable across the pool's alloc (self may move) */
     if (!bytes) abort();
     memcpy(bytes, korb_str_ptr(s), len);
@@ -805,7 +808,9 @@ static RESULT korb_str_case_wide(CTX *c, korb_value *sp, korb_ref self, int op, 
                 const uint32_t fl = m0 < 0x80 ? 1u : m0 >= 0xF0 ? 4u : m0 >= 0xE0 ? 3u : 2u;
                 if (m1->len == fl + 2 && (unsigned char)korb_str_ptr(m1)[fl] == 0xCC &&
                     (unsigned char)korb_str_ptr(m1)[fl + 1] == 0x87) {   /* only a trailing U+0307 is dropped */
-                    const RESULT fr1 = korb_str_new(c, sp + 2, korb_str_ptr(m1), fl);
+                    char head[4];                         /* copied out: korb_str_new allocates before it reads */
+                    memcpy(head, korb_str_ptr(m1), fl);
+                    const RESULT fr1 = korb_str_new(c, sp + 2, head, fl);
                     if (fr1.state != KORB_NORMAL) { err = fr1; break; }
                     sp[2] = fr1.value;
                     KORB_STR_ENC_SET(sp[2], KORB_ENC_UTF8);

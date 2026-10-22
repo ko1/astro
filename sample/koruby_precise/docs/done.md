@@ -5,6 +5,78 @@
 
 ## 2026-10-22 に入れたもの
 
+### Process._fork の差し替え（hook）が子で例外を投げたら、子はそこで終わる（CRuby の test_process test__fork_raisig_after_fork）
+
+- CRuby の rb_call_proc__fork は、_fork の呼び出しが例外で終わり getpid() が変わっていれば（子なら）ruby_stop で終わる。
+  koruby は例外を子でもそのまま返したので、fork を囲む rescue が子でも走り、子が親のプログラムの続きを実行した。
+  Kernel#fork と IO.popen("-") の両方（korb_fork_hook_result）。子が出すメッセージの backtrace も、ブロックの例外と同じく
+  生きているフレームで確定させる（`from x.rb:11:in 'Kernel#fork'`）。hand: fork_hook_raise_in_child_1022（stderr まで CRuby と一致）。
+
+### codeql: 借りたポインタを「割り当ててから読む関数」に渡す検査（borrow-into-gc-call）と、それで見つかった 3 件
+
+- borrow_after_gc は「借りたポインタを持ったまま割り当て、その後で読む」形だけを見ていて、借りたポインタを引数に渡し、
+  呼ばれた側が割り当ててから読む形（korb_str_new(c, s, korb_str_ptr(t), n)）を拾わなかった。新しい検査は、ポインタ引数を
+  割り当ての後で読む関数（推移的に、そういう関数へ渡す関数も）に印を付け、そこへ ARO_BORROW の値を渡す呼び出しを数える。
+  NULL 判定だけの使い方は読みに数えない。引数の最初の値（SSA）だけを追うので、引き直した後の使い方は数えない。
+  korb_io_wr_p は park する経路では先に wbuf へ写す作りなので除外（理由は .ql に書いた）。自己テスト 2 TP / 5 TN、koruby 0。
+- 見つかった本物: (1) korb_bi_print の区切り（上の項）。(2) Random#rand: 状態は動く String の中にあり、`#to_int` の変換
+  （respond_to? の問い合わせも）や負の Bignum の割り当ての後で引き直さずに乱数を引いて状態を書いた（GC STRESS で SEGV。
+  hand: random_state_across_coerce_gc_1022、修正前の binary は STRESS=1 で SEGV）。(3) `"İ"` の UTF-16/32 の downcase で
+  korb_str_new に借りたバイトを渡していた。(4) C 拡張の rb_f_require が rb_string_value_cstr の借りたポインタで require していた。
+- run_specs.rb（make test のハーネス）: CRuby 側（参照）の実行が timeout しても切れた出力と比べ、koruby の FAIL 行に数えていた。
+  参照は 3 倍の時間を取り、それでも切れたら REF_TIMEOUT（REFTO 列）として別に数える。
+
+### GC: print の `$,` / `$\` を差し替えた $stdout に書くとき、区切りの中身を借りたまま割り当てていた
+
+- korb_bi_print が区切り String の bytes の生ポインタを korb_out_emit に渡し、その中の korb_str_new の割り当てで区切りが動くと
+  古い場所を memcpy した（GC STRESS で SEGV。batch 25 の gate の stress3 で puts_print_redirected_write_1020 が CRASH として表に出た。
+  GC の時機がずれただけで、前からある）。CRuby の rb_io_write(out, rb_output_fs) と同じく区切りのオブジェクトそのものを #write に渡す。
+  hand: print_sep_redirected_gc_1022（修正前の binary は STRESS=1 / 3 とも SEGV）。
+
+### C 拡張の互換層: FL_USER フラグ・rb_exec_recursive・rb_ary_resize・rb_proc_lambda_p、rb_cData を出さない（rbtree gem）
+
+- `FL_SET` / `FL_TEST` / `FL_UNSET`（`_RAW` と `RB_` 付きも）と `FL_USER0..19`・`FL_FREEZE`: T_DATA は KorbCData.user_flags に、
+  それ以外は隠し ivar に置く。FL_FREEZE は凍結状態を答える。`rb_exec_recursive(_paired)`: CTX ごとの進行中リスト
+  （CTX.cext_recursion、rb_ensure で外す）で同じ func・obj（・paired）の再入に recur = 1。`rb_ary_resize`（負の長さは CRuby では
+  未定義なので IndexError）、`rb_proc_lambda_p`。
+- `rb_cData` を出していた（Ruby の `Data` クラス）。CRuby は struct.c の static で外に出さないので、rbtree の
+  `have_func('rb_cData')` が yes になり RBTree が `Data` の子になって、Marshal が Data として扱い `members` が無いと落ちた。
+- cext/test（CRuby と koruby の C API 比較）に fl_user / exec_recursive / ary_resize / proc_lambda_p を足した: 211 件一致（STRESS+PURGE も）。
+  rbtree を koruby でビルドした確認（rubyharness/t/cext_rbtree_probe.rb: 範囲・default proc・自分を含む inspect・MultiRBTree・
+  Marshal・freeze・readjust）が CRuby と一致、STRESS+PURGE も一致。
+
+### Enumerator の generator を通るブロックの break（ice_cube gem の schedule_spec 77 → 72 = CRuby）
+
+- generator を to_a / take などで回すとき、generator の本体が yield した先のブロックが break すると、korb_enum_gen_run が
+  「回し終わった」として break を飲み込み、break の持ち主（c->break_blk）を消さなかった。以降、その CTX の break は全部
+  「よそのブロックの break」に見え、`loop { break v }` も LocalJumpError でトップレベルまで抜けた（ice_cube の
+  each_occurrence → conflicts_with? の後、Schedule#first が []）。break は、ブロックを書いた呼び出し点まで届ける。
+- `def m(&b) = n(&b)` のように `&b` を渡すだけ（Proc を作らない、kp_blk_passthru）で、その先の n が Proc にしたとき、
+  break の行き先を n のフレームにしていたので、n が戻った後に Enumerator の中から `b.()` すると LocalJumpError だった。
+  呼び出しの連鎖を上にたどり、ブロックを書いた env を呼び出し元に持つフレーム（リテラルを受け取ったフレーム）を行き先にする
+  （korb_blk_receiver）。hand: break_through_enum_gen_1022（修正前の binary では LocalJumpError）。
+
+### String#-@ が、どのリテラルにも無い中身の frozen な受け手を自分自身としてプールに入れる（CRuby の test_string 16 → 13）
+
+- CRuby はコンパイル時に全文字列リテラルの中身を fstring にするので、`-("x#{rand}".freeze)` は受け手そのものを返し、
+  `-("lit".dup.freeze)` はリテラルの方を返す。koruby のプールは frozen リテラルだけなので、受け手を入れないことで後者に合わせていた。
+- パース時に全文字列リテラルの中身のハッシュ値（1 件 4 バイト）だけを集め（vm->lit_hs、korb_lit_note）、どれとも一致しない
+  frozen・素の String・ivar なしの受け手はそのままプールに入れる。ハッシュの衝突は従来どおりのコピーになるだけ。
+  hand: str_uminus_adopt_1022（string_literal_freeze_pool も CRuby と一致のまま）。
+
+### prelude で書いた組み込みメソッドを、反映（reflection）では C のメソッドに見せる（CRuby の test_proc 12 → 11）
+
+- CRuby では C のメソッドなのに koruby は prelude（Ruby）で書いているもの 689 個（Kernel#putc、Dir.foreach、File::Stat の
+  述語ほか）が、#parameters に名前を出し（`[[:req, :obj]]`、CRuby は `[[:req]]`）、#arity が違い、#source_location が
+  `["<internal:prelude>", n]`（CRuby は nil）、#inspect に `(obj) <internal:prelude>:n` を付けていた。rspec-mocks の verifying double は
+  #parameters で引数を検査するので koruby だけ厳しくなりうる。pry / method_source は source_location で C かどうかを見る。
+- prelude/cfunc_sigs.rb（tools/gen_cfunc_sigs.rb が CRuby と koruby を走らせて作る、`make cfunc-sigs`）の表で、反映のメソッド（Method / Proc の
+  #parameters・#arity・#source_location・#inspect）が初めて呼ばれたときに印を付け（korb_method.c_like / c_arity。rubygems は
+  起動中に Method を作るので、作成時に付けると gems ありの起動が約 1 ms 遅くなった。呼ばれたときなら起動時間は変わらない）、#parameters は CRuby の arity から（`[[:req]]`×n / `[[:rest]]`）、#arity は CRuby の値、
+  #source_location は nil、#inspect は `(_)` / `(*)`。CRuby でも Ruby で書かれた（`<internal:...>`）ものは対象外。
+  再定義は新しい entry なので印は付かない。主な組み込みクラス 2,016 メソッドの比較で、違いは 593 → 125。
+- prelude にメソッドを足したら `make cfunc-sigs` で表を作り直す。hand: prelude_cfunc_reflection_1022。
+
 ### Ripper: 構文エラーのあるソースでも回復した部分のイベントを出す（ripper-tags gem 2 → 1）
 
 - prism の翻訳器はエラーがあると parse_error だけ出して木を辿らなかった。CRuby の parser は回復して続きのイベントを出す

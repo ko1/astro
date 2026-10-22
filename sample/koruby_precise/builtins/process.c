@@ -1491,6 +1491,7 @@ static RESULT korb_m_process_kill(CTX *c, korb_value *slots, korb_ref self, korb
 
 /* A forked child's uncaught `exc`: its exit status, reported unless CRuby is
  * quiet about it; *die_sig = the signal it should end by instead (or 0). */
+static RESULT korb_fork_hook_result(CTX *c, korb_value *slots, const RESULT fr, const pid_t parent, const korb_value *link, const char *frame);   /* fwd */
 static int korb_child_uncaught(CTX *c, korb_value exc, int *die_sig, bool *report) {
     *report = false;
     const int se = korb_system_exit_status(c, exc);      /* exit(n) in the block: n is the status */
@@ -1603,8 +1604,9 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
     pid_t pid;
     if (dash) {
         korb_io_flush_std(c->vm);   /* the child would otherwise re-emit our buffer */
+        const pid_t parent = getpid();
         slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Process", 7));   /* through Process._fork: a hook sees it (Feature #17795) */
-        const RESULT fr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "_fork", 5), 0, 0);
+        const RESULT fr = korb_fork_hook_result(c, slots + 1, korb_send(c, slots + 1, korb_intern_lit(c->vm, "_fork", 5), 0, 0), parent, a.p - 3, "IO.popen");
         if (UNLIKELY(fr.state != KORB_NORMAL)) { close(fds[0]); close(fds[1]); return fr; }
         if (UNLIKELY(!FIXNUM_P(fr.value))) { close(fds[0]); close(fds[1]); return korb_raise_no_int(c, slots, fr.value); }
         pid = (pid_t)FIX2LONG(fr.value);
@@ -2143,13 +2145,31 @@ static RESULT korb_m_process_fork_finish(CTX *c, korb_value *slots, korb_ref sel
     korb_child_end(c, slots, status, die_sig, rep ? v : KORB_NIL);
 }
 
+/* Process._fork (a hook) did not return in the child: the child ends there, as CRuby's rb_call_proc__fork does
+ * (ruby_stop) — the exception must not unwind into the parent's code the child is a copy of. */
+static RESULT korb_fork_hook_result(CTX *c, korb_value *slots, const RESULT fr, const pid_t parent, const korb_value *link, const char *frame) {
+    if (LIKELY(fr.state == KORB_NORMAL) || getpid() == parent) return fr;
+    int status = 1, die_sig = 0; bool rep = false;
+    slots[0] = fr.value;
+    if (fr.state == KORB_RAISE && KORB_EXC_P(slots[0])) {
+        uint32_t fs = 0, ln = 0;                       /* as the block's raise below: name this C frame, fix the trace now */
+        if (korb_caller_pos(c, link, &fs, &ln)) {
+            korb_bt_push(c->vm, NULL, ln, frame);
+            VAL2EXC(slots[0])->line = ln;
+            (void)korb_capture_backtrace(c, slots, korb_link_base(c, link));
+        }
+        status = korb_child_uncaught(c, slots[0], &die_sig, &rep);
+    }
+    korb_child_end(c, slots + 1, status, die_sig, rep ? slots[0] : KORB_NIL);
+}
 static RESULT korb_m_process_fork(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                   NODE *block, korb_value *def_env, korb_value *cself) {
     (void)self;
     /* the fork itself is Process._fork, so a prepended hook sees Kernel#fork too
      * (connection_pool drops its connections in the child that way) */
+    const pid_t parent = getpid();
     slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Process", 7));
-    const RESULT fr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "_fork", 5), 0, 0);
+    const RESULT fr = korb_fork_hook_result(c, slots + 1, korb_send(c, slots + 1, korb_intern_lit(c->vm, "_fork", 5), 0, 0), parent, a.p - 3, "Kernel#fork");
     if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
     if (UNLIKELY(!FIXNUM_P(fr.value))) return korb_raise(c, slots, KORB_E_TYPE, 0, "Process._fork must return an Integer");
     const pid_t pid = (pid_t)FIX2LONG(fr.value);

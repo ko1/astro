@@ -699,6 +699,46 @@ t_warn(VALUE self)
     return Qnil;
 }
 
+/* FL_USER bits on a T_DATA (rbtree's default-proc mark is FL_USER2); FL_FREEZE answers the frozen state */
+static VALUE t_fl_user(VALUE self, VALUE o) {
+    VALUE r = rb_ary_new();
+    rb_ary_push(r, FL_TEST(o, FL_USER2) ? Qtrue : Qfalse);
+    FL_SET(o, FL_USER2);
+    rb_ary_push(r, rb_ary_new_from_args(2, FL_TEST(o, FL_USER2) ? Qtrue : Qfalse, FL_TEST(o, FL_USER3) ? Qtrue : Qfalse));
+    FL_UNSET(o, FL_USER2);
+    rb_ary_push(r, FL_TEST(o, FL_USER2) ? Qtrue : Qfalse);
+    rb_ary_push(r, FL_TEST(o, FL_FREEZE) ? Qtrue : Qfalse);
+    rb_ary_push(r, FL_TEST(INT2FIX(1), FL_USER2) ? Qtrue : Qfalse);
+    return r;
+}
+/* rb_exec_recursive: a nested array's inspect-like walk sees itself once more as recur = 1 */
+static VALUE rec_walk(VALUE obj, VALUE acc, int recur) {
+    if (recur) { rb_ary_push(acc, rb_str_new_cstr("[...]")); return Qnil; }
+    if (!RB_TYPE_P(obj, T_ARRAY)) { rb_ary_push(acc, obj); return Qnil; }
+    for (long i = 0; i < RARRAY_LEN(obj); i++) {
+        VALUE e = rb_ary_entry(obj, i);
+        if (RB_TYPE_P(e, T_ARRAY)) rb_exec_recursive(rec_walk, e, acc);
+        else rb_ary_push(acc, e);
+    }
+    return Qnil;
+}
+static VALUE rec_pair(VALUE obj, VALUE arg, int recur) { return recur ? ID2SYM(rb_intern("recur")) : rb_exec_recursive_paired(rec_pair, obj, arg, arg); }
+static VALUE rec_raise(VALUE obj, VALUE arg, int recur) { if (!recur) rb_raise(rb_eRuntimeError, "inner"); return Qnil; }
+static VALUE rec_raise_call(VALUE a) { return rb_exec_recursive(rec_raise, a, Qnil); }
+static VALUE t_exec_recursive(VALUE self, VALUE a) {
+    VALUE acc = rb_ary_new();
+    rb_exec_recursive(rec_walk, a, acc);
+    VALUE pr = rb_exec_recursive_paired(rec_pair, a, INT2FIX(1), INT2FIX(1));
+    int state = 0;
+    rb_protect(rec_raise_call, a, &state);              /* a raise inside func must pop its guard */
+    rb_set_errinfo(Qnil);
+    VALUE again = rb_ary_new();
+    rb_exec_recursive(rec_walk, a, again);
+    return rb_ary_new_from_args(4, acc, pr, state ? Qtrue : Qfalse, rb_equal(acc, again));
+}
+static VALUE t_ary_resize(VALUE self, VALUE a, VALUE n) { return rb_ary_resize(rb_ary_dup(a), NUM2LONG(n)); }
+static VALUE t_proc_lambda_p(VALUE self, VALUE pr) { return rb_proc_lambda_p(pr); }
+
 void
 Init_cext_api_test(void)
 {
@@ -831,6 +871,10 @@ Init_cext_api_test(void)
     rb_define_module_function(mT, "catch", t_catch, 1);
     rb_define_module_function(mT, "iter_break", t_iter_break, 1);
     rb_define_module_function(mT, "alloc_builtin", t_alloc_builtin, 0);
+    rb_define_module_function(mT, "fl_user", t_fl_user, 1);
+    rb_define_module_function(mT, "exec_recursive", t_exec_recursive, 1);
+    rb_define_module_function(mT, "ary_resize", t_ary_resize, 2);
+    rb_define_module_function(mT, "proc_lambda_p", t_proc_lambda_p, 1);
 
     VALUE cCounter = rb_define_class_under(mT, "Counter", rb_cObject);
     rb_define_alloc_func(cCounter, counter_alloc);

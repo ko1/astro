@@ -321,11 +321,14 @@ static RESULT korb_enum_gen_run(CTX *c, korb_value *slots, korb_ref self, korb_s
      * has to reach the call site that wrote the literal block.  Only a `break`
      * inside the generator body itself (break_blk = the generator's block) ends
      * the run with the collector.  The sink's passthru flag cannot tell: with
-     * nested drives the break passes through other sinks first. */
-    if (br.state == KORB_BREAK && limit == -2) {
+     * nested drives the break passes through other sinks first.  Collecting drives
+     * too: a block the generator body yields to can break (ice_cube's each_occurrence),
+     * and swallowing it left break_blk set, so every later break looked foreign. */
+    if (br.state == KORB_BREAK) {
         const korb_value gp = SELF_ENUM->source;
         const NODE *const gbody = KORB_PROC_P(gp) ? VAL2PROC(gp)->iseq : NULL;
         if (c->break_blk != NULL && c->break_blk != gbody) return br;
+        c->break_blk = NULL;
     }
     if (UNLIKELY(br.state != KORB_NORMAL && br.state != KORB_BREAK)) return br;
     /* Streaming each (limit -2) wants the generator block's OWN return value —

@@ -4145,11 +4145,14 @@ node_blkparam(CTX *c, NODE *n, korb_value *slots, int32_t dst_off, int32_t biseq
     korb_value cself = slots[cself_off];
     RESULT pr = korb_make_proc(c, slots, iseq, denv, cself, 0);
     if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
-    if (KORB_PROC_P(pr.value)) {                         /* its `break` can only end this call on this thread / fiber */
+    /* its `break` can only end the call that was given the literal block, on this thread / fiber: this one, or the
+     * caller whose `&b` passed it on without a Proc.  Not found (a C call between): it unwinds by the block alone */
+    korb_value *const rcv = KORB_PROC_P(pr.value) ? korb_blk_receiver(c, &slots[base_off], denv) : NULL;
+    if (rcv != NULL) {
         VAL2PROC(pr.value)->brk_own = 1;
         VAL2PROC(pr.value)->brk_ctx = korb_exec_ctx_key(c->vm);
-        VAL2PROC(pr.value)->brk_base = &slots[base_off];   /* this method's frame base (base[0]) */
-        VAL2PROC(pr.value)->brk_id = korb_id_get(&slots[base_off]);
+        VAL2PROC(pr.value)->brk_base = rcv;
+        VAL2PROC(pr.value)->brk_id = korb_id_get(rcv);
     }
     slots[dst_off] = pr.value;
     return RESULT_OK(pr.value);

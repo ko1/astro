@@ -26,6 +26,7 @@ n_unseq()  { grep -c "unsequenced: this argument list" 2>/dev/null || true; }
 n_parked() { grep -c "parked in a slot, a may-GC call ran" 2>/dev/null || true; }
 n_larr()   { grep -c "not scanned by the GC" 2>/dev/null || true; }
 n_param()  { grep -c "used after a may-GC call without being re-read" 2>/dev/null || true; }
+n_bigc()   { grep -c "which reads them after a may-GC call" 2>/dev/null || true; }
 runq()     { "$CQ" query run --database="$1" "$HERE/$2" 2>/dev/null; }
 
 # interior-encapsulation ratchet: fail if direct interior accesses EXCEED this.
@@ -81,6 +82,11 @@ PDB=$DBDIR/pfix
     --command="gcc -c param_cases.c -o param_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/param_cases.o"
 
+BADB=$DBDIR/bafix
+( cd "$HERE/test" && "$CQ" database create "$BADB" --language=cpp --overwrite \
+    --command="gcc -c borrow_arg_cases.c -o borrow_arg_cases.o" ) >/dev/null 2>&1
+rm -f "$HERE/test/borrow_arg_cases.o"
+
 LDB=$DBDIR/lfix
 ( cd "$HERE/test" && "$CQ" database create "$LDB" --language=cpp --overwrite \
     --command="gcc -c localarr_cases.c -o localarr_cases.o" ) >/dev/null 2>&1
@@ -98,6 +104,12 @@ fail() { echo "FAIL: $1"; exit 1; }
 N=$(runq "$KDB" borrow_after_gc.ql | n_hits)
 [ "$N" -eq 0 ] || { runq "$KDB" borrow_after_gc.ql; fail "$N borrow-after-gc hazard(s)"; }
 echo "borrow-after-gc:        self-test 5 TP / 3 TN,  koruby 0 hazards        ok"
+
+# 1b. borrow-into-gc-call  (a borrow handed to a call that allocates before it reads the argument; 2026-10-22)
+[ "$(runq "$BADB" borrow_into_gc_call.ql | n_bigc)" -eq 2 ] || fail "borrow_into_gc_call self-test != 2"
+NB=$(runq "$KDB" borrow_into_gc_call.ql | n_bigc)
+[ "$NB" -eq 0 ] || { runq "$KDB" borrow_into_gc_call.ql | grep "which reads them"; fail "$NB borrow-into-gc-call hazard(s)"; }
+echo "borrow-into-gc-call:    self-test 2 TP / 5 TN,  koruby 0 hazards        ok"
 
 # 2. interior-encapsulation  (spatial: touching data_priv outside an accessor)
 NV=$(runq "$KDB" interior_encapsulation.ql | n_viol)

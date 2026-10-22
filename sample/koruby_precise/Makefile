@@ -259,3 +259,9 @@ GC_BACKENDS ?= copy copy_gen immix immix_gen mark_gen
 gc-compare:
 	tools/gc_ab.sh $(FRAMES) $(GCROUNDS) $(GC_BACKENDS)
 .PHONY: optcarrot optcarrot-aot optcarrot-report gc-compare
+
+# prelude/cfunc_sigs.rb: the prelude methods that are C in CRuby (reflection shows them as C methods).
+# Rerun after adding prelude methods; commit the result.
+cfunc-sigs: koruby_precise
+	$(CRUBY) tools/gen_cfunc_sigs.rb $(CRUBY) ./koruby_precise > prelude/cfunc_sigs.rb.new && mv prelude/cfunc_sigs.rb.new prelude/cfunc_sigs.rb
+.PHONY: cfunc-sigs

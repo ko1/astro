@@ -98,9 +98,14 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 - `def m(&b) = b.call`（`b[]` / `b.yield` / `b === x` も）が呼ぶたびに Proc を作る。CRuby は &b が受け手にしか
   使われないとき getblockparamproxy で Proc を作らない（test_optimization の test_block_param_proxy_should_not_create_objects:
   1000 回で 4000 個）。parse 時に &b の使われ方を見て yield 相当にする。性能の話なので sp4 で測ってから（10/21）。
-- gate の make test（g1022h）で一度だけ: crash_report_1022 の 7〜10 行目（SIGBUS の `| /bin/cat` と、他プロセスからの
+- （解決 10/22）gate の make test で crash_report_1022 の 9・10 行目が 3 回落ちた。koruby の問題ではなかった: CRuby は
+  クラッシュレポートに C の backtrace を書くので単独でも 10.65 秒（koruby 5.4 秒）かかり、負荷の下でハーネスの 15 秒を超えて
+  CRuby 側の出力が最後の 2 行で切れ、run_specs.rb がそれを koruby の FAIL 行に数えていた（参照側の timeout を見ていなかった）。
+  参照側は 3 倍の時間を取り、それでも切れたら REF_TIMEOUT として別に数える（done.md）。
+  当初の記録: gate の make test（g1022h）で一度だけ: crash_report_1022 の 7〜10 行目（SIGBUS の `| /bin/cat` と、他プロセスからの
   SIGABRT）。単独 5 回・ハーネス経由 3 回・16 並列 16 回（CRuby / koruby とも）・make test 全体 2 回で再現しない。その時刻は
   別の木の -j16 ビルドと spec を同時に流していた（負荷の下の揺れの候補。CRuby 側か koruby 側かも未確認）。
+  10/22 に wt-cqgap の make test で 2 回目（9・10 行目、gate と並走中）。単独 5 回は一致。
 - （10/22 に解決）hash_mutated_key の一度きりの失敗（g1021o・g1022g）は **CRuby 側の揺れ**だった: CRuby の小さい Hash は
   1 バイトのハッシュの手がかりで比べるので、変更後のキーが実行ごとの種によって約 1/256 で古いエントリに当たる（CRuby 単独で
   600 回中 4 回、1 プロセス 2,000 回の繰り返しで 4 回。koruby は 0 回）。g1022g で立てた「koruby の khints が無い経路で当たる」
@@ -164,6 +169,10 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   初回呼び出しのエラー。CRuby master で入ったばかりの機能の実装詳細に寄った試験。
 - `alias $& $foo` を eval で実行した後も、先にコンパイル済みの `$&` は直前のマッチを読む（gvar の別名をパース時に解決している。
   CRuby の test_parse の test_global_variable）。警告「global variable '$-x' not initialized」に位置（`(eval at f:4):1: `）が無い。
+- MatchData がマッチ後の文字列の変更を見てしまう: `m = /^(\s+).*$/.match(line); line.lstrip!; m[1]` が "[s"（CRuby は "  "）。
+  koruby の MatchData は元の String（subject）とオフセットを持つ。CRuby はマッチ時の凍結した写し（バッファ共有で安い）。
+  koruby で毎回写すと、大きな未凍結の文字列への =~ の繰り返しが長さに比例して遅くなる。変更の検査点で写すか、共有バッファを
+  入れるか（iniparse gem の line_parsing_spec / fixture_spec）。
 - Hash#[]= / `{"k" => v}` の未凍結の String キーを fstring として重複排除しない（CRuby の rb_hash_key_str → rb_fstring。
   test_hash の fstring_key 3 件）。koruby の fstring の表（vm->fstr_vals）は GC の root なので、Hash のキーを全部入れると
   回収されずに増え続ける。弱い表にしてから。
@@ -248,8 +257,18 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   koruby は UTF-8（名前は UTF-8 に変換して書く）。
 - test_call の test_call_rb_call_bmethod_large_array_splat_fail がテストの順序で落ちる（`--seed=26325` で再現、単独では通る）:
   `TypeError: wrong argument type nil (expected koruby/cblock)`。902e2c99 の binary でも同じなので今日の変更による退行ではない（10/19 確認）。
+- koruby 自前の lib（`koruby_precise/lib/erb.rb` など）のパスが `/lib/ruby/` を含まないので、rspec の backtrace の除外
+  （`/lib\d*/ruby/`）に掛からず、失敗の backtrace に ERB#result などのフレームが CRuby より多く出る（rspec-core の
+  progress_formatter_spec / documentation_formatter_spec、10/22）。require は realpath に直すので symlink では直らない。
+  実ディレクトリを `lib/ruby/` の下へ移す（C の KORUBY_SRC_DIR "/lib" 9 か所・Makefile・tools・code store のキー・wasm の埋め込み）。
+- GC: 特異クラスが付属オブジェクトを生かさない（10/22）。`sc = Obj.new.singleton_class; GC.start; sc.attached_object` が
+  TypeError（CRuby は Obj）、`sc.to_s` が `#<Class:>`。付属は vm->sklass（オブジェクト → 特異クラスの弱い表）の逆引きだけで、
+  特異クラスからの辺が無い。表の値は常に根なので、単に辺を足すと特異クラスを持つオブジェクトが回収されなくなる。
+  表を ephemeron（キーが生きているときだけ値を辿り、不動点まで繰り返す）にしてから、特異クラスに付属への辺を持たせる。
+  stress3 の cruby_test_ruby_fixes_1017（`mrt(o).singleton_class.ancestors`、88 行目）はこれ。
 - test/ruby の残り（10/19 に見て見送ったもの）:
-  - `String#-@` は凍結したリテラル以外を自分自身として表に入れない（test_string の dedup 3 件、test_hash の fstring キー 3 件）。
+  - Hash の String キーを fstring にしない（test_hash の fstring キー 3 件）。プールが強い根なので、キーを全部入れると消えなくなる
+    （CRuby の fstring 表は弱参照）。`String#-@` の受け手を入れない件は 10/22 に直した（done.md）。
   - astrogre の捕獲グループは 256 個まで（CRuby は 32767）。配列が固定長（context.h ASTROGRE_MAX_GROUPS）。
   - `Proc#refined` の入れ子: refined 本体の中で作った Proc を refined すると外側の refinement を引き継がない
     （Proc が作られた時点の字句的な refinement を持っていない）。test_proc の refined 系 9 件もこの機能まわり。
@@ -395,7 +414,8 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 - private メソッドの呼び出し可否を「受け手の値が self か」で決めている（korb_check_call_vis）。CRuby は字面の `self.` だけを許すので、
   `(self).m` や `o = self; o.m` は NoMethodError（test_method の test_visibility）。呼び出し点に「字面が self」の印が要り、send の本道に触る。
 
-## 見送り: -str が frozen な受け手を自分自身でプールに入れない (2026-10-17)
+## 見送り → 10/22 に解決: -str が frozen な受け手を自分自身でプールに入れない (2026-10-17)
+10/22: リテラルの中身のハッシュ値だけをパース時に集める方式で直した（done.md）。以下は当時の記録。
 CRuby は全文字列リテラルの中身をコンパイル時に fstring にするので、`-("x#{rand}".freeze)` は受け手そのものを返し、
 `-("lit".dup.freeze)` はリテラルの方を返す。koruby のプールは frozen リテラルだけなので、どちらか片方しか合わせられない。
 リテラルと同じ中身の方が多いので後者に合わせている（rubyharness t/hand/string_literal_freeze_pool.rb）。

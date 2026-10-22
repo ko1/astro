@@ -1197,6 +1197,8 @@ struct korb_method {
     uint8_t  mro_occ;        /* which occurrence of `owner` in the receiver's MRO this entry runs as
                               * (0 = first).  Nonzero only on the copies korb_method_occ makes. */
     uint8_t  core;           /* defined by the prelude: a redefinition gets a fresh entry (a frame may be running it) */
+    uint8_t  c_like;         /* a prelude method that is C in CRuby: reflection shows it as one (no names, no location) */
+    int8_t   c_arity;        /* with c_like: CRuby's arity (n, or -1 / -2) */
     uint8_t  sdi_k;          /* the AOT inline send (enum korb_sdi) this entry is the builtin of, 0 = none (korb_sdi_init);
                               * every write of kind / rfn / rbfn clears it.  In the pad before `body`. */
     uint8_t  blk_unused;     /* ISEQ: never yields / takes &b / ... / super: a block passed to it may be ignored (warning) */
@@ -1406,6 +1408,7 @@ struct korb_vm {
      * paths are untouched; once true the inline/call caches stop being filled so
      * every site re-resolves and can consult the active refinements. */
     bool refinements_active;
+    bool cfunc_sigs_done;   /* prelude/cfunc_sigs.rb applied (at the first reflection read: KORB_CFUNC_SIGS_ENSURE) */
     /* set once ObjectSpace.define_finalizer has registered anything.  Same
      * deopt-flag shape: while false, #clone never calls back into the Ruby-side
      * finalizer registry to copy an entry. */
@@ -1417,6 +1420,7 @@ struct korb_vm {
      * core class (reflect_owner.h): dispatch must look there (korb_mcache_find) */
     bool reflect_owner_redef;
     korb_value kernel_mod;        /* the Kernel module, cached by korb_relocate_object_methods */
+    korb_value cfunc_sigs;        /* prelude/cfunc_sigs.rb's [mod, "#name arity .name arity ...", ...] until applied (0 = none) */
 
     /* constants (class names): parallel name→value arrays.  `const_vals` holds
      * GC objects (classes) and is root-scanned by AROH_VISIT_ROOTS.
@@ -1454,6 +1458,8 @@ struct korb_vm {
     korb_value    *once_vals;
     uint32_t  once_cnt, once_capa;
     uint32_t  fstr_idx_mask;
+    uint32_t *lit_hs;                 /* hashes of every string literal parsed (0 = empty): -str adopts a receiver no literal has */
+    uint32_t  lit_hs_cnt, lit_hs_mask;
 
     /* Per-object data with no slot in the object, as weak identity tables
      * (korb_wtab): the class override of a builtin instance / an object with a
@@ -2045,6 +2051,7 @@ struct CTX_struct {
     /* C extensions (builtins/cext.c): the running extension frames and their unwind targets */
     struct korb_cext_frame *cext_top;
     struct korb_cext_jmp   *cext_jmp;
+    struct kcx_recursion   *cext_recursion;   /* rb_exec_recursive's calls in progress on this context */
     bool         trace_in_hook;           /* a TracePoint hook is running on this thread: no events from it */
     const struct korb_trace_rec *trace_cur_rec;   /* while swapped: the statement running (its file / line) … */
     korb_value  *trace_cur_base;          /* … and its frame's base (an allocation's position) */
@@ -2142,6 +2149,8 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
     }                                                                        \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->super_new_skip);         \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->kernel_mod);            \
+    if ((c)->vm->cfunc_sigs != 0)                                            \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->cfunc_sigs);         \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->pat_fail_a);                \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->pat_fail_b);                \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->pat_key_hash);              \

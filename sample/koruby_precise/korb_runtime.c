@@ -262,6 +262,45 @@ void korb_once_set(struct korb_vm *const vm, const struct Node *const n, const k
     vm->once_keys[vm->once_cnt] = n;
     vm->once_vals[vm->once_cnt++] = v;
 }
+/* A string literal's bytes, noted at parse time: CRuby makes every literal's content an fstring when it compiles,
+ * so String#-@ adopts a frozen receiver only when no literal has its bytes.  Only a hash is kept (a collision
+ * makes -@ copy, as it would without the set). */
+static uint32_t korb_lit_hash(const char *const bytes, const uint32_t len) {
+    const uint32_t h = korb_fstr_hash(bytes, len, 0);
+    return h ? h : 1;
+}
+void korb_lit_note(struct korb_vm *const vm, const char *const bytes, const uint32_t len) {
+    if ((vm->lit_hs_cnt + 1) * 2 > vm->lit_hs_mask + 1 || vm->lit_hs == NULL) {   /* keep the load under 1/2 */
+        const uint32_t n = vm->lit_hs ? (vm->lit_hs_mask + 1) * 2 : 1024;
+        uint32_t *const t = calloc(n, sizeof(uint32_t));
+        if (!t) abort();
+        for (uint32_t i = 0; vm->lit_hs && i <= vm->lit_hs_mask; i++) {
+            const uint32_t h = vm->lit_hs[i];
+            if (h == 0) continue;
+            uint32_t j = h & (n - 1);
+            while (t[j] != 0) j = (j + 1) & (n - 1);
+            t[j] = h;
+        }
+        free(vm->lit_hs);
+        vm->lit_hs = t;
+        vm->lit_hs_mask = n - 1;
+    }
+    const uint32_t h = korb_lit_hash(bytes, len);
+    uint32_t j = h & vm->lit_hs_mask;
+    while (vm->lit_hs[j] != 0) {
+        if (vm->lit_hs[j] == h) return;
+        j = (j + 1) & vm->lit_hs_mask;
+    }
+    vm->lit_hs[j] = h;
+    vm->lit_hs_cnt++;
+}
+bool korb_lit_maybe(const struct korb_vm *const vm, const char *const bytes, const uint32_t len) {
+    if (vm->lit_hs == NULL) return false;
+    const uint32_t h = korb_lit_hash(bytes, len);
+    for (uint32_t j = h & vm->lit_hs_mask; vm->lit_hs[j] != 0; j = (j + 1) & vm->lit_hs_mask)
+        if (vm->lit_hs[j] == h) return true;
+    return false;
+}
 /* Enter the frozen String v in the pool (no entry for its bytes yet). */
 static void korb_fstr_put(struct korb_vm *const vm, const korb_value v) {
     if (vm->fstr_cnt == vm->fstr_capa) {
@@ -281,6 +320,8 @@ static void korb_fstr_put(struct korb_vm *const vm, const korb_value v) {
         korb_fstr_index_put(vm, vm->fstr_cnt - 1);
     }
 }
+/* String#-@: the bare frozen receiver itself becomes the pool entry for its bytes (none yet) */
+void korb_fstr_adopt(struct korb_vm *const vm, const korb_value v) { korb_fstr_put(vm, v); }
 korb_value korb_defined_str(CTX *c, korb_value *slots, const char *s) {
     return korb_fstr_get(c, slots, s, (uint32_t)strlen(s), KORB_ENC_USASCII);
 }
@@ -1861,6 +1902,10 @@ static inline RESULT korb_str_interp_add(CTX *c, korb_value *slots, korb_ref are
     return korb_str_plus_ref(c, slots, aref, pref);
 }
 static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* builtins/set.c: Kernel#to_s */
+static RESULT korb_m_meth_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {   /* Method / UnboundMethod#inspect */
+    KORB_CFUNC_SIGS_ENSURE(c, slots);
+    return korb_m_obj_to_s(c, slots, self, a);
+}
 static bool korb_scalar_to_s_check(struct korb_vm *vm);   /* fwd (after korb_sdi_init) */
 RESULT
 korb_str_interp(CTX *c, korb_value *slots, korb_ref aref, korb_value part, uint32_t owned)
@@ -16791,8 +16836,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_METHOD, "parameters", korb_m_meth_parameters, 0);
     korb_def_cmethod(c, KORB_C_METHOD, "source_location", korb_m_meth_source_location, 0);
     korb_def_cmethod(c, KORB_C_METHOD, "__source_range_info", korb_m_meth_source_range_info, 0);
-    korb_def_cmethod(c, KORB_C_METHOD, "to_s", korb_m_obj_to_s, 0);      /* #inspect is an alias of #to_s (same rfn → == ) */
-    korb_def_cmethod(c, KORB_C_METHOD, "inspect", korb_m_obj_to_s, 0);
+    korb_def_cmethod(c, KORB_C_METHOD, "to_s", korb_m_meth_to_s, 0);     /* #inspect is an alias of #to_s (same rfn → == ) */
+    korb_def_cmethod(c, KORB_C_METHOD, "inspect", korb_m_meth_to_s, 0);
     /* UnboundMethod: same reflection surface as Method minus call/receiver;
      * the shared korb_m_meth_* fns already branch on the ->unbound flag. */
     korb_def_cmethod(c, KORB_C_UNBOUND_METHOD, "name", korb_m_meth_name, 0);
@@ -16808,8 +16853,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_UNBOUND_METHOD, "parameters", korb_m_meth_parameters, 0);
     korb_def_cmethod(c, KORB_C_UNBOUND_METHOD, "source_location", korb_m_meth_source_location, 0);
     korb_def_cmethod(c, KORB_C_UNBOUND_METHOD, "__source_range_info", korb_m_meth_source_range_info, 0);
-    korb_def_cmethod(c, KORB_C_UNBOUND_METHOD, "to_s", korb_m_obj_to_s, 0);   /* #inspect is an alias of #to_s */
-    korb_def_cmethod(c, KORB_C_UNBOUND_METHOD, "inspect", korb_m_obj_to_s, 0);
+    korb_def_cmethod(c, KORB_C_UNBOUND_METHOD, "to_s", korb_m_meth_to_s, 0);   /* #inspect is an alias of #to_s */
+    korb_def_cmethod(c, KORB_C_UNBOUND_METHOD, "inspect", korb_m_meth_to_s, 0);
     korb_def_cmethod(c, KORB_C_BINDING, "local_variable_get", korb_m_bind_lvget, 1);
     korb_def_cmethod(c, KORB_C_BINDING, "__lvget_implicit", korb_m_bind_lvget_implicit, 1);   /* prelude: implicit_parameter_get */
     korb_def_cmethod(c, KORB_C_BINDING, "local_variable_set", korb_m_bind_lvset, 2);
@@ -18430,7 +18475,7 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         if (km != NULL && km->orig_mid && km->orig_mid != km->mid)   /* aliased → #renamed(original) */
             fprintf(fp, "(%s)", korb_sym_name(c->vm, km->orig_mid));
         /* parameter signature + source location for a Ruby-defined method (CRuby shape) */
-        if (km != NULL && km->kind == KORB_METHOD_ISEQ) {
+        if (km != NULL && km->kind == KORB_METHOD_ISEQ && !km->c_like) {
             const struct korb_param_info *const pi = (const struct korb_param_info *)km->param_info;
             /* CRuby proc.c method_inspect, the same steps: exactly `*, **, &` is `...`; an anonymous `**` after
              * another param and an anonymous `&` take back the ", " before them */
@@ -18479,7 +18524,8 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
                 fprintf(fp, " %s:%u", korb_sym_name(c->vm, fsym), line);
         } else if (km != NULL) {                        /* C-defined: params are nameless → "_" / "*" (CRuby shape) */
             int32_t nreq = 0; bool rest = false;
-            switch (km->kind) {
+            if (km->c_like) { if (km->c_arity < 0) rest = true; else nreq = km->c_arity; }   /* C in CRuby */
+            else switch (km->kind) {
               case KORB_METHOD_ATTR_R: break;
               case KORB_METHOD_ATTR_W: nreq = 1; break;
               case KORB_METHOD_BUILTIN:
@@ -22969,10 +23015,15 @@ korb_bi_print(CTX *c, korb_value *slots, korb_slice args)
     if (!def) {   /* redirected: rb_io_print writes $, / each argument / $\ with one #write each */
         for (uint32_t i = 0; i <= n; i++) {
             const korb_value sep = korb_const_get(c->vm, korb_intern_lit(c->vm, i == n ? "$\\" : "$,", 2));
-            if ((i > 0 || i == n) && KORB_STRING_P(sep)) {
-                slots[0] = sep;
+            if ((i > 0 || i == n) && KORB_STRING_P(sep)) {   /* the separator object itself, as rb_io_write(out, rb_output_fs) */
                 bool d; const korb_value out = korb_out_target(c, "$stdout", 7, &d);
-                CHECK(korb_out_emit(c, slots + 1, out, 1, korb_str_ptr(VAL2STR(slots[0])), VAL2STR(slots[0])->len));
+                if (AROH_IS_GC_OBJECT(out)) {
+                    slots[0] = out;
+                    slots[1] = sep;
+                    CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "write", 5), 0, 1));
+                } else if (VAL2STR(sep)->len) {
+                    (void)korb_io_wr(korb_io_std_rep(c->vm, 1), korb_str_ptr(VAL2STR(sep)), VAL2STR(sep)->len);
+                }
             }
             if (i == n) break;
             bool d; const korb_value out = korb_out_target(c, "$stdout", 7, &d);
@@ -23544,6 +23595,17 @@ korb_bi_block_given_p(CTX *c, korb_value *slots, korb_slice args)
     return RESULT_OK(((uintptr_t)lv.loc[(korb_sword_t)m->locals_cnt - 3] & 1u) ? KORB_TRUE : KORB_FALSE);
 }
 
+/* The frame that received, as a literal, the block method frame `base` holds (defined in env `denv`): base itself, or,
+ * when a `&b` that made no Proc passed it on (kp_blk_passthru), the caller below that did.  NULL: not found. */
+korb_value *korb_blk_receiver(const CTX *c, korb_value *const base, const korb_value *const denv) {
+    korb_value *fb = base;
+    for (int hop = 0; fb != NULL && hop < 64; hop++) {
+        korb_value *const up = korb_link_base(c, fb - 3);
+        if (up == denv) return fb;
+        fb = up;
+    }
+    return NULL;
+}
 /* Is `target` a frame on the call chain from `from` (itself or a caller)? */
 static bool
 korb_frame_on_chain(const CTX *c, const korb_value *const from, const korb_value *const target)
@@ -24097,6 +24159,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__marshal_mark_plain", korb_bi_marshal_mark_plain, 1);
     korb_builtin_define(c, "__builtin_base", korb_bi_builtin_base, 1);   /* prelude/marshal.rb: cloned core classes */
     korb_builtin_define(c, "__parse_debug_fsl", korb_bi_parse_debug_fsl, 1);   /* prelude/system.rb: ISeq#eval */
+    korb_builtin_define(c, "__korb_cfunc_sigs", korb_bi_cfunc_sigs, 1);   /* prelude/cfunc_sigs.rb */
     korb_builtin_define(c, "__clock_gettime", korb_bi_clock_gettime, -1);
     korb_builtin_define(c, "__gc_stat_raw", korb_bi_gc_stat_raw, 0);
     korb_builtin_define(c, "__gc_start", korb_bi_gc_start, 0);
