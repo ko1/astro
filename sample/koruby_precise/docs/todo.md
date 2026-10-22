@@ -259,6 +259,7 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   RbConfig は prelude（system.rb）で、prelude の中でも使っているので移すなら使う側も見直す。
 - master の木の生成コーパスの残り: Process.getpgid（プロセスグループは実行ごとに違う）と GC.config の implementation は
   比較にならない（spec/process_000・gc_000）。Range#bsearch の件は 10/22 に直した。
+- Complex の子クラス: `ComplexSub.__send__(:convert, 1)` が Complex を返し、演算も子クラスを保たない（test_complex の test_compsub）。
 - test/ruby の残り（10/19 に見て見送ったもの）:
   - Hash の String キーを fstring にしない（test_hash の fstring キー 3 件）。プールが強い根なので、キーを全部入れると消えなくなる
     （CRuby の fstring 表は弱参照）。`String#-@` の受け手を入れない件は 10/22 に直した（done.md）。

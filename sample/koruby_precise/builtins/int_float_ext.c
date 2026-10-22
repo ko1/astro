@@ -544,6 +544,22 @@ static korb_value korb_copy_klass(CTX *c, korb_value ov, korb_value src)
     return (ov == korb_builtin_class_obj(c->vm, korb_class_of(src))) ? KORB_NIL : ov;
 }
 static RESULT korb_mutex_s_new(CTX *c, korb_value *slots);   /* fwd (thread.c) */
+/* A String / Array / Hash copy whose content CRuby makes in #initialize_copy (rb_str_replace, rb_ary_replace,
+ * rb_hash_replace): a user's #initialize_copy, #initialize_dup or #initialize_clone stands in for it, so the copy
+ * starts empty and the hook runs (`class Array; def initialize_copy(*) = nil; end; [1].dup` is []). */
+static RESULT korb_m_str_replace(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
+static RESULT korb_m_ary_replace(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
+static RESULT korb_m_hash_replace(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
+static bool korb_copy_hook_user_p(CTX *c, const korb_value v, const uint32_t hook_mid) {
+    const korb_value k = korb_dispatch_class(c, v);
+    if (!KORB_CLASS_P(k)) return false;
+    korb_value def = KORB_NIL;
+    const struct korb_method *const h = korb_class_find_method(k, hook_mid, &def);
+    if (h != NULL && def != korb_builtin_class_obj(c->vm, KORB_C_OBJECT) && def != c->vm->kernel_mod) return true;   /* a user's initialize_dup / _clone */
+    const struct korb_method *const ic = korb_class_find_method(k, korb_intern_lit(c->vm, "initialize_copy", 15), NULL);
+    if (ic == NULL || ic->kind != KORB_METHOD_CFUNC) return ic != NULL;
+    return !(ic->rfn == korb_m_str_replace || ic->rfn == korb_m_ary_replace || ic->rfn == korb_m_hash_replace);
+}
 static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint32_t hook_mid, const korb_value *hook_kw) {
     bool fin_done = false;   /* finalizers copied (korb_copy_hook does it before the hook) */
     const korb_value v = KORB_REF_GET(self);
@@ -558,7 +574,14 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
      * singleton CAN, so dispatch it in the tail below only when `sub` (zero cost
      * for a plain String#dup). */
     bool need_initcopy = false, gen_done = false;   /* gen_done: generic (side-table) ivars already copied */
-    if (KORB_STRING_P(v)) {
+    const bool user_hook = UNLIKELY(c->vm->copy_hook_user) && (KORB_STRING_P(v) || KORB_ARRAY_P(v) || KORB_HASH_P(v)) &&
+                           korb_copy_hook_user_p(c, v, hook_mid);
+    if (user_hook) {                                     /* an empty one of the kind; the hook fills it (or not) */
+        if (KORB_STRING_P(v)) { slots[1] = UNWRAP(korb_str_new(c, slots + 1, "", 0)); KORB_STR_ENC_SET(slots[1], KORB_ENC_BINARY); }
+        else if (KORB_ARRAY_P(v)) slots[1] = UNWRAP(korb_ary_new(c, slots + 1, 0));
+        else slots[1] = UNWRAP(korb_hash_new(c, slots + 1, 0));
+        need_initcopy = true;
+    } else if (KORB_STRING_P(v)) {
         uint32_t len = VAL2STR(v)->len;
         KorbString *r = korb_str_alloc(c, slots + 1, len);
         memcpy(korb_str_ptr(r), korb_str_ptr(VAL2STR(KORB_REF_GET(self))), len);   /* re-read after alloc */
@@ -771,7 +794,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
                   * self is re-read: the copy's alloc may have moved the source. */
         const korb_value dk = korb_copy_klass(c, slots[0], KORB_REF_GET(self));
         if (dk != KORB_NIL) { slots[0] = dk; korb_klass_override_set(c, slots[1], slots[0]); } }
-    if (need_initcopy && sub) {                           /* String/Array/Hash/Set subclass: run the (possibly overridden) hook now that the class is set */
+    if (need_initcopy && (sub || user_hook)) {            /* String/Array/Hash/Set subclass, or a user hook: run it now that the class is set */
         RESULT icr = korb_copy_hook(c, slots, self, hook_mid, hook_kw, &fin_done);
         if (UNLIKELY(icr.state != KORB_NORMAL)) return icr;
     }

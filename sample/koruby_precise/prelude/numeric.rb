@@ -528,3 +528,20 @@ class Complex
     Complex(x * Math.cos(y), x * Math.sin(y))
   end
 end
+
+# CRuby's nucomp_s_convert / nurat_s_convert: the private class methods Kernel#Complex / #Rational stand on
+# (ComplexSub.__send__(:convert, 1)); one or two operands, no `exception:`.
+class Complex
+  def self.convert(*a)
+    raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 1..2)" unless (1..2).cover?(a.size)
+    Complex(*a)
+  end
+  private_class_method :convert
+end
+class Rational
+  def self.convert(*a)
+    raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 1..2)" unless (1..2).cover?(a.size)
+    Rational(*a)
+  end
+  private_class_method :convert
+end

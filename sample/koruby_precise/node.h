@@ -396,6 +396,7 @@ RESULT korb_obj_singleton(CTX *c, korb_value *slots, korb_value obj);
 /* koruby's own pure-Ruby stdlib.  Under a lib/ruby/ path as CRuby's is: tools match it (rspec's backtrace filter
  * drops `/lib\d*\/ruby\/`, a file of koruby's own lib/ showed up in every failure's backtrace). */
 #define KORUBY_LIB_DIR KORUBY_SRC_DIR "/lib/ruby"
+bool korb_break_blk_prelude_p(CTX *c);   /* the pending break is a prelude block's: CRuby's "unexpected break" */
 RESULT korb_cfunc_sigs_apply(CTX *c, korb_value *slots);   /* prelude/cfunc_sigs.rb, once */
 void korb_lit_note(struct korb_vm *vm, const char *bytes, uint32_t len);          /* parse: a string literal's bytes */
 bool korb_lit_maybe(const struct korb_vm *vm, const char *bytes, uint32_t len);   /* some literal may have these bytes */

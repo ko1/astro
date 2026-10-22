@@ -118,7 +118,7 @@ static RESULT korb_gen_bound_raise(CTX *c, korb_value *slots) {
     /* the value came from another thread (`Thread.new { yield v }` under first): CRuby's break across threads */
     const KorbArray *const tup = VAL2ARY(slots[1]);
     if (tup->len > 5 && korb_ary_ptr(tup)[5] != korb_gen_thread_id(c->vm))
-        return korb_raise(c, slots + 2, KORB_E_LOCALJUMP, 0, "break from proc-closure");
+        return korb_raise(c, slots + 2, KORB_E_LOCALJUMP, 0, "unexpected break");   /* CRuby's rb_iter_break from another thread */
     RESULT r = korb_raise(c, slots + 2, KORB_E_STOP_ITERATION, 0, "iteration reached limit");
     if (LIKELY(KORB_EXC_P(r.value))) {
         VAL2EXC(r.value)->gen_bound = 1;

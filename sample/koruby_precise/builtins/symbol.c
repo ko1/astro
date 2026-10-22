@@ -545,9 +545,16 @@ static RESULT korb_m_meth_to_proc(CTX *c, korb_value *slots, korb_ref self, korb
 /* Proc#call / [] / .() / === — invoke the captured block body.  Stage A: env is
  * a tagged-odd live-slots pointer (correct while the defining frame is alive). */
 /* LocalJumpError for a `break` whose target call is gone (CRuby's "break from proc-closure") */
+/* The block that broke (c->break_blk) is koruby's own prelude one, standing in for a C block of CRuby's (Enumerable#first's) */
+bool korb_break_blk_prelude_p(CTX *c) {
+    uint32_t fs = 0, ln = 0;
+    return c->break_blk != NULL && korb_get_srcloc(c->vm, c->break_blk, &fs, &ln) && strcmp(korb_sym_name(c->vm, fs), KORB_PRELUDE_FILE) == 0;
+}
 static RESULT korb_raise_break_lje(CTX *c, korb_value *slots, korb_value value) {
+    /* CRuby's rb_iter_break outside its frame says "unexpected break" for a C block */
+    const char *const msg = korb_break_blk_prelude_p(c) ? "unexpected break" : "break from proc-closure";
     slots[0] = value;                                    /* the value given to `break` (rooted) */
-    RESULT lj = korb_raise(c, slots + 1, KORB_E_LOCALJUMP, 0, "break from proc-closure");
+    RESULT lj = korb_raise(c, slots + 1, KORB_E_LOCALJUMP, 0, "%s", msg);
     if (lj.state == KORB_RAISE && KORB_EXC_P(lj.value)) {   /* #reason / #exit_value (prelude readers) */
         slots[1] = lj.value;
         CHECK(korb_ivar_set(c, slots + 2, KORB_REF_AT(&slots[1]), ID2SYM(korb_intern_lit(c->vm, "@reason", 7)), ID2SYM(korb_intern_lit(c->vm, "break", 5))));

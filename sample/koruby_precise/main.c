@@ -2388,7 +2388,8 @@ main(int argc, char *argv[])
              * quietly here hides the bug (and truncates whatever the script was
              * printing), so report it the way CRuby does.  A bare KORB_RETURN is
              * different: `return` at top level legitimately ends the script. */
-            RESULT lj = korb_raise(c, toplevel_cursor, KORB_E_LOCALJUMP, 0, "break from proc-closure");
+            RESULT lj = korb_raise(c, toplevel_cursor, KORB_E_LOCALJUMP, 0, "%s",
+                                   korb_break_blk_prelude_p(c) ? "unexpected break" : "break from proc-closure");
             r = RESULT_RAISE_(lj.value);
         }
         toplevel_cursor[0] = KORB_NIL;                    /* the main exception, rooted across at_exit */

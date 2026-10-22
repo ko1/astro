@@ -1409,6 +1409,7 @@ struct korb_vm {
      * every site re-resolves and can consult the active refinements. */
     bool refinements_active;
     bool cfunc_sigs_done;   /* prelude/cfunc_sigs.rb applied (at the first reflection read: KORB_CFUNC_SIGS_ENSURE) */
+    bool copy_hook_user;    /* a user defined initialize_copy / _dup / _clone somewhere (after boot) */
     /* set once ObjectSpace.define_finalizer has registered anything.  Same
      * deopt-flag shape: while false, #clone never calls back into the Ruby-side
      * finalizer registry to copy an entry. */

@@ -7138,6 +7138,12 @@ korb_check_basic_op_redef(CTX *c, korb_value klass, uint32_t mid)
 {
     struct korb_vm *const vm = c->vm;
     if (vm->boot_done) korb_perf_bop_note(vm, klass, mid);
+    if (vm->boot_done && !vm->copy_hook_user) {         /* a user copy hook: String/Array/Hash#dup must ask (korb_copy_hook_user_p) */
+        const char *const nm = korb_sym_name(vm, mid);
+        if (nm && nm[0] == 'i' && (strcmp(nm, "initialize_copy") == 0 || strcmp(nm, "initialize_dup") == 0 ||
+                                   strcmp(nm, "initialize_clone") == 0))
+            vm->copy_hook_user = true;
+    }
     /* a method added to a module a builtin already includes / prepends counts as
      * redefining it there (`class Integer; prepend M; end`, then `M#+`) */
     if (vm->boot_done && KORB_CLASS_P(klass) && VAL2CLASS(klass)->is_module) {
@@ -16256,6 +16262,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_STRING, "<<", korb_m_str_ltlt, 1);
     korb_def_cmethod(c, KORB_C_STRING, "concat", korb_m_str_concat, -1);
     korb_def_cmethod(c, KORB_C_STRING, "replace", korb_m_str_replace, 1);
+    korb_def_cmethod(c, KORB_C_STRING, "initialize_copy", korb_m_str_replace, 1);   /* rb_str_replace, as in CRuby */
     korb_def_cmethod(c, KORB_C_STRING, "prepend", korb_m_str_prepend, -1);
     korb_def_cmethod(c, KORB_C_STRING, "clear", korb_m_str_clear, 0);
     korb_def_cmethod(c, KORB_C_STRING, "upcase!", korb_m_str_upcase_b, -1);
@@ -16537,6 +16544,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_ARRAY, "difference", korb_m_ary_difference, -1);
     korb_def_cmethod(c, KORB_C_ARRAY, "-", korb_m_ary_difference, 1);
     korb_def_cmethod(c, KORB_C_ARRAY, "replace", korb_m_ary_replace, 1);
+    korb_def_cmethod(c, KORB_C_ARRAY, "initialize_copy", korb_m_ary_replace, 1);   /* rb_ary_replace, as in CRuby (private below) */
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "delete", korb_m_ary_delete, 1);
     korb_def_cmethod(c, KORB_C_ARRAY, "delete_at", korb_m_ary_delete_at, 1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "rindex", korb_m_ary_rindex, -1);

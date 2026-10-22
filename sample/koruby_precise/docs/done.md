@@ -5,6 +5,18 @@
 
 ## 2026-10-22 に入れたもの
 
+### 複写の hook・Encoding の複写と Marshal・Complex / Rational.convert・prelude のブロックの break（test/ruby の小さな差）
+
+- String / Array / Hash の複写: CRuby は中身を #initialize_copy（rb_*_replace）で作るので、利用者の #initialize_copy /
+  #initialize_dup / #initialize_clone がそれに代わる（`class Array; def initialize_copy(*); end; end; [1].dup` は []、String#dup だけは
+  呼ばない）。Array#initialize_copy / String#initialize_copy を replace として足し、利用者が 3 つのどれかを定義したら（vm->copy_hook_user）
+  空の複写に hook を呼ぶ。既定の hook は Kernel / Object の持ち主で見分ける（test_clone / test_dup の test_user_flags）。
+- Encoding#dup / #clone は TypeError（allocator undefined）、Marshal は名前だけを書いて同じ Encoding に戻す（_dump / _load）。
+- Complex.convert / Rational.convert（private の特異メソッド、1〜2 引数）。ComplexSub のインスタンスと演算で子クラスを保つ件は未（todo）。
+- 後から呼ばれた prelude のブロック（Enumerable#first のもの）の break と、別スレッドから first の上限に達したときは
+  「unexpected break」（CRuby の C のブロックの rb_iter_break）。
+- hand: copy_hooks_encoding_convert_1022。
+
 ### C 拡張の C のブロックに keyword を運ぶ（rb_yield_block、test_keyword の test_rb_yield_block_kwsplat）
 
 - C のブロック（rb_block_call / rb_proc_new の関数）は Ruby 側で `|*a, &b|` に受けていたので、`yield(**h)` の keyword が位置引数の

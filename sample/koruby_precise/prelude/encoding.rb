@@ -2242,3 +2242,12 @@ end
 
 # CRuby defines the module at boot (string.c); lib/unicode_normalize/normalize.rb fills it on the first use
 module UnicodeNormalize; end
+
+# CRuby undefines Encoding's allocator: an Encoding cannot be copied (`e.dup`, `e.clone` raise)
+class Encoding
+  def dup = raise(TypeError, "allocator undefined for Encoding")
+  def clone(freeze: nil) = raise(TypeError, "allocator undefined for Encoding")
+  # Marshal writes only the name, and loading finds the one Encoding (CRuby's enc_dump / enc_load)
+  def _dump(_limit) = name.encode(Encoding::US_ASCII)
+  def self._load(str) = Encoding.find(str)
+end
