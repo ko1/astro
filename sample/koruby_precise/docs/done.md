@@ -5,6 +5,15 @@
 
 ## 2026-10-22 に入れたもの
 
+### UTF-16/32 のストリームの行読み（test_io_m17n の widechar 2 件）
+
+- 変換なしで UTF-16/32 として読む IO の gets / readlines / each_line が、区切りの "\n" を 1 バイトで探していた
+  （UTF-16LE の "\n\0" の "\0" が次の行の頭に残り、段落モードの "\n\n" は見つからず全体が 1 行）。CRuby の
+  prepare_getline_args と同じく既定の "\n" と段落モードの "\n\n" をバッファのバイトのエンコーディング（korb_io_byte_enc。
+  utf-8:utf-32le の IO は UTF-8 のまま）のコード単位に広げ、照合はコード単位の境目だけ、段落の前後の空行もコード単位で飛ばす。
+  パイプの読みが単位を割ったときは端数を次の読みに持ち越す（korb_io_fill_atleast）。
+- test_io_m17n 7→5。hand: io_widechar_lines_1023。
+
 ### UTF-16/32 の文字列の hex / oct / strftime / casecmp / split / chop（test/ruby/enc の test_utf16）
 
 - hex / oct は ASCII 互換でないエンコーディングで CompatibilityError（rb_must_asciicompat）、strftime の書式も同じく ArgumentError。

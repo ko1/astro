@@ -251,6 +251,9 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   エラーの手前で作った節を捨てていた分（parse_concat、`[[:alpha:]` で 1 回 8 KB）は直した。残り約 200 B は prism を通った後に
   koruby の正規表現の検査で SyntaxError になる経路で、それまでに作ったノード（不死の設計、node.c）と vm->srcrecs の 1 件が残る。
   ノードを解放するなら、ノードの番地を鍵にする表（srcloc など）から同時に消す必要がある。
+  10/23: 1 回あたり lit 150 B・メソッド呼び出し 450 B・ブロック 1 KB（eval 2 万回の RSS の差）。同じソースを繰り返す eval
+  （ERB#result を毎回呼ぶ使い方）で際限なく伸びる。案: ソース・ファイル名・行・エンコーディング・バインディングの名前表
+  （eval で足された局所変数を含む）・cref を鍵にコンパイル結果を使い回す（未着手。鍵の漏れが誤動作になるので要設計）。
 - Kernel#inspect の結果のエンコーディング: 非 ASCII の ivar 名が UTF-8 以外だけのとき、CRuby はその名前のエンコーディング（EUC-JP 等）で返すが
   koruby は UTF-8（名前は UTF-8 に変換して書く）。
 - test_call の test_call_rb_call_bmethod_large_array_splat_fail がテストの順序で落ちる（`--seed=26325` で再現、単独では通る）:
@@ -274,6 +277,9 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   （CRuby は Onigmo の gb18030 の後ろ向き状態機械 left_adjust_char_head で文字の頭を探す。koruby は前から数える）。
   shift_jis は 10/23 に 0（done）。
 - test/ruby の残り（10/19 に見て見送ったもの）:
+  - "rt"（universal newline）で読んでいる途中の binmode: 読んだ塊を丸ごと先に変換するので、切り替えた時に残りの生のバイト
+    （"\r\n" の "\r"）が無い（test_io_m17n の test_binmode / binmode2。CRuby は 1 文字ずつ変換する）。test_read_mode・test_cbuf・
+    test_error_nonascii も残り（10/23 未調査）。
   - Proc#== で、外の変数を捕まえないブロックを `&blk` の素通し（kp_blk_passthru）で 2 回受け取った Proc どうしが等しくない
     （test_proc の test_eq、Feature #14627: `def m(&b) = [n(&b), n(&b)]` が CRuby は ==）。深さ 0 の Proc は作るたびに
     識別用の env（korb_make_proc、backtrace のため）を新しく作るので env が違う。frame の番地で比べると別の呼び出しの Proc

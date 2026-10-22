@@ -1617,6 +1617,38 @@ static RESULT korb_m_io_read(CTX *c, korb_value *slots, korb_ref self, korb_slic
  * Both the separator and the accumulating result are read back through their
  * slots on every pass: filling the buffer and growing the String are GC points,
  * and a cached `char *` into either would go stale under a moving collector. */
+/* Make at least `need` (<= 8) bytes readable on a raw stream, carrying a partial
+ * code unit at the end of the buffer into the next fill. */
+static uint32_t korb_io_fill_atleast(CTX *c, korb_value *slots, KorbIORep *const rep, const uint32_t need, RESULT *perr) {
+    for (;;) {
+        const uint32_t have = rep->rlen - rep->rpos;
+        if (have >= need) return have;
+        char carry[8];
+        memcpy(carry, rep->rbuf + rep->rpos, have);
+        rep->rpos = rep->rlen;
+        const uint32_t got = korb_io_fill_p(c, slots, rep, perr);
+        if (rep->rcapa < rep->rlen + have) {
+            char *const nb = realloc(rep->rbuf, rep->rlen + have);
+            if (nb == NULL) return got;
+            rep->rbuf = nb; rep->rcapa = rep->rlen + have;
+        }
+        memmove(rep->rbuf + have, rep->rbuf, rep->rlen);
+        memcpy(rep->rbuf, carry, have);
+        rep->rlen += have; rep->rpos = 0; rep->cvt = 0;
+        if (got == 0) return have;                     /* EOF (or an error in *perr): the carried bytes stay readable */
+    }
+}
+/* A newline code unit of a UTF-16/32 stream at p (n bytes there). */
+static inline bool korb_io_wide_nl(const char *const restrict p, const uint32_t n, const struct korb_line_args *const la) {
+    if (n < la->wu) return false;
+    const uint32_t lsb = la->wbe ? la->wu - 1 : 0;
+    for (uint32_t k = 0; k < la->wu; k++)
+        if ((unsigned char)p[k] != (k == lsb ? '\n' : 0)) return false;
+    return true;
+}
+static inline bool korb_io_nl_at(const char *const restrict p, const uint32_t n, const struct korb_line_args *const la) {
+    return la->wu ? korb_io_wide_nl(p, n, la) : (n > 0 && p[0] == '\n');
+}
 static bool korb_io_char_boundary_p(const char *const enc, const char *const data, const uint32_t off) {
     uint32_t i = 0, cl;
     while (i < off && (cl = korb_tc_char_len(enc, (const unsigned char *)data + i, off - i)) != 0) i += cl;
@@ -1632,9 +1664,15 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
             const uint32_t avail = KORB_IO_FILL_TXT(c, slots, rep, &err);
             if (UNLIKELY(err.state != KORB_NORMAL)) return err;
             if (avail == 0) break;
+            const uint32_t step = la->wu ? la->wu : 1;
             uint32_t i = 0;
-            while (i < avail && rep->rbuf[rep->rpos + i] == '\n') i++;
+            while (i < avail && korb_io_nl_at(rep->rbuf + rep->rpos + i, avail - i, la)) i += step;
             rep->rpos += i;
+            if (i < avail && la->wu && avail - i < la->wu && !rep->univ && !rep->rconv) {   /* a unit cut by the read: read on */
+                const uint32_t h = korb_io_fill_atleast(c, slots + 1, rep, la->wu, &err);
+                if (UNLIKELY(err.state != KORB_NORMAL)) return err;
+                if (h >= la->wu) continue;
+            }
             if (i < avail) break;
         }
     }
@@ -1671,7 +1709,8 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
                 const uint32_t from = (len - take >= sl - 1) ? (len - take) - (sl - 1) : 0;
                 const char *hit = memmem(data + from, len - from, korb_str_ptr(sp), sl);
                 /* EUC-JP / Shift_JIS ...: a match across two characters is no separator (CRuby) */
-                while (hit != NULL && la->mbenc != NULL && !korb_io_char_boundary_p(la->mbenc, data, (uint32_t)(hit - data))) {
+                while (hit != NULL && ((la->mbenc != NULL && !korb_io_char_boundary_p(la->mbenc, data, (uint32_t)(hit - data))) ||
+                                       (la->wu && (uint32_t)(hit - data) % la->wu != 0))) {   /* a UTF-16/32 match must start on a unit */
                     const uint32_t next = (uint32_t)(hit - data) + 1;
                     hit = next + sl <= len ? memmem(data + next, len - next, korb_str_ptr(sp), sl) : NULL;
                 }
@@ -1745,16 +1784,25 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
             const uint32_t avail = KORB_IO_FILL_TXT(c, slots + 1, rep, &err);
             if (UNLIKELY(err.state != KORB_NORMAL)) return err;
             if (avail == 0) break;
+            const uint32_t step = la->wu ? la->wu : 1;
             uint32_t i = 0;
-            while (i < avail && rep->rbuf[rep->rpos + i] == '\n') i++;
+            while (i < avail && korb_io_nl_at(rep->rbuf + rep->rpos + i, avail - i, la)) i += step;
             rep->rpos += i;
+            if (i < avail && la->wu && avail - i < la->wu && !rep->univ && !rep->rconv) {   /* a unit cut by the read: read on */
+                const uint32_t h = korb_io_fill_atleast(c, slots + 1, rep, la->wu, &err);
+                if (UNLIKELY(err.state != KORB_NORMAL)) return err;
+                if (h >= la->wu) continue;
+            }
             if (i < avail) break;
         }
     }
     if (la->chomp && !la->slurp) {                     /* drop the separator we just matched */
         const uint32_t sl = VAL2STR(KORB_REF_GET(sepref))->len;
         const char *const data = korb_str_ptr(VAL2STR(KORB_REF_GET(sref)));
-        if (la->paragraph) { if (hit_sep) while (len > 0 && data[len - 1] == '\n') len--; }   /* the last record keeps its "\n" */
+        if (la->paragraph) {                           /* the last record keeps its "\n" */
+            const uint32_t step = la->wu ? la->wu : 1;
+            if (hit_sep) while (len >= step && korb_io_nl_at(data + len - step, step, la)) len -= step;
+        }
         else if (len >= sl && !memcmp(data + len - sl, korb_str_ptr(VAL2STR(KORB_REF_GET(sepref))), sl)) {
             len -= sl;
             if (sl == 1 && data[len] == '\n' && len > 0 && data[len - 1] == '\r') len--;   /* "\r\n" */
@@ -1767,10 +1815,31 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
 }
 
 /* The record's code unit; on a transcoding stream the limit counts result bytes, so read about that many characters. */
-static void korb_io_line_unit(CTX *c, korb_value *slots, korb_ref self, struct korb_line_args *la) {
+static void korb_io_line_unit(CTX *c, korb_value *slots, korb_ref self, korb_ref sepref, struct korb_line_args *la) {
     bool be_;
     const uint32_t re = korb_io_read_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self)));
     la->unit = korb_re_enc_unit(c->vm, re, &be_);
+    /* the default "\n" (and paragraph mode's "\n\n") match in the UTF-16/32 the buffered bytes are in (CRuby's prepare_getline_args) */
+    bool wbe = true;
+    const uint32_t xe = la->unit > 1 && !la->slurp ? korb_io_byte_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self))) : re;
+    const uint32_t xu = xe == re ? la->unit : korb_re_enc_unit(c->vm, xe, &wbe);
+    if (xe == re) wbe = be_;
+    const korb_value sep = KORB_REF_GET(sepref);
+    if (la->unit > 1 && xu > 1 && !la->slurp && KORB_STRING_P(sep) && KORB_STR_ENC(sep) != xe && korb_str_ascii_only_p(c->vm, sep)) {
+        const KorbString *const ss = VAL2STR(sep);
+        const uint32_t sl = ss->len, u = xu;
+        char w[64];
+        if (sl * u <= sizeof w) {
+            memset(w, 0, sl * u);
+            for (uint32_t i = 0; i < sl; i++) w[i * u + (wbe ? u - 1 : 0)] = korb_str_ptr(ss)[i];
+            const RESULT wr = korb_str_new(c, slots, w, sl * u);
+            if (LIKELY(wr.state == KORB_NORMAL)) {
+                KORB_STR_ENC_SET(wr.value, xe);
+                KORB_REF_SET(sepref, wr.value);
+                la->wu = u; la->wbe = wbe;
+            }
+        }
+    }
     if (re != KORB_ENC_UTF8 && !KORB_ENC_SB(c->vm, re) && la->unit <= 1 && korb_enc_ascii_compat_idx(c->vm, re))
         la->mbenc = korb_enc_name_of(c->vm, re);       /* EUC-JP, Shift_JIS ...: a limit rounds up to a whole character */
     if (la->unit > 1 && la->limit > 0) {
@@ -1806,7 +1875,7 @@ static RESULT korb_m_io_gets(CTX *c, korb_value *slots, korb_ref self, korb_slic
     struct korb_line_args la;
     CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
     CHECK(korb_io_rs_check(c, slots + 1, self, KORB_REF_AT(&slots[0]), a));
-    korb_io_line_unit(c, slots + 1, self, &la);
+    korb_io_line_unit(c, slots + 1, self, KORB_REF_AT(&slots[0]), &la);
     rep = korb_io_rep(c, KORB_REF_GET(self));          /* the parse may dispatch #to_str/#to_int */
     rep->line_rd = 1;
     RESULT r = korb_io_read_sep(c, slots + 1, rep, KORB_REF_AT(&slots[0]), &la);
@@ -1856,7 +1925,7 @@ static RESULT korb_m_io_readlines(CTX *c, korb_value *slots, korb_ref self, korb
     struct korb_line_args la;
     CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
     CHECK(korb_io_rs_check(c, slots + 1, self, KORB_REF_AT(&slots[0]), a));
-    korb_io_line_unit(c, slots + 1, self, &la);
+    korb_io_line_unit(c, slots + 1, self, KORB_REF_AT(&slots[0]), &la);
     if (UNLIKELY(la.limit == 0))                        /* would yield "" forever */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid limit: 0 for readlines");
     const korb_ref sepref = KORB_REF_AT(&slots[0]);
@@ -1883,7 +1952,7 @@ static RESULT korb_m_io_each_line(CTX *c, korb_value *slots, korb_ref self, korb
     struct korb_line_args la;
     CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
     CHECK(korb_io_rs_check(c, slots + 1, self, KORB_REF_AT(&slots[0]), a));
-    korb_io_line_unit(c, slots + 1, self, &la);
+    korb_io_line_unit(c, slots + 1, self, KORB_REF_AT(&slots[0]), &la);
     if (UNLIKELY(la.limit == 0))                        /* would yield "" forever */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid limit: 0 for each_line");
     const korb_ref sepref = KORB_REF_AT(&slots[0]);

@@ -1533,7 +1533,7 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
  * byte limit otherwise; `nil` slurps to EOF and `""` selects paragraph mode
  * (records end at a blank line, and the run of newlines after it is consumed).
  * The limit counts bytes of the returned String, separator included. */
-struct korb_line_args { bool slurp, paragraph, chomp, limit_hit; korb_sword_t limit; uint32_t unit; const char *mbenc; };   /* limit_hit: out, the read stopped at the limit; unit: 2/4 for a UTF-16/32 stream (else 0); mbenc: a table-driven multibyte encoding a limit must not split */
+struct korb_line_args { bool slurp, paragraph, chomp, limit_hit, wbe; korb_sword_t limit; uint32_t unit, wu; const char *mbenc; };   /* wu: 2/4 when the separator was widened to the UTF-16/32 stream (wbe: big-endian) */   /* limit_hit: out, the read stopped at the limit; unit: 2/4 for a UTF-16/32 stream (else 0); mbenc: a table-driven multibyte encoding a limit must not split */
 
 /* Parse them, starting at positional index `from`.  The separator is left in
  * slots[0] (rooted, so a reader that allocates can re-read its bytes through the
@@ -1543,7 +1543,7 @@ static RESULT
 korb_io_line_args(CTX *c, korb_value *slots, korb_slice a, uint32_t from, struct korb_line_args *o)
 {
     o->slurp = o->paragraph = o->chomp = o->limit_hit = false;
-    o->limit = -1; o->unit = 0; o->mbenc = NULL;
+    o->limit = -1; o->unit = 0; o->mbenc = NULL; o->wu = 0; o->wbe = true;
     uint32_t n = KORB_SLICE_LEN(a);
     /* only real keyword args are options — a positional Hash falls through to
      * the limit position and TypeErrors there (CRuby) */
