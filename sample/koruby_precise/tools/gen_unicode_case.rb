@@ -7,7 +7,7 @@
 
 MAX = 0x2FFFF        # everything above this plane is caseless
 
-up = []; down = []; up_multi = []; down_multi = []; fold_multi = []
+up = []; down = []; up_multi = []; down_multi = []; fold_multi = []; title = []; swap = []
 
 (0..MAX).each do |cp|
   next if (0xD800..0xDFFF).cover?(cp)
@@ -26,6 +26,13 @@ up = []; down = []; up_multi = []; down_multi = []; fold_multi = []
     d.length == 1 ? down << [cp, d.ord] : down_multi << [cp, d]
   end
   fold_multi << [cp, f] if f != d
+  # capitalize's first character is titlecase, not upcase (ǳ → ǲ, Mtavruli → Mkhedruli, ŉ → ʼN)
+  t = ch.capitalize
+  derived = u.length == 1 ? u : u[0] + u[1..].downcase
+  title << [cp, t] if t != derived
+  # swapcase of a titlecase character splits it (ǲ → dZ)
+  s = ch.swapcase
+  swap << [cp, s] if s != (d != ch ? d : u)
 end
 
 def cstr(s)
@@ -50,7 +57,7 @@ HEAD
 end
 
 [['korb_case_up_multi', up_multi], ['korb_case_down_multi', down_multi],
- ['korb_case_fold_multi', fold_multi]].each do |name, tbl|
+ ['korb_case_fold_multi', fold_multi], ['korb_case_title', title], ['korb_case_swap', swap]].each do |name, tbl|
   puts "static const struct korb_case_multi #{name}[] = {"
   tbl.sort_by!(&:first)
   tbl.each { |cp, s| puts format('    {0x%04X, %s},', cp, cstr(s)) }

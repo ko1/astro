@@ -5,14 +5,24 @@
 
 ## 2026-10-22 に入れたもの
 
+### CP949 などの多バイト判定、Symbol の大文字小文字のオプション、titlecase（test/ruby/enc の test_cp949・test_case_options・test_case_mapping）
+
+- 1 バイトのエンコーディングかどうかを名前の接頭辞の一覧で決めていて、CP949・CP936・CP950・CP951・PCK・MacJapan が漏れて
+  1 バイト扱いだった（`"\xa1\xa1".force_encoding("cp949").size` が 2）。CRuby のバイト構造表（enc_trans.h）にある名前は多バイトにする。
+- Symbol#upcase / downcase / capitalize / swapcase がオプションを検査せず捨てていた（`:a.upcase :fold` が通る）。String と同じ
+  korb_str_case_opts を通し、名前は長さとエンコーディングを保って作り直す（strlen で切って UTF-8 なしで intern していた）。
+- capitalize の先頭は upcase ではなく titlecase（ǳ → ǲ、グルジア文字の Mtavruli → Mkhedruli、ŉ → ʼN）、swapcase は titlecase の
+  文字を割る（ǲ → dZ）。表は tools/gen_unicode_case.rb が CRuby から作る（korb_case_title / korb_case_swap）。
+- test_cp949 3→0、test_case_options 2→0、test_case_mapping 3→0。hand: case_title_cp949_1023。
+
 ### 正規表現 /i の複数文字への折り畳み（ß ~ "ss"、ﬁ ~ "fi"。test/ruby/enc の test_iso_8859・test_windows_1252）
 
 - astrogre は 1 文字どうしの折り畳みしか持っておらず、`/ß/i =~ "ss"`・`/ss/i =~ "ß"`・`/[ßz]+/i =~ "sszz"` が当たらなかった。
   CaseFolding の複数文字の 104 文字を両向きとクラスの中で広げる（sample/astrogre/docs/done.md）。後方参照は CRuby と同じく
   1 文字どうしのまま（`/(ß)\1/i =~ "ßss"` は nil）。
 - test_iso_8859 10→0、test_windows_1252 1→0。hand: regexp_multichar_fold_1023。
-- ASCII の対象への費用は命令数で /first/i +77・/^host:/i +12・/\bclass\b/i +17 命令/照合（ローカル、perf stat。秒での比較は
-  sp4 が他セッションで使用中のためまだ。CRuby より速いまま: 同じ bench で koruby 0.094 s・CRuby 0.125 s、ローカル）。
+- ASCII の対象への費用は sp4 の秒で /first/i +8.3%、/^host:/i・/\bclass\b/i は ±1% 以内（命令数では +77・+12・+17 命令/照合）。
+  ~/ruby/src/trials/2026-10-23-astrogre-mfold-cost。ローカルの同じ bench で CRuby より速いまま（koruby 0.094 s・CRuby 0.125 s）。
 
 ### Shift_JIS / 1 バイト系のソースの正規表現リテラル（test/ruby/enc の test_shift_jis）
 

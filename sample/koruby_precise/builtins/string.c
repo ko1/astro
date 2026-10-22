@@ -47,7 +47,9 @@ static bool korb_enc_bytes_valid(const struct korb_vm *vm, uint32_t enc, const c
  * short list, so they are the ones named here; everything else (ISO-8859-x,
  * KOI8-x, Windows-125x, IBM/CP 8-bit code pages, TIS-620, macRoman, …) is a
  * single-byte, ASCII-compatible encoding as far as character indexing goes. */
+static const signed char (*korb_enc_trans_by_name(const char *nm))[256];   /* fwd */
 static bool korb_enc_name_single_byte(const char *name) {
+    if (korb_enc_trans_by_name(name) != NULL) return false;   /* CP949, CP936, PCK, MacJapan …: CRuby's byte-structure table */
     static const char *const multi[] = {
         "UTF-16", "UTF16", "UTF-32", "UTF32", "UTF-7", "UTF7", "EUC",
         "Shift_JIS", "SJIS", "Windows-31J", "CP932", "CP51932",
@@ -700,6 +702,15 @@ static bool korb_case_transform_buf(const struct korb_vm *vm, uint32_t enc,
                         | ((unsigned char)src[i+2] & 0x3F); break;
           default: cp = ((uint32_t)(b & 0x07) << 18) | (((unsigned char)src[i+1] & 0x3F) << 12)
                         | (((unsigned char)src[i+2] & 0x3F) << 6) | ((unsigned char)src[i+3] & 0x3F); break;
+        }
+        const char *const tw = op == 2 && ci == 0 ? korb_case_multi(cp, korb_case_title, KORB_CASE_TITLE_N)   /* ǳ → ǲ */
+                             : op == 3 ? korb_case_multi(cp, korb_case_swap, KORB_CASE_SWAP_N) : NULL;           /* ǲ → dZ */
+        if (UNLIKELY(tw != NULL)) {
+            const uint32_t tl = (uint32_t)strlen(tw);
+            if (tl != clen || memcmp(tw, src + i, clen) != 0) changed = true;
+            memcpy(dst + w, tw, tl); w += tl;
+            i += clen; ci++;
+            continue;
         }
         int to_upper;
         if (op == 0) to_upper = 1;

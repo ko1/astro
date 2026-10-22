@@ -1612,16 +1612,27 @@ static RESULT korb_m_sym_succ(CTX *c, korb_value *slots, korb_ref self, korb_sli
     return RESULT_OK(ID2SYM(korb_intern(c->vm, korb_str_ptr(rs), rs->len)));
 }
 static RESULT korb_m_str_swapcase(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
-/* Symbol case-fold: materialise name as String, run str transform op
- * (0=upcase 1=downcase 2=capitalize), re-intern to a Symbol. */
-static RESULT korb_sym_case(CTX *c, korb_value *slots, korb_ref self, int op) {
-    const char *nm = korb_sym_name(c->vm, SYM2ID(KORB_REF_GET(self)));
-    slots[0] = UNWRAP(korb_str_new(c, slots, nm, (uint32_t)strlen(nm)));
-    RESULT r = korb_str_transform(c, slots + 1, KORB_REF_AT(&slots[0]), op, false);
+/* The Symbol's name as a String (its length and encoding kept), into slots[0]. */
+static RESULT korb_sym_case_src(CTX *c, korb_value *slots, korb_ref self) {
+    const uint32_t id = SYM2ID(KORB_REF_GET(self));
+    slots[0] = UNWRAP(korb_str_new(c, slots, korb_sym_name(c->vm, id), c->vm->sym_lens[id]));
+    KORB_STR_ENC_SET(slots[0], c->vm->sym_encs[id]);
+    return RESULT_OK(slots[0]);
+}
+static RESULT korb_sym_case_intern(CTX *c, korb_value *slots, const korb_value str) {
+    slots[1] = str;   /* root the new string across the (alloc'ing) intern */
+    const KorbString *const rs = VAL2STR(slots[1]);
+    return RESULT_OK(ID2SYM(korb_intern_enc(c->vm, korb_str_ptr(rs), rs->len, KORB_STR_ENC(slots[1]))));
+}
+/* Symbol case mapping: the String op (0=upcase 1=downcase 2=capitalize) on the
+ * name, with the same options, re-interned. */
+static RESULT korb_sym_case(CTX *c, korb_value *slots, korb_ref self, korb_slice a, int op) {
+    const RESULT o = korb_str_case_opts(c, slots, a, op);
+    if (UNLIKELY(o.state != KORB_NORMAL)) return o;
+    CHECK(korb_sym_case_src(c, slots, self));
+    const RESULT r = korb_str_transform(c, slots + 1, KORB_REF_AT(&slots[0]), op, (int)FIX2LONG(o.value));
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    slots[1] = r.value;   /* root the new string across the (alloc'ing) intern */
-    const KorbString *rs = VAL2STR(slots[1]);
-    return RESULT_OK(ID2SYM(korb_intern(c->vm, korb_str_ptr(rs), rs->len)));
+    return korb_sym_case_intern(c, slots, r.value);
 }
 static RESULT korb_m_sym_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots;
@@ -1683,17 +1694,14 @@ static RESULT korb_m_sym_clamp(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (hi != KORB_NIL && SYMBOL_P(hi) && strcmp(s, korb_sym_name(c->vm, SYM2ID(hi))) > 0) return RESULT_OK(hi);
     return RESULT_OK(KORB_REF_GET(self));
 }
-static RESULT korb_m_sym_upcase(CTX *c, korb_value *slots, korb_ref self, korb_slice a)     { (void)a; return korb_sym_case(c, slots, self, 0); }
-static RESULT korb_m_sym_downcase(CTX *c, korb_value *slots, korb_ref self, korb_slice a)   { (void)a; return korb_sym_case(c, slots, self, 1); }
-static RESULT korb_m_sym_capitalize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)a; return korb_sym_case(c, slots, self, 2); }
+static RESULT korb_m_sym_upcase(CTX *c, korb_value *slots, korb_ref self, korb_slice a)     { return korb_sym_case(c, slots, self, a, 0); }
+static RESULT korb_m_sym_downcase(CTX *c, korb_value *slots, korb_ref self, korb_slice a)   { return korb_sym_case(c, slots, self, a, 1); }
+static RESULT korb_m_sym_capitalize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_sym_case(c, slots, self, a, 2); }
 static RESULT korb_m_sym_swapcase(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    const char *nm = korb_sym_name(c->vm, SYM2ID(KORB_REF_GET(self)));
-    slots[0] = UNWRAP(korb_str_new(c, slots, nm, (uint32_t)strlen(nm)));
-    RESULT r = korb_m_str_swapcase(c, slots + 1, KORB_REF_AT(&slots[0]), a);
+    CHECK(korb_sym_case_src(c, slots, self));
+    const RESULT r = korb_m_str_swapcase(c, slots + 1, KORB_REF_AT(&slots[0]), a);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    slots[1] = r.value;   /* root the new string across the (alloc'ing) intern */
-    const KorbString *rs = VAL2STR(slots[1]);
-    return RESULT_OK(ID2SYM(korb_intern(c->vm, korb_str_ptr(rs), rs->len)));
+    return korb_sym_case_intern(c, slots, r.value);
 }
 /* the Symbol's name as a String in the Symbol's own encoding (NUL-safe length) */
 static RESULT korb_sym_name_str(CTX *c, korb_value *slots, korb_value sym) {
