@@ -10,7 +10,7 @@ all: koruby_precise koruby_regex.so ruby_prism/.done
 # CRuby would (tools/make_root.sh; needs a CRuby of the same version, CRUBY=).
 CRUBY ?= $(HOME)/ruby/install/master/bin/ruby
 root: root/.complete
-root/.complete: koruby_precise koruby_regex.so tools/make_root.sh lib/rubygems/defaults/operating_system.rb $(wildcard cext/include/*.h cext/include/ruby/*.h)
+root/.complete: koruby_precise koruby_regex.so tools/make_root.sh lib/ruby/rubygems/defaults/operating_system.rb $(wildcard cext/include/*.h cext/include/ruby/*.h)
 	bash tools/make_root.sh $(CRUBY)
 .PHONY: root
 
@@ -117,7 +117,7 @@ PRISM_LIB := ./prism/build/libprism.a
 $(PRISM_LIB):
 	cd prism && ruby templates/template.rb && $(MAKE) static
 # Ruby::Prism (CRuby's lib/ruby/prism*): prism/lib under the Ruby::Prism namespace
-ruby_prism/.done: $(PRISM_LIB) tools/gen_ruby_prism.rb lib/prism/prism.rb
+ruby_prism/.done: $(PRISM_LIB) tools/gen_ruby_prism.rb lib/ruby/prism/prism.rb
 	ruby tools/gen_ruby_prism.rb . ruby_prism && touch $@
 
 KORUBY_DEPS = $(PRISM_LIB) .built_gc Makefile $(SRCS) korb_send.c context.h node.h korb_runtime.h $(BUILTINS_INCLUDED) $(NODE_GENFILES) \

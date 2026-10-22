@@ -28,7 +28,7 @@ GC は **precise moving/copy GC**（`GC=copy` が既定）。割り当ての多�
 | Rails 8.1 | `rails new` / `bundle install` / scaffold / `db:migrate` / ActiveRecord（sqlite3）/ 画面・JSON・開発時のエラー画面が CRuby と同じ（2026-09-29） |
 | ruby-bench（Shopify/ruby-bench の既定 79 本） | 79 本すべて動く（railsbench・lobsters・activerecord・erubi-rails・liquid・hexapdf・psych・optcarrot ほか）。性能は下の表 |
 | gem のテストスイート | 342 gem・7,068 ファイルを CRuby と結果比較: 6,888 ファイル一致、313 gem は全ファイル一致（2026-09-28〜29、表は [docs/status.html](./docs/status.html)） |
-| C 拡張 | CRuby の C API の互換層（builtins/cext.c）。`gem install` が mkmf で拡張を `.kompat.so` にビルドする（拡張のソースは無改造）。nokogiri・sqlite3・puma・json・bigdecimal・psych・msgpack・bcrypt・nio4r・openssl・digest ほか。ビルドできない拡張は抜いて入れ、koruby の `lib/` が代わりに立つ |
+| C 拡張 | CRuby の C API の互換層（builtins/cext.c）。`gem install` が mkmf で拡張を `.kompat.so` にビルドする（拡張のソースは無改造）。nokogiri・sqlite3・puma・json・bigdecimal・psych・msgpack・bcrypt・nio4r・openssl・digest ほか。ビルドできない拡張は抜いて入れ、koruby の `lib/ruby/` が代わりに立つ |
 | CRuby の test/rubygems | 162 ファイル・3,541 テストを 1 ファイルずつ比較し、koruby だけが落ちるのは 3 件（いずれも意図した違い、2026-10-17）。`tools/cruby_tests.sh rubygems` |
 | gem / bundle コマンド | `root/bin/gem`・`bundle`・`rake` ほか（shebang は koruby）。rubygems.org からの `gem install` も動く |
 | optcarrot / DOOM | NES エミュレータ optcarrot と純 Ruby の DOOM が CRuby と checksum（画素）一致 |

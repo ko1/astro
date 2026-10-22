@@ -265,7 +265,7 @@ void korb_define_argv(CTX *c, int n, char *const *args, const char *prog) {
      * 一式が載り、lib/ripper.rb がその Translation::Ripper を使う。ruby_prism/ は同じものを
      * Ruby::Prism にした版（CRuby の lib/ruby/prism*、tools/gen_ruby_prism.rb が作る）。 */
     {
-        static const char *const dirs[] = { KORUBY_SRC_DIR "/lib", KORUBY_SRC_DIR "/prism/lib", KORUBY_SRC_DIR "/ruby_prism" };
+        static const char *const dirs[] = { KORUBY_LIB_DIR, KORUBY_SRC_DIR "/prism/lib", KORUBY_SRC_DIR "/ruby_prism" };
         for (uint32_t i = 0; i < sizeof dirs / sizeof dirs[0]; i++) {
             slots[2] = korb_str_new(c, slots + 2, dirs[i], (uint32_t)strlen(dirs[i])).value;
             korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[1]), slots[2]);

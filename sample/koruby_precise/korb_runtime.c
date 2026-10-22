@@ -19350,8 +19350,8 @@ korb_seed_provided_features(CTX *c, korb_value *slots)
             uint32_t w = 0;
             for (uint32_t i = 0; i < a->len; i++) {
                 const korb_value e = korb_ary_ptr(a)[i];
-                const bool own = KORB_STRING_P(e) && VAL2STR(e)->len > sizeof KORUBY_SRC_DIR "/lib/" - 1 &&
-                                 memcmp(korb_str_ptr(VAL2STR(e)), KORUBY_SRC_DIR "/lib/", sizeof KORUBY_SRC_DIR "/lib/" - 1) == 0;
+                const bool own = KORB_STRING_P(e) && VAL2STR(e)->len > sizeof KORUBY_LIB_DIR "/" - 1 &&
+                                 memcmp(korb_str_ptr(VAL2STR(e)), KORUBY_LIB_DIR "/", sizeof KORUBY_LIB_DIR "/" - 1) == 0;
                 if (!own) korb_ary_ptr(a)[w++] = e;
             }
             for (uint32_t i = w; i < a->len; i++) korb_ary_ptr(a)[i] = KORB_NIL;
@@ -19367,7 +19367,7 @@ korb_seed_provided_features(CTX *c, korb_value *slots)
         for (uint32_t i = 0; consts[i]; i++) {
             slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Object", 6));
             slots[1] = ID2SYM(korb_intern(c->vm, consts[i], (uint32_t)strlen(consts[i])));
-            const RESULT pr = korb_str_new(c, slots + 2, KORUBY_SRC_DIR "/lib/monitor.rb", sizeof KORUBY_SRC_DIR "/lib/monitor.rb" - 1);
+            const RESULT pr = korb_str_new(c, slots + 2, KORUBY_LIB_DIR "/monitor.rb", sizeof KORUBY_LIB_DIR "/monitor.rb" - 1);
             if (pr.state != KORB_NORMAL) return;
             slots[2] = pr.value;
             (void)korb_send(c, slots + 3, korb_intern_lit(c->vm, "autoload", 8), 0, 2);
@@ -19833,7 +19833,7 @@ korb_prefer_own_lib(const char *const restrict name, char *const restrict abspat
 {
     const size_t al = strlen(abspath);
     /* koruby's own lib/ (root/ with its gems is under KORUBY_SRC_DIR too) */
-    if (al < 3 || strcmp(abspath + al - 3, ".rb") != 0 || strncmp(abspath, KORUBY_SRC_DIR "/lib/", strlen(KORUBY_SRC_DIR) + 5) == 0) return;
+    if (al < 3 || strcmp(abspath + al - 3, ".rb") != 0 || strncmp(abspath, KORUBY_LIB_DIR "/", sizeof KORUBY_LIB_DIR "/" - 1) == 0) return;
     char so[4096];
     if (al + KORB_KOMPAT_EXT_LEN >= sizeof so) return;
     struct stat st;
@@ -19854,7 +19854,7 @@ korb_prefer_own_lib(const char *const restrict name, char *const restrict abspat
     char own[4096];
     /* koruby's own lib/, and prism/lib (its prism: a gem's serialize.rb next to koruby's
      * parse_result.rb is a version mix — ActionView's error page crashed on it) */
-    if (korb_resolve_load(KORUBY_SRC_DIR "/lib", name, own, sizeof own) ||
+    if (korb_resolve_load(KORUBY_LIB_DIR, name, own, sizeof own) ||
         korb_resolve_load(KORUBY_SRC_DIR "/prism/lib", name, own, sizeof own) ||
         korb_resolve_load(KORUBY_SRC_DIR "/ruby_prism", name, own, sizeof own)) snprintf(abspath, sz, "%s", own);
 }
@@ -20009,7 +20009,7 @@ korb_bi_require(CTX *c, korb_value *slots, korb_slice args)
                 continue;
             }
             if (korb_resolve_load(dir, namebuf, abspath, sizeof abspath)) {
-                if (strncmp(abspath, KORUBY_SRC_DIR "/lib/", strlen(KORUBY_SRC_DIR) + 5) == 0) {
+                if (strncmp(abspath, KORUBY_LIB_DIR "/", sizeof KORUBY_LIB_DIR "/" - 1) == 0) {
                     if (!own_rb[0]) snprintf(own_rb, sizeof own_rb, "%s", abspath);
                     continue;
                 }
@@ -20021,7 +20021,7 @@ korb_bi_require(CTX *c, korb_value *slots, korb_slice args)
     if (own_rb[0]) { korb_value out; return korb_load_abspath(c, slots, own_rb, true, &out, args.p); }
     if (want_so && namebuf[0] != '/' && namebuf[0] != '.') {   /* `require "etc.so"`: koruby's own lib/etc.rb is that extension */
         char rb[4096]; struct stat st;
-        snprintf(rb, sizeof rb, KORUBY_SRC_DIR "/lib/%.*s.rb", (int)(namelen - 3), namebuf);
+        snprintf(rb, sizeof rb, KORUBY_LIB_DIR "/%.*s.rb", (int)(namelen - 3), namebuf);
         if (stat(rb, &st) == 0 && S_ISREG(st.st_mode)) { korb_value out; return korb_load_abspath(c, slots, rb, true, &out, args.p); }
     }
     /* the exact name already in $LOADED_FEATURES → false, even when no such
@@ -20774,7 +20774,7 @@ korb_warn_method_redef(CTX *c, korb_value *slots, const struct korb_method *old,
         old->aliased || old->vis_clone || old->hidden || old->retired || !vm->boot_done) return;
     if (korb_const_get(vm, korb_intern_lit(vm, "$VERBOSE", 8)) != KORB_TRUE) return;
     /* koruby's own lib/ (pp.rb …) finishing what the prelude started: not the program's redefinition */
-    if (old->core && file && strncmp(file, KORUBY_SRC_DIR "/lib/", strlen(KORUBY_SRC_DIR) + 5) == 0) return;
+    if (old->core && file && strncmp(file, KORUBY_LIB_DIR "/", sizeof KORUBY_LIB_DIR "/" - 1) == 0) return;
     uint32_t pfs = 0, pln = 0;
     bool prev = false;
     if (!old->core) {

@@ -34,7 +34,7 @@ for p in "$SRC_LIB"/*; do
   case $b in
     rubygems|rubygems.rb) ;;
     openssl|x86_64-linux|*-linux|*-darwin*) continue ;;
-    *) [ -e "$HERE/lib/$b" ] && continue ;;
+    *) [ -e "$HERE/lib/ruby/$b" ] && continue ;;
   esac
   cp -a "$p" "$ROOT.tmp/lib/ruby/$VER/"; n=$((n+1))
 done

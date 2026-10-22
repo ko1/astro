@@ -257,15 +257,6 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   koruby は UTF-8（名前は UTF-8 に変換して書く）。
 - test_call の test_call_rb_call_bmethod_large_array_splat_fail がテストの順序で落ちる（`--seed=26325` で再現、単独では通る）:
   `TypeError: wrong argument type nil (expected koruby/cblock)`。902e2c99 の binary でも同じなので今日の変更による退行ではない（10/19 確認）。
-- koruby 自前の lib（`koruby_precise/lib/erb.rb` など）のパスが `/lib/ruby/` を含まないので、rspec の backtrace の除外
-  （`/lib\d*/ruby/`）に掛からず、失敗の backtrace に ERB#result などのフレームが CRuby より多く出る（rspec-core の
-  progress_formatter_spec / documentation_formatter_spec、10/22）。require は realpath に直すので symlink では直らない。
-  実ディレクトリを `lib/ruby/` の下へ移す（C の KORUBY_SRC_DIR "/lib" 9 か所・Makefile・tools・code store のキー・wasm の埋め込み）。
-- GC: 特異クラスが付属オブジェクトを生かさない（10/22）。`sc = Obj.new.singleton_class; GC.start; sc.attached_object` が
-  TypeError（CRuby は Obj）、`sc.to_s` が `#<Class:>`。付属は vm->sklass（オブジェクト → 特異クラスの弱い表）の逆引きだけで、
-  特異クラスからの辺が無い。表の値は常に根なので、単に辺を足すと特異クラスを持つオブジェクトが回収されなくなる。
-  表を ephemeron（キーが生きているときだけ値を辿り、不動点まで繰り返す）にしてから、特異クラスに付属への辺を持たせる。
-  stress3 の cruby_test_ruby_fixes_1017（`mrt(o).singleton_class.ancestors`、88 行目）はこれ。
 - test/ruby の残り（10/19 に見て見送ったもの）:
   - Hash の String キーを fstring にしない（test_hash の fstring キー 3 件）。プールが強い根なので、キーを全部入れると消えなくなる
     （CRuby の fstring 表は弱参照）。`String#-@` の受け手を入れない件は 10/22 に直した（done.md）。

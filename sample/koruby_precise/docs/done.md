@@ -5,6 +5,15 @@
 
 ## 2026-10-22 に入れたもの
 
+### koruby 自前の lib を `lib/ruby/` の下へ移した（rspec-core の formatter spec 2 本が CRuby と同じに）
+
+- koruby が自分で持つ Ruby の標準ライブラリ（erb・timeout・set・ripper ほか 79 項目）のパスが `koruby_precise/lib/erb.rb` で、
+  `/lib/ruby/` を含まなかった。rspec の backtrace の除外（`/lib\d*/ruby/`）に掛からず、失敗の backtrace に ERB#result や
+  Timeout.timeout のフレームが CRuby より多く出た（ice_cube の spec では例の失敗ごとに 3 行）。require は realpath に直すので
+  symlink では直らず、実ディレクトリを `lib/ruby/` へ移した。C の参照は KORUBY_LIB_DIR（node.h）にまとめた。
+- 合わせて直したもの: Makefile の依存（lib/ruby/rubygems/defaults、lib/ruby/prism/prism.rb）、tools/make_root.sh、
+  tools/gen_ruby_prism.rb、lib/ruby/prism.rb の require_relative。
+
 ### Process._fork の差し替え（hook）が子で例外を投げたら、子はそこで終わる（CRuby の test_process test__fork_raisig_after_fork）
 
 - CRuby の rb_call_proc__fork は、_fork の呼び出しが例外で終わり getpid() が変わっていれば（子なら）ruby_stop で終わる。
@@ -42,7 +51,7 @@
 - `rb_cData` を出していた（Ruby の `Data` クラス）。CRuby は struct.c の static で外に出さないので、rbtree の
   `have_func('rb_cData')` が yes になり RBTree が `Data` の子になって、Marshal が Data として扱い `members` が無いと落ちた。
 - cext/test（CRuby と koruby の C API 比較）に fl_user / exec_recursive / ary_resize / proc_lambda_p を足した: 211 件一致（STRESS+PURGE も）。
-  rbtree を koruby でビルドした確認（rubyharness/t/cext_rbtree_probe.rb: 範囲・default proc・自分を含む inspect・MultiRBTree・
+  rbtree を koruby でビルドした確認（cext/test/rbtree_probe.rb: 範囲・default proc・自分を含む inspect・MultiRBTree・
   Marshal・freeze・readjust）が CRuby と一致、STRESS+PURGE も一致。
 
 ### Enumerator の generator を通るブロックの break（ice_cube gem の schedule_spec 77 → 72 = CRuby）

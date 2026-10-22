@@ -1,7 +1,7 @@
 # Generate ruby_prism/ — prism's Ruby library under the Ruby::Prism namespace, as CRuby ships it
 # (lib/ruby/prism*).  CRuby's tool/sync_default_gems.rb rewrites the upstream `Prism` code on sync;
 # this applies the same rewrite to the pinned submodule (prism/lib, after templates/template.rb) and
-# to koruby's stand-in for the C extension (lib/prism/prism.rb → ruby/prism/prism.rb).
+# to koruby's stand-in for the C extension (lib/ruby/prism/prism.rb → ruby/prism/prism.rb).
 #
 #   ruby tools/gen_ruby_prism.rb <koruby_precise dir> <out dir>
 require "fileutils"
@@ -25,7 +25,7 @@ files.each do |rel|
   FileUtils.mkdir_p(File.dirname(dst))
   File.binwrite(dst, rewrite(File.binread(File.join(lib, rel))))
 end
-File.binwrite(File.join(tmp, "ruby", "prism", "prism.rb"), rewrite(File.binread(File.join(src, "lib", "prism", "prism.rb"))))
+File.binwrite(File.join(tmp, "ruby", "prism", "prism.rb"), rewrite(File.binread(File.join(src, "lib", "ruby", "prism", "prism.rb"))))
 FileUtils.rm_rf(out)
 File.rename(tmp, out)
 puts "#{files.size + 1} files -> #{out}"

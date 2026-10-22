@@ -1,3 +1,5 @@
+# Run by hand with the rbtree gem built for koruby (trials/2026-09-19-gem-dropin/build_kompat_exts.sh rbtree-0.4.7):
+#   koruby -I<gem>/lib cext/test/rbtree_probe.rb  vs  ruby -I<gem>/lib cext/test/rbtree_probe.rb
 # rbtree gem (C extension) under koruby's compatibility layer: FL_USER flags (default proc), rb_exec_recursive
 # (inspect / == of a tree that contains itself), rb_ary_resize, rb_proc_lambda_p.
 require "rbtree"
