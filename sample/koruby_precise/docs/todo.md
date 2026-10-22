@@ -101,13 +101,10 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 - gate の make test（g1022h）で一度だけ: crash_report_1022 の 7〜10 行目（SIGBUS の `| /bin/cat` と、他プロセスからの
   SIGABRT）。単独 5 回・ハーネス経由 3 回・16 並列 16 回（CRuby / koruby とも）・make test 全体 2 回で再現しない。その時刻は
   別の木の -j16 ビルドと spec を同時に流していた（負荷の下の揺れの候補。CRuby 側か koruby 側かも未確認）。
-- gate の make test（g1021o、GC 負荷なし）で一度だけ: hash_mutated_key が 6 行違い（中身は残っていない）。Hash#shift の off を
-  入れた回なので疑わしいが、同じ binary で単独 12 回・GC 負荷 14 段 × パス長 4 通り 56 回・16 並列 400 回・make test 全体 2 回で
-  再現しない（10/21）。10/22 の gate g1022g の STRESS（64 + PURGE）で 2 回目: 1・3・4 行目（変更後のキーで引いた memo[o] が
-  nil でなく "PHASE1"、||= で増えない）。同じ binary で GC 負荷 64 を 40 回・間隔 28 通りでも再現しない。読んだ範囲では、
-  Hash のキーは #hash を送る経路（korb_hash_find_ctx_h）で、線形探索は khints があれば格納時の hint で外れるが、khints が
-  無い / khint_len != len だと同一オブジェクトの近道で当たる。その状態になる経路は未特定（仮説。khints を捨てる / 記録しない
-  時機を観測点で出させて切り分ける）。
+- （10/22 に解決）hash_mutated_key の一度きりの失敗（g1021o・g1022g）は **CRuby 側の揺れ**だった: CRuby の小さい Hash は
+  1 バイトのハッシュの手がかりで比べるので、変更後のキーが実行ごとの種によって約 1/256 で古いエントリに当たる（CRuby 単独で
+  600 回中 4 回、1 プロセス 2,000 回の繰り返しで 4 回。koruby は 0 回）。g1022g で立てた「koruby の khints が無い経路で当たる」
+  という仮説は撤回。テストは 64 回ずつ別のキーで繰り返して「ほぼ必ず見つからない」を見る形にした（CRuby 200 回で揺れ 0）。
 - STRESS の gate（g1021k）で一度だけ: builtin_subclass_hash_eql_caseeq が 7 行違い（同じ binary の STRESS 全体 4 回・単独 20 回・
   パス長を変えた 18 回では再現しない、10/21）。dir_glob_enc_1019 の WHOLE_CRASH は BARUBY_GC_STRESS=1 で毎回再現し、直した（done）。
   間隔の短い STRESS（=1〜8）を hand テストに一通り当てると、64 では隠れる取りこぼしが出る。
