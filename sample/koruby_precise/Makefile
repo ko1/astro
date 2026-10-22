@@ -114,7 +114,11 @@ BUILTINS_INCLUDED = $(wildcard builtins/*.c) $(wildcard builtins/*.h)
 
 # prism is a submodule pinned to the commit CRuby master vendors; its generated sources are not in its repo
 PRISM_LIB := ./prism/build/libprism.a
-$(PRISM_LIB):
+# the submodule's commit: bumping it must regenerate (a tree kept serialize.rb of the old commit, 10/22)
+PRISM_REV_FILE := ./prism/build/.koruby_rev
+PRISM_REV := $(shell git -C prism rev-parse HEAD 2>/dev/null)
+$(shell mkdir -p prism/build; [ "$$(cat $(PRISM_REV_FILE) 2>/dev/null)" = "$(PRISM_REV)" ] || echo "$(PRISM_REV)" > $(PRISM_REV_FILE))
+$(PRISM_LIB): $(PRISM_REV_FILE)
 	cd prism && ruby templates/template.rb && $(MAKE) static
 # Ruby::Prism (CRuby's lib/ruby/prism*): prism/lib under the Ruby::Prism namespace
 ruby_prism/.done: $(PRISM_LIB) tools/gen_ruby_prism.rb lib/ruby/prism/prism.rb
