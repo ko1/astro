@@ -271,6 +271,12 @@ t(:fl_user) { [T.fl_user(T::Counter.new), T.fl_user(T::Counter.new.freeze)] }
 t(:exec_recursive) { a = [1, [2, 3]]; a[1] << a; T.exec_recursive(a) }
 t(:ary_resize) { [T.ary_resize([1, 2, 3], 1), T.ary_resize([1, 2], 4), T.ary_resize([1, 2, 3], 3), T.ary_resize([1, 2, 3], 0)] }   # a negative len is undefined in CRuby
 t(:proc_lambda_p) { [T.proc_lambda_p(proc {}), T.proc_lambda_p(lambda {}), T.proc_lambda_p(:upcase.to_proc)] }
+t(:yield_block_kw) {
+  o = Object.new
+  def o.c(*a, **kw) = [a, kw, yield(*a, **kw)]
+  m = ->(*a, **kw) { [a, kw] }
+  [T.yield_block_kw(o, :c, 1, &m), T.yield_block_kw(o, :c, 1, k: 2, &m), T.yield_block_kw(o, :c, **{}, &m), T.yield_block_kw(o, :c, {x: 1}, &m)]
+}
 
 # encodings
 t(:enc_find) { %w[UTF-8 utf-8 US-ASCII BINARY EUC-JP Shift_JIS UTF-16LE Windows-31J nonexistent].map { T.enc_find(_1) } }

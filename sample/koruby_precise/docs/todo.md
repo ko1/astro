@@ -118,8 +118,6 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 - `obj.send(:foo)` / `__send__` で外れた NoMethodError の private_call? が偽（CRuby は真、send は FCALL）。send の再送は
   caller_self を持たない（KORB_UNDEF = 可視性を見ない）ので public_send と区別できない。印を CTX に置くと、見つかったメソッドの
   中の同名の外れに残る。再送に「send 経由」を渡す口が要る（10/21）。
-- C 拡張の C のブロック（rb_block_call / rb_proc_new の ifunc）は Ruby 側で `|*a, &b|` に受けるので、keyword 引数が
-  位置引数の Hash になる（rb_yield_block の kw_splat が運べない）。test_keyword の test_rb_yield_block_kwsplat。
 - 1 引数の #respond_to? への非推奨の警告（10/21）: 1 行目に呼んだ位置が付かない（c->carry_base が無い経路）。暗黙の変換
   のうち korb_check_funcall を通らないもの（Array#concat の to_ary など）では警告が出ない。
 - ファイル名のエンコーディング: パスが UTF-8 以外（EUC-JP の "\xA4\xA2"）でも、システム呼び出しにはそのバイトを渡す
@@ -259,8 +257,8 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   `TypeError: wrong argument type nil (expected koruby/cblock)`。902e2c99 の binary でも同じなので今日の変更による退行ではない（10/19 確認）。
 - --disable-gems の起動で RbConfig・CROSS_COMPILING・MonitorMixin が定義されている（CRuby は require するまで無い）。
   RbConfig は prelude（system.rb）で、prelude の中でも使っているので移すなら使う側も見直す。
-- master の木の生成コーパスの残り: `eval("(0.0...)").bsearch { 0 }` が 1.5（CRuby 1.4999999999999998、終わりの無い Float の
-  Range#bsearch の二分の仕方）。Process.getpgid（プロセスグループは実行ごとに違う）と GC.config の implementation は比較にならない。
+- master の木の生成コーパスの残り: Process.getpgid（プロセスグループは実行ごとに違う）と GC.config の implementation は
+  比較にならない（spec/process_000・gc_000）。Range#bsearch の件は 10/22 に直した。
 - test/ruby の残り（10/19 に見て見送ったもの）:
   - Hash の String キーを fstring にしない（test_hash の fstring キー 3 件）。プールが強い根なので、キーを全部入れると消えなくなる
     （CRuby の fstring 表は弱参照）。`String#-@` の受け手を入れない件は 10/22 に直した（done.md）。

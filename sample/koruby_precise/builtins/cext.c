@@ -2355,6 +2355,12 @@ rb_yield_values2(int argc, const KVALUE *argv)
     return W(kcx_check(c, korb_block_yield(c, s + argc, f->block, f->def_env, s, (uint32_t)argc, f->captured_self)));
 }
 KCX_API KVALUE rb_yield(KVALUE v) { return rb_yield_values2(1, &v); }
+KCX_API KVALUE rb_yield_values_kw(int argc, const KVALUE *argv, int kw)
+{
+    KVALUE ka[argc > 0 ? argc : 1];
+    const int n = kcx_kw_args(kcx_c(), argc, argv, kw, ka);
+    return rb_yield_values2(n, ka);
+}
 KCX_API KVALUE
 rb_yield_values(int n, ...)
 {
@@ -2459,13 +2465,19 @@ struct kcx_cblock { KVALUE (*func)(KVALUE, KVALUE, int, const KVALUE *, KVALUE);
 static void kcx_cblock_mark(void *p) { rb_gc_mark(((struct kcx_cblock *)p)->data2); }
 static const struct rb_data_type_struct kcx_cblock_type = { "koruby/cblock", { kcx_cblock_mark, KCX_DEFAULT_FREE, NULL, NULL, { NULL } }, NULL, NULL, 0 };
 static KVALUE
-kcx_cblock_call(KVALUE self, KVALUE cd, KVALUE args, KVALUE blk)
+kcx_cblock_call(KVALUE self, KVALUE cd, KVALUE args, KVALUE kw, KVALUE blk)
 {
     (void)self;
     const struct kcx_cblock *const b = rb_check_typeddata(cd, &kcx_cblock_type);
-    const long n = rb_array_len(args);
+    const long n0 = rb_array_len(args);
+    const bool kwg = KORB_HASH_P(K(kw)) && VAL2HASH(K(kw))->len > 0;   /* yielded with keywords (`**{}` is none) */
+    const long n = n0 + (kwg ? 1 : 0);
     KVALUE av[n > 0 ? n : 1];
-    for (long i = 0; i < n; i++) av[i] = rb_ary_entry(args, i);
+    for (long i = 0; i < n0; i++) av[i] = rb_ary_entry(args, i);
+    if (kwg) av[n0] = kw;
+    /* keywords last, and rb_keyword_given_p true in func, as CRuby's ifunc sees them (rb_yield_block passes them on) */
+    struct korb_cext_frame *const f = kcx_c()->cext_top;
+    if (f) f->kw_given = kwg;
     return b->func(n > 0 ? av[0] : KQnil, b->data2, (int)n, av, blk);
 }
 static KVALUE
@@ -2475,10 +2487,10 @@ kcx_cblock_proc(KVALUE (*func)(KVALUE, KVALUE, int, const KVALUE *, KVALUE), KVA
     struct korb_cext_vm *const x = kcx_vm(c->vm);
     if (!x->cblock_maker) {
         const KVALUE mod = rb_define_module("KorubyCextBlock");
-        rb_define_singleton_method(mod, "call", kcx_cblock_call, 3);
+        rb_define_singleton_method(mod, "call", kcx_cblock_call, 4);
         /* `ob`: the creating C method's own block, the one rb_yield inside func reaches (an ifunc's ep) */
-        x->cblock_maker = rb_eval_string("[->(cd, ob) { proc { |*a, &b| KorubyCextBlock.call(cd, a, b, &ob) } },"
-                                         " ->(cd, ob) { lambda { |*a, &b| KorubyCextBlock.call(cd, a, b, &ob) } }]");
+        x->cblock_maker = rb_eval_string("[->(cd, ob) { proc { |*a, **kw, &b| KorubyCextBlock.call(cd, a, kw, b, &ob) } },"
+                                         " ->(cd, ob) { lambda { |*a, **kw, &b| KorubyCextBlock.call(cd, a, kw, b, &ob) } }]");
         rb_gc_register_mark_object(x->cblock_maker);
     }
     const struct korb_cext_frame *const f = c->cext_top;
@@ -2527,7 +2539,7 @@ KCX_API KVALUE rb_block_call_kw(KVALUE obj, KVALUE mid, int argc, const KVALUE *
 KCX_API KVALUE rb_yield_block(KVALUE yielded_arg, KVALUE callback_arg, int argc, const KVALUE *argv, KVALUE blockarg)
 {
     (void)yielded_arg; (void)callback_arg; (void)blockarg;
-    return rb_yield_values2(argc, argv);
+    return rb_yield_values_kw(argc, argv, rb_keyword_given_p());
 }
 
 /* super from the running extension method: args below the cursor, as a `super` node stages them */

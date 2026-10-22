@@ -736,6 +736,10 @@ static VALUE t_exec_recursive(VALUE self, VALUE a) {
     rb_exec_recursive(rec_walk, a, again);
     return rb_ary_new_from_args(4, acc, pr, state ? Qtrue : Qfalse, rb_equal(acc, again));
 }
+/* rb_block_call_kw + rb_yield_block: the method's keywords reach the outer block as keywords (test_keyword's yield.c) */
+static VALUE t_yield_block_kw(int argc, VALUE *argv, VALUE self) {
+    return rb_block_call_kw(argv[0], rb_to_id(argv[1]), argc - 2, argv + 2, rb_yield_block, 0, RB_PASS_CALLED_KEYWORDS);
+}
 static VALUE t_ary_resize(VALUE self, VALUE a, VALUE n) { return rb_ary_resize(rb_ary_dup(a), NUM2LONG(n)); }
 static VALUE t_proc_lambda_p(VALUE self, VALUE pr) { return rb_proc_lambda_p(pr); }
 
@@ -875,6 +879,7 @@ Init_cext_api_test(void)
     rb_define_module_function(mT, "exec_recursive", t_exec_recursive, 1);
     rb_define_module_function(mT, "ary_resize", t_ary_resize, 2);
     rb_define_module_function(mT, "proc_lambda_p", t_proc_lambda_p, 1);
+    rb_define_module_function(mT, "yield_block_kw", t_yield_block_kw, -1);
 
     VALUE cCounter = rb_define_class_under(mT, "Counter", rb_cObject);
     rb_define_alloc_func(cCounter, counter_alloc);

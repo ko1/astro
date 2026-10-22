@@ -986,6 +986,7 @@ VALUE rb_block_proc(void);
 VALUE rb_yield(VALUE val);
 VALUE rb_yield_values(int n, ...);
 VALUE rb_yield_values2(int argc, const VALUE *argv);
+VALUE rb_yield_values_kw(int argc, const VALUE *argv, int kw_splat);
 VALUE rb_yield_splat(VALUE ary);
 int   rb_keyword_given_p(void);
 typedef VALUE rb_block_call_func(VALUE yielded_arg, VALUE callback_arg, int argc, const VALUE *argv, VALUE blockarg);

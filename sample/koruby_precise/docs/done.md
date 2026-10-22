@@ -5,6 +5,19 @@
 
 ## 2026-10-22 に入れたもの
 
+### C 拡張の C のブロックに keyword を運ぶ（rb_yield_block、test_keyword の test_rb_yield_block_kwsplat）
+
+- C のブロック（rb_block_call / rb_proc_new の関数）は Ruby 側で `|*a, &b|` に受けていたので、`yield(**h)` の keyword が位置引数の
+  Hash になり、rb_yield_block がそれを外のブロックへ位置引数で渡した（`->(**kw)` が ArgumentError）。`|*a, **kw, &b|` で受け、
+  keyword があれば末尾に置いて rb_keyword_given_p を真にする。rb_yield_block は rb_yield_values_kw（新設）でそのまま渡す。
+  cext/test に yield_block_kw（212 件一致）。
+
+### Range#bsearch が CRuby と同じ点を試す
+
+- CRuby の BSEARCH は (low - 1, high] を符号に合わせた中点で詰める（Float は double_as_int64 の上で）。koruby は半開区間
+  [low, high) で中点を取っていたので、find-any（ブロックが 0 を返す）モードで別の 0 に当たり、`(0.0...).bsearch { 0 }` が
+  1.5（CRuby 1.4999999999999998）だった。Fixnum と Float の両方で CRuby の取り方にした。hand: range_bsearch_probe_order_1022。
+
 ### 起動時のトップレベル定数、スクリプトの構文エラーの表示、String#delete / squeeze の引数の順序（master の生成コーパスで見つけた差）
 
 - master の木に残っていた生成コーパス（rubyharness/t/method・t/spec、git 管理外）が gate で流れていなかった。そこで見つけた差。

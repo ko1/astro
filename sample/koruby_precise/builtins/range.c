@@ -1170,19 +1170,16 @@ static RESULT korb_m_range_each_slice(CTX *c, korb_value *slots, korb_ref self, 
     }
     return RESULT_OK(KORB_REF_GET(self));
 }
-/* bsearch (find-minimum mode): smallest i in [lo,hi) where block(i) is truthy. */
-/* monotonic uint64 ordering of an IEEE double (so integer bisection of the bit pattern == value bisection),
- * CRuby's double_as_int64 offset by 2^63: -0.0 and 0.0 are one point, so -0.0 is never probed. */
-static uint64_t korb_d2u(double d) {
-    if (d == 0) d = 0.0;
-    uint64_t b; memcpy(&b, &d, 8);
-    const uint64_t sign = 0x8000000000000000ULL;
-    return (b & sign) ? sign - (b & ~sign) : sign + b;
+/* CRuby's double_as_int64 / int64_as_double_to_num: |d|'s bits, negated for a negative d (so -0.0 and 0.0 are one point) */
+static int64_t korb_d2i(const double d) {
+    const double a = fabs(d);
+    int64_t i; memcpy(&i, &a, 8);
+    return d < 0 ? -i : i;
 }
-static double korb_u2d(const uint64_t u) {
-    const uint64_t sign = 0x8000000000000000ULL;
-    const uint64_t b = u >= sign ? u - sign : ((sign - u) | sign);
-    double d; memcpy(&d, &b, 8); return d;
+static double korb_i2d(const int64_t i) {
+    const int64_t m = i < 0 ? -i : i;
+    double d; memcpy(&d, &m, 8);
+    return i < 0 ? -d : d;
 }
 /* classify a bsearch block result: 0=exact hit, -1=go left (smaller), +1=go right
  * (bigger), with *cand set when this index is a find-minimum candidate. */
@@ -1220,18 +1217,21 @@ static RESULT korb_m_range_bsearch(CTX *c, korb_value *slots, korb_ref self, kor
     if (KORB_FLOAT_P(bv) || KORB_FLOAT_P(ev)) {
         double bd = (bv == KORB_NIL) ? -INFINITY : (KORB_FLOAT_P(bv) ? korb_float_val(bv) : (double)FIX2LONG(bv));
         double ed = (ev == KORB_NIL) ?  INFINITY : (KORB_FLOAT_P(ev) ? korb_float_val(ev) : (double)FIX2LONG(ev));
-        uint64_t lo = korb_d2u(bd), hi = korb_d2u(ed);
-        if (!excl && hi != ~0ULL) hi++;                  /* inclusive end: search up to and incl ed */
+        /* CRuby's BSEARCH over double_as_int64, probe for probe: (low - 1, high] open on the left, the midpoint
+         * taken by the signs, so the find-any mode hits the same zero */
+        int64_t low = korb_d2i(bd), high = korb_d2i(ed);
+        if (!excl) high++;
+        low--;
         bool found = false; double ans = 0;
-        while (lo < hi) {
-            uint64_t mid = lo + (hi - lo) / 2;
-            korb_value fv = UNWRAP(korb_float_new(c, slots, korb_u2d(mid)));
+        while (low + 1 < high) {
+            const int64_t mid = ((high < 0) == (low < 0)) ? low + ((high - low) / 2) : (low + high) / 2;
+            korb_value fv = UNWRAP(korb_float_new(c, slots, korb_i2d(mid)));
             RESULT r = korb_block_yield(c, slots + 1, block, def_env, &fv, 1, cself);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_coerce_name(c, r.value));
-            if (dir == 0) return korb_float_new(c, slots, korb_u2d(mid));
-            if (dir < 0) { hi = mid; if (cand) { found = true; ans = korb_u2d(mid); } }
-            else lo = mid + 1;
+            if (dir == 0) return korb_float_new(c, slots, korb_i2d(mid));
+            if (dir < 0) { high = mid; if (cand) { found = true; ans = korb_i2d(mid); } }
+            else low = mid;
         }
         return found ? korb_float_new(c, slots, ans) : RESULT_OK(KORB_NIL);
     }
@@ -1240,17 +1240,17 @@ static RESULT korb_m_range_bsearch(CTX *c, korb_value *slots, korb_ref self, kor
         slots[0] = KORB_REF_GET(self);
         return korb_send_blk(c, slots + 1, korb_intern_lit(c->vm, "__bsearch_int", 13), 0, 0, block, def_env, cself, 0, KORB_UNDEF);
     }
-    korb_sword_t lo = FIX2LONG(bv), hi = excl ? FIX2LONG(ev) : FIX2LONG(ev) + 1;
+    korb_sword_t lo = FIX2LONG(bv) - 1, hi = excl ? FIX2LONG(ev) : FIX2LONG(ev) + 1;   /* CRuby's BSEARCH (above) */
     bool found = false; korb_sword_t ans = 0;
-    while (lo < hi) {
-        korb_sword_t mid = lo + (hi - lo) / 2;
+    while (lo + 1 < hi) {
+        const korb_sword_t mid = ((hi < 0) == (lo < 0)) ? lo + ((hi - lo) / 2) : (lo + hi) / 2;
         korb_value iv = LONG2FIX(mid);
         RESULT r = korb_block_yield(c, slots, block, def_env, &iv, 1, cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_coerce_name(c, r.value));
         if (dir == 0) return RESULT_OK(LONG2FIX(mid));
         if (dir < 0) { hi = mid; if (cand) { found = true; ans = mid; } }
-        else lo = mid + 1;
+        else lo = mid;
     }
     return RESULT_OK(found ? LONG2FIX(ans) : KORB_NIL);
 }
