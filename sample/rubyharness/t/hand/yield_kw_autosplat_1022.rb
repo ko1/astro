@@ -34,3 +34,11 @@ p(ya([1, 2, 3], {}) { |a1, a2 = 0| [a1, a2] })
 p(ya([1, 2, 3], a: 1) { |a1, a2 = 0| [a1, a2] })
 def ys(s) = yield(*s)
 p(ys([[:a, :b], Hash.ruby2_keywords_hash({})]) { |a, b, **nil| [a, b] })
+# a Symbol#to_proc block is a send underneath: an empty **h yielded to it goes away, as in a method call
+class YC
+  def call(*args, **kw) = yield(self, *args, **kw)
+end
+yc = YC.new
+def yc.m(*args) = args
+p yc.call(**{}, &:m), yc.call(**{a: 1}, &:m), yc.call({a: 1}, **{}, &:m), yc.call(a: 1, &:m)
+p yc.call(**{}, &yc.method(:m).to_proc.then { |pr| ->(o, *a) { pr.call(*a) } })

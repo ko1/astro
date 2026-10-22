@@ -14706,10 +14706,12 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
         c->carry_base = NULL;                            /* the yield's link dies with it */
         return korb_raise(c, slots, KORB_E_LOCALJUMP, 0, "no block given (yield)");
     }
+    /* a send underneath (Symbol / Method#to_proc): an empty `**h` goes away, as in a method call */
+    const uint32_t sargc = (argc != 0 && korb_kwargs_hash_p(argv[argc - 1]) && VAL2HASH(argv[argc - 1])->len == 0) ? argc - 1 : argc;
     if (UNLIKELY(block == KORB_BLK_CPROC))               /* forwarded Symbol/Method#to_proc: no frame, dispatch a send (which takes the carry) */
-        return korb_cproc_yield(c, slots, *captured_self, argv, argc);
+        return korb_cproc_yield(c, slots, *captured_self, argv, sargc);
     if (UNLIKELY(block->head.kind == &kind_node_entry && korb_entry_symproc(block)))
-        return korb_symproc_yield(c, slots, korb_entry_symproc(block), argv, argc);
+        return korb_symproc_yield(c, slots, korb_entry_symproc(block), argv, sargc);
     /* The staged link (a `yield` node's own frame) is taken NOW: everything below
      * can raise or run Ruby (`to_ary`), and a carry left armed would be consumed
      * by some unrelated dispatch, aimed at a frame that has since returned. */

@@ -39,6 +39,8 @@
 - 束縛の規則を CRuby に: キーワードを受けるブロックにキーワードが渡ったら autosplat しない。受けないブロックでは空の `**h` は
   落とし、必須の引数だけの単純なブロックならそのまま autosplat、省略可能・rest・post・ブロック引数のあるブロックはしない
   （rb_simple_iseq_p の経路）。`**nil` のブロックに空のキーワードは「no keywords accepted」にしない。
+- Symbol#to_proc / Method#to_proc のブロックは中身が send なので、空の `**h` は落とす（一度落とし忘れ、CRuby の test_keyword の
+  sym_proc_refine_*kwsplat 3 件が退行した: `c.call(**{}, &:m)` が `[{}]`。test/ruby 43ae3dd2 → 00729766 の取り直しで発覚）。
 - 残り: `pr.call([1, 2], **{})` の `|a, b, **kw|`（呼び出し側で空の `**{}` を先に落とすので CRuby と違い autosplat する）。
 - hand: yield_kw_autosplat_1022。
 
