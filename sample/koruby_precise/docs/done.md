@@ -5,6 +5,16 @@
 
 ## 2026-10-22 に入れたもの
 
+### 比較のエラーはクラスを #to_s で名指す、fork のブロックの break（test_comparable / test_beginendblock）
+
+- `1.0 < obj` の ArgumentError で、オペランドのクラスを CRuby と同じくクラスの #to_s で書く（Ruby で定義した #to_s があるときだけ
+  呼ぶ。EnvUtil.labeled_class）。fork のブロックが break で終わったら、子は "file:N:in 'fork': unexpected break" を出して 1 で終わる。
+- Array#max / #min は CRuby の rb_ary_max（ary_max_generic）と同じく `best <=> e` で比べ、失敗したら (best, e) を名指す。
+  minmax は max を先に回す（CRuby は rb_assoc_new の引数を右から評価する）。
+  訂正: 最初、`-e` で試した 12 通りから「数値と nil / Symbol の組だけ (best, e)」という規則を作ったが、それは CRuby の
+  opt_newarray_send（動的な要素を含む配列リテラルに直接 .max）と rb_ary_max（それ以外）の 2 経路が混ざった観測だった。
+  hand: cmperr_class_to_s_fork_break_1022。
+
 ### 複写の hook・Encoding の複写と Marshal・Complex / Rational.convert・prelude のブロックの break（test/ruby の小さな差）
 
 - String / Array / Hash の複写: CRuby は中身を #initialize_copy（rb_*_replace）で作るので、利用者の #initialize_copy /

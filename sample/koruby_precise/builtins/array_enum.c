@@ -171,6 +171,12 @@ typedef RESULT (*korb_msort_cmp_fn)(CTX *c, korb_value *slots, korb_value a, kor
 static RESULT korb_ary_msort(CTX *c, korb_value *slots, korb_ref aref, korb_msort_cmp_fn cmp, const void *ud);   /* fwd */
 static RESULT korb_msort_cmp_block(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out);       /* fwd */
 static RESULT korb_msort_cmp_spaceship(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out);   /* fwd */
+static RESULT korb_cmpint_slots(CTX *c, korb_value *slots, const korb_value v, int *out);   /* fwd (below) */
+/* A failed `best <=> e` in Array#max / #min names (best, e), as rb_ary_max's ary_max_generic does.  (CRuby's
+ * opt_newarray_send for a literal `[x, y].max` compares `e <=> best` instead; koruby has no such instruction.) */
+static RESULT korb_minmax_cmperr(CTX *c, korb_value *slots, const korb_value best, const korb_value e) {
+    return korb_raise_cmperr(c, slots, 0, best, e, false);
+}
 static RESULT korb_ary_minmax(CTX *c, korb_value *slots, korb_ref self, int want) {
     const uint32_t len = SELF_ARY->len;
     if (len == 0) return RESULT_OK(KORB_NIL);
@@ -178,15 +184,21 @@ static RESULT korb_ary_minmax(CTX *c, korb_value *slots, korb_ref self, int want
     for (uint32_t i = 1; i < len; i++) {
         korb_value e = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];
         int cmp;
+        /* CRuby's ary_max_generic / ary_min_generic: `best <=> e`, replaced only when strictly better */
         if (UNLIKELY(korb_eq_needs_send(e) || korb_eq_needs_send(slots[0]) || KORB_CLASS_P(e) || KORB_CLASS_P(slots[0]))) {   /* user/Comparable/class → dispatch <=> */
             slots[1] = e;                                             /* root e across the dispatch */
-            CHECK(korb_cmp_spaceship(c, slots + 2, slots[1], slots[0], &cmp));
+            slots[2] = slots[0]; slots[3] = slots[1];
+            const RESULT r = korb_send(c, slots + 4, c->vm->mid_cmp, 0, 1);
+            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            if (UNLIKELY(r.value == KORB_NIL)) return korb_minmax_cmperr(c, slots + 2, slots[0], slots[1]);
+            if (FIXNUM_P(r.value)) cmp = FIX2LONG(r.value) > 0 ? 1 : FIX2LONG(r.value) < 0 ? -1 : 0;
+            else { slots[2] = slots[0]; slots[3] = slots[1]; CHECK(korb_cmpint_slots(c, slots + 2, r.value, &cmp)); }
             e = slots[1];                                            /* re-read (may have moved) */
         } else {
-            cmp = korb_cmp_full(c, e, slots[0]);
-            if (UNLIKELY(cmp == 2)) return korb_raise_cmperr(c, slots, 0, e, slots[0], false);
+            cmp = korb_cmp_full(c, slots[0], e);
+            if (UNLIKELY(cmp == 2)) return korb_minmax_cmperr(c, slots + 1, slots[0], e);
         }
-        if (cmp == want) slots[0] = e;
+        if (cmp == -want) slots[0] = e;
     }
     return RESULT_OK(slots[0]);
 }
@@ -321,8 +333,10 @@ static RESULT korb_m_ary_minmax(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (block != NULL) {
         CHECK(korb_ary_minmax_pair_blk(c, slots, self, block, def_env, cself));  /* fills slots[0..1] */
     } else {
-        slots[0] = UNWRAP(korb_ary_minmax(c, slots, self, -1));        /* min (nil if empty) */
-        slots[1] = UNWRAP(korb_ary_minmax(c, slots + 1, self, 1));     /* max */
+        /* max first: CRuby's rb_assoc_new(rb_ary_min(..), rb_ary_max(..)) evaluates its arguments right to left
+         * (a user's <=> sees that order, and the error is the first one) */
+        slots[1] = UNWRAP(korb_ary_minmax(c, slots + 1, self, 1));     /* max (nil if empty) */
+        slots[0] = UNWRAP(korb_ary_minmax(c, slots + 2, self, -1));    /* min */
     }
     slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 2));
     CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[0]));

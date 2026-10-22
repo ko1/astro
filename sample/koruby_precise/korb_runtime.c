@@ -11281,12 +11281,32 @@ korb_cmperr_operand(CTX *const c, korb_value v, char *buf, size_t cap)
  * anonymous one prints as `#<Class:0x…>`), the RIGHT one by #inspect when it is
  * an immediate or a Float — `"a" < 1` blames `1`, not `Integer`.  `coercion`
  * picks the Ruby 3.4 reason suffix: a refused numeric coerce, else a nil <=>. */
+/* A class named by its own #to_s, as CRuby's "%"PRIsVALUE does (EnvUtil.labeled_class): only a Ruby-defined one is
+ * asked; an error from it keeps the plain description. */
+static void korb_cmperr_class_name(CTX *const c, korb_value *slots, const korb_value v, char *buf, size_t cap)
+{
+    const korb_value cls = korb_class_obj_of(c, v);
+    korb_class_desc_into(c, cls, buf, cap);
+    const korb_value mk = korb_dispatch_class(c, cls);
+    const struct korb_method *const m = KORB_CLASS_P(mk) ? korb_class_find_method(mk, korb_intern_lit(c->vm, "to_s", 4), NULL) : NULL;
+    if (m == NULL || m->kind == KORB_METHOD_CFUNC) return;
+    slots[0] = cls;
+    const RESULT r = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
+    if (r.state == KORB_NORMAL && KORB_STRING_P(r.value)) {
+        const KorbString *const s = VAL2STR(r.value);
+        snprintf(buf, cap, "%.*s", (int)s->len, korb_str_ptr(s));
+    }
+}
 RESULT
 korb_raise_cmperr(CTX *c, korb_value *slots, uint32_t line, korb_value l, korb_value r, bool coercion)
 {
     char lnm[192], rnm[192];
-    korb_class_desc_into(c, korb_class_obj_of(c, l), lnm, sizeof lnm);
-    korb_cmperr_operand(c, r, rnm, sizeof rnm);
+    slots[0] = l; slots[1] = r;                          /* rooted across the #to_s calls */
+    korb_cmperr_class_name(c, slots + 2, slots[0], lnm, sizeof lnm);
+    r = slots[1];
+    if (FIXNUM_P(r) || r == KORB_NIL || r == KORB_TRUE || r == KORB_FALSE || SYMBOL_P(r) || KORB_FLOAT_P(r))
+        korb_cmperr_operand(c, r, rnm, sizeof rnm);
+    else korb_cmperr_class_name(c, slots + 2, r, rnm, sizeof rnm);
     return korb_raise(c, slots, KORB_E_ARGUMENT, line, "comparison of %s with %s failed: %s",
                       lnm, rnm, coercion ? "coercion was not possible" : "comparator returned nil");
 }

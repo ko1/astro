@@ -2177,6 +2177,13 @@ static RESULT korb_m_process_fork(CTX *c, korb_value *slots, korb_ref self, korb
         if (block == NULL) return RESULT_OK(KORB_NIL);
         RESULT r = korb_block_yield(c, slots, block, def_env, NULL, 0, cself);
         int status = 0, die_sig = 0; bool rep = false;
+        if (r.state == KORB_BREAK) {                        /* CRuby's rb_protect(rb_yield) + ruby_stop: TAG_BREAK's report */
+            uint32_t fs = 0, ln = 0;
+            const bool at = korb_caller_pos(c, a.p - 3, &fs, &ln);
+            korb_io_flush_std(c->vm);
+            fprintf(stderr, "%s:%u:in 'fork': unexpected break\n", at ? korb_sym_name(c->vm, fs) : "-", ln);
+            status = 1;
+        }
         if (r.state == KORB_RAISE) {
             uint32_t fs = 0, ln = 0;                       /* the raise stops here: name this C frame as a return through it would */
             if (korb_caller_pos(c, a.p - 3, &fs, &ln) && KORB_EXC_P(r.value)) {
