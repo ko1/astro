@@ -2239,3 +2239,6 @@ class String
     nil
   end
 end
+
+# CRuby defines the module at boot (string.c); lib/unicode_normalize/normalize.rb fills it on the first use
+module UnicodeNormalize; end

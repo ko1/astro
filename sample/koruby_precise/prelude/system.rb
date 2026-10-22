@@ -1492,6 +1492,7 @@ class << ARGFClass
   alias_method :inspect, :name
 end
 ARGF = ARGFClass.new
+Object.__send__(:remove_const, :ARGFClass)   # CRuby has no such constant: ARGF.class is only reachable through ARGF
 ARGF.instance_variable_set(:@argv, ARGV)   # the very ARGV (ARGF.argv.equal?(ARGV)), so ARGV.replace steers it
 ARGF.instance_variable_set(:@argv, ARGV)    # ARGF.argv IS ARGV (CRuby)
 __set_gvar("$<", ARGF)   # the default input stream (read-only for user code)

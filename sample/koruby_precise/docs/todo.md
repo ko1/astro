@@ -257,6 +257,10 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   koruby は UTF-8（名前は UTF-8 に変換して書く）。
 - test_call の test_call_rb_call_bmethod_large_array_splat_fail がテストの順序で落ちる（`--seed=26325` で再現、単独では通る）:
   `TypeError: wrong argument type nil (expected koruby/cblock)`。902e2c99 の binary でも同じなので今日の変更による退行ではない（10/19 確認）。
+- --disable-gems の起動で RbConfig・CROSS_COMPILING・MonitorMixin が定義されている（CRuby は require するまで無い）。
+  RbConfig は prelude（system.rb）で、prelude の中でも使っているので移すなら使う側も見直す。
+- master の木の生成コーパスの残り: `eval("(0.0...)").bsearch { 0 }` が 1.5（CRuby 1.4999999999999998、終わりの無い Float の
+  Range#bsearch の二分の仕方）。Process.getpgid（プロセスグループは実行ごとに違う）と GC.config の implementation は比較にならない。
 - test/ruby の残り（10/19 に見て見送ったもの）:
   - Hash の String キーを fstring にしない（test_hash の fstring キー 3 件）。プールが強い根なので、キーを全部入れると消えなくなる
     （CRuby の fstring 表は弱参照）。`String#-@` の受け手を入れない件は 10/22 に直した（done.md）。

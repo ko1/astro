@@ -2272,18 +2272,15 @@ static RESULT korb_m_str_clamp(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 /* delete: remove chars present in ALL set args. (in_place → delete!) */
 static RESULT korb_str_delete_into(CTX *c, korb_value *slots, korb_ref self, korb_slice a, bool in_place) {
-    if (in_place) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* delete! checks frozen upfront */
-    /* CRuby validates the arg count only for a non-empty receiver: ""·delete → ""
-     * (no ArgumentError), but "x".delete → ArgumentError. */
-    if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) {
-        if (VAL2STR(KORB_REF_GET(self))->len != 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1+)");
-        return in_place ? RESULT_OK(KORB_NIL) : korb_str_slice_new(c, slots, self, 0, 0);
-    }
-    CHECK(korb_str_sets_prepare(c, slots, self, a));   /* #to_str, encoding compatibility, ranges: even when empty (CRuby) */
-    if (UNLIKELY(VAL2STR(KORB_REF_GET(self))->len != 0 && korb_str_case_invalid(c, KORB_REF_GET(self))))   /* CRuby's codepoint loop */
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_REF_GET(self))));
+    /* CRuby's rb_str_delete_bang returns first for an empty receiver: no arity check, no #to_str, not even the
+     * frozen check ("".freeze.delete!("a") is nil).  Otherwise the sets are converted before the frozen check. */
     if (VAL2STR(KORB_REF_GET(self))->len == 0)
         return in_place ? RESULT_OK(KORB_NIL) : korb_str_slice_new(c, slots, self, 0, 0);
+    if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1+)");
+    CHECK(korb_str_sets_prepare(c, slots, self, a));   /* #to_str, encoding compatibility, ranges */
+    if (in_place) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    if (UNLIKELY(korb_str_case_invalid(c, KORB_REF_GET(self))))   /* CRuby's codepoint loop */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_REF_GET(self))));
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
     uint32_t n = s->len;
     KorbString *r = korb_str_alloc(c, slots, n);
@@ -3034,11 +3031,13 @@ static RESULT korb_m_str_sum(CTX *c, korb_value *slots, korb_ref self, korb_slic
 }
 /* squeeze: collapse runs of identical chars (only those in the sets, if given). */
 static RESULT korb_str_squeeze_into(CTX *c, korb_value *slots, korb_ref self, korb_slice a, bool in_place) {
-    if (in_place) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* squeeze! checks frozen upfront */
-    if (VAL2STR(KORB_REF_GET(self))->len == 0)          /* empty → ""/nil, args unvalidated (CRuby) */
-        return in_place ? RESULT_OK(KORB_NIL) : korb_str_slice_new(c, slots, self, 0, 0);
+    /* CRuby's rb_str_squeeze_bang: the sets (#to_str, encoding compatibility), then the frozen check, then an empty
+     * receiver gives nil ("".squeeze(1) is a TypeError) */
     CHECK(korb_str_sets_prepare(c, slots, self, a));   /* #to_str, encoding compatibility, ranges */
-    if (UNLIKELY(VAL2STR(KORB_REF_GET(self))->len != 0 && korb_str_case_invalid(c, KORB_REF_GET(self))))   /* CRuby's codepoint loop */
+    if (in_place) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    if (VAL2STR(KORB_REF_GET(self))->len == 0)
+        return in_place ? RESULT_OK(KORB_NIL) : korb_str_slice_new(c, slots, self, 0, 0);
+    if (UNLIKELY(korb_str_case_invalid(c, KORB_REF_GET(self))))   /* CRuby's codepoint loop */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_REF_GET(self))));
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
     uint32_t n = s->len;

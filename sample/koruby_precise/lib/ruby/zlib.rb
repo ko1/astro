@@ -4,6 +4,7 @@
 # file raises LoadError, exactly as a missing extension would.
 raise LoadError, "cannot load such file -- zlib" unless respond_to?(:__zlib_version, true)
 
+require "stringio"   # Zlib.gzip / gunzip use it
 module Zlib
   __korb_mark_native(self)   # stands in for CRuby's C extension (Refinement#import_methods refuses it)
   ZLIB_VERSION = __zlib_version.freeze

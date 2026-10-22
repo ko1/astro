@@ -5,6 +5,20 @@
 
 ## 2026-10-22 に入れたもの
 
+### 起動時のトップレベル定数、スクリプトの構文エラーの表示、String#delete / squeeze の引数の順序（master の生成コーパスで見つけた差）
+
+- master の木に残っていた生成コーパス（rubyharness/t/method・t/spec、git 管理外）が gate で流れていなかった。そこで見つけた差。
+- トップレベル定数: `ARGFClass`（ARGF のクラスは CRuby では定数で届かない）と `ArithmeticSequence`（Enumerator の下だけ。トップレベルの
+  鍵は内部用の名前にした）を消し、`StringIO` は `require "stringio"` まで定義しない（prelude のまま。#gets が呼び出し元の $_ を書くので
+  lib には出せない。koruby 自前の zlib.rb と io/console.rb に require を足した）。`UnicodeNormalize`（空のモジュール）と
+  `SyntaxSuggest`（autoload）を足した。gems ありの Module.constants が CRuby と同じ。
+- スクリプトそのものが構文エラーのとき、パースの直後に独自の文で出して終わっていた（-r があるときだけ後回し）。CRuby と同じく
+  rubygems・-r の後に SyntaxError#detailed_message を通す。その最初の呼び出しで装飾の gem を読むので syntax_suggest の
+  「Unmatched keyword, missing `end' ?」が出る（--disable-syntax_suggest を足した）。-c は `ruby: file:N: ... (SyntaxError)` の形。
+- String#delete / delete! は空の受け手なら引数を何も調べずに戻る（`"".freeze.delete!("a")` は nil）。空でなければ引数を変換してから
+  凍結を調べる。squeeze / squeeze! は空でも引数を変換し、その後に凍結、それから空なら nil（CRuby の順）。
+- hand: toplevel_constants_syntax_report_1022。
+
 ### koruby 自前の lib を `lib/ruby/` の下へ移した（rspec-core の formatter spec 2 本が CRuby と同じに）
 
 - koruby が自分で持つ Ruby の標準ライブラリ（erb・timeout・set・ripper ほか 79 項目）のパスが `koruby_precise/lib/erb.rb` で、

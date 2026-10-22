@@ -140,6 +140,7 @@ end
 
 # io/console's IO::generic_readable (included in StringIO): one character or a
 # line, ignoring the tty options
+require "stringio"   # reopened below: StringIO is defined only once required (CRuby)
 class StringIO
   def getch(*) = getc
   # console.c io_getpass: prompt, gets, then a newline written to the same stream

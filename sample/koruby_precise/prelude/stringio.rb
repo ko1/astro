@@ -674,3 +674,14 @@ class StringIO
     nil
   end
 end
+
+# CRuby defines StringIO only on `require "stringio"` (`defined?(StringIO)` is nil before).  The class stays a prelude
+# one (its #gets sets the caller's $_), kept aside until the require (korb_runtime.c builtin_features) names it.
+Kernel.instance_variable_set(:@__korb_stringio, StringIO)
+Object.__send__(:remove_const, :StringIO)
+module Kernel
+  private def __korb_feature_stringio
+    Object.const_set(:StringIO, Kernel.instance_variable_get(:@__korb_stringio)) unless Object.const_defined?(:StringIO, false)
+    nil
+  end
+end

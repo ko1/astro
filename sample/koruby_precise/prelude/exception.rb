@@ -20,7 +20,7 @@ class Exception
     # they prepend answer.
     unless Exception.instance_variable_get(:@__deco_loaded)
       Exception.instance_variable_set(:@__deco_loaded, true)
-      fs = [Object.autoload?(:ErrorHighlight), Object.autoload?(:DidYouMean)].compact   # CRuby order: the suggestion goes after the snippet
+      fs = [Object.autoload?(:ErrorHighlight), Object.autoload?(:DidYouMean), Object.autoload?(:SyntaxSuggest)].compact   # CRuby's order (error.c require_decoration_gems)
       unless fs.empty?
         # re-dispatch only when this was the receiver's own #detailed_message, not a
         # user override that reached here through super (it would decorate twice)

@@ -10150,7 +10150,7 @@ korb_init_builtin_classes(CTX *c, korb_value *slots)
         { "Rational", KORB_C_RATIONAL }, { "Complex", KORB_C_COMPLEX },
         { "Enumerator", KORB_C_ENUMERATOR }, { "Set", KORB_C_SET }, { "Regexp", KORB_C_REGEXP },
         { "Method", KORB_C_METHOD }, { "Fiber", KORB_C_FIBER },
-        { "ArithmeticSequence", KORB_C_ARITHSEQ }, { "Proc", KORB_C_PROC },
+        { "__korb_arithseq", KORB_C_ARITHSEQ }, { "Proc", KORB_C_PROC },
         { "MatchData", KORB_C_MATCHDATA }, { "Binding", KORB_C_BINDING },
         { "Random", KORB_C_RANDOM }, { "UnboundMethod", KORB_C_UNBOUND_METHOD },
         { "Thread", KORB_C_THREAD }, { "Mutex", KORB_C_MUTEX },
@@ -10170,8 +10170,8 @@ korb_init_builtin_classes(CTX *c, korb_value *slots)
         vm->class_obj_idx[defs[i].cls] = korb_const_index(vm, name_sym);
     }
     vm->class_name[KORB_C_EXCEPTION] = korb_intern_lit(vm, "Exception", 9);
-    /* ArithmeticSequence's display name is the nested path (const stays keyed by
-     * the rightmost "ArithmeticSequence", which is how flat const-paths resolve). */
+    /* ArithmeticSequence's display name is the nested path; its top-level key is an internal name (not a constant
+     * to Ruby: CRuby has no top-level ArithmeticSequence), Enumerator::ArithmeticSequence is registered below. */
     { korb_value as = korb_const_get(vm, vm->class_name[KORB_C_ARITHSEQ]);
       if (KORB_CLASS_P(as)) {
           VAL2CLASS(as)->name_sym = korb_intern_lit(vm, "Enumerator::ArithmeticSequence", 30);
@@ -13988,10 +13988,10 @@ bool korb_report_main_syntax(CTX *c, korb_value *slots, const char *fname)
 {
     struct korb_vm *const vm = c->vm;
     if (vm->syntax_main_msg == NULL) return false;
+    /* always through #detailed_message: its first call loads the decorators (syntax_suggest), as CRuby's
+     * lazy_load_decoration_gems does on the first error display */
     const korb_value cls = korb_const_get(vm, korb_intern_lit(vm, "SyntaxError", 11));
-    korb_value def = KORB_NIL;
-    if (!KORB_CLASS_P(cls) || korb_class_find_method(cls, korb_intern_lit(vm, "detailed_message", 16), &def) == NULL ||
-        def == korb_const_get(vm, korb_intern_lit(vm, "Exception", 9)))
+    if (!KORB_CLASS_P(cls) || korb_class_find_method(cls, korb_intern_lit(vm, "detailed_message", 16), NULL) == NULL)
         return false;
     vm->last_syntax_msg = vm->syntax_main_msg;
     vm->last_syntax_argerr = false;
@@ -20045,6 +20045,10 @@ korb_bi_require(CTX *c, korb_value *slots, korb_slice args)
             (void)korb_mark_loaded(c->vm, stem);
             char fpath[1024];                             /* rbconfig: CRuby lists <rubyarchdir>/rbconfig.rb */
             korb_loaded_features_push(c, slots, korb_builtin_feature_path(c, stem, fpath, sizeof fpath));
+            if (strcmp(stem, "stringio") == 0) {            /* the prelude's StringIO becomes a constant now (CRuby) */
+                slots[0] = c->vm->kernel_mod;
+                CHECK(korb_send(c, slots + 1, korb_intern_lit(c->vm, "__korb_feature_stringio", 23), 0, 0));
+            }
             return RESULT_OK(KORB_TRUE);
         }
     if (namebuf[0] == '/' && strchr(strrchr(namebuf, '/'), '.') == NULL) {
