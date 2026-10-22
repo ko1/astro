@@ -5,6 +5,17 @@
 
 ## 2026-10-22 に入れたもの
 
+### Ractor.make_shareable と C の Proc（CRuby の test_ractor 8 → 6）
+
+- Symbol#to_proc の Proc は binding を取ろうとして ArgumentError だった。source_location の無い（C の）Proc は、Symbol#to_proc なら
+  凍結するだけ、Hash#to_proc / Method#to_proc は RuntimeError「not supported yet」（CRuby、Bug #21775）。
+  hand: ractor_shareable_cproc_1022。
+
+### Dir.glob の do_lstat / do_stat の警告（CRuby の test_dir_m17n の 2 件）
+
+- 魔法の無い区間を引くとき、lstat / stat が ENOENT / ENOTDIR 以外（EACCES など）で失敗したら $VERBOSE のときに
+  `do_lstat: d1/x: Permission denied`（末尾 `/` は do_stat）。hand: glob_stat_warning_1022。
+
 ### Thread.handle_interrupt と配送点（CRuby の test_thread の handle_interrupt 10 件が全部通る）
 
 - 自スレッドへの Thread#raise（`Thread.current.raise`）もいったん積み、その場の配送点を通す: :on_blocking / :never のマスクの

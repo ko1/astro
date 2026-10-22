@@ -196,7 +196,9 @@ class Ractor
       raise Error, "can not make shareable object for #{obj.inspect} because it refers unshareable objects"
     end
     if obj.is_a?(Proc)
-      unless __shareable?(obj.binding.receiver, {}.compare_by_identity)
+      if obj.source_location.nil?                       # a C-level proc: Symbol#to_proc is fine, the rest are not (CRuby)
+        raise RuntimeError, "not supported yet" unless obj.inspect.include?("(&:")
+      elsif !__shareable?(obj.binding.receiver, {}.compare_by_identity)
         raise IsolationError, "Proc's self is not shareable: #{obj.inspect}"
       end
     end

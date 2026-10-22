@@ -167,6 +167,10 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   初回呼び出しのエラー。CRuby master で入ったばかりの機能の実装詳細に寄った試験。
 - `alias $& $foo` を eval で実行した後も、先にコンパイル済みの `$&` は直前のマッチを読む（gvar の別名をパース時に解決している。
   CRuby の test_parse の test_global_variable）。警告「global variable '$-x' not initialized」に位置（`(eval at f:4):1: `）が無い。
+- パスの符号化（CRuby の rb_str_encode_ospath）: `-EUTF-8:EUC-JP` で EUC-JP の名前を open すると、ファイルシステムの
+  符号化（UTF-8）に変換せずに開いて ENOENT。Dir.glob の結果が内部符号化にならない（Dir.entries / children はなる）。
+  パスの取り出しが file.c の korb_file_pathbuf 10 か所と io.c の open ほかに散っているので、共通の取り出しに変換を足す形で
+  （test_dir_m17n の extutf8_inteucjp 2 件）。
 - 非 UTF-8 の定数名（ISO-8859-15 の `Þ`、cp932 / EUC-JP の `Α`）: const_defined? / const_get が「wrong constant name」
   （korb_valid_const_name が UTF-8 前提で先頭の大文字を見る）。CRuby の test_parse の test_nonascii_constant / const_set。
   直すには名前の符号化での大文字判定、符号化つきの Symbol、その符号化の文字列を eval するときのソースの扱いまで要る。

@@ -2588,6 +2588,14 @@ static bool korb_glob_isdir(const struct korb_glob *g, const char *rel) {
     return stat(fp, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+/* A failed lstat / stat of a looked-up path, other than its absence, is CRuby's sys_warning ($VERBOSE only):
+ * `do_lstat: dir/x: Permission denied`. */
+static void korb_glob_stat_warn(struct korb_glob *g, korb_value *slots, const char *what, const char *rel, const int err) {
+    if (err == ENOENT || err == ENOTDIR) return;
+    if (korb_const_get(g->c->vm, korb_intern_lit(g->c->vm, "$VERBOSE", 8)) != KORB_TRUE) return;
+    char fp[PATH_MAX]; korb_glob_fspath(g, rel, fp, sizeof fp);
+    korb_warn(g->c, slots, "%s: %s: %s", what, fp, strerror(err));
+}
 static RESULT korb_glob_emit(struct korb_glob *g, korb_value *slots, const char *rel, bool dir_only) {
     char buf[PATH_MAX];
     if (dir_only) snprintf(buf, sizeof buf, "%s/", rel);      /* empty rel becomes "./", for a dot double-star */
@@ -2648,7 +2656,11 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
                bool at_base, bool via_star2, const struct korb_glob_anc *anc)
 {
     if (si == nseg) {                                  /* pattern exhausted → a hit */
-        if (dir_only && !korb_glob_isdir(g, rel)) return RESULT_OK(KORB_NIL);
+        if (dir_only && !korb_glob_isdir(g, rel)) {
+            const int err = errno;   /* korb_glob_isdir's stat */
+            korb_glob_stat_warn(g, slots, "do_stat", rel, err);
+            return RESULT_OK(KORB_NIL);
+        }
         return korb_glob_emit(g, slots, rel, dir_only);
     }
     const char *const seg = segs[si];
@@ -2679,6 +2691,7 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
         RESULT lr = RESULT_OK(KORB_NIL);
         if (lstat(lp, &lst) == 0 && (si + 1 == nseg || korb_glob_isdir(g, rel)))
             lr = korb_glob_walk(g, slots, rel, rlen, segs, slashed, nseg, si + 1, dir_only, at_base, false, anc);
+        else if (errno != 0) korb_glob_stat_warn(g, slots, dir_only && si + 1 == nseg ? "do_stat" : "do_lstat", rel, errno);   /* `x/` is stat'ed */
         rlen = save; rel[rlen] = '\0';
         return lr;
     }
