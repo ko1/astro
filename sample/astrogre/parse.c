@@ -123,6 +123,7 @@ typedef struct re_parser {
      * friends stay ASCII. */
     enum { AGRE_CC_DEFAULT, AGRE_CC_ASCII, AGRE_CC_UNICODE } cc_mode;
     agre_encoding_t encoding;
+    int in_lookbehind;   /* Onigmo does not widen "ss" to ß inside (?<=…) / (?<!…) */
 
     int n_groups;     /* # of capturing groups assigned so far */
     bool error;
@@ -941,8 +942,145 @@ static void cls_ci_close(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps)
     }
     free(hit);
 }
+/* ---- /i on full folds to several codepoints (ß ~ ss, ﬁ ~ fi; agre_mfold_tab) ---- */
+static uint32_t re_utf8_encode(uint32_t cp, uint8_t *out);   /* fwd */
+static ire_node_t *ci_char_node(re_parser_t *q, ire_node_t *const lit);   /* fwd */
+static int agre_mfold_idx(const uint32_t cp)
+{
+    size_t lo = 0, hi = AGRE_MFOLD_N;
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        if (agre_mfold_tab[mid].cp < cp) lo = mid + 1; else hi = mid;
+    }
+    return (lo < AGRE_MFOLD_N && agre_mfold_tab[lo].cp == cp) ? (int)lo : -1;
+}
+static bool agre_mfold_same(const size_t i, const size_t j)
+{
+    return agre_mfold_tab[i].n == agre_mfold_tab[j].n && memcmp(agre_mfold_tab[i].f, agre_mfold_tab[j].f, sizeof agre_mfold_tab[i].f) == 0;
+}
+static ire_node_t *ire_alt2(ire_node_t *const l, ire_node_t *const r)
+{
+    ire_node_t *const a = ire_new(IRE_ALT);
+    a->u.alt.l = l;
+    a->u.alt.r = r;
+    return a;
+}
+static ire_node_t *ire_lit_bytes(const uint8_t *const b, const uint32_t len, const bool ci)
+{
+    ire_node_t *const n = ire_new(IRE_LIT);
+    n->u.lit.bytes = (char *)malloc(len ? len : 1);
+    memcpy(n->u.lit.bytes, b, len);
+    n->u.lit.len = len;
+    n->u.lit.ci = ci;
+    return n;
+}
+/* Row i's fold string, each codepoint matched case-insensitively. */
+static ire_node_t *mfold_seq(re_parser_t *q, const size_t i)
+{
+    const bool ci = q->case_insensitive;
+    q->case_insensitive = true;
+    ire_node_t *const cat = ire_new(IRE_CONCAT);
+    for (uint8_t k = 0; k < agre_mfold_tab[i].n; k++) {
+        uint8_t b[4];
+        const uint32_t cp = agre_mfold_tab[i].f[k];
+        ire_node_t *const lit = ire_lit_bytes(b, re_utf8_encode(cp, b), true);
+        ire_cat_push(cat, cp < 0x80 ? lit : ci_char_node(q, lit));
+    }
+    q->case_insensitive = ci;
+    return cat;
+}
+/* Every codepoint whose full fold is row i's string (ß and ẞ for "ss"). */
+static ire_node_t *mfold_sources(re_parser_t *q, const size_t i)
+{
+    const uint64_t bm[4] = { 0 };
+    agre_cpsetb_t cps = { 0 };
+    for (size_t j = 0; j < AGRE_MFOLD_N; j++)
+        if (agre_mfold_same(i, j)) cls_cp_add(q, &cps, agre_mfold_tab[j].cp, agre_mfold_tab[j].cp);
+    return ire_uniclass(bm, &cps);
+}
+static void ire_cat_insert(ire_node_t *const cat, const size_t at, ire_node_t *const child)
+{
+    ire_cat_push(cat, child);
+    memmove(cat->u.cat.xs + at + 1, cat->u.cat.xs + at, sizeof(ire_node_t *) * (cat->u.cat.n - 1 - at));
+    cat->u.cat.xs[at] = child;
+}
+/* Runs of a /i literal spelling a full fold ("ss", "fi"), left to right; returns their count. */
+static size_t mfold_runs(const uint8_t *const b, const uint32_t len, uint32_t *const rs, uint32_t *const re, uint32_t *const rrow, const size_t cap)
+{
+    size_t k = 0;
+    for (uint32_t o = 0; o < len && k < cap; ) {
+        uint32_t fc[3], end[3];
+        int nc = 0;
+        for (uint32_t p = o; nc < 3 && p < len; nc++) {
+            uint32_t cp;
+            const int l = agre_utf8_decode(b + p, len - p, &cp);
+            if (l <= 0) break;
+            fc[nc] = cp < 0x80 ? (uint32_t)((cp >= 'A' && cp <= 'Z') ? cp + 32 : cp) : agre_fold_cp(cp);
+            end[nc] = (p += (uint32_t)l);
+        }
+        if (nc == 0) break;
+        int hit = -1, hn = 0;
+        for (size_t i = 0; i < AGRE_MFOLD_N && hit < 0; i++) {
+            const int n = agre_mfold_tab[i].n;
+            if (n <= nc && memcmp(fc, agre_mfold_tab[i].f, sizeof(uint32_t) * (size_t)n) == 0) { hit = (int)i; hn = n; }
+        }
+        if (hit < 0) { o = end[0]; continue; }
+        rs[k] = o; re[k] = end[hn - 1]; rrow[k] = (uint32_t)hit; k++;
+        o = end[hn - 1];
+    }
+    return k;
+}
+/* Runs j.. of b from offset o on, each run either spelled out or as its source characters. */
+static void mfold_any(re_parser_t *q, ire_node_t *const cat, const uint8_t *const b, const uint32_t len, uint32_t o,
+                      const uint32_t *const rs, const uint32_t *const re, const uint32_t *const rrow, const size_t j, const size_t k)
+{
+    for (size_t i = j; i < k; i++) {
+        if (rs[i] > o) ire_cat_push(cat, ire_lit_bytes(b + o, rs[i] - o, true));
+        ire_cat_push(cat, ire_alt2(ire_lit_bytes(b + rs[i], re[i] - rs[i], true), mfold_sources(q, rrow[i])));
+        o = re[i];
+    }
+    if (o < len) ire_cat_push(cat, ire_lit_bytes(b + o, len - o, true));
+}
+/* A /i literal holding runs that spell a full fold also matches their source
+ * characters ("ss" ~ ß).  From its first run on, the literal stays whole as the
+ * first alternative, so an ASCII subject still meets one literal compare; each
+ * later alternative takes the source character at one run (and anything at the
+ * runs after it). */
+static void mfold_split_lits(re_parser_t *q, ire_node_t *const cat)
+{
+    for (size_t x = 0; x < cat->u.cat.n; x++) {
+        ire_node_t *const lit = cat->u.cat.xs[x];
+        if (lit->kind != IRE_LIT || !lit->u.lit.ci) continue;
+        uint32_t rs[16], re[16], rrow[16];
+        const size_t k = mfold_runs((const uint8_t *)lit->u.lit.bytes, lit->u.lit.len, rs, re, rrow, 16);
+        if (k == 0) continue;
+        const uint32_t p0 = rs[0];                       /* the part before the first run stays in front */
+        const uint8_t *const b = (const uint8_t *)lit->u.lit.bytes + p0;
+        const uint32_t len = lit->u.lit.len - p0;
+        for (size_t i = 0; i < k; i++) { rs[i] -= p0; re[i] -= p0; }
+        ire_node_t *alts = NULL;
+        for (size_t i = k; i-- > 0; ) {
+            ire_node_t *const v = ire_new(IRE_CONCAT);
+            if (rs[i] > 0) ire_cat_push(v, ire_lit_bytes(b, rs[i], true));
+            ire_cat_push(v, mfold_sources(q, rrow[i]));
+            mfold_any(q, v, b, len, re[i], rs, re, rrow, i + 1, k);
+            alts = alts ? ire_alt2(v, alts) : v;
+        }
+        ire_node_t *const node = ire_alt2(ire_lit_bytes(b, len, true), alts);
+        if (p0 > 0) {
+            lit->u.lit.len = p0;
+            ire_cat_insert(cat, ++x, node);
+        } else {
+            cat->u.cat.xs[x] = node;
+            free(lit->u.lit.bytes);
+            free(lit);
+        }
+    }
+}
+
 /* A /i literal holding one non-ASCII character becomes the class of its fold
- * partners (the byte compare only folds ASCII). */
+ * partners (the byte compare only folds ASCII), and one with a full fold to
+ * several codepoints also matches that string. */
 static ire_node_t *ci_char_node(re_parser_t *q, ire_node_t *const lit)
 {
     if (!q->case_insensitive || q->encoding != AGRE_ENC_UTF8 || lit->u.lit.len < 2) return lit;
@@ -962,12 +1100,16 @@ static ire_node_t *ci_char_node(re_parser_t *q, ire_node_t *const lit)
             if (agre_fold_tab[i].cp < 0x80) bm_set_ci(bm, (uint8_t)agre_fold_tab[i].cp, true);
             else cls_cp_add(q, &cps, agre_fold_tab[i].cp, agre_fold_tab[i].cp);
         }
-    if (!partner) return lit;
-    cls_cp_add(q, &cps, cp, cp);
-    if (f < 0x80) bm_set_ci(bm, (uint8_t)f, true);
-    else if (f != cp) cls_cp_add(q, &cps, f, f);
-    ire_free(lit);
-    return ire_uniclass(bm, &cps);
+    ire_node_t *r = lit;
+    if (partner) {
+        cls_cp_add(q, &cps, cp, cp);
+        if (f < 0x80) bm_set_ci(bm, (uint8_t)f, true);
+        else if (f != cp) cls_cp_add(q, &cps, f, f);
+        ire_free(lit);
+        r = ire_uniclass(bm, &cps);
+    }
+    const int mi = agre_mfold_idx(cp);
+    return mi < 0 ? r : ire_alt2(r, mfold_seq(q, (size_t)mi));
 }
 
 static ire_node_t *parse_class(re_parser_t *q) {
@@ -981,14 +1123,24 @@ static ire_node_t *parse_class(re_parser_t *q) {
     const bool utf8 = q->encoding == AGRE_ENC_UTF8;
     parse_class_body(q, n->u.cls.bm, utf8 ? &cps : NULL);
     if (utf8 && q->case_insensitive) cls_ci_close(q, n->u.cls.bm, &cps);
+    size_t mf[AGRE_MFOLD_N], nmf = 0;            /* members with a full fold to several codepoints: [ß] ~ "ss" */
+    if (utf8 && q->case_insensitive && !negate && cps.n > 0)
+        for (size_t i = 0; i < AGRE_MFOLD_N; i++) {
+            if (!cls_has_cp(n->u.cls.bm, &cps, agre_mfold_tab[i].cp)) continue;
+            bool dup = false;
+            for (size_t j = 0; j < nmf && !dup; j++) dup = agre_mfold_same(mf[j], i);
+            if (!dup) mf[nmf++] = i;
+        }
     if (negate) cls_negate(q, n->u.cls.bm, utf8 ? &cps : NULL);
+    ire_node_t *r = n;
     if (cps.n > 0) {
-        ire_node_t *const u = ire_uniclass(n->u.cls.bm, &cps);
+        r = ire_uniclass(n->u.cls.bm, &cps);
         ire_free(n);
-        return u;
+    } else {
+        agre_cpsetb_free(&cps);
     }
-    agre_cpsetb_free(&cps);
-    return n;
+    for (size_t j = 0; j < nmf; j++) r = ire_alt2(r, mfold_seq(q, mf[j]));
+    return r;
 }
 
 static ire_node_t *parse_quantifier_target(re_parser_t *q);
@@ -1380,7 +1532,10 @@ static ire_node_t *parse_atom(re_parser_t *q) {
                                  (size_t)(pending_name_end - pending_name_start), idx);
             }
         }
+        const bool lb = lookbehind || neg_lookbehind;
+        q->in_lookbehind += lb;
         ire_node_t *body = parse_alt(q);
+        q->in_lookbehind -= lb;
         if (re_get(q) != ')') re_error(q, "end pattern with unmatched parenthesis");
 
         (void)saved_flags;                /* every group restores: a bare (?-x) inside it ends at its ')' */
@@ -1828,6 +1983,7 @@ static ire_node_t *parse_concat(re_parser_t *q) {
         }
         ire_cat_push(cat, atom);
     }
+    if (q->encoding == AGRE_ENC_UTF8 && q->in_lookbehind == 0) mfold_split_lits(q, cat);
     return cat;
 }
 
@@ -1964,6 +2120,30 @@ ire_collect_first_byte_set(ire_node_t *n, uint8_t *out, int *out_n)
     case IRE_REP:
         if (n->u.rep.min >= 1) return ire_collect_first_byte_set(n->u.rep.body, out, out_n);
         return false;
+    case IRE_UNICLASS: {
+        /* ASCII members, then each range's UTF-8 lead bytes (monotonic in the codepoint). */
+        for (int b = 0; b < 128; b++) {
+            if (!((n->u.uni.bm[b >> 6] >> (b & 63)) & 1ULL)) continue;
+            bool dup = false;
+            for (int i = 0; i < *out_n && !dup; i++) dup = out[i] == (uint8_t)b;
+            if (dup) continue;
+            if (*out_n >= 8) return false;
+            out[(*out_n)++] = (uint8_t)b;
+        }
+        for (uint32_t k = 0; k < n->u.uni.n; k++) {
+            uint8_t lo[4], hi[4];
+            re_utf8_encode(n->u.uni.r[k].lo, lo);
+            re_utf8_encode(n->u.uni.r[k].hi, hi);
+            for (unsigned b = lo[0]; b <= hi[0]; b++) {
+                bool dup = false;
+                for (int i = 0; i < *out_n && !dup; i++) dup = out[i] == (uint8_t)b;
+                if (dup) continue;
+                if (*out_n >= 8) return false;
+                out[(*out_n)++] = (uint8_t)b;
+            }
+        }
+        return *out_n > 0;
+    }
     case IRE_CLASS: {
         /* Only count classes with ≤8 set bits as a fixed first-byte set. */
         int n_set = 0;

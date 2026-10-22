@@ -5,6 +5,11 @@ v1 で入っているもの、カテゴリ別。[`todo.md`](./todo.md) の対。
 ## エンジン — 言語仕様
 
 ### Atom
+- `/i` の複数文字への折り畳み（2026-10-23）: ß ~ "ss"、ﬁ ~ "fi"、İ ~ "i̇" など CaseFolding の 104 文字（unicode_fold.h の
+  agre_mfold_tab、tools/gen_unicode_fold.rb が CRuby から作る）。文字そのものは `(?:[ßẞ]|ss)`、クラスの要素は `[…]|ss` に、
+  /i のリテラル列の "ss" は `(?:ss|[ßẞ])` に広げる。リテラルは最初の列から先を丸ごと最初の選択肢に残すので、ASCII の対象は
+  リテラル 1 回の比較のまま（命令数で /first/i +77・/^host:/i +12・/\bclass\b/i +17 命令/照合、先頭バイト集合に ﬁ の
+  先頭バイトが加わる分が主）。先頭バイト集合は UNICLASS の ASCII 部分と UTF-8 の先頭バイトも数える。
 - リテラル byte 列。隣接リテラルは parse 時に coalesce。
 - `.` (dot)。4 variant: ASCII、ASCII-`/m`、UTF-8、UTF-8-`/m`。
 - 文字クラス `[...]`、否定 `[^...]`。

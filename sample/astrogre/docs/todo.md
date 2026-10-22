@@ -194,7 +194,10 @@ Teddy / line-iteration nodes が landing したあと、標準の ASTro JIT
 ## 言語仕様の不足
 
 ### Unicode
-- `/i` の Unicode case fold (今は ASCII のみ)。
+- `/i` の Unicode case fold の残り（単純折り畳みは 2026-09-28、複数文字への折り畳みは 2026-10-23 に入れた。done.md）:
+  - 逆向き（パターンの "ss" が ß に当たる）は /i のリテラル列の中だけ。`s{2}`・`[s]s` は ß に当たらない（Onigmo は当たる）。
+    パートナーを持つ非 ASCII 文字はリテラルではなくクラスになるので、ギリシャ文字・アルメニア文字の列（ΐ → ΐ）も当たらない。
+  - 後読みの中では逆向きを広げない（Onigmo と同じ）。ただ Onigmo は `(?<=ß)x` が "ßx" に当たらず "ssx" に当たる。astrogre は両方に当たる。
 - `\p{}` の名前は general category / 長い名前 / script のみ。block
   (`\p{InHiragana}`) と `Age=` 等の値つきプロパティは未対応。
 - `[^a]` のような「非 ASCII メンバを持たない」否定クラスは今も byte
@@ -263,6 +266,9 @@ parse.h の `astrogre_parse(pat, len, flags)` も同等の API。)
 
 ## テスト
 
+- tests/regex_test.rb は、rubyext を今のソースから作り直すと `Regexp.new("[\xc3]".b)` で "failed to parse pattern" になり、
+  858 行目の `re_opt.match("aaa")[0]` で止まる（2026-10-23 に確認、変更前の木でも同じ）。コミット済みの古い astrogre_ext.so では
+  4714/4714 が通る。バイナリのパターンの扱いが rubyext と libastrogre で違うとみられる（未調査）。
 - マルチバイト char-class 実装後の UTF-8 カバレッジ拡張。
 - マッチ位置の drift をキャッチするための grep CLI 出力 vs GNU grep
   クロスチェック (パターン × コーパスを多数)。

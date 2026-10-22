@@ -5,6 +5,15 @@
 
 ## 2026-10-22 に入れたもの
 
+### 正規表現 /i の複数文字への折り畳み（ß ~ "ss"、ﬁ ~ "fi"。test/ruby/enc の test_iso_8859・test_windows_1252）
+
+- astrogre は 1 文字どうしの折り畳みしか持っておらず、`/ß/i =~ "ss"`・`/ss/i =~ "ß"`・`/[ßz]+/i =~ "sszz"` が当たらなかった。
+  CaseFolding の複数文字の 104 文字を両向きとクラスの中で広げる（sample/astrogre/docs/done.md）。後方参照は CRuby と同じく
+  1 文字どうしのまま（`/(ß)\1/i =~ "ßss"` は nil）。
+- test_iso_8859 10→0、test_windows_1252 1→0。hand: regexp_multichar_fold_1023。
+- ASCII の対象への費用は命令数で /first/i +77・/^host:/i +12・/\bclass\b/i +17 命令/照合（ローカル、perf stat。秒での比較は
+  sp4 が他セッションで使用中のためまだ。CRuby より速いまま: 同じ bench で koruby 0.094 s・CRuby 0.125 s、ローカル）。
+
 ### Shift_JIS / 1 バイト系のソースの正規表現リテラル（test/ruby/enc の test_shift_jis）
 
 - Shift_JIS のファイルの非 ASCII の正規表現リテラルを Windows-31J（/s）に固定していて、Shift_JIS の文字列と照合すると

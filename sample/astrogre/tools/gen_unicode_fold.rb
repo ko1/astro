@@ -7,7 +7,7 @@
 #
 # Like gen_unicode_tables.rb the source is the host CRuby: each codepoint's
 # String#downcase(:fold), kept when it is a single codepoint (multi-codepoint
-# folds such as ß → ss are not represented).  ASCII-to-ASCII pairs are left
+# folds such as ß → ss go to the separate agre_mfold_tab below).  ASCII-to-ASCII pairs are left
 # out; the matcher's byte compare already folds those.
 
 pairs = []
@@ -31,3 +31,18 @@ puts "static const struct { uint32_t cp, fold; } agre_fold_tab[] = {"
 pairs.each_slice(4) { |sl| puts "    " + sl.map { |c, f| format("{ 0x%04X, 0x%04X }", c, f) }.join(", ") + "," }
 puts "};"
 puts "#define AGRE_FOLD_N (sizeof agre_fold_tab / sizeof agre_fold_tab[0])"
+
+# Full folds to several codepoints (ß → ss, ﬁ → fi): CRuby's /i matches them both ways, and in a class.
+multi = []
+(0x80..0x10FFFF).each do |c|
+  next if c.between?(0xD800, 0xDFFF)
+  f = [c].pack("U").downcase(:fold)
+  multi << [c, f.codepoints] if f.length > 1
+end
+abort "a fold longer than 3" if multi.any? { |_, f| f.size > 3 }
+puts
+puts "/* {codepoint, its full case fold of 2 or 3 codepoints}, sorted by codepoint. */"
+puts "static const struct { uint32_t cp; uint8_t n; uint32_t f[3]; } agre_mfold_tab[] = {"
+multi.each_slice(2) { |sl| puts "    " + sl.map { |c, f| format("{ 0x%04X, %d, { %s } }", c, f.size, (f + [0] * (3 - f.size)).map { |x| format("0x%04X", x) }.join(", ")) }.join(", ") + "," }
+puts "};"
+puts "#define AGRE_MFOLD_N (sizeof agre_mfold_tab / sizeof agre_mfold_tab[0])"

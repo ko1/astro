@@ -266,8 +266,8 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   エラーは (e, best) を名指す（"String with 1"）。koruby は rb_ary_max と同じ (best, e)（"Integer with String"）。
   パーサでその形を別の経路にし、Array#max の再定義と backtrace のフレーム名を合わせる必要がある（hand/comparison_failed_reason の 15・16 行目）。
 - CRuby の test/ruby/enc/（22 ファイル、tools/cruby_tests.sh ruby は test/ruby 直下だけで数えていなかった）: CRuby は全部通り、
-  koruby は case_mapping 3・case_options 2・cp949 3・emoji 19・gb18030 1・iso_8859 10・utf16 7・
-  windows_1252 1（10/23、1 バイト系の照合を直した後。iso_8859 / windows_1252 の残りは全部 ß と "ss" の複数文字の畳み込み）。
+  koruby は case_mapping 3・case_options 2・cp949 3・emoji 19・gb18030 1・utf16 7（10/23、1 バイト系の照合と
+  複数文字の畳み込みを直した後。iso_8859 / windows_1252 は 0）。
   shift_jis は 10/23 に 0（done）。
 - test/ruby の残り（10/19 に見て見送ったもの）:
   - Hash の String キーを fstring にしない（test_hash の fstring キー 3 件）。プールが強い根なので、キーを全部入れると消えなくなる
@@ -6652,8 +6652,8 @@ prelude 由来のメソッドだけは新しいエントリにした（`core` �
   `=~` と match を 200 万回回す micro bench が 1.20〜1.27 s → 1.37〜1.38 s（+10%、ローカルの粗い計測。コストは写しの確保）で取り下げた。
   案: 照合時は文字列に印（String では bit 11 が実質空き）＋ MatchData を弱い表に登録し、印の付いた文字列の変更（KORB_CHECK_FROZEN の遅い経路）で
   表から引いて MatchData の subject を変更前の写しに差し替える。
-- 正規表現 /i の Unicode 折り畳み（2026-09-28 に単純折り畳みを実装: astrogre の unicode_fold.h）の残り: 複数文字への折り畳み
-  （`"straße" =~ /STRASSE/i`）、ASCII だけのクラス・リテラルが非 ASCII の相手を持たない（`"\u212A" =~ /k/i`・`"ſ" =~ /[s]/i`。
+- 正規表現 /i の Unicode 折り畳み（2026-09-28 に単純折り畳み、10/23 に複数文字への折り畳みを実装: astrogre の unicode_fold.h。
+  残りの細部は sample/astrogre/docs/todo.md）の残り: ASCII だけのクラス・リテラルが非 ASCII の相手を持たない（`"\u212A" =~ /k/i`・`"ſ" =~ /[s]/i`。
   バイト bitmap を保つため。クラスに非 ASCII があれば入る）。
 - 正規表現の RegexpError の文言でパターン中の不正バイトをエスケープしない（CRuby は `/\c\xFF/`、koruby は生のバイト）。
 - UTF-8 の正規表現で `\M-a` / `\xFF` を受け付ける（CRuby は invalid multibyte escape / too short escaped multibyte character）。
