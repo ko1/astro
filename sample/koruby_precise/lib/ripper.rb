@@ -263,7 +263,8 @@ class Ripper
     # CRuby; prism counts it as an error and the translator would give only parse_error.
     def parse
       errs = error? ? result.errors : []
-      return super if errs.empty? || errs.any? { |e| e.type != :write_target_in_method }
+      return super if errs.empty?
+      return __parse_recovering if errs.any? { |e| e.type != :write_target_in_method }
       @__dyn_const = errs.to_h { |e| [e.location.start_offset, e.message] }
       @__lenient = true
       begin
@@ -275,6 +276,41 @@ class Ripper
 
     def error?
       @__lenient ? false : super
+    end
+
+    # CRuby's parser recovers from a syntax error and goes on dispatching the events of what it could parse
+    # (ripper-tags still sees the class around an ERB tag); prism's tree is recovered too, so it is walked after
+    # the parse_error events, as far as the translator can (a node it does not know ends the walk, giving nil).
+    # CRuby's error recovery (`stmts: error stmt`) drops the statements up to the broken one and goes on with
+    # those after it (a module body whose last statement is broken becomes empty)
+    private def visit_statements_node_body(body)
+      return super unless @__recovering
+      last = body.rindex { |st| __has_error_node?(st) } or return super
+      rest = body[(last + 1)..]
+      rest.empty? ? on_stmts_add(on_stmts_new, on_void_stmt) : super(rest)
+    end
+
+    private def __has_error_node?(node)   # within this statement list (a nested one decides for itself)
+      return false if node.nil? || node.is_a?(Prism::StatementsNode)
+      node.is_a?(Prism::ErrorRecoveryNode) || node.compact_child_nodes.any? { |ch| __has_error_node?(ch) }
+    end
+
+    def visit_error_recovery_node(node)   # the unparsable part: nothing (CRuby skips it the same way)
+      return super unless @__recovering
+      bounds(node.location)
+      on_void_stmt
+    end
+
+    private def __parse_recovering
+      method(:parse).super_method.call   # comments, magic comments, the parse_error events
+      begin
+        @__recovering = true
+        result.value.accept(self)          # what on_program gives, as CRuby's parse returns
+      rescue StandardError, NotImplementedError
+        nil
+      ensure
+        @__recovering = false
+      end
     end
 
     %i[visit_constant_write_node visit_constant_operator_write_node visit_constant_and_write_node

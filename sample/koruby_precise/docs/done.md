@@ -5,6 +5,15 @@
 
 ## 2026-10-22 に入れたもの
 
+### Ripper: 構文エラーのあるソースでも回復した部分のイベントを出す（ripper-tags gem 2 → 1）
+
+- prism の翻訳器はエラーがあると parse_error だけ出して木を辿らなかった。CRuby の parser は回復して続きのイベントを出す
+  （ripper-tags は ERB の混ざった class のタグをそれで取る）。parse_error の後に prism の回復した木を辿り、on_program の値を返す。
+  ErrorRecoveryNode は空の文。CRuby の `stmts: error stmt` に合わせ、壊れた文までを捨ててその後ろから並びを作る。
+  翻訳器の知らないノードに当たったらそこまで（nil）。Ripper.sexp / sexp_raw は error? で nil のまま。
+- 合わないもの: 閉じの無い class など、CRuby が EOF まで回復できず program まで行かない場合（CRuby は nil、こちらは空の class）、
+  parse_error の数（prism の方が多い）、ERB のように字句の解釈が違うもの。hand: ripper_error_recovery_1022。
+
 ### Array#== が respond_to_missing? の to_ary を見ていなかった（bindata gem）
 
 - 相手が Array でないとき rb_respond_to(:to_ary) で `other == self` に委ねるが、koruby は本物のメソッドと #respond_to? の
