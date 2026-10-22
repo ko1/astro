@@ -5673,7 +5673,8 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             /* an EUC-JP / Windows-31J file pins a non-ASCII or \p literal to its own encoding (CRuby); prism
              * read the source as UTF-8 and may have forced that instead */
             const char *const en = korb_enc_name_of(tc->c->vm, tc->src_enc);
-            const uint32_t pin = !strcmp(en, "EUC-JP") ? 64u : (!strcmp(en, "Windows-31J") || !strcmp(en, "Shift_JIS")) ? 256u : 0u;
+            const uint32_t pin = !strcmp(en, "EUC-JP") ? 64u : !strcmp(en, "Windows-31J") ? 256u :
+                                 KORB_RE_SRCENC | ((uint32_t)tc->src_enc << 24);
             const bool hi = (derived & KORB_RE_U8FIX) != 0 || (flags & PM_REGULAR_EXPRESSION_FLAGS_UTF_8) != 0 ||
                             korb_re_literal_high(bytes, len);
             if (pin && hi && !korb_re_literal_uesc(bytes, len)) {

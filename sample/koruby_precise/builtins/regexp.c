@@ -2916,8 +2916,10 @@ korb_re_literal_error(CTX *c, const char *pat, uint32_t len, uint32_t flags)
     (void)korb_re_load(c->vm);
     const korb_re_valid_fn_t vf = (korb_re_valid_fn_t)c->vm->re_valid_fn;
     if (vf == NULL) return NULL;
-    if (flags & (64u | 256u)) {                          /* an EUC-JP / Windows-31J literal: matched as UTF-8, checked so */
-        const uint32_t enc = korb_enc_index_known(c->vm, (flags & 64u) ? "EUC-JP" : "Windows-31J");
+    if (flags & (64u | 256u | KORB_RE_SRCENC)) {         /* a literal of another encoding: matched decoded, checked so */
+        const uint32_t enc = (flags & KORB_RE_SRCENC) ? KORB_RE_SRCENC_IDX(flags) :
+                             korb_enc_index_known(c->vm, (flags & 64u) ? "EUC-JP" : "Windows-31J");
+        flags &= ~KORB_RE_SRCENC_MASK;
         bool hi = false;
         for (uint32_t i = 0; i < len && !hi; i++) hi = (unsigned char)pat[i] >= 0x80;
         korb_re_wide_buf pw;

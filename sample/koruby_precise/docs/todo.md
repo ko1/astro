@@ -266,9 +266,9 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   エラーは (e, best) を名指す（"String with 1"）。koruby は rb_ary_max と同じ (best, e)（"Integer with String"）。
   パーサでその形を別の経路にし、Array#max の再定義と backtrace のフレーム名を合わせる必要がある（hand/comparison_failed_reason の 15・16 行目）。
 - CRuby の test/ruby/enc/（22 ファイル、tools/cruby_tests.sh ruby は test/ruby 直下だけで数えていなかった）: CRuby は全部通り、
-  koruby は case_mapping 3・case_options 2・cp949 3・emoji 19・gb18030 1・iso_8859 10・shift_jis 2E・utf16 7・
+  koruby は case_mapping 3・case_options 2・cp949 3・emoji 19・gb18030 1・iso_8859 10・utf16 7・
   windows_1252 1（10/23、1 バイト系の照合を直した後。iso_8859 / windows_1252 の残りは全部 ß と "ss" の複数文字の畳み込み）。
-  shift_jis の 2E は Shift_JIS のソースのリテラルを Windows-31J として固定していて、Shift_JIS の文字列と照合すると CompatibilityError。
+  shift_jis は 10/23 に 0（done）。
 - test/ruby の残り（10/19 に見て見送ったもの）:
   - Hash の String キーを fstring にしない（test_hash の fstring キー 3 件）。プールが強い根なので、キーを全部入れると消えなくなる
     （CRuby の fstring 表は弱参照）。`String#-@` の受け手を入れない件は 10/22 に直した（done.md）。

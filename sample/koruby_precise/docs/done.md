@@ -5,6 +5,14 @@
 
 ## 2026-10-22 に入れたもの
 
+### Shift_JIS / 1 バイト系のソースの正規表現リテラル（test/ruby/enc の test_shift_jis）
+
+- Shift_JIS のファイルの非 ASCII の正規表現リテラルを Windows-31J（/s）に固定していて、Shift_JIS の文字列と照合すると
+  CompatibilityError だった。ISO-8859-* などのファイルのリテラルは UTF-8 のまま残っていた。EUC-JP / Windows-31J 以外の
+  ファイルのエンコーディングは node の flags（KORB_RE_SRCENC、番号は上位 8 ビット。node_str_enc と同じく番号を焼く）で運び、
+  node_regexp で source をそのエンコーディングにして FIXEDENCODING で作る。検証も復号してから（korb_re_literal_error）。
+- test_shift_jis 2E→0。hand: regexp_file_enc_literal_1023。
+
 ### 1 バイトのエンコーディング（ISO-8859-* / KOI8-* / Windows-125x）の正規表現（test/ruby/enc の test_koi8・test_windows_1251）
 
 - 1 バイトで ASCII 互換のエンコーディングの Regexp は、パターンも対象も生のバイトのまま astrogre に渡していて、/i が

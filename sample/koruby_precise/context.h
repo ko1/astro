@@ -1067,6 +1067,10 @@ static inline bool korb_eq_send_p_(bool redef, korb_value a, korb_value b) {
 #define KORB_RE_U8FIX      0x40000u
 #define KORB_RE_U8CHK      0x80000u
 #define KORB_RE_DERIVED    (KORB_RE_U8FIX | KORB_RE_U8CHK)
+/* A literal's node only: the source file's encoding (Shift_JIS, ISO-8859-*...) rides in bits 24.. */
+#define KORB_RE_SRCENC     0x100000u
+#define KORB_RE_SRCENC_IDX(f) ((f) >> 24)
+#define KORB_RE_SRCENC_MASK (KORB_RE_SRCENC | 0xFF000000u)
 #define VAL2RE(v)          ((KorbRegexp *)(uintptr_t)KORB_SC(v))
 #define KORB_METHOD_P(v)   (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_METHOD)
 #define VAL2METH(v)        ((KorbMethod *)(uintptr_t)KORB_SC(v))

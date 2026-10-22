@@ -5093,7 +5093,7 @@ bool korb_re_literal_high(const char *const bytes, const uint32_t len) {
 }
 /* A literal's derived bits are baked into its node, so its (per-evaluation) Regexp skips the scan. */
 uint32_t korb_re_literal_derived(const char *const bytes, const uint32_t len, const uint32_t flags) {
-    if (flags & (64u | 128u | 256u)) return KORB_RE_U8CHK;
+    if (flags & (64u | 128u | 256u | KORB_RE_SRCENC)) return KORB_RE_U8CHK;
     return KORB_RE_U8CHK | (korb_re_bytes_u8fix((const unsigned char *)bytes, len, KORB_ENC_UTF8) ? KORB_RE_U8FIX : 0u);
 }
 static uint32_t korb_re_u8_flags(const struct korb_vm *const vm, const korb_value re) {
