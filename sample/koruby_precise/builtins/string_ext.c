@@ -998,6 +998,21 @@ static int korb_ci_cmp(const char *a, uint32_t al, const char *b, uint32_t bl) {
     }
     return (al > bl) - (al < bl);
 }
+/* korb_ci_cmp for UTF-16/32 (CRuby's str_casecmp): two ASCII code units fold, anything else compares as bytes */
+static int korb_ci_cmp_wide(const char *const a, const uint32_t al, const char *const b, const uint32_t bl, const uint32_t u, const bool be) {
+    uint32_t i = 0;
+    for (; i + u <= al && i + u <= bl; i += u) {
+        const uint32_t ca = korb_split_unit(a, i, u, be), cb = korb_split_unit(b, i, u, be);
+        if (ca < 0x80 && cb < 0x80) {
+            const int la = tolower((int)ca), lb = tolower((int)cb);
+            if (la != lb) return la < lb ? -1 : 1;
+        } else {
+            const int r = memcmp(a + i, b + i, u);
+            if (r != 0) return r < 0 ? -1 : 1;
+        }
+    }
+    return (al - i > bl - i) - (al - i < bl - i);
+}
 /* korb_ci_cmp for EUC-JP / Shift_JIS …: only a one-byte character folds, so a trail byte ("\x81\x61") stays */
 static int korb_ci_cmp_mb(const struct korb_vm *vm, const uint32_t enc, const char *a, uint32_t al, const char *b, uint32_t bl) {
     uint32_t i = 0, j = 0;
@@ -1048,6 +1063,9 @@ static RESULT korb_m_str_casecmp(CTX *c, korb_value *slots, korb_ref self, korb_
     if (!korb_casecmp_compatible(c, KORB_REF_GET(self), o)) return RESULT_OK(KORB_NIL);
     const KorbString *s = VAL2STR(KORB_REF_GET(self)), *t = VAL2STR(o);
     const uint32_t enc = KORB_STR_ENC(KORB_REF_GET(self));
+    bool be = true;
+    const uint32_t u = UNLIKELY(enc >= KORB_ENC_OTHER_MIN) ? korb_enc_fixed_unit(c->vm, enc, &be) : 0;
+    if (UNLIKELY(u != 0)) return RESULT_OK(LONG2FIX(korb_ci_cmp_wide(korb_str_ptr(s), s->len, korb_str_ptr(t), t->len, u, be)));
     if (UNLIKELY(enc >= KORB_ENC_OTHER_MIN) && !KORB_ENC_SB(c->vm, enc) && korb_enc_char_steppable(c->vm, enc))
         return RESULT_OK(LONG2FIX(korb_ci_cmp_mb(c->vm, enc, korb_str_ptr(s), s->len, korb_str_ptr(t), t->len)));
     return RESULT_OK(LONG2FIX(korb_ci_cmp(korb_str_ptr(s), s->len, korb_str_ptr(t), t->len)));

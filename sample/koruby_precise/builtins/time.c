@@ -1414,6 +1414,8 @@ static size_t korb_strftime_y(char *out, size_t sz, const char *fmt, const struc
 static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(!KORB_STRING_P(KORB_SLICE_GET(a, 0))))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+    if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_SLICE_GET(a, 0)))))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "format should have ASCII compatible encoding");
     struct tm tm; korb_time_tm(c, KORB_REF_GET(self), &tm);
     const bool is_utc = korb_time_is_utc(c, KORB_REF_GET(self));
     if (is_utc) tm.tm_zone = "UTC";                          /* CRuby reports "UTC" (%Z), not libc's "GMT" */

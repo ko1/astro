@@ -266,7 +266,10 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   エラーは (e, best) を名指す（"String with 1"）。koruby は rb_ary_max と同じ (best, e)（"Integer with String"）。
   パーサでその形を別の経路にし、Array#max の再定義と backtrace のフレーム名を合わせる必要がある（hand/comparison_failed_reason の 15・16 行目）。
 - CRuby の test/ruby/enc/（22 ファイル、tools/cruby_tests.sh ruby は test/ruby 直下だけで数えていなかった）: CRuby は全部通り、
-  koruby は emoji 19・gb18030 1・utf16 7（10/23。iso_8859 / windows_1252 / cp949 / case_mapping / case_options は 0）。
+  koruby は emoji 19・gb18030 1・utf16 1（10/23。iso_8859 / windows_1252 / cp949 / case_mapping / case_options は 0）。
+  utf16 の 1 件は gsub の結果のエンコーディング: CRuby は置換を書き足すたびに互換を調べ、`"ab\0\ncd"`（UTF-16BE）の
+  `gsub(/./, "xy")` は UTF-8 の "xy" の後に UTF-16BE の "\0\n" を足すところで CompatibilityError。全部置き換わると結果は UTF-8。
+  koruby は受け手のエンコーディングのまま。
   gb18030 の 1 件は壊れたバイト列の chop: 不完全な 4 バイト文字 "\x81\x30" を CRuby は 1 文字として消し、koruby は 1 バイトだけ消す
   （CRuby は Onigmo の gb18030 の後ろ向き状態機械 left_adjust_char_head で文字の頭を探す。koruby は前から数える）。
   shift_jis は 10/23 に 0（done）。

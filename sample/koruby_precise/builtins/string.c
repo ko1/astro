@@ -946,6 +946,19 @@ korb_byte_find(const char *const hay, const uint32_t hlen, const char *const nee
 static inline bool korb_is_ws(unsigned char ch) {
     return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v';
 }
+/* The code unit (1, 2 or 4 bytes) at p[i]. */
+static inline uint32_t korb_split_unit(const char *const restrict p, const uint32_t i, const uint32_t u, const bool be) {
+    const unsigned char *const q = (const unsigned char *)p + i;
+    if (u == 1) return q[0];
+    if (u == 2) return be ? ((uint32_t)q[0] << 8 | q[1]) : ((uint32_t)q[1] << 8 | q[0]);
+    return be ? ((uint32_t)q[0] << 24 | (uint32_t)q[1] << 16 | (uint32_t)q[2] << 8 | q[3])
+              : ((uint32_t)q[3] << 24 | (uint32_t)q[2] << 16 | (uint32_t)q[1] << 8 | q[0]);
+}
+static inline bool korb_split_ws_at(const char *const restrict p, const uint32_t i, const uint32_t n, const uint32_t u, const bool be) {
+    if (i + u > n) return false;
+    const uint32_t v = korb_split_unit(p, i, u, be);
+    return v < 0x80 && korb_is_ws((unsigned char)v);
+}
 
 /* Length of the leading all-ASCII run within the first `n` bytes.  Word-at-a-time:
  * over that run a character index IS the byte index, so every character walk can
@@ -1287,6 +1300,11 @@ static uint32_t korb_str_last_char_bytes(const struct korb_vm *vm, korb_value sv
     if (nl > 1) return nl;                          /* "\r\n" (or its encoded form) */
     bool be = true;
     const uint32_t u = korb_enc_fixed_unit(vm, KORB_STR_ENC(sv), &be);
+    if (u == 2 && len % 2 == 0 && len >= 4) {          /* a UTF-16 surrogate pair is one character */
+        const uint32_t lo = be ? ((uint32_t)p[len - 2] << 8 | p[len - 1]) : ((uint32_t)p[len - 1] << 8 | p[len - 2]);
+        const uint32_t hi = be ? ((uint32_t)p[len - 4] << 8 | p[len - 3]) : ((uint32_t)p[len - 3] << 8 | p[len - 4]);
+        if (lo >= 0xDC00 && lo <= 0xDFFF && hi >= 0xD800 && hi <= 0xDBFF) return 4;
+    }
     if (u != 0) return (len % u == 0) ? u : 1;
     const uint32_t enc = KORB_STR_ENC(sv);
     if (KORB_ENC_SB(vm, enc)) return 1;
@@ -3383,12 +3401,21 @@ static RESULT korb_str_radix_v(CTX *c, korb_value *slots, const char *const s, c
     korb_mp_clear(z);
     return r;
 }
+/* rb_must_asciicompat: hex / oct read the bytes as ASCII digits */
+static RESULT korb_str_must_asciicompat(CTX *c, korb_value *slots, const korb_value sv) {
+    if (LIKELY(korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(sv)))) return RESULT_OK(KORB_NIL);
+    char msg[96];
+    snprintf(msg, sizeof msg, "ASCII incompatible encoding: %s", korb_enc_name_of(c->vm, KORB_STR_ENC(sv)));
+    return korb_raise_enc_compat_msg(c, slots, msg);
+}
 static RESULT korb_m_str_hex(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)a; const KorbString *s = VAL2STR(KORB_REF_GET(self));
+    (void)a; CHECK(korb_str_must_asciicompat(c, slots, KORB_REF_GET(self)));
+    const KorbString *s = VAL2STR(KORB_REF_GET(self));
     return korb_str_radix_v(c, slots, korb_str_ptr(s), s->len, 16, false);
 }
 static RESULT korb_m_str_oct(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)a; const KorbString *s = VAL2STR(KORB_REF_GET(self));
+    (void)a; CHECK(korb_str_must_asciicompat(c, slots, KORB_REF_GET(self)));
+    const KorbString *s = VAL2STR(KORB_REF_GET(self));
     return korb_str_radix_v(c, slots, korb_str_ptr(s), s->len, 8, true);
 }
 
@@ -3775,7 +3802,13 @@ static RESULT korb_m_str_split(CTX *c, korb_value *slots, korb_ref self, korb_sl
         }
         const KorbString *sp = VAL2STR(sepv);
         if (sp->len == 1 && korb_str_ptr(sp)[0] == ' ') ws = true;   /* " " behaves as whitespace */
+        bool sbe = true;
+        const uint32_t su = korb_enc_fixed_unit(c->vm, KORB_STR_ENC(sepv), &sbe);
+        if (su != 0 && sp->len == su && korb_split_unit(korb_str_ptr(sp), 0, su, sbe) == ' ') ws = true;   /* " " in UTF-16/32 */
     }
+    bool wbe = true;
+    const uint32_t wu0 = ws ? korb_enc_fixed_unit(c->vm, KORB_STR_ENC(KORB_REF_GET(self)), &wbe) : 0;
+    const uint32_t wu = wu0 ? wu0 : 1;                    /* awk mode steps code units of a UTF-16/32 receiver */
     korb_ref sepref = {0};
     if (!ws)                                              /* root sep in a slot ($; has no arg slot to live in) */
         sepref = SLOTS_PUSH(slots, sepv);
@@ -3806,7 +3839,7 @@ static RESULT korb_m_str_split(CTX *c, korb_value *slots, korb_ref self, korb_sl
         bool last_field = (limit > 0 && VAL2ARY(KORB_REF_GET(dst))->len == (uint32_t)limit - 1);
         if (ws) {
             uint32_t ws_start = pos;
-            while (pos < slen && korb_is_ws((unsigned char)korb_str_ptr(s)[pos])) pos++;
+            while (pos < slen && korb_split_ws_at(korb_str_ptr(s), pos, slen, wu, wbe)) pos += wu;
             if (last_field) {   /* positive limit: remainder (incl. any trailing ws) is the last field, even if empty */
                 CHECK(korb_ary_push_val(c, slots + 1, dst, UNWRAP(korb_str_slice_new(c, slots + 1, self, pos, slen - pos)))); break;
             }
@@ -3816,7 +3849,8 @@ static RESULT korb_m_str_split(CTX *c, korb_value *slots, korb_ref self, korb_sl
                 break;
             }
             uint32_t start = pos;
-            while (pos < slen && !korb_is_ws((unsigned char)korb_str_ptr(s)[pos])) pos++;
+            while (pos < slen && !korb_split_ws_at(korb_str_ptr(s), pos, slen, wu, wbe)) pos += wu;
+            if (pos > slen) pos = slen;                    /* a truncated last unit */
             CHECK(korb_ary_push_val(c, slots + 1, dst, UNWRAP(korb_str_slice_new(c, slots + 1, self, start, pos - start))));
         } else {
             const KorbString *sep = VAL2STR(KORB_REF_GET(sepref));

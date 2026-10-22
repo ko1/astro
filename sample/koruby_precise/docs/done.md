@@ -5,6 +5,15 @@
 
 ## 2026-10-22 に入れたもの
 
+### UTF-16/32 の文字列の hex / oct / strftime / casecmp / split / chop（test/ruby/enc の test_utf16）
+
+- hex / oct は ASCII 互換でないエンコーディングで CompatibilityError（rb_must_asciicompat）、strftime の書式も同じく ArgumentError。
+- casecmp は UTF-16/32 でコード単位ごとに比べ、両方が ASCII なら畳み、それ以外はバイトで比べる（CRuby の str_casecmp。
+  `"\0A"`（UTF-16BE）と `"\0a"` が 0、`<=>` と同じ順序）。
+- split(" ") / split は UTF-16/32 の受け手でもコード単位の空白で区切る awk モード（" " を UTF-16 で書いた区切りも）。
+- chop はサロゲートペアを 1 文字として落とす。
+- test_utf16 7→1（残りは gsub の結果のエンコーディング、todo）。hand: utf16_string_ops_1023。
+
 ### CP949 などの多バイト判定、Symbol の大文字小文字のオプション、titlecase（test/ruby/enc の test_cp949・test_case_options・test_case_mapping）
 
 - 1 バイトのエンコーディングかどうかを名前の接頭辞の一覧で決めていて、CP949・CP936・CP950・CP951・PCK・MacJapan が漏れて
