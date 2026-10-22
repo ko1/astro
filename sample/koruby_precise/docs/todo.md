@@ -266,8 +266,9 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   エラーは (e, best) を名指す（"String with 1"）。koruby は rb_ary_max と同じ (best, e)（"Integer with String"）。
   パーサでその形を別の経路にし、Array#max の再定義と backtrace のフレーム名を合わせる必要がある（hand/comparison_failed_reason の 15・16 行目）。
 - CRuby の test/ruby/enc/（22 ファイル、tools/cruby_tests.sh ruby は test/ruby 直下だけで数えていなかった）: CRuby は全部通り、
-  koruby は case_mapping 3・case_options 2・cp949 3・emoji 19・gb18030 1・iso_8859 12・koi8 2・shift_jis 2E・utf16 7・
-  windows_1251 1・windows_1252 2（10/23）。
+  koruby は case_mapping 3・case_options 2・cp949 3・emoji 19・gb18030 1・iso_8859 10・shift_jis 2E・utf16 7・
+  windows_1252 1（10/23、1 バイト系の照合を直した後。iso_8859 / windows_1252 の残りは全部 ß と "ss" の複数文字の畳み込み）。
+  shift_jis の 2E は Shift_JIS のソースのリテラルを Windows-31J として固定していて、Shift_JIS の文字列と照合すると CompatibilityError。
 - test/ruby の残り（10/19 に見て見送ったもの）:
   - Hash の String キーを fstring にしない（test_hash の fstring キー 3 件）。プールが強い根なので、キーを全部入れると消えなくなる
     （CRuby の fstring 表は弱参照）。`String#-@` の受け手を入れない件は 10/22 に直した（done.md）。
@@ -542,6 +543,8 @@ for は obj.each にブロックを渡して回す（korb_for_each）。範囲�
 - 同系統の疑い: t/hand/builtin_subclass_hash_eql_caseeq.rb（独自 #hash / #eql? の Array サブクラスをキーにする）が
   gate gsmall14（2026-10-04、wt-flat ea2307d7、全体 make test・並列）で出力 7 行目だけ 1 回食い違った。
   同じ木で全体 make test 2 回・単独並列 200 回とも再現しない。
+  g1023d（10/22、master 06ae74cf + 1 バイト系 regexp）では make test で出力 7 行目・STRESS で 9 行目と同じ gate の中で 2 回出た
+  （どちらも全体を並列で流す中）。直後に hand/ 全体 3 回・単独 200 回超・STRESS=64 単独 40 回では再現しない。
 
 ## 未: gem drop-in (w13) で見つかった残り (2026-09-28)
 

@@ -5,6 +5,16 @@
 
 ## 2026-10-22 に入れたもの
 
+### 1 バイトのエンコーディング（ISO-8859-* / KOI8-* / Windows-125x）の正規表現（test/ruby/enc の test_koi8・test_windows_1251）
+
+- 1 バイトで ASCII 互換のエンコーディングの Regexp は、パターンも対象も生のバイトのまま astrogre に渡していて、/i が
+  そのエンコーディングの文字（ISO-8859-1 の \xE0 と \xC0、KOI8-R の \xC1 と \xE1）を畳まず、\xHH も UTF-8 のバイトとして読んでいた。
+  マルチバイトと同じく、transcode の表（korb_tc_find の KTC_SB）で Unicode に直して照合する（korb_re_sb_table / korb_re_sb_cp。
+  表に無いバイトは私用面の 0xF0000+b に写す）。オフセットはバイトに戻す。
+- enc/ は test_koi8・test_windows_1251 が 0、test_iso_8859 が 12→10、test_windows_1252 が 2→1。残りは ß と "ss" の
+  複数文字の畳み込み（UTF-8 の `/ß/i =~ "ss"` も合わない。todo）。
+- hand: regexp_single_byte_enc_1023。
+
 ### EUC-JP / Windows-31J の正規表現リテラル、ISeq.compile のマジックコメント（test_syntax の test_syntax_test）
 
 - EUC-JP / Windows-31J のソースの正規表現リテラル（と、そのエンコーディングの Regexp.new）は、照合のときに UTF-8 へ直していたのに、

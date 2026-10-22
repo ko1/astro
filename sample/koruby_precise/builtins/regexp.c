@@ -394,12 +394,38 @@ static bool korb_re_wide_decode(const unsigned char *const restrict p, const uin
 /* An ASCII-compatible multi-byte subject (Shift_JIS, EUC-JP, ...): each character
  * becomes its codepoint, or a private-use one when it has none, so `.` and `\X`
  * step whole characters.  false on a malformed sequence (CRuby raises too). */
+/* An ASCII-compatible single-byte encoding with a code table (ISO-8859-*, KOI8-*, Windows-125x): its high bytes are
+ * matched as their Unicode characters, so case folding and \w see letters (CRuby's per-encoding case tables) */
+static bool korb_re_sb_table(const struct korb_vm *const vm, const uint32_t enc, struct korb_tc *const tc) {
+    return enc >= KORB_ENC_OTHER_MIN && KORB_ENC_SB(vm, enc) && korb_enc_ascii_compat_idx(vm, enc) &&
+           korb_tc_find(korb_enc_name_of(vm, enc), tc) && tc->kind == KTC_SB;
+}
+static uint32_t korb_re_sb_cp(const struct korb_tc *const tc, const unsigned char b) {
+    if (b < 0x80) return b;
+    const uint32_t cp = tc->sb[b - 0x80];
+    return cp ? cp : 0xF0000u + b;                       /* an unmapped byte: a private-use stand-in, one character */
+}
 static bool korb_re_mb_decode(const struct korb_vm *const vm, const uint32_t enc, const unsigned char *const restrict p,
                               const uint32_t n, const bool want_back, korb_re_wide_buf *const restrict out)
 {
     out->u8 = NULL; out->back = NULL; out->len = 0;
     const signed char (*const trans)[256] = korb_enc_trans_of(vm, enc);
-    if (trans == NULL) return false;
+    if (trans == NULL) {
+        struct korb_tc st;
+        if (!korb_re_sb_table(vm, enc, &st)) return false;
+        char *const u8 = malloc((size_t)n * 4 + 1);
+        uint32_t *const back = want_back ? malloc(((size_t)n * 4 + 1) * sizeof(uint32_t)) : NULL;
+        if (u8 == NULL || (want_back && back == NULL)) { free(u8); free(back); return false; }
+        uint32_t w = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            const uint32_t k = korb_re_u8_put(u8 + w, korb_re_sb_cp(&st, p[i]));
+            if (back) for (uint32_t j = 0; j < k; j++) back[w + j] = i;
+            w += k;
+        }
+        if (back) back[w] = n;
+        out->u8 = u8; out->back = back; out->len = w;
+        return true;
+    }
     struct korb_tc tc;
     const bool have_tc = korb_tc_find(korb_enc_name_of(vm, enc), &tc) && tc.kind == KTC_MB;
     const size_t cap = (size_t)n * 4 + 1;
@@ -431,7 +457,31 @@ static bool korb_re_mb_decode(const struct korb_vm *const vm, const uint32_t enc
 static bool korb_re_mb_hex_escapes(const struct korb_vm *const vm, const uint32_t enc, korb_re_wide_buf *const restrict pw)
 {
     const signed char (*const trans)[256] = korb_enc_trans_of(vm, enc);
-    if (trans == NULL || memmem(pw->u8, pw->len, "\\x", 2) == NULL) return true;
+    if (memmem(pw->u8, pw->len, "\\x", 2) == NULL) return true;
+    struct korb_tc st;
+    if (trans == NULL) {                                 /* single-byte: each `\xHH` >= 0x80 is that byte's character */
+        if (!korb_re_sb_table(vm, enc, &st)) return true;
+        const char *const src = pw->u8;
+        const uint32_t n = pw->len;
+        char *const out = malloc((size_t)n + 1);
+        if (out == NULL) return false;
+        uint32_t w = 0, i = 0;
+        while (i < n) {
+            if (src[i] != '\\' || i + 1 >= n) { out[w++] = src[i++]; continue; }
+            if (src[i + 1] != 'x' || i + 3 >= n || !isxdigit((unsigned char)src[i + 2]) || !isxdigit((unsigned char)src[i + 3])) {
+                out[w++] = src[i++]; out[w++] = src[i++]; continue;
+            }
+            const char h[3] = { src[i + 2], src[i + 3], 0 };
+            const unsigned char b = (unsigned char)strtoul(h, NULL, 16);
+            if (b < 0x80) { memcpy(out + w, src + i, 4); w += 4; i += 4; continue; }
+            char u[4];
+            const uint32_t ul = korb_re_u8_put(u, korb_re_sb_cp(&st, b));   /* at most 4 bytes: fits the 4 it replaces */
+            memcpy(out + w, u, ul); w += ul; i += 4;
+        }
+        free(pw->u8);
+        pw->u8 = out; pw->len = w;
+        return true;
+    }
     struct korb_tc tc;
     const bool have_tc = korb_tc_find(korb_enc_name_of(vm, enc), &tc) && tc.kind == KTC_MB;
     const char *const src = pw->u8;
@@ -476,8 +526,10 @@ static uint32_t korb_re_wide_unit(const struct korb_vm *const vm, const korb_val
         const uint32_t u = korb_re_enc_unit(vm, senc, be);
         if (u) return u;
     } else if (!korb_str_bytes_ascii(src)) return 0;
-    return senc >= KORB_ENC_OTHER_MIN && !KORB_ENC_SB(vm, senc) && korb_enc_ascii_compat_idx(vm, senc) &&
-           korb_enc_trans_of(vm, senc) != NULL ? 1 : 0;
+    if (senc >= KORB_ENC_OTHER_MIN && !KORB_ENC_SB(vm, senc) && korb_enc_ascii_compat_idx(vm, senc) &&
+        korb_enc_trans_of(vm, senc) != NULL) return 1;
+    struct korb_tc st;
+    return korb_re_sb_table(vm, senc, &st) ? 1 : 0;
 }
 /* A scanner re-matches the same subject from advancing offsets; decoding it on
  * every call made a UTF-16 CSV parse O(n^2) in the decode.  One entry per VM,
@@ -2429,8 +2481,9 @@ static __attribute__((noinline)) int korb_re_valid_wide(const struct korb_vm *co
     if (unit == 0) {
         /* EUC-JP / Shift_JIS ...: matched as UTF-8 too (korb_re_exec_wide), so validate that form, not the raw bytes
          * (EUC-JP's "\xA3\xE1" read as UTF-8 swallowed the ")" after it) */
-        if (KORB_ENC_SB(vm, enc) || !korb_enc_ascii_compat_idx(vm, enc) || korb_enc_trans_of(vm, enc) == NULL ||
-            korb_str_bytes_ascii(src)) return 2;
+        struct korb_tc st;
+        if (!korb_enc_ascii_compat_idx(vm, enc) || korb_str_bytes_ascii(src) ||
+            (KORB_ENC_SB(vm, enc) ? !korb_re_sb_table(vm, enc, &st) : korb_enc_trans_of(vm, enc) == NULL)) return 2;
         if (!korb_re_mb_decode(vm, enc, (const unsigned char *)korb_str_ptr(ps), ps->len, false, &pw)) return -1;
         if (!korb_re_mb_hex_escapes(vm, enc, &pw)) { free(pw.u8); return -1; }
         const bool ok = vf(pw.u8, pw.len, flags);
