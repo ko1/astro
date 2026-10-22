@@ -5,6 +5,16 @@
 
 ## 2026-10-22 に入れたもの
 
+### EUC-JP / Windows-31J の正規表現リテラル、ISeq.compile のマジックコメント（test_syntax の test_syntax_test）
+
+- EUC-JP / Windows-31J のソースの正規表現リテラル（と、そのエンコーディングの Regexp.new）は、照合のときに UTF-8 へ直していたのに、
+  検証は生のバイト列を UTF-8 として読んでいた（EUC-JP の全角「ａ」\xA3\xE1 の \xE1 が後ろの ")" を飲み込み "unmatched parenthesis"）。
+  検証も同じく復号してから行い（korb_re_valid_wide・korb_re_literal_error、パーサの検証は pin の後へ）、リテラルの #source を
+  そのエンコーディングで作る（UTF-8 のままで #source / #encoding が例外になり、照合も復号されず全角の大文字小文字を無視しなかった）。
+- RubyVM::InstructionSequence.compile は構文検査のために先頭に BEGIN の行を足していて、1 行目のマジックコメント
+  （`# vim: set fileencoding=euc-jp`）が効かなかった。先頭のコメント行の後ろに差し込む。
+- hand: regexp_legacy_enc_literal_1023。test/ruby/enc/ の下（22 ファイル、これまで数えていなかった）は別に残る（todo）。
+
 ### 比較のエラーはクラスを #to_s で名指す、fork のブロックの break（test_comparable / test_beginendblock）
 
 - `1.0 < obj` の ArgumentError で、オペランドのクラスを CRuby と同じくクラスの #to_s で書く（Ruby で定義した #to_s があるときだけ

@@ -2422,10 +2422,21 @@ static RESULT korb_m_re_escape(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static __attribute__((noinline)) int korb_re_valid_wide(const struct korb_vm *const vm, const korb_re_valid_fn_t vf,
                                                         const korb_value src, const uint32_t flags) {
     bool be = false;
-    const uint32_t unit = korb_re_enc_unit(vm, KORB_STR_ENC(src), &be);
-    if (unit == 0) return 2;
+    const uint32_t enc = KORB_STR_ENC(src);
+    const uint32_t unit = korb_re_enc_unit(vm, enc, &be);
     const KorbString *const ps = VAL2STR(src);
     korb_re_wide_buf pw;
+    if (unit == 0) {
+        /* EUC-JP / Shift_JIS ...: matched as UTF-8 too (korb_re_exec_wide), so validate that form, not the raw bytes
+         * (EUC-JP's "\xA3\xE1" read as UTF-8 swallowed the ")" after it) */
+        if (KORB_ENC_SB(vm, enc) || !korb_enc_ascii_compat_idx(vm, enc) || korb_enc_trans_of(vm, enc) == NULL ||
+            korb_str_bytes_ascii(src)) return 2;
+        if (!korb_re_mb_decode(vm, enc, (const unsigned char *)korb_str_ptr(ps), ps->len, false, &pw)) return -1;
+        if (!korb_re_mb_hex_escapes(vm, enc, &pw)) { free(pw.u8); return -1; }
+        const bool ok = vf(pw.u8, pw.len, flags);
+        free(pw.u8);
+        return ok ? 1 : 0;
+    }
     if (!korb_re_wide_decode((const unsigned char *)korb_str_ptr(ps), ps->len, unit, be, false, &pw)) return -1;
     const bool ok = vf(pw.u8, pw.len, flags);
     free(pw.u8);
@@ -2851,7 +2862,21 @@ korb_re_literal_error(CTX *c, const char *pat, uint32_t len, uint32_t flags)
 {
     (void)korb_re_load(c->vm);
     const korb_re_valid_fn_t vf = (korb_re_valid_fn_t)c->vm->re_valid_fn;
-    if (vf == NULL || vf(pat, len, flags)) return NULL;
+    if (vf == NULL) return NULL;
+    if (flags & (64u | 256u)) {                          /* an EUC-JP / Windows-31J literal: matched as UTF-8, checked so */
+        const uint32_t enc = korb_enc_index_known(c->vm, (flags & 64u) ? "EUC-JP" : "Windows-31J");
+        bool hi = false;
+        for (uint32_t i = 0; i < len && !hi; i++) hi = (unsigned char)pat[i] >= 0x80;
+        korb_re_wide_buf pw;
+        if (hi && enc != UINT32_MAX && korb_re_mb_decode(c->vm, enc, (const unsigned char *)pat, len, false, &pw)) {
+            const bool ok = korb_re_mb_hex_escapes(c->vm, enc, &pw) && vf(pw.u8, pw.len, flags);
+            free(pw.u8);
+            if (ok) return NULL;
+            const char *const m = korb_re_error(c->vm);
+            return m ? m : "invalid regular expression";
+        }
+    }
+    if (vf(pat, len, flags)) return NULL;
     const char *const m = korb_re_error(c->vm);
     return m ? m : "invalid regular expression";
 }

@@ -2794,8 +2794,13 @@ class RubyVM   # a Class in CRuby (`RubyVM.new` is undefined)
       compile(File.read(path), path, File.expand_path(path), 1)
     end
     def self.of(_body) = nil
-    def self.__check_syntax(src, file, line)   # a BEGIN that throws runs before anything else
-      catch(:__korb_iseq_syntax_ok) { __fresh_binding.eval("BEGIN{throw :__korb_iseq_syntax_ok}\n#{src}", file, line - 1) }
+    # A BEGIN that throws runs before anything else.  It goes after the leading comment lines, which keep their magic
+    # comments (`# vim: set fileencoding=euc-jp` must stay on the first line); counting from line - 1 keeps the code's lines.
+    def self.__check_syntax(src, file, line)
+      b = src.b
+      head = b[/\A(?:\xEF\xBB\xBF)?(?:[ \t]*(?:#[^\n]*)?\n)*/n].bytesize
+      code = (b.byteslice(0, head) + "BEGIN{throw :__korb_iseq_syntax_ok}\n" + b.byteslice(head..)).force_encoding(src.encoding)
+      catch(:__korb_iseq_syntax_ok) { __fresh_binding.eval(code, file, line - 1) }
     end
     def self.__fresh_binding = binding
     def self.new_iseq__(src, file, path, line)

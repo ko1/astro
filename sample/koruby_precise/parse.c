@@ -5665,26 +5665,6 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         flags |= kp_re_forced_flags(rn->base.flags);
         kp_re_preprocess(tc, (const pm_node_t *)rn, bytes, len, rn->base.flags,   /* a forced UTF-8 still reads in the file's */
                          (rn->base.flags & PM_REGULAR_EXPRESSION_FLAGS_FORCED_BINARY_ENCODING) ? KORB_ENC_BINARY : tc->src_enc);
-        /* CRuby rejects a bad pattern while COMPILING, so a literal the engine
-         * refuses is a SyntaxError, not a first-evaluation RegexpError. */
-        if (tc->syntax_err == NULL) {
-            const char *const why = korb_re_literal_error(tc->c, bytes, len, flags);
-            if (UNLIKELY(why != NULL)) {
-                static char buf[512];
-                const pm_node_t *const at = (const pm_node_t *)rn;
-                snprintf(buf, sizeof buf, "%s:%u: %s: /%.*s/", tc->fname, kp_line(tc, at), why, (int)len, bytes);
-                tc->syntax_err = buf;
-                tc->syntax_error = true;
-            } else {
-                const char *const w = korb_re_literal_warning(tc->c);
-                if (UNLIKELY(w != NULL)) {
-                    char loc[300], msg[512];
-                    snprintf(loc, sizeof loc, "%s:%u", tc->fname, kp_line(tc, (const pm_node_t *)rn));
-                    snprintf(msg, sizeof msg, "%s: /%.*s/", w, (int)len, bytes);
-                    kp_stash_warn_line(tc->c, 'D', loc, msg);
-                }
-            }
-        }
         uint32_t derived = korb_re_literal_derived(bytes, len, flags);
         if (UNLIKELY(tc->src_enc >= KORB_ENC_OTHER_MIN) &&
             !(rn->base.flags & (PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT | PM_REGULAR_EXPRESSION_FLAGS_EUC_JP |
@@ -5706,6 +5686,26 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             korb_re_literal_high(bytes, len) && !korb_re_literal_uesc(bytes, len)) {
             flags |= PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT;   /* a binary file's high bytes pin the literal to binary (CRuby) */
             derived = korb_re_literal_derived(bytes, len, flags);
+        }
+        /* CRuby rejects a bad pattern while COMPILING, so a literal the engine
+         * refuses is a SyntaxError, not a first-evaluation RegexpError. */
+        if (tc->syntax_err == NULL) {
+            const char *const why = korb_re_literal_error(tc->c, bytes, len, flags);
+            if (UNLIKELY(why != NULL)) {
+                static char buf[512];
+                const pm_node_t *const at = (const pm_node_t *)rn;
+                snprintf(buf, sizeof buf, "%s:%u: %s: /%.*s/", tc->fname, kp_line(tc, at), why, (int)len, bytes);
+                tc->syntax_err = buf;
+                tc->syntax_error = true;
+            } else {
+                const char *const w = korb_re_literal_warning(tc->c);
+                if (UNLIKELY(w != NULL)) {
+                    char loc[300], msg[512];
+                    snprintf(loc, sizeof loc, "%s:%u", tc->fname, kp_line(tc, (const pm_node_t *)rn));
+                    snprintf(msg, sizeof msg, "%s: /%.*s/", w, (int)len, bytes);
+                    kp_stash_warn_line(tc->c, 'D', loc, msg);
+                }
+            }
         }
         return ALLOC_node_regexp(bytes, len, flags | derived);
       }

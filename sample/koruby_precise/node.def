@@ -193,6 +193,8 @@ node_regexp(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint32_t len,
 {
     if (LIKELY(rc->idx_plus1 != 0)) return RESULT_OK(c->vm->once_vals[rc->idx_plus1 - 1]);
     korb_value src = UNWRAP(korb_str_new(c, slots, bytes, len));
+    if (UNLIKELY(flags & (64u | 256u)))                      /* an EUC-JP / Windows-31J literal: its source is in that encoding */
+        KORB_STR_ENC_SET(src, korb_enc_index_pub(c->vm, (flags & 64u) ? "EUC-JP" : "Windows-31J"));
     slots[0] = src;
     const korb_value re = UNWRAP(korb_regexp_new(c, slots + 1, slots[0], flags));
     korb_once_set(c->vm, n, re);                             /* once_vals is a GC root */
