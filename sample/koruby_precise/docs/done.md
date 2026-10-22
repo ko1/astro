@@ -5,6 +5,23 @@
 
 ## 2026-10-22 に入れたもの
 
+### Array#== が respond_to_missing? の to_ary を見ていなかった（bindata gem）
+
+- 相手が Array でないとき rb_respond_to(:to_ary) で `other == self` に委ねるが、koruby は本物のメソッドと #respond_to? の
+  上書きしか見ず、#respond_to_missing? で応じる委譲の proxy（bindata の Uint8Array、minitest の must_equal）が false だった。
+  korb_ary_respond_to_pub が #respond_to_missing? の上書きも見る（Array#<=> など同じ関数の 3 か所）。
+  hand: ary_eq_respond_to_missing_1022。
+
+### splat の呼び出し箇所で引数の数が変わると引数がずれた（radius gem）
+
+- `recv.m(*args)` の箇所が 1 引数で `def m(a, b = {}, &blk)` を呼んでキャッシュを埋めると、次に 2 引数で呼んだとき `m("b")`
+  になっていた（`["a", "b"]` が `["b", {}]`）。省略可能な引数のあるメソッドの入口は引数の数ごと（m->opt_entries）、固定の
+  メソッドは全引数（simple entry）で、キャッシュはそのどれかを持つ。splat の箇所は呼ぶたびに数が変わるのに、当たりの判定は
+  入口をそのまま使っていた。node_send_splat / _blk / _blkproc は入口が今回の数に合うか（korb_ic_entry_fits）を見て、
+  合わなければ使い捨てのキャッシュで呼ぶ（箇所のキャッシュは書き換えないので共有キャッシュも壊さない）。
+- ブロックを使うメソッドだけで起きた（使わないものは別の経路）。暗黙の self の splat・send / __send__ / public_send・super・
+  bind_call・Method#call は別のキャッシュで問題なし。interp・AOT とも確認。hand: splat_site_argc_change_1022。
+
 ### yield とキーワード・autosplat（CRuby の test_proc の autosplat 2 件、Bug #19759）
 
 - `yield a, k: v` / `yield a, **h` は、キーワードを引数配列の末尾に印付きの Hash で積み（空でも）、遅い束縛

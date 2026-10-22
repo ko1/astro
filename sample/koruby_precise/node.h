@@ -1674,6 +1674,16 @@ korb_ic_fill(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t serial, korb
     korb_ic_fill_raw(vm, ic, serial, klass, m, def_class, kind, argc);
 }
 
+/* A splat site's argc varies call to call: an entry the cache took for another argc (the simple entry needs all the
+ * params, an opt entry its own count) would read the arguments shifted.  Such a call goes through a throwaway cache. */
+static inline bool korb_ic_entry_fits(const struct korb_inlcache *const ic, const uint32_t argc) {
+    if (ic->dispatch == NULL || ic->m == NULL) return true;
+    const struct korb_method *const m = ic->m;
+    if (ic->body == m->simple_entry) return argc == (uint32_t)m->params_cnt;
+    if (m->opt_entries != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt) return ic->body == m->opt_entries[argc - m->req_cnt];
+    return false;
+}
+
 /* Mirror of korb_ic_fill for the top-level call cache. */
 static inline void
 korb_cc_fill(struct korb_callcache *cc, uint64_t serial, struct korb_method *m, uint32_t argc)

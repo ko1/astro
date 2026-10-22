@@ -3532,7 +3532,9 @@ node_send_splat(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t f
     slots[0] = 0; slots[1] = flink; slots[2] = 0; slots[3] = rv;
     for (uint32_t i = 0; i < N; i++) slots[4 + i] = korb_ary_ptr(VAL2ARY(arr))[i];
     if (N != 0 && korb_splat_kwmark(&slots[4 + N - 1])) N--;   /* a splatted ruby2_keywords Hash is keywords again */
-    return korb_send_cached(c, slots + 4 + N, mid, flink, N, ic, self_off == INT32_MIN ? KORB_UNDEF : slots[self_off], NULL);
+    struct korb_inlcache scratch;
+    struct korb_inlcache *const use = LIKELY(korb_ic_entry_fits(ic, N)) ? ic : (memset(&scratch, 0, sizeof scratch), &scratch);
+    return korb_send_cached(c, slots + 4 + N, mid, flink, N, use, self_off == INT32_MIN ? KORB_UNDEF : slots[self_off], NULL);
 }
 
 // `recv[*idx] = v` — like node_send_splat, but an element assignment evaluates
@@ -3572,8 +3574,10 @@ node_send_splat_blk(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64
     slots[0] = 0; slots[1] = flink; slots[2] = 0; slots[3] = rv;   /* the callee's header, as node_send_splat */
     for (uint32_t i = 0; i < N; i++) slots[4 + i] = korb_ary_ptr(VAL2ARY(arr))[i];
     if (N != 0 && korb_splat_kwmark(&slots[4 + N - 1])) N--;   /* a splatted ruby2_keywords Hash is keywords again */
+    struct korb_inlcache scratch;   /* see node_send_splat */
+    struct korb_inlcache *const use = LIKELY(korb_ic_entry_fits(ic, N)) ? ic : (memset(&scratch, 0, sizeof scratch), &scratch);
     return korb_send_blk_ic(c, slots + 4 + N, mid, line, N, block,
-                            (korb_value *)((uintptr_t)&slots[def_env_off] | 1u), &slots[self_off], flink, slots[self_off], ic);
+                            (korb_value *)((uintptr_t)&slots[def_env_off] | 1u), &slots[self_off], flink, slots[self_off], use);
 }
 
 // `recv.m(*arr, &proc)` — receiver call with splat AND a forwarded runtime Proc.
@@ -3603,7 +3607,9 @@ node_send_splat_blkproc(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, ui
     }
     NODE *iseq = VAL2PROC(pv)->iseq;
     if (iseq == NULL) iseq = KORB_BLK_CPROC;             /* Symbol/Method#to_proc: forward as a C-proc block */
-    return korb_send_blk_ic(c, slots + 4 + N, mid, line, N, iseq, KORB_BLK_FWD, &slots[proc_off], flink, slots[self_off], ic);
+    struct korb_inlcache scratch;   /* see node_send_splat */
+    struct korb_inlcache *const use = LIKELY(korb_ic_entry_fits(ic, N)) ? ic : (memset(&scratch, 0, sizeof scratch), &scratch);
+    return korb_send_blk_ic(c, slots + 4 + N, mid, line, N, iseq, KORB_BLK_FWD, &slots[proc_off], flink, slots[self_off], use);
 }
 
 // `recv[idx]` — type-fast-path for Array + fixnum index (the hot case); any
