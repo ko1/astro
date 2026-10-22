@@ -14738,10 +14738,11 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
     const struct korb_kw_info *const kw = korb_entry_kw_info(block);
     const uint32_t orig_argc = argc;
     /* `**nil` forbids keyword syntax outright; a plain positional Hash is fine. */
-    if (UNLIKELY(kw != NULL && kw->kwrest_slot == -3 && argc >= 1 && korb_kwargs_hash_p(argv[argc - 1])))
+    if (UNLIKELY(kw != NULL && kw->kwrest_slot == -3 && argc >= 1 && korb_kwargs_hash_p(argv[argc - 1]) &&
+                 VAL2HASH(argv[argc - 1])->len != 0))   /* an empty one is no keyword (CRuby) */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no keywords accepted");
     const bool has_kw_hash = (kw && kw->kwrest_slot != -3 && argc >= 1 && korb_kwargs_hash_p(argv[argc - 1]));
-    bool kw_dropped = false;   /* an empty `**h` went away: no auto-splat of what is left (CRuby's kw_splat) */
+    bool kw_dropped = false;   /* an empty `**h` went away (a block without keywords: what is left still auto-splats) */
     if (has_kw_hash) argc--;   /* positional binding below sees only positionals */
     else if (argc >= 1 && UNLIKELY(korb_kwargs_hash_p(argv[argc - 1]))) {
         /* Proc#ruby2_keywords (and a ruby2_keywords'd define_method body) — same
@@ -14756,7 +14757,12 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
      * block/proc) and never auto-splats a single Array.  The proc is reachable via
      * captured_self on the FWD path (the only path that can carry a lambda). */
     const bool is_lambda = is_lam || (fwd && VAL2PROC(*captured_self)->is_lambda);   /* explicit (proc.call) or forwarded &lam */
-    const bool no_splat = is_lambda || kw_dropped;
+    /* Given keywords (even an empty `**h`), a block that is not simple — optionals, rest, post, keywords, a block
+     * param — does not auto-splat; one with only required params still does (CRuby's rb_simple_iseq_p path). */
+    const bool simple_blk = korb_entry_opt_defaults(block) == NULL && korb_entry_rest_slot(block) == -1 &&
+                            korb_entry_post_cnt(block) == 0 && kw == NULL && korb_entry_blk_param_slot(block) < 0 &&
+                            korb_entry_destructure_spec(block) == NULL && korb_entry_destructure_n(block) == 0;
+    const bool no_splat = is_lambda || has_kw_hash || (kw_dropped && !simple_blk);
     /* is_lam == 2: a define_method'd body.  Method semantics for auto-splat
      * (`|a,|` keeps the Array) but the caller already ran the method-shaped
      * arity check, which also covers the keyword cases this one skips. */
@@ -15083,6 +15089,19 @@ korb_yield(CTX *c, korb_value *slots, uint32_t argc, uint32_t line,
     return korb_block_yield(c, slots, entry, (korb_value *)(uintptr_t)def_env_cell, slots - argc, argc, captured_self);
 }
 
+RESULT
+korb_yield_kw(CTX *c, korb_value *slots, uint32_t argc, uint32_t line,
+              korb_value block_cell, korb_value def_env_cell, korb_value *captured_self)
+{
+    if (UNLIKELY(((uintptr_t)block_cell & 1u) == 0)) {
+        c->carry_base = NULL;
+        return korb_raise(c, slots, KORB_E_LOCALJUMP, line, "no block given (yield)");
+    }
+    NODE *const entry = (NODE *)(uintptr_t)((uintptr_t)block_cell & ~(uintptr_t)1u);
+    return korb_block_yield_full(c, slots, entry, (korb_value *)(uintptr_t)def_env_cell, slots - argc, argc, captured_self,
+                                 NULL, NULL, NULL, 0);
+}
+
 /* `yield` from INSIDE a block: the block frame carries no method block trio, so
  * walk `depth` env links (like node_eget) to the enclosing method frame and read
  * its trio (block_entry/def_env/captured_self at node[trio_base..trio_base+2]),
@@ -15092,6 +15111,23 @@ korb_yield(CTX *c, korb_value *slots, uint32_t argc, uint32_t line,
  * whoever ran next, so the answer is the Proc the escape reified into the env —
  * reading them then was the use-after-free.  `ep` is this block frame's EP cell;
  * args staged at slots[-argc..] as for korb_yield. */
+RESULT
+korb_yield_outer_kw(CTX *c, korb_value *slots, uint32_t argc, uint32_t line,
+                    const korb_value *ep, uint32_t depth, int32_t trio_base)
+{
+    korb_value blk;
+    korb_value *const trio = korb_outer_trio(c, ep, depth, trio_base, &blk);
+    if (LIKELY(trio != NULL))
+        return korb_yield_kw(c, slots, argc, line, trio[0], trio[1], &trio[2]);
+    if (KORB_PROC_P(blk)) {
+        slots[0] = blk;
+        NODE *const iseq = VAL2PROC(blk)->iseq;
+        return korb_block_yield_full(c, slots + 1, iseq ? iseq : KORB_BLK_CPROC, KORB_BLK_FWD, slots - argc, argc, &slots[0],
+                                     NULL, NULL, NULL, 0);
+    }
+    c->carry_base = NULL;
+    return korb_raise(c, slots, KORB_E_LOCALJUMP, line, "no block given (yield)");
+}
 RESULT
 korb_yield_outer(CTX *c, korb_value *slots, uint32_t argc, uint32_t line,
                  const korb_value *ep, uint32_t depth, int32_t trio_base)

@@ -182,11 +182,8 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   （CRuby は構文上の `self.` / 暗黙の受け手だけ許す。test_module の test_private_top_methods）。直すには node_send 系に
   「受け手が self リテラル」の印が要る（高速経路は visibility != 0 で外れるので、読むのは冷えた側だけにできる）。
   同じ所で `recv.include`（引数なし）は可視性より先に引数の数を見て ArgumentError、`public_send(:public)` が通る。
-- ブロックへの yield とキーワード（CRuby の test_proc bug_19759）: korb_block_yield の高速経路（yield_simple）は末尾の
-  kwargs Hash を見ないので、`yield([1, 2], **{})` の `|a, b|` に空 Hash が位置引数で入る（CRuby は落として autosplat）、
-  キーワードを受けるブロックにキーワードが渡ったとき autosplat してしまう（CRuby はしない: `yield [1, 2], k: 1` の
-  `|a, b, k:|` は [[1, 2], nil, 1]）、ruby2_keywords の Hash を splat した yield も同じ。全 yield に検査を足さずに直すには、
-  キーワードを渡す yield の場所（パース時に分かる）だけ korb_block_yield_full へ回す。
+- （10/22 に対処、done.md）ブロックへの yield とキーワード。残り: `pr.call([1, 2], **{})` を `|a, b, **kw|` の Proc で受けると
+  autosplat する（CRuby はしない）: Proc#call の呼び出し側で空の `**{}` を先に落としている。
 - `trap(:ABRT) { }` のブロックが呼ばれない（無視になる）: SIGABRT が korb_sig_deliverable に無い。CRuby は handler を呼ぶ。
   足すなら abort() との兼ね合い（glibc は SIGABRT を外して raise し直す）と、DEFAULT で bug report の handler に戻すこと。
 - crash report の Control frame / Ruby level backtrace は空（handler から CTX を引く手段が無い: 大域の current ctx は禁止）。

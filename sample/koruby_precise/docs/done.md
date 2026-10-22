@@ -5,6 +5,17 @@
 
 ## 2026-10-22 に入れたもの
 
+### yield とキーワード・autosplat（CRuby の test_proc の autosplat 2 件、Bug #19759）
+
+- `yield a, k: v` / `yield a, **h` は、キーワードを引数配列の末尾に印付きの Hash で積み（空でも）、遅い束縛
+  （korb_block_yield_full）へ回す（korb_yield_kw）。全 yield の高速経路には触れない（キーワードを渡す yield の場所だけ）。
+  splat した ruby2_keywords の Hash も同じ（空でも捨てない）。
+- 束縛の規則を CRuby に: キーワードを受けるブロックにキーワードが渡ったら autosplat しない。受けないブロックでは空の `**h` は
+  落とし、必須の引数だけの単純なブロックならそのまま autosplat、省略可能・rest・post・ブロック引数のあるブロックはしない
+  （rb_simple_iseq_p の経路）。`**nil` のブロックに空のキーワードは「no keywords accepted」にしない。
+- 残り: `pr.call([1, 2], **{})` の `|a, b, **kw|`（呼び出し側で空の `**{}` を先に落とすので CRuby と違い autosplat する）。
+- hand: yield_kw_autosplat_1022。
+
 ### Ractor.make_shareable と C の Proc（CRuby の test_ractor 8 → 6）
 
 - Symbol#to_proc の Proc は binding を取ろうとして ArgumentError だった。source_location の無い（C の）Proc は、Symbol#to_proc なら

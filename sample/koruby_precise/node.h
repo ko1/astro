@@ -685,6 +685,11 @@ RESULT korb_yield(CTX *c, korb_value *slots, uint32_t argc, uint32_t line,
                   korb_value block_entry, korb_value def_env, korb_value *captured_self);
 RESULT korb_yield_outer(CTX *c, korb_value *slots, uint32_t argc, uint32_t line,
                         const korb_value *ep, uint32_t depth, int32_t trio_base);
+/* the same with keywords in the last arg (a marked Hash): bound the slow way (auto-splat and an empty `**` depend on it) */
+RESULT korb_yield_kw(CTX *c, korb_value *slots, uint32_t argc, uint32_t line,
+                     korb_value block_entry, korb_value def_env, korb_value *captured_self);
+RESULT korb_yield_outer_kw(CTX *c, korb_value *slots, uint32_t argc, uint32_t line,
+                           const korb_value *ep, uint32_t depth, int32_t trio_base);
 korb_value *korb_outer_frame_base(korb_value prev_handle, uint32_t depth);
 korb_value *korb_outer_frame_base_at(korb_value *ep_cell, korb_value prev_handle, uint32_t depth);
 korb_value *korb_return_lambda_stop(korb_value *frame_base, korb_value prev_handle, uint32_t depth);
@@ -805,6 +810,11 @@ static inline bool korb_splat_kwmark(korb_value *const last) {   /* true: an emp
     if (VAL2HASH(*last)->len == 0) return true;
     ((AroObjectHeader *)(uintptr_t)*last)->flags |= KORB_FL_KWARGS;
     return false;
+}
+/* the last spread arg of a yield splat: keywords? (a splatted ruby2_keywords Hash becomes keywords again) */
+static inline bool korb_yield_kw_last(korb_value *const last) {
+    if (korb_r2k_hash_p(*last)) { ((AroObjectHeader *)(uintptr_t)*last)->flags |= KORB_FL_KWARGS; return true; }
+    return korb_kwargs_hash_p(*last);
 }
 
 enum korb_etype {

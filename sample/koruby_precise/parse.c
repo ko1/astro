@@ -7016,9 +7016,19 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         bool y_splat = false;
         for (size_t i = 0; i < yargc; i++)
             if (PM_NODE_TYPE_P(yn->arguments->arguments.nodes[i], PM_SPLAT_NODE)) { y_splat = true; break; }
-        if (y_splat) {
+        /* `yield a, k: v` / `yield a, **h`: the keywords ride as a marked Hash at the end of the args Array, kept even
+         * when empty (a block taking keywords then does not auto-splat, CRuby), and the yield binds the slow way */
+        const bool y_kw = yargc >= 1 && PM_NODE_TYPE_P(yn->arguments->arguments.nodes[yargc - 1], PM_KEYWORD_HASH_NODE);
+        if (y_splat || y_kw) {
             NODE *arr;
-            WITH_CHAIN(tc, 1, (arr = build_array(tc, yn->arguments->arguments.nodes, yargc, (uint32_t)yargc)));
+            if (y_kw) {
+                NODE *acc, *kwh;
+                WITH_CHAIN(tc, 1, (WITH_CHAIN(tc, kind_node_ary_push.slot_count,
+                                              (acc = build_array(tc, yn->arguments->arguments.nodes, yargc - 1, (uint32_t)yargc),
+                                               kwh = transduce(tc, yn->arguments->arguments.nodes[yargc - 1]))),
+                                   arr = ALLOC_node_ary_push(acc, kwh)));
+            } else
+                WITH_CHAIN(tc, 1, (arr = build_array(tc, yn->arguments->arguments.nodes, yargc, (uint32_t)yargc)));
             if (depth == 0)
                 return KP_LINK(tc, node_yield_splat, kp_flink_at(tc, line, 1), -3 - (tc->chain + 1), -2 - (tc->chain + 1), -1 - (tc->chain + 1), arr);
             NODE *yo = ALLOC_node_yield_outer_splat(line, -2 - (tc->chain + 1), depth, -3, arr);
