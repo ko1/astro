@@ -2318,6 +2318,7 @@ static RESULT korb_m_cmpbl_gt(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static RESULT korb_m_cmpbl_ge(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_m_cmpbl_rel(c, slots, self, a, 3); }
 static RESULT korb_m_cmpbl_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value s = KORB_REF_GET(self);   /* guard the == → <=> → Object#<=> → == cycle for a Comparable with no own <=> */
+    if (s == KORB_SLICE_GET(a, 0)) return RESULT_OK(KORB_TRUE);   /* the same object: no #<=> (CRuby's cmp_equal) */
     if (AROH_IS_GC_OBJECT(s)) {
         AroObjectHeader *const h = (AroObjectHeader *)(uintptr_t)s;
         if (h->flags & KORB_FL_CMP_VISITING) return RESULT_OK(KORB_FALSE);   /* re-entrant → not comparable → false */

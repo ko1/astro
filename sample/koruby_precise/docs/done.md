@@ -5,6 +5,11 @@
 
 ## 2026-10-22 に入れたもの
 
+### Comparable#== は同じオブジェクトなら #<=> を呼ばずに真（gem: rake 3 ファイル、power_assert を読み込んだ test-unit）
+
+- korb_m_cmpbl_eq に CRuby の cmp_equal と同じ同一性の判定が無く、外側の速い経路が答えていた。どこかで refinement が
+  定義されると（power_assert の `refine Comparable`、using はしない）その経路が外れ、`late == late` が #<=> の 1 で偽になった。
+  power_assert が読み込めるようになって（:c_return）test-unit の assert_equal に出た。hand: comparable_eq_identity_1023。
 ### TracePoint の :c_call / :c_return（gem: tracer 6 ファイル・power_assert parser / safe_op / dyna_symbol・test-unit の backtracefilter、rubyspec TracePoint#inspect）
 
 - 速い経路には何も足さない: C のトレースが有効な間、C メソッドと attr_reader / attr_writer は IC に serial 0 で入り（korb_ic_fill_raw）
