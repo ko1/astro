@@ -381,7 +381,10 @@ korb_trace_cfunc(CTX *c, korb_value *const sc, const uint32_t ev, const struct k
         if (hm != NULL && hm->core) {
             korb_value ow = hm->owner;
             if (KORB_CLASS_P(ow) && VAL2CLASS(ow)->is_singleton) ow = korb_singleton_attached_vm(vm, ow);
-            if (hm->c_like || hm->hidden || ow == korb_const_get(vm, korb_intern_lit(vm, "TracePoint", 10))) return RESULT_OK(KORB_NIL);
+            if (hm->c_like || hm->hidden || ow == korb_const_get(vm, korb_intern_lit(vm, "TracePoint", 10)) ||
+                hm->mid == korb_intern_lit(vm, "set_trace_func", 14) || hm->mid == korb_intern_lit(vm, "add_trace_func", 14) ||
+                hm->mid == korb_intern_lit(vm, "__add_trace_func", 16))   /* the trace-func plumbing (C in CRuby) */
+                return RESULT_OK(KORB_NIL);
         }
     }
     uint32_t fs = 0, ln = 0;

@@ -6968,6 +6968,13 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
     m->kind = KORB_METHOD_DM;
     m->dm_proc = slots[1];
     m->owner = slots[0];
+    {   /* the body is a lambda: its `return`s stop there, however the method is reached (a call, super) */
+        NODE *const de = KORB_PROC_P(slots[1]) ? (NODE *)VAL2PROC(slots[1])->iseq : NULL;
+        if (de != NULL && de != KORB_BLK_CPROC && de->head.kind == &kind_node_entry && !de->head.flags.lambda_lit) {
+            de->head.flags.lambda_lit = 1;
+            c->vm->lambda_lit_any = true;
+        }
+    }
     m->visibility = (scope_vis == 3) ? 1 : scope_vis;   /* honor the calling scope's private/protected */
     if (m->visibility == 0 && !VAL2CLASS(slots[0])->is_singleton &&
         UNLIKELY(korb_auto_private_name_p(c->vm, mid))) m->visibility = 1;
@@ -14189,6 +14196,18 @@ RESULT korb_raise_break_lje_pub(CTX *c, korb_value *slots, korb_value value, uin
     const RESULT r = korb_raise_break_lje(c, slots, value);
     if (r.state == KORB_RAISE && KORB_EXC_P(r.value)) VAL2EXC(r.value)->line = line;
     return r;
+}
+/* LocalJumpError "unexpected return" with #reason :return and #exit_value (a `return` with nowhere to go) */
+RESULT korb_raise_return_lje_pub(CTX *c, korb_value *slots, const korb_value value, const uint32_t line) {
+    slots[0] = value;
+    RESULT lj = korb_raise(c, slots + 1, KORB_E_LOCALJUMP, line, "unexpected return");
+    if (lj.state == KORB_RAISE && KORB_EXC_P(lj.value)) {
+        slots[1] = lj.value;
+        CHECK(korb_ivar_set(c, slots + 2, KORB_REF_AT(&slots[1]), ID2SYM(korb_intern_lit(c->vm, "@reason", 7)), ID2SYM(korb_intern_lit(c->vm, "return", 6))));
+        CHECK(korb_ivar_set(c, slots + 2, KORB_REF_AT(&slots[1]), ID2SYM(korb_intern_lit(c->vm, "@exit_value", 11)), slots[0]));
+        lj.value = slots[1];
+    }
+    return lj;
 }
 /* A `&pr` of a `proc { }` came back breaking: the call it would end is gone. */
 static bool korb_frame_on_chain(const CTX *c, const korb_value *const from, const korb_value *const target);   /* fwd */

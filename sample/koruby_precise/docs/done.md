@@ -5,6 +5,14 @@
 
 ## 2026-10-22 に入れたもの
 
+### define_method の本体の中のブロックの return、set_trace_func（test_settracefunc 52 → 46）
+
+- class 本体に書いた define_method のブロックの中のブロックで `return` すると、parser は外側にメソッドが無いので
+  いちばん近いメソッドへの return（node_return）にしていた: yield したメソッドがそれを受け取って本体が続き、b.call なら
+  LocalJumpError。外側が class 本体のときは node_return_outer に KORB_RET_NO_HOME を立て、実行時に lambda / define_method の
+  本体で止める（無ければ LocalJumpError、#reason :return と #exit_value 付き）。hand: define_method_block_return_1023。
+- Kernel#set_trace_func・Thread#set_trace_func / #add_trace_func を TracePoint の上に（NotImplementedError だった）。CRuby の
+  RUBY_EVENT_ALL、"c-call" の名前、自分の c-return を最初に・置き換える呼び出しの c-call を最後に。hand: set_trace_func_1023。
 ### Comparable#== は同じオブジェクトなら #<=> を呼ばずに真（gem: rake 3 ファイル、power_assert を読み込んだ test-unit）
 
 - korb_m_cmpbl_eq に CRuby の cmp_equal と同じ同一性の判定が無く、外側の速い経路が答えていた。どこかで refinement が

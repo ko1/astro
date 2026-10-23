@@ -35,6 +35,7 @@ class TracePoint
     nil
   end
 
+  class << self; attr_accessor :__stf; end   # Kernel#set_trace_func's TracePoint
   def self.__add(tp); @__active << tp unless @__active.include?(tp); __rehook; end
   def self.__remove(tp); @__active.delete(tp); __rehook; end
 

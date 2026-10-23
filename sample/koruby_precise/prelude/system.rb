@@ -23,6 +23,35 @@ end
 ThreadGroup::Default = ThreadGroup.new
 
 class Thread
+  # Thread#set_trace_func / #add_trace_func: Kernel#set_trace_func's TracePoint, for this thread only
+  def set_trace_func(pr)
+    raise TypeError, "trace_func needs to be Proc" unless pr.nil? || pr.is_a?(Proc)
+    olds = @__trace_funcs || []
+    olds.each { |tp, _| tp.disable }
+    @__trace_funcs = []
+    loc = caller_locations(1, 1)&.first
+    olds.each { |_, op| op.call("c-call", loc&.path, loc&.lineno || 0, :set_trace_func, nil, Thread) }
+    return nil unless pr
+    __add_trace_func(pr, :set_trace_func, loc)
+  end
+
+  def add_trace_func(pr)
+    raise TypeError, "trace_func needs to be Proc" unless pr.is_a?(Proc)
+    __add_trace_func(pr, :add_trace_func, caller_locations(1, 1)&.first)
+  end
+
+  private def __add_trace_func(pr, mid, loc)
+    tp = TracePoint.new(:line, :class, :end, :call, :return, :c_call, :c_return, :raise) do |t|
+      pr.call(t.event.to_s.tr("_", "-"), t.path, t.lineno, t.method_id, t.binding, t.defined_class)
+    end
+    (@__trace_funcs ||= []) << [tp, pr]
+    pr.call("c-return", loc&.path, loc&.lineno || 0, mid, nil, Thread)
+    tp.enable(target_thread: self)
+    pr
+  end
+end
+
+class Thread
   # true にすると runnable が居なくなっても fatal にせず、シグナル（trap）を待ち続ける（CRuby と同じ）。
   @__ignore_deadlock = false
   def self.ignore_deadlock; @__ignore_deadlock; end
@@ -2163,11 +2192,23 @@ module Kernel
   module_function :trace_var, :untrace_var, :__trace_var_fire
 
   def syscall(num, *args) = __syscall(num, *args)
-  # tracing hooks are not implemented: only clearing (nil) is accepted
+  # set_trace_func: a TracePoint over CRuby's RUBY_EVENT_ALL (no b-call / b-return), the proc called as
+  # proc(event, file, line, id, binding, klass) with "c-call" style names; the first event is its own c-return
   def set_trace_func(pr)
     raise TypeError, "trace_func needs to be Proc" unless pr.nil? || pr.is_a?(Proc)
-    raise NotImplementedError, "set_trace_func is not supported" if pr
-    nil
+    old = TracePoint.__stf
+    old&.first&.disable                          # before anything else runs under it
+    TracePoint.__stf = nil
+    loc = caller_locations(1, 1)&.first
+    old[1].call("c-call", loc&.path, loc&.lineno || 0, :set_trace_func, nil, Kernel) if old   # the replaced one sees this call
+    return nil unless pr
+    tp = TracePoint.new(:line, :class, :end, :call, :return, :c_call, :c_return, :raise) do |t|
+      pr.call(t.event.to_s.tr("_", "-"), t.path, t.lineno, t.method_id, t.binding, t.defined_class)
+    end
+    TracePoint.__stf = [tp, pr]
+    pr.call("c-return", loc&.path, loc&.lineno || 0, :set_trace_func, nil, Kernel)
+    tp.enable
+    pr
   end
   module_function :syscall, :set_trace_func
 

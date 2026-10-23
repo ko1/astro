@@ -1732,14 +1732,22 @@ NODE_DEF
 node_return_outer(CTX *c, NODE *n, korb_value *slots, int32_t prev_off, uint32_t depth, uint32_t line, korb_value v@child)
 {
     (void)n;
+    if (UNLIKELY(depth & KORB_RET_NO_HOME)) {          /* written in a class body: only a lambda / define_method body takes it */
+        korb_value *const lt = c->vm->lambda_lit_any
+            ? korb_return_lambda_stop(&slots[prev_off - KORB_EP_OFF], slots[prev_off], depth & ~KORB_RET_NO_HOME) : NULL;
+        if (lt == NULL || lt == KORB_RETURN_LAMBDA_GONE || lt < c->slots || lt >= c->slots_limit)
+            return korb_raise_return_lje_pub(c, slots, v, line);
+        c->return_target = lt;
+        return RESULT_RETURN_(v);
+    }
     korb_value *t = korb_outer_frame_base_at(&slots[prev_off - KORB_EP_OFF], slots[prev_off], depth);
     if (UNLIKELY(c->vm->lambda_lit_any)) {             /* a lambda by call on the way out ends the return there */
         korb_value *const lt = korb_return_lambda_stop(&slots[prev_off - KORB_EP_OFF], slots[prev_off], depth);
-        if (lt == KORB_RETURN_LAMBDA_GONE) return korb_raise(c, slots, KORB_E_LOCALJUMP, line, "unexpected return");
+        if (lt == KORB_RETURN_LAMBDA_GONE) return korb_raise_return_lje_pub(c, slots, v, line);
         if (lt != NULL) t = lt;
     }
     if (UNLIKELY(t != NULL && (t < c->slots || t >= c->slots_limit)))
-        return korb_raise(c, slots, KORB_E_LOCALJUMP, line, "unexpected return");
+        return korb_raise_return_lje_pub(c, slots, v, line);
     c->return_target = t;
     return RESULT_RETURN_(v);
 }
