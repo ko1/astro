@@ -831,7 +831,8 @@ module ObjectSpace
     by.each { |t, n| h[t] = n }
     h
   end
-  def self.garbage_collect(*); nil; end
+  # GC.start's (weakref's test collects with this and expects a dead referent)
+  def self.garbage_collect(full_mark: true, immediate_mark: true, immediate_sweep: true) = (__gc_start; nil)
 
   # Deprecated in Ruby 4.0 and warned about on every call.  The immediate ids
   # are the exact inverse of Object#object_id; a heap id is an address, so it is

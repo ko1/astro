@@ -5,6 +5,14 @@
 
 ## 2026-10-22 に入れたもの
 
+### ext/win32 だけの gem は純 Ruby、ObjectSpace.garbage_collect は GC を走らせる（gem: resolv 3・weakref 1）
+
+- C 拡張の gem と見なす条件が「ext/ がある」だったので、Windows 用の ext/win32 しか持たない resolv gem の lib/resolv.rb を
+  koruby 自前の古い resolv.rb に差し替えていた。ext/ の下に win32・java 以外がある場合だけにする（korb_gem_ext_native）。
+- ObjectSpace.garbage_collect が何もしなかった（weakref の test_recycled が死んだ参照先を見つけられない）。GC.start と同じく
+  GC を走らせ、full_mark / immediate_mark / immediate_sweep 以外のキーワードは ArgumentError。
+- hand: gem_ext_win32_gc_1023。
+
 ### cgi: gem の Ruby をそのまま使う、cgi/escape は CRuby と同じ二段（gem: cgi 10 → 1 ファイル）
 
 - C 拡張を持つ gem の .rb は koruby 自前の同名 lib で代える規則（korb_prefer_own_lib）で、cgi gem の lib/cgi.rb まで koruby の

@@ -19856,6 +19856,19 @@ korb_gem_lib_has_kompat(const char *lib, int depth)
     closedir(d);
     return hit;
 }
+/* <gem>/ext holds an extension built here: anything but the platform-only ext/win32 and ext/java
+ * (resolv's ext/win32/resolv is Windows-only, so its lib/resolv.rb is all the gem is on Linux) */
+static bool
+korb_gem_ext_native(const char *const restrict ext)
+{
+    DIR *const d = opendir(ext);
+    if (d == NULL) return false;
+    bool hit = false;
+    for (const struct dirent *e; !hit && (e = readdir(d)) != NULL; )
+        hit = e->d_name[0] != '.' && strcmp(e->d_name, "win32") != 0 && strcmp(e->d_name, "java") != 0;
+    closedir(d);
+    return hit;
+}
 static void
 korb_prefer_own_lib(const char *const restrict name, char *const restrict abspath, const size_t sz)
 {
@@ -19873,7 +19886,7 @@ korb_prefer_own_lib(const char *const restrict name, char *const restrict abspat
     if (!cext_gem && al > nl + 5 && memcmp(abspath + al - nl - 5, "/lib/", 5) == 0) {   /* <gem>/lib/<name>.rb: the gem has ext/? */
         char ext[4096];
         snprintf(ext, sizeof ext, "%.*s/ext", (int)(al - nl - 5), abspath);
-        cext_gem = stat(ext, &st) == 0 && S_ISDIR(st.st_mode);
+        cext_gem = korb_gem_ext_native(ext);
         snprintf(ext, sizeof ext, "%.*s/lib", (int)(al - nl - 5), abspath);
         if (cext_gem && korb_gem_lib_has_kompat(ext, 3)) return;   /* json: lib/json/ext/parser.kompat.so */
 
