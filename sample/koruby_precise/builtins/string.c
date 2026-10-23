@@ -27,6 +27,10 @@ static RESULT korb_m_str_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static inline bool korb_str_is_frozen(korb_value v) {
     return AROH_IS_GC_OBJECT(v) && (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_FROZEN);
 }
+RESULT korb_re_lastmatch_unshare(CTX *c, korb_value *slots, korb_value str);   /* regexp.c */
+/* an in-place change to the bytes: frozen check, and $~ keeps its own copy if it matched this String */
+#define KORB_STR_MODIFY(c, slots, self) do { KORB_CHECK_FROZEN((c), (slots), KORB_REF_GET(self)); \
+    CHECK(korb_re_lastmatch_unshare((c), (slots), KORB_REF_GET(self))); } while (0)
 static RESULT korb_str_enc_notimpl(CTX *c, korb_value *slots, korb_value v);                               /* fwd */
 /* All bytes 7-bit?  A multi-byte "other" encoding still indexes byte-wise while
  * the content is pure ASCII, so such a string needs no per-encoding hook. */
@@ -1491,7 +1495,7 @@ static RESULT korb_m_str_initialize(CTX *c, korb_value *slots, korb_ref self, ko
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_str_replace(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    KORB_STR_MODIFY(c, slots, self);
     korb_value o = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_STRING_P(o))) {                 /* coerce other via #to_str */
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
@@ -1512,7 +1516,7 @@ static RESULT korb_m_str_replace(CTX *c, korb_value *slots, korb_ref self, korb_
     return korb_str_append_str(c, slots + 2, self, KORB_SLICE_REF(a, 0));
 }
 static RESULT korb_m_str_prepend(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    KORB_STR_MODIFY(c, slots, self);
     /* coerce each arg to a String (via #to_str) into a rooted array, so the grow
      * below has them all pinned across any dispatch-induced GC. */
     slots[0] = UNWRAP(korb_ary_new(c, slots + 1, KORB_SLICE_LEN(a)));
@@ -1546,7 +1550,7 @@ static RESULT korb_m_str_prepend(CTX *c, korb_value *slots, korb_ref self, korb_
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_str_clear(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    KORB_STR_MODIFY(c, slots, self);
     (void)c;(void)slots;(void)a;
     KorbString *s = VAL2STR(KORB_REF_GET(self));
     s->len = 0; korb_str_ptr(s)[0] = '\0';
@@ -1556,7 +1560,7 @@ static RESULT korb_m_str_clear(CTX *c, korb_value *slots, korb_ref self, korb_sl
  * returns self if changed, else nil (Ruby bang convention) — reverse! always self. */
 static RESULT korb_str_transform_bang(CTX *c, korb_value *slots, korb_ref self, int op, int mode) {
     CHECK(korb_str_dummy_check(c, slots, KORB_REF_GET(self)));   /* rb_str_check_dummy_enc */
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));     /* bang mutators check frozen upfront */
+    KORB_STR_MODIFY(c, slots, self);     /* bang mutators check frozen upfront */
     if (op >= 0 && op <= 3 && UNLIKELY(korb_str_case_invalid(c, KORB_REF_GET(self))))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "input string invalid");
     /* ASCII-8BIT / US-ASCII hold no multi-byte characters and no accented
@@ -1864,7 +1868,7 @@ static RESULT korb_str_target_span(CTX *c, korb_value *slots, korb_ref self, kor
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_str_aset(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    KORB_STR_MODIFY(c, slots, self);
     uint32_t na = KORB_SLICE_LEN(a);
     if (UNLIKELY(na < 2 || na > 3)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2..3)", na);
     korb_value idx = KORB_SLICE_GET(a, 0);
@@ -1908,7 +1912,7 @@ static RESULT korb_m_str_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
     return RESULT_OK(KORB_SLICE_GET(a, na - 1));   /* `a[i]=v` evaluates to v (original RHS, not the coerced string) */
 }
 static RESULT korb_m_str_slice_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    KORB_STR_MODIFY(c, slots, self);
     uint32_t na = KORB_SLICE_LEN(a);
     if (UNLIKELY(na < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
     korb_value idx = KORB_SLICE_GET(a, 0);
@@ -2004,7 +2008,7 @@ static RESULT korb_str_strip_enc_check(CTX *c, korb_value *slots, korb_value v, 
 }
 static RESULT korb_str_strip_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a, int mode) {
     if (mode != 1) CHECK(korb_str_dummy_check(c, slots, KORB_REF_GET(self)));   /* rstrip_offset's rb_str_check_dummy_enc (lstrip has none) */
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    KORB_STR_MODIFY(c, slots, self);
     if (KORB_SLICE_LEN(a) == 0) CHECK(korb_str_strip_enc_check(c, slots, KORB_REF_GET(self), mode));
     else CHECK(korb_str_sets_prepare(c, slots, self, a));
     KorbString *s = VAL2STR(KORB_REF_GET(self));
@@ -2064,7 +2068,7 @@ static RESULT korb_str_chomp_sep_len(CTX *c, korb_value *slots, korb_ref self, k
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_str_chomp_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    KORB_STR_MODIFY(c, slots, self);
     if (UNLIKELY(KORB_SLICE_LEN(a) > 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", (unsigned)KORB_SLICE_LEN(a));
     if (VAL2STR(KORB_REF_GET(self))->len == 0) return RESULT_OK(KORB_NIL);   /* empty → nil, before any sep check (CRuby) */
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL &&
@@ -2113,7 +2117,7 @@ static RESULT korb_m_str_chomp_b(CTX *c, korb_value *slots, korb_ref self, korb_
 }
 static RESULT korb_m_str_chop_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));     /* chop! checks frozen upfront (even for "") */
+    KORB_STR_MODIFY(c, slots, self);     /* chop! checks frozen upfront (even for "") */
     KorbString *s = VAL2STR(KORB_REF_GET(self));
     if (s->len == 0) return RESULT_OK(KORB_NIL);
     const uint32_t n = s->len - korb_str_last_char_bytes(c->vm, KORB_REF_GET(self));
@@ -2239,7 +2243,7 @@ static RESULT korb_str_sets_prepare(CTX *c, korb_value *slots, korb_ref self, ko
 }
 /* delete_prefix/suffix (mode 0/1); in_place → bang (self if changed else nil). */
 static RESULT korb_str_delfix(CTX *c, korb_value *slots, korb_ref self, korb_slice a, int mode, bool in_place) {
-    if (in_place) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* delete_prefix!/suffix! check frozen upfront */
+    if (in_place) KORB_STR_MODIFY(c, slots, self);   /* delete_prefix!/suffix! check frozen upfront */
     korb_value pv = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_STRING_P(pv))) {                  /* coerce arg via #to_str */
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
@@ -2307,7 +2311,7 @@ static RESULT korb_str_delete_into(CTX *c, korb_value *slots, korb_ref self, kor
         return in_place ? RESULT_OK(KORB_NIL) : korb_str_slice_new(c, slots, self, 0, 0);
     if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1+)");
     CHECK(korb_str_sets_prepare(c, slots, self, a));   /* #to_str, encoding compatibility, ranges */
-    if (in_place) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    if (in_place) KORB_STR_MODIFY(c, slots, self);
     if (UNLIKELY(korb_str_case_invalid(c, KORB_REF_GET(self))))   /* CRuby's codepoint loop */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_REF_GET(self))));
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
@@ -2700,7 +2704,7 @@ static RESULT korb_str_gsub_into(CTX *c, korb_value *slots, korb_ref self, korb_
             return lo == 2 ? korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2)", n)
                            : korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", n);
     }
-    if (in_place) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* gsub!/sub! on a frozen string → FrozenError, even when nothing matches */
+    if (in_place) KORB_STR_MODIFY(c, slots, self);   /* gsub!/sub! on a frozen string → FrozenError, even when nothing matches */
     korb_value pv = KORB_SLICE_GET(a, 0);
     if (KORB_REGEXP_P(pv)) {                            /* regex pattern → astrogre engine (builtins/regexp.c) */
         const korb_value sv = KORB_REF_GET(self);           /* a regexp search over a broken UTF-8 subject raises (a String pattern doesn't) */
@@ -3063,7 +3067,7 @@ static RESULT korb_str_squeeze_into(CTX *c, korb_value *slots, korb_ref self, ko
     /* CRuby's rb_str_squeeze_bang: the sets (#to_str, encoding compatibility), then the frozen check, then an empty
      * receiver gives nil ("".squeeze(1) is a TypeError) */
     CHECK(korb_str_sets_prepare(c, slots, self, a));   /* #to_str, encoding compatibility, ranges */
-    if (in_place) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    if (in_place) KORB_STR_MODIFY(c, slots, self);
     if (VAL2STR(KORB_REF_GET(self))->len == 0)
         return in_place ? RESULT_OK(KORB_NIL) : korb_str_slice_new(c, slots, self, 0, 0);
     if (UNLIKELY(korb_str_case_invalid(c, KORB_REF_GET(self))))   /* CRuby's codepoint loop */
@@ -4513,7 +4517,7 @@ static RESULT korb_str_bang_from(CTX *c, korb_value *slots, korb_ref self, RESUL
     return korb_str_append_str(c, slots + 1, self, KORB_REF_AT(&slots[0]));
 }
 static RESULT korb_m_str_succ_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    KORB_STR_MODIFY(c, slots, self);
     return korb_str_bang_from(c, slots, self, korb_m_str_succ(c, slots, self, a), false);
 }
 /* tr!/tr_s! return nil only when NO source char matched the from-set; a
@@ -4536,7 +4540,7 @@ static bool korb_str_tr_matched(korb_ref self, korb_value fv) {
     return false;
 }
 static RESULT korb_m_str_tr_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    KORB_STR_MODIFY(c, slots, self);
     KORB_STR_WIDE_TR("tr!");
     if (KORB_SLICE_LEN(a) == 1) {                       /* Ruby 4.1 hash form */
         if (UNLIKELY(!KORB_HASH_P(KORB_SLICE_GET(a, 0))))
@@ -4557,7 +4561,7 @@ static RESULT korb_m_str_tr_bang(CTX *c, korb_value *slots, korb_ref self, korb_
     return RESULT_OK(matched ? KORB_REF_GET(self) : KORB_NIL);
 }
 static RESULT korb_m_str_tr_s_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    KORB_STR_MODIFY(c, slots, self);
     KORB_STR_WIDE_TR("tr_s!");
     const bool matched = korb_str_tr_matched(self, KORB_SLICE_GET(a, 0));
     RESULT r = korb_str_bang_from(c, slots, self, korb_m_str_tr_s(c, slots, self, a), false);

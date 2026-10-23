@@ -1178,7 +1178,7 @@ static RESULT korb_m_str_byteslice(CTX *c, korb_value *slots, korb_ref self, kor
 /* String#insert(index, str) — insert str before the char at index (negative
  * index counts from the end, inserting after); mutates and returns self. */
 static RESULT korb_m_str_insert(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    KORB_STR_MODIFY(c, slots, self);
     slots[0] = KORB_SLICE_GET(a, 0);                    /* index arg */
     slots[1] = KORB_SLICE_GET(a, 1);                    /* other string (rooted across coercions) */
     korb_sword_t idx;
@@ -1240,7 +1240,7 @@ static bool korb_str_bpos_ok(const KorbString *s, uint32_t p) {
 static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(KORB_SLICE_LEN(a) != 2 && KORB_SLICE_LEN(a) != 3 && KORB_SLICE_LEN(a) != 5))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2, 3, or 5)", KORB_SLICE_LEN(a));
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    KORB_STR_MODIFY(c, slots, self);
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
     uint32_t bn = s->len;
     korb_sword_t start = 0, dellen = 0; korb_value repl; uint32_t repl_pos;
@@ -1346,7 +1346,7 @@ static RESULT korb_m_str_getbyte(CTX *c, korb_value *slots, korb_ref self, korb_
     return RESULT_OK(LONG2FIX((unsigned char)korb_str_ptr(s)[i]));
 }
 static RESULT korb_m_str_setbyte(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    KORB_STR_MODIFY(c, slots, self);
     korb_value iv = KORB_SLICE_GET(a, 0), bv = KORB_SLICE_GET(a, 1);
     korb_sword_t i, b;                                          /* index/value coerce via #to_int (Float truncates) */
     slots[0] = KORB_REF_GET(self);                         /* root self across the coercion dispatches */
@@ -1489,7 +1489,7 @@ static RESULT korb_str_bit_write(CTX *c, korb_value *slots, korb_ref self, korb_
     bool end_open = false;
     if (pos == 1 && !is_range) {
         CHECK(korb_str_bit_u64(c, slots, target, false, &beg));
-        KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+        KORB_STR_MODIFY(c, slots, self);
         KorbString *const s = VAL2STR(KORB_REF_GET(self));
         if (beg / 8 >= (uint64_t)s->len) return korb_raise(c, slots, KORB_E_INDEX, 0, "bit index out of range");
         korb_str_bit_apply((unsigned char *)&korb_str_ptr(s)[beg >> 3], KORB_STR_BITMASK(beg, lsb), op);
@@ -1502,7 +1502,7 @@ static RESULT korb_str_bit_write(CTX *c, korb_value *slots, korb_ref self, korb_
         CHECK(korb_str_bit_u64(c, slots, target, false, &beg));
         CHECK(korb_str_bit_u64(c, slots, KORB_SLICE_GET(a, 1), true, &len));
     }
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* even for an empty region */
+    KORB_STR_MODIFY(c, slots, self);   /* even for an empty region */
     KorbString *const s = VAL2STR(KORB_REF_GET(self));
     const uint64_t total = (uint64_t)s->len * 8u;
     if (is_range) {   /* str_bit_range_resolve */

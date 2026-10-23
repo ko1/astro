@@ -727,6 +727,9 @@ static RESULT korb_re_run(CTX *c, korb_value *slots, korb_value re, korb_value s
  * b<0 → nil (unmatched group). */
 static RESULT korb_re_slice(CTX *c, korb_value *slots, korb_value *subjslot, long b, long e) {
     if (b < 0) return RESULT_OK(KORB_NIL);
+    const long n = (long)VAL2STR(*subjslot)->len;        /* a subject shortened since the match: stay inside it */
+    if (e > n) e = n;
+    if (b > e) b = e;
     return korb_str_slice_new(c, slots, KORB_REF_AT(subjslot), (uint32_t)b, (uint32_t)(e - b));
 }
 
@@ -772,6 +775,15 @@ korb_value *korb_re_tilde_cell(CTX *c) {
 }
 static void korb_re_set_lastmatch(CTX *c, korb_value md_or_nil) { *korb_re_tilde_cell(c) = md_or_nil; }
 static korb_value korb_re_get_lastmatch(CTX *c) { return *korb_re_tilde_cell(c); }
+/* A String about to change in place: if it is $~'s subject, $~ keeps the text it matched
+ * (CRuby's MatchData#string is a frozen snapshot).  `slots` is the mutator's scratch. */
+RESULT korb_re_lastmatch_unshare(CTX *c, korb_value *slots, const korb_value str) {
+    const uint32_t ix = c->vm->tilde_idx1;
+    if (ix == 0) return RESULT_OK(KORB_NIL);
+    const korb_value md = c->vm->const_vals[ix - 1];
+    if (LIKELY(!KORB_MATCHDATA_P(md) || VAL2MD(md)->subject != str)) return RESULT_OK(KORB_NIL);
+    return korb_re_lastmatch_detach(c, slots);
+}
 /* Give $~ its own frozen copy of the subject, for callers about to mutate it
  * in place (gsub!/sub!/slice!): CRuby's MatchData#string is a frozen snapshot. */
 RESULT korb_re_lastmatch_detach(CTX *c, korb_value *slots) {
@@ -847,7 +859,7 @@ static RESULT korb_md_group(CTX *c, korb_value *slots, korb_value mdv, int i) {
      * must yield ASCII-8BIT captures, else String#length counts UTF-8 chars and
      * byte-based callers (e.g. StringScanner) desync.  Also GC-safe (re-reads). */
     slots[0] = md->subject;
-    return korb_str_slice_new(c, slots + 1, KORB_REF_AT(&slots[0]), (uint32_t)b, (uint32_t)(e - b));
+    return korb_re_slice(c, slots + 1, &slots[0], b, e);
 }
 /* A String naming a group must be in an encoding compatible with the pattern's (CRuby's IndexError otherwise). */
 static bool korb_md_key_enc_ok(CTX *c, korb_value mdv, korb_value k) {
