@@ -19879,6 +19879,9 @@ korb_prefer_own_lib(const char *const restrict name, char *const restrict abspat
 
     }
     if (!cext_gem) return;
+    /* koruby's cgi.rb is only the escape helpers Ruby 4 ships; the cgi gem's own Ruby
+     * (CGI.new, cookies, CGI.pretty) needs none of its C (escape.rb stands in) */
+    if (strncmp(name, "cgi", 3) == 0 && (name[3] == '\0' || name[3] == '/' || name[3] == '.')) return;
     char own[4096];
     /* koruby's own lib/, and prism/lib (its prism: a gem's serialize.rb next to koruby's
      * parse_result.rb is a version mix — ActionView's error page crashed on it) */
@@ -19934,6 +19937,8 @@ korb_resolve_so(const char *dir, const char *name, char *out, size_t outsz)
     struct stat st; return stat(out, &st) == 0 && S_ISREG(st.st_mode) && korb_cext_so_p(out);
 }
 
+/* stdlib features built into koruby (the prelude stands in for them): a require with no file on disk is a no-op */
+static const char *const korb_builtin_features[] = { "set", "stringio", "enumerator", "comparable", "rbconfig", "pp", "prettyprint", "date", "delegate", "complex", "rational", "thread", "ruby2_keywords", NULL };
 /* require(name): search CWD / $LOAD_PATH; load once (false if already loaded). */
 static const char *korb_builtin_feature_path(CTX *c, const char *stem, char *buf, size_t bsz);   /* fwd */
 static RESULT
@@ -20049,6 +20054,9 @@ korb_bi_require(CTX *c, korb_value *slots, korb_slice args)
     if (own_rb[0]) { korb_value out; return korb_load_abspath(c, slots, own_rb, true, &out, args.p); }
     if (want_so && namebuf[0] != '/' && namebuf[0] != '.') {   /* `require "etc.so"`: koruby's own lib/etc.rb is that extension */
         char rb[4096]; struct stat st;
+        /* lib/cgi/escape.ext.rb: just the extension's part, when the .rb of that name is the Ruby half around it */
+        snprintf(rb, sizeof rb, KORUBY_LIB_DIR "/%.*s.ext.rb", (int)(namelen - 3), namebuf);
+        if (stat(rb, &st) == 0 && S_ISREG(st.st_mode)) { korb_value out; return korb_load_abspath(c, slots, rb, true, &out, args.p); }
         snprintf(rb, sizeof rb, KORUBY_LIB_DIR "/%.*s.rb", (int)(namelen - 3), namebuf);
         if (stat(rb, &st) == 0 && S_ISREG(st.st_mode)) { korb_value out; return korb_load_abspath(c, slots, rb, true, &out, args.p); }
     }
@@ -20065,7 +20073,7 @@ korb_bi_require(CTX *c, korb_value *slots, korb_slice args)
     /* Not on disk.  A handful of stdlib features are built into koruby (no .rb
      * on disk): a require of one of those succeeds as a no-op.  Any other
      * missing feature is a LoadError, matching CRuby. */
-    static const char *const builtin_features[] = { "set", "stringio", "enumerator", "comparable", "rbconfig", "pp", "prettyprint", "date", "delegate", "complex", "rational", "thread", "ruby2_keywords", NULL };
+    const char *const *const builtin_features = korb_builtin_features;
     const char *stem = namebuf; if (strncmp(stem, "./", 2) == 0) stem += 2;
     for (uint32_t i = 0; builtin_features[i]; i++)
         if (strcmp(stem, builtin_features[i]) == 0) {                 /* built-in: load-once contract by feature name */
@@ -20807,6 +20815,12 @@ korb_warn_method_redef(CTX *c, korb_value *slots, const struct korb_method *old,
     if (korb_const_get(vm, korb_intern_lit(vm, "$VERBOSE", 8)) != KORB_TRUE) return;
     /* koruby's own lib/ (pp.rb …) finishing what the prelude started: not the program's redefinition */
     if (old->core && file && strncmp(file, KORUBY_LIB_DIR "/", sizeof KORUBY_LIB_DIR "/" - 1) == 0) return;
+    if (old->core && file) {                         /* … nor that library from a gem (pp-0.6.4/lib/pp.rb): CRuby has no older copy */
+        const char *const base = strrchr(file, '/') ? strrchr(file, '/') + 1 : file;
+        const size_t bl = strlen(base);
+        for (uint32_t i = 0; bl > 3 && korb_builtin_features[i]; i++)
+            if (strlen(korb_builtin_features[i]) == bl - 3 && strncmp(base, korb_builtin_features[i], bl - 3) == 0 && strcmp(base + bl - 3, ".rb") == 0) return;
+    }
     uint32_t pfs = 0, pln = 0;
     bool prev = false;
     if (!old->core) {

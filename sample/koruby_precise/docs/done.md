@@ -5,6 +5,20 @@
 
 ## 2026-10-22 に入れたもの
 
+### cgi: gem の Ruby をそのまま使う、cgi/escape は CRuby と同じ二段（gem: cgi 10 → 1 ファイル）
+
+- C 拡張を持つ gem の .rb は koruby 自前の同名 lib で代える規則（korb_prefer_own_lib）で、cgi gem の lib/cgi.rb まで koruby の
+  cgi.rb（escape だけの版）に差し替えていた（CGI.pretty / CGI.new / cookie が無い）。cgi gem の Ruby は C 無しで動くので cgi と
+  cgi/ 以下は差し替えない。
+- lib/ruby/cgi/escape.rb を CRuby の lib/cgi/escape.rb（CGI::Escape、純 Ruby）にし、その `require 'cgi/escape.so'` は新しい
+  lib/ruby/cgi/escape.ext.rb（CGI::EscapeExt を Escape に prepend・CGI に extend、引数は StringValue、escapeHTML は koruby の
+  C 組み込み）を読む。`require "foo.so"` は lib/foo.ext.rb があればそれを先に読む（lib/foo.rb が外側の Ruby のとき）。
+  前の版は CGI に直に特異メソッドを定義していて、gem の新しい純 Ruby 版を上書きし、数値文字参照・StringValue の扱いが違った。
+- 組み込みのライブラリ（pp・set …、prelude が肩代わりするもの）を gem から読んだときの "method redefined" を出さない
+  （pp-0.6.4/lib/pp.rb が -w の子プロセスの stderr を汚して assert_separately が落ちていた）。
+- 残る 1 ファイルは IBM037: クラス本体で約 100 種のエンコーディングの文字列を持つので、32 枠のエンコーディング表があふれる（todo）。
+- hand: cgi_escape_ext_shape_1023。
+
 ### `proc {}` の直後の define_method のメソッドの呼び出し位置の行（gem: molinillo）
 
 - node_make_proc は利用者が #proc / #lambda を再定義した場合のために行 0 の link を置き（korb_flink_stage_at）、再定義が無いときも

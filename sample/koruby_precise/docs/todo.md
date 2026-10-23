@@ -71,6 +71,10 @@ CRuby は include / prepend の時点で iclass の鎖を確定し、既に鎖�
 （`m1.include m0; sc.include m1; sc.prepend m; sc.prepend m1` で m1 の後の m0 が無い）、(2) include 先で prepend を持つ
 モジュールが重複する（test_module の test_include_with_prepend: `[:p, :a, :s, :q, :q, :p, :r, :c]`）。
 test_module の test_prepend_after_include / test_include_with_prepend。
+10/23 の切り分け: (2) の q の 2 つは、どちらも r の prepend の一覧から来た同じ iclass（s の展開と、a の平らな include の一覧の r
+の展開）。korb_mro_dedup は prepend の要素を一律に除外するので落ちない。prepend 元を要素ごとに持てば、同じ元の重複は落とせる
+（`prepend M` と include された M は元が違うので両方残り、`M, B, A, M` は変わらない）。p の 2 つ目は、CRuby では a に s を
+include した時点で p が既に祖先（a の prepend）にあるので入らない、という順番依存で、構造だけからは決まらない。
 
 ## 未: fstring プールが弱参照でない (2026-10-20)
 vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= は素の String キーを fstring にする
@@ -277,6 +281,9 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   （CRuby は Onigmo の gb18030 の後ろ向き状態機械 left_adjust_char_head で文字の頭を探す。koruby は前から数える）。
   shift_jis は 10/23 に 0（done）。
 - test/ruby の残り（10/19 に見て見送ったもの）:
+  - 文字列のエンコーディングの番号は header の 5 ビット（KORB_STR_ENC_MAX 32）で、それを超えると最後の枠を使い回すので、先に作った
+    文字列が後から登録したエンコーディングに見える（gem cgi の test_cgi_escape が Encoding.list の約 100 種の文字列を持ち、
+    IBM037 が stateless-ISO-2022-JP-KDDI になる）。広げるには、あふれた分を外の表で持つなど header の外が要る。
   - private の検査がレシーバの値で決まる: `o = self; o.priv` が通る（CRuby は構文上の `self.` だけ許す、prism の
     PM_CALL_NODE_FLAGS_IGNORE_VISIBILITY）。korb_check_call_vis の `recv != caller_self`。main の `recv.include` も同じ
     （test_module の test_private_top_methods。main の特異クラスには public / private / define_method / using も無い）。
@@ -459,6 +466,10 @@ class の本体を記録し（head.line = 記録番号）、有効化した瞬�
 記録したノードだけ korb_trace_dispatch に差し替える（無効化で戻す、method_serial を上げ AOT の直接呼び出しを外す）。
 無効時に実行される命令は増えない（fib で ±0）。parse は記録の分 +0.9〜1.3%（net/http の require / 10 万行の -c）。
 - :c_call / :c_return は発火しない（C メソッドの呼び出し口が多数あり、無効時ゼロのまま全部に置く手がない）。rubyspec 1 例。
+  10/23: power_assert（test-unit の assert { } の値の表示）が読み込み時に `TracePoint.new(:return, :c_return) { … }.enable { __id__ }`
+  で c_return を確かめ、取れなければ LoadError（w15 の power_assert 5 ファイル）。案: C の呼び出しのトレースが有効な間は
+  method_serial を進めて IC を外し、C の entry を IC に入れない（遅い経路の korb_dispatch_method だけで発火）。特殊化された
+  組み込み（SDI）の直呼びは trace_swap と同じく node の dispatcher を差し替える必要がある。
 - 有効化した時点で走っているフレームの、同じ node_seq の残りの兄弟には効かない（ASTro は子の dispatcher を親の
   dispatch 開始時に読む）。後から dispatch される文（begin の中、呼んだメソッド）には効く。AOT では走っているフレームの
   融合 SD 全体が対象外。

@@ -1,0 +1,28 @@
+# frozen_string_literal: true
+# koruby's stand-in for CRuby's cgi/escape.so (`require 'cgi/escape.so'`): CGI::EscapeExt in front of CGI::Escape,
+# as escape.so puts it.  Its methods take their argument as StringValue does; escapeHTML runs on koruby's C builtin
+# (ERB::Util / Rails' html_escape) and the rest hand the String to the Ruby of cgi/escape.rb.
+class CGI
+  module Escape; end
+  module EscapeExt # :nodoc:
+    def self.__str(v) # :nodoc:
+      return v if v.is_a?(String)
+      s = String.try_convert(v)
+      raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.class} into String" unless s
+      s
+    end
+    def escapeHTML(string)
+      string = EscapeExt.__str(string)
+      string.encoding.ascii_compatible? ? __cgi_html_escape(string) : super(string)
+    end
+    def unescapeHTML(string) = super(EscapeExt.__str(string))
+    def escapeURIComponent(string) = super(EscapeExt.__str(string))
+    def unescapeURIComponent(string, *rest) = super(EscapeExt.__str(string), *rest)
+    def escape(string) = super(EscapeExt.__str(string))
+    def unescape(string, *rest) = super(EscapeExt.__str(string), *rest)
+    alias escape_uri_component escapeURIComponent
+    alias unescape_uri_component unescapeURIComponent
+  end
+  extend EscapeExt          # before the prepend: koruby's extend skips a module the extended one already prepends
+  Escape.prepend EscapeExt
+end
