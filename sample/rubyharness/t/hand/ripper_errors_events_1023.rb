@@ -31,3 +31,4 @@ class Tags < Ripper
   def on_class(name, *) = (puts "class #{name.inspect}"; super)
 end
 Tags.new("class Test\nprivate\n  def abc() end\n  def ghi() end\n").parse
+p Ripper.sexp("not()"), Ripper.sexp("not ()"), Ripper.sexp("not (1)"), Ripper.sexp("not(1)")   # `not ()`: a paren of void_stmt

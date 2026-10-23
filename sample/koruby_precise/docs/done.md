@@ -33,6 +33,7 @@
   （prism の文言をすべて出していた）。閉じない文字列・正規表現・%w・heredoc は compile_error だけ、本体の位置で。
   `"foo": v` の label_end は symbol の event の前、__END__ は最後（program の直前）、`a, = b` に excessed_comma は無い。
   rufo 4 ファイル・syntax_tree の cli / single_quotes が一致、formatting は 36 → 1。hand: ripper_errors_events_1023。
+- `not ()`（括弧の前に空白）は空の括弧式の not（翻訳器は `not()` と同じく nil にしていた）。syntax_tree の formatting が一致。
 - 入力の終わりでの構文エラーは誤り回復の走査をしない（bison は EOF で回復できず、開いたままの class は組まれない。
   ripper-tags 5 ファイル一致）。
 ### 書き換えた String の $~ は照合したときの文字列のまま（gem: iniparse 2 ファイル）

@@ -260,6 +260,19 @@ class Ripper
       text.byteslice(bol, eol - bol)
     end
 
+    # `not ()` (a space before the parens) is `not` of an empty parenthesized expression; only `not()` is bare
+    def visit_call_node(node)
+      rc = node.receiver
+      return super unless node.name == :! && node.message == "not" && node.opening_loc.nil? &&
+                          rc.is_a?(Prism::ParenthesesNode) && rc.body.nil? &&
+                          rc.opening_loc.start_offset > node.message_loc.end_offset
+      bounds(node.message_loc)
+      on_kw("not")
+      receiver = visit(rc)
+      bounds(node.location)
+      on_unary(:not, receiver)
+    end
+
     # A string's closing token comes before the event that completes it (CRuby's lexer reads `'` before the
     # parser reduces the literal); the translator gives it after.
     private def with_string_bounds(node)
