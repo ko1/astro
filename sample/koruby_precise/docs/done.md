@@ -5,6 +5,13 @@
 
 ## 2026-10-22 に入れたもの
 
+### `proc {}` の直後の define_method のメソッドの呼び出し位置の行（gem: molinillo）
+
+- node_make_proc は利用者が #proc / #lambda を再定義した場合のために行 0 の link を置き（korb_flink_stage_at）、再定義が無いときも
+  それを消さなかった。同じフレームで次に呼んだ define_method のメソッドの本体がその link を自分のものとして使い、caller /
+  caller_locations の行が抜けた（`"f.rb:in 'm'"`）。rspec の it_behaves_like が `/(.+?):(\d+)/.match(caller.first).captures` で
+  NoMethodError（molinillo の log_spec）。再定義が無ければ消す。hand: dm_caller_line_after_proc_1023。
+
 ### Array#join の Regexp / Hash / Range などの要素も #to_s を通す（gem: stringex）
 
 - join は KORB_OBJECT_P でない GC オブジェクト（Regexp・Hash・Range・例外…）を #to_s を呼ばずに C の表示関数で書き、最初の要素
