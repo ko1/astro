@@ -5,6 +5,12 @@
 
 
 
+## 未: test_settracefunc がシードによってファイルごと止まる (2026-10-24)
+
+- `tool/test/runner.rb test/ruby/test_settracefunc.rb --seed=N` で、N=1, 2, 4, 63517 は途中で AssertionFailedError（[Bug #18031] のテストの
+  `<[:tp2, :tp1]> expected but was <[]>`）が run_test の外に抜けて止まる。N=3 は最後まで走る（39 failures）。整理前の 3f1da1d1 でも同じ。
+  test/ruby の一括では、通るシードに当たったときだけ数が出る（38 / 39 の差もシード次第）。
+
 ## 未: 演算子の NoMethodError の backtrace に行番号が無い (2026-10-24)
 
 - `Object.new < 1` / `Object.new + 1` / `Object.new <= 1` の `e.backtrace[0]` が `"f.rb:in '<main>'"` になる（CRuby は `"f.rb:1:in '<main>'"`）。
