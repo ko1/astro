@@ -758,6 +758,10 @@ node_div(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@
                 if (LIKELY(FIXABLE(q))) return RESULT_OK(LONG2FIX(q));
             }
         }
+        /* Floats stay here too: a literal operand (`1.0 / x`) folds in the SD */
+        if (KORB_FLOAT_P(l) && KORB_FLOAT_P(rhs)) return korb_flo(c, slots, korb_float_val(l) / korb_float_val(rhs));
+        if (KORB_FLOAT_P(l) && FIXNUM_P(rhs)) return korb_flo(c, slots, korb_float_val(l) / (double)FIX2LONG(rhs));
+        if (FIXNUM_P(l) && KORB_FLOAT_P(rhs)) return korb_flo(c, slots, (double)FIX2LONG(l) / korb_float_val(rhs));
     }
     return korb_div_generic(c, slots, lhs, rhs, flink);
 }
