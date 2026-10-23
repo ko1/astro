@@ -5,6 +5,20 @@
 
 
 
+## 未: Ripper の event 順と構文エラーの残り (2026-10-23)
+
+- CRuby の LALR の先読みで決まる順がまだ違う: 多重代入の `,`（CRuby は mlhs_new より前）、`"a": v` の dyna_symbol
+  （CRuby は値の後まで遅らせる）、引数の args_new、stmts_new の位置。syntax_tree の formatting の残り 1（`not ()`）と
+  node_test 2（コメントの位置・rescue の終わり）、parser_test 1（`foo do 1` で CRuby は誤り回復で on_do_block を先に出す）。
+- 構文エラーの "expecting" は主な形だけ写している: `a = )` / `1 = 2` の expecting end-of-input の有無、`def f` /
+  `if x` の "expecting '\n' or ';'" 系は違う。
+
+## 未: $~ 以外の MatchData と、<< の後の MatchData#string (2026-10-23)
+
+- 書き換えの前に複製を持たせるのは $~ だけ（KORB_STR_MODIFY）。変数に取っておいた古い MatchData（後で別の照合が $~ を
+  置き換えた）は書き換えた後の文字列を読む（切り出しは長さで抑えるので壊れはしない）。<< / concat / append_as_bytes は
+  速い経路なので見ていない: キャプチャは変わらないが #string / #post_match に足した分が出る。CRuby は共有の凍った複製。
+
 ## 未（性能）: Hash の O(n²) (2026-10-21 計測、手元・参考)
 - （10/21 に対処）#hash / #eql? が Kernel のままのオブジェクトのキー: 16 件以上の Hash では #hash を hint にして kindex で引く。
   残り: Class のキー（Hash#[] の速い経路が CTX なしの線形探索に直行する。条件を足すと全キーの経路が伸びる）、

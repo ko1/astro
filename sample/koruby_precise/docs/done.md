@@ -5,6 +5,24 @@
 
 ## 2026-10-22 に入れたもの
 
+### Ripper の <<~ heredoc を CRuby の parser どおりに（gem: rufo formatter 10 → 0、syntax_tree formatting 36 → 10）
+
+- 共通のインデントは空行以外の各行の先頭の空白で決まる（`#{` で始まる行は 0）。prism の翻訳器は文字列部分だけを測り、
+  幅が全部消える `#{` の前の空白を落としていた。CRuby はそれを tstring_content として出し、heredoc_dedent が空にする。
+  dedent は空白とタブだけ（翻訳器は "\n" も削った）、空行だけなら幅 INT_MAX。lex_compat の行頭判定も直す
+  （submodule は CRuby と同じ commit のまま、lib/ruby/ripper.rb で prepend）。
+- heredoc_end は heredoc_dedent / string_literal の前（dedent しないものは最後の add の前）、lex の状態は開始の字句のもの。
+- Ripper.parse はサブクラスの new(...).parse（rufo の on_parse_error が呼ばれなかった）。hand: ripper_heredoc_dedent_1023。
+- 構文エラーは CRuby の parser と同じく最初の 1 つを "syntax error, unexpected X[, expecting 'Y']" で、字句の位置に
+  （prism の文言をすべて出していた）。閉じない文字列・正規表現・%w・heredoc は compile_error だけ、本体の位置で。
+  `"foo": v` の label_end は symbol の event の前、__END__ は最後（program の直前）、`a, = b` に excessed_comma は無い。
+  rufo 4 ファイル・syntax_tree の cli / single_quotes が一致、formatting は 36 → 1。hand: ripper_errors_events_1023。
+### 書き換えた String の $~ は照合したときの文字列のまま（gem: iniparse 2 ファイル）
+
+- MatchData が対象の String そのものを読んでいて、`m = /^(\s+).*$/.match(line); line.lstrip!; m[1]` が "[s" に、
+  縮んだ対象の #post_match は末尾の先を読んで止まらなかった。破壊的メソッド（replace・clear・[]=・strip!・chomp!・
+  tr!・insert・setbyte など、KORB_STR_MODIFY）の入口で、$~ の対象が自分なら $~ に凍った複製を持たせる
+  （gsub! / slice! の仕組みを一般化）。MatchData の切り出しは対象の長さで抑える。hand: matchdata_subject_mutated_1023。
 ### Time.utc / local の usec の範囲は正確に、文字列の usec（gem: net-ftp の TIME_PARSER）
 
 - 7 番目の引数（usec）を double に直してから範囲を見ていて、1_000_000 にわずかに届かない Rational（"…999…" の 17 桁）が

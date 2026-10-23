@@ -88,9 +88,46 @@ class Ripper
       k::Lexer.send(:remove_const, :State)
       k::Lexer.const_set(:State, Lexer::State)
       k.prepend(SourceOrder__)
+      Prism.const_get(:LexCompat, false).const_get(:Heredoc, false).const_get(:DedentingHeredoc, false).prepend(DedentLine__)
       k
     end
   end
+
+  # A `#{` right after a "\n" content token (the end of a line that has an interpolation) starts a line with
+  # no indent; lex_compat only knew a line had ended after a content token it measured.
+  module DedentLine__
+    def initialize
+      super
+      @ended_on_newline = true   # the body's first line starts a line too
+    end
+
+    def to_a
+      @dedent ||= 2147483647     # only blank lines: CRuby's INT_MAX takes all their leading whitespace
+      super
+    end
+
+    def <<(token)
+      super
+      @ended_on_newline = true if token[1] == :on_tstring_content && embexpr_balance == 0 && token[2].end_with?("\n")
+    end
+  end
+  private_constant :DedentLine__
+
+  # The parse result as the translator's #parse sees it: no __END__ (visit_program_node gives it last, as
+  # CRuby's lexer reaches it) and the errors as CRuby's parser reports them (SourceOrder__#__ripper_errors).
+  class ParseView__
+    def initialize(r, errors) = (@r = r; @errors = errors)
+    def data_loc = nil
+    attr_reader :errors
+    def method_missing(m, *a, **kw, &b) = @r.__send__(m, *a, **kw, &b)
+    def respond_to_missing?(m, priv = false) = @r.respond_to?(m, priv)
+  end
+  private_constant :ParseView__
+  ErrorView__ = Struct.new(:type, :location, :message, :level)
+  private_constant :ErrorView__
+  # a lexer error CRuby gives to #compile_error, not #on_parse_error
+  class CompileErrorMessage__ < String; end
+  private_constant :CompileErrorMessage__
 
   # The translator gives a few keywords before what precedes them in the source (`while c do ... end`'s `do`
   # and `end`, `x rescue y`'s `rescue`); a handler that counts characters as tokens come (yard) needs them in place.
@@ -119,11 +156,114 @@ class Ripper
       on_rescue_mod(expression, rescue_expression)
     end
 
+    # <<~: CRuby's indent is each non-blank line's leading whitespace, so a line that starts with `#{` has none
+    # (the translator only measured string parts).  Prism drops the whitespace before a `#{` when the dedent
+    # empties it; CRuby's lexer still gives it as a tstring_content that on_heredoc_dedent empties.
+    private def visit_heredoc_node_whitespace(parts)
+      ws = nil
+      __heredoc_each_part(parts) do |part, at_start|
+        next unless at_start
+        line = __heredoc_line(part.location)
+        next if line.strip.empty?
+        w = 0
+        line.each_char { |ch| break unless ch == " " || ch == "\t"; w = ch == "\t" ? (w / 8 + 1) * 8 : w + 1 }
+        ws = ws ? [ws, w].min : w
+      end
+      ws || NO_INDENT__   # only blank lines: CRuby's width stays INT_MAX
+    end
+
+    # CRuby's dedent takes only spaces and tabs (the translator's took a "\n" too, emptying a line's end)
+    def dedent_string(string, width)
+      col = 0
+      i = 0
+      while i < string.bytesize && col < width
+        ch = string.getbyte(i)
+        if ch == 0x20 then col += 1
+        elsif ch == 0x09 then (n = (col / 8 + 1) * 8) > width ? break : col = n
+        else break
+        end
+        i += 1
+      end
+      string.replace(string.byteslice(i..))
+      i
+    end
+
+    private def visit_heredoc_node(parts, base, &blk)
+      common = visit_heredoc_node_whitespace(parts)
+      return __visit_heredoc_undented(parts, base, &blk) if common == 0
+      @__closings&.last&.[]=(2, :dedent)   # its end comes after the last add, before heredoc_dedent
+      bounds(parts.first.location)
+      src = result.source
+      acc = base
+      __heredoc_each_part(parts) do |part, at_start|
+        loc = part.location
+        if at_start && !part.is_a?(Prism::StringNode) && loc.start_column > 0
+          ws = Prism::Location.new(src, loc.start_offset - loc.start_column, loc.start_column)
+          bounds(ws)
+          acc = yield acc, on_tstring_content(ws.slice)
+        end
+        acc = yield acc, visit_string_content(part)
+      end
+      (e = @__closings&.last) && e[1] == :heredoc_body && __close_string(e)   # CRuby: heredoc_end, then heredoc_dedent
+      bounds(parts.first.location)
+      on_heredoc_dedent(acc, common)
+    end
+
+    # the translator's width-0 case (adjacent string parts are one tstring_content), with the end before the last add
+    private def __visit_heredoc_undented(parts, base)
+      acc = base
+      run = []
+      flush = lambda do |last|
+        bounds(run[0].location)
+        tc = on_tstring_content(run.map(&:content).join)
+        (e = @__closings&.last) && e[1] == :heredoc_body && __close_string(e) if last
+        acc = yield acc, tc
+        run = []
+      end
+      bounds(parts.first.location)
+      parts.each do |part|
+        if part.is_a?(Prism::StringNode)
+          run << part
+        else
+          flush.(false) unless run.empty?
+          acc = yield acc, visit(part)
+        end
+      end
+      flush.(true) unless run.empty?
+      acc
+    end
+
+    # A heredoc that is not dedented: CRuby reads its end before reducing the last content
+    private def visit_string_content(part)
+      r = super
+      e = @__closings&.last
+      if e && e[1] == :heredoc_body && !e[2] && part.is_a?(Prism::StringNode)
+        n = e[0]
+        last = n.respond_to?(:content_loc) ? n.content_loc.end_offset : n.parts.last.location.end_offset
+        __close_string(e) if part.location.end_offset == last
+      end
+      r
+    end
+
+    private def __heredoc_each_part(parts)
+      at_start = true
+      parts.each do |part|
+        yield part, at_start
+        at_start = part.is_a?(Prism::StringNode) && part.location.slice.end_with?("\n")
+      end
+    end
+
+    private def __heredoc_line(loc)
+      bol = loc.start_offset - loc.start_column
+      text = result.source.source
+      eol = text.byteindex("\n", bol) || text.bytesize
+      text.byteslice(bol, eol - bol)
+    end
+
     # A string's closing token comes before the event that completes it (CRuby's lexer reads `'` before the
     # parser reduces the literal); the translator gives it after.
     private def with_string_bounds(node)
       opening = node.opening
-      return super if !opening&.include?(":") && node.closing&.end_with?(":")   # `"bar": baz`: as it is
       if opening&.start_with?("<<")
         bounds(node.opening_loc)
         on_heredoc_beg(opening)
@@ -137,14 +277,13 @@ class Ripper
         bounds(node.opening_loc)
         on_tstring_beg(opening)
       end
-      entry = [node, opening&.start_with?("<<")]   # a heredoc's end comes after its body, as the translator gives it
+      entry = [node, opening&.start_with?("<<") ? :heredoc : false]   # a heredoc's end: after its body, before the literal
       (@__closings ||= []) << entry
       begin
         result = yield
       ensure
         @__closings.pop
       end
-      entry[1] = false if opening&.start_with?("<<")
       __close_string(entry)
       result
     end
@@ -154,12 +293,16 @@ class Ripper
     private def bounds(location)
       @__last_loc = location
       e = @__closings&.last
-      if e && !e[1]
+      if e && e[1] != true
         n = e[0].location
         at_node = n.start_offset == location.start_offset && n.length == location.length
         empty_body = location.length == 0 && e[0].is_a?(Prism::SymbolNode) &&
                      e[0].closing_loc&.start_offset == location.start_offset   # `:''`
-        __close_string(e) if at_node || empty_body
+        if e[1] == :heredoc                # its end: at the literal's event once the body has been given
+          e[1] = :heredoc_body if location.start_offset >= n.end_offset
+        elsif e[1] == :heredoc_body ? at_node : (at_node || empty_body)
+          __close_string(e)
+        end
       end
       super
     end
@@ -224,54 +367,188 @@ class Ripper
       end
     end
 
-    # The plain cases build the content before the closing, as CRuby reduces them.
+    # The plain cases (and a heredoc without `#{`) build the content before the closing, as CRuby reduces them.
+    # An empty <<~ is dedented too, by CRuby's "no indent seen" width.
     def visit_string_node(node)
       opening = node.opening
-      return super if opening.nil? || opening == "?" || opening.start_with?("<<") || node.closing&.end_with?(":")
+      return super if opening.nil? || opening == "?" || node.closing&.end_with?(":") ||
+                      (opening.start_with?("<<~") && !node.content.empty?)
       with_string_bounds(node) do
         bounds(node.content_loc)
         content = on_string_content
-        content = on_string_add(content, on_tstring_content(node.content)) unless node.content.empty?
+        unless node.content.empty?
+          tc = on_tstring_content(node.content)
+          __close_string(@__closings.last) if opening.start_with?("<<")   # CRuby reads a heredoc's end before the add
+          content = on_string_add(content, tc)
+        end
         __close_string(@__closings.last)
         bounds(node.location)
+        content = on_heredoc_dedent(content, NO_INDENT__) if opening.start_with?("<<~")
         on_string_literal(content)
       end
     end
 
     def visit_x_string_node(node)
-      return super if node.opening.start_with?("<<")
+      opening = node.opening
+      return super if opening.start_with?("<<~") && !node.content.empty?
       with_string_bounds(node) do
         bounds(node.content_loc)
         content = on_xstring_new
-        content = on_xstring_add(content, on_tstring_content(node.content)) unless node.unescaped.empty?
+        unless node.content.empty?
+          tc = on_tstring_content(node.content)
+          __close_string(@__closings.last) if opening.start_with?("<<")
+          content = on_xstring_add(content, tc)
+        end
         __close_string(@__closings.last)
         bounds(node.location)
+        content = on_heredoc_dedent(content, NO_INDENT__) if opening.start_with?("<<~")
         on_xstring_literal(content)
       end
     end
+    NO_INDENT__ = 2147483647   # parse.y's heredoc_indent before a line has set it (INT_MAX)
 
     private def __close_string(entry)
-      return if entry[1]
+      return if entry[1] == true
       entry[1] = true
       node = entry[0]
       return unless node.closing_loc
       bounds(node.closing_loc)
-      node.opening&.start_with?("<<") ? on_heredoc_end(node.closing) : on_tstring_end(node.closing)
+      if node.opening&.start_with?("<<") then on_heredoc_end(node.closing)
+      elsif !node.opening&.include?(":") && node.closing.end_with?(":")   # `"bar": baz`: before the symbol's event
+        on_label_end(node.closing) unless node.closing == ":"
+      else on_tstring_end(node.closing)
+      end
     end
 
     # A constant assigned in a method is reported on the target (assign_error) and the parse goes on, as in
     # CRuby; prism counts it as an error and the translator would give only parse_error.
     def parse
-      errs = error? ? result.errors : []
-      return super if errs.empty?
+      raw = result
+      @__data_loc = raw.data_loc
+      @__view = ParseView__.new(raw, __ripper_errors(raw))
+      begin
+        __parse_lenient(raw.errors) { super }
+      ensure
+        @__view = nil
+      end
+    end
+
+    def result = @__view || super
+
+    UNTERMINATED__ = {
+      string_literal_eof: "unterminated string meets end of file", string_literal_term: "unterminated string meets end of file",
+      string_interpolated_term: "unterminated string meets end of file", xstring_term: "unterminated string meets end of file",
+      symbol_term_dynamic: "unterminated string meets end of file", symbol_term_interpolated: "unterminated string meets end of file",
+      regexp_term: "unterminated regexp meets end of file", list_i_lower_term: "unterminated list meets end of file",
+      list_i_upper_term: "unterminated list meets end of file", list_w_lower_term: "unterminated list meets end of file",
+      list_w_upper_term: "unterminated list meets end of file", embdoc_term: "embedded document meets end of file",
+    }.freeze
+    BISON_TOKEN__ = { "integer" => "integer literal", "float" => "float literal", "rational" => "rational literal",
+                      "imaginary" => "imaginary literal" }.freeze
+
+    # CRuby's parser stops at the first syntax error ("syntax error, unexpected X[, expecting 'Y']"), and an
+    # unterminated literal is the lexer's compile_error alone, at the start of the body it was reading.
+    private def __ripper_errors(raw)
+      errs = raw.errors
+      return errs if errs.empty?
+      if (u = errs.find { |e| UNTERMINATED__.key?(e.type) || e.type == :heredoc_term })
+        msg = UNTERMINATED__[u.type] || u.message.sub(/\Aunterminated heredoc; /, "")
+        return [ErrorView__.new(:compile_error, __unterminated_loc(raw) || u.location, CompileErrorMessage__.new(msg), u.level)]
+      end
+      out = []
+      syntax = nil
+      errs.each do |e|
+        m = e.message
+        if m.start_with?("unexpected ")
+          syntax ||= e
+        elsif !m.start_with?("expected ")
+          out << e
+        end
+      end
+      syntax ||= errs.find { |e| e.message.start_with?("expected ") }
+      return out unless syntax
+      m = syntax.message
+      if (md = /\Aunexpected (.+?)(?:([;,]) (.*))?\z/m.match(m))
+        tok, rest = md[1], md[3].to_s
+        tok = BISON_TOKEN__.fetch(tok, tok)
+        exp = if (c = rest[/\Aexpected an? `([)\]}])` to close/, 1]) then ", expecting '#{c}'"
+              elsif rest.start_with?("expecting ") then ", #{rest}"
+              elsif tok == "end-of-input" && __open_body?(raw, errs) then ", expecting 'end' or dummy end"
+              end
+        m = "syntax error, unexpected #{tok}#{exp}"
+      end
+      [ErrorView__.new(syntax.type, syntax.location, m, syntax.level), *out]
+    end
+
+    # a construct left without its `end` that has a statement in it (bison then expects the `end`)
+    private def __open_body?(raw, errs)
+      e = errs.find { |x| x.message.match?(/\Aexpected an `end` to close|to end with `end`\z/) } or return false
+      text = raw.source.source
+      l = e.location
+      rest = if l.slice == "do" || l.slice == "{"
+               text.byteslice(l.end_offset..).sub(/\A\s*\|[^|]*\|/, "")
+             else
+               (nl = text.byteindex("\n", l.start_offset)) ? text.byteslice((nl + 1)..) : ""
+             end
+      rest.match?(/\S/)
+    end
+
+    # where CRuby's lexer was when it hit the end: the body of the literal left open (its last line), or a
+    # heredoc's identifier
+    private def __unterminated_loc(raw)
+      open = nil
+      walk = lambda do |n|
+        return unless n
+        if n.respond_to?(:opening_loc) && n.respond_to?(:closing_loc) && n.opening_loc &&
+           (n.closing_loc.nil? || n.closing_loc.length == 0)
+          open = n if open.nil? || n.opening_loc.start_offset >= open.opening_loc.start_offset
+        end
+        n.compact_child_nodes.each(&walk)
+      end
+      walk.(raw.value)
+      return unless open
+      src = raw.source
+      ol = open.opening_loc
+      off = if (h = ol.slice[/\A<<[~-]?/]) then ol.start_offset + h.bytesize
+            else
+              body = ol.end_offset
+              nl = src.source.byterindex("\n", src.source.bytesize - 1)
+              nl && nl >= body && nl + 1 < src.source.bytesize ? nl + 1 : body
+            end
+      Prism::Location.new(src, off, 0)
+    end
+
+    # the translator gives every error that has no event of its own to on_parse_error
+    def on_parse_error(msg)
+      msg.is_a?(CompileErrorMessage__) ? compile_error(String.new(msg)) : super
+    end
+
+    # `a, = b` / `for a, in b`: CRuby 4.1 gives no excessed_comma for a target list (a block's `|a,|` has one)
+    private def visit_multi_target_node_targets(lefts, rest, rights, skippable)
+      rest.is_a?(Prism::ImplicitRestNode) ? super(lefts, nil, rights, skippable) : super
+    end
+
+    private def __parse_lenient(raw_errors)
+      errs = error? ? raw_errors : []
+      return yield if errs.empty?
       return __parse_recovering if errs.any? { |e| e.type != :write_target_in_method }
       @__dyn_const = errs.to_h { |e| [e.location.start_offset, e.message] }
       @__lenient = true
       begin
-        super
+        yield
       ensure
         @__lenient = false
       end
+    end
+
+    def visit_program_node(node)
+      return super unless (dl = @__data_loc)
+      body = node.statements.body
+      statements = visit_statements_node_body(body.empty? ? [nil] : body)
+      bounds(dl)
+      on___end__(dl.slice.each_line.first)
+      bounds(node.location)
+      on_program(statements)
     end
 
     def error?
@@ -434,6 +711,17 @@ class Ripper
     end
     private :on_program
 
+    # `a, = b`: CRuby reads the trailing comma before it reduces excessed_comma (syntax_tree consumes it there)
+    def on_excessed_comma(*a)
+      if (k = @__at[[@lineno, @column]])
+        __settle(k)
+        t = @__toks[@__ti]
+        __fill_nl_or_one(t) if @__ti == k && t[1] == :on_comma
+      end
+      super
+    end
+    private :on_excessed_comma
+
     # CRuby reduces a body or a rescue / ensure clause on reading the keyword after it (`end`, `else`,
     # `ensure`), so that keyword comes first (yard's rescue source ends with `end`) and lineno is at it.
     %i[on_rescue on_ensure on_bodystmt].each do |m|
@@ -469,7 +757,7 @@ class Ripper
         if pr && pr[1] == :on_ignored_sp && t[1] == :on_tstring_content && pr[0][0] == t[0][0]
           out[-1] = [pr[0], :on_tstring_content, pr[2] + t[2], t[3]]
         else
-          out[-1] = [pr[0], :on_tstring_content, pr[2], pr[3], :fill] if pr && pr[1] == :on_ignored_sp   # before `#{`: the translator omits it
+          out[-1] = [pr[0], :on_tstring_content, pr[2], pr[3]] if pr && pr[1] == :on_ignored_sp   # before `#{` (visit_heredoc_node gives it)
           out << t
         end
       end
@@ -560,7 +848,23 @@ class Ripper
         parser = __impl::PARSER_EVENTS.to_h { |e| [:"on_#{e}", true] }
         Class.new(__impl) do
           names.each do |n|
-            if parser[n]
+            if n == :on_parse_error
+              define_method(n) do |msg, *a, &b|
+                if msg.is_a?(CompileErrorMessage__)
+                  compile_error(String.new(msg))
+                elsif (l = @__last_loc) && l.slice == "\n"   # CRuby has read the newline the input ends with
+                  sc = @column
+                  @column += 1
+                  begin
+                    @__outer.__send__(n, msg, *a, &b)
+                  ensure
+                    @column = sc
+                  end
+                else
+                  @__outer.__send__(n, msg, *a, &b)
+                end
+              end
+            elsif parser[n]
               # CRuby reduces after reading the node's last token, so lineno/column are at its end
               define_method(n) do |*a, &b|
                 l = @__last_loc or return @__outer.__send__(n, *a, &b)
@@ -594,9 +898,20 @@ class Ripper
       String.try_convert(src) || (src.respond_to?(:read) ? src.read : src.to_s)
     end
 
-    def parse(src, filename = "(ripper)", lineno = 1) = __impl.parse(__source(src), filename, lineno)
+    def parse(src, filename = "(ripper)", lineno = 1) = new(src, filename, lineno).parse   # a subclass's handlers run
     def lex(src, filename = "-", lineno = 1, raise_errors: false)
-      __impl.lex(__source(src), filename, lineno, raise_errors: raise_errors)
+      __heredoc_end_state(__impl.lex(__source(src), filename, lineno, raise_errors: raise_errors))
+    end
+    # CRuby's lexer gives a heredoc's end the state it had at the opener (its body tokens already have it)
+    def __heredoc_end_state(toks)
+      begs = []
+      toks.each do |t|
+        case t[1]
+        when :on_heredoc_beg then begs << t[3]
+        when :on_heredoc_end then (st = begs.shift) and t[3] = st
+        end
+      end
+      toks
     end
     def tokenize(src, filename = "-", lineno = 1, raise_errors: false)
       lex(src, filename, lineno, raise_errors: raise_errors).map { |_, _, token, _| token }
