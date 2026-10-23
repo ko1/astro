@@ -478,7 +478,7 @@ RESULT korb_do_prepend(CTX *c, korb_value *slots, korb_value klass, korb_slice m
 RESULT korb_super(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                   korb_value def_class, korb_value self, NODE *block, korb_value *def_env, korb_value captured_self,
                   const korb_value *frame_top, struct korb_supcache *const sc);
-/* node_super0..3: argc args staged at slots[-argc..-1]; bi/de/cs are the method's block trio cells */
+/* node_super_n: argc args staged at slots[-argc..-1]; bi/de/cs are the method's block trio cells */
 static inline RESULT korb_super_staged(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                                        korb_value dc, korb_value self, korb_value bi, korb_value de, korb_value cs,
                                        const korb_value *frame_base, struct korb_supcache *const sc) {

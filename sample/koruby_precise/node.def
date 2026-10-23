@@ -2071,35 +2071,14 @@ node_attr(CTX *c, NODE *n, korb_value *slots, int32_t self_off, void *descs, uin
     return RESULT_OK(slots[0]);
 }
 
-// `super(a0..a2)` with plain positional args: they are staged like a call's (no Array), and the
+// `super(a, ...)` with plain positional args: they are staged like a call's (no Array), and the
 // method's incoming block is forwarded from its trio as node_super_fwd does.  `self_off`/`dc_off`
 // read the frame's self + def_class cells; mid is the enclosing method's name (baked).
 NODE_DEF
-node_super0(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint32_t line, int32_t self_off, int32_t dc_off, int32_t biseq_off, int32_t def_env_off, int32_t cself_off, struct korb_supcache *sc@ref)
+node_super_n(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint32_t line, int32_t self_off, int32_t dc_off, int32_t biseq_off, int32_t def_env_off, int32_t cself_off, NODE **argv@children, struct korb_supcache *sc@ref)
 {
     (void)n;
-    return korb_super_staged(c, slots, mid, line, 0, slots[dc_off], slots[self_off], slots[biseq_off], slots[def_env_off], slots[cself_off], KORB_FBASE_AT(slots, dc_off), sc);
-}
-
-NODE_DEF
-node_super1(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint32_t line, int32_t self_off, int32_t dc_off, int32_t biseq_off, int32_t def_env_off, int32_t cself_off, korb_ref a0@child, struct korb_supcache *sc@ref)
-{
-    (void)n; (void)a0;
-    return korb_super_staged(c, slots, mid, line, 1, slots[dc_off], slots[self_off], slots[biseq_off], slots[def_env_off], slots[cself_off], KORB_FBASE_AT(slots, dc_off), sc);
-}
-
-NODE_DEF
-node_super2(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint32_t line, int32_t self_off, int32_t dc_off, int32_t biseq_off, int32_t def_env_off, int32_t cself_off, korb_ref a0@child, korb_ref a1@child, struct korb_supcache *sc@ref)
-{
-    (void)n; (void)a0; (void)a1;
-    return korb_super_staged(c, slots, mid, line, 2, slots[dc_off], slots[self_off], slots[biseq_off], slots[def_env_off], slots[cself_off], KORB_FBASE_AT(slots, dc_off), sc);
-}
-
-NODE_DEF
-node_super3(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint32_t line, int32_t self_off, int32_t dc_off, int32_t biseq_off, int32_t def_env_off, int32_t cself_off, korb_ref a0@child, korb_ref a1@child, korb_ref a2@child, struct korb_supcache *sc@ref)
-{
-    (void)n; (void)a0; (void)a1; (void)a2;
-    return korb_super_staged(c, slots, mid, line, 3, slots[dc_off], slots[self_off], slots[biseq_off], slots[def_env_off], slots[cself_off], KORB_FBASE_AT(slots, dc_off), sc);
+    return korb_super_staged(c, slots, mid, line, argv_cnt, slots[dc_off], slots[self_off], slots[biseq_off], slots[def_env_off], slots[cself_off], KORB_FBASE_AT(slots, dc_off), sc);
 }
 
 // `super(args) { block }` — explicit super with a literal block.  Args come from a
@@ -4319,25 +4298,6 @@ node_call_blkfwd_outer(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uin
 // `cself_off` read the frame's reserved block cells (odd-tagged); korb_yield
 // masks and sets up the block frame (incl. its captured self).
 NODE_DEF
-node_yield0(CTX *c, NODE *n, korb_value *slots, uint64_t flink, int32_t biseq_off, int32_t def_env_off, int32_t cself_off)
-{
-    const uint32_t line = korb_flink_line(flink);
-    korb_flink_stage(c, flink, slots);   /* the block frame links to THIS frame */
-    (void)n;
-    return korb_yield(c, slots, 0, line, slots[biseq_off], slots[def_env_off], &slots[cself_off]);
-}
-
-NODE_DEF
-node_yield1(CTX *c, NODE *n, korb_value *slots, uint64_t flink, int32_t biseq_off, int32_t def_env_off, int32_t cself_off, korb_ref a0@child)
-{
-    const uint32_t line = korb_flink_line(flink);
-    korb_flink_stage(c, flink, slots);   /* the block frame links to THIS frame */
-    (void)n; (void)a0;
-    return korb_yield(c, slots, 1, line, slots[biseq_off], slots[def_env_off], &slots[cself_off]);
-}
-
-// `yield a, b, ...` (≥2 values): stage all via argv@children, then yield argc.
-NODE_DEF
 node_yield_n(CTX *c, NODE *n, korb_value *slots, uint64_t flink, int32_t biseq_off, int32_t def_env_off, int32_t cself_off, NODE **argv@children)
 {
     const uint32_t line = korb_flink_line(flink);
@@ -4370,23 +4330,6 @@ node_yield_splat(CTX *c, NODE *n, korb_value *slots, uint64_t flink, int32_t bis
 // reads its block trio at node[trio_base..trio_base+2] (trio_base = method
 // frame_size - 3, add-baked at the method's pop).  Unlocks Enumerable mixins
 // (`def each; coll.each { yield }; end`).
-NODE_DEF
-node_yield_outer0(CTX *c, NODE *n, korb_value *slots, uint32_t line, int32_t prev_off, uint32_t depth, int32_t trio_base)
-{
-    (void)n;
-    korb_flink_stage_at(c, &slots[prev_off - KORB_EP_OFF], line);   /* the block frame links to THIS (block) frame */
-    return korb_yield_outer(c, slots, 0, line, &slots[prev_off], depth, trio_base);
-}
-
-NODE_DEF
-node_yield_outer1(CTX *c, NODE *n, korb_value *slots, uint32_t line, int32_t prev_off, uint32_t depth, int32_t trio_base, korb_ref a0@child)
-{
-    (void)n; (void)a0;
-    korb_flink_stage_at(c, &slots[prev_off - KORB_EP_OFF], line);   /* the block frame links to THIS (block) frame */
-    return korb_yield_outer(c, slots, 1, line, &slots[prev_off], depth, trio_base);
-}
-
-// `yield a, b, ...` from inside a block (≥2 values).
 NODE_DEF
 node_yield_outer_n(CTX *c, NODE *n, korb_value *slots, uint32_t line, int32_t prev_off, uint32_t depth, int32_t trio_base, NODE **argv@children)
 {

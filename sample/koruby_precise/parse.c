@@ -4657,36 +4657,28 @@ emit_super_fwd(struct kp_ctx *tc, uint32_t m_mid, uint32_t line, NODE *arr)
     return _s;
 }
 
-/* `super(a, b)` written directly in a method body with at most three plain positional
- * args: stage them like a call's (node_super0..3) instead of building an Array per call
+/* `super(a, b)` written directly in a method body with plain positional
+ * args: stage them like a call's (node_super_n) instead of building an Array per call
  * (node_super_fwd); the method's incoming block is forwarded the same way.  NULL = not
  * that shape (splat / keywords / &blk / ... / inside a block). */
 static NODE *
 emit_super_staged(struct kp_ctx *tc, const uint32_t m_mid, const uint32_t line, pm_node_t *const *const nodes, const uint32_t argc)
 {
     struct kp_frame *const mf = tc->frame;
-    if (argc > 3 || (mf->method_mid == 0 && !mf->dm_body)) return NULL;
+    if (mf->method_mid == 0 && !mf->dm_body) return NULL;
     for (uint32_t i = 0; i < argc; i++)
         if (PM_NODE_TYPE_P(nodes[i], PM_SPLAT_NODE) || PM_NODE_TYPE_P(nodes[i], PM_KEYWORD_HASH_NODE) ||
             PM_NODE_TYPE_P(nodes[i], PM_BLOCK_ARGUMENT_NODE) || PM_NODE_TYPE_P(nodes[i], PM_FORWARDING_ARGUMENTS_NODE))
             return NULL;
     mf->uses_block = true;                                /* reserve the block trio */
-    NODE *a[3] = { NULL, NULL, NULL };
+    NODE **const a = malloc(sizeof(NODE *) * (argc ? argc : 1));
+    if (!a) abort();
     WITH_CHAIN(tc, argc, ({ for (uint32_t i = 0; i < argc; i++) a[i] = transduce(tc, nodes[i]); 0; }));
     const int32_t N = (int32_t)argc;
     const int32_t soff = -1 - tc->chain - N, dco = -4 - tc->chain - N;
     const int32_t bo = -3 - tc->chain - N, deo = -2 - tc->chain - N, cso = -1 - tc->chain - N;
-    NODE *s;
-    switch (argc) {
-      case 0:  s = ALLOC_node_super0(m_mid, line, soff, dco, bo, deo, cso);
-               bake_add(tc, &s->u.node_super0.self_off); bake_add(tc, &s->u.node_super0.dc_off); break;
-      case 1:  s = ALLOC_node_super1(m_mid, line, soff, dco, bo, deo, cso, a[0]);
-               bake_add(tc, &s->u.node_super1.self_off); bake_add(tc, &s->u.node_super1.dc_off); break;
-      case 2:  s = ALLOC_node_super2(m_mid, line, soff, dco, bo, deo, cso, a[0], a[1]);
-               bake_add(tc, &s->u.node_super2.self_off); bake_add(tc, &s->u.node_super2.dc_off); break;
-      default: s = ALLOC_node_super3(m_mid, line, soff, dco, bo, deo, cso, a[0], a[1], a[2]);
-               bake_add(tc, &s->u.node_super3.self_off); bake_add(tc, &s->u.node_super3.dc_off); break;
-    }
+    NODE *const s = ALLOC_node_super_n(m_mid, line, soff, dco, bo, deo, cso, a, argc);
+    bake_add(tc, &s->u.node_super_n.self_off); bake_add(tc, &s->u.node_super_n.dc_off);
     return s;
 }
 
@@ -7045,14 +7037,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         }
 
         if (depth == 0) {                        /* yield at method top-level: read this frame's trio */
-            if (yargc == 0)
-                return KP_LINK(tc, node_yield0, kp_flink_at(tc, line, 0), -3 - tc->chain, -2 - tc->chain, -1 - tc->chain);
-            if (yargc == 1) {
-                NODE *a0;
-                WITH_CHAIN(tc, 1, (a0 = transduce(tc, yn->arguments->arguments.nodes[0])));
-                return KP_LINK(tc, node_yield1, kp_flink_at(tc, line, 1), -3 - (tc->chain + 1), -2 - (tc->chain + 1), -1 - (tc->chain + 1), a0);
-            }
-            NODE **argv = malloc(sizeof(NODE *) * yargc);          /* yield a, b, ... */
+            NODE **argv = malloc(sizeof(NODE *) * (yargc ? yargc : 1));   /* yield a, b, ... */
             if (!argv) abort();
             const int32_t saved = tc->chain;
             tc->chain = saved + (int32_t)yargc;
@@ -7063,21 +7048,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         }
         /* yield inside a block: trio_base = method frame_size - 3 (add-baked at
          * the method's pop); prev_off addresses this block frame's EP (base[-2]). */
-        if (yargc == 0) {
-            NODE *yo = ALLOC_node_yield_outer0(line, -2 - tc->chain, depth, -3);
-            bake_add(tc, &yo->u.node_yield_outer0.prev_off);     /* this-block fixup */
-            add_bake_to(mf, &yo->u.node_yield_outer0.trio_base); /* += method frame_size */
-            return yo;
-        }
-        if (yargc == 1) {
-            NODE *a0;
-            WITH_CHAIN(tc, 1, (a0 = transduce(tc, yn->arguments->arguments.nodes[0])));
-            NODE *yo = ALLOC_node_yield_outer1(line, -2 - (tc->chain + 1), depth, -3, a0);
-            bake_add(tc, &yo->u.node_yield_outer1.prev_off);
-            add_bake_to(mf, &yo->u.node_yield_outer1.trio_base);
-            return yo;
-        }
-        NODE **argv = malloc(sizeof(NODE *) * yargc);              /* yield a, b, ... inside a block */
+        NODE **argv = malloc(sizeof(NODE *) * (yargc ? yargc : 1));   /* yield a, b, ... inside a block */
         if (!argv) abort();
         const int32_t saved = tc->chain;
         tc->chain = saved + (int32_t)yargc;
