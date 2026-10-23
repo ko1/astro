@@ -5,6 +5,12 @@
 
 ## 2026-10-22 に入れたもの
 
+### Time.utc / local の usec の範囲は正確に、文字列の usec（gem: net-ftp の TIME_PARSER）
+
+- 7 番目の引数（usec）を double に直してから範囲を見ていて、1_000_000 にわずかに届かない Rational（"…999…" の 17 桁）が
+  1e6 に丸まって ArgumentError だった。正確な ns が取れるとき（korb_exact_ns）はそれで見る。範囲外のメッセージは CRuby と
+  同じ "subsecx out of range"、文字列の usec は 10 進の Integer として読む。hand: time_usec_exact_range_1023。
+
 ### TracePoint のフックの caller、:raise / :rescue の行（gem: tracer 5 → 2 ファイル）
 
 - フック（prelude の TracePoint.__fire）を C から link を置かずに送っていて、:line / :call のフックの caller がフック自身で

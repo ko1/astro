@@ -573,6 +573,7 @@ for は obj.each にブロックを渡して回す（korb_for_each）。範囲�
   同じ木で全体 make test 2 回・単独並列 200 回とも再現しない。
   g1023d（10/22、master 06ae74cf + 1 バイト系 regexp）では make test で出力 7 行目・STRESS で 9 行目と同じ gate の中で 2 回出た
   （どちらも全体を並列で流す中）。直後に hand/ 全体 3 回・単独 200 回超・STRESS=64 単独 40 回では再現しない。
+  g1023p（10/23、master 13d9943a + Time の usec）の STRESS でも出力 7 行目が 1 回（make test は通常どおり）。
 
 ## 未: gem drop-in (w13) で見つかった残り (2026-09-28)
 

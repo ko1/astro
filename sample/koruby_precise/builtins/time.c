@@ -741,16 +741,27 @@ static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, ko
         }
     }
     if (defs >= 7 && !cstyle) {                              /* Time.utc/local 7th arg = microseconds */
-        const korb_value uv = KORB_SLICE_GET(a, 6);
+        korb_value uv = KORB_SLICE_GET(a, 6);
+        if (UNLIKELY(KORB_STRING_P(uv))) {                   /* obj2subsecx: a String is a decimal Integer */
+            char ub[64];                                      /* a C copy: the parse may allocate (a Bignum) */
+            const KorbString *const us_s = VAL2STR(uv);
+            const uint32_t ul = us_s->len < sizeof ub ? us_s->len : (uint32_t)sizeof ub - 1;
+            memcpy(ub, korb_str_ptr(us_s), ul);
+            korb_value iv;
+            if (us_s->len >= sizeof ub || !korb_str_to_int(c, slots, ub, ul, 10, &iv))
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid value for Integer(): \"%.*s\"", (int)ul, ub);
+            uv = iv;
+        }
         double us = 0;
         if (FIXNUM_P(uv)) us = (double)FIX2LONG(uv);
         else if (KORB_FLOAT_P(uv)) us = korb_float_val(uv);
         else korb_num_to_d(uv, &us);
-        if (UNLIKELY(us < 0 || us >= 1000000))               /* CRuby: usec must fit one second */
-            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "argument out of range");
-        subsec = us / 1e6;                                   /* an explicit usec REPLACES the seconds fraction */
         __int128 tt; int64_t xn, xd;
-        if (korb_exact_ns(uv, 1000, &tt, &xn, &xd) && tt >= 0 && tt < 1000000000) { exact_ns = (long)tt; srn = xn; srd = xd; }
+        const bool exact = korb_exact_ns(uv, 1000, &tt, &xn, &xd);   /* a Rational just below 1_000_000 rounds up as a double */
+        if (UNLIKELY(exact ? (tt < 0 || tt >= 1000000000) : (us < 0 || us >= 1000000)))   /* usec must fit one second */
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "subsecx out of range");
+        subsec = us / 1e6;                                   /* an explicit usec REPLACES the seconds fraction */
+        if (exact) { exact_ns = (long)tt; srn = xn; srd = xd; }
         else { exact_ns = -1; srn = 0; srd = 1; }
     }
     /* CRuby raises ArgumentError for out-of-range components (no mktime rollover). */
