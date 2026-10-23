@@ -2468,9 +2468,12 @@ static bool korb_const_name_rest_ok(struct korb_vm *const vm, const char *const 
 /* the same in the name's own encoding: a legacy charset's head (ISO-8859-15 Þ, Windows-31J Ａ) is judged as Unicode */
 static bool korb_const_name_head_upper_enc(struct korb_vm *const vm, const char *const nm, const uint32_t len, const uint32_t enc) {
     if (len == 0) return false;
-    if ((unsigned char)nm[0] < 0x80 || enc == KORB_ENC_UTF8 || enc == KORB_ENC_USASCII || enc == KORB_ENC_BINARY ||
-        !korb_enc_ascii_compat_idx(vm, enc) || korb_enc_is_utf8_family(vm, enc))
-        return korb_const_name_head_upper(nm);
+    const unsigned char b = (unsigned char)nm[0];
+    if (b < 0x80 || enc == KORB_ENC_UTF8 || enc == KORB_ENC_USASCII || enc == KORB_ENC_BINARY ||
+        !korb_enc_ascii_compat_idx(vm, enc) || korb_enc_is_utf8_family(vm, enc)) {
+        const uint32_t clen = b >= 0xF0 ? 4u : b >= 0xE0 ? 3u : b >= 0xC0 ? 2u : 1u;   /* read no byte past the name */
+        return clen <= len && korb_const_name_head_upper(nm);
+    }
     const uint32_t cl = korb_str_char_bytes(vm, enc, (const unsigned char *)nm, 0, len);
     char *const u = korb_tc_to_utf8_dup(korb_enc_name_of(vm, enc), (const unsigned char *)nm, cl);
     const bool up = u != NULL && korb_const_name_head_upper(u);

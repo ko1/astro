@@ -570,6 +570,9 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 static RESULT korb_m_ary_take(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
 static RESULT korb_range_seq(CTX *c, korb_value *slots, korb_sword_t from, uint32_t take, int step);   /* fwd */
+static inline bool korb_range_endless_p(const KorbRange *r);   /* fwd */
+static RESULT korb_range_via_enum(CTX *c, korb_value *slots, korb_ref self, const char *name, korb_slice a,
+                                  NODE *block, korb_value *def_env, korb_value *cself);   /* fwd */
 static RESULT korb_m_range_take(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const bool inf_end = KORB_FLOAT_P(SELF_RANGE->rend) && isinf(korb_float_val(SELF_RANGE->rend)) && korb_float_val(SELF_RANGE->rend) > 0;
     if (SELF_RANGE->rend == KORB_NIL || inf_end) {      /* endless / +Infinity end: take n consecutive from begin */
@@ -599,6 +602,7 @@ static RESULT korb_m_range_take(CTX *c, korb_value *slots, korb_ref self, korb_s
     }
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
+        if (korb_range_endless_p(SELF_RANGE)) return korb_range_via_enum(c, slots, self, "take", a, NULL, NULL, NULL);
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_take(c, slots + 1, KORB_REF_AT(&slots[0]), a);
     }
@@ -760,6 +764,10 @@ static RESULT korb_m_range_each(CTX *c, korb_value *slots, korb_ref self, korb_s
             slots[0] = KORB_REF_GET(self);
             return korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "__each_endless_enum", 19), 0, 0, NULL, NULL, NULL);
         }
+        if (re0 != KORB_NIL && korb_range_endless_p(SELF_RANGE)) {   /* a Bignum bound: drive #each, sized by #size */
+            slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "each", 4));
+            return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
+        }
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, a));
         slots[1] = UNWRAP(korb_enum_desc(c, slots + 1, KORB_REF_GET(self), "each"));
         const RESULT er0 = korb_enum_new(c, slots + 2, slots[0], slots[1]);
@@ -822,6 +830,20 @@ static RESULT korb_m_range_each(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi) && KORB_OBJECT_P(SELF_RANGE->rbegin) &&
         korb_responds_to(c, SELF_RANGE->rbegin, korb_intern_lit(c->vm, "succ", 4)))
         return korb_range_succ_iter(c, slots, self, block, def_env, captured_self);
+    if ((FIXNUM_P(SELF_RANGE->rbegin) || KORB_BIGNUM_P(SELF_RANGE->rbegin)) &&
+        (FIXNUM_P(SELF_RANGE->rend) || KORB_BIGNUM_P(SELF_RANGE->rend)) && !korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
+        /* a Bignum bound ((1...2**224).find): count up without materializing the range */
+        slots[0] = SELF_RANGE->rbegin;
+        for (;;) {
+            const int cmp = korb_int_cmp(slots[0], SELF_RANGE->rend);
+            if (cmp > 0 || (cmp == 0 && SELF_RANGE->exclude_end)) break;
+            slots[1] = slots[0];
+            const RESULT r = korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, captured_self);
+            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            slots[0] = UNWRAP(korb_plus_slow(c, slots + 2, KORB_REF_AT(&slots[0]), LONG2FIX(1), 0));
+        }
+        return RESULT_OK(KORB_REF_GET(self));
+    }
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* non-integer (e.g. String) range → via to_a */
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, a));
         RESULT r = korb_m_ary_each(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, captured_self);
@@ -1126,7 +1148,13 @@ static RESULT korb_m_range_reverse_each(CTX *c, korb_value *slots, korb_ref self
  * Slices are pre-built into a rooted array so yielding is GC-safe. */
 /* An endless range cannot become an array: Enumerable's own version (the prelude's,
  * kept as __enum_<name>) walks it with #each and stops where the block does, as CRuby's. */
-static inline bool korb_range_endless_p(const KorbRange *r) { return r->rend == KORB_NIL && r->rbegin != KORB_NIL; }
+/* iterate through #each (the Enumerable version) rather than materialize: endless, or an Integer range with a
+ * Bignum bound ((1...2**224).find stops early, its to_a never ends) */
+static inline bool korb_range_endless_p(const KorbRange *r) {
+    return (r->rend == KORB_NIL && r->rbegin != KORB_NIL) ||
+           ((FIXNUM_P(r->rbegin) || KORB_BIGNUM_P(r->rbegin)) && (KORB_BIGNUM_P(r->rbegin) || KORB_BIGNUM_P(r->rend)) &&
+            (FIXNUM_P(r->rend) || KORB_BIGNUM_P(r->rend)));
+}
 static RESULT
 korb_range_via_enum(CTX *c, korb_value *slots, korb_ref self, const char *name, korb_slice a,
                     NODE *block, korb_value *def_env, korb_value *cself)

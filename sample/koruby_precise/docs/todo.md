@@ -588,6 +588,10 @@ for は obj.each にブロックを渡して回す（korb_for_each）。範囲�
   同じ木で全体 make test 2 回・単独並列 200 回とも再現しない。
   g1023d（10/22、master 06ae74cf + 1 バイト系 regexp）では make test で出力 7 行目・STRESS で 9 行目と同じ gate の中で 2 回出た
   （どちらも全体を並列で流す中）。直後に hand/ 全体 3 回・単独 200 回超・STRESS=64 単独 40 回では再現しない。
+- 2026-10-23（e486f390 + Range の Bignum 端）: 全体の make test で t/hand/dup_bulk_copy.rb の出力 16・37 行目（`hk[[1, 2]]`：挿入後に
+  変えた Array キー、CRuby nil）が 2 回とも食い違った。同じプロセスの 2 周で揃って出るので、プロセスごとの種で決まる衝突と見る
+  （単独 6 回は一致）。g1023u の同じ回では dm_super_escaped_proc_1019 の 12 行目も 1 回だけ違ったが、こちらは別件（BINARY の定数名で
+  名前の先を読んでいた、e486f390 の後に修正）。
   g1023p（10/23、master 13d9943a + Time の usec）の STRESS でも出力 7 行目が 1 回（make test は通常どおり）。
 
 ## 未: gem drop-in (w13) で見つかった残り (2026-09-28)

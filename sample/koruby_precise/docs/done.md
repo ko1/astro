@@ -5,6 +5,11 @@
 
 ## 2026-10-22 に入れたもの
 
+### 端が Bignum の Integer の範囲は配列にせず回す（gem: ecdsa の prime_field_spec がメモリを使い切っていた）
+
+- (1...2**224).find { } が to_a を作っていた（korb_range_int_bounds が通らないと配列に落ちる）。Range#each は Fixnum を越えても
+  korb_int_cmp と korb_plus_slow で数え上げ、find / take / each_slice など endless と同じく Enumerable の版へ回す
+  （korb_range_endless_p を広げた）。ブロック無しの #each は #size 付きの遅延 Enumerator。hand: range_bignum_bound_lazy_1023。
 ### 他のエンコーディングの定数名（test_parse 8 → 6）
 
 - const_set / const_get / const_defined? / remove_const の名前の判定が UTF-8 だけを見ていて、ISO-8859-15 の Þ や
