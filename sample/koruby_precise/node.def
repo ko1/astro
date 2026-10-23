@@ -185,13 +185,11 @@ node_bignum(CTX *c, NODE *n, korb_value *slots, const char *digits, uint32_t len
     return RESULT_OK(out);
 }
 
-// Regexp literal `/pat/` — one Regexp per literal, like CRuby (`def f = /x/; f.equal?(f)`);
-// a fresh object per run missed strscan's identity cache and recompiled its \G wrapper.
-// `flags` carries the prism regex bits (IGNORE_CASE=4/EXTENDED=8/MULTI_LINE=16).
-NODE_DEF
-node_regexp(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint32_t len, uint32_t flags, struct korb_fscache *rc@ref)
+#ifndef NODE_SKIP_COLD
+// node_regexp's first run: build the Regexp and keep it in once_vals
+RESULT
+korb_regexp_lit_fill(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint32_t len, uint32_t flags, struct korb_fscache *rc)
 {
-    if (LIKELY(rc->idx_plus1 != 0)) return RESULT_OK(c->vm->once_vals[rc->idx_plus1 - 1]);
     korb_value src = UNWRAP(korb_str_new(c, slots, bytes, len));
     uint32_t rf = flags;
     if (UNLIKELY(flags & (64u | 256u)))                      /* an EUC-JP / Windows-31J literal: its source is in that encoding */
@@ -205,6 +203,16 @@ node_regexp(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint32_t len,
     korb_once_set(c->vm, n, re);                             /* once_vals is a GC root */
     rc->idx_plus1 = c->vm->once_cnt;
     return RESULT_OK(re);
+}
+#endif
+// Regexp literal `/pat/` — one Regexp per literal, like CRuby (`def f = /x/; f.equal?(f)`);
+// a fresh object per run missed strscan's identity cache and recompiled its \G wrapper.
+// `flags` carries the prism regex bits (IGNORE_CASE=4/EXTENDED=8/MULTI_LINE=16).
+NODE_DEF
+node_regexp(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint32_t len, uint32_t flags, struct korb_fscache *rc@ref)
+{
+    if (LIKELY(rc->idx_plus1 != 0)) return RESULT_OK(c->vm->once_vals[rc->idx_plus1 - 1]);
+    return korb_regexp_lit_fill(c, n, slots, bytes, len, flags, rc);
 }
 
 // Interpolated Regexp `/...#{ }.../` — the source String is built at runtime by
@@ -344,7 +352,7 @@ node_readonly_gvar(CTX *c, NODE *n, korb_value *slots, const char *name, uint32_
 // `$/ = v` and friends: CRuby warns (verbose mode) when a deprecated separator
 // global is set to a non-nil value.  The write itself is done by the caller.
 // $VERBOSE keeps only nil/true/false; $. coerces through #to_int (kind 1).
-NODE_DEF
+NODE_DEF @noinline
 node_gvar_coerce(CTX *c, NODE *n, korb_value *slots, uint32_t kind, korb_value val@child)
 {
     (void)n;
@@ -737,8 +745,10 @@ node_mul(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@
 }
 
 // CRuby floor semantics for / and % (sign follows the divisor).
-NODE_DEF
-node_div(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink)
+#ifndef NODE_SKIP_COLD
+// node_div past its two-fixnum path, one copy in the binary
+RESULT
+korb_div_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink)
 {
     if (UNLIKELY(c->vm->basic_op_redefined)) { slots[0] = KORB_REF_GET(lhs); slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, "/", 1), korb_flink_line(flink), 1)); }
     korb_value l = KORB_REF_GET(lhs);
@@ -776,9 +786,29 @@ node_div(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@
     { bool h; RESULT ur = korb_user_binop(c, slots + 1, l, rhs, "/", &h); if (h) return ur; }
     return KP_OPD(c, flink, slots, lhs, "/", korb_raise_op_nomethod(c, slots + 1, korb_flink_line(flink), "/", KORB_REF_GET(lhs), slots[0]));
 }
-
+#endif
 NODE_DEF
-node_mod(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink)
+node_div(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink)
+{
+    (void)n;
+    if (LIKELY(!c->vm->basic_op_redefined)) {
+        const korb_value l = KORB_REF_GET(lhs);
+        if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
+            const korb_sword_t a = FIX2LONG(l), b = FIX2LONG(rhs);
+            if (LIKELY(b != 0)) {
+                korb_sword_t q = a / b;
+                if ((a % b != 0) && ((a ^ b) < 0)) q--;
+                if (LIKELY(FIXABLE(q))) return RESULT_OK(LONG2FIX(q));
+            }
+        }
+    }
+    return korb_div_generic(c, slots, lhs, rhs, flink);
+}
+
+#ifndef NODE_SKIP_COLD
+// node_mod past its two-fixnum path, one copy in the binary
+RESULT
+korb_mod_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink)
 {
     if (UNLIKELY(c->vm->basic_op_redefined)) { slots[0] = KORB_REF_GET(lhs); slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, "%", 1), korb_flink_line(flink), 1)); }
     korb_value l = KORB_REF_GET(lhs);
@@ -803,6 +833,24 @@ node_mod(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@
         return KP_OPD(c, flink, slots, lhs, "%", korb_raise(c, slots, KORB_E_TYPE, korb_flink_line(flink), "%s can't be coerced into Integer", korb_coerce_fail_name(c, rhs)));
     slots[0] = l; slots[1] = rhs;                       /* Integer#% (coerces obj#coerce) / Range#% / user-defined % via dispatch */
     return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, "%", 1), korb_flink_line(flink), 1));
+}
+#endif
+NODE_DEF
+node_mod(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink)
+{
+    (void)n;
+    if (LIKELY(!c->vm->basic_op_redefined)) {
+        const korb_value l = KORB_REF_GET(lhs);
+        if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
+            const korb_sword_t a = FIX2LONG(l), b = FIX2LONG(rhs);
+            if (LIKELY(b != 0)) {
+                korb_sword_t r = a % b;
+                if (r != 0 && ((r ^ b) < 0)) r += b;
+                return RESULT_OK(LONG2FIX(r));
+            }
+        }
+    }
+    return korb_mod_generic(c, slots, lhs, rhs, flink);
 }
 
 // ---- bitwise / shift -------------------------------------------------------
@@ -922,9 +970,10 @@ node_shr(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@
     return KP_DEOPT(c, flink, slots, korb_send(c, slots + 1, c->vm->mid_shr, korb_flink_line(flink), 1));
 }
 
-// Unary minus.  Single child → register form.
-NODE_DEF
-node_neg(CTX *c, NODE *n, korb_value *slots, korb_value v@child, uint32_t line, struct korb_inlcache *ic@ref)
+#ifndef NODE_SKIP_COLD
+// node_neg past its fixnum path, one copy in the binary
+RESULT
+korb_neg_generic(CTX *c, korb_value *slots, korb_value v, uint32_t line, struct korb_inlcache *ic)
 {
     if (UNLIKELY(c->vm->basic_op_redefined)) { slots[0] = v; return korb_send(c, slots + 1, c->vm->mid_uminus, line, 0); }
     if (LIKELY(FIXNUM_P(v))) {
@@ -939,6 +988,18 @@ node_neg(CTX *c, NODE *n, korb_value *slots, korb_value v@child, uint32_t line, 
     RESULT dr;                                   /* `-str` (psych dedups every scalar: ~5M per run) through the node's cache */
     if (korb_deopt_cfunc_cached(c, slots + 1, c->vm->mid_uminus, line, 0, ic, &dr)) return dr;
     return korb_send(c, slots + 1, c->vm->mid_uminus, line, 0);
+}
+#endif
+// Unary minus.  Single child → register form.
+NODE_DEF
+node_neg(CTX *c, NODE *n, korb_value *slots, korb_value v@child, uint32_t line, struct korb_inlcache *ic@ref)
+{
+    (void)n;
+    if (LIKELY(!c->vm->basic_op_redefined && FIXNUM_P(v))) {
+        const korb_sword_t i = -FIX2LONG(v);
+        if (LIKELY(FIXABLE(i))) return RESULT_OK(LONG2FIX(i));
+    }
+    return korb_neg_generic(c, slots, v, line, ic);
 }
 
 // ---- comparison ------------------------------------------------------------
@@ -1604,6 +1665,40 @@ node_post_while(CTX *c, NODE *n, korb_value *slots, NODE *cond, NODE *body, uint
     return RESULT_OK(KORB_NIL);
 }
 
+#ifndef NODE_SKIP_COLD
+// node_for over anything but an Array / Integer Range: drive #each, or materialize into slots[iter_off].
+// *done = the result is for's value; otherwise slots[iter_off] holds an Array.
+RESULT
+korb_for_prepare(CTX *c, korb_value *slots, int32_t orig_off, int32_t iter_off, uint32_t one, NODE *blk, int32_t self_off, int32_t base_off, uint32_t line, bool *done)
+{
+    *done = false;
+    if (one & 2u) {   /* obj.each { body } (CRuby): an endless / Float / String range too */
+        slots[0] = slots[iter_off];
+        const RESULT er = korb_for_each(c, slots, blk, &slots[base_off], &slots[self_off], line);
+        if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+        *done = true;
+        return RESULT_OK(er.value == KORB_UNDEF ? slots[orig_off] : er.value);   /* a `break` gives its value */
+    }
+    slots[0] = slots[iter_off];
+    if (KORB_RANGE_P(slots[iter_off])) {               /* Range: #to_a is a direct C loop and == #each */
+        RESULT ta = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_a", 4), 0, 0);
+        if (UNLIKELY(ta.state != KORB_NORMAL)) return ta;
+        slots[iter_off] = ta.value;
+    } else {                                           /* CRuby: `for x in obj` is obj.each{|x|…} — drive #each */
+        slots[1] = ID2SYM(korb_intern_lit(c->vm, "each", 4));                              /* [recv, :each] end at base[-1] */
+        RESULT en = korb_send(c, slots + 2, korb_intern_lit(c->vm, "to_enum", 7), 0, 1);   /* enum_for(:each): respects a singleton #each */
+        if (UNLIKELY(en.state != KORB_NORMAL)) return en;
+        slots[0] = en.value;
+        RESULT ta = (one & 1u) ? korb_send(c, slots + 1, korb_intern_lit(c->vm, "__for_firsts", 12), 0, 0)
+                        : korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_a", 4), 0, 0);      /* materialize (finite) */
+        if (UNLIKELY(ta.state != KORB_NORMAL)) return ta;
+        slots[iter_off] = ta.value;
+    }
+    if (UNLIKELY(!KORB_ARRAY_P(slots[iter_off])))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "for: collection is not iterable");
+    return RESULT_OK(KORB_NIL);
+}
+#endif
 // `for VAR in COLL; BODY; end` — no new scope: VAR and BODY's locals live in
 // the enclosing frame, so BODY is transduced there (unlike a block).  The
 // collection is materialized to an Array (via to_a) into a synth local, then
@@ -1633,30 +1728,10 @@ node_for(CTX *c, NODE *n, korb_value *slots, int32_t orig_off, int32_t iter_off,
         }
         return RESULT_OK(slots[orig_off]);
     }
-    if ((one & 2u) && !KORB_ARRAY_P(slots[iter_off])) {   /* obj.each { body } (CRuby): an endless / Float / String range too */
-        slots[0] = slots[iter_off];
-        const RESULT er = korb_for_each(c, slots, blk, &slots[base_off], &slots[self_off], line);
-        if (UNLIKELY(er.state != KORB_NORMAL)) return er;
-        return RESULT_OK(er.value == KORB_UNDEF ? slots[orig_off] : er.value);   /* a `break` gives its value */
-    }
-    if (!KORB_ARRAY_P(slots[iter_off])) {
-        slots[0] = slots[iter_off];
-        if (KORB_RANGE_P(slots[iter_off])) {               /* Range: #to_a is a direct C loop and == #each */
-            RESULT ta = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_a", 4), 0, 0);
-            if (UNLIKELY(ta.state != KORB_NORMAL)) return ta;
-            slots[iter_off] = ta.value;
-        } else {                                           /* CRuby: `for x in obj` is obj.each{|x|…} — drive #each */
-            slots[1] = ID2SYM(korb_intern_lit(c->vm, "each", 4));                              /* [recv, :each] end at base[-1] */
-            RESULT en = korb_send(c, slots + 2, korb_intern_lit(c->vm, "to_enum", 7), 0, 1);   /* enum_for(:each): respects a singleton #each */
-            if (UNLIKELY(en.state != KORB_NORMAL)) return en;
-            slots[0] = en.value;
-            RESULT ta = (one & 1u) ? korb_send(c, slots + 1, korb_intern_lit(c->vm, "__for_firsts", 12), 0, 0)
-                            : korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_a", 4), 0, 0);      /* materialize (finite) */
-            if (UNLIKELY(ta.state != KORB_NORMAL)) return ta;
-            slots[iter_off] = ta.value;
-        }
-        if (UNLIKELY(!KORB_ARRAY_P(slots[iter_off])))
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "for: collection is not iterable");
+    if (UNLIKELY(!KORB_ARRAY_P(slots[iter_off]))) {
+        bool done;
+        const RESULT pr = korb_for_prepare(c, slots, orig_off, iter_off, one, blk, self_off, base_off, line, &done);
+        if (UNLIKELY(pr.state != KORB_NORMAL) || done) return pr;
     }
     for (uint32_t i = 0; ; i++) {
         const KorbArray *a = VAL2ARY(slots[iter_off]);     /* re-read: body may move it */
@@ -1748,6 +1823,19 @@ node_match_pred(CTX *c, NODE *n, korb_value *slots, korb_value subj@child, void 
     return korb_pat_match(c, slots, slots + 1, KORB_REF_AT(&slots[0]), (const struct korb_pat *)desc);
 }
 
+#ifndef NODE_SKIP_COLD
+// `subj => pat` did not match: NoMatchingPatternError, the message is the inspected subject (CRuby)
+RESULT
+korb_match_req_fail(CTX *c, korb_value *slots)
+{
+    char *ibuf = NULL; size_t ilen = 0;
+    FILE *ims = open_memstream(&ibuf, &ilen);
+    if (ims) { korb_fprint_inspect(c, ims, slots[0]); fclose(ims); }
+    RESULT rr = korb_raise(c, slots, KORB_E_NO_MATCHING_PATTERN, 0, "%s", ibuf ? ibuf : "");
+    free(ibuf);
+    return rr;
+}
+#endif
 // pattern match `expr => pattern` → nil, or raise on no match.
 NODE_DEF
 node_match_req(CTX *c, NODE *n, korb_value *slots, korb_value subj@child, void *desc)
@@ -1756,14 +1844,7 @@ node_match_req(CTX *c, NODE *n, korb_value *slots, korb_value subj@child, void *
     slots[0] = subj;
     RESULT m = korb_pat_match(c, slots, slots + 1, KORB_REF_AT(&slots[0]), (const struct korb_pat *)desc);
     if (UNLIKELY(m.state != KORB_NORMAL)) return m;
-    if (m.value != KORB_TRUE) {                          /* message is the inspected subject (CRuby) */
-        char *ibuf = NULL; size_t ilen = 0;
-        FILE *ims = open_memstream(&ibuf, &ilen);
-        if (ims) { korb_fprint_inspect(c, ims, slots[0]); fclose(ims); }
-        RESULT rr = korb_raise(c, slots, KORB_E_NO_MATCHING_PATTERN, 0, "%s", ibuf ? ibuf : "");
-        free(ibuf);
-        return rr;
-    }
+    if (UNLIKELY(m.value != KORB_TRUE)) return korb_match_req_fail(c, slots);
     return RESULT_OK(KORB_NIL);
 }
 
@@ -2586,6 +2667,18 @@ node_const(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym@sym, uint32_t o
     return korb_const_read_slow(c, n, slots);
 }
 
+#ifndef NODE_SKIP_COLD
+// node_defined kind 0 (`defined?(foo)`): a method of self, a top-level function, or respond_to_missing?
+bool
+korb_defined_fcall_p(CTX *c, korb_value *slots, int32_t self_off, uint32_t id)
+{
+    const struct korb_vm *const vm = c->vm;
+    if (korb_responds_to(c, slots[self_off], id)) return true;
+    for (uint32_t i = 0; i < vm->method_cnt; i++)            /* top-level / global function table */
+        if (vm->methods[i]->mid == id) return true;
+    return korb_responds_to_coerce(c, slots, slots[self_off], id);   /* respond_to?(sym, true) → respond_to_missing? */
+}
+#endif
 // `defined?(expr)` → a description String or nil (expr is NOT evaluated).
 // kind: 0=method-on-self, 2=@ivar, 3=$global, 4="local-variable",
 // 5="expression", 6="self", 7="method"(fixed, receiver call), 8="nil",
@@ -2598,12 +2691,7 @@ node_defined(CTX *c, NODE *n, korb_value *slots, uint32_t kind, uint32_t id@sym,
     struct korb_vm *const vm = c->vm;
     const char *res = NULL;
     switch (kind) {
-      case 0:
-        if (korb_responds_to(c, slots[self_off], id)) { res = "method"; break; }
-        for (uint32_t i = 0; i < vm->method_cnt; i++)            /* top-level / global function table */
-            if (vm->methods[i]->mid == id) { res = "method"; break; }
-        if (!res && korb_responds_to_coerce(c, slots, slots[self_off], id)) res = "method";   /* respond_to?(sym, true) → respond_to_missing? */
-        break;
+      case 0: if (korb_defined_fcall_p(c, slots, self_off, id)) res = "method"; break;
       case 2: if (korb_ivar_defined(c, slots[self_off], ID2SYM(id))) res = "instance-variable"; break;   /* membership, not value (nil counts) */
       case 3: { uint32_t i = korb_const_index(vm, id); if (i != UINT32_MAX) res = "global-variable"; break; }   /* a global assigned nil is still defined */
       case 4: res = "local-variable"; break;
@@ -2628,7 +2716,7 @@ node_defined(CTX *c, NODE *n, korb_value *slots, uint32_t kind, uint32_t id@sym,
 // autoload — the runtime cref, the baked lexical nesting (Module.nesting: a
 // `module A::B` body does not see A's constants), the innermost cref's
 // ancestry, then the top level.
-NODE_DEF
+NODE_DEF @noinline
 node_defined_const(CTX *c, NODE *n, korb_value *slots, uint32_t id@sym, int32_t self_off, int32_t dc_off, struct korb_constcache *cache@ref)
 {
     (void)n;
@@ -2747,7 +2835,7 @@ node_const_path(CTX *c, NODE *n, korb_value *slots, uint32_t name@sym, uint32_t 
 // defined?(A::B::C) — a nested (or otherwise non-bare) parent: evaluate the parent
 // path (nil if it raises, i.e. any segment is undefined), then run the same
 // owner-aware membership test as the static two-segment form.
-NODE_DEF
+NODE_DEF @noinline
 node_defined_cpath_dyn(CTX *c, NODE *n, korb_value *slots, NODE *parent, uint32_t name@sym)
 {
     (void)n;
@@ -2770,7 +2858,7 @@ node_defined_cpath_dyn(CTX *c, NODE *n, korb_value *slots, NODE *parent, uint32_
 // not a constant of A (or its ancestors); "constant" otherwise.  A is resolved by
 // its (rightmost) name from the flat table, so top-level `M::X` works; a lexically
 // scoped or dynamic parent goes through node_defined_cpath_dyn.
-NODE_DEF
+NODE_DEF @noinline
 node_defined_cpath(CTX *c, NODE *n, korb_value *slots, uint32_t owner_name@sym, uint32_t name@sym)
 {
     (void)n;
@@ -2827,6 +2915,68 @@ node_defined_yield(CTX *c, NODE *n, korb_value *slots, int32_t biseq_off)
     return RESULT_OK(korb_defined_str(c, slots, "yield"));
 }
 
+#ifndef NODE_SKIP_COLD
+// node_const_set: the typed predefined globals are checked on assignment (CRuby).  Returns the value to store.
+RESULT
+korb_gvar_set_check(CTX *c, korb_value *slots, const char *gn, korb_value val)
+{
+    if (strcmp(gn, "$stdout") == 0 || strcmp(gn, "$stderr") == 0) {
+        slots[0] = val;                       /* park: #respond_to_missing? can run Ruby */
+        /* a mock answers through its own #respond_to? / #respond_to_missing?
+         * (rspec doubles are handed to $stdout in tty-screen's specs) */
+        const bool writable = korb_responds_to_coerce_p(c, slots + 1, &slots[0], korb_intern_lit(c->vm, "write", 5));
+        val = slots[0];                       /* re-read (the probe may have moved it) */
+        if (!writable) {   /* CRuby names the CLASS: "NilClass given", not "nil given" */
+            const char *const vn = (val == KORB_NIL) ? "NilClass"
+                                 : (val == KORB_TRUE) ? "TrueClass"
+                                 : (val == KORB_FALSE) ? "FalseClass" : korb_coerce_name(c, val);
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "%s must have write method, %s given", gn, vn);
+        }
+    }
+    if (strcmp(gn, "$~") == 0 && val != KORB_NIL && !KORB_MATCHDATA_P(val))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected MatchData)",
+                          korb_coerce_name(c, val));
+    if (strcmp(gn, "$,") == 0 && val != KORB_NIL && !KORB_STRING_P(val))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "value of $, must be String");
+    if (strcmp(gn, "$;") == 0 && val != KORB_NIL && !KORB_STRING_P(val) && !KORB_REGEXP_P(val))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "value of $; must be String or Regexp");
+    if (strcmp(gn, "$/") == 0 || strcmp(gn, "$-0") == 0 || strcmp(gn, "$\\") == 0) {
+        /* the record separators take a String (no #to_str) or nil; `$/` also
+         * freezes a copy, so a later mutation cannot change the separator */
+        if (val != KORB_NIL) {
+            if (!KORB_STRING_P(val))
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "value of %s must be String", gn);
+            if (gn[1] != '\\' && !(((const AroObjectHeader *)(uintptr_t)val)->flags & KORB_FL_FROZEN)) {
+                slots[0] = val;                     /* park: the copy allocates (the source can move) */
+                RESULT dup = korb_str_dup_pub(c, slots + 1, &slots[0]);
+                if (UNLIKELY(dup.state != KORB_NORMAL)) return dup;
+                ((AroObjectHeader *)(uintptr_t)dup.value)->flags |= KORB_FL_FROZEN;
+                val = dup.value;
+            }
+        }
+        if (strcmp(gn, "$/") == 0 || strcmp(gn, "$-0") == 0) {   /* the two names are one variable */
+            const uint32_t other = korb_intern(c->vm, gn[1] == '/' ? "$-0" : "$/", gn[1] == '/' ? 3 : 2);
+            korb_const_define_owned(c, other, val, KORB_NIL);
+        }
+    }
+    if (strcmp(gn, "$.") == 0 && !FIXNUM_P(val)) {   /* the line counter takes any #to_int */
+        korb_value iv = val;
+        const char *const on = korb_coerce_name(c, iv);
+        RESULT ir = korb_coerce_to_int_pub(c, slots, &iv);
+        if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+        if (ir.value == KORB_FALSE)
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", on);
+        val = iv;
+    }
+    return RESULT_OK(val);
+}
+#endif
+// the names korb_gvar_set_check knows start $s $~ $, $; $/ $- $\\ $.
+static inline bool
+korb_gvar_checked_name_p(const char *gn)
+{
+    switch (gn[1]) { case 's': case '~': case ',': case ';': case '/': case '-': case '\\': case '.': return true; default: return false; }
+}
 // constant write (`FOO = expr`) — stores into the VM const table (libc-backed,
 // root-scanned), returns the value.
 NODE_DEF
@@ -2841,65 +2991,19 @@ node_const_set(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym@sym, uint32
     /* an unnamed cref (`class << obj`) can only be named by the running self;
      * inside an eval'd string the cref the eval was given wins (CRuby) */
     /* a global ($x) shares this table but is never owned by a module */
-    const bool is_gvar = korb_sym_name(c->vm, name_sym)[0] == '$';
+    const char *const gn = korb_sym_name(c->vm, name_sym);
+    const bool is_gvar = gn[0] == '$';
     korb_value ownc = is_gvar ? KORB_NIL
                      : KORB_CLASS_P(owner) ? owner
                      : (self_off != INT32_MIN && KORB_CLASS_P(slots[self_off])) ? korb_eval_body_ns(c, slots[self_off])   /* an unnamed body: self IS the cref */
                      : KORB_CLASS_P(c->eval_cref) ? c->eval_cref
                      : KORB_NIL;
-    /* the typed predefined globals are checked on assignment (CRuby) */
-    { const char *const gn = korb_sym_name(c->vm, name_sym);
-      if (UNLIKELY(gn[0] == '$')) {
-          ownc = KORB_NOT_REF(ownc);                    /* a global has no owner (nil): the checks below may run Ruby */
-          if (strcmp(gn, "$stdout") == 0 || strcmp(gn, "$stderr") == 0) {
-              slots[0] = val;                       /* park: #respond_to_missing? can run Ruby */
-              /* a mock answers through its own #respond_to? / #respond_to_missing?
-               * (rspec doubles are handed to $stdout in tty-screen's specs) */
-              const bool writable = korb_responds_to_coerce_p(c, slots + 1, &slots[0], korb_intern_lit(c->vm, "write", 5));
-              val = slots[0];                       /* re-read (the probe may have moved it) */
-              if (!writable) {   /* CRuby names the CLASS: "NilClass given", not "nil given" */
-                  const char *const vn = (val == KORB_NIL) ? "NilClass"
-                                       : (val == KORB_TRUE) ? "TrueClass"
-                                       : (val == KORB_FALSE) ? "FalseClass" : korb_coerce_name(c, val);
-                  return korb_raise(c, slots, KORB_E_TYPE, 0, "%s must have write method, %s given", gn, vn);
-              }
-          }
-          if (strcmp(gn, "$~") == 0 && val != KORB_NIL && !KORB_MATCHDATA_P(val))
-              return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected MatchData)",
-                                korb_coerce_name(c, val));
-          if (strcmp(gn, "$,") == 0 && val != KORB_NIL && !KORB_STRING_P(val))
-              return korb_raise(c, slots, KORB_E_TYPE, 0, "value of $, must be String");
-          if (strcmp(gn, "$;") == 0 && val != KORB_NIL && !KORB_STRING_P(val) && !KORB_REGEXP_P(val))
-              return korb_raise(c, slots, KORB_E_TYPE, 0, "value of $; must be String or Regexp");
-          if (strcmp(gn, "$/") == 0 || strcmp(gn, "$-0") == 0 || strcmp(gn, "$\\") == 0) {
-              /* the record separators take a String (no #to_str) or nil; `$/` also
-               * freezes a copy, so a later mutation cannot change the separator */
-              if (val != KORB_NIL) {
-                  if (!KORB_STRING_P(val))
-                      return korb_raise(c, slots, KORB_E_TYPE, 0, "value of %s must be String", gn);
-                  if (gn[1] != '\\' && !(((const AroObjectHeader *)(uintptr_t)val)->flags & KORB_FL_FROZEN)) {
-                      slots[0] = val;                     /* park: the copy allocates (the source can move) */
-                      RESULT dup = korb_str_dup_pub(c, slots + 1, &slots[0]);
-                      if (UNLIKELY(dup.state != KORB_NORMAL)) return dup;
-                      ((AroObjectHeader *)(uintptr_t)dup.value)->flags |= KORB_FL_FROZEN;
-                      val = dup.value;
-                  }
-              }
-              if (strcmp(gn, "$/") == 0 || strcmp(gn, "$-0") == 0) {   /* the two names are one variable */
-                  const uint32_t other = korb_intern(c->vm, gn[1] == '/' ? "$-0" : "$/", gn[1] == '/' ? 3 : 2);
-                  korb_const_define_owned(c, other, val, KORB_NIL);
-              }
-          }
-          if (strcmp(gn, "$.") == 0 && !FIXNUM_P(val)) {   /* the line counter takes any #to_int */
-              korb_value iv = val;
-              const char *const on = korb_coerce_name(c, iv);
-              RESULT ir = korb_coerce_to_int_pub(c, slots, &iv);
-              if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-              if (ir.value == KORB_FALSE)
-                  return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", on);
-              val = iv;
-          }
-      } }
+    if (UNLIKELY(is_gvar) && korb_gvar_checked_name_p(gn)) {
+        ownc = KORB_NOT_REF(ownc);                    /* a global has no owner (nil): the check may run Ruby */
+        const RESULT gr = korb_gvar_set_check(c, slots, gn, val);
+        if (UNLIKELY(gr.state != KORB_NORMAL)) return gr;
+        val = gr.value;
+    }
     return korb_const_assign_at(c, slots, n, name_sym, ownc, val, KORB_FBASE_AT(slots, dc_off));
 }
 
@@ -3958,7 +4062,7 @@ node_undef_dyn(CTX *c, NODE *n, korb_value *slots, korb_value name@child, int32_
 // `Module.nesting` — build the lexical nesting array from parse-baked const
 // names (innermost first), resolving each to its live class object.  Names that
 // don't resolve to a class (anonymous / not yet defined) are skipped.
-NODE_DEF
+NODE_DEF @noinline
 node_nesting(CTX *c, NODE *n, korb_value *slots, const char *name_syms, uint32_t name_cnt)
 {
     (void)n;
@@ -4157,7 +4261,7 @@ node_kwargs_mark(CTX *c, NODE *n, korb_value *slots, korb_value h@child)
 // `binding` — capture the current frame's local scope into a Binding object.
 // def_env_off = frame base (locals at base[0..name_cnt)), self_off = lexical self,
 // name_syms = immortal sym table (a const char* runtime-ref so the SD stays shared).
-NODE_DEF
+NODE_DEF @noinline
 node_binding(CTX *c, NODE *n, korb_value *slots, int32_t def_env_off, int32_t self_off, const char *name_syms, uint32_t name_cnt, uint32_t owner_name@sym, uint32_t user_dispatch, uint32_t eval_mid@sym)
 {
     /* `binding` is an ordinary Kernel method, so a class of its own (rubocop-ast

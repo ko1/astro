@@ -5,6 +5,16 @@
 
 
 
+## 未: 演算子の NoMethodError の backtrace に行番号が無い (2026-10-24)
+
+- `Object.new < 1` / `Object.new + 1` / `Object.new <= 1` の `e.backtrace[0]` が `"f.rb:in '<main>'"` になる（CRuby は `"f.rb:1:in '<main>'"`）。
+  特殊化した演算子 node の冷えた経路（korb_cmp_slow_n / korb_plus_slow_n の raise）で、行が 0 のまま積まれている。整理前の fb1a8cd9 でも同じ。
+
+## 未: for のループに割り込み点が無い (2026-10-24)
+
+- node_while は `korb_loop_yield` で green thread に譲るが、node_for（Range / Array の両方のループ）には無い。for の中で回り続けると
+  他の Thread が動かない。足すと速い経路に検査が 1 つ増えるので、計測してから（trials/2026-10-24-nodedef-cleanup）。
+
 ## 未: Ripper の event 順と構文エラーの残り (2026-10-23)
 
 - CRuby の LALR の先読みで決まる順がまだ違う: 多重代入の `,`（CRuby は mlhs_new より前）、`"a": v` の dyna_symbol

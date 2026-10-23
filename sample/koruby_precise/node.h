@@ -1575,6 +1575,14 @@ RESULT korb_caseeq_generic(CTX *c, korb_value *slots, korb_ref wv, korb_value su
 RESULT korb_plus_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
 RESULT korb_minus_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
 RESULT korb_mul_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
+RESULT korb_div_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only */
+RESULT korb_mod_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only */
+RESULT korb_neg_generic(CTX *c, korb_value *slots, korb_value v, uint32_t line, struct korb_inlcache *ic);   /* node.def, binary only */
+RESULT korb_for_prepare(CTX *c, korb_value *slots, int32_t orig_off, int32_t iter_off, uint32_t one, NODE *blk, int32_t self_off, int32_t base_off, uint32_t line, bool *done);   /* node.def, binary only */
+RESULT korb_gvar_set_check(CTX *c, korb_value *slots, const char *gn, korb_value val);   /* node.def, binary only */
+RESULT korb_regexp_lit_fill(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint32_t len, uint32_t flags, struct korb_fscache *rc);   /* node.def, binary only */
+RESULT korb_match_req_fail(CTX *c, korb_value *slots);   /* node.def, binary only */
+bool korb_defined_fcall_p(CTX *c, korb_value *slots, int32_t self_off, uint32_t id);   /* node.def, binary only */
 RESULT korb_lt_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
 RESULT korb_gt_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
 RESULT korb_le_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
