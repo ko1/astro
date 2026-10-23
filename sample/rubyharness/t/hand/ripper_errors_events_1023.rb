@@ -26,3 +26,8 @@ end
   ev = Ev.new(src); ev.parse; p ev.log
 end
 p Ripper.sexp("x = 1\n__END__\nq\n"), Ripper.new("x\n__END__\n").tap(&:parse).end_seen?
+# an error at the end of the input: nothing is reduced (ripper-tags sees no class left open)
+class Tags < Ripper
+  def on_class(name, *) = (puts "class #{name.inspect}"; super)
+end
+Tags.new("class Test\nprivate\n  def abc() end\n  def ghi() end\n").parse

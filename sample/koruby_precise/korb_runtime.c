@@ -5256,7 +5256,8 @@ static void korb_proc_capture_refinements(CTX *const c, KorbProc *const p, const
      * home set, not the callee's.  Known before any yield, so no cross mark needed. */
     (void)entry;
     const korb_value home = korb_block_home_refinements(c, def_env, NULL);
-    if (home != KORB_UNDEF) set = home;
+    const bool in_refined = c->refine_sealed != KORB_NIL && set == c->refine_sealed;   /* a Proc#refined body's own set */
+    if (home != KORB_UNDEF && !in_refined) set = home;
     if (set != KORB_NIL) ARO_STORE(c, p, (korb_value *)(uintptr_t)&p->refine_set, set);
 }
 /* The Proc a plain Symbol#to_proc / `&:sym` hands back: one per symbol while it stays in the

@@ -579,7 +579,9 @@ class Ripper
     end
 
     private def __parse_recovering
-      method(:parse).super_method.call   # comments, magic comments, the parse_error events
+      r = method(:parse).super_method.call   # comments, magic comments, the parse_error events
+      # bison cannot recover at the end of the input (a `class` left open is never reduced)
+      return r if result.errors.any? { |e| e.message.start_with?("syntax error, unexpected end-of-input") }
       begin
         @__recovering = true
         result.value.accept(self)          # what on_program gives, as CRuby's parse returns

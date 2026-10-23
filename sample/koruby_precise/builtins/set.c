@@ -2452,17 +2452,42 @@ static bool korb_const_name_head_upper(const char *nm) {
     return korb_case_cp(cp, 0) != cp ||
            korb_case_multi(cp, korb_case_down_multi, KORB_CASE_DOWN_MULTI_N) != NULL;
 }
+/* after the head: ASCII alnum / '_' or any non-ASCII character, stepped by the encoding's characters
+ * (a Windows-31J trail byte can be '`') */
+static bool korb_const_name_rest_ok(struct korb_vm *const vm, const char *const p, const uint32_t len, const uint32_t enc) {
+    const bool legacy = enc != KORB_ENC_UTF8 && enc != KORB_ENC_USASCII && enc != KORB_ENC_BINARY;
+    uint32_t i = len ? (legacy ? korb_str_char_bytes(vm, enc, (const unsigned char *)p, 0, len) : 1) : 0;
+    while (i < len) {
+        const unsigned char ch = (unsigned char)p[i];
+        if (ch >= 0x80) { i += legacy ? korb_str_char_bytes(vm, enc, (const unsigned char *)p, i, len) : 1; continue; }
+        if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_')) return false;
+        i++;
+    }
+    return true;
+}
+/* the same in the name's own encoding: a legacy charset's head (ISO-8859-15 Þ, Windows-31J Ａ) is judged as Unicode */
+static bool korb_const_name_head_upper_enc(struct korb_vm *const vm, const char *const nm, const uint32_t len, const uint32_t enc) {
+    if (len == 0) return false;
+    if ((unsigned char)nm[0] < 0x80 || enc == KORB_ENC_UTF8 || enc == KORB_ENC_USASCII || enc == KORB_ENC_BINARY ||
+        !korb_enc_ascii_compat_idx(vm, enc) || korb_enc_is_utf8_family(vm, enc))
+        return korb_const_name_head_upper(nm);
+    const uint32_t cl = korb_str_char_bytes(vm, enc, (const unsigned char *)nm, 0, len);
+    char *const u = korb_tc_to_utf8_dup(korb_enc_name_of(vm, enc), (const unsigned char *)nm, cl);
+    const bool up = u != NULL && korb_const_name_head_upper(u);
+    free(u);
+    return up;
+}
 /* Module#const_set(name, value) — koruby's const table is flat (global), so this
  * defines/overwrites the named constant. Returns the value. */
 static RESULT korb_m_class_const_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     uint32_t id;   /* Symbol/String, or #to_str-coercible */
     { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, 0), &id); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
     const char *const cname = korb_sym_name(c->vm, id);   /* [A-Z][A-Za-z0-9_]* (or an uppercase non-ASCII head) */
-    if (UNLIKELY(!korb_const_name_head_upper(cname) || c->vm->sym_lens[id] != strlen(cname)))   /* a NUL inside: UTF-16 / UTF-32 */
+    if (UNLIKELY(!korb_const_name_head_upper_enc(c->vm, cname, c->vm->sym_lens[id], c->vm->sym_encs[id]) ||
+                 c->vm->sym_lens[id] != strlen(cname)))   /* a NUL inside: UTF-16 / UTF-32 */
         return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), cname, (uint32_t)strlen(cname));
-    for (const char *p = cname + 1; *p; p++)              /* reject '=', '?', etc. after the first char */
-        if (UNLIKELY(!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_' || (unsigned char)*p >= 0x80)))
-            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), cname, (uint32_t)strlen(cname));
+    if (UNLIKELY(!korb_const_name_rest_ok(c->vm, cname, c->vm->sym_lens[id], c->vm->sym_encs[id])))   /* '=', '?', etc. */
+        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), cname, (uint32_t)strlen(cname));
     if (UNLIKELY(KORB_CLASS_P(KORB_REF_GET(self)) && VAL2CLASS(KORB_REF_GET(self))->is_singleton)) {   /* a frozen object's singleton: the class itself is the receiver */
         const korb_value att = korb_singleton_attached(c, KORB_REF_GET(self));
         if (AROH_IS_GC_OBJECT(att) && (((const AroObjectHeader *)(uintptr_t)att)->flags & KORB_FL_FROZEN))
@@ -2830,18 +2855,17 @@ static RESULT korb_m_class_protected_method_defined(CTX *c, korb_value *slots, k
 /* Module#const_get(sym|str) — consts are a flat (global) table here, so the
  * receiver's namespace is ignored; rightmost name resolves. */
 /* a valid constant name: [A-Z][A-Za-z0-9_]* */
-static bool korb_valid_const_name(const char *p, uint32_t len) {
+static bool korb_valid_const_name(struct korb_vm *const vm, const char *p, uint32_t len, const uint32_t enc) {
     if (len == 0) return false;
     const unsigned char b = (unsigned char)p[0];
     if (b < 0x80) { if (!(b >= 'A' && b <= 'Z')) return false; }
-    else {                                                 /* an uppercase non-ASCII letter (:Ω, :Màxim's head is ASCII) */
+    else if (enc != KORB_ENC_UTF8 && enc != KORB_ENC_USASCII) {   /* a legacy charset: its own character */
+        if (!korb_const_name_head_upper_enc(vm, p, len, enc)) return false;
+    } else {                                               /* an uppercase non-ASCII letter (:Ω, :Màxim's head is ASCII) */
         const uint32_t clen = b >= 0xF0 ? 4u : b >= 0xE0 ? 3u : b >= 0xC0 ? 2u : 1u;
         if (clen > len || !korb_const_name_head_upper(p)) return false;
     }
-    for (uint32_t i = 1; i < len; i++) {
-        const unsigned char ch = (unsigned char)p[i];   /* non-ASCII (>=0x80) allowed: CRuby permits unicode identifier chars */
-        if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch >= 0x80)) return false;
-    }
+    if (!korb_const_name_rest_ok(vm, p, len, enc)) return false;   /* non-ASCII allowed: CRuby permits unicode identifier chars */
     return true;
 }
 /* Module#__lexical_parent (private) — the class/module this one was defined
@@ -2876,6 +2900,7 @@ static RESULT korb_m_mod_const_source_location(CTX *c, korb_value *slots, korb_r
     const char *nm; uint32_t nlen;
     if (SYMBOL_P(name)) { nm = korb_sym_name(vm, SYM2ID(name)); nlen = (uint32_t)strlen(nm); }
     else { const KorbString *const ns = VAL2STR(name); nm = korb_str_ptr(ns); nlen = ns->len; }
+    const uint32_t nenc = SYMBOL_P(name) ? vm->sym_encs[SYM2ID(name)] : KORB_STR_ENC(name);
     /* a String name may be scoped ("A::B" / "::Top"): walk to the owner of the
      * final segment and answer for that one */
     korb_value scope = KORB_REF_GET(self);
@@ -2885,9 +2910,9 @@ static RESULT korb_m_mod_const_source_location(CTX *c, korb_value *slots, korb_r
             uint32_t sep = 0;
             while (sep + 1 < nlen && !(nm[sep] == ':' && nm[sep + 1] == ':')) sep++;
             if (sep + 1 >= nlen) break;                    /* last segment */
-            if (UNLIKELY(!korb_valid_const_name(nm, sep)))
+            if (UNLIKELY(!korb_valid_const_name(vm, nm, sep, nenc)))
                 return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nm, sep);
-            const uint32_t ssym = korb_intern(vm, nm, sep);
+            const uint32_t ssym = korb_intern_enc(vm, nm, sep, nenc);
             uint32_t six = KORB_CLASS_P(scope) ? korb_const_index_owned(vm, ssym, scope) : UINT32_MAX;
             if (six == UINT32_MAX && KORB_CLASS_P(scope)) six = korb_const_in_ancestry(vm, scope, ssym);
             if (six == UINT32_MAX) six = korb_const_index_owned(vm, ssym, KORB_NIL);
@@ -2901,9 +2926,9 @@ static RESULT korb_m_mod_const_source_location(CTX *c, korb_value *slots, korb_r
             }
         }
     }
-    if (UNLIKELY(!korb_valid_const_name(nm, nlen)))
+    if (UNLIKELY(!korb_valid_const_name(vm, nm, nlen, nenc)))
         return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nm, nlen);
-    const uint32_t sym = korb_intern(vm, nm, nlen);
+    const uint32_t sym = SYMBOL_P(name) ? SYM2ID(name) : korb_intern_enc(vm, nm, nlen, nenc);
     const korb_value owner = scope;
     uint32_t idx = korb_const_index_owned(vm, sym, owner);
     korb_value loc_owner = owner;
@@ -3030,7 +3055,8 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
     /* Only a String name is parsed for `::` scope separators; a Symbol name is
      * treated atomically (so :"A::B" / :"::A" are "wrong constant name"). */
     const bool is_sym = SYMBOL_P(KORB_SLICE_GET(a, 0));
-    const uint32_t nenc = KORB_STRING_P(name) ? KORB_STR_ENC(name) : KORB_ENC_UTF8;
+    const uint32_t sid = is_sym ? SYM2ID(name) : 0;
+    const uint32_t nenc = KORB_STRING_P(name) ? KORB_STR_ENC(name) : is_sym ? vm->sym_encs[sid] : KORB_ENC_UTF8;
     const char *p = buf, *const end = buf + len;
     if (!is_sym && p + 2 <= end && p[0] == ':' && p[1] == ':') { p += 2; } /* leading :: → start at top-level */
     korb_value owner = (p != buf) ? KORB_NIL : KORB_REF_GET(self);           /* nil owner = top-level namespace */
@@ -3044,11 +3070,11 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
         if (is_sym) q = end;                                             /* atomic: whole Symbol is one component */
         else while (q < end && !(q[0] == ':' && q + 1 < end && q[1] == ':')) q++;
         const uint32_t clen = (uint32_t)(q - p);
-        if (UNLIKELY(!korb_valid_const_name(p, clen) || (q < end && q + 2 >= end)))   /* `String::`: nothing after the last `::` */
+        if (UNLIKELY(!korb_valid_const_name(vm, p, clen, nenc) || (q < end && q + 2 >= end)))   /* `String::`: nothing after the last `::` */
             return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), buf, len);   /* len: a NUL stays in the name */
         if (UNLIKELY(!first && !KORB_CLASS_P(owner)))      /* `Math::PI::Foo` */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "%s does not refer to class/module", buf);
-        const uint32_t cid = is_sym ? SYM2ID(name) : korb_intern_enc(vm, p, clen, nenc);   /* a name keeps its encoding */
+        const uint32_t cid = is_sym ? sid : korb_intern_enc(vm, p, clen, nenc);   /* a name keeps its encoding */
         uint32_t idx = UINT32_MAX;
         if (KORB_CLASS_P(owner)) {
             if (inherit) {   /* the receiver's own first, then the ancestry in order (a superclass's prepended module before it) */
@@ -3236,7 +3262,7 @@ static RESULT korb_m_class_const_defined(CTX *c, korb_value *slots, korb_ref sel
     if (SYMBOL_P(name)) {
         const uint32_t id = SYM2ID(name);
         const char *const sn = korb_sym_name(vm, id);      /* a Symbol name is atomic — validate the whole thing */
-        if (UNLIKELY(!korb_valid_const_name(sn, (uint32_t)strlen(sn))))
+        if (UNLIKELY(!korb_valid_const_name(vm, sn, (uint32_t)strlen(sn), vm->sym_encs[id])))
             return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), sn, (uint32_t)strlen(sn));
         if (korb_autoload_owner(c, KORB_REF_GET(self), id, inherit) != KORB_NIL) return RESULT_OK(KORB_TRUE);
         return RESULT_OK(korb_const_defined_in(c, KORB_REF_GET(self), id, inherit, NULL) ? KORB_TRUE : KORB_FALSE);
@@ -3262,7 +3288,7 @@ static RESULT korb_m_class_const_defined(CTX *c, korb_value *slots, korb_ref sel
                 if (i == len) return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nbuf, whole_len);
                 return RESULT_OK(KORB_FALSE);
             }
-            if (UNLIKELY(!korb_valid_const_name(p + seg, i - seg)))
+            if (UNLIKELY(!korb_valid_const_name(vm, p + seg, i - seg, nenc)))
                 return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), p + seg, (uint32_t)(i - seg));
             const uint32_t sid = korb_intern_enc(vm, p + seg, i - seg, nenc);
             korb_value val = KORB_NIL;
@@ -3981,7 +4007,8 @@ static RESULT korb_m_mod_using(CTX *c, korb_value *slots, korb_ref self, korb_sl
     /* A Proc#refined body carries its own activation set and is not a toplevel
      * scope, so `using` there is refused (CRuby raises the same for a method). */
     if (UNLIKELY(c->refine_sealed != KORB_NIL && c->refinements == c->refine_sealed))
-        return korb_raise(c, slots, KORB_E_RUNTIME, 0, "Module#using is not permitted in methods");
+        return korb_raise(c, slots, KORB_E_RUNTIME, 0, "%s is not permitted in a proc with refinements",
+                          KORB_CLASS_P(KORB_REF_GET(self)) ? "Module#using" : "main.using");
     {   /* called from a method (or a block in one): CRuby refuses — the scope is the method's, not a file / class body */
         const korb_value fl = c->cfunc_link;
         const korb_value *const cf = fl != 0 ? korb_flink_ptr(fl) : NULL;

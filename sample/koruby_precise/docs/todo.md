@@ -10,6 +10,7 @@
 - CRuby の LALR の先読みで決まる順がまだ違う: 多重代入の `,`（CRuby は mlhs_new より前）、`"a": v` の dyna_symbol
   （CRuby は値の後まで遅らせる）、引数の args_new、stmts_new の位置。syntax_tree の formatting の残り 1（`not ()`）と
   node_test 2（コメントの位置・rescue の終わり）、parser_test 1（`foo do 1` で CRuby は誤り回復で on_do_block を先に出す）。
+- 入力の終わりでの構文エラー: CRuby はそれまでに閉じた def などの event を出す（koruby は何も出さない）。
 - 構文エラーの "expecting" は主な形だけ写している: `a = )` / `1 = 2` の expecting end-of-input の有無、`def f` /
   `if x` の "expecting '\n' or ';'" 系は違う。
 

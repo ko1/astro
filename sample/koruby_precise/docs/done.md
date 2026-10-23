@@ -5,6 +5,17 @@
 
 ## 2026-10-22 に入れたもの
 
+### 他のエンコーディングの定数名（test_parse 8 → 6）
+
+- const_set / const_get / const_defined? / remove_const の名前の判定が UTF-8 だけを見ていて、ISO-8859-15 の Þ や
+  Windows-31J / EUC-JP の全角 Ａ を大文字と認めなかった。先頭の 1 文字を名前のエンコーディングから Unicode にして判定し、
+  後ろは文字単位で見る（Windows-31J の 2 バイト目は ` になりうる）。String の名前はそのエンコーディングで intern。
+  hand: const_name_legacy_enc_1023。
+### Proc#refined の本体で作った lambda は本体の refinement を持つ、本体での using の文言（test_proc 11 → 9）
+
+- メソッドの中の refined の本体で作った lambda が、ブロックの持ち主（メソッド）の set を取っていた。本体を走らせている
+  間（refine_sealed）はその set のまま。using を断る文言は CRuby と同じ "main.using / Module#using is not permitted in a
+  proc with refinements"。hand: proc_refined_nested_using_1023。
 ### Ripper の <<~ heredoc を CRuby の parser どおりに（gem: rufo formatter 10 → 0、syntax_tree formatting 36 → 10）
 
 - 共通のインデントは空行以外の各行の先頭の空白で決まる（`#{` で始まる行は 0）。prism の翻訳器は文字列部分だけを測り、
@@ -17,6 +28,8 @@
   （prism の文言をすべて出していた）。閉じない文字列・正規表現・%w・heredoc は compile_error だけ、本体の位置で。
   `"foo": v` の label_end は symbol の event の前、__END__ は最後（program の直前）、`a, = b` に excessed_comma は無い。
   rufo 4 ファイル・syntax_tree の cli / single_quotes が一致、formatting は 36 → 1。hand: ripper_errors_events_1023。
+- 入力の終わりでの構文エラーは誤り回復の走査をしない（bison は EOF で回復できず、開いたままの class は組まれない。
+  ripper-tags 5 ファイル一致）。
 ### 書き換えた String の $~ は照合したときの文字列のまま（gem: iniparse 2 ファイル）
 
 - MatchData が対象の String そのものを読んでいて、`m = /^(\s+).*$/.match(line); line.lstrip!; m[1]` が "[s" に、
