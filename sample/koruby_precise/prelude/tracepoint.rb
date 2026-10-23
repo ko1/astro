@@ -21,8 +21,17 @@ class TracePoint
 
   def self.__fire(ev, path, lineno, slf, mid, cid, dcls, bind, val, key, params)
     # the global hooks, then the targeted (CRuby's iseq-local) ones; each the last enabled first
-    @__active.reverse_each { |tp| tp.__deliver(ev, path, lineno, slf, mid, cid, dcls, bind, val, key, params) unless tp.__targeted? }
-    @__active.reverse_each { |tp| tp.__deliver(ev, path, lineno, slf, mid, cid, dcls, bind, val, key, params) if tp.__targeted? }
+    # (a while loop: an Array#reverse_each frame would show in the hook's caller)
+    i = @__active.size
+    while (i -= 1) >= 0
+      tp = @__active[i]
+      tp.__deliver(ev, path, lineno, slf, mid, cid, dcls, bind, val, key, params) if tp && !tp.__targeted?
+    end
+    i = @__active.size
+    while (i -= 1) >= 0
+      tp = @__active[i]
+      tp.__deliver(ev, path, lineno, slf, mid, cid, dcls, bind, val, key, params) if tp&.__targeted?
+    end
     nil
   end
 

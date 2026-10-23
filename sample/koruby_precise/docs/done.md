@@ -5,6 +5,15 @@
 
 ## 2026-10-22 に入れたもの
 
+### TracePoint のフックの caller、:raise / :rescue の行（gem: tracer 5 → 2 ファイル）
+
+- フック（prelude の TracePoint.__fire）を C から link を置かずに送っていて、:line / :call のフックの caller がフック自身で
+  途切れ、:raise のフックは Kernel#raise の窓と Array#reverse_each の中から見えていた（tracer の #depth がずれる）。送る前に
+  イベントのフレームと行を korb_flink_stage_at で置き、__fire の反復は while にする（C のフレームを挟まない）。
+- :raise の行は raise の呼び出しの行（korb_caller_pos）、:rescue の行は rescue 節の行（node_rescue の flags の 8 ビット目から、
+  rescue 修飾子も）。どちらも 0 だった。korb_trace_event_at が行を受け取る。
+- 残る tracer の 2 ファイルは attr_accessor のメソッドの :c_call / :c_return（todo）。hand: tracepoint_raise_rescue_line_1023。
+
 ### ext/win32 だけの gem は純 Ruby、ObjectSpace.garbage_collect は GC を走らせる（gem: resolv 3・weakref 1）
 
 - C 拡張の gem と見なす条件が「ext/ がある」だったので、Windows 用の ext/win32 しか持たない resolv gem の lib/resolv.rb を

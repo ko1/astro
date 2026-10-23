@@ -1235,7 +1235,7 @@ build_rescue_chain(struct kp_ctx *tc, const pm_rescue_node_t *rc)
 
     NODE *body = rc->statements ? transduce_statements(tc, rc->statements) : lit_nil();
     int32_t resc_var = 0;
-    uint32_t flags = 0;
+    uint32_t flags = (uint32_t)kp_line(tc, (const pm_node_t *)rc) << 8;   /* bits 8..: the clause's line (the :rescue event's) */
     if (rc->reference && !PM_NODE_TYPE_P(rc->reference, PM_LOCAL_VARIABLE_TARGET_NODE)) {
         /* `rescue => @ivar / CONST / $g / obj.x= / obj[k]=`: node_rescue has
          * already pushed $! when the body runs, so stash it in a synth local and
@@ -7436,7 +7436,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         NODE *body = transduce(tc, rm->expression);
         NODE *cls = KP_CONST(tc, korb_intern(tc->c->vm, "StandardError", 13), 0, INT32_MIN, INT32_MIN, 0);
         NODE *resc = transduce(tc, rm->rescue_expression);
-        NODE *rescues = ALLOC_node_rescue(cls, resc, ALLOC_node_reraise(), 0, 0u, -tc->chain);  /* catch StandardError */
+        NODE *rescues = ALLOC_node_rescue(cls, resc, ALLOC_node_reraise(), 0, (uint32_t)kp_line(tc, node) << 8, -tc->chain);  /* catch StandardError; the :rescue line */
         bake_add(tc, &rescues->u.node_rescue.base_off);   /* base_off: this frame's own base (backtrace), as build_rescue_chain */
         return ALLOC_node_begin(body, rescues, lit_nil(), lit_nil(), 1u);
       }

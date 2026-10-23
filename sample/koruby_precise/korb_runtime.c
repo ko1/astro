@@ -23387,7 +23387,9 @@ korb_bi_raise(CTX *c, korb_value *slots, korb_slice args)
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_RAISE) && r.state == KORB_NORMAL) {
         slots[0] = r.value;
         korb_value *const fb = korb_link_base(c, args.p + KORB_FLINK_OFF);
-        CHECK(korb_trace_event(c, slots + 1, KORB_TRE_RAISE, fb, fb ? fb[-1] : KORB_NIL, slots[0]));
+        uint32_t rfile = 0, rline = 0;
+        (void)korb_caller_pos(c, args.p + KORB_FLINK_OFF, &rfile, &rline);   /* the `raise` call's own line */
+        CHECK(korb_trace_event_at(c, slots + 1, KORB_TRE_RAISE, fb, fb ? fb[-1] : KORB_NIL, slots[0], rline));
         r.value = slots[0];
     }
     /* Start a fresh unwind, as korb_raise does.  Without this the capture at the

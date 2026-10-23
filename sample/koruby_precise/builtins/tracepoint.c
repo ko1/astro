@@ -228,6 +228,7 @@ korb_trace_fire_frame(CTX *c, korb_value *const sc, const uint32_t ev, korb_valu
     }
     if (base) sc[8] = UNWRAP(korb_binding_at_frame(c, sc + 12, base, sc[4], 0, 0));
     c->trace_in_hook = true;
+    if (base) korb_flink_stage_at(c, base, line);   /* the hook's caller is the traced frame, at the event's line */
     const RESULT fr = korb_send(c, sc + 12, korb_intern_lit(vm, "__fire", 6), 0, 11);
     c->trace_in_hook = false;
     return fr;
@@ -248,14 +249,20 @@ RESULT
 korb_trace_event(CTX *c, korb_value *const sc, const uint32_t ev, korb_value *const base, const korb_value self,
                  const korb_value val)
 {
+    return korb_trace_event_at(c, sc, ev, base, self, val, 0);
+}
+RESULT
+korb_trace_event_at(CTX *c, korb_value *const sc, const uint32_t ev, korb_value *const base, const korb_value self,
+                    const korb_value val, uint32_t line)
+{
     if (!(c->vm->trace_mask & ev) || c->trace_in_hook) return RESULT_OK(KORB_NIL);
     sc[0] = self; sc[1] = val;
     uint32_t file = 0;
-    const uint32_t line = 0;
     if (base && korb_frames_snapshot_at(c, c->slots, c->slots_limit, base, 0, NULL) != 0) {
         const struct korb_frame_rec *const fr = &c->vm->fscratch[0];
         const char *const f = fr->file ? fr->file : korb_bt_cur_file(c->vm);
         file = korb_intern(c->vm, f, (uint32_t)strlen(f));
+        if (line == 0) line = fr->line;
     }
     return korb_trace_fire_frame(c, sc + 2, ev, base, &sc[0], file, line, &sc[1]);
 }
