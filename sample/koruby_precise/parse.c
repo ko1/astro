@@ -7463,7 +7463,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         const pm_arguments_node_t *args = sn->arguments;
         size_t argc = args ? args->arguments.size : 0;
         /* `super(args) { block }` — build the args Array + thread the literal block.
-         * Staged like node_super_splat (one array child); def_env_off = self_off+1. */
+         * Staged like node_super_fwd (one array child); def_env_off = self_off+1. */
         if (sn->block && PM_NODE_TYPE_P(sn->block, PM_BLOCK_ARGUMENT_NODE) &&
             (((const pm_block_argument_node_t *)sn->block)->expression == NULL ||
              !PM_NODE_TYPE_P(((const pm_block_argument_node_t *)sn->block)->expression, PM_SYMBOL_NODE))) {
