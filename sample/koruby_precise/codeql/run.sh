@@ -40,7 +40,8 @@ ENCAP_BASELINE=0
 # 2026-10-21: the query now also sees `const korb_value` locals and uses through an
 # if-merge (phi): 868 rows before that day's fixes, 301 after.  Every row left was
 # read and judged not a bug (README "value-read-after-gc 2"); the number may only go down.
-VRAG_BASELINE=291
+# 2026-10-23: 290 (File#open re-reads the path from its slot after the option checks).
+VRAG_BASELINE=290
 # objptr-after-gc / parked-param-after-gc ratchets (2026-10-21), same triage (value 296 → 291, parked 20 → 8 with §10).
 OBJPTR_BASELINE=194
 PARKED_BASELINE=8

@@ -3898,7 +3898,9 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
     {   /* binmode:/textmode: must not restate what the mode string already says */
         CHECK(korb_io_check_bt_opts(c, slots + 2, modestr, fopts));
     }
+    pv = slots[0];                                         /* the checks may GC: the rooted copy */
     uint32_t plen; const char *path = korb_str_cstr_len(pv, &plen);
+    const uint32_t penc = KORB_STR_ENC(pv);
     int rw = 0; bool binary = false; int fd;
     bool anon = false;                                     /* O_TMPFILE: an unnamed file, #path is nil (CRuby) */
     char pbuf[4096];                                       /* stack copy: the open may park → GC moves the String */
@@ -3914,7 +3916,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         RESULT operr;
         fd = korb_open_no_stall(c, slots, pbuf, fl | extra_flags, perm, &operr);
         if (UNLIKELY(operr.state != KORB_NORMAL)) return operr;
-        if (fd < 0) return korb_raise_errno(c, slots, errno, "rb_sysopen", pbuf);
+        if (fd < 0) return korb_raise_errno_enc(c, slots, errno, "rb_sysopen", pbuf, penc);
         (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
     } else {
         char mode[8] = "r";
@@ -3943,7 +3945,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         const mode_t perm2 = korb_file_perm_val(c, a, npos, fopts_idx);
         fd = korb_open_no_stall(c, slots, pbuf, korb_io_open_flags(mode) | extra_flags, perm2, &operr);
         if (UNLIKELY(operr.state != KORB_NORMAL)) return operr;
-        if (fd < 0) return korb_raise_errno(c, slots, errno, "rb_sysopen", pbuf);
+        if (fd < 0) return korb_raise_errno_enc(c, slots, errno, "rb_sysopen", pbuf, penc);
         (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
     }
     slots[0] = UNWRAP(korb_io_make(c, slots, KORB_REF_GET(self), fd, rw));   /* self = the File class */

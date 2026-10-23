@@ -277,6 +277,9 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   （CRuby は Onigmo の gb18030 の後ろ向き状態機械 left_adjust_char_head で文字の頭を探す。koruby は前から数える）。
   shift_jis は 10/23 に 0（done）。
 - test/ruby の残り（10/19 に見て見送ったもの）:
+  - private の検査がレシーバの値で決まる: `o = self; o.priv` が通る（CRuby は構文上の `self.` だけ許す、prism の
+    PM_CALL_NODE_FLAGS_IGNORE_VISIBILITY）。korb_check_call_vis の `recv != caller_self`。main の `recv.include` も同じ
+    （test_module の test_private_top_methods。main の特異クラスには public / private / define_method / using も無い）。
   - "rt"（universal newline）で読んでいる途中の binmode: 読んだ塊を丸ごと先に変換するので、切り替えた時に残りの生のバイト
     （"\r\n" の "\r"）が無い（test_io_m17n の test_binmode / binmode2。CRuby は 1 文字ずつ変換する）。test_read_mode・test_cbuf・
     test_error_nonascii も残り（10/23 未調査）。

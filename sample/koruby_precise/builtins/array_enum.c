@@ -959,7 +959,10 @@ static RESULT korb_join_rec(CTX *c, korb_value *slots, struct korb_bb *const ms,
          * the fwrite).  korb_send_impl takes the element as receiver via slots+1. */
         korb_value scalar = KORB_NIL;
         bool recurse = KORB_ARRAY_P(slots[0]), conv = false;   /* conv: slots[1] holds the element #to_ary came from */
-        if (!recurse && KORB_OBJECT_P(slots[0])) {
+        /* a Regexp / Hash / Range ... goes through its #to_s too (rb_obj_as_string): its text may be non-ASCII */
+        const bool via_send = KORB_OBJECT_P(slots[0]) ||
+                              (AROH_IS_GC_OBJECT(slots[0]) && !KORB_STRING_P(slots[0]) && !KORB_FLOAT_P(slots[0]) && !KORB_BIGNUM_P(slots[0]));
+        if (!recurse && via_send) {
             if (korb_responds_to_coerce(c, slots + 1, slots[0], to_str_id)) {   /* #to_str: String, else fall through */
                 RESULT r = korb_send_impl(c, slots + 1, to_str_id, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) { rr = r; goto done; }

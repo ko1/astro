@@ -5,6 +5,19 @@
 
 ## 2026-10-22 に入れたもの
 
+### Array#join の Regexp / Hash / Range などの要素も #to_s を通す（gem: stringex）
+
+- join は KORB_OBJECT_P でない GC オブジェクト（Regexp・Hash・Range・例外…）を #to_s を呼ばずに C の表示関数で書き、最初の要素
+  なら結果を US-ASCII にしていた。`[/é/, /a/].join("|")` が UTF-8 のバイトを持つ US-ASCII になり、stringex の
+  `Regexp.new(CURRENCIES_SUPPORTED_SIMPLE.values.join('|'))` が "invalid multibyte character"（w15 の stringex 19 ファイルが NONE）。
+  CRuby の rb_obj_as_string と同じく #to_s を呼ぶ（Float・Bignum は今までどおり）。再定義した Hash#to_s も効く。
+- hand: join_nonstring_enc_1023。
+
+### 開けなかったパスの Errno のメッセージはパスのエンコーディング（test_io_m17n の test_error_nonascii）
+
+- `open("あ".encode("sjis"))` の ENOENT のメッセージが BINARY だった。CRuby の rb_syserr_fail_path と同じく、非 ASCII のパスは
+  そのエンコーディング（ASCII 互換なら）でメッセージを作る（korb_raise_errno_enc、File#initialize・File.read / write / readlines）。
+
 ### UTF-16/32 のストリームの行読み（test_io_m17n の widechar 2 件）
 
 - 変換なしで UTF-16/32 として読む IO の gets / readlines / each_line が、区切りの "\n" を 1 バイトで探していた

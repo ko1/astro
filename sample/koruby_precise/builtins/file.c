@@ -93,6 +93,15 @@ static RESULT korb_raise_errno(CTX *c, korb_value *slots, int e, const char *fun
         KORB_STR_ENC_SET(VAL2EXC(r.value)->msg, KORB_ENC_BINARY);   /* a binary path's bytes: the message is binary (CRuby) */
     return r;
 }
+/* korb_raise_errno for a path String's bytes: a non-ASCII path in an ASCII-compatible
+ * encoding tags the message with it (CRuby's rb_syserr_fail_path). */
+static RESULT korb_raise_errno_enc(CTX *c, korb_value *slots, int e, const char *func, const char *path, const uint32_t penc) {
+    const RESULT r = korb_raise_errno(c, slots, e, func, path);
+    if (KORB_EXC_P(r.value) && KORB_STRING_P(VAL2EXC(r.value)->msg) && penc != KORB_ENC_UTF8 &&
+        korb_enc_ascii_compat_idx(c->vm, penc) && !korb_str_bytes_ascii(VAL2EXC(r.value)->msg))
+        KORB_STR_ENC_SET(VAL2EXC(r.value)->msg, penc);
+    return r;
+}
 
 /* Coerce a path argument to a String the way CRuby does: a String passes
  * through, otherwise #to_path is tried (Pathname, and mspec's mock_to_path),
@@ -1384,7 +1393,7 @@ static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_sl
     int fd = open(path, O_RDONLY);
     char pcopy[PATH_MAX]; const char *rp;
     if (fd < 0 && (rp = korb_gc_for_fd_path(c, slots + 1, errno, path, pcopy, sizeof pcopy)) != NULL) { path = rp; fd = open(path, O_RDONLY); }
-    if (fd < 0) return korb_raise_errno(c, slots + 1, errno, "rb_sysopen", path);
+    if (fd < 0) return korb_raise_errno_enc(c, slots + 1, errno, "rb_sysopen", path, KORB_STR_ENC(slots[0]));
     { struct stat rst;                                 /* open(2) opens a directory; read(2) is what fails */
       if (fstat(fd, &rst) == 0 && S_ISDIR(rst.st_mode)) { close(fd); return korb_raise_errno(c, slots + 1, EISDIR, "io_fread", path); } }
     if (has_off && lseek(fd, (off_t)off, SEEK_SET) < 0) {   /* a negative offset: EINVAL (CRuby's rb_io_seek) */
@@ -1514,7 +1523,7 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
     int fd = open(path, oflags, perm);
     char pcopy[PATH_MAX]; const char *rp;
     if (fd < 0 && (rp = korb_gc_for_fd_path(c, slots + 2, errno, path, pcopy, sizeof pcopy)) != NULL) { path = rp; fd = open(path, oflags, perm); }
-    if (fd < 0) return korb_raise_errno(c, slots + 2, errno, "rb_sysopen", path);
+    if (fd < 0) return korb_raise_errno_enc(c, slots + 2, errno, "rb_sysopen", path, KORB_STR_ENC(slots[0]));
     if (has_off && lseek(fd, (off_t)off, SEEK_SET) < 0) {   /* a negative offset: EINVAL (CRuby's rb_io_seek) */
         const int e = errno;
         close(fd);
@@ -1778,7 +1787,7 @@ static RESULT korb_m_file_readlines(CTX *c, korb_value *slots, korb_ref self, ko
     size_t len; int rdfd = -1;
     char *const buf = korb_file_slurp_e(path, &len, &rdfd);                       /* libc only, no GC */
     if (!buf) {
-        if (rdfd < 0) return korb_raise_errno(c, slots + 2, errno, "rb_sysopen", path);
+        if (rdfd < 0) return korb_raise_errno_enc(c, slots + 2, errno, "rb_sysopen", path, KORB_STR_ENC(slots[0]));
         char wb[4160]; snprintf(wb, sizeof wb, "fd:%d %s", rdfd, path);           /* CRuby's io_fillbuf shape */
         return korb_raise_errno(c, slots + 2, errno, "io_fillbuf", wb);
     }
@@ -1828,7 +1837,7 @@ static RESULT korb_m_file_foreach(CTX *c, korb_value *slots, korb_ref self, korb
     size_t len; int rdfd = -1;
     char *const buf = korb_file_slurp_e(path, &len, &rdfd);                       /* libc only, no GC */
     if (!buf) {
-        if (rdfd < 0) return korb_raise_errno(c, slots + 2, errno, "rb_sysopen", path);
+        if (rdfd < 0) return korb_raise_errno_enc(c, slots + 2, errno, "rb_sysopen", path, KORB_STR_ENC(slots[0]));
         char wb[4160]; snprintf(wb, sizeof wb, "fd:%d %s", rdfd, path);           /* CRuby's io_fillbuf shape */
         return korb_raise_errno(c, slots + 2, errno, "io_fillbuf", wb);
     }
