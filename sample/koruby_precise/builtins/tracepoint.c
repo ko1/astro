@@ -135,8 +135,9 @@ korb_trace_new_code(CTX *const c, struct Node *const root)
 /* The keys `enable(target:)` matches a frame by: its own (a method's body, a block's entry), then those of the
  * blocks and the method it is written in (a target covers the blocks inside it).  The live chain only. */
 static uint32_t
-korb_trace_frame_keys(const struct korb_vm *const vm, const korb_value *const base, korb_value *const out, const uint32_t max)
+korb_trace_frame_keys(const CTX *const c, const korb_value *const base, korb_value *const out, const uint32_t max)
 {
+    const struct korb_vm *const vm = c->vm;
     uint32_t n = 0;
     korb_value id = korb_id_get(base);
     korb_value h = korb_ep_get(base);
@@ -153,6 +154,7 @@ korb_trace_frame_keys(const struct korb_vm *const vm, const korb_value *const ba
         korb_value next;
         if (h & 1u) {
             const korb_value *const fb = (const korb_value *)(uintptr_t)(h & ~(uintptr_t)1u);
+            if (fb <= c->slots || fb >= base) break;   /* only a live frame below this one (the cell may hold another value) */
             id = korb_id_get(fb);
             next = korb_ep_get(fb);
             if (next != 0 && (next & 7u) == 0 && !VAL2ENV(next)->closed && VAL2ENV(next)->loc == fb) next = VAL2ENV(next)->prev;
@@ -213,7 +215,7 @@ korb_trace_fire_frame(CTX *c, korb_value *const sc, const uint32_t ev, korb_valu
     sc[11] = KORB_NIL;
     if (base) {
         korb_value keys[16];
-        const uint32_t nk = korb_trace_frame_keys(vm, base, keys, 16);
+        const uint32_t nk = korb_trace_frame_keys(c, base, keys, 16);
         sc[10] = UNWRAP(korb_ary_new(c, sc + 12, nk));
         for (uint32_t i = 0; i < nk; i++) UNWRAP(korb_ary_push_val(c, sc + 12, KORB_REF_AT(&sc[10]), keys[i]));
         const korb_value id = korb_id_get(base);
@@ -229,6 +231,178 @@ korb_trace_fire_frame(CTX *c, korb_value *const sc, const uint32_t ev, korb_valu
     if (base) sc[8] = UNWRAP(korb_binding_at_frame(c, sc + 12, base, sc[4], 0, 0));
     c->trace_in_hook = true;
     if (base) korb_flink_stage_at(c, base, line);   /* the hook's caller is the traced frame, at the event's line */
+    const RESULT fr = korb_send(c, sc + 12, korb_intern_lit(vm, "__fire", 6), 0, 11);
+    c->trace_in_hook = false;
+    return fr;
+}
+
+/* CRuby 4.1 defines these core methods in Ruby (<internal:…>): their calls are :call / :return there, never
+ * :c_call / :c_return (from CRuby master's methods whose source_location is <internal:…>, 2026-10-23; strcmp order) */
+static const char *const korb_trace_rb_core[] = {
+    "Array#fetch_values", "Array#first", "Array#last", "Array#pack",
+    "Array#sample", "Array#shuffle", "Array#shuffle!", "Binding#irb",
+    "Dir#initialize", "Dir.[]", "Dir.glob", "Dir.open",
+    "Enumerable#to_set", "Float#-@", "Float#abs", "Float#magnitude",
+    "Float#negative?", "Float#positive?", "Float#to_f", "Float#zero?",
+    "GC#garbage_collect", "GC.config", "GC.count", "GC.disable",
+    "GC.enable", "GC.latest_gc_info", "GC.measure_total_time", "GC.measure_total_time=",
+    "GC.start", "GC.stat", "GC.stat_heap", "GC.stress",
+    "GC.stress=", "GC.total_time", "Hash#initialize", "IO#read_nonblock",
+    "IO#readline", "IO#write_nonblock", "Integer#-@", "Integer#abs",
+    "Integer#bit_length", "Integer#ceildiv", "Integer#denominator", "Integer#even?",
+    "Integer#integer?", "Integer#magnitude", "Integer#numerator", "Integer#odd?",
+    "Integer#ord", "Integer#size", "Integer#times", "Integer#to_i",
+    "Integer#to_int", "Integer#zero?", "Integer#~", "Kernel#Float",
+    "Kernel#Integer", "Kernel#Pathname", "Kernel#class", "Kernel#clone",
+    "Kernel#frozen?", "Kernel#loop", "Kernel#pp", "Kernel#require",
+    "Kernel#tap", "Kernel#then", "Kernel#warn", "Kernel#yield_self",
+    "Kernel.Float", "Kernel.Integer", "Kernel.Pathname", "Kernel.loop",
+    "Kernel.warn", "Marshal.load", "Marshal.restore", "Method#syntax_tree",
+    "NilClass#rationalize", "NilClass#to_c", "NilClass#to_f", "NilClass#to_i",
+    "NilClass#to_r", "Numeric#+@", "Numeric#conj", "Numeric#conjugate",
+    "Numeric#dup", "Numeric#finite?", "Numeric#imag", "Numeric#imaginary",
+    "Numeric#infinite?", "Numeric#integer?", "Numeric#real", "Numeric#real?",
+    "ObjectSpace#garbage_collect", "ObjectSpace.garbage_collect", "Pathname#+", "Pathname#/",
+    "Pathname#==", "Pathname#===", "Pathname#ascend", "Pathname#atime",
+    "Pathname#basename", "Pathname#binread", "Pathname#binwrite", "Pathname#birthtime",
+    "Pathname#blockdev?", "Pathname#chardev?", "Pathname#children", "Pathname#chmod",
+    "Pathname#chown", "Pathname#cleanpath", "Pathname#cleanpath_aggressive", "Pathname#cleanpath_conservative",
+    "Pathname#ctime", "Pathname#delete", "Pathname#descend", "Pathname#directory?",
+    "Pathname#dirname", "Pathname#each_child", "Pathname#each_entry", "Pathname#each_filename",
+    "Pathname#each_line", "Pathname#empty?", "Pathname#entries", "Pathname#eql?",
+    "Pathname#executable?", "Pathname#executable_real?", "Pathname#exist?", "Pathname#expand_path",
+    "Pathname#extname", "Pathname#file?", "Pathname#fnmatch", "Pathname#fnmatch?",
+    "Pathname#freeze", "Pathname#ftype", "Pathname#glob", "Pathname#grpowned?",
+    "Pathname#hash", "Pathname#initialize", "Pathname#inspect", "Pathname#join",
+    "Pathname#lchmod", "Pathname#lchown", "Pathname#lstat", "Pathname#lutime",
+    "Pathname#make_link", "Pathname#make_symlink", "Pathname#mkdir", "Pathname#mkpath",
+    "Pathname#mountpoint?", "Pathname#mtime", "Pathname#open", "Pathname#opendir",
+    "Pathname#owned?", "Pathname#parent", "Pathname#path", "Pathname#pipe?",
+    "Pathname#plus", "Pathname#prepend_prefix", "Pathname#read", "Pathname#readable?",
+    "Pathname#readable_real?", "Pathname#readlines", "Pathname#readlink", "Pathname#realdirpath",
+    "Pathname#realpath", "Pathname#relative?", "Pathname#relative_path_from", "Pathname#rename",
+    "Pathname#rmdir", "Pathname#setgid?", "Pathname#setuid?", "Pathname#size",
+    "Pathname#size?", "Pathname#socket?", "Pathname#split", "Pathname#stat",
+    "Pathname#sticky?", "Pathname#symlink?", "Pathname#sysopen", "Pathname#to_path",
+    "Pathname#to_s", "Pathname#truncate", "Pathname#unlink", "Pathname#utime",
+    "Pathname#world_readable?", "Pathname#world_writable?", "Pathname#writable?", "Pathname#writable_real?",
+    "Pathname#write", "Pathname#zero?", "Pathname.getwd", "Pathname.glob",
+    "Pathname.pwd", "Proc#syntax_tree", "Ractor#<<", "Ractor#[]",
+    "Ractor#[]=", "Ractor#close", "Ractor#default_port", "Ractor#inspect",
+    "Ractor#join", "Ractor#monitor", "Ractor#name", "Ractor#receive",
+    "Ractor#recv", "Ractor#send", "Ractor#to_s", "Ractor#unmonitor",
+    "Ractor#value", "Ractor.[]", "Ractor.[]=", "Ractor._require",
+    "Ractor.count", "Ractor.current", "Ractor.main", "Ractor.main?",
+    "Ractor.make_shareable", "Ractor.new", "Ractor.receive", "Ractor.recv",
+    "Ractor.select", "Ractor.shareable?", "Ractor.shareable_lambda", "Ractor.shareable_proc",
+    "Ractor.store_if_absent", "Ractor::Port#<<", "Ractor::Port#close", "Ractor::Port#closed?",
+    "Ractor::Port#inspect", "Ractor::Port#receive", "Ractor::Port#send", "Ractor::RemoteError#ractor",
+    "RubyVM::AbstractSyntaxTree.node_id_for_backtrace_location", "RubyVM::AbstractSyntaxTree.of", "RubyVM::AbstractSyntaxTree.parse", "RubyVM::AbstractSyntaxTree.parse_file",
+    "RubyVM::AbstractSyntaxTree::Location#first_column", "RubyVM::AbstractSyntaxTree::Location#first_lineno", "RubyVM::AbstractSyntaxTree::Location#inspect", "RubyVM::AbstractSyntaxTree::Location#last_column",
+    "RubyVM::AbstractSyntaxTree::Location#last_lineno", "RubyVM::AbstractSyntaxTree::Node#all_tokens", "RubyVM::AbstractSyntaxTree::Node#children", "RubyVM::AbstractSyntaxTree::Node#first_column",
+    "RubyVM::AbstractSyntaxTree::Node#first_lineno", "RubyVM::AbstractSyntaxTree::Node#inspect", "RubyVM::AbstractSyntaxTree::Node#last_column", "RubyVM::AbstractSyntaxTree::Node#last_lineno",
+    "RubyVM::AbstractSyntaxTree::Node#locations", "RubyVM::AbstractSyntaxTree::Node#node_id", "RubyVM::AbstractSyntaxTree::Node#script_lines", "RubyVM::AbstractSyntaxTree::Node#source",
+    "RubyVM::AbstractSyntaxTree::Node#tokens", "RubyVM::AbstractSyntaxTree::Node#type", "RubyVM::InstructionSequence#syntax_tree", "RubyVM::YJIT.code_gc",
+    "RubyVM::YJIT.disasm", "RubyVM::YJIT.dump_exit_locations", "RubyVM::YJIT.enable", "RubyVM::YJIT.enabled?",
+    "RubyVM::YJIT.exit_locations", "RubyVM::YJIT.insns_compiled", "RubyVM::YJIT.log", "RubyVM::YJIT.log_enabled?",
+    "RubyVM::YJIT.max_compile_time_ns", "RubyVM::YJIT.max_compile_time_ns=", "RubyVM::YJIT.reset_stats!", "RubyVM::YJIT.runtime_stats",
+    "RubyVM::YJIT.simulate_oom!", "RubyVM::YJIT.stats_enabled?", "RubyVM::YJIT.stats_string", "RubyVM::YJIT.total_compile_time_ns",
+    "RubyVM::YJIT.trace_exit_locations_enabled?", "RubyVM::ZJIT.assert_compiles", "RubyVM::ZJIT.enable", "RubyVM::ZJIT.enabled?",
+    "RubyVM::ZJIT.induce_breakpoint!", "RubyVM::ZJIT.induce_compile_failure!", "RubyVM::ZJIT.induce_side_exit!", "RubyVM::ZJIT.max_compile_time_ns",
+    "RubyVM::ZJIT.max_compile_time_ns=", "RubyVM::ZJIT.reset_stats!", "RubyVM::ZJIT.stats", "RubyVM::ZJIT.stats_enabled?",
+    "RubyVM::ZJIT.stats_string", "RubyVM::ZJIT.total_compile_time_ns", "RubyVM::ZJIT.trace_exit_locations_enabled?", "String#ascii_only?",
+    "String#unpack", "String#unpack1", "String#valid_encoding?", "Symbol#empty?",
+    "Symbol#id2name", "Symbol#intern", "Symbol#name", "Symbol#to_s",
+    "Symbol#to_sym", "Thread::Backtrace::Location#syntax_tree", "Thread::ConditionVariable#broadcast", "Thread::ConditionVariable#initialize",
+    "Thread::ConditionVariable#marshal_dump", "Thread::ConditionVariable#signal", "Thread::ConditionVariable#wait", "Thread::Monitor#enter",
+    "Thread::Monitor#exit", "Thread::Monitor#mon_check_owner", "Thread::Monitor#mon_enter", "Thread::Monitor#mon_exit",
+    "Thread::Monitor#mon_locked?", "Thread::Monitor#mon_owned?", "Thread::Monitor#mon_synchronize", "Thread::Monitor#mon_try_enter",
+    "Thread::Monitor#new_cond", "Thread::Monitor#synchronize", "Thread::Monitor#try_enter", "Thread::Monitor#try_mon_enter",
+    "Thread::Monitor#wait_for_cond", "Thread::Monitor::ConditionVariable#broadcast", "Thread::Monitor::ConditionVariable#initialize", "Thread::Monitor::ConditionVariable#signal",
+    "Thread::Monitor::ConditionVariable#wait", "Thread::Monitor::ConditionVariable#wait_until", "Thread::Monitor::ConditionVariable#wait_while", "Thread::Mutex#initialize",
+    "Thread::Mutex#lock", "Thread::Mutex#locked?", "Thread::Mutex#owned?", "Thread::Mutex#sleep",
+    "Thread::Mutex#synchronize", "Thread::Mutex#try_lock", "Thread::Mutex#unlock", "Thread::Queue#<<",
+    "Thread::Queue#clear", "Thread::Queue#close", "Thread::Queue#closed?", "Thread::Queue#deq",
+    "Thread::Queue#empty?", "Thread::Queue#enq", "Thread::Queue#freeze", "Thread::Queue#initialize",
+    "Thread::Queue#length", "Thread::Queue#marshal_dump", "Thread::Queue#num_waiting", "Thread::Queue#pop",
+    "Thread::Queue#push", "Thread::Queue#shift", "Thread::Queue#size", "Thread::SizedQueue#<<",
+    "Thread::SizedQueue#clear", "Thread::SizedQueue#close", "Thread::SizedQueue#deq", "Thread::SizedQueue#enq",
+    "Thread::SizedQueue#initialize", "Thread::SizedQueue#max", "Thread::SizedQueue#max=", "Thread::SizedQueue#num_waiting",
+    "Thread::SizedQueue#pop", "Thread::SizedQueue#push", "Thread::SizedQueue#shift", "Time#initialize",
+    "Time.at", "Time.now", "TracePoint#binding", "TracePoint#callee_id",
+    "TracePoint#defined_class", "TracePoint#disable", "TracePoint#enable", "TracePoint#enabled?",
+    "TracePoint#eval_script", "TracePoint#event", "TracePoint#inspect", "TracePoint#instruction_sequence",
+    "TracePoint#lineno", "TracePoint#method_id", "TracePoint#parameters", "TracePoint#path",
+    "TracePoint#raised_exception", "TracePoint#return_value", "TracePoint#self", "TracePoint.allow_reentry",
+    "TracePoint.new", "TracePoint.stat", "TracePoint.trace", "UnboundMethod#syntax_tree",
+};
+static int korb_trace_cmp_name(const void *a, const void *b) { return strcmp((const char *)a, *(const char *const *)b); }
+/* "Owner#name" / "Owner.name" of m is in korb_trace_rb_core */
+bool
+korb_trace_rb_core_p(CTX *c, const struct korb_method *const m)
+{
+    korb_value k = m->owner;
+    if (!KORB_CLASS_P(k)) return false;
+    const bool single = VAL2CLASS(k)->is_singleton;
+    if (single) k = korb_singleton_attached_vm(c->vm, k);
+    if (!KORB_CLASS_P(k)) return false;
+    char *qb = NULL; size_t qz = 0;
+    FILE *const qf = open_memstream(&qb, &qz);
+    if (qf == NULL) return false;
+    korb_fprint_class_qname(c, qf, k);
+    fprintf(qf, "%c%s", single ? '.' : '#', korb_sym_name(c->vm, m->mid));
+    fclose(qf);
+    const bool hit = qb && bsearch(qb, korb_trace_rb_core, sizeof korb_trace_rb_core / sizeof korb_trace_rb_core[0],
+                                   sizeof korb_trace_rb_core[0], korb_trace_cmp_name) != NULL;
+    free(qb);
+    return hit;
+}
+
+/* :c_call / :c_return of C method `m` (korb_dispatch_method's traced arm): the position is the caller's (`link`, its
+ * link cell), the method and class are m's, and there is no binding (CRuby gives nil for a C method). */
+RESULT
+korb_trace_cfunc(CTX *c, korb_value *const sc, const uint32_t ev, const struct korb_method *const m, const korb_value *const link,
+                 const korb_value self, const korb_value val)
+{
+    struct korb_vm *const vm = c->vm;
+    if (c->trace_in_hook) return RESULT_OK(KORB_NIL);
+    sc[4] = self;                                 /* rooted before anything that may allocate */
+    sc[9] = val;
+    uint32_t fev = ev;   /* a method CRuby writes in Ruby gives :call / :return there */
+    if (korb_trace_rb_core_p(c, m)) fev = ev == KORB_TRE_C_CALL ? KORB_TRE_CALL : KORB_TRE_RETURN;
+    if (!(vm->trace_mask & fev)) return RESULT_OK(KORB_NIL);
+    KORB_CFUNC_SIGS_ENSURE(c, sc + 12);            /* the c_like marks below (above the event cells) */
+    korb_value *const base = korb_link_base(c, link);
+    {   /* a call made by the prelude's stand-in for a C method (TracePoint#enable's own bookkeeping) is not the program's;
+         * through the C methods between (Array#include? calling #==) */
+        korb_value *fb = base;
+        for (int k = 0; k < 4 && fb != NULL && (korb_id_get(fb) & 7u) == KORB_FID_CFUNC; k++) fb = korb_link_base(c, fb - 3);
+        const struct korb_method *const hm = fb ? korb_frame_home_method(vm, fb) : NULL;
+        if (hm != NULL && hm->core) {
+            korb_value ow = hm->owner;
+            if (KORB_CLASS_P(ow) && VAL2CLASS(ow)->is_singleton) ow = korb_singleton_attached_vm(vm, ow);
+            if (hm->c_like || hm->hidden || ow == korb_const_get(vm, korb_intern_lit(vm, "TracePoint", 10))) return RESULT_OK(KORB_NIL);
+        }
+    }
+    uint32_t fs = 0, ln = 0;
+    if (!korb_caller_pos(c, link, &fs, &ln)) { fs = 0; ln = 0; }
+    const uint32_t evi = (uint32_t)__builtin_ctz(fev);
+    sc[0] = korb_const_get(vm, korb_intern_lit(vm, "TracePoint", 10));
+    sc[1] = ID2SYM(korb_intern(vm, korb_trace_ev_names[evi], strlen(korb_trace_ev_names[evi])));
+    sc[2] = KORB_NIL;
+    sc[3] = LONG2FIX((long)ln);
+    sc[5] = ID2SYM(m->orig_mid ? m->orig_mid : m->mid);
+    sc[6] = ID2SYM(m->mid);
+    sc[7] = KORB_CLASS_P(m->owner) ? m->owner : korb_object_class(vm);
+    sc[8] = KORB_NIL;
+    sc[10] = KORB_NIL;
+    sc[11] = KORB_NIL;
+    if (fs) {
+        const char *const path = korb_sym_name(vm, fs);
+        sc[2] = UNWRAP(korb_str_new(c, sc + 12, path, (uint32_t)strlen(path)));
+    }
+    c->trace_in_hook = true;
+    if (base) korb_flink_stage_at(c, base, ln);   /* the hook's caller is the calling frame, at the call's line */
     const RESULT fr = korb_send(c, sc + 12, korb_intern_lit(vm, "__fire", 6), 0, 11);
     c->trace_in_hook = false;
     return fr;
@@ -306,6 +480,7 @@ korb_bi_trace_hooks(CTX *c, korb_value *slots, korb_slice a)
 {
     (void)slots;
     const uint32_t mask = (uint32_t)FIX2LONG(KORB_SLICE_GET(a, 0));
+    if ((c->vm->trace_mask ^ mask) & KORB_TRE_CFUNCS) { c->vm->method_serial++; korb_dc_unbind_all(c->vm); }   /* C entries leave / rejoin the caches */
     c->vm->trace_mask = mask;
     korb_trace_swap(c->vm, (mask & KORB_TRE_SWAP) != 0);
     return RESULT_OK(KORB_NIL);

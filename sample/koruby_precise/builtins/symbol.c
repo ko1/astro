@@ -747,6 +747,8 @@ static bool korb_proc_prelude_p(struct korb_vm *const vm, const KorbProc *const 
     return p->iseq != NULL && p->iseq != KORB_BLK_CPROC && korb_get_srcloc(vm, p->iseq, &fs, &ln) &&
            strcmp(korb_sym_name(vm, fs), KORB_PRELUDE_FILE) == 0;
 }
+korb_value korb_env_cref(CTX *c, korb_value env, korb_value self);   /* korb_runtime.c */
+korb_value korb_block_body_cref(const CTX *c, const NODE *entry, korb_value self);
 static RESULT korb_m_proc_binding(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     slots[0] = KORB_REF_GET(self);                       /* root proc across alloc */
     {   const KorbProc *const p0 = VAL2PROC(slots[0]);     /* Symbol#to_proc has no Ruby body at all */
@@ -775,6 +777,11 @@ static RESULT korb_m_proc_binding(CTX *c, korb_value *slots, korb_ref self, korb
         if (mkm != NULL && KORB_CLASS_P(mkm->owner)) ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->cref, mkm->owner);
     }
     b->src_file = 0; b->src_line = 0;
+    if (b->cref == KORB_NIL || b->cref == 0) {            /* where the block was written: constants / @@cvars of an eval through it */
+        korb_value cr = korb_env_cref(c, p->env, p->self);
+        if (cr == KORB_NIL) cr = korb_block_body_cref(c, p->iseq, p->self);
+        ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->cref, cr);
+    }
     ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->env,  p->env);
     ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->self, p->self);
     ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->extra, KORB_NIL);

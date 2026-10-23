@@ -5,6 +5,18 @@
 
 ## 2026-10-22 に入れたもの
 
+### TracePoint の :c_call / :c_return（gem: tracer 6 ファイル・power_assert parser / safe_op / dyna_symbol・test-unit の backtracefilter、rubyspec TracePoint#inspect）
+
+- 速い経路には何も足さない: C のトレースが有効な間、C メソッドと attr_reader / attr_writer は IC に serial 0 で入り（korb_ic_fill_raw）
+  当たらない。外れた枝（send・受け手なしの呼び出し・ブロック付き）は korb_dispatch_method へ回り、その C / attr の枝が cold な
+  korb_dispatch_cfunc_traced / korb_dispatch_attr_traced で前後に発火する（raise でも c_return は nil で）。super の C の枝も。
+  有効・無効の切り替えで method_serial を進める。
+- 位置は呼び出し元、hook の caller は呼んだフレーム。CRuby が Ruby で書く組み込み（Array#first・Integer#times・Kernel#class など
+  384 個、source_location が <internal:>）は :call / :return として出す。prelude が C の代わりに書いたもの（TracePoint#enable の
+  帳簿、そこから呼ぶ C の中）からは出さない。enable { } は yield でブロックを走らせる（Proc#call の c_call が出ていた）。
+- TracePoint の frame keys の走査は生きているフレームだけたどる（ep の欄の値をポインタとして読んで SEGV することがあった）。
+- Proc#binding / binding の cref: class 本体に書いたブロック（焼いた blk_label）、define_method の本体（受け手の祖先から DM を探す）。
+  power_assert の @@cvar / 定数の評価が通る。hand: tracepoint_c_call_1023・proc_binding_cref_1023。
 ### 端が Bignum の Integer の範囲は配列にせず回す（gem: ecdsa の prime_field_spec がメモリを使い切っていた）
 
 - (1...2**224).find { } が to_a を作っていた（korb_range_int_bounds が通らないと配列に落ちる）。Range#each は Fixnum を越えても

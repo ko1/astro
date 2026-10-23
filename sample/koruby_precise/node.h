@@ -440,6 +440,14 @@ enum {   /* TracePoint events: bit = the index in prelude TracePoint::EVENTS */
     KORB_TRE_FIBER_SWITCH = 1u << 13, KORB_TRE_RAISE = 1u << 14, KORB_TRE_RESCUE = 1u << 15, KORB_TRE_SCRIPT_COMPILED = 1u << 16,
     KORB_TRE_ALLOC = 1u << 20,   /* not a TracePoint event: ObjectSpace.trace_object_allocations wants the positions */
 };
+/* C methods traced (:c_call / :c_return): their inline-cache entries never hit (serial 0), so every call reaches
+ * korb_dispatch_method / super's C arm, which fire the events (no test on the cached fast paths) */
+#define KORB_TRE_CFUNCS (KORB_TRE_C_CALL | KORB_TRE_C_RETURN)
+/* the kinds CRuby calls C methods: a C function and attr_reader / attr_writer */
+#define KORB_TRACE_C_KIND_P(m) ((m)->kind == KORB_METHOD_CFUNC || (m)->kind == KORB_METHOD_ATTR_R || (m)->kind == KORB_METHOD_ATTR_W)
+RESULT korb_trace_cfunc(CTX *c, korb_value *sc, uint32_t ev, const struct korb_method *m, const korb_value *link,
+                        korb_value self, korb_value val);   /* builtins/tracepoint.c */
+bool korb_trace_rb_core_p(CTX *c, const struct korb_method *m);   /* CRuby writes it in Ruby: :call / :return */
 #define KORB_TRE_SWAP (KORB_TRE_LINE | KORB_TRE_CALL | KORB_TRE_RETURN | KORB_TRE_B_CALL | KORB_TRE_B_RETURN | KORB_TRE_CLASS | KORB_TRE_END | KORB_TRE_ALLOC)
 struct korb_trace_rec *korb_trace_rec_new(struct korb_vm *vm, struct Node *n, uint8_t kind);   /* parse.c bakes its offsets */
 RESULT korb_trace_dispatch(CTX *c, struct Node *n, korb_value *slots);
@@ -1652,6 +1660,7 @@ static inline void
 korb_ic_fill_raw(const struct korb_vm *vm, struct korb_inlcache *ic, uint64_t serial, korb_value klass, struct korb_method *m,
                  korb_value def_class, uint8_t kind, uint32_t argc)
 {
+    if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) && m != NULL && KORB_TRACE_C_KIND_P(m)) serial = 0;   /* a C method traced: never hit */
     ic->serial = serial; ic->klass = klass; ic->m = m; ic->def_class = def_class; ic->kind = kind;
     ic->body = NULL; ic->dispatch = NULL;
     ic->cfunc_ok = 0;   /* EXPERIMENT acct46: what the SD may call itself (the tag test / class compare selects it) */

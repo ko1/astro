@@ -8682,6 +8682,7 @@ korb_ic_fill_site(CTX *c, struct korb_inlcache *site_ic, struct korb_inlcache *i
                   struct korb_method *m, korb_value def_class, uint8_t kind, uint32_t argc, uint32_t mid, uint32_t smid)
 {
     struct korb_inlcache *const own = site_ic ? site_ic : ic;   /* the node's own cache: the interpreter's, and the fallback */
+    if (UNLIKELY(c->vm->trace_mask & KORB_TRE_CFUNCS) && m != NULL && KORB_TRACE_C_KIND_P(m)) serial = 0;   /* not shared either */
     if (UNLIKELY(c->vm->cc_check) && ((site_ic && site_ic->shared) || (own->shared))) {   /* debug only: getenv here cost 60 instructions per fill */
         fprintf(stderr, "CC-CHECK: fill_site with a shared site_ic=%p (shared %u) ic=%p (shared %u) kind %u mid %u argc %u\n", (void *)site_ic, site_ic ? site_ic->shared : 9, (void *)ic, ic ? ic->shared : 9, kind, mid, argc);
         void *bt[24]; const int nb = backtrace(bt, 24); backtrace_symbols_fd(bt, nb, 2);
@@ -23668,6 +23669,34 @@ korb_value *korb_blk_receiver(const CTX *c, korb_value *const base, const korb_v
     }
     return NULL;
 }
+/* The class owning the define_method'd method whose body is block `entry`, searched on self's ancestry (cold:
+ * a Proc#binding / binding taken in such a body) */
+static korb_value
+korb_dm_owner_of(CTX *const c, const korb_value self, const NODE *const entry)
+{
+    const korb_value klass = korb_dispatch_class(c, self);
+    if (!KORB_CLASS_P(klass)) return KORB_NIL;
+    korb_value mro[256];
+    const int n = korb_linearize_mro(klass, mro, (int)(sizeof mro / sizeof mro[0]));
+    for (int i = 0; i < n; i++) {
+        if (!KORB_CLASS_P(mro[i])) continue;
+        const KorbClass *const k = VAL2CLASS(mro[i]);
+        for (uint32_t j = 0; j < k->method_cnt; j++) {
+            const struct korb_method *const m = k->methods[j];
+            if (m != NULL && m->kind == KORB_METHOD_DM && KORB_PROC_P(m->dm_proc) && VAL2PROC(m->dm_proc)->iseq == entry)
+                return KORB_CLASS_P(m->owner) ? m->owner : mro[i];
+        }
+    }
+    return KORB_NIL;
+}
+/* a frame id naming a class / module body (a block entry with a body label) */
+static bool
+korb_class_body_id_p(const struct korb_vm *const vm, const korb_value id)
+{
+    if ((id & 7u) != KORB_FID_BLOCK) return false;
+    const NODE *const e = (const NODE *)(uintptr_t)(id & ~(korb_value)7u);
+    return korb_bt_known_ptr(vm, (uintptr_t)e) && e->head.kind == &kind_node_entry && e->u.node_entry.body_label != 0;
+}
 /* Is `target` a frame on the call chain from `from` (itself or a caller)? */
 static bool
 korb_frame_on_chain(const CTX *c, const korb_value *const from, const korb_value *const target)
@@ -23704,21 +23733,65 @@ korb_binding_at_frame(CTX *c, korb_value *slots, korb_value *fbase, korb_value s
 
     /* `outer.id` is a tagged pointer into immortal libc memory, so it survives
      * the allocations korb_make_binding does (a korb_value would not). */
-    const korb_value oid = outer.id;
+    const uintptr_t oid = (uintptr_t)outer.id;
     const RESULT r = korb_make_binding(c, slots, fbase, tbl, cnt, self, 0);
     if (LIKELY(r.state == KORB_NORMAL) && KORB_BINDING_P(r.value) && bfile != 0)
         { KorbBinding *const nb = VAL2BIND(r.value); nb->src_file = bfile; nb->src_line = bline; }
     /* The lexical class: korb_make_binding resolves a cref NAME, which only the
      * parser has.  The outermost level's method entry carries the class itself. */
     if (LIKELY(r.state == KORB_NORMAL) && KORB_BINDING_P(r.value) && (oid & 7u) == KORB_FID_METHOD &&
-        korb_bt_known_method(c->vm, (uintptr_t)(oid & ~(korb_value)7u))) {
-        const korb_value ow = ((const struct korb_method *)(uintptr_t)(oid & ~(korb_value)7u))->owner;
+        korb_bt_known_method(c->vm, oid & ~(uintptr_t)7u)) {
+        const korb_value ow = ((const struct korb_method *)(oid & ~(uintptr_t)7u))->owner;
+        if (KORB_CLASS_P(ow)) {
+            KorbBinding *const b = VAL2BIND(r.value);
+            ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->cref, ow);
+        }
+    } else if (LIKELY(r.state == KORB_NORMAL) && KORB_BINDING_P(r.value) && korb_class_body_id_p(c->vm, (korb_value)oid) &&
+               KORB_CLASS_P(VAL2BIND(r.value)->self)) {   /* a class body's level: the class is its self */
+        KorbBinding *const b = VAL2BIND(r.value);
+        ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->cref, b->self);
+    } else if (LIKELY(r.state == KORB_NORMAL) && KORB_BINDING_P(r.value)) {
+        /* the chain stopped at a define_method body (its definer returned): the class of the method it became */
+        const korb_value ow = (oid & 7u) == KORB_FID_BLOCK ? korb_dm_owner_of(c, VAL2BIND(r.value)->self, (const NODE *)(oid & ~(uintptr_t)7u)) : KORB_NIL;
         if (KORB_CLASS_P(ow)) {
             KorbBinding *const b = VAL2BIND(r.value);
             ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->cref, ow);
         }
     }
     return r;
+}
+
+/* The lexical class of a closure whose frames have returned: the method its outermost captured scope was written
+ * in (KorbEnv.home), else a class body's self.  nil at top level. */
+korb_value
+korb_env_cref(CTX *const c, korb_value env, const korb_value self)
+{
+    korb_value last_id = 0;
+    for (uint32_t guard = 0; env != 0 && (env & 7u) == 0 && KORB_ENV_P(env) && guard < 64; guard++) {
+        const KorbEnv *const e = VAL2ENV(env);
+        if (e->home != NULL && korb_bt_known_method(c->vm, (uintptr_t)e->home)) {
+            const korb_value ow = ((const struct korb_method *)e->home)->owner;
+            return KORB_CLASS_P(ow) ? ow : KORB_NIL;
+        }
+        last_id = e->id;
+        if ((last_id & 7u) == KORB_FID_BLOCK) {       /* a define_method body: the class of the method it became */
+            const korb_value ow = korb_dm_owner_of(c, self, (const NODE *)(uintptr_t)(last_id & ~(korb_value)7u));
+            if (KORB_CLASS_P(ow)) return ow;
+        }
+        env = e->prev;
+    }
+    return (last_id != 0 && korb_class_body_id_p(c->vm, last_id) && KORB_CLASS_P(self)) ? self : KORB_NIL;
+}
+/* … of a block that kept no scope at all: its baked label says when it was written in a class body (whose self
+ * the block keeps) */
+korb_value
+korb_block_body_cref(const CTX *const c, const NODE *const entry, const korb_value self)
+{
+    if (entry == NULL || entry == KORB_BLK_CPROC || entry->head.kind != &kind_node_entry || !KORB_CLASS_P(self)) return KORB_NIL;
+    const uint32_t bl = entry->u.node_entry.blk_label;
+    if (bl == 0) return KORB_NIL;
+    const char *const s = korb_sym_name(c->vm, bl);
+    return (strstr(s, " in <class:") || strstr(s, " in <module:") || strstr(s, " in singleton class")) ? self : KORB_NIL;
 }
 
 static RESULT

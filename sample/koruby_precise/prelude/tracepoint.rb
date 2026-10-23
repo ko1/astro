@@ -123,14 +123,14 @@ class TracePoint
     end
     raise ArgumentError, "can not enable any hooks" if target && !__hookable?(target, target_line)
     th = target_thread.equal?(:default) ? (block ? Thread.current : nil) : target_thread
-    __swap(true, target, target_line, block, th)
+    __swap(true, target, target_line, block, th, &block)
   end
 
   def disable(&block)
     if block && @enabled && @target
       raise ArgumentError, "can't disable a targeting TracePoint in a block"
     end
-    __swap(false, nil, nil, block)
+    __swap(false, nil, nil, block, &block)
   end
 
   def inspect
@@ -181,7 +181,7 @@ class TracePoint
 
   # enable/disable 共通: 状態を差し替え、block 付きならその区間だけ有効にして
   # ensure で元に戻す。block 無しなら直前の enabled? を返す (CRuby)。
-  def __swap(on, target, target_line, block, thread = nil)
+  def __swap(on, target, target_line, block, thread = nil)   # the block runs by `yield`: no Proc#call :c_call
     prev, prev_t, prev_l, prev_th, prev_k = @enabled, @target, @target_line, @thread, @target_key
     @enabled, @target, @target_line = on, target, target_line
     @target_key = target ? target.__send__(:__trace_key) : nil
@@ -189,7 +189,7 @@ class TracePoint
     on ? TracePoint.__add(self) : TracePoint.__remove(self)
     return prev unless block
     begin
-      block.call
+      yield
     ensure
       @enabled, @target, @target_line, @thread, @target_key = prev, prev_t, prev_l, prev_th, prev_k
       @enabled ? TracePoint.__add(self) : TracePoint.__remove(self)

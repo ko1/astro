@@ -480,11 +480,19 @@ astrogre に (位置, 分岐点) のメモを入れる大きめの作業。
 class の本体を記録し（head.line = 記録番号）、有効化した瞬間にユーザコードの全ノードを解釈系の dispatcher に戻して
 記録したノードだけ korb_trace_dispatch に差し替える（無効化で戻す、method_serial を上げ AOT の直接呼び出しを外す）。
 無効時に実行される命令は増えない（fib で ±0）。parse は記録の分 +0.9〜1.3%（net/http の require / 10 万行の -c）。
-- :c_call / :c_return は発火しない（C メソッドの呼び出し口が多数あり、無効時ゼロのまま全部に置く手がない）。rubyspec 1 例。
+- :c_call / :c_return は 10/23 に入れた（done.md）。残り: 大域の組み込み（puts・p・require など KORB_METHOD_BUILTIN）と
+  特殊化された組み込みの直呼び（Class#new の KORB_IC_NEW、演算子の node）には出ない。CRuby が Ruby で書く組み込みの中の
+  呼び出し（Integer#times の < / succ）は koruby では C なので出ない。:call / :return だけを有効にしたときは、CRuby が Ruby で
+  書く組み込みの :call が出ない（IC を外すのは C のトレースのときだけ）。power_assert の block_test は失敗 10（値の拾い漏れ）。
+- メソッドの中の、外の変数を読まない proc の binding は cref を持たない（定義元の手がかりが proc に残らない）。
+- （旧）:c_call / :c_return は発火しない（C メソッドの呼び出し口が多数あり、無効時ゼロのまま全部に置く手がない）。rubyspec 1 例。
   10/23: power_assert（test-unit の assert { } の値の表示）が読み込み時に `TracePoint.new(:return, :c_return) { … }.enable { __id__ }`
   で c_return を確かめ、取れなければ LoadError（w15 の power_assert 5 ファイル）。案: C の呼び出しのトレースが有効な間は
   method_serial を進めて IC を外し、C の entry を IC に入れない（遅い経路の korb_dispatch_method だけで発火）。特殊化された
   組み込み（SDI）の直呼びは trace_swap と同じく node の dispatcher を差し替える必要がある。
+  10/23 に読んだ呼び出し口（korb_send.c）: IC の inline CFUNC 呼び出し 4 か所（146・184・248・289）、ブロック付きの
+  korb_blk_cfunc_call（always_inline、dispatch_method を通らない）、super の CFUNC（4209）、korb_dispatch_method の CFUNC 枝（3155）。
+  IC に入れないだけでは korb_blk_cfunc_call と super が残る。korb_cframe_enter は framed の呼び出しだけで、無条件の入口にならない。
 - 有効化した時点で走っているフレームの、同じ node_seq の残りの兄弟には効かない（ASTro は子の dispatcher を親の
   dispatch 開始時に読む）。後から dispatch される文（begin の中、呼んだメソッド）には効く。AOT では走っているフレームの
   融合 SD 全体が対象外。
