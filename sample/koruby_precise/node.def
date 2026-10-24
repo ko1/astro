@@ -746,7 +746,7 @@ korb_div_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64
         return KP_OPD(c, flink, slots, lhs, "/", korb_raise(c, slots, KORB_E_TYPE, korb_flink_line(flink), "%s can't be coerced into Integer", korb_coerce_fail_name(c, rhs)));
     }
     slots[0] = rhs;                                      /* rooted: the user-op probes may run Ruby */
-    { bool h; RESULT ur = korb_user_binop(c, slots + 1, l, rhs, "/", &h); if (h) return ur; }
+    { bool h; RESULT ur = korb_user_binop(c, slots + 1, l, rhs, "/", korb_flink_line(flink), &h); if (h) return ur; }
     return KP_OPD(c, flink, slots, lhs, "/", korb_raise_op_nomethod(c, slots + 1, korb_flink_line(flink), "/", KORB_REF_GET(lhs), slots[0]));
 }
 #endif
@@ -1752,12 +1752,12 @@ node_match_pred(CTX *c, NODE *n, korb_value *slots, korb_value subj@child, void 
 #ifndef NODE_SKIP_COLD
 // `subj => pat` did not match: NoMatchingPatternError, the message is the inspected subject (CRuby)
 RESULT
-korb_match_req_fail(CTX *c, korb_value *slots)
+korb_match_req_fail(CTX *c, korb_value *slots, uint32_t line)
 {
     char *ibuf = NULL; size_t ilen = 0;
     FILE *ims = open_memstream(&ibuf, &ilen);
     if (ims) { korb_fprint_inspect(c, ims, slots[0]); fclose(ims); }
-    RESULT rr = korb_raise(c, slots, KORB_E_NO_MATCHING_PATTERN, 0, "%s", ibuf ? ibuf : "");
+    RESULT rr = korb_raise(c, slots, KORB_E_NO_MATCHING_PATTERN, line, "%s", ibuf ? ibuf : "");
     free(ibuf);
     return rr;
 }
@@ -1770,7 +1770,7 @@ node_match_req(CTX *c, NODE *n, korb_value *slots, korb_value subj@child, void *
     slots[0] = subj;
     RESULT m = korb_pat_match(c, slots, slots + 1, KORB_REF_AT(&slots[0]), (const struct korb_pat *)desc);
     if (UNLIKELY(m.state != KORB_NORMAL)) return m;
-    if (UNLIKELY(m.value != KORB_TRUE)) return korb_match_req_fail(c, slots);
+    if (UNLIKELY(m.value != KORB_TRUE)) return korb_match_req_fail(c, slots, ((const struct korb_pat *)desc)->line);
     return RESULT_OK(KORB_NIL);
 }
 

@@ -6469,6 +6469,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             if (!fail) abort();
             fail->kind = 255;
             fail->n = cn->conditions.size == 1;            /* only a single clause names why it failed */
+            fail->line = kp_line(tc, node);                 /* NoMatchingPatternError is at the `case` (CRuby) */
             chain = ALLOC_node_match_req(bake_lget(tc, tmp), (void *)fail);
         }
         for (size_t i = cn->conditions.size; i-- > 0; ) {

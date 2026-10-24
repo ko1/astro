@@ -2227,7 +2227,6 @@ ENUM_DELEGATE_BLK(zip,         korb_m_ary_zip)
 ENUM_DELEGATE_BLK(find_index,  korb_m_ary_find_index)
 ENUM_DELEGATE_BLK(chunk_while, korb_m_ary_chunk_while)
 ENUM_DELEGATE_BLK(slice_when,  korb_m_ary_slice_when)
-ENUM_DELEGATE_BLK(chunk,       korb_m_ary_chunk)
 #undef ENUM_DELEGATE_BLK
 static RESULT korb_m_enum_tally(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     RESULT av = korb_m_enum_to_a(c, slots, self, a);

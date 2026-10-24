@@ -919,7 +919,8 @@ static RESULT korb_m_ary_tally(CTX *c, korb_value *slots, korb_ref self, korb_sl
 /* Fold one element into the running result encoding, exactly as rb_str_append
  * would: the result starts US-ASCII and widens to the first non-7-bit
  * element's encoding.  UINT32_MAX marks an incompatible pair (CompatibilityError). */
-static void korb_join_enc_merge(CTX *c, korb_value str, uint32_t *enc, bool *asc, uint32_t bad[2]) {
+/* `acc` = the length of the result so far: an empty one takes a non-ASCII-compatible piece's encoding. */
+static void korb_join_enc_merge(CTX *c, korb_value str, size_t acc, uint32_t *enc, bool *asc, uint32_t bad[2]) {
     if (*enc == UINT32_MAX) return;
     /* CRuby appends into a copy of the FIRST element, so that element's encoding
      * seeds the result and a later 7-bit piece never changes it. */
@@ -935,6 +936,7 @@ static void korb_join_enc_merge(CTX *c, korb_value str, uint32_t *enc, bool *asc
         if (*asc) { *enc = e; *asc = false; return; }   /* nothing non-7-bit yet → adopt */
     }
     if (VAL2STR(str)->len == 0) return;                  /* an empty piece never conflicts */
+    if (acc == 0) { *enc = e; *asc = korb_str_ascii_only_p(c->vm, str); return; }   /* ["", utf32].join (CRuby) */
     bad[0] = *enc; bad[1] = e; *enc = UINT32_MAX;
 }
 /* `enc`: the negotiated result encoding (KORB_ENC_USASCII until a non-ASCII-only
@@ -990,7 +992,7 @@ static RESULT korb_join_rec(CTX *c, korb_value *slots, struct korb_bb *const ms,
         }
         if (recurse) {                                                 /* a nested array is ONE element: [[], []].join("-") is "-" */
             if (!*first && KORB_STRING_P(KORB_REF_GET(sepref))) {
-                korb_join_enc_merge(c, KORB_REF_GET(sepref), enc, asc, bad);
+                korb_join_enc_merge(c, KORB_REF_GET(sepref), ms->len, enc, asc, bad);
                 const KorbString *const sep = VAL2STR(KORB_REF_GET(sepref));
                 korb_bb_put(ms, korb_str_ptr(sep), sep->len);
             }
@@ -1005,13 +1007,13 @@ static RESULT korb_join_rec(CTX *c, korb_value *slots, struct korb_bb *const ms,
             continue;
         }
         if (!*first && KORB_STRING_P(KORB_REF_GET(sepref))) {
-            korb_join_enc_merge(c, KORB_REF_GET(sepref), enc, asc, bad);
+            korb_join_enc_merge(c, KORB_REF_GET(sepref), ms->len, enc, asc, bad);
             const KorbString *const sep = VAL2STR(KORB_REF_GET(sepref));
             korb_bb_put(ms, korb_str_ptr(sep), sep->len);
         }
         const korb_value sv = KORB_STRING_P(scalar) ? scalar : (KORB_STRING_P(slots[0]) ? slots[0] : KORB_NIL);
         if (sv != KORB_NIL) {
-            korb_join_enc_merge(c, sv, enc, asc, bad);
+            korb_join_enc_merge(c, sv, ms->len, enc, asc, bad);
             korb_bb_put(ms, korb_str_ptr(VAL2STR(sv)), VAL2STR(sv)->len);   /* String element / #to_str result */
         }
         else {
@@ -1066,9 +1068,11 @@ static RESULT korb_m_ary_join(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (i == ar->len && total < (1u << 31)) {
             uint32_t jenc = KORB_JOIN_ENC_NONE, jbad[2] = {0, 0};
             bool jasc = true;
+            size_t acc = 0;
             for (uint32_t k = 0; k < ar->len; k++) {             /* the order korb_join_rec merges them in */
-                if (k != 0 && seplen != 0) korb_join_enc_merge(c, slots[0], &jenc, &jasc, jbad);
-                korb_join_enc_merge(c, it[k], &jenc, &jasc, jbad);
+                if (k != 0 && seplen != 0) { korb_join_enc_merge(c, slots[0], acc, &jenc, &jasc, jbad); acc += seplen; }
+                korb_join_enc_merge(c, it[k], acc, &jenc, &jasc, jbad);
+                acc += VAL2STR(it[k])->len;
             }
             if (UNLIKELY(jenc == UINT32_MAX)) return korb_raise_enc_compat(c, slots + 1, jbad[0], jbad[1]);
             slots[1] = KORB_REF_GET(self);

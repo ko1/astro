@@ -456,9 +456,10 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
 }
 
 static RESULT
-korb_check_call_vis(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid,
-                    uint32_t line, korb_value recv, korb_value caller_self, korb_value def_class,
-                    uint32_t argc, bool *mm_handled, korb_value link)
+korb_check_call_vis_blk(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid,
+                        uint32_t line, korb_value recv, korb_value caller_self, korb_value def_class,
+                        uint32_t argc, bool *mm_handled, korb_value link,
+                        NODE *block, korb_value *def_env, korb_value *captured_self)
 {
     bool viol;
     if (caller_self == KORB_VIS_OUTSIDE) {             /* Symbol#to_proc: no private / protected at all */
@@ -471,8 +472,8 @@ korb_check_call_vis(CTX *c, korb_value *slots, const struct korb_method *m, uint
     }
     if (LIKELY(!viol)) return RESULT_OK(KORB_NIL);
     /* CRuby routes a visibility violation through method_missing when the
-     * receiver has a user-defined one (the callers are block-less sends:
-     * recv at slots[-argc-1], args at slots[-argc..]). */
+     * receiver has a user-defined one, block included (recv at slots[-argc-1],
+     * args at slots[-argc..]; hashie's `mash.test { }` reaches Kernel#test). */
     const korb_value cls = korb_dispatch_class(c, recv);
     if (KORB_CLASS_P(cls)) {
         const uint32_t mm_mid = korb_intern_lit(c->vm, "method_missing", 14);
@@ -490,7 +491,7 @@ korb_check_call_vis(CTX *c, korb_value *slots, const struct korb_method *m, uint
             c->mm_vis_mid = mid; c->mm_vis = m->visibility;
             for (uint32_t j = 0; j < argc; j++) slots[5 + j] = slots[-(korb_sword_t)argc + (korb_sword_t)j];
             *mm_handled = true;
-            return korb_dispatch_method(c, slots + argc + 5, mm, mm_mid, line, argc + 1, mm_def, NULL, NULL, NULL, true);
+            return korb_dispatch_method(c, slots + argc + 5, mm, mm_mid, line, argc + 1, mm_def, block, def_env, captured_self, true);
         }
     }
     slots[0] = recv;                                   /* root across the raise + ivar_set allocs */
@@ -508,6 +509,13 @@ korb_check_call_vis(CTX *c, korb_value *slots, const struct korb_method *m, uint
         r.value = KORB_REF_GET(eref);
     }
     return r;
+}
+static RESULT
+korb_check_call_vis(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid,
+                    uint32_t line, korb_value recv, korb_value caller_self, korb_value def_class,
+                    uint32_t argc, bool *mm_handled, korb_value link)
+{
+    return korb_check_call_vis_blk(c, slots, m, mid, line, recv, caller_self, def_class, argc, mm_handled, link, NULL, NULL, NULL);
 }
 
 /* The frames a builtin #initialize run from Class#new never pushed itself (CRuby: "Range#initialize",
@@ -1703,14 +1711,19 @@ korb_send_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t a
 static RESULT korb_check_call_vis(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid,
                                   uint32_t line, korb_value recv, korb_value caller_self, korb_value def_class,
                                   uint32_t argc, bool *mm_handled, korb_value link);
+static RESULT korb_check_call_vis_blk(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid,
+                                      uint32_t line, korb_value recv, korb_value caller_self, korb_value def_class,
+                                      uint32_t argc, bool *mm_handled, korb_value link,
+                                      NODE *block, korb_value *def_env, korb_value *captured_self);
 /* The block / splat / safe-nav sends land here rather than in korb_send_cached,
  * so the guard has to run at this layer too — on the resolved method, so a
  * public send pays one predictable branch and no second lookup. */
 #define KORB_SEND_VIS_GUARD(m_, dc_) do {                                                     \
     if (UNLIKELY((m_)->visibility != 0 && caller_self != KORB_UNDEF)) {                        \
         bool mm_handled_ = false;                                                             \
-        const RESULT vr_ = korb_check_call_vis(c, slots, (m_), mid, line, self, caller_self,   \
-                                               (dc_), argc, &mm_handled_, 0);                 \
+        const RESULT vr_ = korb_check_call_vis_blk(c, slots, (m_), mid, line, self, caller_self, \
+                                                   (dc_), argc, &mm_handled_, 0,               \
+                                                   block, def_env, captured_self);             \
         if (mm_handled_ || vr_.state != KORB_NORMAL) return vr_;                               \
     } } while (0)
 
@@ -2608,13 +2621,12 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                     if (rm != NULL && rm->kind != KORB_METHOD_UNDEF) me = rm;
                 }
                 if (me == NULL && korb_kernel_reachable_p(c, dcls)) me = korb_toplevel_def(vm, rmid);
-                if (me != NULL && me->visibility != 0) {   /* the receiver as a plain call describes it */
-                    const uint8_t vis = me->visibility;
-                    slots[0] = self;
-                    char rdbuf[224];
-                    const char *const rd = korb_nomethod_recv_desc(c, slots + 2, slots[0], rdbuf, sizeof rdbuf);
-                    return korb_public_send_framed(c, korb_raise(c, slots + 1, KORB_E_NOMETHOD, line, "%s method '%s' called for %s",
-                                      vis == 1 ? "private" : "protected", korb_sym_name(vm, rmid), rd), line);
+                if (me != NULL && me->visibility != 0) {   /* a violation: a user #method_missing takes it, block too (CRuby) */
+                    slots[-(korb_sword_t)argc] = self;     /* recv → arg0 slot, as the plain call below stages it */
+                    bool mmh = false;
+                    const RESULT vr = korb_check_call_vis_blk(c, slots, me, rmid, line, self, KORB_VIS_OUTSIDE, mdef, argc - 1, &mmh, 0,
+                                                              block, def_env, captured_self);
+                    return mmh ? vr : korb_public_send_framed(c, vr, line);
                 }
             }
             slots[-(korb_sword_t)argc] = self;                 /* recv → arg0 slot; args shift down by one */
@@ -2828,66 +2840,6 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
         }
         korb_klass_override_set(c, slots[1], slots[0]);
         return RESULT_OK(slots[1]);
-    }
-    else if (KORB_CLASS_P(self) && korb_builtin_base_class(vm, self) == KORB_C_ARRAY &&   /* a subclass inherits it */
-             mid == korb_intern_lit(vm, "try_convert", 11)) {                  /* Array.try_convert(obj) */
-        korb_value arg = argc >= 1 ? slots[-(korb_sword_t)argc] : KORB_NIL;
-        if (KORB_ARRAY_P(arg)) return RESULT_OK(arg);
-        const uint32_t to_ary = korb_intern_lit(vm, "to_ary", 6);
-        if (KORB_OBJECT_P(arg) && korb_responds_to_coerce_p(c, slots, &arg, to_ary)) {
-            slots[0] = arg;
-            RESULT r = korb_send_impl(c, slots + 1, to_ary, line, 0, NULL, NULL, NULL);
-            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            if (KORB_ARRAY_P(r.value)) return r;
-            if (r.value == KORB_NIL) return RESULT_OK(KORB_NIL);
-            return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into Array (%s#to_ary gives %s)", korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, r.value));
-        }
-        return RESULT_OK(KORB_NIL);
-    }
-    else if (KORB_CLASS_P(self) && korb_builtin_base_class(vm, self) == KORB_C_INTEGER &&   /* a subclass inherits it */
-             mid == korb_intern_lit(vm, "try_convert", 11)) {                  /* Integer.try_convert(obj) → obj/to_int/nil */
-        korb_value arg = argc >= 1 ? slots[-(korb_sword_t)argc] : KORB_NIL;
-        if (KORB_INTEGER_P(arg)) return RESULT_OK(arg);
-        const uint32_t to_int = korb_intern_lit(vm, "to_int", 6);
-        if (korb_responds_to_coerce_p(c, slots, &arg, to_int)) {
-            slots[0] = arg;
-            RESULT r = korb_send_impl(c, slots + 1, to_int, line, 0, NULL, NULL, NULL);
-            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            if (KORB_INTEGER_P(r.value)) return r;
-            if (r.value == KORB_NIL) return RESULT_OK(KORB_NIL);
-            return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into Integer (%s#to_int gives %s)", korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, r.value));
-        }
-        return RESULT_OK(KORB_NIL);
-    }
-    else if (KORB_CLASS_P(self) && korb_builtin_base_class(vm, self) == KORB_C_STRING &&   /* a subclass inherits it */
-             mid == korb_intern_lit(vm, "try_convert", 11)) {                  /* String.try_convert(obj) → obj/to_str/nil */
-        korb_value arg = argc >= 1 ? slots[-(korb_sword_t)argc] : KORB_NIL;
-        if (KORB_STRING_P(arg)) return RESULT_OK(arg);
-        const uint32_t to_str = korb_intern_lit(vm, "to_str", 6);
-        if (korb_responds_to_coerce_p(c, slots, &arg, to_str)) {
-            slots[0] = arg;
-            RESULT r = korb_send_impl(c, slots + 1, to_str, line, 0, NULL, NULL, NULL);
-            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            if (KORB_STRING_P(r.value)) return r;
-            if (r.value == KORB_NIL) return RESULT_OK(KORB_NIL);
-            return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into String (%s#to_str gives %s)", korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, r.value));
-        }
-        return RESULT_OK(KORB_NIL);
-    }
-    else if (KORB_CLASS_P(self) && korb_builtin_base_class(vm, self) == KORB_C_HASH &&   /* a subclass inherits it */
-             mid == korb_intern_lit(vm, "try_convert", 11)) {                  /* Hash.try_convert(obj) → obj/to_hash/nil */
-        korb_value arg = argc >= 1 ? slots[-(korb_sword_t)argc] : KORB_NIL;
-        if (KORB_HASH_P(arg)) return RESULT_OK(arg);
-        const uint32_t to_hash = korb_intern_lit(vm, "to_hash", 7);
-        if (korb_responds_to_coerce_p(c, slots, &arg, to_hash)) {
-            slots[0] = arg;
-            RESULT r = korb_send_impl(c, slots + 1, to_hash, line, 0, NULL, NULL, NULL);
-            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            if (KORB_HASH_P(r.value)) return r;
-            if (r.value == KORB_NIL) return RESULT_OK(KORB_NIL);
-            return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into Hash (%s#to_hash gives %s)", korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, r.value));
-        }
-        return RESULT_OK(KORB_NIL);
     }
     else if (KORB_CLASS_P(self) && mid == vm->mid_new &&
              korb_builtin_base_class(vm, self) == KORB_C_RANGE &&

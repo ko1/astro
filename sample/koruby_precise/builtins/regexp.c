@@ -2113,16 +2113,24 @@ RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, 
     /* the result encoding is negotiated with every replacement, as CRuby does */
     const uint32_t senc = KORB_STR_ENC(KORB_REF_GET(self));
     uint32_t renc = senc;  bool rasc = true;
-    bool renc_bad = false;  uint32_t renc_other = 0;
+    bool renc_bad = false;  uint32_t renc_other = 0, renc_at_bad = 0;
+    /* Each piece is appended as rb_enc_cr_str_buf_cat does: an empty piece is nothing, the first piece into the
+     * still-empty result gives it its encoding (a block answering UTF-32BE / ISO-2022-JP: mail), and the rest
+     * fold in (the error names the result's encoding, then the piece's). */
+    #define KORB_GSUB_FOLD(eb, ab, blen) do { \
+        if ((blen) != 0 && !renc_bad) { \
+            if (ms->len == 0) { renc = (eb); rasc = (ab); } \
+            else { const uint32_t ren0_ = renc; \
+                   if (!korb_str_enc_fold_raw(c->vm, &renc, &rasc, (eb), (ab))) { renc_bad = true; renc_at_bad = ren0_; renc_other = (eb); } } \
+        } \
+    } while (0)
     /* only the source bytes that SURVIVE count: replacing the sole non-ASCII
      * run leaves an ASCII-only left side, which then yields to the replacement */
     #define KORB_GSUB_KEEP(p, n) do { \
         const unsigned char *kp_ = (const unsigned char *)(p); const size_t kn_ = (n); \
-        for (size_t ki_ = 0; ki_ < kn_; ki_++) if (kp_[ki_] >= 0x80) { \
-            if (!renc_bad && !korb_str_enc_fold_raw(c->vm, &renc, &rasc, senc, false)) \
-                { renc_bad = true; renc_other = senc; } \
-            break; \
-        } \
+        bool khi_ = false; \
+        for (size_t ki_ = 0; ki_ < kn_; ki_++) if (kp_[ki_] >= 0x80) { khi_ = true; break; } \
+        if (khi_ || renc != senc || ms->len == 0) KORB_GSUB_FOLD(senc, !khi_, kn_); \
         korb_bb_put(ms, (p), kn_); \
     } while (0)
     korb_re_match_t last_m; bool have_last = false;   /* POD copy of the final match → $~ after the loop */
@@ -2147,8 +2155,8 @@ RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, 
                 KORB_CHECK_FROZEN(c, slots + 4, slots[0]);
             }
             slots[4] = yr.value;
-            if (KORB_STRING_P(slots[4]) && !renc_bad && !korb_str_enc_fold(c->vm, &renc, &rasc, slots[4]))
-                { renc_bad = true; renc_other = KORB_STR_ENC(slots[4]); }
+            if (KORB_STRING_P(slots[4]))
+                KORB_GSUB_FOLD(KORB_STR_ENC(slots[4]), korb_str_ascii_only_p(c->vm, slots[4]), VAL2STR(slots[4])->len);
             RESULT er = korb_emit_to_s(c, slots + 5, ms, slots[4]);
             if (UNLIKELY(er.state != KORB_NORMAL)) { free(src); free(rep); korb_bb_free(ms); return er; }
         } else if (hashrep != KORB_NIL) {
@@ -2163,13 +2171,12 @@ RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, 
             RESULT hr = korb_m_hash_aref(c, slots + 6, KORB_REF_AT(&slots[4]), KORB_SLICE_MAKE(&slots[5], 1));
             if (UNLIKELY(hr.state != KORB_NORMAL)) { free(src); free(rep); korb_bb_free(ms); return hr; }
             slots[4] = hr.value;
-            if (KORB_STRING_P(slots[4]) && !renc_bad && !korb_str_enc_fold(c->vm, &renc, &rasc, slots[4]))
-                { renc_bad = true; renc_other = KORB_STR_ENC(slots[4]); }
+            if (KORB_STRING_P(slots[4]))
+                KORB_GSUB_FOLD(KORB_STR_ENC(slots[4]), korb_str_ascii_only_p(c->vm, slots[4]), VAL2STR(slots[4])->len);
             RESULT er = korb_emit_to_s(c, slots + 5, ms, slots[4]);        /* nil → "", else #to_s */
             if (UNLIKELY(er.state != KORB_NORMAL)) { free(src); free(rep); korb_bb_free(ms); return er; }
         } else {
-            if (!rep_asc && !renc_bad && !korb_str_enc_fold_raw(c->vm, &renc, &rasc, rep_enc, false))
-                { renc_bad = true; renc_other = rep_enc; }
+            if (!rep_asc || renc != senc || ms->len == 0) KORB_GSUB_FOLD(rep_enc, rep_asc, rn);
             bool rbe = false;
             const uint32_t runit = UNLIKELY(senc >= KORB_ENC_OTHER_MIN) ? korb_re_enc_unit(c->vm, senc, &rbe) : 0;
             if (UNLIKELY(runit)) korb_re_expand_repl_wide(ms, rep, rn, src, sn, &m, runit, rbe);
@@ -2202,6 +2209,7 @@ RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, 
     }
     if (off <= (long)sn) KORB_GSUB_KEEP(src + off, (size_t)(sn - off));
     #undef KORB_GSUB_KEEP
+    #undef KORB_GSUB_FOLD
     free(src); free(rep);
     /* $~ = MatchData of the last match (nil if none), for access after gsub returns */
     if (have_last) {
@@ -2209,7 +2217,7 @@ RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, 
         if (in_place) CHECK(korb_re_lastmatch_detach(c, slots + 4));   /* $~ keeps the pre-substitution text */
     }
     else korb_re_set_lastmatch(c, KORB_NIL);
-    if (renc_bad) { korb_bb_free(ms); return korb_raise_enc_compat(c, slots + 3, KORB_STR_ENC(KORB_REF_GET(self)), renc_other); }
+    if (renc_bad) { korb_bb_free(ms); return korb_raise_enc_compat(c, slots + 3, renc_at_bad, renc_other); }
     RESULT nr = korb_str_new(c, slots + 3, ms->p, ms->len); korb_bb_free(ms);
     if (UNLIKELY(nr.state != KORB_NORMAL)) return nr;
     KORB_STR_ENC_SET(nr.value, renc);   /* self's encoding, widened by the replacements */

@@ -11,11 +11,6 @@
   `<[:tp2, :tp1]> expected but was <[]>`）が run_test の外に抜けて止まる。N=3 は最後まで走る（39 failures）。整理前の 3f1da1d1 でも同じ。
   test/ruby の一括では、通るシードに当たったときだけ数が出る（38 / 39 の差もシード次第）。
 
-## 未: 演算子の NoMethodError の backtrace に行番号が無い (2026-10-24)
-
-- `Object.new < 1` / `Object.new + 1` / `Object.new <= 1` の `e.backtrace[0]` が `"f.rb:in '<main>'"` になる（CRuby は `"f.rb:1:in '<main>'"`）。
-  特殊化した演算子 node の冷えた経路（korb_cmp_slow_n / korb_plus_slow_n の raise）で、行が 0 のまま積まれている。整理前の fb1a8cd9 でも同じ。
-
 ## 未: for のループに割り込み点が無い (2026-10-24)
 
 - node_while は `korb_loop_yield` で green thread に譲るが、node_for（Range / Array の両方のループ）には無い。for の中で回り続けると
