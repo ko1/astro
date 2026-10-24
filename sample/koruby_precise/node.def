@@ -154,16 +154,22 @@ node_str_chilled_dbg(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint
     return RESULT_OK(slots[0]);
 }
 
+#ifndef NODE_SKIP_COLD
+// node_str_freeze_lit with String#freeze redefined: a new String, sent #freeze
+RESULT
+korb_str_freeze_send(CTX *c, korb_value *slots, const char *bytes, uint32_t len, uint32_t line)
+{
+    slots[0] = UNWRAP(korb_str_new(c, slots, bytes, len));
+    return korb_send(c, slots + 1, korb_intern_lit(c->vm, "freeze", 6), line, 0);
+}
+#endif
 // `"lit".freeze`: the pool entry, unless String#freeze was reopened — then a fresh copy gets the send
 // (CRuby's opt_str_freeze).
 NODE_DEF
 node_str_freeze_lit(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint32_t len, uint32_t line, struct korb_fscache *fc@ref)
 {
     (void)n;
-    if (UNLIKELY(c->vm->str_freeze_redefined)) {
-        slots[0] = UNWRAP(korb_str_new(c, slots, bytes, len));
-        return korb_send(c, slots + 1, korb_intern_lit(c->vm, "freeze", 6), line, 0);
-    }
+    if (UNLIKELY(c->vm->str_freeze_redefined)) return korb_str_freeze_send(c, slots, bytes, len, line);
     if (LIKELY(fc->idx_plus1 != 0)) return RESULT_OK(c->vm->fstr_vals[fc->idx_plus1 - 1]);
     return RESULT_OK(korb_str_frozen_fill(c, slots, bytes, len, fc));
 }
@@ -193,7 +199,7 @@ node_str_enc(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint32_t len
 // Integer literal beyond Fixnum range (e.g. 10**100 written literally).  The
 // korb_value (a heap Bignum) can't be baked into an SD, so we bake the source digits
 // (`digits`, base 0 = auto-detect 0x/0b/0o/_) and rebuild the Bignum each eval.
-NODE_DEF
+NODE_DEF @noinline
 node_bignum(CTX *c, NODE *n, korb_value *slots, const char *digits, uint32_t len)
 {
     (void)n;
@@ -289,7 +295,7 @@ node_rational(CTX *c, NODE *n, korb_value *slots, uint64_t num, uint64_t den)
 
 // Rational literal whose numerator/denominator exceed Fixnum (e.g. 999...r):
 // the korb_values can't be baked, so bake the decimal digit strings + rebuild.
-NODE_DEF
+NODE_DEF @noinline
 node_rational_big(CTX *c, NODE *n, korb_value *slots, const char *num, uint32_t nlen, const char *den, uint32_t dlen)
 {
     (void)n;
@@ -314,7 +320,7 @@ node_imaginary(CTX *c, NODE *n, korb_value *slots, korb_ref im@child)
 // parses and runs up to this point, then raises NotImplementedError —
 // rubyharness then scores every line before it (a parse-time exit would
 // zero the whole file).
-NODE_DEF
+NODE_DEF @noinline
 node_unsupported(CTX *c, NODE *n, korb_value *slots, const char *what, uint32_t line)
 {
     (void)n;
@@ -332,7 +338,7 @@ node_runtime_error(CTX *c, NODE *n, korb_value *slots, const char *msg, uint32_t
 }
 
 // `$@` — the current exception's backtrace (nil when `$!` is nil).
-NODE_DEF
+NODE_DEF @noinline
 node_errinfo_bt(CTX *c, NODE *n, korb_value *slots, int32_t unused)
 {
     (void)n; (void)unused;
@@ -346,7 +352,7 @@ node_errinfo_bt(CTX *c, NODE *n, korb_value *slots, int32_t unused)
 
 // `$@ = v` — set the current exception's backtrace (RuntimeError when `$!` is
 // nil, exactly as CRuby reports it).
-NODE_DEF
+NODE_DEF @noinline
 node_errinfo_bt_set(CTX *c, NODE *n, korb_value *slots, korb_value val@child)
 {
     (void)n;
@@ -360,7 +366,7 @@ node_errinfo_bt_set(CTX *c, NODE *n, korb_value *slots, korb_value val@child)
 
 // A read-only global (`$&`, `$1`, `$!`, … or an alias of one) on the left of an
 // assignment: CRuby reports it as a NameError naming the variable as written.
-NODE_DEF
+NODE_DEF @noinline
 node_readonly_gvar(CTX *c, NODE *n, korb_value *slots, const char *name, uint32_t line)
 {
     (void)n;
@@ -814,6 +820,15 @@ node_mod(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@
     return korb_mod_generic(c, slots, lhs, rhs, flink);
 }
 
+#ifndef NODE_SKIP_COLD
+// & | ^ >> past their two-fixnum path: dispatch the operator, one copy in the binary
+RESULT
+korb_bitop_generic(CTX *c, korb_value *slots, korb_value rhs, uint32_t mid, uint64_t flink)
+{
+    slots[0] = rhs;   /* recv already rooted at slots[-1] (lhs); stage only the arg */
+    return KP_DEOPT(c, flink, slots, korb_send(c, slots + 1, mid, korb_flink_line(flink), 1));
+}
+#endif
 // ---- bitwise / shift -------------------------------------------------------
 // Fixnum-pair fast path inline; everything else (Array#<< / String#<< / Set ops
 // / bignum / bool & | ^ / user-defined) dispatches.  Integer# redefinition of a
@@ -824,8 +839,7 @@ node_band(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs
     const korb_value l = KORB_REF_GET(lhs);
     if (LIKELY(!c->vm->basic_op_redefined && FIXNUM_P(l) && FIXNUM_P(rhs)))
         return RESULT_OK(LONG2FIX(FIX2LONG(l) & FIX2LONG(rhs)));
-    slots[0] = rhs;   /* recv already rooted at slots[-1] (lhs); stage only the arg */
-    return KP_DEOPT(c, flink, slots, korb_send(c, slots + 1, c->vm->mid_band, korb_flink_line(flink), 1));
+    return korb_bitop_generic(c, slots, rhs, c->vm->mid_band, flink);
 }
 
 NODE_DEF
@@ -834,8 +848,7 @@ node_bor(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@
     const korb_value l = KORB_REF_GET(lhs);
     if (LIKELY(!c->vm->basic_op_redefined && FIXNUM_P(l) && FIXNUM_P(rhs)))
         return RESULT_OK(LONG2FIX(FIX2LONG(l) | FIX2LONG(rhs)));
-    slots[0] = rhs;   /* recv already rooted at slots[-1] (lhs); stage only the arg */
-    return KP_DEOPT(c, flink, slots, korb_send(c, slots + 1, c->vm->mid_bor, korb_flink_line(flink), 1));
+    return korb_bitop_generic(c, slots, rhs, c->vm->mid_bor, flink);
 }
 
 NODE_DEF
@@ -844,8 +857,7 @@ node_bxor(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs
     const korb_value l = KORB_REF_GET(lhs);
     if (LIKELY(!c->vm->basic_op_redefined && FIXNUM_P(l) && FIXNUM_P(rhs)))
         return RESULT_OK(LONG2FIX(FIX2LONG(l) ^ FIX2LONG(rhs)));
-    slots[0] = rhs;   /* recv already rooted at slots[-1] (lhs); stage only the arg */
-    return KP_DEOPT(c, flink, slots, korb_send(c, slots + 1, c->vm->mid_bxor, korb_flink_line(flink), 1));
+    return korb_bitop_generic(c, slots, rhs, c->vm->mid_bxor, flink);
 }
 
 // node_shl past its fixnum shift and Array push with room: the whole original body, one copy in the binary (sdi29)
@@ -927,8 +939,7 @@ node_shr(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@
         if (sh >= 63) return RESULT_OK(LONG2FIX(a < 0 ? -1 : 0));
         /* sh < 0 (= left shift) may overflow → dispatch */
     }
-    slots[0] = rhs;   /* recv already rooted at slots[-1] (lhs); stage only the arg */
-    return KP_DEOPT(c, flink, slots, korb_send(c, slots + 1, c->vm->mid_shr, korb_flink_line(flink), 1));
+    return korb_bitop_generic(c, slots, rhs, c->vm->mid_shr, flink);
 }
 
 #ifndef NODE_SKIP_COLD
@@ -1688,6 +1699,19 @@ node_return(CTX *c, NODE *n, korb_value *slots, korb_value v@child)
     return RESULT_RETURN_(v);
 }
 
+#ifndef NODE_SKIP_COLD
+// node_return_outer written in a class body: only a lambda / define_method body takes it
+RESULT
+korb_return_no_home(CTX *c, korb_value *slots, int32_t prev_off, uint32_t depth, uint32_t line, korb_value v)
+{
+    korb_value *const lt = c->vm->lambda_lit_any
+        ? korb_return_lambda_stop(&slots[prev_off - KORB_EP_OFF], slots[prev_off], depth & ~KORB_RET_NO_HOME) : NULL;
+    if (lt == NULL || lt == KORB_RETURN_LAMBDA_GONE || lt < c->slots || lt >= c->slots_limit)
+        return korb_raise_return_lje_pub(c, slots, v, line);
+    c->return_target = lt;
+    return RESULT_RETURN_(v);
+}
+#endif
 // `return v` from INSIDE a block: a non-local return aimed at the lexically
 // enclosing METHOD (Ruby semantics).  `prev_off`/`depth` reach that method's
 // frame base via the env chain (like node_yield_outer); set it as the return
@@ -1700,14 +1724,7 @@ NODE_DEF
 node_return_outer(CTX *c, NODE *n, korb_value *slots, int32_t prev_off, uint32_t depth, uint32_t line, korb_value v@child)
 {
     (void)n;
-    if (UNLIKELY(depth & KORB_RET_NO_HOME)) {          /* written in a class body: only a lambda / define_method body takes it */
-        korb_value *const lt = c->vm->lambda_lit_any
-            ? korb_return_lambda_stop(&slots[prev_off - KORB_EP_OFF], slots[prev_off], depth & ~KORB_RET_NO_HOME) : NULL;
-        if (lt == NULL || lt == KORB_RETURN_LAMBDA_GONE || lt < c->slots || lt >= c->slots_limit)
-            return korb_raise_return_lje_pub(c, slots, v, line);
-        c->return_target = lt;
-        return RESULT_RETURN_(v);
-    }
+    if (UNLIKELY(depth & KORB_RET_NO_HOME)) return korb_return_no_home(c, slots, prev_off, depth, line, v);
     korb_value *t = korb_outer_frame_base_at(&slots[prev_off - KORB_EP_OFF], slots[prev_off], depth);
     if (UNLIKELY(c->vm->lambda_lit_any)) {             /* a lambda by call on the way out ends the return there */
         korb_value *const lt = korb_return_lambda_stop(&slots[prev_off - KORB_EP_OFF], slots[prev_off], depth);
@@ -2876,18 +2893,24 @@ node_const_set(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym@sym, uint32
     return korb_const_assign_at(c, slots, n, name_sym, ownc, val, KORB_FBASE_AT(slots, dc_off));
 }
 
+#ifndef NODE_SKIP_COLD
+// node_const_set_on whose owner is not a class / module: TypeError at the assignment's line
+RESULT
+korb_const_set_on_not_module(CTX *c, NODE *n, korb_value *slots, korb_value o)
+{
+    char ob[192]; korb_desc_inspect(c, o, ob, sizeof ob);
+    uint32_t fs, ln = 0;
+    korb_srcloc_find(c->vm, n, &fs, &ln);            /* parse.c registers every const_set_on */
+    return korb_raise(c, slots, KORB_E_TYPE, ln, "%s is not a class/module", ob);
+}
+#endif
 // `A::B = v` with a bare constant A: A evaluates like any constant read (lexical
 // scope, then ancestors) and B is set on the module it names.
 NODE_DEF
 node_const_set_on(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym@sym, int32_t dc_off, korb_ref owner@child, korb_value val@child)
 {
     const korb_value o = KORB_REF_GET(owner);
-    if (UNLIKELY(!KORB_CLASS_P(o))) {
-        char ob[192]; korb_desc_inspect(c, o, ob, sizeof ob);
-        uint32_t fs, ln = 0;
-        korb_srcloc_find(c->vm, n, &fs, &ln);            /* parse.c registers every const_set_on */
-        return korb_raise(c, slots, KORB_E_TYPE, ln, "%s is not a class/module", ob);
-    }
+    if (UNLIKELY(!KORB_CLASS_P(o))) return korb_const_set_on_not_module(c, n, slots, o);
     return korb_const_assign_at(c, slots, n, name_sym, o, val, KORB_FBASE_AT(slots, dc_off));
 }
 
@@ -3551,23 +3574,15 @@ node_aref(CTX *c, NODE *n, korb_value *slots, uint64_t flink, korb_ref recv@chil
 {
     const korb_value r = KORB_REF_GET(recv);
     KORB_TY_OBSERVE(c, n, r, idx);
-    if (ty == 0) {   /* no hint: Array[fixnum] inline, every other kind in the one shared korb_aref_generic (sdi22) */
+    /* no hint or an Array[fixnum] hint: Array[fixnum] inline, every other kind in the one shared
+     * korb_aref_generic (sdi22) */
+    if (ty == 0 || ty == KORB_TY2(KORB_TY_ARY, KORB_TY_FIX)) {
         if (LIKELY(KORB_ARRAY_P(r) && KORB_PLAIN_BUILTIN(r) && FIXNUM_P(idx) && !c->vm->aref_redefined)) {
             const KorbArray *const a = VAL2ARY(r);
             korb_sword_t i = FIX2LONG(idx);
             if (i < 0) i += (korb_sword_t)a->len;
             return RESULT_OK((uintptr_t)i < a->len ? korb_ary_ptr(a)[i] : KORB_NIL);
         }
-        return korb_aref_generic(c, slots, r, idx, flink, ic);
-    }
-    if (ty == KORB_TY2(KORB_TY_ARY, KORB_TY_FIX)) {
-    if (LIKELY(KORB_ARRAY_P(r) && KORB_PLAIN_BUILTIN(r) && FIXNUM_P(idx) && !c->vm->aref_redefined)) {
-        const KorbArray *const a = VAL2ARY(r);
-        korb_sword_t i = FIX2LONG(idx);
-        if (i < 0) i += (korb_sword_t)a->len;
-        if (LIKELY((uintptr_t)i < a->len)) return RESULT_OK(korb_ary_ptr(a)[i]);
-        return RESULT_OK(KORB_NIL);
-    }
     } else if ((ty >> 4) == KORB_TY_HASH) {
     if (LIKELY(KORB_HASH_P(r) && KORB_PLAIN_BUILTIN(r) && !c->vm->hash_aref_redefined &&
                !(AROH_IS_GC_OBJECT(idx) && (korb_eq_needs_send(idx) || (KORB_CLASS_P(idx) && c->vm->sing_hash_redef))))) {   /* hash[key] → inline lookup, skip the send + dispatch (a key whose equality Ruby owns falls to the CTX-aware method) */
@@ -3864,7 +3879,7 @@ node_bref_block(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t frame_s
 
 // `alias new old` — copy the method `old` to `new` on the enclosing class
 // (self at base[self_off]).  Bare names are interned to ids at parse time.
-NODE_DEF
+NODE_DEF @noinline
 node_alias(CTX *c, NODE *n, korb_value *slots, uint32_t new_sym@sym, uint32_t old_sym@sym, int32_t self_off, uint32_t line)
 {
     /* `alias` is a keyword: it targets the DEFAULT DEFINEE, exactly as `def`
@@ -3889,7 +3904,7 @@ node_alias(CTX *c, NODE *n, korb_value *slots, uint32_t new_sym@sym, uint32_t ol
 // (self at base[self_off]).  `mids` is an immortal uint32 id array (runtime-ref so
 // the SD stays shared).  Retiring a slot's mid lets lookup fall through; a name
 // not defined on this class is tolerated (no NameError, eases drop-in loading).
-NODE_DEF
+NODE_DEF @noinline
 node_undef(CTX *c, NODE *n, korb_value *slots, const char *mids, uint32_t cnt, int32_t self_off, int32_t dc_off, uint32_t cref_name@sym, uint64_t flink)
 {
     (void)n;
@@ -3905,7 +3920,7 @@ node_undef(CTX *c, NODE *n, korb_value *slots, const char *mids, uint32_t cnt, i
 }
 
 // `undef :"#{expr}"` — one name computed at run time (to_sym'd like CRuby).
-NODE_DEF
+NODE_DEF @noinline
 node_undef_dyn(CTX *c, NODE *n, korb_value *slots, korb_value name@child, int32_t self_off, int32_t dc_off, uint32_t cref_name@sym, uint64_t flink)
 {
     (void)n;
@@ -4526,17 +4541,24 @@ node_cvar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, int32_t dc_o
     return korb_cvar_get_c(c, slots, self, slots[dc_off], name, soft, cc, line);
 }
 
+#ifndef NODE_SKIP_COLD
+// node_cvar_set in a block: the class the block's cref names, else self (the value is parked at slots[0])
+korb_value
+korb_cvar_block_self(CTX *c, korb_value *slots, NODE *n, int32_t self_off, int32_t dc_off, uint32_t line)
+{
+    if (UNLIKELY(c->def_definee != KORB_NIL)) korb_warn_refine_outer(c, slots + 1, n, line);   /* `@@x = 1` in a refine block */
+    const korb_value lc = korb_cvar_block_cref(c, KORB_FBASE_AT(slots, dc_off));
+    return KORB_CLASS_P(lc) ? lc : slots[self_off];
+}
+#endif
 NODE_DEF
 node_cvar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, int32_t dc_off, uint32_t name@sym, korb_value val@child, uint32_t line)
 {
     (void)n;
     korb_value self = slots[self_off];
     if (UNLIKELY(((uintptr_t)slots[dc_off] & 7u) == KORB_FID_BLOCK)) {
-        slots[0] = val;                                   /* park: the warning below runs Ruby */
-        if (UNLIKELY(c->def_definee != KORB_NIL)) korb_warn_refine_outer(c, slots + 1, n, line);   /* `@@x = 1` in a refine block */
-        self = slots[self_off];
-        const korb_value lc = korb_cvar_block_cref(c, KORB_FBASE_AT(slots, dc_off));
-        if (KORB_CLASS_P(lc)) self = lc;
+        slots[0] = val;                                   /* park: the warning in korb_cvar_block_self runs Ruby */
+        self = korb_cvar_block_self(c, slots, n, self_off, dc_off, line);
         val = slots[0];
     }
     return korb_raise_line_fill(c, korb_cvar_set(c, slots, self, slots[dc_off], name, val), line);
