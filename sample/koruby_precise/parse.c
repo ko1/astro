@@ -159,6 +159,7 @@ struct kp_ctx {
     const uint32_t *seed_chain;
     uint32_t seed_chain_len;
     int32_t cov_fi;           /* Coverage: this source's entry in vm->cov_files, -1 = not measured */
+    const pm_node_t *cov_blk; /* Coverage methods: the block literal transduce_block_parts is about to build */
     size_t ln_idx;            /* kp_line: the line offset index found last */
     bool tr_ok;               /* TracePoint records for this source (not the prelude) */
     uint32_t tr_file;         /* its file symbol */
@@ -2217,6 +2218,8 @@ static NODE *
 transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals,
                       const pm_node_t *blk_params, const pm_node_t *blk_body)
 {
+    const pm_node_t *const cov_blk = tc->cov_blk;   /* taken before the body: its own blocks set it again */
+    tc->cov_blk = NULL;
     /* `|_, _|`: a repeated `_`-prefixed param gets an unnamed slot of its own at its
      * position (kp_param_first_locals, as for def); a name read sees the first */
     bool dup_us = false;
@@ -2548,6 +2551,13 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
             cap_ns[k] = (uint16_t)n_enc;
         }
     }
+    int32_t cov_mi = -1;
+    if (UNLIKELY(cov_blk != NULL) && tc->cov_fi >= 0 && tc->c->vm->cov_methods) {   /* a define_method'd body is a method (CRuby's bmethod) */
+        const pm_line_column_t s0 = kp_line_column(tc->parser, cov_blk->location.start);
+        const pm_line_column_t e0 = kp_line_column(tc->parser, cov_blk->location.start + cov_blk->location.length);
+        cov_mi = korb_cov_add_method(tc->c->vm, (uint32_t)tc->cov_fi, 0, (uint32_t)s0.line, s0.column, (uint32_t)e0.line, e0.column);
+        if (cov_mi >= 0) body = ALLOC_node_seq(ALLOC_node_cov_method((uint32_t)tc->cov_fi, (uint32_t)cov_mi), body);
+    }
     if (tc->cur_node) kp_trace_body(tc, body, KORB_TR_BCALL, tc->cur_node);
     void *const linfo = build_locals_info(tc);      /* before pop_frame: it frees the frame */
     const bool bref_blk = tc->frame->block_backref;
@@ -2556,6 +2566,7 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
     uint32_t blk_top = 0;
     const uint32_t blk_label = kp_block_label(tc, &blk_top);
     NODE *entry = ALLOC_node_entry(body, bparams, frame_size, destructure_n, destructure_spec, destr_len, cap_depth, cap_ns, cap_yield, rest_slot, opt_defaults, req_cnt, kw_info, build_param_info(tc, blk_params), linfo, blk_param_slot, post_cnt, -1, 0, 0, blk_label, blk_top, 0);
+    if (cov_mi >= 0) tc->c->vm->cov_files[tc->cov_fi].meths[cov_mi].entry = entry;
     /* backtrace: KORB_ID_OFF marks "this block has an enclosing frame", which is
      * all the link a C-driven yield rebuilds needs — the PREV handle names that
      * frame's base directly. */
@@ -2584,6 +2595,7 @@ transduce_block_parts_shifted(struct kp_ctx *tc, const pm_constant_id_list_t *lo
 static NODE *
 transduce_block(struct kp_ctx *tc, const pm_block_node_t *blk)
 {
+    tc->cov_blk = (const pm_node_t *)blk;
     NODE *e = transduce_block_parts(tc, &blk->locals, blk->parameters, blk->body);
     korb_reg_srcloc(tc->c->vm, e, korb_intern(tc->c->vm, tc->fname, strlen(tc->fname)), kp_line(tc, (const pm_node_t *)blk));
     kp_reg_srcrange(tc, e, (const pm_node_t *)blk);   /* Proc#source_range: the `{ }` / `do end` extent */

@@ -315,7 +315,35 @@ module Enumerable
   def drop(n); n = __as_int(n); raise ArgumentError, "attempt to drop negative size" if n < 0; r = []; i = 0; __each_el { |x| r << x if i >= n; i += 1 }; r; end
   def take_while(&blk); return __to_enum_sized(:take_while) unless blk; r = []; each { |*ar| e = ar.size <= 1 ? ar[0] : ar; break unless blk.call(*ar); r << e }; r; end
   def drop_while(&blk); return __to_enum_sized(:drop_while) unless blk; r = []; dropping = true; each { |*ar| e = ar.size <= 1 ? ar[0] : ar; dropping = false if dropping && !blk.call(e); r << e unless dropping }; r; end
-  def minmax(&blk); [min(&blk), max(&blk)]; end   # honor an optional comparator block
+  # one pass over each in pairs, as CRuby's minmax_i (never self's #min / #max: sequel's Dataset#min takes a column)
+  def minmax(&blk)
+    mn = mx = last = nil; pend = init = false
+    __each_el do |x|
+      if pend
+        i = x; j = last; pend = false
+        n = __mm_cmp(j, i, blk)
+        if n == 0 then i = j elsif n < 0 then i, j = j, i end
+        if init
+          mn = i if __mm_cmp(i, mn, blk) < 0
+          mx = j if __mm_cmp(j, mx, blk) > 0
+        else
+          mn = i; mx = j; init = true
+        end
+      else
+        last = x; pend = true
+      end
+    end
+    if pend
+      if init
+        mn = last if __mm_cmp(last, mn, blk) < 0
+        mx = last if __mm_cmp(last, mx, blk) > 0
+      else
+        mn = mx = last
+      end
+    end
+    [mn, mx]
+  end
+  private def __mm_cmp(a, b, blk); c = blk ? blk.call(a, b) : (a <=> b); ::Kernel.__cmperr(a, b) if c.nil?; c; end
   def minmax_by(&blk); return __to_enum_sized(:minmax_by) unless blk; return [min_by(&blk), max_by(&blk)] if __fb_spread?(blk); [min_by { |x| yield(x) }, max_by { |x| yield(x) }]; end
   def find_index(*v, &blk); raise ArgumentError, "wrong number of arguments (given #{v.size}, expected 1)" if v.size > 1; return __to_enum_sized(:find_index) if !blk && v.empty?; i = 0; if blk && v.empty?; idx = nil; each { |*ar| if blk.call(*ar); idx = i; break; end; i += 1 }; return idx; else; warn("given block not used", uplevel: 1) if blk; t = v[0]; __each_el { |x| return i if x == t; i += 1 }; end; nil; end
   def each_slice(n, &blk); n = __as_int(n); raise ArgumentError, "invalid slice size" unless n > 0; unless blk; this = self; sz = (respond_to?(:size) && (z = size)) ? (z + n - 1) / n : nil; return Enumerator.new(sz) { |y| this.each_slice(n) { |s| y << s } }; end; s = []; __each_el { |x| s << x; if s.size == n; yield s; s = []; end }; yield s unless s.empty?; self; end

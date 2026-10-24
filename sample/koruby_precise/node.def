@@ -491,8 +491,10 @@ NODE_DEF
 node_cov_method(CTX *c, NODE *n, korb_value *slots, uint32_t fi, uint32_t mi)
 {
     (void)n; (void)slots;
-    if (c->vm->cov_state == 2 && fi < c->vm->cov_n && c->vm->cov_files[fi].live && mi < c->vm->cov_files[fi].nmeths)
-        c->vm->cov_files[fi].meths[mi].count++;
+    if (c->vm->cov_state == 2 && fi < c->vm->cov_n && c->vm->cov_files[fi].live && mi < c->vm->cov_files[fi].nmeths) {
+        if (c->vm->cov_files[fi].meths[mi].entry == NULL) c->vm->cov_files[fi].meths[mi].count++;
+        else korb_cov_dm_hit(c, c->vm->cov_files[fi].meths[mi].entry);   /* a block: counts as the method it is the body of */
+    }
     return RESULT_OK(KORB_NIL);
 }
 

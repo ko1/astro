@@ -672,7 +672,7 @@ korb_invoke_dm_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t
     if (framed) korb_cframe_leave(c, dm_link_saved);
     c->dm_entry = dm_saved;
     if (LIKELY(r.state == KORB_NORMAL)) return r;
-    if (r.state == KORB_BREAK || r.state == KORB_RETURN) { r.state = KORB_NORMAL; c->return_target = NULL; return r; }   /* no caller block: as korb_dispatch_method */
+    if ((r.state == KORB_BREAK && c->break_blk == NULL) || r.state == KORB_RETURN) { r.state = KORB_NORMAL; c->return_target = NULL; return r; }   /* no caller block: as korb_dispatch_method */
     if (r.state == KORB_RAISE && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), korb_flink_line(flink), mid, m);
     return r;
 }
@@ -3251,7 +3251,10 @@ korb_dispatch_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t 
          * block the caller handed in and has to keep unwinding (rspec's
          * `RSpec.describe` is define_method'd and its spec returns out of the
          * group block). */
-        if (r.state == KORB_BREAK) { r.state = KORB_NORMAL; c->return_target = NULL; }
+        /* the body's own `break` only: one a block claimed (a block given to this method and forwarded by
+         * `super(&block)`) unwinds to the site that wrote it — swallowed here it left break_blk stale, and the
+         * next `break` anywhere looked foreign and escaped to the top (sequel's async_thread_pool) */
+        if (r.state == KORB_BREAK && c->break_blk == NULL) { r.state = KORB_NORMAL; c->return_target = NULL; }
         else if (r.state == KORB_RETURN) {
             /* ... unless it came from a block or proc of an outer method (handed in by
              * the caller, or as an argument) and is aimed at that method: it keeps

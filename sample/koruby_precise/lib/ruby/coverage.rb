@@ -69,9 +69,11 @@ module Coverage
   def self.peek_result
     raise RuntimeError, "coverage measurement is not enabled" if @state == :idle
     out = {}
+    @dm_owners = nil
     __cov_peek.each do |path, lines, meths, first|
       out[path] = __format(path, lines, meths, first)
     end
+    @dm_owners = nil
     out
   end
 
@@ -110,13 +112,31 @@ module Coverage
       h[:branches] = {} if @mode[:branches]
       if @mode[:methods]
         m = {}
-        meths.each do |name, sl, sc, el, ec, count|
-          klass = __owner_of(path, name, sl)
-          m[[klass, name, sl, sc, el, ec]] = count if klass
+        meths.each do |name, sl, sc, el, ec, count, entry|
+          if name
+            klass = __owner_of(path, name, sl)
+            m[[klass, name, sl, sc, el, ec]] = count if klass
+          else   # a block: one key per method define_method made of it (CRuby's bmethods)
+            __dm_owners.fetch(entry, nil)&.each { |mod, mname, calls| m[[mod, mname, sl, sc, el, ec]] = calls }
+          end
         end
         h[:methods] = m
       end
       h
+    end
+
+    # body entry => [[module, name, calls], ...] of every define_method'd method, built once per result
+    def __dm_owners
+      @dm_owners ||= begin
+        h = {}
+        ObjectSpace.each_object(Module) do |mod|
+          (mod.instance_methods(false) + mod.private_instance_methods(false)).each do |n|
+            e, calls = __cov_dm_entry(mod, n)
+            (h[e] ||= []) << [mod, n, calls] if e
+          end
+        end
+        h
+      end
     end
 
     # The module a `def` at path:line defined `name` in (CRuby keys on it).

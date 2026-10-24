@@ -5289,17 +5289,21 @@ static korb_value *korb_env_method_trio(const KorbEnv *e);
  * was WRITTEN: rspec stores an example block and calls it from its own (unrefined)
  * files, where the dynamic scope no longer has the `using`. */
 static bool korb_refine_cross_p(const struct korb_vm *vm, const NODE *block);
+static void korb_refine_cross_mark(struct korb_vm *vm, NODE *block);
 static korb_value korb_block_home_refinements(CTX *c, const korb_value *def_env, korb_value *captured_self);
 static void korb_proc_capture_refinements(CTX *const c, KorbProc *const p, const NODE *const entry, korb_value *const def_env) {
     if (LIKELY(!c->vm->refinements_active)) return;
     korb_value set = c->refinements;
     /* `&blk` reified inside a method of another set (minitest's `it`): the block's
-     * home set, not the callee's.  Known before any yield, so no cross mark needed. */
-    (void)entry;
+     * home set, not the callee's */
     const korb_value home = korb_block_home_refinements(c, def_env, NULL);
     const bool in_refined = c->refine_sealed != KORB_NIL && set == c->refine_sealed;   /* a Proc#refined body's own set */
     if (home != KORB_UNDEF && !in_refined) set = home;
-    if (set != KORB_NIL) ARO_STORE(c, p, (korb_value *)(uintptr_t)&p->refine_set, set);
+    if (set != KORB_NIL) {
+        ARO_STORE(c, p, (korb_value *)(uintptr_t)&p->refine_set, set);
+        /* `m(&pr)` between two unrefined methods swaps no set, so nothing else marks its yields (sequel's must_raise) */
+        if (entry != NULL && entry != KORB_BLK_CPROC && entry->head.kind == &kind_node_entry) korb_refine_cross_mark(c->vm, (NODE *)entry);
+    }
 }
 /* The Proc a plain Symbol#to_proc / `&:sym` hands back: one per symbol while it stays in the
  * table (CRuby's sym_proc_cache), so `:x.to_proc.equal?(:x.to_proc)` */
@@ -6881,6 +6885,18 @@ static uint8_t korb_define_method_scope_vis(CTX *c, const korb_value *link, uint
 static korb_value *korb_link_base(const CTX *c, const korb_value *cell);   /* fwd */
 static bool korb_vis_setter_frame_p(CTX *c, const korb_value *fb, uintptr_t setter);   /* fwd */
 static const char *korb_bt_label(CTX *c, uint32_t mid, const struct korb_method *m);   /* fwd (backtrace) */
+/* A define_method'd body's lexical set, by its entry node: a block written in that body walks out through the body
+ * frame, whose PREV is a stale sentinel when the proc captured nothing (korb_block_home_refinements; sequel's `it`) */
+static RESULT
+korb_dm_note_refinements(CTX *c, korb_value *slots, const korb_value proc)
+{
+    struct korb_vm *const vm = c->vm;
+    slots[0] = proc;
+    if (vm->dm_refinements == KORB_NIL) vm->dm_refinements = UNWRAP(korb_hash_new(c, slots + 1, 4));
+    slots[1] = vm->dm_refinements;
+    slots[2] = LONG2FIX((korb_sword_t)(uintptr_t)VAL2PROC(slots[0])->iseq);
+    return korb_hash_set(c, slots + 3, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2]), VAL2PROC(slots[0])->refine_set);
+}
 static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     korb_value klass = KORB_REF_GET(self);
     if (UNLIKELY(!KORB_CLASS_P(klass)))
@@ -7002,6 +7018,7 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
      * lexical set (korb_class_def_method). */
     if (UNLIKELY(KORB_PROC_P(slots[1]) && VAL2PROC(slots[1])->refined_copy))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "cannot define a method from a refined Proc");
+    if (KORB_PROC_P(slots[1]) && VAL2PROC(slots[1])->refine_set != KORB_NIL) CHECK(korb_dm_note_refinements(c, slots + 2, slots[1]));
     korb_check_basic_op_redef(c, slots[0], mid);
     korb_perf_warn_flush_link(c, slots + 2, a.p + KORB_FLINK_OFF);
     korb_warn_method_redef_caller(c, slots + 2, slots[0], mid, a.p + KORB_FLINK_OFF, 0);
@@ -7009,6 +7026,7 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
     m->kind = KORB_METHOD_DM;
     m->dm_proc = slots[1];
     m->owner = slots[0];
+    m->refine_set = KORB_PROC_P(slots[1]) ? VAL2PROC(slots[1])->refine_set : KORB_NIL;   /* the body's lexical set */
     {   /* the body is a lambda: its `return`s stop there, however the method is reached (a call, super) */
         NODE *const de = KORB_PROC_P(slots[1]) ? (NODE *)VAL2PROC(slots[1])->iseq : NULL;
         if (de != NULL && de != KORB_BLK_CPROC && de->head.kind == &kind_node_entry && !de->head.flags.lambda_lit) {
@@ -14632,6 +14650,10 @@ korb_block_home_refinements(CTX *c, const korb_value *def_env, korb_value *captu
         if ((id & 7u) != KORB_FID_BLOCK) break;
         const struct Node *const e = (const struct Node *)ptr;
         if (e->head.kind != &kind_node_entry || e->u.node_entry.def_top_off != KORB_ID_OFF) break;
+        if (c->vm->dm_refinements != KORB_NIL) {   /* a define_method'd body (korb_dm_note_refinements) */
+            const int32_t di = korb_hash_find(VAL2HASH(c->vm->dm_refinements), LONG2FIX((korb_sword_t)ptr));
+            if (di >= 0) return korb_hash_pairs(VAL2HASH(c->vm->dm_refinements))[2 * di + 1];
+        }
         h = base ? korb_bt_outer_handle(korb_ep_get(base), base) : VAL2ENV(h)->prev;
     }
     return KORB_UNDEF;
@@ -22750,7 +22772,10 @@ korb_bi_float(CTX *c, korb_value *slots, korb_slice args)
         }
         char *endp; errno = 0;
         double d = strtod(buf, &endp);
-        const bool bad = endp == buf;                                        /* no digits consumed (empty / whitespace-only) */
+        const char *lead = buf;
+        while (isspace((unsigned char)*lead)) lead++;
+        if (*lead == '+' || *lead == '-') lead++;
+        const bool bad = endp == buf || isalpha((unsigned char)*lead);   /* no digits consumed, or strtod's "nan" / "inf" */
         while (!bad && *endp && isspace((unsigned char)*endp)) endp++;
         const bool junk = !bad && *endp != '\0';
         FLT_FREE();
@@ -24034,8 +24059,41 @@ korb_cov_add_method(struct korb_vm *const vm, const uint32_t fi, const uint32_t 
         f->meths = realloc(f->meths, sizeof *f->meths * f->meths_cap);
         if (!f->meths) abort();
     }
-    f->meths[f->nmeths] = (struct korb_cov_meth){ name, sl, sc, el, ec, 0 };
+    f->meths[f->nmeths] = (struct korb_cov_meth){ name, sl, sc, el, ec, 0, NULL };
     return (int32_t)f->nmeths++;
+}
+static struct korb_cov_dm *
+korb_cov_dm_slot(struct korb_vm *const vm, const void *const entry, const uint32_t mid, const bool add)
+{
+    if (add && (vm->cov_dm_n + 1) * 2 > vm->cov_dm_cap) {
+        const uint32_t ocap = vm->cov_dm_cap, ncap = ocap ? ocap * 2 : 64;
+        struct korb_cov_dm *const old = vm->cov_dms, *const nt = calloc(ncap, sizeof *nt);
+        if (!nt) abort();
+        vm->cov_dms = nt; vm->cov_dm_cap = ncap; vm->cov_dm_n = 0;
+        for (uint32_t i = 0; i < ocap; i++)
+            if (old[i].entry) *korb_cov_dm_slot(vm, old[i].entry, old[i].mid, true) = old[i];
+        free(old);
+    }
+    if (vm->cov_dm_cap == 0) return NULL;
+    uint32_t i = (uint32_t)(((uintptr_t)entry >> 4) ^ (mid * 2654435761u)) & (vm->cov_dm_cap - 1);
+    for (;; i = (i + 1) & (vm->cov_dm_cap - 1)) {
+        struct korb_cov_dm *const s = &vm->cov_dms[i];
+        if (s->entry == entry && s->mid == mid) return s;
+        if (s->entry == NULL) {
+            if (!add) return NULL;
+            *s = (struct korb_cov_dm){ entry, mid, 0 };
+            vm->cov_dm_n++;
+            return s;
+        }
+    }
+}
+/* the running define_method'd method (c->dm_entry) whose body this block entry is */
+void
+korb_cov_dm_hit(CTX *const c, const void *const entry)
+{
+    const struct korb_method *const m = c->dm_entry;
+    if (m == NULL || m->kind != KORB_METHOD_DM || !KORB_PROC_P(m->dm_proc) || (const void *)VAL2PROC(m->dm_proc)->iseq != entry) return;
+    korb_cov_dm_slot(c->vm, entry, m->mid, true)->count++;
 }
 /* __cov_setup(eval, methods) / __cov_set_state(0|1|2) / __cov_clear / __cov_peek */
 static RESULT korb_bi_cov_setup(CTX *c, korb_value *slots, korb_slice a) {
@@ -24061,9 +24119,24 @@ static RESULT korb_bi_cov_clear(CTX *c, korb_value *slots, korb_slice a) {
         for (uint32_t k = 0; k < f->nmeths; k++) f->meths[k].count = 0;
         f->nfirst = 0;
     }
+    if (c->vm->cov_dm_cap) memset(c->vm->cov_dms, 0, sizeof *c->vm->cov_dms * c->vm->cov_dm_cap);
+    c->vm->cov_dm_n = 0;
     return RESULT_OK(KORB_NIL);
 }
-/* [[path, [count | nil, ...], [[name, sl, sc, el, ec, count], ...], [first-run line, ...]], ...]
+/* __cov_dm_entry(mod, name): [body entry (Integer), calls] of mod's own define_method'd `name`, else nil */
+static RESULT korb_bi_cov_dm_entry(CTX *c, korb_value *slots, korb_slice a) {
+    const korb_value mod = KORB_SLICE_GET(a, 0), name = KORB_SLICE_GET(a, 1);
+    if (!KORB_CLASS_P(mod) || !SYMBOL_P(name)) return RESULT_OK(KORB_NIL);
+    const struct korb_method *const m = korb_class_find_method(mod, SYM2ID(name), NULL);
+    if (m == NULL || m->kind != KORB_METHOD_DM || m->owner != mod || !KORB_PROC_P(m->dm_proc)) return RESULT_OK(KORB_NIL);
+    const void *const entry = VAL2PROC(m->dm_proc)->iseq;
+    const struct korb_cov_dm *const s = korb_cov_dm_slot(c->vm, entry, m->mid, false);
+    slots[0] = UNWRAP(korb_ary_new(c, slots + 1, 2));
+    CHECK(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&slots[0]), LONG2FIX((korb_sword_t)(uintptr_t)entry)));
+    CHECK(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&slots[0]), LONG2FIX(s ? (korb_sword_t)s->count : 0)));
+    return RESULT_OK(slots[0]);
+}
+/* [[path, [count | nil, ...], [[name | nil, sl, sc, el, ec, count, entry], ...], [first-run line, ...]], ...]
  * for the live entries */
 static RESULT korb_bi_cov_peek(CTX *c, korb_value *slots, korb_slice a) {
     (void)a;
@@ -24083,9 +24156,9 @@ static RESULT korb_bi_cov_peek(CTX *c, korb_value *slots, korb_slice a) {
         for (uint32_t k = 0; k < c->vm->cov_files[i].nmeths; k++) {
             const struct korb_cov_meth m = c->vm->cov_files[i].meths[k];
             slots[3] = UNWRAP(korb_ary_new(c, slots + 4, 6));
-            const korb_value parts[6] = { ID2SYM(m.name), LONG2FIX(m.sl), LONG2FIX(m.sc), LONG2FIX(m.el), LONG2FIX(m.ec),
-                                          LONG2FIX((korb_sword_t)m.count) };   /* immediates: nothing to root */
-            for (int q = 0; q < 6; q++) CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), parts[q]));
+            const korb_value parts[7] = { m.name ? ID2SYM(m.name) : KORB_NIL, LONG2FIX(m.sl), LONG2FIX(m.sc), LONG2FIX(m.el), LONG2FIX(m.ec),
+                                          LONG2FIX((korb_sword_t)m.count), LONG2FIX((korb_sword_t)(uintptr_t)m.entry) };   /* immediates: nothing to root */
+            for (int q = 0; q < 7; q++) CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), parts[q]));
             CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[2]), slots[3]));
         }
         CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[1]), slots[2]));
@@ -24340,6 +24413,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__cov_set_state", korb_bi_cov_set_state, 1);
     korb_builtin_define(c, "__cov_clear", korb_bi_cov_clear, 0);
     korb_builtin_define(c, "__cov_peek", korb_bi_cov_peek, 0);
+    korb_builtin_define(c, "__cov_dm_entry", korb_bi_cov_dm_entry, 2);
     korb_builtin_define(c, "__setproctitle", korb_bi_setproctitle, 1);         /* lib/zlib.rb etc.: C to CRuby */
     korb_builtin_define(c, "__dir__", korb_bi_dir, 0);
     korb_builtin_define(c, "__method__", korb_bi_method_name, 0);

@@ -1511,6 +1511,7 @@ struct korb_vm {
     korb_value     yielder_class;
     korb_value     vis_clone_holders;    /* Array of the classes / refinements holding a korb_method.vis_clone (or nil) */
     korb_value     top_refinements;      /* Hash: file symbol (Integer) => the set its top-level `using` made (or nil) */
+    korb_value     dm_refinements;       /* Hash: define_method'd body entry (Integer) => its lexical set (or nil) */
     korb_value     sym_proc_cache[64];   /* Symbol#to_proc's Procs by id (CRuby's sym_proc_cache: the same Proc back) */
     uint32_t       sym_proc_mid[64];
     /* Active streaming-each sink for a (possibly infinite) generator enumerator.
@@ -1829,6 +1830,8 @@ struct korb_vm {
     uint32_t cov_n, cov_cap;
     uint8_t cov_state;                 /* 0 idle, 1 set up (instrument, do not count), 2 running */
     bool cov_eval, cov_methods;
+    struct korb_cov_dm { const void *entry; uint32_t mid; uint64_t count; } *cov_dms;   /* define_method'd calls, by (body, name) */
+    uint32_t cov_dm_n, cov_dm_cap;     /* open addressing, cap a power of two */
     /* autoloads in progress: the constant a thread is loading stays undefined to the others
      * (const_get / const_source_location), which wait in require instead */
     struct korb_ald { uint32_t owner_serial, name, reg_fsym, reg_line; const struct korb_thread *th; bool reg_loc; } *ald;
@@ -1857,7 +1860,7 @@ struct korb_vm {
     bool alloc_saved_stress;
     uint64_t alloc_saved_iv;
 };
-struct korb_cov_meth { uint32_t name, sl, sc, el, ec; uint64_t count; };
+struct korb_cov_meth { uint32_t name, sl, sc, el, ec; uint64_t count; const void *entry; };   /* name 0: a block (its entry), a method once define_method'd */
 struct korb_cov_file {
     char *path;
     int64_t *lines;                    /* per line: -1 = not a line event (nil), else its count */
@@ -2249,6 +2252,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->yielder_class);            \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->vis_clone_holders);        \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->top_refinements);          \
+    ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->dm_refinements);           \
     for (uint32_t _pi = 0; _pi < 64; _pi++)                                  \
         if ((c)->vm->sym_proc_mid[_pi] != 0)                                 \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->sym_proc_cache[_pi]); \

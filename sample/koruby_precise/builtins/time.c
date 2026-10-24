@@ -1325,11 +1325,14 @@ static RESULT korb_m_time_minus(CTX *c, korb_value *slots, korb_ref self, korb_s
     const korb_value t = KORB_REF_GET(self);
     const korb_value o = KORB_SLICE_GET(a, 0);
     if (KORB_OBJECT_P(o) && korb_ivar_get(c, o, korb_time_t_sym(c->vm)) != KORB_NIL) {  /* Time - Time → seconds (Float) */
-        /* whole seconds and nanoseconds separately: subtracting two present-day
-         * epochs as doubles has no bits left for the sub-second part */
-        const double dsec = (double)(korb_time_sec_of(c, t) - korb_time_sec_of(c, o));
-        const double dns  = (double)(korb_time_nsec_of(c, t) - korb_time_nsec_of(c, o));
-        return korb_float_new(c, slots, dsec + dns / 1e9);
+        /* exact nanoseconds first, then one rounding (CRuby: the exact Rational to_f): two present-day epochs as
+         * doubles have no bits left for the sub-second part, and sec / nsec rounded apart gave (u + 0.1) - u =
+         * 0.09999999999999998 when u's nsec was 999999999 (dry-effects) */
+        const int64_t dsec = (int64_t)(korb_time_sec_of(c, t) - korb_time_sec_of(c, o));
+        const int64_t dns  = (int64_t)(korb_time_nsec_of(c, t) - korb_time_nsec_of(c, o));
+        if (dsec > -9000000000LL && dsec < 9000000000LL)   /* the nanoseconds fit in an int64, exactly in a long double */
+            return korb_float_new(c, slots, (double)((long double)(dsec * 1000000000LL + dns) / 1e9L));
+        return korb_float_new(c, slots, (double)dsec + (double)dns / 1e9);
     }
     korb_sword_t ds, dn;
     if (UNLIKELY(!korb_time_split_delta(c, o, &ds, &dn, 1))) {

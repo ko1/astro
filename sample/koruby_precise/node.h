@@ -994,6 +994,7 @@ int32_t korb_cov_attach(struct korb_vm *vm, const char *fname, const char *src, 
 bool korb_cov_mark_line(struct korb_vm *vm, uint32_t fi, uint32_t line);
 void korb_cov_first_hit(struct korb_cov_file *f, uint32_t line);
 int32_t korb_cov_add_method(struct korb_vm *vm, uint32_t fi, uint32_t name, uint32_t sl, uint32_t sc, uint32_t el, uint32_t ec);
+void korb_cov_dm_hit(CTX *c, const void *entry) __attribute__((cold));
 bool korb_srcloc_find(const struct korb_vm *vm, const struct Node *node, uint32_t *file_sym, uint32_t *line);
 /* Record what `path` resolves to now (Location#absolute_path); NULL if no such file. */
 const char *korb_reg_abspath(struct korb_vm *vm, const char *path);
