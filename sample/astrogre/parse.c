@@ -461,9 +461,9 @@ static int parse_class_escape(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps
             }
             if (q->p >= q->end || *q->p != '}' || ncp == 0) { if (list != lbuf) free(list); re_error(q, "invalid Unicode list"); return 0; }
             q->p++;
-            if (ncp > 1) {                      /* a list is a SET of members, not one */
+            if (ncp > 1) {                      /* each one is its own member; the LAST may start a range (Onigmo) */
                 if (cps == NULL) { if (list != lbuf) free(list); re_error(q, "char-class value at end of range"); return 0; }
-                for (int i = 0; i < ncp; i++) {
+                for (int i = 0; i < ncp - 1; i++) {
                     const uint32_t v = list[i];
                     if (v < 0x80) bm_set_ci(bm, (uint8_t)v, q->case_insensitive);
                     else if (q->encoding != AGRE_ENC_UTF8) {
@@ -471,10 +471,8 @@ static int parse_class_escape(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps
                         re_error(q, "multi-byte \\u inside [] needs UTF-8 mode"); return 1;
                     } else cls_cp_add(q, cps, v, v);
                 }
-                if (list != lbuf) free(list);
-                return 1;                       /* set applied */
             }
-            cp = list[0];
+            cp = list[ncp - 1];
             if (list != lbuf) free(list);
         } else {
             if (q->p + 4 > q->end) { re_error(q, "invalid Unicode escape"); return 0; }
@@ -688,16 +686,15 @@ static void parse_class_body(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps)
         }
         prev_is_set = false;
 
-        /* `&&` set intersection.  Onigmo requires at least one prior
-         * member (so `[&&x]` is `&` `&` `x`), which our `!first` guard
-         * matches.  After consuming `&&`, recursively parse the RHS
-         * into a fresh bitmap, then AND it in.  The recursive call
-         * consumes the closing `]`, so we return immediately. */
-        if (!first && q->p + 1 < q->end && q->p[0] == '&' && q->p[1] == '&') {
+        /* `&&` set intersection.  An empty side is the empty set (Onigmo: `[&&a]` and `[a&&]` match nothing,
+         * `[^a&&]` everything).  After consuming `&&`, recursively parse the RHS into a fresh bitmap, then AND
+         * it in.  The recursive call consumes the closing `]`, so we return immediately. */
+        if (q->p + 1 < q->end && q->p[0] == '&' && q->p[1] == '&') {
             q->p += 2;
             uint64_t rhs_bm[4] = {0};
             agre_cpsetb_t rhs_cps = { 0 };
-            parse_class_body(q, rhs_bm, cps ? &rhs_cps : NULL);
+            if (re_peek(q) == ']') q->p++;                 /* `[a&&]`: an empty right side */
+            else parse_class_body(q, rhs_bm, cps ? &rhs_cps : NULL);
             bm_and(bm, rhs_bm);
             if (cps != NULL) {
                 const agre_cpset_t v = { rhs_cps.r, rhs_cps.n };
@@ -1213,9 +1210,23 @@ re_resolve_ref(re_parser_t *q, const uint8_t *const s, const uint8_t *const e,
 {
     if (s >= e) { re_error(q, "group name is empty"); return -1; }
 
+    /* A trailing `+N` / `-N` is a nesting-level specifier, for a number (`\k<1-0>`, `\k<-1+0>`) as for a
+     * name, and is not part of the reference (except for `\g`). */
+    const uint8_t *ne = e;
+    if (kind != REF_CALL) {
+        for (const uint8_t *p = s + 1; p < e; p++) {
+            if (*p == '+' || *p == '-') { ne = p; break; }
+        }
+        if (ne != e) {
+            if (!ref_all_digits(ne + 1, e)) { re_error(q, "invalid group name"); return -1; }
+            /* a recursion level relative to this one (node_re_backref_lv) */
+            q->ref_lv0 = true;
+            q->ref_lvl = (*ne == '-' ? -1 : 1) * ref_decimal(ne + 1, e);
+        }
+    }
     const bool neg = (*s == '-'), rel = (neg || *s == '+');
-    if (ref_all_digits(s, e) || (rel && ref_all_digits(s + 1, e))) {
-        const int n = ref_decimal(rel ? s + 1 : s, e);
+    if (ref_all_digits(s, ne) || (rel && ref_all_digits(s + 1, ne))) {
+        const int n = ref_decimal(rel ? s + 1 : s, ne);
         int idx;
         if (!rel) {
             /* `\g<0>` calls the whole pattern; `\k<0>` / `(?(0)…)` are errors. */
@@ -1235,20 +1246,7 @@ re_resolve_ref(re_parser_t *q, const uint8_t *const s, const uint8_t *const e,
         return idx;
     }
 
-    /* Name reference.  A trailing `+N` / `-N` is a nesting-level
-     * specifier and is not part of the name (except for `\g`). */
-    const uint8_t *ne = e;
-    if (kind != REF_CALL) {
-        for (const uint8_t *p = s + 1; p < e; p++) {
-            if (*p == '+' || *p == '-') { ne = p; break; }
-        }
-        if (ne != e) {
-            if (!ref_all_digits(ne + 1, e)) { re_error(q, "invalid group name"); return -1; }
-            /* a recursion level relative to this one (node_re_backref_lv) */
-            q->ref_lv0 = true;
-            q->ref_lvl = (*ne == '-' ? -1 : 1) * ref_decimal(ne + 1, e);
-        }
-    }
+    /* name reference */
     const size_t nl = (size_t)(ne - s);
     for (int i = 0; i < q->n_names; i++) {
         if (strlen(q->names[i]) == nl && memcmp(q->names[i], s, nl) == 0) return q->name_idx[i];
