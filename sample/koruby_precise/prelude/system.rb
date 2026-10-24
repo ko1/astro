@@ -2835,7 +2835,18 @@ class RubyVM   # a Class in CRuby (`RubyVM.new` is undefined)
     def self.compile_file(path, _options = nil)
       compile(File.read(path), path, File.expand_path(path), 1)
     end
-    def self.of(_body) = nil
+    # A Proc's / Method's body: no bytecode, only where it was written (ActiveSupport's assertion messages read
+    # to_a[4][:code_location] and absolute_path); nil for a C method, as CRuby
+    def self.of(body)
+      return nil unless body.is_a?(Proc) || body.is_a?(Method) || body.is_a?(UnboundMethod)
+      r = body.source_range
+      return nil unless r
+      i = allocate
+      i.instance_variable_set(:@file, r.path); i.instance_variable_set(:@path, r.absolute_path); i.instance_variable_set(:@line, r.start_line)
+      i.instance_variable_set(:@code_location, [r.start_line, r.start_column, r.end_line, r.end_column])
+      i
+    end
+    def script_lines = nil
     # A BEGIN that throws runs before anything else.  It goes after the leading comment lines, which keep their magic
     # comments (`# vim: set fileencoding=euc-jp` must stay on the first line); counting from line - 1 keeps the code's lines.
     def self.__check_syntax(src, file, line)
@@ -2870,7 +2881,9 @@ class RubyVM   # a Class in CRuby (`RubyVM.new` is undefined)
     def inspect = "<RubyVM::InstructionSequence:#{label}@#{@file}:#{@line}>"
     # CRuby's SimpleDataFormat header only (no bytecode): ActionView reads misc[:parser]
     def to_a
-      ["YARVInstructionSequence/SimpleDataFormat", 4, 1, 1, { arg_size: 0, local_size: 0, stack_max: 1, parser: :prism },
+      misc = { arg_size: 0, local_size: 0, stack_max: 1, parser: :prism }
+      misc[:code_location] = @code_location if @code_location
+      ["YARVInstructionSequence/SimpleDataFormat", 4, 1, 1, misc,
        label, @file, @path, @line, :top, [], {}, [], []]
     end
   end

@@ -374,9 +374,9 @@ class Date
   # Month arithmetic clamps to the end of the target month, as Ruby does.
   def >>(n)
     y, m, d = __civil
-    m += n
-    y += (m - 1).div(12)
-    m = (m - 1) % 12 + 1
+    t = y * 12 + (m - 1) + n                           # a fractional n drops its fraction here (CRuby's NUM2INT of the month)
+    y = t.div(12)
+    m = (t % 12).to_i + 1
     last = Date._month_days(y, m, @sg)
     d = last if d > last
     # The target day can also land in the calendar-reform gap; step back until
@@ -457,7 +457,7 @@ class Date
     end
   end
 
-  def ==(other) = other.is_a?(Date) ? (ajd == other.ajd) : false
+  # no #== of its own: Comparable's, through #<=> (ActiveSupport overrides DateTime#<=> to take a Time)
   def eql?(other) = other.is_a?(Date) && ajd == other.ajd   # d_lite_eql_p: any Date, the class is not compared
   def hash = ajd.hash
 

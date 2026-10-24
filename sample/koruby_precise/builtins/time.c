@@ -1298,6 +1298,14 @@ static RESULT korb_time_shift(CTX *c, korb_value *slots, korb_ref self, korb_val
                                        korb_const_get(c->vm, korb_intern_lit(c->vm, "Time", 4))));
     CHECK(korb_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), korb_time_ns_sym(c->vm), LONG2FIX(nsec)));
     CHECK(korb_time_set_subns(c, slots + 1, KORB_REF_AT(&slots[0]), rn, rd));
+    {   /* a timezone object: the offset is the zone's at the new instant (CRuby asks #utc_to_local again: a DST end) */
+        const korb_value tz = korb_ivar_get(c, slots[0], korb_time_tz_sym(c->vm));
+        if (UNLIKELY(KORB_OBJECT_P(tz)) && !korb_time_is_utc(c, slots[0])) {
+            korb_sword_t off = 0; bool handled = false;
+            CHECK(korb_tz_convert(c, slots + 1, tz, floor(epoch), false, &off, &handled));
+            if (handled) CHECK(korb_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), korb_time_off_sym(c->vm), LONG2FIX(off)));
+        }
+    }
     return RESULT_OK(slots[0]);
 }
 static RESULT korb_m_time_plus(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -1314,6 +1322,14 @@ static RESULT korb_m_time_plus(CTX *c, korb_value *slots, korb_ref self, korb_sl
             if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
             if (korb_time_split_delta(c, rr.value, &ds, &dn, 1)) {
                 slots[0] = rr.value;
+                return korb_time_shift(c, slots + 1, self, slots[0], +1);
+            }
+        } else if (korb_respond_to_p(c, slots, &cand, korb_intern_lit(c->vm, "to_int", 6))) {   /* no #to_r: num_exact's rb_check_to_int (AS's Duration::Scalar) */
+            slots[0] = cand;
+            const RESULT ir = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+            if (KORB_INTEGER_P(ir.value)) {
+                slots[0] = ir.value;
                 return korb_time_shift(c, slots + 1, self, slots[0], +1);
             }
         }
@@ -1346,6 +1362,14 @@ static RESULT korb_m_time_minus(CTX *c, korb_value *slots, korb_ref self, korb_s
             if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
             if (korb_time_split_delta(c, rr.value, &ds, &dn, 1)) {
                 slots[0] = rr.value;
+                return korb_time_shift(c, slots + 1, self, slots[0], -1);
+            }
+        } else if (korb_respond_to_p(c, slots, &cand, korb_intern_lit(c->vm, "to_int", 6))) {   /* no #to_r: num_exact's rb_check_to_int (AS's Duration::Scalar) */
+            slots[0] = cand;
+            const RESULT ir = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+            if (KORB_INTEGER_P(ir.value)) {
+                slots[0] = ir.value;
                 return korb_time_shift(c, slots + 1, self, slots[0], -1);
             }
         }
@@ -1390,7 +1414,7 @@ static RESULT korb_m_time_cmp(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (xn != yn) return RESULT_OK(LONG2FIX(xn < yn ? -1 : 1));
     return RESULT_OK(LONG2FIX(korb_time_subns_cmp(c, KORB_REF_GET(self), o)));
 }
-static RESULT korb_m_time_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+static RESULT korb_m_time_eql(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots; const korb_value o = KORB_SLICE_GET(a, 0);
     if (!KORB_OBJECT_P(o) || korb_ivar_get(c, o, korb_time_t_sym(c->vm)) == KORB_NIL) return RESULT_OK(KORB_FALSE);
     /* the epoch double loses sub-second bits for present-day stamps, so the
@@ -1398,6 +1422,20 @@ static RESULT korb_m_time_eq(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (korb_time_epoch(c, KORB_REF_GET(self)) != korb_time_epoch(c, o)) return RESULT_OK(KORB_FALSE);
     return RESULT_OK(korb_time_nsec_of(c, KORB_REF_GET(self)) == korb_time_nsec_of(c, o) &&
                      korb_time_subns_cmp(c, KORB_REF_GET(self), o) == 0 ? KORB_TRUE : KORB_FALSE);
+}
+/* Time#== is Comparable's: a non-Time is equal when `<=>` (asked of it, inverted) says 0 — ActiveSupport's
+ * TimeWithZone; an exception from it propagates (CRuby) */
+static RESULT korb_m_time_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const korb_value o = KORB_SLICE_GET(a, 0);
+    if (!KORB_OBJECT_P(o) || korb_ivar_get(c, o, korb_time_t_sym(c->vm)) == KORB_NIL) {
+        if (!AROH_IS_GC_OBJECT(o)) return RESULT_OK(KORB_FALSE);   /* an immediate has no <=> with a Time */
+        const RESULT r = korb_time_cmp_other(c, slots, self, o);
+        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        if (FIXNUM_P(r.value)) return RESULT_OK(r.value == LONG2FIX(0) ? KORB_TRUE : KORB_FALSE);
+        if (KORB_FLOAT_P(r.value)) return RESULT_OK(korb_float_val(r.value) == 0.0 ? KORB_TRUE : KORB_FALSE);
+        return RESULT_OK(KORB_FALSE);
+    }
+    return korb_m_time_eql(c, slots, self, a);
 }
 /* %Y as CRuby writes it: at least 4 digits after the sign by default (-0001,
  * 0005), else the width counts the sign; '0' pads after it, '_' before, '-' not
@@ -1890,7 +1928,7 @@ void korb_init_time(CTX *c, korb_value *slots) {
     korb_class_def_cfn(c, t, "-",   korb_m_time_minus, 1);
     korb_class_def_cfn(c, t, "<=>", korb_m_time_cmp,   1);
     korb_class_def_cfn(c, t, "==",  korb_m_time_eq,    1);
-    korb_class_def_cfn(c, t, "eql?", korb_m_time_eq,   1);
+    korb_class_def_cfn(c, t, "eql?", korb_m_time_eql,  1);
     korb_class_def_cfn(c, t, "strftime", korb_m_time_strftime, 1);
     korb_class_def_cfn(c, t, "asctime",  korb_m_time_asctime, 0);
     korb_class_def_cfn(c, t, "ctime",    korb_m_time_asctime, 0);

@@ -1794,6 +1794,20 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                               VAL2CLASS(self)->is_module ? "module" : "class", unm);
         }
         if (UNLIKELY(VAL2CLASS(self)->is_module)) {   /* a module is not instantiable: Module has no ::new */
+            /* … but a miss: its own #method_missing takes it (ActiveSupport's DeprecatedConstantProxy is a Module) */
+            korb_value mm_def = KORB_NIL;
+            const korb_value dcls = korb_dispatch_class(c, self);
+            struct korb_method *const mm = KORB_CLASS_P(dcls) ? korb_mcache_find(vm, dcls, vm->mid_method_missing, &mm_def) : NULL;
+            if (mm != NULL && !(mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing)) {
+                slots[0] = 0;                                  /* stage [identity | link | EP | self | :name | args...] */
+                slots[1] = korb_flink_carry(c, slots - (korb_sword_t)argc - 3);
+                slots[2] = 0;
+                slots[3] = self;
+                slots[4] = ID2SYM(mid);
+                c->mm_vcall_mid = 0; c->mm_vis_mid = 0; c->mm_fcall_mid = 0;
+                for (uint32_t j = 0; j < argc; j++) slots[5 + j] = slots[-(korb_sword_t)argc + (korb_sword_t)j];
+                return korb_dispatch_method(c, slots + argc + 5, mm, vm->mid_method_missing, line, argc + 1, mm_def, block, def_env, captured_self, true);
+            }
             char mnm[192]; korb_class_qname_into(c, self, mnm, sizeof mnm);
             return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method 'new' for module %s", mnm);
         }
@@ -2545,6 +2559,22 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                               "wrong number of arguments (given %u, expected 0)", argc);
         return RESULT_OK(obj);
     }
+}
+
+
+/* Array.[] / Hash.[] / Set.[] as real table entries, so respond_to? / #method / singleton_methods see them (grape asks
+ * `type.respond_to?(:[])` of Set).  The work stays in korb_send_impl_vis's class-[] cascade, reached as `super`
+ * reaches it: the receiver's own `[]` (this entry) is skipped once. */
+static RESULT
+korb_m_builtin_class_aref(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
+{
+    const uint32_t argc = KORB_SLICE_LEN(a);
+    slots[0] = KORB_REF_GET(self);
+    for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
+    c->vm->super_aref_skip = true;
+    const RESULT r = korb_send_impl(c, slots + 1 + argc, c->vm->mid_aref, 0, argc, NULL, NULL, NULL);
+    c->vm->super_aref_skip = false;
+    return r;
 }
 
 static RESULT

@@ -418,9 +418,12 @@ RESULT korb_definee_class(CTX *c, korb_value *slots);   /* c->def_definee, an in
 /* the unused-block warning for a call to m with a block (shape: how it was passed, KORB_UB_*) */
 #define KORB_UB_BLOCKARG 1u
 #define KORB_UB_METHOD_CALL 2u
-void korb_warn_method_redef_caller(CTX *c, korb_value *slots, korb_value klass, uint32_t mid, const korb_value *link, uint32_t line);   /* define_method / attr_* over one; link names the caller */
-void korb_warn_method_redef_frame(CTX *c, korb_value *slots, korb_value klass, uint32_t mid, const korb_value *fbase, uint32_t line);
-void korb_warn_method_redef_def(CTX *c, korb_value *slots, korb_value klass, uint32_t mid, const struct Node *body);   /* `def` over a method of the same table (nil klass: the global one) */
+/* "method redefined; discarding old m": worded from the old entry before the replacement, sent by korb_redef_send after it */
+struct korb_redef_msg { int len; char msg[1600]; };
+RESULT korb_redef_send(CTX *c, korb_value *slots, const struct korb_redef_msg *rm);
+void korb_warn_method_redef_caller(CTX *c, struct korb_redef_msg *rm, korb_value klass, uint32_t mid, const korb_value *link, uint32_t line);   /* define_method / attr_* over one; link names the caller */
+void korb_warn_method_redef_frame(CTX *c, struct korb_redef_msg *rm, korb_value klass, uint32_t mid, const korb_value *fbase, uint32_t line);
+void korb_warn_method_redef_def(CTX *c, struct korb_redef_msg *rm, korb_value klass, uint32_t mid, const struct Node *body);   /* `def` over a method of the same table (nil klass: the global one) */
 /* TracePoint.  Parse records each user-code statement that starts a line (prism's newline flag, CRuby's line
  * events) and each method / block / class body; head.line = record index + 1.  Nothing reads them until a
  * TracePoint is enabled: then the user nodes go back to their interpreter dispatchers and the recorded ones to

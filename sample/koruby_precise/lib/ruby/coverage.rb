@@ -95,11 +95,7 @@ module Coverage
   end
 
   # The executable lines of `file` (0) and the others (nil), without running it.
-  def self.line_stub(file)
-    src = File.read(file)
-    n = src.count("\n") + (src.end_with?("\n") || src.empty? ? 0 : 1)
-    Array.new(n)
-  end
+  def self.line_stub(file) = __cov_line_stub(File.read(file), File.expand_path(file))
 
   class << self
     private

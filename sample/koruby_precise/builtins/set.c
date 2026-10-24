@@ -1438,10 +1438,11 @@ static RESULT korb_m_class_attr_n(CTX *c, korb_value *slots, korb_ref self, korb
     uint32_t def_fs = 0, def_ln = 0;                       /* #source_location: the attr_* call (read before any Ruby runs) */
     if (!korb_caller_pos(c, a.p + KORB_FLINK_OFF, &def_fs, &def_ln)) def_fs = 0;
     #define KORB_ATTR_DEF(id, w) do { const uint8_t sv_ = VAL2CLASS(slots[0])->cur_visibility; \
-        korb_warn_method_redef_caller(c, slots + 2, slots[0], (id), a.p + KORB_FLINK_OFF, 0); \
+        struct korb_redef_msg rm_; korb_warn_method_redef_caller(c, &rm_, slots[0], (id), a.p + KORB_FLINK_OFF, 0); \
         VAL2CLASS(slots[0])->cur_visibility = scope_vis; struct korb_method *const dm_ = korb_class_def_attr(c, slots[0], (id), ivar, (w)); \
         VAL2CLASS(slots[0])->cur_visibility = sv_; \
-        if (def_fs != 0) { dm_->def_file = korb_sym_name(vm, def_fs); dm_->def_line = def_ln; } } while (0)
+        if (def_fs != 0) { dm_->def_file = korb_sym_name(vm, def_fs); dm_->def_line = def_ln; } \
+        CHECK(korb_redef_send(c, slots + 2, &rm_)); } while (0)
     slots[1] = UNWRAP(korb_ary_new(c, slots + 2, n * 2));    /* defined method names → return value */
     korb_ref res = KORB_REF_AT(&slots[1]);
     for (uint32_t i = 0; i < n; i++) {
@@ -3963,6 +3964,8 @@ static RESULT korb_m_mod_refine(CTX *c, korb_value *slots, korb_ref self, korb_s
       CHECK(korb_ary_push_val(c, slots + 2, dst, KORB_NIL));
       CHECK(korb_ary_push_val(c, slots + 2, dst, KORB_NIL));
       CHECK(korb_ary_push_val(c, slots + 2, dst, KORB_REF_GET(oref))); }
+    /* the block's scope, for an import_methods inside it (its prelude wrapper's frame has swapped c->refinements out) */
+    CHECK(korb_class_ivar_set(c, slots + 2, rref, ID2SYM(korb_intern_lit(vm, "__korb_refine_scope", 19)), slots[1]));
     korb_cref_push(c);
     korb_refine_push(c);                              /* nothing may raise between here and the pop */
     c->refinements = slots[1];
@@ -4154,12 +4157,13 @@ static RESULT korb_bi_refinement_import(CTX *c, korb_value *slots, korb_slice a)
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong arguments");
     korb_ref rref = SLOTS_PUSH(slots, KORB_SLICE_GET(a, 0));   /* the refinement module */
     korb_ref mref = SLOTS_PUSH(slots, KORB_SLICE_GET(a, 1));   /* the argument Array */
-    /* An imported body runs in the refinement's own scope.  It cannot be read
-     * off CTX here: the prelude wrapper is an ISEQ frame, so korb_invoke_method
-     * has already swapped the refine block's scope out.  Rebuild it from R's
-     * owner (a late-bound entry, like korb_m_mod_refine installs). */
-    slots[0] = KORB_NIL;
-    { const korb_value owner = korb_class_ivar_get(KORB_REF_GET(rref),
+    /* An imported body runs in the refine block's scope: the set active where `refine` was called plus the owner's
+     * refinements (CRuby's import_methods takes its caller's cref).  It cannot be read off CTX here: the prelude
+     * wrapper is an ISEQ frame, so korb_invoke_method has already swapped it out.  korb_m_mod_refine left it on R;
+     * without it, rebuild the owner's part (a late-bound entry, like korb_m_mod_refine installs). */
+    slots[0] = korb_class_ivar_get(KORB_REF_GET(rref), ID2SYM(korb_intern_lit(vm, "__korb_refine_scope", 19)));
+    if (!KORB_ARRAY_P(slots[0])) slots[0] = KORB_NIL;
+    if (slots[0] == KORB_NIL) { const korb_value owner = korb_class_ivar_get(KORB_REF_GET(rref),
                               ID2SYM(korb_intern(vm, KORB_IV_REFINE_OWNER, sizeof KORB_IV_REFINE_OWNER - 1)));
       if (KORB_CLASS_P(owner)) {
           slots[1] = owner;

@@ -1830,6 +1830,7 @@ struct korb_vm {
     uint32_t cov_n, cov_cap;
     uint8_t cov_state;                 /* 0 idle, 1 set up (instrument, do not count), 2 running */
     bool cov_eval, cov_methods;
+    bool cov_stub;                     /* Coverage.line_stub's parse: a private entry, never live (korb_bi_cov_line_stub) */
     struct korb_cov_dm { const void *entry; uint32_t mid; uint64_t count; } *cov_dms;   /* define_method'd calls, by (body, name) */
     uint32_t cov_dm_n, cov_dm_cap;     /* open addressing, cap a power of two */
     /* autoloads in progress: the constant a thread is loading stays undefined to the others

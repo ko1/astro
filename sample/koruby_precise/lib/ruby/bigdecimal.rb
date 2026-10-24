@@ -675,7 +675,7 @@ end
 
 # Kernel#BigDecimal(value, exception: true) — the public constructor.
 module Kernel
-  def BigDecimal(value, precision = 0, exception: true)
+  def BigDecimal(value, precision = (omitted = true; 0), exception: true)
     case value
     when BigDecimal then value
     when Integer
@@ -689,8 +689,12 @@ module Kernel
       v = BigDecimal.__parse(value.to_s, false)
       # no precision (bigdecimal 3.3+): the shortest digits, cut at 16 significant (CRuby truncates)
       precision.to_i > 0 ? v.__round_sig(precision.to_i) : v.__round_sig(Float::DIG + 1, :truncate)
-    when Rational
-      raise ArgumentError, "can't omit precision for a Rational" if precision.to_i <= 0
+    when Rational                                        # precision 0: #div's own (bigdecimal 4: as `/`)
+      if omitted
+        raise ArgumentError, "can't omit precision for a Rational." if exception
+        return nil
+      end
+      raise ArgumentError, "negative precision" if precision.to_i < 0
       BigDecimal(value.numerator, 0).div(BigDecimal(value.denominator, 0), precision.to_i)
     when nil
       raise TypeError, "can't convert nil into BigDecimal" if exception
@@ -733,7 +737,7 @@ class NilClass
 end
 
 class Rational
-  def to_d(prec) = BigDecimal(self, prec)
+  def to_d(prec = 0) = BigDecimal(self, prec)
 end
 
 # BigMath — the transcendental functions, computed by series to `prec`

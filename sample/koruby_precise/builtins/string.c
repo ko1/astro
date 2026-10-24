@@ -3991,7 +3991,7 @@ static RESULT korb_m_str_eql(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_str_eq_pub(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value o = KORB_SLICE_GET(a, 0);
     if (KORB_STRING_P(o)) return korb_m_str_eql(c, slots, self, a);
-    if (!KORB_OBJECT_P(o)) return RESULT_OK(KORB_FALSE);
+    if (!AROH_IS_GC_OBJECT(o)) return RESULT_OK(KORB_FALSE);   /* a Module answering #to_str too (ActiveSupport's DeprecatedConstantProxy) */
     const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
     if (korb_respond_to_p(c, slots, &o, to_str)) {
         slots[0] = o;                                  /* a #to_str object answers for itself (CRuby) */

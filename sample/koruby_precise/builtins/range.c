@@ -1029,22 +1029,25 @@ static RESULT korb_m_range_overlap(CTX *c, korb_value *slots, korb_ref self, kor
     if (UNLIKELY(!KORB_RANGE_P(o))) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Range)", korb_type_name(o));
     korb_sword_t lo1, hi1, lo2, hi2;
     if (!korb_range_int_bounds(SELF_RANGE, &lo1, &hi1) || !korb_range_int_bounds(VAL2RANGE(o), &lo2, &hi2)) {
-        const KorbRange *r1 = SELF_RANGE, *r2 = VAL2RANGE(o);     /* non-integer: compare endpoints */
-        /* A nil begin is -inf, a nil end is +inf: begin-vs-end with either side
-         * infinite is always "<" (the begin precedes the end), and a range with an
-         * infinite endpoint is never empty. */
-        int c1 = (r1->rbegin == KORB_NIL || r2->rend == KORB_NIL) ? -1 : korb_cmp_values(r1->rbegin, r2->rend);
-        int c2 = (r2->rbegin == KORB_NIL || r1->rend == KORB_NIL) ? -1 : korb_cmp_values(r2->rbegin, r1->rend);
-        int e1 = (r1->rbegin == KORB_NIL || r1->rend == KORB_NIL) ? -1 : korb_cmp_values(r1->rbegin, r1->rend);
-        int e2 = (r2->rbegin == KORB_NIL || r2->rend == KORB_NIL) ? -1 : korb_cmp_values(r2->rbegin, r2->rend);
-        if (c1 == 2 || c2 == 2 || e1 == 2 || e2 == 2) return RESULT_OK(KORB_FALSE);   /* incomparable */
+        /* non-integer: compare the endpoints by #<=> (a Time range; korb_cmp_values knows only C's types).  A nil
+         * begin is -inf and a nil end +inf: begin-vs-end with either side infinite is always "<", and a range with
+         * an infinite endpoint is never empty.  [0] beg1 [1] end1 [2] beg2 [3] end2, rooted across the sends. */
+        const bool x1 = SELF_RANGE->exclude_end, x2 = VAL2RANGE(o)->exclude_end;
+        slots[0] = SELF_RANGE->rbegin; slots[1] = SELF_RANGE->rend; slots[2] = VAL2RANGE(o)->rbegin; slots[3] = VAL2RANGE(o)->rend;
+        int c1 = -1, c2 = -1, e1 = -1, e2 = -1, cb = 0, ce = 0;
+        #define KORB_OVC(dst, i, j) do { if (slots[i] != KORB_NIL && slots[j] != KORB_NIL) CHECK(korb_range_cmp(c, slots + 4, slots[i], slots[j], &(dst))); } while (0)
+        KORB_OVC(c1, 0, 3); KORB_OVC(c2, 2, 1);
+        if (c1 == 2 || c2 == 2) return RESULT_OK(KORB_FALSE);   /* incomparable */
         /* range_overlap also needs the two begins and the two ends comparable: (1..).overlap?("a"..) is false */
-        if (r1->rbegin != KORB_NIL && r2->rbegin != KORB_NIL && korb_cmp_values(r1->rbegin, r2->rbegin) == 2) return RESULT_OK(KORB_FALSE);
-        if (r1->rend != KORB_NIL && r2->rend != KORB_NIL && korb_cmp_values(r1->rend, r2->rend) == 2) return RESULT_OK(KORB_FALSE);
-        bool a_ok = r2->exclude_end ? (c1 < 0) : (c1 <= 0);
-        bool b_ok = r1->exclude_end ? (c2 < 0) : (c2 <= 0);
-        bool ne1  = r1->exclude_end ? (e1 < 0) : (e1 <= 0);
-        bool ne2  = r2->exclude_end ? (e2 < 0) : (e2 <= 0);
+        KORB_OVC(cb, 0, 2); if (cb == 2) return RESULT_OK(KORB_FALSE);
+        KORB_OVC(ce, 1, 3); if (ce == 2) return RESULT_OK(KORB_FALSE);
+        KORB_OVC(e1, 0, 1); KORB_OVC(e2, 2, 3);
+        #undef KORB_OVC
+        if (e1 == 2 || e2 == 2) return RESULT_OK(KORB_FALSE);
+        bool a_ok = x2 ? (c1 < 0) : (c1 <= 0);
+        bool b_ok = x1 ? (c2 < 0) : (c2 <= 0);
+        bool ne1  = x1 ? (e1 < 0) : (e1 <= 0);
+        bool ne2  = x2 ? (e2 < 0) : (e2 <= 0);
         return RESULT_OK((a_ok && b_ok && ne1 && ne2) ? KORB_TRUE : KORB_FALSE);
     }
     bool ov = lo1 < hi2 && lo2 < hi1 && hi1 > lo1 && hi2 > lo2;   /* half-open [lo,hi) overlap, non-empty */
@@ -1771,10 +1774,8 @@ static RESULT korb_m_range_find(CTX *c, korb_value *slots, korb_ref self, korb_s
         return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
     }
     korb_sword_t lo, hi;
-    if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
-        return korb_m_ary_find(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, captured_self);
-    }
+    if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi))
+        return korb_range_via_enum(c, slots, self, "find", a, block, def_env, captured_self);
     for (korb_sword_t i = lo; i < hi; i++) {
         korb_value iv = LONG2FIX(i);
         RESULT r = korb_block_yield(c, slots, block, def_env, &iv, 1, captured_self);
@@ -1794,10 +1795,8 @@ static RESULT korb_range_quant(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
     bool has_pat = KORB_SLICE_LEN(a) >= 1;
     korb_sword_t lo, hi;
-    if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {     /* non-integer range → via to_a */
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
-        return (mode == 0 ? korb_m_ary_any : mode == 1 ? korb_m_ary_all : korb_m_ary_none)(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, captured_self);
-    }
+    if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi))       /* Enumerable's, over #each: it stops at the answer (0..Float::INFINITY) */
+        return korb_range_via_enum(c, slots, self, mode == 0 ? "any?" : mode == 1 ? "all?" : "none?", a, block, def_env, captured_self);
     if (UNLIKELY(has_pat && block != NULL)) korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "given block not used");   /* the pattern wins */
     for (korb_sword_t i = lo; i < hi; i++) {
         korb_value iv = LONG2FIX(i);
