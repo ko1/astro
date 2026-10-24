@@ -4039,6 +4039,18 @@ static RESULT korb_m_mod_using(CTX *c, korb_value *slots, korb_ref self, korb_sl
     CHECK(korb_refine_collect(c, slots + 1, dst, KORB_REF_GET(mref), 0));
     c->refinements = KORB_REF_GET(dst);
     vm->refinements_active = true;
+    {   /* a file's top level: a block written there and reified in a method of another set (minitest's describe / it
+         * in sequel's specs, whose `using` sits in a top-level `if`) takes it back (korb_block_home_refinements) */
+        const korb_value fl = c->cfunc_link;
+        const korb_value *const cf = fl != 0 ? korb_flink_ptr(fl) : NULL;
+        const korb_value *const caller = (cf != NULL && cf > c->slots && cf < c->slots_limit) ? korb_link_base(c, cf + KORB_FLINK_OFF) : NULL;
+        if (caller != NULL && !KORB_CLASS_P(KORB_REF_GET(self)) && (korb_id_get(caller) & 7u) == KORB_FID_MAIN) {
+            if (vm->top_refinements == KORB_NIL) vm->top_refinements = UNWRAP(korb_hash_new(c, slots + 1, 4));
+            slots[1] = vm->top_refinements;
+            slots[2] = LONG2FIX((korb_sword_t)(korb_id_get(caller) >> 32));
+            CHECK(korb_hash_set(c, slots + 3, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2]), KORB_REF_GET(dst)));
+        }
+    }
     vm->method_serial++;   /* every activation: a site cached while no set was active may now be under one */
     return RESULT_OK(KORB_REF_GET(self));
 }

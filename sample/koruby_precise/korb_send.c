@@ -3348,6 +3348,21 @@ void korb_ub_mid_used_note(struct korb_vm *const vm, const uint32_t mid) {
  * 6. フレームを作って本体へ（invoke）
  * ==================================================================================================== */
 
+/* A parameter default that did not complete normally: it ran in the method's frame, so a `return` in it
+ * (`def clone(opts = nil || (return self))`: sequel) returns from the method and a raise unwinds through it,
+ * as the body's own end does. */
+static RESULT
+korb_param_default_exit(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT r, uint32_t line, uint32_t mid,
+                        const struct korb_method *m)
+{
+    if (r.state == KORB_RETURN) {
+        if (c->return_target == NULL || c->return_target == base) { r.state = KORB_NORMAL; c->return_target = NULL; }
+    }
+    else if (r.state == KORB_RAISE && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), line, mid, m);
+    if (UNLIKELY(korb_frame_escaped(base))) r = korb_close_ret(c, base + locals_cnt, base, r);
+    return r;
+}
+
 static __attribute__((no_stack_protector)) RESULT
 korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc,
                    uint32_t line, uint32_t mid, korb_value self, korb_value def_class,
@@ -3482,7 +3497,7 @@ korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
     /* unpark before any exit, so a raising default cannot leave an outer
      * invocation's parked Hash overwritten */
     if (UNLIKELY(kw_parked)) { kwhash = c->kwargs_park; korb_cref_pop(c); }
-    if (UNLIKELY(opt_err.state != KORB_NORMAL)) return opt_err;
+    if (UNLIKELY(opt_err.state != KORB_NORMAL)) return korb_param_default_exit(c, base, locals_cnt, opt_err, line, mid, m);
     if (kw) {
         if (kw->kwrest_slot >= 0) kwhash = base[kw->kwrest_slot];   /* re-read (GC during opt-fill) */
         if (kwhash != KORB_NIL) korb_kwargs_unmark(kwhash);         /* consumed: the call-scoped mark ends here */
@@ -3505,7 +3520,7 @@ korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
         for (uint32_t j = 0; j < kw->count; j++) {                  /* pass 2: defaults (kwhash is done with) */
             if (j < 64 && (present & (1ull << j))) continue;
             RESULT dr = korb_eval_param_default(c, kw->entries[j].deflt, base + locals_cnt);
-            if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
+            if (UNLIKELY(dr.state != KORB_NORMAL)) return korb_param_default_exit(c, base, locals_cnt, dr, line, mid, m);
             base[kw->entries[j].slot] = dr.value;
         }
         if (kw->kwrest_slot >= 0) {                                 /* collect undeclared keys into **rest */
@@ -3655,7 +3670,7 @@ korb_invoke_opt_blk(CTX *c, korb_value *slots, struct korb_method *m, uint32_t a
     const uint32_t req = m->req_cnt, np = (uint32_t)m->params_cnt;
     for (uint32_t pi = argc; pi < np; pi++) {      /* defaults may read earlier params and self */
         const RESULT dr = korb_eval_param_default(c, dflts[pi - req], base + locals_cnt);
-        if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
+        if (UNLIKELY(dr.state != KORB_NORMAL)) return korb_param_default_exit(c, base, locals_cnt, dr, line, mid, m);
         base[pi] = dr.value;
     }
     RESULT r = (*body->head.dispatcher)(c, body, base + locals_cnt);
@@ -3738,7 +3753,7 @@ korb_invoke_kw_simple_body(CTX *c, korb_value *slots, struct korb_method *m, uin
             for (uint32_t pi = pos_argc; pi < (uint32_t)m->params_cnt; pi++) {   /* optional positional defaults */
                 NODE *const dflt = m->opt_defaults[pi - m->req_cnt];
                 RESULT dr = korb_eval_param_default(c, dflt, base + locals_cnt);
-                if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
+                if (UNLIKELY(dr.state != KORB_NORMAL)) return korb_param_default_exit(c, base, locals_cnt, dr, line, mid, m);
                 base[pi] = dr.value;
             }
             goto run_body;
@@ -3757,14 +3772,14 @@ korb_invoke_kw_simple_body(CTX *c, korb_value *slots, struct korb_method *m, uin
             if (pos_argc < (uint32_t)m->params_cnt) korb_kw_static_fill(kw, base, ~gaps);
             for (uint32_t pi = pos_argc; pi < (uint32_t)m->params_cnt; pi++) {   /* optional positional defaults */
                 const RESULT dr = korb_eval_param_default(c, m->opt_defaults[pi - m->req_cnt], base + locals_cnt);
-                if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
+                if (UNLIKELY(dr.state != KORB_NORMAL)) return korb_param_default_exit(c, base, locals_cnt, dr, line, mid, m);
                 base[pi] = dr.value;
             }
             korb_kw_static_fill(kw, base, ~gaps);
             for (uint32_t j = 0; j < kw->count; j++) {
                 if (!(gaps & (1ull << j))) continue;
                 const RESULT dr = korb_eval_param_default(c, kw->entries[j].deflt, base + locals_cnt);
-                if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
+                if (UNLIKELY(dr.state != KORB_NORMAL)) return korb_param_default_exit(c, base, locals_cnt, dr, line, mid, m);
                 base[kw->entries[j].slot] = dr.value;
             }
             goto run_body;
@@ -3792,14 +3807,14 @@ korb_invoke_kw_simple_body(CTX *c, korb_value *slots, struct korb_method *m, uin
     for (uint32_t pi = pos_argc; pi < (uint32_t)m->params_cnt; pi++) {
         NODE *const dflt = m->opt_defaults[pi - m->req_cnt];
         RESULT dr = korb_eval_param_default(c, dflt, base + locals_cnt);
-        if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
+        if (UNLIKELY(dr.state != KORB_NORMAL)) return korb_param_default_exit(c, base, locals_cnt, dr, line, mid, m);
         base[pi] = dr.value;
     }
     korb_kw_static_fill(kw, base, present);
     for (uint32_t j = 0; j < kw->count; j++) {               /* keyword defaults */
         if (j < 64 && (present & (1ull << j))) continue;
         RESULT dr = korb_eval_param_default(c, kw->entries[j].deflt, base + locals_cnt);
-        if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
+        if (UNLIKELY(dr.state != KORB_NORMAL)) return korb_param_default_exit(c, base, locals_cnt, dr, line, mid, m);
         base[kw->entries[j].slot] = dr.value;
     }
   run_body:;

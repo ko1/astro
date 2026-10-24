@@ -11,6 +11,12 @@
   `<[:tp2, :tp1]> expected but was <[]>`）が run_test の外に抜けて止まる。N=3 は最後まで走る（39 failures）。整理前の 3f1da1d1 でも同じ。
   test/ruby の一括では、通るシードに当たったときだけ数が出る（38 / 39 の差もシード次第）。
 
+## 未: 小さい Hash の探索で、入っているオブジェクトのキーの #hash を呼ぶ (2026-10-24)
+
+- CRuby は挿入時の hash を保存していて、探索で入っているキーの #hash は呼ばない。koruby は 16 件未満の Hash（khints が無い）では、
+  ユーザ定義の #hash のキーを探すときに、入っている各オブジェクトのキーの #hash を呼んで比べる（副作用の回数だけが違う）。
+  入っている組み込みのキー（String など）は 10/24 から C で hash を求めて比べ、hash が違えば #eql? を呼ばない（countries）。
+
 ## 未: for のループに割り込み点が無い (2026-10-24)
 
 - node_while は `korb_loop_yield` で green thread に譲るが、node_for（Range / Array の両方のループ）には無い。for の中で回り続けると

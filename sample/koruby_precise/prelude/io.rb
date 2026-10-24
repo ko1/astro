@@ -499,7 +499,15 @@ module Kernel
         io.close if io.respond_to?(:close) && !io.closed?
       end
     end
-    File.open(File.path(name), *rest, **opts, &blk)   # Ruby 4: a leading '|' is a file name, not a command
+    # Ruby 4: a leading '|' is a file name, not a command.  File.new, not File.open: CRuby opens it in C
+    # (rb_io_s_open), so a stubbed File.open is not reached.
+    io = File.new(File.path(name), *rest, **opts)
+    return io unless blk
+    begin
+      blk.call(io)
+    ensure
+      io.close unless io.closed?
+    end
   end
   module_function :open
 end

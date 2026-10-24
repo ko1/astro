@@ -2527,6 +2527,12 @@ korb_hash_find_ctx_h(CTX *c, korb_value *slots, korb_ref href, korb_value key, R
             if (UNLIKELY(hr.state != KORB_NORMAL)) { *out_err = hr; return -1; }
             if (!korb_value_eq(hr.value, slots[1])) continue;
             slots[3] = slots[0]; slots[4] = korb_hash_pairs(VAL2HASH(KORB_REF_GET(href)))[2 * i];
+        } else if (!same_hash) {                          /* a builtin key: its #hash in C (CRuby's any_hash), no dispatch */
+            slots[3] = existing;
+            const RESULT hr = korb_m_obj_hash(c, slots + 4, KORB_REF_AT(&slots[3]), KORB_SLICE_MAKE(NULL, 0));
+            if (UNLIKELY(hr.state != KORB_NORMAL)) { *out_err = hr; return -1; }
+            if (!korb_value_eq(hr.value, slots[1])) continue;
+            slots[3] = slots[0]; slots[4] = korb_hash_pairs(VAL2HASH(KORB_REF_GET(href)))[2 * i];
         } else {
             slots[3] = slots[0]; slots[4] = existing;
         }
@@ -4537,6 +4543,7 @@ static RESULT korb_m_struct_initialize(CTX *c, korb_value *slots, korb_ref self,
  * on the base Struct class, once, so `Struct.new(:a) { include M }` lets M
  * override them (CRuby defines them on Struct too).  `pk` is a rooted slot:
  * korb_class_def_cfn interns the name → may GC → re-read the class each call. */
+static struct korb_method *korb_class_find_method(korb_value klass, uint32_t mid, korb_value *out_def);   /* fwd */
 static void korb_def_struct_common(CTX *c, const korb_value *pk) {
     korb_class_def_cfn(c, *pk, "to_a", korb_m_struct_to_a, 0);
     /* no #to_ary: a Struct is not implicitly an Array in CRuby (it must not
@@ -4555,6 +4562,7 @@ static void korb_def_struct_common(CTX *c, const korb_value *pk) {
     korb_class_def_cfn(c, *pk, "==", korb_m_struct_eq, 1);
     korb_class_def_cfn(c, *pk, "inspect", korb_m_struct_inspect, 0);
     korb_class_def_cfn(c, *pk, "instance_variables", korb_m_struct_ivars, 0);
+    korb_class_find_method(*pk, korb_intern_lit(c->vm, "instance_variables", 18), NULL)->hidden = 1;   /* the member ivars' plumbing, not a method CRuby lists */
     korb_class_def_cfn(c, *pk, "to_s", korb_m_struct_inspect, 0);
     korb_class_def_cfn(c, *pk, "eql?", korb_m_struct_eql, 1);
     korb_class_def_cfn(c, *pk, "hash", korb_m_struct_hash, 0);
@@ -4903,7 +4911,6 @@ static void korb_def_data_common(CTX *c, const korb_value *pk) {
     korb_class_def_cfn_blk(c, *pk, "to_h", korb_m_struct_to_h_blk, 0);
     korb_class_def_cfn(c, *pk, "deconstruct_keys", korb_m_struct_deconstruct_keys, 1);   /* requires exactly one arg (keys Array | nil) */
     korb_class_def_cfn(c, *pk, "members", korb_m_struct_members, 0);
-    korb_class_def_cfn(c, *pk, "to_a", korb_m_struct_to_a, 0);
     korb_class_def_cfn(c, *pk, "deconstruct", korb_m_struct_to_a, 0);
     korb_class_def_cfn(c, *pk, "==", korb_m_struct_eq, 1);
     korb_class_def_cfn(c, *pk, "eql?", korb_m_struct_eql, 1);
@@ -4911,6 +4918,7 @@ static void korb_def_data_common(CTX *c, const korb_value *pk) {
     korb_class_def_cfn(c, *pk, "with", korb_m_data_with, -1);
     korb_class_def_cfn(c, *pk, "inspect", korb_m_data_inspect, 0);
     korb_class_def_cfn(c, *pk, "instance_variables", korb_m_struct_ivars, 0);
+    korb_class_find_method(*pk, korb_intern_lit(c->vm, "instance_variables", 18), NULL)->hidden = 1;   /* the member ivars' plumbing, not a method CRuby lists */
     korb_class_def_cfn(c, *pk, "to_s", korb_m_data_inspect, 0);
     korb_class_def_cfn(c, *pk, "initialize", korb_m_data_initialize, -1);
 }
@@ -14613,7 +14621,13 @@ korb_block_home_refinements(CTX *c, const korb_value *def_env, korb_value *captu
             id = VAL2ENV(h)->id;
         } else break;
         const uintptr_t ptr = (uintptr_t)(id & ~(korb_value)7u);
-        if ((id & 7u) == KORB_FID_MAIN || !korb_bt_known_ptr(c->vm, ptr)) break;
+        if ((id & 7u) == KORB_FID_MAIN) {   /* a file's top level: the set its own `using` made, if any */
+            const korb_value tr = c->vm->top_refinements;
+            if (tr == KORB_NIL) break;
+            const int32_t hi = korb_hash_find(VAL2HASH(tr), LONG2FIX((korb_sword_t)(id >> 32)));
+            return hi >= 0 ? korb_hash_pairs(VAL2HASH(tr))[2 * hi + 1] : KORB_UNDEF;
+        }
+        if (!korb_bt_known_ptr(c->vm, ptr)) break;
         if ((id & 7u) == KORB_FID_METHOD) return korb_bt_known_method(c->vm, ptr) ? ((const struct korb_method *)ptr)->refine_set : KORB_UNDEF;
         if ((id & 7u) != KORB_FID_BLOCK) break;
         const struct Node *const e = (const struct Node *)ptr;

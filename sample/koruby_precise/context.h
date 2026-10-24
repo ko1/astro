@@ -1510,6 +1510,7 @@ struct korb_vm {
      * the enum init runs.  A GC root (forwarded in AROH_VISIT_ROOTS). */
     korb_value     yielder_class;
     korb_value     vis_clone_holders;    /* Array of the classes / refinements holding a korb_method.vis_clone (or nil) */
+    korb_value     top_refinements;      /* Hash: file symbol (Integer) => the set its top-level `using` made (or nil) */
     korb_value     sym_proc_cache[64];   /* Symbol#to_proc's Procs by id (CRuby's sym_proc_cache: the same Proc back) */
     uint32_t       sym_proc_mid[64];
     /* Active streaming-each sink for a (possibly infinite) generator enumerator.
@@ -2247,6 +2248,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
     /* Enumerator::Yielder class object (KORB_NIL before enum init). */        \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->yielder_class);            \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->vis_clone_holders);        \
+    ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->top_refinements);          \
     for (uint32_t _pi = 0; _pi < 64; _pi++)                                  \
         if ((c)->vm->sym_proc_mid[_pi] != 0)                                 \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->sym_proc_cache[_pi]); \
