@@ -533,7 +533,7 @@ node_massign(CTX *c, NODE *n, korb_value *slots, void *offsets, uint32_t ntarget
     const int32_t *const offs = (const int32_t *)offsets;
     slots[0] = rval;                                       /* keep the original RHS at slots[0] (rooted, below the cursor) */
     slots[1] = rval;
-    if (UNLIKELY(KORB_OBJECT_P(slots[1]) && !KORB_ARRAY_P(slots[1])))   /* #to_ary: its frame links to this one */
+    if (UNLIKELY(!KORB_ARRAY_P(slots[1]) && KORB_CONV_CANDIDATE(slots[1])))   /* #to_ary: its frame links to this one */
         CHECK(KP_DEOPT(c, flink, slots, korb_massign_coerce(c, slots + 1, korb_flink_line(flink))));              /* non-Array rhs → #to_ary (into slots[1]); its send uses slots[2]+ */
     if (KORB_ARRAY_P(slots[1])) {
         const KorbArray *const a = VAL2ARY(slots[1]);      /* no alloc below → pointer stays valid */
@@ -557,7 +557,7 @@ node_massign_het(CTX *c, NODE *n, korb_value *slots, void *descs, uint32_t nt, i
     const struct { int32_t kind; int32_t data; } *const d = descs;
     slots[0] = rval;                                       /* keep the original RHS at slots[0] (rooted) to return */
     slots[1] = rval;
-    if (UNLIKELY(KORB_OBJECT_P(slots[1]) && !KORB_ARRAY_P(slots[1])))   /* #to_ary: its frame links to this one */
+    if (UNLIKELY(!KORB_ARRAY_P(slots[1]) && KORB_CONV_CANDIDATE(slots[1])))   /* #to_ary: its frame links to this one */
         CHECK(KP_DEOPT(c, flink, slots, korb_massign_coerce(c, slots + 1, korb_flink_line(flink))));              /* non-Array rhs → #to_ary (into slots[1]); its send uses slots[2]+ */
     const bool is_ary = KORB_ARRAY_P(slots[1]);
     for (uint32_t i = 0; i < nt; i++) {
@@ -587,7 +587,7 @@ node_massign_splat(CTX *c, NODE *n, korb_value *slots, void *offsets, uint32_t n
     const int32_t *const offs = (const int32_t *)offsets;
     slots[0] = rval;                                       /* keep the original RHS at slots[0] (rooted) to return */
     slots[1] = rval;
-    if (UNLIKELY(KORB_OBJECT_P(slots[1]) && !KORB_ARRAY_P(slots[1])))   /* #to_ary: its frame links to this one */
+    if (UNLIKELY(!KORB_ARRAY_P(slots[1]) && KORB_CONV_CANDIDATE(slots[1])))   /* #to_ary: its frame links to this one */
         CHECK(KP_DEOPT(c, flink, slots, korb_massign_coerce(c, slots + 1, korb_flink_line(flink))));              /* non-Array rhs → #to_ary (into slots[1]); its send uses slots[2]+ */
     const bool is_ary = KORB_ARRAY_P(slots[1]);
     const uint32_t len = is_ary ? VAL2ARY(slots[1])->len : 1u;

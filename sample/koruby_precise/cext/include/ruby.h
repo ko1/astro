@@ -321,6 +321,11 @@ void  ruby_xfree(void *p);
 #define ZALLOC_N(type, n)  ((type *)ruby_xcalloc((n), sizeof(type)))
 #define REALLOC_N(var, type, n) ((var) = (type *)ruby_xrealloc2((void *)(var), (n), sizeof(type)))
 #define ALLOCA_N(type, n)  ((type *)__builtin_alloca(sizeof(type) * (n)))
+#define RB_ALLOC(type)          ALLOC(type)      /* the RB_-prefixed spellings (oj's mem.h) */
+#define RB_ALLOC_N(type, n)     ALLOC_N(type, n)
+#define RB_ZALLOC(type)         ZALLOC(type)
+#define RB_ZALLOC_N(type, n)    ZALLOC_N(type, n)
+#define RB_REALLOC_N(var, type, n) REALLOC_N(var, type, n)
 /* ALLOCV: CRuby hands back GC-managed scratch; here plain malloc freed by ALLOCV_END */
 void *rb_alloc_tmp_buffer(volatile VALUE *store, long len);
 void  rb_free_tmp_buffer(volatile VALUE *store);
@@ -346,6 +351,8 @@ void rb_gc_mark_movable(VALUE obj);
 void rb_gc_mark_maybe(VALUE obj);
 VALUE rb_gc_location(VALUE obj);
 void rb_gc(void);
+VALUE rb_gc_disable(void);
+VALUE rb_gc_enable(void);
 VALUE rb_gc_start(void);
 #define RB_OBJ_WRITE(old, slot, young) (*(slot) = (young))
 #define RB_OBJ_WRITTEN(old, oldv, young) ((void)0)
@@ -407,6 +414,7 @@ VALUE  rb_Float(VALUE v);
 #define LONG2NUM(n)  rb_int2inum((intptr_t)(n))
 #define ULONG2NUM(n) rb_uint2inum((uintptr_t)(n))
 #define INT2NUM(n)   rb_int2inum((intptr_t)(n))
+#define RB_INT2NUM(n) INT2NUM(n)
 #define UINT2NUM(n)  rb_uint2inum((uintptr_t)(n))
 #define LL2NUM(n)    rb_ll2inum(n)
 #define ULL2NUM(n)   rb_ull2inum(n)
@@ -537,6 +545,7 @@ int   rb_enc_mbminlen(rb_encoding *enc);
 int   rb_enc_mbmaxlen(rb_encoding *enc);
 int   rb_enc_asciicompat(rb_encoding *enc);
 int   rb_enc_mbclen(const char *p, const char *e, rb_encoding *enc);
+long  rb_enc_strlen(const char *p, const char *e, rb_encoding *enc);
 int   rb_enc_precise_mbclen(const char *p, const char *e, rb_encoding *enc);
 int   rb_enc_fast_mbclen(const char *p, const char *e, rb_encoding *enc);
 #define MBCLEN_CHARFOUND_P(ret)   (0 < (ret))
@@ -666,6 +675,7 @@ VALUE rb_hash_new(void);
 VALUE rb_hash_new_capa(long capa);
 VALUE rb_hash_aref(VALUE hash, VALUE key);
 VALUE rb_hash_aset(VALUE hash, VALUE key, VALUE val);
+void  rb_hash_bulk_insert(long argc, const VALUE *argv, VALUE hash);
 VALUE rb_hash_lookup(VALUE hash, VALUE key);
 VALUE rb_hash_lookup2(VALUE hash, VALUE key, VALUE def);
 VALUE rb_hash_fetch(VALUE hash, VALUE key);
@@ -772,7 +782,7 @@ RUBY_EXTERN VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eArgErr
                   rb_eZeroDivError, rb_eFloatDomainError, rb_eStopIteration, rb_eSecurityError,
                   rb_eSystemCallError, rb_eNoMemError, rb_eScriptError, rb_eSyntaxError,
                   rb_eEncodingError, rb_eEncCompatError, rb_eInterrupt, rb_eSignal, rb_eFatal,
-                  rb_eSystemExit, rb_eLocalJumpError, rb_eMathDomainError, rb_eThreadError;
+                  rb_eSystemExit, rb_eLocalJumpError, rb_eMathDomainError, rb_eThreadError, rb_eSysStackError;
 
 VALUE rb_define_class(const char *name, VALUE super);
 VALUE rb_define_module(const char *name);
@@ -943,6 +953,10 @@ VALUE rb_ruby_debug_get(void);
 #define ruby_debug rb_ruby_debug_get()
 VALUE rb_obj_method(VALUE obj, VALUE name);
 VALUE rb_ivar_get(VALUE obj, ID name);
+st_index_t rb_ivar_count(VALUE obj);
+void  rb_ivar_foreach(VALUE obj, int (*func)(ID key, VALUE val, st_data_t arg), st_data_t arg);
+int   rb_obj_method_arity(VALUE obj, ID mid);
+int   rb_method_boundp(VALUE klass, ID mid, int ex);
 VALUE rb_ivar_set(VALUE obj, ID name, VALUE val);
 VALUE rb_ivar_defined(VALUE obj, ID name);
 VALUE rb_iv_get(VALUE obj, const char *name);
@@ -1126,6 +1140,7 @@ VALUE rb_rational_new(VALUE num, VALUE den);
 VALUE rb_rational_num(VALUE rat);
 VALUE rb_rational_den(VALUE rat);
 VALUE rb_Complex(VALUE real, VALUE imag);
+VALUE rb_complex_new(VALUE real, VALUE imag);
 VALUE rb_complex_real(VALUE z);
 VALUE rb_complex_imag(VALUE z);
 int   rb_big_sign(VALUE b);                  /* 1: >= 0, 0: negative (CRuby's BIGNUM_SIGN) */

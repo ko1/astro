@@ -678,6 +678,7 @@ static RESULT korb_m_hash_each_key(CTX *c, korb_value *slots, korb_ref self, kor
 
 /* Hash#merge(*others) [{ |key, old, new| }] — non-mutating; 0+ hash args merged
  * left-to-right into a copy of self; a block resolves key conflicts. */
+static RESULT korb_copy_gen_ivars(CTX *c, korb_value *slots, korb_ref self, korb_value *pdst);   /* fwd (int_float_ext.c) */
 static RESULT korb_m_hash_merge(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     slots[0] = UNWRAP(korb_hash_new(c, slots, SELF_HASH->len));   /* dst = copy of self */
     korb_ref dst = KORB_REF_AT(&slots[0]);
@@ -687,6 +688,7 @@ static RESULT korb_m_hash_merge(CTX *c, korb_value *slots, korb_ref self, korb_s
         const korb_value ov = korb_copy_klass(c, korb_klass_override_get(c->vm, KORB_REF_GET(self)),   /* merge returns a receiver-subclass instance (CRuby) */
                                          KORB_REF_GET(self));
         if (ov != KORB_NIL) korb_klass_override_set(c, KORB_REF_GET(dst), ov);
+        CHECK(korb_copy_gen_ivars(c, slots + 1, self, &slots[0]));   /* rb_hash_dup's rb_copy_generic_ivar (shrine's hash-like param) */
     }
     for (uint32_t i = 0; ; i++) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));

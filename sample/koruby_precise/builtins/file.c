@@ -955,8 +955,8 @@ static RESULT korb_file_chown_impl(CTX *c, korb_value *slots, korb_slice a, cons
 static RESULT korb_m_file_chown(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { (void)self; return korb_file_chown_impl(c, slots, a, true); }
 static RESULT korb_m_file_lchown(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)self; return korb_file_chown_impl(c, slots, a, false); }
 
-/* __file_utime(atime_f, mtime_f, follow, *paths) — File.utime / File.lutime.
- * Times arrive as epoch Floats (nil → now). */
+/* __file_utime(atime, mtime, follow, *paths) — File.utime / File.lutime.
+ * Times arrive as [sec, nsec] (a Time) or epoch Floats (nil → now). */
 static RESULT korb_m_file_utime(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
     struct timespec ts[2];
@@ -964,6 +964,10 @@ static RESULT korb_m_file_utime(CTX *c, korb_value *slots, korb_ref self, korb_s
         const korb_value tv = KORB_SLICE_GET(a, i);
         double d;
         if (tv == KORB_NIL) { ts[i].tv_nsec = UTIME_NOW; ts[i].tv_sec = 0; }
+        else if (KORB_ARRAY_P(tv) && VAL2ARY(tv)->len == 2 && FIXNUM_P(korb_ary_ptr(VAL2ARY(tv))[0]) && FIXNUM_P(korb_ary_ptr(VAL2ARY(tv))[1])) {
+            ts[i].tv_sec = (time_t)FIX2LONG(korb_ary_ptr(VAL2ARY(tv))[0]);   /* a Time's exact [sec, nsec] (prelude __utime_t) */
+            ts[i].tv_nsec = (long)FIX2LONG(korb_ary_ptr(VAL2ARY(tv))[1]);
+        }
         else if (korb_num_to_d(tv, &d)) { ts[i].tv_sec = (time_t)d; ts[i].tv_nsec = (long)((d - (double)(time_t)d) * 1e9); }
         else return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into time");
     }

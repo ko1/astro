@@ -190,6 +190,11 @@ module Zlib
 
     def initialize(level = DEFAULT_COMPRESSION, window_bits = MAX_WBITS,
                    mem_level = DEF_MEM_LEVEL, strategy = DEFAULT_STRATEGY)
+      # nil is the default (CRuby's ARG_LEVEL / ARG_WBITS / ARG_MEMLEVEL / ARG_STRATEGY; hexapdf passes its nil config)
+      level = DEFAULT_COMPRESSION if level.nil?
+      window_bits = MAX_WBITS if window_bits.nil?
+      mem_level = DEF_MEM_LEVEL if mem_level.nil?
+      strategy = DEFAULT_STRATEGY if strategy.nil?
       @deflating = true
       @level = level == DEFAULT_COMPRESSION ? 6 : level
       @window_bits = window_bits
@@ -257,6 +262,7 @@ module Zlib
     end
 
     def initialize(window_bits = MAX_WBITS)
+      window_bits = MAX_WBITS if window_bits.nil?
       @deflating = false
       @window_bits = window_bits
       @passthrough = +"".b

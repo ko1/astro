@@ -70,8 +70,10 @@ class IO
   end
 
   # The encoding a read result carries (the C read paths ask once and memoize).
+  # a writable stream with no encoding of its own reads in the default external as it is now (CRuby's
+  # io_read_encoding; msgpack's spec sets it to BINARY and reads back a Tempfile)
   def __io_read_enc_name
-    (internal_encoding || external_encoding || Encoding::UTF_8).name
+    (internal_encoding || external_encoding || Encoding.default_external).name
   end
   private :__io_read_enc_name
   # The encoding the raw bytes on the stream are in (#getc sizes a character by

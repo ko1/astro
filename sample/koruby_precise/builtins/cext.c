@@ -580,7 +580,7 @@ KCX_API KVALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eArgError,
                rb_eZeroDivError, rb_eFloatDomainError, rb_eStopIteration, rb_eSecurityError,
                rb_eSystemCallError, rb_eNoMemError, rb_eScriptError, rb_eSyntaxError,
                rb_eEncodingError, rb_eEncCompatError, rb_eInterrupt, rb_eSignal, rb_eFatal,
-               rb_eSystemExit, rb_eLocalJumpError, rb_eMathDomainError, rb_eThreadError;
+               rb_eSystemExit, rb_eLocalJumpError, rb_eMathDomainError, rb_eThreadError, rb_eSysStackError;
 KCX_API KVALUE rb_eIOTimeoutError, rb_mWaitReadable, rb_mWaitWritable;
 
 static korb_value
@@ -616,7 +616,7 @@ kcx_init_globals(CTX *c)
         { &rb_eEncCompatError, "Encoding::CompatibilityError" }, { &rb_eInterrupt, "Interrupt" },
         { &rb_eSignal, "SignalException" }, { &rb_eFatal, "Exception" }, { &rb_eSystemExit, "SystemExit" },
         { &rb_eLocalJumpError, "LocalJumpError" }, { &rb_eMathDomainError, "Math::DomainError" },
-        { &rb_eThreadError, "ThreadError" }, { &rb_eIOTimeoutError, "IO::TimeoutError" },
+        { &rb_eThreadError, "ThreadError" }, { &rb_eSysStackError, "SystemStackError" }, { &rb_eIOTimeoutError, "IO::TimeoutError" },
         { &rb_mWaitReadable, "IO::WaitReadable" }, { &rb_mWaitWritable, "IO::WaitWritable" },
     };
     for (size_t i = 0; i < sizeof g / sizeof g[0]; i++) {
@@ -740,6 +740,8 @@ KCX_API void rb_gc_mark_locations(const KVALUE *start, const KVALUE *end) { for 
 KCX_API void rb_gc_mark_maybe(KVALUE h) { rb_gc_mark(h); }
 KCX_API KVALUE rb_gc_location(KVALUE h) { return h; }
 KCX_API void rb_gc(void) { CTX *const c = kcx_c(); (void)kcx_send_name(c, kcx_const_path(c, "GC"), "start", 0, NULL); }
+KCX_API KVALUE rb_gc_disable(void) { CTX *const c = kcx_c(); return W(kcx_send_name(c, kcx_const_path(c, "GC"), "disable", 0, NULL)); }
+KCX_API KVALUE rb_gc_enable(void) { CTX *const c = kcx_c(); return W(kcx_send_name(c, kcx_const_path(c, "GC"), "enable", 0, NULL)); }
 KCX_API KVALUE rb_gc_start(void) { rb_gc(); return KQnil; }
 
 /* ---- symbols ---- */
@@ -779,9 +781,8 @@ rb_sym2id(KVALUE h)
 KCX_API KVALUE
 rb_id2str(KVALUE id)
 {
-    CTX *const c = kcx_c();
-    const char *const n = korb_sym_name(c->vm, kcx_id_in(id));
-    return W(kcx_check(c, korb_str_new(c, kcx_slots(c), n, (uint32_t)strlen(n))));
+    CTX *const c = kcx_c();   /* Symbol#name: the symbol's own encoding (msgpack packs a Shift_JIS one as UTF-8), frozen */
+    return W(kcx_send_name(c, ID2SYM(kcx_id_in(id)), "name", 0, NULL));
 }
 KCX_API KVALUE rb_sym2str(KVALUE h) { return rb_id2str(rb_sym2id(h)); }
 KCX_API KVALUE
@@ -964,6 +965,7 @@ KCX_API KVALUE rb_rational_new(KVALUE n, KVALUE d) { return rb_Rational(n, d); }
 KCX_API KVALUE rb_rational_num(KVALUE r) { CTX *const c = kcx_c(); return W(kcx_send_name(c, K(r), "numerator", 0, NULL)); }
 KCX_API KVALUE rb_rational_den(KVALUE r) { CTX *const c = kcx_c(); return W(kcx_send_name(c, K(r), "denominator", 0, NULL)); }
 KCX_API KVALUE rb_Complex(KVALUE re, KVALUE im) { CTX *const c = kcx_c(); const KVALUE a[2] = { re, im }; return W(kcx_send_name(c, korb_builtin_class_obj(c->vm, KORB_C_OBJECT), "Complex", 2, a)); }
+KCX_API KVALUE rb_complex_new(KVALUE re, KVALUE im) { return rb_Complex(re, im); }
 KCX_API KVALUE rb_complex_real(KVALUE z) { CTX *const c = kcx_c(); return W(kcx_send_name(c, K(z), "real", 0, NULL)); }
 KCX_API KVALUE rb_complex_imag(KVALUE z) { CTX *const c = kcx_c(); return W(kcx_send_name(c, K(z), "imaginary", 0, NULL)); }
 KCX_API int rb_big_sign(KVALUE b) { double d; (void)korb_num_to_d(K(b), &d); return d >= 0; }
@@ -1592,9 +1594,21 @@ kcx_rescue(KVALUE (*b_proc)(KVALUE), KVALUE data1, KVALUE (*r_proc)(KVALUE, KVAL
     struct korb_cext_vm *const x = kcx_vm(c->vm);
     const KVALUE saved = W(x->errinfo);                 /* a handle: r_proc runs Ruby */
     x->errinfo = K(exc);
-    const KVALUE r = r_proc ? r_proc(data2, exc) : KQnil;
+    korb_errinfo_push(c, K(exc));                       /* $! too: a raise in the handler takes exc as its cause (json) */
+    struct korb_cext_jmp j2;
+    KCX_TRY(c, j2);
+    if (setjmp(j2.jb) == 0) {
+        const KVALUE r = r_proc ? r_proc(data2, exc) : KQnil;
+        KCX_END(c, j2);
+        korb_errinfo_pop(c);
+        x->errinfo = K(saved);
+        return r;
+    }
+    KCX_END(c, j2);
+    c->cext_top = f; korb_cext_ctx = c;
+    korb_errinfo_pop(c);
     x->errinfo = K(saved);
-    return r;
+    kcx_throw(c, j2.r);
 }
 KCX_API KVALUE
 rb_rescue2(KVALUE (*b_proc)(KVALUE), KVALUE data1, KVALUE (*r_proc)(KVALUE, KVALUE), KVALUE data2, ...)
@@ -1731,8 +1745,19 @@ KCX_SEND0(rb_hash_freeze, "freeze")
 KCX_SEND0(rb_ary_freeze, "freeze")
 KCX_SEND1(rb_str_replace, "replace")
 KCX_SEND0(rb_str_new_shared, "dup")
-KCX_SEND1(rb_struct_aref, "[]")
-KCX_SEND0(rb_struct_size, "size")
+/* a Range is a 2-member struct to CRuby 4.1 (begin, end): oj dumps it through RSTRUCT_LEN / RSTRUCT_GET */
+KCX_API KVALUE
+rb_struct_aref(KVALUE st, KVALUE idx)
+{
+    CTX *const c = kcx_c();
+    if (KORB_RANGE_P(K(st)) && FIXNUM_P(K(idx))) {
+        const korb_sword_t i = FIX2LONG(K(idx));
+        const KorbRange *const r = VAL2RANGE(K(st));
+        return W(i == 0 ? r->rbegin : i == 1 ? r->rend : KORB_NIL);
+    }
+    return W(kcx_send_name(c, K(st), "[]", 1, &idx));
+}
+KCX_API KVALUE rb_struct_size(KVALUE st) { CTX *const c = kcx_c(); return KORB_RANGE_P(K(st)) ? W(LONG2FIX(2)) : W(kcx_send_name(c, K(st), "size", 0, NULL)); }
 KCX_SEND0(rb_struct_members, "members")
 KCX_SEND0(rb_struct_s_members, "members")
 KCX_SEND1(rb_io_write, "write")
@@ -1928,6 +1953,7 @@ rb_struct_new(KVALUE klass, ...)
 KCX_API KVALUE rb_hash_new_capa(long capa) { CTX *const c = kcx_c(); return W(kcx_check(c, korb_hash_new(c, kcx_slots(c), (uint32_t)(capa < 0 ? 0 : capa)))); }
 KCX_API KVALUE rb_hash_new(void) { return rb_hash_new_capa(0); }
 KCX_API KVALUE rb_hash_aset(KVALUE h, KVALUE k, KVALUE v) { CTX *const c = kcx_c(); const KVALUE a[2] = { k, v }; (void)kcx_send_name(c, K(h), "[]=", 2, a); return v; }
+KCX_API void rb_hash_bulk_insert(long argc, const KVALUE *argv, KVALUE h) { for (long i = 0; i + 1 < argc; i += 2) (void)rb_hash_aset(h, argv[i], argv[i + 1]); }
 KCX_API KVALUE rb_hash_lookup2(KVALUE h, KVALUE k, KVALUE def) { CTX *const c = kcx_c(); const KVALUE a[2] = { k, def }; return W(kcx_send_name(c, K(h), "fetch", 2, a)); }
 KCX_API KVALUE rb_hash_lookup(KVALUE h, KVALUE k) { return rb_hash_lookup2(h, k, KQnil); }
 KCX_API size_t rb_hash_size_num(KVALUE h) { return (size_t)VAL2HASH(K(h))->len; }
@@ -2204,10 +2230,44 @@ rb_any_to_s(KVALUE o)
     const KVALUE um = W(kcx_send_name(c, K(rb_mKernel), "instance_method", 1, &s));
     return W(kcx_send_name(c, K(um), "bind_call", 1, &o));
 }
-KCX_API int rb_respond_to(KVALUE o, KVALUE mid) { CTX *const c = kcx_c(); return korb_responds_to(c, K(o), kcx_id_in(mid)); }
+/* rb_obj_respond_to(obj, id, FALSE): public methods only, through a #respond_to? override (oj's Saj handler keeps its
+ * #error private, and a private one must not count) */
+KCX_API int rb_respond_to(KVALUE o, KVALUE mid) { CTX *const c = kcx_c(); const KVALUE sym = rb_id2sym(mid); return KORB_TRUTHY(kcx_send_name(c, K(o), "respond_to?", 1, &sym)); }
 
 /* ---- ivars / constants / globals ---- */
 KCX_API KVALUE rb_ivar_get(KVALUE o, KVALUE id) { CTX *const c = kcx_c(); return W(korb_ivar_get(c, K(o), ID2SYM(kcx_id_in(id)))); }
+/* the @ivars instance_variables lists (oj's object dump walks them) */
+KCX_API uintptr_t rb_ivar_count(KVALUE o) { CTX *const c = kcx_c(); const korb_value a = kcx_send_name(c, K(o), "instance_variables", 0, NULL); return KORB_ARRAY_P(a) ? VAL2ARY(a)->len : 0; }
+KCX_API void
+rb_ivar_foreach(KVALUE o, int (*func)(KVALUE key, KVALUE val, uintptr_t arg), uintptr_t arg)
+{
+    CTX *const c = kcx_c();
+    const KVALUE names = W(kcx_send_name(c, K(o), "instance_variables", 0, NULL));
+    for (uint32_t i = 0; KORB_ARRAY_P(K(names)) && i < VAL2ARY(K(names))->len; i++) {
+        const korb_value s = korb_ary_ptr(VAL2ARY(K(names)))[i];
+        if (!SYMBOL_P(s)) continue;
+        const KVALUE id = kcx_id_out(SYM2ID(s));
+        if (func(id, rb_ivar_get(o, id), arg) == 1) break;   /* ST_STOP */
+    }
+}
+/* klass has the instance method (ex != 0: public / protected only, as CRuby's BOUND_PRIVATE check) */
+KCX_API int
+rb_method_boundp(KVALUE klass, KVALUE mid, int ex)
+{
+    CTX *const c = kcx_c();
+    const KVALUE sym = rb_id2sym(mid);
+    if (KORB_TRUTHY(kcx_send_name(c, K(klass), "method_defined?", 1, &sym))) return 1;
+    return !ex && KORB_TRUTHY(kcx_send_name(c, K(klass), "private_method_defined?", 1, &sym));
+}
+KCX_API int
+rb_obj_method_arity(KVALUE o, KVALUE mid)
+{
+    CTX *const c = kcx_c();
+    const KVALUE sym = rb_id2sym(mid);
+    const KVALUE m = W(kcx_send_name(c, K(o), "method", 1, &sym));
+    const korb_value ar = kcx_send_name(c, K(m), "arity", 0, NULL);
+    return FIXNUM_P(ar) ? (int)FIX2LONG(ar) : 0;
+}
 KCX_API KVALUE
 rb_ivar_set(KVALUE o, KVALUE id, KVALUE v)
 {
@@ -3375,6 +3435,14 @@ rb_enc_mbclen(const char *p, const char *e, struct rb_encoding_kx *enc)
     return min <= e - p ? min : (int)(e - p ? e - p : 1);
 }
 KCX_API int rb_enc_fast_mbclen(const char *p, const char *e, struct rb_encoding_kx *enc) { return rb_enc_mbclen(p, e, enc); }
+/* characters in [p, e): a broken one counts as rb_enc_mbclen's step (json's parser) */
+KCX_API long
+rb_enc_strlen(const char *p, const char *e, struct rb_encoding_kx *enc)
+{
+    long n = 0;
+    while (p < e) { p += rb_enc_mbclen(p, e, enc); n++; }
+    return n;
+}
 KCX_API unsigned int
 rb_enc_codepoint_len(const char *p, const char *e, int *len, struct rb_encoding_kx *enc)
 {

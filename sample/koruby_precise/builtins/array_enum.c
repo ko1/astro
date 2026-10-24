@@ -268,7 +268,7 @@ static RESULT korb_m_ary_transpose(CTX *c, korb_value *slots, korb_ref self, kor
     for (uint32_t i = 0; i < rows; i++) {
         slots[0] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];
         if (!KORB_ARRAY_P(slots[0])) {
-            if (KORB_OBJECT_P(slots[0]) && korb_responds_to_coerce_p(c, slots + 1, &slots[0], to_ary)) {
+            if (KORB_CONV_CANDIDATE(slots[0]) && korb_responds_to_coerce_p(c, slots + 1, &slots[0], to_ary)) {
                 RESULT r = korb_send_impl(c, slots + 1, to_ary, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 slots[0] = r.value;
@@ -752,7 +752,7 @@ static RESULT korb_m_ary_flat_map(CTX *c, korb_value *slots, korb_ref self, korb
         RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         slots[0] = r.value;                              /* root result */
-        if (!KORB_ARRAY_P(slots[0]) && KORB_OBJECT_P(slots[0])) {   /* non-Array result → try #to_ary */
+        if (!KORB_ARRAY_P(slots[0]) && KORB_CONV_CANDIDATE(slots[0])) {   /* non-Array result → try #to_ary */
             const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
             if (korb_responds_to(c, slots[0], to_ary)) {
                 RESULT tr = korb_send_impl(c, slots + 1, to_ary, 0, 0, NULL, NULL, NULL);   /* recv at slots[0] */
@@ -1495,7 +1495,7 @@ static RESULT korb_ary_flatten_depth(CTX *c, korb_value *slots, korb_ref dst, ko
     uint32_t n = VAL2ARY(KORB_REF_GET(src))->len;
     for (uint32_t i = 0; i < n; i++) {
         korb_value e = korb_ary_ptr(VAL2ARY(KORB_REF_GET(src)))[i];
-        if (depth != 0 && !KORB_ARRAY_P(e) && KORB_OBJECT_P(e)) {        /* non-Array element with #to_ary → flatten its result */
+        if (depth != 0 && !KORB_ARRAY_P(e) && KORB_CONV_CANDIDATE(e)) {  /* non-Array element with #to_ary → flatten its result */
             slots[0] = e;                                    /* park: the probe below runs Ruby, so `e` cannot stay a C local */
             korb_value cv = e;                                    /* rb_check_array_type: respond_to?- and method_missing-aware */
             const RESULT cr = korb_check_funcall(c, slots + 1, &cv, korb_intern_lit(c->vm, "to_ary", 6));
@@ -1730,7 +1730,7 @@ static RESULT korb_m_ary_intersect_q(CTX *c, korb_value *slots, korb_ref self, k
     korb_value ov = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_ARRAY_P(ov))) {                /* coerce via #to_ary */
         const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
-        if (KORB_OBJECT_P(ov) && korb_responds_to_coerce_p(c, slots, &ov, to_ary)) {
+        if (KORB_CONV_CANDIDATE(ov) && korb_responds_to_coerce_p(c, slots, &ov, to_ary)) {
             slots[0] = ov;
             RESULT ar = korb_send_impl(c, slots + 1, to_ary, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;

@@ -1388,7 +1388,7 @@ korb_try_convert(CTX *c, korb_value *slots, korb_value arg, const enum korb_clas
     if (is_k) return RESULT_OK(arg);
     const uint32_t mid = korb_intern(c->vm, conv, strlen(conv));
     /* Array's probe skips immediates (CRuby: they have no #to_ary unless defined on the class) */
-    if ((k != KORB_C_ARRAY || KORB_OBJECT_P(arg)) && korb_responds_to_coerce_p(c, slots, &arg, mid)) {
+    if ((k != KORB_C_ARRAY || KORB_CONV_CANDIDATE(arg)) && korb_responds_to_coerce_p(c, slots, &arg, mid)) {
         slots[0] = arg;
         const RESULT r = korb_send_impl(c, slots + 1, mid, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
@@ -2133,7 +2133,7 @@ RESULT
 korb_massign_coerce(CTX *c, korb_value *slots, const uint32_t line)
 {
     const korb_value v = slots[0];
-    if (KORB_ARRAY_P(v) || !KORB_OBJECT_P(v)) return RESULT_OK(v);
+    if (KORB_ARRAY_P(v) || !KORB_CONV_CANDIDATE(v)) return RESULT_OK(v);
     const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
     if (!korb_check_funcall_respond_to(c, slots + 1, &slots[0], to_ary)) return RESULT_OK(slots[0]);   /* an overridden #respond_to? is asked first (CRuby) */
     RESULT r = korb_send_impl(c, slots + 1, to_ary, line, 0, NULL, NULL, NULL);
@@ -4115,7 +4115,7 @@ static RESULT korb_m_struct_to_h_blk(CTX *c, korb_value *slots, korb_ref self, k
         if (UNLIKELY(!KORB_ARRAY_P(yr.value))) {             /* coerce the yielded pair via #to_ary */
             const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
             slots[4] = yr.value;                             /* root before respond_to?/to_ary dispatch */
-            if (KORB_OBJECT_P(slots[4]) && korb_responds_to_coerce(c, slots + 5, slots[4], to_ary)) {
+            if (KORB_CONV_CANDIDATE(slots[4]) && korb_responds_to_coerce(c, slots + 5, slots[4], to_ary)) {
                 RESULT ar = korb_send_impl(c, slots + 5, to_ary, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
                 yr.value = ar.value;

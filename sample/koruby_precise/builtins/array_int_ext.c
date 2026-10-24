@@ -60,7 +60,7 @@ static RESULT korb_ary_assoc(CTX *c, korb_value *slots, korb_ref self, korb_valu
     for (uint32_t i = 0; i < n; i++) {
         slots[1] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];   /* element (rooted; returned on match) */
         if (!KORB_ARRAY_P(slots[1])) {                       /* coerce a non-Array element via #to_ary */
-            if (!KORB_OBJECT_P(slots[1]) || !korb_responds_to_coerce(c, slots + 2, slots[1], to_ary)) continue;
+            if (!KORB_CONV_CANDIDATE(slots[1]) || !korb_responds_to_coerce(c, slots + 2, slots[1], to_ary)) continue;
             RESULT cr = korb_send_impl(c, slots + 2, to_ary, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (!KORB_ARRAY_P(cr.value)) continue;

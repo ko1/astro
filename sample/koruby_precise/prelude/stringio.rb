@@ -23,7 +23,7 @@ class StringIO
       end
       string = string.to_str
     end
-    @buf = string
+    @__buf = string
     mode = opts[:mode] if mode.nil? && opts.key?(:mode)   # StringIO.new(str, mode: "r")
     truncate_int = false
     if mode.is_a?(Integer)                                # File::RDONLY / WRONLY | TRUNC / ...
@@ -62,39 +62,39 @@ class StringIO
     end
     enc_spec ||= opts[:encoding] || opts[:external_encoding]
     mode += "b" if opts[:binmode] && !mode.include?("b")
-    @append = mode.start_with?("a")
+    @__append = mode.start_with?("a")
     plus = mode.include?("+")
-    @readable = plus || mode.start_with?("r")
-    @writable = plus || mode.start_with?("w") || @append
-    if @buf.frozen? && @writable
+    @__readable = plus || mode.start_with?("r")
+    @__writable = plus || mode.start_with?("w") || @__append
+    if @__buf.frozen? && @__writable
       # CRuby refuses a frozen backing string for a writable StringIO
       raise Errno::EACCES
     end
-    if @buf.frozen? && truncate_int
-      raise FrozenError, "can't modify frozen String: #{@buf.inspect}"
+    if @__buf.frozen? && truncate_int
+      raise FrozenError, "can't modify frozen String: #{@__buf.inspect}"
     end
-    @buf.clear if (mode.start_with?("w") && !@int_mode__) || truncate_int
+    @__buf.clear if (mode.start_with?("w") && !@int_mode__) || truncate_int
     # "bom|utf-8" asks that a leading BOM be honoured (and skipped) on read; with
     # no BOM the named encoding stands.  CSV.open sets this for every StringIO.
     bom_spec = enc_spec.is_a?(String) && enc_spec.downcase.start_with?("bom|")
     enc_spec = enc_spec[4..] if bom_spec
-    @enc = nil                                       # the mode's encoding; #set_encoding / #binmode set it too
+    @__enc = nil                                       # the mode's encoding; #set_encoding / #binmode set it too
     if enc_spec                                     # "w:ISO-8859-1" / encoding: keyword (a name or an Encoding)
-      @enc = enc_spec.is_a?(Encoding) ? enc_spec : Encoding.find(enc_spec.to_s.split(":").first)
-      if @readable && !mode.include?("b") && !@enc.ascii_compatible?
+      @__enc = enc_spec.is_a?(Encoding) ? enc_spec : Encoding.find(enc_spec.to_s.split(":").first)
+      if @__readable && !mode.include?("b") && !@__enc.ascii_compatible?
         raise ArgumentError, "ASCII incompatible encoding needs binmode"
       end
     elsif mode.include?("b")
-      @enc = Encoding::BINARY
+      @__enc = Encoding::BINARY
     elsif no_string
-      @buf.force_encoding(Encoding.default_external)   # only the implicit "" buffer
+      @__buf.force_encoding(Encoding.default_external)   # only the implicit "" buffer
     end
-    @buf.force_encoding(@enc) if @enc && !@buf.frozen?   # CRuby leaves a frozen buffer alone
-    @pos = 0
-    @lineno = 0
-    @closed_read = false
-    @closed_write = false
-    set_encoding_by_bom if bom_spec && !@buf.frozen?
+    @__buf.force_encoding(@__enc) if @__enc && !@__buf.frozen?   # CRuby leaves a frozen buffer alone
+    @__pos = 0
+    @__lineno = 0
+    @__closed_read = false
+    @__closed_write = false
+    set_encoding_by_bom if bom_spec && !@__buf.frozen?
     if block_given?
       warn "warning: StringIO::new() does not take block; use StringIO::open() instead"
     end
@@ -103,30 +103,30 @@ class StringIO
   # CRuby's StringIO#inspect is the bare Object#to_s form (never the buffer).
   def inspect = to_s
 
-  def string; @buf; end
+  def string; @__buf; end
   def string=(s)
     unless s.is_a?(String)                     # #to_str-coercible, else TypeError
       raise TypeError, "no implicit conversion of #{s.nil? ? 'nil' : s.class} into String" unless s.respond_to?(:to_str)
       s = s.to_str
       raise TypeError, "no implicit conversion into String" unless s.is_a?(String)
     end
-    @buf = s; @pos = 0; @lineno = 0
+    @__buf = s; @__pos = 0; @__lineno = 0
     s
   end
-  def size;   @buf.bytesize; end
+  def size;   @__buf.bytesize; end
   alias length size
-  def pos;    @pos; end
+  def pos;    @__pos; end
   def pos=(n)
     n = __to_int(n)
     raise Errno::EINVAL, "Invalid argument" if n < 0
-    @pos = n
+    @__pos = n
   end
   alias tell pos
-  def rewind;  @pos = 0; @lineno = 0; 0; end
-  def eof?;    @pos >= @buf.bytesize; end
+  def rewind;  @__pos = 0; @__lineno = 0; 0; end
+  def eof?;    @__pos >= @__buf.bytesize; end
   alias eof eof?
-  def lineno; @lineno; end
-  def lineno=(n); @lineno = n; end
+  def lineno; @__lineno; end
+  def lineno=(n); @__lineno = n; end
   def fileno; nil; end
   def pid; nil; end
   def tty?; false; end
@@ -140,27 +140,27 @@ class StringIO
   end
   # CRuby's #binmode also relabels a writable buffer as BINARY.
   def binmode
-    @enc = Encoding::BINARY
-    @buf.force_encoding(Encoding::BINARY) if @writable && !@buf.frozen?
+    @__enc = Encoding::BINARY
+    @__buf.force_encoding(Encoding::BINARY) if @__writable && !@__buf.frozen?
     self
   end
   def internal_encoding; nil; end
-  def external_encoding; @enc || @buf.encoding; end
+  def external_encoding; @__enc || @__buf.encoding; end
 
-  def close; @closed_read = true; @closed_write = true; nil; end
+  def close; @__closed_read = true; @__closed_write = true; nil; end
   def close_read
-    raise IOError, "closing non-duplex IO for reading" unless @readable
-    @closed_read = true
+    raise IOError, "closing non-duplex IO for reading" unless @__readable
+    @__closed_read = true
     nil
   end
   def close_write
-    raise IOError, "closing non-duplex IO for writing" unless @writable
-    @closed_write = true
+    raise IOError, "closing non-duplex IO for writing" unless @__writable
+    @__closed_write = true
     nil
   end
-  def closed?; (!@readable || @closed_read) && (!@writable || @closed_write); end
-  def closed_read?;  !@readable || @closed_read; end
-  def closed_write?; !@writable || @closed_write; end
+  def closed?; (!@__readable || @__closed_read) && (!@__writable || @__closed_write); end
+  def closed_read?;  !@__readable || @__closed_read; end
+  def closed_write?; !@__writable || @__closed_write; end
 
   def reopen(*args)
     other = args.empty? ? +"" : args[0]
@@ -174,11 +174,11 @@ class StringIO
       end
     end
     if other.is_a?(StringIO)
-      @buf = other.string
-      @pos = other.pos
-      @readable = !other.closed_read?
-      @writable = !other.closed_write?
-      @append = false
+      @__buf = other.string
+      @__pos = other.pos
+      @__readable = !other.closed_read?
+      @__writable = !other.closed_write?
+      @__append = false
     else
       unless other.is_a?(String)
         unless other.respond_to?(:to_str)
@@ -188,9 +188,9 @@ class StringIO
       end
       initialize(other, mode || (other.frozen? ? "r" : "r+"))
     end
-    @closed_read = false
-    @closed_write = false
-    @lineno = 0
+    @__closed_read = false
+    @__closed_write = false
+    @__lineno = 0
     self
   end
 
@@ -213,10 +213,10 @@ class StringIO
 
   # the state itself, not #closed_read? / #closed_write?: a subclass may undef those (fakefs)
   def __check_readable
-    raise IOError, "not opened for reading" if !@readable || @closed_read
+    raise IOError, "not opened for reading" if !@__readable || @__closed_read
   end
   def __check_writable
-    raise IOError, "not opened for writing" if !@writable || @closed_write
+    raise IOError, "not opened for writing" if !@__writable || @__closed_write
   end
   private :__check_readable, :__check_writable
 
@@ -226,17 +226,17 @@ class StringIO
     whence = __to_int(whence)
     raise Errno::EINVAL, "Invalid argument" unless (0..2).cover?(whence)
     case whence
-    when 1 then @pos += amount
-    when 2 then @pos = @buf.bytesize + amount
-    else        @pos = amount
+    when 1 then @__pos += amount
+    when 2 then @__pos = @__buf.bytesize + amount
+    else        @__pos = amount
     end
-    raise Errno::EINVAL, "Invalid argument" if @pos < 0
+    raise Errno::EINVAL, "Invalid argument" if @__pos < 0
     0
   end
 
   # ---- writing (pos-aware; append mode writes at the end) -------------------
 
-  # Splice bytes into @buf at a BYTE offset.  String#[]= counts characters, so
+  # Splice bytes into @__buf at a BYTE offset.  String#[]= counts characters, so
   # the buffer is relabelled BINARY for the duration; that also keeps a write of
   # foreign bytes from raising Encoding::CompatibilityError.
   # CRuby keeps the caller buffer's encoding on a sized read; #replace adopts
@@ -250,19 +250,19 @@ class StringIO
   # Appending at the end is rb_str_buf_append in CRuby: an ASCII-only buffer takes
   # the encoding of a non-ASCII string (US-ASCII "" << "あ" becomes UTF-8).
   private def __adopt_encoding(s)
-    be = @buf.encoding; se = s.encoding
+    be = @__buf.encoding; se = s.encoding
     return if be == se || be == Encoding::BINARY || se == Encoding::BINARY
     return unless be.ascii_compatible? && se.ascii_compatible?
-    @buf.force_encoding(se) if !s.ascii_only? && @buf.ascii_only?
+    @__buf.force_encoding(se) if !s.ascii_only? && @__buf.ascii_only?
   end
 
   private def __bsplice(pos, s)
-    enc = @buf.encoding
-    @buf.force_encoding(Encoding::BINARY)
+    enc = @__buf.encoding
+    @__buf.force_encoding(Encoding::BINARY)
     begin
-      @buf[pos, s.bytesize] = s.b
+      @__buf[pos, s.bytesize] = s.b
     ensure
-      @buf.force_encoding(enc)
+      @__buf.force_encoding(enc)
     end
   end
 
@@ -288,14 +288,14 @@ class StringIO
       s = a.is_a?(String) ? a : a.to_s
       next if s.empty?
       s = __transcode(s)
-      __adopt_encoding(s) if @append || @pos == @buf.bytesize
-      if @append
-        __bsplice(@buf.bytesize, s)
+      __adopt_encoding(s) if @__append || @__pos == @__buf.bytesize
+      if @__append
+        __bsplice(@__buf.bytesize, s)
       else
-        __bsplice(@buf.bytesize, "\0" * (@pos - @buf.bytesize)) if @pos > @buf.bytesize
-        __bsplice(@pos, s)
+        __bsplice(@__buf.bytesize, "\0" * (@__pos - @__buf.bytesize)) if @__pos > @__buf.bytesize
+        __bsplice(@__pos, s)
       end
-      @pos = @append ? @buf.bytesize : @pos + s.bytesize
+      @__pos = @__append ? @__buf.bytesize : @__pos + s.bytesize
       n += s.bytesize
     end
     n
@@ -377,11 +377,11 @@ class StringIO
     __check_writable
     n = __to_int(n)
     raise Errno::EINVAL, "negative length" if n < 0
-    cur = @buf.bytesize
+    cur = @__buf.bytesize
     if n < cur
-      @buf.slice!(n, cur - n)
+      @__buf.slice!(n, cur - n)
     elsif n > cur
-      @buf << ("\0" * (n - cur))
+      @__buf << ("\0" * (n - cur))
     end
     0
   end
@@ -397,12 +397,12 @@ class StringIO
         outbuf&.replace("")
         return length == 0 ? (outbuf || +"") : nil
       end
-      r = (@buf.byteslice(@pos, length) || "").dup.force_encoding(Encoding::BINARY)  # a sized read is binary (CRuby)
+      r = (@__buf.byteslice(@__pos, length) || "").dup.force_encoding(Encoding::BINARY)  # a sized read is binary (CRuby)
     else
-      r = @buf.byteslice(@pos, @buf.bytesize - @pos) || ""
-      r.force_encoding(@enc) if @enc && r.encoding != @enc   # a frozen buffer keeps its own label
+      r = @__buf.byteslice(@__pos, @__buf.bytesize - @__pos) || ""
+      r.force_encoding(@__enc) if @__enc && r.encoding != @__enc   # a frozen buffer keeps its own label
     end
-    @pos += r.bytesize
+    @__pos += r.bytesize
     outbuf ? __fill_buf(outbuf, r) : r
   end
 
@@ -434,11 +434,11 @@ class StringIO
   def getc
     __check_readable
     return nil if eof?
-    # @pos is a BYTE offset; String#[] indexes by character, so slice by bytes
+    # @__pos is a BYTE offset; String#[] indexes by character, so slice by bytes
     # and take the first character of the slice (max 4 bytes covers UTF-8).
-    ch = @buf.byteslice(@pos, 4).to_s[0]
+    ch = @__buf.byteslice(@__pos, 4).to_s[0]
     return nil if ch.nil?
-    @pos += ch.bytesize
+    @__pos += ch.bytesize
     ch
   end
 
@@ -457,20 +457,20 @@ class StringIO
   def getbyte
     __check_readable
     return nil if eof?
-    b = @buf.getbyte(@pos)
-    @pos += 1
+    b = @__buf.getbyte(@__pos)
+    @__pos += 1
     b
   end
 
-  # CRuby's strio_unget_bytes: put the bytes back at @pos, growing the buffer
+  # CRuby's strio_unget_bytes: put the bytes back at @__pos, growing the buffer
   # (and shifting the tail right) when there is not enough room in front of it.
   private def __unget_bytes(s)
-    len = @buf.bytesize
+    len = @__buf.bytesize
     cl = s.bytesize
-    pos = @pos
+    pos = @__pos
     if cl > pos
       ex = cl - (pos < len ? pos : len)
-      tail = @buf.byteslice(pos, len - pos) if pos < len
+      tail = @__buf.byteslice(pos, len - pos) if pos < len
       __bsplice(len, "\0" * ex)
       __bsplice(cl, tail) if tail
       pos = 0
@@ -479,7 +479,7 @@ class StringIO
       pos -= cl
     end
     __bsplice(pos, s)
-    @pos = pos
+    @__pos = pos
     nil
   end
 
@@ -535,11 +535,11 @@ class StringIO
     __check_readable
     return nil if eof?
     if sep.nil?
-      line = @buf.byteslice(@pos, @buf.bytesize - @pos)   # not #read(limit): that one is binary and cuts characters
+      line = @__buf.byteslice(@__pos, @__buf.bytesize - @__pos)   # not #read(limit): that one is binary and cuts characters
       line = __limit_cut(line, limit) if limit
-      @pos += line.bytesize
+      @__pos += line.bytesize
     elsif sep == ""                                 # paragraph mode
-      rest = @buf.byteslice(@pos, @buf.bytesize - @pos)
+      rest = @__buf.byteslice(@__pos, @__buf.bytesize - @__pos)
       lead = rest[/\A\n*/].length                    # leading blank lines are skipped
       body = rest[lead..]
       i = body.index("\n\n")
@@ -551,16 +551,16 @@ class StringIO
         line = body
       end
       line = __limit_cut(line, limit) if limit
-      @pos += lead + line.bytesize
+      @__pos += lead + line.bytesize
     else
-      i = __byte_find(@buf, sep, @pos)              # bytewise, like CRuby's strio_getline (UTF-16 at an odd offset)
-      stop = i ? i + sep.bytesize : @buf.bytesize
-      line = @buf.byteslice(@pos, stop - @pos)
+      i = __byte_find(@__buf, sep, @__pos)              # bytewise, like CRuby's strio_getline (UTF-16 at an odd offset)
+      stop = i ? i + sep.bytesize : @__buf.bytesize
+      line = @__buf.byteslice(@__pos, stop - @__pos)
       line = __limit_cut(line, limit) if limit
-      has_sep = i && line.bytesize == stop - @pos
-      @pos += line.bytesize
+      has_sep = i && line.bytesize == stop - @__pos
+      @__pos += line.bytesize
     end
-    @lineno += 1
+    @__lineno += 1
     return line unless chomp
     return line.chomp if sep.nil? || sep == "\n"
     has_sep ? line.byteslice(0, line.bytesize - sep.bytesize) : line.delete_suffix(sep)
@@ -630,8 +630,8 @@ class StringIO
             (ext.is_a?(Encoding) ? ext : Encoding.find(ext.to_s) rescue nil)
           end
     if enc
-      @enc = enc
-      @buf.force_encoding(enc) unless @buf.frozen?   # CRuby leaves a frozen buffer alone
+      @__enc = enc
+      @__buf.force_encoding(enc) unless @__buf.frozen?   # CRuby leaves a frozen buffer alone
     end
     self
   end
@@ -647,12 +647,12 @@ class StringIO
 
   def set_encoding_by_bom
     raise FrozenError, "can't modify frozen StringIO: #{inspect}" if frozen?
-    head = @buf.byteslice(0, 4).to_s.b
+    head = @__buf.byteslice(0, 4).to_s.b
     BOMS__.each do |bom, enc|
       next unless head.start_with?(bom)
-      @pos = bom.bytesize if @pos == 0
-      @enc = enc
-      @buf.force_encoding(enc) unless @buf.frozen?
+      @__pos = bom.bytesize if @__pos == 0
+      @__enc = enc
+      @__buf.force_encoding(enc) unless @__buf.frozen?
       return enc
     end
     nil
@@ -670,7 +670,7 @@ class StringIO
   end
 
   def __drop_string
-    @buf = nil
+    @__buf = nil
     nil
   end
 end

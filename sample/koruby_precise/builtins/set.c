@@ -4052,6 +4052,13 @@ static RESULT korb_m_mod_using(CTX *c, korb_value *slots, korb_ref self, korb_sl
             slots[1] = vm->top_refinements;
             slots[2] = LONG2FIX((korb_sword_t)(korb_id_get(caller) >> 32));
             CHECK(korb_hash_set(c, slots + 3, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2]), KORB_REF_GET(dst)));
+        } else if (caller != NULL && (korb_id_get(caller) & 7u) == KORB_FID_BLOCK) {
+            /* a block's body (hexapdf's `describe ... do using X; it ... end`): its entry → the set, which a block
+             * written after it finds walking out (korb_block_home_refinements, as for a define_method'd body) */
+            if (vm->dm_refinements == KORB_NIL) vm->dm_refinements = UNWRAP(korb_hash_new(c, slots + 1, 4));
+            slots[1] = vm->dm_refinements;
+            slots[2] = LONG2FIX((korb_sword_t)(korb_id_get(caller) & ~(korb_value)7u));
+            CHECK(korb_hash_set(c, slots + 3, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2]), KORB_REF_GET(dst)));
         }
     }
     vm->method_serial++;   /* every activation: a site cached while no set was active may now be under one */

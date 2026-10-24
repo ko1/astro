@@ -2327,12 +2327,14 @@ class File
       (m && (m[0] & 0o002) != 0) ? (m[0] & 0o777) : nil
     end
 
+    # a Time as [sec, nsec]: a Float loses the nanoseconds (overcommit restores mtimes and compares them)
     def utime(atime, mtime, *paths)
-      __utime(atime&.to_f, mtime&.to_f, true, *paths)
+      __utime(__utime_t(atime), __utime_t(mtime), true, *paths)
     end
     def lutime(atime, mtime, *paths)
-      __utime(atime&.to_f, mtime&.to_f, false, *paths)
+      __utime(__utime_t(atime), __utime_t(mtime), false, *paths)
     end
+    private def __utime_t(t) = t.is_a?(Time) ? [t.to_i, t.nsec] : t&.to_f
   end
 
   # Instance-side chown/chmod go through the path (koruby IOs keep their path).

@@ -880,6 +880,8 @@ typedef struct KorbClass {
  * vm-wide deopt flags already see).  The type test that precedes every use has
  * already loaded `flags`, so this costs one test on a live word. */
 #define KORB_PLAIN_BUILTIN(v) (!(((const AroObjectHeader *)(uintptr_t)(v))->flags & KORB_FL_HAS_KLASS))
+/* a value a conversion probe (#to_ary …) asks: a plain object, or a builtin of a subclass / with a singleton */
+#define KORB_CONV_CANDIDATE(v) (KORB_OBJECT_P(v) || (AROH_IS_GC_OBJECT(v) && !KORB_PLAIN_BUILTIN(v)))
 #define KORB_RANGE_P(v)    (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_RANGE)
 #define KORB_OBJECT_P(v)   (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_OBJECT)
 #define KORB_CLASS_P(v)    (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_CLASS)
@@ -1511,7 +1513,7 @@ struct korb_vm {
     korb_value     yielder_class;
     korb_value     vis_clone_holders;    /* Array of the classes / refinements holding a korb_method.vis_clone (or nil) */
     korb_value     top_refinements;      /* Hash: file symbol (Integer) => the set its top-level `using` made (or nil) */
-    korb_value     dm_refinements;       /* Hash: define_method'd body entry (Integer) => its lexical set (or nil) */
+    korb_value     dm_refinements;       /* Hash: block body entry (Integer) => its lexical set: a define_method'd body, a block that ran `using` (or nil) */
     korb_value     sym_proc_cache[64];   /* Symbol#to_proc's Procs by id (CRuby's sym_proc_cache: the same Proc back) */
     uint32_t       sym_proc_mid[64];
     /* Active streaming-each sink for a (possibly infinite) generator enumerator.
