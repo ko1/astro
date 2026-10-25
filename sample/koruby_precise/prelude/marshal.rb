@@ -1198,8 +1198,8 @@ module Marshal
     when 0x55                                            # 'U' user marshal_dump
       idx = st[:objs].size; st[:objs] << nil
       cls = _read0(st)
-      data = _read(st)
       if cls == :Rational || cls == :Complex
+        data = _read(st)
         raise TypeError, "wrong argument type #{data.class} (expected Array)" unless Array === data
         raise ArgumentError, "marshaled #{cls.to_s.downcase} must have an array whose length is 2 but #{data.size}" unless data.size == 2
       end
@@ -1213,6 +1213,8 @@ module Marshal
               # OpenStruct#marshal_load is private, so a public-only probe
               # silently built an empty object.
               raise TypeError, "instance of #{cls} needs to have method 'marshal_load'" unless _responds?(o, :marshal_load, true)
+              st[:objs][idx] = o                         # before the payload: a link in it names this object (CRuby r_entry)
+              data = _read(st)
               o.__send__(:marshal_load, data)
               unless data.nil? || data == true || data == false || data.is_a?(Integer) || data.is_a?(Symbol) || data.is_a?(Float)
                 data.instance_variables.each do |iv|   # r_copy_ivar: the payload's own ivars the object lacks

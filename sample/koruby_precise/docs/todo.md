@@ -5,6 +5,77 @@
 
 
 
+## 未: instance_eval(String) の名前の無い cref の定数を、後で呼ばれるブロックから引けない (2026-10-24)
+
+- `rs.instance_eval(<<~RUBY) ... URI_RX = /u/ ... rule { check { URI_RX } } RUBY` で、定数は rs の特異クラスに入る（CRuby と同じ）が、
+  後で `.call` される check ブロックからの参照は parse 時に焼いた名前（seed の "ML::RS"）で引くので NameError になる（mdl の test_rules の
+  80 errors の残り）。cref が名前の無い特異クラスなので、ブロックが字句的に持ち運ぶ手段が要る（eval の cref を VM の表に置き、
+  その parse で作る const ノードに表の番号を焼く、など）。const ノードの形に関わるので要設計。再現: ~/ruby/var/kz/cevl.rb。
+- 同じ mdl の、ブロックの中の def の定義先は 10/24 に直した（has_def の印 + korb_note_blk_definee）。
+
+## 未: Hash の文字列キーを fstring にしない (2026-10-24)
+
+- CRuby は凍っていない String キーを `rb_fstring` で重複排除して入れる（`h["foo"] = 1; h.keys[0].equal?(-"foo")` が true）。koruby は
+  凍ったコピーを作るだけ。msgpack の spec の `automatic_string_keys_deduplication?` が false になり、unpacker_spec の例が 2 つ少ない。
+  文字列キーの挿入は速い経路なので、fstring 表を引く費用を計ってから。加えて koruby の fstring 表（vm->fstr_vals）は根で、
+  入れたものが回収されない。CRuby の表は weak なので、動的なキーを全部入れると koruby だけ漏れる。先に表を weak にする必要がある。
+
+## 未: public_send の C フレームが backtrace に出ない (2026-10-25)
+
+- CRuby の Kernel#public_send は C の関数で、backtrace に `in 'Kernel#public_send'` の行が 1 つ入る（send / __send__ は最適化されて入らない）。
+  koruby は send と同じく送り先を直接呼ぶので、この行が無い。
+- ActionView の strict locals（`<%# locals: () -%>`）がこれに頼る。`public_send(method, locals, buffer, **locals)` で起きた ArgumentError の
+  `backtrace_locations[1]` が public_send の行のときだけ StrictLocalsError に包む（actionview の template_test の test_locals_can_be_disabled）。
+- 直すには、public_send の送り先の呼び出しに CFRAME の窓を作り、Kernel#public_send として backtrace に出す。送りの速い経路に関わるので計測が要る。
+
+## 未: Ripper が入力の終わりで止まる構文エラーのとき、それまでに読めた部分のイベントも出さない (2026-10-25)
+
+- `render layout: 'x' do ;` のように block が閉じないまま終わる入力で、CRuby（bison）は `render layout: …` の on_command を出してから
+  parse_error を出す。koruby（Prism の翻訳器、lib/ruby/ripper.rb の __parse_recovering）は "unexpected end-of-input" のときイベントを何も出さない。
+- ActionView の RipperRenderParser（dependency tracker）が、ERB の `<%= render layout: … do %>` の依存を見落とす（dependency_tracker_test の 1 本）。
+- bison が終わりの前に還元したところまでを出せばよいが、どこまで還元されるかは文法次第なので要設計。既存の「Ripper の event 順と構文エラーの残り」と同じ系統。
+
+## 記録: 誰も持っていない一時オブジェクトは、その文の途中でも回収される（precise GC） (2026-10-25)
+
+- `IO.for_fd(File.open(IO::NULL).fileno, autoclose: false)` は、GC がちょうど引数を作る途中に走ると、fileno の後の File が回収されて fd が閉じ、
+  EBADF になる（STRESS=2/3/4/6 で再現）。CRuby は保守的なスタック走査のため、文の終わりまで生きているように見える。
+  hand test（io_gc_closes_fd_1021）は File を変数に持つ形に直した。実際の gem で問題になったら考える。
+
+## 未: rb_thread_call_without_gvl / rb_nogvl が、その場で関数を呼ぶだけ（CFUNC blop が未実装） (2026-10-25)
+
+- kompat の rb_thread_call_without_gvl は `func(d1)` を直に呼ぶ。そのため、C 拡張の blocking 呼び出し（nio4r の libev が epoll_wait を
+  without_gvl で呼ぶ）の間、ほかの green thread が止まる。
+  さらにスケジューラの timer signal で EINTR になり、早く戻る。nio4r の selector_spec 2 本（別 thread で `select` → `wakeup`）が、
+  `[]` ではなく nil を返す。puma の reactor も同じ経路にいる。
+- 設計は docs/io_design.md の「CFUNC (Phase 2)」にある。worker native thread で fn を走らせ、完了を pump の eventfd に post する。
+  RUBY_UBF_IO は専用 signal の pthread_kill。fn の中の rb_thread_call_with_gvl は VM の thread に戻して走らせる仕組みが別に要る。
+  thread が 1 本のときは今のまま直に呼べば費用はかからない。
+
+## 未: GC.stat(:total_allocated_objects) が 0 のまま (2026-10-24)
+
+- prelude の GC.stat が 0 を返す。ActiveSupport::Notifications::Event#allocations はこの値の差を使うので、AS の notifications_test（2 本）と
+  log_subscriber_test（1 本）で `allocations > 0` が落ちる。
+- 各 backend の割り当てで数える版（速い経路の stats に add を 1 つ足す）を作り、sp4 で A/B を取った（`~/ruby/src/trials/2026-10-24-gc-total-objects`）。
+  AOT の割り当て microbench で cycles が +0.8〜1.0% 増えた（alloc_obj +0.93%、noise 0.22%）。採らずに戻した
+  （ideas/rejected/gc-total-objects-inline-count.md）。
+- copy backend は速い経路で bytes_since_gc・total_bytes・heap_bytes の 3 つに同じ量を足している。後の 2 つを bytes_since_gc から導けば、
+  速い経路は数を足しても今より短くなる（ideas/idea/gc-copy-derive-byte-counters.md、未計測）。
+
+## 未: Time の秒が double で表せない範囲 (2026-10-24)
+
+- `Time.at(-2**63)` のような時刻は epoch の double で精度が落ち、msgpack の timestamp96 の pack が 15 bytes にならない（timestamp_spec の 2 本）。
+
+## 対象外として記録 (2026-10-24、w18 / corpus131)
+
+- rake-compiler の extensiontask_spec（14）: koruby の `RbConfig::CONFIG["DLEXT"]` は C 拡張を区別するための "kompat.so"。spec は
+  DLEXT から名前を作り、lib は linux で "so" を決め打ちする。
+- memory_profiler（5 ファイル）: 割り当ての追跡は動くが、koruby の erb / strscan が Ruby で書かれているので集計の行が CRuby と違う。
+- covered 0.30（multipart-post の spec_helper）: 連れてくる ruby-coverage は rb_add_event_hook2 の raw 引数と ISeq を直接使う C 拡張。
+- AS の backtrace_cleaner_test（2）: ハーネスの koruby 側 GEM_HOME（prism を抜いた gemhome_k）に -I で読む minitest が入らず、
+  gem の行として消されない。
+- CRuby だけが落ちるもの: airbrussh console_test・capistrano の 2 本（mocha の `ENV.stubs` が Ractor::IsolationError）、geocoder の pelias、
+  rspec-retry、rspec-mocks の receive_spec の 1 例（`respond_to?` を stub したときの再帰）、oj の test_object の 2 errors。
+
 ## 未: test_settracefunc がシードによってファイルごと止まる (2026-10-24)
 
 - `tool/test/runner.rb test/ruby/test_settracefunc.rb --seed=N` で、N=1, 2, 4, 63517 は途中で AssertionFailedError（[Bug #18031] のテストの

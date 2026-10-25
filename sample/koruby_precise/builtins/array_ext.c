@@ -1437,19 +1437,19 @@ static RESULT korb_m_ary_union(CTX *c, korb_value *slots, korb_ref self, korb_sl
             KORB_REF_SET(KORB_SLICE_REF(a, k), ov);
         }
     }
+    uint64_t sum = VAL2ARY(KORB_REF_GET(self))->len;
+    for (uint32_t k = 0; k < KORB_SLICE_LEN(a); k++) sum += VAL2ARY(KORB_SLICE_GET(a, k))->len;
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
-    for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(self))->len; i++) {
-        slots[1] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];   /* e, rooted across #eql? dispatch + push */
-        bool has; CHECK(korb_arr_member_eql(c, slots + 2, dst, slots[1], &has));
-        if (!has) CHECK(korb_ary_push_val(c, slots + 2, dst, slots[1]));
+    if (sum <= KORB_ARY_SMALL) {                         /* rb_ary_union: a linear scan of the result */
+        CHECK(korb_ary_union_into(c, slots, dst, NULL, self));
+        for (uint32_t k = 0; k < KORB_SLICE_LEN(a); k++) CHECK(korb_ary_union_into(c, slots, dst, NULL, KORB_SLICE_REF(a, k)));
+        return RESULT_OK(KORB_REF_GET(dst));
     }
-    for (uint32_t k = 0; k < KORB_SLICE_LEN(a); k++) {  /* union(*others) */
-        for (uint32_t i = 0; i < VAL2ARY(KORB_SLICE_GET(a, k))->len; i++) {
-            slots[1] = korb_ary_ptr(VAL2ARY(KORB_SLICE_GET(a, k)))[i];
-            bool has; CHECK(korb_arr_member_eql(c, slots + 2, dst, slots[1], &has));
-            if (!has) CHECK(korb_ary_push_val(c, slots + 2, dst, slots[1]));
-        }
-    }
+    struct korb_hset s; korb_hset_init(&s, sum > UINT32_MAX / 4 ? UINT32_MAX / 4 : (uint32_t)sum);
+    RESULT r = korb_ary_union_into(c, slots, dst, &s, self);
+    for (uint32_t k = 0; k < KORB_SLICE_LEN(a) && r.state == KORB_NORMAL; k++) r = korb_ary_union_into(c, slots, dst, &s, KORB_SLICE_REF(a, k));
+    korb_hset_free(&s);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     return RESULT_OK(KORB_REF_GET(dst));
 }
 static RESULT korb_m_ary_intersect(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -1462,19 +1462,36 @@ static RESULT korb_m_ary_intersect(CTX *c, korb_value *slots, korb_ref self, kor
             KORB_REF_SET(KORB_SLICE_REF(a, k), ov);
         }
     }
-    korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
-    bool no_args = KORB_SLICE_LEN(a) == 0;             /* intersection() → plain copy of self, no dedup */
-    for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(self))->len; i++) {
-        slots[1] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];   /* e, rooted across #eql? dispatch + push */
-        if (no_args) { CHECK(korb_ary_push_val(c, slots + 2, dst, slots[1])); continue; }
-        bool in_all = true;                              /* element must be in every other array */
-        for (uint32_t k = 0; k < KORB_SLICE_LEN(a); k++) {
-            bool has; CHECK(korb_arr_member_eql(c, slots + 2, KORB_SLICE_REF(a, k), slots[1], &has));
-            if (!has) { in_all = false; break; }
+    /* rb_ary_intersection_multi: a copy of self, then `result & arg` for each */
+    korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, VAL2ARY(KORB_REF_GET(self))->len)));
+    for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(self))->len; i++)
+        CHECK(korb_ary_push_val(c, slots, dst, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
+    for (uint32_t k = 0; k < KORB_SLICE_LEN(a); k++) {
+        korb_ref src = SLOTS_PUSH(slots, KORB_REF_GET(dst));      /* the previous result */
+        korb_ref oth = KORB_SLICE_REF(a, k);
+        KORB_REF_SET(dst, UNWRAP(korb_ary_new(c, slots, 4)));
+        const uint32_t n1 = VAL2ARY(KORB_REF_GET(src))->len, n2 = VAL2ARY(KORB_REF_GET(oth))->len;
+        if (n1 == 0 || n2 == 0) { slots--; continue; }
+        if (n1 <= KORB_ARY_SMALL && n2 <= KORB_ARY_SMALL) {     /* rb_ary_and: in other, and not yet in the result */
+            for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(src))->len; i++) {
+                slots[0] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(src)))[i];
+                bool has; CHECK(korb_ary_includes_eql(c, slots + 1, oth, slots[0], &has));
+                if (!has) continue;
+                CHECK(korb_ary_includes_eql(c, slots + 1, dst, slots[0], &has));
+                if (!has) CHECK(korb_ary_push_val(c, slots + 1, dst, slots[0]));
+            }
+        } else {                                                 /* a set of other; each member taken out once */
+            struct korb_hset s; CHECK(korb_hset_of(c, slots, &s, oth));
+            for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(src))->len; i++) {
+                slots[0] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(src)))[i];
+                uint64_t h; uint32_t j; bool f;
+                RESULT r = korb_hset_find(c, slots + 1, &s, oth, slots[0], &h, &j, &f);
+                if (LIKELY(r.state == KORB_NORMAL) && f) { s.ix[j] = UINT32_MAX; r = korb_ary_push_val(c, slots + 1, dst, slots[0]); }
+                if (UNLIKELY(r.state != KORB_NORMAL)) { korb_hset_free(&s); return r; }
+            }
+            korb_hset_free(&s);
         }
-        if (!in_all) continue;
-        bool dup; CHECK(korb_arr_member_eql(c, slots + 2, dst, slots[1], &dup));
-        if (!dup) CHECK(korb_ary_push_val(c, slots + 2, dst, slots[1]));
+        slots--;                                                 /* pop src */
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }

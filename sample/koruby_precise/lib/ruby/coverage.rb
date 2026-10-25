@@ -3,13 +3,13 @@
 # Strings evaluated) after Coverage.setup / .start.  parse.c instruments those
 # sources with counter nodes when they are compiled, so nothing else pays for it;
 # the counters live in the VM (korb_cov_*), read here through __cov_peek.
-# Branch coverage is not measured: supported?(:branches) is false and its result
-# is an empty Hash.
+# Branches are the if / unless / while / until / case (when, in) constructs, in CRuby's shape and id order
+# (`&.` is not measured).
 module Coverage
   @state = :idle      # :idle / :suspended / :running (CRuby's names)
   @mode = nil         # nil: the compatible mode (plain line arrays); else a Hash of modes
 
-  MODES__ = %i[lines oneshot_lines methods eval].freeze
+  MODES__ = %i[lines oneshot_lines branches methods eval].freeze
   private_constant :MODES__
 
   def self.supported?(mode)
@@ -34,7 +34,7 @@ module Coverage
       end
     end
     @mode = mode
-    __cov_setup(mode ? !!mode[:eval] : false, mode ? !!mode[:methods] : false)
+    __cov_setup(mode ? !!mode[:eval] : false, mode ? !!mode[:methods] : false, mode ? !!mode[:branches] : false)
     @state = :suspended
     nil
   end
@@ -70,8 +70,8 @@ module Coverage
     raise RuntimeError, "coverage measurement is not enabled" if @state == :idle
     out = {}
     @dm_owners = nil
-    __cov_peek.each do |path, lines, meths, first|
-      out[path] = __format(path, lines, meths, first)
+    __cov_peek.each do |path, lines, meths, first, brs|
+      out[path] = __format(path, lines, meths, first, brs)
     end
     @dm_owners = nil
     out
@@ -100,12 +100,21 @@ module Coverage
   class << self
     private
 
-    def __format(path, lines, meths, first)
+    def __format(path, lines, meths, first, brs)
       return lines unless @mode
       h = {}
       h[:lines] = lines if @mode[:lines]
       h[:oneshot_lines] = first if @mode[:oneshot_lines]   # in the order they first ran
-      h[:branches] = {} if @mode[:branches]
+      if @mode[:branches]
+        b = {}
+        cur = nil
+        brs.each_with_index do |(base, type, sl, sc, el, ec, count), id|
+          if base then cur = b[[type, id, sl, sc, el, ec]] = {}
+          elsif cur then cur[[type, id, sl, sc, el, ec]] = count
+          end
+        end
+        h[:branches] = b
+      end
       if @mode[:methods]
         m = {}
         meths.each do |name, sl, sc, el, ec, count, entry|

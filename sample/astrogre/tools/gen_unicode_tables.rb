@@ -51,14 +51,17 @@ end
 # compile its own copy.  Unused, the whole header costs nothing.
 def emit_gcb(out)
   sets = {
-    # GCB=Extend is Grapheme_Extend plus the emoji skin-tone modifiers.
-    "agre_gcb_extend"  => '\p{Grapheme_Extend}|\p{Emoji_Modifier}',
-    # Onigmo's \p{SpacingMark} is Mc; GCB=SpacingMark differs in ~20 chars.
-    "agre_gcb_spacing" => '\p{SpacingMark}',
-    "agre_gcb_ri"      => '\p{Regional_Indicator}',
-    # GCB=Control minus CR / LF / ZWJ, which agre_gcb_class tests first.
-    "agre_gcb_control" => '\p{Cc}|\p{Cf}|\p{Zl}|\p{Zp}',
+    # Onigmo's own Grapheme_Cluster_Break values (what CRuby's \X uses).
+    "agre_gcb_extend"  => '\p{Grapheme_Cluster_Break=Extend}',
+    "agre_gcb_spacing" => '\p{Grapheme_Cluster_Break=SpacingMark}',
+    "agre_gcb_ri"      => '\p{Grapheme_Cluster_Break=Regional_Indicator}',
+    "agre_gcb_control" => '\p{Grapheme_Cluster_Break=Control}',
+    "agre_gcb_prepend" => '\p{Grapheme_Cluster_Break=Prepend}',
     "agre_gcb_extpict" => '\p{Extended_Pictographic}',
+    # Indic_Conjunct_Break for GB9c (Linker / Extend are GCB=Extend as well).
+    "agre_incb_consonant" => '\p{InCB=Consonant}',
+    "agre_incb_linker"    => '\p{InCB=Linker}',
+    "agre_incb_extend"    => '\p{InCB=Extend}',
   }
   out.puts <<~HDR
     /* Grapheme-cluster-break tables (UAX #29) — GENERATED, DO NOT EDIT.
@@ -82,6 +85,10 @@ def emit_gcb(out)
         AGRE_GCB_LV, AGRE_GCB_LVT,
     };
     #define AGRE_GCB_EXTPICT 0x80
+    /* Indic_Conjunct_Break, OR'd in for GB9c */
+    #define AGRE_INCB_CONSONANT 0x100
+    #define AGRE_INCB_LINKER    0x200
+    #define AGRE_INCB_EXTEND    0x400
     #define AGRE_GCB_CLASS(x) ((x) & 0x7F)
 
     static inline int
@@ -90,21 +97,15 @@ def emit_gcb(out)
   HDR
   sets.each { |name, src| emit_ranges(out, name, ranges_for(src)) }
   out.puts <<~'BODY'
-    /* Prepend is not exposed by Onigmo, so this one list is hand-maintained
-     * (Unicode 17.0 Grapheme_Cluster_Break=Prepend). */
-    static const agre_cprange_t agre_gcb_prepend[] = {
-        {0x600,0x605}, {0x6DD,0x6DD}, {0x70F,0x70F}, {0x890,0x891},
-        {0x8E2,0x8E2}, {0xD4E,0xD4E}, {0x110BD,0x110BD}, {0x110CD,0x110CD},
-        {0x111C2,0x111C3}, {0x1193F,0x1193F}, {0x11941,0x11941},
-        {0x11A3A,0x11A3A}, {0x11A84,0x11A89}, {0x11D46,0x11D46},
-        {0x11F02,0x11F02},
-    };
-    #define agre_gcb_prepend_N 15
-
     #define GCB_IN(tab, cp) \
         agre_cpset_contains(&(const agre_cpset_t){ tab, tab##_N }, (cp))
 
-    const int ep = GCB_IN(agre_gcb_extpict, cp) ? AGRE_GCB_EXTPICT : 0;
+    int ep = GCB_IN(agre_gcb_extpict, cp) ? AGRE_GCB_EXTPICT : 0;
+    if (cp >= 0x300) {   /* InCB has nothing below U+0300 */
+        if (GCB_IN(agre_incb_consonant, cp)) ep |= AGRE_INCB_CONSONANT;
+        else if (GCB_IN(agre_incb_linker, cp)) ep |= AGRE_INCB_LINKER;
+        else if (GCB_IN(agre_incb_extend, cp)) ep |= AGRE_INCB_EXTEND;
+    }
     /* Latin-1 has no Extend / Prepend / jamo; only CR, LF and Cc matter. */
     if (cp < 0xA0 && ep == 0) {
         if (cp == 0x0D) return AGRE_GCB_CR;

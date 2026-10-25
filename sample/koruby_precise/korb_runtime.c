@@ -3637,6 +3637,71 @@ korb_block_bref_home(CTX *c, const korb_value *const base)
     const korb_value *const fb = korb_ep_home_base(c->vm, h);
     return fb == c->slots ? fb : NULL;
 }
+/* node_bref_block for a block whose home frame has returned: `$~` / `$_` start at nil and leave the caller's alone */
+RESULT
+korb_bref_block_isolated(CTX *c, const korb_value *const base, NODE *const body, korb_value *const slots)
+{
+    korb_value *const cell = korb_re_tilde_cell(c);
+    korb_bref_push(c, *cell, base, true);
+    *cell = KORB_NIL;
+    const RESULT r = EVAL(c, body, slots);
+    *korb_re_tilde_cell(c) = korb_bref_pop(c);
+    return r;
+}
+/* The block at `base` was written in a METHOD that has returned (a file's or a class body's top level that returned keeps
+ * the shared cell, as before; a define_method body is a method of its own) */
+bool
+korb_bref_home_method_returned(const struct korb_vm *const vm, const korb_value *const base)
+{
+    if (korb_block_bodied_p(vm, (uintptr_t)(korb_id_get(base) & ~(korb_value)7u))) return false;
+    korb_value h = korb_ep_get(base);
+    if (h != 0 && (h & 7u) == 0 && !VAL2ENV(h)->closed && VAL2ENV(h)->loc == base) h = VAL2ENV(h)->prev;   /* its own env */
+    for (int d = 0; d < 64 && h != 0; d++) {
+        const korb_value *fb;
+        korb_value id;
+        if (h & 1u) {
+            fb = (const korb_value *)(uintptr_t)(h & ~(uintptr_t)1u);
+            id = korb_id_get(fb);
+            if (fb >= base) return (id & 7u) == KORB_FID_METHOD;      /* above the running block: gone */
+        } else if (!VAL2ENV(h)->closed && VAL2ENV(h)->loc != NULL) {
+            fb = VAL2ENV(h)->loc;
+            id = VAL2ENV(h)->id;
+            if (fb >= base || (korb_ep_get(fb) != h && korb_id_get(fb) != id)) return (id & 7u) == KORB_FID_METHOD;
+        } else {                                                     /* closed: that frame returned */
+            id = VAL2ENV(h)->id;
+            if ((id & 7u) != KORB_FID_BLOCK) return (id & 7u) == KORB_FID_METHOD;
+            h = VAL2ENV(h)->prev;
+            continue;
+        }
+        if ((id & 7u) != KORB_FID_BLOCK) return false;               /* a live method / top level */
+        korb_value next = korb_ep_get(fb);
+        if (next != 0 && (next & 7u) == 0 && !VAL2ENV(next)->closed && VAL2ENV(next)->loc == fb) next = VAL2ENV(next)->prev;
+        h = next;
+    }
+    return false;
+}
+/* …and the lexically enclosing block frame that took such a scope and is running, where this block's `$~` is too */
+const korb_value *
+korb_bref_isolated_outer(CTX *c, const korb_value *const base)
+{
+    korb_value h = korb_ep_get(base);
+    if (h != 0 && (h & 7u) == 0 && !VAL2ENV(h)->closed && VAL2ENV(h)->loc == base) h = VAL2ENV(h)->prev;   /* its own env */
+    for (int d = 0; d < 64 && h != 0; d++) {
+        const korb_value *fb;
+        if (h & 1u) fb = (const korb_value *)(uintptr_t)(h & ~(uintptr_t)1u);
+        else if (!VAL2ENV(h)->closed && VAL2ENV(h)->loc != NULL) fb = VAL2ENV(h)->loc;
+        else return NULL;
+        if (fb >= base || (korb_id_get(fb) & 7u) != KORB_FID_BLOCK) return NULL;
+        for (uint32_t i = c->bref_n; i-- > 0; ) {
+            const uintptr_t eb = (uintptr_t)c->bref_base[i];
+            if (!(eb & 1u) && (const korb_value *)(eb & ~(uintptr_t)KORB_BREF_LL) == fb) return fb;
+        }
+        korb_value next = korb_ep_get(fb);
+        if (next != 0 && (next & 7u) == 0 && !VAL2ENV(next)->closed && VAL2ENV(next)->loc == fb) next = VAL2ENV(next)->prev;
+        h = next;
+    }
+    return NULL;
+}
 /* The same from an outer-scope link `h` (an EP cell's value). */
 const korb_value *
 korb_ep_home_base(const struct korb_vm *const vm, korb_value h)
@@ -3644,7 +3709,10 @@ korb_ep_home_base(const struct korb_vm *const vm, korb_value h)
     for (int d = 0; d < 64 && h != 0; d++) {
         const korb_value *fb;
         if (h & 1u) fb = (const korb_value *)(uintptr_t)(h & ~(uintptr_t)1u);
-        else if (!VAL2ENV(h)->closed && VAL2ENV(h)->loc != NULL) fb = VAL2ENV(h)->loc;   /* open: the frame is live */
+        else if (!VAL2ENV(h)->closed && VAL2ENV(h)->loc != NULL) {     /* open: the frame is live */
+            fb = VAL2ENV(h)->loc;
+            if (korb_ep_get(fb) != h && korb_id_get(fb) != VAL2ENV(h)->id) return NULL;   /* an identity-only env, its frame gone */
+        }
         else if ((VAL2ENV(h)->id & 7u) == KORB_FID_MAIN && KORB_ENV_P(VAL2ENV(h)->prev)) {   /* a returned binding eval */
             h = VAL2ENV(h)->prev;                       /* only an env: a slot link out of a closed scope is dead */
             continue;
@@ -11203,13 +11271,27 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
             korb_pat_note(c, 7, cur[0]);
             return RESULT_OK(KORB_FALSE);
         }
+        const bool plain_h = korb_exact_class_p(c, cur[0], KORB_C_HASH);   /* else its own #key? / #[] answer */
         for (uint32_t i = 0; i < p->n; i++) {
-            const int32_t idx = korb_hash_find(VAL2HASH(cur[0]), p->keys[i]);
+            int32_t idx = -1;
+            if (plain_h) idx = korb_hash_find(VAL2HASH(cur[0]), p->keys[i]);
+            else {
+                cur[1] = cur[0]; cur[2] = p->keys[i];
+                const RESULT kr = korb_send(c, cur + 3, korb_intern_lit(c->vm, "key?", 4), p->line, 1);
+                if (UNLIKELY(kr.state != KORB_NORMAL)) return kr;
+                idx = KORB_TRUTHY(kr.value) ? 0 : -1;
+            }
             if (idx < 0) {                                /* note it: the case/in tail raises NoMatchingPatternKeyError */
                 if (SYMBOL_P(p->keys[i])) { c->pat_key_mid = SYM2ID(p->keys[i]); c->pat_key_hash = cur[0]; }
                 return RESULT_OK(KORB_FALSE);
             }
-            cur[1] = korb_hash_pairs(VAL2HASH(cur[0]))[2 * idx + 1];
+            if (plain_h) cur[1] = korb_hash_pairs(VAL2HASH(cur[0]))[2 * idx + 1];
+            else {
+                cur[1] = cur[0]; cur[2] = p->keys[i];
+                const RESULT vr = korb_send(c, cur + 3, korb_intern_lit(c->vm, "[]", 2), p->line, 1);
+                if (UNLIKELY(vr.state != KORB_NORMAL)) return vr;
+                cur[1] = vr.value;
+            }
             RESULT r = korb_pat_match_1(c, base, cur + 2, KORB_REF_AT(&cur[1]), p->elems[i]);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             if (r.value != KORB_TRUE) return RESULT_OK(KORB_FALSE);
@@ -21944,7 +22026,8 @@ korb_raise_syntax_at(CTX *c, korb_value *slots, const char *generic, const char 
 {
     const char *const detail = c->vm->last_syntax_msg;
     const bool argerr = detail != NULL && c->vm->last_syntax_argerr;   /* CRuby raises a bad magic comment as ArgumentError */
-    c->vm->last_syntax_msg = NULL; c->vm->last_syntax_argerr = false;
+    const bool compile = detail != NULL && c->vm->last_syntax_compile;
+    c->vm->last_syntax_msg = NULL; c->vm->last_syntax_argerr = false; c->vm->last_syntax_compile = false;
     if (argerr) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s", detail);
     RESULT r = korb_raise(c, slots, KORB_E_SYNTAX, 0, "%s", detail ? detail : generic);
     if (fname != NULL && LIKELY(KORB_EXC_P(r.value))) {
@@ -21952,6 +22035,12 @@ korb_raise_syntax_at(CTX *c, korb_value *slots, const char *generic, const char 
         korb_ref eref = KORB_REF_AT(&slots[0]);
         slots[1] = UNWRAP(korb_str_new(c, slots + 1, fname, (uint32_t)strlen(fname)));
         korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(c->vm, "@__path", 7)), slots[1]);
+        if (compile) {                                  /* [path], no locations (CRuby's compile error) */
+            slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 1));
+            CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[1]));
+            slots[3] = slots[0]; slots[4] = slots[2];
+            CHECK(korb_send(c, slots + 5, korb_intern_lit(c->vm, "set_backtrace", 13), 0, 1));
+        }
         r.value = slots[0];
     }
     return r;
@@ -22046,6 +22135,20 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     for (korb_value o = cref_encl;
          KORB_CLASS_P(o) && VAL2CLASS(o)->name_sym != 0 && nencl < 16; o = VAL2CLASS(o)->enclosing)
         encl[nencl++] = VAL2CLASS(o)->name_sym;
+    /* the binding's own cref: the levels as written where it was taken (a compact `class A::B::C` is one level, so
+     * neither A nor A::B is searched), when they name that same class */
+    if (!cref_is_caller && cref == b0->cref && KORB_CLASS_P(cref) && b0->nest_cnt > 0 && b0->nest_cnt <= 16) {
+        uint32_t chain[16]; bool plain = true;
+        for (uint32_t i = 0; i < b0->nest_cnt; i++) {
+            if (b0->nest[i] == UINT32_MAX) { plain = false; break; }
+            chain[b0->nest_cnt - 1 - i] = b0->nest[i];
+        }
+        if (plain && korb_cref_resolve(c->vm, chain, b0->nest_cnt, 0) == cref) {
+            cref_name = b0->nest[0];
+            nencl = 0;
+            for (uint32_t i = 1; i < b0->nest_cnt; i++) encl[nencl++] = b0->nest[i];
+        }
+    }
     /* A named receiver's chain still sits on the CALLER's cref: it is searched
      * after the receiver's own (`module M; String.class_eval("X")` sees M::X),
      * and so does a binding taken in such an eval (pry's BasicObject session). */
@@ -22065,6 +22168,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     const uint32_t bind_mid = bind_mid0 ? bind_mid0 : c->eval_mid;
     c->vm->parse_anon_cref = cref != KORB_UNDEF && KORB_CLASS_P(cref) && VAL2CLASS(cref)->name_sym == 0 &&
                              (!VAL2CLASS(cref)->is_singleton || cref_is_caller);   /* class_eval on an unnamed class / instance_eval */
+    c->vm->parse_cref_top = cref == KORB_UNDEF && (!KORB_CLASS_P(b0->cref) || b0->cref == korb_builtin_class_obj(c->vm, KORB_C_OBJECT));
     /* only a string that spells `super` can need the binding's method's parameters */
     char *const zsuper_args = (s->len >= 5 && memmem(korb_str_ptr(s), s->len, "super", 5) != NULL) ? korb_bind_zsuper_args(c->vm, b0) : NULL;
     NODE *entry = koruby_parse_binding_eval(c, korb_str_ptr(s), s->len, fname, eline,
@@ -22074,6 +22178,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
                                             cref_name, nencl ? encl : NULL, nencl, cref_is_caller, zsuper_args);
     free(zsuper_args);
     c->vm->parse_anon_cref = false;
+    c->vm->parse_cref_top = false;
     korb_flush_parse_warnings(c, slots);
     free(decl); free(outer_names); free(outer_cnt);
     if (UNLIKELY(entry == NULL)) return korb_raise_syntax_at(c, slots, "syntax error in eval string", fname);
@@ -23152,6 +23257,8 @@ korb_bi_objspace_memsize(CTX *c, korb_value *slots, korb_slice args)
     if (!AROH_IS_GC_OBJECT(obj)) return RESULT_OK(LONG2FIX(0));
     struct korb_objspace_edges e = { .self = obj, .klass = KORB_NIL };
     korb_objspace_run(c, &e);
+    const AroObjectHeader *const h = (const AroObjectHeader *)(uintptr_t)obj;
+    if ((h->flags & KORB_OBJ_TYPE_MASK) == KORB_OBJ_OBJECT && (h->flags & KORB_FL_CDATA)) e.bytes += korb_cext_dsize(h);
     return RESULT_OK(LONG2FIX((korb_sword_t)e.bytes));
 }
 
@@ -24078,6 +24185,20 @@ korb_cov_add_method(struct korb_vm *const vm, const uint32_t fi, const uint32_t 
     f->meths[f->nmeths] = (struct korb_cov_meth){ name, sl, sc, el, ec, 0, NULL };
     return (int32_t)f->nmeths++;
 }
+int32_t
+korb_cov_add_branch(struct korb_vm *const vm, const uint32_t fi, const bool base, const uint32_t type,
+                    const uint32_t sl, const uint32_t sc, const uint32_t el, const uint32_t ec)
+{
+    if (fi >= vm->cov_n) return -1;
+    struct korb_cov_file *const f = &vm->cov_files[fi];
+    if (f->nbrs == f->brs_cap) {
+        f->brs_cap = f->brs_cap ? f->brs_cap * 2 : 16;
+        f->brs = realloc(f->brs, sizeof *f->brs * f->brs_cap);
+        if (!f->brs) abort();
+    }
+    f->brs[f->nbrs] = (struct korb_cov_br){ type, sl, sc, el, ec, base, 0 };
+    return (int32_t)f->nbrs++;
+}
 static struct korb_cov_dm *
 korb_cov_dm_slot(struct korb_vm *const vm, const void *const entry, const uint32_t mid, const bool add)
 {
@@ -24116,6 +24237,7 @@ static RESULT korb_bi_cov_setup(CTX *c, korb_value *slots, korb_slice a) {
     (void)slots;
     c->vm->cov_eval = KORB_TRUTHY(KORB_SLICE_GET(a, 0));
     c->vm->cov_methods = KORB_TRUTHY(KORB_SLICE_GET(a, 1));
+    c->vm->cov_branches = KORB_SLICE_LEN(a) > 2 && KORB_TRUTHY(KORB_SLICE_GET(a, 2));
     c->vm->cov_state = 1;
     return RESULT_OK(KORB_NIL);
 }
@@ -24133,6 +24255,7 @@ static RESULT korb_bi_cov_clear(CTX *c, korb_value *slots, korb_slice a) {
         struct korb_cov_file *const f = &c->vm->cov_files[i];
         for (uint32_t k = 0; k < f->nlines; k++) if (f->lines[k] > 0) f->lines[k] = 0;
         for (uint32_t k = 0; k < f->nmeths; k++) f->meths[k].count = 0;
+        for (uint32_t k = 0; k < f->nbrs; k++) f->brs[k].count = 0;
         f->nfirst = 0;
     }
     if (c->vm->cov_dm_cap) memset(c->vm->cov_dms, 0, sizeof *c->vm->cov_dms * c->vm->cov_dm_cap);
@@ -24149,15 +24272,15 @@ static RESULT korb_bi_cov_line_stub(CTX *c, korb_value *slots, korb_slice a) {
     if (!path || !src) abort();
     memcpy(src, korb_str_ptr(VAL2STR(slots[0])), VAL2STR(slots[0])->len); src[VAL2STR(slots[0])->len] = 0;
     const size_t len = VAL2STR(slots[0])->len;
-    const uint8_t st = vm->cov_state; const bool meths = vm->cov_methods;
+    const uint8_t st = vm->cov_state; const bool meths = vm->cov_methods, brs = vm->cov_branches;
     const uint32_t n0 = vm->cov_n;
-    vm->cov_state = 1; vm->cov_stub = true; vm->cov_methods = false;
+    vm->cov_state = 1; vm->cov_stub = true; vm->cov_methods = false; vm->cov_branches = false;
     NODE *const ast = koruby_parse_source(c, src, len, path, false);   /* the AST is immortal and never runs */
-    vm->cov_state = st; vm->cov_stub = false; vm->cov_methods = meths;
+    vm->cov_state = st; vm->cov_stub = false; vm->cov_methods = meths; vm->cov_branches = brs;
     free(src);
     korb_flush_parse_warnings(c, slots + 2);
     if (ast == NULL || vm->cov_n != n0 + 1) {
-        while (vm->cov_n > n0) { struct korb_cov_file *const f = &vm->cov_files[--vm->cov_n]; free(f->path); free(f->lines); free(f->meths); free(f->first); }
+        while (vm->cov_n > n0) { struct korb_cov_file *const f = &vm->cov_files[--vm->cov_n]; free(f->path); free(f->lines); free(f->meths); free(f->first); free(f->brs); }
         if (ast == NULL) { RESULT r = korb_raise_syntax_at(c, slots + 2, "syntax error", path); free(path); return r; }
         free(path);
         return RESULT_OK(KORB_NIL);
@@ -24166,7 +24289,7 @@ static RESULT korb_bi_cov_line_stub(CTX *c, korb_value *slots, korb_slice a) {
     struct korb_cov_file *const f = &vm->cov_files[n0];
     const uint32_t nl = f->nlines;
     int64_t *const lines = f->lines;
-    free(f->path); free(f->meths); free(f->first);
+    free(f->path); free(f->meths); free(f->first); free(f->brs);
     vm->cov_n = n0;
     RESULT r = korb_ary_new(c, slots + 2, nl + 1);
     if (r.state != KORB_NORMAL) { free(lines); return r; }
@@ -24220,6 +24343,18 @@ static RESULT korb_bi_cov_peek(CTX *c, korb_value *slots, korb_slice a) {
         slots[2] = UNWRAP(korb_ary_new(c, slots + 3, c->vm->cov_files[i].nfirst + 1));
         for (uint32_t k = 0; k < c->vm->cov_files[i].nfirst; k++)
             CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), LONG2FIX(c->vm->cov_files[i].first[k])));
+        CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[1]), slots[2]));
+        slots[2] = UNWRAP(korb_ary_new(c, slots + 3, c->vm->cov_files[i].nbrs + 1));   /* [base?, type, sl, sc, el, ec, count] */
+        for (uint32_t k = 0; k < c->vm->cov_files[i].nbrs; k++) {
+            const struct korb_cov_br b = c->vm->cov_files[i].brs[k];
+            slots[3] = UNWRAP(korb_ary_new(c, slots + 4, 7));
+            const korb_ref rec = KORB_REF_AT(&slots[3]);
+            CHECK(korb_ary_push_val(c, slots + 4, rec, b.base ? KORB_TRUE : KORB_FALSE));
+            CHECK(korb_ary_push_val(c, slots + 4, rec, ID2SYM(b.type)));
+            const int64_t nums[5] = { b.sl, b.sc, b.el, b.ec, (int64_t)b.count };
+            for (int q = 0; q < 5; q++) CHECK(korb_ary_push_val(c, slots + 4, rec, LONG2FIX((korb_sword_t)nums[q])));
+            CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[2]), slots[3]));
+        }
         CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[1]), slots[2]));
         CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[0]), slots[1]));
     }
@@ -24461,7 +24596,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__korb_mark_native", korb_bi_mark_native, 1);
     korb_builtin_define(c, "__syscall", korb_bi_syscall, -1);
     korb_builtin_define(c, "__trace_var_on", korb_bi_trace_var_on, 1);
-    korb_builtin_define(c, "__cov_setup", korb_bi_cov_setup, 2);
+    korb_builtin_define(c, "__cov_setup", korb_bi_cov_setup, -1);
     korb_builtin_define(c, "__trace_hooks", korb_bi_trace_hooks, 1);
     korb_builtin_define(c, "__trace_reentry", korb_bi_trace_reentry, 1);
     korb_builtin_define(c, "__alloc_trace", korb_bi_alloc_trace, -1);

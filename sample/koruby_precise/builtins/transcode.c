@@ -786,7 +786,13 @@ static RESULT korb_bi_transcodable(CTX *c, korb_value *slots, korb_slice args)
     char nb[64]; korb_tc_cstr(KORB_SLICE_GET(args, 0), nb, sizeof nb);
     struct korb_tc tc;
     (void)c;
-    return RESULT_OK(korb_tc_find(nb, &tc) ? KORB_TRUE : KORB_FALSE);
+    if (!korb_tc_find(nb, &tc)) return RESULT_OK(KORB_FALSE);
+    if (tc.kind == KTC_SB && tc.sb != NULL) {             /* a table that maps no byte: no converter in CRuby */
+        uint32_t i = 0;
+        while (i < 128 && tc.sb[i] == 0xFFFF) i++;
+        if (i == 128) return RESULT_OK(KORB_FALSE);
+    }
+    return RESULT_OK(KORB_TRUE);
 }
 
 /* Converter's view of the bytes read so far as one character of tc (CRuby's enc/trans byte patterns):

@@ -1985,7 +1985,7 @@ static RESULT korb_push_vis_methods(CTX *c, korb_value *slots, korb_ref result, 
          * private wherever they are instance methods — but a singleton copy made
          * by module_function is public, so honour its own visibility there. */
         const bool on_singleton = KORB_CLASS_P(KORB_REF_GET(klass_ref)) && VAL2CLASS(KORB_REF_GET(klass_ref))->is_singleton;
-        if (!on_singleton)
+        if (!on_singleton && (m->core || m->kind == KORB_METHOD_BUILTIN || m->kind == KORB_METHOD_CFUNC))
             for (uint32_t p = 0; p < priv_n; p++) if (m->mid == priv_mids[p]) { v = 1; break; }
         /* a definition nearer in the MRO hides the ancestors' — even when its own
          * visibility does not match, so `private :m` here keeps an ancestor's
@@ -3420,6 +3420,26 @@ RESULT korb_definee_class(CTX *c, korb_value *slots) {
     const RESULT r = korb_obj_singleton_for_eval(c, slots, d);
     if (LIKELY(r.state == KORB_NORMAL)) c->def_definee = r.value;
     return r;
+}
+/* A block whose own body runs `def`, handed to a method while an instance_eval / class_eval's definee is set:
+ * remember that definee for it.  A `def` it runs later (the method reset the definee, or a Proc of it is called
+ * long after: mdl's RuleSet) lands there, as CRuby's cref of the block. */
+RESULT korb_note_blk_definee(CTX *c, korb_value *slots, const NODE *block) {
+    struct korb_vm *const vm = c->vm;
+    if (vm->blk_definee == KORB_NIL) vm->blk_definee = UNWRAP(korb_hash_new(c, slots, 4));
+    slots[0] = vm->blk_definee;
+    slots[1] = LONG2FIX((korb_sword_t)(uintptr_t)block);
+    return korb_hash_set(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_REF_AT(&slots[1]), c->def_definee);
+}
+/* … the class a `def` in that block's frame (identity cell `block_id`) lands on, or nil */
+RESULT korb_blk_definee(CTX *c, korb_value *slots, korb_value block_id) {
+    const korb_value tab = c->vm->blk_definee;
+    if (tab == KORB_NIL) return RESULT_OK(KORB_NIL);
+    const int32_t i = korb_hash_find(VAL2HASH(tab), LONG2FIX((korb_sword_t)(block_id & ~(korb_value)7u)));
+    if (i < 0) return RESULT_OK(KORB_NIL);
+    const korb_value d = korb_hash_pairs(VAL2HASH(tab))[2 * i + 1];
+    if (KORB_CLASS_P(d) || !korb_singleton_able(c->vm, d)) return RESULT_OK(KORB_CLASS_P(d) ? d : KORB_NIL);
+    return korb_obj_singleton_for_eval(c, slots, d);
 }
 static RESULT korb_obj_exec_impl(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, bool singleton_definee) {
     if (UNLIKELY(block == NULL)) return korb_raise(c, slots, KORB_E_LOCALJUMP, 0, "no block given (yield)");

@@ -3,6 +3,41 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-25 に入れたもの（Rails の activerecord / actionpack / actionview のテストが 664 中 661 一致）
+
+- Array の - / difference / & / intersection / | / union / intersect? を CRuby の形に。16 要素以下は #hash を呼ばず #eql? で線形に、
+  それより大きいと hash set（1 要素 1 回の #hash）。前の実装は両側の #hash を毎回呼ぶ O(n·m) だった。
+- メソッドが返った後に呼ばれる proc（Hash の default proc など）の `$~` が、呼んだ側の `$~` を消さない（その proc の home の範囲で持つ）。
+- トップレベルの eval(String) の中の `module X` 本体は名前付き（rubygems の Kernel#require が `File` を字句で引く）。
+- binding の eval は、`binding` を書いた所の字句のネストで定数を探す（compact な `class A::B::C`）。
+- Marshal.load の 'U' はオブジェクトを payload の前に link 表へ入れる（自分を指す payload）。
+- C 拡張のメソッドが Ruby に戻ったら rb_errinfo を元に戻す（msgpack の後に sqlite3 が古い例外を raise していた）。
+- Hash パターンを Hash のサブクラスに当てるときは #key? / #[] を呼ぶ。ユーザーの `def public` / `def included` … は public。
+- eval した class 本体の `yield` の SyntaxError は backtrace が path だけ。error_highlight は同じ名前が 2 つあると先の方を指す。
+
+## 2026-10-24 に入れたもの
+
+### Coverage の branches（simplecov の branch 系が CRuby と一致）
+
+- `Coverage.start(branches: true)` / `:all` / `peek_result` に `:branches`。if / unless / 三項 / elsif / while / until / case（when・in）/ `&.`
+  （`a&.x = v` を含む）の枝を、CRuby（prism compiler）と同じ id・位置・回数で数える。parse.c が枝ごとに node_cov_branch を入れる。
+  - id は compile 順: unless は else が先、while は本体が条件より先、case/when は when の値の後に本体（subject 無しは本体が先）、
+    case/in は pattern・guard・本体の順。
+  - CRuby が畳む条件（リテラル、`(1; 2)`、`__LINE__`、静的な配列・範囲を前に置いた括弧など）は記録せず、死んだ側も数えない。
+  - 位置: 空の then は条件の終わりの幅 0、else の無い unless の else は構文全体、`&.` は呼び出しの終わりまで（ブロックを含まない）。
+- simplecov の 156 spec ファイルがファイルごとに CRuby と一致（static_coverage_extractor 201、coverage_accumulator 67、configuration 684）。
+
+### 書記素クラスタの GB9c と、Onigmo の Grapheme_Cluster_Break そのものの表
+
+- `"त्र".grapheme_clusters.size` が 1（InCB の Consonant / Linker / Extend）。astrogre の表を `\p{Grapheme_Cluster_Break=...}` から作り直し、
+  Thai の SARA AM（SpacingMark）や Prepend（手書き 15 範囲 → 27 文字）も CRuby と同じに。
+
+### ObjectSpace.memsize_of の dsize・ブロックの中の def・GC.stat(hash)
+
+- `GC.stat(hash)` は全部のキーを書く（前は hash に既にあるキーだけ）。
+- memsize_of は C 拡張の typed data の dsize を足す（msgpack の Factory / Buffer）。
+- メソッドの中のブロックで def したメソッドは Object の public（直接メソッドの中に書いたときと同じ）。
+
 ## 2026-10-22 に入れたもの
 
 ### define_method の本体の中のブロックの return、set_trace_func（test_settracefunc 52 → 46）

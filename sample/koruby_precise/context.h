@@ -454,6 +454,8 @@ typedef struct KorbBinding {
                                       * reach the C builtin, whose caller frame is the only record of the site */
     uint32_t method_mid;             /* the method this binding was taken in, resolved at capture (an eval'd
                                       * `__method__` answers it); 0 at top level */
+    const uint32_t *nest;            /* immortal: the lexical nesting at the `binding` call (node_nesting's form); NULL = unknown */
+    uint32_t nest_cnt;
 } KorbBinding;
 
 /* bound Method object (obj.method(:sym)): receiver + interned method id. */
@@ -1386,6 +1388,7 @@ struct korb_vm {
     uint32_t refine_cross_cnt, refine_cross_cap;
     uint32_t boot_sym_cnt;        /* sym_cnt when the prelude finished: an @__x named before it is koruby's own */
     bool parse_anon_cref;         /* the eval(String) being parsed runs under an unnamed class (class_eval) */
+    bool parse_cref_top;          /* … or under the top-level cref (Kernel#eval of a top-level binding) */
     struct korb_file_locals { uint32_t fsym; const struct korb_locals_info *li; } *file_locals;   /* a file's top-level local names (Proc#binding) */
     uint32_t file_locals_cnt, file_locals_cap;
     struct korb_shtrans_ent { uint32_t shape, sym, child; } *shtrans;   /* (shape, ivar) → child shape (korb_shape_transition) */
@@ -1514,6 +1517,7 @@ struct korb_vm {
     korb_value     vis_clone_holders;    /* Array of the classes / refinements holding a korb_method.vis_clone (or nil) */
     korb_value     top_refinements;      /* Hash: file symbol (Integer) => the set its top-level `using` made (or nil) */
     korb_value     dm_refinements;       /* Hash: block body entry (Integer) => its lexical set: a define_method'd body, a block that ran `using` (or nil) */
+    korb_value     blk_definee;          /* Hash: has_def block entry (Integer) => the eval definee it was handed under (korb_note_blk_definee) */
     korb_value     sym_proc_cache[64];   /* Symbol#to_proc's Procs by id (CRuby's sym_proc_cache: the same Proc back) */
     uint32_t       sym_proc_mid[64];
     /* Active streaming-each sink for a (possibly infinite) generator enumerator.
@@ -1740,6 +1744,7 @@ struct korb_vm {
     bool        parse_debug_fsl;     /* RubyVM::InstructionSequence#eval of a debug_frozen_string_literal compile */
     bool        parsing_main;        /* the main script is being parsed: -K sets its source encoding (not the prelude's, a require's) */
     bool        last_syntax_argerr;  /* that detail is an ArgumentError in CRuby (PM_ERROR_LEVEL_ARGUMENT: a bad magic comment) */
+    bool        last_syntax_compile; /* …a compile-time error (Invalid yield): the backtrace is only the path */
     char *title_area;                /* the original argv strings' memory, which ps shows ($0 = / setproctitle) */
     size_t title_len;
     bool defer_syntax_exit;          /* main script: a SyntaxError is reported after -r and at_exit run, not at once */
@@ -1831,7 +1836,7 @@ struct korb_vm {
     struct korb_cov_file *cov_files;
     uint32_t cov_n, cov_cap;
     uint8_t cov_state;                 /* 0 idle, 1 set up (instrument, do not count), 2 running */
-    bool cov_eval, cov_methods;
+    bool cov_eval, cov_methods, cov_branches;
     bool cov_stub;                     /* Coverage.line_stub's parse: a private entry, never live (korb_bi_cov_line_stub) */
     struct korb_cov_dm { const void *entry; uint32_t mid; uint64_t count; } *cov_dms;   /* define_method'd calls, by (body, name) */
     uint32_t cov_dm_n, cov_dm_cap;     /* open addressing, cap a power of two */
@@ -1863,13 +1868,17 @@ struct korb_vm {
     bool alloc_saved_stress;
     uint64_t alloc_saved_iv;
 };
-struct korb_cov_meth { uint32_t name, sl, sc, el, ec; uint64_t count; const void *entry; };   /* name 0: a block (its entry), a method once define_method'd */
+struct korb_cov_meth { uint32_t name, sl, sc, el, ec; uint64_t count; const void *entry; };
+/* branches: a construct's record (base) then its branches', in CRuby's id order (the record's index is its id) */
+struct korb_cov_br { uint32_t type, sl, sc, el, ec; bool base; uint64_t count; };   /* name 0: a block (its entry), a method once define_method'd */
 struct korb_cov_file {
     char *path;
     int64_t *lines;                    /* per line: -1 = not a line event (nil), else its count */
     uint32_t nlines;
     struct korb_cov_meth *meths;
     uint32_t nmeths, meths_cap;
+    struct korb_cov_br *brs;
+    uint32_t nbrs, brs_cap;
     uint32_t *first;                   /* lines in the order they first ran (oneshot_lines) */
     uint32_t nfirst, first_cap;
     bool live;                         /* false once Coverage.result stopped / cleared it away */
@@ -1880,6 +1889,7 @@ void korb_cext_visit_roots(CTX *c, void *ctx, void (*visit)(void *, void **));
 void korb_cext_weak_walk(CTX *c);
 void korb_cext_scan(void *payload, void *ctx, void (*visit)(void *, void **));
 void korb_cext_finalize(void *payload);
+size_t korb_cext_dsize(const void *payload);
 /* The thread / fiber running now, as one word (main thread and root fiber are 0,
  * so a Proc made before the thread subsystem booted still matches the main thread). */
 static inline uintptr_t korb_exec_ctx_key(const struct korb_vm *const vm) {
@@ -2256,6 +2266,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->vis_clone_holders);        \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->top_refinements);          \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->dm_refinements);           \
+    ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->blk_definee);              \
     for (uint32_t _pi = 0; _pi < 64; _pi++)                                  \
         if ((c)->vm->sym_proc_mid[_pi] != 0)                                 \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->sym_proc_cache[_pi]); \

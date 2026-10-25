@@ -24,6 +24,8 @@ agre_grapheme_end(const uint8_t *restrict s, size_t len, size_t pos)
     bool pict = (prev & AGRE_GCB_EXTPICT) != 0;
     /* GB12/GB13: regional indicators only pair up, so join on odd counts. */
     unsigned ri = (AGRE_GCB_CLASS(prev) == AGRE_GCB_RI);
+    /* GB9c: 1 after an InCB consonant (Extend / Linker since), 2 once a Linker followed it */
+    int incb = (prev & AGRE_INCB_CONSONANT) ? 1 : 0;
 
     while (pos < len) {
         n = agre_utf8_decode(s + pos, len - pos, &cp);
@@ -45,6 +47,7 @@ agre_grapheme_end(const uint8_t *restrict s, size_t len, size_t pos)
         else if (b == AGRE_GCB_EXTEND || b == AGRE_GCB_ZWJ) join = true;   /* GB9 */
         else if (b == AGRE_GCB_SPACINGMARK) join = true;                   /* GB9a */
         else if (a == AGRE_GCB_PREPEND) join = true;                       /* GB9b */
+        else if (incb == 2 && (cur & AGRE_INCB_CONSONANT)) join = true;    /* GB9c */
         else if (a == AGRE_GCB_ZWJ && pict && (cur & AGRE_GCB_EXTPICT)) join = true;  /* GB11 */
         else if (a == AGRE_GCB_RI && b == AGRE_GCB_RI && (ri & 1)) join = true;       /* GB12/13 */
         else join = false;                                                 /* GB999 */
@@ -54,6 +57,9 @@ agre_grapheme_end(const uint8_t *restrict s, size_t len, size_t pos)
         if (cur & AGRE_GCB_EXTPICT) pict = true;
         else if (b != AGRE_GCB_EXTEND && b != AGRE_GCB_ZWJ) pict = false;
         ri = (b == AGRE_GCB_RI) ? ri + 1 : 0;
+        if (cur & AGRE_INCB_CONSONANT) incb = 1;
+        else if (cur & AGRE_INCB_LINKER) incb = incb ? 2 : 0;
+        else if (!(cur & AGRE_INCB_EXTEND)) incb = 0;
         prev = cur;
     }
     return pos;

@@ -3583,7 +3583,12 @@ korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
      * DEFINED, never the caller's (docs/refinements.md). */
     const bool refine_on = UNLIKELY(vm->refinements_active);
     const bool refine_scope = refine_on && c->refinements != m->refine_set;   /* same set: nothing to swap */
-    if (cref_scope) { korb_cref_push(c); c->def_definee = KORB_NIL; c->cvar_cref = KORB_NIL; }
+    if (cref_scope) {
+        if (UNLIKELY(block != NULL && block != KORB_BLK_CPROC && block->head.kind == &kind_node_entry && block->head.flags.has_def) &&
+            c->def_definee != KORB_NIL)
+            CHECK(korb_note_blk_definee(c, base + locals_cnt, block));   /* a `def` in it keeps the eval's definee */
+        korb_cref_push(c); c->def_definee = KORB_NIL; c->cvar_cref = KORB_NIL;
+    }
     if (refine_scope) {
         korb_refine_push(c); c->refinements = m->refine_set;
         /* its yields run under the block's own (lexical) set: off the fast path */

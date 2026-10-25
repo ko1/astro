@@ -47,6 +47,7 @@ struct kp_frame {
                                * it happens to sit inside lexically. */
     uint32_t class_name_sym;  /* enclosing class/module body's const name (0 = not a class body) — for Module.nesting */
     uint32_t body_label;      /* class/module/singleton body: its backtrace label (0 = not such a body) — see kp_block_label */
+    bool has_def;             /* a block body that runs a plain `def` (its entry's head.flags.has_def) */
     bool block_body;          /* a block/lambda body: `self` inside it can have been rebound (Class.new,
                                * class_eval), so a `class X` here nests by LEXICAL scope, not by self. */
     bool anon_class_body;     /* `class << obj` — the cref is a class with no name, so constants must be
@@ -141,6 +142,7 @@ struct kp_ctx {
                                * prism reports it per StringNode, but NOT on an InterpolatedStringNode whose parts
                                * are all literal (a `<<~` heredoc), so that case reads the file's setting here. */
     const char *syntax_err;   /* a compile-time error found while lowering (bad Regexp literal): parse fails */
+    bool syntax_compile;      /* …one CRuby's compile.c raises (Invalid yield): its backtrace is the path alone */
     uint32_t eval_aliases[8]; /* `alias x eval`: names that get eval's hidden-binding lowering too */
     uint32_t eval_alias_cnt;
     uint32_t eval_method_mid; /* eval(str, binding): the method the BINDING was taken in, so `__method__`
@@ -160,6 +162,7 @@ struct kp_ctx {
     uint32_t seed_chain_len;
     int32_t cov_fi;           /* Coverage: this source's entry in vm->cov_files, -1 = not measured */
     const pm_node_t *cov_blk; /* Coverage methods: the block literal transduce_block_parts is about to build */
+    int cov_br_mute;          /* Coverage branches: > 0 inside a branch CRuby does not compile (a folded condition's dead side) */
     size_t ln_idx;            /* kp_line: the line offset index found last */
     bool tr_ok;               /* TracePoint records for this source (not the prelude) */
     uint32_t tr_file;         /* its file symbol */
@@ -1217,9 +1220,130 @@ transduce_opt(struct kp_ctx *tc, const pm_node_t *node)
 }
 
 static NODE *massign_general(struct kp_ctx *tc, const pm_node_list_t *lefts, const pm_node_t *rest, const pm_node_list_t *rights, NODE *rhs);
+
+/* Coverage branches: a construct's record (base) and its branches', appended in the order CRuby numbers them
+ * (the base after an if's condition, before a case's subject; a construct's branches right after its base) */
+static inline bool kp_cov_br_on(const struct kp_ctx *tc) { return UNLIKELY(tc->cov_fi >= 0) && tc->c->vm->cov_branches && tc->cov_br_mute == 0; }
+/* a literal CRuby compiles to nothing when its value is unused (a parenthesized sequence's non-last statements) */
+static bool
+kp_cov_static_lit(const pm_node_t *n)
+{
+    switch (PM_NODE_TYPE(n)) {
+      case PM_INTEGER_NODE: case PM_FLOAT_NODE: case PM_RATIONAL_NODE: case PM_IMAGINARY_NODE: case PM_SYMBOL_NODE:
+      case PM_STRING_NODE: case PM_NIL_NODE: case PM_TRUE_NODE: case PM_FALSE_NODE: return true;
+      case PM_ARRAY_NODE: {
+        const pm_array_node_t *a = (const pm_array_node_t *)n;
+        for (size_t i = 0; i < a->elements.size; i++) if (!kp_cov_static_lit(a->elements.nodes[i])) return false;
+        return true;
+      }
+      case PM_HASH_NODE: {
+        const pm_hash_node_t *h = (const pm_hash_node_t *)n;
+        for (size_t i = 0; i < h->elements.size; i++) {
+            const pm_node_t *e = h->elements.nodes[i];
+            if (!PM_NODE_TYPE_P(e, PM_ASSOC_NODE)) return false;
+            if (!kp_cov_static_lit(((const pm_assoc_node_t *)e)->key) || !kp_cov_static_lit(((const pm_assoc_node_t *)e)->value)) return false;
+        }
+        return true;
+      }
+      case PM_RANGE_NODE: {
+        const pm_range_node_t *r = (const pm_range_node_t *)n;
+        return (!r->left || kp_cov_static_lit(r->left)) && (!r->right || kp_cov_static_lit(r->right));
+      }
+      default: return false;
+    }
+}
+static bool kp_cov_popped_empty(const pm_node_t *n)
+{
+    if (PM_NODE_TYPE_P(n, PM_PARENTHESES_NODE)) {
+        const pm_node_t *b = ((const pm_parentheses_node_t *)n)->body;
+        if (b == NULL) return true;
+        if (!PM_NODE_TYPE_P(b, PM_STATEMENTS_NODE)) return kp_cov_popped_empty(b);
+        const pm_statements_node_t *st = (const pm_statements_node_t *)b;
+        for (size_t i = 0; i < st->body.size; i++) if (!kp_cov_popped_empty(st->body.nodes[i])) return false;
+        return true;
+    }
+    return kp_cov_static_lit(n) || PM_NODE_TYPE_P(n, PM_SELF_NODE) || PM_NODE_TYPE_P(n, PM_INSTANCE_VARIABLE_READ_NODE) ||
+           PM_NODE_TYPE_P(n, PM_REGULAR_EXPRESSION_NODE);
+}
+/* a condition that compiles to one putobject: 1 truthy, -1 falsy, 0 not (pm_compile_branch_condition's default case) */
+static int
+kp_cov_putobject(const pm_node_t *n)
+{
+    switch (PM_NODE_TYPE(n)) {
+      case PM_INTEGER_NODE: case PM_FLOAT_NODE: case PM_RATIONAL_NODE: case PM_IMAGINARY_NODE: case PM_SYMBOL_NODE:
+      case PM_TRUE_NODE: case PM_SOURCE_LINE_NODE: case PM_SOURCE_ENCODING_NODE: case PM_REGULAR_EXPRESSION_NODE: return 1;
+      case PM_FALSE_NODE: return -1;
+      case PM_RANGE_NODE: return kp_cov_static_lit(n) ? 1 : 0;
+      case PM_PARENTHESES_NODE: {
+        const pm_node_t *b = ((const pm_parentheses_node_t *)n)->body;
+        if (b == NULL) return 0;
+        if (!PM_NODE_TYPE_P(b, PM_STATEMENTS_NODE)) return kp_cov_putobject(b);
+        const pm_statements_node_t *st = (const pm_statements_node_t *)b;
+        if (st->body.size == 0) return 0;
+        for (size_t i = 0; i + 1 < st->body.size; i++) if (!kp_cov_popped_empty(st->body.nodes[i])) return 0;
+        return kp_cov_putobject(st->body.nodes[st->body.size - 1]);
+      }
+      default: return 0;
+    }
+}
+/* the condition CRuby folds (pm_compile_branch_condition): no branch record, only the live side compiled */
+static int
+kp_cov_fold(const pm_node_t *p)
+{
+    switch (PM_NODE_TYPE(p)) {
+      case PM_FALSE_NODE: case PM_NIL_NODE: return -1;
+      case PM_FLOAT_NODE: case PM_IMAGINARY_NODE: case PM_INTEGER_NODE: case PM_LAMBDA_NODE: case PM_RATIONAL_NODE:
+      case PM_REGULAR_EXPRESSION_NODE: case PM_STRING_NODE: case PM_SYMBOL_NODE: case PM_TRUE_NODE: return 1;
+      default: return kp_cov_putobject(p);
+    }
+}
+static int32_t
+kp_cov_br_at(struct kp_ctx *tc, const bool base, const char *type, const pm_location_t *loc)
+{
+    const pm_line_column_t s0 = kp_line_column(tc->parser, loc->start);
+    const pm_line_column_t e0 = kp_line_column(tc->parser, loc->start + loc->length);
+    return korb_cov_add_branch(tc->c->vm, (uint32_t)tc->cov_fi, base, korb_intern(tc->c->vm, type, strlen(type)),
+                               (uint32_t)s0.line, s0.column, (uint32_t)e0.line, e0.column);
+}
+/* a branch's code: its statements, else the construct itself (CRuby's location for an absent else) */
+static const pm_location_t *
+kp_cov_stmts_loc(const pm_statements_node_t *st, const pm_node_t *dflt)
+{
+    return st && st->body.size ? &st->base.location : &dflt->location;
+}
+static NODE *kp_cov_br_wrap(struct kp_ctx *tc, int32_t bi, NODE *body)
+{
+    return bi >= 0 ? ALLOC_node_seq(ALLOC_node_cov_branch((uint32_t)tc->cov_fi, (uint32_t)bi), body) : body;
+}
+/* `recv&.m`: the base and both branches at the call (CRuby's location for all three); the then index, or -1 */
+static int32_t
+kp_cov_safenav(struct kp_ctx *tc, const pm_node_t *call)
+{
+    if (!kp_cov_br_on(tc)) return -1;
+    /* up to the call's own end — `)`, the last argument or the name, whichever is last — not its block (CRuby) */
+    const pm_call_node_t *const cn = (const pm_call_node_t *)call;
+    uint32_t end = 0; bool found = false;
+    if (cn->closing_loc.length > 0) { end = cn->closing_loc.start + cn->closing_loc.length; found = true; }
+    if (cn->arguments) { const uint32_t e = cn->arguments->base.location.start + cn->arguments->base.location.length; if (!found || e > end) { end = e; found = true; } }
+    if (cn->message_loc.length > 0) { const uint32_t e = cn->message_loc.start + cn->message_loc.length; if (!found || e > end) { end = e; found = true; } }
+    if (!found) end = cn->closing_loc.start + cn->closing_loc.length;
+    const pm_location_t loc = { call->location.start, end - call->location.start };
+    (void)kp_cov_br_at(tc, true, "&.", &loc);
+    const int32_t bt = kp_cov_br_at(tc, false, "then", &loc);
+    (void)kp_cov_br_at(tc, false, "else", &loc);
+    return bt;
+}
+/* the guarded call with its counters: nil → the else branch, else the then branch runs the call */
+static NODE *
+kp_cov_safe_guard(struct kp_ctx *tc, int32_t bt, uint32_t tmp, NODE *call)
+{
+    NODE *const g = ALLOC_node_nil_guard(bake_lget(tc, tmp), kp_cov_br_wrap(tc, bt, call));
+    return bt >= 0 ? ALLOC_node_seq(ALLOC_node_cov_branch_nil(bake_lget(tc, tmp), (uint32_t)tc->cov_fi, (uint32_t)bt + 1), g) : g;
+}
 static NODE *assign_target_from_synth(struct kp_ctx *tc, const pm_node_t *t, uint32_t src_local);
 static NODE *assign_target_from_synth_r(struct kp_ctx *tc, const pm_node_t *t, uint32_t src_local, int32_t recv_local);
 static uint32_t alloc_synth_local(struct kp_ctx *tc);
+static uint32_t *kp_nesting_baked(const struct kp_ctx *tc, uint32_t *out_n);
 static NODE *bake_lset(struct kp_ctx *tc, uint32_t idx, NODE *val);
 
 /* Build a node_rescue chain from a prism rescue-clause list (one clause per
@@ -2561,12 +2685,14 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
     if (tc->cur_node) kp_trace_body(tc, body, KORB_TR_BCALL, tc->cur_node);
     void *const linfo = build_locals_info(tc);      /* before pop_frame: it frees the frame */
     const bool bref_blk = tc->frame->block_backref;
+    const bool blk_has_def = tc->frame->has_def;
     uint32_t frame_size = pop_frame(tc);    /* block locals (+2 if the block yields) */
     if (bref_blk) body = ALLOC_node_bref_block(body, frame_size);   /* `$~` here is the home method's */
     uint32_t blk_top = 0;
     const uint32_t blk_label = kp_block_label(tc, &blk_top);
     NODE *entry = ALLOC_node_entry(body, bparams, frame_size, destructure_n, destructure_spec, destr_len, cap_depth, cap_ns, cap_yield, rest_slot, opt_defaults, req_cnt, kw_info, build_param_info(tc, blk_params), linfo, blk_param_slot, post_cnt, -1, 0, 0, blk_label, blk_top, 0);
     if (cov_mi >= 0) tc->c->vm->cov_files[tc->cov_fi].meths[cov_mi].entry = entry;
+    if (blk_has_def) entry->head.flags.has_def = 1;
     /* backtrace: KORB_ID_OFF marks "this block has an enclosing frame", which is
      * all the link a C-driven yield rebuilds needs — the PREV handle names that
      * frame's base directly. */
@@ -3233,6 +3359,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         const uint32_t tr = alloc_synth_local(tc), tv = alloc_synth_local(tc);
         /* receiver first, then the right-hand side (CRuby's evaluation order) */
         NODE *const store_recv = bake_lset(tc, tr, transduce(tc, cn->receiver));
+        const int32_t safe_cov = safe ? kp_cov_safenav(tc, (const pm_node_t *)cn) : -1;
         NODE *const store_val = bake_lset(tc, tv, transduce(tc, cn->arguments->arguments.nodes[0]));
         /* the setter call is an ordinary node_send: it must carry self_off so a
          * private `attr=` stays callable only through `self.` */
@@ -3247,7 +3374,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         NODE *const set = KP_LINK(tc, node_send, mid, kp_flink(tc, line), self_off, argv, 2);
         bake_add(tc, &set->u.node_send.self_off);
         NODE *body = ALLOC_node_seq(store_val, ALLOC_node_seq(set, bake_lget(tc, tv)));
-        if (safe) body = ALLOC_node_nil_guard(bake_lget(tc, tr), body);   /* nil receiver: no rhs, no call */
+        if (safe) body = kp_cov_safe_guard(tc, safe_cov, tr, body);   /* nil receiver: no rhs, no call */
         return ALLOC_node_seq(store_recv, body);
     }
 
@@ -3260,19 +3387,8 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
          (PM_NODE_TYPE_P(cn->receiver, PM_CONSTANT_PATH_NODE) &&              /* `::Module.nesting` (irb) */
           ((const pm_constant_path_node_t *)cn->receiver)->parent == NULL &&
           strcmp(kp_cid_cstr(tc, ((const pm_constant_path_node_t *)cn->receiver)->name), "Module") == 0))) {
-        uint32_t syms[64]; uint32_t n = 0;
-        for (struct kp_frame *f = tc->frame; f && n < 64; f = f->prev) {
-            if (f->class_name_sym != 0) syms[n++] = f->class_name_sym;
-            else if (f->sclass_of_self) syms[n++] = UINT32_MAX;   /* the next outer class's singleton (node_nesting) */
-        }
-        for (uint32_t k = tc->seed_chain_len; k-- > 0 && n < 64; ) syms[n++] = tc->seed_chain[k];   /* eval(String) cref */
-        /* calloc, not malloc: the operand is typed `const char *`, so the node
-         * hash runs hash_cstr over these bytes.  At top level n == 0 and the
-         * one-element padding would be uninitialized — a per-process hash, which
-         * makes --compiled-only miss the SD the bake produced. */
-        uint32_t *baked = calloc(n ? n : 1, sizeof(uint32_t));   /* immortal (baked into the node) */
-        if (!baked) abort();
-        for (uint32_t i = 0; i < n; i++) baked[i] = syms[i];
+        uint32_t n;
+        const uint32_t *const baked = kp_nesting_baked(tc, &n);
         return ALLOC_node_nesting((const char *)(const void *)baked, n);
     }
 
@@ -3349,14 +3465,15 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
          * code read the temp as its receiver (recv_node below).  node_send_safe
          * only covers the block-less form. */
         const bool blk_safe = (cn->base.flags & PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) != 0;
-        int32_t safe_tmp = -1;
+        int32_t safe_tmp = -1, safe_cov = -1;
         NODE *safe_set = NULL;
         if (blk_safe) {
             safe_tmp = (int32_t)alloc_synth_local(tc);
             safe_set = bake_lset(tc, (uint32_t)safe_tmp, transduce(tc, cn->receiver));
+            safe_cov = kp_cov_safenav(tc, (const pm_node_t *)cn);
         }
         #define RECV_NODE() (safe_tmp >= 0 ? bake_lget(tc, (uint32_t)safe_tmp) : transduce(tc, cn->receiver))
-        #define SAFE_WRAP(call) (safe_tmp >= 0 ? ALLOC_node_seq(safe_set, ALLOC_node_nil_guard(bake_lget(tc, (uint32_t)safe_tmp), (call))) : (call))
+        #define SAFE_WRAP(call) (safe_tmp >= 0 ? ALLOC_node_seq(safe_set, kp_cov_safe_guard(tc, safe_cov, (uint32_t)safe_tmp, (call))) : (call))
         /* `recv.m(args, &proc)` — forward a runtime Proc.  Evaluate the proc into
          * a rooted synth local, then node_send_blkproc reads it. */
         if (PM_NODE_TYPE_P(cn->block, PM_BLOCK_ARGUMENT_NODE)) {
@@ -3596,11 +3713,12 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
          * `@sorted&.insert(@sorted.bsearch_index { … })` is exactly this shape).
          * Evaluate the receiver into a temp and guard the whole call on it, the
          * way the block form (SAFE_WRAP) already does. */
-        int32_t safe_tmp = -1;
+        int32_t safe_tmp = -1, safe_cov = -1;
         NODE *safe_set = NULL;
-        if (safe && argc > 0) {
+        if (safe && (argc > 0 || kp_cov_br_on(tc))) {     /* Coverage branches count both sides: the guarded form too */
             safe_tmp = (int32_t)alloc_synth_local(tc);
             safe_set = bake_lset(tc, (uint32_t)safe_tmp, transduce(tc, cn->receiver));
+            safe_cov = kp_cov_safenav(tc, (const pm_node_t *)cn);
             safe = false;                                  /* the guard replaces node_send_safe */
         }
         /* `recv.m(pos..., k: v...)` with literal symbol keys (no **splat, no `k:` shorthand)
@@ -3653,7 +3771,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
             argv[1 + i] = transduce(tc, cn->arguments->arguments.nodes[i]);
         tc->chain = saved;
         #define KP_SAFE_GUARD(call) (safe_tmp >= 0 \
-            ? ALLOC_node_seq(safe_set, ALLOC_node_nil_guard(bake_lget(tc, (uint32_t)safe_tmp), (call))) : (call))
+            ? ALLOC_node_seq(safe_set, kp_cov_safe_guard(tc, safe_cov, (uint32_t)safe_tmp, (call))) : (call))
         if (safe) { NODE *sf = KP_LINK(tc, node_send_safe, mid, kp_flink(tc, line), self_off, argv, cnt);
                     bake_add(tc, &sf->u.node_send_safe.self_off);   /* recv&.m still honours private/protected */
                     return sf; }
@@ -3796,6 +3914,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
     /* `module_function` mode: an instance def also becomes a singleton method on
      * self (the module).  recv_node = self for the singleton copy. */
     bool mod_func = !recv && tc->frame->module_function_mode;
+    if (!recv && tc->frame->block_body) tc->frame->has_def = true;
     if (recv)           WITH_CHAIN(tc, 1, (recv_node = transduce(tc, recv)));
     else if (mod_func)  WITH_CHAIN(tc, 1, (recv_node = bake_self(tc)));
 
@@ -3830,7 +3949,11 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
     if (tc->in_eval)
         for (const struct kp_frame *f = tc->frame; f != NULL && f->prev != NULL; f = f->prev)
             if (f->body_label != 0) { in_eval_body = true; break; }
-    const uint32_t sclass_cref = (tc->frame->anon_cref_method ? 1u : 0u) | (in_eval_body ? 2u : 0u);
+    /* bit 4: in a block (blocks only, out to) a method body — the frame names the block, not the method */
+    const struct kp_frame *mf = tc->frame;
+    while (mf != NULL && mf->block_body && !mf->dm_body) mf = mf->prev;
+    const bool in_method_block = mf != NULL && mf != tc->frame && mf->method_mid != 0;
+    const uint32_t sclass_cref = (tc->frame->anon_cref_method ? 1u : 0u) | (in_eval_body ? 2u : 0u) | (in_method_block ? 4u : 0u);
     const pm_constant_id_list_t *const reordered = kp_param_first_locals(tc, &dn->locals, ps);
     /* `def m(*, a)`: the posts sit at rest_slot+1, so the anonymous rest needs the
      * slot kp_param_first_locals reserves — without that list there is nowhere to put it. */
@@ -4232,7 +4355,7 @@ transduce_class(struct kp_ctx *tc, const pm_class_node_t *cn)
      * resolved from the top, so its constants go through self (racc's
      * `Module.new { instance_eval(parser_src) }`) */
     if (kp_enclosing_body_anon(tc)) tc->frame->anon_class_body = true;   /* `class << obj; class X`: X's name is per run */
-    if (tc->in_eval && (tc->seed_class_name == 0 || tc->seed_cref_is_caller)) tc->frame->anon_class_body = true;
+    if (tc->in_eval && ((tc->seed_class_name == 0 && !tc->c->vm->parse_cref_top) || tc->seed_cref_is_caller)) tc->frame->anon_class_body = true;
     if (dyn_base != NULL) tc->frame->anon_class_body = true;   /* `class m::X`: which X is per run */
     const uint32_t blabel = tc->frame->body_label = kp_body_label(tc, 'c', name_sym);   /* backtrace label; blocks inside read it */
     NODE *body;
@@ -4726,7 +4849,7 @@ transduce_module(struct kp_ctx *tc, const pm_module_node_t *mn)
     push_frame(tc, &mn->locals);
     tc->frame->class_name_sym = nest_sym;       /* for Module.nesting (the whole path for `class A::B`) */
     if (kp_enclosing_body_anon(tc)) tc->frame->anon_class_body = true;   /* `class << obj; class X`: X's name is per run */
-    if (tc->in_eval && (tc->seed_class_name == 0 || tc->seed_cref_is_caller)) tc->frame->anon_class_body = true;   /* see the class body */
+    if (tc->in_eval && ((tc->seed_class_name == 0 && !tc->c->vm->parse_cref_top) || tc->seed_cref_is_caller)) tc->frame->anon_class_body = true;   /* see the class body */
     if (dyn_base != NULL) tc->frame->anon_class_body = true;   /* `module m::X`: which X is per run */
     const uint32_t blabel = tc->frame->body_label = kp_body_label(tc, 'm', name_sym);
     NODE *body;
@@ -4902,6 +5025,28 @@ kp_binding_scope_tbl(struct kp_ctx *tc, uint32_t *out_name_cnt)
     return tbl;
 }
 
+/* The lexically enclosing class / module bodies, innermost first (UINT32_MAX = `class << self`), as an immortal array
+ * for a node operand: node_nesting, and node_binding for eval's constant scope */
+static uint32_t *
+kp_nesting_baked(const struct kp_ctx *tc, uint32_t *out_n)
+{
+    uint32_t syms[64]; uint32_t n = 0;
+    for (const struct kp_frame *f = tc->frame; f && n < 64; f = f->prev) {
+        if (f->class_name_sym != 0) syms[n++] = f->class_name_sym;
+        else if (f->sclass_of_self) syms[n++] = UINT32_MAX;   /* the next outer class's singleton (node_nesting) */
+    }
+    for (uint32_t k = tc->seed_chain_len; k-- > 0 && n < 64; ) syms[n++] = tc->seed_chain[k];   /* eval(String) cref */
+    /* calloc, not malloc: the operand is typed `const char *`, so the node
+     * hash runs hash_cstr over these bytes.  At top level n == 0 and the
+     * one-element padding would be uninitialized — a per-process hash, which
+     * makes --compiled-only miss the SD the bake produced. */
+    uint32_t *const baked = calloc(n ? n : 1, sizeof(uint32_t));
+    if (!baked) abort();
+    for (uint32_t i = 0; i < n; i++) baked[i] = syms[i];
+    *out_n = n;
+    return baked;
+}
+
 static NODE *
 kp_make_binding_node_x(struct kp_ctx *tc, uint32_t line, uint32_t user_dispatch)
 {
@@ -4923,7 +5068,10 @@ kp_make_binding_node_x(struct kp_ctx *tc, uint32_t line, uint32_t user_dispatch)
     uint32_t eval_mid = tc->eval_method_mid;
     for (const struct kp_frame *f = tc->frame; f && eval_mid; f = f->prev)
         if (f->dm_body || f->method_mid) eval_mid = 0;
-    NODE *nb = ALLOC_node_binding(-tc->chain, self_off, (const char *)(const void *)tbl, cnt, cref_name, user_dispatch, eval_mid);
+    uint32_t nest_cnt;
+    const uint32_t *const nest = kp_nesting_baked(tc, &nest_cnt);
+    NODE *nb = ALLOC_node_binding(-tc->chain, self_off, (const char *)(const void *)tbl, cnt, cref_name, user_dispatch, eval_mid,
+                                  (const char *)(const void *)nest, nest_cnt);
     bake_add(tc, &nb->u.node_binding.def_env_off);    /* frame base shifts with frame_size */
     bake_add(tc, &nb->u.node_binding.self_off);       /* self at base[-1] (bottom header) */
     korb_reg_srcloc(tc->c->vm, nb, korb_intern(tc->c->vm, tc->fname, (uint32_t)strlen(tc->fname)), line);  /* for Binding#source_location */
@@ -6454,8 +6602,24 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_IF_NODE: {
         const pm_if_node_t *ifn = (const pm_if_node_t *)node;
         NODE *cond = transduce(tc, ifn->predicate);     /* register child */
-        NODE *then_b = transduce_statements(tc, ifn->statements);
-        NODE *else_b = transduce_opt(tc, ifn->subsequent);
+        int32_t bt = -1, be = -1;
+        const int fold = kp_cov_br_on(tc) ? kp_cov_fold(ifn->predicate) : 0;
+        if (kp_cov_br_on(tc) && fold == 0) {
+            const pm_node_t *const sub = ifn->subsequent;
+            /* an empty then: where the predicate ends, zero-width */
+            const pm_location_t pend = { ifn->predicate->location.start + ifn->predicate->location.length, 0 };
+            (void)kp_cov_br_at(tc, true, "if", &node->location);
+            bt = kp_cov_br_at(tc, false, "then", ifn->statements && ifn->statements->body.size ? &ifn->statements->base.location : &pend);
+            be = kp_cov_br_at(tc, false, "else", sub == NULL ? &node->location
+                              : PM_NODE_TYPE_P(sub, PM_ELSE_NODE) ? kp_cov_stmts_loc(((const pm_else_node_t *)sub)->statements, sub)
+                              : &sub->location);   /* an elsif: the whole elsif */
+        }
+        if (fold < 0) tc->cov_br_mute++;                 /* the side CRuby does not compile */
+        NODE *then_b = kp_cov_br_wrap(tc, bt, transduce_statements(tc, ifn->statements));
+        if (fold < 0) tc->cov_br_mute--;
+        if (fold > 0) tc->cov_br_mute++;
+        NODE *else_b = kp_cov_br_wrap(tc, be, transduce_opt(tc, ifn->subsequent));
+        if (fold > 0) tc->cov_br_mute--;
         return ALLOC_node_if(cond, then_b, else_b);
       }
       case PM_ELSE_NODE: {
@@ -6468,23 +6632,28 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
          * locals as a side effect, like the one-line `subj in pat`).  No clause +
          * no else → node_match_req on an always-fail desc raises NoMatchingPattern. */
         const pm_case_match_node_t *cn = (const pm_case_match_node_t *)node;
+        int32_t *ibi = NULL, iebi = -1;
+        if (kp_cov_br_on(tc)) {   /* the base and every branch before the subject, as for case / when */
+            (void)kp_cov_br_at(tc, true, "case", &node->location);
+            ibi = malloc(sizeof(int32_t) * (cn->conditions.size + 1));
+            if (!ibi) abort();
+            for (size_t i = 0; i < cn->conditions.size; i++) {
+                const pm_in_node_t *const in = (const pm_in_node_t *)cn->conditions.nodes[i];
+                ibi[i] = kp_cov_br_at(tc, false, "in", kp_cov_stmts_loc(in->statements, (const pm_node_t *)in));
+            }
+            iebi = kp_cov_br_at(tc, false, "else", cn->else_clause ? kp_cov_stmts_loc(cn->else_clause->statements, (const pm_node_t *)cn->else_clause)
+                                                                   : &node->location);
+        }
         uint32_t tmp = alloc_synth_local(tc);
         const uint32_t dcache = alloc_synth_local(tc);     /* the subject's #deconstruct, shared by the clauses */
         if (dcache != tmp + 1) return kp_unsupported(tc, node, "case/in cache slot");
         NODE *subj = transduce(tc, cn->predicate);
         NODE *assign = ALLOC_node_seq(bake_lset(tc, tmp, subj), bake_lset(tc, dcache, lit_nil()));
-        NODE *chain;
-        if (cn->else_clause) {
-            chain = transduce_statements(tc, cn->else_clause->statements);
-        } else {
-            struct korb_pat *fail = calloc(1, sizeof(*fail));   /* unknown kind → matcher returns false → raise */
-            if (!fail) abort();
-            fail->kind = 255;
-            fail->n = cn->conditions.size == 1;            /* only a single clause names why it failed */
-            fail->line = kp_line(tc, node);                 /* NoMatchingPatternError is at the `case` (CRuby) */
-            chain = ALLOC_node_match_req(bake_lget(tc, tmp), (void *)fail);
-        }
-        for (size_t i = cn->conditions.size; i-- > 0; ) {
+        /* the clauses in CRuby's compile order (pattern, guard, body), then the else; folded last → first below */
+        NODE **const itests = malloc(sizeof(NODE *) * (cn->conditions.size + 1));
+        NODE **const ibodies = malloc(sizeof(NODE *) * (cn->conditions.size + 1));
+        if (!itests || !ibodies) abort();
+        for (size_t i = 0; i < cn->conditions.size; i++) {
             const pm_in_node_t *in = (const pm_in_node_t *)cn->conditions.nodes[i];
             /* `in pat if guard` / `unless guard` → prism wraps the pattern in an
              * If/Unless node (predicate = guard, statements[0] = the real pattern). */
@@ -6499,7 +6668,6 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 guard = g->predicate; guard_unless = true;
                 if (g->statements && g->statements->body.size > 0) pat = g->statements->body.nodes[0];
             }
-            NODE *body = in->statements ? transduce_statements(tc, in->statements) : lit_nil();
             struct korb_pat *desc = build_pattern_desc(tc, pat);
             desc->dc_off = (int32_t)tmp - tc->chain;
             bake_add(tc, &desc->dc_off);
@@ -6509,8 +6677,24 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 if (guard_unless) g = ALLOC_node_not(g);
                 test = ALLOC_node_and(test, g);
             }
-            chain = ALLOC_node_if(test, body, chain);
+            itests[i] = test;
+            ibodies[i] = kp_cov_br_wrap(tc, ibi ? ibi[i] : -1, in->statements ? transduce_statements(tc, in->statements) : lit_nil());
         }
+        NODE *chain;
+        if (cn->else_clause) {
+            chain = transduce_statements(tc, cn->else_clause->statements);
+        } else {
+            struct korb_pat *fail = calloc(1, sizeof(*fail));   /* unknown kind → matcher returns false → raise */
+            if (!fail) abort();
+            fail->kind = 255;
+            fail->n = cn->conditions.size == 1;            /* only a single clause names why it failed */
+            fail->line = kp_line(tc, node);                 /* NoMatchingPatternError is at the `case` (CRuby) */
+            chain = ALLOC_node_match_req(bake_lget(tc, tmp), (void *)fail);
+        }
+        chain = kp_cov_br_wrap(tc, iebi, chain);
+        for (size_t i = cn->conditions.size; i-- > 0; ) chain = ALLOC_node_if(itests[i], ibodies[i], chain);
+        free(itests); free(ibodies);
+        free(ibi);
         return ALLOC_node_seq(assign, chain);
       }
 
@@ -6521,23 +6705,31 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
          * is a plain truthiness test. */
         const pm_case_node_t *cn = (const pm_case_node_t *)node;
         const bool has_subj = cn->predicate != NULL;
+        int32_t *wbi = NULL, ebi = -1;
+        if (kp_cov_br_on(tc)) {   /* the base and every branch before the subject (CRuby's compile_case) */
+            (void)kp_cov_br_at(tc, true, "case", &node->location);
+            wbi = malloc(sizeof(int32_t) * (cn->conditions.size + 1));
+            if (!wbi) abort();
+            for (size_t wi = 0; wi < cn->conditions.size; wi++) {
+                const pm_when_node_t *const w = (const pm_when_node_t *)cn->conditions.nodes[wi];
+                wbi[wi] = kp_cov_br_at(tc, false, "when", kp_cov_stmts_loc(w->statements, (const pm_node_t *)w));
+            }
+            ebi = kp_cov_br_at(tc, false, "else", cn->else_clause ? kp_cov_stmts_loc(cn->else_clause->statements, (const pm_node_t *)cn->else_clause)
+                                                                  : &node->location);
+        }
         NODE *assign = NULL;
         uint32_t tmp = 0;
-        if (has_subj) {
-            tmp = alloc_synth_local(tc);
-            NODE *subj = transduce(tc, cn->predicate);   /* register child: no staging */
-            assign = bake_lset(tc, tmp, subj);
-        }
-        NODE *chain = cn->else_clause
-            ? transduce_statements(tc, cn->else_clause->statements)
-            : lit_nil();
-        NODE *const else_n = chain;
+        if (has_subj) tmp = alloc_synth_local(tc);
         const size_t nsplit = has_subj ? kp_case_split_count(cn) : 0;
         NODE **const bodies = nsplit ? calloc(cn->conditions.size, sizeof(NODE *)) : NULL;
-        for (size_t wi = cn->conditions.size; wi-- > 0; ) {  /* fold last → first */
+        /* built in CRuby's compile order — each when's values then its body (the body first without a subject),
+         * then the subject, then the else — which numbers Coverage branches; folded last → first below */
+        NODE **const wconds = malloc(sizeof(NODE *) * (cn->conditions.size + 1));
+        NODE **const wbodies = malloc(sizeof(NODE *) * (cn->conditions.size + 1));
+        if (!wconds || !wbodies) abort();
+        for (size_t wi = 0; wi < cn->conditions.size; wi++) {
             const pm_when_node_t *wn = (const pm_when_node_t *)cn->conditions.nodes[wi];
-            NODE *body = transduce_statements(tc, wn->statements);
-            if (bodies) bodies[wi] = body;
+            NODE *body = has_subj ? NULL : kp_cov_br_wrap(tc, wbi ? wbi[wi] : -1, transduce_statements(tc, wn->statements));
             NODE *cond = NULL;
             for (size_t ci = 0; ci < wn->conditions.size; ci++) {
                 const pm_node_t *cv = wn->conditions.nodes[ci];
@@ -6574,8 +6766,20 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 cond = cond ? ALLOC_node_or(cond, test) : test;
             }
             if (cond == NULL) cond = lit_nil();
-            chain = ALLOC_node_if(cond, body, chain);
+            if (has_subj) body = kp_cov_br_wrap(tc, wbi ? wbi[wi] : -1, transduce_statements(tc, wn->statements));
+            if (bodies) bodies[wi] = body;
+            wconds[wi] = cond; wbodies[wi] = body;
         }
+        if (has_subj) {
+            NODE *subj = transduce(tc, cn->predicate);   /* register child: no staging */
+            assign = bake_lset(tc, tmp, subj);
+        }
+        NODE *chain = kp_cov_br_wrap(tc, ebi, cn->else_clause
+            ? transduce_statements(tc, cn->else_clause->statements)
+            : lit_nil());
+        NODE *const else_n = chain;
+        for (size_t wi = cn->conditions.size; wi-- > 0; ) chain = ALLOC_node_if(wconds[wi], wbodies[wi], chain);
+        free(wconds); free(wbodies);
         if (bodies) {
             struct kp_case_val *const vals = malloc(nsplit * sizeof *vals);
             size_t nv = 0;
@@ -6595,32 +6799,54 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             chain = kp_case_split(tc, vals, 0, nu, tmp, else_n, chain);
             free(vals); free(bodies);
         }
+        free(wbi);
         return has_subj ? ALLOC_node_seq(assign, chain) : chain;
       }
       case PM_UNLESS_NODE: {
         const pm_unless_node_t *un = (const pm_unless_node_t *)node;
         NODE *cond = transduce(tc, un->predicate);
-        NODE *then_b = transduce_statements(tc, un->statements);  /* unless-true */
-        NODE *else_b = un->else_clause
+        int32_t bt = -1, be = -1;
+        const int fold = kp_cov_br_on(tc) ? kp_cov_fold(un->predicate) : 0;
+        if (kp_cov_br_on(tc) && fold == 0) {   /* CRuby compiles the inverted if: the else branch is numbered first */
+            (void)kp_cov_br_at(tc, true, "unless", &node->location);
+            be = kp_cov_br_at(tc, false, "else", kp_cov_stmts_loc(un->else_clause ? un->else_clause->statements : NULL, node));
+            bt = kp_cov_br_at(tc, false, "then", kp_cov_stmts_loc(un->statements, node));
+        }
+        if (fold > 0) tc->cov_br_mute++;                 /* a truthy condition: the unless body is dead */
+        NODE *then_b = kp_cov_br_wrap(tc, bt, transduce_statements(tc, un->statements));  /* unless-true */
+        if (fold > 0) tc->cov_br_mute--;
+        if (fold < 0) tc->cov_br_mute++;
+        NODE *else_b = kp_cov_br_wrap(tc, be, un->else_clause
             ? transduce_statements(tc, un->else_clause->statements)
-            : lit_nil();
+            : lit_nil());
+        if (fold < 0) tc->cov_br_mute--;
         return ALLOC_node_if(cond, else_b, then_b);     /* swapped branches */
       }
       case PM_WHILE_NODE: {
         const pm_while_node_t *wn = (const pm_while_node_t *)node;
         const bool post = PM_NODE_FLAG_P(wn, PM_LOOP_FLAGS_BEGIN_MODIFIER);   /* begin..end while → post-test */
+        int32_t bb = -1;
+        if (kp_cov_br_on(tc)) {   /* before the condition: CRuby declares the loop's base first */
+            (void)kp_cov_br_at(tc, true, "while", &node->location);
+            bb = kp_cov_br_at(tc, false, "body", kp_cov_stmts_loc(wn->statements, node));
+        }
         NODE *cond = transduce(tc, wn->predicate);
         tc->frame->loop_depth++;
-        NODE *body = transduce_statements(tc, wn->statements);
+        NODE *body = kp_cov_br_wrap(tc, bb, transduce_statements(tc, wn->statements));
         tc->frame->loop_depth--;
         return post ? ALLOC_node_post_while(cond, body, 0) : ALLOC_node_while(cond, body, 0);
       }
       case PM_UNTIL_NODE: {
         const pm_until_node_t *un = (const pm_until_node_t *)node;
         const bool post = PM_NODE_FLAG_P(un, PM_LOOP_FLAGS_BEGIN_MODIFIER);   /* begin..end until → post-test */
+        int32_t bb = -1;
+        if (kp_cov_br_on(tc)) {   /* before the condition: CRuby declares the loop's base first */
+            (void)kp_cov_br_at(tc, true, "until", &node->location);
+            bb = kp_cov_br_at(tc, false, "body", kp_cov_stmts_loc(un->statements, node));
+        }
         NODE *cond = transduce(tc, un->predicate);
         tc->frame->loop_depth++;
-        NODE *body = transduce_statements(tc, un->statements);
+        NODE *body = kp_cov_br_wrap(tc, bb, transduce_statements(tc, un->statements));
         tc->frame->loop_depth--;
         return post ? ALLOC_node_post_while(cond, body, 1) : ALLOC_node_while(cond, body, 1);
       }
@@ -7005,6 +7231,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 static char ybuf[512];
                 snprintf(ybuf, sizeof ybuf, "%s:%u: Invalid yield", tc->fname, line);
                 tc->syntax_err = ybuf;
+                tc->syntax_compile = true;
             }
             tc->syntax_error = true;
             break;
@@ -7020,6 +7247,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             static char ybuf2[512];
             snprintf(ybuf2, sizeof ybuf2, "%s:%u: Invalid yield", tc->fname, line);
             tc->syntax_err = ybuf2;
+            tc->syntax_compile = true;
             tc->syntax_error = true;
         }
         if (mf->method_mid == 0) { mf = tc->frame; depth = 0; }  /* yield outside a method: legacy path (raises at runtime) */
@@ -7829,7 +8057,7 @@ koruby_parse_source_at(CTX *c, const char *src, size_t len, const char *fname, i
     if (tc.syntax_error) {                           /* transduce-time SyntaxError (e.g. binding in alternative pattern) */
         kp_parser_free(parser, arena, options);
         if (!exit_on_error) {                        /* eval(str): caller raises SyntaxError */
-            if (tc.syntax_err) c->vm->last_syntax_msg = tc.syntax_err;
+            if (tc.syntax_err) { c->vm->last_syntax_msg = tc.syntax_err; c->vm->last_syntax_compile = tc.syntax_compile; }
             return NULL;
         }
         if (tc.syntax_err) fprintf(stderr, "%s\n", tc.syntax_err);
@@ -8045,7 +8273,7 @@ kp_parse_binding_eval_src(CTX *c, const char *src, size_t len, const char *fname
     free(tc.bake_list);
     free(tc.flink_list);
     bool serr = tc.syntax_error;
-    if (serr && tc.syntax_err) c->vm->last_syntax_msg = tc.syntax_err;   /* the real reason, not the generic */
+    if (serr && tc.syntax_err) { c->vm->last_syntax_msg = tc.syntax_err; c->vm->last_syntax_compile = tc.syntax_compile; }   /* the real reason, not the generic */
     kp_parser_free(parser, arena, options);
     if (UNLIKELY(c->vm->trace_swapped) && ast && !serr) korb_trace_new_code(c, ast);   /* parsed while tracing */
     return serr ? NULL : ast;   /* binding in alternative pattern → SyntaxError */

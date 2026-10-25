@@ -82,7 +82,7 @@ class Ripper
   # Prism が定義されてはいけない (simplecov の unloadable_prism)。
   def self.__impl
     @__impl ||= begin
-      require "prism"
+      require File.join(__dir__, "prism")   # koruby's own: a `prism` earlier on $LOAD_PATH (simplecov's unloadable stub) is the program's
       require "prism/translation/ripper"
       k = Prism::Translation::Ripper
       k::Lexer.send(:remove_const, :State)

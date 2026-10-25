@@ -1437,29 +1437,87 @@ done:
     free(hashes);
     return ret;
 }
-/* Membership test for the set operations (|, &): CRuby collects values through an
- * intermediate hash, so equivalence is by #hash + #eql? for user objects.  Non-object
- * elements fall to type-strict value/identity equality (the fast path).  *out ← found. */
-static RESULT korb_arr_member_eql(CTX *c, korb_value *slots, korb_ref ary, korb_value elem, bool *out) {
+/* ---- CRuby's Array set operations (rb_ary_diff / and / or / intersect_p): up to KORB_ARY_SMALL elements a linear
+ * #eql? scan with no #hash, above that a hash set (ary_to_set: one #hash an element, #eql? on equal hashes). */
+#define KORB_ARY_SMALL 16
+/* rb_eql(a, b): identity, then a.eql?(b); uses slots[0..] */
+static RESULT korb_eql_p(CTX *c, korb_value *slots, const korb_value a, const korb_value b, bool *out) {
+    if (a == b) { *out = true; return RESULT_OK(KORB_NIL); }
+    if (!korb_eq_needs_send(a) && !korb_eq_needs_send(b)) { *out = korb_value_eql(a, b); return RESULT_OK(KORB_NIL); }
+    slots[0] = a; slots[1] = b;
+    const RESULT r = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "eql?", 4), 0, 1, NULL, NULL, NULL);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    *out = KORB_TRUTHY(r.value);
+    return RESULT_OK(KORB_NIL);
+}
+/* rb_ary_includes_by_eql: item.eql?(e) for each e of the rooted array, in order */
+static RESULT korb_ary_includes_eql(CTX *c, korb_value *slots, korb_ref ary, const korb_value item, bool *out) {
     *out = false;
-    slots[0] = elem;                                     /* root elem across #hash / #eql? dispatch */
-    const bool elem_obj = korb_eq_needs_send(elem);
-    const uint32_t eqm = korb_intern_lit(c->vm, "eql?", 4);
-    uint64_t eh = 0; bool have_eh = false;
+    slots[0] = item;
     for (uint32_t j = 0; j < VAL2ARY(KORB_REF_GET(ary))->len; j++) {
-        const korb_value cand = korb_ary_ptr(VAL2ARY(KORB_REF_GET(ary)))[j];
-        if (cand == slots[0]) { *out = true; return RESULT_OK(KORB_NIL); }   /* identity short-circuit (CRuby rb_any_cmp), even when #eql? is non-reflexive */
-        if (elem_obj || korb_eq_needs_send(cand)) {       /* dispatch: same #hash then elem.eql?(cand) */
-            if (!have_eh) { const RESULT hr = korb_elem_hash(c, slots + 1, slots[0], &eh); if (UNLIKELY(hr.state != KORB_NORMAL)) return hr; have_eh = true; }
-            slots[1] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(ary)))[j];   /* cand, rooted for the hash dispatch */
-            uint64_t ch; { const RESULT hr = korb_elem_hash(c, slots + 2, slots[1], &ch); if (UNLIKELY(hr.state != KORB_NORMAL)) return hr; }
-            if (ch != eh) continue;
-            slots[2] = slots[0];                          /* receiver = elem (base[-2]) */
-            slots[3] = slots[1];                          /* arg0     = cand (base[-1]) */
-            const RESULT r = korb_send_impl(c, slots + 4, eqm, 0, 1, NULL, NULL, NULL);
-            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            if (KORB_TRUTHY(r.value)) { *out = true; return RESULT_OK(KORB_NIL); }
-        } else if (korb_value_eql(cand, slots[0])) { *out = true; return RESULT_OK(KORB_NIL); }
+        CHECK(korb_eql_p(c, slots + 1, slots[0], korb_ary_ptr(VAL2ARY(KORB_REF_GET(ary)))[j], out));
+        if (*out) break;
+    }
+    return RESULT_OK(KORB_NIL);
+}
+/* A transient hash set over one rooted Array: the entries are indexes into it, so a moving GC during a #hash / #eql?
+ * leaves them valid.  ix[j]: index + 1, 0 = empty, UINT32_MAX = taken out (Array#&). */
+struct korb_hset { uint64_t *hs; uint32_t *ix; uint32_t mask, cap_left; };
+static void korb_hset_init(struct korb_hset *const s, const uint32_t n) {
+    uint32_t cap = 8;
+    while (cap < 2 * n + 2) cap <<= 1;
+    s->hs = malloc(sizeof(uint64_t) * cap); s->ix = calloc(cap, sizeof(uint32_t));
+    if (!s->hs || !s->ix) abort();
+    s->mask = cap - 1; s->cap_left = cap / 2;
+}
+static void korb_hset_free(struct korb_hset *const s) { free(s->hs); free(s->ix); s->hs = NULL; s->ix = NULL; }
+/* the entry e (hash eh) is eql? to — e.eql?(member), as st's rb_any_cmp — else the empty slot for it; uses slots[0..] */
+static RESULT korb_hset_probe(CTX *c, korb_value *slots, const struct korb_hset *const s, korb_ref src, const korb_value e,
+                              const uint64_t eh, uint32_t *slot, bool *found) {
+    slots[0] = e;
+    *found = false;
+    for (uint32_t j = (uint32_t)eh & s->mask; ; j = (j + 1) & s->mask) {
+        const uint32_t x = s->ix[j];
+        if (x == 0) { *slot = j; return RESULT_OK(KORB_NIL); }
+        if (x == UINT32_MAX || s->hs[j] != eh || x - 1 >= VAL2ARY(KORB_REF_GET(src))->len) continue;
+        CHECK(korb_eql_p(c, slots + 1, slots[0], korb_ary_ptr(VAL2ARY(KORB_REF_GET(src)))[x - 1], found));
+        if (*found) { *slot = j; return RESULT_OK(KORB_NIL); }
+    }
+}
+/* e's entry (hash computed here) or where it goes; uses slots[0..] */
+static RESULT korb_hset_find(CTX *c, korb_value *slots, const struct korb_hset *const s, korb_ref src, const korb_value e,
+                             uint64_t *eh, uint32_t *slot, bool *found) {
+    slots[0] = e;
+    CHECK(korb_elem_hash(c, slots + 1, slots[0], eh));
+    return korb_hset_probe(c, slots + 1, s, src, slots[0], *eh, slot, found);
+}
+/* a set of the rooted array's elements, the first of eql? ones kept (ary_to_set); freed on error */
+static RESULT korb_hset_of(CTX *c, korb_value *slots, struct korb_hset *const s, korb_ref src) {
+    const uint32_t n = VAL2ARY(KORB_REF_GET(src))->len;
+    korb_hset_init(s, n);
+    for (uint32_t i = 0; i < n && i < VAL2ARY(KORB_REF_GET(src))->len && s->cap_left > 0; i++) {
+        uint64_t h; uint32_t j; bool f;
+        const RESULT r = korb_hset_find(c, slots, s, src, korb_ary_ptr(VAL2ARY(KORB_REF_GET(src)))[i], &h, &j, &f);
+        if (UNLIKELY(r.state != KORB_NORMAL)) { korb_hset_free(s); return r; }
+        if (!f) { s->hs[j] = h; s->ix[j] = i + 1; s->cap_left--; }
+    }
+    return RESULT_OK(KORB_NIL);
+}
+/* rb_ary_union / rb_ary_union_set: each element of the rooted src not yet in dst is pushed (s: dst's set, or NULL to scan) */
+static RESULT korb_ary_union_into(CTX *c, korb_value *slots, korb_ref dst, struct korb_hset *const s, korb_ref src) {
+    for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(src))->len; i++) {
+        slots[0] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(src)))[i];
+        if (s == NULL) {
+            bool has; CHECK(korb_ary_includes_eql(c, slots + 1, dst, slots[0], &has));
+            if (!has) CHECK(korb_ary_push_val(c, slots + 1, dst, slots[0]));
+            continue;
+        }
+        if (s->cap_left == 0) break;
+        uint64_t h; uint32_t j; bool f;
+        CHECK(korb_hset_find(c, slots + 1, s, dst, slots[0], &h, &j, &f));
+        if (f) continue;
+        CHECK(korb_ary_push_val(c, slots + 1, dst, slots[0]));
+        s->hs[j] = h; s->ix[j] = VAL2ARY(KORB_REF_GET(dst))->len; s->cap_left--;
     }
     return RESULT_OK(KORB_NIL);
 }
@@ -1739,11 +1797,25 @@ static RESULT korb_m_ary_intersect_q(CTX *c, korb_value *slots, korb_ref self, k
         if (UNLIKELY(!KORB_ARRAY_P(ov))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Array", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
     }
     slots[0] = ov;                                   /* root the (possibly coerced) other across #eql? dispatch */
-    for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(self))->len; i++) {
-        slots[1] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];
-        bool has; CHECK(korb_arr_member_eql(c, slots + 2, KORB_REF_AT(&slots[0]), slots[1], &has));
-        if (has) return RESULT_OK(KORB_TRUE);
+    const uint32_t n1 = VAL2ARY(KORB_REF_GET(self))->len, n2 = VAL2ARY(ov)->len;
+    if (n1 == 0 || n2 == 0) return RESULT_OK(KORB_FALSE);
+    if (n1 <= KORB_ARY_SMALL && n2 <= KORB_ARY_SMALL) {
+        for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(self))->len; i++) {
+            bool has; CHECK(korb_ary_includes_eql(c, slots + 1, KORB_REF_AT(&slots[0]), korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i], &has));
+            if (has) return RESULT_OK(KORB_TRUE);
+        }
+        return RESULT_OK(KORB_FALSE);
     }
+    slots[1] = n1 > n2 ? KORB_REF_GET(self) : ov;    /* the longer is scanned against a set of the shorter */
+    slots[2] = n1 > n2 ? ov : KORB_REF_GET(self);
+    struct korb_hset s; CHECK(korb_hset_of(c, slots + 3, &s, KORB_REF_AT(&slots[2])));
+    for (uint32_t i = 0; i < VAL2ARY(slots[1])->len; i++) {
+        uint64_t h; uint32_t j; bool f;
+        const RESULT r = korb_hset_find(c, slots + 3, &s, KORB_REF_AT(&slots[2]), korb_ary_ptr(VAL2ARY(slots[1]))[i], &h, &j, &f);
+        if (UNLIKELY(r.state != KORB_NORMAL)) { korb_hset_free(&s); return r; }
+        if (f) { korb_hset_free(&s); return RESULT_OK(KORB_TRUE); }
+    }
+    korb_hset_free(&s);
     return RESULT_OK(KORB_FALSE);
 }
 /* find-any mode: only the sign of the block's numeric result matters, so a

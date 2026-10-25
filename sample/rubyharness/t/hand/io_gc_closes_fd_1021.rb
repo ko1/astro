@@ -14,5 +14,6 @@ ensure
   fs.clear
 end
 p Dir.glob("*").empty?, File.read(IO::NULL), Dir.entries(".").size > 2
-k = IO.for_fd(File.open(IO::NULL).fileno, autoclose: false)
+f = File.open(IO::NULL)   # held: a File nobody holds may be collected (and closed) before for_fd, as at STRESS=3
+k = IO.for_fd(f.fileno, autoclose: false)
 p k.autoclose?

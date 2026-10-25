@@ -771,7 +771,7 @@ module GC
       raise ArgumentError, "unknown key: #{arg}" unless h.key?(arg)
       h[arg]
     when Hash
-      arg.each_key { |k| arg[k] = h[k] if h.key?(k) }
+      h.each { |k, v| arg[k] = v }
       arg
     else
       raise TypeError, "non-hash or symbol given"

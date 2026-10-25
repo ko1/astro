@@ -76,6 +76,7 @@ struct korb_cext_frame {
     KVALUE break_tag;                     /* rb_block_call's catch tag: rb_iter_break throws it */
     bool kw_given;                        /* the last argument came as keywords */
     void **tmp; uint32_t tn, tcap;        /* libc buffers freed when the frame pops (RARRAY_CONST_PTR's copies) */
+    KVALUE saved_errinfo;                 /* rb_errinfo at entry (0 = nil), put back when the frame leaves */
 };
 
 static _Thread_local CTX *korb_cext_ctx;
@@ -338,6 +339,14 @@ korb_cext_scan(void *payload, void *ctx, void (*visit)(void *, void **))
     d->dmark(d->data);
 }
 
+/* the typed data's dsize (ObjectSpace.memsize_of), 0 without one */
+size_t
+korb_cext_dsize(const void *payload)
+{
+    const KorbCData *const d = payload;
+    return d->data && d->type && d->type->function.dsize ? d->type->function.dsize(d->data) : 0;
+}
+
 void
 korb_cext_finalize(void *payload)
 {
@@ -361,11 +370,13 @@ kcx_frame_push(CTX *c, struct korb_cext_frame *f, korb_value *slots)
     f->entry = NULL; f->self = KQnil; f->break_tag = 0; f->kw_given = false;
     f->tmp = NULL; f->tn = f->tcap = 0;
     c->cext_top = f;
+    f->saved_errinfo = x->errinfo == KORB_NIL ? 0 : kcx_wrap(c, x->errinfo);
 }
 
 static void
 kcx_frame_leave(CTX *c, struct korb_cext_frame *f)
 {
+    c->vm->cext->errinfo = f->saved_errinfo ? kcx_unwrap(f->saved_errinfo) : KORB_NIL;
     kcx_frame_pop(c->vm->cext, f);
     c->cext_top = f->prev;
 }
@@ -2045,10 +2056,15 @@ kcx_def(KVALUE klass, const char *name, void *fn, int arity, uint8_t vis)
         const KorbClass *const k = VAL2CLASS(K(klass));
         x->methods[idx].entry = k->methods[korb_mtab_slot(k, korb_intern(c->vm, name, strlen(name)))];
     }
-    if (vis) {   /* korb_class_method_slot would start a fresh entry: look the new one up */
+    {   /* korb_class_method_slot would start a fresh entry: look the new one up */
         const KorbClass *const k = VAL2CLASS(K(klass));
-        const int32_t sl = korb_mtab_slot(k, korb_intern(c->vm, name, strlen(name)));
-        if (sl >= 0) k->methods[sl]->visibility = vis;
+        const uint32_t mid = korb_intern(c->vm, name, strlen(name));
+        const int32_t sl = korb_mtab_slot(k, mid);
+        if (sl >= 0) {
+            struct korb_method *const m = k->methods[sl];
+            m->hidden = 0;   /* the `__` rule is koruby's own plumbing */
+            m->visibility = korb_auto_private_name_p(c->vm, mid) ? 1 : vis;
+        }
     }
 }
 KCX_API void rb_define_method(KVALUE k, const char *name, void *fn, int arity) { kcx_def(k, name, fn, arity, 0); }

@@ -173,7 +173,7 @@ module Koruby
         named = cands.select { |n| node_name(n) == hint }
         # by name, the outermost: an operator assignment over its own target (`A::B += 1` is the whole
         # assignment, not `A::B`)
-        return named.max_by { |n| n.location.end_offset - n.location.start_offset } unless named.empty?
+        return named.max_by { |n| [n.location.end_offset - n.location.start_offset, -n.location.start_offset] } unless named.empty?
       end
       cands.min_by { |n| n.location.end_offset - n.location.start_offset }
     end

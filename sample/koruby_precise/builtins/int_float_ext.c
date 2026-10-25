@@ -395,16 +395,30 @@ static RESULT korb_m_ary_difference(CTX *c, korb_value *slots, korb_ref self, ko
             KORB_REF_SET(KORB_SLICE_REF(a, k), ov);
         }
     }
-    korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
-    for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(self))->len; i++) {
-        slots[1] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];   /* e, rooted across #eql? dispatch + push */
-        bool removed = false;                            /* removed when present in any arg array (by #hash + #eql?) */
-        for (uint32_t k = 0; k < KORB_SLICE_LEN(a); k++) {
-            bool has; CHECK(korb_arr_member_eql(c, slots + 2, KORB_SLICE_REF(a, k), slots[1], &has));
-            if (has) { removed = true; break; }
-        }
-        if (!removed) CHECK(korb_ary_push_val(c, slots + 2, dst, slots[1]));
+    /* rb_ary_difference_multi: an argument is a set only when both it and self are longer than KORB_ARY_SMALL */
+    const uint32_t na = KORB_SLICE_LEN(a), n = VAL2ARY(KORB_REF_GET(self))->len;
+    struct korb_hset *const sets = na ? calloc(na, sizeof(struct korb_hset)) : NULL;   /* hs == NULL: scanned */
+    if (na && !sets) abort();
+    RESULT r = RESULT_OK(KORB_NIL);
+    for (uint32_t k = 0; k < na && r.state == KORB_NORMAL; k++)
+        if (n > KORB_ARY_SMALL && VAL2ARY(KORB_SLICE_GET(a, k))->len > KORB_ARY_SMALL) r = korb_hset_of(c, slots, &sets[k], KORB_SLICE_REF(a, k));
+    korb_ref dst = SLOTS_PUSH(slots, KORB_NIL);
+    if (LIKELY(r.state == KORB_NORMAL)) {
+        const RESULT ar = korb_ary_new(c, slots, 4);
+        if (LIKELY(ar.state == KORB_NORMAL)) KORB_REF_SET(dst, ar.value); else r = ar;
     }
+    for (uint32_t i = 0; r.state == KORB_NORMAL && i < VAL2ARY(KORB_REF_GET(self))->len; i++) {
+        slots[0] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];   /* e, rooted across #hash / #eql? + push */
+        bool removed = false;
+        for (uint32_t k = 0; k < na && !removed && r.state == KORB_NORMAL; k++) {
+            if (sets[k].hs) { uint64_t h; uint32_t j; r = korb_hset_find(c, slots + 1, &sets[k], KORB_SLICE_REF(a, k), slots[0], &h, &j, &removed); }
+            else r = korb_ary_includes_eql(c, slots + 1, KORB_SLICE_REF(a, k), slots[0], &removed);
+        }
+        if (r.state == KORB_NORMAL && !removed) r = korb_ary_push_val(c, slots + 1, dst, slots[0]);
+    }
+    for (uint32_t k = 0; k < na; k++) if (sets[k].hs) korb_hset_free(&sets[k]);
+    free(sets);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     return RESULT_OK(KORB_REF_GET(dst));
 }
 RESULT korb_sub_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t line) {
@@ -561,6 +575,7 @@ static bool korb_copy_hook_user_p(CTX *c, const korb_value v, const uint32_t hoo
     return !(ic->rfn == korb_m_str_replace || ic->rfn == korb_m_ary_replace || ic->rfn == korb_m_hash_replace);
 }
 static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint32_t hook_mid, const korb_value *hook_kw) {
+    bool klass_done = false;   /* the copy's class was set before its hook ran */
     bool fin_done = false;   /* finalizers copied (korb_copy_hook does it before the hook) */
     const korb_value v = KORB_REF_GET(self);
     if (UNLIKELY(KORB_CLASS_P(v) && !VAL2CLASS(v)->is_module && !VAL2CLASS(v)->is_singleton &&
@@ -765,6 +780,11 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
             }
             free(syms);
         }
+        if (sub) {                                       /* the class first: what the hook extends the copy with stays */
+            const korb_value dk = korb_copy_klass(c, slots[0], KORB_REF_GET(self));
+            if (dk != KORB_NIL) { slots[0] = dk; korb_klass_override_set(c, slots[1], slots[0]); }
+            klass_done = true;
+        }
         /* CRuby calls #initialize_copy(orig) on the new object after copying the
          * ivars — the default is a no-op here, but a user override runs its logic. */
         slots[2] = KORB_REF_GET(self);                   /* orig (arg); recv = the new object at slots[1] */
@@ -790,7 +810,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         return RESULT_OK(v);   /* immediate / no special copy */
     }
     if (!gen_done) CHECK(korb_copy_gen_ivars(c, slots + 2, self, &slots[1]));
-    if (sub) {   /* dup keeps the builtin-subclass class but NOT the singleton.
+    if (sub && !klass_done) {   /* dup keeps the builtin-subclass class but NOT the singleton.
                   * self is re-read: the copy's alloc may have moved the source. */
         const korb_value dk = korb_copy_klass(c, slots[0], KORB_REF_GET(self));
         if (dk != KORB_NIL) { slots[0] = dk; korb_klass_override_set(c, slots[1], slots[0]); } }

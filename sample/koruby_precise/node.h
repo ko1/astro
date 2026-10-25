@@ -44,6 +44,7 @@ struct NodeHead {
         bool yield_simple : 1;      /* node_entry block: korb_block_yield's fast path applies (set on first yield) */
         bool lambda_lit : 1;        /* node_entry: a `-> {}` / `lambda {}` literal's body (an eval'd `return` stops there) */
         bool thread_body : 1;       /* node_entry: the block of a Thread.new — a `break` in it has nowhere to go */
+        bool has_def : 1;           /* node_entry block: its own body runs a plain `def` (korb_note_blk_definee) */
         bool ty_observed : 1;       /* EXPERIMENT KORB_TYHINT: ty_l / ty_r hold the operand kinds this site saw */
         uint8_t ty_l, ty_r;         /* bit (kind - 1) per korb_ty_kind seen (a body can be the site itself, so not head.line) */
         uint8_t sd_inl;             /* node_send: which AOT-only inline body its SD calls (enum korb_sdi, 0 = none) */
@@ -997,7 +998,10 @@ int32_t korb_cov_attach(struct korb_vm *vm, const char *fname, const char *src, 
 bool korb_cov_mark_line(struct korb_vm *vm, uint32_t fi, uint32_t line);
 void korb_cov_first_hit(struct korb_cov_file *f, uint32_t line);
 int32_t korb_cov_add_method(struct korb_vm *vm, uint32_t fi, uint32_t name, uint32_t sl, uint32_t sc, uint32_t el, uint32_t ec);
+int32_t korb_cov_add_branch(struct korb_vm *vm, uint32_t fi, bool base, uint32_t type, uint32_t sl, uint32_t sc, uint32_t el, uint32_t ec);
 void korb_cov_dm_hit(CTX *c, const void *entry) __attribute__((cold));
+RESULT korb_note_blk_definee(CTX *c, korb_value *slots, const struct Node *block) __attribute__((cold));
+RESULT korb_blk_definee(CTX *c, korb_value *slots, korb_value block_id) __attribute__((cold));
 bool korb_srcloc_find(const struct korb_vm *vm, const struct Node *node, uint32_t *file_sym, uint32_t *line);
 /* Record what `path` resolves to now (Location#absolute_path); NULL if no such file. */
 const char *korb_reg_abspath(struct korb_vm *vm, const char *path);
@@ -1435,6 +1439,9 @@ static inline korb_value korb_bref_pop(CTX *c) {
     if (UNLIKELY((uintptr_t)c->bref_base[c->bref_n] & KORB_BREF_LL)) *korb_lastline_cell(c) = c->bref_ll[c->bref_n];
     return c->bref_saved[c->bref_n];
 }
+RESULT korb_bref_block_isolated(CTX *c, const korb_value *base, NODE *body, korb_value *slots);   /* korb_runtime.c */
+const korb_value *korb_bref_isolated_outer(CTX *c, const korb_value *base);   /* korb_runtime.c */
+bool korb_bref_home_method_returned(const struct korb_vm *vm, const korb_value *base);   /* korb_runtime.c */
 
 static inline bool korb_frame_escaped(const korb_value *base) {
     const korb_value pv = korb_ep_get(base);
