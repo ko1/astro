@@ -1265,7 +1265,7 @@ korb_caseeq_body(CTX *c, korb_value *slots, korb_ref wv, korb_value subj, struct
     if (!AROH_IS_GC_OBJECT(w)) {                           /* fixnum / symbol / nil / true / false */
         if (LIKELY(FIXNUM_P(w) && FIXNUM_P(subj)) && LIKELY(!c->vm->basic_op_redefined))
             return RESULT_OK(w == subj ? KORB_TRUE : KORB_FALSE);
-        if (UNLIKELY((FIXNUM_P(w) && KORB_OBJECT_P(subj)) ||   /* Integer#== asks a user object: subj == w */
+        if (UNLIKELY(((FIXNUM_P(w) || KORB_FLOAT_P(w)) && KORB_OBJECT_P(subj)) ||   /* Integer#== / Float#== ask a user object: subj == w */
                      (c->vm->basic_op_redefined && (FIXNUM_P(w) || KORB_FLOAT_P(w))) ||   /* Integer#=== / Float#=== reopened */
                      c->vm->eqq_redefined)) {                                             /* Symbol#=== / NilClass#=== … */
             slots[0] = w; slots[1] = subj;
@@ -1282,6 +1282,10 @@ korb_caseeq_body(CTX *c, korb_value *slots, korb_ref wv, korb_value subj, struct
         }
         if (UNLIKELY(c->vm->basic_op_redefined) && KORB_OBJ_TYPE(w) != KORB_OBJ_STRING &&
             KORB_OBJ_TYPE(w) != KORB_OBJ_ARRAY && KORB_OBJ_TYPE(w) != KORB_OBJ_HASH) {   /* Float#=== / Integer#=== reopened */
+            slots[0] = w; slots[1] = subj;
+            return korb_send(c, slots + 2, c->vm->mid_eqq, line, 1);
+        }
+        if (UNLIKELY(KORB_OBJECT_P(subj))) {               /* a user object: String#=== & co. ask it (#to_str → its ==) */
             slots[0] = w; slots[1] = subj;
             return korb_send(c, slots + 2, c->vm->mid_eqq, line, 1);
         }
@@ -1964,6 +1968,8 @@ node_singleton_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *b
     }
     korb_mark_sdef(sing, mid);
     if (UNLIKELY(in_eval_body)) korb_method_clear_def_cref(sing, mid);   /* `def self.y` in a class body of an eval */
+    else if (self_off != INT32_MIN && UNLIKELY((korb_id_get(&slots[self_off + 1]) & 7u) == KORB_FID_BLOCK))
+        korb_method_set_block_cref(c, sing, mid, &slots[self_off + 1]);   /* `Class.new do def self.m = @@x end` */
     CHECK(korb_redef_send(c, slots + 1, &rm));
     /* fire the BasicObject#singleton_method_added(name) hook — only when the
      * object actually defines it (no default → no per-def cost otherwise; and

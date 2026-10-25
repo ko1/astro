@@ -3689,7 +3689,10 @@ korb_bref_isolated_outer(CTX *c, const korb_value *const base)
     for (int d = 0; d < 64 && h != 0; d++) {
         const korb_value *fb;
         if (h & 1u) fb = (const korb_value *)(uintptr_t)(h & ~(uintptr_t)1u);
-        else if (!VAL2ENV(h)->closed && VAL2ENV(h)->loc != NULL) fb = VAL2ENV(h)->loc;
+        else if (!VAL2ENV(h)->closed && VAL2ENV(h)->loc != NULL) {
+            fb = VAL2ENV(h)->loc;
+            if (fb >= base || (korb_ep_get(fb) != h && korb_id_get(fb) != VAL2ENV(h)->id)) return NULL;   /* its frame gone */
+        }
         else return NULL;
         if (fb >= base || (korb_id_get(fb) & 7u) != KORB_FID_BLOCK) return NULL;
         for (uint32_t i = c->bref_n; i-- > 0; ) {
@@ -7372,6 +7375,15 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
     if (!vm->exc_backtrace_redefined && vm->boot_done && mid == korb_intern_lit(vm, "backtrace", 9) && KORB_CLASS_P(klass) &&
         korb_class_has_ancestor(klass, korb_builtin_class_obj(vm, KORB_C_EXCEPTION)))
         vm->exc_backtrace_redefined = true;
+    if (!vm->class_new_redefined && vm->boot_done && mid == vm->mid_new && KORB_CLASS_P(klass)) {
+        const korb_value cls = korb_builtin_class_obj(vm, KORB_C_CLASS);
+        const korb_value tgt = (klass != cls && VAL2CLASS(klass)->is_module)
+            ? korb_ivar_get(c, klass, ID2SYM(korb_intern_lit(vm, "@__refine_target", 16))) : klass;   /* a refinement: its target */
+        if (tgt == cls) vm->class_new_redefined = true;
+    }
+    if (!vm->exc_set_backtrace_redefined && vm->boot_done && mid == korb_intern_lit(vm, "set_backtrace", 13) && KORB_CLASS_P(klass) &&
+        korb_class_has_ancestor(klass, korb_builtin_class_obj(vm, KORB_C_EXCEPTION)))
+        vm->exc_set_backtrace_redefined = true;
     if (!vm->str_freeze_redefined && vm->boot_done && klass == korb_builtin_class_obj(vm, KORB_C_STRING) &&
         mid == korb_intern_lit(vm, "freeze", 6))
         vm->str_freeze_redefined = true;
@@ -13298,6 +13310,7 @@ korb_capture_backtrace_thread(CTX *c, korb_value *slots)
 {
     return korb_capture_backtrace_core(c, slots, NULL, false);
 }
+static RESULT korb_m_exc_set_backtrace(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (builtins/set.c) */
 static RESULT
 korb_capture_backtrace_core(CTX *c, korb_value *slots, const korb_value *fbase, bool main_closer)
 {
@@ -13330,6 +13343,14 @@ korb_capture_backtrace_core(CTX *c, korb_value *slots, const korb_value *fbase, 
     }
     KorbException *const e = VAL2EXC(slots[0]);
     ARO_STORE(c, e, &e->backtrace, slots[1]);
+    if (UNLIKELY(vm->exc_set_backtrace_redefined)) {    /* an override sees the backtrace (CRuby: at the raise) */
+        const uint32_t sbt = korb_intern_lit(vm, "set_backtrace", 13);
+        const struct korb_method *const m = korb_class_find_method(korb_dispatch_class(c, slots[0]), sbt, NULL);
+        if (m != NULL && !(m->kind == KORB_METHOD_CFUNC && m->rfn == korb_m_exc_set_backtrace)) {
+            slots[2] = slots[0]; slots[3] = slots[1];
+            (void)korb_send(c, slots + 4, sbt, 0, 1);   /* what it raises is dropped, as for #backtrace */
+        }
+    }
     return RESULT_OK(KORB_NIL);
 }
 
@@ -14770,11 +14791,11 @@ korb_block_home_refinements(CTX *c, const korb_value *def_env, korb_value *captu
         if ((id & 7u) == KORB_FID_METHOD) return korb_bt_known_method(c->vm, ptr) ? ((const struct korb_method *)ptr)->refine_set : KORB_UNDEF;
         if ((id & 7u) != KORB_FID_BLOCK) break;
         const struct Node *const e = (const struct Node *)ptr;
-        if (e->head.kind != &kind_node_entry || e->u.node_entry.def_top_off != KORB_ID_OFF) break;
-        if (c->vm->dm_refinements != KORB_NIL) {   /* a define_method'd body (korb_dm_note_refinements) */
+        if (c->vm->dm_refinements != KORB_NIL) {   /* a define_method'd body (korb_dm_note_refinements), a block's / class body's `using` */
             const int32_t di = korb_hash_find(VAL2HASH(c->vm->dm_refinements), LONG2FIX((korb_sword_t)ptr));
             if (di >= 0) return korb_hash_pairs(VAL2HASH(c->vm->dm_refinements))[2 * di + 1];
         }
+        if (e->head.kind != &kind_node_entry || e->u.node_entry.def_top_off != KORB_ID_OFF) break;
         h = base ? korb_bt_outer_handle(korb_ep_get(base), base) : VAL2ENV(h)->prev;
     }
     return KORB_UNDEF;
@@ -16710,7 +16731,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "repeated_combination", korb_m_ary_repeated_combination, 1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "repeated_permutation", korb_m_ary_repeated_permutation, 1);
     korb_def_cmethod(c, KORB_C_ARRAY, "to_ary", korb_m_ary_self, 0);
-    korb_def_cmethod(c, KORB_C_ARRAY, "entries", korb_m_obj_dup, 0);
+    korb_def_cmethod(c, KORB_C_ARRAY, "entries", korb_m_ary_entries, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "sort!", korb_m_ary_sort_bang, 0);
     korb_def_cmethod(c, KORB_C_ARRAY, "tally", korb_m_ary_tally, -1);
     korb_def_cmethod(c, KORB_C_ARRAY, "first", korb_m_ary_first, -1);
@@ -20779,17 +20800,18 @@ korb_bi_abort(CTX *c, korb_value *slots, korb_slice args)
  * Returns the exit status a handler asked for (-1 = none): a SystemExit raised
  * in a handler decides the process status, and any other exception is reported
  * and makes it 1 — the remaining handlers still run, seeing it as $!. */
+static bool korb_at_exit_draining = false;
+void korb_drain_at_exit_forked(void) { korb_at_exit_draining = false; }   /* a child forked by a handler drains what is left */
 int
 korb_drain_at_exit_x(CTX *c, korb_value *slots, bool *exited, int *sig)
 {
-    static bool draining = false;
     if (exited) *exited = false;
     if (sig) *sig = 0;
-    if (draining) return -1;
-    draining = true;
+    if (korb_at_exit_draining) return -1;
+    korb_at_exit_draining = true;
     int status = -1;
     const korb_value ax = korb_const_get(c->vm, korb_intern_lit(c->vm, "$__at_exit", 10));
-    if (!KORB_ARRAY_P(ax)) { draining = false; return -1; }
+    if (!KORB_ARRAY_P(ax)) { korb_at_exit_draining = false; return -1; }
     slots[0] = ax;
     slots[1] = KORB_NIL;                                   /* the causes already reported (CRuby's shown_causes) */
     char *trap_msg = NULL; size_t trap_len = 0;          /* the EXIT trap's error, written after the rest (CRuby's errinfo) */
@@ -20826,7 +20848,7 @@ korb_drain_at_exit_x(CTX *c, korb_value *slots, bool *exited, int *sig)
         }
     }
     if (trap_msg) { fwrite(trap_msg, 1, trap_len, stderr); free(trap_msg); status = 1; if (exited) *exited = false; }   /* it is the last word */
-    draining = false;
+    korb_at_exit_draining = false;
     return status;
 }
 int

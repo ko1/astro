@@ -85,7 +85,7 @@ module ObjectSpace
                  Rational => "RATIONAL", Complex => "COMPLEX", Proc => "DATA", Thread => "DATA" }.freeze
 
   def __dump_json(obj)
-    return __json(obj.inspect) if obj.nil? || obj == true || obj == false || (obj.is_a?(Integer) && !__objspace_memsize(obj).positive?)
+    return __json(obj.inspect) if obj.equal?(nil) || obj.equal?(true) || obj.equal?(false) || (Integer === obj && !__objspace_memsize(obj).positive?)
     type = case obj
            when Class then "CLASS"
            when Module then "MODULE"

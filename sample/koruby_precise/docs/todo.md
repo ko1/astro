@@ -20,14 +20,12 @@
   文字列キーの挿入は速い経路なので、fstring 表を引く費用を計ってから。加えて koruby の fstring 表（vm->fstr_vals）は根で、
   入れたものが回収されない。CRuby の表は weak なので、動的なキーを全部入れると koruby だけ漏れる。先に表を weak にする必要がある。
 
-## 未: TracePoint に Class#new の :c_call / :c_return :new が出ない (2026-10-25)
+## 未: C 拡張の TracePoint API（rb_tracepoint_new / rb_add_event_hook_with_data / rb_tracearg_*）が無い (2026-10-26)
 
-- CRuby は `X.new` で c_call / c_return :new（値は作ったオブジェクト）と、その中の c_call / c_return :initialize を出す
-  （opt_new が素の呼び出しに戻る文脈。power_assert の中では出る）。koruby の new は korb_new_with_init / korb_send_new_cascade /
-  キーワードの new など何本もの経路で作り、どれも C メソッドとして通らないので何も出ない。power_assert の block_test の 4 本
-  （`Set.new == Set.new([0])`、`BasicObjectSubclass.new.foo`、alias_method の 2 本）はこれ。
-- 直すには、C 呼び出しを trace している間だけ new を 1 本の経路（c_call :new → 作る → initialize → c_return :new）に寄せる。
-  new の速い経路（IC_NEW）は trace の切り替えで method_serial が進むので、それ以外の経路の入口を揃えればよい。
+- ruby-coverage（covered gem の下回り）の Ruby_Coverage.so が kompat でビルドできない（tracer.c が rb_tracepoint_* と
+  rb_add_event_hook_with_data を使う）。multipart-post の spec_helper が `require "covered/rspec"` するので、harness は両 ruby とも
+  w14shims の空の代役を読む（2026-10-26）。
+- kompat に足すなら、builtins/tracepoint.c の event を C の hook にも配る形になる。
 
 ## 未: TracePoint の細部（2026-10-25、power_assert で見つけたもの）
 
@@ -35,6 +33,10 @@
 - `Array(nil)` の中の `nil.to_a`、`1 == :b` の中の `Symbol#==` のように、C メソッドの中から呼ぶメソッドの c_call が出ない。
 - `-'a'`（文字列リテラルの -@）は CRuby では opt_str_uminus で何も出ないが、koruby は c_call -@ を出す。
 - eval(str) の中で作った Proc の #binding に、その eval の中で初めて代入した局所変数が出ない（外の binding の変数は出る）。
+- CRuby で C の method を prelude の Ruby で書いたもの（c_like。Enumerator#next など）を呼んでも c_call / c_return が出ない
+  （power_assert の nil_path_location_test は、最初の c_call が Enumerator の fiber の中になる）。ISEQ の呼び出しの経路（simple entry を含む）
+  のどこで出すかを決める必要がある。
+- sorbet-runtime の edge_cases の 6 本は、割り当ての数（GC.stat(:total_allocated_objects)。koruby は数えない）を見る。
   eval の top level の frame は名前の表を持たない（identity が即値）ので、表を持たせる手段が要る。
 
 ## 未: Ripper の構文エラーからの回復（dummy end）が無い (2026-10-25)
@@ -47,7 +49,8 @@
 ## 未: RubyVM::InstructionSequence#to_a に命令列が無い (2026-10-25)
 
 - koruby の ISeq は構文検査と #eval だけで、to_a は SimpleDataFormat の頭（misc まで）しか返さない。syntax_tree の Index の
-  ISeqBackend（`defined?(RubyVM::InstructionSequence)` のとき使う）は命令列を辿るので、index_test の 22 本が空になる。YARV の命令列は
+  ISeqBackend（`defined?(RubyVM::InstructionSequence)` のとき使う）は命令列を辿るので、index_test の 22 本が空になる。net-imap の
+  test_regexps もメソッドの中の正規表現リテラルを命令列から集めるので、CRuby より 45 本少ない。YARV の命令列は
   作らない方針なので、これは CRuby 専用として扱う。
 
 ## 未: ObjectSpace.memsize_of の値が CRuby と違う (2026-10-25)

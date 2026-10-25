@@ -2186,10 +2186,13 @@ build_param_info(struct kp_ctx *tc, const pm_node_t *blk_params)
         const pm_node_t *p = ps->posts.nodes[i];
         PI_ADD(0, PM_NODE_TYPE_P(p, PM_REQUIRED_PARAMETER_NODE) ? ((const pm_required_parameter_node_t *)p)->name : 0);
     }
-    for (uint32_t i = 0; i < ps->keywords.size; i++) {
+    for (uint32_t i = 0; i < ps->keywords.size; i++) {   /* the required keywords first (CRuby's iseq order) */
         const pm_node_t *p = ps->keywords.nodes[i];
         if (PM_NODE_TYPE_P(p, PM_REQUIRED_KEYWORD_PARAMETER_NODE)) PI_ADD(3, ((const pm_required_keyword_parameter_node_t *)p)->name);
-        else PI_ADD(4, ((const pm_optional_keyword_parameter_node_t *)p)->name);
+    }
+    for (uint32_t i = 0; i < ps->keywords.size; i++) {
+        const pm_node_t *p = ps->keywords.nodes[i];
+        if (!PM_NODE_TYPE_P(p, PM_REQUIRED_KEYWORD_PARAMETER_NODE)) PI_ADD(4, ((const pm_optional_keyword_parameter_node_t *)p)->name);
     }
     if (ps->keyword_rest && PM_NODE_TYPE_P(ps->keyword_rest, PM_KEYWORD_REST_PARAMETER_NODE)) {   /* anonymous `**` → :** */
         const pm_constant_id_t kn = ((const pm_keyword_rest_parameter_node_t *)ps->keyword_rest)->name;

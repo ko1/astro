@@ -715,7 +715,6 @@ module Kernel
     end
   end
   module_function :BigDecimal
-  public :BigDecimal
 end
 
 class Integer

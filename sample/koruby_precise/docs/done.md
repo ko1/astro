@@ -3,6 +3,25 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-26 に入れたもの: Rails の周辺 gem（tracer・railties・will_paginate・minitest・sorbet-runtime ほか）
+
+- 返った method の中で作った block が `$~` を使うと SEGV していた（TracePoint の hook: tracer の ivar tracer）。`$~` の範囲を探す walk が、
+  frame の消えた identity だけの env の loc を辿っていた。korb_ep_home_base と同じ検査を足した。
+- define_method の本体の `@@var` は block の字句の home で引く。定義した method が返った後は、捕まえた範囲の外の link が消えた frame を
+  指すので、env が覚えている home（env->home）を使う。instance_exec の cvar の範囲は、そこから呼んだ define_method の本体には持ち込まない。
+- Kernel#BigDecimal は private（module_function）。Array#entries は Array のサブクラスでも素の Array を返す。
+- define_method の本体の `super` が、green thread / fiber の切り替えの後で別の method の親に届いていた（c->dm_entry が CTX 全体で 1 つ）。
+  thread / fiber ごとの範囲の状態と一緒に入れ替える（minitest の test_run_parallel）。
+- ユーザーの Exception#set_backtrace は、raise のたびに backtrace を渡されて呼ばれる（minitest の BetterError）。
+- fork した子が、at_exit の中で exit したときの status で終わる。at_exit の途中で fork した子は、残りの at_exit を流す（minitest の allow_fork）。
+- block の中に書いた `def self.m` の @@var も block の字句の class で引く（minitest の other_runner）。
+- class 本体で `using` した後に書いた block を、別の method 越しに define_method に渡しても refinement が効く（sorbet の method_patches）。
+- #parameters は必須の keyword を先に、省略できる keyword を後に並べる（CRuby の iseq の順。sorbet の sig 検査）。
+- case/when の値が String / Array / Hash / Float のとき、ユーザーのオブジェクトにはその #=== を送る（#to_str を持てば #==。sorbet の T::Enum）。
+- ObjectSpace.dump は、ダンプするオブジェクトの #== / <=> を呼ばない（rackup の --heap）。
+- TracePoint: Class#new を再定義か refine した後は、`X.new` で c_call / c_return :new を出す（CRuby の opt_new がそこで普通の呼び出しになる。
+  power_assert は Class#new を refine する。block_test が 39 / 39）。
+
 ## 2026-10-25 に入れたもの（2）: gem のテスト（irb・net-smtp・zeitwerk・racc・rdoc・dry-logger・power_assert）
 
 - 素の `local_variables` は、そのクラスが自分の #local_variables を持てばそれを呼ぶ（irb の Context: 局所変数がコマンドの別名に勝つ）。

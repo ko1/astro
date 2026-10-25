@@ -364,29 +364,39 @@ korb_trace_rb_core_p(CTX *c, const struct korb_method *const m)
 /* :c_call / :c_return of C method `m` (korb_dispatch_method's traced arm): the position is the caller's (`link`, its
  * link cell), the method and class are m's, and there is no binding (CRuby gives nil for a C method). */
 static RESULT korb_trace_meth(CTX *c, korb_value *sc, uint32_t ev, const struct korb_method *m, const korb_value *link,
-                              korb_value self, korb_value val, uint32_t at_file, uint32_t at_line);
+                              korb_value self, korb_value val, uint32_t at_file, uint32_t at_line, korb_value owner);
 RESULT
 korb_trace_cfunc(CTX *c, korb_value *const sc, const uint32_t ev, const struct korb_method *const m, const korb_value *const link,
                  const korb_value self, const korb_value val)
 {
-    return korb_trace_meth(c, sc, ev, m, link, self, val, 0, 0);
+    return korb_trace_meth(c, sc, ev, m, link, self, val, 0, 0, KORB_UNDEF);
+}
+/* :c_call / :c_return of Class#new, which has no method table entry */
+RESULT
+korb_trace_class_new(CTX *c, korb_value *const sc, const uint32_t ev, const korb_value *const link, const korb_value self,
+                     const korb_value val)
+{
+    static struct korb_method new_m;
+    new_m.mid = c->vm->mid_new; new_m.kind = KORB_METHOD_CFUNC; new_m.owner = KORB_NIL;
+    return korb_trace_meth(c, sc, ev, &new_m, link, self, val, 0, 0, korb_builtin_class_obj(c->vm, KORB_C_CLASS));
 }
 /* :call / :return of a define_method'd method: at its block (`file`, `line`), the hook's caller the calling frame */
 RESULT
 korb_trace_bmethod(CTX *c, korb_value *const sc, const uint32_t ev, const struct korb_method *const m, const korb_value *const link,
                    const korb_value self, const korb_value val, const uint32_t file, const uint32_t line)
 {
-    return korb_trace_meth(c, sc, ev, m, link, self, val, file, line);
+    return korb_trace_meth(c, sc, ev, m, link, self, val, file, line, KORB_UNDEF);
 }
 static RESULT
 korb_trace_meth(CTX *c, korb_value *const sc, const uint32_t ev, const struct korb_method *const m, const korb_value *const link,
-                const korb_value self, const korb_value val, const uint32_t at_file, const uint32_t at_line)
+                const korb_value self, const korb_value val, const uint32_t at_file, const uint32_t at_line, const korb_value owner)
 {
     struct korb_vm *const vm = c->vm;
     if (c->trace_in_hook) return RESULT_OK(KORB_NIL);
     if (m->kind == KORB_METHOD_CFUNC && m->uses_block && m->rbfn == korb_m_proc_call) return RESULT_OK(KORB_NIL);   /* an optimized call to CRuby */
     sc[4] = self;                                 /* rooted before anything that may allocate */
     sc[9] = val;
+    sc[7] = owner != KORB_UNDEF ? owner : KORB_CLASS_P(korb_trace_owner(vm, m)) ? korb_trace_owner(vm, m) : korb_object_class(vm);
     uint32_t fev = ev;   /* a method CRuby writes in Ruby gives :call / :return there */
     if (korb_trace_rb_core_p(c, m)) fev = ev == KORB_TRE_C_CALL ? KORB_TRE_CALL : KORB_TRE_RETURN;
     if (!(vm->trace_mask & fev)) return RESULT_OK(KORB_NIL);
@@ -417,7 +427,6 @@ korb_trace_meth(CTX *c, korb_value *const sc, const uint32_t ev, const struct ko
     sc[3] = LONG2FIX((long)ln);
     sc[5] = ID2SYM(m->orig_mid ? m->orig_mid : m->mid);
     sc[6] = ID2SYM(m->mid);
-    sc[7] = KORB_CLASS_P(korb_trace_owner(vm, m)) ? korb_trace_owner(vm, m) : korb_object_class(vm);
     sc[8] = KORB_NIL;
     sc[10] = KORB_NIL;
     sc[11] = KORB_NIL;

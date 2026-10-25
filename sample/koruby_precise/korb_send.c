@@ -382,7 +382,7 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
         /* hot path: Klass.new of a plain user class → alloc + cached initialize,
          * skipping korb_send_impl's long mid_new special-case cascade and the
          * uncached korb_class_find_method(initialize) it does on every call. */
-        if (mid == vm->mid_new && KORB_CLASS_P(recv) && korb_class_new_kind(c, recv) == 1) {
+        if (mid == vm->mid_new && KORB_CLASS_P(recv) && !(vm->trace_mask & KORB_TRE_CFUNCS) && korb_class_new_kind(c, recv) == 1) {
             struct korb_method *init;
             korb_value idef;
             if (LIKELY(ic->kind == KORB_IC_NEW && ic->serial == vm->method_serial && ic->klass == recv)) {
@@ -390,7 +390,8 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
             } else {
                 idef = KORB_NIL;
                 init = korb_class_find_method(recv, vm->mid_initialize, &idef);
-                ic = korb_ic_fill_site(c, site_ic, ic, korb_ic_serial(c, vm->mid_initialize), recv, init, idef, KORB_IC_NEW, argc, mid, 0);
+                ic = korb_ic_fill_site(c, site_ic, ic, UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) ? 0u : korb_ic_serial(c, vm->mid_initialize),
+                                       recv, init, idef, KORB_IC_NEW, argc, mid, 0);
                 korb_mid_looked(vm, mid);
             }
             return korb_new_with_init(c, slots, flink, argc, init, idef, recv, framed);
@@ -1740,6 +1741,8 @@ static RESULT korb_send_entry_direct(CTX *c, korb_value *slots, const struct kor
         }                                                                             \
     } while (0)
 
+static RESULT korb_new_traced(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block,
+                              korb_value *def_env, korb_value *captured_self, korb_value caller_self);   /* fwd */
 /* Class#new: korb_send_impl_vis's cascade for builtin-backed and plain classes (every path returns). */
 static RESULT
 korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block, korb_value *def_env,
@@ -2910,6 +2913,10 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
         return RESULT_OK(slots[1]);
     }
     else if (KORB_CLASS_P(self) && mid == vm->mid_new) {
+        if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) && vm->class_new_redefined) {   /* CRuby's opt_new gave way */
+            if (!c->new_traced) return korb_new_traced(c, slots, mid, line, argc, block, def_env, captured_self, KORB_UNDEF);   /* the branch reads no caller_self */
+            c->new_traced = false;
+        }
         const struct korb_new_frames nf = korb_new_frames_of(c, self);
         const RESULT nr = korb_send_new_cascade(c, slots, mid, line, argc, block, def_env, captured_self, recv_slot, self);
         if (UNLIKELY(nr.state == KORB_RAISE)) korb_new_bt(c, nr, nf, line);
@@ -3110,6 +3117,25 @@ static RESULT korb_cproc_call_blk(CTX *c, korb_value *restrict slots, korb_value
  * 5. メソッドの種類で振り分ける（ISEQ / C メソッド / attr / define_method）
  * ==================================================================================================== */
 
+/* `X.new` while :c_call / :c_return are traced: Class#new's events around the generic branch (re-entered once) */
+static __attribute__((noinline, cold)) RESULT
+korb_new_traced(CTX *c, korb_value *slots, const uint32_t mid, const uint32_t line, const uint32_t argc, NODE *block,
+                korb_value *def_env, korb_value *captured_self, const korb_value caller_self)
+{
+    const korb_value *const link = &slots[-(korb_sword_t)argc] - 3;
+    slots[0] = caller_self;                              /* parked: the hook runs Ruby */
+    CHECK(korb_trace_class_new(c, slots + 1, KORB_TRE_C_CALL, link, slots[-(korb_sword_t)argc - 1], KORB_NIL));
+    c->new_traced = true;
+    RESULT r = korb_send_impl_vis(c, slots, mid, line, argc, block, def_env, captured_self, slots[0]);
+    c->new_traced = false;
+    slots[0] = r.value;                                  /* rooted across the hook */
+    const RESULT tr = korb_trace_class_new(c, slots + 1, KORB_TRE_C_RETURN, link, slots[-(korb_sword_t)argc - 1],
+                                           r.state == KORB_NORMAL ? slots[0] : KORB_NIL);
+    if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
+    r.value = slots[0];
+    return r;
+}
+
 /* a define_method'd method while :call / :return are traced: the events around its (b_call'ing) body */
 static __attribute__((noinline, cold)) RESULT
 korb_dm_traced(CTX *c, korb_value *slots, struct korb_method *const m, const uint32_t mid, const uint32_t line, const uint32_t argc,
@@ -3119,9 +3145,10 @@ korb_dm_traced(CTX *c, korb_value *slots, struct korb_method *const m, const uin
     uint32_t fs = 0, ln = 0;
     const KorbProc *const p = VAL2PROC(m->dm_proc);
     if (p->iseq == NULL || p->iseq == KORB_BLK_CPROC || !korb_get_srcloc(c->vm, p->iseq, &fs, &ln)) fs = 0;
-    CHECK(korb_trace_bmethod(c, slots, KORB_TRE_CALL, m, link, slots[-(korb_sword_t)argc - 1], KORB_NIL, fs, ln));
+    slots[0] = def_class;                                /* parked: the hook runs Ruby */
+    CHECK(korb_trace_bmethod(c, slots + 1, KORB_TRE_CALL, m, link, slots[-(korb_sword_t)argc - 1], KORB_NIL, fs, ln));
     c->dm_traced = m;
-    RESULT r = korb_dispatch_method(c, slots, m, mid, line, argc, def_class, block, def_env, captured_self, framed);
+    RESULT r = korb_dispatch_method(c, slots, m, mid, line, argc, slots[0], block, def_env, captured_self, framed);
     slots[0] = r.value;                                  /* rooted across the hook */
     const RESULT tr = korb_trace_bmethod(c, slots + 1, KORB_TRE_RETURN, m, link, slots[-(korb_sword_t)argc - 1],
                                          r.state == KORB_NORMAL ? slots[0] : KORB_NIL, fs, ln);
@@ -3308,8 +3335,8 @@ korb_dispatch_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t 
          * Ruby, and a moving GC relocates the definee class — restoring a bare
          * korb_value afterwards installs a stale pointer, and the next `def` in the
          * enclosing class_eval/module_exec body lands in freed memory. */
-        const bool dm_cref = UNLIKELY(c->def_definee != KORB_NIL);
-        if (dm_cref) { korb_cref_push(c); c->def_definee = KORB_NIL; }
+        const bool dm_cref = UNLIKELY(c->def_definee != KORB_NIL || c->cvar_cref != KORB_NIL);
+        if (dm_cref) { korb_cref_push(c); c->def_definee = KORB_NIL; c->cvar_cref = KORB_NIL; }
         /* the body IS this method's frame as far as a backtrace is concerned:
          * mark the arg window so the block frame links to it (as for a
          * block-taking builtin above) */
@@ -4546,6 +4573,8 @@ korb_home_method_id(CTX *c, const korb_value *const frame_base)
             id = korb_id_get(dbase);
             prev = korb_bt_outer_handle(korb_ep_get(dbase), dbase);
         } else if (KORB_ENV_P(prev)) {            /* it returned; the env keeps its identity */
+            const void *const home = VAL2ENV(prev)->home;   /* recorded while every level was live: past it the link may dangle */
+            if (home != NULL && korb_bt_known_method(c->vm, (uintptr_t)home)) return (korb_value)((uintptr_t)home | KORB_FID_METHOD);
             id = VAL2ENV(prev)->id;
             prev = VAL2ENV(prev)->prev;
         } else break;

@@ -107,15 +107,19 @@ static bool korb_exact_class_p(CTX *c, korb_value v, int cls) {
     while (KORB_CLASS_P(k) && VAL2CLASS(k)->is_singleton) k = VAL2CLASS(k)->superclass;
     return k == korb_builtin_class_obj(c->vm, cls);
 }
-/* Array#to_a — self, but a SUBCLASS instance converts to a plain Array (CRuby). */
-static RESULT korb_m_ary_to_a(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+/* Array#entries (Enumerable's) — a new plain Array of the elements, also for a subclass instance */
+static RESULT korb_m_ary_entries(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
-    if (LIKELY(korb_exact_class_p(c, KORB_REF_GET(self), KORB_C_ARRAY))) return RESULT_OK(KORB_REF_GET(self));
     const uint32_t n = VAL2ARY(KORB_REF_GET(self))->len;
     slots[0] = UNWRAP(korb_ary_new(c, slots, n ? n : 1));
     for (uint32_t i = 0; i < n; i++)                      /* re-read self: the push can GC-move it */
         CHECK(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&slots[0]), korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
     return RESULT_OK(slots[0]);
+}
+/* Array#to_a — self, but a SUBCLASS instance converts to a plain Array (CRuby). */
+static RESULT korb_m_ary_to_a(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (LIKELY(korb_exact_class_p(c, KORB_REF_GET(self), KORB_C_ARRAY))) return RESULT_OK(KORB_REF_GET(self));
+    return korb_m_ary_entries(c, slots, self, a);
 }
 static RESULT korb_m_ary_first(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     /* registered variadic (-1) so the upper bound is not checked for us;

@@ -541,6 +541,7 @@ struct korb_scope_stacks {
     /* the current cref state (what korb_cref_push saves): a fiber that yields
      * inside class_eval must not leave its definee to the resumer */
     korb_value def_definee, cvar_cref, eval_cref, eval_outer_cref, kwargs_park;
+    const struct korb_method *dm_entry;   /* the running define_method'd method (`super` in its body) */
 };
 
 typedef struct KorbFiberRep {
@@ -1405,6 +1406,8 @@ struct korb_vm {
     bool value_eq_redefined;
     bool num_to_f_redefined;        /* Integer#to_f / Rational#to_f reopened: Math sends it (rb_to_float's basic_to_f_p) */
     bool exc_backtrace_redefined;   /* some Exception class reopened #backtrace: raise sends it (rb_get_backtrace) */
+    bool exc_set_backtrace_redefined;   /* … or #set_backtrace: the captured backtrace is handed to it (setup_exception) */
+    bool class_new_redefined;   /* Class#new defined again or in a refinement of Class: traced, `X.new` is Class#new's c_call */
     bool str_freeze_redefined;      /* String#freeze reopened: "lit".freeze sends it (opt_str_freeze) */
     /* every source parsed, newest last (korb_note_source): Location#source_range */
     struct korb_srcrec { uint32_t fsym; uint8_t kind; int32_t first_line; uint64_t digest; char *src; uint32_t len; } *srcrecs;
@@ -1928,6 +1931,7 @@ struct CTX_struct {
      * carries no method entry).  Saved/restored around the body call. */
     const struct korb_method *dm_entry;
     const struct korb_method *dm_traced;   /* the define_method'd method whose :call just fired (korb_dm_traced) */
+    bool new_traced;                       /* korb_new_traced fired :new's c_call: the Class#new branch it re-enters runs */
     uint32_t eval_mid;                 /* eval(str, binding): the method the binding was taken in, so an
                                         * eval'd `::Kernel.__method__` (explicit receiver — the bare form is
                                         * baked at parse time) answers it.  0 outside such an eval. */
@@ -2093,18 +2097,18 @@ static inline void korb_scope_stacks_swap(CTX *const c, struct korb_scope_stacks
     s->bref_saved = c->bref_saved;     s->bref_n = c->bref_n;     s->bref_cap = c->bref_cap; s->bref_base = c->bref_base; s->bref_ll = c->bref_ll;
     s->errinfo = c->errinfo;           s->errinfo_n = c->errinfo_n; s->errinfo_cap = c->errinfo_cap;
     s->def_definee = c->def_definee; s->cvar_cref = c->cvar_cref; s->eval_cref = c->eval_cref;
-    s->eval_outer_cref = c->eval_outer_cref; s->kwargs_park = c->kwargs_park;
+    s->eval_outer_cref = c->eval_outer_cref; s->kwargs_park = c->kwargs_park; s->dm_entry = c->dm_entry;
     c->refine_saved = t.refine_saved; c->refine_n = t.refine_n; c->refine_cap = t.refine_cap;
     c->cref_saved = t.cref_saved;     c->cref_n = t.cref_n;     c->cref_cap = t.cref_cap;
     c->bref_saved = t.bref_saved;     c->bref_n = t.bref_n;     c->bref_cap = t.bref_cap; c->bref_base = t.bref_base; c->bref_ll = t.bref_ll;
     c->errinfo = t.errinfo;           c->errinfo_n = t.errinfo_n; c->errinfo_cap = t.errinfo_cap;
     c->def_definee = t.def_definee; c->cvar_cref = t.cvar_cref; c->eval_cref = t.eval_cref;
-    c->eval_outer_cref = t.eval_outer_cref; c->kwargs_park = t.kwargs_park;
+    c->eval_outer_cref = t.eval_outer_cref; c->kwargs_park = t.kwargs_park; c->dm_entry = t.dm_entry;
 }
 /* A new thread / fiber starts in its creator's cref (its block was written there). */
 static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_stacks *const s) {
     s->def_definee = c->def_definee; s->cvar_cref = c->cvar_cref; s->eval_cref = c->eval_cref;
-    s->eval_outer_cref = c->eval_outer_cref; s->kwargs_park = KORB_NIL;
+    s->eval_outer_cref = c->eval_outer_cref; s->kwargs_park = KORB_NIL; s->dm_entry = c->dm_entry;
 }
 
 /* The block handed to a method lives in the callee's frame (slots), not in
