@@ -1293,6 +1293,7 @@ korb_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
 
 static RESULT korb_dispatch_attr_traced(CTX *c, korb_value *slots, korb_value *sc, const struct korb_method *m, uint32_t line,
                                         uint32_t argc, korb_value *recv_slot);   /* fwd */
+static RESULT korb_builtin_call_traced(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid, uint32_t line, uint32_t argc, bool framed);   /* fwd */
 static RESULT
 korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                struct korb_callcache *cc, uint32_t argc,
@@ -1530,6 +1531,7 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                                     "wrong number of arguments (given %u, expected %d)",
                                     argc, m->params_cnt);
         }
+        if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS)) return korb_builtin_call_traced(c, slots, m, m->mid, line, argc, true);
         const korb_flink_t bsaved = korb_cframe_enter(c, base, m);   /* the frame `puts` shows as */
         RESULT r = m->bfn(c, slots, KORB_SLICE_MAKE(base, argc));
         korb_cframe_leave(c, bsaved);
@@ -2708,6 +2710,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
             if (gm->kind == KORB_METHOD_BUILTIN) {                            /* global C builtin (Integer/Float/p/...) */
                 if (UNLIKELY(gm->params_cnt >= 0 && (uint32_t)gm->params_cnt != argc))
                     return korb_raise_arity(c, slots, gm, mid, line, "wrong number of arguments (given %u, expected %d)", argc, gm->params_cnt);
+                if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS)) return korb_builtin_call_traced(c, slots, gm, mid, line, argc, true);
                 const korb_flink_t bsaved = korb_cframe_enter(c, base, gm);
                 RESULT r = gm->bfn(c, slots, KORB_SLICE_MAKE(base, argc));
                 korb_cframe_leave(c, bsaved);
@@ -3107,6 +3110,44 @@ static RESULT korb_cproc_call_blk(CTX *c, korb_value *restrict slots, korb_value
  * 5. メソッドの種類で振り分ける（ISEQ / C メソッド / attr / define_method）
  * ==================================================================================================== */
 
+/* a define_method'd method while :call / :return are traced: the events around its (b_call'ing) body */
+static __attribute__((noinline, cold)) RESULT
+korb_dm_traced(CTX *c, korb_value *slots, struct korb_method *const m, const uint32_t mid, const uint32_t line, const uint32_t argc,
+               const korb_value def_class, NODE *block, korb_value *def_env, korb_value *captured_self, const bool framed)
+{
+    const korb_value *const link = &slots[-(korb_sword_t)argc] - 3;
+    uint32_t fs = 0, ln = 0;
+    const KorbProc *const p = VAL2PROC(m->dm_proc);
+    if (p->iseq == NULL || p->iseq == KORB_BLK_CPROC || !korb_get_srcloc(c->vm, p->iseq, &fs, &ln)) fs = 0;
+    CHECK(korb_trace_bmethod(c, slots, KORB_TRE_CALL, m, link, slots[-(korb_sword_t)argc - 1], KORB_NIL, fs, ln));
+    c->dm_traced = m;
+    RESULT r = korb_dispatch_method(c, slots, m, mid, line, argc, def_class, block, def_env, captured_self, framed);
+    slots[0] = r.value;                                  /* rooted across the hook */
+    const RESULT tr = korb_trace_bmethod(c, slots + 1, KORB_TRE_RETURN, m, link, slots[-(korb_sword_t)argc - 1],
+                                         r.state == KORB_NORMAL ? slots[0] : KORB_NIL, fs, ln);
+    if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
+    r.value = slots[0];
+    return r;
+}
+
+/* a global C function (Kernel#String / #format) while :c_call / :c_return are traced; `base` is its argument window */
+static __attribute__((noinline, cold)) RESULT
+korb_builtin_call_traced(CTX *c, korb_value *slots, const struct korb_method *const m, const uint32_t mid, const uint32_t line,
+                         const uint32_t argc, const bool framed)
+{
+    korb_value *const base = &slots[-(korb_sword_t)argc];
+    const korb_value *const link = base - 3;
+    CHECK(korb_trace_cfunc(c, slots, KORB_TRE_C_CALL, m, link, base[-1], KORB_NIL));
+    const korb_flink_t saved = framed ? korb_cframe_enter(c, base, m) : 0;
+    RESULT r = m->bfn(c, slots, KORB_SLICE_MAKE(base, argc));
+    if (framed) korb_cframe_leave(c, saved);
+    if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), line, mid, m);
+    slots[0] = r.value;                                  /* rooted across the hook */
+    CHECK(korb_trace_cfunc(c, slots + 1, KORB_TRE_C_RETURN, m, link, base[-1], r.state == KORB_NORMAL ? slots[0] : KORB_NIL));
+    r.value = slots[0];
+    return r;
+}
+
 /* korb_dispatch_method's C arm while :c_call / :c_return are traced: the events around the call (c_return also when
  * it raises, with nil, as CRuby's unwinding fires it).  The frame is always entered: the hook's caller is the C method. */
 static __attribute__((noinline, cold)) RESULT
@@ -3115,7 +3156,12 @@ korb_dispatch_cfunc_traced(CTX *c, korb_value *slots, const struct korb_method *
 {
     (void)framed;
     korb_value *const cbase = &slots[-(korb_sword_t)argc];
-    const korb_value *const link = cbase - 3;
+    const korb_value *link = cbase - 3;
+    if (c->carry_base != NULL) {                         /* a node's deopt send: the frame it staged */
+        slots[0] = korb_flink_from_base(c, c->carry_base, c->carry_line_bits, &slots[0]);
+        c->carry_base = NULL;
+        link = slots++;
+    }
     CHECK(korb_trace_cfunc(c, slots, KORB_TRE_C_CALL, m, link, cbase[-1], KORB_NIL));
     const bool rbc = korb_trace_rb_core_p(c, m);         /* its :return fires in its frame, a c_return after it */
     const korb_flink_t saved = korb_cframe_enter(c, cbase, m);
@@ -3173,6 +3219,14 @@ korb_dispatch_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t 
         if (UNLIKELY(m->params_cnt >= 0 && (uint32_t)m->params_cnt != argc))
             return korb_raise_arity(c, slots, m, mid, line, "wrong number of arguments (given %u, expected %d)", argc, m->params_cnt);
         korb_value *const bbase = &slots[-(korb_sword_t)argc];
+        if (UNLIKELY(c->vm->trace_mask & KORB_TRE_CFUNCS)) {
+            const korb_value *const cb_saved = c->bi_caller_base;
+            const uint32_t cl_saved = c->bi_caller_line;
+            c->bi_caller_base = NULL; c->bi_caller_line = 0;
+            const RESULT r = korb_builtin_call_traced(c, slots, m, mid, line, argc, framed);
+            c->bi_caller_base = cb_saved; c->bi_caller_line = cl_saved;
+            return r;
+        }
         const korb_flink_t bsaved = framed ? korb_cframe_enter(c, bbase, m) : 0;
         const korb_value *const cb_saved = c->bi_caller_base;
         const uint32_t cl_saved = c->bi_caller_line;
@@ -3218,6 +3272,11 @@ korb_dispatch_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t 
         return r;
       }
       case KORB_METHOD_DM: {   /* define_method: run the (env-pre-closed) Proc body with self = receiver */
+        if (UNLIKELY(c->vm->trace_mask & (KORB_TRE_CALL | KORB_TRE_RETURN))) {
+            if (c->dm_traced != m && !c->trace_in_hook)
+                return korb_dm_traced(c, slots, m, mid, line, argc, def_class, block, def_env, captured_self, framed);
+            c->dm_traced = NULL;                     /* its :call fired: this is the body's run */
+        }
         const KorbProc *const p = VAL2PROC(m->dm_proc);
         /* a define_method'd method enforces arity like a method regardless of
          * whether the source was a block, lambda or plain proc (CRuby converts

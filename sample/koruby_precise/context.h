@@ -1667,6 +1667,9 @@ struct korb_vm {
     /* set when any class defines `!`: node_not then dispatches instead of
      * negating in place (BasicObject proxies such as Delegator rely on it). */
     bool bang_redefined;
+    /* C calls traced: the op deopt flags above are forced on, their own values parked here (korb_trace_force_ops) */
+    bool ops_trace_forced;
+    uint8_t ops_trace_saved;
     bool module_in_module;   /* some module includes / prepends a module: is_a? must look through nested ones */
     /* set when Hash#[] is redefined: node_aref's Hash fast path then deopts. */
     bool hash_aref_redefined;
@@ -1924,6 +1927,7 @@ struct CTX_struct {
      * that body can find the name and owner it was defined under (a block frame
      * carries no method entry).  Saved/restored around the body call. */
     const struct korb_method *dm_entry;
+    const struct korb_method *dm_traced;   /* the define_method'd method whose :call just fired (korb_dm_traced) */
     uint32_t eval_mid;                 /* eval(str, binding): the method the binding was taken in, so an
                                         * eval'd `::Kernel.__method__` (explicit receiver — the bare form is
                                         * baked at parse time) answers it.  0 outside such an eval. */

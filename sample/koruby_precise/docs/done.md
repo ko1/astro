@@ -3,6 +3,22 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-25 に入れたもの（2）: gem のテスト（irb・net-smtp・zeitwerk・racc・rdoc・dry-logger・power_assert）
+
+- 素の `local_variables` は、そのクラスが自分の #local_variables を持てばそれを呼ぶ（irb の Context: 局所変数がコマンドの別名に勝つ）。
+- 別の thread が autoload で読み込み中の定数を参照すると、読み込みの完了を待つ（CRuby の autoload の lock。zeitwerk）。
+- 名前の無い module の eval の中の `class P` 本体の定数は、その module の P のもの（2 つ目の parser が 1 つ目の表を見ていた。racc の chk.y）。
+- `@x += f` は f より先に @x を読む（rdoc の Formatter）。融合した node_ivar_arith は、@x を書き換えられない右辺のときだけ使う。
+- Socket.accept_loop は受け付けた socket を閉じない（閉じるのはブロックの仕事。net-smtp の 55 本）。
+- File::Stat に prepend した module を置かない（rspec の any_instance が拒む。dry-logger）。初期化前の検査は .allocate の物だけ。
+- TracePoint（power_assert の block_test が 29 → 35 / 39）:
+  - Kernel の大域関数（String / format / rand / Rational …）の c_call / c_return を出す。defined_class は Kernel。
+  - C 呼び出しを trace している間は、node がその場で計算する演算（== != + ! …）を send にして c_call / c_return を出す
+    （演算の再定義の印を立て、本当の再定義はその間も覚えておいて trace の終わりに戻す）。Proc#call は出さない（CRuby と同じ）。
+  - `-x` / `!x` の送りが自分の frame を渡す（hook や backtrace の caller が空だった）。
+  - define_method のメソッドの :call / :return を出す。
+- eval / binding.eval の中で作った Proc の #binding が外の binding の局所変数を見る。
+
 ## 2026-10-25 に入れたもの（Rails の activerecord / actionpack / actionview のテストが 664 中 661 一致）
 
 - Array の - / difference / & / intersection / | / union / intersect? を CRuby の形に。16 要素以下は #hash を呼ばず #eql? で線形に、

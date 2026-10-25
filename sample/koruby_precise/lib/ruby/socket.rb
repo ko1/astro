@@ -1158,19 +1158,17 @@ class Socket < BasicSocket
     udp_server_sockets(host_or_port, port) { |socks| udp_server_loop_on(socks, &blk) }
   end
 
-  # Accept forever from any of `sockets`, yielding [socket, addrinfo].
+  # Accept forever from any of `sockets`, yielding [socket, addrinfo]; closing the socket is the block's job.
   def self.accept_loop(*sockets)
-    socks = sockets.flatten
+    socks = sockets.flatten(1)
+    raise ArgumentError, "no sockets" if socks.empty?
     loop do
       ready = IO.select(socks)&.first
       next if ready.nil?
       ready.each do |s|
-        conn, addr = s.accept
-        begin
-          yield conn, addr
-        ensure
-          conn.close unless conn.closed?
-        end
+        conn, addr = s.accept_nonblock(exception: false)
+        next if conn == :wait_readable
+        yield conn, addr
       end
     end
   end

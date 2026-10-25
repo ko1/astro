@@ -2033,6 +2033,40 @@ kp_binop_kind(const char *name)
     return KP_BINOP_NONE;
 }
 
+
+/* An `@x op= rhs` value that runs no code that could reassign @x: literals, variable / constant reads, and the
+ * basic arithmetic of those (node_ivar_arith evaluates it before reading @x) */
+static bool kp_pure_rhs_p(struct kp_ctx *const tc, const pm_node_t *const v, const int depth) {
+    if (v == NULL || depth > 4) return false;
+    switch (PM_NODE_TYPE(v)) {
+      case PM_INTEGER_NODE: case PM_FLOAT_NODE: case PM_LOCAL_VARIABLE_READ_NODE: case PM_INSTANCE_VARIABLE_READ_NODE:
+      case PM_CONSTANT_READ_NODE:
+        return true;
+      case PM_CONSTANT_PATH_NODE:
+        return ((const pm_constant_path_node_t *)v)->parent == NULL ||
+               kp_pure_rhs_p(tc, ((const pm_constant_path_node_t *)v)->parent, depth + 1);
+      case PM_PARENTHESES_NODE: {
+        const pm_node_t *const b = ((const pm_parentheses_node_t *)v)->body;
+        if (b != NULL && PM_NODE_TYPE_P(b, PM_STATEMENTS_NODE)) {
+            const pm_statements_node_t *const st = (const pm_statements_node_t *)b;
+            return st->body.size == 1 && kp_pure_rhs_p(tc, st->body.nodes[0], depth + 1);
+        }
+        return false;
+      }
+      case PM_CALL_NODE: {
+        const pm_call_node_t *const cn = (const pm_call_node_t *)v;
+        if (cn->block != NULL || cn->receiver == NULL || !kp_pure_rhs_p(tc, cn->receiver, depth + 1)) return false;
+        const char *const nm = kp_cid_cstr(tc, cn->name);
+        const size_t argc = cn->arguments ? cn->arguments->arguments.size : 0;
+        if (argc == 0) return strcmp(nm, "-@") == 0;
+        return argc == 1 && kp_binop_kind(nm) != KP_BINOP_NONE &&
+               kp_pure_rhs_p(tc, cn->arguments->arguments.nodes[0], depth + 1);
+      }
+      default:
+        return false;
+    }
+}
+
 /* Every binop node stages the same way (lhs by reference, rhs by value = one
  * slot) and reserves no header cells, so they all take the same baked link; the
  * node hands it to whatever dispatch its deopt reaches (node.def KP_DEOPT). */
@@ -3016,13 +3050,18 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
         }
     }
 
-    /* `local_variables` — desugar to `binding.local_variables`.  The Binding node is
-     * built staged as the send's receiver (KP_SEND0_SC) so its baked offsets match. */
+    /* `local_variables` — the caller's binding goes along hidden, as for eval(str): __lvars_b answers from it
+     * while the method is Kernel's, else calls self's own (irb's Context#local_variables) */
     if (cn->receiver == NULL && argc == 0 && cn->block == NULL &&
         strcmp(kp_cid_cstr(tc, cn->name), "local_variables") == 0) {
-        NODE *nb;
-        WITH_CHAIN(tc, KP_SEND0_SC, (nb = kp_make_binding_node(tc, line)));
-        return kp_send0(tc, korb_intern(tc->c->vm, "local_variables", 15), line, nb);
+        NODE **argv = malloc(sizeof(NODE *) * 2);
+        if (!argv) abort();
+        const int32_t saved = tc->chain;
+        tc->chain = saved + 2 + KORB_FRAME_HDR;
+        argv[0] = bake_self(tc);
+        argv[1] = kp_make_binding_node(tc, line);
+        tc->chain = saved;
+        return KP_LINK(tc, node_call, korb_intern(tc->c->vm, "__lvars_b", 9), kp_flink(tc, line), argv, 2);
     }
 
     /* bare `module_function` is a normal runtime call (korb_m_module_function
@@ -3410,10 +3449,12 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         return alloc_binop(tc, op, lhs, rhs, line);
     }
     if (!sn && strcmp(name, "-@") == 0 && argc == 0) {
-        return ALLOC_node_neg(transduce(tc, cn->receiver), line);
+        NODE *const v = transduce(tc, cn->receiver);
+        return KP_LINK(tc, node_neg, v, kp_flink_at(tc, line, 1));   /* staged from slots + 1: never a 0 distance */
     }
     if (!sn && strcmp(name, "!") == 0 && argc == 0) {
-        return ALLOC_node_not(transduce(tc, cn->receiver));
+        NODE *const v = transduce(tc, cn->receiver);
+        return KP_LINK(tc, node_not, v, kp_flink_at(tc, line, 1));
     }
 
     /* recv[idx] / recv[idx] = val → type-fast-path nodes (Array+fixnum inline,
@@ -3825,7 +3866,9 @@ kp_param_first_locals(struct kp_ctx *tc, const pm_constant_id_list_t *locals,
         if (!PM_NODE_TYPE_P(ps->optionals.nodes[i], PM_OPTIONAL_PARAMETER_NODE)) return NULL;
         WANT(((const pm_optional_parameter_node_t *)ps->optionals.nodes[i])->name);
     }
-    if (ps->rest) {
+    if (ps->rest && PM_NODE_TYPE_P(ps->rest, PM_IMPLICIT_REST_NODE)) {
+        /* `|a, b,|`: the trailing comma takes no slot */
+    } else if (ps->rest) {
         if (!PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE)) return NULL;
         const pm_constant_id_t rn = ((const pm_rest_parameter_node_t *)ps->rest)->name;
         if (rn == 0) {                                  /* anonymous rest: reserve a slot only when posts need one */
@@ -6023,7 +6066,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         uint32_t opmid = kp_intern_cid(tc, ow->binary_operator);
         uint32_t name = kp_intern_cid(tc, ow->name), line = kp_line(tc, node);
         NODE *lhs, *rhs, *comb;
-        if (op == KP_PLUS || op == KP_MINUS) {   /* fused: one self guard / shape check / ivars deref */
+        /* fused: one self guard / shape check / ivars deref.  Its rhs runs before the ivar read, so only an rhs
+         * that cannot reassign it */
+        if ((op == KP_PLUS || op == KP_MINUS) && kp_pure_rhs_p(tc, ow->value, 0)) {
             NODE *v;
             WITH_CHAIN(tc, kind_node_ivar_arith.slot_count, (v = transduce(tc, ow->value)));
             NODE *a = ALLOC_node_ivar_arith(-1 - tc->chain, name, op == KP_MINUS, v, line);
@@ -6674,7 +6719,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             NODE *test = ALLOC_node_match_pred(bake_lget(tc, tmp), (void *)desc);
             if (guard) {                                       /* match binds first (lazy &&), then the guard reads bindings */
                 NODE *g = transduce(tc, guard);
-                if (guard_unless) g = ALLOC_node_not(g);
+                if (guard_unless) g = KP_LINK(tc, node_not, g, kp_flink_at(tc, kp_line(tc, guard), 1));
                 test = ALLOC_node_and(test, g);
             }
             itests[i] = test;

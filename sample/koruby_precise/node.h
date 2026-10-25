@@ -448,10 +448,14 @@ enum {   /* TracePoint events: bit = the index in prelude TracePoint::EVENTS */
  * korb_dispatch_method / super's C arm, which fire the events (no test on the cached fast paths) */
 #define KORB_TRE_CFUNCS (KORB_TRE_C_CALL | KORB_TRE_C_RETURN)
 /* the kinds CRuby calls C methods: a C function and attr_reader / attr_writer */
-#define KORB_TRACE_C_KIND_P(m) ((m)->kind == KORB_METHOD_CFUNC || (m)->kind == KORB_METHOD_ATTR_R || (m)->kind == KORB_METHOD_ATTR_W)
+#define KORB_TRACE_C_KIND_P(m) ((m)->kind == KORB_METHOD_CFUNC || (m)->kind == KORB_METHOD_ATTR_R || (m)->kind == KORB_METHOD_ATTR_W || \
+                                (m)->kind == KORB_METHOD_BUILTIN)
 RESULT korb_trace_cfunc(CTX *c, korb_value *sc, uint32_t ev, const struct korb_method *m, const korb_value *link,
                         korb_value self, korb_value val);   /* builtins/tracepoint.c */
-bool korb_trace_rb_core_p(CTX *c, const struct korb_method *m);   /* CRuby writes it in Ruby: :call / :return */
+bool korb_trace_rb_core_p(CTX *c, const struct korb_method *m);
+void korb_trace_force_ops(struct korb_vm *vm, bool on);   /* korb_runtime.c */
+RESULT korb_trace_bmethod(CTX *c, korb_value *sc, uint32_t ev, const struct korb_method *m, const korb_value *link,
+                          korb_value self, korb_value val, uint32_t file, uint32_t line);   /* builtins/tracepoint.c */   /* CRuby writes it in Ruby: :call / :return */
 #define KORB_TRE_SWAP (KORB_TRE_LINE | KORB_TRE_CALL | KORB_TRE_RETURN | KORB_TRE_B_CALL | KORB_TRE_B_RETURN | KORB_TRE_CLASS | KORB_TRE_END | KORB_TRE_ALLOC)
 struct korb_trace_rec *korb_trace_rec_new(struct korb_vm *vm, struct Node *n, uint8_t kind);   /* parse.c bakes its offsets */
 RESULT korb_trace_dispatch(CTX *c, struct Node *n, korb_value *slots);
@@ -878,6 +882,7 @@ const char *korb_coerce_name(CTX *c, korb_value v);
 const char *korb_coerce_fail_name(CTX *c, korb_value v);   /* inspect for Symbol/Float/Fixnum */
 /* a constant name registered for autoload on `mod` but not yet loaded */
 bool korb_autoload_registered_p(CTX *c, korb_value mod, uint32_t sym);
+bool korb_autoload_busy_other_p(const struct korb_vm *vm, korb_value owner, uint32_t name);
 RESULT korb_autoload_fire(CTX *c, korb_value *slots, korb_value mod, uint32_t sym, uint32_t line, const korb_value *fbase);
 void korb_const_set_private(CTX *c, korb_value owner, uint32_t sym, bool private_p);   /* private_constant */
 bool korb_const_private_p(const struct korb_vm *vm, korb_value owner, uint32_t sym);
@@ -1296,6 +1301,8 @@ static inline void korb_flink_stage_at(CTX *c, const korb_value *const base, con
 /* An eval frame: the symbol is the LABEL it borrows from the scope the string was
  * compiled into (CRuby names the eval iseq after it), not a file. */
 #define KORB_FID_MAIN_LABEL       16u
+/* an eval's top level (labelled after its scope, or with no file): lexically inside the binding it ran in */
+#define KORB_FID_EVAL_P(id) (((id) & 7u) == KORB_FID_MAIN && (((id) & KORB_FID_MAIN_LABEL) || ((id) >> 32) == 0))
 static inline korb_value korb_fid_main(uint32_t fsym, bool required) {
     return ((korb_value)fsym << 32) | (required ? (korb_value)KORB_FID_MAIN_REQUIRED : 0) | KORB_FID_MAIN;
 }
@@ -1588,7 +1595,7 @@ RESULT korb_minus_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rh
 RESULT korb_mul_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
 RESULT korb_div_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only */
 RESULT korb_mod_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only */
-RESULT korb_neg_generic(CTX *c, korb_value *slots, korb_value v, uint32_t line, struct korb_inlcache *ic);   /* node.def, binary only */
+RESULT korb_neg_generic(CTX *c, korb_value *slots, korb_value v, uint64_t flink, struct korb_inlcache *ic);   /* node.def, binary only */
 RESULT korb_for_prepare(CTX *c, korb_value *slots, int32_t orig_off, int32_t iter_off, uint32_t one, NODE *blk, int32_t self_off, int32_t base_off, uint32_t line, bool *done);   /* node.def, binary only */
 RESULT korb_gvar_set_check(CTX *c, korb_value *slots, const char *gn, korb_value val);   /* node.def, binary only */
 RESULT korb_regexp_lit_fill(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint32_t len, uint32_t flags, struct korb_fscache *rc);   /* node.def, binary only */
@@ -1607,7 +1614,7 @@ RESULT korb_ge_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, 
 RESULT korb_aref_generic(CTX *c, korb_value *slots, korb_value r, korb_value idx, uint64_t flink, struct korb_inlcache *ic);
 RESULT korb_shl_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, struct korb_inlcache *ic, uint64_t flink);   /* sdi29 */
 korb_value korb_str_frozen_fill(CTX *c, korb_value *slots, const char *bytes, uint32_t len, struct korb_fscache *fc);   /* sdi29 */
-RESULT korb_not_generic(CTX *c, korb_value *slots, korb_value v);   /* sdi29 */
+RESULT korb_not_generic(CTX *c, korb_value *slots, korb_value v, uint64_t flink);   /* sdi29 */
 
 /* Builtin receiver → class object (2 loads); mirrors korb_runtime.c's korb_builtin_class_obj. */
 static inline korb_value

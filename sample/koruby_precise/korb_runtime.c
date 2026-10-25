@@ -7274,8 +7274,39 @@ static void korb_perf_bop_note(struct korb_vm *const vm, const korb_value klass,
         return;
     }
 }
+/* the op deopt flags, packed (korb_trace_force_ops) */
+static uint8_t korb_ops_flags_get(const struct korb_vm *const vm) {
+    return (uint8_t)(vm->basic_op_redefined | vm->strary_op_redefined << 1 | vm->value_eq_redefined << 2 |
+                     vm->eqq_redefined << 3 | vm->bang_redefined << 4);
+}
+static void korb_ops_flags_set(struct korb_vm *const vm, const uint8_t f) {
+    vm->basic_op_redefined = f & 1; vm->strary_op_redefined = (f >> 1) & 1; vm->value_eq_redefined = (f >> 2) & 1;
+    vm->eqq_redefined = (f >> 3) & 1; vm->bang_redefined = (f >> 4) & 1;
+}
+/* While :c_call / :c_return are traced the nodes that compute an op in place must send it (CRuby fires the events) */
+void
+korb_trace_force_ops(struct korb_vm *const vm, const bool on)
+{
+    if (on == vm->ops_trace_forced) return;
+    if (on) { vm->ops_trace_saved = korb_ops_flags_get(vm); korb_ops_flags_set(vm, 0x1f); }
+    else korb_ops_flags_set(vm, vm->ops_trace_saved);
+    vm->ops_trace_forced = on;
+}
+static void korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid);
 static void
 korb_check_basic_op_redef(CTX *c, korb_value klass, uint32_t mid)
+{
+    struct korb_vm *const vm = c->vm;
+    if (LIKELY(!vm->ops_trace_forced)) { korb_check_basic_op_redef_body(c, klass, mid); return; }
+    korb_ops_flags_set(vm, vm->ops_trace_saved);        /* a real redefinition while traced: record it in the saved copy */
+    vm->ops_trace_forced = false;
+    korb_check_basic_op_redef_body(c, klass, mid);
+    vm->ops_trace_saved = korb_ops_flags_get(vm);
+    korb_ops_flags_set(vm, 0x1f);
+    vm->ops_trace_forced = true;
+}
+static void
+korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
 {
     struct korb_vm *const vm = c->vm;
     if (vm->boot_done) korb_perf_bop_note(vm, klass, mid);
@@ -12974,8 +13005,10 @@ static void korb_scope_at_handle(const korb_value h, struct korb_scope_level *co
 
 /* Step out one lexical level; false at a method / file barrier or chain end. */
 static bool korb_scope_outer(const struct korb_scope_level *const lv, struct korb_scope_level *const out) {
-    if ((lv->id & 7u) != KORB_FID_BLOCK) return false;
+    const bool ev = (lv->id & 7u) != KORB_FID_BLOCK;
+    if (ev && !KORB_FID_EVAL_P(lv->id)) return false;
     korb_value h = lv->env ? lv->env->prev : korb_ep_get(lv->loc);
+    if (ev && !(h & 1u) && !KORB_ENV_P(h)) return false;   /* an eval's EP is its binding's scope, or nothing */
     if (h != 0 && (h & 7u) == 0 && lv->env == NULL) {
         const KorbEnv *const e = VAL2ENV(h);             /* an even EP is EITHER this frame's own env */
         if (!e->closed && e->loc == lv->loc) h = e->prev;   /* ... in which case the outer one is its prev */
@@ -23789,6 +23822,19 @@ korb_bi_caller_cref(CTX *c, korb_value *slots, korb_slice args)
     return RESULT_OK(korb_const_get(c->vm, c->vm->class_name[KORB_C_OBJECT]));
 }
 
+static RESULT korb_bi_frame_locals(CTX *c, korb_value *slots, korb_slice args);   /* fwd */
+/* parse.c's bare `local_variables`: [binding], self in the window header */
+static RESULT
+korb_bi_lvars_b(CTX *c, korb_value *slots, korb_slice args)
+{
+    const korb_value self = args.p[-1];
+    const korb_value k = korb_dispatch_class(c, self);
+    const struct korb_method *const m = KORB_CLASS_P(k) ? korb_class_find_method(k, korb_intern_lit(c->vm, "local_variables", 15), NULL) : NULL;
+    if (LIKELY(m == NULL || (m->kind == KORB_METHOD_BUILTIN && m->bfn == korb_bi_frame_locals)))
+        return korb_m_bind_lvars(c, slots, KORB_SLICE_REF(args, 0), args);
+    slots[0] = self;
+    return korb_send(c, slots + 1, korb_intern_lit(c->vm, "local_variables", 15), 0, 0);
+}
 static RESULT
 korb_bi_frame_locals(CTX *c, korb_value *slots, korb_slice args)
 {
@@ -24620,6 +24666,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "autoload_relative", korb_bi_autoload_relative, 2);
     korb_builtin_define(c, "load", korb_bi_load, -1);
     korb_builtin_define(c, "eval",  korb_bi_eval,  -1);
+    korb_builtin_define(c, "__lvars_b", korb_bi_lvars_b, 1);   /* parse.c's bare local_variables */
     korb_builtin_define(c, "__eval_b1", korb_bi_eval_b1, -1);   /* parse.c's eval(str) lowering */
     korb_builtin_define(c, "__eval_bn", korb_bi_eval_bn, -1);
     korb_builtin_define(c, "__transcode",    korb_bi_transcode,  -1);

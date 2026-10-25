@@ -248,7 +248,7 @@ static const char *const korb_trace_rb_core[] = {
     "GC.enable", "GC.latest_gc_info", "GC.measure_total_time", "GC.measure_total_time=",
     "GC.start", "GC.stat", "GC.stat_heap", "GC.stress",
     "GC.stress=", "GC.total_time", "Hash#initialize", "IO#read_nonblock",
-    "IO#readline", "IO#write_nonblock", "Integer#-@", "Integer#abs",
+    "IO#readline", "IO#write_nonblock", "Integer#+@", "Integer#-@", "Integer#abs",
     "Integer#bit_length", "Integer#ceildiv", "Integer#denominator", "Integer#even?",
     "Integer#integer?", "Integer#magnitude", "Integer#numerator", "Integer#odd?",
     "Integer#ord", "Integer#size", "Integer#times", "Integer#to_i",
@@ -338,10 +338,13 @@ static const char *const korb_trace_rb_core[] = {
 };
 static int korb_trace_cmp_name(const void *a, const void *b) { return strcmp((const char *)a, *(const char *const *)b); }
 /* "Owner#name" / "Owner.name" of m is in korb_trace_rb_core */
+static korb_value korb_trace_owner(struct korb_vm *const vm, const struct korb_method *const m) {
+    return m->kind == KORB_METHOD_BUILTIN ? korb_const_get(vm, korb_intern_lit(vm, "Kernel", 6)) : m->owner;
+}
 bool
 korb_trace_rb_core_p(CTX *c, const struct korb_method *const m)
 {
-    korb_value k = m->owner;
+    korb_value k = korb_trace_owner(c->vm, m);
     if (!KORB_CLASS_P(k)) return false;
     const bool single = VAL2CLASS(k)->is_singleton;
     if (single) k = korb_singleton_attached_vm(c->vm, k);
@@ -360,12 +363,28 @@ korb_trace_rb_core_p(CTX *c, const struct korb_method *const m)
 
 /* :c_call / :c_return of C method `m` (korb_dispatch_method's traced arm): the position is the caller's (`link`, its
  * link cell), the method and class are m's, and there is no binding (CRuby gives nil for a C method). */
+static RESULT korb_trace_meth(CTX *c, korb_value *sc, uint32_t ev, const struct korb_method *m, const korb_value *link,
+                              korb_value self, korb_value val, uint32_t at_file, uint32_t at_line);
 RESULT
 korb_trace_cfunc(CTX *c, korb_value *const sc, const uint32_t ev, const struct korb_method *const m, const korb_value *const link,
                  const korb_value self, const korb_value val)
 {
+    return korb_trace_meth(c, sc, ev, m, link, self, val, 0, 0);
+}
+/* :call / :return of a define_method'd method: at its block (`file`, `line`), the hook's caller the calling frame */
+RESULT
+korb_trace_bmethod(CTX *c, korb_value *const sc, const uint32_t ev, const struct korb_method *const m, const korb_value *const link,
+                   const korb_value self, const korb_value val, const uint32_t file, const uint32_t line)
+{
+    return korb_trace_meth(c, sc, ev, m, link, self, val, file, line);
+}
+static RESULT
+korb_trace_meth(CTX *c, korb_value *const sc, const uint32_t ev, const struct korb_method *const m, const korb_value *const link,
+                const korb_value self, const korb_value val, const uint32_t at_file, const uint32_t at_line)
+{
     struct korb_vm *const vm = c->vm;
     if (c->trace_in_hook) return RESULT_OK(KORB_NIL);
+    if (m->kind == KORB_METHOD_CFUNC && m->uses_block && m->rbfn == korb_m_proc_call) return RESULT_OK(KORB_NIL);   /* an optimized call to CRuby */
     sc[4] = self;                                 /* rooted before anything that may allocate */
     sc[9] = val;
     uint32_t fev = ev;   /* a method CRuby writes in Ruby gives :call / :return there */
@@ -389,6 +408,8 @@ korb_trace_cfunc(CTX *c, korb_value *const sc, const uint32_t ev, const struct k
     }
     uint32_t fs = 0, ln = 0;
     if (!korb_caller_pos(c, link, &fs, &ln)) { fs = 0; ln = 0; }
+    const uint32_t cln = ln;                         /* the calling frame's line: where the hook is called from */
+    if (at_file != 0) { fs = at_file; ln = at_line; }
     const uint32_t evi = (uint32_t)__builtin_ctz(fev);
     sc[0] = korb_const_get(vm, korb_intern_lit(vm, "TracePoint", 10));
     sc[1] = ID2SYM(korb_intern(vm, korb_trace_ev_names[evi], strlen(korb_trace_ev_names[evi])));
@@ -396,7 +417,7 @@ korb_trace_cfunc(CTX *c, korb_value *const sc, const uint32_t ev, const struct k
     sc[3] = LONG2FIX((long)ln);
     sc[5] = ID2SYM(m->orig_mid ? m->orig_mid : m->mid);
     sc[6] = ID2SYM(m->mid);
-    sc[7] = KORB_CLASS_P(m->owner) ? m->owner : korb_object_class(vm);
+    sc[7] = KORB_CLASS_P(korb_trace_owner(vm, m)) ? korb_trace_owner(vm, m) : korb_object_class(vm);
     sc[8] = KORB_NIL;
     sc[10] = KORB_NIL;
     sc[11] = KORB_NIL;
@@ -405,7 +426,7 @@ korb_trace_cfunc(CTX *c, korb_value *const sc, const uint32_t ev, const struct k
         sc[2] = UNWRAP(korb_str_new(c, sc + 12, path, (uint32_t)strlen(path)));
     }
     c->trace_in_hook = true;
-    if (base) korb_flink_stage_at(c, base, ln);   /* the hook's caller is the calling frame, at the call's line */
+    if (base) korb_flink_stage_at(c, base, cln);   /* the hook's caller is the calling frame, at the call's line */
     const RESULT fr = korb_send(c, sc + 12, korb_intern_lit(vm, "__fire", 6), 0, 11);
     c->trace_in_hook = false;
     return fr;
@@ -485,6 +506,7 @@ korb_bi_trace_hooks(CTX *c, korb_value *slots, korb_slice a)
     const uint32_t mask = (uint32_t)FIX2LONG(KORB_SLICE_GET(a, 0));
     if ((c->vm->trace_mask ^ mask) & KORB_TRE_CFUNCS) { c->vm->method_serial++; korb_dc_unbind_all(c->vm); }   /* C entries leave / rejoin the caches */
     c->vm->trace_mask = mask;
+    korb_trace_force_ops(c->vm, (mask & KORB_TRE_CFUNCS) != 0);
     korb_trace_swap(c->vm, (mask & KORB_TRE_SWAP) != 0);
     return RESULT_OK(KORB_NIL);
 }

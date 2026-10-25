@@ -2979,6 +2979,9 @@ static const struct korb_ald *korb_autoload_busy_other(const struct korb_vm *con
             return vm->ald[i].th != vm->cur_thread ? &vm->ald[i] : NULL;
     return NULL;
 }
+bool korb_autoload_busy_other_p(const struct korb_vm *const vm, const korb_value owner, const uint32_t name) {
+    return korb_autoload_busy_other(vm, owner, name) != NULL;
+}
 /* … and is it this thread that is loading it?  Then the constant is not there yet (CRuby): `class X` in X's own
  * autoload file opens it rather than requiring the file again (circular require). */
 static bool korb_autoload_busy_self(const struct korb_vm *const vm, korb_value owner, const uint32_t name)

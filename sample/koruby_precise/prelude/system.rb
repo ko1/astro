@@ -1729,7 +1729,7 @@ module RbConfig
   CONFIG["datarootdir"] = "#{__pfx}/share"
   CONFIG["datadir"] = "#{__pfx}/share"
   CONFIG["sysconfdir"] = "#{__pfx}/etc"
-  CONFIG["localstatedir"] = "/var"
+  CONFIG["localstatedir"] = "#{__pfx}/var"
   CONFIG["includedir"] = "#{__pfx}/include"
   CONFIG["rubylibprefix"] = "#{__pfx}/lib/ruby"
   CONFIG["rubylibdir"] = "#{__pfx}/lib/ruby/#{__rv}"
@@ -1761,7 +1761,29 @@ module RbConfig
   CONFIG["sitehdrdir"] = "#{__pfx}/include/ruby-#{__rv}/site_ruby"
   CONFIG["vendorhdrdir"] = "#{__pfx}/include/ruby-#{__rv}/vendor_ruby"
   CONFIG["mandir"] = "#{__pfx}/share/man"
-  CONFIG["docdir"] = "#{__pfx}/share/doc/$(PACKAGE)"
+  CONFIG["docdir"] = "#{__pfx}/share/doc/ruby"
+  %w[htmldir psdir pdfdir dvidir].each { |k| CONFIG[k] = CONFIG["docdir"] }
+  CONFIG["ridir"] = "#{__pfx}/share/ri"
+  CONFIG["infodir"] = "#{__pfx}/share/info"
+  CONFIG["localedir"] = "#{__pfx}/share/locale"
+  CONFIG["sbindir"] = "#{__pfx}/sbin"
+  CONFIG["sharedstatedir"] = "#{__pfx}/com"
+  CONFIG["runstatedir"] = "#{__pfx}/var/run"
+  CONFIG["oldincludedir"] = "/usr/include"
+  CONFIG["archincludedir"] = "#{__pfx}/include/#{__arch}"
+  CONFIG["archlibdir"] = "#{__pfx}/lib/#{__arch}"
+  CONFIG["sitearchlibdir"] = CONFIG["archlibdir"]
+  CONFIG["sitearchincludedir"] = CONFIG["archincludedir"]
+  CONFIG["rubysitearchprefix"] = CONFIG["rubyarchprefix"]
+  CONFIG["sitearchhdrdir"] = "#{CONFIG["sitehdrdir"]}/#{__arch}"
+  CONFIG["vendorarchhdrdir"] = "#{CONFIG["vendorhdrdir"]}/#{__arch}"
+  CONFIG["sitearch"] = __arch
+  CONFIG["platform"] = __arch
+  CONFIG["RUBY_EXEC_PREFIX"] = __pfx
+  CONFIG["RUBY_LIB_VERSION"] = ""
+  CONFIG["RUBY_SEARCH_PATH"] = ""
+  CONFIG["RUBY_VERSION_NAME"] = "ruby-#{__rv}"
+  CONFIG["RI_BASE_NAME"] = "ri"
   CONFIG["RUBY_BASE_NAME"] = "ruby"
   CONFIG["RUBY_PROGRAM_VERSION"] = __rv
   CONFIG["RUBY_API_VERSION"] = __rv.split(".")[0, 2].join(".")
@@ -2253,15 +2275,17 @@ class File
   class Stat
     include Comparable
 
-    # File::Stat.allocate: every reader is "uninitialized File::Stat" until #initialize fills it (CRuby's get_stat)
-    prepend(Module.new do
+    # File::Stat.allocate: every reader is "uninitialized File::Stat" until #initialize fills it (CRuby's get_stat).
+    # Only that object carries the guard: a module prepended to the class trips rspec's any_instance stubs.
+    uninit = Module.new do
       (File::Stat.instance_methods(false) - %i[initialize initialize_copy inspect]).each do |m|
         define_method(m) do |*a, &b|
           raise TypeError, "uninitialized File::Stat" unless instance_variable_defined?(:@__mode)
           super(*a, &b)
         end
       end
-    end)
+    end
+    define_singleton_method(:allocate) { super().extend(uninit) }
 
     def inspect
       return "#<File::Stat: uninitialized>" unless instance_variable_defined?(:@__mode)

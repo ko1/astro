@@ -20,6 +20,41 @@
   文字列キーの挿入は速い経路なので、fstring 表を引く費用を計ってから。加えて koruby の fstring 表（vm->fstr_vals）は根で、
   入れたものが回収されない。CRuby の表は weak なので、動的なキーを全部入れると koruby だけ漏れる。先に表を weak にする必要がある。
 
+## 未: TracePoint に Class#new の :c_call / :c_return :new が出ない (2026-10-25)
+
+- CRuby は `X.new` で c_call / c_return :new（値は作ったオブジェクト）と、その中の c_call / c_return :initialize を出す
+  （opt_new が素の呼び出しに戻る文脈。power_assert の中では出る）。koruby の new は korb_new_with_init / korb_send_new_cascade /
+  キーワードの new など何本もの経路で作り、どれも C メソッドとして通らないので何も出ない。power_assert の block_test の 4 本
+  （`Set.new == Set.new([0])`、`BasicObjectSubclass.new.foo`、alias_method の 2 本）はこれ。
+- 直すには、C 呼び出しを trace している間だけ new を 1 本の経路（c_call :new → 作る → initialize → c_return :new）に寄せる。
+  new の速い経路（IC_NEW）は trace の切り替えで method_serial が進むので、それ以外の経路の入口を揃えればよい。
+
+## 未: TracePoint の細部（2026-10-25、power_assert で見つけたもの）
+
+- define_method のメソッドの b_call / b_return の method_id が nil（CRuby は :bm）。block の frame から定義したメソッドを引けない。
+- `Array(nil)` の中の `nil.to_a`、`1 == :b` の中の `Symbol#==` のように、C メソッドの中から呼ぶメソッドの c_call が出ない。
+- `-'a'`（文字列リテラルの -@）は CRuby では opt_str_uminus で何も出ないが、koruby は c_call -@ を出す。
+- eval(str) の中で作った Proc の #binding に、その eval の中で初めて代入した局所変数が出ない（外の binding の変数は出る）。
+  eval の top level の frame は名前の表を持たない（identity が即値）ので、表を持たせる手段が要る。
+
+## 未: Ripper の構文エラーからの回復（dummy end）が無い (2026-10-25)
+
+- CRuby の Ripper は `foo do 1`（end が無い）でも scanner event と do_block を出してから parse_error を出す（bison の error 回復と
+  dummy end）。koruby の Ripper（prism の木を辿る）は、入力の終わりで回復できない誤りでは parse_error しか出さない。
+  syntax_tree の parser_test の test_errors_on_missing_end_with_location（do の位置 4 が欲しいが 8）。node_test の 2 本
+  （コメントの付いた params の位置、rescue の終わりの位置）も Ripper の位置の違い（未調査）。
+
+## 未: RubyVM::InstructionSequence#to_a に命令列が無い (2026-10-25)
+
+- koruby の ISeq は構文検査と #eval だけで、to_a は SimpleDataFormat の頭（misc まで）しか返さない。syntax_tree の Index の
+  ISeqBackend（`defined?(RubyVM::InstructionSequence)` のとき使う）は命令列を辿るので、index_test の 22 本が空になる。YARV の命令列は
+  作らない方針なので、これは CRuby 専用として扱う。
+
+## 未: ObjectSpace.memsize_of の値が CRuby と違う (2026-10-25)
+
+- rspec-benchmark の perform_allocation(...).bytes が CRuby の大きさ（Object 40、Array 40）を期待する。koruby は Object 32、
+  Array 48。実装ごとに違う値なので合わせない。
+
 ## 未: public_send の C フレームが backtrace に出ない (2026-10-25)
 
 - CRuby の Kernel#public_send は C の関数で、backtrace に `in 'Kernel#public_send'` の行が 1 つ入る（send / __send__ は最適化されて入らない）。
@@ -50,6 +85,22 @@
 - 設計は docs/io_design.md の「CFUNC (Phase 2)」にある。worker native thread で fn を走らせ、完了を pump の eventfd に post する。
   RUBY_UBF_IO は専用 signal の pthread_kill。fn の中の rb_thread_call_with_gvl は VM の thread に戻して走らせる仕組みが別に要る。
   thread が 1 本のときは今のまま直に呼べば費用はかからない。
+
+## 未: String が持てるエンコーディングは 32 種類まで（それを超えると最後の枠を使い回し、古い文字列が別のエンコーディングになる） (2026-10-25)
+
+- 文字列のエンコーディングは header の 5 bit（KORB_STR_ENC_MASK と HI_MASK、0〜2 は UTF-8 / US-ASCII / BINARY、残り 29 は名前の表）。
+  表が埋まると最後の枠（overflow slot）が最新の名前に入れ替わる。その枠にいた古い文字列は別のエンコーディングを名乗る
+  （korb_enc_index_for_name の「Registry full」）。
+- cgi の test_cgi_escape は Encoding.list の全部で文字列を作り、define_method に持たせる。そのため IBM037 の文字列が後で
+  stateless-ISO-2022-JP-KDDI を名乗り、escapeHTML が素通しし、diff の String#size が NotImplementedError になる（2 F + 2 E）。
+- String の header の 16 bit は全部使っている。KorbString に 1 byte 足す（今は 32 B で、8 B 境界なので 40 B になる）か、
+  capa の上位を使うか。割り当ての大きさが変わるので計測が要る。
+
+## 未: 自分を含む Set のサブクラスの == が非対称 (2026-10-25)
+
+- `set1 = Class.new(Set)["a", "b"]; set1.add(set1).reset; set2 = Set["a", "b", Set["a", "b", set1]]` で、CRuby は
+  `set1 == set2` も `set2 == set1` も true。koruby は前者だけ false（set gem の test_set の test_eq）。
+  korb_set_all_in の #hash / #eql? の再帰の扱いが受け手で違うのだと思われる（未確認）。
 
 ## 未: GC.stat(:total_allocated_objects) が 0 のまま (2026-10-24)
 

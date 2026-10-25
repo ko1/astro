@@ -735,8 +735,9 @@ static const uint32_t *korb_proc_binding_tbl(struct korb_vm *const vm, const kor
         const KorbEnv *const e = VAL2ENV(ev);
         const struct korb_scope_level lv = { e->id, NULL, (KorbEnv *)(uintptr_t)e };
         lis[L++] = e->n != 0 ? korb_scope_locals(vm, &lv) : NULL;   /* an identity-only env holds no locals */
-        if ((e->id & 7u) != KORB_FID_BLOCK) break;      /* method / file: the lexical barrier */
+        if ((e->id & 7u) != KORB_FID_BLOCK && !KORB_FID_EVAL_P(e->id)) break;   /* method / file: the lexical barrier */
         ev = e->prev;
+        if (ev != 0 && !(ev & 1u) && !KORB_ENV_P(ev)) break;
     }
     *cnt = 0;
     if (L == 0) return korb_proc_binding_scope_tbl;
