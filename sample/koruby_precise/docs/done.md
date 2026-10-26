@@ -3,6 +3,13 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-26 に入れたもの（3）: 内蔵の prism を default gem に
+
+- tools/make_root.sh が root/ に `specifications/default/prism-<Prism::VERSION>.gemspec` を書く。版と files（内蔵の prism の全 .rb）は
+  koruby 自身から取る。GEM_PATH に CRuby 向けの prism gem があっても、`gem "irb"` や rubocop-ast が内蔵の 2.0.0.rc1 で activate できる
+  （これまでは prism の依存が満たせず Gem::MissingSpecVersionError など）。files を lib/prism.rb だけにすると、`require "prism/serialize"`
+  が gem の prism-1.9.0 を activate しようとして衝突した。
+
 ## 2026-10-26 に入れたもの（2）: irb・msgpack・mdl・actionview・railties ほかのテスト
 
 - instance_eval / class_eval(String) の中で書いたブロックは、eval が返った後に Proc#call しても、その eval の cref で定数を引く

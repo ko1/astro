@@ -113,12 +113,15 @@
   字句的にトップレベルなので RuntimeError）。rspec の after(:all) の @@（rspec-retry の retry_spec は CRuby だけ 3 F + 1 error）。
   Proc に作ったときの cvar の cref を持たせる必要がある。
 - C 拡張から見た型: CRuby で T_DATA の Date / StringIO などが、koruby では T_OBJECT（BigDecimal と Time / Encoding だけ T_DATA に合わせた）。
-- prism gem が GEM_PATH にあると、koruby（静的リンクで extension_api_version が "-static"）は「extensions are not built」と警告し、
-  gem 版を activate すると内蔵の prism と食い違う。`gem "prism"` は Gem::MissingSpecVersionError（did find: [prism-1.9.0]）になり、
-  prism に依存する gem（rubocop-ast・irb・rbs・ruby-lsp…）を bundler / `gem` で activate すると依存が満たせない（2026-10-26 確認、`require "prism"` は内蔵の 2.0.0.rc1 で動く）。
-  内蔵の prism を default gem として登録するか、gem の prism の C 拡張を kompat で build して使うかの設計が要る。harness は koruby にだけ prism の gemspec を抜いた gemhome_k を見せている。
+- prism の default gem: 10/26 に root/ が内蔵の prism（Prism::VERSION = 2.0.0.rc1、files は内蔵の全ファイル）を default gem として登録し、
+  `gem "irb"`・rubocop-ast など prism に依存する gem が activate できるようになった。残り: `~> 1.0` で縛る gem（repl_type_completor）は
+  2.0.0.rc1 が条件を満たさず activate できない。版を指定しない `gem "prism"` は正式版を優先して root の bundled gem の 1.9.0 を選ぶ
+  （読まれるのは内蔵の prism なので動作は同じ）。harness はまだ koruby にだけ prism の gemspec を抜いた gemhome_k を見せている。
   そのため Gem.path の実パスが CRuby と違い、ActiveSupport の BacktraceCleaner の gem silencer が minitest の行を消さない
   （AS の backtrace_cleaner_test 2 本、activejob の logging_test 1 本。harness の非対称）。
+- builtin_subclass_hash_eql_caseeq（hand test）の 7 行目 `{M.new([]) => 1}.key?([])` は、CRuby でも `[].hash`（プロセスごとの seed）の
+  下位 8 bit が 42 と一致した回だけ true になる（ar_table の hint の一致で eql? が呼ばれる）。10/26 の stress3-76 で CRuby 側が true を出して差になった。
+  テストの方を seed に依らない形に直す。
 - signal_default_raise_while_blocked（hand test）が GC STRESS=3 で 8 本同時に走らせると毎回 CRuby と違う（TERM の rescue が出ない）。10/26 時点の版と 24bee0d6 の両方で同じ。単独では一致する。
 - 対象外: hexapdf の test_type は CRuby の Module#constants の順（id_table の内部順）に依存して CRuby だけ失敗する。koruby は登録順。
 

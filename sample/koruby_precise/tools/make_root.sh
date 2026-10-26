@@ -40,6 +40,24 @@ for p in "$SRC_LIB"/*; do
 done
 # default gems: their specs (the code is in the stdlib above or koruby's lib/)
 cp -a "$SRC_GEMS/specifications/default/." "$ROOT.tmp/lib/ruby/gems/$VER/specifications/default/"
+# koruby's own prism (prism/ submodule): a default gem, so `gem "prism"` and gems depending on it activate it
+PV=$("$K" -e 'require "prism"; print Prism::VERSION')
+[ -n "$PV" ] || { echo "FAILED: koruby's Prism::VERSION" >&2; exit 1; }
+# every prism file on koruby's load path: a sub-require missing from files makes RubyGems activate a gem's prism
+PF=$("$K" -e 'print $LOAD_PATH.flat_map { |d| Dir.glob(["prism.rb", "prism/**/*.rb"], base: d) }.uniq.sort.map { %("lib/#{_1}".freeze) }.join(", ")')
+[ -n "$PF" ] || { echo "FAILED: koruby's prism files" >&2; exit 1; }
+cat > "$ROOT.tmp/lib/ruby/gems/$VER/specifications/default/prism-$PV.gemspec" <<SPEC
+# koruby's built-in prism (tools/make_root.sh)
+Gem::Specification.new do |s|
+  s.name = "prism".freeze
+  s.version = "$PV".freeze
+  s.require_paths = ["lib".freeze]
+  s.authors = ["Shopify".freeze]
+  s.files = [$PF]
+  s.summary = "Prism Ruby parser (koruby's built-in copy)".freeze
+  s.licenses = ["MIT".freeze]
+end
+SPEC
 # ... and the gem dirs some of them keep executables in (bundler's exe/bundle, erb's libexec)
 mkdir -p "$ROOT.tmp/lib/ruby/gems/$VER/gems"
 for s in "$SRC_GEMS"/specifications/default/*.gemspec; do
