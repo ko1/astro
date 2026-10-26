@@ -48,6 +48,7 @@ for s in "$SRC_GEMS"/specifications/default/*.gemspec; do
 done
 cp -a "$SRC_BIN/gem" "$SRC_BIN/bundle" "$SRC_BIN/bundler" "$ROOT.tmp/bin/" 2>/dev/null || true
 for f in "$ROOT.tmp"/bin/*; do sed -i "1s|^#!.*|#!$K|" "$f"; done
+ln -s ../../koruby_precise "$ROOT.tmp/bin/ruby"   # bindir/ruby_install_name (prelude/system.rb)
 rm -rf "$ROOT"; mv "$ROOT.tmp" "$ROOT"
 
 # mkmf: RbConfig::MAKEFILE_CONFIG (CRuby's, with koruby's layout and DLEXT kompat.so;

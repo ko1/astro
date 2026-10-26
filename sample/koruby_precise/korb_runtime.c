@@ -2704,6 +2704,23 @@ korb_hash_merge_val(CTX *c, korb_value *slots, korb_ref href, korb_value src, co
     return RESULT_OK(KORB_REF_GET(href));
 }
 
+/* The frozen key a mutable bare String key is stored as: an equal fstring, else a cached / new frozen copy */
+static RESULT korb_hash_key_frozen(CTX *c, korb_value *slots, korb_value *const kp) {
+    struct korb_vm *const vm = c->vm;
+    const KorbString *const s = VAL2STR(*kp);
+    const uint32_t len = s->len, enc = KORB_STR_ENC(*kp);
+    { const korb_value hit = korb_fstr_find(vm, korb_str_ptr(s), len, enc); if (hit) return RESULT_OK(hit); }
+    const uint32_t slot = len <= 256 ? korb_fstr_hash(korb_str_ptr(s), len, enc) & 255u : UINT32_MAX;
+    if (slot != UINT32_MAX && vm->hkey_cache[slot] != 0) {
+        const korb_value e = vm->hkey_cache[slot];
+        if (VAL2STR(e)->len == len && KORB_STR_ENC(e) == enc && memcmp(korb_str_ptr(VAL2STR(e)), korb_str_ptr(s), len) == 0)
+            return RESULT_OK(e);
+    }
+    const korb_value d = UNWRAP(korb_str_dup_pub(c, slots, kp));
+    ((AroObjectHeader *)(uintptr_t)d)->flags |= KORB_FL_FROZEN;
+    if (slot != UINT32_MAX) vm->hkey_cache[slot] = d;
+    return RESULT_OK(d);
+}
 RESULT
 korb_hash_set(CTX *c, korb_value *slots, korb_ref href, korb_ref kref, korb_value val)
 {
@@ -2728,10 +2745,9 @@ korb_hash_set(CTX *c, korb_value *slots, korb_ref href, korb_ref kref, korb_valu
            !(kf__ & KORB_FL_FROZEN) || (kf__ & KORB_FL_CHILLED); }) &&   /* chilled is unfrozen, as #frozen? reports */
         korb_exact_class_p(c, KORB_REF_GET(kref), KORB_C_STRING)) {     /* a subclass key stays as it is (CRuby) */
         slots[0] = KORB_REF_GET(kref);
-        const RESULT dr = korb_str_dup_pub(c, slots + 1, &slots[0]);
+        const RESULT dr = korb_hash_key_frozen(c, slots + 1, &slots[0]);
         if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
         kref = SLOTS_PUSH(slots, dr.value);
-        ((AroObjectHeader *)(uintptr_t)KORB_REF_GET(kref))->flags |= KORB_FL_FROZEN;
     }
     CHECK(korb_hash_ensure(c, slots, href, 1));
     h = VAL2HASH(KORB_REF_GET(href));                /* re-read after grow */
@@ -3303,6 +3319,10 @@ RESULT
 korb_ivar_set(CTX *c, korb_value *slots, korb_ref selfref, korb_value name_sym, korb_value val)
 {
     if (UNLIKELY(!KORB_OBJECT_P(KORB_REF_GET(selfref)))) {
+        if (KORB_CLASS_P(KORB_REF_GET(selfref)) && UNLIKELY(VAL2CLASS(KORB_REF_GET(selfref))->ivar_isolated)) {
+            slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Ractor", 6));
+            return korb_send(c, slots + 1, korb_intern_lit(c->vm, "__ivar_isolated", 15), 0, 0);
+        }
         if (KORB_CLASS_P(KORB_REF_GET(selfref)))     /* class object's own @ivars → side hash */
             return korb_class_ivar_set(c, slots, selfref, name_sym, val);
         if (KORB_EXC_P(KORB_REF_GET(selfref)))       /* custom Exception subclass ivars → side hash */
@@ -5364,6 +5384,14 @@ static korb_value *korb_env_method_trio(const KorbEnv *e);
 static bool korb_refine_cross_p(const struct korb_vm *vm, const NODE *block);
 static void korb_refine_cross_mark(struct korb_vm *vm, NODE *block);
 static korb_value korb_block_home_refinements(CTX *c, const korb_value *def_env, korb_value *captured_self);
+/* A body written in the running eval(String) (its file is the eval's name) keeps that eval's crefs for later calls */
+static void korb_proc_capture_eval_cref(CTX *const c, KorbProc *const p, const NODE *const entry) {
+    if (LIKELY(c->eval_cref == KORB_NIL) || entry == NULL || entry == KORB_BLK_CPROC || c->vm->script_name == NULL) return;
+    uint32_t fs = 0, ln = 0;
+    if (!korb_get_srcloc(c->vm, entry, &fs, &ln) || strcmp(korb_sym_name(c->vm, fs), c->vm->script_name) != 0) return;
+    ARO_STORE(c, p, (korb_value *)(uintptr_t)&p->eval_cref, c->eval_cref);
+    ARO_STORE(c, p, (korb_value *)(uintptr_t)&p->eval_outer_cref, c->eval_outer_cref);
+}
 static void korb_proc_capture_refinements(CTX *const c, KorbProc *const p, const NODE *const entry, korb_value *const def_env) {
     if (LIKELY(!c->vm->refinements_active)) return;
     korb_value set = c->refinements;
@@ -5455,6 +5483,7 @@ RESULT korb_make_proc(CTX *c, korb_value *slots, struct Node *entry, korb_value 
         else ARO_GC_RAW_STORE(&p->env, (korb_value)((uintptr_t)def_env | 1u));   /* sentinel non-pointer (unused by body); WB-exempt */
         ARO_STORE(c, p, (korb_value *)(uintptr_t)&p->self, slots[0]);
         korb_proc_capture_refinements(c, p, entry, def_env);
+        korb_proc_capture_eval_cref(c, p, entry);
         return RESULT_OK((korb_value)p);
     }
     const uint16_t *ns = (const uint16_t *)entry->u.node_entry.cap_ns;
@@ -5539,6 +5568,7 @@ RESULT korb_make_proc(CTX *c, korb_value *slots, struct Node *entry, korb_value 
     ARO_STORE(c, p, (korb_value *)(uintptr_t)&p->env, slots[1]);   /* innermost env (even = KorbEnv) */
     ARO_STORE(c, p, (korb_value *)(uintptr_t)&p->self, slots[0]);
     korb_proc_capture_refinements(c, p, entry, def_env);
+    korb_proc_capture_eval_cref(c, p, entry);
     return RESULT_OK((korb_value)p);
 }
 /* The Proc for a block argument.  A FORWARDED block (`m(&blk)` where blk came in
@@ -12304,6 +12334,19 @@ korb_bt_note_method(struct korb_vm *vm, const struct korb_method *m)
 static bool korb_bt_known_method(const struct korb_vm *vm, uintptr_t p)
 {
     return korb_bt_known_ptr(vm, p | KORB_FID_METHOD);
+}
+
+/* main's (or Module's) in CRuby: reflection on Object / Kernel does not list them (dispatch still reaches them) */
+void
+korb_hide_main_only_methods(struct korb_vm *const vm)
+{
+    static const char *const nm[] = { "define_method", "private", "protected", "public", "refine", "using" };
+    const korb_value objc = korb_builtin_class_obj(vm, KORB_C_OBJECT);
+    for (size_t i = 0; i < sizeof nm / sizeof nm[0]; i++) {
+        korb_value def = KORB_NIL;
+        struct korb_method *const m = korb_class_find_method(objc, korb_intern(vm, nm[i], (uint32_t)strlen(nm[i])), &def);
+        if (m != NULL && (def == objc || def == vm->kernel_mod)) m->hidden = 1;
+    }
 }
 
 /* The file the running program is currently reading frames out of: a required /
@@ -24810,6 +24853,12 @@ korb_ctx_new(void)
     c->vm->mid_send        = korb_intern_lit(c->vm, "send", 4);
     c->vm->mid___send__    = korb_intern_lit(c->vm, "__send__", 8);
     c->vm->mid_public_send = korb_intern_lit(c->vm, "public_send", 11);
+    {   struct korb_method *const pm = calloc(1, sizeof *pm);
+        if (!pm) abort();
+        pm->mid = c->vm->mid_public_send; pm->kind = KORB_METHOD_CFUNC; pm->owner = KORB_NIL; pm->def_cref = KORB_NIL;
+        pm->refine_set = KORB_NIL; pm->label_src = "Kernel#public_send";
+        korb_bt_note_method(c->vm, pm);
+        c->vm->public_send_m = pm; }
     c->vm->mid_include = korb_intern_lit(c->vm, "include", 7);
     c->vm->mid_prepend = korb_intern_lit(c->vm, "prepend", 7);
     c->vm->mid_ruby2_keywords = korb_intern_lit(c->vm, "ruby2_keywords", 14);

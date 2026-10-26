@@ -420,6 +420,7 @@ def Object.__korb_main_setup(main)
     def inspect = "main"
     def to_s = "main"
     private def ruby2_keywords(*names) = ::Object.__send__(:ruby2_keywords, *names)
+    %i[define_method private public using].each { |m| alias_method m, m; private m }   # the C ones, listed here
   end
   nil
 end

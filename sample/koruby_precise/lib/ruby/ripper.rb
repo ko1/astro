@@ -574,7 +574,7 @@ class Ripper
     # CRuby's error recovery (`stmts: error stmt`) drops the statements up to the broken one and goes on with
     # those after it (a module body whose last statement is broken becomes empty)
     private def visit_statements_node_body(body)
-      return super unless @__recovering
+      return super unless @__recovering && !@__eof_at   # at the end of the input nothing after it is dropped
       last = body.rindex { |st| __has_error_node?(st) } or return super
       rest = body[(last + 1)..]
       rest.empty? ? on_stmts_add(on_stmts_new, on_void_stmt) : super(rest)
@@ -591,19 +591,76 @@ class Ripper
       on_void_stmt
     end
 
+    # At the end of the input bison reduces what it read before it reports the error (`render x do`'s command, the
+    # block, with a dummy end) but never what is still open (a `class` or a `def`): the recovered tree is walked first,
+    # with the events of an open node reaching the error left out (__eof_mute?), and the parse_error comes after.
     private def __parse_recovering
-      r = method(:parse).super_method.call   # comments, magic comments, the parse_error events
-      # bison cannot recover at the end of the input (a `class` left open is never reduced)
-      return r if result.errors.any? { |e| e.message.start_with?("syntax error, unexpected end-of-input") }
+      eof = result.errors.find { |e| e.message.start_with?("syntax error, unexpected end-of-input") }
+      return __walk_recovered(nil) unless eof
+      @__eof_at = true
+      __note_open_nodes(result.value)
+      begin
+        __walk_recovered(true)
+      ensure
+        @__eof_at = nil
+      end
+      method(:parse).super_method.call   # comments, magic comments, the parse_error events
+    end
+
+    private def __walk_recovered(eof)
+      method(:parse).super_method.call unless eof   # mid-input: the parse_error events come first
       begin
         @__recovering = true
         result.value.accept(self)          # what on_program gives, as CRuby's parse returns
-      rescue StandardError, NotImplementedError
+      rescue StandardError, NotImplementedError => e
+        raise if e.equal?(@__user_exc)         # a handler's own (syntax_tree raises its ParseError), not the walk's
         nil
       ensure
         @__recovering = false
       end
     end
+
+    EOF_MUTE__ = %i[on_class on_module on_sclass on_def on_defs on_if on_unless on_while on_until on_case on_begin
+                    on_for on_array on_hash on_paren on_lambda on_do_block on_brace_block].to_h { [_1, true] }.freeze
+    EOF_CALL__ = %i[on_fcall on_call on_command_call on_method_add_arg on_arg_paren].to_h { [_1, true] }.freeze
+    def __eof_mute?(n, l)
+      return false unless @__eof_at && l
+      return true if n == :on_program
+      k = [l.start_offset, l.end_offset]
+      (EOF_MUTE__[n] && @__open[k]) || (EOF_CALL__[n] && @__open_call[k]) || (n == :on_method_add_block && @__open_blk[k])
+    end
+
+    # the nodes whose closing token prism had to make up (zero length) or found missing
+    private def __note_open_nodes(root)
+      @__open = {}; @__open_call = {}; @__open_blk = {}
+      st = [root]
+      while (nd = st.pop)
+        k = [nd.location.start_offset, nd.location.end_offset]
+        case nd
+        when Prism::CallNode
+          @__open_call[k] = true if nd.opening_loc && __open_loc?(nd.closing_loc, true)
+          if nd.block.is_a?(Prism::BlockNode) && __open_loc?(nd.block.closing_loc)   # bounds: the call or the block
+            bk = [nd.block.location.start_offset, nd.block.location.end_offset]
+            @__open_blk[k] = @__open_blk[bk] = true
+            b = nd.block.body                          # nothing read in it: bison has no block to reduce before the error
+            @__open[bk] = true if b.nil? || (b.is_a?(Prism::StatementsNode) && b.body.all?(Prism::ErrorRecoveryNode))
+          end
+        when Prism::BlockNode   # with its call above
+        when Prism::BeginNode
+          @__open[k] = true if nd.begin_keyword_loc && __open_loc?(nd.end_keyword_loc, true)
+        when Prism::IfNode, Prism::UnlessNode, Prism::WhileNode, Prism::UntilNode
+          kw = nd.respond_to?(:if_keyword_loc) ? nd.if_keyword_loc : nd.keyword_loc
+          @__open[k] = true if kw && kw.slice != "elsif" && kw.start_offset <= nd.predicate.location.start_offset &&
+                               __open_loc?(nd.end_keyword_loc, true)
+        else
+          @__open[k] = true if (nd.respond_to?(:end_keyword_loc) && __open_loc?(nd.end_keyword_loc)) ||
+                               (nd.respond_to?(:closing_loc) && nd.respond_to?(:opening_loc) && nd.opening_loc &&
+                                __open_loc?(nd.closing_loc, true))
+        end
+        st.concat(nd.compact_child_nodes)
+      end
+    end
+    private def __open_loc?(l, nil_open = false) = l.nil? ? nil_open : l.length == 0
 
     %i[visit_constant_write_node visit_constant_operator_write_node visit_constant_and_write_node
        visit_constant_or_write_node].each do |m|
@@ -883,16 +940,27 @@ class Ripper
               # CRuby reduces after reading the node's last token, so lineno/column are at its end
               define_method(n) do |*a, &b|
                 l = @__last_loc or return @__outer.__send__(n, *a, &b)
+                return nil if __eof_mute?(n, l)
                 sl, sc = @lineno, @column
                 @lineno, @column = l.end_line, l.end_column
                 begin
                   @__outer.__send__(n, *a, &b)
+                rescue Exception => e
+                  @__user_exc = e
+                  raise
                 ensure
                   @lineno, @column = sl, sc
                 end
               end
             else
-              define_method(n) { |*a, &b| @__outer.__send__(n, *a, &b) }
+              define_method(n) do |*a, &b|
+                # the `end` prism made up for one missing at the end of the input (zero length) is no token CRuby read
+                return a[0] if @__eof_at && n == :on_kw && (l = @__last_loc) && l.length == 0
+                @__outer.__send__(n, *a, &b)
+              rescue Exception => e
+                @__user_exc = e
+                raise
+              end
             end
           end
           if scan
@@ -950,12 +1018,15 @@ class Ripper
   # the default handlers (CRuby's _dispatch_N): a scanner / parser event gives
   # back its first argument, so a subclass's `super` works
   def method_missing(name, *args, &blk)
-    return args[0] if name.start_with?("on_") && Ripper.__impl.private_method_defined?(name)
+    return args[0] if name.start_with?("on_") && __impl_event?(name)
     return nil if FWD_EXTRA__.include?(name)
     super
   end
   def respond_to_missing?(name, priv = false)   # private in CRuby's Ripper too
-    (priv && name.start_with?("on_") && Ripper.__impl.private_method_defined?(name)) || super
+    (priv && name.start_with?("on_") && __impl_event?(name)) || super
+  end
+  private def __impl_event?(name)   # the translator's on_parse_error is public
+    Ripper.__impl.private_method_defined?(name) || Ripper.__impl.public_method_defined?(name)
   end
 
   def parse = (@parsed = true; @impl.parse)

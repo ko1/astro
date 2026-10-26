@@ -1720,8 +1720,14 @@ module RbConfig
   # mspec finds us through bindir/ruby_install_name the same way.
   __exe = (File.readlink("/proc/self/exe") rescue nil) || ENV["RUBY_EXE"]
   if __exe && !__exe.empty? && File.exist?(__exe)
-    CONFIG["bindir"] = File.dirname(__exe)
-    CONFIG["ruby_install_name"] = File.basename(__exe)
+    __rb = File.join(File.dirname(__exe), "root/bin/ruby")   # make root's `ruby`: an installed CRuby's shape
+    if File.symlink?(__rb) && (File.realpath(__rb) rescue nil) == __exe
+      CONFIG["bindir"] = File.dirname(__rb)
+      CONFIG["ruby_install_name"] = "ruby"
+    else
+      CONFIG["bindir"] = File.dirname(__exe)
+      CONFIG["ruby_install_name"] = File.basename(__exe)
+    end
     CONFIG["RUBY_INSTALL_NAME"] = CONFIG["ruby_install_name"]
   end
   CONFIG["libdir"] = "#{__pfx}/lib"
@@ -2870,9 +2876,16 @@ class RubyVM   # a Class in CRuby (`RubyVM.new` is undefined)
       i = allocate
       i.instance_variable_set(:@file, r.path); i.instance_variable_set(:@path, r.absolute_path); i.instance_variable_set(:@line, r.start_line)
       i.instance_variable_set(:@code_location, [r.start_line, r.start_column, r.end_line, r.end_column])
+      kind, kept, = __source_record(r.path, nil)
+      i.instance_variable_set(:@script_src, kept) if kind == 1 && kept   # an eval parsed under keep_script_lines
       i
     end
-    def script_lines = nil
+    def script_lines
+      return nil unless @script_src
+      l = @script_src.lines
+      l << "" if @script_src.end_with?("\n")
+      l
+    end
     # A BEGIN that throws runs before anything else.  It goes after the leading comment lines, which keep their magic
     # comments (`# vim: set fileencoding=euc-jp` must stay on the first line); counting from line - 1 keeps the code's lines.
     def self.__check_syntax(src, file, line)
@@ -2886,6 +2899,7 @@ class RubyVM   # a Class in CRuby (`RubyVM.new` is undefined)
       i = allocate
       i.instance_variable_set(:@src, src); i.instance_variable_set(:@file, file)
       i.instance_variable_set(:@path, path); i.instance_variable_set(:@line, line)
+      i.instance_variable_set(:@script_src, src) if RubyVM.keep_script_lines
       i
     end
     private_class_method :__check_syntax, :__fresh_binding, :new_iseq__
@@ -2910,7 +2924,33 @@ class RubyVM   # a Class in CRuby (`RubyVM.new` is undefined)
       misc = { arg_size: 0, local_size: 0, stack_max: 1, parser: :prism }
       misc[:code_location] = @code_location if @code_location
       ["YARVInstructionSequence/SimpleDataFormat", 4, 1, 1, misc,
-       label, @file, @path, @line, :top, [], {}, [], []]
+       label, @file, @path, @line, :top, [], {}, [], __literal_insns]
+    end
+    # A body's static Regexp literals, as the putobject instructions CRuby's list has for them (no bytecode here)
+    private def __literal_insns
+      return [] unless @code_location && @file
+      require "koruby/backtrace_node"
+      # the file itself first: a class_eval(str, __FILE__) under the same name is the newest record for it
+      src, first = @path && File.file?(@path) ? [File.binread(@path), 1] : (Koruby::BacktraceNode.source_of(@file, @path) rescue nil)
+      return [] unless src
+      sl, sc, el, ec = @code_location
+      lines = src.lines
+      return [] if sl - first < 0 || el - first >= lines.size
+      body = lines[(sl - first)..(el - first)]
+      body[-1] = body[-1].byteslice(0, ec)
+      body[0] = body[0].byteslice(sc..)
+      insns = []
+      stack = [Ruby::Prism.parse(body.join).value]
+      while (n = stack.pop)
+        if n.is_a?(Ruby::Prism::RegularExpressionNode)
+          re = (Kernel.eval(n.slice) rescue nil)
+          insns << [:putobject, re] if re
+        end
+        stack.concat(n.compact_child_nodes.reverse)
+      end
+      insns
+    rescue StandardError, SyntaxError
+      []
     end
   end
   module YJIT

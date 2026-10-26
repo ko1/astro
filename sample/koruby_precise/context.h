@@ -514,6 +514,7 @@ typedef struct KorbProc {
                                       * as CTX.refinements): captured lexically at creation, or handed over by
                                       * Proc#refined.  KORB_NIL = none. */
     korb_value ARO_GC_EDGE meth;          /* Method#to_proc: the Method (its captured definition), else 0 */
+    korb_value ARO_GC_EDGE eval_cref, eval_outer_cref;   /* written in an instance_eval/class_eval(String): its crefs, else 0 */
     uint32_t sym_mid;                /* Symbol#to_proc: send this mid to arg0 (iseq==NULL) */
     uint8_t  is_lambda;              /* lambda semantics (strict arity, return-from-proc) */
     uint8_t  refined_copy;           /* refine_set came from Proc#refined, not from the defining scope */
@@ -825,6 +826,7 @@ typedef struct KorbClass {
     uint8_t  marshal_plain;          /* the Ruby dumper wrote an instance as a plain 'o' record (not Struct/Data/Set/C data):
                                       * __marshal_fast_dump may then write this class's instances itself */
     uint8_t  alloc_plain;            /* Class#allocate: 0=unknown, 1=a generic object (Object-based user class), 2=special */
+    uint8_t  ivar_isolated;          /* a shareable non-class object standing as a module here (ENV): no ivar may be set */
     uint32_t new_kind_serial;        /* method_serial the new_kind above was classified at: a later `def self.new`
                                       * (or an rspec stub) turns a plain class into a special one */
     uint8_t  sp_undef_known, sp_undef_ans;   /* korb_method_undefed_p's answer for new / send / __send__ / public_send
@@ -1464,6 +1466,7 @@ struct korb_vm {
     korb_value    *fstr_vals;
     uint32_t  fstr_cnt, fstr_capa;
     uint32_t *fstr_idx;               /* open-addressing index into fstr_vals (entry+1, 0 = empty) */
+    korb_value hkey_cache[256];       /* frozen copies of short mutable String hash keys, shared by content (0 = empty) */
     uint32_t *sym_fstr;               /* [symbol id]: its name's fstr_vals slot + 1 (Symbol#name / #to_s), 0 = not yet */
     uint32_t sym_fstr_cap;
     /* `/#{x}/o`: the Regexp each such node built the first time, keyed by the node */
@@ -1623,6 +1626,7 @@ struct korb_vm {
      * send path tests them with integer compares instead of korb_sym_name+strcmp
      * on every call (send/__send__/public_send check ran for every arg call). */
     uint32_t mid_send, mid___send__, mid_public_send, mid_new, mid_yield, mid_initialize, mid_eqq;
+    struct korb_method *public_send_m;   /* in no table: the C frame public_send's redispatch runs under */
     uint32_t mid_include, mid_prepend, mid_ruby2_keywords;   /* korb_call_impl's class-body / main forms */
     uint64_t mro_serial;     /* bumped when any MRO may change: validates KorbClass.mro_c (the GC forwards a current one) */
     uint64_t gc_serial_bumps;   /* how many method_serial bumps were GCs: method_serial - this changes only on a def / undef / include ... */
@@ -2203,6 +2207,9 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
     for (uint32_t _si = 0; _si < (c)->vm->fstr_cnt; _si++) {                 \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->fstr_vals[_si]);      \
     }                                                                        \
+    for (uint32_t _hi = 0; _hi < 256; _hi++)                                 \
+        if ((c)->vm->hkey_cache[_hi] != 0)                                   \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->hkey_cache[_hi]); \
     for (uint32_t _oi2 = 0; _oi2 < (c)->vm->once_cnt; _oi2++) {              \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->once_vals[_oi2]);     \
     }                                                                        \
@@ -2579,6 +2586,8 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_pr->self);                   \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_pr->refine_set);             \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_pr->meth);                   \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, &_pr->eval_cref);              \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, &_pr->eval_outer_cref);        \
         (void)(payload_size);                                               \
         break;                                                               \
       }                                                                      \

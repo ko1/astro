@@ -671,6 +671,7 @@ rb_type(KVALUE h)
         const korb_value cls = korb_class_obj_of(c, v);
         if (rb_cIO && korb_class_le(cls, K(rb_cIO))) return 0x0b;
         if ((rb_cTime && korb_class_le(cls, K(rb_cTime))) || (rb_cEncoding && korb_class_le(cls, K(rb_cEncoding)))) return 0x0c;
+        if (KORB_CLASS_P(cls) && VAL2CLASS(cls)->name_sym == korb_intern_lit(c->vm, "BigDecimal", 10)) return 0x0c;   /* bigdecimal.so's */
         return 0x01;
       }
       default: return 0x01;

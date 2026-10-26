@@ -5,20 +5,12 @@
 
 
 
-## 未: instance_eval(String) の名前の無い cref の定数を、後で呼ばれるブロックから引けない (2026-10-24)
+## 未: Hash の文字列キーの共有が一部だけ (2026-10-26 更新)
 
-- `rs.instance_eval(<<~RUBY) ... URI_RX = /u/ ... rule { check { URI_RX } } RUBY` で、定数は rs の特異クラスに入る（CRuby と同じ）が、
-  後で `.call` される check ブロックからの参照は parse 時に焼いた名前（seed の "ML::RS"）で引くので NameError になる（mdl の test_rules の
-  80 errors の残り）。cref が名前の無い特異クラスなので、ブロックが字句的に持ち運ぶ手段が要る（eval の cref を VM の表に置き、
-  その parse で作る const ノードに表の番号を焼く、など）。const ノードの形に関わるので要設計。再現: ~/ruby/var/kz/cevl.rb。
-- 同じ mdl の、ブロックの中の def の定義先は 10/24 に直した（has_def の印 + korb_note_blk_definee）。
-
-## 未: Hash の文字列キーを fstring にしない (2026-10-24)
-
-- CRuby は凍っていない String キーを `rb_fstring` で重複排除して入れる（`h["foo"] = 1; h.keys[0].equal?(-"foo")` が true）。koruby は
-  凍ったコピーを作るだけ。msgpack の spec の `automatic_string_keys_deduplication?` が false になり、unpacker_spec の例が 2 つ少ない。
-  文字列キーの挿入は速い経路なので、fstring 表を引く費用を計ってから。加えて koruby の fstring 表（vm->fstr_vals）は根で、
-  入れたものが回収されない。CRuby の表は weak なので、動的なキーを全部入れると koruby だけ漏れる。先に表を weak にする必要がある。
+- 2026-10-26: 凍っていない String キーは、等しい fstring があればそれ、無ければ 256 件の小さな表（256 bytes までのキー）の凍ったコピーを
+  共有する（msgpack の automatic_string_keys_deduplication? が true になった）。CRuby は全部を weak な fstring 表に入れる。
+  257 bytes 以上のキーと、表から追い出されたキーは共有されない。koruby の fstring 表（vm->fstr_vals）は根なので、全部を入れると漏れる。
+  表を weak にすれば CRuby と同じにできる。
 
 ## 未: C 拡張の TracePoint API（rb_tracepoint_new / rb_add_event_hook_with_data / rb_tracearg_*）が無い (2026-10-26)
 
@@ -39,39 +31,25 @@
 - sorbet-runtime の edge_cases の 6 本は、割り当ての数（GC.stat(:total_allocated_objects)。koruby は数えない）を見る。
   eval の top level の frame は名前の表を持たない（identity が即値）ので、表を持たせる手段が要る。
 
-## 未: Ripper の構文エラーからの回復（dummy end）が無い (2026-10-25)
+## 未: RubyVM::InstructionSequence#to_a に命令列が無い (2026-10-25、10/26 更新)
 
-- CRuby の Ripper は `foo do 1`（end が無い）でも scanner event と do_block を出してから parse_error を出す（bison の error 回復と
-  dummy end）。koruby の Ripper（prism の木を辿る）は、入力の終わりで回復できない誤りでは parse_error しか出さない。
-  syntax_tree の parser_test の test_errors_on_missing_end_with_location（do の位置 4 が欲しいが 8）。node_test の 2 本
-  （コメントの付いた params の位置、rescue の終わりの位置）も Ripper の位置の違い（未調査）。
-
-## 未: RubyVM::InstructionSequence#to_a に命令列が無い (2026-10-25)
-
-- koruby の ISeq は構文検査と #eval だけで、to_a は SimpleDataFormat の頭（misc まで）しか返さない。syntax_tree の Index の
-  ISeqBackend（`defined?(RubyVM::InstructionSequence)` のとき使う）は命令列を辿るので、index_test の 22 本が空になる。net-imap の
-  test_regexps もメソッドの中の正規表現リテラルを命令列から集めるので、CRuby より 45 本少ない。YARV の命令列は
-  作らない方針なので、これは CRuby 専用として扱う。
+- koruby の ISeq は構文検査と #eval だけ。to_a の命令列には、Method / Proc の ISeq に限って、本体の静的な Regexp リテラルを
+  `[:putobject, re]` として入れる（2026-10-26、net-imap の test_regexps の 45 本）。syntax_tree の Index の ISeqBackend は
+  defineclass などの命令を辿るので、index_test の 22 本は空のまま。YARV の命令列は作らない方針。
+- syntax_tree の node_test の 2 本（コメントの付いた params の位置、rescue の終わりの位置）は Ripper の位置の違い（未調査）。
 
 ## 未: ObjectSpace.memsize_of の値が CRuby と違う (2026-10-25)
 
 - rspec-benchmark の perform_allocation(...).bytes が CRuby の大きさ（Object 40、Array 40）を期待する。koruby は Object 32、
   Array 48。実装ごとに違う値なので合わせない。
 
-## 未: public_send の C フレームが backtrace に出ない (2026-10-25)
+## 未: 入力の終わりの構文エラーでの Ripper のイベント順 (2026-10-26)
 
-- CRuby の Kernel#public_send は C の関数で、backtrace に `in 'Kernel#public_send'` の行が 1 つ入る（send / __send__ は最適化されて入らない）。
-  koruby は send と同じく送り先を直接呼ぶので、この行が無い。
-- ActionView の strict locals（`<%# locals: () -%>`）がこれに頼る。`public_send(method, locals, buffer, **locals)` で起きた ArgumentError の
-  `backtrace_locations[1]` が public_send の行のときだけ StrictLocalsError に包む（actionview の template_test の test_locals_can_be_disabled）。
-- 直すには、public_send の送り先の呼び出しに CFRAME の窓を作り、Kernel#public_send として backtrace に出す。送りの速い経路に関わるので計測が要る。
-
-## 未: Ripper が入力の終わりで止まる構文エラーのとき、それまでに読めた部分のイベントも出さない (2026-10-25)
-
-- `render layout: 'x' do ;` のように block が閉じないまま終わる入力で、CRuby（bison）は `render layout: …` の on_command を出してから
-  parse_error を出す。koruby（Prism の翻訳器、lib/ruby/ripper.rb の __parse_recovering）は "unexpected end-of-input" のときイベントを何も出さない。
-- ActionView の RipperRenderParser（dependency tracker）が、ERB の `<%= render layout: … do %>` の依存を見落とす（dependency_tracker_test の 1 本）。
-- bison が終わりの前に還元したところまでを出せばよいが、どこまで還元されるかは文法次第なので要設計。既存の「Ripper の event 順と構文エラーの残り」と同じ系統。
+- 2026-10-26 から、入力の終わりで止まる誤りでは回復した木を先に辿り、閉じていないノード（閉じの token が無いか長さ 0）の class / def /
+  if / 配列などのイベントと、prism が補った `end` の kw を出さずに、最後に parse_error を出す（actionview の dependency tracker、
+  syntax_tree の parser_test）。ブロックは本体を読んでいれば出す。
+- CRuby（bison）は ERR の後にも回復の還元（stmts_new / stmts_add / bodystmt / program など）を出すが、koruby は出さない。
+  イベントの並びは source 順ではなく翻訳器の順（入力途中の誤りの回復と同じ）。
 
 ## 記録: 誰も持っていない一時オブジェクトは、その文の途中でも回収される（precise GC） (2026-10-25)
 
@@ -99,11 +77,12 @@
 - String の header の 16 bit は全部使っている。KorbString に 1 byte 足す（今は 32 B で、8 B 境界なので 40 B になる）か、
   capa の上位を使うか。割り当ての大きさが変わるので計測が要る。
 
-## 未: 自分を含む Set のサブクラスの == が非対称 (2026-10-25)
+## 未: 自分を含む Set のサブクラスの == が非対称 (2026-10-25、10/26 原因)
 
 - `set1 = Class.new(Set)["a", "b"]; set1.add(set1).reset; set2 = Set["a", "b", Set["a", "b", set1]]` で、CRuby は
   `set1 == set2` も `set2 == set1` も true。koruby は前者だけ false（set gem の test_set の test_eq）。
-  korb_set_all_in の #hash / #eql? の再帰の扱いが受け手で違うのだと思われる（未確認）。
+- 2026-10-26: サブクラスの要素の #hash はメソッドとして呼ぶので、C の再帰検出（外側でまとめて同じ値にする）から外れる。
+  `Set["a", s1].hash == s1.hash` が koruby だけ false。Set#eql? は == の alias で、再帰の印を持たない。
 
 ## 未: GC.stat(:total_allocated_objects) が 0 のまま (2026-10-24)
 
@@ -115,9 +94,31 @@
 - copy backend は速い経路で bytes_since_gc・total_bytes・heap_bytes の 3 つに同じ量を足している。後の 2 つを bytes_since_gc から導けば、
   速い経路は数を足しても今より短くなる（ideas/idea/gc-copy-derive-byte-counters.md、未計測）。
 
-## 未: Time の秒が double で表せない範囲 (2026-10-24)
+## 未: Time の秒が double で表せない範囲 (2026-10-24、10/26 一部)
 
-- `Time.at(-2**63)` のような時刻は epoch の double で精度が落ち、msgpack の timestamp96 の pack が 15 bytes にならない（timestamp_spec の 2 本）。
+- 2026-10-26: 2**53 を超える整数秒は Time.at が @__s に正確に持ち、to_i / tv_sec / <=> / eql? はそれを読む（msgpack の timestamp96）。
+  年月日（gmtime）・加減算・strftime はまだ double のまま。CRuby は Rational で持つ。
+
+## 未: 2026-10-26 に gem のテストで見つけた差（まとめ）
+
+- Ruby::Box（RUBY_BOX=1、CRuby 4.0 の実験機能）が無い。irb の test_context_mode_ruby_box（context mode 5）。組み込みクラスのメソッド表を
+  box ごとに分ける必要がある。
+- ivar の代入で例外になったとき（FrozenError、ENV の Ractor::IsolationError）、backtrace のそのフレームに行番号が無い。node_ivar_set が
+  行を持たない。
+- `Class.method(:new)` の owner が Class（CRuby は `#<Class:Class>` の特異メソッドで、別のクラスに bind すると TypeError）。
+  Class.singleton_methods(false) も CRuby は [:allocate, :new]。xmlrpc の test_client は CRuby だけ 18 errors。
+- main 以外のオブジェクトのメソッドの中の `private`（引数なし）が警告だけで通る（CRuby は NameError）。Object.new.respond_to?(:private, true)
+  も true（CRuby は false）。2026-10-26 に一覧（instance_methods など）からは外した。
+- module_exec / class_exec の中で作ったブロックを後で instance_exec すると、@@ が作ったときの self のクラスで引ける（CRuby は
+  字句的にトップレベルなので RuntimeError）。rspec の after(:all) の @@（rspec-retry の retry_spec は CRuby だけ 3 F + 1 error）。
+  Proc に作ったときの cvar の cref を持たせる必要がある。
+- C 拡張から見た型: CRuby で T_DATA の Date / StringIO などが、koruby では T_OBJECT（BigDecimal と Time / Encoding だけ T_DATA に合わせた）。
+- prism gem が GEM_PATH にあると、koruby（静的リンクで extension_api_version が "-static"）は「extensions are not built」と警告し、
+  gem 版を activate すると内蔵の prism と食い違う。harness は koruby にだけ prism の gemspec を抜いた gemhome_k を見せている。
+  そのため Gem.path の実パスが CRuby と違い、ActiveSupport の BacktraceCleaner の gem silencer が minitest の行を消さない
+  （AS の backtrace_cleaner_test 2 本、activejob の logging_test 1 本。harness の非対称）。
+- signal_default_raise_while_blocked（hand test）が GC STRESS=3 で 8 本同時に走らせると毎回 CRuby と違う（TERM の rescue が出ない）。10/26 時点の版と 24bee0d6 の両方で同じ。単独では一致する。
+- 対象外: hexapdf の test_type は CRuby の Module#constants の順（id_table の内部順）に依存して CRuby だけ失敗する。koruby は登録順。
 
 ## 対象外として記録 (2026-10-24、w18 / corpus131)
 

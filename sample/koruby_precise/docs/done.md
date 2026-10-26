@@ -3,6 +3,29 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-26 に入れたもの（2）: irb・msgpack・mdl・actionview・railties ほかのテスト
+
+- instance_eval / class_eval(String) の中で書いたブロックは、eval が返った後に Proc#call しても、その eval の cref で定数を引く
+  （Proc が eval の cref を持つ。mdl の test_rules の 80 errors）。
+- RubyVM.keep_script_lines の下で eval したメソッドの ISeq.of(m).script_lines は、その eval のソースの行（irb の show_source）。
+- C 拡張が C で定義する定数（CRuby の .so）の Module#const_source_location は、行 0（irb の show_source の「Defined in binary file」）。
+  koruby が Ruby で書いたもの（io/console など）はその .rb、C で書いたもの（Encoding::UTF_8 など）は .so の場所。表は
+  tools/gen_ext_consts.rb で CRuby から作る（lib/ruby/koruby/ext_consts.rb、Kernel の ivar に置く）。
+- 凍っていない String の Hash キーは、等しい fstring か、小さな表の凍ったコピーを共有する（msgpack の unpacker_spec）。
+- Time.at の 2**53 秒を超える整数は正確に持つ（to_i / tv_sec / <=> / eql?。msgpack の timestamp96）。
+- public_send の送り先は Kernel#public_send の C フレームの下で走り、backtrace と caller に出る（actionview の strict locals）。
+- Ripper: 入力の終わりで止まる構文エラーでも、それまでに読んだ部分（`render x do` の command、本体を読んだブロック）のイベントを出し、
+  parse_error は最後。閉じていない class / def などと、prism が補った `end` は出さない。利用者の handler の例外は握りつぶさない。
+  on_parse_error から super できる（actionview の dependency tracker、syntax_tree の parser_test）。
+- root/bin/ruby（make root が作る koruby への symlink）があれば、RbConfig の bindir はそこ、ruby_install_name は "ruby"
+  （railties の plugin generator の shebang）。
+- ENV に ivar を書くと Ractor::IsolationError（CRuby の ENV は shareable。mocha の ENV.stubs: cli-ui・capistrano・airbrussh・net-ssh）。
+- Method / Proc の ISeq#to_a の命令列に、本体の静的な Regexp リテラルを putobject として入れる（net-imap の test_regexps）。
+- Object / Kernel の reflection（instance_methods など）に define_method / private / protected / public / refine / using を出さない。
+  main の特異クラスには define_method / private / public / using がある（mocha の mock_test）。
+- class_exec / class_eval のブロックの @@ は字句的（トップレベルなら RuntimeError）。
+- C 拡張から見た BigDecimal は T_DATA（oj の object mode の Infinity）。
+
 ## 2026-10-26 に入れたもの: Rails の周辺 gem（tracer・railties・will_paginate・minitest・sorbet-runtime ほか）
 
 - 返った method の中で作った block が `$~` を使うと SEGV していた（TracePoint の hook: tracer の ivar tracer）。`$~` の範囲を探す walk が、

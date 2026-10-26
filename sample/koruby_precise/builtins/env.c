@@ -506,6 +506,7 @@ void korb_init_env(CTX *c, korb_value *slots) {
     struct korb_vm *const vm = c->vm;
     slots[0] = (korb_class_new(c, slots, korb_intern_lit(vm, "ENV", 3), KORB_NIL)).value;
     VAL2CLASS(slots[0])->is_module = 1;
+    VAL2CLASS(slots[0])->ivar_isolated = 1;              /* CRuby's ENV is shareable */
     korb_const_define(c, korb_intern_lit(vm, "ENV", 3), slots[0]);
     const korb_value env_sing = korb_obj_singleton(c, slots + 1, slots[0]).value;
 #define ENVR(nm, fn, ar)  korb_class_def_cfn(c, env_sing, nm, korb_m_env_##fn, ar)

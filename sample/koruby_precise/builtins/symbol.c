@@ -601,6 +601,8 @@ static RESULT korb_m_proc_call(CTX *c, korb_value *slots, korb_ref self, korb_sl
      * raise between the push and the pop below. */
     const bool refined = p->refine_set != KORB_NIL;
     const bool sealed  = refined && p->refined_copy;   /* only a Proc#refined body refuses `using` */
+    const bool ecref = UNLIKELY(KORB_CLASS_P(p->eval_cref)) && p->eval_cref != c->eval_cref;   /* written in an eval(String) since returned */
+    if (UNLIKELY(ecref)) { korb_cref_push(c); c->eval_cref = p->eval_cref; c->eval_outer_cref = p->eval_outer_cref; }
     if (UNLIKELY(refined)) { korb_refine_push(c); c->refinements = p->refine_set;
                              if (sealed) { c->refine_sealed = c->refinements; c->vm->method_serial++; } }   /* the copy shares the original's AST and caches */
     /* Proc#ruby2_keywords: make the call-scoped mark persistent, so the Hash this
@@ -623,6 +625,7 @@ static RESULT korb_m_proc_call(CTX *c, korb_value *slots, korb_ref self, korb_sl
         r = korb_block_yield_full(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 1);
     else
         r = korb_block_yield(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0]);
+    if (UNLIKELY(ecref)) korb_cref_pop(c);
     if (UNLIKELY(refined)) korb_refine_pop(c);
     /* A lambda consumes only a `return` aimed at a frame staged above this call's
      * cursor — its own body, or a block inside it.  One a plain proc the lambda

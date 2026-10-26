@@ -731,6 +731,8 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->env,  sp->env);
         ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->self, sp->self);
         ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->refine_set, sp->refine_set);   /* a Proc#refined copy stays refined */
+        ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->eval_cref, sp->eval_cref);
+        ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->eval_outer_cref, sp->eval_outer_cref);
         slots[1] = (korb_value)np;
         CHECK(korb_copy_gen_ivars(c, slots + 2, self, &slots[1]));
         gen_done = true;

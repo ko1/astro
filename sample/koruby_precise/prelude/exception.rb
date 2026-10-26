@@ -257,6 +257,17 @@ class Thread
 end
 
 module Kernel
+  # Module#const_source_location of a constant CRuby's extension library defines in C, else nil: line 0 (irb: "Defined
+  # in binary file") at koruby's own Ruby file for it, or at the .so's path when koruby defines it in C
+  def self.__ext_const_loc(owner, name, file)
+    require "koruby/ext_consts"
+    key = owner.nil? || owner.equal?(Object) ? name.to_s : "#{Module.instance_method(:name).bind_call(owner)}::#{name}"
+    so = Kernel.instance_variable_get(:@__korb_ext_consts)[key] or return nil
+    return [file, 0] if file
+    require "rbconfig"
+    [File.join(RbConfig::CONFIG["archdir"], so), 0]
+  end
+
   # SCRIPT_LINES__[path] = the file's lines, tagged with its magic-comment encoding
   def self.__script_lines(path, src)
     head = src.b.lines.first(2).join

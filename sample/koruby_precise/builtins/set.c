@@ -2958,6 +2958,14 @@ static RESULT korb_m_mod_const_source_location(CTX *c, korb_value *slots, korb_r
         const struct korb_ald *const r = korb_autoload_busy_other(vm, loc_owner, sym);
         if (r) { have_loc = r->reg_loc; fsym = r->reg_fsym; line = r->reg_line; }
     }
+    if (!have_loc || strncmp(korb_sym_name(vm, fsym), KORUBY_LIB_DIR "/", sizeof(KORUBY_LIB_DIR)) == 0) {
+        slots[0] = vm->kernel_mod;                   /* an extension's C constant in CRuby: its .so (Kernel.__ext_const_loc) */
+        slots[1] = KORB_CLASS_P(loc_owner) ? loc_owner : KORB_NIL;
+        slots[2] = ID2SYM(sym);
+        slots[3] = have_loc ? UNWRAP(korb_str_new(c, slots + 3, korb_sym_name(vm, fsym), (uint32_t)strlen(korb_sym_name(vm, fsym)))) : KORB_NIL;
+        const RESULT er = korb_send(c, slots + 4, korb_intern_lit(vm, "__ext_const_loc", 15), 0, 3);
+        if (UNLIKELY(er.state != KORB_NORMAL) || KORB_ARRAY_P(er.value)) return er;
+    }
     slots[0] = UNWRAP(korb_ary_new(c, slots + 1, 2));
     if (!have_loc) return RESULT_OK(slots[0]);   /* defined in C → [] */
     const char *const f = korb_sym_name(vm, fsym);
@@ -3473,7 +3481,7 @@ static RESULT korb_obj_exec_impl(CTX *c, korb_value *slots, korb_ref self, korb_
                              if (VAL2PROC(*cself)->refined_copy) { c->refine_sealed = c->refinements; c->vm->method_serial++; } }
     /* @@vars keep resolving against the block's definition scope, which self no
      * longer names once the receiver is bound in. */
-    if (singleton_definee && cself != NULL)                /* a forwarded Proc carries its own captured self */
+    if (cself != NULL)                /* class_exec too: @@ is lexical (CRuby); a forwarded Proc carries its own captured self */
         c->cvar_cref = korb_cvar_cref_or_top(korb_cvar_self_class_pub(c, def_env == KORB_BLK_FWD || block == KORB_BLK_CPROC
                                                    ? VAL2PROC(*cself)->self : KORB_CSELF_VAL(cself)));
     RESULT r;
@@ -3628,7 +3636,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
         c->refinements = VAL2PROC(*cself)->refine_set;
         if (VAL2PROC(*cself)->refined_copy) { c->refine_sealed = c->refinements; c->vm->method_serial++; }
     }
-    if (singleton_definee && cself != NULL)                /* a forwarded Proc carries its own captured self */
+    if (cself != NULL)                /* class_exec too: @@ is lexical (CRuby); a forwarded Proc carries its own captured self */
         c->cvar_cref = korb_cvar_cref_or_top(korb_cvar_self_class_pub(c, def_env == KORB_BLK_FWD || block == KORB_BLK_CPROC
                                                    ? VAL2PROC(*cself)->self : KORB_CSELF_VAL(cself)));
     RESULT r;
@@ -4129,6 +4137,8 @@ static RESULT korb_m_proc_refined(CTX *c, korb_value *slots, korb_ref self, korb
     ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->env,        sp->env);
     ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->self,       sp->self);
     ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->refine_set, KORB_REF_GET(dst));
+    ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->eval_cref, sp->eval_cref);
+    ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->eval_outer_cref, sp->eval_outer_cref);
     slots[3] = (korb_value)np;
     if (KORB_CLASS_P(slots[1]) && !VAL2CLASS(slots[1])->is_singleton)
         korb_klass_override_set(c, slots[3], slots[1]);

@@ -367,6 +367,21 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
                 m = NULL;
             }
         }
+        if (m != NULL && UNLIKELY(mid == vm->mid_public_send) && framed) {   /* under its C frame, restaged above the window */
+            korb_value *const pbase = slots - argc;
+            slots[0] = 0; slots[2] = 0; slots[3] = recv;          /* the callee's header (identity / link / EP) and self */
+            for (uint32_t j = 1; j < argc; j++) slots[3 + j] = pbase[j];
+            const korb_flink_t saved = korb_cframe_enter(c, pbase, vm->public_send_m);
+            slots[1] = c->cfunc_link;
+            korb_value *const ns = slots + 3 + argc;
+            const uint32_t line = korb_flink_line(flink);
+            const RESULT r = (m->kind == KORB_METHOD_ISEQ && m->is_simple)
+                ? korb_invoke_simple(c, ns, m, argc - 1, line, rmid, recv, def_class)
+                : korb_dispatch_method(c, ns, m, rmid, line, argc - 1, def_class, NULL, NULL, NULL, true);
+            korb_cframe_leave(c, saved);
+            if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), line, mid, vm->public_send_m);
+            return r;
+        }
         if (m != NULL) {
             for (uint32_t j = 0; j + 1 < argc; j++)   /* drop the name: args slide down one cell */
                 slots[-(korb_sword_t)argc + j] = slots[-(korb_sword_t)argc + j + 1];
@@ -2663,6 +2678,17 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                                                               block, def_env, captured_self);
                     return mmh ? vr : korb_public_send_framed(c, vr, line);
                 }
+            }
+            if (mid == vm->mid_public_send) {              /* under its C frame: [recv, args] restaged above this window */
+                korb_value *const base = slots - argc;
+                slots[0] = self;
+                for (uint32_t i = 1; i < argc; i++) slots[i] = base[i];
+                c->carry_base = NULL;
+                const korb_flink_t saved = korb_cframe_enter(c, base, vm->public_send_m);
+                const RESULT r = korb_send_impl(c, slots + argc, rmid, line, argc - 1, block, def_env, captured_self);
+                korb_cframe_leave(c, saved);
+                if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), line, mid, vm->public_send_m);
+                return r;
             }
             slots[-(korb_sword_t)argc] = self;                 /* recv → arg0 slot; args shift down by one */
             korb_flink_hand_on(c, slots - (korb_sword_t)argc - 3);   /* the re-stage below shifts the cell out of reach */

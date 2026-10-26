@@ -12,6 +12,7 @@ class Ractor
   end
   class ClosedError < StopIteration; end
   class IsolationError < Error; end
+  def self.__ivar_isolated = raise(IsolationError, "can't modify instance variables of a shareable Object")   # ENV's ivar
   class MovedError < Error; end
   class UnsafeError < Error; end
   class MovedObject < BasicObject; end

@@ -930,7 +930,8 @@ bool korb_const_object_fallback_p(const struct korb_vm *vm, korb_value cref);   
 
 /* mutation guard: raise FrozenError (returning from the caller) if `v` is a
  * frozen heap object.  Used at the top of in-place mutators. */
-RESULT korb_raise_frozen(CTX *c, korb_value *slots, korb_value v);   /* "can't modify frozen <Type>: <inspect>" */
+RESULT korb_raise_frozen(CTX *c, korb_value *slots, korb_value v);
+void   korb_hide_main_only_methods(struct korb_vm *vm);   /* after Object.__korb_main_setup */   /* "can't modify frozen <Type>: <inspect>" */
 /* Same, but reported at `line` — for a write done inline, which has no dispatch
  * to re-aim the raise at its call site. */
 RESULT korb_raise_frozen_at(CTX *c, korb_value *slots, korb_value v, uint32_t line);

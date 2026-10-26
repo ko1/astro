@@ -285,8 +285,16 @@ static long korb_time_nsec_of(CTX *c, korb_value t) {
 /* Whole (floored) seconds, recovered exactly.  floor(@__t) is not enough: a
  * present-day X.999999999 has no room in the double and rounds to X+1, so take
  * the exact sub-second back out first. */
+#define KORB_TIME_WIDE 9007199254740992.0           /* 2**53: whole seconds past it live in @__s */
+static korb_value korb_time_wsec_sym(struct korb_vm *vm) { return ID2SYM(korb_intern_lit(vm, "@__s", 4)); }
 static korb_sword_t korb_time_sec_of(CTX *c, korb_value t) {
     const double e = korb_time_epoch(c, t);
+    if (UNLIKELY(fabs(e) >= KORB_TIME_WIDE)) {
+        const korb_value s = korb_ivar_get(c, t, korb_time_wsec_sym(c->vm));
+        if (FIXNUM_P(s)) return FIX2LONG(s);
+        if (KORB_BIGNUM_P(s)) { korb_mp_t z; korb_to_mpz(s, z); const korb_sword_t r = (korb_sword_t)korb_mp_get_si(z); korb_mp_clear(z); return r; }
+        return e < 0 ? INT64_MIN : INT64_MAX;
+    }
     return (korb_sword_t)llround(e - (double)korb_time_nsec_of(c, t) / 1e9);
 }
 
@@ -470,6 +478,13 @@ static bool korb_obj_is_numeric(CTX *c, korb_value v) {
  * to nanosecond precision — Time.at(t.to_r) must round-trip. */
 static bool korb_epoch_parts(korb_value v, int64_t *sec, long *nsec) {
     if (FIXNUM_P(v)) { *sec = (int64_t)FIX2LONG(v); *nsec = 0; return true; }
+    if (KORB_BIGNUM_P(v)) {                               /* exact when it fits int64 (a double rounds 2**63-1 up) */
+        korb_mp_t z; korb_to_mpz(v, z);
+        const bool fits = korb_mp_fits_slong_p(z);
+        if (fits) *sec = (int64_t)korb_mp_get_si(z);
+        korb_mp_clear(z);
+        if (fits) { *nsec = 0; return true; }
+    }
     if (KORB_RATIONAL_P(v)) {
         const korb_value nv = VAL2RAT(v)->num, dv = VAL2RAT(v)->den;
         if (FIXNUM_P(nv) && FIXNUM_P(dv) && FIX2LONG(dv) != 0) {
@@ -612,6 +627,10 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (in_zv == KORB_NIL) {
         slots[0] = UNWRAP(korb_time_make_ns(c, slots, KORB_REF_GET(self), (double)sec, nsec, src_utc));
         CHECK(korb_time_set_subns(c, slots + 1, KORB_REF_AT(&slots[0]), rn, rd));
+        if (UNLIKELY(fabs((double)sec) >= KORB_TIME_WIDE)) {
+            slots[1] = UNWRAP(korb_intptr_to_val(c, slots + 1, (korb_sword_t)sec));
+            CHECK(korb_ivar_set(c, slots + 2, KORB_REF_AT(&slots[0]), korb_time_wsec_sym(c->vm), slots[1]));
+        }
         if (first_is_time && !src_utc) {                         /* Time.at(time) keeps a fixed offset / zone object */
             const korb_value zs[3] = { korb_time_off_sym(c->vm), korb_time_tz_sym(c->vm), korb_time_offx_sym(c->vm) };
             for (int k = 0; k < 3; k++) {
@@ -1072,7 +1091,7 @@ static RESULT korb_m_time_to_i(CTX *c, korb_value *slots, korb_ref self, korb_sl
     (void)slots; (void)a;
     /* seconds since the epoch, FLOORED (a pre-1970 stamp truncates the wrong way
      * with a plain cast: Time.at(-1.5).to_i is -2, not -1) */
-    return RESULT_OK(LONG2FIX(korb_time_sec_of(c, KORB_REF_GET(self))));
+    return korb_intptr_to_val(c, slots, korb_time_sec_of(c, KORB_REF_GET(self)));
 }
 static RESULT korb_m_time_to_f(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a; return korb_float_new(c, slots, korb_time_epoch(c, KORB_REF_GET(self)));
@@ -1410,6 +1429,10 @@ static RESULT korb_m_time_cmp(CTX *c, korb_value *slots, korb_ref self, korb_sli
         return korb_time_cmp_other(c, slots, self, o);
     const double x = korb_time_epoch(c, KORB_REF_GET(self)), y = korb_time_epoch(c, o);
     if (x != y) return RESULT_OK(LONG2FIX(x < y ? -1 : 1));
+    if (UNLIKELY(fabs(x) >= KORB_TIME_WIDE)) {
+        const korb_sword_t xs = korb_time_sec_of(c, KORB_REF_GET(self)), ys = korb_time_sec_of(c, o);
+        if (xs != ys) return RESULT_OK(LONG2FIX(xs < ys ? -1 : 1));
+    }
     const long xn = korb_time_nsec_of(c, KORB_REF_GET(self)), yn = korb_time_nsec_of(c, o);
     if (xn != yn) return RESULT_OK(LONG2FIX(xn < yn ? -1 : 1));
     return RESULT_OK(LONG2FIX(korb_time_subns_cmp(c, KORB_REF_GET(self), o)));
@@ -1420,6 +1443,8 @@ static RESULT korb_m_time_eql(CTX *c, korb_value *slots, korb_ref self, korb_sli
     /* the epoch double loses sub-second bits for present-day stamps, so the
      * exact @__ns decides ties */
     if (korb_time_epoch(c, KORB_REF_GET(self)) != korb_time_epoch(c, o)) return RESULT_OK(KORB_FALSE);
+    if (UNLIKELY(fabs(korb_time_epoch(c, o)) >= KORB_TIME_WIDE) && korb_time_sec_of(c, KORB_REF_GET(self)) != korb_time_sec_of(c, o))
+        return RESULT_OK(KORB_FALSE);
     return RESULT_OK(korb_time_nsec_of(c, KORB_REF_GET(self)) == korb_time_nsec_of(c, o) &&
                      korb_time_subns_cmp(c, KORB_REF_GET(self), o) == 0 ? KORB_TRUE : KORB_FALSE);
 }

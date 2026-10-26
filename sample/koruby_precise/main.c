@@ -2234,6 +2234,7 @@ main(int argc, char *argv[])
             toplevel_cursor[1] = mr.value;
             const RESULT sr = korb_send(c, toplevel_cursor + 2, korb_intern(c->vm, "__korb_main_setup", 17), 0, 1);
             if (sr.state == KORB_RAISE) { korb_report_uncaught(c, sr.value); korb_io_flush_all(c->vm); return 1; }
+            korb_hide_main_only_methods(c->vm);
             /* The frame's identity: it names the script and says there is
              * nothing below it (not require'd).  korb_cvar_cref and friends test
              * for the method tag, so this tag reads as "no method frame" — which
