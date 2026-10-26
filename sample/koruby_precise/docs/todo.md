@@ -114,7 +114,9 @@
   Proc に作ったときの cvar の cref を持たせる必要がある。
 - C 拡張から見た型: CRuby で T_DATA の Date / StringIO などが、koruby では T_OBJECT（BigDecimal と Time / Encoding だけ T_DATA に合わせた）。
 - prism gem が GEM_PATH にあると、koruby（静的リンクで extension_api_version が "-static"）は「extensions are not built」と警告し、
-  gem 版を activate すると内蔵の prism と食い違う。harness は koruby にだけ prism の gemspec を抜いた gemhome_k を見せている。
+  gem 版を activate すると内蔵の prism と食い違う。`gem "prism"` は Gem::MissingSpecVersionError（did find: [prism-1.9.0]）になり、
+  prism に依存する gem（rubocop-ast・irb・rbs・ruby-lsp…）を bundler / `gem` で activate すると依存が満たせない（2026-10-26 確認、`require "prism"` は内蔵の 2.0.0.rc1 で動く）。
+  内蔵の prism を default gem として登録するか、gem の prism の C 拡張を kompat で build して使うかの設計が要る。harness は koruby にだけ prism の gemspec を抜いた gemhome_k を見せている。
   そのため Gem.path の実パスが CRuby と違い、ActiveSupport の BacktraceCleaner の gem silencer が minitest の行を消さない
   （AS の backtrace_cleaner_test 2 本、activejob の logging_test 1 本。harness の非対称）。
 - signal_default_raise_while_blocked（hand test）が GC STRESS=3 で 8 本同時に走らせると毎回 CRuby と違う（TERM の rescue が出ない）。10/26 時点の版と 24bee0d6 の両方で同じ。単独では一致する。
