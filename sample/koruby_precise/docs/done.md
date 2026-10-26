@@ -3,6 +3,21 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-27 に入れたもの（3）: w19 の gem のテスト（color・flipper・creek・warning）
+
+- Data のクラスの `new` の別名（`class << P; alias_method :from_xy, :new`）が、位置引数を #initialize へキーワードで渡す
+  （rb_data_s_new。color の全ファイル）。#initialize を上書きした Data の `P.new({x: 1})` は Hash を x の値にする（前は
+  「キーが全部メンバ名の Hash はキーワード」と推していた）。
+- メソッドの中の `eval(String)` / `binding.eval` の `yield`・`block_given?`・`defined?(yield)` が、そのメソッドのブロックに届く
+  （flipper の UI の全ファイル）。eval / binding を呼ぶメソッドはブロックの 3 つ組を確保し、実行時が binding のメソッドの組の
+  位置を parse に渡す。クラスの中のメソッドの eval で「Invalid yield」になっていたのも通す。
+- 相対パスの `load "sub/x.rb"` は、$LOAD_PATH の後に作業ディレクトリを与えた名前のまま読む（`__FILE__` と警告の位置が
+  相対のまま。`./` と `../` は展開。warning gem）。
+- `undef_method :send` / `:public_send` / `:__send__` の後は instance_methods・method_defined? に出さない。
+- `Date + Float` の日の端数を Date#strftime の %H %M %S %N %p が読む（Date の private な #hour は 0 のまま、CRuby と同じ）。
+  Float の端数は日・秒・ns の順に分けてから丸める（d_lite_plus。前は全体を ns にしてから丸めて数百 ns ずれた。creek）。
+- hand test: gem_w19_fixes_1027c.rb・gem_w19_eval_yield_1027.rb（修正前のバイナリで差が出ることを確認）。
+
 ## 2026-10-27 に入れたもの（2）: w19 / w20 の gem のテスト（続き）
 
 - `exit!` の既定の終了コードを 1 に（padrino-core）。`Integer(x, 0)` は文字列でない x では base 指定なしと同じ（active_interaction）。

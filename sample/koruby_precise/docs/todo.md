@@ -110,20 +110,25 @@
 - eval の外側の字句スコープを名前から組み立てるので、コンパクト形式 `class Outer::Proc1` のメソッドの instance_eval(String) で
   `Sass` が Outer::Sass として引かれる（sprockets の erb_processor、CRuby の nesting は [Outer::Ctx, Outer::Proc1]）。
 - eval の文字列の中で作った lambda の binding から、同じ eval で定義したローカルが見えない（papercraft、
-  `eval("items = [1]\n->() { items }", binding).binding.local_variable_defined?(:items)` が false）。
-- Data のクラスで `new` の別名（`class << P; alias_method :from_xy, :new`）が位置引数をキーワードに変換しない（color の全ファイル）。
-  変換は送信の経路（mid が new のとき）にあり、別名の trampoline（korb_m_class_new_alias）は allocate + initialize だけ。
-- `undef_method :send` の後も `instance_methods` に :send が出る。public_send の別名は undef 後に呼べない。
+  `eval("items = [1]\n->() { items }", binding).binding.local_variable_defined?(:items)` が false）。Proc#binding は env の鎖を
+  korb_scope_locals で名前に引くが、eval の段の identity は詰めた即値（KORB_FID_MAIN | LABEL）で名前の表を持たない
+  （NULL を返す）。トップレベルの eval では、ブロックが外側を読まないと file の段まで鎖が届かず x0 / l も出ない。
+  eval ごとに locals_info を持たせる場所（node_entry に外側の eval の表、または identity の符号化の変更）が要る。
+- public_send の別名（`alias_method :__ps, :public_send; undef_method :public_send`）は undef の後に呼べない（別名の
+  trampoline が :public_send を送り直す。send / __send__ の別名は 10/27 に直した。public_send の可視性の検査は
+  korb_send_impl_vis の中にあり、切り出しが要る）。
+- `undef __send__` / `undef_method :object_id` / `def __send__` の「may cause serious problems」の警告に「パス:行:」が無い
+  （korb_warn_serious が位置を取らない。呼び出し元は 10 か所ほど）。
+- BasicObject のサブクラスの instance_methods の並び（CRuby は表の順）。
 - `extend self` したモジュールが、特異クラスの祖先から重複除去で消える（mini_portile2。todo の二重 include と同じ根）。
 - Ripper のイベントの順序と lineno / column（sord・annotaterb）、構文エラーの "expecting ..." の文言（rspec-given・yard-junk）。
 - C 拡張の rb_thread_call_without_gvl が他の thread を止める（httpi・savon のハング、既知）。statsd-instrument の UDS sink は
   送信のたびに thread が切り替わらず送信バッファが埋まって止まる（sendmsg の後に Thread.pass を入れると CRuby と同じ回数になる）。
-- 相対パスの `load "sub/x.rb"` で `__FILE__` と警告の位置が絶対パスになる（warning gem。CRuby は与えた相対パスのまま。
-  korb_bi_load が realpath した名前を表示用にも使う）。
 - モジュール本体で書いたブロックを別のメソッド経由で define_method に渡すと、その中のブロックで refinement が切れる（bullet。
   直接 define_method に渡すのは通る）。
-- メソッドの中の `eval("...yield...")` でそのメソッドのブロックを呼べない（flipper。CRuby は呼べる。クラスの中のメソッドでは
-  SyntaxError「Invalid yield」、トップレベルのメソッドでは LocalJumpError になる。todo の既知項目の続き）。
+- メソッドが返った後に外へ出た binding の `eval("yield")` / `block_given?`（`def m = binding; b = m { 5 }; b.eval("yield")`）は
+  LocalJumpError / false（CRuby は 5 / true）。binding を取るときにメソッドのブロックを Proc にして env に持たせていない
+  （korb_outer_trio は閉じた env では e->blk を見るが、binding の経路では入らない）。メソッドが生きている間の eval の yield は 10/27 に直した。
 - `*rest` と分割代入（`|(a, b), c = …, *r|`）を伴うブロックの既定値は、まだ staged 引数の上で評価している（前の引数を読めない）。
 - rspec-mocks の `receive(:key?)` のように ENV の singleton を差し替えると、ENV の特異クラスの inspect が中身を出す（CRuby は
   `#<Class:#<Object:0x…>>`）。
@@ -131,6 +136,13 @@
   無い。jaro_winkler の kompat .so が未 build。minitest-retry の子プロセスに w14shims が効かない。
 - 設計上合わせないもの: GC.stat(:total_allocated_objects)（minitest-gcstats）、ObjectSpace.memsize_of（benchmark-malloc）、
   GC の停止が性能比の窓に入る（rack-app）、割り当て数（dogstatsd-ruby）。
+- C から出す警告（未初期化の gvar、メソッドの再定義）で呼ばれる Warning.warn の中の `caller` に、警告を出したフレーム
+  （`Object#foo`・`block in …`・`<class:Q>`）が無い（warning gem の :backtrace、test_warning の 2 件）。ノードの C が
+  Ruby を呼ぶ前に c->carry_base を段に置いていない。node_def は dc_off から置けるが、gvar の読みには段を指す operand が無い。
+- GC で回収されたオブジェクトの finalizer が走らない（prelude/system.rb の FINALIZERS__ が obj を強く持ち、終了時にだけ回す）。
+  rdf の spec/util/cache_spec.rb の「GC.start で使われない参照が消える」（ObjectSpaceCache の define_finalizer）。10/27 に
+  ObjectSpace._id2ref を外す（CRuby master と同じ）までは、koruby も CRuby も 1 failure で数は合っていたが、落ちる例が違った。
+  弱い表 + GC 後に死んだ obj の finalizer を回す仕組みが要る（test_io の IO の finalizer も同じ根）。
 - yabeda（w20）: anyway_config の refinement で足す Hash#deep_dup が spec の中でだけ見えない（単体では再現しない）。
 - rollbar（w20）: 例外のフレームの locals が CRuby と違う。
 
@@ -717,8 +729,9 @@ const_get / const_source_location は読み込み中のスレッド以外には�
 なるので見送り。spec: core/proc/binding_spec。
 
 ## 未: eval(str) の中の yield / block_given? / bare super / return が binding のメソッドに届かない (2026-10-16)
-- `def m; eval("yield"); end; m { }` が LocalJumpError（`block_given?` も false）。メソッドが字句上 yield を
-  持たないとブロックの 3 つ組を確保しないうえ、eval のフレームは binding のメソッドの組を読まない。
+- (2026-10-27 修正) `def m; eval("yield"); end; m { }` が LocalJumpError（`block_given?` も false）だった。eval / binding を
+  呼ぶメソッドはブロックの 3 つ組を確保し、eval の yield / block_given? / defined?(yield) は binding の段を通ってその組を読む。
+  メソッドが返った後の binding からは未（上の 10/27 のまとめ）。
 - (2026-10-16 修正) eval の素の `super` は binding のメソッドの引数並びで `super(a, b: b, &blk)` に書き換えて
   parse、eval の最上位の `return` は binding の鎖の最初の lambda 本体かメソッドへ。匿名の `*` / `**` / `&` を
   持つメソッドからの eval の素の `super` は未対応のまま。

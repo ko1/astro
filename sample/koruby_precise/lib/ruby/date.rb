@@ -362,7 +362,14 @@ class Date
   # loses ~10 µs of the time of day.  A Float operand is taken at the
   # nanosecond resolution the receiver stores anyway.
   private def __plus_fraction(fr)
-    fr = Rational((fr * NS_PER_DAY__).round, NS_PER_DAY__) if fr.is_a?(Float)
+    if fr.is_a?(Float)                                   # d_lite_plus: days, then seconds, then the rounded ns (modf by modf)
+      sg = fr < 0 ? -1 : 1
+      o = fr.abs
+      days = o.floor
+      o = (o - days) * 86400
+      secs = o.floor
+      fr = Rational(sg * ((days * 86400 + secs) * 1_000_000_000 + ((o - secs) * 1_000_000_000).round), NS_PER_DAY__)
+    end
     total = day_fraction + fr
     carry = total.floor
     rest = total - carry
@@ -640,6 +647,10 @@ class Date
     ms
   end
   private def __tmx_wnum(f) = Date.__jd_to_weeknum(@jd, f, @sg)[1]
+  # the time of day from df / sf even for a Date (one made by `+ 0.5` has it), as date_strftime's tmx does
+  private def __tmx_hour = @df / 3600
+  private def __tmx_min = (@df % 3600) / 60
+  private def __tmx_sec = @df % 60
 
   # date_strftime_with_tmx; nil when the result cannot fit in `limit`.
   private def __strftime_tmx(format, limit)
@@ -708,9 +719,9 @@ class Date
           when "g", "y"
             __sf_fmt(out, flags, padding, precision, "0", 2, (c == "g" ? cwyear : year) % 100)
           when "H", "k"
-            __sf_fmt(out, flags, padding, precision, c == "H" ? "0" : " ", 2, hour)
+            __sf_fmt(out, flags, padding, precision, c == "H" ? "0" : " ", 2, __tmx_hour)
           when "I", "l"
-            v = hour
+            v = __tmx_hour
             if v == 0
               v = 12
             elsif v > 12
@@ -723,7 +734,7 @@ class Date
             w = c == "L" ? 3 : 9
             precision = w if precision <= 0
             return nil if precision >= limit
-            subsec = sec_fraction
+            subsec = Rational(@sf, 1_000_000_000)
             ww = precision
             while ww >= 9
               subsec *= 1_000_000_000
@@ -732,7 +743,7 @@ class Date
             subsec *= 10**ww if ww > 0
             out << format("%0*d", precision, subsec.div(1))
           when "M"
-            __sf_fmt(out, flags, padding, precision, "0", 2, min)
+            __sf_fmt(out, flags, padding, precision, "0", 2, __tmx_min)
           when "m"
             __sf_fmt(out, flags, padding, precision, "0", 2, mon)
           when "n", "t"
@@ -744,7 +755,7 @@ class Date
               flags &= ~(SF_UPPER__ | SF_CHCASE__)
               flags |= SF_LOWER__
             end
-            tp = hour < 12 ? "AM" : "PM"
+            tp = __tmx_hour < 12 ? "AM" : "PM"
             emit = true
           when "Q"
             __sf_fmt(out, flags, padding, precision, "0", 1, __tmx_msecs.floor)
@@ -753,7 +764,7 @@ class Date
           when "r"
             __sf_sub(out, "%I:%M:%S %p", flags, padding, precision, limit) or return nil
           when "S"
-            __sf_fmt(out, flags, padding, precision, "0", 2, sec)
+            __sf_fmt(out, flags, padding, precision, "0", 2, __tmx_sec)
           when "s"
             __sf_fmt(out, flags, padding, precision, "0", 1, __tmx_secs)
           when "T", "X"

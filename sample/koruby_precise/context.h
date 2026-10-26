@@ -1392,6 +1392,7 @@ struct korb_vm {
     uint32_t boot_sym_cnt;        /* sym_cnt when the prelude finished: an @__x named before it is koruby's own */
     bool parse_anon_cref;         /* the eval(String) being parsed runs under an unnamed class (class_eval) */
     bool parse_cref_top;          /* … or under the top-level cref (Kernel#eval of a top-level binding) */
+    int32_t parse_eval_trio;      /* … in a method keeping its block: that block trio's frame offset (-1: none) */
     struct korb_file_locals { uint32_t fsym; const struct korb_locals_info *li; } *file_locals;   /* a file's top-level local names (Proc#binding) */
     uint32_t file_locals_cnt, file_locals_cap;
     struct korb_shtrans_ent { uint32_t shape, sym, child; } *shtrans;   /* (shape, ivar) → child shape (korb_shape_transition) */

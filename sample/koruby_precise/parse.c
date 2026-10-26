@@ -175,6 +175,7 @@ struct kp_ctx {
      * the binding's env chain, which the eval frame's EP points at. */
     struct kp_frame *eval_outer;
     uint32_t eval_outer_cnt;
+    int32_t eval_trio;        /* eval(String) in a method keeping its block: its trio offset (-1: none) */
     /* while building a pattern descriptor: how far above the match node's slots
      * the matcher evaluates this level's value nodes (korb_pat_match: cur =
      * base + 1, each nested element level + 2) */
@@ -994,6 +995,16 @@ kp_frame_outer(struct kp_ctx *const tc, struct kp_frame *const f)
         return v < tc->eval_outer_cnt ? &tc->eval_outer[v] : NULL;
     }
     return &tc->eval_outer[0];
+}
+/* yield / block_given? / defined?(yield) walked to `mf` (`*depth` links out) without finding a method: in an eval'd
+ * string whose binding is in a method keeping its block, that method is the binding's outermost level.  Extends
+ * *depth to it and returns its trio offset, else -1. */
+static int32_t
+kp_eval_yield_trio(const struct kp_ctx *const tc, const struct kp_frame *const mf, uint32_t *const depth)
+{
+    if (mf->method_mid != 0 || mf->dm_body || !tc->in_eval || tc->eval_trio < 0 || !kp_eval_top_p(tc, mf)) return -1;
+    *depth += tc->eval_outer_cnt;
+    return tc->eval_trio;
 }
 static bool
 kp_fwd_find(struct kp_ctx *tc, uint32_t *depth_out, int32_t *slot_out, int32_t *blk_out)
@@ -2926,17 +2937,18 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
         struct kp_frame *mf = tc->frame;
         uint32_t depth = 0;
         while (mf->method_mid == 0 && mf->prev) { mf = mf->prev; depth++; }
-        if (mf->method_mid == 0) { mf = tc->frame; depth = 0; }   /* outside a method: legacy flat path */
-        mf->uses_block = true;                                     /* the method reserves the block trio */
+        const int32_t etrio = kp_eval_yield_trio(tc, mf, &depth);
+        if (etrio < 0 && mf->method_mid == 0) { mf = tc->frame; depth = 0; }   /* outside a method: legacy flat path */
+        if (etrio < 0) mf->uses_block = true;                      /* the method reserves the block trio */
         if (depth > 0) {   /* the block is in an outer frame: the escape must keep it */
             if (depth > tc->frame->max_ref_depth) tc->frame->max_ref_depth = depth;
             if (depth > tc->frame->yield_depth)   tc->frame->yield_depth = depth;
         }
         if (depth == 0)
             return ALLOC_node_block_given(-3 - tc->chain);        /* method top-level: this frame's biseq cell */
-        NODE *bg = ALLOC_node_block_given_outer(-2 - tc->chain, depth, -3);   /* prev_off = this block's EP; trio_base += method frame_size */
+        NODE *bg = ALLOC_node_block_given_outer(-2 - tc->chain, depth, etrio < 0 ? -3 : etrio);   /* prev_off = this block's EP; trio_base += method frame_size */
         bake_add(tc, &bg->u.node_block_given_outer.prev_off);
-        add_bake_to(mf, &bg->u.node_block_given_outer.trio_base);
+        if (etrio < 0) add_bake_to(mf, &bg->u.node_block_given_outer.trio_base);
         return bg;
     }
 
@@ -5101,6 +5113,9 @@ kp_nesting_baked(const struct kp_ctx *tc, uint32_t *out_n)
 static NODE *
 kp_make_binding_node_x(struct kp_ctx *tc, uint32_t line, uint32_t user_dispatch)
 {
+    {   struct kp_frame *mf = tc->frame;                  /* an eval'd yield reaches the method's block */
+        while (mf->method_mid == 0 && !mf->dm_body && mf->prev) mf = mf->prev;
+        if (mf->method_mid != 0) mf->uses_block = true;   }
     uint32_t cnt = 0;
     uint32_t *tbl = kp_binding_scope_tbl(tc, &cnt);
     const int32_t self_off = -1 - tc->chain;
@@ -7177,16 +7192,17 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             struct kp_frame *mf = tc->frame;
             uint32_t depth = 0;
             while (mf->method_mid == 0 && mf->prev) { mf = mf->prev; depth++; }
-            if (mf->method_mid == 0) { mf = tc->frame; depth = 0; }
-            mf->uses_block = true;
+            const int32_t etrio = kp_eval_yield_trio(tc, mf, &depth);
+            if (etrio < 0 && mf->method_mid == 0) { mf = tc->frame; depth = 0; }
+            if (etrio < 0) mf->uses_block = true;
             if (depth > 0) {   /* the block is in an outer frame: the escape must keep it */
                 if (depth > tc->frame->max_ref_depth) tc->frame->max_ref_depth = depth;
                 if (depth > tc->frame->yield_depth)   tc->frame->yield_depth = depth;
             }
             if (depth == 0) return ALLOC_node_defined_yield(-3 - tc->chain);
-            NODE *dy = ALLOC_node_defined_yield_outer(-2 - tc->chain, depth, -3);
+            NODE *dy = ALLOC_node_defined_yield_outer(-2 - tc->chain, depth, etrio < 0 ? -3 : etrio);
             bake_add(tc, &dy->u.node_defined_yield_outer.prev_off);
-            add_bake_to(mf, &dy->u.node_defined_yield_outer.trio_base);
+            if (etrio < 0) add_bake_to(mf, &dy->u.node_defined_yield_outer.trio_base);
             return dy;
         }
         if (PM_NODE_TYPE_P(v, PM_CLASS_VARIABLE_READ_NODE)) {            /* "class variable" iff present */
@@ -7279,6 +7295,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
          * parsing an eval (parsing_eval), which is exactly where it still bites. */
         for (const struct kp_frame *f = tc->frame; f && f->method_mid == 0; f = f->prev) {
             if (!f->class_name_sym && !f->anon_class_body) continue;
+            if (tc->eval_method_mid != 0 && kp_eval_top_p(tc, f)) continue;   /* the string's cref seed, run in a method */
             if (tc->syntax_err == NULL) {
                 static char ybuf[512];
                 snprintf(ybuf, sizeof ybuf, "%s:%u: Invalid yield", tc->fname, line);
@@ -7302,8 +7319,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             tc->syntax_compile = true;
             tc->syntax_error = true;
         }
-        if (mf->method_mid == 0) { mf = tc->frame; depth = 0; }  /* yield outside a method: legacy path (raises at runtime) */
-        mf->uses_block = true;                   /* the method reserves the block trio */
+        const int32_t etrio = kp_eval_yield_trio(tc, mf, &depth);
+        if (etrio < 0 && mf->method_mid == 0) { mf = tc->frame; depth = 0; }  /* yield outside a method: legacy path (raises at runtime) */
+        if (etrio < 0) mf->uses_block = true;    /* the method reserves the block trio */
         if (depth > 0) {   /* the block is in an outer frame: the escape must keep it */
             if (depth > tc->frame->max_ref_depth) tc->frame->max_ref_depth = depth;
             if (depth > tc->frame->yield_depth)   tc->frame->yield_depth = depth;
@@ -7329,9 +7347,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 WITH_CHAIN(tc, 1, (arr = build_array(tc, yn->arguments->arguments.nodes, yargc, (uint32_t)yargc)));
             if (depth == 0)
                 return KP_LINK(tc, node_yield_splat, kp_flink_at(tc, line, 1), -3 - (tc->chain + 1), -2 - (tc->chain + 1), -1 - (tc->chain + 1), arr);
-            NODE *yo = ALLOC_node_yield_outer_splat(line, -2 - (tc->chain + 1), depth, -3, arr);
+            NODE *yo = ALLOC_node_yield_outer_splat(line, -2 - (tc->chain + 1), depth, etrio < 0 ? -3 : etrio, arr);
             bake_add(tc, &yo->u.node_yield_outer_splat.prev_off);
-            add_bake_to(mf, &yo->u.node_yield_outer_splat.trio_base);
+            if (etrio < 0) add_bake_to(mf, &yo->u.node_yield_outer_splat.trio_base);
             return yo;
         }
 
@@ -7353,9 +7371,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         tc->chain = saved + (int32_t)yargc;
         for (size_t i = 0; i < yargc; i++) argv[i] = transduce(tc, yn->arguments->arguments.nodes[i]);
         tc->chain = saved;
-        NODE *yo = ALLOC_node_yield_outer_n(line, -2 - (tc->chain + (int32_t)yargc), depth, -3, argv, (uint32_t)yargc);
+        NODE *yo = ALLOC_node_yield_outer_n(line, -2 - (tc->chain + (int32_t)yargc), depth, etrio < 0 ? -3 : etrio, argv, (uint32_t)yargc);
         bake_add(tc, &yo->u.node_yield_outer_n.prev_off);
-        add_bake_to(mf, &yo->u.node_yield_outer_n.trio_base);
+        if (etrio < 0) add_bake_to(mf, &yo->u.node_yield_outer_n.trio_base);
         return yo;
       }
       case PM_NEXT_NODE: {
@@ -8314,7 +8332,8 @@ kp_parse_binding_eval_src(CTX *c, const char *src, size_t len, const char *fname
                          .eval_method_mid = method_mid,
                          .seed_class_name = cref_name, .seed_chain = cref_chain, .seed_chain_len = cref_chain_len,
                          .seed_cref_is_caller = cref_is_caller,
-                         .in_eval = true, .eval_outer = outer, .eval_outer_cnt = outer_levels };
+                         .in_eval = true, .eval_outer = outer, .eval_outer_cnt = outer_levels,
+                         .eval_trio = c->vm->parse_eval_trio };
     korb_note_source(c->vm, fname, src, len, first_line, true);
     tc.cov_fi = UNLIKELY(c->vm->cov_state != 0) ? korb_cov_attach(c->vm, fname, src, len, first_line, true) : -1;
     tc.tr_ok = fname != NULL && strcmp(fname, KORB_PRELUDE_FILE) != 0;

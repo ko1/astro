@@ -2072,6 +2072,9 @@ static RESULT korb_collect_imethods_own(CTX *c, korb_value *slots, korb_value st
 }
 static RESULT korb_collect_methods_ex(CTX *c, korb_value *slots, korb_value start_class, korb_slice a, uint8_t vis_mask, const bool own_only) {
     const bool inherit = KORB_SLICE_LEN(a) < 1 || KORB_TRUTHY(KORB_SLICE_GET(a, 0));   /* nil counts as false, like CRuby's RTEST */
+    const bool und_bsend = korb_method_undefed_p(c->vm, start_class, c->vm->mid___send__);   /* before anything allocates */
+    const bool und_send = korb_method_undefed_p(c->vm, start_class, c->vm->mid_send);
+    const bool und_psend = korb_method_undefed_p(c->vm, start_class, c->vm->mid_public_send);
     /* The `initialize*` / `respond_to_missing?` family is NOT here: CRuby makes
      * those private at DEFINITION time, which koruby now does too
      * (korb_auto_private_name_p), so the entry's own visibility answers — and an
@@ -2163,13 +2166,14 @@ static RESULT korb_collect_methods_ex(CTX *c, korb_value *slots, korb_value star
      * `instance_methods.each { |m| undef_method m }` (commander's Options) only
      * gets to hide them if they are listed.  __send__ belongs to BasicObject,
      * send / public_send to Kernel. */
-    if ((vis_mask & (1u << 0)) && (is_basicobj || (inherit && !is_bare_module))) {
+    if ((vis_mask & (1u << 0)) && (is_basicobj || (inherit && !is_bare_module)) && !und_bsend) {
         static const char *const bo_send[] = { "__send__" };
         CHECK(korb_append_names(c, slots + 3, result, bo_send, 1));
     }
     if ((vis_mask & (1u << 0)) && (is_kernel || (inherit && has_kernel))) {
         static const char *const k_send[] = { "send", "public_send" };
-        CHECK(korb_append_names(c, slots + 3, result, k_send, 2));
+        if (!und_send) CHECK(korb_append_names(c, slots + 3, result, k_send, 1));
+        if (!und_psend) CHECK(korb_append_names(c, slots + 3, result, k_send + 1, 1));
     }
     return RESULT_OK(KORB_REF_GET(result));
 }
@@ -2870,7 +2874,7 @@ static RESULT korb_method_defined_vis(CTX *c, korb_value *slots, korb_ref self, 
             return RESULT_OK((want == 1 || any_vis) ? KORB_TRUE : KORB_FALSE);
         /* send / __send__ / public_send have no table entry (dispatch special
          * cases) but are public instance methods of every object in CRuby. */
-        if (korb_universal_send_p(c->vm, mid))
+        if (korb_universal_send_p(c->vm, mid) && !korb_method_undefed_p(c->vm, cls, mid))
             return RESULT_OK((want <= 0) ? KORB_TRUE : KORB_FALSE);
         return RESULT_OK(KORB_FALSE);
     }

@@ -5820,6 +5820,25 @@ korb_eval_return_target(const struct korb_vm *const vm, const KorbBinding *const
     return NULL;
 }
 
+/* eval(String) through `b` (`levels` scope levels): the block trio offset of the method at its outermost level,
+ * or -1 when that level is no method keeping its block. */
+static int32_t
+korb_bind_eval_trio(const struct korb_vm *const vm, const KorbBinding *const b, const uint32_t levels)
+{
+    korb_value ev = b->env;
+    for (uint32_t d = 0; d < levels && ev != 0 && (ev & 7u) == 0 && KORB_ENV_P(ev); d++) {
+        const KorbEnv *const e = VAL2ENV(ev);
+        if (d + 1 == levels) {
+            const uintptr_t p = (uintptr_t)(e->id & ~(korb_value)7u);
+            if ((e->id & 7u) != KORB_FID_METHOD || !korb_bt_known_method(vm, p)) return -1;
+            const struct korb_method *const m = (const struct korb_method *)p;
+            return (m->uses_block && m->locals_cnt >= 3) ? (int32_t)m->locals_cnt - 3 : -1;
+        }
+        ev = e->prev;
+    }
+    return -1;
+}
+
 /* An eval'd bare `super` forwards the binding's METHOD's parameters: spell them as
  * explicit arguments ("a, *r, k: k, &b") for parse.c to put in place of the
  * keyword.  NULL when there is no such method or a parameter has no name. */
@@ -6783,6 +6802,26 @@ korb_m_class_new_alias(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
     /* Thread has no allocator: its new is the dispatch special case (the logging gem wraps Thread.new) */
     if (KORB_REF_GET(self) == korb_builtin_class_obj(c->vm, KORB_C_THREAD))
         return korb_thread_s_new(c, slots, a, block, def_env, cself);
+    const uint32_t n = KORB_SLICE_LEN(a);
+    const KorbClass *const dk = VAL2CLASS(KORB_REF_GET(self));
+    if (dk->is_data && dk->members != KORB_NIL && n > VAL2ARY(dk->members)->len &&
+        !(n == 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, 0))))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..%u)",
+                          n, VAL2ARY(dk->members)->len);
+    if (dk->is_data && dk->members != KORB_NIL && n > 0 && !(n == 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, 0)))) {
+        /* rb_data_s_new: positional values reach #initialize as member keywords */
+        for (uint32_t i = 0; i < n; i++) slots[3 + i] = KORB_SLICE_GET(a, i);
+        slots[0] = UNWRAP(korb_hash_new(c, slots + 3 + n, n));
+        for (uint32_t i = 0; i < n; i++) {
+            slots[1] = korb_ary_ptr(VAL2ARY(VAL2CLASS(KORB_REF_GET(self))->members))[i];
+            CHECK(korb_hash_set(c, slots + 3 + n, KORB_REF_AT(&slots[0]), KORB_REF_AT(&slots[1]), slots[3 + i]));
+        }
+        ((AroObjectHeader *)(uintptr_t)slots[0])->flags |= KORB_FL_KWARGS;
+        const RESULT ar = korb_m_class_allocate(c, slots + 2, self, KORB_SLICE_MAKE(NULL, 0));
+        if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
+        slots[1] = ar.value;
+        return korb_sub_new_init(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_SLICE_MAKE(&slots[0], 1), block, def_env, cself);
+    }
     const RESULT ar = korb_m_class_allocate(c, slots, self, KORB_SLICE_MAKE(NULL, 0));
     if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
     slots[0] = ar.value;                                   /* root the instance across #initialize */
@@ -20660,11 +20699,11 @@ korb_bi_load(CTX *c, korb_value *slots, korb_slice args)
     if (nl >= sizeof namebuf) nl = sizeof namebuf - 1;
     memcpy(namebuf, korb_str_ptr(VAL2STR(nv)), nl); namebuf[nl] = '\0';
     char abspath[4096];
-    /* load() takes a path verbatim (no .rb auto-append); try relative to CWD. */
+    /* load() takes a path verbatim (no .rb auto-append).  rb_f_load: ./ and ../ expand, other relative
+     * names try $LOAD_PATH first and then the CWD under the name as given (__FILE__ stays relative). */
     if (namebuf[0] == '/') snprintf(abspath, sizeof abspath, "%s", namebuf);
-    else if (!realpath(namebuf, abspath)) {
-        /* not under the working directory: a relative name is looked up in
-         * $LOAD_PATH too (CRuby), including entries with #to_path */
+    else if (namebuf[0] != '.' || !realpath(namebuf, abspath)) {
+        /* $LOAD_PATH entries with #to_path count too */
         bool found = false;
         const korb_value lp = korb_const_get(c->vm, korb_intern_lit(c->vm, "$LOAD_PATH", 10));
         if (namebuf[0] != '.' && KORB_ARRAY_P(lp)) {
@@ -22317,11 +22356,13 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     c->vm->parse_cref_top = cref == KORB_UNDEF && (!KORB_CLASS_P(b0->cref) || b0->cref == korb_builtin_class_obj(c->vm, KORB_C_OBJECT));
     /* only a string that spells `super` can need the binding's method's parameters */
     char *const zsuper_args = (s->len >= 5 && memmem(korb_str_ptr(s), s->len, "super", 5) != NULL) ? korb_bind_zsuper_args(c->vm, b0) : NULL;
+    c->vm->parse_eval_trio = korb_bind_eval_trio(c->vm, b0, outer_levels);
     NODE *entry = koruby_parse_binding_eval(c, korb_str_ptr(s), s->len, fname, eline,
                                             korb_enc_name_of(c->vm, KORB_STR_ENC(*src_slot)), decl, dn,
                                             outer_names, outer_cnt, outer_levels,
                                             bind_mid,
                                             cref_name, nencl ? encl : NULL, nencl, cref_is_caller, zsuper_args);
+    c->vm->parse_eval_trio = -1;
     free(zsuper_args);
     c->vm->parse_anon_cref = false;
     c->vm->parse_cref_top = false;

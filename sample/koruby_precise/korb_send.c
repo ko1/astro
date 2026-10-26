@@ -1966,9 +1966,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 struct korb_method *const duinit = korb_find_method_c(vm, *recv_slot, vm->mid_initialize, &didef);
                 if (duinit && duinit->kind == KORB_METHOD_ISEQ) {   /* the default is a CFUNC, so ISEQ ⇒ a real override */
                     const uint32_t nmem = VAL2ARY(VAL2CLASS(*recv_slot)->members)->len;
-                    const bool kw_form = argc == 1 && (korb_kwargs_hash_p(slots[-(korb_sword_t)argc]) ||   /* written as keywords */
-                                         (KORB_HASH_P(slots[-(korb_sword_t)argc]) &&
-                                          korb_data_all_keys_members(vm, VAL2CLASS(*recv_slot), VAL2HASH(slots[-(korb_sword_t)argc]))));
+                    const bool kw_form = argc == 1 && korb_kwargs_hash_p(slots[-(korb_sword_t)argc]);   /* a positional Hash is member x's value (rb_data_s_new) */
                     /* Data.new always calls #initialize with KEYWORDS: map exact-count
                      * positional args to a member-keyed Hash so an override's **kw sees them.
                      * Build the kwargs Hash BEFORE allocating the instance (the instance
