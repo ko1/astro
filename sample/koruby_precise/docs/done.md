@@ -3,6 +3,35 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-27 に入れたもの: w19 / w20 の gem のテスト（rdf・webmock・groupdate・csl・solargraph・caxlsx ほか）
+
+w19（370 行）を koruby で流して差の出た 76 gem を 4 つの agent で切り分け、単純なものから直した（再現は ~/ruby/var/kz/w19inv/）。
+
+- StringIO#initialize が self を返す（`super(body)` が nil だった。rdf / rdf-n3 / rdf-turtle / sparql）。
+- ObjectSpace._id2ref を消した（CRuby 4.1.0dev には無い。rdf / rdf-n3 が有無で分岐し、koruby の実装はヒープを総なめして遅かった）。
+- `defined?(A::B)` の A を、トップレベルでも普通の定数読みと同じく字句的に引く（`defined?(HTTP::VERSION)` が平らな表の
+  Net::HTTP に当たっていた。webmock を読む savon・faraday-httpclient、w20 の ruby-trello 154 ファイル・airborne 26 ファイル）。
+- Time#<=>: 1 秒以内の差は正確な整数秒から比べる（X:59.999999999 が double で X+1 に丸まり、逆順になっていた。groupdate）。
+- Enumerator::Lazy#each { } が元の each の値（チェーンなら nil）を返す（Lazy 自身を返していた。montrose）。
+- Hash#zip が Hash などの Enumerable の引数を to_a.zip で扱う（引数側が nil になっていた。activemerchant）。
+- Array#uniq / uniq! のブロック付きが、ブロックの値をユーザー定義の eql? で比べる（rubycritic）。
+- strftime の幅の合計は `%` と旗の後の数字だけ数える（書式の地の数字で Errno::ERANGE だった。counter_culture・anony）。
+- Fixnum を成分に持つ Rational 同士・Rational と Fixnum の比較を __int128 で正確に（1 ns 差の時刻キーで sort が逆。simple-rss）。
+- Hash#min / max / minmax がブロックを受ける（twitter_cldr）。
+- Ripper.new(src, file, lineno) の lineno から位置を数える（solargraph 31 ファイル）。
+- dummy の "UTF-16" / "UTF-32" / "UTF-7" をバイト単位で扱う（String#[] などが NotImplementedError だった。caxlsx・repl_type_completor）。
+- String#upto: 端を最初に 1 回比べてから succ で進む（`"A".upto("AZ")` が "A" で止まっていた。creek）。1 バイト同士の速い経路も
+  端のエンコーディングを保つ（chars）。
+- `class << self` のメソッドの中の Class.new / Struct.new のブロック（class_exec で self が付け替わったもの）の、さらに内側の
+  ブロックの def が、外側のシングルトンクラスに付いていた。Struct.new / Data.define のブロックの def 先もその新しいクラスにした
+  （csl / citeproc / citeproc-ruby の全ファイル）。
+- Struct に CRuby に無い C の #map / #collect があり、上書きした #each を通らなかった。逆に CRuby にある #select / #filter
+  （メンバーの値を見る）が無かった（csl）。
+- hand test: gem_w19_core_fixes_1027.rb・gem_w19_class_fixes_1027.rb（どちらも修正前のバイナリで差が出ることを確認）。
+- harness: gem の runner の TMPDIR を trials/2026-09-19-gem-dropin/tmp にした（/tmp の 16G の tmpfs が 10/26 に満杯になった）。
+  gemhome_w20 にも mark_ext_built.sh を流した（character_set の「extensions are not built」の警告を rspec-rails が失敗にしていた。
+  client_side_validations も同じ）。
+
 ## 2026-10-26 に入れたもの（3）: 内蔵の prism を default gem に
 
 - tools/make_root.sh が root/ に `specifications/default/prism-<Prism::VERSION>.gemspec` を書く。版と files（内蔵の prism の全 .rb）は

@@ -98,6 +98,7 @@ class StringIO
     if block_given?
       warn "warning: StringIO::new() does not take block; use StringIO::open() instead"
     end
+    self
   end
 
   # CRuby's StringIO#inspect is the bare Object#to_s form (never the buffer).

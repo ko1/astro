@@ -911,6 +911,7 @@ korb_value korb_cvar_cref(korb_value self, korb_value entry_cell);
 korb_value korb_cvar_self_class_pub(CTX *c, korb_value self);   /* @@var fallback scope for a rebound self */
 korb_value korb_eval_body_ns(const CTX *c, korb_value self);   /* instance_eval(String) on a module: its singleton, not self */
 korb_value korb_const_cref(const struct korb_vm *vm, korb_value self, korb_value entry_cell);
+korb_value korb_def_cref_at(const struct korb_vm *vm, korb_value self, const korb_value *id_cell);   /* `def`'s: a class_exec'd block's self */
 korb_value korb_const_cref_at(const struct korb_vm *vm, korb_value self, const korb_value *id_cell);   /* a block: its home method's cref */   /* like korb_cvar_cref, but keeps a `class << obj` singleton */
 korb_value korb_body_cref(CTX *c, korb_value self, korb_value entry_cell, uint32_t cref_name);   /* cref of a def/undef in a method body */
 RESULT korb_undef_cref(CTX *c, korb_value *slots, korb_value self, korb_value entry_cell, uint32_t cref_name);   /* the class an `undef` acts on */

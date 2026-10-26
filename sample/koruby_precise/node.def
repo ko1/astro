@@ -1866,7 +1866,7 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
          * method's entry cell does.  A `def self.m` body is NOT that shape, so
          * the choice is made at parse time, not from the owner. */
         if ((sclass_cref & 1u) && dc_off != INT32_MIN)
-            { const korb_value cr = korb_const_cref_at(c->vm, definee, &slots[dc_off]); if (KORB_CLASS_P(cr)) { definee = cr; nested = true; } }
+            { const korb_value cr = korb_def_cref_at(c->vm, definee, &slots[dc_off]); if (KORB_CLASS_P(cr) && cr != definee) { definee = cr; nested = true; } }
         else if (!KORB_CLASS_P(definee) && dc_off != INT32_MIN)
             { const korb_value cr = korb_body_cref(c, definee, slots[dc_off], cref_name); if (KORB_CLASS_P(cr)) { definee = cr; nested = true; } }
         /* Written inside a BLOCK: this frame's identity names the block, not a

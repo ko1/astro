@@ -825,9 +825,9 @@ static RESULT korb_m_hash_transform_values_b(CTX *c, korb_value *slots, korb_ref
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_ary_minmax(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
-static RESULT korb_m_hash_minmax(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+static RESULT korb_m_hash_minmax(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     slots[0] = UNWRAP(korb_hash_first_n(c, slots, self, 0xFFFFFFFFu));   /* all pairs, then Array#minmax */
-    return korb_m_ary_minmax(c, slots + 1, KORB_REF_AT(&slots[0]), a, NULL, NULL, NULL);
+    return korb_m_ary_minmax(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
 static RESULT korb_m_hash_default_proc(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)c;(void)slots;(void)a; return RESULT_OK(VAL2HASH(KORB_REF_GET(self))->default_proc);
@@ -1616,6 +1616,14 @@ static korb_value korb_zip_elem(korb_value arg, uint32_t i) {
 }
 static RESULT korb_m_hash_zip(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     uint32_t k = KORB_SLICE_LEN(a);
+    for (uint32_t j = 0; j < k; j++) {
+        const korb_value aj = KORB_SLICE_GET(a, j);
+        if (KORB_ARRAY_P(aj) || KORB_RANGE_P(aj) || KORB_ARITHSEQ_P(aj)) continue;
+        slots[0] = KORB_REF_GET(self);                    /* a Hash / Enumerable argument: to_a.zip(*args) */
+        slots[0] = UNWRAP(korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_a", 4), 0, 0));
+        for (uint32_t i = 0; i < k; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
+        return korb_send_impl(c, slots + 1 + k, korb_intern_lit(c->vm, "zip", 3), 0, k, block, def_env, cself);
+    }
     uint32_t n = VAL2HASH(KORB_REF_GET(self))->len;
     slots[0] = (block == NULL) ? UNWRAP(korb_ary_new(c, slots, n)) : KORB_NIL;   /* dst (unused w/ block) */
     korb_ref dst = KORB_REF_AT(&slots[0]);
@@ -1663,7 +1671,12 @@ static RESULT korb_hash_minmax(CTX *c, korb_value *slots, korb_ref self, int wan
     CHECK(korb_hash_make_pair(c, slots + 3, &slots[0], &slots[1], &slots[2]));
     return RESULT_OK(slots[2]);
 }
-static RESULT korb_m_hash_max(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+static RESULT korb_m_ary_min(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
+static RESULT korb_m_hash_max(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    if (block != NULL) {   /* the block compares the pairs: Array#max */
+        slots[0] = UNWRAP(korb_hash_first_n(c, slots, self, 0xFFFFFFFFu));
+        return korb_m_ary_max(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
+    }
     korb_sword_t n;
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL && korb_to_index(KORB_SLICE_GET(a, 0), &n)) {  /* max(n) → n largest pairs */
         slots[0] = UNWRAP(korb_hash_first_n(c, slots, self, 0xFFFFFFFFu));
@@ -1671,7 +1684,11 @@ static RESULT korb_m_hash_max(CTX *c, korb_value *slots, korb_ref self, korb_sli
     }
     return korb_hash_minmax(c, slots, self,  1);
 }
-static RESULT korb_m_hash_min(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+static RESULT korb_m_hash_min(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    if (block != NULL) {
+        slots[0] = UNWRAP(korb_hash_first_n(c, slots, self, 0xFFFFFFFFu));
+        return korb_m_ary_min(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
+    }
     korb_sword_t n;
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL && korb_to_index(KORB_SLICE_GET(a, 0), &n)) {  /* min(n) → n smallest pairs */
         slots[0] = UNWRAP(korb_hash_first_n(c, slots, self, 0xFFFFFFFFu));

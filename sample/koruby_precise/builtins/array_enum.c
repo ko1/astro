@@ -1534,9 +1534,8 @@ static RESULT korb_m_ary_uniq_b(CTX *c, korb_value *slots, korb_ref self, korb_s
         RESULT r = korb_block_yield(c, slots + 3, block, def_env, &slots[2], 1, cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         slots[3] = r.value;                                        /* key */
-        bool seen = false;
-        const KorbArray *ks = VAL2ARY(KORB_REF_GET(keys));
-        for (uint32_t j = 0; j < ks->len; j++) if (korb_value_eql(korb_ary_ptr(ks)[j], slots[3])) { seen = true; break; }
+        bool seen;
+        CHECK(korb_ary_includes_eql(c, slots + 4, keys, slots[3], &seen));   /* slots[4] = the key again */
         if (!seen) {
             CHECK(korb_ary_push_val(c, slots + 4, keys, slots[3]));
             CHECK(korb_ary_push_val(c, slots + 4, dst, slots[2]));

@@ -61,6 +61,8 @@ static bool korb_enc_name_single_byte(const char *name) {
         "UTF8", "CESU",                          /* UTF8-MAC / UTF8-KDDI / ... are UTF-8 underneath */
     };
     if (strcasecmp(name, "GB1988") == 0) return true;   /* ISO 646 Chinese: "GB" but one byte */
+    if (strcasecmp(name, "UTF-16") == 0 || strcasecmp(name, "UTF-32") == 0 || strcasecmp(name, "UTF-7") == 0)
+        return true;                                    /* dummy (no byte order): byte by byte, as CRuby */
     for (size_t i = 0; i < sizeof multi / sizeof multi[0]; i++)
         if (strncasecmp(name, multi[i], strlen(multi[i])) == 0) return false;
     return true;
@@ -4870,11 +4872,9 @@ static RESULT korb_m_str_upto(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (!KORB_STRING_P(slots[1]))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
     }
-    {
-        uint32_t ce;
-        if (UNLIKELY(!korb_str_enc_combine(c->vm, slots[0], slots[1], &ce)))
-            return korb_raise_enc_compat(c, slots + 2, KORB_STR_ENC(slots[0]), KORB_STR_ENC(slots[1]));
-    }
+    uint32_t ce;
+    if (UNLIKELY(!korb_str_enc_combine(c->vm, slots[0], slots[1], &ce)))
+        return korb_raise_enc_compat(c, slots + 2, KORB_STR_ENC(slots[0]), KORB_STR_ENC(slots[1]));
     if (block == NULL) slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 8));   /* collect for the Enumerator */
     /* single-byte begin AND end → iterate by byte value (CRuby fast path:
      * "9".upto("A") = 9 : ; < = > ? @ A, NOT succ which would carry "9"→"10"). */
@@ -4885,6 +4885,7 @@ static RESULT korb_m_str_upto(CTX *c, korb_value *slots, korb_ref self, korb_sli
             if (excl && ch == e) break;
             const char cc = (char)ch;
             slots[3] = UNWRAP(korb_str_new(c, slots + 3, &cc, 1));
+            KORB_STR_ENC_SET(slots[3], ce);
             if (block) {
                 RESULT r = korb_block_yield(c, slots + 4, block, def_env, &slots[3], 1, cself);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
@@ -4924,12 +4925,15 @@ static RESULT korb_m_str_upto(CTX *c, korb_value *slots, korb_ref self, korb_sli
             goto done;
         }
     }
+    {   /* rb_str_upto_each: the edges are compared once, then succ runs to the end */
+        const int cmp0 = korb_cmp_values(slots[0], slots[1]);
+        if (cmp0 > 0 || (excl && cmp0 == 0) || VAL2STR(slots[1])->len == 0) goto done;   /* "": succ(end) is the start */
+    }
     slots[0] = UNWRAP(korb_str_dup_pub(c, slots + 3, &slots[0]));   /* the block gets a copy, never self (rb_str_dup(beg)) */
     for (int guard = 0; guard < 100000000; guard++) {
         const uint32_t curlen = VAL2STR(slots[0])->len, endlen = VAL2STR(slots[1])->len;
-        if (curlen > endlen) break;                                        /* succ grew past end length */
-        const int cmp = korb_cmp_values(slots[0], slots[1]);
-        if (cmp > 0) break;
+        if (guard > 0 && (curlen > endlen || curlen == 0)) break;          /* succ grew past end length (checked after a step) */
+        const int cmp = korb_cmp_values(slots[0], slots[1]) == 0 && curlen == endlen ? 0 : 1;   /* only "reached the end" matters */
         if (excl && cmp == 0) break;
         /* the successor is taken BEFORE the yield (rb_str_upto_each): a block that rewrites the yielded
          * String does not steer the iteration */

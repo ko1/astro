@@ -446,7 +446,10 @@ class Ripper
       end
     end
 
-    def result = @__view || super
+    def initialize(source, filename = "(ripper)", lineno = 1) = (@__line0 = lineno; super)
+    # the translator's own parse starts at line 1
+    def result = @__view || (@result ||= Prism.parse(source, partial_script: true, version: "current", freeze: true,
+                                                     encoding: source.encoding, line: @__line0 || 1))
 
     UNTERMINATED__ = {
       string_literal_eof: "unterminated string meets end of file", string_literal_term: "unterminated string meets end of file",

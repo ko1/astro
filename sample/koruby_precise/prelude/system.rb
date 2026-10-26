@@ -863,23 +863,6 @@ module ObjectSpace
   # GC.start's (weakref's test collects with this and expects a dead referent)
   def self.garbage_collect(full_mark: true, immediate_mark: true, immediate_sweep: true) = (__gc_start; nil)
 
-  # Deprecated in Ruby 4.0 and warned about on every call.  The immediate ids
-  # are the exact inverse of Object#object_id; a heap id is an address, so it is
-  # resolved by the same heap walk each_object uses.  A moving GC can hand out
-  # the same address twice over a program's life, which is precisely why CRuby
-  # deprecated this.
-  def self._id2ref(id)
-    warn "warning: ObjectSpace._id2ref is deprecated" unless $VERBOSE.nil?
-    raise TypeError, "not an id value" unless id.is_a?(Integer)
-    return false if id == 0
-    return nil   if id == 4
-    return true  if id == 20
-    return (id - 1) / 2 if id.odd?
-    found = __heap_objects__(nil).find { |o| o.object_id == id }
-    raise RangeError, "#{id} is not an id value" if found.nil?
-    found
-  end
-
   # Finalizers.  koruby's GC has no per-object finalization hook, so a finalizer
   # never fires on collection — but it does fire at process exit, which is the
   # only timing CRuby actually guarantees.  The registry holds the object itself

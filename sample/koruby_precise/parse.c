@@ -7102,12 +7102,10 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             const pm_constant_path_node_t *cp = (const pm_constant_path_node_t *)v;
             if (cp->parent && PM_NODE_TYPE_P(cp->parent, PM_CONSTANT_READ_NODE)) {   /* static `A::B` → owner-aware check */
                 const uint32_t an = kp_intern_cid(tc, ((const pm_constant_read_node_t *)cp->parent)->name);
-                /* written in a namespace: A is lexical (shrine's `defined?(Storage::FileSystem)` in Shrine::Plugins::…),
-                 * so read it as the program would, once `defined?(A)` says it is there (no const_missing) */
-                if (kp_cref_owner(tc) != 0 || tc->frame->anon_class_body || tc->frame->anon_cref_method || tc->frame->anon_class_block)
-                    return ALLOC_node_and(kp_defined_const(tc, an, self_off),
-                                          ALLOC_node_defined_cpath_dyn(build_const_read(tc, an, kp_line(tc, v)), kp_intern_cid(tc, cp->name)));
-                return ALLOC_node_defined_cpath(an, kp_intern_cid(tc, cp->name));
+                /* A is lexical (shrine's `defined?(Storage::FileSystem)`; at the top level a bare name must not reach
+                 * Net::HTTP), so read it as the program would, once `defined?(A)` says it is there (no const_missing) */
+                return ALLOC_node_and(kp_defined_const(tc, an, self_off),
+                                      ALLOC_node_defined_cpath_dyn(build_const_read(tc, an, kp_line(tc, v)), kp_intern_cid(tc, cp->name)));
             }
             if (cp->parent != NULL)                                  /* nested/dynamic parent → evaluate it, then probe */
                 return ALLOC_node_defined_cpath_dyn(transduce(tc, cp->parent), kp_intern_cid(tc, cp->name));

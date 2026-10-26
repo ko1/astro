@@ -966,11 +966,12 @@ static RESULT korb_m_enum_each(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (block == NULL) return RESULT_OK(KORB_REF_GET(self));
     if (SELF_ENUM->mode == 3 || SELF_ENUM->mode == 4) {  /* generator: stream (break/StopIteration safe on infinite sources) */
         if (korb_lazy_take0_p(c, SELF_ENUM->ops))        /* take(0): the generator never runs */
-            return RESULT_OK(SELF_ENUM->mode == 4 ? KORB_REF_GET(self) : KORB_NIL);
+            return RESULT_OK(KORB_NIL);
         RESULT r = korb_enum_gen_each_stream(c, slots, self, block, def_env, cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        if (SELF_ENUM->mode == 4) return RESULT_OK(KORB_REF_GET(self));   /* Enumerator::Lazy#each returns the lazy enum */
-        return r;                                         /* plain generator: the source method's return value */
+        /* the source's each value; a lazy chain answers nil (CRuby) */
+        if (SELF_ENUM->mode == 4 && KORB_ARRAY_P(SELF_ENUM->ops) && VAL2ARY(SELF_ENUM->ops)->len) return RESULT_OK(KORB_NIL);
+        return r;
     }
     if (SELF_ENUM->mode != 0) {                       /* lazy/cycle: stream each value to the block */
         struct korb_lazy_sink sink = { block, def_env, cself, RESULT_OK(KORB_NIL), false };

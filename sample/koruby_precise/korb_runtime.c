@@ -3778,6 +3778,19 @@ korb_const_cref_at(const struct korb_vm *const vm, korb_value self, const korb_v
     }
     return korb_const_cref(vm, self, *id_cell);
 }
+/* The `def` target of a block in a `class << x` method: that singleton, unless self is a class x is not
+ * (nor an ancestor of) — the block was class_exec'd (Class.new / Struct.new { }), and `def` goes to self */
+korb_value
+korb_def_cref_at(const struct korb_vm *const vm, const korb_value self, const korb_value *const id_cell)
+{
+    const korb_value cr = korb_const_cref_at(vm, self, id_cell);
+    if ((*id_cell & 7u) != KORB_FID_BLOCK || !KORB_CLASS_P(self) || !KORB_CLASS_P(cr) || !VAL2CLASS(cr)->is_singleton) return cr;
+    const korb_value at = korb_singleton_attached_vm(vm, cr);
+    if (!KORB_CLASS_P(at)) return cr;
+    for (korb_value k = self; KORB_CLASS_P(k); k = VAL2CLASS(k)->superclass)
+        if (k == at) return cr;
+    return self;
+}
 korb_value
 korb_cvar_cref(korb_value self, korb_value entry_cell)
 {
@@ -4500,25 +4513,15 @@ static RESULT korb_m_struct_each_pair(CTX *c, korb_value *slots, korb_ref self, 
     }
     return RESULT_OK(KORB_REF_GET(self));
 }
-static RESULT korb_m_struct_map(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+static RESULT korb_m_ary_select(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);   /* array_enum.c */
+/* rb_struct_select: the member values, not #each */
+static RESULT korb_m_struct_select(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     if (block == NULL) {
-        slots[0] = UNWRAP(korb_m_struct_to_a(c, slots, self, a));
-        slots[1] = UNWRAP(korb_enum_desc(c, slots + 1, KORB_REF_GET(self), "map"));
-        return korb_enum_new(c, slots + 2, slots[0], slots[1]);
+        slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "select", 6));
+        return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
     }
-    slots[0] = STRUCT_MEMBERS(self);                         /* members (rooted, below alloc scratch) */
-    const uint32_t n = VAL2ARY(slots[0])->len;
-    slots[1] = UNWRAP(korb_ary_new(c, slots + 1, n));        /* result (rooted) */
-    korb_ref dst = KORB_REF_AT(&slots[1]);
-    for (uint32_t i = 0; i < n; i++) {
-        korb_value iv = korb_member_ivar_sym(c->vm, korb_ary_ptr(VAL2ARY(slots[0]))[i]);
-        korb_value val = korb_ivar_get(c, KORB_REF_GET(self), iv);
-        RESULT r = korb_block_yield(c, slots + 2, block, def_env, &val, 1, cself);
-        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        slots[2] = r.value;
-        CHECK(korb_ary_push_val(c, slots + 3, dst, slots[2]));
-    }
-    return RESULT_OK(KORB_REF_GET(dst));
+    slots[0] = UNWRAP(korb_m_struct_to_a(c, slots, self, a));
+    return korb_m_ary_select(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
 /* Pairs currently being compared, on the C stack — CRuby's paired recursion
  * guard: meeting the same (a, b) again means the cycle matched so far. */
@@ -4661,8 +4664,8 @@ static void korb_def_struct_common(CTX *c, const korb_value *pk) {
     korb_class_def_cfn(c, *pk, "hash", korb_m_struct_hash, 0);
     korb_class_def_cfn_blk(c, *pk, "each", korb_m_struct_each, 0);
     korb_class_def_cfn_blk(c, *pk, "each_pair", korb_m_struct_each_pair, 0);
-    korb_class_def_cfn_blk(c, *pk, "map", korb_m_struct_map, 0);
-    korb_class_def_cfn_blk(c, *pk, "collect", korb_m_struct_map, 0);
+    korb_class_def_cfn_blk(c, *pk, "select", korb_m_struct_select, 0);
+    korb_class_def_cfn_blk(c, *pk, "filter", korb_m_struct_select, 0);
     korb_class_def_cfn(c, *pk, "initialize", korb_m_struct_initialize, -1);
 }
 
@@ -4791,7 +4794,7 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
     if (block != NULL) {                                      /* Struct.new(...) do ... end → class-body methods */
         slots[2] = KORB_REF_GET(cls);                       /* root the class as the block's self/cref */
         korb_cref_push(c);                            /* a class body: `def` lands on the class */
-        c->def_definee = KORB_NIL;
+        c->def_definee = slots[2];
         slots[3] = slots[2];                                 /* CRuby passes the new class to the block */
         RESULT br = korb_block_yield(c, slots + 4, block, def_env, &slots[3], 1, &slots[2]);
         korb_cref_pop(c);
@@ -5057,7 +5060,7 @@ static RESULT korb_data_define(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (block != NULL) {                                      /* Data.define(...) do ... end → class-body methods */
         slots[2] = KORB_REF_GET(cls);
         korb_cref_push(c);                            /* a class body: `def` lands on the class */
-        c->def_definee = KORB_NIL;
+        c->def_definee = slots[2];
         RESULT br = korb_block_yield(c, slots + 3, block, def_env, NULL, 0, &slots[2]);
         korb_cref_pop(c);
         VAL2CLASS(slots[2])->cur_visibility = 0;             /* see korb_struct_define */
@@ -10932,7 +10935,16 @@ korb_cmp_values(korb_value a, korb_value b)
         return 2;
     }
     if ((FIXNUM_P(a) || KORB_FLOAT_P(a) || KORB_RATIONAL_P(a)) &&
-        (FIXNUM_P(b) || KORB_FLOAT_P(b) || KORB_RATIONAL_P(b))) {   /* Rational ordered via double (GC-free; exact for realistic denominators) */
+        (FIXNUM_P(b) || KORB_FLOAT_P(b) || KORB_RATIONAL_P(b))) {   /* Rational ordered via double (GC-free) unless exact below */
+        if ((KORB_RATIONAL_P(a) || KORB_RATIONAL_P(b)) && !KORB_FLOAT_P(a) && !KORB_FLOAT_P(b)) {
+            korb_value an = a, ad = LONG2FIX(1), bn = b, bd = LONG2FIX(1);
+            if (KORB_RATIONAL_P(a)) { an = VAL2RAT(a)->num; ad = VAL2RAT(a)->den; }
+            if (KORB_RATIONAL_P(b)) { bn = VAL2RAT(b)->num; bd = VAL2RAT(b)->den; }
+            if (FIXNUM_P(an) && FIXNUM_P(ad) && FIXNUM_P(bn) && FIXNUM_P(bd)) {   /* dens are positive */
+                const __int128 l = (__int128)FIX2LONG(an) * FIX2LONG(bd), r = (__int128)FIX2LONG(bn) * FIX2LONG(ad);
+                return (l > r) - (l < r);
+            }
+        }
         double x = 0, y = 0; korb_num_to_d(a, &x); korb_num_to_d(b, &y);
         if (UNLIKELY(x != x || y != y)) return 2;   /* NaN → incomparable (<=> nil; sort raises) */
         return (x > y) - (x < y);
@@ -16965,7 +16977,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_HASH, "default", korb_m_hash_default, -1);
     korb_def_cmethod(c, KORB_C_HASH, "default=", korb_m_hash_default_set, 1);
     korb_def_cmethod(c, KORB_C_HASH, "compact", korb_m_hash_compact, 0);
-    korb_def_cmethod(c, KORB_C_HASH, "minmax", korb_m_hash_minmax, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "minmax", korb_m_hash_minmax, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "transform_values", korb_m_hash_transform_values, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "transform_values!", korb_m_hash_transform_values_b__it, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "transform_keys", korb_m_hash_transform_keys, -1);
@@ -17015,8 +17027,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_HASH, "find_all", korb_m_hash_find_all__it, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "find_index", korb_m_hash_find_index__it, -1);
     korb_def_cmethod_blk(c, KORB_C_HASH, "group_by", korb_m_hash_group_by__it, 0);
-    korb_def_cmethod(c, KORB_C_HASH, "max", korb_m_hash_max, -1);
-    korb_def_cmethod(c, KORB_C_HASH, "min", korb_m_hash_min, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "max", korb_m_hash_max, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "min", korb_m_hash_min, -1);
     korb_def_cmethod_blk(c, KORB_C_HASH, "zip", korb_m_hash_zip, -1);
     korb_def_cmethod(c, KORB_C_HASH, "grep", korb_m_hash_grep, 1);
     korb_def_cmethod(c, KORB_C_HASH, "grep_v", korb_m_hash_grep_v, 1);

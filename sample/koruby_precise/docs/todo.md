@@ -99,6 +99,41 @@
 - 2026-10-26: 2**53 を超える整数秒は Time.at が @__s に正確に持ち、to_i / tv_sec / <=> / eql? はそれを読む（msgpack の timestamp96）。
   年月日（gmtime）・加減算・strftime はまだ double のまま。CRuby は Rational で持つ。
 
+## 未: 2026-10-27 に w19 / w20 の gem のテストで見つけた差（まとめ）
+
+- 無名モジュールへの module_eval(String) の中の定数（jira-ruby の全ファイル）: `Module.new.module_eval("module Ly; Q = 1;
+  class << self; def q = Q; end; end")` を、モジュールのメソッドの中から呼ぶと `Ly.q` が NameError。`class << self` の中の
+  メソッドの cref（Module.nesting）が呼び出し側のモジュール（A）になり、トップレベルから 2 回呼ぶと 2 回目の Ly のメソッドが
+  1 回目の無名モジュールの Ly を指す（cref を名前から引き直すため）。再現は ~/ruby/var/kz/w19inv/meval6.rb。
+- 定数の字句スコープを名前で引き直す系統（B の調査）: WebMock が `Net::HTTP` を差し替えた後に元の名前空間の定数を読む
+  （faraday-net_http_persistent 355 件）、名前空間を remove_const した後（email_address）。
+- eval の外側の字句スコープを名前から組み立てるので、コンパクト形式 `class Outer::Proc1` のメソッドの instance_eval(String) で
+  `Sass` が Outer::Sass として引かれる（sprockets の erb_processor、CRuby の nesting は [Outer::Ctx, Outer::Proc1]）。
+- eval の文字列の中で作った lambda の binding から、同じ eval で定義したローカルが見えない（papercraft、
+  `eval("items = [1]\n->() { items }", binding).binding.local_variable_defined?(:items)` が false）。
+- Data のクラスで `new` の別名（`class << P; alias_method :from_xy, :new`）が位置引数をキーワードに変換しない（color の全ファイル）。
+  変換は送信の経路（mid が new のとき）にあり、別名の trampoline（korb_m_class_new_alias）は allocate + initialize だけ。
+- `undef_method :send` の後も `instance_methods` に :send が出る。public_send の別名は undef 後に呼べない。
+- `extend self` したモジュールが、特異クラスの祖先から重複除去で消える（mini_portile2。todo の二重 include と同じ根）。
+- Ripper のイベントの順序と lineno / column（sord・annotaterb）、構文エラーの "expecting ..." の文言（rspec-given・yard-junk）。
+- C 拡張の rb_thread_call_without_gvl が他の thread を止める（httpi・savon のハング、既知）。statsd-instrument の UDS sink は
+  送信のたびに thread が切り替わらず送信バッファが埋まって止まる（sendmsg の後に Thread.pass を入れると CRuby と同じ回数になる）。
+- 相対パスの `load "sub/x.rb"` で `__FILE__` と警告の位置が絶対パスになる（warning gem。CRuby は与えた相対パスのまま。
+  korb_bi_load が realpath した名前を表示用にも使う）。
+- モジュール本体で書いたブロックを別のメソッド経由で define_method に渡すと、その中のブロックで refinement が切れる（bullet。
+  直接 define_method に渡すのは通る）。
+- メソッドの中の `eval("...yield...")` でそのメソッドのブロックを呼べない（flipper。CRuby は呼べる。クラスの中のメソッドでは
+  SyntaxError「Invalid yield」、トップレベルのメソッドでは LocalJumpError になる。todo の既知項目の続き）。
+- `*rest` と分割代入（`|(a, b), c = …, *r|`）を伴うブロックの既定値は、まだ staged 引数の上で評価している（前の引数を読めない）。
+- rspec-mocks の `receive(:key?)` のように ENV の singleton を差し替えると、ENV の特異クラスの inspect が中身を出す（CRuby は
+  `#<Class:#<Object:0x…>>`）。
+- harness: pkg-config / mini_portile2 は w19_one.sh の KORUBY_PREFIX が CRuby の場所を指すため RbConfig::MAKEFILE_CONFIG が
+  無い。jaro_winkler の kompat .so が未 build。minitest-retry の子プロセスに w14shims が効かない。
+- 設計上合わせないもの: GC.stat(:total_allocated_objects)（minitest-gcstats）、ObjectSpace.memsize_of（benchmark-malloc）、
+  GC の停止が性能比の窓に入る（rack-app）、割り当て数（dogstatsd-ruby）。
+- yabeda（w20）: anyway_config の refinement で足す Hash#deep_dup が spec の中でだけ見えない（単体では再現しない）。
+- rollbar（w20）: 例外のフレームの locals が CRuby と違う。
+
 ## 未: 2026-10-26 に gem のテストで見つけた差（まとめ）
 
 - Ruby::Box（RUBY_BOX=1、CRuby 4.0 の実験機能）が無い。irb の test_context_mode_ruby_box（context mode 5）。組み込みクラスのメソッド表を

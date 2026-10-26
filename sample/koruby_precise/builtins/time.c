@@ -1428,8 +1428,8 @@ static RESULT korb_m_time_cmp(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (!KORB_OBJECT_P(o) || korb_ivar_get(c, o, korb_time_t_sym(c->vm)) == KORB_NIL)
         return korb_time_cmp_other(c, slots, self, o);
     const double x = korb_time_epoch(c, KORB_REF_GET(self)), y = korb_time_epoch(c, o);
-    if (x != y) return RESULT_OK(LONG2FIX(x < y ? -1 : 1));
-    if (UNLIKELY(fabs(x) >= KORB_TIME_WIDE)) {
+    if (x != y && fabs(x - y) > 1.0) return RESULT_OK(LONG2FIX(x < y ? -1 : 1));
+    {   /* within a second the double may round X.999999999 up to X+1: the exact whole seconds decide */
         const korb_sword_t xs = korb_time_sec_of(c, KORB_REF_GET(self)), ys = korb_time_sec_of(c, o);
         if (xs != ys) return RESULT_OK(LONG2FIX(xs < ys ? -1 : 1));
     }
@@ -1538,8 +1538,8 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
         korb_warn_caller(c, slots + 1, a.p + KORB_FLINK_OFF, "strftime called with empty format string");
     size_t wsum = 0;
     for (uint32_t i = 0; i < fl; ) {
-        const char ch = korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i];
-        if (ch < '0' || ch > '9') { i++; continue; }
+        if (korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i++] != '%') continue;
+        while (i < fl && strchr("-_0^#:", korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i])) i++;   /* flags (0 included) */
         size_t w = 0;
         while (i < fl && korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i] >= '0' && korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i] <= '9') {
             if (w < ((size_t)1 << 40)) w = w * 10 + (size_t)(korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i] - '0');
