@@ -3243,13 +3243,12 @@ class << ENV
   alias __delete delete
   # ENV.delete calls the block with the name when the variable is absent.
   def delete(name)
-    name = name.to_str if !name.is_a?(String) && name.respond_to?(:to_str)   # coerce once (key? + __delete would ask twice)
-    had = key?(name)
-    r = __delete(name)
-    return yield(name) if !had && block_given?
+    r = __delete(name)                      # nil only when the name was absent (no ENV.key?: rspec counts it)
+    return yield(name) if r.nil? && block_given?
     r
   end
 end
+ENV.extend(Enumerable)
 
 # $LOAD_PATH.resolve_feature_path(feature) — what `require feature` would load,
 # as [:rb | :so, absolute path], without loading it.  nil when not found.
@@ -3279,5 +3278,15 @@ class Data
     obj = self.class.allocate
     obj.__send__(:initialize, **h)
     obj.freeze
+  end
+end
+
+# Process's module functions (rb_define_module_function): the private instance halves.  _fork / abort / exec / exit /
+# exit! / fork / last_status / spawn are singleton-only in CRuby.
+module Process
+  (singleton_methods(false) - %i[_fork abort exec exit exit! fork last_status spawn]).each do |m|
+    next if method_defined?(m) || private_method_defined?(m)
+    define_method(m) { |*a, **kw, &b| Process.__send__(m, *a, **kw, &b) }
+    private m
   end
 end

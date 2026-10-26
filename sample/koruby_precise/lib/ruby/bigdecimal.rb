@@ -511,10 +511,20 @@ class BigDecimal < Numeric
     yield
   end
 
-  def round(*args)
+  def round(*args, half: (no_half = true; nil))
     n = args[0]
     mode = args.length > 1 ? args[1] : @@round_mode
     kind = BigDecimal.__round_kind(mode)
+    unless no_half
+      kind = case half&.to_s
+             when nil then kind
+             when "up" then :half_up
+             when "down" then :half_down
+             when "even" then :half_even
+             else raise ArgumentError, "invalid rounding mode (#{half})"
+             end
+      n ||= 0                                            # the keyword form answers a BigDecimal
+    end
     return self if !finite? && !n.nil?                   # round(n) leaves NaN/Infinity alone
     __round_to(n, kind)
   end

@@ -346,7 +346,7 @@ RESULT korb_cvar_get(CTX *c, korb_value *slots, korb_value self, korb_value entr
 RESULT korb_cvar_get_c(CTX *c, korb_value *slots, korb_value self, korb_value entry_cell, uint32_t sym_id, uint32_t soft, struct korb_cvcache *cc, uint32_t line);   /* fills cc */
 korb_value  korb_cvar_block_cref(CTX *c, const korb_value *frame_base);
 void   korb_method_clear_def_cref(korb_value klass, uint32_t mid);   /* a def in a class body of an eval: no eval cref */   /* a block's lexical class for @@x (nil: no home method) */
-void   korb_method_set_block_cref(CTX *c, korb_value klass, uint32_t mid, const korb_value *frame_base);   /* a def run by a block in a method: that method's class */
+void   korb_method_set_block_cref(CTX *c, korb_value klass, uint32_t mid, const korb_value *frame_base, uint32_t cref_name);   /* a def run by a block in a method: that method's class */
 RESULT korb_cvar_set(CTX *c, korb_value *slots, korb_value self, korb_value entry_cell, uint32_t sym_id, korb_value val);
 void   korb_const_define(CTX *c, uint32_t name_sym, korb_value val);
 korb_value  korb_const_get_path(struct korb_vm *vm, uint32_t name_sym);

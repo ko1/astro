@@ -1903,7 +1903,7 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
         korb_class_def_method(c, slots[0], mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, locals_cnt, uses_block, (struct Node **)opt_defaults, kw_info, param_info, locals_info);
         if (UNLIKELY(sclass_cref & 2u)) korb_method_clear_def_cref(slots[0], mid);   /* inside a class body of an eval */
         else if (UNLIKELY(dc_off != INT32_MIN && ((uintptr_t)slots[dc_off] & 7u) == KORB_FID_BLOCK))
-            korb_method_set_block_cref(c, slots[0], mid, KORB_FBASE_AT(slots, dc_off));   /* `Class.new do def m = @@x end` */
+            korb_method_set_block_cref(c, slots[0], mid, KORB_FBASE_AT(slots, dc_off), cref_name);   /* `Class.new do def m = @@x end` */
         if (nested) VAL2CLASS(slots[0])->cur_visibility = saved_vis;   /* re-read: the def may have moved it */
         CHECK(korb_redef_send(c, slots + 1, &rm));   /* a raise keeps the new def and skips the hook (CRuby) */
         /* method_added — or singleton_method_added when the definee is a
@@ -1969,7 +1969,7 @@ node_singleton_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *b
     korb_mark_sdef(sing, mid);
     if (UNLIKELY(in_eval_body)) korb_method_clear_def_cref(sing, mid);   /* `def self.y` in a class body of an eval */
     else if (self_off != INT32_MIN && UNLIKELY((korb_id_get(&slots[self_off + 1]) & 7u) == KORB_FID_BLOCK))
-        korb_method_set_block_cref(c, sing, mid, &slots[self_off + 1]);   /* `Class.new do def self.m = @@x end` */
+        korb_method_set_block_cref(c, sing, mid, &slots[self_off + 1], 0);   /* `Class.new do def self.m = @@x end` */
     CHECK(korb_redef_send(c, slots + 1, &rm));
     /* fire the BasicObject#singleton_method_added(name) hook — only when the
      * object actually defines it (no default → no per-def cost otherwise; and
@@ -2511,7 +2511,9 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
          * unset; constants raise.  The interned name keeps the leading '$'. */
         if (owner_name == 0 && korb_sym_name(vm, name_sym)[0] == '$') {
             if (UNLIKELY(korb_const_get(vm, korb_intern_lit(vm, "$VERBOSE", 8)) == KORB_TRUE) && dc_off != KORB_GVAR_QUIET)   /* -w only (CRuby) */
-                korb_warn(c, slots, "global variable '%s' not initialized", korb_sym_name(vm, name_sym));
+            {   uint32_t wfs = 0, wln = 0;
+                if (korb_get_srcloc(vm, n, &wfs, &wln)) korb_warn_at(c, slots, korb_sym_name(vm, wfs), wln, "global variable '%s' not initialized", korb_sym_name(vm, name_sym));
+                else korb_warn(c, slots, "global variable '%s' not initialized", korb_sym_name(vm, name_sym)); }
             return RESULT_OK(KORB_NIL);
         }
         if (owner_name != 0) {

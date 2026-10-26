@@ -1403,7 +1403,7 @@ static RESULT korb_m_meth_parameters(CTX *c, korb_value *slots, korb_ref self, k
     slots[0] = UNWRAP(korb_ary_new(c, slots, 4));
     korb_ref res = KORB_REF_AT(&slots[0]);
     if (missing) { CHECK(korb_param_push(c, slots + 1, res, "rest")); return RESULT_OK(KORB_REF_GET(res)); }   /* method_missing forwards everything */
-    if (km == NULL && VAL2METH(KORB_REF_GET(self))->default_new) {   /* Class#new is variadic (rspec verifies arity through it) */
+    if (km == NULL) {   /* Class#new, send / __send__ / public_send: variadic, as #arity -1 says (rspec verifies through it) */
         CHECK(korb_param_push(c, slots + 1, res, "rest"));
         return RESULT_OK(KORB_REF_GET(res));
     }

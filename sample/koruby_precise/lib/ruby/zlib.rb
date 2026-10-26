@@ -512,9 +512,15 @@ module Zlib
     end
 
     def self.zcat(io, **opts, &blk)
-      r = new(io, **opts)
-      out = r.read
-      blk ? blk.call(out) : out
+      out = +""
+      loop do
+        r = new(io, **opts)
+        s = r.read
+        blk ? blk.call(s) : out << s
+        u = r.unused or break
+        io = StringIO.new(u)
+      end
+      blk ? nil : out
     end
 
     def initialize(io, **opts)
@@ -639,7 +645,7 @@ module Zlib
       @lineno = 0
       0
     end
-    def unused = nil
+    def unused = @pos >= @data.bytesize ? @unused : nil   # what follows this member, once it is read through
     def external_encoding = @encoding || @external_encoding || Encoding.default_external
 
     def close
@@ -682,12 +688,23 @@ module Zlib
       i += 2 if (flg & 0x02) != 0                           # FHCRC
       body = raw.byteslice(i, raw.bytesize - i - 8)
       raise Zlib::GzipFile::NoFooter, "footer is not found" if body.nil?
+      fpos = raw.bytesize - 8                               # the footer: where this member's deflate stream ends
+      begin
+        z = Zlib::Inflate.new(-MAX_WBITS)
+        z.inflate(raw.byteslice(i, raw.bytesize - i))
+        fpos = i + z.total_in if z.stream_end? && i + z.total_in + 8 <= raw.bytesize
+      rescue Zlib::Error
+      ensure
+        z&.close
+      end
+      @unused = fpos + 8 < raw.bytesize ? raw.byteslice(fpos + 8, raw.bytesize - fpos - 8) : nil
+      body = raw.byteslice(i, fpos - i)
       out = begin
               __zlib_inflate(body, -MAX_WBITS)
             rescue RuntimeError
               raise Zlib::GzipFile::Error, "invalid compressed data"
             end
-      want_crc, want_len = raw.byteslice(raw.bytesize - 8, 8).unpack("VV")
+      want_crc, want_len = raw.byteslice(fpos, 8).unpack("VV")
       @crc = Zlib.crc32(out)
       raise Zlib::GzipFile::LengthError, "invalid compressed data -- length error" if want_len != (out.bytesize & 0xffffffff)
       raise Zlib::GzipFile::CRCError, "invalid compressed data -- crc error" if want_crc != @crc

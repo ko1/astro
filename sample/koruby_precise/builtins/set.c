@@ -313,12 +313,36 @@ static RESULT korb_set_binop(CTX *c, korb_value *slots, korb_ref self, korb_slic
     const bool other_is_set = KORB_SET_P(KORB_SLICE_GET(a, 0));
     CHECK(korb_set_other_set(c, slots, KORB_SLICE_GET(a, 0), by_id));     /* slots[0] = other as a Set */
     korb_ref oref = KORB_REF_AT(&slots[0]);
-    slots[1] = UNWRAP(korb_set_alloc(c, slots + 1, by_id));
-    korb_ref dst = KORB_REF_AT(&slots[1]);
-    if (((const AroObjectHeader *)(uintptr_t)KORB_REF_GET(self))->flags & KORB_FL_HAS_KLASS) {   /* result is the receiver's subclass (CRuby) */
-        const korb_value ov = korb_copy_klass(c, korb_klass_override_get(c->vm, KORB_REF_GET(self)), KORB_REF_GET(self));
-        if (ov != KORB_NIL) korb_klass_override_set(c, KORB_REF_GET(dst), ov);
+    if (((const AroObjectHeader *)(uintptr_t)KORB_REF_GET(self))->flags & KORB_FL_HAS_KLASS) {   /* a subclass: its own hooks run (CRuby) */
+        if (op == 0 || op == 2) {                         /* dup (#initialize_copy), then merge / subtract */
+            slots[1] = KORB_REF_GET(self);
+            slots[1] = UNWRAP(korb_send(c, slots + 2, korb_intern_lit(c->vm, "dup", 3), 0, 0));
+            slots[2] = slots[1]; slots[3] = slots[0];
+            CHECK(korb_send(c, slots + 4, op == 0 ? korb_intern_lit(c->vm, "merge", 5) : korb_intern_lit(c->vm, "subtract", 8), 0, 1));
+            return RESULT_OK(slots[1]);
+        }
+        if (op == 3) {                                    /* ^: self.class.new(other), then each member toggled (set_i_xor) */
+            slots[1] = korb_dispatch_class(c, KORB_REF_GET(self)); slots[2] = KORB_SLICE_GET(a, 0);
+            slots[1] = UNWRAP(korb_send(c, slots + 3, c->vm->mid_new, 0, 1));
+            slots[2] = SELF_SET->elems;
+            for (uint32_t i = 0; i < VAL2ARY(slots[2])->len; i++) {
+                slots[3] = korb_ary_ptr(VAL2ARY(slots[2]))[i];   /* the member, kept across both sends */
+                slots[4] = slots[1]; slots[5] = slots[3];
+                const RESULT dr = korb_send(c, slots + 6, korb_intern_lit(c->vm, "delete?", 7), 0, 1);
+                if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
+                if (KORB_TRUTHY(dr.value)) continue;
+                slots[4] = slots[1]; slots[5] = slots[3];
+                CHECK(korb_send(c, slots + 6, korb_intern_lit(c->vm, "add", 3), 0, 1));
+            }
+            return RESULT_OK(slots[1]);
+        }
+        slots[1] = korb_dispatch_class(c, KORB_REF_GET(self));   /* &: from self.class.new (#initialize) */
+        slots[1] = UNWRAP(korb_send(c, slots + 2, c->vm->mid_new, 0, 0));
+        if (!KORB_SET_P(slots[1])) return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "wrong argument type (expected Set)");
+    } else {
+        slots[1] = UNWRAP(korb_set_alloc(c, slots + 1, by_id));
     }
+    korb_ref dst = KORB_REF_AT(&slots[1]);
     if (op == 0) {
         slots[2] = SELF_SET->elems;
         CHECK(korb_set_add_all(c, slots + 3, dst, KORB_REF_AT(&slots[2])));
@@ -3458,6 +3482,13 @@ static RESULT korb_obj_exec_impl(CTX *c, korb_value *slots, korb_ref self, korb_
     if (block == KORB_BLK_CPROC) {                       /* forwarded Symbol/Method#to_proc: fixed binding, self-rebind is moot */
         for (uint32_t i = 0; i < argc; i++) slots[i] = KORB_SLICE_GET(a, i);
         return korb_block_yield(c, slots + argc, block, def_env, slots, argc, cself);
+    }
+    if (block->head.kind == &kind_node_entry && block->u.node_entry.symproc_mid != 0 && argc >= 1) {
+        for (uint32_t i = 0; i < argc; i++) slots[i] = KORB_SLICE_GET(a, i);   /* the receiver calls: protected reachable */
+        const uint32_t smid = block->u.node_entry.symproc_mid;
+        const struct korb_method *const sm = korb_class_find_method(korb_dispatch_class(c, slots[0]), smid, NULL);
+        return korb_send_vis(c, slots + argc, smid, 0, argc - 1,
+                             sm != NULL && sm->visibility == 1 ? KORB_VIS_OUTSIDE : KORB_REF_GET(self));   /* private stays out */
     }
     slots[0] = KORB_REF_GET(self);                      /* new self = receiver (rooted self cell) */
     for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, i);

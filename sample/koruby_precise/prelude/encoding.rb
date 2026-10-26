@@ -1780,12 +1780,12 @@ class String
   private def __bom_dummy(name) = name && BOM_DUMMY__[name.upcase]
   # BOM を剥がし、[具体エンコーディング名, 本体] を返す。BOM が無いのは
   # CRuby では不正バイト列。
-  private def __bom_strip(bin, default)
+  private def __bom_strip(bin, default, from = encoding.name)
     ["#{default[0, 6]}BE", "#{default[0, 6]}LE"].each do |k|
       b = BOM_BYTES__[k]
       return [k, bin.byteslice(b.bytesize, bin.bytesize - b.bytesize)] if bin.start_with?(b)
     end
-    raise Encoding::InvalidByteSequenceError.new("#{bin[0, 2].inspect} on #{encoding.name}")
+    raise Encoding::InvalidByteSequenceError.new("#{bin[0, 2].inspect} on #{from}")
   end
 
   # encode / encode! with these arguments (no options) would convert nothing
@@ -1815,7 +1815,13 @@ class String
     if bt || bf
       src = self
       if bf
-        from_name, body = __bom_strip(dup.force_encoding("ASCII-8BIT"), bf)
+        bin = dup.force_encoding("ASCII-8BIT")
+        if !bt && opts[:invalid] == :replace && !["#{bf[0, 6]}BE", "#{bf[0, 6]}LE"].any? { bin.start_with?(BOM_BYTES__[_1]) }
+          unit = bf.start_with?("UTF-16") ? 2 : 4             # no BOM: every code unit is invalid
+          rep = opts[:replace] || (to_name.to_s.upcase.start_with?("UTF-") ? "\uFFFD" : "?")
+          return (rep * ((bin.bytesize + unit - 1) / unit)).encode(to_name)
+        end
+        from_name, body = __bom_strip(bin, bf, from_name)
         src = body.force_encoding(from_name)
       end
       return src.encode(to_name, from_name, **opts) unless bt
@@ -1995,6 +2001,13 @@ class String
     if nl
       raise ArgumentError, nl.is_a?(Symbol) ? "unexpected value for newline option: #{nl}" : "unexpected value for newline option" unless %i[universal crlf cr lf].include?(nl)
       opts = { "#{nl}_newline".to_sym => true }
+    end
+    unless r.encoding.ascii_compatible? || r.encoding.dummy?   # UTF-16 / 32: CR and LF in its own encoding
+      cr, lf = "\r".encode(r.encoding), "\n".encode(r.encoding)
+      return r.gsub(cr + lf, lf).gsub(cr, lf) if opts[:universal_newline] || opts[:lf_newline]
+      return r.gsub(lf, cr) if opts[:cr_newline]
+      return r.gsub(lf, cr + lf) if opts[:crlf_newline]
+      return r
     end
     if opts[:universal_newline] || opts[:lf_newline] then r.gsub(/\r\n|\r/, "\n")
     elsif opts[:cr_newline]     then r.gsub("\n", "\r")

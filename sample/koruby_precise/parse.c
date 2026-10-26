@@ -2392,6 +2392,11 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
         if (ps0 && kp_params_repeat_underscore(tc, ps0)) {
             const pm_constant_id_list_t *const ro = kp_param_first_locals(tc, blk_locals, ps0);
             if (ro) { blk_locals = ro; dup_us = true; }
+        } else if (ps0 && ps0->optionals.size &&        /* a default may create a local before the later params */
+                   !(ps0->rest && PM_NODE_TYPE_P(ps0->rest, PM_REST_PARAMETER_NODE) &&
+                     ((const pm_rest_parameter_node_t *)ps0->rest)->name == 0)) {
+            const pm_constant_id_list_t *const ro = kp_param_first_locals(tc, blk_locals, ps0);
+            if (ro) blk_locals = ro;
         }
     }
     if (blk_params && PM_NODE_TYPE_P(blk_params, PM_NUMBERED_PARAMETERS_NODE)) {
@@ -6989,8 +6994,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             bake_add(tc, &fnode->u.node_for.base_off);
             return fnode;
         }
-        if (!PM_NODE_TYPE_P(fn->index, PM_LOCAL_VARIABLE_TARGET_NODE)) {
-            /* `for @iv in coll` / @@cv / CONST / $g — iterate into a synth local
+        if (!PM_NODE_TYPE_P(fn->index, PM_LOCAL_VARIABLE_TARGET_NODE) ||
+            kp_shift_depth(tc, ((const pm_local_variable_target_node_t *)fn->index)->depth) != 0) {
+            /* `for @iv in coll` / @@cv / CONST / $g / an outer scope's local — iterate into a synth local
              * and assign it to the real target at the top of the body (the same
              * shape the destructuring form uses). */
             uint32_t orig_local = alloc_synth_local(tc);
@@ -7449,7 +7455,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         if (gn == korb_intern(tc->c->vm, "$-W", 3)) {             /* 0 / 1 / 2 from $VERBOSE (CRuby's opt_W_getter) */
             return ALLOC_node_gvar_coerce(3, KP_CONST(tc, korb_intern(tc->c->vm, "$VERBOSE", 8), 0, INT32_MIN, INT32_MIN, 0));
         }
-        return KP_CONST(tc, gn, 0, INT32_MIN, INT32_MIN, 0);
+        NODE *const gread = KP_CONST(tc, gn, 0, INT32_MIN, INT32_MIN, 0);
+        korb_reg_srcloc(tc->c->vm, gread, korb_intern(tc->c->vm, tc->fname, (uint32_t)strlen(tc->fname)), kp_line(tc, node));   /* -w's warning */
+        return gread;
       }
       case PM_NUMBERED_REFERENCE_READ_NODE: {   /* $1..$9 → group n of the last match ($~) */
         const uint32_t num = ((const pm_numbered_reference_read_node_t *)node)->number;

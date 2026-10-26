@@ -908,7 +908,7 @@ module Marshal
     when 0x6c                                            # 'l' Bignum
       sign = _byte(st)
       nwords = _rlong(st)
-      mag = _bytes(st, 2 * nwords).reverse.unpack1("H*").to_i(16)
+      mag = _bytes(st, 2 * nwords).b.reverse.unpack1("H*").to_i(16)
       _reg(st, sign == 0x2d ? -mag : mag)
     when 0x3a                                            # ':' symbol
       n = _rlong(st); sym = _bytes(st, n).b.to_sym     # raw bytes; an 'I' re-tags them

@@ -2550,6 +2550,13 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 KORB_NEW_INIT_CHECK(ir, block, def_env);
                 return RESULT_OK(slots[1]);                          /* exception identity (mutated in place) */
             }
+            if (euinit && euinit->kind == KORB_METHOD_DM) {   /* define_method'd (sorbet's sig wrapper): sent like a call */
+                slots[2] = slots[1];
+                for (uint32_t i = 0; i < argc; i++) slots[3 + i] = slots[-(korb_sword_t)argc + (korb_sword_t)i];
+                RESULT ir = korb_send_impl(c, slots + 3 + argc, vm->mid_initialize, line, argc, block, def_env, captured_self);
+                KORB_NEW_INIT_CHECK(ir, block, def_env);
+                return RESULT_OK(slots[1]);
+            }
             if (argc >= 1)                                 /* default: arg0 is the message (any object; #to_s'd lazily) */
                 ARO_STORE(c, VAL2EXC(slots[1]), &VAL2EXC(slots[1])->msg, slots[-(korb_sword_t)argc]);
             return RESULT_OK(slots[1]);

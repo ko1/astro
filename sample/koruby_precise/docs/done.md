@@ -3,6 +3,38 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-27 に入れたもの（2）: w19 / w20 の gem のテスト（続き）
+
+- `exit!` の既定の終了コードを 1 に（padrino-core）。`Integer(x, 0)` は文字列でない x では base 指定なしと同じ（active_interaction）。
+  TrueClass / FalseClass / NilClass が自前の `===` を持つ（zentest が public_instance_methods(false) から試験を作る）。
+- ENV が Enumerable を extend する（figaro）。ENV.delete が中で ENV.key? を呼ばない（yell、rspec が呼び出しを数える）。
+- Process のメソッドを module function に（private のインスタンスメソッドの半分。rack-mini-profiler の全ファイル）。
+- send / `__send__` / public_send の #parameters を `[[:rest]]` に（spy・slack-ruby-client、rspec-mocks の引数検査）。
+- `$app = Class.new` が無名クラスに "$app" と名前を付けていた（gvar が定数表を共有。rack-unreloader）。
+- UTF-8 と札の付いた Marshal のダンプから Bignum を読むと値が壊れた（バイトでなく文字で逆順にしていた。moneta）。
+- Comparable を include した Array のサブクラスの `a < b`（mix-in したモジュールの C メソッドを演算子の経路が見ていなかった。snmp）。
+- `alias_method :__send, :send; undef_method :send` の後も別名が呼べる（rdf）。BigDecimal#round(half:)（rdf）。
+- Array のサブクラス（hash / eql? は Array のまま）を Hash のキーにすると、等しい素の Array で引けなかった（roo）。
+- Dir.glob: 閉じていない `[` は何にも一致しない（jekyll）。
+- `instance_exec(obj, &:protected_m)` が protected を呼べる（CRuby の symbol proc は exec の受け手を呼び出し元にする。
+  private は不可のまま。actionpack-action_caching）。
+- モジュール本体の Struct.new / Class.new のブロックの def の @@ と定数は、字句的なモジュールのもの（json_schemer）。
+- ブロック・lambda の省略可能引数の既定値で作ったローカルが本体で nil になっていた。既定値の後ろに引数が続く形
+  （`|a = (x = 1), b|`、`*r` を伴うと parse が落ちていた）も通す。`*rest` を伴うブロックの既定値が前の引数を読めなかった
+  （staged 引数の上で評価していた）のを、CRuby と同じく rest と post を束縛してから評価する（mocktail）。
+- 入れ子の `for` で外側のスコープの変数を index にする（activemerchant）。
+- 連結された gzip のメンバーを読む（GzipReader#unused、zcat が全メンバー。faraday-gzip）。
+- Set のサブクラスの `|` `-` `+` は dup + merge / subtract、`&` `^` は self.class.new から（chars）。Set を直接継承したクラスに
+  Set::SubclassCompatible を include する（CRuby の set_s_inherited。sorted_set）。Set の C の map / select / count などは
+  サブクラスでは Enumerable のもの（#each を通る）。
+- net/http・net/protocol を CRuby master の版に（0.9.1 が resolv を require していた。doorkeeper）。
+- UTF-16 の文字列の encode(universal_newline: true)（sprockets）、BOM の無い "UTF-16" からの encode(invalid: :replace)（id3tag）。
+- define_method で定義した例外クラスの #initialize が Exception.new / raise で呼ばれなかった（sorbet-runtime の sig が包む。
+  vonage）。`raise E`（その initialize で super する）が SEGV していた。
+- `undef_method :!` の後の `!obj` は ! を送る（method_missing に届く。rspec-given）。
+- 未初期化の gvar の -w 警告に「パス:行:」を付ける（warning gem）。
+- hand test: gem_w19_misc_fixes_1027.rb・gem_w19_block_fixes_1027.rb（修正前のバイナリで差が出ることを確認）。
+
 ## 2026-10-27 に入れたもの: w19 / w20 の gem のテスト（rdf・webmock・groupdate・csl・solargraph・caxlsx ほか）
 
 w19（370 行）を koruby で流して差の出た 76 gem を 4 つの agent で切り分け、単純なものから直した（再現は ~/ruby/var/kz/w19inv/）。

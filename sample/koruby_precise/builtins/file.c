@@ -2770,6 +2770,16 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
         while (r.state == KORB_NORMAL && zj < zn)          /* matches the entries did not account for */
             CHECK(korb_ary_push_val(g->c, slots + 1, g->arr, korb_ary_ptr(VAL2ARY(slots[0]))[zj++]));
     } else {
+        bool seg_unclosed = false;                         /* an unclosed "[" matches nothing (CRuby's bracket) */
+        for (const char *p = seg; *p && !seg_unclosed; p++) {
+            if (*p == '\\' && !(g->fnm & FNM_NOESCAPE) && p[1]) { p++; continue; }
+            if (*p != '[') continue;
+            const char *q = p + 1;
+            if (*q == '!' || *q == '^') q++;
+            if (*q == ']') q++;                            /* a leading ] is a member */
+            while (*q && *q != ']') q++;
+            if (*q == '\0') seg_unclosed = true; else p = q;
+        }
         for (int i = 0; nent > 0 && i < nent && r.state == KORB_NORMAL; i++) {
             const char *const nm = ents[i]->d_name;
             if (korb_glob_skip_dot(nm, seg, g->dotmatch)) continue;
@@ -2779,7 +2789,7 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
                 if (!at_base) continue;
                 if (via_star2 && !g->dotmatch) continue;
             }
-            if (fnmatch(seg, nm, g->fnm) != 0) continue;
+            if (seg_unclosed || fnmatch(seg, nm, g->fnm) != 0) continue;
             const size_t nl = strlen(nm);
             if (rlen + nl + 2 >= PATH_MAX) continue;
             const size_t save = rlen;

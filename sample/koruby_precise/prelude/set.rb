@@ -121,4 +121,19 @@ end
 # Set::CoreSet: a Set subclass without the compatibility layer (CRuby 4.1); its subclasses inspect as Sub[a, b]
 class Set
   CoreSet = Class.new(self)
+  # set_s_inherited: a direct subclass gets the pre-4.0 compatibility layer
+  def self.inherited(sub)
+    super
+    return unless equal?(::Set)
+    require "set/subclass_compatible"
+    unless SubclassCompatible.const_defined?(:ENUM_FROM_EACH__, false)   # koruby's Set has C copies of these; CRuby's are Enumerable's (#each)
+      SubclassCompatible.const_set(:ENUM_FROM_EACH__, true)
+      SubclassCompatible.private_constant(:ENUM_FROM_EACH__)
+      %i[collect count detect filter find map minmax reject select sort sum].each do |m|
+        SubclassCompatible.define_method(m, ::Enumerable.instance_method(m))
+      end
+    end
+    sub.include(SubclassCompatible)
+    sub.extend(SubclassCompatible::ClassMethods)
+  end
 end
