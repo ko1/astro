@@ -632,6 +632,7 @@ struct korb_thread {
     /* scheduling */
     uint8_t state;                   /* enum korb_thread_state */
     uint8_t started;                 /* trampoline が走るまで 0 */
+    uint8_t ended;                   /* KORB_THREAD_REP_ENDED */
     uint8_t raised;                  /* body が例外で終了 */
     uint8_t roe;                     /* Thread#report_on_exception (default 1) */
     uint8_t fork_root;               /* a fork's child was made in it: that process's main, its end ends the process */
@@ -657,6 +658,9 @@ struct korb_thread {
     struct korb_cext_jmp   *saved_cext_jmp;
 };
 
+/* its body ran to the end or it was killed before it started (not one a fork stopped): its rep is no root any
+ * more, the Thread object holds its fields */
+#define KORB_THREAD_REP_ENDED(t) ((t)->ended && !(t)->fork_orphan)
 typedef struct KorbThread {
     AroObjectHeader head;            /* KORB_OBJ_THREAD (no GC edges; rep is libc) */
     struct korb_thread *rep;
@@ -1488,6 +1492,10 @@ struct korb_vm {
     korb_wtab objivar;
     korb_wtab oid;
     korb_wmap wmap;           /* ObjectSpace::WeakMap (no GC edges at all) */
+    korb_wtab fin;            /* define_finalizer: weak obj => [id, callable, ...] */
+    korb_value *fin_ready;    /* the lists of the objects a GC found dead, to run (GC roots) */
+    uint32_t  fin_ready_n, fin_ready_capa;
+    bool      fin_running;
     uint64_t  oid_next;
     /* cached frozen result of nil/true/false #to_s (CRuby returns the same frozen
      * object each call).  KORB_NIL until first use; GC roots (AROH_VISIT_ROOTS). */
@@ -2277,6 +2285,10 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->sklass.val[_si]);     \
     for (uint32_t _oi = 0; _oi < (c)->vm->objivar.cnt; _oi++)                \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->objivar.val[_oi]);    \
+    for (uint32_t _fi = 0; _fi < (c)->vm->fin.cnt; _fi++)                    \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->fin.val[_fi]);        \
+    for (uint32_t _fi = 0; _fi < (c)->vm->fin_ready_n; _fi++)                \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->fin_ready[_fi]);      \
     /* open closure envs now live in each frame's EP cell (base[-2]), scanned    \
      * as part of the slot range above — no separate registry. */               \
     /* Enumerator::Yielder class object (KORB_NIL before enum init). */        \
@@ -2339,6 +2351,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
      * stack yet (args root covers its inputs); a DEAD thread's stack is      \
      * freed (result/exc stay as roots), except one a fork stopped. */         \
     for (struct korb_thread *_t = (c)->vm->thread_list; _t; _t = _t->next) {  \
+        if (!KORB_THREAD_REP_ENDED(_t)) {   /* an ended one's: from its Thread object */ \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_t->thval);                     \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_t->args);                      \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_t->blk);                       \
@@ -2355,6 +2368,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_t->tgroup);                     \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_t->int_masks);                  \
         KORB_SCOPE_STACKS_VISIT(&_t->ss, ctx, edge_visit);                    \
+        }                                                                    \
         if (_t != (c)->vm->cur_thread && _t->started && (_t->state != KORB_TH_DEAD || _t->fork_orphan)) { \
             for (korb_value *_p = _t->saved_base - 4; _p < _t->saved_top; _p++)    \
                 ARO_GC_VISIT_EDGE((ctx), edge_visit, _p);                     \
@@ -2500,7 +2514,27 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         break;                                                               \
       }                                                                      \
       case KORB_OBJ_FIBER:                                                   \
-      case KORB_OBJ_THREAD:                                                  \
+      case KORB_OBJ_THREAD: {                                                \
+        struct korb_thread *const _tr = ((KorbThread *)(payload))->rep;       \
+        if (_tr != NULL && KORB_THREAD_REP_ENDED(_tr)) {                     \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->args); \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->blk); \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->captured_self); \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->result); \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->exc); \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->tls); \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->tvars); \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->tl_gv[0]); \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->tl_gv[1]); \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->tl_gv[2]); \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->name); \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->pending_ints); \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->tgroup); \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->int_masks); \
+        }                                                                    \
+        (void)(payload_size);                                               \
+        break;                                                               \
+      }                                                                      \
       case KORB_OBJ_MUTEX:                                                   \
       case KORB_OBJ_CONDVAR:                                                 \
         /* handle / libc-ptr のみ (fiber・thread rep は vm list 経由で scan) */ \

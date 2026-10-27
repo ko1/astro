@@ -226,6 +226,7 @@ do_alloc(CTX *c, bool is_byte, size_t payload_size)
 void *
 aro_gc_alloc_raw(CTX *c, size_t payload_size)
 {
+    ARO_GC_COMMON(c)->stats.total_objects++;
     return do_alloc(c, false, payload_size);
 }
 

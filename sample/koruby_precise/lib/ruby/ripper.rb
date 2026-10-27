@@ -131,6 +131,13 @@ class Ripper
 
   # The translator gives a few keywords before what precedes them in the source (`while c do ... end`'s `do`
   # and `end`, `x rescue y`'s `rescue`); a handler that counts characters as tokens come (yard) needs them in place.
+  # A position past a newline that CRuby still counts on its line (it has read the "\n" but not the next line)
+  LineEnd__ = Struct.new(:start_offset, :end_offset, :end_line, :end_column) do
+    def length = end_offset - start_offset
+    def slice = ""
+  end
+  private_constant :LineEnd__
+
   module SourceOrder__
     def visit_while_node(node)
       return super unless __loop_with_body_after?(node)
@@ -305,6 +312,11 @@ class Ripper
     # on on_string_literal would not run when a subclass defines that handler).
     private def bounds(location)
       @__last_loc = location
+      if @__reduce_at && (r = @__reduce_at[[location.start_offset, location.length]]) && (r[0] -= 1) == 0
+        @__reduce_at.delete([location.start_offset, location.length])
+        super
+        return @__last_loc = r[1]
+      end
       e = @__closings&.last
       if e && e[1] != true
         n = e[0].location
@@ -724,6 +736,52 @@ class Ripper
       bounds(node.location)
       yield predicate, statements
     end
+
+    # `def m` with no parentheses: CRuby reduces the empty params on reading the token after the name
+    def visit_def_node(node)
+      if node.parameters.nil? && node.lparen_loc.nil? && (la = __lookahead_after(node.name_loc.end_offset))
+        __reduce_at(node.location, 1, la)
+      end
+      super
+    end
+
+    # CRuby reduces a whole rescue chain on reading the keyword after its last clause (`end` / `else` / `ensure`)
+    def visit_rescue_node(node)
+      if (kw = __keyword_after(node.location.end_offset))
+        n = 1 + (node.exceptions.length > 1 ? 1 : 0) + (node.statements.nil? ? 1 : 0)   # the last bounds(node.location)
+        __reduce_at(node.location, n, kw)
+      end
+      super
+    end
+
+    private def __reduce_at(loc, nth, at) = ((@__reduce_at ||= {})[[loc.start_offset, loc.length]] = [nth, at])
+
+    private def __lookahead_after(i)
+      src = result.source
+      str = src.source
+      i += 1 while (ch = str.getbyte(i)) == 32 || ch == 9
+      case ch
+      when 10 then LineEnd__.new(i, i + 1, src.line(i), src.column(i) + 1)
+      when 35
+        j = str.byteindex("\n", i) or return Prism::Location.new(src, i, str.bytesize - i)
+        LineEnd__.new(i, j + 1, src.line(j), src.column(j) + 1)
+      when 59, 61 then Prism::Location.new(src, i, 1)   # `;` `=`
+      end
+    end
+
+    private def __keyword_after(i)
+      src = result.source
+      str = src.source
+      loop do
+        ch = str.getbyte(i)
+        if ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 59 then i += 1
+        elsif ch == 35 then i = str.byteindex("\n", i) || str.bytesize
+        else break
+        end
+      end
+      w = str.byteslice(i, 6)[/\A(?:end|else|ensure)\b/] or return nil
+      Prism::Location.new(src, i, w.bytesize)
+    end
   end
   private_constant :SourceOrder__
 
@@ -799,6 +857,17 @@ class Ripper
 
     # CRuby reduces a body or a rescue / ensure clause on reading the keyword after it (`end`, `else`,
     # `ensure`), so that keyword comes first (yard's rescue source ends with `end`) and lineno is at it.
+    # `def m # c`: CRuby reads the comment before the newline it reduces the empty params on
+    def on_params(*a)
+      if (l = @__last_loc).is_a?(LineEnd__)
+        at = [l.end_line, l.end_column]
+        k = (@__ti...@__toks.size).find { |i| (@__toks[i][0] <=> at) >= 0 }
+        __settle(k) if k
+      end
+      super
+    end
+    private :on_params
+
     %i[on_rescue on_ensure on_bodystmt].each do |m|
       define_method(m) do |*a|
         __early_kw

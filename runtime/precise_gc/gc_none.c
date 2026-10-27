@@ -47,6 +47,7 @@ aro_gc_alloc_raw(CTX *c, size_t payload_size)
     if (!p) { fprintf(stderr, "aro_gc=none: OOM\n"); abort(); }
     ((AroObjectHeader *)p)->gc_size = (uint32_t)payload_size;
     ARO_GC_COMMON(c)->stats.total_bytes += payload_size;
+    ARO_GC_COMMON(c)->stats.total_objects++;
     ARO_GC_COMMON(c)->stats.heap_bytes  += payload_size;
     return p;
 }

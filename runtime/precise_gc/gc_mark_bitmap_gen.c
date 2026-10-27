@@ -446,6 +446,7 @@ aro_gc_alloc_raw(CTX *c, size_t payload_size)
            ALIGN8(payload_size) - sizeof(AroObjectHeader));
     bytes_since_gc += ALIGN8(payload_size);
     gc->common.stats.total_bytes += payload_size;
+    gc->common.stats.total_objects++;
     gc->common.stats.heap_bytes  += payload_size;
     return payload;
 }

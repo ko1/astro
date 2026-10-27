@@ -696,6 +696,7 @@ korb_thread_check_ints_at(CTX *c, korb_value *slots, bool blocking)
     /* Pending OS signals are delivered here too: they are blocked process-wide
      * (process.c) and only become visible when reaped at a check point. */
     CHECK(korb_signal_deliver(c, slots));
+    CHECK(korb_fin_run_ready(c, slots));
     struct korb_thread *const cur = c->vm->cur_thread;
     if (cur == NULL || cur->pending_ints == KORB_NIL) return RESULT_OK(KORB_NIL);
     if (cur->defer_ints) return RESULT_OK(KORB_NIL);   /* __defer_ints 区間 (旧経路) */
@@ -924,6 +925,7 @@ korb_thread_trampoline(unsigned hi, unsigned lo)
     }
 #endif
     t->state = KORB_TH_DEAD;
+    t->ended = 1;
     korb_thread_joiners_wake(c->vm, t);
     t->saved_hw = c->slots_high_water;        /* how much of the value stack a reuse must clear */
     c->vm->reap_thread = t;                   /* this stack is still in use: the next thread frees it */
@@ -1339,6 +1341,7 @@ korb_m_thread_kill(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     if (t->state == KORB_TH_DEAD) return RESULT_OK(KORB_REF_GET(self));
     if (!t->started && t->state == KORB_TH_READY) {    /* 未起動: 走らせず葬る */
         t->state = KORB_TH_DEAD;                       /* runq からは pop 時に skip */
+        t->ended = 1;
         korb_thread_joiners_wake(c->vm, t);
         korb_thread_free_stacks(c->vm, t, t->vslots);  /* never ran on them */
         return RESULT_OK(KORB_REF_GET(self));

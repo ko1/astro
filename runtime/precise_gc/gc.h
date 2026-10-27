@@ -135,8 +135,7 @@ aro_gc_alloc_inline(CTX *c, size_t payload_size)
         uint64_t *const zw = (uint64_t *)(p + sizeof(AroObjectHeader));
         const size_t znw = (aligned - sizeof(AroObjectHeader)) / sizeof(uint64_t);
         if (znw <= 8) { for (size_t i = 0; i < znw; i++) zw[i] = 0; } else memset(zw, 0, znw * sizeof(uint64_t));
-        g->common.stats.total_bytes += payload_size;
-        g->common.stats.heap_bytes  += payload_size;
+        g->common.stats.total_objects++;
         return p;
     }
     return aro_gc_alloc_raw(c, payload_size);
@@ -548,8 +547,15 @@ void  aro_gc_finalize_fini    (CTX *c);
 
 /* Stat readers — all take CTX so the data is sourced from the per-instance
  * common state (no global variable). */
+#if BARUBY_GC == 5
+/* copy: allocation only bumps bytes_since_gc; the collector folds it into total_bytes */
+static inline size_t aro_gc_total_bytes      (CTX *c) { return ARO_GC_COMMON(c)->stats.total_bytes + ((AroGcCopyFront *)c->astro_gc)->bytes_since_gc; }
+static inline size_t aro_gc_heap_bytes       (CTX *c) { return ARO_GC_COMMON(c)->stats.heap_bytes  + ((AroGcCopyFront *)c->astro_gc)->bytes_since_gc; }
+#else
 static inline size_t aro_gc_total_bytes      (CTX *c) { return ARO_GC_COMMON(c)->stats.total_bytes;       }
 static inline size_t aro_gc_heap_bytes       (CTX *c) { return ARO_GC_COMMON(c)->stats.heap_bytes;        }
+#endif
+static inline size_t aro_gc_total_objects    (CTX *c) { return ARO_GC_COMMON(c)->stats.total_objects;     }
 static inline size_t aro_gc_count            (CTX *c) { return ARO_GC_COMMON(c)->stats.gc_count;          }
 static inline size_t aro_gc_minor_count      (CTX *c) { return ARO_GC_COMMON(c)->stats.minor_count;       }
 static inline size_t aro_gc_major_count      (CTX *c) { return ARO_GC_COMMON(c)->stats.major_count;       }

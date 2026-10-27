@@ -28,7 +28,8 @@
 - CRuby で C の method を prelude の Ruby で書いたもの（c_like。Enumerator#next など）を呼んでも c_call / c_return が出ない
   （power_assert の nil_path_location_test は、最初の c_call が Enumerator の fiber の中になる）。ISEQ の呼び出しの経路（simple entry を含む）
   のどこで出すかを決める必要がある。
-- sorbet-runtime の edge_cases の 6 本は、割り当ての数（GC.stat(:total_allocated_objects)。koruby は数えない）を見る。
+- sorbet-runtime の edge_cases の 6 本は、割り当ての数が 1 であることを見る（10/27 から koruby は数えるが 0）。CRuby の 1 は
+  呼び出し位置の初回に作る call cache（imemo）で、同じ位置の 2 回目は 0。合わせない。
   eval の top level の frame は名前の表を持たない（identity が即値）ので、表を持たせる手段が要る。
 
 ## 未: RubyVM::InstructionSequence#to_a に命令列が無い (2026-10-25、10/26 更新)
@@ -36,7 +37,8 @@
 - koruby の ISeq は構文検査と #eval だけ。to_a の命令列には、Method / Proc の ISeq に限って、本体の静的な Regexp リテラルを
   `[:putobject, re]` として入れる（2026-10-26、net-imap の test_regexps の 45 本）。syntax_tree の Index の ISeqBackend は
   defineclass などの命令を辿るので、index_test の 22 本は空のまま。YARV の命令列は作らない方針。
-- syntax_tree の node_test の 2 本（コメントの付いた params の位置、rescue の終わりの位置）は Ripper の位置の違い（未調査）。
+- syntax_tree の node_test の 2 本は 10/27 に直した（括弧の無い def の空の params、rescue の連鎖の位置）。params のある def の
+  on_params（`def m(a)` の CRuby は `)` の前の 1:7、`def m a` は改行の後の 1:8）と on_bodystmt の位置はまだ違う。
 
 ## 未: ObjectSpace.memsize_of の値が CRuby と違う (2026-10-25)
 
@@ -84,16 +86,6 @@
 - 2026-10-26: サブクラスの要素の #hash はメソッドとして呼ぶので、C の再帰検出（外側でまとめて同じ値にする）から外れる。
   `Set["a", s1].hash == s1.hash` が koruby だけ false。Set#eql? は == の alias で、再帰の印を持たない。
 
-## 未: GC.stat(:total_allocated_objects) が 0 のまま (2026-10-24)
-
-- prelude の GC.stat が 0 を返す。ActiveSupport::Notifications::Event#allocations はこの値の差を使うので、AS の notifications_test（2 本）と
-  log_subscriber_test（1 本）で `allocations > 0` が落ちる。
-- 各 backend の割り当てで数える版（速い経路の stats に add を 1 つ足す）を作り、sp4 で A/B を取った（`~/ruby/src/trials/2026-10-24-gc-total-objects`）。
-  AOT の割り当て microbench で cycles が +0.8〜1.0% 増えた（alloc_obj +0.93%、noise 0.22%）。採らずに戻した
-  （ideas/rejected/gc-total-objects-inline-count.md）。
-- copy backend は速い経路で bytes_since_gc・total_bytes・heap_bytes の 3 つに同じ量を足している。後の 2 つを bytes_since_gc から導けば、
-  速い経路は数を足しても今より短くなる（ideas/idea/gc-copy-derive-byte-counters.md、未計測）。
-
 ## 未: Time の秒が double で表せない範囲 (2026-10-24、10/26 一部)
 
 - 2026-10-26: 2**53 を超える整数秒は Time.at が @__s に正確に持ち、to_i / tv_sec / <=> / eql? はそれを読む（msgpack の timestamp96）。
@@ -134,15 +126,15 @@
   `#<Class:#<Object:0x…>>`）。
 - harness: pkg-config / mini_portile2 は w19_one.sh の KORUBY_PREFIX が CRuby の場所を指すため RbConfig::MAKEFILE_CONFIG が
   無い。jaro_winkler の kompat .so が未 build。minitest-retry の子プロセスに w14shims が効かない。
-- 設計上合わせないもの: GC.stat(:total_allocated_objects)（minitest-gcstats）、ObjectSpace.memsize_of（benchmark-malloc）、
-  GC の停止が性能比の窓に入る（rack-app）、割り当て数（dogstatsd-ruby）。
+- 設計上合わせないもの: 割り当ての正確な数（minitest-gcstats の 0 / 3、dogstatsd-ruby の allocation_spec は 16 までのところ
+  27。GC.stat(:total_allocated_objects) は 10/27 から数える）、ObjectSpace.memsize_of（benchmark-malloc）、
+  GC の停止が性能比の窓に入る（rack-app）。
 - C から出す警告で呼ばれる Warning.warn の中の `caller` が空（warning gem の :backtrace、test_warning の 2 件）。`def` の再定義と
   未初期化の gvar の読みは 10/27 に直した。残り: parse 時に node_attr になる `attr_accessor :a` の再定義（`Module#attr_accessor` の
   フレームがそもそも無いので、method_added の caller にも出ない）。
-- GC で回収されたオブジェクトの finalizer が走らない（prelude/system.rb の FINALIZERS__ が obj を強く持ち、終了時にだけ回す）。
-  rdf の spec/util/cache_spec.rb の「GC.start で使われない参照が消える」（ObjectSpaceCache の define_finalizer）。10/27 に
-  ObjectSpace._id2ref を外す（CRuby master と同じ）までは、koruby も CRuby も 1 failure で数は合っていたが、落ちる例が違った。
-  弱い表 + GC 後に死んだ obj の finalizer を回す仕組みが要る（test_io の IO の finalizer も同じ根）。
+- finalizer は 10/27 から GC の後に走る。走らせる点は GC.start・スレッドの配送点・終了時だけで、割り当てで起きた GC の後に
+  配送点の無いループを回っている間は走らない（CRuby は postponed job で次の割り込み検査の点）。IO の finalizer（GC で回収された
+  IO が fd を閉じる。test_io の test_autoclose_true_closed_by_finalizer）は別の経路でまだ無い。
 - ruby-hl7（w20）: instance_exec の中で作ったブロックが外へ出ると definee を失う。`eval("def m…", blk.binding)` が特異クラスに
   入らない（`o.instance_exec { binding }` の束縛も同じ）、`pr = o.instance_exec { proc { def zz; end } }; pr.call` の def が
   どこにも入らない。Proc / Binding が作られたときの definee を持っていない（eval_cref は eval の中だけ）。

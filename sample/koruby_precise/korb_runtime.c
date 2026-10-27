@@ -3207,9 +3207,42 @@ static void korb_subclasses_sweep(CTX *c) {
         a->len = w;
     }
 }
+static void korb_fin_ready_push(struct korb_vm *restrict vm, const korb_value list) {   /* libc only: runs inside the GC too */
+    if (vm->fin_ready_n == vm->fin_ready_capa) {
+        const uint32_t nc = vm->fin_ready_capa ? vm->fin_ready_capa * 2 : 16;
+        korb_value *const nr = realloc(vm->fin_ready, nc * sizeof(korb_value));
+        if (nr == NULL) { fprintf(stderr, "koruby_precise: oom (finalizers)\n"); abort(); }
+        vm->fin_ready = nr; vm->fin_ready_capa = nc;
+    }
+    vm->fin_ready[vm->fin_ready_n++] = list;
+}
+/* a dead object's list goes to the ready list (its values were traced as roots, so they are live) */
+static void korb_fin_sweep(CTX *c) {
+    korb_wtab *const t = &c->vm->fin;
+    uint32_t w = 0;
+    for (uint32_t i = 0; i < t->cnt; i++) {
+        void *const np = aro_gc_finalize_check(c, (void *)(uintptr_t)t->obj[i]);
+        if (np == NULL) { korb_fin_ready_push(c->vm, t->val[i]); continue; }
+        t->obj[w] = (korb_value)(uintptr_t)np;
+        t->val[w] = t->val[i];
+        w++;
+    }
+    const bool shrunk = w != t->cnt;
+    t->cnt = w;
+    if (t->idx && (shrunk || w)) korb_wtab_rebuild(t);
+}
+static void korb_thread_weak_walk(CTX *c) {   /* an ended thread's handle is weak (KORB_THREAD_REP_ENDED) */
+    for (struct korb_thread *t = c->vm->thread_list; t; t = t->next) {
+        if (!KORB_THREAD_REP_ENDED(t) || t->thval == KORB_NIL) continue;
+        void *const np = aro_gc_finalize_check(c, (void *)(uintptr_t)t->thval);
+        t->thval = np ? (korb_value)(uintptr_t)np : KORB_NIL;
+    }
+}
 static void korb_io_weak_walk(CTX *c);   /* builtins/io.c */
 void korb_weak_walk(CTX *c) {
     korb_io_weak_walk(c);
+    korb_thread_weak_walk(c);
+    korb_fin_sweep(c);
     korb_subclasses_sweep(c);
     korb_wtab_sweep(c, &c->vm->sklass);
     korb_wtab_sweep(c, &c->vm->objivar);
@@ -3251,6 +3284,57 @@ static RESULT korb_bi_wmap_op(CTX *c, korb_value *slots, korb_slice args)
       case 5: { long n = 0; for (uint32_t i = 0; i < t->cnt; i++) n += t->map[i] == m; return RESULT_OK(LONG2FIX(n)); }
       default: return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "bad weakmap op");
     }
+}
+
+/* __fin_op(op, obj, list): 0 obj's list (nil if none), 1 set obj's list, 2 delete it (its list),
+ * 3 take the ready lists (an Array), 4 take every list, live or ready (at exit) */
+static RESULT korb_bi_fin_op(CTX *c, korb_value *slots, korb_slice args)
+{
+    const long op = FIXNUM_P(KORB_SLICE_GET(args, 0)) ? FIX2LONG(KORB_SLICE_GET(args, 0)) : -1;
+    struct korb_vm *const vm = c->vm;
+    switch (op) {
+      case 0: { const int32_t i = korb_wtab_find(&vm->fin, KORB_SLICE_GET(args, 1)); return RESULT_OK(i >= 0 ? vm->fin.val[i] : KORB_NIL); }
+      case 1: korb_wtab_put(&vm->fin, KORB_SLICE_GET(args, 1), KORB_SLICE_GET(args, 2)); return RESULT_OK(KORB_SLICE_GET(args, 2));
+      case 2: {
+        korb_wtab *const t = &vm->fin;
+        const int32_t i = korb_wtab_find(t, KORB_SLICE_GET(args, 1));
+        if (i < 0) return RESULT_OK(KORB_NIL);
+        const korb_value v = t->val[i];
+        t->cnt--;
+        t->obj[i] = t->obj[t->cnt]; t->val[i] = t->val[t->cnt];
+        korb_wtab_rebuild(t);
+        return RESULT_OK(v);
+      }
+      case 3: case 4: {
+        if (op == 4) {
+            for (uint32_t i = 0; i < vm->fin.cnt; i++) korb_fin_ready_push(vm, vm->fin.val[i]);
+            vm->fin.cnt = 0;
+            if (vm->fin.idx) korb_wtab_rebuild(&vm->fin);
+        }
+        slots[0] = UNWRAP(korb_ary_new(c, slots + 1, vm->fin_ready_n));
+        for (uint32_t i = 0; i < vm->fin_ready_n; i++)   /* re-read: a GC in the push moves (and may add to) them */
+            CHECK(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&slots[0]), vm->fin_ready[i]));
+        vm->fin_ready_n = 0;
+        return RESULT_OK(slots[0]);
+      }
+      default: return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "bad finalizer op");
+    }
+}
+/* GC.start and the thread check points: run what the last GCs found dead (ObjectSpace.__run_ready_finalizers__) */
+static RESULT korb_fin_run_ready(CTX *c, korb_value *slots)
+{
+    struct korb_vm *const vm = c->vm;
+    if (LIKELY(vm->fin_ready_n == 0) || vm->fin_running) return RESULT_OK(KORB_NIL);
+    const korb_value os = korb_const_get(vm, korb_intern_lit(vm, "ObjectSpace", 11));
+    if (UNLIKELY(!KORB_CLASS_P(os))) return RESULT_OK(KORB_NIL);
+    struct korb_thread *const cur = vm->cur_thread;   /* CRuby delivers a Thread#raise after them, not inside one */
+    if (cur) cur->defer_ints++;
+    vm->fin_running = true;
+    slots[0] = os;
+    const RESULT r = korb_send(c, slots + 1, korb_intern_lit(vm, "__run_ready_finalizers__", 24), 0, 0);
+    vm->fin_running = false;
+    if (cur) cur->defer_ints--;
+    return r;
 }
 
 /* Generic-ivar side table for objects without a struct ivar slot (String/Array/
@@ -23222,19 +23306,28 @@ korb_bi_binread(CTX *c, korb_value *slots, korb_slice args)
     return r;
 }
 
-/* __gc_stat_raw() — [count, minor, major, total_bytes, total_ns] (backs GC.stat). */
+/* __gc_stat_raw() — [count, minor, major, total_bytes, total_ns, total_objects] (backs GC.stat). */
 static RESULT
 korb_bi_gc_stat_raw(CTX *c, korb_value *slots, korb_slice args)
 {
     (void)args;
-    slots[0] = UNWRAP(korb_ary_new(c, slots, 5));
+    const size_t objs = aro_gc_total_objects(c);   /* before this call's own allocations */
+    slots[0] = UNWRAP(korb_ary_new(c, slots, 6));
     korb_ref dst = KORB_REF_AT(&slots[0]);
     CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX((korb_sword_t)aro_gc_count(c))));
     CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX((korb_sword_t)aro_gc_minor_count(c))));
     CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX((korb_sword_t)aro_gc_major_count(c))));
     CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX((korb_sword_t)aro_gc_total_bytes(c))));
     CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX((korb_sword_t)(aro_gc_total_seconds(c) * 1e9))));
+    CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX((korb_sword_t)objs)));
     return RESULT_OK(KORB_REF_GET(dst));
+}
+/* __gc_total_objects() — GC.stat(:total_allocated_objects) without allocating (tests count the difference) */
+static RESULT
+korb_bi_gc_total_objects(CTX *c, korb_value *slots, korb_slice args)
+{
+    (void)slots; (void)args;
+    return RESULT_OK(LONG2FIX((korb_sword_t)aro_gc_total_objects(c)));
 }
 /* Out of descriptors: collect once, so the IOs nobody holds any more close theirs (korb_io_weak_walk),
  * and let the caller try again (CRuby's rb_gc_for_fd).  A GC point like korb_alloc. */
@@ -23267,7 +23360,7 @@ korb_bi_gc_start(CTX *c, korb_value *slots, korb_slice args)
     c->slots_top = slots;                 /* publish like korb_alloc: a stale top zeroes the caller's live frame */
     if (slots > c->slots_high_water) c->slots_high_water = slots;
     aro_gc_collect(c);
-    return RESULT_OK(KORB_NIL);
+    return korb_fin_run_ready(c, slots);
 }
 /* __gc_disable(flag) — set whether the allocation-driven GC may collect (backs GC.disable / GC.enable) */
 static RESULT
@@ -24942,6 +25035,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__marshal_fast_dump", korb_bi_marshal_fast_dump, 1);   /* prelude/marshal.rb: plain data */
     korb_builtin_define(c, "__arith_seq", korb_bi_arith_seq, 4);   /* prelude Numeric#step without a block */
     korb_builtin_define(c, "__termios_op", korb_bi_termios_op, 3);
+    korb_builtin_define(c, "__fin_op", korb_bi_fin_op, -1);            /* ObjectSpace.define_finalizer */
     korb_builtin_define(c, "__wmap_op", korb_bi_wmap_op, -1);          /* ObjectSpace::WeakMap */   /* lib/io/console.rb IO::ConsoleMode */
     korb_builtin_define(c, "__marshal_mark_plain", korb_bi_marshal_mark_plain, 1);
     korb_builtin_define(c, "__builtin_base", korb_bi_builtin_base, 1);   /* prelude/marshal.rb: cloned core classes */
@@ -24949,6 +25043,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__korb_cfunc_sigs", korb_bi_cfunc_sigs, 1);   /* prelude/cfunc_sigs.rb */
     korb_builtin_define(c, "__clock_gettime", korb_bi_clock_gettime, -1);
     korb_builtin_define(c, "__gc_stat_raw", korb_bi_gc_stat_raw, 0);
+    korb_builtin_define(c, "__gc_total_objects", korb_bi_gc_total_objects, 0);
     korb_builtin_define(c, "__gc_start", korb_bi_gc_start, 0);
     korb_builtin_define(c, "__gc_disable", korb_bi_gc_disable, 1);
     korb_builtin_define(c, "__json_parse", korb_bi_json_parse, 3);   /* lib/json/ext/parser.rb fast path */

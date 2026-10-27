@@ -3,6 +3,25 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-27 に入れたもの（7）: finalizer・GC.stat の割り当て数・Ripper の位置（statsd-instrument・rdf・activesupport・syntax_tree）
+
+- ObjectSpace.define_finalizer の finalizer が、GC がその obj を死んだと見たときに走る（終了時だけだった）。表は C に置き
+  （obj は弱く、[id, callable, ...] は強く持つ）、GC の weak walk が死んだ obj の列を「走らせる列」へ移す。走らせるのは
+  GC.start の後・スレッドの配送点（sleep・Thread.pass・blocking IO）・終了時で、その間は Thread#raise などの配送を待たせる
+  （CRuby と同じ。test_objectspace の test_finalizer_thread_raise）。rdf の cache_spec、statsd-instrument の aggregator_test。
+- 終わったスレッド（と、起動前に kill されたスレッド）の rep は GC の root でなくなる。ブロック・#value・例外などは Thread
+  オブジェクトから辿り、rep から Thread オブジェクトへの参照は弱い。終わったスレッドがブロックの捕まえた self をずっと
+  持っていた（statsd の Aggregator は flush スレッドを kill しても回収されなかった）。
+- GC.stat(:total_allocated_objects) がオブジェクトの割り当ての数を返す（0 だった。バイト列のバッファは数えない）。copy backend の
+  速い経路は、total_bytes / heap_bytes を足すのをやめて bytes_since_gc から導き、空いた分で数を足す（足し算は 3 つから 2 つ。
+  sp4 の A/B で AOT の割り当て microbench の instructions は −1.0〜−1.6%、cycles は −2.1〜+1.5% で向きが揃わない。
+  optcarrot aot fps は A0 282.9 / A1 285.9 / B 287.7。~/ruby/src/trials/2026-10-27-gc-derive-byte-counters）。GC.stat(:total_allocated_objects) は割り当てずに返す（差を取るテストのため）。
+  activesupport の notifications_test・log_subscriber_test。
+- Ripper: 括弧の無い `def m` の空の params を、名前の次のトークン（改行・コメント・`;`・`=`）を読んだ位置で出し、その前の
+  コメントを先に出す。rescue の連鎖の on_rescue はどれも、連鎖の後の `end` / `else` / `ensure` の位置で出す（syntax_tree の
+  node_test の 2 本）。
+- hand test: gem_w15_fixes_1027g.rb、gem_w19_finalizer_1027g.rb（修正前のバイナリで違うことを確認）。
+
 ## 2026-10-27 に入れたもの（6）: 警告（warning gem）
 
 - -w の下で未初期化の `$gvar` を読んだときの警告で呼ばれる Warning.warn の中の `caller` が空だった（読みのノードが持つ

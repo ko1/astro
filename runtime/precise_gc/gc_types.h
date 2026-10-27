@@ -155,6 +155,7 @@ typedef struct AroObjectHeader {
 
 typedef struct {
     size_t total_bytes;
+    size_t total_objects;   /* aro_gc_alloc_raw calls (byte buffers excluded) */
     size_t heap_bytes;
     size_t gc_count;
     size_t minor_count;

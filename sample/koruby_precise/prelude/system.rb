@@ -749,10 +749,11 @@ module GC
   # stat: 実 GC の統計を CRuby 形のキーで返す (koruby GC にある分だけ実数、
   # 残りは 0)。stat(hash) は既存 hash を更新して返し、stat(:key) は単値。
   def self.stat(arg = nil)
-    cnt, minor, major, bytes, ns = __gc_stat_raw
+    return __gc_total_objects if arg.equal?(:total_allocated_objects)
+    cnt, minor, major, bytes, ns, objs = __gc_stat_raw
     h = {
       count: cnt, minor_gc_count: minor, major_gc_count: major,
-      total_allocated_objects: 0, total_freed_objects: 0,
+      total_allocated_objects: objs, total_freed_objects: 0,
       heap_allocated_pages: 0, heap_sorted_length: 0, heap_allocatable_pages: 0,
       heap_available_slots: 0, heap_live_slots: 0, heap_free_slots: 0,
       heap_final_slots: 0, heap_marked_slots: 0, heap_eden_pages: 0,
@@ -863,13 +864,9 @@ module ObjectSpace
   # GC.start's (weakref's test collects with this and expects a dead referent)
   def self.garbage_collect(full_mark: true, immediate_mark: true, immediate_sweep: true) = (__gc_start; nil)
 
-  # Finalizers.  koruby's GC has no per-object finalization hook, so a finalizer
-  # never fires on collection — but it does fire at process exit, which is the
-  # only timing CRuby actually guarantees.  The registry holds the object itself
-  # (both to keep it alive and because object_id is not stable across a moving
-  # GC), so entries are matched by identity, not by id.
-  FINALIZERS__ = {}.compare_by_identity   # obj => [callable, ...] (an Array scan made a million of them quadratic)
-
+  # Finalizers.  A C table (__fin_op) holds each object weakly and its [id, callable, ...] strongly; a GC moves the
+  # lists of the objects it found dead to a ready list, run after GC.start, at the thread check points (sleep,
+  # Thread.pass, blocking IO) and at exit, with the id taken at registration (the object is gone by then).
   def self.define_finalizer(obj, callable = nil, &blk)
     callable = blk if callable.nil?
     raise ArgumentError, "no finalizer given" if callable.nil?
@@ -885,13 +882,13 @@ module ObjectSpace
     # A finalizer whose receiver is the object keeps it alive forever, so CRuby
     # warns about it.  The receiver is the Proc's self / the Method's receiver.
     __warn_self_referential_finalizer__(obj, callable)
-    obj.__id__                     # an object with a finalizer always has an id: #dup / #clone ask only those
-    list = (FINALIZERS__[obj] ||= [])
+    list = __fin_op(0, obj) || __fin_op(1, obj, [obj.__id__])
     # CRuby registers a given callable once per object and hands back the one it
     # already holds, so re-registering an equal callable is a no-op.
-    existing = list.find { |f| f.equal?(callable) || f == callable }
-    if existing
-      [0, existing]
+    i = 1
+    i += 1 while i < list.size && !(list[i].equal?(callable) || list[i] == callable)
+    if i < list.size
+      [0, list[i]]
     else
       list << callable
       __install_finalizer_hook__
@@ -914,48 +911,52 @@ module ObjectSpace
   # in init_copy, which both share).  Called from the C copy path, so it skips
   # define_finalizer's frozen and immediate checks -- the copy is what it is.
   def self.__copy_finalizers__(orig, copy)
-    list = FINALIZERS__[orig]
-    return copy if list.nil? || list.empty?
-    copy.__id__
-    FINALIZERS__[copy] = list.dup
+    list = __fin_op(0, orig)
+    return copy if list.nil? || list.size < 2
+    __fin_op(1, copy, [copy.__id__, *list.drop(1)])
     copy
   end
 
   def self.undefine_finalizer(obj)
     raise FrozenError, "can't modify frozen #{obj.class}: #{obj.inspect}" if obj.frozen?
-    FINALIZERS__.delete(obj)
+    __fin_op(2, obj)
     obj
   end
 
-  # Run every registered finalizer with the object's id.  A finalizer may itself
-  # register more (CRuby runs those too), so the drain loops until the registry
-  # is empty.  An exception from one is reported and the rest still run.
+  # At exit: every finalizer left.  One may itself register more (CRuby runs those too), so the drain loops.
   def self.__run_finalizers__
-    until FINALIZERS__.empty?
-      batch = FINALIZERS__.to_a                           # taken whole: one Hash#shift per object was quadratic
-      FINALIZERS__.clear
-      j = 0
-      while j < batch.size
-        obj, list = batch[j]
-        j += 1
-        id = obj.object_id
-        i = list.size
-        while (i -= 1) >= 0                                 # not reverse_each: its frame would show in the report
-          f = list[i]
-          begin
-            f.__send__(:call, id)
-          rescue Exception => e
-            # rb_warn's wording and gating: silent only when $VERBOSE is nil (-W0).
-            unless $VERBOSE.nil?   # rb_warn at exit names the script, then rb_ec_error_print's report
-              warn "#{$0}: warning: Exception in finalizer #{f.inspect}"
-              # run from C in CRuby: nothing below the finalizer, so the '<main>' the prelude's caller adds goes
-              warn e.full_message(highlight: false).sub(/^\tfrom [^\n]*:in '<main>'\n\z/, "")
-            end
+    until (batch = __fin_op(4)).empty?
+      __run_finalizer_lists__(batch)
+    end
+  end
+
+  def self.__run_ready_finalizers__ = __run_finalizer_lists__(__fin_op(3))
+
+  # each list is [id, callable, ...]; an exception from one is reported and the rest still run
+  def self.__run_finalizer_lists__(batch)
+    j = 0
+    while j < batch.size
+      list = batch[j]
+      j += 1
+      id = list[0]
+      i = list.size
+      while (i -= 1) >= 1                                 # not reverse_each: its frame would show in the report
+        f = list[i]
+        begin
+          f.__send__(:call, id)
+        rescue Exception => e
+          # rb_warn's wording and gating: silent only when $VERBOSE is nil (-W0).
+          unless $VERBOSE.nil?   # rb_warn at exit names the script, then rb_ec_error_print's report
+            warn "#{$0}: warning: Exception in finalizer #{f.inspect}"
+            # run from C in CRuby: nothing below the finalizer, so the '<main>' the prelude's caller adds goes
+            warn e.full_message(highlight: false).sub(/^\tfrom [^\n]*:in '<main>'\n\z/, "")
           end
         end
       end
     end
+    nil
   end
+  private_class_method :__run_finalizer_lists__
 
   def self.__install_finalizer_hook__
     return if @finalizer_hook

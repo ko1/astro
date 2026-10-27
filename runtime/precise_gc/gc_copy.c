@@ -494,8 +494,7 @@ aro_gc_alloc_raw(CTX *c, size_t payload_size)
         default: memset(zw, 0, znw * sizeof(uint64_t));
     }
 
-    ARO_GC_COMMON(c)->stats.total_bytes += payload_size;
-    ARO_GC_COMMON(c)->stats.heap_bytes  += payload_size;
+    ARO_GC_COMMON(c)->stats.total_objects++;
     if (__builtin_expect(ARO_GC_COMMON(c)->alloc_hook != NULL, 0)) ARO_GC_COMMON(c)->alloc_hook(c, payload);
     return payload;
 }
@@ -536,9 +535,6 @@ aro_gc_alloc_byte_raw(CTX *c, size_t payload_size)
     ASTRO_ASSERT(((uintptr_t)payload & 7u) == 0);
     /* Byte payloads: skip post-head zero-fill (caller writes data
      * immediately).  Head was init'd to zero by the bump/large path. */
-
-    ARO_GC_COMMON(c)->stats.total_bytes += payload_size;
-    ARO_GC_COMMON(c)->stats.heap_bytes  += payload_size;
     return payload;
 }
 
@@ -548,8 +544,6 @@ void *
 aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size)
 {
     void *const payload = large_alloc(c, payload_size, ALIGN8(payload_size));
-    ARO_GC_COMMON(c)->stats.total_bytes += payload_size;
-    ARO_GC_COMMON(c)->stats.heap_bytes  += payload_size;
     return payload;
 }
 
@@ -612,8 +606,6 @@ aro_gc_realloc_in_place(CTX *c, void *old, size_t new_size)
      * trigger sees the delta, just like a fresh alloc would. */
     if (new_size > old_size) {
         size_t delta = new_size - old_size;
-        ARO_GC_COMMON(c)->stats.total_bytes += delta;
-        ARO_GC_COMMON(c)->stats.heap_bytes  += delta;
         gc->bytes_since_gc += delta;
     }
     return large_payload(new_lo);
@@ -961,6 +953,7 @@ gc_collect_internal(CTX *c)
         (void)madvise(from_base, n, MADV_DONTNEED);
     }
 
+    ARO_GC_COMMON(c)->stats.total_bytes += gc->bytes_since_gc;
     gc->bytes_since_gc = 0;
     /* stress keeps threshold at 0 → force GC every alloc.  Non-stress
      * adapts threshold to live set. */
