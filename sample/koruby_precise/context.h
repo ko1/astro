@@ -878,8 +878,9 @@ typedef struct KorbClass {
     korb_value ARO_GC_EDGE class_ivars;   /* the class object's own instance variables: KorbHash sym→value, or nil */
     korb_value ARO_GC_EDGE enclosing;     /* lexically-enclosing module/class (for M::C names), or nil (top-level / anonymous) */
     korb_value ARO_GC_EDGE subclasses;    /* KorbArray of direct subclasses, each tagged by KORB_SUBCLS_ENC (weak: korb_weak_walk), or nil */
-    korb_value ARO_GC_EDGE lex_parent;    /* the module whose body first defined it (nil: top level / not by a body); renaming leaves it */
-    uint32_t lex_name;                   /* name_sym at that definition, 0 = not defined by a class / module body */
+    korb_value ARO_GC_EDGE lex_parent;    /* the module whose body first defined it (nil: top level / not by a body); renaming leaves it.
+                                      * `class A::B`: the body it was written in */
+    uint32_t lex_name;                   /* name_sym at that definition ("A::B" written compact), 0 = not defined by a class / module body */
 } KorbClass;
 
 #define KORB_OBJ_TYPE(v)   (((AroObjectHeader *)(uintptr_t)KORB_SC(v))->flags & KORB_OBJ_TYPE_MASK)

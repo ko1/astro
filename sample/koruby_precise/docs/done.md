@@ -3,6 +3,18 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-27 に入れたもの（10）: コンパクト形式 `class A::B` の字句スコープ（sprockets）
+
+- `class A::B` / `module A::B`（書かれた `A::` のあるもの）が最初に定義したとき、lex_name に書いたままの "A::B"、lex_parent にその文が
+  書かれた本体の self（トップレベルなら nil）を入れる。それ以外は前のまま（短い名前と名前空間）。
+- korb_cref_match_step は鎖の要素の末尾を lex_name で丸ごと照合し、合わなければ短い名前と enclosing で照合する
+  （`module X; class Outer::P; def m = Y` の Y が X の Y に。前は Outer の外を X と比べて合わず、名前で引き直していた）。
+- instance_eval(String) の外側（呼んだメソッドのクラス）の字句スコープを lex_name / lex_parent で辿る: 呼んだ側の binding の
+  書かれたままの nesting を使い、node_const の呼んだ側の段も lex_parent で外へ出る。sprockets の ERBProcessor（`class
+  Sprockets::ERBProcessor` のメソッドの `context.instance_eval('binding')`）で ERB の中の `Sass` が Sprockets::Sass に
+  なっていた（test_erb_processor が CRuby と同じに）。
+- hand test: gem_w19_compact_lex_1027y.rb（修正前のバイナリで 3 行違うのを確認）。
+
 ## 2026-10-27 に入れたもの（9）: 無名の名前空間に eval したファイルの定数・クラス本体のブロックの cvar（jira-ruby・auth-sanitizer・yard）
 
 - 定数の字句スコープをオブジェクトから取る範囲を広げた: eval の文字列で定義したメソッド、`class << self` の中のメソッド

@@ -6512,23 +6512,32 @@ korb_cref_resolve(struct korb_vm *vm, const uint32_t *chain, uint32_t chain_len,
     return cref;
 }
 
+/* Where name `nm` ends es[0, end) as whole segments: its start, else SIZE_MAX */
+static size_t
+korb_cref_seg_tail(const struct korb_vm *vm, const char *const es, const size_t end, const uint32_t nm)
+{
+    if (nm == 0) return SIZE_MAX;
+    const char *const n = korb_sym_name(vm, nm);
+    const size_t ln = strlen(n);
+    if (ln > end || memcmp(n, es + end - ln, ln) != 0) return SIZE_MAX;
+    const size_t beg = end - ln;
+    return beg == 0 || (beg >= 2 && es[beg - 1] == ':' && es[beg - 2] == ':') ? beg : SIZE_MAX;
+}
 /* Chain element `e` ("B", or a compact "A::B") names `*o` and its enclosing ones, last segment first; `*o` moves
- * out past them.  false at the first class whose (short) name disagrees. */
+ * out past them.  false at the first class whose name disagrees.  A class answers as its body defined it
+ * (lex_name: "A::B" when written compact) or else by its name in its namespace. */
 static bool
 korb_cref_match_step(const struct korb_vm *vm, korb_value *const o, const uint32_t e)
 {
     const char *const es = korb_sym_name(vm, e);
     size_t end = strlen(es);
     for (;;) {
-        size_t beg = end;
-        while (beg > 0 && !(beg >= 2 && es[beg - 1] == ':' && es[beg - 2] == ':')) beg--;
         if (!KORB_CLASS_P(*o)) return false;
-        const KorbClass *const k = VAL2CLASS(*o);   /* as its body defined it, when one did */
-        const uint32_t nm = k->lex_name ? k->lex_name : k->name_sym;
-        if (nm == 0) return false;
-        const char *const n = korb_sym_name(vm, nm);
-        if (strlen(n) != end - beg || memcmp(n, es + beg, end - beg) != 0) return false;
-        *o = k->lex_name ? k->lex_parent : k->enclosing;
+        const KorbClass *const k = VAL2CLASS(*o);
+        size_t beg = korb_cref_seg_tail(vm, es, end, k->lex_name);
+        if (beg != SIZE_MAX) *o = k->lex_parent;
+        else if ((beg = korb_cref_seg_tail(vm, es, end, k->name_sym)) != SIZE_MAX) *o = k->enclosing;
+        else return false;
         if (beg == 0) return true;
         end = beg - 2;
     }
@@ -9389,7 +9398,7 @@ korb_cbody_note_refinements(CTX *c, korb_value *slots, const NODE *const body_en
 
 RESULT
 korb_class_body(CTX *c, korb_value *slots, uint32_t name_sym, NODE *body_entry, korb_value superclass, int flags, korb_value enclosing,
-                const korb_value *caller_base, uint32_t caller_line)
+                const korb_value *caller_base, uint32_t caller_line, uint32_t lex_path)
 {
     const int is_module = flags & KORB_CB_MODULE;
     /* A module or a metaclass is not a valid superclass — Class.new's path already
@@ -9469,6 +9478,17 @@ korb_class_body(CTX *c, korb_value *slots, uint32_t name_sym, NODE *body_entry, 
             ARO_STORE(c, VAL2CLASS(slots[1]), (korb_value *)(uintptr_t)&VAL2CLASS(slots[1])->lex_parent, owner);
         }
         VAL2CLASS(slots[1])->lex_name = name_sym;
+        if (lex_path != 0 && caller_base != NULL) {         /* `class A::B`: written whole, in the caller's body */
+            const char *const ps = korb_sym_name(c->vm, lex_path), *const ns = korb_sym_name(c->vm, name_sym);
+            char buf[256];
+            const int len = snprintf(buf, sizeof buf, "%s::%s", ps, ns);
+            if (ps[0] != ':' && len > 0 && (size_t)len < sizeof buf) {
+                const korb_value ls = caller_base[-1];
+                ARO_STORE(c, VAL2CLASS(slots[1]), (korb_value *)(uintptr_t)&VAL2CLASS(slots[1])->lex_parent,
+                          KORB_CLASS_P(ls) ? ls : KORB_NIL);
+                VAL2CLASS(slots[1])->lex_name = korb_intern(c->vm, buf, (size_t)len);
+            }
+        }
         KORB_NAMING_CHANGED(c->vm);   /* the qualified name may have changed */
         korb_const_define_owned(c, name_sym, slots[1], owner);   /* owner = lexical module (nil top-level) → Module#constants + reopen */
         /* a top-level definition is Object's constant: zeitwerk's explicit namespaces hook it there */
@@ -22377,16 +22397,17 @@ korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_va
      * names FileUtilsExt from inside them).  Seed the parse with that name. */
     uint32_t cref_name = KORB_CLASS_P(cref) ? VAL2CLASS(cref)->name_sym : 0;
     korb_value cref_encl = cref_name ? VAL2CLASS(cref)->enclosing : KORB_NIL;
-    /* instance_eval: the singleton has no name; a block made here keeps the caller's scope */
+    /* instance_eval: the singleton has no name; a block made here keeps the caller's scope, as its body wrote it */
     if (cref_name == 0 && KORB_CLASS_P(cref) && VAL2CLASS(cref)->is_singleton &&
         KORB_CLASS_P(c->eval_outer_cref) && VAL2CLASS(c->eval_outer_cref)->name_sym != 0) {
-        cref_name = VAL2CLASS(c->eval_outer_cref)->name_sym;
-        cref_encl = VAL2CLASS(c->eval_outer_cref)->enclosing;
+        const KorbClass *const ok = VAL2CLASS(c->eval_outer_cref);
+        cref_name = ok->lex_name ? ok->lex_name : ok->name_sym;
+        cref_encl = ok->lex_name ? ok->lex_parent : ok->enclosing;
     }
     uint32_t encl[16]; uint32_t nencl = 0;                      /* what encloses it, innermost first for now */
-    for (korb_value o = cref_encl;
-         KORB_CLASS_P(o) && VAL2CLASS(o)->name_sym != 0 && nencl < 16; o = VAL2CLASS(o)->enclosing)
-        encl[nencl++] = VAL2CLASS(o)->name_sym;
+    for (korb_value o = cref_encl; KORB_CLASS_P(o) && VAL2CLASS(o)->name_sym != 0 && nencl < 16;
+         o = VAL2CLASS(o)->lex_name ? VAL2CLASS(o)->lex_parent : VAL2CLASS(o)->enclosing)
+        encl[nencl++] = VAL2CLASS(o)->lex_name ? VAL2CLASS(o)->lex_name : VAL2CLASS(o)->name_sym;
     for (uint32_t i = 0, j = nencl; i < j; i++, j--)            /* → outermost first */
         { const uint32_t t = encl[i]; encl[i] = encl[j - 1]; encl[j - 1] = t; }
     const bool seeded_sing = cref_name != 0 && KORB_CLASS_P(cref) && VAL2CLASS(cref)->is_singleton;
@@ -22576,15 +22597,16 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     for (korb_value o = cref_encl;
          KORB_CLASS_P(o) && VAL2CLASS(o)->name_sym != 0 && nencl < 16; o = VAL2CLASS(o)->enclosing)
         encl[nencl++] = VAL2CLASS(o)->name_sym;
-    /* the binding's own cref: the levels as written where it was taken (a compact `class A::B::C` is one level, so
-     * neither A nor A::B is searched), when they name that same class */
-    if (!cref_is_caller && cref == b0->cref && KORB_CLASS_P(cref) && b0->nest_cnt > 0 && b0->nest_cnt <= 16) {
+    /* the binding's own cref (or the caller's, under an anonymous receiver): the levels as written where it was taken
+     * (a compact `class A::B::C` is one level, so neither A nor A::B is searched), when they name that same class */
+    const korb_value lexc = cref_is_caller ? bcref : cref;
+    if ((cref_is_caller ? bcref == b0->cref : cref == b0->cref) && KORB_CLASS_P(lexc) && b0->nest_cnt > 0 && b0->nest_cnt <= 16) {
         uint32_t chain[16]; bool plain = true;
         for (uint32_t i = 0; i < b0->nest_cnt; i++) {
             if (b0->nest[i] == UINT32_MAX) { plain = false; break; }
             chain[b0->nest_cnt - 1 - i] = b0->nest[i];
         }
-        if (plain && korb_cref_resolve(c->vm, chain, b0->nest_cnt, 0) == cref) {
+        if (plain && korb_cref_resolve(c->vm, chain, b0->nest_cnt, 0) == lexc) {
             cref_name = b0->nest[0];
             nencl = 0;
             for (uint32_t i = 1; i < b0->nest_cnt; i++) encl[nencl++] = b0->nest[i];
@@ -22597,9 +22619,9 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
                                  !VAL2CLASS(cref)->is_singleton && KORB_CLASS_P(bcref) && bcref != cref;
     const bool outer_is_bound = !outer_is_caller && cref == b0->cref && KORB_CLASS_P(b0->outer_cref);
     if (outer_is_caller || outer_is_bound)
-        for (korb_value o = outer_is_caller ? bcref : b0->outer_cref;
-             KORB_CLASS_P(o) && VAL2CLASS(o)->name_sym != 0 && nencl < 16; o = VAL2CLASS(o)->enclosing)
-            encl[nencl++] = VAL2CLASS(o)->name_sym;
+        for (korb_value o = outer_is_caller ? bcref : b0->outer_cref; KORB_CLASS_P(o) && VAL2CLASS(o)->name_sym != 0 && nencl < 16;
+             o = VAL2CLASS(o)->lex_name ? VAL2CLASS(o)->lex_parent : VAL2CLASS(o)->enclosing)
+            encl[nencl++] = VAL2CLASS(o)->lex_name ? VAL2CLASS(o)->lex_name : VAL2CLASS(o)->name_sym;
     for (uint32_t i = 0, j = nencl; i < j; i++, j--)            /* → outermost first */
         { const uint32_t t = encl[i]; encl[i] = encl[j - 1]; encl[j - 1] = t; }
     /* A binding taken INSIDE an eval'd string has an eval (MAIN) frame at the

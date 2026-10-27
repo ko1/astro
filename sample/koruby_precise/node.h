@@ -479,7 +479,7 @@ struct korb_attr_desc { uint32_t mid; uint32_t ivar; uint8_t is_writer; };
 bool korb_attr_overridden_p(CTX *c, korb_value klass, uint32_t mid);
 /* `class Name ... end`: create/find the class + run its body (self = class). */
 enum { KORB_CB_MODULE = 1, KORB_CB_TOP = 2 };   /* korb_class_body flags; TOP = `class ::C` */
-RESULT korb_class_body(CTX *c, korb_value *slots, uint32_t name_sym, NODE *body_entry, korb_value superclass, int flags, korb_value enclosing, const korb_value *caller_base, uint32_t caller_line);
+RESULT korb_class_body(CTX *c, korb_value *slots, uint32_t name_sym, NODE *body_entry, korb_value superclass, int flags, korb_value enclosing, const korb_value *caller_base, uint32_t caller_line, uint32_t lex_path);
 RESULT korb_sclass_body(CTX *c, korb_value *slots, NODE *body_entry, korb_value recv, korb_value enclosing, const korb_value *caller_base, uint32_t caller_line);
 RESULT korb_do_include(CTX *c, korb_value *slots, korb_value klass, korb_slice mods);
 RESULT korb_do_prepend(CTX *c, korb_value *slots, korb_value klass, korb_slice mods);

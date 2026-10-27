@@ -2062,7 +2062,7 @@ node_class(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym@sym, uint64_t f
     const RESULT er = korb_class_enclosing(c, n, slots, name_sym, self_off, path_owner, dyn_base, path_base, singleton_super);
     if (UNLIKELY(er.state != KORB_NORMAL)) return er;
     { RESULT br = korb_class_body(c, slots, name_sym, body, KORB_REF_GET(super), kind == 3 ? KORB_CB_TOP : 0, er.value,
-                                  korb_flink_base(flink, slots), korb_flink_line(flink));
+                                  korb_flink_base(flink, slots), korb_flink_line(flink), kind == 2 ? path_owner : 0);
       /* a class/module body is its own return-capturing scope: a `return`
        * reaching here (from a block inside it) is a LocalJumpError, not a
        * return from whatever method the body happens to run under. */
@@ -2099,7 +2099,7 @@ node_module(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym@sym, uint64_t 
     const RESULT er = korb_class_enclosing(c, n, slots, name_sym, self_off, path_owner, dyn_base, path_base, false);
     if (UNLIKELY(er.state != KORB_NORMAL)) return er;
     { RESULT br = korb_class_body(c, slots, name_sym, body, KORB_NIL, KORB_CB_MODULE | (kind == 3 ? KORB_CB_TOP : 0), er.value,
-                                  korb_flink_base(flink, slots), korb_flink_line(flink));
+                                  korb_flink_base(flink, slots), korb_flink_line(flink), kind == 2 ? path_owner : 0);
       /* a class/module body is its own return-capturing scope: a `return`
        * reaching here (from a block inside it) is a LocalJumpError, not a
        * return from whatever method the body happens to run under. */
@@ -2335,7 +2335,8 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
             VAL2CLASS(c->eval_cref)->is_singleton) {
             const korb_value sup = VAL2CLASS(c->eval_cref)->superclass;
             if (KORB_CLASS_P(sup)) eidx = korb_const_index_owned(vm, name_sym, sup);
-            for (korb_value o = c->eval_outer_cref; eidx == UINT32_MAX && KORB_CLASS_P(o); o = VAL2CLASS(o)->enclosing)
+            for (korb_value o = c->eval_outer_cref; eidx == UINT32_MAX && KORB_CLASS_P(o);   /* as the bodies were written */
+                 o = VAL2CLASS(o)->lex_name ? VAL2CLASS(o)->lex_parent : VAL2CLASS(o)->enclosing)
                 eidx = korb_const_index_owned(vm, name_sym, o);
         }
         if (eidx == UINT32_MAX) eidx = korb_const_in_ancestry(vm, c->eval_cref, name_sym);
