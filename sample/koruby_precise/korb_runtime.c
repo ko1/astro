@@ -111,6 +111,9 @@ korb_alloc(CTX *c, korb_value *slots, size_t size, unsigned int type)
     AroObjectHeader *h = (AroObjectHeader *)(uintptr_t)v;
     h->flags = (uint16_t)type;
     if (asize > size) memset((char *)h + size, 0, asize - size);
+    /* GC.stat(:total_allocated_objects): CRuby keeps these payloads out of the object count */
+    const unsigned int t = type & KORB_OBJ_TYPE_MASK;
+    ARO_GC_COMMON(c)->stats.total_objects -= (size_t)((t == KORB_OBJ_VALUE_ARRAY) | (t == KORB_OBJ_STR_BUF));
     return h;
 }
 

@@ -3,6 +3,16 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-28 に入れたもの（1）: GC.stat(:total_allocated_objects) に Array / Hash / String の中身の領域を数えない（statsd-instrument）
+
+- koruby は Array / Hash の要素と String のバイト列を別の GC オブジェクト（KORB_OBJ_VALUE_ARRAY / KORB_OBJ_STR_BUF）に置くので、
+  それも 1 つと数えていた。CRuby ではそれは malloc でオブジェクトの数に入らない。korb_alloc でその 2 つの型を引く。
+- 8 要素の map が 1 回 2 つ（CRuby 1）、unshift で 3（CRuby 1）と数えていたのが CRuby と同じに。statsd-instrument の
+  test_cache_key_computation_does_not_allocate（タグ 1 つと 8 つで割り当ての数が同じか）が CRuby と同じに（10/27 に数えるように
+  してから落ちていた）。CRuby の test_gc / test_objectspace は前後で同じ（test_interrupt_in_finalizer は前から揺れる）。
+- dogstatsd-ruby の allocation_spec（16 までのところ 27）は変わらず。
+- hand test: gem_w19_alloc_count_bufs_1028a.rb（修正前のバイナリで 3 つ違う）。
+
 ## 2026-10-27 に入れたもの（13）: `require "pathname"` で入る Pathname#find / #rmtree / .mktmpdir（pathutil）
 
 - CRuby では起動時にあるのは Pathname の本体（pathname.so）だけで、find / rmtree / mktmpdir は `require "pathname"` が読む

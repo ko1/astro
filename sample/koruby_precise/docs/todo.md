@@ -142,7 +142,8 @@
 - harness: pkg-config / mini_portile2 は w19_one.sh の KORUBY_PREFIX が CRuby の場所を指すため RbConfig::MAKEFILE_CONFIG が
   無い。jaro_winkler の kompat .so が未 build。minitest-retry の子プロセスに w14shims が効かない。
 - 設計上合わせないもの: 割り当ての正確な数（minitest-gcstats の 0 / 3、dogstatsd-ruby の allocation_spec は 16 までのところ
-  27。GC.stat(:total_allocated_objects) は 10/27 から数える）、ObjectSpace.memsize_of（benchmark-malloc）、
+  27。GC.stat(:total_allocated_objects) は 10/27 から数え、
+  10/28 から中身の領域を数えない）、ObjectSpace.memsize_of（benchmark-malloc）、
   GC の停止が性能比の窓に入る（rack-app）。CRuby が見逃すデッドロック: 主スレッドが Queue#pop / CV#wait で眠ったあとで
   他のスレッドが全部終わると、CRuby（3.1〜4.1 で同じ）は fatal を出さずに止まったままになる（`Thread.new { sleep 0.1 };
   Queue.new.pop`）。koruby は fatal "No live threads left" を出す。sequel の migration_spec は CRuby が timeout で 51 例、koruby は
