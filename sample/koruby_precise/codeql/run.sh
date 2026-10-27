@@ -46,7 +46,8 @@ ENCAP_BASELINE=0
 # 2026-10-27: 242 (korb_class_enclosing parks `enclosing` across the private-path checks).
 VRAG_BASELINE=242
 # objptr-after-gc / parked-param-after-gc ratchets (2026-10-21), same triage (value 296 → 291, parked 20 → 8 with §10).
-OBJPTR_BASELINE=194
+# 2026-10-27: objptr 190 (super into a define_method'd method takes the Proc after korb_dm_call_check).
+OBJPTR_BASELINE=190
 PARKED_BASELINE=8
 # local-value-array ratchet (2026-10-21): 37 rows before that day's fixes (the yaml_bridge.c one was a SEGV);
 # what is left is immediates-only arrays (Symbols / Fixnums) and the korb_fprint_* family (README).

@@ -20008,7 +20008,7 @@ korb_seed_provided_features(CTX *c, korb_value *slots)
     const uint32_t saved_cnt  = koruby_toplevel_locals_cnt;
     const uint32_t *saved_sym = koruby_toplevel_local_syms;
     const uint32_t saved_scnt = koruby_toplevel_local_cnt;
-    static const char *const preload[] = { "fiber", "pathname", NULL };
+    static const char *const preload[] = { "fiber", "pathname_builtin", NULL };
     for (uint32_t i = 0; preload[i]; i++)
         (void)korb_require_feature(c, slots, preload[i]);   /* pushes the real path */
     koruby_toplevel_locals_cnt = saved_cnt;
@@ -20610,7 +20610,9 @@ korb_bi_require(CTX *c, korb_value *slots, korb_slice args)
     if (nl >= sizeof namebuf) nl = sizeof namebuf - 1;
     memcpy(namebuf, korb_str_ptr(VAL2STR(nv)), nl); namebuf[nl] = '\0';
     {   /* features CRuby provides from the start (listed as "<name>.so"): require answers false */
-        static const char *const provided[] = { "fiber", "pathname", "monitor", "io/wait", NULL };
+        static const char *const provided[] = { "fiber", "monitor", "io/wait", NULL };
+        if (strcmp(namebuf, "pathname.so") == 0 && korb_feature_loaded_p(c, namebuf))   /* the core; "pathname" loads lib/pathname.rb */
+            return RESULT_OK(KORB_FALSE);
         for (uint32_t i = 0; provided[i]; i++)
             if (strcmp(namebuf, provided[i]) == 0 || (strncmp(namebuf, provided[i], strlen(provided[i])) == 0 &&
                                                        (strcmp(namebuf + strlen(provided[i]), ".so") == 0 ||

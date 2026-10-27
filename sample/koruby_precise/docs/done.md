@@ -3,6 +3,16 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-27 に入れたもの（13）: `require "pathname"` で入る Pathname#find / #rmtree / .mktmpdir（pathutil）
+
+- CRuby では起動時にあるのは Pathname の本体（pathname.so）だけで、find / rmtree / mktmpdir は `require "pathname"` が読む
+  lib/pathname.rb が足す。koruby は 1 本の lib/ruby/pathname.rb を起動時に読んでいたので、最初から 3 つともあり、
+  `require "pathname"` は false だった。本体を lib/ruby/pathname_builtin.rb に分けて起動時に読み、lib/ruby/pathname.rb は
+  CRuby の lib/pathname.rb の部分だけにした。`require "pathname.so"` は CRuby と同じく false。
+- pathutil の pathutil_spec（Pathname のメソッドごとに例を作る。koruby は 2 つ多かった）が CRuby と同じに。CRuby の
+  test/pathname/test_pathname.rb は前後で同じ（296 本・失敗 1）。
+- hand test: gem_w19_pathname_require_1027ah.rb（修正前のバイナリで 4 行違うのを確認）。
+
 ## 2026-10-27 に入れたもの（12）: Ripper の構文エラーの "expecting ')'"（yard-junk）
 
 - 入力の終わりで閉じていない `(` / `[` / `{` の構文エラーに、bison が出す "expecting ')'" / "']'" / "'}'" を付ける。prism は

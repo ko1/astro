@@ -143,7 +143,10 @@
   無い。jaro_winkler の kompat .so が未 build。minitest-retry の子プロセスに w14shims が効かない。
 - 設計上合わせないもの: 割り当ての正確な数（minitest-gcstats の 0 / 3、dogstatsd-ruby の allocation_spec は 16 までのところ
   27。GC.stat(:total_allocated_objects) は 10/27 から数える）、ObjectSpace.memsize_of（benchmark-malloc）、
-  GC の停止が性能比の窓に入る（rack-app）。
+  GC の停止が性能比の窓に入る（rack-app）。CRuby が見逃すデッドロック: 主スレッドが Queue#pop / CV#wait で眠ったあとで
+  他のスレッドが全部終わると、CRuby（3.1〜4.1 で同じ）は fatal を出さずに止まったままになる（`Thread.new { sleep 0.1 };
+  Queue.new.pop`）。koruby は fatal "No live threads left" を出す。sequel の migration_spec は CRuby が timeout で 51 例、koruby は
+  91 例を回し切る（10/27 に確かめた）。止まったままに合わせる価値はないので合わせない。
 - C から出す警告で呼ばれる Warning.warn の中の `caller` が空（warning gem の :backtrace、test_warning の 2 件）。`def` の再定義と
   未初期化の gvar の読みは 10/27 に直した。残り: parse 時に node_attr になる `attr_accessor :a` の再定義（`Module#attr_accessor` の
   フレームがそもそも無いので、method_added の caller にも出ない）。
