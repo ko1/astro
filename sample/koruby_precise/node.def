@@ -1893,8 +1893,8 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
         (c->vm->main_public || (sclass_cref & 4u) || (dc_off != INT32_MIN && ((uintptr_t)slots[dc_off] & 7u) == KORB_FID_METHOD)))
         { definee = korb_const_get(c->vm, c->vm->class_name[KORB_C_OBJECT]); nested = true; }
     if (KORB_CLASS_P(definee)) {
-        { RESULT fr = korb_check_def_frozen(c, slots, definee); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* frozen class / metaclass-of-frozen → FrozenError */
-        slots[0] = definee;                               /* park: the hook is Ruby code */
+        slots[0] = definee;                               /* park: the frozen check can raise, the hook is Ruby code */
+        { RESULT fr = korb_check_def_frozen(c, slots + 1, slots[0]); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* frozen class / metaclass-of-frozen → FrozenError */
         /* a def nested in a method body is always public, whatever private/
          * protected scope the enclosing class body was left in (CRuby) */
         const uint8_t saved_vis = VAL2CLASS(slots[0])->cur_visibility;
@@ -2524,8 +2524,11 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
         if (owner_name == 0 && korb_sym_name(vm, name_sym)[0] == '$') {
             if (UNLIKELY(korb_const_get(vm, korb_intern_lit(vm, "$VERBOSE", 8)) == KORB_TRUE) && dc_off != KORB_GVAR_QUIET)   /* -w only (CRuby) */
             {   uint32_t wfs = 0, wln = 0;
-                if (korb_get_srcloc(vm, n, &wfs, &wln)) korb_warn_at(c, slots, korb_sym_name(vm, wfs), wln, "global variable '%s' not initialized", korb_sym_name(vm, name_sym));
-                else korb_warn(c, slots, "global variable '%s' not initialized", korb_sym_name(vm, name_sym)); }
+                const bool pos = korb_get_srcloc(vm, n, &wfs, &wln);
+                korb_flink_stage_at(c, &slots[fb_off], pos ? wln : line);   /* Warning.warn's caller: this frame */
+                char wb[240];
+                snprintf(wb, sizeof wb, "global variable '%s' not initialized", korb_sym_name(vm, name_sym));
+                CHECK(korb_warn_at_r(c, slots, pos ? korb_sym_name(vm, wfs) : NULL, wln, wb)); }
             return RESULT_OK(KORB_NIL);
         }
         if (owner_name != 0) {

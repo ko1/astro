@@ -1037,8 +1037,10 @@ void korb_warn_serious_redef(CTX *c, korb_value *slots, korb_value klass, uint32
 void korb_warn_ignore_verbose(CTX *c, korb_value *slots, const char *fmt, ...);   /* category warnings ($VERBOSE-independent) */
 void korb_warn_deprecated(CTX *c, korb_value *slots, const char *msg);   /* gated on Warning[:deprecated] */
 void korb_warn_at(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *fmt, ...);
+RESULT korb_warn_at_r(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *body);   /* a raise in Warning.warn handed back */
 void korb_warn_refine_outer(CTX *c, korb_value *slots, const struct Node *n, uint32_t line);   /* FOO = / @@x = in a refine block */
 void korb_flush_parse_warnings(CTX *c, korb_value *slots);
+RESULT korb_flush_parse_warnings_r(CTX *c, korb_value *slots);   /* same, a raise in Warning.warn handed back */
 void korb_set_proctitle(struct korb_vm *vm, const char *s, size_t n);   /* $0 = */
 RESULT korb_re_validate_pub(CTX *c, korb_value *slots, korb_value src, uint32_t flags);   /* RegexpError for a bad pattern */
 bool korb_hook_undefed_p(CTX *c, korb_value obj, uint32_t mid);         /* a hook method undef'd on obj's class */   /* prism's warnings from the last parse */

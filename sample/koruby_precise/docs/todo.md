@@ -136,9 +136,9 @@
   無い。jaro_winkler の kompat .so が未 build。minitest-retry の子プロセスに w14shims が効かない。
 - 設計上合わせないもの: GC.stat(:total_allocated_objects)（minitest-gcstats）、ObjectSpace.memsize_of（benchmark-malloc）、
   GC の停止が性能比の窓に入る（rack-app）、割り当て数（dogstatsd-ruby）。
-- C から出す警告で呼ばれる Warning.warn の中の `caller` が空（warning gem の :backtrace、test_warning の 2 件）。`def` の再定義は
-  10/27 に直した（node_def が段を置く）。残り: 未初期化の gvar の読み（段を指す operand が無い）と、parse 時に node_attr に
-  なる `attr_accessor :a` の再定義（`Module#attr_accessor` のフレームがそもそも無いので method_added の caller にも出ない）。
+- C から出す警告で呼ばれる Warning.warn の中の `caller` が空（warning gem の :backtrace、test_warning の 2 件）。`def` の再定義と
+  未初期化の gvar の読みは 10/27 に直した。残り: parse 時に node_attr になる `attr_accessor :a` の再定義（`Module#attr_accessor` の
+  フレームがそもそも無いので、method_added の caller にも出ない）。
 - GC で回収されたオブジェクトの finalizer が走らない（prelude/system.rb の FINALIZERS__ が obj を強く持ち、終了時にだけ回す）。
   rdf の spec/util/cache_spec.rb の「GC.start で使われない参照が消える」（ObjectSpaceCache の define_finalizer）。10/27 に
   ObjectSpace._id2ref を外す（CRuby master と同じ）までは、koruby も CRuby も 1 failure で数は合っていたが、落ちる例が違った。
@@ -149,6 +149,10 @@
 - TracePoint の :raise: C のメソッドが投げた例外は :c_call / :c_return を追っているときだけ出す（:raise だけを追うときは出ない。
   korb_raise から Ruby の hook を呼べないため）。その :raise の method_id は呼んだ側（CRuby は C のメソッド名 :fetch など）。
   Kernel#raise の中の c_call :exception / :initialize / :backtrace も出ない。
+- CRuby の test/ruby/test_settracefunc.rb を通しで走らせると test_define_method_on_exception で止まる（master / dev とも、10/27）。
+  `-n "/#(test_remove_in_trace|test_define_method_on_exception)$/" --seed=1` の 2 本で再現し、CPU 100% で traced な C 呼び出し
+  （korb_dispatch_cfunc_traced → korb_trace_rb_core_p）を回り続ける。test_remove_in_trace は hook の中で set_trace_func(nil) を
+  呼ぶ。単体のスクリプトに切り出すと再現しない。
 - Thread の report_on_exception の表示に prelude のフレームが利用者のファイル名・大きな行番号で出る
   （`ra.rb:13119:in 'BasicObject#instance_exec'`。CRuby はブロックの行だけ）。
 - `Zlib::Inflate.inflate("xx")` の文言が "data error"（CRuby は zlib の msg: "incorrect header check"）。

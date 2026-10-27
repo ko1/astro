@@ -3,6 +3,17 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-27 に入れたもの（6）: 警告（warning gem）
+
+- -w の下で未初期化の `$gvar` を読んだときの警告で呼ばれる Warning.warn の中の `caller` が空だった（読みのノードが持つ
+  const_missing 用のフレームの位置を、警告の前にも段に置く。warning gem の :backtrace・test_warning）。
+- Warning.warn が例外を出したら、警告を出したものがその例外で止まる（eval / instance_eval の文字列・load の構文の警告と、
+  未初期化の `$gvar` の読み。koruby は例外を捨てて先へ進んでいた。warning gem の `Warning.process(..., :raise)`。test_warning.rb が
+  CRuby と同じ 29 runs・105 assertions・3 failures・1 error に）。
+- node_def が `definee` を FrozenError の検査（例外 = GC がありうる）の後に C のローカルから読んでいた（先に slots へ置く。
+  CodeQL の value-read-after-gc が 268 → 259、ratchet も 259 に）。
+- hand test: gem_w19_fixes_1027f.rb（修正前のバイナリで 12 行違うことを確認）。
+
 ## 2026-10-27 に入れたもの（5）: w19 / w20 の gem のテスト（fastimage・rdf-turtle・ebnf・acts_as_tree・action_caching・benchmark-driver）
 
 - Zlib::GzipReader が元の IO を 2 KB ずつ（#readpartial、無ければ #read）必要な分だけ読む（#initialize で最後まで読んでいた。

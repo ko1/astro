@@ -677,6 +677,7 @@ static inline uint64_t korb_id_hash(korb_value v) { uint64_t x = (uint64_t)v; x 
 int32_t korb_hash_find(const KorbHash *h, korb_value key);   /* defined below; non-static so node_eval.c's Hash#[] fast path can call it (LTO still inlines) */
 void korb_warn(CTX *c, korb_value *slots, const char *fmt, ...);                /* defined below; builtins emit rb_warn-style warnings */
 void korb_warn_at(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *fmt, ...);   /* with a source position */
+RESULT korb_warn_at_r(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *body);   /* same, a raise handed back */
 /* `caller_self` is the self of the calling frame, for the private/protected
  * guard on an explicit receiver; KORB_UNDEF (what the korb_send_impl wrapper
  * passes) means "internal dispatch, no check". */
@@ -19301,7 +19302,7 @@ korb_eval_toplevel_wrap(CTX *c, korb_value *slots, const char *src, size_t len, 
 {
     const uint32_t repo_before = code_repo_count();               /* bodies this file adds: [repo_before, count) */
     NODE *ast = koruby_parse_source(c, src, len, fname, false);   /* immortal AST; no GC */
-    korb_flush_parse_warnings(c, slots);
+    CHECK(korb_flush_parse_warnings_r(c, slots));
     if (UNLIKELY(ast == NULL)) {
         return korb_raise_syntax_at(c, slots, "syntax error", fname);   /* prism's diagnostics, as CRuby; #path = the file */
     }
@@ -21359,6 +21360,15 @@ korb_warn_method_redef_frame(CTX *c, struct korb_redef_msg *const rm, korb_value
     korb_warn_method_redef(c, rm, VAL2CLASS(klass)->methods[s], mid, file, line);
 }
 /* rb_warn with a source position: "file:line: warning: msg" (CRuby's shape). */
+/* korb_warn_at's message, handed to Warning.warn with its result (a raise there is the caller's) */
+RESULT korb_warn_at_r(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *body) {
+    if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL) { c->vm->warn_category = NULL; return RESULT_OK(KORB_NIL); }
+    char msg[512];
+    const int ml = file ? snprintf(msg, sizeof msg, "%s:%u: warning: %s\n", file, line, body)
+                        : snprintf(msg, sizeof msg, "warning: %s\n", body);
+    if (ml < 0) return RESULT_OK(KORB_NIL);
+    return korb_warn_emit_r(c, slots, msg, (size_t)(ml < (int)sizeof msg ? ml : (int)sizeof msg - 1));
+}
 void korb_warn_at(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *fmt, ...) {
     if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL) { c->vm->warn_category = NULL; return; }
     char body[240];
@@ -21431,23 +21441,27 @@ static RESULT korb_bi_syscall(CTX *c, korb_value *slots, korb_slice args)
     if (r == -1) return korb_raise_errno(c, slots, errno, NULL, NULL);
     return RESULT_OK(LONG2FIX(r));
 }
-/* Emit (and drop) the warnings the last parse stashed, gated on $VERBOSE as CRuby's compile warnings */
-void korb_flush_parse_warnings(CTX *c, korb_value *slots) {
+/* Emit (and drop) the warnings the last parse stashed, gated on $VERBOSE as CRuby's compile warnings.
+ * A Warning.warn that raises stops there: the caller hands that on (the parsed code does not run). */
+RESULT korb_flush_parse_warnings_r(CTX *c, korb_value *slots) {
     struct korb_vm *const vm = c->vm;
-    if (LIKELY(vm->parse_warns_len == 0)) return;
+    if (LIKELY(vm->parse_warns_len == 0)) return RESULT_OK(KORB_NIL);
     char *const buf = vm->parse_warns;
     const size_t n = vm->parse_warns_len;
     vm->parse_warns = NULL; vm->parse_warns_len = 0;      /* Warning.warn may parse again */
     const korb_value verbose = korb_const_get(vm, korb_intern_lit(vm, "$VERBOSE", 8));
-    for (size_t i = 0; i < n; ) {
+    RESULT r = RESULT_OK(KORB_NIL);
+    for (size_t i = 0; i < n && r.state == KORB_NORMAL; ) {
         const char *const nl = memchr(buf + i, '\n', n - i);
         const size_t e = nl ? (size_t)(nl - buf) + 1 : n;
         if (verbose != KORB_NIL && (buf[i] == 'D' || verbose == KORB_TRUE))
-            korb_warn_emit(c, slots, buf + i + 1, e - i - 1);
+            r = korb_warn_emit_r(c, slots, buf + i + 1, e - i - 1);
         i = e;
     }
     free(buf);
+    return r;
 }
+void korb_flush_parse_warnings(CTX *c, korb_value *slots) { (void)korb_flush_parse_warnings_r(c, slots); }
 /* like korb_warn, but for category warnings whose own flag is the gate */
 static void korb_warn_ignore_verbose_at(CTX *c, korb_value *slots, const char *const file, const uint32_t line, const char *body) {
     char msg[512];
@@ -22213,7 +22227,7 @@ korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_va
                                        nencl ? encl : NULL, nencl, true);   /* immortal AST; no GC */
     c->vm->parse_anon_cref = false;
     slots[0] = str; slots[1] = self_val; slots[2] = cref;   /* a parse warning may run Warning.warn */
-    korb_flush_parse_warnings(c, slots + 3);
+    CHECK(korb_flush_parse_warnings_r(c, slots + 3));
     str = slots[0]; self_val = slots[1]; cref = slots[2];
     if (UNLIKELY(ast == NULL)) return korb_raise_syntax_at(c, slots, "syntax error in eval string", fname);
     /* AOT: bind (+ compile when producing) as a loaded file is — class_eval'd methods (Rails' attribute
@@ -22436,8 +22450,9 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     free(zsuper_args);
     c->vm->parse_anon_cref = false;
     c->vm->parse_cref_top = false;
-    korb_flush_parse_warnings(c, slots);
+    const RESULT wr = korb_flush_parse_warnings_r(c, slots);
     free(decl); free(outer_names); free(outer_cnt);
+    if (UNLIKELY(wr.state != KORB_NORMAL)) return wr;
     if (UNLIKELY(entry == NULL)) return korb_raise_syntax_at(c, slots, "syntax error in eval string", fname);
     const uint32_t L = koruby_toplevel_locals_cnt;
     const uint32_t ncnt = koruby_toplevel_local_cnt;
@@ -22665,7 +22680,7 @@ korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args)
     const uint32_t repo_before = code_repo_count();
     NODE *ast = koruby_parse_source_at(c, korb_str_ptr(s), s->len, fname, eline, false,
                                        korb_enc_name_of(c->vm, KORB_STR_ENC(sv)), 0, NULL, 0, true);   /* immortal AST; no GC */
-    korb_flush_parse_warnings(c, slots);
+    CHECK(korb_flush_parse_warnings_r(c, slots));
     if (UNLIKELY(ast == NULL)) return korb_raise_syntax_at(c, slots, "syntax error in eval string", fname);
     korb_load_time_specialize(c, ast, repo_before, fname);   /* AOT: bind (+ compile when producing), as a loaded file */
     const uint32_t locals = koruby_toplevel_locals_cnt;
