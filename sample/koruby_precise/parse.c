@@ -5414,8 +5414,8 @@ build_const_set(struct kp_ctx *tc, uint32_t name_cid, NODE *val)
      * eval cref names (graphql's per-monitor CURRENT_EV_KEY) */
     if (tc->in_eval && tc->seed_cref_is_caller && owner != 0 && owner == tc->seed_class_name) owner = 0;
     NODE *cn = kp_alloc_const_set(tc, name_cid, owner,
-                                    anon ? -1 - tc->chain : INT32_MIN, val);
-    if (anon) bake_add(tc, &cn->u.node_const_set.self_off);   /* self at base[-1] */
+                                    anon || owner != 0 ? -1 - tc->chain : INT32_MIN, val);   /* a named owner: self, if it is that class */
+    if (anon || owner != 0) bake_add(tc, &cn->u.node_const_set.self_off);   /* self at base[-1] */
     bake_cref_chain(tc, &cn->u.node_const_set.cache);
     return cn;
 }

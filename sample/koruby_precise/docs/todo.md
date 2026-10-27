@@ -93,19 +93,20 @@
 
 ## 未: 2026-10-27 に w19 / w20 の gem のテストで見つけた差（まとめ）
 
-- 無名モジュールへの module_eval(String) の中の定数（jira-ruby の全ファイル）: `Module.new.module_eval("module Ly; Q = 1;
+- 無名モジュールへの module_eval(String) の中の定数（jira-ruby の全ファイルが落ちていた根は 10/27 に直した auth-sanitizer の方。この再現の `Ly.q` も今は 1 を返し、Module.nesting の中身だけが違う）: `Module.new.module_eval("module Ly; Q = 1;
   class << self; def q = Q; end; end")` を、モジュールのメソッドの中から呼ぶと `Ly.q` が NameError。`class << self` の中の
   メソッドの cref（Module.nesting）が呼び出し側のモジュール（A）になり、トップレベルから 2 回呼ぶと 2 回目の Ly のメソッドが
   1 回目の無名モジュールの Ly を指す（cref を名前から引き直すため）。再現は ~/ruby/var/kz/w19inv/meval6.rb。
-- 定数の字句スコープを名前で引き直す系統（B の調査）: WebMock が `Net::HTTP` を差し替えた後に元の名前空間の定数を読む
-  （faraday-net_http_persistent 355 件）、名前空間を remove_const した後（email_address）。
+- 定数の字句スコープを名前で引き直す系統: メソッドの中の修飾の無い読みは 10/27 からメソッドのオーナーと enclosing で引く
+  （WebMock の差し替え・email_address は直った）。10/27 にクラス本体・eval で定義したメソッド・`class << self`・
+  `module X` の入れ先・定数の書きにも広げた（jira-ruby）。残り: トップレベルのブロックと eval のトップレベル（FID_MAIN）の読み、
+  defined?（node_defined_const。fb_off のオペランドが無い）、Module.nesting の中身（無名の名前空間で CRuby と違う）。
 - eval の外側の字句スコープを名前から組み立てるので、コンパクト形式 `class Outer::Proc1` のメソッドの instance_eval(String) で
   `Sass` が Outer::Sass として引かれる（sprockets の erb_processor、CRuby の nesting は [Outer::Ctx, Outer::Proc1]）。
-- eval の文字列の中で作った lambda の binding から、同じ eval で定義したローカルが見えない（papercraft、
-  `eval("items = [1]\n->() { items }", binding).binding.local_variable_defined?(:items)` が false）。Proc#binding は env の鎖を
-  korb_scope_locals で名前に引くが、eval の段の identity は詰めた即値（KORB_FID_MAIN | LABEL）で名前の表を持たない
-  （NULL を返す）。トップレベルの eval では、ブロックが外側を読まないと file の段まで鎖が届かず x0 / l も出ない。
-  eval ごとに locals_info を持たせる場所（node_entry に外側の eval の表、または identity の符号化の変更）が要る。
+- eval の文字列の中で作った lambda の binding に、その文字列の局所変数は 10/27 から出る（identity に vm->eval_locals の番号）。
+  残り: env の無いトップレベルの binding で eval したとき、その中のブロックの binding に外のトップレベルの変数が出ない
+  （`eval("items = [1]\n->() { items }", binding).binding.local_variables` が CRuby は [:items, :b, :l, …]、koruby は [:items]。
+  env の無い binding の名前は eval のフレームの自前の局所変数として写すので、外の段へ鎖が続かない）。
 - public_send の別名（`alias_method :__ps, :public_send; undef_method :public_send`）は undef の後に呼べない（別名の
   trampoline が :public_send を送り直す。send / __send__ の別名は 10/27 に直した。public_send の可視性の検査は
   korb_send_impl_vis の中にあり、切り出しが要る）。
@@ -113,6 +114,16 @@
   （korb_warn_serious が位置を取らない。呼び出し元は 10 か所ほど）。
 - BasicObject のサブクラスの instance_methods の並び（CRuby は表の順）。
 - `extend self` したモジュールが、特異クラスの祖先から重複除去で消える（mini_portile2。todo の二重 include と同じ根）。
+- rspec-given（w19）の line_extractor_spec: `Ripper::SexpBuilder.new("  for all good men\n").parse` が CRuby は
+  [:program, [:stmts_add, [:stmts_new], nil]]（for の `in` が無いエラーをその場で出して回復）、koruby は nil（prism の
+  エラーのうち入力の終わりの "unexpected end-of-input" を選ぶので EOF 扱いになり、on_program まで黙る）。CRuby のエラーは
+  次のトークンで "unexpected local variable or method, expecting 'do' or '{' or '('"。残りの 3 本（CRuby が落とし koruby が通る）は
+  CRuby の parse.y の振る舞い。
+- i18n-tasks（w19）の prism_scanner_spec / used_keys_erb_prism_spec は、CRuby 側が gemhome の prism-1.9.0（MissingNode がある）を、
+  koruby が自前の prism を読む非対称（harness。CRuby 側の失敗は visit_missing_node が無いこと）。
+- Ripper の位置: parser event を一律に「ノードの次のトークンの終わり」に置く版を試した（10/27、~/ruby/var/kz/pending/
+  rejected_g1027p_ripper_lookahead.py）。sord の `-1` の unary は合うが、`end` / `)` で閉じるノード（CRuby は先読みせずに還元）と、
+  bounds がもうトークンを指しているもの（do ブロックの呼び出し）で行き過ぎ、annotaterb の 3 ファイルが崩れたので採らない。
 - Ripper のイベントの順序と lineno / column（sord・annotaterb: parser event の column は CRuby では先読みしたトークンの位置。`require 'x'` の on_command が CRuby 1:23 / koruby 1:22）、構文エラーの "expecting ..." の文言（rspec-given・yard-junk）。
 - C 拡張の rb_thread_call_without_gvl が他の thread を止める（httpi・savon のハング、既知）。statsd-instrument の UDS sink は
   送信のたびに thread が切り替わらず送信バッファが埋まって止まる（sendmsg の後に Thread.pass を入れると CRuby と同じ回数になる）。
@@ -158,8 +169,8 @@
   `#<Enumerator::Lazy: #<Enumerator: "foo":each_char>>`）。koruby の Enumerator は値を先に作るので Lazy の source が配列になる。
 - rack-timeout（w19）の env_settings_test の test_term: SIGTERM より先に RequestTimeoutException が届く（単体の
   「別スレッドから自分に kill → main.raise」では CRuby と同じ順。wrapper で読むと test が 2 本しか数えられない）。未調査。
-- savon（w19）: number_conversion_example_spec の 3 本のスレッドで `uninitialized constant HTTPClient::WWWAuth::BasicAuth`
-  （WWWAuth#initialize の中の字句の定数探索）。httpclient を 3 スレッドで同時に require / new する単体の再現では起きない。
+- savon（w19）の number_conversion_example_spec の `uninitialized constant HTTPClient::WWWAuth::BasicAuth` は、スレッドではなく
+  WebMock の HTTPClient の差し替え（10/27 に直した）。
 - rkelly-remix（w19）の 3 件は harness: koruby の GEM_PATH が CRuby の gemhome の racc 1.8.1 を先に取り、その cparse は koruby で
   読めないので pure Ruby の racc で動く。rkelly の文法は pure Ruby の racc の誤り回復で ASI が効かず、CRuby でも
   `Racc_No_Extensions = true` にすると同じく nil を返す（koruby の root/ の racc は cparse.kompat.so を持つ）。

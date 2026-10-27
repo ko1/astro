@@ -372,9 +372,8 @@ class Pathname
 
   # koruby: the methods below live in CRuby's pathname.c.  These are the POSIX
   # ('/' only, no drive letters, case-sensitive) Ruby equivalents — the same
-  # shapes the original pure-Ruby pathname.rb used before the C rewrite.
-  SEPARATOR_LIST = "/"
-  SEPARATOR_PAT = /\//
+  # shapes the original pure-Ruby pathname.rb used before the C rewrite (its SEPARATOR_PAT is the `/` below:
+  # CRuby master has no such constant).
 
   def <=>(other)
     return nil unless Pathname === other
@@ -393,7 +392,7 @@ class Pathname
   end
 
   def root?
-    chop_basename(@path).nil? && SEPARATOR_PAT.match?(@path)
+    chop_basename(@path).nil? && @path.include?("/")
   end
 
   def absolute?
@@ -407,7 +406,7 @@ class Pathname
   # chop_basename(path) -> [pre-basename, basename], or nil at a root/empty path
   def chop_basename(path)
     base = File.basename(path)
-    return nil if /\A#{SEPARATOR_PAT}?\z/o.match?(base)
+    return nil if %r{\A/?\z}.match?(base)
     [path[0, path.rindex(base)], base]
   end
   private :chop_basename
@@ -424,7 +423,7 @@ class Pathname
   private :split_names
 
   def has_separator?(path)
-    SEPARATOR_PAT.match?(path)
+    path.include?("/")
   end
   private :has_separator?
 
@@ -452,7 +451,7 @@ class Pathname
     if (r = chop_basename(path))
       pre, basename = r
       pre + basename
-    elsif (m = /#{SEPARATOR_PAT}+\z/o.match(path))
+    elsif (m = %r{/+\z}.match(path))
       m.pre_match + File.dirname(path)[-1, 1]
     else
       path

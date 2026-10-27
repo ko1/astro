@@ -43,7 +43,8 @@ ENCAP_BASELINE=0
 # 2026-10-23: 290 (File#open re-reads the path from its slot after the option checks).
 # 2026-10-24: 268 (node.def: the plus/minus/mul and lt/le/gt/ge generic bodies are one template each).
 # 2026-10-27: 259 (node_def parks `definee` before the FrozenError check).
-VRAG_BASELINE=259
+# 2026-10-27: 242 (korb_class_enclosing parks `enclosing` across the private-path checks).
+VRAG_BASELINE=242
 # objptr-after-gc / parked-param-after-gc ratchets (2026-10-21), same triage (value 296 → 291, parked 20 → 8 with §10).
 OBJPTR_BASELINE=194
 PARKED_BASELINE=8

@@ -4643,6 +4643,7 @@ korb_home_method_id(CTX *c, const korb_value *const frame_base)
             prev = VAL2ENV(prev)->prev;
         } else break;
         if (((uintptr_t)id & 7u) == KORB_FID_METHOD) return id;
+        if (((uintptr_t)id & 7u) != KORB_FID_BLOCK || korb_block_bodied_p(c->vm, (uintptr_t)(id & ~(korb_value)7u))) break;
     }
     return KORB_NIL;
 }

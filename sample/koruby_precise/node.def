@@ -2014,15 +2014,19 @@ korb_class_enclosing(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym, int3
         char db[224]; korb_desc_inspect(c, KORB_REF_GET(path_base), db, sizeof db);
         return korb_raise(c, slots, KORB_E_TYPE, 0, "%s is not a class/module", db);
     }
-    korb_value enclosing = kind == 1 ? KORB_REF_GET(path_base)
-                    : (path_owner ? korb_const_get_path(c->vm, path_owner)
-                                  : (self_off == INT32_MIN ? KORB_NIL : korb_eval_body_ns(c, slots[self_off])));
+    korb_value enclosing = kind == 1 ? KORB_REF_GET(path_base) : KORB_NIL;
+    if (kind == 0 && path_owner && self_off != INT32_MIN)   /* the lexical owner is self (an eval'd String in a Module.new's
+                                                              * Auth: not the first module the name finds) */
+        enclosing = korb_cref_self_if_named(c->vm, slots[self_off], path_owner);
+    if (kind != 1 && !KORB_CLASS_P(enclosing))
+        enclosing = path_owner ? korb_const_get_path(c->vm, path_owner)
+                               : (self_off == INT32_MIN ? KORB_NIL : korb_eval_body_ns(c, slots[self_off]));
     /* `class Top::Mid::Leaf` where `Top::Mid` is only an autoload registration:
      * the path walk cannot run Ruby, so fire it here and resolve again. */
     if (UNLIKELY(enclosing == KORB_NIL && path_owner && kind != 1)) {
         bool fired = false;
         CHECK(korb_const_path_autoload(c, slots, path_owner, &fired));
-        if (fired) enclosing = korb_const_get_path(c->vm, path_owner);
+        enclosing = fired ? korb_const_get_path(c->vm, path_owner) : KORB_NIL;
     }
     if (UNLIKELY(kind == 2 && !KORB_CLASS_P(enclosing))) {   /* `class A::B` where A is not a module */
         char miss[256];
@@ -2031,10 +2035,12 @@ korb_class_enclosing(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym, int3
         char db[224]; korb_desc_inspect(c, enclosing, db, sizeof db);
         return korb_raise(c, slots, KORB_E_TYPE, 0, "%s is not a class/module", db);
     }
-    if (steps != 0) CHECK(korb_check_const_path_chain_private(c, slots, path_owner, steps));
-    CHECK(korb_check_const_path_private(c, slots, enclosing, name_sym, kind == 1 || kind == 2));
+    slots[0] = enclosing;                                 /* the checks may run Ruby (const_missing, warnings) */
+    if (steps != 0) CHECK(korb_check_const_path_chain_private(c, slots + 1, path_owner, steps));
+    CHECK(korb_check_const_path_private(c, slots + 1, slots[0], name_sym, kind == 1 || kind == 2));
     if (UNLIKELY(singleton_super))                       /* after the namespace checks (CRuby) */
         return korb_raise(c, slots, KORB_E_TYPE, 0, "can't make subclass of singleton class");
+    enclosing = slots[0];
     { uint32_t fs, ln;                                    /* Module#const_source_location: the FIRST definition wins */
       const korb_value loc_owner = KORB_CLASS_P(enclosing) ? enclosing : KORB_NIL;
       if (korb_const_index_owned(c->vm, name_sym, loc_owner) == UINT32_MAX &&
@@ -2382,7 +2388,7 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
         /* A baked enclosing chain (bare lexical read) resolves owner-scoped to the
          * UNIQUE innermost cref class, so a same-named class in another namespace
          * (M::C vs M::Inner::C) doesn't shadow it via a flat name lookup. */
-        korb_value cref = korb_cref_resolve(vm, cache->owner_chain, cache->chain_len, owner_name);
+        korb_value cref = korb_cref_resolve_at(vm, cache->owner_chain, cache->chain_len, cache->chain_len, owner_name, &slots[fb_off]);
         /* self a class body's own class that the baked name does not resolve to (a class written in an unnamed
          * cref's eval: its name is per run): its enclosing links are the lexical scope.  A Class.new has none —
          * its eval's lexical scope is the caller's cref */
@@ -2405,7 +2411,7 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
              * constant it is missing.  rspec registers RSpec::Core::DidYouMean
              * this way. */
             for (int32_t i = (int32_t)cache->chain_len - 1; idx == UINT32_MAX && i >= 0; i--) {
-                const korb_value o = korb_cref_resolve(vm, cache->owner_chain, (uint32_t)i + 1, 0);
+                const korb_value o = korb_cref_resolve_at(vm, cache->owner_chain, cache->chain_len, (uint32_t)i + 1, owner_name, &slots[fb_off]);
                 if (!KORB_CLASS_P(o)) continue;
                 idx = korb_const_index_owned(vm, name_sym, o);
                 if (idx != UINT32_MAX) break;
@@ -2413,7 +2419,7 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
                 {   const bool had_inner = KORB_CLASS_P(inner);
                     CHECK(korb_autoload_fire(c, slots, o, name_sym, line, &slots[fb_off]));
                     /* the require may GC: re-derive both crefs rather than trust the C locals */
-                    cref = miss_cref = korb_cref_resolve(vm, cache->owner_chain, cache->chain_len, owner_name);
+                    cref = miss_cref = korb_cref_resolve_at(vm, cache->owner_chain, cache->chain_len, cache->chain_len, owner_name, &slots[fb_off]);
                     inner = !had_inner ? KORB_NIL
                           : (dc_off != INT32_MIN ? korb_const_cref_at(c->vm, slots[self_off], &slots[dc_off]) : slots[self_off]); }
                 /* The file may define the constant in a DIFFERENT lexical scope
@@ -2421,7 +2427,7 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
                  * walk (CRuby: "searches for the constant like the original
                  * lookup").  Still missing → the normal miss path below. */
                 for (int32_t j = (int32_t)cache->chain_len - 1; idx == UINT32_MAX && j >= 0; j--) {
-                    const korb_value o2 = korb_cref_resolve(vm, cache->owner_chain, (uint32_t)j + 1, 0);
+                    const korb_value o2 = korb_cref_resolve_at(vm, cache->owner_chain, cache->chain_len, (uint32_t)j + 1, owner_name, &slots[fb_off]);
                     if (KORB_CLASS_P(o2)) idx = korb_const_index_owned(vm, name_sym, o2);
                 }
             }
@@ -2445,7 +2451,7 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
                 const bool had_inner = KORB_CLASS_P(inner);
                 CHECK(korb_autoload_fire(c, slots, al_mod, name_sym, line, &slots[fb_off]));
                 /* the require may GC: re-derive both crefs rather than trust the C locals */
-                cref = miss_cref = korb_cref_resolve(vm, cache->owner_chain, cache->chain_len, owner_name);
+                cref = miss_cref = korb_cref_resolve_at(vm, cache->owner_chain, cache->chain_len, cache->chain_len, owner_name, &slots[fb_off]);
                 inner = !had_inner ? KORB_NIL
                       : (dc_off != INT32_MIN ? korb_const_cref_at(c->vm, slots[self_off], &slots[dc_off]) : slots[self_off]);
                 idx = korb_const_in_ancestry(vm, KORB_CLASS_P(inner) ? inner : miss_cref, name_sym);
@@ -2461,7 +2467,7 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
             const korb_value objc = korb_const_get(vm, vm->class_name[KORB_C_OBJECT]);
             if (idx == UINT32_MAX && korb_autoload_registered_p(c, objc, name_sym)) {
                 CHECK(korb_autoload_fire(c, slots, objc, name_sym, line, &slots[fb_off]));
-                cref = miss_cref = korb_cref_resolve(vm, cache->owner_chain, cache->chain_len, owner_name);
+                cref = miss_cref = korb_cref_resolve_at(vm, cache->owner_chain, cache->chain_len, cache->chain_len, owner_name, &slots[fb_off]);
                 idx = korb_const_index_owned(vm, name_sym, KORB_NIL);
             }
         }
@@ -2946,7 +2952,8 @@ node_const_set(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym@sym, uint32
      * time (0 = top-level / global var); the baked chain pins WHICH module of
      * that name, so a write inside `M2::A` never lands in an earlier `M1::A`.
      * Only real classes/modules count as an owner. */
-    const korb_value owner = owner_name ? korb_cref_resolve(c->vm, cache->owner_chain, cache->chain_len, owner_name) : KORB_NIL;
+    korb_value owner = owner_name && self_off != INT32_MIN ? korb_cref_self_if_named(c->vm, slots[self_off], owner_name) : KORB_NIL;
+    if (owner_name && !KORB_CLASS_P(owner)) owner = korb_cref_resolve(c->vm, cache->owner_chain, cache->chain_len, owner_name);
     /* an unnamed cref (`class << obj`) can only be named by the running self;
      * inside an eval'd string the cref the eval was given wins (CRuby) */
     /* a global ($x) shares this table but is never owned by a module */
@@ -2954,7 +2961,7 @@ node_const_set(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym@sym, uint32
     const bool is_gvar = gn[0] == '$';
     korb_value ownc = is_gvar ? KORB_NIL
                      : KORB_CLASS_P(owner) ? owner
-                     : (self_off != INT32_MIN && KORB_CLASS_P(slots[self_off])) ? korb_eval_body_ns(c, slots[self_off])   /* an unnamed body: self IS the cref */
+                     : (owner_name == 0 && self_off != INT32_MIN && KORB_CLASS_P(slots[self_off])) ? korb_eval_body_ns(c, slots[self_off])   /* an unnamed body: self IS the cref */
                      : KORB_CLASS_P(c->eval_cref) ? c->eval_cref
                      : KORB_NIL;
     if (UNLIKELY(is_gvar) && korb_gvar_checked_name_p(gn)) {

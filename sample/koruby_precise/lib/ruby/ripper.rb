@@ -270,6 +270,7 @@ class Ripper
     # `not ()` (a space before the parens) is `not` of an empty parenthesized expression; only `not()` is bare
     def visit_call_node(node)
       rc = node.receiver
+      return __visit_call_do_block(node) if __call_do_block?(node)
       return super unless node.name == :! && node.message == "not" && node.opening_loc.nil? &&
                           rc.is_a?(Prism::ParenthesesNode) && rc.body.nil? &&
                           rc.opening_loc.start_offset > node.message_loc.end_offset
@@ -278,6 +279,59 @@ class Ripper
       receiver = visit(rc)
       bounds(node.location)
       on_unary(:not, receiver)
+    end
+
+    # `m args do ... end` / `r.m(args) do ... end`: the forms below are the translator's, with the call's event
+    # moved before the block's (the translator gives the block first)
+    private def __call_do_block?(node)
+      b = node.block
+      return false unless b.is_a?(Prism::BlockNode) && b.opening == "do" && node.name != :[] && node.name != :[]=
+      return false if node.call_operator_loc.nil? && (node.receiver || node.variable_call?)   # a binary / unary operator
+      return false if node.equal_loc || (node.name.end_with?("=") && !node.message.end_with?("="))
+      !(node.call_operator_loc.nil? && node.opening_loc.nil? && node.arguments.nil?)   # `loop do`: the block comes first
+    end
+
+    private def __visit_call_do_block(node)
+      if node.call_operator_loc
+        receiver = visit(node.receiver)
+        bounds(node.call_operator_loc)
+        call_operator = visit_call_operator(node.call_operator)
+        message = node.message_loc.nil? ? :call : (bounds(node.message_loc); visit_token(node.message, false))
+      else
+        bounds(node.message_loc)
+        message = visit_token(node.message, false)
+      end
+      if node.opening_loc
+        bounds(node.opening_loc)
+        on_lparen("(")
+      end
+      arguments, block_node = visit_call_node_arguments(node.arguments, node.block,
+                                                        trailing_comma?(node.arguments&.location || node.location, node.closing_loc || node.location))
+      if node.closing_loc
+        bounds(node.closing_loc)
+        on_rparen(")")
+      end
+      at = node.closing_loc || node.block.opening_loc   # where CRuby stands when it reduces the call
+      call =
+        if node.call_operator_loc.nil?
+          bounds(at)
+          if node.opening_loc.nil?
+            on_command(message, arguments)
+          else
+            paren = on_arg_paren(arguments)
+            on_method_add_arg(on_fcall(message), paren)
+          end
+        elsif node.opening_loc.nil?
+          bounds(at)
+          node.arguments.nil? ? on_call(receiver, call_operator, message) : on_command_call(receiver, call_operator, message, arguments)
+        else
+          bounds(at)
+          arguments = on_arg_paren(arguments)
+          on_method_add_arg(on_call(receiver, call_operator, message), arguments)
+        end
+      block = visit(block_node)
+      bounds(node.block.location)
+      on_method_add_block(call, block)
     end
 
     # A string's closing token comes before the event that completes it (CRuby's lexer reads `'` before the

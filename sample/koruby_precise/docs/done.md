@@ -3,6 +3,50 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-27 に入れたもの（9）: 無名の名前空間に eval したファイルの定数・クラス本体のブロックの cvar（jira-ruby・auth-sanitizer・yard）
+
+- 定数の字句スコープをオブジェクトから取る範囲を広げた: eval の文字列で定義したメソッド、`class << self` の中のメソッド
+  （鎖にその段は無いので attached のクラスから）、クラス本体のフレーム（ホームメソッドの無いブロック。self がそのクラス）。
+  どれも段ごとの短い名前が焼いた鎖と合うときだけ。
+- KorbClass に lex_parent / lex_name（クラス本体が最初に定義したときの親と名前）を持たせ、名前の照合と外への段はそちらで辿る
+  （後の定数の代入 `OAuth::AUTH_SANITIZER = ns::Auth::Sanitizer` で name_sym / enclosing が変わっても字句スコープは変わらない）。
+  構造体の末尾に足したので既存のオフセットは動かない。
+- `module X` / `class X`（書かれた `A::` の無いもの）の入れ先は、self が焼いた字句上の持ち主の名前と合えば self
+  （Module.new の Auth に module_eval した `module Sanitizer` が、同名の先の Auth に入っていた）。定数の書き
+  （node_const_set）も、名前のある持ち主なら self を先に見る（parse.c は self_off を焼く）。
+- jira-ruby: oauth が AnonymousLoader / auth-sanitizer で Module.new の中にファイルを読み、その `class << self` の
+  メソッドの `FILES` が RSpec::Core::Formatters::Loader を、version.rb の `Version::VERSION` が先に読んだ名前空間の
+  Version を、filtered_attributes.rb の `ThingFilter` が名前の変わった Sanitizer の下で見つからずに落ちていた（spec の全ファイルが
+  読み込みか最初の例で落ちていた。45 ファイルが CRuby と同じに）。
+- ブロックの cvar の持ち主（korb_home_method_id）が、クラス本体・ファイルのトップレベルの段で止まる（korb_block_home_method と
+  同じ）。返ったクラス本体の先のリンクは死んだフレームを指していて、そこを今使っている別のメソッドの持ち主に cvar を書いていた
+  （yard の `NamespaceMapper.on_invalidate { @@x = nil }` が RSpec::Core::Example に。呼ぶ深さによっては SEGV）。
+  （8）の autoload の変更で yard のファイルが rspec の例の中から読まれるようになって表に出た（gate の gems で registry_resolver_spec）。
+- hand test: gem_w19_lex_cref_anon_1027s.rb、gem_w20_cvar_body_block_1027v.rb（修正前のバイナリで違う / SEGV を確認）。
+- korb_class_enclosing: `enclosing` を private の検査（Ruby を走らせうる）の間 slots[0] に置く。self を入れ先にする分岐を足したら
+  codeql の value-read-after-gc が 259 → 281 に増えた（gate で検出）。この関数の 39 行が消えて 242、基準を 242 に下げた。
+
+## 2026-10-27 に入れたもの（8）: 定数の字句スコープ・eval の局所変数・autoload・Pathname・Ripper の do ブロック（faraday-httpclient・faraday-net_http_persistent・papercraft・jekyll-avatar・annotaterb ほか）
+
+- eval の文字列の中で作った Proc / lambda の binding から、その文字列が定義した局所変数が見える（`eval("items = [1]\n->() { items }", b)`
+  の binding の local_variables に :items が無かった）。eval のフレームの identity（KORB_FID_MAIN | LABEL）の 5〜31 ビットに
+  vm->eval_locals の番号を持たせ、korb_scope_locals がそこから名前の表を引く。papercraft の test_compiler の 7 本。
+- `J::Av::VERSION` / `J::Av.const_get(:VERSION)` が、Av の字句上の親 J の `autoload :VERSION` を読んで J::VERSION を返していた
+  （既定の Module#const_missing が字句上の親の autoload まで辿った。修飾の無い `VERSION` は今まで通り J のものを読む）。
+  jekyll-avatar の avatar_spec（CRuby と同じく 1 failure）。
+- Pathname に SEPARATOR_LIST / SEPARATOR_PAT が無い（CRuby master と同じ。rspec_api_documentation の json_example_spec）。
+- Ripper: `do` ブロックの付いた呼び出しは、呼び出しのイベント（command / command_call / fcall + method_add_arg / call）を
+  ブロックのイベントより先に、括弧の無いものは `do`、括弧のあるものは `)` の位置で出す（CRuby は `do` を読んで呼び出しを
+  還元する）。`loop do` のような引数も括弧も無いものはブロックが先のまま。annotaterb の custom_parser・annotation_target・
+  generator の 3 ファイル。
+- メソッドの中の修飾の無い定数の字句スコープを、焼いた名前の鎖からではなく、そのメソッドのオーナーと enclosing から取る
+  （各段の短い名前が鎖と合うときだけ。合わなければ今まで通り名前で引く）。WebMock が `::HTTPClient` / `Net::HTTP` を
+  自分のサブクラスに差し替えた後も、元の HTTPClient::WWWAuth#initialize の `BasicAuth` や Net::HTTP::Persistent の
+  `DEFAULT_POOL_SIZE` が引ける。faraday-httpclient（336 例）・faraday-net_http_persistent（355 例）・savon の
+  number_conversion_example_spec・email_address の test_aliasing。
+- hand test: gem_w19_lex_cref_owner_1027r.rb、gem_w19_eval_locals_1027l.rb、gem_w20_autoload_scoped_1027m.rb、gem_w20_pathname_sep_1027n.rb、
+  gem_w19_ripper_do_block_1027o.rb（修正前のバイナリで違うことを確認）。
+
 ## 2026-10-27 に入れたもの（7）: finalizer・GC.stat の割り当て数・Ripper の位置（statsd-instrument・rdf・activesupport・syntax_tree）
 
 - ObjectSpace.define_finalizer の finalizer が、GC がその obj を死んだと見たときに走る（終了時だけだった）。表は C に置き

@@ -6512,6 +6512,66 @@ korb_cref_resolve(struct korb_vm *vm, const uint32_t *chain, uint32_t chain_len,
     return cref;
 }
 
+/* Chain element `e` ("B", or a compact "A::B") names `*o` and its enclosing ones, last segment first; `*o` moves
+ * out past them.  false at the first class whose (short) name disagrees. */
+static bool
+korb_cref_match_step(const struct korb_vm *vm, korb_value *const o, const uint32_t e)
+{
+    const char *const es = korb_sym_name(vm, e);
+    size_t end = strlen(es);
+    for (;;) {
+        size_t beg = end;
+        while (beg > 0 && !(beg >= 2 && es[beg - 1] == ':' && es[beg - 2] == ':')) beg--;
+        if (!KORB_CLASS_P(*o)) return false;
+        const KorbClass *const k = VAL2CLASS(*o);   /* as its body defined it, when one did */
+        const uint32_t nm = k->lex_name ? k->lex_name : k->name_sym;
+        if (nm == 0) return false;
+        const char *const n = korb_sym_name(vm, nm);
+        if (strlen(n) != end - beg || memcmp(n, es + beg, end - beg) != 0) return false;
+        *o = k->lex_name ? k->lex_parent : k->enclosing;
+        if (beg == 0) return true;
+        end = beg - 2;
+    }
+}
+/* `self` when it is the class the baked lexical owner path names (the short names agree level by level), else nil */
+korb_value
+korb_cref_self_if_named(const struct korb_vm *vm, const korb_value self, const uint32_t path)
+{
+    if (!KORB_CLASS_P(self) || VAL2CLASS(self)->is_singleton) return KORB_NIL;
+    korb_value o = self;
+    return korb_cref_match_step(vm, &o, path) ? self : KORB_NIL;
+}
+/* The classes of the first `upto` elements of a read's baked chain, from the method the frame at `fbase` runs (a
+ * block: its home method): the innermost is that method's owner, each outer one its `enclosing` (a compact
+ * "A::B" element steps two, checking each short name).  korb_cref_resolve when the frame has no such method or a name disagrees
+ * (define_method from elsewhere, an alias in a subclass, an eval seeded with the caller's scope).  A class body's
+ * frame (a block with no home method) starts at its self. */
+korb_value
+korb_cref_resolve_at(const struct korb_vm *vm, const uint32_t *chain, uint32_t chain_len, uint32_t upto,
+                     uint32_t owner_name, const korb_value *fbase)
+{
+    const struct korb_method *m = NULL;
+    korb_value body = KORB_NIL;                            /* a class body's frame: its class */
+    const uint32_t *const chain0 = chain;
+    const uint32_t len0 = chain_len, upto0 = upto;
+    if ((chain == NULL || chain_len == 0) && owner_name != 0) { chain = &owner_name; chain_len = upto = 1; }   /* the owner alone */
+    if (fbase != NULL && chain != NULL && chain_len > 0 && upto > 0 && upto <= chain_len) {
+        const korb_value id = fbase[KORB_ID_OFF];
+        if ((id & 7u) == KORB_FID_METHOD) m = (const struct korb_method *)(uintptr_t)(id & ~(korb_value)7u);
+        else if ((id & 7u) == KORB_FID_BLOCK && (m = korb_block_home_method(vm, fbase)) == NULL) body = fbase[-1];
+    }
+    if ((m != NULL && KORB_CLASS_P(m->owner)) || KORB_CLASS_P(body)) {
+        korb_value o = m != NULL ? m->owner : body;   /* a singleton (`def self.x`, `class << self`): its chain level is the class */
+        if (VAL2CLASS(o)->is_singleton) o = korb_singleton_attached_vm(vm, o);
+        for (uint32_t i = chain_len; i >= upto; i--) {
+            const korb_value here = o;
+            if (!korb_cref_match_step(vm, &o, chain[i - 1])) break;
+            if (i == upto) return here;
+        }
+    }
+    return korb_cref_resolve((struct korb_vm *)vm, chain0, upto0, upto0 == len0 ? owner_name : 0);
+}
+
 /* CRuby's rb_const_search_from tail: after the cref's own ancestry a MODULE
  * retries the search in Object, a CLASS does not.  So a `class X < BasicObject`
  * body sees NO top-level constants — builder's XmlBase relies on a bare
@@ -9404,8 +9464,11 @@ korb_class_body(CTX *c, korb_value *slots, uint32_t name_sym, NODE *body_entry, 
         if (is_module) VAL2CLASS(slots[1])->is_module = 1;
         const korb_value encl = KORB_REF_GET(encl_ref);   /* re-read after korb_class_new's GC */
         const korb_value owner = KORB_CLASS_P(encl) ? encl : KORB_NIL;   /* normalize (top-level self=main → nil) so it matches find_owner */
-        if (owner != KORB_NIL && owner != korb_builtin_class_obj(c->vm, KORB_C_OBJECT))   /* M::C names; Object is no prefix */
+        if (owner != KORB_NIL && owner != korb_builtin_class_obj(c->vm, KORB_C_OBJECT)) {   /* M::C names; Object is no prefix */
             ARO_STORE(c, VAL2CLASS(slots[1]), (korb_value *)(uintptr_t)&VAL2CLASS(slots[1])->enclosing, owner);
+            ARO_STORE(c, VAL2CLASS(slots[1]), (korb_value *)(uintptr_t)&VAL2CLASS(slots[1])->lex_parent, owner);
+        }
+        VAL2CLASS(slots[1])->lex_name = name_sym;
         KORB_NAMING_CHANGED(c->vm);   /* the qualified name may have changed */
         korb_const_define_owned(c, name_sym, slots[1], owner);   /* owner = lexical module (nil top-level) → Module#constants + reopen */
         /* a top-level definition is Object's constant: zeitwerk's explicit namespaces hook it there */
@@ -12837,6 +12900,25 @@ korb_bt_id_label(CTX *const c, const korb_value id, const korb_value *const base
     return e->head.kind == &kind_node_entry ? korb_bt_entry_label(c, e, base, lo) : NULL;
 }
 
+/* An eval frame's identity with the names of the string's own locals (`n` of `syms`, as its parse left them) */
+static korb_value
+korb_fid_with_eval_locals(struct korb_vm *const vm, const korb_value fid, const uint32_t *const syms, const uint32_t n)
+{
+    if (n == 0 || vm->eval_locals_cnt >= 0x7ffffffu) return fid;
+    struct korb_locals_info *const li = malloc(sizeof *li + sizeof(uint32_t) * n);   /* immortal, as the AST is */
+    if (li == NULL) return fid;
+    li->n = n;
+    for (uint32_t i = 0; i < n; i++) li->names[i] = syms[i];
+    if (vm->eval_locals_cnt == vm->eval_locals_cap) {
+        const uint32_t cap = vm->eval_locals_cap ? vm->eval_locals_cap * 2 : 16;
+        const struct korb_locals_info **const nt = realloc(vm->eval_locals, sizeof *nt * cap);
+        if (nt == NULL) { free(li); return fid; }
+        vm->eval_locals = nt; vm->eval_locals_cap = cap;
+    }
+    vm->eval_locals[vm->eval_locals_cnt++] = li;
+    return fid | ((korb_value)vm->eval_locals_cnt << 5);
+}
+
 /* An eval frame's identity.  CRuby compiles the string into the binding's scope
  * and names the resulting iseq after it, so the frame borrows that label and
  * claims no file of its own. */
@@ -13290,6 +13372,10 @@ static bool korb_scope_outer(const struct korb_scope_level *const lv, struct kor
 static const struct korb_locals_info *
 korb_scope_locals(const struct korb_vm *const vm, const struct korb_scope_level *const lv) {
     if ((lv->id & 7u) == KORB_FID_MAIN) {                /* a file's top level: the names its parse noted */
+        if (KORB_FID_EVAL_P(lv->id)) {
+            const uint32_t ix = KORB_FID_EVAL_LOCALS(lv->id);
+            return ix != 0 && ix <= vm->eval_locals_cnt ? vm->eval_locals[ix - 1] : NULL;
+        }
         const uint32_t fsym = (uint32_t)(lv->id >> 32);
         for (uint32_t i = 0; i < vm->file_locals_cnt; i++)
             if (vm->file_locals[i].fsym == fsym) return vm->file_locals[i].li;
@@ -22310,6 +22396,8 @@ korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_va
                                        korb_enc_name_of(c->vm, KORB_STR_ENC(str)), cref_name,
                                        nencl ? encl : NULL, nencl, true);   /* immortal AST; no GC */
     c->vm->parse_anon_cref = false;
+    const uint32_t en = koruby_toplevel_local_cnt;           /* before a parse warning's Ruby parses again */
+    const uint32_t *const es = koruby_toplevel_local_syms;
     slots[0] = str; slots[1] = self_val; slots[2] = cref;   /* a parse warning may run Warning.warn */
     CHECK(korb_flush_parse_warnings_r(c, slots + 3));
     str = slots[0]; self_val = slots[1]; cref = slots[2];
@@ -22332,7 +22420,7 @@ korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_va
         const char *const lbl = cb ? korb_bt_id_label(c, korb_id_get(cb), cb, c->slots) : NULL;
         if (lbl) fid = korb_fid_main(korb_intern(c->vm, lbl, strlen(lbl)), true) | KORB_FID_MAIN_LABEL;
     }
-    korb_id_set(fb, fid);
+    korb_id_set(fb, korb_fid_with_eval_locals(c->vm, fid, es, en));
     return korb_eval_run(c, slots, ast, cur, fname, cref);   /* raises report the caller's filename */
 }
 
@@ -22552,7 +22640,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     korb_value *const fb = slots + 4;
     korb_value *const cur = fb + L;
     memset(fb, 0, (size_t)L * sizeof(korb_value));
-    korb_id_set(fb, korb_eval_frame_id(c, *bind_slot));
+    korb_id_set(fb, korb_fid_with_eval_locals(c->vm, korb_eval_frame_id(c, *bind_slot), nsyms, ncnt));
     fb[KORB_FLINK_OFF] = korb_flink_cur_cframe(c, fb);  /* the eval builtin's own frame: the walk goes on into its caller */
     if (outer_levels) korb_ep_set(fb, VAL2BIND(*bind_slot)->env);   /* the string's outer scopes ARE the binding's */
     for (uint32_t i = 0; i < ncnt; i++) {           /* seed the eval frame's own locals */

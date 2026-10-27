@@ -78,7 +78,7 @@ class Module
     # An `autoload :Const, "path"` registration gets its chance here: require the
     # file (once) and retry the constant.  Ancestors are searched too, matching
     # CRuby (an autoload on a superclass answers a subclass's lookup).
-    fired = __autoload_fire(name)
+    fired = __autoload_fire(name, false)   # `A::X` / const_get: not A's lexical parents' autoloads
     if fired
       owner, path = fired
       # koruby の const 表は top-level 定数を Object 所有として持たないので、
@@ -128,8 +128,8 @@ class Module
   # module with its own const_missing (dry-types) must still get its autoloads,
   # so the constant-read path calls this hook directly and retries the lookup.
   # Returns [owner module, path], or nil when there was no registration.
-  def __autoload_fire(name)
-    owner, path = __autoload_owner_for(name)
+  def __autoload_fire(name, lexical = true)
+    owner, path = __autoload_owner_for(name, lexical)
     return nil unless path
     # require が失敗したら登録は残す (CRuby と同じ: 次の参照でも LoadError。
     # 先に消すと、同じ定数を待っている別スレッドが登録を見失って NameError
@@ -218,7 +218,7 @@ class Module
   # Which module's pending autoload answers a bare `name` here: self and its
   # ancestors first, then the lexically enclosing scopes (CRuby resolves a bare
   # constant through Module.nesting before the ancestry).  Returns [owner, path].
-  private def __autoload_owner_for(name)
+  private def __autoload_owner_for(name, lexical = true)
     n = name.to_sym
     scope = self
     while scope
@@ -230,7 +230,7 @@ class Module
         tbl = m.send(:__autoload_table_r)
         return [m, tbl[n]] if tbl.key?(n)
       end
-      scope = scope.send(:__lexical_parent)
+      scope = lexical ? scope.send(:__lexical_parent) : nil
     end
     [nil, nil]
   end

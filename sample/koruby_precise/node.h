@@ -928,6 +928,9 @@ RESULT korb_cvar_check_overtaken(CTX *c, korb_value *slots, korb_value front, ko
 void korb_cvar_class_name(CTX *c, korb_value cls, char *out, size_t outsz);
 struct korb_method *korb_super_find(CTX *c, uint32_t mid, korb_value entry_cell, korb_value self, korb_value *out_def_class);
 korb_value korb_cref_resolve(struct korb_vm *vm, const uint32_t *chain, uint32_t chain_len, uint32_t owner_name);
+korb_value korb_cref_resolve_at(const struct korb_vm *vm, const uint32_t *chain, uint32_t chain_len, uint32_t upto,
+                                uint32_t owner_name, const korb_value *fbase);
+korb_value korb_cref_self_if_named(const struct korb_vm *vm, korb_value self, uint32_t path);
 bool korb_const_object_fallback_p(const struct korb_vm *vm, korb_value cref);   /* a Class whose chain misses Object gets no top-level fallback */
 
 /* mutation guard: raise FrozenError (returning from the caller) if `v` is a
@@ -1309,6 +1312,8 @@ static inline void korb_flink_stage_at(CTX *c, const korb_value *const base, con
 #define KORB_FID_MAIN_LABEL       16u
 /* an eval's top level (labelled after its scope, or with no file): lexically inside the binding it ran in */
 #define KORB_FID_EVAL_P(id) (((id) & 7u) == KORB_FID_MAIN && (((id) & KORB_FID_MAIN_LABEL) || ((id) >> 32) == 0))
+/* an eval frame's index (from 1) into vm->eval_locals, 0 = none */
+#define KORB_FID_EVAL_LOCALS(id) ((uint32_t)(((id) >> 5) & 0x7ffffffu))
 static inline korb_value korb_fid_main(uint32_t fsym, bool required) {
     return ((korb_value)fsym << 32) | (required ? (korb_value)KORB_FID_MAIN_REQUIRED : 0) | KORB_FID_MAIN;
 }

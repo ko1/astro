@@ -878,6 +878,8 @@ typedef struct KorbClass {
     korb_value ARO_GC_EDGE class_ivars;   /* the class object's own instance variables: KorbHash sym→value, or nil */
     korb_value ARO_GC_EDGE enclosing;     /* lexically-enclosing module/class (for M::C names), or nil (top-level / anonymous) */
     korb_value ARO_GC_EDGE subclasses;    /* KorbArray of direct subclasses, each tagged by KORB_SUBCLS_ENC (weak: korb_weak_walk), or nil */
+    korb_value ARO_GC_EDGE lex_parent;    /* the module whose body first defined it (nil: top level / not by a body); renaming leaves it */
+    uint32_t lex_name;                   /* name_sym at that definition, 0 = not defined by a class / module body */
 } KorbClass;
 
 #define KORB_OBJ_TYPE(v)   (((AroObjectHeader *)(uintptr_t)KORB_SC(v))->flags & KORB_OBJ_TYPE_MASK)
@@ -1400,6 +1402,8 @@ struct korb_vm {
     int32_t parse_eval_trio;      /* … in a method keeping its block: that block trio's frame offset (-1: none) */
     struct korb_file_locals { uint32_t fsym; const struct korb_locals_info *li; } *file_locals;   /* a file's top-level local names (Proc#binding) */
     uint32_t file_locals_cnt, file_locals_cap;
+    const struct korb_locals_info **eval_locals;   /* an eval string's own locals, by KORB_FID_EVAL_LOCALS */
+    uint32_t eval_locals_cnt, eval_locals_cap;
     struct korb_shtrans_ent { uint32_t shape, sym, child; } *shtrans;   /* (shape, ivar) → child shape (korb_shape_transition) */
     /* set when a user redefines a node-fastpathed basic op (+,-,*,/,%,<,<=,>,>=)
      * on Integer/Float; the arithmetic/compare nodes then deopt to a real send
@@ -2581,6 +2585,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->class_ivars);        \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->enclosing);          \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->subclasses);         \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->lex_parent);         \
         if (_cl->name_fstr) ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->name_fstr); \
         /* a current cached MRO is forwarded rather than dropped at every GC (railsbench re-linearized \
          * on each super after a GC: 3% of its instructions); a stale one is never read again. */ \
