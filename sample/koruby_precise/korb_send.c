@@ -4451,8 +4451,8 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
         return r;
     }
     if (m->kind == KORB_METHOD_DM) {              /* super into a define_method'd method → run its Proc body */
-        const KorbProc *const p = VAL2PROC(m->dm_proc);
-        CHECK(korb_dm_call_check(c, slots, p->iseq, argc, line, block != NULL));
+        CHECK(korb_dm_call_check(c, slots, VAL2PROC(m->dm_proc)->iseq, argc, line, block != NULL));
+        const KorbProc *const p = VAL2PROC(m->dm_proc);   /* after the check: it may GC */
         if (UNLIKELY(p->iseq == NULL || p->iseq == KORB_BLK_CPROC)) {   /* define_method(&:sym) / (&meth): a send, no frame */
             slots[0] = m->dm_proc;                /* root the proc; args live below at slots[-argc] */
             slots[1] = captured_self;             /* parked: the forwarded block's cself pointer */
@@ -4462,6 +4462,10 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
         slots[1] = captured_self;                 /* park for the forwarded block's cself pointer */
         const struct korb_method *const dm_saved = c->dm_entry;
         c->dm_entry = m;                          /* chained super out of this body */
+        /* the refinements where the block was written (rspec's `let` memo calls it by super from its own file) */
+        const bool dm_refine = UNLIKELY(c->vm->refinements_active) && p->refine_set != KORB_NIL &&
+                               p->refine_set != c->refinements;
+        if (dm_refine) { korb_refine_push(c); c->refinements = p->refine_set; }
         /* The block rides along and the body binds its args method-shaped, as
          * the ordinary DM dispatch does — `super(*a) { }` into a
          * define_method'd parent must reach its `&blk` (rspec-core redefines
@@ -4469,6 +4473,7 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
         RESULT r = korb_block_yield_full(c, slots + 2, p->iseq, (korb_value *)(uintptr_t)p->env,
                                          &slots[-(korb_sword_t)argc], argc, &slots[0],
                                          block, def_env, &slots[1], 2);
+        if (dm_refine) korb_refine_pop(c);
         c->dm_entry = dm_saved;
         if (r.state == KORB_RETURN) { r.state = KORB_NORMAL; c->return_target = NULL; }   /* return-from-method */
         return r;

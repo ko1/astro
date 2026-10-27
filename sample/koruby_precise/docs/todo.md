@@ -101,6 +101,11 @@
   （WebMock の差し替え・email_address は直った）。10/27 にクラス本体・eval で定義したメソッド・`class << self`・
   `module X` の入れ先・定数の書きにも広げた（jira-ruby）。残り: トップレベルのブロックと eval のトップレベル（FID_MAIN）の読み、
   defined?（node_defined_const。fb_off のオペランドが無い）、Module.nesting の中身（無名の名前空間で CRuby と違う）。
+- `class (expr)::C`（式が基の class）を名前のある本体・メソッドの中に書くと、その本体の Module.nesting から C の段が落ちる
+  （`class KzQ; class (Module.new)::C; Module.nesting; end; end` が CRuby `[#<Module>::C, KzQ]`、koruby `[KzQ]`）。メソッドの中の
+  eval で同じ形の本体で取った binding も、nesting が `[KzT]` で、`@@cvar` が KzT のものとして引かれる（repl_type_completor の
+  test_type_analyze の test_ref の 1 本）。node_nesting / node_binding の nest は段を名前の鎖で引き直していて、その C は名前で
+  引けない。トップレベルに書いたものは引ける。フレームのクラス（本体の self）から引けば直る見込み（未着手、10/27）。
 - instance_eval(String) の Module.nesting に受け手の特異クラスの段が出ない（CRuby は `[Outer::Ctx, Outer::Proc1]`、koruby は
   `[Outer::Proc1]`。トップレベルで呼ぶと CRuby `[Outer::Proc1]` / koruby `[]`）。定数の探索は 10/27 に直した（sprockets）。
   class_eval(String) は受け手の名前空間（enclosing）も探す（rake の FileUtilsExt のため。CRuby は探さない）。
@@ -125,11 +130,9 @@
 - Ripper の位置: parser event を一律に「ノードの次のトークンの終わり」に置く版を試した（10/27、~/ruby/var/kz/pending/
   rejected_g1027p_ripper_lookahead.py）。sord の `-1` の unary は合うが、`end` / `)` で閉じるノード（CRuby は先読みせずに還元）と、
   bounds がもうトークンを指しているもの（do ブロックの呼び出し）で行き過ぎ、annotaterb の 3 ファイルが崩れたので採らない。
-- Ripper のイベントの順序と lineno / column（sord・annotaterb: parser event の column は CRuby では先読みしたトークンの位置。`require 'x'` の on_command が CRuby 1:23 / koruby 1:22）、構文エラーの "expecting ..." の文言（rspec-given・yard-junk）。
+- Ripper のイベントの順序と lineno / column（sord・annotaterb: parser event の column は CRuby では先読みしたトークンの位置。`require 'x'` の on_command が CRuby 1:23 / koruby 1:22）、構文エラーの "expecting ..." の文言（rspec-given。yard-junk の閉じ括弧は 10/27 に直した）。
 - C 拡張の rb_thread_call_without_gvl が他の thread を止める（httpi・savon のハング、既知）。statsd-instrument の UDS sink は
   送信のたびに thread が切り替わらず送信バッファが埋まって止まる（sendmsg の後に Thread.pass を入れると CRuby と同じ回数になる）。
-- モジュール本体で書いたブロックを別のメソッド経由で define_method に渡すと、その中のブロックで refinement が切れる（bullet。
-  直接 define_method に渡すのは通る）。
 - メソッドが返った後に外へ出た binding の `eval("yield")` / `block_given?`（`def m = binding; b = m { 5 }; b.eval("yield")`）は
   LocalJumpError / false（CRuby は 5 / true）。binding を取るときにメソッドのブロックを Proc にして env に持たせていない
   （korb_outer_trio は閉じた env では e->blk を見るが、binding の経路では入らない）。メソッドが生きている間の eval の yield は 10/27 に直した。
@@ -214,6 +217,9 @@
   gem の行として消されない。
 - CRuby だけが落ちるもの: airbrussh console_test・capistrano の 2 本（mocha の `ENV.stubs` が Ractor::IsolationError）、geocoder の pelias、
   rspec-retry、rspec-mocks の receive_spec の 1 例（`respond_to?` を stub したときの再帰）、oj の test_object の 2 errors。
+- CRuby だけが skip するもの: minitest-power_assert の test_power_assert_failed。ファイルを通しで走らせると CRuby の power_assert の
+  メッセージに `.class` の値（String / Array）が出ず、test が `skip if RUBY_VERSION >= '3.4'`（power_assert issue #53）に入る。
+  単独で走らせると CRuby も全部出す。koruby はどちらでも全部出すので skip せず、数が 16 / 22 assertions・1 skip で食い違う（10/27）。
 
 ## 未: test_settracefunc がシードによってファイルごと止まる (2026-10-24)
 

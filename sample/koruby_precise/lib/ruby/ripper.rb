@@ -555,11 +555,27 @@ class Ripper
         tok = BISON_TOKEN__.fetch(tok, tok)
         exp = if (c = rest[/\Aexpected an? `([)\]}])` to close/, 1]) then ", expecting '#{c}'"
               elsif rest.start_with?("expecting ") then ", #{rest}"
+              elsif tok == "end-of-input" && (c = __unclosed_at_eof(syntax, errs)) then ", expecting '#{c}'"
               elsif tok == "end-of-input" && __open_body?(raw, errs) then ", expecting 'end' or dummy end"
               end
         m = "syntax error, unexpected #{tok}#{exp}"
+      elsif syntax.type == :hash_term && errs.size == 1   # `{a: 1` and nothing after it
+        m = "syntax error, unexpected end-of-input, expecting '}'"
+      elsif syntax.type == :expect_rparen && errs.size == 1   # a bare `(`: bison expects too much to name one
+        m = "syntax error, unexpected end-of-input"
       end
       [ErrorView__.new(syntax.type, syntax.location, m, syntax.level), *out]
+    end
+
+    # the closer bison expects at end of input: an unclosed `(` / `[` after something was read in it
+    private def __unclosed_at_eof(syntax, errs)
+      return unless syntax.type == :unexpected_token_close_context || syntax.type == :array_separator
+      errs.each do |e|
+        next if e.equal?(syntax)
+        c = e.message[/\Aexpected a matching `([)\]}])`/, 1] || e.message[/expected an? `([)\]}])` to close/, 1]
+        return c if c
+      end
+      nil
     end
 
     # a construct left without its `end` that has a statement in it (bison then expects the `end`)

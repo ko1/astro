@@ -3,6 +3,23 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-27 に入れたもの（12）: Ripper の構文エラーの "expecting ')'"（yard-junk）
+
+- 入力の終わりで閉じていない `(` / `[` / `{` の構文エラーに、bison が出す "expecting ')'" / "']'" / "'}'" を付ける。prism は
+  「unexpected end-of-input, assuming it is closing …」と別の「expected a matching `)`」/「expected a `]` to close」の 2 つに
+  分けて出すので、前者のときに後者から閉じ括弧を取る。`{a: 1` だけ、`(` だけの形も CRuby の文言に合わせた（12 の形を CRuby と比べた）。
+- yard-junk の inject_in_parsing_spec が CRuby と同じに。
+- hand test: gem_w19_ripper_expecting_1027ac.rb（修正前の lib で 6 行違うのを確認）。
+
+## 2026-10-27 に入れたもの（11）: super で入った define_method の本体の refinement（bullet・rspec の let）
+
+- `super` が define_method で作ったメソッドに入るとき、本体を Proc の refine_set（ブロックを書いた場所の refinement）で走らせる
+  （普通の呼び出しの KORB_METHOD_DM の経路は前からそうしていた）。rspec の let は `define_method(name) { __memoized.fetch_or_store(name)
+  { super(&nil) } }` で本体を super から呼ぶので、`using` したファイルの let / subject の中の refined メソッドが呼び出し側
+  （rspec のファイル、refinement 無し）の集合で引かれていた。呼び出し側のファイルにも `using` があると表に出ない。
+- bullet の registry/object_spec（`subject { … post.bullet_key }`）が CRuby と同じに。
+- hand test: gem_w19_super_dm_refine_1027aa.rb（修正前のバイナリで 2 つ NoMethodError になるのを確認）。
+
 ## 2026-10-27 に入れたもの（10）: コンパクト形式 `class A::B` の字句スコープ（sprockets）
 
 - `class A::B` / `module A::B`（書かれた `A::` のあるもの）が最初に定義したとき、lex_name に書いたままの "A::B"、lex_parent にその文が
