@@ -3,6 +3,39 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-27 に入れたもの（4）: w20 の gem のテスト（yabeda・action_args・docx・zip_kit・rollbar・protobuf・subprocess ほか）
+
+- refinement の探索を CRuby と同じく「受け手の祖先のうち近いものの refinement」に（同じ相手なら後の `using`）。Hash と Object を
+  両方 refine したモジュールで、Hash に Object の方が当たっていた（anyway_config の deep_dup。yabeda）。
+- `using` の下で定義した単純なメソッドを同じ呼び出し位置から 2 回呼ぶと、2 回目に refinement が消えていた（inline cache が入口
+  ノードを直接取り、呼び先の refinement の組を入れない。yabeda の全ファイル）。
+- ファイル先頭の `using` の下のクラス本体に書いたブロックを、refinement の無いメソッドが `&block` で受けて define_method すると
+  refinement が消えていた（test-unit の `test "…" do`。action_args）。クラス本体は走るときの組を入口で覚え、eval した文字列の
+  中のブロックは eval の束縛の側へたどる。refine ブロックの中は refinement 自身の組のまま。
+- Zlib のストリームを 9 本以上同時に開くと、表の realloc で z_stream が動き zlib が Z_STREAM_ERROR（"buffer error"）を返した
+  （docx）。表はポインタを持つ。Zlib のエラーに RuntimeError の cause が付いていたのも外した。
+- Zlib.crc32_combine / adler32_combine を zlib 自身の関数で（ゼロを len2 回足していたので値が違った。zip_kit）。
+- `StringIO#read(n, buf)` が 1 回ごとに String を 3 つ作っていた。buf へ直接写す。Zlib.crc32 の *args と種の範囲検査の
+  Bignum も作らない（zip_kit が 45 MB の CRC で 10 個未満を数える）。
+- Ractor#join は待つだけで値を取らない（例外で終わったときだけ #value と同じく取る）。#value / #join は CRuby と同じく
+  ポートの番号を 1 つ使う（取られた後の #value も）。
+- Thread に prepend / 再定義した #initialize を Thread.new が呼ぶ（rollbar の thread plugin）。
+- TracePoint: Kernel#raise の :raise は c_return :raise の後に（CRuby の rb_raise_jump の順）。C のメソッドが投げた例外
+  （NoMethodError・ZeroDivisionError・IndexError…）も C の呼び出しを追っているときは :raise を出す（method_missing は c_return の
+  後、ほかは前）。:raise の時点で raised_exception.backtrace が入っている（rollbar の locals）。
+- メソッドの中のブロックの `@@x` は、そのメソッドのクラスで引く（instance_exec の中から呼ばれ、呼び出し位置の入口キャッシュが
+  cref を戻さない経路だと、ブロックが呼び手の cvar_cref を見ていた。protobuf の `@@all_messages`）。
+- `Object.module_eval "module X"` / `class Object; module X; end; end` の名前が "Object::X" になっていた（Object は名前空間の
+  前置きにならない。protobuf の生成コードが `::Object::Protobuf_unittest::…` を出していた）。
+- `obj.method(:x)` は #respond_to_missing?(x, true) を直接聞く（引数 1 つの #respond_to? を上書きしたオブジェクトで NameError に
+  なっていた。wisper-rspec）。method_missing で答える Method の #inspect は `(*)`。
+- Math.log10 / log2 / log に Bignum を渡すと、double に収まる大きさなら丸めて double にしてから計算する（CRuby の
+  get_double_rshift。GMP の切り捨てで `Math.log10(10**57)` が 57.00000000000001 になっていた。numbers_in_words）。
+- exec / spawn で配列を受けるのは先頭（[cmdname, argv0]）だけ。後ろの配列は TypeError（"wrong first argument" だった）。
+  Kernel#exec は標準入出力を blocking にして渡す（koruby のパイプは O_NONBLOCK なので、`STDIN.reopen(pipe)` の後の cat が EAGAIN。
+  subprocess）。
+- hand test: gem_w20_fixes_1027d.rb（修正前のバイナリで 79 行違うことを確認）。
+
 ## 2026-10-27 に入れたもの（3）: w19 の gem のテスト（color・flipper・creek・warning）
 
 - Data のクラスの `new` の別名（`class << P; alias_method :from_xy, :new`）が、位置引数を #initialize へキーワードで渡す

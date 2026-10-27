@@ -405,6 +405,14 @@ static RESULT korb_m_struct_ivars(CTX *c, korb_value *slots, korb_ref self, korb
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
+/* rb_obj_respond_to_missing: an own #respond_to_missing?(mid, true), never #respond_to? (slots: 3 free cells) */
+static RESULT korb_obj_rtm(CTX *c, korb_value *slots, const korb_ref self, const uint32_t mid) {
+    const korb_value dcls = korb_dispatch_class(c, KORB_REF_GET(self));
+    const struct korb_method *const rtm = KORB_CLASS_P(dcls) ? korb_find_method_c(c->vm, dcls, c->vm->mid_respond_to_missing, NULL) : NULL;
+    if (rtm == NULL || rtm == c->vm->rtm_default) return RESULT_OK(KORB_FALSE);
+    slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;
+    return korb_send_impl(c, slots + 3, c->vm->mid_respond_to_missing, 0, 2, NULL, NULL, NULL);
+}
 /* Object#method(:sym) → bound Method. */
 static RESULT korb_m_obj_method(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     uint32_t mid;   /* Symbol/String, or #to_str-coercible */
@@ -415,7 +423,7 @@ static RESULT korb_m_obj_method(CTX *c, korb_value *slots, korb_ref self, korb_s
      * korb_responds_to also covers the dispatch special cases (new / send / …)
      * that have no table entry but are real methods all the same. */
     const bool defined = korb_responds_to(c, recv, mid) || korb_method_lookup(c->vm, mid) != NULL;
-    if (!defined && !korb_responds_to_coerce(c, slots, recv, mid)) {
+    if (!defined && !KORB_TRUTHY(UNWRAP(korb_obj_rtm(c, slots, self, mid)))) {
         /* the probe above can run #respond_to_missing?: name the class from the
          * rooted self cell, not from a C local read before it */
         char cnm[192]; korb_class_desc_into(c, korb_dispatch_class(c, KORB_REF_GET(self)), cnm, sizeof cnm);

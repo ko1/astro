@@ -196,9 +196,9 @@ class StringIO
   end
 
   # #to_int / #to_str coercion, exactly once per call (CRuby's Check_Type path).
-  def __to_int(v, what = "Integer")
+  def __to_int(v, what = nil)
     return v if v.is_a?(Integer)
-    raise TypeError, "no implicit conversion of #{v.class} into #{what}" unless v.respond_to?(:to_int)
+    raise TypeError, "no implicit conversion of #{v.class} into #{what || "Integer"}" unless v.respond_to?(:to_int)
     r = v.to_int
     raise TypeError, "can't convert #{v.class} into Integer (#{v.class}#to_int gives #{r.class})" unless r.is_a?(Integer)
     r
@@ -397,6 +397,11 @@ class StringIO
       if eof?                                        # at EOF the buffer is emptied even for nil (CRuby)
         outbuf&.replace("")
         return length == 0 ? (outbuf || +"") : nil
+      end
+      if outbuf                                      # straight into the buffer: no String per read (zip_kit)
+        outbuf.__send__(:__copy_bytes, @__buf, @__pos, length)
+        @__pos += outbuf.bytesize
+        return outbuf
       end
       r = (@__buf.byteslice(@__pos, length) || "").dup.force_encoding(Encoding::BINARY)  # a sized read is binary (CRuby)
     else

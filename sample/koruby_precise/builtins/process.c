@@ -768,7 +768,7 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
             if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
             if (KORB_ARRAY_P(ar.value)) slots[0] = ar.value;
         }
-        if (KORB_ARRAY_P(slots[0])) {                           /* [cmdname, argv0] */
+        if (i == lo && KORB_ARRAY_P(slots[0])) {                /* [cmdname, argv0]: the command only */
             if (UNLIKELY(VAL2ARY(slots[0])->len != 2))
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong first argument");
             for (uint32_t j = 0; j < 2; j++) {
@@ -1209,6 +1209,10 @@ static RESULT korb_m_process_exec(CTX *c, korb_value *slots, korb_ref self, korb
     (void)pthread_sigmask(SIG_SETMASK, NULL, &mask_old);
     int fail_at = 0;
     const bool setup_ok = korb_spawn_child_setup(&plan, -1, &fail_at, true);
+    for (int fd = 0; setup_ok && fd <= 2; fd++) {   /* the new image gets blocking standard I/O (a reopened koruby pipe is not) */
+        const int fl = fcntl(fd, F_GETFL);
+        if (fl >= 0 && (fl & O_NONBLOCK)) (void)fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
+    }
     if (setup_ok) execvp(korb_spawn_file(&plan), plan.argv);
     const int e = errno;
     (void)sigaction(SIGPIPE, &pipe_old, NULL);

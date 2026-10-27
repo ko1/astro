@@ -27,6 +27,18 @@ static RESULT korb_m_zlib_sum(CTX *c, korb_value *slots, korb_slice a, bool adle
 static RESULT korb_m_zlib_crc32(CTX *c, korb_value *slots, korb_ref self, korb_slice a)   { (void)self; return korb_m_zlib_sum(c, slots, a, false); }
 static RESULT korb_m_zlib_adler32(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)self; return korb_m_zlib_sum(c, slots, a, true); }
 
+/* __zlib_combine(adler, sum1, sum2, len2): zlib's crc32_combine / adler32_combine */
+static RESULT korb_m_zlib_combine(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    for (uint32_t i = 1; i < 4; i++)
+        if (UNLIKELY(!FIXNUM_P(KORB_SLICE_GET(a, i))))
+            return korb_raise(c, slots, KORB_E_RANGE, 0, "integer out of range");
+    const uLong s1 = (uLong)FIX2LONG(KORB_SLICE_GET(a, 1)), s2 = (uLong)FIX2LONG(KORB_SLICE_GET(a, 2));
+    const z_off_t len2 = (z_off_t)FIX2LONG(KORB_SLICE_GET(a, 3));
+    const uLong r = KORB_TRUTHY(KORB_SLICE_GET(a, 0)) ? adler32_combine(s1, s2, len2) : crc32_combine(s1, s2, len2);
+    return RESULT_OK(LONG2FIX((korb_sword_t)r));
+}
+
 static RESULT korb_m_zlib_crc_table(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self; (void)a;
     const z_crc_t *const t = get_crc_table();
@@ -133,12 +145,12 @@ struct korb_zstream {
     char  *pending;
     size_t pending_len;
 };
-static struct korb_zstream *korb_zstreams = NULL;
+static struct korb_zstream **korb_zstreams = NULL;   /* zlib's state points back at its z_stream: never move one */
 static uint32_t korb_zstream_cnt = 0, korb_zstream_capa = 0;
 
 static struct korb_zstream *korb_zstream_at(korb_sword_t h) {
     if (h < 0 || (uint32_t)h >= korb_zstream_cnt) return NULL;
-    struct korb_zstream *const z = &korb_zstreams[h];
+    struct korb_zstream *const z = korb_zstreams[h];
     return z->used ? z : NULL;
 }
 
@@ -151,16 +163,19 @@ static RESULT korb_m_zstream_open(CTX *c, korb_value *slots, korb_ref self, korb
     const int memlevel = (int)FIX2LONG(KORB_SLICE_GET(a, 3));
     const int strategy = (int)FIX2LONG(KORB_SLICE_GET(a, 4));
     uint32_t idx = UINT32_MAX;
-    for (uint32_t i = 0; i < korb_zstream_cnt; i++) if (!korb_zstreams[i].used) { idx = i; break; }
+    for (uint32_t i = 0; i < korb_zstream_cnt; i++) if (!korb_zstreams[i]->used) { idx = i; break; }
     if (idx == UINT32_MAX) {
         if (korb_zstream_cnt == korb_zstream_capa) {
             korb_zstream_capa = korb_zstream_capa ? korb_zstream_capa * 2 : 8;
             korb_zstreams = realloc(korb_zstreams, sizeof(*korb_zstreams) * korb_zstream_capa);
             if (!korb_zstreams) abort();
         }
+        korb_zstreams[korb_zstream_cnt] = malloc(sizeof **korb_zstreams);
+        if (!korb_zstreams[korb_zstream_cnt]) abort();
+        korb_zstreams[korb_zstream_cnt]->used = 0;
         idx = korb_zstream_cnt++;
     }
-    struct korb_zstream *const z = &korb_zstreams[idx];
+    struct korb_zstream *const z = korb_zstreams[idx];
     memset(z, 0, sizeof *z);
     z->deflating = deflating;
     const int rc = deflating ? deflateInit2(&z->zs, level, Z_DEFLATED, wbits, memlevel, strategy)
@@ -309,6 +324,7 @@ static void korb_init_zlib(CTX *c) {
     korb_class_def_cfn(c, obj, "__zlib_crc32",     korb_m_zlib_crc32,     -1);
     korb_class_def_cfn(c, obj, "__zlib_adler32",   korb_m_zlib_adler32,   -1);
     korb_class_def_cfn(c, obj, "__zlib_crc_table", korb_m_zlib_crc_table,  0);
+    korb_class_def_cfn(c, obj, "__zlib_combine",   korb_m_zlib_combine,    4);
     korb_class_def_cfn(c, obj, "__zlib_deflate",   korb_m_zlib_deflate,    3);
     korb_class_def_cfn(c, obj, "__zlib_inflate",   korb_m_zlib_inflate,    2);
     korb_class_def_cfn(c, obj, "__zlib_version",   korb_m_zlib_version,    0);

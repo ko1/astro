@@ -692,6 +692,7 @@ typedef struct KorbException {
                               * positions behind it and #backtrace_locations stays nil (CRuby) */
     uint8_t gen_bound;       /* 1 = a generator's first(n)/take bound, not a real StopIteration:
                               * Kernel#loop lets it through (CRuby stops with rb_iter_break) */
+    uint8_t raise_traced;    /* 1 = its :raise event fired (a C method passing it on does not fire it again) */
 } KorbException;
 
 /* Array: a header + its korb_value[] elements.  A small array keeps them in the object itself, after
@@ -1936,6 +1937,7 @@ struct CTX_struct {
      * carries no method entry).  Saved/restored around the body call. */
     const struct korb_method *dm_entry;
     const struct korb_method *dm_traced;   /* the define_method'd method whose :call just fired (korb_dm_traced) */
+    bool raise_defer;             /* Kernel#raise's :raise fires after its c_return (korb_builtin_call_traced) */
     bool new_traced;                       /* korb_new_traced fired :new's c_call: the Class#new branch it re-enters runs */
     uint32_t eval_mid;                 /* eval(str, binding): the method the binding was taken in, so an
                                         * eval'd `::Kernel.__method__` (explicit receiver — the bare form is

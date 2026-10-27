@@ -307,16 +307,21 @@ class Ractor
   alias << send
 
   def value
+    Ractor.current.__send__(:__next_port_id)   # CRuby waits on a port of its own (also when it was taken)
     raise Error, "The value was already taken" if @taken
     @taken = true
-    Ractor.current.__send__(:__next_port_id)   # CRuby waits on a port of its own
     begin
       @thread.value
     rescue Exception => e
       raise RemoteError.new("thrown by remote Ractor.", self), cause: e
     end
   end
-  def join = (value; self)
+  def join
+    died = begin; @thread.join; false; rescue Exception; true; end
+    return value && self if died                 # an exception: taken as by #value (RemoteError / already taken)
+    Ractor.current.__send__(:__next_port_id)     # CRuby waits on a port of its own, as #value does
+    self
+  end
   private def __done? = !@thread.equal?(Thread.main) && !@thread.alive?
 
 

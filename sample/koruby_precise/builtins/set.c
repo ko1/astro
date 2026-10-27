@@ -4032,6 +4032,12 @@ static RESULT korb_m_mod_refine(CTX *c, korb_value *slots, korb_ref self, korb_s
       CHECK(korb_ary_push_val(c, slots + 2, dst, KORB_REF_GET(oref))); }
     /* the block's scope, for an import_methods inside it (its prelude wrapper's frame has swapped c->refinements out) */
     CHECK(korb_class_ivar_set(c, slots + 2, rref, ID2SYM(korb_intern_lit(vm, "__korb_refine_scope", 19)), slots[1]));
+    if (block != NULL && block != KORB_BLK_CPROC) {   /* korb_block_home_refinements: the block's own scope */
+        if (vm->dm_refinements == KORB_NIL) vm->dm_refinements = UNWRAP(korb_hash_new(c, slots + 2, 4));
+        slots[2] = vm->dm_refinements;
+        slots[3] = LONG2FIX((korb_sword_t)(uintptr_t)block);
+        CHECK(korb_hash_set(c, slots + 4, KORB_REF_AT(&slots[2]), KORB_REF_AT(&slots[3]), slots[1]));
+    }
     korb_cref_push(c);
     korb_refine_push(c);                              /* nothing may raise between here and the pop */
     c->refinements = slots[1];

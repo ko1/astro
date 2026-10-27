@@ -4597,21 +4597,22 @@ node_cvar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, int32_t dc_o
     if (LIKELY(cc->key == slots[dc_off] && cc->serial == vm->method_serial && cc->cvserial == vm->cvar_serial &&
                cc->mro == vm->mro_serial))
         return RESULT_OK(korb_hash_pairs(VAL2HASH(VAL2CLASS(cc->owner)->cvars))[2 * cc->idx + 1]);
-    korb_value self = slots[self_off];
-    if (UNLIKELY(((uintptr_t)slots[dc_off] & 7u) == KORB_FID_BLOCK)) {   /* lexical, not the block's self */
+    korb_value self = slots[self_off], ecell = slots[dc_off];
+    if (UNLIKELY(((uintptr_t)ecell & 7u) == KORB_FID_BLOCK)) {   /* lexical, not the block's self */
         const korb_value lc = korb_cvar_block_cref(c, KORB_FBASE_AT(slots, dc_off));
-        if (KORB_CLASS_P(lc)) self = lc;
+        if (KORB_CLASS_P(lc)) { self = lc; ecell = KORB_UNDEF; }   /* its home method's class, past any instance_exec's cvar_cref */
     }
-    return korb_cvar_get_c(c, slots, self, slots[dc_off], name, soft, cc, line);
+    return korb_cvar_get_c(c, slots, self, ecell, name, soft, cc, line);
 }
 
 #ifndef NODE_SKIP_COLD
 // node_cvar_set in a block: the class the block's cref names, else self (the value is parked at slots[0])
 korb_value
-korb_cvar_block_self(CTX *c, korb_value *slots, NODE *n, int32_t self_off, int32_t dc_off, uint32_t line)
+korb_cvar_block_self(CTX *c, korb_value *slots, NODE *n, int32_t self_off, int32_t dc_off, uint32_t line, korb_value *const ecell)
 {
     if (UNLIKELY(c->def_definee != KORB_NIL)) korb_warn_refine_outer(c, slots + 1, n, line);   /* `@@x = 1` in a refine block */
     const korb_value lc = korb_cvar_block_cref(c, KORB_FBASE_AT(slots, dc_off));
+    if (KORB_CLASS_P(lc)) *ecell = KORB_UNDEF;           /* its home method's class, as node_cvar_get */
     return KORB_CLASS_P(lc) ? lc : slots[self_off];
 }
 #endif
@@ -4619,13 +4620,13 @@ NODE_DEF
 node_cvar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, int32_t dc_off, uint32_t name@sym, korb_value val@child, uint32_t line)
 {
     (void)n;
-    korb_value self = slots[self_off];
-    if (UNLIKELY(((uintptr_t)slots[dc_off] & 7u) == KORB_FID_BLOCK)) {
+    korb_value self = slots[self_off], ecell = slots[dc_off];
+    if (UNLIKELY(((uintptr_t)ecell & 7u) == KORB_FID_BLOCK)) {
         slots[0] = val;                                   /* park: the warning in korb_cvar_block_self runs Ruby */
-        self = korb_cvar_block_self(c, slots, n, self_off, dc_off, line);
+        self = korb_cvar_block_self(c, slots, n, self_off, dc_off, line, &ecell);
         val = slots[0];
     }
-    return korb_raise_line_fill(c, korb_cvar_set(c, slots, self, slots[dc_off], name, val), line);
+    return korb_raise_line_fill(c, korb_cvar_set(c, slots, self, ecell, name, val), line);
 }
 
 // ---- outer-variable access (depth >= 1, docs/v2_blocks_design.md §3) --------

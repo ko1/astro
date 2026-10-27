@@ -143,8 +143,27 @@
   rdf の spec/util/cache_spec.rb の「GC.start で使われない参照が消える」（ObjectSpaceCache の define_finalizer）。10/27 に
   ObjectSpace._id2ref を外す（CRuby master と同じ）までは、koruby も CRuby も 1 failure で数は合っていたが、落ちる例が違った。
   弱い表 + GC 後に死んだ obj の finalizer を回す仕組みが要る（test_io の IO の finalizer も同じ根）。
-- yabeda（w20）: anyway_config の refinement で足す Hash#deep_dup が spec の中でだけ見えない（単体では再現しない）。
-- rollbar（w20）: 例外のフレームの locals が CRuby と違う。
+- ruby-hl7（w20）: instance_exec の中で作ったブロックが外へ出ると definee を失う。`eval("def m…", blk.binding)` が特異クラスに
+  入らない（`o.instance_exec { binding }` の束縛も同じ）、`pr = o.instance_exec { proc { def zz; end } }; pr.call` の def が
+  どこにも入らない。Proc / Binding が作られたときの definee を持っていない（eval_cref は eval の中だけ）。
+- TracePoint の :raise: C のメソッドが投げた例外は :c_call / :c_return を追っているときだけ出す（:raise だけを追うときは出ない。
+  korb_raise から Ruby の hook を呼べないため）。その :raise の method_id は呼んだ側（CRuby は C のメソッド名 :fetch など）。
+  Kernel#raise の中の c_call :exception / :initialize / :backtrace も出ない。
+- Thread の report_on_exception の表示に prelude のフレームが利用者のファイル名・大きな行番号で出る
+  （`ra.rb:13119:in 'BasicObject#instance_exec'`。CRuby はブロックの行だけ）。
+- `Zlib::Inflate.inflate("xx")` の文言が "data error"（CRuby は zlib の msg: "incorrect header check"）。
+- Zlib::GzipReader が #initialize で元の IO を最後まで読む（CRuby は 2 KB ずつ必要な分だけ）。読み切ると例外を出す IO
+  （fastimage の FiberStream）で readline の前に落ちる（fastimage の test_gzipped_file）。GzipReader を Zlib::Inflate の
+  ストリームで書き直す必要がある。
+- client_side_validations（w20）: regexp_property_values の C 拡張が koruby に無く、Ruby の代替が range_compressor gem を
+  require して LoadError（harness）。rails_best_practices（w20）の route_prepare の 2 件は、構文の誤った routes.rb を Ripper に
+  渡すときの部分木（Ripper の穴）。
+- method_missing で答える Method を #unbind すると missing が落ち、#inspect に `(*)` が付かない。
+- rkelly-remix（w19）の 3 件は harness: koruby の GEM_PATH が CRuby の gemhome の racc 1.8.1 を先に取り、その cparse は koruby で
+  読めないので pure Ruby の racc で動く。rkelly の文法は pure Ruby の racc の誤り回復で ASI が効かず、CRuby でも
+  `Racc_No_Extensions = true` にすると同じく nil を返す（koruby の root/ の racc は cparse.kompat.so を持つ）。
+- StringIO#read_nonblock / IO#read_nonblock の後、spawn で O_NONBLOCK を外したパイプに CRuby はまた O_NONBLOCK を付ける
+  （koruby は付けない。表に出る差は fcntl で読んだときだけ）。
 
 ## 未: 2026-10-26 に gem のテストで見つけた差（まとめ）
 

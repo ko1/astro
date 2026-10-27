@@ -52,33 +52,22 @@ module Zlib
   def zlib_version = ZLIB_VERSION
   # CRuby takes the seed through NUM2ULONG, so anything wider than a machine
   # word is a RangeError rather than a silent truncation.
-  def self.__check_seed(args)
-    return if args.size < 2
-    v = args[1]
+  SEED_MAX__ = 1 << 64
+  SEED_MIN__ = -(1 << 63)
+  private_constant :SEED_MAX__, :SEED_MIN__
+  def self.__check_seed(v)
     return if v.nil?
     v = v.to_int unless v.is_a?(Integer)
-    if v >= (1 << 64) || v < -(1 << 63)
-      raise RangeError, "bignum too big to convert into 'unsigned long'"
-    end
+    raise RangeError, "bignum too big to convert into 'unsigned long'" if v >= SEED_MAX__ || v < SEED_MIN__
   end
 
-  def crc32(*args) = (Zlib.__check_seed(args); __zlib_crc32(*args))
-  def adler32(*args) = (Zlib.__check_seed(args); __zlib_adler32(*args))
+  # no *args: a checksum loop allocates nothing per call (zip_kit counts)
+  def crc32(str = nil, crc = nil) = (Zlib.__check_seed(crc); crc.nil? ? __zlib_crc32(str) : __zlib_crc32(str, crc))
+  def adler32(str = nil, crc = nil) = (Zlib.__check_seed(crc); crc.nil? ? __zlib_adler32(str) : __zlib_adler32(str, crc))
   def crc_table = __zlib_crc_table
 
-  def crc32_combine(crc1, crc2, len2)
-    # crc32(a + b) from the two parts: shift crc1 through len2 zero bytes.
-    (len2.to_i).times { crc1 = __zlib_crc32("\0".b, crc1) }
-    crc1 ^ crc2
-  end
-
-  def adler32_combine(a1, a2, len2)
-    s1 = a1 & 0xffff
-    s2 = (a1 >> 16) & 0xffff
-    rem = len2 % 65521
-    ((s1 + (a2 & 0xffff) - 1) % 65521) |
-      (((rem * s1 + s2 + ((a2 >> 16) & 0xffff) - rem) % 65521) << 16)
-  end
+  def crc32_combine(crc1, crc2, len2) = __zlib_combine(false, crc1.to_int, crc2.to_int, len2.to_int)
+  def adler32_combine(a1, a2, len2) = __zlib_combine(true, a1.to_int, a2.to_int, len2.to_int)
 
   def deflate(str, level = DEFAULT_COMPRESSION) = Deflate.deflate(str, level)
   def inflate(str) = Inflate.inflate(str)
@@ -177,9 +166,9 @@ module Zlib
     private def __run(str, flush)
       __zstream_run(@h, str, flush)
     rescue RuntimeError => e
-      raise Zlib::DataError, "data error" if e.message.include?("error 1")
-      raise Zlib::NeedDict, "need dictionary" if e.message.include?("error 2")
-      raise Zlib::BufError, "buffer error"
+      raise Zlib::DataError, "data error", cause: nil if e.message.include?("error 1")
+      raise Zlib::NeedDict, "need dictionary", cause: nil if e.message.include?("error 2")
+      raise Zlib::BufError, "buffer error", cause: nil
     end
   end
 

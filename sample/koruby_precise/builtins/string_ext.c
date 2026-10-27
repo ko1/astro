@@ -1336,6 +1336,24 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
     if (enc_ok) KORB_STR_ENC_SET(KORB_REF_GET(self), newenc);
     return RESULT_OK(KORB_REF_GET(self));
 }
+/* buf.__copy_bytes(src, pos, len): buf's bytes become src's [pos, pos + len), buf keeps its encoding (StringIO#read) */
+static RESULT korb_m_str_copy_bytes(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_STR_MODIFY(c, slots, self);
+    const korb_value src = KORB_SLICE_GET(a, 0);
+    if (UNLIKELY(!KORB_STRING_P(src) || !FIXNUM_P(KORB_SLICE_GET(a, 1)) || !FIXNUM_P(KORB_SLICE_GET(a, 2))))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "__copy_bytes(String, Integer, Integer)");
+    const uint32_t sn = VAL2STR(src)->len;
+    const korb_sword_t pos = FIX2LONG(KORB_SLICE_GET(a, 1)), want = FIX2LONG(KORB_SLICE_GET(a, 2));
+    const uint32_t off = pos < 0 ? 0 : (pos > (korb_sword_t)sn ? sn : (uint32_t)pos);
+    const uint32_t n = want < 0 ? 0 : (want > (korb_sword_t)(sn - off) ? sn - off : (uint32_t)want);
+    char *const tmp = malloc(n ? n : 1);                  /* src may move in korb_str_ensure */
+    if (!tmp) abort();
+    memcpy(tmp, korb_str_ptr(VAL2STR(src)) + off, n);
+    KorbString *const ns = korb_str_ensure(c, slots, self, n);
+    memcpy(korb_str_ptr(ns), tmp, n); ns->len = n; korb_str_ptr(ns)[n] = '\0';
+    free(tmp);
+    return RESULT_OK(KORB_REF_GET(self));
+}
 static RESULT korb_m_str_getbyte(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)c;(void)slots;
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
