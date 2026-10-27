@@ -501,11 +501,11 @@ module Zlib
     end
 
     def self.zcat(io, **opts, &blk)
-      out = +""
+      out = +"".b                                  # CRuby's buffer is binary whatever the members' encoding
       loop do
         r = new(io, **opts)
         s = r.read
-        blk ? blk.call(s) : out << s
+        blk ? blk.call(s) : out << s.b
         u = r.unused or break
         io = StringIO.new(u)
       end
@@ -515,32 +515,38 @@ module Zlib
     def initialize(io, **opts)
       super()
       @io = io
-      # CRuby always reads with an explicit size, and a source io may only
-      # implement that arity.
-      raw = +"".b
-      while (chunk = io.read(16384))
-        break if chunk.empty?
-        raw << chunk.b
-      end
-      @data = __parse(raw)
+      @raw = +"".b                 # the compressed bytes read so far
+      @src_eof = false
+      @use_read = false
+      @data = +"".b                # what was inflated so far; @pos is the reader's place in it
       @pos = 0
       @pos_bias = 0
       @lineno = 0
+      @crc = 0
+      @z_end = false
       @external_encoding = opts[:external_encoding]
       @internal_encoding = opts[:internal_encoding]
       @encoding = opts[:encoding]
+      __read_header
+      @inflater = Zlib::Inflate.new(-MAX_WBITS)
     end
 
     def read(len = nil, outbuf = nil)
       __check
       if len.nil?
+        __fill_all
+      else
+        __fill_upto(@pos + len)
+      end
+      if len.nil?
+        __at_end if @pos >= @data.bytesize
         s = @data.byteslice(@pos..) || +"".b
         @pos = @data.bytesize
         s = s.dup.force_encoding(__enc)
       else
         raise ArgumentError, "negative length #{len} given" if len < 0
         return outbuf ? outbuf.replace(+"".b) : +"".b if len == 0
-        return nil if @pos >= @data.bytesize
+        (__at_end; return nil) if @pos >= @data.bytesize
         s = @data.byteslice(@pos, len) || +"".b
         @pos += s.bytesize
       end
@@ -548,15 +554,22 @@ module Zlib
     end
 
     def readpartial(len, outbuf = nil)
+      __fill_upto(@pos + 1)
+      __at_end if @pos >= @data.bytesize && len > 0
       raise EOFError, "end of file reached" if @pos >= @data.bytesize && len > 0
       read(len, outbuf)
     end
 
     def gets(sep = $/, limit = nil)
       __check
+      if sep.nil? || sep == "" then __fill_all                    # the rest / paragraph mode
+      else
+        s = sep.b
+        __fill_step until @z_end || @data.index(s, @pos) || (limit && @data.bytesize - @pos >= limit + 4)
+      end
       if sep == ""                      # paragraph mode: skip blank lines, stop at "\n\n"
         @pos += 1 while @pos < @data.bytesize && @data.getbyte(@pos) == 10
-        return nil if @pos >= @data.bytesize
+        (__at_end; return nil) if @pos >= @data.bytesize
         rest = @data.byteslice(@pos..)
         i = rest.index("\n\n".b)
         line = i ? rest.byteslice(0, i + 2) : rest
@@ -566,7 +579,7 @@ module Zlib
         @lineno += 1
         return ($_ = line.dup.force_encoding(__enc))
       end
-      return nil if @pos >= @data.bytesize
+      (__at_end; return nil) if @pos >= @data.bytesize
       rest = @data.byteslice(@pos..)
       i = sep ? rest.index(sep) : nil
       line = i ? rest[0, i + sep.length] : rest
@@ -588,14 +601,16 @@ module Zlib
 
     def getc
       __check
-      return nil if @pos >= @data.bytesize
+      __fill_upto(@pos + 4)
+      (__at_end; return nil) if @pos >= @data.bytesize
       c = @data.byteslice(@pos, 4).to_s.force_encoding(__enc)[0]
       @pos += c.bytesize
       c
     end
     def readchar = (getc or raise EOFError, "end of file reached")
     def getbyte
-      return nil if @pos >= @data.bytesize
+      __fill_upto(@pos + 1)
+      (__at_end; return nil) if @pos >= @data.bytesize
       b = @data.getbyte(@pos); @pos += 1; b
     end
     def readbyte = (getbyte or raise EOFError, "end of file reached")
@@ -621,84 +636,139 @@ module Zlib
       nil
     end
 
-    def eof? = @pos >= @data.bytesize
+    def eof? = (__fill_upto(@pos + 1); @pos >= @data.bytesize)
     alias eof eof?
     def pos = @pos + @pos_bias
     alias tell pos
     def lineno = @lineno
     def lineno=(n); @lineno = n; end
     def rewind
+      __fill_all                                       # the source is read through before it moves
       @io.seek(0, IO::SEEK_SET) if @io.respond_to?(:seek)   # CRuby rewinds the source io
       @pos = 0
       @pos_bias = 0
       @lineno = 0
       0
     end
-    def unused = @pos >= @data.bytesize ? @unused : nil   # what follows this member, once it is read through
+    def unused = (@z_end && @pos >= @data.bytesize ? (__at_end; @unused) : nil)   # what follows this member, once it is read through
     def external_encoding = @encoding || @external_encoding || Encoding.default_external
 
     def close
       return nil if @closed
       @closed = true
       @io.close if @io.respond_to?(:close)
+      raise(*@footer_err) if @z_end && @footer_err && @pos >= @data.bytesize
       @io
     end
 
     def finish                                         # ends the gzip stream, leaves the IO open
       raise Zlib::GzipFile::Error, "closed gzip stream" if @closed
       @closed = true
+      raise(*@footer_err) if @z_end && @footer_err && @pos >= @data.bytesize
       @io
     end
 
-    private def __enc = @encoding || @external_encoding || Encoding::BINARY
+    private def __enc = @encoding || @external_encoding || Encoding.default_external
     private def __check
       raise Zlib::GzipFile::Error, "closed gzip stream" if @closed
     end
 
-    # Parse the gzip wrapper, inflate the body, and verify CRC + ISIZE.
-    private def __parse(raw)
-      raise Zlib::GzipFile::Error, "not in gzip format" if raw.bytesize < 18
-      raise Zlib::GzipFile::Error, "not in gzip format" unless raw.getbyte(0) == 0x1f && raw.getbyte(1) == 0x8b
-      raise Zlib::GzipFile::Error, "unsupported compression method" unless raw.getbyte(2) == 8
-      flg = raw.getbyte(3)
-      @mtime = Time.at(raw.byteslice(4, 4).unpack1("V"))
-      @level = raw.getbyte(8) == 2 ? BEST_COMPRESSION : (raw.getbyte(8) == 4 ? BEST_SPEED : DEFAULT_COMPRESSION)
-      @os_code = raw.getbyte(9)
+    # gzfile_read_raw: 2 KB of the source by #readpartial, else #read; false at its end
+    private def __raw_more
+      return false if @src_eof
+      chunk = begin
+                @use_read ? @io.read(2048) : @io.readpartial(2048)
+              rescue NoMethodError
+                raise if @use_read
+                @use_read = true
+                retry
+              rescue EOFError
+                nil
+              end
+      if chunk.nil? || chunk.empty?
+        @src_eof = true
+        return false
+      end
+      @raw << chunk.b
+      true
+    end
+    private def __raw_need(n)
+      while @raw.bytesize < n
+        return false unless __raw_more
+      end
+      true
+    end
+    private def __raw_upto_nul(i)
+      until (j = @raw.index("\0".b, i))
+        raise Zlib::GzipFile::Error, "not in gzip format" unless __raw_more
+      end
+      j
+    end
+
+    # The gzip wrapper up to the deflate body (@fed: the body's first byte)
+    private def __read_header
+      raise Zlib::GzipFile::Error, "not in gzip format" unless __raw_need(10)
+      raise Zlib::GzipFile::Error, "not in gzip format" unless @raw.getbyte(0) == 0x1f && @raw.getbyte(1) == 0x8b
+      raise Zlib::GzipFile::Error, "unsupported compression method" unless @raw.getbyte(2) == 8
+      flg = @raw.getbyte(3)
+      @mtime = Time.at(@raw.byteslice(4, 4).unpack1("V"))
+      @level = @raw.getbyte(8) == 2 ? BEST_COMPRESSION : (@raw.getbyte(8) == 4 ? BEST_SPEED : DEFAULT_COMPRESSION)
+      @os_code = @raw.getbyte(9)
       i = 10
       if (flg & 0x04) != 0                                  # FEXTRA
-        xlen = raw.byteslice(i, 2).unpack1("v"); i += 2 + xlen
+        raise Zlib::GzipFile::Error, "not in gzip format" unless __raw_need(i + 2)
+        xlen = @raw.byteslice(i, 2).unpack1("v"); i += 2 + xlen
+        raise Zlib::GzipFile::Error, "not in gzip format" unless __raw_need(i)
       end
       if (flg & 0x08) != 0                                  # FNAME
-        j = raw.index("\0".b, i); @orig_name = raw.byteslice(i, j - i); i = j + 1
+        j = __raw_upto_nul(i); @orig_name = @raw.byteslice(i, j - i); i = j + 1
       end
       if (flg & 0x10) != 0                                  # FCOMMENT
-        j = raw.index("\0".b, i); @comment = raw.byteslice(i, j - i); i = j + 1
+        j = __raw_upto_nul(i); @comment = @raw.byteslice(i, j - i); i = j + 1
       end
-      i += 2 if (flg & 0x02) != 0                           # FHCRC
-      body = raw.byteslice(i, raw.bytesize - i - 8)
-      raise Zlib::GzipFile::NoFooter, "footer is not found" if body.nil?
-      fpos = raw.bytesize - 8                               # the footer: where this member's deflate stream ends
-      begin
-        z = Zlib::Inflate.new(-MAX_WBITS)
-        z.inflate(raw.byteslice(i, raw.bytesize - i))
-        fpos = i + z.total_in if z.stream_end? && i + z.total_in + 8 <= raw.bytesize
-      rescue Zlib::Error
-      ensure
-        z&.close
+      if (flg & 0x02) != 0                                  # FHCRC
+        raise Zlib::GzipFile::Error, "not in gzip format" unless __raw_need(i + 2)
+        i += 2
       end
-      @unused = fpos + 8 < raw.bytesize ? raw.byteslice(fpos + 8, raw.bytesize - fpos - 8) : nil
-      body = raw.byteslice(i, fpos - i)
+      @fed = i
+    end
+
+    # Inflate what the source has next; at the deflate stream's end check the footer (CRC + ISIZE)
+    private def __fill_step
+      return if @z_end
+      raise Zlib::GzipFile::Error, "unexpected end of file" if @fed >= @raw.bytesize && !__raw_more
+      before = @inflater.total_in
       out = begin
-              __zlib_inflate(body, -MAX_WBITS)
-            rescue RuntimeError
+              @inflater.inflate(@raw.byteslice(@fed, @raw.bytesize - @fed))
+            rescue Zlib::Error
               raise Zlib::GzipFile::Error, "invalid compressed data"
             end
-      want_crc, want_len = raw.byteslice(fpos, 8).unpack("VV")
-      @crc = Zlib.crc32(out)
-      raise Zlib::GzipFile::LengthError, "invalid compressed data -- length error" if want_len != (out.bytesize & 0xffffffff)
-      raise Zlib::GzipFile::CRCError, "invalid compressed data -- crc error" if want_crc != @crc
-      out
+      @crc = Zlib.crc32(out, @crc)
+      @data << out
+      unless @inflater.stream_end?
+        @fed = @raw.bytesize
+        return
+      end
+      foot = @fed + (@inflater.total_in - before)
+      @inflater.close
+      @z_end = true
+      unless __raw_need(foot + 8)
+        @footer_err = [Zlib::GzipFile::NoFooter, "footer is not found"]
+        return
+      end
+      want_crc, want_len = @raw.byteslice(foot, 8).unpack("VV")
+      @unused = foot + 8 < @raw.bytesize ? @raw.byteslice(foot + 8, @raw.bytesize - foot - 8) : nil
+      @footer_err = if want_len != (@data.bytesize & 0xffffffff) then [Zlib::GzipFile::LengthError, "invalid compressed data -- length error"]
+                    elsif want_crc != @crc then [Zlib::GzipFile::CRCError, "invalid compressed data -- crc error"]
+                    end
     end
+    # a read that finds nothing left: the footer's verdict (gzfile_check_footer)
+    private def __at_end
+      __fill_all
+      raise(*@footer_err) if @footer_err
+    end
+    private def __fill_upto(n) = (__fill_step while !@z_end && @data.bytesize < n)
+    private def __fill_all = (__fill_step until @z_end)
   end
 
   def gzip(str, level: nil, strategy: nil)

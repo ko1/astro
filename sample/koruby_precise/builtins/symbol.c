@@ -1193,7 +1193,7 @@ static korb_value korb_meth_owner_raw(CTX *c, const KorbMethod *const m) {
     if (m->default_new)                                             /* the default allocator is Class#new, */
         return korb_builtin_class_obj(c->vm, KORB_C_CLASS);   /* never the singleton it was read from */
     if (m->owner != KORB_NIL) return m->owner;           /* fixed owner (e.g. from super_method) */
-    if (m->missing) return korb_dispatch_class(c, m->recv);   /* CRuby: the receiver's class */
+    if (m->missing) return m->unbound ? m->recv : korb_dispatch_class(c, m->recv);   /* CRuby: the receiver's class */
     /* the class whose table actually holds the entry: `public :m` on an
      * inherited private method (and alias_method) put a copy in the reopening
      * class and CRuby reports THAT as the owner — the entry's own ->owner still
@@ -1530,6 +1530,7 @@ static RESULT korb_m_meth_unbind(CTX *c, korb_value *slots, korb_ref self, korb_
         if (src->owner != KORB_NIL) ARO_STORE(c, um, (korb_value *)(uintptr_t)&um->owner, src->owner);
         um->from_super = src->from_super;
         um->mro_pos = src->mro_pos;
+        um->missing = src->missing;                   /* a method_missing-backed one stays that */
     }
     return r;
 }

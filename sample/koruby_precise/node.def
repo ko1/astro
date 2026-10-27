@@ -1869,6 +1869,8 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
             { const korb_value cr = korb_def_cref_at(c->vm, definee, &slots[dc_off]); if (KORB_CLASS_P(cr) && cr != definee) { definee = cr; nested = true; } }
         else if (!KORB_CLASS_P(definee) && dc_off != INT32_MIN)
             { const korb_value cr = korb_body_cref(c, definee, slots[dc_off], cref_name); if (KORB_CLASS_P(cr)) { definee = cr; nested = true; } }
+        else if (dc_off != INT32_MIN && ((uintptr_t)slots[dc_off] & 7u) == KORB_FID_METHOD)   /* a class self: the method's own cref */
+            { const korb_value cr = korb_method_lex_cref(c, slots[dc_off]); if (KORB_CLASS_P(cr) && cr != definee) { definee = cr; nested = true; } }
         /* Written inside a BLOCK: this frame's identity names the block, not a
          * method, so the cref is the lexically enclosing class/module — the
          * parser baked its name (`[1].each { def m; end }` in a class body). */
@@ -1905,6 +1907,11 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
         else if (UNLIKELY(dc_off != INT32_MIN && ((uintptr_t)slots[dc_off] & 7u) == KORB_FID_BLOCK))
             korb_method_set_block_cref(c, slots[0], mid, KORB_FBASE_AT(slots, dc_off), cref_name);   /* `Class.new do def m = @@x end` */
         if (nested) VAL2CLASS(slots[0])->cur_visibility = saved_vis;   /* re-read: the def may have moved it */
+        if (UNLIKELY(rm.len > 0)) {                  /* Warning.warn's caller: this frame, as for method_added below */
+            uint32_t wfs = 0, wln = 0;
+            korb_get_srcloc(c->vm, body, &wfs, &wln);
+            korb_flink_stage_at(c, &slots[self_off + 1], wln);
+        }
         CHECK(korb_redef_send(c, slots + 1, &rm));   /* a raise keeps the new def and skips the hook (CRuby) */
         /* method_added — or singleton_method_added when the definee is a
          * singleton class (`class << obj; def m; end; end`).  The hook is
@@ -1924,6 +1931,11 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
         struct korb_redef_msg rm = { 0 };
         if (c->vm->boot_done) korb_warn_method_redef_def(c, &rm, KORB_NIL, mid, body);
         korb_method_define(c, mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, locals_cnt, uses_block, (struct Node **)opt_defaults, kw_info, param_info, locals_info, priv);
+        if (UNLIKELY(rm.len > 0)) {                  /* Warning.warn's caller: this frame */
+            uint32_t wfs = 0, wln = 0;
+            korb_get_srcloc(c->vm, body, &wfs, &wln);
+            korb_flink_stage_at(c, &slots[self_off + 1], wln);
+        }
         CHECK(korb_redef_send(c, slots, &rm));
         if (priv) {   /* a top-level def is an Object method: Object.method_added fires (CRuby) */
             uint32_t fsym = 0, fline = 0;

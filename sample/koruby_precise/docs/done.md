@@ -3,6 +3,30 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-27 に入れたもの（5）: w19 / w20 の gem のテスト（fastimage・rdf-turtle・ebnf・acts_as_tree・action_caching・benchmark-driver）
+
+- Zlib::GzipReader が元の IO を 2 KB ずつ（#readpartial、無ければ #read）必要な分だけ読む（#initialize で最後まで読んでいた。
+  読み切ると例外を出す fastimage の FiberStream で readline の前に落ちた）。フッタ（CRC・長さ）の判定は CRuby と同じく
+  終わりで読もうとしたとき（read / gets / getc / unused / close / finish）に出し、deflate の途中で切れたものは
+  "unexpected end of file"。gets / read / getc は default_external で返す（read(n) は binary）。zcat は binary。
+- `recv.m ||= v` / `&&=` / `op=` の読みと書きが private / protected を確かめていなかった（rdf-spec の `@info.format ||= …` で
+  private な Kernel#format が走り "no format string given"。rdf-turtle の 177 件）。`self.m op= v` は通る。
+- クラス本体に書いたブロックの中の `using` を、後でメソッドから yield すると "not permitted in methods" になっていた（外を
+  捕まえないブロックの EP がもう無いクラス本体の位置を指し、そこに別のメソッドのフレームがあった。ebnf）。
+- 拡張したモジュールのメソッドの中の `def` が、self（クラス）ではなくそのメソッドの cref に入る（acts_as_tree の
+  `def leaves`。`A.mk` をサブクラスから呼んでも A#x）。
+- instance_exec / instance_eval に渡した Symbol#to_proc の Proc（`&pr`）は、受け手を呼び手として送る（protected に届く。
+  リテラルの `&:sym` はそうなっていたが、Proc は外からの呼び出しとして送っていた。actionpack-action_caching の
+  `cache_path: :protected_method`）。`instance_eval(&:sym)` も同じ。
+- `Struct.new(*a, &block)` / `Data.define(*a, &block)` に `&` で渡したブロックの中でクラスのメソッド（`private`・`attr_accessor`）を
+  呼ぶと SEGV（転送の印を env として yield していた。Class.new と同じく Proc 自身の env で回す。benchmark-driver の 5 ファイル）。
+- `defined?(A::B.m)` / `defined?(A::B::C)` / `defined?(a.b.c)` は受け手の土台（定数・定数パス）を先に defined? で確かめ、
+  const_missing を呼ばない（受け手は 1 回だけ評価）。rspec-core の `defined?(RSpec::Mocks.configuration)` が RSpec.const_missing で
+  rspec-mocks を読み込み、disable_monkey_patching! が Class#any_instance を undef して mocha の any_instance を隠していた（savon）。
+- `def` の再定義の警告で呼ばれる Warning.warn の中の `caller` が空だった（node_def が呼ぶ前に段を置く。warning gem の一部）。
+- method_missing で答える Method を #unbind しても `(*)` の #inspect と owner（受け手のクラス）が保たれる。
+- hand test: gem_w19_fixes_1027e.rb（修正前のバイナリは gzip の CRC の行で例外で止まり、72 行違う）。
+
 ## 2026-10-27 に入れたもの（4）: w20 の gem のテスト（yabeda・action_args・docx・zip_kit・rollbar・protobuf・subprocess ほか）
 
 - refinement の探索を CRuby と同じく「受け手の祖先のうち近いものの refinement」に（同じ相手なら後の `using`）。Hash と Object を

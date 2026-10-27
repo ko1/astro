@@ -3480,19 +3480,30 @@ RESULT korb_blk_definee(CTX *c, korb_value *slots, korb_value block_id) {
     if (KORB_CLASS_P(d) || !korb_singleton_able(c->vm, d)) return RESULT_OK(KORB_CLASS_P(d) ? d : KORB_NIL);
     return korb_obj_singleton_for_eval(c, slots, d);
 }
+/* A plain Symbol#to_proc handed as `&pr` (no bound receiver / Method / refinements): its mid, else 0 */
+static uint32_t korb_cproc_symproc_mid(const NODE *const block, const korb_value *const cself) {
+    if (block != KORB_BLK_CPROC || cself == NULL || !KORB_PROC_P(*cself)) return 0;
+    const KorbProc *const p = VAL2PROC(*cself);
+    return (p->iseq == NULL && p->meth == 0 && p->self == KORB_NIL && p->refine_set == KORB_NIL) ? p->sym_mid : 0;
+}
+/* instance_exec / instance_eval's symbol proc: slots[0].mid(slots[1..argc)) called from `caller` (the receiver), so a
+ * protected method is reachable; a private one stays out */
+static RESULT korb_exec_symproc(CTX *c, korb_value *slots, const uint32_t mid, const uint32_t argc, const korb_value caller) {
+    const struct korb_method *const sm = korb_class_find_method(korb_dispatch_class(c, slots[0]), mid, NULL);
+    return korb_send_vis(c, slots + argc, mid, 0, argc - 1, sm != NULL && sm->visibility == 1 ? KORB_VIS_OUTSIDE : caller);
+}
 static RESULT korb_obj_exec_impl(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, bool singleton_definee) {
     if (UNLIKELY(block == NULL)) return korb_raise(c, slots, KORB_E_LOCALJUMP, 0, "no block given (yield)");
     const uint32_t argc = KORB_SLICE_LEN(a);
     if (block == KORB_BLK_CPROC) {                       /* forwarded Symbol/Method#to_proc: fixed binding, self-rebind is moot */
         for (uint32_t i = 0; i < argc; i++) slots[i] = KORB_SLICE_GET(a, i);
+        const uint32_t smid = argc >= 1 ? korb_cproc_symproc_mid(block, cself) : 0;
+        if (smid != 0) return korb_exec_symproc(c, slots, smid, argc, KORB_REF_GET(self));
         return korb_block_yield(c, slots + argc, block, def_env, slots, argc, cself);
     }
     if (block->head.kind == &kind_node_entry && block->u.node_entry.symproc_mid != 0 && argc >= 1) {
         for (uint32_t i = 0; i < argc; i++) slots[i] = KORB_SLICE_GET(a, i);   /* the receiver calls: protected reachable */
-        const uint32_t smid = block->u.node_entry.symproc_mid;
-        const struct korb_method *const sm = korb_class_find_method(korb_dispatch_class(c, slots[0]), smid, NULL);
-        return korb_send_vis(c, slots + argc, smid, 0, argc - 1,
-                             sm != NULL && sm->visibility == 1 ? KORB_VIS_OUTSIDE : KORB_REF_GET(self));   /* private stays out */
+        return korb_exec_symproc(c, slots, block->u.node_entry.symproc_mid, argc, KORB_REF_GET(self));
     }
     slots[0] = KORB_REF_GET(self);                      /* new self = receiver (rooted self cell) */
     for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
@@ -3675,9 +3686,14 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
         c->cvar_cref = korb_cvar_cref_or_top(korb_cvar_self_class_pub(c, def_env == KORB_BLK_FWD || block == KORB_BLK_CPROC
                                                    ? VAL2PROC(*cself)->self : KORB_CSELF_VAL(cself)));
     RESULT r;
-    if (block == KORB_BLK_CPROC)                          /* forwarded C-proc: fixed binding */
+    if (block == KORB_BLK_CPROC && korb_cproc_symproc_mid(block, cself) != 0)   /* `instance_eval(&:sym.to_proc)`: self.sym */
+        r = korb_exec_symproc(c, slots, korb_cproc_symproc_mid(block, cself), 1, slots[0]);
+    else if (block == KORB_BLK_CPROC)                     /* forwarded C-proc: fixed binding */
         r = korb_block_yield(c, slots + 1, block, def_env, slots, 1, cself);
-    else {
+    else if (block->head.kind == &kind_node_entry && block->u.node_entry.symproc_mid != 0 && def_env != KORB_BLK_FWD) {
+        slots[1] = slots[0];                             /* `instance_eval(&:sym)`: self.sym, called by self */
+        r = korb_exec_symproc(c, slots + 1, block->u.node_entry.symproc_mid, 1, slots[0]);
+    } else {
         slots[1] = slots[0];                             /* arg0 = receiver */
         if (def_env == KORB_BLK_FWD) {                    /* forwarded Proc: keep ITS closure env, rebind self only */
             slots[2] = VAL2PROC(*cself)->env;

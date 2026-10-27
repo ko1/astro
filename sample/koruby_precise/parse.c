@@ -433,6 +433,16 @@ kp_line(struct kp_ctx *tc, const pm_node_t *node)
 }
 static uint32_t kp_cur_line(struct kp_ctx *tc) { return tc->cur_node ? kp_line(tc, tc->cur_node) : 0; }
 static void bake_add(struct kp_ctx *tc, int32_t *cell);   /* fwd */
+/* kp_send0 / kp_send1 for a call the source wrote (`recv.m op= v`'s read and write): private / protected checked */
+static NODE *kp_send_vis(struct kp_ctx *tc, uint32_t mid, uint32_t line, NODE *recv, NODE *a0) {
+    const uint32_t cnt = a0 != NULL ? 2u : 1u;
+    NODE **argv = malloc(sizeof(NODE *) * cnt); if (!argv) abort();
+    argv[0] = recv;
+    if (a0 != NULL) argv[1] = a0;
+    NODE *const call = KP_LINK(tc, node_send, mid, kp_flink(tc, line), -1 - tc->chain - (int32_t)cnt - KORB_FRAME_HDR, argv, cnt);
+    bake_add(tc, &call->u.node_send.self_off);   /* the caller's self, as a plain call's */
+    return kp_sdi_tag(tc, call, mid, cnt - 1u);
+}
 /* TracePoint: record `n` (a statement starting a line, or a def / block / class body) for korb_trace_swap.  The
  * frame's self / identity cells are recorded from here, so this runs before the frame is popped (bake). */
 static struct korb_trace_rec *
@@ -6623,7 +6633,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         WITH_CHAIN(tc, bsc, ({
             NODE *g_recv, *get, *val;
             WITH_CHAIN(tc, KP_SEND0_SC, (g_recv = bake_lget(tc, t0)));
-            get = kp_send0(tc, read_mid, line, g_recv);
+            get = kp_send_vis(tc, read_mid, line, g_recv, NULL);
             val = transduce(tc, cw->value);
             newval = (op != KP_BINOP_NONE) ? alloc_binop(tc, op, get, val, line) : kp_send1(tc, opmid, line, get, val);
         }));
@@ -6631,7 +6641,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         /* recv.attr = t1 */
         NODE *s_recv, *s_val;
         WITH_CHAIN(tc, KP_SEND1_SC, (s_recv = bake_lget(tc, t0), s_val = bake_lget(tc, t1)));
-        NODE *set = kp_send1(tc, write_mid, line, s_recv, s_val);
+        NODE *set = kp_send_vis(tc, write_mid, line, s_recv, s_val);
         NODE *body = ALLOC_node_seq(store_newval, ALLOC_node_seq(set, bake_lget(tc, t1)));
         /* `recv&.attr op= v` — a nil receiver yields nil and runs nothing else */
         if (cw->base.flags & PM_CALL_NODE_FLAGS_SAFE_NAVIGATION)
@@ -6653,11 +6663,11 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         NODE *store_recv = bake_lset(tc, t0, transduce(tc, cw->receiver));
         NODE *g_recv;
         WITH_CHAIN(tc, KP_SEND0_SC, (g_recv = bake_lget(tc, t0)));
-        NODE *get = kp_send0(tc, read_mid, line, g_recv);
+        NODE *get = kp_send_vis(tc, read_mid, line, g_recv, NULL);
         NODE *store_val = bake_lset(tc, t1, transduce(tc, cw->value));   /* only the taken branch runs it */
         NODE *s_recv, *s_val;
         WITH_CHAIN(tc, KP_SEND1_SC, (s_recv = bake_lget(tc, t0), s_val = bake_lget(tc, t1)));
-        NODE *set = kp_send1(tc, write_mid, line, s_recv, s_val);
+        NODE *set = kp_send_vis(tc, write_mid, line, s_recv, s_val);
         NODE *set_branch = ALLOC_node_seq(store_val, ALLOC_node_seq(set, bake_lget(tc, t1)));
         NODE *body = is_or ? ALLOC_node_or(get, set_branch) : ALLOC_node_and(get, set_branch);
         /* `recv&.attr ||= v` / `&&=` — a nil receiver yields nil, reads nothing */
@@ -7128,7 +7138,13 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 return ALLOC_node_and(kp_defined_const(tc, an, self_off),
                                       ALLOC_node_defined_cpath_dyn(build_const_read(tc, an, kp_line(tc, v)), kp_intern_cid(tc, cp->name)));
             }
-            if (cp->parent != NULL)                                  /* nested/dynamic parent → evaluate it, then probe */
+            if (cp->parent != NULL && PM_NODE_TYPE_P(cp->parent, PM_CONSTANT_PATH_NODE)) {   /* `A::B::C`: A::B defined first */
+                pm_defined_node_t pdn = *(const pm_defined_node_t *)node;
+                pdn.value = (pm_node_t *)cp->parent;
+                NODE *const pchk = transduce(tc, (const pm_node_t *)&pdn);
+                return ALLOC_node_and(pchk, ALLOC_node_defined_cpath_dyn(transduce(tc, cp->parent), kp_intern_cid(tc, cp->name)));
+            }
+            if (cp->parent != NULL)                                  /* dynamic parent → evaluate it, then probe */
                 return ALLOC_node_defined_cpath_dyn(transduce(tc, cp->parent), kp_intern_cid(tc, cp->name));
             /* `defined?(::TOP)` is `defined?(Object::TOP)` — owner-aware, so a
              * constant private to Object answers nil */
@@ -7169,11 +7185,15 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 NODE *const achk = cn->arguments ? kp_defined_args(tc, node, (const pm_node_t *const *)cn->arguments->arguments.nodes,
                                                                     cn->arguments->arguments.size, NULL) : NULL;
                 if (achk) _dc = ALLOC_node_and(achk, _dc);
-                if (PM_NODE_TYPE_P(cn->receiver, PM_GLOBAL_VARIABLE_READ_NODE) ||
-                    PM_NODE_TYPE_P(cn->receiver, PM_INSTANCE_VARIABLE_READ_NODE) ||
-                    PM_NODE_TYPE_P(cn->receiver, PM_CLASS_VARIABLE_READ_NODE)) {
+                const pm_node_t *rbase = cn->receiver;               /* `defined?(A::B.c.d)`: A::B, read once, no const_missing */
+                while (PM_NODE_TYPE_P(rbase, PM_CALL_NODE) && ((const pm_call_node_t *)rbase)->receiver != NULL)
+                    rbase = ((const pm_call_node_t *)rbase)->receiver;
+                if (PM_NODE_TYPE_P(rbase, PM_GLOBAL_VARIABLE_READ_NODE) ||
+                    PM_NODE_TYPE_P(rbase, PM_INSTANCE_VARIABLE_READ_NODE) ||
+                    PM_NODE_TYPE_P(rbase, PM_CLASS_VARIABLE_READ_NODE) ||
+                    PM_NODE_TYPE_P(rbase, PM_CONSTANT_READ_NODE) || PM_NODE_TYPE_P(rbase, PM_CONSTANT_PATH_NODE)) {
                     pm_defined_node_t rdn = *(const pm_defined_node_t *)node;   /* reuse this node's shape */
-                    rdn.value = (pm_node_t *)cn->receiver;
+                    rdn.value = (pm_node_t *)rbase;
                     /* node_and stages nothing (slot_count 0), so both sides sit
                      * at this cursor — an extra chain hop here made the ivar /
                      * cvar receiver read the wrong self cell. */

@@ -121,7 +121,7 @@
   （korb_warn_serious が位置を取らない。呼び出し元は 10 か所ほど）。
 - BasicObject のサブクラスの instance_methods の並び（CRuby は表の順）。
 - `extend self` したモジュールが、特異クラスの祖先から重複除去で消える（mini_portile2。todo の二重 include と同じ根）。
-- Ripper のイベントの順序と lineno / column（sord・annotaterb）、構文エラーの "expecting ..." の文言（rspec-given・yard-junk）。
+- Ripper のイベントの順序と lineno / column（sord・annotaterb: parser event の column は CRuby では先読みしたトークンの位置。`require 'x'` の on_command が CRuby 1:23 / koruby 1:22）、構文エラーの "expecting ..." の文言（rspec-given・yard-junk）。
 - C 拡張の rb_thread_call_without_gvl が他の thread を止める（httpi・savon のハング、既知）。statsd-instrument の UDS sink は
   送信のたびに thread が切り替わらず送信バッファが埋まって止まる（sendmsg の後に Thread.pass を入れると CRuby と同じ回数になる）。
 - モジュール本体で書いたブロックを別のメソッド経由で define_method に渡すと、その中のブロックで refinement が切れる（bullet。
@@ -136,9 +136,9 @@
   無い。jaro_winkler の kompat .so が未 build。minitest-retry の子プロセスに w14shims が効かない。
 - 設計上合わせないもの: GC.stat(:total_allocated_objects)（minitest-gcstats）、ObjectSpace.memsize_of（benchmark-malloc）、
   GC の停止が性能比の窓に入る（rack-app）、割り当て数（dogstatsd-ruby）。
-- C から出す警告（未初期化の gvar、メソッドの再定義）で呼ばれる Warning.warn の中の `caller` に、警告を出したフレーム
-  （`Object#foo`・`block in …`・`<class:Q>`）が無い（warning gem の :backtrace、test_warning の 2 件）。ノードの C が
-  Ruby を呼ぶ前に c->carry_base を段に置いていない。node_def は dc_off から置けるが、gvar の読みには段を指す operand が無い。
+- C から出す警告で呼ばれる Warning.warn の中の `caller` が空（warning gem の :backtrace、test_warning の 2 件）。`def` の再定義は
+  10/27 に直した（node_def が段を置く）。残り: 未初期化の gvar の読み（段を指す operand が無い）と、parse 時に node_attr に
+  なる `attr_accessor :a` の再定義（`Module#attr_accessor` のフレームがそもそも無いので method_added の caller にも出ない）。
 - GC で回収されたオブジェクトの finalizer が走らない（prelude/system.rb の FINALIZERS__ が obj を強く持ち、終了時にだけ回す）。
   rdf の spec/util/cache_spec.rb の「GC.start で使われない参照が消える」（ObjectSpaceCache の define_finalizer）。10/27 に
   ObjectSpace._id2ref を外す（CRuby master と同じ）までは、koruby も CRuby も 1 failure で数は合っていたが、落ちる例が違った。
@@ -152,13 +152,18 @@
 - Thread の report_on_exception の表示に prelude のフレームが利用者のファイル名・大きな行番号で出る
   （`ra.rb:13119:in 'BasicObject#instance_exec'`。CRuby はブロックの行だけ）。
 - `Zlib::Inflate.inflate("xx")` の文言が "data error"（CRuby は zlib の msg: "incorrect header check"）。
-- Zlib::GzipReader が #initialize で元の IO を最後まで読む（CRuby は 2 KB ずつ必要な分だけ）。読み切ると例外を出す IO
-  （fastimage の FiberStream）で readline の前に落ちる（fastimage の test_gzipped_file）。GzipReader を Zlib::Inflate の
-  ストリームで書き直す必要がある。
+- C 拡張の代わりに Ruby で書いた lib/ruby/*.rb（zlib・date ほか）の中から出た例外の backtrace に、その .rb の私的なフレーム
+  （`zlib.rb:169:in 'Zlib::ZStream#__run'`…）が並ぶ。CRuby は C のメソッド 1 段（呼び手の file:line に 'Zlib::Inflate.inflate'）。
 - client_side_validations（w20）: regexp_property_values の C 拡張が koruby に無く、Ruby の代替が range_compressor gem を
   require して LoadError（harness）。rails_best_practices（w20）の route_prepare の 2 件は、構文の誤った routes.rb を Ripper に
   渡すときの部分木（Ripper の穴）。
 - method_missing で答える Method を #unbind すると missing が落ち、#inspect に `(*)` が付かない。
+- backports（w19）の test_inspect: `"foo".each_char.lazy.inspect` が `#<Enumerator::Lazy: ["f", "o", "o"]>`（CRuby は
+  `#<Enumerator::Lazy: #<Enumerator: "foo":each_char>>`）。koruby の Enumerator は値を先に作るので Lazy の source が配列になる。
+- rack-timeout（w19）の env_settings_test の test_term: SIGTERM より先に RequestTimeoutException が届く（単体の
+  「別スレッドから自分に kill → main.raise」では CRuby と同じ順。wrapper で読むと test が 2 本しか数えられない）。未調査。
+- savon（w19）: number_conversion_example_spec の 3 本のスレッドで `uninitialized constant HTTPClient::WWWAuth::BasicAuth`
+  （WWWAuth#initialize の中の字句の定数探索）。httpclient を 3 スレッドで同時に require / new する単体の再現では起きない。
 - rkelly-remix（w19）の 3 件は harness: koruby の GEM_PATH が CRuby の gemhome の racc 1.8.1 を先に取り、その cparse は koruby で
   読めないので pure Ruby の racc で動く。rkelly の文法は pure Ruby の racc の誤り回復で ASI が効かず、CRuby でも
   `Racc_No_Extensions = true` にすると同じく nil を返す（koruby の root/ の racc は cparse.kompat.so を持つ）。

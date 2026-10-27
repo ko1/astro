@@ -4687,7 +4687,7 @@ static void korb_def_struct_common(CTX *c, const korb_value *pk) {
 /* `base` = the class .new was called on (Struct itself, or a Struct subclass
  * used as a factory like `class Apple < Struct`).  The new struct class is a
  * subclass of `base` and, when named, a constant under `base`. */
-static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *block, korb_value *def_env, korb_value base) {
+static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value base) {
     struct korb_vm *const vm = c->vm;
     const korb_ref bref = SLOTS_PUSH(slots, base);     /* root: the name's #to_str may GC */
     uint32_t mstart = 0, name_id = 0; bool has_name = false;   /* String/nil first arg = the constant name slot */
@@ -4811,7 +4811,13 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
         korb_cref_push(c);                            /* a class body: `def` lands on the class */
         c->def_definee = slots[2];
         slots[3] = slots[2];                                 /* CRuby passes the new class to the block */
-        RESULT br = korb_block_yield(c, slots + 4, block, def_env, &slots[3], 1, &slots[2]);
+        RESULT br;
+        if (def_env == KORB_BLK_FWD && block != KORB_BLK_CPROC) {   /* a forwarded Proc: ITS closure env, self rebound */
+            slots[4] = VAL2PROC(KORB_CSELF_VAL(captured_self))->env;
+            br = korb_block_yield(c, slots + 5, block, (korb_value *)(uintptr_t)slots[4], &slots[3], 1, &slots[2]);
+        } else {
+            br = korb_block_yield(c, slots + 4, block, def_env, &slots[3], 1, &slots[2]);
+        }
         korb_cref_pop(c);
         VAL2CLASS(slots[2])->cur_visibility = 0;             /* the body's bare `private` dies with it (CRuby scopes it to the cref) */
         if (br.state == KORB_BREAK) return korb_break_owned(c, block, def_env) ? RESULT_OK(br.value) : br;   /* ours: its value is the result */
@@ -5034,7 +5040,6 @@ static void korb_def_data_common(CTX *c, const korb_value *pk) {
     korb_class_def_cfn(c, *pk, "initialize", korb_m_data_initialize, -1);
 }
 static RESULT korb_data_define(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
-    (void)cself;
     struct korb_vm *const vm = c->vm;
     { korb_value dt = KORB_REF_GET(self);                  /* the receiver: Data, or a subclass whose .define calls super */
       if (!KORB_CLASS_P(dt)) dt = korb_const_get(vm, korb_intern_lit(vm, "Data", 4));
@@ -5076,7 +5081,13 @@ static RESULT korb_data_define(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[2] = KORB_REF_GET(cls);
         korb_cref_push(c);                            /* a class body: `def` lands on the class */
         c->def_definee = slots[2];
-        RESULT br = korb_block_yield(c, slots + 3, block, def_env, NULL, 0, &slots[2]);
+        RESULT br;
+        if (def_env == KORB_BLK_FWD && block != KORB_BLK_CPROC) {   /* a forwarded Proc: ITS closure env (korb_struct_define) */
+            slots[3] = VAL2PROC(KORB_CSELF_VAL(cself))->env;
+            br = korb_block_yield(c, slots + 4, block, (korb_value *)(uintptr_t)slots[3], NULL, 0, &slots[2]);
+        } else {
+            br = korb_block_yield(c, slots + 3, block, def_env, NULL, 0, &slots[2]);
+        }
         korb_cref_pop(c);
         VAL2CLASS(slots[2])->cur_visibility = 0;             /* see korb_struct_define */
         if (br.state == KORB_BREAK) return korb_break_owned(c, block, def_env) ? RESULT_OK(br.value) : br;   /* ours: its value is the result */
@@ -5925,6 +5936,10 @@ static bool korb_frame_in_method_p(const CTX *const c, const korb_value *const b
     for (uint32_t d = 0; d < 64; d++) {
         if ((id & 7u) == KORB_FID_METHOD) return true;
         if ((id & 7u) != KORB_FID_BLOCK) return false;      /* a class body / file top */
+        {   const uintptr_t p = (uintptr_t)(id & ~(korb_value)7u);
+            if (!korb_bt_known_ptr(c->vm, p)) return false;
+            const struct Node *const e = (const struct Node *)p;   /* written in a class body / at a file's top: the parser named it */
+            if (e->head.kind == &kind_node_entry && (e->u.node_entry.blk_label != 0 || e->u.node_entry.blk_top_level != 0)) return false;   }
         if (ev == 0) return false;
         if (ev & 1u) {                                      /* a live frame — or the stale base a capture-free proc keeps */
             const korb_value *const fb = (const korb_value *)(uintptr_t)(ev & ~(korb_value)1u);
@@ -16409,6 +16424,19 @@ RESULT korb_undef_cref(CTX *c, korb_value *slots, const korb_value self, const k
     if (UNLIKELY(!KORB_CLASS_P(cls)))   /* an eval's definee with no singleton (Integer/Symbol/…) */
         return korb_raise(c, slots, KORB_E_TYPE, 0, c->def_definee != KORB_NIL ? "can't define singleton" : "undef outside a class/module body");
     return RESULT_OK(cls);
+}
+/* The cref a Ruby method was written in: its def_cref, else its owner, a singleton (`def self.m`) read as its class.
+ * KORB_NIL for a define_method'd body or a singleton of a non-class (keep self). */
+korb_value korb_method_lex_cref(CTX *c, korb_value entry_cell)
+{
+    const uintptr_t p = (uintptr_t)entry_cell & ~(uintptr_t)7u;
+    if (!korb_bt_known_method(c->vm, p)) return KORB_NIL;
+    const struct korb_method *const m = (const struct korb_method *)p;
+    if (m->kind != KORB_METHOD_ISEQ) return KORB_NIL;
+    const korb_value k = KORB_CLASS_P(m->def_cref) ? m->def_cref : m->owner;
+    if (!KORB_CLASS_P(k) || !VAL2CLASS(k)->is_singleton) return KORB_CLASS_P(k) ? k : KORB_NIL;
+    const korb_value at = korb_singleton_attached(c, k);
+    return KORB_CLASS_P(at) ? at : KORB_NIL;
 }
 /* The cref a `def` / `undef` in a method body acts on: the method's owner — but
  * a `def obj.m` body (owner = the singleton of a non-class) has its lexical one,

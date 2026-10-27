@@ -1953,7 +1953,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             for (korb_value sc = self; !struct_factory && KORB_CLASS_P(sc); sc = VAL2CLASS(sc)->superclass)
                 if (sc == korb_const_get(vm, vm->name_struct)) struct_factory = true;
             if (struct_factory)
-                return korb_struct_define(c, slots, KORB_SLICE_MAKE(&slots[-(korb_sword_t)argc], argc), block, def_env, self);   /* → new struct class */
+                return korb_struct_define(c, slots, KORB_SLICE_MAKE(&slots[-(korb_sword_t)argc], argc), block, def_env, captured_self, self);   /* → new struct class */
         }
         /* Struct/Data members are inherited (korb_class_new shares the member list
          * onto subclasses), so the receiver class itself carries them. */
