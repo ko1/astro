@@ -1128,11 +1128,10 @@ static RESULT korb_m_io_printf(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
     KorbIORep *const rep2 = korb_io_rep(c, slots[0]);    /* re-fetch after possible GC */
     if (!korb_io_open_p(rep2)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
-    if (KORB_STRING_P(fr.value) && UNLIKELY(korb_io_wconv(c, slots + 1, KORB_REF_AT(&slots[0]), rep2))) {
-        slots[1] = fr.value;
+    slots[1] = fr.value;                                 /* korb_io_wconv may GC */
+    if (KORB_STRING_P(slots[1]) && UNLIKELY(korb_io_wconv(c, slots + 2, KORB_REF_AT(&slots[0]), rep2)))
         CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "write", 5), 0, 1));
-    }
-    else if (KORB_STRING_P(fr.value)) { const KorbString *const s = VAL2STR(fr.value); KORB_IO_WR(c, slots + 1, rep2, korb_str_ptr(s), s->len); }
+    else if (KORB_STRING_P(slots[1])) { const KorbString *const s = VAL2STR(slots[1]); KORB_IO_WR(c, slots + 2, rep2, korb_str_ptr(s), s->len); }
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_io_capture_default_internal(CTX *c, korb_value *slots, korb_ref io);   /* fwd (defined below) */

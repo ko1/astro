@@ -3,6 +3,18 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-28 に入れたもの（3）: sprintf と String の pattern の gsub が余分に割り当てない（dogstatsd-ruby）
+
+- Kernel#format / sprintf は引数を Array に詰めて String#% の整形に渡していた。整形に「引数の並びそのもの」を読む形（spread）を
+  足し、呼び出しの窓から直接読む。1 回 2 つ（CRuby 1）が 1 つに。
+- gsub / sub / split / scan の String の pattern は、毎回エスケープした Regexp（と source の String）を作っていた。VM ごとに 8 個まで
+  隠しの $__litre に持って使い回す（Regexp は frozen）。gsub! / sub! が何も置き換えないときは結果の String を作って self へ写すのを
+  やめる（CRuby 0）。MatchData の offsets の Array は GC.stat で数えない（CRuby の regs は malloc）。
+- dogstatsd-ruby の allocation_spec（9 件）と telemetry_spec（2 件）が CRuby と同じに。
+- 割り当ての時機が変わって、IO#printf が korb_io_wconv（GC し得る）の後で整形の結果を root せずに読む不具合が
+  STRESS=3 で SEGV として出た。結果を slots に置いてから読む。
+- hand test: gem_w19_alloc_format_gsub_1028e.rb（修正前のバイナリで 6 つとも違う）。
+
 ## 2026-10-28 に入れたもの（2）: instance_eval / class_eval / module_eval(String) の隠し binding を組み込みにだけ渡す
 
 - parse.c は `recv.instance_eval(str, ...)` に呼び出し元の binding を隠し引数として足していた。受け手が自分の

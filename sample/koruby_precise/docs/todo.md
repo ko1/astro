@@ -139,11 +139,22 @@
 - `*rest` と分割代入（`|(a, b), c = …, *r|`）を伴うブロックの既定値は、まだ staged 引数の上で評価している（前の引数を読めない）。
 - rspec-mocks の `receive(:key?)` のように ENV の singleton を差し替えると、ENV の特異クラスの inspect が中身を出す（CRuby は
   `#<Class:#<Object:0x…>>`）。
+- statsd-instrument（w19）の uds_sink_test が koruby だけ止まる（未解決、2026-10-28）: BatchedUdsSinkTest#test_flush は
+  容量 50 の SizedQueue に 100 個入れ、あふれた分を呼び手が同期で sendmsg する。CRuby では最初の同期 sendmsg の途中で
+  待っていた dispatcher スレッドが動いて buffer を 1 つの packet にまとめて送る。koruby は切り替えず、SO_SNDBUF 8192
+  （実 16384）が 22 個の datagram で埋まって両方のスレッドが止まる。sendmsg の後に Thread.pass を入れると test は
+  通るが、UNIXSocket.pair / Socket.new + connect の単純な再現（Queue#push の直後の send・sendmsg・write）では CRuby も
+  切り替えないので、その手は CRuby と違う順序を作る（入れなかった。~/ruby/var/kz/pending/rejected_g1028h_sock_send_pass.py）。
+  socket を push の後に作ると CRuby は socket の生成・connect か直後の sendmsg の途中で切り替わり、どちらになるかは回ごとに
+  違う（3 回中 2 回が生成の途中）。GVL を手放す syscall で、起こされたスレッドが GVL を待ち始めていれば渡る、という時機の
+  問題に見えるが確かめていない（trials/2026-09-19-gem-dropin/tmp/dbg/sy4.rb・sy5.rb）。
 - harness: pkg-config / mini_portile2 は w19_one.sh の KORUBY_PREFIX が CRuby の場所を指すため RbConfig::MAKEFILE_CONFIG が
-  無い。jaro_winkler の kompat .so が未 build。minitest-retry の子プロセスに w14shims が効かない。
+  無い。jaro_winkler の kompat .so が未 build。minitest-retry の子プロセスに w14shims が効かない件は 10/28 に
+  w19_gems.tsv の行に -rw14_child_rubyopt を足して揃えた（子は本物の debug gem を読み、koruby は debug.so を読めない）。
 - 設計上合わせないもの: 割り当ての正確な数（minitest-gcstats の 0 / 3、dogstatsd-ruby の allocation_spec は 16 までのところ
   27。GC.stat(:total_allocated_objects) は 10/27 から数え、
-  10/28 から中身の領域を数えない）、ObjectSpace.memsize_of（benchmark-malloc）、
+  10/28 から中身の領域を数えない。dogstatsd-ruby は 10/28 に揃った）。CRuby は $~ の MatchData を、Ruby から触られていない
+  間は次の照合で使い回す（`=~` が 0 個、`"a:b".gsub(":", "_")` を 10 回で 11 個）が、koruby は照合ごとに作る（10 回で 20 個）、ObjectSpace.memsize_of（benchmark-malloc）、
   GC の停止が性能比の窓に入る（rack-app）。CRuby が見逃すデッドロック: 主スレッドが Queue#pop / CV#wait で眠ったあとで
   他のスレッドが全部終わると、CRuby（3.1〜4.1 で同じ）は fatal を出さずに止まったままになる（`Thread.new { sleep 0.1 };
   Queue.new.pop`）。koruby は fatal "No live threads left" を出す。sequel の migration_spec は CRuby が timeout で 51 例、koruby は

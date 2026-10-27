@@ -1455,6 +1455,8 @@ struct korb_vm {
     uint32_t *const_names;
     korb_value    *const_vals;
     uint32_t  tilde_idx1;            /* const-table index of "$~", +1 (0 = not resolved yet) */
+    uint32_t  litre_idx1;            /* same for "$__litre", the String patterns' Regexps (builtins/regexp.c) */
+    uint32_t  litre_next;            /* its next slot to replace once full */
     uint32_t  lastline_idx1;         /* the same for "$_" */
     korb_value    *const_owners;
     uint32_t  const_cnt, const_capa;

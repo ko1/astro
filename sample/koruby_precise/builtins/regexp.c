@@ -747,6 +747,7 @@ static RESULT korb_re_build_md(CTX *c, korb_value *slots, korb_value subj, korb_
     slots[0] = subj; slots[1] = re;
     const int ng = m->n_groups;
     slots[2] = UNWRAP(korb_ary_new(c, slots + 3, (uint32_t)(2 * (ng + 1))));
+    ARO_GC_COMMON(c)->stats.total_objects--;             /* GC.stat: internal, as CRuby's malloc'd regs */
     korb_ref off = KORB_REF_AT(&slots[2]);
     for (int i = 0; i <= ng; i++) {
         CHECK(korb_ary_push_val(c, slots + 3, off, LONG2FIX(m->starts[i])));
@@ -1884,6 +1885,41 @@ static RESULT korb_re_scan_elem(CTX *c, korb_value *slots, korb_value subj, korb
     for (int i = 1; i <= m->n_groups; i++) { slots[2] = UNWRAP(korb_md_group(c, slots + 2, slots[0], i)); CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[1]), slots[2])); }
     return RESULT_OK(slots[1]);
 }
+/* The Regexps escaped from String patterns, an Array of at most KORB_LITRE_N under the hidden "$__litre" */
+#define KORB_LITRE_N 8u
+static korb_value *korb_re_litre_cell(CTX *c) {
+    struct korb_vm *const vm = c->vm;
+    if (UNLIKELY(vm->litre_idx1 == 0)) {
+        const uint32_t sym = korb_intern_lit(vm, "$__litre", 8);
+        uint32_t ix = korb_const_index(vm, sym);
+        if (ix == UINT32_MAX) { korb_const_define(c, sym, KORB_NIL); ix = korb_const_index(vm, sym); }
+        vm->litre_idx1 = ix + 1;
+    }
+    return &vm->const_vals[vm->litre_idx1 - 1];
+}
+static korb_value korb_re_litre_find(CTX *c, const char *const src, const uint32_t n, const uint32_t enc) {
+    const korb_value ca = *korb_re_litre_cell(c);
+    if (!KORB_ARRAY_P(ca)) return KORB_NIL;
+    for (uint32_t i = 0; i < VAL2ARY(ca)->len; i++) {
+        const korb_value re = korb_ary_ptr(VAL2ARY(ca))[i];
+        const korb_value rs = VAL2RE(re)->source;
+        if (VAL2STR(rs)->len == n && KORB_STR_ENC(rs) == enc && memcmp(korb_str_ptr(VAL2STR(rs)), src, n) == 0) return re;
+    }
+    return KORB_NIL;
+}
+static RESULT korb_re_litre_add(CTX *c, korb_value *slots, const korb_value re) {
+    slots[0] = re;
+    if (!KORB_ARRAY_P(*korb_re_litre_cell(c))) {
+        const RESULT ar = korb_ary_new(c, slots + 1, KORB_LITRE_N);
+        if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
+        *korb_re_litre_cell(c) = ar.value;               /* re-read: the table may have grown */
+    }
+    slots[1] = *korb_re_litre_cell(c);
+    if (VAL2ARY(slots[1])->len < KORB_LITRE_N) return korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[1]), slots[0]);
+    korb_ary_store_at(c, slots[1], c->vm->litre_next, slots[0]);
+    c->vm->litre_next = (c->vm->litre_next + 1) % KORB_LITRE_N;
+    return RESULT_OK(KORB_NIL);
+}
 /* Coerce a String#scan pattern: a Regexp as-is, but a String matches LITERALLY
  * (unlike #match, which reads it as a regex source), so escape it first. */
 static RESULT korb_re_coerce_pat_literal(CTX *c, korb_value *slots, korb_value pv, korb_value *out) {
@@ -1917,11 +1953,19 @@ static RESULT korb_re_coerce_pat_literal(CTX *c, korb_value *slots, korb_value p
             memcpy(buf + z, b + i, cl); z += cl;
             i += step;
         }
+        const korb_value hit = korb_re_litre_find(c, buf, (uint32_t)z, penc);   /* frozen: shared across calls */
+        if (hit != KORB_NIL) {
+            if (buf != sbuf) free(buf);
+            *out = hit;
+            return RESULT_OK(KORB_TRUE);
+        }
         const RESULT er = korb_str_new(c, slots, buf, (uint32_t)z);
         if (buf != sbuf) free(buf);
         slots[0] = UNWRAP(er);
         KORB_STR_ENC_SET(slots[0], penc);                /* the literal pattern keeps the string's encoding */
-        *out = UNWRAP(korb_re_alloc(c, slots + 1, slots[0], 0));
+        slots[0] = UNWRAP(korb_re_alloc(c, slots + 1, slots[0], 0));
+        CHECK(korb_re_litre_add(c, slots + 1, slots[0]));
+        *out = slots[1];                                 /* korb_re_litre_add parks it there (it may GC) */
         return RESULT_OK(KORB_TRUE);
     }
     korb_value cv = pv;                                  /* re-read across the probe / #to_str (pv goes stale) */
@@ -2206,6 +2250,7 @@ RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, 
     }
     else korb_re_set_lastmatch(c, KORB_NIL);
     if (renc_bad) { korb_bb_free(ms); return korb_raise_enc_compat(c, slots + 3, renc_at_bad, renc_other); }
+    if (in_place && !replaced) { korb_bb_free(ms); return RESULT_OK(KORB_NIL); }   /* self stays: no copy to make */
     RESULT nr = korb_str_new(c, slots + 3, ms->p, ms->len); korb_bb_free(ms);
     if (UNLIKELY(nr.state != KORB_NORMAL)) return nr;
     KORB_STR_ENC_SET(nr.value, renc);   /* self's encoding, widened by the replacements */

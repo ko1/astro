@@ -294,9 +294,10 @@ static const char *korb_fmt_name_mix(char *buf, size_t bsz, const char *fmt, uin
 }
 
 /* `link` is the calling frame's link cell, or NULL when an operator node staged
- * the frame in c->carry_base instead — only needed to place a warning. */
+ * the frame in c->carry_base instead — only needed to place a warning.
+ * spread: `a` is the operand list itself (Kernel#format), not String#%'s one operand. */
 static void korb_free_charp(char **const p) { free(*p); }
-static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const korb_value *link) {
+static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const korb_value *link, const bool spread) {
     if (UNLIKELY(KORB_STRING_P(KORB_REF_GET(self)) && !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_REF_GET(self))))) {
         char msg[96];
         snprintf(msg, sizeof msg, "ASCII incompatible encoding: %s", korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_REF_GET(self))));
@@ -305,7 +306,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
     const korb_value *const carry = link ? NULL : c->carry_base;
     const uint32_t carry_lb = c->carry_line_bits;
     korb_value single = KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_NIL;
-    if (KORB_SLICE_LEN(a) == 1 && !KORB_ARRAY_P(single) && KORB_OBJECT_P(single)) {   /* a single non-Array arg is coerced via #to_ary (before caching fmt → GC-safe) */
+    if (!spread && KORB_SLICE_LEN(a) == 1 && !KORB_ARRAY_P(single) && KORB_OBJECT_P(single)) {   /* a single non-Array arg is coerced via #to_ary (before caching fmt → GC-safe) */
         slots[0] = KORB_REF_GET(self);                  /* root self across the dispatch */
         slots[1] = single;
         if (korb_responds_to_coerce(c, slots + 2, slots[1], korb_intern_lit(c->vm, "to_ary", 6))) {
@@ -333,13 +334,13 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
     char *const fdst = flen < sizeof(fmtbuf) ? fmtbuf : fmtheap;
     if (fmt_stable) { memcpy(fdst, korb_str_ptr(fs), flen); fdst[flen] = '\0'; fmt = fdst; }
     else fmt = korb_str_ptr(fs);
-    slots[0] = single;                                   /* root the args source for the whole loop */
+    slots[0] = spread ? KORB_NIL : single;               /* root the args source for the whole loop (spread: the caller's window) */
     const korb_value *args; uint32_t argn;
     /* an Array operand list resized by a conversion is "array modified during formatting" (CRuby's format_args_check) */
     uint32_t ary_len0 = UINT32_MAX; bool ary_mod = false;
     #define FMT_REREAD_ARGS() do { if (KORB_ARRAY_P(slots[0])) { args = korb_ary_ptr(VAL2ARY(slots[0])); argn = VAL2ARY(slots[0])->len; \
                                        if (argn != ary_len0 && ary_len0 != UINT32_MAX) ary_mod = true; } \
-                                   else { args = &slots[0]; argn = KORB_SLICE_LEN(a); } } while (0)
+                                   else { args = spread ? a.p : &slots[0]; argn = KORB_SLICE_LEN(a); } } while (0)
     FMT_REREAD_ARGS();
     if (KORB_ARRAY_P(slots[0])) ary_len0 = argn;
     /* Reuse the vm's cached memstream (rewind) instead of mallocing+zeroing a
@@ -982,12 +983,12 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
 }
 
 static RESULT korb_m_str_format(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    return korb_str_format_at(c, slots, self, a, a.p + KORB_FLINK_OFF);
+    return korb_str_format_at(c, slots, self, a, a.p + KORB_FLINK_OFF, false);
 }
 
 RESULT korb_str_mod(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs) {
     slots[0] = rhs;
-    return korb_str_format_at(c, slots + 1, lhs, KORB_SLICE_MAKE(slots, 1), NULL);
+    return korb_str_format_at(c, slots + 1, lhs, KORB_SLICE_MAKE(slots, 1), NULL, false);
 }
 
 static int korb_ci_cmp(const char *a, uint32_t al, const char *b, uint32_t bl) {

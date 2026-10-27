@@ -23131,8 +23131,8 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
 #undef INT_FAIL
 }
 
-/* Kernel#format / sprintf(fmt, *args) — delegate to String#% with the rest
- * args collected into an Array (the form korb_m_str_format expects). */
+/* Kernel#format / sprintf(fmt, *args) — String#%'s formatter, reading the rest
+ * args where they are (no Array: CRuby allocates only the result). */
 static RESULT
 korb_bi_printf(CTX *c, korb_value *slots, korb_slice args);   /* fwd */
 static RESULT
@@ -23152,12 +23152,8 @@ korb_bi_format(CTX *c, korb_value *slots, korb_slice args)
         } else return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, fmt));
     }
     slots[0] = fmt;                                       /* root format string */
-    const uint32_t n = KORB_SLICE_LEN(args) - 1;
-    slots[1] = UNWRAP(korb_ary_new(c, slots + 2, n));     /* arr at slots[1], scratch from slots+2 */
-    korb_ref arr = KORB_REF_AT(&slots[1]);
-    for (uint32_t i = 0; i < n; i++)
-        CHECK(korb_ary_push_val(c, slots + 2, arr, KORB_SLICE_GET(args, i + 1)));
-    return korb_str_format_at(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 1), args.p + KORB_FLINK_OFF);
+    return korb_str_format_at(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(args.p + 1, KORB_SLICE_LEN(args) - 1),
+                              args.p + KORB_FLINK_OFF, true);
 }
 /* Kernel#printf(fmt, *args) — write sprintf(fmt, *args) to stdout, return nil.
  * (The printf(io, fmt, ...) form and $stdout redirection are not supported.) */
