@@ -2904,6 +2904,12 @@ transduce_call_with_block(struct kp_ctx *tc, const pm_call_node_t *cn, uint32_t 
 static NODE *
 transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn);
 
+/* BasicObject's hidden __ieval_b / __ceval_b / __meval_b (all 9 bytes): the builtin gets the caller binding */
+static const char *kp_xeval_helper(const char *const name)
+{
+    return name[0] == 'i' ? "__ieval_b" : name[0] == 'c' ? "__ceval_b" : "__meval_b";
+}
+
 /* A VARIABLE call (`foo` — no receiver, no parens, no args, no block) that
  * misses is a NameError, not a NoMethodError.  Only the parser can tell, so it
  * marks the node; korb_call_impl reads the mark on the miss path.  A wrapper
@@ -3066,17 +3072,18 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
         }
         if (plain) {
             const uint32_t line2 = kp_line(tc, (const pm_node_t *)cn);
-            uint32_t cnt = 1u + (uint32_t)argc + 1u;     /* [self, args..., binding] */
+            uint32_t cnt = 2u + (uint32_t)argc + 1u;     /* [self, recv = self, args..., binding] */
             NODE **argv = malloc(sizeof(NODE *) * cnt);
             if (!argv) abort();
             int32_t saved = tc->chain;
             tc->chain = saved + (int32_t)cnt + KORB_FRAME_HDR;
             argv[0] = bake_self(tc);
+            argv[1] = bake_self(tc);
             for (size_t i = 0; i < argc; i++)
-                argv[1 + i] = transduce(tc, cn->arguments->arguments.nodes[i]);
+                argv[2 + i] = transduce(tc, cn->arguments->arguments.nodes[i]);
             argv[cnt - 1] = kp_make_binding_node(tc, line2);
             tc->chain = saved;
-            return KP_LINK(tc, node_call, kp_intern_cid(tc, cn->name), kp_flink(tc, line2), argv, cnt);
+            return KP_LINK(tc, node_call, korb_intern_lit(tc->c->vm, kp_xeval_helper(kp_cid_cstr(tc, cn->name)), 9), kp_flink(tc, line2), argv, cnt);
         }
     }
 
@@ -3756,20 +3763,18 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
                 PM_NODE_TYPE_P(an, PM_KEYWORD_HASH_NODE) || PM_NODE_TYPE_P(an, PM_BLOCK_ARGUMENT_NODE)) { plain = false; break; }
         }
         if (plain) {
-            uint32_t cnt = 1u + (uint32_t)argc + 1u;     /* [recv, args..., binding] */
-            int32_t self_off = -1 - tc->chain - (int32_t)cnt - KORB_FRAME_HDR;
+            uint32_t cnt = 2u + (uint32_t)argc + 1u;     /* [self, recv, args..., binding] */
             NODE **argv = malloc(sizeof(NODE *) * cnt);
             if (!argv) abort();
             int32_t saved = tc->chain;
             tc->chain = saved + (int32_t)cnt + KORB_FRAME_HDR;
-            argv[0] = transduce(tc, cn->receiver);
+            argv[0] = bake_self(tc);
+            argv[1] = transduce(tc, cn->receiver);
             for (size_t i = 0; i < argc; i++)
-                argv[1 + i] = transduce(tc, cn->arguments->arguments.nodes[i]);
+                argv[2 + i] = transduce(tc, cn->arguments->arguments.nodes[i]);
             argv[cnt - 1] = kp_make_binding_node(tc, line);
             tc->chain = saved;
-            NODE *call = KP_LINK(tc, node_send, mid, kp_flink(tc, line), self_off, argv, cnt);
-            bake_add(tc, &call->u.node_send.self_off);
-            return call;
+            return KP_LINK(tc, node_call, korb_intern_lit(tc->c->vm, kp_xeval_helper(name), 9), kp_flink(tc, line), argv, cnt);
         }
     }
 

@@ -3,6 +3,16 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-28 に入れたもの（2）: instance_eval / class_eval / module_eval(String) の隠し binding を組み込みにだけ渡す
+
+- parse.c は `recv.instance_eval(str, ...)` に呼び出し元の binding を隠し引数として足していた。受け手が自分の
+  instance_eval / class_eval を持つと（DSL、委譲の proxy）その引数まで渡り、`def instance_eval(s)` は
+  ArgumentError（given 2, expected 1）、`*a` で受けて super すると binding が付いたまま組み込みに届き、
+  定数が呼び出し元の字句スコープで引けた（CRuby は super した側のスコープで NameError）。
+- BasicObject の隠しメソッド __ieval_b / __ceval_b / __meval_b を通し、そこで受け手のメソッドを引いて、組み込みなら
+  binding ごと、そうでなければ書かれた引数だけで呼ぶ（eval(str) の __eval_b1 と同じ形）。レシーバ無しの形も同じ。
+- hand test: gem_w19_xeval_own_method_1028c.rb（修正前のバイナリで 6 行違う）。
+
 ## 2026-10-28 に入れたもの（1）: GC.stat(:total_allocated_objects) に Array / Hash / String の中身の領域を数えない（statsd-instrument）
 
 - koruby は Array / Hash の要素と String のバイト列を別の GC オブジェクト（KORB_OBJ_VALUE_ARRAY / KORB_OBJ_STR_BUF）に置くので、

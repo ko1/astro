@@ -16597,6 +16597,21 @@ RESULT korb_str_dup_pub(CTX *c, korb_value *slots, korb_value *src) {
 #include "builtins/tracepoint.c"
 #include "builtins/enumerator.c"
 #include "builtins/set.c"
+/* parse.c's `recv.instance_eval(str, ...)` (class_eval, module_eval) lowering: [recv, args..., binding].  The
+ * builtin takes the caller binding; the receiver's own method (a DSL's, a prepended wrapper) only what was written */
+static RESULT korb_m_xeval_b(CTX *c, korb_value *slots, korb_slice args, const char *const name, const size_t len) {
+    const uint32_t mid = korb_intern(c->vm, name, len);
+    const korb_value k = korb_dispatch_class(c, KORB_SLICE_GET(args, 0));
+    const struct korb_method *const m = KORB_CLASS_P(k) ? korb_class_find_method(k, mid, NULL) : NULL;
+    const bool builtin = m != NULL && m->kind == KORB_METHOD_CFUNC &&
+                         (m->rbfn == korb_m_obj_instance_eval || m->rbfn == korb_m_mod_class_eval);
+    const uint32_t n = KORB_SLICE_LEN(args) - (builtin ? 0u : 1u);
+    for (uint32_t i = 0; i < n; i++) slots[i] = KORB_SLICE_GET(args, i);
+    return korb_send(c, slots + n, mid, 0, n - 1);
+}
+static RESULT korb_m_ieval_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)self; return korb_m_xeval_b(c, slots, a, "instance_eval", 13); }
+static RESULT korb_m_ceval_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)self; return korb_m_xeval_b(c, slots, a, "class_eval", 10); }
+static RESULT korb_m_meval_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)self; return korb_m_xeval_b(c, slots, a, "module_eval", 11); }
 /* Mark klass's own `mid` as written `def recv.m` (see korb_method.sdef). */
 void korb_mark_sdef(korb_value klass, uint32_t mid)
 {
@@ -17987,6 +18002,9 @@ korb_register_core_methods(CTX *c)
       if (KORB_CLASS_P(bo)) {
           korb_class_def_cfn_blk(c, bo, "instance_eval", korb_m_obj_instance_eval, -1);
           korb_class_def_cfn_blk(c, bo, "instance_exec", korb_m_obj_instance_exec, -1);
+          korb_class_def_cfn(c, bo, "__ieval_b", korb_m_ieval_b, -1);   /* parse.c's instance_eval / class_eval / module_eval(str) */
+          korb_class_def_cfn(c, bo, "__ceval_b", korb_m_ceval_b, -1);   /* (BasicObject's: a bare call there reaches them) */
+          korb_class_def_cfn(c, bo, "__meval_b", korb_m_meval_b, -1);
           korb_class_def_cfn(c, bo, "equal?", korb_m_obj_equal, 1);      /* BasicObject-level: a bare BasicObject responds to these */
           korb_class_def_cfn(c, bo, "__id__", korb_m_obj_object_id, 0);
           korb_class_def_cfn(c, bo, "==", korb_m_obj_equal, 1);          /* #== is identity — the same rfn as #equal? (alias) */
