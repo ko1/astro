@@ -103,8 +103,8 @@
   defined?（node_defined_const。fb_off のオペランドが無い）、Module.nesting の中身（無名の名前空間で CRuby と違う）。
 - `class (expr)::C`（式が基の class）を名前のある本体・メソッドの中に書くと、その本体の Module.nesting から C の段が落ちる
   （`class KzQ; class (Module.new)::C; Module.nesting; end; end` が CRuby `[#<Module>::C, KzQ]`、koruby `[KzQ]`）。メソッドの中の
-  eval で同じ形の本体で取った binding も、nesting が `[KzT]` で、`@@cvar` が KzT のものとして引かれる（repl_type_completor の
-  test_type_analyze の test_ref の 1 本）。node_nesting / node_binding の nest は段を名前の鎖で引き直していて、その C は名前で
+  eval で同じ形の本体で取った binding も、nesting が `[KzT]`（`@@cvar` を KzT のものとして引くのは 10/28 に直した:
+  名前の無い本体で直接取った binding は self を cref にする。repl_type_completor は揃った）。node_nesting / node_binding の nest は段を名前の鎖で引き直していて、その C は名前で
   引けない。トップレベルに書いたものは引ける。フレームのクラス（本体の self）から引けば直る見込み（未着手、10/27）。
 - instance_eval(String) の Module.nesting に受け手の特異クラスの段が出ない（CRuby は `[Outer::Ctx, Outer::Proc1]`、koruby は
   `[Outer::Proc1]`。トップレベルで呼ぶと CRuby `[Outer::Proc1]` / koruby `[]`）。定数の探索は 10/27 に直した（sprockets）。

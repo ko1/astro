@@ -137,6 +137,16 @@ static RESULT korb_m_int_chr(CTX *c, korb_value *slots, korb_ref self, korb_slic
         const char *const ename = (want_enc != UINT32_MAX) ? korb_enc_name_of(c->vm, want_enc) : "UTF-8";
         /* Unicode targets take a codepoint; every other encoding takes the
          * integer as its own byte sequence (CRuby's rb_enc_uint_chr). */
+        static const char *const dummies[] = { "UTF-7", "UTF-16", "UTF-32", "IBM037", "ISO-2022-JP", "ISO-2022-JP-2",
+                                               "ISO-2022-JP-KDDI", "CP50220", "CP50221" };   /* Encoding#dummy? */
+        for (size_t i = 0; i < sizeof dummies / sizeof dummies[0]; i++) {
+            if (strcasecmp(ename, dummies[i]) != 0) continue;
+            if (n > 0xFF) return korb_raise(c, slots, KORB_E_RANGE, 0, "invalid codepoint 0x%lX in %s", (unsigned long)n, ename);
+            const char ch = (char)n;
+            RESULT dr = korb_str_new(c, slots, &ch, 1);
+            if (LIKELY(dr.state == KORB_NORMAL)) KORB_STR_ENC_SET(dr.value, want_enc);
+            return dr;
+        }
         bool unicode = false;
         uint32_t len = korb_tc_bytes_chr(ename, (uint32_t)n, b, &unicode);
         if (unicode && n > 0x10FFFF) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)n);

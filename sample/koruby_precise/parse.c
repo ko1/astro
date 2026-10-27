@@ -5151,6 +5151,7 @@ kp_make_binding_node_x(struct kp_ctx *tc, uint32_t line, uint32_t user_dispatch)
         if (f->dm_body || f->method_mid) eval_mid = 0;
     uint32_t nest_cnt;
     const uint32_t *const nest = kp_nesting_baked(tc, &nest_cnt);
+    if (tc->frame->anon_class_body) user_dispatch |= 2u;   /* self is the cref (node_binding) */
     NODE *nb = ALLOC_node_binding(-tc->chain, self_off, (const char *)(const void *)tbl, cnt, cref_name, user_dispatch, eval_mid,
                                   (const char *)(const void *)nest, nest_cnt);
     bake_add(tc, &nb->u.node_binding.def_env_off);    /* frame base shifts with frame_size */

@@ -3,6 +3,15 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-28 に入れたもの（4）: dummy encoding の Integer#chr・名前の無いクラス本体で取った binding の cref（repl_type_completor）
+
+- `75.chr('utf-7')` が RangeError だった。CRuby の dummy encoding（UTF-7・UTF-16・UTF-32・IBM037・ISO-2022-JP 系・CP50220/1）は
+  1 文字 1 byte で、0..255 はそのバイト、256 以上は "invalid codepoint"。ISO-2022-JP / CP5022x は 2 byte を作っていた。
+- メソッドの中の eval で `module m::M; @@foo = 1; binding; end` と取った binding が、eval の cref（メソッドのクラス）を
+  cref にしていて `@@foo` が引けなかった。名前の無い本体（`module m::X`・`class << obj`）で直接取った binding は self を cref にする。
+- repl_type_completor の test/ が全ファイル CRuby と同じに（test_type_analyze の test_ref も）。
+- hand test: gem_w19_chr_dummy_binding_anon_1028i.rb（修正前のバイナリで 8 行違う）。
+
 ## 2026-10-28 に入れたもの（3）: sprintf と String の pattern の gsub が余分に割り当てない（dogstatsd-ruby）
 
 - Kernel#format / sprintf は引数を Array に詰めて String#% の整形に渡していた。整形に「引数の並びそのもの」を読む形（spread）を

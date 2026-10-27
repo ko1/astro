@@ -4229,7 +4229,7 @@ node_binding(CTX *c, NODE *n, korb_value *slots, int32_t def_env_off, int32_t se
     /* `binding` is an ordinary Kernel method, so a class of its own (rubocop-ast
      * has `attr_reader :binding`) wins — but only for a `binding` the program
      * wrote, never for the hidden one eval(str) is lowered with. */
-    if (UNLIKELY(user_dispatch != 0)) {
+    if (UNLIKELY(user_dispatch & 1u)) {
         bool handled = false;
         const RESULT ur = korb_binding_user_method(c, slots, slots[self_off], &handled);
         if (handled) return ur;
@@ -4241,6 +4241,11 @@ node_binding(CTX *c, NODE *n, korb_value *slots, int32_t def_env_off, int32_t se
     RESULT r = korb_make_binding(c, slots, &slots[def_env_off], (const uint32_t *)(const void *)name_syms, name_cnt, slots[self_off], owner_name);
     if (LIKELY(r.state == KORB_NORMAL) && KORB_OBJ_TYPE(r.value) == KORB_OBJ_BINDING) {
         VAL2BIND(r.value)->src_node = n;   /* record the call site for Binding#source_location */
+        if ((user_dispatch & 2u) && KORB_CLASS_P(slots[self_off])) {   /* an unnamed class body: the eval's cref is outside it */
+            KorbBinding *const b = VAL2BIND(r.value);
+            ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->cref, slots[self_off]);
+            ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->outer_cref, KORB_NIL);
+        }
         VAL2BIND(r.value)->nest = (const uint32_t *)(const void *)nest_syms;
         VAL2BIND(r.value)->nest_cnt = nest_cnt;
         if (VAL2BIND(r.value)->method_mid == 0) VAL2BIND(r.value)->method_mid = eval_mid;
