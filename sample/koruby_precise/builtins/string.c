@@ -118,7 +118,7 @@ static const char *korb_enc_canon_name(const char *const name) {
     return name;
 }
 /* Map an encoding name to a header index: 0 UTF-8 / 1 US-ASCII / 2 ASCII-8BIT
- * directly; any other name is registered in vm->str_enc_names[3..7] and its
+ * directly; any other name is registered in vm->str_enc_names[3..] and its
  * slot index returned (character ops on it will raise until hooks exist). */
 static uint32_t korb_enc_index_for_name(struct korb_vm *vm, const char *name) {
     /* Ruby matches encoding names case-insensitively ("binary" == "BINARY"), and
@@ -136,7 +136,7 @@ static uint32_t korb_enc_index_for_name(struct korb_vm *vm, const char *name) {
             (vm->str_enc_names[i] == sym || strcasecmp(korb_sym_name(vm, vm->str_enc_names[i]), name) == 0)) return i;
     for (uint32_t i = KORB_ENC_OTHER_MIN; i < KORB_STR_ENC_MAX - 1; i++) if (vm->str_enc_names[i] == 0) {
         vm->str_enc_names[i] = sym;
-        if (korb_enc_name_single_byte(name)) vm->str_enc_sb_mask |= (1u << i);   /* byte == character */
+        vm->str_enc_sb[i] = korb_enc_name_single_byte(name);   /* byte == character */
         return i;
     }
     /* Registry full: the last slot is an overflow slot that takes the latest name
@@ -144,8 +144,7 @@ static uint32_t korb_enc_index_for_name(struct korb_vm *vm, const char *name) {
      * one about to be used is judged as its own encoding, not some other slot's. */
     const uint32_t ov = KORB_STR_ENC_MAX - 1;
     vm->str_enc_names[ov] = sym;
-    if (korb_enc_name_single_byte(name)) vm->str_enc_sb_mask |= (1u << ov);
-    else vm->str_enc_sb_mask &= ~(1u << ov);
+    vm->str_enc_sb[ov] = korb_enc_name_single_byte(name);
     return ov;
 }
 /* Look up only: the index a name already has, or UINT32_MAX.  force_encoding

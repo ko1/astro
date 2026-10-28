@@ -449,7 +449,7 @@ enum {   /* TracePoint events: bit = the index in prelude TracePoint::EVENTS */
 #define KORB_TRE_CFUNCS (KORB_TRE_C_CALL | KORB_TRE_C_RETURN)
 /* the kinds CRuby calls C methods: a C function and attr_reader / attr_writer */
 #define KORB_TRACE_C_KIND_P(m) ((m)->kind == KORB_METHOD_CFUNC || (m)->kind == KORB_METHOD_ATTR_R || (m)->kind == KORB_METHOD_ATTR_W || \
-                                (m)->kind == KORB_METHOD_BUILTIN)
+                                (m)->kind == KORB_METHOD_BUILTIN || (m)->c_like)
 RESULT korb_trace_cfunc(CTX *c, korb_value *sc, uint32_t ev, const struct korb_method *m, const korb_value *link,
                         korb_value self, korb_value val);   /* builtins/tracepoint.c */
 bool korb_trace_rb_core_p(CTX *c, const struct korb_method *m);
@@ -921,7 +921,8 @@ RESULT korb_const_path_miss(CTX *c, korb_value *slots, uint32_t name, uint32_t l
 korb_value korb_once_get(const struct korb_vm *vm, const struct Node *n);   /* `/.../o`: 0 until the first run */
 void korb_once_set(struct korb_vm *vm, const struct Node *n, korb_value v);
 void  korb_mark_sdef(korb_value klass, uint32_t mid);   /* the entry was written `def recv.m` */
-korb_value korb_cref_from_path(struct korb_vm *vm, uint32_t sym);   /* "A::B" (one interned path) → the class/module, nil if unresolved */
+korb_value korb_cref_from_path(struct korb_vm *vm, uint32_t sym);
+void korb_binding_note_exec_definee(CTX *c, KorbBinding *b, korb_value *fbase);   /* a Binding in an instance_exec'd block: its def target */   /* "A::B" (one interned path) → the class/module, nil if unresolved */
 korb_value korb_cvar_owner(korb_value cref, korb_value sym, int32_t *idx_out);
 korb_value korb_cvar_owner_top(korb_value cref, korb_value sym, int32_t *idx_out, korb_value *front_out);   /* topmost owner + nearest one */
 RESULT korb_cvar_check_overtaken(CTX *c, korb_value *slots, korb_value front, korb_value top, uint32_t sym_id);

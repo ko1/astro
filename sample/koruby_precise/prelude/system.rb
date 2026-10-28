@@ -1801,6 +1801,8 @@ module RbConfig
   # mkmf's MAKEFILE_CONFIG (and the build keys of CONFIG: CC, CFLAGS, LDSHARED ...),
   # written by tools/make_root.sh; loaded only when something names it
   __mk = "#{CONFIG["rubylibdir"]}/#{__arch}/koruby_makefile_config.rb"
+  # KORUBY_PREFIX names where the stdlib is, not this build: its own root still says how to build for it
+  __mk = "#{__root}/lib/ruby/#{RUBY_VERSION}/#{__arch}/koruby_makefile_config.rb" if !File.exist?(__mk) && __root
   autoload :MAKEFILE_CONFIG, __mk if File.exist?(__mk)
 
   # nil unless koruby is installed under a prefix (the spec guards on it).

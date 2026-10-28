@@ -291,4 +291,12 @@ t(:enc_conv) { T.enc_conv("あい") }
 t(:st) { T.st }
 t(:range) { [T.range(1..3, 10), T.range(1...3, 10), T.range(-3..-1, 10), T.range(8..20, 10), T.range(11..12, 10), T.range(2.., 10), T.range(..-2, 10), T.range(-20..1, 10), T.range(3, 10)] }
 t(:range_new) { T.range_new }
+t(:nogvl_read) {
+  r, w = IO.pipe
+  writer = Thread.new { sleep 0.05; w.write("x") }
+  res = T.nogvl_read(r.fileno)
+  writer.join
+  [res, r.close, w.close]
+}
+t(:nogvl_read_alone) { r, w = IO.pipe; w.write("y"); [T.nogvl_read(r.fileno), r.close, w.close] }
 puts "done"

@@ -4,8 +4,11 @@
  * Each T.<name> exercises one API area; errors are observed from Ruby. */
 #include <ruby.h>
 #include <ruby/encoding.h>
+#include <ruby/thread.h>
 #include <errno.h>
 #include <string.h>
+#include <unistd.h>
+#include <poll.h>
 
 static VALUE mT;
 
@@ -742,6 +745,25 @@ static VALUE t_yield_block_kw(int argc, VALUE *argv, VALUE self) {
 }
 static VALUE t_ary_resize(VALUE self, VALUE a, VALUE n) { return rb_ary_resize(rb_ary_dup(a), NUM2LONG(n)); }
 static VALUE t_proc_lambda_p(VALUE self, VALUE pr) { return rb_proc_lambda_p(pr); }
+/* a blocking wait without the GVL: other Ruby threads run meanwhile (the reader below is woken by one of them) */
+struct nogvl_wait { int fd; char got; long gvl_calls; };
+static void *nogvl_count(void *p) { ((struct nogvl_wait *)p)->gvl_calls += ruby_thread_has_gvl_p() ? 100 : 1; return NULL; }
+static void *
+nogvl_read(void *p)
+{
+    struct nogvl_wait *const w = p;
+    rb_thread_call_with_gvl(nogvl_count, w);
+    struct pollfd pf = { w->fd, POLLIN, 0 };
+    if (poll(&pf, 1, 5000) == 1 && read(w->fd, &w->got, 1) == 1) return p;
+    return NULL;
+}
+static VALUE
+t_nogvl_read(VALUE self, VALUE fd)
+{
+    struct nogvl_wait w = { NUM2INT(fd), 0, 0 };
+    void *const r = rb_thread_call_without_gvl(nogvl_read, &w, RUBY_UBF_IO, NULL);
+    return rb_ary_new_from_args(3, r ? Qtrue : Qfalse, rb_str_new(&w.got, r ? 1 : 0), LONG2NUM(w.gvl_calls));
+}
 
 void
 Init_cext_api_test(void)
@@ -750,6 +772,7 @@ Init_cext_api_test(void)
     rb_gc_register_address(&g_registered);
     rb_global_variable(&g_global);
     rb_define_module_function(mT, "imm", t_imm, 0);
+    rb_define_module_function(mT, "nogvl_read", t_nogvl_read, 1);
     rb_define_module_function(mT, "num2long", t_num2long, 1);
     rb_define_module_function(mT, "num2int", t_num2int, 1);
     rb_define_module_function(mT, "num2dbl", t_num2dbl, 1);

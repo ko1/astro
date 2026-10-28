@@ -3171,6 +3171,24 @@ korb_new_traced(CTX *c, korb_value *slots, const uint32_t mid, const uint32_t li
     return r;
 }
 
+/* a prelude method that is C in CRuby (Enumerator#next) while :c_call / :c_return are traced: the events around it */
+static __attribute__((noinline, cold)) RESULT
+korb_clike_traced(CTX *c, korb_value *slots, struct korb_method *const m, const uint32_t mid, const uint32_t line, const uint32_t argc,
+                  const korb_value def_class, NODE *block, korb_value *def_env, korb_value *captured_self, const bool framed)
+{
+    const korb_value *const link = &slots[-(korb_sword_t)argc] - 3;
+    slots[0] = def_class;                                /* parked: the hook runs Ruby */
+    CHECK(korb_trace_cfunc(c, slots + 1, KORB_TRE_C_CALL, m, link, slots[-(korb_sword_t)argc - 1], KORB_NIL));
+    c->clike_traced = m;
+    RESULT r = korb_dispatch_method(c, slots, m, mid, line, argc, slots[0], block, def_env, captured_self, framed);
+    slots[0] = r.value;                                  /* rooted across the hook */
+    const RESULT tr = korb_trace_cfunc(c, slots + 1, KORB_TRE_C_RETURN, m, link, slots[-(korb_sword_t)argc - 1],
+                                       r.state == KORB_NORMAL ? slots[0] : KORB_NIL);
+    if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
+    r.value = slots[0];
+    return r;
+}
+
 /* a define_method'd method while :call / :return are traced: the events around its (b_call'ing) body */
 static __attribute__((noinline, cold)) RESULT
 korb_dm_traced(CTX *c, korb_value *slots, struct korb_method *const m, const uint32_t mid, const uint32_t line, const uint32_t argc,
@@ -3447,6 +3465,11 @@ korb_dispatch_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t 
         return r;
       }
       default: /* KORB_METHOD_ISEQ */
+        if (UNLIKELY(m->c_like) && UNLIKELY(c->vm->trace_mask & KORB_TRE_CFUNCS)) {
+            if (c->clike_traced != m && !c->trace_in_hook)
+                return korb_clike_traced(c, slots, m, mid, line, argc, def_class, block, def_env, captured_self, framed);
+            c->clike_traced = NULL;                  /* its :c_call fired: this is the body's run */
+        }
         if (UNLIKELY(c->blk_site != 0)) {              /* korb_send_blk_x's call (a class receiver, a send): once, for this callee */
             const uint8_t bs = c->blk_site;
             c->blk_site = 0;
@@ -4593,8 +4616,10 @@ korb_super_find_slow(CTX *c, uint32_t mid, korb_value entry_cell, korb_value sel
                 if (q >= 0) { m = mk->methods[q]; found_def = mro[i]; fi = i; }
             }
             if (m != NULL) {                              /* found in a module that also sits earlier */
+                /* a visibility clone (`private :m` over an inherited m) runs its owner's body as the copy after it */
+                const korb_value own = (m->vis_clone && KORB_CLASS_P(m->owner) && m->owner != mro[fi]) ? m->owner : mro[fi];
                 uint32_t occ = 0;
-                for (int i = 0; i < fi; i++) occ += (mro[i] == mro[fi]);
+                for (int i = 0; i < fi; i++) occ += (mro[i] == own);
                 if (UNLIKELY(occ != 0)) m = korb_method_occ(c->vm, m, occ);
             }
         } else {

@@ -139,16 +139,17 @@ korb_str_alloc_capa(CTX *c, korb_value *slots, const uint32_t len, const uint32_
     if (capa <= KORB_STR_EMBED_MAX) {   /* small: the bytes follow the header (buf = the String itself) */
         const size_t size = (KORB_STR_DATA_OFF + capa + 1 + 7) & ~(size_t)7;   /* the rounding is free room */
         KorbString *const s = korb_alloc(c, slots, size, KORB_OBJ_STRING);
-        s->len = len; s->capa = (uint32_t)(size - KORB_STR_DATA_OFF - 1);
+        s->len = len; s->capa_enc = (uint32_t)(size - KORB_STR_DATA_OFF - 1);   /* fresh: encoding index 0 */
         ARO_STORE(c, s, (korb_value *)(uintptr_t)&s->buf, (korb_value)(uintptr_t)s);
         korb_str_ptr(s)[len] = '\0';
         return s;
     }
+    if (UNLIKELY(capa > KORB_STR_CAPA_MAX)) { fprintf(stderr, "koruby_precise: String too long (%u bytes)\n", capa); abort(); }
     KorbStrBuf *b = korb_alloc(c, slots, KORB_STR_DATA_OFF + capa + 1, KORB_OBJ_STR_BUF);   /* padded: bytes where an inline String's are */
     korb_ref bref = SLOTS_PUSH(slots, (korb_value)b);        /* root buf while header allocs */
     KorbString *s = korb_alloc(c, slots, sizeof(KorbString), KORB_OBJ_STRING);
     b = (KorbStrBuf *)(uintptr_t)KORB_REF_GET(bref);    /* re-read after GC */
-    s->len = len; s->capa = capa;
+    s->len = len; s->capa_enc = capa;                   /* encoding index 0 */
     ARO_STORE(c, s, (korb_value *)(uintptr_t)&s->buf, (korb_value)(uintptr_t)b);
     korb_str_ptr(s)[len] = '\0';
     return s;
@@ -168,16 +169,18 @@ static KorbString *
 korb_str_ensure(CTX *c, korb_value *slots, korb_ref sref, uint32_t need)
 {
     KorbString *s = VAL2STR(KORB_REF_GET(sref));
-    if (need <= s->capa) return s;
-    uint32_t ncapa = s->capa ? s->capa * 2 : 16;
+    if (need <= KORB_STR_CAPA(s)) return s;
+    if (UNLIKELY(need > KORB_STR_CAPA_MAX)) { fprintf(stderr, "koruby_precise: String too long (%u bytes)\n", need); abort(); }
+    uint64_t ncapa = KORB_STR_CAPA(s) ? (uint64_t)KORB_STR_CAPA(s) * 2 : 16;
     while (ncapa < need) ncapa *= 2;
+    if (ncapa > KORB_STR_CAPA_MAX) ncapa = KORB_STR_CAPA_MAX;
     KorbStrBuf *nb = korb_alloc(c, slots, KORB_STR_DATA_OFF + ncapa + 1, KORB_OBJ_STR_BUF);
     s = VAL2STR(KORB_REF_GET(sref));                    /* re-read after GC */
     char *const nd = (char *)nb + KORB_STR_DATA_OFF;
     memcpy(nd, korb_str_ptr(s), s->len);
     nd[s->len] = '\0';
     ARO_STORE(c, s, (korb_value *)(uintptr_t)&s->buf, (korb_value)(uintptr_t)nb);
-    s->capa = ncapa;
+    KORB_STR_CAPA_SET(s, ncapa);
     return s;
 }
 
@@ -1883,7 +1886,7 @@ korb_str_repeat_ref(CTX *c, korb_value *slots, korb_ref src, korb_sword_t cnt, u
         return korb_raise(c, slots, KORB_E_ARGUMENT, line, "negative argument");
     uint32_t len = VAL2STR(KORB_REF_GET(src))->len;
     size_t total;
-    if (__builtin_mul_overflow((size_t)len, (size_t)cnt, &total) || total > (size_t)1 << 31)
+    if (__builtin_mul_overflow((size_t)len, (size_t)cnt, &total) || total > KORB_STR_CAPA_MAX)
         return korb_raise(c, slots, KORB_E_ARGUMENT, line, "argument too big");
     KorbString *s = korb_str_alloc(c, slots, (uint32_t)total);
     const KorbString *ss = VAL2STR(KORB_REF_GET(src));
@@ -9180,7 +9183,7 @@ static void korb_refine_pop(CTX *c) {
  * (`def` target) and the cvar cref.  Both are korb_values, so the save cannot live in
  * a C local across the body — the restore would put a stale pointer back. */
 static void korb_cref_push(CTX *c) {
-    if (c->cref_n + 5 > c->cref_cap) {
+    if (c->cref_n + 6 > c->cref_cap) {
         c->cref_cap = c->cref_cap ? c->cref_cap * 2 : 48;
         c->cref_saved = realloc(c->cref_saved, sizeof(korb_value) * c->cref_cap);
         if (!c->cref_saved) { fprintf(stderr, "koruby_precise: out of memory (cref scopes)\n"); abort(); }
@@ -9190,15 +9193,27 @@ static void korb_cref_push(CTX *c) {
     c->cref_saved[c->cref_n++] = c->eval_cref;
     c->cref_saved[c->cref_n++] = c->kwargs_park;
     c->cref_saved[c->cref_n++] = c->eval_outer_cref;
+    c->cref_saved[c->cref_n++] = c->exec_blk;        /* a fixnum or nil: the GC visit skips it */
+    c->exec_blk = KORB_NIL;                          /* a new scope runs no exec'd block until one says so */
 }
 static void korb_cref_pop(CTX *c) {
-    if (LIKELY(c->cref_n >= 5)) {
+    if (LIKELY(c->cref_n >= 6)) {
+        c->exec_blk = c->cref_saved[--c->cref_n];
         c->eval_outer_cref = c->cref_saved[--c->cref_n];
         c->kwargs_park = c->cref_saved[--c->cref_n];
         c->eval_cref   = c->cref_saved[--c->cref_n];
         c->cvar_cref   = c->cref_saved[--c->cref_n];
         c->def_definee = c->cref_saved[--c->cref_n];
-    } else { c->eval_cref = KORB_NIL; c->cvar_cref = KORB_NIL; c->def_definee = KORB_NIL; c->kwargs_park = KORB_NIL; c->eval_outer_cref = KORB_NIL; }
+    } else { c->eval_cref = KORB_NIL; c->cvar_cref = KORB_NIL; c->def_definee = KORB_NIL; c->kwargs_park = KORB_NIL; c->eval_outer_cref = KORB_NIL; c->exec_blk = KORB_NIL; }
+}
+/* The definee an instance_exec / class_exec running block `blk` installed, while that run is still on the stack
+ * (each cref scope saves def_definee first and exec_blk last), else nil */
+static korb_value korb_exec_definee_of(const CTX *c, const void *blk) {
+    const korb_value key = LONG2FIX((korb_sword_t)(uintptr_t)blk);
+    if (c->exec_blk == key) return c->def_definee;
+    for (uint32_t k = c->cref_n; k >= 6; k -= 6)
+        if (c->cref_saved[k - 1] == key) return c->cref_saved[k - 6];
+    return KORB_NIL;
 }
 
 /* Try one (refined class, refinement module) pair against the receiver class. */
@@ -9987,7 +10002,13 @@ korb_linearize_mro_d(korb_value klass, korb_value *buf, int max, int depth)
     if (max > (int)sizeof pre) max = (int)sizeof pre;
     int n = 0;
     korb_value k = klass;
-    if (KORB_CLASS_P(k)) { n = korb_linearize_seg(k, buf, pre, n, max, 0, 0); k = VAL2CLASS(k)->superclass; }
+    if (KORB_CLASS_P(k)) {
+        n = korb_linearize_seg(k, buf, pre, n, max, 0, 0);
+        /* what a singleton class extends stays even when a superclass gains the module later (CRuby skips only at
+         * extend time: mkmf's `extend self` module included into Object as a private copy keeps its public methods) */
+        if (VAL2CLASS(k)->is_singleton) memset(pre, 1, (size_t)n);
+        k = VAL2CLASS(k)->superclass;
+    }
     /* the rest is the superclass's own (cached) MRO, already deduped: its entries stay where they are.
      * A fresh singleton per request re-expanded Rails' whole ancestry (railsbench: 2.3k times an iteration) */
     if (KORB_CLASS_P(k) && n < max && depth < 32 && max0 >= 256) {
@@ -22716,6 +22737,10 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
         if (!soft_definee || c->def_definee == KORB_NIL || korb_bind_in_method_body(VAL2BIND(*bind_slot)))
             c->def_definee = cref;
     }
+    /* taken in a block an instance_exec / class_exec ran: its `def` target, as that frame's cref (CRuby) */
+    if (soft_definee && self_slot == NULL && VAL2BIND(*bind_slot)->definee != KORB_NIL &&
+        (c->def_definee == KORB_NIL || c->def_definee == cref))
+        c->def_definee = VAL2BIND(*bind_slot)->definee;
     c->eval_outer_cref = outer_is_caller ? VAL2BIND(*bind_slot)->cref
                        : outer_is_bound ? VAL2BIND(*bind_slot)->outer_cref
                        : KORB_CLASS_P(cref) && VAL2CLASS(cref)->is_singleton && KORB_CLASS_P(bcref) ? bcref   /* instance_eval */
@@ -22785,6 +22810,8 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
  * class's own #eval gets only what was written.  self sits in the window header. */
 static RESULT korb_bi_eval(CTX *c, korb_value *slots, korb_slice args);   /* fwd */
 static RESULT korb_binding_at_frame(CTX *c, korb_value *slots, korb_value *fbase, korb_value self, uint32_t bfile, uint32_t bline);   /* fwd */
+static RESULT korb_binding_at_frame0(CTX *c, korb_value *slots, korb_value *fbase, korb_value self, uint32_t bfile, uint32_t bline);   /* fwd */
+void korb_binding_note_exec_definee(CTX *c, KorbBinding *b, korb_value *fbase);   /* fwd */
 static RESULT korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args);   /* fwd */
 static void korb_refine_push(CTX *c);
 static void korb_refine_pop(CTX *c);
@@ -24472,6 +24499,31 @@ korb_frame_on_chain(const CTX *c, const korb_value *const from, const korb_value
 static RESULT
 korb_binding_at_frame(CTX *c, korb_value *slots, korb_value *fbase, korb_value self, uint32_t bfile, uint32_t bline)
 {
+    const RESULT r = korb_binding_at_frame0(c, slots, fbase, self, bfile, bline);
+    if (LIKELY(r.state == KORB_NORMAL) && KORB_BINDING_P(r.value)) korb_binding_note_exec_definee(c, VAL2BIND(r.value), fbase);
+    return r;
+}
+/* A binding taken in (or under) a block an instance_exec / class_exec is running: the definee that exec installed,
+ * innermost first, while that frame is live.  A `def` evaluated through the binding lands there (ruby-hl7). */
+void
+korb_binding_note_exec_definee(CTX *c, KorbBinding *b, korb_value *fbase)
+{
+    if (c->cref_n == 0 && c->exec_blk == KORB_NIL) return;
+    struct korb_scope_level lv, nx;
+    korb_scope_at_base(fbase, &lv);
+    for (uint32_t L = 0; L < KORB_SCOPE_DEPTH_MAX; L++) {
+        if (((uintptr_t)lv.id & 7u) == KORB_FID_METHOD) return;   /* a method frame: its own cref */
+        if (((uintptr_t)lv.id & 7u) == KORB_FID_BLOCK) {
+            const korb_value d = korb_exec_definee_of(c, (const void *)(uintptr_t)(lv.id & ~(korb_value)7u));
+            if (d != KORB_NIL) { ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->definee, d); return; }
+        }
+        if (!korb_scope_outer(&lv, &nx) || (nx.loc != NULL && !korb_frame_on_chain(c, fbase, nx.loc))) return;
+        lv = nx;
+    }
+}
+static RESULT
+korb_binding_at_frame0(CTX *c, korb_value *slots, korb_value *fbase, korb_value self, uint32_t bfile, uint32_t bline)
+{
     /* Same packed layout as parse.c kp_binding_scope_tbl: [L, n(0..L), (sym,depth,slot)*]. */
     const struct korb_locals_info *lis[KORB_SCOPE_DEPTH_MAX];
     struct korb_scope_level lv, outer;
@@ -25288,6 +25340,7 @@ korb_ctx_new(void)
     c->vm->mid_ruby2_keywords = korb_intern_lit(c->vm, "ruby2_keywords", 14);
     c->vm->mid_method_missing = korb_intern_lit(c->vm, "method_missing", 14);
     c->vm->mid_respond_to_missing = korb_intern_lit(c->vm, "respond_to_missing?", 19);
+    c->vm->sym_cref_toplevel = korb_intern_lit(c->vm, "<toplevel>", 10);
     c->vm->mid_new         = korb_intern_lit(c->vm, "new", 3);
     c->vm->mid_initialize  = korb_intern_lit(c->vm, "initialize", 10);
     c->vm->mid_autoloads   = korb_intern_lit(c->vm, "@__autoloads", 12);

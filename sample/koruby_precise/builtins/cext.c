@@ -1194,7 +1194,7 @@ KCX_API ARO_BORROW char *rb_string_ptr(KVALUE h)
     korb_value *const slots = kcx_slots(c);
     c->slots_top = slots;
     if (slots > c->slots_high_water) c->slots_high_water = slots;
-    KorbStrBuf *const nb = aro_gc_alloc_byte_pinned_raw(c, KORB_STR_DATA_OFF + s->capa + 1);
+    KorbStrBuf *const nb = aro_gc_alloc_byte_pinned_raw(c, KORB_STR_DATA_OFF + KORB_STR_CAPA(s) + 1);
     if (!nb) kcx_throw(c, kcx_raise_c(c, KORB_E_NOTIMPL, "C extensions need the copy GC (BARUBY_GC=5)"));
     nb->head.flags = KORB_OBJ_STR_BUF;
     s = VAL2STR(*cell);                                       /* the alloc may have collected */
@@ -3049,11 +3049,114 @@ rb_check_typeddata(KVALUE h, const struct rb_data_type_struct *type)
     kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_TYPE, 0, "wrong argument type %s (expected %s)", got, type->wrap_struct_name));
 }
 
-/* ---- threads: one OS thread, so these just call ---- */
-KCX_API void *rb_thread_call_without_gvl(void *(*func)(void *), void *d1, void *ubf, void *d2) { (void)ubf; (void)d2; return func(d1); }
-KCX_API void *rb_thread_call_with_gvl(void *(*func)(void *), void *d1) { return func(d1); }
-KCX_API int ruby_thread_has_gvl_p(void) { return 1; }
-KCX_API void *rb_nogvl(void *(*func)(void *), void *d1, void *ubf, void *d2, int flags) { (void)ubf; (void)d2; (void)flags; return func(d1); }
+/* ---- threads: green threads on one OS thread ----
+ * A blocking call made without the GVL runs on a worker OS thread while the calling green thread parks on a pipe, so
+ * the other Ruby threads keep running (nio4r's epoll_wait under rb_thread_call_without_gvl stopped them all).  With no
+ * other live thread it is just called.  The worker reaches Ruby only through rb_thread_call_with_gvl, which the parked
+ * thread runs for it. */
+struct kcx_nogvl {
+    void *(*fn)(void *); void *arg; void *ret;
+    int wfd;                                          /* worker -> waiter: 'C' (call with the GVL) / 'D' (done) */
+    pthread_mutex_t mu; pthread_cond_t cv;
+    void *(*gfn)(void *); void *garg; void *gret; bool gdone;   /* a pending rb_thread_call_with_gvl */
+};
+#define KCX_UBF_IO ((void *)-1)                          /* RUBY_UBF_IO / RUBY_UBF_PROCESS */
+static _Thread_local struct kcx_nogvl *kcx_nogvl_self;   /* set on a worker: its request */
+static void kcx_nogvl_kick(int sig) { (void)sig; }       /* RUBY_UBF_IO: only to make the worker's syscall return EINTR */
+static void *
+kcx_nogvl_main(void *p)
+{
+    struct kcx_nogvl *const n = p;
+    sigset_t all; sigfillset(&all); sigdelset(&all, SIGVTALRM);
+    pthread_sigmask(SIG_SETMASK, &all, NULL);          /* the process's signals stay with the VM thread */
+    kcx_nogvl_self = n;
+    n->ret = n->fn(n->arg);
+    const char d = 'D';
+    while (write(n->wfd, &d, 1) < 0 && errno == EINTR) {}
+    return NULL;
+}
+static bool kcx_others_alive(const struct korb_vm *vm) {
+    uint32_t n = 0;
+    for (const struct korb_thread *t = vm->thread_list; t && n < 2; t = t->next) n += t->state != KORB_TH_DEAD;
+    return n >= 2;
+}
+static void *
+kcx_nogvl_call(void *(*func)(void *), void *d1, void *ubf, void *d2)
+{
+    CTX *const c = kcx_c();
+    if (!kcx_others_alive(c->vm)) return func(d1);
+    int pfd[2];
+    if (pipe2(pfd, O_CLOEXEC) != 0) return func(d1);
+    struct kcx_nogvl n; memset(&n, 0, sizeof n);
+    n.fn = func; n.arg = d1; n.wfd = pfd[1];
+    pthread_mutex_init(&n.mu, NULL); pthread_cond_init(&n.cv, NULL);
+    if (ubf == KCX_UBF_IO) {                             /* a handler without SA_RESTART, installed on first use */
+        struct sigaction old;
+        if (sigaction(SIGVTALRM, NULL, &old) == 0 && old.sa_handler != kcx_nogvl_kick) {
+            struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = kcx_nogvl_kick; sigaction(SIGVTALRM, &sa, NULL);
+        }
+    }
+    pthread_t th;
+    if (pthread_create(&th, NULL, kcx_nogvl_main, &n) != 0) {
+        close(pfd[0]); close(pfd[1]); pthread_mutex_destroy(&n.mu); pthread_cond_destroy(&n.cv);
+        return func(d1);
+    }
+    RESULT pend = RESULT_OK(KORB_NIL);                  /* an interrupt taken while waiting: delivered after the call */
+    bool kicked = false;
+    for (;;) {
+        struct pollfd pf = { pfd[0], POLLIN, 0 };
+        struct korb_blop b; memset(&b, 0, sizeof b);
+        b.kind = KORB_BLOP_POLL; b.u.poll.fds = &pf; b.u.poll.nfds = 1;
+        const RESULT r = korb_blop_wait(c, kcx_slots(c), &b);
+        korb_cext_ctx = c;
+        if (UNLIKELY(r.state != KORB_NORMAL)) {
+            if (pend.state == KORB_NORMAL) pend = r;
+            if (!kicked && ubf != NULL) {
+                kicked = true;
+                if (ubf == KCX_UBF_IO) pthread_kill(th, SIGVTALRM);
+                else ((void (*)(void *))ubf)(d2);
+            }
+            continue;
+        }
+        char ch;
+        const ssize_t k = read(pfd[0], &ch, 1);
+        if (k != 1) continue;
+        if (ch == 'D') break;
+        pthread_mutex_lock(&n.mu);                       /* 'C': run the worker's rb_thread_call_with_gvl here */
+        void *(*const gfn)(void *) = n.gfn; void *const garg = n.garg;
+        pthread_mutex_unlock(&n.mu);
+        void *const gret = gfn(garg);
+        pthread_mutex_lock(&n.mu);
+        n.gret = gret; n.gdone = true;
+        pthread_cond_signal(&n.cv);
+        pthread_mutex_unlock(&n.mu);
+    }
+    pthread_join(th, NULL);
+    close(pfd[0]); close(pfd[1]);
+    pthread_mutex_destroy(&n.mu); pthread_cond_destroy(&n.cv);
+    if (UNLIKELY(pend.state != KORB_NORMAL)) kcx_throw(c, pend);   /* CRuby checks interrupts once the GVL is back */
+    return n.ret;
+}
+KCX_API void *rb_thread_call_without_gvl(void *(*func)(void *), void *d1, void *ubf, void *d2) { return kcx_nogvl_call(func, d1, ubf, d2); }
+KCX_API void *rb_thread_call_without_gvl2(void *(*func)(void *), void *d1, void *ubf, void *d2) { return kcx_nogvl_call(func, d1, ubf, d2); }
+KCX_API void *
+rb_thread_call_with_gvl(void *(*func)(void *), void *d1)
+{
+    struct kcx_nogvl *const n = kcx_nogvl_self;
+    if (n == NULL) return func(d1);                      /* already on the VM thread */
+    pthread_mutex_lock(&n->mu);
+    n->gfn = func; n->garg = d1; n->gdone = false;
+    pthread_mutex_unlock(&n->mu);
+    const char cch = 'C';
+    while (write(n->wfd, &cch, 1) < 0 && errno == EINTR) {}
+    pthread_mutex_lock(&n->mu);
+    while (!n->gdone) pthread_cond_wait(&n->cv, &n->mu);
+    void *const r = n->gret;
+    pthread_mutex_unlock(&n->mu);
+    return r;
+}
+KCX_API int ruby_thread_has_gvl_p(void) { return kcx_nogvl_self == NULL; }
+KCX_API void *rb_nogvl(void *(*func)(void *), void *d1, void *ubf, void *d2, int flags) { (void)flags; return kcx_nogvl_call(func, d1, ubf, d2); }
 KCX_API void rb_thread_check_ints(void) {}
 KCX_API KVALUE rb_thread_current(void) { CTX *const c = kcx_c(); return W(kcx_send_name(c, K(rb_cThread), "current", 0, NULL)); }
 KCX_API KVALUE
@@ -3269,11 +3372,11 @@ rb_str_modify_expand(KVALUE str, long expand)
 KCX_API size_t
 rb_str_capacity(KVALUE str)
 {
-    if (VAL2STR(K(str))->capa > 0) return VAL2STR(K(str))->capa;
+    if (KORB_STR_CAPA(VAL2STR(K(str))) > 0) return KORB_STR_CAPA(VAL2STR(K(str)));
     CTX *const c = kcx_c();
     korb_value *const s = kcx_slots(c);
     s[0] = K(str);
-    return korb_str_ensure(c, s + 1, KORB_REF_AT(&s[0]), 1)->capa;
+    return KORB_STR_CAPA(korb_str_ensure(c, s + 1, KORB_REF_AT(&s[0]), 1));
 }
 KCX_API KVALUE rb_str_locktmp(KVALUE str) { return str; }
 KCX_API KVALUE rb_str_unlocktmp(KVALUE str) { return str; }

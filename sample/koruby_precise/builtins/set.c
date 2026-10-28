@@ -651,8 +651,14 @@ static RESULT korb_m_obj_inspect(CTX *c, korb_value *slots, korb_ref self, korb_
         {
             korb_value hook_owner = KORB_NIL;
             const uint32_t mid_ivti = korb_intern_lit(c->vm, "instance_variables_to_inspect", 29);
+            /* rb_check_funcall: an overridden #respond_to? is asked first (rspec-mocks' stubbed one recurses on CRuby) */
+            slots[0] = v0;
+            RESULT rerr;
+            const int ur = korb_user_respond_to(c, slots, &slots[0], mid_ivti, &rerr);
+            if (UNLIKELY(rerr.state != KORB_NORMAL)) { fclose(ms); free(buf); return rerr; }
+            v0 = slots[0];
             const korb_value dcls = korb_dispatch_class(c, v0);
-            if (UNLIKELY(KORB_CLASS_P(dcls) &&
+            if (UNLIKELY(ur != 0 && KORB_CLASS_P(dcls) &&
                          korb_class_find_method(dcls, mid_ivti, &hook_owner) != NULL &&
                          hook_owner != korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6)))) {
                 slots[0] = v0;                              /* root across the dispatch */
@@ -2359,7 +2365,7 @@ static RESULT korb_m_cmpbl_ge(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static RESULT korb_m_cmpbl_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value s = KORB_REF_GET(self);   /* guard the == → <=> → Object#<=> → == cycle for a Comparable with no own <=> */
     if (s == KORB_SLICE_GET(a, 0)) return RESULT_OK(KORB_TRUE);   /* the same object: no #<=> (CRuby's cmp_equal) */
-    if (AROH_IS_GC_OBJECT(s)) {
+    if (AROH_IS_GC_OBJECT(s) && !KORB_STRING_P(s)) {   /* a String's bit 11 is its encoding (and String has its own #<=>) */
         AroObjectHeader *const h = (AroObjectHeader *)(uintptr_t)s;
         if (h->flags & KORB_FL_CMP_VISITING) return RESULT_OK(KORB_FALSE);   /* re-entrant → not comparable → false */
         h->flags |= KORB_FL_CMP_VISITING;
@@ -3530,6 +3536,7 @@ static RESULT korb_obj_exec_impl(CTX *c, korb_value *slots, korb_ref self, korb_
     }
     korb_cref_push(c);                             /* after the probe above, which can return early */
     c->def_definee = definee;              /* class_exec/module_exec: the class itself */
+    c->exec_blk = LONG2FIX((korb_sword_t)(uintptr_t)block);   /* a Binding taken in its frame finds the definee */
     const uint8_t saved_vis = korb_vis_enter(slots[0]);
     /* instance_exec(&pr) on a Proc#refined copy runs the body under its set. */
     const bool refined = cself != NULL && def_env == KORB_BLK_FWD &&
@@ -3685,6 +3692,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
     }
     korb_cref_push(c);                                    /* after the probe above, which can return early */
     c->def_definee = definee;
+    if (block != KORB_BLK_CPROC) c->exec_blk = LONG2FIX((korb_sword_t)(uintptr_t)block);   /* see korb_obj_exec_impl */
     const uint8_t saved_vis = korb_vis_enter(slots[0]);
     korb_refine_push(c);                                  /* `using` in the block ends with it */
     /* instance_eval(&pr) / class_eval(&pr) on a Proc#refined copy: its set. */

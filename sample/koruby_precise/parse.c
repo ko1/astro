@@ -1109,15 +1109,17 @@ bake_ivar_set(struct kp_ctx *tc, uint32_t name, NODE *val)
     return n;
 }
 /* the lexical class path for a @@x in a block written in a class body, outside any def (0: in a method, at the top level, or an
- * unnamed body — the frame decides) */
+ * unnamed body — the frame decides).  A block at a file's top level is "<toplevel>": its cref is the top level whatever self the
+ * block runs with (Class.new / define_method; CRuby raises "class variable access from toplevel") */
 static uint32_t kp_cvar_cref_name(struct kp_ctx *tc)
 {
-    for (const struct kp_frame *f = tc->frame; f; f = f->prev) {
-        if (f->method_mid != 0 || f->dm_body) return 0u;
+    bool in_def = false;   /* a def's own cref decides, unless the def itself sits at the top level (in a Class.new block) */
+    for (const struct kp_frame *f = tc->frame; f; f = f->prev) {   /* a define_method body is still lexically a block */
+        if (f->method_mid != 0) { if (in_def) return 0u; in_def = true; continue; }
         if (f->anon_class_body || f->sclass_of_self) return 0u;
-        if (f->class_name_sym != 0) return f == tc->frame ? 0u : kp_cref_owner_path(tc);
+        if (f->class_name_sym != 0) return (in_def || f == tc->frame) ? 0u : kp_cref_owner_path(tc);
     }
-    return 0u;
+    return (!tc->in_eval && tc->frame != NULL && (in_def || tc->frame->prev != NULL)) ? tc->c->vm->sym_cref_toplevel : 0u;
 }
 /* @@x read/write: self at base[-1], the method entry / def_class at base[-4]
  * (the frame's identity cell) — both baked -N-chain and finished by pop_frame. */

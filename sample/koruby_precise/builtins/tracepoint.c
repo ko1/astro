@@ -501,8 +501,8 @@ korb_trace_dispatch(CTX *c, struct Node *n, korb_value *slots)
 static RESULT
 korb_bi_trace_hooks(CTX *c, korb_value *slots, korb_slice a)
 {
-    (void)slots;
     const uint32_t mask = (uint32_t)FIX2LONG(KORB_SLICE_GET(a, 0));
+    if (mask & KORB_TRE_CFUNCS) KORB_CFUNC_SIGS_ENSURE(c, slots);   /* the c_like marks: those prelude methods are C methods */
     if ((c->vm->trace_mask ^ mask) & KORB_TRE_CFUNCS) { c->vm->method_serial++; korb_dc_unbind_all(c->vm); }   /* C entries leave / rejoin the caches */
     c->vm->trace_mask = mask;
     korb_trace_force_ops(c->vm, (mask & KORB_TRE_CFUNCS) != 0);

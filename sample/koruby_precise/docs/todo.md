@@ -25,9 +25,9 @@
 - `Array(nil)` の中の `nil.to_a`、`1 == :b` の中の `Symbol#==` のように、C メソッドの中から呼ぶメソッドの c_call が出ない。
 - `-'a'`（文字列リテラルの -@）は CRuby では opt_str_uminus で何も出ないが、koruby は c_call -@ を出す。
 - eval(str) の中で作った Proc の #binding に、その eval の中で初めて代入した局所変数が出ない（外の binding の変数は出る）。
-- CRuby で C の method を prelude の Ruby で書いたもの（c_like。Enumerator#next など）を呼んでも c_call / c_return が出ない
-  （power_assert の nil_path_location_test は、最初の c_call が Enumerator の fiber の中になる）。ISEQ の呼び出しの経路（simple entry を含む）
-  のどこで出すかを決める必要がある。
+- CRuby で C の method を prelude の Ruby で書いたもの（c_like。Enumerator#next など）の c_call / c_return は 10/28 から
+  korb_dispatch_method の ISEQ の枝で出す（:c_call を追う間は KORB_TRACE_C_KIND_P が c_like をキャッシュから外す）。CRuby が
+  Enumerator の fiber の中で出す `c_call :each`（path が空）はまだ出ない。
 - :script_compiled の #path / #binding が nil（CRuby は String と Binding を返す）。
 - メソッドの中の eval(String) の :line で #method_id / #defined_class が nil（CRuby は :m / T）。eval の frame の identity は
   label（"T#m"）しか持たず、korb_frame_home_method が NULL を返す。set_trace_func も同じ（test_settracefunc の
@@ -159,8 +159,11 @@
   socket を push の後に作ると CRuby は socket の生成・connect か直後の sendmsg の途中で切り替わり、どちらになるかは回ごとに
   違う（3 回中 2 回が生成の途中）。GVL を手放す syscall で、起こされたスレッドが GVL を待ち始めていれば渡る、という時機の
   問題に見えるが確かめていない（trials/2026-09-19-gem-dropin/tmp/dbg/sy4.rb・sy5.rb）。
-- harness: pkg-config / mini_portile2 は w19_one.sh の KORUBY_PREFIX が CRuby の場所を指すため RbConfig::MAKEFILE_CONFIG が
-  無い。jaro_winkler の kompat .so が未 build。minitest-retry の子プロセスに w14shims が効かない件は 10/28 に
+- harness: pkg-config / mini_portile2 の RbConfig::MAKEFILE_CONFIG は 10/28 から KORUBY_PREFIX の側に無ければ koruby 自身の root の
+  ものを読む。jaro_winkler の kompat .so は 10/28 に build（~/ruby/var/kz/kompat_build/jaro_winkler-w19）。racc/cparse.kompat.so は
+  build_stdlib_fb.sh が stdlib_fb に張る（brakeman・rkelly-remix）。activesupport の backtrace_cleaner_test・activejob の logging_test は
+  gemhome_k/gems が gemhome/gems への symlink なので、koruby の Gem.path（gemhome_k）が minitest の実パスを覆わない（未対処）。
+  minitest-retry の子プロセスに w14shims が効かない件は 10/28 に
   w19_gems.tsv の行に -rw14_child_rubyopt を足して揃えた（子は本物の debug gem を読み、koruby は debug.so を読めない）。
 - debug gem（CRuby 同梱、1.11.1）の debug.so を koruby 用（kompat）に build できない: rb_debug_inspector_*（open・
   backtrace_locations・frame_{self,binding,class,iseq}_get）と rb_make_backtrace が無く、iseq_collector.c は RBASIC と T_IMEMO で
@@ -168,6 +171,13 @@
   4 本が koruby だけ落ちるのはこれ（10/28 に run_w14.sh が CRuby の gems dir を古い ABI 名 4.1.0+4 で探していたのを直して、
   同梱の debug が見えるようになって出た）。debug gem は Ruby の側でも RubyVM::InstructionSequence を前提にする（breakpoint.rb・
   source_repository.rb、:script_compiled の tp.instruction_sequence）ので、debug.so を作っても動かない。設計上の対象外。
+- Ruby::Box（CRuby 4.0 の実験機能、RUBY_BOX=1）が無い。irb の test_irb test_context_mode_ruby_box が koruby だけ落ちる（10/28）。
+- CRuby master では Class.new・String.new・Array.new・IO.new ほかが特異メソッド（`Class.method(:new).owner` が `#<Class:Class>`、
+  unbind した Class.new を別のクラスに bind すると TypeError）。koruby は Class#new。xmlrpc の test_client は CRuby だけが 18 errors（10/28）。
+- 合わせないもの（10/28 の gem の残りの切り分け、trials/2026-10-28-gem-residual/NOTES.md）: Module#constants・public_instance_methods の
+  並び（CRuby は id_table の順。geocoder の test_order :random、hexapdf）、Ripper の誤り回復と parse.y の先読み位置（koruby の Ripper は
+  Prism::Translation::Ripper。rspec-given の line_extractor、sord が YARD の `-1,` を補う）、Onigmo の内部 API を使う C 拡張
+  （regexp_property_values → client_side_validations）、捨てた `IO.new(fd)` の GC での close が再利用済みの fd を閉じる時機（subprocess）。
 - 設計上合わせないもの: 割り当ての正確な数（minitest-gcstats の 0 / 3、dogstatsd-ruby の allocation_spec は 16 までのところ
   27。GC.stat(:total_allocated_objects) は 10/27 から数え、
   10/28 から中身の領域を数えない。dogstatsd-ruby は 10/28 に揃った）。CRuby は $~ の MatchData を、Ruby から触られていない

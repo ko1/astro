@@ -296,24 +296,33 @@ enum korb_obj_type {
 #define KORB_STR_ENC_MASK   0x7000u
 #define KORB_STR_ENC_SHIFT  12u
 /* String only: bits 7-8 (KORB_FL_CMP_BY_ID / KORB_FL_DEFAULT_IO, which belong to
- * Hash and IO) extend the index to 5 bits, so 29 named encodings fit. */
+ * Hash and IO), bit 11 (KORB_FL_CMP_VISITING, never set on a String) and the top bit of
+ * KorbString.capa_enc extend the index to 7 bits: CRuby's 100 named encodings fit. */
 #define KORB_STR_ENC_HI_MASK 0x0180u
-#define KORB_STR_ENC_MAX    32u
+#define KORB_STR_ENC_HI2     0x0800u
+#define KORB_STR_CAPA_ENCBIT 0x80000000u
+#define KORB_STR_CAPA_MAX    0x7fffffffu
+#define KORB_STR_ENC_MAX    128u
 #define KORB_ENC_UTF8       0u
 #define KORB_ENC_USASCII    1u
 #define KORB_ENC_BINARY     2u
 #define KORB_ENC_OTHER_MIN  3u
-#define KORB_STR_ENC(v)     ((uint32_t)(((((const AroObjectHeader *)(uintptr_t)KORB_SC(v))->flags & KORB_STR_ENC_MASK) >> KORB_STR_ENC_SHIFT) | \
-                             ((((const AroObjectHeader *)(uintptr_t)(v))->flags & KORB_STR_ENC_HI_MASK) >> 4)))
+#define KORB_STR_ENC(v)     korb_str_enc_of((korb_value)(uintptr_t)KORB_SC(v))   /* v read once (korb_str_enc_of below KorbString) */
 #define KORB_STR_ENC_SET(v, idx) do { AroObjectHeader *h__ = (AroObjectHeader *)(uintptr_t)KORB_SC(v); \
-    h__->flags = (uint16_t)((h__->flags & ~(KORB_STR_ENC_MASK | KORB_STR_ENC_HI_MASK)) | \
-                            (((uint16_t)(idx) << KORB_STR_ENC_SHIFT) & KORB_STR_ENC_MASK) | \
-                            (((uint16_t)(idx) << 4) & KORB_STR_ENC_HI_MASK)); } while (0)
+    const uint32_t i__ = (uint32_t)(idx); \
+    h__->flags = (uint16_t)((h__->flags & ~(KORB_STR_ENC_MASK | KORB_STR_ENC_HI_MASK | KORB_STR_ENC_HI2)) | \
+                            ((i__ << KORB_STR_ENC_SHIFT) & KORB_STR_ENC_MASK) | \
+                            ((i__ << 4) & KORB_STR_ENC_HI_MASK) | ((i__ << 6) & KORB_STR_ENC_HI2)); \
+    KorbString *s__ = (KorbString *)(uintptr_t)h__; \
+    s__->capa_enc = (s__->capa_enc & ~KORB_STR_CAPA_ENCBIT) | ((i__ << 25) & KORB_STR_CAPA_ENCBIT); } while (0)
+/* the buffer capacity, without the encoding bit that shares the field */
+#define KORB_STR_CAPA(s)        ((s)->capa_enc & KORB_STR_CAPA_MAX)
+#define KORB_STR_CAPA_SET(s, n) ((s)->capa_enc = ((s)->capa_enc & KORB_STR_CAPA_ENCBIT) | ((uint32_t)(n) & KORB_STR_CAPA_MAX))
 /* single-byte encodings: 1 byte = 1 character.  US-ASCII / ASCII-8BIT always,
  * plus any "other" slot holding a single-byte encoding (Latin-1 family, KOI8,
- * Windows-125x, 8-bit code pages) — vm->str_enc_sb_mask records which. */
+ * Windows-125x, 8-bit code pages) — vm->str_enc_sb records which. */
 #define KORB_ENC_SB(vm, idx)         ((idx) == KORB_ENC_USASCII || (idx) == KORB_ENC_BINARY || \
-                                      ((((vm)->str_enc_sb_mask) >> (idx)) & 1u) != 0u)
+                                      ((idx) < KORB_STR_ENC_MAX && (vm)->str_enc_sb[(idx)] != 0))
 /* character-level ops on this encoding need hooks koruby does not have yet */
 #define KORB_ENC_NEEDS_HOOK(vm, idx) ((idx) >= KORB_ENC_OTHER_MIN && !KORB_ENC_SB(vm, idx))
 
@@ -325,9 +334,16 @@ typedef struct KorbStrBuf {
 
 typedef struct KorbString {
     AroObjectHeader head;
-    uint32_t len, capa;          /* byte length / buffer capacity (excl. NUL) */
+    uint32_t len;                /* byte length */
+    uint32_t capa_enc;           /* buffer capacity (excl. NUL; KORB_STR_CAPA) | the encoding index's top bit */
     KorbStrBuf *ARO_GC_EDGE buf; /* separately-alloc'd so <<,[]= can grow in place, or the String itself (bytes inline) */
 } KorbString;
+static inline uint32_t korb_str_enc_of(const korb_value v) {
+    const KorbString *const s = (const KorbString *)(uintptr_t)v;
+    const uint32_t fl = s->head.flags;
+    return ((fl & KORB_STR_ENC_MASK) >> KORB_STR_ENC_SHIFT) | ((fl & KORB_STR_ENC_HI_MASK) >> 4) | ((fl & KORB_STR_ENC_HI2) >> 6) |
+           ((s->capa_enc & KORB_STR_CAPA_ENCBIT) >> 25);
+}
 /* A String of up to this many bytes keeps them in the object (CRuby's embedded RString): one allocation. */
 #define KORB_STR_EMBED_MAX 39u
 /* the bytes' offset in the object `buf` points at (a String's payload is padded to match): no test to read them */
@@ -447,6 +463,8 @@ typedef struct KorbBinding {
                                       * through it sees them; nil = none */
     korb_value ARO_GC_EDGE outer_cref;    /* taken in a class_eval(String): the caller's cref, which CRuby's cref
                                       * chain still holds under the receiver — a later eval searches it too */
+    korb_value ARO_GC_EDGE definee;       /* taken in a block an instance_exec / class_exec runs: where a `def` of an
+                                      * eval through it lands (that frame's cref in CRuby); 0 = none */
     const uint32_t *name_syms;       /* immortal: name_syms[i] = sym of local at env index i */
     uint32_t name_cnt;
     const struct Node *src_node;     /* immortal: the `binding` call node (for #source_location); NULL if unknown */
@@ -541,7 +559,7 @@ struct korb_scope_stacks {
     korb_value *errinfo;      uint32_t errinfo_n, errinfo_cap;
     /* the current cref state (what korb_cref_push saves): a fiber that yields
      * inside class_eval must not leave its definee to the resumer */
-    korb_value def_definee, cvar_cref, eval_cref, eval_outer_cref, kwargs_park;
+    korb_value def_definee, cvar_cref, eval_cref, eval_outer_cref, kwargs_park, exec_blk;
     const struct korb_method *dm_entry;   /* the running define_method'd method (`super` in its body) */
 };
 
@@ -1654,6 +1672,7 @@ struct korb_vm {
     uint32_t mid___id__, mid_object_id;   /* the identity primitives CRuby warns about redefining */
     uint32_t mid_method_missing;
     uint32_t mid_respond_to_missing;
+    uint32_t sym_cref_toplevel;   /* node_cvar_get / _set's cref_name for a block written at a file's top level */
     const struct korb_method *rtm_default;   /* the prelude Kernel#respond_to_missing? (always false): respond_to? skips dispatching it */
     /* #respond_to? answers by (dispatch class, name, include_all), valid while method_serial holds (a GC bumps
      * it too, so a moved class never matches).  Only answers no user #respond_to_missing? was asked for. */
@@ -1796,7 +1815,7 @@ struct korb_vm {
     struct korb_privconst *deprconsts;
     uint32_t deprconst_cnt, deprconst_capa;
     uint32_t str_enc_names[KORB_STR_ENC_MAX];
-    uint32_t str_enc_sb_mask;        /* bit i: index i is a single-byte encoding (byte == character) */
+    uint8_t str_enc_sb[KORB_STR_ENC_MAX];   /* [i] != 0: index i is a single-byte encoding (byte == character) */
     /* The OS boundary (ENV, readdir): bytes arrive in `enc_locale` and are
      * converted to `enc_internal` (UINT32_MAX = Encoding.default_internal is
      * nil).  Kept here rather than read back from the prelude's class variables
@@ -1953,6 +1972,7 @@ struct CTX_struct {
      * carries no method entry).  Saved/restored around the body call. */
     const struct korb_method *dm_entry;
     const struct korb_method *dm_traced;   /* the define_method'd method whose :call just fired (korb_dm_traced) */
+    const struct korb_method *clike_traced;   /* the prelude stand-in for a C method whose :c_call just fired (korb_clike_traced) */
     bool raise_defer;             /* Kernel#raise's :raise fires after its c_return (korb_builtin_call_traced) */
     bool new_traced;                       /* korb_new_traced fired :new's c_call: the Class#new branch it re-enters runs */
     uint32_t eval_mid;                 /* eval(str, binding): the method the binding was taken in, so an
@@ -1983,6 +2003,9 @@ struct CTX_struct {
      * roots it otherwise).  Saved/restored around each use, so recursion nests. */
     korb_value     kwargs_park;
     korb_value     def_definee;
+    /* the block an instance_exec / class_exec runs in the current cref scope (LONG2FIX of its NODE*), else nil:
+     * a Binding taken in that frame later finds the definee the exec installed (korb_exec_definee_at) */
+    korb_value     exec_blk;
     /* The cref an eval'd STRING runs under (instance_eval → the receiver's
      * singleton class, class_eval/module_eval → the module itself).  KORB_NIL
      * outside such an eval; a constant assignment with no parse-time cref uses
@@ -2123,18 +2146,18 @@ static inline void korb_scope_stacks_swap(CTX *const c, struct korb_scope_stacks
     s->bref_saved = c->bref_saved;     s->bref_n = c->bref_n;     s->bref_cap = c->bref_cap; s->bref_base = c->bref_base; s->bref_ll = c->bref_ll;
     s->errinfo = c->errinfo;           s->errinfo_n = c->errinfo_n; s->errinfo_cap = c->errinfo_cap;
     s->def_definee = c->def_definee; s->cvar_cref = c->cvar_cref; s->eval_cref = c->eval_cref;
-    s->eval_outer_cref = c->eval_outer_cref; s->kwargs_park = c->kwargs_park; s->dm_entry = c->dm_entry;
+    s->eval_outer_cref = c->eval_outer_cref; s->kwargs_park = c->kwargs_park; s->dm_entry = c->dm_entry; s->exec_blk = c->exec_blk;
     c->refine_saved = t.refine_saved; c->refine_n = t.refine_n; c->refine_cap = t.refine_cap;
     c->cref_saved = t.cref_saved;     c->cref_n = t.cref_n;     c->cref_cap = t.cref_cap;
     c->bref_saved = t.bref_saved;     c->bref_n = t.bref_n;     c->bref_cap = t.bref_cap; c->bref_base = t.bref_base; c->bref_ll = t.bref_ll;
     c->errinfo = t.errinfo;           c->errinfo_n = t.errinfo_n; c->errinfo_cap = t.errinfo_cap;
     c->def_definee = t.def_definee; c->cvar_cref = t.cvar_cref; c->eval_cref = t.eval_cref;
-    c->eval_outer_cref = t.eval_outer_cref; c->kwargs_park = t.kwargs_park; c->dm_entry = t.dm_entry;
+    c->eval_outer_cref = t.eval_outer_cref; c->kwargs_park = t.kwargs_park; c->dm_entry = t.dm_entry; c->exec_blk = t.exec_blk;
 }
 /* A new thread / fiber starts in its creator's cref (its block was written there). */
 static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_stacks *const s) {
     s->def_definee = c->def_definee; s->cvar_cref = c->cvar_cref; s->eval_cref = c->eval_cref;
-    s->eval_outer_cref = c->eval_outer_cref; s->kwargs_park = KORB_NIL; s->dm_entry = c->dm_entry;
+    s->eval_outer_cref = c->eval_outer_cref; s->kwargs_park = KORB_NIL; s->dm_entry = c->dm_entry; s->exec_blk = KORB_NIL;
 }
 
 /* The block handed to a method lives in the callee's frame (slots), not in
@@ -2521,6 +2544,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_b->cref);                    \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_b->outer_cref);              \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_b->refine_set);              \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, &_b->definee);                 \
         (void)(payload_size);                                               \
         break;                                                               \
       }                                                                      \
