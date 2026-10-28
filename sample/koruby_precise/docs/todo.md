@@ -29,7 +29,10 @@
   （power_assert の nil_path_location_test は、最初の c_call が Enumerator の fiber の中になる）。ISEQ の呼び出しの経路（simple entry を含む）
   のどこで出すかを決める必要がある。
 - :script_compiled の #path / #binding が nil（CRuby は String と Binding を返す）。
-- CRuby は Integer#times を Ruby で書いているので `n.times { }` で :call が 1 回出る。koruby は出ない（10/28）。
+- CRuby が Ruby で書いている組み込み（Integer#times など、korb_trace_rb_core の表）の :call / :return を、koruby は
+  :c_call / :c_return も追っているときだけ出す（C のメソッドの呼び出しを traced な経路に回すのがそのときだけ）。
+  `TracePoint.new(:call)` だけだと `3.times { m }` が CRuby [:times, :m, :m, :m]、koruby [:m, :m, :m]（10/28。最初に
+  「`n.times { }` で出ない」と書いたのは誤りで、:c_call を足すと出る）。
 - rbs の読み込みを :call で数えると、CRuby と回数の違うメソッドがある（TypeParam#unchecked? CRuby 612 / koruby 591、
   Namespace#absolute? 35468 / 35349）。koruby の数は毎回同じだが、hook の割り当てを減らすと 602 / 35411 に動く。原因は未調査（10/28）。
 - sorbet-runtime の edge_cases の 6 本は、割り当ての数が 1 であることを見る（10/27 から koruby は数えるが 0）。CRuby の 1 は
@@ -117,6 +120,9 @@
   （korb_warn_serious が位置を取らない。呼び出し元は 10 か所ほど）。
 - BasicObject のサブクラスの instance_methods の並び（CRuby は表の順）。
 - `extend self` したモジュールが、特異クラスの祖先から重複除去で消える（mini_portile2。todo の二重 include と同じ根）。
+- rspec-given（w19）の natural_assertion_spec の 1 例（CRuby だけ失敗）も同じ根: 複数行の Then ブロックの先頭 2 行
+  （`FauxThen {` と `ary = nil`、まだ閉じていない）を CRuby の Ripper は [:program, [:stmts_add, [:stmts_new], nil]] に回復するので
+  行の取り出しがそこで止まり "Unexpected code" になる。koruby は nil を返して閉じ括弧まで読み、例が通る（1 行だけなら両方 nil、10/28）。
 - rspec-given（w19）の line_extractor_spec: `Ripper::SexpBuilder.new("  for all good men\n").parse` が CRuby は
   [:program, [:stmts_add, [:stmts_new], nil]]（for の `in` が無いエラーをその場で出して回復）、koruby は nil（prism の
   エラーのうち入力の終わりの "unexpected end-of-input" を選ぶので EOF 扱いになり、on_program まで黙る）。CRuby のエラーは
