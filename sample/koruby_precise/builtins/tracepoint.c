@@ -167,10 +167,17 @@ korb_trace_frame_keys(const CTX *const c, const korb_value *const base, korb_val
     return n;
 }
 
-static const char *const korb_trace_ev_names[] = {   /* prelude TracePoint::EVENTS */
-    "line", "class", "end", "call", "return", "c_call", "c_return", "b_call", "b_return", "a_call", "a_return",
-    "thread_begin", "thread_end", "fiber_switch", "raise", "rescue", "script_compiled",
-};
+/* TracePoint.__fire(event index, [event index, file, lineno, self, method_id, callee_id, defined_class, frame,
+ * value, params]): the event's attributes in sc[1..10] (sc[0] TracePoint), one Array for all the TracePoints */
+static RESULT
+korb_trace_send_fire(CTX *c, korb_value *const sc)
+{
+    sc[11] = UNWRAP(korb_ary_new(c, sc + 12, 10));
+    for (int i = 1; i <= 10; i++) CHECK(korb_ary_push_val(c, sc + 12, KORB_REF_AT(&sc[11]), sc[i]));
+    sc[2] = sc[11];
+    return korb_send(c, sc + 3, korb_intern_lit(c->vm, "__fire", 6), 0, 2);
+}
+
 /* A block's parameters as Proc#parameters gives them (`lam`: a lambda's are required) */
 static RESULT
 korb_trace_block_params(CTX *c, korb_value *const sc, const struct Node *const entry, const bool lam)
@@ -190,8 +197,8 @@ korb_trace_block_params(CTX *c, korb_value *const sc, const struct Node *const e
     return RESULT_OK(sc[0]);
 }
 
-/* TracePoint.__fire(event, path, lineno, self, method_id, callee_id, defined_class, binding, value, keys, params)
- * for the frame at `base` (NULL: none — a thread's begin / end).  `sc` is free cells to stage in; `self` and `val`
+/* TracePoint.__fire (korb_trace_send_fire) for the frame at `base` (NULL: none — a thread's begin / end).  `file` (a symbol id) and `frame` (base) are handles the
+ * readers turn into the path / binding / target keys on demand.  `sc` is free cells to stage in; `self` and `val`
  * are read off the cells they are passed in (rooted). */
 static RESULT
 korb_trace_fire_frame(CTX *c, korb_value *const sc, const uint32_t ev, korb_value *const base,
@@ -200,38 +207,27 @@ korb_trace_fire_frame(CTX *c, korb_value *const sc, const uint32_t ev, korb_valu
     struct korb_vm *const vm = c->vm;
     if (c->trace_in_hook) return RESULT_OK(KORB_NIL);
     const struct korb_method *const hm = base ? korb_frame_home_method(vm, base) : NULL;
-    const uint32_t evi = (uint32_t)__builtin_ctz(ev);
     sc[0] = korb_const_get(vm, korb_intern_lit(vm, "TracePoint", 10));
-    sc[1] = ID2SYM(korb_intern(vm, korb_trace_ev_names[evi], strlen(korb_trace_ev_names[evi])));
-    sc[2] = KORB_NIL;
+    sc[1] = LONG2FIX((long)__builtin_ctz(ev));
+    sc[2] = file ? LONG2FIX((long)file) : KORB_NIL;
     sc[3] = LONG2FIX((long)line);
     sc[4] = *self_cell;
     sc[5] = hm ? ID2SYM(hm->orig_mid ? hm->orig_mid : hm->mid) : KORB_NIL;
     sc[6] = hm ? ID2SYM(hm->mid) : KORB_NIL;
     sc[7] = hm ? (KORB_CLASS_P(hm->owner) ? hm->owner : korb_object_class(vm)) : KORB_NIL;
-    sc[8] = KORB_NIL;
+    sc[8] = base ? LONG2FIX((long)(uintptr_t)base) : KORB_NIL;
     sc[9] = val_cell ? *val_cell : KORB_NIL;
     sc[10] = KORB_NIL;
-    sc[11] = KORB_NIL;
     if (base) {
-        korb_value keys[16];
-        const uint32_t nk = korb_trace_frame_keys(c, base, keys, 16);
-        sc[10] = UNWRAP(korb_ary_new(c, sc + 12, nk));
-        for (uint32_t i = 0; i < nk; i++) UNWRAP(korb_ary_push_val(c, sc + 12, KORB_REF_AT(&sc[10]), keys[i]));
         const korb_value id = korb_id_get(base);
         if ((ev & (KORB_TRE_B_CALL | KORB_TRE_B_RETURN)) && (id & 7u) == KORB_FID_BLOCK) {
             const struct Node *const e = (const struct Node *)(uintptr_t)(id & ~(korb_value)7u);
-            sc[11] = UNWRAP(korb_trace_block_params(c, sc + 12, e, e->head.flags.lambda_lit));
+            sc[10] = UNWRAP(korb_trace_block_params(c, sc + 11, e, e->head.flags.lambda_lit));
         }
     }
-    if (file) {
-        const char *const path = korb_sym_name(vm, file);
-        sc[2] = UNWRAP(korb_str_new(c, sc + 12, path, (uint32_t)strlen(path)));
-    }
-    if (base) sc[8] = UNWRAP(korb_binding_at_frame(c, sc + 12, base, sc[4], 0, 0));
     c->trace_in_hook = true;
     if (base) korb_flink_stage_at(c, base, line);   /* the hook's caller is the traced frame, at the event's line */
-    const RESULT fr = korb_send(c, sc + 12, korb_intern_lit(vm, "__fire", 6), 0, 11);
+    const RESULT fr = korb_trace_send_fire(c, sc);
     c->trace_in_hook = false;
     return fr;
 }
@@ -420,23 +416,17 @@ korb_trace_meth(CTX *c, korb_value *const sc, const uint32_t ev, const struct ko
     if (!korb_caller_pos(c, link, &fs, &ln)) { fs = 0; ln = 0; }
     const uint32_t cln = ln;                         /* the calling frame's line: where the hook is called from */
     if (at_file != 0) { fs = at_file; ln = at_line; }
-    const uint32_t evi = (uint32_t)__builtin_ctz(fev);
     sc[0] = korb_const_get(vm, korb_intern_lit(vm, "TracePoint", 10));
-    sc[1] = ID2SYM(korb_intern(vm, korb_trace_ev_names[evi], strlen(korb_trace_ev_names[evi])));
-    sc[2] = KORB_NIL;
+    sc[1] = LONG2FIX((long)__builtin_ctz(fev));
+    sc[2] = fs ? LONG2FIX((long)fs) : KORB_NIL;
     sc[3] = LONG2FIX((long)ln);
     sc[5] = ID2SYM(m->orig_mid ? m->orig_mid : m->mid);
     sc[6] = ID2SYM(m->mid);
-    sc[8] = KORB_NIL;
+    sc[8] = KORB_NIL;                              /* no frame: no binding, no target keys */
     sc[10] = KORB_NIL;
-    sc[11] = KORB_NIL;
-    if (fs) {
-        const char *const path = korb_sym_name(vm, fs);
-        sc[2] = UNWRAP(korb_str_new(c, sc + 12, path, (uint32_t)strlen(path)));
-    }
     c->trace_in_hook = true;
     if (base) korb_flink_stage_at(c, base, cln);   /* the hook's caller is the calling frame, at the call's line */
-    const RESULT fr = korb_send(c, sc + 12, korb_intern_lit(vm, "__fire", 6), 0, 11);
+    const RESULT fr = korb_trace_send_fire(c, sc);
     c->trace_in_hook = false;
     return fr;
 }
@@ -538,6 +528,44 @@ korb_m_tp_target_key(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
         if (m == NULL) m = korb_method_lookup(c->vm, mo->mid);
     }
     return RESULT_OK(m != NULL && m->kind == KORB_METHOD_ISEQ ? LONG2FIX((long)(uintptr_t)m->body) : KORB_NIL);
+}
+
+/* An event's frame handle (TracePoint.__fire's `frame`): the base, while it is a live frame of this thread's stack */
+static korb_value *
+korb_trace_handle_base(const CTX *const c, const korb_value h)
+{
+    if (!FIXNUM_P(h)) return NULL;
+    korb_value *const base = (korb_value *)(uintptr_t)FIX2LONG(h);
+    return base > c->slots && base < c->slots_limit ? base : NULL;
+}
+/* __trace_binding(frame, self) / __trace_keys(frame) / __trace_path(file): TracePoint#binding, the keys
+ * enable(target:) matches, #path — made only when asked */
+static RESULT
+korb_bi_trace_binding(CTX *c, korb_value *slots, korb_slice a)
+{
+    korb_value *const base = korb_trace_handle_base(c, KORB_SLICE_GET(a, 0));
+    if (base == NULL) return RESULT_OK(KORB_NIL);
+    slots[0] = KORB_SLICE_GET(a, 1);
+    return korb_binding_at_frame(c, slots + 1, base, slots[0], 0, 0);
+}
+static RESULT
+korb_bi_trace_keys(CTX *c, korb_value *slots, korb_slice a)
+{
+    korb_value *const base = korb_trace_handle_base(c, KORB_SLICE_GET(a, 0));
+    if (base == NULL) return RESULT_OK(KORB_NIL);
+    korb_value keys[16];
+    const uint32_t nk = korb_trace_frame_keys(c, base, keys, 16);
+    slots[0] = UNWRAP(korb_ary_new(c, slots + 1, nk));
+    for (uint32_t i = 0; i < nk; i++) CHECK(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&slots[0]), keys[i]));
+    return RESULT_OK(slots[0]);
+}
+static RESULT
+korb_bi_trace_path(CTX *c, korb_value *slots, korb_slice a)
+{
+    const korb_value f = KORB_SLICE_GET(a, 0);
+    if (!FIXNUM_P(f)) return RESULT_OK(KORB_NIL);
+    const char *const path = korb_sym_name(c->vm, (uint32_t)FIX2LONG(f));
+    return korb_str_new(c, slots, path, (uint32_t)strlen(path));
 }
 
 /* __trace_reentry(flag): TracePoint.allow_reentry lets events through inside a hook; answers the old state */

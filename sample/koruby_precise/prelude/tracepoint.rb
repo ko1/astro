@@ -1,6 +1,7 @@
 # TracePoint.  The hooks are the interpreter's (builtins/tracepoint.c): __trace_hooks(mask) tells it the events
 # the enabled TracePoints want, and it calls TracePoint.__fire for each, outside any hook.  @frame holds the
-# event's attributes while the block runs; the readers raise "access from outside" otherwise.
+# event's attributes while the block runs (an Array, as __fire's arguments); the readers raise "access from outside"
+# otherwise.  The path, binding and target keys are made when asked, from the file / frame handles.
 #
 # prelude はどの起動でも parse されるので、行数がそのまま起動コストになる。
 # reader 群を define_method で畳んであるのはそのため。
@@ -16,21 +17,26 @@ class TracePoint
   def self.__rehook
     m = 0
     @__active.each { |tp| m |= tp.__mask }
+    @__one = @__active.size == 1 && !@__active[0].__targeted? ? @__active[0] : nil   # the usual case: __fire's fast path
     __trace_hooks(m)
   end
 
-  def self.__fire(ev, path, lineno, slf, mid, cid, dcls, bind, val, key, params)
+  def self.__fire(ev, f)
+    if (tp = @__one)
+      tp.__deliver(ev, f)
+      return nil
+    end
     # the global hooks, then the targeted (CRuby's iseq-local) ones; each the last enabled first
     # (a while loop: an Array#reverse_each frame would show in the hook's caller)
     i = @__active.size
     while (i -= 1) >= 0
       tp = @__active[i]
-      tp.__deliver(ev, path, lineno, slf, mid, cid, dcls, bind, val, key, params) if tp && !tp.__targeted?
+      tp.__deliver(ev, f) if tp && !tp.__targeted?
     end
     i = @__active.size
     while (i -= 1) >= 0
       tp = @__active[i]
-      tp.__deliver(ev, path, lineno, slf, mid, cid, dcls, bind, val, key, params) if tp&.__targeted?
+      tp.__deliver(ev, f) if tp&.__targeted?
     end
     nil
   end
@@ -57,15 +63,13 @@ class TracePoint
   def __mask; @mask; end
   def __targeted?; !@target_key.nil?; end
 
-  def __deliver(ev, path, lineno, slf, mid, cid, dcls, bind, val, key, params)
-    return unless @enabled && @mask[EVENTS.index(ev)] == 1
+  def __deliver(ev, f)   # ev: the EVENTS index; f: [ev, file, lineno, self, mid, callee_id, defined_class, frame, value, params]
+    return unless @enabled && @mask[ev] == 1
     return if @thread && !@thread.equal?(Thread.current)
-    return if @target_key && !(key && key.include?(@target_key))
-    return if @target_line && (ev != :line || lineno != @target_line)
+    return if @target_key && !((key = __trace_keys(f[7])) && key.include?(@target_key))
+    return if @target_line && (ev != 0 || f[2] != @target_line)
     outer = @frame                                # non-nil only under TracePoint.allow_reentry
-    @frame = { event: ev, path: path, lineno: lineno, self: slf, method_id: mid, callee_id: cid,
-               defined_class: dcls, binding: bind, value: val, params: params,
-               eval_script: (ev == :script_compiled ? val : nil) }
+    @frame = f
     begin
       @block.call(self)
     ensure
@@ -137,42 +141,46 @@ class TracePoint
   def inspect
     f = @frame
     return "#<TracePoint:#{@enabled ? 'enabled' : 'disabled'}>" unless f
-    ev = f[:event]
+    ev = EVENTS[f[0]]
     if ev == :thread_begin || ev == :thread_end || ev == :fiber_switch
-      "#<TracePoint:#{ev} #{f[:self].inspect}>"
-    elsif f[:method_id]
-      "#<TracePoint:#{ev} '#{f[:method_id]}' #{f[:path]}:#{f[:lineno]}>"
+      "#<TracePoint:#{ev} #{f[3].inspect}>"
+    elsif f[4]
+      "#<TracePoint:#{ev} '#{f[4]}' #{path}:#{f[2]}>"
     else
-      "#<TracePoint:#{ev} #{f[:path]}:#{f[:lineno]}>"
+      "#<TracePoint:#{ev} #{path}:#{f[2]}>"
     end
   end
 
-  [:event, :lineno, :path, :method_id, :callee_id, :defined_class, :self,
-   :binding, :eval_script, :instruction_sequence].each do |m|
+  def event; (f = @frame) or raise RuntimeError, "access from outside"; EVENTS[f[0]]; end
+  { lineno: 2, self: 3, method_id: 4, callee_id: 5, defined_class: 6 }.each do |m, i|
     define_method(m) do
       f = @frame
       raise RuntimeError, "access from outside" unless f
-      f[m]
+      f[i]
     end
   end
+  def path; (f = @frame) or raise RuntimeError, "access from outside"; f[1] && __trace_path(f[1]); end
+  def binding; (f = @frame) or raise RuntimeError, "access from outside"; f[7] && __trace_binding(f[7], f[3]); end
+  def eval_script; (f = @frame) or raise RuntimeError, "access from outside"; f[0] == 16 ? f[8] : nil; end   # 16: :script_compiled
+  def instruction_sequence; @frame or raise RuntimeError, "access from outside"; nil; end
 
   { return_value: %i[return b_return c_return], raised_exception: %i[raise rescue] }.each do |m, evs|
     define_method(m) do
       f = @frame or raise RuntimeError, "access from outside"
-      raise RuntimeError, "not supported by this event" unless evs.include?(f[:event])
-      f[:value]
+      raise RuntimeError, "not supported by this event" unless evs.include?(EVENTS[f[0]])
+      f[8]
     end
   end
 
   def parameters
     f = @frame
     raise RuntimeError, "access from outside" unless f
-    case f[:event]
+    case EVENTS[f[0]]
     when :call, :return, :c_call, :c_return
-      k = f[:defined_class]
-      k && f[:method_id] ? (k.instance_method(f[:callee_id]).parameters rescue []) : []
+      k = f[6]
+      k && f[4] ? (k.instance_method(f[5]).parameters rescue []) : []
     when :b_call, :b_return
-      f[:params] || []
+      f[9] || []
     else
       raise RuntimeError, "not supported by this event"
     end

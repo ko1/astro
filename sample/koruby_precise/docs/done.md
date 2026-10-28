@@ -3,6 +3,20 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-28 に入れたもの（9）: TracePoint の 1 イベントの値段を約 1/3 に（irb の test_type_completor）
+
+- irb（w14）の test_type_completor は子の irb が 3 秒以内に `ReplTypeCompletor.rbs_loaded?` になるのを待つ。repl_type_completor は
+  RBS の読み込みを `TracePoint.new(:call) { Thread.pass if … }` の下で走らせる（約 32 万回の :call）。koruby はこれが 3 秒を
+  超えてタイムアウトしていた（CI=1 の 30 秒なら通る）。
+- イベントごとに作っていた Binding・path の String・enable(target:) の鍵の Array をやめ、frame の base と file の id を渡して
+  reader（#binding / #path）と targeted の照合が求めたときに作る（__trace_binding / __trace_path / __trace_keys は base が
+  今のスレッドの slots の中にあるときだけ答える）。属性は C で 1 本の Array にして `__fire(ev, frame)` に渡し、
+  有効な TracePoint が 1 本で target 無しのときは __fire がループを回らない。
+- ローカル機で 2〜3 回: 空の :call 100 万回が 1.32 秒 → 0.42〜0.46 秒（CRuby 0.15 秒）、RBS の同期読み込みが 2.95 秒 → 1.14 秒
+  （CRuby 0.77 秒）。test_type_completor は 3 回とも CRuby と同じ（8 tests, 21 assertions）。
+- hand test: tracepoint_lazy_readers_1028x.rb（reader・allow_reentry・enable(target:)。prelude の #binding を nil にすると 10 行目で
+  NoMethodError、鍵の照合を外すと出力の 8 行目が [] になるのを確かめた。BARUBY_GC_STRESS=64 / 3 で CRuby と同じ）。
+
 ## 2026-10-28 に入れたもの（8）: クラス本体に書いたブロックの @@x はその本体のクラス（ai4r・actionmailer の退行）
 
 - `class T; S = Class.new do @@inst = []; def initialize = @@inst << 1 end; end` で CRuby は @@inst を T に持つ。koruby は

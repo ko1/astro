@@ -25129,6 +25129,9 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__cov_setup", korb_bi_cov_setup, -1);
     korb_builtin_define(c, "__trace_hooks", korb_bi_trace_hooks, 1);
     korb_builtin_define(c, "__trace_reentry", korb_bi_trace_reentry, 1);
+    korb_builtin_define(c, "__trace_binding", korb_bi_trace_binding, 2);
+    korb_builtin_define(c, "__trace_keys", korb_bi_trace_keys, 1);
+    korb_builtin_define(c, "__trace_path", korb_bi_trace_path, 1);
     korb_builtin_define(c, "__alloc_trace", korb_bi_alloc_trace, -1);
     korb_builtin_define(c, "__cov_set_state", korb_bi_cov_set_state, 1);
     korb_builtin_define(c, "__cov_clear", korb_bi_cov_clear, 0);

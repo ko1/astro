@@ -28,6 +28,10 @@
 - CRuby で C の method を prelude の Ruby で書いたもの（c_like。Enumerator#next など）を呼んでも c_call / c_return が出ない
   （power_assert の nil_path_location_test は、最初の c_call が Enumerator の fiber の中になる）。ISEQ の呼び出しの経路（simple entry を含む）
   のどこで出すかを決める必要がある。
+- :script_compiled の #path / #binding が nil（CRuby は String と Binding を返す）。
+- CRuby は Integer#times を Ruby で書いているので `n.times { }` で :call が 1 回出る。koruby は出ない（10/28）。
+- rbs の読み込みを :call で数えると、CRuby と回数の違うメソッドがある（TypeParam#unchecked? CRuby 612 / koruby 591、
+  Namespace#absolute? 35468 / 35349）。koruby の数は毎回同じだが、hook の割り当てを減らすと 602 / 35411 に動く。原因は未調査（10/28）。
 - sorbet-runtime の edge_cases の 6 本は、割り当ての数が 1 であることを見る（10/27 から koruby は数えるが 0）。CRuby の 1 は
   呼び出し位置の初回に作る call cache（imemo）で、同じ位置の 2 回目は 0。合わせない。
   eval の top level の frame は名前の表を持たない（identity が即値）ので、表を持たせる手段が要る。
@@ -233,7 +237,9 @@
 - AS の backtrace_cleaner_test（2）: ハーネスの koruby 側 GEM_HOME（prism を抜いた gemhome_k）に -I で読む minitest が入らず、
   gem の行として消されない。
 - CRuby だけが落ちるもの: airbrussh console_test・capistrano の 2 本（mocha の `ENV.stubs` が Ractor::IsolationError）、geocoder の pelias、
-  rspec-retry、rspec-mocks の receive_spec の 1 例（`respond_to?` を stub したときの再帰）、oj の test_object の 2 errors。
+  rspec-retry、rspec-mocks の receive_spec の 1 例（`respond_to?` を stub したときの再帰）、oj の test_object の 2 errors、
+  irb の test_raise_exception（子の ruby で `require "prism"` が LoadError。ハーネスの環境、10/28）。
+- 両側で揺れるもの: activerecord の timestamp_test の assertions の数（85 / 86 が CRuby・koruby のどちらにも出る、10/28）。
 - CRuby だけが skip するもの: minitest-power_assert の test_power_assert_failed。ファイルを通しで走らせると CRuby の power_assert の
   メッセージに `.class` の値（String / Array）が出ず、test が `skip if RUBY_VERSION >= '3.4'`（power_assert issue #53）に入る。
   単独で走らせると CRuby も全部出す。koruby はどちらでも全部出すので skip せず、数が 16 / 22 assertions・1 skip で食い違う（10/27）。
