@@ -642,6 +642,7 @@ struct korb_thread {
     uint8_t aborting;                /* #kill 配送済みで ensure を走行中 (#status "aborting") */
     uint8_t park_timed;              /* join(timeout) で park 中: #inspect は sleep_forever でなく sleep */
     uint8_t in_trap;                 /* >0 = Signal.trap のハンドラを実行中 (Mutex#lock は ThreadError) */
+    uint8_t sig_delivering;          /* Signal.__deliver を走行中 (ハンドラの外では Thread#raise を配らない) */
     const char *waiting_feature;     /* require 待ち: 対象 feature の abspath (待機側の
                                         stack 上バッファ; PENDED の間だけ有効)。 */
     const char *blocked_in;          /* C-level cooperative wait の label ("require" 等)。
@@ -2040,6 +2041,9 @@ struct CTX_struct {
     const void    *hash_outer_owner[64];
     uint32_t       hash_outer_n;
     uint32_t       hash_cycle_min;  /* outermost hash_outer index a cycle reached (UINT32_MAX: none) */
+    korb_ref       seteq_pair[32][2];   /* the Set#== pairs being compared (rooted cells), and each one's green thread */
+    const void    *seteq_owner[32];
+    uint32_t       seteq_n;
     korb_value    *catch_tags;    /* stack of tags of the active `catch` blocks (GC-visited) */
     const void **catch_owner;   /* the green thread each tag's catch runs in: the CTX is shared, so a
                                  * thread's throw looks only at its own, and pops only its own */

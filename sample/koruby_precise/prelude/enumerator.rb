@@ -532,7 +532,7 @@ class Enumerator::Lazy
     raise ArgumentError, "tried to call lazy flat_map without a block" unless blk
     # CRuby flattens an Array, and anything that answers BOTH #each and #force
     # (i.e. another lazy); everything else is one element.
-    __lazy_gen do |y|
+    __lazy_gen(nil, [:flat_map]) do |y|
       each do |x|
         r = blk.call(x)
         # koruby registers the lazy ops on Enumerator itself, so a PLAIN
@@ -576,9 +576,10 @@ class Enumerator::Lazy
   # Operations koruby's C op-chain does not model are built as generator-backed
   # lazy enumerators: the source is streamed (Lazy#each yields as it produces),
   # so an infinite source still terminates on `break`.
-  def __lazy_gen(size = nil, &gen)
+  def __lazy_gen(size = nil, show = nil, &gen)   # show: [:op, args...] for #inspect
     e = Enumerator.new(&gen).lazy
     e.instance_variable_set(:@__lazy_size, size)
+    e.__send__(:__lazy_show, [:__lazy_op, self, *show]) if show
     e
   end
   private :__lazy_gen
@@ -688,7 +689,7 @@ class Enumerator::Lazy
     end
     lists = others.map { |o| o.is_a?(Array) ? o : (o.respond_to?(:to_ary) ? o.to_ary : nil) }
     src = self
-    z = __lazy_gen(-> { src.size }) do |y|   # asked when wanted: #size may have to run the source
+    z = __lazy_gen(-> { src.size }, [:zip, *others]) do |y|   # asked when wanted: #size may have to run the source
       iters = others.each_with_index.map { |o, k| lists[k] ? nil : o.to_enum(:each) }
       i = 0
       src.each do |*__vs|
@@ -723,7 +724,7 @@ class Enumerator::Lazy
     raise ArgumentError, "invalid slice size" unless n > 0
     unless b
       src = self
-      return __lazy_gen { |y| src.each_slice(n) { |s| y << s } }
+      return __lazy_gen(nil, [:each_slice, n]) { |y| src.each_slice(n) { |s| y << s } }
     end
     s = []
     each { |*vs| s << (vs.size <= 1 ? vs[0] : vs); (b.call(s); s = []) if s.size == n }
@@ -735,7 +736,7 @@ class Enumerator::Lazy
     raise ArgumentError, "invalid size" unless n > 0
     unless b
       src = self
-      return __lazy_gen { |y| src.each_cons(n) { |x| y << x } }
+      return __lazy_gen(nil, [:each_cons, n]) { |y| src.each_cons(n) { |x| y << x } }
     end
     buf = []
     each { |*vs| buf << (vs.size <= 1 ? vs[0] : vs); (b.call(buf.dup); buf.shift) if buf.size == n }
@@ -761,7 +762,7 @@ class Enumerator::Lazy
   def with_index(offset = 0, &b)
     off = offset.nil? ? 0 : __wi_offset(offset)
     src = self
-    __lazy_gen(-> { src.size }) do |y|
+    __lazy_gen(-> { src.size }, [:with_index, offset]) do |y|
       i = off
       src.each do |*vs|
         v = vs.size <= 1 ? vs[0] : vs
@@ -790,7 +791,7 @@ class Enumerator::Lazy
       next Float::INFINITY if n.nil?
       m <= 0 ? 0 : s * m
     end
-    __lazy_gen(sz) { |y| src.cycle(n) { |x| y << x } }
+    __lazy_gen(sz, n.nil? ? [:cycle] : [:cycle, n]) { |y| src.cycle(n) { |x| y << x } }
   end
 
   # CRuby's lazy_use_super_method: for the lazy op set, #to_enum drives the

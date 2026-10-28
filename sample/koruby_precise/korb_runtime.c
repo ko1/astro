@@ -11292,16 +11292,20 @@ korb_value_eq(korb_value a, korb_value b)
     }
     if (KORB_SET_P(a) && KORB_SET_P(b)) {             /* Set#==: same members (order-independent) */
         if (VAL2SET(a)->by_identity != VAL2SET(b)->by_identity) return false;   /* compare_by_identity differs */
-        const KorbArray *x = VAL2ARY(VAL2SET(a)->elems), *y = VAL2ARY(VAL2SET(b)->elems);
+        KorbArray *const x = VAL2ARY(VAL2SET(a)->elems); const KorbArray *const y = VAL2ARY(VAL2SET(b)->elems);
         if (x->len != y->len) return false;
-        for (uint32_t i = 0; i < x->len; i++) {
+        if (x->head.flags & KORB_FL_JOIN_VISITING) return true;   /* recursive comparison → CRuby assumes equal */
+        x->head.flags |= KORB_FL_JOIN_VISITING;
+        bool eq = true;
+        for (uint32_t i = 0; i < x->len && eq; i++) {
             bool found = false;
             /* membership is the SET's own comparison (eql?, like the Hash it is
              * built on), not `==`: Set[1] and Set[1.0] are different sets */
             for (uint32_t j = 0; j < y->len; j++) if (korb_value_eql(korb_ary_ptr(x)[i], korb_ary_ptr(y)[j])) { found = true; break; }
-            if (!found) return false;
+            eq = found;
         }
-        return true;
+        x->head.flags &= ~KORB_FL_JOIN_VISITING;
+        return eq;
     }
     if (KORB_HASH_P(a) && KORB_HASH_P(b)) {           /* Hash#==: same pairs (order-independent) */
         KorbHash *const x = VAL2HASH(a); const KorbHash *const y = VAL2HASH(b);
@@ -18223,6 +18227,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "slice_when", korb_m_enum_slice_when, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "tally", korb_m_enum_tally, -1);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "lazy", korb_m_to_lazy, 0);
+    korb_def_cmethod(c, KORB_C_ENUMERATOR, "__lazy_show", korb_m_lazy_show, 1);
     korb_def_cmethod(c, KORB_C_RANGE, "lazy", korb_m_to_lazy, 0);
     korb_def_cmethod(c, KORB_C_ARRAY, "lazy", korb_m_to_lazy, 0);
     korb_def_cmethod(c, KORB_C_HASH,  "lazy", korb_m_to_lazy, 0);

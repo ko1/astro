@@ -172,8 +172,11 @@ static RESULT korb_deep_hash_r(CTX *c, korb_value *slots, korb_value v, uint32_t
         for (uint32_t i = 0; i < VAL2ARY(slots[0])->len; i++) {
             uint64_t eh;
             const bool user = !set && korb_has_user_hash(c, korb_ary_ptr(VAL2ARY(slots[0]))[i]);   /* its #hash is the value already */
-            err = korb_deep_hash_r(c, slots + 1, korb_ary_ptr(VAL2ARY(slots[0]))[i], depth + 1, cycle, &eh);
+            bool ecycle = false;
+            err = korb_deep_hash_r(c, slots + 1, korb_ary_ptr(VAL2ARY(slots[0]))[i], depth + 1, &ecycle, &eh);
             if (UNLIKELY(err.state != KORB_NORMAL)) break;
+            if (ecycle && set && depth == 0) eh = 0;        /* CRuby: that element's rb_hash is the outermost and answers 0 */
+            else *cycle |= ecycle;
             h = set ? (h ^ eh) : (h * 31u + (user ? eh : korb_hash_vis(eh)));
         }
         VAL2ARY(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING;   /* re-read: a dispatch may have moved it */

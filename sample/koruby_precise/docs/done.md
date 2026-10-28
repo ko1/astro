@@ -3,6 +3,41 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-28 に入れたもの（7）: シグナルの SignalException が先に積まれた Thread#raise に勝つ（rack-timeout）
+
+- 別スレッドが `Process.kill(:TERM, Process.pid); main.raise(X)` とすると、CRuby の main は SignalException で起き、X は
+  後からも届かない（tmp/dbg/sigord.rb を 5 回: CRuby `[SignalException, :none]`、koruby `[SignalException, X]`）。CRuby は
+  積まれた順に X を投げ、すぐ後の割り込み検査でシグナルの例外がそれを置き換える。koruby は Signal.__deliver（Ruby）の
+  中の検査点で X を取ってしまい（rack-timeout の test_term は RequestTimeoutError）、そうでなくても X を後で配っていた。
+- Signal.__deliver の走行中は trap のハンドラの外で Thread#raise を配らない。シグナルが SignalException / Interrupt を
+  投げたら、その時点で配れる Thread#raise を保留列から落とす（kill と handle_interrupt で遅らせたものは残す）。
+- rack-timeout の test/ が CRuby と同じに。
+- hand test: gem_w19_signal_replaces_raise_1028s.rb（3 回とも CRuby と同じ。修正前のバイナリで 3 行違う）。
+
+## 2026-10-28 に入れたもの（6）: Enumerator::Lazy#inspect が #lazy の受け手と prelude の op を名乗る（backports）
+
+- koruby の Lazy は値を先に作った Array や generator の Proc を source に持つので、`"foo".each_char.lazy` が
+  `#<Enumerator::Lazy: ["f", "o", "o"]>`、`{a: 1}.lazy` が `[[:a, 1]]`、独自の Enumerable が `#<Proc:…>` と出ていた。
+  Lazy では desc（普通の Enumerator では #inspect の String）に #lazy の受け手を持ち、#inspect はその #inspect を呼ぶ。
+  op の鎖（korb_lazy_chain）も引き継ぐ。
+- prelude で作る op（cycle・zip・flat_map・with_index・each_slice・each_cons）は desc に `[:__lazy_op, 受け手, :op, 引数…]` を
+  持たせ、#inspect のときに `#<Enumerator::Lazy: 受け手:op(引数)>` に組む（作るたびに String を作ると鎖の長さの 2 乗）。
+- backports の test/lazy_test.rb が CRuby と同じに。
+- hand test: gem_w19_lazy_inspect_source_1028p.rb（修正前のバイナリで 17 行違う）。
+
+## 2026-10-28 に入れたもの（5）: 自分を含む Set の #hash と #==（set gem の test_eq）
+
+- `s = Set[1, 2]; s << s; s.reset; t = Set[1, 2, Set[1, 2, s]]` で、CRuby は s・t・t の中の Set の #hash がすべて同じ。CRuby の
+  Set#hash は要素ごとに rb_hash を呼び、それが rb_exec_recursive_outer の一番外になるので、輪に入った要素は 0 と数える。
+  koruby は輪の先だけを定数にしていて、途中の Set の値が外と違った。直接呼ばれた Set の要素で輪に当たったものを 0 にする。
+- Set#== / #eql? に CRuby の rb_exec_recursive_paired と同じ「比べている途中の組」の表を CTX に持つ（Ruby の
+  Set::SubclassCompatible#== を挟んでも効く）。C の korb_value_eq の Set の枝にも Array / Hash と同じ訪問中の印。
+  サブクラスの `c1 == t` / `t == c1` / `c1.eql?(t)` は修正前にスタックが溢れていた（SEGV / SystemStackError）。
+- todo に 10/26 に書いた原因（サブクラスの要素の #hash をメソッドとして呼ぶので C の再帰検出から外れる）は違っていた:
+  サブクラスでない Set でも `t の中の Set`.hash が外と違っていた。
+- set gem の test/ が全ファイル CRuby と同じに。
+- hand test: gem_w17_set_recursive_eq_1028l.rb（修正前のバイナリは 1 行目から違い、途中で SEGV）。
+
 ## 2026-10-28 に入れたもの（4）: dummy encoding の Integer#chr・名前の無いクラス本体で取った binding の cref（repl_type_completor）
 
 - `75.chr('utf-7')` が RangeError だった。CRuby の dummy encoding（UTF-7・UTF-16・UTF-32・IBM037・ISO-2022-JP 系・CP50220/1）は

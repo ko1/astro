@@ -688,6 +688,23 @@ korb_thread_int_mask_of(CTX *c, const struct korb_thread *t, korb_value exc)
     return 0;
 }
 
+/* A signal's SignalException / Interrupt replaces the Thread#raise already queued and deliverable now (CRuby raises
+ * that one first, then the signal's at once), so those are dropped. */
+static RESULT korb_thread_sig_raise_replaces(CTX *c, const RESULT sr, const bool blocking) {
+    struct korb_thread *const cur = c->vm->cur_thread;
+    if (cur == NULL || cur->pending_ints == KORB_NIL || cur->defer_ints) return sr;
+    const korb_value se = korb_const_get(c->vm, korb_intern_lit(c->vm, "SignalException", 15));
+    if (!KORB_EXC_P(sr.value) || !KORB_CLASS_P(se) || !korb_class_le(VAL2EXC(sr.value)->exc_class, se)) return sr;
+    KorbArray *const pa = VAL2ARY(cur->pending_ints);
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < pa->len; i++) {
+        const korb_value exc = korb_ary_ptr(pa)[i];
+        const int m = exc == KORB_FALSE ? 2 : korb_thread_int_mask_of(c, cur, exc);   /* a kill is never replaced */
+        if (m == 2 || (m == 1 && !blocking)) korb_ary_ptr(pa)[k++] = exc;   /* 要素移動のみ; 新 edge なし */
+    }
+    pa->len = k;
+    return sr;
+}
 /* 配送点: マスクが許す最初の pending を取り出して RAISE で返す (無ければ NORMAL)。
  * blocking = この check 点が blocking 操作か (:on_blocking はそこでだけ配送)。 */
 static RESULT
@@ -695,11 +712,14 @@ korb_thread_check_ints_at(CTX *c, korb_value *slots, bool blocking)
 {
     /* Pending OS signals are delivered here too: they are blocked process-wide
      * (process.c) and only become visible when reaped at a check point. */
-    CHECK(korb_signal_deliver(c, slots));
+    {   const RESULT sr = korb_signal_deliver(c, slots);
+        if (UNLIKELY(sr.state == KORB_RAISE)) return korb_thread_sig_raise_replaces(c, sr, blocking);
+        CHECK(sr);   }
     CHECK(korb_fin_run_ready(c, slots));
     struct korb_thread *const cur = c->vm->cur_thread;
     if (cur == NULL || cur->pending_ints == KORB_NIL) return RESULT_OK(KORB_NIL);
     if (cur->defer_ints) return RESULT_OK(KORB_NIL);   /* __defer_ints 区間 (旧経路) */
+    if (cur->sig_delivering && cur->in_trap == 0) return RESULT_OK(KORB_NIL);   /* the signal's own raise comes first */
     KorbArray *const pa = VAL2ARY(cur->pending_ints);
     for (uint32_t i = 0; i < pa->len; i++) {
         const korb_value exc = korb_ary_ptr(pa)[i];

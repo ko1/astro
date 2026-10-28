@@ -265,7 +265,12 @@ RESULT korb_signal_deliver(CTX *c, korb_value *slots) {
     if (UNLIKELY(!KORB_CLASS_P(sigmod))) return RESULT_OK(KORB_NIL);   /* prelude not up yet */
     slots[0] = sigmod;
     slots[1] = LONG2FIX(sig);
-    return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__deliver", 9), 0, 1);
+    struct korb_thread *const cur = c->vm->cur_thread;
+    const uint8_t was = cur ? cur->sig_delivering : 0;
+    if (cur) cur->sig_delivering = 1;
+    const RESULT r = korb_send(c, slots + 2, korb_intern_lit(c->vm, "__deliver", 9), 0, 1);
+    if (cur) cur->sig_delivering = was;
+    return r;
 }
 
 /* One parsed redirection: the child's fd `from` becomes `to` (an fd) or is

@@ -435,10 +435,21 @@ static RESULT korb_m_set_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice
     if (!KORB_SET_P(o)) return RESULT_OK(KORB_FALSE);
     if (SELF_SET->by_identity != VAL2SET(o)->by_identity) return RESULT_OK(KORB_FALSE);   /* compare_by_identity differs */
     if (VAL2ARY(SELF_SET->elems)->len != VAL2ARY(VAL2SET(o)->elems)->len) return RESULT_OK(KORB_FALSE);
+    const void *const me = c->vm->cur_thread;
+    for (uint32_t i = 0; i < c->seteq_n; i++)
+        if (c->seteq_owner[i] == me && KORB_REF_GET(c->seteq_pair[i][0]) == KORB_REF_GET(self) &&
+            KORB_REF_GET(c->seteq_pair[i][1]) == o) return RESULT_OK(KORB_TRUE);
     slots[0] = o;
     slots[1] = SELF_SET->elems;
+    const uint32_t n = c->seteq_n;
+    if (n < 32) {
+        c->seteq_pair[n][0] = self; c->seteq_pair[n][1] = KORB_REF_AT(&slots[0]); c->seteq_owner[n] = me;
+        c->seteq_n = n + 1;
+    }
     bool all;
-    CHECK(korb_set_all_in(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[0]), &all));
+    const RESULT r = korb_set_all_in(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[0]), &all);
+    if (n < 32) c->seteq_n = n;
+    CHECK(r);
     return RESULT_OK(all ? KORB_TRUE : KORB_FALSE);
 }
 /* Set Enumerable methods delegate to the elements array's Array method. */

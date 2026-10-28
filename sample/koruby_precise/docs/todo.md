@@ -79,13 +79,6 @@
 - String の header の 16 bit は全部使っている。KorbString に 1 byte 足す（今は 32 B で、8 B 境界なので 40 B になる）か、
   capa の上位を使うか。割り当ての大きさが変わるので計測が要る。
 
-## 未: 自分を含む Set のサブクラスの == が非対称 (2026-10-25、10/26 原因)
-
-- `set1 = Class.new(Set)["a", "b"]; set1.add(set1).reset; set2 = Set["a", "b", Set["a", "b", set1]]` で、CRuby は
-  `set1 == set2` も `set2 == set1` も true。koruby は前者だけ false（set gem の test_set の test_eq）。
-- 2026-10-26: サブクラスの要素の #hash はメソッドとして呼ぶので、C の再帰検出（外側でまとめて同じ値にする）から外れる。
-  `Set["a", s1].hash == s1.hash` が koruby だけ false。Set#eql? は == の alias で、再帰の印を持たない。
-
 ## 未: Time の秒が double で表せない範囲 (2026-10-24、10/26 一部)
 
 - 2026-10-26: 2**53 を超える整数秒は Time.at が @__s に正確に持ち、to_i / tv_sec / <=> / eql? はそれを読む（msgpack の timestamp96）。
@@ -184,15 +177,20 @@
   require して LoadError（harness）。rails_best_practices（w20）の route_prepare の 2 件は、構文の誤った routes.rb を Ripper に
   渡すときの部分木（Ripper の穴）。
 - method_missing で答える Method を #unbind すると missing が落ち、#inspect に `(*)` が付かない。
-- backports（w19）の test_inspect: `"foo".each_char.lazy.inspect` が `#<Enumerator::Lazy: ["f", "o", "o"]>`（CRuby は
-  `#<Enumerator::Lazy: #<Enumerator: "foo":each_char>>`）。koruby の Enumerator は値を先に作るので Lazy の source が配列になる。
-- rack-timeout（w19）の env_settings_test の test_term: SIGTERM より先に RequestTimeoutException が届く（単体の
-  「別スレッドから自分に kill → main.raise」では CRuby と同じ順。wrapper で読むと test が 2 本しか数えられない）。未調査。
+- Enumerator::Lazy#inspect の残り（backports の test_inspect は 10/28 に揃った）: `[1].lazy.each_with_index` が CRuby
+  `…:each_with_index(0)>`、koruby `…:with_index(0)>`。`[1].lazy.eager` が CRuby `#<Enumerator: #<Enumerator::Lazy: [1]>:each>`。
+  独自の Enumerable の `each_slice(1)`（ブロック無し）が CRuby `#<Enumerator: FOO:each_slice(1)>`、koruby は generator の形。
 - savon（w19）の number_conversion_example_spec の `uninitialized constant HTTPClient::WWWAuth::BasicAuth` は、スレッドではなく
   WebMock の HTTPClient の差し替え（10/27 に直した）。
 - rkelly-remix（w19）の 3 件は harness: koruby の GEM_PATH が CRuby の gemhome の racc 1.8.1 を先に取り、その cparse は koruby で
   読めないので pure Ruby の racc で動く。rkelly の文法は pure Ruby の racc の誤り回復で ASI が効かず、CRuby でも
   `Racc_No_Extensions = true` にすると同じく nil を返す（koruby の root/ の racc は cparse.kompat.so を持つ）。
+- subprocess（w20）の test_0020 が koruby だけ "someone closed our self-pipe!"（test_0026 の子の漏れはその巻き添え）。
+  test_0006 が Tempfile の fd を `:stdout => tmp.fileno` で渡し、lib が `IO.new(fd)` を作るので同じ fd 4 を 2 つの IO が持つ。
+  strace（tmp/dbg/kstrace.sh、10/28）: test_0020 の途中の GC で IO.new の方が close(4)、直後の IO.pipe が [3, 4] を取り、
+  あとで走る Tempfile の finalizer（Ruby の proc）が close(4) で self-pipe の書き口を閉じる。テストの側の二重所有で、
+  当たるかは GC と finalizer の時機による。CRuby は毎 test 後に GC.start を挟んでも当たらない（GC.start が finalizer まで
+  走らせるからか、未確認）。test_0006 と test_0020 の 2 本だけで 3 回とも再現する。
 - StringIO#read_nonblock / IO#read_nonblock の後、spawn で O_NONBLOCK を外したパイプに CRuby はまた O_NONBLOCK を付ける
   （koruby は付けない。表に出る差は fcntl で読んだときだけ）。
 

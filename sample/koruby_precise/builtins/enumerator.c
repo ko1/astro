@@ -427,6 +427,7 @@ static RESULT korb_lazy_chain(CTX *c, korb_value *slots, korb_ref self, const ch
     ne->mode = SELF_ENUM->mode;
     ne->size_inf = dst_inf;
     ne->size = nsz;
+    if (!KORB_STRING_P(SELF_ENUM->desc)) ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->desc, SELF_ENUM->desc);   /* the shown source */
     ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->source, slots[0]);
     ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->ops, KORB_REF_GET(nops));
     return RESULT_OK((korb_value)ne);
@@ -451,6 +452,7 @@ static RESULT korb_lazy_chain2(CTX *c, korb_value *slots, korb_ref self, const c
     KorbEnumerator *ne = korb_alloc(c, slots + 6, sizeof(KorbEnumerator), KORB_OBJ_ENUMERATOR);
     ne->mode = SELF_ENUM->mode;
     ne->size = KORB_NIL;                                          /* grep/grep_v: size unknown */
+    if (!KORB_STRING_P(SELF_ENUM->desc)) ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->desc, SELF_ENUM->desc);
     ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->source, slots[0]);
     ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->ops, KORB_REF_GET(nops));
     return RESULT_OK((korb_value)ne);
@@ -919,6 +921,35 @@ static RESULT korb_m_enum_size(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (e->mode != 0 || e->size_unknown || !KORB_ARRAY_P(e->values)) return RESULT_OK(KORB_NIL);
     return RESULT_OK(LONG2FIX(VAL2ARY(e->values)->len));
 }
+static void korb_fwrite_inspected(CTX *const c, FILE *const fp, const korb_value s);   /* fwd */
+/* a lazy's shown source through its own #inspect (a custom Enumerable's, a to_enum's) */
+static RESULT korb_lazy_fprint_shown(CTX *c, korb_value *slots, FILE *ms, const korb_value v) {
+    slots[0] = v;
+    const RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7), 0, 0, NULL, NULL, NULL);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (KORB_STRING_P(r.value)) korb_fwrite_inspected(c, ms, r.value);
+    else korb_fprint_inspect(c, ms, slots[0]);
+    return RESULT_OK(KORB_NIL);
+}
+/* the innermost level of a lazy's #inspect: "#<Lazy: src>", or "#<Lazy: recv:op(args)>" for a prelude op */
+static RESULT korb_lazy_fprint_base(CTX *c, korb_value *slots, FILE *ms, const char *nm, const korb_ref self) {
+    fprintf(ms, "#<%s: ", nm);
+    const korb_value d = SELF_ENUM->desc;
+    if (KORB_ARRAY_P(d) && VAL2ARY(d)->len >= 3 && korb_ary_ptr(VAL2ARY(d))[0] == ID2SYM(korb_intern_lit(c->vm, "__lazy_op", 9)) &&
+        SYMBOL_P(korb_ary_ptr(VAL2ARY(d))[2])) {
+        CHECK(korb_lazy_fprint_shown(c, slots, ms, korb_ary_ptr(VAL2ARY(d))[1]));
+        fprintf(ms, ":%s", korb_sym_name(c->vm, SYM2ID(korb_ary_ptr(VAL2ARY(SELF_ENUM->desc))[2])));   /* re-read: #inspect ran */
+        for (uint32_t i = 3; i < VAL2ARY(SELF_ENUM->desc)->len; i++) {
+            fputs(i == 3 ? "(" : ", ", ms);
+            CHECK(korb_lazy_fprint_shown(c, slots, ms, korb_ary_ptr(VAL2ARY(SELF_ENUM->desc))[i]));
+        }
+        if (VAL2ARY(SELF_ENUM->desc)->len > 3) fputc(')', ms);
+    }
+    else if (d != KORB_NIL) CHECK(korb_lazy_fprint_shown(c, slots, ms, d));
+    else korb_fprint_inspect(c, ms, SELF_ENUM->source);
+    fputc('>', ms);
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_m_enum_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     korb_value d = SELF_ENUM->desc;
@@ -926,6 +957,7 @@ static RESULT korb_m_enum_inspect(CTX *c, korb_value *slots, korb_ref self, korb
     char nm[192];                                     /* the real class: Enumerator::Lazy prints as itself */
     korb_class_qname_into(c, korb_dispatch_class(c, KORB_REF_GET(self)), nm, sizeof nm);
     char *buf = NULL; size_t sz = 0; FILE *ms = open_memstream(&buf, &sz);
+    RESULT err = RESULT_OK(KORB_NIL);
     if (ms) {
         /* Enumerator.allocate without #initialize has no source at all */
         if (SELF_ENUM->values == KORB_NIL && SELF_ENUM->source == KORB_NIL) fprintf(ms, "#<%s: uninitialized>", nm);
@@ -933,12 +965,11 @@ static RESULT korb_m_enum_inspect(CTX *c, korb_value *slots, korb_ref self, korb
             /* Enumerator.new { |y| … }: CRuby wraps the block in an
              * Enumerator::Generator and names the enumerator after it. */
             fprintf(ms, "#<%s: #<Enumerator::Generator:0x%016zx>:each>", nm, korb_inspect_addr(c, SELF_ENUM->source));
-        else if (SELF_ENUM->mode == 1 && KORB_ARRAY_P(SELF_ENUM->ops) && VAL2ARY(SELF_ENUM->ops)->len > 0) {
+        else if ((SELF_ENUM->mode == 1 || SELF_ENUM->mode == 4) && KORB_ARRAY_P(SELF_ENUM->ops) && VAL2ARY(SELF_ENUM->ops)->len > 0) {
             /* a lazy chain: each op wraps the one before it, "#<Enumerator::Lazy: #<…: 1..10>:map>" (CRuby) */
             const uint32_t nops = VAL2ARY(SELF_ENUM->ops)->len;
-            for (uint32_t i = 0; i <= nops; i++) fprintf(ms, "#<%s: ", nm);
-            korb_fprint_inspect(c, ms, SELF_ENUM->source);
-            fputc('>', ms);
+            for (uint32_t i = 0; i < nops; i++) fprintf(ms, "#<%s: ", nm);
+            err = korb_lazy_fprint_base(c, slots, ms, nm, self);
             for (uint32_t i = 0; i < nops; i++) {           /* re-read each time: an #inspect runs Ruby (GC moves) */
                 const korb_value ov = SELF_ENUM->ops;
                 const korb_value pr = KORB_ARRAY_P(ov) && i < VAL2ARY(ov)->len ? korb_ary_ptr(VAL2ARY(ov))[i] : KORB_NIL;
@@ -952,10 +983,14 @@ static RESULT korb_m_enum_inspect(CTX *c, korb_value *slots, korb_ref self, korb
                 fputc('>', ms);
             }
         }
+        else if ((SELF_ENUM->mode == 1 || SELF_ENUM->mode == 4) && SELF_ENUM->desc != KORB_NIL) {   /* the receiver of #lazy */
+            err = korb_lazy_fprint_base(c, slots, ms, nm, self);
+        }
         else if (SELF_ENUM->source != KORB_NIL) { fprintf(ms, "#<%s: ", nm); korb_fprint_inspect(c, ms, SELF_ENUM->source); fputc('>', ms); }
         else fprintf(ms, "#<%s>", nm);
         fclose(ms);
     }
+    if (UNLIKELY(err.state != KORB_NORMAL)) { free(buf); return err; }
     RESULT r = korb_str_new(c, slots, buf ? buf : "", (uint32_t)sz);
     free(buf);
     return r;
@@ -1068,8 +1103,14 @@ __attribute__((cold, noinline)) static RESULT korb_lazy_gen_origin(CTX *c, korb_
     const bool si = VAL2ENUM(KORB_REF_GET(self))->size_inf;
     slots[1] = VAL2ENUM(KORB_REF_GET(self))->source;
     slots[0] = UNWRAP(korb_lazy_gen_new(c, slots + 2, slots[1], si));
+    ARO_STORE(c, VAL2ENUM(slots[0]), (korb_value *)(uintptr_t)&VAL2ENUM(slots[0])->desc, KORB_REF_GET(self));
     CHECK(korb_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), ID2SYM(korb_intern_lit(c->vm, "__lazy_origin", 13)), KORB_REF_GET(self)));
     return RESULT_OK(slots[0]);
+}
+static RESULT korb_lazy_shown(CTX *c, const RESULT r, const korb_ref self) {   /* #inspect names the receiver of #lazy */
+    if (LIKELY(r.state == KORB_NORMAL) && KORB_ENUM_P(r.value))
+        ARO_STORE(c, VAL2ENUM(r.value), (korb_value *)(uintptr_t)&VAL2ENUM(r.value)->desc, KORB_REF_GET(self));
+    return r;
 }
 static RESULT korb_m_to_lazy(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
@@ -1079,7 +1120,8 @@ static RESULT korb_m_to_lazy(CTX *c, korb_value *slots, korb_ref self, korb_slic
         if (m == 1 || m == 2 || m == 4) return RESULT_OK(v);    /* already lazy / cycle / lazy-generator */
         if (m == 3) {                                            /* generator → lazy generator (carry infinite size) */
             if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_IVARS)) return korb_lazy_gen_origin(c, slots, self);
-            const bool si = VAL2ENUM(v)->size_inf; slots[0] = VAL2ENUM(v)->source; return korb_lazy_gen_new(c, slots + 1, slots[0], si);
+            const bool si = VAL2ENUM(v)->size_inf; slots[0] = VAL2ENUM(v)->source;
+            return korb_lazy_shown(c, korb_lazy_gen_new(c, slots + 1, slots[0], si), self);
         }
     }
     if (KORB_HASH_P(v)) {                                        /* lazy over the [k,v] pairs (the driver iterates Arrays) */
@@ -1087,14 +1129,23 @@ static RESULT korb_m_to_lazy(CTX *c, korb_value *slots, korb_ref self, korb_slic
         RESULT ta = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_a", 4), 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(ta.state != KORB_NORMAL)) return ta;
         slots[0] = ta.value;
-        return korb_lazy_new(c, slots + 1, slots[0], 1);
+        return korb_lazy_shown(c, korb_lazy_new(c, slots + 1, slots[0], 1), self);
     }
     if (KORB_RANGE_P(v) && !FIXNUM_P(VAL2RANGE(v)->rbegin)) {   /* String / #succ range: stream Range#each */
         slots[0] = v;
-        return korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "__lazy_each", 11), 0, 0, NULL, NULL, NULL);
+        return korb_lazy_shown(c, korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "__lazy_each", 11), 0, 0, NULL, NULL, NULL), self);
     }
     slots[0] = (KORB_ENUM_P(v)) ? VAL2ENUM(v)->values : v;       /* eager enum → its values */
-    return korb_lazy_new(c, slots + 1, slots[0], 1);
+    const RESULT r = korb_lazy_new(c, slots + 1, slots[0], 1);
+    return KORB_ENUM_P(KORB_REF_GET(self)) ? korb_lazy_shown(c, r, self) : r;
+}
+/* Enumerable#lazy (prelude): the custom receiver is what #inspect shows */
+static RESULT korb_m_lazy_show(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)slots;
+    const korb_value v = KORB_REF_GET(self);
+    if (KORB_ENUM_P(v) && (VAL2ENUM(v)->mode == 1 || VAL2ENUM(v)->mode == 4))
+        ARO_STORE(c, VAL2ENUM(v), (korb_value *)(uintptr_t)&VAL2ENUM(v)->desc, KORB_SLICE_GET(a, 0));
+    return RESULT_OK(v);
 }
 /* gen.lazy → a lazy generator (mode 4): the block proc as `source` + an empty
  * `ops` chain, driven incrementally (bounded) by the ops-aware yielder — so
