@@ -249,7 +249,13 @@
   gem の行として消されない。
 - CRuby だけが落ちるもの: airbrussh console_test・capistrano の 2 本（mocha の `ENV.stubs` が Ractor::IsolationError）、geocoder の pelias、
   rspec-retry、rspec-mocks の receive_spec の 1 例（`respond_to?` を stub したときの再帰）、oj の test_object の 2 errors、
-  irb の test_raise_exception（子の ruby で `require "prism"` が LoadError。ハーネスの環境、10/28）。
+  irb の test_raise_exception・test_option・test_workspace（子の ruby で `require "prism"` が LoadError。test-unit-ruby-core の
+  assert_in_out_err は子を既定で --disable=gems で起こし、この CRuby master の install は lib/ruby/4.1.0+6/ に prism.rb を
+  持たない。`ruby --disable-gems -e 'require "prism"'` も LoadError。koruby は自前の prism を読む。ハーネスの非対称、10/28）、
+  graphql（w14）の ractor_shareable_spec（CRuby master が context.rb:98 で `[BUG] rb_objspace_reachable_objects_from_local:
+  set is owned by another Ractor`、10/28）、actionpack（w18）の render_template_test の
+  test_rendering_a_template_with_error_properly_excerts_the_code（CRuby は "500 error fixture" を返す。原因は未確認、10/28）、
+  rspec-benchmark の perform_linear_spec の 1 例（時間を測る。10/28 の 1 回だけ CRuby が落ちた）。
 - 両側で揺れるもの: activerecord の timestamp_test の assertions の数（85 / 86 が CRuby・koruby のどちらにも出る、10/28）。
 - CRuby だけが skip するもの: minitest-power_assert の test_power_assert_failed。ファイルを通しで走らせると CRuby の power_assert の
   メッセージに `.class` の値（String / Array）が出ず、test が `skip if RUBY_VERSION >= '3.4'`（power_assert issue #53）に入る。
