@@ -158,7 +158,8 @@
   backtrace_locations・frame_{self,binding,class,iseq}_get）と rb_make_backtrace が無く、iseq_collector.c は RBASIC と T_IMEMO で
   iseq を集める（10/28、~/ruby/var/kz/kompat_build/debug-1.11.1）。irb（w14）の test_debugger_integration 27 本と test_history の
   4 本が koruby だけ落ちるのはこれ（10/28 に run_w14.sh が CRuby の gems dir を古い ABI 名 4.1.0+4 で探していたのを直して、
-  同梱の debug が見えるようになって出た）。
+  同梱の debug が見えるようになって出た）。debug gem は Ruby の側でも RubyVM::InstructionSequence を前提にする（breakpoint.rb・
+  source_repository.rb、:script_compiled の tp.instruction_sequence）ので、debug.so を作っても動かない。設計上の対象外。
 - 設計上合わせないもの: 割り当ての正確な数（minitest-gcstats の 0 / 3、dogstatsd-ruby の allocation_spec は 16 までのところ
   27。GC.stat(:total_allocated_objects) は 10/27 から数え、
   10/28 から中身の領域を数えない。dogstatsd-ruby は 10/28 に揃った）。CRuby は $~ の MatchData を、Ruby から触られていない
