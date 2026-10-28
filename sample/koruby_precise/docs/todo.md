@@ -154,6 +154,11 @@
 - harness: pkg-config / mini_portile2 は w19_one.sh の KORUBY_PREFIX が CRuby の場所を指すため RbConfig::MAKEFILE_CONFIG が
   無い。jaro_winkler の kompat .so が未 build。minitest-retry の子プロセスに w14shims が効かない件は 10/28 に
   w19_gems.tsv の行に -rw14_child_rubyopt を足して揃えた（子は本物の debug gem を読み、koruby は debug.so を読めない）。
+- debug gem（CRuby 同梱、1.11.1）の debug.so を koruby 用（kompat）に build できない: rb_debug_inspector_*（open・
+  backtrace_locations・frame_{self,binding,class,iseq}_get）と rb_make_backtrace が無く、iseq_collector.c は RBASIC と T_IMEMO で
+  iseq を集める（10/28、~/ruby/var/kz/kompat_build/debug-1.11.1）。irb（w14）の test_debugger_integration 27 本と test_history の
+  4 本が koruby だけ落ちるのはこれ（10/28 に run_w14.sh が CRuby の gems dir を古い ABI 名 4.1.0+4 で探していたのを直して、
+  同梱の debug が見えるようになって出た）。
 - 設計上合わせないもの: 割り当ての正確な数（minitest-gcstats の 0 / 3、dogstatsd-ruby の allocation_spec は 16 までのところ
   27。GC.stat(:total_allocated_objects) は 10/27 から数え、
   10/28 から中身の領域を数えない。dogstatsd-ruby は 10/28 に揃った）。CRuby は $~ の MatchData を、Ruby から触られていない
