@@ -3,6 +3,14 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-28 に入れたもの（10）: gsub / sub の結果のエンコーディング（e7de8bf6 の退行、test/ruby の test_string・test_m17n）
+
+- 10/24（e7de8bf6）に「空の結果に最初に足した部分がエンコーディングを決める」を入れたが、rb_enc_cr_str_buf_cat が
+  そうするのはどちらかが ASCII 互換でないとき（UTF-32BE・ISO-2022-JP）だけ。ASCII 互換どうしは普通の折衝なので、
+  `"hello world"(UTF-8).gsub(/hello/, "hi"(US-ASCII))` が US-ASCII、EUC-JP の `sub(/./, '\&')` が UTF-8 になっていた。
+- test/ruby の 058c4f70 の取り直しで見つけた（test_string 13 → 15、test_m17n 1 → 2）。直して 13・1 に戻る。
+- hand test: gsub_result_enc_ascii_compat_1028.rb（直す前のバイナリで 10 行中 6 行が違う。BARUBY_GC_STRESS=64 / 3 で CRuby と同じ）。
+
 ## 2026-10-28 に入れたもの（9）: TracePoint の 1 イベントの値段を約 1/3 に（irb の test_type_completor）
 
 - irb（w14）の test_type_completor は子の irb が 3 秒以内に `ReplTypeCompletor.rbs_loaded?` になるのを待つ。repl_type_completor は

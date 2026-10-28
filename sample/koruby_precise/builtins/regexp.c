@@ -2147,11 +2147,12 @@ RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, 
     uint32_t renc = senc;  bool rasc = true;
     bool renc_bad = false;  uint32_t renc_other = 0, renc_at_bad = 0;
     /* Each piece is appended as rb_enc_cr_str_buf_cat does: an empty piece is nothing, the first piece into the
-     * still-empty result gives it its encoding (a block answering UTF-32BE / ISO-2022-JP: mail), and the rest
-     * fold in (the error names the result's encoding, then the piece's). */
+     * still-empty result gives it its encoding when either side is not ASCII-compatible (a block answering
+     * UTF-32BE / ISO-2022-JP: mail), and the rest fold in (the error names the result's encoding, then the piece's). */
     #define KORB_GSUB_FOLD(eb, ab, blen) do { \
         if ((blen) != 0 && !renc_bad) { \
-            if (ms->len == 0) { renc = (eb); rasc = (ab); } \
+            if (ms->len == 0 && !(korb_enc_ascii_compat_idx(c->vm, renc) && korb_enc_ascii_compat_idx(c->vm, (eb)))) { \
+                renc = (eb); rasc = (ab); } \
             else { const uint32_t ren0_ = renc; \
                    if (!korb_str_enc_fold_raw(c->vm, &renc, &rasc, (eb), (ab))) { renc_bad = true; renc_at_bad = ren0_; renc_other = (eb); } } \
         } \
