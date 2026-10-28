@@ -32,8 +32,11 @@
 - メソッドの中の eval(String) の :line で #method_id / #defined_class が nil（CRuby は :m / T）。eval の frame の identity は
   label（"T#m"）しか持たず、korb_frame_home_method が NULL を返す。set_trace_func も同じ（test_settracefunc の
   test_thread_trace）。g1028x の前（71a53c73）から同じ（10/28）。
-- test_settracefunc を --seed=40134 で流すと test_thread_trace の AssertionFailedError が runner の rescue を抜けて
-  ファイルごと止まる（70939952 と 71a53c73 の両方。その test だけ・別の seed では普通の失敗として数える）。原因は未確認、10/28。
+- test_settracefunc を流すと test_thread_trace の AssertionFailedError が runner の rescue を抜けてファイルごと止まることがある
+  （--seed=40134 と 54506。70939952・71a53c73・5fe6a82b。-n test_thread_trace だけなら普通の失敗、ee932f11 の seed 23472 でも
+  普通の失敗）。--seed=1〜3 ではファイルが 300 秒で終わらなかった。原因は未確認、10/28。
+- test_thread test_vm_machine_stack_size: RUBY_THREAD_VM_STACK_SIZE を読まないので、0 / 既定 / 10 MB で再帰の深さが同じ
+  （14309〜14312）。通るかは環境変数の長さで決まる運（058c4f70 は通り、5fe6a82b は落ちた）。10/28。
 - CRuby が Ruby で書いている組み込み（Integer#times など、korb_trace_rb_core の表）の :call / :return を、koruby は
   :c_call / :c_return も追っているときだけ出す（C のメソッドの呼び出しを traced な経路に回すのがそのときだけ）。
   `TracePoint.new(:call)` だけだと `3.times { m }` が CRuby [:times, :m, :m, :m]、koruby [:m, :m, :m]（10/28。最初に

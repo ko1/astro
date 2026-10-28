@@ -4305,7 +4305,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
     /* self at the def site (enclosing frame) = the default definee.  A `def`
      * inside a block has no method entry of its own to name the cref, so bake
      * the lexically enclosing class/module path for that case (0 = none). */
-    const uint32_t def_cref_name = (tc->frame->anon_class_body || tc->frame->anon_cref_method)
+    const uint32_t def_cref_name = (tc->frame->anon_class_body || tc->frame->anon_cref_method || tc->frame->anon_class_block)
                                  ? 0u : kp_cref_owner_path(tc);
     NODE *def;
     if (mod_func) {

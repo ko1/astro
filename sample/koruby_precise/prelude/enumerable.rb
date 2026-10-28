@@ -255,7 +255,7 @@ module Enumerable
   def chunk(&blk)
     unless blk            # CRuby: each(&b) on it is chunk(&b)
       src = self
-      e = to_enum(:chunk)
+      e = __to_enum_sized(:chunk)
       e.define_singleton_method(:each) { |&b| b ? src.chunk(&b) : self }
       return e
     end

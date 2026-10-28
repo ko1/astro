@@ -3,6 +3,18 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-28 に入れたもの（11）: chunk の size・`class << obj` の中のブロックの def の定数（test/ruby の test_enum・test_class の退行）
+
+- ブロックの無い Enumerable#chunk / Lazy#chunk の Enumerator の #size が nil だった。CRuby は受け手の #size
+  （RETURN_SIZED_ENUMERATOR）。e7de8bf6 で C の版を prelude の版に替えたときに落ちた（test_enum test_chunk）。
+- メソッドの中の `class << obj` に書いたブロックの def から、その特異クラスの定数が引けなかった（`uninitialized constant TC::X`）。
+  8553060a がクラス本体のブロックの def の cref を、パーサが焼いた字句の名前から取るようにしたが、名前の無いクラス本体の
+  ブロックでは外のクラスの名前が焼かれていた。本体に直接書いた def と同じく、名前を焼かない（test_class
+  test_singleton_class_should_has_own_namespace、Bug #10943）。8553060a は 1 コミットずつの二分探索で特定。
+- test/ruby を 5fe6a82b で取り直して見つけた（test_enum 0 → 1、test_class 0 → 1。どちらも ee932f11 では 0）。
+- hand test: enum_chunk_size_1028.rb（直す前のバイナリで 7 行が違う）・sclass_block_def_const_1028.rb（同じく 6 行）。
+  BARUBY_GC_STRESS=64 / 3 で CRuby と同じ。
+
 ## 2026-10-28 に入れたもの（10）: gsub / sub の結果のエンコーディング（e7de8bf6 の退行、test/ruby の test_string・test_m17n）
 
 - 10/24（e7de8bf6）に「空の結果に最初に足した部分がエンコーディングを決める」を入れたが、rb_enc_cr_str_buf_cat が

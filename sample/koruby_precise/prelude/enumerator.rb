@@ -587,7 +587,7 @@ class Enumerator::Lazy
   def chunk(&b)
     unless b                            # CRuby: block-less #chunk is an enumerator whose each(&b) is chunk(&b)
       src = self
-      e = to_enum(:chunk).lazy
+      e = to_enum(:chunk) { src.size }.lazy
       e.define_singleton_method(:each) { |&blk| blk ? src.chunk(&blk) : self }
       return e
     end
