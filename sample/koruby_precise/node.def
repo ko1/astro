@@ -1949,7 +1949,7 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
 
 // `def recv.name ... end` — singleton method: attach to recv's singleton class.
 NODE_DEF @noinline
-node_singleton_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE *entry, uint32_t params_cnt, uint32_t req_cnt, uint32_t post_cnt, int32_t rest_slot, uint32_t locals_cnt, uint32_t uses_block, void *opt_defaults, void *kw_info, void *param_info, void *locals_info, int32_t self_off, uint32_t in_eval_body, korb_ref recv@child)
+node_singleton_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE *entry, uint32_t params_cnt, uint32_t req_cnt, uint32_t post_cnt, int32_t rest_slot, uint32_t locals_cnt, uint32_t uses_block, void *opt_defaults, void *kw_info, void *param_info, void *locals_info, int32_t self_off, uint32_t in_eval_body, uint32_t cref_name@sym, korb_ref recv@child)
 {
     (void)body_dispatcher; (void)entry_dispatcher;
     korb_value obj = KORB_REF_GET(recv);
@@ -1981,7 +1981,7 @@ node_singleton_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *b
     korb_mark_sdef(sing, mid);
     if (UNLIKELY(in_eval_body)) korb_method_clear_def_cref(sing, mid);   /* `def self.y` in a class body of an eval */
     else if (self_off != INT32_MIN && UNLIKELY((korb_id_get(&slots[self_off + 1]) & 7u) == KORB_FID_BLOCK))
-        korb_method_set_block_cref(c, sing, mid, &slots[self_off + 1], 0);   /* `Class.new do def self.m = @@x end` */
+        korb_method_set_block_cref(c, sing, mid, &slots[self_off + 1], cref_name);   /* `Class.new do def self.m = @@x end` */
     CHECK(korb_redef_send(c, slots + 1, &rm));
     /* fire the BasicObject#singleton_method_added(name) hook — only when the
      * object actually defines it (no default → no per-def cost otherwise; and
@@ -4617,7 +4617,7 @@ node_ivar_arith(CTX *c, NODE *n, korb_value *slots, int32_t self_off, uint32_t n
 // instance method).  korb_cvar_{get,set} resolve up the superclass chain.
 
 NODE_DEF
-node_cvar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, int32_t dc_off, uint32_t name@sym, uint32_t soft, uint32_t line, struct korb_cvcache *cc@ref)
+node_cvar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, int32_t dc_off, uint32_t name@sym, uint32_t soft, uint32_t line, uint32_t cref_name@sym, struct korb_cvcache *cc@ref)
 {
     (void)n;
     const struct korb_vm *const vm = c->vm;
@@ -4627,7 +4627,8 @@ node_cvar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, int32_t dc_o
         return RESULT_OK(korb_hash_pairs(VAL2HASH(VAL2CLASS(cc->owner)->cvars))[2 * cc->idx + 1]);
     korb_value self = slots[self_off], ecell = slots[dc_off];
     if (UNLIKELY(((uintptr_t)ecell & 7u) == KORB_FID_BLOCK)) {   /* lexical, not the block's self */
-        const korb_value lc = korb_cvar_block_cref(c, KORB_FBASE_AT(slots, dc_off));
+        korb_value lc = cref_name != 0 ? korb_cref_from_path(c->vm, cref_name) : KORB_NIL;   /* a block in a class body: that class */
+        if (!KORB_CLASS_P(lc)) lc = korb_cvar_block_cref(c, KORB_FBASE_AT(slots, dc_off));
         if (KORB_CLASS_P(lc)) { self = lc; ecell = KORB_UNDEF; }   /* its home method's class, past any instance_exec's cvar_cref */
     }
     return korb_cvar_get_c(c, slots, self, ecell, name, soft, cc, line);
@@ -4636,22 +4637,23 @@ node_cvar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, int32_t dc_o
 #ifndef NODE_SKIP_COLD
 // node_cvar_set in a block: the class the block's cref names, else self (the value is parked at slots[0])
 korb_value
-korb_cvar_block_self(CTX *c, korb_value *slots, NODE *n, int32_t self_off, int32_t dc_off, uint32_t line, korb_value *const ecell)
+korb_cvar_block_self(CTX *c, korb_value *slots, NODE *n, int32_t self_off, int32_t dc_off, uint32_t line, uint32_t cref_name, korb_value *const ecell)
 {
     if (UNLIKELY(c->def_definee != KORB_NIL)) korb_warn_refine_outer(c, slots + 1, n, line);   /* `@@x = 1` in a refine block */
-    const korb_value lc = korb_cvar_block_cref(c, KORB_FBASE_AT(slots, dc_off));
+    korb_value lc = cref_name != 0 ? korb_cref_from_path(c->vm, cref_name) : KORB_NIL;   /* a block in a class body: that class */
+    if (!KORB_CLASS_P(lc)) lc = korb_cvar_block_cref(c, KORB_FBASE_AT(slots, dc_off));
     if (KORB_CLASS_P(lc)) *ecell = KORB_UNDEF;           /* its home method's class, as node_cvar_get */
     return KORB_CLASS_P(lc) ? lc : slots[self_off];
 }
 #endif
 NODE_DEF
-node_cvar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, int32_t dc_off, uint32_t name@sym, korb_value val@child, uint32_t line)
+node_cvar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, int32_t dc_off, uint32_t name@sym, korb_value val@child, uint32_t line, uint32_t cref_name@sym)
 {
     (void)n;
     korb_value self = slots[self_off], ecell = slots[dc_off];
     if (UNLIKELY(((uintptr_t)ecell & 7u) == KORB_FID_BLOCK)) {
         slots[0] = val;                                   /* park: the warning in korb_cvar_block_self runs Ruby */
-        self = korb_cvar_block_self(c, slots, n, self_off, dc_off, line, &ecell);
+        self = korb_cvar_block_self(c, slots, n, self_off, dc_off, line, cref_name, &ecell);
         val = slots[0];
     }
     return korb_raise_line_fill(c, korb_cvar_set(c, slots, self, ecell, name, val), line);

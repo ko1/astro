@@ -185,6 +185,10 @@
 - rkelly-remix（w19）の 3 件は harness: koruby の GEM_PATH が CRuby の gemhome の racc 1.8.1 を先に取り、その cparse は koruby で
   読めないので pure Ruby の racc で動く。rkelly の文法は pure Ruby の racc の誤り回復で ASI が効かず、CRuby でも
   `Racc_No_Extensions = true` にすると同じく nil を返す（koruby の root/ の racc は cparse.kompat.so を持つ）。
+  brakeman（w18）の test/tests/file_parser.rb の test_parse_error_shows_newer_failure も同じ: test の中では gemhome の
+  racc 1.8.1 の `require "racc/cparse"` が CRuby 用の cparse.so で LoadError になり pure Ruby の racc が走って、EOF の値が
+  CRuby の "$" でなく nil（tmp/dbg/rpdbg.rb で on_error を覗いた、10/28）。単体のスクリプトでは root/ の cparse.kompat.so を
+  読んで "$" になる。10/26 の w18 では一致していて、何が変わったかは調べていない。
 - subprocess（w20）の test_0020 が koruby だけ "someone closed our self-pipe!"（test_0026 の子の漏れはその巻き添え）。
   test_0006 が Tempfile の fd を `:stdout => tmp.fileno` で渡し、lib が `IO.new(fd)` を作るので同じ fd 4 を 2 つの IO が持つ。
   strace（tmp/dbg/kstrace.sh、10/28）: test_0020 の途中の GC で IO.new の方が close(4)、直後の IO.pipe が [3, 4] を取り、

@@ -1108,13 +1108,24 @@ bake_ivar_set(struct kp_ctx *tc, uint32_t name, NODE *val)
     bake_add(tc, &n->u.node_ivar_set.self_off);
     return n;
 }
+/* the lexical class path for a @@x in a block written in a class body, outside any def (0: in a method, at the top level, or an
+ * unnamed body — the frame decides) */
+static uint32_t kp_cvar_cref_name(struct kp_ctx *tc)
+{
+    for (const struct kp_frame *f = tc->frame; f; f = f->prev) {
+        if (f->method_mid != 0 || f->dm_body) return 0u;
+        if (f->anon_class_body || f->sclass_of_self) return 0u;
+        if (f->class_name_sym != 0) return f == tc->frame ? 0u : kp_cref_owner_path(tc);
+    }
+    return 0u;
+}
 /* @@x read/write: self at base[-1], the method entry / def_class at base[-4]
  * (the frame's identity cell) — both baked -N-chain and finished by pop_frame. */
 static NODE *
 bake_cvar_get(struct kp_ctx *tc, uint32_t name, uint32_t soft)
 {
     kp_needs_definee(tc);
-    NODE *n = ALLOC_node_cvar_get(-1 - tc->chain, -4 - tc->chain, name, soft, kp_cur_line(tc));
+    NODE *n = ALLOC_node_cvar_get(-1 - tc->chain, -4 - tc->chain, name, soft, kp_cur_line(tc), kp_cvar_cref_name(tc));
     bake_add(tc, &n->u.node_cvar_get.self_off);
     bake_add(tc, &n->u.node_cvar_get.dc_off);
     return n;
@@ -1123,7 +1134,7 @@ static NODE *
 bake_cvar_set(struct kp_ctx *tc, uint32_t name, NODE *val)
 {
     kp_needs_definee(tc);
-    NODE *n = ALLOC_node_cvar_set(-1 - tc->chain, -4 - tc->chain, name, val, kp_cur_line(tc));
+    NODE *n = ALLOC_node_cvar_set(-1 - tc->chain, -4 - tc->chain, name, val, kp_cur_line(tc), kp_cvar_cref_name(tc));
     bake_add(tc, &n->u.node_cvar_set.self_off);
     bake_add(tc, &n->u.node_cvar_set.dc_off);
     korb_reg_srcloc(tc->c->vm, n, korb_intern(tc->c->vm, tc->fname, (uint32_t)strlen(tc->fname)), kp_cur_line(tc));   /* the refine-block warning */
@@ -4302,11 +4313,11 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
         NODE *idef = ALLOC_node_def(mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, frame_size, uses_block, opt_defaults, kw_info, pinfo, linfo, -1 - tc->chain, -4 - tc->chain, sclass_cref, def_cref_name);
         bake_add(tc, &idef->u.node_def.self_off);          /* definee = self at base[-1] */
         bake_add(tc, &idef->u.node_def.dc_off);            /* enclosing method entry = base[-4] */
-        NODE *sdef = ALLOC_node_singleton_def(mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, frame_size, uses_block, opt_defaults, kw_info, pinfo, linfo, -1 - tc->chain - 1, in_eval_body ? 1u : 0u, recv_node);   /* -1 extra for the staged recv child */
+        NODE *sdef = ALLOC_node_singleton_def(mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, frame_size, uses_block, opt_defaults, kw_info, pinfo, linfo, -1 - tc->chain - 1, in_eval_body ? 1u : 0u, def_cref_name, recv_node);   /* -1 extra for the staged recv child */
         bake_add(tc, &sdef->u.node_singleton_def.self_off);   /* the hook's caller frame */
         def = ALLOC_node_seq(idef, sdef);
     } else if (recv_node) {
-        def = ALLOC_node_singleton_def(mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, frame_size, uses_block, opt_defaults, kw_info, pinfo, linfo, -1 - tc->chain - 1, in_eval_body ? 1u : 0u, recv_node);   /* -1 extra for the staged recv child */
+        def = ALLOC_node_singleton_def(mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, frame_size, uses_block, opt_defaults, kw_info, pinfo, linfo, -1 - tc->chain - 1, in_eval_body ? 1u : 0u, def_cref_name, recv_node);   /* -1 extra for the staged recv child */
         bake_add(tc, &def->u.node_singleton_def.self_off);   /* the hook's caller frame */
     } else {
         def = ALLOC_node_def(mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, frame_size, uses_block, opt_defaults, kw_info, pinfo, linfo, -1 - tc->chain, -4 - tc->chain, sclass_cref, def_cref_name);

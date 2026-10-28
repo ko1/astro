@@ -3,6 +3,17 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-10-28 に入れたもの（8）: クラス本体に書いたブロックの @@x はその本体のクラス（ai4r・actionmailer の退行）
+
+- `class T; S = Class.new do @@inst = []; def initialize = @@inst << 1 end; end` で CRuby は @@inst を T に持つ。koruby は
+  ブロックの @@x を self（S）で引いていて、def の方は 10/27 から T（node_def の cref_name）で引くので両者が分かれた。
+  10/28 の w15 / w18 の取り直しで ai4r の classifier_cli_run_test と actionmailer の callbacks_test / message_delivery_test
+  が 10/26 には一致していたのに koruby だけ NameError（actionmailer は `before_action do @@x end` を instance_exec で走らせ、
+  呼び出し側の Minitest で引いていた）。
+- 構文上どの def の中でもないブロックの @@x と `def self.x` に、parser が字句のクラスの道筋（cref_name）を焼く。
+  node_cvar_get / _set はそれを先に見て、無ければ今までどおり（home method、self）。
+- hand test: gem_w18_cvar_class_body_block_1028v.rb（修正前のバイナリは 1 行目で NameError）。
+
 ## 2026-10-28 に入れたもの（7）: シグナルの SignalException が先に積まれた Thread#raise に勝つ（rack-timeout）
 
 - 別スレッドが `Process.kill(:TERM, Process.pid); main.raise(X)` とすると、CRuby の main は SignalException で起き、X は
