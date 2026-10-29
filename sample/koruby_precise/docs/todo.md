@@ -10,6 +10,8 @@
 trials/2026-10-29-koruby-redmine。puma + sqlite3 の production で 31 ページ（匿名・admin、PDF、フォームからのチケット作成）が
 CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、残りは下の RUBY_PATCHLEVEL）。そのための回避と、見つけた差:
 
+- **`--build`（exe）のリンクも引数の数に上限がある**: Redmine の店は SD 84,020 本で、all.so のリンクが `Argument list too long` で落ちた
+  （10/29、応答ファイルで直した）。koruby_do_build（main.c）は objs[] を argv でそのまま cc に渡すので、同じ規模の program を `--build` すると同じく落ちるはず（未確認）。
 - **bootsnap を有効にすると koruby 自前の stdlib の .rb が gem の C 拡張に勝つ**: bootsnap の load path cache は全パスの `feature.rb` を
   `feature.kompat.so` より先に引く。koruby は json の C 拡張の代わりに lib/ruby/json/ext/generator.rb を持つので、gem の json-3.1.0 の
   generator.kompat.so より古い Ruby 版が読まれ `rfc8785_number_formatter_proc=` が無い（CRuby には同名の .rb が無いので起きない）。

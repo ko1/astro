@@ -1090,8 +1090,10 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     //      image instead of returning the cached pre-rebuild handle.
     //   2. No observer ever sees a half-linked / missing all.so — the path
     //      always resolves to a complete .so, old or new.
+    // The object list goes through a response file: Redmine's 84k objects overflowed ARG_MAX (E2BIG).
     fprintf(fp, "all.so: $(LINKOBJS)\n");
-    fprintf(fp, "\t$(CC) -shared $(LDFLAGS) -o all.tmp.so $^\n");
+    fprintf(fp, "\t$(file >all.link.rsp,$^)\n");
+    fprintf(fp, "\t$(CC) -shared $(LDFLAGS) -o all.tmp.so @all.link.rsp\n");
     fprintf(fp, "\tmv all.tmp.so $@\n");
     fprintf(fp, "\n");
     fprintf(fp, "o/%%.o: c/%%.c | o\n");
@@ -1106,7 +1108,7 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     fprintf(fp, "\tmkdir -p o\n");
     fprintf(fp, "\n");
     fprintf(fp, "clean:\n");
-    fprintf(fp, "\trm -rf o op all.so\n");
+    fprintf(fp, "\trm -rf o op all.so all.link.rsp\n");
 
     fclose(fp);
 
