@@ -10,6 +10,8 @@
 trials/2026-10-29-koruby-redmine。puma + sqlite3 の production で 31 ページ（匿名・admin、PDF、フォームからのチケット作成）が
 CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、残りは下の RUBY_PATCHLEVEL）。そのための回避と、見つけた差:
 
+- **特異メソッドの中の `defined?(@@x)` が、extend したモジュールのクラス変数を見る**: `def g.m = defined?(@@cv)` の後で
+  `g.extend(CV)`（CV に @@cv）すると koruby は "class variable"、CRuby は nil（10/29 に見つけた。前からの差、未調査）。
 - **`--build`（exe）のリンクも引数の数に上限がある**: Redmine の店は SD 84,020 本で、all.so のリンクが `Argument list too long` で落ちた
   （10/29、応答ファイルで直した）。koruby_do_build（main.c）は objs[] を argv でそのまま cc に渡すので、同じ規模の program を `--build` すると同じく落ちるはず（未確認）。
 - **bootsnap を有効にすると koruby 自前の stdlib の .rb が gem の C 拡張に勝つ**: bootsnap の load path cache は全パスの `feature.rb` を

@@ -1914,7 +1914,12 @@ struct korb_vm {
     uint32_t alloc_depth;              /* trace_object_allocations_start nesting */
     bool alloc_saved_stress;
     uint64_t alloc_saved_iv;
+    /* method_serial bumps for a change only a plain object's singleton sees (korb_sing_flush): the other classes'
+     * cmc answers stay (their chains never pass through it).  Last so no offset moves. */
+    uint64_t sing_serial_bumps;
 };
+/* the epoch a struct korb_cmc is valid in: GCs forward the entries, singleton-only changes drop just that class's */
+#define KORB_CMC_EPOCH(vm) ((vm)->method_serial - (vm)->gc_serial_bumps - (vm)->sing_serial_bumps)
 struct korb_cov_meth { uint32_t name, sl, sc, el, ec; uint64_t count; const void *entry; };
 /* branches: a construct's record (base) then its branches', in CRuby's id order (the record's index is its id) */
 struct korb_cov_br { uint32_t type, sl, sc, el, ec; bool base; uint64_t count; };   /* name 0: a block (its entry), a method once define_method'd */
@@ -2620,7 +2625,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         if (_cl->name_fstr) ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->name_fstr); \
         /* a current cached MRO is forwarded rather than dropped at every GC (railsbench re-linearized \
          * on each super after a GC: 3% of its instructions); a stale one is never read again. */ \
-        if (_cl->cmc && _cl->cmc->epoch == _cl->cmc->vm->method_serial - _cl->cmc->vm->gc_serial_bumps) \
+        if (_cl->cmc && _cl->cmc->epoch == KORB_CMC_EPOCH(_cl->cmc->vm)) \
             for (uint32_t _ci = 0; _ci <= _cl->cmc->mask; _ci++)                 \
                 if (_cl->cmc->e[_ci].mid_plus1)                                  \
                     ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->cmc->e[_ci].def_class); \

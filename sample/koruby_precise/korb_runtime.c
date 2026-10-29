@@ -6792,11 +6792,17 @@ static inline void korb_class_mark_looked(const korb_value klass, const uint32_t
 /* `mid` changed in `klass`.  A plain object's singleton is reached only by that object's
  * own lookups, so a name no cache resolved from it flushes nothing: htmlentities defines
  * two singleton methods per Encoder.new (lobsters: ~580 global flushes per iteration). */
+/* Flush every method cache for a change only `k` (a plain object's singleton) sees: the other classes' cmc stay */
+static void korb_sing_flush(struct korb_vm *vm, KorbClass *k) {
+    free(k->cmc); k->cmc = NULL;
+    vm->method_serial++; vm->sing_serial_bumps++;
+}
 static void korb_method_changed_in(struct korb_vm *vm, const korb_value klass, const uint32_t mid) {
-    const KorbClass *const k = VAL2CLASS(klass);
+    KorbClass *const k = VAL2CLASS(klass);
     if (k->sing_plain && !(k->looked_mids & ((uint64_t)1 << (mid & 63))) &&
         mid != vm->mid_send && mid != vm->mid___send__ && mid != vm->mid_public_send) return;   /* send_user is memoized per class */
-    korb_method_changed(vm, mid);
+    if (!k->sing_plain) { korb_method_changed(vm, mid); return; }
+    if (mid >= vm->mid_looked_cap || vm->mid_looked[mid]) korb_sing_flush(vm, k);   /* Builder's define_method per tag */
 }
 
 /* Method tables are arrays scanned linearly; a big one (Object, Kernel, a
@@ -8610,7 +8616,7 @@ static struct korb_method *
 korb_class_find_method_cmc_d(struct korb_vm *vm, korb_value klass, uint32_t mid, korb_value *out_def, int depth)
 {
     KorbClass *const kc = VAL2CLASS(klass);
-    const uint64_t epoch = vm->method_serial - vm->gc_serial_bumps;
+    const uint64_t epoch = KORB_CMC_EPOCH(vm);
     struct korb_cmc *t = kc->cmc;
     if (t != NULL && t->epoch == epoch) {
         for (uint32_t i = (mid * 2654435761u) & t->mask; t->e[i].mid_plus1; i = (i + 1) & t->mask)
@@ -8627,6 +8633,12 @@ korb_class_find_method_cmc_d(struct korb_vm *vm, korb_value klass, uint32_t mid,
         /* its own table only (a module it does not include cannot sit at two depths through it) */
         const int32_t sl = korb_mtab_slot(kc, mid);
         if (sl >= 0) { m = kc->methods[sl]; def = klass; if (m->kind == KORB_METHOD_UNDEF) { m = NULL; def = KORB_NIL; } }
+        else m = korb_class_find_method_cmc_d(vm, sup, mid, &def, depth + 1);
+    } else if (kc->sing_plain && !kc->mro_dup && depth < 64 && KORB_CLASS_P(sup)) {
+        /* an extended object's singleton (Loofah: every node): its own segment, then the class's answer — its MRO
+         * is that segment kept whole followed by the superclass's (korb_linearize_mro_d) */
+        m = korb_mro_seg_find(klass, mid, &def, 0);
+        if (m != NULL) { if (m->kind == KORB_METHOD_UNDEF) { m = NULL; def = KORB_NIL; } }
         else m = korb_class_find_method_cmc_d(vm, sup, mid, &def, depth + 1);
     } else {   /* own includes / prepends: the flat ancestry (korb_class_find_method) */
         m = korb_class_find_method(klass, mid, &def);
@@ -9732,18 +9744,37 @@ korb_include_collect(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, kor
  * ancestor, the sub-modules it has gained since must land directly below it in
  * the MRO, not at the top.  The list is reverse-iterated (last = nearest), so
  * that means rotating the freshly appended block down to mod's index. */
+static bool
+korb_mix_has_cvars(const korb_value mod)
+{
+    if (!KORB_CLASS_P(mod)) return true;
+    korb_value mbuf[256];
+    const int mn = korb_linearize_mro(mod, mbuf, (int)(sizeof mbuf / sizeof mbuf[0]));
+    if (mn >= (int)(sizeof mbuf / sizeof mbuf[0])) return true;
+    for (int i = 0; i < mn; i++) if (VAL2CLASS(mbuf[i])->cvars != KORB_NIL) return true;
+    return false;
+}
 static RESULT korb_include_apply_raw(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, korb_value mod, bool prepend);
 static RESULT
 korb_include_apply(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, korb_value mod, bool prepend)
 {
+    /* a plain object's singleton without methods owns no clone, and no other class's chain passes through it */
+    const KorbClass *const tk = VAL2CLASS(KORB_REF_GET(cref));
+    const bool resync = !(tk->sing_plain && tk->method_cnt == 0);
     const RESULT r = korb_include_apply_raw(c, slots, cref, dst, mod, prepend);
-    if (UNLIKELY(c->vm->vis_clone_cnt != 0) && r.state == KORB_NORMAL) korb_vis_clones_resync(c->vm, UINT32_MAX);   /* a clone's source may be in mod now */
+    if (UNLIKELY(c->vm->vis_clone_cnt != 0) && resync && r.state == KORB_NORMAL) korb_vis_clones_resync(c->vm, UINT32_MAX);   /* a clone's source may be in mod now */
     return r;
 }
 static RESULT
 korb_include_apply_raw(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, korb_value mod, bool prepend)
 {
-    c->vm->mro_serial++;   /* every cached MRO that reaches the target changes */
+    KorbClass *const tk = VAL2CLASS(KORB_REF_GET(cref));
+    if (tk->sing_plain) {   /* no other class's MRO passes through a plain object's singleton: drop its own only */
+        free(tk->mro_c); tk->mro_c = NULL; tk->mro_n = 0;   /* Loofah extends every node (Redmine: ~1000 a request) */
+        if (korb_mix_has_cvars(mod)) c->vm->cvar_serial++;   /* a cvar cache keyed on the singleton may resolve there */
+    } else {
+        c->vm->mro_serial++;   /* every cached MRO that reaches the target changes */
+    }
     /* a module bringing a basic operator into Integer/String/... deopts its fast path, like a def there */
     if (KORB_CLASS_P(mod)) {
         korb_value mbuf[256];
@@ -9884,6 +9915,30 @@ korb_do_prepend(CTX *c, korb_value *slots, korb_value klass, korb_slice mods)
  * that actually inserts self (+ its transitive includes) into base's ancestor
  * chain.  korb_do_include / _do_prepend dispatch these (so a user override runs)
  * and then fire the #included / #prepended callback. */
+/* Does mixing mod into base have to flush every method cache?  Not for a plain object's singleton
+ * whose lookups never resolved any of mod's names (korb_method_changed_in's rule, per name):
+ * Object#extend on a fresh object (Redmine: ~1000 global flushes per iteration). */
+static bool
+korb_mix_flushes(const struct korb_vm *vm, const korb_value base, const korb_value mod)
+{
+    const KorbClass *const k = VAL2CLASS(base);
+    if (!k->sing_plain || !KORB_CLASS_P(mod)) return true;
+    if (k->sdi_known != 0 && k->sdi_serial == vm->method_serial) return true;   /* AOT inline-send answers on base */
+    korb_value mbuf[256];
+    const int mn = korb_linearize_mro(mod, mbuf, (int)(sizeof mbuf / sizeof mbuf[0]));
+    if (mn >= (int)(sizeof mbuf / sizeof mbuf[0])) return true;
+    for (int i = 0; i < mn; i++) {
+        const KorbClass *const mk = VAL2CLASS(mbuf[i]);
+        for (uint32_t j = 0; j < mk->method_cnt; j++) {
+            const struct korb_method *const m = mk->methods[j];
+            const uint32_t mid = m->mid;
+            if (m->kind == KORB_METHOD_UNDEF || (k->looked_mids & ((uint64_t)1 << (mid & 63))) ||
+                mid == vm->mid_send || mid == vm->mid___send__ || mid == vm->mid_public_send || mid == vm->mid_new)
+                return true;   /* undef: the undefed ucache; send / new: per-class memos no lookup marks */
+        }
+    }
+    return false;
+}
 static RESULT korb_mod_features(CTX *c, korb_value *slots, korb_ref self, korb_slice a, bool prepend) {
     const korb_value base = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_CLASS_P(KORB_REF_GET(self)) || !VAL2CLASS(KORB_REF_GET(self))->is_module))
@@ -9903,8 +9958,10 @@ static RESULT korb_mod_features(CTX *c, korb_value *slots, korb_ref self, korb_s
                                                   : (korb_value *)(uintptr_t)&VAL2CLASS(slots[0])->included, arr);
     }
     slots[2] = prepend ? VAL2CLASS(slots[0])->prepended : VAL2CLASS(slots[0])->included;   /* [2] dst */
+    const bool flush = korb_mix_flushes(c->vm, slots[0], slots[1]);   /* before: the apply adds nothing it reads */
     CHECK(korb_include_apply(c, slots + 3, KORB_REF_AT(&slots[0]), KORB_REF_AT(&slots[2]), slots[1], prepend));
-    c->vm->method_serial++;                      /* MRO changed → flush caches */
+    if (flush && VAL2CLASS(slots[0])->sing_plain) korb_sing_flush(c->vm, VAL2CLASS(slots[0]));
+    else if (flush) c->vm->method_serial++;      /* MRO changed → flush caches */
     return RESULT_OK(slots[1]);
 }
 static RESULT korb_m_mod_append_features(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { return korb_mod_features(c, slots, self, a, false); }
