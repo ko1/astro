@@ -1516,12 +1516,11 @@ void korb_drain_at_exit_forked(void);   /* korb_runtime.c */
 static _Noreturn void korb_child_end(CTX *c, korb_value *slots, int status, int die_sig, const korb_value report) {
     slots[0] = report;                                   /* rooted across the at_exit blocks */
     korb_drain_at_exit_forked();
-    bool exited = false;
     int hsig = 0;
-    const int hs = korb_drain_at_exit_x(c, slots + 1, &exited, &hsig);
+    const int hs = korb_drain_at_exit_x(c, slots + 1, NULL, &hsig);
     if (hs >= 0) status = hs;                            /* a handler's exit wins */
     if (hsig > 0) die_sig = hsig;
-    if (slots[0] != KORB_NIL && !exited) korb_report_uncaught_detailed(c, slots + 1, slots[0]);
+    if (slots[0] != KORB_NIL) korb_report_uncaught_detailed(c, slots + 1, slots[0]);   /* even after a handler's exit (CRuby) */
     korb_io_flush_std(c->vm);
     if (die_sig > 0) korb_die_by_signal(die_sig);
     _exit(status);

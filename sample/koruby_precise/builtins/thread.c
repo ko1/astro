@@ -590,7 +590,7 @@ korb_thread_free_stacks(struct korb_vm *const vm, struct korb_thread *const t, k
         vm->thread_stack_pool_n = n + 1;
     } else {
         munmap(t->vslots - 4, KORB_FIBER_VSLOTS_BYTES);
-        free(t->cstack);
+        korb_cstack_free(t->cstack);
         free(t->uctx);
     }
     t->vslots = NULL; t->vslots_limit = NULL; t->cstack = NULL; t->uctx = NULL;
@@ -1036,8 +1036,7 @@ korb_thread_init_body(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
         vs = mmap(NULL, KORB_FIBER_VSLOTS_BYTES, PROT_READ | PROT_WRITE,
                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (vs == MAP_FAILED) { perror("koruby_precise: mmap thread vslots"); abort(); }
-        t->cstack = malloc(KORB_FIBER_CSTACK_BYTES);
-        if (!t->cstack) abort();
+        t->cstack = korb_cstack_alloc();
         t->uctx = calloc(1, sizeof(ucontext_t));
         if (!t->uctx) abort();
     }

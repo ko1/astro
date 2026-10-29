@@ -19,6 +19,24 @@ static inline void korb_sigmask_resume(const struct korb_vm *const vm, const uin
 #define KORB_FIBER_CSTACK_BYTES ((size_t)1 << 20)   /* per-fiber native stack (1 MiB) */
 #define KORB_FIBER_VSLOTS_MARGIN 1024               /* slots reserved below limit */
 #define KORB_FIBER_CSTACK_MARGIN ((size_t)64 << 10) /* native-stack floor margin */
+#define KORB_CSTACK_GUARD ((size_t)4096)              /* PROT_NONE page under each native stack */
+
+/* A fiber's / thread's native stack, with a guard page below it: an unchecked C recursion faults there
+ * instead of overwriting the heap (Redmine's PDF in a puma thread, 10/29) */
+static void *
+korb_cstack_alloc(void)
+{
+    char *const m = mmap(NULL, KORB_FIBER_CSTACK_BYTES + KORB_CSTACK_GUARD, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
+    if (m == MAP_FAILED) { perror("koruby_precise: mmap native stack"); abort(); }
+    if (mprotect(m, KORB_CSTACK_GUARD, PROT_NONE) != 0) { perror("koruby_precise: mprotect stack guard"); abort(); }
+    return m + KORB_CSTACK_GUARD;
+}
+static void
+korb_cstack_free(void *const cs)
+{
+    munmap((char *)cs - KORB_CSTACK_GUARD, KORB_FIBER_CSTACK_BYTES + KORB_CSTACK_GUARD);
+}
 
 /* ---- FiberError (const-only class; etype stays RUNTIME, exc_class drives
  * rescue/#class — same pattern as ThreadError) ------------------------------ */
@@ -112,8 +130,7 @@ korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb
     rep->vslots_top = rep->vslots;
     rep->vslots_limit = (korb_value *)vs + KORB_FIBER_VSLOTS_BYTES / sizeof(korb_value) - KORB_FIBER_VSLOTS_MARGIN;
     rep->vslots_hw = rep->vslots;
-    rep->cstack = malloc(KORB_FIBER_CSTACK_BYTES);
-    if (!rep->cstack) abort();
+    rep->cstack = korb_cstack_alloc();
     rep->uctx = calloc(1, sizeof(ucontext_t));
     if (!rep->uctx) abort();
     rep->link = c->vm->fiber_list;                    /* register for GC scanning */

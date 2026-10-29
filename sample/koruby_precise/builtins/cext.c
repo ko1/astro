@@ -1343,14 +1343,9 @@ rb_syserr_fail(int err, const char *msg)
     rb_exc_raise(W(kcx_send_name(c, K(rb_eSystemCallError), "new", 2, a)));
 }
 KCX_API __attribute__((noreturn)) void rb_sys_fail(const char *msg) { rb_syserr_fail(errno, msg); }
-KCX_API __attribute__((noreturn)) void
-rb_sys_fail_str(KVALUE msg)
-{
-    const int e = errno;
-    CTX *const c = kcx_c();
-    const KVALUE a[2] = { msg, (KVALUE)LONG2FIX(e) };
-    rb_exc_raise(W(kcx_send_name(c, K(rb_eSystemCallError), "new", 2, a)));
-}
+KCX_API KVALUE rb_syserr_new_str(int err, KVALUE msg);
+KCX_API __attribute__((noreturn)) void rb_syserr_fail_str(int err, KVALUE msg) { rb_exc_raise(rb_syserr_new_str(err, msg)); }
+KCX_API __attribute__((noreturn)) void rb_sys_fail_str(KVALUE msg) { rb_syserr_fail_str(errno, msg); }
 KCX_API __attribute__((noreturn)) void rb_notimplement(void) { rb_raise(rb_eNotImpError, "function is unimplemented on this machine"); }
 KCX_API __attribute__((noreturn)) void rb_memerror(void) { rb_raise(rb_eNoMemError, "failed to allocate memory"); }
 KCX_API __attribute__((noreturn)) void rb_num_zerodiv(void) { rb_raise(rb_eZeroDivError, "divided by 0"); }
@@ -3738,6 +3733,13 @@ rb_syserr_new(int err, const char *msg)
 {
     CTX *const c = kcx_c();
     const KVALUE a[2] = { msg ? rb_str_new_cstr(msg) : KQnil, (KVALUE)LONG2FIX(err) };
+    return W(kcx_send_name(c, K(rb_eSystemCallError), "new", 2, a));
+}
+KCX_API KVALUE
+rb_syserr_new_str(int err, KVALUE msg)
+{
+    CTX *const c = kcx_c();
+    const KVALUE a[2] = { msg, (KVALUE)LONG2FIX(err) };
     return W(kcx_send_name(c, K(rb_eSystemCallError), "new", 2, a));
 }
 KCX_API __attribute__((noreturn)) void rb_eof_error(void) { rb_raise(rb_eEOFError, "end of file reached"); }

@@ -65,6 +65,8 @@ __attribute__((weak, used, visibility("default"))) const int koruby_cext_abi_1 =
 #define HAVE_RB_EXT_RESOLVE_SYMBOL 1
 #define HAVE_RB_EXT_RACTOR_SAFE 1
 /* ruby/config.h (x86_64 LP64) */
+#define DLEXT ".kompat.so"   /* config.h: what `require` loads (bootsnap's directory scan) */
+#define DLEXT_MAXLEN 10
 #define SIZEOF_INT 4
 #define SIZEOF_SHORT 2
 #define SIZEOF_LONG 8
@@ -1039,6 +1041,7 @@ NORETURN(void rb_bug(const char *fmt, ...));
 NORETURN(void rb_sys_fail(const char *msg));
 NORETURN(void rb_sys_fail_str(VALUE msg));
 NORETURN(void rb_syserr_fail(int err, const char *msg));
+NORETURN(void rb_syserr_fail_str(int err, VALUE msg));
 NORETURN(void rb_notimplement(void));
 NORETURN(void rb_memerror(void));
 NORETURN(void rb_num_zerodiv(void));
@@ -1061,6 +1064,7 @@ VALUE rb_exc_new(VALUE klass, const char *ptr, long len);
 VALUE rb_exc_new_cstr(VALUE klass, const char *ptr);
 VALUE rb_exc_new_str(VALUE klass, VALUE str);
 VALUE rb_syserr_new(int err, const char *msg);
+VALUE rb_syserr_new_str(int err, VALUE msg);
 NORETURN(void rb_eof_error(void));
 #define rb_exc_new2 rb_exc_new_cstr
 #define rb_exc_new3 rb_exc_new_str

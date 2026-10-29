@@ -2568,6 +2568,21 @@ RESULT korb_re_validate_pub(CTX *c, korb_value *slots, korb_value src, uint32_t 
     }
     return RESULT_OK(KORB_NIL);
 }
+/* Regexp.new's timeout: a positive Float, else ArgumentError / TypeError (rb_reg_initialize's NUM2DBL) */
+static RESULT korb_re_timeout_float(CTX *c, korb_value *slots, const korb_value tv) {
+    slots[0] = tv;
+    if (!KORB_INTEGER_P(tv) && !KORB_FLOAT_P(tv) && !KORB_RATIONAL_P(tv))
+        return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into Float", korb_coerce_name(c, tv));
+    const RESULT fr = KORB_FLOAT_P(tv) ? RESULT_OK(tv) : korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_f", 4), 0, 0, NULL, NULL, NULL);
+    if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
+    if (!KORB_FLOAT_P(fr.value) || korb_float_val(fr.value) <= 0) {
+        const RESULT sr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);   /* the value as given */
+        if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+        return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "invalid timeout: %.*s",
+                          KORB_STRING_P(sr.value) ? (int)VAL2STR(sr.value)->len : 0, KORB_STRING_P(sr.value) ? korb_str_ptr(VAL2STR(sr.value)) : "");
+    }
+    return fr;
+}
 static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return korb_raise_argc(c, slots, 0, 1, 2);
     if (UNLIKELY(korb_sub_overrides_init_p(c, KORB_REF_GET(self),
@@ -2603,11 +2618,28 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
             slots[0] = r.value;
         } else return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, src));
     }
-    int32_t timeout_ti = -1;                                   /* Regexp.new(src, timeout:): its pair in a[1] */
-    /* A Regexp first argument carries its own options; any 2nd/3rd arg is ignored (with a warning, as in CRuby). */
-    if (from_regexp && KORB_SLICE_LEN(a) >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL)
+    /* timeout: arrives as a trailing kwargs Hash, after the positionals (with a Regexp source too) */
+    uint32_t npos = KORB_SLICE_LEN(a), kw_at = 0;
+    int32_t timeout_ti = -1;                                   /* timeout:'s pair in a[kw_at] */
+    if (npos >= 2) {
+        const korb_value kv = KORB_SLICE_GET(a, npos - 1);
+        if (KORB_HASH_P(kv) && (((const AroObjectHeader *)(uintptr_t)kv)->flags & KORB_FL_KWARGS)) {
+            kw_at = --npos;
+            const KorbHash *const oh = VAL2HASH(kv);
+            for (uint32_t k = 0; k < oh->len; k++) {
+                const korb_value key = korb_hash_pairs(oh)[2 * k];
+                if (SYMBOL_P(key) && SYM2ID(key) == korb_intern_lit(c->vm, "timeout", 7)) continue;
+                slots[1] = key;
+                return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "unknown keyword: :%s",
+                                  SYMBOL_P(key) ? korb_sym_name(c->vm, SYM2ID(key)) : "?");
+            }
+            timeout_ti = korb_hash_find(oh, ID2SYM(korb_intern_lit(c->vm, "timeout", 7)));
+        }
+    }
+    /* A Regexp first argument carries its own options; a 2nd positional is ignored (with a warning, as in CRuby). */
+    if (from_regexp && npos >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL)
         korb_warn_caller(c, slots + 1, a.p + KORB_FLINK_OFF, "flags ignored");
-    if (!from_regexp && KORB_SLICE_LEN(a) >= 2) {
+    if (!from_regexp && npos >= 2) {
         korb_value opt = KORB_SLICE_GET(a, 1);
         if (opt == KORB_NIL || opt == KORB_FALSE) {}
         else if (opt == KORB_TRUE) flags |= 4u;           /* the documented boolean form: no warning */
@@ -2629,20 +2661,6 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
                     return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown regexp option: %.*s", (int)fs->len, korb_str_ptr(fs));
                 }
             }
-        }
-        else if (KORB_HASH_P(opt) && (((const AroObjectHeader *)(uintptr_t)opt)->flags & KORB_FL_KWARGS)) {
-            /* Regexp.new(src, options = 0, timeout: nil): the keyword arrives as
-             * a kwargs Hash, not as the positional `options`. */
-            const KorbHash *const oh = VAL2HASH(opt);
-            for (uint32_t k = 0; k < oh->len; k++) {
-                const korb_value key = korb_hash_pairs(oh)[2 * k];
-                if (SYMBOL_P(key) && SYM2ID(key) == korb_intern_lit(c->vm, "timeout", 7)) continue;
-                slots[1] = key;
-                return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "unknown keyword: :%s",
-                                  SYMBOL_P(key) ? korb_sym_name(c->vm, SYM2ID(key)) : "?");
-            }
-            const int32_t ti = korb_hash_find(VAL2HASH(opt), ID2SYM(korb_intern_lit(c->vm, "timeout", 7)));
-            timeout_ti = ti;
         }
         else {
             flags |= 4u;                                  /* any other truthy value → IGNORECASE, with CRuby's warning */
@@ -2696,12 +2714,18 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
             return korb_raise(c, slots, KORB_E_REGEXP, 0, "%s", why);
         }
     }
-    const RESULT rr = korb_re_alloc(c, slots + 1, slots[0], flags);
-    if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
-    if (timeout_ti >= 0) {                                /* read after the allocs: a Rational / Float timeout moves */
-        const korb_value tv = korb_hash_pairs(VAL2HASH(KORB_SLICE_GET(a, 1)))[2 * timeout_ti + 1];
-        if (tv != KORB_NIL) ARO_STORE(c, (KorbRegexp *)(uintptr_t)rr.value, &VAL2RE(rr.value)->timeout, tv);
+    slots[1] = KORB_NIL;                                  /* the timeout as a Float (CRuby's NUM2DBL), rooted across the alloc */
+    if (timeout_ti >= 0) {
+        const korb_value tv = korb_hash_pairs(VAL2HASH(KORB_SLICE_GET(a, kw_at)))[2 * timeout_ti + 1];
+        if (tv != KORB_NIL) {
+            const RESULT tr = korb_re_timeout_float(c, slots + 1, tv);
+            if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
+            slots[1] = tr.value;
+        }
     }
+    const RESULT rr = korb_re_alloc(c, slots + 2, slots[0], flags);
+    if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
+    if (slots[1] != KORB_NIL) ARO_STORE(c, (KorbRegexp *)(uintptr_t)rr.value, &VAL2RE(rr.value)->timeout, slots[1]);
     /* Regexp subclass: tag the instance with the receiver class (the same
      * side-table route Range/String/Array subclasses take). */
     if (KORB_CLASS_P(KORB_REF_GET(self)) &&

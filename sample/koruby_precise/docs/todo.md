@@ -5,6 +5,25 @@
 
 
 
+## 未: Redmine（Rails 8.1.4、master 4db2e90）を koruby で動かしたときの残り (2026-10-29)
+
+trials/2026-10-29-koruby-redmine。puma + sqlite3 の production で 31 ページ（匿名・admin、PDF、フォームからのチケット作成）が
+CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、残りは下の RUBY_PATCHLEVEL）。そのための回避と、見つけた差:
+
+- **bootsnap を有効にすると koruby 自前の stdlib の .rb が gem の C 拡張に勝つ**: bootsnap の load path cache は全パスの `feature.rb` を
+  `feature.kompat.so` より先に引く。koruby は json の C 拡張の代わりに lib/ruby/json/ext/generator.rb を持つので、gem の json-3.1.0 の
+  generator.kompat.so より古い Ruby 版が読まれ `rfc8785_number_formatter_proc=` が無い（CRuby には同名の .rb が無いので起きない）。
+  trial は DISABLE_BOOTSNAP=1。C 拡張の代わりの .rb を、gem 版が有効になったときに $LOAD_PATH の検索で選ばれない名前にする等が要る。
+- **Rust の C 拡張（rb-sys / magnus）が作れない**: commonmarker 2.10 の rb-sys が bindgen で `struct RString` / `RArray` / `RData`
+  / `rb_io_internal_buffer` の中身を要求する（koruby の VALUE はハンドルなので構造体を出していない）。Redmine の既定の書式
+  CommonMark はこれ。trial は Gemfile で `require: false` にして textile にした（CRuby 側も同じ設定で比べた）。
+- strscan 3.1.8 の gem 版が kompat で作れない（`struct re_registers`・`onig_region_*`・`rb_reg_region_copy` = Onigmo の内部）。
+  Redmine では koruby 自前の strscan が使われるので止まらない。io-console 0.9.5 の gem 版も extconf が通らない（未調査）。
+- `RUBY_PATCHLEVEL` が 0、`RUBY_RELEASE_DATE` が "2026-01-01"（CRuby master は -1 と build の日付）。Redmine の /admin/info に出る。
+- prism-1.9.0（lockfile にある）は koruby の拡張の印が無く Bundler が「missing extensions」と言う。root/ の gem dir を GEM_PATH に
+  足すと、そちらの 1.9.0 で依存解決が通る（require "prism" は koruby 自前の 2.0.0.rc1 を読む）。
+- C 拡張の gem は CRuby の bundle install の後に build_kompat.sh（.kompat.so）と mark_ext_built.sh（4.1.0-static の印）が要る。
+
 ## 未: Hash の文字列キーの共有が一部だけ (2026-10-26 更新)
 
 - 2026-10-26: 凍っていない String キーは、等しい fstring があればそれ、無ければ 256 件の小さな表（256 bytes までのキー）の凍ったコピーを
@@ -7040,7 +7059,7 @@ prelude 由来のメソッドだけは新しいエントリにした（`core` �
   puma: `rb_cRandom`・`rb_enc_interned_str(_cstr)` / oj: `RARRAY_CONST_PTR`・`RB_ALLOC(_N)`・`rb_apply`・`rb_ivar_foreach/count`・
   `rb_hash_bulk_insert`・`rb_time_timespec(_new)`・`rb_gc_enable/disable`・`rb_method_boundp`・`rb_obj_method_arity` ほか /
   ox: `RARRAY_PTR`・`rb_range_new/values`・`rb_struct_alloc_noinit` ほか / jaro_winkler: `st_hash` / bootsnap: `DLEXT`・
-  `FilePathValue`・`rb_syserr_new_str` / ffi: `rb_thread_create` / zlib: `rb_econv_*`・`rb_mutex_*`・rb_io_* / strptime:
+  `FilePathValue`・`rb_syserr_new_str`（10/29: DLEXT・rb_syserr_new_str・rb_syserr_fail_str を足し bootsnap 1.26 がビルドされる）/ ffi: `rb_thread_create` / zlib: `rb_econv_*`・`rb_mutex_*`・rb_io_* / strptime:
   `OBJ_INIT_COPY`・`rb_time_nano_new` / unf_ext: C++（未調査）。**RARRAY_PTR は要素へのポインタを返す**: 拡張側の VALUE は
   ハンドルなので、要素のハンドル配列を作って pin する読み取り専用の写しが要る（書き込みを反映するかは設計が要る）。
 - extconf.rb を koruby で走らせると gem の ext/ に code_store/ ができる（AOT のストアが CWD 相対）。

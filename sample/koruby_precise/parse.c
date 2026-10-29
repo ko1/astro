@@ -5210,6 +5210,14 @@ static NODE *
 build_hash(struct kp_ctx *tc, struct pm_node **assocs, size_t n, uint32_t capa)
 {
     if (n == 0) return ALLOC_node_hash_new(capa);
+    if (n > KP_ARY_CHUNK) {   /* a long literal (rbpdf-font's tables: 17k pairs) nests per chunk, merged in order */
+        const size_t m = n % KP_ARY_CHUNK ? n % KP_ARY_CHUNK : KP_ARY_CHUNK;
+        NODE *acc, *tail;
+        uint32_t sc = kind_node_hash_merge.slot_count;
+        WITH_CHAIN(tc, sc, (acc  = build_hash(tc, assocs, n - m, capa),
+                            tail = build_hash(tc, assocs + n - m, m, (uint32_t)m)));
+        return KP_LINK(tc, node_hash_merge, acc, tail, kp_flink_at(tc, kp_cur_line(tc), kind_node_hash_merge.slot_count));
+    }
     const pm_node_t *last = assocs[n - 1];
     if (PM_NODE_TYPE_P(last, PM_ASSOC_SPLAT_NODE)) {       /* `**h` → merge */
         const pm_node_t *expr = (const pm_node_t *)((const pm_assoc_splat_node_t *)last)->value;
