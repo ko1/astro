@@ -650,6 +650,8 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   test_module の test_complemented_method_entry_memory_leak（refine + using を繰り返す、1.5GB）も未調査。
 - t/hand/thread_time_quantum.rb はロード平均 30 以上で落ちる（子スレッドが :main2 より先に走る）。10/16 の binary でも
   同じなので負荷による偽の失敗。make test が落ちたら負荷を見てから単独で再実行する。
+- （10/29）t/hand/dup_bulk_copy.rb の 16・37 行目（挿入後に変えた配列キーの dup）が mark_gen_inc の STRESS で食い違ったのも
+  CRuby 側の 1/256 の揺れ（CRuby 単独 1,024 回中 8 回が [:v, :v, :v]）。64 個のキーで「ほぼ見つからない」を見る形にした。
 - 一度だけの不一致: 2026-10-18 の make test（gate60、JOBS=12）で t/hand/hash_hints_after_compact.rb の 31 行目
   （delete_if の後の配列キー検索）が CRuby と違った。単独・並列 16 で計 340 回、STRESS+PURGE 2 回は全部一致で再現せず。
   ハッシュのキーヒントか移動 GC のタイミング依存を疑う（未確認）。再発したら出力を保存する。
@@ -899,6 +901,8 @@ for は obj.each にブロックを渡して回す（korb_for_each）。範囲�
   後へ回す（roots_pending）。BARUBY_GC_STRESS=1〜63 で 63 回中 37 回 → 0 回。
   **訂正**: 上の「15 backend が既知の失敗だけ」は STRESS の間隔 64 だけを見た結果で、この bug は 64 では sweep の 1 回に 1 度しか
   出ず（v3・v4 では 0 回）、間隔を変えると半分以上で出た。間隔の短い sweep（~/ruby/var/kz/gcaudit/sweep_short.sh）も回す。
+  10/29 の S=7（t/hand、回収する 13 backend）は既知の失敗と io_universal_newline_read の時間切れだけ（STRESS 無しで 2.2 秒、64 で 152 秒。
+  S=7 では 900 秒で 122 行中 102 行。遅いだけと見ているが、最後まで走るのは未確認）。
 CodeQL の規則 5 本（codeql/README §11・§12）で、上の 5 種類を検査している。
 （C 拡張の表は sample の弱参照の掃除と GC の段階の順序の約束で、構文の型が無いので CodeQL にはしていない。）
 （大きいオブジェクトの境界は backend の内側の約束なので CodeQL ではなく mmap_aligned 一本に寄せた。）

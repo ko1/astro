@@ -16,7 +16,9 @@
   id = {}.compare_by_identity; k1 = +"a"; k2 = +"a"; id[k1] = 1; id[k2] = 2
   idd = id.dup; p [idd.compare_by_identity?, idd.size, idd[k1], idd[k2], idd["a"]]
   bid = {}.compare_by_identity; 20.times { |i| bid[i.to_s] = i }; p bid.dup.size
-  ak = [1]; hk = { ak => :v }; ak << 2; hd = hk.dup; p [hk[[1, 2]], hd[[1, 2]], hk.rehash[[1, 2]]]
+  # CRuby's small Hash matches a 1-byte hash hint, so the mutated key is found ~1/256 of the time: 64 keys, "nearly never"
+  lost = (0...64).count { |j| ak = [j]; hk = { ak => :v }; ak << 2; hd = hk.dup; [hk[[j, 2]], hd[[j, 2]], hk.rehash[[j, 2]]] == [nil, nil, :v] }
+  p lost >= 56
   bk = {}; keys = (0...20).map { |i| [i] }; keys.each { |k| bk[k] = k[0] }; keys[3] << 9; bkd = bk.dup
   p [bk[[3, 9]], bkd[[3, 9]], bkd[[5]]]; 30.times { |i| bkd[[i, i]] = i }; p [bkd[[5]], bkd[[29, 29]], bkd.size, bkd.rehash[[3, 9]]]
   dv = Hash.new(5); dv[:a] = 1; p [dv.dup[:zz], Hash.new { |_, k| k.to_s * 2 }.dup[:ab]]

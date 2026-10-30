@@ -119,6 +119,8 @@ ascheme: ascheme_precise
 node_eval.c: ../../lib/* node.def ascheme_gen.rb
 	ruby -I ../../lib -I . -r astrogen -r ascheme_gen \
 	    -e 'ASTroGen.start([], node_def_class: AschemeNodeDef)'
+# one generator run writes them all: without this a -j build wants node_dispatch.c before it exists
+$(filter-out node_eval.c,$(NODE_GENFILES)): node_eval.c
 
 # --- Tests ---
 #
@@ -171,7 +173,7 @@ test_stress: ascheme
 	  if [ ! -f $$exp ]; then \
 	    printf "SKIP  %s  (no .expected)\n" "$$t"; continue; \
 	  fi; \
-	  out=$$(BARUBY_GC_STRESS=1 ./ascheme -q "$$t" 2>&1 | grep -v '^\[baruby_gc'); \
+	  out=$$(BARUBY_GC_STRESS=1 ./ascheme -q "$$t" 2>&1 | grep -v '^\[\(baruby_gc\|aro_gc=\)'); \
 	  want=$$(cat "$$exp"); \
 	  if [ "$$out" = "$$want" ]; then \
 	    p=$$((p+1)); printf "  OK  %s\n" "$$t"; \

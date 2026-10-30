@@ -122,6 +122,7 @@ end
 total_pass = 0
 total_fail = 0
 total_crash = 0
+build_fail = 0
 
 backends = opts[:all_backends] ? ALL_BACKENDS : (opts[:backend] ? [opts[:backend]] : [nil])
 
@@ -130,6 +131,7 @@ backends.each do |bk|
     print "=== Build GC=#{bk} "
     if !build(bk)
       puts 'FAIL'
+      build_fail += 1
       next
     end
     puts 'OK'
@@ -144,5 +146,6 @@ if opts[:stress]
   puts "  (stress mode: BARUBY_GC_STRESS=1 — collect on every alloc)"
 end
 puts ""
-puts "summary: pass=#{total_pass} fail=#{total_fail} crash=#{total_crash}"
-exit(total_fail + total_crash > 0 ? 1 : 0)
+puts "summary: pass=#{total_pass} fail=#{total_fail} crash=#{total_crash} build_fail=#{build_fail}"
+# a backend that did not build, or no test at all, is a failure too (10/29: every build failed and this exited 0)
+exit(total_fail + total_crash + build_fail > 0 || total_pass == 0 ? 1 : 0)
