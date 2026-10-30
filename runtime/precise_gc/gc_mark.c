@@ -389,6 +389,7 @@ gc_collect_internal(CTX *c)
 
     /* Finalize pass: between mark and sweep, before unmarked slots get
      * recycled.  Live = MARKED; dead = !MARKED. */
+    aro_gc_ephemeron_fixpoint(c);
     aro_gc_finalize_walk(c);
 
     struct timespec tsweep = aro_gc_phase_begin();
@@ -475,4 +476,19 @@ aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
     }
     for (LargeObj *lo = gc->large_head; lo != NULL; lo = lo->next) visit(arg, large_payload(lo));
     return true;
+}
+
+bool
+aro_gc_reached_p(CTX *c, const void *payload)
+{
+    return aro_gc_finalize_check(c, (void *)(uintptr_t)payload) != NULL;
+}
+
+void
+aro_gc_ephemeron_mark(CTX *c, void *payload)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    void *tmp = payload;
+    mark_edge(gc, &tmp);
+    process_gray(gc);
 }

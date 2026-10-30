@@ -180,6 +180,7 @@ typedef struct ASTroGC {
     /* Cheney scratch (used during gc_collect_internal only) */
     char *to_top;
     char *to_base;
+    char *scan_cur;
     char *from_base_cur;
 
     /* Large-object lists.  `large_head` is the live list, threaded by
@@ -802,6 +803,52 @@ forward_edge(void *ctx, void **slot)
     *slot = (void *)(ARO_VALUE)forward_payload(gc, (void *)v);
 }
 
+/* Cheney scan from gc->scan_cur, with the large-object gray queue, until both are empty. */
+static void
+cheney_drain(CTX *c, ASTroGC *gc)
+{
+    /* (2a) Cheney scan-loop in to-space.  Hot loop, run unconditionally.
+     * SCAN category calls sample's SCAN_EDGES which dispatches via
+     * ObjectHeader.type (OBJ_ARRAY / OBJ_STRING / OBJ_VALUE_ARRAY).
+     * BYTE / FREE skip.  forward_edge uses AROH_IS_GC_OBJECT to filter values. */
+    while (gc->scan_cur < gc->to_top) {
+        AroObjectHeader *h = (AroObjectHeader *)gc->scan_cur;
+        /* Sanity: gc_size should be a reasonable sample object size (= a few
+         * dozen to a few hundred bytes for typical structs).  If it's
+         * gigantic, scan would advance to garbage memory next iteration —
+         * abort with diagnostics so the upstream corruption is visible. */
+        if (UNLIKELY(h->gc_size == 0 || h->gc_size > (1u << 20))) {
+            fprintf(stderr, "GC BUG: corrupt gc_size=%u at scan=%p (to_base=%p) flags=0x%x — stopping scan\n",
+                    h->gc_size, (void*)gc->scan_cur, (void*)gc->to_base, h->flags);
+            break;
+        }
+        AROH_SCAN_EDGES(h, h->gc_size, gc, forward_edge);
+        ARO_GC_COMMON(c)->stats.heap_bytes += h->gc_size;
+        gc->scan_cur += ALIGN8(h->gc_size);
+    }
+
+    /* (2b) Large-gray drain (only if large objs exist).  Each large gray
+     * scan can produce new to-space objs (which need cheney drain) or
+     * new large gray entries, so loop until both queues empty. */
+    gc->phase = "large-object scan";
+    while (gc->large_gray) {
+        LargeObj *lo = gc->large_gray;
+        gc->large_gray = lo->next_gray;
+        lo->next_gray = NULL;
+        AroObjectHeader *h = large_head(lo);
+        AROH_SCAN_EDGES((void *)h, h->gc_size, gc, forward_edge);
+        ARO_GC_COMMON(c)->stats.heap_bytes += h->gc_size;
+        /* Drain any newly-added to-space objs before processing the next
+         * large gray (preserves the cheney-scan order semantics). */
+        while (gc->scan_cur < gc->to_top) {
+            AroObjectHeader *h2 = (AroObjectHeader *)gc->scan_cur;
+            AROH_SCAN_EDGES(h2, h2->gc_size, gc, forward_edge);
+            ARO_GC_COMMON(c)->stats.heap_bytes += h2->gc_size;
+            gc->scan_cur += ALIGN8(h2->gc_size);
+        }
+    }
+}
+
 static void
 gc_collect_internal(CTX *c)
 {
@@ -853,47 +900,9 @@ gc_collect_internal(CTX *c)
     AROH_VISIT_ROOTS(c, gc, forward_edge);
     gc->phase = "cheney scan";
 
-    /* (2a) Cheney scan-loop in to-space.  Hot loop, run unconditionally.
-     * SCAN category calls sample's SCAN_EDGES which dispatches via
-     * ObjectHeader.type (OBJ_ARRAY / OBJ_STRING / OBJ_VALUE_ARRAY).
-     * BYTE / FREE skip.  forward_edge uses AROH_IS_GC_OBJECT to filter values. */
-    char *scan = gc->to_base;
-    while (scan < gc->to_top) {
-        AroObjectHeader *h = (AroObjectHeader *)scan;
-        /* Sanity: gc_size should be a reasonable sample object size (= a few
-         * dozen to a few hundred bytes for typical structs).  If it's
-         * gigantic, scan would advance to garbage memory next iteration —
-         * abort with diagnostics so the upstream corruption is visible. */
-        if (UNLIKELY(h->gc_size == 0 || h->gc_size > (1u << 20))) {
-            fprintf(stderr, "GC BUG: corrupt gc_size=%u at scan=%p (to_base=%p) flags=0x%x — stopping scan\n",
-                    h->gc_size, (void*)scan, (void*)gc->to_base, h->flags);
-            break;
-        }
-        AROH_SCAN_EDGES(h, h->gc_size, gc, forward_edge);
-        ARO_GC_COMMON(c)->stats.heap_bytes += h->gc_size;
-        scan += ALIGN8(h->gc_size);
-    }
-
-    /* (2b) Large-gray drain (only if large objs exist).  Each large gray
-     * scan can produce new to-space objs (which need cheney drain) or
-     * new large gray entries, so loop until both queues empty. */
-    gc->phase = "large-object scan";
-    while (gc->large_gray) {
-        LargeObj *lo = gc->large_gray;
-        gc->large_gray = lo->next_gray;
-        lo->next_gray = NULL;
-        AroObjectHeader *h = large_head(lo);
-        AROH_SCAN_EDGES((void *)h, h->gc_size, gc, forward_edge);
-        ARO_GC_COMMON(c)->stats.heap_bytes += h->gc_size;
-        /* Drain any newly-added to-space objs before processing the next
-         * large gray (preserves the cheney-scan order semantics). */
-        while (scan < gc->to_top) {
-            AroObjectHeader *h2 = (AroObjectHeader *)scan;
-            AROH_SCAN_EDGES(h2, h2->gc_size, gc, forward_edge);
-            ARO_GC_COMMON(c)->stats.heap_bytes += h2->gc_size;
-            scan += ALIGN8(h2->gc_size);
-        }
-    }
+    gc->scan_cur = gc->to_base;
+    cheney_drain(c, gc);
+    aro_gc_ephemeron_fixpoint(c);
 
     /* Finalize pass: after mark/forward, before sweep/swap.  Backend's
      * aro_gc_finalize_check below returns fwd_overlay_get(h) for forwarded
@@ -1061,4 +1070,19 @@ size_t
 aro_gc_size_of(void *p)
 {
     return ((AroObjectHeader *)p)->gc_size;
+}
+
+bool
+aro_gc_reached_p(CTX *c, const void *payload)
+{
+    return aro_gc_finalize_check(c, (void *)(uintptr_t)payload) != NULL;
+}
+
+void
+aro_gc_ephemeron_mark(CTX *c, void *payload)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    void *tmp = payload;
+    forward_edge(gc, &tmp);
+    cheney_drain(c, gc);
 }

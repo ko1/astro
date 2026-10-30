@@ -3103,17 +3103,39 @@ static void korb_wtab_put(korb_wtab *restrict t, const korb_value obj, const kor
     if (t->idx == NULL || (size_t)t->cnt * 2 > (size_t)t->idx_mask + 1) korb_wtab_rebuild(t);
     else korb_wtab_index_put(t, t->cnt - 1);
 }
-static void korb_wtab_sweep(CTX *c, korb_wtab *restrict t) {
+static void korb_wtab_sweep(CTX *c, korb_wtab *restrict t, const bool eph) {
     uint32_t w = 0;
     for (uint32_t i = 0; i < t->cnt; i++) {
         void *const np = aro_gc_finalize_check(c, (void *)(uintptr_t)t->obj[i]);
         if (np == NULL) continue;
         t->obj[w] = (korb_value)(uintptr_t)np;
-        t->val[w] = t->val[i];
+        korb_value v = t->val[i];
+        if (eph && AROH_IS_GC_OBJECT(v)) {   /* no root moved it: the fixpoint reached it through a copy */
+            void *const nv = aro_gc_finalize_check(c, (void *)(uintptr_t)v);
+            if (nv != NULL) v = (korb_value)(uintptr_t)nv;
+        }
+        t->val[w] = v;
         w++;
     }
     t->cnt = w;
     if (t->idx) korb_wtab_rebuild(t);
+}
+/* AROH_EPHEMERON_WALK: reach the value of every row whose key is reached; true when that reached anything new. */
+static bool korb_wtab_ephemerons(CTX *c, const korb_wtab *restrict t) {
+    bool more = false;
+    for (uint32_t i = 0; i < t->cnt; i++) {
+        const korb_value v = t->val[i];
+        if (!AROH_IS_GC_OBJECT(v) || aro_gc_reached_p(c, (const void *)(uintptr_t)v)) continue;
+        if (!aro_gc_reached_p(c, (const void *)(uintptr_t)t->obj[i])) continue;
+        aro_gc_ephemeron_mark(c, (void *)(uintptr_t)v);
+        more |= aro_gc_reached_p(c, (const void *)(uintptr_t)v);
+    }
+    return more;
+}
+bool korb_ephemeron_walk(CTX *c) {
+    const bool a = korb_wtab_ephemerons(c, &c->vm->sklass);
+    const bool b = korb_wtab_ephemerons(c, &c->vm->objivar);
+    return a || b;
 }
 /* AROH_WEAK_WALK: runs after mark/forward in every backend, before sweep. */
 /* ---- ObjectSpace::WeakMap rows (korb_wmap) ---------------------------------- */
@@ -3213,7 +3235,7 @@ static void korb_subclasses_sweep(CTX *c) {
         for (uint32_t j = w; j < a->len; j++) e[j] = KORB_NIL;
         a->len = w;
     }
-    korb_wtab_sweep(c, t);
+    korb_wtab_sweep(c, t, false);
 }
 static void korb_fin_ready_push(struct korb_vm *restrict vm, const korb_value list) {   /* libc only: runs inside the GC too */
     if (vm->fin_ready_n == vm->fin_ready_capa) {
@@ -3252,10 +3274,10 @@ void korb_weak_walk(CTX *c) {
     korb_thread_weak_walk(c);
     korb_fin_sweep(c);
     korb_subclasses_sweep(c);
-    korb_wtab_sweep(c, &c->vm->sklass);
-    korb_wtab_sweep(c, &c->vm->objivar);
-    korb_wtab_sweep(c, &c->vm->oid);
-    korb_wtab_sweep(c, &c->vm->alloc_tab);
+    korb_wtab_sweep(c, &c->vm->sklass, true);
+    korb_wtab_sweep(c, &c->vm->objivar, true);
+    korb_wtab_sweep(c, &c->vm->oid, false);
+    korb_wtab_sweep(c, &c->vm->alloc_tab, false);
     korb_wmap_sweep(c, &c->vm->wmap);
 }
 

@@ -900,6 +900,7 @@ typedef struct KorbClass {
     korb_value ARO_GC_EDGE lex_parent;    /* the module whose body first defined it (nil: top level / not by a body); renaming leaves it.
                                       * `class A::B`: the body it was written in */
     uint32_t lex_name;                   /* name_sym at that definition ("A::B" written compact), 0 = not defined by a class / module body */
+    korb_value ARO_GC_EDGE attached;      /* a singleton's object, held strongly (vm->sklass is an ephemeron the other way), or 0 */
 } KorbClass;
 
 #define KORB_OBJ_TYPE(v)   (((AroObjectHeader *)(uintptr_t)KORB_SC(v))->flags & KORB_OBJ_TYPE_MASK)
@@ -1317,7 +1318,8 @@ struct korb_frame_rec {
 typedef struct KorbMT { uint32_t mt[624]; uint32_t mti; } KorbMT;
 
 /* Weak identity side table: obj[i] is a weak key (dropped after the GC that
- * finds it dead, moved otherwise — korb_weak_walk), val[i] is a strong edge.
+ * finds it dead, moved otherwise — korb_weak_walk), val[i] is a strong edge, or in sklass / objivar an
+ * ephemeron: reached only while its key is (korb_ephemeron_walk), renamed with the key.
  * idx maps an address to i + 1 and is rebuilt once addresses are final. */
 typedef struct korb_wtab {
     korb_value    *obj;
@@ -2326,12 +2328,8 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->methods[_mi]->refine_set); \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->methods[_mi]->def_cref); \
     }                                                                        \
-    /* weak side tables: only the value column is an edge (korb_weak_walk      \
-     * handles the keys); #object_id values are Fixnums. */                    \
-    for (uint32_t _si = 0; _si < (c)->vm->sklass.cnt; _si++)                 \
-        ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->sklass.val[_si]);     \
-    for (uint32_t _oi = 0; _oi < (c)->vm->objivar.cnt; _oi++)                \
-        ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->objivar.val[_oi]);    \
+    /* weak side tables: sklass / objivar are ephemerons (AROH_EPHEMERON_WALK), \
+     * the define_finalizer values are strong; #object_id values are Fixnums. */ \
     for (uint32_t _fi = 0; _fi < (c)->vm->fin.cnt; _fi++)                    \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->fin.val[_fi]);        \
     for (uint32_t _fi = 0; _fi < (c)->vm->fin_ready_n; _fi++)                \
@@ -2635,6 +2633,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->enclosing);          \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->subclasses);         \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->lex_parent);         \
+        if (_cl->attached) ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->attached); \
         if (_cl->name_fstr) ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->name_fstr); \
         /* a current cached MRO is forwarded rather than dropped at every GC (railsbench re-linearized \
          * on each super after a GC: 3% of its instructions); a stale one is never read again. */ \
@@ -2718,6 +2717,8 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
       }
 void korb_weak_walk(CTX *c);
 #define AROH_WEAK_WALK(c) (korb_weak_walk(c), korb_cext_weak_walk(c))
+bool korb_ephemeron_walk(CTX *c);
+#define AROH_EPHEMERON_WALK(c) korb_ephemeron_walk(c)
 #define AROH_FINALIZE(payload) do {                                            \
     AroObjectHeader *_aro_h = (AroObjectHeader *)(payload);                    \
     switch (_aro_h->flags & KORB_OBJ_TYPE_MASK) {                              \

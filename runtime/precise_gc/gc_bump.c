@@ -161,3 +161,17 @@ aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
     }
     return true;
 }
+
+/* Nothing is ever reclaimed: every key and value stays reached. */
+bool
+aro_gc_reached_p(CTX *c, const void *payload)
+{
+    (void)c; (void)payload;
+    return true;
+}
+
+void
+aro_gc_ephemeron_mark(CTX *c, void *payload)
+{
+    (void)c; (void)payload;
+}

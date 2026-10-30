@@ -180,6 +180,16 @@ aro_gc_finalize_walk(CTX *c)
 }
 
 void
+aro_gc_ephemeron_fixpoint(CTX *c)
+{
+#ifdef AROH_EPHEMERON_WALK
+    while (AROH_EPHEMERON_WALK(c)) ;
+#else
+    (void)c;
+#endif
+}
+
+void
 aro_gc_finalize_fini(CTX *c)
 {
     AroGcCommonState *const cs = ARO_GC_COMMON(c);

@@ -968,6 +968,7 @@ RESULT korb_obj_singleton(CTX *c, korb_value *slots, korb_value obj) {
     VAL2CLASS(sing)->is_singleton = 1;
     VAL2CLASS(sing)->sing_plain = !KORB_CLASS_P(slots[0]) && slots[0] != vm->top_self;
     slots[2] = sing;
+    ARO_STORE(c, VAL2CLASS(slots[2]), (korb_value *)(uintptr_t)&VAL2CLASS(slots[2])->attached, slots[0]);   /* sing is the holder that scans it */
     if (((const AroObjectHeader *)(uintptr_t)slots[0])->flags & KORB_FL_FROZEN)   /* a frozen object's singleton is frozen */
         ((AroObjectHeader *)(uintptr_t)slots[2])->flags |= KORB_FL_FROZEN;
     korb_klass_override_set(c, slots[0], slots[2]);                               /* obj/sing rooted, no GC in set */

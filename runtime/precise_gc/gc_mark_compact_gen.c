@@ -72,6 +72,7 @@ _Static_assert(sizeof(AroObjectHeader) == 16, "moving GC: head must be 16 B");
 
 typedef struct ASTroGC {
     AroGcCommonState common;
+    char *young_scan, *tenured_scan;   /* drain_minor / drain_fold's Cheney cursors */
 
     /* Young: two halves alternate per minor. */
     char *young_active_base;
@@ -187,6 +188,7 @@ aro_gc_init(CTX *c)
 
 static void minor_gc(CTX *c);
 static void major_gc(CTX *c);
+static void drain_minor(ASTroGC *gc);
 
 static AroObjectHeader * __attribute__((noinline, cold))
 pretenure_alloc(CTX *c, size_t payload_size, size_t total)
@@ -495,26 +497,10 @@ minor_gc(CTX *c)
     }
 
     /* Cheney loop over young-to + freshly-promoted tenured. */
-    {
-        char *young_scan = young_to_base;
-        char *tenured_scan = old_tenured_top;
-        for (;;) {
-            bool advanced = false;
-            while (young_scan < young_to_top) {
-                AroObjectHeader *h = (AroObjectHeader *)young_scan;
-                process_object_young(gc, h);
-                young_scan += ALIGN8(h->gc_size);
-                advanced = true;
-            }
-            while (tenured_scan < tenured_top) {
-                AroObjectHeader *h = (AroObjectHeader *)tenured_scan;
-                process_object_promoted(gc, h);
-                tenured_scan += ALIGN8(h->gc_size);
-                advanced = true;
-            }
-            if (!advanced) break;
-        }
-    }
+    gc->young_scan = young_to_base;
+    gc->tenured_scan = old_tenured_top;
+    drain_minor(gc);
+    aro_gc_ephemeron_fixpoint(c);
     aro_gc_phase_end(tminor, &gc->common.stats.reclaim_seconds);
 
     /* Finalize pass — see gc_copy_gen.c. */
@@ -602,6 +588,39 @@ fwd_edge_compact(void *ctx, void **slot)
     if (AROH_IS_GC_OBJECT(v)) *slot = fwd_payload_compact(gc, (void *)v);
 }
 
+/* Cheney scan of young-to and the freshly promoted tenured until both cursors stop. */
+static void
+drain_minor(ASTroGC *gc)
+{
+    for (;;) {
+        bool advanced = false;
+        while (gc->young_scan < young_to_top) {
+            AroObjectHeader *h = (AroObjectHeader *)gc->young_scan;
+            process_object_young(gc, h);
+            gc->young_scan += ALIGN8(h->gc_size);
+            advanced = true;
+        }
+        while (gc->tenured_scan < tenured_top) {
+            AroObjectHeader *h = (AroObjectHeader *)gc->tenured_scan;
+            process_object_promoted(gc, h);
+            gc->tenured_scan += ALIGN8(h->gc_size);
+            advanced = true;
+        }
+        if (!advanced) break;
+    }
+}
+
+/* Cheney scan of what the fold promoted so far. */
+static void
+drain_fold(ASTroGC *gc)
+{
+    while (gc->tenured_scan < to_top) {
+        AroObjectHeader *h = (AroObjectHeader *)gc->tenured_scan;
+        AROH_SCAN_EDGES((void *)h, h->gc_size, gc, forward_edge_promote);
+        gc->tenured_scan += ALIGN8(h->gc_size);
+    }
+}
+
 /* Cheney fold-young: force-promote all live young to tenured before mark. */
 static void
 major_fold_young(ASTroGC *gc, CTX *c)
@@ -636,14 +655,9 @@ major_fold_young(ASTroGC *gc, CTX *c)
     remset_overflow = false;
 
     /* Cheney scan of freshly-promoted tenured (= newly added at fold_start). */
-    {
-        char *scan = fold_start;
-        while (scan < to_top) {
-            AroObjectHeader *h = (AroObjectHeader *)scan;
-            AROH_SCAN_EDGES((void *)h, h->gc_size, gc, forward_edge_promote);
-            scan += ALIGN8(h->gc_size);
-        }
-    }
+    gc->tenured_scan = fold_start;
+    drain_fold(gc);
+    aro_gc_ephemeron_fixpoint(c);   /* every tenured key counts as live here; the major below decides */
 
     tenured_top = to_top;
 
@@ -678,6 +692,7 @@ major_gc(CTX *c)
     struct timespec tmark = aro_gc_phase_begin();
     AROH_VISIT_ROOTS(c, gc, mark_edge_major);
     process_gray_major(gc);
+    aro_gc_ephemeron_fixpoint(c);   /* before any gc_fwd: the weak walk below renames the rows through it */
     aro_gc_phase_end(tmark, &gc->common.stats.mark_seconds);
 
     /* Phase 3: Lisp-2 slide compact tenured. */
@@ -864,4 +879,23 @@ aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
         }
     for (PinnedObj *po = gc->pinned_head; po != NULL; po = po->next) visit(arg, pinned_payload(po));
     return true;
+}
+
+/* The minor and the fold ask aro_gc_finalize_check; the major has only its mark bits (no gc_fwd yet). */
+bool
+aro_gc_reached_p(CTX *c, const void *payload)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    if (in_minor || force_promote) return aro_gc_finalize_check(c, (void *)(uintptr_t)payload) != NULL;
+    return HDR_MARKED((const AroObjectHeader *)payload);
+}
+
+void
+aro_gc_ephemeron_mark(CTX *c, void *payload)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    void *tmp = payload;
+    if (in_minor) { forward_edge_minor(gc, &tmp); drain_minor(gc); }
+    else if (force_promote) { forward_edge_promote(gc, &tmp); drain_fold(gc); }
+    else { mark_value_major(gc, (ARO_VALUE)(uintptr_t)payload); process_gray_major(gc); }
 }

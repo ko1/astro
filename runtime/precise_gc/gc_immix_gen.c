@@ -566,6 +566,27 @@ process_object_minor(ASTroGC *gc, AroObjectHeader *h)
     AROH_SCAN_EDGES((void *)h, h->gc_size, gc, fwd_edge_minor);
 }
 
+/* Drain gray queue.  Each entry is either a young-to obj (= survivor
+ * stayed young) or a tenured-promoted obj.  For promoted ones, after
+ * the scan, if scan_saw_young is set, push to remset (= GC-internal WB). */
+static void
+process_gray_minor(ASTroGC *gc)
+{
+    while (gray_cnt > 0) {
+        AroObjectHeader *h = gray_buf[--gray_cnt];
+        gc->scan_saw_young = false;
+        AROH_SCAN_EDGES((void *)h, h->gc_size, gc, fwd_edge_minor);
+        /* in_arena: addr in the Immix arena range = newly-promoted (= not
+         * young-to, not large obj).  young-to and large objs are ignored. */
+        if (in_arena(gc, h) && gc->scan_saw_young) {
+            if (!(h->gc_flags & H_DIRTY)) {
+                h->gc_flags |= H_DIRTY;
+                remset_push(gc, h);
+            }
+        }
+    }
+}
+
 /* ---------------------------------------------------------------------------
  * Minor GC
  * --------------------------------------------------------------------------- */
@@ -610,21 +631,10 @@ minor_gc(CTX *c)
     /* Drain gray queue.  Each entry is either a young-to obj (= survivor
      * stayed young) or a tenured-promoted obj.  For promoted ones, after
      * the scan, if scan_saw_young is set, push to remset (= GC-internal WB). */
-    while (gray_cnt > 0) {
-        AroObjectHeader *h = gray_buf[--gray_cnt];
-        gc->scan_saw_young = false;
-        AROH_SCAN_EDGES((void *)h, h->gc_size, gc, fwd_edge_minor);
-        /* in_arena: addr in the Immix arena range = newly-promoted (= not
-         * young-to, not large obj).  young-to and large objs are ignored. */
-        if (in_arena(gc, h) && gc->scan_saw_young) {
-            if (!(h->gc_flags & H_DIRTY)) {
-                h->gc_flags |= H_DIRTY;
-                remset_push(gc, h);
-            }
-        }
-    }
+    process_gray_minor(gc);
 
     /* Finalize pass — see gc_copy_gen.c. */
+    aro_gc_ephemeron_fixpoint(c);
     aro_gc_finalize_walk(c);
 
     /* Swap young halves (= alt becomes active with survivors). */
@@ -737,6 +747,7 @@ major_gc(CTX *c)
 
     /* Finalize pass: live = HDR_EPOCH == cur_epoch, dead = anything else.
      * Must run BEFORE the cur_epoch bump below. */
+    aro_gc_ephemeron_fixpoint(c);
     aro_gc_finalize_walk(c);
 
     sweep_major(gc);
@@ -851,4 +862,19 @@ aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
     }
     for (LargeObj *lo = large_head; lo != NULL; lo = lo->next) visit(arg, large_payload(lo));
     return true;
+}
+
+bool
+aro_gc_reached_p(CTX *c, const void *payload)
+{
+    return aro_gc_finalize_check(c, (void *)(uintptr_t)payload) != NULL;
+}
+
+void
+aro_gc_ephemeron_mark(CTX *c, void *payload)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    void *tmp = payload;
+    if (in_minor) { fwd_edge_minor(gc, &tmp); process_gray_minor(gc); }
+    else { mark_edge_major(gc, &tmp); process_gray_major(gc); }
 }

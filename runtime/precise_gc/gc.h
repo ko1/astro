@@ -575,6 +575,16 @@ aro_gc_note_alloc(CTX *c, void *payload)
 void  aro_gc_finalize_register(CTX *c, void *payload);
 void *aro_gc_finalize_check   (CTX *c, void *payload);
 void  aro_gc_finalize_walk    (CTX *c);
+
+/* Ephemerons: a value that lives exactly as long as its key.  Every backend runs
+ * aro_gc_ephemeron_fixpoint once marking has drained, before the weak walk and before any
+ * forwarding address is computed.  The sample's AROH_EPHEMERON_WALK(c) visits its (key, value) rows and,
+ * for a key with aro_gc_reached_p, calls aro_gc_ephemeron_mark on the value; it returns true when that
+ * reached something new, and the fixpoint repeats it until it does not.  The rows keep their pre-GC
+ * addresses until the weak walk renames both columns with aro_gc_finalize_check. */
+bool  aro_gc_reached_p        (CTX *c, const void *payload);
+void  aro_gc_ephemeron_mark   (CTX *c, void *payload);   /* reach payload and drain; never moves the caller's copy */
+void  aro_gc_ephemeron_fixpoint(CTX *c);
 /* Inside the walk (AROH_WEAK_WALK): where a live object's contents are, given its address before this
  * collection — its new copy, or the old address while a sliding compactor walks before its slide (the
  * pointers inside are then pre-GC ones too).  NULL when it is dead. */

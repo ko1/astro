@@ -475,6 +475,7 @@ gc_collect_internal(CTX *c)
     /* Finalize pass: live = (gc_flags == cur_epoch), dead = anything
      * else.  Must run BEFORE the epoch bump below — the check below
      * reads cur_epoch, and we want the just-completed cycle's value. */
+    aro_gc_ephemeron_fixpoint(c);
     aro_gc_finalize_walk(c);
 
     sweep(gc);
@@ -565,4 +566,19 @@ aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
     }
     for (LargeObj *lo = large_head; lo != NULL; lo = lo->next) visit(arg, large_payload(lo));
     return true;
+}
+
+bool
+aro_gc_reached_p(CTX *c, const void *payload)
+{
+    return aro_gc_finalize_check(c, (void *)(uintptr_t)payload) != NULL;
+}
+
+void
+aro_gc_ephemeron_mark(CTX *c, void *payload)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    void *tmp = payload;
+    mark_edge_immix(gc, &tmp);
+    process_gray(gc);
 }

@@ -148,6 +148,7 @@ typedef struct ASTroGC {
 
     struct PinnedObj *pinned_head;   /* aro_gc_alloc_byte_pinned_raw's, outside both spaces */
     bool in_minor;
+    char *young_scan, *tenured_scan;   /* drain's Cheney cursors */
     bool verify_wb;          /* ARO_GC_VERIFY_WB: abort on a clean tenured edge into young */
     bool scan_saw_young;     /* set by forward_edge_minor when target lands
                               * in young-to; consumed by process_object's
@@ -508,6 +509,36 @@ process_object_promoted(ASTroGC *gc, AroObjectHeader *h)
 /* ARO_GC_VERIFY_WB: before a minor, every tenured edge into young must sit in a DIRTY
  * (remembered) holder; a clean one is a store that skipped the write barrier. */
 typedef struct { ASTroGC *gc; const AroObjectHeader *holder; unsigned nth; } WbVerify;
+/* Cheney scan from the cursors until they stop: a minor's young-to and freshly promoted tenured, a major's to-space. */
+static void
+drain(ASTroGC *gc)
+{
+    if (!in_minor) {
+        while (gc->tenured_scan < to_top) {
+            AroObjectHeader *h = (AroObjectHeader *)gc->tenured_scan;
+            AROH_SCAN_EDGES((void *)h, h->gc_size, gc, forward_edge_major);
+            gc->tenured_scan += ALIGN8(h->gc_size);
+        }
+        return;
+    }
+    for (;;) {
+        bool advanced = false;
+        while (gc->young_scan < young_to_top) {
+            AroObjectHeader *h = (AroObjectHeader *)gc->young_scan;
+            process_object_young(gc, h);
+            gc->young_scan += ALIGN8(h->gc_size);
+            advanced = true;
+        }
+        while (gc->tenured_scan < tenured_top) {
+            AroObjectHeader *h = (AroObjectHeader *)gc->tenured_scan;
+            process_object_promoted(gc, h);
+            gc->tenured_scan += ALIGN8(h->gc_size);
+            advanced = true;
+        }
+        if (!advanced) break;
+    }
+}
+
 static void
 verify_wb_edge(void *ctx, void **slot)
 {
@@ -598,26 +629,10 @@ minor_gc(CTX *c)
     /* Phase 3: Cheney scan over young-to AND freshly-promoted tenured.
      * Loop until both scan cursors stabilize.  Newly-promoted objs whose
      * scan reveals young refs are pushed to remset by process_object_promoted. */
-    {
-        char *young_scan = young_to_base;
-        char *tenured_scan = old_tenured_top;
-        for (;;) {
-            bool advanced = false;
-            while (young_scan < young_to_top) {
-                AroObjectHeader *h = (AroObjectHeader *)young_scan;
-                process_object_young(gc, h);
-                young_scan += ALIGN8(h->gc_size);
-                advanced = true;
-            }
-            while (tenured_scan < tenured_top) {
-                AroObjectHeader *h = (AroObjectHeader *)tenured_scan;
-                process_object_promoted(gc, h);
-                tenured_scan += ALIGN8(h->gc_size);
-                advanced = true;
-            }
-            if (!advanced) break;
-        }
-    }
+    gc->young_scan = young_to_base;
+    gc->tenured_scan = old_tenured_top;
+    drain(gc);
+    aro_gc_ephemeron_fixpoint(c);
     aro_gc_phase_end(tcheney, &gc->common.stats.reclaim_seconds);
 
     /* Finalize pass: live = HDR_FORWARDED (young → young-to OR tenured) or
@@ -671,14 +686,9 @@ major_gc(CTX *c)
     struct timespec tcheney = aro_gc_phase_begin();
     AROH_VISIT_ROOTS(c, gc, forward_edge_major);
 
-    {
-        char *scan = to_base;
-        while (scan < to_top) {
-            AroObjectHeader *h = (AroObjectHeader *)scan;
-            AROH_SCAN_EDGES((void *)h, h->gc_size, gc, forward_edge_major);
-            scan += ALIGN8(h->gc_size);
-        }
-    }
+    gc->tenured_scan = to_base;
+    drain(gc);
+    aro_gc_ephemeron_fixpoint(c);
     aro_gc_phase_end(tcheney, &gc->common.stats.reclaim_seconds);
 
     aro_gc_finalize_walk(c);
@@ -796,4 +806,20 @@ aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
         }
     for (PinnedObj *po = gc->pinned_head; po != NULL; po = po->next) visit(arg, pinned_payload(po));
     return true;
+}
+
+bool
+aro_gc_reached_p(CTX *c, const void *payload)
+{
+    return aro_gc_finalize_check(c, (void *)(uintptr_t)payload) != NULL;
+}
+
+void
+aro_gc_ephemeron_mark(CTX *c, void *payload)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    void *tmp = payload;
+    if (in_minor) forward_edge_minor(gc, &tmp);
+    else forward_edge_major(gc, &tmp);
+    drain(gc);
 }

@@ -345,6 +345,7 @@ gc_collect_internal(CTX *c)
     struct timespec tmark = aro_gc_phase_begin();
     AROH_VISIT_ROOTS(c, gc, mark_edge);
     process_gray(gc);
+    aro_gc_ephemeron_fixpoint(c);   /* before any gc_fwd: the weak walk below renames the rows through it */
     aro_gc_phase_end(tmark, &gc->common.stats.mark_seconds);
 
     struct timespec treclaim = aro_gc_phase_begin();
@@ -545,4 +546,20 @@ aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
     }
     for (LargeObj *lo = large_head; lo != NULL; lo = lo->next) visit(arg, large_payload(lo));
     return true;
+}
+
+/* Mark bits only: gc_fwd is not computed yet when the fixpoint asks. */
+bool
+aro_gc_reached_p(CTX *c, const void *payload)
+{
+    (void)c;
+    return HDR_MARKED((const AroObjectHeader *)payload);
+}
+
+void
+aro_gc_ephemeron_mark(CTX *c, void *payload)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    mark_value(gc, (ARO_VALUE)(uintptr_t)payload);
+    process_gray(gc);
 }

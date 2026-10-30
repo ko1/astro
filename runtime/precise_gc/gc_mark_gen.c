@@ -724,6 +724,7 @@ minor_gc(CTX *c)
     /* Finalize pass: before sweep_young.  in_minor=true so the check
      * treats already-promoted (HDR_OLD) entries as live without
      * requiring HDR_MARKED. */
+    aro_gc_ephemeron_fixpoint(c);
     aro_gc_finalize_walk(c);
 
     struct timespec tsweep = aro_gc_phase_begin();
@@ -767,6 +768,7 @@ major_gc(CTX *c)
 
     /* Finalize pass: in major, in_minor=false so the check uses
      * HDR_MARKED only (= old-but-unreachable now reports dead, correctly). */
+    aro_gc_ephemeron_fixpoint(c);
     aro_gc_finalize_walk(c);
 
     // In major, keep marked=true on promoted young objects so the
@@ -885,4 +887,19 @@ aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
     }
     for (LargeObj *lo = large_head; lo != NULL; lo = lo->next) visit(arg, large_payload(lo));
     return true;
+}
+
+bool
+aro_gc_reached_p(CTX *c, const void *payload)
+{
+    return aro_gc_finalize_check(c, (void *)(uintptr_t)payload) != NULL;
+}
+
+void
+aro_gc_ephemeron_mark(CTX *c, void *payload)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    void *tmp = payload;
+    mark_edge(gc, &tmp);
+    process_gray(gc);
 }

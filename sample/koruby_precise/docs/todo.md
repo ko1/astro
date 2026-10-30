@@ -460,10 +460,11 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   （test_dir_m17n の extutf8_inteucjp 2 件、test_require の nonascii_path_shift_jis / load_ospath）。
 - C から出す警告（korb_warn / korb_warn_at、void）は Warning.warn が raise した例外を捨てる（CRuby の rb_warn は伝える）。
   10/21 に String#== を undef した後の性能警告が黙って消えたのはこれが隠していた。呼び手が多いので RESULT 化は別途。
-- 特異クラスが持ち主（attached object）を生かさない: `sc = Obj.new.singleton_class; GC.start` の後 sc.to_s が "#<Class:>"、
-  attached_object が TypeError（CRuby は特異クラスが持ち主を保持）。vm->sklass は持ち主を弱く・特異クラスを根として強く持つので、
-  特異クラスから持ち主へ辺を張ると特異クラスを持つ物が回収されなくなる。ephemeron の扱いが要る。hand/cruby_test_ruby_fixes_1017.rb
-  の 88 行目（`mrt(o).singleton_class`、持ち主が一時オブジェクト）が GC 負荷で違うのはこれ（make test 全体の時機でだけ GC が当たる）。
+- （済 2026-10-29）特異クラスが持ち主（attached object）を生かさない: `sc = Obj.new.singleton_class; GC.start` の後 sc.to_s が "#<Class:>"、
+  attached_object が TypeError だった。vm->sklass と vm->objivar を ephemeron にし（全 backend の aro_gc_ephemeron_fixpoint、
+  korb_ephemeron_walk）、特異クラスから持ち主へ強い辺（KorbClass.attached）を張った。値が根でなくなったので、自分を指す
+  generic ivar を持つ String や特異メソッドを持つオブジェクトも回収される（前は持ち主が死ぬまで値が根で、循環すると漏れた）。
+  hand/cruby_test_ruby_fixes_1017.rb の 88 行目が make test の負荷で違ったのはこれ（10/29 に「flaky」と書いたのは誤り）。
 - Enumerator::Lazy#with_index（ブロック無し）の値: CRuby は [v, i] を 1 つにまとめて渡し、後の lazy 演算のブロックが lambda なら (v, i) に展開する
   （`lazy.with_index.map(&->(v, i) { })`、test_lazy_enumerator の test_with_index）。koruby はまとめたまま渡して lambda が ArgumentError。
   2 値で渡すと rubyspec の lazy/with_index_spec（each { |*a| } が [[v, i]]）が落ちる。

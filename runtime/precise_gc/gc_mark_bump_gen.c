@@ -113,6 +113,7 @@ typedef struct ASTroGC {
 
     struct AroObjectHeader **scan_buf;
     size_t scan_head, scan_tail, scan_capa;
+    char *young_scan, *tenured_scan;   /* drain_minor's Cheney cursors */
     struct AroObjectHeader **gray_buf;
     size_t gray_cnt, gray_capa;
     struct AroObjectHeader **remset_buf;
@@ -405,6 +406,28 @@ process_object_promoted(ASTroGC *gc, AroObjectHeader *h)
     }
 }
 
+/* Cheney scan of young-to and the freshly promoted tenured until both cursors stop. */
+static void
+drain_minor(ASTroGC *gc)
+{
+    for (;;) {
+        bool advanced = false;
+        while (gc->young_scan < young_to_top) {
+            AroObjectHeader *h = (AroObjectHeader *)gc->young_scan;
+            process_object_young(gc, h);
+            gc->young_scan += ALIGN8(h->gc_size);
+            advanced = true;
+        }
+        while (gc->tenured_scan < tenured_top) {
+            AroObjectHeader *h = (AroObjectHeader *)gc->tenured_scan;
+            process_object_promoted(gc, h);
+            gc->tenured_scan += ALIGN8(h->gc_size);
+            advanced = true;
+        }
+        if (!advanced) break;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // minor_gc
 // ---------------------------------------------------------------------------
@@ -462,27 +485,11 @@ minor_gc(CTX *c)
     }
 
     /* Cheney loop over young-to + freshly-promoted tenured. */
-    {
-        char *young_scan = young_to_base;
-        char *tenured_scan = old_tenured_top;
-        for (;;) {
-            bool advanced = false;
-            while (young_scan < young_to_top) {
-                AroObjectHeader *h = (AroObjectHeader *)young_scan;
-                process_object_young(gc, h);
-                young_scan += ALIGN8(h->gc_size);
-                advanced = true;
-            }
-            while (tenured_scan < tenured_top) {
-                AroObjectHeader *h = (AroObjectHeader *)tenured_scan;
-                process_object_promoted(gc, h);
-                tenured_scan += ALIGN8(h->gc_size);
-                advanced = true;
-            }
-            if (!advanced) break;
-        }
-    }
+    gc->young_scan = young_to_base;
+    gc->tenured_scan = old_tenured_top;
+    drain_minor(gc);
 
+    aro_gc_ephemeron_fixpoint(c);
     aro_gc_finalize_walk(c);
 
     /* Swap young halves. */
@@ -552,6 +559,21 @@ major_process(ASTroGC *gc, AroObjectHeader *h)
 }
 
 static void
+drain_major(ASTroGC *gc)
+{
+    while (gray_cnt > 0 || scan_head < scan_tail) {
+        while (gray_cnt > 0) {
+            AroObjectHeader *h = gray_buf[--gray_cnt];
+            major_process(gc, h);
+        }
+        while (scan_head < scan_tail) {
+            AroObjectHeader *h = scan_buf[scan_head++];
+            major_process(gc, h);
+        }
+    }
+}
+
+static void
 major_gc(CTX *c)
 {
     ASTroGC *gc = ARO_GC_INSTANCE(c);
@@ -570,16 +592,8 @@ major_gc(CTX *c)
 
     AROH_VISIT_ROOTS(c, gc, major_edge);
 
-    while (gray_cnt > 0 || scan_head < scan_tail) {
-        while (gray_cnt > 0) {
-            AroObjectHeader *h = gray_buf[--gray_cnt];
-            major_process(gc, h);
-        }
-        while (scan_head < scan_tail) {
-            AroObjectHeader *h = scan_buf[scan_head++];
-            major_process(gc, h);
-        }
-    }
+    drain_major(gc);
+    aro_gc_ephemeron_fixpoint(c);
     scan_head = scan_tail = 0;
 
     /* Finalize pass before sweep clears MARKED bits. */
@@ -694,4 +708,19 @@ aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
         if (!HDR_IS_FREE(h)) visit(arg, h);
     }
     return true;
+}
+
+bool
+aro_gc_reached_p(CTX *c, const void *payload)
+{
+    return aro_gc_finalize_check(c, (void *)(uintptr_t)payload) != NULL;
+}
+
+void
+aro_gc_ephemeron_mark(CTX *c, void *payload)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    void *tmp = payload;
+    if (in_minor) { forward_edge_minor(gc, &tmp); drain_minor(gc); }
+    else { major_edge(gc, &tmp); drain_major(gc); }
 }
