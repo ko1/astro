@@ -903,6 +903,10 @@ for は obj.each にブロックを渡して回す（korb_for_each）。範囲�
   出ず（v3・v4 では 0 回）、間隔を変えると半分以上で出た。間隔の短い sweep（~/ruby/var/kz/gcaudit/sweep_short.sh）も回す。
   10/29 の S=7（t/hand、回収する 13 backend）は既知の失敗と io_universal_newline_read の時間切れだけ（STRESS 無しで 2.2 秒、64 で 152 秒。
   S=7 では 900 秒で 122 行中 102 行。遅いだけと見ているが、最後まで走るのは未確認）。
+- （10/30）copy_gen のゲート一式（g1030cg）で mail の address_list_spec だけが暴走（24 GB で OOM）。世代別 6 backend の remset が溢れたときの
+  heap walk が、溢れの印を立てたまま入れ直していた（remset_push は印があると捨てる）ので、一度溢れると表が空になり、
+  次の minor が若い値を古いアドレスのまま残した。印を walk の前に消す。VERIFY_WB は DIRTY でない保持元しか見ないので気付かない。
+  t/hand/gc_remset_overflow_1030.rb（修正前の copy_gen で 3/3 落ちる）。immix_gen は溢れで abort、mark_card_gen はページ単位で上限なし。
 CodeQL の規則 5 本（codeql/README §11・§12）で、上の 5 種類を検査している。
 （C 拡張の表は sample の弱参照の掃除と GC の段階の順序の約束で、構文の型が無いので CodeQL にはしていない。）
 （大きいオブジェクトの境界は backend の内側の約束なので CodeQL ではなく mmap_aligned 一本に寄せた。）

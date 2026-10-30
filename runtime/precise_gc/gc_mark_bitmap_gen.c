@@ -719,6 +719,7 @@ gc_collect_minor(CTX *c)
      * design notes. */
     if (remset_overflow) {
         remset_cnt = 0;
+        remset_overflow = false;   /* before the walk: remset_push drops everything while it is set */
         for (int sc = 0; sc < NUM_SIZE_CLASSES; sc++) {
             const size_t sb = size_class_bytes[sc];
             for (Page *pg = page_head[sc]; pg; pg = pg->next) {
@@ -749,7 +750,6 @@ gc_collect_minor(CTX *c)
                 lo->dirty = false;
             }
         }
-        remset_overflow = false;
     } else {
         size_t orig_cnt = remset_cnt;
         size_t write = 0;

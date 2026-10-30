@@ -698,8 +698,8 @@ minor_gc(CTX *c)
      * children + sets scan_saw_young as a side effect). */
     if (remset_overflow) {
         remset_cnt = 0;
+        remset_overflow = false;   /* before the walk: remset_push drops everything while it is set */
         remset_heap_walk(gc, remset_visit_minor_compact);
-        remset_overflow = false;
     } else {
         size_t orig_cnt = remset_cnt;
         size_t write = 0;

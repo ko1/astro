@@ -452,6 +452,7 @@ minor_gc(CTX *c)
     /* Remset compaction (see gc_copy_gen.c). */
     if (remset_overflow) {
         remset_cnt = 0;
+        remset_overflow = false;   /* before the walk: remset_push drops everything while it is set */
         char *scan = tenured_base;
         while (scan < old_tenured_top) {
             AroObjectHeader *h = (AroObjectHeader *)scan;
@@ -466,7 +467,6 @@ minor_gc(CTX *c)
             }
             scan += ALIGN8(h->gc_size);
         }
-        remset_overflow = false;
     } else {
         size_t orig_cnt = remset_cnt;
         size_t write = 0;
