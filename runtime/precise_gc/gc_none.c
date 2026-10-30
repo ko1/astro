@@ -22,7 +22,20 @@
  * state — only the common header (stats / stress / timer) is needed. */
 typedef struct ASTroGC {
     AroGcCommonState common;
+    void  **objs;          /* every payload handed out, for aro_gc_each_object */
+    size_t  objs_n, objs_capa;
 } ASTroGC;
+
+static void
+objs_push(ASTroGC *gc, void *p)
+{
+    if (gc->objs_n == gc->objs_capa) {
+        gc->objs_capa = gc->objs_capa ? gc->objs_capa * 2 : 1024;
+        gc->objs = realloc(gc->objs, gc->objs_capa * sizeof *gc->objs);
+        if (!gc->objs) { fprintf(stderr, "aro_gc=none: OOM\n"); abort(); }
+    }
+    gc->objs[gc->objs_n++] = p;
+}
 
 const char *aro_gc_backend_name = "none";
 
@@ -38,6 +51,7 @@ aro_gc_init(CTX *c)
                         "ignored — no collector to stress\n");
     }
     if (getenv("BARUBY_GC_PURGE")) ARO_GC_COMMON(c)->purge = true;
+    /* ObjectSpace.trace_object_allocations turns `stress` on to see every allocation: nothing collects here anyway */
 }
 
 void *
@@ -49,6 +63,8 @@ aro_gc_alloc_raw(CTX *c, size_t payload_size)
     ARO_GC_COMMON(c)->stats.total_bytes += payload_size;
     ARO_GC_COMMON(c)->stats.total_objects++;
     ARO_GC_COMMON(c)->stats.heap_bytes  += payload_size;
+    objs_push(ARO_GC_INSTANCE(c), p);
+    aro_gc_note_alloc(c, p);
     return p;
 }
 
@@ -65,6 +81,7 @@ aro_gc_alloc_byte_raw(CTX *c, size_t payload_size)
     h->gc_size  = (uint32_t)payload_size;
     ARO_GC_COMMON(c)->stats.total_bytes += payload_size;
     ARO_GC_COMMON(c)->stats.heap_bytes  += payload_size;
+    objs_push(ARO_GC_INSTANCE(c), p);
     return p;
 }
 
@@ -78,6 +95,10 @@ aro_gc_realloc_in_place(CTX *c, void *old, size_t new_size)
     void *p = realloc(old, new_size ? new_size : 1);
     if (!p) { fprintf(stderr, "aro_gc=none: OOM\n"); abort(); }
     ((AroObjectHeader *)p)->gc_size = (uint32_t)new_size;
+    if (p != old) {   /* a grown buffer is usually a recent one: search from the end */
+        ASTroGC *const gc = ARO_GC_INSTANCE(c);
+        for (size_t i = gc->objs_n; i-- > 0; ) if (gc->objs[i] == old) { gc->objs[i] = p; break; }
+    }
     ARO_GC_COMMON(c)->stats.total_bytes += new_size;
     return p;
 }
@@ -94,8 +115,7 @@ aro_gc_size_of(void *payload)
 void
 aro_gc_collect(CTX *c)
 {
-    (void)c;
-    // no-op
+    ARO_GC_COMMON(c)->stats.gc_count++;   /* a collection that reclaims nothing (GC.count still counts GC.start) */
 }
 
 /* gc_none never reclaims, so every registered payload is conservatively
@@ -117,6 +137,29 @@ aro_gc_fini(CTX *c)
 {
     if (!c->astro_gc) return;
     aro_gc_finalize_fini(c);
+    free(ARO_GC_INSTANCE(c)->objs);
     free(c->astro_gc);
     c->astro_gc = NULL;
+}
+
+/* Nothing moves: malloc'd bytes are pinned (until aro_gc_realloc_in_place grows them, as a moving string would). */
+void *
+aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size)
+{
+    return aro_gc_alloc_byte_raw(c, payload_size);
+}
+
+bool
+aro_gc_pinned_p(const void *payload)
+{
+    (void)payload;
+    return true;
+}
+
+bool
+aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    for (size_t i = 0; i < gc->objs_n; i++) visit(arg, gc->objs[i]);
+    return true;
 }

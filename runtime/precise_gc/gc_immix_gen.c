@@ -34,7 +34,8 @@
 #define MEDIUM_MAX       (BLOCK_BYTES / 2u)
 #define ARENA_BYTES      ARO_GC_REGION_VIRT_BYTES      /* 64 GiB virtual, lazy-paged */
 #define N_BLOCKS         (ARENA_BYTES / BLOCK_BYTES)
-#define NURSERY_BYTES    ((size_t)16u  << 20)          /* 16 MiB (tuning knob, not program limit) */
+#define NURSERY_BYTES    ((size_t)16u  << 20)          /* 16 MiB (tuning knob, not program limit): a minor is due */
+#define NURSERY_VIRT_BYTES ARO_GC_REGION_VIRT_BYTES    /* reserved per half: GC.disable keeps allocating past NURSERY_BYTES */
 #define ALIGN8(n)        (((n) + 7u) & ~(size_t)7u)
 
 /* iter 75 Step C+: fwd overlay (8 B head).  mark_epoch を gc_flags の
@@ -55,6 +56,7 @@ _Static_assert(sizeof(AroObjectHeader) == 8, "head must be 8 bytes");
 #define HDR_FORWARDED    (uint16_t)0x0400u   /* gc_flags bit 10 — young→to copied */
 #define HDR_AGE_SHIFT    11
 #define HDR_AGE_MASK     ((uint16_t)0x1800u)
+#define H_PINNED         (uint16_t)0x2000u   /* aro_gc_alloc_byte_pinned_raw's: born in the (non-moving) tenured */
 #define PROMOTE_AGE      3u
 #define HDR_EPOCH(h)       ((uint8_t)((h)->gc_flags & 0x00ffu))
 #define HDR_SET_EPOCH(h,e) ((h)->gc_flags = (uint16_t)(((h)->gc_flags & 0xff00u) | ((e) & 0xffu)))
@@ -79,9 +81,12 @@ fwd_overlay_set(AroObjectHeader *h, void *new_payload)
 
 enum { BLK_FREE = 0, BLK_RECYCLABLE = 1, BLK_USED = 2 };
 
+#define START_WORDS (BLOCK_BYTES / 8u / 64u)   /* one bit per 8-byte granule */
 typedef struct BlockMeta {
     uint8_t state;
     uint8_t line_marks[LINES_PER_BLOCK];
+    /* where a tenured object starts: set at promotion, kept by the major sweep only for its marked ones (gc_immix.c) */
+    uint64_t starts[START_WORDS];
 } BlockMeta;
 
 typedef struct LargeObj {
@@ -190,21 +195,15 @@ aro_gc_init(CTX *c)
     cur_ptr = NULL;
     cur_end = NULL;
 
-    young_active_base = (char *)mmap(NULL, NURSERY_BYTES, PROT_READ|PROT_WRITE,
+    young_active_base = (char *)mmap(NULL, NURSERY_VIRT_BYTES, PROT_READ|PROT_WRITE,
                                      MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE, -1, 0);
     if (young_active_base == MAP_FAILED) { perror("immix_gen mmap young_active"); abort(); }
-    young_alt_base = (char *)mmap(NULL, NURSERY_BYTES, PROT_READ|PROT_WRITE,
+    young_alt_base = (char *)mmap(NULL, NURSERY_VIRT_BYTES, PROT_READ|PROT_WRITE,
                                   MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE, -1, 0);
     if (young_alt_base == MAP_FAILED) { perror("immix_gen mmap young_alt"); abort(); }
     young_top = young_active_base;
 
-    if (getenv("BARUBY_GC_STRESS")) {
-        gc->common.stress = true;
-        major_threshold = 0;
-        if (getenv("ARO_GC_QUIET") == NULL)   /* opt-in silence: a spec may compare a child's stderr */
-            fprintf(stderr, "[aro_gc=immix_gen] STRESS mode: collect on every alloc\n");
-    }
-    if (getenv("BARUBY_GC_PURGE")) ARO_GC_COMMON(c)->purge = true;
+    if (aro_gc_stress_init(c, "immix_gen") && gc->common.stress_interval <= 1) major_threshold = 0;
 }
 
 /* ---------------------------------------------------------------------------
@@ -245,6 +244,13 @@ static inline bool
 in_young_to(const ASTroGC *const gc, const void *const p)
 {
     return (const char *)p >= young_to_base && (const char *)p < young_to_top;
+}
+
+static inline void
+start_set(ASTroGC *gc, const void *p)
+{
+    const size_t g = (size_t)(((const char *)p - arena_base) % BLOCK_BYTES) / 8u;
+    blocks[block_of(gc, p)].starts[g / 64u] |= (uint64_t)1 << (g % 64u);
 }
 
 static inline void
@@ -332,6 +338,7 @@ static AroObjectHeader *hole_alloc_header(ASTroGC *gc, size_t payload_size)
         h->flags    = 0;
         h->gc_flags = H_OLD;
         h->gc_size  = (uint32_t)payload_size;
+        start_set(gc, h);
         return h;
     }
     size_t need_lines = (total + LINE_BYTES - 1) / LINE_BYTES;
@@ -344,6 +351,7 @@ static AroObjectHeader *hole_alloc_header(ASTroGC *gc, size_t payload_size)
         h->flags    = 0;
         h->gc_flags = H_OLD;
         h->gc_size  = (uint32_t)payload_size;
+        start_set(gc, h);
         return h;
     }
     return NULL;
@@ -385,10 +393,11 @@ nursery_bump(CTX *c, size_t payload_size, size_t aligned)
     }
 
     /* external_bytes pressure → major via nursery_collect_cold. */
-    if (__builtin_expect(gc->common.stress
-                         || (size_t)(young_top - young_active_base) + total > NURSERY_BYTES
-                         || gc->common.external_bytes > major_threshold
-                         || remset_pressure, 0)) {
+    const size_t young_used = (size_t)(young_top - young_active_base);
+    if (__builtin_expect((!aro_gc_auto_disabled(c) &&
+                          (aro_gc_stress_due(c) || young_used + total > NURSERY_BYTES
+                           || gc->common.external_bytes > major_threshold))
+                         || remset_pressure || young_used + total > NURSERY_VIRT_BYTES, 0)) {
         nursery_collect_cold(c, total);
     }
     AroObjectHeader *h = (AroObjectHeader *)young_top;
@@ -411,6 +420,7 @@ aro_gc_alloc_raw(CTX *c, size_t payload_size)
     gc->common.stats.total_bytes += payload_size;
     gc->common.stats.total_objects++;
     gc->common.stats.heap_bytes  += payload_size;
+    aro_gc_note_alloc(c, payload);
     return payload;
 }
 
@@ -573,7 +583,7 @@ minor_gc(CTX *c)
     young_from_end  = young_top;
     young_to_base   = young_alt_base;
     young_to_top    = young_to_base;
-    young_to_end    = young_to_base + NURSERY_BYTES;
+    young_to_end    = young_to_base + NURSERY_VIRT_BYTES;   /* GC.disable may have grown the young past NURSERY_BYTES */
 
     AROH_VISIT_ROOTS(c, gc, fwd_edge_minor);
 
@@ -668,6 +678,13 @@ sweep_major(ASTroGC *gc)
         const uint8_t *lm = blocks[b].line_marks;
         size_t marked = 0;
         for (size_t i = 0; i < LINES_PER_BLOCK; i++) marked += lm[i];
+        char *const bbase = arena_base + b * BLOCK_BYTES;
+        for (size_t w = 0; w < START_WORDS; w++)   /* keep the starts of this major's survivors only */
+            for (uint64_t m = blocks[b].starts[w]; m != 0; m &= m - 1) {
+                const unsigned bit = (unsigned)__builtin_ctzll(m);
+                const AroObjectHeader *const oh = (const AroObjectHeader *)(bbase + (w * 64u + bit) * 8u);
+                if (HDR_EPOCH(oh) != cur_epoch) blocks[b].starts[w] &= ~((uint64_t)1 << bit);
+            }
         if (marked == 0) {
             blocks[b].state = BLK_FREE;
         } else if (marked == LINES_PER_BLOCK) {
@@ -769,8 +786,8 @@ aro_gc_fini(CTX *c)
     aro_gc_finalize_fini(c);
     if (arena_base)        munmap(arena_base, ARENA_BYTES);
     if (blocks)            munmap(blocks, N_BLOCKS * sizeof(BlockMeta));
-    if (young_active_base) munmap(young_active_base, NURSERY_BYTES);
-    if (young_alt_base)    munmap(young_alt_base, NURSERY_BYTES);
+    if (young_active_base) munmap(young_active_base, NURSERY_VIRT_BYTES);
+    if (young_alt_base)    munmap(young_alt_base, NURSERY_VIRT_BYTES);
     aro_gc_free_large_chain_mmap(large_head);
     free(gray_buf);
     free(remset_buf);
@@ -794,3 +811,44 @@ aro_gc_size_of(void *p)
 #undef large_head
 #include "gc_inplace_mremap.h"
 #define large_head (gc->large_head)
+
+/* Born in the tenured, which a major sweeps in place and never moves. */
+void *
+aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    AroObjectHeader *h = ALIGN8(payload_size) > MEDIUM_MAX ? (AroObjectHeader *)large_alloc(gc, payload_size)
+                                                           : hole_alloc_header(gc, payload_size);
+    if (h == NULL) { fprintf(stderr, "aro_gc=immix_gen: OOM (pinned %zu)\n", payload_size); abort(); }
+    h->gc_flags |= H_PINNED;
+    gc->common.stats.total_bytes += payload_size;
+    gc->common.stats.heap_bytes  += payload_size;
+    return h;
+}
+
+bool
+aro_gc_pinned_p(const void *payload)
+{
+    return (((const AroObjectHeader *)payload)->gc_flags & H_PINNED) != 0;
+}
+
+/* The nursery (a gapless bump region), each tenured block's object starts, then the large objects. */
+bool
+aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    if (!blocks) return false;
+    for (char *p = young_active_base; p < young_top; ) {
+        AroObjectHeader *const h = (AroObjectHeader *)p;
+        p += ALIGN8(h->gc_size);
+        visit(arg, h);
+    }
+    for (size_t b = 0; b <= max_touched_block; b++) {
+        char *const bbase = arena_base + b * BLOCK_BYTES;
+        for (size_t w = 0; w < START_WORDS; w++)
+            for (uint64_t m = blocks[b].starts[w]; m != 0; m &= m - 1)
+                visit(arg, bbase + (w * 64u + (unsigned)__builtin_ctzll(m)) * 8u);
+    }
+    for (LargeObj *lo = large_head; lo != NULL; lo = lo->next) visit(arg, large_payload(lo));
+    return true;
+}

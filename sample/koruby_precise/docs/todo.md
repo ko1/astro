@@ -763,11 +763,8 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   ことで入れ替わる（同じ commit でも相対パスで渡すと遅い、別ディレクトリに置くと速い）。遅い側は korb_call_cached・
   korb_dispatch_class・korb_klass_override_get が上位。速い側の経路は未特定: trials/2026-10-18-micro-aot-regress。
   同じ run で fluentd（yajl の拡張が見つからない）・lobsters（exit 139）・shipit の AOT 焼き（4800 s 打ち切り）が取れず、原因未確認。
-- GC: 世代別 backend の STRESS が HEAD で壊れている（2026-10-18 確認、weak subclasses の変更前でも同じ）。
-  copy_gen は `BARUBY_GC_STRESS=64 BARUBY_GC_PURGE=1 ./koruby_precise -e 'p 1'` が minor_gc の process_object_young で SEGV、
-  mark_gen は `BARUBY_GC_STRESS=64` で起動中の RbConfig が "can't modify frozen NilClass"（値が nil に化けている）。immix_gen も STRESS で出力なし。
-  GC=mark_gen のビルドで korb_m_ary_rotate_bang（int_float_ext.c の n<=256 経路）の ARO_STORE_BULK に -Wstringop-overflow
-  （k < n なので誤検知。optcarrot の本道なので __builtin_unreachable を足すなら計測してから）。
+- （済 2026-10-29）世代別 backend の STRESS が壊れていた件は、WB の holder の取り違えだった（下の「copy 以外の GC backend」）。
+  korb_m_ary_rotate_bang の -Wstringop-overflow も、holder を配列にしてから出ない。
 - private メソッドの呼び出し可否を「受け手の値が self か」で決めている（korb_check_call_vis）。CRuby は字面の `self.` だけを許すので、
   `(self).m` や `o = self; o.m` は NoMethodError（test_method の test_visibility）。呼び出し点に「字面が self」の印が要り、send の本道に触る。
 
@@ -880,10 +877,23 @@ for は obj.each にブロックを渡して回す（korb_for_each）。範囲�
 ## 未: prelude の Ruby 実装が backtrace / 警告の位置に出る (2026-10-06)
 - Monitor#mon_exit を所有者以外が呼ぶと、CRuby は 'Thread::Monitor#exit' 1 段、koruby は 'Monitor#mon_check_owner' と '#exit' の 2 段。
 
-## 未: copy 以外の GC backend が master でも動かない (2026-10-05)
-9783214a を `make GC=mark_compact` でビルドすると t/hand/array_embed.rb 等が STRESS なしでも CRuby と食い違い、
-`GC=immix_gen` は素では通るが BARUBY_GC_STRESS=64 で食い違い、STRESS=1+PURGE では両方とも起動直後に SEGV。
-既定の copy だけが検査されている。README の GC 比較の数字（mark_gen / immix 等）は古い版のもの。
+## 済: copy 以外の GC backend が master でも動かない (2026-10-05 → 2026-10-29)
+15 backend を同じ手順（make test と STRESS=64+PURGE）で回し、直した（trials は無し、手順は ~/ruby/var/kz/gcaudit/sweep.sh）。
+見つけた規約違反と機能の欠け:
+- WB の holder がバッファ（korb_ary_owner / korb_hash_owner / ivars / Env の vals）。VALUE_ARRAY は持ち主が走査するので、世代別は 9/07 から全部壊れていた。
+- クラスの外の表（メソッド項目・cmc・mro_c）と、終わったスレッドの rep への書き込みに WB が無かった（KORB_SIDE_WB / KORB_THREAD_REP_WB）。
+- SCAN_EDGES で FIBER が THREAD の枝に落ち、KorbFiberRep を korb_thread として読んでいた。
+- Lisp-2（mark_compact / mark_compact_gen）で、走査が訪れた辺の先を新しいアドレスから読んでいた（ARO_GC_INTERIOR_AT）。
+  弱参照の掃除も同じだった（aro_gc_finalize_contents、掃除をポインタの書き換えの前へ）。
+- mark_compact_gen の major の fold が、sample の弱参照の表を付け替えずに若い側の gc_fwd を消していた（特異クラスが消えて NoMethodError、通常の test で 1,138 件）。
+- mark_bump_gen の major の sweep が、死んだ tenured に FREE を付けず DIRTY を残していた（remset が溢れたときの全走査が死骸を辿る）。
+- STRESS=N の間隔・GC.disable・確保の hook・ヒープの走査・動かない確保（C 拡張）が copy にしかなかった。全 backend に入れた
+  （immix 系は block ごとに先頭ビットマップ、世代別は nursery の仮想予約を広げ GC.disable で伸ばす）。
+- mark_bitmap_gen / mark_card_gen の大きいオブジェクトが 16 KiB 境界に無く（mmap は 4 KiB 境界）、locate() がページ内の位置で
+  大きいオブジェクトを見分けられずに他の場所をページの頭として読んでいた（ASLR 次第で STRESS の 90 本前後が SEGV、gdb の下では出ない）。
+CodeQL の規則 5 本（codeql/README §11・§12）で、上の 5 種類を検査している。
+（大きいオブジェクトの境界は backend の内側の約束なので CodeQL ではなく mmap_aligned 一本に寄せた。）
+none / bump は回収しないので、回収を確かめる 5 ファイル（finalizer・WeakMap・fd・win32 の GC・subclasses の弱さ）は通らない（設計どおり）。
 
 ## 未: `[]` まわりの小さな互換差 (2026-10-04)
 - Hash の既定値ブロックが `h[:x]` の中で raise したとき、backtrace_locations に CRuby に無い `Hash#[]` の C フレームが 1 段多い（[1, 3, 3] vs [1, 3]）。

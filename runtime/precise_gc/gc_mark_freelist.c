@@ -79,7 +79,9 @@ large_payload(LargeObj *lo)
 }
 
 /* iter 62: process-scope state を struct ASTroGC に集約 */
+#ifndef GC_THRESHOLD_MIN             /* koruby_precise builds with 4 MiB (its Makefile) */
 #define GC_THRESHOLD_MIN     (16u * 1024u * 1024u)
+#endif
 #define GC_THRESHOLD_FACTOR  2
 
 typedef struct ASTroGC {
@@ -127,12 +129,7 @@ aro_gc_init(CTX *c)
     }
     gc->region_top = gc->region_base;
     gc->region_end = gc->region_base + REGION_BYTES;
-    if (getenv("BARUBY_GC_STRESS")) {
-        gc->common.stress = true;
-        if (getenv("ARO_GC_QUIET") == NULL)   /* opt-in silence: a spec may compare a child's stderr */
-            fprintf(stderr, "[aro_gc=mark_freelist] STRESS mode: collect on every alloc\n");
-    }
-    if (getenv("BARUBY_GC_PURGE")) ARO_GC_COMMON(c)->purge = true;
+    aro_gc_stress_init(c, "mark_freelist");
 }
 
 /* --------------------------------------------------------------------------
@@ -182,7 +179,8 @@ alloc_slot(CTX *c, size_t payload_size)
     int ci = size_class_for(slot_total);
     size_t sb = size_class_bytes[ci];
 
-    if (__builtin_expect(gc->common.stress || gc->bytes_since_gc + gc->common.external_bytes + payload_size > gc->gc_threshold, 0)) {
+    if (__builtin_expect(!aro_gc_auto_disabled(c) &&
+                         (aro_gc_stress_due(c) || gc->bytes_since_gc + gc->common.external_bytes + payload_size > gc->gc_threshold), 0)) {
         gc_collect_internal(c);
     }
 
@@ -227,7 +225,9 @@ void *
 aro_gc_alloc_raw(CTX *c, size_t payload_size)
 {
     ARO_GC_COMMON(c)->stats.total_objects++;
-    return do_alloc(c, false, payload_size);
+    void *const payload = do_alloc(c, false, payload_size);
+    aro_gc_note_alloc(c, payload);
+    return payload;
 }
 
 void *
@@ -410,3 +410,33 @@ aro_gc_size_of(void *p)
 #define ARO_GC_INPLACE_MREMAP_FLAGS      MREMAP_MAYMOVE
 #define ARO_GC_INPLACE_BYTES_ACCT(d)     (gc->bytes_since_gc += (d))
 #include "gc_inplace_mremap.h"
+
+/* Nothing moves here: an ordinary byte payload is already pinned. */
+void *
+aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size)
+{
+    return aro_gc_alloc_byte_raw(c, payload_size);
+}
+
+bool
+aro_gc_pinned_p(const void *payload)
+{
+    (void)payload;
+    return true;
+}
+
+/* The region slot by slot as sweep_region walks it (a free slot's gc_size is its class size), then the large objects. */
+bool
+aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    for (char *p = gc->region_base; p < gc->region_top; ) {
+        AroObjectHeader *const h = (AroObjectHeader *)p;
+        const int ci = size_class_for(ALIGN8(h->gc_size));
+        if (ci < 0) return false;   /* a corrupt slot: the cursor cannot go on */
+        p += size_class_bytes[ci];
+        if (!HDR_IS_FREE(h)) visit(arg, h);
+    }
+    for (LargeObj *lo = gc->large_head; lo != NULL; lo = lo->next) visit(arg, large_payload(lo));
+    return true;
+}

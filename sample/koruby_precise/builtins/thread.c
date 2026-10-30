@@ -650,8 +650,10 @@ korb_thread_interrupt(CTX *c, korb_value *slots, struct korb_thread *t, korb_val
 {
     struct korb_vm *const vm = c->vm;
     slots[0] = exc;
-    if (t->pending_ints == KORB_NIL)
+    if (t->pending_ints == KORB_NIL) {
         t->pending_ints = UNWRAP(korb_ary_new(c, slots + 1, 2));
+        KORB_THREAD_REP_WB(c, t);
+    }
     CHECK(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&t->pending_ints), slots[0]));
     if (t->state == KORB_TH_PENDED) {
         if (t->blop) korb_blop_cancel(vm, t->blop, -ECANCELED);   /* post が unpark する */
@@ -946,6 +948,7 @@ korb_thread_trampoline(unsigned hi, unsigned lo)
 #endif
     t->state = KORB_TH_DEAD;
     t->ended = 1;
+    KORB_THREAD_REP_WB(c, t);
     korb_thread_joiners_wake(c->vm, t);
     t->saved_hw = c->slots_high_water;        /* how much of the value stack a reuse must clear */
     c->vm->reap_thread = t;                   /* this stack is still in use: the next thread frees it */
@@ -1218,7 +1221,9 @@ korb_m_thread_name_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
         if (UNLIKELY(memchr(korb_str_ptr(ns), 0, ns->len) != NULL))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string contains null byte");
     }
-    VAL2THREAD(KORB_REF_GET(self))->rep->name = v;   /* rep は libc: barrier 不要 (root visit が forward) */
+    struct korb_thread *const t = VAL2THREAD(KORB_REF_GET(self))->rep;
+    t->name = v;
+    KORB_THREAD_REP_WB(c, t);
     return RESULT_OK(v);
 }
 
@@ -1361,6 +1366,7 @@ korb_m_thread_kill(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     if (!t->started && t->state == KORB_TH_READY) {    /* 未起動: 走らせず葬る */
         t->state = KORB_TH_DEAD;                       /* runq からは pop 時に skip */
         t->ended = 1;
+        KORB_THREAD_REP_WB(c, t);
         korb_thread_joiners_wake(c->vm, t);
         korb_thread_free_stacks(c->vm, t, t->vslots);  /* never ran on them */
         return RESULT_OK(KORB_REF_GET(self));
@@ -1718,8 +1724,10 @@ korb_m_thread_group_raw(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 static RESULT
 korb_m_thread_group_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
-    (void)c; (void)slots;
-    VAL2THREAD(KORB_REF_GET(self))->rep->tgroup = KORB_SLICE_GET(a, 0);   /* rep は libc: visit が forward */
+    (void)slots;
+    struct korb_thread *const t = VAL2THREAD(KORB_REF_GET(self))->rep;
+    t->tgroup = KORB_SLICE_GET(a, 0);
+    KORB_THREAD_REP_WB(c, t);
     return RESULT_OK(KORB_SLICE_GET(a, 0));
 }
 

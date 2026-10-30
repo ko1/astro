@@ -2034,7 +2034,7 @@ korb_ary_set_capa(CTX *c, korb_value *slots, korb_ref aref, uint32_t ncapa)
     KorbArrayItems *nit = korb_alloc(c, slots, KORB_ARY_DATA_OFF + (size_t)ncapa * sizeof(korb_value),
                                      KORB_OBJ_VALUE_ARRAY);
     KorbArray *const a = VAL2ARY(KORB_REF_GET(aref));   /* re-read after GC: a fixed up → its elements too */
-    ARO_STORE_BULK(c, nit, (korb_value *)(uintptr_t)((char *)nit + KORB_ARY_DATA_OFF), korb_ary_ptr(a), (size_t)a->len);   /* new tail is zero-init = nil */
+    ARO_STORE_BULK(c, a, (korb_value *)(uintptr_t)((char *)nit + KORB_ARY_DATA_OFF), korb_ary_ptr(a), (size_t)a->len);   /* new tail is zero-init = nil */
     ARO_STORE(c, a, (korb_value *)(uintptr_t)&a->items_priv, (korb_value)(uintptr_t)nit);
     a->capa = ncapa;
     return RESULT_OK(KORB_REF_GET(aref));
@@ -2690,7 +2690,7 @@ korb_hash_ensure(CTX *c, korb_value *slots, korb_ref href, uint32_t need)
                                      KORB_OBJ_VALUE_ARRAY);
     h = VAL2HASH(KORB_REF_GET(href));                /* re-read after GC */
     korb_value *const oit_d = korb_hash_pairs(h);
-    ARO_STORE_BULK(c, nit, (korb_value *)(uintptr_t)((char *)nit + KORB_HASH_DATA_OFF), oit_d, (size_t)h->len * 2);
+    ARO_STORE_BULK(c, h, (korb_value *)(uintptr_t)((char *)nit + KORB_HASH_DATA_OFF), oit_d, (size_t)h->len * 2);
     ARO_STORE(c, h, (korb_value *)(uintptr_t)&h->items_priv, (korb_value)(uintptr_t)nit);
     h->capa = ncapa;
     if (h->off) { h->off = 0; korb_hash_index_refill(h); }
@@ -3198,9 +3198,10 @@ static void korb_wmap_sweep(CTX *c, korb_wmap *restrict t)
 #define KORB_SUBCLS_DEC(v) ((korb_value)((uintptr_t)(v) & ~(uintptr_t)1u))
 static void korb_subclasses_sweep(CTX *c) {
     korb_wtab *const t = &c->vm->sub_owners;
-    korb_wtab_sweep(c, t);
     for (uint32_t i = 0; i < t->cnt; i++) {
-        const korb_value list = VAL2CLASS(t->obj[i])->subclasses;   /* the edge is already forwarded */
+        const KorbClass *const owner = aro_gc_finalize_contents(c, (void *)(uintptr_t)t->obj[i]);   /* before the sweep renames it */
+        if (owner == NULL) continue;
+        const korb_value list = owner->subclasses;   /* as current as the owner: both read where the GC left them */
         if (!KORB_ARRAY_P(list)) continue;
         KorbArray *const a = VAL2ARY(list);
         korb_value *const e = korb_ary_ptr(a);
@@ -3212,6 +3213,7 @@ static void korb_subclasses_sweep(CTX *c) {
         for (uint32_t j = w; j < a->len; j++) e[j] = KORB_NIL;
         a->len = w;
     }
+    korb_wtab_sweep(c, t);
 }
 static void korb_fin_ready_push(struct korb_vm *restrict vm, const korb_value list) {   /* libc only: runs inside the GC too */
     if (vm->fin_ready_n == vm->fin_ready_capa) {
@@ -3418,7 +3420,7 @@ korb_ivar_get(CTX *c, korb_value self, korb_value name_sym)
 void
 korb_ivar_store_at(CTX *c, KorbObject *o, uint32_t slot, korb_value val)
 {
-    ARO_STORE(c, o->ivars, &korb_items_data(o->ivars)[slot], val);   /* values-only array */
+    ARO_STORE(c, o, &korb_items_data(o->ivars)[slot], val);   /* values-only array */
 }
 
 RESULT
@@ -3445,7 +3447,7 @@ korb_ivar_set(CTX *c, korb_value *slots, korb_ref selfref, korb_value name_sym, 
     if (UNLIKELY(o->head.flags & KORB_FL_FROZEN)) return korb_raise_frozen(c, slots, KORB_REF_GET(selfref));
     int32_t idx = korb_shape_index_cached(c->vm, o->shape_id, sym);
     if (idx >= 0) {                                   /* existing ivar: in-place (no GC) */
-        ARO_STORE(c, o->ivars, &korb_items_data(o->ivars)[idx], val);
+        ARO_STORE(c, o, &korb_items_data(o->ivars)[idx], val);
         return RESULT_OK(val);
     }
     /* new ivar: transition shape + (maybe) grow the values array. */
@@ -3460,12 +3462,12 @@ korb_ivar_set(CTX *c, korb_value *slots, korb_ref selfref, korb_value name_sym, 
         KorbArrayItems *nit = korb_alloc(c, slots, sizeof(KorbArrayItems) + (size_t)ncapa * sizeof(korb_value),
                                          KORB_OBJ_VALUE_ARRAY);
         o = VAL2OBJ(KORB_REF_GET(selfref));          /* re-read after GC */
-        if (o->ivars) ARO_STORE_BULK(c, nit, korb_items_data(nit), korb_items_data(o->ivars), (size_t)(ncount - 1));
+        if (o->ivars) ARO_STORE_BULK(c, o, korb_items_data(nit), korb_items_data(o->ivars), (size_t)(ncount - 1));
         ARO_STORE(c, o, (korb_value *)(uintptr_t)&o->ivars, (korb_value)(uintptr_t)nit);
         o->ivar_capa = ncapa;
     }
     o->shape_id = nshape;                             /* commit transition */
-    ARO_STORE(c, o->ivars, &korb_items_data(o->ivars)[ncount - 1], KORB_REF_GET(vref));
+    ARO_STORE(c, o, &korb_items_data(o->ivars)[ncount - 1], KORB_REF_GET(vref));
     return RESULT_OK(KORB_REF_GET(vref));
 }
 
@@ -3523,10 +3525,10 @@ korb_ivar_remove(CTX *c, korb_value self, korb_value name_sym, bool *found)
             if (i != (uint32_t)idx) ns = korb_shape_transition(vm, ns, syms[i]);
         free(syms);
         for (uint32_t i = (uint32_t)idx; i + 1 < n; i++)          /* compact values (store-only, no GC) */
-            ARO_STORE(c, o->ivars, &korb_items_data(o->ivars)[i], korb_items_data(o->ivars)[i + 1]);
+            ARO_STORE(c, o, &korb_items_data(o->ivars)[i], korb_items_data(o->ivars)[i + 1]);
         /* nil the slot the shift vacated: GC walks ivar_capa (it cannot reach
          * vm->shapes), so a leftover duplicate here would keep a dead ref. */
-        ARO_STORE(c, o->ivars, &korb_items_data(o->ivars)[n - 1], KORB_NIL);
+        ARO_STORE(c, o, &korb_items_data(o->ivars)[n - 1], KORB_NIL);
         o->shape_id = ns;
         return old;
     }
@@ -3567,7 +3569,7 @@ korb_class_new(CTX *c, korb_value *slots, uint32_t name_sym, korb_value supercla
 {
     korb_ref sref = SLOTS_PUSH(slots, superclass);   /* root super across alloc */
     KorbClass *k = korb_alloc(c, slots, sizeof(KorbClass), KORB_OBJ_CLASS);
-    k->mro_ser_src = &c->vm->mro_serial;
+    k->vm = c->vm;
     k->mro_c = NULL; k->mro_n = 0; k->mro_ser = 0;
     k->name_sym = name_sym;                            /* methods=NULL, cnts=0 (zero-init) */
     k->serial = ++c->vm->class_serial;                 /* GC-stable identity (name_sym is 0 for anonymous classes) */
@@ -5452,11 +5454,11 @@ RESULT korb_unbound_new(CTX *c, korb_value *slots, korb_value owner, uint32_t mi
     return r;
 }
 
-/* Write korb_value `v` into a closed env's captured-locals array, with the write
- * barrier (the vals buffer is a heap VALUE_ARRAY). */
+/* Write korb_value `v` into a closed env's captured-locals array, barriered against
+ * the env (its SCAN_EDGES walks the vals buffer). */
 void korb_env_store(CTX *c, KorbEnv *e, uint32_t index, korb_value v) {
     KorbArrayItems *vi = (KorbArrayItems *)(uintptr_t)e->vals;
-    ARO_STORE(c, vi, &korb_items_data(vi)[index], v);
+    ARO_STORE(c, e, &korb_items_data(vi)[index], v);
 }
 
 /* The frame at `loc` owns an open env iff its EP cell holds a clean even
@@ -5483,7 +5485,7 @@ RESULT __attribute__((noinline)) korb_close_ret(CTX *c, korb_value *scratch, kor
     const uint32_t n = VAL2ENV(scratch[1])->n;
     KorbArrayItems *vals = korb_alloc(c, scratch + 2, sizeof(KorbArrayItems) + (size_t)n * sizeof(korb_value), KORB_OBJ_VALUE_ARRAY);
     KorbEnv *e = VAL2ENV(scratch[1]);                  /* re-read after GC */
-    for (uint32_t j = 0; j < n; j++) ARO_STORE(c, vals, &korb_items_data(vals)[j], e->loc[j]);
+    for (uint32_t j = 0; j < n; j++) ARO_STORE(c, e, &korb_items_data(vals)[j], e->loc[j]);
     ARO_STORE(c, e, (korb_value *)(uintptr_t)&e->vals, (korb_value)(uintptr_t)vals);
     e->closed = 1;
     r.value = scratch[0];
@@ -6852,6 +6854,7 @@ static struct korb_method *
 korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mid)
 {
     k->eval_only = 0;                /* a real `def` here materializes the singleton for good */
+    KORB_SIDE_WB(k);                 /* for the caller's stores into the entry: no allocation until they are done */
     struct korb_method *m = NULL;
     uint32_t slot = 0;
     { const int32_t s = korb_mtab_slot(k, mid); if (s >= 0) { m = k->methods[s]; slot = (uint32_t)s; } }
@@ -8243,6 +8246,7 @@ korb_vis_clone_source(struct korb_vm *const vm, const korb_value holder, const u
 /* the clone in k->methods[slot] about to take its source's new body: a pinned one stays with its Method */
 static struct korb_method *korb_vis_clone_unpinned(struct korb_vm *const vm, KorbClass *const k, const uint32_t slot)
 {
+    KORB_SIDE_WB(k);   /* for the caller's stores into the entry, as korb_class_method_slot */
     struct korb_method *const cm = k->methods[slot];
     if (!cm->pinned) return cm;
     korb_vm_orphan_method(vm, cm);
@@ -8446,14 +8450,14 @@ korb_mro_flat_build(korb_value klass, uint32_t *n)
     korb_value buf[256];
     korb_linearize_mro(klass, buf, 256);
     const KorbClass *const kc = VAL2CLASS(klass);
-    if (kc->mro_ser_src && kc->mro_c && kc->mro_ser == *kc->mro_ser_src) { *n = kc->mro_n; return kc->mro_c; }
+    if (kc->mro_c && kc->mro_ser == kc->vm->mro_serial) { *n = kc->mro_n; return kc->mro_c; }
     return NULL;
 }
 static inline const korb_value *
 korb_mro_flat(korb_value klass, uint32_t *n)
 {
     const KorbClass *const kc = VAL2CLASS(klass);
-    if (LIKELY(kc->mro_ser_src && kc->mro_c && kc->mro_ser == *kc->mro_ser_src)) { *n = kc->mro_n; return kc->mro_c; }
+    if (LIKELY(kc->mro_c && kc->mro_ser == kc->vm->mro_serial)) { *n = kc->mro_n; return kc->mro_c; }
     return korb_mro_flat_build(klass, n);
 }
 /* The first entry for mid along the flat ancestry (a tombstone included); false = no flat ancestry */
@@ -8664,6 +8668,7 @@ korb_class_find_method_cmc_d(struct korb_vm *vm, korb_value klass, uint32_t mid,
     while (t->e[i].mid_plus1) i = (i + 1) & t->mask;
     t->e[i] = (struct korb_cmc_ent){ mid + 1, m, def };
     t->cnt++;
+    KORB_SIDE_WB(kc);
     return m;
 }
 /* the miss path, out of line so the hit path stays small enough to inline at every call site */
@@ -10050,7 +10055,7 @@ korb_linearize_mro_d(korb_value klass, korb_value *buf, int max, int depth)
     /* cached per class: the dedup is quadratic per segment, and every GC flushes the
      * method caches whose misses land here (ActiveRecord: 22% of its time) */
     KorbClass *const kc = KORB_CLASS_P(klass) ? VAL2CLASS(klass) : NULL;
-    if (kc && kc->mro_ser_src && kc->mro_c && kc->mro_ser == *kc->mro_ser_src && (int)kc->mro_n <= max) {
+    if (kc && kc->mro_c && kc->mro_ser == kc->vm->mro_serial && (int)kc->mro_n <= max) {
         memcpy(buf, kc->mro_c, sizeof(korb_value) * kc->mro_n);
         return (int)kc->mro_n;
     }
@@ -10081,11 +10086,12 @@ korb_linearize_mro_d(korb_value klass, korb_value *buf, int max, int depth)
     for (; KORB_CLASS_P(k) && n < max; k = VAL2CLASS(k)->superclass)
         n = korb_linearize_seg(k, buf, pre, n, max, 0, 0);
     n = korb_mro_dedup(buf, pre, n);
-    if (kc && kc->mro_ser_src && max0 >= 256 && n < max) {   /* a complete answer only */
+    if (kc && max0 >= 256 && n < max) {   /* a complete answer only */
         korb_value *const nc = realloc(kc->mro_c, sizeof(korb_value) * (size_t)(n ? n : 1));
         if (nc) {
             memcpy(nc, buf, sizeof(korb_value) * (size_t)n);
-            kc->mro_c = nc; kc->mro_n = (uint32_t)n; kc->mro_ser = *kc->mro_ser_src;
+            kc->mro_c = nc; kc->mro_n = (uint32_t)n; kc->mro_ser = kc->vm->mro_serial;
+            KORB_SIDE_WB(kc);
         }
     }
     return n;
@@ -10114,6 +10120,7 @@ korb_method_occ(struct korb_vm *vm, struct korb_method *m, const uint32_t occ)
         pp = &cl->occ_next;
     }
     struct korb_method *const next = cl->occ_next;
+    KORB_SIDE_ROOTED();   /* an occurrence copy lives on vm->orphans */
     *cl = *m;
     cl->occ_next = next;
     cl->mro_occ = (uint8_t)occ;
@@ -12582,6 +12589,7 @@ korb_method_define(CTX *c, uint32_t mid, NODE *body, NODE *entry,
                    const bool priv)
 {
     struct korb_method *m = korb_method_slot(c, mid);
+    KORB_SIDE_ROOTED();   /* the global function table */
     m->kind = KORB_METHOD_ISEQ;
     m->refine_set = c->refinements;   /* see korb_class_def_method */
     m->def_cref = KORB_CLASS_P(c->eval_cref) ? c->eval_cref : KORB_NIL;
@@ -18057,6 +18065,7 @@ korb_register_core_methods(CTX *c)
                 if (!dup) kc->methods[w++] = kc->methods[i];
             }
             kc->method_cnt = w; korb_mtab_reindex(kc);
+            KORB_SIDE_WB(kc);
             c->vm->method_serial++;
         }
     }
@@ -25170,6 +25179,7 @@ korb_ctx_new(void)
 
     c->vm = calloc(1, sizeof(struct korb_vm));
     if (!c->vm) { fprintf(stderr, "koruby_precise: out of memory (VM)\n"); abort(); }
+    c->vm->ctx = c;
     c->vm->sigfd = -1;                                  /* calloc's 0 is a real fd */
     korb_sdi_preinit(c->vm);
     { const char *const e = getenv("KORUBY_TYHINT"); c->vm->ty_observe = e && *e && strcmp(e, "0") != 0; }   /* EXPERIMENT KORB_TYHINT */
@@ -25695,9 +25705,9 @@ korb_method_set_block_cref(CTX *c, korb_value klass, uint32_t mid, const korb_va
     if (hm == NULL) {   /* a block in a class / module body: that body's module, by the parser's lexical path */
         lc = cref_name != 0 ? korb_cref_from_path(c->vm, cref_name) : KORB_NIL;
         if (!KORB_CLASS_P(lc) || lc == klass) return;
-        const KorbClass *const k = VAL2CLASS(klass);
+        KorbClass *const k = VAL2CLASS(klass);
         const int32_t sl = korb_mtab_slot(k, mid);
-        if (sl >= 0 && !KORB_CLASS_P(k->methods[sl]->def_cref)) k->methods[sl]->def_cref = lc;
+        if (sl >= 0 && !KORB_CLASS_P(k->methods[sl]->def_cref)) { k->methods[sl]->def_cref = lc; KORB_SIDE_WB(k); }
         return;
     }
     lc = KORB_CLASS_P(hm->def_cref) ? hm->def_cref : hm->owner;
@@ -25706,9 +25716,9 @@ korb_method_set_block_cref(CTX *c, korb_value klass, uint32_t mid, const korb_va
         if (KORB_CLASS_P(at)) lc = at;
     }
     if (!KORB_CLASS_P(lc) || lc == klass) return;
-    const KorbClass *const k = VAL2CLASS(klass);
+    KorbClass *const k = VAL2CLASS(klass);
     const int32_t sl = korb_mtab_slot(k, mid);
-    if (sl >= 0 && !KORB_CLASS_P(k->methods[sl]->def_cref)) k->methods[sl]->def_cref = lc;
+    if (sl >= 0 && !KORB_CLASS_P(k->methods[sl]->def_cref)) { k->methods[sl]->def_cref = lc; KORB_SIDE_WB(k); }
 }
 /* A def written inside a class/module body of an eval'd String: its cref is that
  * body's class, not the eval's (korb_class_def_method recorded the eval cref). */

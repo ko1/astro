@@ -60,6 +60,11 @@ the `interior_encapsulation` query is the CodeQL backstop.
 | `borrow_escape.ql` | **escape** | A raw borrow that **escapes a non-`ARO_BORROW` function** — returned from it, or stored into a struct field / global — hands the caller a borrow without its lifetime → warning.  Fix: mark the function `ARO_BORROW` (if it is deliberately an accessor) or copy the bytes out. |
 | `aro_borrow_unused.ql` | **hygiene** | A function marked `ARO_BORROW` whose body **touches no raw payload and calls no accessor** — the annotation is a lie that needlessly exempts it from `interior_encapsulation` and makes `borrow_after_gc` treat its return as a borrow (false positives on callers) → warning.  Fix: remove `ARO_BORROW`. |
 | `maygc.ql` | helper | Infers the may-gc effect of every function by transitive closure over direct calls from the single seed `korb_alloc` (the only GC publish point).  Used by `borrow_after_gc` to decide what a "may-GC call" is; not a pass/fail gate. |
+| `wb_holder_buffer.ql` | **write barrier** | A barrier whose holder is a payload buffer (`KorbArrayItems` / `KorbStrBuf`, directly or from an accessor) — the GC scans those only through their owner → error (§11). |
+| `side_table_wb.ql` | **write barrier** | A method-entry / cmc / mro_c edge written with no `KORB_SIDE_WB` (or `korb_class_method_slot`) around it, or with a may-GC call in between → error (§11). |
+| `scan_case_type.ql` | **scan shape** | A SCAN_EDGES case reaching a view of the object as another tag's struct (`KORB_OBJ_FIBER` read as `KorbThread`) → error (§12). |
+| `scan_interior_after_visit.ql` | **scan shape** | A scan reading through an edge it has just visited instead of `ARO_GC_INTERIOR_AT` (wrong under a sliding compactor) → error (§12). |
+| `weak_walk_contents.ql` | **scan shape** | The weak walk reading a GC object's fields at an address not from `aro_gc_finalize_contents` → error (§12). |
 
 ## Fixtures (query self-tests)
 
@@ -130,6 +135,11 @@ interior_encapsulation.ql   spatial check
 borrow_escape.ql            escape check
 aro_borrow_unused.ql        annotation-hygiene check
 maygc.ql                    may-gc inference helper
+wb_holder_buffer.ql         write barrier against a payload buffer (§11)
+side_table_wb.ql            side-table edge with no class barrier (§11)
+scan_case_type.ql           SCAN_EDGES case viewing the object as another type (§12)
+scan_interior_after_visit.ql  SCAN_EDGES reading through a just-visited edge (§12)
+weak_walk_contents.ql       weak walk reading contents at a renamed address (§12)
 test/                       fixtures
 ```
 
@@ -290,3 +300,44 @@ korb_yaml_ev に渡し、そこがイベント配列を確保してから読ん�
 - 落とし穴: `&v` を取ると SSA が v の再代入を定義として扱わなくなり、後の使用が全部出る（fprint_inspect_d で 2 → 16 行）。
   根の cell を指すポインタには別のローカルを使う。
 - 自己テスト: test/param_cases.c（悪い 1: 引数を GC の後に使う。良い 3: slot に置いて読む、引数に読み直す、`&v` で渡す）。
+
+
+## 11. 世代別 GC の write barrier: wb-holder-buffer / side-table-wb (2026-10-29)
+
+copy 以外の 14 backend を同じ手順（make test と STRESS=64+PURGE）で回したところ、世代別のものは STRESS で全件落ちた。
+copy は WB を使わないので、既定の構成では見えていなかった。2 種類の規約違反があった。
+
+- **持ち主の取り違え**（`wb_holder_buffer.ql`）。WB の holder は「その辺を走査するオブジェクト」でなければならない。
+  9/07（13911277）から VALUE_ARRAY は自分では走査されず、持ち主（Array / Hash / Object / Env）が生存ぶんだけ歩く。
+  それなのに `korb_ary_owner` / `korb_hash_owner` は `items_priv`（バッファ）を返し、ivar・Env の書き込みも `o->ivars` を holder にしていた。
+  minor GC は覚えたバッファを走査しても辺が 0 本なので、若い値を見落とす。
+  検出は型で行う。holder が `KorbArrayItems *` / `KorbStrBuf *` か、それを返す関数の呼び出しなら違反。
+  直す前の master で 49 件、直した後は 0 件。
+- **本体の外の辺**（`side_table_wb.ql`）。クラスの SCAN_EDGES は malloc 領域も歩く。
+  メソッド項目（owner / super_owner / dm_proc / refine_set / def_cref）、cmc、mro_c がそれに当たる。
+  ここへの書き込みには `KORB_SIDE_WB(class)`（`ARO_WB_HOLDER`）が要る。
+  `korb_class_method_slot` / `korb_vis_clone_unpinned` は、呼び出し側の書き込みのぶんの barrier を中で掛ける。
+  barrier と書き込みの間に may-GC 呼び出しがあると、minor GC が覚えた印を先に消すので、それも違反とする。
+  root の表（`vm->methods` / `vm->orphans`）に書くときは `KORB_SIDE_ROOTED()` で印を付ける。
+  直す前の master で 17 件、直した後は 0 件。
+- 実行時の確認: copy_gen の `ARO_GC_VERIFY_WB=1` は minor GC の入口で、dirty でない tenured の辺が若い世代を指していないかを調べ、指していれば abort する。
+  STRESS と組み合わせると、漏れた書き込みの直後で止まる。
+
+## 12. SCAN_EDGES と弱参照の掃除: scan-case-type / scan-interior-after-visit / weak-walk-contents (2026-10-29)
+
+- **型の取り違え**（`scan_case_type.ql`）。`case KORB_OBJ_FIBER: case KORB_OBJ_THREAD:` で、Fiber の rep（KorbFiberRep）を korb_thread として読んでいた。
+  copy はヒープの外を指すポインタを無視するので、表に出なかった。
+  immix は arena の外を大きいオブジェクトとみなして読み、Fiber のスタックで abort した。
+  検出は名前の対応で行う。`case KORB_OBJ_<X>` から（fallthrough を含め）辿り着く、switch の対象そのものの cast を集め、`Korb<X> *` 以外なら違反。
+  直す前の master で 4 件（4 つの展開箇所）。
+- **訪れた辺の先を読む**（`scan_interior_after_visit.ql`）。Array / Hash / Object / Env の走査は、バッファへの辺を訪れたあと、新しいアドレスから要素を読んでいた。
+  Cheney は訪れた時点で写しているので正しい。Lisp-2（mark_compact）は全部のポインタを書き換えてから動かすので、まだ別のオブジェクトがいる場所を読み書きしていた。
+  バッファの場所は `ARO_GC_INTERIOR_AT(fn, old, new)`（gc.h、既定は new、滑らせる backend だけ old）から取る。
+  検出対象は、訪れた後の `X->f` の直接の読みと、`X->f` を読む関数（`korb_ary_ptr(X)` など）への X の受け渡し。
+  直す前の master で 16 件。
+- **弱参照の掃除が読む中身**（`weak_walk_contents.ql`）。`aro_gc_finalize_check` が返すのは「GC 後にいる場所」だが、mark_compact は滑らせる前に掃除をする。
+  中身は `aro_gc_finalize_contents(c, old)` から読む。そこから読んだフィールドも同じ時点の値なので、そのまま辿ってよい。
+  mark_compact / mark_compact_gen は、掃除をポインタの書き換えの前に移した。
+  直す前の master では `korb_subclasses_sweep` で 4 件。
+
+fixture は `test/wb_cases.c`（§11）と `test/scan_cases.c`（§12）。

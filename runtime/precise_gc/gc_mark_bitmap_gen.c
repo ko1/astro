@@ -197,13 +197,7 @@ aro_gc_init(CTX *c)
     c->astro_gc = gc;
     gc_ctx = c;
     old_major_threshold = MAJOR_THRESHOLD_MIN;
-    if (getenv("BARUBY_GC_STRESS")) {
-        gc->common.stress = true;
-        old_major_threshold = 0;
-        if (getenv("ARO_GC_QUIET") == NULL)   /* opt-in silence: a spec may compare a child's stderr */
-            fprintf(stderr, "[aro_gc=mark_bitmap_gen] STRESS mode: collect on every alloc\n");
-    }
-    if (getenv("BARUBY_GC_PURGE")) ARO_GC_COMMON(c)->purge = true;
+    if (aro_gc_stress_init(c, "mark_bitmap_gen") && gc->common.stress_interval <= 1) old_major_threshold = 0;   /* every allocation: every collection a full one */
 }
 
 /* ---------------------------------------------------------------------------
@@ -238,25 +232,25 @@ size_class_for(size_t slot_total)
     return c;
 }
 
-/* mmap a 16 KiB-aligned page (over-allocate then trim). */
-static Page *
-mmap_aligned_page(void)
+/* mmap `bytes` (a PAGE_SIZE multiple) 16 KiB-aligned: page_of() masks, and locate() tells a large object by its offset in that page. */
+static void *
+mmap_aligned(size_t bytes)
 {
-    char *raw = (char *)mmap(NULL, 2 * PAGE_SIZE, PROT_READ|PROT_WRITE,
+    char *raw = (char *)mmap(NULL, bytes + PAGE_SIZE, PROT_READ|PROT_WRITE,
                              MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
     if (raw == MAP_FAILED) { perror("mmap"); abort(); }
     uintptr_t aligned = ((uintptr_t)raw + PAGE_SIZE - 1) & ~(uintptr_t)(PAGE_SIZE - 1);
     size_t prefix = aligned - (uintptr_t)raw;
     if (prefix > 0) munmap(raw, prefix);
-    size_t suffix = 2 * PAGE_SIZE - prefix - PAGE_SIZE;
-    if (suffix > 0) munmap((void *)(aligned + PAGE_SIZE), suffix);
-    return (Page *)aligned;
+    size_t suffix = PAGE_SIZE - prefix;
+    if (suffix > 0) munmap((void *)(aligned + bytes), suffix);
+    return (void *)aligned;
 }
 
 static void
 new_page(ASTroGC *gc, int class_idx)
 {
-    Page *p = mmap_aligned_page();
+    Page *p = (Page *)mmap_aligned(PAGE_SIZE);
     p->class_idx = (uint16_t)class_idx;
     size_t sb = size_class_bytes[class_idx];
     size_t n_slots = (PAGE_SIZE - SLOTS_REGION_OFFSET) / sb;
@@ -301,10 +295,7 @@ large_alloc(ASTroGC *gc, size_t payload_size)
 {
     size_t need = sizeof(LargeObj) + ALIGN8(payload_size);
     size_t map_bytes = (need + PAGE_SIZE - 1) & ~(size_t)(PAGE_SIZE - 1);
-    void *raw = mmap(NULL, map_bytes, PROT_READ|PROT_WRITE,
-                     MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
-    if (raw == MAP_FAILED) { perror("mmap"); abort(); }
-    LargeObj *lo = (LargeObj *)raw;
+    LargeObj *lo = (LargeObj *)mmap_aligned(map_bytes);
     lo->next = large_head;
     lo->map_bytes = map_bytes;
     lo->mark = false;
@@ -432,9 +423,9 @@ void *
 aro_gc_alloc_raw(CTX *c, size_t payload_size)
 {
     ASTroGC *gc = ARO_GC_INSTANCE(c);
-    if (__builtin_expect(gc->common.stress
+    if (__builtin_expect(!aro_gc_auto_disabled(c) && (aro_gc_stress_due(c)
                          || bytes_since_gc + (ALIGN8(payload_size)) > MINOR_THRESHOLD
-                         || gc->common.external_bytes > old_major_threshold, 0)) {
+                         || gc->common.external_bytes > old_major_threshold), 0)) {
         maybe_collect_cold(c);
     }
     size_t slot_total = ALIGN8(payload_size);
@@ -448,6 +439,7 @@ aro_gc_alloc_raw(CTX *c, size_t payload_size)
     gc->common.stats.total_bytes += payload_size;
     gc->common.stats.total_objects++;
     gc->common.stats.heap_bytes  += payload_size;
+    aro_gc_note_alloc(c, payload);
     return payload;
 }
 
@@ -455,9 +447,9 @@ void *
 aro_gc_alloc_byte_raw(CTX *c, size_t payload_size)
 {
     ASTroGC *gc = ARO_GC_INSTANCE(c);
-    if (__builtin_expect(gc->common.stress
+    if (__builtin_expect(!aro_gc_auto_disabled(c) && (aro_gc_stress_due(c)
                          || bytes_since_gc + (ALIGN8(payload_size)) > MINOR_THRESHOLD
-                         || gc->common.external_bytes > old_major_threshold, 0)) {
+                         || gc->common.external_bytes > old_major_threshold), 0)) {
         maybe_collect_cold(c);
     }
     size_t slot_total = ALIGN8(payload_size);
@@ -902,3 +894,34 @@ aro_gc_size_of(void *p)
 #undef large_head
 #include "gc_inplace_mremap.h"
 #define large_head (gc->large_head)
+
+/* Nothing moves here: an ordinary byte payload is already pinned. */
+void *
+aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size)
+{
+    return aro_gc_alloc_byte_raw(c, payload_size);
+}
+
+bool
+aro_gc_pinned_p(const void *payload)
+{
+    (void)payload;
+    return true;
+}
+
+/* Every slot not on a freelist, then the large objects (garbage since the last collection included). */
+bool
+aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    for (int k = 0; k < NUM_SIZE_CLASSES; k++) {
+        const size_t sb = size_class_bytes[k];
+        for (Page *p = page_head[k]; p != NULL; p = p->next)
+            for (size_t i = 0; i < p->n_slots; i++) {
+                AroObjectHeader *const h = (AroObjectHeader *)((char *)p + SLOTS_REGION_OFFSET + i * sb);
+                if (!HDR_IS_FREE(h)) visit(arg, h);
+            }
+    }
+    for (LargeObj *lo = large_head; lo != NULL; lo = lo->next) visit(arg, large_payload(lo));
+    return true;
+}

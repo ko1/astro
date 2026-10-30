@@ -68,9 +68,13 @@ _Static_assert(sizeof(AroObjectHeader) == 8, "non-moving GC: head must be 8 B");
 
 enum { BLK_FREE = 0, BLK_RECYCLABLE = 1, BLK_USED = 2 };
 
+#define START_WORDS (BLOCK_BYTES / 8u / 64u)   /* one bit per 8-byte granule */
 typedef struct BlockMeta {
     uint8_t state;
     uint8_t line_marks[LINES_PER_BLOCK];   /* 256 bytes (bool-as-byte for speed) */
+    /* where an object starts: set at allocation, kept by the sweep only for this cycle's marked ones — so
+     * aro_gc_each_object can step through holes that reuse lines (a dead object's tail may be overwritten) */
+    uint64_t starts[START_WORDS];
 } BlockMeta;
 
 /* Large objects (> MEDIUM_MAX): own mmap region each.  Same layout as gc_mark.c. */
@@ -87,7 +91,9 @@ large_payload(LargeObj *lo)
 }
 
 /* Adaptive threshold: same heuristic as gc_mark.c.  Starts at 16 MiB. */
+#ifndef GC_THRESHOLD_MIN             /* koruby_precise builds with 4 MiB (its Makefile) */
 #define GC_THRESHOLD_MIN     (16u * 1024u * 1024u)
+#endif
 #define GC_THRESHOLD_FACTOR  2
 
 // ----------------------------------------------------------------------------
@@ -153,13 +159,7 @@ aro_gc_init(CTX *c)
     line_cursor  = 0;
     cur_ptr = NULL;
     cur_end = NULL;
-    if (getenv("BARUBY_GC_STRESS")) {
-        gc->common.stress = true;
-        gc_threshold = 0;
-        if (getenv("ARO_GC_QUIET") == NULL)   /* opt-in silence: a spec may compare a child's stderr */
-            fprintf(stderr, "[aro_gc=immix] STRESS mode: collect on every alloc\n");
-    }
-    if (getenv("BARUBY_GC_PURGE")) ARO_GC_COMMON(c)->purge = true;
+    if (aro_gc_stress_init(c, "immix") && gc->common.stress_interval <= 1) gc_threshold = 0;
 }
 
 /* ---------------------------------------------------------------------------
@@ -176,6 +176,13 @@ static inline size_t
 line_of(ASTroGC *gc, const void *p)
 {
     return (size_t)(((const char *)p - arena_base) % BLOCK_BYTES) / LINE_BYTES;
+}
+
+static inline void
+start_set(ASTroGC *gc, const void *p)
+{
+    const size_t g = (size_t)(((const char *)p - arena_base) % BLOCK_BYTES) / 8u;
+    blocks[block_of(gc, p)].starts[g / 64u] |= (uint64_t)1 << (g % 64u);
 }
 
 /* Mark all lines that an object spans (from its payload pointer + size). */
@@ -268,6 +275,7 @@ hole_alloc(ASTroGC *gc, size_t payload_size)
         h->flags    = 0;
         h->gc_flags = 0;
         h->gc_size  = (uint32_t)payload_size;
+        start_set(gc, h);
         return (void *)h;
     }
     size_t need_lines = (total + LINE_BYTES - 1) / LINE_BYTES;
@@ -280,6 +288,7 @@ hole_alloc(ASTroGC *gc, size_t payload_size)
         h->flags    = 0;
         h->gc_flags = 0;
         h->gc_size  = (uint32_t)payload_size;
+        start_set(gc, h);
         return (void *)h;
     }
     return NULL;
@@ -303,7 +312,8 @@ void *
 aro_gc_alloc_raw(CTX *c, size_t payload_size)
 {
     ASTroGC *gc = ARO_GC_INSTANCE(c);
-    if (__builtin_expect(gc->common.stress || bytes_since_gc + gc->common.external_bytes + payload_size > gc_threshold, 0)) {
+    if (__builtin_expect(!aro_gc_auto_disabled(c) &&
+                         (aro_gc_stress_due(c) || bytes_since_gc + gc->common.external_bytes + payload_size > gc_threshold), 0)) {
         gc_collect_internal(c);
     }
     size_t total = ALIGN8(payload_size);
@@ -323,6 +333,7 @@ aro_gc_alloc_raw(CTX *c, size_t payload_size)
     gc->common.stats.total_bytes += payload_size;
     gc->common.stats.total_objects++;
     gc->common.stats.heap_bytes  += payload_size;
+    aro_gc_note_alloc(c, payload);
     return payload;
 }
 
@@ -330,7 +341,8 @@ void *
 aro_gc_alloc_byte_raw(CTX *c, size_t payload_size)
 {
     ASTroGC *gc = ARO_GC_INSTANCE(c);
-    if (__builtin_expect(gc->common.stress || bytes_since_gc + gc->common.external_bytes + payload_size > gc_threshold, 0)) {
+    if (__builtin_expect(!aro_gc_auto_disabled(c) &&
+                         (aro_gc_stress_due(c) || bytes_since_gc + gc->common.external_bytes + payload_size > gc_threshold), 0)) {
         gc_collect_internal(c);
     }
     size_t total = ALIGN8(payload_size);
@@ -412,6 +424,13 @@ sweep(ASTroGC *gc)
         const uint8_t *lm = blocks[b].line_marks;
         size_t marked = 0;
         for (size_t i = 0; i < LINES_PER_BLOCK; i++) marked += lm[i];
+        char *const bbase = arena_base + b * BLOCK_BYTES;
+        for (size_t w = 0; w < START_WORDS; w++)   /* keep the starts of this cycle's survivors only */
+            for (uint64_t m = blocks[b].starts[w]; m != 0; m &= m - 1) {
+                const unsigned bit = (unsigned)__builtin_ctzll(m);
+                const AroObjectHeader *const oh = (const AroObjectHeader *)(bbase + (w * 64u + bit) * 8u);
+                if (oh->gc_flags != cur_epoch) blocks[b].starts[w] &= ~((uint64_t)1 << bit);
+            }
         if (marked == 0) {
             blocks[b].state = BLK_FREE;
         } else if (marked == LINES_PER_BLOCK) {
@@ -517,3 +536,33 @@ aro_gc_size_of(void *p)
 #undef large_head
 #include "gc_inplace_mremap.h"
 #define large_head (gc->large_head)
+
+/* Nothing moves here: an ordinary byte payload is already pinned. */
+void *
+aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size)
+{
+    return aro_gc_alloc_byte_raw(c, payload_size);
+}
+
+bool
+aro_gc_pinned_p(const void *payload)
+{
+    (void)payload;
+    return true;
+}
+
+/* Each block's object starts (the last collection's survivors and everything allocated since), then the large objects. */
+bool
+aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    if (!blocks) return false;
+    for (size_t b = 0; b <= max_touched_block; b++) {
+        char *const bbase = arena_base + b * BLOCK_BYTES;
+        for (size_t w = 0; w < START_WORDS; w++)
+            for (uint64_t m = blocks[b].starts[w]; m != 0; m &= m - 1)
+                visit(arg, bbase + (w * 64u + (unsigned)__builtin_ctzll(m)) * 8u);
+    }
+    for (LargeObj *lo = large_head; lo != NULL; lo = lo->next) visit(arg, large_payload(lo));
+    return true;
+}

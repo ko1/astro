@@ -210,13 +210,7 @@ aro_gc_init(CTX *c)
     gc_ctx = c;
     young_threshold     = 16u * 1024u * 1024u;
     old_major_threshold = MAJOR_THRESHOLD_MIN;
-    if (getenv("BARUBY_GC_STRESS")) {
-        gc->common.stress = true;
-        young_threshold = 0;
-        if (getenv("ARO_GC_QUIET") == NULL)   /* opt-in silence: a spec may compare a child's stderr */
-            fprintf(stderr, "[aro_gc=mark_gen] STRESS\n");
-    }
-    if (getenv("BARUBY_GC_PURGE")) ARO_GC_COMMON(c)->purge = true;
+    if (aro_gc_stress_init(c, "mark_gen") && gc->common.stress_interval <= 1) young_threshold = 0;   /* every allocation: every collection a full one */
 }
 
 // ---------------------------------------------------------------------------
@@ -373,9 +367,9 @@ static inline void
 maybe_collect(CTX *c, size_t add)
 {
     ASTroGC *gc = ARO_GC_INSTANCE(c);
-    if (__builtin_expect(gc->common.stress
+    if (__builtin_expect(!aro_gc_auto_disabled(c) && (aro_gc_stress_due(c)
                          || young_bytes + add > young_threshold
-                         || gc->common.external_bytes > old_major_threshold, 0)) {
+                         || gc->common.external_bytes > old_major_threshold), 0)) {
         maybe_collect_cold(c);
     }
 }
@@ -397,6 +391,7 @@ aro_gc_alloc_raw(CTX *c, size_t payload_size)
     gc->common.stats.total_bytes += payload_size;
     gc->common.stats.total_objects++;
     gc->common.stats.heap_bytes  += payload_size;
+    aro_gc_note_alloc(c, payload);
     return payload;
 }
 
@@ -860,3 +855,34 @@ aro_gc_size_of(void *p)
 #undef large_head
 #include "gc_inplace_mremap.h"
 #define large_head (gc->large_head)
+
+/* Nothing moves here: an ordinary byte payload is already pinned. */
+void *
+aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size)
+{
+    return aro_gc_alloc_byte_raw(c, payload_size);
+}
+
+bool
+aro_gc_pinned_p(const void *payload)
+{
+    (void)payload;
+    return true;
+}
+
+/* Every slot not on a freelist, then the large objects (garbage since the last collection included). */
+bool
+aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    for (int k = 0; k < NUM_SIZE_CLASSES; k++) {
+        const size_t sb = size_class_bytes[k], n = (PAGE_SIZE - PAGE_HDR_BYTES) / sb;
+        for (Page *p = page_head[k]; p != NULL; p = p->next)
+            for (size_t i = 0; i < n; i++) {
+                AroObjectHeader *const h = (AroObjectHeader *)((char *)p + PAGE_HDR_BYTES + i * sb);
+                if (!HDR_IS_FREE(h)) visit(arg, h);
+            }
+    }
+    for (LargeObj *lo = large_head; lo != NULL; lo = lo->next) visit(arg, large_payload(lo));
+    return true;
+}

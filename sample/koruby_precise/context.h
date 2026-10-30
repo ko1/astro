@@ -879,13 +879,13 @@ typedef struct KorbClass {
     struct korb_method **methods;    /* libc array of immortal entry ptrs (owner edge GC-forwarded) */
     uint32_t *mid_idx;               /* libc index mid → slot+1 of a big table, else NULL (korb_mtab_slot) */
     uint32_t mid_idx_mask;
-    /* the linearized MRO (korb_linearize_mro), libc; valid while mro_ser == *mro_ser_src (the vm's
-     * mro_serial: include / prepend / singleton bump it; the GC forwards a current one).  NULL src = not cached. */
+    /* the linearized MRO (korb_linearize_mro), libc; valid while mro_ser == vm->mro_serial
+     * (include / prepend / singleton bump it; the GC forwards a current one). */
     struct korb_cmc *cmc;           /* resolved-method answers kept across GCs (korb_class_find_method_cmc) */
     korb_value *mro_c;
     uint32_t mro_n;
     uint64_t mro_ser;
-    const uint64_t *mro_ser_src;
+    struct korb_vm *vm;             /* the owner: mro_serial, and vm->ctx for the side tables' write barrier */
     /* which AOT inline sends (enum korb_sdi bits) resolve to their builtin on this class, valid while
      * sdi_serial == vm->method_serial: a site whose own cache holds another class still answers inline */
     uint64_t sdi_ok, sdi_known, sdi_serial;
@@ -1001,7 +1001,8 @@ static inline ARO_BORROW korb_value *korb_items_data (KorbArrayItems *it) { retu
 static inline ARO_BORROW korb_value *korb_ary_ptr(const KorbArray *a) {
     return (korb_value *)(uintptr_t)((char *)a->items_priv + KORB_ARY_DATA_OFF);
 }
-static inline void *korb_ary_owner(const KorbArray *a) { return (void *)a->items_priv; }
+/* the Array, not the payload: a VALUE_ARRAY is scanned by its owner, so only the owner's barrier is seen */
+static inline void *korb_ary_owner(const KorbArray *a) { return (void *)(uintptr_t)a; }
 /* A Hash's [k0,v0,k1,v1,...] (inline after the object, or the payload's) and the object a write into them is barriered against. */
 #define KORB_HASH_EMBED_MAX 4u   /* pairs */
 #define KORB_HASH_DATA_OFF sizeof(KorbHash)   /* the pairs' offset in the object items_priv points at (payload padded to match) */
@@ -1009,7 +1010,7 @@ static inline ARO_BORROW korb_value *korb_hash_pairs_base(const KorbHash *h) {  
     return (korb_value *)(uintptr_t)((char *)h->items_priv + KORB_HASH_DATA_OFF);
 }
 static inline ARO_BORROW korb_value *korb_hash_pairs(const KorbHash *h) { return korb_hash_pairs_base(h) + 2 * (size_t)h->off; }
-static inline void *korb_hash_owner(const KorbHash *h) { return (void *)h->items_priv; }
+static inline void *korb_hash_owner(const KorbHash *h) { return (void *)(uintptr_t)h; }
 static inline ARO_BORROW char *korb_str_ptr(const KorbString *s) {
     return (char *)(uintptr_t)s->buf + KORB_STR_DATA_OFF;
 }
@@ -1917,9 +1918,16 @@ struct korb_vm {
     /* method_serial bumps for a change only a plain object's singleton sees (korb_sing_flush): the other classes'
      * cmc answers stay (their chains never pass through it).  Last so no offset moves. */
     uint64_t sing_serial_bumps;
+    struct CTX_struct *ctx;          /* the one CTX on this VM: write barriers from paths that hold only a class */
 };
 /* the epoch a struct korb_cmc is valid in: GCs forward the entries, singleton-only changes drop just that class's */
 #define KORB_CMC_EPOCH(vm) ((vm)->method_serial - (vm)->gc_serial_bumps - (vm)->sing_serial_bumps)
+/* a class gained edges in a table its SCAN_EDGES walks outside the payload (mro_c, cmc, method entries) */
+#define KORB_SIDE_WB(kc) ARO_WB_HOLDER((kc)->vm->ctx, (kc))
+/* marks a method-entry write whose entry no class owns (vm->methods / vm->orphans are roots): no barrier (codeql side_table_wb) */
+#define KORB_SIDE_ROOTED() ((void)0)
+/* an ended rep's edges are its Thread object's (SCAN_EDGES): the end, and a write after it, barrier that */
+#define KORB_THREAD_REP_WB(c, t) do { if (KORB_THREAD_REP_ENDED(t) && (t)->thval != KORB_NIL) ARO_WB_HOLDER((c), (void *)(uintptr_t)(t)->thval); } while (0)
 struct korb_cov_meth { uint32_t name, sl, sc, el, ec; uint64_t count; const void *entry; };
 /* branches: a construct's record (base) then its branches', in CRuby's id order (the record's index is its id) */
 struct korb_cov_br { uint32_t type, sl, sc, el, ec; bool base; uint64_t count; };   /* name 0: a block (its entry), a method once define_method'd */
@@ -2447,9 +2455,10 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
       }                                                                      \
       case KORB_OBJ_ARRAY: {                                                 \
         KorbArray *_a = (KorbArray *)(payload);                             \
+        KorbArrayItems *const _ai0 = _a->items_priv;                        \
         ARO_GC_VISIT_EDGE_PTR((ctx), edge_visit, &_a->items_priv);  /* may be _a itself */ \
-        {   /* re-read: the line above may have moved it */                  \
-            korb_value *const _ad = korb_ary_ptr(_a);                        \
+        {   /* the elements are wherever the visit left the payload's contents */ \
+            korb_value *const _ad = (korb_value *)(uintptr_t)((char *)ARO_GC_INTERIOR_AT(edge_visit, _ai0, _a->items_priv) + KORB_ARY_DATA_OFF); \
             for (uint32_t _ai2 = 0; _ai2 < _a->len; _ai2++)                 \
                 ARO_GC_VISIT_EDGE((ctx), edge_visit, &_ad[_ai2]);           \
         }                                                                    \
@@ -2471,9 +2480,10 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         break;                                                               \
       case KORB_OBJ_HASH: {                                                  \
         KorbHash *_hh = (KorbHash *)(payload);                              \
+        KorbArrayItems *const _hi0 = _hh->items_priv;                       \
         ARO_GC_VISIT_EDGE_PTR((ctx), edge_visit, &_hh->items_priv);  /* may be _hh itself */ \
-        {  /* pairs: [k0,v0,k1,v1,...], 2 per live pair (re-read: may have moved) */ \
-            korb_value *const _hd = korb_hash_pairs(_hh);                    \
+        {  /* pairs: [k0,v0,k1,v1,...], 2 per live pair, wherever the visit left them */ \
+            korb_value *const _hd = (korb_value *)(uintptr_t)((char *)ARO_GC_INTERIOR_AT(edge_visit, _hi0, _hh->items_priv) + KORB_HASH_DATA_OFF) + 2 * (size_t)_hh->off; \
             const uint32_t _hn = _hh->len * 2u;                             \
             for (uint32_t _hi = 0; _hi < _hn; _hi++)                        \
                 ARO_GC_VISIT_EDGE((ctx), edge_visit, &_hd[_hi]);            \
@@ -2553,7 +2563,9 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         (void)(payload_size);                                               \
         break;                                                               \
       }                                                                      \
-      case KORB_OBJ_FIBER:                                                   \
+      case KORB_OBJ_FIBER:   /* its KorbFiberRep is a root (vm->fiber_list), not a korb_thread */ \
+        (void)(payload_size);                                               \
+        break;                                                               \
       case KORB_OBJ_THREAD: {                                                \
         struct korb_thread *const _tr = ((KorbThread *)(payload))->rep;       \
         if (_tr != NULL && KORB_THREAD_REP_ENDED(_tr)) {                     \
@@ -2596,13 +2608,14 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
       case KORB_OBJ_OBJECT: {                                                \
         KorbObject *_ob = (KorbObject *)(payload);                          \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_ob->klass);                  \
+        KorbArrayItems *const _iv0 = _ob->ivars;                            \
         ARO_GC_VISIT_EDGE_PTR((ctx), edge_visit, &_ob->ivars);             \
         /* The live count is vm->shapes[shape_id].ivar_count, which this      \
          * macro has no CTX to reach — so walk ivar_capa instead.  That is    \
          * exact, not conservative: the store is zero-filled at alloc, only   \
          * ever grows, and korb_ivar_remove nils the slot it vacates. */      \
         if (_ob->ivars) {                                                    \
-            korb_value *const _od = korb_items_data(_ob->ivars);                  \
+            korb_value *const _od = korb_items_data(ARO_GC_INTERIOR_AT(edge_visit, _iv0, _ob->ivars)); \
             for (uint32_t _oi2 = 0; _oi2 < _ob->ivar_capa; _oi2++)          \
                 ARO_GC_VISIT_EDGE((ctx), edge_visit, &_od[_oi2]);           \
         }                                                                    \
@@ -2629,7 +2642,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
             for (uint32_t _ci = 0; _ci <= _cl->cmc->mask; _ci++)                 \
                 if (_cl->cmc->e[_ci].mid_plus1)                                  \
                     ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->cmc->e[_ci].def_class); \
-        if (_cl->mro_c && _cl->mro_ser_src && _cl->mro_ser == *_cl->mro_ser_src) \
+        if (_cl->mro_c && _cl->mro_ser == _cl->vm->mro_serial) \
             for (uint32_t _ri = 0; _ri < _cl->mro_n; _ri++)                 \
                 ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->mro_c[_ri]);     \
         /* method entries are immortal libc; forward each entry's owner edge. */ \
@@ -2648,9 +2661,10 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_ev->prev);   /* odd slots-ptr skipped, KorbEnv* fwd */ \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_ev->blk);    /* 0 / nil skipped, reified block Proc fwd */ \
         if (_ev->closed) {                                                   \
+            KorbArrayItems *const _vl0 = (KorbArrayItems *)(uintptr_t)_ev->vals; \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &_ev->vals);  /* open: loc->slots root */ \
             if (_ev->vals) {   /* allocated with exactly n slots */           \
-                korb_value *const _vd = korb_items_data((KorbArrayItems *)(uintptr_t)_ev->vals); \
+                korb_value *const _vd = korb_items_data(ARO_GC_INTERIOR_AT(edge_visit, _vl0, (KorbArrayItems *)(uintptr_t)_ev->vals)); \
                 for (uint32_t _vi = 0; _vi < _ev->n; _vi++)                 \
                     ARO_GC_VISIT_EDGE((ctx), edge_visit, &_vd[_vi]);        \
             }                                                                \

@@ -26,7 +26,8 @@
 #include "astro_debug.h"
 #include "gc.h"
 
-#define YOUNG_BYTES    ((size_t)16u << 20)        /* 16 MiB per young half */
+#define YOUNG_BYTES    ((size_t)16u << 20)        /* 16 MiB per young half: where a minor collection is due */
+#define YOUNG_VIRT_BYTES ARO_GC_REGION_VIRT_BYTES  /* reserved per half: GC.disable keeps allocating past YOUNG_BYTES */
 #define TENURED_BYTES  ARO_GC_REGION_VIRT_BYTES   /* 64 GiB virt */
 #define ALIGN8(n)      (((n) + 7u) & ~(size_t)7u)
 
@@ -49,6 +50,7 @@ _Static_assert(sizeof(AroObjectHeader) == 8, "head must be 8 bytes");
 #define HDR_FORWARDED    (uint16_t)0x0010u
 #define HDR_AGE_SHIFT    5
 #define HDR_AGE_MASK     ((uint16_t)0x0060u)
+#define HDR_PINNED_BIT   (uint16_t)0x0080u   /* aro_gc_alloc_byte_pinned_raw's: born in the (non-moving) tenured */
 #define PROMOTE_AGE      3u
 #define HDR_IS_FORWARDED(h)  (((h)->gc_flags & HDR_FORWARDED) != 0)
 #define HDR_SET_FORWARDED(h) ((h)->gc_flags |= HDR_FORWARDED)
@@ -167,18 +169,13 @@ aro_gc_init(CTX *c)
     c->astro_gc = gc;
     gc_ctx = c;
     old_major_threshold = MAJOR_THRESHOLD_MIN;
-    young_active_base = mmap_region(YOUNG_BYTES);
-    young_alt_base    = mmap_region(YOUNG_BYTES);
+    young_active_base = mmap_region(YOUNG_VIRT_BYTES);
+    young_alt_base    = mmap_region(YOUNG_VIRT_BYTES);
     young_top         = young_active_base;
     tenured_base = mmap_region(TENURED_BYTES);
     tenured_top  = tenured_base;
     tenured_end  = tenured_base + TENURED_BYTES;
-    if (getenv("BARUBY_GC_STRESS")) {
-        gc->common.stress = true;
-        if (getenv("ARO_GC_QUIET") == NULL)   /* opt-in silence: a spec may compare a child's stderr */
-            fprintf(stderr, "[aro_gc=mark_bump_gen] STRESS mode: collect on every alloc\n");
-    }
-    if (getenv("BARUBY_GC_PURGE")) ARO_GC_COMMON(c)->purge = true;
+    aro_gc_stress_init(c, "mark_bump_gen");
 }
 
 // ---------------------------------------------------------------------------
@@ -236,9 +233,11 @@ nursery_bump(CTX *c, size_t payload_size, size_t aligned)
         return old_alloc(gc, payload_size, aligned);
     }
 
-    if (__builtin_expect(gc->common.stress
-                         || (size_t)(young_top - young_active_base) + total > YOUNG_BYTES
-                         || gc->common.external_bytes > old_major_threshold, 0)) {
+    const size_t young_used = (size_t)(young_top - young_active_base);
+    if (__builtin_expect((!aro_gc_auto_disabled(c) &&
+                          (aro_gc_stress_due(c) || young_used + total > YOUNG_BYTES
+                           || gc->common.external_bytes > old_major_threshold))
+                         || young_used + total > YOUNG_VIRT_BYTES, 0)) {
         nursery_collect_cold(c, total);
     }
     AroObjectHeader *h = (AroObjectHeader *)young_top;
@@ -262,6 +261,7 @@ aro_gc_alloc_raw(CTX *c, size_t payload_size)
     gc->common.stats.total_bytes += payload_size;
     gc->common.stats.total_objects++;
     gc->common.stats.heap_bytes  += payload_size;
+    aro_gc_note_alloc(c, payload);
     return payload;
 }
 
@@ -421,7 +421,7 @@ minor_gc(CTX *c)
     young_from_end  = young_top;
     young_to_base   = young_alt_base;
     young_to_top    = young_to_base;
-    young_to_end    = young_to_base + YOUNG_BYTES;
+    young_to_end    = young_to_base + YOUNG_VIRT_BYTES;   /* GC.disable may have grown the young past YOUNG_BYTES */
     old_tenured_top = tenured_top;
 
     AROH_VISIT_ROOTS(c, gc, forward_edge_minor);
@@ -596,6 +596,8 @@ major_gc(CTX *c)
                 HDR_CLR_MARKED(h);
                 HDR_CLR_DIRTY(h);
                 live += h->gc_size;
+            } else {
+                h->gc_flags = HDR_FREE_BIT;   /* dead: no DIRTY left for the overflow walk, skipped by the heap walk */
             }
             p += total;
         }
@@ -641,8 +643,8 @@ aro_gc_fini(CTX *c)
     ASTroGC *gc = ARO_GC_INSTANCE(c);
     if (!gc) return;
     aro_gc_finalize_fini(c);
-    if (young_active_base) munmap(young_active_base, YOUNG_BYTES);
-    if (young_alt_base)    munmap(young_alt_base,    YOUNG_BYTES);
+    if (young_active_base) munmap(young_active_base, YOUNG_VIRT_BYTES);
+    if (young_alt_base)    munmap(young_alt_base,    YOUNG_VIRT_BYTES);
     if (tenured_base)      munmap(tenured_base,      TENURED_BYTES);
     free(scan_buf);
     free(gray_buf);
@@ -656,4 +658,40 @@ aro_gc_size_of(void *p)
 {
     AroObjectHeader *h = (AroObjectHeader *)p;
     return h->gc_size;
+}
+
+/* Born in the tenured, which a major sweeps in place and never moves. */
+void *
+aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    AroObjectHeader *const h = old_alloc(gc, payload_size, ALIGN8(payload_size));
+    h->gc_flags |= HDR_PINNED_BIT;
+    gc->common.stats.total_bytes += payload_size;
+    gc->common.stats.heap_bytes  += payload_size;
+    return h;
+}
+
+bool
+aro_gc_pinned_p(const void *payload)
+{
+    return (((const AroObjectHeader *)payload)->gc_flags & HDR_PINNED_BIT) != 0;
+}
+
+/* The young is a gapless bump region; the tenured too, its dead marked FREE by the last major. */
+bool
+aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    for (char *p = young_active_base; p < young_top; ) {
+        AroObjectHeader *const h = (AroObjectHeader *)p;
+        p += ALIGN8(h->gc_size);
+        visit(arg, h);
+    }
+    for (char *p = tenured_base; p < tenured_top; ) {
+        AroObjectHeader *const h = (AroObjectHeader *)p;
+        p += ALIGN8(h->gc_size);
+        if (!HDR_IS_FREE(h)) visit(arg, h);
+    }
+    return true;
 }

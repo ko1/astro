@@ -92,6 +92,31 @@ aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
     return false;
 }
 
+bool
+aro_gc_stress_init(CTX *c, const char *backend)
+{
+    AroGcCommonState *const cs = ARO_GC_COMMON(c);
+    const char *env = getenv("ASTRO_GC_STRESS");
+    if (!env) env = getenv("BARUBY_GC_STRESS");
+    cs->purge = getenv("ASTRO_GC_PURGE") != NULL || getenv("BARUBY_GC_PURGE") != NULL;
+    cs->stress = env != NULL;
+    cs->stress_interval = 1;
+    cs->stress_count = 0;
+    if (cs->stress && *env) {
+        char *endp = NULL;
+        const unsigned long long n = strtoull(env, &endp, 10);
+        if (endp && *endp == '\0' && n >= 1) cs->stress_interval = n;
+    }
+    if ((cs->stress || cs->purge) && getenv("ARO_GC_QUIET") == NULL) {
+        if (cs->stress && cs->stress_interval > 1)
+            fprintf(stderr, "[aro_gc=%s] STRESS (GC every %llu allocs)%s\n", backend,
+                    (unsigned long long)cs->stress_interval, cs->purge ? " PURGE" : "");
+        else
+            fprintf(stderr, "[aro_gc=%s]%s%s\n", backend, cs->stress ? " STRESS (GC every alloc)" : "", cs->purge ? " PURGE" : "");
+    }
+    return cs->stress;
+}
+
 /* Restore framework-owned head fields after a `aro_gc_alloc` + memcpy
  * realloc.  The memcpy from the OLD payload overwrites the freshly-init'd
  * head of NEW (head is at payload offset 0).  Sample calls this from its

@@ -216,6 +216,8 @@ typedef struct AroGcCommonState {
      * not allocate.  A sample that wants every allocation sets `stress` with a huge stress_interval too, so the
      * inline fast path sends them all here (koruby's ObjectSpace.trace_object_allocations).  Copy backend only. */
     void          (*alloc_hook)(void *ctx, void *payload);
+    /* set while a sliding compactor runs aro_gc_finalize_walk before its slide (aro_gc_finalize_contents) */
+    bool            finalize_in_place;
 } AroGcCommonState;
 
 #endif  /* ASTRO_PRECISE_GC_TYPES_H */

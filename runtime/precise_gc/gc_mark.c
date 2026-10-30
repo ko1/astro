@@ -113,7 +113,9 @@ large_payload(LargeObj *lo)
     return (void *)(lo + 1);
 }
 
+#ifndef GC_THRESHOLD_MIN             /* koruby_precise builds with 4 MiB (its Makefile) */
 #define GC_THRESHOLD_MIN     (16u * 1024u * 1024u)
+#endif
 #define GC_THRESHOLD_FACTOR  2
 
 // ----------------------------------------------------------------------------
@@ -144,13 +146,7 @@ aro_gc_init(CTX *c)
     gc->ctx = c;
     gc->gc_threshold = GC_THRESHOLD_MIN;
     c->astro_gc = gc;
-    if (getenv("BARUBY_GC_STRESS")) {
-        gc->common.stress = true;
-        gc->gc_threshold = 0;
-        if (getenv("ARO_GC_QUIET") == NULL)   /* opt-in silence: a spec may compare a child's stderr */
-            fprintf(stderr, "[aro_gc=mark] STRESS mode: collect on every alloc\n");
-    }
-    if (getenv("BARUBY_GC_PURGE")) ARO_GC_COMMON(c)->purge = true;
+    aro_gc_stress_init(c, "mark");
 }
 
 // ---------------------------------------------------------------------------
@@ -241,7 +237,8 @@ void *
 aro_gc_alloc_raw(CTX *c, size_t payload_size)
 {
     ASTroGC *gc = ARO_GC_INSTANCE(c);
-    if (gc->common.stress || gc->bytes_since_gc + gc->common.external_bytes + payload_size > gc->gc_threshold) {
+    if (!aro_gc_auto_disabled(c) &&
+        (aro_gc_stress_due(c) || gc->bytes_since_gc + gc->common.external_bytes + payload_size > gc->gc_threshold)) {
         gc_collect_internal(c);
     }
     size_t aligned = ALIGN8(payload_size);
@@ -256,6 +253,7 @@ aro_gc_alloc_raw(CTX *c, size_t payload_size)
     gc->common.stats.total_bytes += payload_size;
     gc->common.stats.total_objects++;
     gc->common.stats.heap_bytes  += payload_size;
+    aro_gc_note_alloc(c, payload);
     return payload;
 }
 
@@ -263,7 +261,8 @@ void *
 aro_gc_alloc_byte_raw(CTX *c, size_t payload_size)
 {
     ASTroGC *gc = ARO_GC_INSTANCE(c);
-    if (gc->common.stress || gc->bytes_since_gc + gc->common.external_bytes + payload_size > gc->gc_threshold) {
+    if (!aro_gc_auto_disabled(c) &&
+        (aro_gc_stress_due(c) || gc->bytes_since_gc + gc->common.external_bytes + payload_size > gc->gc_threshold)) {
         gc_collect_internal(c);
     }
     size_t aligned = ALIGN8(payload_size);
@@ -445,4 +444,35 @@ size_t
 aro_gc_size_of(void *p)
 {
     return ((AroObjectHeader *)p)->gc_size;
+}
+
+/* Nothing moves here: an ordinary byte payload is already pinned. */
+void *
+aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size)
+{
+    return aro_gc_alloc_byte_raw(c, payload_size);
+}
+
+bool
+aro_gc_pinned_p(const void *payload)
+{
+    (void)payload;
+    return true;
+}
+
+/* Every slot not on a freelist, then the large objects (garbage since the last collection included). */
+bool
+aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    for (int k = 0; k < NUM_SIZE_CLASSES; k++) {
+        const size_t sb = size_class_bytes[k], n = (PAGE_SIZE - PAGE_HDR_BYTES) / sb;
+        for (Page *p = gc->page_head[k]; p != NULL; p = p->next)
+            for (size_t i = 0; i < n; i++) {
+                AroObjectHeader *const h = (AroObjectHeader *)((char *)p + PAGE_HDR_BYTES + i * sb);
+                if (!HDR_IS_FREE(h)) visit(arg, h);
+            }
+    }
+    for (LargeObj *lo = gc->large_head; lo != NULL; lo = lo->next) visit(arg, large_payload(lo));
+    return true;
 }

@@ -27,6 +27,11 @@
 #include "astro_debug.h"
 #include "gc.h"
 
+static void fwd_edge(void *ctx, void **slot);
+/* the pointer-update pass runs before the slide: a payload buffer's contents are still at the old address */
+#undef ARO_GC_INTERIOR_AT
+#define ARO_GC_INTERIOR_AT(fn, old, new) ((fn) == fwd_edge ? (old) : (new))
+
 /* iter 75 Step C: framework GCHeader 廃止、 AroObjectHeader at offset 0、
  * fwd は head.gc_fwd (HAS_FWD) を再利用。 */
 _Static_assert(sizeof(AroObjectHeader) == 16, "moving GC: head must be 16 B");
@@ -35,13 +40,16 @@ _Static_assert(sizeof(AroObjectHeader) == 16, "moving GC: head must be 16 B");
 #define HDR_MARKED(h)      (((h)->gc_flags & HDR_MARKED_BIT) != 0)
 #define HDR_SET_MARKED(h)  ((h)->gc_flags |= HDR_MARKED_BIT)
 #define HDR_CLR_MARKED(h)  ((h)->gc_flags &= (uint16_t)~HDR_MARKED_BIT)
+#define HDR_LARGE_BIT    (uint16_t)0x0002u   /* a LargeObj: never slides (aro_gc_pinned_p) */
 
 #define REGION_BYTES ARO_GC_REGION_VIRT_BYTES   /* 64 GiB virtual, lazy-paged */
 #define ALIGN8(n)    (((n) + 7u) & ~(size_t)7u)
 
 /* Adaptive GC trigger: max(16 MiB, 2 × live_post_compact).  Previously
  * region-fill basis only (= effectively never with 64 GiB virtual). */
+#ifndef GC_THRESHOLD_MIN             /* koruby_precise builds with 4 MiB (its Makefile) */
 #define GC_THRESHOLD_MIN     (16u * 1024u * 1024u)
+#endif
 #define GC_THRESHOLD_FACTOR  2
 
 /* Large-object threshold.  Payloads >= this size go to a separately-
@@ -110,12 +118,7 @@ aro_gc_init(CTX *c)
     if (region_base == MAP_FAILED) { perror("mmap"); abort(); }
     region_top = region_base;
     region_end = region_base + REGION_BYTES;
-    if (getenv("BARUBY_GC_STRESS")) {
-        gc->common.stress = true;
-        if (getenv("ARO_GC_QUIET") == NULL)   /* opt-in silence: a spec may compare a child's stderr */
-            fprintf(stderr, "[aro_gc=mark_compact] STRESS mode: collect on every alloc\n");
-    }
-    if (getenv("BARUBY_GC_PURGE")) ARO_GC_COMMON(c)->purge = true;
+    aro_gc_stress_init(c, "mark_compact");
 }
 
 // ---------------------------------------------------------------------------
@@ -140,8 +143,8 @@ bump(CTX *c, size_t payload_size, size_t aligned)
 {
     ASTroGC *gc = ARO_GC_INSTANCE(c);
     size_t total = aligned;
-    if (__builtin_expect(gc->common.stress
-                         || bytes_since_gc + gc->common.external_bytes + payload_size > gc_threshold
+    if (__builtin_expect((!aro_gc_auto_disabled(c) &&
+                          (aro_gc_stress_due(c) || bytes_since_gc + gc->common.external_bytes + payload_size > gc_threshold))
                          || region_top + total > region_end, 0)) {
         bump_cold(c, total);
     }
@@ -158,8 +161,8 @@ bump(CTX *c, size_t payload_size, size_t aligned)
 static AroObjectHeader *large_alloc(CTX *c, size_t payload_size, size_t aligned)
 {
     ASTroGC *gc = ARO_GC_INSTANCE(c);
-    if (__builtin_expect(gc->common.stress
-                         || bytes_since_gc + gc->common.external_bytes + payload_size > gc_threshold, 0)) {
+    if (__builtin_expect(!aro_gc_auto_disabled(c) &&
+                         (aro_gc_stress_due(c) || bytes_since_gc + gc->common.external_bytes + payload_size > gc_threshold), 0)) {
         gc_collect_internal(c);
     }
     LargeObj *lo = (LargeObj *)malloc(sizeof(LargeObj) + aligned);
@@ -168,7 +171,7 @@ static AroObjectHeader *large_alloc(CTX *c, size_t payload_size, size_t aligned)
     large_head = lo;
     AroObjectHeader *h = (AroObjectHeader *)large_payload(lo);
     h->flags    = 0;
-    h->gc_flags = 0;
+    h->gc_flags = HDR_LARGE_BIT;
     h->gc_size  = (uint32_t)payload_size;
     h->gc_fwd   = NULL;
     bytes_since_gc += payload_size;
@@ -190,6 +193,7 @@ aro_gc_alloc_raw(CTX *c, size_t payload_size)
     gc->common.stats.total_bytes += payload_size;
     gc->common.stats.total_objects++;
     gc->common.stats.heap_bytes  += payload_size;
+    aro_gc_note_alloc(c, payload);
     return payload;
 }
 
@@ -377,6 +381,14 @@ gc_collect_internal(CTX *c)
         }
     }
 
+    /* Finalize pass, before the pointer update: each live object's OLD-location header has HDR_MARKED and
+     * gc_fwd = its destination (self for large objs), dead ones gc_fwd == NULL, and every object still holds
+     * its pre-GC pointers at its old address — the state a weak walk can read contents in
+     * (aro_gc_finalize_contents).  After the update the old copies point at addresses the slide has not filled. */
+    gc->common.finalize_in_place = true;
+    aro_gc_finalize_walk(c);
+    gc->common.finalize_in_place = false;
+
     // (3) Update outgoing pointers inside each live object (region + large).
     {
         char *p = region_base;
@@ -394,13 +406,6 @@ gc_collect_internal(CTX *c)
     // (4) Update roots.
     AROH_VISIT_ROOTS(c, gc, fwd_edge);
 
-    /* Finalize pass.  At this point each live object's OLD-location header
-     * still has HDR_MARKED set AND its gc_fwd field holds the destination
-     * address (= post-slide new addr, OR self-addr for large objs).
-     * Dead objects have gc_fwd == NULL.  We must run before (5) slide, as
-     * the slide both clears HDR_MARKED/gc_fwd and memmoves the data away
-     * from the OLD location. */
-    aro_gc_finalize_walk(c);
 
     // (5) Slide live region objects to their forwarding addresses.
     //     Large objs don't slide — they stay in place.
@@ -509,4 +514,35 @@ aro_gc_size_of(void *p)
 {
     AroObjectHeader *h = (AroObjectHeader *)p;
     return h->gc_size;
+}
+
+/* A large object never slides: a pinned byte payload is one whatever its size. */
+void *
+aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size)
+{
+    ASTroGC *gc = ARO_GC_INSTANCE(c);
+    void *const payload = large_alloc(c, payload_size, ALIGN8(payload_size));
+    gc->common.stats.total_bytes += payload_size;
+    gc->common.stats.heap_bytes  += payload_size;
+    return payload;
+}
+
+bool
+aro_gc_pinned_p(const void *payload)
+{
+    return (((const AroObjectHeader *)payload)->gc_flags & HDR_LARGE_BIT) != 0;
+}
+
+/* The region is gapless between collections (bump, and compacted after one), then the large objects. */
+bool
+aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    for (char *p = region_base; p < region_top; ) {
+        AroObjectHeader *const h = (AroObjectHeader *)p;
+        p += ALIGN8(h->gc_size);
+        visit(arg, h);
+    }
+    for (LargeObj *lo = large_head; lo != NULL; lo = lo->next) visit(arg, large_payload(lo));
+    return true;
 }

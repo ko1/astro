@@ -85,6 +85,7 @@ aro_gc_alloc_raw(CTX *c, size_t payload_size)
     ARO_GC_COMMON(c)->stats.total_bytes += payload_size;
     ARO_GC_COMMON(c)->stats.total_objects++;
     ARO_GC_COMMON(c)->stats.heap_bytes  += payload_size;
+    aro_gc_note_alloc(c, payload);
     return payload;
 }
 
@@ -103,8 +104,7 @@ aro_gc_alloc_byte_raw(CTX *c, size_t payload_size)
 void
 aro_gc_collect(CTX *c)
 {
-    (void)c;
-    // no-op
+    ARO_GC_COMMON(c)->stats.gc_count++;   /* a collection that reclaims nothing (GC.count still counts GC.start) */
 }
 
 /* gc_bump never reclaims — same contract as gc_none.  Always-alive. */
@@ -133,4 +133,31 @@ size_t
 aro_gc_size_of(void *p)
 {
     return ((AroObjectHeader *)p)->gc_size;
+}
+
+/* Nothing moves here: an ordinary byte payload is already pinned. */
+void *
+aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size)
+{
+    return aro_gc_alloc_byte_raw(c, payload_size);
+}
+
+bool
+aro_gc_pinned_p(const void *payload)
+{
+    (void)payload;
+    return true;
+}
+
+/* The region is gapless: object after object by gc_size. */
+bool
+aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
+{
+    const ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    for (char *p = gc->region_base; p < gc->region_top; ) {
+        AroObjectHeader *const h = (AroObjectHeader *)p;
+        p += ALIGN8(h->gc_size);
+        visit(arg, h);
+    }
+    return true;
 }

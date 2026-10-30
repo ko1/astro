@@ -26,7 +26,13 @@
 #include "astro_debug.h"
 #include "gc.h"
 
-#define YOUNG_BYTES    ((size_t)16u << 20)        /* 16 MiB per young half */
+static void fwd_edge_compact(void *ctx, void **slot);
+/* the pointer-update pass runs before the slide: a payload buffer's contents are still at the old address */
+#undef ARO_GC_INTERIOR_AT
+#define ARO_GC_INTERIOR_AT(fn, old, new) ((fn) == fwd_edge_compact ? (old) : (new))
+
+#define YOUNG_BYTES    ((size_t)16u << 20)        /* 16 MiB per young half: where a minor collection is due */
+#define YOUNG_VIRT_BYTES ARO_GC_REGION_VIRT_BYTES  /* reserved per half: GC.disable keeps allocating past YOUNG_BYTES */
 #define TENURED_BYTES  ARO_GC_REGION_VIRT_BYTES   /* 64 GiB virt */
 #define ALIGN8(n)      (((n) + 7u) & ~(size_t)7u)
 
@@ -105,6 +111,7 @@ typedef struct ASTroGC {
     char *from_end_cur;
 
     bool  in_minor;
+    struct PinnedObj *pinned_head;   /* aro_gc_alloc_byte_pinned_raw's, outside both spaces */
     bool  force_promote;     /* during major-fold-young: ignore age */
     bool  scan_saw_young;
 } ASTroGC;
@@ -140,6 +147,12 @@ typedef struct ASTroGC {
 
 const char *aro_gc_backend_name = "mark_compact_gen";
 
+typedef struct PinnedObj {
+    struct PinnedObj *next;
+    void *pad;   /* keeps the payload 16-aligned */
+} PinnedObj;
+static inline void *pinned_payload(PinnedObj *po) { return (void *)(po + 1); }
+
 static char *
 mmap_region(size_t bytes)
 {
@@ -157,20 +170,15 @@ aro_gc_init(CTX *c)
     c->astro_gc = gc;
     gc_ctx = c;
     old_major_threshold = MAJOR_THRESHOLD_MIN;
-    young_active_base = mmap_region(YOUNG_BYTES);
-    young_alt_base    = mmap_region(YOUNG_BYTES);
+    young_active_base = mmap_region(YOUNG_VIRT_BYTES);
+    young_alt_base    = mmap_region(YOUNG_VIRT_BYTES);
     young_top         = young_active_base;
 
     tenured_base = mmap_region(TENURED_BYTES);
     tenured_top  = tenured_base;
     tenured_end  = tenured_base + TENURED_BYTES;
 
-    if (getenv("BARUBY_GC_STRESS")) {
-        gc->common.stress = true;
-        if (getenv("ARO_GC_QUIET") == NULL)   /* opt-in silence: a spec may compare a child's stderr */
-            fprintf(stderr, "[aro_gc=mark_compact_gen] STRESS mode: collect on every alloc\n");
-    }
-    if (getenv("BARUBY_GC_PURGE")) ARO_GC_COMMON(c)->purge = true;
+    aro_gc_stress_init(c, "mark_compact_gen");
 }
 
 // ---------------------------------------------------------------------------
@@ -232,9 +240,11 @@ nursery_bump(CTX *c, size_t payload_size, size_t aligned)
         return pretenure_alloc(c, payload_size, total);
     }
 
-    if (__builtin_expect(gc->common.stress
-                         || (size_t)(young_top - young_active_base) + total > YOUNG_BYTES
-                         || gc->common.external_bytes > old_major_threshold, 0)) {
+    const size_t young_used = (size_t)(young_top - young_active_base);
+    if (__builtin_expect((!aro_gc_auto_disabled(c) &&
+                          (aro_gc_stress_due(c) || young_used + total > YOUNG_BYTES
+                           || gc->common.external_bytes > old_major_threshold))
+                         || young_used + total > YOUNG_VIRT_BYTES, 0)) {
         nursery_collect_cold(c, total);
     }
     AroObjectHeader *h = (AroObjectHeader *)young_top;
@@ -259,6 +269,7 @@ aro_gc_alloc_raw(CTX *c, size_t payload_size)
     gc->common.stats.total_bytes += payload_size;
     gc->common.stats.total_objects++;
     gc->common.stats.heap_bytes  += payload_size;
+    aro_gc_note_alloc(c, payload);
     return payload;
 }
 
@@ -442,7 +453,7 @@ minor_gc(CTX *c)
     young_from_end  = young_top;
     young_to_base   = young_alt_base;
     young_to_top    = young_to_base;
-    young_to_end    = young_to_base + YOUNG_BYTES;
+    young_to_end    = young_to_base + YOUNG_VIRT_BYTES;   /* GC.disable may have grown the young past YOUNG_BYTES */
     old_tenured_top = tenured_top;
 
     struct timespec tminor = aro_gc_phase_begin();
@@ -636,28 +647,11 @@ major_fold_young(ASTroGC *gc, CTX *c)
 
     tenured_top = to_top;
 
-    /* Re-home finalize-list entries that fold just promoted out of young, while
-     * gc_fwd still points to the tenured copy.  A promoted (live) entry is
-     * forwarded to its tenured address (the major finalize_walk below then
-     * forwards it again across the compaction slide); an un-promoted (dead) young
-     * entry is finalized now.  Without this the major walk would dereference a
-     * stale young address (cleared just below) and mis-finalize — e.g. run
-     * mpz_clear on reused memory and free an unrelated libc allocation. */
-    {
-        AroGcCommonState *const cs = &gc->common;
-        size_t w = 0;
-        for (size_t i = 0; i < cs->finalize_count; i++) {
-            void *const fp = cs->finalize_list[i];
-            if ((char *)fp >= young_active_base && (char *)fp < from_end_cur) {
-                AroObjectHeader *const fh = (AroObjectHeader *)fp;
-                if (fh->gc_fwd) cs->finalize_list[w++] = fh->gc_fwd;   /* promoted → tenured */
-                else            AROH_FINALIZE(fp);                      /* died in young */
-            } else {
-                cs->finalize_list[w++] = fp;                           /* tenured: handled by the major walk */
-            }
-        }
-        cs->finalize_count = w;
-    }
+    /* The weak side (finalize list and the sample's AROH_WEAK_WALK tables) follows the fold while gc_fwd still
+     * points at the tenured copies (cleared just below): a promoted entry moves to its tenured address, a young
+     * one that was not promoted is dead.  The major walk then forwards the survivors across the slide.  Without
+     * this the major walk would read the stale young address and drop (or mis-finalize) every young referent. */
+    aro_gc_finalize_walk(c);
 
     young_top = young_active_base;
     /* Clear gc_fwd on stale young objs. */
@@ -706,6 +700,12 @@ major_gc(CTX *c)
         }
     }
 
+    /* Finalize pass before the pointer update (gc_fwd set on live, NULL on dead; contents and their
+     * pointers still pre-GC at the old addresses: aro_gc_finalize_contents). */
+    gc->common.finalize_in_place = true;
+    aro_gc_finalize_walk(c);
+    gc->common.finalize_in_place = false;
+
     /* Update interior pointers. */
     {
         char *p = tenured_base;
@@ -721,8 +721,6 @@ major_gc(CTX *c)
 
     AROH_VISIT_ROOTS(c, gc, fwd_edge_compact);
 
-    /* Finalize pass before slide (= gc_fwd still set on live, NULL on dead). */
-    aro_gc_finalize_walk(c);
 
     /* Slide.  Memmove runs of live → their new addrs. */
     {
@@ -767,6 +765,13 @@ major_gc(CTX *c)
         old_major_threshold = next < MAJOR_THRESHOLD_MIN ? MAJOR_THRESHOLD_MIN : next;
     }
 
+    for (PinnedObj **link = &gc->pinned_head; *link != NULL; ) {   /* a pinned payload the mark did not reach is garbage */
+        PinnedObj *const po = *link;
+        AroObjectHeader *const ph = (AroObjectHeader *)pinned_payload(po);
+        if (HDR_MARKED(ph)) { HDR_CLR_MARKED(ph); link = &po->next; }
+        else { *link = po->next; free(po); }
+    }
+
     gc->common.stats.gc_count++;
     gc->common.stats.major_count++;
     aro_gc_time_end(c, t0);
@@ -787,6 +792,10 @@ aro_gc_finalize_check(CTX *c, void *payload)
         if (h->gc_fwd) return h->gc_fwd;
         return in_young_from(gc, payload) ? NULL : payload;
     }
+    if (force_promote) {   /* the fold's walk: the young folded into the tenured, nothing else decided yet */
+        if ((char *)payload >= young_active_base && (char *)payload < from_end_cur) return h->gc_fwd;
+        return payload;
+    }
     /* Major between forward-addr pass and slide. */
     return HDR_MARKED(h) ? h->gc_fwd : NULL;
 }
@@ -797,8 +806,9 @@ aro_gc_fini(CTX *c)
     ASTroGC *gc = ARO_GC_INSTANCE(c);
     if (!gc) return;
     aro_gc_finalize_fini(c);
-    if (young_active_base) munmap(young_active_base, YOUNG_BYTES);
-    if (young_alt_base)    munmap(young_alt_base,    YOUNG_BYTES);
+    if (young_active_base) munmap(young_active_base, YOUNG_VIRT_BYTES);
+    if (young_alt_base)    munmap(young_alt_base,    YOUNG_VIRT_BYTES);
+    for (PinnedObj *po = gc->pinned_head, *nx; po != NULL; po = nx) { nx = po->next; free(po); }
     if (tenured_base)      munmap(tenured_base,      TENURED_BYTES);
     free(remset_buf);
     free(gray_buf);
@@ -811,4 +821,47 @@ aro_gc_size_of(void *p)
 {
     AroObjectHeader *h = (AroObjectHeader *)p;
     return h->gc_size;
+}
+
+/* Outside both spaces (malloc'd), never moved: its gc_fwd is itself, so the compaction's pointer update keeps
+ * it; the first major that does not mark it frees it. */
+void *
+aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    PinnedObj *const po = malloc(sizeof(PinnedObj) + ALIGN8(payload_size));
+    if (po == NULL) { fprintf(stderr, "aro_gc=mark_compact_gen: OOM (pinned %zu)\n", payload_size); abort(); }
+    po->next = gc->pinned_head;
+    gc->pinned_head = po;
+    AroObjectHeader *const h = (AroObjectHeader *)pinned_payload(po);
+    h->flags = 0;
+    h->gc_flags = HDR_OLD_BIT;
+    h->gc_size = (uint32_t)payload_size;
+    h->gc_fwd = h;
+    gc->common.stats.total_bytes += payload_size;
+    gc->common.stats.heap_bytes  += payload_size;
+    return h;
+}
+
+bool
+aro_gc_pinned_p(const void *payload)
+{
+    const AroObjectHeader *const h = (const AroObjectHeader *)payload;
+    return h->gc_fwd == h;   /* only a pinned payload is its own forwarding address outside a collection */
+}
+
+/* The young and the tenured are gapless bump regions; then the pinned payloads. */
+bool
+aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    char *const ranges[2][2] = { { young_active_base, young_top }, { tenured_base, tenured_top } };
+    for (int r = 0; r < 2; r++)
+        for (char *p = ranges[r][0]; p < ranges[r][1]; ) {
+            AroObjectHeader *const h = (AroObjectHeader *)p;
+            p += ALIGN8(h->gc_size);
+            visit(arg, h);
+        }
+    for (PinnedObj *po = gc->pinned_head; po != NULL; po = po->next) visit(arg, pinned_payload(po));
+    return true;
 }

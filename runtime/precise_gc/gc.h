@@ -198,6 +198,15 @@ extern const char *aro_gc_backend_name;
 #define ARO_GC_VISIT_EDGE_PTR(ctx, fn, slot_ptr)                               \
     ((fn)((ctx), (void **)(uintptr_t)(slot_ptr)))
 
+/* Where an edge's target keeps its contents right after `fn` visited the edge, for a
+ * SCAN_EDGES that goes on to read them (an owner walking its payload buffer): `old` is the
+ * pointer before the visit, `new` the slot after it.  A Cheney forward has copied the target
+ * and a non-moving mark left it in place, so `new`; a sliding compactor updates every
+ * pointer before it moves anything, so it redefines this to answer `old` for that pass. */
+#ifndef ARO_GC_INTERIOR_AT
+#define ARO_GC_INTERIOR_AT(fn, old, new) ((void)(old), (new))
+#endif
+
 /* ---------------------------------------------------------------------------
  * ARO_ROOT_SCOPE — lexical precise-root scope.
  *
@@ -438,8 +447,11 @@ void *aro_gc_alloc_byte_raw(CTX *c, size_t payload_size);
 ARO_VALUE aro_gc_alloc_byte(CTX *c, size_t payload_size);
 
 /* Non-moving byte payload (a raw pointer into it survives collections — a C
- * extension's RSTRING_PTR).  NULL when the backend has no such space (only
- * gc_copy implements it); aro_gc_pinned_p tells whether a payload is in it. */
+ * extension's RSTRING_PTR).  A non-moving backend hands out an ordinary one; a
+ * moving one keeps a space it never moves (gc_copy / mark_compact: the large
+ * objects, the generational ones: a pinned list or the non-moving tenured).
+ * aro_gc_pinned_p tells whether a payload is in it.  The weak default in
+ * gc_common.c answers NULL (no such space). */
 void *aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size);
 bool  aro_gc_pinned_p(const void *payload);
 
@@ -488,9 +500,9 @@ void *aro_gc_realloc_in_place(CTX *c, void *old, size_t new_size);
 
 void  aro_gc_collect(CTX *c);
 
-/* Optional backend hook: enumerate every allocated payload in the heap
- * (backs a sample's ObjectSpace.each_object).  Returns false when the
- * backend cannot walk — the default in gc_common.c is weak and does so.
+/* Backend hook: enumerate every allocated payload in the heap (backs a
+ * sample's ObjectSpace.each_object).  Every backend implements it; it returns
+ * false when it cannot walk — the weak default in gc_common.c does so.
  *
  * The visitor MUST NOT allocate: a GC mid-walk moves objects and leaves
  * the cursor pointing at from-space.  It may see garbage that is not yet
@@ -498,6 +510,38 @@ void  aro_gc_collect(CTX *c);
  * spent on this unless it is called — no per-alloc or per-collect
  * bookkeeping exists to support it. */
 bool  aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg);
+
+/* STRESS / PURGE from the environment, alike in every backend: ASTRO_GC_STRESS (or BARUBY_GC_STRESS) = N
+ * collects at every Nth allocation (1, or no number: every one), *_PURGE sets `purge`; the banner names
+ * `backend` unless ARO_GC_QUIET.  Returns whether STRESS is on. */
+bool  aro_gc_stress_init(CTX *c, const char *backend);
+
+/* The stress part of an allocation-driven trigger: this allocation is the Nth (call once per allocation). */
+static inline bool
+aro_gc_stress_due(CTX *c)
+{
+    AroGcCommonState *const cs = ARO_GC_COMMON(c);
+    if (__builtin_expect(!cs->stress, 1)) return false;
+    if (cs->stress_interval <= 1) return true;
+    if (++cs->stress_count < cs->stress_interval) return false;
+    cs->stress_count = 0;
+    return true;
+}
+
+/* GC.disable: an allocation-driven trigger does not collect while the backend has room to grow instead. */
+static inline bool
+aro_gc_auto_disabled(CTX *c)
+{
+    return ARO_GC_COMMON(c)->disabled;
+}
+
+/* Every object allocation reports here (ObjectSpace.trace_object_allocations); byte buffers do not. */
+static inline void
+aro_gc_note_alloc(CTX *c, void *payload)
+{
+    AroGcCommonState *const cs = ARO_GC_COMMON(c);
+    if (__builtin_expect(cs->alloc_hook != NULL, 0)) cs->alloc_hook(c, payload);
+}
 
 /* ---------------------------------------------------------------------------
  * Finalizer API — weak-reference + post-mark sweep pass.
@@ -531,6 +575,15 @@ bool  aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *
 void  aro_gc_finalize_register(CTX *c, void *payload);
 void *aro_gc_finalize_check   (CTX *c, void *payload);
 void  aro_gc_finalize_walk    (CTX *c);
+/* Inside the walk (AROH_WEAK_WALK): where a live object's contents are, given its address before this
+ * collection — its new copy, or the old address while a sliding compactor walks before its slide (the
+ * pointers inside are then pre-GC ones too).  NULL when it is dead. */
+static inline void *
+aro_gc_finalize_contents(CTX *c, void *payload)
+{
+    void *const np = aro_gc_finalize_check(c, payload);
+    return np != NULL && ARO_GC_COMMON(c)->finalize_in_place ? payload : np;
+}
 
 /* Release the finalize_list backing storage.  Called from each backend's
  * aro_gc_fini.  Does NOT invoke AROH_FINALIZE on the still-live
@@ -728,6 +781,10 @@ aro_gc_store_bulk(CTX *c, void *holder, ARO_VALUE *dst, const ARO_VALUE *src, si
     aro_gc_store((c), (holder), (ARO_VALUE *)(uintptr_t)(slot), (v))
 #define ARO_STORE_BULK(c, holder, dst, src, n) \
     aro_gc_store_bulk((c), (holder), (ARO_VALUE *)(uintptr_t)(dst), (src), (n))
+/* The barrier alone: holder's edges changed in memory it does not contain (a side table its
+ * SCAN_EDGES walks), already written. */
+#define ARO_WB_HOLDER(c, holder) \
+    aro_gc_store_bulk((c), (holder), NULL, NULL, 0)
 
 /* ARO_GC_RAW_STORE — direct write to an ARO_GC_EDGE-qualified slot that
  * bypasses BOTH the write barrier AND the audit const qualifier.  Use
