@@ -892,7 +892,15 @@ for は obj.each にブロックを渡して回す（korb_for_each）。範囲�
   （immix 系は block ごとに先頭ビットマップ、世代別は nursery の仮想予約を広げ GC.disable で伸ばす）。
 - mark_bitmap_gen / mark_card_gen の大きいオブジェクトが 16 KiB 境界に無く（mmap は 4 KiB 境界）、locate() がページ内の位置で
   大きいオブジェクトを見分けられずに他の場所をページの頭として読んでいた（ASLR 次第で STRESS の 90 本前後が SEGV、gdb の下では出ない）。
+- mark_compact（と mark_compact_gen の major）で C 拡張の handle の表が壊れていた。弱参照の掃除（korb_cext_weak_walk）は
+  root の書き換えより前に走るのに、そこで object → cell の表を作り直していたので、表のキーが移動前のアドレスになり、
+  滑らせた後に同じ番地へ置かれた新しいオブジェクトが別のオブジェクトの cell を引いた（Digest::SHA2.new が "not a data object"）。
+  dmark の rb_gc_mark で生かした cell も書き換えられずに残っていた。finalize_in_place のときは表の作り直しを root の書き換えの
+  後へ回す（roots_pending）。BARUBY_GC_STRESS=1〜63 で 63 回中 37 回 → 0 回。
+  **訂正**: 上の「15 backend が既知の失敗だけ」は STRESS の間隔 64 だけを見た結果で、この bug は 64 では sweep の 1 回に 1 度しか
+  出ず（v3・v4 では 0 回）、間隔を変えると半分以上で出た。間隔の短い sweep（~/ruby/var/kz/gcaudit/sweep_short.sh）も回す。
 CodeQL の規則 5 本（codeql/README §11・§12）で、上の 5 種類を検査している。
+（C 拡張の表は sample の弱参照の掃除と GC の段階の順序の約束で、構文の型が無いので CodeQL にはしていない。）
 （大きいオブジェクトの境界は backend の内側の約束なので CodeQL ではなく mmap_aligned 一本に寄せた。）
 none / bump は回収しないので、回収を確かめる 5 ファイル（finalizer・WeakMap・fd・win32 の GC・subclasses の弱さ）は通らない（設計どおり）。
 

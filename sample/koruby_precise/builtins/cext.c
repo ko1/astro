@@ -56,6 +56,7 @@ struct korb_cext_vm {
     uint32_t serial;
     /* set around a dmark call so rb_gc_mark can visit */
     void *gc_ctx; void (*gc_visit)(void *, void **);
+    bool roots_pending;                   /* a sliding compactor's weak walk ran before its root update */
 };
 
 struct korb_cext_jmp {
@@ -261,6 +262,22 @@ kcx_handle_p(const struct korb_cext_vm *x, KVALUE h)
     return false;
 }
 
+/* After a collection, with every cell at its final address: drop this collection's marks and rebuild the map. */
+static void
+kcx_cells_settle(struct korb_cext_vm *x)
+{
+    x->gc_ctx = NULL; x->gc_visit = NULL;
+    korb_cext_gc_vm = NULL;
+    memset(x->map, 0, x->map_capa * sizeof *x->map);
+    x->map_n = 0;
+    for (struct korb_cext_block *b = x->blocks; b; b = b->next)
+        for (uint32_t i = 0; i < KCX_CELLS; i++) {
+            if (KCX_STATE(b->state[i]) == KCX_FREE) continue;
+            b->state[i] = (uint8_t)(b->state[i] & 0x0Fu);
+            kcx_map_put(x, &b->cells[i]);
+        }
+}
+
 void
 korb_cext_visit_roots(CTX *c, void *ctx, void (*visit)(void *, void **))
 {
@@ -272,15 +289,20 @@ korb_cext_visit_roots(CTX *c, void *ctx, void (*visit)(void *, void **))
             kcx_block_of(cl)->state[kcx_index(cl)] |= KCX_REG;
         }
     }
+    const bool update = x->roots_pending;   /* the root update after the weak walk: dmark's cells move too */
     x->gc_ctx = ctx; x->gc_visit = visit;
     korb_cext_gc_vm = x;
     for (struct korb_cext_block *b = x->blocks; b; b = b->next)
         for (uint32_t i = 0; i < KCX_CELLS; i++) {
             const uint8_t st = b->state[i];
-            if (KCX_STATE(st) == KCX_LOCAL || KCX_STATE(st) == KCX_PERM || (st & KCX_REG))
+            if (KCX_STATE(st) == KCX_LOCAL || KCX_STATE(st) == KCX_PERM || (st & KCX_REG) || (update && (st & KCX_MARKED)))
                 ARO_GC_VISIT_EDGE(ctx, visit, &b->cells[i]);
         }
     ARO_GC_VISIT_EDGE(ctx, visit, &x->errinfo);
+    if (update) {
+        x->roots_pending = false;
+        kcx_cells_settle(x);
+    }
 }
 
 /* After a collection: retired cells follow their object or die with it; the
@@ -292,8 +314,6 @@ korb_cext_weak_walk(CTX *c)
     if (!x) return;
     x->gc_ctx = NULL; x->gc_visit = NULL;
     korb_cext_gc_vm = NULL;
-    memset(x->map, 0, x->map_capa * sizeof *x->map);
-    x->map_n = 0;
     for (struct korb_cext_block *b = x->blocks; b; b = b->next)
         for (uint32_t i = 0; i < KCX_CELLS; i++) {
             const uint8_t s = b->state[i];
@@ -303,9 +323,12 @@ korb_cext_weak_walk(CTX *c)
                 if (!nv) { kcx_cell_free(x, &b->cells[i]); continue; }
                 b->cells[i] = (korb_value)(uintptr_t)nv;
             }
-            b->state[i] = (uint8_t)(s & 0x0Fu);
-            kcx_map_put(x, &b->cells[i]);
         }
+    /* a sliding compactor updates its roots after this walk: the other cells, dmark's included, still hold
+     * pre-GC addresses, so the map waits for that root visit (digest under mark_compact: a new object at a
+     * live one's old address found that one's cell) */
+    if (ARO_GC_COMMON(c)->finalize_in_place) x->roots_pending = true;
+    else kcx_cells_settle(x);
 }
 
 /* ---- T_DATA objects ------------------------------------------------------- */
