@@ -28,6 +28,22 @@ CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、�
   足すと、そちらの 1.9.0 で依存解決が通る（require "prism" は koruby 自前の 2.0.0.rc1 を読む）。
 - C 拡張の gem は CRuby の bundle install の後に build_kompat.sh（.kompat.so）と mark_ext_built.sh（4.1.0-static の印）が要る。
 
+## 未: GC backend の比較で見つけた不具合 (2026-10-30、trials/2026-10-30-gc-backend-perf)
+
+- immix_gen が古い→若いへの書き込み 80 万〜100 万（ovf.rb / groupby.rb）で 5/5 abort: `remset hard-cap (131072) hit between alloc safepoints`。
+  groupby は毎回確保しているので「確保しないループだけ」という前提が外れている。
+- mark_gen_inc の lobsters が 3 巡中 1 巡で HTTP 500（`TypeError (can't convert nil into String)` in `JSON::Ext::Generator::State.generate`）。他 backend は 0/3。未調査。
+- 世代別 backend は ovf / groupby で copy の 1.8〜3.1 倍（copy_gen の GC 1.1 s 対 copy 0.13 s）。remset の溢れ → tenured 全走査と見ているが回数は未計測。
+- GC 統計の major の数え方が backend で不揃い: 非世代別でも copy / mark_freelist / mark_compact は毎回 major_count++、mark / immix は数えない（minor=0 major=0）。
+
+## 未: code store の版の違いで od/ op/ と loader_only が残り、別のバイナリが古い SD の .o を読む (2026-10-30)
+
+- `astro_cs_check_version`（runtime/astro_code_store.c:666）は版が違うと c/・o/・all.so を消すが、loader-only の od/・op/ と印 `loader_only` を消さない。
+- sp4 の ruby-bench/benchmarks/railsbench に 10/21 の焼きの残り（op/ 582 MB）があり、別の版のバイナリで `bundle --version` が
+  `undefined method '' for class '#<Class:Marshal>'`（prelude の marshal.rb）で落ちた。店を退避すると通る（trials/2026-10-30-gc-backend-perf）。
+- このとき版の検査が走って version を書き直したので、その店に c/ と all.so があったなら消えている（10/21 の run94 の残りで、使っている人は無い見込み・未確認）。
+- 直し方の候補: 版が違うときは od/・op/・loader_only も消す。runtime は全サンプル共通なので他サンプルの店でも確かめる。
+
 ## 未: Hash の文字列キーの共有が一部だけ (2026-10-26 更新)
 
 - 2026-10-26: 凍っていない String キーは、等しい fstring があればそれ、無ければ 256 件の小さな表（256 bytes までのキー）の凍ったコピーを
