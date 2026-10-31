@@ -8635,7 +8635,7 @@ static struct korb_method *korb_class_find_method_cmc_d(struct korb_vm *vm, korb
 static struct korb_method *
 korb_class_find_method_cmc(struct korb_vm *vm, korb_value klass, uint32_t mid, korb_value *out_def)
 {
-    if (KORB_GC_GENERATIONAL || !KORB_CLASS_P(klass)) return korb_class_find_method(klass, mid, out_def);
+    if (!KORB_CLASS_P(klass)) return korb_class_find_method(klass, mid, out_def);
     return korb_class_find_method_cmc_d(vm, klass, mid, out_def, 0);
 }
 static struct korb_method *

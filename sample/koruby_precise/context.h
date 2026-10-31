@@ -817,9 +817,6 @@ struct korb_shape {
  * are immortal NODEs, names interned ints → no GC edges), so `methods` is a
  * raw non-edge pointer; only `superclass` and `name` are GC-visible. */
 struct korb_method;
-/* the generational backends: a minor GC need not visit an old class, so its unbarriered mro_c is dropped instead */
-#define KORB_GC_GENERATIONAL (BARUBY_GC == 3 || BARUBY_GC == 4 || BARUBY_GC == 6 || BARUBY_GC == 9 || BARUBY_GC == 11 || \
-                              BARUBY_GC == 13 || BARUBY_GC == 14 || BARUBY_GC == 15)
 /* KorbClass.cmc: the class's own resolved (mid → entry, defining class) answers, as CRuby keeps per class.
  * Valid while epoch == the vm's non-GC method_serial bumps (korb_cmc_epoch), so a GC no longer empties it; a
  * current table's def_class column is forwarded by the GC.  libc, freed with the class. */
@@ -2361,7 +2358,6 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
      * (mcache + node callcaches all validate against method_serial). */     \
     (c)->vm->method_serial++;                                                \
     (c)->vm->gc_serial_bumps++;                                              \
-    if (KORB_GC_GENERATIONAL) (c)->vm->mro_serial++;   /* a minor GC may skip an old class's mro_c */ \
     memset((c)->vm->utf8_ok, 0, sizeof (c)->vm->utf8_ok);                    \
     /* main value-stack, suspended while a fiber runs (active stack scanned   \
      * above as c->slots..slots_top). */                                      \
