@@ -321,6 +321,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
         }
         self = KORB_REF_AT(&slots[0]);                  /* self re-rooted after the possible GC */
         single = slots[1];                               /* array or the (GC-forwarded) object */
+        slots++;                                         /* keep self's slot: slots[0] below holds the args */
     }
     const KorbString *fs = VAL2STR(KORB_REF_GET(self));
     uint32_t flen = fs->len;
