@@ -1019,9 +1019,10 @@ static RESULT korb_m_obj_define_singleton_method(CTX *c, korb_value *slots, korb
 /* (singleton class)#attached_object — reverse the obj→singleton table. */
 static RESULT korb_m_class_attached_object(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a; struct korb_vm *const vm = c->vm; korb_value cls = KORB_REF_GET(self);
-    if (KORB_CLASS_P(cls) && VAL2CLASS(cls)->is_singleton)
-        for (uint32_t i = 0; i < vm->sklass.cnt; i++)
-            if (vm->sklass.val[i] == cls) return RESULT_OK(vm->sklass.obj[i]);
+    if (KORB_CLASS_P(cls) && VAL2CLASS(cls)->is_singleton) {
+        const korb_value att = korb_sklass_attached(vm, cls);
+        if (att != KORB_UNDEF) return RESULT_OK(att);
+    }
     char nb[256];
     korb_desc_inspect(c, cls, nb, sizeof nb);
     return korb_raise(c, slots, KORB_E_TYPE, 0, "'%s' is not a singleton class", nb);
@@ -1787,9 +1788,8 @@ static RESULT korb_m_class_name_build(CTX *c, korb_value *slots, korb_ref self) 
  * singleton class (or the pairing was never recorded). */
 static korb_value korb_singleton_attached(CTX *c, korb_value cls) {
     if (!KORB_CLASS_P(cls) || !VAL2CLASS(cls)->is_singleton) return KORB_NIL;
-    for (uint32_t i = 0; i < c->vm->sklass.cnt; i++)
-        if (c->vm->sklass.val[i] == cls) return c->vm->sklass.obj[i];
-    return KORB_NIL;
+    const korb_value att = korb_sklass_attached(c->vm, cls);
+    return att == KORB_UNDEF ? KORB_NIL : att;
 }
 static void korb_fprint_class_tostr(CTX *c, FILE *ms, korb_value cls);
 /* Default #inspect rendering without dispatching a user #inspect: a Class/Module
@@ -1842,9 +1842,7 @@ static RESULT korb_m_class_to_s(CTX *c, korb_value *slots, korb_ref self, korb_s
     const korb_value cls = KORB_REF_GET(self);
     const KorbClass *const k = VAL2CLASS(cls);
     if (UNLIKELY(k->is_singleton)) {   /* a class/module attachee is shown by its own #inspect (CRuby rb_class_path) */
-        korb_value att = KORB_UNDEF;
-        for (uint32_t i = 0; i < c->vm->sklass.cnt; i++)
-            if (c->vm->sklass.val[i] == cls) { att = c->vm->sklass.obj[i]; break; }
+        const korb_value att = korb_sklass_attached(c->vm, cls);
         if (KORB_CLASS_P(att)) {
             slots[0] = att;
             const korb_value iv = UNWRAP(korb_send(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7), 0, 0));
@@ -2769,12 +2767,10 @@ static RESULT korb_m_class_remove_method(CTX *c, korb_value *slots, korb_ref sel
  * class/module is named by that class ("String"), anything else by its #to_s. */
 static void korb_undef_class_desc(CTX *c, korb_value cls, char *out, size_t outsz) {
     korb_value named = cls;
-    if (VAL2CLASS(cls)->is_singleton)
-        for (uint32_t i = 0; i < c->vm->sklass.cnt; i++)
-            if (c->vm->sklass.val[i] == cls) {
-                if (KORB_CLASS_P(c->vm->sklass.obj[i])) named = c->vm->sklass.obj[i];
-                break;
-            }
+    if (VAL2CLASS(cls)->is_singleton) {
+        const korb_value att = korb_sklass_attached(c->vm, cls);
+        if (KORB_CLASS_P(att)) named = att;
+    }
     char *b = NULL; size_t sz = 0;
     FILE *ms = open_memstream(&b, &sz);
     if (ms) { korb_fprint_class_tostr(c, ms, named); fclose(ms); }

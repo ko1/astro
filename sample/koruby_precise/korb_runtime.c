@@ -3642,12 +3642,18 @@ static RESULT korb_register_subclass(CTX *c, korb_value *slots, korb_value super
  * defined in a `class << obj` body reports that (unnamed) singleton, not the
  * object — its body's constants live there. */
 static korb_value korb_own_singleton_class(const struct korb_vm *vm, korb_value v);   /* fwd */
+/* a singleton's object: its attached field, else the obj→singleton table (vm->sklass); KORB_UNDEF when neither has it */
+static inline korb_value korb_sklass_attached(const struct korb_vm *vm, const korb_value cls) {
+    if (VAL2CLASS(cls)->attached != 0) return VAL2CLASS(cls)->attached;
+    for (uint32_t i = 0; i < vm->sklass.cnt; i++)
+        if (vm->sklass.val[i] == cls) return vm->sklass.obj[i];
+    return KORB_UNDEF;
+}
 /* the object a singleton class is attached to, or nil */
 static korb_value korb_singleton_attached_vm(const struct korb_vm *const vm, const korb_value sing)
 {
-    for (uint32_t i = 0; i < vm->sklass.cnt; i++)
-        if (vm->sklass.val[i] == sing) return vm->sklass.obj[i];
-    return KORB_NIL;
+    const korb_value a = korb_sklass_attached(vm, sing);
+    return a == KORB_UNDEF ? KORB_NIL : a;
 }
 /* A definition whose self is the receiver of a running instance_eval(String)
  * goes to the receiver's singleton (the eval cref), not to self. */
@@ -4039,9 +4045,8 @@ static korb_value korb_cvar_scope(CTX *c, korb_value cref)
 {
     if (!KORB_CLASS_P(cref) || !VAL2CLASS(cref)->is_singleton) return cref;
     const struct korb_vm *const vm = c->vm;
-    for (uint32_t i = 0; i < vm->sklass.cnt; i++)
-        if (vm->sklass.val[i] == cref && KORB_CLASS_P(vm->sklass.obj[i])) return vm->sklass.obj[i];
-    return cref;
+    const korb_value a = korb_sklass_attached(vm, cref);
+    return KORB_CLASS_P(a) ? a : cref;
 }
 
 /* self's class with any singleton peeled off — the scope a @@var falls back to
@@ -8213,9 +8218,7 @@ korb_fire_def_hook(CTX *c, korb_value *slots, korb_value mod, uint32_t mid, cons
     char sname[48];
     if (VAL2CLASS(mod)->is_singleton) {                  /* singleton class → attached object's singleton_method_* */
         struct korb_vm *const vm = c->vm;
-        korb_value att = KORB_UNDEF;
-        for (uint32_t i = 0; i < vm->sklass.cnt; i++)
-            if (vm->sklass.val[i] == mod) { att = vm->sklass.obj[i]; break; }
+        const korb_value att = korb_sklass_attached(vm, mod);
         if (att == KORB_UNDEF) return RESULT_OK(KORB_NIL);
         recv = att;
         snprintf(sname, sizeof sname, "singleton_%.*s", (int)hook_len, hook);
@@ -8397,9 +8400,7 @@ korb_fire_method_added(CTX *c, korb_value *slots, korb_value definee, uint32_t m
     korb_value recv = definee;
     uint32_t hook = korb_intern_lit(vm, "method_added", 12);
     if (VAL2CLASS(definee)->is_singleton) {
-        korb_value att = KORB_UNDEF;
-        for (uint32_t i = 0; i < vm->sklass.cnt; i++)
-            if (vm->sklass.val[i] == definee) { att = vm->sklass.obj[i]; break; }
+        const korb_value att = korb_sklass_attached(vm, definee);
         if (att == KORB_UNDEF) { c->carry_base = NULL; return RESULT_OK(KORB_NIL); }   /* singleton with no live owner: drop the caller's staged link */
         recv = att;
         hook = korb_intern_lit(vm, "singleton_method_added", 22);
@@ -12828,9 +12829,7 @@ korb_bt_label_slow(CTX *c, uint32_t mid, const struct korb_method *m)
     char sep = '#';
     if (VAL2CLASS(owner)->is_singleton) {         /* `def self.x` / `class << self` → "Owner.x" */
         sep = '.';
-        korb_value att = KORB_NIL;
-        for (uint32_t i = 0; i < vm->sklass.cnt; i++)
-            if (vm->sklass.val[i] == owner) { att = vm->sklass.obj[i]; break; }
+        const korb_value att = korb_sklass_attached(vm, owner);
         if (!KORB_CLASS_P(att)) return nm;        /* singleton of a plain object: CRuby prints the bare name */
         owner = att;
     }
@@ -14574,8 +14573,8 @@ korb_check_def_frozen(CTX *c, korb_value *slots, korb_value definee)
     korb_value target = definee;
     if (KORB_CLASS_P(definee) && VAL2CLASS(definee)->is_singleton) {   /* singleton → its attached object governs */
         struct korb_vm *const vm = c->vm;
-        for (uint32_t i = 0; i < vm->sklass.cnt; i++)
-            if (vm->sklass.val[i] == definee) { target = vm->sklass.obj[i]; break; }
+        const korb_value a = korb_sklass_attached(vm, definee);
+        if (a != KORB_UNDEF) target = a;
     }
     #define KORB_FROZEN_OBJ_P(v) (AROH_IS_GC_OBJECT(v) && (((const AroObjectHeader *)(uintptr_t)(v))->flags & KORB_FL_FROZEN))
     /* a directly frozen definee counts too (`obj.singleton_class.freeze`), and
