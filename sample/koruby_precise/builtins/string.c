@@ -580,7 +580,7 @@ RESULT korb_raise_sym_enc(CTX *c, korb_value *slots, korb_value sv) {
         slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "EncodingError", 13));
         RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "%s", msg);
         if (KORB_CLASS_P(slots[0]) && KORB_EXC_P(r.value))
-            ARO_STORE(c, VAL2EXC(r.value), (korb_value *)(uintptr_t)&VAL2EXC(r.value)->exc_class, slots[0]);
+            korb_exc_class_set(c, VAL2EXC(r.value), slots[0]);
         return r;
     }
 }

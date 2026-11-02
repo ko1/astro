@@ -541,7 +541,7 @@ kcx_send_fast(CTX *c, korb_value recv, uint32_t mid, int argc, const KVALUE *arg
 {
     struct korb_vm *const vm = c->vm;
     if (!KORB_OBJECT_P(recv) || (((const AroObjectHeader *)(uintptr_t)recv)->flags & KORB_FL_HAS_KLASS) ||
-        VAL2OBJ(recv)->klass == KORB_NIL || vm->refinements_active) return false;
+        KORB_OBJ_MAIN_P(recv) || vm->refinements_active) return false;
     korb_value def = KORB_NIL;
     struct korb_method *const m = korb_mcache_find(vm, VAL2OBJ(recv)->klass, mid, &def);
     if (m == NULL || m->kind != KORB_METHOD_ISEQ || !m->is_simple || (uint32_t)m->params_cnt != (uint32_t)argc ||
@@ -688,7 +688,7 @@ rb_type(KVALUE h)
       case KORB_OBJ_MUTEX: case KORB_OBJ_CONDVAR: return 0x0c;   /* T_DATA in CRuby (json: rb_convert_type(x, T_DATA, "Proc", ..)) */
       case KORB_OBJ_OBJECT: {
         if (((AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_CDATA) return 0x0c;
-        const korb_value k = VAL2OBJ(v)->klass;
+        const korb_value k = korb_obj_real_klass(v);
         if (KORB_CLASS_P(k) && KORB_ARRAY_P(VAL2CLASS(k)->members)) return 0x09;   /* a Struct / Data instance */
         CTX *const c = kcx_c();                          /* plain objects here, by class: IO T_FILE, Time / Encoding T_DATA */
         const korb_value cls = korb_class_obj_of(c, v);

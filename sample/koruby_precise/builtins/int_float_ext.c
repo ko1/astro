@@ -633,6 +633,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         const KorbMethod *src = VAL2METH(slots[1]);        /* re-read: alloc may have GC-moved the source */
         m->mid = src->mid; m->unbound = src->unbound; m->missing = src->missing;
         m->default_new = src->default_new; m->from_super = src->from_super; m->mro_pos = src->mro_pos; m->entry = src->entry;
+        korb_klass_word_sync(c, (korb_value)(uintptr_t)m);
         ARO_STORE(c, m, (korb_value *)(uintptr_t)&m->recv,  src->recv);
         ARO_STORE(c, m, (korb_value *)(uintptr_t)&m->owner, src->owner);
         slots[1] = (korb_value)m;
@@ -683,6 +684,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         const KorbEnumerator *se = (const KorbEnumerator *)(uintptr_t)slots[1];   /* re-read: alloc may have GC-moved the source */
         ne->cursor = 0;                                    /* a copy starts its own external iteration (CRuby) */
         ne->mode = se->mode; ne->op = se->op;
+        korb_klass_word_sync(c, (korb_value)(uintptr_t)ne);
         ne->size_inf = se->size_inf; ne->size_unknown = se->size_unknown;
         ne->size = se->size;
         ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->values,    se->values);
@@ -750,7 +752,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         const KorbException *se = VAL2EXC(slots[1]);        /* re-read: alloc may have GC-moved the source */
         ne->etype = se->etype; ne->line = se->line;
         ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->msg,       se->msg);
-        ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->exc_class, se->exc_class);
+        korb_exc_class_set(c, ne, se->exc_class);
         ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->cause,     se->cause);
         ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->backtrace, se->backtrace);
         ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->ivars,     KORB_NIL);
@@ -767,7 +769,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         if (UNLIKELY(icr.state != KORB_NORMAL)) return icr;
     } else if (KORB_OBJECT_P(v)) {                         /* user object → fresh instance, shallow-copy ivars */
         /* a C extension's T_DATA: a fresh one from the class's allocator (CRuby's rb_obj_alloc) */
-        slots[1] = UNWRAP(korb_obj_new(c, slots + 1, VAL2OBJ(v)->klass));   /* a T_DATA's class allocator runs inside */
+        slots[1] = UNWRAP(korb_obj_new(c, slots + 1, korb_obj_real_klass(v)));   /* a T_DATA's class allocator runs inside */
         korb_ref dst = KORB_REF_AT(&slots[1]);
         const uint32_t sid0 = VAL2OBJ(KORB_REF_GET(self))->shape_id;   /* re-read self (obj_new GC'd; `v` is stale) */
         const uint32_t nv = c->vm->shapes[sid0].ivar_count;
@@ -831,7 +833,7 @@ static RESULT korb_re_copy_freeze(const RESULT r) {
         KORB_OBJ_TYPE(r.value) == KORB_OBJ_REGEXP &&
         !(((const AroObjectHeader *)(uintptr_t)r.value)->flags & KORB_FL_HAS_KLASS))
         ((AroObjectHeader *)(uintptr_t)r.value)->flags |= KORB_FL_FROZEN;
-    else if (r.state == KORB_NORMAL && KORB_OBJECT_P(r.value) && KORB_CLASS_P(VAL2OBJ(r.value)->klass) && VAL2CLASS(VAL2OBJ(r.value)->klass)->is_data)
+    else if (r.state == KORB_NORMAL && KORB_OBJECT_P(r.value) && KORB_CLASS_P(korb_obj_real_klass(r.value)) && VAL2CLASS(korb_obj_real_klass(r.value))->is_data)
         ((AroObjectHeader *)(uintptr_t)r.value)->flags |= KORB_FL_FROZEN;   /* so is a Data (data.c's initialize_copy) */
     return r;
 }

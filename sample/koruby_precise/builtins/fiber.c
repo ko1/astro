@@ -47,7 +47,7 @@ korb_raise_fiber_error(CTX *c, korb_value *slots, const char *msg)
     slots[0] = KORB_CLASS_P(cls) ? cls : KORB_NIL;
     RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "%s", msg);
     if (KORB_CLASS_P(slots[0]) && KORB_EXC_P(r.value))
-        ARO_STORE(c, VAL2EXC(r.value), (korb_value *)(uintptr_t)&VAL2EXC(r.value)->exc_class, slots[0]);
+        korb_exc_class_set(c, VAL2EXC(r.value), slots[0]);
     return r;
 }
 

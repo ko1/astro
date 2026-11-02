@@ -1097,7 +1097,7 @@ korb_eq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t f
         slots[0] = l; slots[1] = rhs;                      /* same object, but a user #== decides */
         return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, c->vm->mid_eq, 0, 1));
     }
-    if (KORB_OBJECT_P(l) && VAL2OBJ(l)->klass != KORB_NIL && korb_obj_eq_default_p(c, l, false))
+    if (KORB_OBJECT_P(l) && !KORB_OBJ_MAIN_P(l) && korb_obj_eq_default_p(c, l, false))
         return RESULT_OK(KORB_FALSE);                  /* BasicObject#== of two distinct objects */
     if (KORB_OBJECT_P(l) || KORB_METHOD_P(l) || KORB_EXC_P(l) || KORB_HASH_P(l) || KORB_ARRAY_P(l)
         || KORB_REGEXP_P(l) || KORB_MATCHDATA_P(l) || KORB_PROC_P(l)
@@ -1199,7 +1199,7 @@ korb_neq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t 
         slots[0] = l; slots[1] = rhs;                      /* same object, but a user #!= / #== decides */
         return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, "!=", 2), 0, 1));
     }
-    if (KORB_OBJECT_P(l) && VAL2OBJ(l)->klass != KORB_NIL && korb_obj_eq_default_p(c, l, true))
+    if (KORB_OBJECT_P(l) && !KORB_OBJ_MAIN_P(l) && korb_obj_eq_default_p(c, l, true))
         return RESULT_OK(KORB_TRUE);                   /* BasicObject#!= over BasicObject#== of two distinct objects */
     if (KORB_OBJECT_P(l) || KORB_EXC_P(l) || KORB_HASH_P(l) || KORB_ARRAY_P(l)
         || KORB_REGEXP_P(l) || KORB_MATCHDATA_P(l)
@@ -1297,8 +1297,8 @@ korb_caseeq_body(CTX *c, korb_value *slots, korb_ref wv, korb_value subj, struct
              * without korb_caseeq_class_cached / korb_obj_kind_of_p (`Base === o` 175 instructions, YJIT 34) */
             if (LIKELY((((ic->klass ^ w) | (ic->serial ^ c->vm->method_serial) | (uint64_t)(ic->smid ^ KORB_CASEEQ_MARK)) == 0)) &&
                 KORB_OBJECT_P(subj) && !(((const AroObjectHeader *)(uintptr_t)subj)->flags & KORB_FL_HAS_KLASS) &&
-                VAL2OBJ(subj)->klass != KORB_NIL && !VAL2CLASS(w)->is_module) {
-                for (korb_value k = VAL2OBJ(subj)->klass; KORB_CLASS_P(k); k = VAL2CLASS(k)->superclass)
+                !KORB_OBJ_MAIN_P(subj) && !VAL2CLASS(w)->is_module) {
+                for (korb_value k = korb_obj_real_klass(subj); KORB_CLASS_P(k); k = VAL2CLASS(k)->superclass)
                     if (k == w) return RESULT_OK(KORB_TRUE);
                 return RESULT_OK(KORB_FALSE);
             }
@@ -1326,8 +1326,8 @@ node_caseeq(CTX *c, NODE *n, korb_value *slots, korb_ref wv@child, korb_value su
     /* `when Klass` with the site's Module#=== cache and a plain instance (sdi27: the rest is korb_caseeq_generic) */
     if (KORB_CLASS_P(w) && LIKELY((((ic->klass ^ w) | (ic->serial ^ c->vm->method_serial) | (uint64_t)(ic->smid ^ KORB_CASEEQ_MARK)) == 0)) &&
         KORB_OBJECT_P(subj) && !(((const AroObjectHeader *)(uintptr_t)subj)->flags & KORB_FL_HAS_KLASS) &&
-        VAL2OBJ(subj)->klass != KORB_NIL && !VAL2CLASS(w)->is_module) {
-        for (korb_value k = VAL2OBJ(subj)->klass; KORB_CLASS_P(k); k = VAL2CLASS(k)->superclass)
+        !KORB_OBJ_MAIN_P(subj) && !VAL2CLASS(w)->is_module) {
+        for (korb_value k = korb_obj_real_klass(subj); KORB_CLASS_P(k); k = VAL2CLASS(k)->superclass)
             if (k == w) return RESULT_OK(KORB_TRUE);
         return RESULT_OK(KORB_FALSE);
     }
@@ -1927,7 +1927,7 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
         /* private only when written for main: a block run with another self (define_method)
          * whose cref koruby does not track keeps the old public global */
         const korb_value dself = slots[self_off];
-        const bool priv = c->vm->boot_done && KORB_OBJECT_P(dself) && VAL2OBJ(dself)->klass == KORB_NIL;
+        const bool priv = c->vm->boot_done && KORB_OBJECT_P(dself) && KORB_OBJ_MAIN_P(dself);
         struct korb_redef_msg rm = { 0 };
         if (c->vm->boot_done) korb_warn_method_redef_def(c, &rm, KORB_NIL, mid, body);
         korb_method_define(c, mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, locals_cnt, uses_block, (struct Node **)opt_defaults, kw_info, param_info, locals_info, priv);
@@ -3015,8 +3015,8 @@ node_call(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, 
      * else (cache miss, CFUNC, attr, non-simple, main-global) falls through. */
     const uint32_t argc = argv_cnt - 1;
     const korb_value self = slots[-(korb_sword_t)argv_cnt];       /* base[-1] (the staged self receiver) */
-    if (LIKELY(KORB_OBJECT_P(self) && !(((const AroObjectHeader *)(uintptr_t)self)->flags & KORB_FL_HAS_KLASS))) {
-        const korb_value klass = VAL2OBJ(self)->klass;            /* a singleton/extended self goes the slow way */
+    if (LIKELY(KORB_OBJECT_P(self))) {
+        const korb_value klass = VAL2OBJ(self)->klass;            /* its singleton when it has one */
         if (LIKELY(ic->serial == c->vm->method_serial && ic->klass == klass && ic->dispatch && klass != KORB_NIL))
             return korb_invoke_entry_ic(c, slots, ic, argc, mid);   /* user-instance self-call */
     }
@@ -3154,9 +3154,8 @@ node_send(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, 
      * attr reader, both installed by korb_ic_fill).  Everything else — builtin
      * receivers, cfuncs, private/protected, misses — is korb_send_cached's job. */
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
-    if (LIKELY(KORB_OBJECT_P(recv) &&
-               !(((const AroObjectHeader *)(uintptr_t)recv)->flags & KORB_FL_HAS_KLASS) &&
-               ic->klass == VAL2OBJ(recv)->klass && ic->serial == c->vm->method_serial && ic->dispatch))
+    if (LIKELY(AROH_IS_GC_OBJECT(recv) &&
+               ic->klass == korb_hdr_klass(recv) && ic->serial == c->vm->method_serial && ic->dispatch))
         return korb_invoke_entry_ic(c, slots, ic, argc, mid);
     /* Everything else — a builtin receiver's C method or a class receiver's simple method (acct46's tag hits), and
      * then korb_send_cached — is one shared out-of-line function: each site keeps only the instance hit, so a wide
@@ -3177,16 +3176,14 @@ node_send(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, 
  * redefinition, subclass or singleton is caught by the cache itself; anything else is the
  * plain send.  The interpreter never calls these. */
 /* the class korb_send_cached keys the cache on, or nil.  Branch-free (vm->sdi_cls, korb_sdi_init): an
- * immediate by its low 6 bits, a heap object by its header flags.  The type cascade it replaces put every
+ * immediate by its low 6 bits, a heap object by its klass word.  The type cascade it replaces put every
  * non-instance receiver through 3-8 taken branches at the site's own PC, and a wide program (railsbench:
  * thousands of sites a request) overflows the BTB with them. */
 static inline __attribute__((always_inline)) korb_value
 korb_sdi_klass(const struct korb_vm *vm, const korb_value r)
 {
 #ifdef KORB_SD_SHARE_KL
-    if (LIKELY(AROH_IS_GC_OBJECT(r)) &&
-        LIKELY((((const AroObjectHeader *)(uintptr_t)r)->flags & (KORB_OBJ_TYPE_MASK | KORB_FL_HAS_KLASS)) == KORB_OBJ_OBJECT))
-        return VAL2OBJ(r)->klass;
+    if (LIKELY(AROH_IS_GC_OBJECT(r))) return korb_hdr_klass(r);
     return korb_sdi_klass_slow(vm, r);
 #endif
     /* no branch for any receiver: the selects are cmov (gcc turned ?: and bit-mask selects back into a cold block
@@ -3194,13 +3191,9 @@ korb_sdi_klass(const struct korb_vm *vm, const korb_value r)
     const korb_value imm = (korb_value)(uintptr_t)&vm->sdi_imm_obj;
     korb_value hp = r;
     __asm__("test $7, %b1\n\tcmovnz %2, %0\n\ttest %1, %1\n\tcmovz %2, %0" : "+&r"(hp) : "r"(r), "r"(imm) : "cc");
-    const unsigned f = (unsigned)((const AroObjectHeader *)(uintptr_t)hp)->flags & (KORB_OBJ_TYPE_MASK | KORB_FL_HAS_KLASS);
-    uintptr_t ix = 64u + f;                                       /* a heap object by its flags */
-    const uintptr_t ii = (uintptr_t)(r & 63u);                    /* an immediate by its low bits */
-    __asm__("cmp %2, %3\n\tcmovne %1, %0" : "+&r"(ix) : "r"(ii), "r"(hp), "r"(r) : "cc");
-    korb_value k = vm->sdi_cls[ix];
-    const korb_value own = ((const KorbObject *)(uintptr_t)hp)->klass;   /* sdi_imm_obj's klass is nil */
-    __asm__("cmp %2, %0\n\tcmove %1, %0" : "+&r"(k) : "r"(own), "r"((korb_value)KORB_SDI_CLS_OWN) : "cc");
+    korb_value k = korb_hdr_klass(hp);                           /* a heap value's own word (sdi_imm_obj's is 0) */
+    const korb_value ki = vm->sdi_cls[r & 63u];                   /* an immediate by its low bits */
+    __asm__("cmp %2, %3\n\tcmovne %1, %0" : "+&r"(k) : "r"(ki), "r"(hp), "r"(r) : "cc");
     return k;
 }
 /* NFN = how many builtins the name stands for (a constant: the compares fold away) */
@@ -3346,7 +3339,7 @@ KORB_SDI_DEF(ABS, 0, {
 KORB_SDI_DEF(EVEN_P, 0, { if (FIXNUM_P(r)) return KORB_SDI_BOOL((FIX2LONG(r) & 1) == 0); })
 KORB_SDI_DEF(ODD_P, 0, { if (FIXNUM_P(r)) return KORB_SDI_BOOL((FIX2LONG(r) & 1) != 0); })
 KORB_SDI_DEF(ZERO_P, 0, { if (FIXNUM_P(r)) return KORB_SDI_BOOL(FIX2LONG(r) == 0); })
-/* `kl` is the receiver's own class (korb_sdi_klass: no singleton, never a class receiver), so a class
+/* `kl` is the receiver's klass (korb_sdi_klass: its singleton when it has one, never a class receiver), so a class
  * target is on its superclass chain alone — no class lookup and no call (korb_class_obj_of /
  * korb_obj_kind_of_p were 40% of is_a?).  A module target needs the include lists. */
 static inline bool

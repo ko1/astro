@@ -518,9 +518,9 @@ static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
     FILE *ms = open_memstream(&buf, &sz);
     if (!ms) { fprintf(stderr, "koruby_precise: open_memstream failed\n"); abort(); }
     const korb_value v = KORB_REF_GET(self);
-    if (KORB_OBJECT_P(v) && VAL2OBJ(v)->klass != KORB_NIL && !KORB_ARRAY_P(VAL2CLASS(VAL2OBJ(v)->klass)->members)) {
+    if (KORB_OBJECT_P(v) && !KORB_OBJ_MAIN_P(v) && !KORB_ARRAY_P(VAL2CLASS(korb_obj_real_klass(v))->members)) {
         fputs("#<", ms);                                  /* rb_any_to_s: this IS Kernel#to_s, so no user #to_s */
-        korb_fprint_class_desc(c, ms, VAL2OBJ(v)->klass);
+        korb_fprint_class_desc(c, ms, korb_obj_real_klass(v));
         fprintf(ms, ":0x%016lx>", korb_inspect_addr(c, v));
     } else if (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_ARITHSEQ) {   /* its #inspect is its own; this is rb_any_to_s */
         fputs("#<", ms);
@@ -538,7 +538,7 @@ static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
  * an alias or super get here, and CRuby answers rb_any_to_s / rb_obj_inspect, not the type's own rendering. */
 static bool korb_kernel_bypassed(CTX *c, const korb_value v, const char *const name, const uint32_t len) {
     if (KORB_CLASS_P(v)) return false;
-    if (KORB_OBJECT_P(v) && (VAL2OBJ(v)->klass == KORB_NIL || !KORB_ARRAY_P(VAL2CLASS(VAL2OBJ(v)->klass)->members))) return false;   /* a plain object: Kernel's own */
+    if (KORB_OBJECT_P(v) && (KORB_OBJ_MAIN_P(v) || !KORB_ARRAY_P(VAL2CLASS(korb_obj_real_klass(v))->members))) return false;   /* a plain object: Kernel's own */
     korb_value def = KORB_NIL;
     const korb_value dcls = korb_dispatch_class(c, v);
     const struct korb_method *const m = KORB_CLASS_P(dcls) ? korb_class_find_method(dcls, korb_intern(c->vm, name, len), &def) : NULL;
@@ -637,8 +637,8 @@ static RESULT korb_m_obj_inspect(CTX *c, korb_value *slots, korb_ref self, korb_
      * formatter below: that one ends at #to_s, but CRuby's default #inspect never
      * consults #to_s (`class T; def to_s = "TS"; end; T.new.inspect` is
      * "#<T:0x…>", not "TS").  Struct/Data render their members below. */
-    if (KORB_OBJECT_P(v0) && VAL2OBJ(v0)->klass != KORB_NIL &&
-        !KORB_ARRAY_P(VAL2CLASS(VAL2OBJ(v0)->klass)->members)) {
+    if (KORB_OBJECT_P(v0) && !KORB_OBJ_MAIN_P(v0) &&
+        !KORB_ARRAY_P(VAL2CLASS(korb_obj_real_klass(v0))->members)) {
         char *buf = NULL; size_t sz = 0;
         FILE *ms = open_memstream(&buf, &sz);
         if (!ms) { fprintf(stderr, "koruby_precise: open_memstream failed\n"); abort(); }
@@ -704,7 +704,7 @@ static RESULT korb_m_obj_inspect(CTX *c, korb_value *slots, korb_ref self, korb_
             }
         }
         fputs("#<", ms);
-        korb_fprint_class_desc(c, ms, VAL2OBJ(v0)->klass);
+        korb_fprint_class_desc(c, ms, korb_obj_real_klass(v0));
         fprintf(ms, ":0x%016lx", korb_inspect_addr(c, v0));
         slots[0] = v0;                                       /* root the object across nested #inspect dispatch */
         const bool cyc = (((const AroObjectHeader *)(uintptr_t)v0)->flags & KORB_FL_JOIN_VISITING) != 0;
@@ -805,7 +805,7 @@ static bool korb_obj_kind_of_p(CTX *c, korb_value sv, korb_value target) {
      * true. */
     korb_value cls;
     if (KORB_OBJECT_P(sv) && !(((const AroObjectHeader *)(uintptr_t)sv)->flags & KORB_FL_HAS_KLASS) &&
-        VAL2OBJ(sv)->klass != KORB_NIL)
+        !KORB_OBJ_MAIN_P(sv))
         cls = VAL2OBJ(sv)->klass;                     /* a plain instance: its class, no lookup (is_a? 165, Module#=== 150 a request) */
     else if (AROH_IS_GC_OBJECT(sv) && (((const AroObjectHeader *)(uintptr_t)sv)->flags & KORB_FL_HAS_KLASS))
         cls = korb_klass_override_get(c->vm, sv);
@@ -958,7 +958,7 @@ RESULT korb_obj_singleton(CTX *c, korb_value *slots, korb_value obj) {
         } else {
             cur = korb_class_obj_of(c, slots[0]);                               /* top of the chain → Class */
         }
-    } else if (((const AroObjectHeader *)(uintptr_t)obj)->flags & KORB_FL_HAS_KLASS) {
+    } else if (!KORB_OBJECT_P(obj) && (((const AroObjectHeader *)(uintptr_t)obj)->flags & KORB_FL_HAS_KLASS)) {
         cur = korb_klass_override_get(vm, obj);
     } else {
         cur = korb_class_obj_of(c, slots[0]);
@@ -967,12 +967,14 @@ RESULT korb_obj_singleton(CTX *c, korb_value *slots, korb_value obj) {
     korb_value sing = UNWRAP(korb_class_new(c, slots + 2, 0, slots[1]));               /* anonymous, super=cur */
     VAL2CLASS(sing)->is_singleton = 1;
     VAL2CLASS(sing)->sing_plain = !KORB_CLASS_P(slots[0]) && slots[0] != vm->top_self;
+    const bool is_main = KORB_OBJECT_P(slots[0]) && KORB_OBJ_MAIN_P(slots[0]);
+    VAL2CLASS(sing)->is_main = is_main;
     slots[2] = sing;
     ARO_STORE(c, VAL2CLASS(slots[2]), (korb_value *)(uintptr_t)&VAL2CLASS(slots[2])->attached, slots[0]);   /* sing is the holder that scans it */
     if (((const AroObjectHeader *)(uintptr_t)slots[0])->flags & KORB_FL_FROZEN)   /* a frozen object's singleton is frozen */
         ((AroObjectHeader *)(uintptr_t)slots[2])->flags |= KORB_FL_FROZEN;
     korb_klass_override_set(c, slots[0], slots[2]);                               /* obj/sing rooted, no GC in set */
-    if (UNLIKELY(KORB_OBJECT_P(slots[0]) && VAL2OBJ(slots[0])->klass == KORB_NIL)) {   /* main */
+    if (UNLIKELY(is_main)) {
         korb_class_def_cfn(c, slots[2], "include", korb_m_main_include, -1);
         const KorbClass *const sk = VAL2CLASS(slots[2]);
         const uint32_t inc = korb_intern_lit(vm, "include", 7);
@@ -998,7 +1000,7 @@ static RESULT korb_m_obj_initialize_copy(CTX *c, korb_value *slots, korb_ref sel
     KORB_CHECK_FROZEN(c, slots, sv);
     sv = KORB_REF_GET(self); o = KORB_SLICE_GET(a, 0);   /* a chilled receiver warns (may GC) */
     if (korb_class_of(sv) != korb_class_of(o) ||
-        (KORB_OBJECT_P(sv) && VAL2OBJ(sv)->klass != VAL2OBJ(o)->klass) ||
+        (KORB_OBJECT_P(sv) && korb_obj_real_klass(sv) != korb_obj_real_klass(o)) ||
         (KORB_CLASS_P(sv) && korb_class_obj_of(c, sv) != korb_class_obj_of(c, o)))   /* a Module subclass's instance (builtin copies set their class after this hook) */
         return korb_raise(c, slots, KORB_E_TYPE, 0, "initialize_copy should take same class object");
     return RESULT_OK(sv);
@@ -1226,7 +1228,7 @@ static RESULT korb_set_visibility(CTX *c, korb_value *slots, korb_ref self, korb
     const korb_value selfv = KORB_REF_GET(self);
     const uint32_t argc = KORB_SLICE_LEN(a);
     /* main.private inside load(file, true) acts on the wrapper module (CRuby warns that it does) */
-    const bool wrapped = !KORB_CLASS_P(selfv) && KORB_OBJECT_P(selfv) && VAL2OBJ(selfv)->klass == KORB_NIL &&
+    const bool wrapped = !KORB_CLASS_P(selfv) && KORB_OBJECT_P(selfv) && KORB_OBJ_MAIN_P(selfv) &&
                          KORB_CLASS_P(c->eval_cref);
     if (UNLIKELY(wrapped) && korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_TRUE) {
         static const char *const vn[] = { "public", "private", "protected" };
@@ -1675,7 +1677,7 @@ static RESULT korb_m_class_allocate(CTX *c, korb_value *slots, korb_ref self, ko
             if (UNLIKELY(inst.state != KORB_NORMAL)) return inst;
             slots[1] = inst.value;
             /* an exception names its class in its own field, not the side table */
-            if (base == KORB_C_EXCEPTION) ARO_STORE(c, VAL2EXC(slots[1]), &VAL2EXC(slots[1])->exc_class, slots[0]);
+            if (base == KORB_C_EXCEPTION) korb_exc_class_set(c, VAL2EXC(slots[1]), slots[0]);
             else if (slots[0] != korb_builtin_class_obj(c->vm, base))   /* the builtin itself: a plain instance */
                 korb_klass_override_set(c, slots[1], slots[0]);
             return RESULT_OK(slots[1]);
@@ -4111,7 +4113,7 @@ static RESULT korb_m_mod_using(CTX *c, korb_value *slots, korb_ref self, korb_sl
                           korb_type_name(mod));
     {   /* only main and a module have #using: Kernel has none (CRuby) */
         const korb_value sv = KORB_REF_GET(self);
-        if (UNLIKELY(!KORB_CLASS_P(sv) && !(KORB_OBJECT_P(sv) && VAL2OBJ(sv)->klass == KORB_NIL)))
+        if (UNLIKELY(!KORB_CLASS_P(sv) && !(KORB_OBJECT_P(sv) && KORB_OBJ_MAIN_P(sv))))
             return korb_raise(c, slots, KORB_E_NOMETHOD, 0, "undefined method 'using' for %s",
                               korb_recv_desc(c, slots, sv, (char[128]){0}, 128));
     }

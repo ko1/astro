@@ -296,7 +296,7 @@ korb_raise_io_timeout(CTX *c, korb_value *slots, const char *msg)
     slots[0] = KORB_CLASS_P(cls) ? cls : KORB_NIL;
     RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "%s", msg);
     if (KORB_CLASS_P(slots[0]) && KORB_EXC_P(r.value))
-        ARO_STORE(c, VAL2EXC(r.value), (korb_value *)(uintptr_t)&VAL2EXC(r.value)->exc_class, slots[0]);
+        korb_exc_class_set(c, VAL2EXC(r.value), slots[0]);
     return r;
 }
 static RESULT korb_io_park(CTX *c, korb_value *slots, const KorbIORep *const rep, short events) {
@@ -923,7 +923,7 @@ static RESULT korb_io_emit(CTX *c, korb_value *slots, korb_value v, KorbIORep *r
  * korb_type_name gives a user instance). */
 static void korb_io_class_name(CTX *c, korb_value v, char *const buf, size_t sz) {
     if (KORB_OBJECT_P(v)) {
-        const korb_value cls = VAL2OBJ(v)->klass;
+        const korb_value cls = korb_obj_real_klass(v);
         if (KORB_CLASS_P(cls) && VAL2CLASS(cls)->name_sym) { korb_class_qname_into(c, cls, buf, sz); return; }
     }
     snprintf(buf, sz, "%s", korb_type_name(v));
@@ -2227,7 +2227,7 @@ static RESULT korb_io_raise_eof(CTX *c, korb_value *slots) {
     slots[0] = KORB_CLASS_P(cls) ? cls : KORB_NIL;
     RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "end of file reached");
     if (KORB_CLASS_P(slots[0]) && KORB_EXC_P(r.value))
-        ARO_STORE(c, VAL2EXC(r.value), (korb_value *)(uintptr_t)&VAL2EXC(r.value)->exc_class, slots[0]);
+        korb_exc_class_set(c, VAL2EXC(r.value), slots[0]);
     return r;
 }
 /* IO#getbyte — one byte as an Integer, nil at EOF. */
@@ -3298,7 +3298,7 @@ static RESULT korb_io_raise_wait(CTX *c, korb_value *slots, bool readable) {
     slots[0] = cls;
     RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "Resource temporarily unavailable");
     if (KORB_CLASS_P(slots[0]) && KORB_EXC_P(r.value))
-        ARO_STORE(c, VAL2EXC(r.value), (korb_value *)(uintptr_t)&VAL2EXC(r.value)->exc_class, slots[0]);
+        korb_exc_class_set(c, VAL2EXC(r.value), slots[0]);
     return r;
 }
 

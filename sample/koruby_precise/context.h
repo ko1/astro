@@ -334,6 +334,7 @@ typedef struct KorbStrBuf {
 
 typedef struct KorbString {
     AroObjectHeader head;
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     uint32_t len;                /* byte length */
     uint32_t capa_enc;           /* buffer capacity (excl. NUL; KORB_STR_CAPA) | the encoding index's top bit */
     KorbStrBuf *ARO_GC_EDGE buf; /* separately-alloc'd so <<,[]= can grow in place, or the String itself (bytes inline) */
@@ -352,18 +353,21 @@ static inline uint32_t korb_str_enc_of(const korb_value v) {
 /* heap-boxed double (no GC edges). */
 typedef struct KorbFloat {
     AroObjectHeader head;            /* KORB_OBJ_FLOAT */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     double val;
 } KorbFloat;
 
 /* exact rational (always reduced, den > 0; no GC edges). */
 typedef struct KorbRational {
     AroObjectHeader head;            /* KORB_OBJ_RATIONAL */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     korb_value ARO_GC_EDGE num, den;      /* Integer (Fixnum or Bignum); den > 0, reduced */
 } KorbRational;
 
 /* complex number re + im*i; components are arbitrary numerics (GC edges). */
 typedef struct KorbComplex {
     AroObjectHeader head;            /* KORB_OBJ_COMPLEX */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     korb_value ARO_GC_EDGE re, im;
 } KorbComplex;
 
@@ -371,6 +375,7 @@ typedef struct KorbComplex {
  * `desc` is the inspect string (or nil); `cursor` drives next/peek. */
 typedef struct KorbEnumerator {
     AroObjectHeader head;            /* KORB_OBJ_ENUMERATOR */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     uint32_t cursor;
     uint8_t  mode;                   /* 0 eager (values materialized), 1 lazy, 2 cycle */
     uint8_t  op;                     /* eager reduce when finally given a block: 0 map/each, 1 select, 2 reject,
@@ -390,6 +395,7 @@ typedef struct KorbEnumerator {
  * by inspect); `nargs` 0..2; `is_pct` selects the `%` vs `step` method name. */
 typedef struct KorbArithSeq {
     AroObjectHeader head;            /* KORB_OBJ_ARITHSEQ */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     uint8_t nargs;
     uint8_t is_pct;                  /* bit 0: `%`; KORB_ASEQ_KW_*: what Integer#step was handed as keywords */
     korb_value ARO_GC_EDGE recv;
@@ -408,12 +414,14 @@ typedef struct KorbArithSeq {
  * tracked as GC external pressure so the GC fires on bignum-heavy load. */
 typedef struct KorbBignum {
     AroObjectHeader head;            /* KORB_OBJ_BIGNUM */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     korb_mp_t z;                     /* backend-owned payload */
 } KorbBignum;
 
 /* Set: a thin wrapper over an array of unique elements (dedup by korb_value_eq). */
 typedef struct KorbSet {
     AroObjectHeader head;            /* KORB_OBJ_SET */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     korb_value ARO_GC_EDGE elems;         /* KorbArray of unique members */
     korb_value ARO_GC_EDGE tbl;           /* KorbHash member → true, same order as elems (CRuby's buckets) */
     uint8_t by_identity;             /* compare_by_identity: members compared by object identity */
@@ -422,6 +430,7 @@ typedef struct KorbSet {
 
 typedef struct KorbRegexp {
     AroObjectHeader head;            /* KORB_OBJ_REGEXP */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     korb_value ARO_GC_EDGE source;        /* the pattern as a String */
     uint8_t ci;                      /* case-insensitive flag (== flags & 4) */
     uint32_t flags;                  /* prism regex flags (IGNORE_CASE=4/EXTENDED=8/MULTI_LINE=16) */
@@ -441,6 +450,7 @@ typedef struct KorbRegexp {
  * `subject`, -1 for a group that did not participate). */
 typedef struct KorbMatchData {
     AroObjectHeader head;            /* KORB_OBJ_MATCHDATA */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     korb_value ARO_GC_EDGE subject;       /* the string that was matched against */
     korb_value ARO_GC_EDGE regexp;        /* the source Regexp (or nil) */
     korb_value ARO_GC_EDGE offsets;       /* KorbArray of Integer byte offsets, 2*(n_groups+1) */
@@ -452,6 +462,7 @@ typedef struct KorbMatchData {
  * table for that scope.  KORB_OBJ_BINDING. */
 typedef struct KorbBinding {
     AroObjectHeader head;            /* KORB_OBJ_BINDING */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     korb_value ARO_GC_EDGE env;           /* KorbEnv (open → live slots, closed → heap vals) */
     korb_value ARO_GC_EDGE self;          /* captured self */
     korb_value ARO_GC_EDGE extra;         /* Hash {sym=>val} of locals added after capture (nil until used) */
@@ -479,6 +490,7 @@ typedef struct KorbBinding {
 /* bound Method object (obj.method(:sym)): receiver + interned method id. */
 typedef struct KorbMethod {
     AroObjectHeader head;            /* KORB_OBJ_METHOD */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     korb_value ARO_GC_EDGE recv;          /* bound: the receiver; unbound: the owner class */
     korb_value ARO_GC_EDGE owner;         /* the class to invoke from (fixed, not virtual); nil = virtual re-dispatch by mid */
     struct korb_method *entry;       /* the definition this Method was pinned to at capture (immortal, never
@@ -525,6 +537,7 @@ typedef struct KorbEnv {
  * the captured self.  KORB_OBJ_PROC. */
 typedef struct KorbProc {
     AroObjectHeader head;            /* KORB_OBJ_PROC */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     struct Node *iseq;               /* block node_entry (immortal; not scanned); NULL for a symbol proc */
     korb_value ARO_GC_EDGE env;           /* captured env handle (KorbEnv* tagged) or 0 */
     korb_value ARO_GC_EDGE self;          /* captured lexical self */
@@ -604,6 +617,7 @@ typedef struct KorbFiberRep {
 
 typedef struct KorbFiber {
     AroObjectHeader head;            /* KORB_OBJ_FIBER (no GC edges; rep is libc) */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     struct KorbFiberRep *rep;
 } KorbFiber;
 
@@ -682,6 +696,7 @@ struct korb_thread {
 #define KORB_THREAD_REP_ENDED(t) ((t)->ended && !(t)->fork_orphan)
 typedef struct KorbThread {
     AroObjectHeader head;            /* KORB_OBJ_THREAD (no GC edges; rep is libc) */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     struct korb_thread *rep;
 } KorbThread;
 
@@ -691,6 +706,7 @@ typedef struct KorbThread {
  * korb_thread.join_next を流用 (thread は同時に 1 つしか待てない)。 */
 typedef struct KorbMutex {
     AroObjectHeader head;            /* KORB_OBJ_MUTEX */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     struct korb_thread *owner;       /* NULL = unlocked */
     struct KorbFiberRep *owner_fiber; /* the fiber of `owner` holding it (NULL = its root): Ruby 3.0+ locks per fiber */
     struct korb_thread *wq_head, *wq_tail;
@@ -698,11 +714,13 @@ typedef struct KorbMutex {
 
 typedef struct KorbCondVar {
     AroObjectHeader head;            /* KORB_OBJ_CONDVAR */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     struct korb_thread *wq_head, *wq_tail;
 } KorbCondVar;
 
 typedef struct KorbException {
     AroObjectHeader head;
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     uint32_t etype;          /* enum korb_etype (korb_runtime.c) */
     uint32_t line;           /* current unwind line (raise site, then each
                               * call site as the unwind passes it) */
@@ -731,6 +749,7 @@ typedef struct KorbArrayItems {
 
 typedef struct KorbArray {
     AroObjectHeader head;            /* KORB_OBJ_ARRAY */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     uint32_t len, capa;
     KorbArrayItems *ARO_GC_EDGE items_priv;   /* the payload, or the array itself (an ordinary edge to a live object) */
 } KorbArray;
@@ -744,6 +763,7 @@ typedef struct KorbArray {
  * later without changing the object shape. */
 typedef struct KorbHash {
     AroObjectHeader head;            /* KORB_OBJ_HASH */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     uint32_t len, capa;              /* pair count / pair capacity */
     KorbArrayItems *ARO_GC_EDGE items_priv;  /* 2*capa korb_values: the payload, or the Hash itself (pairs inline) */
     uint32_t off;                    /* pairs shifted off the front (O(1) #shift); `index` holds positions from the base */
@@ -786,6 +806,7 @@ typedef struct KorbHash {
 /* Range: begin/end + exclusivity.  Endpoints are arbitrary values (GC edges). */
 typedef struct KorbRange {
     AroObjectHeader head;            /* KORB_OBJ_RANGE */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     uint32_t exclude_end;
     korb_value ARO_GC_EDGE rbegin;
     korb_value ARO_GC_EDGE rend;
@@ -795,9 +816,9 @@ typedef struct KorbRange {
  * instance-variable store ([name_sym, val, ...] pairs in a korb_value[] payload). */
 typedef struct KorbObject {
     AroObjectHeader head;            /* KORB_OBJ_OBJECT */
+    korb_value ARO_GC_EDGE klass;         /* KorbClass (its singleton when it has one) | nil */
     uint32_t shape_id;               /* ivar layout (vm->shapes index; 1 = root) */
     uint32_t ivar_capa;              /* values-array capacity (korb_value count) */
-    korb_value ARO_GC_EDGE klass;         /* KorbClass | nil */
     KorbArrayItems *ARO_GC_EDGE ivars;   /* ivar_capa korb_values (values only), or NULL */
 } KorbObject;
 
@@ -828,6 +849,7 @@ struct korb_cmc {
 };
 typedef struct KorbClass {
     AroObjectHeader head;            /* KORB_OBJ_CLASS */
+    korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     uint32_t name_sym;               /* class name (interned), 0 = anonymous */
     uint32_t temp_name_sym;          /* Module#set_temporary_name, 0 = none.  Kept apart from
                                       * name_sym so it can be discarded once the module becomes
@@ -848,6 +870,7 @@ typedef struct KorbClass {
                                       * __marshal_fast_dump may then write this class's instances itself */
     uint8_t  alloc_plain;            /* Class#allocate: 0=unknown, 1=a generic object (Object-based user class), 2=special */
     uint8_t  ivar_isolated;          /* a shareable non-class object standing as a module here (ENV): no ivar may be set */
+    uint8_t  is_main;                /* the singleton of a `main` (top-level self) */
     uint32_t new_kind_serial;        /* method_serial the new_kind above was classified at: a later `def self.new`
                                       * (or an rspec stub) turns a plain class into a special one */
     uint8_t  sp_undef_known, sp_undef_ans;   /* korb_method_undefed_p's answer for new / send / __send__ / public_send
@@ -914,6 +937,9 @@ typedef struct KorbClass {
 #define KORB_CONV_CANDIDATE(v) (KORB_OBJECT_P(v) || (AROH_IS_GC_OBJECT(v) && !KORB_PLAIN_BUILTIN(v)))
 #define KORB_RANGE_P(v)    (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_RANGE)
 #define KORB_OBJECT_P(v)   (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_OBJECT)
+/* every Ruby value's object has its dispatch class at offset 8 (CRuby's RBasic.klass); the payloads do not */
+#define KORB_KLASS_WORD_P(t) ((t) != KORB_OBJ_VALUE_ARRAY && (t) != KORB_OBJ_STR_BUF && (t) != KORB_OBJ_ENV)
+static inline korb_value korb_hdr_klass(const korb_value v) { return ((const korb_value *)(uintptr_t)v)[1]; }
 #define KORB_CLASS_P(v)    (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_CLASS)
 /* `x == x` can still have to dispatch: a user instance, or a Class/Module whose
  * singleton mixes in a #==.  One header load for both (see node_eq). */
@@ -1016,6 +1042,13 @@ static inline ARO_BORROW char  *korb_str_data   (korb_value v)           { retur
 #define VAL2RANGE(v)       ((KorbRange *)(uintptr_t)KORB_SC(v))
 #define VAL2OBJ(v)         ((KorbObject *)(uintptr_t)KORB_SC(v))
 #define VAL2CLASS(v)       ((KorbClass *)(uintptr_t)KORB_SC(v))
+/* a KorbObject's klass is its singleton class once it has one (CRuby's RBasic.klass) */
+#define KORB_OBJ_MAIN_P(v) (VAL2OBJ(v)->klass == KORB_NIL || VAL2CLASS(VAL2OBJ(v)->klass)->is_main)
+static inline korb_value korb_obj_real_klass(const korb_value v) {   /* .class's: past the singleton; nil for main as before */
+    korb_value k = VAL2OBJ(v)->klass;
+    while (k != KORB_NIL && VAL2CLASS(k)->is_singleton) k = VAL2CLASS(k)->is_main ? KORB_NIL : VAL2CLASS(k)->superclass;
+    return k;
+}
 #define VAL2FLT(v)         ((KorbFloat *)(uintptr_t)KORB_SC(v))
 /* the double value of any Float (flonum immediate or heap KorbFloat). */
 #define korb_float_val(v)  (FLONUM_P(v) ? korb_flo2d(v) : VAL2FLT(v)->val)
@@ -1693,15 +1726,15 @@ struct korb_vm {
     uint32_t mid_uminus;           /* "-@" — node_neg deopt target */
     korb_method_fn sdi_fn[KORB_SDI_N][KORB_SDI_FN_MAX];   /* the builtins each AOT inline send stands for (korb_sdi_init) */
     uint32_t sdi_mid[KORB_SDI_N];                          /* the name each AOT inline send stands for */
-    /* korb_sdi_klass's branch-free class table (korb_sdi_init): [0..63] an immediate by (v & 63), [64..127] a heap
-     * object by (flags & 0x3F): the builtin's class, or nil (a plain instance never reads it).  GC roots. */
-    korb_value sdi_cls[128];
+    /* korb_sdi_klass's branch-free class table for an immediate by (v & 63) (korb_sdi_init; a heap value reads its
+     * klass word).  GC roots. */
+    korb_value sdi_cls[64];
+    korb_value type_klass[32];      /* korb_alloc's klass word by type tag: the class it fixes, else 0 (korb_type_klass_fill) */
     struct korb_optent { const struct Node *body; struct Node **es; } *optent_tab;   /* the parser's per-argc entries of a method with
                                                                               * optionals, by body (korb_opt_entries_build reuses them) */
     uint32_t optent_cap, optent_n;
     uint32_t optent_hits, optent_builds;   /* KORUBY_CC_STATS: korb_opt_entries_build reused the parser's / built its own */
-#define KORB_SDI_CLS_OWN ((korb_value)1)   /* sdi_cls: a plain instance, its own klass (odd: never a class) */
-    KorbObject sdi_imm_obj;        /* what korb_sdi_klass dereferences for an immediate (flags 0, klass nil) */
+    KorbObject sdi_imm_obj;        /* what korb_sdi_klass dereferences for an immediate (klass word 0) */
     /* set when Array#[] / Array#[]= is redefined: node_aref/node_aset then deopt
      * to a real send so the redefinition is honored (CRuby compat). */
     bool aref_redefined;
@@ -2249,8 +2282,10 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->top_self);           \
     if ((c)->vm->top_sclass != 0)                                            \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->top_sclass);         \
-    for (unsigned _si = 0; _si < 128; _si++)                                 \
+    for (unsigned _si = 0; _si < 64; _si++)                                  \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->sdi_cls[_si]);          \
+    for (unsigned _si = 0; _si < 32; _si++)                                  \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->type_klass[_si]);       \
     /* constants (class values) + their defining-module owners are roots too */ \
     for (uint32_t _ci = 0; _ci < (c)->vm->const_cnt; _ci++) {                \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->const_vals[_ci]);     \
@@ -2419,6 +2454,8 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
 
 #define AROH_SCAN_EDGES(payload, payload_size, ctx, edge_visit) do {         \
     AroObjectHeader *_h = (AroObjectHeader *)(payload);                      \
+    if (KORB_KLASS_WORD_P(_h->flags & KORB_OBJ_TYPE_MASK))                   \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, &((korb_value *)(void *)_h)[1]); \
     switch (_h->flags & KORB_OBJ_TYPE_MASK) {                                \
       case KORB_OBJ_FLOAT:                                                    \
       case KORB_OBJ_STR_BUF:                                                  \
@@ -2601,7 +2638,6 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         break;                                                               \
       case KORB_OBJ_OBJECT: {                                                \
         KorbObject *_ob = (KorbObject *)(payload);                          \
-        ARO_GC_VISIT_EDGE((ctx), edge_visit, &_ob->klass);                  \
         KorbArrayItems *const _iv0 = _ob->ivars;                            \
         ARO_GC_VISIT_EDGE_PTR((ctx), edge_visit, &_ob->ivars);             \
         /* The live count is vm->shapes[shape_id].ivar_count, which this      \

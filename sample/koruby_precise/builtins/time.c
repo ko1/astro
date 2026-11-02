@@ -554,7 +554,7 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
         if (!got) {   /* name the real class (korb_type_name says "Object" for any instance) */
             char cls[192];
             const korb_value bad = KORB_SLICE_GET(a, 0);
-            const korb_value k = KORB_OBJECT_P(bad) ? VAL2OBJ(bad)->klass : KORB_NIL;
+            const korb_value k = KORB_OBJECT_P(bad) ? korb_obj_real_klass(bad) : KORB_NIL;
             snprintf(cls, sizeof cls, "%s", korb_type_name(bad));   /* before the #to_s dispatch below */
             if (KORB_CLASS_P(k)) {                       /* PRIsVALUE of rb_obj_class: the class's (overridable) #to_s */
                 slots[0] = k;

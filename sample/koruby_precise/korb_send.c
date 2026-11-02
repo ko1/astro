@@ -82,9 +82,8 @@ korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off, uint32
 {
     const uint32_t argc = argv_cnt - 1;
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
-    if (LIKELY(KORB_OBJECT_P(recv) &&
-               !(((const AroObjectHeader *)(uintptr_t)recv)->flags & KORB_FL_HAS_KLASS) &&
-               ic->klass == VAL2OBJ(recv)->klass && ic->serial == c->vm->method_serial && ic->dispatch))
+    if (LIKELY(AROH_IS_GC_OBJECT(recv) &&
+               ic->klass == korb_hdr_klass(recv) && ic->serial == c->vm->method_serial && ic->dispatch))
         return korb_invoke_entry_ic(c, slots, ic, argc, mid);
     const korb_value caller_self = (self_off == INT32_MIN) ? KORB_UNDEF : slots[self_off];
     return korb_send_alt(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], argc, ic, caller_self, site_ic);
@@ -160,7 +159,7 @@ korb_send_klass_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, u
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
     if (AROH_IS_GC_OBJECT(recv) && (((const AroObjectHeader *)(uintptr_t)recv)->flags & KORB_FL_HAS_KLASS) &&
         ic->kind == KORB_IC_INSTANCE && ic->serial == c->vm->method_serial && LIKELY(!c->vm->refinements_active) &&
-        LIKELY(c->vm->send_inl) && korb_dispatch_class(c, recv) == ic->klass)
+        LIKELY(c->vm->send_inl) && korb_hdr_klass(recv) == ic->klass)
         return korb_invoke_entry_ic(c, slots, ic, argc, mid);
     return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self, site_ic);
 }
@@ -215,7 +214,7 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint
     } else if (KORB_CLASS_P(recv) && ic->kind == KORB_IC_NEW && ic->serial == c->vm->method_serial && ic->klass == recv &&
                mid == c->vm->mid_new && !c->vm->refinements_active && korb_class_new_kind(c, recv) == 1) {   /* psych: 2M per load */
         return korb_new_with_init(c, slots, flink, argc, ic->m, ic->def_class, recv, KORB_FLINK_FRAMED(flink));
-    } else if (KORB_OBJECT_P(recv) && !(((const AroObjectHeader *)(uintptr_t)recv)->flags & KORB_FL_HAS_KLASS) &&
+    } else if (KORB_OBJECT_P(recv) &&
                ic->kind == KORB_IC_INSTANCE && ic->serial == c->vm->method_serial && ic->klass == VAL2OBJ(recv)->klass &&
                ic->m != NULL && !c->vm->refinements_active) {
         struct korb_method *const m = ic->m;
@@ -236,8 +235,7 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint
          * korb_send_cached_full would find the same class after its class-receiver / send-family cascade */
         korb_value kl = korb_send_builtin_klass(c->vm, recv);
         if (kl == KORB_NIL && AROH_IS_GC_OBJECT(recv))
-            kl = (KORB_OBJECT_P(recv) && !(((const AroObjectHeader *)(uintptr_t)recv)->flags & KORB_FL_HAS_KLASS))
-                     ? VAL2OBJ(recv)->klass : korb_dispatch_class(c, recv);
+            kl = (KORB_OBJECT_P(recv) && VAL2OBJ(recv)->klass != KORB_NIL) ? VAL2OBJ(recv)->klass : korb_dispatch_class(c, recv);
         if (ic->klass == kl) {
             if (ic->dispatch != NULL) return korb_invoke_entry_ic(c, slots, ic, argc, mid);
             struct korb_method *const m = ic->m;
@@ -312,19 +310,12 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
      * pays only this before the cached cfunc call, not the class-receiver /
      * send-family cascade below. */
     korb_value klass = KORB_NIL;
-    if (LIKELY(KORB_OBJECT_P(recv) &&
-               !(((const AroObjectHeader *)(uintptr_t)recv)->flags & KORB_FL_HAS_KLASS))) {
-        klass = VAL2OBJ(recv)->klass;                        /* NIL for main → korb_dispatch_class below */
+    if (LIKELY(AROH_IS_GC_OBJECT(recv))) {
+        klass = KORB_CLASS_P(recv) ? KORB_NIL : korb_hdr_klass(recv);   /* 0 (main, an Exception) → korb_dispatch_class below */
     } else if (FIXNUM_P(recv)) {
         klass = korb_builtin_class_obj(vm, KORB_C_INTEGER);
     } else if (FLONUM_P(recv)) {
         klass = korb_builtin_class_obj(vm, KORB_C_FLOAT);
-    } else if (AROH_IS_GC_OBJECT(recv) &&
-               !(((const AroObjectHeader *)(uintptr_t)recv)->flags & KORB_FL_HAS_KLASS) &&
-               (KORB_OBJ_TYPE(recv) == KORB_OBJ_ARRAY || KORB_OBJ_TYPE(recv) == KORB_OBJ_STRING ||
-                KORB_OBJ_TYPE(recv) == KORB_OBJ_HASH)) {
-        klass = korb_builtin_class_obj(vm, KORB_OBJ_TYPE(recv) == KORB_OBJ_ARRAY ? KORB_C_ARRAY
-                                         : KORB_OBJ_TYPE(recv) == KORB_OBJ_STRING ? KORB_C_STRING : KORB_C_HASH);
     }
     if (LIKELY(klass != KORB_NIL && ic->kind == KORB_IC_INSTANCE &&
                ic->serial == vm->method_serial && ic->klass == klass)) {
@@ -734,7 +725,7 @@ korb_deopt_send_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
      * the class itself, as korb_send_cached does; Array[] / Hash[] / Set[] have no table entry and miss */
     const bool cls = KORB_CLASS_P(recv);
     const enum korb_ic_kind kind = cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE;
-    const korb_value key = cls ? recv : (KORB_OBJECT_P(recv) && VAL2OBJ(recv)->klass != KORB_NIL) ? korb_obj_dispatch_klass(vm, recv)
+    const korb_value key = cls ? recv : (KORB_OBJECT_P(recv) && !KORB_OBJ_MAIN_P(recv)) ? korb_obj_dispatch_klass(vm, recv)
                                                                                                    : korb_dispatch_class(c, recv);
     if (!KORB_CLASS_P(key)) return false;
     struct korb_method *m;
@@ -992,8 +983,7 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
         /* A receiverless call still dispatches through the object's SINGLETON
          * class when it has one (`def obj.m` / `obj.extend`), so key the cache on
          * the dispatch class, not on the stored ->klass. */
-        const korb_value klass = UNLIKELY(((const AroObjectHeader *)(uintptr_t)self)->flags & KORB_FL_HAS_KLASS)
-                          ? korb_dispatch_class(c, self) : VAL2OBJ(self)->klass;
+        const korb_value klass = VAL2OBJ(self)->klass;
         if (LIKELY(klass != KORB_NIL)) {              /* user-instance self-call (inline cache) */
             struct korb_method *m;
             korb_value def_class;
@@ -1016,7 +1006,7 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
                 /* main has a singleton class (to_s / inspect, as CRuby): a top-level def
                  * misses there and lives in the global table — its cached fast path.  So does
                  * an object's top-level def call (30k_ifelse: every call went through korb_call_impl). */
-                if ((VAL2OBJ(self)->klass == KORB_NIL || def_class == KORB_TRUE) && LIKELY(cc->serial == vm->method_serial)) {
+                if ((KORB_OBJ_MAIN_P(self) || def_class == KORB_TRUE) && LIKELY(cc->serial == vm->method_serial)) {
                     if (cc->dispatch) return korb_invoke_entry_cc(c, slots, cc, argc, mid);
                     /* a cached non-simple ISEQ (optional / rest params): korb_call_impl's own
                      * last step, without the send / include / prepend checks before it —
@@ -1136,8 +1126,7 @@ korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct korb
     struct korb_method *m = NULL; korb_value def_class = KORB_NIL;
     if (LIKELY(KORB_OBJECT_P(self))) {
         /* the singleton class when there is one (a stubbed private method), as korb_call_cached */
-        const korb_value klass = UNLIKELY(((const AroObjectHeader *)(uintptr_t)self)->flags & KORB_FL_HAS_KLASS)
-                          ? korb_dispatch_class(c, self) : VAL2OBJ(self)->klass;
+        const korb_value klass = VAL2OBJ(self)->klass;
         if (LIKELY(klass != KORB_NIL)) {                 /* user-instance self-call */
             if (LIKELY(ic->kind == KORB_IC_INSTANCE && ic->serial == vm->method_serial && ic->klass == klass)) {
                 m = ic->m; def_class = ic->def_class;
@@ -1150,7 +1139,7 @@ korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct korb
         }
         /* main has a singleton class (to_s / inspect): a top-level def misses there and
          * lives in the global table, as for main without one */
-        if (m == NULL && VAL2OBJ(self)->klass == KORB_NIL) {   /* main / top-level global function */
+        if (m == NULL && KORB_OBJ_MAIN_P(self)) {   /* main / top-level global function */
             if (LIKELY(cc->serial == vm->method_serial && cc->m != NULL)) m = cc->m;
             else {
                 m = korb_method_lookup(vm, mid);
@@ -1236,8 +1225,7 @@ korb_call_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct 
 {
     struct korb_vm *const vm = c->vm;
     if (LIKELY(KORB_OBJECT_P(self) && !vm->refinements_active)) {
-        const korb_value klass = UNLIKELY(((const AroObjectHeader *)(uintptr_t)self)->flags & KORB_FL_HAS_KLASS)
-                               ? korb_dispatch_class(c, self) : VAL2OBJ(self)->klass;
+        const korb_value klass = VAL2OBJ(self)->klass;
         if (LIKELY(klass != KORB_NIL)) {
             struct korb_method *m;
             korb_value def_class;
@@ -1324,7 +1312,7 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
      * universal forms are in no method table, so any hit is a real definition
      * (concurrent-ruby's Agent#send! calls its own `send { }`). */
     if (UNLIKELY(mid == vm->mid_send || mid == vm->mid___send__ || mid == vm->mid_public_send) &&
-        !korb_send_user_p(vm, KORB_OBJECT_P(self) && VAL2OBJ(self)->klass != KORB_NIL ? korb_obj_dispatch_klass(vm, self)
+        !korb_send_user_p(vm, KORB_OBJECT_P(self) && !KORB_OBJ_MAIN_P(self) ? korb_obj_dispatch_klass(vm, self)
                                                                                     : korb_dispatch_class(c, self), mid) &&
         !(UNLIKELY(vm->send_undef_cnt != 0) && korb_method_undefed_p(c->vm, korb_dispatch_class(c, self), mid))) {
         if (UNLIKELY(argc == 0))
@@ -1335,7 +1323,7 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
 
     /* implicit self-call on a user instance → dispatch through its class chain
      * (a miss falls through to the global function table). */
-    if (KORB_OBJECT_P(self) && VAL2OBJ(self)->klass != KORB_NIL) {
+    if (KORB_OBJECT_P(self) && !KORB_OBJ_MAIN_P(self)) {
         korb_value def_class = KORB_NIL;
         struct korb_method *um = korb_mcache_find(vm, korb_obj_dispatch_klass(vm, self), mid, &def_class);
         if (um) {
@@ -1390,10 +1378,10 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
      * top-level keeps using globals. */
     /* main's `include` is a singleton method there (CRuby), so it wins over any
      * #include an included module gave Object (RSpec::Matchers has one) */
-    if (UNLIKELY(mid == vm->mid_include && argc >= 1 && KORB_OBJECT_P(self) && VAL2OBJ(self)->klass == KORB_NIL))
+    if (UNLIKELY(mid == vm->mid_include && argc >= 1 && KORB_OBJECT_P(self) && KORB_OBJ_MAIN_P(self)))
         return korb_do_include(c, slots, korb_builtin_class_obj(vm, KORB_C_OBJECT), KORB_SLICE_MAKE(slots - argc, argc));
     /* main.ruby2_keywords flags top-level defs: Object's Module#ruby2_keywords */
-    if (UNLIKELY(mid == vm->mid_ruby2_keywords && KORB_OBJECT_P(self) && VAL2OBJ(self)->klass == KORB_NIL)) {
+    if (UNLIKELY(mid == vm->mid_ruby2_keywords && KORB_OBJECT_P(self) && KORB_OBJ_MAIN_P(self))) {
         for (uint32_t j = 0; j < argc; j++) slots[1 + j] = slots[-(korb_sword_t)argc + j];
         slots[0] = korb_builtin_class_obj(vm, KORB_C_OBJECT);
         korb_flink_hand_on(c, slots - (korb_sword_t)argc - 3);
@@ -1402,7 +1390,7 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
     /* main + block, with a top-level def already cached for this site: the responds_to
      * probe below (for Kernel's loop / tap) was answered when the cc was filled, and a new
      * Kernel method would have bumped the serial since */
-    if (block != NULL && KORB_OBJECT_P(self) && VAL2OBJ(self)->klass == KORB_NIL &&
+    if (block != NULL && KORB_OBJECT_P(self) && KORB_OBJ_MAIN_P(self) &&
         cc->serial == vm->method_serial && cc->m != NULL && cc->m->kind == KORB_METHOD_ISEQ &&
         !vm->refinements_active) {
         struct korb_method *const gm = cc->m;
@@ -1411,7 +1399,7 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                                   block, def_env, KORB_CSELF_VAL(captured_self));
     }
     if ((AROH_IS_GC_OBJECT(self) &&
-         (!(KORB_OBJECT_P(self) && VAL2OBJ(self)->klass == KORB_NIL) || block != NULL))
+         (!(KORB_OBJECT_P(self) && KORB_OBJ_MAIN_P(self)) || block != NULL))
         || !AROH_IS_GC_OBJECT(self)) {
         /* `main` (klass=nil) normally keeps globals, but a block-bearing call
          * (e.g. top-level `loop do … end`, `tap { }`) must reach the Object
@@ -1430,7 +1418,7 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
     /* `include Mod...` inside a class/module body (self is the class), or at the
      * top level (self is main) where it includes into Object. */
     if (UNLIKELY(mid == vm->mid_include) && argc >= 1 &&
-        (KORB_CLASS_P(self) || (KORB_OBJECT_P(self) && VAL2OBJ(self)->klass == KORB_NIL))) {
+        (KORB_CLASS_P(self) || (KORB_OBJECT_P(self) && KORB_OBJ_MAIN_P(self)))) {
         const korb_value target = KORB_CLASS_P(self) ? self
                                 : KORB_CLASS_P(c->eval_cref) ? c->eval_cref   /* load(file, true): the wrapper */
                                 : korb_builtin_class_obj(vm, KORB_C_OBJECT);
@@ -1454,7 +1442,7 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
             /* `main` (klass=nil): no global def by this name — fall back to
              * Object/Kernel methods (to_s, inspect, class, freeze, ...) so the
              * top-level self behaves like a real Object instance. */
-            if (KORB_OBJECT_P(self) && VAL2OBJ(self)->klass == KORB_NIL &&
+            if (KORB_OBJECT_P(self) && KORB_OBJ_MAIN_P(self) &&
                 korb_responds_to(c, self, mid)) {
                 for (uint32_t j = 0; j < argc; j++) slots[1 + j] = slots[-(korb_sword_t)argc + j];
                 slots[0] = self;
@@ -1487,7 +1475,7 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
             }
             slots[0] = self;                               /* root receiver across raise + ivar_set */
             char rdbuf2[256];
-            const char *const rd2 = (KORB_OBJECT_P(slots[0]) && VAL2OBJ(slots[0])->klass == KORB_NIL)
+            const char *const rd2 = (KORB_OBJECT_P(slots[0]) && KORB_OBJ_MAIN_P(slots[0]))
                                         ? "main" : korb_nomethod_recv_desc(c, slots + 2, slots[0], rdbuf2, sizeof rdbuf2);
             /* `zork` (no receiver, no parens, no args) misses as NameError, not
              * NoMethodError.  Only the parser can tell them apart, so it marks
@@ -1579,7 +1567,7 @@ korb_call_send(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t 
 {
     struct korb_vm *const vm = c->vm;
     if (LIKELY(mid != vm->mid_public_send && SYMBOL_P(slots[-(korb_sword_t)argc]) &&
-               KORB_OBJECT_P(self) && VAL2OBJ(self)->klass != KORB_NIL &&
+               KORB_OBJECT_P(self) && !KORB_OBJ_MAIN_P(self) &&
                !korb_site_refined(c))) {
         const korb_value klass = korb_obj_dispatch_klass(vm, self);
         if (LIKELY(!korb_send_user_p(vm, klass, mid))) {
@@ -2534,7 +2522,9 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             e->line = line;
             slots[1] = (korb_value)e;                                    /* root the exception */
             if (VAL2CLASS(slots[0])->exc_etype < 0)                 /* user subclass → tag instance */
-                ARO_STORE(c, VAL2EXC(slots[1]), &VAL2EXC(slots[1])->exc_class, slots[0]);
+                korb_exc_class_set(c, VAL2EXC(slots[1]), slots[0]);
+            else
+                korb_klass_word_sync(c, slots[1]);
             korb_value eidef = KORB_NIL;
             struct korb_method *const euinit = korb_find_method_c(vm, slots[0], vm->mid_initialize, &eidef);
             if (euinit && euinit->kind == KORB_METHOD_ISEQ) {
@@ -2638,7 +2628,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
      * the reflective one), and that must win — the universal forms are not
      * registered in any method table, so any hit here is a real definition. */
     if (UNLIKELY(mid == vm->mid_send || mid == vm->mid___send__ || mid == vm->mid_public_send) &&
-        !korb_send_user_p(vm, KORB_OBJECT_P(self) && VAL2OBJ(self)->klass != KORB_NIL ? korb_obj_dispatch_klass(vm, self)
+        !korb_send_user_p(vm, KORB_OBJECT_P(self) && !KORB_OBJ_MAIN_P(self) ? korb_obj_dispatch_klass(vm, self)
                                                                                     : korb_dispatch_class(c, self), mid) &&
         !(UNLIKELY(vm->send_undef_cnt != 0) && korb_method_undefed_p(c->vm, korb_dispatch_class(c, self), mid))) {
         if (UNLIKELY(argc == 0))
@@ -2667,7 +2657,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
              * private Object methods (send/__send__ bypass privacy, public_send
              * does not). */
             if (mid == vm->mid_public_send &&
-                KORB_OBJECT_P(self) && VAL2OBJ(self)->klass == KORB_NIL &&
+                KORB_OBJECT_P(self) && KORB_OBJ_MAIN_P(self) &&
                 !korb_responds_to(c, self, rmid) && korb_method_lookup(vm, rmid) != NULL)
                 return korb_public_send_framed(c, korb_raise(c, slots, KORB_E_NOMETHOD, line,
                                   "private method '%s' called for main", korb_sym_name(vm, rmid)), line);
@@ -2721,7 +2711,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
     }
 
     /* user instance → dispatch through its class chain (miss falls to Object). */
-    if (KORB_OBJECT_P(self) && VAL2OBJ(self)->klass != KORB_NIL) {
+    if (KORB_OBJECT_P(self) && !KORB_OBJ_MAIN_P(self)) {
         korb_value def_class = KORB_NIL;
         struct korb_method *um = korb_mcache_find(vm, korb_obj_dispatch_klass(vm, self), mid, &def_class);
         if (um) {
@@ -4235,7 +4225,7 @@ korb_super(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc
 {
     struct korb_vm *const vm = c->vm;
     if (LIKELY(sc != NULL) && ((uintptr_t)entry_cell & 7u) == KORB_FID_METHOD && LIKELY(mid != vm->mid_dm_super) &&
-        KORB_OBJECT_P(self) && !(((const AroObjectHeader *)(uintptr_t)self)->flags & KORB_FL_HAS_KLASS) &&
+        KORB_OBJECT_P(self) &&
         sc->serial == vm->method_serial && sc->klass == VAL2OBJ(self)->klass &&
         sc->cur == (const struct korb_method *)((uintptr_t)entry_cell & ~(uintptr_t)7u) && sc->m != NULL &&
         sc->m->kind == KORB_METHOD_ISEQ && LIKELY(!vm->refinements_active) &&

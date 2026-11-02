@@ -472,7 +472,7 @@ static uint32_t korb_mdump_class_sym(CTX *const c, struct korb_mdump *const st, 
  * `o`, the class name, then the visible ivars as #instance_variables lists them. */
 static bool korb_mdump_obj(CTX *const c, struct korb_mdump *const st, const korb_value v, const uint32_t depth);   /* fwd */
 static bool korb_mdump_plain_object(CTX *const c, struct korb_mdump *const st, const korb_value v, const uint32_t depth) {
-    const uint32_t csym = korb_mdump_class_sym(c, st, VAL2OBJ(v)->klass);
+    const uint32_t csym = korb_mdump_class_sym(c, st, korb_obj_real_klass(v));
     if (csym == 0 || !korb_mdump_byte(st, 'o') || !korb_mdump_sym(c->vm, st, csym)) return false;
     const struct korb_vm *const vm = c->vm;
     const uint32_t sid0 = VAL2OBJ(v)->shape_id, n = vm->shapes[sid0].ivar_count;
@@ -511,7 +511,7 @@ static bool korb_mdump_obj(CTX *const c, struct korb_mdump *const st, const korb
     } else if (!KORB_FLOAT_P(v)) {
         if (!AROH_IS_GC_OBJECT(v)) return false;
         if (KORB_OBJECT_P(v)) {                          /* a plain object: only a class the Ruby dumper vetted */
-            const korb_value k = VAL2OBJ(v)->klass;
+            const korb_value k = korb_obj_real_klass(v);
             if (!KORB_CLASS_P(k) || !VAL2CLASS(k)->marshal_plain || VAL2CLASS(k)->is_singleton ||
                 VAL2CLASS(k)->name_sym == 0) return false;        /* a dup'd class may carry the mark: anonymous → Ruby's TypeError */
             if (KORB_CLASS_P(korb_own_singleton_class(c->vm, v))) return false;   /* extended / singleton: 'e' or TypeError */
@@ -579,7 +579,7 @@ korb_bi_marshal_mark_plain(CTX *c, korb_value *slots, korb_slice args)
     (void)c; (void)slots;
     const korb_value o = KORB_SLICE_GET(args, 0);            /* an instance: its class is marked only if it is a KorbObject */
     if (!KORB_OBJECT_P(o)) return RESULT_OK(KORB_NIL);
-    const korb_value k = VAL2OBJ(o)->klass;
+    const korb_value k = korb_obj_real_klass(o);
     if (KORB_CLASS_P(k) && !VAL2CLASS(k)->is_singleton && VAL2CLASS(k)->name_sym != 0) VAL2CLASS(k)->marshal_plain = 1;
     return RESULT_OK(KORB_NIL);
 }

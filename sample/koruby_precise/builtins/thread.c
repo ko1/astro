@@ -295,7 +295,7 @@ korb_raise_thread_error(CTX *c, korb_value *slots, const char *msg)
     slots[0] = KORB_CLASS_P(cls) ? cls : KORB_NIL;
     RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "%s", msg);
     if (KORB_CLASS_P(slots[0]) && KORB_EXC_P(r.value))
-        ARO_STORE(c, VAL2EXC(r.value), (korb_value *)(uintptr_t)&VAL2EXC(r.value)->exc_class, slots[0]);
+        korb_exc_class_set(c, VAL2EXC(r.value), slots[0]);
     return r;
 }
 
@@ -513,7 +513,7 @@ korb_thread_deadlock(CTX *c, korb_value *slots)
     const RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "No live threads left. Deadlock?\n%s", dump ? dump : "");
     free(dump);
     if (!KORB_CLASS_P(slots[0]) || !KORB_EXC_P(r.value)) korb_thread_deadlock_fatal();
-    ARO_STORE(c, VAL2EXC(r.value), (korb_value *)(uintptr_t)&VAL2EXC(r.value)->exc_class, slots[0]);
+    korb_exc_class_set(c, VAL2EXC(r.value), slots[0]);
     if (korb_thread_interrupt(c, slots, main, r.value).state != KORB_NORMAL) korb_thread_deadlock_fatal();
 }
 /* Nothing left that could wake anyone: no pending blop, or only untimed

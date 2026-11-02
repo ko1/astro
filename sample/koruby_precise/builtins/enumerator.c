@@ -387,6 +387,7 @@ static RESULT korb_lazy_new(CTX *c, korb_value *slots, korb_value source, uint8_
     }
     KorbEnumerator *e = korb_alloc(c, slots + 3, sizeof(KorbEnumerator), KORB_OBJ_ENUMERATOR);
     e->mode = mode;
+    korb_klass_word_sync(c, (korb_value)(uintptr_t)e);   /* Enumerator::Lazy */
     e->size_inf = src_inf;
     e->size = slots[2];                                         /* re-read after alloc */
     ARO_STORE(c, e, (korb_value *)(uintptr_t)&e->source, slots[0]);
@@ -425,6 +426,7 @@ static RESULT korb_lazy_chain(CTX *c, korb_value *slots, korb_ref self, const ch
     KorbEnumerator *ne = korb_alloc(c, slots + 6, sizeof(KorbEnumerator), KORB_OBJ_ENUMERATOR);
     const korb_value nsz = korb_lazy_size(op, SELF_ENUM->size, SELF_ENUM->size_inf, slots[4], &dst_inf);   /* after the alloc: a Bignum size moves */
     ne->mode = SELF_ENUM->mode;
+    korb_klass_word_sync(c, (korb_value)(uintptr_t)ne);
     ne->size_inf = dst_inf;
     ne->size = nsz;
     if (!KORB_STRING_P(SELF_ENUM->desc)) ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->desc, SELF_ENUM->desc);   /* the shown source */
@@ -451,6 +453,7 @@ static RESULT korb_lazy_chain2(CTX *c, korb_value *slots, korb_ref self, const c
     CHECK(korb_ary_push_val(c, slots + 6, nops, KORB_REF_GET(pr)));
     KorbEnumerator *ne = korb_alloc(c, slots + 6, sizeof(KorbEnumerator), KORB_OBJ_ENUMERATOR);
     ne->mode = SELF_ENUM->mode;
+    korb_klass_word_sync(c, (korb_value)(uintptr_t)ne);
     ne->size = KORB_NIL;                                          /* grep/grep_v: size unknown */
     if (!KORB_STRING_P(SELF_ENUM->desc)) ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->desc, SELF_ENUM->desc);
     ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->source, slots[0]);
@@ -1155,6 +1158,7 @@ static RESULT korb_lazy_gen_new(CTX *c, korb_value *slots, korb_value proc, bool
     slots[1] = UNWRAP(korb_ary_new(c, slots + 1, 4));           /* empty ops */
     KorbEnumerator *e = korb_alloc(c, slots + 2, sizeof(KorbEnumerator), KORB_OBJ_ENUMERATOR);
     e->mode = 4;
+    korb_klass_word_sync(c, (korb_value)(uintptr_t)e);
     e->size_inf = src_inf;                                       /* infinite source (e.g. loop.lazy) */
     e->size = KORB_NIL;                                          /* generator: size unknown unless set by Lazy.new(obj, size) */
     ARO_STORE(c, e, (korb_value *)(uintptr_t)&e->source, slots[0]);

@@ -1650,17 +1650,7 @@ korb_send_builtin_klass(struct korb_vm *vm, const korb_value recv)
         if (recv == KORB_FALSE) return korb_bi_class(vm, KORB_C_FALSE);
         return KORB_NIL;
     }
-    if (((const AroObjectHeader *)(uintptr_t)recv)->flags & KORB_FL_HAS_KLASS) return KORB_NIL;
-    switch (KORB_OBJ_TYPE(recv)) {
-      case KORB_OBJ_ARRAY:     return korb_bi_class(vm, KORB_C_ARRAY);
-      case KORB_OBJ_STRING:    return korb_bi_class(vm, KORB_C_STRING);
-      case KORB_OBJ_HASH:      return korb_bi_class(vm, KORB_C_HASH);
-      case KORB_OBJ_PROC:      return korb_bi_class(vm, KORB_C_PROC);
-      case KORB_OBJ_RANGE:     return korb_bi_class(vm, KORB_C_RANGE);
-      case KORB_OBJ_REGEXP:    return korb_bi_class(vm, KORB_C_REGEXP);
-      case KORB_OBJ_MATCHDATA: return korb_bi_class(vm, KORB_C_MATCHDATA);
-      default:                 return KORB_NIL;
-    }
+    return korb_hdr_klass(recv);   /* any heap value's own class word (0 = nil: not known yet) */
 }
 
 
@@ -1702,6 +1692,12 @@ korb_recv_tag_is(korb_value recv, uint8_t code)
     if (SYMBOL_P(recv)) return code == KORB_TAG_IMM + 3;
     return (recv == KORB_NIL && code == KORB_TAG_IMM + 4) || (recv == KORB_TRUE && code == KORB_TAG_IMM + 5) || (recv == KORB_FALSE && code == KORB_TAG_IMM + 6);
 }
+/* class / instance_of? answer with the cache's klass itself: a singleton's is not the receiver's class */
+static inline bool
+korb_sdi_singleton_off(const korb_value klass, const unsigned k)
+{
+    return (k == KORB_SDI_CLASS || k == KORB_SDI_INSTANCE_OF_P) && KORB_CLASS_P(klass) && VAL2CLASS(klass)->is_singleton;
+}
 static inline void
 korb_ic_fill_raw(const struct korb_vm *vm, struct korb_inlcache *ic, uint64_t serial, korb_value klass, struct korb_method *m,
                  korb_value def_class, uint8_t kind, uint32_t argc)
@@ -1710,7 +1706,8 @@ korb_ic_fill_raw(const struct korb_vm *vm, struct korb_inlcache *ic, uint64_t se
     ic->serial = serial; ic->klass = klass; ic->m = m; ic->def_class = def_class; ic->kind = kind;
     ic->body = NULL; ic->dispatch = NULL;
     ic->cfunc_ok = 0;   /* EXPERIMENT acct46: what the SD may call itself (the tag test / class compare selects it) */
-    ic->smid = (kind == KORB_IC_INSTANCE && m != NULL && m->sdi_k) ? (KORB_SDI_MARK | m->sdi_k) : 0;   /* the AOT inline send's one-word hit test (KORB_SDI_HIT) */
+    ic->smid = (kind == KORB_IC_INSTANCE && m != NULL && m->sdi_k && !korb_sdi_singleton_off(klass, m->sdi_k))
+                   ? (KORB_SDI_MARK | m->sdi_k) : 0;   /* the AOT inline send's one-word hit test (KORB_SDI_HIT) */
     if (m != NULL && m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)) {
         if (kind == KORB_IC_INSTANCE) ic->cfunc_ok = korb_bi_tag_code(vm, klass);
         else if (kind == KORB_IC_SMETHOD && !m->uses_block && m->visibility == 0) ic->cfunc_ok = 0xFF;
@@ -1726,7 +1723,7 @@ korb_ic_fill_raw(const struct korb_vm *vm, struct korb_inlcache *ic, uint64_t se
         NODE *const e = m->opt_entries[argc - m->req_cnt];   /* optionals left out: korb_opt_entries_build */
         ic->body = e; ic->dispatch = e->head.dispatcher;
     }
-    /* a builtin receiver's Ruby method with an entry (String#html_safe?): korb_send_alt's tag test goes straight to it */
+    /* a builtin receiver's Ruby method with an entry (String#html_safe?): korb_send_alt's klass test goes straight to it */
     if (ic->dispatch != NULL && ic->cfunc_ok == 0) ic->cfunc_ok = korb_bi_tag_code(vm, klass);
 }
 

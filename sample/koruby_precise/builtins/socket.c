@@ -325,7 +325,7 @@ korb_raise_resolution_error_code(CTX *c, korb_value *slots, const char *msg, int
     RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "%s", msg);
     if (KORB_CLASS_P(slots[0]) && KORB_EXC_P(r.value)) {
         slots[1] = r.value;
-        ARO_STORE(c, VAL2EXC(slots[1]), (korb_value *)(uintptr_t)&VAL2EXC(slots[1])->exc_class, slots[0]);
+        korb_exc_class_set(c, VAL2EXC(slots[1]), slots[0]);
         /* #error_code is the EAI_* value getaddrinfo(3) returned */
         korb_exc_ivar_set(c, slots + 2, KORB_REF_AT(&slots[1]),
                           ID2SYM(korb_intern_lit(c->vm, "@error_code", 11)), LONG2FIX(code));
