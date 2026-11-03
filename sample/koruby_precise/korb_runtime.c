@@ -3141,9 +3141,7 @@ static bool korb_wtab_ephemerons(CTX *c, const korb_wtab *restrict t) {
     return more;
 }
 bool korb_ephemeron_walk(CTX *c) {
-    const bool a = korb_wtab_ephemerons(c, &c->vm->sklass);
-    const bool b = korb_wtab_ephemerons(c, &c->vm->objivar);
-    return a || b;
+    return korb_wtab_ephemerons(c, &c->vm->objivar);
 }
 /* AROH_WEAK_WALK: runs after mark/forward in every backend, before sweep. */
 /* ---- ObjectSpace::WeakMap rows (korb_wmap) ---------------------------------- */
@@ -3282,7 +3280,6 @@ void korb_weak_walk(CTX *c) {
     korb_thread_weak_walk(c);
     korb_fin_sweep(c);
     korb_subclasses_sweep(c);
-    korb_wtab_sweep(c, &c->vm->sklass, true);
     korb_wtab_sweep(c, &c->vm->objivar, true);
     korb_wtab_sweep(c, &c->vm->oid, false);
     korb_wtab_sweep(c, &c->vm->alloc_tab, false);
@@ -10137,24 +10134,14 @@ static void korb_type_klass_fill(struct korb_vm *const vm)
 }
 /* Per-instance class override (subclass instances / extended objects /
  * singleton classes): only reached for objects with KORB_FL_HAS_KLASS set. */
-static inline struct korb_ovc_ent *korb_ovc_slot(const struct korb_vm *vm, const korb_value obj) {
-    return (struct korb_ovc_ent *)(uintptr_t)&vm->ovc[(((uintptr_t)obj >> 4) ^ ((uintptr_t)obj >> 12)) & (KORB_OVC_N - 1u)];
-}
 static korb_value korb_klass_override_get(const struct korb_vm *vm, korb_value obj) {
+    (void)vm;
     if (KORB_OBJECT_P(obj)) {
         const korb_value k = VAL2OBJ(obj)->klass;
         return (k != KORB_NIL && VAL2CLASS(k)->is_singleton) ? k : KORB_NIL;
     }
-    if (!KORB_CLASS_P(obj))   /* a builtin's subclass / singleton: its klass word */
-        return (((const AroObjectHeader *)(uintptr_t)obj)->flags & KORB_FL_HAS_KLASS) ? korb_hdr_klass(obj) : KORB_NIL;
-    struct korb_ovc_ent *const e = korb_ovc_slot(vm, obj);
-    if (LIKELY(e->obj == obj && e->epoch == vm->gc_serial_bumps + 1)) {   /* +1: a zeroed entry never matches */
-        return e->klass;
-    }
-    const int32_t i = korb_wtab_find(&vm->sklass, obj);
-    const korb_value r = i >= 0 ? vm->sklass.val[i] : KORB_NIL;
-    e->obj = obj; e->klass = r; e->epoch = vm->gc_serial_bumps + 1;   /* a cache: the vm is not otherwise changed */
-    return r;
+    /* a builtin's subclass / singleton, a class's singleton: its klass word */
+    return (((const AroObjectHeader *)(uintptr_t)obj)->flags & KORB_FL_HAS_KLASS) ? korb_hdr_klass(obj) : KORB_NIL;
 }
 /* The value's OWN singleton class, if one has been materialized (nil otherwise).
  * A builtin's klass word may also hold a plain subclass, so the is_singleton check is what makes this "own
@@ -10198,13 +10185,8 @@ static void korb_klass_override_set(CTX *c, korb_value obj, korb_value cls) {
         else ((AroObjectHeader *)(uintptr_t)obj)->flags &= (uint16_t)~KORB_FL_HAS_KLASS;   /* dup's class: a plain instance */
         return;
     }
-    if (!KORB_CLASS_P(obj)) {   /* a builtin: its klass word, the flag still gates the builtin fast paths */
-        ARO_STORE(c, (void *)(uintptr_t)obj, (korb_value *)(uintptr_t)obj + 1, cls);
-        ((AroObjectHeader *)(uintptr_t)obj)->flags |= KORB_FL_HAS_KLASS;
-        return;
-    }
-    korb_wtab_put(&c->vm->sklass, obj, cls);             /* libc realloc, not a GC point */
-    { struct korb_ovc_ent *const e = korb_ovc_slot(c->vm, obj); e->obj = obj; e->klass = cls; e->epoch = c->vm->gc_serial_bumps + 1; }
+    /* a builtin or a class: its klass word; the flag still gates the builtin fast paths */
+    ARO_STORE(c, (void *)(uintptr_t)obj, (korb_value *)(uintptr_t)obj + 1, cls);
     ((AroObjectHeader *)(uintptr_t)obj)->flags |= KORB_FL_HAS_KLASS;
 }
 
@@ -10309,10 +10291,18 @@ static korb_value
 korb_dispatch_class(CTX *c, korb_value self)
 {
     struct korb_vm *const vm = c->vm;
-    if (AROH_IS_GC_OBJECT(self) && !KORB_CLASS_P(self)) {
-        const korb_value w = korb_hdr_klass(self);   /* its singleton when it has one */
+    if (AROH_IS_GC_OBJECT(self)) {
+        const korb_value w = korb_hdr_klass(self);   /* its singleton when it has one (a class's metaclass) */
         if (w != KORB_NIL) return w;
-        if (!KORB_OBJECT_P(self) && !(((const AroObjectHeader *)(uintptr_t)self)->flags & KORB_FL_HAS_KLASS)) {
+        if (KORB_CLASS_P(self)) {
+            /* no metaclass yet: dispatch through the nearest ancestor's so inherited class methods are found */
+            for (korb_value k = VAL2CLASS(self)->superclass; KORB_CLASS_P(k); k = VAL2CLASS(k)->superclass)
+                if (korb_hdr_klass(k) != KORB_NIL) return korb_hdr_klass(k);
+            if (VAL2CLASS(self)->is_module) {             /* a module's class is Module, not Class */
+                const korb_value mm = korb_const_get(vm, vm->name_module);
+                if (KORB_CLASS_P(mm)) return mm;
+            }
+        } else if (!KORB_OBJECT_P(self) && !(((const AroObjectHeader *)(uintptr_t)self)->flags & KORB_FL_HAS_KLASS)) {
             const korb_value k = korb_field_klass(vm, self);   /* made before its class was (boot): the word from now on */
             if (KORB_CLASS_P(k)) {
                 ARO_STORE(c, (void *)(uintptr_t)self, (korb_value *)(uintptr_t)self + 1, k);
@@ -10320,22 +10310,6 @@ korb_dispatch_class(CTX *c, korb_value self)
             }
         }
         /* `main` before its singleton (klass nil) falls through to Object */
-    } else if (KORB_CLASS_P(self) && (((const AroObjectHeader *)(uintptr_t)self)->flags & KORB_FL_HAS_KLASS)) {
-        const korb_value ov = korb_klass_override_get(vm, self);   /* its own singleton (vm->sklass) */
-        if (ov != KORB_NIL) return ov;
-    }
-    if (KORB_CLASS_P(self)) {
-        /* a class with no own singleton: dispatch through the nearest ancestor's
-         * singleton so inherited class methods (def self.x in a parent) are found. */
-        for (korb_value k = VAL2CLASS(self)->superclass; KORB_CLASS_P(k); k = VAL2CLASS(k)->superclass)
-            if (((const AroObjectHeader *)(uintptr_t)k)->flags & KORB_FL_HAS_KLASS) {
-                const korb_value ov = korb_klass_override_get(vm, k);
-                if (KORB_CLASS_P(ov)) return ov;
-            }
-        if (VAL2CLASS(self)->is_module) {             /* a module's class is Module, not Class */
-            const korb_value mm = korb_const_get(vm, vm->name_module);
-            if (KORB_CLASS_P(mm)) return mm;
-        }
     }
     return korb_builtin_class_obj(vm, korb_class_of(self));
 }

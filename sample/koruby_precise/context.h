@@ -214,7 +214,7 @@ enum korb_obj_type {
  * (1..16; widened from 4 bits to make room for KORB_OBJ_METHOD). */
 #define KORB_OBJ_TYPE_MASK 0x1Fu
 /* bit 5: not its type's plain class — a builtin's klass word holds a subclass or singleton, an object's klass is its
- * singleton, a class has its singleton in vm->sklass.  The builtin fast paths test it with the type (one bit test). */
+ * singleton, a class's is its metaclass.  The builtin fast paths test it with the type (one bit test). */
 #define KORB_FL_HAS_KLASS  0x20u
 /* bit 6: object has been frozen (koruby does not enforce immutability, but
  * tracks the bit so frozen? is accurate). */
@@ -913,7 +913,7 @@ typedef struct KorbClass {
     korb_value ARO_GC_EDGE lex_parent;    /* the module whose body first defined it (nil: top level / not by a body); renaming leaves it.
                                       * `class A::B`: the body it was written in */
     uint32_t lex_name;                   /* name_sym at that definition ("A::B" written compact), 0 = not defined by a class / module body */
-    korb_value ARO_GC_EDGE attached;      /* a singleton's object, held strongly (vm->sklass is an ephemeron the other way), or 0 */
+    korb_value ARO_GC_EDGE attached;      /* a singleton's object, held strongly (it holds its singleton in its klass word), or 0 */
 } KorbClass;
 
 #define KORB_OBJ_TYPE(v)   (((AroObjectHeader *)(uintptr_t)KORB_SC(v))->flags & KORB_OBJ_TYPE_MASK)
@@ -1341,7 +1341,7 @@ struct korb_frame_rec {
 typedef struct KorbMT { uint32_t mt[624]; uint32_t mti; } KorbMT;
 
 /* Weak identity side table: obj[i] is a weak key (dropped after the GC that
- * finds it dead, moved otherwise — korb_weak_walk), val[i] is a strong edge, or in sklass / objivar an
+ * finds it dead, moved otherwise — korb_weak_walk), val[i] is a strong edge, or in objivar an
  * ephemeron: reached only while its key is (korb_ephemeron_walk), renamed with the key.
  * idx maps an address to i + 1 and is rebuilt once addresses are final. */
 typedef struct korb_wtab {
@@ -1536,10 +1536,8 @@ struct korb_vm {
     uint32_t  lit_hs_cnt, lit_hs_mask;
 
     /* Per-object data with no slot in the object, as weak identity tables
-     * (korb_wtab): the class override of a builtin instance / an object with a
-     * singleton class (val = the class), generic @ivars of String/Array/Hash/...
+     * (korb_wtab): generic @ivars of String/Array/Hash/...
      * (val = a Hash {sym=>val}), and #object_id (val = the Fixnum id). */
-    korb_wtab sklass;
     korb_wtab sub_owners;         /* classes with a #subclasses list: weak keys; their lists hold tagged (weak) entries */
     korb_wtab objivar;
     korb_wtab oid;
@@ -1665,10 +1663,6 @@ struct korb_vm {
     /* `super` resolution (receiver's dispatch class, calling entry, mid) → method; saves re-linearizing
      * the MRO per super call.  Valid while serial == method_serial - gc_serial_bumps: a GC forwards the
      * current entries' classes instead of dropping them (it did at every GC: railsbench 95k misses per iteration) */
-/* korb_klass_override_get's answers for recently asked classes (their singleton in vm->sklass): valid for one GC
- * epoch (gc_serial_bumps), since a GC moves objects; korb_klass_override_set writes through */
-#define KORB_OVC_N 256u
-    struct korb_ovc_ent { korb_value obj, klass; uint64_t epoch; } ovc[KORB_OVC_N];
     uint64_t naming_epoch;   /* bumped whenever a module's name / temporary name / lexical parent changes (Module#name caches) */
 #define KORB_NAMING_CHANGED(vm) ((vm)->naming_epoch++)
 #define KORB_SCACHE_N 1024u
@@ -2353,7 +2347,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->methods[_mi]->refine_set); \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->methods[_mi]->def_cref); \
     }                                                                        \
-    /* weak side tables: sklass / objivar are ephemerons (AROH_EPHEMERON_WALK), \
+    /* weak side tables: objivar is an ephemeron (AROH_EPHEMERON_WALK), \
      * the define_finalizer values are strong; #object_id values are Fixnums. */ \
     for (uint32_t _fi = 0; _fi < (c)->vm->fin.cnt; _fi++)                    \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->fin.val[_fi]);        \
