@@ -27,7 +27,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
     func_prefix: "HOPT_",
     kind_field: "node_hash_func_t hopt_func"
 
-  # EXPERIMENT KORB_COLDCUT: WALK_<name> visits the NODE operands (pre-order through korb_node_walk)
+  # WALK_<name> visits the NODE operands (pre-order through korb_node_walk: TracePoint's dispatcher swap)
   register_gen_task :walk,
     func_typedef: "typedef bool (*node_walk_fn_t)(struct Node *n, void *a); typedef void (*node_walk_func_t)(struct Node *n, node_walk_fn_t fn, void *a);",
     func_prefix: "WALK_",
@@ -36,7 +36,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
   def build_walk
     <<~C__
     // This file is auto-generated from #{@file}.
-    // NODE operand walkers — EXPERIMENT KORB_COLDCUT
+    // NODE operand walkers (korb_node_walk)
 
     #{@nodes.map{|name, n| n.build_walk_func}.join("\n")}
     C__
@@ -52,9 +52,6 @@ class KorubyNodeDef < ASTroGen::NodeDef
   end
   class Node < ASTroGen::NodeDef::Node
     def result_type = "RESULT"
-
-    # EXPERIMENT KORB_COLDCUT: the interpreter marks every node it dispatches
-    def dispatch_prologue = "    KORB_NODE_RAN(n);\n"
 
     def build_walk_func
       lines = @operands.filter_map do |op|
