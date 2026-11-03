@@ -12,7 +12,6 @@
  *           ic->body は呼び先の入口 SD（単純メソッドの node_simple_entry、attr reader）、ic->ekey はそれがあるときの klass
  *           （無ければ KORB_IC_NONE）で、SD の当たりは ic->ekey と受け手の klass 語の比較 1 回。埋めるのは korb_ic_fill。
  *           ic->cfunc_ok は korb_send_alt の型札での当たり判定（組み込みの受け手の C メソッド、クラスの単純メソッド）。
- *   cc      受け手なし呼び出しのキャッシュ struct korb_callcache（main のトップレベル def 用）。
  *   SD      ASTro の specialized dispatcher。ノードごとに C に焼いた評価関数（AOT）。インタプリタは node_dispatch.c。
  *
  * フレームの形（呼ぶ側が積む）
@@ -879,15 +878,14 @@ korb_send_blk_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
  * ==================================================================================================== */
 
 __attribute__((no_stack_protector)) RESULT
-korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
-                 struct korb_callcache *cc, struct korb_inlcache *ic,
+korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct korb_inlcache *ic,
                  uint32_t argc, korb_value self, const NODE *site)
 {
     struct korb_vm *const vm = c->vm;
     if (UNLIKELY(korb_site_refined(c))) {   /* refined implicit-self call (only under `using`) */
         RESULT rr;
         if (korb_refined_call(c, slots, mid, korb_flink_line(flink), argc, self, &rr)) return rr;
-        return korb_call_impl(c, slots, mid, korb_flink_line(flink), cc, argc, self, NULL, NULL, NULL, site);
+        return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
     }
     /* the key korb_send_cached uses: self's klass word (main's: its singleton), a class self itself */
     korb_value key = korb_send_key(vm, self);
@@ -902,14 +900,14 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
     } else {
         const korb_value start = cls ? korb_dispatch_class(c, self) : key;   /* a class self: its singleton chain */
         if (UNLIKELY(!KORB_CLASS_P(start) || (vm->trace_mask & KORB_TRE_CFUNCS)))   /* C methods traced: korb_call_impl reaches korb_dispatch_method */
-            return korb_call_impl(c, slots, mid, korb_flink_line(flink), cc, argc, self, NULL, NULL, NULL, site);
+            return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
         def_class = KORB_NIL;
         m = korb_mcache_find(vm, start, mid, &def_class);
         ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), key, m, def_class, cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE,
                                argc, mid, 0);   /* a miss is cached too */
     }
     if (UNLIKELY(m == NULL))   /* method_missing / NoMethodError, include on main */
-        return korb_call_impl(c, slots, mid, korb_flink_line(flink), cc, argc, self, NULL, NULL, NULL, site);
+        return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
     /* korb_invoke_simple keeps the caller's refinement set (none here): only for a callee with none */
     if (LIKELY(m->kind == KORB_METHOD_ISEQ && m->is_simple) && (LIKELY(!vm->refinements_active) || m->refine_set == KORB_NIL))
         return korb_invoke_simple(c, slots, m, argc, korb_flink_line(flink), mid, self, def_class);
@@ -923,11 +921,11 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
      * korb_call_impl re-resolved them with a respond_to? walk and a full send (railsbench: ~60k an iteration) */
     if ((m->kind == KORB_METHOD_DM || m->kind == KORB_METHOD_BUILTIN) && site != NULL && LIKELY(!vm->refinements_active))
         return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, def_class, NULL, NULL, NULL, KORB_FLINK_FRAMED(flink));
-    return korb_call_impl(c, slots, mid, korb_flink_line(flink), cc, argc, self, NULL, NULL, NULL, site);
+    return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
 }
 
 __attribute__((no_stack_protector)) RESULT
-korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct korb_callcache *cc,
+korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
              struct korb_inlcache *ic, uint32_t pos_argc, const uint32_t *kw_syms,
              uint32_t kw_argc, korb_value self)
 {
@@ -971,7 +969,7 @@ korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct korb
     ((AroObjectHeader *)(uintptr_t)base[pos_argc])->flags |= KORB_FL_KWARGS;   /* written as keywords */
     /* `self` (the by-value param) may have moved during the Hash build above — it
      * is staged at base[-1] (a scanned slot), so re-read the forwarded receiver. */
-    return korb_call(c, base + pos_argc + 1, mid, line, cc, pos_argc + 1, base[-1]);
+    return korb_call(c, base + pos_argc + 1, mid, line, pos_argc + 1, base[-1]);
 }
 
 /* Every keyword given, in declared order, to a method whose keyword slots follow its positionals
@@ -1018,7 +1016,7 @@ korb_invoke_kw_dense(CTX *c, korb_value *slots, struct korb_method *m, uint32_t 
  * receiver send, minus the visibility test (an implicit call may reach a private method).  korb_call_blk looked the
  * method up on every call (railsbench: 12% of the mcache probes an iteration, acct53). */
 RESULT
-korb_call_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct korb_callcache *cc, uint32_t argc,
+korb_call_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                  korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic)
 {
     struct korb_vm *const vm = c->vm;
@@ -1031,7 +1029,7 @@ korb_call_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct 
                 m = ic->m; def_class = ic->def_class;
             } else {
                 if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS))   /* C methods traced: korb_dispatch_method fires them */
-                    return korb_call_blk(c, slots, mid, line, cc, argc, self, block, def_env, captured_self);
+                    return korb_call_blk(c, slots, mid, line, argc, self, block, def_env, captured_self);
                 def_class = KORB_NIL;
                 m = korb_mcache_find(vm, klass, mid, &def_class);
                 korb_ic_fill(vm, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, UINT32_MAX, mid);   /* a miss is cached too */
@@ -1056,15 +1054,14 @@ korb_call_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct 
             }
         }
     }
-    return korb_call_blk(c, slots, mid, line, cc, argc, self, block, def_env, captured_self);
+    return korb_call_blk(c, slots, mid, line, argc, self, block, def_env, captured_self);
 }
 
 RESULT
-korb_call_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-              struct korb_callcache *cc, uint32_t argc,
+korb_call_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
               korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self)
 {
-    RESULT r = korb_call_impl(c, slots, mid, line, cc, argc, self, block, def_env, captured_self, NULL);
+    RESULT r = korb_call_impl(c, slots, mid, line, argc, self, block, def_env, captured_self, NULL);
     /* `break [v]` in the block = this call's value — but only if the break came
      * from the block *this* call site handed over (a break from a block merely
      * forwarded through here belongs to an outer call). */
@@ -1076,29 +1073,26 @@ korb_call_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
 /* korb_call_blk for a block the method received and passes on as is (node_call_blkfwd): its break is
  * not this call's. */
 RESULT
-korb_call_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-                  struct korb_callcache *cc, uint32_t argc,
+korb_call_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                   korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self)
 {
-    RESULT r = korb_call_impl(c, slots, mid, line, cc, argc, self, block, def_env, captured_self, NULL);
+    RESULT r = korb_call_impl(c, slots, mid, line, argc, self, block, def_env, captured_self, NULL);
     if (UNLIKELY(r.state == KORB_BREAK) && korb_break_orphan_p(c, def_env, captured_self, korb_link_base(c, slots - (korb_sword_t)argc - 3)))
         return korb_raise_break_lje(c, slots, r.value);
     return r;
 }
 
 RESULT
-korb_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-          struct korb_callcache *cc, uint32_t argc, korb_value self)
+korb_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_value self)
 {
-    return korb_call_impl(c, slots, mid, line, cc, argc, self, NULL, NULL, NULL, NULL);
+    return korb_call_impl(c, slots, mid, line, argc, self, NULL, NULL, NULL, NULL);
 }
 
 static RESULT korb_dispatch_attr_traced(CTX *c, korb_value *slots, korb_value *sc, const struct korb_method *m, uint32_t line,
                                         uint32_t argc, korb_value *recv_slot);   /* fwd */
 static RESULT korb_builtin_call_traced(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid, uint32_t line, uint32_t argc, bool framed);   /* fwd */
 static RESULT
-korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-               struct korb_callcache *cc, uint32_t argc,
+korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self,
                const NODE *site)
 {

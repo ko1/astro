@@ -2986,7 +2986,7 @@ node_const_set_on(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym@sym, int
 // implicit-self call `mid(args...)` (any fixed arity).  argv@children stages the
 // args (no recv — self is slots[self_off]); replaces the call0..3 family.
 NODE_DEF @framehdr
-node_call(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, struct korb_callcache *cc@ref, struct korb_inlcache *ic@ref, NODE **argv@children)
+node_call(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, struct korb_inlcache *ic@ref, NODE **argv@children)
 {
     /* self is staged as the receiver (argv[0]) → base[-1], uniform with node_send.
      * Inline the cached simple-ISEQ fast path right here so the specialized
@@ -3001,7 +3001,7 @@ node_call(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, 
     /* everything else (a top-level def, a class self, C methods) is korb_call_cached: one copy, not one per site (sdi20) */
     (void)flink;   /* codegen stores it into base[-3]; the body never reads it */
     /* the link is in the frame; korb_call_cached takes it raw and decodes once */
-    return korb_call_cached(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], cc, ic, argc, self, n);
+    return korb_call_cached(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], ic, argc, self, n);
 }
 
 // Implicit-self call whose trailing arg is a keyword bundle carrying a **splat
@@ -3012,14 +3012,14 @@ node_call(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, 
 // keeps `base` (and self at base[-1]) at the same absolute slots, so the empty
 // Hash simply becomes callee scratch.
 NODE_DEF @framehdr
-node_call_kws(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, struct korb_callcache *cc@ref, struct korb_inlcache *ic@ref, NODE **argv@children)
+node_call_kws(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, struct korb_inlcache *ic@ref, NODE **argv@children)
 {
     (void)n;
     uint32_t argc = argv_cnt - 1;
     korb_value *cur = slots;
     if (LIKELY(argc > 0) && KORB_HASH_P(slots[-1]) && VAL2HASH(slots[-1])->len == 0) { argc--; cur = slots - 1; }
     const korb_value self = slots[-(korb_sword_t)argv_cnt];       /* base[-1] (absolute slot; unchanged by the drop) */
-    return korb_call_cached(c, cur, mid, flink, cc, ic, argc, self, n);
+    return korb_call_cached(c, cur, mid, flink, ic, argc, self, n);
 }
 
 // Implicit-self keyword call `f(pos..., k: v...)`.  @children stages the pos args
@@ -3030,12 +3030,12 @@ node_call_kws(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t fli
 // the per-process pointer — that keeps node_call_kw specializable (children get
 // their own SDs) and AOT-safe (SDs sharing across keyword sets read n->kw_syms).
 NODE_DEF @framehdr
-node_call_kw(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, uint32_t pos_argc, const char *kw_syms, struct korb_callcache *cc@ref, struct korb_inlcache *ic@ref, NODE **argv@children)
+node_call_kw(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, uint32_t pos_argc, const char *kw_syms, struct korb_inlcache *ic@ref, NODE **argv@children)
 {
     const uint32_t line = korb_flink_line(flink);   /* cold paths only: the hot path never needs it */
     (void)n;
     /* self staged as receiver (argv[0]) → base[-1]; pos+kw args follow. */
-    return korb_call_kw(c, slots, mid, line, cc, ic, pos_argc, (const uint32_t *)(const void *)kw_syms, argv_cnt - 1 - pos_argc, slots[-(korb_sword_t)argv_cnt]);
+    return korb_call_kw(c, slots, mid, line, ic, pos_argc, (const uint32_t *)(const void *)kw_syms, argv_cnt - 1 - pos_argc, slots[-(korb_sword_t)argv_cnt]);
 }
 
 // ---- call-site splat: f(*arr) / f(a, *arr, b) ------------------------------
@@ -3045,7 +3045,7 @@ node_call_kw(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flin
 // runtime-computed argc.  The slots arena has ~1M cells of headroom above the
 // cursor, so the dynamic spread is safe.
 NODE_DEF
-node_call_splat(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, int32_t self_off, struct korb_callcache *cc@ref, korb_ref args@child)
+node_call_splat(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, int32_t self_off, korb_ref args@child)
 {
     const uint32_t line = korb_flink_line(flink);
     (void)n; (void)args;
@@ -3059,7 +3059,7 @@ node_call_splat(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t f
     slots[2] = 0;                                       /* base[-2] (EP)    */
     slots[3] = self;                                    /* base[-1] (self)  */
     N = korb_splat_spread(slots + 4, arr, N);
-    return korb_call(c, slots + 4 + N, mid, line, cc, N, self);
+    return korb_call(c, slots + 4 + N, mid, line, N, self);
 }
 
 // ---- call-site splat WITH a literal/&:sym block: f(*arr) { ... } -----------
@@ -3073,7 +3073,7 @@ node_call_splat(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t f
 // this stays interpreter-dispatched; the block body (node_entry) keeps its own
 // AOT entry.
 NODE_DEF @noinline
-node_call_splat_blk(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, int32_t self_off, struct korb_callcache *cc@ref, NODE *block, int32_t def_env_off, korb_ref args@child)
+node_call_splat_blk(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, int32_t self_off, NODE *block, int32_t def_env_off, korb_ref args@child)
 {
     const uint32_t line = korb_flink_line(flink);
     (void)n; (void)args; (void)block_dispatcher;
@@ -3085,14 +3085,14 @@ node_call_splat_blk(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64
     slots[2] = 0;                                         /* base[-2] (EP)    */
     slots[3] = self;                                      /* base[-1] (self)  */
     N = korb_splat_spread(slots + 4, arr, N);
-    return korb_call_blk(c, slots + 4 + N, mid, line, cc, N, self, block,
+    return korb_call_blk(c, slots + 4 + N, mid, line, N, self, block,
                          (korb_value *)((uintptr_t)&slots[def_env_off] | 1u), &slots[self_off]);
 }
 
 // `f(*arr, &proc)` (implicit self) — splat call forwarding a runtime Proc.
 // Like node_call_blkproc but positionals come from the built Array.
 NODE_DEF @noinline
-node_call_splat_blkproc(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, int32_t self_off, int32_t proc_off, struct korb_callcache *cc@ref, korb_ref args@child)
+node_call_splat_blkproc(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, int32_t self_off, int32_t proc_off, korb_ref args@child)
 {
     const uint32_t line = korb_flink_line(flink);
     (void)n; (void)args;
@@ -3107,10 +3107,10 @@ node_call_splat_blkproc(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, ui
     slots[2] = 0;                                         /* base[-2] (EP)    */
     slots[3] = self;                                      /* base[-1] (self)  */
     N = korb_splat_spread(slots + 4, arr, N);
-    if (pv == KORB_NIL) return korb_call(c, slots + 4 + N, mid, line, cc, N, self);   /* &nil → no block */
+    if (pv == KORB_NIL) return korb_call(c, slots + 4 + N, mid, line, N, self);   /* &nil → no block */
     NODE *iseq = VAL2PROC(pv)->iseq;
     if (iseq == NULL) iseq = KORB_BLK_CPROC;
-    return korb_call_blk(c, slots + 4 + N, mid, line, cc, N, self, iseq, KORB_BLK_FWD, &slots[proc_off]);
+    return korb_call_blk(c, slots + 4 + N, mid, line, N, self, iseq, KORB_BLK_FWD, &slots[proc_off]);
 }
 
 // ---- receiver method dispatch (x.foo) — built-in methods on core types -----
@@ -4030,21 +4030,21 @@ node_nesting(CTX *c, NODE *n, korb_value *slots, const char *name_syms, uint32_t
 // block's captured (lexical) self.  Implicit-self call with a literal block, any
 // fixed arity; argv@children stages the args (no recv).
 NODE_DEF @framehdr
-node_call_blk(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, struct korb_callcache *cc@ref, NODE *block, int32_t def_env_off, NODE **argv@children, struct korb_inlcache *ic@ref)
+node_call_blk(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, NODE *block, int32_t def_env_off, NODE **argv@children, struct korb_inlcache *ic@ref)
 {
     const uint32_t line = korb_flink_line(flink);   /* cold paths only: the hot path never needs it */
     (void)n; (void)block_dispatcher;
     /* self staged as receiver (argv[0]) → base[-1]; it is also the block's captured
      * self.  def_env carries the raw PREV: tag the live slots base odd (eget path). */
     korb_value *const self_cell = &slots[-(korb_sword_t)argv_cnt];
-    return korb_call_blk_ic(c, slots, mid, line, cc, argv_cnt - 1, *self_cell, block,
+    return korb_call_blk_ic(c, slots, mid, line, argv_cnt - 1, *self_cell, block,
                             (korb_value *)((uintptr_t)&slots[def_env_off] | 1u), self_cell, ic);
 }
 
 // `m(args, &proc)` (implicit self) — forward a runtime Proc as the block.  Like
 // node_send_blkproc but for an implicit-self call (no staged receiver).
 NODE_DEF @framehdr
-node_call_blkproc(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, struct korb_callcache *cc@ref, int32_t proc_off, NODE **argv@children, struct korb_inlcache *ic@ref)
+node_call_blkproc(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, int32_t proc_off, NODE **argv@children, struct korb_inlcache *ic@ref)
 {
     const uint32_t line = korb_flink_line(flink);   /* cold paths only: the hot path never needs it */
     (void)n;
@@ -4055,10 +4055,10 @@ node_call_blkproc(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t
     const bool kw0 = korb_empty_kwsplat_p(slots[-1]) && argv_cnt > 1;
     /* self staged as receiver (argv[0]) → base[-1]. */
     if (pv == KORB_NIL)                                  /* &nil → no block */
-        return korb_call_blk(c, kw0 ? slots - 1 : slots, mid, line, cc, argv_cnt - 1 - kw0, slots[-(korb_sword_t)argv_cnt], NULL, NULL, &slots[proc_off]);
+        return korb_call_blk(c, kw0 ? slots - 1 : slots, mid, line, argv_cnt - 1 - kw0, slots[-(korb_sword_t)argv_cnt], NULL, NULL, &slots[proc_off]);
     NODE *iseq = VAL2PROC(pv)->iseq;                     /* coercion guaranteed a Proc */
     if (iseq == NULL) iseq = KORB_BLK_CPROC;             /* Symbol/Method#to_proc: forward as a C-proc block */
-    return korb_call_blk_ic(c, kw0 ? slots - 1 : slots, mid, line, cc, argv_cnt - 1 - kw0, slots[-(korb_sword_t)argv_cnt], iseq,
+    return korb_call_blk_ic(c, kw0 ? slots - 1 : slots, mid, line, argv_cnt - 1 - kw0, slots[-(korb_sword_t)argv_cnt], iseq,
                             KORB_BLK_FWD, &slots[proc_off], ic);
 }
 
@@ -4295,7 +4295,7 @@ node_send_blkfwd(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t 
 
 // node_send_blkfwd for an implicit-self call (no staged receiver).
 NODE_DEF @framehdr
-node_call_blkfwd(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, struct korb_callcache *cc@ref, int32_t biseq_off, int32_t def_env_off, int32_t cself_off, NODE **argv@children)
+node_call_blkfwd(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, int32_t biseq_off, int32_t def_env_off, int32_t cself_off, NODE **argv@children)
 {
     const uint32_t line = korb_flink_line(flink);
     (void)n;
@@ -4303,11 +4303,11 @@ node_call_blkfwd(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t 
     const bool kw0 = korb_empty_kwsplat_p(slots[-1]) && argv_cnt > 1;
     korb_value *const cur = kw0 ? slots - 1 : slots;
     const korb_value self = slots[-(korb_sword_t)argv_cnt];
-    if (!(bi & 1u)) return korb_call_blk(c, cur, mid, line, cc, argv_cnt - 1 - kw0, self, NULL, NULL, &slots[cself_off]);
+    if (!(bi & 1u)) return korb_call_blk(c, cur, mid, line, argv_cnt - 1 - kw0, self, NULL, NULL, &slots[cself_off]);
     NODE *const iseq = (NODE *)(uintptr_t)(bi & ~(uintptr_t)1u);
     korb_value *denv = (korb_value *)(uintptr_t)slots[def_env_off];   /* as node_send_blkfwd */
     if (iseq == KORB_BLK_CPROC || (korb_value *)((uintptr_t)denv & ~(uintptr_t)1u) == KORB_BLK_FWD) denv = KORB_BLK_FWD;
-    return korb_call_blk_fwd(c, cur, mid, line, cc, argv_cnt - 1 - kw0, self, iseq, denv, &slots[cself_off]);
+    return korb_call_blk_fwd(c, cur, mid, line, argv_cnt - 1 - kw0, self, iseq, denv, &slots[cself_off]);
 }
 
 // node_send_blkfwd from inside a block: the method's `&blk` (kp_blk_passthru) read `depth` env links out.  While
@@ -4341,7 +4341,7 @@ node_send_blkfwd_outer(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uin
 
 // node_call_blkfwd from inside a block (implicit self): as node_send_blkfwd_outer.
 NODE_DEF @framehdr
-node_call_blkfwd_outer(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, struct korb_callcache *cc@ref, int32_t prev_off, uint32_t depth, int32_t trio_base, int32_t proc_off, NODE **argv@children, struct korb_inlcache *ic@ref)
+node_call_blkfwd_outer(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, int32_t prev_off, uint32_t depth, int32_t trio_base, int32_t proc_off, NODE **argv@children, struct korb_inlcache *ic@ref)
 {
     const uint32_t line = korb_flink_line(flink);
     (void)n;
@@ -4354,16 +4354,16 @@ node_call_blkfwd_outer(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uin
         NODE *const iseq = (NODE *)(uintptr_t)(trio[0] & ~(uintptr_t)1u);
         korb_value *denv = (korb_value *)(uintptr_t)trio[1];
         if (iseq == KORB_BLK_CPROC || (korb_value *)((uintptr_t)denv & ~(uintptr_t)1u) == KORB_BLK_FWD) denv = KORB_BLK_FWD;
-        return korb_call_blk_fwd(c, cur, mid, line, cc, argv_cnt - 1 - kw0, self, iseq, denv, &trio[2]);
+        return korb_call_blk_fwd(c, cur, mid, line, argv_cnt - 1 - kw0, self, iseq, denv, &trio[2]);
     }
     slots[proc_off] = (trio == NULL && KORB_PROC_P(blk)) ? blk : KORB_NIL;
     if (slots[proc_off] != KORB_NIL) {   /* as node_send_blkfwd_outer: an orphaned `break` */
         VAL2PROC(blk)->brk_orphan = 1;
         NODE *iseq = VAL2PROC(blk)->iseq;
         if (iseq == NULL) iseq = KORB_BLK_CPROC;
-        return korb_call_blk_ic(c, cur, mid, line, cc, argv_cnt - 1 - kw0, self, iseq, KORB_BLK_FWD, &slots[proc_off], ic);
+        return korb_call_blk_ic(c, cur, mid, line, argv_cnt - 1 - kw0, self, iseq, KORB_BLK_FWD, &slots[proc_off], ic);
     }
-    return korb_call_blk(c, cur, mid, line, cc, argv_cnt - 1 - kw0, self, NULL, NULL, &slots[proc_off]);
+    return korb_call_blk(c, cur, mid, line, argv_cnt - 1 - kw0, self, NULL, NULL, &slots[proc_off]);
 }
 
 // yield to the current method's block.  `biseq_off` / `def_env_off` /

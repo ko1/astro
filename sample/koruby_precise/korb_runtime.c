@@ -8824,11 +8824,10 @@ korb_send_blk_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                 uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value flink,
                 korb_value caller_self, const bool own);
 __attribute__((no_stack_protector)) RESULT
-korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
-                 struct korb_callcache *cc, struct korb_inlcache *ic,
+korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct korb_inlcache *ic,
                  uint32_t argc, korb_value self, const NODE *site);
 __attribute__((no_stack_protector)) RESULT
-korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct korb_callcache *cc,
+korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
              struct korb_inlcache *ic, uint32_t pos_argc, const uint32_t *kw_syms,
              uint32_t kw_argc, korb_value self);
 static inline bool
@@ -8837,22 +8836,18 @@ korb_kw_dense_call_p(const CTX *c, const struct korb_method *m, const struct kor
 static inline __attribute__((always_inline, no_stack_protector)) RESULT
 korb_invoke_kw_dense(CTX *c, korb_value *slots, struct korb_method *m, uint32_t n, uint32_t line, uint32_t mid);
 RESULT
-korb_call_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct korb_callcache *cc, uint32_t argc,
+korb_call_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                  korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic);
 RESULT
-korb_call_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-              struct korb_callcache *cc, uint32_t argc,
+korb_call_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
               korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self);
 RESULT
-korb_call_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-                  struct korb_callcache *cc, uint32_t argc,
+korb_call_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                   korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self);
 RESULT
-korb_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-          struct korb_callcache *cc, uint32_t argc, korb_value self);
+korb_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_value self);
 static RESULT
-korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-               struct korb_callcache *cc, uint32_t argc,
+korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self,
                const NODE *site);
 static __attribute__((noinline)) RESULT

@@ -62,24 +62,6 @@ _Static_assert(sizeof(struct NodeFlags) <= 8, "NodeFlags must not grow the node 
 /* NodeHead carries pool/nholes: enables the framework's pool-mode paths. */
 #define ASTRO_NODEHEAD_POOL 1
 
-/* Inline method-call cache — embedded in call nodes via @ref.  Valid while
- * serial matches vm->method_serial. */
-/* Top-level (`self` is main) function calls land here rather than in the
- * inline cache: there is no receiver class to key on, only the method serial.
- * Fattened for the same reason korb_inlcache is — the hot path used to walk
- * cc->m to read `kind`/`is_simple`, then korb_invoke_simple walked m->body and
- * body->head.dispatcher, touching two more cache lines per call.  fib / tak /
- * ackermann / method_call are all top-level defs, so that was the main
- * recursion path. */
-struct korb_callcache {
-    uint64_t serial;
-    struct korb_method *m;
-    struct Node *body;               /* = m->simple_entry (dispatch の第 2 引数) */
-    /* non-NULL であることが「この (サイト, callee) 組が simple entry 高速路に乗る」の
-     * 判定そのもの。別フラグは要らない — どのみち呼ぶために load する。 */
-    node_dispatcher_func_t dispatch; /* m->simple_entry->head.dispatcher at fill time */
-};
-
 /* Block/lambda parameter introspection (Proc#parameters) — built once at parse
  * time and hung off node_entry.param_info; read ONLY by the cold #parameters
  * method, so it adds nothing to the call/yield hot path.  kind: 0 req, 1 opt,
@@ -558,7 +540,7 @@ RESULT korb_send_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, 
 RESULT korb_send_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block,
                          korb_value *def_env, korb_value *captured_self, korb_value flink, korb_value caller_self,
                          struct korb_inlcache *ic);   /* node_send_blkfwd: the method's own block passed on */
-RESULT korb_call_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct korb_callcache *cc, uint32_t argc,
+RESULT korb_call_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                         korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic);   /* node_call_blk / _blkproc */
 RESULT korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_method *m);   /* EXPERIMENT acct46 */
 RESULT korb_send_simple_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_inlcache *ic);
@@ -573,8 +555,7 @@ RESULT korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flin
                         struct korb_inlcache *ic, korb_value caller_self);   /* caller_self = KORB_UNDEF → no visibility check (shared-cc patch key) or NULL */
 /* `site` is the call node, or NULL when there is none; read ONLY on the
  * method-miss path (for head.flags.is_vcall), never on the hot path. */
-RESULT korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
-                        struct korb_callcache *cc, struct korb_inlcache *ic,
+RESULT korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct korb_inlcache *ic,
                         uint32_t argc, korb_value self, const NODE *site);
 struct korb_inlcache *korb_ic_fill_site(CTX *c, struct korb_inlcache *ic, uint64_t serial, korb_value klass,
                                         struct korb_method *m, korb_value def_class, uint8_t kind, uint32_t argc, uint32_t mid, uint32_t smid);
@@ -583,7 +564,7 @@ struct korb_inlcache *korb_ic_fill_site(CTX *c, struct korb_inlcache *ic, uint64
  * the callee allows (else materializes one). */
 RESULT korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct korb_inlcache *ic,
                     uint32_t pos_argc, const uint32_t *kw_syms, uint32_t kw_argc, korb_value caller_self);   /* node_send_kw */
-RESULT korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct korb_callcache *cc,
+RESULT korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                     struct korb_inlcache *ic, uint32_t pos_argc, const uint32_t *kw_syms,
                     uint32_t kw_argc, korb_value self);
 /* Same, with a literal block (recv.mid(args) { ... }) handed to the method.
@@ -674,18 +655,15 @@ void   korb_builtin_define(CTX *c, const char *name, korb_builtin_fn fn,
                            int32_t params_cnt);
 /* `self` is the callee's receiver (the caller's self for a no-receiver call);
  * korb_call writes it into the callee frame's self cell (base[fs-1]). */
-RESULT korb_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-                 struct korb_callcache *cc, uint32_t argc, korb_value self);
+RESULT korb_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_value self);
 
 /* Call with a literal block (docs/v2_blocks_design.md).  `block` is a
  * node_entry NODE; `def_env` is the caller frame base (block's captured outer
  * vars); `captured_self` is the caller's self (the block's lexical self).  All
  * three land in the callee frame's reserved cells for `yield`. */
-RESULT korb_call_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-                     struct korb_callcache *cc, uint32_t argc,
+RESULT korb_call_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                      korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self);
-RESULT korb_call_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-                         struct korb_callcache *cc, uint32_t argc,
+RESULT korb_call_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                          korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self);   /* node_call_blkfwd */
 
 /* Coerce a `&obj` block argument to a Proc (obj.to_proc), writing it back to *pslot. */
@@ -1535,16 +1513,6 @@ korb_invoke_entry_ic(CTX *c, korb_value *slots, const struct korb_inlcache *ic, 
     return korb_call_ret_cold_s(c, r, slots, argc, mid);   /* sdi28: the argument loads in the shared tail */
 }
 
-/* Mirror for the top-level call cache. */
-static inline __attribute__((always_inline, no_stack_protector)) RESULT
-korb_invoke_entry_cc(CTX *c, korb_value *slots, const struct korb_callcache *cc, uint32_t argc,
-                     uint32_t mid)
-{
-    korb_id_set(slots - argc, (korb_value)((uintptr_t)cc->m | KORB_FID_METHOD));
-    const RESULT r = (*cc->body->head.dispatcher)(c, cc->body, slots);   /* the body's current one (see korb_invoke_entry_ic) */
-    if (LIKELY(r.state == KORB_NORMAL)) return r;
-    return korb_call_ret_cold_s(c, r, slots, argc, mid);   /* sdi28: the argument loads in the shared tail */
-}
 
 /* ---- EXPERIMENT KORB_TYHINT: per-site operand kinds, observed in the interpreter, baked into the SD ---- */
 typedef uint32_t korb_tyhint_t;
@@ -1749,16 +1717,5 @@ static inline bool korb_ic_entry_fits(const struct korb_inlcache *const ic, cons
     return false;
 }
 
-/* Mirror of korb_ic_fill for the top-level call cache. */
-static inline void
-korb_cc_fill(struct korb_callcache *cc, uint64_t serial, struct korb_method *m, uint32_t argc)
-{
-    cc->serial = serial; cc->m = m;
-    if (m != NULL && m->simple_entry != NULL && argc == (uint32_t)m->params_cnt) {
-        cc->body = m->simple_entry; cc->dispatch = m->simple_entry->head.dispatcher;
-    } else {
-        cc->body = NULL; cc->dispatch = NULL;
-    }
-}
 
 #endif /* KORUBY_NODE_H */
