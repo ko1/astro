@@ -61,6 +61,13 @@
 #  define ARO_GC_HAS_WB 1
 #endif
 
+/* Backends whose aro_gc_alloc_pinned_raw has a space (never NULL): the others answer NULL. */
+#if BARUBY_GC == BARUBY_GC_COPY || BARUBY_GC == BARUBY_GC_COPY_GEN
+#  define ARO_GC_HAS_PIN_SPACE 1
+#else
+#  define ARO_GC_HAS_PIN_SPACE 0
+#endif
+
 /* Backends with a dedicated forwarding-pointer field in AroObjectHeader.
  * Only mark_compact-style (slide compactor) backends require it — phase 3
  * (pointer update) reads sample data AND fwd concurrently, so fwd cannot

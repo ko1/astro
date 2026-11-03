@@ -82,6 +82,30 @@ aro_gc_pinned_p(const void *payload)
     return false;
 }
 
+/* Default: no non-moving scanned space (see gc.h). */
+__attribute__((weak))
+void *
+aro_gc_alloc_pinned_raw(CTX *c, size_t payload_size)
+{
+    (void)c; (void)payload_size;
+    return NULL;
+}
+
+__attribute__((weak))
+size_t
+aro_gc_quarantine_n(CTX *c)
+{
+    (void)c;
+    return 0;
+}
+
+__attribute__((weak))
+void
+aro_gc_quarantine_release(CTX *c)
+{
+    (void)c;
+}
+
 /* Default heap walk — "this backend cannot walk".  Backends whose heap is a
  * gapless bump region (gc_copy) override it. */
 __attribute__((weak))

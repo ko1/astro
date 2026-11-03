@@ -455,6 +455,13 @@ ARO_VALUE aro_gc_alloc_byte(CTX *c, size_t payload_size);
 void *aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size);
 bool  aro_gc_pinned_p(const void *payload);
 
+/* Scanned payload that never moves, so a cache may key on its address.  Once dead it is finalized but its memory is
+ * held back (quarantined) until aro_gc_quarantine_release: no new object reuses an address a cache may still hold.
+ * The weak default answers NULL (no such space); aro_gc_quarantine_n counts the held-back payloads. */
+void  *aro_gc_alloc_pinned_raw(CTX *c, size_t payload_size);
+size_t aro_gc_quarantine_n(CTX *c);
+void   aro_gc_quarantine_release(CTX *c);
+
 /* aro_gc_realloc_payload / _byte_payload — grow a payload, copying contents.
  *
  * iter 76: framework は CTX-opaque 化したため、 これらは sample 側で実装

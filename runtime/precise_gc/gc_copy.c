@@ -6,6 +6,7 @@
 #include "context.h"  /* sample が提供する SCAN_EDGES / VISIT_ROOTS macro 取得用 (= framework は CTX 中身 access 禁止、 macro 経由のみ) */
 #include "astro_debug.h"
 #include "gc.h"
+#include "gc_pinspace.h"
 
 // ----------------------------------------------------------------------------
 // Semispace (Cheney) moving GC.
@@ -50,6 +51,8 @@ static unsigned edge_check_seen;
 
 #define HDR_MARKED     (uint16_t)0x0002u   /* large obj marked alive */
 #define HDR_LARGE      (uint16_t)0x0004u   /* large obj (malloc'd, non-moving) */
+#define HDR_QUAR       (uint16_t)0x0008u   /* a pinned-space slot held back after its payload died */
+#define HDR_PFREE      (uint16_t)0x0010u   /* a pinned-space slot on a free list */
 #define HDR_IS_FORWARDED(h) (((h)->gc_flags & HDR_FORWARDED) != 0)
 #define HDR_SET_FORWARDED(h) ((h)->gc_flags |= HDR_FORWARDED)
 #define HDR_IS_MARKED(h)    (((h)->gc_flags & HDR_MARKED) != 0)
@@ -187,6 +190,7 @@ typedef struct ASTroGC {
      * LargeObj.next.  `large_gray` is the scan queue during collect. */
     LargeObj *large_head;
     LargeObj *large_gray;
+    AroPinSpace ps;        /* aro_gc_alloc_pinned_raw's: never moved, marked like the large objects */
     /* Live large payload addresses, sorted.  forward_payload needs to answer
      * "is this candidate one of my large objects?" for pointers that lie
      * outside the from/to planes.  It must answer WITHOUT dereferencing the
@@ -554,6 +558,35 @@ aro_gc_pinned_p(const void *payload)
     return HDR_IS_LARGE((const AroObjectHeader *)payload);
 }
 
+/* A scanned payload in the pinned space: it never moves. */
+void *
+aro_gc_alloc_pinned_raw(CTX *c, size_t payload_size)
+{
+    ASTroGC *gc = ARO_GC_INSTANCE(c);
+    if (__builtin_expect(stress_fire_now(c)
+                         || gc->bytes_since_gc + gc->common.external_bytes + payload_size > gc->gc_threshold, 0)
+        && !ARO_GC_COMMON(c)->disabled) {
+        gc_collect_internal(c);
+    }
+    void *const payload = ps_alloc(&gc->ps, payload_size);
+    gc->bytes_since_gc += payload_size;
+    ARO_GC_COMMON(c)->stats.total_objects++;
+    if (__builtin_expect(ARO_GC_COMMON(c)->alloc_hook != NULL, 0)) ARO_GC_COMMON(c)->alloc_hook(c, payload);
+    return payload;
+}
+
+size_t
+aro_gc_quarantine_n(CTX *c)
+{
+    return ARO_GC_INSTANCE(c)->ps.quar_n;
+}
+
+void
+aro_gc_quarantine_release(CTX *c)
+{
+    ps_release(&ARO_GC_INSTANCE(c)->ps, HDR_PFREE);
+}
+
 /* In-place realloc for large objs.  Returns NULL to fall through to the
  * default alloc + memcpy path for: stress mode, small `old`, shrink to
  * small.  Otherwise realloc(3) the underlying LargeObj — glibc's
@@ -681,6 +714,11 @@ forward_payload(ASTroGC *gc, void *old_payload)
              * (set by large_alloc) discriminates in O(1) — no large_head walk,
              * which was O(large_count) per out-of-range ref and pathological
              * for AST-node-heavy programs (optcarrot 1 frame >> minutes). */
+            if (ps_contains(&gc->ps, old_payload)) {
+                AroObjectHeader *const ph = (AroObjectHeader *)old_payload;
+                if (!HDR_IS_MARKED(ph)) { HDR_SET_MARKED(ph); ps_gray_push(&gc->ps, ph); }
+                return old_payload;
+            }
             if (large_contains(gc, old_payload)) {
                 if (!HDR_IS_MARKED((AroObjectHeader *)old_payload)) {
                     HDR_SET_MARKED((AroObjectHeader *)old_payload);
@@ -829,13 +867,19 @@ cheney_drain(CTX *c, ASTroGC *gc)
 
     /* (2b) Large-gray drain (only if large objs exist).  Each large gray
      * scan can produce new to-space objs (which need cheney drain) or
-     * new large gray entries, so loop until both queues empty. */
+     * new large gray entries, so loop until both queues empty.  The
+     * pinned space's gray payloads drain the same way. */
     gc->phase = "large-object scan";
-    while (gc->large_gray) {
-        LargeObj *lo = gc->large_gray;
-        gc->large_gray = lo->next_gray;
-        lo->next_gray = NULL;
-        AroObjectHeader *h = large_head(lo);
+    while (gc->large_gray || gc->ps.gray_n) {
+        AroObjectHeader *h;
+        if (gc->large_gray) {
+            LargeObj *lo = gc->large_gray;
+            gc->large_gray = lo->next_gray;
+            lo->next_gray = NULL;
+            h = large_head(lo);
+        } else {
+            h = gc->ps.gray[--gc->ps.gray_n];
+        }
         AROH_SCAN_EDGES((void *)h, h->gc_size, gc, forward_edge);
         ARO_GC_COMMON(c)->stats.heap_bytes += h->gc_size;
         /* Drain any newly-added to-space objs before processing the next
@@ -926,7 +970,7 @@ gc_collect_internal(CTX *c)
         LargeObj *lo = *link;
         AroObjectHeader *h = large_head(lo);
         if (!HDR_IS_MARKED(h)) {
-            /* unmarked → free */
+            /* unmarked → free (a pinned scanned payload: hold the address back) */
             *link = lo->next;
             free(lo);
         } else {
@@ -934,6 +978,11 @@ gc_collect_internal(CTX *c)
             HDR_CLR_MARKED(h);
             link = &lo->next;
         }
+    }
+    PS_EACH(&gc->ps, ph) {
+        if (ph->gc_flags & (HDR_QUAR | HDR_PFREE)) continue;
+        if (HDR_IS_MARKED(ph)) HDR_CLR_MARKED(ph);
+        else ps_quarantine(&gc->ps, ph, HDR_QUAR);
     }
     aro_gc_phase_end(tcheney, &ARO_GC_COMMON(c)->stats.reclaim_seconds);
 
@@ -1017,6 +1066,7 @@ aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
     }
     for (const LargeObj *lo = gc->large_head; lo != NULL; lo = lo->next)
         visit(arg, large_payload((LargeObj *)(uintptr_t)lo));
+    PS_EACH(&gc->ps, ph) if (!(ph->gc_flags & (HDR_QUAR | HDR_PFREE))) visit(arg, ph);
     return true;
 }
 
@@ -1057,6 +1107,7 @@ aro_gc_fini(CTX *c)
         if (gc->space1) munmap(gc->space1, gc->region_bytes);
     }
     aro_gc_free_large_chain_malloc(gc->large_head);
+    ps_fini(&gc->ps);
     free(gc->large_addrs);
     gc->large_addrs = NULL;
     gc->large_n = gc->large_capa = gc->large_sorted = 0;

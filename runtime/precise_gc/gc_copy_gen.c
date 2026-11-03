@@ -44,6 +44,7 @@
 #include "context.h"
 #include "astro_debug.h"
 #include "gc.h"
+#include "gc_pinspace.h"
 
 #define YOUNG_BYTES    ((size_t)16u << 20)        /* 16 MiB per young half: where a minor collection is due */
 #define YOUNG_VIRT_BYTES ARO_GC_REGION_VIRT_BYTES  /* reserved per half: GC.disable keeps allocating past YOUNG_BYTES */
@@ -70,7 +71,9 @@ _Static_assert(sizeof(AroObjectHeader) == 8, "Cheney: head must be 8 bytes");
 #define HDR_AGE_SHIFT    3
 #define HDR_AGE_MASK     ((uint16_t)0x0018u)
 #define HDR_PINNED_BIT   (uint16_t)0x0020u   /* a malloc'd PinnedObj: never moves, freed by a major only */
-#define HDR_PIN_MARK_BIT (uint16_t)0x0040u   /* reached in this major */
+#define HDR_PIN_MARK_BIT (uint16_t)0x0040u   /* reached in this major (a pinned-space slot: in this collection) */
+#define HDR_PS_QUAR      (uint16_t)0x0100u   /* a pinned-space slot held back after its payload died */
+#define HDR_PS_FREE      (uint16_t)0x0200u   /* a pinned-space slot on a free list */
 #define PROMOTE_AGE      3u
 
 #define HDR_OLD(h)           (((h)->gc_flags & HDR_OLD_BIT) != 0)
@@ -147,6 +150,8 @@ typedef struct ASTroGC {
     char *from_end_cur;
 
     struct PinnedObj *pinned_head;   /* aro_gc_alloc_byte_pinned_raw's, outside both spaces */
+    AroPinSpace ps;                  /* aro_gc_alloc_pinned_raw's: young (traced by a minor) until PROMOTE_AGE, then old */
+    size_t ps_new_bytes;             /* pinned bytes since the last collection: they count toward the minor trigger */
     bool in_minor;
     char *young_scan, *tenured_scan;   /* drain's Cheney cursors */
     bool verify_wb;          /* ARO_GC_VERIFY_WB: abort on a clean tenured edge into young */
@@ -437,15 +442,28 @@ forward_obj(ASTroGC *gc, AroObjectHeader *oldh)
     return (void *)newh;
 }
 
+static inline bool
+ps_young_p(const ASTroGC *const gc, const void *const p)
+{
+    return ps_maybe_young(&gc->ps, p) && !(((const AroObjectHeader *)p)->gc_flags & HDR_OLD_BIT);
+}
+
 static void *
 forward_payload_value(ASTroGC *gc, void *p)
 {
     if (!p) return NULL;
     AroObjectHeader *h = (AroObjectHeader *)p;
     if (in_minor) {
-        if (!in_young_from(gc, p)) return p;        /* tenured / already moved */
+        if (!in_young_from(gc, p)) {                /* tenured / already moved / a pinned-space slot */
+            if (ps_young_p(gc, p) && !(h->gc_flags & HDR_PIN_MARK_BIT)) { h->gc_flags |= HDR_PIN_MARK_BIT; ps_gray_push(&gc->ps, h); }
+            return p;
+        }
     } else {
         /* Major: forward anything live (= young active OR from-tenured). */
+        if (ps_contains(&gc->ps, p)) {
+            if (!(h->gc_flags & HDR_PIN_MARK_BIT)) { h->gc_flags |= HDR_PIN_MARK_BIT; ps_gray_push(&gc->ps, h); }
+            return p;
+        }
         if (!in_young_active(gc, p) && !in_from_tenured(gc, p)) {
             if (h->gc_flags & HDR_PINNED_BIT) h->gc_flags |= HDR_PIN_MARK_BIT;
             return p;
@@ -465,7 +483,7 @@ forward_edge_minor(void *ctx, void **slot)
     if (AROH_IS_GC_OBJECT(v)) {
         void *new = forward_payload_value(gc, (void *)v);
         *slot = new;
-        if (in_young_to(gc, new)) gc->scan_saw_young = true;
+        if (in_young_to(gc, new) || ps_young_p(gc, new)) gc->scan_saw_young = true;
     }
 }
 
@@ -514,12 +532,16 @@ static void
 drain(ASTroGC *gc)
 {
     if (!in_minor) {
-        while (gc->tenured_scan < to_top) {
-            AroObjectHeader *h = (AroObjectHeader *)gc->tenured_scan;
-            AROH_SCAN_EDGES((void *)h, h->gc_size, gc, forward_edge_major);
-            gc->tenured_scan += ALIGN8(h->gc_size);
+        for (;;) {
+            while (gc->tenured_scan < to_top) {
+                AroObjectHeader *h = (AroObjectHeader *)gc->tenured_scan;
+                AROH_SCAN_EDGES((void *)h, h->gc_size, gc, forward_edge_major);
+                gc->tenured_scan += ALIGN8(h->gc_size);
+            }
+            if (gc->ps.gray_n == 0) return;
+            AroObjectHeader *const ph = gc->ps.gray[--gc->ps.gray_n];
+            AROH_SCAN_EDGES((void *)ph, ph->gc_size, gc, forward_edge_major);
         }
-        return;
     }
     for (;;) {
         bool advanced = false;
@@ -535,6 +557,11 @@ drain(ASTroGC *gc)
             gc->tenured_scan += ALIGN8(h->gc_size);
             advanced = true;
         }
+        while (gc->ps.gray_n) {                     /* a young pinned-space payload: young, so no remset */
+            AroObjectHeader *const ph = gc->ps.gray[--gc->ps.gray_n];
+            AROH_SCAN_EDGES((void *)ph, ph->gc_size, gc, forward_edge_minor);
+            advanced = true;
+        }
         if (!advanced) break;
     }
 }
@@ -547,7 +574,7 @@ verify_wb_edge(void *ctx, void **slot)
     ASTroGC *const gc = w->gc;
     const ARO_VALUE v = (ARO_VALUE)*slot;
     if (!AROH_IS_GC_OBJECT(v)) return;
-    if ((char *)v < young_active_base || (char *)v >= young_top) return;
+    if (((char *)v < young_active_base || (char *)v >= young_top) && !ps_young_p(gc, (void *)v)) return;
     fprintf(stderr, "[aro_gc=copy_gen] VERIFY_WB: clean tenured %p (flags 0x%x size %u) slot +%td edge #%u -> young %p (flags 0x%x)\n",
             (const void *)w->holder, w->holder->flags, w->holder->gc_size,
             (const char *)slot - (const char *)w->holder, nth, (void *)v, ((const AroObjectHeader *)v)->flags);
@@ -564,6 +591,20 @@ verify_wb(ASTroGC *gc)
         }
         scan += ALIGN8(h->gc_size);
     }
+    PS_EACH(&gc->ps, h) {
+        if ((h->gc_flags & (HDR_OLD_BIT | HDR_DIRTY_BIT | HDR_PS_QUAR | HDR_PS_FREE)) != HDR_OLD_BIT) continue;
+        WbVerify w = { gc, h, 0 };
+        AROH_SCAN_EDGES((void *)h, h->gc_size, &w, verify_wb_edge);
+    }
+}
+
+/* After a minor's forwarding: does an edge still reach the young (young-to, or a young pinned-space slot)? */
+static void
+saw_young_edge(void *ctx, void **slot)
+{
+    ASTroGC *const gc = (ASTroGC *)ctx;
+    const ARO_VALUE v = (ARO_VALUE)*slot;
+    if (AROH_IS_GC_OBJECT(v) && (in_young_to(gc, (void *)v) || ps_young_p(gc, (void *)v))) gc->scan_saw_young = true;
 }
 
 static void __attribute__((noinline))
@@ -574,6 +615,7 @@ minor_gc(CTX *c)
     struct timespec t0 = aro_gc_time_begin(c);
 
     in_minor = true;
+    gc->ps_new_bytes = 0;
     young_from_base = young_active_base;
     young_from_end  = young_top;
     young_to_base   = young_alt_base;
@@ -609,6 +651,13 @@ minor_gc(CTX *c)
             }
             scan += ALIGN8(h->gc_size);
         }
+        PS_EACH(&gc->ps, h) {
+            if ((h->gc_flags & (HDR_OLD_BIT | HDR_DIRTY_BIT | HDR_PS_QUAR | HDR_PS_FREE)) != (HDR_OLD_BIT | HDR_DIRTY_BIT)) continue;
+            gc->scan_saw_young = false;
+            AROH_SCAN_EDGES((void *)h, h->gc_size, gc, forward_edge_minor);
+            if (gc->scan_saw_young) remset_push(gc, h);
+            else HDR_CLR_DIRTY(h);
+        }
     } else {
         size_t orig_cnt = remset_cnt;
         size_t write = 0;
@@ -641,6 +690,27 @@ minor_gc(CTX *c)
      * memory is still readable by AROH_FINALIZE. */
     aro_gc_finalize_walk(c);
 
+    /* Young pinned-space slots: an unreached one is quarantined, a survivor ages; at PROMOTE_AGE it turns old in place
+     * and is remembered when it still reaches the young. */
+    {
+        AroPinSpace *const ps = &gc->ps;
+        size_t w = 0;
+        for (size_t i = 0; i < ps->young_n; i++) {
+            AroObjectHeader *const ph = ps->young[i];
+            if (!(ph->gc_flags & HDR_PIN_MARK_BIT)) { (*ps_young_cnt(ps, ph))--; ps_quarantine(ps, ph, HDR_PS_QUAR); continue; }
+            ph->gc_flags &= (uint16_t)~HDR_PIN_MARK_BIT;
+            const uint16_t age = (uint16_t)(HDR_GET_AGE(ph) + 1u);
+            if (age < PROMOTE_AGE) { HDR_SET_AGE(ph, age); ps->young[w++] = ph; continue; }
+            (*ps_young_cnt(ps, ph))--;
+            ph->gc_flags = HDR_OLD_BIT;
+            old_alloc_since_major += ps_stride(ph->gc_size);
+            gc->scan_saw_young = false;
+            AROH_SCAN_EDGES((void *)ph, ph->gc_size, gc, saw_young_edge);
+            if (gc->scan_saw_young) { HDR_SET_DIRTY(ph); remset_push(gc, ph); }
+        }
+        ps->young_n = w;
+    }
+
     /* Commit. */
     old_alloc_since_major += (size_t)(tenured_top - old_tenured_top);
 
@@ -668,6 +738,7 @@ major_gc(CTX *c)
     struct timespec t0 = aro_gc_time_begin(c);
 
     in_minor = false;
+    gc->ps_new_bytes = 0;
     remset_cnt = 0;
     remset_overflow = false;
 
@@ -693,6 +764,13 @@ major_gc(CTX *c)
 
     aro_gc_finalize_walk(c);
 
+    PS_EACH(&gc->ps, ph) {
+        if (ph->gc_flags & (HDR_PS_QUAR | HDR_PS_FREE)) continue;
+        if (ph->gc_flags & HDR_PIN_MARK_BIT) ph->gc_flags = HDR_OLD_BIT;
+        else ps_quarantine(&gc->ps, ph, HDR_PS_QUAR);
+    }
+    gc->ps.young_n = 0;
+    if (gc->ps.young_in) memset(gc->ps.young_in, 0, gc->ps.young_in_n * sizeof *gc->ps.young_in);
     for (PinnedObj **link = &gc->pinned_head; *link != NULL; ) {   /* a pinned payload no one reached is garbage */
         PinnedObj *const po = *link;
         AroObjectHeader *const ph = (AroObjectHeader *)pinned_payload(po);
@@ -738,6 +816,8 @@ aro_gc_finalize_check(CTX *c, void *payload)
     ASTroGC *gc = ARO_GC_INSTANCE(c);
     AroObjectHeader *h = (AroObjectHeader *)payload;
     if (HDR_IS_FORWARDED(h)) return fwd_overlay_get(h);
+    if (ps_contains(&gc->ps, payload))
+        return (in_minor && (h->gc_flags & HDR_OLD_BIT)) || (h->gc_flags & HDR_PIN_MARK_BIT) ? payload : NULL;
     if (in_minor) {
         return in_young_from(gc, payload) ? NULL : payload;
     }
@@ -754,6 +834,7 @@ aro_gc_fini(CTX *c)
     if (young_active_base) munmap(young_active_base, YOUNG_VIRT_BYTES);
     if (young_alt_base)    munmap(young_alt_base,    YOUNG_VIRT_BYTES);
     for (PinnedObj *po = gc->pinned_head, *nx; po != NULL; po = nx) { nx = po->next; free(po); }
+    ps_fini(&gc->ps);
     if (tenured_base)      munmap(tenured_base,      TENURED_BYTES);
     if (tenured_alt_base)  munmap(tenured_alt_base,  TENURED_BYTES);
     free(remset_buf);
@@ -792,6 +873,38 @@ aro_gc_pinned_p(const void *payload)
     return (((const AroObjectHeader *)payload)->gc_flags & HDR_PINNED_BIT) != 0;
 }
 
+/* A scanned payload in the pinned space, born young. */
+void *
+aro_gc_alloc_pinned_raw(CTX *c, size_t payload_size)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    const size_t stride = ps_stride(payload_size);
+    if (!aro_gc_auto_disabled(c) &&
+        (aro_gc_stress_due(c) || (size_t)(young_top - young_active_base) + gc->ps_new_bytes + stride > YOUNG_BYTES)) {
+        nursery_collect_cold(c, 0);
+    }
+    void *const h = ps_alloc(&gc->ps, payload_size);
+    ps_young_add(&gc->ps, (AroObjectHeader *)h);
+    gc->ps_new_bytes += stride;
+    gc->common.stats.total_bytes += payload_size;
+    gc->common.stats.total_objects++;
+    gc->common.stats.heap_bytes  += payload_size;
+    if (__builtin_expect(gc->common.alloc_hook != NULL, 0)) gc->common.alloc_hook(c, h);
+    return h;
+}
+
+size_t
+aro_gc_quarantine_n(CTX *c)
+{
+    return ARO_GC_INSTANCE(c)->ps.quar_n;
+}
+
+void
+aro_gc_quarantine_release(CTX *c)
+{
+    ps_release(&ARO_GC_INSTANCE(c)->ps, HDR_PS_FREE);
+}
+
 /* The young and the tenured are gapless bump regions; then the pinned payloads. */
 bool
 aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
@@ -805,6 +918,7 @@ aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
             visit(arg, h);
         }
     for (PinnedObj *po = gc->pinned_head; po != NULL; po = po->next) visit(arg, pinned_payload(po));
+    PS_EACH(&gc->ps, ph) if (!(ph->gc_flags & (HDR_PS_QUAR | HDR_PS_FREE))) visit(arg, ph);
     return true;
 }
 
