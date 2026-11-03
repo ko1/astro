@@ -684,6 +684,39 @@ korb_deopt_send_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
  * 2. 受け手ありの send: キーワード・ブロック付き
  * ==================================================================================================== */
 
+static inline bool korb_kw_dense_call_p(const CTX *c, const struct korb_method *m, const struct korb_kw_info *kw,
+                                        uint32_t pos_argc, const uint32_t *kw_syms, uint32_t kw_argc);   /* fwd */
+/* `m(pos..., k: v...)` to a Ruby method: the keywords bound straight from the call site's cells (no kwargs Hash)
+ * when the callee's shape allows, else through one (korb_invoke_kw_viahash) */
+static RESULT
+korb_kw_iseq_call(CTX *c, korb_value *slots, struct korb_method *m, uint32_t pos_argc, const uint32_t *kw_syms,
+                  uint32_t kw_argc, uint32_t line, uint32_t mid, korb_value self, korb_value def_class)
+{
+    const struct korb_kw_info *const mkw = (const struct korb_kw_info *)m->kw_info;
+    if (UNLIKELY(kw_argc > 0 && mkw != NULL && mkw->kwrest_slot == -3))   /* `**nil`: keyword syntax is refused outright */
+        return korb_raise(c, slots - (pos_argc + kw_argc), KORB_E_ARGUMENT, line, "no keywords accepted");
+    if (LIKELY(korb_kw_fast_eligible(m) && kw_argc <= 64)) {
+        if (korb_kw_dense_call_p(c, m, mkw, pos_argc, kw_syms, kw_argc))
+            return korb_invoke_kw_dense(c, slots, m, pos_argc + kw_argc, line, mid);
+        return korb_invoke_kw_simple(c, slots, m, pos_argc, kw_syms, kw_argc, line, mid, self, def_class);
+    }
+    return korb_invoke_kw_viahash(c, slots, m, pos_argc, kw_syms, kw_argc, line, mid, self, def_class);
+}
+/* the call site's literal keywords as one kwargs Hash in base[pos_argc] (cur: scratch above them) */
+static RESULT
+korb_kw_hashify(CTX *c, korb_value *cur, korb_value *base, uint32_t pos_argc, const uint32_t *kw_syms, uint32_t kw_argc)
+{
+    cur[0] = UNWRAP(korb_hash_new(c, cur, kw_argc));
+    const korb_ref h = KORB_REF_AT(&cur[0]);
+    for (uint32_t p = 0; p < kw_argc; p++) {
+        cur[1] = ID2SYM(kw_syms[p]); cur[2] = base[pos_argc + p];
+        CHECK(korb_hash_set(c, cur + 3, h, KORB_REF_AT(&cur[1]), cur[2]));
+    }
+    base[pos_argc] = KORB_REF_GET(h);
+    ((AroObjectHeader *)(uintptr_t)base[pos_argc])->flags |= KORB_FL_KWARGS;   /* written as keywords */
+    return RESULT_OK(KORB_NIL);
+}
+
 /* `recv.m(pos..., k: v...)` (literal symbol keys): the receiver form of korb_call_kw.
  * A public Ruby method found through the site's cache binds the keywords straight
  * to slots; everything else (private / protected, C methods, misses, refined
@@ -714,17 +747,8 @@ korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct k
                 if (m != NULL && m->kind == KORB_METHOD_ISEQ && m->visibility == 0)
                     korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, UINT32_MAX, mid);   /* argc differs: no entry fast path */
             }
-            if (m != NULL && m->kind == KORB_METHOD_ISEQ && m->visibility == 0) {
-                const struct korb_kw_info *const mkw = (const struct korb_kw_info *)m->kw_info;
-                if (UNLIKELY(mkw != NULL && mkw->kwrest_slot == -3))   /* `**nil`: keyword syntax is refused outright */
-                    return korb_raise(c, base, KORB_E_ARGUMENT, line, "no keywords accepted");
-                if (LIKELY(korb_kw_fast_eligible(m) && kw_argc <= 64)) {
-                    if (korb_kw_dense_call_p(c, m, mkw, pos_argc, kw_syms, kw_argc))
-                        return korb_invoke_kw_dense(c, slots, m, pos_argc + kw_argc, line, mid);
-                    return korb_invoke_kw_simple(c, slots, m, pos_argc, kw_syms, kw_argc, line, mid, recv, def_class);
-                }
-                return korb_invoke_kw_viahash(c, slots, m, pos_argc, kw_syms, kw_argc, line, mid, recv, def_class);
-            }
+            if (m != NULL && m->kind == KORB_METHOD_ISEQ && m->visibility == 0)
+                return korb_kw_iseq_call(c, slots, m, pos_argc, kw_syms, kw_argc, line, mid, recv, def_class);
         }
     }
     /* `Klass.new(k: v)` of a plain class whose cached Ruby #initialize binds keywords directly: allocate and
@@ -744,17 +768,9 @@ korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct k
             return RESULT_OK(base[-1]);   /* the (possibly moved) obj */
         }
     }
-    korb_value *const cur = slots;                   /* materialize the kwargs Hash (as korb_call_kw) */
-    cur[0] = caller_self;                            /* parked: the Hash moves it (a protected call's check reads it) */
-    cur[1] = UNWRAP(korb_hash_new(c, cur + 1, kw_argc));
-    korb_ref h = KORB_REF_AT(&cur[1]);
-    for (uint32_t p = 0; p < kw_argc; p++) {
-        cur[2] = ID2SYM(kw_syms[p]); cur[3] = base[pos_argc + p];
-        CHECK(korb_hash_set(c, cur + 4, h, KORB_REF_AT(&cur[2]), cur[3]));
-    }
-    base[pos_argc] = KORB_REF_GET(h);
-    ((AroObjectHeader *)(uintptr_t)base[pos_argc])->flags |= KORB_FL_KWARGS;   /* written as keywords */
-    const korb_value cs = cur[0];                    /* before the callee window, which may reuse the cell */
+    slots[0] = caller_self;                          /* parked: the Hash moves it (a protected call's check reads it) */
+    CHECK(korb_kw_hashify(c, slots + 1, base, pos_argc, kw_syms, kw_argc));
+    const korb_value cs = slots[0];                  /* before the callee window, which may reuse the cell */
     return korb_send_cached(c, base + pos_argc + 1, mid, flink, pos_argc + 1, ic, cs);
 }
 
@@ -954,28 +970,11 @@ korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
             korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), key, m, def_class, cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE, UINT32_MAX, mid);
         }
     }
-    if (LIKELY(m != NULL && m->kind == KORB_METHOD_ISEQ)) {
-        const struct korb_kw_info *const mkw = (const struct korb_kw_info *)m->kw_info;
-        if (UNLIKELY(kw_argc > 0 && mkw != NULL && mkw->kwrest_slot == -3))   /* `**nil`: keyword syntax is refused outright */
-            return korb_raise(c, slots - (pos_argc + kw_argc), KORB_E_ARGUMENT, line, "no keywords accepted");
-        if (LIKELY(korb_kw_fast_eligible(m) && kw_argc <= 64)) {
-            if (korb_kw_dense_call_p(c, m, mkw, pos_argc, kw_syms, kw_argc))
-                return korb_invoke_kw_dense(c, slots, m, pos_argc + kw_argc, line, mid);
-            return korb_invoke_kw_simple(c, slots, m, pos_argc, kw_syms, kw_argc, line, mid, self, def_class);
-        }
-        return korb_invoke_kw_viahash(c, slots, m, pos_argc, kw_syms, kw_argc, line, mid, self, def_class);
-    }
+    if (LIKELY(m != NULL && m->kind == KORB_METHOD_ISEQ))
+        return korb_kw_iseq_call(c, slots, m, pos_argc, kw_syms, kw_argc, line, mid, self, def_class);
     /* unresolved / CFUNC / ATTR → materialize a kwargs Hash and use the normal path. */
     korb_value *const base = slots - (pos_argc + kw_argc);
-    korb_value *const cur = slots;
-    cur[0] = UNWRAP(korb_hash_new(c, cur, kw_argc));
-    korb_ref h = KORB_REF_AT(&cur[0]);
-    for (uint32_t p = 0; p < kw_argc; p++) {
-        cur[1] = ID2SYM(kw_syms[p]); cur[2] = base[pos_argc + p];
-        CHECK(korb_hash_set(c, cur + 3, h, KORB_REF_AT(&cur[1]), cur[2]));
-    }
-    base[pos_argc] = KORB_REF_GET(h);
-    ((AroObjectHeader *)(uintptr_t)base[pos_argc])->flags |= KORB_FL_KWARGS;   /* written as keywords */
+    CHECK(korb_kw_hashify(c, slots, base, pos_argc, kw_syms, kw_argc));
     /* `self` (the by-value param) may have moved during the Hash build above — it
      * is staged at base[-1] (a scanned slot), so re-read the forwarded receiver. */
     return korb_call(c, base + pos_argc + 1, mid, line, pos_argc + 1, base[-1]);
