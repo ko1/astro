@@ -684,7 +684,7 @@ static inline bool korb_kw_dense_call_p(const CTX *c, const struct korb_method *
                                         uint32_t pos_argc, const uint32_t *kw_syms, uint32_t kw_argc);   /* fwd */
 /* `m(pos..., k: v...)` to a Ruby method: the keywords bound straight from the call site's cells (no kwargs Hash)
  * when the callee's shape allows, else through one (korb_invoke_kw_viahash) */
-static RESULT
+static inline __attribute__((always_inline)) RESULT
 korb_kw_iseq_call(CTX *c, korb_value *slots, struct korb_method *m, uint32_t pos_argc, const uint32_t *kw_syms,
                   uint32_t kw_argc, uint32_t line, uint32_t mid, korb_value self, korb_value def_class)
 {
@@ -855,7 +855,7 @@ korb_blk_ic_invoke(CTX *c, korb_value *slots, struct korb_method *const m, korb_
 {
     RESULT r = m->kind != KORB_METHOD_ISEQ
         ? korb_blk_cfunc_call(c, slots, m, mid, line, argc, def_class, block, def_env, captured_self)
-        : (m->is_simple && m->refine_set == c->refinements)   /* korb_invoke_simple keeps the caller's set */
+        : (m->is_simple && (LIKELY(!c->vm->refinements_active) || m->refine_set == c->refinements))   /* korb_invoke_simple keeps the caller's set */
         ? korb_invoke_simple(c, slots, m, argc, line, mid, self, def_class)
         : (m->simple_blk && argc == (uint32_t)m->params_cnt && LIKELY(!c->vm->refinements_active))
         ? korb_invoke_blk(c, slots, m, argc, line, mid, block, def_env, KORB_CSELF_VAL(captured_self))
@@ -1121,7 +1121,7 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t 
                                            korb_blk_passed(block, def_env, captured_self), &def_class);
                     self = slots[-(korb_sword_t)argc - 1];   /* the warning may GC */
                 }
-                if (LIKELY(um->is_simple && um->refine_set == c->refinements))   /* korb_invoke_simple keeps the caller's set */
+                if (LIKELY(um->is_simple && (LIKELY(!vm->refinements_active) || um->refine_set == c->refinements)))   /* korb_invoke_simple keeps the caller's set */
                     return korb_invoke_simple(c, slots, um, argc, line, mid, self, def_class);
                 if (um->simple_blk && argc == (uint32_t)um->params_cnt && LIKELY(!vm->refinements_active)) {
                     slots[-(korb_sword_t)argc - 1] = self;
