@@ -16207,7 +16207,7 @@ korb_sub_new_init(CTX *c, korb_value *const slots, korb_ref instref, const korb_
  * violation, else NORMAL.  caller_self == KORB_UNDEF disables the check (internal
  * C dispatch, operators). */
 static RESULT korb_m_obj_method_missing(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (builtins/symbol.c): the default raiser */
-#define KORB_IC_INSTANCE_HIT(ic, vm, klass) \
+#define KORB_IC_INSTANCE_HIT(ic, klass) \
     (LIKELY(((ic)->kind == KORB_IC_INSTANCE || (ic)->kind == KORB_IC_INSTANCE_VIS) && \
             (ic)->klass == (klass)))
 
