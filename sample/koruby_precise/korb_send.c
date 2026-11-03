@@ -1147,7 +1147,7 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                                            korb_blk_passed(block, def_env, captured_self), &def_class);
                     self = slots[-(korb_sword_t)argc - 1];   /* the warning may GC */
                 }
-                if (LIKELY(um->is_simple))
+                if (LIKELY(um->is_simple && um->refine_set == c->refinements))   /* korb_invoke_simple keeps the caller's set */
                     return korb_invoke_simple(c, slots, um, argc, line, mid, self, def_class);
                 if (um->simple_blk && argc == (uint32_t)um->params_cnt && LIKELY(!vm->refinements_active)) {
                     slots[-(korb_sword_t)argc - 1] = self;
