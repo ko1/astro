@@ -3618,8 +3618,7 @@ korb_aref_body(CTX *c, korb_value *slots, korb_value r, korb_value idx, uint64_t
      * korb_send_cached (class receivers, builtins, user #[]) */
     slots[0] = 0; slots[1] = flink; slots[2] = 0;          /* base[-4] identity / [-3] link (parse aims it from here) / [-2] EP */
     slots[3] = r; slots[4] = idx;
-    if (KORB_OBJECT_P(r) && !(((const AroObjectHeader *)(uintptr_t)r)->flags & KORB_FL_HAS_KLASS) &&
-        ic->ekey == VAL2OBJ(r)->klass)
+    if (AROH_IS_GC_OBJECT(r) && ic->ekey == korb_hdr_klass(r))   /* as node_send */
         return korb_invoke_entry_ic(c, slots + 5, ic, 1, c->vm->mid_aref);
     return korb_send_cached(c, slots + 5, c->vm->mid_aref, flink, 1, ic, KORB_UNDEF);
 }
@@ -3692,8 +3691,7 @@ korb_aset_body(CTX *c, korb_value *slots, uint64_t flink, korb_ref recv, korb_re
     slots[0] = val;
     slots[1] = 0; slots[2] = flink; slots[3] = 0;          /* base[-4] identity / [-3] link / [-2] EP */
     slots[4] = r; slots[5] = iv; slots[6] = val;
-    if (KORB_OBJECT_P(r) && !(((const AroObjectHeader *)(uintptr_t)r)->flags & KORB_FL_HAS_KLASS) &&
-        ic->ekey == VAL2OBJ(r)->klass)
+    if (AROH_IS_GC_OBJECT(r) && ic->ekey == korb_hdr_klass(r))   /* as node_send */
         CHECK(korb_invoke_entry_ic(c, slots + 7, ic, 2, c->vm->mid_aset));
     else
         CHECK(korb_send_cached(c, slots + 7, c->vm->mid_aset, flink, 2, ic, KORB_UNDEF));

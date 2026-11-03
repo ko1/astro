@@ -3650,12 +3650,10 @@ static RESULT korb_register_subclass(CTX *c, korb_value *slots, korb_value super
  * defined in a `class << obj` body reports that (unnamed) singleton, not the
  * object — its body's constants live there. */
 static korb_value korb_own_singleton_class(const struct korb_vm *vm, korb_value v);   /* fwd */
-/* a singleton's object: its attached field, else the obj→singleton table (vm->sklass); KORB_UNDEF when neither has it */
+/* a singleton's object (korb_obj_singleton writes it with is_singleton); KORB_UNDEF for any other class */
 static inline korb_value korb_sklass_attached(const struct korb_vm *vm, const korb_value cls) {
-    if (VAL2CLASS(cls)->attached != 0) return VAL2CLASS(cls)->attached;
-    for (uint32_t i = 0; i < vm->sklass.cnt; i++)
-        if (vm->sklass.val[i] == cls) return vm->sklass.obj[i];
-    return KORB_UNDEF;
+    (void)vm;
+    return VAL2CLASS(cls)->attached != 0 ? VAL2CLASS(cls)->attached : KORB_UNDEF;
 }
 /* the object a singleton class is attached to, or nil */
 static korb_value korb_singleton_attached_vm(const struct korb_vm *const vm, const korb_value sing)
@@ -10189,8 +10187,8 @@ static korb_value korb_klass_override_get(const struct korb_vm *vm, korb_value o
     return r;
 }
 /* The value's OWN singleton class, if one has been materialized (nil otherwise).
- * The override table also holds plain subclasses for extended builtins, so the
- * is_singleton check is what makes this "own singleton" and not "dispatch class". */
+ * A builtin's klass word may also hold a plain subclass, so the is_singleton check is what makes this "own
+ * singleton" and not "dispatch class". */
 static korb_value korb_own_singleton_class(const struct korb_vm *vm, korb_value v) {
     if (!AROH_IS_GC_OBJECT(v) || !(((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_KLASS))
         return KORB_NIL;
@@ -10221,13 +10219,8 @@ korb_field_klass(struct korb_vm *const vm, const korb_value v)
     return korb_builtin_class_obj(vm, korb_class_of(v));
 }
 /* Start-of-lookup class for a user instance: its klass, which is its singleton class if it has one */
-static inline korb_value korb_obj_dispatch_klass(const struct korb_vm *vm, korb_value self) {
-    (void)vm;
-    return VAL2OBJ(self)->klass;
-}
 static void korb_klass_override_set(CTX *c, korb_value obj, korb_value cls) {
-    /* only a class's own singleton can change another class's chain; a String subclass
-     * instance (ActiveSupport::SafeBuffer) is registered here on every allocation */
+    /* only a class's own singleton can change another class's chain (a builtin's or an object's is its klass word) */
     if (KORB_CLASS_P(obj)) c->vm->mro_serial++;
     if (KORB_OBJECT_P(obj)) {   /* in its own klass, as CRuby: the dispatch caches compare it directly */
         ARO_STORE(c, VAL2OBJ(obj), (korb_value *)(uintptr_t)&VAL2OBJ(obj)->klass, cls);
@@ -10346,24 +10339,19 @@ static korb_value
 korb_dispatch_class(CTX *c, korb_value self)
 {
     struct korb_vm *const vm = c->vm;
-    if (AROH_IS_GC_OBJECT(self) && !KORB_OBJECT_P(self) && !KORB_CLASS_P(self)) {
-        const korb_value w = korb_hdr_klass(self);
-        if (w != 0) return w;
-        if (!(((const AroObjectHeader *)(uintptr_t)self)->flags & KORB_FL_HAS_KLASS)) {
+    if (AROH_IS_GC_OBJECT(self) && !KORB_CLASS_P(self)) {
+        const korb_value w = korb_hdr_klass(self);   /* its singleton when it has one */
+        if (w != KORB_NIL) return w;
+        if (!KORB_OBJECT_P(self) && !(((const AroObjectHeader *)(uintptr_t)self)->flags & KORB_FL_HAS_KLASS)) {
             const korb_value k = korb_field_klass(vm, self);   /* made before its class was (boot): the word from now on */
             if (KORB_CLASS_P(k)) {
                 ARO_STORE(c, (void *)(uintptr_t)self, (korb_value *)(uintptr_t)self + 1, k);
                 return k;
             }
         }
-    }
-    if (KORB_OBJECT_P(self)) {
-        const korb_value k = VAL2OBJ(self)->klass;   /* its singleton when it has one */
-        if (k != KORB_NIL) return k;                 /* user instance */
-        /* `main` (klass==nil) falls through to Object */
-    } else if (AROH_IS_GC_OBJECT(self) &&
-               (((const AroObjectHeader *)(uintptr_t)self)->flags & KORB_FL_HAS_KLASS)) {
-        const korb_value ov = korb_klass_override_get(vm, self);   /* raw: singleton kept */
+        /* `main` before its singleton (klass nil) falls through to Object */
+    } else if (KORB_CLASS_P(self) && (((const AroObjectHeader *)(uintptr_t)self)->flags & KORB_FL_HAS_KLASS)) {
+        const korb_value ov = korb_klass_override_get(vm, self);   /* its own singleton (vm->sklass) */
         if (ov != KORB_NIL) return ov;
     }
     if (KORB_CLASS_P(self)) {
@@ -10465,7 +10453,7 @@ bool
 korb_obj_eq_default_p(CTX *c, const korb_value v, const bool neq)
 {
     struct korb_vm *const vm = c->vm;
-    const korb_value dcls = korb_obj_dispatch_klass(vm, v);
+    const korb_value dcls = korb_hdr_klass(v);
     if (!KORB_CLASS_P(dcls) || UNLIKELY(vm->refinements_active)) return false;   /* a refined == decides per site */
     korb_value d = KORB_NIL;
     const struct korb_method *const m = korb_mcache_find(vm, dcls, vm->mid_eq, &d);

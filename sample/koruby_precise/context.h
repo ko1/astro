@@ -213,9 +213,8 @@ enum korb_obj_type {
 /* `flags` is a dedicated 16-bit sample-owned field; low 5 bits = type tag
  * (1..16; widened from 4 bits to make room for KORB_OBJ_METHOD). */
 #define KORB_OBJ_TYPE_MASK 0x1Fu
-/* bit 5: this heap object has a per-instance class override (subclass instance /
- * extended / singleton-method'd) recorded in the VM's sklass table.  Gates both
- * class lookup and dispatch so the common (no-override) path pays only a bit test. */
+/* bit 5: not its type's plain class — a builtin's klass word holds a subclass or singleton, an object's klass is its
+ * singleton, a class has its singleton in vm->sklass.  The builtin fast paths test it with the type (one bit test). */
 #define KORB_FL_HAS_KLASS  0x20u
 /* bit 6: object has been frozen (koruby does not enforce immutability, but
  * tracks the bit so frozen? is accurate). */
@@ -1667,8 +1666,8 @@ struct korb_vm {
     /* `super` resolution (receiver's dispatch class, calling entry, mid) → method; saves re-linearizing
      * the MRO per super call.  Valid while serial == method_serial - gc_serial_bumps: a GC forwards the
      * current entries' classes instead of dropping them (it did at every GC: railsbench 95k misses per iteration) */
-/* korb_klass_override_get's answers for recently asked objects (a SafeBuffer output buffer takes many sends): valid
- * for one GC epoch (gc_serial_bumps), since a GC moves objects; korb_klass_override_set writes through */
+/* korb_klass_override_get's answers for recently asked classes (their singleton in vm->sklass): valid for one GC
+ * epoch (gc_serial_bumps), since a GC moves objects; korb_klass_override_set writes through */
 #define KORB_OVC_N 256u
     struct korb_ovc_ent { korb_value obj, klass; uint64_t epoch; } ovc[KORB_OVC_N];
     uint64_t naming_epoch;   /* bumped whenever a module's name / temporary name / lexical parent changes (Module#name caches) */

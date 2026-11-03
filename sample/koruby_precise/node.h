@@ -1628,10 +1628,10 @@ korb_bi_class(const struct korb_vm *vm, enum korb_class e)
     return (idx == UINT32_MAX) ? KORB_NIL : vm->const_vals[idx];
 }
 
-/* EXPERIMENT acct46 (from korb_runtime.c): the builtin class a C-method cache is keyed on for this receiver, or nil
- * (a plain / singleton-classed object).  Immediates after the heap objects a C-method send mostly sees. */
+/* a value's klass word (an immediate's from the table): its singleton when it has one; nil for a class (its word is
+ * 0) or a word not written yet.  Immediates after the heap objects. */
 static inline __attribute__((always_inline)) korb_value
-korb_send_builtin_klass(struct korb_vm *vm, const korb_value recv)
+korb_value_klass(struct korb_vm *vm, const korb_value recv)
 {
     if (UNLIKELY(!AROH_IS_GC_OBJECT(recv))) {
         if (FIXNUM_P(recv)) return korb_bi_class(vm, KORB_C_INTEGER);

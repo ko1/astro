@@ -153,7 +153,7 @@ korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, u
 static inline __attribute__((always_inline)) korb_value
 korb_send_key(struct korb_vm *vm, const korb_value recv)
 {
-    const korb_value k = korb_send_builtin_klass(vm, recv);
+    const korb_value k = korb_value_klass(vm, recv);
     return (k == KORB_NIL && KORB_CLASS_P(recv)) ? recv : k;
 }
 
@@ -253,7 +253,7 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
     }
     /* korb_send_cached's key (a class receiver: below); its hit is tested again only for a refined site
      * korb_refined_dispatch left, which korb_send_cached does not take */
-    korb_value klass = KORB_CLASS_P(recv) ? KORB_NIL : korb_send_builtin_klass(vm, recv);
+    korb_value klass = KORB_CLASS_P(recv) ? KORB_NIL : korb_value_klass(vm, recv);
     if (klass != KORB_NIL && KORB_IC_INSTANCE_HIT(ic, vm, klass))
         return korb_send_ic_dispatch(c, slots, mid, flink, argc, ic, recv, caller_self);
     /* `obj.send(:m, ...)` / `obj.public_send(:m, ...)` on a plain receiver: drop the name
@@ -708,7 +708,7 @@ korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct k
     const korb_value recv = base[-1];
     if (LIKELY(!korb_site_refined(c) && !KORB_CLASS_P(recv) &&
                mid != vm->mid_send && mid != vm->mid___send__ && mid != vm->mid_public_send)) {
-        korb_value klass = korb_send_builtin_klass(vm, recv);
+        korb_value klass = korb_value_klass(vm, recv);
         if (UNLIKELY(klass == KORB_NIL)) klass = korb_dispatch_class(c, recv);   /* a klass word not written yet */
         if (LIKELY(KORB_CLASS_P(klass))) {
             struct korb_method *m;
@@ -795,7 +795,7 @@ korb_send_blk_ic_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
     korb_value recv = slots[-(korb_sword_t)argc - 1];
     if (LIKELY(flink != 0 && !korb_site_refined(c) && !KORB_CLASS_P(recv) &&
                mid != vm->mid_send && mid != vm->mid___send__ && mid != vm->mid_public_send)) {
-        korb_value klass = korb_send_builtin_klass(vm, recv);
+        korb_value klass = korb_value_klass(vm, recv);
         if (UNLIKELY(klass == KORB_NIL)) klass = korb_dispatch_class(c, recv);   /* a klass word not written yet */
         if (LIKELY(KORB_CLASS_P(klass))) {
             struct korb_method *m;
@@ -1140,8 +1140,7 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
      * universal forms are in no method table, so any hit is a real definition
      * (concurrent-ruby's Agent#send! calls its own `send { }`). */
     if (UNLIKELY(mid == vm->mid_send || mid == vm->mid___send__ || mid == vm->mid_public_send) &&
-        !korb_send_user_p(vm, KORB_OBJECT_P(self) && !KORB_OBJ_MAIN_P(self) ? korb_obj_dispatch_klass(vm, self)
-                                                                                    : korb_dispatch_class(c, self), mid) &&
+        !korb_send_user_p(vm, korb_dispatch_class(c, self), mid) &&
         !(UNLIKELY(vm->send_undef_cnt != 0) && korb_method_undefed_p(c->vm, korb_dispatch_class(c, self), mid))) {
         if (UNLIKELY(argc == 0))
             return mid == vm->mid_public_send ? korb_public_send_arg_raise(c, slots, argc, line)
@@ -1153,7 +1152,7 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
      * as korb_call_cached keys it); a miss falls through to the global function table */
     if (KORB_OBJECT_P(self)) {
         korb_value def_class = KORB_NIL;
-        struct korb_method *um = korb_mcache_find(vm, korb_obj_dispatch_klass(vm, self), mid, &def_class);
+        struct korb_method *um = korb_mcache_find(vm, korb_dispatch_class(c, self), mid, &def_class);
         if (um) {
             if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) && (um->kind == KORB_METHOD_ATTR_R || um->kind == KORB_METHOD_ATTR_W)) {
                 slots[0] = self;                       /* traced: the receiver, rooted for the hooks */
@@ -1396,7 +1395,7 @@ korb_call_send(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t 
     if (LIKELY(mid != vm->mid_public_send && SYMBOL_P(slots[-(korb_sword_t)argc]) &&
                KORB_OBJECT_P(self) && !KORB_OBJ_MAIN_P(self) &&
                !korb_site_refined(c))) {
-        const korb_value klass = korb_obj_dispatch_klass(vm, self);
+        const korb_value klass = korb_dispatch_class(c, self);
         if (LIKELY(!korb_send_user_p(vm, klass, mid))) {
             const uint32_t rmid = SYM2ID(slots[-(korb_sword_t)argc]);
             korb_value def_class = KORB_NIL;
@@ -2455,8 +2454,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
      * the reflective one), and that must win — the universal forms are not
      * registered in any method table, so any hit here is a real definition. */
     if (UNLIKELY(mid == vm->mid_send || mid == vm->mid___send__ || mid == vm->mid_public_send) &&
-        !korb_send_user_p(vm, KORB_OBJECT_P(self) && !KORB_OBJ_MAIN_P(self) ? korb_obj_dispatch_klass(vm, self)
-                                                                                    : korb_dispatch_class(c, self), mid) &&
+        !korb_send_user_p(vm, korb_dispatch_class(c, self), mid) &&
         !(UNLIKELY(vm->send_undef_cnt != 0) && korb_method_undefed_p(c->vm, korb_dispatch_class(c, self), mid))) {
         if (UNLIKELY(argc == 0))
             return mid == vm->mid_public_send ? korb_public_send_arg_raise(c, slots, argc, line)
@@ -2539,7 +2537,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
     /* user instance → dispatch through its class chain (miss falls to Object). */
     if (KORB_OBJECT_P(self) && !KORB_OBJ_MAIN_P(self)) {
         korb_value def_class = KORB_NIL;
-        struct korb_method *um = korb_mcache_find(vm, korb_obj_dispatch_klass(vm, self), mid, &def_class);
+        struct korb_method *um = korb_mcache_find(vm, korb_dispatch_class(c, self), mid, &def_class);
         if (um) {
             KORB_SEND_VIS_GUARD(um, def_class);
             /* a simple method without a block (a user ==, &:sym's callee): its own entry, as a cached send hit,
@@ -2759,7 +2757,6 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
         if (UNLIKELY(rr.state != KORB_NORMAL)) { if (rr.state == KORB_RAISE) korb_new_bt(c, rr, nf, line); return rr; }
         slots[1] = rr.value;
         ((AroObjectHeader *)(uintptr_t)slots[1])->flags &= ~(uint32_t)KORB_FL_FROZEN;   /* only Range itself makes frozen instances */
-        ((AroObjectHeader *)(uintptr_t)slots[1])->flags |= KORB_FL_HAS_KLASS;
         korb_klass_override_set(c, slots[1], slots[0]);     /* both rooted; set does not GC */
         return RESULT_OK(slots[1]);
     }
