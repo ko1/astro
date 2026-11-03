@@ -313,7 +313,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
     # Allocator: identical to the base, but @children operands need two field
     # assignments (array ptr + count) — done via Operand#alloc_assignment.
     def build_allocator
-      return super unless children_op
+      # @ref fields as KORB_REF_INIT does them (an inline cache starts empty, not zeroed: its 0 is a class's klass word)
+      return super.gsub(/memset\(&(_n->u\.[\w.]+), 0, sizeof\(\1\)\);/) { "KORB_REF_INIT(&#{$1});" } unless children_op
       alloc_ops = @operands.reject { |o| o.ref? || o.storageless? }
       ref_ops = @operands.select(&:ref?)
       sname = "#{@name}_struct"
