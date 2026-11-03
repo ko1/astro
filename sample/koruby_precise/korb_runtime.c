@@ -10235,17 +10235,13 @@ static korb_value korb_klass_override_get(const struct korb_vm *vm, korb_value o
     }
     if (!KORB_CLASS_P(obj))   /* a builtin's subclass / singleton: its klass word */
         return (((const AroObjectHeader *)(uintptr_t)obj)->flags & KORB_FL_HAS_KLASS) ? korb_hdr_klass(obj) : KORB_NIL;
-    if (obj == vm->top_self && vm->top_sclass != 0) return vm->top_sclass;
     struct korb_ovc_ent *const e = korb_ovc_slot(vm, obj);
     if (LIKELY(e->obj == obj && e->epoch == vm->gc_serial_bumps + 1)) {   /* +1: a zeroed entry never matches */
-        /* main's entry may never miss: fill top_sclass here too, or main's calls stay on this lookup by luck */
-        if (UNLIKELY(obj == vm->top_self) && obj != 0 && e->klass != KORB_NIL) ((struct korb_vm *)(uintptr_t)vm)->top_sclass = e->klass;
         return e->klass;
     }
     const int32_t i = korb_wtab_find(&vm->sklass, obj);
     const korb_value r = i >= 0 ? vm->sklass.val[i] : KORB_NIL;
     e->obj = obj; e->klass = r; e->epoch = vm->gc_serial_bumps + 1;   /* a cache: the vm is not otherwise changed */
-    if (obj == vm->top_self && obj != 0 && r != KORB_NIL) ((struct korb_vm *)(uintptr_t)vm)->top_sclass = r;   /* a cache: the vm is not otherwise changed */
     return r;
 }
 /* The value's OWN singleton class, if one has been materialized (nil otherwise).
@@ -10291,7 +10287,6 @@ static void korb_klass_override_set(CTX *c, korb_value obj, korb_value cls) {
     if (KORB_CLASS_P(obj)) c->vm->mro_serial++;
     if (KORB_OBJECT_P(obj)) {   /* in its own klass, as CRuby: the dispatch caches compare it directly */
         ARO_STORE(c, VAL2OBJ(obj), (korb_value *)(uintptr_t)&VAL2OBJ(obj)->klass, cls);
-        if (obj == c->vm->top_self) c->vm->top_sclass = 0;
         if (KORB_CLASS_P(cls) && VAL2CLASS(cls)->is_singleton) ((AroObjectHeader *)(uintptr_t)obj)->flags |= KORB_FL_HAS_KLASS;
         else ((AroObjectHeader *)(uintptr_t)obj)->flags &= (uint16_t)~KORB_FL_HAS_KLASS;   /* dup's class: a plain instance */
         return;
@@ -10303,7 +10298,6 @@ static void korb_klass_override_set(CTX *c, korb_value obj, korb_value cls) {
     }
     korb_wtab_put(&c->vm->sklass, obj, cls);             /* libc realloc, not a GC point */
     { struct korb_ovc_ent *const e = korb_ovc_slot(c->vm, obj); e->obj = obj; e->klass = cls; e->epoch = c->vm->gc_serial_bumps + 1; }
-    if (obj == c->vm->top_self) c->vm->top_sclass = 0;   /* re-read on the next get */
     ((AroObjectHeader *)(uintptr_t)obj)->flags |= KORB_FL_HAS_KLASS;
 }
 

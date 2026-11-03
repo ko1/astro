@@ -893,149 +893,57 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
                  uint32_t argc, korb_value self, const NODE *site, struct korb_inlcache *site_ic)
 {
     struct korb_vm *const vm = c->vm;
-    if (UNLIKELY(vm->refinements_active) && c->refinements != KORB_NIL) {   /* refined implicit-self call (only under `using`) */
+    if (UNLIKELY(korb_site_refined(c))) {   /* refined implicit-self call (only under `using`) */
         RESULT rr;
         if (korb_refined_call(c, slots, mid, korb_flink_line(flink), argc, self, &rr)) return rr;
+        return korb_call_impl(c, slots, mid, korb_flink_line(flink), cc, argc, self, NULL, NULL, NULL, site);
     }
-    /* main's top-level def (fib): its singleton class is cached in top_sclass, so skip the dispatch-class lookup */
-    if (self == vm->top_self && vm->top_sclass != 0 && ic->serial == vm->method_serial && ic->klass == vm->top_sclass &&
-        ic->m == NULL && ic->kind == KORB_IC_INSTANCE && cc->serial == vm->method_serial && cc->dispatch)
-        return korb_invoke_entry_cc(c, slots, cc, argc, mid);
-    if (LIKELY(KORB_OBJECT_P(self))) {
-        /* A receiverless call still dispatches through the object's SINGLETON
-         * class when it has one (`def obj.m` / `obj.extend`), so key the cache on
-         * the dispatch class, not on the stored ->klass. */
-        const korb_value klass = VAL2OBJ(self)->klass;
-        if (LIKELY(klass != KORB_NIL)) {              /* user-instance self-call (inline cache) */
-            struct korb_method *m;
-            korb_value def_class;
-            /* kind: a class self fills this site keyed on itself (SMETHOD), equal to its instances' klass */
-            if (LIKELY(ic->serial == vm->method_serial && ic->klass == klass && ic->kind == KORB_IC_INSTANCE)) {
-                if (LIKELY(ic->dispatch)) return korb_invoke_entry_ic(c, slots, ic, argc, mid);
-                m = ic->m; def_class = ic->def_class;
-            } else {
-                if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS))   /* C methods traced: korb_call_impl reaches korb_dispatch_method */
-                    return korb_call_impl(c, slots, mid, korb_flink_line(slots[-(korb_sword_t)argc - 3]), cc, argc, slots[-(korb_sword_t)argc - 1], NULL, NULL, NULL, site);   /* the window's cells: link, self */
-                def_class = KORB_NIL;
-                m = korb_mcache_find(vm, klass, mid, &def_class);
-                /* a miss on a class that reaches Object (and did not undef mid) is answered by the
-                 * global table, as for main: mark it so the cc fast path below applies */
-                if (m == NULL && korb_kernel_reachable_p(c, klass) && !korb_method_undefed_p(c->vm, klass, mid))
-                    def_class = KORB_TRUE;
-                ic = korb_ic_fill_site(c, site_ic, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, argc, mid, 0);   /* a miss is cached too */
-            }
-            if (UNLIKELY(m == NULL)) {
-                /* main has a singleton class (to_s / inspect, as CRuby): a top-level def
-                 * misses there and lives in the global table — its cached fast path.  So does
-                 * an object's top-level def call (30k_ifelse: every call went through korb_call_impl). */
-                if ((KORB_OBJ_MAIN_P(self) || def_class == KORB_TRUE) && LIKELY(cc->serial == vm->method_serial)) {
-                    if (cc->dispatch) return korb_invoke_entry_cc(c, slots, cc, argc, mid);
-                    /* a cached non-simple ISEQ (optional / rest params): korb_call_impl's own
-                     * last step, without the send / include / prepend checks before it —
-                     * a filled cc->m means this site already got past them */
-                    if (cc->m != NULL && cc->m->kind == KORB_METHOD_ISEQ && !cc->m->is_simple && !vm->refinements_active)
-                        return korb_invoke_method(c, slots, cc->m, argc, korb_flink_line(flink), mid, self, KORB_NIL,
-                                                  NULL, NULL, KORB_NIL);
-                }
-                return korb_call_impl(c, slots, mid, korb_flink_line(flink), cc, argc, self, NULL, NULL, NULL, site);
-            }
-            if (LIKELY(m->kind == KORB_METHOD_ISEQ && m->is_simple)) {  /* hot path: inlines */
-                if (LIKELY(!vm->refinements_active))
-                    return korb_invoke_simple(c, slots, m, argc, korb_flink_line(flink), mid, self, def_class);
-                m->is_simple = 0; m->simple_entry = NULL; m->opt_entries = NULL;                     /* see korb_dispatch_method */
-            }
-            if (m->kind == KORB_METHOD_CFUNC && !m->uses_block && site != NULL &&
-                LIKELY(m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)) {
-                /* an inherited builtin called bare (`itself`, `freeze`, `respond_to?`): node_call
-                 * stages self as the receiver at base[-1], as node_send does, so call it the way
-                 * korb_send_ic_dispatch does instead of re-dispatching as a full send */
-                korb_value *const cbase = &slots[-(korb_sword_t)argc];
-                const bool framed = KORB_FLINK_FRAMED(flink);
-                const korb_flink_t saved = framed ? korb_cframe_enter(c, cbase, m) : 0;
-                RESULT r = m->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc));
-                if (framed) korb_cframe_leave(c, saved);
-                if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), korb_flink_line(flink), mid, m);
-                return r;
-            }
-            RESULT r;
-            if (korb_invoke_self(c, slots, m, argc, korb_flink_line(flink), mid, self, def_class, &r))
-                return r;   /* ATTR / non-simple ISEQ */
-            if ((m->kind == KORB_METHOD_DM || m->kind == KORB_METHOD_BUILTIN) && site != NULL && LIKELY(!vm->refinements_active))   /* define_method'd / global builtin */
-                return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, def_class, NULL, NULL, NULL,
-                                            KORB_FLINK_FRAMED(flink));
-            /* CFUNC → fall through to korb_call_impl */
-        } else if (LIKELY(cc->serial == vm->method_serial && cc->dispatch)) {
-            /* top-level (main, klass-less) call of a cached simple ISEQ global
-             * function (fib / ackermann / inc) — skip korb_call_impl's maze.
-             * No send-variant guard needed: send/__send__/public_send sites are
-             * intercepted in korb_call_impl (line ~2901) before cc->m is ever
-             * filled, so a non-NULL simple-ISEQ cc->m is never a send variant. */
-            return korb_invoke_entry_cc(c, slots, cc, argc, mid);
-        }
-    } else if (!korb_site_refined(c)) {
-        /* builtin self: a prelude String / Array / Hash method calling its helpers
-         * (`case __encoding_tag` in String#encoding) re-resolved every call in
-         * korb_call_impl (erubi-rails: ~800k per iteration). */
-        /* a class / module self (a module method calling its siblings) keys the cache on itself, as a
-         * class-method call does: finding its metaclass is a side-table lookup per call */
-        const bool cls_self = KORB_CLASS_P(self);
-        const bool hit = cls_self ? (ic->kind == KORB_IC_SMETHOD && ic->serial == vm->method_serial && ic->klass == self) : false;
-        if (!cls_self && ic->kind == KORB_IC_INSTANCE && ic->serial == vm->method_serial && ic->cfunc_ok != 0 &&
-            ic->cfunc_ok < 0xFE && korb_recv_tag_is(self, ic->cfunc_ok) && site != NULL) {
-            /* a builtin self's cached C method or Ruby method with an entry (empty? in a String method): the tag
-             * test, without korb_dispatch_class */
-            if (ic->dispatch != NULL) return korb_invoke_entry_ic(c, slots, ic, argc, mid);
-            if (!ic->m->uses_block) {
-                const struct korb_method *const cm = ic->m;
-                korb_value *const cbase = &slots[-(korb_sword_t)argc];
-                const bool framed = KORB_FLINK_FRAMED(flink);
-                const korb_flink_t saved = framed ? korb_cframe_enter(c, cbase, cm) : 0;
-                RESULT r = cm->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc));
-                if (framed) korb_cframe_leave(c, saved);
-                if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), korb_flink_line(flink), mid, cm);
-                return r;
-            }
-        }
-        const korb_value klass = hit ? self : korb_dispatch_class(c, self);
-        if (LIKELY(KORB_CLASS_P(klass))) {
-            struct korb_method *m;
-            korb_value def_class = KORB_NIL;
-            if (hit) {
-                m = ic->m; def_class = ic->def_class;
-            } else if (!cls_self && LIKELY(ic->kind == KORB_IC_INSTANCE && ic->serial == vm->method_serial && ic->klass == klass)) {
-                m = ic->m; def_class = ic->def_class;
-            } else {
-                if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS))   /* C methods traced: korb_call_impl reaches korb_dispatch_method */
-                    return korb_call_impl(c, slots, mid, korb_flink_line(slots[-(korb_sword_t)argc - 3]), cc, argc, slots[-(korb_sword_t)argc - 1], NULL, NULL, NULL, site);   /* the window's cells: link, self */
-                m = korb_mcache_find(vm, klass, mid, &def_class);
-                ic = korb_ic_fill_site(c, site_ic, ic, korb_ic_serial_mc(c), cls_self ? self : klass, m, def_class, cls_self ? KORB_IC_SMETHOD : KORB_IC_INSTANCE, argc, mid, 0);
-            }
-            /* korb_invoke_simple keeps the caller's refinement set: only for a callee with none */
-            if (m != NULL && m->kind == KORB_METHOD_ISEQ && m->is_simple && (LIKELY(!vm->refinements_active) || m->refine_set == KORB_NIL))
-                return korb_invoke_simple(c, slots, m, argc, korb_flink_line(flink), mid, self, def_class);
-            if (m != NULL && m->kind == KORB_METHOD_CFUNC && !m->uses_block && site != NULL &&
-                (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)) {   /* as the user-instance case above */
-                korb_value *const cbase = &slots[-(korb_sword_t)argc];
-                const bool framed = KORB_FLINK_FRAMED(flink);
-                const korb_flink_t saved = framed ? korb_cframe_enter(c, cbase, m) : 0;
-                RESULT r = m->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc));
-                if (framed) korb_cframe_leave(c, saved);
-                if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), korb_flink_line(flink), mid, m);
-                return r;
-            }
-            /* attr / non-simple ISEQ (optional / keyword / rest params): a module's own
-             * helpers (liquid-il's RuntimeHelpers.lookup / ip / to_num) re-resolved per call */
-            RESULT r;
-            if (m != NULL && korb_invoke_self(c, slots, m, argc, korb_flink_line(flink), mid, self, def_class, &r))
-                return r;
-            /* a define_method'd class method (class_attribute's readers) or a global builtin
-             * (`__clock_gettime` in Process.clock_gettime) called bare: korb_call_impl re-resolved
-             * them with a respond_to? walk and a full send (railsbench: ~60k an iteration) */
-            if (m != NULL && (m->kind == KORB_METHOD_DM || m->kind == KORB_METHOD_BUILTIN) && site != NULL && LIKELY(!vm->refinements_active))
-                return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, def_class, NULL, NULL, NULL,
-                                            KORB_FLINK_FRAMED(flink));
-        }
+    /* the key korb_send_cached uses: self's klass word (main's: its singleton), a class self itself */
+    korb_value key = korb_send_key(vm, self);
+    if (UNLIKELY(key == KORB_NIL) && AROH_IS_GC_OBJECT(self)) key = korb_dispatch_class(c, self);   /* writes the word */
+    const bool cls = key == self;
+    struct korb_method *m;
+    korb_value def_class;
+    if (LIKELY(ic->serial == vm->method_serial && ic->klass == key && key != KORB_NIL &&
+               ic->kind == (cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE))) {
+        if (LIKELY(ic->dispatch)) return korb_invoke_entry_ic(c, slots, ic, argc, mid);
+        m = ic->m; def_class = ic->def_class;
+    } else {
+        const korb_value start = cls ? korb_dispatch_class(c, self) : key;   /* a class self: its singleton chain */
+        if (UNLIKELY(!KORB_CLASS_P(start) || (vm->trace_mask & KORB_TRE_CFUNCS)))   /* C methods traced: korb_call_impl reaches korb_dispatch_method */
+            return korb_call_impl(c, slots, mid, korb_flink_line(flink), cc, argc, self, NULL, NULL, NULL, site);
+        def_class = KORB_NIL;
+        m = korb_mcache_find(vm, start, mid, &def_class);
+        /* a miss on a class that reaches Object (and did not undef mid) is answered by the global table:
+         * mark it so the cc fast path below applies */
+        if (m == NULL && korb_kernel_reachable_p(c, start) && !korb_method_undefed_p(c->vm, start, mid))
+            def_class = KORB_TRUE;
+        ic = korb_ic_fill_site(c, site_ic, ic, korb_ic_serial_mc(c), key, m, def_class, cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE,
+                               argc, mid, 0);   /* a miss is cached too */
     }
+    if (UNLIKELY(m == NULL)) {   /* a top-level def (fib), in the global table */
+        if (def_class == KORB_TRUE && LIKELY(cc->serial == vm->method_serial)) {
+            if (cc->dispatch) return korb_invoke_entry_cc(c, slots, cc, argc, mid);
+            /* a cached non-simple ISEQ (optional / rest params): korb_call_impl's own last step, without the
+             * send / include / prepend checks before it — a filled cc->m means this site already got past them */
+            if (cc->m != NULL && cc->m->kind == KORB_METHOD_ISEQ && !cc->m->is_simple && !vm->refinements_active)
+                return korb_invoke_method(c, slots, cc->m, argc, korb_flink_line(flink), mid, self, KORB_NIL, NULL, NULL, KORB_NIL);
+        }
+        return korb_call_impl(c, slots, mid, korb_flink_line(flink), cc, argc, self, NULL, NULL, NULL, site);
+    }
+    /* korb_invoke_simple keeps the caller's refinement set (none here): only for a callee with none */
+    if (LIKELY(m->kind == KORB_METHOD_ISEQ && m->is_simple) && (LIKELY(!vm->refinements_active) || m->refine_set == KORB_NIL))
+        return korb_invoke_simple(c, slots, m, argc, korb_flink_line(flink), mid, self, def_class);
+    /* an inherited builtin called bare (`itself`, `freeze`, `respond_to?`): self is staged at base[-1] as a receiver */
+    if (m->kind == KORB_METHOD_CFUNC && !m->uses_block && site != NULL && LIKELY(m->params_cnt < 0 || (uint32_t)m->params_cnt == argc))
+        return korb_cfunc_call(c, slots, mid, flink, argc, m);
+    RESULT r;
+    if (korb_invoke_self(c, slots, m, argc, korb_flink_line(flink), mid, self, def_class, &r))
+        return r;   /* attr / non-simple ISEQ (liquid-il's RuntimeHelpers.lookup / ip / to_num) */
+    /* a define_method'd method (class_attribute's readers) or a global builtin (`__clock_gettime`) called bare:
+     * korb_call_impl re-resolved them with a respond_to? walk and a full send (railsbench: ~60k an iteration) */
+    if ((m->kind == KORB_METHOD_DM || m->kind == KORB_METHOD_BUILTIN) && site != NULL && LIKELY(!vm->refinements_active))
+        return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, def_class, NULL, NULL, NULL, KORB_FLINK_FRAMED(flink));
     return korb_call_impl(c, slots, mid, korb_flink_line(flink), cc, argc, self, NULL, NULL, NULL, site);
 }
 
@@ -1046,27 +954,26 @@ korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct korb
 {
     struct korb_vm *const vm = c->vm;
     struct korb_method *m = NULL; korb_value def_class = KORB_NIL;
-    if (LIKELY(KORB_OBJECT_P(self))) {
-        /* the singleton class when there is one (a stubbed private method), as korb_call_cached */
-        const korb_value klass = VAL2OBJ(self)->klass;
-        if (LIKELY(klass != KORB_NIL)) {                 /* user-instance self-call */
-            if (LIKELY(ic->kind == KORB_IC_INSTANCE && ic->serial == vm->method_serial && ic->klass == klass)) {
-                m = ic->m; def_class = ic->def_class;
-            } else {
-                m = korb_mcache_find(vm, klass, mid, &def_class);
-                /* kwargs 経路は simple entry を使わない (argc の意味が違う)。
-                 * 決して一致しない値を渡して高速路の設置だけ抑える。  miss も覚える (main の特異クラス) */
-                korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, UINT32_MAX);
-            }
+    korb_value key = korb_send_key(vm, self);   /* as korb_call_cached: self's klass word, a class self itself */
+    if (UNLIKELY(key == KORB_NIL) && AROH_IS_GC_OBJECT(self)) key = korb_dispatch_class(c, self);
+    const bool cls = key == self;
+    const korb_value start = cls ? korb_dispatch_class(c, self) : key;
+    if (LIKELY(!korb_site_refined(c) && KORB_CLASS_P(start))) {   /* a refined site: the kwargs Hash and korb_call */
+        if (LIKELY(ic->kind == (cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE) && ic->serial == vm->method_serial && ic->klass == key)) {
+            m = ic->m; def_class = ic->def_class;
+        } else {
+            m = korb_mcache_find(vm, start, mid, &def_class);
+            if (m == NULL && korb_kernel_reachable_p(c, start) && !korb_method_undefed_p(c->vm, start, mid))
+                def_class = KORB_TRUE;   /* answered by the global table, as korb_call_cached marks it */
+            /* kwargs 経路は simple entry を使わない (argc の意味が違う)。
+             * 決して一致しない値を渡して高速路の設置だけ抑える。  miss も覚える */
+            korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), key, m, def_class, cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE, UINT32_MAX);
         }
-        /* main has a singleton class (to_s / inspect): a top-level def misses there and
-         * lives in the global table, as for main without one */
-        if (m == NULL && KORB_OBJ_MAIN_P(self)) {   /* main / top-level global function */
+        if (m == NULL && def_class == KORB_TRUE) {   /* a top-level def, in the global table */
+            def_class = KORB_NIL;
             if (LIKELY(cc->serial == vm->method_serial && cc->m != NULL)) m = cc->m;
             else {
                 m = korb_method_lookup(vm, mid);
-                if (m && !korb_kernel_reachable_p(c, korb_dispatch_class(c, self))) m = NULL;   /* BasicObject gets no Kernel globals */
-                if (m && korb_method_undefed_p(c->vm, korb_dispatch_class(c, self), mid)) m = NULL;   /* undef_method hides the global */
                 if (m) korb_cc_fill(cc, UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) && KORB_TRACE_C_KIND_P(m) ? 0 : korb_ic_serial(c, mid), m, UINT32_MAX);
             }
         }
@@ -1243,9 +1150,9 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
         return korb_call_send(c, slots, mid, line, argc, self, block, def_env, captured_self);
     }
 
-    /* implicit self-call on a user instance → dispatch through its class chain
-     * (a miss falls through to the global function table). */
-    if (KORB_OBJECT_P(self) && !KORB_OBJ_MAIN_P(self)) {
+    /* implicit self-call on a user instance or main → dispatch through its class chain (main's: its singleton,
+     * as korb_call_cached keys it); a miss falls through to the global function table */
+    if (KORB_OBJECT_P(self)) {
         korb_value def_class = KORB_NIL;
         struct korb_method *um = korb_mcache_find(vm, korb_obj_dispatch_klass(vm, self), mid, &def_class);
         if (um) {
@@ -1296,8 +1203,7 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
      * e.g. `upcase` inside a String-subclass method = `self.upcase`.  If self
      * responds to mid via its class-object MRO, re-dispatch as a send (recv at
      * slots[0], args above).  Otherwise fall through to the global function
-     * table (p/puts/top-level defs).  `main` (klass=nil) is excluded so
-     * top-level keeps using globals. */
+     * table (p/puts/top-level defs). */
     /* main's `include` is a singleton method there (CRuby), so it wins over any
      * #include an included module gave Object (RSpec::Matchers has one) */
     if (UNLIKELY(mid == vm->mid_include && argc >= 1 && KORB_OBJECT_P(self) && KORB_OBJ_MAIN_P(self)))
