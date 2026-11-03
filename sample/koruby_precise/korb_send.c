@@ -226,16 +226,8 @@ korb_send_ic_dispatch(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
         if (UNLIKELY(argc != 0)) return korb_raise_attr_arity(c, slots, line, argc);
         return RESULT_OK(korb_ivar_get(c, recv, ID2SYM(m->attr_ivar)));
     }
-    if (m->kind == KORB_METHOD_CFUNC &&                         /* builtin (Array#<</[], String#.., Proc#call) — inline the CFUNC call, skip dispatch_method */
-        LIKELY(m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)) {
-        korb_value *const cbase = &slots[-(korb_sword_t)argc];
-        const korb_flink_t saved = framed ? korb_cframe_enter(c, cbase, m) : 0;
-        RESULT r = m->uses_block ? m->rbfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc), NULL, NULL, NULL)   /* no block at this site */
-                                 : m->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc));
-        if (framed) korb_cframe_leave(c, saved);
-        if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), line, mid, m);
-        return r;
-    }
+    if (m->kind == KORB_METHOD_CFUNC && LIKELY(m->params_cnt < 0 || (uint32_t)m->params_cnt == argc))
+        return korb_cfunc_call(c, slots, mid, flink, argc, m);   /* builtin (Array#<</[], String#.., Proc#call) */
     return korb_dispatch_method(c, slots, m, mid, line, argc, ic->def_class, NULL, NULL, NULL, framed);
 }
 

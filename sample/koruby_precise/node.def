@@ -3272,7 +3272,7 @@ EVAL_node_send_inl_##K(CTX *c, NODE *n, korb_value *slots, uint32_t mid, uint64_
         const RESULT rr = m->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, (ARGC))); \
         if (framed) korb_cframe_leave(c, saved); \
         if (LIKELY(rr.state == KORB_NORMAL)) return rr; \
-        return korb_call_ret_cold(c, rr, korb_flink_line(link), mid, (korb_value)((uintptr_t)m | KORB_FID_CFUNC)); \
+        return korb_call_ret_cold(c, rr, link, mid, (korb_value)((uintptr_t)m | KORB_FID_CFUNC)); \
     }
 /* true / false without a branch (a ?: here became a jump to the false side and back at every site) */
 #define KORB_SDI_BOOL(x) RESULT_OK(KORB_FALSE + ((korb_value)(unsigned)!!(x) << 4))
