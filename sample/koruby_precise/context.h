@@ -1394,6 +1394,10 @@ struct korb_vm {
     struct korb_method **orphans;
     uint32_t orphan_cnt, orphan_capa;
     uint64_t method_serial;  /* bumped by def — invalidates the caches that are not in the registry below */
+    uint32_t quar_max;       /* dead classes held back before their addresses are released (KORUBY_QUAR) */
+    uint64_t quar_flushes;   /* releases: each clears the caches keyed on a class address (korb_quar_release) */
+    struct korb_supcache **screg;   /* the super sites' caches, from their first fill */
+    uint32_t screg_n, screg_cap;
     struct korb_inlcache **icreg;   /* by mid: the inline caches that resolve it (korb_ic_register), flushed when it changes */
     struct korb_inlcache *icreg_any;   /* send(:name) sites' caches: flushed by every change */
     uint32_t icreg_cap;
@@ -1654,8 +1658,7 @@ struct korb_vm {
     uint8_t thread_roe_off;            /* !Thread.report_on_exception (class-level; zero = CRuby's default true) */
 
     /* direct-mapped user-object method cache (klass,mid)→method.  Valid while
-     * serial == method_serial (bumped on def AND on GC, so a moved/reused class
-     * pointer can never produce a false hit). */
+     * serial == method_serial; a moved / reused class address is dropped by KORB_GC_CACHES. */
     struct korb_mcache_ent {
         uint64_t serial; korb_value klass; uint32_t mid;
         struct korb_method *m; korb_value def_class;
@@ -1694,8 +1697,8 @@ struct korb_vm {
     uint32_t mid_respond_to_missing;
     uint32_t sym_cref_toplevel;   /* node_cvar_get / _set's cref_name for a block written at a file's top level */
     const struct korb_method *rtm_default;   /* the prelude Kernel#respond_to_missing? (always false): respond_to? skips dispatching it */
-    /* #respond_to? answers by (dispatch class, name, include_all), valid while method_serial holds (a GC bumps
-     * it too, so a moved class never matches).  Only answers no user #respond_to_missing? was asked for. */
+    /* #respond_to? answers by (dispatch class, name, include_all), valid while method_serial holds (KORB_GC_CACHES
+     * drops a moved / reused class).  Only answers no user #respond_to_missing? was asked for. */
     struct { uint64_t serial; korb_value klass; uint32_t mid; uint8_t priv, ans; } rt_cache[256];
     uint32_t mid_dm_super;   /* sentinel name a `super` with no lexical `def` is baked with:
                               * a define_method body IS a method, but only at run time. */
@@ -1941,6 +1944,14 @@ void korb_ic_flush_all(struct korb_vm *vm);   /* korb_runtime.c */
 void korb_ic_flush_mid(struct korb_vm *vm, uint32_t mid);
 /* every method cache: the inline caches by their registry, the rest by the serial */
 static inline void korb_caches_flush(struct korb_vm *vm) { vm->method_serial++; korb_ic_flush_all(vm); }
+#if ARO_GC_HAS_PIN_SPACE
+void korb_quar_release(CTX *c);   /* korb_runtime.c */
+/* classes never move and a dead one's address is held back: only its release clears the caches */
+#define KORB_GC_CACHES(c) do { if (aro_gc_quarantine_n(c) >= (c)->vm->quar_max) korb_quar_release(c); } while (0)
+#else
+/* classes move / their addresses are reused: every GC drops the caches */
+#define KORB_GC_CACHES(c) do { korb_caches_flush((c)->vm); (c)->vm->gc_serial_bumps++; } while (0)
+#endif
 /* the epoch a struct korb_cmc is valid in: GCs forward the entries, singleton-only changes drop just that class's */
 #define KORB_CMC_EPOCH(vm) ((vm)->method_serial - (vm)->gc_serial_bumps - (vm)->sing_serial_bumps)
 /* a class gained edges in a table its SCAN_EDGES walks outside the payload (mro_c, cmc, method entries) */
@@ -2376,10 +2387,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->scache[_si].klass); \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->scache[_si].def_class); \
         }                                                                    \
-    /* class pointers may move/reuse this GC → invalidate method caches      \
-     * (mcache + node callcaches all validate against method_serial). */     \
-    korb_caches_flush((c)->vm);                                              \
-    (c)->vm->gc_serial_bumps++;                                              \
+    KORB_GC_CACHES(c);                                                       \
     memset((c)->vm->utf8_ok, 0, sizeof (c)->vm->utf8_ok);                    \
     /* main value-stack, suspended while a fiber runs (active stack scanned   \
      * above as c->slots..slots_top). */                                      \

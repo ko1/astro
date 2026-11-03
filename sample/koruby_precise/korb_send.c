@@ -3884,6 +3884,7 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
             m = sc->m; found_def = sc->def_class;
         } else {
             m = korb_super_find(c, mid, entry_cell, self, &found_def);
+            if (sc->serial == 0) korb_supcache_register(c->vm, sc);   /* first fill: a quarantine release clears it */
             sc->serial = c->vm->method_serial; sc->klass = dk; sc->cur = cur; sc->m = m; sc->def_class = found_def;
         }
     } else m = korb_super_find(c, mid, entry_cell, self, &found_def);

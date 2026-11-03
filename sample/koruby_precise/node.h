@@ -166,9 +166,10 @@ struct korb_oncecell { uint8_t done; };
 /* node_str_frozen: the literal's slot in the fstring pool; node_regexp: in vm->once_vals (+1; 0 = not yet).  The
  * pool is append-only and a GC root, so the index stays valid while the value moves. */
 struct korb_fscache { uint32_t idx_plus1; };
-/* a super site's last answer: (self's class, the running entry) → method.  Dies at every GC (classes may move,
- * method_serial bumps) and is refilled from the forwarded vm->scache; a site rarely sees a second (class, entry). */
+/* a super site's last answer: (self's class, the running entry) → method.  Without a pinned class space it dies at
+ * every GC (method_serial bumps) and is refilled from the forwarded vm->scache; a site rarely sees a second (class, entry). */
 struct korb_supcache { uint64_t serial; korb_value klass; const struct korb_method *cur; struct korb_method *m; korb_value def_class; };
+void korb_supcache_register(struct korb_vm *vm, struct korb_supcache *sc);
 
 /* Fat inline cache: besides the resolved entry it copies what the simple-ISEQ
  * fast path needs (body, its dispatcher, frame sizes), so a cached call touches

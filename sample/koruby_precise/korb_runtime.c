@@ -3591,11 +3591,27 @@ static inline korb_value korb_flink_from_base(const CTX *c, const korb_value *fb
  * (no GC edges); constants live in vm->const_* (root-scanned).
  * ------------------------------------------------------------------------- */
 
+/* A class goes to the backend's pinned scanned space when it has one: the ics key on its address across GCs. */
+static KorbClass *
+korb_alloc_class(CTX *c, korb_value *slots)
+{
+    ASTRO_ASSERT(slots >= c->slots && slots <= c->slots_limit);
+    c->slots_top = slots;
+    if (UNLIKELY(slots > c->slots_high_water)) c->slots_high_water = slots;
+#if ARO_GC_HAS_PIN_SPACE
+    AroObjectHeader *const h = aro_gc_alloc_pinned_raw(c, sizeof(KorbClass));
+    h->flags = KORB_OBJ_CLASS;
+    return (KorbClass *)h;
+#else
+    return korb_alloc(c, slots, sizeof(KorbClass), KORB_OBJ_CLASS);
+#endif
+}
+
 RESULT
 korb_class_new(CTX *c, korb_value *slots, uint32_t name_sym, korb_value superclass)
 {
     korb_ref sref = SLOTS_PUSH(slots, superclass);   /* root super across alloc */
-    KorbClass *k = korb_alloc(c, slots, sizeof(KorbClass), KORB_OBJ_CLASS);
+    KorbClass *k = korb_alloc_class(c, slots);
     k->vm = c->vm;
     k->mro_c = NULL; k->mro_n = 0; k->mro_ser = 0;
     k->name_sym = name_sym;                            /* methods=NULL, cnts=0 (zero-init) */
@@ -6833,6 +6849,15 @@ void korb_ic_flush_all(struct korb_vm *vm)
     for (uint32_t i = 0; i < vm->icreg_cap; i++) korb_ic_flush_list(&vm->icreg[i]);
     korb_ic_flush_list(&vm->icreg_any);
 }
+void korb_supcache_register(struct korb_vm *vm, struct korb_supcache *sc)
+{
+    if (vm->screg_n == vm->screg_cap) {
+        vm->screg_cap = vm->screg_cap ? vm->screg_cap * 2 : 256;
+        vm->screg = realloc(vm->screg, vm->screg_cap * sizeof *vm->screg);
+        if (!vm->screg) { fprintf(stderr, "koruby_precise: oom (screg)\n"); abort(); }
+    }
+    vm->screg[vm->screg_n++] = sc;
+}
 /* The method table entry for `mid` changed somewhere. */
 static void korb_method_changed(struct korb_vm *vm, const uint32_t mid) {
     korb_ic_flush_mid(vm, mid);
@@ -8629,8 +8654,23 @@ korb_array_sub_enum_method(struct korb_vm *const vm, const korb_value klass, con
     return em;
 }
 #define KORB_MCACHE_N 4096u   /* direct-mapped, power of two */
+#if ARO_GC_HAS_PIN_SPACE
+/* Dead classes' addresses become reusable: first drop every cache keyed on a class address (cvcache keys on the
+ * running entry, whose cref and its ancestors are alive; scache's current entries hold their classes). */
+void korb_quar_release(CTX *c)
+{
+    struct korb_vm *const vm = c->vm;
+    korb_ic_flush_all(vm);
+    for (uint32_t i = 0; i < vm->screg_n; i++) vm->screg[i]->klass = 0;   /* a dispatch class is never 0 */
+    memset(vm->mcache, 0, KORB_MCACHE_N * sizeof *vm->mcache);
+    memset(vm->ucache, 0, sizeof vm->ucache);
+    memset(vm->rt_cache, 0, sizeof vm->rt_cache);
+    vm->quar_flushes++;
+    aro_gc_quarantine_release(c);
+}
+#endif
 /* cached korb_class_find_method for user-object dispatch (the hot path).  A hit
- * requires serial match → no def/GC since fill → cached klass ptr + method ptr
+ * requires serial match → no def since fill (and no moved / reused class: KORB_GC_CACHES) → cached klass ptr + method ptr
  * (libc methods array) are both still valid. */
 static struct korb_method *korb_mcache_fill(struct korb_vm *vm, struct korb_mcache_ent *e, korb_value klass, uint32_t mid, korb_value *out_def);
 static inline struct korb_method *
@@ -25030,6 +25070,7 @@ korb_ctx_new(void)
     c->vm->ctx = c;
     c->vm->sigfd = -1;                                  /* calloc's 0 is a real fd */
     korb_sdi_preinit(c->vm);
+    { const char *const e = getenv("KORUBY_QUAR"); c->vm->quar_max = e ? (uint32_t)strtoul(e, NULL, 10) : 16384u; }   /* dead classes held back per ic clear */
     { const char *const e = getenv("KORUBY_TYHINT"); c->vm->ty_observe = e && *e && strcmp(e, "0") != 0; }   /* EXPERIMENT KORB_TYHINT */
     { const char *const e = getenv("KORUBY_DC_CHECK"); c->vm->dc_check = e && e[0] && strcmp(e, "0") != 0 ? (uint8_t)atoi(e) : 0; }   /* EXPERIMENT acct48 audit: see korb_dc_check */
                                /* calloc's NULL would match a Ruby method's rfn */
