@@ -8765,9 +8765,6 @@ __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_entry_hit(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc, uint32_t mid);
 __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_method *m);
-__attribute__((noinline, no_stack_protector)) RESULT
-korb_send_klass_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
-                    struct korb_inlcache *ic, korb_value caller_self, struct korb_inlcache *site_ic);
 __attribute__((no_stack_protector)) RESULT
 korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
                  struct korb_inlcache *ic, korb_value caller_self, struct korb_inlcache *site_ic);
