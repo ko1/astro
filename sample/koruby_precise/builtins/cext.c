@@ -2110,7 +2110,7 @@ rb_undef_method(KVALUE k, const char *name)
     const korb_value kv = K(k);
     if (!KORB_CLASS_P(kv)) return;
     korb_class_undef_slot(c->vm, VAL2CLASS(kv), kv, korb_intern(c->vm, name, strlen(name)));
-    c->vm->method_serial++;
+    korb_caches_flush(c->vm);
 }
 KCX_API void
 rb_alias(KVALUE k, KVALUE nid, KVALUE oid)

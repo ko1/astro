@@ -10,7 +10,7 @@
  *   ic      サイトごとのインラインキャッシュ struct korb_inlcache（node.h）: (受け手のクラス, method_serial) → メソッド。
  *           ic->kind が INSTANCE / INSTANCE_VIS（private・protected）/ SMETHOD（クラスが受け手）/ NEW / SEND。
  *           ic->body は呼び先の入口 SD（単純メソッドの node_simple_entry、attr reader）、ic->ekey はそれがあるときの klass
- *           （無ければ KORB_EKEY_NONE）で、SD の当たりは ic->ekey と受け手の klass 語の比較 1 回。埋めるのは korb_ic_fill。
+ *           （無ければ KORB_IC_NONE）で、SD の当たりは ic->ekey と受け手の klass 語の比較 1 回。埋めるのは korb_ic_fill。
  *           ic->cfunc_ok は korb_send_alt の型札での当たり判定（組み込みの受け手の C メソッド、クラスの単純メソッド）。
  *   cc      受け手なし呼び出しのキャッシュ struct korb_callcache（main のトップレベル def 用）。
  *   SD      ASTro の specialized dispatcher。ノードごとに C に焼いた評価関数（AOT）。インタプリタは node_dispatch.c。
@@ -80,7 +80,7 @@ korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off, uint32
 {
     const uint32_t argc = argv_cnt - 1;
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
-    if (LIKELY(AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv) && ic->serial == c->vm->method_serial))
+    if (LIKELY(AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv)))
         return korb_invoke_entry_ic(c, slots, ic, argc, mid);
     const korb_value caller_self = (self_off == INT32_MIN) ? KORB_UNDEF : slots[self_off];
     return korb_send_alt(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], argc, ic, caller_self, site_ic);
@@ -92,12 +92,12 @@ __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
               struct korb_inlcache *ic, korb_value caller_self, struct korb_inlcache *site_ic)
 {
-    if (LIKELY(c->vm->send_inl) && LIKELY(ic->serial == c->vm->method_serial) && LIKELY(!c->vm->refinements_active) &&
+    if (LIKELY(c->vm->send_inl) && LIKELY(!c->vm->refinements_active) &&
         ic->cfunc_ok) {
         const korb_value recv = slots[-(korb_sword_t)argc - 1];
         if (ic->cfunc_ok >= 0xFE ? recv == ic->klass : korb_recv_tag_is(recv, ic->cfunc_ok)) {
             if (ic->cfunc_ok == 0xFE) return korb_send_simple_hit(c, slots, mid, flink, argc, ic);
-            if (ic->ekey != KORB_EKEY_NONE) return korb_send_entry_hit(c, slots, ic, argc, mid);   /* a builtin's Ruby method */
+            if (ic->ekey != KORB_IC_NONE) return korb_send_entry_hit(c, slots, ic, argc, mid);   /* a builtin's Ruby method */
             return korb_send_cfunc_hit(c, slots, mid, flink, argc, ic->m);
         }
     }
@@ -166,7 +166,7 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint
 {
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
     struct korb_method *const m = ic->m;
-    if (LIKELY(ic->serial == c->vm->method_serial) && m != NULL && !korb_site_refined(c)) {
+    if (m != NULL && !korb_site_refined(c)) {
         korb_value key = korb_send_key(c->vm, recv);
         if (UNLIKELY(key == KORB_NIL) && AROH_IS_GC_OBJECT(recv)) key = korb_dispatch_class(c, recv);   /* writes the word */
         /* key == recv only for a class receiver, whose key equals its instances' klass: the kind tells them apart */
@@ -174,7 +174,7 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint
             if (LIKELY(ic->kind == KORB_IC_INSTANCE) && key != recv) {
                 if (m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc))
                     return korb_cfunc_call(c, slots, mid, flink, argc, m);   /* inline: the hit most sends that get here take */
-                if (ic->ekey != KORB_EKEY_NONE) return korb_invoke_entry_ic(c, slots, ic, argc, mid);
+                if (ic->ekey != KORB_IC_NONE) return korb_invoke_entry_ic(c, slots, ic, argc, mid);
                 if (korb_opt_call_p(m, argc))                    /* `o.m(a)` of `def m(a, b = 1)` */
                     return korb_invoke_opt(c, slots, m, argc, korb_flink_line(flink), mid);
                 if (m->kind == KORB_METHOD_DM && c->def_definee == KORB_NIL && korb_dm_simple_p(VAL2PROC(m->dm_proc)->iseq, argc))
@@ -212,7 +212,7 @@ korb_send_ic_dispatch(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
                  struct korb_inlcache *ic, korb_value recv, korb_value caller_self)
 {
     const bool framed = KORB_FLINK_FRAMED(flink);
-    if (LIKELY(ic->ekey != KORB_EKEY_NONE)) return korb_invoke_entry_ic(c, slots, ic, argc, mid);
+    if (LIKELY(ic->ekey != KORB_IC_NONE)) return korb_invoke_entry_ic(c, slots, ic, argc, mid);
     const uint32_t line = korb_flink_line(flink);
     struct korb_method *const m = ic->m;
     if (UNLIKELY(ic->kind == KORB_IC_INSTANCE_VIS && caller_self != KORB_UNDEF)) {   /* cached private/protected — guard the cached entry (no re-lookup) */
@@ -267,7 +267,7 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
         const uint32_t rmid = SYM2ID(slots[-(korb_sword_t)argc]);
         korb_value def_class = KORB_NIL;
         struct korb_method *m;
-        if (ic->kind == KORB_IC_SEND && ic->serial == vm->method_serial && ic->klass == klass && ic->smid == rmid) {
+        if (ic->kind == KORB_IC_SEND && ic->klass == klass && ic->smid == rmid) {
             m = ic->m; def_class = ic->def_class;   /* the site's last (class, name): no table lookup */
         } else {
             m = korb_mcache_find(vm, klass, rmid, &def_class);
@@ -312,7 +312,7 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
         if (mid == vm->mid_new && KORB_CLASS_P(recv) && !(vm->trace_mask & KORB_TRE_CFUNCS) && korb_class_new_kind(c, recv) == 1) {
             struct korb_method *init;
             korb_value idef;
-            if (LIKELY(ic->kind == KORB_IC_NEW && ic->serial == vm->method_serial && ic->klass == recv)) {
+            if (LIKELY(ic->kind == KORB_IC_NEW && ic->klass == recv)) {
                 init = ic->m; idef = ic->def_class;
             } else {
                 idef = KORB_NIL;
@@ -330,7 +330,7 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
          * always a user `def self.[]` (Array[] / Hash[] / Set[] have no entry and
          * miss below); the send family and .new were handled above. */
         if (LIKELY(KORB_CLASS_P(recv) && mid != vm->mid_yield)) {
-            if (LIKELY(ic->kind == KORB_IC_SMETHOD && ic->serial == vm->method_serial && ic->klass == recv)) {
+            if (LIKELY(ic->kind == KORB_IC_SMETHOD && ic->klass == recv)) {
                 if (UNLIKELY(ic->m->visibility != 0 && caller_self != KORB_UNDEF)) {   /* private_class_method guard */
                     bool mm_handled = false;
                     const RESULT vr = korb_check_call_vis(c, slots, ic->m, mid, korb_flink_line(flink), recv, caller_self, ic->def_class, argc, &mm_handled,
@@ -651,7 +651,7 @@ korb_deopt_send_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
     if (!KORB_CLASS_P(key)) return false;
     struct korb_method *m;
     korb_value def;
-    if (ic->kind == kind && ic->serial == vm->method_serial && ic->klass == key) {
+    if (ic->kind == kind && ic->klass == key) {
         m = ic->m; def = ic->def_class;
     } else {
         const korb_value start = cls ? korb_dispatch_class(c, recv) : key;
@@ -659,7 +659,7 @@ korb_deopt_send_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
         def = KORB_NIL;
         m = korb_mcache_find(vm, start, mid, &def);
         if (m == NULL || m->visibility != 0) return false;
-        korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), key, m, def, kind, UINT32_MAX);
+        korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), key, m, def, kind, UINT32_MAX, mid);
     }
     if (m == NULL || m->visibility != 0) return false;
     if (m->kind == KORB_METHOD_CFUNC && !m->uses_block && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)) {
@@ -714,7 +714,7 @@ korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct k
         if (LIKELY(KORB_CLASS_P(klass))) {
             struct korb_method *m;
             korb_value def_class;
-            if (LIKELY(ic->kind == KORB_IC_INSTANCE && ic->serial == vm->method_serial && ic->klass == klass)) {
+            if (LIKELY(ic->kind == KORB_IC_INSTANCE && ic->klass == klass)) {
                 m = ic->m; def_class = ic->def_class;
             } else {
                 def_class = KORB_NIL;
@@ -722,7 +722,7 @@ korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct k
                 /* only what this path takes: the fallback's korb_send_cached shares the ic, and reads
                  * an INSTANCE hit as a public, present method */
                 if (m != NULL && m->kind == KORB_METHOD_ISEQ && m->visibility == 0)
-                    korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, UINT32_MAX);   /* argc differs: no entry fast path */
+                    korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, UINT32_MAX, mid);   /* argc differs: no entry fast path */
             }
             if (m != NULL && m->kind == KORB_METHOD_ISEQ && m->visibility == 0) {
                 const struct korb_kw_info *const mkw = (const struct korb_kw_info *)m->kw_info;
@@ -740,7 +740,7 @@ korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct k
     /* `Klass.new(k: v)` of a plain class whose cached Ruby #initialize binds keywords directly: allocate and
      * bind them as `o.initialize(k: v)` would, without the kwargs Hash (railsbench's ActiveModel-style
      * constructors; the Hash, the generic invoke and its lookups cost 300 instructions over CRuby) */
-    if (KORB_CLASS_P(recv) && mid == vm->mid_new && ic->kind == KORB_IC_NEW && ic->serial == vm->method_serial &&
+    if (KORB_CLASS_P(recv) && mid == vm->mid_new && ic->kind == KORB_IC_NEW &&
         ic->klass == recv && ic->m != NULL && !korb_site_refined(c) && korb_class_new_kind(c, recv) == 1) {
         struct korb_method *const init = ic->m;
         const struct korb_kw_info *const ikw = (const struct korb_kw_info *)init->kw_info;
@@ -801,14 +801,14 @@ korb_send_blk_ic_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
         if (LIKELY(KORB_CLASS_P(klass))) {
             struct korb_method *m;
             korb_value def_class;
-            if (LIKELY(ic->kind == KORB_IC_INSTANCE && ic->serial == vm->method_serial && ic->klass == klass)) {
+            if (LIKELY(ic->kind == KORB_IC_INSTANCE && ic->klass == klass)) {
                 m = ic->m; def_class = ic->def_class;
             } else {
                 if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS))   /* C methods traced: korb_dispatch_method fires them */
                     return korb_send_blk_x(c, slots, mid, line, argc, block, def_env, captured_self, flink, caller_self, own);
                 def_class = KORB_NIL;
                 m = korb_mcache_find(vm, klass, mid, &def_class);
-                korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, UINT32_MAX);   /* no entry fast path: a block call never takes it */
+                korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, UINT32_MAX, mid);   /* no entry fast path: a block call never takes it */
                 if (UNLIKELY(m != NULL && m->kind == KORB_METHOD_ISEQ && m->blk_unused) && (block != NULL || captured_self != NULL || !own)) {
                     korb_unused_block_warn(c, slots, m, mid, line, argc, (!own || block == NULL || def_env == KORB_BLK_FWD) ? KORB_UB_BLOCKARG : 0u,
                                            own && korb_blk_passed(block, def_env, captured_self), &def_class);
@@ -904,9 +904,9 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
     const bool cls = key == self;
     struct korb_method *m;
     korb_value def_class;
-    if (LIKELY(ic->serial == vm->method_serial && ic->klass == key && key != KORB_NIL &&
+    if (LIKELY(ic->klass == key && key != KORB_NIL &&
                ic->kind == (cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE))) {
-        if (LIKELY(ic->ekey != KORB_EKEY_NONE)) return korb_invoke_entry_ic(c, slots, ic, argc, mid);
+        if (LIKELY(ic->ekey != KORB_IC_NONE)) return korb_invoke_entry_ic(c, slots, ic, argc, mid);
         m = ic->m; def_class = ic->def_class;
     } else {
         const korb_value start = cls ? korb_dispatch_class(c, self) : key;   /* a class self: its singleton chain */
@@ -959,7 +959,7 @@ korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct korb
     const bool cls = key == self;
     const korb_value start = cls ? korb_dispatch_class(c, self) : key;
     if (LIKELY(!korb_site_refined(c) && KORB_CLASS_P(start))) {   /* a refined site: the kwargs Hash and korb_call */
-        if (LIKELY(ic->kind == (cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE) && ic->serial == vm->method_serial && ic->klass == key)) {
+        if (LIKELY(ic->kind == (cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE) && ic->klass == key)) {
             m = ic->m; def_class = ic->def_class;
         } else {
             m = korb_mcache_find(vm, start, mid, &def_class);
@@ -967,7 +967,7 @@ korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct korb
                 def_class = KORB_TRUE;   /* answered by the global table, as korb_call_cached marks it */
             /* kwargs 経路は simple entry を使わない (argc の意味が違う)。
              * 決して一致しない値を渡して高速路の設置だけ抑える。  miss も覚える */
-            korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), key, m, def_class, cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE, UINT32_MAX);
+            korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), key, m, def_class, cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE, UINT32_MAX, mid);
         }
         if (m == NULL && def_class == KORB_TRUE) {   /* a top-level def, in the global table */
             def_class = KORB_NIL;
@@ -1058,14 +1058,14 @@ korb_call_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct 
         if (LIKELY(klass != KORB_NIL)) {
             struct korb_method *m;
             korb_value def_class;
-            if (LIKELY(ic->kind == KORB_IC_INSTANCE && ic->serial == vm->method_serial && ic->klass == klass)) {
+            if (LIKELY(ic->kind == KORB_IC_INSTANCE && ic->klass == klass)) {
                 m = ic->m; def_class = ic->def_class;
             } else {
                 if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS))   /* C methods traced: korb_dispatch_method fires them */
                     return korb_call_blk(c, slots, mid, line, cc, argc, self, block, def_env, captured_self);
                 def_class = KORB_NIL;
                 m = korb_mcache_find(vm, klass, mid, &def_class);
-                korb_ic_fill(vm, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, UINT32_MAX);   /* a miss is cached too */
+                korb_ic_fill(vm, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, UINT32_MAX, mid);   /* a miss is cached too */
                 if (UNLIKELY(m != NULL && m->kind == KORB_METHOD_ISEQ && m->blk_unused) && (block != NULL || captured_self != NULL)) {
                     korb_unused_block_warn(c, slots, m, mid, line, argc, (block == NULL || def_env == KORB_BLK_FWD) ? KORB_UB_BLOCKARG : 0u,
                                            korb_blk_passed(block, def_env, captured_self), &def_class);

@@ -4259,7 +4259,7 @@ static void korb_class_def_cfn(CTX *c, korb_value klass, const char *name, korb_
     m->rfn = fn; m->rbfn = NULL; m->body = NULL; m->owner = klass; m->sdi_k = 0;
     if (UNLIKELY(korb_auto_private_name_p(c->vm, m->mid) || korb_internal_helper_name_p(name))) m->visibility = 1;
     if (UNLIKELY(korb_internal_helper_name_p(name))) m->hidden = 1;   /* koruby's own plumbing: not listed by reflection */
-    c->vm->method_serial++;
+    korb_caches_flush(c->vm);
 }
 static void korb_class_def_cfn_blk(CTX *c, korb_value klass, const char *name, korb_method_blk_fn fn, int32_t arity) {
     struct korb_method *m = korb_class_method_slot(c->vm, VAL2CLASS(klass), korb_intern(c->vm, name, strlen(name)));
@@ -4267,7 +4267,7 @@ static void korb_class_def_cfn_blk(CTX *c, korb_value klass, const char *name, k
     m->rbfn = fn; m->rfn = NULL; m->body = NULL; m->owner = klass; m->sdi_k = 0;
     if (UNLIKELY(korb_auto_private_name_p(c->vm, m->mid) || korb_internal_helper_name_p(name))) m->visibility = 1;
     if (UNLIKELY(korb_internal_helper_name_p(name))) m->hidden = 1;   /* koruby's own plumbing: not listed by reflection */
-    c->vm->method_serial++;
+    korb_caches_flush(c->vm);
 }
 /* Struct instance methods — read the receiver's class `members` + the matching
  * @ivars.  `members` is rooted in slots[1]; korb_ivar_get does not allocate. */
@@ -6819,8 +6819,49 @@ static inline void korb_mid_looked(struct korb_vm *vm, const uint32_t mid) {
     if (LIKELY(mid < vm->mid_looked_cap)) vm->mid_looked[mid] = 1;
     else korb_mid_looked_grow(vm, mid);
 }
+/* Each inline cache sits in the list of the name it resolves (a send(:name) site's in icreg_any, its name varies), once
+ * from its first fill until a flush empties it: the flush is what keeps a cache current, a hit compares only its key. */
+void korb_ic_register(struct korb_vm *vm, struct korb_inlcache *ic, const uint32_t mid)
+{
+    struct korb_inlcache **head = &vm->icreg_any;
+    if (ic->kind != KORB_IC_SEND && mid != vm->mid_send && mid != vm->mid___send__ && mid != vm->mid_public_send) {
+        if (UNLIKELY(mid >= vm->icreg_cap)) {
+            uint32_t cap = vm->icreg_cap ? vm->icreg_cap : 4096;
+            while (cap <= mid) cap *= 2;
+            struct korb_inlcache **const p = realloc(vm->icreg, cap * sizeof *p);
+            if (!p) { fprintf(stderr, "koruby_precise: oom (icreg)\n"); abort(); }
+            memset(p + vm->icreg_cap, 0, (cap - vm->icreg_cap) * sizeof *p);
+            vm->icreg = p; vm->icreg_cap = cap;
+        }
+        head = &vm->icreg[mid];
+    }
+    ic->reg_next = *head ? *head : KORB_IC_REG_END;
+    *head = ic;
+}
+static void korb_ic_flush_list(struct korb_inlcache **const head)
+{
+    struct korb_inlcache *ic = *head;
+    if (ic == NULL) return;
+    while (ic != KORB_IC_REG_END) {
+        struct korb_inlcache *const next = ic->reg_next;
+        ic->klass = KORB_IC_NONE; ic->ekey = KORB_IC_NONE; ic->cfunc_ok = 0; ic->reg_next = NULL;
+        ic = next;
+    }
+    *head = NULL;
+}
+void korb_ic_flush_mid(struct korb_vm *vm, const uint32_t mid)
+{
+    if (mid < vm->icreg_cap) korb_ic_flush_list(&vm->icreg[mid]);
+    korb_ic_flush_list(&vm->icreg_any);
+}
+void korb_ic_flush_all(struct korb_vm *vm)
+{
+    for (uint32_t i = 0; i < vm->icreg_cap; i++) korb_ic_flush_list(&vm->icreg[i]);
+    korb_ic_flush_list(&vm->icreg_any);
+}
 /* The method table entry for `mid` changed somewhere. */
 static void korb_method_changed(struct korb_vm *vm, const uint32_t mid) {
+    korb_ic_flush_mid(vm, mid);
     if (mid >= vm->mid_looked_cap || vm->mid_looked[mid]) vm->method_serial++;
 }
 /* A cache entry keyed on `klass` may now hold mid's resolution (miss paths only). */
@@ -6831,7 +6872,20 @@ static inline void korb_class_mark_looked(const korb_value klass, const uint32_t
  * own lookups, so a name no cache resolved from it flushes nothing: htmlentities defines
  * two singleton methods per Encoder.new (lobsters: ~580 global flushes per iteration). */
 /* Flush every method cache for a change only `k` (a plain object's singleton) sees: the other classes' cmc stay */
-static void korb_sing_flush(struct korb_vm *vm, KorbClass *k) {
+static void korb_sing_flush(struct korb_vm *vm, KorbClass *k, const uint32_t mid) {
+    free(k->cmc); k->cmc = NULL;
+    korb_ic_flush_mid(vm, mid);
+    vm->method_serial++; vm->sing_serial_bumps++;
+}
+static int korb_linearize_mro(korb_value klass, korb_value *buf, int max);   /* fwd */
+/* the same for `mod` mixed into k: the inline caches of each name mod's ancestry defines */
+static void korb_sing_flush_mod(struct korb_vm *vm, KorbClass *k, const korb_value mod) {
+    korb_value mbuf[256];
+    const int mn = KORB_CLASS_P(mod) ? korb_linearize_mro(mod, mbuf, (int)(sizeof mbuf / sizeof mbuf[0])) : 256;
+    if (mn >= (int)(sizeof mbuf / sizeof mbuf[0])) korb_ic_flush_all(vm);
+    else
+        for (int i = 0; i < mn; i++)
+            for (uint32_t j = 0; j < VAL2CLASS(mbuf[i])->method_cnt; j++) korb_ic_flush_mid(vm, VAL2CLASS(mbuf[i])->methods[j]->mid);
     free(k->cmc); k->cmc = NULL;
     vm->method_serial++; vm->sing_serial_bumps++;
 }
@@ -6840,7 +6894,7 @@ static void korb_method_changed_in(struct korb_vm *vm, const korb_value klass, c
     if (k->sing_plain && !(k->looked_mids & ((uint64_t)1 << (mid & 63))) &&
         mid != vm->mid_send && mid != vm->mid___send__ && mid != vm->mid_public_send) return;   /* send_user is memoized per class */
     if (!k->sing_plain) { korb_method_changed(vm, mid); return; }
-    if (mid >= vm->mid_looked_cap || vm->mid_looked[mid]) korb_sing_flush(vm, k);   /* Builder's define_method per tag */
+    if (mid >= vm->mid_looked_cap || vm->mid_looked[mid]) korb_sing_flush(vm, k, mid);   /* Builder's define_method per tag */
 }
 
 /* Method tables are arrays scanned linearly; a big one (Object, Kernel, a
@@ -6911,7 +6965,7 @@ korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mi
         nm->mid = mid; nm->orig_mid = mid;
         k->methods[slot] = nm;
         m = nm;
-        vm->method_serial++;
+        korb_caches_flush(vm);
     }
     if (!m) {
         if (k->method_cnt == k->method_capa) {
@@ -6951,7 +7005,7 @@ korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mi
                 vm->methods[i]->retired = 1;   /* keep it in the table: dropping it would take its
                                                 * owner / dm_proc out of the GC root set while live
                                                 * frames still point at it through base[-4] */
-                vm->method_serial++;
+                korb_caches_flush(vm);
                 break;
             }
     }
@@ -7177,7 +7231,7 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
         dst->owner = KORB_NIL; dst->dm_proc = KORB_NIL;
         dst->rbfn = korb_m_class_new_alias;
         dst->hidden = !c->vm->boot_done && korb_internal_helper_name_p(korb_sym_name(c->vm, newm));   /* the prelude's `alias_method :__new, :new` */
-        c->vm->method_serial++;
+        korb_caches_flush(c->vm);
         return RESULT_OK(KORB_NIL);
     }
     if (src == NULL && korb_universal_send_p(c->vm, oldm)) {
@@ -7190,7 +7244,7 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
         dst->rbfn = (oldm == c->vm->mid_public_send) ? korb_m_alias_public_send
                   : (oldm == c->vm->mid___send__)    ? korb_m_alias_send2
                                                      : korb_m_alias_send;
-        c->vm->method_serial++;
+        korb_caches_flush(c->vm);
         return RESULT_OK(KORB_NIL);
     }
     if (UNLIKELY(src == NULL)) {
@@ -7810,7 +7864,7 @@ korb_singleton_copy(CTX *c, korb_value *slots, korb_value dst, korb_value src_si
             CHECK(korb_singleton_copy(c, slots + 4, slots[2], slots[3]));
         }
     }
-    if (!fresh) vm->method_serial++;
+    if (!fresh) korb_caches_flush(vm);
     return RESULT_OK(slots[2]);
 }
 
@@ -7911,7 +7965,7 @@ korb_class_dup(CTX *c, korb_value *slots, korb_value src)
         if (KORB_CLASS_P(ov) && VAL2CLASS(ov)->is_singleton) ssing = ov;
     }
     if (ssing != KORB_NIL) CHECK(korb_singleton_copy(c, slots + 2, slots[1], ssing));
-    vm->method_serial++;
+    korb_caches_flush(vm);
     return RESULT_OK(slots[1]);
 }
 
@@ -8026,7 +8080,7 @@ korb_relocate_object_methods(CTX *c, korb_value *slots)
             break;
         }
     }
-    vm->method_serial++;
+    korb_caches_flush(vm);
 }
 
 /* `def m(a, b = 1)` called with 1 argument went through korb_send_cached -> korb_invoke_opt (342 instructions a call,
@@ -8328,7 +8382,7 @@ korb_vis_clones_resync(struct korb_vm *const vm, const uint32_t only_mid)   /* o
             changed = true;
         }
     }
-    if (changed) vm->method_serial++;
+    if (changed) korb_caches_flush(vm);
 }
 /* `definee` (re)defined mid: a descendant's visibility clone of it (`public :mid` in a subclass)
  * runs the new body with its own visibility, as CRuby's ZSUPER entry does.  Cold: only after a clone. */
@@ -8350,7 +8404,7 @@ korb_vis_clone_refresh(struct korb_vm *const vm, const korb_value definee, const
             const uint8_t vis = sk->methods[s]->visibility;
             struct korb_method *const cm = korb_vis_clone_unpinned(vm, sk, (uint32_t)s);
             *cm = src; cm->mid = mid; cm->visibility = vis; cm->vis_clone = 1; cm->pinned = 0; cm->zsuper_gone = 0;
-            vm->method_serial++;
+            korb_caches_flush(vm);
         } else if (s < 0) korb_vis_clone_refresh(vm, sub, mid, depth + 1);   /* a clone further down */
     }
 }
@@ -8974,7 +9028,7 @@ static bool korb_proc_break_orphan(const CTX *c, const KorbProc *p, const korb_v
 
 /* Code-store swap: body dispatchers changed under the fat inline caches, so
  * every site must refill (main.c calls this after each astro_cs_load pass). */
-void korb_dispatchers_swapped(struct korb_vm *vm) { vm->method_serial++; }
+void korb_dispatchers_swapped(struct korb_vm *vm) { korb_caches_flush(vm); }
 
 /* Serial to stamp into an inline/call cache.  A site under `using` must
  * re-resolve on every call (the answer depends on the refinement set, which no
@@ -9034,14 +9088,14 @@ korb_cc_intern(struct korb_vm *vm, uint64_t serial, korb_value klass, struct kor
         if (!e) break;
         vm->cc_probes++;
         if (e->kkey == kkey && e->mid == mid && e->argc == argc && e->ic.kind == kind && e->ic.smid == smid) {
-            if (e->ic.serial != serial || e->ic.m != m || e->ic.klass != klass || e->ic.def_class != def_class)   /* stale, or the class moved */
-                { korb_ic_fill_raw(vm, &e->ic, serial, klass, m, def_class, kind, argc); e->ic.smid = smid; }
+            if (e->ic.m != m || e->ic.klass != klass || e->ic.def_class != def_class)   /* flushed, or the class moved */
+                { korb_ic_fill_raw(vm, &e->ic, serial, klass, m, def_class, kind, argc, mid); e->ic.smid = smid; }
             vm->cc_hits++;
             return &e->ic;
         }
     }
     struct korb_cc_entry *const e = calloc(1, sizeof(*e));
-    korb_ic_fill_raw(vm, &e->ic, serial, klass, m, def_class, kind, argc); e->ic.smid = smid; e->mid = mid; e->argc = argc; e->kkey = kkey; e->ic.shared = 1;
+    korb_ic_fill_raw(vm, &e->ic, serial, klass, m, def_class, kind, argc, mid); e->ic.smid = smid; e->mid = mid; e->argc = argc; e->kkey = kkey; e->ic.shared = 1;
     vm->cc_tab[i] = &e->ic; vm->cc_n++; vm->cc_interns++;
     if (UNLIKELY(vm->cc_check)) {   /* debug: the entry just inserted must be found again by the same key */
         uint32_t j = korb_cc_hash_k(kind, kkey, mid, argc, smid) & (vm->cc_cap - 1); uint32_t steps = 0;
@@ -9050,7 +9104,7 @@ korb_cc_intern(struct korb_vm *vm, uint64_t serial, korb_value klass, struct kor
             if (!x) { fprintf(stderr, "CC-CHECK: not found after insert! kind %u kkey %llx mid %u argc %u smid %u slot %u\n", kind, (unsigned long long)kkey, mid, argc, smid, i); abort(); }
             if (x == e) break;
             if (x->kkey == kkey && x->mid == mid && x->argc == argc && x->ic.kind == kind && x->ic.smid == smid)
-                { fprintf(stderr, "CC-CHECK: DUPLICATE inserted: kind %u kkey %llx mid %u argc %u smid %u: existing at %u (kind %u smid %u serial %llu), new at %u, steps %u\n", kind, (unsigned long long)kkey, mid, argc, smid, j, x->ic.kind, x->ic.smid, (unsigned long long)x->ic.serial, i, steps); break; }
+                { fprintf(stderr, "CC-CHECK: DUPLICATE inserted: kind %u kkey %llx mid %u argc %u smid %u: existing at %u (kind %u smid %u), new at %u, steps %u\n", kind, (unsigned long long)kkey, mid, argc, smid, j, x->ic.kind, x->ic.smid, i, steps); break; }
         }
     }
     return &e->ic;
@@ -9186,7 +9240,7 @@ korb_ic_fill_site(CTX *c, struct korb_inlcache *site_ic, struct korb_inlcache *i
         fprintf(stderr, "CC-CHECK: fill_site with a shared site_ic=%p (shared %u) ic=%p (shared %u) kind %u mid %u argc %u\n", (void *)site_ic, site_ic ? site_ic->shared : 9, (void *)ic, ic ? ic->shared : 9, kind, mid, argc);
         void *bt[24]; const int nb = backtrace(bt, 24); backtrace_symbols_fd(bt, nb, 2);
     }
-    korb_ic_fill(c->vm, own, serial, klass, m, def_class, kind, argc);
+    korb_ic_fill(c->vm, own, serial, klass, m, def_class, kind, argc, mid);
     if (kind == KORB_IC_SEND || smid != 0) own->smid = smid;   /* else keep korb_ic_fill_raw's SDI mark */
     c->vm->cc_fills++;
     if (site_ic == NULL || !c->vm->cc_share || serial == 0 || site_ic->poly) return own;   /* serial 0: a refined site; poly: keeps its own */
@@ -9941,7 +9995,7 @@ korb_do_prepend(CTX *c, korb_value *slots, korb_value klass, korb_slice mods)
             if (UNLIKELY(hr.state != KORB_NORMAL)) return hr;
         }
     }
-    c->vm->method_serial++;                      /* MRO changed → flush method caches */
+    korb_caches_flush(c->vm);                      /* MRO changed → flush method caches */
     return RESULT_OK(KORB_REF_GET(kref));
 }
 
@@ -9994,8 +10048,8 @@ static RESULT korb_mod_features(CTX *c, korb_value *slots, korb_ref self, korb_s
     slots[2] = prepend ? VAL2CLASS(slots[0])->prepended : VAL2CLASS(slots[0])->included;   /* [2] dst */
     const bool flush = korb_mix_flushes(c->vm, slots[0], slots[1]);   /* before: the apply adds nothing it reads */
     CHECK(korb_include_apply(c, slots + 3, KORB_REF_AT(&slots[0]), KORB_REF_AT(&slots[2]), slots[1], prepend));
-    if (flush && VAL2CLASS(slots[0])->sing_plain) korb_sing_flush(c->vm, VAL2CLASS(slots[0]));
-    else if (flush) c->vm->method_serial++;      /* MRO changed → flush caches */
+    if (flush && VAL2CLASS(slots[0])->sing_plain) korb_sing_flush_mod(c->vm, VAL2CLASS(slots[0]), slots[1]);
+    else if (flush) korb_caches_flush(c->vm);    /* MRO changed → flush caches */
     return RESULT_OK(slots[1]);
 }
 static RESULT korb_m_mod_append_features(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { return korb_mod_features(c, slots, self, a, false); }
@@ -12699,7 +12753,7 @@ korb_method_define(CTX *c, uint32_t mid, NODE *body, NODE *entry,
     m->opt_entries = korb_opt_entries_build(c, m, uses_block);
     /* a user top-level def is a private Object method (korb_toplevel_def); the prelude's stay hidden */
     m->visibility = priv ? 1 : 0;
-    c->vm->method_serial++;   /* invalidate call caches */
+    korb_caches_flush(c->vm);   /* invalidate call caches */
 }
 
 /* The top-level def `mid` as a private Object instance method, or NULL.  It
@@ -12726,7 +12780,7 @@ korb_builtin_define(CTX *c, const char *name, korb_builtin_fn fn, int32_t params
     m->body = NULL;
     m->bfn = fn;
     m->hidden = korb_internal_helper_name_p(name);   /* koruby's own plumbing: not listed by reflection */
-    c->vm->method_serial++;
+    korb_caches_flush(c->vm);
 }
 
 static struct korb_method *
@@ -16375,7 +16429,7 @@ korb_sub_new_init(CTX *c, korb_value *const slots, korb_ref instref, const korb_
 static RESULT korb_m_obj_method_missing(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (builtins/symbol.c): the default raiser */
 #define KORB_IC_INSTANCE_HIT(ic, vm, klass) \
     (LIKELY(((ic)->kind == KORB_IC_INSTANCE || (ic)->kind == KORB_IC_INSTANCE_VIS) && \
-            (ic)->serial == (vm)->method_serial && (ic)->klass == (klass)))
+            (ic)->klass == (klass)))
 
 static __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
@@ -16408,7 +16462,7 @@ bool
 korb_caseeq_class_cached(CTX *c, korb_value w, korb_value subj, struct korb_inlcache *ic, RESULT *out)
 {
     struct korb_vm *const vm = c->vm;
-    if (LIKELY(ic->kind == KORB_IC_SMETHOD && ic->serial == vm->method_serial && ic->klass == w &&
+    if (LIKELY(ic->kind == KORB_IC_SMETHOD && ic->klass == w &&
                ic->m->rfn == korb_m_class_case_eq)) {   /* korb_deopt_send_ic keys a user self.=== the same way */
         *out = RESULT_OK(korb_obj_kind_of_p(c, subj, w) ? KORB_TRUE : KORB_FALSE);   /* w is a class: is_a? without korb_case_eq's Range test */
         return true;
@@ -16419,7 +16473,7 @@ korb_caseeq_class_cached(CTX *c, korb_value w, korb_value subj, struct korb_inlc
     korb_value def = KORB_NIL;
     struct korb_method *const m = korb_mcache_find(vm, dk, vm->mid_eqq, &def);
     if (m == NULL || m->kind != KORB_METHOD_CFUNC || m->rfn != korb_m_class_case_eq || m->visibility != 0) return false;
-    korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), w, m, def, KORB_IC_SMETHOD, UINT32_MAX);
+    korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), w, m, def, KORB_IC_SMETHOD, UINT32_MAX, vm->mid_eqq);
     if (!ic->shared) ic->smid = KORB_CASEEQ_MARK;   /* node_caseeq's inline hit (a shared cache keys on smid) */
     *out = RESULT_OK(korb_obj_kind_of_p(c, subj, w) ? KORB_TRUE : KORB_FALSE);   /* w is a class: is_a? without korb_case_eq's Range test */
     return true;
@@ -16443,11 +16497,11 @@ korb_cfunc_ic_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                    struct korb_inlcache *ic, const korb_value klass, RESULT *out)
 {
     struct korb_vm *const vm = c->vm;
-    if (!(ic->kind == KORB_IC_INSTANCE && ic->serial == vm->method_serial && ic->klass == klass)) {
+    if (!(ic->kind == KORB_IC_INSTANCE && ic->klass == klass)) {
         korb_value def = KORB_NIL;
         struct korb_method *const m = korb_mcache_find(vm, klass, mid, &def);
         if (m == NULL || m->kind != KORB_METHOD_CFUNC || m->uses_block || m->visibility != 0) return false;
-        korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, def, KORB_IC_INSTANCE, argc);
+        korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, def, KORB_IC_INSTANCE, argc, mid);
     }
     const struct korb_method *const m = ic->m;
     if (m == NULL || m->kind != KORB_METHOD_CFUNC || m->uses_block || !(m->params_cnt < 0 || (uint32_t)m->params_cnt == argc))
@@ -16682,7 +16736,7 @@ korb_sdi_init(CTX *c)
     }
     memset(&vm->sdi_imm_obj, 0, sizeof vm->sdi_imm_obj);   /* flags 0: what an immediate dereferences */
     korb_type_klass_fill(vm);   /* Set and the rest the prelude made */
-    vm->method_serial++;   /* a class mask answered during the prelude saw the empty table */
+    korb_caches_flush(vm);   /* a class mask answered during the prelude saw the empty table */
 }
 
 /* ---- integer formatting (to_s / chr helpers) ----------------------------- */
@@ -18127,7 +18181,7 @@ korb_register_core_methods(CTX *c)
             }
             kc->method_cnt = w; korb_mtab_reindex(kc);
             KORB_SIDE_WB(kc);
-            c->vm->method_serial++;
+            korb_caches_flush(c->vm);
         }
     }
     {   /* CRuby undefines the module-only definition methods on Class, so
@@ -23746,7 +23800,7 @@ korb_bi_undef_new(CTX *c, korb_value *slots, korb_slice args)
     (void)slots;
     const korb_value k = KORB_SLICE_GET(args, 0);
     if (KORB_CLASS_P(k)) VAL2CLASS(k)->no_new = 1;
-    c->vm->method_serial++;                          /* a cached new_kind must be recomputed */
+    korb_caches_flush(c->vm);                          /* a cached new_kind must be recomputed */
     return RESULT_OK(KORB_NIL);
 }
 

@@ -197,18 +197,21 @@ struct korb_supcache { uint64_t serial; korb_value klass; const struct korb_meth
  * only the site's own cache line — not the korb_method (libc heap) and the body
  * node header as well.  optcarrot: ~1.5 L1d misses per 0-arg self-call, ~30% of
  * them on those two lines.  `simple` is set only for a plain ISEQ that
- * korb_invoke_simple can run; the serial guard keeps it coherent (refinements
- * stamp a never-matching serial; a code-store swap bumps method_serial). */
+ * korb_invoke_simple can run; a flush keeps it coherent (a refined fill stays empty; a code-store swap flushes all). */
 #define KORB_CASEEQ_MARK 0x8000FFFFu   /* korb_inlcache.smid of a class's Module#=== cache (korb_caseeq_class_cached) */
 #define KORB_SDI_MARK 0x80000000u   /* korb_inlcache.smid of an instance cache whose method is an SDI builtin: MARK | sdi_k */
-#define KORB_EKEY_NONE ((korb_value)1)   /* korb_inlcache.ekey without an entry: no klass word (a class pointer or 0) is odd */
+/* korb_inlcache.klass / ekey that no key equals (a klass word is a class pointer or 0): an empty or flushed cache,
+ * and ekey without an entry.  A cache is kept current by its flush (korb_ic_flush_mid / _all), not a serial. */
+#define KORB_IC_NONE ((korb_value)1)
+#define KORB_IC_REG_END ((struct korb_inlcache *)(uintptr_t)1)   /* reg_next of a registry list's last cache */
+#define KORB_IC_NOREG ((struct korb_inlcache *)(uintptr_t)2)     /* reg_next of a scratch (stack) cache: never registered */
 struct korb_inlcache {
-    uint64_t serial;
+    struct korb_inlcache *reg_next;  /* the link in vm->icreg[mid] (NULL: not registered) */
     korb_value    klass;
     struct korb_method *m;
     korb_value    def_class;
     struct Node *body;               /* = m->simple_entry (dispatch の第 2 引数) */
-    korb_value ekey;                 /* = klass when body is an entry the SDs jump to, else KORB_EKEY_NONE: their one compare */
+    korb_value ekey;                 /* = klass when body is an entry the SDs jump to, else KORB_IC_NONE: their one compare */
     uint8_t  kind;
     uint8_t  shared;                 /* EXPERIMENT acct45: an interned, shared cache (in kind's pad): never written through korb_ic_fill */
     uint8_t  poly;                   /* EXPERIMENT acct45 (a node's own cache): the site missed while shared -> keeps its own cache for good */
@@ -1695,13 +1698,34 @@ korb_sdi_singleton_off(const korb_value klass, const unsigned k)
 {
     return (k == KORB_SDI_CLASS || k == KORB_SDI_INSTANCE_OF_P) && KORB_CLASS_P(klass) && VAL2CLASS(klass)->is_singleton;
 }
-static inline void
-korb_ic_fill_raw(const struct korb_vm *vm, struct korb_inlcache *ic, uint64_t serial, korb_value klass, struct korb_method *m,
-                 korb_value def_class, uint8_t kind, uint32_t argc)
+void korb_ic_register(struct korb_vm *vm, struct korb_inlcache *ic, uint32_t mid);   /* korb_runtime.c */
+/* a node's cache as allocated (koruby_gen.rb): empty, no key matches it */
+static inline void korb_ic_init(struct korb_inlcache *ic, size_t n)
 {
-    if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) && m != NULL && KORB_TRACE_C_KIND_P(m)) serial = 0;   /* a C method traced: never hit */
-    ic->serial = serial; ic->klass = klass; ic->m = m; ic->def_class = def_class; ic->kind = kind;
-    ic->body = NULL; ic->ekey = KORB_EKEY_NONE;
+    memset(ic, 0, n);
+    ic->klass = KORB_IC_NONE; ic->ekey = KORB_IC_NONE;
+}
+static inline void korb_ref_zero(void *p, size_t n) { memset(p, 0, n); }
+/* a node's @ref field as allocated: an inline cache empty (no key matches it), anything else zero */
+#define KORB_REF_INIT(p) _Generic((p), struct korb_inlcache *: korb_ic_init, default: korb_ref_zero)((p), sizeof *(p))
+/* a call's throwaway cache on the C stack: filled like any other, never in a registry */
+static inline struct korb_inlcache *korb_ic_scratch_init(struct korb_inlcache *ic)
+{
+    korb_ic_init(ic, sizeof *ic);
+    ic->reg_next = KORB_IC_NOREG;
+    return ic;
+}
+/* mid: the name the cache resolves, whose change flushes it (korb_ic_flush_mid).  valid 0 (a refined site, a traced
+ * C method): fill the fields for the caller but leave the cache empty */
+static inline void
+korb_ic_fill_raw(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t valid, korb_value klass, struct korb_method *m,
+                 korb_value def_class, uint8_t kind, uint32_t argc, uint32_t mid)
+{
+    if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) && m != NULL && KORB_TRACE_C_KIND_P(m)) valid = 0;   /* a C method traced: never hit */
+    ic->klass = LIKELY(valid != 0) ? klass : KORB_IC_NONE; ic->m = m; ic->def_class = def_class; ic->kind = kind;
+    ic->body = NULL; ic->ekey = KORB_IC_NONE;
+    if (UNLIKELY(valid == 0)) { ic->cfunc_ok = 0; ic->smid = 0; return; }
+    if (UNLIKELY(ic->reg_next == NULL)) korb_ic_register(vm, ic, mid);
     ic->cfunc_ok = 0;   /* EXPERIMENT acct46: what the SD may call itself (the tag test / class compare selects it) */
     ic->smid = (kind == KORB_IC_INSTANCE && m != NULL && m->sdi_k && !korb_sdi_singleton_off(klass, m->sdi_k))
                    ? (KORB_SDI_MARK | m->sdi_k) : 0;   /* the AOT inline send's one-word hit test (KORB_SDI_HIT) */
@@ -1721,25 +1745,25 @@ korb_ic_fill_raw(const struct korb_vm *vm, struct korb_inlcache *ic, uint64_t se
         ic->body = e; ic->ekey = klass;
     }
     /* a builtin receiver's Ruby method with an entry (String#html_safe?): korb_send_alt's klass test goes straight to it */
-    if (ic->ekey != KORB_EKEY_NONE && ic->cfunc_ok == 0) ic->cfunc_ok = korb_bi_tag_code(vm, klass);
+    if (ic->ekey != KORB_IC_NONE && ic->cfunc_ok == 0) ic->cfunc_ok = korb_bi_tag_code(vm, klass);
 }
 
 /* The same, for a site's own cache: a shared one (EXPERIMENT acct45) is only ever refreshed by korb_cc_intern. */
 static inline void
 korb_ic_fill(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t serial, korb_value klass, struct korb_method *m,
-             korb_value def_class, uint8_t kind, uint32_t argc)
+             korb_value def_class, uint8_t kind, uint32_t argc, uint32_t mid)
 {
     if (UNLIKELY(ic->shared)) { korb_cc_check_fail(ic, kind); return; }
     /* EXPERIMENT acct48: a bound site (vm->dc_n: any exist) keeps its direct call when the refill lands on the same
      * method (a serial bump: railsbench refills every site about once per 250 requests); another method unbinds it */
     if (UNLIKELY(vm->dc_n != 0) && !ic->poly) korb_dc_refill(vm, ic, m);
-    korb_ic_fill_raw(vm, ic, serial, klass, m, def_class, kind, argc);
+    korb_ic_fill_raw(vm, ic, serial, klass, m, def_class, kind, argc, mid);
 }
 
 /* A splat site's argc varies call to call: an entry the cache took for another argc (the simple entry needs all the
  * params, an opt entry its own count) would read the arguments shifted.  Such a call goes through a throwaway cache. */
 static inline bool korb_ic_entry_fits(const struct korb_inlcache *const ic, const uint32_t argc) {
-    if (ic->ekey == KORB_EKEY_NONE || ic->m == NULL) return true;
+    if (ic->ekey == KORB_IC_NONE || ic->m == NULL) return true;
     const struct korb_method *const m = ic->m;
     if (ic->body == m->simple_entry) return argc == (uint32_t)m->params_cnt;
     if (m->opt_entries != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt) return ic->body == m->opt_entries[argc - m->req_cnt];

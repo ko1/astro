@@ -1400,7 +1400,10 @@ struct korb_vm {
      * pins them: immortal, and their korb_value fields stay roots (AROH_VISIT_ROOTS) */
     struct korb_method **orphans;
     uint32_t orphan_cnt, orphan_capa;
-    uint64_t method_serial;  /* bumped by def — invalidates call caches */
+    uint64_t method_serial;  /* bumped by def — invalidates the caches that are not in the registry below */
+    struct korb_inlcache **icreg;   /* by mid: the inline caches that resolve it (korb_ic_register), flushed when it changes */
+    struct korb_inlcache *icreg_any;   /* send(:name) sites' caches: flushed by every change */
+    uint32_t icreg_cap;
     uint32_t vis_clone_cnt;  /* korb_method.vis_clone entries made: 0 → a def need not look for them */
     uint32_t perf_warn_mid;  /* an Integer/Float basic op just redefined: method_added warns (Warning[:performance]) */
     const char *perf_warn_cname;   /* … and its class's name */
@@ -1950,6 +1953,10 @@ struct korb_vm {
     uint64_t sing_serial_bumps;
     struct CTX_struct *ctx;          /* the one CTX on this VM: write barriers from paths that hold only a class */
 };
+void korb_ic_flush_all(struct korb_vm *vm);   /* korb_runtime.c */
+void korb_ic_flush_mid(struct korb_vm *vm, uint32_t mid);
+/* every method cache: the inline caches by their registry, the rest by the serial */
+static inline void korb_caches_flush(struct korb_vm *vm) { vm->method_serial++; korb_ic_flush_all(vm); }
 /* the epoch a struct korb_cmc is valid in: GCs forward the entries, singleton-only changes drop just that class's */
 #define KORB_CMC_EPOCH(vm) ((vm)->method_serial - (vm)->gc_serial_bumps - (vm)->sing_serial_bumps)
 /* a class gained edges in a table its SCAN_EDGES walks outside the payload (mro_c, cmc, method entries) */
@@ -2387,7 +2394,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         }                                                                    \
     /* class pointers may move/reuse this GC → invalidate method caches      \
      * (mcache + node callcaches all validate against method_serial). */     \
-    (c)->vm->method_serial++;                                                \
+    korb_caches_flush((c)->vm);                                              \
     (c)->vm->gc_serial_bumps++;                                              \
     memset((c)->vm->utf8_ok, 0, sizeof (c)->vm->utf8_ok);                    \
     /* main value-stack, suspended while a fiber runs (active stack scanned   \

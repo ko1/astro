@@ -342,7 +342,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
           _n->head.flags.is_dumping = false;
           _n->head.flags.no_inline = #{no_inline? ? true : false};
       #{alloc_ops.map { it.alloc_assignment(name) }.join("\n")}
-      #{ref_ops.map { "    memset(&_n->u.#{name}.#{it.name}, 0, sizeof(_n->u.#{name}.#{it.name}));" }.join("\n")}
+      #{ref_ops.map { "    KORB_REF_INIT(&_n->u.#{name}.#{it.name});" }.join("\n")}
           OPTIMIZE(_n);
           if (OPTION.record_all) code_repo_add(NULL, _n, false);
           return _n;

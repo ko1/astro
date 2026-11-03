@@ -2455,12 +2455,12 @@ main(int argc, char *argv[])
                 for (uint32_t i = 0; i < c->vm->cc_cap; i++) { if (c->vm->cc_tab[i]) { if (++run > maxrun) maxrun = run; } else run = 0; }
                 fprintf(stderr, "koruby_precise: cc table cap %u n %u longest run %u\n", c->vm->cc_cap, c->vm->cc_n, maxrun);
                 const char *const dp = getenv("KORUBY_CC_DUMP");
-                if (dp && dp[0]) {   /* slot, kind, kkey, mid, argc, smid, serial */
+                if (dp && dp[0]) {   /* slot, kind, kkey, mid, argc, smid, flushed (klass none) */
                     FILE *const f = fopen(dp, "w");
                     struct korb_cc_entry_dbg { struct korb_inlcache ic; uint64_t kkey; uint32_t mid, argc; };
                     for (uint32_t i = 0; f && i < c->vm->cc_cap; i++) if (c->vm->cc_tab[i]) {
                         const struct korb_cc_entry_dbg *const e = (const struct korb_cc_entry_dbg *)c->vm->cc_tab[i];
-                        fprintf(f, "%u\t%u\t%llx\t%u\t%u\t%u\t%llu\n", i, e->ic.kind, (unsigned long long)e->kkey, e->mid, e->argc, e->ic.smid, (unsigned long long)e->ic.serial);
+                        fprintf(f, "%u\t%u\t%llx\t%u\t%u\t%u\t%d\n", i, e->ic.kind, (unsigned long long)e->kkey, e->mid, e->argc, e->ic.smid, e->ic.klass == KORB_IC_NONE);
                     }
                     if (f) fclose(f);
                 }

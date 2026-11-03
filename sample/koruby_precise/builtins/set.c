@@ -1270,7 +1270,7 @@ static RESULT korb_set_visibility(CTX *c, korb_value *slots, korb_ref self, korb
                 CHECK(korb_set_visibility1(c, slots + 2, slots[0], VAL2CLASS(slots[0]), nm2, vis));
             }
         }
-        c->vm->method_serial++;
+        korb_caches_flush(c->vm);
     }
     /* Return value (Ruby 3.0+): the Array arg / lone arg verbatim, else an Array of the args. */
     if (array_arg || argc == 1) return RESULT_OK(KORB_SLICE_GET(a, 0));
@@ -1324,10 +1324,10 @@ static RESULT korb_m_module_function(CTX *c, korb_value *slots, korb_ref self, k
         *sm = tmp; sm->mid = mid; sm->owner = slots[1]; sm->visibility = 0;
         struct korb_method *im = korb_class_method_slot(c->vm, VAL2CLASS(slots[0]), mid);   /* module instance method = private copy */
         *im = tmp; im->mid = mid; im->owner = slots[0]; im->visibility = 1;
-        c->vm->method_serial++;                               /* the hook below is Ruby code */
+        korb_caches_flush(c->vm);                               /* the hook below is Ruby code */
         CHECK(korb_fire_method_added(c, slots + 3, slots[1], mid));   /* the singleton copy fires #singleton_method_added */
     }
-    c->vm->method_serial++;
+    korb_caches_flush(c->vm);
     if (argc == 1) return RESULT_OK(KORB_SLICE_GET(a, 0));
     slots[2] = UNWRAP(korb_ary_new(c, slots + 2, argc));
     for (uint32_t i = 0; i < argc; i++)
@@ -1394,7 +1394,7 @@ static RESULT korb_set_class_visibility(CTX *c, korb_value *slots, korb_ref self
         return korb_raise(c, slots + 2, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",   /* not a class method → NameError */
                           korb_sym_name(c->vm, mid), korb_type_name(KORB_REF_GET(self)));
     }
-    c->vm->method_serial++;                                /* invalidate call caches */
+    korb_caches_flush(c->vm);                                /* invalidate call caches */
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_private_class_method(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_set_class_visibility(c, slots, self, a, 1); }
@@ -2751,7 +2751,7 @@ static RESULT korb_m_class_remove_method(CTX *c, korb_value *slots, korb_ref sel
             char cnm[256]; korb_class_desc_into(c, KORB_REF_GET(self), cnm, sizeof cnm);
             return korb_raise(c, slots, KORB_E_NAME, 0, "method '%s' not defined in %s", korb_sym_name(c->vm, mid), cnm);
         }
-        c->vm->method_serial++;
+        korb_caches_flush(c->vm);
         if (UNLIKELY(c->vm->vis_clone_cnt != 0)) korb_vis_clones_resync(c->vm, mid);   /* a clone of it falls back to the next one up */
         slots[0] = KORB_REF_GET(self);         /* the hook is Ruby code: re-root the class */
         korb_check_basic_op_redef(c, slots[0], mid);   /* removing Hash#empty? is a redefinition too (CRuby warns) */
@@ -2759,7 +2759,7 @@ static RESULT korb_m_class_remove_method(CTX *c, korb_value *slots, korb_ref sel
         slots[0] = KORB_REF_GET(self);
         CHECK(korb_fire_def_hook(c, slots + 1, slots[0], mid, "method_removed", 14));
     }
-    c->vm->method_serial++;                     /* method table changed → flush caches */
+    korb_caches_flush(c->vm);                     /* method table changed → flush caches */
     return RESULT_OK(KORB_REF_GET(self));
 }
 /* Module#undef_method(sym...) — prevent the named method(s) from this class.
@@ -2809,7 +2809,7 @@ korb_undef_one(CTX *c, korb_value *slots, korb_value cls, uint32_t mid)
         slots[0] = cls;                              /* the warning is Ruby code (Warning#warn): root the class */
         korb_warn_serious(c, slots + 1, mid, true);
         korb_class_undef_slot(c->vm, VAL2CLASS(slots[0]), slots[0], mid);   /* re-read: the warn may have moved it */
-        c->vm->method_serial++;
+        korb_caches_flush(c->vm);
         if (UNLIKELY(c->vm->vis_clone_cnt != 0)) korb_vis_clones_resync(c->vm, mid);   /* a clone of it loses its source */
         korb_check_basic_op_redef(c, slots[0], mid);   /* `undef -` on Integer is the redefinition CRuby warns about */
         if (UNLIKELY(c->vm->perf_warn_mid != 0)) korb_perf_warn_flush(c, slots + 1, true);   /* at the `undef` node's staged link, if any */
@@ -2826,7 +2826,7 @@ static RESULT korb_m_class_undef_method(CTX *c, korb_value *slots, korb_ref self
         const korb_value cls = KORB_REF_GET(self);        /* re-read: the coercion may have GC-moved the class */
         CHECK(korb_undef_one(c, slots, cls, mid));
     }
-    c->vm->method_serial++;
+    korb_caches_flush(c->vm);
     return RESULT_OK(KORB_REF_GET(self));
 }
 /* Module#undefined_instance_methods — the class's own undef tombstones. */
@@ -3234,7 +3234,7 @@ static RESULT korb_m_class_remove_const(CTX *c, korb_value *slots, korb_ref self
             vm->const_names[i] = 0;            /* tombstone (interned ids are >0) */
             korb_const_index_sync(vm);         /* the (name, owner) index must drop the row */
             vm->const_vals[i] = KORB_NIL;
-            vm->method_serial++;
+            korb_caches_flush(vm);
             vm->const_serial++;               /* invalidate const caches */
             CHECK(korb_autoload_unregister(c, slots + 1, KORB_REF_GET(self), id));   /* slots[0] parks the result */
             return RESULT_OK(slots[0]);
@@ -3541,7 +3541,7 @@ static RESULT korb_obj_exec_impl(CTX *c, korb_value *slots, korb_ref self, korb_
     const bool refined = cself != NULL && def_env == KORB_BLK_FWD &&
                          KORB_PROC_P(*cself) && VAL2PROC(*cself)->refine_set != KORB_NIL;
     if (UNLIKELY(refined)) { korb_refine_push(c); c->refinements = VAL2PROC(*cself)->refine_set;
-                             if (VAL2PROC(*cself)->refined_copy) { c->refine_sealed = c->refinements; c->vm->method_serial++; } }
+                             if (VAL2PROC(*cself)->refined_copy) { c->refine_sealed = c->refinements; korb_caches_flush(c->vm); } }
     /* @@vars keep resolving against the block's definition scope, which self no
      * longer names once the receiver is bound in. */
     if (cself != NULL)                /* class_exec too: @@ is lexical (CRuby); a forwarded Proc carries its own captured self */
@@ -3698,7 +3698,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
     if (cself != NULL && (def_env == KORB_BLK_FWD || block == KORB_BLK_CPROC) &&
         KORB_PROC_P(*cself) && VAL2PROC(*cself)->refine_set != KORB_NIL) {
         c->refinements = VAL2PROC(*cself)->refine_set;
-        if (VAL2PROC(*cself)->refined_copy) { c->refine_sealed = c->refinements; c->vm->method_serial++; }
+        if (VAL2PROC(*cself)->refined_copy) { c->refine_sealed = c->refinements; korb_caches_flush(c->vm); }
     }
     if (cself != NULL)                /* class_exec too: @@ is lexical (CRuby); a forwarded Proc carries its own captured self */
         c->cvar_cref = korb_cvar_cref_or_top(korb_cvar_self_class_pub(c, def_env == KORB_BLK_FWD || block == KORB_BLK_CPROC
@@ -4078,7 +4078,7 @@ static RESULT korb_m_mod_refine(CTX *c, korb_value *slots, korb_ref self, korb_s
     c->def_definee = KORB_REF_GET(rref);             /* `def` lands on the refinement module */
     c->cvar_cref = KORB_NIL;
     vm->refinements_active = true;
-    vm->method_serial++;   /* every activation: a site cached while no set was active may now be under one */
+    korb_caches_flush(vm);   /* every activation: a site cached while no set was active may now be under one */
     RESULT r;
     slots[2] = KORB_REF_GET(rref);                   /* the block's argument */
     if (block == KORB_BLK_CPROC)
@@ -4167,7 +4167,7 @@ static RESULT korb_m_mod_using(CTX *c, korb_value *slots, korb_ref self, korb_sl
             CHECK(korb_hash_set(c, slots + 3, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2]), KORB_REF_GET(dst)));
         }
     }
-    vm->method_serial++;   /* every activation: a site cached while no set was active may now be under one */
+    korb_caches_flush(vm);   /* every activation: a site cached while no set was active may now be under one */
     return RESULT_OK(KORB_REF_GET(self));
 }
 
@@ -4218,7 +4218,7 @@ static RESULT korb_m_proc_refined(CTX *c, korb_value *slots, korb_ref self, korb
     if (KORB_CLASS_P(slots[1]) && !VAL2CLASS(slots[1])->is_singleton)
         korb_klass_override_set(c, slots[3], slots[1]);
     vm->refinements_active = true;
-    vm->method_serial++;   /* every activation: a site cached while no set was active may now be under one */
+    korb_caches_flush(vm);   /* every activation: a site cached while no set was active may now be under one */
     return RESULT_OK(slots[3]);
 }
 
@@ -4327,7 +4327,7 @@ static RESULT korb_bi_refinement_import(CTX *c, korb_value *slots, korb_slice a)
               dst->owner = KORB_REF_GET(rref);
               dst->refine_set = slots[0];         /* the refinement's own scope, built above */
           } }
-        vm->method_serial++;
+        korb_caches_flush(vm);
     }
     return RESULT_OK(KORB_REF_GET(rref));
 }

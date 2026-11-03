@@ -612,7 +612,7 @@ static RESULT korb_m_proc_call(CTX *c, korb_value *slots, korb_ref self, korb_sl
     const bool ecref = UNLIKELY(KORB_CLASS_P(p->eval_cref)) && p->eval_cref != c->eval_cref;   /* written in an eval(String) since returned */
     if (UNLIKELY(ecref)) { korb_cref_push(c); c->eval_cref = p->eval_cref; c->eval_outer_cref = p->eval_outer_cref; }
     if (UNLIKELY(refined)) { korb_refine_push(c); c->refinements = p->refine_set;
-                             if (sealed) { c->refine_sealed = c->refinements; c->vm->method_serial++; } }   /* the copy shares the original's AST and caches */
+                             if (sealed) { c->refine_sealed = c->refinements; korb_caches_flush(c->vm); } }   /* the copy shares the original's AST and caches */
     /* Proc#ruby2_keywords: make the call-scoped mark persistent, so the Hash this
      * body collects into its *rest is keywords again when re-splatted. */
     const struct korb_param_info *const r2pi =

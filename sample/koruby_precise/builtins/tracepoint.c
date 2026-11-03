@@ -118,7 +118,7 @@ korb_trace_swap(struct korb_vm *const vm, const bool on)
         vm->tr_saved_n = 0;
         vm->trace_swapped = false;
     }
-    vm->method_serial++;          /* the caches hold entry dispatchers */
+    korb_caches_flush(vm);          /* the caches hold entry dispatchers */
     korb_dc_unbind_all(vm);
 }
 
@@ -503,7 +503,7 @@ korb_bi_trace_hooks(CTX *c, korb_value *slots, korb_slice a)
 {
     const uint32_t mask = (uint32_t)FIX2LONG(KORB_SLICE_GET(a, 0));
     if (mask & KORB_TRE_CFUNCS) KORB_CFUNC_SIGS_ENSURE(c, slots);   /* the c_like marks: those prelude methods are C methods */
-    if ((c->vm->trace_mask ^ mask) & KORB_TRE_CFUNCS) { c->vm->method_serial++; korb_dc_unbind_all(c->vm); }   /* C entries leave / rejoin the caches */
+    if ((c->vm->trace_mask ^ mask) & KORB_TRE_CFUNCS) { korb_caches_flush(c->vm); korb_dc_unbind_all(c->vm); }   /* C entries leave / rejoin the caches */
     c->vm->trace_mask = mask;
     korb_trace_force_ops(c->vm, (mask & KORB_TRE_CFUNCS) != 0);
     korb_trace_swap(c->vm, (mask & KORB_TRE_SWAP) != 0);

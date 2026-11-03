@@ -4107,7 +4107,7 @@ void korb_init_io(CTX *c, korb_value *slots) {
     const korb_value io_cls_live = korb_const_get(vm, korb_intern_lit(vm, "IO", 2));
     if (KORB_CLASS_P(file_cls) && KORB_CLASS_P(io_cls_live)) {
         ARO_STORE(c, VAL2CLASS(file_cls), (korb_value *)(uintptr_t)&VAL2CLASS(file_cls)->superclass, io_cls_live);   /* GC edge: barriered write */
-        vm->method_serial++;
+        korb_caches_flush(vm);
         slots[3] = korb_obj_singleton(c, slots + 4, file_cls).value;
         /* File's singleton was built back in file.c, while File still inherited
          * from Object, so its metaclass still points at Object's singleton and
@@ -4115,7 +4115,7 @@ void korb_init_io(CTX *c, korb_value *slots) {
          * metaclass to match the class re-parenting above. */
         slots[4] = korb_obj_singleton(c, slots + 5, korb_const_get(vm, korb_intern_lit(vm, "IO", 2))).value;
         ARO_STORE(c, VAL2CLASS(slots[3]), (korb_value *)(uintptr_t)&VAL2CLASS(slots[3])->superclass, slots[4]);
-        vm->method_serial++;
+        korb_caches_flush(vm);
         const korb_value fsing = slots[3];
         korb_class_def_cfn_blk(c, fsing, "open", korb_m_file_open, -1);   /* File.open (block) */
         korb_class_def_cfn_blk(c, fsing, "new", korb_m_file_new, -1);     /* File.new = open, a block only warns */
