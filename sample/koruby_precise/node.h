@@ -153,17 +153,14 @@ struct korb_constcache {
 };
 
 /* Per-call-site monomorphic method cache — embedded in send nodes via @ref.
- * `klass` is the receiver's dispatch-start class object; valid while serial ==
- * vm->method_serial (bumped on def AND GC, so a moved/reused class pointer can
- * never false-hit — same safety model as the VM mcache). */
-/* kind discriminates which fill path wrote the cache, so a call site whose
- * receiver flips between an instance and a class (same mid resolving to both an
- * instance method and a class/singleton method) never reads a stale entry. */
+ * `klass` is the receiver's dispatch-start class object (a class receiver's: its metaclass); emptied by
+ * korb_ic_flush_mid / korb_ic_flush_all.  kind tells which fill path wrote it. */
 /* KORB_IC_INSTANCE_VIS caches a private/protected instance method: like
  * KORB_IC_INSTANCE (resolved, no re-lookup) but node_send's inline fast path
  * deliberately does NOT match it, so the call always routes through
  * korb_send_cached which runs the visibility guard on the cached entry. */
-enum korb_ic_kind { KORB_IC_INSTANCE = 0, KORB_IC_SMETHOD = 1, KORB_IC_NEW = 2, KORB_IC_INSTANCE_VIS = 3, KORB_IC_SEND = 4 };
+/* KORB_IC_CASEEQ: node_caseeq's `when Klass` cache, keyed on the class itself (korb_caseeq_class_cached) */
+enum korb_ic_kind { KORB_IC_INSTANCE = 0, KORB_IC_CASEEQ = 1, KORB_IC_NEW = 2, KORB_IC_INSTANCE_VIS = 3, KORB_IC_SEND = 4 };
 /* one-shot flag for a node that must act only the first time it runs (END { }). */
 struct korb_oncecell { uint8_t done; };
 /* node_str_frozen: the literal's slot in the fstring pool; node_regexp: in vm->once_vals (+1; 0 = not yet).  The
@@ -197,8 +194,7 @@ struct korb_inlcache {
     uint8_t  poly;                   /* acct48: the site refilled to another method: it never binds a direct call again */
     uint8_t  cfunc_ok;               /* EXPERIMENT acct46: 0 = no; else m is a C method callable with this site's argc, or (dispatch != NULL)
                                       * a builtin class's Ruby method with an entry, and this is the receiver's tag code korb_send_alt
-                                      * compares (korb_recv_tag_is); 0xFF = compare recv == klass (a class receiver's C method), 0xFE = its
-                                      * simple ISEQ */
+                                      * compares (korb_recv_tag_is) */
     uint32_t smid;                   /* KORB_IC_SEND: the name `send(:name, ...)` resolved (in kind's pad) */
 };
 
@@ -543,7 +539,6 @@ RESULT korb_send_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
 RESULT korb_call_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                         korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic);   /* node_call_blk / _blkproc */
 RESULT korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_method *m);   /* EXPERIMENT acct46 */
-RESULT korb_send_simple_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_inlcache *ic);
 RESULT korb_send_entry_hit(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc, uint32_t mid);
 RESULT korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
                      struct korb_inlcache *ic, korb_value caller_self);   /* sdi20: node_send's miss side */
@@ -1680,10 +1675,6 @@ korb_ic_fill_raw(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t valid, k
                    ? (KORB_SDI_MARK | m->sdi_k) : 0;   /* the AOT inline send's one-word hit test (KORB_SDI_HIT) */
     if (m != NULL && m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)) {
         if (kind == KORB_IC_INSTANCE) ic->cfunc_ok = korb_bi_tag_code(vm, klass);
-        else if (kind == KORB_IC_SMETHOD && !m->uses_block && m->visibility == 0) ic->cfunc_ok = 0xFF;
-    } else if (kind == KORB_IC_SMETHOD && m != NULL && m->kind == KORB_METHOD_ISEQ && m->is_simple && m->visibility == 0) {
-        ic->cfunc_ok = 0xFE;   /* a class's simple public method: korb_send_simple_hit (dispatch stays NULL: node_send's
-                                * plain-object check must not take a class-method cache for an instance of that class) */
     }
     if (m == NULL || kind != KORB_IC_INSTANCE) return;
     if (UNLIKELY(vm->refinements_active) && m->refine_set != KORB_NIL) return;   /* the entry cannot install its refinements */

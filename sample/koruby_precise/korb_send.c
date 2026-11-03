@@ -8,10 +8,11 @@
  *   call    受け手を書かない呼び出し `m(...)`。ノードは node_call*。self に対して private も呼べる。
  *   invoke  呼び先が決まった後、フレームを作って本体に入ること（§6）。
  *   ic      サイトごとのインラインキャッシュ struct korb_inlcache（node.h）: (受け手のクラス, method_serial) → メソッド。
- *           ic->kind が INSTANCE / INSTANCE_VIS（private・protected）/ SMETHOD（クラスが受け手）/ NEW / SEND。
+ *           ic->kind が INSTANCE / INSTANCE_VIS（private・protected）/ NEW / SEND（ほか node_caseeq の CASEEQ）。
+ *           鍵は受け手の klass 語。クラスの受け手ならそのメタクラス（最初の send で作る）。
  *           ic->body は呼び先の入口 SD（単純メソッドの node_simple_entry、attr reader）、ic->ekey はそれがあるときの klass
  *           （無ければ KORB_IC_NONE）で、SD の当たりは ic->ekey と受け手の klass 語の比較 1 回。埋めるのは korb_ic_fill。
- *           ic->cfunc_ok は korb_send_alt の型札での当たり判定（組み込みの受け手の C メソッド、クラスの単純メソッド）。
+ *           ic->cfunc_ok は korb_send_alt の型札での当たり判定（組み込みの受け手のメソッド）。
  *   SD      ASTro の specialized dispatcher。ノードごとに C に焼いた評価関数（AOT）。インタプリタは node_dispatch.c。
  *
  * フレームの形（呼ぶ側が積む）
@@ -25,10 +26,9 @@
  *   node_send（node.def。AOT ではサイトごとの SD）
  *    ├ 受け手の klass 語が ic->klass と一致し入口あり → korb_invoke_entry_ic（node.h, inline）→ 呼び先の入口 SD
  *    └ korb_send_alt（外れ側、全サイトで 1 つ）
- *        ├ 型札で当たり: クラスの単純メソッド → korb_send_simple_hit / 組み込みの受け手の Ruby メソッド →
- *        │              korb_send_entry_hit / 組み込みの受け手の C メソッド → korb_send_cfunc_hit
- *        └ korb_send_cached: 鍵（クラスの受け手はそれ自身、ほかは klass 語 = korb_send_key）の比較 1 回のあと、ic の
- *            種類で呼び方を選ぶ（C メソッド、クラスメソッド、Klass.new = korb_new_with_init、省略可能引数 =
+ *        ├ 型札で当たり: 組み込みの受け手の Ruby メソッド → korb_send_entry_hit / C メソッド → korb_send_cfunc_hit
+ *        └ korb_send_cached: 鍵（受け手の klass 語）の比較 1 回のあと、ic の
+ *            種類で呼び方を選ぶ（C メソッド、Klass.new = korb_new_with_init、省略可能引数 =
  *            korb_invoke_opt、define_method = korb_invoke_dm_simple、attr_writer、kw の既定値、private / protected =
  *            korb_send_ic_dispatch）
  *            └ korb_send_cached_full: refinement、send / public_send、クラスの受け手、外れたら探して ic を埋め直す
@@ -65,7 +65,6 @@
  * 残っている重なり
  *   - 当たりの近道は korb_send_alt（型札）と korb_send_cached（鍵）の 2 段。型札を鍵の比較に替えると Redmine が
  *     1.4〜2.3% 遅かった（ideas/rejected/koruby-cfunc-hit-by-klass-word.md）。
- *   - 受け手なしの呼び出し（§3 korb_call_cached ほか）は self の klass を別に求めている。
  * ============================================================================================ */
 
 /* ====================================================================================================
@@ -93,27 +92,12 @@ korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_
     if (LIKELY(!c->vm->refinements_active) &&
         ic->cfunc_ok) {
         const korb_value recv = slots[-(korb_sword_t)argc - 1];
-        if (ic->cfunc_ok >= 0xFE ? recv == ic->klass : korb_recv_tag_is(recv, ic->cfunc_ok)) {
-            if (ic->cfunc_ok == 0xFE) return korb_send_simple_hit(c, slots, mid, flink, argc, ic);
+        if (korb_recv_tag_is(recv, ic->cfunc_ok)) {
             if (ic->ekey != KORB_IC_NONE) return korb_send_entry_hit(c, slots, ic, argc, mid);   /* a builtin's Ruby method */
             return korb_send_cfunc_hit(c, slots, mid, flink, argc, ic->m);
         }
     }
     return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self);
-}
-
-/* the class receiver's simple public ISEQ hit, reached from the SD's own check: korb_invoke_simple with its frame here */
-__attribute__((noinline, no_stack_protector)) RESULT
-korb_send_simple_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_inlcache *ic)
-{
-    const struct korb_method *const m = ic->m;
-    if (m->simple_entry != NULL && argc == (uint32_t)m->params_cnt) {   /* the method's own entry SD (constants folded), as an instance hit */
-        korb_id_set(slots - argc, (korb_value)((uintptr_t)m | KORB_FID_METHOD));
-        const RESULT r = (*m->simple_entry->head.dispatcher)(c, m->simple_entry, slots);
-        if (LIKELY(r.state == KORB_NORMAL)) return r;
-        return korb_call_ret_cold(c, r, flink, mid, korb_id_get(slots - argc));
-    }
-    return korb_invoke_simple(c, slots, ic->m, argc, korb_flink_line(flink), mid, slots[-(korb_sword_t)argc - 1], ic->def_class);
 }
 
 /* a builtin receiver's Ruby method hit (korb_send_alt's tag test): korb_invoke_entry_ic out of line, so korb_send_alt's
@@ -147,15 +131,6 @@ korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, u
     return korb_cfunc_call(c, slots, mid, flink, argc, m);
 }
 
-/* the class a site's cache is keyed on for this receiver: its klass word (an immediate's from the table), a class
- * receiver itself (a class's word is 0); nil for a word not written yet */
-static inline __attribute__((always_inline)) korb_value
-korb_send_key(struct korb_vm *vm, const korb_value recv)
-{
-    const korb_value k = korb_value_klass(vm, recv);
-    return (k == KORB_NIL && KORB_CLASS_P(recv)) ? recv : k;
-}
-
 /* every cache hit node_send's SD and korb_send_alt's tag test leave: one key compare, then the cached kind picks
  * the call; anything else is korb_send_cached_full's lookup and fill */
 __attribute__((no_stack_protector)) RESULT
@@ -165,11 +140,11 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
     struct korb_method *const m = ic->m;
     if (m != NULL && !korb_site_refined(c)) {
-        korb_value key = korb_send_key(c->vm, recv);
-        if (UNLIKELY(key == KORB_NIL) && AROH_IS_GC_OBJECT(recv)) key = korb_dispatch_class(c, recv);   /* writes the word */
-        /* key == recv only for a class receiver, whose key equals its instances' klass: the kind tells them apart */
+        korb_value key = korb_value_klass(c->vm, recv);
+        /* writes the word; a class without its metaclass gets one in korb_send_cached_full */
+        if (UNLIKELY(key == KORB_NIL) && AROH_IS_GC_OBJECT(recv) && !KORB_CLASS_P(recv)) key = korb_dispatch_class(c, recv);
         if (ic->klass == key && key != KORB_NIL) {
-            if (LIKELY(ic->kind == KORB_IC_INSTANCE) && key != recv) {
+            if (LIKELY(ic->kind == KORB_IC_INSTANCE)) {
                 if (m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc))
                     return korb_cfunc_call(c, slots, mid, flink, argc, m);   /* inline: the hit most sends that get here take */
                 if (ic->ekey != KORB_IC_NONE) return korb_invoke_entry_ic(c, slots, ic, argc, mid);
@@ -184,18 +159,9 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint
                     return korb_invoke_kw_simple(c, slots, m, argc, NULL, 0, korb_flink_line(flink), mid, recv, ic->def_class);
                 return korb_send_ic_dispatch(c, slots, mid, flink, argc, ic, recv, caller_self);
             }
-            if (ic->kind == KORB_IC_INSTANCE_VIS && key != recv)   /* private / protected (InheritableOptions#_get: 33k an iteration) */
+            if (ic->kind == KORB_IC_INSTANCE_VIS)   /* private / protected (InheritableOptions#_get: 33k an iteration) */
                 return korb_send_ic_dispatch(c, slots, mid, flink, argc, ic, recv, caller_self);
-            if (ic->kind == KORB_IC_SMETHOD && key == recv && m->visibility == 0) {   /* private_class_method: the full send guards it */
-                if (LIKELY(m->kind == KORB_METHOD_ISEQ && m->is_simple)) return korb_send_simple_hit(c, slots, mid, flink, argc, ic);
-                if (m->kind == KORB_METHOD_ATTR_R && argc == 0)   /* class << self; attr_reader */
-                    return RESULT_OK(korb_ivar_get(c, recv, ID2SYM(m->attr_ivar)));
-                if (m->kind == KORB_METHOD_CFUNC && !m->uses_block && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc))
-                    return korb_send_cfunc_hit(c, slots, mid, flink, argc, m);   /* Thread.current, Time.now: railsbench 525k an iteration */
-                return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, ic->def_class, NULL, NULL, NULL,
-                                            KORB_FLINK_FRAMED(flink));
-            }
-            if (ic->kind == KORB_IC_NEW && key == recv && mid == c->vm->mid_new && korb_class_new_kind(c, recv) == 1)   /* psych: 2M per load */
+            if (ic->kind == KORB_IC_NEW && mid == c->vm->mid_new && korb_class_new_kind(c, recv) == 1)   /* psych: 2M per load */
                 return korb_new_with_init(c, slots, flink, argc, m, ic->def_class, recv, KORB_FLINK_FRAMED(flink));
         }
     }
@@ -240,9 +206,14 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
         if (korb_refined_dispatch(c, slots, mid, korb_flink_line(flink), argc, recv, NULL, NULL, NULL, &rr, framed, caller_self)) return rr;
         recv = slots[-(korb_sword_t)argc - 1];          /* not handled: it may still have run Ruby (as in korb_send_impl) */
     }
-    /* korb_send_cached's key (a class receiver: below); its hit is tested again only for a refined site
-     * korb_refined_dispatch left, which korb_send_cached does not take */
-    korb_value klass = KORB_CLASS_P(recv) ? KORB_NIL : korb_value_klass(vm, recv);
+    /* a class receiver's key is its metaclass, made at its first send (one with methods of its own has it already) */
+    if (UNLIKELY(KORB_CLASS_P(recv)) && korb_hdr_klass(recv) == KORB_NIL) {
+        CHECK(korb_obj_singleton(c, slots, recv));   /* the receiver stays rooted at its cell */
+        recv = slots[-(korb_sword_t)argc - 1];
+    }
+    /* korb_send_cached's key; its hit is tested again only for a refined site korb_refined_dispatch left,
+     * which korb_send_cached does not take */
+    korb_value klass = korb_value_klass(vm, recv);
     if (klass != KORB_NIL && KORB_IC_INSTANCE_HIT(ic, klass))
         return korb_send_ic_dispatch(c, slots, mid, flink, argc, ic, recv, caller_self);
     /* `obj.send(:m, ...)` / `obj.public_send(:m, ...)` on a plain receiver: drop the name
@@ -290,60 +261,23 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
             return korb_dispatch_method(c, slots - 1, m, rmid, korb_flink_line(flink), argc - 1, def_class, NULL, NULL, NULL, framed);
         }
     }
-    /* class receivers (Klass.new / Fiber.yield / Struct / class methods) and the
-     * send/__send__/public_send family need korb_send_impl's special handling. */
-    if (UNLIKELY(KORB_CLASS_P(recv) ||
-                 mid == vm->mid_send || mid == vm->mid___send__ || mid == vm->mid_public_send)) {
-        /* hot path: Klass.new of a plain user class → alloc + cached initialize,
-         * skipping korb_send_impl's long mid_new special-case cascade and the
-         * uncached korb_class_find_method(initialize) it does on every call. */
-        if (mid == vm->mid_new && KORB_CLASS_P(recv) && !(vm->trace_mask & KORB_TRE_CFUNCS) && korb_class_new_kind(c, recv) == 1) {
-            struct korb_method *init;
-            korb_value idef;
-            if (LIKELY(ic->kind == KORB_IC_NEW && ic->klass == recv)) {
-                init = ic->m; idef = ic->def_class;
-            } else {
-                idef = KORB_NIL;
-                init = korb_class_find_method(recv, vm->mid_initialize, &idef);
-                ic = korb_ic_fill_site(c, ic, korb_ic_serial(c, vm->mid_initialize), recv, init, idef, KORB_IC_NEW, argc, mid, 0);
-                korb_mid_looked(vm, mid);
-            }
-            return korb_new_with_init(c, slots, flink, argc, init, idef, recv, framed);
+    /* `Klass.new` of a plain user class: alloc + cached initialize, skipping korb_send_impl's long mid_new cascade */
+    if (mid == vm->mid_new && KORB_CLASS_P(recv) && !(vm->trace_mask & KORB_TRE_CFUNCS) && korb_class_new_kind(c, recv) == 1) {
+        struct korb_method *init;
+        korb_value idef;
+        if (LIKELY(ic->kind == KORB_IC_NEW && ic->klass == klass)) {
+            init = ic->m; idef = ic->def_class;
+        } else {
+            idef = KORB_NIL;
+            init = korb_class_find_method(recv, vm->mid_initialize, &idef);
+            ic = korb_ic_fill_site(c, ic, korb_ic_serial(c, vm->mid_initialize), klass, init, idef, KORB_IC_NEW, argc, mid, 0);
+            korb_mid_looked(vm, mid);
         }
-        /* class/module singleton-method call (e.g. Math.sqrt, a user class
-         * method) — cache the resolved method keyed on the receiver class,
-         * skipping korb_send_impl's special-case cascade + mcache hash.  A `[]` found in a table is
-         * always a user `def self.[]` (Array[] / Hash[] / Set[] have no entry and
-         * miss below); the send family and .new were handled above. */
-        if (LIKELY(KORB_CLASS_P(recv))) {
-            if (LIKELY(ic->kind == KORB_IC_SMETHOD && ic->klass == recv)) {
-                if (UNLIKELY(ic->m->visibility != 0 && caller_self != KORB_UNDEF)) {   /* private_class_method guard */
-                    bool mm_handled = false;
-                    const RESULT vr = korb_check_call_vis(c, slots, ic->m, mid, korb_flink_line(flink), recv, caller_self, ic->def_class, argc, &mm_handled,
-                                                          korb_flink_site_link(flink, slots - (korb_sword_t)argc - 3));
-                    if (mm_handled || vr.state != KORB_NORMAL) return vr;
-                }
-                return korb_dispatch_method(c, slots, ic->m, mid, korb_flink_line(flink), argc, ic->def_class, NULL, NULL, NULL, framed);
-            }
-            const korb_value start_cls = korb_dispatch_class(c, recv);
-            korb_value def_class = KORB_NIL;
-            struct korb_method *const m =
-                KORB_CLASS_P(start_cls) ? korb_mcache_find(vm, start_cls, mid, &def_class) : NULL;
-            if (LIKELY(m != NULL)) {
-                if (UNLIKELY(m->visibility != 0 && caller_self != KORB_UNDEF)) {   /* private_class_method guard */
-                    bool mm_handled = false;
-                    const RESULT vr = korb_check_call_vis(c, slots, m, mid, korb_flink_line(flink), recv, caller_self, def_class, argc, &mm_handled,
-                                                          korb_flink_site_link(flink, slots - (korb_sword_t)argc - 3));
-                    if (mm_handled || vr.state != KORB_NORMAL) return vr;
-                }
-                ic = korb_ic_fill_site(c, ic, korb_ic_serial(c, mid), recv, m, def_class, KORB_IC_SMETHOD, argc, mid, 0);
-                return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, def_class, NULL, NULL, NULL, framed);
-            }
-            /* miss (method_missing / NoMethodError) → korb_send_impl formats it */
-        }
-        { korb_flink_stage(c, flink, slots - (korb_sword_t)argc - 3); return korb_send_impl(c, slots, mid, korb_flink_line(flink), argc, NULL, NULL, NULL); }
+        return korb_new_with_init(c, slots, flink, argc, init, idef, recv, framed);
     }
-
+    /* the send/__send__/public_send family left above needs korb_send_impl's special handling */
+    if (UNLIKELY(mid == vm->mid_send || mid == vm->mid___send__ || mid == vm->mid_public_send))
+        { korb_flink_stage(c, flink, slots - (korb_sword_t)argc - 3); return korb_send_impl(c, slots, mid, korb_flink_line(flink), argc, NULL, NULL, NULL); }
     if (klass == KORB_NIL) {                             /* a klass word not written yet: found (and written) here */
         klass = korb_dispatch_class(c, recv);
         if (KORB_IC_INSTANCE_HIT(ic, klass))
@@ -352,6 +286,8 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
     korb_value def_class = KORB_NIL;
     struct korb_method *const m =
         KORB_CLASS_P(klass) ? korb_mcache_find(vm, klass, mid, &def_class) : NULL;
+    if (UNLIKELY(m == NULL) && KORB_CLASS_P(recv))   /* Fiber.yield / Struct & co. have no entry: korb_send_impl's own cases */
+        { korb_flink_stage(c, flink, slots - (korb_sword_t)argc - 3); return korb_send_impl(c, slots, mid, korb_flink_line(flink), argc, NULL, NULL, NULL); }
     if (UNLIKELY(m == NULL))   /* NoMethodError (rare) or a top-level def — korb_send_impl_vis formats/raises/guards */
         { korb_flink_stage(c, flink, slots - (korb_sword_t)argc - 3); return korb_send_impl_vis(c, slots, mid, korb_flink_line(flink), argc, NULL, NULL, NULL, caller_self); }
     if (UNLIKELY(m->visibility != 0)) {   /* private/protected: cache as _VIS (resolved) — node_send's inline fast path won't match it, so it always routes here to be guarded */
@@ -592,7 +528,7 @@ korb_invoke_dm_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t
 }
 
 /* a resolved simple method's own entry, from a frame staged with its header ([identity, link, EP, self, args]):
- * what korb_send_simple_hit does for a cache hit, for the generic send's mcache hit */
+ * what an entry hit at a send site does, for the generic send's mcache hit */
 static __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_entry_direct(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t argc, uint32_t mid)
 {
@@ -628,24 +564,19 @@ korb_deopt_send_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
     struct korb_vm *const vm = c->vm;
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
     if (korb_site_refined(c)) return false;
-    /* a class receiver (`Klass[k]`, a user `def self.[]`: railsbench 95k per iteration) keys the cache on
-     * the class itself, as korb_send_cached does; Array[] / Hash[] / Set[] have no table entry and miss */
-    const bool cls = KORB_CLASS_P(recv);
-    const enum korb_ic_kind kind = cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE;
-    korb_value key = korb_send_key(vm, recv);
-    if (key == KORB_NIL) key = korb_dispatch_class(c, recv);   /* a klass word not written yet (main before its singleton) */
+    /* a class receiver (`Klass[k]`, a user `def self.[]`: railsbench 95k per iteration) keys on its metaclass, or before
+     * it has one on the ancestor's it dispatches through; Array[] / Hash[] / Set[] have no table entry and miss */
+    const korb_value key = korb_dispatch_class(c, recv);
     if (!KORB_CLASS_P(key)) return false;
     struct korb_method *m;
     korb_value def;
-    if (ic->kind == kind && ic->klass == key) {
+    if (ic->kind == KORB_IC_INSTANCE && ic->klass == key) {
         m = ic->m; def = ic->def_class;
     } else {
-        const korb_value start = cls ? korb_dispatch_class(c, recv) : key;
-        if (!KORB_CLASS_P(start)) return false;
         def = KORB_NIL;
-        m = korb_mcache_find(vm, start, mid, &def);
+        m = korb_mcache_find(vm, key, mid, &def);
         if (m == NULL || m->visibility != 0) return false;
-        korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), key, m, def, kind, UINT32_MAX, mid);
+        korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), key, m, def, KORB_IC_INSTANCE, UINT32_MAX, mid);
     }
     if (m == NULL || m->visibility != 0) return false;
     if (m->kind == KORB_METHOD_CFUNC && !m->uses_block && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)) {
@@ -664,8 +595,7 @@ korb_deopt_send_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
     c->carry_base = NULL;
     slots[2] = 0;                                         /* callee base[-2] (EP) */
     korb_value *const top = slots + argc + 4;
-    /* a simple method's own entry, as a send-site hit does (not through the ic: an SMETHOD key equals the
-     * class's instances' klass, which the SD fast paths compare without the kind) */
+    /* a simple method's own entry, as a send-site hit does */
     if (m->simple_entry != NULL && m->kind == KORB_METHOD_ISEQ && argc == (uint32_t)m->params_cnt && LIKELY(!vm->refinements_active)) {
         korb_id_set(top - argc, (korb_value)((uintptr_t)m | KORB_FID_METHOD));
         const RESULT r = (*m->simple_entry->head.dispatcher)(c, m->simple_entry, top);
@@ -751,7 +681,7 @@ korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct k
      * bind them as `o.initialize(k: v)` would, without the kwargs Hash (railsbench's ActiveModel-style
      * constructors; the Hash, the generic invoke and its lookups cost 300 instructions over CRuby) */
     if (KORB_CLASS_P(recv) && mid == vm->mid_new && ic->kind == KORB_IC_NEW &&
-        ic->klass == recv && ic->m != NULL && !korb_site_refined(c) && korb_class_new_kind(c, recv) == 1) {
+        ic->klass == korb_hdr_klass(recv) && ic->m != NULL && !korb_site_refined(c) && korb_class_new_kind(c, recv) == 1) {
         struct korb_method *const init = ic->m;
         const struct korb_kw_info *const ikw = (const struct korb_kw_info *)init->kw_info;
         if (init->kind == KORB_METHOD_ISEQ && ikw != NULL && ikw->kwrest_slot != -3 && korb_kw_fast_eligible(init) && kw_argc <= 64) {
@@ -908,24 +838,25 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, stru
         if (korb_refined_call(c, slots, mid, korb_flink_line(flink), argc, self, &rr)) return rr;
         return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
     }
-    /* the key korb_send_cached uses: self's klass word (main's: its singleton), a class self itself */
-    korb_value key = korb_send_key(vm, self);
+    /* the key korb_send_cached uses: self's klass word (main's: its singleton, a class's: its metaclass) */
+    korb_value key = korb_value_klass(vm, self);
     if (UNLIKELY(key == KORB_NIL) && AROH_IS_GC_OBJECT(self)) key = korb_dispatch_class(c, self);   /* writes the word */
-    const bool cls = key == self;
     struct korb_method *m;
     korb_value def_class;
-    if (LIKELY(ic->klass == key && key != KORB_NIL &&
-               ic->kind == (cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE))) {
+    if (LIKELY(ic->klass == key && key != KORB_NIL && ic->kind == KORB_IC_INSTANCE)) {
         if (LIKELY(ic->ekey != KORB_IC_NONE)) return korb_invoke_entry_ic(c, slots, ic, argc, mid);
         m = ic->m; def_class = ic->def_class;
     } else {
-        const korb_value start = cls ? korb_dispatch_class(c, self) : key;   /* a class self: its singleton chain */
-        if (UNLIKELY(!KORB_CLASS_P(start) || (vm->trace_mask & KORB_TRE_CFUNCS)))   /* C methods traced: korb_call_impl reaches korb_dispatch_method */
+        if (UNLIKELY(KORB_CLASS_P(self)) && korb_hdr_klass(self) == KORB_NIL) {   /* as korb_send_cached_full: its metaclass */
+            CHECK(korb_obj_singleton(c, slots, self));   /* self is staged at base[-1] */
+            self = slots[-(korb_sword_t)argc - 1];
+            key = korb_hdr_klass(self);
+        }
+        if (UNLIKELY(!KORB_CLASS_P(key) || (vm->trace_mask & KORB_TRE_CFUNCS)))   /* C methods traced: korb_call_impl reaches korb_dispatch_method */
             return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
         def_class = KORB_NIL;
-        m = korb_mcache_find(vm, start, mid, &def_class);
-        ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), key, m, def_class, cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE,
-                               argc, mid, 0);   /* a miss is cached too */
+        m = korb_mcache_find(vm, key, mid, &def_class);
+        ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), key, m, def_class, KORB_IC_INSTANCE, argc, mid, 0);   /* a miss is cached too */
     }
     if (UNLIKELY(m == NULL))   /* method_missing / NoMethodError, include on main */
         return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
@@ -952,18 +883,15 @@ korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
 {
     struct korb_vm *const vm = c->vm;
     struct korb_method *m = NULL; korb_value def_class = KORB_NIL;
-    korb_value key = korb_send_key(vm, self);   /* as korb_call_cached: self's klass word, a class self itself */
-    if (UNLIKELY(key == KORB_NIL) && AROH_IS_GC_OBJECT(self)) key = korb_dispatch_class(c, self);
-    const bool cls = key == self;
-    const korb_value start = cls ? korb_dispatch_class(c, self) : key;
-    if (LIKELY(!korb_site_refined(c) && KORB_CLASS_P(start))) {   /* a refined site: the kwargs Hash and korb_call */
-        if (LIKELY(ic->kind == (cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE) && ic->klass == key)) {
+    const korb_value key = korb_dispatch_class(c, self);   /* as korb_call_cached: self's klass word */
+    if (LIKELY(!korb_site_refined(c) && KORB_CLASS_P(key))) {   /* a refined site: the kwargs Hash and korb_call */
+        if (LIKELY(ic->kind == KORB_IC_INSTANCE && ic->klass == key)) {
             m = ic->m; def_class = ic->def_class;
         } else {
-            m = korb_mcache_find(vm, start, mid, &def_class);
+            m = korb_mcache_find(vm, key, mid, &def_class);
             /* kwargs 経路は simple entry を使わない (argc の意味が違う)。
              * 決して一致しない値を渡して高速路の設置だけ抑える。  miss も覚える */
-            korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), key, m, def_class, cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE, UINT32_MAX, mid);
+            korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), key, m, def_class, KORB_IC_INSTANCE, UINT32_MAX, mid);
         }
     }
     if (LIKELY(m != NULL && m->kind == KORB_METHOD_ISEQ))
@@ -1023,12 +951,10 @@ RESULT
 korb_call_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                  korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic)
 {
-    struct korb_vm *const vm = c->vm;
     if (LIKELY(!korb_site_refined(c))) {
-        korb_value key = korb_send_key(vm, self);   /* as korb_call_cached: a class self keys on itself (korb_call_blk) */
-        if (UNLIKELY(key == KORB_NIL) && AROH_IS_GC_OBJECT(self)) key = korb_dispatch_class(c, self);
+        const korb_value key = korb_dispatch_class(c, self);   /* as korb_call_cached */
         korb_value def_class;
-        struct korb_method *const m = (key != self && KORB_CLASS_P(key))
+        struct korb_method *const m = (!KORB_CLASS_P(self) && KORB_CLASS_P(key))   /* a class self: korb_call_blk */
             ? korb_blk_ic_find(c, slots, mid, line, argc, key, block, def_env, captured_self, ic, true, &def_class) : NULL;
         if (m != NULL && (m->kind == KORB_METHOD_ISEQ || (m->kind == KORB_METHOD_CFUNC && m->uses_block)))   /* private too: an implicit self */
             return korb_blk_ic_invoke(c, slots, m, def_class, mid, line, argc, slots[-(korb_sword_t)argc - 1], block, def_env,

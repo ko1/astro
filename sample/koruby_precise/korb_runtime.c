@@ -8760,8 +8760,6 @@ __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
               struct korb_inlcache *ic, korb_value caller_self);
 __attribute__((noinline, no_stack_protector)) RESULT
-korb_send_simple_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_inlcache *ic);
-__attribute__((noinline, no_stack_protector)) RESULT
 korb_send_entry_hit(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc, uint32_t mid);
 __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_method *m);
@@ -16210,13 +16208,12 @@ static bool korb_cfunc_ic_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t
 bool korb_kind_of_p(CTX *c, korb_value obj, korb_value klass) { return korb_obj_kind_of_p(c, obj, klass); }
 static RESULT korb_m_class_case_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (builtins/set.c): Module#=== */
 /* `when SomeClass` whose === is still the builtin Module#===: the is_a? answer without the
- * send.  The cache is keyed on the class itself (as a class-method call's), not on its
- * metaclass, which costs a side-table lookup to find.  False = take the general path. */
+ * send.  The cache is keyed on the class itself (node_caseeq compares it with w).  False = take the general path. */
 bool
 korb_caseeq_class_cached(CTX *c, korb_value w, korb_value subj, struct korb_inlcache *ic, RESULT *out)
 {
     struct korb_vm *const vm = c->vm;
-    if (LIKELY(ic->kind == KORB_IC_SMETHOD && ic->klass == w &&
+    if (LIKELY(ic->kind == KORB_IC_CASEEQ && ic->klass == w &&
                ic->m->rfn == korb_m_class_case_eq)) {   /* korb_deopt_send_ic keys a user self.=== the same way */
         *out = RESULT_OK(korb_obj_kind_of_p(c, subj, w) ? KORB_TRUE : KORB_FALSE);   /* w is a class: is_a? without korb_case_eq's Range test */
         return true;
@@ -16227,7 +16224,7 @@ korb_caseeq_class_cached(CTX *c, korb_value w, korb_value subj, struct korb_inlc
     korb_value def = KORB_NIL;
     struct korb_method *const m = korb_mcache_find(vm, dk, vm->mid_eqq, &def);
     if (m == NULL || m->kind != KORB_METHOD_CFUNC || m->rfn != korb_m_class_case_eq || m->visibility != 0) return false;
-    korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), w, m, def, KORB_IC_SMETHOD, UINT32_MAX, vm->mid_eqq);
+    korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), w, m, def, KORB_IC_CASEEQ, UINT32_MAX, vm->mid_eqq);
     ic->smid = KORB_CASEEQ_MARK;   /* node_caseeq's inline hit */
     *out = RESULT_OK(korb_obj_kind_of_p(c, subj, w) ? KORB_TRUE : KORB_FALSE);   /* w is a class: is_a? without korb_case_eq's Range test */
     return true;
