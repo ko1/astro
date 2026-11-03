@@ -1886,15 +1886,14 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
     }
     if (UNLIKELY(!KORB_CLASS_P(definee) && c->def_definee != KORB_NIL))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "can't define singleton");   /* instance_eval on a value with no singleton */
-    /* A top-level def is an Object method: private as written for main, public after a bare `public` or nested in a
-     * method body.  Any other self with no class to define in (a block run with another self, whose cref koruby
-     * does not track) keeps the old public global. */
+    /* A def with no class to define in is an Object method: private as written for main, public after a bare
+     * `public`, nested in a method body, or in a block run with another self (whose cref koruby does not track). */
     bool main_priv = false;
-    if (!KORB_CLASS_P(definee) && c->vm->boot_done) {
-        if (c->vm->main_public || (sclass_cref & 4u) || (dc_off != INT32_MIN && ((uintptr_t)slots[dc_off] & 7u) == KORB_FID_METHOD))
-            { definee = korb_object_class(c->vm); nested = true; }
-        else if (KORB_OBJECT_P(slots[self_off]) && KORB_OBJ_MAIN_P(slots[self_off]))
-            { definee = korb_object_class(c->vm); main_priv = true; }
+    if (!KORB_CLASS_P(definee)) {
+        main_priv = !(c->vm->main_public || (sclass_cref & 4u) || (dc_off != INT32_MIN && ((uintptr_t)slots[dc_off] & 7u) == KORB_FID_METHOD)) &&
+                    KORB_OBJECT_P(slots[self_off]) && KORB_OBJ_MAIN_P(slots[self_off]);
+        nested = !main_priv;
+        definee = korb_object_class(c->vm);
     }
     if (KORB_CLASS_P(definee)) {
         slots[0] = definee;                               /* park: the frozen check can raise, the hook is Ruby code */
@@ -1928,16 +1927,6 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
             korb_flink_stage_at(c, &slots[self_off + 1], fline);
         }
         CHECK(korb_fire_method_added(c, slots + 1, slots[0], mid));
-    } else {   /* the prelude's top level, or a self with no class to define in: the global table */
-        struct korb_redef_msg rm = { 0 };
-        if (c->vm->boot_done) korb_warn_method_redef_def(c, &rm, KORB_NIL, mid, body);
-        korb_method_define(c, mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, locals_cnt, uses_block, (struct Node **)opt_defaults, kw_info, param_info, locals_info);
-        if (UNLIKELY(rm.len > 0)) {                  /* Warning.warn's caller: this frame */
-            uint32_t wfs = 0, wln = 0;
-            korb_get_srcloc(c->vm, body, &wfs, &wln);
-            korb_flink_stage_at(c, &slots[self_off + 1], wln);
-        }
-        CHECK(korb_redef_send(c, slots, &rm));
     }
     return RESULT_OK(ID2SYM(mid));
 }
@@ -2629,14 +2618,11 @@ node_const(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym@sym, uint32_t o
 }
 
 #ifndef NODE_SKIP_COLD
-// node_defined kind 0 (`defined?(foo)`): a method of self, a top-level function, or respond_to_missing?
+// node_defined kind 0 (`defined?(foo)`): a method of self (Kernel's functions among them), or respond_to_missing?
 bool
 korb_defined_fcall_p(CTX *c, korb_value *slots, int32_t self_off, uint32_t id)
 {
-    const struct korb_vm *const vm = c->vm;
     if (korb_responds_to(c, slots[self_off], id)) return true;
-    for (uint32_t i = 0; i < vm->method_cnt; i++)            /* top-level / global function table */
-        if (vm->methods[i]->mid == id) return true;
     return korb_responds_to_coerce(c, slots, slots[self_off], id);   /* respond_to?(sym, true) → respond_to_missing? */
 }
 #endif

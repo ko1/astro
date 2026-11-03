@@ -5407,7 +5407,6 @@ RESULT korb_regexp_new(CTX *c, korb_value *slots, korb_value source, uint32_t fl
 }
 /* obj.method(:sym) → a bound Method object (receiver + method id). */
 static korb_value korb_dispatch_class(CTX *c, korb_value self);                                         /* fwd */
-static struct korb_method *korb_method_lookup(struct korb_vm *vm, uint32_t mid);              /* fwd */
 static struct korb_method *korb_class_find_method(korb_value klass, uint32_t mid, korb_value *out_def);  /* fwd */
 /* Early-bind a Method to the definition it resolved to, as CRuby does: a
  * singleton (or any def) added AFTER the capture must not change what #call
@@ -5433,8 +5432,7 @@ static void korb_meth_pin(CTX *const c, const korb_value mv) {
     struct korb_method *const km =
         KORB_CLASS_P(from) ? korb_class_find_method(from, m->mid, &def) : NULL;
     if (km == NULL) {
-        m->entry = korb_method_lookup(c->vm, m->mid);   /* global fn table (`p`) */
-        if (m->entry) m->entry->pinned = 1;             /* a redefinition must not overwrite it */
+        m->entry = NULL;
         /* `new` on a class has no table entry (korb_send_impl special-cases it):
          * remember that this Method IS the default allocator. */
         if (m->entry == NULL && m->mid == c->vm->mid_new && KORB_CLASS_P(m->recv)) m->default_new = 1;
@@ -6968,26 +6966,6 @@ korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mi
     m->label_src = NULL;
     m->sdef = 0;
     if (k->is_singleton && (mid == korb_intern_lit(vm, "hash", 4) || mid == korb_intern_lit(vm, "eql?", 4))) vm->sing_hash_redef = true;
-    /* A top-level `def` lands in vm->methods (the global function table), which a
-     * bare-name call reads FIRST.  Defining the same name on Object through the
-     * class table (define_method, alias_method, attr_*) used to be invisible to
-     * bare calls: the old ISEQ kept running.  Unlink the global entry so the call
-     * falls through to Object/Kernel and finds this one.  During boot only an
-     * ISEQ entry is unlinked, because relocation mirrors the builtins onto
-     * Kernel through this same slot; once the prelude is done a user
-     * `module Kernel; def require` shadows the builtin too, as in CRuby. */
-    if (k == VAL2CLASS(korb_builtin_class_obj(vm, KORB_C_OBJECT)) ||
-        (vm->kernel_mod != KORB_NIL && k == VAL2CLASS(vm->kernel_mod))) {
-        for (uint32_t i = 0; i < vm->method_cnt; i++)
-            if (vm->methods[i]->mid == mid && vm->methods[i] != m && !vm->methods[i]->retired &&
-                (vm->boot_done || vm->methods[i]->kind == KORB_METHOD_ISEQ)) {
-                vm->methods[i]->retired = 1;   /* keep it in the table: dropping it would take its
-                                                * owner / dm_proc out of the GC root set while live
-                                                * frames still point at it through base[-4] */
-                korb_caches_flush(vm);
-                break;
-            }
-    }
     return m;
 }
 
@@ -6996,7 +6974,6 @@ korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mi
  * receiver).  The captured env is force-closed immediately so it survives past
  * the defining frame.  Returns the method name symbol. */
 static korb_value korb_dispatch_class(CTX *c, korb_value self);            /* fwd */
-static struct korb_method *korb_method_lookup(struct korb_vm *vm, uint32_t mid);   /* fwd */
 static struct korb_method *korb_class_find_method(korb_value klass, uint32_t mid, korb_value *out_def);   /* fwd */
 /* true if `anc` is `klass` or one of its ancestors (superclass chain + included
  * + prepended modules). */
@@ -7176,7 +7153,6 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
     if (src != NULL && src->vis_clone && VAL2CLASS(klass)->is_module && KORB_CLASS_P(src_def) &&
         korb_vis_clone_source(c->vm, src_def, oldm) == NULL)
         src = NULL;                                     /* `private :class` in a module stands for nothing it can reach */
-    if (src == NULL) src = korb_method_lookup(c->vm, oldm);
     if (src == NULL && KORB_CLASS_P(klass) && VAL2CLASS(klass)->is_module) {
         /* Kernel/Object instance methods live on Object in koruby; a module
          * (e.g. `module Kernel; alias_method ...`) aliasing one resolves it
@@ -7380,7 +7356,6 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
          * the original and then define_method's it back from the saved one). */
         const struct korb_method *src = mo->entry;
         if (src == NULL && KORB_CLASS_P(owner)) src = korb_class_find_method(owner, mo->mid, NULL);
-        if (src == NULL) src = korb_method_lookup(c->vm, mo->mid);
         if (src == NULL && owner_mod) {                  /* Kernel's methods live on Object in koruby */
             const korb_value objc = korb_const_get(c->vm, c->vm->class_name[KORB_C_OBJECT]);
             if (KORB_CLASS_P(objc)) src = korb_class_find_method(objc, mo->mid, NULL);
@@ -12595,42 +12570,6 @@ korb_method_slot(CTX *c, uint32_t mid)
     return m;
 }
 
-void
-korb_method_define(CTX *c, uint32_t mid, NODE *body, NODE *entry,
-                   uint32_t params_cnt, uint32_t req_cnt, uint32_t post_cnt, int32_t rest_slot, uint32_t locals_cnt,
-                   uint32_t uses_block, struct Node **opt_defaults, void *kw_info, void *param_info, void *locals_info)
-{
-    struct korb_method *m = korb_method_slot(c, mid);
-    KORB_SIDE_ROOTED();   /* the global function table */
-    m->kind = KORB_METHOD_ISEQ;
-    m->refine_set = c->refinements;   /* see korb_class_def_method */
-    m->def_cref = KORB_CLASS_P(c->eval_cref) ? c->eval_cref : KORB_NIL;
-    m->uses_block = (uint8_t)(uses_block & KORB_DEFF_USES_BLOCK);
-    m->uses_backref = (uint8_t)(((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
-    m->ruby2_kw = (uint8_t)((uses_block & KORB_DEFF_FWD_ALL) != 0);   /* `def m(...)` carries keywords through its synth *rest */
-    m->blk_unused = (uint8_t)((uses_block & KORB_DEFF_BLK_UNUSED) != 0);
-    uses_block &= ~KORB_DEFF_BLK_UNUSED;
-    m->no_block = korb_pi_no_block(param_info);
-    m->params_cnt = (int32_t)params_cnt;
-    m->req_cnt = req_cnt;
-    m->post_cnt = post_cnt;
-    m->rest_slot = rest_slot;
-    m->locals_cnt = locals_cnt;
-    m->body = body;
-    m->opt_defaults = opt_defaults;
-    m->kw_info = kw_info;
-    m->param_info = param_info;
-    m->locals_info = locals_info;
-    m->bfn = NULL;
-    m->is_simple = (kw_info == NULL && rest_slot < 0 && post_cnt == 0 &&
-                    req_cnt == params_cnt && !uses_block && !m->no_block);
-    m->simple_blk = (kw_info == NULL && rest_slot < 0 && post_cnt == 0 && req_cnt == params_cnt &&
-                     uses_block == KORB_DEFF_USES_BLOCK && !m->no_block);
-    m->simple_entry = m->no_block ? NULL : entry;   /* parser-built node_simple_entry (uses_block も可; `&nil` は除外) */
-    m->opt_entries = korb_opt_entries_build(c, m, uses_block);
-    m->visibility = 0;   /* the prelude's: hidden from reflection; a user top-level def is in Object (node_def) */
-    korb_caches_flush(c->vm);   /* invalidate call caches */
-}
 
 
 void
@@ -12647,20 +12586,6 @@ korb_builtin_define(CTX *c, const char *name, korb_builtin_fn fn, int32_t params
     korb_caches_flush(c->vm);
 }
 
-static struct korb_method *
-korb_method_lookup(struct korb_vm *vm, uint32_t mid)
-{
-    /* the global table is a linear list; a send to main looked it up on every call */
-    const uint32_t h = (mid * 2654435761u) >> 24;
-    if (vm->glookup[h].serial == vm->method_serial && vm->glookup[h].mid == mid) return vm->glookup[h].m;
-    struct korb_method *m = NULL;
-    for (uint32_t i = 0; i < vm->method_cnt; i++) {
-        if (vm->methods[i]->mid == mid && !vm->methods[i]->retired) { m = vm->methods[i]; break; }
-    }
-    korb_mid_looked(vm, mid);   /* a later def of `mid` must bump the serial */
-    vm->glookup[h].serial = vm->method_serial; vm->glookup[h].mid = mid; vm->glookup[h].m = m;
-    return m;
-}
 
 /* ---------------------------------------------------------------------------
  * Raise + unwind backtrace.
@@ -12835,7 +12760,7 @@ korb_bt_label(CTX *c, uint32_t mid, const struct korb_method *m)
         const char *const nm = korb_sym_name(c->vm, mid);
         if (nm[0] == '_' && nm[1] == '_' && strncmp(nm, "__eval_b", 8) == 0) {
             mid = korb_intern_lit(c->vm, "eval", 4);
-            const struct korb_method *const em = korb_method_lookup(c->vm, mid);
+            const struct korb_method *const em = korb_class_find_method(c->vm->kernel_mod, mid, NULL);
             if (em != NULL) m = em;
         }
     }
@@ -19172,7 +19097,6 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         const korb_value start = m->unbound ? m->recv : korb_dispatch_class(c, m->recv);
         korb_value def_cls = KORB_NIL;
         const struct korb_method *km = KORB_CLASS_P(start) ? korb_class_find_method(start, m->mid, &def_cls) : NULL;
-        if (km == NULL) km = korb_method_lookup(c->vm, m->mid);   /* top-level (global function) method */
         if (m->entry != NULL) km = m->entry;                      /* the pinned definition (a super_method's, not the override) */
         if (m->owner != KORB_NIL) def_cls = m->owner;             /* fixed owner (bound-from-unbound / super_method) */
         if (km != NULL && km->vis_clone && KORB_CLASS_P(km->owner))
@@ -21584,15 +21508,10 @@ void
 korb_warn_method_redef_def(CTX *c, struct korb_redef_msg *const rm, korb_value klass, uint32_t mid, const struct Node *body)
 {
     rm->len = 0;
-    const struct korb_method *old = NULL;
-    if (KORB_CLASS_P(klass)) {
-        const int32_t s = korb_mtab_slot(VAL2CLASS(klass), mid);
-        if (s < 0) return;
-        old = VAL2CLASS(klass)->methods[s];
-    } else {
-        old = korb_method_lookup(c->vm, mid);
-        if (old == NULL || old->retired || old->core) return;   /* a prelude global is Kernel's in CRuby: another owner */
-    }
+    if (!KORB_CLASS_P(klass)) return;
+    const int32_t s = korb_mtab_slot(VAL2CLASS(klass), mid);
+    if (s < 0) return;
+    const struct korb_method *const old = VAL2CLASS(klass)->methods[s];
     uint32_t fs = 0, ln = 0;
     if (!korb_get_srcloc(c->vm, body, &fs, &ln)) return;
     korb_warn_method_redef(c, rm, old, mid, korb_sym_name(c->vm, fs), ln);

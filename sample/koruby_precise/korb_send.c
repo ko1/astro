@@ -43,7 +43,7 @@
  *   node_call
  *    ├ self が普通のユーザーオブジェクトで ic が一致 → korb_invoke_entry_ic
  *    └ korb_call_cached: main のトップレベル def（cc）、特異クラス持ちの self、C メソッド、attr ほか
- *        └ korb_call_impl: 探索（korb_method_lookup）、send / __send__ / public_send は korb_call_send → §5
+ *        └ korb_call_impl: method_missing / NoMethodError、send / __send__ / public_send は korb_call_send → §5
  *   kw: korb_call_kw（宣言順に並んだ kw は korb_invoke_kw_dense）。ブロック: korb_call_blk_ic / korb_call_blk /
  *   korb_call_blk_fwd。splat: korb_call。
  *
@@ -905,23 +905,11 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
             return korb_call_impl(c, slots, mid, korb_flink_line(flink), cc, argc, self, NULL, NULL, NULL, site);
         def_class = KORB_NIL;
         m = korb_mcache_find(vm, start, mid, &def_class);
-        /* a miss on a class that reaches Object (and did not undef mid) is answered by the global table (a Kernel
-         * builtin): mark it so the cc fast path below applies */
-        if (m == NULL && korb_kernel_reachable_p(c, start) && !korb_method_undefed_p(c->vm, start, mid))
-            def_class = KORB_TRUE;
         ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), key, m, def_class, cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE,
                                argc, mid, 0);   /* a miss is cached too */
     }
-    if (UNLIKELY(m == NULL)) {   /* in the global table */
-        if (def_class == KORB_TRUE && LIKELY(cc->serial == vm->method_serial)) {
-            if (cc->dispatch) return korb_invoke_entry_cc(c, slots, cc, argc, mid);
-            /* a cached non-simple ISEQ (optional / rest params): korb_call_impl's own last step, without the
-             * send / include / prepend checks before it — a filled cc->m means this site already got past them */
-            if (cc->m != NULL && cc->m->kind == KORB_METHOD_ISEQ && !cc->m->is_simple && !vm->refinements_active)
-                return korb_invoke_method(c, slots, cc->m, argc, korb_flink_line(flink), mid, self, KORB_NIL, NULL, NULL, KORB_NIL);
-        }
+    if (UNLIKELY(m == NULL))   /* method_missing / NoMethodError, include on main */
         return korb_call_impl(c, slots, mid, korb_flink_line(flink), cc, argc, self, NULL, NULL, NULL, site);
-    }
     /* korb_invoke_simple keeps the caller's refinement set (none here): only for a callee with none */
     if (LIKELY(m->kind == KORB_METHOD_ISEQ && m->is_simple) && (LIKELY(!vm->refinements_active) || m->refine_set == KORB_NIL))
         return korb_invoke_simple(c, slots, m, argc, korb_flink_line(flink), mid, self, def_class);
@@ -954,19 +942,9 @@ korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct korb
             m = ic->m; def_class = ic->def_class;
         } else {
             m = korb_mcache_find(vm, start, mid, &def_class);
-            if (m == NULL && korb_kernel_reachable_p(c, start) && !korb_method_undefed_p(c->vm, start, mid))
-                def_class = KORB_TRUE;   /* answered by the global table, as korb_call_cached marks it */
             /* kwargs 経路は simple entry を使わない (argc の意味が違う)。
              * 決して一致しない値を渡して高速路の設置だけ抑える。  miss も覚える */
             korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), key, m, def_class, cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE, UINT32_MAX, mid);
-        }
-        if (m == NULL && def_class == KORB_TRUE) {   /* a top-level def, in the global table */
-            def_class = KORB_NIL;
-            if (LIKELY(cc->serial == vm->method_serial && cc->m != NULL)) m = cc->m;
-            else {
-                m = korb_method_lookup(vm, mid);
-                if (m) korb_cc_fill(cc, UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) && KORB_TRACE_C_KIND_P(m) ? 0 : korb_ic_serial(c, mid), m, UINT32_MAX);
-            }
         }
     }
     if (LIKELY(m != NULL && m->kind == KORB_METHOD_ISEQ)) {
@@ -1205,32 +1183,13 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
         korb_flink_hand_on(c, slots - (korb_sword_t)argc - 3);
         return korb_send_impl(c, slots + 1 + argc, mid, line, argc, block, def_env, captured_self);
     }
-    /* main + block, with a top-level def already cached for this site: the responds_to
-     * probe below (for Kernel's loop / tap) was answered when the cc was filled, and a new
-     * Kernel method would have bumped the serial since */
-    if (block != NULL && KORB_OBJECT_P(self) && KORB_OBJ_MAIN_P(self) &&
-        cc->serial == vm->method_serial && cc->m != NULL && cc->m->kind == KORB_METHOD_ISEQ &&
-        !vm->refinements_active) {
-        struct korb_method *const gm = cc->m;
-        if (LIKELY(gm->is_simple)) return korb_invoke_simple(c, slots, gm, argc, line, mid, self, KORB_NIL);
-        return korb_invoke_method(c, slots, gm, argc, line, mid, self, KORB_NIL,
-                                  block, def_env, KORB_CSELF_VAL(captured_self));
-    }
-    if ((AROH_IS_GC_OBJECT(self) &&
-         (!(KORB_OBJECT_P(self) && KORB_OBJ_MAIN_P(self)) || block != NULL))
-        || !AROH_IS_GC_OBJECT(self)) {
-        /* `main` (klass=nil) normally keeps globals, but a block-bearing call
-         * (e.g. top-level `loop do … end`, `tap { }`) must reach the Object
-         * method — top-level user defs are globals and won't respond here.  An
-         * immediate self (Integer/Symbol/Float/nil/true/false) always re-dispatches
-         * a bare call on its own class (there is no "main" case for immediates);
-         * korb_responds_to below still lets true globals fall through. */
-        if (korb_responds_to(c, self, mid)) {
-            for (uint32_t j = 0; j < argc; j++) slots[1 + j] = slots[-(korb_sword_t)argc + j];
-            slots[0] = self;                            /* recv below the args */
-            korb_flink_hand_on(c, slots - (korb_sword_t)argc - 3);   /* the call site's frame, past the restage */
-            return korb_send_impl(c, slots + 1 + argc, mid, line, argc, block, def_env, captured_self);
-        }
+    /* a builtin or class self (`upcase` inside a String-subclass method = `self.upcase`): its class answers, Kernel's
+     * functions among them (an object's chain was searched above) */
+    if (!KORB_OBJECT_P(self) && korb_responds_to(c, self, mid)) {
+        for (uint32_t j = 0; j < argc; j++) slots[1 + j] = slots[-(korb_sword_t)argc + j];
+        slots[0] = self;                            /* recv below the args */
+        korb_flink_hand_on(c, slots - (korb_sword_t)argc - 3);   /* the call site's frame, past the restage */
+        return korb_send_impl(c, slots + 1 + argc, mid, line, argc, block, def_env, captured_self);
     }
 
     /* `include Mod...` inside a class/module body (self is the class), or at the
@@ -1247,128 +1206,75 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
         return korb_do_prepend(c, slots, self, KORB_SLICE_MAKE(slots - argc, argc));
     }
 
-    struct korb_method *m = cc->m;
-    if (UNLIKELY(cc->serial != vm->method_serial)) {
-        m = korb_method_lookup(vm, mid);
-        /* Kernel's global functions are Object's PRIVATE methods, so a receiver
-         * whose chain skips Object must miss into #method_missing instead —
-         * builder's XmlBase (< BasicObject) turns `raise` / `p` into XML tags
-         * that way, and relies on `raise` NOT raising. */
-        if (UNLIKELY(m != NULL && !korb_kernel_reachable_p(c, korb_dispatch_class(c, self)))) m = NULL;
-        if (UNLIKELY(m != NULL && korb_method_undefed_p(c->vm, korb_dispatch_class(c, self), mid))) m = NULL;   /* undef_method hides the global */
-        if (UNLIKELY(m == NULL)) {
-            /* `main` (klass=nil): no global def by this name — fall back to
-             * Object/Kernel methods (to_s, inspect, class, freeze, ...) so the
-             * top-level self behaves like a real Object instance. */
-            if (KORB_OBJECT_P(self) && KORB_OBJ_MAIN_P(self) &&
-                korb_responds_to(c, self, mid)) {
-                for (uint32_t j = 0; j < argc; j++) slots[1 + j] = slots[-(korb_sword_t)argc + j];
-                slots[0] = self;
-                korb_flink_hand_on(c, slots - (korb_sword_t)argc - 3);
-                return korb_send_impl(c, slots + 1 + argc, mid, line, argc, block, def_env, captured_self);
-            }
-            /* A receiverless call runs the method_missing protocol too (CRuby):
-             * refinements → the normal MRO → #method_missing → the default
-             * raiser below.  Only a USER-defined one counts; the builtin default
-             * is the raise that follows. */
-            if (LIKELY(mid != vm->mid_method_missing)) {
-                const korb_value dcls = korb_dispatch_class(c, self);
-                korb_value mm_def = KORB_NIL;
-                struct korb_method *const mm =
-                    KORB_CLASS_P(dcls) ? korb_mcache_find(vm, dcls, vm->mid_method_missing, &mm_def) : NULL;
-                if (mm != NULL && !(mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing)) {
-                    for (uint32_t j = 0; j < argc; j++) slots[2 + j] = slots[-(korb_sword_t)argc + j];
-                    slots[0] = self;                       /* recv, then :name, then the args */
-                    slots[1] = ID2SYM(mid);
-                    c->mm_vcall_mid = (site != NULL && site->head.flags.is_vcall) ? mid : 0;   /* `super` from a user mm lands on the default raiser */
-                    c->mm_fcall_mid = mid; c->mm_vis_mid = 0;
-                    korb_flink_hand_on(c, slots - (korb_sword_t)argc - 3);   /* the call site's frame, past the restage */
-                    return korb_send_impl(c, slots + 2 + argc, vm->mid_method_missing, line,
-                                          argc + 1, block, def_env, captured_self);
-                }
-            }
-            if (UNLIKELY(mid == vm->mid_method_missing)) {   /* an undef'd #method_missing called by hand: CRuby's rb_method_missing */
-                if (argc == 0) return korb_raise(c, slots + 1, KORB_E_ARGUMENT, line, "no method name given");
-                if (SYMBOL_P(slots[-(korb_sword_t)argc])) mid = (uint32_t)SYM2ID(slots[-(korb_sword_t)argc]);   /* names the method it was given */
-            }
-            slots[0] = self;                               /* root receiver across raise + ivar_set */
-            char rdbuf2[256];
-            const char *const rd2 = (KORB_OBJECT_P(slots[0]) && KORB_OBJ_MAIN_P(slots[0]))
-                                        ? "main" : korb_nomethod_recv_desc(c, slots + 2, slots[0], rdbuf2, sizeof rdbuf2);
-            /* `zork` (no receiver, no parens, no args) misses as NameError, not
-             * NoMethodError.  Only the parser can tell them apart, so it marks
-             * the call node; the mark is read here and nowhere else. */
-            const bool vcall = site != NULL && site->head.flags.is_vcall;
-            RESULT nmr = vcall
-                ? korb_raise(c, slots + 1, KORB_E_NAME, line,
-                             "undefined local variable or method '%s' for %s", korb_sym_name(vm, mid), rd2)
-                : korb_raise(c, slots + 1, KORB_E_NOMETHOD, line,
-                             "undefined method '%s' for %s", korb_sym_name(vm, mid), rd2);
-            if (LIKELY(KORB_EXC_P(nmr.value))) {
-                slots[1] = nmr.value;
-                korb_ref eref = KORB_REF_AT(&slots[1]);
-                korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(vm, "@__name", 7)), ID2SYM(mid));
-                korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(vm, "@__has_recv", 11)), KORB_TRUE);
-                korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(vm, "@__receiver", 11)), slots[0]);
-                /* NoMethodError#private_call? — this path IS the receiverless one,
-                 * the only shape CRuby reports true for (did_you_mean only offers
-                 * private methods and reserved words like `yield` when it is). */
-                korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(vm, "@__priv_call", 12)), KORB_TRUE);
-                if (vcall) {                               /* NameError#local_variables: the caller's names (did_you_mean) */
-                    uint32_t lv[256];
-                    const korb_value *const fb = korb_link_base(c, slots - argc - 3);
-                    const uint32_t ln = fb ? korb_frame_local_names(c, (korb_value *)(uintptr_t)fb, lv, 256) : 0;
-                    RESULT lr = korb_ary_new(c, slots + 2, ln);
-                    if (LIKELY(lr.state == KORB_NORMAL)) {
-                        slots[2] = lr.value;
-                        for (uint32_t j = 0; j < ln; j++) korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), ID2SYM(lv[j]));
-                        korb_exc_ivar_set(c, slots + 3, eref, ID2SYM(korb_intern_lit(vm, "@__lvars", 8)), slots[2]);
-                    }
-                }
-                RESULT ar = korb_ary_new(c, slots + 2, argc);   /* @__args = the args passed to the missing method */
-                if (LIKELY(ar.state == KORB_NORMAL)) {
-                    slots[2] = ar.value;
-                    korb_ref argsref = KORB_REF_AT(&slots[2]);
-                    for (uint32_t j = 0; j < argc; j++)
-                        korb_ary_push_val(c, slots + 3, argsref, slots[-(korb_sword_t)argc + j]);
-                    korb_exc_ivar_set(c, slots + 3, eref, ID2SYM(korb_intern_lit(vm, "@__args", 7)), KORB_REF_GET(argsref));
-                }
-                nmr.value = KORB_REF_GET(eref);
-            }
-            return nmr;
-        }
-        korb_cc_fill(cc, UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) && KORB_TRACE_C_KIND_P(m) ? 0 : korb_ic_serial(c, mid), m, argc);
-        if (UNLIKELY(m->kind == KORB_METHOD_ISEQ && m->blk_unused) && (block != NULL || captured_self != NULL)) {
-            korb_unused_block_warn(c, slots, m, mid, line, argc, (block == NULL || def_env == KORB_BLK_FWD) ? KORB_UB_BLOCKARG : 0u,
-                                   korb_blk_passed(block, def_env, captured_self), NULL);
-            self = slots[-(korb_sword_t)argc - 1];   /* the warning may GC */
+    /* A receiverless call runs the method_missing protocol too (CRuby):
+     * refinements → the normal MRO → #method_missing → the default
+     * raiser below.  Only a USER-defined one counts; the builtin default
+     * is the raise that follows. */
+    if (LIKELY(mid != vm->mid_method_missing)) {
+        const korb_value dcls = korb_dispatch_class(c, self);
+        korb_value mm_def = KORB_NIL;
+        struct korb_method *const mm =
+            KORB_CLASS_P(dcls) ? korb_mcache_find(vm, dcls, vm->mid_method_missing, &mm_def) : NULL;
+        if (mm != NULL && !(mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing)) {
+            for (uint32_t j = 0; j < argc; j++) slots[2 + j] = slots[-(korb_sword_t)argc + j];
+            slots[0] = self;                       /* recv, then :name, then the args */
+            slots[1] = ID2SYM(mid);
+            c->mm_vcall_mid = (site != NULL && site->head.flags.is_vcall) ? mid : 0;   /* `super` from a user mm lands on the default raiser */
+            c->mm_fcall_mid = mid; c->mm_vis_mid = 0;
+            korb_flink_hand_on(c, slots - (korb_sword_t)argc - 3);   /* the call site's frame, past the restage */
+            return korb_send_impl(c, slots + 2 + argc, vm->mid_method_missing, line,
+                                  argc + 1, block, def_env, captured_self);
         }
     }
-
-    korb_value *const base = slots - argc;     /* staged args = parameter window */
-
-    if (m->kind == KORB_METHOD_BUILTIN) {
-        if (UNLIKELY(m->params_cnt >= 0 && (uint32_t)m->params_cnt != argc)) {
-            return korb_raise_arity(c, slots, m, m->mid, line,
-                                    "wrong number of arguments (given %u, expected %d)",
-                                    argc, m->params_cnt);
+    if (UNLIKELY(mid == vm->mid_method_missing)) {   /* an undef'd #method_missing called by hand: CRuby's rb_method_missing */
+        if (argc == 0) return korb_raise(c, slots + 1, KORB_E_ARGUMENT, line, "no method name given");
+        if (SYMBOL_P(slots[-(korb_sword_t)argc])) mid = (uint32_t)SYM2ID(slots[-(korb_sword_t)argc]);   /* names the method it was given */
+    }
+    slots[0] = self;                               /* root receiver across raise + ivar_set */
+    char rdbuf2[256];
+    const char *const rd2 = (KORB_OBJECT_P(slots[0]) && KORB_OBJ_MAIN_P(slots[0]))
+                                ? "main" : korb_nomethod_recv_desc(c, slots + 2, slots[0], rdbuf2, sizeof rdbuf2);
+    /* `zork` (no receiver, no parens, no args) misses as NameError, not
+     * NoMethodError.  Only the parser can tell them apart, so it marks
+     * the call node; the mark is read here and nowhere else. */
+    const bool vcall = site != NULL && site->head.flags.is_vcall;
+    RESULT nmr = vcall
+        ? korb_raise(c, slots + 1, KORB_E_NAME, line,
+                     "undefined local variable or method '%s' for %s", korb_sym_name(vm, mid), rd2)
+        : korb_raise(c, slots + 1, KORB_E_NOMETHOD, line,
+                     "undefined method '%s' for %s", korb_sym_name(vm, mid), rd2);
+    if (LIKELY(KORB_EXC_P(nmr.value))) {
+        slots[1] = nmr.value;
+        korb_ref eref = KORB_REF_AT(&slots[1]);
+        korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(vm, "@__name", 7)), ID2SYM(mid));
+        korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(vm, "@__has_recv", 11)), KORB_TRUE);
+        korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(vm, "@__receiver", 11)), slots[0]);
+        /* NoMethodError#private_call? — this path IS the receiverless one,
+         * the only shape CRuby reports true for (did_you_mean only offers
+         * private methods and reserved words like `yield` when it is). */
+        korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(vm, "@__priv_call", 12)), KORB_TRUE);
+        if (vcall) {                               /* NameError#local_variables: the caller's names (did_you_mean) */
+            uint32_t lv[256];
+            const korb_value *const fb = korb_link_base(c, slots - argc - 3);
+            const uint32_t ln = fb ? korb_frame_local_names(c, (korb_value *)(uintptr_t)fb, lv, 256) : 0;
+            RESULT lr = korb_ary_new(c, slots + 2, ln);
+            if (LIKELY(lr.state == KORB_NORMAL)) {
+                slots[2] = lr.value;
+                for (uint32_t j = 0; j < ln; j++) korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), ID2SYM(lv[j]));
+                korb_exc_ivar_set(c, slots + 3, eref, ID2SYM(korb_intern_lit(vm, "@__lvars", 8)), slots[2]);
+            }
         }
-        if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS)) return korb_builtin_call_traced(c, slots, m, m->mid, line, argc, true);
-        const korb_flink_t bsaved = korb_cframe_enter(c, base, m);   /* the frame `puts` shows as */
-        RESULT r = m->bfn(c, slots, KORB_SLICE_MAKE(base, argc));
-        korb_cframe_leave(c, bsaved);
-        if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), line, m->mid, m);
-        return r;
+        RESULT ar = korb_ary_new(c, slots + 2, argc);   /* @__args = the args passed to the missing method */
+        if (LIKELY(ar.state == KORB_NORMAL)) {
+            slots[2] = ar.value;
+            korb_ref argsref = KORB_REF_AT(&slots[2]);
+            for (uint32_t j = 0; j < argc; j++)
+                korb_ary_push_val(c, slots + 3, argsref, slots[-(korb_sword_t)argc + j]);
+            korb_exc_ivar_set(c, slots + 3, eref, ID2SYM(korb_intern_lit(vm, "@__args", 7)), KORB_REF_GET(argsref));
+        }
+        nmr.value = KORB_REF_GET(eref);
     }
-
-    /* ISEQ global function: no defining class (super in a global fn has none). */
-    if (LIKELY(m->is_simple)) {
-        if (LIKELY(!vm->refinements_active))
-            return korb_invoke_simple(c, slots, m, argc, line, mid, self, KORB_NIL);
-        m->is_simple = 0; m->simple_entry = NULL; m->opt_entries = NULL;                          /* see korb_dispatch_method */
-    }
-    return korb_invoke_method(c, slots, m, argc, line, mid, self, KORB_NIL,
-                              block, def_env, KORB_CSELF_VAL(captured_self));
+    return nmr;
 }
 
 /* Implicit-self send / __send__ / public_send, out of line so the send-only
@@ -2470,14 +2376,6 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                 rmid = korb_intern_enc(vm, korb_str_ptr(VAL2STR(slots[0])), VAL2STR(slots[0])->len, KORB_STR_ENC(slots[0]));
                 self = *recv_slot;                          /* re-read: the #to_str dispatch may have GC-moved self */
             }
-            /* public_send cannot reach top-level defs: CRuby exposes them as
-             * private Object methods (send/__send__ bypass privacy, public_send
-             * does not). */
-            if (mid == vm->mid_public_send &&
-                KORB_OBJECT_P(self) && KORB_OBJ_MAIN_P(self) &&
-                !korb_responds_to(c, self, rmid) && korb_method_lookup(vm, rmid) != NULL)
-                return korb_public_send_framed(c, korb_raise(c, slots, KORB_E_NOMETHOD, line,
-                                  "private method '%s' called for main", korb_sym_name(vm, rmid)), line);
             if (mid == vm->mid_public_send) {              /* public_send refuses private/protected methods */
                 const korb_value dcls = korb_dispatch_class(c, self);
                 korb_value mdef = KORB_NIL;
@@ -2547,25 +2445,8 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
               * `def Kernel.foo`, or an rspec `allow(Kernel).to receive(:exec)`.
               * Only its OWN singleton table counts — the MRO above it reaches
               * Kernel's instance methods and would disable the shortcut. */
-             korb_class_own_method(korb_dispatch_class(c, self), mid) == NULL) {   /* Kernel.Integer / .Float / .puts ... → the global function */
-        struct korb_method *gm = korb_method_lookup(vm, mid);
-        if (gm) {
-            korb_value *const base = slots - argc;
-            if (gm->kind == KORB_METHOD_BUILTIN) {                            /* global C builtin (Integer/Float/p/...) */
-                if (UNLIKELY(gm->params_cnt >= 0 && (uint32_t)gm->params_cnt != argc))
-                    return korb_raise_arity(c, slots, gm, mid, line, "wrong number of arguments (given %u, expected %d)", argc, gm->params_cnt);
-                if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS)) return korb_builtin_call_traced(c, slots, gm, mid, line, argc, true);
-                const korb_flink_t bsaved = korb_cframe_enter(c, base, gm);
-                RESULT r = gm->bfn(c, slots, KORB_SLICE_MAKE(base, argc));
-                korb_cframe_leave(c, bsaved);
-                if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), line, mid, gm);
-                return r;
-            }
-            if (gm->kind == KORB_METHOD_ISEQ)                                 /* global ISEQ (top-level def) */
-                return gm->is_simple ? korb_invoke_simple(c, slots, gm, argc, line, mid, self, KORB_NIL)
-                                     : korb_invoke_method(c, slots, gm, argc, line, mid, self, KORB_NIL, block, def_env, KORB_CSELF_VAL(captured_self));
-        }
-        /* else a Module-level method first (to_s / name / ancestors: Kernel is a
+             korb_class_own_method(korb_dispatch_class(c, self), mid) == NULL) {   /* Kernel.Integer / .Float / .puts ... */
+        /* a Module-level method first (to_s / name / ancestors: Kernel is a
          * Module), then a Kernel-own instance method used module_function style */
         korb_value dc = KORB_NIL;
         struct korb_method *m2 = NULL;
@@ -2773,20 +2654,6 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
     struct korb_method *const m =
         KORB_CLASS_P(start_cls) ? korb_mcache_find(vm, start_cls, mid, &def_class) : NULL;
     if (UNLIKELY(m == NULL)) {
-        /* `main` (klass-less): top-level defs live in the global function table,
-         * which CRuby exposes as private Object methods reachable via send. */
-        /* Kernel builtins (raise/puts/p/format/loop/...) and top-level defs are
-         * private Object methods in CRuby, so an implicit-self call reaches them
-         * from ANY object (not just the toplevel main).  Try the global table
-         * before method_missing. */
-        if (korb_kernel_reachable_p(c, start_cls) &&   /* BasicObject gets no Kernel globals */
-            (vm->undef_cnt == 0 || !korb_method_undefed_p(c->vm, start_cls, mid))) {   /* an undef_method in the chain hides it (mocha) */
-            struct korb_method *const gm = korb_method_lookup(vm, mid);
-            if (gm) {
-                KORB_SEND_VIS_GUARD(gm, KORB_NIL);     /* a top-level def is private: `obj.tl` is refused */
-                return korb_dispatch_method(c, slots, gm, mid, line, argc, KORB_NIL, block, def_env, captured_self, true);
-            }
-        }
         /* user-defined method_missing(name, *args) catches the miss. */
         if (KORB_CLASS_P(start_cls)) {
             const uint32_t mm_mid = korb_intern_lit(vm, "method_missing", 14);

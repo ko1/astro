@@ -876,12 +876,6 @@ static RESULT korb_m_obj_respond_to(CTX *c, korb_value *slots, korb_ref self, ko
         const struct korb_method *const me = KORB_CLASS_P(dcls) ? korb_find_method_c(c->vm, dcls, mid, &mdef) : NULL;
         if (me == NULL || me->visibility == 0 || include_priv) KORB_RT_ANSWER(true);
     }
-    /* Kernel-private builtins (puts/print/require/... live in the global table,
-     * not a class method table) are private methods of every object. */
-    if (include_priv) {
-        const struct korb_method *const gm = korb_method_lookup(vm, mid);
-        if (gm != NULL && gm->kind == KORB_METHOD_BUILTIN) KORB_RT_ANSWER(true);
-    }
     /* respond_to_missing?(name, include_private) fallback (pairs with method_missing). */
     const uint32_t rtm = vm->mid_respond_to_missing;
     const korb_value dcls = korb_dispatch_class(c, KORB_REF_GET(self));
@@ -1167,7 +1161,6 @@ static RESULT korb_set_visibility1(CTX *c, korb_value *slots, korb_value selfv, 
             const korb_value m = korb_const_get(c->vm, korb_intern(c->vm, fallbacks[i], (uint32_t)strlen(fallbacks[i])));
             if (KORB_CLASS_P(m)) src = korb_class_find_method(m, mid, &adef);
         }
-        if (src == NULL) src = korb_method_lookup(c->vm, mid);
     }
     if (src == NULL) {
         /* send/__send__/public_send/new/allocate are dispatch special-cases with
@@ -1310,9 +1303,6 @@ static RESULT korb_m_module_function(CTX *c, korb_value *slots, korb_ref self, k
         const struct korb_method *src = korb_class_find_method(slots[0], mid, &mdef);
         if (src == NULL)                                      /* CRuby then looks in Object (rb_mod_modfunc) */
             src = korb_class_find_method(korb_builtin_class_obj(c->vm, KORB_C_OBJECT), mid, &mdef);
-        if (src == NULL)                                      /* a Kernel-private builtin (puts/require/…)
-                                                               * lives in the global function table */
-            src = korb_method_lookup(c->vm, mid);
         if (UNLIKELY(src == NULL)) {
             char cnm[256]; korb_class_desc_into(c, slots[0], cnm, sizeof cnm);   /* "#<Module:0x…>" when anonymous */
             return korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for module '%s'", korb_sym_name(c->vm, mid), cnm);
@@ -2047,19 +2037,6 @@ static RESULT korb_push_vis_methods(CTX *c, korb_value *slots, korb_ref result, 
         for (uint32_t j = 0; j < r->len && !seen; j++) seen = korb_ary_ptr(r)[j] == sym;
         if (!seen) CHECK(korb_ary_push_val(c, slots, result, sym));
     }
-    if (KORB_REF_GET(klass_ref) == korb_builtin_class_obj(c->vm, KORB_C_OBJECT) && (vis_mask & (1u << 1))) {
-        for (uint32_t i = 0; i < c->vm->method_cnt; i++) {       /* top-level defs: Object's private methods */
-            const struct korb_method *const m = c->vm->methods[i];
-            if (m->retired || m->hidden || m->kind != KORB_METHOD_ISEQ || m->visibility != 1) continue;
-            const korb_value sym = ID2SYM(m->mid);
-            bool seen = false;
-            const KorbArray *const b = VAL2ARY(KORB_REF_GET(blocked));
-            for (uint32_t j = 0; j < b->len && !seen; j++) seen = korb_ary_ptr(b)[j] == sym;
-            const KorbArray *const r = VAL2ARY(KORB_REF_GET(result));
-            for (uint32_t j = 0; j < r->len && !seen; j++) seen = korb_ary_ptr(r)[j] == sym;
-            if (!seen) CHECK(korb_ary_push_val(c, slots, result, sym));
-        }
-    }
     return RESULT_OK(KORB_NIL);
 }
 /* Walk the MRO from `start_class` (class → included modules → super …) collecting
@@ -2161,22 +2138,8 @@ static RESULT korb_collect_methods_ex(CTX *c, korb_value *slots, korb_value star
      * module (its ancestors are just itself + its own includes, not Kernel).
      * Kernel itself is the exception: it owns them. (is_bare_module computed at
      * function entry — start_class is stale here after the loop's GCs.) */
-    if ((vis_mask & (1u << 1)) && (inherit ? has_kernel : is_kernel)) {   /* inherit=false lists only Kernel's OWN builtins */
-        for (uint32_t i = 0; i < c->vm->method_cnt; i++) {
-            if (c->vm->methods[i]->kind != KORB_METHOD_BUILTIN || c->vm->methods[i]->hidden) continue;   /* koruby plumbing is not listed */
-            const korb_value sym = ID2SYM(c->vm->methods[i]->mid);
-            bool dup = false;
-            const KorbArray *const r = VAL2ARY(KORB_REF_GET(result));
-            for (uint32_t j = 0; j < r->len; j++) if (korb_ary_ptr(r)[j] == sym) { dup = true; break; }
-            if (!dup) {   /* an `undef_method :puts` nearer in the MRO hides it (delegate.rb undefs the lot) */
-                const KorbArray *const b = VAL2ARY(KORB_REF_GET(blocked));
-                for (uint32_t j = 0; j < b->len; j++) if (korb_ary_ptr(b)[j] == sym) { dup = true; break; }
-            }
-            if (!dup) CHECK(korb_ary_push_val(c, slots + 3, result, sym));
-        }
-        if (is_kernel)   /* Kernel's own private module_function block-methods */
-            CHECK(korb_append_names(c, slots + 3, result, korb_kernel_priv_funcs, (uint32_t)(sizeof korb_kernel_priv_funcs / sizeof *korb_kernel_priv_funcs)));
-    }
+    if ((vis_mask & (1u << 1)) && is_kernel)   /* Kernel's own private module_function block-methods (no table entry) */
+        CHECK(korb_append_names(c, slots + 3, result, korb_kernel_priv_funcs, (uint32_t)(sizeof korb_kernel_priv_funcs / sizeof *korb_kernel_priv_funcs)));
     /* send / __send__ / public_send are dispatch special cases with no table
      * entry, but every object has them — and a blank-slate class built by
      * `instance_methods.each { |m| undef_method m }` (commander's Options) only
@@ -2207,13 +2170,6 @@ static RESULT korb_m_obj_public_methods(CTX *c, korb_value *slots, korb_ref self
     if (KORB_REF_GET(self) == korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6))) {   /* Kernel.Array/.puts/... are public singleton methods; self re-read: the collection allocates */
         slots[0] = r.value;
         const korb_ref res = KORB_REF_AT(&slots[0]);
-        for (uint32_t i = 0; i < c->vm->method_cnt; i++) {
-            if (c->vm->methods[i]->kind != KORB_METHOD_BUILTIN || c->vm->methods[i]->hidden) continue;   /* koruby plumbing is not listed */
-            const korb_value sym = ID2SYM(c->vm->methods[i]->mid);
-            bool dup = false; const KorbArray *const rr = VAL2ARY(KORB_REF_GET(res));
-            for (uint32_t j = 0; j < rr->len; j++) if (korb_ary_ptr(rr)[j] == sym) { dup = true; break; }
-            if (!dup) CHECK(korb_ary_push_val(c, slots + 1, res, sym));
-        }
         CHECK(korb_append_names(c, slots + 1, res, korb_kernel_pub_funcs, (uint32_t)(sizeof korb_kernel_pub_funcs / sizeof *korb_kernel_pub_funcs)));   /* module_function block-methods */
         return RESULT_OK(KORB_REF_GET(res));
     }
@@ -2784,7 +2740,7 @@ korb_undef_one(CTX *c, korb_value *slots, korb_value cls, uint32_t mid)
         KORB_CHECK_FROZEN(c, slots, cls);             /* undef on a frozen class → FrozenError (even for a missing name) */
         korb_value mdef = KORB_NIL;                         /* NameError only when the method exists nowhere (self/ancestors/global/Object/intrinsic) */
         const korb_value rtgt = k->is_module ? korb_class_ivar_get(cls, ID2SYM(korb_intern_lit(c->vm, "@__refine_target", 16))) : KORB_NIL;
-        if (UNLIKELY(korb_class_find_method(cls, mid, &mdef) == NULL && korb_method_lookup(c->vm, mid) == NULL) &&
+        if (UNLIKELY(korb_class_find_method(cls, mid, &mdef) == NULL) &&
             !(KORB_CLASS_P(rtgt) && korb_class_find_method(rtgt, mid, NULL) != NULL)) {   /* a refinement undefs the refined class's */
             const korb_value objc = korb_builtin_class_obj(c->vm, KORB_C_OBJECT);
             const bool on_object = KORB_CLASS_P(objc) && korb_class_find_method(objc, mid, NULL) != NULL;
@@ -2873,11 +2829,6 @@ static RESULT korb_method_defined_vis(CTX *c, korb_value *slots, korb_ref self, 
         const korb_value own = korb_const_get(c->vm, bsend ? korb_intern_lit(c->vm, "BasicObject", 11) : korb_intern_lit(c->vm, "Kernel", 6));
         if (KORB_CLASS_P(cls) && KORB_CLASS_P(own) && cls != own && !korb_class_has_ancestor(cls, own))
             return RESULT_OK(KORB_FALSE);                        /* a plain module: no Kernel methods */
-        /* Kernel-private builtins (global table) are private methods every class
-         * inherits via Kernel: private_method_defined? true, public/method false. */
-        const struct korb_method *const gm = korb_method_lookup(c->vm, mid);
-        if (gm != NULL && gm->kind == KORB_METHOD_BUILTIN)
-            return RESULT_OK((want == 1 || any_vis) ? KORB_TRUE : KORB_FALSE);
         /* send / __send__ / public_send have no table entry (dispatch special
          * cases) but are public instance methods of every object in CRuby. */
         if (korb_universal_send_p(c->vm, mid) && !korb_method_undefed_p(c->vm, cls, mid))

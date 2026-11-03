@@ -422,7 +422,7 @@ static RESULT korb_m_obj_method(CTX *c, korb_value *slots, korb_ref self, korb_s
      * (method_missing alone is not enough — CRuby asks respond_to?).
      * korb_responds_to also covers the dispatch special cases (new / send / …)
      * that have no table entry but are real methods all the same. */
-    const bool defined = korb_responds_to(c, recv, mid) || korb_method_lookup(c->vm, mid) != NULL;
+    const bool defined = korb_responds_to(c, recv, mid);
     if (!defined && !KORB_TRUTHY(UNWRAP(korb_obj_rtm(c, slots, self, mid)))) {
         /* the probe above can run #respond_to_missing?: name the class from the
          * rooted self cell, not from a C local read before it */
@@ -785,7 +785,6 @@ static RESULT korb_m_proc_binding(CTX *c, korb_value *slots, korb_ref self, korb
     if (b->src_node == NULL && p->iseq == NULL) {         /* Method#to_proc: the bound method's own def */
         const korb_value mklass = korb_dispatch_class(c, p->self);
         const struct korb_method *mkm = KORB_CLASS_P(mklass) ? korb_class_find_method(mklass, p->sym_mid, NULL) : NULL;
-        if (mkm == NULL) mkm = korb_method_lookup(c->vm, p->sym_mid);
         b->src_node = korb_method_srcloc_node(mkm);
         if (mkm != NULL && KORB_CLASS_P(mkm->owner)) ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->cref, mkm->owner);
     }
@@ -813,7 +812,6 @@ static RESULT korb_m_proc_arity(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (p->self != KORB_NIL) {                        /* Method#to_proc → the bound method's own arity */
             const korb_value klass = korb_dispatch_class(c, p->self);
             const struct korb_method *km = KORB_CLASS_P(klass) ? korb_class_find_method(klass, p->sym_mid, NULL) : NULL;
-            if (km == NULL) km = korb_method_lookup(c->vm, p->sym_mid);   /* top-level def lives in the global table */
             return RESULT_OK(LONG2FIX(km ? korb_method_arity(km) : -1));
         }
         return RESULT_OK(LONG2FIX(-2));                   /* Symbol#to_proc */
@@ -862,7 +860,6 @@ static RESULT korb_m_proc_source_location(CTX *c, korb_value *slots, korb_ref se
     if (p->iseq == NULL && p->self != KORB_NIL) {          /* method proc: recv + mid, no body */
         const korb_value klass = korb_dispatch_class(c, p->self);
         const struct korb_method *km = KORB_CLASS_P(klass) ? korb_class_find_method(klass, p->sym_mid, NULL) : NULL;
-        if (km == NULL) km = korb_method_lookup(c->vm, p->sym_mid);
         return korb_srcloc_result(c, slots, korb_method_srcloc_node(km));
     }
     if (korb_proc_prelude_p(c->vm, p)) return RESULT_OK(KORB_NIL);
@@ -876,7 +873,6 @@ static RESULT korb_m_proc_source_range_info(CTX *c, korb_value *slots, korb_ref 
     if (p->iseq == NULL && p->self != KORB_NIL) {          /* method proc: recv + mid, no body */
         const korb_value klass = korb_dispatch_class(c, p->self);
         const struct korb_method *km = KORB_CLASS_P(klass) ? korb_class_find_method(klass, p->sym_mid, NULL) : NULL;
-        if (km == NULL) km = korb_method_lookup(c->vm, p->sym_mid);
         return korb_srcrange_result(c, slots, korb_method_srcloc_node(km));
     }
     return korb_srcrange_result(c, slots, p->iseq);
@@ -957,7 +953,6 @@ static const struct korb_method *korb_meth_resolve(CTX *c, const KorbMethod *m) 
     /* unbound: recv IS the owner class → look the method up directly there. */
     const korb_value klass = m->unbound ? m->recv : korb_dispatch_class(c, m->recv);
     const struct korb_method *km = KORB_CLASS_P(klass) ? korb_class_find_method(klass, m->mid, NULL) : NULL;
-    if (km == NULL) km = korb_method_lookup(c->vm, m->mid);
     return km;
 }
 /* CRuby Method#arity: required positional count, negated as -(req+1) when an
@@ -1202,7 +1197,6 @@ static korb_value korb_meth_owner_raw(CTX *c, const KorbMethod *const m) {
     korb_value def = KORB_NIL;
     const struct korb_method *km = KORB_CLASS_P(klass) ? korb_class_find_method(klass, m->mid, &def) : NULL;
     if (km != NULL && KORB_CLASS_P(def)) return def;
-    if (km == NULL) km = korb_method_lookup(c->vm, m->mid);
     if (km && km->owner != KORB_NIL) return km->owner;   /* defining class/module */
     if (m->unbound) return m->recv;                      /* unresolvable: the class it came from */
     return korb_builtin_class_obj(c->vm, KORB_C_OBJECT); /* global fn → Object */

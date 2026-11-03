@@ -1415,7 +1415,6 @@ struct korb_vm {
      * tombstones, so a hit stays valid while that row keeps the name; a miss while
      * const_cnt is unchanged */
     struct { uint32_t name, idx, cnt; } cgc[512];
-    struct { uint64_t serial; uint32_t mid; struct korb_method *m; } glookup[256];   /* korb_method_lookup, by method_serial */
     uint32_t new_undef_cnt;
     /* Integer/Float/Symbol/nil/true/false #to_s as booted: "#{x}" formats those in C while every one is still
      * that function (rechecked when method_serial moves; s2s_ok caches the answer for s2s_serial). */

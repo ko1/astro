@@ -525,7 +525,6 @@ korb_m_tp_target_key(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     if (m == NULL) {
         const korb_value k = KORB_CLASS_P(mo->owner) ? mo->owner : korb_dispatch_class(c, mo->recv);
         m = KORB_CLASS_P(k) ? korb_class_find_method(k, mo->mid, NULL) : NULL;
-        if (m == NULL) m = korb_method_lookup(c->vm, mo->mid);
     }
     return RESULT_OK(m != NULL && m->kind == KORB_METHOD_ISEQ ? LONG2FIX((long)(uintptr_t)m->body) : KORB_NIL);
 }
