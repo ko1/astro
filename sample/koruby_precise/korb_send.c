@@ -914,10 +914,14 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
             return korb_call_impl(c, slots, mid, korb_flink_line(flink), cc, argc, self, NULL, NULL, NULL, site);
         def_class = KORB_NIL;
         m = korb_mcache_find(vm, start, mid, &def_class);
-        /* a miss on a class that reaches Object (and did not undef mid) is answered by the global table:
-         * mark it so the cc fast path below applies */
-        if (m == NULL && korb_kernel_reachable_p(c, start) && !korb_method_undefed_p(c->vm, start, mid))
-            def_class = KORB_TRUE;
+        /* a miss on a class that reaches Object (and did not undef mid) is answered by the global table.  A top-level
+         * def there (fib) is cached as the class's own method would be: its entry, so node_call's SD takes the hit and a
+         * change of mid flushes it the same way.  Anything else in the table (a Kernel builtin): marked for the cc below. */
+        if (m == NULL && korb_kernel_reachable_p(c, start) && !korb_method_undefed_p(c->vm, start, mid)) {
+            struct korb_method *const g = korb_method_lookup(vm, mid);
+            if (g != NULL && g->kind == KORB_METHOD_ISEQ) m = g;
+            else def_class = KORB_TRUE;
+        }
         ic = korb_ic_fill_site(c, site_ic, ic, korb_ic_serial_mc(c), key, m, def_class, cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE,
                                argc, mid, 0);   /* a miss is cached too */
     }
