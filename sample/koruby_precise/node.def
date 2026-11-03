@@ -3015,8 +3015,7 @@ node_call(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, 
      * else (cache miss, CFUNC, attr, non-simple, main-global) falls through. */
     const uint32_t argc = argv_cnt - 1;
     const korb_value self = slots[-(korb_sword_t)argv_cnt];       /* base[-1] (the staged self receiver) */
-    if (LIKELY(AROH_IS_GC_OBJECT(self) &&
-               ic->klass == korb_hdr_klass(self) && ic->serial == c->vm->method_serial && ic->dispatch))
+    if (LIKELY(AROH_IS_GC_OBJECT(self) && ic->ekey == korb_hdr_klass(self) && ic->serial == c->vm->method_serial))
         return korb_invoke_entry_ic(c, slots, ic, argc, mid);   /* as node_send: the klass word (a class's is 0, never a key) */
     /* everything else (a top-level def, a class self, C methods) is korb_call_cached: one copy, not one per site (sdi20) */
     (void)flink;   /* codegen stores it into base[-3]; the body never reads it */
@@ -3148,12 +3147,11 @@ node_send(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, 
     (void)n;
     const uint32_t argc = argv_cnt - 1;
     /* The SD keeps only the ic check + entry dispatch: a plain user instance whose
-     * class matches the cache goes straight to ic->dispatch (simple ISEQ entry or
+     * class matches the cache (ic->ekey) goes straight to its entry (simple ISEQ entry or
      * attr reader, both installed by korb_ic_fill).  Everything else — builtin
      * receivers, cfuncs, private/protected, misses — is korb_send_cached's job. */
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
-    if (LIKELY(AROH_IS_GC_OBJECT(recv) &&
-               ic->klass == korb_hdr_klass(recv) && ic->serial == c->vm->method_serial && ic->dispatch))
+    if (LIKELY(AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv) && ic->serial == c->vm->method_serial))
         return korb_invoke_entry_ic(c, slots, ic, argc, mid);
     /* Everything else — a builtin receiver's C method or a class receiver's simple method (acct46's tag hits), and
      * then korb_send_cached — is one shared out-of-line function: each site keeps only the instance hit, so a wide
@@ -3242,7 +3240,7 @@ korb_sdi_alt_##K(CTX *c, NODE *n, korb_value *slots, uint32_t mid, int32_t self_
     if (LIKELY(c->vm->send_inl) && ic->serial == c->vm->method_serial && !c->vm->refinements_active && ic->cfunc_ok) { \
         const korb_value rr_ = slots[-(korb_sword_t)(ARGC) - 1]; \
         if (ic->cfunc_ok >= 0xFE ? (ic->cfunc_ok == 0xFF && rr_ == ic->klass) : korb_recv_tag_is(rr_, ic->cfunc_ok)) { \
-            if (ic->dispatch != NULL) return korb_send_entry_hit(c, slots, ic, (ARGC), mid);   /* a builtin's Ruby method */ \
+            if (ic->ekey != KORB_EKEY_NONE) return korb_send_entry_hit(c, slots, ic, (ARGC), mid);   /* a builtin's Ruby method */ \
             return korb_send_cfunc_hit(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], (ARGC), ic->m); \
         } \
     } \
@@ -3630,7 +3628,7 @@ korb_aref_body(CTX *c, korb_value *slots, korb_value r, korb_value idx, uint64_t
     slots[0] = 0; slots[1] = flink; slots[2] = 0;          /* base[-4] identity / [-3] link (parse aims it from here) / [-2] EP */
     slots[3] = r; slots[4] = idx;
     if (KORB_OBJECT_P(r) && !(((const AroObjectHeader *)(uintptr_t)r)->flags & KORB_FL_HAS_KLASS) &&
-        ic->klass == VAL2OBJ(r)->klass && ic->serial == c->vm->method_serial && ic->dispatch)
+        ic->ekey == VAL2OBJ(r)->klass && ic->serial == c->vm->method_serial)
         return korb_invoke_entry_ic(c, slots + 5, ic, 1, c->vm->mid_aref);
     return korb_send_cached(c, slots + 5, c->vm->mid_aref, flink, 1, ic, KORB_UNDEF, NULL);
 }
@@ -3704,7 +3702,7 @@ korb_aset_body(CTX *c, korb_value *slots, uint64_t flink, korb_ref recv, korb_re
     slots[1] = 0; slots[2] = flink; slots[3] = 0;          /* base[-4] identity / [-3] link / [-2] EP */
     slots[4] = r; slots[5] = iv; slots[6] = val;
     if (KORB_OBJECT_P(r) && !(((const AroObjectHeader *)(uintptr_t)r)->flags & KORB_FL_HAS_KLASS) &&
-        ic->klass == VAL2OBJ(r)->klass && ic->serial == c->vm->method_serial && ic->dispatch)
+        ic->ekey == VAL2OBJ(r)->klass && ic->serial == c->vm->method_serial)
         CHECK(korb_invoke_entry_ic(c, slots + 7, ic, 2, c->vm->mid_aset));
     else
         CHECK(korb_send_cached(c, slots + 7, c->vm->mid_aset, flink, 2, ic, KORB_UNDEF, NULL));

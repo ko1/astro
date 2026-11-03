@@ -201,15 +201,14 @@ struct korb_supcache { uint64_t serial; korb_value klass; const struct korb_meth
  * stamp a never-matching serial; a code-store swap bumps method_serial). */
 #define KORB_CASEEQ_MARK 0x8000FFFFu   /* korb_inlcache.smid of a class's Module#=== cache (korb_caseeq_class_cached) */
 #define KORB_SDI_MARK 0x80000000u   /* korb_inlcache.smid of an instance cache whose method is an SDI builtin: MARK | sdi_k */
+#define KORB_EKEY_NONE ((korb_value)1)   /* korb_inlcache.ekey without an entry: no klass word (a class pointer or 0) is odd */
 struct korb_inlcache {
     uint64_t serial;
     korb_value    klass;
     struct korb_method *m;
     korb_value    def_class;
     struct Node *body;               /* = m->simple_entry (dispatch の第 2 引数) */
-    /* non-NULL であることが「この (サイト, callee) 組が simple entry 高速路に乗る」の
-     * 判定そのもの。別フラグは要らない — どのみち呼ぶために load する。 */
-    node_dispatcher_func_t dispatch; /* m->simple_entry->head.dispatcher at fill time */
+    korb_value ekey;                 /* = klass when body is an entry the SDs jump to, else KORB_EKEY_NONE: their one compare */
     uint8_t  kind;
     uint8_t  shared;                 /* EXPERIMENT acct45: an interned, shared cache (in kind's pad): never written through korb_ic_fill */
     uint8_t  poly;                   /* EXPERIMENT acct45 (a node's own cache): the site missed while shared -> keeps its own cache for good */
@@ -1702,7 +1701,7 @@ korb_ic_fill_raw(const struct korb_vm *vm, struct korb_inlcache *ic, uint64_t se
 {
     if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) && m != NULL && KORB_TRACE_C_KIND_P(m)) serial = 0;   /* a C method traced: never hit */
     ic->serial = serial; ic->klass = klass; ic->m = m; ic->def_class = def_class; ic->kind = kind;
-    ic->body = NULL; ic->dispatch = NULL;
+    ic->body = NULL; ic->ekey = KORB_EKEY_NONE;
     ic->cfunc_ok = 0;   /* EXPERIMENT acct46: what the SD may call itself (the tag test / class compare selects it) */
     ic->smid = (kind == KORB_IC_INSTANCE && m != NULL && m->sdi_k && !korb_sdi_singleton_off(klass, m->sdi_k))
                    ? (KORB_SDI_MARK | m->sdi_k) : 0;   /* the AOT inline send's one-word hit test (KORB_SDI_HIT) */
@@ -1716,13 +1715,13 @@ korb_ic_fill_raw(const struct korb_vm *vm, struct korb_inlcache *ic, uint64_t se
     if (m == NULL || kind != KORB_IC_INSTANCE) return;
     if (UNLIKELY(vm->refinements_active) && m->refine_set != KORB_NIL) return;   /* the entry cannot install its refinements */
     if (m->simple_entry != NULL && argc == (uint32_t)m->params_cnt) {   /* ISEQ simple entry or attr_reader (its ivar node) */
-        ic->body = m->simple_entry; ic->dispatch = m->simple_entry->head.dispatcher;
+        ic->body = m->simple_entry; ic->ekey = klass;
     } else if (m->opt_entries != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt && !vm->refinements_active) {
         NODE *const e = m->opt_entries[argc - m->req_cnt];   /* optionals left out: korb_opt_entries_build */
-        ic->body = e; ic->dispatch = e->head.dispatcher;
+        ic->body = e; ic->ekey = klass;
     }
     /* a builtin receiver's Ruby method with an entry (String#html_safe?): korb_send_alt's klass test goes straight to it */
-    if (ic->dispatch != NULL && ic->cfunc_ok == 0) ic->cfunc_ok = korb_bi_tag_code(vm, klass);
+    if (ic->ekey != KORB_EKEY_NONE && ic->cfunc_ok == 0) ic->cfunc_ok = korb_bi_tag_code(vm, klass);
 }
 
 /* The same, for a site's own cache: a shared one (EXPERIMENT acct45) is only ever refreshed by korb_cc_intern. */
@@ -1740,7 +1739,7 @@ korb_ic_fill(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t serial, korb
 /* A splat site's argc varies call to call: an entry the cache took for another argc (the simple entry needs all the
  * params, an opt entry its own count) would read the arguments shifted.  Such a call goes through a throwaway cache. */
 static inline bool korb_ic_entry_fits(const struct korb_inlcache *const ic, const uint32_t argc) {
-    if (ic->dispatch == NULL || ic->m == NULL) return true;
+    if (ic->ekey == KORB_EKEY_NONE || ic->m == NULL) return true;
     const struct korb_method *const m = ic->m;
     if (ic->body == m->simple_entry) return argc == (uint32_t)m->params_cnt;
     if (m->opt_entries != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt) return ic->body == m->opt_entries[argc - m->req_cnt];
