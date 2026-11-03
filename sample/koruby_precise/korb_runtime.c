@@ -25286,7 +25286,6 @@ korb_ctx_new(void)
     c->vm->mid_autoloads   = korb_intern_lit(c->vm, "@__autoloads", 12);
     c->vm->mid___id__      = korb_intern_lit(c->vm, "__id__", 6);
     c->vm->mid_object_id   = korb_intern_lit(c->vm, "object_id", 9);
-    c->vm->mid_yield       = korb_intern_lit(c->vm, "yield", 5);
     c->vm->name_fiber      = korb_intern_lit(c->vm, "Fiber", 5);
     c->vm->name_thread     = korb_intern_lit(c->vm, "Thread", 6);
     c->vm->name_struct     = korb_intern_lit(c->vm, "Struct", 6);

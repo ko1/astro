@@ -312,11 +312,10 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
         }
         /* class/module singleton-method call (e.g. Math.sqrt, a user class
          * method) — cache the resolved method keyed on the receiver class,
-         * skipping korb_send_impl's special-case cascade + mcache hash.  yield
-         * keeps its builtin special case (Fiber.yield); a `[]` found in a table is
+         * skipping korb_send_impl's special-case cascade + mcache hash.  A `[]` found in a table is
          * always a user `def self.[]` (Array[] / Hash[] / Set[] have no entry and
          * miss below); the send family and .new were handled above. */
-        if (LIKELY(KORB_CLASS_P(recv) && mid != vm->mid_yield)) {
+        if (LIKELY(KORB_CLASS_P(recv))) {
             if (LIKELY(ic->kind == KORB_IC_SMETHOD && ic->klass == recv)) {
                 if (UNLIKELY(ic->m->visibility != 0 && caller_self != KORB_UNDEF)) {   /* private_class_method guard */
                     bool mm_handled = false;

@@ -1687,7 +1687,7 @@ struct korb_vm {
     /* interned ids of dispatch-hot method names, resolved once at init so the
      * send path tests them with integer compares instead of korb_sym_name+strcmp
      * on every call (send/__send__/public_send check ran for every arg call). */
-    uint32_t mid_send, mid___send__, mid_public_send, mid_new, mid_yield, mid_initialize, mid_eqq;
+    uint32_t mid_send, mid___send__, mid_public_send, mid_new, mid_initialize, mid_eqq;
     struct korb_method *public_send_m;   /* in no table: the C frame public_send's redispatch runs under */
     uint32_t mid_include, mid_prepend, mid_ruby2_keywords;   /* korb_call_impl's class-body / main forms */
     uint64_t mro_serial;     /* bumped when any MRO may change: validates KorbClass.mro_c (the GC forwards a current one) */
