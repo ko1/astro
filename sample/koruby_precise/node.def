@@ -1886,12 +1886,16 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
     }
     if (UNLIKELY(!KORB_CLASS_P(definee) && c->def_definee != KORB_NIL))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "can't define singleton");   /* instance_eval on a value with no singleton */
-    /* A top-level def is a private Object method kept in the global table (the
-     * bare-call fast path).  A public one — after a bare `public`, or nested in a
-     * method body — goes into Object's own table instead. */
-    if (!KORB_CLASS_P(definee) && c->vm->boot_done &&
-        (c->vm->main_public || (sclass_cref & 4u) || (dc_off != INT32_MIN && ((uintptr_t)slots[dc_off] & 7u) == KORB_FID_METHOD)))
-        { definee = korb_const_get(c->vm, c->vm->class_name[KORB_C_OBJECT]); nested = true; }
+    /* A top-level def is an Object method: private as written for main, public after a bare `public` or nested in a
+     * method body.  Any other self with no class to define in (a block run with another self, whose cref koruby
+     * does not track) keeps the old public global. */
+    bool main_priv = false;
+    if (!KORB_CLASS_P(definee) && c->vm->boot_done) {
+        if (c->vm->main_public || (sclass_cref & 4u) || (dc_off != INT32_MIN && ((uintptr_t)slots[dc_off] & 7u) == KORB_FID_METHOD))
+            { definee = korb_object_class(c->vm); nested = true; }
+        else if (KORB_OBJECT_P(slots[self_off]) && KORB_OBJ_MAIN_P(slots[self_off]))
+            { definee = korb_object_class(c->vm); main_priv = true; }
+    }
     if (KORB_CLASS_P(definee)) {
         slots[0] = definee;                               /* park: the frozen check can raise, the hook is Ruby code */
         { RESULT fr = korb_check_def_frozen(c, slots + 1, slots[0]); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* frozen class / metaclass-of-frozen → FrozenError */
@@ -1899,6 +1903,7 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
          * protected scope the enclosing class body was left in (CRuby) */
         const uint8_t saved_vis = VAL2CLASS(slots[0])->cur_visibility;
         if (nested) VAL2CLASS(slots[0])->cur_visibility = 0;
+        else if (main_priv) VAL2CLASS(slots[0])->cur_visibility = 1;
         korb_warn_serious_redef(c, slots + 1, slots[0], mid);   /* redefining __send__ / __id__ / object_id */
         struct korb_redef_msg rm;
         korb_warn_method_redef_def(c, &rm, slots[0], mid, body);
@@ -1906,7 +1911,7 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
         if (UNLIKELY(sclass_cref & 2u)) korb_method_clear_def_cref(slots[0], mid);   /* inside a class body of an eval */
         else if (UNLIKELY(dc_off != INT32_MIN && ((uintptr_t)slots[dc_off] & 7u) == KORB_FID_BLOCK))
             korb_method_set_block_cref(c, slots[0], mid, KORB_FBASE_AT(slots, dc_off), cref_name);   /* `Class.new do def m = @@x end` */
-        if (nested) VAL2CLASS(slots[0])->cur_visibility = saved_vis;   /* re-read: the def may have moved it */
+        if (nested || main_priv) VAL2CLASS(slots[0])->cur_visibility = saved_vis;   /* re-read: the def may have moved it */
         if (UNLIKELY(rm.len > 0)) {                  /* Warning.warn's caller: this frame, as for method_added below */
             uint32_t wfs = 0, wln = 0;
             korb_get_srcloc(c->vm, body, &wfs, &wln);
@@ -1923,26 +1928,16 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
             korb_flink_stage_at(c, &slots[self_off + 1], fline);
         }
         CHECK(korb_fire_method_added(c, slots + 1, slots[0], mid));
-    } else {
-        /* private only when written for main: a block run with another self (define_method)
-         * whose cref koruby does not track keeps the old public global */
-        const korb_value dself = slots[self_off];
-        const bool priv = c->vm->boot_done && KORB_OBJECT_P(dself) && KORB_OBJ_MAIN_P(dself);
+    } else {   /* the prelude's top level, or a self with no class to define in: the global table */
         struct korb_redef_msg rm = { 0 };
         if (c->vm->boot_done) korb_warn_method_redef_def(c, &rm, KORB_NIL, mid, body);
-        korb_method_define(c, mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, locals_cnt, uses_block, (struct Node **)opt_defaults, kw_info, param_info, locals_info, priv);
+        korb_method_define(c, mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, locals_cnt, uses_block, (struct Node **)opt_defaults, kw_info, param_info, locals_info);
         if (UNLIKELY(rm.len > 0)) {                  /* Warning.warn's caller: this frame */
             uint32_t wfs = 0, wln = 0;
             korb_get_srcloc(c->vm, body, &wfs, &wln);
             korb_flink_stage_at(c, &slots[self_off + 1], wln);
         }
         CHECK(korb_redef_send(c, slots, &rm));
-        if (priv) {   /* a top-level def is an Object method: Object.method_added fires (CRuby) */
-            uint32_t fsym = 0, fline = 0;
-            korb_get_srcloc(c->vm, body, &fsym, &fline);
-            korb_flink_stage_at(c, &slots[self_off + 1], fline);
-            CHECK(korb_fire_method_added(c, slots + 1, korb_object_class(c->vm), mid));
-        }
     }
     return RESULT_OK(ID2SYM(mid));
 }

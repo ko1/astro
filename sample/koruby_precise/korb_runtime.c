@@ -5411,15 +5411,6 @@ RESULT korb_regexp_new(CTX *c, korb_value *slots, korb_value source, uint32_t fl
 static korb_value korb_dispatch_class(CTX *c, korb_value self);                                         /* fwd */
 static struct korb_method *korb_method_lookup(struct korb_vm *vm, uint32_t mid);              /* fwd */
 static struct korb_method *korb_class_find_method(korb_value klass, uint32_t mid, korb_value *out_def);  /* fwd */
-static const struct korb_method *korb_toplevel_def(const struct korb_vm *vm, uint32_t mid);   /* fwd */
-static __attribute__((noinline, cold)) struct korb_method *
-korb_toplevel_over_kernel(struct korb_vm *const vm, const uint32_t mid, struct korb_method *const m, korb_value *const def)
-{
-    struct korb_method *const tm = (struct korb_method *)(uintptr_t)korb_toplevel_def(vm, mid);
-    if (tm == NULL) return m;
-    *def = korb_builtin_class_obj(vm, KORB_C_OBJECT);
-    return tm;
-}
 /* Early-bind a Method to the definition it resolved to, as CRuby does: a
  * singleton (or any def) added AFTER the capture must not change what #call
  * runs.  Entries are immortal, so the raw pointer survives a redefinition or a
@@ -5444,22 +5435,12 @@ static void korb_meth_pin(CTX *const c, const korb_value mv) {
     struct korb_method *const km =
         KORB_CLASS_P(from) ? korb_class_find_method(from, m->mid, &def) : NULL;
     if (km == NULL) {
-        m->entry = korb_method_lookup(c->vm, m->mid);   /* global fn table (top-level def, `p`) */
+        m->entry = korb_method_lookup(c->vm, m->mid);   /* global fn table (`p`) */
         if (m->entry) m->entry->pinned = 1;             /* a redefinition must not overwrite it */
-        if (m->entry && m->entry->visibility == 1 && m->entry->kind == KORB_METHOD_ISEQ && m->owner == KORB_NIL)
-            ARO_STORE(c, m, (korb_value *)(uintptr_t)&m->owner, korb_builtin_class_obj(c->vm, KORB_C_OBJECT));   /* top-level def */
         /* `new` on a class has no table entry (korb_send_impl special-cases it):
          * remember that this Method IS the default allocator. */
         if (m->entry == NULL && m->mid == c->vm->mid_new && KORB_CLASS_P(m->recv)) m->default_new = 1;
         return;
-    }
-    if (UNLIKELY(def == c->vm->kernel_mod && c->vm->boot_done)) {   /* a top-level def beats Kernel's (korb_mcache_fill) */
-        struct korb_method *const tm = korb_toplevel_over_kernel(c->vm, m->mid, km, &def);
-        if (tm != km) {
-            m->entry = tm; tm->pinned = 1;
-            if (m->owner == KORB_NIL) ARO_STORE(c, m, (korb_value *)(uintptr_t)&m->owner, def);
-            return;
-        }
     }
     m->entry = km;
     km->pinned = 1;                                     /* a redefinition orphans this entry instead */
@@ -8769,10 +8750,6 @@ korb_mcache_fill(struct korb_vm *vm, struct korb_mcache_ent *e, korb_value klass
         m = korb_array_sub_enum_method(vm, klass, mid, m, &def);
     if (UNLIKELY(vm->reflect_owner_redef && m != NULL && KORB_CLASS_P(def)))
         m = korb_reflect_owner_redirect(vm, mid, m, &def);
-    /* a top-level def is Object's method (kept in the global table): it beats
-     * Kernel's of the same name (`def test` vs Kernel#test) */
-    if (UNLIKELY(m != NULL && vm->boot_done && def == vm->kernel_mod))
-        m = korb_toplevel_over_kernel(vm, mid, m, &def);
     korb_mid_looked(vm, mid);
     korb_class_mark_looked(klass, mid);
     e->serial = vm->method_serial; e->klass = klass; e->mid = mid; e->m = m; e->def_class = def;
@@ -12720,8 +12697,7 @@ korb_method_slot(CTX *c, uint32_t mid)
 void
 korb_method_define(CTX *c, uint32_t mid, NODE *body, NODE *entry,
                    uint32_t params_cnt, uint32_t req_cnt, uint32_t post_cnt, int32_t rest_slot, uint32_t locals_cnt,
-                   uint32_t uses_block, struct Node **opt_defaults, void *kw_info, void *param_info, void *locals_info,
-                   const bool priv)
+                   uint32_t uses_block, struct Node **opt_defaults, void *kw_info, void *param_info, void *locals_info)
 {
     struct korb_method *m = korb_method_slot(c, mid);
     KORB_SIDE_ROOTED();   /* the global function table */
@@ -12751,23 +12727,10 @@ korb_method_define(CTX *c, uint32_t mid, NODE *body, NODE *entry,
                      uses_block == KORB_DEFF_USES_BLOCK && !m->no_block);
     m->simple_entry = m->no_block ? NULL : entry;   /* parser-built node_simple_entry (uses_block も可; `&nil` は除外) */
     m->opt_entries = korb_opt_entries_build(c, m, uses_block);
-    /* a user top-level def is a private Object method (korb_toplevel_def); the prelude's stay hidden */
-    m->visibility = priv ? 1 : 0;
+    m->visibility = 0;   /* the prelude's: hidden from reflection; a user top-level def is in Object (node_def) */
     korb_caches_flush(c->vm);   /* invalidate call caches */
 }
 
-/* The top-level def `mid` as a private Object instance method, or NULL.  It
- * stays in the global table for the bare-call fast path; reflection and
- * explicit-receiver calls on Object's descendants consult it here. */
-static const struct korb_method *
-korb_toplevel_def(const struct korb_vm *const vm, const uint32_t mid)
-{
-    for (uint32_t i = 0; i < vm->method_cnt; i++) {
-        const struct korb_method *const m = vm->methods[i];
-        if (m->mid == mid && !m->retired) return (m->kind == KORB_METHOD_ISEQ && m->visibility == 1) ? m : NULL;
-    }
-    return NULL;
-}
 
 void
 korb_builtin_define(CTX *c, const char *name, korb_builtin_fn fn, int32_t params_cnt)
@@ -14269,10 +14232,6 @@ korb_bi_set_ruby2_keywords(CTX *c, korb_value *slots, korb_slice args)
     korb_value def = KORB_NIL;
     struct korb_method *m = korb_class_find_method(tgt, mid, &def);
     bool foreign = m != NULL && KORB_CLASS_P(def) && def != tgt;    /* found in an ancestor (CRuby: owner != module) */
-    if (m == NULL) {                                                  /* a top-level def (main.ruby2_keywords); entries are mutable */
-        m = (struct korb_method *)(uintptr_t)korb_toplevel_def(c->vm, mid);
-        foreign = m != NULL && tgt != korb_builtin_class_obj(c->vm, KORB_C_OBJECT);
-    }
     if (m == NULL && VAL2CLASS(tgt)->is_module) {                     /* a module looks in Object too (rb_mod_ruby2_keywords) */
         m = korb_class_find_method(korb_builtin_class_obj(c->vm, KORB_C_OBJECT), mid, &def);
         foreign = m != NULL;

@@ -881,8 +881,6 @@ static RESULT korb_m_obj_respond_to(CTX *c, korb_value *slots, korb_ref self, ko
     if (include_priv) {
         const struct korb_method *const gm = korb_method_lookup(vm, mid);
         if (gm != NULL && gm->kind == KORB_METHOD_BUILTIN) KORB_RT_ANSWER(true);
-        if (korb_toplevel_def(vm, mid) && korb_kernel_reachable_p(c, korb_dispatch_class(c, KORB_REF_GET(self))))
-            KORB_RT_ANSWER(true);
     }
     /* respond_to_missing?(name, include_private) fallback (pairs with method_missing). */
     const uint32_t rtm = vm->mid_respond_to_missing;
@@ -2743,10 +2741,6 @@ static RESULT korb_m_class_remove_method(CTX *c, korb_value *slots, korb_ref sel
         bool found = false;
         for (uint32_t i = 0; i < k->method_cnt; i++)
             if (k->methods[i]->mid == mid) { k->methods[i]->mid = UINT32_MAX; found = true; korb_mtab_reindex(k); break; }
-        if (!found && KORB_REF_GET(self) == korb_builtin_class_obj(c->vm, KORB_C_OBJECT) && korb_toplevel_def(c->vm, mid)) {
-            korb_method_lookup(c->vm, mid)->retired = 1;   /* kept in the table: live frames may still name it */
-            found = true;
-        }
         if (!found) {
             char cnm[256]; korb_class_desc_into(c, KORB_REF_GET(self), cnm, sizeof cnm);
             return korb_raise(c, slots, KORB_E_NAME, 0, "method '%s' not defined in %s", korb_sym_name(c->vm, mid), cnm);
@@ -2865,8 +2859,6 @@ static RESULT korb_method_defined_vis(CTX *c, korb_value *slots, korb_ref self, 
             const bool ok = (want < 0) ? (any_vis || om->visibility != 1) : (om->visibility == want);
             return RESULT_OK(ok ? KORB_TRUE : KORB_FALSE);
         }
-        if (cls == korb_builtin_class_obj(c->vm, KORB_C_OBJECT) && korb_toplevel_def(c->vm, mid))
-            return RESULT_OK((want == 1 || any_vis) ? KORB_TRUE : KORB_FALSE);
         if (cls == korb_builtin_class_obj(c->vm, KORB_C_CLASS) && mid == korb_intern_lit(c->vm, "new", 3))
             return RESULT_OK((want <= 0) ? KORB_TRUE : KORB_FALSE);   /* Class#new: public, no table entry */
         return RESULT_OK(KORB_FALSE);
@@ -2876,8 +2868,6 @@ static RESULT korb_method_defined_vis(CTX *c, korb_value *slots, korb_ref self, 
     if (me == NULL && KORB_CLASS_P(cls) && mid == korb_intern_lit(c->vm, "new", 3) &&
         korb_class_le(cls, korb_builtin_class_obj(c->vm, KORB_C_CLASS)) && !korb_method_undefed_p(c->vm, cls, mid))
         return RESULT_OK((want <= 0) ? KORB_TRUE : KORB_FALSE);       /* Class#new (and metaclasses inherit it) */
-    if (me == NULL && KORB_CLASS_P(cls) && korb_class_has_ancestor(cls, korb_builtin_class_obj(c->vm, KORB_C_OBJECT)))
-        me = korb_toplevel_def(c->vm, mid);
     if (me == NULL) {
         const bool bsend = mid == c->vm->mid___send__;
         const korb_value own = korb_const_get(c->vm, bsend ? korb_intern_lit(c->vm, "BasicObject", 11) : korb_intern_lit(c->vm, "Kernel", 6));

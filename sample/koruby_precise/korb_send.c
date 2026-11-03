@@ -914,18 +914,14 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
             return korb_call_impl(c, slots, mid, korb_flink_line(flink), cc, argc, self, NULL, NULL, NULL, site);
         def_class = KORB_NIL;
         m = korb_mcache_find(vm, start, mid, &def_class);
-        /* a miss on a class that reaches Object (and did not undef mid) is answered by the global table.  A top-level
-         * def there (fib) is cached as the class's own method would be: its entry, so node_call's SD takes the hit and a
-         * change of mid flushes it the same way.  Anything else in the table (a Kernel builtin): marked for the cc below. */
-        if (m == NULL && korb_kernel_reachable_p(c, start) && !korb_method_undefed_p(c->vm, start, mid)) {
-            struct korb_method *const g = korb_method_lookup(vm, mid);
-            if (g != NULL && g->kind == KORB_METHOD_ISEQ) m = g;
-            else def_class = KORB_TRUE;
-        }
+        /* a miss on a class that reaches Object (and did not undef mid) is answered by the global table (a Kernel
+         * builtin): mark it so the cc fast path below applies */
+        if (m == NULL && korb_kernel_reachable_p(c, start) && !korb_method_undefed_p(c->vm, start, mid))
+            def_class = KORB_TRUE;
         ic = korb_ic_fill_site(c, site_ic, ic, korb_ic_serial_mc(c), key, m, def_class, cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE,
                                argc, mid, 0);   /* a miss is cached too */
     }
-    if (UNLIKELY(m == NULL)) {   /* a top-level def (fib), in the global table */
+    if (UNLIKELY(m == NULL)) {   /* in the global table */
         if (def_class == KORB_TRUE && LIKELY(cc->serial == vm->method_serial)) {
             if (cc->dispatch) return korb_invoke_entry_cc(c, slots, cc, argc, mid);
             /* a cached non-simple ISEQ (optional / rest params): korb_call_impl's own last step, without the
@@ -2501,7 +2497,6 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                     const struct korb_method *const rm = korb_refined_find(c, dcls, rmid, &mdef);   /* a refined private one too */
                     if (rm != NULL && rm->kind != KORB_METHOD_UNDEF) me = rm;
                 }
-                if (me == NULL && korb_kernel_reachable_p(c, dcls)) me = korb_toplevel_def(vm, rmid);
                 if (me != NULL && me->visibility != 0) {   /* a violation: a user #method_missing takes it, block too (CRuby) */
                     slots[-(korb_sword_t)argc] = self;     /* recv → arg0 slot, as the plain call below stages it */
                     bool mmh = false;
