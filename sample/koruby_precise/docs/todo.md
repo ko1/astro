@@ -7228,3 +7228,4 @@ prelude 由来のメソッドだけは新しいエントリにした（`core` �
 - **AOT の attr_get（`o.v` を attr_reader で）が e10646b9 → e64a6135 で 1 回 102 → 105 命令**（2026-10-03、trials/2026-10-02-koruby-unit-cost
   の「attr_get の退行の切り分け」）。増分は SD 側。L 経路で記号が引けなかったので、P 経路（ASTRO_CS_LOADER_ONLY=0 で all.so を焼く）で
   どの SD かを特定する。
+- (2026-11-03) **`Integer.sqrt` の小さな Fixnum も GMP と malloc を通る**: klass_bench3 の scfn が YJIT の 3.8 倍。perf は `__gmpn_sqrtrem` 12%、malloc/free 10%（trials/2026-10-31-method-cache-invalidation 結果 17）。double の sqrt と ±1 の補正で Fixnum を先に返す。
