@@ -8785,11 +8785,10 @@ korb_kernel_reachable_p(CTX *c, const korb_value start_cls)
 /* send / call / invoke / super は korb_send.c（このファイルの末尾で #include、呼び出し早わかり解説つき）。
  * ここはその前方宣言（korb_send.c の並び順）。 */
 __attribute__((noinline)) RESULT
-korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off, uint32_t argv_cnt, struct korb_inlcache *ic,
-               struct korb_inlcache *site_ic);
+korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off, uint32_t argv_cnt, struct korb_inlcache *ic);
 __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
-              struct korb_inlcache *ic, korb_value caller_self, struct korb_inlcache *site_ic);
+              struct korb_inlcache *ic, korb_value caller_self);
 __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_simple_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_inlcache *ic);
 __attribute__((noinline, no_stack_protector)) RESULT
@@ -8798,13 +8797,13 @@ __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_method *m);
 __attribute__((no_stack_protector)) RESULT
 korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
-                 struct korb_inlcache *ic, korb_value caller_self, struct korb_inlcache *site_ic);
+                 struct korb_inlcache *ic, korb_value caller_self);
 static inline RESULT
 korb_send_ic_dispatch(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
                  struct korb_inlcache *ic, korb_value recv, korb_value caller_self);
 static __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
-                      struct korb_inlcache *ic, korb_value caller_self, struct korb_inlcache *site_ic);
+                      struct korb_inlcache *ic, korb_value caller_self);
 static RESULT
 korb_check_call_vis(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid,
                     uint32_t line, korb_value recv, korb_value caller_self, korb_value def_class,
@@ -8854,7 +8853,7 @@ korb_send_blk_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
 __attribute__((no_stack_protector)) RESULT
 korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
                  struct korb_callcache *cc, struct korb_inlcache *ic,
-                 uint32_t argc, korb_value self, const NODE *site, struct korb_inlcache *site_ic);
+                 uint32_t argc, korb_value self, const NODE *site);
 __attribute__((no_stack_protector)) RESULT
 korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, struct korb_callcache *cc,
              struct korb_inlcache *ic, uint32_t pos_argc, const uint32_t *kw_syms,
@@ -9024,73 +9023,14 @@ static inline uint32_t korb_ic_serial_mc(const CTX *c) {
 
 static korb_value korb_mod_refinements_ary(struct korb_vm *vm, korb_value mod);   /* fwd (builtins/set.c) */
 
-/* EXPERIMENT acct45: shared call caches.  One korb_inlcache per (kind, klass, mid, argc, smid) in a vm-wide open
- * table; a stale one (older serial) is refilled in place, so every site sharing it sees the new resolution. */
 #include <execinfo.h>
-unsigned astro_ld_patch_imm(uintptr_t key, uintptr_t value);   /* runtime/astro_code_store.h */
-bool astro_ld_patch_call(const void *ret, uintptr_t target, uintptr_t expect);   /* EXPERIMENT acct48, same header */
+bool astro_ld_patch_call(const void *ret, uintptr_t target, uintptr_t expect);   /* EXPERIMENT acct48, runtime/astro_code_store.h */
 bool astro_ld_call_reset(const void *ret, uintptr_t host);
-struct korb_cc_entry { struct korb_inlcache ic; uint64_t kkey; uint32_t mid, argc; };
-/* the key's class part: the class's GC-stable serial (a moved class keeps its entry, refreshed in place: no
- * re-intern and no code patch after a collection), the address only for a non-class */
-static inline uint64_t korb_cc_klass_key(korb_value klass) { return KORB_CLASS_P(klass) ? (uint64_t)VAL2CLASS(klass)->serial | (1ull << 62) : (uint64_t)klass; }
-static inline uint64_t korb_mix64(uint64_t x) { x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ull; x ^= x >> 27; x *= 0x94d049bb133111ebull; x ^= x >> 31; return x; }
-static inline uint32_t
-korb_cc_hash_k(uint8_t kind, uint64_t kkey, uint32_t mid, uint32_t argc, uint32_t smid)
-{   /* every field through a full mixer: the first version left mid in the high bits only, and the probe chains were
-     * thousands long (korb_ic_fill_site = 2,800 instructions per fill) */
-    return (uint32_t)korb_mix64(korb_mix64(kkey) ^ korb_mix64(((uint64_t)mid << 32) | argc) ^ (((uint64_t)smid << 8) | kind) * 0x9E3779B97F4A7C15ull);
-}
-static struct korb_inlcache *
-korb_cc_intern(struct korb_vm *vm, uint64_t serial, korb_value klass, struct korb_method *m, korb_value def_class,
-               uint8_t kind, uint32_t argc, uint32_t mid, uint32_t smid)
-{
-    if (vm->cc_tab == NULL) { vm->cc_cap = 1u << 14; vm->cc_tab = calloc(vm->cc_cap, sizeof(*vm->cc_tab)); }
-    if (vm->cc_n * 2 >= vm->cc_cap) {
-        const uint32_t nc = vm->cc_cap * 2;
-        struct korb_inlcache **const nt = calloc(nc, sizeof(*nt));
-        for (uint32_t i = 0; i < vm->cc_cap; i++) {
-            struct korb_cc_entry *const e = (struct korb_cc_entry *)vm->cc_tab[i];
-            if (!e) continue;
-            uint32_t j = korb_cc_hash_k(e->ic.kind, e->kkey, e->mid, e->argc, e->ic.smid) & (nc - 1);   /* never through e->ic.klass: it may have moved */
-            while (nt[j]) j = (j + 1) & (nc - 1);
-            nt[j] = &e->ic;
-        }
-        free(vm->cc_tab); vm->cc_tab = nt; vm->cc_cap = nc;
-    }
-    const uint64_t kkey = korb_cc_klass_key(klass);
-    uint32_t i = korb_cc_hash_k(kind, kkey, mid, argc, smid) & (vm->cc_cap - 1);
-    for (;; i = (i + 1) & (vm->cc_cap - 1)) {
-        struct korb_cc_entry *const e = (struct korb_cc_entry *)vm->cc_tab[i];
-        if (!e) break;
-        vm->cc_probes++;
-        if (e->kkey == kkey && e->mid == mid && e->argc == argc && e->ic.kind == kind && e->ic.smid == smid) {
-            if (e->ic.m != m || e->ic.klass != klass || e->ic.def_class != def_class)   /* flushed, or the class moved */
-                { korb_ic_fill_raw(vm, &e->ic, serial, klass, m, def_class, kind, argc, mid); e->ic.smid = smid; }
-            vm->cc_hits++;
-            return &e->ic;
-        }
-    }
-    struct korb_cc_entry *const e = calloc(1, sizeof(*e));
-    korb_ic_fill_raw(vm, &e->ic, serial, klass, m, def_class, kind, argc, mid); e->ic.smid = smid; e->mid = mid; e->argc = argc; e->kkey = kkey; e->ic.shared = 1;
-    vm->cc_tab[i] = &e->ic; vm->cc_n++; vm->cc_interns++;
-    if (UNLIKELY(vm->cc_check)) {   /* debug: the entry just inserted must be found again by the same key */
-        uint32_t j = korb_cc_hash_k(kind, kkey, mid, argc, smid) & (vm->cc_cap - 1); uint32_t steps = 0;
-        for (;; j = (j + 1) & (vm->cc_cap - 1), steps++) {
-            struct korb_cc_entry *const x = (struct korb_cc_entry *)vm->cc_tab[j];
-            if (!x) { fprintf(stderr, "CC-CHECK: not found after insert! kind %u kkey %llx mid %u argc %u smid %u slot %u\n", kind, (unsigned long long)kkey, mid, argc, smid, i); abort(); }
-            if (x == e) break;
-            if (x->kkey == kkey && x->mid == mid && x->argc == argc && x->ic.kind == kind && x->ic.smid == smid)
-                { fprintf(stderr, "CC-CHECK: DUPLICATE inserted: kind %u kkey %llx mid %u argc %u smid %u: existing at %u (kind %u smid %u), new at %u, steps %u\n", kind, (unsigned long long)kkey, mid, argc, smid, j, x->ic.kind, x->ic.smid, i, steps); break; }
-        }
-    }
-    return &e->ic;
-}
 /* EXPERIMENT acct48: the stub a woven instance calls in place of `(*body->head.dispatcher)(c, body, slots)`.  Unless
  * the body is still on the weave trampoline, the call that brought us here is rewritten to reach its dispatcher
  * directly (a woven SD, or the interpreter's dispatcher of an unbaked body through an arena stub); the site is
- * remembered in vm->dc_tab (ic -> return address) so a refill can undo it.  A shared cache (acct45) is used by many
- * sites and a polymorphic one (poly) refills on every class change: neither binds.  Not inlined: the return
+ * remembered in vm->dc_tab (ic -> return address) so a refill can undo it.  A polymorphic cache (poly) refills on
+ * every class change: it does not bind.  Not inlined: the return
  * address IS the site. */
 #define KORB_DC_RETS 4   /* call instructions one cache can bind (an SD can call the same site from more than one place) */
 struct korb_dc_ent { const struct korb_inlcache *ic; const void *ret[KORB_DC_RETS]; };
@@ -9169,11 +9109,11 @@ korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcach
     struct korb_vm *const vm = c->vm;
     vm->dc_calls++;
     if (UNLIKELY(vm->dc_check)) { korb_dc_check(vm, ret, body, ic); return (*d)(c, body, slots); }
-    if (!ic->poly && !ic->shared && d != korb_hot_tramp()) {
+    if (!ic->poly && d != korb_hot_tramp()) {
         struct korb_dc_ent *const e = korb_dc_slot(vm, ic);
         uint32_t k = 0;
-        while (k < vm->dc_rets && e->ret[k] != NULL) k++;
-        if (k < vm->dc_rets && astro_ld_patch_call(ret, (uintptr_t)d, (uintptr_t)korb_entry_call)) {
+        while (k < KORB_DC_RETS && e->ret[k] != NULL) k++;
+        if (k < KORB_DC_RETS && astro_ld_patch_call(ret, (uintptr_t)d, (uintptr_t)korb_entry_call)) {
             if (e->ic == NULL) { e->ic = ic; vm->dc_n++; }
             e->ret[k] = ret; vm->dc_patches++;
         } else vm->dc_unbound++;   /* out of stubs, all KORB_DC_RETS bound, or not a call site (a reset site is refused by poly above) */
@@ -9199,40 +9139,13 @@ korb_dc_refill(struct korb_vm *vm, struct korb_inlcache *ic, const struct korb_m
         if (e->ret[k]) { astro_ld_call_reset(e->ret[k], (uintptr_t)korb_entry_call); e->ret[k] = NULL; }
     ic->poly = 1; vm->dc_resets++;   /* the entry stays (a tombstone keyed by ic): the site is refused above */
 }
-void
-korb_cc_check_fail(const struct korb_inlcache *ic, uint8_t kind)
-{
-    if (!getenv("KORUBY_CC_CHECK")) return;
-    fprintf(stderr, "CC-CHECK: korb_ic_fill on a SHARED cache with other contents (kind %u -> %u)\n", ic->kind, kind);
-    void *bt[24]; const int n = backtrace(bt, 24); backtrace_symbols_fd(bt, n, 2);
-    abort();
-}
 struct korb_inlcache *
-korb_ic_fill_site(CTX *c, struct korb_inlcache *site_ic, struct korb_inlcache *ic, uint64_t serial, korb_value klass,
+korb_ic_fill_site(CTX *c, struct korb_inlcache *ic, uint64_t serial, korb_value klass,
                   struct korb_method *m, korb_value def_class, uint8_t kind, uint32_t argc, uint32_t mid, uint32_t smid)
 {
-    struct korb_inlcache *const own = site_ic ? site_ic : ic;   /* the node's own cache: the interpreter's, and the fallback */
-    if (UNLIKELY(c->vm->trace_mask & KORB_TRE_CFUNCS) && m != NULL && KORB_TRACE_C_KIND_P(m)) serial = 0;   /* not shared either */
-    if (UNLIKELY(c->vm->cc_check) && ((site_ic && site_ic->shared) || (own->shared))) {   /* debug only: getenv here cost 60 instructions per fill */
-        fprintf(stderr, "CC-CHECK: fill_site with a shared site_ic=%p (shared %u) ic=%p (shared %u) kind %u mid %u argc %u\n", (void *)site_ic, site_ic ? site_ic->shared : 9, (void *)ic, ic ? ic->shared : 9, kind, mid, argc);
-        void *bt[24]; const int nb = backtrace(bt, 24); backtrace_symbols_fd(bt, nb, 2);
-    }
-    korb_ic_fill(c->vm, own, serial, klass, m, def_class, kind, argc, mid);
-    if (kind == KORB_IC_SEND || smid != 0) own->smid = smid;   /* else keep korb_ic_fill_raw's SDI mark */
-    c->vm->cc_fills++;
-    if (site_ic == NULL || !c->vm->cc_share || serial == 0 || site_ic->poly) return own;   /* serial 0: a refined site; poly: keeps its own */
-    if (ic == site_ic) c->vm->cc_fill_own++; else c->vm->cc_fill_shared++;   /* what the caller's immediate pointed at */
-    if (ic != site_ic && ic != NULL && ic->shared) {
-        /* the site missed while pointing at a shared cache: it is polymorphic.  Back to its own cache for good: a
-         * site that flip-flops between classes must not patch code on every miss (railsbench: 300 misses per
-         * request at such sites, each a code write and a pipeline flush) */
-        site_ic->poly = 1;
-        c->vm->cc_patches += astro_ld_patch_imm((uintptr_t)site_ic, (uintptr_t)site_ic);
-        return own;
-    }
-    struct korb_inlcache *const cc = korb_cc_intern(c->vm, serial, klass, m, def_class, kind, argc, mid, smid);
-    if (ic != cc) { const unsigned np = astro_ld_patch_imm((uintptr_t)site_ic, (uintptr_t)cc); c->vm->cc_patches += np; if (np == 0) c->vm->cc_patch0++; }
-    return cc;
+    korb_ic_fill(c->vm, ic, serial, klass, m, def_class, kind, argc, mid);
+    if (kind == KORB_IC_SEND || smid != 0) ic->smid = smid;   /* else keep korb_ic_fill_raw's SDI mark */
+    return ic;
 }
 
 /* The class a refinement module refines, nil for an ordinary module. */
@@ -16392,7 +16305,7 @@ static RESULT korb_m_obj_method_missing(CTX *c, korb_value *slots, korb_ref self
 
 static __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
-                      struct korb_inlcache *ic, korb_value caller_self, struct korb_inlcache *site_ic);
+                      struct korb_inlcache *ic, korb_value caller_self);
 
 static RESULT korb_send_blk_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block,
                               korb_value *def_env, korb_value *captured_self, korb_value flink, korb_value caller_self, bool own);
@@ -16433,7 +16346,7 @@ korb_caseeq_class_cached(CTX *c, korb_value w, korb_value subj, struct korb_inlc
     struct korb_method *const m = korb_mcache_find(vm, dk, vm->mid_eqq, &def);
     if (m == NULL || m->kind != KORB_METHOD_CFUNC || m->rfn != korb_m_class_case_eq || m->visibility != 0) return false;
     korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), w, m, def, KORB_IC_SMETHOD, UINT32_MAX, vm->mid_eqq);
-    if (!ic->shared) ic->smid = KORB_CASEEQ_MARK;   /* node_caseeq's inline hit (a shared cache keys on smid) */
+    ic->smid = KORB_CASEEQ_MARK;   /* node_caseeq's inline hit */
     *out = RESULT_OK(korb_obj_kind_of_p(c, subj, w) ? KORB_TRUE : KORB_FALSE);   /* w is a class: is_a? without korb_case_eq's Range test */
     return true;
 }
@@ -16585,18 +16498,6 @@ korb_lastline_resolve(CTX *c)
     vm->lastline_idx1 = ix + 1;
 }
 
-/* korb_sdi_klass for all but a plain instance: one shared copy for the SDs built with KORB_SD_SHARE_KL */
-__attribute__((noinline)) korb_value
-korb_sdi_klass_slow(const struct korb_vm *vm, const korb_value r)
-{
-    if (AROH_IS_GC_OBJECT(r)) return korb_hdr_klass(r);
-    if (FIXNUM_P(r)) return korb_builtin_class_obj(vm, KORB_C_INTEGER);
-    if (FLONUM_P(r)) return korb_builtin_class_obj(vm, KORB_C_FLOAT);
-    if (r == KORB_NIL) return korb_builtin_class_obj(vm, KORB_C_NIL);
-    if (r == KORB_TRUE) return korb_builtin_class_obj(vm, KORB_C_TRUE);
-    if (r == KORB_FALSE) return korb_builtin_class_obj(vm, KORB_C_FALSE);
-    return KORB_NIL;
-}
 __attribute__((noinline, cold)) bool
 korb_sdi_class_ok(CTX *c, korb_value kl, unsigned k)
 {
@@ -25257,11 +25158,7 @@ korb_ctx_new(void)
     c->vm->sigfd = -1;                                  /* calloc's 0 is a real fd */
     korb_sdi_preinit(c->vm);
     { const char *const e = getenv("KORUBY_TYHINT"); c->vm->ty_observe = e && *e && strcmp(e, "0") != 0; }   /* EXPERIMENT KORB_TYHINT */
-    { const char *const e = getenv("KORUBY_CC_SHARE"); c->vm->cc_share = (e && strcmp(e, "1") == 0); c->vm->cc_check = getenv("KORUBY_CC_CHECK") != NULL; }   /* EXPERIMENT acct45: off unless KORUBY_CC_SHARE=1 (on, no site binds acct48's direct call: +25 instructions a call) */
-    { const char *const e = getenv("KORUBY_DC_RETS"); const int n = e ? atoi(e) : KORB_DC_RETS;   /* =1: one call instruction per site, as before (A/B) */
-      c->vm->dc_rets = (uint8_t)(n < 0 ? 0 : n > KORB_DC_RETS ? KORB_DC_RETS : n); }
     { const char *const e = getenv("KORUBY_DC_CHECK"); c->vm->dc_check = e && e[0] && strcmp(e, "0") != 0 ? (uint8_t)atoi(e) : 0; }   /* EXPERIMENT acct48 audit: see korb_dc_check */
-    { const char *const e = getenv("KORUBY_SEND_INL"); c->vm->send_inl = !(e && strcmp(e, "0") == 0); }   /* EXPERIMENT acct46: default on */
                                /* calloc's NULL would match a Ruby method's rfn */
 #ifndef KORB_WASI
     korb_signal_arm_init(c->vm);

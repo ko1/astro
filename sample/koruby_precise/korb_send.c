@@ -75,24 +75,23 @@
 
 /* a whole node_send out of line (sdi28): the AOT inline sends' (KORB_SDI_DEFX) plain-send fallback, one copy */
 __attribute__((noinline)) RESULT
-korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off, uint32_t argv_cnt, struct korb_inlcache *ic,
-               struct korb_inlcache *site_ic)
+korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off, uint32_t argv_cnt, struct korb_inlcache *ic)
 {
     const uint32_t argc = argv_cnt - 1;
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
     if (LIKELY(AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv)))
         return korb_invoke_entry_ic(c, slots, ic, argc, mid);
     const korb_value caller_self = (self_off == INT32_MIN) ? KORB_UNDEF : slots[self_off];
-    return korb_send_alt(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], argc, ic, caller_self, site_ic);
+    return korb_send_alt(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], argc, ic, caller_self);
 }
 
 /* node_send past its instance hit (sdi20): acct46's tag hits — a builtin receiver's C method, a class receiver's
  * simple public method — then korb_send_cached.  One copy for every site. */
 __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
-              struct korb_inlcache *ic, korb_value caller_self, struct korb_inlcache *site_ic)
+              struct korb_inlcache *ic, korb_value caller_self)
 {
-    if (LIKELY(c->vm->send_inl) && LIKELY(!c->vm->refinements_active) &&
+    if (LIKELY(!c->vm->refinements_active) &&
         ic->cfunc_ok) {
         const korb_value recv = slots[-(korb_sword_t)argc - 1];
         if (ic->cfunc_ok >= 0xFE ? recv == ic->klass : korb_recv_tag_is(recv, ic->cfunc_ok)) {
@@ -101,7 +100,7 @@ korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_
             return korb_send_cfunc_hit(c, slots, mid, flink, argc, ic->m);
         }
     }
-    return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self, site_ic);
+    return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self);
 }
 
 /* the class receiver's simple public ISEQ hit, reached from the SD's own check: korb_invoke_simple with its frame here */
@@ -162,7 +161,7 @@ korb_send_key(struct korb_vm *vm, const korb_value recv)
  * the call; anything else is korb_send_cached_full's lookup and fill */
 __attribute__((no_stack_protector)) RESULT
 korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
-                 struct korb_inlcache *ic, korb_value caller_self, struct korb_inlcache *site_ic)
+                 struct korb_inlcache *ic, korb_value caller_self)
 {
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
     struct korb_method *const m = ic->m;
@@ -201,7 +200,7 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint
                 return korb_new_with_init(c, slots, flink, argc, m, ic->def_class, recv, KORB_FLINK_FRAMED(flink));
         }
     }
-    return korb_send_cached_full(c, slots, mid, flink, argc, ic, caller_self, site_ic);
+    return korb_send_cached_full(c, slots, mid, flink, argc, ic, caller_self);
 }
 
 /* What to do after an instance-kind ic hit (the check itself is
@@ -242,7 +241,7 @@ korb_send_ic_dispatch(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
 
 static __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
-                      struct korb_inlcache *ic, korb_value caller_self, struct korb_inlcache *site_ic)
+                      struct korb_inlcache *ic, korb_value caller_self)
 {
     struct korb_vm *const vm = c->vm;
     const bool framed = KORB_FLINK_FRAMED(flink);   /* node_shl stages flush: no header to mark */
@@ -274,7 +273,7 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
             if (m != NULL && (m->kind == KORB_METHOD_ISEQ || (m->kind == KORB_METHOD_CFUNC && !m->uses_block)) &&
                 (mid != vm->mid_public_send || m->visibility == 0) &&
                 rmid != vm->mid_send && rmid != vm->mid___send__ && rmid != vm->mid_public_send) {
-                ic = korb_ic_fill_site(c, site_ic, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_SEND, UINT32_MAX, mid, rmid);
+                ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_SEND, UINT32_MAX, mid, rmid);
             } else {
                 m = NULL;
             }
@@ -317,7 +316,7 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
             } else {
                 idef = KORB_NIL;
                 init = korb_class_find_method(recv, vm->mid_initialize, &idef);
-                ic = korb_ic_fill_site(c, site_ic, ic, UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) ? 0u : korb_ic_serial(c, vm->mid_initialize),
+                ic = korb_ic_fill_site(c, ic, UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) ? 0u : korb_ic_serial(c, vm->mid_initialize),
                                        recv, init, idef, KORB_IC_NEW, argc, mid, 0);
                 korb_mid_looked(vm, mid);
             }
@@ -350,7 +349,7 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
                                                           korb_flink_site_link(flink, slots - (korb_sword_t)argc - 3));
                     if (mm_handled || vr.state != KORB_NORMAL) return vr;
                 }
-                ic = korb_ic_fill_site(c, site_ic, ic, korb_ic_serial(c, mid), recv, m, def_class, KORB_IC_SMETHOD, argc, mid, 0);
+                ic = korb_ic_fill_site(c, ic, korb_ic_serial(c, mid), recv, m, def_class, KORB_IC_SMETHOD, argc, mid, 0);
                 return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, def_class, NULL, NULL, NULL, framed);
             }
             /* miss (method_missing / NoMethodError) → korb_send_impl formats it */
@@ -369,7 +368,7 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
     if (UNLIKELY(m == NULL))   /* NoMethodError (rare) or a top-level def — korb_send_impl_vis formats/raises/guards */
         { korb_flink_stage(c, flink, slots - (korb_sword_t)argc - 3); return korb_send_impl_vis(c, slots, mid, korb_flink_line(flink), argc, NULL, NULL, NULL, caller_self); }
     if (UNLIKELY(m->visibility != 0)) {   /* private/protected: cache as _VIS (resolved) — node_send's inline fast path won't match it, so it always routes here to be guarded */
-        ic = korb_ic_fill_site(c, site_ic, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE_VIS, argc, mid, 0);
+        ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE_VIS, argc, mid, 0);
         if (caller_self != KORB_UNDEF) {
             bool mm_handled = false;
             const RESULT vr = korb_check_call_vis(c, slots, m, mid, korb_flink_line(flink), recv, caller_self, def_class, argc, &mm_handled,
@@ -378,7 +377,7 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
         }
         return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, def_class, NULL, NULL, NULL, framed);
     }
-    ic = korb_ic_fill_site(c, site_ic, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, argc, mid, 0);   /* the 9th fill site, missed at first: it wrote shared caches with another key */
+    ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, argc, mid, 0);   /* the 9th fill site, missed at first: it wrote shared caches with another key */
     (void)ic;
     return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, def_class, NULL, NULL, NULL, framed);
 }
@@ -765,7 +764,7 @@ korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct k
     base[pos_argc] = KORB_REF_GET(h);
     ((AroObjectHeader *)(uintptr_t)base[pos_argc])->flags |= KORB_FL_KWARGS;   /* written as keywords */
     const korb_value cs = cur[0];                    /* before the callee window, which may reuse the cell */
-    return korb_send_cached(c, base + pos_argc + 1, mid, flink, pos_argc + 1, ic, cs, NULL);
+    return korb_send_cached(c, base + pos_argc + 1, mid, flink, pos_argc + 1, ic, cs);
 }
 
 RESULT
@@ -890,7 +889,7 @@ korb_send_blk_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
 __attribute__((no_stack_protector)) RESULT
 korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
                  struct korb_callcache *cc, struct korb_inlcache *ic,
-                 uint32_t argc, korb_value self, const NODE *site, struct korb_inlcache *site_ic)
+                 uint32_t argc, korb_value self, const NODE *site)
 {
     struct korb_vm *const vm = c->vm;
     if (UNLIKELY(korb_site_refined(c))) {   /* refined implicit-self call (only under `using`) */
@@ -918,7 +917,7 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
          * builtin): mark it so the cc fast path below applies */
         if (m == NULL && korb_kernel_reachable_p(c, start) && !korb_method_undefed_p(c->vm, start, mid))
             def_class = KORB_TRUE;
-        ic = korb_ic_fill_site(c, site_ic, ic, korb_ic_serial_mc(c), key, m, def_class, cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE,
+        ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), key, m, def_class, cls ? KORB_IC_SMETHOD : KORB_IC_INSTANCE,
                                argc, mid, 0);   /* a miss is cached too */
     }
     if (UNLIKELY(m == NULL)) {   /* in the global table */

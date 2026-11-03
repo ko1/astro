@@ -213,8 +213,7 @@ struct korb_inlcache {
     struct Node *body;               /* = m->simple_entry (dispatch の第 2 引数) */
     korb_value ekey;                 /* = klass when body is an entry the SDs jump to, else KORB_IC_NONE: their one compare */
     uint8_t  kind;
-    uint8_t  shared;                 /* EXPERIMENT acct45: an interned, shared cache (in kind's pad): never written through korb_ic_fill */
-    uint8_t  poly;                   /* EXPERIMENT acct45 (a node's own cache): the site missed while shared -> keeps its own cache for good */
+    uint8_t  poly;                   /* acct48: the site refilled to another method: it never binds a direct call again */
     uint8_t  cfunc_ok;               /* EXPERIMENT acct46: 0 = no; else m is a C method callable with this site's argc, or (dispatch != NULL)
                                       * a builtin class's Ruby method with an entry, and this is the receiver's tag code korb_send_alt
                                       * compares (korb_recv_tag_is); 0xFF = compare recv == klass (a class receiver's C method), 0xFE = its
@@ -573,23 +572,19 @@ RESULT korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value f
 RESULT korb_send_simple_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_inlcache *ic);
 RESULT korb_send_entry_hit(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc, uint32_t mid);
 RESULT korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
-                     struct korb_inlcache *ic, korb_value caller_self, struct korb_inlcache *site_ic);   /* sdi20: node_send's miss side */
+                     struct korb_inlcache *ic, korb_value caller_self);   /* sdi20: node_send's miss side */
 struct korb_ivgcache;
 korb_value korb_ivar_get_alt(CTX *c, korb_value self, uint32_t name, struct korb_ivgcache *ic);   /* sdi20: node_ivar_get's miss side */
 struct korb_ivcache;
 RESULT korb_ivar_set_alt(CTX *c, korb_value *slots, korb_value *selfp, uint32_t name, korb_value val, struct korb_ivcache *ic);   /* sdi22 */
 RESULT korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
-                        struct korb_inlcache *ic, korb_value caller_self,
-                        struct korb_inlcache *site_ic);   /* caller_self = KORB_UNDEF → no visibility check; site_ic = the node's own cache (shared-cc patch key) or NULL */
+                        struct korb_inlcache *ic, korb_value caller_self);   /* caller_self = KORB_UNDEF → no visibility check (shared-cc patch key) or NULL */
 /* `site` is the call node, or NULL when there is none; read ONLY on the
  * method-miss path (for head.flags.is_vcall), never on the hot path. */
 RESULT korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
                         struct korb_callcache *cc, struct korb_inlcache *ic,
-                        uint32_t argc, korb_value self, const NODE *site, struct korb_inlcache *site_ic);
-/* EXPERIMENT acct45: fill the site's own cache, intern the shared one for the key and re-point the SD's immediates at
- * it; returns the cache the caller must use from here on (the shared one, or the site's own when not shared). */
-void korb_cc_check_fail(const struct korb_inlcache *ic, uint8_t kind);
-struct korb_inlcache *korb_ic_fill_site(CTX *c, struct korb_inlcache *site_ic, struct korb_inlcache *ic, uint64_t serial, korb_value klass,
+                        uint32_t argc, korb_value self, const NODE *site);
+struct korb_inlcache *korb_ic_fill_site(CTX *c, struct korb_inlcache *ic, uint64_t serial, korb_value klass,
                                         struct korb_method *m, korb_value def_class, uint8_t kind, uint32_t argc, uint32_t mid, uint32_t smid);
 /* Implicit-self keyword call: positionals at base[0..pos_argc), keyword korb_values at
  * base[pos_argc..+kw_argc) named by kw_syms[]; binds keywords without a Hash when
@@ -791,7 +786,6 @@ static inline bool korb_kwargs_hash_p(korb_value v) {
 }
 
 bool korb_sdi_class_ok(CTX *c, korb_value kl, unsigned k);   /* korb_runtime.c: the AOT inline send's miss side */
-korb_value korb_sdi_klass_slow(const struct korb_vm *vm, korb_value r);   /* korb_runtime.c: korb_sdi_klass past a plain instance */
 struct korb_vm;
 void korb_sdi_preinit(struct korb_vm *vm);   /* korb_runtime.c */
 
@@ -1365,8 +1359,7 @@ RESULT korb_call_ret_cold(CTX *c, RESULT r, korb_value flink, uint32_t mid, korb
 RESULT korb_call_ret_cold_s(CTX *c, RESULT r, const korb_value *slots, uint32_t argc, uint32_t mid);   /* sdi28 */
 RESULT korb_entry_exit(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT r);   /* sdi28: node_simple_entry's slow exit */
 RESULT korb_entry_overflow(CTX *c, korb_value *slots);   /* sdi28: node_simple_entry's stack overflow */
-RESULT korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off, uint32_t argv_cnt, struct korb_inlcache *ic,
-                      struct korb_inlcache *site_ic);   /* sdi28: a whole node_send, out of line (the SDI sends' fallback) */
+RESULT korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off, uint32_t argv_cnt, struct korb_inlcache *ic);   /* sdi28: a whole node_send, out of line (the SDI sends' fallback) */
 /* main.c: a node synthesized at runtime (attr_reader entry) — bind to a baked SD / instantiate like a parsed body. */
 void   korb_synth_node_ready(NODE *n);
 void   korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node **es);   /* parse.c: the per-argc entries it built */
@@ -1747,12 +1740,10 @@ korb_ic_fill_raw(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t valid, k
     if (ic->ekey != KORB_IC_NONE && ic->cfunc_ok == 0) ic->cfunc_ok = korb_bi_tag_code(vm, klass);
 }
 
-/* The same, for a site's own cache: a shared one (EXPERIMENT acct45) is only ever refreshed by korb_cc_intern. */
 static inline void
 korb_ic_fill(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t serial, korb_value klass, struct korb_method *m,
              korb_value def_class, uint8_t kind, uint32_t argc, uint32_t mid)
 {
-    if (UNLIKELY(ic->shared)) { korb_cc_check_fail(ic, kind); return; }
     /* EXPERIMENT acct48: a bound site (vm->dc_n: any exist) keeps its direct call when the refill lands on the same
      * method (a serial bump: railsbench refills every site about once per 250 requests); another method unbinds it */
     if (UNLIKELY(vm->dc_n != 0) && !ic->poly) korb_dc_refill(vm, ic, m);

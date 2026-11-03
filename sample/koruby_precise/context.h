@@ -33,13 +33,7 @@
 #include "aro_gc_effect.h"   /* ARO_MAYGC / ARO_NOGC / ARO_BORROW markers */
 
 #define LIKELY(expr)   __builtin_expect(!!(expr), 1)
-#if defined(ASTRO_SD_PATCH) && defined(KORB_SD_COLD)
-// EXPERIMENT: a cold call makes gcc move UNLIKELY paths of woven SDs to .text.unlikely; __errno_location is a side-effect-free stand-in.
-void korb_sd_cold_path(void) __asm__("__errno_location") __attribute__((cold));
-#define UNLIKELY(expr) (__builtin_expect(!!(expr), 0) && (korb_sd_cold_path(), 1))
-#else
 #define UNLIKELY(expr) __builtin_expect(!!(expr), 0)
-#endif
 
 /* -----------------------------------------------------------------------------
  * Tagged korb_value.
@@ -1759,10 +1753,8 @@ struct korb_vm {
     /* EXPERIMENT KORB_TYHINT: observe operand kinds per node_eq / node_aref site (KORUBY_TYHINT); the observed
      * nodes, for the exit dump and the bake */
     bool ty_observe;
-    /* EXPERIMENT acct45 (shared call caches): (kind, klass, mid, argc, smid) -> one korb_inlcache for every site */
-    bool cc_share, cc_check, send_inl; struct korb_dc_ent *dc_tab; uint32_t dc_cap, dc_n; uint64_t dc_calls, dc_patches, dc_unbound, dc_resets;   /* dc_*: EXPERIMENT acct48 (direct entry calls) */
-    uint8_t dc_check, dc_rets; struct korb_dc_chk *dc_chk; uint32_t dc_chk_cap, dc_chk_n; uint64_t dc_conflicts;   /* KORUBY_DC_CHECK: a call instruction reached for two callees */
-    struct korb_inlcache **cc_tab; uint32_t cc_cap, cc_n; uint64_t cc_interns, cc_hits, cc_patches, cc_fills, cc_fill_own, cc_fill_shared, cc_patch0, cc_probes;
+    struct korb_dc_ent *dc_tab; uint32_t dc_cap, dc_n; uint64_t dc_calls, dc_patches, dc_unbound, dc_resets;   /* dc_*: EXPERIMENT acct48 (direct entry calls) */
+    uint8_t dc_check; struct korb_dc_chk *dc_chk; uint32_t dc_chk_cap, dc_chk_n; uint64_t dc_conflicts;   /* KORUBY_DC_CHECK: a call instruction reached for two callees */
     struct Node **ty_nodes; uint32_t ty_n, ty_capa;
     /* set when Integer#[] is redefined: node_aref's Integer bit-test fast path
      * then deopts.  optcarrot does ~5M Fixnum n[bit] tests/run; the fast path
