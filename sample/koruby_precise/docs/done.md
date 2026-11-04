@@ -3,6 +3,15 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-05 に入れたもの: Socket の autoclose = false が、回収のときに fd を閉じていた
+
+- `Socket.for_fd(fd)` で作り `autoclose = false` にした socket を GC が回収すると、fd を閉じていた（元の socket の close が
+  EBADF）。BasicSocket が IO#autoclose= を上書きして @autoclose だけを立て、回収のときに読む印（__keep_fd）を付けていなかった。
+  35cf371e（10/21、捨てられた IO の fd を GC が閉じる）からの退行。上書き（autoclose= / autoclose?）を消し、IO のものを使う
+  （閉じた socket では IOError、CRuby と同じ）。
+- rubyspec library/socket/basicsocket の for_fd・local_address・remote_address が GC 負荷（BARUBY_GC_STRESS=64）でだけ
+  err になっていた。hand test: socket_for_fd_autoclose_1105.rb（直す前は GC.start で違う）。library/socket と core/io の sweep は同じ。
+
 ## 2026-11-04 に入れたもの: 既定の GC を copy_gen にする
 
 - Makefile の `GC ?= copy` を `GC ?= copy_gen`（世代別の copying）にした。今日までの Redmine・railsbench・optcarrot の計測と

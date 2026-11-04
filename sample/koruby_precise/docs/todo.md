@@ -5,6 +5,16 @@
 
 
 
+## 未: 特異クラスが増え続け、ObjectSpace.each_object(Module) が遅くなる (2026-11-05)
+
+gem の回帰検査で simplecov の spec 5 本が 200 秒の時間切れ（10/28 は 1 本 40〜90 秒）。spec/simple_cov/configuration_spec.rb 単独で
+ik2n（92916e48）27 秒、ik2p（317431a1）194 秒、master 1db0bc4b 196 秒。間の 4 commit はクラスの特異クラスを klass 語に置く 2 つと
+ピン領域の 2 つ（KORUBY_QUAR を変えても同じ）。時間の 87% は korb_obj_kind_of_p の superclass を辿るループ（__heap_objects__(Module)
+が 6,409 回、Module#descendants ほかの each_object）。spec の途中で数えると、モジュールが 62,639 個（ik2n は 4,375）、
+`#<Class:#<Class:…` の特異クラスの特異クラスが 80 段まで積み上がっている。小さな例でも each_object(Module) が返す特異クラスは
+CRuby 66・ik2n 93・master 634。korb_dispatch_class は作らない（いちばん近い作られたものを返す）ので、どこで作られるかは未確認。
+trials/2026-11-05-koruby-call-paths（logs/simplecov.data、wt-gcb-fp の --plain）。
+
 ## 未: 演算子で呼ぶ private メソッドが外から呼べる (2026-11-04)
 
 `class P; private def <<(x) = 1; end; P.new << 2` は CRuby では NoMethodError（private method '<<' called）、koruby は 1 を返す。

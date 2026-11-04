@@ -209,10 +209,6 @@ class BasicSocket < IO
     super
   end
 
-  # autoclose = false detaches #close from the descriptor (IO#close honours it).
-  def autoclose? = @autoclose.nil? ? true : @autoclose
-  def autoclose=(v); @autoclose = v ? true : false; v; end
-
   # recvfrom → [data, sender_address].  The blocking form parks and retries;
   # "poll said readable" is not a promise that the next call won't block.
   # An optional third argument is an output buffer: it is filled in place and
