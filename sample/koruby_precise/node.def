@@ -3192,7 +3192,7 @@ static inline __attribute__((always_inline)) bool
 korb_sdi_mask_ok(CTX *c, const korb_value kl, const unsigned k)
 {
     const KorbClass *const kc = VAL2CLASS(kl);
-    if (LIKELY(kc->sdi_serial == c->vm->method_serial && ((kc->sdi_known >> k) & 1u) && !c->vm->refinements_active))
+    if (LIKELY(kc->sdi_serial == c->vm->method_serial && ((kc->sdi_known >> k) & 1u) && c->refinements == KORB_NIL))
         return (kc->sdi_ok >> k) & 1u;
     return korb_sdi_class_ok(c, kl, k);
 }
@@ -3214,7 +3214,7 @@ korb_sdi_alt_##K(CTX *c, NODE *n, korb_value *slots, uint32_t mid, int32_t self_
         BODY \
     } \
     /* another class's method in a current cache (Symbol#to_sym at a to_sym site): korb_send_alt's tag hit, minus 2 hops */ \
-    if (!c->vm->refinements_active && ic->cfunc_ok) { \
+    if (c->refinements == KORB_NIL && ic->cfunc_ok) { \
         const korb_value rr_ = slots[-(korb_sword_t)(ARGC) - 1]; \
         if (korb_recv_tag_is(rr_, ic->cfunc_ok)) { \
             if (ic->ekey != KORB_IC_NONE) return korb_send_entry_hit(c, slots, ic, (ARGC), mid);   /* a builtin's Ruby method */ \

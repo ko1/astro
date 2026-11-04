@@ -1966,7 +1966,7 @@ korb_str_interp(CTX *c, korb_value *slots, korb_ref aref, korb_value part, uint3
      * defines some, so every "#{int}" dispatched #to_s and built a temporary). */
     struct korb_vm *const vm = c->vm;
     const bool scalar = FIXNUM_P(p) || p == KORB_NIL || p == KORB_TRUE || p == KORB_FALSE || SYMBOL_P(p) || KORB_FLOAT_P(p);
-    if (!scalar || UNLIKELY(vm->refinements_active) ||
+    if (!scalar || UNLIKELY(c->refinements != KORB_NIL) ||
         UNLIKELY(vm->s2s_serial != vm->method_serial ? !korb_scalar_to_s_check(vm) : !vm->s2s_ok)) {
         RESULT tsr = korb_send(c, slots, korb_intern_lit(c->vm, "to_s", 4), 0, 0);   /* recv = pref slot */
         if (UNLIKELY(tsr.state != KORB_NORMAL)) return tsr;
@@ -8149,6 +8149,9 @@ korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body, NODE *
      * `&nil` opts out: the streamlined path never sees the block it must refuse. */
     m->simple_entry = m->no_block ? NULL : entry;
     m->opt_entries = korb_opt_entries_build(c, m, uses_block);
+    if (UNLIKELY(m->refine_set != KORB_NIL)) {   /* the short invokes and entries never install a set: none for this one */
+        m->is_simple = 0; m->simple_blk = 0; m->simple_entry = NULL; m->opt_entries = NULL;
+    }
     /* Auto-attr: a method whose body is exactly `@ivar` (no params, no block)
      * is an attr_reader — dispatch returns the ivar directly, skipping a frame.
      * A multi-statement body roots at node_seq, so only the bare single-read
@@ -10434,7 +10437,7 @@ korb_obj_eq_default_p(CTX *c, const korb_value v, const bool neq)
 {
     struct korb_vm *const vm = c->vm;
     const korb_value dcls = korb_hdr_klass(v);
-    if (!KORB_CLASS_P(dcls) || UNLIKELY(vm->refinements_active)) return false;   /* a refined == decides per site */
+    if (!KORB_CLASS_P(dcls) || UNLIKELY(c->refinements != KORB_NIL)) return false;   /* a refined == decides per site */
     korb_value d = KORB_NIL;
     const struct korb_method *const m = korb_mcache_find(vm, dcls, vm->mid_eq, &d);
     if (m == NULL || m->kind != KORB_METHOD_CFUNC || (m->rfn != korb_m_obj_equal && m->rfn != korb_m_obj_eq)) return false;
@@ -11524,7 +11527,7 @@ static inline bool
 korb_pat_plain_array(CTX *c, korb_value v)
 {
     return KORB_ARRAY_P(v) && !(((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_KLASS) &&
-           !UNLIKELY(c->vm->refinements_active);   /* a refined Array#deconstruct is observable */
+           !UNLIKELY(c->refinements != KORB_NIL);   /* a refined Array#deconstruct is observable */
 }
 
 /* CRuby compiles a pattern's `#deconstruct` / `#deconstruct_keys` guard as a
@@ -11645,7 +11648,7 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
          * dispatch → route these through the real #=== method.  Class/Regexp/
          * literal patterns keep the fast path. */
         if (KORB_PROC_P(pv.value) || KORB_OBJECT_P(pv.value) || KORB_RANGE_P(pv.value) ||
-            UNLIKELY(c->vm->refinements_active || c->vm->eqq_redefined)) {   /* a refined / reopened #=== must win over korb_case_eq */
+            UNLIKELY(c->refinements != KORB_NIL || c->vm->eqq_redefined)) {   /* a refined / reopened #=== must win over korb_case_eq */
             cur[0] = pv.value; cur[1] = KORB_REF_GET(subjref);
             RESULT er = korb_send(c, cur + 2, korb_intern_lit(c->vm, "===", 3), p->line, 1);
             if (UNLIKELY(er.state != KORB_NORMAL)) return er;
@@ -11693,7 +11696,7 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
                              if (!korb_case_eq(c, cv.value, KORB_REF_GET(subjref))) { korb_pat_note_eqq(c, cv.value, KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); } }
         /* materialize the hash at cur[0]: a real Hash directly, else via the
          * object's #deconstruct_keys (Struct/Data/custom pattern-match hook). */
-        if (KORB_HASH_P(KORB_REF_GET(subjref)) && !UNLIKELY(c->vm->refinements_active)) {
+        if (KORB_HASH_P(KORB_REF_GET(subjref)) && !UNLIKELY(c->refinements != KORB_NIL)) {
             cur[0] = KORB_REF_GET(subjref);        /* a refined Hash#deconstruct_keys is observable */
         }
         else {

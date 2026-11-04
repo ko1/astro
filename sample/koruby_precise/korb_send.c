@@ -89,7 +89,7 @@ __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
               struct korb_inlcache *ic, korb_value caller_self)
 {
-    if (LIKELY(!c->vm->refinements_active) &&
+    if (LIKELY(c->refinements == KORB_NIL) &&   /* refinements are lexical: only a refined scope's call can see one */
         ic->cfunc_ok) {
         const korb_value recv = slots[-(korb_sword_t)argc - 1];
         if (korb_recv_tag_is(recv, ic->cfunc_ok)) {
@@ -221,7 +221,7 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
      * still fit).  korb_send_impl re-staged the window and re-resolved per call; psych's
      * visitor does ~2M public_send per load.  public_send takes public methods only. */
     if (UNLIKELY(mid == vm->mid_send || mid == vm->mid___send__ || mid == vm->mid_public_send) &&
-        klass != KORB_NIL && argc >= 1 && SYMBOL_P(slots[-(korb_sword_t)argc]) && !vm->refinements_active &&
+        klass != KORB_NIL && argc >= 1 && SYMBOL_P(slots[-(korb_sword_t)argc]) && c->refinements == KORB_NIL &&
         !korb_send_user_p(vm, klass, mid) && !(vm->send_undef_cnt != 0 && korb_method_undefed_p(c->vm, klass, mid))) {
         const uint32_t rmid = SYM2ID(slots[-(korb_sword_t)argc]);
         korb_value def_class = KORB_NIL;
@@ -411,14 +411,14 @@ korb_new_with_init(CTX *c, korb_value *slots, korb_value flink, uint32_t argc, s
     const korb_value obj = UNWRAP(korb_obj_new(c, slots, recv));   /* may GC (bumps serial → next call re-resolves) */
     if (init) {
         korb_value *const base = slots - argc;
-        if (LIKELY(init->is_simple)) {     /* fixed-arity initialize → streamlined invoke (skips kw/opt/rest handling) */
+        if (LIKELY(init->is_simple && c->refinements == KORB_NIL)) {   /* fixed arity → the short invoke (keeps the caller's refinement set) */
             base[-1] = obj;                /* stage obj as self at the frame's bottom header */
             const RESULT ir = korb_invoke_simple(c, slots, init, argc, korb_flink_line(flink), vm->mid_initialize, obj, idef);
             if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;   /* a raise, or return/throw/break aimed further out */
             return RESULT_OK(base[-1]);    /* the (possibly moved) obj */
         }
         base[-1] = obj;                    /* stage obj as self at recv_slot (slots[-argc-1]) */
-        if (korb_opt_call_p(init, argc) && LIKELY(!vm->refinements_active)) {   /* psych's Node#initialize: 1.9M per load */
+        if (korb_opt_call_p(init, argc) && LIKELY(c->refinements == KORB_NIL)) {   /* psych's Node#initialize: 1.9M per load */
             const RESULT ir = korb_invoke_opt(c, slots, init, argc, korb_flink_line(flink), vm->mid_initialize);
             if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
             return RESULT_OK(base[-1]);
@@ -596,7 +596,7 @@ korb_deopt_send_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
     slots[2] = 0;                                         /* callee base[-2] (EP) */
     korb_value *const top = slots + argc + 4;
     /* a simple method's own entry, as a send-site hit does */
-    if (m->simple_entry != NULL && m->kind == KORB_METHOD_ISEQ && argc == (uint32_t)m->params_cnt && LIKELY(!vm->refinements_active)) {
+    if (m->simple_entry != NULL && m->kind == KORB_METHOD_ISEQ && argc == (uint32_t)m->params_cnt && LIKELY(c->refinements == KORB_NIL)) {
         korb_id_set(top - argc, (korb_value)((uintptr_t)m | KORB_FID_METHOD));
         const RESULT r = (*m->simple_entry->head.dispatcher)(c, m->simple_entry, top);
         *out = LIKELY(r.state == KORB_NORMAL) ? r : korb_call_ret_cold(c, r, top[-(korb_sword_t)argc - 3], mid, korb_id_get(top - argc));
@@ -804,9 +804,9 @@ korb_blk_ic_invoke(CTX *c, korb_value *slots, struct korb_method *const m, korb_
 {
     RESULT r = m->kind != KORB_METHOD_ISEQ
         ? korb_blk_cfunc_call(c, slots, m, mid, line, argc, def_class, block, def_env, captured_self)
-        : (m->is_simple && (LIKELY(!c->vm->refinements_active) || m->refine_set == c->refinements))   /* korb_invoke_simple keeps the caller's set */
+        : (m->is_simple && LIKELY(c->refinements == KORB_NIL))   /* korb_invoke_simple keeps the caller's set (m has none: korb_class_def_method) */
         ? korb_invoke_simple(c, slots, m, argc, line, mid, self, def_class)
-        : (m->simple_blk && argc == (uint32_t)m->params_cnt && LIKELY(!c->vm->refinements_active))
+        : (m->simple_blk && argc == (uint32_t)m->params_cnt && LIKELY(c->refinements == KORB_NIL))
         ? korb_invoke_blk(c, slots, m, argc, line, mid, block, def_env, KORB_CSELF_VAL(captured_self))
         : korb_invoke_method(c, slots, m, argc, line, mid, self, def_class, block, def_env, KORB_CSELF_VAL(captured_self));
     if (own && r.state == KORB_BREAK && korb_break_owned(c, block, def_env)) r.state = KORB_NORMAL;   /* `break [v]` in the block = the call's value */
@@ -879,8 +879,8 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, stru
     }
     if (UNLIKELY(m == NULL))   /* method_missing / NoMethodError, include on main */
         return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
-    /* korb_invoke_simple keeps the caller's refinement set (none here): only for a callee with none */
-    if (LIKELY(m->kind == KORB_METHOD_ISEQ && m->is_simple) && (LIKELY(!vm->refinements_active) || m->refine_set == KORB_NIL))
+    /* korb_invoke_simple keeps the caller's refinement set: only when it has none (an is_simple callee has none) */
+    if (LIKELY(m->kind == KORB_METHOD_ISEQ && m->is_simple) && LIKELY(c->refinements == KORB_NIL))
         return korb_invoke_simple(c, slots, m, argc, korb_flink_line(flink), mid, self, def_class);
     /* an inherited builtin called bare (`itself`, `freeze`, `respond_to?`): self is staged at base[-1] as a receiver */
     if (m->kind == KORB_METHOD_CFUNC && !m->uses_block && LIKELY(m->params_cnt < 0 || (uint32_t)m->params_cnt == argc))
@@ -890,7 +890,7 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, stru
         return r;   /* attr / non-simple ISEQ (liquid-il's RuntimeHelpers.lookup / ip / to_num) */
     /* a define_method'd method (class_attribute's readers) or a global builtin (`__clock_gettime`) called bare:
      * korb_call_impl re-resolved them with a respond_to? walk and a full send (railsbench: ~60k an iteration) */
-    if ((m->kind == KORB_METHOD_DM || m->kind == KORB_METHOD_BUILTIN) && LIKELY(!vm->refinements_active))
+    if ((m->kind == KORB_METHOD_DM || m->kind == KORB_METHOD_BUILTIN) && LIKELY(c->refinements == KORB_NIL))
         return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, def_class, NULL, NULL, NULL, KORB_FLINK_FRAMED(flink));
     return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
 }
@@ -933,7 +933,7 @@ korb_kw_dense_call_p(const CTX *c, const struct korb_method *m, const struct kor
                      uint32_t pos_argc, const uint32_t *kw_syms, uint32_t kw_argc)
 {
     if (pos_argc != (uint32_t)m->params_cnt || pos_argc != m->req_cnt || kw_argc != kw->count || m->uses_backref ||
-        c->def_definee != KORB_NIL || c->cvar_cref != KORB_NIL || c->vm->refinements_active)
+        c->def_definee != KORB_NIL || c->cvar_cref != KORB_NIL || c->refinements != KORB_NIL || m->refine_set != KORB_NIL)
         return false;
     for (uint32_t j = 0; j < kw_argc; j++)
         if (kw_syms[j] != kw->entries[j].mid || kw->entries[j].slot != pos_argc + j) return false;
@@ -1066,13 +1066,13 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t 
                                            korb_blk_passed(block, def_env, captured_self), &def_class);
                     self = slots[-(korb_sword_t)argc - 1];   /* the warning may GC */
                 }
-                if (LIKELY(um->is_simple && (LIKELY(!vm->refinements_active) || um->refine_set == c->refinements)))   /* korb_invoke_simple keeps the caller's set */
+                if (LIKELY(um->is_simple && c->refinements == KORB_NIL))   /* korb_invoke_simple keeps the caller's set */
                     return korb_invoke_simple(c, slots, um, argc, line, mid, self, def_class);
-                if (um->simple_blk && argc == (uint32_t)um->params_cnt && LIKELY(!vm->refinements_active)) {
+                if (um->simple_blk && argc == (uint32_t)um->params_cnt && LIKELY(c->refinements == KORB_NIL)) {
                     slots[-(korb_sword_t)argc - 1] = self;
                     return korb_invoke_blk(c, slots, um, argc, line, mid, block, def_env, KORB_CSELF_VAL(captured_self));
                 }
-                if (korb_opt_blk_call_p(um, argc) && LIKELY(!vm->refinements_active)) {
+                if (korb_opt_blk_call_p(um, argc) && LIKELY(c->refinements == KORB_NIL)) {
                     slots[-(korb_sword_t)argc - 1] = self;
                     return korb_invoke_opt_blk(c, slots, um, argc, line, mid, block, def_env, KORB_CSELF_VAL(captured_self));
                 }
@@ -1265,12 +1265,12 @@ korb_invoke_self(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc
         *out = RESULT_OK(slots[-(korb_sword_t)argc]);
         return true;
       case KORB_METHOD_ISEQ:   /* non-simple (rest/opt/post/kw/block) */
-        if (m->simple_blk && argc == (uint32_t)m->params_cnt && LIKELY(!c->vm->refinements_active)) {   /* uses the block, called without one */
+        if (m->simple_blk && argc == (uint32_t)m->params_cnt && LIKELY(c->refinements == KORB_NIL)) {   /* uses the block, called without one */
             slots[-(korb_sword_t)argc - 1] = self;
             *out = korb_invoke_blk(c, slots, m, argc, line, mid, NULL, NULL, KORB_NIL);
             return true;
         }
-        if (korb_opt_blk_call_p(m, argc) && LIKELY(!c->vm->refinements_active)) {
+        if (korb_opt_blk_call_p(m, argc) && LIKELY(c->refinements == KORB_NIL)) {
             slots[-(korb_sword_t)argc - 1] = self;
             *out = korb_invoke_opt_blk(c, slots, m, argc, line, mid, NULL, NULL, KORB_NIL);
             return true;
@@ -2352,7 +2352,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
             /* a simple method without a block (a user ==, &:sym's callee): its own entry, as a cached send hit,
              * not korb_dispatch_method's kind cascade */
             if (block == NULL && um->kind == KORB_METHOD_ISEQ && um->is_simple && um->simple_entry != NULL &&
-                argc == (uint32_t)um->params_cnt && LIKELY(!vm->refinements_active))
+                argc == (uint32_t)um->params_cnt && LIKELY(c->refinements == KORB_NIL))
                 return korb_send_entry_direct(c, slots, um, argc, mid);
             return korb_dispatch_method(c, slots, um, mid, line, argc, def_class, block, def_env, captured_self, true);
         }
@@ -3071,19 +3071,15 @@ korb_dispatch_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t 
             }
         }
         if (LIKELY(m->is_simple)) {
-            /* korb_invoke_simple cannot install the callee's refinement set, so
-             * once refinements are live a simple method is demoted on first call
-             * and takes korb_invoke_method from then on. */
-            if (LIKELY(!c->vm->refinements_active))
+            /* korb_invoke_simple keeps the caller's refinement set: a refined caller takes korb_invoke_method (m has none) */
+            if (LIKELY(c->refinements == KORB_NIL))
                 return korb_invoke_simple(c, slots, m, argc, line, mid, self, def_class);
-            m->is_simple = 0;
-            if (m->refine_set != KORB_NIL) { m->simple_entry = NULL; m->opt_entries = NULL; }   /* no cache takes its entry */
         }
-        if (m->simple_blk && argc == (uint32_t)m->params_cnt && LIKELY(!c->vm->refinements_active)) {   /* `def m(x) ... yield / block_given?`, with or without a block */
+        if (m->simple_blk && argc == (uint32_t)m->params_cnt && LIKELY(c->refinements == KORB_NIL)) {   /* `def m(x) ... yield / block_given?`, with or without a block */
             slots[-(korb_sword_t)argc - 1] = self;
             return korb_invoke_blk(c, slots, m, argc, line, mid, block, def_env, KORB_CSELF_VAL(captured_self));
         }
-        if (korb_opt_blk_call_p(m, argc) && LIKELY(!c->vm->refinements_active)) {   /* `def m(a, b = 1)`, any block */
+        if (korb_opt_blk_call_p(m, argc) && LIKELY(c->refinements == KORB_NIL)) {   /* `def m(a, b = 1)`, any block */
             slots[-(korb_sword_t)argc - 1] = self;
             return korb_invoke_opt_blk(c, slots, m, argc, line, mid, block, def_env, KORB_CSELF_VAL(captured_self));
         }
@@ -3418,14 +3414,14 @@ korb_invoke_blk(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc,
     return r;
 }
 
-static inline bool korb_opt_call_p(const struct korb_method *m, uint32_t argc) {
-    return m->kind == KORB_METHOD_ISEQ && m->opt_defaults != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt &&
+static inline bool korb_opt_call_p(const struct korb_method *m, uint32_t argc) {   /* korb_invoke_opt keeps the caller's refinement set */
+    return m->kind == KORB_METHOD_ISEQ && m->refine_set == KORB_NIL && m->opt_defaults != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt &&
            m->kw_info == NULL && m->rest_slot < 0 && m->post_cnt == 0 && !m->uses_block && !m->no_block;
 }
 
 /* korb_opt_call_p, the block allowed (korb_invoke_opt_blk lays it) */
 static inline bool korb_opt_blk_call_p(const struct korb_method *m, uint32_t argc) {
-    return m->kind == KORB_METHOD_ISEQ && m->opt_defaults != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt &&
+    return m->kind == KORB_METHOD_ISEQ && m->refine_set == KORB_NIL && m->opt_defaults != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt &&
            m->kw_info == NULL && m->rest_slot < 0 && m->post_cnt == 0 && !m->no_block;
 }
 
@@ -3829,7 +3825,7 @@ korb_super(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc
         KORB_OBJECT_P(self) &&
         sc->serial == vm->method_serial && sc->klass == VAL2OBJ(self)->klass &&
         sc->cur == (const struct korb_method *)((uintptr_t)entry_cell & ~(uintptr_t)7u) && sc->m != NULL &&
-        sc->m->kind == KORB_METHOD_ISEQ && LIKELY(!vm->refinements_active) &&
+        sc->m->kind == KORB_METHOD_ISEQ && LIKELY(c->refinements == KORB_NIL) &&
         (sc->m->is_simple || ((sc->m->simple_entry != NULL || sc->m->opt_entries != NULL) && (block == NULL || !sc->m->uses_block)))) {
         struct korb_method *const m = sc->m;
         for (uint32_t j = 0; j < argc; j++) slots[4 + j] = slots[-(korb_sword_t)argc + j];
@@ -4106,7 +4102,7 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
     slots[3] = self;                              /* base[-1]         */
     /* the short invokes, as a cached send takes them (psych's ToRuby#accept → super: 2M per load) */
     korb_value *const cur = slots + 4 + argc;
-    if (LIKELY(!c->vm->refinements_active)) {
+    if (LIKELY(c->refinements == KORB_NIL)) {
         if (m->is_simple) return korb_invoke_simple(c, cur, m, argc, line, mid, self, found_def);
         if (m->simple_blk && argc == (uint32_t)m->params_cnt)   /* with or without a block */
             return korb_invoke_blk(c, cur, m, argc, line, mid, block, def_env, captured_self);

@@ -1687,7 +1687,7 @@ korb_ic_fill_raw(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t valid, k
     if (UNLIKELY(vm->refinements_active) && m->refine_set != KORB_NIL) return;   /* the entry cannot install its refinements */
     if (m->simple_entry != NULL && argc == (uint32_t)m->params_cnt) {   /* ISEQ simple entry or attr_reader (its ivar node) */
         ic->body = m->simple_entry; ic->ekey = klass;
-    } else if (m->opt_entries != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt && !vm->refinements_active) {
+    } else if (m->opt_entries != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt) {   /* none for a refined method (korb_class_def_method) */
         NODE *const e = m->opt_entries[argc - m->req_cnt];   /* optionals left out: korb_opt_entries_build */
         ic->body = e; ic->ekey = klass;
     }

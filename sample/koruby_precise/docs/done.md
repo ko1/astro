@@ -3,6 +3,22 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-04 に入れたもの: refinement で遅くなるのを、refine / using に関わるコードだけにする
+
+- これまでは `refine` が一度でも走ると（vm->refinements_active）、呼ばれた単純メソッドを片端から is_simple = 0 に落とし、
+  C からの send の速い入口や、組み込みを dispatch せずに呼ぶ近道も閉じていた。Redmine・lobsters は net-imap の
+  response_parser.rb（Regexp#- の refinement）だけでこれが立ち、全体が遅い経路を通っていた。
+- 集合を入れ替えない短い呼び出し（korb_invoke_simple / invoke_blk / invoke_opt / entry）は、refine_set を持たないメソッドを、
+  refinement の無い場所（c->refinements == nil）から呼ぶときだけにする。refined な場所で定義したメソッドは
+  korb_class_def_method で is_simple / simple_blk / entry を落とし、korb_opt_call_p も refine_set を見る。地点キャッシュの命中は
+  埋めるときに c->refinements == nil を確かめているので判定を足さない。組み込みの近道（korb_send_alt の C メソッド命中、SDI、
+  scalar の to_s、既定の ==、パターンの deconstruct、cext の rb_funcall）は c->refinements != nil の場所でだけ止める。
+- sp4、AOT、copy_gen、Redmine（trials/2026-11-04-redmine-cache-flush の ra13、5 巡の中央値の中央）: 373.93 → 357.56 ms（−4.4%）。
+- hand test: refine_scoped_calls_1104.rb（refined な場所で定義したメソッドは、地点キャッシュ・C からの #hash / #==・super・
+  .new の initialize・ブロック・省略可能な引数・send のどれから呼んでも自分の refinement で走り、外で定義したメソッドは refined な
+  場所から呼ばれても見ない）。make test（copy / copy_gen）と STRESS（copy_gen）は 12af02c3 と同じ結果。rubyspec sweep
+  （3,752 ファイル）と refinement の spec、CRuby test/ruby の test_refinement ほか 15 ファイルも同じ。
+
 ## 2026-11-04 に入れたもの: ブロックの呼び出しと C イテレータの yield を軽くする（yb1 + yb2）
 
 - ブロック付きのメソッド呼び出し（`korb_send_blk_ic_x`）は、inline cache の当たりを最初に見て、当たればすぐ呼ぶ。外れの判定は

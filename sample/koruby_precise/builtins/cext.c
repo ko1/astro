@@ -541,7 +541,7 @@ kcx_send_fast(CTX *c, korb_value recv, uint32_t mid, int argc, const KVALUE *arg
 {
     struct korb_vm *const vm = c->vm;
     if (!KORB_OBJECT_P(recv) || (((const AroObjectHeader *)(uintptr_t)recv)->flags & KORB_FL_HAS_KLASS) ||
-        KORB_OBJ_MAIN_P(recv) || vm->refinements_active) return false;
+        KORB_OBJ_MAIN_P(recv) || c->refinements != KORB_NIL) return false;
     korb_value def = KORB_NIL;
     struct korb_method *const m = korb_mcache_find(vm, VAL2OBJ(recv)->klass, mid, &def);
     if (m == NULL || m->kind != KORB_METHOD_ISEQ || !m->is_simple || (uint32_t)m->params_cnt != (uint32_t)argc ||
