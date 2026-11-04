@@ -3,6 +3,13 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-04 に入れたもの: 既定の GC を copy_gen にする
+
+- Makefile の `GC ?= copy` を `GC ?= copy_gen`（世代別の copying）にした。今日までの Redmine・railsbench・optcarrot の計測と
+  ゲートはすべて copy_gen で取っている。copy は `make GC=copy` で引き続き選べる。
+- master の木で make test（生成コーパスを含む 126,216 行）: 違うのは前と同じ hand の 3 ファイルと spec/gc_000・process_000
+  （環境で値が変わる）。rubyspec sweep 32,547 / 32,548。
+
 ## 2026-11-04 に入れたもの: 要素の #inspect が文字列でない値を返すとき、#to_s を 2 回呼んでいた
 
 - `[obj].inspect` / `{k: obj}.inspect` で、要素の #inspect の結果の #to_s も文字列でないとき、koruby は既定の表示を作るために

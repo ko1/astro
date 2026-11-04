@@ -70,8 +70,8 @@ BIGNUM_LIBS := $(BIGNUM_LIBS_$(BIGNUM))
 # builds); enable with `make ASTRO_DEBUG=1` for bug hunts.
 ASTRO_DEBUG ?= 0
 
-# GC backend selector — default copy (moving) from day one (v2_design §9.1).
-GC ?= copy
+# GC backend selector — default copy_gen (generational copying; copy was the default until 2026-11-04).
+GC ?= copy_gen
 GC_NUM_none             := 1
 GC_NUM_mark             := 2
 GC_NUM_mark_gen         := 3
