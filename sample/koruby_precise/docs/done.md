@@ -3,6 +3,16 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-04 に入れたもの: ブロックの中の binding で外側のローカルに local_variable_set しても、外側の変数が変わらない
+
+- `def m; x = 0; [1].each { binding.local_variable_set(:x, 5) }; x; end` が CRuby は 5、koruby は 0 だった。`yield` のブロック・
+  `proc.call`・ブロックの中で取って外で使う binding も同じ。`korb_m_bind_lvset` が名前表の通し番号でいちばん内側の環境に
+  書いていた。`local_variable_get` と同じく、名前表の（何段外か・何番目か）の場所に書く（`korb_bind_env_set`）。
+- yseq がループの前に外側の環境を覚えて大丈夫かを確かめる途中で見つけた（yseq とは関係なく、master でも出る）。
+- hand test: binding_lvset_outer_1104.rb（直す前のバイナリで違う。ASTRO_GC_STRESS=1 + PURGE で CRuby と同じ）。
+  rubyspec core/binding と kernel の binding / local_variables / eval、test/ruby の test_proc / test_eval / test_keyword /
+  test_iterator は直す前と同じ数。
+
 ## 2026-10-28 に入れたもの（11）: chunk の size・`class << obj` の中のブロックの def の定数（test/ruby の test_enum・test_class の退行）
 
 - ブロックの無い Enumerable#chunk / Lazy#chunk の Enumerator の #size が nil だった。CRuby は受け手の #size

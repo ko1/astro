@@ -6224,10 +6224,8 @@ static RESULT korb_m_bind_lvset(CTX *c, korb_value *slots, korb_ref self, korb_s
     KorbBinding *b = VAL2BIND(KORB_REF_GET(self));   /* re-read after the coercion (may GC) */
     const korb_value val = KORB_SLICE_GET(a, 1);
     const int i = korb_bind_find(b, sym);
-    if (i >= 0) {                                          /* existing frame local → write the env */
-        KorbEnv *e = VAL2ENV(b->env);
-        if (e->closed) korb_env_store(c, e, (uint32_t)i, val);
-        else e->loc[i] = val;
+    if (i >= 0) {                                          /* existing local → its (depth, index) cell, as lvget reads it */
+        korb_bind_env_set(c, b, (uint32_t)i, val);
         return RESULT_OK(val);
     }
     /* new local → the extra side-hash (frame can't grow) */
