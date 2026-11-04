@@ -792,12 +792,14 @@ static RESULT korb_m_ary_reverse_each(CTX *c, korb_value *slots, korb_ref self, 
         return korb_enum_each_like(c, er, KORB_REF_GET(self));
     }
     uint32_t i = VAL2ARY(KORB_REF_GET(self))->len;
+    struct korb_yseq ys;
+    CHECK(korb_yseq_init(c, slots, &ys, block, def_env, captured_self));
     while (i > 0) {
         i--;
         const KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
         if (i >= ary->len) continue;                           /* shrunk during iteration */
         korb_value elem = korb_ary_ptr(ary)[i];
-        RESULT r = korb_block_yield(c, slots, block, def_env, &elem, 1, captured_self);
+        RESULT r = korb_yseq_call(c, &ys, &elem, 1);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     }
     return RESULT_OK(KORB_REF_GET(self));
@@ -838,9 +840,11 @@ static RESULT korb_m_ary_each_slice(CTX *c, korb_value *slots, korb_ref self, ko
         const RESULT er = korb_enum_new(c, slots + 3, KORB_REF_GET(out), slots[2]);
         return korb_enum_each_like(c, er, KORB_REF_GET(self));   /* self read after the alloc */
     }
+    struct korb_yseq ys;
+    CHECK(korb_yseq_init(c, slots + 3, &ys, block, def_env, &slots[1]));   /* rooted self */
     for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(out))->len; i++) {
         korb_value sl = korb_ary_ptr(VAL2ARY(KORB_REF_GET(out)))[i];
-        RESULT r = korb_block_yield(c, slots + 3, block, def_env, &sl, 1, &slots[1]);   /* rooted self */
+        RESULT r = korb_yseq_call(c, &ys, &sl, 1);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     }
     return RESULT_OK(KORB_REF_GET(self));    /* Ruby 4.0: block form returns the receiver */
@@ -1074,8 +1078,10 @@ static RESULT korb_int_iter(CTX *c, korb_value *slots, korb_ref self, korb_slice
         slots[1] = UNWRAP(korb_enum_desc(c, slots + 1, KORB_REF_GET(self), meth));
         return korb_enum_new(c, slots + 2, KORB_REF_GET(dst), slots[1]);
     }
-    if (up) for (korb_sword_t i = from; i <= to; i++) { korb_value iv = LONG2FIX(i); RESULT r = korb_block_yield(c, slots, block, def_env, &iv, 1, cself); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
-    else    for (korb_sword_t i = from; i >= to; i--) { korb_value iv = LONG2FIX(i); RESULT r = korb_block_yield(c, slots, block, def_env, &iv, 1, cself); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
+    struct korb_yseq ys;
+    CHECK(korb_yseq_init(c, slots, &ys, block, def_env, cself));
+    if (up) for (korb_sword_t i = from; i <= to; i++) { korb_value iv = LONG2FIX(i); RESULT r = korb_yseq_call(c, &ys, &iv, 1); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
+    else    for (korb_sword_t i = from; i >= to; i--) { korb_value iv = LONG2FIX(i); RESULT r = korb_yseq_call(c, &ys, &iv, 1); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_int_upto(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { return korb_int_iter(c, slots, self, a, block, def_env, cself, true, "upto"); }

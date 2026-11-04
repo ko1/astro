@@ -666,9 +666,15 @@ RESULT korb_call_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
 RESULT korb_blockarg_to_proc(CTX *c, korb_value *slots, korb_value *pslot, uint32_t line);
 
 /* yield to the current method's block.  `block_entry` / `def_env` /
- * `captured_self` are the (odd-tagged) reserved frame cells. */
-RESULT korb_yield(CTX *c, korb_value *slots, uint32_t argc, uint32_t line,
-                  korb_value block_entry, korb_value def_env, korb_value *captured_self);
+ * `captured_self` are the (odd-tagged) reserved frame cells; nil (0) = no block. */
+RESULT korb_yield_noblock(CTX *c, korb_value *slots, uint32_t line);
+static inline RESULT korb_yield(CTX *c, korb_value *slots, uint32_t argc, uint32_t line,
+                                korb_value block_entry, korb_value def_env, korb_value *captured_self) {
+    if (UNLIKELY(((uintptr_t)block_entry & 1u) == 0)) return korb_yield_noblock(c, slots, line);
+    /* def_env holds the raw PREV (odd slots / clean KorbEnv) — pass through */
+    return korb_block_yield(c, slots, (NODE *)(uintptr_t)((uintptr_t)block_entry & ~(uintptr_t)1u),
+                            (korb_value *)(uintptr_t)def_env, slots - argc, argc, captured_self);
+}
 RESULT korb_yield_outer(CTX *c, korb_value *slots, uint32_t argc, uint32_t line,
                         const korb_value *ep, uint32_t depth, int32_t trio_base);
 /* the same with keywords in the last arg (a marked Hash): bound the slow way (auto-splat and an empty `**` depend on it) */

@@ -3,6 +3,21 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-04 に入れたもの: ブロックの呼び出しと C イテレータの yield を軽くする（yb1 + yb2）
+
+- ブロック付きのメソッド呼び出し（`korb_send_blk_ic_x`）は、inline cache の当たりを最初に見て、当たればすぐ呼ぶ。外れの判定は
+  noinline の `korb_send_blk_miss` に出した。`korb_blk_ic_find` は、この道で呼べるメソッド（public か any_vis、ISEQ か
+  ブロックを使う CFUNC）だけを cache に入れる。`korb_yield` は static inline にし、ブロックが無いときの raise は外に出した。
+- korb_yseq（C イテレータの yield で、毎回の判定をループの前に一度だけする道）が、`&pr` で渡された Proc（lambda でも
+  refinement 付きでもないもの）と、配列 1 個をブロック引数 2 つ以上に展開する場合も扱う。どちらも速い道の外の
+  `korb_yseq_call_wide` で処理し、普通のブロックの速い道には判定を足さない。
+- yseq を使っていなかった C イテレータを移した: Range#map、Integer#upto / downto、Numeric#step、Array#reverse_each /
+  each_slice / flat_map / map! / uniq、Hash#transform_values / each_with_object。
+- sp4、AOT、copy_gen（trials/2026-10-31-method-cache-invalidation の結果 21・22）: yield のマイクロベンチ 0.77 倍、ブロック付き
+  呼び出し 0.84 倍、Range#map 0.76 倍、optcarrot +1.5%。Redmine は変わらない（ブロックの実行は 1 iteration の 1% 未満）。
+- hand test: yseq_fwd_splat_1104.rb・yseq_binding_escape_1104.rb（ループの途中で外側の環境が binding / proc に捕まる場合）。
+  make test（copy / copy_gen）と STRESS（copy_gen）は 4c95d211 と同じ結果。
+
 ## 2026-11-04 に入れたもの: ブロックの中の binding で外側のローカルに local_variable_set しても、外側の変数が変わらない
 
 - `def m; x = 0; [1].each { binding.local_variable_set(:x, 5) }; x; end` が CRuby は 5、koruby は 0 だった。`yield` のブロック・

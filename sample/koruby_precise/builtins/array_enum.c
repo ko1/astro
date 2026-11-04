@@ -745,11 +745,13 @@ static RESULT korb_m_ary_flat_map(CTX *c, korb_value *slots, korb_ref self, korb
         return er;
     }
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
+    struct korb_yseq ys;
+    CHECK(korb_yseq_init(c, slots + 1, &ys, block, def_env, cself));
     for (uint32_t i = 0; ; i++) {
         const KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
         if (i >= ary->len) break;
         slots[0] = korb_ary_ptr(ary)[i];
-        RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself);
+        RESULT r = korb_yseq_call(c, &ys, &slots[0], 1);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         slots[0] = r.value;                              /* root result */
         if (!KORB_ARRAY_P(slots[0]) && KORB_CONV_CANDIDATE(slots[0])) {   /* non-Array result → try #to_ary */
@@ -1528,10 +1530,12 @@ static RESULT korb_m_ary_uniq_b(CTX *c, korb_value *slots, korb_ref self, korb_s
     korb_ref dst = KORB_REF_AT(&slots[0]);
     slots[1] = UNWRAP(korb_ary_new(c, slots + 1, 0));              /* seen keys */
     korb_ref keys = KORB_REF_AT(&slots[1]);
+    struct korb_yseq ys;
+    CHECK(korb_yseq_init(c, slots + 3, &ys, block, def_env, cself));
     for (uint32_t i = 0; ; i++) {
         if (i >= VAL2ARY(KORB_REF_GET(self))->len) break;
         slots[2] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];   /* element */
-        RESULT r = korb_block_yield(c, slots + 3, block, def_env, &slots[2], 1, cself);
+        RESULT r = korb_yseq_call(c, &ys, &slots[2], 1);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         slots[3] = r.value;                                        /* key */
         bool seen;
@@ -1879,11 +1883,13 @@ static RESULT korb_m_ary_bsearch_index(CTX *c, korb_value *slots, korb_ref self,
 static RESULT korb_m_ary_map_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     (void)a; ARY_REQUIRE_BLOCK("Array#map!");   /* no block → Enumerator; frozen only bites when driven */
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    struct korb_yseq ys;
+    CHECK(korb_yseq_init(c, slots + 1, &ys, block, def_env, captured_self));
     for (uint32_t i = 0; ; i++) {
         const KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
         if (i >= ary->len) break;
         slots[0] = korb_ary_ptr(ary)[i];
-        RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, captured_self);
+        RESULT r = korb_yseq_call(c, &ys, &slots[0], 1);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         KorbArray *a2 = VAL2ARY(KORB_REF_GET(self));
         ARO_STORE(c, korb_ary_owner(a2), &korb_ary_ptr(a2)[i], r.value);
@@ -2048,10 +2054,12 @@ static RESULT korb_m_num_step(CTX *c, korb_value *slots, korb_ref self, korb_sli
         korb_sword_t s = FIX2LONG(selfv), lim = endless ? 0 : FIX2LONG(limv), st = FIX2LONG(stepv);
         if (st == 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
         if (collect) { slots[0] = UNWRAP(korb_ary_new(c, slots, 8)); dst = KORB_REF_AT(&slots[0]); }
+        struct korb_yseq ys;
+        if (!collect) CHECK(korb_yseq_init(c, slots + 1, &ys, block, def_env, cself));
         for (korb_sword_t i = s; endless || (st > 0 ? i <= lim : i >= lim); i += st) {
             if (collect) { CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX(i))); continue; }
             slots[0] = LONG2FIX(i);
-            RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself);
+            RESULT r = korb_yseq_call(c, &ys, &slots[0], 1);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         }
     }

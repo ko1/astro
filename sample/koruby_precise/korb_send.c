@@ -720,11 +720,26 @@ korb_send_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
 }
 
 static inline struct korb_method *korb_blk_ic_find(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
-    korb_value klass, NODE *block, korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic, bool own, korb_value *def_class);
+    korb_value klass, NODE *block, korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic, bool own, bool any_vis,
+    korb_value *def_class);
 static inline RESULT korb_blk_ic_invoke(CTX *c, korb_value *slots, struct korb_method *m, korb_value def_class, uint32_t mid, uint32_t line,
     uint32_t argc, korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self, bool own);
+static RESULT korb_send_blk_miss(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block,
+    korb_value *def_env, korb_value *captured_self, korb_value flink, korb_value caller_self, struct korb_inlcache *ic, bool own);
 static inline __attribute__((always_inline)) RESULT
 korb_send_blk_ic_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
+                   uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value flink,
+                   korb_value caller_self, struct korb_inlcache *ic, const bool own)
+{
+    const korb_value recv = slots[-(korb_sword_t)argc - 1];
+    const korb_value key = korb_value_klass(c->vm, recv);
+    /* the miss path fills only what this invokes (a public ISEQ / block-taking C method; no class receiver, no send) */
+    if (LIKELY(ic->klass == key && ic->kind == KORB_IC_INSTANCE && key != KORB_NIL && flink != 0) && LIKELY(!korb_site_refined(c)))
+        return korb_blk_ic_invoke(c, slots, ic->m, ic->def_class, mid, line, argc, recv, block, def_env, captured_self, own);
+    return korb_send_blk_miss(c, slots, mid, line, argc, block, def_env, captured_self, flink, caller_self, ic, own);
+}
+static __attribute__((noinline)) RESULT
+korb_send_blk_miss(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                    uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value flink,
                    korb_value caller_self, struct korb_inlcache *ic, const bool own)
 {
@@ -736,9 +751,9 @@ korb_send_blk_ic_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
         if (UNLIKELY(klass == KORB_NIL)) klass = korb_dispatch_class(c, recv);   /* a klass word not written yet */
         korb_value def_class;
         struct korb_method *const m = KORB_CLASS_P(klass)
-            ? korb_blk_ic_find(c, slots, mid, line, argc, klass, block, def_env, captured_self, ic, own, &def_class) : NULL;
+            ? korb_blk_ic_find(c, slots, mid, line, argc, klass, block, def_env, captured_self, ic, own, false, &def_class) : NULL;
         /* the @framehdr window already holds the link at base[-3] (koruby_gen): no carry to stage */
-        if (m != NULL && m->visibility == 0 && (m->kind == KORB_METHOD_ISEQ || (m->kind == KORB_METHOD_CFUNC && m->uses_block)))
+        if (m != NULL)
             return korb_blk_ic_invoke(c, slots, m, def_class, mid, line, argc, slots[-(korb_sword_t)argc - 1], block, def_env,
                                       captured_self, own);
     }
@@ -761,19 +776,23 @@ korb_blk_cfunc_call(CTX *c, korb_value *slots, struct korb_method *const m, uint
     return r;
 }
 
-/* A block call's cache for klass: the method (filled on a miss, NULL while C methods are traced: the full path fires
- * them).  own = false: `&blk` passing the method's own block on, which CRuby fills on the site's first call (usually
+/* A block call's cache for klass: the method this path invokes (filled on a miss), else NULL: a private one unless
+ * any_vis, a C method that takes no block, none, or C methods traced (the full path fires them).  own = false: `&blk` passing the method's own block on, which CRuby fills on the site's first call (usually
  * one without a block) and never warns after.  The unused-block warning may GC: the caller re-reads the receiver. */
 static inline __attribute__((always_inline)) struct korb_method *
 korb_blk_ic_find(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_value klass, NODE *block,
-                 korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic, const bool own, korb_value *def_class)
+                 korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic, const bool own, const bool any_vis,
+                 korb_value *def_class)
 {
     if (LIKELY(ic->kind == KORB_IC_INSTANCE && ic->klass == klass)) { *def_class = ic->def_class; return ic->m; }
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_CFUNCS)) return NULL;
     *def_class = KORB_NIL;
     struct korb_method *const m = korb_mcache_find(c->vm, klass, mid, def_class);
+    if (m == NULL || !(any_vis || m->visibility == 0) ||
+        !(m->kind == KORB_METHOD_ISEQ || (m->kind == KORB_METHOD_CFUNC && m->uses_block)))
+        return NULL;
     korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, *def_class, KORB_IC_INSTANCE, UINT32_MAX, mid);   /* no entry fast path: a block call never takes it */
-    if (UNLIKELY(m != NULL && m->kind == KORB_METHOD_ISEQ && m->blk_unused) && (block != NULL || captured_self != NULL || !own))
+    if (UNLIKELY(m->kind == KORB_METHOD_ISEQ && m->blk_unused) && (block != NULL || captured_self != NULL || !own))
         korb_unused_block_warn(c, slots, m, mid, line, argc, (!own || block == NULL || def_env == KORB_BLK_FWD) ? KORB_UB_BLOCKARG : 0u,
                                own && korb_blk_passed(block, def_env, captured_self), def_class);
     return m;
@@ -955,8 +974,8 @@ korb_call_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_
         const korb_value key = korb_dispatch_class(c, self);   /* as korb_call_cached */
         korb_value def_class;
         struct korb_method *const m = (!KORB_CLASS_P(self) && KORB_CLASS_P(key))   /* a class self: korb_call_blk */
-            ? korb_blk_ic_find(c, slots, mid, line, argc, key, block, def_env, captured_self, ic, true, &def_class) : NULL;
-        if (m != NULL && (m->kind == KORB_METHOD_ISEQ || (m->kind == KORB_METHOD_CFUNC && m->uses_block)))   /* private too: an implicit self */
+            ? korb_blk_ic_find(c, slots, mid, line, argc, key, block, def_env, captured_self, ic, true, true, &def_class) : NULL;   /* private too: an implicit self */
+        if (m != NULL)
             return korb_blk_ic_invoke(c, slots, m, def_class, mid, line, argc, slots[-(korb_sword_t)argc - 1], block, def_env,
                                       captured_self, true);
     }

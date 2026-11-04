@@ -968,9 +968,11 @@ static RESULT korb_m_range_map(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_m_ary_map(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, captured_self);
     }
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, (uint32_t)(hi > lo ? hi - lo : 0))));
+    struct korb_yseq ys;
+    CHECK(korb_yseq_init(c, slots + 1, &ys, block, def_env, captured_self));
     for (korb_sword_t i = lo; i < hi; i++) {
         korb_value iv = LONG2FIX(i);
-        RESULT r = korb_block_yield(c, slots + 1, block, def_env, &iv, 1, captured_self);
+        RESULT r = korb_yseq_call(c, &ys, &iv, 1);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         CHECK(korb_ary_push_val(c, slots + 1, dst, r.value));
     }

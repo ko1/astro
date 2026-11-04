@@ -15338,15 +15338,17 @@ struct korb_yseq {
     NODE *block; korb_value *def_env, *cself, *slots;
     korb_value prev, link;
     uint32_t blocals, np;
-    bool fast;
+    uint8_t mode;   /* 0: korb_block_yield every call; 1: a literal block; 2: a forwarded non-lambda Proc (env / self re-read) */
 };
 static inline __attribute__((always_inline)) RESULT
 korb_yseq_init(CTX *c, korb_value *slots, struct korb_yseq *ys, NODE *block, korb_value *def_env, korb_value *cself)
 {
-    ys->block = block; ys->def_env = def_env; ys->cself = cself; ys->slots = slots; ys->fast = false;
-    if (!(block != NULL && block != KORB_BLK_CPROC && def_env != KORB_BLK_FWD && block->head.flags.yield_simple))
+    ys->block = block; ys->def_env = def_env; ys->cself = cself; ys->slots = slots; ys->mode = 0; ys->np = 0;
+    if (!(block != NULL && block != KORB_BLK_CPROC && block->head.flags.yield_simple))
         return RESULT_OK(KORB_NIL);
-    ys->prev = (korb_value)(uintptr_t)def_env;
+    const bool fwd = def_env == KORB_BLK_FWD;
+    if (fwd && (VAL2PROC(*cself)->is_lambda || VAL2PROC(*cself)->refined_copy)) return RESULT_OK(KORB_NIL);
+    ys->prev = fwd ? VAL2PROC(*cself)->env : (korb_value)(uintptr_t)def_env;
     ys->blocals = korb_entry_locals_cnt(block); ys->np = block->u.node_entry.params_cnt;
     korb_value *const bf = slots + 3;
     char cstack_probe;
@@ -15355,27 +15357,15 @@ korb_yseq_init(CTX *c, korb_value *slots, struct korb_yseq *ys, NODE *block, kor
         return korb_raise(c, slots, KORB_E_SYSSTACK, 0, "stack level too deep");
     if (UNLIKELY(resv > c->slots_high_water)) c->slots_high_water = resv;
     ys->link = korb_block_flink(c, block, ys->prev, bf - 2, c->carry_base);   /* the C method's frame: the same every element */
-    ys->fast = true;
+    ys->mode = fwd ? 2 : 1;
     return RESULT_OK(KORB_NIL);
 }
+/* the frame after its header and binding: run the block (korb_yseq_call's and korb_yseq_call_wide's tail) */
 static inline __attribute__((always_inline)) RESULT
-korb_yseq_call(CTX *c, const struct korb_yseq *ys, korb_value *argv, const uint32_t argc)
+korb_yseq_run(CTX *c, const struct korb_yseq *ys, korb_value *const bf)
 {
-    const uint32_t np = ys->np;
-    if (UNLIKELY(!ys->fast) || UNLIKELY(argc == 1 && np > 1 && (KORB_ARRAY_P(argv[0]) || KORB_OBJECT_P(argv[0])))) {
-        for (uint32_t k = 0; k < argc; k++) ys->slots[k] = argv[k];   /* the callers' argv is a C array: root it first */
-        return korb_block_yield(c, ys->slots + argc, ys->block, ys->def_env, ys->slots, argc, ys->cself);
-    }
     NODE *const block = ys->block;
-    korb_value *const bf = ys->slots + 3;
-    bf[-3] = (korb_value)(uintptr_t)block + KORB_FID_BLOCK;
-    bf[-2] = ys->link;
-    bf[-1] = ys->prev;
-    bf[0] = *ys->cself;                                             /* a slot: re-read, the GC may move self */
-    const uint32_t nb = argc < np ? argc : np;                      /* argc is a constant at each caller: this folds */
-    for (uint32_t k = 0; k < nb; k++) bf[1 + k] = argv[k];
-    for (uint32_t k = nb; k < np; k++) bf[1 + k] = KORB_NIL;
-    if (ys->blocals > np) korb_block_nil_locals(&bf[1 + np], ys->blocals - np);
+    if (ys->blocals > ys->np) korb_block_nil_locals(&bf[1 + ys->np], ys->blocals - ys->np);
     RESULT r;
     do { r = (*block->head.dispatcher)(c, block, bf + 1 + ys->blocals); }
     while (UNLIKELY(r.state == KORB_REDO));
@@ -15384,6 +15374,45 @@ korb_yseq_call(CTX *c, const struct korb_yseq *ys, korb_value *argv, const uint3
     if (UNLIKELY(korb_frame_escaped(bf + 1)))
         r = korb_close_ret(c, bf + 1 + ys->blocals, bf + 1, r);
     return korb_block_preempt(c, ys->slots, r);
+}
+/* a forwarded Proc, or one Array spread over `|a, b|` */
+static __attribute__((noinline)) RESULT
+korb_yseq_call_wide(CTX *c, const struct korb_yseq *ys, const korb_value *argv, const uint32_t argc)
+{
+    const uint32_t np = ys->np;
+    korb_value *const bf = ys->slots + 3;
+    bf[-3] = (korb_value)(uintptr_t)ys->block + KORB_FID_BLOCK;
+    bf[-2] = ys->link;
+    bf[-1] = ys->mode == 2 ? VAL2PROC(*ys->cself)->env : ys->prev;
+    bf[0] = ys->mode == 2 ? VAL2PROC(*ys->cself)->self : *ys->cself;
+    if (argc == 1 && np > 1) {
+        const KorbArray *const ar = VAL2ARY(argv[0]);
+        for (uint32_t k = 0; k < np; k++) bf[1 + k] = k < ar->len ? korb_ary_ptr(ar)[k] : KORB_NIL;
+    } else {
+        for (uint32_t k = 0; k < np; k++) bf[1 + k] = k < argc ? argv[k] : KORB_NIL;
+    }
+    return korb_yseq_run(c, ys, bf);
+}
+static inline __attribute__((always_inline)) RESULT
+korb_yseq_call(CTX *c, const struct korb_yseq *ys, korb_value *argv, const uint32_t argc)
+{
+    const uint32_t np = ys->np;
+    const bool one_to_many = argc == 1 && np > 1 && (KORB_ARRAY_P(argv[0]) || KORB_OBJECT_P(argv[0]));
+    if (UNLIKELY(ys->mode != 1) || UNLIKELY(one_to_many)) {
+        if (ys->mode != 0 && !(one_to_many && !KORB_ARRAY_P(argv[0])))   /* a non-Array one may need #to_ary */
+            return korb_yseq_call_wide(c, ys, argv, argc);
+        for (uint32_t k = 0; k < argc; k++) ys->slots[k] = argv[k];   /* the callers' argv is a C array: root it first */
+        return korb_block_yield(c, ys->slots + argc, ys->block, ys->def_env, ys->slots, argc, ys->cself);
+    }
+    korb_value *const bf = ys->slots + 3;
+    bf[-3] = (korb_value)(uintptr_t)ys->block + KORB_FID_BLOCK;
+    bf[-2] = ys->link;
+    bf[-1] = ys->prev;
+    bf[0] = *ys->cself;                                             /* a slot: re-read, the GC may move self */
+    const uint32_t nb = argc < np ? argc : np;                      /* argc is a constant at each caller: this folds */
+    for (uint32_t k = 0; k < nb; k++) bf[1 + k] = argv[k];
+    for (uint32_t k = nb; k < np; k++) bf[1 + k] = KORB_NIL;
+    return korb_yseq_run(c, ys, bf);
 }
 static RESULT
 korb_ary_each_yield(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_value *def_env, korb_value *captured_self)
@@ -15790,18 +15819,11 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
     return korb_block_preempt(c, slots, r);
 }
 
-RESULT
-korb_yield(CTX *c, korb_value *slots, uint32_t argc, uint32_t line,
-           korb_value block_cell, korb_value def_env_cell, korb_value *captured_self)
+__attribute__((cold)) RESULT
+korb_yield_noblock(CTX *c, korb_value *slots, uint32_t line)
 {
-    /* Frame cells are odd-tagged when a block is present; nil (0) = none. */
-    if (UNLIKELY(((uintptr_t)block_cell & 1u) == 0)) {
-        c->carry_base = NULL;                            /* the yield's link dies with it */
-        return korb_raise(c, slots, KORB_E_LOCALJUMP, line, "no block given (yield)");
-    }
-    NODE  *entry   = (NODE  *)(uintptr_t)((uintptr_t)block_cell & ~(uintptr_t)1u);
-    /* def_env_cell holds the raw PREV (odd slots / clean KorbEnv) — pass through. */
-    return korb_block_yield(c, slots, entry, (korb_value *)(uintptr_t)def_env_cell, slots - argc, argc, captured_self);
+    c->carry_base = NULL;                            /* the yield's link dies with it */
+    return korb_raise(c, slots, KORB_E_LOCALJUMP, line, "no block given (yield)");
 }
 
 RESULT

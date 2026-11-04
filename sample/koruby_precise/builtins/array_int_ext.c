@@ -705,11 +705,13 @@ static RESULT korb_m_hash_transform_values(CTX *c, korb_value *slots, korb_ref s
     if (VAL2HASH(KORB_REF_GET(self))->head.flags & KORB_FL_CMP_BY_ID)   /* keys unchanged → keep identity comparison */
         ((AroObjectHeader *)(uintptr_t)slots[0])->flags |= KORB_FL_CMP_BY_ID;
     korb_ref dst = KORB_REF_AT(&slots[0]);
+    struct korb_yseq ys;
+    CHECK(korb_yseq_init(c, slots + 3, &ys, block, def_env, cself));
     for (uint32_t i = 0; ; i++) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
         if (i >= h->len) break;
         slots[1] = korb_hash_pairs(h)[2*i]; slots[2] = korb_hash_pairs(h)[2*i+1];
-        RESULT r = korb_block_yield(c, slots + 3, block, def_env, &slots[2], 1, cself);   /* yield value */
+        RESULT r = korb_yseq_call(c, &ys, &slots[2], 1);   /* yield value */
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         slots[3] = r.value;
         CHECK(korb_hash_set(c, slots + 4, dst, KORB_REF_AT(&slots[1]), slots[3]));
@@ -1838,6 +1840,8 @@ static RESULT korb_m_hash_each_wo(CTX *c, korb_value *slots, korb_ref self, korb
         return korb_send_impl(c, slots + 3, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 2, NULL, NULL, NULL);
     }
     slots[0] = KORB_SLICE_GET(a, 0);             /* memo */
+    struct korb_yseq ys;
+    CHECK(korb_yseq_init(c, slots + 4, &ys, block, def_env, captured_self));
     for (uint32_t i = 0; ; i++) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
         if (i >= h->len) break;
@@ -1846,7 +1850,8 @@ static RESULT korb_m_hash_each_wo(CTX *c, korb_value *slots, korb_ref self, korb
         slots[3] = pair;
         CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), slots[1]));
         CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), slots[2]));
-        RESULT r = korb_block_yield2(c, slots + 4, block, def_env, slots[3], slots[0], captured_self);   /* (pair, memo) */
+        korb_value argv[2] = { slots[3], slots[0] };   /* (pair, memo): korb_yseq_call copies them before anything collects */
+        RESULT r = korb_yseq_call(c, &ys, argv, 2);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     }
     return RESULT_OK(slots[0]);
