@@ -18807,7 +18807,10 @@ korb_fprint_user_inspect(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         slots[1] = r.value;
         RESULT r2 = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);
         if (r2.state != KORB_NORMAL) { korb_inspect_park_exc(c, r2); return false; }
-        if (!KORB_STRING_P(r2.value)) return false;              /* → default representation */
+        if (!KORB_STRING_P(r2.value)) {                          /* rb_obj_as_string: rb_any_to_s of #inspect's result, #to_s asked once */
+            r2 = korb_m_obj_to_s(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_SLICE_MAKE(NULL, 0));
+            if (r2.state != KORB_NORMAL) { korb_inspect_park_exc(c, r2); return false; }
+        }
         korb_fwrite_inspected(c, fp, r2.value);
         return true;
     }

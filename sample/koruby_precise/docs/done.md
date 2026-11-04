@@ -3,6 +3,13 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-04 に入れたもの: 要素の #inspect が文字列でない値を返すとき、#to_s を 2 回呼んでいた
+
+- `[obj].inspect` / `{k: obj}.inspect` で、要素の #inspect の結果の #to_s も文字列でないとき、koruby は既定の表示を作るために
+  #to_s をもう一度呼んでいた。CRuby（rb_obj_as_string）と同じく、その値の rb_any_to_s（`#<C:0x…>`）をその場で使う。
+- rubyspec core/array/inspect_spec.rb・core/hash/inspect_spec.rb の 1 例ずつ（10/28 の status では通っていた退行）。sweep は
+  32,545 → 32,547 / 32,548。hand test: inspect_nonstring_to_s_once_1104.rb。make test（copy / copy_gen）と STRESS は 5433be71 と同じ。
+
 ## 2026-11-04 に入れたもの: Array#hash の要素ごとの判定を減らす
 
 - korb_has_user_hash（要素のクラスが自前の #hash を持つか）の答えを、クラスに method_serial 付きで覚える（KorbClass の
