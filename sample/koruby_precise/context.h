@@ -870,6 +870,8 @@ typedef struct KorbClass {
                                       * (bits 0..3), valid while sp_undef_serial == the vm's method_serial */
     uint32_t sp_undef_serial;
     uint8_t  send_user;              /* 0x80 valid | bit 0/1/2: the chain defines its own send / __send__ / public_send */
+    uint8_t  hash_user;              /* korb_has_user_hash's answer, valid while hash_user_serial == the vm's method_serial + 1 */
+    uint32_t hash_user_serial;
     uint8_t  ivar_hint;              /* an instance got ivars: korb_obj_new gives the next ones their first values array */
     uint8_t  bi_base;                /* korb_builtin_base_class's answer + 1 (0 = not asked since boot): the superclass chain is fixed */
     uint64_t name_epoch;             /* Module#name's frozen String below is valid while this == the vm's naming_epoch + 1 */

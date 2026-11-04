@@ -13,7 +13,11 @@
 /* What #hash answers for a value whose internal hash is `h` (korb_m_obj_hash's last step): a container
  * combines its elements' #hash values, as CRuby does, so an element with a user #hash (or one answering an
  * Integer's own #hash) hashes the container like that element would */
-static uint64_t korb_hash_salt(void);   /* below */
+static uint64_t korb_hash_salt_init(uint64_t *salt);   /* below */
+static inline uint64_t korb_hash_salt(void) {
+    static uint64_t salt = 0;
+    return LIKELY(salt != 0) ? salt : korb_hash_salt_init(&salt);
+}
 static inline uint64_t korb_hash_vis(uint64_t h) {
     h ^= korb_hash_salt();
     h ^= h >> 33; h *= 0xff51afd7ed558ccdULL; h ^= h >> 29;
@@ -100,11 +104,11 @@ static uint64_t korb_deep_hash_d(CTX *c, korb_value v, uint32_t depth, bool *cyc
 /* #hash is salted per process (CVE-2011-4815): an attacker must not be able to
  * predict which keys collide.  Only the public method is salted — the internal
  * Hash index keeps using korb_value_hash, which never leaves the process. */
-static uint64_t
-korb_hash_salt(void)
+static __attribute__((noinline, cold)) uint64_t
+korb_hash_salt_init(uint64_t *const salt_p)
 {
-    static uint64_t salt = 0;
-    if (UNLIKELY(salt == 0)) {
+    uint64_t salt = 0;
+    {
         const int fd = open("/dev/urandom", O_RDONLY);
         if (fd >= 0) {
             if (read(fd, &salt, sizeof salt) != (ssize_t)sizeof salt) salt = 0;
@@ -116,6 +120,7 @@ korb_hash_salt(void)
             salt = ((uint64_t)getpid() << 32) ^ (uint64_t)ts.tv_nsec ^ 0x9e3779b97f4a7c15ULL;
         }
     }
+    *salt_p = salt;
     return salt;
 }
 
@@ -126,10 +131,14 @@ static RESULT korb_m_obj_hash(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static bool korb_has_user_hash(CTX *c, korb_value v) {
     const korb_value cls = korb_dispatch_class(c, v);
     if (!KORB_CLASS_P(cls)) return false;
-    korb_value def = KORB_NIL;   /* once per element of every hashed container: cached lookup */
+    KorbClass *const k = VAL2CLASS(cls);
+    const uint32_t stamp = (uint32_t)c->vm->method_serial + 1u;   /* once per element of every hashed container: the class's answer */
+    if (LIKELY(k->hash_user_serial == stamp)) return k->hash_user;
+    korb_value def = KORB_NIL;
     const struct korb_method *const m = korb_mcache_find(c->vm, cls, c->vm->mid_hash, &def);
-    if (m == NULL) return false;
-    return !(m->kind == KORB_METHOD_CFUNC && m->rfn == korb_m_obj_hash);
+    k->hash_user = m != NULL && !(m->kind == KORB_METHOD_CFUNC && m->rfn == korb_m_obj_hash);
+    k->hash_user_serial = stamp;
+    return k->hash_user;
 }
 
 /* korb_deep_hash_d cannot call back into Ruby, so it hashes an element with a
@@ -138,9 +147,11 @@ static bool korb_has_user_hash(CTX *c, korb_value v) {
  * finds two identical AST nodes).  Walk the containers here and hand the leaves
  * to the alloc-free version.  depth 0 is the receiver itself: dispatching there
  * would re-enter the very #hash this implements. */
-static RESULT korb_deep_hash_r(CTX *c, korb_value *slots, korb_value v, uint32_t depth, bool *cycle, uint64_t *out) {
+static RESULT korb_deep_hash_r(CTX *c, korb_value *slots, korb_value v, uint32_t depth, bool *cycle, uint64_t *out);   /* fwd */
+/* `user`: korb_has_user_hash(v) when the caller already asked (an Array's element), else -1 */
+static RESULT korb_deep_hash_rx(CTX *c, korb_value *slots, korb_value v, uint32_t depth, bool *cycle, uint64_t *out, const int user) {
     if (depth >= KORB_DEEP_HASH_MAX) { *out = 0xC0FFEEULL; return RESULT_OK(KORB_NIL); }
-    if (depth > 0 && korb_has_user_hash(c, v)) {
+    if (depth > 0 && (user < 0 ? korb_has_user_hash(c, v) : user != 0)) {
         /* a user object re-entered through its own #hash (Struct x.hash → [x', ""].hash → x.hash): CRuby's
          * rb_exec_recursive_outer answers 0 there instead of recursing until the stack runs out */
         const bool mark = KORB_OBJECT_P(v);
@@ -171,10 +182,15 @@ static RESULT korb_deep_hash_r(CTX *c, korb_value *slots, korb_value v, uint32_t
         RESULT err = RESULT_OK(KORB_NIL);
         for (uint32_t i = 0; i < VAL2ARY(slots[0])->len; i++) {
             uint64_t eh;
-            const bool user = !set && korb_has_user_hash(c, korb_ary_ptr(VAL2ARY(slots[0]))[i]);   /* its #hash is the value already */
+            const korb_value e = korb_ary_ptr(VAL2ARY(slots[0]))[i];
+            const bool user = !set && korb_has_user_hash(c, e);   /* its #hash is the value already */
             bool ecycle = false;
-            err = korb_deep_hash_r(c, slots + 1, korb_ary_ptr(VAL2ARY(slots[0]))[i], depth + 1, &ecycle, &eh);
-            if (UNLIKELY(err.state != KORB_NORMAL)) break;
+            if (!set && !user && depth + 1 < KORB_DEEP_HASH_MAX && !KORB_ARRAY_P(e) && !KORB_SET_P(e) && !KORB_HASH_P(e) && !KORB_RANGE_P(e))
+                eh = korb_deep_hash_d(c, e, depth + 1, &ecycle);   /* a leaf: what korb_deep_hash_rx ends in, without its tests */
+            else {
+                err = korb_deep_hash_rx(c, slots + 1, e, depth + 1, &ecycle, &eh, set ? -1 : user);
+                if (UNLIKELY(err.state != KORB_NORMAL)) break;
+            }
             if (ecycle && set && depth == 0) eh = 0;        /* CRuby: that element's rb_hash is the outermost and answers 0 */
             else *cycle |= ecycle;
             h = set ? (h ^ eh) : (h * 31u + (user ? eh : korb_hash_vis(eh)));
@@ -214,6 +230,9 @@ static RESULT korb_deep_hash_r(CTX *c, korb_value *slots, korb_value v, uint32_t
     }
     *out = korb_deep_hash_d(c, v, depth, cycle);
     return RESULT_OK(KORB_NIL);
+}
+static RESULT korb_deep_hash_r(CTX *c, korb_value *slots, korb_value v, uint32_t depth, bool *cycle, uint64_t *out) {
+    return korb_deep_hash_rx(c, slots, v, depth, cycle, out, -1);
 }
 
 /* #hash of a container: note it as being worked on (UINT32_MAX = not noted: the table is full) */

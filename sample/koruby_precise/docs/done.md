@@ -3,6 +3,21 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-04 に入れたもの: Array#hash の要素ごとの判定を減らす
+
+- korb_has_user_hash（要素のクラスが自前の #hash を持つか）の答えを、クラスに method_serial 付きで覚える（KorbClass の
+  hash_user / hash_user_serial）。要素ごとの mcache の検索がなくなる。def・include・prepend・remove_method で method_serial が
+  上がると引き直す。
+- korb_deep_hash_r は要素ごとの判定を 1 回にし、Array / Set / Hash / Range でない葉は walker を通さず korb_deep_hash_d で
+  ハッシュする。salt の読み出しは inline（初期化だけ noinline）。
+- 命令数 / 回（AOT、ローカル）: 4 要素の Array#hash 1980 → 1303、入れ子の配列 2547 → 1722。
+- sp4、AOT、copy_gen、Redmine（trials/2026-11-04-redmine-cache-flush の ra15・is1）: 1 iteration の命令数 2441.8M → 2379.1M
+  （−2.6%、2 回とも同じ）、時間は 360.61 → 357.00 ms（7 巡、中央 −1.0%）。
+- hand test: ary_hash_leaf_1104.rb、ary_hash_user_cache_1104.rb（答えを覚えた後にクラスが #hash を得る・失う場合）。make test
+  （copy / copy_gen）と STRESS（copy_gen）、rubyspec sweep、CRuby test/ruby の 15 ファイルは 35ef4edc と同じ結果。
+- 前からの差（今回は変えない）: Symbol#hash などの組み込みの #hash を再定義すると、CRuby の Array#hash はそれを使わないが
+  koruby は呼ぶ。
+
 ## 2026-11-04 に入れたもの: 組み込みクラスとそのサブクラスの .new を軽くする
 
 - 番地を鍵にした横の表（korb_wtab: 組み込みのサブクラスのクラス、組み込みの ivar、object_id など）の索引のハッシュを fmix64 に
