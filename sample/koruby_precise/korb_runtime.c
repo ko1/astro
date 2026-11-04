@@ -3068,7 +3068,9 @@ korb_raise_key(CTX *c, korb_value *slots, korb_value recv, korb_value key, const
  * instances was O(n^2)); a moving GC changes addresses, so korb_weak_walk
  * rebuilds the index after dropping the dead. */
 static inline uint32_t korb_wtab_slot(const korb_value obj, const uint32_t mask) {
-    return (uint32_t)((((uint64_t)(korb_word_t)obj >> 3) * 0x9e3779b97f4a7c15ULL) >> 32) & mask;
+    uint64_t h = (uint64_t)(korb_word_t)obj;   /* fmix64: bump-allocated keys cluster under a bare multiply */
+    h ^= h >> 33; h *= 0xff51afd7ed558ccdULL; h ^= h >> 33;
+    return (uint32_t)h & mask;
 }
 static void korb_wtab_index_put(korb_wtab *restrict t, const uint32_t i) {
     uint32_t slot = korb_wtab_slot(t->obj[i], t->idx_mask);

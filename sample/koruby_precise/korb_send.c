@@ -1398,7 +1398,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
     {
         if (UNLIKELY(VAL2CLASS(self)->is_singleton))   /* a metaclass has no instances (CRuby) */
             return korb_raise(c, slots, KORB_E_TYPE, line, "can't create instance of singleton class");
-        if (UNLIKELY(korb_new_undefined_p(c, self))) {   /* undefined up the chain, no `self.new` answers */
+        if (UNLIKELY(korb_new_undefined_p(c, self))) {   /* undefined up the chain, no `self.new` answers (Rational / Complex / BigDecimal) */
             char cnm[192]; if (VAL2CLASS(self)->name_sym) korb_class_qname_into(c, self, cnm, sizeof cnm); else korb_desc_inspect(c, self, cnm, sizeof cnm);
             return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method 'new' for class %s", cnm);
         }
@@ -1462,10 +1462,6 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             char mnm[192]; korb_class_qname_into(c, self, mnm, sizeof mnm);
             return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method 'new' for module %s", mnm);
         }
-        if (UNLIKELY(korb_new_undefined_p(c, self))) {  /* #new is undefined (built via Rational()/Complex()/BigDecimal()) */
-            char cnm[192]; if (VAL2CLASS(self)->name_sym) korb_class_qname_into(c, self, cnm, sizeof cnm); else korb_desc_inspect(c, self, cnm, sizeof cnm);
-            return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method 'new' for class %s", cnm);
-        }
         if (self == korb_builtin_class_obj(vm, KORB_C_FIBER)) {
             const RESULT fr = korb_fiber_new(c, slots, block, def_env, captured_self);
             if (LIKELY(fr.state == KORB_NORMAL) && argc >= 1) {   /* Fiber.new(storage: h) { … } */
@@ -1494,13 +1490,14 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
         }
         if (self == korb_builtin_class_obj(vm, KORB_C_MUTEX))   return korb_mutex_s_new(c, slots);
         if (self == korb_builtin_class_obj(vm, KORB_C_CONDVAR)) return korb_condvar_s_new(c, slots);
-        if (self == korb_builtin_class_obj(vm, KORB_C_CLASS) || self == korb_const_get(vm, vm->name_module) ||
-            (KORB_CLASS_P(self) && korb_class_le(self, korb_const_get(vm, vm->name_module)) &&
+        const korb_value c_module = korb_const_get(vm, vm->name_module);   /* one lookup: each is a constant-table probe */
+        if (self == korb_builtin_class_obj(vm, KORB_C_CLASS) || self == c_module ||
+            (KORB_CLASS_P(self) && korb_class_le(self, c_module) &&
              !korb_class_le(self, korb_builtin_class_obj(vm, KORB_C_CLASS)))) {   /* Class.new([super]) / Module.new / a Module subclass */
             const bool is_mod = self != korb_builtin_class_obj(vm, KORB_C_CLASS) &&
                                 !korb_class_le(self, korb_builtin_class_obj(vm, KORB_C_CLASS));
             const bool recv_is_subclass = (self != korb_builtin_class_obj(vm, KORB_C_CLASS) &&
-                                           self != korb_const_get(vm, vm->name_module));
+                                           self != c_module);
 
             slots[0] = (!is_mod && argc >= 1) ? slots[-(korb_sword_t)argc] : korb_builtin_class_obj(vm, KORB_C_OBJECT);   /* super (rooted) */
             if (UNLIKELY(!is_mod && (!KORB_CLASS_P(slots[0]) || VAL2CLASS(slots[0])->is_module || VAL2CLASS(slots[0])->is_singleton)))
@@ -1580,9 +1577,10 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
              * members of its own (`class Apple < Struct; end; Apple.new("C", :x)`
              * → Apple::C < Apple).  A real struct class has members set, so it
              * falls through to instance creation. */
-            bool struct_factory = self == korb_const_get(vm, vm->name_struct);
+            const korb_value c_struct = korb_const_get(vm, vm->name_struct);
+            bool struct_factory = self == c_struct;
             for (korb_value sc = self; !struct_factory && KORB_CLASS_P(sc); sc = VAL2CLASS(sc)->superclass)
-                if (sc == korb_const_get(vm, vm->name_struct)) struct_factory = true;
+                if (sc == c_struct) struct_factory = true;
             if (struct_factory)
                 return korb_struct_define(c, slots, KORB_SLICE_MAKE(&slots[-(korb_sword_t)argc], argc), block, def_env, captured_self, self);   /* → new struct class */
         }
@@ -2557,9 +2555,11 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
             if (!c->new_traced) return korb_new_traced(c, slots, mid, line, argc, block, def_env, captured_self, KORB_UNDEF);   /* the branch reads no caller_self */
             c->new_traced = false;
         }
-        const struct korb_new_frames nf = korb_new_frames_of(c, self);
         const RESULT nr = korb_send_new_cascade(c, slots, mid, line, argc, block, def_env, captured_self, recv_slot, self);
-        if (UNLIKELY(nr.state == KORB_RAISE)) korb_new_bt(c, nr, nf, line);
+        if (UNLIKELY(nr.state == KORB_RAISE)) {   /* the frames only a raise needs: the slot may hold the instance by now */
+            const korb_value rv = *recv_slot;
+            korb_new_bt(c, nr, korb_new_frames_of(c, KORB_CLASS_P(rv) ? rv : korb_class_obj_of(c, rv)), line);
+        }
         return nr;
     }
 

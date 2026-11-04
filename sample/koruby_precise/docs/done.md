@@ -3,6 +3,19 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-04 に入れたもの: 組み込みクラスとそのサブクラスの .new を軽くする
+
+- 番地を鍵にした横の表（korb_wtab: 組み込みのサブクラスのクラス、組み込みの ivar、object_id など）の索引のハッシュを fmix64 に
+  した。積だけでは bump 割り当ての番地が固まり、korb_wtab_index_put / find の時間の 8 割が線形探索のループだった。
+- `.new` のカスケード（korb_send_new_cascade）で korb_const_get(Module / Struct) を 1 回にした（Struct はスーパークラスの段ごとに
+  引いていた）。例外のときにしか使わない korb_new_frames_of は、例外が出たときに受け手の欄から計算する。同じ
+  korb_new_undefined_p の 2 回目を消した。
+- 命令数 / 回（AOT、ローカル）: SafeBuffer 風（String のサブクラス、initialize が super）4997 → 2828、String のサブクラス
+  1880 → 1514、Struct 1694 → 1462、Hash.new 1408 → 1092。普通のクラスは 572 のまま。
+- sp4、AOT、copy_gen、Redmine（trials/2026-11-04-redmine-cache-flush の ra14、7 巡）: 365.01 → 358.74 ms（−1.7%、7 巡中 6 巡で速い）。
+- hand test: new_raise_frames_1104.rb（.new が例外を出したときの frames が前と同じ）。make test（copy / copy_gen）と STRESS
+  （copy_gen）、rubyspec sweep は bddfd569 と同じ結果。
+
 ## 2026-11-04 に入れたもの: refinement で遅くなるのを、refine / using に関わるコードだけにする
 
 - これまでは `refine` が一度でも走ると（vm->refinements_active）、呼ばれた単純メソッドを片端から is_simple = 0 に落とし、

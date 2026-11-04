@@ -5,6 +5,11 @@
 
 
 
+## 未: `Struct.new(1)` の TypeError の文言 (2026-11-04)
+
+CRuby は "1 is not a symbol nor a string"、koruby は "no implicit conversion of Integer into String"（前からの差。
+t/hand/new_raise_frames_1104.rb はこの文言を比べない）。
+
 ## 未: Redmine（Rails 8.1.4、master 4db2e90）を koruby で動かしたときの残り (2026-10-29)
 
 trials/2026-10-29-koruby-redmine。puma + sqlite3 の production で 31 ページ（匿名・admin、PDF、フォームからのチケット作成）が
