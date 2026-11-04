@@ -5,6 +5,13 @@
 
 
 
+## 未: 演算子で呼ぶ private メソッドが外から呼べる (2026-11-04)
+
+`class P; private def <<(x) = 1; end; P.new << 2` は CRuby では NoMethodError（private method '<<' called）、koruby は 1 を返す。
+`<<` / `==` / `+` / `[]` で確認（どれも値を返す）。演算子ノード（node_shl・node_eq・node_plus・node_aref ほか）は self_off を持たず、
+ユーザのメソッドへは caller_self = KORB_UNDEF（可視性を見ない合成の send）で送る。`self << x` は CRuby でも通るので、直すなら
+演算子ノードに呼び手の self を持たせる要がある。
+
 ## 未: `Struct.new(1)` の TypeError の文言 (2026-11-04)
 
 CRuby は "1 is not a symbol nor a string"、koruby は "no implicit conversion of Integer into String"（前からの差。
