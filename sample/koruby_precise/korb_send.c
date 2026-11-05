@@ -643,6 +643,15 @@ korb_kw_hashify(CTX *c, korb_value *cur, korb_value *base, uint32_t pos_argc, co
     return RESULT_OK(KORB_NIL);
 }
 
+/* the site's part of korb_kw_dense_call_p, which decides once per fill whether m's dense entry takes the call */
+static inline bool
+korb_kw_site_dense_p(const struct korb_method *m, uint32_t pos_argc, const uint32_t *kw_syms, uint32_t kw_argc)
+{
+    const struct korb_kw_info *const kw = (const struct korb_kw_info *)m->kw_info;
+    if (m->kw_entry == NULL || pos_argc != (uint32_t)m->params_cnt || kw_argc != kw->count) return false;
+    for (uint32_t j = 0; j < kw_argc; j++) if (kw_syms[j] != kw->entries[j].mid) return false;
+    return true;
+}
 /* `recv.m(pos..., k: v...)` (literal symbol keys): the receiver form of korb_call_kw.
  * A public Ruby method found through the site's cache binds the keywords straight
  * to slots; everything else (private / protected, C methods, misses, refined
@@ -670,8 +679,10 @@ korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct k
                 m = korb_mcache_find(vm, klass, mid, &def_class);
                 /* only what this path takes: the fallback's korb_send_cached shares the ic, and reads
                  * an INSTANCE hit as a public, present method */
-                if (m != NULL && m->kind == KORB_METHOD_ISEQ && m->visibility == 0)
-                    korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, UINT32_MAX, mid);   /* argc differs: no entry fast path */
+                if (m != NULL && m->kind == KORB_METHOD_ISEQ && m->visibility == 0) {
+                    korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, UINT32_MAX, mid);   /* argc differs: no plain entry */
+                    if (ic->klass == klass && korb_kw_site_dense_p(m, pos_argc, kw_syms, kw_argc)) { ic->body = m->kw_entry; ic->ekey = KORB_KW_EKEY(klass); }   /* node_send_kw's */
+                }
             }
             if (m != NULL && m->kind == KORB_METHOD_ISEQ && m->visibility == 0)
                 return korb_kw_iseq_call(c, slots, m, pos_argc, kw_syms, kw_argc, line, mid, recv, def_class);
@@ -791,7 +802,10 @@ korb_blk_ic_find(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_
     if (m == NULL || !(any_vis || m->visibility == 0) ||
         !(m->kind == KORB_METHOD_ISEQ || (m->kind == KORB_METHOD_CFUNC && m->uses_block)))
         return NULL;
-    korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, *def_class, KORB_IC_INSTANCE, UINT32_MAX, mid);   /* no entry fast path: a block call never takes it */
+    korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, *def_class, KORB_IC_INSTANCE, UINT32_MAX, mid);   /* no plain entry: a block call never takes it */
+    if (ic->klass == klass && m->blk_entry != NULL && argc == (uint32_t)m->params_cnt && own) {   /* node_send_blk / node_call_blk: korb_invoke_blk_entry_ic */
+        ic->body = m->blk_entry; ic->ekey = klass;
+    }
     if (UNLIKELY(m->kind == KORB_METHOD_ISEQ && m->blk_unused) && (block != NULL || captured_self != NULL || !own))
         korb_unused_block_warn(c, slots, m, mid, line, argc, (!own || block == NULL || def_env == KORB_BLK_FWD) ? KORB_UB_BLOCKARG : 0u,
                                own && korb_blk_passed(block, def_env, captured_self), def_class);
@@ -815,6 +829,16 @@ korb_blk_ic_invoke(CTX *c, korb_value *slots, struct korb_method *const m, korb_
     return r;
 }
 
+/* korb_invoke_blk_entry_ic's other outcomes: korb_blk_ic_invoke's break rule, then a plain call's (the raise's line rides the link) */
+__attribute__((noinline, cold)) RESULT
+korb_blk_entry_ret_cold(CTX *c, RESULT r, korb_value *slots, uint32_t argc, uint32_t mid, const NODE *block,
+                        korb_value *def_env, korb_value *captured_self)
+{
+    if (r.state == KORB_BREAK && korb_break_owned(c, block, def_env)) { r.state = KORB_NORMAL; return r; }
+    if (r.state == KORB_BREAK && korb_break_orphan_p(c, def_env, captured_self, korb_link_base(c, slots - (korb_sword_t)argc - 3)))
+        return korb_raise_break_lje(c, slots, r.value);
+    return korb_call_ret_cold_s(c, r, slots, argc, mid);
+}
 
 RESULT
 korb_send_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
@@ -911,6 +935,9 @@ korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
             /* kwargs 経路は simple entry を使わない (argc の意味が違う)。
              * 決して一致しない値を渡して高速路の設置だけ抑える。  miss も覚える */
             korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), key, m, def_class, KORB_IC_INSTANCE, UINT32_MAX, mid);
+            if (ic->klass == key && m != NULL && m->kind == KORB_METHOD_ISEQ && korb_kw_site_dense_p(m, pos_argc, kw_syms, kw_argc)) {
+                ic->body = m->kw_entry; ic->ekey = KORB_KW_EKEY(key);   /* node_call_kw's */
+            }
         }
     }
     if (LIKELY(m != NULL && m->kind == KORB_METHOD_ISEQ))
@@ -1299,7 +1326,7 @@ korb_refined_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32
     struct korb_method *const m = korb_refined_find(c, korb_dispatch_class(c, self), mid, &rdef);
     if (m != NULL && UNLIKELY(m->kind == KORB_METHOD_UNDEF)) { *out = korb_raise_refined_undef(c, slots, self, mid, line); return true; }
     if (m == NULL || m->kind != KORB_METHOD_ISEQ) return false;
-    m->is_simple = 0; m->simple_entry = NULL; m->opt_entries = NULL;                       /* the callee needs its own refinement set */
+    m->is_simple = 0; m->simple_entry = NULL; m->opt_entries = NULL; m->blk_entry = NULL; m->kw_entry = NULL;   /* the callee needs its own refinement set */
     *out = korb_invoke_method(c, slots, m, argc, line, mid, self, rdef, NULL, NULL, KORB_NIL);
     return true;
 }

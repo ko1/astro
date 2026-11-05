@@ -1275,6 +1275,8 @@ struct korb_method {
     /* 呼び出しの入口。どちらも同じ本体ノードを指し、AOT が焼くのはこちら側。
      * 充填時に (site の argc, callee の形状) で片方を選んで cc/ic に載せる。 */
     struct Node *simple_entry;   /* node_simple_entry: 固定位置引数のみ。無ければ NULL */
+    struct Node *blk_entry;      /* simple_blk の、ブロック付きの呼び出し用の node_simple_entry（上の 3 セルは呼ぶ側が書く）。無ければ NULL */
+    struct Node *kw_entry;       /* 全キーワードを宣言順に渡す呼び出し用の node_simple_entry（キーワードのセルを位置引数として数える）。無ければ NULL */
     /* struct Node *complex_entry;  — opt/rest/post/kw 用 (未実装、次段) */
     korb_value owner;             /* defining class/module (super's def_class), nil for a global fn.
                               * Manually GC-forwarded (entry is immortal libc, so the class
@@ -1724,7 +1726,7 @@ struct korb_vm {
      * klass word).  GC roots. */
     korb_value sdi_cls[64];
     korb_value type_klass[32];      /* korb_alloc's klass word by type tag: the class it fixes, else 0 (korb_type_klass_fill) */
-    struct korb_optent { const struct Node *body; struct Node **es; } *optent_tab;   /* the parser's per-argc entries of a method with
+    struct korb_optent { const struct Node *body; struct Node **es; struct Node *blk, *kw; } *optent_tab;   /* the parser's per-argc entries of a method with
                                                                               * optionals, by body (korb_opt_entries_build reuses them) */
     uint32_t optent_cap, optent_n;
     uint32_t optent_hits, optent_builds;   /* KORUBY_CC_STATS: korb_opt_entries_build reused the parser's / built its own */

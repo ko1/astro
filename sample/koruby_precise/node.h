@@ -1333,6 +1333,18 @@ RESULT korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off,
 /* main.c: a node synthesized at runtime (attr_reader entry) — bind to a baked SD / instantiate like a parsed body. */
 void   korb_synth_node_ready(NODE *n);
 void   korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node **es);   /* parse.c: the per-argc entries it built */
+void   korb_optent_blk_put(struct korb_vm *vm, const struct Node *body, struct Node *blk);   /* parse.c: a yielding method's block-call entry */
+void   korb_optent_kw_put(struct korb_vm *vm, const struct Node *body, struct Node *kw);   /* parse.c: a keyword method's dense entry */
+/* ic->ekey of a keyword site's dense entry: the kwargs fallback's korb_send_cached shares the cache and installs a plain
+ * entry there (an attr writer, a class's `self.[]`), which the dense test must never take (a klass word is 8-aligned) */
+#define KORB_KW_EKEY(klass) ((korb_value)(klass) | 2u)
+/* the keyword cells right after the positionals, in declared order, no **rest: a call giving every keyword in that
+ * order has them staged where the body reads them (korb_kw_dense_call_p), so a node_simple_entry takes it */
+static inline bool korb_kw_dense_layout_p(const struct korb_kw_info *kw, uint32_t params_cnt) {
+    if (kw == NULL || kw->kwrest_slot != -1) return false;
+    for (uint32_t j = 0; j < kw->count; j++) if (kw->entries[j].slot != params_cnt + j) return false;
+    return true;
+}
 void   korb_bt_unwind(CTX *c, KorbException *e, uint32_t line, uint32_t mid, const struct korb_method *m);
 void   korb_bt_note_ptr(struct korb_vm *vm, const void *p);   /* a frame-top marker target (cold: definition time) */
 void   korb_bt_note_method(struct korb_vm *vm, const struct korb_method *m);
@@ -1440,6 +1452,71 @@ korb_obj_eq_default_p(CTX *c, const korb_value v, const bool neq)
     if (LIKELY(k->eq_dflt_serial == (uint32_t)c->vm->method_serial + 1u)) return (k->eq_dflt & (neq ? 2u : 1u)) != 0;
     return korb_obj_eq_default_fill(c, dcls, neq);
 }
+korb_value korb_block_flink_defframe(CTX *c, const NODE *block, korb_value prev, const korb_value *dst);   /* korb_runtime.c */
+static inline __attribute__((always_inline)) void
+korb_block_nil_locals(korb_value *restrict dst, uint32_t n) {
+    switch (n) {
+        case 0: return;
+        case 4: dst[3] = 0; /* fallthrough */
+        case 3: dst[2] = 0; /* fallthrough */
+        case 2: dst[1] = 0; /* fallthrough */
+        case 1: dst[0] = 0; return;
+        default: memset(dst, 0, (size_t)n * sizeof(korb_value)); return;
+    }
+}
+
+static inline __attribute__((always_inline)) korb_value
+korb_block_flink(CTX *c, const NODE *block, korb_value prev, const korb_value *dst, const korb_value *const cb)
+{
+    /* `top` is the cell above the block frame's self; both tests are against
+     * it, so only one address is materialized.  `cb` is the carry the caller
+     * took at its entry (a `yield` handed it the frame it is in), or NULL. */
+    const korb_value *const top = dst + 2;
+    if (UNLIKELY(cb != NULL)) {
+        c->carry_base = NULL;                     /* single use (the slow path cleared it already) */
+        if (LIKELY(cb + 2 < top)) {
+            const uint64_t d = (uint64_t)(top - cb) - 2u;
+            return LIKELY(d < KORB_FLINK_DIST_MAX)
+                 ? (((korb_value)c->carry_line_bits << 14) | ((korb_value)d << 2) | 1u)
+                 : korb_flink_make_wide_bits(c->carry_line_bits, d);
+        }
+    }
+    /* the C method's own window must lie below the frame it is about to run */
+    const korb_value fl = c->cfunc_link;               /* already tagged: stored as-is */
+    if (LIKELY(fl != 0 && fl < (korb_value)(uintptr_t)top)) return fl;
+    return korb_block_flink_defframe(c, block, prev, dst);
+}
+
+/* the yield's abnormal or rare tail (korb_runtime.c): redo, next, break / raise, an escaped frame, a preemption */
+RESULT korb_block_yield_tail(CTX *c, korb_value *slots, NODE *block, korb_value *bf1, uint32_t blocals, RESULT r);
+/* korb_yield for node_yield_n: korb_block_yield's binding in the yield's own SD (argc a constant there) for a literal
+ * block whose shape korb_block_yield already found simple, taking exactly argc params; anything else is korb_yield */
+static inline __attribute__((always_inline, no_stack_protector)) RESULT
+korb_yield_inl(CTX *c, korb_value *slots, const uint32_t argc, uint32_t line,
+               korb_value block_entry, korb_value def_env, korb_value *captured_self)
+{
+    NODE *const block = (NODE *)(uintptr_t)((uintptr_t)block_entry & ~(uintptr_t)1u);
+    if (UNLIKELY(((uintptr_t)block_entry & 1u) == 0 || block == KORB_BLK_CPROC || !block->head.flags.yield_simple ||
+                 (korb_value *)(uintptr_t)def_env == KORB_BLK_FWD || block->u.node_entry.params_cnt != argc))
+        return korb_yield(c, slots, argc, line, block_entry, def_env, captured_self);
+    const korb_value *const argv = slots - argc;
+    const uint32_t blocals = block->u.node_entry.locals_cnt;
+    korb_value *const bf = slots + 3;                             /* block frame: base B = bf+1 (as korb_block_yield) */
+    char cstack_probe;
+    korb_value *const resv = bf + 1 + blocals + KORB_FRAME_SLACK;
+    if (UNLIKELY(resv > c->slots_limit || &cstack_probe < c->cstack_limit))
+        return korb_yield(c, slots, argc, line, block_entry, def_env, captured_self);   /* it raises */
+    if (UNLIKELY(resv > c->slots_high_water)) c->slots_high_water = resv;
+    bf[-3] = (korb_value)(uintptr_t)block + KORB_FID_BLOCK;
+    bf[-2] = korb_block_flink(c, block, def_env, bf - 2, c->carry_base);
+    bf[-1] = def_env;
+    for (uint32_t i = 0; i < argc; i++) bf[1 + i] = argv[i];
+    if (blocals > argc) korb_block_nil_locals(&bf[1 + argc], blocals - argc);
+    bf[0] = *captured_self;
+    const RESULT r = (*block->head.dispatcher)(c, block, bf + 1 + blocals);
+    if (LIKELY(r.state == KORB_NORMAL) && LIKELY(!korb_frame_escaped(bf + 1)) && LIKELY(!c->vm->sched_busy)) return r;
+    return korb_block_yield_tail(c, slots, block, bf + 1, blocals, r);
+}
 
 static inline __attribute__((always_inline, no_stack_protector)) RESULT
 korb_invoke_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc,
@@ -1528,6 +1605,31 @@ korb_invoke_entry_ic(CTX *c, korb_value *slots, const struct korb_inlcache *ic, 
     return korb_call_ret_cold_s(c, r, slots, argc, mid);   /* sdi28: the argument loads in the shared tail */
 }
 
+
+/* node_send_blk's hit (korb_blk_ic_find put m->blk_entry in the cache): the block trio into the callee's top 3 cells,
+ * its identity, then its entry — what korb_invoke_blk does, with the frame setup in the entry's SD.  An instance_eval'd
+ * definee or a frame past the limit takes korb_send_blk_ic. */
+RESULT korb_blk_entry_ret_cold(CTX *c, RESULT r, korb_value *slots, uint32_t argc, uint32_t mid, const NODE *block,
+                               korb_value *def_env, korb_value *captured_self);   /* korb_send.c */
+static inline __attribute__((always_inline, no_stack_protector)) bool
+korb_invoke_blk_entry_ok(const CTX *c, const korb_value *slots, const struct korb_inlcache *ic, uint32_t argc)
+{
+    return c->def_definee == KORB_NIL && c->cvar_cref == KORB_NIL &&
+           slots - argc + ic->m->locals_cnt + KORB_FRAME_SLACK <= c->slots_limit;
+}
+static inline __attribute__((always_inline, no_stack_protector)) RESULT
+korb_invoke_blk_entry_ic(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc, uint32_t mid,
+                         const NODE *block, korb_value *def_env, korb_value *captured_self)
+{
+    korb_value *const top = slots - argc + ic->m->locals_cnt;
+    top[-3] = (korb_value)((uintptr_t)block | 1u);
+    top[-2] = (korb_value)(uintptr_t)def_env;
+    top[-1] = *captured_self;
+    korb_id_set(slots - argc, (korb_value)((uintptr_t)ic->m | KORB_FID_METHOD));
+    const RESULT r = (*ic->body->head.dispatcher)(c, ic->body, slots);
+    if (LIKELY(r.state == KORB_NORMAL)) return r;
+    return korb_blk_entry_ret_cold(c, r, slots, argc, mid, block, def_env, captured_self);
+}
 
 /* ---- EXPERIMENT KORB_TYHINT: per-site operand kinds, observed in the interpreter, baked into the SD ---- */
 typedef uint32_t korb_tyhint_t;

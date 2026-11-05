@@ -6983,7 +6983,7 @@ korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mi
     m->rfn = NULL; m->rbfn = NULL; m->bfn = NULL; m->is_simple = 0; m->dm_proc = KORB_NIL; m->sdi_k = 0;
     m->ruby2_kw = 0;                              /* a redefinition drops the ruby2_keywords flag */
     m->def_cref = KORB_NIL;                       /* … and the eval cref it was defined under */
-    m->simple_entry = NULL; m->opt_entries = NULL;   /* 再定義でスロットを使い回すので必ず落とす */
+    m->simple_entry = NULL; m->opt_entries = NULL; m->blk_entry = NULL; m->kw_entry = NULL;   /* 再定義でスロットを使い回すので必ず落とす */
     m->super_owner = KORB_NIL;             /* a redefinition drops any inherited alias origin */
     m->label_src = NULL;
     m->sdef = 0;
@@ -8068,8 +8068,8 @@ static uint32_t korb_optent_slot(const struct korb_vm *vm, const struct Node *bo
     while (vm->optent_tab[i].body != NULL && vm->optent_tab[i].body != body) i = (i + 1) & (vm->optent_cap - 1);
     return i;
 }
-void
-korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node **es)
+static void
+korb_optent_grow(struct korb_vm *vm)
 {
     if (vm->optent_n * 2 >= vm->optent_cap) {
         const uint32_t oc = vm->optent_cap, nc = oc ? oc * 2 : 256;
@@ -8079,9 +8079,60 @@ korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node **es)
         for (uint32_t i = 0; i < oc; i++) if (old[i].body) vm->optent_tab[korb_optent_slot(vm, old[i].body)] = old[i];
         free(old);
     }
+}
+void
+korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node **es)
+{
+    korb_optent_grow(vm);
     const uint32_t i = korb_optent_slot(vm, body);
     if (vm->optent_tab[i].body == NULL) vm->optent_n++;
     vm->optent_tab[i].body = body; vm->optent_tab[i].es = es;
+}
+void
+korb_optent_blk_put(struct korb_vm *vm, const struct Node *body, struct Node *blk)
+{
+    korb_optent_grow(vm);
+    const uint32_t i = korb_optent_slot(vm, body);
+    if (vm->optent_tab[i].body == NULL) vm->optent_n++;
+    vm->optent_tab[i].body = body; vm->optent_tab[i].blk = blk;
+}
+void
+korb_optent_kw_put(struct korb_vm *vm, const struct Node *body, struct Node *kw)
+{
+    korb_optent_grow(vm);
+    const uint32_t i = korb_optent_slot(vm, body);
+    if (vm->optent_tab[i].body == NULL) vm->optent_n++;
+    vm->optent_tab[i].body = body; vm->optent_tab[i].kw = kw;
+}
+/* a keyword method's dense entry (korb_kw_dense_layout_p): the parser's, else built here */
+static struct Node *
+korb_kw_entry_get(CTX *c, const struct korb_method *m, uint32_t uses_block)
+{
+    if (c->vm->optent_cap != 0) {
+        const struct korb_optent *const oe = &c->vm->optent_tab[korb_optent_slot(c->vm, m->body)];
+        if (oe->body == m->body && oe->kw != NULL) return oe->kw;
+    }
+    const struct korb_kw_info *const kw = (const struct korb_kw_info *)m->kw_info;
+    NODE *const e = ALLOC_node_simple_entry(m->body, (uint32_t)m->params_cnt + kw->count, m->locals_cnt,
+                                            ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
+    code_repo_add("kw_entry", e, true);
+    korb_synth_node_ready(e);
+    korb_optent_kw_put(c->vm, m->body, e);
+    return e;
+}
+/* m->simple_blk's block-call entry: the parser's (what the AOT store baked), else built here */
+static struct Node *
+korb_blk_entry_get(CTX *c, const struct korb_method *m)
+{
+    if (c->vm->optent_cap != 0) {
+        const struct korb_optent *const oe = &c->vm->optent_tab[korb_optent_slot(c->vm, m->body)];
+        if (oe->body == m->body && oe->blk != NULL) return oe->blk;
+    }
+    NODE *const e = ALLOC_node_simple_entry(m->body, (uint32_t)m->params_cnt, m->locals_cnt, 4u);
+    code_repo_add("blk_entry", e, true);
+    korb_synth_node_ready(e);
+    korb_optent_blk_put(c->vm, m->body, e);
+    return e;
 }
 static struct Node **
 korb_opt_entries_build(CTX *c, const struct korb_method *m, uint32_t uses_block)
@@ -8151,8 +8202,14 @@ korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body, NODE *
      * `&nil` opts out: the streamlined path never sees the block it must refuse. */
     m->simple_entry = m->no_block ? NULL : entry;
     m->opt_entries = korb_opt_entries_build(c, m, uses_block);
+    m->blk_entry = NULL; m->kw_entry = NULL;
     if (UNLIKELY(m->refine_set != KORB_NIL)) {   /* the short invokes and entries never install a set: none for this one */
         m->is_simple = 0; m->simple_blk = 0; m->simple_entry = NULL; m->opt_entries = NULL;
+    } else {
+        if (m->simple_blk && entry != NULL) m->blk_entry = korb_blk_entry_get(c, m);
+        if (kw_info != NULL && rest_slot < 0 && post_cnt == 0 && req_cnt == params_cnt && !m->no_block &&
+            korb_kw_dense_layout_p((const struct korb_kw_info *)kw_info, params_cnt))
+            m->kw_entry = korb_kw_entry_get(c, m, uses_block);
     }
     /* Auto-attr: a method whose body is exactly `@ivar` (no params, no block)
      * is an attr_reader — dispatch returns the ivar directly, skipping a frame.
@@ -15020,17 +15077,6 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
  * The count is 0-few for almost every block, so inline the small cases — letting
  * the compiler emit a memset PLT call to zero ~1 slot per yield is pure waste
  * (it showed as ~5% of a block-heavy profile). */
-static inline __attribute__((always_inline)) void
-korb_block_nil_locals(korb_value *restrict dst, uint32_t n) {
-    switch (n) {
-        case 0: return;
-        case 4: dst[3] = 0; /* fallthrough */
-        case 3: dst[2] = 0; /* fallthrough */
-        case 2: dst[1] = 0; /* fallthrough */
-        case 1: dst[0] = 0; return;
-        default: memset(dst, 0, (size_t)n * sizeof(korb_value)); return;
-    }
-}
 /* The link a block frame gets (node.h).  A block is placed by C, not by a call
  * node, so it has no baked link; two things can supply one:
  *   - the C method running it (`each`, `instance_exec`, `Proc#call`), which is
@@ -15048,7 +15094,7 @@ korb_block_nil_locals(korb_value *restrict dst, uint32_t n) {
  * and turning that into a link is a subtract and three shifts — cheaper than
  * the call it used to take.  Out of line the whole thing cost ~23 instructions
  * per yield, measured. */
-static __attribute__((noinline, cold)) korb_value
+__attribute__((noinline, cold)) korb_value
 korb_block_flink_defframe(CTX *c, const NODE *block, korb_value prev, const korb_value *dst)
 {
     /* No carry and no C frame below us: the frame the block was WRITTEN in, if
@@ -15059,27 +15105,6 @@ korb_block_flink_defframe(CTX *c, const NODE *block, korb_value prev, const korb
         if (base < dst && base >= c->slots) return korb_flink_make_wide(block->u.node_entry.def_line, (uint64_t)(dst - base));
     }
     return 0;
-}
-static inline __attribute__((always_inline)) korb_value
-korb_block_flink(CTX *c, const NODE *block, korb_value prev, const korb_value *dst, const korb_value *const cb)
-{
-    /* `top` is the cell above the block frame's self; both tests are against
-     * it, so only one address is materialized.  `cb` is the carry the caller
-     * took at its entry (a `yield` handed it the frame it is in), or NULL. */
-    const korb_value *const top = dst + 2;
-    if (UNLIKELY(cb != NULL)) {
-        c->carry_base = NULL;                     /* single use (the slow path cleared it already) */
-        if (LIKELY(cb + 2 < top)) {
-            const uint64_t d = (uint64_t)(top - cb) - 2u;
-            return LIKELY(d < KORB_FLINK_DIST_MAX)
-                 ? (((korb_value)c->carry_line_bits << 14) | ((korb_value)d << 2) | 1u)
-                 : korb_flink_make_wide_bits(c->carry_line_bits, d);
-        }
-    }
-    /* the C method's own window must lie below the frame it is about to run */
-    const korb_value fl = c->cfunc_link;               /* already tagged: stored as-is */
-    if (LIKELY(fl != 0 && fl < (korb_value)(uintptr_t)top)) return fl;
-    return korb_block_flink_defframe(c, block, prev, dst);
 }
 
 /* A lambda's arity error: CRuby raises it inside the block's own frame, at the line the block starts.  The
@@ -15326,6 +15351,16 @@ korb_block_yield(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
     else if (UNLIKELY(r.state != KORB_NORMAL)) r = korb_block_leave_cold(c, r, block, bf + 1, is_lambda);
     if (UNLIKELY(korb_frame_escaped(bf + 1)))
         r = korb_close_ret(c, bf + 1 + blocals, bf + 1, r);
+    return korb_block_preempt(c, slots, r);
+}
+
+__attribute__((noinline, cold)) RESULT
+korb_block_yield_tail(CTX *c, korb_value *slots, NODE *block, korb_value *bf1, uint32_t blocals, RESULT r)
+{
+    while (UNLIKELY(r.state == KORB_REDO)) r = (*block->head.dispatcher)(c, block, bf1 + blocals);   /* same bindings, run again */
+    if (r.state == KORB_NEXT) r.state = KORB_NORMAL;
+    else if (r.state != KORB_NORMAL) r = korb_block_leave_cold(c, r, block, bf1, false);
+    if (UNLIKELY(korb_frame_escaped(bf1))) r = korb_close_ret(c, bf1 + blocals, bf1, r);
     return korb_block_preempt(c, slots, r);
 }
 
