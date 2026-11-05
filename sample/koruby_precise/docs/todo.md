@@ -804,6 +804,7 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
   ことで入れ替わる（同じ commit でも相対パスで渡すと遅い、別ディレクトリに置くと速い）。遅い側は korb_call_cached・
   korb_dispatch_class・korb_klass_override_get が上位。速い側の経路は未特定: trials/2026-10-18-micro-aot-regress。
   同じ run で fluentd（yajl の拡張が見つからない）・lobsters（exit 139）・shipit の AOT 焼き（4800 s 打ち切り）が取れず、原因未確認。
+  2026-11-05 の run 94（1db0bc4b、sp4）では 3 本とも取れた（lobsters interp 650 / AOT 553 ms、shipit AOT 786 ms・焼き 1,356 s）。直した commit は未特定。
 - （済 2026-10-29）世代別 backend の STRESS が壊れていた件は、WB の holder の取り違えだった（下の「copy 以外の GC backend」）。
   korb_m_ary_rotate_bang の -Wstringop-overflow も、holder を配列にしてから出ない。
 - private メソッドの呼び出し可否を「受け手の値が self か」で決めている（korb_check_call_vis）。CRuby は字面の `self.` だけを許すので、
