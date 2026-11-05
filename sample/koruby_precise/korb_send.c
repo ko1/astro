@@ -133,10 +133,6 @@ korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_
             return korb_send_cfunc_hit(c, slots, mid, flink, argc, ic->m);
         }
     }
-    if (UNLIKELY(ic->kind == KORB_IC_SEND)) {   /* past the C-method hit: what korb_send_cached would find first */
-        const korb_value recv = slots[-(korb_sword_t)argc - 1];
-        if (korb_send_sym_hit_p(c, slots, mid, argc, ic, korb_value_klass(c->vm, recv))) return korb_send_sym_hit(c, slots, flink, argc, ic, recv);
-    }
     return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self);
 }
 
