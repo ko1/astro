@@ -9739,6 +9739,37 @@ korb_mix_has_cvars(const korb_value mod)
     return false;
 }
 static RESULT korb_include_apply_raw(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, korb_value mod, bool prepend);
+static bool
+korb_ext_skipped(const KorbClass *const k, const korb_value m)
+{
+    if (k->ext_skip == 0) return false;
+    const KorbArray *const a = VAL2ARY(k->ext_skip);
+    for (uint32_t i = 0; i < a->len; i++) if (korb_ary_ptr(a)[i] == m) return true;
+    return false;
+}
+/* CRuby's extend skips what is already in the superclass chain at that moment (sorbet's CustomType
+ * includes Kernel, which must not shadow Module#define_method); korb_linearize_mro dedups only these. */
+static RESULT
+korb_ext_skip_note(CTX *c, korb_value *slots, korb_ref cref, korb_value mod)
+{
+    slots[0] = mod;   /* rooted: a push may move the modules, so re-linearize after each */
+    for (;;) {
+        korb_value mbuf[256], hit = 0;
+        const int mn = korb_linearize_mro(slots[0], mbuf, (int)(sizeof mbuf / sizeof mbuf[0]));
+        const KorbClass *const tk = VAL2CLASS(KORB_REF_GET(cref));
+        for (int i = 0; i < mn && !hit; i++)
+            if (korb_class_has_ancestor(tk->superclass, mbuf[i]) && !korb_ext_skipped(tk, mbuf[i])) hit = mbuf[i];
+        if (!hit) return RESULT_OK(KORB_NIL);
+        slots[1] = hit;
+        if (VAL2CLASS(KORB_REF_GET(cref))->ext_skip == 0) {
+            const korb_value arr = UNWRAP(korb_ary_new(c, slots + 2, 2));
+            KorbClass *const k = VAL2CLASS(KORB_REF_GET(cref));
+            ARO_STORE(c, k, (korb_value *)(uintptr_t)&k->ext_skip, arr);
+        }
+        slots[2] = VAL2CLASS(KORB_REF_GET(cref))->ext_skip;
+        CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[1]));
+    }
+}
 static RESULT
 korb_include_apply(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, korb_value mod, bool prepend)
 {
@@ -9780,6 +9811,10 @@ korb_include_apply_raw(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, k
                 dup = korb_class_has_ancestor(KORB_REF_GET(cref), mbuf[i]);
         }
         if (dup) VAL2CLASS(KORB_REF_GET(cref))->mro_dup = 1;
+    }
+    if (!prepend && KORB_CLASS_P(mod) && VAL2CLASS(KORB_REF_GET(cref))->mro_dup && VAL2CLASS(KORB_REF_GET(cref))->is_singleton) {
+        CHECK(korb_ext_skip_note(c, slots, cref, mod));
+        mod = slots[0];
     }
     const uint32_t before = VAL2ARY(KORB_REF_GET(dst))->len;
     int32_t at = -1;
@@ -10046,8 +10081,10 @@ korb_linearize_mro_d(korb_value klass, korb_value *buf, int max, int depth)
     if (KORB_CLASS_P(k)) {
         n = korb_linearize_seg(k, buf, pre, n, max, 0, 0);
         /* what a singleton class extends stays even when a superclass gains the module later (CRuby skips only at
-         * extend time: mkmf's `extend self` module included into Object as a private copy keeps its public methods) */
-        if (VAL2CLASS(k)->is_singleton) memset(pre, 1, (size_t)n);
+         * extend time: mkmf's `extend self` module included into Object as a private copy keeps its public methods);
+         * what was already there at the extend (ext_skip) is deduped like any include */
+        if (VAL2CLASS(k)->is_singleton)
+            for (int i = 0; i < n; i++) pre[i] = pre[i] || !korb_ext_skipped(VAL2CLASS(k), buf[i]);
         k = VAL2CLASS(k)->superclass;
     }
     /* the rest is the superclass's own (cached) MRO, already deduped: its entries stay where they are.

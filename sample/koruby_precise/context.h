@@ -876,6 +876,7 @@ typedef struct KorbClass {
     uint8_t  bi_base;                /* korb_builtin_base_class's answer + 1 (0 = not asked since boot): the superclass chain is fixed */
     uint64_t name_epoch;             /* Module#name's frozen String below is valid while this == the vm's naming_epoch + 1 */
     korb_value ARO_GC_EDGE name_fstr;
+    korb_value ARO_GC_EDGE ext_skip;   /* singleton: Array of modules an extend found already in the superclass chain (0 = none) */
     uint32_t send_serial;            /* method_serial send_user was computed at */
     uint8_t  struct_kwinit;          /* Struct.new(..., keyword_init: true) → .new takes a kwargs hash */
     uint8_t  is_data;                /* 1 = Data.define class (immutable; .new accepts positional OR keyword) */
@@ -2664,6 +2665,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->lex_parent);         \
         if (_cl->attached) ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->attached); \
         if (_cl->name_fstr) ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->name_fstr); \
+        if (_cl->ext_skip) ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->ext_skip); \
         /* a current cached MRO is forwarded rather than dropped at every GC (railsbench re-linearized \
          * on each super after a GC: 3% of its instructions); a stale one is never read again. */ \
         if (_cl->cmc && _cl->cmc->epoch == KORB_CMC_EPOCH(_cl->cmc->vm)) \
