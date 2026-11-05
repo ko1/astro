@@ -9120,7 +9120,7 @@ korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcach
         uint32_t k = 0;
         while (k < KORB_DC_RETS && e->ret[k] != NULL) k++;
         if (k < KORB_DC_RETS && astro_ld_patch_call(ret, (uintptr_t)d, (uintptr_t)korb_entry_call)) {
-            if (e->ic == NULL) { e->ic = ic; vm->dc_n++; }
+            if (e->ic == NULL) { e->ic = ic; vm->dc_n++; ((struct korb_inlcache *)ic)->dc_bound = 1; }   /* ic lives in a node: writable */
             e->ret[k] = ret; vm->dc_patches++;
         } else vm->dc_unbound++;   /* out of stubs, all KORB_DC_RETS bound, or not a call site (a reset site is refused by poly above) */
     } else vm->dc_unbound++;

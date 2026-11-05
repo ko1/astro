@@ -193,6 +193,7 @@ struct korb_inlcache {
     korb_value ekey;                 /* = klass when body is an entry the SDs jump to, else KORB_IC_NONE: their one compare */
     uint8_t  kind;
     uint8_t  poly;                   /* acct48: the site refilled to another method: it never binds a direct call again */
+    uint8_t  dc_bound;               /* EXPERIMENT acct48: korb_entry_call bound a call to this cache (vm->dc_tab has it) */
     uint8_t  cfunc_ok;               /* EXPERIMENT acct46: 0 = no; else m is a C method callable with this site's argc, or (dispatch != NULL)
                                       * a builtin class's Ruby method with an entry, and this is the receiver's tag code korb_send_alt
                                       * compares (korb_recv_tag_is) */
@@ -1701,7 +1702,7 @@ korb_ic_fill(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t serial, korb
 {
     /* EXPERIMENT acct48: a bound site (vm->dc_n: any exist) keeps its direct call when the refill lands on the same
      * method (a serial bump: railsbench refills every site about once per 250 requests); another method unbinds it */
-    if (UNLIKELY(vm->dc_n != 0) && !ic->poly) korb_dc_refill(vm, ic, m);
+    if (UNLIKELY(ic->dc_bound) && !ic->poly) korb_dc_refill(vm, ic, m);   /* only a bound site is in vm->dc_tab */
     korb_ic_fill_raw(vm, ic, serial, klass, m, def_class, kind, argc, mid);
 }
 
