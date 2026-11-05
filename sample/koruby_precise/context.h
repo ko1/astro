@@ -903,6 +903,10 @@ typedef struct KorbClass {
     korb_value *mro_c;
     uint32_t mro_n;
     uint64_t mro_ser;
+    /* pin space only (a class never moves): the superclass chain from the root, disp[disp_n - 1] = this class, valid while
+     * disp_epoch == vm->sup_epoch + 1 (korb_class_sub_p) */
+    korb_value *disp;
+    uint32_t disp_n, disp_epoch;
     struct korb_vm *vm;             /* the owner: mro_serial, and vm->ctx for the side tables' write barrier */
     /* which AOT inline sends (enum korb_sdi bits) resolve to their builtin on this class, valid while
      * sdi_serial == vm->method_serial: a site whose own cache holds another class still answers inline */
@@ -1401,6 +1405,7 @@ struct korb_vm {
     struct korb_method **orphans;
     uint32_t orphan_cnt, orphan_capa;
     uint64_t method_serial;  /* bumped by def — invalidates the caches that are not in the registry below */
+    uint32_t sup_epoch;      /* bumped when a class's superclass is rewritten (boot only): the classes' disp tables go stale */
     uint32_t quar_max;       /* dead classes held back before their addresses are released (KORUBY_QUAR) */
     uint64_t quar_flushes;   /* releases: each clears the caches keyed on a class address (korb_quar_release) */
     struct korb_supcache **screg;   /* the super sites' caches, from their first fill */
@@ -2763,6 +2768,7 @@ bool korb_ephemeron_walk(CTX *c);
         free(_aro_cl->methods);            /* the libc method-ptr array */     \
         free(_aro_cl->mid_idx);                                                \
         free(_aro_cl->mro_c);                                                  \
+        free(_aro_cl->disp);                                                   \
         free(_aro_cl->cmc);                                                    \
         break;                                                                 \
       }                                                                        \

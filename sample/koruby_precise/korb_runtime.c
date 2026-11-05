@@ -8120,6 +8120,36 @@ korb_kw_entry_get(CTX *c, const struct korb_method *m, uint32_t uses_block)
     korb_optent_kw_put(c->vm, m->body, e);
     return e;
 }
+#if ARO_GC_HAS_PIN_SPACE
+static void
+korb_disp_build(struct korb_vm *vm, const korb_value k)
+{
+    uint32_t n = 0;
+    for (korb_value x = k; KORB_CLASS_P(x) && n < 4096; x = VAL2CLASS(x)->superclass) n++;
+    KorbClass *const kc = VAL2CLASS(k);
+    korb_value *const d = realloc(kc->disp, sizeof(korb_value) * n);
+    if (d == NULL) return;                       /* stays invalid: the walk answers */
+    uint32_t i = n;
+    for (korb_value x = k; i > 0; x = VAL2CLASS(x)->superclass) d[--i] = x;
+    kc->disp = d; kc->disp_n = n; kc->disp_epoch = vm->sup_epoch + 1u;
+    KORB_SIDE_ROOTED();   /* the entries are this class's own ancestors, which its superclass edge keeps; a class never moves here */
+}
+#endif
+bool
+korb_class_sub_slow(struct korb_vm *vm, const korb_value k, const korb_value w)
+{
+#if ARO_GC_HAS_PIN_SPACE
+    const uint32_t ep = vm->sup_epoch + 1u;
+    if (VAL2CLASS(k)->disp_epoch != ep) korb_disp_build(vm, k);
+    if (VAL2CLASS(w)->disp_epoch != ep) korb_disp_build(vm, w);
+    if (VAL2CLASS(k)->disp_epoch == ep && VAL2CLASS(w)->disp_epoch == ep) {
+        const uint32_t d = VAL2CLASS(w)->disp_n - 1u;
+        return d < VAL2CLASS(k)->disp_n && VAL2CLASS(k)->disp[d] == w;
+    }
+#endif
+    for (korb_value x = k; KORB_CLASS_P(x); x = VAL2CLASS(x)->superclass) if (x == w) return true;
+    return false;
+}
 /* m->simple_blk's block-call entry: the parser's (what the AOT store baked), else built here */
 static struct Node *
 korb_blk_entry_get(CTX *c, const struct korb_method *m)
@@ -10890,7 +10920,7 @@ korb_init_builtin_classes(CTX *c, korb_value *slots)
       korb_const_define(c, bo, slots[0]);
       korb_const_define_owned(c, bo, slots[0], slots[0]);               /* CRuby also names it under itself */
       korb_value objc = korb_const_get(vm, object_sym);                      /* Object (rooted in const table) */
-      ARO_STORE(c, VAL2CLASS(objc), (korb_value *)(uintptr_t)&VAL2CLASS(objc)->superclass, slots[0]); }
+      ARO_STORE(c, VAL2CLASS(objc), (korb_value *)(uintptr_t)&VAL2CLASS(objc)->superclass, slots[0]); c->vm->sup_epoch++; }
     { uint32_t kn = korb_intern_lit(vm, "Kernel", 6);
       slots[0] = korb_class_new(c, slots, kn, KORB_NIL).value;
       VAL2CLASS(slots[0])->is_module = 1;
@@ -10917,7 +10947,7 @@ korb_init_builtin_classes(CTX *c, korb_value *slots)
      * re-parent Class's superclass from Object to Module. */
     { korb_value cls = korb_const_get(vm, vm->class_name[KORB_C_CLASS]), mod = korb_const_get(c->vm, c->vm->name_module);
       if (KORB_CLASS_P(cls) && KORB_CLASS_P(mod))
-          ARO_STORE(c, VAL2CLASS(cls), (korb_value *)(uintptr_t)&VAL2CLASS(cls)->superclass, mod); }
+          { ARO_STORE(c, VAL2CLASS(cls), (korb_value *)(uintptr_t)&VAL2CLASS(cls)->superclass, mod); c->vm->sup_epoch++; } }
     /* Complex.polar class method (on Complex's singleton). */
     { slots[0] = korb_const_get(vm, korb_intern_lit(vm, "Complex", 7));
       slots[1] = korb_obj_singleton(c, slots + 1, slots[0]).value;
@@ -10971,7 +11001,7 @@ korb_init_builtin_classes(CTX *c, korb_value *slots)
     for (size_t i = 0; i < sizeof(num_in)/sizeof(num_in[0]); i++) {
         const korb_value num = korb_const_get(vm, num_sym);
         korb_value k = korb_const_get(vm, vm->class_name[num_in[i]]);
-        if (KORB_CLASS_P(k)) ARO_STORE(c, VAL2CLASS(k), (korb_value *)(uintptr_t)&VAL2CLASS(k)->superclass, num);   /* superclass = Numeric */
+        if (KORB_CLASS_P(k)) { ARO_STORE(c, VAL2CLASS(k), (korb_value *)(uintptr_t)&VAL2CLASS(k)->superclass, num); c->vm->sup_epoch++; }   /* superclass = Numeric */
     }
     static const int comp_in[] = { KORB_C_STRING, KORB_C_SYMBOL };   /* numerics inherit Comparable via Numeric */
     for (size_t i = 0; i < sizeof(comp_in)/sizeof(comp_in[0]); i++) {
