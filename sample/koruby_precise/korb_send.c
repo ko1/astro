@@ -83,6 +83,42 @@ korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off, uint32
     return korb_send_alt(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], argc, ic, caller_self);
 }
 
+static inline bool korb_send_user_p(struct korb_vm *const vm, const korb_value klass, const uint32_t mid);   /* fwd */
+/* `o.send(:m, ...)` / `__send__` whose (class, name) the site's KORB_IC_SEND holds, with korb_send_cached_full's guards */
+static inline bool
+korb_send_sym_hit_p(CTX *c, const korb_value *slots, uint32_t mid, uint32_t argc, const struct korb_inlcache *ic, korb_value key)
+{
+    struct korb_vm *const vm = c->vm;
+    return ic->kind == KORB_IC_SEND && ic->klass == key && key != KORB_NIL && mid != vm->mid_public_send &&
+           slots[-(korb_sword_t)argc] == ID2SYM(ic->smid) && LIKELY(c->refinements == KORB_NIL) &&
+           !korb_send_user_p(vm, key, mid) && !(vm->send_undef_cnt != 0 && korb_method_undefed_p(vm, key, mid));
+}
+/* the name dropped (the args slide down one cell, the receiver and the window's header stay), then m: its entry when the
+ * rest is its fixed arity, as a plain cached send would take it */
+static __attribute__((noinline, no_stack_protector)) RESULT
+korb_send_sym_hit(CTX *c, korb_value *slots, korb_value flink, uint32_t argc, const struct korb_inlcache *ic, korb_value recv)
+{
+    struct korb_method *const m = ic->m;
+    korb_value *const a = slots - argc;
+    switch (argc) {   /* not a memmove call for the usual one or two */
+      case 1: break;
+      case 2: a[0] = a[1]; break;
+      case 3: a[0] = a[1]; a[1] = a[2]; break;
+      default: for (uint32_t j = 0; j + 1 < argc; j++) a[j] = a[j + 1]; break;
+    }
+    korb_value *const ns = slots - 1;
+    const uint32_t n = argc - 1;
+    if (m->kind == KORB_METHOD_ISEQ && m->simple_entry != NULL && n == (uint32_t)m->params_cnt) {
+        korb_id_set(ns - n, (korb_value)((uintptr_t)m | KORB_FID_METHOD));
+        NODE *const e = m->simple_entry;
+        const RESULT r = (*e->head.dispatcher)(c, e, ns);
+        if (LIKELY(r.state == KORB_NORMAL)) return r;
+        return korb_call_ret_cold_s(c, r, ns, n, ic->smid);
+    }
+    if (m->kind == KORB_METHOD_ISEQ && m->is_simple)
+        return korb_invoke_simple(c, ns, m, n, korb_flink_line(flink), ic->smid, recv, ic->def_class);
+    return korb_dispatch_method(c, ns, m, ic->smid, korb_flink_line(flink), n, ic->def_class, NULL, NULL, NULL, KORB_FLINK_FRAMED(flink));
+}
 /* node_send past its instance hit (sdi20): acct46's tag hits — a builtin receiver's C method, a class receiver's
  * simple public method — then korb_send_cached.  One copy for every site. */
 __attribute__((noinline, no_stack_protector)) RESULT
@@ -96,6 +132,10 @@ korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_
             if (ic->ekey != KORB_IC_NONE) return korb_send_entry_hit(c, slots, ic, argc, mid);   /* a builtin's Ruby method */
             return korb_send_cfunc_hit(c, slots, mid, flink, argc, ic->m);
         }
+    }
+    if (UNLIKELY(ic->kind == KORB_IC_SEND)) {   /* past the C-method hit: what korb_send_cached would find first */
+        const korb_value recv = slots[-(korb_sword_t)argc - 1];
+        if (korb_send_sym_hit_p(c, slots, mid, argc, ic, korb_value_klass(c->vm, recv))) return korb_send_sym_hit(c, slots, flink, argc, ic, recv);
     }
     return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self);
 }
@@ -161,6 +201,7 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint
             }
             if (ic->kind == KORB_IC_INSTANCE_VIS)   /* private / protected (InheritableOptions#_get: 33k an iteration) */
                 return korb_send_ic_dispatch(c, slots, mid, flink, argc, ic, recv, caller_self);
+            if (korb_send_sym_hit_p(c, slots, mid, argc, ic, key)) return korb_send_sym_hit(c, slots, flink, argc, ic, recv);
             if (ic->kind == KORB_IC_NEW && mid == c->vm->mid_new && korb_class_new_kind(c, recv) == 1)   /* psych: 2M per load */
                 return korb_new_with_init(c, slots, flink, argc, m, ic->def_class, recv, KORB_FLINK_FRAMED(flink));
         }
