@@ -332,7 +332,7 @@ void   korb_const_define_owned(CTX *c, uint32_t name_sym, korb_value val, korb_v
 bool   korb_mod_hook_custom(CTX *c, korb_value mod, uint32_t mid);
 bool   korb_rescue_custom_eqq(CTX *c, korb_value cls);   /* rescue clause must dispatch a user #=== */
 bool   korb_default_eq_p(CTX *c, korb_value v, uint32_t mid);   /* #== / #!= is still the identity default */
-bool   korb_obj_eq_default_p(CTX *c, korb_value v, bool neq);   /* a user instance's #== (and #!=) is still BasicObject's */
+bool   korb_obj_eq_default_fill(CTX *c, korb_value dcls, bool neq);   /* korb_runtime.c: korb_obj_eq_default_p's miss */
 bool   korb_big_over_long(korb_value v);   /* a Bignum no C long can hold (index args refuse only these) */
 const char *korb_enc_name_of(const struct korb_vm *vm, uint32_t idx);
 const char *korb_enc_inspect_name_of(const struct korb_vm *vm, uint32_t idx);   /* "BINARY (ASCII-8BIT)" in error messages */
@@ -1427,6 +1427,18 @@ bool korb_bref_home_method_returned(const struct korb_vm *vm, const korb_value *
 static inline bool korb_frame_escaped(const korb_value *base) {
     const korb_value pv = korb_ep_get(base);
     return pv != 0 && (pv & 7u) == 0 && VAL2ENV(pv)->loc == base && !VAL2ENV(pv)->closed;
+}
+
+/* A user instance whose #== (and, for !=, also #!=) is still BasicObject's: `a == b` of two distinct objects is
+ * then false without the send.  The class's answer (both bits) stays while the method serial does. */
+static inline bool
+korb_obj_eq_default_p(CTX *c, const korb_value v, const bool neq)
+{
+    const korb_value dcls = korb_hdr_klass(v);
+    if (!KORB_CLASS_P(dcls) || UNLIKELY(c->refinements != KORB_NIL)) return false;   /* a refined == decides per site */
+    const KorbClass *const k = VAL2CLASS(dcls);
+    if (LIKELY(k->eq_dflt_serial == (uint32_t)c->vm->method_serial + 1u)) return (k->eq_dflt & (neq ? 2u : 1u)) != 0;
+    return korb_obj_eq_default_fill(c, dcls, neq);
 }
 
 static inline __attribute__((always_inline, no_stack_protector)) RESULT

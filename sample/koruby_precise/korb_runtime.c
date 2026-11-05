@@ -10471,18 +10471,20 @@ static RESULT korb_m_obj_equal(CTX *c, korb_value *slots, korb_ref self, korb_sl
  * distinct objects is then false without the send (railsbench: 44k == and 44k != per iteration
  * went through the uncached send).  Resolved through the class's method table, which a
  * redefinition updates; korb_default_eq_p walks the MRO and accepts any C #==. */
-bool
-korb_obj_eq_default_p(CTX *c, const korb_value v, const bool neq)
+__attribute__((noinline)) bool
+korb_obj_eq_default_fill(CTX *c, const korb_value dcls, const bool neq)
 {
     struct korb_vm *const vm = c->vm;
-    const korb_value dcls = korb_hdr_klass(v);
-    if (!KORB_CLASS_P(dcls) || UNLIKELY(c->refinements != KORB_NIL)) return false;   /* a refined == decides per site */
+    KorbClass *const k = VAL2CLASS(dcls);
     korb_value d = KORB_NIL;
     const struct korb_method *const m = korb_mcache_find(vm, dcls, vm->mid_eq, &d);
-    if (m == NULL || m->kind != KORB_METHOD_CFUNC || (m->rfn != korb_m_obj_equal && m->rfn != korb_m_obj_eq)) return false;
-    if (!neq) return true;
-    const struct korb_method *const mn = korb_mcache_find(vm, dcls, korb_intern_lit(vm, "!=", 2), &d);
-    return mn != NULL && mn->kind == KORB_METHOD_CFUNC && mn->rfn == korb_m_obj_neq;
+    uint8_t bits = 0;
+    if (m != NULL && m->kind == KORB_METHOD_CFUNC && (m->rfn == korb_m_obj_equal || m->rfn == korb_m_obj_eq)) {
+        const struct korb_method *const mn = korb_mcache_find(vm, dcls, korb_intern_lit(vm, "!=", 2), &d);
+        bits = 1u | ((mn != NULL && mn->kind == KORB_METHOD_CFUNC && mn->rfn == korb_m_obj_neq) ? 2u : 0u);
+    }
+    k->eq_dflt = bits; k->eq_dflt_serial = (uint32_t)vm->method_serial + 1u;
+    return (bits & (neq ? 2u : 1u)) != 0;
 }
 bool
 korb_rescue_custom_eqq(CTX *c, korb_value cls)
