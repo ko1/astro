@@ -1435,7 +1435,6 @@ struct korb_vm {
      * ancestry.  Reassigning an existing constant does not move its index, so it
      * does not need one. */
     uint64_t const_serial;
-    bool       super_aref_skip;   /* transient: `super` in a user `def self.[]` reaches the builtin Array/Hash/Set.[] */
     korb_value super_new_skip;    /* transient: the singleton whose `def self.new` is
                               * super-ing right now — korb_send_impl skips that
                               * override once so the default allocator runs.

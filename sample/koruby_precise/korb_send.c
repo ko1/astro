@@ -2061,9 +2061,24 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 }
                 return RESULT_OK(slots[1]);
             }
+            /* Range.new(begin, end, exclude_end=false), and a Range subclass without its own #initialize: a real
+             * Range payload, the subclass recorded in the override table (as String/Array subclasses) */
+            if (base == KORB_C_RANGE && korb_range_default_init_p(c, self)) {
+                if (UNLIKELY(argc < 2 || argc > 3))
+                    return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected 2..3)", argc);
+                korb_value *const abase = &slots[-(korb_sword_t)argc];
+                const uint32_t excl = (argc >= 3 && KORB_TRUTHY(abase[2])) ? 1u : 0u;
+                if (self == korb_builtin_class_obj(vm, KORB_C_RANGE))
+                    return korb_range_new(c, slots, KORB_REF_AT(&abase[0]), abase[1], excl);
+                slots[0] = self;                                    /* root the subclass across the alloc */
+                slots[1] = UNWRAP(korb_range_new(c, slots + 1, KORB_REF_AT(&abase[0]), abase[1], excl));
+                ((AroObjectHeader *)(uintptr_t)slots[1])->flags &= ~(uint32_t)KORB_FL_FROZEN;   /* only Range itself makes frozen instances */
+                korb_klass_override_set(c, slots[1], slots[0]);     /* both rooted; set does not GC */
+                return RESULT_OK(slots[1]);
+            }
             /* Range subclass with its OWN #initialize: build the real (still
              * empty) Range payload so the `super(b, e)` inside it has something
-             * to fill.  A subclass without one took the Range.new path above. */
+             * to fill. */
             if (base == KORB_C_RANGE) {
                 korb_value idef = KORB_NIL;
                 struct korb_method *const uinit = korb_find_method_c(vm, *recv_slot, vm->mid_initialize, &idef);
@@ -2222,19 +2237,151 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
 }
 
 
+/* Array.[] / Hash.[] / Set.[] on self or a subclass of it; the args are at slots[-argc..-1]. */
+static RESULT
+korb_class_aref(CTX *c, korb_value *slots, const uint32_t argc, const korb_value self)
+{
+    struct korb_vm *const vm = c->vm;
+    const uint32_t line = 0;
+    if (self == korb_builtin_class_obj(vm, KORB_C_SET)) {       /* Set[a, b, ...] */
+        korb_value *const base = &slots[-(korb_sword_t)argc];
+        slots[0] = UNWRAP(korb_ary_new(c, slots, argc));
+        korb_ref arr = KORB_REF_AT(&slots[0]);
+        for (uint32_t i = 0; i < argc; i++) CHECK(korb_ary_push_val(c, slots + 1, arr, base[i]));
+        return korb_set_from_array(c, slots + 1, arr);
+    }
+    else if (self == korb_builtin_class_obj(vm, KORB_C_ARRAY) ||
+             self == korb_builtin_class_obj(vm, KORB_C_HASH)) {
+        korb_value *const base = &slots[-(korb_sword_t)argc];
+        if (self == korb_builtin_class_obj(vm, KORB_C_ARRAY)) {   /* Array[a, b, ...] → [a, b, ...] */
+            slots[0] = UNWRAP(korb_ary_new(c, slots, argc));
+            korb_ref dst = KORB_REF_AT(&slots[0]);
+            for (uint32_t i = 0; i < argc; i++) CHECK(korb_ary_push_val(c, slots + 1, dst, base[i]));
+            return RESULT_OK(KORB_REF_GET(dst));
+        }
+        /* Hash[k,v,k,v,...] | Hash[[[k,v],...]] | Hash[{...}] */
+        slots[0] = UNWRAP(korb_hash_new(c, slots, argc));
+        korb_ref dst = KORB_REF_AT(&slots[0]);
+        if (argc == 1 && !KORB_HASH_P(base[0]) && !KORB_ARRAY_P(base[0]) && KORB_OBJECT_P(base[0]) &&
+            korb_responds_to_coerce(c, slots + 2, base[0], korb_intern_lit(vm, "to_hash", 7))) {  /* Hash[obj] → obj.to_hash (tried before to_ary) */
+            slots[1] = base[0];
+            RESULT hr = korb_send_impl(c, slots + 2, korb_intern_lit(vm, "to_hash", 7), 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(hr.state != KORB_NORMAL)) return hr;
+            if (KORB_HASH_P(hr.value)) base[0] = hr.value;
+        }
+        if (argc == 1 && !KORB_HASH_P(base[0]) && !KORB_ARRAY_P(base[0]) && KORB_OBJECT_P(base[0]) &&
+            korb_responds_to_coerce(c, slots + 2, base[0], korb_intern_lit(vm, "to_ary", 6))) {  /* Hash[obj] → obj.to_ary */
+            slots[1] = base[0];
+            RESULT ar = korb_send_impl(c, slots + 2, korb_intern_lit(vm, "to_ary", 6), 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
+            if (KORB_ARRAY_P(ar.value)) base[0] = ar.value;
+        }
+        if (argc == 1 && KORB_HASH_P(base[0])) {                          /* copy an existing Hash */
+            const uint32_t n = VAL2HASH(base[0])->len;
+            for (uint32_t i = 0; i < n; i++) {
+                const KorbHash *src = VAL2HASH(base[0]);                   /* re-read: base[0] rooted, may move */
+                slots[1] = korb_hash_pairs(src)[2*i];                         /* key + val into rooted slots */
+                slots[2] = korb_hash_pairs(src)[2*i+1];
+                CHECK(korb_hash_set(c, slots + 3, dst, KORB_REF_AT(&slots[1]), slots[2]));
+            }
+            return RESULT_OK(KORB_REF_GET(dst));
+        }
+        if (argc == 1 && KORB_ARRAY_P(base[0])) {                         /* array of [k,v] pairs */
+            const uint32_t n = VAL2ARY(base[0])->len;
+            for (uint32_t i = 0; i < n; i++) {
+                const korb_value pr = korb_ary_ptr(VAL2ARY(base[0]))[i];        /* re-read */
+                if (UNLIKELY(!KORB_ARRAY_P(pr)))
+                    return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong element type %s at %u (expected array)", korb_coerce_name(c, pr), i);
+                if (UNLIKELY(VAL2ARY(pr)->len < 1 || VAL2ARY(pr)->len > 2))
+                    return korb_raise(c, slots, KORB_E_ARGUMENT, line, "invalid number of elements (%u for 1..2)", VAL2ARY(pr)->len);
+                slots[1] = korb_ary_ptr(VAL2ARY(pr))[0];                   /* key (rooted) */
+                slots[2] = VAL2ARY(pr)->len >= 2 ? korb_ary_ptr(VAL2ARY(pr))[1] : KORB_NIL;
+                CHECK(korb_hash_set(c, slots + 3, dst, KORB_REF_AT(&slots[1]), slots[2]));
+            }
+            return RESULT_OK(KORB_REF_GET(dst));
+        }
+        if (UNLIKELY(argc & 1u)) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "odd number of arguments for Hash");
+        for (uint32_t i = 0; i < argc; i += 2)
+            CHECK(korb_hash_set(c, slots + 1, dst, KORB_REF_AT(&base[i]), base[i+1]));
+        return RESULT_OK(KORB_REF_GET(dst));
+    }
+    else if (korb_builtin_base_class(vm, self) == KORB_C_ARRAY) {
+        /* SubArray[a, b, ...] — Array's [] class-constructor on a subclass → a
+         * subclass instance holding the elements (the exact-Array case is handled above). */
+        slots[0] = self;                                   /* root the subclass across allocs */
+        korb_value *const abase = &slots[-(korb_sword_t)argc];
+        slots[1] = UNWRAP(korb_ary_new(c, slots + 1, argc));
+        korb_ref dst = KORB_REF_AT(&slots[1]);
+        for (uint32_t i = 0; i < argc; i++) CHECK(korb_ary_push_val(c, slots + 2, dst, abase[i]));
+        korb_klass_override_set(c, slots[1], slots[0]);
+        return RESULT_OK(slots[1]);
+    }
+    else if (korb_builtin_base_class(vm, self) == KORB_C_SET) {
+        /* SubSet[a, b, ...].  CRuby's Set.[] is Ruby (`def self.[](*ary) = new(ary)`),
+         * so a subclass's own #initialize runs — concurrent-ruby's Set wrapper sets
+         * its monitor there and every later call asserts on it. */
+        korb_value *const abase = &slots[-(korb_sword_t)argc];
+        slots[0] = self;                                   /* root the subclass */
+        slots[1] = UNWRAP(korb_ary_new(c, slots + 1, argc));
+        korb_ref arr = KORB_REF_AT(&slots[1]);
+        for (uint32_t i = 0; i < argc; i++) CHECK(korb_ary_push_val(c, slots + 2, arr, abase[i]));
+        slots[2] = slots[0];                               /* receiver */
+        slots[3] = KORB_REF_GET(arr);                     /* the single argument */
+        return korb_send_impl(c, slots + 4, korb_intern_lit(vm, "new", 3), line, 1, NULL, NULL, NULL);
+    }
+    else if (korb_builtin_base_class(vm, self) == KORB_C_HASH) {
+        /* SubHash[k,v,...] | SubHash[[[k,v],...]] | SubHash[{...}] → subclass instance. */
+        slots[0] = self;                                   /* root the subclass */
+        korb_value *const abase = &slots[-(korb_sword_t)argc];
+        slots[1] = UNWRAP(korb_hash_new(c, slots + 1, argc));
+        korb_ref dst = KORB_REF_AT(&slots[1]);
+        if (argc == 1 && !KORB_HASH_P(abase[0]) && !KORB_ARRAY_P(abase[0]) && KORB_OBJECT_P(abase[0])) {
+            const uint32_t to_hash = korb_intern_lit(vm, "to_hash", 7), to_ary = korb_intern_lit(vm, "to_ary", 6);
+            const uint32_t conv = korb_responds_to_coerce(c, slots + 3, abase[0], to_hash) ? to_hash
+                                : korb_responds_to_coerce(c, slots + 3, abase[0], to_ary)  ? to_ary : 0;
+            if (conv) {                                    /* SubHash[obj] → obj.to_hash, else obj.to_ary */
+                slots[2] = abase[0];
+                const RESULT cr = korb_send_impl(c, slots + 3, conv, 0, 0, NULL, NULL, NULL);
+                if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+                if (KORB_HASH_P(cr.value) || KORB_ARRAY_P(cr.value)) abase[0] = cr.value;
+            }
+        }
+        if (argc == 1 && KORB_HASH_P(abase[0])) {          /* copy an existing Hash */
+            const uint32_t n = VAL2HASH(abase[0])->len;
+            for (uint32_t i = 0; i < n; i++) {
+                const KorbHash *src = VAL2HASH(abase[0]);
+                slots[2] = korb_hash_pairs(src)[2*i]; slots[3] = korb_hash_pairs(src)[2*i+1];
+                CHECK(korb_hash_set(c, slots + 4, dst, KORB_REF_AT(&slots[2]), slots[3]));
+            }
+        } else if (argc == 1 && KORB_ARRAY_P(abase[0])) {  /* array of [k,v] pairs */
+            const uint32_t n = VAL2ARY(abase[0])->len;
+            for (uint32_t i = 0; i < n; i++) {
+                const korb_value pr = korb_ary_ptr(VAL2ARY(abase[0]))[i];
+                if (UNLIKELY(!KORB_ARRAY_P(pr))) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong element type %s at %u (expected array)", korb_coerce_name(c, pr), i);
+                if (UNLIKELY(VAL2ARY(pr)->len < 1 || VAL2ARY(pr)->len > 2))
+                    return korb_raise(c, slots, KORB_E_ARGUMENT, line, "invalid number of elements (%u for 1..2)", VAL2ARY(pr)->len);
+                slots[2] = korb_ary_ptr(VAL2ARY(pr))[0];
+                slots[3] = VAL2ARY(pr)->len >= 2 ? korb_ary_ptr(VAL2ARY(pr))[1] : KORB_NIL;
+                CHECK(korb_hash_set(c, slots + 4, dst, KORB_REF_AT(&slots[2]), slots[3]));
+            }
+        } else {
+            if (UNLIKELY(argc & 1u)) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "odd number of arguments for Hash");
+            for (uint32_t i = 0; i < argc; i += 2) CHECK(korb_hash_set(c, slots + 2, dst, KORB_REF_AT(&abase[i]), abase[i+1]));
+        }
+        korb_klass_override_set(c, slots[1], slots[0]);
+        return RESULT_OK(slots[1]);
+    }
+    return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method '[]' for %s", korb_coerce_name(c, self));
+}
+
 /* Array.[] / Hash.[] / Set.[] as real table entries, so respond_to? / #method / singleton_methods see them (grape asks
- * `type.respond_to?(:[])` of Set).  The work stays in korb_send_impl_vis's class-[] cascade, reached as `super`
- * reaches it: the receiver's own `[]` (this entry) is skipped once. */
+ * `type.respond_to?(:[])` of Set); a user `def self.[]` and its `super` find them like any method. */
 static RESULT
 korb_m_builtin_class_aref(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
     const uint32_t argc = KORB_SLICE_LEN(a);
-    slots[0] = KORB_REF_GET(self);
-    for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
-    c->vm->super_aref_skip = true;
-    const RESULT r = korb_send_impl(c, slots + 1 + argc, c->vm->mid_aref, 0, argc, NULL, NULL, NULL);
-    c->vm->super_aref_skip = false;
-    return r;
+    for (uint32_t i = 0; i < argc; i++) slots[i] = KORB_SLICE_GET(a, i);
+    return korb_class_aref(c, slots + argc, argc, KORB_REF_GET(self));
 }
 
 static RESULT
@@ -2372,183 +2519,6 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
         if (!m2) { dc = KORB_NIL; m2 = korb_mcache_find(vm, self, mid, &dc); }
         if (m2) return korb_dispatch_method(c, slots, m2, mid, line, argc, dc, block, def_env, captured_self, true);
         return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method '%s' for Kernel", korb_sym_name(vm, mid));
-    }
-    /* A user `def self.[]` on a builtin subclass wins over the builtin class
-     * constructors below (Rack::Headers defines one and its whole key
-     * normalization hangs off it).  The builtin classes have no table entry for
-     * `[]`, so a hit here is always a user definition. */
-    else if (KORB_CLASS_P(self) && mid == vm->mid_aref &&
-             !(UNLIKELY(vm->super_aref_skip) && !(vm->super_aref_skip = false)) &&   /* consumed once */
-             ({ const korb_value _sing = korb_dispatch_class(c, self);
-                KORB_CLASS_P(_sing) && korb_find_method_c(vm, _sing, mid, NULL) != NULL; })) {
-        korb_value dc = KORB_NIL;
-        const korb_value sing = korb_dispatch_class(c, self);
-        struct korb_method *const um = korb_find_method_c(vm, sing, mid, &dc);
-        return korb_dispatch_method(c, slots, um, mid, line, argc, dc, block, def_env, captured_self, true);
-    }
-    else if (KORB_CLASS_P(self) && mid == vm->mid_aref &&
-             self == korb_builtin_class_obj(vm, KORB_C_SET)) {       /* Set[a, b, ...] */
-        korb_value *const base = &slots[-(korb_sword_t)argc];
-        slots[0] = UNWRAP(korb_ary_new(c, slots, argc));
-        korb_ref arr = KORB_REF_AT(&slots[0]);
-        for (uint32_t i = 0; i < argc; i++) CHECK(korb_ary_push_val(c, slots + 1, arr, base[i]));
-        return korb_set_from_array(c, slots + 1, arr);
-    }
-    else if (KORB_CLASS_P(self) && mid == vm->mid_aref &&
-             (self == korb_builtin_class_obj(vm, KORB_C_ARRAY) ||
-              self == korb_builtin_class_obj(vm, KORB_C_HASH))) {
-        korb_value *const base = &slots[-(korb_sword_t)argc];
-        if (self == korb_builtin_class_obj(vm, KORB_C_ARRAY)) {   /* Array[a, b, ...] → [a, b, ...] */
-            slots[0] = UNWRAP(korb_ary_new(c, slots, argc));
-            korb_ref dst = KORB_REF_AT(&slots[0]);
-            for (uint32_t i = 0; i < argc; i++) CHECK(korb_ary_push_val(c, slots + 1, dst, base[i]));
-            return RESULT_OK(KORB_REF_GET(dst));
-        }
-        /* Hash[k,v,k,v,...] | Hash[[[k,v],...]] | Hash[{...}] */
-        slots[0] = UNWRAP(korb_hash_new(c, slots, argc));
-        korb_ref dst = KORB_REF_AT(&slots[0]);
-        if (argc == 1 && !KORB_HASH_P(base[0]) && !KORB_ARRAY_P(base[0]) && KORB_OBJECT_P(base[0]) &&
-            korb_responds_to_coerce(c, slots + 2, base[0], korb_intern_lit(vm, "to_hash", 7))) {  /* Hash[obj] → obj.to_hash (tried before to_ary) */
-            slots[1] = base[0];
-            RESULT hr = korb_send_impl(c, slots + 2, korb_intern_lit(vm, "to_hash", 7), 0, 0, NULL, NULL, NULL);
-            if (UNLIKELY(hr.state != KORB_NORMAL)) return hr;
-            if (KORB_HASH_P(hr.value)) base[0] = hr.value;
-        }
-        if (argc == 1 && !KORB_HASH_P(base[0]) && !KORB_ARRAY_P(base[0]) && KORB_OBJECT_P(base[0]) &&
-            korb_responds_to_coerce(c, slots + 2, base[0], korb_intern_lit(vm, "to_ary", 6))) {  /* Hash[obj] → obj.to_ary */
-            slots[1] = base[0];
-            RESULT ar = korb_send_impl(c, slots + 2, korb_intern_lit(vm, "to_ary", 6), 0, 0, NULL, NULL, NULL);
-            if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
-            if (KORB_ARRAY_P(ar.value)) base[0] = ar.value;
-        }
-        if (argc == 1 && KORB_HASH_P(base[0])) {                          /* copy an existing Hash */
-            const uint32_t n = VAL2HASH(base[0])->len;
-            for (uint32_t i = 0; i < n; i++) {
-                const KorbHash *src = VAL2HASH(base[0]);                   /* re-read: base[0] rooted, may move */
-                slots[1] = korb_hash_pairs(src)[2*i];                         /* key + val into rooted slots */
-                slots[2] = korb_hash_pairs(src)[2*i+1];
-                CHECK(korb_hash_set(c, slots + 3, dst, KORB_REF_AT(&slots[1]), slots[2]));
-            }
-            return RESULT_OK(KORB_REF_GET(dst));
-        }
-        if (argc == 1 && KORB_ARRAY_P(base[0])) {                         /* array of [k,v] pairs */
-            const uint32_t n = VAL2ARY(base[0])->len;
-            for (uint32_t i = 0; i < n; i++) {
-                const korb_value pr = korb_ary_ptr(VAL2ARY(base[0]))[i];        /* re-read */
-                if (UNLIKELY(!KORB_ARRAY_P(pr)))
-                    return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong element type %s at %u (expected array)", korb_coerce_name(c, pr), i);
-                if (UNLIKELY(VAL2ARY(pr)->len < 1 || VAL2ARY(pr)->len > 2))
-                    return korb_raise(c, slots, KORB_E_ARGUMENT, line, "invalid number of elements (%u for 1..2)", VAL2ARY(pr)->len);
-                slots[1] = korb_ary_ptr(VAL2ARY(pr))[0];                   /* key (rooted) */
-                slots[2] = VAL2ARY(pr)->len >= 2 ? korb_ary_ptr(VAL2ARY(pr))[1] : KORB_NIL;
-                CHECK(korb_hash_set(c, slots + 3, dst, KORB_REF_AT(&slots[1]), slots[2]));
-            }
-            return RESULT_OK(KORB_REF_GET(dst));
-        }
-        if (UNLIKELY(argc & 1u)) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "odd number of arguments for Hash");
-        for (uint32_t i = 0; i < argc; i += 2)
-            CHECK(korb_hash_set(c, slots + 1, dst, KORB_REF_AT(&base[i]), base[i+1]));
-        return RESULT_OK(KORB_REF_GET(dst));
-    }
-    else if (KORB_CLASS_P(self) && mid == vm->mid_aref && korb_builtin_base_class(vm, self) == KORB_C_ARRAY) {
-        /* SubArray[a, b, ...] — Array's [] class-constructor on a subclass → a
-         * subclass instance holding the elements (the exact-Array case is handled above). */
-        slots[0] = self;                                   /* root the subclass across allocs */
-        korb_value *const abase = &slots[-(korb_sword_t)argc];
-        slots[1] = UNWRAP(korb_ary_new(c, slots + 1, argc));
-        korb_ref dst = KORB_REF_AT(&slots[1]);
-        for (uint32_t i = 0; i < argc; i++) CHECK(korb_ary_push_val(c, slots + 2, dst, abase[i]));
-        korb_klass_override_set(c, slots[1], slots[0]);
-        return RESULT_OK(slots[1]);
-    }
-    else if (KORB_CLASS_P(self) && mid == vm->mid_aref && korb_builtin_base_class(vm, self) == KORB_C_SET) {
-        /* SubSet[a, b, ...].  CRuby's Set.[] is Ruby (`def self.[](*ary) = new(ary)`),
-         * so a subclass's own #initialize runs — concurrent-ruby's Set wrapper sets
-         * its monitor there and every later call asserts on it. */
-        korb_value *const abase = &slots[-(korb_sword_t)argc];
-        slots[0] = self;                                   /* root the subclass */
-        slots[1] = UNWRAP(korb_ary_new(c, slots + 1, argc));
-        korb_ref arr = KORB_REF_AT(&slots[1]);
-        for (uint32_t i = 0; i < argc; i++) CHECK(korb_ary_push_val(c, slots + 2, arr, abase[i]));
-        slots[2] = slots[0];                               /* receiver */
-        slots[3] = KORB_REF_GET(arr);                     /* the single argument */
-        return korb_send_impl(c, slots + 4, korb_intern_lit(vm, "new", 3), line, 1, NULL, NULL, NULL);
-    }
-    else if (KORB_CLASS_P(self) && mid == vm->mid_aref && korb_builtin_base_class(vm, self) == KORB_C_HASH) {
-        /* SubHash[k,v,...] | SubHash[[[k,v],...]] | SubHash[{...}] → subclass instance. */
-        slots[0] = self;                                   /* root the subclass */
-        korb_value *const abase = &slots[-(korb_sword_t)argc];
-        slots[1] = UNWRAP(korb_hash_new(c, slots + 1, argc));
-        korb_ref dst = KORB_REF_AT(&slots[1]);
-        if (argc == 1 && !KORB_HASH_P(abase[0]) && !KORB_ARRAY_P(abase[0]) && KORB_OBJECT_P(abase[0])) {
-            const uint32_t to_hash = korb_intern_lit(vm, "to_hash", 7), to_ary = korb_intern_lit(vm, "to_ary", 6);
-            const uint32_t conv = korb_responds_to_coerce(c, slots + 3, abase[0], to_hash) ? to_hash
-                                : korb_responds_to_coerce(c, slots + 3, abase[0], to_ary)  ? to_ary : 0;
-            if (conv) {                                    /* SubHash[obj] → obj.to_hash, else obj.to_ary */
-                slots[2] = abase[0];
-                const RESULT cr = korb_send_impl(c, slots + 3, conv, 0, 0, NULL, NULL, NULL);
-                if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-                if (KORB_HASH_P(cr.value) || KORB_ARRAY_P(cr.value)) abase[0] = cr.value;
-            }
-        }
-        if (argc == 1 && KORB_HASH_P(abase[0])) {          /* copy an existing Hash */
-            const uint32_t n = VAL2HASH(abase[0])->len;
-            for (uint32_t i = 0; i < n; i++) {
-                const KorbHash *src = VAL2HASH(abase[0]);
-                slots[2] = korb_hash_pairs(src)[2*i]; slots[3] = korb_hash_pairs(src)[2*i+1];
-                CHECK(korb_hash_set(c, slots + 4, dst, KORB_REF_AT(&slots[2]), slots[3]));
-            }
-        } else if (argc == 1 && KORB_ARRAY_P(abase[0])) {  /* array of [k,v] pairs */
-            const uint32_t n = VAL2ARY(abase[0])->len;
-            for (uint32_t i = 0; i < n; i++) {
-                const korb_value pr = korb_ary_ptr(VAL2ARY(abase[0]))[i];
-                if (UNLIKELY(!KORB_ARRAY_P(pr))) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong element type %s at %u (expected array)", korb_coerce_name(c, pr), i);
-                if (UNLIKELY(VAL2ARY(pr)->len < 1 || VAL2ARY(pr)->len > 2))
-                    return korb_raise(c, slots, KORB_E_ARGUMENT, line, "invalid number of elements (%u for 1..2)", VAL2ARY(pr)->len);
-                slots[2] = korb_ary_ptr(VAL2ARY(pr))[0];
-                slots[3] = VAL2ARY(pr)->len >= 2 ? korb_ary_ptr(VAL2ARY(pr))[1] : KORB_NIL;
-                CHECK(korb_hash_set(c, slots + 4, dst, KORB_REF_AT(&slots[2]), slots[3]));
-            }
-        } else {
-            if (UNLIKELY(argc & 1u)) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "odd number of arguments for Hash");
-            for (uint32_t i = 0; i < argc; i += 2) CHECK(korb_hash_set(c, slots + 2, dst, KORB_REF_AT(&abase[i]), abase[i+1]));
-        }
-        korb_klass_override_set(c, slots[1], slots[0]);
-        return RESULT_OK(slots[1]);
-    }
-    else if (KORB_CLASS_P(self) && mid == vm->mid_new &&
-             korb_builtin_base_class(vm, self) == KORB_C_RANGE &&
-             korb_range_default_init_p(c, self) &&
-             /* a `def self.new` / stub ON the class itself wins over the C fast
-              * path (the generic `new` branch below checks this; this one sits
-              * in front of it and has to as well) — except when a `super` from
-              * inside that very `new` is deliberately skipping it, which is how
-              * `class R < Range; def self.new(a,b) = super(a,b,false); end` gets
-              * back to the real allocator. */
-             (vm->super_new_skip != KORB_NIL ||
-              korb_class_own_method(korb_dispatch_class(c, self), mid) == NULL)) {
-        /* Range.new(begin, end, exclude_end=false) — also for Range subclasses
-         * with no #initialize of their own (a real Range payload is built and
-         * the subclass identity is recorded in the override table, the same
-         * scheme String/Array subclasses use).  A subclass that defines its own
-         * #initialize falls through to the generic-object path instead. */
-        if (UNLIKELY(argc < 2 || argc > 3))
-            return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected 2..3)", argc);
-        korb_value *const base = &slots[-(korb_sword_t)argc];
-        const uint32_t excl = (argc >= 3 && KORB_TRUTHY(base[2])) ? 1u : 0u;
-        const struct korb_new_frames nf = korb_new_frames_of(c, self);   /* "bad value for range" is raised in Range#initialize */
-        if (self == korb_builtin_class_obj(vm, KORB_C_RANGE)) {
-            const RESULT rr = korb_range_new(c, slots, KORB_REF_AT(&base[0]), base[1], excl);
-            if (UNLIKELY(rr.state == KORB_RAISE)) korb_new_bt(c, rr, nf, line);
-            return rr;
-        }
-        slots[0] = self;                                    /* root the subclass across the alloc */
-        const RESULT rr = korb_range_new(c, slots + 1, KORB_REF_AT(&base[0]), base[1], excl);
-        if (UNLIKELY(rr.state != KORB_NORMAL)) { if (rr.state == KORB_RAISE) korb_new_bt(c, rr, nf, line); return rr; }
-        slots[1] = rr.value;
-        ((AroObjectHeader *)(uintptr_t)slots[1])->flags &= ~(uint32_t)KORB_FL_FROZEN;   /* only Range itself makes frozen instances */
-        korb_klass_override_set(c, slots[1], slots[0]);     /* both rooted; set does not GC */
-        return RESULT_OK(slots[1]);
     }
     else if (KORB_CLASS_P(self) && mid == vm->mid_new) {
         if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) && vm->class_new_redefined) {   /* CRuby's opt_new gave way */
@@ -3961,19 +3931,6 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
             slots[1] = self;                               /* recv below the shifted args */
             c->carry_base = frame_base; c->carry_line_bits = korb_flink_line_bits(line);   /* the frame this `super` is in (the restage loses the cell) */
             return korb_send_impl(c, slots + argc + 1, rmid, line, argc - 1, block, def_env, &slots[0]);
-        }
-        if (mid == vm->mid_aref && KORB_CLASS_P(self)) {   /* the builtin Array.[] / Hash.[] / Set.[] has no table entry */
-            const enum korb_class bb = korb_builtin_base_class(vm, self);
-            if (bb == KORB_C_ARRAY || bb == KORB_C_HASH || bb == KORB_C_SET) {
-                for (uint32_t j = 0; j < argc; j++) slots[2 + j] = slots[-(korb_sword_t)argc + j];
-                slots[0] = captured_self;                  /* park in a scanned slot for the cself ptr */
-                slots[1] = self;
-                vm->super_aref_skip = true;                /* the user's own `[]` is skipped once */
-                c->carry_base = frame_base; c->carry_line_bits = korb_flink_line_bits(line);
-                const RESULT r = korb_send_impl(c, slots + 2 + argc, mid, line, argc, block, def_env, &slots[0]);
-                vm->super_aref_skip = false;
-                return r;
-            }
         }
         /* Nothing above def_class: CRuby runs the #method_missing protocol (the
          * default one is what raises NoMethodError), so a user-defined
