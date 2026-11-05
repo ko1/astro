@@ -404,6 +404,13 @@ core/proc/equal_value_spec の「別の呼び出しなら偽」を落とす。�
 直すには受け手が `self` ノードかどうかをサイトに持たせる（node_send 系の全サイト。SD のホットパスに触るので計測つき）。
 test_refinement の test_main_using_is_private。
 
+## 未: 自分の `binding` に eval した `using` が、その後の自分のコードに効かない (2026-11-05)
+`eval("using M", binding)`（top-level で）の後の同じ top-level の `1 + 2` に、CRuby は M を効かせる（binding の cref が
+その scope と同じもの）。koruby は eval の中の using を binding に書き戻すだけで、eval の後で呼び出し元の
+c->refinements を元に戻すので効かない。11/05 まではこの書き換えが eval の外へ漏れていて（関係のないコードにまで効き、
+test_refinement の後の test/unit の集計が "overridden" + 4 で落ちた）、それで偶然合っていた。直すには、binding のフレームが
+eval を呼んだフレーム自身かを判定する（t/hand/eval_binding_using_scope_1105.rb の最後の行）。
+
 ## 未: Method#super_method / Kernel#method / instance_method が refinement を見ない (2026-10-20)
 super 本体（korb_super_find_slow）は 10/20 に CRuby の規則（super を書いたメソッドのスコープで有効な refinement を、
 探索で通る各クラスについて調べる。同じ対象の refinement は using の新しい順に連なり、最後に対象そのもの）に合わせた。

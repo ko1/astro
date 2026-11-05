@@ -22774,8 +22774,8 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     const uint8_t saved_vis = KORB_CLASS_P(fb[-1]) ? VAL2CLASS(fb[-1])->cur_visibility : 0xffu;
     const uint32_t saved_emid = c->eval_mid;        /* `::Kernel.__method__` in the string (the bare form is baked) */
     c->eval_mid = bind_mid;
-    const bool refined = VAL2BIND(*bind_slot)->refine_set != KORB_NIL;
-    if (UNLIKELY(refined)) { korb_refine_push(c); c->refinements = VAL2BIND(*bind_slot)->refine_set; }   /* `using` where it was taken */
+    /* the binding's set, never the caller's; a `using` in the string ends with it (the caller's short invokes do not restore) */
+    korb_refine_push(c); c->refinements = VAL2BIND(*bind_slot)->refine_set;
     /* `$~` in the string is the binding's method's, which a later method may have parked */
     const korb_value *const bhome = outer_levels ? korb_ep_home_base(c->vm, korb_ep_get(fb)) : NULL;
     const uint32_t bk = korb_bref_home_index(c, bhome), bkl = korb_bref_home_index_ll(c, bhome);
@@ -22792,7 +22792,12 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
         if (bkl != UINT32_MAX) c->bref_ll[bkl] = *korb_lastline_cell(c);
         *cell = korb_bref_pop(c);
     }
-    if (UNLIKELY(refined)) korb_refine_pop(c);
+    {   /* a `using` in the string stays with the binding (a later eval with it sees it, as CRuby) */
+        const korb_value bset = c->refinements;
+        korb_refine_pop(c);
+        KorbBinding *const b = VAL2BIND(*bind_slot);
+        if (bset != b->refine_set) ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->refine_set, bset);
+    }
     /* the eval frame goes away here: a closure over its locals needs its env
      * closed (heap-copied) first, or it reads a dead stack later.  fb stays
      * intact for the write-back below. */
