@@ -178,6 +178,8 @@ void korb_supcache_register(struct korb_vm *vm, struct korb_supcache *sc);
  * them on those two lines.  `simple` is set only for a plain ISEQ that
  * korb_invoke_simple can run; a flush keeps it coherent (a refined fill stays empty; a code-store swap flushes all). */
 #define KORB_CASEEQ_MARK 0x8000FFFFu   /* korb_inlcache.smid of a class's Module#=== cache (korb_caseeq_class_cached) */
+/* ic->body of a class-answer cache (Module#=== / an SDI is_a?): the last class asked plus its yes bit; flushed with klass */
+#define KORB_KIND_MEMO(k, y) ((struct Node *)(uintptr_t)((k) | (korb_value)(y)))
 #define KORB_SDI_MARK 0x80000000u   /* korb_inlcache.smid of an instance cache whose method is an SDI builtin: MARK | sdi_k */
 /* korb_inlcache.klass / ekey that no key equals (a klass word is a class pointer or 0): an empty or flushed cache,
  * and ekey without an entry.  A cache is kept current by its flush (korb_ic_flush_mid / _all), not a serial. */
@@ -531,6 +533,7 @@ RESULT korb_send(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_
 RESULT korb_send_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_value caller_self);
 RESULT korb_str_shl_str(CTX *c, korb_value *slots, korb_ref self, korb_ref arg);   /* node_shl: String#<< String */
 bool korb_caseeq_class_cached(CTX *c, korb_value w, korb_value subj, struct korb_inlcache *ic, RESULT *out);   /* node_caseeq */
+RESULT korb_caseeq_memo_miss(CTX *c, korb_value subj, korb_value k, korb_value w, struct korb_inlcache *ic);   /* node_caseeq */
 bool korb_kind_of_p(CTX *c, korb_value obj, korb_value klass);   /* obj.is_a?(klass), klass a class / module (AOT inline is_a?) */
 RESULT korb_send_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block,
                         korb_value *def_env, korb_value *captured_self, korb_value flink, korb_value caller_self,

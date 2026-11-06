@@ -16346,6 +16346,25 @@ static bool korb_cfunc_ic_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t
                                struct korb_inlcache *ic, korb_value klass, RESULT *out);
 bool korb_kind_of_p(CTX *c, korb_value obj, korb_value klass) { return korb_obj_kind_of_p(c, obj, klass); }
 static RESULT korb_m_class_case_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (builtins/set.c): Module#=== */
+/* w is a class: is_a? without korb_case_eq's Range test; a plain instance's answer goes in node_caseeq's memo */
+static RESULT
+korb_caseeq_class_memo(CTX *c, const korb_value w, const korb_value subj, struct korb_inlcache *const ic)
+{
+    if (KORB_OBJECT_P(subj) && !(((const AroObjectHeader *)(uintptr_t)subj)->flags & KORB_FL_HAS_KLASS) && !KORB_OBJ_MAIN_P(subj))
+        return korb_caseeq_memo_miss(c, subj, korb_obj_real_klass(subj), w, ic);
+    return RESULT_OK(korb_obj_kind_of_p(c, subj, w) ? KORB_TRUE : KORB_FALSE);
+}
+/* node_caseeq's memo holds another class (or w is a module, never memoized) */
+RESULT
+korb_caseeq_memo_miss(CTX *c, const korb_value subj, const korb_value k, const korb_value w, struct korb_inlcache *const ic)
+{
+    if (VAL2CLASS(w)->is_module) return RESULT_OK(korb_obj_kind_of_p(c, subj, w) ? KORB_TRUE : KORB_FALSE);
+    bool y = false;
+    for (korb_value s = k; KORB_CLASS_P(s); s = VAL2CLASS(s)->superclass)
+        if (s == w) { y = true; break; }
+    ic->body = KORB_KIND_MEMO(k, y);
+    return RESULT_OK(y ? KORB_TRUE : KORB_FALSE);
+}
 /* `when SomeClass` whose === is still the builtin Module#===: the is_a? answer without the
  * send.  The cache is keyed on the class itself (node_caseeq compares it with w).  False = take the general path. */
 bool
@@ -16354,7 +16373,7 @@ korb_caseeq_class_cached(CTX *c, korb_value w, korb_value subj, struct korb_inlc
     struct korb_vm *const vm = c->vm;
     if (LIKELY(ic->kind == KORB_IC_CASEEQ && ic->klass == w &&
                ic->m->rfn == korb_m_class_case_eq)) {   /* korb_deopt_send_ic keys a user self.=== the same way */
-        *out = RESULT_OK(korb_obj_kind_of_p(c, subj, w) ? KORB_TRUE : KORB_FALSE);   /* w is a class: is_a? without korb_case_eq's Range test */
+        *out = korb_caseeq_class_memo(c, w, subj, ic);
         return true;
     }
     if (korb_site_refined(c)) return false;
@@ -16365,7 +16384,7 @@ korb_caseeq_class_cached(CTX *c, korb_value w, korb_value subj, struct korb_inlc
     if (m == NULL || m->kind != KORB_METHOD_CFUNC || m->rfn != korb_m_class_case_eq || m->visibility != 0) return false;
     korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), w, m, def, KORB_IC_CASEEQ, UINT32_MAX, vm->mid_eqq);
     ic->smid = KORB_CASEEQ_MARK;   /* node_caseeq's inline hit */
-    *out = RESULT_OK(korb_obj_kind_of_p(c, subj, w) ? KORB_TRUE : KORB_FALSE);   /* w is a class: is_a? without korb_case_eq's Range test */
+    *out = korb_caseeq_class_memo(c, w, subj, ic);
     return true;
 }
 
