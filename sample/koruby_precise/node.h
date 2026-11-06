@@ -1452,23 +1452,6 @@ korb_obj_eq_default_p(CTX *c, const korb_value v, const bool neq)
     if (LIKELY(k->eq_dflt_serial == (uint32_t)c->vm->method_serial + 1u)) return (k->eq_dflt & (neq ? 2u : 1u)) != 0;
     return korb_obj_eq_default_fill(c, dcls, neq);
 }
-bool korb_class_sub_slow(struct korb_vm *vm, korb_value k, korb_value w);   /* korb_runtime.c */
-/* k (a class) is w or below it in the superclass chain; w a class, not a module (the MRO is another walk).  Two classes'
- * disp tables answer in one compare; a table not built yet (or stale) is built on the way. */
-static inline bool
-korb_class_sub_p(struct korb_vm *vm, const korb_value k, const korb_value w)
-{
-    if (k == w) return true;   /* the receiver's own class: no table to read */
-#if ARO_GC_HAS_PIN_SPACE
-    const KorbClass *const kc = VAL2CLASS(k), *const wc = VAL2CLASS(w);
-    const uint32_t ep = vm->sup_epoch + 1u;
-    if (LIKELY(kc->disp_epoch == ep && wc->disp_epoch == ep)) {
-        const uint32_t d = wc->disp_n - 1u;
-        return d < kc->disp_n && kc->disp[d] == w;
-    }
-#endif
-    return korb_class_sub_slow(vm, k, w);
-}
 korb_value korb_block_flink_defframe(CTX *c, const NODE *block, korb_value prev, const korb_value *dst);   /* korb_runtime.c */
 static inline __attribute__((always_inline)) void
 korb_block_nil_locals(korb_value *restrict dst, uint32_t n) {
