@@ -1409,6 +1409,7 @@ struct korb_vm {
     struct korb_inlcache **icreg;   /* by mid: the inline caches that resolve it (korb_ic_register), flushed when it changes */
     struct korb_inlcache *icreg_any;   /* send(:name) sites' caches: flushed by every change */
     uint32_t icreg_cap;
+    uint32_t *icreg_used, icreg_used_n, icreg_used_cap;   /* the mids whose list is listed (not NULL) since the last flush_all: what it walks */
     uint32_t vis_clone_cnt;  /* korb_method.vis_clone entries made: 0 → a def need not look for them */
     uint32_t perf_warn_mid;  /* an Integer/Float basic op just redefined: method_added warns (Warning[:performance]) */
     const char *perf_warn_cname;   /* … and its class's name */

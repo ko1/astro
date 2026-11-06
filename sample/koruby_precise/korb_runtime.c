@@ -6824,11 +6824,20 @@ void korb_ic_register(struct korb_vm *vm, struct korb_inlcache *ic, const uint32
             vm->icreg = p; vm->icreg_cap = cap;
         }
         head = &vm->icreg[mid];
+        if (*head == NULL) {   /* first listed since the last flush_all */
+            if (vm->icreg_used_n == vm->icreg_used_cap) {
+                vm->icreg_used_cap = vm->icreg_used_cap ? vm->icreg_used_cap * 2 : 1024;
+                vm->icreg_used = realloc(vm->icreg_used, vm->icreg_used_cap * sizeof *vm->icreg_used);
+                if (!vm->icreg_used) { fprintf(stderr, "koruby_precise: oom (icreg_used)\n"); abort(); }
+            }
+            vm->icreg_used[vm->icreg_used_n++] = mid;
+        }
     }
     ic->reg_next = *head ? *head : KORB_IC_REG_END;
     *head = ic;
 }
-static void korb_ic_flush_list(struct korb_inlcache **const head)
+/* left: what the emptied head holds — KORB_IC_REG_END keeps a by-mid list listed in icreg_used, NULL leaves it */
+static void korb_ic_flush_list(struct korb_inlcache **const head, struct korb_inlcache *const left)
 {
     struct korb_inlcache *ic = *head;
     if (ic == NULL) return;
@@ -6837,17 +6846,19 @@ static void korb_ic_flush_list(struct korb_inlcache **const head)
         ic->klass = KORB_IC_NONE; ic->ekey = KORB_IC_NONE; ic->cfunc_ok = 0; ic->reg_next = NULL;
         ic = next;
     }
-    *head = NULL;
+    *head = left;
 }
 void korb_ic_flush_mid(struct korb_vm *vm, const uint32_t mid)
 {
-    if (mid < vm->icreg_cap) korb_ic_flush_list(&vm->icreg[mid]);
-    korb_ic_flush_list(&vm->icreg_any);
+    if (mid < vm->icreg_cap) korb_ic_flush_list(&vm->icreg[mid], KORB_IC_REG_END);
+    korb_ic_flush_list(&vm->icreg_any, NULL);
 }
+/* every listed mid's list (a boot `private :m` flushes all: walking every name's head was 4096+ loads each time) */
 void korb_ic_flush_all(struct korb_vm *vm)
 {
-    for (uint32_t i = 0; i < vm->icreg_cap; i++) korb_ic_flush_list(&vm->icreg[i]);
-    korb_ic_flush_list(&vm->icreg_any);
+    for (uint32_t i = 0; i < vm->icreg_used_n; i++) korb_ic_flush_list(&vm->icreg[vm->icreg_used[i]], NULL);
+    vm->icreg_used_n = 0;
+    korb_ic_flush_list(&vm->icreg_any, NULL);
 }
 void korb_supcache_register(struct korb_vm *vm, struct korb_supcache *sc)
 {
