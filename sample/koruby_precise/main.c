@@ -1053,6 +1053,13 @@ korb_synth_node_ready(NODE *n)
     astro_cs_load(n, NULL);
     koruby_instantiate_sds(n, code_repo_count());
 }
+/* the same for a prelude method's entry: --plain keeps the prelude on preload.so's SDs too */
+void
+korb_synth_node_ready_core(NODE *n)
+{
+    if (OPTION.plain) astro_cs_load(n, NULL);
+    else korb_synth_node_ready(n);
+}
 
 static const char *korb_inst_label = "first";
 
@@ -1529,6 +1536,7 @@ main(int argc, char *argv[])
     if (bcfg.compiled_only) OPTION.compiled_only = true;   /* poison unswapped bodies */
     if (bcfg.aot_compile)   OPTION.aot_compile   = true;
     if (bcfg.pg_compile)  OPTION.pg_compile  = true;   /* M0: same bake as AOT */
+    OPTION.baking = bcfg.aot_compile || bcfg.pg_compile || bcfg.out_exe != NULL;
     if (bcfg.quiet)       OPTION.quiet       = true;
     if (bcfg.verbose && framework_verbose) OPTION.verbose = true;   /* Ruby's -v / --verbose are not the framework's chatter */
 

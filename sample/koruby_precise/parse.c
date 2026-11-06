@@ -4336,13 +4336,13 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
      * directly — it must still have an SD. */
     if (entry) code_repo_add(korb_sym_name(tc->c->vm, mid), entry, true);
     /* a block call's entry for a method that yields (m->simple_blk's shape): the caller lays the block trio itself
-     * (korb_invoke_blk_entry_ic); built here for the same reason as the optionals' entries below */
-    if (entry && (uses_block & ~KORB_DEFF_BLK_UNUSED) == KORB_DEFF_USES_BLOCK && !korb_pi_no_block(pinfo)) {
+     * (korb_invoke_blk_entry_ic); built here only for a bake (a run builds it at the first fill that takes it) */
+    if (OPTION.baking && entry && (uses_block & ~KORB_DEFF_BLK_UNUSED) == KORB_DEFF_USES_BLOCK && !korb_pi_no_block(pinfo)) {
         NODE *const be = ALLOC_node_simple_entry(body, params_cnt, frame_size, 4u);
         code_repo_add("blk_entry", be, true);
         korb_optent_blk_put(tc->c->vm, body, be);
     }
-    if (kw_info != NULL && rest_slot < 0 && post_cnt == 0 && req_cnt == params_cnt && !korb_pi_no_block(pinfo) &&
+    if (OPTION.baking && kw_info != NULL && rest_slot < 0 && post_cnt == 0 && req_cnt == params_cnt && !korb_pi_no_block(pinfo) &&
         korb_kw_dense_layout_p(kw_info, params_cnt)) {   /* korb_kw_entry_get */
         NODE *const ke = ALLOC_node_simple_entry(body, params_cnt + kw_info->count, frame_size,
                                                  ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));

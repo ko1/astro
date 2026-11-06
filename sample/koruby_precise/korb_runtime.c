@@ -6983,7 +6983,7 @@ korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mi
     m->rfn = NULL; m->rbfn = NULL; m->bfn = NULL; m->is_simple = 0; m->dm_proc = KORB_NIL; m->sdi_k = 0;
     m->ruby2_kw = 0;                              /* a redefinition drops the ruby2_keywords flag */
     m->def_cref = KORB_NIL;                       /* … and the eval cref it was defined under */
-    m->simple_entry = NULL; m->opt_entries = NULL; m->blk_entry = NULL; m->kw_entry = NULL;   /* 再定義でスロットを使い回すので必ず落とす */
+    m->simple_entry = NULL; m->opt_entries = NULL; m->blk_entry = NULL; m->kw_entry = NULL; m->entry_lazy = 0;   /* 再定義でスロットを使い回すので必ず落とす */
     m->super_owner = KORB_NIL;             /* a redefinition drops any inherited alias origin */
     m->label_src = NULL;
     m->sdef = 0;
@@ -8106,19 +8106,24 @@ korb_optent_kw_put(struct korb_vm *vm, const struct Node *body, struct Node *kw)
 }
 /* a keyword method's dense entry (korb_kw_dense_layout_p): the parser's, else built here */
 static struct Node *
-korb_kw_entry_get(CTX *c, const struct korb_method *m, uint32_t uses_block)
+korb_kw_entry_get(CTX *c, const struct korb_method *m)
 {
     if (c->vm->optent_cap != 0) {
         const struct korb_optent *const oe = &c->vm->optent_tab[korb_optent_slot(c->vm, m->body)];
         if (oe->body == m->body && oe->kw != NULL) return oe->kw;
     }
     const struct korb_kw_info *const kw = (const struct korb_kw_info *)m->kw_info;
-    NODE *const e = ALLOC_node_simple_entry(m->body, (uint32_t)m->params_cnt + kw->count, m->locals_cnt,
-                                            ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
+    NODE *const e = ALLOC_node_simple_entry(m->body, (uint32_t)m->params_cnt + kw->count, m->locals_cnt, m->uses_backref);
     code_repo_add("kw_entry", e, true);
-    korb_synth_node_ready(e);
+    if (m->core) korb_synth_node_ready_core(e); else korb_synth_node_ready(e);
     korb_optent_kw_put(c->vm, m->body, e);
     return e;
+}
+struct Node *
+korb_kw_entry_of(CTX *c, struct korb_method *m)
+{
+    if (m->kw_entry == NULL && (m->entry_lazy & 2u)) { m->kw_entry = korb_kw_entry_get(c, m); m->entry_lazy &= (uint8_t)~2u; }
+    return m->kw_entry;
 }
 /* m->simple_blk's block-call entry: the parser's (what the AOT store baked), else built here */
 static struct Node *
@@ -8130,9 +8135,15 @@ korb_blk_entry_get(CTX *c, const struct korb_method *m)
     }
     NODE *const e = ALLOC_node_simple_entry(m->body, (uint32_t)m->params_cnt, m->locals_cnt, 4u);
     code_repo_add("blk_entry", e, true);
-    korb_synth_node_ready(e);
+    if (m->core) korb_synth_node_ready_core(e); else korb_synth_node_ready(e);
     korb_optent_blk_put(c->vm, m->body, e);
     return e;
+}
+struct Node *
+korb_blk_entry_of(CTX *c, struct korb_method *m)
+{
+    if (m->blk_entry == NULL && (m->entry_lazy & 1u)) { m->blk_entry = korb_blk_entry_get(c, m); m->entry_lazy &= (uint8_t)~1u; }
+    return m->blk_entry;
 }
 static struct Node **
 korb_opt_entries_build(CTX *c, const struct korb_method *m, uint32_t uses_block)
@@ -8202,14 +8213,14 @@ korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body, NODE *
      * `&nil` opts out: the streamlined path never sees the block it must refuse. */
     m->simple_entry = m->no_block ? NULL : entry;
     m->opt_entries = korb_opt_entries_build(c, m, uses_block);
-    m->blk_entry = NULL; m->kw_entry = NULL;
+    m->blk_entry = NULL; m->kw_entry = NULL; m->entry_lazy = 0;
     if (UNLIKELY(m->refine_set != KORB_NIL)) {   /* the short invokes and entries never install a set: none for this one */
         m->is_simple = 0; m->simple_blk = 0; m->simple_entry = NULL; m->opt_entries = NULL;
-    } else {
-        if (m->simple_blk && entry != NULL) m->blk_entry = korb_blk_entry_get(c, m);
+    } else {   /* the entries are built at the first fill that takes one: most defs never get that call */
+        if (m->simple_blk && entry != NULL) m->entry_lazy |= 1u;
         if (kw_info != NULL && rest_slot < 0 && post_cnt == 0 && req_cnt == params_cnt && !m->no_block &&
             korb_kw_dense_layout_p((const struct korb_kw_info *)kw_info, params_cnt))
-            m->kw_entry = korb_kw_entry_get(c, m, uses_block);
+            m->entry_lazy |= 2u;
     }
     /* Auto-attr: a method whose body is exactly `@ivar` (no params, no block)
      * is an attr_reader — dispatch returns the ivar directly, skipping a frame.

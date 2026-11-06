@@ -1277,6 +1277,7 @@ struct korb_method {
     struct Node *simple_entry;   /* node_simple_entry: 固定位置引数のみ。無ければ NULL */
     struct Node *blk_entry;      /* simple_blk の、ブロック付きの呼び出し用の node_simple_entry（上の 3 セルは呼ぶ側が書く）。無ければ NULL */
     struct Node *kw_entry;       /* 全キーワードを宣言順に渡す呼び出し用の node_simple_entry（キーワードのセルを位置引数として数える）。無ければ NULL */
+    uint8_t entry_lazy;          /* bit 0: blk_entry、bit 1: kw_entry を最初にそれを使う充填で作ってよい（korb_blk_entry_of / korb_kw_entry_of） */
     /* struct Node *complex_entry;  — opt/rest/post/kw 用 (未実装、次段) */
     korb_value owner;             /* defining class/module (super's def_class), nil for a global fn.
                               * Manually GC-forwarded (entry is immortal libc, so the class
@@ -2786,6 +2787,7 @@ struct koruby_option {
     bool compiled_only;  /* --compiled-only: run only baked SDs; poison unswapped bodies (compile-miss detect) */
     bool aot_compile;    /* --aot-compile: run + bake at exit */
     bool pg_compile;     /* --pg-compile: M0 = same bake as AOT */
+    bool baking;         /* --aot-compile / --pg-compile / --build: the parser also registers the lazily built call entries */
     bool clear_store;    /* --ccs */
     bool dump_ast;       /* --dump-ast */
     bool quiet;
