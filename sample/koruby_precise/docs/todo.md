@@ -7374,9 +7374,10 @@ prelude 由来のメソッドだけは新しいエントリにした（`core` �
   （trials/2026-11-05-koruby-call-paths tmp/hdr/bref_home5.rb）。korb_ep_home_base は `korb_id_get(loc) != env->id` で死んだフレームを見分けるが、識別子は m|FID でフレームごとではなく、
   呼び出し点の 0 書き（base[-4] = 0）は cursor の位置しか消さない。→ 直した: 識別子だけの env も korb_ep_set でフレームに持たせ、出口の korb_close_ret が閉じる
   （n = 0 なら vals なしで closed だけ）。既存の env を共有するときは n を広げる。
-- (2026-11-07) **`eval("return 1", b)` の b が返ったメソッドの binding のとき、CRuby は LocalJumpError、koruby はトップレベルの return として静かに終了する**
-  （`def m9 = binding; eval("return 1", m9)`。ローカルの有無によらず。trials/2026-11-05-koruby-call-paths tmp/hdr/ev_ret0.rb / ev_ret1.rb）。
-  korb_eval_return_target が閉じた env で NULL（最寄りのメソッド）を返し、トップレベルでは script の終了になる。
+- (2026-11-07) `eval("return 1", b)` の b が返ったメソッドの binding のとき、CRuby は LocalJumpError、koruby はトップレベルの return として静かに終了していた
+  （korb_eval_return_target が閉じた env で NULL = 最寄りのメソッド）。→ 直した: 返った home（メソッド / lambda）は KORB_RETURN_LAMBDA_GONE で LocalJumpError、
+  返ったブロックは home まで辿る、MAIN の binding はトップレベルの return（TOPLEVEL_BINDING をメソッドの中で使っても script が終わる）、ブロック経由で MAIN に着いたら LocalJumpError。
+  t/hand/eval_return_binding_home_1107.rb / eval_return_toplevel_binding_1107.rb。
 - (2026-11-11) **`"a\0".force_encoding("UTF-16LE") == "a\0"`（UTF-8）が koruby で true、CRuby は false**（trials/2026-11-07-koruby-pgo
   src/streq_fx.rb の pair 25。koruby-rbgap c9c95bc5 の前の木でも同じ）。korb_value_eq の korb_str_eq_bytes は encoding が違っても全バイトが
   0x80 未満なら等しいとするが、CRuby の rb_str_comparable は ASCII 互換でない encoding（UTF-16/32）の文字列を 7bit と見ない。

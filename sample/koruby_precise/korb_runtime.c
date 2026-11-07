@@ -6280,21 +6280,33 @@ static uint32_t korb_bind_method_mid(const struct korb_vm *const vm, const KorbB
     return b->method_mid;                              /* resolved at capture (korb_make_binding) */
 }
 /* Where an eval'd top-level `return` goes: the binding's scope chain, out through
- * its blocks, to the first lambda literal's frame or the method's (CRuby).  NULL
- * (the nearest boundary) when the chain closes or ends first. */
+ * its blocks, to the first lambda literal's frame or the method's; the main
+ * script's own scope makes it a top-level return (CRuby).  KORB_RETURN_LAMBDA_GONE
+ * when that frame has returned, or when a block written at the top level has no
+ * method to leave: a LocalJumpError.  NULL = the nearest boundary. */
 static korb_value *
 korb_eval_return_target(const struct korb_vm *const vm, const KorbBinding *const b)
 {
     korb_value ev = b->env;
+    bool via_block = false;   /* the main script's scope reached through a block is not a top-level return */
     for (uint32_t d = 0; d < 64 && ev != 0 && (ev & 7u) == 0; d++) {
         const KorbEnv *const e = VAL2ENV(ev);
         const korb_value id = e->id;
         const uintptr_t p = (uintptr_t)(id & ~(korb_value)7u);
-        if (e->closed || e->loc == NULL) return NULL;             /* closed: that frame has returned */
+        const bool plain_block = (id & 7u) == KORB_FID_BLOCK && !((const NODE *)p)->head.flags.lambda_lit;
+        if (e->closed || e->loc == NULL) {   /* that frame has returned: a block's is walked through, the home's is the error */
+            if (plain_block) { via_block = true; ev = e->prev; continue; }
+            return (id & 7u) == KORB_FID_METHOD || (id & 7u) == KORB_FID_BLOCK ? KORB_RETURN_LAMBDA_GONE : NULL;
+        }
         if ((id & 7u) == KORB_FID_METHOD) return korb_bt_known_method(vm, p) ? e->loc : NULL;
-        if ((id & 7u) != KORB_FID_BLOCK) return NULL;
-        if (((const NODE *)p)->head.flags.lambda_lit) return e->loc;
+        if ((id & 7u) == KORB_FID_MAIN) return (id & KORB_FID_MAIN_REQUIRED) || KORB_FID_EVAL_P(id) ? NULL : via_block ? KORB_RETURN_LAMBDA_GONE : e->loc;
+        if (!plain_block) return (id & 7u) == KORB_FID_BLOCK ? e->loc : NULL;   /* a lambda literal's frame, or an unknown scope */
+        via_block = true;
         ev = e->prev;
+    }
+    if (ev & 1u) {   /* the chain's raw link out of its blocks: the main script's frame means no method to leave */
+        const korb_value id = korb_id_get((const korb_value *)(uintptr_t)(ev & ~(uintptr_t)1u));
+        if ((id & 7u) == KORB_FID_MAIN && !(id & KORB_FID_MAIN_REQUIRED) && !KORB_FID_EVAL_P(id)) return KORB_RETURN_LAMBDA_GONE;
     }
     return NULL;
 }
@@ -23918,6 +23930,11 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
         if (bkl != UINT32_MAX) *korb_lastline_cell(c) = c->bref_ll[bkl];
     }
     RESULT er = EVAL(c, entry, cur);
+    if (UNLIKELY(er.state == KORB_RETURN && c->return_target == NULL)) {   /* a bare `return` in the string: the binding's method's */
+        korb_value *const tgt = korb_eval_return_target(c->vm, VAL2BIND(*bind_slot));
+        if (tgt == KORB_RETURN_LAMBDA_GONE) er = korb_raise_return_lje_pub(c, cur, er.value, 0);   /* raised in the eval frame: its backtrace below */
+        else c->return_target = tgt;
+    }
     if (UNLIKELY(bk != UINT32_MAX)) {
         korb_value *const cell = korb_re_tilde_cell(c);
         c->bref_saved[bk] = *cell;
@@ -23945,8 +23962,6 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     c->vm->cur_load_file = saved_load;
     c->vm->cur_load_abs = saved_abs;
     c->vm->script_name = saved_name;
-    if (UNLIKELY(er.state == KORB_RETURN && c->return_target == NULL))
-        c->return_target = korb_eval_return_target(c->vm, VAL2BIND(*bind_slot));
     if (UNLIKELY(er.state != KORB_NORMAL)) return er;
     fb[L] = er.value;                               /* park result across writeback allocs */
     /* Re-read the binding from the rooted slot each step — the hash allocs
