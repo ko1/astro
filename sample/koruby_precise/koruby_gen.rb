@@ -230,18 +230,16 @@ class KorubyNodeDef < ASTroGen::NodeDef
       end)
       # @framehdr: reserve KORB_FRAME_HDR meta cells BELOW the staged children
       # (the callee frame's EP / link / identity at base[-2]/base[-3]/base[-4]).
-      # The cursor advances by cnt+HDR but only cnt children are dispatched; the
-      # identity is filled by korb_invoke, the EP stays the zero written here.
+      # The cursor advances by cnt+HDR but only cnt children are dispatched.
       framehdr = @option.include?('@framehdr')
       hdr = framehdr ? ' + KORB_FRAME_HDR' : ''
-      # The link (base[-3]) and a zero identity (base[-4]) are written here; the
-      # EP is the callee entry's (korb_ep_set).  The identity zero keeps a dead
-      # frame's identity-only env from looking alive while this site's arguments
-      # are evaluated (korb_ep_home_base compares it).  A stale EP was valid when
-      # written, and every GC zeroes the range above the top.
+      # Only the link (base[-3]) is written here: the EP and the identity are the
+      # callee entry's (korb_ep_set / korb_id_set).  While this site's arguments
+      # are evaluated the cells hold a previous occupant's values; nothing reads
+      # them (a frame's env is found through its EP and closed by its exit), and
+      # a stale EP was valid when written (every GC zeroes the range above the top).
       link = @operands.any? { |op| op.name == 'flink' } ? "n->u.#{@name}.flink" : '0'
-      zero = framehdr ? "\n          slots[-(intptr_t)_cnt - 3] = 0;" \
-                        "\n          slots[-(intptr_t)_cnt - 2] = #{link};" : ''
+      zero = framehdr ? "\n          slots[-(intptr_t)_cnt - 2] = #{link};" : ''
       <<~C
       static __attribute__((no_stack_protector)) #{result_type}
       DISPATCH_#{@name}(#{@prefix_args.join(', ')})
@@ -437,7 +435,6 @@ class KorubyNodeDef < ASTroGen::NodeDef
                             'fprintf(fp, "    slots[-(intptr_t)%u - 2] = 0;\\n", _cnt);'
                           end
               'fprintf(fp, "    slots += %u + KORB_FRAME_HDR;\\n", _cnt);' + "\n" +
-              '          fprintf(fp, "    slots[-(intptr_t)%u - 3] = 0;\\n", _cnt);' + "\n" +
               '          ' + link_emit
             else
               'fprintf(fp, "    slots += %u;\\n", _cnt);'
