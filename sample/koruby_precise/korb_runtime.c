@@ -5511,6 +5511,7 @@ RESULT __attribute__((noinline)) korb_close_ret(CTX *c, korb_value *scratch, kor
     scratch[0] = r.value;                              /* root return value across vals alloc */
     scratch[1] = korb_ep_get(frame_base);              /* root the env (EP cell) across alloc */
     const uint32_t n = VAL2ENV(scratch[1])->n;
+    if (n == 0) { VAL2ENV(scratch[1])->closed = 1; return r; }   /* identity-only: nothing to copy */
     KorbArrayItems *vals = korb_alloc(c, scratch + 2, sizeof(KorbArrayItems) + (size_t)n * sizeof(korb_value), KORB_OBJ_VALUE_ARRAY);
     KorbEnv *e = VAL2ENV(scratch[1]);                  /* re-read after GC */
     for (uint32_t j = 0; j < n; j++) ARO_STORE(c, e, &korb_items_data(vals)[j], e->loc[j]);
@@ -5594,36 +5595,43 @@ RESULT korb_make_proc(CTX *c, korb_value *slots, struct Node *entry, korb_value 
          * class/module/singleton body, blk_top_level the file top), so the
          * backtrace has to ask the defining frame — and a Proc outlives it.
          * Keep an identity-only env for each lexical level up to the owner, the
-         * way a capturing closure already keeps a real one.  Nothing here reads
-         * the scope (depth==0), so every level holds zero locals. */
+         * way a capturing closure already keeps a real one: shared through the
+         * frame's EP cell and closed by its exit, so "is the frame still there"
+         * is read from the env, never from a stale identity cell. */
         korb_value envh = 0;
         if (entry->u.node_entry.blk_label == 0 && entry->u.node_entry.blk_top_level == 0) {
             korb_value *bs[32];
             uint32_t nb = 0;
-            for (korb_value *b = def_env;;) {
+            korb_value link = (korb_value)((uintptr_t)def_env | 1u);
+            while (nb < 32 && link != 0) {                    /* same walk as the capture below, up to the owner */
+                korb_value *b;
+                if (link & 1u) b = (korb_value *)(uintptr_t)(link & ~(uintptr_t)1u);
+                else { const KorbEnv *const e = VAL2ENV(link); if (e->closed) break; b = e->loc; }
                 bs[nb++] = b;
                 const korb_value oid = korb_id_get(b);
                 if ((oid & 7u) != KORB_FID_BLOCK) break;      /* a method / file top: the label walk ends here */
                 const struct Node *const oe = (const struct Node *)(uintptr_t)(oid & ~(korb_value)7u);
                 if (oe->head.kind != &kind_node_entry || oe->u.node_entry.body_label != 0) break;
-                const korb_value pv = korb_ep_get(b);
-                if (!(pv & 1u) || nb >= 32) break;            /* already a heap env (that one survives on its own) */
-                b = (korb_value *)(uintptr_t)(pv & ~(uintptr_t)1u);
+                const KorbEnv *const own = korb_open_env_find(b);
+                link = own ? own->prev : korb_ep_get(b);
             }
-            slots[1] = korb_ep_get(bs[nb - 1]);               /* the outermost level keeps its original link */
+            slots[1] = 0;
             for (int k = (int)nb - 1; k >= 0; k--) {          /* outermost first: each prev is already built */
-                const korb_value oid = korb_id_get(bs[k]);         /* tagged, always odd -> never a GC edge */
+                KorbEnv *existing = korb_open_env_find(bs[k]);
+                if (existing) {                               /* the frame already has one: share it */
+                    if (slots[1]) ARO_STORE(c, existing, (korb_value *)(uintptr_t)&existing->prev, slots[1]);
+                    slots[1] = (korb_value)(uintptr_t)existing;
+                    continue;
+                }
                 KorbEnv *e = korb_alloc(c, slots + 2, sizeof(KorbEnv), KORB_OBJ_ENV);
-                /* OPEN and holding no locals: the by-name locals walk still reads the
-                 * raw frame through `loc` and so still goes stale when it returns
-                 * (korb_scope_at_handle), which is what tells a debugger the scope is
-                 * gone.  Only the backtrace reads `id`, and that survives. */
+                const korb_value pv = korb_ep_get(bs[k]);          /* read after the alloc (see the capture below) */
                 e->loc = bs[k]; e->n = 0; e->closed = 0;
-                e->id = oid; e->home = NULL;
+                e->id = korb_id_get(bs[k]); e->home = NULL;        /* tagged, always odd -> never a GC edge */
                 ARO_STORE(c, e, (korb_value *)(uintptr_t)&e->vals, 0);
-                ARO_STORE(c, e, (korb_value *)(uintptr_t)&e->prev, slots[1]);
+                ARO_STORE(c, e, (korb_value *)(uintptr_t)&e->prev, slots[1] ? slots[1] : pv);
                 ARO_STORE(c, e, (korb_value *)(uintptr_t)&e->blk, 0);
                 slots[1] = (korb_value)(uintptr_t)e;
+                korb_ep_set(bs[k], slots[1]);                 /* the frame owns it: its exit closes it */
             }
             envh = 1;
         }
@@ -5674,6 +5682,7 @@ RESULT korb_make_proc(CTX *c, korb_value *slots, struct Node *entry, korb_value 
         KorbEnv *existing = korb_open_env_find(bases[k]);
         if (existing) {   /* share this frame's env — and graft the outer levels we just built under it */
             if (existing->home == NULL) existing->home = home;
+            if (existing->n < ns[k]) existing->n = ns[k];   /* an identity-only env (n = 0) now captures too */
             if (slots[1]) ARO_STORE(c, existing, (korb_value *)(uintptr_t)&existing->prev, slots[1]);
             slots[1] = (korb_value)(uintptr_t)existing;
             continue;
@@ -5871,6 +5880,7 @@ RESULT korb_make_binding(CTX *c, korb_value *slots, korb_value *frame_base, cons
         KorbEnv *existing = korb_open_env_find(bases[k]);
         if (existing) {   /* graft the outer levels just built under the env this frame already has */
             if (existing->home == NULL) existing->home = home;
+            if (existing->n < scope_tbl[1 + (uint32_t)k]) existing->n = (uint16_t)scope_tbl[1 + (uint32_t)k];   /* widen (an identity-only env has 0) */
             if (slots[1]) ARO_STORE(c, existing, (korb_value *)(uintptr_t)&existing->prev, slots[1]);
             slots[1] = (korb_value)(uintptr_t)existing;
             continue;
@@ -5943,7 +5953,7 @@ korb_eval_return_target(const struct korb_vm *const vm, const KorbBinding *const
         const KorbEnv *const e = VAL2ENV(ev);
         const korb_value id = e->id;
         const uintptr_t p = (uintptr_t)(id & ~(korb_value)7u);
-        if (e->vals != 0 || e->loc == NULL) return NULL;          /* closed: that frame has returned */
+        if (e->closed || e->loc == NULL) return NULL;             /* closed: that frame has returned */
         if ((id & 7u) == KORB_FID_METHOD) return korb_bt_known_method(vm, p) ? e->loc : NULL;
         if ((id & 7u) != KORB_FID_BLOCK) return NULL;
         if (((const NODE *)p)->head.flags.lambda_lit) return e->loc;
@@ -6099,8 +6109,8 @@ static korb_value korb_bind_env_get(const KorbBinding *b, uint32_t i) {
     const uint32_t *t = KORB_BIND_TRIPLE(b, i);
     const KorbEnv *e = korb_bind_level(b, KORB_BIND_DEPTH(t));
     if (e == NULL) return KORB_NIL;
+    if (e->closed && t[2] >= e->n) return KORB_NIL;      /* level closed with fewer captures (or none: vals is 0) */
     const korb_value *base = e->closed ? korb_items_data((KorbArrayItems *)(uintptr_t)e->vals) : e->loc;
-    if (e->closed && t[2] >= e->n) return KORB_NIL;      /* level closed with fewer captures */
     return base[t[2]];
 }
 /* write name index `i` (open → live slots, closed → heap vals via WB). */

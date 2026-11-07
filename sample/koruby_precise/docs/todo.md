@@ -7262,5 +7262,8 @@ prelude 由来のメソッドだけは新しいエントリにした（`core` �
 - (2026-11-07) **識別子だけの env（捕獲も `return` も無いブロックの proc）の生存判定が、home が呼び出し点の cursor より深いと破れる**:
   `def mk3 = proc { $~ && $~[0] }; def mk_outer = mk3; def run3(x) = ("zzz" =~ /z/; x.call); "abc" =~ /b/; pr = mk_outer; p run3(pr)` は CRuby が nil、koruby は "b"
   （trials/2026-11-05-koruby-call-paths tmp/hdr/bref_home5.rb）。korb_ep_home_base は `korb_id_get(loc) != env->id` で死んだフレームを見分けるが、識別子は m|FID でフレームごとではなく、
-  呼び出し点の 0 書き（base[-4] = 0）は cursor の位置しか消さない。直すなら、識別子だけの env も EP に繋いで出口で閉じる（n = 0 なら vals の確保なしで closed だけ立てる）か、
-  生存の印を別に持つ。直ると呼び出し点の identity の 0 書きが要らなくなる（同 trial §9: 呼び出し 1 回あたり store 1 つ）。
+  呼び出し点の 0 書き（base[-4] = 0）は cursor の位置しか消さない。→ 直した: 識別子だけの env も korb_ep_set でフレームに持たせ、出口の korb_close_ret が閉じる
+  （n = 0 なら vals なしで closed だけ）。既存の env を共有するときは n を広げる。
+- (2026-11-07) **`eval("return 1", b)` の b が返ったメソッドの binding のとき、CRuby は LocalJumpError、koruby はトップレベルの return として静かに終了する**
+  （`def m9 = binding; eval("return 1", m9)`。ローカルの有無によらず。trials/2026-11-05-koruby-call-paths tmp/hdr/ev_ret0.rb / ev_ret1.rb）。
+  korb_eval_return_target が閉じた env で NULL（最寄りのメソッド）を返し、トップレベルでは script の終了になる。
