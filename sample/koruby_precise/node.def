@@ -918,12 +918,16 @@ korb_shl_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, struct
         }
         return KP_OPD(c, flink, slots, lhs, "<<", korb_str_shl_str(c, slots + 1, lhs, KORB_REF_AT(&slots[0])));   /* an encoding error names String#<< as the send did */
     }
-    if (LIKELY(KORB_STRING_P(l) && KORB_PLAIN_BUILTIN(l)))   /* hot String#<< (a CFUNC) keeps its inline cache; a subclass's own #<< needs the frame below */
+    /* hot String#<< (a CFUNC) keeps its inline cache.  Only while the hit is sure to be that CFUNC: this window has
+     * no header cells, and a Ruby `<<` (refined, or String#<< redefined) invoked here would write its identity / EP
+     * over the caller's live slots.  A subclass's or a singleton's own #<< is not KORB_PLAIN_BUILTIN. */
+    if (LIKELY(KORB_STRING_P(l) && KORB_PLAIN_BUILTIN(l) && !c->vm->str_shl_redefined &&
+               !(UNLIKELY(c->vm->refinements_active) && c->refinements != KORB_NIL)))
         return KP_DEOPT(c, flink, slots, korb_send_cached(c, slots + 1, c->vm->mid_shl, korb_flink_make(korb_flink_line(flink), 0), 1, ic, KORB_UNDEF));
     /* A user (ISEQ) `<<` needs a full call frame; node_shl's slot window is too
      * tight for korb_send_cached's direct dispatch when the operand is staged by a
      * multiple-assignment / array-literal RHS (frame collision → stack overflow),
-     * so route non-String receivers through the robust uncached path. */
+     * so route everything else through the robust uncached path (it restages). */
     return KP_DEOPT(c, flink, slots, korb_send(c, slots + 1, c->vm->mid_shl, korb_flink_line(flink), 1));
 }
 #endif
