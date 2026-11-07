@@ -9443,19 +9443,6 @@ korb_kw_static_fill(const struct korb_kw_info *const kw, korb_value *const base,
  * instance dispatch, implicit self-calls, global calls, super, and new's init.
  * Frame reserved cells top-down: self(fs-1), def_class(fs-2), then the block
  * group {block_entry(fs-5), def_env(fs-4), captured_self(fs-3)} if it yields. */
-#ifdef KORB_FRAME_AUDIT
-void korb_frame_audit_ep(const korb_value *const base, const uint32_t mid, const char *const where)
-{
-    /* KORB_FRAME_AUDIT_LOG=<path>: append there instead of stderr, so a sweep
-     * that parses each child's stderr still sees clean output. */
-    const char *const path = getenv("KORB_FRAME_AUDIT_LOG");
-    FILE *const fp = path ? fopen(path, "a") : stderr;
-    if (fp == NULL) return;
-    fprintf(fp, "KORB_FRAME_AUDIT: stale EP %#llx entering mid=%u via %s\n",
-            (unsigned long long)korb_ep_get(base), mid, where);
-    if (path) fclose(fp);
-}
-#endif
 
 static void korb_refine_cross_mark(struct korb_vm *vm, NODE *block);
 static bool korb_refine_cross_p(const struct korb_vm *vm, const NODE *block);

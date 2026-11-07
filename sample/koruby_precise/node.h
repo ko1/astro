@@ -1104,7 +1104,7 @@ extern size_t node_cnt;
  * dispatch (korb_send_impl/korb_call_impl) reserves them by shifting the frame.
  * Nothing is reserved ABOVE the locals: the frame is exactly its locals. */
 #define KORB_FRAME_HDR 3
-_Static_assert(KORB_FRAME_HDR == 3, "the @framehdr staging fills base[-2], base[-3] and base[-4] by name");
+_Static_assert(KORB_FRAME_HDR == 3, "the @framehdr staging reserves base[-2..-4] and writes the link at base[-3]");
 
 /* Offset (from a frame's locals base) of the IDENTITY cell.  The caller stores
  * the callee's method entry here and it STAYS: identity next to the link is what
@@ -1362,17 +1362,6 @@ void   korb_dispatchers_swapped(struct korb_vm *vm);   /* code-store swap → re
  * the dispatch site — both korb_call_cached / korb_send_cached (korb_runtime.c)
  * and node_call's specialized dispatcher (code_store SD) inline it, removing a
  * cross-module call layer on the hot recursive / method-call path. */
-/* -DKORB_FRAME_AUDIT: a METHOD frame's EP cell must be 0 on entry — an open env
- * only appears once korb_make_proc runs in it, and a block's PREV link is odd.
- * Anything else means the dispatch reused live caller slots as the header. */
-#ifdef KORB_FRAME_AUDIT
-void korb_frame_audit_ep(const korb_value *base, uint32_t mid, const char *where);
-#define KORB_AUDIT_EP(base, mid) \
-    do { if (korb_ep_get(base) != 0) korb_frame_audit_ep((base), (mid), __func__); } while (0)
-#else
-#define KORB_AUDIT_EP(base, mid) ((void)0)
-#endif
-
 /* True if frame `base` owns an OPEN env in its EP cell (a clean even KorbEnv
  * whose loc is this frame) → its return must close it.  `closed` matters: a
  * later frame can land on the same slots address while holding an env that was
@@ -1533,7 +1522,7 @@ korb_invoke_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
                                 "wrong number of arguments (given %u, expected %d)", argc, m->params_cnt);
     korb_value *const base = slots - argc;
     if (argc != 0) korb_kwargs_unmark_pos(c, slots, &base[argc - 1]);   /* fixed positional: the call-site kwargs mark stops here */
-    KORB_AUDIT_EP(base, mid);
+    korb_ep_set(base, 0);   /* the site writes only the link: EP / identity are the entry's */
     const uint32_t locals_cnt = m->locals_cnt;
     char cstack_probe;
     korb_value *const resv = base + locals_cnt + KORB_FRAME_SLACK;
@@ -1542,8 +1531,7 @@ korb_invoke_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
     if (UNLIKELY(resv > c->slots_high_water)) c->slots_high_water = resv;
     /* zero the genuine locals (body locals + synth temps) that the body may
      * read/GC-scan.  Inline the small counts (the vast majority of methods) to
-     * skip the __memset PLT call.  The EP needs no store: whoever reserved the
-     * header cells zeroed base[-2] before the arguments were evaluated. */
+     * skip the __memset PLT call. */
     if (locals_cnt > argc) {
         const uint32_t nz = locals_cnt - argc;
         korb_value *const z = base + argc;

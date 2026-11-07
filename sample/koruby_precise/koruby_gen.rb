@@ -234,15 +234,13 @@ class KorubyNodeDef < ASTroGen::NodeDef
       # identity is filled by korb_invoke, the EP stays the zero written here.
       framehdr = @option.include?('@framehdr')
       hdr = framehdr ? ' + KORB_FRAME_HDR' : ''
-      # The reserved header cells (base[-2..]) sit in the GC-scanned slot range,
-      # so they MUST be filled before any arg eval (which can GC) — a stale value
-      # would be misread as a heap pointer.
-      # base[-3] takes the frame link (node.h) when the node carries one: same
-      # store as the zero it replaces, so the backtrace chain costs no call-path
-      # instruction.  Nodes without a `flink` operand keep the plain zero.
+      # The link (base[-3]) and a zero identity (base[-4]) are written here; the
+      # EP is the callee entry's (korb_ep_set).  The identity zero keeps a dead
+      # frame's identity-only env from looking alive while this site's arguments
+      # are evaluated (korb_ep_home_base compares it).  A stale EP was valid when
+      # written, and every GC zeroes the range above the top.
       link = @operands.any? { |op| op.name == 'flink' } ? "n->u.#{@name}.flink" : '0'
-      zero = framehdr ? "\n          slots[-(intptr_t)_cnt - 1] = 0;" \
-                        "\n          slots[-(intptr_t)_cnt - 3] = 0;" \
+      zero = framehdr ? "\n          slots[-(intptr_t)_cnt - 3] = 0;" \
                         "\n          slots[-(intptr_t)_cnt - 2] = #{link};" : ''
       <<~C
       static __attribute__((no_stack_protector)) #{result_type}
@@ -414,9 +412,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
         end
       end
       # cursor-advance line(s) emitted into the SD body.  @framehdr nodes must
-      # reserve + zero KORB_FRAME_HDR meta cells below the staged children, exactly
-      # like the interpreted dispatcher (build_children_dispatch) — otherwise the
-      # AOT path leaves the EP/link/identity unreserved and corrupts the callee frame.
+      # reserve KORB_FRAME_HDR meta cells below the staged children and write the
+      # link, exactly like the interpreted dispatcher (build_children_dispatch).
       adv = if @option.include?('@framehdr')
               # The frame link is the FIRST hole this SD allocates, so it is
               # emitted here, before the children's — hole order is allocation
@@ -440,7 +437,6 @@ class KorubyNodeDef < ASTroGen::NodeDef
                             'fprintf(fp, "    slots[-(intptr_t)%u - 2] = 0;\\n", _cnt);'
                           end
               'fprintf(fp, "    slots += %u + KORB_FRAME_HDR;\\n", _cnt);' + "\n" +
-              '          fprintf(fp, "    slots[-(intptr_t)%u - 1] = 0;\\n", _cnt);' + "\n" +
               '          fprintf(fp, "    slots[-(intptr_t)%u - 3] = 0;\\n", _cnt);' + "\n" +
               '          ' + link_emit
             else

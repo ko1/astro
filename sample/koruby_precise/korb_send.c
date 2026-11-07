@@ -1008,7 +1008,7 @@ static inline __attribute__((always_inline, no_stack_protector)) RESULT
 korb_invoke_kw_dense(CTX *c, korb_value *slots, struct korb_method *m, uint32_t n, uint32_t line, uint32_t mid)
 {
     korb_value *const base = slots - n;
-    KORB_AUDIT_EP(base, mid);
+    korb_ep_set(base, 0);
     const uint32_t locals_cnt = m->locals_cnt;
     char cstack_probe;
     korb_value *const resv = base + locals_cnt + KORB_FRAME_SLACK;
@@ -3205,7 +3205,7 @@ korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
         base[-1] = self;
         return korb_invoke_kw_simple(c, slots, m, argc, NULL, 0, line, mid, self, def_class);
     }
-    KORB_AUDIT_EP(base, mid);
+    korb_ep_set(base, 0);
     /* a method with keyword params consumes a trailing Hash arg as kwargs. */
     uint32_t pos_argc = argc;
     korb_value kwhash = KORB_NIL;
@@ -3422,7 +3422,7 @@ korb_invoke_blk(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc,
     if (UNLIKELY(c->def_definee != KORB_NIL || c->cvar_cref != KORB_NIL || m->uses_backref ||
                  (argc != 0 && korb_kwargs_hash_p(base[argc - 1]))))
         return korb_invoke_method(c, slots, m, argc, line, mid, base[-1], KORB_NIL, block, def_env, captured_self);
-    KORB_AUDIT_EP(base, mid);
+    korb_ep_set(base, 0);
     const uint32_t locals_cnt = m->locals_cnt;
     char cstack_probe;
     korb_value *const resv = base + locals_cnt + KORB_FRAME_SLACK;
@@ -3483,7 +3483,7 @@ korb_invoke_opt_blk(CTX *c, korb_value *slots, struct korb_method *m, uint32_t a
         korb_kwargs_unmark_pos_cold(c, slots + 1, &base[argc - 1]);
         captured_self = slots[0];
     }
-    KORB_AUDIT_EP(base, mid);
+    korb_ep_set(base, 0);
     const uint32_t locals_cnt = m->locals_cnt;
     char cstack_probe;
     korb_value *const resv = base + locals_cnt + KORB_FRAME_SLACK;
@@ -3572,6 +3572,7 @@ korb_invoke_kw_simple_body(CTX *c, korb_value *slots, struct korb_method *m, uin
     if (UNLIKELY(kw_argc > 64)) return korb_raise(c, slots, KORB_E_NOTIMPL, line, "too many keyword arguments");
     for (uint32_t p = 0; p < kw_argc; p++) kwbuf[p] = base[pos_argc + p];   /* capture before memset */
     if (locals_cnt > pos_argc) memset(base + pos_argc, 0, (locals_cnt - pos_argc) * sizeof(korb_value));
+    korb_ep_set(base, 0);
     korb_id_set(base, (korb_value)((uintptr_t)m | KORB_FID_METHOD));   /* frame identity */
     (void)self;                                          /* self already at base[-1] (staged receiver, bottom header) */
     /* fast path: all keywords supplied in declared order (the common call shape,

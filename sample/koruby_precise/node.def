@@ -1817,6 +1817,7 @@ node_simple_entry(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t param
 {
     (void)n;
     korb_value *const base = slots - params_cnt;
+    base[KORB_EP_OFF] = 0;   /* the site writes only the link; a body that makes no env leaves it 0 */
     if (params_cnt != 0) korb_kwargs_unmark_pos(c, slots, &base[params_cnt - 1]);   /* fixed positional: the call-site kwargs mark stops here */
     char cstack_probe;
     korb_value *const resv = base + locals_cnt + KORB_FRAME_SLACK;

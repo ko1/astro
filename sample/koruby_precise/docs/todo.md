@@ -7259,3 +7259,8 @@ prelude 由来のメソッドだけは新しいエントリにした（`core` �
   の「attr_get の退行の切り分け」）。増分は SD 側。L 経路で記号が引けなかったので、P 経路（ASTRO_CS_LOADER_ONLY=0 で all.so を焼く）で
   どの SD かを特定する。
 - (2026-11-03) **`Integer.sqrt` の小さな Fixnum も GMP と malloc を通る**: klass_bench3 の scfn が YJIT の 3.8 倍。perf は `__gmpn_sqrtrem` 12%、malloc/free 10%（trials/2026-10-31-method-cache-invalidation 結果 17）。double の sqrt と ±1 の補正で Fixnum を先に返す。
+- (2026-11-07) **識別子だけの env（捕獲も `return` も無いブロックの proc）の生存判定が、home が呼び出し点の cursor より深いと破れる**:
+  `def mk3 = proc { $~ && $~[0] }; def mk_outer = mk3; def run3(x) = ("zzz" =~ /z/; x.call); "abc" =~ /b/; pr = mk_outer; p run3(pr)` は CRuby が nil、koruby は "b"
+  （trials/2026-11-05-koruby-call-paths tmp/hdr/bref_home5.rb）。korb_ep_home_base は `korb_id_get(loc) != env->id` で死んだフレームを見分けるが、識別子は m|FID でフレームごとではなく、
+  呼び出し点の 0 書き（base[-4] = 0）は cursor の位置しか消さない。直すなら、識別子だけの env も EP に繋いで出口で閉じる（n = 0 なら vals の確保なしで closed だけ立てる）か、
+  生存の印を別に持つ。直ると呼び出し点の identity の 0 書きが要らなくなる（同 trial §9: 呼び出し 1 回あたり store 1 つ）。
