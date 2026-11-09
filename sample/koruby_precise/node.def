@@ -4673,16 +4673,24 @@ node_ivar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, uint32_t nam
  * once.  `sub` is 0 for `+`, 1 for `-` (korb_int_arith's numbering), baked as a
  * literal in an SD so the branch folds away. */
 NODE_DEF
-node_ivar_arith(CTX *c, NODE *n, korb_value *slots, int32_t self_off, uint32_t name@sym, uint32_t sub, korb_value rhs@child, struct korb_ivcache *ic@ref, uint32_t line)
+node_ivar_arith(CTX *c, NODE *n, korb_value *slots, int32_t self_off, uint32_t name@sym, uint32_t sub, korb_value rhs@child, struct korb_ivcache *ic@ref, uint32_t line, korb_tyhint_t ty)
 {
-    (void)n;
     const korb_value self = slots[self_off];
     if (LIKELY(KORB_OBJECT_P(self) && !c->basic_op_redefined)) {
         KorbObject *const o = VAL2OBJ(self);
         if (LIKELY(o->shape_id == ic->shape_id && !(o->head.flags & KORB_FL_FROZEN))) {
             korb_value *const p = &korb_items_data(o->ivars)[ic->slot];
             const korb_value cur = *p;
-            if (LIKELY(FIXNUM_P(cur) && FIXNUM_P(rhs))) {
+            KORB_TY_OBSERVE(c, n, cur, rhs);
+            /* a uniform Float site: in place when the result is a flonum (an immediate store needs no barrier) */
+            if (ty == KORB_TY2(KORB_TY_FLO, KORB_TY_FLO) || ty == KORB_TY2(KORB_TY_FLO, KORB_TY_FIX) || ty == KORB_TY2(KORB_TY_FIX, KORB_TY_FLO)) {
+                if (LIKELY((ty >> 4 == KORB_TY_FLO ? KORB_FLOAT_P(cur) : FIXNUM_P(cur)) && ((ty & 15) == KORB_TY_FLO ? KORB_FLOAT_P(rhs) : FIXNUM_P(rhs)))) {
+                    const double a = ty >> 4 == KORB_TY_FLO ? korb_float_val(cur) : (double)FIX2LONG(cur);
+                    const double b = (ty & 15) == KORB_TY_FLO ? korb_float_val(rhs) : (double)FIX2LONG(rhs);
+                    const korb_value v = korb_d2flo(sub ? a - b : a + b);
+                    if (LIKELY(v)) { *p = v; return RESULT_OK(v); }
+                }
+            } else if (LIKELY(FIXNUM_P(cur) && FIXNUM_P(rhs))) {
                 korb_sword_t s;
                 const bool ovf = sub ? __builtin_sub_overflow((korb_sword_t)cur, (korb_sword_t)rhs - 1, &s)
                                      : __builtin_add_overflow((korb_sword_t)cur, (korb_sword_t)rhs - 1, &s);
