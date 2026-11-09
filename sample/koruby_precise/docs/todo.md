@@ -3803,6 +3803,7 @@ CRuby は block 内 raise の backtrace を `:in 'block in foo'` (or `:in 'block
 - [ ] `Struct`: `keyword_init: true`、 `IndexError` on bad index、 `to_h` with block
 - [ ] `Data`: 真の Data 実装 (現状 Struct 経由)
 - [ ] `Complex` / `Rational`: `coerce` 経由の polar canonicalization、 NaN/Infinity の to_s 表記、 expt special angles
+- [ ] `Rational` と NaN の比較（2026-11-09、trials/2026-11-07-koruby-pgo の tyset_fx.rb で発見、--plain でも同じ）: `Rational(1,3) < Float::NAN` は CRuby が ArgumentError（comparator returned nil）、koruby は false。`<=` / `>` / `>=` も同じ。`Float::NAN <= Rational(1,3)` / `>=` は CRuby false、koruby true
 - [ ] `StringIO` クラス自体 (test の依存により $_ 系 spec が skip 多い)
 
 ## §F core spec の伸びしろ
