@@ -25,6 +25,7 @@ void SPECIALIZE(FILE *fp, NODE *n);
 #define HOPT(n) hash_node_opt_root(n)   /* EXPERIMENT KORB_TYHINT: node_hopt.c (storageless type hints in the key) */
 node_hash_t hash_node_opt(struct Node *n);        /* node.c */
 node_hash_t hash_node_opt_root(struct Node *n);
+node_hash_t korb_hash_node(struct Node *n);   /* node.c: the structural hash (Horg) */
 
 #define ASTRO_SPEC_SKIP(n) ((n)->head.flags.pg_cold)   /* EXPERIMENT PGCOLD: astro_code_store.c's SPECIALIZE */
 #define DISPATCHER_NAME(n) \
@@ -1692,7 +1693,30 @@ korb_tyhint_of(const struct Node *n)
     if (__builtin_popcount(l) != 1) return 0;   /* one lhs kind; the rhs kind only when it is one too (else 0) */
     return KORB_TY2(__builtin_ctz(l) + 1, __builtin_popcount(r) == 1 ? __builtin_ctz(r) + 1 : 0);
 }
+/* EXPERIMENT PGSITE: a send / call site's hint = the one category its cache showed in the producing run (korb_site_observe,
+ * the first call's miss ignored).  Only the categories an SD specialises on are kept: every other site bakes the plain SD. */
+typedef uint32_t korb_sitehint_t;
+extern const struct NodeKind kind_node_send;   /* node_alloc.c */
+enum { KORB_SH_NONE = 0, KORB_SH_ATTR_R = 1, KORB_SH_CFUNC = 3 };
+static inline korb_sitehint_t
+korb_sitehint_of(const struct Node *n)
+{
+    if (!n->head.flags.ty_observed) return 0;
+    const uint32_t l = n->head.flags.ty_l & 0x7fu;
+    if (__builtin_popcount(l) != 1) return 0;
+    const uint32_t cat = (uint32_t)__builtin_ctz(l) + 1;
+    if (cat == KORB_SH_ATTR_R) return cat;
+    if (cat == KORB_SH_CFUNC && n->head.kind == &kind_node_send) return cat;   /* node_call's self calls stay as they are */
+    return 0;
+}
 void korb_ty_observe(CTX *c, struct Node *n, unsigned lk, unsigned rk);   /* node.c */
+/* EXPERIMENT PGSITE: what a send / call site's cache did with this receiver (the producing run, interpreter only) */
+void korb_site_observe(CTX *c, struct Node *n, const struct korb_inlcache *ic, korb_value recv);   /* node.c */
+#ifdef ASTRO_SD_POOL
+#define KORB_SITE_OBSERVE(c, n, ic, recv) ((void)0)
+#else
+#define KORB_SITE_OBSERVE(c, n, ic, recv) do { if (UNLIKELY((c)->vm->ty_observe)) korb_site_observe((c), (n), (ic), (recv)); } while (0)
+#endif
 #ifdef ASTRO_SD_POOL
 #define KORB_TY_OBSERVE(c, n, l, r) ((void)0)
 #else

@@ -3055,7 +3055,7 @@ korb_call_site_miss(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_
 // implicit-self call `mid(args...)` (any fixed arity).  argv@children stages the
 // args (no recv — self is slots[self_off]); replaces the call0..3 family.
 NODE_DEF @framehdr
-node_call(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, struct korb_inlcache *ic@ref, NODE **argv@children)
+node_call(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, struct korb_inlcache *ic@ref, NODE **argv@children, korb_sitehint_t sh)
 {
     /* self is staged as the receiver (argv[0]) → base[-1], uniform with node_send.
      * Inline the cached simple-ISEQ fast path right here so the specialized
@@ -3065,8 +3065,19 @@ node_call(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, 
      * else (cache miss, CFUNC, attr, non-simple, main-global) falls through. */
     const uint32_t argc = argv_cnt - 1;
     const korb_value self = slots[-(korb_sword_t)argv_cnt];       /* base[-1] (the staged self receiver) */
-    if (LIKELY(AROH_IS_GC_OBJECT(self) && ic->ekey == korb_hdr_klass(self)))
-        return korb_invoke_entry_ic(c, slots, ic, argc);   /* as node_send: the klass word (a class's is 0, never a key) */
+    KORB_SITE_OBSERVE(c, n, ic, self);   /* EXPERIMENT PGCOUNT */
+    if (sh == KORB_SH_ATTR_R) {   /* EXPERIMENT PGSITE: as node_send's attr_reader hint, the receiver being self */
+        if (LIKELY(AROH_IS_GC_OBJECT(self) && ic->ekey == korb_hdr_klass(self))) {
+            const NODE *const e = ic->body;
+            if (LIKELY(ic->m->kind == KORB_METHOD_ATTR_R && KORB_OBJ_TYPE(self) == KORB_OBJ_OBJECT)) {
+                const KorbObject *const o = VAL2OBJ(self);
+                const struct korb_ivgcache *const g = &e->u.node_ivar_get.ic;
+                if (LIKELY(o->shape_id == g->shape_id)) return RESULT_OK(korb_items_data(o->ivars)[g->slot]);
+            }
+            return korb_invoke_entry_ic(c, slots, ic, argc, mid);
+        }
+    } else if (LIKELY(AROH_IS_GC_OBJECT(self) && ic->ekey == korb_hdr_klass(self)))
+        return korb_invoke_entry_ic(c, slots, ic, argc, mid);   /* as node_send: the klass word (a class's is 0, never a key) */
     /* everything else (a top-level def, a class self, C methods) is korb_call_cached: one copy, not one per site (sdi20) */
     (void)flink;   /* codegen stores it into base[-3]; the body never reads it */
     (void)mid; (void)n;
@@ -3194,7 +3205,7 @@ node_call_splat_blkproc(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, ui
 // gets only the count (argv_cnt).  Replaces the send0..3 family.  Per-call-site
 // inline cache via ic@ref.  Actual `*splat` still uses node_send_splat.
 NODE_DEF @framehdr
-node_send(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, int32_t self_off, NODE **argv@children, struct korb_inlcache *ic@ref)
+node_send(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, int32_t self_off, NODE **argv@children, struct korb_inlcache *ic@ref, korb_sitehint_t sh)
 {
     (void)n;
     const uint32_t argc = argv_cnt - 1;
@@ -3203,8 +3214,22 @@ node_send(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, 
      * attr reader, both installed by korb_ic_fill).  Everything else — builtin
      * receivers, cfuncs, private/protected, misses — is korb_send_cached's job. */
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
-    if (LIKELY(AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv)))
-        return korb_invoke_entry_ic(c, slots, ic, argc);
+    KORB_SITE_OBSERVE(c, n, ic, recv);   /* EXPERIMENT PGCOUNT */
+    if (sh == KORB_SH_ATTR_R) {   /* EXPERIMENT PGSITE: only attr_reader hits here in the producing run: read the ivar in place */
+        if (LIKELY(AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv))) {
+            const NODE *const e = ic->body;
+            if (LIKELY(ic->m->kind == KORB_METHOD_ATTR_R && KORB_OBJ_TYPE(recv) == KORB_OBJ_OBJECT)) {
+                const KorbObject *const o = VAL2OBJ(recv);
+                const struct korb_ivgcache *const g = &e->u.node_ivar_get.ic;
+                if (LIKELY(o->shape_id == g->shape_id)) return RESULT_OK(korb_items_data(o->ivars)[g->slot]);
+            }
+            return korb_invoke_entry_ic(c, slots, ic, argc, mid);   /* a shape miss (the reader refills) or another entry */
+        }
+    } else if (sh == KORB_SH_CFUNC) {   /* EXPERIMENT PGSITE: only C-method tag hits here: korb_send_alt's test in place, the call direct */
+        if (LIKELY(c->refinements == KORB_NIL && ic->cfunc_ok && ic->ekey == KORB_IC_NONE && korb_recv_tag_is(recv, ic->cfunc_ok)))
+            return korb_send_cfunc_hit(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], argc, ic->m);
+    } else if (LIKELY(AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv)))
+        return korb_invoke_entry_ic(c, slots, ic, argc, mid);
     /* Everything else — a builtin receiver's C method or a class receiver's simple method (acct46's tag hits), and
      * then korb_send_cached — is one shared out-of-line function: each site keeps only the instance hit, so a wide
      * program does not carry the other cases' code at every site (sdi20). */
@@ -3303,9 +3328,9 @@ RESULT korb_sdi_alt_##K(CTX *c, NODE *n, korb_value *slots, uint32_t mid, int32_
 KORB_SDI_ALT(K, ARGC, BODY) \
 static inline __attribute__((always_inline)) RESULT \
 EVAL_node_send_inl_##K(CTX *c, NODE *n, korb_value *slots, uint32_t mid, uint64_t flink, int32_t self_off, \
-                       uint32_t argv_cnt, struct korb_inlcache *ic) \
+                       uint32_t argv_cnt, struct korb_inlcache *ic, korb_sitehint_t sh) \
 { \
-    (void)flink; \
+    (void)flink; (void)sh;   /* EXPERIMENT PGSITE: node_send's hint rides along, unused by the inline sends */ \
     const korb_value r = slots[-(korb_sword_t)(ARGC) - 1]; \
     const korb_value kl = KL(c, r); \
     if (LIKELY(kl != KORB_NIL && KORB_SDI_HIT(c, ic, kl, KORB_SDI_##K, NFN))) { \

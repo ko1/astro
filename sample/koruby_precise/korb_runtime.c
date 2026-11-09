@@ -8250,6 +8250,12 @@ korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body, NODE *
     if (params_cnt == 0 && m->is_simple && body && body->head.kind == &kind_node_ivar_get) {   /* is_simple: no *rest / post / keywords (`def v(*) = @v` takes any args) */
         m->kind = KORB_METHOD_ATTR_R;
         m->attr_ivar = body->u.node_ivar_get.name;
+        if (m->simple_entry != NULL) {   /* EXPERIMENT PGSITE: the entry is the ivar node, as attr_reader's — no frame, and a hinted site reads its shape cache */
+            NODE *const e = ALLOC_node_ivar_get(-1, m->attr_ivar);
+            code_repo_add("attr_reader", e, true);
+            korb_synth_node_ready(e);
+            m->simple_entry = e;
+        }
     }
     if (UNLIKELY(k->cur_visibility == 3)) {   /* module_function mode: public copy on the module's (pre-created) singleton */
         const korb_value sing = korb_klass_override_get(c->vm, klass);

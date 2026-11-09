@@ -1224,7 +1224,8 @@ bake_code_store(CTX *c, NODE *ast)
         for (uint32_t i = bake_from(); i < code_repo_count(); i++) {
             if (code_repo_skip_specialize_at(i)) continue;
             NODE *const b = code_repo_body_at(i);
-            astro_cs_compile(b, ty ? korb_body_loc(c->vm, b) : NULL);
+            /* EXPERIMENT PGSITE: only a body with a hint somewhere in it is a PGSD; the rest keep SD_<Horg> (as a plain bake) */
+        astro_cs_compile(b, (ty && hash_node_opt(b) != korb_hash_node(b)) ? korb_body_loc(c->vm, b) : NULL);
         }
     }
     const double t1 = korb_pg_now(), u1 = korb_pg_child_cpu();

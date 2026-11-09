@@ -164,9 +164,11 @@ hash_node_opt(NODE *n)
 {
     if (!n) return 0;
     if (n->head.flags.has_hash_opt) return n->head.hash_opt;
-    /* a no_inline child is reached through its dispatcher, so the parent's SD differs (EXPERIMENT PGCOLD: so does a cold one) */
-    const node_hash_t h = hash_merge((*n->head.kind->hopt_func)(n),
-                                     hash_uint32(n->head.flags.no_inline ? 0xc01dc07u : n->head.flags.pg_cold ? 0xc01dc01du : 0u));
+    /* a no_inline (or PGCOLD cold) child is reached through its dispatcher, so the parent's SD differs.  Merged only when
+     * set, so a tree without hints or marks hashes as Horg does (EXPERIMENT PGSITE: unhinted bodies keep SD_<Horg>) */
+    node_hash_t h = (*n->head.kind->hopt_func)(n);
+    if (n->head.flags.no_inline) h = hash_merge(h, hash_uint32(0xc01dc07u));
+    else if (n->head.flags.pg_cold) h = hash_merge(h, hash_uint32(0xc01dc01du));
     n->head.hash_opt = h; n->head.flags.has_hash_opt = true;
     return h;
 }
@@ -175,6 +177,7 @@ hash_node_opt_root(NODE *n)
 {
     return n ? (*n->head.kind->hopt_func)(n) : 0;
 }
+node_hash_t korb_hash_node(NODE *n) { return hash_node(n); }   /* EXPERIMENT PGSITE: Horg for main.c's PGSD-or-SD choice */
 void
 korb_node_walk(NODE *n, node_walk_fn_t fn, void *a)
 {
@@ -194,6 +197,21 @@ korb_ty_observe(CTX *c, NODE *n, unsigned lk, unsigned rk)
         vm->ty_nodes[vm->ty_n++] = n;
     }
     n->head.flags.ty_l |= (uint8_t)(1u << (lk - 1)); n->head.flags.ty_r |= (uint8_t)(1u << (rk - 1));
+}
+/* EXPERIMENT PGSITE: the category a send / call site's cache puts this receiver in — 1 instance hit on an attr_reader,
+ * 2 instance hit on a Ruby entry, 3 tag hit on a C method, 4 tag hit on a builtin's Ruby entry, 5 key hit on a C method,
+ * 6 key hit on an attr_writer, 7 key hit on another kind, 8 miss */
+void
+korb_site_observe(CTX *c, NODE *n, const struct korb_inlcache *ic, korb_value recv)
+{
+    const struct korb_method *const m = ic->m;
+    unsigned cat;
+    if (AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv)) cat = (m != NULL && m->kind == KORB_METHOD_ATTR_R) ? 1 : 2;
+    else if (ic->cfunc_ok && korb_recv_tag_is(recv, ic->cfunc_ok)) cat = ic->ekey != KORB_IC_NONE ? 4 : 3;
+    else if (m != NULL && ic->klass != KORB_NIL && ic->klass != KORB_IC_NONE && korb_value_klass(c->vm, recv) == ic->klass)
+        cat = m->kind == KORB_METHOD_CFUNC ? 5 : m->kind == KORB_METHOD_ATTR_W ? 6 : 7;
+    else cat = 8;
+    korb_ty_observe(c, n, cat, 9);
 }
 void
 korb_tyhint_dump(const struct korb_vm *vm, const char *path)
