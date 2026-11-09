@@ -3690,6 +3690,13 @@ node_aref(CTX *c, NODE *n, korb_value *slots, uint64_t flink, korb_ref recv@chil
             if (i < 0) i += (korb_sword_t)a->len;
             return RESULT_OK((uintptr_t)i < a->len ? korb_ary_ptr(a)[i] : KORB_NIL);
         }
+    } else if (ty == KORB_TY2(KORB_TY_FIX, KORB_TY_FIX)) {   /* a uniform int[bit] site (korb_aref_body's branch, inline) */
+        if (LIKELY(FIXNUM_P(r) && FIXNUM_P(idx) && !c->vm->int_aref_redefined)) {
+            const korb_sword_t v = FIX2LONG(r), i = FIX2LONG(idx);
+            if (i < 0) return RESULT_OK(LONG2FIX(0));
+            if (i >= 63) return RESULT_OK(LONG2FIX(v < 0 ? 1 : 0));
+            return RESULT_OK(LONG2FIX((v >> i) & 1));
+        }
     } else if ((ty >> 4) == KORB_TY_HASH) {
     if (LIKELY(KORB_HASH_P(r) && KORB_PLAIN_BUILTIN(r) && !c->vm->hash_aref_redefined &&
                !(AROH_IS_GC_OBJECT(idx) && (korb_eq_needs_send(idx) || (KORB_CLASS_P(idx) && c->vm->sing_hash_redef))))) {   /* hash[key] → inline lookup, skip the send + dispatch (a key whose equality Ruby owns falls to the CTX-aware method) */

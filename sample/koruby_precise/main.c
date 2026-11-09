@@ -2521,6 +2521,8 @@ main(int argc, char *argv[])
         return rc;
     }
 
+    if (OPTION.plain && korb_pgcold_mode() == 2)   /* EXPERIMENT PGCOLD=count under --plain: the main program too */
+        korb_pg_count_tree(c->vm, ast, g_prelude_repo_count, "-main-");
     if (!OPTION.plain) {
         ensure_preload();                        /* bake (if stale) + dlopen preload.so */
         INIT();                                  /* dlopen code_store/all.so if present */
