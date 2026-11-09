@@ -164,8 +164,9 @@ hash_node_opt(NODE *n)
 {
     if (!n) return 0;
     if (n->head.flags.has_hash_opt) return n->head.hash_opt;
-    /* a no_inline child is reached through its dispatcher, so the parent's SD differs */
-    const node_hash_t h = hash_merge((*n->head.kind->hopt_func)(n), hash_uint32(n->head.flags.no_inline ? 0xc01dc07u : 0u));
+    /* a no_inline child is reached through its dispatcher, so the parent's SD differs (EXPERIMENT PGCOLD: so does a cold one) */
+    const node_hash_t h = hash_merge((*n->head.kind->hopt_func)(n),
+                                     hash_uint32(n->head.flags.no_inline ? 0xc01dc07u : n->head.flags.pg_cold ? 0xc01dc01du : 0u));
     n->head.hash_opt = h; n->head.flags.has_hash_opt = true;
     return h;
 }

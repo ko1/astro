@@ -119,6 +119,11 @@ astro_spec_dedup_clear(void)
 #define ASTRO_SD_MAX_HOLES 20000u   // an entry past this is not baked (see astro_cs_compile)
 static uint32_t astro_spec_budget;
 
+// EXPERIMENT PGCOLD: the embedder's profile says this node never ran — leave it to its dispatcher, as the budget does.
+#ifndef ASTRO_SPEC_SKIP
+#define ASTRO_SPEC_SKIP(n) false
+#endif
+
 void
 SPECIALIZE(FILE *fp, NODE *n)
 {
@@ -147,7 +152,7 @@ SPECIALIZE(FILE *fp, NODE *n)
             // outer specialization eventually loads its SD_.
             n->head.flags.no_inline = true;
         }
-        else if (astro_spec_budget == 0) {
+        else if (astro_spec_budget == 0 || ASTRO_SPEC_SKIP(n)) {
             n->head.flags.no_inline = true;
         }
         else {
@@ -521,8 +526,11 @@ astro_cs_set_preload(const char *path)
 struct hopt_entry {
     node_hash_t key;   // hash_merge(Horg, hash(file, line))
     node_hash_t hopt;
+    bool used;
 };
 
+// Open addressing, linear probing, power-of-two capacity: one lookup per loaded
+// entry, so a linear scan was O(entries x index) at startup (railsbench: 4% of cycles).
 static struct {
     struct hopt_entry *entries;
     uint32_t size;
@@ -537,38 +545,48 @@ hopt_index_key(node_hash_t horg, const char *file, int32_t line)
     return hash_merge(horg, fl);
 }
 
+static struct hopt_entry *
+hopt_index_slot(struct hopt_entry *const tab, const uint32_t capa, const node_hash_t key)
+{
+    const uint32_t mask = capa - 1;
+    uint32_t i = (uint32_t)(key ^ (key >> 32)) & mask;
+    while (tab[i].used && tab[i].key != key) i = (i + 1) & mask;
+    return &tab[i];
+}
+
 static bool
 hopt_index_lookup(node_hash_t key, node_hash_t *hopt_out)
 {
-    // Linear scan, last-match wins so an append-only file naturally
-    // overrides stale entries.
-    bool found = false;
-    for (uint32_t i = 0; i < astro_cs_hopt_index.size; i++) {
-        if (astro_cs_hopt_index.entries[i].key == key) {
-            *hopt_out = astro_cs_hopt_index.entries[i].hopt;
-            found = true;
-        }
-    }
-    return found;
+    if (astro_cs_hopt_index.capa == 0) return false;
+    const struct hopt_entry *const e = hopt_index_slot(astro_cs_hopt_index.entries, astro_cs_hopt_index.capa, key);
+    if (!e->used) return false;
+    *hopt_out = e->hopt;
+    return true;
 }
 
+// Insert or overwrite: the file is append-only, so a later line (a re-bake) wins.
 static void
 hopt_index_add_mem(node_hash_t key, node_hash_t hopt)
 {
-    if (astro_cs_hopt_index.size >= astro_cs_hopt_index.capa) {
-        uint32_t capa = astro_cs_hopt_index.capa == 0 ? 16
-                                                      : astro_cs_hopt_index.capa * 2;
-        astro_cs_hopt_index.entries = realloc(astro_cs_hopt_index.entries,
-                                              sizeof(struct hopt_entry) * capa);
-        if (!astro_cs_hopt_index.entries) {
+    if ((astro_cs_hopt_index.size + 1) * 2 > astro_cs_hopt_index.capa) {
+        const uint32_t capa = astro_cs_hopt_index.capa == 0 ? 1024 : astro_cs_hopt_index.capa * 2;
+        struct hopt_entry *const tab = calloc(capa, sizeof(struct hopt_entry));
+        if (!tab) {
             fprintf(stderr, "hopt_index: out of memory\n");
             exit(1);
         }
+        for (uint32_t i = 0; i < astro_cs_hopt_index.capa; i++)
+            if (astro_cs_hopt_index.entries[i].used)
+                *hopt_index_slot(tab, capa, astro_cs_hopt_index.entries[i].key) = astro_cs_hopt_index.entries[i];
+        free(astro_cs_hopt_index.entries);
+        astro_cs_hopt_index.entries = tab;
         astro_cs_hopt_index.capa = capa;
     }
-    astro_cs_hopt_index.entries[astro_cs_hopt_index.size].key = key;
-    astro_cs_hopt_index.entries[astro_cs_hopt_index.size].hopt = hopt;
-    astro_cs_hopt_index.size++;
+    struct hopt_entry *const e = hopt_index_slot(astro_cs_hopt_index.entries, astro_cs_hopt_index.capa, key);
+    if (!e->used) astro_cs_hopt_index.size++;
+    e->key = key;
+    e->hopt = hopt;
+    e->used = true;
 }
 
 static void
@@ -855,7 +873,7 @@ astro_cs_compile(NODE *entry, const char *file)
         // Index this entry's key now: two entries with one Hopt share the .c (the
         // second returns at the exists-check below) but each needs its own key.
         node_hash_t key = hopt_index_key(horg, file, entry->head.line), seen;
-        if (!hopt_index_lookup(key, &seen)) { hopt_index_add_mem(key, h); hopt_index_append_file(key, h); }
+        if (!hopt_index_lookup(key, &seen) || seen != h) { hopt_index_add_mem(key, h); hopt_index_append_file(key, h); }   // a re-bake replaces the mapping
     } else {
         astro_cs_use_hopt_name = 0;
         h = horg;

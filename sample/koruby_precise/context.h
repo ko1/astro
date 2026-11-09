@@ -1370,6 +1370,7 @@ typedef struct korb_wmap {
     uint32_t  idx_mask;
 } korb_wmap;
 
+struct korb_pg_file { struct Node *ast; const char *name; };   /* EXPERIMENT PGCOLD */
 struct korb_vm {
     /* symbol intern table: id -> name (libc strings, never freed).  `sym_lens`
      * caches each name's length; `sym_hash` is an open-addressing index
@@ -1748,6 +1749,8 @@ struct korb_vm {
     const struct Node **bonsai_keys; int32_t *bonsai_ids, *bonsai_buf;
 #endif
     struct Node **ty_nodes; uint32_t ty_n, ty_capa;
+    struct korb_pg_file *pg_files; uint32_t pg_files_n, pg_files_capa;   /* EXPERIMENT PGCOLD: loaded files' top levels, baked at exit */
+    double pg_emit_s;                                              /* EXPERIMENT PGCOLD: time in astro_cs_compile (C emission) */
     /* set when Integer#[] is redefined: node_aref's Integer bit-test fast path
      * then deopts.  optcarrot does ~5M Fixnum n[bit] tests/run; the fast path
      * computes (n>>i)&1 inline, skipping the send + dispatch + builtin. */

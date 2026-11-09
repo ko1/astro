@@ -15,6 +15,7 @@
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <sys/resource.h>
 #ifndef PATH_MAX
 #  define PATH_MAX 4096          /* wasi-libc does not define it */
 #endif
@@ -671,8 +672,12 @@ bake_from(void)
  * through hopt_index.txt, keyed by (Horg, file, line) = the body's source location (a simple entry: its body's). */
 bool korb_srcloc_find(const struct korb_vm *vm, const struct Node *node, uint32_t *file_sym, uint32_t *line);   /* korb_runtime.c */
 static bool korb_tyhint_on(void) { const char *const e = getenv("KORUBY_TYHINT"); return e && *e && strcmp(e, "0") != 0; }
-/* profile-at-exit bake (KORB_TYHINT): nothing is emitted at load time; the exit bakes with the run's observations */
-static bool korb_pgexit_on(void) { return korb_tyhint_on(); }
+/* EXPERIMENT PGCOLD (KORUBY_PGCOLD=1): the producing run counts every user node's dispatches, and the exit bake leaves
+ * what never ran to the interpreter (a body: not baked; a node: no_inline).  =count in a consuming run reports how many
+ * user-code dispatches still reach the interpreter. */
+static int korb_pgcold_mode(void) { const char *const e = getenv("KORUBY_PGCOLD"); return !e || !*e || strcmp(e, "0") == 0 ? 0 : strcmp(e, "count") == 0 ? 2 : 1; }
+/* profile-at-exit bake (KORB_TYHINT, PGCOLD): nothing is emitted at load time; the exit bakes with the run's observations */
+static bool korb_pgexit_on(void) { return korb_tyhint_on() || korb_pgcold_mode() != 0; }
 static const char *
 korb_body_loc(const struct korb_vm *vm, NODE *b)
 {
@@ -896,24 +901,340 @@ korb_bonsai_trace_end(struct korb_vm *vm)
 }
 #endif
 
+/* ---- EXPERIMENT PGCOLD -------------------------------------------------------------------- */
+/* The interpreter reaches every child through child->head.dispatcher, so this trampoline sees each dispatch.
+ * The count lives in head.hash_opt, unused until the bake computes Hopt. */
+static RESULT
+korb_pg_count_dispatch(CTX *c, NODE *n, korb_value *slots)
+{
+    n->head.hash_opt++;
+    return (*n->head.kind->default_dispatcher)(c, n, slots);
+}
+static bool
+korb_pg_count_install(NODE *n, void *a)
+{
+    (void)a;
+    if (n->head.dispatcher == n->head.kind->default_dispatcher && !n->head.flags.has_hash_opt) {
+        n->head.dispatcher = korb_pg_count_dispatch;
+        n->head.hash_opt = 0;
+    }
+    return true;
+}
+static void
+korb_pg_count_tree(struct korb_vm *vm, NODE *ast, uint32_t from, const char *name)
+{
+    if (ast) {
+        korb_node_walk(ast, korb_pg_count_install, NULL);
+        if (vm->pg_files_n == vm->pg_files_capa) {
+            vm->pg_files_capa = vm->pg_files_capa ? vm->pg_files_capa * 2 : 64;
+            vm->pg_files = realloc(vm->pg_files, sizeof(*vm->pg_files) * vm->pg_files_capa);
+            if (!vm->pg_files) abort();
+        }
+        vm->pg_files[vm->pg_files_n++] = (struct korb_pg_file){ast, name ? strdup(name) : NULL};   /* the caller's name may be a moving String */
+    }
+    for (uint32_t i = from; i < code_repo_count(); i++) korb_node_walk(code_repo_body_at(i), korb_pg_count_install, NULL);
+}
+struct korb_pgc {
+    const NODE *entry;
+    bool ran, unknown;
+    uint64_t nodes, cold, uncounted;
+    uint32_t br[2][4];   /* [if, && / ||][first arm only, second only, both, neither]: if = then / else, && || = rhs ran / skipped */
+};
+static bool korb_pg_counted(const NODE *n) { return n->head.dispatcher == korb_pg_count_dispatch; }
+static bool
+korb_pg_ran_walk(NODE *n, void *a)
+{
+    struct korb_pgc *const s = a;
+    if (!korb_pg_counted(n)) s->unknown = true;
+    else if (n->head.hash_opt) s->ran = true;
+    return true;
+}
+/* a body ran when any node of it was dispatched; one the counter never saw (made at run time) counts as run */
+static bool
+korb_pg_ran(NODE *b)
+{
+    struct korb_pgc s = {0};
+    korb_node_walk(b, korb_pg_ran_walk, &s);
+    return s.ran || s.unknown;
+}
+extern const struct NodeKind kind_node_if, kind_node_and, kind_node_or;   /* node_alloc.c */
+static void
+korb_pg_branch(struct korb_pgc *s, int k, const NODE *n, const NODE *a1, uint64_t a2_cnt)
+{
+    const uint64_t c1 = korb_pg_counted(a1) ? a1->head.hash_opt : 1;
+    const bool r1 = c1 != 0, r2 = a2_cnt != 0;
+    if (korb_pg_counted(n) && n->head.hash_opt == 0) s->br[k][3]++;
+    else s->br[k][r1 && r2 ? 2 : r1 ? 0 : r2 ? 1 : 3]++;
+}
+static bool
+korb_pg_mark(NODE *n, void *a)
+{
+    struct korb_pgc *const s = a;
+    s->nodes++;
+    if (!korb_pg_counted(n)) { s->uncounted++; return true; }
+    if (n->head.kind == &kind_node_if) {
+        const NODE *const e = n->u.node_if.else_b;
+        korb_pg_branch(s, 0, n, n->u.node_if.then_b, korb_pg_counted(e) ? e->head.hash_opt : 1);
+    }
+    else if (n->head.kind == &kind_node_and || n->head.kind == &kind_node_or) {
+        const NODE *const r = n->head.kind == &kind_node_and ? n->u.node_and.rhs : n->u.node_or.rhs;
+        const uint64_t rc = korb_pg_counted(r) ? r->head.hash_opt : n->head.hash_opt;
+        korb_pg_branch(s, 1, n, r, n->head.hash_opt - (rc < n->head.hash_opt ? rc : n->head.hash_opt));
+    }
+    if (n->head.hash_opt == 0 && n != s->entry) { n->head.flags.pg_cold = true; s->cold++; }
+    return true;
+}
+
+/* PGCOLD bake: the program, the loaded files' top levels and the bodies that ran.  A body without a source location
+ * keys by Horg (SD_), where same-shaped bodies share one SD, so it bakes whole; the rest bake as PGSD_ with cold marks. */
+static void
+bake_code_store_pgcold(CTX *c, NODE *ast)
+{
+    struct korb_vm *const vm = c->vm;
+    const uint32_t from = bake_from(), cnt = code_repo_count();
+    const char **const loc = calloc(cnt + 1, sizeof(*loc));
+    bool *const ran = calloc(cnt + 1, sizeof(*ran));
+    if (!loc || !ran) abort();
+    uint32_t nb = 0, nran = 0, nsd = 0, nfran = 0;
+    astro_cs_compile(ast, NULL);
+    for (uint32_t i = 0; i < vm->pg_files_n; i++)
+        if (vm->pg_files[i].ast != ast && korb_pg_ran(vm->pg_files[i].ast)) { nfran++; astro_cs_compile(vm->pg_files[i].ast, NULL); }
+    for (uint32_t i = from; i < cnt; i++) {
+        if (code_repo_skip_specialize_at(i)) continue;
+        NODE *const b = code_repo_body_at(i);
+        nb++;
+        if (!(ran[i] = korb_pg_ran(b))) continue;
+        nran++;
+        if ((loc[i] = korb_body_loc(vm, b)) == NULL) { nsd++; astro_cs_compile(b, NULL); }
+    }
+    /* mark every body before the first Hopt overwrites a count */
+    struct korb_pgc s = {0};
+    const char *const dump = getenv("KORUBY_PGCOLD_DUMP");
+    FILE *const df = dump ? fopen(dump, "w") : NULL;
+    for (uint32_t i = from; i < cnt; i++) {
+        if (code_repo_skip_specialize_at(i)) continue;
+        NODE *const b = code_repo_body_at(i);
+        const uint64_t n0 = s.nodes, c0 = s.cold;
+        if (ran[i] && loc[i]) { s.entry = b; korb_node_walk(b, korb_pg_mark, &s); }
+        if (df) fprintf(df, "%u\t%s\t%s:%d\t%s\t%llu\t%llu\t%llu\n", i, code_repo_name_at(i), loc[i] ? loc[i] : "-", (int)b->head.line,
+                        !ran[i] ? "skip" : loc[i] ? "pgsd" : "sd", (unsigned long long)(korb_pg_counted(b) ? b->head.hash_opt : 0),
+                        (unsigned long long)(s.nodes - n0), (unsigned long long)(s.cold - c0));
+    }
+    if (df) fclose(df);
+    for (uint32_t i = from; i < cnt; i++)
+        if (ran[i] && loc[i] && !code_repo_skip_specialize_at(i)) astro_cs_compile(code_repo_body_at(i), loc[i]);
+    if (OPTION.verbose)
+        fprintf(stderr, "koruby_precise: pgcold: bodies %u (ran %u: PGSD %u, SD %u; not baked %u), files %u (ran %u), "
+                "PGSD nodes %llu (cold %llu, uncounted %llu), if then/else/both/none %u/%u/%u/%u, && || rhs ran/skipped/both/none %u/%u/%u/%u\n",
+                nb, nran, nran - nsd, nsd, nb - nran, vm->pg_files_n, nfran,
+                (unsigned long long)s.nodes, (unsigned long long)s.cold, (unsigned long long)s.uncounted,
+                s.br[0][0], s.br[0][1], s.br[0][2], s.br[0][3], s.br[1][0], s.br[1][1], s.br[1][2], s.br[1][3]);
+    free(loc); free(ran);
+}
+/* =count, consuming run: the user-code dispatches that still went through the interpreter, per root (a method body,
+ * a loaded file's or eval string's top level, the program).  Bodies go first, so a file keeps only its own top level. */
+struct korb_pg_sum { uint64_t cnt, nodes, maxc; const char *maxk; };
+struct korb_pg_root { struct korb_pg_sum s; const char *what, *name, *file; int line; bool sd; };
+static bool
+korb_pg_sum_walk(NODE *n, void *a)
+{
+    struct korb_pg_sum *const s = a;
+    if (korb_pg_counted(n)) {
+        s->cnt += n->head.hash_opt; s->nodes++;
+        if (n->head.hash_opt > s->maxc) { s->maxc = n->head.hash_opt; s->maxk = n->head.kind->default_dispatcher_name; }
+        n->head.dispatcher = n->head.kind->default_dispatcher;
+    }
+    return true;
+}
+static int
+korb_pg_root_cmp(const void *a, const void *b)
+{
+    const uint64_t x = ((const struct korb_pg_root *)a)->s.cnt, y = ((const struct korb_pg_root *)b)->s.cnt;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+/* KORUBY_PGCOLD_TREE=<file>: the hottest bodies' trees, each node with its interpreter count, "[sd]" when it was not counted
+ * (its dispatcher was already compiled code) and "noinline" for an @noinline kind — where in a compiled body the interpreter starts */
+struct korb_pg_tree { FILE *f; int depth; uint32_t *lines; };
+static bool
+korb_pg_tree_walk(NODE *n, void *a)
+{
+    const struct korb_pg_tree *const t = a;
+    if (++*t->lines > 400) return false;
+    if (korb_pg_counted(n)) fprintf(t->f, "%*s%s %llu", t->depth * 2, "", n->head.kind->default_dispatcher_name + 9, (unsigned long long)n->head.hash_opt);
+    else fprintf(t->f, "%*s%s [sd]", t->depth * 2, "", n->head.kind->default_dispatcher_name + 9);
+    fprintf(t->f, "%s\n", n->head.flags.no_inline ? " noinline" : "");
+    struct korb_pg_tree t2 = {t->f, t->depth + 1, t->lines};
+    (*n->head.kind->walk_func)(n, korb_pg_tree_walk, &t2);
+    return false;
+}
+static bool korb_pg_nsum_walk(NODE *n, void *a) { if (korb_pg_counted(n)) *(uint64_t *)a += n->head.hash_opt; return true; }
+/* KORUBY_PGCOLD_BND=1: every interpreted node's count goes to (its nearest compiled ancestor's kind, which child of it the
+ * interpreted subtree hangs from, the subtree top's kind): where compiled code hands over to the interpreter */
+enum { KORB_PG_BND_CAP = 4096 };
+struct korb_pg_bnd_ent { const struct NodeKind *anc, *top; int idx; uint64_t cnt, tops; };
+struct korb_pg_bnd { struct korb_pg_bnd_ent *tab; const NODE *anc, *top; int anc_child, top_idx; int *child_ctr; };
+static bool
+korb_pg_bnd_walk(NODE *n, void *a)
+{
+    const struct korb_pg_bnd *const p = a;
+    const int my_idx = (*p->child_ctr)++;
+    if (n->head.flags.is_dumping) return false;   /* a body is reachable twice (node_def's body and its simple entry): count once; at exit only */
+    n->head.flags.is_dumping = true;
+    const bool interp = korb_pg_counted(n) && n->head.hash_opt != 0;
+    struct korb_pg_bnd q = *p;
+    if (!interp) { q.anc = n; q.top = NULL; }
+    else {
+        if (p->top == NULL) { q.top = n; q.top_idx = p->anc == NULL ? -1 : my_idx; }
+        const uint32_t h = (uint32_t)(((uintptr_t)(q.anc ? q.anc->head.kind : NULL) >> 4) ^ ((uintptr_t)q.top->head.kind >> 2) ^ (uint32_t)q.top_idx * 31u);
+        for (uint32_t i = h & (KORB_PG_BND_CAP - 1), k = 0; k < KORB_PG_BND_CAP; i = (i + 1) & (KORB_PG_BND_CAP - 1), k++) {
+            struct korb_pg_bnd_ent *const e = &q.tab[i];
+            if (e->top == NULL) { e->anc = q.anc ? q.anc->head.kind : NULL; e->top = q.top->head.kind; e->idx = q.top_idx; }
+            else if (e->anc != (q.anc ? q.anc->head.kind : NULL) || e->top != q.top->head.kind || e->idx != q.top_idx) continue;
+            e->cnt += n->head.hash_opt;
+            if (q.top == n) e->tops++;
+            break;
+        }
+    }
+    int ctr = 0;
+    q.child_ctr = &ctr;
+    (*n->head.kind->walk_func)(n, korb_pg_bnd_walk, &q);
+    return false;
+}
+static int
+korb_pg_bnd_cmp(const void *a, const void *b)
+{
+    const uint64_t x = ((const struct korb_pg_bnd_ent *)a)->cnt, y = ((const struct korb_pg_bnd_ent *)b)->cnt;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+static void
+korb_pg_bnd_report(struct korb_vm *vm, NODE *ast)
+{
+    struct korb_pg_bnd_ent *const tab = calloc(KORB_PG_BND_CAP, sizeof(*tab));
+    if (!tab) abort();
+    /* the program and the files hold every def'd body (node_def's children), so they cover each node once */
+    for (uint32_t i = 0; i <= vm->pg_files_n; i++) {
+        NODE *const r = i < vm->pg_files_n ? vm->pg_files[i].ast : ast;
+        if (i == vm->pg_files_n) { bool seen = false; for (uint32_t j = 0; j < vm->pg_files_n; j++) seen |= vm->pg_files[j].ast == ast; if (seen) break; }
+        int ctr = 0;
+        struct korb_pg_bnd p = {tab, NULL, NULL, 0, -1, &ctr};
+        korb_pg_bnd_walk(r, &p);
+    }
+    qsort(tab, KORB_PG_BND_CAP, sizeof(*tab), korb_pg_bnd_cmp);
+    uint64_t tot = 0;
+    for (uint32_t i = 0; i < KORB_PG_BND_CAP; i++) tot += tab[i].cnt;
+    fprintf(stderr, "koruby_precise: pgcold: compiled -> interpreter boundaries (pid %d, %llu dispatches)\n", (int)getpid(), (unsigned long long)tot);
+    for (uint32_t i = 0; i < 25 && tab[i].cnt; i++)
+        fprintf(stderr, "  %10llu %5.1f%%  %s [child %d] -> %s  (%llu tops)\n", (unsigned long long)tab[i].cnt, 100.0 * (double)tab[i].cnt / (double)(tot ? tot : 1),
+                tab[i].anc ? tab[i].anc->default_dispatcher_name + 9 : "(root)", tab[i].idx, tab[i].top->default_dispatcher_name + 9, (unsigned long long)tab[i].tops);
+    free(tab);
+}
+static void
+korb_pg_tree_dump(struct korb_vm *vm, const char *path)
+{
+    enum { TOP = 20 };
+    uint64_t best[TOP] = {0}; uint32_t bi[TOP] = {0};
+    const char *const only = getenv("KORUBY_PGCOLD_TREE_NAME");   /* only bodies of this name (e.g. opt_entry) */
+    for (uint32_t i = bake_from(); i < code_repo_count(); i++) {
+        if (only && strcmp(code_repo_name_at(i) ? code_repo_name_at(i) : "", only) != 0) continue;
+        uint64_t s = 0;
+        korb_node_walk(code_repo_body_at(i), korb_pg_nsum_walk, &s);
+        for (int k = 0; k < TOP; k++) {
+            if (s <= best[k]) continue;
+            memmove(best + k + 1, best + k, sizeof(*best) * (TOP - 1 - k)); memmove(bi + k + 1, bi + k, sizeof(*bi) * (TOP - 1 - k));
+            best[k] = s; bi[k] = i;
+            break;
+        }
+    }
+    FILE *const f = fopen(path, "a");
+    if (!f) return;
+    fprintf(f, "# pid %d\n", (int)getpid());
+    for (int k = 0; k < TOP && best[k]; k++) {
+        NODE *const b = code_repo_body_at(bi[k]);
+        const char *const file = korb_body_loc(vm, b);
+        fprintf(f, "== %llu %s %s:%d\n", (unsigned long long)best[k], code_repo_name_at(bi[k]), file ? file : "-", b->head.line);
+        uint32_t lines = 0;
+        struct korb_pg_tree t = {f, 1, &lines};
+        korb_pg_tree_walk(b, &t);
+    }
+    fclose(f);
+}
+
+static void
+korb_pg_count_report(CTX *c, NODE *ast)
+{
+    struct korb_vm *const vm = c->vm;
+    const uint32_t from = bake_from(), cnt = code_repo_count();
+    const char *const tdump = getenv("KORUBY_PGCOLD_TREE");
+    if (tdump) korb_pg_tree_dump(vm, tdump);
+    if (getenv("KORUBY_PGCOLD_BND")) korb_pg_bnd_report(vm, ast);
+    struct korb_pg_root *const r = calloc(cnt - from + vm->pg_files_n + 2, sizeof(*r));
+    if (!r) abort();
+    uint32_t nr = 0;
+    uint64_t tot[3] = {0, 0, 0}, nodes = 0;
+    for (uint32_t i = from; i < cnt; i++) {
+        NODE *const b = code_repo_body_at(i);
+        struct korb_pg_sum s = {0};
+        korb_node_walk(b, korb_pg_sum_walk, &s);
+        tot[0] += s.cnt; nodes += s.nodes;
+        if (s.cnt) { const char *const f = korb_body_loc(vm, b); r[nr++] = (struct korb_pg_root){s, "body", code_repo_name_at(i), f ? f : "-", b->head.line, b->head.flags.is_specialized}; }
+    }
+    for (uint32_t i = 0; i < vm->pg_files_n; i++) {
+        struct korb_pg_sum s = {0};
+        korb_node_walk(vm->pg_files[i].ast, korb_pg_sum_walk, &s);
+        const bool prog = vm->pg_files[i].ast == ast;
+        tot[prog ? 2 : 1] += s.cnt; nodes += s.nodes;
+        if (s.cnt) r[nr++] = (struct korb_pg_root){s, prog ? "program" : "file", "-", vm->pg_files[i].name ? vm->pg_files[i].name : "-", 0, vm->pg_files[i].ast->head.flags.is_specialized};
+    }
+    if (nodes == 0) { free(r); return; }
+    qsort(r, nr, sizeof(*r), korb_pg_root_cmp);
+    fprintf(stderr, "koruby_precise: pgcold: interpreter dispatches in user code %llu (nodes counted %llu; bodies %llu, files %llu, program %llu)\n",
+            (unsigned long long)(tot[0] + tot[1] + tot[2]), (unsigned long long)nodes,
+            (unsigned long long)tot[0], (unsigned long long)tot[1], (unsigned long long)tot[2]);
+    const char *const dump = getenv("KORUBY_PGCOLD_DUMP");
+    FILE *const df = dump ? fopen(dump, "a") : NULL;
+    if (df) fprintf(df, "# pid %d\n", (int)getpid());
+    for (uint32_t i = 0; i < nr; i++) {
+        const struct korb_pg_root *const e = &r[i];
+        if (i < 12)
+            fprintf(stderr, "  %llu\t%s %s\t%s:%d\tSD %d\tnodes %llu\tmax %s %llu\n", (unsigned long long)e->s.cnt, e->what, e->name, e->file, e->line,
+                    (int)e->sd, (unsigned long long)e->s.nodes, e->s.maxk ? e->s.maxk : "-", (unsigned long long)e->s.maxc);
+        if (df)
+            fprintf(df, "%llu\t%s\t%s\t%s:%d\t%d\t%llu\t%s\t%llu\n", (unsigned long long)e->s.cnt, e->what, e->name, e->file, e->line,
+                    (int)e->sd, (unsigned long long)e->s.nodes, e->s.maxk ? e->s.maxk : "-", (unsigned long long)e->s.maxc);
+    }
+    if (df) fclose(df);
+    free(r);
+}
+
 /* AOT bake: the program AST + every *user* method body (each is its own entry —
  * call sites dispatch through body->head.dispatcher at runtime). */
+static double korb_pg_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
+static double korb_pg_child_cpu(void) { struct rusage u; getrusage(RUSAGE_CHILDREN, &u); return (double)(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + (double)(u.ru_utime.tv_usec + u.ru_stime.tv_usec) * 1e-6; }
+
 static void
 bake_code_store(CTX *c, NODE *ast)
 {
     const bool ty = korb_pgexit_on();
-    astro_cs_compile(ast, NULL);
-    for (uint32_t i = bake_from(); i < code_repo_count(); i++) {
-        if (code_repo_skip_specialize_at(i)) continue;
-        NODE *const b = code_repo_body_at(i);
-        astro_cs_compile(b, ty ? korb_body_loc(c->vm, b) : NULL);
+    const double t0 = korb_pg_now();
+    if (korb_pgcold_mode()) bake_code_store_pgcold(c, ast);
+    else {
+        astro_cs_compile(ast, NULL);
+        for (uint32_t i = bake_from(); i < code_repo_count(); i++) {
+            if (code_repo_skip_specialize_at(i)) continue;
+            NODE *const b = code_repo_body_at(i);
+            astro_cs_compile(b, ty ? korb_body_loc(c->vm, b) : NULL);
+        }
     }
+    const double t1 = korb_pg_now(), u1 = korb_pg_child_cpu();
 
     char extra_cflags[2048];
     koruby_extra_cflags(extra_cflags, sizeof(extra_cflags));
     setenv("ASTRO_EXTRA_LDFLAGS", "-Wl,-Bsymbolic", 0);
     astro_cs_build(extra_cflags);
     astro_cs_reload();
+    if (OPTION.verbose)   /* EXPERIMENT PGCOLD: the bake's cost, C emission and the store's make */
+        fprintf(stderr, "koruby_precise: bake-time: emit %.2f s (at load %.2f s, at exit %.2f s), make %.2f s wall, %.2f s cpu\n",
+                c->vm->pg_emit_s + (t1 - t0), c->vm->pg_emit_s, t1 - t0, korb_pg_now() - t1, korb_pg_child_cpu() - u1);
 }
 
 /* Load-time specialization for a file loaded AFTER startup (require /
@@ -944,7 +1265,10 @@ static void
 bake_at_exit(CTX *c, NODE *ast)
 {
 #ifndef KORUBY_EMBED
-    if (!(OPTION.aot_compile || OPTION.pg_compile)) return;
+    if (!(OPTION.aot_compile || OPTION.pg_compile)) {
+        if (korb_pgcold_mode() == 2) korb_pg_count_report(c, ast);
+        return;
+    }
     bake_code_store(c, ast);
     if (OPTION.verbose)
         fprintf(stderr, "koruby_precise: aot: baked program + %u method bodies\n", code_repo_count());
@@ -961,16 +1285,21 @@ korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *fil
     const bool ty = korb_pgexit_on();
 
     if (OPTION.aot_compile || OPTION.pg_compile) {
-        if (ty) return;   /* KORB_TYHINT: emitted at exit, after the run observed the sites */
+        if (ty) {   /* KORB_TYHINT / PGCOLD: emitted at exit, after the run observed the sites */
+            if (korb_pgcold_mode()) korb_pg_count_tree(c->vm, ast, repo_from, file);
+            return;
+        }
         /* Emit only; the run's exit builds once (bake_at_exit).  Building + reloading
          * here relinked every SD so far per loaded file (O(files x SDs)) and kept each
          * .so generation mapped: rubocop's bake reached 61 GB and addressable's never
          * finished.  The producing run itself does not need compiled code. */
+        const double t0 = korb_pg_now();
         astro_cs_compile(ast, NULL);
         for (uint32_t i = repo_from; i < code_repo_count(); i++) {
             if (code_repo_skip_specialize_at(i)) continue;
             astro_cs_compile(code_repo_body_at(i), NULL);
         }
+        c->vm->pg_emit_s += korb_pg_now() - t0;
         return;
     }
 
@@ -981,6 +1310,7 @@ korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *fil
         else astro_cs_load(b, NULL);
     }
     koruby_instantiate_sds(ast, repo_from);
+    if (korb_pgcold_mode() == 2) korb_pg_count_tree(c->vm, ast, repo_from, file);
 }
 
 /* --compiled-only poison: a body that was NOT swapped to a baked SD gets this
@@ -2192,6 +2522,8 @@ main(int argc, char *argv[])
         koruby_instantiate_sds(ast, 0);
         if (prelude_ast && prelude_ast->head.flags.is_specialized) koruby_instantiate_sds(prelude_ast, code_repo_count());
         koruby_instantiate_report();
+        if (korb_pgcold_mode() == 2 || (korb_pgcold_mode() && (OPTION.aot_compile || OPTION.pg_compile)))
+            korb_pg_count_tree(c->vm, ast, g_prelude_repo_count, "-main-");   /* EXPERIMENT PGCOLD */
         korb_dispatchers_swapped(c->vm);         /* fat inline caches must not keep pre-swap dispatchers */
         if (OPTION.verbose) {
             fprintf(stderr, "koruby_precise: aot: swapped %u dispatchers "
