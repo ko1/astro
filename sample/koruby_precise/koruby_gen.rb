@@ -668,7 +668,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
       def children? = @children
       def sym? = @sym
       # EXPERIMENT KORB_TYHINT: `korb_tyhint_t ty` is storageless — 0 in DISPATCH, korb_tyhint_of(n) baked by SPECIALIZE, in Hopt only
-      def tyhint? = @type == 'korb_tyhint_t'
+      def tyhint? = @type == 'korb_tyhint_t' || @type == 'korb_tyset_t'
+      def tyhint_fn = @type == 'korb_tyset_t' ? 'korb_tyset_of' : 'korb_tyhint_of'
       def storageless? = tyhint? || super
       def dispatch_default_expr = tyhint? ? '0' : super
 
@@ -705,7 +706,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       end
 
       def hash_call(val, kind: :horg)
-        return(kind == :hopt ? "hash_uint32(korb_tyhint_of(#{val}))" : '0') if tyhint?
+        return(kind == :hopt ? "hash_uint32(#{tyhint_fn}(#{val}))" : '0') if tyhint?
         # @sym: interned symbol ID — per-process, so excluded from the hash
         # (the SD reads it at runtime; see build_specializer below).
         return '0' if sym?
@@ -755,7 +756,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       end
 
       def build_specializer(name)
-        return nil, "    fprintf(fp, \"        %uu\", (unsigned)korb_tyhint_of(n));" if tyhint?
+        return nil, "    fprintf(fp, \"        %uu\", (unsigned)#{tyhint_fn}(n));" if tyhint?
         # The frame link already has a hole, allocated by the @framehdr cursor
         # advance that stores it (see build_children_specializer): reuse that
         # index so the SD materializes the value once, not twice.

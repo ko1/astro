@@ -1216,6 +1216,8 @@ bake_code_store(CTX *c, NODE *ast)
 {
     const bool ty = korb_pgexit_on();
     const double t0 = korb_pg_now();
+    if (ty && getenv("KORUBY_TYHINT_ZERO"))   /* EXPERIMENT KORB_TYSET control: same PGSD names, no hint */
+        for (uint32_t i = 0; i < c->vm->ty_n; i++) c->vm->ty_nodes[i]->head.flags.ty_observed = false;
     if (korb_pgcold_mode()) bake_code_store_pgcold(c, ast);
     else {
         astro_cs_compile(ast, NULL);

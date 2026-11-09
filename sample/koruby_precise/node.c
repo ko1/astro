@@ -202,7 +202,8 @@ korb_tyhint_dump(const struct korb_vm *vm, const char *path)
     if (!f) return;
     for (uint32_t i = 0; i < vm->ty_n; i++) {
         const NODE *const n = vm->ty_nodes[i];
-        fprintf(f, "%s\t%02x\t%02x\t%u\n", n->head.kind->default_dispatcher_name, n->head.flags.ty_l, n->head.flags.ty_r, korb_tyhint_of(n));
+        fprintf(f, "%s\t%02x\t%02x\t%u\t%llu\n", n->head.kind->default_dispatcher_name, n->head.flags.ty_l, n->head.flags.ty_r, korb_tyhint_of(n),
+                (unsigned long long)n->head.hash_opt);   /* hash_opt = dispatch count under KORUBY_PGCOLD=count (no store) */
     }
     fclose(f);
 }
