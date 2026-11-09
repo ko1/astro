@@ -1679,6 +1679,7 @@ korb_ty_kind(const korb_value v)
     if (f == KORB_OBJ_STRING) return KORB_TY_STR;
     if (f == KORB_OBJ_ARRAY) return KORB_TY_ARY;
     if (f == KORB_OBJ_HASH) return KORB_TY_HASH;
+    if (f == KORB_OBJ_FLOAT) return KORB_TY_FLO;   /* a heap Float is Float too (uniform by type, not boxing) */
     if (f == KORB_OBJ_OBJECT) return KORB_TY_OBJ;
     return KORB_TY_OTHER;
 }
@@ -1692,16 +1693,6 @@ korb_tyhint_of(const struct Node *n)
     return KORB_TY2(__builtin_ctz(l) + 1, __builtin_popcount(r) == 1 ? __builtin_ctz(r) + 1 : 0);
 }
 void korb_ty_observe(CTX *c, struct Node *n, unsigned lk, unsigned rk);   /* node.c */
-/* EXPERIMENT KORB_TYSET: + - * < <= > >= bake the set of kinds seen (lhs bits << 8 | rhs bits), 0 = no hint (today's code) */
-typedef uint32_t korb_tyset_t;
-static inline korb_tyset_t
-korb_tyset_of(const struct Node *n)
-{
-    return n->head.flags.ty_observed ? ((uint32_t)n->head.flags.ty_l << 8 | n->head.flags.ty_r) : 0;
-}
-#define KORB_TYS_SAW(ty, lk, rk) (((ty) >> 8 & (1u << ((lk) - 1))) && ((ty) & (1u << ((rk) - 1))))
-#define KORB_TYS_FIX2(ty) ((ty) == 0 || KORB_TYS_SAW(ty, KORB_TY_FIX, KORB_TY_FIX))
-#define KORB_TYS_ONLY(ty, lk, rk) ((ty) != 0 && KORB_TYS_SAW(ty, lk, rk))
 #ifdef ASTRO_SD_POOL
 #define KORB_TY_OBSERVE(c, n, l, r) ((void)0)
 #else

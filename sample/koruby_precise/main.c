@@ -1283,7 +1283,11 @@ void
 korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *file)
 {
     (void)file;
-    if (OPTION.plain || ast == NULL) return;
+    if (ast == NULL) return;
+    if (OPTION.plain) {   /* EXPERIMENT PGCOLD=count: count every user dispatch (the interpreter runs them all) */
+        if (korb_pgcold_mode() == 2) korb_pg_count_tree(c->vm, ast, repo_from, file);
+        return;
+    }
     const bool ty = korb_pgexit_on();
 
     if (OPTION.aot_compile || OPTION.pg_compile) {

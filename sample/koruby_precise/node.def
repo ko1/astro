@@ -678,12 +678,18 @@ RESULT korb_minus_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rh
 RESULT korb_mul_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink) { korb_value *const slots = below + 1; return korb_arith_generic(c, slots, lhs, rhs, flink, 2); }
 #endif
 NODE_DEF
-node_plus(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink, korb_tyset_t ty)
+node_plus(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink, korb_tyhint_t ty)
 {
     const korb_value l = KORB_REF_GET(lhs);
     KORB_TY_OBSERVE(c, n, l, rhs);
-    if (LIKELY(!c->basic_op_redefined)) {   /* two fixnums at the site; every other kind in korb_plus_generic (sdi26) */
-        if (KORB_TYS_FIX2(ty) && LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
+    if (LIKELY(!c->basic_op_redefined)) {   /* a uniform Float site keeps that path only; any other site two fixnums; the rest in korb_plus_generic */
+        if (ty == KORB_TY2(KORB_TY_FLO, KORB_TY_FLO)) {
+            if (LIKELY(KORB_FLOAT_P(l) && KORB_FLOAT_P(rhs))) return korb_flo(c, slots, korb_float_val(l) + korb_float_val(rhs));
+        } else if (ty == KORB_TY2(KORB_TY_FLO, KORB_TY_FIX)) {
+            if (LIKELY(KORB_FLOAT_P(l) && FIXNUM_P(rhs))) return korb_flo(c, slots, korb_float_val(l) + (double)FIX2LONG(rhs));
+        } else if (ty == KORB_TY2(KORB_TY_FIX, KORB_TY_FLO)) {
+            if (LIKELY(FIXNUM_P(l) && KORB_FLOAT_P(rhs))) return korb_flo(c, slots, (double)FIX2LONG(l) + korb_float_val(rhs));
+        } else if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
             /* tagged add: l=2x+1, rhs-1=2y → l+(rhs-1)=2(x+y)+1 is already the tagged
              * result, no FIX2LONG/LONG2FIX shifts.  64-bit signed overflow ⟺ x+y is
              * not FIXABLE (the tag bit makes the tagged range == the fixnum range),
@@ -692,49 +698,52 @@ node_plus(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs
             if (LIKELY(!__builtin_add_overflow((korb_sword_t)l, (korb_sword_t)rhs - 1, &s)))
                 return RESULT_OK((korb_value)s);
         }
-        if (KORB_TYS_ONLY(ty, KORB_TY_FLO, KORB_TY_FLO) && FLONUM_P(l) && FLONUM_P(rhs)) return korb_flo(c, slots, korb_flo2d(l) + korb_flo2d(rhs));
-        if (KORB_TYS_ONLY(ty, KORB_TY_FLO, KORB_TY_FIX) && FLONUM_P(l) && FIXNUM_P(rhs)) return korb_flo(c, slots, korb_flo2d(l) + (double)FIX2LONG(rhs));
-        if (KORB_TYS_ONLY(ty, KORB_TY_FIX, KORB_TY_FLO) && FIXNUM_P(l) && FLONUM_P(rhs)) return korb_flo(c, slots, (double)FIX2LONG(l) + korb_flo2d(rhs));
     }
     return korb_plus_generic(c, slots - 1, lhs, rhs, flink);
 }
 
 NODE_DEF
-node_minus(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink, korb_tyset_t ty)
+node_minus(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink, korb_tyhint_t ty)
 {
     const korb_value l = KORB_REF_GET(lhs);
     KORB_TY_OBSERVE(c, n, l, rhs);
-    if (LIKELY(!c->basic_op_redefined)) {   /* two fixnums at the site; every other kind in korb_minus_generic (sdi26) */
-        if (KORB_TYS_FIX2(ty) && LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
+    if (LIKELY(!c->basic_op_redefined)) {   /* a uniform Float site keeps that path only; any other site two fixnums; the rest in korb_minus_generic */
+        if (ty == KORB_TY2(KORB_TY_FLO, KORB_TY_FLO)) {
+            if (LIKELY(KORB_FLOAT_P(l) && KORB_FLOAT_P(rhs))) return korb_flo(c, slots, korb_float_val(l) - korb_float_val(rhs));
+        } else if (ty == KORB_TY2(KORB_TY_FLO, KORB_TY_FIX)) {
+            if (LIKELY(KORB_FLOAT_P(l) && FIXNUM_P(rhs))) return korb_flo(c, slots, korb_float_val(l) - (double)FIX2LONG(rhs));
+        } else if (ty == KORB_TY2(KORB_TY_FIX, KORB_TY_FLO)) {
+            if (LIKELY(FIXNUM_P(l) && KORB_FLOAT_P(rhs))) return korb_flo(c, slots, (double)FIX2LONG(l) - korb_float_val(rhs));
+        } else if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
             /* tagged sub: l - (rhs-1) = (2x+1) - 2y = 2(x-y)+1, already tagged.
              * 64-bit signed overflow ⟺ x-y not FIXABLE (see node_plus). */
             korb_sword_t s;
             if (LIKELY(!__builtin_sub_overflow((korb_sword_t)l, (korb_sword_t)rhs - 1, &s)))
                 return RESULT_OK((korb_value)s);
         }
-        if (KORB_TYS_ONLY(ty, KORB_TY_FLO, KORB_TY_FLO) && FLONUM_P(l) && FLONUM_P(rhs)) return korb_flo(c, slots, korb_flo2d(l) - korb_flo2d(rhs));
-        if (KORB_TYS_ONLY(ty, KORB_TY_FLO, KORB_TY_FIX) && FLONUM_P(l) && FIXNUM_P(rhs)) return korb_flo(c, slots, korb_flo2d(l) - (double)FIX2LONG(rhs));
-        if (KORB_TYS_ONLY(ty, KORB_TY_FIX, KORB_TY_FLO) && FIXNUM_P(l) && FLONUM_P(rhs)) return korb_flo(c, slots, (double)FIX2LONG(l) - korb_flo2d(rhs));
     }
     return korb_minus_generic(c, slots - 1, lhs, rhs, flink);
 }
 
 NODE_DEF
-node_mul(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink, korb_tyset_t ty)
+node_mul(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink, korb_tyhint_t ty)
 {
     const korb_value l = KORB_REF_GET(lhs);
     KORB_TY_OBSERVE(c, n, l, rhs);
-    if (LIKELY(!c->basic_op_redefined)) {   /* two fixnums at the site; every other kind in korb_mul_generic (sdi26) */
-        if (KORB_TYS_FIX2(ty) && LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
+    if (LIKELY(!c->basic_op_redefined)) {   /* a uniform Float site keeps that path only; any other site two fixnums; the rest in korb_mul_generic */
+        if (ty == KORB_TY2(KORB_TY_FLO, KORB_TY_FLO)) {
+            if (LIKELY(KORB_FLOAT_P(l) && KORB_FLOAT_P(rhs))) return korb_flo(c, slots, korb_float_val(l) * korb_float_val(rhs));
+        } else if (ty == KORB_TY2(KORB_TY_FLO, KORB_TY_FIX)) {
+            if (LIKELY(KORB_FLOAT_P(l) && FIXNUM_P(rhs))) return korb_flo(c, slots, korb_float_val(l) * (double)FIX2LONG(rhs));
+        } else if (ty == KORB_TY2(KORB_TY_FIX, KORB_TY_FLO)) {
+            if (LIKELY(FIXNUM_P(l) && KORB_FLOAT_P(rhs))) return korb_flo(c, slots, (double)FIX2LONG(l) * korb_float_val(rhs));
+        } else if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
             /* tagged mul: x*(rhs-1) = x*2y = 2xy, then |1 → 2xy+1 (tagged xy).  Only
              * lhs needs decoding (one sar); 64-bit overflow of 2xy ⟺ xy not FIXABLE. */
             korb_sword_t p;
             if (LIKELY(!__builtin_mul_overflow(FIX2LONG(l), (korb_sword_t)rhs - 1, &p)))
                 return RESULT_OK((korb_value)(p | 1));
         }
-        if (KORB_TYS_ONLY(ty, KORB_TY_FLO, KORB_TY_FLO) && FLONUM_P(l) && FLONUM_P(rhs)) return korb_flo(c, slots, korb_flo2d(l) * korb_flo2d(rhs));
-        if (KORB_TYS_ONLY(ty, KORB_TY_FLO, KORB_TY_FIX) && FLONUM_P(l) && FIXNUM_P(rhs)) return korb_flo(c, slots, korb_flo2d(l) * (double)FIX2LONG(rhs));
-        if (KORB_TYS_ONLY(ty, KORB_TY_FIX, KORB_TY_FLO) && FIXNUM_P(l) && FLONUM_P(rhs)) return korb_flo(c, slots, (double)FIX2LONG(l) * korb_flo2d(rhs));
     }
     return korb_mul_generic(c, slots - 1, lhs, rhs, flink);
 }
@@ -1042,57 +1051,61 @@ RESULT korb_gt_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, 
 RESULT korb_ge_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink) { korb_value *const slots = below + 1; return korb_cmp_generic(c, slots, lhs, rhs, flink, 3); }
 #endif
 NODE_DEF
-node_lt(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink, korb_tyset_t ty)
+node_lt(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink, korb_tyhint_t ty)
 {
     const korb_value l = KORB_REF_GET(lhs);
     KORB_TY_OBSERVE(c, n, l, rhs);
-    if (LIKELY(!c->basic_op_redefined)) {   /* the kinds the site saw (ty == 0: two fixnums); every other kind in korb_lt_generic */
-        if (KORB_TYS_FIX2(ty) && LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs)))
+    if (LIKELY(!c->basic_op_redefined)) {   /* a uniform Float x Float site keeps that path only; any other site two fixnums; the rest in korb_lt_generic */
+        if (ty == KORB_TY2(KORB_TY_FLO, KORB_TY_FLO)) {
+            if (LIKELY(KORB_FLOAT_P(l) && KORB_FLOAT_P(rhs))) return RESULT_OK(korb_float_val(l) < korb_float_val(rhs) ? KORB_TRUE : KORB_FALSE);
+        } else if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
             return RESULT_OK((korb_sword_t)l < (korb_sword_t)rhs ? KORB_TRUE : KORB_FALSE);
-        if (KORB_TYS_ONLY(ty, KORB_TY_FLO, KORB_TY_FLO) && FLONUM_P(l) && FLONUM_P(rhs))
-            return RESULT_OK(korb_flo2d(l) < korb_flo2d(rhs) ? KORB_TRUE : KORB_FALSE);
+        }
     }
     return korb_lt_generic(c, slots - 1, lhs, rhs, flink);
 }
 
 NODE_DEF
-node_le(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink, korb_tyset_t ty)
+node_le(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink, korb_tyhint_t ty)
 {
     const korb_value l = KORB_REF_GET(lhs);
     KORB_TY_OBSERVE(c, n, l, rhs);
-    if (LIKELY(!c->basic_op_redefined)) {   /* the kinds the site saw (ty == 0: two fixnums); every other kind in korb_le_generic */
-        if (KORB_TYS_FIX2(ty) && LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs)))
+    if (LIKELY(!c->basic_op_redefined)) {   /* a uniform Float x Float site keeps that path only; any other site two fixnums; the rest in korb_le_generic */
+        if (ty == KORB_TY2(KORB_TY_FLO, KORB_TY_FLO)) {
+            if (LIKELY(KORB_FLOAT_P(l) && KORB_FLOAT_P(rhs))) return RESULT_OK(korb_float_val(l) <= korb_float_val(rhs) ? KORB_TRUE : KORB_FALSE);
+        } else if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
             return RESULT_OK((korb_sword_t)l <= (korb_sword_t)rhs ? KORB_TRUE : KORB_FALSE);
-        if (KORB_TYS_ONLY(ty, KORB_TY_FLO, KORB_TY_FLO) && FLONUM_P(l) && FLONUM_P(rhs))
-            return RESULT_OK(korb_flo2d(l) <= korb_flo2d(rhs) ? KORB_TRUE : KORB_FALSE);
+        }
     }
     return korb_le_generic(c, slots - 1, lhs, rhs, flink);
 }
 
 NODE_DEF
-node_gt(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink, korb_tyset_t ty)
+node_gt(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink, korb_tyhint_t ty)
 {
     const korb_value l = KORB_REF_GET(lhs);
     KORB_TY_OBSERVE(c, n, l, rhs);
-    if (LIKELY(!c->basic_op_redefined)) {   /* the kinds the site saw (ty == 0: two fixnums); every other kind in korb_gt_generic */
-        if (KORB_TYS_FIX2(ty) && LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs)))
+    if (LIKELY(!c->basic_op_redefined)) {   /* a uniform Float x Float site keeps that path only; any other site two fixnums; the rest in korb_gt_generic */
+        if (ty == KORB_TY2(KORB_TY_FLO, KORB_TY_FLO)) {
+            if (LIKELY(KORB_FLOAT_P(l) && KORB_FLOAT_P(rhs))) return RESULT_OK(korb_float_val(l) > korb_float_val(rhs) ? KORB_TRUE : KORB_FALSE);
+        } else if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
             return RESULT_OK((korb_sword_t)l > (korb_sword_t)rhs ? KORB_TRUE : KORB_FALSE);
-        if (KORB_TYS_ONLY(ty, KORB_TY_FLO, KORB_TY_FLO) && FLONUM_P(l) && FLONUM_P(rhs))
-            return RESULT_OK(korb_flo2d(l) > korb_flo2d(rhs) ? KORB_TRUE : KORB_FALSE);
+        }
     }
     return korb_gt_generic(c, slots - 1, lhs, rhs, flink);
 }
 
 NODE_DEF
-node_ge(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink, korb_tyset_t ty)
+node_ge(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink, korb_tyhint_t ty)
 {
     const korb_value l = KORB_REF_GET(lhs);
     KORB_TY_OBSERVE(c, n, l, rhs);
-    if (LIKELY(!c->basic_op_redefined)) {   /* the kinds the site saw (ty == 0: two fixnums); every other kind in korb_ge_generic */
-        if (KORB_TYS_FIX2(ty) && LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs)))
+    if (LIKELY(!c->basic_op_redefined)) {   /* a uniform Float x Float site keeps that path only; any other site two fixnums; the rest in korb_ge_generic */
+        if (ty == KORB_TY2(KORB_TY_FLO, KORB_TY_FLO)) {
+            if (LIKELY(KORB_FLOAT_P(l) && KORB_FLOAT_P(rhs))) return RESULT_OK(korb_float_val(l) >= korb_float_val(rhs) ? KORB_TRUE : KORB_FALSE);
+        } else if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
             return RESULT_OK((korb_sword_t)l >= (korb_sword_t)rhs ? KORB_TRUE : KORB_FALSE);
-        if (KORB_TYS_ONLY(ty, KORB_TY_FLO, KORB_TY_FLO) && FLONUM_P(l) && FLONUM_P(rhs))
-            return RESULT_OK(korb_flo2d(l) >= korb_flo2d(rhs) ? KORB_TRUE : KORB_FALSE);
+        }
     }
     return korb_ge_generic(c, slots - 1, lhs, rhs, flink);
 }
