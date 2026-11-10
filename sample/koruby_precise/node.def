@@ -1823,9 +1823,12 @@ node_simple_entry(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t param
     if (params_cnt != 0) korb_kwargs_unmark_pos(c, slots, &base[params_cnt - 1]);   /* fixed positional: the call-site kwargs mark stops here */
     char cstack_probe;
     korb_value *const resv = base + locals_cnt + KORB_FRAME_SLACK;
-    if (UNLIKELY(resv > c->slots_limit || &cstack_probe < c->cstack_limit))
-        return korb_entry_overflow(c, slots);   /* shared (sdi28) */
-    if (UNLIKELY(resv > c->slots_high_water)) c->slots_high_water = resv;
+    /* every high_water written passed the limit (or korb_alloc's slots <= limit), so under it the limit holds too */
+    if (UNLIKELY(resv > c->slots_high_water)) {
+        if (resv > c->slots_limit) return korb_entry_overflow(c, slots);   /* shared (sdi28) */
+        c->slots_high_water = resv;
+    }
+    if (UNLIKELY(&cstack_probe < c->cstack_limit)) return korb_entry_overflow(c, slots);
     /* bit 2: a block call's entry, the caller laid the block trio in the top 3 cells (korb_invoke_blk_entry_ic) */
     const uint32_t zero_end = (uses_backref & 4u) ? locals_cnt - 3 : locals_cnt;
     if (zero_end > params_cnt)
