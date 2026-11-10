@@ -56,6 +56,10 @@ void astro_cs_reload(void);
 // not found, exactly as before).
 void astro_cs_set_preload(const char *path);
 
+// Does the preload already hold n's SD_<Horg> (its dispatcher, or a loader-only store's descriptor)?  An embedder's
+// bake skips such a node: the consuming run binds the preload's.
+bool astro_cs_preload_has(NODE *n);
+
 // ---------------------------------------------------------------------------
 // Static SD table (dlopen-free hosts, e.g. wasm32-wasip1)
 // ---------------------------------------------------------------------------

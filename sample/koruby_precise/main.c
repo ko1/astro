@@ -605,6 +605,30 @@ uint64_t koruby_store_version(void) { return preload_version(); }
 uint64_t koruby_store_version(void) { return 0; }
 #endif
 
+/* The preload store holds what an empty program reaches: the prelude and what the boot loads (rubygems, did_you_mean,
+ * error_highlight, syntax_suggest), the same for every program.  A child running `-e ''` bakes it (bake_preload). */
+#ifndef __wasi__
+#include <sys/wait.h>
+static bool
+korb_preload_bake_child(void)
+{
+    const pid_t pid = fork();
+    if (pid == 0) {
+        setenv("ASTRO_CS_STORE_DIR", KORUBY_PRELOAD_DIR, 1);
+        setenv("KORUBY_TYHINT", "0", 1);
+        setenv("KORUBY_PGCOLD", "0", 1);
+        unsetenv("RUBYOPT");   /* bundler's -rbundler/setup would make it the program's */
+        execl("/proc/self/exe", korb_progname, "--preload-bake", "-e", "", (char *)NULL);
+        _exit(127);
+    }
+    if (pid < 0) return false;
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0)
+        if (errno != EINTR) return false;
+    return WIFEXITED(st) && WEXITSTATUS(st) == 0 && !preload_stale();
+}
+#endif
+
 /* Bake the fixed prelude's SDs once into preload_store/all.so, then register it
  * as the code store's preload handle.  The prelude is identical across all
  * programs, so this keeps ~70 prelude SDs out of every program's bake (the cold
@@ -621,9 +645,16 @@ ensure_preload(void)
     return;
 #else
     if (g_prelude_repo_count == 0) return;
+    if (OPTION.preload_bake) {   /* the child: the prelude before it runs, as the in-process bake below */
+        astro_cs_init(KORUBY_PRELOAD_DIR, KORUBY_SRC_DIR, preload_version());
+        for (uint32_t i = 0; i < g_prelude_repo_count; i++)
+            if (!code_repo_skip_specialize_at(i)) astro_cs_compile(code_repo_body_at(i), NULL);
+        return;
+    }
 
     bool stale = preload_stale();
-    if (stale && (OPTION.aot_compile || OPTION.pg_compile)) {
+    if (stale && (OPTION.aot_compile || OPTION.pg_compile) && korb_preload_bake_child()) stale = false;
+    if (stale && (OPTION.aot_compile || OPTION.pg_compile)) {   /* the child failed: the prelude alone, here */
         /* Bake into the preload store (its own store_dir), then switch the code
          * store back to the program's "code_store" in INIT() below.  Passing the
          * binary mtime as the store version makes astro_cs_init clear a stale
@@ -901,6 +932,15 @@ korb_bonsai_trace_end(struct korb_vm *vm)
 }
 #endif
 
+/* A program bake leaves out what preload_store already has (the prelude and what the boot loads): the same shape is the
+ * same SD, so the run binds the preload's.  A PGSD (file given: hints in it) is the program's own. */
+static void
+korb_cs_compile(NODE *n, const char *file)
+{
+    if (file == NULL && astro_cs_preload_has(n)) return;
+    astro_cs_compile(n, file);
+}
+
 /* ---- EXPERIMENT PGCOLD -------------------------------------------------------------------- */
 /* The interpreter reaches every child through child->head.dispatcher, so this trampoline sees each dispatch.
  * The count lives in head.hash_opt, unused until the bake computes Hopt. */
@@ -996,16 +1036,16 @@ bake_code_store_pgcold(CTX *c, NODE *ast)
     bool *const ran = calloc(cnt + 1, sizeof(*ran));
     if (!loc || !ran) abort();
     uint32_t nb = 0, nran = 0, nsd = 0, nfran = 0;
-    astro_cs_compile(ast, NULL);
+    korb_cs_compile(ast, NULL);
     for (uint32_t i = 0; i < vm->pg_files_n; i++)
-        if (vm->pg_files[i].ast != ast && korb_pg_ran(vm->pg_files[i].ast)) { nfran++; astro_cs_compile(vm->pg_files[i].ast, NULL); }
+        if (vm->pg_files[i].ast != ast && korb_pg_ran(vm->pg_files[i].ast)) { nfran++; korb_cs_compile(vm->pg_files[i].ast, NULL); }
     for (uint32_t i = from; i < cnt; i++) {
         if (code_repo_skip_specialize_at(i)) continue;
         NODE *const b = code_repo_body_at(i);
         nb++;
         if (!(ran[i] = korb_pg_ran(b))) continue;
         nran++;
-        if ((loc[i] = korb_body_loc(vm, b)) == NULL) { nsd++; astro_cs_compile(b, NULL); }
+        if ((loc[i] = korb_body_loc(vm, b)) == NULL) { nsd++; korb_cs_compile(b, NULL); }
     }
     /* mark every body before the first Hopt overwrites a count */
     struct korb_pgc s = {0};
@@ -1220,12 +1260,12 @@ bake_code_store(CTX *c, NODE *ast)
         for (uint32_t i = 0; i < c->vm->ty_n; i++) c->vm->ty_nodes[i]->head.flags.ty_observed = false;
     if (korb_pgcold_mode()) bake_code_store_pgcold(c, ast);
     else {
-        astro_cs_compile(ast, NULL);
+        korb_cs_compile(ast, NULL);
         for (uint32_t i = bake_from(); i < code_repo_count(); i++) {
             if (code_repo_skip_specialize_at(i)) continue;
             NODE *const b = code_repo_body_at(i);
             /* EXPERIMENT PGSITE: only a body with a hint somewhere in it is a PGSD; the rest keep SD_<Horg> (as a plain bake) */
-        astro_cs_compile(b, (ty && hash_node_opt(b) != korb_hash_node(b)) ? korb_body_loc(c->vm, b) : NULL);
+        korb_cs_compile(b, (ty && hash_node_opt(b) != korb_hash_node(b)) ? korb_body_loc(c->vm, b) : NULL);
         }
     }
     const double t1 = korb_pg_now(), u1 = korb_pg_child_cpu();
@@ -1262,12 +1302,29 @@ bake_code_store(CTX *c, NODE *ast)
  * No-op under --plain (ignore all compiled code) and when no store is loadable. */
 static void koruby_instantiate_sds(NODE *ast, uint32_t from);
 
+/* ensure_preload's child (--preload-bake), at its exit: what the boot registered after the prelude (as a program's
+ * bake does) into its store, which ASTRO_CS_STORE_DIR made preload_store, then build it.  The prelude was emitted
+ * before it ran, the boot's files as they loaded. */
+static void
+bake_preload(void)
+{
+    for (uint32_t i = g_prelude_repo_count; i < code_repo_count(); i++) {
+        if (code_repo_skip_specialize_at(i)) continue;
+        astro_cs_compile(code_repo_body_at(i), NULL);
+    }
+    char cflags[2048];
+    koruby_extra_cflags(cflags, sizeof(cflags));
+    setenv("ASTRO_EXTRA_LDFLAGS", "-Wl,-Bsymbolic", 0);
+    astro_cs_build(cflags);
+}
+
 /* A producing run builds its store once, on whichever way main() ends (normal end,
  * exit, uncaught exception, signal): the files it loaded were only emitted. */
 static void
 bake_at_exit(CTX *c, NODE *ast)
 {
 #ifndef KORUBY_EMBED
+    if (OPTION.preload_bake) { bake_preload(); return; }
     if (!(OPTION.aot_compile || OPTION.pg_compile)) {
         if (korb_pgcold_mode() == 2) korb_pg_count_report(c, ast);
         return;
@@ -1291,7 +1348,7 @@ korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *fil
     }
     const bool ty = korb_pgexit_on();
 
-    if (OPTION.aot_compile || OPTION.pg_compile) {
+    if (OPTION.aot_compile || OPTION.pg_compile || OPTION.preload_bake) {
         if (ty) {   /* KORB_TYHINT / PGCOLD: emitted at exit, after the run observed the sites */
             if (korb_pgcold_mode()) korb_pg_count_tree(c->vm, ast, repo_from, file);
             return;
@@ -1301,10 +1358,10 @@ korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *fil
          * .so generation mapped: rubocop's bake reached 61 GB and addressable's never
          * finished.  The producing run itself does not need compiled code. */
         const double t0 = korb_pg_now();
-        astro_cs_compile(ast, NULL);
+        korb_cs_compile(ast, NULL);
         for (uint32_t i = repo_from; i < code_repo_count(); i++) {
             if (code_repo_skip_specialize_at(i)) continue;
-            astro_cs_compile(code_repo_body_at(i), NULL);
+            korb_cs_compile(code_repo_body_at(i), NULL);
         }
         c->vm->pg_emit_s += korb_pg_now() - t0;
         return;
@@ -2065,6 +2122,11 @@ main(int argc, char *argv[])
         if (strcmp(a, "--") == 0 || a[0] != '-' || a[1] == '\0') break;
         if (strcmp(a, "-v") == 0 || (a[1] == 'v' && strspn(a + 1, "vwcdlnpsaUe") == strlen(a + 1))) ruby_dash_v = true;   /* -vve */
         else if (strcmp(a, "--astro-verbose") == 0) { framework_verbose = true; argv[k] = (char *)"--verbose"; }
+        else if (strcmp(a, "--preload-bake") == 0) {   /* ensure_preload's child: koruby's own, not the framework's */
+            OPTION.preload_bake = true;
+            for (int j = k; j + 1 < argc; j++) argv[j] = argv[j + 1];
+            argc--; k--;
+        }
         else if (strcmp(a, "--verbose") == 0) {      /* Ruby's: $VERBOSE = true, no banner; the framework never sees it */
             OPTION.verbose_warn = 1; ruby_verbose_opt = true;
             for (int j = k; j + 1 < argc; j++) argv[j] = argv[j + 1];
@@ -2089,7 +2151,7 @@ main(int argc, char *argv[])
     if (bcfg.compiled_only) OPTION.compiled_only = true;   /* poison unswapped bodies */
     if (bcfg.aot_compile)   OPTION.aot_compile   = true;
     if (bcfg.pg_compile)  OPTION.pg_compile  = true;   /* M0: same bake as AOT */
-    OPTION.baking = bcfg.aot_compile || bcfg.pg_compile || bcfg.out_exe != NULL;
+    OPTION.baking = bcfg.aot_compile || bcfg.pg_compile || bcfg.out_exe != NULL || OPTION.preload_bake;
     if (bcfg.quiet)       OPTION.quiet       = true;
     if (bcfg.verbose && framework_verbose) OPTION.verbose = true;   /* Ruby's -v / --verbose are not the framework's chatter */
 

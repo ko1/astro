@@ -2795,6 +2795,7 @@ struct koruby_option {
     bool compiled_only;  /* --compiled-only: run only baked SDs; poison unswapped bodies (compile-miss detect) */
     bool aot_compile;    /* --aot-compile: run + bake at exit */
     bool pg_compile;     /* --pg-compile: M0 = same bake as AOT */
+    bool preload_bake;   /* --preload-bake (internal): the empty run that bakes preload_store (ensure_preload) */
     bool baking;         /* --aot-compile / --pg-compile / --build: the parser also registers the lazily built call entries */
     bool clear_store;    /* --ccs */
     bool dump_ast;       /* --dump-ast */

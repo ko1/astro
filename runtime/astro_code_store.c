@@ -516,6 +516,22 @@ astro_cs_set_preload(const char *path)
 #endif
 }
 
+bool
+astro_cs_preload_has(NODE *n)
+{
+#if ASTRO_CS_NO_DLOPEN
+    (void)n;
+    return false;
+#else
+    if (!astro_cs.preload_handle || !n || !n->head.kind->specializer) return false;
+    char sym[160];
+    snprintf(sym, sizeof(sym), "SD_%lx", (unsigned long)hash_node(n));
+    if (dlsym(astro_cs.preload_handle, sym)) return true;
+    snprintf(sym + strlen(sym), sizeof(sym) - strlen(sym), "_desc");
+    return dlsym(astro_cs.preload_handle, sym) != NULL;
+#endif
+}
+
 // ---------------------------------------------------------------------------
 // Hopt index: (Horg, file, line) → Hopt
 // Populated by astro_cs_compile(entry, file) in PGC mode; persisted to
