@@ -685,6 +685,15 @@ korb_body_loc(const struct korb_vm *vm, NODE *b)
     b->head.line = (int32_t)ln;
     return korb_sym_name(vm, fs);
 }
+/* the PGSD key reads head.line as the source line, but a TracePoint record's node keeps its record index there */
+static bool
+korb_cs_load_loc(const struct korb_vm *vm, NODE *b)
+{
+    const int32_t line = b->head.line;
+    const bool ok = astro_cs_load(b, korb_body_loc(vm, b));
+    b->head.line = line;
+    return ok;
+}
 
 /* AOT bake: the program AST + every *user* method body (each is its own entry —
  * call sites dispatch through body->head.dispatcher at runtime). */
@@ -767,7 +776,8 @@ korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *fil
     astro_cs_load(ast, NULL);
     for (uint32_t i = repo_from; i < code_repo_count(); i++) {
         NODE *const b = code_repo_body_at(i);
-        astro_cs_load(b, ty ? korb_body_loc(c->vm, b) : NULL);
+        if (ty) korb_cs_load_loc(c->vm, b);
+        else astro_cs_load(b, NULL);
     }
     koruby_instantiate_sds(ast, repo_from);
 }
@@ -814,7 +824,7 @@ swap_in_cached_sds(CTX *c, NODE *ast)
     else if (OPTION.compiled_only && !ast->head.flags.no_inline) ast->head.dispatcher = korb_poison_dispatch;
     for (uint32_t i = 0; i < code_repo_count(); i++) {
         NODE *body = code_repo_body_at(i);
-        if (astro_cs_load(body, ty && i >= g_prelude_repo_count ? korb_body_loc(c->vm, body) : NULL)) swaps++;
+        if (ty && i >= g_prelude_repo_count ? korb_cs_load_loc(c->vm, body) : astro_cs_load(body, NULL)) swaps++;
         else if (OPTION.compiled_only && !body->head.flags.no_inline) body->head.dispatcher = korb_poison_dispatch;
     }
     return swaps;
