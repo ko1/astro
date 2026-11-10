@@ -3074,10 +3074,10 @@ node_call(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, 
                 const struct korb_ivgcache *const g = &e->u.node_ivar_get.ic;
                 if (LIKELY(o->shape_id == g->shape_id)) return RESULT_OK(korb_items_data(o->ivars)[g->slot]);
             }
-            return korb_invoke_entry_ic(c, slots, ic, argc, mid);
+            return korb_invoke_entry_ic(c, slots, ic, argc);
         }
     } else if (LIKELY(AROH_IS_GC_OBJECT(self) && ic->ekey == korb_hdr_klass(self)))
-        return korb_invoke_entry_ic(c, slots, ic, argc, mid);   /* as node_send: the klass word (a class's is 0, never a key) */
+        return korb_invoke_entry_ic(c, slots, ic, argc);   /* as node_send: the klass word (a class's is 0, never a key) */
     /* everything else (a top-level def, a class self, C methods) is korb_call_cached: one copy, not one per site (sdi20) */
     (void)flink;   /* codegen stores it into base[-3]; the body never reads it */
     (void)mid; (void)n;
@@ -3223,13 +3223,13 @@ node_send(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, 
                 const struct korb_ivgcache *const g = &e->u.node_ivar_get.ic;
                 if (LIKELY(o->shape_id == g->shape_id)) return RESULT_OK(korb_items_data(o->ivars)[g->slot]);
             }
-            return korb_invoke_entry_ic(c, slots, ic, argc, mid);   /* a shape miss (the reader refills) or another entry */
+            return korb_invoke_entry_ic(c, slots, ic, argc);   /* a shape miss (the reader refills) or another entry */
         }
     } else if (sh == KORB_SH_CFUNC) {   /* EXPERIMENT PGSITE: only C-method tag hits here: korb_send_alt's test in place, the call direct */
         if (LIKELY(c->refinements == KORB_NIL && ic->cfunc_ok && ic->ekey == KORB_IC_NONE && korb_recv_tag_is(recv, ic->cfunc_ok)))
             return korb_send_cfunc_hit(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], argc, ic->m);
     } else if (LIKELY(AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv)))
-        return korb_invoke_entry_ic(c, slots, ic, argc, mid);
+        return korb_invoke_entry_ic(c, slots, ic, argc);
     /* Everything else — a builtin receiver's C method or a class receiver's simple method (acct46's tag hits), and
      * then korb_send_cached — is one shared out-of-line function: each site keeps only the instance hit, so a wide
      * program does not carry the other cases' code at every site (sdi20). */
