@@ -8136,7 +8136,7 @@ korb_kw_entry_get(CTX *c, const struct korb_method *m)
     const struct korb_kw_info *const kw = (const struct korb_kw_info *)m->kw_info;
     NODE *const e = ALLOC_node_simple_entry(m->body, (uint32_t)m->params_cnt + kw->count, m->locals_cnt, m->uses_backref);
     code_repo_add("kw_entry", e, true);
-    if (m->core) korb_synth_node_ready_core(e); else korb_synth_node_ready(e);
+    if (m->core) korb_synth_node_ready_core(c->vm, e); else korb_synth_node_ready(c->vm, e);
     korb_optent_kw_put(c->vm, m->body, e);
     return e;
 }
@@ -8156,7 +8156,7 @@ korb_blk_entry_get(CTX *c, const struct korb_method *m)
     }
     NODE *const e = ALLOC_node_simple_entry(m->body, (uint32_t)m->params_cnt, m->locals_cnt, 4u);
     code_repo_add("blk_entry", e, true);
-    if (m->core) korb_synth_node_ready_core(e); else korb_synth_node_ready(e);
+    if (m->core) korb_synth_node_ready_core(c->vm, e); else korb_synth_node_ready(c->vm, e);
     korb_optent_blk_put(c->vm, m->body, e);
     return e;
 }
@@ -8185,7 +8185,7 @@ korb_opt_entries_build(CTX *c, const struct korb_method *m, uint32_t uses_block)
             b = ALLOC_node_seq(ALLOC_node_lset((int32_t)pi - (int32_t)m->locals_cnt, dflts[pi - req]), b);
         NODE *const e = ALLOC_node_simple_entry(b, a, m->locals_cnt, ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
         code_repo_add("opt_entry", e, true);
-        korb_synth_node_ready(e);
+        korb_synth_node_ready(c->vm, e);
         es[a - req] = e;
     }
     return es;
@@ -8253,7 +8253,7 @@ korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body, NODE *
         if (m->simple_entry != NULL) {   /* EXPERIMENT PGSITE: the entry is the ivar node, as attr_reader's — no frame, and a hinted site reads its shape cache */
             NODE *const e = ALLOC_node_ivar_get(-1, m->attr_ivar);
             code_repo_add("attr_reader", e, true);
-            korb_synth_node_ready(e);
+            korb_synth_node_ready(c->vm, e);
             m->simple_entry = e;
         }
     }
@@ -8290,7 +8290,7 @@ korb_class_def_attr(CTX *c, korb_value klass, uint32_t mid, uint32_t ivar_sym, i
     NODE *const entry = is_writer ? ALLOC_node_ivar_set(-2, ivar_sym, ALLOC_node_lget(-1))
                                   : ALLOC_node_ivar_get(-1, ivar_sym);
     code_repo_add(is_writer ? "attr_writer" : "attr_reader", entry, true);
-    korb_synth_node_ready(entry);
+    korb_synth_node_ready(c->vm, entry);
     m->simple_entry = entry;
     korb_method_changed_in(c->vm, klass, mid);
     return m;

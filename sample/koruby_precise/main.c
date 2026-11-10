@@ -1595,18 +1595,19 @@ koruby_instantiate_sds(NODE *ast, uint32_t from)
  * baked SD and instantiate it the way a parsed body is.  Under --aot-compile it
  * is baked by the end-of-run bake_code_store via the code repo. */
 void
-korb_synth_node_ready(NODE *n)
+korb_synth_node_ready(const struct korb_vm *vm, NODE *n)
 {
     if (OPTION.plain) return;
-    astro_cs_load(n, NULL);
+    if (korb_pgexit_on()) korb_cs_load_loc(vm, n);   /* a hinted entry (kw_entry ...) was baked as PGSD_<Hopt> */
+    else astro_cs_load(n, NULL);
     koruby_instantiate_sds(n, code_repo_count());
 }
 /* the same for a prelude method's entry: --plain keeps the prelude on preload.so's SDs too */
 void
-korb_synth_node_ready_core(NODE *n)
+korb_synth_node_ready_core(const struct korb_vm *vm, NODE *n)
 {
     if (OPTION.plain) astro_cs_load(n, NULL);
-    else korb_synth_node_ready(n);
+    else korb_synth_node_ready(vm, n);
 }
 
 static const char *korb_inst_label = "first";

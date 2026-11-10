@@ -1358,8 +1358,8 @@ bool korb_cstack_guard_hit(const void *addr);                /* the SIGSEGV hand
 #endif
 RESULT korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off, uint32_t argv_cnt, struct korb_inlcache *ic);   /* sdi28: a whole node_send, out of line (the SDI sends' fallback) */
 /* main.c: a node synthesized at runtime (attr_reader entry) — bind to a baked SD / instantiate like a parsed body. */
-void   korb_synth_node_ready(NODE *n);
-void   korb_synth_node_ready_core(NODE *n);   /* main.c: a prelude method's entry (also under --plain) */
+void   korb_synth_node_ready(const struct korb_vm *vm, NODE *n);
+void   korb_synth_node_ready_core(const struct korb_vm *vm, NODE *n);   /* main.c: a prelude method's entry (also under --plain) */
 struct Node *korb_blk_entry_of(CTX *c, struct korb_method *m);   /* korb_runtime.c: m->blk_entry, built at the first fill */
 struct Node *korb_kw_entry_of(CTX *c, struct korb_method *m);    /* korb_runtime.c: m->kw_entry, the same */
 void   korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node **es);   /* parse.c: the per-argc entries it built */
