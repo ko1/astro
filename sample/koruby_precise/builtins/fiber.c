@@ -131,6 +131,7 @@ korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb
     rep->vslots_limit = (korb_value *)vs + KORB_FIBER_VSLOTS_BYTES / sizeof(korb_value) - KORB_FIBER_VSLOTS_MARGIN;
     rep->vslots_hw = rep->vslots;
     rep->cstack = korb_cstack_alloc();
+    korb_cstack_guard_arm(c, (const char *)rep->cstack + KORB_FIBER_CSTACK_MARGIN);
     rep->uctx = calloc(1, sizeof(ucontext_t));
     if (!rep->uctx) abort();
     rep->link = c->vm->fiber_list;                    /* register for GC scanning */

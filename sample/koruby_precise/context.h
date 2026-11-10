@@ -2009,6 +2009,10 @@ struct CTX_struct {
     uint8_t sched_busy;         /* VM-wide: runq_head || blop_npending — a method entry / block return / loop must yield now and then */
     uint32_t interrupt_flag;    /* CRuby's ec->interrupt_flag: the timer thread (korb_timer_start) sets it while others wait;
                                  * method entries, block returns and loop back edges poll it (korb_interrupts) */
+#define KORB_INT_TIMER 1u       /* a timeslice tick: pump, maybe switch */
+#define KORB_INT_STACK 2u       /* the C stack's soft guard faulted (korb_cstack_guard_hit): SystemStackError */
+    uint8_t cstack_guard_off;   /* the current C stack's soft guard is open (after a hit, until korb_cstack_guard_rearm) */
+    uint32_t cstack_pg;         /* the page size the soft guard is cut in (0: no guard, node_simple_entry compares rsp) */
     struct ASTroGC *astro_gc;
     /* Non-local-return target: the home method frame base a block's `return`
      * should unwind to (NULL = a plain method-level return, consumed by the

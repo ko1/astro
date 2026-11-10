@@ -1338,6 +1338,12 @@ RESULT korb_call_ret_cold_s(CTX *c, RESULT r, const korb_value *slots, uint32_t 
 RESULT korb_call_ret_cold_e(CTX *c, RESULT r, const korb_value *slots, uint32_t argc);   /* the name from the callee's identity */
 RESULT korb_entry_exit(CTX *c, korb_value *top, uint32_t locals_cnt, RESULT r);   /* sdi28: node_simple_entry's slow exit (base = top - locals_cnt) */
 RESULT korb_entry_overflow(CTX *c, korb_value *slots);   /* sdi28: node_simple_entry's stack overflow */
+/* the C stack's soft guard (korb_runtime.c): a PROT_NONE page under cstack_limit stands in for node_simple_entry's rsp compare */
+#define KORB_SIGSTK_HDR 64                                    /* the alternate signal stack's header: the CTX the fault handler serves */
+void korb_cstack_guard_arm(CTX *c, const char *limit);
+void korb_cstack_guard_start(CTX *c);                        /* main.c: after the CTX, the process stack's guard */
+void korb_cstack_guard_rearm(CTX *c);                        /* a rescue well above an opened guard closes it */
+bool korb_cstack_guard_hit(const void *addr);                /* the SIGSEGV handler: was it the guard? */
 /* the native stack pointer for the C-stack check: gcc 14+ reads rsp; elsewhere (clang, wasi-sdk) the frame address */
 #if defined(__has_builtin)
 #if __has_builtin(__builtin_stack_address)

@@ -1651,6 +1651,7 @@ static FILE *korb_crash_open(pid_t *child) {
 
 static void korb_crash_handler(int sig, siginfo_t *si, void *uc) {
     (void)uc;
+    if (sig == SIGSEGV && korb_cstack_guard_hit(si->si_addr)) return;   /* the C stack's soft guard: SystemStackError follows */
     pid_t child = 0;
     FILE *const rep = korb_crash_open(&child);
     FILE *const out = rep ? rep : stderr;
@@ -1672,14 +1673,16 @@ static void korb_crash_handler(int sig, siginfo_t *si, void *uc) {
         fclose(rep);
         if (child > 0) waitpid(child, NULL, 0);
     }
-    raise(sig);   /* SA_RESETHAND: delivered on return with the default action, so the exit status is the signal's */
+    signal(sig, SIG_DFL);   /* SIGSEGV has no SA_RESETHAND (the soft guard returns); the others are reset already */
+    raise(sig);   /* delivered on return with the default action, so the exit status is the signal's */
 }
 
 static void korb_crash_install(void) {
     const size_t sz = 64 * 1024;   /* its own stack: a stack overflow faults on the guard page */
     void *const stk = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (stk != MAP_FAILED) {
-        const stack_t ss = { .ss_sp = stk, .ss_size = sz, .ss_flags = 0 };
+        *(CTX **)stk = NULL;                                    /* the header korb_cstack_guard_start fills */
+        const stack_t ss = { .ss_sp = (char *)stk + KORB_SIGSTK_HDR, .ss_size = sz - KORB_SIGSTK_HDR, .ss_flags = 0 };
         (void)sigaltstack(&ss, NULL);
     }
     void *bt[1];
@@ -1689,10 +1692,11 @@ static void korb_crash_install(void) {
     sa.sa_sigaction = korb_crash_handler;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
     sigemptyset(&sa.sa_mask);
-    (void)sigaction(SIGSEGV, &sa, NULL);
     (void)sigaction(SIGBUS, &sa, NULL);
     (void)sigaction(SIGILL, &sa, NULL);
     (void)sigaction(SIGABRT, &sa, NULL);
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;                    /* the soft guard's faults return and come again */
+    (void)sigaction(SIGSEGV, &sa, NULL);
 }
 #endif
 
@@ -2053,6 +2057,9 @@ main(int argc, char *argv[])
 #endif /* !KORUBY_EMBED */
 
     CTX *c = korb_ctx_new();
+#ifndef __wasi__
+    korb_cstack_guard_start(c);
+#endif
     c->vm->title_area = title_area; c->vm->title_len = title_len;
     c->vm->script_name = src_name;
     c->vm->main_fsym = korb_intern(c->vm, src_name, strlen(src_name));   /* eval moves script_name; this stays put */

@@ -16876,6 +16876,70 @@ RESULT korb_fiber_thread_end(CTX *c, korb_value *slots) {
 #include "builtins/array_ext.c"
 #include "builtins/int_float_ext.c"
 #include "builtins/fiber.c"
+#ifndef __wasi__
+/* The C stack's soft guard: the page just under cstack_limit is PROT_NONE, so a method entry compares no rsp.  A touch
+ * faults into korb_cstack_guard_hit, which opens the page and raises KORB_INT_STACK: the next poll point raises
+ * SystemStackError in the margin below, and a rescue well above closes the page again. */
+static char *
+korb_cstack_guard_page(const CTX *const c, const char *const limit)
+{
+    const uintptr_t pg = c->cstack_pg;
+    return (char *)(((uintptr_t)limit & ~(pg - 1)) - pg);
+}
+void
+korb_cstack_guard_arm(CTX *c, const char *limit)
+{
+    if (c->cstack_pg != 0) (void)mprotect(korb_cstack_guard_page(c, limit), c->cstack_pg, PROT_NONE);
+}
+/* the process stack grows down on demand: one touch at its floor extends the mapping (nothing between is committed), so
+ * the guard above the floor can be protected.  Without an alternate signal stack, or with a stack too big to walk, the
+ * entries fall back to faulting on the kernel's own limit (a crash report, not SystemStackError). */
+void
+korb_cstack_guard_start(CTX *c)
+{
+    stack_t ss;
+    if (sigaltstack(NULL, &ss) != 0 || ss.ss_sp == NULL) return;
+    pthread_attr_t attr;
+    void *addr = NULL;
+    size_t sz = 0;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) { pthread_attr_getstack(&attr, &addr, &sz); pthread_attr_destroy(&attr); }
+    const uint32_t pg = (uint32_t)sysconf(_SC_PAGESIZE);
+    if (addr == NULL || sz == 0 || sz > ((size_t)4 << 30)) return;
+    const char *const floor = (const char *)addr + pg;
+    c->cstack_pg = pg;
+    char *const g = korb_cstack_guard_page(c, c->cstack_limit);
+    if (g <= floor) { c->cstack_pg = 0; return; }
+    (void)*(volatile const char *)floor;
+    if (mprotect(g, pg, PROT_NONE) != 0) { c->cstack_pg = 0; return; }
+    *(CTX **)((char *)ss.ss_sp - KORB_SIGSTK_HDR) = c;
+}
+bool
+korb_cstack_guard_hit(const void *addr)
+{
+    stack_t ss;
+    if (sigaltstack(NULL, &ss) != 0 || ss.ss_sp == NULL) return false;
+    CTX *const c = *(CTX *const *)((const char *)ss.ss_sp - KORB_SIGSTK_HDR);
+    if (c == NULL || c->cstack_pg == 0) return false;
+    char *const g = korb_cstack_guard_page(c, c->cstack_limit);
+    if ((const char *)addr < g || (const char *)addr >= g + c->cstack_pg) return false;
+    if (mprotect(g, c->cstack_pg, PROT_READ | PROT_WRITE) != 0) return false;
+    c->cstack_guard_off = 1;
+    __atomic_or_fetch(&c->interrupt_flag, KORB_INT_STACK, __ATOMIC_RELAXED);
+    return true;
+}
+void
+korb_cstack_guard_rearm(CTX *c)
+{
+    char *const g = korb_cstack_guard_page(c, c->cstack_limit);
+    if (KORB_STACK_ADDR() < g + c->cstack_pg + ((size_t)64 << 10)) return;   /* still near it: a later rescue */
+    if (mprotect(g, c->cstack_pg, PROT_NONE) == 0) c->cstack_guard_off = 0;
+}
+#else
+void korb_cstack_guard_arm(CTX *c, const char *limit) { (void)c; (void)limit; }
+void korb_cstack_guard_start(CTX *c) { (void)c; }
+void korb_cstack_guard_rearm(CTX *c) { (void)c; }
+bool korb_cstack_guard_hit(const void *addr) { (void)addr; return false; }
+#endif
 #include "builtins/thread.c"
 #include "builtins/arithseq.c"
 /* Hash's block iterators bump iter_lev for the block's run (CRuby's hash_foreach): a new key then raises.

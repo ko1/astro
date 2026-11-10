@@ -1036,6 +1036,7 @@ korb_thread_init_body(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
         vs = pv - 4;
         memset(vs, 0, (size_t)((hw > pv ? hw : pv) - (korb_value *)vs) * sizeof(korb_value));
         t->cstack = c->vm->thread_stack_pool[n].cstack;
+        korb_cstack_guard_arm(c, (const char *)t->cstack + KORB_FIBER_CSTACK_MARGIN);
         t->uctx = c->vm->thread_stack_pool[n].uctx;
         memset(t->uctx, 0, sizeof(ucontext_t));
     } else {
@@ -1043,6 +1044,7 @@ korb_thread_init_body(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (vs == MAP_FAILED) { perror("koruby_precise: mmap thread vslots"); abort(); }
         t->cstack = korb_cstack_alloc();
+        korb_cstack_guard_arm(c, (const char *)t->cstack + KORB_FIBER_CSTACK_MARGIN);
         t->uctx = calloc(1, sizeof(ucontext_t));
         if (!t->uctx) abort();
     }
@@ -1473,7 +1475,7 @@ korb_timer_main(void *const arg)
     const struct timespec tick = { 0, KORB_TIMER_TICK_NS };
     for (;;) {
         nanosleep(&tick, NULL);
-        if (__atomic_load_n(&c->sched_busy, __ATOMIC_RELAXED)) __atomic_store_n(&c->interrupt_flag, 1u, __ATOMIC_RELAXED);
+        if (__atomic_load_n(&c->sched_busy, __ATOMIC_RELAXED)) __atomic_or_fetch(&c->interrupt_flag, KORB_INT_TIMER, __ATOMIC_RELAXED);
     }
     return NULL;
 }
@@ -1501,7 +1503,8 @@ korb_timer_start(struct korb_vm *const vm)
 #endif
 /* a poll point saw the flag: clear it, then what a yield does (pump, switch after the quantum, pending interrupts) */
 RESULT korb_interrupts(CTX *c, korb_value *slots) {
-    __atomic_store_n(&c->interrupt_flag, 0u, __ATOMIC_RELAXED);
+    const uint32_t f = __atomic_exchange_n(&c->interrupt_flag, 0u, __ATOMIC_RELAXED);
+    if (UNLIKELY(f & KORB_INT_STACK)) return korb_entry_overflow(c, slots);   /* in the margin under the open guard */
     return korb_loop_yield(c, slots);
 }
 RESULT korb_loop_yield(CTX *c, korb_value *slots) {
