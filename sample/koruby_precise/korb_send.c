@@ -914,9 +914,9 @@ korb_send_blk_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
  * 3. 受け手なしの呼び出し（node_call とその仲間、self は別渡し）
  * ==================================================================================================== */
 
-__attribute__((no_stack_protector)) RESULT
-korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct korb_inlcache *ic,
-                 uint32_t argc, korb_value self, const NODE *site)
+static inline __attribute__((always_inline, no_stack_protector)) RESULT
+korb_call_cached_in(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct korb_inlcache *ic,
+                    uint32_t argc, korb_value self, const NODE *site)
 {
     struct korb_vm *const vm = c->vm;
     if (UNLIKELY(korb_site_refined(c))) {   /* refined implicit-self call (only under `using`) */
@@ -961,6 +961,23 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, stru
     if ((m->kind == KORB_METHOD_DM || m->kind == KORB_METHOD_BUILTIN) && LIKELY(c->refinements == KORB_NIL))
         return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, def_class, NULL, NULL, NULL, KORB_FLINK_FRAMED(flink));
     return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
+}
+
+__attribute__((no_stack_protector)) RESULT
+korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct korb_inlcache *ic,
+                 uint32_t argc, korb_value self, const NODE *site)
+{
+    return korb_call_cached_in(c, slots, mid, flink, ic, argc, self, site);
+}
+
+/* node_call's miss — for a C method its every call: the cache is the node's own field, so the node and the rest of its
+ * operands are read back from it and the SD keeps none live; korb_call_cached's body inline, so one call deep */
+__attribute__((no_stack_protector)) RESULT
+korb_call_site_miss(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t argv_cnt)
+{
+    const NODE *const n = (const NODE *)(const void *)((const char *)ic - offsetof(NODE, u.node_call.ic));
+    return korb_call_cached_in(c, slots, n->u.node_call.mid, slots[-(korb_sword_t)argv_cnt - 2], ic, argv_cnt - 1,
+                               slots[-(korb_sword_t)argv_cnt], n);
 }
 
 __attribute__((no_stack_protector)) RESULT

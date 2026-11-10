@@ -3041,17 +3041,6 @@ node_const_set_on(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym@sym, int
 // `self_off` reads the CALLER's self cell (base[fs-1], baked -1-chain); a
 // no-receiver call propagates it as the callee's self (Ruby implicit self).
 
-#ifndef NODE_SKIP_COLD
-// node_call's miss: the cache is the node's own field, so the node and the rest of its operands are read back from it
-// and the SD keeps none of them live (a hole is an opaque movabs that gcc does not sink into the branch)
-RESULT
-korb_call_site_miss(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t argv_cnt)
-{
-    const NODE *const n = (const NODE *)(const void *)((const char *)ic - offsetof(NODE, u.node_call.ic));
-    return korb_call_cached(c, slots, n->u.node_call.mid, slots[-(korb_sword_t)argv_cnt - 2], ic, argv_cnt - 1,
-                            slots[-(korb_sword_t)argv_cnt], n);
-}
-#endif
 // implicit-self call `mid(args...)` (any fixed arity).  argv@children stages the
 // args (no recv — self is slots[self_off]); replaces the call0..3 family.
 NODE_DEF @framehdr
