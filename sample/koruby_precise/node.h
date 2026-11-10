@@ -8,10 +8,7 @@
 #include "astro_hole.h"
 
 typedef struct Node NODE;
-/* EXPERIMENT §16: a dispatcher saves no callee-saved register (a leaf SD pushes nothing); its callers keep
- * what they need across the call themselves */
-#define ASTRO_DISPATCHER_ATTR __attribute__((no_callee_saved_registers))
-typedef RESULT (*node_dispatcher_func_t)(CTX *c, NODE *n, korb_value *slots) ASTRO_DISPATCHER_ATTR;
+typedef RESULT (*node_dispatcher_func_t)(CTX *c, NODE *n, korb_value *slots);
 typedef uint64_t node_hash_t;
 
 void INIT(void);
@@ -441,7 +438,7 @@ RESULT korb_trace_bmethod(CTX *c, korb_value *sc, uint32_t ev, const struct korb
                           korb_value self, korb_value val, uint32_t file, uint32_t line);   /* builtins/tracepoint.c */   /* CRuby writes it in Ruby: :call / :return */
 #define KORB_TRE_SWAP (KORB_TRE_LINE | KORB_TRE_CALL | KORB_TRE_RETURN | KORB_TRE_B_CALL | KORB_TRE_B_RETURN | KORB_TRE_CLASS | KORB_TRE_END | KORB_TRE_ALLOC)
 struct korb_trace_rec *korb_trace_rec_new(struct korb_vm *vm, struct Node *n, uint8_t kind);   /* parse.c bakes its offsets */
-ASTRO_DISPATCHER_ATTR RESULT korb_trace_dispatch(CTX *c, struct Node *n, korb_value *slots);
+RESULT korb_trace_dispatch(CTX *c, struct Node *n, korb_value *slots);
 void korb_trace_new_code(CTX *c, struct Node *root);   /* code parsed while tracing joins in */
 RESULT korb_trace_event(CTX *c, korb_value *sc, uint32_t ev, korb_value *base, korb_value self, korb_value val);   /* raise / rescue / thread / script events */
 RESULT korb_trace_event_at(CTX *c, korb_value *sc, uint32_t ev, korb_value *base, korb_value self, korb_value val, uint32_t line);   /* … at a known line */
@@ -1577,7 +1574,7 @@ korb_invoke_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
 
 
 /* EXPERIMENT acct48 (korb_runtime.c): the binding stub an instance calls, and the undo when its cache is refilled. */
-ASTRO_DISPATCHER_ATTR RESULT korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcache *ic);   /* a site's call is rebound to the dispatcher */
+RESULT korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcache *ic);
 void korb_dc_refill(struct korb_vm *vm, struct korb_inlcache *ic, const struct korb_method *m);   /* before a bound site's cache is refilled */
 node_dispatcher_func_t korb_hot_tramp(void);   /* main.c: the weave trampoline a body may still be on */
 

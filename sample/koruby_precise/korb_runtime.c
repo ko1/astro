@@ -9202,7 +9202,7 @@ korb_raise_argc(CTX *c, korb_value *slots, const uint32_t n, const uint32_t lo, 
     if (lo == hi) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %u)", n, lo);
     return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %u..%u)", n, lo, hi);
 }
-__attribute__((noinline)) ASTRO_DISPATCHER_ATTR RESULT
+__attribute__((noinline)) RESULT
 korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcache *ic)
 {
     const node_dispatcher_func_t d = body->head.dispatcher;

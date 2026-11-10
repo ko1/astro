@@ -561,8 +561,6 @@ koruby_extra_cflags(char *buf, size_t n)
              /* acct48 binds a stub call by its return address: cross-jumping merges two sites' identical
               * call tails into one instruction, which then reaches the first site's callee for both */
              " -fno-crossjumping"
-             /* EXPERIMENT §16: gcc 14/15 keep a value in rbp across a no_callee_saved_registers call (dispatchers) */
-             " -ffixed-rbp"
              " -I" KORUBY_SRC_DIR
              " -I" ASTRO_RUNTIME_DIR
              " -I" ASTRO_PRISM_INC_DIR
@@ -997,7 +995,7 @@ korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *fil
  * (needs reload-time fixup — an unimplemented framework feature), so they
  * legitimately run on the interpreter and are NOT poisoned.  Without this
  * exemption any real program with a class or proc would false-positive. */
-static ASTRO_DISPATCHER_ATTR RESULT
+static RESULT
 korb_poison_dispatch(CTX *c, NODE *n, korb_value *slots)
 {
     (void)c; (void)slots;
@@ -1106,7 +1104,7 @@ korb_hot_tab_build(void)
 
 static void korb_hot_finish(CTX *c);
 
-static ASTRO_DISPATCHER_ATTR RESULT
+static RESULT
 korb_hot_dispatch(CTX *c, NODE *n, korb_value *slots)
 {
     const node_dispatcher_func_t orig = korb_hot_find(n)->orig;   /* before finish(): it drops the tables */
@@ -1116,7 +1114,7 @@ korb_hot_dispatch(CTX *c, NODE *n, korb_value *slots)
 }
 
 /* One-shot: weave this body now that it has actually been reached. */
-static ASTRO_DISPATCHER_ATTR RESULT
+static RESULT
 korb_first_dispatch(CTX *c, NODE *n, korb_value *slots)
 {
     /* reached again through a cache that still holds the trampoline: already woven */
@@ -1139,7 +1137,7 @@ korb_first_dispatch(CTX *c, NODE *n, korb_value *slots)
 
 // Weave on the second visit: the first one only sets the bit.  Cheap because
 // the trampoline is already there; a body just keeps it for one more dispatch.
-static ASTRO_DISPATCHER_ATTR RESULT
+static RESULT
 korb_second_dispatch(CTX *c, NODE *n, korb_value *slots)
 {
     if (UNLIKELY(n->head.dispatcher != korb_second_dispatch)) return (*n->head.dispatcher)(c, n, slots);   /* see korb_first_dispatch */

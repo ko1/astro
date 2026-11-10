@@ -51,7 +51,7 @@ RUNTIME = ../../runtime
 LIB     = ../../lib
 
 CC ?= gcc
-optflags = -O2 -ffixed-rbp   # EXPERIMENT §16: see ASTRO_DISPATCHER_ATTR in node.h
+optflags = -O2
 
 # 多倍長整数 backend (builtins/bignum_backend.h): gmp = 真の任意精度 (既定),
 # wrap = Bignum 非対応 (外部依存なし)。fixnum (±2^62) 内は CRuby と一致、超えると
