@@ -1681,6 +1681,7 @@ RESULT korb_bitop_generic(CTX *c, korb_value *slots, korb_value rhs, uint32_t mi
 RESULT korb_return_no_home(CTX *c, korb_value *slots, int32_t prev_off, uint32_t depth, uint32_t line, korb_value v);   /* node.def, binary only */
 korb_value korb_cvar_block_self(CTX *c, korb_value *slots, NODE *n, int32_t self_off, int32_t dc_off, uint32_t line, uint32_t cref_name, korb_value *ecell);   /* node.def, binary only */
 RESULT korb_str_freeze_send(CTX *c, korb_value *slots, const char *bytes, uint32_t len, uint32_t line);   /* node.def, binary only */
+RESULT korb_call_site_miss(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t argv_cnt);   /* node.def, binary only */
 RESULT korb_const_set_on_not_module(CTX *c, NODE *n, korb_value *slots, korb_value o);   /* node.def, binary only */
 RESULT korb_lt_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
 RESULT korb_gt_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
