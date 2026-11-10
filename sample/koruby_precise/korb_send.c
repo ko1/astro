@@ -78,7 +78,7 @@ korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off, uint32
     const uint32_t argc = argv_cnt - 1;
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
     if (LIKELY(AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv)))
-        return korb_invoke_entry_ic(c, slots, ic, argc);
+        return korb_invoke_entry_ic_c(c, slots, ic, argc);
     const korb_value caller_self = (self_off == INT32_MIN) ? KORB_UNDEF : slots[self_off];
     return korb_send_alt(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], argc, ic, caller_self);
 }
@@ -141,7 +141,7 @@ korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_
 __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_entry_hit(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc, uint32_t mid)
 {
-    return korb_invoke_entry_ic(c, slots, ic, argc);
+    return korb_invoke_entry_ic_c(c, slots, ic, argc);
 }
 
 /* a cached C method's call: under its C frame when the site is framed; a block-taking one is called without one */
@@ -183,7 +183,7 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint
             if (LIKELY(ic->kind == KORB_IC_INSTANCE)) {
                 if (m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc))
                     return korb_cfunc_call(c, slots, mid, flink, argc, m);   /* inline: the hit most sends that get here take */
-                if (ic->ekey != KORB_IC_NONE) return korb_invoke_entry_ic(c, slots, ic, argc);
+                if (ic->ekey != KORB_IC_NONE) return korb_invoke_entry_ic_c(c, slots, ic, argc);
                 if (korb_opt_call_p(m, argc))                    /* `o.m(a)` of `def m(a, b = 1)` */
                     return korb_invoke_opt(c, slots, m, argc, korb_flink_line(flink), mid);
                 if (m->kind == KORB_METHOD_DM && c->def_definee == KORB_NIL && korb_dm_simple_p(VAL2PROC(m->dm_proc)->iseq, argc))
@@ -211,7 +211,7 @@ korb_send_ic_dispatch(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
                  struct korb_inlcache *ic, korb_value recv, korb_value caller_self)
 {
     const bool framed = KORB_FLINK_FRAMED(flink);
-    if (LIKELY(ic->ekey != KORB_IC_NONE)) return korb_invoke_entry_ic(c, slots, ic, argc);
+    if (LIKELY(ic->ekey != KORB_IC_NONE)) return korb_invoke_entry_ic_c(c, slots, ic, argc);
     const uint32_t line = korb_flink_line(flink);
     struct korb_method *const m = ic->m;
     if (UNLIKELY(ic->kind == KORB_IC_INSTANCE_VIS && caller_self != KORB_UNDEF)) {   /* cached private/protected — guard the cached entry (no re-lookup) */
@@ -308,6 +308,7 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
             idef = KORB_NIL;
             init = korb_class_find_method(recv, vm->mid_initialize, &idef);
             ic = korb_ic_fill_site(c, ic, korb_ic_serial(c, vm->mid_initialize), klass, init, idef, KORB_IC_NEW, argc, mid, 0);
+            korb_ic_kwsite(ic, slots, argc);
             korb_mid_looked(vm, mid);
         }
         return korb_new_with_init(c, slots, flink, argc, init, idef, recv, framed);
@@ -337,7 +338,8 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
         }
         return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, def_class, NULL, NULL, NULL, framed);
     }
-    ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, argc, mid, 0);   /* the 9th fill site, missed at first: it wrote shared caches with another key */
+    ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, argc, mid, 0);
+    korb_ic_kwsite(ic, slots, argc);   /* the 9th fill site, missed at first: it wrote shared caches with another key */
     (void)ic;
     return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, def_class, NULL, NULL, NULL, framed);
 }
@@ -569,6 +571,7 @@ korb_invoke_dm_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t
 static __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_entry_direct(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t argc, uint32_t mid)
 {
+    if (argc != 0) korb_kwargs_unmark_pos(c, slots, &slots[-1]);   /* C's argv: the entry does not look */
     korb_id_set(slots - argc, (korb_value)((uintptr_t)m | KORB_FID_METHOD));
     const RESULT r = (*m->simple_entry->head.dispatcher)(c, m->simple_entry, slots);
     if (LIKELY(r.state == KORB_NORMAL)) return r;
@@ -634,6 +637,7 @@ korb_deopt_send_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
     korb_value *const top = slots + argc + 4;
     /* a simple method's own entry, as a send-site hit does */
     if (m->simple_entry != NULL && m->kind == KORB_METHOD_ISEQ && argc == (uint32_t)m->params_cnt && LIKELY(c->refinements == KORB_NIL)) {
+        if (argc != 0) korb_kwargs_unmark_pos(c, top, &top[-1]);   /* C's argv: the entry does not look */
         korb_id_set(top - argc, (korb_value)((uintptr_t)m | KORB_FID_METHOD));
         const RESULT r = (*m->simple_entry->head.dispatcher)(c, m->simple_entry, top);
         *out = LIKELY(r.state == KORB_NORMAL) ? r : korb_call_ret_cold(c, r, top[-(korb_sword_t)argc - 3], mid, korb_id_get(top - argc));
@@ -745,7 +749,9 @@ korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct k
     slots[0] = caller_self;                          /* parked: the Hash moves it (a protected call's check reads it) */
     CHECK(korb_kw_hashify(c, slots + 1, base, pos_argc, kw_syms, kw_argc));
     const korb_value cs = slots[0];                  /* before the callee window, which may reuse the cell */
-    return korb_send_cached(c, base + pos_argc + 1, mid, flink, pos_argc + 1, ic, cs);
+    const RESULT r = korb_send_cached(c, base + pos_argc + 1, mid, flink, pos_argc + 1, ic, cs);
+    korb_kwargs_unmark(base[pos_argc]);              /* the call's mark ends here: a C method may have kept the Hash */
+    return r;
 }
 
 RESULT
@@ -924,7 +930,7 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, stru
     struct korb_method *m;
     korb_value def_class;
     if (LIKELY(ic->klass == key && key != KORB_NIL && ic->kind == KORB_IC_INSTANCE)) {
-        if (LIKELY(ic->ekey != KORB_IC_NONE)) return korb_invoke_entry_ic(c, slots, ic, argc);
+        if (LIKELY(ic->ekey != KORB_IC_NONE)) return korb_invoke_entry_ic_c(c, slots, ic, argc);
         m = ic->m; def_class = ic->def_class;
     } else {
         if (UNLIKELY(KORB_CLASS_P(self)) && korb_hdr_klass(self) == KORB_NIL) {   /* as korb_send_cached_full: its metaclass */
@@ -937,6 +943,7 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, stru
         def_class = KORB_NIL;
         m = korb_mcache_find(vm, key, mid, &def_class);
         ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), key, m, def_class, KORB_IC_INSTANCE, argc, mid, 0);   /* a miss is cached too */
+        korb_ic_kwsite(ic, slots, argc);
     }
     if (UNLIKELY(m == NULL))   /* method_missing / NoMethodError, include on main */
         return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
@@ -984,7 +991,9 @@ korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
     CHECK(korb_kw_hashify(c, slots, base, pos_argc, kw_syms, kw_argc));
     /* `self` (the by-value param) may have moved during the Hash build above — it
      * is staged at base[-1] (a scanned slot), so re-read the forwarded receiver. */
-    return korb_call(c, base + pos_argc + 1, mid, line, pos_argc + 1, base[-1]);
+    const RESULT r = korb_call(c, base + pos_argc + 1, mid, line, pos_argc + 1, base[-1]);
+    korb_kwargs_unmark(base[pos_argc]);              /* the call's mark ends here: a C method may have kept the Hash */
+    return r;
 }
 
 /* Every keyword given, in declared order, to a method whose keyword slots follow its positionals
@@ -3884,6 +3893,7 @@ korb_super(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc
                       : (m->opt_entries != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt) ? m->opt_entries[argc - m->req_cnt]
                       : NULL;
         if (e != NULL) {
+            if (argc != 0) korb_kwargs_unmark_pos(c, cur, &cur[-1]);   /* C's argv: the entry does not look */
             korb_id_set(cur - argc, (korb_value)((uintptr_t)m | KORB_FID_METHOD));
             const RESULT r = (*e->head.dispatcher)(c, e, cur);
             if (LIKELY(r.state == KORB_NORMAL)) return r;

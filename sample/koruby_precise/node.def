@@ -1818,7 +1818,8 @@ node_simple_entry(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t param
     (void)n;
     korb_value *const base = slots - params_cnt;
     base[KORB_EP_OFF] = 0;   /* the site writes only the link; a body that makes no env leaves it 0 */
-    if (params_cnt != 0) korb_kwargs_unmark_pos(c, slots, &base[params_cnt - 1]);   /* fixed positional: the call-site kwargs mark stops here */
+    /* no kwargs-mark test: an SD's positional site never stages a marked Hash (no Ruby value carries the call-scoped mark);
+     * the invokers that can (keywords sites, C callers, block yields) end it themselves (korb_invoke_entry_ic_c) */
     korb_value *const resv = base + locals_cnt + KORB_FRAME_SLACK;
     /* every high_water written passed the limit (or korb_alloc's slots <= limit), so under it the limit holds too */
     if (UNLIKELY(resv > c->slots_high_water)) {

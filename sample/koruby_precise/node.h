@@ -1605,6 +1605,23 @@ korb_invoke_entry_ic(CTX *c, korb_value *slots, const struct korb_inlcache *ic, 
 }
 
 
+/* a site that stages a keywords Hash (node_kwargs_mark: `m("k" => v)`, `m(k: 1, **h)`) never gets the entry fast path, so
+ * every call of it reaches a C invoker that ends the mark: a filled cache knows the site's kind (the user's "cache it") */
+static inline void
+korb_ic_kwsite(struct korb_inlcache *ic, const korb_value *slots, uint32_t argc)
+{
+    if (argc != 0 && korb_kwargs_hash_p(slots[-1])) ic->ekey = KORB_IC_NONE;
+}
+
+/* korb_invoke_entry_ic from C: the argv a C method or a keywords call staged may end in a marked Hash, which a
+ * positional entry must not keep (the entry itself no longer looks) */
+static inline __attribute__((always_inline, no_stack_protector)) RESULT
+korb_invoke_entry_ic_c(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc)
+{
+    if (argc != 0) korb_kwargs_unmark_pos(c, slots, &slots[-1]);
+    return korb_invoke_entry_ic(c, slots, ic, argc);
+}
+
 /* node_send_blk's hit (korb_blk_ic_find put m->blk_entry in the cache): the block trio into the callee's top 3 cells,
  * its identity, then its entry — what korb_invoke_blk does, with the frame setup in the entry's SD.  An instance_eval'd
  * definee or a frame past the limit takes korb_send_blk_ic. */

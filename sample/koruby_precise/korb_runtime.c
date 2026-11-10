@@ -15324,6 +15324,7 @@ korb_block_yield(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
             return korb_block_yield_full(c, slots, block, def_env, argv, argc, captured_self, NULL, NULL, NULL, 0);   /* is_lam via fwd-detection inside */
         block->head.flags.yield_simple = true;
     }
+    if (argc != 0) korb_kwargs_unmark(argv[argc - 1]);    /* positional: the call-scoped kwargs mark stops here (proc.call(k: 1)) */
     /* a lone non-Array arg for a multi-param block may need #to_ary */
     if (UNLIKELY(argc == 1 && !KORB_ARRAY_P(argv[0]) && KORB_OBJECT_P(argv[0]) &&
                  block->u.node_entry.params_cnt > 1))
