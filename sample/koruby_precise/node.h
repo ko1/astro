@@ -1333,6 +1333,7 @@ RESULT korb_entry_ret_cold(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT
  * 要らないので、dispatch をまたいで生存させる値が無くなる。 */
 RESULT korb_call_ret_cold(CTX *c, RESULT r, korb_value flink, uint32_t mid, korb_value fid);
 RESULT korb_call_ret_cold_s(CTX *c, RESULT r, const korb_value *slots, uint32_t argc, uint32_t mid);   /* sdi28 */
+RESULT korb_call_ret_cold_e(CTX *c, RESULT r, const korb_value *slots, uint32_t argc);   /* the name from the callee's identity */
 RESULT korb_entry_exit(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT r);   /* sdi28: node_simple_entry's slow exit */
 RESULT korb_entry_overflow(CTX *c, korb_value *slots);   /* sdi28: node_simple_entry's stack overflow */
 RESULT korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off, uint32_t argv_cnt, struct korb_inlcache *ic);   /* sdi28: a whole node_send, out of line (the SDI sends' fallback) */
@@ -1579,11 +1580,10 @@ node_dispatcher_func_t korb_hot_tramp(void);   /* main.c: the weave trampoline a
 /* Cache-driven simple invoke.  The frame setup now lives in the callee's
  * node_simple_entry SD (where params_cnt / locals_cnt are constants), so all
  * that remains here is: write the callee's identity into base[-4] — where it
- * stays for the life of the frame — and dispatch.  Nothing but `line` / `mid`
- * — themselves baked immediates — stays live across the call. */
+ * stays for the life of the frame — and dispatch.  Nothing stays live across the call: the cold tail reads the line
+ * from the link in base[-3] and the name from the identity in base[-4] (the cache matched m by that name). */
 static inline __attribute__((always_inline, no_stack_protector)) RESULT
-korb_invoke_entry_ic(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc,
-                     uint32_t mid)
+korb_invoke_entry_ic(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc)
 {
     korb_id_set(slots - argc, (korb_value)((uintptr_t)ic->m | KORB_FID_METHOD));   /* the callee frame's identity */
     /* the body's dispatcher now, not the one cached at fill: a body still on the weave trampoline when the
@@ -1599,7 +1599,7 @@ korb_invoke_entry_ic(CTX *c, korb_value *slots, const struct korb_inlcache *ic, 
     if (LIKELY(r.state == KORB_NORMAL)) return r;
     /* The site's line rides the frame link it stored in base[-3]; reading it
      * back here keeps it out of the hot path entirely. */
-    return korb_call_ret_cold_s(c, r, slots, argc, mid);   /* sdi28: the argument loads in the shared tail */
+    return korb_call_ret_cold_e(c, r, slots, argc);   /* sdi28: the argument loads in the shared tail */
 }
 
 

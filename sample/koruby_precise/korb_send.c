@@ -78,7 +78,7 @@ korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off, uint32
     const uint32_t argc = argv_cnt - 1;
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
     if (LIKELY(AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv)))
-        return korb_invoke_entry_ic(c, slots, ic, argc, mid);
+        return korb_invoke_entry_ic(c, slots, ic, argc);
     const korb_value caller_self = (self_off == INT32_MIN) ? KORB_UNDEF : slots[self_off];
     return korb_send_alt(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], argc, ic, caller_self);
 }
@@ -141,7 +141,7 @@ korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_
 __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_entry_hit(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc, uint32_t mid)
 {
-    return korb_invoke_entry_ic(c, slots, ic, argc, mid);
+    return korb_invoke_entry_ic(c, slots, ic, argc);
 }
 
 /* a cached C method's call: under its C frame when the site is framed; a block-taking one is called without one */
@@ -183,7 +183,7 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint
             if (LIKELY(ic->kind == KORB_IC_INSTANCE)) {
                 if (m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc))
                     return korb_cfunc_call(c, slots, mid, flink, argc, m);   /* inline: the hit most sends that get here take */
-                if (ic->ekey != KORB_IC_NONE) return korb_invoke_entry_ic(c, slots, ic, argc, mid);
+                if (ic->ekey != KORB_IC_NONE) return korb_invoke_entry_ic(c, slots, ic, argc);
                 if (korb_opt_call_p(m, argc))                    /* `o.m(a)` of `def m(a, b = 1)` */
                     return korb_invoke_opt(c, slots, m, argc, korb_flink_line(flink), mid);
                 if (m->kind == KORB_METHOD_DM && c->def_definee == KORB_NIL && korb_dm_simple_p(VAL2PROC(m->dm_proc)->iseq, argc))
@@ -211,7 +211,7 @@ korb_send_ic_dispatch(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
                  struct korb_inlcache *ic, korb_value recv, korb_value caller_self)
 {
     const bool framed = KORB_FLINK_FRAMED(flink);
-    if (LIKELY(ic->ekey != KORB_IC_NONE)) return korb_invoke_entry_ic(c, slots, ic, argc, mid);
+    if (LIKELY(ic->ekey != KORB_IC_NONE)) return korb_invoke_entry_ic(c, slots, ic, argc);
     const uint32_t line = korb_flink_line(flink);
     struct korb_method *const m = ic->m;
     if (UNLIKELY(ic->kind == KORB_IC_INSTANCE_VIS && caller_self != KORB_UNDEF)) {   /* cached private/protected — guard the cached entry (no re-lookup) */
@@ -924,7 +924,7 @@ korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, stru
     struct korb_method *m;
     korb_value def_class;
     if (LIKELY(ic->klass == key && key != KORB_NIL && ic->kind == KORB_IC_INSTANCE)) {
-        if (LIKELY(ic->ekey != KORB_IC_NONE)) return korb_invoke_entry_ic(c, slots, ic, argc, mid);
+        if (LIKELY(ic->ekey != KORB_IC_NONE)) return korb_invoke_entry_ic(c, slots, ic, argc);
         m = ic->m; def_class = ic->def_class;
     } else {
         if (UNLIKELY(KORB_CLASS_P(self)) && korb_hdr_klass(self) == KORB_NIL) {   /* as korb_send_cached_full: its metaclass */
@@ -3809,6 +3809,14 @@ __attribute__((noinline, cold)) RESULT
 korb_call_ret_cold_s(CTX *c, RESULT r, const korb_value *slots, uint32_t argc, uint32_t mid)
 {
     return korb_call_ret_cold(c, r, slots[-(korb_sword_t)argc - 3], mid, korb_id_get(slots - argc));
+}
+
+__attribute__((noinline, cold)) RESULT
+korb_call_ret_cold_e(CTX *c, RESULT r, const korb_value *slots, uint32_t argc)
+{
+    const korb_value fid = korb_id_get(slots - argc);
+    const uint32_t mid = (fid & 7u) == KORB_FID_METHOD ? ((const struct korb_method *)(uintptr_t)(fid & ~(korb_value)7u))->mid : 0;
+    return korb_call_ret_cold(c, r, slots[-(korb_sword_t)argc - 3], mid, fid);
 }
 
 /* node_simple_entry の冷たい尾 (callee 側): 自分宛の RETURN を消費し、開いた env を

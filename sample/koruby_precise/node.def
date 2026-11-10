@@ -2999,7 +2999,7 @@ node_call(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, 
     const uint32_t argc = argv_cnt - 1;
     const korb_value self = slots[-(korb_sword_t)argv_cnt];       /* base[-1] (the staged self receiver) */
     if (LIKELY(AROH_IS_GC_OBJECT(self) && ic->ekey == korb_hdr_klass(self)))
-        return korb_invoke_entry_ic(c, slots, ic, argc, mid);   /* as node_send: the klass word (a class's is 0, never a key) */
+        return korb_invoke_entry_ic(c, slots, ic, argc);   /* as node_send: the klass word (a class's is 0, never a key) */
     /* everything else (a top-level def, a class self, C methods) is korb_call_cached: one copy, not one per site (sdi20) */
     (void)flink;   /* codegen stores it into base[-3]; the body never reads it */
     /* the link is in the frame; korb_call_cached takes it raw and decodes once */
@@ -3038,7 +3038,7 @@ node_call_kw(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flin
     /* self staged as receiver (argv[0]) → base[-1]; pos+kw args follow.  The dense entry as node_send_kw's. */
     const korb_value self = slots[-(korb_sword_t)argv_cnt];
     if (LIKELY(AROH_IS_GC_OBJECT(self) && ic->ekey == KORB_KW_EKEY(korb_hdr_klass(self))) && LIKELY(c->def_definee == KORB_NIL && c->cvar_cref == KORB_NIL))
-        return korb_invoke_entry_ic(c, slots, ic, argv_cnt - 1, mid);
+        return korb_invoke_entry_ic(c, slots, ic, argv_cnt - 1);
     return korb_call_kw(c, slots, mid, korb_flink_line(flink), ic, pos_argc, (const uint32_t *)(const void *)kw_syms, argv_cnt - 1 - pos_argc, self);
 }
 
@@ -3137,7 +3137,7 @@ node_send(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, 
      * receivers, cfuncs, private/protected, misses — is korb_send_cached's job. */
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
     if (LIKELY(AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv)))
-        return korb_invoke_entry_ic(c, slots, ic, argc, mid);
+        return korb_invoke_entry_ic(c, slots, ic, argc);
     /* Everything else — a builtin receiver's C method or a class receiver's simple method (acct46's tag hits), and
      * then korb_send_cached — is one shared out-of-line function: each site keeps only the instance hit, so a wide
      * program does not carry the other cases' code at every site (sdi20). */
@@ -3448,7 +3448,7 @@ node_send_kw(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flin
      * the staged values are its params, a plain entry call */
     const korb_value recv = slots[-(korb_sword_t)argv_cnt];
     if (LIKELY(AROH_IS_GC_OBJECT(recv) && ic->ekey == KORB_KW_EKEY(korb_hdr_klass(recv))) && LIKELY(c->def_definee == KORB_NIL && c->cvar_cref == KORB_NIL))
-        return korb_invoke_entry_ic(c, slots, ic, argv_cnt - 1, mid);
+        return korb_invoke_entry_ic(c, slots, ic, argv_cnt - 1);
     const korb_value caller_self = (self_off == INT32_MIN) ? KORB_UNDEF : slots[self_off];
     return korb_send_kw(c, slots, mid, flink, ic, pos_argc, (const uint32_t *)(const void *)kw_syms, argv_cnt - 1 - pos_argc, caller_self);
 }
@@ -3617,7 +3617,7 @@ korb_aref_body(CTX *c, korb_value *slots, korb_value r, korb_value idx, uint64_t
     slots[0] = 0; slots[1] = flink; slots[2] = 0;          /* base[-4] identity / [-3] link (parse aims it from here) / [-2] EP */
     slots[3] = r; slots[4] = idx;
     if (AROH_IS_GC_OBJECT(r) && ic->ekey == korb_hdr_klass(r))   /* as node_send */
-        return korb_invoke_entry_ic(c, slots + 5, ic, 1, c->vm->mid_aref);
+        return korb_invoke_entry_ic(c, slots + 5, ic, 1);
     return korb_send_cached(c, slots + 5, c->vm->mid_aref, flink, 1, ic, KORB_UNDEF);
 }
 #ifndef NODE_SKIP_COLD
@@ -3690,7 +3690,7 @@ korb_aset_body(CTX *c, korb_value *slots, uint64_t flink, korb_ref recv, korb_re
     slots[1] = 0; slots[2] = flink; slots[3] = 0;          /* base[-4] identity / [-3] link / [-2] EP */
     slots[4] = r; slots[5] = iv; slots[6] = val;
     if (AROH_IS_GC_OBJECT(r) && ic->ekey == korb_hdr_klass(r))   /* as node_send */
-        CHECK(korb_invoke_entry_ic(c, slots + 7, ic, 2, c->vm->mid_aset));
+        CHECK(korb_invoke_entry_ic(c, slots + 7, ic, 2));
     else
         CHECK(korb_send_cached(c, slots + 7, c->vm->mid_aset, flink, 2, ic, KORB_UNDEF));
     return RESULT_OK(slots[0]);}
