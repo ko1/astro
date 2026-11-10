@@ -1465,6 +1465,7 @@ bool korb_loop_wants_yield(const CTX *c) {
  * KORB_TIMER_TICK_NS; the poll points then pump and maybe switch (korb_interrupts).  Started by the first waiter, so a
  * single-threaded program has neither the thread nor any cost beyond the flag's load. */
 #define KORB_TIMER_TICK_NS 10000000L
+#ifndef __wasi__
 static void *
 korb_timer_main(void *const arg)
 {
@@ -1476,6 +1477,10 @@ korb_timer_main(void *const arg)
     }
     return NULL;
 }
+#endif
+#ifdef __wasi__
+static void korb_timer_start(struct korb_vm *const vm) { (void)vm; }   /* no threads: loops and block returns only */
+#else
 static void
 korb_timer_start(struct korb_vm *const vm)
 {
@@ -1493,6 +1498,7 @@ korb_timer_start(struct korb_vm *const vm)
     pthread_attr_destroy(&at);
     pthread_sigmask(SIG_SETMASK, &old, NULL);
 }
+#endif
 /* a poll point saw the flag: clear it, then what a yield does (pump, switch after the quantum, pending interrupts) */
 RESULT korb_interrupts(CTX *c, korb_value *slots) {
     __atomic_store_n(&c->interrupt_flag, 0u, __ATOMIC_RELAXED);

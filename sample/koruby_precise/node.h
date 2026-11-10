@@ -1338,6 +1338,15 @@ RESULT korb_call_ret_cold_s(CTX *c, RESULT r, const korb_value *slots, uint32_t 
 RESULT korb_call_ret_cold_e(CTX *c, RESULT r, const korb_value *slots, uint32_t argc);   /* the name from the callee's identity */
 RESULT korb_entry_exit(CTX *c, korb_value *top, uint32_t locals_cnt, RESULT r);   /* sdi28: node_simple_entry's slow exit (base = top - locals_cnt) */
 RESULT korb_entry_overflow(CTX *c, korb_value *slots);   /* sdi28: node_simple_entry's stack overflow */
+/* the native stack pointer for the C-stack check: gcc 14+ reads rsp; elsewhere (clang, wasi-sdk) the frame address */
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_stack_address)
+#define KORB_STACK_ADDR() ((const char *)__builtin_stack_address())
+#endif
+#endif
+#ifndef KORB_STACK_ADDR
+#define KORB_STACK_ADDR() ((const char *)__builtin_frame_address(0))
+#endif
 RESULT korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off, uint32_t argv_cnt, struct korb_inlcache *ic);   /* sdi28: a whole node_send, out of line (the SDI sends' fallback) */
 /* main.c: a node synthesized at runtime (attr_reader entry) — bind to a baked SD / instantiate like a parsed body. */
 void   korb_synth_node_ready(NODE *n);
