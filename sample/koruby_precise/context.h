@@ -124,7 +124,7 @@ static inline double korb_flo2d(korb_value fv) {
 /* Heap pointer test — also the GC contract macro (singletons / fixnums /
  * symbols have non-zero low bits or are 0, so they never look like heap
  * pointers). */
-#define AROH_IS_GC_OBJECT(v)  ((v) != 0 && (KORB_WORD(v) & 7u) == 0)
+#define AROH_IS_GC_OBJECT(v)  ((KORB_WORD(v) & 7u) == 0 && (v) != 0)   /* an immediate (the common argument) leaves at the first test */
 
 /* -----------------------------------------------------------------------------
  * RESULT — 2-register return carrying korb_value + control state (v2_design §4.6).
