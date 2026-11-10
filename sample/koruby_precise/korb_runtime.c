@@ -15074,14 +15074,14 @@ NODE    *korb_entry_body(NODE *entry)       { return entry->u.node_entry.body; }
  * cooperative, and a spinning block body with no loop of its own never reaches
  * the while-loop check.  Same guard as there: free in a single-threaded run. */
 static __attribute__((noinline, cold)) RESULT korb_block_preempt_slow(CTX *c, korb_value *slots, RESULT r) {
-    if (r.state != KORB_NORMAL || (++c->vm->block_tick & 63u) != 0) return r;
+    if (r.state != KORB_NORMAL) return r;
     slots[0] = r.value;                                  /* the block's value, rooted across the switch */
-    CHECK(korb_loop_yield(c, slots + 1));
+    CHECK(korb_interrupts(c, slots + 1));
     r.value = slots[0];
     return r;
 }
 static inline RESULT korb_block_preempt(CTX *c, korb_value *slots, RESULT r) {
-    if (LIKELY(!c->vm->sched_busy)) return r;
+    if (LIKELY(!c->interrupt_flag)) return r;
     return korb_block_preempt_slow(c, slots, r);
 }
 

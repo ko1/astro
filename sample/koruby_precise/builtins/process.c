@@ -2133,7 +2133,7 @@ static void korb_fork_child_threads(struct korb_vm *vm) {
         t->joiners = NULL;
     }
     vm->runq_head = vm->runq_tail = NULL;
-    vm->sched_busy = vm->blop_npending != 0;   /* runq just emptied (korb_sched_refresh is in thread.c) */
+    vm->ctx->sched_busy = vm->blop_npending != 0;   /* runq just emptied (korb_sched_refresh is in thread.c) */
     vm->main_thread = me;
 }
 

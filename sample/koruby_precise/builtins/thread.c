@@ -83,8 +83,10 @@ korb_blop_deadline_passed(const struct korb_blop *b, const struct timespec *now)
            (now->tv_sec == b->deadline.tv_sec && now->tv_nsec >= b->deadline.tv_nsec);
 }
 
+static void korb_timer_start(struct korb_vm *vm);   /* below: the thread that raises interrupt_flag while others wait */
 static inline void korb_sched_refresh(struct korb_vm *vm) {
-    vm->sched_busy = vm->runq_head != NULL || vm->blop_npending != 0;
+    vm->ctx->sched_busy = vm->runq_head != NULL || vm->blop_npending != 0;
+    if (vm->ctx->sched_busy) korb_timer_start(vm);
 }
 
 /* engine への登録 (M2: pending リストに繋ぐだけ; fd 系の kernel 登録は M3) */
@@ -306,7 +308,8 @@ korb_thread_runq_push(struct korb_vm *vm, struct korb_thread *t)
     t->rq_next = NULL;
     if (vm->runq_tail) vm->runq_tail->rq_next = t; else vm->runq_head = t;
     vm->runq_tail = t;
-    vm->sched_busy = 1;
+    vm->ctx->sched_busy = 1;
+    korb_timer_start(vm);
 }
 
 /* t の #join 待ちを全員起こす。既に runnable な待ち手は queue に入れ直さない:
@@ -1457,6 +1460,43 @@ bool korb_loop_wants_yield(const CTX *c) {
     if (vm->runq_head != NULL || vm->blop_npending != 0) return true;
     const korb_value pi = vm->cur_thread->pending_ints;
     return pi != KORB_NIL && VAL2ARY(pi)->len != 0;
+}
+/* The timer thread (CRuby's timeslice_scan): while other threads wait it sets the running CTX's interrupt_flag every
+ * KORB_TIMER_TICK_NS; the poll points then pump and maybe switch (korb_interrupts).  Started by the first waiter, so a
+ * single-threaded program has neither the thread nor any cost beyond the flag's load. */
+#define KORB_TIMER_TICK_NS 10000000L
+static void *
+korb_timer_main(void *const arg)
+{
+    CTX *const c = arg;
+    const struct timespec tick = { 0, KORB_TIMER_TICK_NS };
+    for (;;) {
+        nanosleep(&tick, NULL);
+        if (__atomic_load_n(&c->sched_busy, __ATOMIC_RELAXED)) __atomic_store_n(&c->interrupt_flag, 1u, __ATOMIC_RELAXED);
+    }
+    return NULL;
+}
+static void
+korb_timer_start(struct korb_vm *const vm)
+{
+    const int32_t pid = (int32_t)getpid();
+    if (vm->timer_pid == pid) return;
+    vm->timer_pid = pid;
+    sigset_t all, old;
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, &old);              /* every signal stays with the Ruby thread */
+    pthread_attr_t at;
+    pthread_t th;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&th, &at, korb_timer_main, vm->ctx) != 0) vm->timer_pid = 0;
+    pthread_attr_destroy(&at);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+}
+/* a poll point saw the flag: clear it, then what a yield does (pump, switch after the quantum, pending interrupts) */
+RESULT korb_interrupts(CTX *c, korb_value *slots) {
+    __atomic_store_n(&c->interrupt_flag, 0u, __ATOMIC_RELAXED);
+    return korb_loop_yield(c, slots);
 }
 RESULT korb_loop_yield(CTX *c, korb_value *slots) {
     struct korb_vm *const vm = c->vm;

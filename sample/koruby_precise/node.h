@@ -1039,6 +1039,7 @@ RESULT korb_raise_no_int(CTX *c, korb_value *slots, korb_value v);
 /* Loop preemption: cheap probe + the actual yield (builtins/thread.c). */
 bool   korb_loop_wants_yield(const CTX *c);
 RESULT korb_loop_yield(CTX *c, korb_value *slots);
+RESULT korb_interrupts(CTX *c, korb_value *slots);   /* builtins/thread.c: a poll point saw c->interrupt_flag */
 
 /* CTX lifecycle (korb_runtime.c) */
 CTX *korb_ctx_new(void);
@@ -1514,7 +1515,7 @@ korb_yield_inl(CTX *c, korb_value *slots, const uint32_t argc, uint32_t line,
     if (blocals > argc) korb_block_nil_locals(&bf[1 + argc], blocals - argc);
     bf[0] = *captured_self;
     const RESULT r = (*block->head.dispatcher)(c, block, bf + 1 + blocals);
-    if (LIKELY(r.state == KORB_NORMAL) && LIKELY(!korb_frame_escaped(bf + 1)) && LIKELY(!c->vm->sched_busy)) return r;
+    if (LIKELY(r.state == KORB_NORMAL) && LIKELY(!korb_frame_escaped(bf + 1)) && LIKELY(!c->interrupt_flag)) return r;
     return korb_block_yield_tail(c, slots, block, bf + 1, blocals, r);
 }
 
