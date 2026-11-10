@@ -16886,11 +16886,15 @@ RESULT korb_fiber_thread_end(CTX *c, korb_value *slots) {
 /* The C stack's soft guard: the page just under cstack_limit is PROT_NONE, so a method entry compares no rsp.  A touch
  * faults into korb_cstack_guard_hit, which opens the page and raises KORB_INT_STACK: the next poll point raises
  * SystemStackError in the margin below, and a rescue well above closes the page again. */
+/* 16KB under the limit, not at it: C code that compares against cstack_limit itself (astrogre's \g<> / deep-repetition
+ * guard, the block entries) overshoots it a little before it notices, and must reach its own handling (a retry on a big
+ * stack, SystemStackError) rather than this page (regexp_deep_rep_alt_stack in a Thread) */
+#define KORB_CSTACK_GUARD_GAP ((uintptr_t)16 << 10)
 static char *
 korb_cstack_guard_page(const CTX *const c, const char *const limit)
 {
     const uintptr_t pg = c->cstack_pg;
-    return (char *)(((uintptr_t)limit & ~(pg - 1)) - pg);
+    return (char *)((((uintptr_t)limit - KORB_CSTACK_GUARD_GAP) & ~(pg - 1)) - pg);
 }
 void
 korb_cstack_guard_arm(CTX *c, const char *limit)
