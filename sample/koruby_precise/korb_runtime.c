@@ -10034,7 +10034,7 @@ korb_mix_flushes(const struct korb_vm *vm, const korb_value base, const korb_val
 {
     const KorbClass *const k = VAL2CLASS(base);
     if (!k->sing_plain || !KORB_CLASS_P(mod)) return true;
-    if (k->sdi_known != 0 && k->sdi_serial == vm->method_serial) return true;   /* AOT inline-send answers on base */
+    if ((k->sdi_known[0] | k->sdi_known[1]) != 0 && k->sdi_serial == vm->method_serial) return true;   /* AOT inline-send answers on base */
     korb_value mbuf[256];
     const int mn = korb_linearize_mro(mod, mbuf, (int)(sizeof mbuf / sizeof mbuf[0]));
     if (mn >= (int)(sizeof mbuf / sizeof mbuf[0])) return true;
@@ -16540,8 +16540,19 @@ static const struct { const char *name; uint32_t argc; int cls[KORB_SDI_FN_MAX +
     KORB_SDI_E(DELETE_AT, "delete_at", 1, KORB_C_ARRAY),
     KORB_SDI_E(REVERSE_BANG, "reverse!", 0, KORB_C_ARRAY, KORB_C_STRING),
     KORB_SDI_E(ENCODING, "encoding", 0, KORB_C_STRING),
+    KORB_SDI_E(ITSELF, "itself", 0, KORB_C_OBJECT),
 };
 #undef KORB_SDI_E
+/* the kinds that also have an implicit-self body (node.def KORB_SDI_CALL_DEF): `itself` with no receiver */
+static const char *const korb_sdi_call_eval[KORB_SDI_N] = {
+    [KORB_SDI_ITSELF] = "EVAL_node_call_inl_ITSELF",
+};
+uint8_t
+korb_sdi_kind_call(const struct korb_vm *vm, uint32_t mid, uint32_t argc)
+{
+    const uint8_t k = korb_sdi_kind(vm, mid, argc);
+    return korb_sdi_call_eval[k] != NULL ? k : KORB_SDI_NONE;
+}
 uint8_t
 korb_sdi_kind(const struct korb_vm *vm, uint32_t mid, uint32_t argc)
 {
@@ -16554,10 +16565,11 @@ const char *
 korb_sdi_eval_name(const struct Node *n, const char *base)
 {
     const uint8_t k = n->head.flags.sd_inl;
-    return k != KORB_SDI_NONE && k < KORB_SDI_N ? korb_sdi_tab[k].eval : base;
+    if (k == KORB_SDI_NONE || k >= KORB_SDI_N) return base;
+    return n->head.kind == &kind_node_call ? korb_sdi_call_eval[k] : korb_sdi_tab[k].eval;
 }
 /* stands in a korb_sdi_tab row whose builtins were not found: no method has this rfn */
-_Static_assert(KORB_SDI_N <= 64, "KorbClass.sdi_ok is one 64-bit mask");
+_Static_assert(KORB_SDI_N <= 128, "KorbClass.sdi_ok is a 128-bit mask");
 /* Does `kl` resolve inline send `k` to one of its builtins (public)?  Answered once per class and
  * method_serial into kl's masks; the AOT inline send asks when its site's cache holds another class
  * (liquid's `object.respond_to?(:[])` sees Hash / String / Drop at one site). */
@@ -16590,8 +16602,8 @@ korb_sdi_class_ok(CTX *c, korb_value kl, unsigned k)
 {
     if (UNLIKELY(c->vm->refinements_active) && c->refinements != KORB_NIL) return false;
     const KorbClass *const kc = VAL2CLASS(kl);
-    if (LIKELY(kc->sdi_serial == c->vm->method_serial && ((kc->sdi_known >> k) & 1u)))
-        return (kc->sdi_ok >> k) & 1u;
+    if (LIKELY(kc->sdi_serial == c->vm->method_serial && ((kc->sdi_known[k >> 6] >> (k & 63)) & 1u)))
+        return (kc->sdi_ok[k >> 6] >> (k & 63)) & 1u;
     return korb_sdi_class_resolve(c, kl, k);
 }
 static bool
@@ -16599,14 +16611,17 @@ korb_sdi_class_resolve(CTX *c, korb_value kl, unsigned k)
 {
     struct korb_vm *const vm = c->vm;
     KorbClass *const kc = VAL2CLASS(kl);
-    if (kc->sdi_serial != vm->method_serial) { kc->sdi_ok = kc->sdi_known = 0; kc->sdi_serial = vm->method_serial; }
+    if (kc->sdi_serial != vm->method_serial) {
+        kc->sdi_ok[0] = kc->sdi_ok[1] = kc->sdi_known[0] = kc->sdi_known[1] = 0;
+        kc->sdi_serial = vm->method_serial;
+    }
     korb_value def = KORB_NIL;
     const struct korb_method *const m = korb_mcache_find(vm, kl, vm->sdi_mid[k], &def);
     bool ok = false;
     if (m != NULL && m->kind == KORB_METHOD_CFUNC && !m->uses_block && m->visibility == 0 && !korb_sdi_singleton_off(kl, k))
         for (int j = 0; j < KORB_SDI_FN_MAX; j++) if (m->rfn == vm->sdi_fn[k][j]) { ok = true; break; }
-    kc->sdi_known |= 1ull << k;
-    if (ok) kc->sdi_ok |= 1ull << k;
+    kc->sdi_known[k >> 6] |= 1ull << (k & 63);
+    if (ok) kc->sdi_ok[k >> 6] |= 1ull << (k & 63);
     return ok;
 }
 static RESULT korb_sdi_never(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)self; (void)a; return korb_raise(c, slots, KORB_E_RUNTIME, 0, "korb_sdi_never"); }

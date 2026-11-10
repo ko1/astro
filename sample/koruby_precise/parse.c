@@ -3393,7 +3393,9 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
         /* trailing `**h` / `k: v, **h` bundle → drop an empty kwargs Hash at call time */
         if (argc >= 1 && PM_NODE_TYPE_P(args->arguments.nodes[argc - 1], PM_KEYWORD_HASH_NODE))
             return KP_LINK(tc, node_call_kws, mid, kp_flink(tc, line), argv, cnt);
-        return KP_LINK(tc, node_call, mid, kp_flink(tc, line), argv, cnt);
+        NODE *const call = KP_LINK(tc, node_call, mid, kp_flink(tc, line), argv, cnt);
+        call->head.flags.sd_inl = korb_sdi_kind_call(tc->c->vm, mid, (uint32_t)argc);   /* AOT-only inline body, if any */
+        return call;
     }
 }
 

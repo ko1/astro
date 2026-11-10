@@ -906,7 +906,7 @@ typedef struct KorbClass {
     struct korb_vm *vm;             /* the owner: mro_serial, and vm->ctx for the side tables' write barrier */
     /* which AOT inline sends (enum korb_sdi bits) resolve to their builtin on this class, valid while
      * sdi_serial == vm->method_serial: a site whose own cache holds another class still answers inline */
-    uint64_t sdi_ok, sdi_known, sdi_serial;
+    uint64_t sdi_ok[2], sdi_known[2], sdi_serial;   /* bit k of the 128 */
     korb_value ARO_GC_EDGE superclass;    /* KorbClass | nil (nil ⇒ Object) */
     korb_value ARO_GC_EDGE included;      /* KorbArray of included modules | nil */
     korb_value ARO_GC_EDGE prepended;     /* KorbArray of prepended modules | nil (searched before own methods) */
@@ -1218,6 +1218,7 @@ enum korb_sdi {
     KORB_SDI_ROTATE_BANG, KORB_SDI_CHOMP_BANG, KORB_SDI_BYTESLICE2, KORB_SDI_UPLUS, KORB_SDI_RINDEX, KORB_SDI_ASCII_ONLY_P,
     KORB_SDI_INSERT, KORB_SDI_B, KORB_SDI_MATCH_OP, KORB_SDI_CASECMP, KORB_SDI_ORD, KORB_SDI_RJUST2, KORB_SDI_KEYS,
     KORB_SDI_IVAR_GET, KORB_SDI_DELETE_AT, KORB_SDI_REVERSE_BANG, KORB_SDI_ENCODING,
+    KORB_SDI_ITSELF,
     KORB_SDI_N
 };
 #define KORB_SDI_FN_MAX 4   /* builtins one name may stand for (empty?: String / Array / Hash ...) */

@@ -577,6 +577,7 @@ RESULT korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
 /* Same, with a literal block (recv.mid(args) { ... }) handed to the method.
  * `captured_self` is the caller's self (the block's lexical self). */
 uint8_t korb_sdi_kind(const struct korb_vm *vm, uint32_t mid, uint32_t argc);   /* parse: node_send → enum korb_sdi */
+uint8_t korb_sdi_kind_call(const struct korb_vm *vm, uint32_t mid, uint32_t argc);   /* parse: node_call → the kinds with an implicit-self body */
 const char *korb_sdi_eval_name(const struct Node *n, const char *base);          /* SPECIALIZE: the EVAL its SD calls */
 void korb_sdi_init(CTX *c);                                                      /* after boot: fill vm->sdi_fn */
 bool korb_deopt_send_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
@@ -1700,6 +1701,7 @@ korb_tyhint_of(const struct Node *n)
  * the first call's miss ignored).  Only the categories an SD specialises on are kept: every other site bakes the plain SD. */
 typedef uint32_t korb_sitehint_t;
 extern const struct NodeKind kind_node_send;   /* node_alloc.c */
+extern const struct NodeKind kind_node_call;   /* node_alloc.c */
 enum { KORB_SH_NONE = 0, KORB_SH_ATTR_R = 1, KORB_SH_CFUNC = 3 };
 static inline korb_sitehint_t
 korb_sitehint_of(const struct Node *n)

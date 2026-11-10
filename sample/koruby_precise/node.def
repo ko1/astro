@@ -3277,8 +3277,8 @@ static inline __attribute__((always_inline)) bool
 korb_sdi_mask_ok(CTX *c, const korb_value kl, const unsigned k)
 {
     const KorbClass *const kc = VAL2CLASS(kl);
-    if (LIKELY(kc->sdi_serial == c->vm->method_serial && ((kc->sdi_known >> k) & 1u) && c->refinements == KORB_NIL))
-        return (kc->sdi_ok >> k) & 1u;
+    if (LIKELY(kc->sdi_serial == c->vm->method_serial && ((kc->sdi_known[k >> 6] >> (k & 63)) & 1u) && c->refinements == KORB_NIL))
+        return (kc->sdi_ok[k >> 6] >> (k & 63)) & 1u;
     return korb_sdi_class_ok(c, kl, k);
 }
 /* the mask path (a current cache holding another class: kl's own per-kind answer) runs BODY with ich = false; one
@@ -3366,6 +3366,19 @@ KORB_SDI_DEFX(SETBYTE, 2, KORB_SDI_KL_STR, 1, {
     }
 })
 KORB_SDI_DEF(EQUAL_P, 1, { return KORB_SDI_BOOL(r == a0); })
+KORB_SDI_DEF(ITSELF, 0, { return RESULT_OK(r); })
+/* EVAL_node_call_inl_<K>: an implicit-self call of kind K (self staged as the receiver), run in place on the same
+ * one-word cache test; anything else is the plain node_call */
+#define KORB_SDI_CALL_DEF(K, ARGC, BODY) \
+static inline __attribute__((always_inline)) RESULT \
+EVAL_node_call_inl_##K(CTX *c, NODE *n, korb_value *slots, uint32_t mid, uint64_t flink, struct korb_inlcache *ic, \
+                       uint32_t argv_cnt, korb_sitehint_t sh) \
+{ \
+    const korb_value r = slots[-(korb_sword_t)(ARGC) - 1]; \
+    if (LIKELY(KORB_SDI_HIT(c, ic, korb_sdi_klass(c->vm, r), KORB_SDI_##K, KORB_SDI_FN_MAX))) BODY \
+    return EVAL_node_call(c, n, slots, mid, flink, ic, argv_cnt, sh); \
+}
+KORB_SDI_CALL_DEF(ITSELF, 0, { return RESULT_OK(r); })
 KORB_SDI_DEF(NIL_P, 0, { return KORB_SDI_BOOL(r == KORB_NIL); })
 KORB_SDI_DEF(CLASS, 0, { return RESULT_OK(kl); })
 KORB_SDI_DEF(INSTANCE_OF_P, 1, { if (KORB_CLASS_P(a0)) return KORB_SDI_BOOL(kl == a0); })
