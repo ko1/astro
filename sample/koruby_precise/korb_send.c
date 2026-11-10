@@ -3834,8 +3834,9 @@ korb_entry_ret_cold(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT r)
 
 /* node_simple_entry's slow exit (sdi28): a RETURN to consume, then an escaped frame or a RAISE */
 __attribute__((noinline)) RESULT
-korb_entry_exit(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT r)
+korb_entry_exit(CTX *c, korb_value *const top, uint32_t locals_cnt, RESULT r)
 {
+    korb_value *const base = top - locals_cnt;
     /* 明示 return は珍しくない (`return x if ...`): 自分宛の RETURN はここで消費し、
      * 関数呼び出しに落とすのは RAISE / 他フレーム宛 / env クローズだけにする */
     if (r.state == KORB_RETURN && (c->return_target == NULL || c->return_target == base)) {

@@ -1337,7 +1337,7 @@ RESULT korb_entry_ret_cold(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT
 RESULT korb_call_ret_cold(CTX *c, RESULT r, korb_value flink, uint32_t mid, korb_value fid);
 RESULT korb_call_ret_cold_s(CTX *c, RESULT r, const korb_value *slots, uint32_t argc, uint32_t mid);   /* sdi28 */
 RESULT korb_call_ret_cold_e(CTX *c, RESULT r, const korb_value *slots, uint32_t argc);   /* the name from the callee's identity */
-RESULT korb_entry_exit(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT r);   /* sdi28: node_simple_entry's slow exit */
+RESULT korb_entry_exit(CTX *c, korb_value *top, uint32_t locals_cnt, RESULT r);   /* sdi28: node_simple_entry's slow exit (base = top - locals_cnt) */
 RESULT korb_entry_overflow(CTX *c, korb_value *slots);   /* sdi28: node_simple_entry's stack overflow */
 RESULT korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off, uint32_t argv_cnt, struct korb_inlcache *ic);   /* sdi28: a whole node_send, out of line (the SDI sends' fallback) */
 /* main.c: a node synthesized at runtime (attr_reader entry) — bind to a baked SD / instantiate like a parsed body. */
@@ -1668,11 +1668,11 @@ RESULT korb_eq_generic(CTX *c, korb_value *slots, korb_value l, korb_value rhs, 
 RESULT korb_neq_generic(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi23) */
 RESULT korb_aset_generic(CTX *c, korb_value *slots, uint64_t flink, korb_ref recv, korb_ref idx, korb_value val, struct korb_inlcache *ic);   /* sdi27 */
 RESULT korb_caseeq_generic(CTX *c, korb_value *slots, korb_ref wv, korb_value subj, struct korb_inlcache *ic, korb_value flink);   /* sdi27 */
-RESULT korb_plus_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
-RESULT korb_minus_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
-RESULT korb_mul_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
-RESULT korb_div_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only */
-RESULT korb_mod_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only */
+RESULT korb_plus_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
+RESULT korb_minus_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
+RESULT korb_mul_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
+RESULT korb_div_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only */
+RESULT korb_mod_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only */
 RESULT korb_neg_generic(CTX *c, korb_value *slots, korb_value v, uint64_t flink, struct korb_inlcache *ic);   /* node.def, binary only */
 RESULT korb_for_prepare(CTX *c, korb_value *slots, int32_t orig_off, int32_t iter_off, uint32_t one, NODE *blk, int32_t self_off, int32_t base_off, uint32_t line, bool *done);   /* node.def, binary only */
 RESULT korb_gvar_set_check(CTX *c, korb_value *slots, const char *gn, korb_value val);   /* node.def, binary only */
@@ -1686,10 +1686,10 @@ korb_value korb_cvar_block_self(CTX *c, korb_value *slots, NODE *n, int32_t self
 RESULT korb_str_freeze_send(CTX *c, korb_value *slots, const char *bytes, uint32_t len, uint32_t line);   /* node.def, binary only */
 RESULT korb_call_site_miss(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t argv_cnt);   /* node.def, binary only */
 RESULT korb_const_set_on_not_module(CTX *c, NODE *n, korb_value *slots, korb_value o);   /* node.def, binary only */
-RESULT korb_lt_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
-RESULT korb_gt_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
-RESULT korb_le_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
-RESULT korb_ge_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
+RESULT korb_lt_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
+RESULT korb_gt_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
+RESULT korb_le_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
+RESULT korb_ge_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
 RESULT korb_aref_generic(CTX *c, korb_value *slots, korb_value r, korb_value idx, uint64_t flink, struct korb_inlcache *ic);
 RESULT korb_shl_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, struct korb_inlcache *ic, uint64_t flink);   /* sdi29 */
 korb_value korb_str_frozen_fill(CTX *c, korb_value *slots, const char *bytes, uint32_t len, struct korb_fscache *fc);   /* sdi29 */

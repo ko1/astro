@@ -9073,7 +9073,7 @@ korb_call_ret_cold_s(CTX *c, RESULT r, const korb_value *slots, uint32_t argc, u
 RESULT
 korb_entry_ret_cold(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT r);
 __attribute__((noinline)) RESULT
-korb_entry_exit(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT r);
+korb_entry_exit(CTX *c, korb_value *top, uint32_t locals_cnt, RESULT r);
 __attribute__((noinline, cold)) RESULT
 korb_entry_overflow(CTX *c, korb_value *slots);
 __attribute__((no_stack_protector)) RESULT

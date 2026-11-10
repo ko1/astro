@@ -671,9 +671,11 @@ korb_arith_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint
                     : op == 1 ? korb_minus_slow_n(c, slots, lhs, rhs, line)
                     : korb_mul_slow_n(c, slots, lhs, rhs, line));
 }
-RESULT korb_plus_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink) { return korb_arith_generic(c, slots, lhs, rhs, flink, 0); }
-RESULT korb_minus_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink) { return korb_arith_generic(c, slots, lhs, rhs, flink, 1); }
-RESULT korb_mul_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink) { return korb_arith_generic(c, slots, lhs, rhs, flink, 2); }
+// the *_generic slow paths take `below` = slots - 1: the SD has the outer slots live already, while its own
+// slots + 1 would be one value merged across the operator sites and kept (spilled) over the calls between them
+RESULT korb_plus_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink) { korb_value *const slots = below + 1; return korb_arith_generic(c, slots, lhs, rhs, flink, 0); }
+RESULT korb_minus_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink) { korb_value *const slots = below + 1; return korb_arith_generic(c, slots, lhs, rhs, flink, 1); }
+RESULT korb_mul_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink) { korb_value *const slots = below + 1; return korb_arith_generic(c, slots, lhs, rhs, flink, 2); }
 #endif
 NODE_DEF
 node_plus(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink)
@@ -691,7 +693,7 @@ node_plus(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs
                 return RESULT_OK((korb_value)s);
         }
     }
-    return korb_plus_generic(c, slots, lhs, rhs, flink);
+    return korb_plus_generic(c, slots - 1, lhs, rhs, flink);
 }
 
 NODE_DEF
@@ -708,7 +710,7 @@ node_minus(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rh
                 return RESULT_OK((korb_value)s);
         }
     }
-    return korb_minus_generic(c, slots, lhs, rhs, flink);
+    return korb_minus_generic(c, slots - 1, lhs, rhs, flink);
 }
 
 NODE_DEF
@@ -725,15 +727,16 @@ node_mul(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@
                 return RESULT_OK((korb_value)(p | 1));
         }
     }
-    return korb_mul_generic(c, slots, lhs, rhs, flink);
+    return korb_mul_generic(c, slots - 1, lhs, rhs, flink);
 }
 
 // CRuby floor semantics for / and % (sign follows the divisor).
 #ifndef NODE_SKIP_COLD
 // node_div past its two-fixnum path, one copy in the binary
 RESULT
-korb_div_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink)
+korb_div_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink)
 {
+    korb_value *const slots = below + 1;
     if (UNLIKELY(c->basic_op_redefined)) { slots[0] = KORB_REF_GET(lhs); slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, "/", 1), korb_flink_line(flink), 1)); }
     korb_value l = KORB_REF_GET(lhs);
     if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
@@ -790,14 +793,15 @@ node_div(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@
         if (KORB_FLOAT_P(l) && FIXNUM_P(rhs)) return korb_flo(c, slots, korb_float_val(l) / (double)FIX2LONG(rhs));
         if (FIXNUM_P(l) && KORB_FLOAT_P(rhs)) return korb_flo(c, slots, (double)FIX2LONG(l) / korb_float_val(rhs));
     }
-    return korb_div_generic(c, slots, lhs, rhs, flink);
+    return korb_div_generic(c, slots - 1, lhs, rhs, flink);
 }
 
 #ifndef NODE_SKIP_COLD
 // node_mod past its two-fixnum path, one copy in the binary
 RESULT
-korb_mod_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink)
+korb_mod_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink)
 {
+    korb_value *const slots = below + 1;
     if (UNLIKELY(c->basic_op_redefined)) { slots[0] = KORB_REF_GET(lhs); slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, "%", 1), korb_flink_line(flink), 1)); }
     korb_value l = KORB_REF_GET(lhs);
     if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
@@ -838,7 +842,7 @@ node_mod(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@
             }
         }
     }
-    return korb_mod_generic(c, slots, lhs, rhs, flink);
+    return korb_mod_generic(c, slots - 1, lhs, rhs, flink);
 }
 
 #ifndef NODE_SKIP_COLD
@@ -1023,10 +1027,10 @@ korb_cmp_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64
     }
     return KP_OPD_N(c, flink, slots, lhs, KORB_CMP_NAME(op), KORB_CMP_LEN(op), korb_cmp_slow_n(c, slots, l, rhs, op, korb_flink_line(flink)));
 }
-RESULT korb_lt_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink) { return korb_cmp_generic(c, slots, lhs, rhs, flink, 0); }
-RESULT korb_le_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink) { return korb_cmp_generic(c, slots, lhs, rhs, flink, 1); }
-RESULT korb_gt_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink) { return korb_cmp_generic(c, slots, lhs, rhs, flink, 2); }
-RESULT korb_ge_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink) { return korb_cmp_generic(c, slots, lhs, rhs, flink, 3); }
+RESULT korb_lt_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink) { korb_value *const slots = below + 1; return korb_cmp_generic(c, slots, lhs, rhs, flink, 0); }
+RESULT korb_le_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink) { korb_value *const slots = below + 1; return korb_cmp_generic(c, slots, lhs, rhs, flink, 1); }
+RESULT korb_gt_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink) { korb_value *const slots = below + 1; return korb_cmp_generic(c, slots, lhs, rhs, flink, 2); }
+RESULT korb_ge_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink) { korb_value *const slots = below + 1; return korb_cmp_generic(c, slots, lhs, rhs, flink, 3); }
 #endif
 NODE_DEF
 node_lt(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink)
@@ -1037,7 +1041,7 @@ node_lt(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@c
         if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs)))
             return RESULT_OK((korb_sword_t)l < (korb_sword_t)rhs ? KORB_TRUE : KORB_FALSE);
     }
-    return korb_lt_generic(c, slots, lhs, rhs, flink);
+    return korb_lt_generic(c, slots - 1, lhs, rhs, flink);
 }
 
 NODE_DEF
@@ -1049,7 +1053,7 @@ node_le(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@c
         if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs)))
             return RESULT_OK((korb_sword_t)l <= (korb_sword_t)rhs ? KORB_TRUE : KORB_FALSE);
     }
-    return korb_le_generic(c, slots, lhs, rhs, flink);
+    return korb_le_generic(c, slots - 1, lhs, rhs, flink);
 }
 
 NODE_DEF
@@ -1061,7 +1065,7 @@ node_gt(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@c
         if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs)))
             return RESULT_OK((korb_sword_t)l > (korb_sword_t)rhs ? KORB_TRUE : KORB_FALSE);
     }
-    return korb_gt_generic(c, slots, lhs, rhs, flink);
+    return korb_gt_generic(c, slots - 1, lhs, rhs, flink);
 }
 
 NODE_DEF
@@ -1073,7 +1077,7 @@ node_ge(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@c
         if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs)))
             return RESULT_OK((korb_sword_t)l >= (korb_sword_t)rhs ? KORB_TRUE : KORB_FALSE);
     }
-    return korb_ge_generic(c, slots, lhs, rhs, flink);
+    return korb_ge_generic(c, slots - 1, lhs, rhs, flink);
 }
 
 // == / != : immediate identity / String content compare by default.  When a
@@ -1841,7 +1845,7 @@ node_simple_entry(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t param
     /* a plain return with no env made: here; a RETURN to consume, an escaped frame, a RAISE: the shared
      * korb_entry_exit (sdi28: each method entry carried all of it) */
     if (LIKELY(r.state == KORB_NORMAL && korb_ep_get(base) == 0)) return r;
-    return korb_entry_exit(c, base, locals_cnt, r);
+    return korb_entry_exit(c, slots, locals_cnt, r);   /* the top, not base: one pointer stays live */
 }
 
 // body is its own AOT entry (call sites dispatch via body->head.dispatcher
