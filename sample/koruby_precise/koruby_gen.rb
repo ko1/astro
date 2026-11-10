@@ -287,7 +287,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       link = @operands.any? { |op| op.name == 'flink' } ? "n->u.#{@name}.flink" : '0'
       zero = framehdr ? "\n          slots[-(intptr_t)_cnt - 2] = #{link};" : ''
       <<~C
-      static __attribute__((no_stack_protector)) #{result_type}
+      static ASTRO_DISPATCHER_ATTR __attribute__((no_stack_protector)) #{result_type}
       DISPATCH_#{@name}(#{@prefix_args.join(', ')})
       {
       #{dispatch_prologue}    const uint32_t _cnt = #{f}_cnt;
@@ -340,7 +340,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       advance = slot_area_prologue.empty? ? "" : "    #{slot_area_prologue}\n"
       <<~C
-      static __attribute__((no_stack_protector)) #{result_type}
+      static ASTRO_DISPATCHER_ATTR __attribute__((no_stack_protector)) #{result_type}
       DISPATCH_#{@name}(#{@prefix_args.join(', ')})
       {
       #{dispatch_prologue}#{advance}#{stage_stmts}
@@ -533,7 +533,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
                   fprintf(fp, "static inline #{result_type} %s(#{sd_inline_decl_params});\\n", #{f}[_i]->head.dispatcher_name);
 
           if (!is_public) fprintf(fp, "static inline #{pool_mode? ? 'ASTRO_SD_INLINE_ATTR ' : ''}#{@option.include?('@always_inline') ? '__attribute__((always_inline)) ' : ''}");
-          fprintf(fp, "__attribute__((no_stack_protector)) #{result_type}\\n");
+          fprintf(fp, "%s__attribute__((no_stack_protector)) #{result_type}\\n", is_public ? "ASTRO_DISPATCHER_ATTR " : "");
       #{sd_signature_emitter}
           fprintf(fp, "{\\n");
       #{sd_pool_prologue_emitter}
@@ -619,7 +619,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       #{ decls.join("\n") }
 
           if (!is_public) fprintf(fp, "static inline #{pool_mode? ? 'ASTRO_SD_INLINE_ATTR ' : ''}#{@option.include?('@always_inline') ? '__attribute__((always_inline)) ' : ''}");
-          fprintf(fp, "__attribute__((no_stack_protector)) #{result_type}\\n");
+          fprintf(fp, "%s__attribute__((no_stack_protector)) #{result_type}\\n", is_public ? "ASTRO_DISPATCHER_ATTR " : "");
       #{sd_signature_emitter}
           fprintf(fp, "{\\n");
       #{sd_pool_prologue_emitter}

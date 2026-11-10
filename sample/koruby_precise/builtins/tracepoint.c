@@ -464,7 +464,7 @@ korb_trace_event_at(CTX *c, korb_value *const sc, const uint32_t ev, korb_value 
     return korb_trace_fire_frame(c, sc + 2, ev, base, &sc[0], file, line, &sc[1]);
 }
 
-RESULT
+ASTRO_DISPATCHER_ATTR RESULT
 korb_trace_dispatch(CTX *c, struct Node *n, korb_value *slots)
 {
     struct korb_vm *const vm = c->vm;
