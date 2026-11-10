@@ -721,6 +721,12 @@ class KorubyNodeDef < ASTroGen::NodeDef
           # references it at runtime (below), so excluding it from the hash
           # lets structurally identical nodes on different lines share SDs.
           self.name == 'line' ? '0' : super
+        when 'const char *'
+          # symbol-ID arrays: per-process (intern order), and the SD reads them at runtime (HOLE_PTR), so not structure.
+          # Hashed, they made the prelude's SDs depend on how many names the script path interned before it.
+          node_field = val[/u\.(\w+\.\w+)/, 1]&.split('.')
+          return '0' if SYM_ID_ARRAYS.include?(node_field)
+          super
         when 'korb_value'
           # Symbol literals are runtime-ref'd by the SD (build_specializer), so
           # exclude the per-process ID from the hash: structurally identical
@@ -841,6 +847,10 @@ class KorubyNodeDef < ASTroGen::NodeDef
         %w[node_undef mids]        => 'n->u.node_undef.cnt',
         %w[node_nesting name_syms] => 'n->u.node_nesting.name_cnt',
       }.freeze
+
+      # every const char* operand holding symbol IDs (the hash leaves them out: hash_call)
+      SYM_ID_ARRAYS = [%w[node_call_kw kw_syms], %w[node_send_kw kw_syms], %w[node_undef mids],
+                       %w[node_nesting name_syms], %w[node_binding name_syms], %w[node_binding nest_syms]].freeze
 
       # node_binding.name_syms: packed u32 scope table [L, ns..., (sym,depth,slot)*]
       # — syms inside triples must re-intern on embed (see koruby_emit_binding_scope).
