@@ -39,6 +39,7 @@
  * startup — while the process sleeps in the pump (korb_signal_sleep_begin).
  * Anything else arriving from outside keeps the OS default. */
 static void korb_fork_child_threads(struct korb_vm *vm);   /* fwd: every child that goes on running Ruby */
+static void korb_timer_start(struct korb_vm *vm);          /* fwd (thread.c): it also watches the signalfd */
 static const int korb_sig_deliverable[] = {
     SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM,
     SIGVTALRM, SIGXCPU, SIGXFSZ, SIGPROF, SIGWINCH, SIGCONT, SIGCHLD,
@@ -205,6 +206,7 @@ static RESULT korb_m_signal_block(CTX *c, korb_value *slots, korb_ref self, korb
     (void)pthread_sigmask(on ? SIG_BLOCK : SIG_UNBLOCK, &one, NULL);
     if (sig < 32 && !on) c->vm->sig_armed &= ~(1u << sig);   /* IGNORE / SYSTEM_DEFAULT: the OS decides now */
     korb_sigmask_sync(c->vm);
+    if (on && korb_signal_wait_fd(c->vm) >= 0) korb_timer_start(c->vm);   /* a computing program has no other check point */
     (void)slots;
     return RESULT_OK(on ? KORB_TRUE : KORB_FALSE);
 }
@@ -224,8 +226,8 @@ static RESULT korb_kill_self(CTX *c, korb_value *slots, int sig) {
     sigemptyset(&one);
     sigaddset(&one, sig);
     (void)pthread_sigmask(SIG_BLOCK, &one, &old);
-    if (c->vm->cur_thread != NULL && c->vm->cur_thread != c->vm->main_thread) {
-        /* for the main thread to deliver at its next check point */
+    if ((c->vm->cur_thread != NULL && c->vm->cur_thread != c->vm->main_thread) || c->vm->sig_in_trap) {
+        /* for the main thread to deliver at its next check point (after the running trap) */
         const int r = kill(getpid(), sig);
         const int e = errno;
         if (r == 0 && korb_signal_take(sig) && sig < 32) {
@@ -251,6 +253,7 @@ static RESULT korb_kill_self(CTX *c, korb_value *slots, int sig) {
 RESULT korb_signal_deliver(CTX *c, korb_value *slots) {
     /* CRuby runs traps and raises on the main thread only; others leave it pending */
     if (c->vm->cur_thread != NULL && c->vm->cur_thread != c->vm->main_thread) return RESULT_OK(KORB_NIL);
+    if (c->vm->sig_in_trap) return RESULT_OK(KORB_NIL);   /* still pending: the timer flags it again */
     int sig = 0;
     if (UNLIKELY(c->vm->sig_caught != 0)) {
         sig = __builtin_ctz(c->vm->sig_caught);
@@ -268,8 +271,11 @@ RESULT korb_signal_deliver(CTX *c, korb_value *slots) {
     struct korb_thread *const cur = c->vm->cur_thread;
     const uint8_t was = cur ? cur->sig_delivering : 0;
     if (cur) cur->sig_delivering = 1;
+    c->vm->sig_in_trap = true;
     const RESULT r = korb_send(c, slots + 2, korb_intern_lit(c->vm, "__deliver", 9), 0, 1);
+    c->vm->sig_in_trap = false;
     if (cur) cur->sig_delivering = was;
+    if (c->vm->sig_caught != 0) __atomic_or_fetch(&c->interrupt_flag, KORB_INT_TRAP, __ATOMIC_RELAXED);   /* one taken meanwhile */
     return r;
 }
 
@@ -2122,6 +2128,7 @@ static void korb_fork_child_threads(struct korb_vm *vm) {
        still hold one queued in it — re-arm ours rather than reason about that */
     if (vm->sigfd >= 0) { close(vm->sigfd); vm->sigfd = -1; }
     vm->sig_caught = 0;   /* the parent's, as pending signals are */
+    if (vm->sig_blocked_any && korb_signal_wait_fd(vm) >= 0) korb_timer_start(vm);   /* the parent's timer thread is not here */
     struct korb_thread *const me = vm->cur_thread;
     if (me == NULL) return;
     me->fork_root = 1;   /* rb_thread_atfork: the forking thread is the child's main */

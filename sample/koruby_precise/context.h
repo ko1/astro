@@ -1649,6 +1649,7 @@ struct korb_vm {
     uint32_t sigmask_gen;              /* bumped whenever sigmask changes */
     bool     sig_blocked_any;          /* a deliverable signal has been blocked (ever): until then none can be pending to reap */
     bool     sig_reap_force;           /* korb_kill_self's own short block: reap even though sigmask says none */
+    bool     sig_in_trap;              /* a trap handler runs: the others wait for it to end (CRuby's TRAP_INTERRUPT_MASK) */
     int32_t  pid_cache;                /* Process.pid (0 = not read yet); a child running Ruby re-reads it (korb_fork_child_threads) */
     uint8_t thread_aoe_global;         /* Thread.abort_on_exception (class-level) */
     uint8_t thread_roe_off;            /* !Thread.report_on_exception (class-level; zero = CRuby's default true) */
@@ -2014,6 +2015,7 @@ struct CTX_struct {
                                  * method entries, block returns and loop back edges poll it (korb_interrupts) */
 #define KORB_INT_TIMER 1u       /* a timeslice tick: pump, maybe switch */
 #define KORB_INT_STACK 2u       /* the C stack's soft guard faulted (korb_cstack_guard_hit): SystemStackError */
+#define KORB_INT_TRAP  4u       /* a trapped signal is pending (the timer saw the signalfd ready): deliver it */
     uint8_t cstack_guard_off;   /* the current C stack's soft guard is open (after a hit, until korb_cstack_guard_rearm) */
     uint32_t cstack_pg;         /* the page size the soft guard is cut in (0: no guard, node_simple_entry compares rsp) */
     struct ASTroGC *astro_gc;

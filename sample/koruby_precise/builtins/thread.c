@@ -1464,8 +1464,9 @@ bool korb_loop_wants_yield(const CTX *c) {
     return pi != KORB_NIL && VAL2ARY(pi)->len != 0;
 }
 /* The timer thread (CRuby's timeslice_scan): while other threads wait it sets the running CTX's interrupt_flag every
- * KORB_TIMER_TICK_NS; the poll points then pump and maybe switch (korb_interrupts).  Started by the first waiter, so a
- * single-threaded program has neither the thread nor any cost beyond the flag's load. */
+ * KORB_TIMER_TICK_NS; the poll points then pump and maybe switch (korb_interrupts).  Started by the first waiter or the
+ * first trap, so a single-threaded program without traps has neither the thread nor any cost beyond the flag's load.
+ * A trapped signal is blocked and stays pending until a check point reaps it: the signalfd turning readable wakes one. */
 #define KORB_TIMER_TICK_NS 10000000L
 #ifndef __wasi__
 static void *
@@ -1474,7 +1475,12 @@ korb_timer_main(void *const arg)
     CTX *const c = arg;
     const struct timespec tick = { 0, KORB_TIMER_TICK_NS };
     for (;;) {
-        nanosleep(&tick, NULL);
+        struct pollfd p = { __atomic_load_n(&c->vm->sigfd, __ATOMIC_RELAXED), POLLIN, 0 };
+        if (p.fd < 0) nanosleep(&tick, NULL);
+        else if (poll(&p, 1, (int)(KORB_TIMER_TICK_NS / 1000000L)) > 0) {
+            __atomic_or_fetch(&c->interrupt_flag, KORB_INT_TRAP, __ATOMIC_RELAXED);
+            nanosleep(&tick, NULL);   /* readable until reaped: no spin */
+        }
         if (__atomic_load_n(&c->sched_busy, __ATOMIC_RELAXED)) __atomic_or_fetch(&c->interrupt_flag, KORB_INT_TIMER, __ATOMIC_RELAXED);
     }
     return NULL;
@@ -1505,6 +1511,7 @@ korb_timer_start(struct korb_vm *const vm)
 RESULT korb_interrupts(CTX *c, korb_value *slots) {
     const uint32_t f = __atomic_exchange_n(&c->interrupt_flag, 0u, __ATOMIC_RELAXED);
     if (UNLIKELY(f & KORB_INT_STACK)) return korb_entry_overflow(c, slots);   /* in the margin under the open guard */
+    if (f & KORB_INT_TRAP) CHECK(korb_thread_check_ints_nb(c, slots));       /* even before any Thread exists */
     return korb_loop_yield(c, slots);
 }
 RESULT korb_loop_yield(CTX *c, korb_value *slots) {
