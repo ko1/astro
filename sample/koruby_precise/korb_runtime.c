@@ -1191,7 +1191,7 @@ static RESULT korb_cpx_div_parts(CTX *c, korb_value *slots) {
 }
 /* a component op: the builtin arithmetic, or a real send once Integer/Float/Rational reopened it (CRuby's f_add …) */
 static RESULT korb_cpx_binop(CTX *c, korb_value *slots, korb_value x, korb_value y, int op) {
-    if (UNLIKELY(c->vm->basic_op_redefined) && op <= 2) {
+    if (UNLIKELY(c->basic_op_redefined) && op <= 2) {
         static const char *const opn[] = { "+", "-", "*" };
         slots[0] = x; slots[1] = y;
         return korb_send(c, slots + 2, korb_intern(c->vm, opn[op], 1), 0, 1);
@@ -7644,12 +7644,12 @@ static void korb_perf_bop_note(struct korb_vm *const vm, const korb_value klass,
 }
 /* the op deopt flags, packed (korb_trace_force_ops) */
 static uint8_t korb_ops_flags_get(const struct korb_vm *const vm) {
-    return (uint8_t)(vm->basic_op_redefined | vm->strary_op_redefined << 1 | vm->value_eq_redefined << 2 |
-                     vm->eqq_redefined << 3 | vm->bang_redefined << 4);
+    return (uint8_t)(vm->ctx->basic_op_redefined | vm->ctx->strary_op_redefined << 1 | vm->ctx->value_eq_redefined << 2 |
+                     vm->ctx->eqq_redefined << 3 | vm->ctx->bang_redefined << 4);
 }
 static void korb_ops_flags_set(struct korb_vm *const vm, const uint8_t f) {
-    vm->basic_op_redefined = f & 1; vm->strary_op_redefined = (f >> 1) & 1; vm->value_eq_redefined = (f >> 2) & 1;
-    vm->eqq_redefined = (f >> 3) & 1; vm->bang_redefined = (f >> 4) & 1;
+    vm->ctx->basic_op_redefined = f & 1; vm->ctx->strary_op_redefined = (f >> 1) & 1; vm->ctx->value_eq_redefined = (f >> 2) & 1;
+    vm->ctx->eqq_redefined = (f >> 3) & 1; vm->ctx->bang_redefined = (f >> 4) & 1;
 }
 /* While :c_call / :c_return are traced the nodes that compute an op in place must send it (CRuby fires the events) */
 void
@@ -7700,7 +7700,7 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
     /* A user-defined `!` (Delegator, BasicObject proxies) makes node_not dispatch
      * instead of negating in place; one flag for the whole VM keeps the common
      * `!bool` free. */
-    if (!vm->bang_redefined && mid == korb_intern_lit(vm, "!", 1)) vm->bang_redefined = true;
+    if (!vm->ctx->bang_redefined && mid == korb_intern_lit(vm, "!", 1)) vm->ctx->bang_redefined = true;
     /* Array#[] / Array#[]= redefinition deopts the node_aref/node_aset fast path. */
     if (!vm->aref_redefined && klass == korb_builtin_class_obj(vm, KORB_C_ARRAY) &&
         (mid == vm->mid_aref || mid == vm->mid_aset))
@@ -7730,12 +7730,12 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
     /* `==` reopened on a builtin whose values node_eq compares structurally
      * (korb_value_eq) instead of dispatching.  Deliberately NOT any class: a
      * singleton `==` (every mspec mock defines one) must not deopt the VM. */
-    if (!vm->value_eq_redefined && (mid == vm->mid_eq || (vm->boot_done && mid == korb_intern_lit(vm, "!=", 2)))) {   /* node_neq compares these too */
+    if (!vm->ctx->value_eq_redefined && (mid == vm->mid_eq || (vm->boot_done && mid == korb_intern_lit(vm, "!=", 2)))) {   /* node_neq compares these too */
         static const int eq_classes[] = { KORB_C_STRING, KORB_C_SYMBOL, KORB_C_RANGE,
                                           KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE,
                                           KORB_C_RATIONAL, KORB_C_COMPLEX };
         for (size_t i = 0; i < sizeof(eq_classes) / sizeof(eq_classes[0]); i++)
-            if (klass == korb_builtin_class_obj(vm, eq_classes[i])) { vm->value_eq_redefined = true; break; }
+            if (klass == korb_builtin_class_obj(vm, eq_classes[i])) { vm->ctx->value_eq_redefined = true; break; }
     }
     if (!vm->exc_backtrace_redefined && vm->boot_done && mid == korb_intern_lit(vm, "backtrace", 9) && KORB_CLASS_P(klass) &&
         korb_class_has_ancestor(klass, korb_builtin_class_obj(vm, KORB_C_EXCEPTION)))
@@ -7755,21 +7755,21 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
     if (!vm->num_to_f_redefined && vm->boot_done && mid == korb_intern_lit(vm, "to_f", 4) &&
         (klass == korb_builtin_class_obj(vm, KORB_C_INTEGER) || klass == korb_builtin_class_obj(vm, KORB_C_RATIONAL)))
         vm->num_to_f_redefined = true;
-    if (!vm->eqq_redefined && vm->boot_done && mid == vm->mid_eqq) {
+    if (!vm->ctx->eqq_redefined && vm->boot_done && mid == vm->mid_eqq) {
         static const int eqq_classes[] = { KORB_C_STRING, KORB_C_SYMBOL, KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE,
                                            KORB_C_ARRAY, KORB_C_HASH, KORB_C_RATIONAL, KORB_C_COMPLEX };
         for (size_t i = 0; i < sizeof(eqq_classes) / sizeof(eqq_classes[0]); i++)
-            if (klass == korb_builtin_class_obj(vm, eqq_classes[i])) { vm->eqq_redefined = true; break; }
+            if (klass == korb_builtin_class_obj(vm, eqq_classes[i])) { vm->ctx->eqq_redefined = true; break; }
     }
     /* String / Array: node_plus / node_mod / node_lt ... have "a" + "b", "%s" % x, [1] + [2] paths.  A
      * flag of their own, so reopening String#% does not deopt Integer arithmetic; after boot only (the
      * prelude's String/Array operators are what those paths implement). */
-    if (vm->boot_done && !vm->strary_op_redefined &&
+    if (vm->boot_done && !vm->ctx->strary_op_redefined &&
         (klass == korb_builtin_class_obj(vm, KORB_C_STRING) || klass == korb_builtin_class_obj(vm, KORB_C_ARRAY))) {
         static const char *const sops[] = { "+", "-", "*", "%", "<", "<=", ">", ">=" };
         const char *const nm = korb_sym_name(vm, mid);
         for (size_t i = 0; i < sizeof(sops) / sizeof(sops[0]); i++)
-            if (strcmp(nm, sops[i]) == 0) { vm->strary_op_redefined = true; return; }
+            if (strcmp(nm, sops[i]) == 0) { vm->ctx->strary_op_redefined = true; return; }
     }
     if (klass != korb_builtin_class_obj(vm, KORB_C_INTEGER) &&
         klass != korb_builtin_class_obj(vm, KORB_C_FLOAT) &&
@@ -7781,7 +7781,7 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
     const char *const nm = korb_sym_name(vm, mid);
     for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++)
         if (strcmp(nm, ops[i]) == 0) {
-            vm->basic_op_redefined = true;
+            vm->ctx->basic_op_redefined = true;
             return;
         }
 }
@@ -7795,7 +7795,7 @@ static RESULT korb_m_obj_not(CTX *c, korb_value *slots, korb_ref self, korb_slic
 
 static struct korb_method *korb_find_method_c(struct korb_vm *vm, korb_value klass, uint32_t mid, korb_value *out_def);   /* fwd */
 /* True when `v`'s class (or singleton) defines `!` — node_not's deopt check.
- * Only reached while vm->bang_redefined is set. */
+ * Only reached while c->bang_redefined is set. */
 bool
 korb_find_bang_override(CTX *c, korb_value v)
 {
@@ -8329,7 +8329,7 @@ korb_class_undef_slot(struct korb_vm *vm, KorbClass *k, korb_value cls, uint32_t
         vm->mid_undefed = p; vm->mid_undefed_cap = cap;
     }
     vm->mid_undefed[mid] = 1;
-    if (mid == korb_intern_lit(vm, "!", 1)) vm->bang_redefined = true;   /* node_not must send it now */
+    if (mid == korb_intern_lit(vm, "!", 1)) vm->ctx->bang_redefined = true;   /* node_not must send it now */
     if (UNLIKELY(korb_universal_send_p(vm, mid))) vm->send_undef_cnt++;
     else if (UNLIKELY(mid == vm->mid_new)) vm->new_undef_cnt++;   /* .new is a dispatch special case too */
     um->mid = mid; um->orig_mid = mid;
@@ -11775,7 +11775,7 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
          * dispatch → route these through the real #=== method.  Class/Regexp/
          * literal patterns keep the fast path. */
         if (KORB_PROC_P(pv.value) || KORB_OBJECT_P(pv.value) || KORB_RANGE_P(pv.value) ||
-            UNLIKELY(c->refinements != KORB_NIL || c->vm->eqq_redefined)) {   /* a refined / reopened #=== must win over korb_case_eq */
+            UNLIKELY(c->refinements != KORB_NIL || c->eqq_redefined)) {   /* a refined / reopened #=== must win over korb_case_eq */
             cur[0] = pv.value; cur[1] = KORB_REF_GET(subjref);
             RESULT er = korb_send(c, cur + 2, korb_intern_lit(c->vm, "===", 3), p->line, 1);
             if (UNLIKELY(er.state != KORB_NORMAL)) return er;
@@ -12298,7 +12298,7 @@ static RESULT korb_strary_op_send(CTX *c, korb_value *slots, korb_value l, korb_
     slots[0] = l; slots[1] = r;
     return korb_send(c, slots + 2, korb_intern(c->vm, op, (uint32_t)strlen(op)), line, 1);
 }
-#define KORB_STRARY_REDEF_P(c, l) (UNLIKELY((c)->vm->strary_op_redefined) && (KORB_STRING_P(l) || KORB_ARRAY_P(l)))
+#define KORB_STRARY_REDEF_P(c, l) (UNLIKELY((c)->strary_op_redefined) && (KORB_STRING_P(l) || KORB_ARRAY_P(l)))
 RESULT korb_cmp_slow_n(CTX *c, korb_value *slots, korb_value l, korb_value r, int op, uint32_t line) {
     static const char *const nm[] = { "<", "<=", ">", ">=" };
     if (KORB_STRARY_REDEF_P(c, l)) return korb_strary_op_send(c, slots, l, r, nm[op & 3], line);
@@ -12313,7 +12313,7 @@ RESULT korb_minus_slow_n(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs
     return korb_minus_slow(c, slots, lhs, rhs, line);
 }
 RESULT korb_str_mod_n(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t line) {
-    if (UNLIKELY(c->vm->strary_op_redefined)) return korb_strary_op_send(c, slots, KORB_REF_GET(lhs), rhs, "%", line);
+    if (UNLIKELY(c->strary_op_redefined)) return korb_strary_op_send(c, slots, KORB_REF_GET(lhs), rhs, "%", line);
     return korb_str_mod(c, slots, lhs, rhs);
 }
 RESULT korb_mul_slow_n(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t line) {
@@ -12419,7 +12419,7 @@ korb_ivar_arith_slow(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
     }
 
     korb_value val;
-    if (UNLIKELY(c->vm->basic_op_redefined)) {
+    if (UNLIKELY(c->basic_op_redefined)) {
         slots[0] = cur; slots[1] = rhs;
         val = UNWRAP(korb_send(c, slots + 2, korb_intern(c->vm, sub ? "-" : "+", 1), line, 1));
     }

@@ -1114,7 +1114,7 @@ static inline bool korb_eq_send_p_(bool redef, korb_value a, korb_value b) {
     return a != b && (UNLIKELY(redef) || korb_eq_needs_send(a) || korb_eq_needs_send(b) ||
                       korb_str_sub_p(a) || korb_str_sub_p(b));
 }
-#define KORB_EQ_REDEF(c) ((c)->vm->value_eq_redefined || (c)->vm->basic_op_redefined)
+#define KORB_EQ_REDEF(c) ((c)->value_eq_redefined || (c)->basic_op_redefined)
 #define VAL2SET(v)         ((KorbSet *)(uintptr_t)KORB_SC(v))
 #define KORB_REGEXP_P(v)   (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_REGEXP)
 /* KorbRegexp::flags bit for an allocated-but-not-yet-#initialize'd payload (a
@@ -1463,17 +1463,7 @@ struct korb_vm {
     const struct korb_locals_info **eval_locals;   /* an eval string's own locals, by KORB_FID_EVAL_LOCALS */
     uint32_t eval_locals_cnt, eval_locals_cap;
     struct korb_shtrans_ent { uint32_t shape, sym, child; } *shtrans;   /* (shape, ivar) → child shape (korb_shape_transition) */
-    /* set when a user redefines a node-fastpathed basic op (+,-,*,/,%,<,<=,>,>=)
-     * on Integer/Float; the arithmetic/compare nodes then deopt to a real send
-     * so the redefinition is honored (CRuby basic-op-redefined semantics). */
-    bool basic_op_redefined;
     uint32_t time_iv[3];        /* @__t / @__ns / @__subns: interned once (every Time method reads them) */
-    bool strary_op_redefined;   /* a String/Array basic operator reopened after boot: their node fast paths send */
-    /* `==` redefined on a builtin OTHER than Integer/Float (String, Complex, …):
-     * node_eq's korb_value_eq shortcut has to give way to a real send.  Separate
-     * from basic_op_redefined so it costs one cold branch, not the arithmetic
-     * fast paths. */
-    bool value_eq_redefined;
     bool num_to_f_redefined;        /* Integer#to_f / Rational#to_f reopened: Math sends it (rb_to_float's basic_to_f_p) */
     bool exc_backtrace_redefined;   /* some Exception class reopened #backtrace: raise sends it (rb_get_backtrace) */
     bool exc_set_backtrace_redefined;   /* … or #set_backtrace: the captured backtrace is handed to it (setup_exception) */
@@ -1483,8 +1473,6 @@ struct korb_vm {
     struct korb_srcrec { uint32_t fsym; uint8_t kind; int32_t first_line; uint64_t digest; char *src; uint32_t len; } *srcrecs;
     uint32_t srcrec_cnt, srcrec_cap;
     bool keep_script_lines;      /* RubyVM.keep_script_lines: eval keeps its source */
-    /* `===` reopened on a builtin whose values case/when and `in` compare without a send (Symbol, String, nil, …) */
-    bool eqq_redefined;
     /* set the first time a `using` activates a refinement (docs/refinements.md).
      * Same deopt-flag pattern as basic_op_redefined: while false the dispatch
      * paths are untouched; once true the inline/call caches stop being filled so
@@ -1739,10 +1727,7 @@ struct korb_vm {
     /* set when Array#<< is redefined: node_shl's Array fast path then deopts. */
     bool arr_shl_redefined;
     bool str_shl_redefined;                                   /* String#<< reopened: node_shl stops appending in place */
-    /* set when any class defines `!`: node_not then dispatches instead of
-     * negating in place (BasicObject proxies such as Delegator rely on it). */
-    bool bang_redefined;
-    /* C calls traced: the op deopt flags above are forced on, their own values parked here (korb_trace_force_ops) */
+    /* C calls traced: CTX's op deopt flags are forced on, their own values parked here (korb_trace_force_ops) */
     bool ops_trace_forced;
     uint8_t ops_trace_saved;
     bool module_in_module;   /* some module includes / prepends a module: is_a? must look through nested ones */
@@ -2016,6 +2001,12 @@ struct CTX_struct {
     const char *cstack_limit;/* native C stack floor + margin — the AST walker
                               * recurses on the C stack, so frame push checks
                               * this too (CRuby-style machine stack check) */
+    /* builtin op reopened: the node computing it in place sends instead.  VM-wide; here (one CTX per VM) so a node reads it off c */
+    bool basic_op_redefined;    /* Integer/Float/Rational + - * / % < <= > >= == != -@ & | ^ << >> === (korb_check_basic_op_redef) */
+    bool strary_op_redefined;   /* a String/Array basic operator, after boot */
+    bool value_eq_redefined;    /* `==` on another builtin (String, Complex, …): node_eq's korb_value_eq shortcut */
+    bool eqq_redefined;         /* `===` on a builtin that case/when and `in` compare without a send (Symbol, String, nil, …) */
+    bool bang_redefined;        /* `!` in any class: node_not (BasicObject proxies such as Delegator) */
     struct ASTroGC *astro_gc;
     /* Non-local-return target: the home method frame base a block's `return`
      * should unwind to (NULL = a plain method-level return, consumed by the
