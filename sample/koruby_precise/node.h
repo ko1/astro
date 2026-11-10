@@ -203,6 +203,7 @@ struct korb_inlcache {
                                       * a builtin class's Ruby method with an entry, and this is the receiver's tag code korb_send_alt
                                       * compares (korb_recv_tag_is) */
     uint32_t smid;                   /* KORB_IC_SEND: the name `send(:name, ...)` resolved (in kind's pad) */
+    korb_value fid;                  /* m | KORB_FID_METHOD: the callee frame's identity, stored with one load */
 };
 
 /* node_head.h provides NodeKind, per-node structs, the Node union, and
@@ -1588,7 +1589,7 @@ node_dispatcher_func_t korb_hot_tramp(void);   /* main.c: the weave trampoline a
 static inline __attribute__((always_inline, no_stack_protector)) RESULT
 korb_invoke_entry_ic(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc)
 {
-    korb_id_set(slots - argc, (korb_value)((uintptr_t)ic->m | KORB_FID_METHOD));   /* the callee frame's identity */
+    korb_id_set(slots - argc, ic->fid);   /* the callee frame's identity */
     /* the body's dispatcher now, not the one cached at fill: a body still on the weave trampoline when the
      * site filled stays there otherwise (each call went through korb_first_dispatch's forward, 16% of o.m0) */
 #if defined(ASTRO_SD_PATCH)
@@ -1790,6 +1791,7 @@ korb_ic_fill_raw(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t valid, k
 {
     if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) && m != NULL && KORB_TRACE_C_KIND_P(m)) valid = 0;   /* a C method traced: never hit */
     ic->klass = LIKELY(valid != 0) ? klass : KORB_IC_NONE; ic->m = m; ic->def_class = def_class; ic->kind = kind;
+    ic->fid = (korb_value)((uintptr_t)m | KORB_FID_METHOD);
     ic->body = NULL; ic->ekey = KORB_IC_NONE;
     if (UNLIKELY(valid == 0)) { ic->cfunc_ok = 0; ic->smid = 0; return; }
     if (UNLIKELY(ic->reg_next == NULL)) korb_ic_register(vm, ic, mid);
