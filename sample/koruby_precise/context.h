@@ -1456,6 +1456,7 @@ struct korb_vm {
     struct Node **refine_cross;   /* blocks handed to a method under another refinement set (their yields switch back) */
     uint32_t refine_cross_cnt, refine_cross_cap;
     uint32_t boot_sym_cnt;        /* sym_cnt when the prelude finished: an @__x named before it is koruby's own */
+    uint32_t boot_repo_from, boot_repo_end;   /* code repo the boot registered (rubygems, -r): a PG bake makes them no PGSD */
     bool parse_anon_cref;         /* the eval(String) being parsed runs under an unnamed class (class_eval) */
     bool parse_cref_top;          /* … or under the top-level cref (Kernel#eval of a top-level binding) */
     int32_t parse_eval_trio;      /* … in a method keeping its block: that block trio's frame offset (-1: none) */

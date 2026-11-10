@@ -1264,8 +1264,10 @@ bake_code_store(CTX *c, NODE *ast)
         for (uint32_t i = bake_from(); i < code_repo_count(); i++) {
             if (code_repo_skip_specialize_at(i)) continue;
             NODE *const b = code_repo_body_at(i);
+            /* the boot's code is the same for every program and runs once: preload_store's plain SD, not a PGSD */
+            const bool boot = i >= c->vm->boot_repo_from && i < c->vm->boot_repo_end;
             /* EXPERIMENT PGSITE: only a body with a hint somewhere in it is a PGSD; the rest keep SD_<Horg> (as a plain bake) */
-        korb_cs_compile(b, (ty && hash_node_opt(b) != korb_hash_node(b)) ? korb_body_loc(c->vm, b) : NULL);
+        korb_cs_compile(b, (ty && !boot && hash_node_opt(b) != korb_hash_node(b)) ? korb_body_loc(c->vm, b) : NULL);
         }
     }
     const double t1 = korb_pg_now(), u1 = korb_pg_child_cpu();
@@ -2527,6 +2529,7 @@ main(int argc, char *argv[])
     c->vm->parsing_main = true;
     NODE *ast = koruby_parse_source(c, src, src_len, src_name, true);
     c->vm->parsing_main = false;
+    c->vm->boot_repo_from = code_repo_count();
     c->vm->defer_syntax_exit = false;
     if (UNLIKELY(c->vm->syntax_report != NULL)) {   /* reported after -r (below); -c / --dump-ast stop here */
         if (OPTION.syntax_check && c->vm->syntax_main_msg) {   /* CRuby's -c: "ruby: file:N: message (SyntaxError)", then the snippet */
@@ -2866,6 +2869,7 @@ main(int argc, char *argv[])
                 VAL2BIND(tbv)->name_cnt = main_local_cnt;
             }
         }
+        c->vm->boot_repo_end = code_repo_count();
         struct timespec t0, t1;
         clock_gettime(CLOCK_MONOTONIC, &t0);
 #if KORB_BONSAI_TRACE
