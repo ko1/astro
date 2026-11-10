@@ -242,10 +242,12 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
 }
 
 /* The value several arguments travel as between resume and Fiber.yield:
- * none → nil, one → itself, more → an Array (CRuby). */
-static RESULT korb_fiber_pack(CTX *c, korb_value *slots, korb_slice a) {
+ * none → nil, one → itself, more → an Array (CRuby).  Only a fiber's first values are its block's
+ * arguments (keywords included); any other is a plain value, so the call's kwargs mark ends here. */
+static RESULT korb_fiber_pack(CTX *c, korb_value *slots, korb_slice a, bool block_args) {
     const uint32_t n = KORB_SLICE_LEN(a);
     if (n == 0) return RESULT_OK(KORB_NIL);
+    if (!block_args) korb_kwargs_unmark(KORB_SLICE_GET(a, n - 1));
     if (n == 1) return RESULT_OK(KORB_SLICE_GET(a, 0));
     slots[0] = UNWRAP(korb_ary_new(c, slots, n));
     for (uint32_t i = 0; i < n; i++) CHECK(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_GET(a, i)));
@@ -268,7 +270,7 @@ korb_m_fiber_resume(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     if (UNLIKELY(rep->transferred))   /* CRuby: a transferred fiber is not resumable */
         return korb_raise_fiber_error(c, slots, "attempt to yield on a not resumed fiber");
     if (rep->fstate == 0) rep->start_splat = KORB_SLICE_LEN(a) == 0 ? 2 : KORB_SLICE_LEN(a) > 1;   /* the block takes them as its arguments */
-    const korb_value xfer = UNWRAP(korb_fiber_pack(c, slots + 1, a));
+    const korb_value xfer = UNWRAP(korb_fiber_pack(c, slots + 1, a, rep->fstate == 0));
     return korb_fiber_switch_in(c, slots + 1, VAL2FIBER(KORB_REF_GET(self))->rep, xfer, 0);
 }
 
@@ -292,12 +294,12 @@ korb_m_fiber_transfer(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
         return korb_raise_fiber_error(c, slots, "fiber called across threads");
     KorbFiberRep *const self_rep = c->vm->running_fiber;
     if (UNLIKELY(rep == self_rep || (self_rep == NULL && rep == c->vm->root_fiber)))
-        return korb_fiber_pack(c, slots + 1, a);       /* to itself: hands the values straight back (CRuby) */
+        return korb_fiber_pack(c, slots + 1, a, false);       /* to itself: hands the values straight back (CRuby) */
     if (UNLIKELY(rep == c->vm->root_fiber)) {          /* down to the root, which sits at the bottom of the C stack */
         const KorbFiberRep *k = self_rep;
         while (k->resumer != NULL) k = k->resumer;
         if (!k->transferred) return korb_raise_fiber_error(c, slots, "attempt to transfer to a resuming fiber");
-        self_rep->transfer = UNWRAP(korb_fiber_pack(c, slots + 1, a));
+        self_rep->transfer = UNWRAP(korb_fiber_pack(c, slots + 1, a, false));
         self_rep->transferred = 1;
         c->vm->xfer_to = rep;
         return korb_fiber_suspend(c, slots + 1, self_rep);
@@ -308,7 +310,7 @@ korb_m_fiber_transfer(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
                 if (!k->transferred) return korb_raise_fiber_error(c, slots, "attempt to transfer to a resuming fiber");
                 break;
             }
-        self_rep->transfer = UNWRAP(korb_fiber_pack(c, slots + 1, a));
+        self_rep->transfer = UNWRAP(korb_fiber_pack(c, slots + 1, a, false));
         self_rep->transferred = 1;
         c->vm->xfer_to = rep;
         return korb_fiber_suspend(c, slots + 1, self_rep);
@@ -318,7 +320,7 @@ korb_m_fiber_transfer(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
         return korb_raise_fiber_error(c, slots, "attempt to transfer to a yielding fiber");
     rep->transferred = 1;
     if (rep->fstate == 0) rep->start_splat = KORB_SLICE_LEN(a) == 0 ? 2 : KORB_SLICE_LEN(a) > 1;
-    const korb_value xfer = UNWRAP(korb_fiber_pack(c, slots + 1, a));
+    const korb_value xfer = UNWRAP(korb_fiber_pack(c, slots + 1, a, rep->fstate == 0));
     const RESULT r = korb_fiber_switch_in(c, slots + 1, rep, xfer, 0);
     /* A finished transferred fiber hands control to the fiber that was RESUMED,
      * not to whoever transferred to it (CRuby).  If we were ourselves entered by
@@ -635,6 +637,6 @@ korb_m_fiber_yield(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     KorbFiberRep *const rep = c->vm->running_fiber;
     if (UNLIKELY(rep == NULL))
         return korb_raise_fiber_error(c, slots, "can't yield from root fiber");
-    rep->transfer = UNWRAP(korb_fiber_pack(c, slots, a));   /* several values → an Array */
+    rep->transfer = UNWRAP(korb_fiber_pack(c, slots, a, false));   /* several values → an Array */
     return korb_fiber_suspend(c, slots, rep);
 }

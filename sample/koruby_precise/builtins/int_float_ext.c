@@ -257,6 +257,7 @@ static RESULT korb_m_hash_fetch_values(CTX *c, korb_value *slots, korb_ref self,
         if (idx < 0) {
             if (block != NULL) {                          /* block form: yield the missing key, use its result */
                 slots[1] = KORB_SLICE_GET(a, j);         /* root the key across the yield */
+                korb_kwargs_unmark(slots[1]);
                 RESULT r = korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, cself);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 CHECK(korb_ary_push_val(c, slots + 2, dst, r.value));

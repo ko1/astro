@@ -565,6 +565,7 @@ static RESULT korb_m_hash_fetch(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (idx >= 0) return RESULT_OK(korb_hash_pairs(h)[2 * idx + 1]);
     if (block != NULL) {                                  /* miss: block form yields the key (wins over a default) */
         korb_value k = KORB_SLICE_GET(a, 0);
+        korb_kwargs_unmark(k);
         return korb_block_yield(c, slots, block, def_env, &k, 1, cself);
     }
     if (KORB_SLICE_LEN(a) >= 2) return RESULT_OK(KORB_SLICE_GET(a, 1));
@@ -592,6 +593,7 @@ static RESULT korb_m_hash_delete(CTX *c, korb_value *slots, korb_ref self, korb_
     if (idx < 0) {
         if (block != NULL) {                              /* miss + block: yield the key, return its result */
             korb_value k = KORB_SLICE_GET(a, 0);
+            korb_kwargs_unmark(k);
             return korb_block_yield(c, slots, block, def_env, &k, 1, cself);
         }
         return RESULT_OK(KORB_NIL);

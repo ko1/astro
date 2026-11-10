@@ -15305,6 +15305,21 @@ korb_block_yield_refined(CTX *c, korb_value *slots, NODE *block, korb_value *def
  * and the misaligned loop head cost ~4% cycles.  Pin the start. */
 __attribute__((no_stack_protector, aligned(32))) RESULT
 korb_block_yield(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
+                 const korb_value *argv, uint32_t argc, korb_value *captured_self);
+/* korb_block_yield for a C method passing its caller's arguments on (Proc#call, instance_exec, rb_yield): a block that
+ * binds them positionally ends the call's kwargs mark; a keywords / *rest / symbol block reads it (korb_block_yield_full) */
+RESULT
+korb_block_yield_c(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
+                   const korb_value *argv, uint32_t argc, korb_value *captured_self)
+{
+    if (argc != 0 && UNLIKELY(korb_kwargs_hash_p(argv[argc - 1])) && block != NULL && block != KORB_BLK_CPROC &&
+        block->head.kind == &kind_node_entry && !korb_entry_symproc(block) && !korb_entry_kw_info(block) &&
+        korb_entry_rest_slot(block) == -1)
+        korb_kwargs_unmark(argv[argc - 1]);
+    return korb_block_yield(c, slots, block, def_env, argv, argc, captured_self);
+}
+RESULT
+korb_block_yield(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
                  const korb_value *argv, uint32_t argc, korb_value *captured_self)
 {
     /* The block-shape part of the fast-path test is parse-time constant, so it
@@ -15330,7 +15345,6 @@ korb_block_yield(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
             return korb_block_yield_full(c, slots, block, def_env, argv, argc, captured_self, NULL, NULL, NULL, 0);   /* is_lam via fwd-detection inside */
         block->head.flags.yield_simple = true;
     }
-    if (argc != 0) korb_kwargs_unmark(argv[argc - 1]);    /* positional: the call-scoped kwargs mark stops here (proc.call(k: 1)) */
     /* a lone non-Array arg for a multi-param block may need #to_ary */
     if (UNLIKELY(argc == 1 && !KORB_ARRAY_P(argv[0]) && KORB_OBJECT_P(argv[0]) &&
                  block->u.node_entry.params_cnt > 1))

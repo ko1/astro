@@ -632,7 +632,7 @@ static RESULT korb_m_proc_call(CTX *c, korb_value *slots, korb_ref self, korb_sl
     else if (is_lam)   /* a lambda enforces arity + never auto-splats a single Array → the full path with is_lam */
         r = korb_block_yield_full(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 1);
     else
-        r = korb_block_yield(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0]);
+        r = korb_block_yield_c(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0]);
     if (UNLIKELY(ecref)) korb_cref_pop(c);
     if (UNLIKELY(refined)) korb_refine_pop(c);
     /* A lambda consumes only a `return` aimed at a frame staged above this call's

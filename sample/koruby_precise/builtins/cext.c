@@ -2447,7 +2447,7 @@ rb_yield_values2(int argc, const KVALUE *argv)
     if (!f || !f->block) kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_LOCALJUMP, 0, "no block given"));
     korb_value *const s = kcx_slots(c);
     for (int i = 0; i < argc; i++) s[i] = K(argv[i]);
-    return W(kcx_check(c, korb_block_yield(c, s + argc, f->block, f->def_env, s, (uint32_t)argc, f->captured_self)));
+    return W(kcx_check(c, korb_block_yield_c(c, s + argc, f->block, f->def_env, s, (uint32_t)argc, f->captured_self)));
 }
 KCX_API KVALUE rb_yield(KVALUE v) { return rb_yield_values2(1, &v); }
 KCX_API KVALUE rb_yield_values_kw(int argc, const KVALUE *argv, int kw)

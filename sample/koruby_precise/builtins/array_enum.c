@@ -2160,6 +2160,7 @@ static RESULT korb_m_ary_reduce(CTX *c, korb_value *slots, korb_ref self, korb_s
      * sym form (op=a[0]); argc 1 + block → block form with init; argc 0 → block. */
     const uint32_t na0 = KORB_SLICE_LEN(a);
     if (UNLIKELY(na0 > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", na0);
+    if (na0 != 0) korb_kwargs_unmark(KORB_SLICE_GET(a, na0 - 1));   /* positional: the seed may be yielded */
     bool sym_form = false;
     if (UNLIKELY(na0 >= 2 && block != NULL)) korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "given block not used");
     if (na0 >= 2 || (na0 == 1 && block == NULL)) {
@@ -2204,6 +2205,7 @@ static RESULT korb_m_ary_reduce(CTX *c, korb_value *slots, korb_ref self, korb_s
 }
 
 static RESULT korb_m_ary_each_with_object(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
+    korb_kwargs_unmark(KORB_SLICE_GET(a, 0));             /* positional: yielded with every element (to_enum keeps it too) */
     if (UNLIKELY(block == NULL)) {                        /* no block → self.to_enum(:each_with_object, memo) */
         slots[0] = KORB_REF_GET(self);
         slots[1] = ID2SYM(korb_intern_lit(c->vm, "each_with_object", 16));

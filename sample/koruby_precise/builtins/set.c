@@ -1423,7 +1423,7 @@ static RESULT korb_m_catch(CTX *c, korb_value *slots, korb_ref self, korb_slice 
     (void)self;
     if (UNLIKELY(block == NULL))
         return korb_raise(c, slots, KORB_E_LOCALJUMP, 0, "no block given (yield)");
-    if (KORB_SLICE_LEN(a) >= 1) slots[0] = KORB_SLICE_GET(a, 0);
+    if (KORB_SLICE_LEN(a) >= 1) { slots[0] = KORB_SLICE_GET(a, 0); korb_kwargs_unmark(slots[0]); }   /* the tag: yielded */
     else slots[0] = UNWRAP(korb_obj_new(c, slots, korb_builtin_class_obj(c->vm, KORB_C_OBJECT)));
     if (UNLIKELY(c->catch_n == c->catch_cap)) {        /* push our tag (active-catch stack) */
         const uint32_t nc = c->catch_cap ? c->catch_cap * 2 : 8;
@@ -3456,7 +3456,7 @@ static RESULT korb_obj_exec_impl(CTX *c, korb_value *slots, korb_ref self, korb_
         for (uint32_t i = 0; i < argc; i++) slots[i] = KORB_SLICE_GET(a, i);
         const uint32_t smid = argc >= 1 ? korb_cproc_symproc_mid(block, cself) : 0;
         if (smid != 0) return korb_exec_symproc(c, slots, smid, argc, KORB_REF_GET(self));
-        return korb_block_yield(c, slots + argc, block, def_env, slots, argc, cself);
+        return korb_block_yield_c(c, slots + argc, block, def_env, slots, argc, cself);
     }
     if (block->head.kind == &kind_node_entry && block->u.node_entry.symproc_mid != 0 && argc >= 1) {
         for (uint32_t i = 0; i < argc; i++) slots[i] = KORB_SLICE_GET(a, i);   /* the receiver calls: protected reachable */
@@ -3495,9 +3495,9 @@ static RESULT korb_obj_exec_impl(CTX *c, korb_value *slots, korb_ref self, korb_
             r = korb_block_yield_full(c, slots + 2 + argc, block, (korb_value *)(uintptr_t)slots[1 + argc], &slots[1], argc,
                                       &slots[0], NULL, NULL, NULL, 1);
         else
-            r = korb_block_yield(c, slots + 2 + argc, block, (korb_value *)(uintptr_t)slots[1 + argc], &slots[1], argc, &slots[0]);
+            r = korb_block_yield_c(c, slots + 2 + argc, block, (korb_value *)(uintptr_t)slots[1 + argc], &slots[1], argc, &slots[0]);
     } else {
-        r = korb_block_yield(c, slots + 1 + argc, block, def_env, &slots[1], argc, &slots[0]);
+        r = korb_block_yield_c(c, slots + 1 + argc, block, def_env, &slots[1], argc, &slots[0]);
     }
     if (UNLIKELY(refined)) korb_refine_pop(c);
     korb_vis_leave(slots[0], saved_vis);

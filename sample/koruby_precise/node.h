@@ -613,6 +613,9 @@ RESULT korb_send_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,   /
  * `captured_self`.  NEXT is folded to NORMAL. */
 RESULT korb_block_yield(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
                         const korb_value *argv, uint32_t argc, korb_value *captured_self);
+/* the same for a C method forwarding its caller's arguments (they may end in a kwargs-marked Hash) */
+RESULT korb_block_yield_c(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
+                          const korb_value *argv, uint32_t argc, korb_value *captured_self);
 /* Yield values held in C locals: they go into the cursor's first cells (rooted) before anything can
  * collect.  `argv` itself must not be a C array — the GC does not scan the C stack. */
 static inline RESULT korb_block_yield2(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,

@@ -1000,6 +1000,7 @@ static RESULT korb_m_range_tally(CTX *c, korb_value *slots, korb_ref self, korb_
 }
 static RESULT korb_m_range_each_with_object(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
+    korb_kwargs_unmark(KORB_SLICE_GET(a, 0));             /* positional: yielded with every element */
     if (UNLIKELY(block == NULL)) {                        /* no block → self.to_enum(:each_with_object, memo) */
         slots[0] = KORB_REF_GET(self);
         slots[1] = ID2SYM(korb_intern_lit(c->vm, "each_with_object", 16));
@@ -1706,6 +1707,7 @@ static RESULT korb_m_ary_reduce(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_range_reduce(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     korb_sword_t lo, hi;
     if (UNLIKELY(KORB_SLICE_LEN(a) > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", KORB_SLICE_LEN(a));
+    if (KORB_SLICE_LEN(a) != 0) korb_kwargs_unmark(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1));   /* positional: the seed may be yielded */
     if (UNLIKELY(KORB_SLICE_LEN(a) >= 2 && block != NULL)) {   /* (init, sym) wins over the block */
         korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "given block not used");
         block = NULL;

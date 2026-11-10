@@ -182,8 +182,8 @@ static RESULT korb_m_yielder_push_impl(CTX *c, korb_value *slots, korb_ref self,
             for (uint32_t i = 0; i < ac; i++) slots[3 + i] = korb_ary_ptr(VAL2ARY(slots[2]))[i];
             yn = ac;
         }
-        RESULT yr = korb_block_yield(c, slots + 3 + yn, sink->block, sink->def_env,
-                                     multi ? &slots[3] : &slots[2], yn, sink->cself);
+        RESULT yr = korb_block_yield_c(c, slots + 3 + yn, sink->block, sink->def_env,   /* y.yield(k: 1): keywords, as CRuby */
+                                       multi ? &slots[3] : &slots[2], yn, sink->cself);
         if (yr.state == KORB_BREAK && korb_break_owned(c, sink->block, sink->def_env)) { sink->broke = true; *sink->break_slot = yr.value;
             return korb_gen_bound_raise(c, slots); }
         /* Not ours: the prelude's Enumerator#each forwards the caller's literal
@@ -1471,6 +1471,7 @@ static RESULT korb_m_enum_with_index(CTX *c, korb_value *slots, korb_ref self, k
 /* with_object(o): yield (value, o) for each; return o. */
 static RESULT korb_m_enum_with_object(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
+    korb_kwargs_unmark(KORB_SLICE_GET(a, 0));             /* positional: yielded with every element */
     /* Materialize the receiver into a rooted array we can iterate over:
        - eager (0): `values` already holds the array
        - generator (3): force in place, then read `values`

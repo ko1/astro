@@ -1253,6 +1253,7 @@ static RESULT korb_m_ary_delete(CTX *c, korb_value *slots, korb_ref self, korb_s
     /* Two passes: collect the survivors (dispatching a user element's #== is
      * GC-unsafe against in-place compaction, so build a fresh `kept` array first,
      * then copy it back with no intervening dispatch). */
+    korb_kwargs_unmark(KORB_SLICE_GET(a, 0));           /* positional: given to #== and yielded */
     slots[0] = KORB_SLICE_GET(a, 0);                    /* needle (rooted) */
     slots[1] = UNWRAP(korb_ary_new(c, slots + 3, VAL2ARY(KORB_REF_GET(self))->len));   /* survivors (rooted) */
     slots[2] = KORB_NIL;                                 /* last deleted element (rooted) */
