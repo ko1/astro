@@ -167,6 +167,21 @@ korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, u
     return korb_cfunc_call(c, slots, mid, flink, argc, m);
 }
 
+/* `key` is another class than a live instance cache's and reaches the cached method itself (a base class's method on the
+ * instances of several subclasses): true from the second such change on, so the site keeps its key and calls the cached
+ * entry instead of a refill at every alternation (railsbench: korb_send_cached_full + korb_ic_fill + korb_dispatch_method).
+ * The first change refills as before: a site whose class changed for good gets its fast path back. */
+static inline bool
+korb_ic_same_method(CTX *c, struct korb_inlcache *ic, const korb_value key, const uint32_t mid)
+{
+    if (ic->kind != KORB_IC_INSTANCE || ic->klass == KORB_IC_NONE || ic->m == NULL || !KORB_CLASS_P(key)) return false;
+    korb_value def = KORB_NIL;
+    if (korb_mcache_find(c->vm, key, mid, &def) != ic->m || def != ic->def_class) return false;
+    if (ic->cflip) return true;
+    ic->cflip = 1;
+    return false;
+}
+
 /* every cache hit node_send's SD and korb_send_alt's tag test leave: one key compare, then the cached kind picks
  * the call; anything else is korb_send_cached_full's lookup and fill */
 __attribute__((no_stack_protector)) RESULT
@@ -179,7 +194,7 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint
         korb_value key = korb_value_klass(c->vm, recv);
         /* writes the word; a class without its metaclass gets one in korb_send_cached_full */
         if (UNLIKELY(key == KORB_NIL) && AROH_IS_GC_OBJECT(recv) && !KORB_CLASS_P(recv)) key = korb_dispatch_class(c, recv);
-        if (ic->klass == key && key != KORB_NIL) {
+        if ((ic->klass == key && key != KORB_NIL) || korb_ic_same_method(c, ic, key, mid)) {
             if (LIKELY(ic->kind == KORB_IC_INSTANCE)) {
                 if (m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc))
                     return korb_cfunc_call(c, slots, mid, flink, argc, m);   /* inline: the hit most sends that get here take */
@@ -949,10 +964,15 @@ korb_call_cached_in(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, s
         }
         if (UNLIKELY(!KORB_CLASS_P(key) || (vm->trace_mask & KORB_TRE_CFUNCS)))   /* C methods traced: korb_call_impl reaches korb_dispatch_method */
             return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
-        def_class = KORB_NIL;
-        m = korb_mcache_find(vm, key, mid, &def_class);
-        ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), key, m, def_class, KORB_IC_INSTANCE, argc, mid, 0);   /* a miss is cached too */
-        korb_ic_kwsite(ic, slots, argc);
+        if (korb_ic_same_method(c, ic, key, mid)) {   /* another class reaching the cached method: keep the key */
+            if (LIKELY(ic->ekey != KORB_IC_NONE)) return korb_invoke_entry_ic_c(c, slots, ic, argc);
+            m = ic->m; def_class = ic->def_class;
+        } else {
+            def_class = KORB_NIL;
+            m = korb_mcache_find(vm, key, mid, &def_class);
+            ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), key, m, def_class, KORB_IC_INSTANCE, argc, mid, 0);   /* a miss is cached too */
+            korb_ic_kwsite(ic, slots, argc);
+        }
     }
     if (UNLIKELY(m == NULL))   /* method_missing / NoMethodError, include on main */
         return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);

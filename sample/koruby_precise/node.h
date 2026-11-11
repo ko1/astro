@@ -198,7 +198,8 @@ struct korb_inlcache {
     struct Node *body;               /* = m->simple_entry (dispatch の第 2 引数) */
     korb_value ekey;                 /* = klass when body is an entry the SDs jump to, else KORB_IC_NONE: their one compare */
     uint8_t  kind;
-    uint8_t  poly;                   /* acct48: the site refilled to another method: it never binds a direct call again */
+    uint8_t  poly : 1,               /* acct48: the site refilled to another method: it never binds a direct call again */
+             cflip : 1;              /* the site's class changed once for the same method: further changes keep the key (korb_ic_same_method) */
     uint8_t  dc_bound;               /* EXPERIMENT acct48: korb_entry_call bound a call to this cache (vm->dc_tab has it) */
     uint8_t  cfunc_ok;               /* EXPERIMENT acct46: 0 = no; else m is a C method callable with this site's argc, or (dispatch != NULL)
                                       * a builtin class's Ruby method with an entry, and this is the receiver's tag code korb_send_alt
