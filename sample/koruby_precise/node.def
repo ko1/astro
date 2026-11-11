@@ -4684,16 +4684,13 @@ node_ivar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, uint32_t nam
     (void)n;
     if (LIKELY(KORB_OBJECT_P(slots[self_off]))) {
         KorbObject *const o = VAL2OBJ(slots[self_off]);
-        if (LIKELY(o->shape_id == ic->shape_id && !(o->head.flags & KORB_FL_FROZEN))) {   /* hit: existing ivar at known slot */
-            ARO_STORE(c, o, &korb_items_data(o->ivars)[ic->slot], val);   /* inline WB fast path (no PLT call) */
-            return RESULT_OK(val);
-        }
-        /* the cached transition (an `initialize` adding this ivar): new shape + store, when the
-         * values array has room; growing / anything else takes korb_ivar_set */
-        if (o->shape_id == ic->from_shape && ic->from_shape != 0 && o->ivars != NULL &&
-            (uint32_t)ic->slot < o->ivar_capa && !(o->head.flags & KORB_FL_FROZEN)) {
+        const uint32_t sh = o->shape_id;
+        /* a hit (existing ivar at its known slot) or the cached transition (an `initialize` adding it, when the values
+         * array has room) is the same store: one test with & so a site of either kind falls through (§20.30) */
+        const bool tr = (sh == ic->from_shape) & (ic->from_shape != 0) & (o->ivars != NULL) & ((uint32_t)ic->slot < o->ivar_capa);
+        if (LIKELY(((sh == ic->shape_id) | tr) && !(o->head.flags & KORB_FL_FROZEN))) {
             o->shape_id = ic->shape_id;
-            ARO_STORE(c, o, &korb_items_data(o->ivars)[ic->slot], val);
+            ARO_STORE(c, o, &korb_items_data(o->ivars)[ic->slot], val);   /* inline WB fast path (no PLT call) */
             return RESULT_OK(val);
         }
     }
