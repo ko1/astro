@@ -472,6 +472,18 @@ korb_new_with_init(CTX *c, korb_value *slots, korb_value flink, uint32_t argc, s
             return RESULT_OK(base[-1]);    /* the (possibly moved) obj */
         }
         base[-1] = obj;                    /* stage obj as self at recv_slot (slots[-argc-1]) */
+        if (init->kind == KORB_METHOD_ISEQ && init->simple_entry != NULL && argc == (uint32_t)init->params_cnt && framed &&
+            LIKELY(c->refinements == KORB_NIL)) {
+            /* a fixed-arity initialize that is not is_simple for using a block (its zsuper: `def initialize(a) = (@a = a; super)`)
+             * gets none from a blockless `new`: its entry, which zeroes the block cells, as korb_super's fast path
+             * (korb_dispatch_method's generic bind took 2/3 of such a new) */
+            if (argc != 0) korb_kwargs_unmark_pos(c, slots, &slots[-1]);   /* C's argv: the entry does not look */
+            korb_id_set(base, (korb_value)((uintptr_t)init | KORB_FID_METHOD));
+            NODE *const e = init->simple_entry;
+            const RESULT ir = (*e->head.dispatcher)(c, e, slots);
+            if (UNLIKELY(ir.state != KORB_NORMAL)) return korb_call_ret_cold(c, ir, flink, vm->mid_initialize, korb_id_get(base));
+            return RESULT_OK(base[-1]);    /* the (possibly moved) obj */
+        }
         if (korb_opt_call_p(init, argc) && LIKELY(c->refinements == KORB_NIL)) {   /* psych's Node#initialize: 1.9M per load */
             const RESULT ir = korb_invoke_opt(c, slots, init, argc, korb_flink_line(flink), vm->mid_initialize);
             if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
