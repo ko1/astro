@@ -177,12 +177,12 @@ korb_ptab_slot(const struct korb_vm *const vm, const struct korb_inlcache *const
     return &vm->ptab[h & (KORB_PTAB_N - 1)];
 }
 static inline const struct korb_ptab_ent *
-korb_ptab_find(const CTX *const c, const struct korb_inlcache *const ic, const korb_value klass)
+korb_ptab_find(const CTX *const c, const struct korb_inlcache *const ic, const korb_value klass, const uint32_t mid, const uint32_t argc)
 {
     const struct korb_vm *const vm = c->vm;
     if (vm->ptab == NULL || (vm->trace_mask & KORB_TRE_CFUNCS)) return NULL;
     const struct korb_ptab_ent *const e = korb_ptab_slot(vm, ic, klass);
-    return (e->serial == vm->method_serial && e->ic == ic && e->klass == klass) ? e : NULL;
+    return (e->serial == vm->method_serial && e->ic == ic && e->klass == klass && e->mid == mid && e->argc == argc) ? e : NULL;
 }
 /* the pair a miss resolved, kept when a call can go straight to it (the entry for this argc, or a C method taking it)
  * as an instance cache hit would; marked looked, so a change of it bumps method_serial */
@@ -203,6 +203,7 @@ korb_ptab_put(CTX *const c, const struct korb_inlcache *const ic, const korb_val
     korb_mid_looked(vm, mid); korb_class_mark_looked(klass, mid);
     struct korb_ptab_ent *const e = korb_ptab_slot(vm, ic, klass);
     e->serial = vm->method_serial; e->ic = ic; e->klass = klass; e->m = m; e->def_class = def_class; e->body = body;
+    e->mid = mid; e->argc = argc;
     return e;
 }
 static __attribute__((noinline, no_stack_protector)) RESULT
@@ -244,7 +245,7 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint
         /* writes the word; a class without its metaclass gets one in korb_send_cached_full */
         if (UNLIKELY(key == KORB_NIL) && AROH_IS_GC_OBJECT(recv) && !KORB_CLASS_P(recv)) key = korb_dispatch_class(c, recv);
         if (ic->pmulti && ic->klass != key && key != KORB_NIL) {   /* a polymorphic site's other class */
-            const struct korb_ptab_ent *const pe = korb_ptab_find(c, ic, key);
+            const struct korb_ptab_ent *const pe = korb_ptab_find(c, ic, key, mid, argc);
             if (pe != NULL) return korb_ptab_call(c, slots, mid, flink, argc, pe);
         }
         if ((ic->klass == key && key != KORB_NIL) || korb_ic_same_method(c, ic, key, mid)) {
@@ -1039,7 +1040,7 @@ korb_call_cached_in(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, s
         if (UNLIKELY(!KORB_CLASS_P(key) || (vm->trace_mask & KORB_TRE_CFUNCS)))   /* C methods traced: korb_call_impl reaches korb_dispatch_method */
             return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
         if (ic->pmulti) {   /* a polymorphic site's other class, as korb_send_cached */
-            const struct korb_ptab_ent *const pe = korb_ptab_find(c, ic, key);
+            const struct korb_ptab_ent *const pe = korb_ptab_find(c, ic, key, mid, argc);
             if (pe != NULL) return korb_ptab_call(c, slots, mid, flink, argc, pe);
         }
         if (korb_ic_same_method(c, ic, key, mid)) {   /* another class reaching the cached method: keep the key */

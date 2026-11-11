@@ -1949,6 +1949,7 @@ struct korb_vm {
     struct korb_ptab_ent {
         uint64_t serial; const struct korb_inlcache *ic; korb_value klass;
         struct korb_method *m; korb_value def_class; struct Node *body;
+        uint32_t mid, argc;   /* a splat / empty-** site calls with several argc: the entry is this one's */
     } *ptab;
 };
 #define KORB_PTAB_N 4096u
