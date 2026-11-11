@@ -4139,7 +4139,7 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
             const bool cfn = !in_block && m != NULL && m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc) &&
                              !(c->vm->trace_mask & KORB_TRE_CFUNCS);
             sc->e = e; sc->cfn = cfn; sc->flink = korb_flink_from_base(c, frame_base, korb_flink_line_bits(line), &slots[1]);
-            sc->ecell = e != NULL || cfn ? entry_cell : 0; sc->ecellb = (e != NULL || cfn) && !m->uses_block ? entry_cell : 0;
+            sc->ecell[0] = e != NULL || cfn ? entry_cell : 0; sc->ecell[1] = (e != NULL || cfn) && !m->uses_block ? entry_cell : 0;
         }
     } else m = korb_super_find(c, mid, entry_cell, self, &found_def);
     const korb_value def_class = (((uintptr_t)entry_cell & 7u) == KORB_FID_METHOD)

@@ -172,11 +172,11 @@ struct korb_fscache { uint32_t idx_plus1; };
 /* a super site's last answer: (self's class, the running entry) → method.  Without a pinned class space it dies at
  * every GC (method_serial bumps) and is refilled from the forwarded vm->scache; a site rarely sees a second (class, entry). */
 /* What korb_super would do for the site's argc without its cascade — call e (an entry), or m when cfn (a C method of that
- * arity) — keyed by the frame's identity cell: ecell without a block, ecellb with one (only when m ignores blocks); 0 for
+ * arity) — keyed by the frame's identity cell: ecell[0] without a block, ecell[1] with one (only when m ignores blocks); 0 for
  * neither.  flink: the link korb_super stores for the site (a function of it: its line and frame distance).  Only the
  * fixed-argc nodes read them (korb_super_sd_ok), on korb_super's own window. */
 struct korb_supcache { uint64_t serial; korb_value klass; const struct korb_method *cur; struct korb_method *m; korb_value def_class;
-                       korb_value ecell, ecellb; struct Node *e; korb_value flink; bool cfn; };
+                       korb_value ecell[2]; struct Node *e; korb_value flink; bool cfn; };
 void korb_supcache_register(struct korb_vm *vm, struct korb_supcache *sc);
 
 /* Fat inline cache: besides the resolved entry it copies what the simple-ISEQ
@@ -1743,13 +1743,13 @@ korb_super_cfunc(CTX *c, korb_value *slots, const struct korb_method *m, uint32_
     return r;
 }
 
-/* A fixed-argc super site whose cache holds korb_super's entry or C-method arm for this frame (sc->ecell / ecellb) and self's klass word.  A
+/* A fixed-argc super site whose cache holds korb_super's entry or C-method arm for this frame (sc->ecell[block?]) and self's klass word.  A
  * keywords-marked or ruby2_keywords last arg is left to korb_super (it unmarks / copies it). */
 static inline __attribute__((always_inline)) bool
 korb_super_sd_ok(const CTX *c, const struct korb_supcache *sc, korb_value dc, korb_value self, korb_value bi,
                  const korb_value *const args, uint32_t argc)
 {
-    return ((uintptr_t)bi & 1u ? sc->ecellb : sc->ecell) == dc && AROH_IS_GC_OBJECT(self) && sc->klass == korb_hdr_klass(self) &&
+    return sc->ecell[(uintptr_t)bi & 1u] == dc && AROH_IS_GC_OBJECT(self) && sc->klass == korb_hdr_klass(self) &&
            sc->serial == c->vm->method_serial && LIKELY(c->refinements == KORB_NIL) &&
            (argc == 0 || !(KORB_HASH_P(args[argc - 1]) && (((const AroObjectHeader *)(uintptr_t)args[argc - 1])->flags & (KORB_FL_KWARGS | KORB_FL_R2K))));
 }
