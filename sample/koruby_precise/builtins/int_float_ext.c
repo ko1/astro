@@ -568,10 +568,10 @@ static RESULT korb_m_hash_replace(CTX *c, korb_value *slots, korb_ref self, korb
 static bool korb_copy_hook_user_p(CTX *c, const korb_value v, const uint32_t hook_mid) {
     const korb_value k = korb_dispatch_class(c, v);
     if (!KORB_CLASS_P(k)) return false;
-    korb_value def = KORB_NIL;
-    const struct korb_method *const h = korb_class_find_method(k, hook_mid, &def);
+    korb_value def = KORB_NIL;   /* through the method cache: every String / Array / Hash copy asks (railsbench: 2 walks a copy, 1% of instructions) */
+    const struct korb_method *const h = korb_mcache_find(c->vm, k, hook_mid, &def);
     if (h != NULL && def != korb_builtin_class_obj(c->vm, KORB_C_OBJECT) && def != c->vm->kernel_mod) return true;   /* a user's initialize_dup / _clone */
-    const struct korb_method *const ic = korb_class_find_method(k, korb_intern_lit(c->vm, "initialize_copy", 15), NULL);
+    const struct korb_method *const ic = korb_mcache_find(c->vm, k, korb_intern_lit(c->vm, "initialize_copy", 15), &def);
     if (ic == NULL || ic->kind != KORB_METHOD_CFUNC) return ic != NULL;
     return !(ic->rfn == korb_m_str_replace || ic->rfn == korb_m_ary_replace || ic->rfn == korb_m_hash_replace);
 }

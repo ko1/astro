@@ -2169,7 +2169,27 @@ static RESULT korb_m_str_swapcase(CTX *c, korb_value *slots, korb_ref self, korb
     RESULT oo = korb_str_case_opts(c, slots, a, 3); if (UNLIKELY(oo.state != KORB_NORMAL)) return oo;
     return korb_str_transform(c, slots, self, 3, (int)FIX2LONG(oo.value));
 }
-/* ljust(0)/rjust(1)/center(2) — char-width padding via a transient buffer */
+/* n pad characters, whole characters of pb cycled from its start (each side starts over): their bytes, and writing them */
+static size_t korb_str_pad_bytes(const CTX *c, const uint32_t penc, const char *const pb, const uint32_t pl, const uint32_t n) {
+    if (pl == 1) return n;
+    size_t b = 0; uint32_t po = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t cl = korb_str_char_bytes(c->vm, penc, (const unsigned char *)pb, po, pl);
+        b += cl; po += cl; if (po >= pl) po = 0;
+    }
+    return b;
+}
+static char *korb_str_pad_fill(const CTX *c, const uint32_t penc, const char *const restrict pb, const uint32_t pl, const uint32_t n, char *restrict out) {
+    if (pl == 1) { memset(out, pb[0], n); return out + n; }
+    uint32_t po = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t cl = korb_str_char_bytes(c->vm, penc, (const unsigned char *)pb, po, pl);
+        memcpy(out, pb + po, cl); out += cl; po += cl; if (po >= pl) po = 0;
+    }
+    return out;
+}
+/* ljust(0)/rjust(1)/center(2) — the result's length first, then one String written in place (as rb_str_justify: an
+ * open_memstream per call faulted in a fresh page each time, railsbench's Base64.urlsafe_decode64) */
 static RESULT korb_str_pad(CTX *c, korb_value *slots, korb_ref self, korb_slice a, int mode) {
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || KORB_SLICE_LEN(a) > 2))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", (unsigned)KORB_SLICE_LEN(a));
@@ -2199,29 +2219,24 @@ static RESULT korb_str_pad(CTX *c, korb_value *slots, korb_ref self, korb_slice 
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
     const uint32_t ncp = korb_str_bchars(c, KORB_REF_GET(self), s->len);
     if (width <= (korb_sword_t)ncp) return korb_str_slice_new(c, slots, self, 0, s->len);
-    uint32_t total_pad = (uint32_t)width - ncp;
-    uint32_t left = mode == 1 ? total_pad : mode == 2 ? total_pad / 2 : 0;
-    uint32_t right = total_pad - left;
+    const uint64_t total_pad = (uint64_t)width - ncp;
+    if (UNLIKELY(total_pad > KORB_STR_CAPA_MAX)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "argument too big");
+    const uint32_t left = mode == 1 ? (uint32_t)total_pad : mode == 2 ? (uint32_t)total_pad / 2 : 0;
+    const uint32_t right = (uint32_t)total_pad - left;
     const char *pb = padstr ? korb_str_ptr(padstr) : " ";
-    uint32_t pl = padstr ? padstr->len : 1;
+    const uint32_t pl = padstr ? padstr->len : 1;
     const uint32_t penc = padstr ? KORB_STR_ENC(padv) : KORB_ENC_USASCII;
-    char *buf = NULL; size_t sz = 0;
-    FILE *ms = open_memstream(&buf, &sz);
-    if (!ms) { fprintf(stderr, "koruby_precise: open_memstream failed\n"); abort(); }
-    /* pad cycles whole *characters* of padstr, not bytes */
-    #define PAD_EMIT(n) do { uint32_t po_ = 0; \
-        for (uint32_t i_ = 0; i_ < (n); i_++) { \
-            const uint32_t cl_ = korb_str_char_bytes(c->vm, penc, (const unsigned char *)pb, po_, pl); \
-            fwrite(pb + po_, 1, cl_, ms); po_ += cl_; if (po_ >= pl) po_ = 0; } } while (0)
-    PAD_EMIT(left);
-    fwrite(korb_str_ptr(s), 1, s->len, ms);
-    PAD_EMIT(right);
-    #undef PAD_EMIT
-    fclose(ms);
-    RESULT r = korb_str_new(c, slots, buf ? buf : "", (uint32_t)sz);
-    free(buf);
-    if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, renc);
-    return r;
+    const size_t lb = korb_str_pad_bytes(c, penc, pb, pl, left), rb = korb_str_pad_bytes(c, penc, pb, pl, right);
+    if (UNLIKELY(lb + s->len + rb > KORB_STR_CAPA_MAX)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "argument too big");
+    const uint32_t olen = (uint32_t)(lb + s->len + rb);
+    KorbString *const r = korb_str_alloc(c, slots + 1, olen);   /* may move self and the pad (slots[0]) */
+    s = VAL2STR(KORB_REF_GET(self));
+    if (padstr) pb = korb_str_ptr(VAL2STR(slots[0]));
+    char *p = korb_str_pad_fill(c, penc, pb, pl, left, korb_str_ptr(r));
+    memcpy(p, korb_str_ptr(s), s->len);
+    korb_str_pad_fill(c, penc, pb, pl, right, p + s->len);
+    KORB_STR_ENC_SET((korb_value)r, renc);
+    return RESULT_OK((korb_value)r);
 }
 static RESULT korb_m_str_ljust(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { return korb_str_pad(c, slots, self, a, 0); }
 static RESULT korb_m_str_rjust(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { return korb_str_pad(c, slots, self, a, 1); }
