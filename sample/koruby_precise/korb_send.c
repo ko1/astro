@@ -2378,6 +2378,21 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 }
                 if (uinit) {
                     korb_value *ibase = slots - argc;
+                    /* korb_new_with_init's entry for a blockless new (SafeBuffer#initialize(str = ""), HWIA / InheritableOptions:
+                     * railsbench 37k an iteration went the generic bind); slots[0..1] are the entry's locals, the instance stays in
+                     * the frame's self cell */
+                    NODE *const e = block != NULL || UNLIKELY(c->refinements != KORB_NIL) || (vm->refinements_active && uinit->refine_set != KORB_NIL) ? NULL
+                                  : uinit->simple_entry != NULL && argc == (uint32_t)uinit->params_cnt ? uinit->simple_entry
+                                  : uinit->opt_entries != NULL && argc >= uinit->req_cnt && argc <= (uint32_t)uinit->params_cnt ? uinit->opt_entries[argc - uinit->req_cnt]
+                                  : NULL;
+                    if (e != NULL) {
+                        if (argc != 0) korb_kwargs_unmark_pos(c, slots + 2, &slots[-1]);   /* C's argv: the entry does not look */
+                        ibase[-1] = slots[1];
+                        korb_id_set(ibase, (korb_value)((uintptr_t)uinit | KORB_FID_METHOD));
+                        const RESULT er = (*e->head.dispatcher)(c, e, slots);
+                        if (UNLIKELY(er.state != KORB_NORMAL)) return korb_call_ret_cold(c, er, korb_flink_make(line, 0), imid, korb_id_get(ibase));
+                        return RESULT_OK(ibase[-1]);   /* the (possibly moved) instance */
+                    }
                     RESULT ir = korb_invoke_method(c, slots, uinit, argc, line, imid, slots[1], idef, block, def_env, KORB_CSELF_VAL(captured_self));
                     KORB_NEW_INIT_CHECK(ir, block, def_env);
                     return RESULT_OK(ibase[-1]);   /* the (possibly moved) instance */
