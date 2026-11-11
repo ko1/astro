@@ -16686,7 +16686,8 @@ korb_sdi_init(CTX *c)
             vm->sdi_fn[k][j] = (m == NULL || m->kind != KORB_METHOD_CFUNC) ? NULL
                              : !m->uses_block ? m->rfn
                              : blk_ok ? (korb_method_fn)(uintptr_t)m->rbfn : NULL;
-            if (vm->sdi_fn[k][j] != NULL) ((struct korb_method *)(uintptr_t)m)->sdi_k = k;   /* KORB_SDI_HIT's one compare */
+            /* KORB_SDI_HIT's one compare.  The first kind of an entry stays (korb_sdi_kind_at picks the arity's one) */
+            if (vm->sdi_fn[k][j] != NULL && m->sdi_k == 0) ((struct korb_method *)(uintptr_t)m)->sdi_k = k;
         }
         /* an unused cell repeats a real one: a NULL there would match a Ruby method's
          * (NULL) rfn in KORB_SDI_HIT and call it.  All NULL = never matched (korb_sdi_never). */

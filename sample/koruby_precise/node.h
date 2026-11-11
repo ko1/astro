@@ -1922,6 +1922,18 @@ static inline struct korb_inlcache *korb_ic_scratch_init(struct korb_inlcache *i
 }
 /* mid: the name the cache resolves, whose change flushes it (korb_ic_flush_mid).  valid 0 (a refined site, a traced
  * C method): fill the fields for the caller but leave the cache empty */
+/* the kind a site of `argc` arguments marks: one entry stands for two kinds at adjacent arities ("[]" 1 / 2, "[]=" 2 / 3,
+ * "join" 0 / 1); m->sdi_k is the first.  With one kind per entry the second overwrote it and the first's sites never hit. */
+static inline uint8_t
+korb_sdi_kind_at(const struct korb_method *const m, const uint32_t argc)
+{
+    switch (m->sdi_k) {
+      case KORB_SDI_AREF1: return argc == 2 ? KORB_SDI_AREF2 : KORB_SDI_AREF1;
+      case KORB_SDI_ASET2: return argc == 3 ? KORB_SDI_ASET3 : KORB_SDI_ASET2;
+      case KORB_SDI_JOIN0: return argc == 1 ? KORB_SDI_JOIN1 : KORB_SDI_JOIN0;
+      default: return m->sdi_k;
+    }
+}
 static inline void
 korb_ic_fill_raw(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t valid, korb_value klass, struct korb_method *m,
                  korb_value def_class, uint8_t kind, uint32_t argc, uint32_t mid)
@@ -1933,8 +1945,9 @@ korb_ic_fill_raw(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t valid, k
     if (UNLIKELY(valid == 0)) { ic->cfunc_ok = 0; ic->smid = 0; return; }
     if (UNLIKELY(ic->reg_next == NULL)) korb_ic_register(vm, ic, mid);
     ic->cfunc_ok = 0;   /* EXPERIMENT acct46: what the SD may call itself (the tag test / class compare selects it) */
-    ic->smid = (kind == KORB_IC_INSTANCE && m != NULL && m->sdi_k && !korb_sdi_singleton_off(klass, m->sdi_k))
-                   ? (KORB_SDI_MARK | m->sdi_k) : 0;   /* the AOT inline send's one-word hit test (KORB_SDI_HIT) */
+    const uint8_t sk = m != NULL ? korb_sdi_kind_at(m, argc) : 0;
+    ic->smid = (kind == KORB_IC_INSTANCE && sk && !korb_sdi_singleton_off(klass, sk))
+                   ? (KORB_SDI_MARK | sk) : 0;   /* the AOT inline send's one-word hit test (KORB_SDI_HIT) */
     if (m != NULL && m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)) {
         if (kind == KORB_IC_INSTANCE) ic->cfunc_ok = korb_bi_tag_code(vm, klass);
     }
