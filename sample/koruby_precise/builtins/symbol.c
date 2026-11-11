@@ -576,10 +576,18 @@ static RESULT korb_proc_call_ends(CTX *c, korb_value *slots, korb_value pv, RESU
 /* korb_proc_call_inl's way out after a block that did not just return (node.h): the yield's tail, then Proc#call's ends */
 RESULT
 korb_proc_call_tail(CTX *c, korb_value *slots, uint32_t argc, NODE *block, korb_value *bf1, uint32_t blocals, RESULT r,
-                    const korb_value *from)
+                    const korb_value *from, const bool is_lam)
 {
-    r = korb_block_yield_tail(c, slots, block, bf1, blocals, r);
-    return korb_proc_call_ends(c, slots, slots[-(korb_sword_t)argc - 1], r, false, from);   /* the Proc: the staged receiver */
+    r = korb_block_yield_tail(c, slots, block, bf1, blocals, r, is_lam);
+    if (UNLIKELY(is_lam)) {   /* as korb_m_proc_call: a `return` aimed at or above the cursor (its body, a block in it) and its own `break` end it */
+        if (r.state == KORB_RETURN && (c->return_target == NULL || c->return_target >= slots)) {
+            c->return_target = NULL;
+            r.state = KORB_NORMAL;
+        }
+        if (r.state == KORB_BREAK && c->break_blk == NULL) r.state = KORB_NORMAL;
+        if (LIKELY(r.state == KORB_NORMAL)) return r;
+    }
+    return korb_proc_call_ends(c, slots, slots[-(korb_sword_t)argc - 1], r, is_lam, from);   /* the Proc: the staged receiver */
 }
 static RESULT korb_m_proc_call(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KorbProc *p = VAL2PROC(KORB_REF_GET(self));
@@ -638,8 +646,14 @@ static RESULT korb_m_proc_call(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (block != NULL && (block == KORB_BLK_CPROC || block->head.kind == &kind_node_entry) &&   /* a Method#to_proc too */
         korb_entry_blk_param_slot(entry) >= 0)
         r = korb_block_yield_full(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0], block, def_env, cself, is_lam);
-    else if (is_lam)   /* a lambda enforces arity + never auto-splats a single Array → the full path with is_lam */
+    else if (is_lam) {   /* a lambda enforces arity + never auto-splats a single Array → the full path with is_lam */
+        /* korb_block_yield marks a simple-shaped block for its fast path at its first yield; a lambda only ever called gets
+         * its mark here, so the next `.call` runs it in place (korb_proc_call_inl) */
+        if (UNLIKELY(!entry->head.flags.yield_simple) && entry != KORB_BLK_CPROC && !refined &&
+            !(c->vm->refine_cross_cnt != 0 && korb_refine_cross_p(c->vm, entry)) && korb_block_shape_simple(entry))
+            entry->head.flags.yield_simple = true;
         r = korb_block_yield_full(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 1);
+    }
     else
         r = korb_block_yield_c(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0]);
     if (UNLIKELY(ecref)) korb_cref_pop(c);

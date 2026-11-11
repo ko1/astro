@@ -1529,7 +1529,7 @@ korb_block_flink_at(CTX *c, const NODE *block, korb_value prev, const korb_value
 }
 
 /* the yield's abnormal or rare tail (korb_runtime.c): redo, next, break / raise, an escaped frame, a preemption */
-RESULT korb_block_yield_tail(CTX *c, korb_value *slots, NODE *block, korb_value *bf1, uint32_t blocals, RESULT r);
+RESULT korb_block_yield_tail(CTX *c, korb_value *slots, NODE *block, korb_value *bf1, uint32_t blocals, RESULT r, bool is_lambda);
 /* korb_yield_inl's way out: korb_yield wants the link staged (a raise before the block frame's header names the yield) */
 static inline RESULT
 korb_yield_staged(CTX *c, korb_value *slots, uint32_t argc, uint32_t line, uint64_t flink,
@@ -1568,20 +1568,22 @@ korb_yield_inl(CTX *c, korb_value *slots, const uint32_t argc, uint32_t line, co
     bf[0] = *captured_self;
     const RESULT r = (*block->head.dispatcher)(c, block, bf + 1 + blocals);
     if (LIKELY(r.state == KORB_NORMAL) && LIKELY(!korb_frame_escaped(bf + 1)) && LIKELY(!c->interrupt_flag)) return r;
-    return korb_block_yield_tail(c, slots, block, bf + 1, blocals, r);
+    return korb_block_yield_tail(c, slots, block, bf + 1, blocals, r, false);
 }
 
 RESULT korb_proc_call_tail(CTX *c, korb_value *slots, uint32_t argc, NODE *block, korb_value *bf1, uint32_t blocals, RESULT r,
-                           const korb_value *from);   /* builtins/symbol.c */
+                           const korb_value *from, bool is_lam);   /* builtins/symbol.c */
 /* Proc#call of a plain block in the call site's SD (KORB_SDI_PROC_CALL<n>): korb_m_proc_call + korb_block_yield's common
  * case, the block frame on the cursor linked straight to the calling frame (no Proc#call frame, as CRuby shows none).
- * false: anything else (a lambda, a method / symbol proc, refinements, an eval cref, ruby2_keywords, another arity) */
+ * A lambda too: with exactly its parameters' argc its strict arity and no auto-splat change nothing, and its `return` /
+ * `break` are korb_proc_call_tail's.  false: anything else (a method / symbol proc, refinements, an eval cref,
+ * ruby2_keywords, another arity) */
 static inline __attribute__((always_inline, no_stack_protector)) bool
 korb_proc_call_inl(CTX *c, korb_value *slots, const uint64_t flink, const korb_value pv, const uint32_t argc, RESULT *out)
 {
     const KorbProc *const p = VAL2PROC(pv);
     NODE *const block = p->iseq;
-    if (UNLIKELY(block == NULL || block == KORB_BLK_CPROC || !block->head.flags.yield_simple || p->is_lambda || p->ruby2_kw ||
+    if (UNLIKELY(block == NULL || block == KORB_BLK_CPROC || !block->head.flags.yield_simple || p->ruby2_kw ||
                  p->refine_set != KORB_NIL || block->u.node_entry.params_cnt != argc ||
                  (KORB_CLASS_P(p->eval_cref) && p->eval_cref != c->eval_cref)))
         return false;
@@ -1613,7 +1615,7 @@ korb_proc_call_inl(CTX *c, korb_value *slots, const uint64_t flink, const korb_v
     bf[0] = p->self;
     const RESULT r = (*block->head.dispatcher)(c, block, bf + 1 + blocals);
     if (LIKELY(r.state == KORB_NORMAL) && LIKELY(!korb_frame_escaped(bf + 1)) && LIKELY(!c->interrupt_flag)) *out = r;
-    else *out = korb_proc_call_tail(c, slots, argc, block, bf + 1, blocals, r, from);
+    else *out = korb_proc_call_tail(c, slots, argc, block, bf + 1, blocals, r, from, p->is_lambda);
     return true;
 }
 

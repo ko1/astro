@@ -15410,11 +15410,11 @@ korb_block_yield(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
 }
 
 __attribute__((noinline, cold)) RESULT
-korb_block_yield_tail(CTX *c, korb_value *slots, NODE *block, korb_value *bf1, uint32_t blocals, RESULT r)
+korb_block_yield_tail(CTX *c, korb_value *slots, NODE *block, korb_value *bf1, uint32_t blocals, RESULT r, const bool is_lambda)
 {
     while (UNLIKELY(r.state == KORB_REDO)) r = (*block->head.dispatcher)(c, block, bf1 + blocals);   /* same bindings, run again */
     if (r.state == KORB_NEXT) r.state = KORB_NORMAL;
-    else if (r.state != KORB_NORMAL) r = korb_block_leave_cold(c, r, block, bf1, false);
+    else if (r.state != KORB_NORMAL) r = korb_block_leave_cold(c, r, block, bf1, is_lambda);   /* a lambda's own break / return end it */
     if (UNLIKELY(korb_frame_escaped(bf1))) r = korb_close_ret(c, bf1 + blocals, bf1, r);
     return korb_block_preempt(c, slots, r);
 }
