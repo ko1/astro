@@ -16541,6 +16541,7 @@ static const struct { const char *name; uint32_t argc; int cls[KORB_SDI_FN_MAX +
     KORB_SDI_E(REVERSE_BANG, "reverse!", 0, KORB_C_ARRAY, KORB_C_STRING),
     KORB_SDI_E(ENCODING, "encoding", 0, KORB_C_STRING),
     KORB_SDI_E(ITSELF, "itself", 0, KORB_C_OBJECT),
+    KORB_SDI_E(PROC_CALL, "call", KORB_SDI_ANY_ARGC, KORB_C_PROC),   /* one method entry, so one kind (its mark) */
 };
 #undef KORB_SDI_E
 /* the kinds that also have an implicit-self body (node.def KORB_SDI_CALL_DEF): `itself` with no receiver */
@@ -16558,7 +16559,7 @@ korb_sdi_kind(const struct korb_vm *vm, uint32_t mid, uint32_t argc)
 {
     const char *const nm = korb_sym_name((struct korb_vm *)(uintptr_t)vm, mid);
     for (uint8_t k = 1; k < KORB_SDI_N; k++)
-        if (argc == korb_sdi_tab[k].argc && strcmp(nm, korb_sdi_tab[k].name) == 0) return k;
+        if ((argc == korb_sdi_tab[k].argc || korb_sdi_tab[k].argc == KORB_SDI_ANY_ARGC) && strcmp(nm, korb_sdi_tab[k].name) == 0) return k;
     return KORB_SDI_NONE;
 }
 const char *
@@ -16671,7 +16672,11 @@ korb_sdi_init(CTX *c)
         for (int j = 0; j < KORB_SDI_FN_MAX && korb_sdi_tab[k].cls[j] >= 0; j++) {
             korb_value def = KORB_NIL;
             const struct korb_method *const m = korb_class_find_method(korb_builtin_class_obj(vm, (enum korb_class)korb_sdi_tab[k].cls[j]), mid, &def);
-            vm->sdi_fn[k][j] = (m != NULL && m->kind == KORB_METHOD_CFUNC && !m->uses_block) ? m->rfn : NULL;
+            /* Proc#call takes a block; its kinds never call the builtin, so its block-taking fn only marks the entry */
+            const bool blk_ok = k == KORB_SDI_PROC_CALL;
+            vm->sdi_fn[k][j] = (m == NULL || m->kind != KORB_METHOD_CFUNC) ? NULL
+                             : !m->uses_block ? m->rfn
+                             : blk_ok ? (korb_method_fn)(uintptr_t)m->rbfn : NULL;
             if (vm->sdi_fn[k][j] != NULL) ((struct korb_method *)(uintptr_t)m)->sdi_k = k;   /* KORB_SDI_HIT's one compare */
         }
         /* an unused cell repeats a real one: a NULL there would match a Ruby method's
@@ -16971,7 +16976,10 @@ korb_cstack_guard_rearm(CTX *c)
 {
     char *const g = korb_cstack_guard_page(c, c->cstack_limit);
     if (KORB_STACK_ADDR() < g + c->cstack_pg + ((size_t)64 << 10)) return;   /* still near it: a later rescue */
-    if (mprotect(g, c->cstack_pg, PROT_NONE) == 0) c->cstack_guard_off = 0;
+    if (mprotect(g, c->cstack_pg, PROT_NONE) == 0) {
+        c->cstack_guard_off = 0;
+        __atomic_and_fetch(&c->interrupt_flag, ~KORB_INT_STACK, __ATOMIC_RELAXED);   /* a compare raised first: the fault's flag is moot */
+    }
 }
 #else
 void korb_cstack_guard_arm(CTX *c, const char *limit) { (void)c; (void)limit; }

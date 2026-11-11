@@ -183,6 +183,7 @@ void korb_supcache_register(struct korb_vm *vm, struct korb_supcache *sc);
 #define KORB_CASEEQ_MARK 0x8000FFFFu   /* korb_inlcache.smid of a class's Module#=== cache (korb_caseeq_class_cached) */
 /* ic->body of a class-answer cache (Module#=== / an SDI is_a?): the last class asked plus its yes bit; flushed with klass */
 #define KORB_KIND_MEMO(k, y) ((struct Node *)(uintptr_t)((k) | (korb_value)(y)))
+#define KORB_SDI_ANY_ARGC 0xffffffffu   /* korb_sdi_tab: a kind for every argc (its body reads the site's) */
 #define KORB_SDI_MARK 0x80000000u   /* korb_inlcache.smid of an instance cache whose method is an SDI builtin: MARK | sdi_k */
 /* korb_inlcache.klass / ekey that no key equals (a klass word is a class pointer or 0): an empty or flushed cache,
  * and ekey without an entry.  A cache is kept current by its flush (korb_ic_flush_mid / _all), not a serial. */
@@ -1567,6 +1568,52 @@ korb_yield_inl(CTX *c, korb_value *slots, const uint32_t argc, uint32_t line, co
     const RESULT r = (*block->head.dispatcher)(c, block, bf + 1 + blocals);
     if (LIKELY(r.state == KORB_NORMAL) && LIKELY(!korb_frame_escaped(bf + 1)) && LIKELY(!c->interrupt_flag)) return r;
     return korb_block_yield_tail(c, slots, block, bf + 1, blocals, r);
+}
+
+RESULT korb_proc_call_tail(CTX *c, korb_value *slots, uint32_t argc, NODE *block, korb_value *bf1, uint32_t blocals, RESULT r,
+                           const korb_value *from);   /* builtins/symbol.c */
+/* Proc#call of a plain block in the call site's SD (KORB_SDI_PROC_CALL<n>): korb_m_proc_call + korb_block_yield's common
+ * case, the block frame on the cursor linked straight to the calling frame (no Proc#call frame, as CRuby shows none).
+ * false: anything else (a lambda, a method / symbol proc, refinements, an eval cref, ruby2_keywords, another arity) */
+static inline __attribute__((always_inline, no_stack_protector)) bool
+korb_proc_call_inl(CTX *c, korb_value *slots, const uint64_t flink, const korb_value pv, const uint32_t argc, RESULT *out)
+{
+    const KorbProc *const p = VAL2PROC(pv);
+    NODE *const block = p->iseq;
+    if (UNLIKELY(block == NULL || block == KORB_BLK_CPROC || !block->head.flags.yield_simple || p->is_lambda || p->ruby2_kw ||
+                 p->refine_set != KORB_NIL || block->u.node_entry.params_cnt != argc ||
+                 (KORB_CLASS_P(p->eval_cref) && p->eval_cref != c->eval_cref)))
+        return false;
+    const struct korb_param_info *const pi = (const struct korb_param_info *)block->u.node_entry.param_info;
+    if (UNLIKELY(pi != NULL && pi->r2k)) return false;
+    /* a proc calling itself has no method entry on the way down: poll here (the soft guard's fault raises) */
+    if (UNLIKELY(c->interrupt_flag)) {
+        const RESULT ir = korb_interrupts(c, slots);
+        if (UNLIKELY(ir.state != KORB_NORMAL)) { *out = ir; return true; }
+    }
+    const korb_value *const argv = slots - argc;
+    const uint32_t blocals = block->u.node_entry.locals_cnt;
+    korb_value *const bf = slots + 3;
+    korb_value *const resv = bf + 1 + blocals + KORB_FRAME_SLACK;
+    if (UNLIKELY(resv > c->slots_high_water)) {
+        if (resv > c->slots_limit) return false;   /* the send raises */
+        c->slots_high_water = resv;
+    }
+#ifdef __wasi__
+    if (UNLIKELY(KORB_STACK_ADDR() < c->cstack_limit)) return false;
+#endif
+    const korb_value prev = p->env;
+    const korb_value *const from = korb_flink_base(flink, slots - argc - 3);   /* a send's link counts from its base[-3] */
+    bf[-3] = (korb_value)(uintptr_t)block + KORB_FID_BLOCK;
+    bf[-2] = korb_block_flink_at(c, block, prev, bf - 2, from, korb_flink_line_bits_of(flink));
+    bf[-1] = prev;
+    for (uint32_t i = 0; i < argc; i++) bf[1 + i] = argv[i];
+    if (blocals > argc) korb_block_nil_locals(&bf[1 + argc], blocals - argc);
+    bf[0] = p->self;
+    const RESULT r = (*block->head.dispatcher)(c, block, bf + 1 + blocals);
+    if (LIKELY(r.state == KORB_NORMAL) && LIKELY(!korb_frame_escaped(bf + 1)) && LIKELY(!c->interrupt_flag)) *out = r;
+    else *out = korb_proc_call_tail(c, slots, argc, block, bf + 1, blocals, r, from);
+    return true;
 }
 
 static inline __attribute__((always_inline, no_stack_protector)) RESULT

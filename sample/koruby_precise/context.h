@@ -1219,6 +1219,8 @@ enum korb_sdi {
     KORB_SDI_INSERT, KORB_SDI_B, KORB_SDI_MATCH_OP, KORB_SDI_CASECMP, KORB_SDI_ORD, KORB_SDI_RJUST2, KORB_SDI_KEYS,
     KORB_SDI_IVAR_GET, KORB_SDI_DELETE_AT, KORB_SDI_REVERSE_BANG, KORB_SDI_ENCODING,
     KORB_SDI_ITSELF,
+    /* Proc#call of a plain block run in place (korb_proc_call_inl), any argc; the builtin itself is never called from it */
+    KORB_SDI_PROC_CALL,
     KORB_SDI_N
 };
 #define KORB_SDI_FN_MAX 4   /* builtins one name may stand for (empty?: String / Array / Hash ...) */

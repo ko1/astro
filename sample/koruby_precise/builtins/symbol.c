@@ -572,6 +572,15 @@ static RESULT korb_raise_break_lje(CTX *c, korb_value *slots, korb_value value) 
     }
     return lj;
 }
+static RESULT korb_proc_call_ends(CTX *c, korb_value *slots, korb_value pv, RESULT r, bool is_lam, const korb_value *from);   /* below */
+/* korb_proc_call_inl's way out after a block that did not just return (node.h): the yield's tail, then Proc#call's ends */
+RESULT
+korb_proc_call_tail(CTX *c, korb_value *slots, uint32_t argc, NODE *block, korb_value *bf1, uint32_t blocals, RESULT r,
+                    const korb_value *from)
+{
+    r = korb_block_yield_tail(c, slots, block, bf1, blocals, r);
+    return korb_proc_call_ends(c, slots, slots[-(korb_sword_t)argc - 1], r, false, from);   /* the Proc: the staged receiver */
+}
 static RESULT korb_m_proc_call(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KorbProc *p = VAL2PROC(KORB_REF_GET(self));
     const bool is_lam = p->is_lambda;                    /* captured before the body runs (a lambda's `return` returns from the lambda) */
@@ -645,10 +654,17 @@ static RESULT korb_m_proc_call(CTX *c, korb_value *slots, korb_ref self, korb_sl
         r.state = KORB_NORMAL;
     }
     if (UNLIKELY(is_lam && r.state == KORB_BREAK && c->break_blk == NULL)) r.state = KORB_NORMAL;   /* a lambda's own `break` acts like `return`; one from a block it called passes */
-    if (UNLIKELY(r.state == KORB_BREAK && KORB_PROC_P(KORB_REF_GET(self)) &&   /* the call / method it would end is gone */
-                 (c->break_blk == NULL || c->break_blk == VAL2PROC(KORB_REF_GET(self))->iseq) &&   /* its own break, not one passing through */
-                 korb_proc_break_orphan(c, VAL2PROC(KORB_REF_GET(self)),
-                                        c->cfunc_link ? korb_flink_ptr(c->cfunc_link) : NULL)))
+    if (LIKELY(r.state == KORB_NORMAL)) return r;
+    return korb_proc_call_ends(c, slots, KORB_REF_GET(self), r, is_lam, c->cfunc_link ? korb_flink_ptr(c->cfunc_link) : NULL);
+}
+/* Proc#call's ends that name the call itself: a break whose method is gone, a return with no home (a non-lambda).
+ * `from` is the frame calling the Proc. */
+static RESULT
+korb_proc_call_ends(CTX *c, korb_value *slots, const korb_value pv, RESULT r, const bool is_lam, const korb_value *const from)
+{
+    if (UNLIKELY(r.state == KORB_BREAK && KORB_PROC_P(pv) &&   /* the call / method it would end is gone */
+                 (c->break_blk == NULL || c->break_blk == VAL2PROC(pv)->iseq) &&   /* its own break, not one passing through */
+                 korb_proc_break_orphan(c, VAL2PROC(pv), from)))
         return korb_raise_break_lje(c, slots, r.value);
     if (UNLIKELY(r.state == KORB_RETURN && c->return_target == NULL && !is_lam)) {
         /* A non-local `return` always names its home method frame; a NULL target
