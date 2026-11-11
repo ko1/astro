@@ -148,7 +148,7 @@ demo-wasm: $(BUILD)/koruby.wasm
 	$(WASI_SDK)/bin/llvm-strip demo/koruby.wasm
 .PHONY: demo-wasm
 
-# The AST viewer (bonsai/, see bonsai/README.md): a trace build of koruby.wasm beside the page, and the
+# The AST viewer (bonsai/, see bonsai/README.md): a trace build of koruby.wasm beside the page (committed, like demo/), and the
 # data the page fetches as text (.rb as .txt, ROMs as base64) so the same files also serve as an artifact.
 BONSAI_DATA = bonsai/data/optcarrot_run.txt bonsai/data/rubyboy_run.txt bonsai/data/Lan_Master.b64.txt bonsai/data/tobu.b64.txt
 bonsai: $(BONSAI_DATA)

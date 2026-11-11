@@ -3,3 +3,4 @@ koruby.wasm
 build/
 build-*/
 !demo/koruby.wasm
+!bonsai/koruby.wasm

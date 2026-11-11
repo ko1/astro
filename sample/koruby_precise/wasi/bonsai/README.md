@@ -51,4 +51,4 @@ v1/v2 は `<kind>` の次に実行回数の列があった（`head.flags.ran`、
 | `data/Lan_Master.nes` | optcarrot 同梱の ROM（Public domain の homebrew） |
 | `data/tobu.gb` | rubyboy 同梱の ROM: Tobu Tobu Girl（Tangram Games、code MIT / assets CC BY 4.0） |
 
-`koruby.wasm` と `data/*.txt`（ページが読む .rb のテキスト版・ROM の base64）は `make bonsai` が作る（gitignore）。
+`koruby.wasm`（trace 版、strip 済み）と `data/*.txt`（ページが読む .rb のテキスト版・ROM の base64）は `make bonsai` が作り、GitHub Pages でそのまま動くように commit してある。koruby を変えたら `make bonsai` で作り直して commit する。
