@@ -16405,12 +16405,13 @@ static bool korb_cfunc_ic_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t
                                struct korb_inlcache *ic, korb_value klass, RESULT *out);
 bool korb_kind_of_p(CTX *c, korb_value obj, korb_value klass) { return korb_obj_kind_of_p(c, obj, klass); }
 static RESULT korb_m_class_case_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (builtins/set.c): Module#=== */
-/* w is a class: is_a? without korb_case_eq's Range test; a plain instance's answer goes in node_caseeq's memo */
+/* w is a class: is_a? without korb_case_eq's Range test; a heap value's answer goes in node_caseeq's memo under its klass word
+ * (railsbench: String / Hash subjects re-asked korb_obj_kind_of_p every time, 13 M instructions an iteration) */
 static RESULT
 korb_caseeq_class_memo(CTX *c, const korb_value w, const korb_value subj, struct korb_inlcache *const ic)
 {
-    if (KORB_OBJECT_P(subj) && !(((const AroObjectHeader *)(uintptr_t)subj)->flags & KORB_FL_HAS_KLASS) && !KORB_OBJ_MAIN_P(subj))
-        return korb_caseeq_memo_miss(c, subj, korb_obj_real_klass(subj), w, ic);
+    if (AROH_IS_GC_OBJECT(subj) && !(((const AroObjectHeader *)(uintptr_t)subj)->flags & KORB_FL_HAS_KLASS) && !KORB_OBJ_MAIN_P(subj))
+        return korb_caseeq_memo_miss(c, subj, korb_hdr_klass(subj), w, ic);
     return RESULT_OK(korb_obj_kind_of_p(c, subj, w) ? KORB_TRUE : KORB_FALSE);
 }
 /* node_caseeq's memo holds another class (or w is a module, never memoized) */
