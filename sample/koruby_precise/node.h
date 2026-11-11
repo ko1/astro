@@ -1510,28 +1510,56 @@ korb_block_flink(CTX *c, const NODE *block, korb_value prev, const korb_value *d
     return korb_block_flink_defframe(c, block, prev, dst);
 }
 
+/* korb_block_flink with the carry in hand (a yield's own baked link): c->carry_base is never armed, so nothing to clear */
+static inline __attribute__((always_inline)) korb_value
+korb_block_flink_at(CTX *c, const NODE *block, korb_value prev, const korb_value *dst, const korb_value *const cb,
+                    const uint32_t line_bits)
+{
+    const korb_value *const top = dst + 2;
+    if (LIKELY(cb != NULL && cb + 2 < top)) {
+        const uint64_t d = (uint64_t)(top - cb) - 2u;
+        return LIKELY(d < KORB_FLINK_DIST_MAX) ? (((korb_value)line_bits << 14) | ((korb_value)d << 2) | 1u)
+                                               : korb_flink_make_wide_bits(line_bits, d);
+    }
+    const korb_value fl = c->cfunc_link;
+    if (LIKELY(fl != 0 && fl < (korb_value)(uintptr_t)top)) return fl;
+    return korb_block_flink_defframe(c, block, prev, dst);
+}
+
 /* the yield's abnormal or rare tail (korb_runtime.c): redo, next, break / raise, an escaped frame, a preemption */
 RESULT korb_block_yield_tail(CTX *c, korb_value *slots, NODE *block, korb_value *bf1, uint32_t blocals, RESULT r);
+/* korb_yield_inl's way out: korb_yield wants the link staged (a raise before the block frame's header names the yield) */
+static inline RESULT
+korb_yield_staged(CTX *c, korb_value *slots, uint32_t argc, uint32_t line, uint64_t flink,
+                  korb_value block_entry, korb_value def_env, korb_value *captured_self)
+{
+    korb_flink_stage(c, flink, slots);
+    return korb_yield(c, slots, argc, line, block_entry, def_env, captured_self);
+}
 /* korb_yield for node_yield_n: korb_block_yield's binding in the yield's own SD (argc a constant there) for a literal
  * block whose shape korb_block_yield already found simple, taking exactly argc params; anything else is korb_yield */
 static inline __attribute__((always_inline, no_stack_protector)) RESULT
-korb_yield_inl(CTX *c, korb_value *slots, const uint32_t argc, uint32_t line,
+korb_yield_inl(CTX *c, korb_value *slots, const uint32_t argc, uint32_t line, const uint64_t flink,
                korb_value block_entry, korb_value def_env, korb_value *captured_self)
 {
     NODE *const block = (NODE *)(uintptr_t)((uintptr_t)block_entry & ~(uintptr_t)1u);
     if (UNLIKELY(((uintptr_t)block_entry & 1u) == 0 || block == KORB_BLK_CPROC || !block->head.flags.yield_simple ||
                  (korb_value *)(uintptr_t)def_env == KORB_BLK_FWD || block->u.node_entry.params_cnt != argc))
-        return korb_yield(c, slots, argc, line, block_entry, def_env, captured_self);
+        return korb_yield_staged(c, slots, argc, line, flink, block_entry, def_env, captured_self);
     const korb_value *const argv = slots - argc;
     const uint32_t blocals = block->u.node_entry.locals_cnt;
     korb_value *const bf = slots + 3;                             /* block frame: base B = bf+1 (as korb_block_yield) */
-    char cstack_probe;
     korb_value *const resv = bf + 1 + blocals + KORB_FRAME_SLACK;
-    if (UNLIKELY(resv > c->slots_limit || &cstack_probe < c->cstack_limit))
-        return korb_yield(c, slots, argc, line, block_entry, def_env, captured_self);   /* it raises */
-    if (UNLIKELY(resv > c->slots_high_water)) c->slots_high_water = resv;
+    /* as node_simple_entry: under the high-water the limit holds; the C stack is the soft guard's (a compare on wasi) */
+    if (UNLIKELY(resv > c->slots_high_water)) {
+        if (resv > c->slots_limit) return korb_yield_staged(c, slots, argc, line, flink, block_entry, def_env, captured_self);   /* it raises */
+        c->slots_high_water = resv;
+    }
+#ifdef __wasi__
+    if (UNLIKELY(KORB_STACK_ADDR() < c->cstack_limit)) return korb_yield_staged(c, slots, argc, line, flink, block_entry, def_env, captured_self);
+#endif
     bf[-3] = (korb_value)(uintptr_t)block + KORB_FID_BLOCK;
-    bf[-2] = korb_block_flink(c, block, def_env, bf - 2, c->carry_base);
+    bf[-2] = korb_block_flink_at(c, block, def_env, bf - 2, korb_flink_base(flink, slots), korb_flink_line_bits_of(flink));
     bf[-1] = def_env;
     for (uint32_t i = 0; i < argc; i++) bf[1 + i] = argv[i];
     if (blocals > argc) korb_block_nil_locals(&bf[1 + argc], blocals - argc);

@@ -647,6 +647,16 @@ astro_cs_instantiate(NODE *n)
     if (getenv("ASTRO_LD_TRACE"))
         fprintf(stderr, "astro_ld: %s at %p (%zu B, align %zu, shared got %u) pool %p cold %zu\n",
                 name, (void *)entry, total, maxalign, astro_ld_got_n, (const void *)n->head.pool, ctotal);
+    if (getenv("ASTRO_LD_PERFMAP")) {   // perf's JIT map: name the woven copy (and its cold part) for perf report / annotate
+        char path[64];
+        snprintf(path, sizeof(path), "/tmp/perf-%d.map", (int)getpid());
+        FILE *const pm = fopen(path, "a");
+        if (pm) {
+            fprintf(pm, "%lx %zx %s\n", (unsigned long)(uintptr_t)xbase, total, name);
+            if (ctotal) fprintf(pm, "%lx %zx %s.cold\n", (unsigned long)(uintptr_t)(astro_ld_arena.x + astro_ld_arena.cold_lo), ctotal, name);
+            fclose(pm);
+        }
+    }
     astro_ld_stats.n++;
     astro_ld_stats.bytes += total + ctotal;
     ASTRO_LD_RETURN(true);

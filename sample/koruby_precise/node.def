@@ -4493,9 +4493,8 @@ NODE_DEF
 node_yield_n(CTX *c, NODE *n, korb_value *slots, uint64_t flink, int32_t biseq_off, int32_t def_env_off, int32_t cself_off, NODE **argv@children)
 {
     const uint32_t line = korb_flink_line(flink);
-    korb_flink_stage(c, flink, slots);   /* the block frame links to THIS frame */
-    (void)n;
-    return korb_yield_inl(c, slots, argv_cnt, line, slots[biseq_off], slots[def_env_off], &slots[cself_off]);
+    (void)n;   /* the block frame links to THIS frame: the baked link, staged only on the slow path (korb_yield_staged) */
+    return korb_yield_inl(c, slots, argv_cnt, line, flink, slots[biseq_off], slots[def_env_off], &slots[cself_off]);
 }
 
 // `yield(*arr)` / `yield a, *b` at method top-level: `args` is the built args
