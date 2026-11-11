@@ -8767,6 +8767,7 @@ void korb_quar_release(CTX *c)
     memset(vm->mcache, 0, KORB_MCACHE_N * sizeof *vm->mcache);
     memset(vm->ucache, 0, sizeof vm->ucache);
     memset(vm->rt_cache, 0, sizeof vm->rt_cache);
+    if (vm->ptab != NULL) memset(vm->ptab, 0, KORB_PTAB_N * sizeof *vm->ptab);
     vm->quar_flushes++;
     aro_gc_quarantine_release(c);
 }

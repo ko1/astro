@@ -1944,7 +1944,14 @@ struct korb_vm {
      * cmc answers stay (their chains never pass through it).  Last so no offset moves. */
     uint64_t sing_serial_bumps;
     struct CTX_struct *ctx;          /* the one CTX on this VM: write barriers from paths that hold only a class */
+    /* a polymorphic site's other classes (korb_ptab_*): (site, klass) → method and entry, valid while method_serial holds;
+     * korb_quar_release clears it.  Allocated at the first use; last so no offset moves. */
+    struct korb_ptab_ent {
+        uint64_t serial; const struct korb_inlcache *ic; korb_value klass;
+        struct korb_method *m; korb_value def_class; struct Node *body;
+    } *ptab;
 };
+#define KORB_PTAB_N 4096u
 void korb_ic_flush_all(struct korb_vm *vm);   /* korb_runtime.c */
 void korb_ic_flush_mid(struct korb_vm *vm, uint32_t mid);
 /* every method cache: the inline caches by their registry, the rest by the serial */
