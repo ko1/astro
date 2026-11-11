@@ -961,6 +961,8 @@ korb_blk_ic_invoke(CTX *c, korb_value *slots, struct korb_method *const m, korb_
         ? korb_invoke_simple(c, slots, m, argc, line, mid, self, def_class)
         : (m->simple_blk && argc == (uint32_t)m->params_cnt && LIKELY(c->refinements == KORB_NIL))
         ? korb_invoke_blk(c, slots, m, argc, line, mid, block, def_env, KORB_CSELF_VAL(captured_self))
+        : (korb_opt_blk_call_p(m, argc) && LIKELY(c->refinements == KORB_NIL))   /* `fetch(k, d = NULL) { }`: Concurrent::Map, 32k an iteration */
+        ? korb_invoke_opt_blk(c, slots, m, argc, line, mid, block, def_env, KORB_CSELF_VAL(captured_self))
         : korb_invoke_method(c, slots, m, argc, line, mid, self, def_class, block, def_env, KORB_CSELF_VAL(captured_self));
     if (own && r.state == KORB_BREAK && korb_break_owned(c, block, def_env)) r.state = KORB_NORMAL;   /* `break [v]` in the block = the call's value */
     if (UNLIKELY(r.state == KORB_BREAK) && korb_break_orphan_p(c, def_env, captured_self, korb_link_base(c, slots - (korb_sword_t)argc - 3)))
