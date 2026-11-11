@@ -4008,21 +4008,6 @@ korb_entry_overflow(CTX *c, korb_value *slots)
  * 8. super
  * ==================================================================================================== */
 
-/* `super` into a C method: its call with the receiver and the block parked in scanned scratch (korb_super_slow's arm,
- * without the trace hooks: the callers test the trace mask) */
-static inline __attribute__((always_inline)) RESULT
-korb_super_cfunc(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t argc, uint32_t line, uint32_t mid,
-                 korb_value self, NODE *block, korb_value *def_env, korb_value captured_self)
-{
-    slots[0] = self;                          /* receiver in scratch (rooted below the rfn cursor) */
-    slots[1] = captured_self;                 /* park in scanned slot for rbfn cself ptr */
-    const korb_ref recv = KORB_REF_AT(&slots[0]);
-    const korb_slice args = KORB_SLICE_MAKE(&slots[-(korb_sword_t)argc], argc);
-    const RESULT r = m->uses_block ? m->rbfn(c, slots + 2, recv, args, block, def_env, &slots[1]) : m->rfn(c, slots + 1, recv, args);
-    if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), line, mid, (struct korb_method *)m);   /* the C frame, at the `super` line */
-    return r;
-}
-
 /* `super` whose site cache answers for self's klass word (the key korb_super_slow fills: its dispatch class, a builtin
  * subclass's override class too) with a simple method, a block-taking one given a block, or a C method: the restage and the
  * short invoke, without korb_super_slow's frame and its kind cascade (a hit paid ~260 instructions there, mb66 sp; YJIT 101
@@ -4132,7 +4117,11 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
                           : (m->simple_entry != NULL && argc == (uint32_t)m->params_cnt) ? m->simple_entry
                           : (m->opt_entries != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt) ? m->opt_entries[argc - m->req_cnt]
                           : NULL;
-            sc->e = e; sc->ecell = e != NULL ? entry_cell : 0; sc->ecellb = e != NULL && !m->uses_block ? entry_cell : 0;
+            /* tracing C calls (korb_bi_trace_hooks flushes, so a refill sees it) leaves the C method to korb_super_slow's hooks */
+            const bool cfn = !in_block && m != NULL && m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc) &&
+                             !(c->vm->trace_mask & KORB_TRE_CFUNCS);
+            sc->e = e; sc->cfn = cfn; sc->flink = korb_flink_from_base(c, frame_base, korb_flink_line_bits(line), &slots[1]);
+            sc->ecell = e != NULL || cfn ? entry_cell : 0; sc->ecellb = (e != NULL || cfn) && !m->uses_block ? entry_cell : 0;
         }
     } else m = korb_super_find(c, mid, entry_cell, self, &found_def);
     const korb_value def_class = (((uintptr_t)entry_cell & 7u) == KORB_FID_METHOD)

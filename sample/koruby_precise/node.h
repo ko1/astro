@@ -171,10 +171,12 @@ struct korb_oncecell { uint8_t done; };
 struct korb_fscache { uint32_t idx_plus1; };
 /* a super site's last answer: (self's class, the running entry) → method.  Without a pinned class space it dies at
  * every GC (method_serial bumps) and is refilled from the forwarded vm->scache; a site rarely sees a second (class, entry). */
-/* e: the entry korb_super would call for the site's argc, keyed by the frame's identity cell: ecell without a block,
- * ecellb with one (only when m ignores blocks); 0 for none.  Only the fixed-argc nodes read them (korb_super_sd_ok). */
+/* What korb_super would do for the site's argc without its cascade — call e (an entry), or m when cfn (a C method of that
+ * arity) — keyed by the frame's identity cell: ecell without a block, ecellb with one (only when m ignores blocks); 0 for
+ * neither.  flink: the link korb_super stores for the site (a function of it: its line and frame distance).  Only the
+ * fixed-argc nodes read them (korb_super_sd_ok), on korb_super's own window. */
 struct korb_supcache { uint64_t serial; korb_value klass; const struct korb_method *cur; struct korb_method *m; korb_value def_class;
-                       korb_value ecell, ecellb; struct Node *e; };
+                       korb_value ecell, ecellb; struct Node *e; korb_value flink; bool cfn; };
 void korb_supcache_register(struct korb_vm *vm, struct korb_supcache *sc);
 
 /* Fat inline cache: besides the resolved entry it copies what the simple-ISEQ
@@ -1726,7 +1728,22 @@ korb_invoke_entry_ic_c(CTX *c, korb_value *slots, const struct korb_inlcache *ic
     return korb_invoke_entry_ic(c, slots, ic, argc);
 }
 
-/* A fixed-argc super site whose cache holds korb_super's entry arm for this frame (sc->ecell / ecellb) and self's klass word.  A
+/* `super` into a C method: its call with the receiver and the block parked in scanned scratch (korb_super_slow's arm,
+ * without the trace hooks: the callers test the trace mask) */
+static inline __attribute__((always_inline)) RESULT
+korb_super_cfunc(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t argc, uint32_t line, uint32_t mid,
+                 korb_value self, NODE *block, korb_value *def_env, korb_value captured_self)
+{
+    slots[0] = self;                          /* receiver in scratch (rooted below the rfn cursor) */
+    slots[1] = captured_self;                 /* park in scanned slot for rbfn cself ptr */
+    const korb_ref recv = KORB_REF_AT(&slots[0]);
+    const korb_slice args = KORB_SLICE_MAKE(&slots[-(korb_sword_t)argc], argc);
+    const RESULT r = m->uses_block ? m->rbfn(c, slots + 2, recv, args, block, def_env, &slots[1]) : m->rfn(c, slots + 1, recv, args);
+    if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), line, mid, (struct korb_method *)m);   /* the C frame, at the `super` line */
+    return r;
+}
+
+/* A fixed-argc super site whose cache holds korb_super's entry or C-method arm for this frame (sc->ecell / ecellb) and self's klass word.  A
  * keywords-marked or ruby2_keywords last arg is left to korb_super (it unmarks / copies it). */
 static inline __attribute__((always_inline)) bool
 korb_super_sd_ok(const CTX *c, const struct korb_supcache *sc, korb_value dc, korb_value self, korb_value bi,
@@ -1736,22 +1753,19 @@ korb_super_sd_ok(const CTX *c, const struct korb_supcache *sc, korb_value dc, ko
            sc->serial == c->vm->method_serial && LIKELY(c->refinements == KORB_NIL) &&
            (argc == 0 || !(KORB_HASH_P(args[argc - 1]) && (((const AroObjectHeader *)(uintptr_t)args[argc - 1])->flags & (KORB_FL_KWARGS | KORB_FL_R2K))));
 }
-/* ... and its call: the frame korb_super builds at w (header w[0..3], args from w[4]), its link folded from the site's
- * dc_off (korb_flink_from_base's, the frame base below w) */
+/* ... and its call: the frame korb_super builds on the window it is handed (header w[0..3], args from w[4]) */
 static inline __attribute__((always_inline, no_stack_protector)) RESULT
-korb_super_sd(CTX *c, korb_value *const w, const struct korb_supcache *sc, const korb_value *const args, uint32_t argc,
-              korb_value self, uint32_t mid, uint32_t line, int32_t w_to_dc)
+korb_super_sd(CTX *c, korb_value *const w, const struct korb_supcache *sc, const korb_value *const args, uint32_t argc, korb_value self)
 {
     for (uint32_t j = 0; j < argc; j++) w[4 + j] = args[j];
-    const int64_t d = 1 - ((int64_t)w_to_dc - KORB_ID_OFF);
     w[0] = (korb_value)((uintptr_t)sc->m | KORB_FID_METHOD);
-    w[1] = d > 0 ? korb_flink_make_wide(line, (uint64_t)d) : 0;
+    w[1] = sc->flink;
     w[2] = 0;
     w[3] = self;
     NODE *const e = sc->e;
     const RESULT r = (*e->head.dispatcher)(c, e, w + 4 + argc);
     if (LIKELY(r.state == KORB_NORMAL)) return r;
-    return korb_call_ret_cold(c, r, w[1], mid, w[0]);
+    return korb_call_ret_cold_e(c, r, w + 4 + argc, argc);
 }
 
 /* node_send_blk's hit (korb_blk_ic_find put m->blk_entry in the cache): the block trio into the callee's top 3 cells,

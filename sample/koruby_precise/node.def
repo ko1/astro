@@ -2199,8 +2199,12 @@ NODE_DEF
 node_super_n(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint32_t line, int32_t self_off, int32_t dc_off, int32_t biseq_off, int32_t def_env_off, int32_t cself_off, NODE **argv@children, struct korb_supcache *sc@ref)
 {
     (void)n;
-    if (dc_off != INT32_MIN && korb_super_sd_ok(c, sc, slots[dc_off], slots[self_off], slots[biseq_off], slots - argv_cnt, argv_cnt))
-        return korb_super_sd(c, slots + 1, sc, slots - argv_cnt, argv_cnt, slots[self_off], mid, line, dc_off - 1);
+    if (dc_off != INT32_MIN && korb_super_sd_ok(c, sc, slots[dc_off], slots[self_off], slots[biseq_off], slots - argv_cnt, argv_cnt)) {
+        if (!sc->cfn) return korb_super_sd(c, slots + 1, sc, slots - argv_cnt, argv_cnt, slots[self_off]);   /* korb_super_staged's window */
+        korb_value *const w = slots - argv_cnt + 1;   /* korb_super_staged's window */
+        for (uint32_t i = argv_cnt; i-- > 0; ) w[i] = slots[(korb_sword_t)i - (korb_sword_t)argv_cnt];
+        return korb_super_cfunc(c, w + argv_cnt, sc->m, argv_cnt, line, mid, slots[self_off], NULL, NULL, KORB_NIL);
+    }
     return korb_super_staged(c, slots, mid, line, argv_cnt, slots[dc_off], slots[self_off], slots[biseq_off], slots[def_env_off], slots[cself_off], KORB_FBASE_AT(slots, dc_off), sc);
 }
 
@@ -2281,8 +2285,11 @@ node_super_fwd_lv(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint32_t
     const korb_value dc   = slots[dc_off];
     const korb_value self = slots[self_off];
     const korb_value bi   = slots[biseq_off];
-    if (dc_off != INT32_MIN && korb_super_sd_ok(c, sc, dc, self, bi, &slots[loc0_off], np))
-        return korb_super_sd(c, slots + 1, sc, &slots[loc0_off], np, self, mid, line, dc_off - 1);
+    if (dc_off != INT32_MIN && korb_super_sd_ok(c, sc, dc, self, bi, &slots[loc0_off], np)) {
+        if (!sc->cfn) return korb_super_sd(c, slots + 1 + np, sc, &slots[loc0_off], np, self);   /* the window below's */
+        for (uint32_t i = 0; i < np; i++) slots[1 + i] = slots[loc0_off + (int32_t)i];   /* the window below */
+        return korb_super_cfunc(c, slots + 1 + np, sc->m, np, line, mid, self, NULL, NULL, KORB_NIL);
+    }
     NODE *block = NULL; korb_value *def_env = NULL; korb_value cself = KORB_NIL;
     if ((uintptr_t)bi & 1u) {                             /* a block was passed to this frame */
         block   = (NODE *)((uintptr_t)bi & ~(uintptr_t)1u);
