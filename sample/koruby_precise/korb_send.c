@@ -597,7 +597,9 @@ korb_invoke_dm_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t
     if (framed) korb_cframe_leave(c, dm_link_saved);
     c->dm_entry = dm_saved;
     if (LIKELY(r.state == KORB_NORMAL)) return r;
-    if ((r.state == KORB_BREAK && c->break_blk == NULL) || r.state == KORB_RETURN) { r.state = KORB_NORMAL; c->return_target = NULL; return r; }   /* no caller block: as korb_dispatch_method */
+    if (r.state == KORB_BREAK && c->break_blk == NULL) { r.state = KORB_NORMAL; c->return_target = NULL; return r; }   /* as korb_dispatch_method */
+    if (r.state == KORB_RETURN && (c->return_target == NULL || c->return_target >= slots)) { r.state = KORB_NORMAL; c->return_target = NULL; return r; }
+    /* a return aimed below: a proc of a live outer method's, handed in (`foo(mp { return :x })`), keeps unwinding */
     if (r.state == KORB_RAISE && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), korb_flink_line(flink), mid, m);
     return r;
 }
@@ -997,6 +999,14 @@ korb_call_cached_in(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, s
     RESULT r;
     if (korb_invoke_self(c, slots, m, argc, korb_flink_line(flink), mid, self, def_class, &r))
         return r;   /* attr / non-simple ISEQ (liquid-il's RuntimeHelpers.lookup / ip / to_num) */
+    /* class_attribute's `__class_attr_x` readers called bare (railsbench: 80k an iteration): korb_send_cached's
+     * define_method shortcut, once korb_dispatch_method has marked the body a lambda, with no cref or refinements to push */
+    if (m->kind == KORB_METHOD_DM && c->def_definee == KORB_NIL && c->cvar_cref == KORB_NIL && LIKELY(c->refinements == KORB_NIL)) {
+        const KorbProc *const p = VAL2PROC(m->dm_proc);
+        if (p->refine_set == KORB_NIL && p->iseq != NULL && p->iseq != KORB_BLK_CPROC && p->iseq->head.flags.lambda_lit &&
+            korb_dm_simple_p(p->iseq, argc))
+            return korb_invoke_dm_simple(c, slots, m, argc, mid, flink);
+    }
     /* a define_method'd method (class_attribute's readers) or a global builtin (`__clock_gettime`) called bare:
      * korb_call_impl re-resolved them with a respond_to? walk and a full send (railsbench: ~60k an iteration) */
     if ((m->kind == KORB_METHOD_DM || m->kind == KORB_METHOD_BUILTIN) && LIKELY(c->refinements == KORB_NIL))
