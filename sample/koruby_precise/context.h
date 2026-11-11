@@ -858,7 +858,7 @@ typedef struct KorbClass {
     uint8_t  eval_only;              /* singleton materialized ONLY to be instance_eval's definee.  CRuby
                                       * does not materialize one for that, so a NameError raised inside
                                       * still names the object's real class ("an instance of Foo"). */
-    uint8_t  new_kind;               /* .new dispatch cache: 0=unknown, 1=plain user class, 2=special (Fiber/Struct/builtin/module) */
+    uint8_t  new_kind;               /* .new dispatch cache: 0=unknown, 1=plain user class, 2=special (Fiber/Struct/builtin/module), 3=String/Array/Hash family */
     uint8_t  marshal_plain;          /* the Ruby dumper wrote an instance as a plain 'o' record (not Struct/Data/Set/C data):
                                       * __marshal_fast_dump may then write this class's instances itself */
     uint8_t  alloc_plain;            /* Class#allocate: 0=unknown, 1=a generic object (Object-based user class), 2=special */

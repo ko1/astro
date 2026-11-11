@@ -485,12 +485,14 @@ korb_new_with_init(CTX *c, korb_value *slots, korb_value flink, uint32_t argc, s
  * the class exists and turns a plain class into a special one).  1 = plain user
  * class (generic alloc + initialize), 2 = special (Fiber / Struct factory /
  * Struct subclass / a builtin class or subclass / module) that needs
- * korb_send_impl's bespoke handling. */
+ * korb_send_impl's bespoke handling, 3 = String / Array / Hash or a subclass of one with no `new` of its own:
+ * korb_send_new_cascade goes straight to their payload. */
 static uint8_t korb_class_new_kind(CTX *const c, const korb_value cls) {
     struct korb_vm *const vm = c->vm;
     KorbClass *const k = VAL2CLASS(cls);
     if (LIKELY(k->new_kind != 0 && k->new_kind_serial == vm->method_serial)) return k->new_kind;
     uint8_t kind = 1;
+    bool seq = false;   /* kind 3 unless a `new` of its own turns up below */
     if (k->is_module || k->is_singleton || k->uninit ||   /* a metaclass / Class.allocate's takes the slow path, which raises */
         k->members != KORB_NIL || cls == korb_builtin_class_obj(vm, KORB_C_FIBER) ||
         cls == korb_builtin_class_obj(vm, KORB_C_THREAD) ||
@@ -505,6 +507,9 @@ static uint8_t korb_class_new_kind(CTX *const c, const korb_value cls) {
         cls == korb_builtin_class_obj(vm, KORB_C_FLOAT) || cls == korb_builtin_class_obj(vm, KORB_C_SYMBOL) ||
         cls == korb_builtin_class_obj(vm, KORB_C_RATIONAL) || cls == korb_builtin_class_obj(vm, KORB_C_COMPLEX)) {   /* immediate/#new-undefined classes → slow path raises NoMethodError */
         kind = 2;
+        seq = !k->is_module && !k->is_singleton && !k->uninit && k->members == KORB_NIL &&
+              (cls == korb_builtin_class_obj(vm, KORB_C_STRING) || cls == korb_builtin_class_obj(vm, KORB_C_ARRAY) ||
+               cls == korb_builtin_class_obj(vm, KORB_C_HASH));
     } else if (korb_class_exc_etype(vm, cls) >= 0) {   /* exception class → KorbException, not a generic object */
         kind = 2;
     } else if (korb_class_le(cls, korb_const_get(vm, vm->name_module)) &&
@@ -515,21 +520,25 @@ static uint8_t korb_class_new_kind(CTX *const c, const korb_value cls) {
         if (base == KORB_C_STRING || base == KORB_C_ARRAY || base == KORB_C_HASH || base == KORB_C_SET ||
             base == KORB_C_PROC || base == KORB_C_FIBER || base == KORB_C_RANGE ||
             (base == KORB_C_ENUMERATOR && korb_user_enum_subclass_p(vm, cls)) ||
-            base == KORB_C_THREAD || base == KORB_C_MUTEX || base == KORB_C_CONDVAR) kind = 2;   /* subclass → real payload */
+            base == KORB_C_THREAD || base == KORB_C_MUTEX || base == KORB_C_CONDVAR) {   /* subclass → real payload */
+            kind = 2;
+            seq = base == KORB_C_STRING || base == KORB_C_ARRAY || base == KORB_C_HASH;
+        }
         else   /* a Struct-derived class with no members of its own (`class X < Struct`)
                 * acts as a factory (X.new(...) → new struct class), not an instance */
             for (korb_value sc = cls; KORB_CLASS_P(sc); sc = VAL2CLASS(sc)->superclass)
                 if (sc == korb_const_get(vm, vm->name_struct)) { kind = 2; break; }
     }
-    if (kind == 1 && (UNLIKELY(korb_new_undefined_p(c, cls)) || (UNLIKELY(vm->new_undef_cnt != 0) &&
+    if ((kind == 1 || seq) && (UNLIKELY(korb_new_undefined_p(c, cls)) || (UNLIKELY(vm->new_undef_cnt != 0) &&
                                                          korb_method_undefed_p(c->vm, korb_dispatch_class(c, cls), vm->mid_new))))
-        kind = 2;                                      /* `undef_method :new` / no_new: the slow path raises */
-    if (kind == 1) {   /* a user/builtin `new` singleton method (def self.new / Time.new) overrides the default allocator → route to the smethod path */
+        kind = 2, seq = false;                         /* `undef_method :new` / no_new: the slow path raises */
+    if (kind == 1 || seq) {   /* a user/builtin `new` singleton method (def self.new / Time.new) overrides the default allocator → route to the smethod path */
         const korb_value sing = korb_dispatch_class(c, cls);
         korb_value mdef = KORB_NIL;
         if (KORB_CLASS_P(sing) && korb_class_find_method(sing, vm->mid_new, &mdef) != NULL)
-            kind = 2;
+            kind = 2, seq = false;
     }
+    if (seq) kind = 3;
     k->new_kind = kind;
     korb_mid_looked(vm, vm->mid_new);
     k->new_kind_serial = vm->method_serial;
@@ -1485,6 +1494,10 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                       korb_value *captured_self, korb_value *const recv_slot, const korb_value self)
 {
     struct korb_vm *const vm = c->vm;
+    if (LIKELY(korb_class_new_kind(c, self) == 3)) {   /* String / Array / Hash or a subclass: none of the tests before the payload apply */
+        vm->super_new_skip = KORB_NIL;                    /* consumed, as the `self.new` test below does (railsbench: class_le + const_index 28 M an iteration) */
+        goto seq_payload;
+    }
     {
         if (UNLIKELY(VAL2CLASS(self)->is_singleton))   /* a metaclass has no instances (CRuby) */
             return korb_raise(c, slots, KORB_E_TYPE, line, "can't create instance of singleton class");
@@ -1872,6 +1885,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 ((AroObjectHeader *)(uintptr_t)slots[0])->flags |= KORB_FL_FROZEN;
             return RESULT_OK(slots[0]);
         }
+      seq_payload:   /* korb_class_new_kind 3 from the top */
         if (self == korb_builtin_class_obj(vm, KORB_C_ARRAY)) {       /* Array.new(n[,v]) / Array.new(n){|i|} / Array.new(ary) */
             if (UNLIKELY(argc >= 3)) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected 0..2)", argc);
             if (argc == 1) {                               /* Array.new(ary) / #to_ary-able → a copy */
