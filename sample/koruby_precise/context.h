@@ -874,7 +874,7 @@ typedef struct KorbClass {
     uint32_t hash_user_serial;
     uint8_t  eq_dflt;                /* korb_obj_eq_default_p's answers (bit 0: #==, bit 1: #== and #!=), valid while eq_dflt_serial == method_serial + 1 */
     uint32_t eq_dflt_serial;
-    uint8_t  ivar_hint;              /* an instance got ivars: korb_obj_new gives the next ones their first values array */
+    uint8_t  ivar_hint;              /* the most ivars an instance has grown to (0: none yet): korb_obj_new sizes the next ones' values array (CRuby's max_iv_count) */
     uint8_t  bi_base;                /* korb_builtin_base_class's answer + 1 (0 = not asked since boot): the superclass chain is fixed */
     uint64_t name_epoch;             /* Module#name's frozen String below is valid while this == the vm's naming_epoch + 1 */
     korb_value ARO_GC_EDGE name_fstr;
