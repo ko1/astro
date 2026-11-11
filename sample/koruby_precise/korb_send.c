@@ -3916,9 +3916,26 @@ korb_entry_overflow(CTX *c, korb_value *slots)
  * 8. super
  * ==================================================================================================== */
 
-/* `super` whose site cache answers for a plain instance with a simple method: the restage and korb_invoke_simple,
- * without korb_super_slow's frame and its kind cascade (a hit paid ~260 instructions there, mb66 sp; YJIT 101 for
- * the whole call).  Anything else takes korb_super_slow, which fills the cache. */
+/* `super` into a C method: its call with the receiver and the block parked in scanned scratch (korb_super_slow's arm,
+ * without the trace hooks: the callers test the trace mask) */
+static inline __attribute__((always_inline)) RESULT
+korb_super_cfunc(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t argc, uint32_t line, uint32_t mid,
+                 korb_value self, NODE *block, korb_value *def_env, korb_value captured_self)
+{
+    slots[0] = self;                          /* receiver in scratch (rooted below the rfn cursor) */
+    slots[1] = captured_self;                 /* park in scanned slot for rbfn cself ptr */
+    const korb_ref recv = KORB_REF_AT(&slots[0]);
+    const korb_slice args = KORB_SLICE_MAKE(&slots[-(korb_sword_t)argc], argc);
+    const RESULT r = m->uses_block ? m->rbfn(c, slots + 2, recv, args, block, def_env, &slots[1]) : m->rfn(c, slots + 1, recv, args);
+    if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), line, mid, (struct korb_method *)m);   /* the C frame, at the `super` line */
+    return r;
+}
+
+/* `super` whose site cache answers for self's klass word (the key korb_super_slow fills: its dispatch class, a builtin
+ * subclass's override class too) with a simple method, a block-taking one given a block, or a C method: the restage and the
+ * short invoke, without korb_super_slow's frame and its kind cascade (a hit paid ~260 instructions there, mb66 sp; YJIT 101
+ * for the whole call; railsbench's ActiveSupport::SafeBuffer / HashWithIndifferentAccess supers into String / Hash and the
+ * block-forwarding zsupers took it every time).  Anything else takes korb_super_slow, which fills the cache. */
 __attribute__((no_stack_protector)) RESULT
 korb_super(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
            korb_value entry_cell, korb_value self, NODE *block, korb_value *def_env, korb_value captured_self,
@@ -3926,12 +3943,21 @@ korb_super(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc
 {
     struct korb_vm *const vm = c->vm;
     if (LIKELY(sc != NULL) && ((uintptr_t)entry_cell & 7u) == KORB_FID_METHOD && LIKELY(mid != vm->mid_dm_super) &&
-        KORB_OBJECT_P(self) &&
-        sc->serial == vm->method_serial && sc->klass == VAL2OBJ(self)->klass &&
+        AROH_IS_GC_OBJECT(self) &&
+        sc->serial == vm->method_serial && sc->klass == korb_hdr_klass(self) && sc->klass != KORB_NIL &&
         sc->cur == (const struct korb_method *)((uintptr_t)entry_cell & ~(uintptr_t)7u) && sc->m != NULL &&
-        sc->m->kind == KORB_METHOD_ISEQ && LIKELY(c->refinements == KORB_NIL) &&
-        (sc->m->is_simple || ((sc->m->simple_entry != NULL || sc->m->opt_entries != NULL) && (block == NULL || !sc->m->uses_block)))) {
+        LIKELY(c->refinements == KORB_NIL)) {
         struct korb_method *const m = sc->m;
+        if (m->kind == KORB_METHOD_CFUNC) {
+            if (LIKELY(m->params_cnt < 0 || (uint32_t)m->params_cnt == argc) &&
+                LIKELY(!(vm->trace_mask & (KORB_TRE_C_CALL | KORB_TRE_C_RETURN))))
+                return korb_super_cfunc(c, slots, m, argc, line, mid, self, block, def_env, captured_self);
+            return korb_super_slow(c, slots, mid, line, argc, entry_cell, self, block, def_env, captured_self, frame_base, sc);
+        }
+        const bool blk = block != NULL && m->uses_block && m->simple_blk && argc == (uint32_t)m->params_cnt;   /* korb_invoke_blk's */
+        if (m->kind != KORB_METHOD_ISEQ ||
+            !(m->is_simple || blk || ((m->simple_entry != NULL || m->opt_entries != NULL) && (block == NULL || !m->uses_block))))
+            return korb_super_slow(c, slots, mid, line, argc, entry_cell, self, block, def_env, captured_self, frame_base, sc);
         for (uint32_t j = 0; j < argc; j++) slots[4 + j] = slots[-(korb_sword_t)argc + j];
         slots[0] = 0;
         slots[1] = korb_flink_from_base(c, frame_base, korb_flink_line_bits(line), &slots[1]);
@@ -3940,7 +3966,8 @@ korb_super(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc
         korb_value *const cur = slots + 4 + argc;
         /* the method's own entry SD (constants folded), as a cached send: its simple entry, or the optionals' entry
          * for this argc; a block-using method only when no block rides along (the entry zeroes the block cells) */
-        NODE *const e = (m->simple_entry != NULL && argc == (uint32_t)m->params_cnt) ? m->simple_entry
+        NODE *const e = blk ? NULL   /* the entries zero the block cells */
+                      : (m->simple_entry != NULL && argc == (uint32_t)m->params_cnt) ? m->simple_entry
                       : (m->opt_entries != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt) ? m->opt_entries[argc - m->req_cnt]
                       : NULL;
         if (e != NULL) {
@@ -3951,6 +3978,7 @@ korb_super(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc
             return korb_call_ret_cold(c, r, slots[1], mid, korb_id_get(cur - argc));
         }
         if (m->is_simple) return korb_invoke_simple(c, cur, m, argc, line, mid, self, sc->def_class);
+        if (blk) return korb_invoke_blk(c, cur, m, argc, line, mid, block, def_env, captured_self);
         return korb_invoke_method(c, cur, m, argc, line, mid, self, sc->def_class, block, def_env, captured_self);
     }
     return korb_super_slow(c, slots, mid, line, argc, entry_cell, self, block, def_env, captured_self, frame_base, sc);
@@ -4135,6 +4163,8 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
         if (UNLIKELY(m->params_cnt >= 0 && (uint32_t)m->params_cnt != argc))
             return korb_raise_arity(c, slots, m, mid, line,
                                     "wrong number of arguments (given %u, expected %d)", argc, m->params_cnt);
+        if (LIKELY(!(c->vm->trace_mask & (KORB_TRE_C_CALL | KORB_TRE_C_RETURN))))
+            return korb_super_cfunc(c, slots, m, argc, line, mid, self, block, def_env, captured_self);
         slots[0] = self;                          /* receiver in scratch (rooted below the rfn cursor) */
         slots[1] = captured_self;                 /* park in scanned slot for rbfn cself ptr */
         if (UNLIKELY(c->vm->trace_mask & KORB_TRE_C_CALL)) CHECK(korb_trace_cfunc(c, slots + 2, KORB_TRE_C_CALL, m, &slots[-(korb_sword_t)argc - 3], slots[0], KORB_NIL));
