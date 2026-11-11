@@ -7291,3 +7291,6 @@ prelude 由来のメソッドだけは新しいエントリにした（`core` �
   src/streq_fx.rb の pair 25。koruby-rbgap c9c95bc5 の前の木でも同じ）。korb_value_eq の korb_str_eq_bytes は encoding が違っても全バイトが
   0x80 未満なら等しいとするが、CRuby の rb_str_comparable は ASCII 互換でない encoding（UTF-16/32）の文字列を 7bit と見ない。
   korb_value_eq は vm を持たない（Hash のキーの経路）ので、ASCII 互換かを表引きせずに分かる形（encoding の番号の範囲など）で直す。
+- (2026-11-11) **`Array.new(n, default) { }`（Array のサブクラスの `super(a, b)` からも）の「warning: block supersedes default value argument」が、CRuby は呼び出しごとに
+  ファイルと行付き、koruby は位置なしで、回数も少ない**（trials/2026-11-07-koruby-pgo src/bisubinit_fx.rb、5 回呼んで CRuby 5 行・koruby 3 行。
+  koruby-rbgap 37816ca0 の木でも同じ）。koruby の警告がどこで間引かれているか（一度きりの印か）は確かめていない。
