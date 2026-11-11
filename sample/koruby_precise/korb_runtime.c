@@ -15306,6 +15306,14 @@ korb_block_yield_refined(CTX *c, korb_value *slots, NODE *block, korb_value *def
 __attribute__((no_stack_protector, aligned(32))) RESULT
 korb_block_yield(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
                  const korb_value *argv, uint32_t argc, korb_value *captured_self);
+/* the shape korb_block_yield's fast path binds (yield_simple caches it): plain positional parameters, no symbol proc */
+static inline bool
+korb_block_shape_simple(NODE *block)
+{
+    return block->head.kind == &kind_node_entry && !korb_entry_symproc(block) && !korb_entry_kw_info(block) &&
+           !korb_entry_destructure_spec(block) && !korb_entry_destructure_n(block) && korb_entry_rest_slot(block) == -1 &&
+           !korb_entry_opt_defaults(block);
+}
 /* korb_block_yield for a C method passing its caller's arguments on (Proc#call, instance_exec, rb_yield): a block that
  * binds them positionally ends the call's kwargs mark; a keywords / *rest / symbol block reads it (korb_block_yield_full) */
 RESULT
@@ -15338,10 +15346,7 @@ korb_block_yield(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
         }
         if (block->head.kind == &kind_node_entry && korb_entry_symproc(block))
             return korb_symproc_yield(c, slots, korb_entry_symproc(block), argv, argc);
-        if (block->head.kind != &kind_node_entry ||
-            korb_entry_kw_info(block) || korb_entry_destructure_spec(block) ||
-            korb_entry_destructure_n(block) || korb_entry_rest_slot(block) != -1 ||
-            korb_entry_opt_defaults(block))
+        if (!korb_block_shape_simple(block))
             return korb_block_yield_full(c, slots, block, def_env, argv, argc, captured_self, NULL, NULL, NULL, 0);   /* is_lam via fwd-detection inside */
         block->head.flags.yield_simple = true;
     }
@@ -15473,6 +15478,10 @@ static inline __attribute__((always_inline)) RESULT
 korb_yseq_init(CTX *c, korb_value *slots, struct korb_yseq *ys, NODE *block, korb_value *def_env, korb_value *cself)
 {
     ys->block = block; ys->def_env = def_env; ys->cself = cself; ys->slots = slots; ys->mode = 0; ys->np = 0;
+    /* a block no yield has vetted yet (a loop's first run): vet it here, or the whole loop takes korb_block_yield */
+    if (block != NULL && block != KORB_BLK_CPROC && !block->head.flags.yield_simple && korb_block_shape_simple(block) &&
+        !(UNLIKELY(c->vm->refine_cross_cnt != 0) && korb_refine_cross_p(c->vm, block)))
+        block->head.flags.yield_simple = true;
     if (!(block != NULL && block != KORB_BLK_CPROC && block->head.flags.yield_simple))
         return RESULT_OK(KORB_NIL);
     const bool fwd = def_env == KORB_BLK_FWD;
