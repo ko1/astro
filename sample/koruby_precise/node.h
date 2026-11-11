@@ -171,7 +171,10 @@ struct korb_oncecell { uint8_t done; };
 struct korb_fscache { uint32_t idx_plus1; };
 /* a super site's last answer: (self's class, the running entry) → method.  Without a pinned class space it dies at
  * every GC (method_serial bumps) and is refilled from the forwarded vm->scache; a site rarely sees a second (class, entry). */
-struct korb_supcache { uint64_t serial; korb_value klass; const struct korb_method *cur; struct korb_method *m; korb_value def_class; };
+/* e: the entry korb_super would call for the site's argc, keyed by the frame's identity cell: ecell without a block,
+ * ecellb with one (only when m ignores blocks); 0 for none.  Only the fixed-argc nodes read them (korb_super_sd_ok). */
+struct korb_supcache { uint64_t serial; korb_value klass; const struct korb_method *cur; struct korb_method *m; korb_value def_class;
+                       korb_value ecell, ecellb; struct Node *e; };
 void korb_supcache_register(struct korb_vm *vm, struct korb_supcache *sc);
 
 /* Fat inline cache: besides the resolved entry it copies what the simple-ISEQ
@@ -1721,6 +1724,34 @@ korb_invoke_entry_ic_c(CTX *c, korb_value *slots, const struct korb_inlcache *ic
 {
     if (argc != 0) korb_kwargs_unmark_pos(c, slots, &slots[-1]);
     return korb_invoke_entry_ic(c, slots, ic, argc);
+}
+
+/* A fixed-argc super site whose cache holds korb_super's entry arm for this frame (sc->ecell / ecellb) and self's klass word.  A
+ * keywords-marked or ruby2_keywords last arg is left to korb_super (it unmarks / copies it). */
+static inline __attribute__((always_inline)) bool
+korb_super_sd_ok(const CTX *c, const struct korb_supcache *sc, korb_value dc, korb_value self, korb_value bi,
+                 const korb_value *const args, uint32_t argc)
+{
+    return ((uintptr_t)bi & 1u ? sc->ecellb : sc->ecell) == dc && AROH_IS_GC_OBJECT(self) && sc->klass == korb_hdr_klass(self) &&
+           sc->serial == c->vm->method_serial && LIKELY(c->refinements == KORB_NIL) &&
+           (argc == 0 || !(KORB_HASH_P(args[argc - 1]) && (((const AroObjectHeader *)(uintptr_t)args[argc - 1])->flags & (KORB_FL_KWARGS | KORB_FL_R2K))));
+}
+/* ... and its call: the frame korb_super builds at w (header w[0..3], args from w[4]), its link folded from the site's
+ * dc_off (korb_flink_from_base's, the frame base below w) */
+static inline __attribute__((always_inline, no_stack_protector)) RESULT
+korb_super_sd(CTX *c, korb_value *const w, const struct korb_supcache *sc, const korb_value *const args, uint32_t argc,
+              korb_value self, uint32_t mid, uint32_t line, int32_t w_to_dc)
+{
+    for (uint32_t j = 0; j < argc; j++) w[4 + j] = args[j];
+    const int64_t d = 1 - ((int64_t)w_to_dc - KORB_ID_OFF);
+    w[0] = (korb_value)((uintptr_t)sc->m | KORB_FID_METHOD);
+    w[1] = d > 0 ? korb_flink_make_wide(line, (uint64_t)d) : 0;
+    w[2] = 0;
+    w[3] = self;
+    NODE *const e = sc->e;
+    const RESULT r = (*e->head.dispatcher)(c, e, w + 4 + argc);
+    if (LIKELY(r.state == KORB_NORMAL)) return r;
+    return korb_call_ret_cold(c, r, w[1], mid, w[0]);
 }
 
 /* node_send_blk's hit (korb_blk_ic_find put m->blk_entry in the cache): the block trio into the callee's top 3 cells,

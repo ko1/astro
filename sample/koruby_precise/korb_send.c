@@ -4126,6 +4126,13 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
             m = korb_super_find(c, mid, entry_cell, self, &found_def);
             if (sc->serial == 0) korb_supcache_register(c->vm, sc);   /* first fill: a quarantine release clears it */
             sc->serial = c->vm->method_serial; sc->klass = dk; sc->cur = cur; sc->m = m; sc->def_class = found_def;
+            /* korb_super's entry arm for this argc, for the SDs to call; not from a block / define_method body (the
+             * identity cell there is not the method's) */
+            NODE *const e = (in_block || m == NULL || m->kind != KORB_METHOD_ISEQ) ? NULL
+                          : (m->simple_entry != NULL && argc == (uint32_t)m->params_cnt) ? m->simple_entry
+                          : (m->opt_entries != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt) ? m->opt_entries[argc - m->req_cnt]
+                          : NULL;
+            sc->e = e; sc->ecell = e != NULL ? entry_cell : 0; sc->ecellb = e != NULL && !m->uses_block ? entry_cell : 0;
         }
     } else m = korb_super_find(c, mid, entry_cell, self, &found_def);
     const korb_value def_class = (((uintptr_t)entry_cell & 7u) == KORB_FID_METHOD)
