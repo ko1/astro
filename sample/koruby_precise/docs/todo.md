@@ -648,6 +648,9 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 - 動的な要素を含む配列リテラルに直接 `.max` / `.min`（`[1, "a"].max`）: CRuby は opt_newarray_send で `e <=> best` と比べ、
   エラーは (e, best) を名指す（"String with 1"）。koruby は rb_ary_max と同じ (best, e)（"Integer with String"）。
   パーサでその形を別の経路にし、Array#max の再定義と backtrace のフレーム名を合わせる必要がある（hand/comparison_failed_reason の 15・16 行目）。
+- 2026-11-11 の `make test`（RUBY=master 4.1.0dev、10/19 build）で、上の件のほかに 2 つ FAIL。~/ruby/astro の binary（11/10 build）でも同じ差なので bonsai の変更とは無関係。未調査。
+  hand/const_path_owner_shadow 4 行目: koruby `[:Scanner, :S2]`、CRuby `[:S2, :Scanner]`（定数一覧の順）。
+  hand/hook_caller_frames 14 行目: koruby `["Object#mk", "block in <main>"]`、CRuby `["Class.new", "Object#mk"]`（hook の呼び出し元に Class.new のフレームが無い）。
 - CRuby の test/ruby/enc/（22 ファイル、tools/cruby_tests.sh ruby は test/ruby 直下だけで数えていなかった）: CRuby は全部通り、
   koruby は emoji 19・gb18030 1・utf16 1（10/23。iso_8859 / windows_1252 / cp949 / case_mapping / case_options は 0）。
   utf16 の 1 件は gsub の結果のエンコーディング: CRuby は置換を書き足すたびに互換を調べ、`"ab\0\ncd"`（UTF-16BE）の
@@ -871,6 +874,22 @@ class の本体を記録し（head.line = 記録番号）、有効化した瞬�
 ## 既存: WASI ビルドが execinfo.h で止まる (2026-10-16 確認)
 korb_runtime.c の `#include <execinfo.h>`（EXPERIMENT acct45、2026-10-09 master）が wasm32-wasip1 に無い。
 正規表現部分（build/libkoruby-regex-wasm.a）だけは今回の変更後もビルドできることを確認。
+2026-10-28（branch astro-bonsai）: execinfo・dladdr・F_DUPFD・syscall・`__builtin_return_address`（acct48 の束縛は WASI では
+しない）を外し、`astro_ld_call_reset` / `korb_cext_dsize` を wasi_missing.c に足してリンクまで通した。wasmtime で `-e` 実行を確認。
+残り: wasm32 の `long` が 32 bit であることによる警告が 8 か所（korb_runtime.c:556-575・24989、arithseq.c:137、enumerator.c:1392、
+string_ext.c:617・925、time.c:1545。`-Wshift-count-overflow` / `-Winteger-overflow` / 常に真の比較）。2^31 を超える整数で誤動作しうる。未調査。
+2026-11-11 観測（bonsai の trace 版 koruby.wasm・wasmtime）: fixnum の範囲内でも `2**31` → `-2147483648`、`2**32` → `0`、`2**40` → `0`、
+`10 * (2**31)` → `-21474836480`（`1 << 40` と `+` は正しい）。wasi/README の「fixnum に収まる限り CRuby と一致」に反する。`**` の経路のどこかで
+`long` に落ちていると思われるが未確認。円周率の栓抜き算法（多倍長が要る）は wrap 契約の外なので、それとは別件。
+同日、wasm だけで落ちるもの: rubykon（ruby-bench の lib を 1 ファイルに展開、`srand(42)`・9 路・MCTS 300 回）が
+`Rubykon::GroupTracker#join_group_of_friendly_stones` で `undefined method 'connect' for nil`（native は CRuby と一致）。上の整数の件と同根かは未確認。
+再現: `~/ruby/src/trials/2026-10-28-ast-bonsai/tmp/rk/run.rb` を `wasmtime run --dir . koruby.wasm --plain run.rb`。
+2026-11-11（master 6d69b3f1 に載せ替え）: 上の WASI 修正を master に入れた。master の wasm は起動時に
+`aro_gc: pinned space: Invalid argument` で落ちていた（fe8808ed のピン領域。8 GiB が 32bit で 0、wasi-libc の mmap が
+MAP_NORESERVE を断る）ので gc_pinspace.h で 32bit は 64 MiB・NORESERVE なしにした（wasi/README「32bit で踏むもの」）。
+同日、bonsai の optcarrot bundle（trials/2026-10-28-ast-bonsai/data/optcarrot_run.rb、生成 PPU 埋め込み・30 フレーム）を
+`--aot-compile` してから `--compiled-only` で走らせると、body 'run'（DISPATCH_node_seq）で compile-miss（rc 7）。~/ruby/astro の
+binary（11/10 build）でも同じなので既存。`--compiled-only` なしの AOT 実行は checksum 60838 で plain と一致。未調査（焼き順か hash か）。
 
 ## 既存: astrogre の tests/regex_test.rb が `[\xNN]` の compile で止まる (2026-10-16 確認)
 `ASTrogre.compile` が "failed to parse pattern: [\xNN]" で ArgumentError。HEAD の astrogre を別ディレクトリに

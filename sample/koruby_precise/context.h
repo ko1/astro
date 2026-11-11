@@ -1758,6 +1758,11 @@ struct korb_vm {
     bool ty_observe;
     struct korb_dc_ent *dc_tab; uint32_t dc_cap, dc_n; uint64_t dc_calls, dc_patches, dc_unbound, dc_resets;   /* dc_*: EXPERIMENT acct48 (direct entry calls) */
     uint8_t dc_check; struct korb_dc_chk *dc_chk; uint32_t dc_chk_cap, dc_chk_n; uint64_t dc_conflicts;   /* KORUBY_DC_CHECK: a call instruction reached for two callees */
+#if KORB_BONSAI_TRACE
+    /* EXPERIMENT KORB_BONSAI: a sample every bonsai_period dispatches; bonsai_keys/ids map a node to its dump id */
+    uint32_t bonsai_left, bonsai_period, bonsai_mask, bonsai_nbuf, bonsai_rng;
+    const struct Node **bonsai_keys; int32_t *bonsai_ids, *bonsai_buf;
+#endif
     struct Node **ty_nodes; uint32_t ty_n, ty_capa;
     /* set when Integer#[] is redefined: node_aref's Integer bit-test fast path
      * then deopts.  optcarrot does ~5M Fixnum n[bit] tests/run; the fast path

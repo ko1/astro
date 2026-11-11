@@ -9,6 +9,9 @@
 /node_alloc.c
 /node_hash.c
 /node_emit_ast.c
+/node_hopt.c
+/node_walk.c
+/node_label.c
 /node_head.h
 /.built_gc
 koruby_regex.so

@@ -206,6 +206,9 @@ struct korb_inlcache {
  * ALLOC_* declarations. */
 #include "node_head.h"
 void korb_node_walk(struct Node *n, node_walk_fn_t fn, void *a);   /* pre-order; fn returns "descend" */
+#if KORB_BONSAI_TRACE
+void korb_bonsai_sample(struct CTX_struct *c, struct Node *n);   /* EXPERIMENT KORB_BONSAI (main.c) */
+#endif
 
 
 /* ---- runtime helpers (korb_runtime.c) — the slots ABI surface ---------- */

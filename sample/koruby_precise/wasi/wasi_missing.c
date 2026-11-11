@@ -112,3 +112,10 @@ KORB_WASI_MISSING void tzset(void)             { }
 KORB_WASI_MISSING int flock(int fd, int op) {
     (void)fd; (void)op; return 0;
 }
+
+/* 2026-10-28 に足りなくなった分。WASI では呼び出し命令の書き換え (EXPERIMENT acct48) をしないので
+   束縛が無く、外すものも無い。C 拡張も載らないので cdata の大きさは 0。 */
+#include <stdbool.h>
+#include <stdint.h>
+bool astro_ld_call_reset(const void *ret, uintptr_t host) { (void)ret; (void)host; return false; }
+size_t korb_cext_dsize(const void *payload) { (void)payload; return 0; }

@@ -9118,7 +9118,9 @@ static inline uint32_t korb_ic_serial_mc(const CTX *c) {
 
 static korb_value korb_mod_refinements_ary(struct korb_vm *vm, korb_value mod);   /* fwd (builtins/set.c) */
 
+#ifndef KORB_WASI
 #include <execinfo.h>
+#endif
 bool astro_ld_patch_call(const void *ret, uintptr_t target, uintptr_t expect);   /* EXPERIMENT acct48, runtime/astro_code_store.h */
 bool astro_ld_call_reset(const void *ret, uintptr_t host);
 /* EXPERIMENT acct48: the stub a woven instance calls in place of `(*body->head.dispatcher)(c, body, slots)`.  Unless
@@ -9152,6 +9154,7 @@ korb_dc_slot(struct korb_vm *vm, const struct korb_inlcache *ic)
 /* KORUBY_DC_CHECK=1: bind nothing; report a return address (one call instruction) seen with two different callees.
  * Binding is by return address, so such an instruction would send one site's calls to another site's callee. */
 struct korb_dc_chk { const void *ret; const NODE *body; const struct korb_inlcache *ic; bool reported; };
+static void korb_dc_check(struct korb_vm *vm, const void *ret, const NODE *body, const struct korb_inlcache *ic) __attribute__((unused));   /* WASI never binds */
 static void
 korb_dc_check(struct korb_vm *const vm, const void *const ret, const NODE *const body, const struct korb_inlcache *const ic)
 {
@@ -9172,9 +9175,12 @@ korb_dc_check(struct korb_vm *const vm, const void *const ret, const NODE *const
     if (!e->ret) {
         e->ret = ret; e->body = body; e->ic = ic; vm->dc_chk_n++;
         if (vm->dc_check >= 2) {   /* KORUBY_DC_CHECK=2: every call instruction, where it is */
-            Dl_info di; const char *nb = "?";
+            const char *nb = "?", *so = "anon";
             for (uint32_t k = 0; k < code_repo_count(); k++) if (code_repo_body_at(k) == body && code_repo_name_at(k)) nb = code_repo_name_at(k);
-            fprintf(stderr, "koruby_precise: DC-CHECK: new call at %p (%s) for %s\n", ret, dladdr(ret, &di) && di.dli_fname ? di.dli_fname : "anon", nb);
+#ifndef KORB_WASI
+            Dl_info di; if (dladdr(ret, &di) && di.dli_fname) so = di.dli_fname;
+#endif
+            fprintf(stderr, "koruby_precise: DC-CHECK: new call at %p (%s) for %s\n", ret, so, nb);
         }
         return;
     }
@@ -9200,6 +9206,9 @@ __attribute__((noinline)) RESULT
 korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcache *ic)
 {
     const node_dispatcher_func_t d = body->head.dispatcher;
+#ifdef KORB_WASI
+    (void)ic; return (*d)(c, body, slots);   /* no return address, no code patching */
+#else
     const void *const ret = __builtin_return_address(0);
     struct korb_vm *const vm = c->vm;
     vm->dc_calls++;
@@ -9214,6 +9223,7 @@ korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcach
         } else vm->dc_unbound++;   /* out of stubs, all KORB_DC_RETS bound, or not a call site (a reset site is refused by poly above) */
     } else vm->dc_unbound++;
     return (*d)(c, body, slots);
+#endif
 }
 /* The site's cache is about to be refilled with `m`: the same method (a serial bump) keeps the binding; another
  * unbinds it and marks the site polymorphic, so it never binds again (each rebind is a code write). */
@@ -21770,7 +21780,11 @@ static RESULT korb_bi_syscall(CTX *c, korb_value *slots, korb_slice args)
         else if (KORB_STRING_P(v) && i > 0) { KORB_CHECK_FROZEN(c, slots, v); a[i] = (long)(uintptr_t)korb_str_ptr(VAL2STR(KORB_SLICE_GET(args, i))); }   /* a chilled warning may GC */
         else return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, v));
     }
+#ifndef KORB_WASI
     const long r = syscall(a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
+#else
+    const long r = -1; errno = ENOSYS; (void)a;   /* no raw syscalls under WASI */
+#endif
     if (r == -1) return korb_raise_errno(c, slots, errno, NULL, NULL);
     return RESULT_OK(LONG2FIX(r));
 }

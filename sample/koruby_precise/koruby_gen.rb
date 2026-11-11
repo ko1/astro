@@ -33,6 +33,25 @@ class KorubyNodeDef < ASTroGen::NodeDef
     func_prefix: "WALK_",
     kind_field: "node_walk_func_t walk_func"
 
+  # EXPERIMENT KORB_BONSAI: LABEL_<name> prints the node's own readable operands (symbols, embedded values, strings)
+  register_gen_task :label,
+    func_typedef: "struct korb_vm; typedef void (*node_label_func_t)(FILE *fp, struct Node *n, const struct korb_vm *vm);",
+    func_prefix: "LABEL_",
+    kind_field: "node_label_func_t label_func"
+
+  def build_label
+    <<~C__
+    // This file is auto-generated from #{@file}.
+    // node operand labels for the bonsai dump — EXPERIMENT KORB_BONSAI
+    void korb_label_sym(FILE *fp, const struct korb_vm *vm, uint32_t id);
+    void korb_label_value(FILE *fp, const struct korb_vm *vm, korb_value v);
+    void korb_label_cstr(FILE *fp, const char *s);
+    void korb_label_double(FILE *fp, double d);
+
+    #{@nodes.map{|name, n| n.build_label_func}.join("\n")}
+    C__
+  end
+
   def build_walk
     <<~C__
     // This file is auto-generated from #{@file}.
@@ -52,6 +71,33 @@ class KorubyNodeDef < ASTroGen::NodeDef
   end
   class Node < ASTroGen::NodeDef::Node
     def result_type = "RESULT"
+
+    # EXPERIMENT KORB_BONSAI: a trace build (KORB_BONSAI_TRACE=1, the wasm viewer) samples every Nth dispatch
+    def dispatch_prologue = "#if KORB_BONSAI_TRACE\n    if (UNLIKELY(--c->vm->bonsai_left == 0)) korb_bonsai_sample(c, n);\n#endif\n"
+
+    def build_label_func
+      lines = @operands.filter_map do |op|
+        next if op.storageless? || op.ref? || op.node? || op.children?
+        fld = "n->u.#{@name}.#{op.name}"
+        if op.sym?
+          "    korb_label_sym(fp, vm, #{fld});"
+        elsif op.storage_type == 'korb_value'
+          "    korb_label_value(fp, vm, #{fld});"
+        elsif op.storage_type == 'double'
+          "    korb_label_double(fp, #{fld});"
+        elsif op.storage_type =~ /\Aconst char \*\z/
+          "    korb_label_cstr(fp, #{fld});"
+        end
+      end
+      <<~C
+      static void
+      LABEL_#{name}(FILE *fp, NODE *n, const struct korb_vm *vm)
+      {
+          (void)fp; (void)n; (void)vm;
+      #{lines.join("\n")}
+      }
+      C
+    end
 
     def build_walk_func
       lines = @operands.filter_map do |op|

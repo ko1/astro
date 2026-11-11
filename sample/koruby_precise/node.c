@@ -35,6 +35,7 @@ node_allocate(size_t size)
 #include "node_hash.c"
 #include "node_hopt.c"
 #include "node_walk.c"
+#include "node_label.c"
 #include "node_specialize.c"
 #include "node_replace.c"
 #include "node_emit_ast.c"

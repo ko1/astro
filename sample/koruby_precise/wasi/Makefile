@@ -3,6 +3,7 @@
 #   make                      … build/koruby.wasm      (interpreter)
 #   make aot PROG=foo.rb      … build/foo.wasm         (--build cross-compile)
 #   make aot PROG=foo.rb OUT=bar.wasm
+#   make bonsai               … bonsai/koruby.wasm     (the AST viewer's trace build, build-trace/)
 #
 # AOT wasm modules come from the NATIVE koruby_precise's `--build` with
 # KORUBY_BUILD_TARGET=wasi: it bakes prelude + program + SDs, emits _embed.c
@@ -13,6 +14,10 @@ WASI_SDK ?= $(HOME)/wasi-sdk
 WASMTIME ?= wasmtime
 CC        = $(WASI_SDK)/bin/clang
 AR        = $(WASI_SDK)/bin/llvm-ar
+
+# BONSAI_TRACE=1 (with its own BUILD dir): the AST viewer's sampling dispatch prologue (EXPERIMENT KORB_BONSAI)
+#   make -C wasi BONSAI_TRACE=1 BUILD=build-trace
+BONSAI_TRACE ?= 0
 
 SRC     := $(abspath ..)
 RUNTIME := $(abspath ../../../runtime)
@@ -26,7 +31,7 @@ GC_NUM     = 5
 CPPFLAGS = -I$(SRC) -I$(SRC)/wasi -I$(SRC)/prism/include -I$(RUNTIME) \
            -include $(SRC)/wasi/wasi_decls.h \
            -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_GETPID \
-           -DKORB_WASI=1 -DKORB_BIGNUM=$(BIGNUM_NUM) -DBARUBY_GC=$(GC_NUM) -DASTRO_DEBUG=0 \
+           -DKORB_WASI=1 -DKORB_BONSAI_TRACE=$(BONSAI_TRACE) -DKORB_BIGNUM=$(BIGNUM_NUM) -DBARUBY_GC=$(GC_NUM) -DASTRO_DEBUG=0 \
            -DKORUBY_SRC_DIR='"/koruby"' -DASTRO_RUNTIME_DIR='"/koruby"' \
            -DASTRO_PRISM_INC_DIR='"/koruby"'
 CFLAGS   = --target=wasm32-wasip1 -O2 -Wall -Wextra -Wno-unused-parameter
@@ -142,6 +147,21 @@ demo-wasm: $(BUILD)/koruby.wasm
 	cp $(BUILD)/koruby.wasm demo/koruby.wasm
 	$(WASI_SDK)/bin/llvm-strip demo/koruby.wasm
 .PHONY: demo-wasm
+
+# The AST viewer (bonsai/, see bonsai/README.md): a trace build of koruby.wasm beside the page, and the
+# data the page fetches as text (.rb as .txt, ROMs as base64) so the same files also serve as an artifact.
+BONSAI_DATA = bonsai/data/optcarrot_run.txt bonsai/data/rubyboy_run.txt bonsai/data/Lan_Master.b64.txt bonsai/data/tobu.b64.txt
+bonsai: $(BONSAI_DATA)
+	$(MAKE) BONSAI_TRACE=1 BUILD=build-trace build-trace/koruby.wasm
+	cp build-trace/koruby.wasm bonsai/koruby.wasm
+	$(WASI_SDK)/bin/llvm-strip bonsai/koruby.wasm
+bonsai/data/%.txt: bonsai/data/%.rb
+	cp $< $@
+bonsai/data/%.b64.txt: bonsai/data/%.nes
+	base64 -w 76 $< > $@
+bonsai/data/%.b64.txt: bonsai/data/%.gb
+	base64 -w 76 $< > $@
+.PHONY: bonsai
 
 $(BUILD)/obj $(BUILD)/prism $(BUILD)/regex1 $(BUILD)/regex:
 	mkdir -p $@

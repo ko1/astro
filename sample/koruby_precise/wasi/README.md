@@ -122,6 +122,10 @@ nbody は ruby.wasm が native CRuby と libm 最終桁不一致 (koruby は一�
   | malloc | 0.76 s | **223 MB** |
 
   「大きく取るとメモリを食う」というトレードオフは calloc が作っていた偽物だった。
+- **ピン領域（gc_pinspace.h、11/03 fe8808ed）も同じ形で起動時に落ちていた**（2026-11-11 発見）。
+  `(size_t)8 << 30` が 0 になり、しかも wasi-libc の mmap は `MAP_NORESERVE` を EINVAL で断る
+  （1 MiB でも。小さな wasm で確認）。`aro_gc: pinned space: Invalid argument` で `korb_class_new` が abort。
+  32bit では 64 MiB を `MAP_NORESERVE` なしで取る。rubyboy・optcarrot（bundle）が通ることを確認。
 
 ## Linux の前提をそのまま移していないか (見直しリスト)
 
@@ -165,6 +169,11 @@ libkoruby-regex-wasm.a にまとめる (wasi/Makefile。llvm-objcopy は wasm ob
 インタプリタ .wasm は prelude を `--dir` mount から起動時に読む。
 AOT .wasm は prelude 埋め込み済みで mount 不要
 (require する場合だけ `--dir` が要る)。
+
+## AST のビューア (wasi/bonsai/)
+
+koruby の AST を 3D の木として描き、実行中に dispatch したノードを光らせるページ。trace 版の koruby.wasm
+（`make bonsai`、`-DKORB_BONSAI_TRACE=1`）を使う。詳細は bonsai/README.md。
 
 ## ブラウザで動く (wasi/demo/)
 

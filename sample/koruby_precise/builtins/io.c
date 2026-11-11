@@ -3524,7 +3524,9 @@ static RESULT korb_m_io_fcntl(CTX *c, korb_value *slots, korb_ref self, korb_sli
         r = fcntl(korb_io_rep(c, KORB_REF_GET(self))->fd, (int)cmd, (long)iv);
     }
     if (r < 0) return korb_raise_errno(c, slots + 2, errno, "fcntl", "");
+#ifdef F_DUPFD
     if (cmd == F_DUPFD && r > 2) (void)fcntl(r, F_SETFD, fcntl(r, F_GETFD) | FD_CLOEXEC);   /* rb_maygvl_fd_fix_cloexec */
+#endif
     return RESULT_OK(LONG2FIX(r));
 }
 

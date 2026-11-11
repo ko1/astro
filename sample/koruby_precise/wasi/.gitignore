@@ -1,4 +1,5 @@
 koruby.wasm
 *.o
 build/
+build-*/
 !demo/koruby.wasm

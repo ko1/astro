@@ -5,12 +5,19 @@
  * the backend owns the gc_flags bits and walks the slots itself (PS_EACH). */
 #ifndef ARO_GC_PINSPACE_H
 #define ARO_GC_PINSPACE_H
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 
+#if UINTPTR_MAX > 0xffffffffu
 #define PS_VIRT  ((size_t)8 << 30)   /* reserved, not committed */
+#define PS_MAP   (MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE)
+#else
+#define PS_VIRT  ((size_t)64 << 20)  /* wasm32: 8 GiB is 0 in a 32-bit size_t, and wasi-libc's mmap refuses MAP_NORESERVE */
+#define PS_MAP   (MAP_PRIVATE | MAP_ANONYMOUS)
+#endif
 #define PS_NFREE 512u                /* free lists by stride / 8: strides up to 4 KiB reuse slots */
 
 typedef struct {
@@ -42,7 +49,7 @@ static inline void **ps_link(void *const slot) { return (void **)((char *)slot +
 /* A zeroed slot with gc_size set, gc_flags 0. */
 static void *ps_alloc(AroPinSpace *const ps, const size_t payload_size) {
     if (ps->base == NULL) {
-        void *const m = mmap(NULL, PS_VIRT, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        void *const m = mmap(NULL, PS_VIRT, PROT_READ | PROT_WRITE, PS_MAP, -1, 0);
         if (m == MAP_FAILED) { perror("aro_gc: pinned space"); abort(); }
         ps->base = ps->top = (char *)m; ps->end = ps->base + PS_VIRT;
     }

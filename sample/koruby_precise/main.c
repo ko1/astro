@@ -694,6 +694,207 @@ korb_cs_load_loc(const struct korb_vm *vm, NODE *b)
     b->head.line = line;
     return ok;
 }
+/* EXPERIMENT KORB_BONSAI: the whole tree with parent links, for the 3D viewer (trials/2026-10-28-ast-bonsai).
+ *   n\t<id>\t<parent id, -1 = root>\t<kind>\t<entry: 1 = a repo body>\t<file sym, 0 = unknown>\t<line>\t<label>
+ * label = the node's own symbols / embedded values / strings (LABEL_*, koruby_gen.rb), space separated
+ *   f\t<file sym>\t<name>
+ * The program's tree; with KORUBY_BONSAI_ALL=1 also every repo body no other body reaches (prelude, required
+ * files) as further roots.  A node shared between parents (a def's body under its simple_entry) is listed once.
+ * KORUBY_BONSAI_DUMP=path writes it at exit; with --dump-ast it writes the parsed tree and exits without running. */
+struct korb_bonsai {
+    const struct korb_vm *vm; FILE *f; const NODE **ents; uint32_t nents, id;
+    NODE **kids; uint32_t nkids, capa;
+    const NODE **seen; uint32_t seen_mask, nseen;   /* open-addressing pointer set */
+    uint32_t *files; uint32_t nfiles, fcapa;
+    const NODE **order; uint32_t ocapa;   /* order[id] = the node (kept for the trace's node -> id table) */
+};
+static size_t
+korb_utf8_len(const unsigned char *p)   /* length of a valid UTF-8 sequence at p, 0 if invalid */
+{
+    const size_t n = p[0] < 0xc2 ? 0 : p[0] < 0xe0 ? 2 : p[0] < 0xf0 ? 3 : p[0] < 0xf5 ? 4 : 0;
+    for (size_t k = 1; k < n; k++) if ((p[k] & 0xc0) != 0x80) return 0;
+    return n;
+}
+static void
+korb_label_text(FILE *fp, const char *s, size_t max)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    size_t i = 0;
+    for (; *p && i < max; i++) {
+        const unsigned char ch = *p;
+        if (ch == '\t' || ch == '\n' || ch == '\r' || ch == '\\') { fprintf(fp, "\\%c", ch == '\t' ? 't' : ch == '\n' ? 'n' : ch == '\r' ? 'r' : '\\'); p++; }
+        else if (ch < 0x20 || ch == 0x7f) { fprintf(fp, "\\x%02x", ch); p++; }
+        else if (ch < 0x80) { fputc(ch, fp); p++; }
+        else {
+            const size_t n = korb_utf8_len(p);
+            if (n) { fwrite(p, 1, n, fp); p += n; } else { fprintf(fp, "\\x%02x", ch); p++; }
+        }
+    }
+    if (*p) fputs("...", fp);
+}
+void korb_label_sym(FILE *fp, const struct korb_vm *vm, uint32_t id) { const char *const s = id ? korb_sym_name(vm, id) : NULL; if (s && *s) { fputs(" :", fp); korb_label_text(fp, s, 60); } }
+void korb_label_double(FILE *fp, double d) { fprintf(fp, " %.17g", d); }
+void korb_label_cstr(FILE *fp, const char *s) { fputs(" \"", fp); korb_label_text(fp, s ? s : "", 40); fputc('"', fp); }
+void
+korb_label_value(FILE *fp, const struct korb_vm *vm, korb_value v)
+{
+    if (v == KORB_NIL) fputs(" nil", fp);
+    else if (v == KORB_TRUE) fputs(" true", fp);
+    else if (v == KORB_FALSE) fputs(" false", fp);
+    else if (FIXNUM_P(v)) fprintf(fp, " %lld", (long long)FIX2LONG(v));
+    else if (SYMBOL_P(v)) korb_label_sym(fp, vm, SYM2ID(v));
+    else if (FLONUM_P(v)) fputs(" <float>", fp);
+    else fputs(" <obj>", fp);
+}
+static int korb_bonsai_ptr_cmp(const void *a, const void *b) { const NODE *const x = *(const NODE *const *)a, *const y = *(const NODE *const *)b; return x < y ? -1 : x > y; }
+static bool
+korb_bonsai_mark(struct korb_bonsai *w, const NODE *n)   /* true if newly added */
+{
+    if ((w->nseen + 1) * 2 > w->seen_mask + 1) {
+        const uint32_t om = w->seen_mask; const NODE **const os = w->seen;
+        w->seen_mask = om ? om * 2 + 1 : 4095;
+        w->seen = calloc(w->seen_mask + 1, sizeof(*w->seen));
+        for (uint32_t i = 0; os && i <= om; i++) if (os[i]) {
+            uint32_t h = (uint32_t)(((uintptr_t)os[i] >> 4) * 2654435761u) & w->seen_mask;
+            while (w->seen[h]) h = (h + 1) & w->seen_mask;
+            w->seen[h] = os[i];
+        }
+        free(os);
+    }
+    uint32_t h = (uint32_t)(((uintptr_t)n >> 4) * 2654435761u) & w->seen_mask;
+    while (w->seen[h]) { if (w->seen[h] == n) return false; h = (h + 1) & w->seen_mask; }
+    w->seen[h] = n; w->nseen++;
+    return true;
+}
+static bool
+korb_bonsai_kid(NODE *n, void *a)
+{
+    struct korb_bonsai *const w = a;
+    if (w->nkids == w->capa) { w->capa = w->capa ? w->capa * 2 : 64; w->kids = realloc(w->kids, w->capa * sizeof(*w->kids)); }
+    w->kids[w->nkids++] = n;
+    return false;   /* direct children only */
+}
+static void
+korb_bonsai_node(struct korb_bonsai *w, NODE *n, int64_t parent, unsigned depth)
+{
+    if (!korb_bonsai_mark(w, n)) return;
+    const uint32_t id = w->id++;
+    if (id == w->ocapa) { w->ocapa = w->ocapa ? w->ocapa * 2 : 1024; w->order = realloc(w->order, w->ocapa * sizeof(*w->order)); }
+    w->order[id] = n;
+    const bool ent = bsearch(&n, w->ents, w->nents, sizeof(*w->ents), korb_bonsai_ptr_cmp) != NULL;
+    uint32_t fs = 0, ln = 0;
+    if (korb_srcloc_find(w->vm, n, &fs, &ln)) {
+        uint32_t i = 0;
+        while (i < w->nfiles && w->files[i] != fs) i++;
+        if (i == w->nfiles) {
+            if (w->nfiles == w->fcapa) { w->fcapa = w->fcapa ? w->fcapa * 2 : 64; w->files = realloc(w->files, w->fcapa * sizeof(*w->files)); }
+            w->files[w->nfiles++] = fs;
+        }
+    }
+    fprintf(w->f, "n\t%u\t%lld\t%s\t%d\t%u\t%u\t", id, (long long)parent, n->head.kind->default_dispatcher_name, ent, fs, ln);
+    (*n->head.kind->label_func)(w->f, n, w->vm);
+    fputc('\n', w->f);
+    if (depth > 10000) return;
+    const uint32_t base = w->nkids;
+    (*n->head.kind->walk_func)(n, korb_bonsai_kid, w);
+    const uint32_t end = w->nkids;
+    for (uint32_t i = base; i < end; i++) korb_bonsai_node(w, w->kids[i], id, depth + 1);
+    w->nkids = base;
+}
+static bool korb_bonsai_reach(NODE *n, void *a) { korb_bonsai_mark(a, n); return true; }
+/* order (if given) receives the dumped nodes by id; the caller frees it */
+static void
+korb_bonsai_dump_to(const struct korb_vm *vm, NODE *ast, FILE *f, bool all, const NODE ***order, uint32_t *n)
+{
+    struct korb_bonsai w = { .vm = vm, .f = f };
+    w.nents = code_repo_count();   /* the repo bodies, sorted: a node is an entry if it is one */
+    w.ents = calloc(w.nents ? w.nents : 1, sizeof(*w.ents));
+    for (uint32_t i = 0; i < w.nents; i++) w.ents[i] = code_repo_body_at(i);
+    qsort(w.ents, w.nents, sizeof(*w.ents), korb_bonsai_ptr_cmp);
+    /* pass 1: every body reached from another body or the program is not a root */
+    korb_node_walk(ast, korb_bonsai_reach, &w);
+    const uint32_t nrepo = all ? code_repo_count() : 0;
+    for (uint32_t i = 0; i < nrepo; i++) {
+        NODE *const b = code_repo_body_at(i);
+        if (b) (*b->head.kind->walk_func)(b, korb_bonsai_reach, &w);
+    }
+    bool *const is_root = calloc(nrepo ? nrepo : 1, sizeof(bool));
+    for (uint32_t i = 0; i < nrepo; i++) { NODE *const b = code_repo_body_at(i); is_root[i] = b && korb_bonsai_mark(&w, b); }
+    free(w.seen); w.seen = NULL; w.seen_mask = w.nseen = 0;
+    fprintf(f, "# koruby bonsai v3\n");
+    korb_bonsai_node(&w, ast, -1, 0);
+    for (uint32_t i = 0; i < nrepo; i++) if (is_root[i]) korb_bonsai_node(&w, code_repo_body_at(i), -1, 0);
+    for (uint32_t i = 0; i < w.nfiles; i++) fprintf(f, "f\t%u\t%s\n", w.files[i], korb_sym_name(vm, w.files[i]));
+    fflush(f);
+    if (order) { *order = w.order; *n = w.id; } else free(w.order);
+    free(is_root); free(w.seen); free(w.files); free(w.kids); free(w.ents);
+}
+static void
+korb_bonsai_dump(const struct korb_vm *vm, NODE *ast, const char *path, bool all)
+{
+    FILE *const f = strcmp(path, "-") == 0 ? stdout : fopen(path, "w");   /* "-": stdout (the wasm viewer reads it) */
+    if (!f) { fprintf(stderr, "koruby_precise: bonsai dump: cannot write %s\n", path); return; }
+    korb_bonsai_dump_to(vm, ast, f, all, NULL, NULL);
+    if (f != stdout) fclose(f);
+}
+#if KORB_BONSAI_TRACE
+/* KORUBY_BONSAI_TRACE=N: the program's tree goes to stderr as it starts, then "#S id id ..." lines, one id per
+ * about N dispatches (jittered over N/2..3N/2; -1 = a node outside the tree: prelude, a node made at run time),
+ * and "#E" when it ends. */
+#define KORB_BONSAI_BUF 256
+static uint32_t korb_bonsai_slot(const NODE *n, uint32_t mask) { return (uint32_t)(((uintptr_t)n >> 4) * 2654435761u) & mask; }
+static void
+korb_bonsai_flush(struct korb_vm *vm)
+{
+    if (!vm->bonsai_nbuf) return;
+    char line[KORB_BONSAI_BUF * 12 + 8];
+    size_t len = 2;
+    memcpy(line, "#S", 2);
+    for (uint32_t i = 0; i < vm->bonsai_nbuf; i++) len += (size_t)snprintf(line + len, sizeof(line) - len, " %d", (int)vm->bonsai_buf[i]);
+    line[len++] = '\n';
+    fwrite(line, 1, len, stderr);
+    vm->bonsai_nbuf = 0;
+}
+void
+korb_bonsai_sample(CTX *c, NODE *n)
+{
+    struct korb_vm *const vm = c->vm;
+    if (!vm->bonsai_period) { vm->bonsai_left = UINT32_MAX; return; }
+    vm->bonsai_rng = vm->bonsai_rng * 1664525u + 1013904223u;   /* jittered period: a fixed one aliases with loops */
+    vm->bonsai_left = vm->bonsai_period / 2 + (vm->bonsai_rng >> 8) % vm->bonsai_period + 1;
+    int32_t id = -1;
+    for (uint32_t h = korb_bonsai_slot(n, vm->bonsai_mask); vm->bonsai_keys[h]; h = (h + 1) & vm->bonsai_mask)
+        if (vm->bonsai_keys[h] == n) { id = vm->bonsai_ids[h]; break; }
+    vm->bonsai_buf[vm->bonsai_nbuf++] = id;
+    if (vm->bonsai_nbuf == KORB_BONSAI_BUF) korb_bonsai_flush(vm);
+}
+static void
+korb_bonsai_trace_start(struct korb_vm *vm, NODE *ast, uint32_t period)
+{
+    const NODE **order; uint32_t n;
+    korb_bonsai_dump_to(vm, ast, stderr, false, &order, &n);
+    uint32_t cap = 1024; while (cap < n * 2) cap *= 2;
+    vm->bonsai_mask = cap - 1;
+    vm->bonsai_keys = calloc(cap, sizeof(*vm->bonsai_keys));
+    vm->bonsai_ids = malloc(cap * sizeof(*vm->bonsai_ids));
+    vm->bonsai_buf = malloc(KORB_BONSAI_BUF * sizeof(*vm->bonsai_buf));
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t h = korb_bonsai_slot(order[i], vm->bonsai_mask);
+        while (vm->bonsai_keys[h]) h = (h + 1) & vm->bonsai_mask;
+        vm->bonsai_keys[h] = order[i]; vm->bonsai_ids[h] = (int32_t)i;
+    }
+    free(order);
+    vm->bonsai_nbuf = 0; vm->bonsai_period = period; vm->bonsai_left = period; vm->bonsai_rng = 12345;
+}
+static void
+korb_bonsai_trace_end(struct korb_vm *vm)
+{
+    if (!vm->bonsai_period) return;
+    korb_bonsai_flush(vm);
+    vm->bonsai_period = 0;
+    fputs("#E\n", stderr);
+}
+#endif
 
 /* AOT bake: the program AST + every *user* method body (each is its own entry —
  * call sites dispatch through body->head.dispatcher at runtime). */
@@ -1952,6 +2153,8 @@ main(int argc, char *argv[])
     if (OPTION.dump_mode == 2) return 0;    /* --dump=insns / -y: parsed, nothing to show, never run */
 
     if (OPTION.dump_ast || OPTION.dump_mode == 1) {   /* --dump=parsetree: koruby's own tree */
+        const char *const bd = getenv("KORUBY_BONSAI_DUMP");   /* EXPERIMENT KORB_BONSAI: the static tree */
+        if (bd && bd[0]) { korb_bonsai_dump(c->vm, ast, bd, false); return 0; }
         DUMP(stdout, ast, true);
         printf("\n");
         korb_io_flush_all(c->vm);   /* stdio is gone: the std streams flush here */
@@ -2254,7 +2457,13 @@ main(int argc, char *argv[])
         }
         struct timespec t0, t1;
         clock_gettime(CLOCK_MONOTONIC, &t0);
+#if KORB_BONSAI_TRACE
+        { const char *const bt = getenv("KORUBY_BONSAI_TRACE"); if (bt && atoi(bt) > 0) korb_bonsai_trace_start(c->vm, ast, (uint32_t)atoi(bt)); }
+#endif
         RESULT r = EVAL(c, ast, toplevel_cursor);
+#if KORB_BONSAI_TRACE
+        korb_bonsai_trace_end(c->vm);
+#endif
         clock_gettime(CLOCK_MONOTONIC, &t1);
         {   /* the main thread's Fiber scheduler runs to completion before at_exit (CRuby) */
             extern RESULT korb_fiber_thread_end(CTX *, korb_value *);
@@ -2335,6 +2544,8 @@ main(int argc, char *argv[])
             extern void korb_tyhint_dump(const struct korb_vm *vm, const char *path);
             const char *const td = getenv("KORUBY_TYHINT_DUMP");   /* EXPERIMENT KORB_TYHINT */
             if (td && td[0]) korb_tyhint_dump(c->vm, td);
+            const char *const bd = getenv("KORUBY_BONSAI_DUMP");   /* EXPERIMENT KORB_BONSAI */
+            if (bd && bd[0]) korb_bonsai_dump(c->vm, ast, bd, getenv("KORUBY_BONSAI_ALL") != NULL);
             if (getenv("KORUBY_CC_STATS")) fprintf(stderr, "koruby_precise: optent: reused %u built %u table %u\n", c->vm->optent_hits, c->vm->optent_builds, c->vm->optent_n);
             if (getenv("KORUBY_CC_STATS")) fprintf(stderr, "koruby_precise: dc: stub calls %llu, sites bound %llu, unbound calls %llu, resets %llu\n", (unsigned long long)c->vm->dc_calls, (unsigned long long)c->vm->dc_patches, (unsigned long long)c->vm->dc_unbound, (unsigned long long)c->vm->dc_resets);   /* EXPERIMENT acct48 */
             if (c->vm->dc_check) fprintf(stderr, "koruby_precise: DC-CHECK: %llu call instructions seen, %llu reached from two caches\n", (unsigned long long)c->vm->dc_chk_n, (unsigned long long)c->vm->dc_conflicts);
