@@ -3673,14 +3673,13 @@ node_send_splat_blkproc(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, ui
      * looked the method up on every call (railsbench: 85k an iteration, acct60) */
     slots[0] = 0; slots[1] = flink; slots[2] = 0; slots[3] = rv;
     N = korb_splat_spread(slots + 4, arr, N);
-    if (pv == KORB_NIL) {   /* &nil → no block; the link still has to reach this frame (as node_send_blkproc) */
-        korb_flink_stage(c, flink, &slots[1]);
-        return korb_send_vis(c, slots + 4 + N, mid, line, N, slots[self_off]);
-    }
-    NODE *iseq = VAL2PROC(pv)->iseq;
-    if (iseq == NULL) iseq = KORB_BLK_CPROC;             /* Symbol/Method#to_proc: forward as a C-proc block */
     struct korb_inlcache scratch;   /* see node_send_splat */
     struct korb_inlcache *const use = LIKELY(korb_ic_entry_fits(ic, N)) ? ic : korb_ic_scratch_init(&scratch);
+    if (pv == KORB_NIL)   /* &nil → no block: the site's cache as node_send_splat (korb_send_vis looked the method up at every
+                           * delegation called without a block, railsbench: 12% of korb_send_impl_vis's calls) */
+        return korb_send_cached(c, slots + 4 + N, mid, flink, N, use, slots[self_off]);
+    NODE *iseq = VAL2PROC(pv)->iseq;
+    if (iseq == NULL) iseq = KORB_BLK_CPROC;             /* Symbol/Method#to_proc: forward as a C-proc block */
     return korb_send_blk_ic(c, slots + 4 + N, mid, line, N, iseq, KORB_BLK_FWD, &slots[proc_off], flink, slots[self_off], use);
 }
 
