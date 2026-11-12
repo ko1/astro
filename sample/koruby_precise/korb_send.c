@@ -143,13 +143,10 @@ korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_
     if (LIKELY(c->refinements == KORB_NIL) &&   /* refinements are lexical: only a refined scope's call can see one */
         ic->cfunc_ok) {
         const korb_value recv = slots[-(korb_sword_t)argc - 1];
-        if (korb_recv_tag_is(recv, ic->cfunc_ok)) {
-            if (ic->ekey != KORB_IC_NONE) return korb_send_entry_hit(c, slots, ic, argc, mid);   /* a builtin's Ruby method */
+        if (korb_recv_ic_hit(recv, ic)) {
+            if (ic->ekey != KORB_IC_NONE) return korb_send_entry_hit(c, slots, ic, argc, mid);   /* an immediate's Ruby method */
             return korb_send_cfunc_hit(c, slots, mid, flink, argc, ic->m);
         }
-        /* a C method on a receiver with a klass word (Thread.current, a Hash subclass's #[]): korb_send_cached took 140k an iteration */
-        if (ic->cfunc_ok == KORB_TAG_KLASS && AROH_IS_GC_OBJECT(recv) && korb_hdr_klass(recv) == ic->klass)
-            return korb_send_cfunc_hit(c, slots, mid, flink, argc, ic->m);
     }
     if (ic->kind == KORB_IC_NEW) return korb_send_new_hit(c, slots, mid, flink, argc, ic, caller_self);
     return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self);

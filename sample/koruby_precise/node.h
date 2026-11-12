@@ -207,9 +207,9 @@ struct korb_inlcache {
              cflip : 1,              /* the site's class changed once for the same method: further changes keep the key (korb_ic_same_method) */
              pmulti : 1;             /* the site's class changed once to another method: further classes go to vm->ptab (korb_ptab_*) */
     uint8_t  dc_bound;               /* EXPERIMENT acct48: korb_entry_call bound a call to this cache (vm->dc_tab has it) */
-    uint8_t  cfunc_ok;               /* EXPERIMENT acct46: 0 = no; else m is a C method callable with this site's argc, or (dispatch != NULL)
-                                      * a builtin class's Ruby method with an entry, and this is the receiver's tag code korb_send_alt
-                                      * compares (korb_recv_tag_is) */
+    uint8_t  cfunc_ok;               /* EXPERIMENT acct46: 0 = no; else m is a C method callable with this site's argc, or an immediate
+                                      * class's Ruby method with an entry: KORB_TAG_KLASS for a heap class (its klass word is compared),
+                                      * an immediate's tag code (korb_recv_ic_hit) */
     uint32_t smid;                   /* KORB_IC_SEND: the name `send(:name, ...)` resolved (in kind's pad) */
     korb_value fid;                  /* m | KORB_FID_METHOD: the callee frame's identity, stored with one load */
 };
@@ -1925,7 +1925,7 @@ korb_value_klass(struct korb_vm *vm, const korb_value recv)
  * to the general path which raises ArgumentError. */
 /* EXPERIMENT acct46: the tag code of a builtin class, for the SD's receiver test (0 = not a builtin class) */
 #define KORB_TAG_IMM 0xF0u
-#define KORB_TAG_KLASS 0xFFu   /* cfunc_ok: no tag, korb_send_alt compares the receiver's klass word with ic->klass (a class receiver) */
+#define KORB_TAG_KLASS 0xFFu   /* cfunc_ok of a heap class: korb_recv_ic_hit compares the receiver's klass word with ic->klass */
 static inline uint8_t
 korb_bi_tag_code_slow(const struct korb_vm *vm, korb_value klass)   /* korb_sdi_init's, once per builtin class */
 {
@@ -1956,6 +1956,13 @@ korb_recv_tag_is(korb_value recv, uint8_t code)
     if (FLONUM_P(recv)) return code == KORB_TAG_IMM + 2;
     if (SYMBOL_P(recv)) return code == KORB_TAG_IMM + 3;
     return (recv == KORB_NIL && code == KORB_TAG_IMM + 4) || (recv == KORB_TRUE && code == KORB_TAG_IMM + 5) || (recv == KORB_FALSE && code == KORB_TAG_IMM + 6);
+}
+/* the receiver is of the cache's class: a heap one by its klass word (a builtin's, a subclass's, a class's metaclass alike),
+ * an immediate by its tag (cfunc_ok) */
+static inline bool
+korb_recv_ic_hit(const korb_value recv, const struct korb_inlcache *const ic)
+{
+    return AROH_IS_GC_OBJECT(recv) ? korb_hdr_klass(recv) == ic->klass : korb_recv_tag_is(recv, ic->cfunc_ok);
 }
 /* class / instance_of? answer with the cache's klass itself: a singleton's is not the receiver's class */
 static inline bool
@@ -2009,7 +2016,7 @@ korb_ic_fill_raw(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t valid, k
     ic->smid = (kind == KORB_IC_INSTANCE && sk && !korb_sdi_singleton_off(klass, sk))
                    ? (KORB_SDI_MARK | sk) : 0;   /* the AOT inline send's one-word hit test (KORB_SDI_HIT) */
     if (m != NULL && m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)) {
-        if (kind == KORB_IC_INSTANCE) { const uint8_t t = korb_bi_tag_code(vm, klass); ic->cfunc_ok = t ? t : KORB_TAG_KLASS; }
+        if (kind == KORB_IC_INSTANCE) { const uint8_t t = korb_bi_tag_code(vm, klass); ic->cfunc_ok = t > KORB_TAG_IMM ? t : KORB_TAG_KLASS; }
     }
     if (m == NULL || kind != KORB_IC_INSTANCE) return;
     if (UNLIKELY(vm->refinements_active) && m->refine_set != KORB_NIL) return;   /* the entry cannot install its refinements */
@@ -2024,8 +2031,9 @@ korb_ic_fill_raw(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t valid, k
                !(vm->trace_mask & (KORB_TRE_CALL | KORB_TRE_RETURN))) {   /* define_method's (params_cnt -1); :call fires in korb_dispatch_method */
         ic->body = m->simple_entry; ic->ekey = klass;
     }
-    /* a builtin receiver's Ruby method with an entry (String#html_safe?): korb_send_alt's klass test goes straight to it */
-    if (ic->ekey != KORB_IC_NONE && ic->cfunc_ok == 0) ic->cfunc_ok = korb_bi_tag_code(vm, klass);
+    /* an immediate receiver's Ruby method with an entry (Integer#minutes): korb_send_alt's tag test goes straight to it (a heap
+     * receiver's hits the site's own klass-word test) */
+    if (ic->ekey != KORB_IC_NONE && ic->cfunc_ok == 0) { const uint8_t t = korb_bi_tag_code(vm, klass); if (t > KORB_TAG_IMM) ic->cfunc_ok = t; }
 }
 
 static inline void

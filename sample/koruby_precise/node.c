@@ -207,7 +207,7 @@ korb_site_observe(CTX *c, NODE *n, const struct korb_inlcache *ic, korb_value re
     const struct korb_method *const m = ic->m;
     unsigned cat;
     if (AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv)) cat = (m != NULL && m->kind == KORB_METHOD_ATTR_R) ? 1 : 2;
-    else if (ic->cfunc_ok && korb_recv_tag_is(recv, ic->cfunc_ok)) cat = ic->ekey != KORB_IC_NONE ? 4 : 3;
+    else if (ic->cfunc_ok && korb_recv_ic_hit(recv, ic)) cat = ic->ekey != KORB_IC_NONE ? 4 : 3;
     else if (m != NULL && ic->klass != KORB_NIL && ic->klass != KORB_IC_NONE && korb_value_klass(c->vm, recv) == ic->klass)
         cat = m->kind == KORB_METHOD_CFUNC ? 5 : m->kind == KORB_METHOD_ATTR_W ? 6 : 7;
     else cat = 8;
