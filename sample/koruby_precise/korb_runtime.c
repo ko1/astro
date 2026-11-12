@@ -7160,6 +7160,22 @@ static RESULT korb_m_alias_send2(CTX *c, korb_value *slots, korb_ref self, korb_
 static RESULT korb_m_alias_public_send(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself)
 { return korb_send_alias_tramp(c, slots, self, a, block, def_env, cself, c->vm->mid_public_send); }
 
+/* define_method's entry for send sites (node_dm_entry), when the body is korb_dm_simple_p's shape (required positionals
+ * only) with no refinements of its own: a site of that many arguments and no block then skips the send's method lookup */
+static bool korb_dm_simple_p(NODE *iseq, uint32_t argc);   /* fwd */
+static NODE *
+korb_dm_entry_make(const korb_value procv)
+{
+    if (!KORB_PROC_P(procv)) return NULL;
+    const KorbProc *const p = VAL2PROC(procv);
+    NODE *const iseq = p->iseq;
+    if (p->refine_set != KORB_NIL || p->refined_copy || iseq == NULL || iseq == KORB_BLK_CPROC ||
+        iseq->head.kind != &kind_node_entry || !iseq->head.flags.lambda_lit) return NULL;
+    const uint32_t np = iseq->u.node_entry.params_cnt;
+    return korb_dm_simple_p(iseq, np) ? ALLOC_node_dm_entry(np) : NULL;
+}
+
+
 static int korb_linearize_mro(korb_value klass, korb_value *buf, int max);   /* fwd */
 static bool korb_warning_category_on(CTX *c, korb_value *slots, const char *cat);   /* fwd */
 static uint32_t korb_frames_snapshot_at(CTX *c, const korb_value *lo, const korb_value *hi,
@@ -7516,6 +7532,7 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
         UNLIKELY(korb_auto_private_name_p(c->vm, mid))) m->visibility = 1;
     m->params_cnt = -1;                                  /* lenient arity (block semantics) */
     m->uses_block = 0; m->rest_slot = -1; m->post_cnt = 0;
+    m->simple_entry = korb_dm_entry_make(slots[1]);     /* send sites' entry (korb_ic_fill_raw) */
     m->param_info = (KORB_PROC_P(slots[1]) && VAL2PROC(slots[1])->iseq)   /* carry the block's params for Method#parameters */
                         ? VAL2PROC(slots[1])->iseq->u.node_entry.param_info : NULL;
     m->locals_info = (KORB_PROC_P(slots[1]) && VAL2PROC(slots[1])->iseq)   /* the block's local names, for the frame walk */

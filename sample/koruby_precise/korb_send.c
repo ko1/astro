@@ -666,6 +666,29 @@ korb_invoke_dm_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t
     return r;
 }
 
+/* node_dm_entry: korb_dispatch_method's define_method case for korb_dm_simple_p's shape, on the frame a send site's entry
+ * hit staged ([identity = m, link, EP, self, args]).  A RAISE goes back as is: the site's cold tail adds this frame. */
+__attribute__((noinline, no_stack_protector)) RESULT
+korb_dm_entry_run(CTX *c, korb_value *slots, const uint32_t argc)
+{
+    korb_value *const base = slots - argc;
+    struct korb_method *const m = (struct korb_method *)(uintptr_t)(korb_id_get(base) & ~(korb_value)7u);
+    const KorbProc *const p = VAL2PROC(m->dm_proc);
+    const struct korb_method *const dm_saved = c->dm_entry;
+    c->dm_entry = m;
+    const bool dm_cref = UNLIKELY(c->def_definee != KORB_NIL || c->cvar_cref != KORB_NIL);   /* parked on the cref stack, as there */
+    if (dm_cref) { korb_cref_push(c); c->def_definee = KORB_NIL; c->cvar_cref = KORB_NIL; }
+    const korb_flink_t link_saved = korb_cframe_enter(c, base, m);   /* the body's block frame links to this window */
+    RESULT r = korb_dm_yield_simple(c, slots, p->iseq, p->env, base, argc, &base[-1]);
+    korb_cframe_leave(c, link_saved);
+    if (dm_cref) korb_cref_pop(c);
+    c->dm_entry = dm_saved;
+    if (LIKELY(r.state == KORB_NORMAL)) return r;
+    if (r.state == KORB_BREAK && c->break_blk == NULL) { r.state = KORB_NORMAL; c->return_target = NULL; }
+    else if (r.state == KORB_RETURN && (c->return_target == NULL || c->return_target >= slots)) { r.state = KORB_NORMAL; c->return_target = NULL; }
+    return r;
+}
+
 /* a resolved simple method's own entry, from a frame staged with its header ([identity, link, EP, self, args]):
  * what an entry hit at a send site does, for the generic send's mcache hit */
 static __attribute__((noinline, no_stack_protector)) RESULT

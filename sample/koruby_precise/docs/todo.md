@@ -7294,3 +7294,11 @@ prelude 由来のメソッドだけは新しいエントリにした（`core` �
 - (2026-11-11) **`Array.new(n, default) { }`（Array のサブクラスの `super(a, b)` からも）の「warning: block supersedes default value argument」が、CRuby は呼び出しごとに
   ファイルと行付き、koruby は位置なしで、回数も少ない**（trials/2026-11-07-koruby-pgo src/bisubinit_fx.rb、5 回呼んで CRuby 5 行・koruby 3 行。
   koruby-rbgap 37816ca0 の木でも同じ）。koruby の警告がどこで間引かれているか（一度きりの印か）は確かめていない。
+- (2026-11-12) **クラス本体で書いた define_method の本体で未定義の名前を呼ぶと、NameError の文を作るところで SEGV することがある**:
+  trials/2026-11-07-koruby-pgo の src/f30_fx.rb の初版（`class DA; x = 10; define_method(:d0) { x } ... end` の後で `class DA; define_method(:d1) { |a| a - x }; end`
+  を開き直し、`o.d1(100)` を呼ぶ。CRuby は NameError）。korb_call_impl → korb_frame_local_names → korb_scope_outer → korb_scope_at_handle が 0xa8 を読む。
+  ブロックの EP が、もう戻った 2 回目のクラス本体のフレームを指している（korb_block_bodied_p の注釈の「depth-0 の Proc が返ったフレームへの生の link を持つ」）と見るが未確認。
+  入口（node_dm_entry）を作らない版でも同じく落ちるので F30 の前からある。小さく切り出した形（tmp/f30gate/repro/d.rb・e.rb）では落ちず、スタックの残りの値による。
+- (2026-11-12) **TracePoint の :call / :return が、define_method のメソッドから `super` で入った define_method のメソッドでは出ない**:
+  `class DA; define_method(:d1) { |a| a }; end; class DB < DA; define_method(:d1) { |a| super(a) * 10 }; end` を TracePoint(:call, :return) の下で
+  `DB.new.d1(2)` すると CRuby は [:call, :d1] を 2 回、koruby は 1 回（trials/2026-11-07-koruby-pgo src/f30_fx.rb の初版、F30 の前の binary でも同じ）。

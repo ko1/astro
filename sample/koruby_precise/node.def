@@ -1899,6 +1899,15 @@ node_simple_entry(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t param
     return korb_entry_exit(c, slots, locals_cnt, r);   /* the top, not base: one pointer stays live */
 }
 
+// define_method's entry (korb_dm_entry_make): a send site's entry hit runs the body on the frame it staged, the
+// identity cell naming the method.  Synthesized at runtime and never baked.
+NODE_DEF
+node_dm_entry(CTX *c, NODE *n, korb_value *slots, uint32_t params_cnt)
+{
+    (void)n;
+    return korb_dm_entry_run(c, slots, params_cnt);
+}
+
 // body is its own AOT entry (call sites dispatch via body->head.dispatcher
 // at runtime, which the specializer cannot constant-fold) — @noinline.
 // `self_off` reads the default definee: inside a `class` body self is the

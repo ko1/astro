@@ -1352,6 +1352,7 @@ RESULT korb_call_ret_cold(CTX *c, RESULT r, korb_value flink, uint32_t mid, korb
 RESULT korb_call_ret_cold_s(CTX *c, RESULT r, const korb_value *slots, uint32_t argc, uint32_t mid);   /* sdi28 */
 RESULT korb_call_ret_cold_e(CTX *c, RESULT r, const korb_value *slots, uint32_t argc);   /* the name from the callee's identity */
 RESULT korb_entry_exit(CTX *c, korb_value *top, uint32_t locals_cnt, RESULT r);   /* sdi28: node_simple_entry's slow exit (base = top - locals_cnt) */
+RESULT korb_dm_entry_run(CTX *c, korb_value *slots, uint32_t argc);   /* node_dm_entry's body (korb_send.c) */
 RESULT korb_entry_overflow(CTX *c, korb_value *slots);   /* sdi28: node_simple_entry's stack overflow */
 /* the C stack's soft guard (korb_runtime.c): a PROT_NONE page under cstack_limit stands in for node_simple_entry's rsp compare */
 #define KORB_SIGSTK_HDR 64                                    /* the alternate signal stack's header: the CTX the fault handler serves */
@@ -2008,6 +2009,9 @@ korb_ic_fill_raw(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t valid, k
     } else if (m->opt_entries != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt) {   /* none for a refined method (korb_class_def_method) */
         NODE *const e = m->opt_entries[argc - m->req_cnt];   /* optionals left out: korb_opt_entries_build */
         ic->body = e; ic->ekey = klass;
+    } else if (m->kind == KORB_METHOD_DM && m->simple_entry != NULL && argc == m->simple_entry->u.node_dm_entry.params_cnt &&
+               !(vm->trace_mask & (KORB_TRE_CALL | KORB_TRE_RETURN))) {   /* define_method's (params_cnt -1); :call fires in korb_dispatch_method */
+        ic->body = m->simple_entry; ic->ekey = klass;
     }
     /* a builtin receiver's Ruby method with an entry (String#html_safe?): korb_send_alt's klass test goes straight to it */
     if (ic->ekey != KORB_IC_NONE && ic->cfunc_ok == 0) ic->cfunc_ok = korb_bi_tag_code(vm, klass);
