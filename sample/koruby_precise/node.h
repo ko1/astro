@@ -1749,8 +1749,9 @@ static inline __attribute__((always_inline)) bool
 korb_super_sd_ok(const CTX *c, const struct korb_supcache *sc, korb_value dc, korb_value self, korb_value bi,
                  const korb_value *const args, uint32_t argc)
 {
-    return sc->ecell[(uintptr_t)bi & 1u] == dc && AROH_IS_GC_OBJECT(self) && sc->klass == korb_hdr_klass(self) &&
-           sc->serial == c->vm->method_serial && LIKELY(c->refinements == KORB_NIL) &&
+    /* LIKELY on each test: the callers' one LIKELY over the chain left fwd_lv's hit 3 taken jumps (§20.31) */
+    return LIKELY(sc->ecell[(uintptr_t)bi & 1u] == dc) && LIKELY((KORB_WORD(self) & 7u) == 0) && LIKELY(self != 0) &&
+           LIKELY(sc->klass == korb_hdr_klass(self)) && LIKELY(sc->serial == c->vm->method_serial) && LIKELY(c->refinements == KORB_NIL) &&
            (argc == 0 || !(KORB_HASH_P(args[argc - 1]) && (((const AroObjectHeader *)(uintptr_t)args[argc - 1])->flags & (KORB_FL_KWARGS | KORB_FL_R2K))));
 }
 /* ... and its call: the frame korb_super builds on the window it is handed (header w[0..3], args from w[4]) */
