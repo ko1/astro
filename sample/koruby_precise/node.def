@@ -1899,6 +1899,22 @@ node_simple_entry(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t param
     return korb_entry_exit(c, slots, locals_cnt, r);   /* the top, not base: one pointer stays live */
 }
 
+// A rest method's entry for `argc` positionals (korb_rest_entry_build: `def m(a, *r)`, `def m(...)`), first in its body:
+// the surplus args become the rest Array in one allocation and their cells are cleared (the generic bind pushed them
+// one by one).  `slots` is the body cursor, base + locals_cnt.
+NODE_DEF
+node_rest_pack(CTX *c, NODE *n, korb_value *slots, uint32_t req_cnt, uint32_t argc, int32_t rest_slot, uint32_t locals_cnt)
+{
+    (void)n;
+    korb_value *const base = slots - locals_cnt;
+    const uint32_t cnt = argc - req_cnt;
+    const korb_value arr = UNWRAP(korb_ary_new(c, argc > locals_cnt ? base + argc : slots, cnt));   /* args past the locals stay rooted */
+    korb_ary_fill_vals(c, arr, &base[req_cnt], cnt);
+    for (uint32_t i = req_cnt; i < argc; i++) base[i] = 0;
+    base[rest_slot] = arr;
+    return RESULT_OK(KORB_NIL);
+}
+
 // define_method's entry (korb_dm_entry_make): a send site's entry hit runs the body on the frame it staged, the
 // identity cell naming the method.  Synthesized at runtime and never baked.
 NODE_DEF

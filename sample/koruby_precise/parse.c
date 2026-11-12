@@ -4358,6 +4358,16 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
         code_repo_add("kwd_entry", de, true);
         korb_optent_kwd_put(tc->c->vm, body, de);
     }
+    if (OPTION.baking && kw_info == NULL && rest_slot >= 0 && post_cnt == 0 && req_cnt == params_cnt && !korb_pi_no_block(pinfo)) {
+        struct Node **const rs = calloc(KORB_REST_ENTRIES, sizeof *rs);   /* korb_rest_entry_of's, for the store: argc req .. req+2 */
+        if (rs == NULL) abort();
+        for (uint32_t k = 0; k < 3; k++) {
+            rs[k] = korb_rest_entry_build(body, req_cnt, req_cnt + k, rest_slot, frame_size,
+                                          ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
+            code_repo_add("rest_entry", rs[k], true);
+        }
+        korb_optent_rest_put(tc->c->vm, body, rs);
+    }
     /* The per-argc entries of a method with optionals (korb_opt_entries_build) are built when the def runs, which an
      * --aot-compile bake never does: register the same shapes here so the store has their SDs (same hash). */
     if (kw_info == NULL && rest_slot < 0 && post_cnt == 0 && opt_defaults != NULL && req_cnt < params_cnt && !korb_pi_no_block(pinfo)) {

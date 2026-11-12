@@ -1281,6 +1281,7 @@ struct korb_method {
     struct Node *blk_entry;      /* simple_blk の、ブロック付きの呼び出し用の node_simple_entry（上の 3 セルは呼ぶ側が書く）。無ければ NULL */
     struct Node *kw_entry;       /* 全キーワードを宣言順に渡す呼び出し用の node_simple_entry（キーワードのセルを位置引数として数える）。無ければ NULL */
     struct Node *kwd_entry;      /* キーワードを 1 つも渡さない呼び出し用の node_simple_entry（各キーワードに既定値を入れてから本体）。無ければ NULL */
+    struct Node **rest_entries;  /* rest を持つメソッドの、位置引数 req_cnt + i 個の呼び出し用の入口（[i]、i < KORB_REST_ENTRIES）。充填で作る */
     uint8_t entry_lazy;          /* bit 0: blk_entry、bit 1: kw_entry を最初にそれを使う充填で作ってよい（korb_blk_entry_of / korb_kw_entry_of） */
     /* struct Node *complex_entry;  — opt/rest/post/kw 用 (未実装、次段) */
     korb_value owner;             /* defining class/module (super's def_class), nil for a global fn.
@@ -1722,7 +1723,7 @@ struct korb_vm {
      * klass word).  GC roots. */
     korb_value sdi_cls[64];
     korb_value type_klass[32];      /* korb_alloc's klass word by type tag: the class it fixes, else 0 (korb_type_klass_fill) */
-    struct korb_optent { const struct Node *body; struct Node **es; struct Node *blk, *kw, *kwd; } *optent_tab;   /* the parser's per-argc entries of a method with
+    struct korb_optent { const struct Node *body; struct Node **es; struct Node *blk, *kw, *kwd; struct Node **res; } *optent_tab;   /* the parser's per-argc entries of a method with
                                                                               * optionals, by body (korb_opt_entries_build reuses them) */
     uint32_t optent_cap, optent_n;
     uint32_t optent_hits, optent_builds;   /* KORUBY_CC_STATS: korb_opt_entries_build reused the parser's / built its own */

@@ -281,6 +281,7 @@ RESULT korb_capture_backtrace(CTX *c, korb_value *slots, const korb_value *fbase
 RESULT korb_capture_backtrace_thread(CTX *c, korb_value *slots);   /* the same for a thread's uncaught raise (no '<main>' closer) */
 RESULT korb_ary_push_val(CTX *c, korb_value *slots, korb_ref aref, korb_value elem);
 void   korb_ary_store_at(CTX *c, korb_value ary, uint32_t i, korb_value val);   /* in-range ary[i]=val (WB) */
+void   korb_ary_fill_vals(CTX *c, korb_value ary, const korb_value *src, uint32_t n);   /* a new Array of capa >= n: its n elements */
 int32_t korb_hash_find(const KorbHash *h, korb_value key);   /* index of key in pair array, or -1 (Hash#[] fast path) */
 /* korb_hash_find's immediate-key path without its frame: an immediate is eql? only to itself, so a small
  * (unindexed) Hash is scanned by identity in place (railsbench: 919 of 1,573 lookups a request, 56% misses). */
@@ -1379,6 +1380,10 @@ void   korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node 
 void   korb_optent_blk_put(struct korb_vm *vm, const struct Node *body, struct Node *blk);   /* parse.c: a yielding method's block-call entry */
 void   korb_optent_kw_put(struct korb_vm *vm, const struct Node *body, struct Node *kw);   /* parse.c: a keyword method's dense entry */
 void   korb_optent_kwd_put(struct korb_vm *vm, const struct Node *body, struct Node *kwd);   /* parse.c: its no-keywords entry */
+#define KORB_REST_ENTRIES 4u   /* a rest method's entries: argc = req_cnt .. req_cnt + 3 */
+void   korb_optent_rest_put(struct korb_vm *vm, const struct Node *body, struct Node **rs);   /* parse.c: a rest method's entries */
+struct Node *korb_rest_entry_build(struct Node *body, uint32_t req_cnt, uint32_t argc, int32_t rest_slot, uint32_t locals_cnt, uint32_t flags);
+struct Node *korb_rest_entry_of(const struct korb_vm *vm, struct korb_method *m, uint32_t argc);   /* NULL: not that shape / argc */
 struct Node *korb_kwd_entry_build(const struct korb_kw_info *kw, struct Node *body, uint32_t params_cnt, uint32_t locals_cnt, uint32_t flags);
 /* ic->ekey of a keyword site's dense entry: the kwargs fallback's korb_send_cached shares the cache and installs a plain
  * entry there (an attr writer, a class's `self.[]`), which the dense test must never take (a klass word is 8-aligned) */
@@ -2027,6 +2032,9 @@ korb_ic_fill_raw(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t valid, k
         ic->body = e; ic->ekey = klass;
     } else if (m->kwd_entry != NULL && argc == (uint32_t)m->params_cnt) {   /* `o.m(a)` of `def m(a, k: 1)`: the defaults' entry */
         ic->body = m->kwd_entry; ic->ekey = klass;
+    } else if (m->rest_slot >= 0 && argc >= m->req_cnt && argc - m->req_cnt < KORB_REST_ENTRIES && m->kind == KORB_METHOD_ISEQ) {
+        NODE *const e = korb_rest_entry_of(vm, m, argc);   /* `def m(*a)` / `def m(...)`: the rest Array in one go */
+        if (e != NULL) { ic->body = e; ic->ekey = klass; }
     } else if (m->kind == KORB_METHOD_DM && m->simple_entry != NULL && argc == m->simple_entry->u.node_dm_entry.params_cnt &&
                !(vm->trace_mask & (KORB_TRE_CALL | KORB_TRE_RETURN))) {   /* define_method's (params_cnt -1); :call fires in korb_dispatch_method */
         ic->body = m->simple_entry; ic->ekey = klass;
@@ -2053,6 +2061,7 @@ static inline bool korb_ic_entry_fits(const struct korb_inlcache *const ic, cons
     const struct korb_method *const m = ic->m;
     if (ic->body == m->simple_entry) return argc == (uint32_t)m->params_cnt;
     if (m->opt_entries != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt) return ic->body == m->opt_entries[argc - m->req_cnt];
+    if (m->rest_entries != NULL && argc >= m->req_cnt && argc - m->req_cnt < KORB_REST_ENTRIES) return ic->body == m->rest_entries[argc - m->req_cnt];
     return false;
 }
 

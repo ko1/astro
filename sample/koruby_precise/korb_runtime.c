@@ -2107,6 +2107,13 @@ korb_ary_push_val(CTX *c, korb_value *slots, korb_ref aref, korb_value elem)
     return RESULT_OK(KORB_REF_GET(aref));
 }
 
+void
+korb_ary_fill_vals(CTX *c, korb_value ary, const korb_value *src, uint32_t n)
+{
+    KorbArray *const a = VAL2ARY(ary);
+    for (uint32_t i = 0; i < n; i++) ARO_STORE(c, korb_ary_owner(a), &korb_ary_ptr(a)[i], src[i]);
+    a->len = n;
+}
 /* In-place store ary[i] = val (write-barriered).  Caller guarantees i is in
  * range.  Exported for node_aset's fast path (node_eval.c lacks the GC macros). */
 void
@@ -7042,7 +7049,7 @@ korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mi
     m->rfn = NULL; m->rbfn = NULL; m->bfn = NULL; m->is_simple = 0; m->dm_proc = KORB_NIL; m->sdi_k = 0;
     m->ruby2_kw = 0;                              /* a redefinition drops the ruby2_keywords flag */
     m->def_cref = KORB_NIL;                       /* … and the eval cref it was defined under */
-    m->simple_entry = NULL; m->opt_entries = NULL; m->blk_entry = NULL; m->kw_entry = NULL; m->kwd_entry = NULL; m->entry_lazy = 0;   /* 再定義でスロットを使い回すので必ず落とす */
+    m->simple_entry = NULL; m->opt_entries = NULL; m->blk_entry = NULL; m->kw_entry = NULL; m->kwd_entry = NULL; m->rest_entries = NULL; m->entry_lazy = 0;   /* 再定義でスロットを使い回すので必ず落とす */
     m->super_owner = KORB_NIL;             /* a redefinition drops any inherited alias origin */
     m->label_src = NULL;
     m->sdef = 0;
@@ -8221,6 +8228,44 @@ korb_kwd_entry_get(CTX *c, const struct korb_method *m, uint32_t uses_block)
     korb_optent_kwd_put(c->vm, m->body, e);
     return e;
 }
+void
+korb_optent_rest_put(struct korb_vm *vm, const struct Node *body, struct Node **rs)
+{
+    korb_optent_grow(vm);
+    const uint32_t i = korb_optent_slot(vm, body);
+    if (vm->optent_tab[i].body == NULL) vm->optent_n++;
+    vm->optent_tab[i].body = body; vm->optent_tab[i].res = rs;
+}
+/* a rest method called from a positional site with `argc` args: node_rest_pack, then the body, under a node_simple_entry
+ * for argc (the generic bind took ~400 instructions of a `def m(...)` delegation, §20.51) */
+struct Node *
+korb_rest_entry_build(struct Node *body, uint32_t req_cnt, uint32_t argc, int32_t rest_slot, uint32_t locals_cnt, uint32_t flags)
+{
+    NODE *const b = ALLOC_node_seq(ALLOC_node_rest_pack(req_cnt, argc, rest_slot, locals_cnt), body);
+    return ALLOC_node_simple_entry(b, argc, locals_cnt, flags);
+}
+struct Node *
+korb_rest_entry_of(const struct korb_vm *vm, struct korb_method *m, uint32_t argc)
+{
+    if (m->kw_info != NULL || m->rest_slot < 0 || m->post_cnt != 0 || m->req_cnt != (uint32_t)m->params_cnt || m->no_block ||
+        m->refine_set != KORB_NIL || argc < m->req_cnt || argc - m->req_cnt >= KORB_REST_ENTRIES) return NULL;
+    const uint32_t k = argc - m->req_cnt;
+    if (m->rest_entries == NULL && (m->rest_entries = calloc(KORB_REST_ENTRIES, sizeof *m->rest_entries)) == NULL) return NULL;
+    if (m->rest_entries[k] == NULL) {
+        NODE *e = NULL;
+        if (vm->optent_cap != 0) {   /* the parser's own node: what the bake registered */
+            const struct korb_optent *const oe = &vm->optent_tab[korb_optent_slot(vm, m->body)];
+            if (oe->body == m->body && oe->res != NULL) e = oe->res[k];
+        }
+        if (e == NULL) {
+            e = korb_rest_entry_build(m->body, m->req_cnt, argc, m->rest_slot, m->locals_cnt, m->uses_backref);
+            code_repo_add("rest_entry", e, true);
+            if (m->core) korb_synth_node_ready_core(vm, e); else korb_synth_node_ready(vm, e);
+        }
+        m->rest_entries[k] = e;
+    }
+    return m->rest_entries[k];
+}
 /* a keyword method's dense entry (korb_kw_dense_layout_p): the parser's, else built here */
 static struct Node *
 korb_kw_entry_get(CTX *c, const struct korb_method *m)
@@ -8330,7 +8375,7 @@ korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body, NODE *
      * `&nil` opts out: the streamlined path never sees the block it must refuse. */
     m->simple_entry = m->no_block ? NULL : entry;
     m->opt_entries = korb_opt_entries_build(c, m, uses_block);
-    m->blk_entry = NULL; m->kw_entry = NULL; m->entry_lazy = 0;
+    m->blk_entry = NULL; m->kw_entry = NULL; m->rest_entries = NULL; m->entry_lazy = 0;
     m->kwd_entry = UNLIKELY(m->refine_set != KORB_NIL) ? NULL : korb_kwd_entry_get(c, m, uses_block);
     if (UNLIKELY(m->refine_set != KORB_NIL)) {   /* the short invokes and entries never install a set: none for this one */
         m->is_simple = 0; m->simple_blk = 0; m->simple_entry = NULL; m->opt_entries = NULL;

@@ -1555,7 +1555,7 @@ korb_refined_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32
     struct korb_method *const m = korb_refined_find(c, korb_dispatch_class(c, self), mid, &rdef);
     if (m != NULL && UNLIKELY(m->kind == KORB_METHOD_UNDEF)) { *out = korb_raise_refined_undef(c, slots, self, mid, line); return true; }
     if (m == NULL || m->kind != KORB_METHOD_ISEQ) return false;
-    m->is_simple = 0; m->simple_entry = NULL; m->opt_entries = NULL; m->blk_entry = NULL; m->kw_entry = NULL; m->kwd_entry = NULL; m->entry_lazy = 0;   /* the callee needs its own refinement set */
+    m->is_simple = 0; m->simple_entry = NULL; m->opt_entries = NULL; m->blk_entry = NULL; m->kw_entry = NULL; m->kwd_entry = NULL; m->rest_entries = NULL; m->entry_lazy = 0;   /* the callee needs its own refinement set */
     *out = korb_invoke_method(c, slots, m, argc, line, mid, self, rdef, NULL, NULL, KORB_NIL);
     return true;
 }
