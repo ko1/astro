@@ -117,6 +117,26 @@ korb_alloc(CTX *c, korb_value *slots, size_t size, unsigned int type)
     ARO_GC_COMMON(c)->stats.total_objects -= (size_t)((t == KORB_OBJ_VALUE_ARRAY) | (t == KORB_OBJ_STR_BUF));
     return h;
 }
+/* korb_alloc without the zero fill, for a String and its byte buffer: the caller sets every field before the next
+ * allocation, and the GC reads only the type's edges (railsbench: the fill was 0.3% of cycles, §20.41) */
+static void *
+korb_alloc_nofill(CTX *c, korb_value *slots, const size_t size, const unsigned int type)
+{
+    ASTRO_ASSERT(slots >= c->slots && slots <= c->slots_limit);
+    c->slots_top = slots;
+    if (UNLIKELY(slots > c->slots_high_water)) c->slots_high_water = slots;
+    const size_t asize = size < 16 ? 16 : size;   /* the forward overlay, as korb_alloc */
+    AroObjectHeader *const h = (AroObjectHeader *)(uintptr_t)aro_gc_alloc_byte(c, asize);
+    h->flags = (uint16_t)type;
+    if (asize > size) memset((char *)h + size, 0, asize - size);
+    const unsigned int t = type & KORB_OBJ_TYPE_MASK;
+    ((korb_value *)(void *)h)[1] = c->vm->type_klass[t];
+    if (t != KORB_OBJ_STR_BUF) {   /* an object for GC.stat and ObjectSpace, as aro_gc_alloc_raw counts it */
+        ARO_GC_COMMON(c)->stats.total_objects++;
+        aro_gc_note_alloc(c, h);
+    }
+    return h;
+}
 
 static void korb_klass_word_sync(CTX *c, korb_value v);   /* fwd */
 /* an exception's class: its exc_class and its klass word */
@@ -146,16 +166,16 @@ korb_str_alloc_capa(CTX *c, korb_value *slots, const uint32_t len, const uint32_
 {
     if (capa <= KORB_STR_EMBED_MAX) {   /* small: the bytes follow the header (buf = the String itself) */
         const size_t size = (KORB_STR_DATA_OFF + capa + 1 + 7) & ~(size_t)7;   /* the rounding is free room */
-        KorbString *const s = korb_alloc(c, slots, size, KORB_OBJ_STRING);
+        KorbString *const s = korb_alloc_nofill(c, slots, size, KORB_OBJ_STRING);
         s->len = len; s->capa_enc = (uint32_t)(size - KORB_STR_DATA_OFF - 1);   /* fresh: encoding index 0 */
         ARO_STORE(c, s, (korb_value *)(uintptr_t)&s->buf, (korb_value)(uintptr_t)s);
         korb_str_ptr(s)[len] = '\0';
         return s;
     }
     if (UNLIKELY(capa > KORB_STR_CAPA_MAX)) { fprintf(stderr, "koruby_precise: String too long (%u bytes)\n", capa); abort(); }
-    KorbStrBuf *b = korb_alloc(c, slots, KORB_STR_DATA_OFF + capa + 1, KORB_OBJ_STR_BUF);   /* padded: bytes where an inline String's are */
+    KorbStrBuf *b = korb_alloc_nofill(c, slots, KORB_STR_DATA_OFF + capa + 1, KORB_OBJ_STR_BUF);   /* padded: bytes where an inline String's are */
     korb_ref bref = SLOTS_PUSH(slots, (korb_value)b);        /* root buf while header allocs */
-    KorbString *s = korb_alloc(c, slots, sizeof(KorbString), KORB_OBJ_STRING);
+    KorbString *s = korb_alloc_nofill(c, slots, sizeof(KorbString), KORB_OBJ_STRING);
     b = (KorbStrBuf *)(uintptr_t)KORB_REF_GET(bref);    /* re-read after GC */
     s->len = len; s->capa_enc = capa;                   /* encoding index 0 */
     ARO_STORE(c, s, (korb_value *)(uintptr_t)&s->buf, (korb_value)(uintptr_t)b);
@@ -182,7 +202,7 @@ korb_str_ensure(CTX *c, korb_value *slots, korb_ref sref, uint32_t need)
     uint64_t ncapa = KORB_STR_CAPA(s) ? (uint64_t)KORB_STR_CAPA(s) * 2 : 16;
     while (ncapa < need) ncapa *= 2;
     if (ncapa > KORB_STR_CAPA_MAX) ncapa = KORB_STR_CAPA_MAX;
-    KorbStrBuf *nb = korb_alloc(c, slots, KORB_STR_DATA_OFF + ncapa + 1, KORB_OBJ_STR_BUF);
+    KorbStrBuf *nb = korb_alloc_nofill(c, slots, KORB_STR_DATA_OFF + ncapa + 1, KORB_OBJ_STR_BUF);
     s = VAL2STR(KORB_REF_GET(sref));                    /* re-read after GC */
     char *const nd = (char *)nb + KORB_STR_DATA_OFF;
     memcpy(nd, korb_str_ptr(s), s->len);
