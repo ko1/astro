@@ -7042,7 +7042,7 @@ korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mi
     m->rfn = NULL; m->rbfn = NULL; m->bfn = NULL; m->is_simple = 0; m->dm_proc = KORB_NIL; m->sdi_k = 0;
     m->ruby2_kw = 0;                              /* a redefinition drops the ruby2_keywords flag */
     m->def_cref = KORB_NIL;                       /* … and the eval cref it was defined under */
-    m->simple_entry = NULL; m->opt_entries = NULL; m->blk_entry = NULL; m->kw_entry = NULL; m->entry_lazy = 0;   /* 再定義でスロットを使い回すので必ず落とす */
+    m->simple_entry = NULL; m->opt_entries = NULL; m->blk_entry = NULL; m->kw_entry = NULL; m->kwd_entry = NULL; m->entry_lazy = 0;   /* 再定義でスロットを使い回すので必ず落とす */
     m->super_owner = KORB_NIL;             /* a redefinition drops any inherited alias origin */
     m->label_src = NULL;
     m->sdef = 0;
@@ -8180,6 +8180,47 @@ korb_optent_kw_put(struct korb_vm *vm, const struct Node *body, struct Node *kw)
     if (vm->optent_tab[i].body == NULL) vm->optent_n++;
     vm->optent_tab[i].body = body; vm->optent_tab[i].kw = kw;
 }
+void
+korb_optent_kwd_put(struct korb_vm *vm, const struct Node *body, struct Node *kwd)
+{
+    korb_optent_grow(vm);
+    const uint32_t i = korb_optent_slot(vm, body);
+    if (vm->optent_tab[i].body == NULL) vm->optent_n++;
+    vm->optent_tab[i].body = body; vm->optent_tab[i].kwd = kwd;
+}
+extern const struct NodeKind kind_node_lit;   /* node_alloc.c */
+/* a keyword method called with none (`o.m(a)` of `def m(a, k: 1)`, korb_invoke_kw_simple_body's ~150 instructions): each keyword
+ * set to its default, then the body.  Built inside out: the expressions run in declared order after the literals, which CRuby
+ * assigns first (korb_kw_static_fill) */
+struct Node *
+korb_kwd_entry_build(const struct korb_kw_info *kw, struct Node *body, uint32_t params_cnt, uint32_t locals_cnt, uint32_t flags)
+{
+    NODE *b = body;
+    for (int lit = 0; lit < 2; lit++)
+        for (uint32_t j = kw->count; j-- > 0; ) {
+            NODE *const d = kw->entries[j].deflt;
+            if ((d->head.kind == &kind_node_lit) == (lit == 1))
+                b = ALLOC_node_seq(ALLOC_node_lset((int32_t)kw->entries[j].slot - (int32_t)locals_cnt, d), b);
+        }
+    return ALLOC_node_simple_entry(b, params_cnt, locals_cnt, flags);
+}
+static struct Node *
+korb_kwd_entry_get(CTX *c, const struct korb_method *m, uint32_t uses_block)
+{
+    const struct korb_kw_info *const kw = (const struct korb_kw_info *)m->kw_info;
+    if (kw == NULL || kw->count == 0 || m->rest_slot >= 0 || m->post_cnt != 0 || m->req_cnt != (uint32_t)m->params_cnt || m->no_block ||
+        !korb_kwd_layout_p(kw, (uint32_t)m->params_cnt)) return NULL;
+    if (c->vm->optent_cap != 0) {   /* the parser's own node: what the bake registered */
+        const struct korb_optent *const oe = &c->vm->optent_tab[korb_optent_slot(c->vm, m->body)];
+        if (oe->body == m->body && oe->kwd != NULL) return oe->kwd;
+    }
+    NODE *const e = korb_kwd_entry_build(kw, m->body, (uint32_t)m->params_cnt, m->locals_cnt,
+                                         ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
+    code_repo_add("kwd_entry", e, true);
+    if (m->core) korb_synth_node_ready_core(c->vm, e); else korb_synth_node_ready(c->vm, e);
+    korb_optent_kwd_put(c->vm, m->body, e);
+    return e;
+}
 /* a keyword method's dense entry (korb_kw_dense_layout_p): the parser's, else built here */
 static struct Node *
 korb_kw_entry_get(CTX *c, const struct korb_method *m)
@@ -8290,6 +8331,7 @@ korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body, NODE *
     m->simple_entry = m->no_block ? NULL : entry;
     m->opt_entries = korb_opt_entries_build(c, m, uses_block);
     m->blk_entry = NULL; m->kw_entry = NULL; m->entry_lazy = 0;
+    m->kwd_entry = UNLIKELY(m->refine_set != KORB_NIL) ? NULL : korb_kwd_entry_get(c, m, uses_block);
     if (UNLIKELY(m->refine_set != KORB_NIL)) {   /* the short invokes and entries never install a set: none for this one */
         m->is_simple = 0; m->simple_blk = 0; m->simple_entry = NULL; m->opt_entries = NULL;
     } else {   /* the entries are built at the first fill that takes one: most defs never get that call */
@@ -9486,7 +9528,6 @@ korb_refined_exact(struct korb_vm *vm, const korb_value act, const korb_value ta
 /* A parameter default runs in METHOD scope, so a `def` written inside it lands
  * on the method's class — an enclosing instance_eval's definee must not reach it
  * (the body's own clearing happens later, after every default is evaluated). */
-extern const struct NodeKind kind_node_lit;   /* node_alloc.c */
 static inline RESULT
 korb_eval_param_default(CTX *c, NODE *dflt, korb_value *restrict cursor)
 {

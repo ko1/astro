@@ -1378,6 +1378,8 @@ struct Node *korb_kw_entry_of(CTX *c, struct korb_method *m);    /* korb_runtime
 void   korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node **es);   /* parse.c: the per-argc entries it built */
 void   korb_optent_blk_put(struct korb_vm *vm, const struct Node *body, struct Node *blk);   /* parse.c: a yielding method's block-call entry */
 void   korb_optent_kw_put(struct korb_vm *vm, const struct Node *body, struct Node *kw);   /* parse.c: a keyword method's dense entry */
+void   korb_optent_kwd_put(struct korb_vm *vm, const struct Node *body, struct Node *kwd);   /* parse.c: its no-keywords entry */
+struct Node *korb_kwd_entry_build(const struct korb_kw_info *kw, struct Node *body, uint32_t params_cnt, uint32_t locals_cnt, uint32_t flags);
 /* ic->ekey of a keyword site's dense entry: the kwargs fallback's korb_send_cached shares the cache and installs a plain
  * entry there (an attr writer, a class's `self.[]`), which the dense test must never take (a klass word is 8-aligned) */
 #define KORB_KW_EKEY(klass) ((korb_value)(klass) | 2u)
@@ -1386,6 +1388,12 @@ void   korb_optent_kw_put(struct korb_vm *vm, const struct Node *body, struct No
 static inline bool korb_kw_dense_layout_p(const struct korb_kw_info *kw, uint32_t params_cnt) {
     if (kw == NULL || kw->kwrest_slot != -1) return false;
     for (uint32_t j = 0; j < kw->count; j++) if (kw->entries[j].slot != params_cnt + j) return false;
+    return true;
+}
+/* korb_kwd_entry_build's shape: the dense layout, every keyword with a default */
+static inline bool korb_kwd_layout_p(const struct korb_kw_info *kw, uint32_t params_cnt) {
+    if (!korb_kw_dense_layout_p(kw, params_cnt)) return false;
+    for (uint32_t j = 0; j < kw->count; j++) if (kw->entries[j].deflt == NULL) return false;
     return true;
 }
 void   korb_bt_unwind(CTX *c, KorbException *e, uint32_t line, uint32_t mid, const struct korb_method *m);
@@ -2010,6 +2018,8 @@ korb_ic_fill_raw(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t valid, k
     } else if (m->opt_entries != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt) {   /* none for a refined method (korb_class_def_method) */
         NODE *const e = m->opt_entries[argc - m->req_cnt];   /* optionals left out: korb_opt_entries_build */
         ic->body = e; ic->ekey = klass;
+    } else if (m->kwd_entry != NULL && argc == (uint32_t)m->params_cnt) {   /* `o.m(a)` of `def m(a, k: 1)`: the defaults' entry */
+        ic->body = m->kwd_entry; ic->ekey = klass;
     } else if (m->kind == KORB_METHOD_DM && m->simple_entry != NULL && argc == m->simple_entry->u.node_dm_entry.params_cnt &&
                !(vm->trace_mask & (KORB_TRE_CALL | KORB_TRE_RETURN))) {   /* define_method's (params_cnt -1); :call fires in korb_dispatch_method */
         ic->body = m->simple_entry; ic->ekey = klass;
