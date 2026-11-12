@@ -119,6 +119,21 @@ korb_send_sym_hit(CTX *c, korb_value *slots, korb_value flink, uint32_t argc, co
         return korb_invoke_simple(c, ns, m, n, korb_flink_line(flink), ic->smid, recv, ic->def_class);
     return korb_dispatch_method(c, ns, m, ic->smid, korb_flink_line(flink), n, ic->def_class, NULL, NULL, NULL, KORB_FLINK_FRAMED(flink));
 }
+/* `Klass.new` of a plain user class on its NEW cache: korb_send_cached's NEW hit without its instance-kind tests and the
+ * korb_class_new_kind call (railsbench: 150k an iteration) */
+static __attribute__((noinline, no_stack_protector)) RESULT
+korb_send_new_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+                  struct korb_inlcache *ic, korb_value caller_self)
+{
+    const korb_value recv = slots[-(korb_sword_t)argc - 1];
+    if (LIKELY(c->refinements == KORB_NIL && mid == c->vm->mid_new && ic->m != NULL && AROH_IS_GC_OBJECT(recv) &&
+               korb_hdr_klass(recv) == ic->klass && KORB_CLASS_P(recv))) {
+        const KorbClass *const k = VAL2CLASS(recv);
+        if (LIKELY(k->new_kind == 1 && k->new_kind_serial == c->vm->method_serial))
+            return korb_new_with_init(c, slots, flink, argc, ic->m, ic->def_class, recv, KORB_FLINK_FRAMED(flink));
+    }
+    return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self);
+}
 /* node_send past its instance hit (sdi20): acct46's tag hits — a builtin receiver's C method, a class receiver's
  * simple public method — then korb_send_cached.  One copy for every site. */
 __attribute__((noinline, no_stack_protector)) RESULT
@@ -136,6 +151,7 @@ korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_
         if (ic->cfunc_ok == KORB_TAG_KLASS && AROH_IS_GC_OBJECT(recv) && korb_hdr_klass(recv) == ic->klass)
             return korb_send_cfunc_hit(c, slots, mid, flink, argc, ic->m);
     }
+    if (ic->kind == KORB_IC_NEW) return korb_send_new_hit(c, slots, mid, flink, argc, ic, caller_self);
     return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self);
 }
 
@@ -525,6 +541,9 @@ korb_new_with_init(CTX *c, korb_value *slots, korb_value flink, uint32_t argc, s
 {
     struct korb_vm *const vm = c->vm;
     const korb_value obj = UNWRAP(korb_obj_new(c, slots, recv));   /* may GC (bumps serial → next call re-resolves) */
+    /* Object#initialize, no arguments: nothing runs (a traced one goes korb_dispatch_method for its c_call) */
+    if (init && init->kind == KORB_METHOD_CFUNC && init->rfn == korb_m_lit_nil && argc == 0 && !(vm->trace_mask & KORB_TRE_CFUNCS))
+        return RESULT_OK(obj);
     if (init) {
         korb_value *const base = slots - argc;
         if (LIKELY(init->is_simple && c->refinements == KORB_NIL)) {   /* fixed arity → the short invoke (keeps the caller's refinement set) */

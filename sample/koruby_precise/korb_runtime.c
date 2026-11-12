@@ -143,7 +143,7 @@ korb_alloc_nofill(CTX *c, korb_value *slots, const size_t size, const unsigned i
     if (asize > size) memset((char *)h + size, 0, asize - size);
     const unsigned int t = type & KORB_OBJ_TYPE_MASK;
     ((korb_value *)(void *)h)[1] = c->vm->type_klass[t];
-    if (t != KORB_OBJ_STR_BUF) {   /* an object for GC.stat and ObjectSpace, as aro_gc_alloc_raw counts it */
+    if (t != KORB_OBJ_STR_BUF && t != KORB_OBJ_VALUE_ARRAY) {   /* an object for GC.stat and ObjectSpace (korb_alloc's count) */
         ARO_GC_COMMON(c)->stats.total_objects++;
         aro_gc_note_alloc(c, h);
     }
@@ -2927,9 +2927,9 @@ korb_obj_new(CTX *c, korb_value *slots, korb_value klass)
      * #allocate, Marshal and aliases of them all come through here, as in CRuby */
     if (UNLIKELY(c->vm->cext != NULL) && korb_cext_has_alloc(c, klass)) return korb_cext_obj_alloc(c, slots, klass);
     korb_ref kref = SLOTS_PUSH(slots, klass);        /* root klass across alloc */
-    KorbObject *o = korb_alloc(c, slots, sizeof(KorbObject), KORB_OBJ_OBJECT);
-    o->shape_id = 1;                                  /* root shape (no ivars) */
-    /* zero-init: ivar_capa=0, klass=nil, ivars=NULL */
+    /* every field is set here, so no zero fill (Class#new: two libc memsets, ~40 instructions) */
+    KorbObject *o = korb_alloc_nofill(c, slots, sizeof(KorbObject), KORB_OBJ_OBJECT);
+    o->klass = KORB_NIL; o->shape_id = 1; o->ivar_capa = 0; o->ivars = NULL;   /* root shape (no ivars) */
     if (KORB_REF_GET(kref) != KORB_NIL) ARO_STORE(c, o, (korb_value *)(uintptr_t)&o->klass, KORB_REF_GET(kref));
     /* instances of this class get ivars: allocate the values array now, as large as an instance has grown, so every
      * `@a = a` in initialize takes node_ivar_set's cached transition instead of korb_ivar_set's grow (new_obj: 14%;
@@ -2938,7 +2938,9 @@ korb_obj_new(CTX *c, korb_value *slots, korb_value klass)
     if (hint) {
         const uint32_t capa = hint < 4 ? 4 : hint;
         korb_ref oref = SLOTS_PUSH(slots, (korb_value)o);
-        KorbArrayItems *const it = korb_alloc(c, slots, sizeof(KorbArrayItems) + capa * sizeof(korb_value), KORB_OBJ_VALUE_ARRAY);
+        KorbArrayItems *const it = korb_alloc_nofill(c, slots, sizeof(KorbArrayItems) + capa * sizeof(korb_value), KORB_OBJ_VALUE_ARRAY);
+        korb_value *const d = korb_items_data(it);
+        for (uint32_t i = 0; i < capa; i++) { d[i] = KORB_NIL; __asm__("" : "+r"(i)); }   /* stores, not gcc's rep stos */
         o = VAL2OBJ(KORB_REF_GET(oref));
         ARO_STORE(c, o, (korb_value *)(uintptr_t)&o->ivars, (korb_value)(uintptr_t)it);
         o->ivar_capa = capa;
