@@ -1917,6 +1917,7 @@ korb_value_klass(struct korb_vm *vm, const korb_value recv)
  * to the general path which raises ArgumentError. */
 /* EXPERIMENT acct46: the tag code of a builtin class, for the SD's receiver test (0 = not a builtin class) */
 #define KORB_TAG_IMM 0xF0u
+#define KORB_TAG_KLASS 0xFFu   /* cfunc_ok: no tag, korb_send_alt compares the receiver's klass word with ic->klass (a class receiver) */
 static inline uint8_t
 korb_bi_tag_code_slow(const struct korb_vm *vm, korb_value klass)   /* korb_sdi_init's, once per builtin class */
 {
@@ -2000,7 +2001,7 @@ korb_ic_fill_raw(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t valid, k
     ic->smid = (kind == KORB_IC_INSTANCE && sk && !korb_sdi_singleton_off(klass, sk))
                    ? (KORB_SDI_MARK | sk) : 0;   /* the AOT inline send's one-word hit test (KORB_SDI_HIT) */
     if (m != NULL && m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)) {
-        if (kind == KORB_IC_INSTANCE) ic->cfunc_ok = korb_bi_tag_code(vm, klass);
+        if (kind == KORB_IC_INSTANCE) { const uint8_t t = korb_bi_tag_code(vm, klass); ic->cfunc_ok = t ? t : KORB_TAG_KLASS; }
     }
     if (m == NULL || kind != KORB_IC_INSTANCE) return;
     if (UNLIKELY(vm->refinements_active) && m->refine_set != KORB_NIL) return;   /* the entry cannot install its refinements */

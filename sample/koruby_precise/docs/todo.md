@@ -7302,3 +7302,5 @@ prelude 由来のメソッドだけは新しいエントリにした（`core` �
 - (2026-11-12) **TracePoint の :call / :return が、define_method のメソッドから `super` で入った define_method のメソッドでは出ない**:
   `class DA; define_method(:d1) { |a| a }; end; class DB < DA; define_method(:d1) { |a| super(a) * 10 }; end` を TracePoint(:call, :return) の下で
   `DB.new.d1(2)` すると CRuby は [:call, :d1] を 2 回、koruby は 1 回（trials/2026-11-07-koruby-pgo src/f30_fx.rb の初版、F30 の前の binary でも同じ）。
+- (2026-11-12) **`Thread.current` を消した後のトップレベルの `Thread.current` の NoMethodError で、バックトレースの先頭が `'Fiber.scheduler'` になる**（CRuby は `'<main>'`）。
+  `class << Thread; remove_method :current; end; Thread.current`（trials/2026-11-07-koruby-pgo src/f31_fx.rb の初版、F30 の前の binary でも同じ）。prelude の枠の名前が漏れている。

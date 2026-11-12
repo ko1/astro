@@ -132,6 +132,9 @@ korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_
             if (ic->ekey != KORB_IC_NONE) return korb_send_entry_hit(c, slots, ic, argc, mid);   /* a builtin's Ruby method */
             return korb_send_cfunc_hit(c, slots, mid, flink, argc, ic->m);
         }
+        /* a C method on a receiver with a klass word (Thread.current, a Hash subclass's #[]): korb_send_cached took 140k an iteration */
+        if (ic->cfunc_ok == KORB_TAG_KLASS && AROH_IS_GC_OBJECT(recv) && korb_hdr_klass(recv) == ic->klass)
+            return korb_send_cfunc_hit(c, slots, mid, flink, argc, ic->m);
     }
     return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self);
 }

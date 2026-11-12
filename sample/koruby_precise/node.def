@@ -3237,7 +3237,9 @@ node_send(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, 
             return korb_invoke_entry_ic(c, slots, ic, argc);   /* a shape miss (the reader refills) or another entry */
         }
     } else if (sh == KORB_SH_CFUNC) {   /* EXPERIMENT PGSITE: only C-method tag hits here: korb_send_alt's test in place, the call direct */
-        if (LIKELY(c->refinements == KORB_NIL && ic->cfunc_ok && ic->ekey == KORB_IC_NONE && korb_recv_tag_is(recv, ic->cfunc_ok)))
+        if (LIKELY(c->refinements == KORB_NIL && ic->cfunc_ok && ic->ekey == KORB_IC_NONE) &&
+            (korb_recv_tag_is(recv, ic->cfunc_ok) ||
+             (ic->cfunc_ok == KORB_TAG_KLASS && AROH_IS_GC_OBJECT(recv) && korb_hdr_klass(recv) == ic->klass)))   /* a class receiver */
             return korb_send_cfunc_hit(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], argc, ic->m);
     } else if (LIKELY(AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv)))
         return korb_invoke_entry_ic(c, slots, ic, argc);
