@@ -2665,7 +2665,7 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
     return RESULT_OK(vm->const_vals[idx]);
 }
 #else
-RESULT korb_const_read_slow(CTX *c, NODE *n, korb_value *slots);
+KORB_SD_COLD_ATTR RESULT korb_const_read_slow(CTX *c, NODE *n, korb_value *slots);
 #endif
 
 // is append-only so a name's index is permanent; cache it (idx+1, 0 = empty) and
@@ -3323,8 +3323,8 @@ korb_sdi_alt_##K(CTX *c, NODE *n, korb_value *slots, uint32_t mid, int32_t self_
 }
 #else
 #define KORB_SDI_ALT(K, ARGC, BODY) \
-RESULT korb_sdi_alt_##K(CTX *c, NODE *n, korb_value *slots, uint32_t mid, int32_t self_off, uint32_t argv_cnt, \
-                        struct korb_inlcache *ic, korb_value kl);
+KORB_SD_COLD_ATTR RESULT korb_sdi_alt_##K(CTX *c, NODE *n, korb_value *slots, uint32_t mid, int32_t self_off, \
+                                          uint32_t argv_cnt, struct korb_inlcache *ic, korb_value kl);
 #endif
 #define KORB_SDI_DEFX(K, ARGC, KL, NFN, BODY) \
 KORB_SDI_ALT(K, ARGC, BODY) \

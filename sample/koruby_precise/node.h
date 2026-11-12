@@ -2033,5 +2033,21 @@ static inline bool korb_ic_entry_fits(const struct korb_inlcache *const ic, cons
     return false;
 }
 
+/* woven SDs (op/): a call to a miss / error / rare-exit helper is cold, so gcc moves its block to .text.unlikely and the
+ * loader to the cold chunk, packing the hit paths (§20.38); the binary's callers keep their layout */
+#if defined(ASTRO_SD_PATCH)
+#define KORB_SD_COLD_ATTR __attribute__((cold))
+#define KORB_SD_COLD(f) extern __typeof__(f) f __attribute__((cold))
+KORB_SD_COLD(korb_call_ret_cold); KORB_SD_COLD(korb_call_ret_cold_e); KORB_SD_COLD(korb_blk_entry_ret_cold);
+KORB_SD_COLD(korb_entry_overflow); KORB_SD_COLD(korb_interrupts); KORB_SD_COLD(korb_call_site_miss);
+KORB_SD_COLD(korb_ivar_get_alt); KORB_SD_COLD(korb_ivar_set_alt); KORB_SD_COLD(korb_ivar_arith_slow);
+KORB_SD_COLD(korb_const_path_miss); KORB_SD_COLD(korb_str_frozen_fill); KORB_SD_COLD(korb_regexp_lit_fill);
+KORB_SD_COLD(korb_raise); KORB_SD_COLD(korb_raise_line_fill); KORB_SD_COLD(korb_raise_break_lje_pub);
+KORB_SD_COLD(korb_raise_return_lje_pub); KORB_SD_COLD(korb_capture_backtrace); KORB_SD_COLD(korb_bt_unwind);
+KORB_SD_COLD(korb_cstack_guard_rearm); KORB_SD_COLD(korb_caseeq_memo_miss); KORB_SD_COLD(korb_cvar_get_c);
+KORB_SD_COLD(korb_massign_coerce); KORB_SD_COLD(aro_gc_remember);
+#else
+#define KORB_SD_COLD_ATTR
+#endif
 
 #endif /* KORUBY_NODE_H */
