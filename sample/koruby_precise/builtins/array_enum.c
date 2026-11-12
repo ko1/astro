@@ -1021,7 +1021,7 @@ static RESULT korb_join_rec(CTX *c, korb_value *slots, struct korb_bb *const ms,
         else {
             /* Integer / nil / Symbol ... #to_s is US-ASCII: as the first piece it starts the result there (ary_join_1_str) */
             if (*enc == KORB_JOIN_ENC_NONE) { *enc = KORB_ENC_USASCII; *asc = true; }
-            if (FIXNUM_P(slots[0])) { char nb[24]; korb_bb_put(ms, nb, (size_t)snprintf(nb, sizeof nb, "%lld", (long long)FIX2LONG(slots[0]))); }
+            if (FIXNUM_P(slots[0])) { char nb[24]; korb_bb_put(ms, nb, korb_fix_dec(nb, FIX2LONG(slots[0]))); }
             else KORB_BB_VIA_FILE(ms, korb_fprint_to_s_s(c, slots + 1, vf_, slots[0]));       /* immediate / builtin / non-String #to_s (slots: a Class may override it) */
         }
         *first = false;

@@ -77,6 +77,7 @@ static const struct { const char *alias, *real; } korb_tc_alias[] = {
 
 static const char *korb_tc_real_name(const char *name)
 {
+    if (strcmp(name, "UTF-8") == 0) return name;
     for (size_t i = 0; korb_tc_alias[i].alias; i++)
         if (strcasecmp(name, korb_tc_alias[i].alias) == 0) return korb_tc_alias[i].real;
     return name;
@@ -121,6 +122,7 @@ static uint32_t korb_tc_ejsj_char(const unsigned char *const p, const size_t len
 /* Resolve an encoding name to a converter.  false = koruby can't transcode it. */
 static bool korb_tc_find(const char *name, struct korb_tc *out)
 {
+    if (strcmp(name, "UTF-8") == 0) { memset(out, 0, sizeof *out); out->kind = KTC_UTF8; return true; }
     for (size_t i = 0; korb_tc_alias[i].alias; i++)
         if (strcasecmp(name, korb_tc_alias[i].alias) == 0) { name = korb_tc_alias[i].real; break; }
     memset(out, 0, sizeof *out);

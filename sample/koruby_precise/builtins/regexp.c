@@ -1920,6 +1920,8 @@ static RESULT korb_re_litre_add(CTX *c, korb_value *slots, const korb_value re) 
     c->vm->litre_next = (c->vm->litre_next + 1) % KORB_LITRE_N;
     return RESULT_OK(KORB_NIL);
 }
+static const bool korb_re_meta[256] = { [0] = 1, ['\\'] = 1, ['.'] = 1, ['*'] = 1, ['+'] = 1, ['?'] = 1, ['('] = 1, [')'] = 1,
+                                        ['['] = 1, [']'] = 1, ['{'] = 1, ['}'] = 1, ['|'] = 1, ['-'] = 1, ['^'] = 1, ['$'] = 1 };
 /* Coerce a String#scan pattern: a Regexp as-is, but a String matches LITERALLY
  * (unlike #match, which reads it as a regex source), so escape it first. */
 static RESULT korb_re_coerce_pat_literal(CTX *c, korb_value *slots, korb_value pv, korb_value *out) {
@@ -1949,8 +1951,10 @@ static RESULT korb_re_coerce_pat_literal(CTX *c, korb_value *slots, korb_value p
         for (uint32_t i = 0; i < n; ) {
             const uint32_t cl = korb_str_char_bytes(c->vm, penc, (const unsigned char *)b, i, n);
             const uint32_t step = cl ? cl : 1;
-            if (cl == 1 && strchr("\\.*+?()[]{}|-^$", (unsigned char)b[i])) buf[z++] = '\\';
-            memcpy(buf + z, b + i, cl); z += cl;
+            if (cl == 1) {
+                if (korb_re_meta[(unsigned char)b[i]]) buf[z++] = '\\';
+                buf[z++] = b[i];
+            } else { memcpy(buf + z, b + i, cl); z += cl; }
             i += step;
         }
         const korb_value hit = korb_re_litre_find(c, buf, (uint32_t)z, penc);   /* frozen: shared across calls */

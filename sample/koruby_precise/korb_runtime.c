@@ -117,6 +117,18 @@ korb_alloc(CTX *c, korb_value *slots, size_t size, unsigned int type)
     ARO_GC_COMMON(c)->stats.total_objects -= (size_t)((t == KORB_OBJ_VALUE_ARRAY) | (t == KORB_OBJ_STR_BUF));
     return h;
 }
+/* v's decimal digits into b (24 bytes: no NUL), their count; for the places that printf'd "%lld" (§20.41) */
+static uint32_t
+korb_fix_dec(char *const restrict b, const korb_sword_t v)
+{
+    char t[24]; uint32_t n = 0;
+    uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
+    do { t[n++] = (char)('0' + u % 10); u /= 10; } while (u);
+    uint32_t k = 0;
+    if (v < 0) b[k++] = '-';
+    while (n) b[k++] = t[--n];
+    return k;
+}
 /* korb_alloc without the zero fill, for a String and its byte buffer: the caller sets every field before the next
  * allocation, and the GC reads only the type's edges (railsbench: the fill was 0.3% of cycles, §20.41) */
 static void *
@@ -19262,7 +19274,7 @@ void korb_fprint_to_s(CTX *c, FILE *fp, korb_value v);   /* wrapper (slots-less 
 static void
 korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
 {
-    if (FIXNUM_P(v))           { fprintf(fp, "%lld", (long long)FIX2LONG(v)); return; }
+    if (FIXNUM_P(v))           { char b[24]; fwrite(b, 1, korb_fix_dec(b, FIX2LONG(v)), fp); return; }
     if (v == KORB_NIL)         { return; }                     /* "" */
     if (v == KORB_TRUE)        { fputs("true", fp); return; }
     if (v == KORB_FALSE)       { fputs("false", fp); return; }
@@ -19545,7 +19557,7 @@ void korb_fprint_to_s(CTX *c, FILE *fp, korb_value v) { korb_fprint_to_s_s(c, NU
 void
 korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
 {
-    if (FIXNUM_P(v))     { fprintf(fp, "%lld", (long long)FIX2LONG(v)); return; }
+    if (FIXNUM_P(v))     { char b[24]; fwrite(b, 1, korb_fix_dec(b, FIX2LONG(v)), fp); return; }
     if (v == KORB_NIL)   { fputs("nil", fp); return; }
     if (v == KORB_TRUE)  { fputs("true", fp); return; }
     if (v == KORB_FALSE) { fputs("false", fp); return; }

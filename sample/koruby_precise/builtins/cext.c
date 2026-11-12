@@ -3505,9 +3505,14 @@ rb_to_encoding_index(KVALUE obj)
     CTX *const c = kcx_c();
     korb_value v = K(obj);
     if (v == KORB_NIL) return -1;
+    if (KORB_OBJECT_P(v) && korb_class_obj_of(c, v) == K(rb_cEncoding)) {   /* its name without a send */
+        const korb_value n = korb_ivar_get(c, v, ID2SYM(korb_intern_lit(c->vm, "@name", 5)));
+        if (KORB_STRING_P(n)) v = n;
+    }
     if (!KORB_STRING_P(v)) v = kcx_send_name(c, v, "to_s", 0, NULL);   /* Encoding#to_s is its name */
     char nm[128];
-    snprintf(nm, sizeof nm, "%.*s", (int)VAL2STR(v)->len, korb_str_ptr(VAL2STR(v)));
+    const uint32_t nl = VAL2STR(v)->len < sizeof nm ? VAL2STR(v)->len : (uint32_t)sizeof nm - 1;
+    memcpy(nm, korb_str_ptr(VAL2STR(v)), nl); nm[nl] = '\0';
     const uint32_t known = korb_enc_index_known(c->vm, nm);
     return known != UINT32_MAX ? (int)known : (int)korb_enc_index_for_name(c->vm, nm);
 }

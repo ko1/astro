@@ -167,7 +167,7 @@ int koruby_re_name_groups(const char *pat, size_t patlen, unsigned flags, const 
     for (int i = 0; i < nn && n < max; i++) {
         int gi = -1;
         const char *const gn = astrogre_pattern_named_at(p, i, &gi);
-        if (gn != NULL && strncmp(gn, name, nlen) == 0 && gn[nlen] == '\0') out[n++] = gi;
+        if (gn != NULL && gn[0] == name[0] && strncmp(gn, name, nlen) == 0 && gn[nlen] == '\0') out[n++] = gi;
     }
     return n;
 }
