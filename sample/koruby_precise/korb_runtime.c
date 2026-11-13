@@ -16809,15 +16809,6 @@ void
 korb_sdi_init(CTX *c)
 {
     struct korb_vm *const vm = c->vm;
-    {   /* the builtin value classes' receiver tag codes (korb_bi_tag_code reads them on every cache fill) */
-        static const enum korb_class tagged[] = { KORB_C_STRING, KORB_C_ARRAY, KORB_C_HASH, KORB_C_PROC, KORB_C_RANGE, KORB_C_REGEXP,
-                                                  KORB_C_MATCHDATA, KORB_C_INTEGER, KORB_C_FLOAT, KORB_C_SYMBOL, KORB_C_NIL,
-                                                  KORB_C_TRUE, KORB_C_FALSE };
-        for (unsigned i = 0; i < sizeof(tagged) / sizeof(tagged[0]); i++) {
-            const korb_value k = korb_bi_class(vm, tagged[i]);
-            if (KORB_CLASS_P(k)) VAL2CLASS(k)->bi_tag = korb_bi_tag_code_slow(vm, k);
-        }
-    }
     for (uint8_t k = 1; k < KORB_SDI_N; k++) {
         const uint32_t mid = korb_intern(vm, korb_sdi_tab[k].name, strlen(korb_sdi_tab[k].name));
         vm->sdi_mid[k] = mid;
@@ -16845,10 +16836,11 @@ korb_sdi_init(CTX *c)
         vm->s2s_fn[i] = (m != NULL && m->kind == KORB_METHOD_CFUNC) ? m->rfn : NULL;
     }
     /* korb_sdi_klass's table: the type cascade's answers as data (branch-free at the site) */
-    for (unsigned i = 0; i < 64; i++) {            /* an immediate by (v & 63): Symbol stays none, as before */
+    for (unsigned i = 0; i < 64; i++) {            /* an immediate by (v & 63); korb_recv_ic_hit reads it too */
         korb_value k = KORB_NIL;
         if (i & 1u) k = korb_bi_class(vm, KORB_C_INTEGER);
         else if ((i & 3u) == 2u) k = korb_bi_class(vm, KORB_C_FLOAT);
+        else if ((i & 0xFu) == 0xCu) k = korb_bi_class(vm, KORB_C_SYMBOL);   /* left out at first (the cascade it replaced had none) */
         else if (i == (KORB_NIL & 63u)) k = korb_bi_class(vm, KORB_C_NIL);
         else if (i == (KORB_TRUE & 63u)) k = korb_bi_class(vm, KORB_C_TRUE);
         else if (i == (KORB_FALSE & 63u)) k = korb_bi_class(vm, KORB_C_FALSE);

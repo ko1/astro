@@ -134,8 +134,8 @@ korb_send_new_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uin
     }
     return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self);
 }
-/* node_send past its instance hit (sdi20): acct46's tag hits — a builtin receiver's C method, a class receiver's
- * simple public method — then korb_send_cached.  One copy for every site. */
+/* node_send past its instance hit (sdi20): the receiver's class against the cache's — a C method, an immediate's Ruby
+ * method with an entry — then the NEW cache, then korb_send_cached.  One copy for every site. */
 __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
               struct korb_inlcache *ic, korb_value caller_self)
@@ -143,7 +143,7 @@ korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_
     if (LIKELY(c->refinements == KORB_NIL) &&   /* refinements are lexical: only a refined scope's call can see one */
         ic->cfunc_ok) {
         const korb_value recv = slots[-(korb_sword_t)argc - 1];
-        if (korb_recv_ic_hit(recv, ic)) {
+        if (korb_recv_ic_hit(c->vm, recv, ic)) {
             if (ic->ekey != KORB_IC_NONE) return korb_send_entry_hit(c, slots, ic, argc, mid);   /* an immediate's Ruby method */
             return korb_send_cfunc_hit(c, slots, mid, flink, argc, ic->m);
         }
@@ -152,7 +152,7 @@ korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_
     return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self);
 }
 
-/* a builtin receiver's Ruby method hit (korb_send_alt's tag test): korb_invoke_entry_ic out of line, so korb_send_alt's
+/* an immediate receiver's Ruby method hit (korb_send_alt's class test): korb_invoke_entry_ic out of line, so korb_send_alt's
  * C-method hit keeps its small frame */
 __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_entry_hit(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc, uint32_t mid)
@@ -175,7 +175,7 @@ korb_cfunc_call(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint3
     return korb_call_ret_cold(c, r, flink, mid, (korb_value)((uintptr_t)m | KORB_FID_CFUNC));
 }
 
-/* the C-method hit of the SD's tag test (node_send) and of a class receiver: its own frame holds framed / saved /
+/* the C-method hit of korb_send_alt's class test (node_send's miss side): its own frame holds framed / saved /
  * flink / mid across the method.  6 arguments: no stack slot. */
 __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_method *m)
@@ -248,7 +248,7 @@ korb_ic_same_method(CTX *c, struct korb_inlcache *ic, const korb_value key, cons
     return false;
 }
 
-/* every cache hit node_send's SD and korb_send_alt's tag test leave: one key compare, then the cached kind picks
+/* every cache hit node_send's SD and korb_send_alt's class test leave: one key compare, then the cached kind picks
  * the call; anything else is korb_send_cached_full's lookup and fill */
 __attribute__((no_stack_protector)) RESULT
 korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,

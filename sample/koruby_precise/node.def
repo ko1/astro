@@ -3252,12 +3252,12 @@ node_send(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, 
             }
             return korb_invoke_entry_ic(c, slots, ic, argc);   /* a shape miss (the reader refills) or another entry */
         }
-    } else if (sh == KORB_SH_CFUNC) {   /* EXPERIMENT PGSITE: only C-method tag hits here: korb_send_alt's test in place, the call direct */
-        if (LIKELY(c->refinements == KORB_NIL && ic->cfunc_ok && ic->ekey == KORB_IC_NONE) && korb_recv_ic_hit(recv, ic))
+    } else if (sh == KORB_SH_CFUNC) {   /* EXPERIMENT PGSITE: only C-method class hits here: korb_send_alt's test in place, the call direct */
+        if (LIKELY(c->refinements == KORB_NIL && ic->cfunc_ok && ic->ekey == KORB_IC_NONE) && korb_recv_ic_hit(c->vm, recv, ic))
             return korb_send_cfunc_hit(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], argc, ic->m);
     } else if (LIKELY(AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv)))
         return korb_invoke_entry_ic(c, slots, ic, argc);
-    /* Everything else — a builtin receiver's C method or a class receiver's simple method (acct46's tag hits), and
+    /* Everything else — a C method or an immediate's Ruby method (korb_send_alt's class test), and
      * then korb_send_cached — is one shared out-of-line function: each site keeps only the instance hit, so a wide
      * program does not carry the other cases' code at every site (sdi20). */
     /* self_off == INT32_MIN → a synthetic send (op-assign/[]/=== desugar): public,
@@ -3336,10 +3336,10 @@ korb_sdi_alt_##K(CTX *c, NODE *n, korb_value *slots, uint32_t mid, int32_t self_
         (void)a0; (void)a1; \
         BODY \
     } \
-    /* another class's method in a current cache (Symbol#to_sym at a to_sym site): korb_send_alt's tag hit, minus 2 hops */ \
+    /* another class's method in a current cache (Symbol#to_sym at a to_sym site): korb_send_alt's class hit, minus 2 hops */ \
     if (c->refinements == KORB_NIL && ic->cfunc_ok) { \
         const korb_value rr_ = slots[-(korb_sword_t)(ARGC) - 1]; \
-        if (korb_recv_ic_hit(rr_, ic)) { \
+        if (korb_recv_ic_hit(c->vm, rr_, ic)) { \
             if (ic->ekey != KORB_IC_NONE) return korb_send_entry_hit(c, slots, ic, (ARGC), mid);   /* a builtin's Ruby method */ \
             return korb_send_cfunc_hit(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], (ARGC), ic->m); \
         } \

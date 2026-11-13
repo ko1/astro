@@ -199,7 +199,7 @@ korb_ty_observe(CTX *c, NODE *n, unsigned lk, unsigned rk)
     n->head.flags.ty_l |= (uint8_t)(1u << (lk - 1)); n->head.flags.ty_r |= (uint8_t)(1u << (rk - 1));
 }
 /* EXPERIMENT PGSITE: the category a send / call site's cache puts this receiver in — 1 instance hit on an attr_reader,
- * 2 instance hit on a Ruby entry, 3 tag hit on a C method, 4 tag hit on a builtin's Ruby entry, 5 key hit on a C method,
+ * 2 instance hit on a Ruby entry, 3 class hit on a C method, 4 class hit on an immediate's Ruby entry, 5 key hit on a C method,
  * 6 key hit on an attr_writer, 7 key hit on another kind, 8 miss */
 void
 korb_site_observe(CTX *c, NODE *n, const struct korb_inlcache *ic, korb_value recv)
@@ -207,7 +207,7 @@ korb_site_observe(CTX *c, NODE *n, const struct korb_inlcache *ic, korb_value re
     const struct korb_method *const m = ic->m;
     unsigned cat;
     if (AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv)) cat = (m != NULL && m->kind == KORB_METHOD_ATTR_R) ? 1 : 2;
-    else if (ic->cfunc_ok && korb_recv_ic_hit(recv, ic)) cat = ic->ekey != KORB_IC_NONE ? 4 : 3;
+    else if (ic->cfunc_ok && korb_recv_ic_hit(c->vm, recv, ic)) cat = ic->ekey != KORB_IC_NONE ? 4 : 3;
     else if (m != NULL && ic->klass != KORB_NIL && ic->klass != KORB_IC_NONE && korb_value_klass(c->vm, recv) == ic->klass)
         cat = m->kind == KORB_METHOD_CFUNC ? 5 : m->kind == KORB_METHOD_ATTR_W ? 6 : 7;
     else cat = 8;
