@@ -3515,7 +3515,10 @@ KORB_SDI_DEF(TO_S, 0, {
 })
 KORB_SDI_DEF(HASH, 0, KORB_SDI_DIRECT(0))
 KORB_SDI_DEF(FROZEN_P, 0, {
-    if (AROH_IS_GC_OBJECT(r)) {   /* Kernel#frozen? (korb_m_obj_frozen_q): a chilled String carries FROZEN but is not frozen yet */
+    /* Kernel#frozen? (korb_m_obj_frozen_q) answers from the flags; a Bignum / heap Float / Rational / Complex / Range's class
+     * answers its own (always true for the numerics): the cached builtin for those */
+    if (AROH_IS_GC_OBJECT(r) && (KORB_STRING_P(r) || KORB_ARRAY_P(r) || KORB_HASH_P(r) || KORB_OBJECT_P(r))) {
+        /* a chilled String carries FROZEN but is not frozen yet */
         const uint16_t fl = ((const AroObjectHeader *)(uintptr_t)r)->flags;
         return KORB_SDI_BOOL((fl & KORB_FL_FROZEN) && !(KORB_STRING_P(r) && (fl & (KORB_FL_CHILLED | KORB_FL_CHILLED_SYM))));
     }
