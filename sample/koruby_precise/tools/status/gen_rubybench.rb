@@ -20,9 +20,9 @@ base = { runs: [], rows: {} }
 if keep
   old = JSON.parse(File.read(html)[%r{/\*RBENCH:BEGIN\*/(.*?)/\*RBENCH:END\*/}m, 1] || abort("no RBENCH markers in #{html}"))
   base[:runs] = old["runs"].map { |r| r.transform_keys(&:to_sym) }
-  old["rows"].each { |r| base[:rows][r["b"]] = r.transform_keys { |k| %w[b cat desc bake bake_ok bakr].include?(k) ? k.to_sym : k } }
+  old["rows"].each { |r| base[:rows][r["b"]] = r.transform_keys { |k| %w[b cat desc bake bake_ok bakr pbake pbake_ok pbakr].include?(k) ? k.to_sym : k } }
 end
-MODES = { "cruby" => "c", "yjit" => "y", "koruby" => "k", "koruby_aot" => "a" }
+MODES = { "cruby" => "c", "yjit" => "y", "zjit" => "z", "koruby" => "k", "koruby_aot" => "a", "koruby_pgo" => "p" }   # z / p: 2026-11-13
 runs = specs.map do |spec|
   label, rest = spec.split("=", 2)
   dir, commit, date = rest.split("@")
@@ -39,6 +39,13 @@ rows = File.readlines(list).map { |l| l.split("\t").first }.map do |b|
       next if ms.nil? && row[key]                      # a later run that got no number keeps the earlier one
       row[key] = ms && ms.to_f.round(1)
       row["#{key}r"] = r[:label]
+    end
+    pt = File.join(r[:dir], "bake.#{b}.pgo.time")   # the PGO bake (KORUBY_TYHINT=1), its own columns
+    if File.exist?(pt) && (row["pr"].nil? || row["pr"] == r[:label])
+      tx = File.read(pt)
+      row[:pbake] = tx[/bake ([\d.]+) s/, 1]&.to_f&.round
+      row[:pbake_ok] = tx[/^exit (\d+)/, 1] == "0"
+      row[:pbakr] = r[:label]
     end
     t = File.join(r[:dir], "bake.#{b}.time")
     next unless File.exist?(t)
