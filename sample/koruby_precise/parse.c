@@ -5004,6 +5004,17 @@ static NODE *
 build_array(struct kp_ctx *tc, struct pm_node **elems, size_t n, uint32_t capa)
 {
     if (n == 0) return ALLOC_node_array_new(capa);
+    if (n <= KP_ARY_CHUNK && capa == n) {   /* EXPERIMENT ARYLIT: no splat / keywords bundle → stage all, allocate once */
+        bool plain = true;
+        for (size_t i = 0; i < n && plain; i++)
+            plain = !PM_NODE_TYPE_P(elems[i], PM_SPLAT_NODE) && !PM_NODE_TYPE_P(elems[i], PM_KEYWORD_HASH_NODE);
+        if (plain) {
+            NODE **argv = malloc(sizeof(NODE *) * n);
+            if (!argv) abort();
+            WITH_CHAIN(tc, (int32_t)n, ({ for (size_t i = 0; i < n; i++) argv[i] = transduce(tc, elems[i]); 0; }));
+            return ALLOC_node_ary_lit(argv, (uint32_t)n);
+        }
+    }
     if (n > KP_ARY_CHUNK) {   /* a long literal (mail's Ragel tables: 229k) nests per chunk, not per element */
         const size_t m = n % KP_ARY_CHUNK ? n % KP_ARY_CHUNK : KP_ARY_CHUNK;
         NODE *acc, *tail;

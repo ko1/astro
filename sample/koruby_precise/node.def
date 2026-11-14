@@ -43,7 +43,15 @@ static inline uint32_t
 korb_splat_spread(korb_value *restrict dst, const korb_value arr, uint32_t n)
 {
     const korb_value *const src = korb_ary_ptr(VAL2ARY(arr));
-    for (uint32_t i = 0; i < n; i++) dst[i] = src[i];
+    /* EXPERIMENT SPLATCPY: gcc made the loop a memmove call; a short splat is a few stores */
+    switch (n) {
+      case 4: dst[3] = src[3]; /* fall through */
+      case 3: dst[2] = src[2]; /* fall through */
+      case 2: dst[1] = src[1]; /* fall through */
+      case 1: dst[0] = src[0]; /* fall through */
+      case 0: break;
+      default: memcpy(dst, src, sizeof(korb_value) * n);
+    }
     if (n != 0 && korb_splat_kwmark(&dst[n - 1])) n--;
     return n;
 }
@@ -3170,9 +3178,8 @@ node_call_kw(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flin
 // runtime-computed argc.  The slots arena has ~1M cells of headroom above the
 // cursor, so the dynamic spread is safe.
 NODE_DEF
-node_call_splat(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, int32_t self_off, korb_ref args@child)
+node_call_splat(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, int32_t self_off, korb_ref args@child, struct korb_inlcache *ic@ref)
 {
-    const uint32_t line = korb_flink_line(flink);
     (void)n; (void)args;
     korb_value self = slots[self_off];
     korb_value arr = slots[-1];                              /* the staged args array */
@@ -3184,7 +3191,13 @@ node_call_splat(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t f
     slots[2] = 0;                                       /* base[-2] (EP)    */
     slots[3] = self;                                    /* base[-1] (self)  */
     N = korb_splat_spread(slots + 4, arr, N);
-    return korb_call(c, slots + 4 + N, mid, line, N, self);
+    /* EXPERIMENT SPLATIC: node_call's cache; N varies per call, so the entry must be the one for N
+     * (the _c invoke: a splatted ruby2_keywords Hash arrives marked) */
+    if (LIKELY(AROH_IS_GC_OBJECT(self) && ic->ekey == korb_hdr_klass(self)) && LIKELY(korb_ic_entry_fits(ic, N)))
+        return korb_invoke_entry_ic_c(c, slots + 4 + N, ic, N);
+    struct korb_inlcache scratch;
+    struct korb_inlcache *const use = LIKELY(korb_ic_entry_fits(ic, N)) ? ic : korb_ic_scratch_init(&scratch);
+    return korb_call_cached(c, slots + 4 + N, mid, flink, use, N, self, n);
 }
 
 // ---- call-site splat WITH a literal/&:sym block: f(*arr) { ... } -----------
@@ -3451,7 +3464,26 @@ EVAL_node_send_inl_PROC_CALL(CTX *c, NODE *n, korb_value *slots, uint32_t mid, u
     if (LIKELY(AROH_IS_GC_OBJECT(r) && ic->ekey == korb_hdr_klass(r))) return korb_invoke_entry_ic(c, slots, ic, argc);
     return korb_sdi_alt_PROC_CALL(c, n, slots, mid, self_off, argv_cnt, ic, kl);
 }
-KORB_SDI_DEF(NIL_P, 0, { return KORB_SDI_BOOL(r == KORB_NIL); })
+/* EXPERIMENT NILPPOLY: a nil-or-object site (binarytrees' `left.nil?`) misses the one-class cache half the time:
+ * the other class's answered bit inline, not a call to the alt */
+KORB_SDI_ALT(NIL_P, 0, { return KORB_SDI_BOOL(r == KORB_NIL); })
+static inline __attribute__((always_inline)) RESULT
+EVAL_node_send_inl_NIL_P(CTX *c, NODE *n, korb_value *slots, uint32_t mid, uint64_t flink, int32_t self_off,
+                         uint32_t argv_cnt, struct korb_inlcache *ic, korb_sitehint_t sh)
+{
+    (void)flink; (void)sh;
+    const korb_value r = slots[-1];
+    const korb_value kl = korb_sdi_klass(c->vm, r);
+    if (LIKELY(kl != KORB_NIL && KORB_SDI_HIT(c, ic, kl, KORB_SDI_NIL_P, KORB_SDI_FN_MAX))) return KORB_SDI_BOOL(r == KORB_NIL);
+    if (kl != KORB_NIL && ic->klass != KORB_IC_NONE) {
+        const KorbClass *const kc = VAL2CLASS(kl);
+        const unsigned k = KORB_SDI_NIL_P;
+        if (LIKELY(kc->sdi_serial == c->vm->method_serial && ((kc->sdi_known[k >> 6] & kc->sdi_ok[k >> 6]) >> (k & 63) & 1u) &&
+                   c->refinements == KORB_NIL))
+            return KORB_SDI_BOOL(r == KORB_NIL);
+    }
+    return korb_sdi_alt_NIL_P(c, n, slots, mid, self_off, argv_cnt, ic, kl);
+}
 KORB_SDI_DEF(CLASS, 0, { return RESULT_OK(kl); })
 KORB_SDI_DEF(INSTANCE_OF_P, 1, { if (KORB_CLASS_P(a0)) return KORB_SDI_BOOL(kl == a0); })
 KORB_SDI_DEF(EMPTY_P, 0, {
@@ -3906,6 +3938,15 @@ node_array_new(CTX *c, NODE *n, korb_value *slots, uint32_t capa)
 {
     (void)n;
     return korb_ary_new(c, slots, capa);
+}
+
+// EXPERIMENT ARYLIT: `[e0, ..., en-1]` without splats: the elements staged at slots[-n..-1], then one
+// allocation that takes them (the push chain was a C call per element)
+NODE_DEF
+node_ary_lit(CTX *c, NODE *n, korb_value *slots, NODE **argv@children)
+{
+    (void)n;
+    return korb_ary_new_vals(c, slots, argv_cnt);
 }
 
 NODE_DEF

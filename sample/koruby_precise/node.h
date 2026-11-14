@@ -276,6 +276,7 @@ RESULT korb_dregx_interp(CTX *c, korb_value *slots, korb_ref acc, korb_value par
 
 /* Array (korb_runtime.c) */
 RESULT korb_ary_new(CTX *c, korb_value *slots, uint32_t capa);
+RESULT korb_ary_new_vals(CTX *c, korb_value *slots, uint32_t n);   /* a new Array of the n values staged at slots[-n..-1] */
 RESULT korb_capture_backtrace(CTX *c, korb_value *slots, const korb_value *fbase);   /* position list into the exc at slots[0]; fbase = the rescuing frame's base (NULL: unwound frames only) */
 RESULT korb_capture_backtrace_thread(CTX *c, korb_value *slots);   /* the same for a thread's uncaught raise (no '<main>' closer) */
 RESULT korb_ary_push_val(CTX *c, korb_value *slots, korb_ref aref, korb_value elem);

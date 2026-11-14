@@ -2114,6 +2114,28 @@ korb_ary_fill_vals(CTX *c, korb_value ary, const korb_value *src, uint32_t n)
     for (uint32_t i = 0; i < n; i++) ARO_STORE(c, korb_ary_owner(a), &korb_ary_ptr(a)[i], src[i]);
     a->len = n;
 }
+/* EXPERIMENT ARYLIT: node_ary_lit's Array; the values below slots stay rooted across the allocation.  An inline one
+ * skips the zero fill: every word is set here before the next allocation (korb_alloc_nofill's rule) */
+RESULT
+korb_ary_new_vals(CTX *c, korb_value *slots, uint32_t n)
+{
+    if (LIKELY(n <= KORB_ARY_EMBED_MAX)) {
+        const uint32_t capa = n < KORB_ARY_EMBED_MIN ? KORB_ARY_EMBED_MIN : n;
+        KorbArray *const a = korb_alloc_nofill(c, slots, KORB_ARY_DATA_OFF + (size_t)capa * sizeof(korb_value), KORB_OBJ_ARRAY);
+        a->len = n;
+        a->capa = capa;
+        ARO_STORE(c, a, (korb_value *)(uintptr_t)&a->items_priv, (korb_value)(uintptr_t)a);
+        korb_value *const d = korb_ary_ptr(a);
+        const korb_value *const src = slots - n;
+        for (uint32_t i = 0; i < n; i++) ARO_STORE(c, a, &d[i], src[i]);
+        for (uint32_t i = n; i < capa; i++) d[i] = KORB_NIL;
+        return RESULT_OK((korb_value)(uintptr_t)a);
+    }
+    const RESULT r = korb_ary_new(c, slots, n);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    korb_ary_fill_vals(c, r.value, slots - n, n);
+    return r;
+}
 /* In-place store ary[i] = val (write-barriered).  Caller guarantees i is in
  * range.  Exported for node_aset's fast path (node_eval.c lacks the GC macros). */
 void
