@@ -159,6 +159,8 @@ typedef struct ASTroGC {
                               * in young-to; consumed by process_object's
                               * "promote needs WB" check.  Per-scan-pass. */
 } ASTroGC;
+ARO_GC_FRONT_CHECK();
+_Static_assert(ARO_GC_FRONT_YOUNG_BYTES == YOUNG_BYTES, "gc.h's inline fast path");
 
 /* Field aliases — every helper must have `ASTroGC *gc` in scope. */
 #define young_active_base     (gc->young_active_base)

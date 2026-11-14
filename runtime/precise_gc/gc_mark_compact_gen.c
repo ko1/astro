@@ -116,6 +116,8 @@ typedef struct ASTroGC {
     bool  force_promote;     /* during major-fold-young: ignore age */
     bool  scan_saw_young;
 } ASTroGC;
+ARO_GC_FRONT_CHECK();
+_Static_assert(ARO_GC_FRONT_YOUNG_BYTES == YOUNG_BYTES, "gc.h's inline fast path");
 
 #define young_active_base     (gc->young_active_base)
 #define young_top             (gc->young_top)
