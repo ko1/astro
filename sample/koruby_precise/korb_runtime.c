@@ -23165,7 +23165,6 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     /* only a string that spells `super` can need the binding's method's parameters */
     char *const zsuper_args = (s->len >= 5 && memmem(korb_str_ptr(s), s->len, "super", 5) != NULL) ? korb_bind_zsuper_args(c->vm, b0) : NULL;
     c->vm->parse_eval_trio = korb_bind_eval_trio(c->vm, b0, outer_levels);
-    const uint32_t repo_before = code_repo_count();
     NODE *entry = koruby_parse_binding_eval(c, korb_str_ptr(s), s->len, fname, eline,
                                             korb_enc_name_of(c->vm, KORB_STR_ENC(*src_slot)), decl, dn,
                                             outer_names, outer_cnt, outer_levels,
@@ -23179,7 +23178,6 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     free(decl); free(outer_names); free(outer_cnt);
     if (UNLIKELY(wr.state != KORB_NORMAL)) return wr;
     if (UNLIKELY(entry == NULL)) return korb_raise_syntax_at(c, slots, "syntax error in eval string", fname);
-    korb_load_time_specialize(c, NULL, repo_before, fname);   /* EXPERIMENT EVALAOT: the blocks / methods the string defines (a template's Proc) */
     const uint32_t L = koruby_toplevel_locals_cnt;
     const uint32_t ncnt = koruby_toplevel_local_cnt;
     const uint32_t *const nsyms = koruby_toplevel_local_syms;   /* stable malloc'd array; capture before EVAL */

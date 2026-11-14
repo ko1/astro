@@ -1343,7 +1343,7 @@ void
 korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *file)
 {
     (void)file;
-    /* EXPERIMENT EVALAOT: ast == NULL binds only the bodies the parse registered (a binding eval: its program reads the binding) */
+    if (ast == NULL) return;
     if (OPTION.plain) {   /* EXPERIMENT PGCOLD=count: count every user dispatch (the interpreter runs them all) */
         if (korb_pgcold_mode() == 2) korb_pg_count_tree(c->vm, ast, repo_from, file);
         return;
@@ -1360,7 +1360,7 @@ korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *fil
          * .so generation mapped: rubocop's bake reached 61 GB and addressable's never
          * finished.  The producing run itself does not need compiled code. */
         const double t0 = korb_pg_now();
-        if (ast != NULL) korb_cs_compile(ast, NULL);
+        korb_cs_compile(ast, NULL);
         for (uint32_t i = repo_from; i < code_repo_count(); i++) {
             if (code_repo_skip_specialize_at(i)) continue;
             korb_cs_compile(code_repo_body_at(i), NULL);
@@ -1369,7 +1369,7 @@ korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *fil
         return;
     }
 
-    if (ast != NULL) astro_cs_load(ast, NULL);
+    astro_cs_load(ast, NULL);
     for (uint32_t i = repo_from; i < code_repo_count(); i++) {
         NODE *const b = code_repo_body_at(i);
         if (ty) korb_cs_load_loc(c->vm, b);
