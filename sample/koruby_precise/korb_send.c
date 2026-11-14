@@ -129,34 +129,8 @@ korb_send_new_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uin
     if (LIKELY(c->refinements == KORB_NIL && mid == c->vm->mid_new && ic->m != NULL && AROH_IS_GC_OBJECT(recv) &&
                korb_hdr_klass(recv) == ic->klass && KORB_CLASS_P(recv))) {
         const KorbClass *const k = VAL2CLASS(recv);
-        struct korb_vm *const vm = c->vm;
-        struct korb_method *const init = ic->m;
-        if (LIKELY(k->new_kind == 1 && k->new_kind_serial == vm->method_serial)) {
-            /* EXPERIMENT NEWFAST: allocate and enter a fixed-arity initialize here, no korb_new_with_init / korb_obj_new
-             * frames (each re-tested the receiver); recv's cell roots the class across the allocation */
-            if (LIKELY(vm->cext == NULL)) {
-                korb_value *const base = slots - argc;
-                if (init->kind == KORB_METHOD_ISEQ && init->is_simple) {
-                    NODE *const e = init->simple_entry;
-                    base[-1] = korb_obj_alloc_plain(c, slots, &base[-1]);
-                    /* a baked entry folds the frame setup; the interpreter's is slower than korb_invoke_simple */
-                    if (e != NULL && e->head.dispatcher != e->head.kind->default_dispatcher &&
-                        argc == (uint32_t)init->params_cnt && KORB_FLINK_FRAMED(flink)) {
-                        if (argc != 0) korb_kwargs_unmark_pos(c, slots, &slots[-1]);
-                        korb_id_set(base, (korb_value)((uintptr_t)init | KORB_FID_METHOD));
-                        const RESULT ir = (*e->head.dispatcher)(c, e, slots);
-                        if (UNLIKELY(ir.state != KORB_NORMAL)) return korb_call_ret_cold(c, ir, flink, vm->mid_initialize, korb_id_get(base));
-                        return RESULT_OK(base[-1]);
-                    }
-                    const RESULT ir = korb_invoke_simple(c, slots, init, argc, korb_flink_line(flink), vm->mid_initialize, base[-1], ic->def_class);
-                    if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-                    return RESULT_OK(base[-1]);
-                }
-                if (argc == 0 && init->kind == KORB_METHOD_CFUNC && init->rfn == korb_m_lit_nil && !(vm->trace_mask & KORB_TRE_CFUNCS))
-                    return RESULT_OK(korb_obj_alloc_plain(c, slots, &base[-1]));   /* Object#initialize: nothing runs */
-            }
-            return korb_new_with_init(c, slots, flink, argc, init, ic->def_class, recv, KORB_FLINK_FRAMED(flink));
-        }
+        if (LIKELY(k->new_kind == 1 && k->new_kind_serial == c->vm->method_serial))
+            return korb_new_with_init(c, slots, flink, argc, ic->m, ic->def_class, recv, KORB_FLINK_FRAMED(flink));
     }
     return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self);
 }
@@ -697,9 +671,15 @@ static uint8_t korb_class_new_kind(CTX *const c, const korb_value cls) {
     return kind;
 }
 
-/* EXPERIMENT NEWFAST: `Klass.new` from a site's instance hit on the class (ic->ekey = its metaclass, ic->body = a
- * node_new_entry, CRuby's opt_new): allocate and enter the class's initialize here.  base[-1] holds the class; the
- * class's new_init stamp stands for korb_send_new_hit's tests, so a changed class or initialize takes the slow path. */
+/* the entry of initialize for a blockless call of argc positionals (korb_new_with_init's choice), or NULL */
+static inline NODE *
+korb_new_init_entry(const struct korb_method *const init, const uint32_t argc)
+{
+    if (init->kind != KORB_METHOD_ISEQ) return NULL;
+    if (init->simple_entry != NULL && argc == (uint32_t)init->params_cnt) return init->simple_entry;
+    if (init->opt_entries != NULL && argc >= init->req_cnt && argc <= (uint32_t)init->params_cnt) return init->opt_entries[argc - init->req_cnt];
+    return NULL;
+}
 /* a Struct instance node_new_entry can fill: positional values, no more than the members, room for all of them */
 static inline bool
 korb_new_struct_ok(const KorbClass *const k, const korb_value *const slots, const uint32_t argc)
@@ -708,6 +688,9 @@ korb_new_struct_ok(const KorbClass *const k, const korb_value *const slots, cons
     return k->struct_shape != 0 && k->struct_kwinit != 1 && argc <= n && k->ivar_hint >= n &&
            !(argc == 1 && korb_struct_kw_call_p(k->struct_kwinit, 1, slots[-1]));
 }
+/* EXPERIMENT NEWFAST: `Klass.new` from a site's instance hit on the class (ic->ekey = its metaclass, ic->body = a
+ * node_new_entry, CRuby's opt_new): allocate and enter the class's initialize here.  base[-1] holds the class; the
+ * class's new_init stamp stands for korb_send_new_hit's tests, so a changed class or initialize takes the slow path. */
 static __attribute__((noinline, cold)) RESULT
 korb_new_entry_slow(CTX *c, korb_value *slots, const uint32_t argc)
 {
@@ -738,10 +721,10 @@ korb_new_entry_run(CTX *c, korb_value *slots, const uint32_t argc)
     struct korb_method *const init = k->new_init;
     if (LIKELY(k->new_kind_serial == vm->method_serial && init != NULL && c->refinements == KORB_NIL && !(vm->trace_mask & KORB_TRE_CFUNCS)) &&
         LIKELY(vm->cext == NULL || !korb_cext_has_alloc(c, base[-1]))) {
-        if (LIKELY(init->kind == KORB_METHOD_ISEQ && init->is_simple && init->simple_entry != NULL && (uint32_t)init->params_cnt == argc)) {
+        NODE *const e = korb_new_init_entry(init, argc);
+        if (LIKELY(e != NULL)) {
             base[-1] = korb_obj_alloc_plain(c, slots, &base[-1]);
             korb_id_set(base, (korb_value)((uintptr_t)init | KORB_FID_METHOD));   /* the cache's may be an older initialize */
-            NODE *const e = init->simple_entry;
             const RESULT r = (*e->head.dispatcher)(c, e, slots);
             if (LIKELY(r.state == KORB_NORMAL)) return RESULT_OK(base[-1]);   /* the (possibly moved) object */
             return r;
@@ -761,7 +744,7 @@ korb_new_entry_install(struct korb_vm *const vm, struct korb_inlcache *const ic,
     if (ic->klass != klass || klass == KORB_NIL || init == NULL || VAL2CLASS(cls)->new_init != init ||
         argc >= sizeof vm->new_entries / sizeof vm->new_entries[0]) return;
     const bool strct = init->kind == KORB_METHOD_CFUNC && init->rfn == korb_m_struct_initialize;
-    if (!((init->kind == KORB_METHOD_ISEQ && init->is_simple && init->simple_entry != NULL && (uint32_t)init->params_cnt == argc) ||
+    if (!(korb_new_init_entry(init, argc) != NULL ||
           (argc == 0 && init->kind == KORB_METHOD_CFUNC && init->rfn == korb_m_lit_nil && !(vm->trace_mask & KORB_TRE_CFUNCS)) || strct))
         return;
     if (strct) {   /* members are fixed: the full shape once, and every instance's values allocated with it */
