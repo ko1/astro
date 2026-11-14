@@ -685,27 +685,86 @@ korb_invoke_dm_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t
     return r;
 }
 
-/* node_dm_entry: korb_dispatch_method's define_method case for korb_dm_simple_p's shape, on the frame a send site's entry
- * hit staged ([identity = m, link, EP, self, args]).  A RAISE goes back as is: the site's cold tail adds this frame. */
-__attribute__((noinline, no_stack_protector)) RESULT
-korb_dm_entry_run(CTX *c, korb_value *slots, const uint32_t argc)
+/* the body once, with a cref of the caller's (a `def` / class variable scope) parked on the cref stack, as there */
+static __attribute__((noinline, cold)) RESULT
+korb_dm_entry_body_cref(CTX *c, NODE *const block, korb_value *const top)
 {
+    korb_cref_push(c); c->def_definee = KORB_NIL; c->cvar_cref = KORB_NIL;
+    const RESULT r = (*block->head.dispatcher)(c, block, top);
+    korb_cref_pop(c);
+    return r;
+}
+static inline __attribute__((always_inline)) RESULT
+korb_dm_entry_body(CTX *c, NODE *const block, korb_value *const top)
+{
+    if (LIKELY(c->def_definee == KORB_NIL) && LIKELY(c->cvar_cref == KORB_NIL)) return (*block->head.dispatcher)(c, block, top);
+    return korb_dm_entry_body_cref(c, block, top);
+}
+
+/* korb_dm_entry_disp's slow exit: korb_dm_yield_simple's and korb_dm_entry_run's tails, then the method identity back
+ * for the site's cold tail (a define_method'd frame is skipped in the backtrace, the block pushed itself) */
+static __attribute__((noinline, cold)) RESULT
+korb_dm_entry_exit(CTX *c, korb_value *const base, const struct korb_method *const m, RESULT r)
+{
+    NODE *const block = (NODE *)(uintptr_t)(korb_id_get(base) & ~(korb_value)7u);
+    korb_value *const top = base + korb_entry_locals_cnt(block);
+    while (r.state == KORB_REDO) {   /* same bindings, run again */
+        const struct korb_method *const dm_saved = c->dm_entry;
+        c->dm_entry = m;
+        r = korb_dm_entry_body(c, block, top);
+        c->dm_entry = dm_saved;
+    }
+    if (r.state == KORB_NEXT) r.state = KORB_NORMAL;
+    else if (r.state != KORB_NORMAL) r = korb_block_leave_cold(c, r, block, base, true);
+    if (korb_frame_escaped(base)) r = korb_close_ret(c, top, base, r);
+    if (r.state == KORB_BREAK && c->break_blk == NULL) { r.state = KORB_NORMAL; c->return_target = NULL; }
+    else if (r.state == KORB_RETURN && (c->return_target == NULL || c->return_target >= base)) { r.state = KORB_NORMAL; c->return_target = NULL; }
+    korb_id_set(base, (korb_value)((uintptr_t)m | KORB_FID_METHOD));   /* the identity the site staged (ic->fid) */
+    return r;
+}
+
+/* node_dm_entry's dispatcher (korb_dm_entry_make): korb_dispatch_method's define_method case for korb_dm_simple_p's
+ * shape, on the frame a send site's entry hit staged ([identity = m, link, EP, self, args]).  A RAISE goes back as is:
+ * the site's cold tail adds this frame. */
+__attribute__((noinline, no_stack_protector)) RESULT
+korb_dm_entry_disp(CTX *c, NODE *n, korb_value *slots)
+{
+    /* EXPERIMENT DMFRAME: the body's block frame is the site's frame itself ([block id, link, EP = the proc's env, self,
+     * args]): no C window, no copy.  CRuby shows only the block there, and the site's link already names the caller. */
+    const uint32_t argc = n->u.node_dm_entry.params_cnt;
     korb_value *const base = slots - argc;
-    struct korb_method *const m = (struct korb_method *)(uintptr_t)(korb_id_get(base) & ~(korb_value)7u);
+    const struct korb_method *const m = (const struct korb_method *)(uintptr_t)(korb_id_get(base) & ~(korb_value)7u);
     const KorbProc *const p = VAL2PROC(m->dm_proc);
+    NODE *const block = p->iseq;
+    const uint32_t blocals = korb_entry_locals_cnt(block);
+    korb_value *const resv = base + blocals + KORB_FRAME_SLACK;
+    if (UNLIKELY(resv > c->slots_high_water)) {   /* as node_simple_entry */
+        if (resv > c->slots_limit) return korb_entry_overflow(c, slots);
+        c->slots_high_water = resv;
+    }
+#ifdef __wasi__
+    if (UNLIKELY(KORB_STACK_ADDR() < c->cstack_limit)) return korb_entry_overflow(c, slots);
+#endif
+    korb_id_set(base, (korb_value)(uintptr_t)block + KORB_FID_BLOCK);
+    base[KORB_EP_OFF] = p->env;
+    if (blocals > argc) korb_block_nil_locals(&base[argc], blocals - argc);
+    korb_value *const top = base + blocals;
+    if (UNLIKELY(c->interrupt_flag)) {
+        const RESULT ir = korb_interrupts(c, top);
+        if (UNLIKELY(ir.state != KORB_NORMAL)) { korb_id_set(base, (korb_value)((uintptr_t)m | KORB_FID_METHOD)); return ir; }
+    }
     const struct korb_method *const dm_saved = c->dm_entry;
     c->dm_entry = m;
-    const bool dm_cref = UNLIKELY(c->def_definee != KORB_NIL || c->cvar_cref != KORB_NIL);   /* parked on the cref stack, as there */
-    if (dm_cref) { korb_cref_push(c); c->def_definee = KORB_NIL; c->cvar_cref = KORB_NIL; }
-    const korb_flink_t link_saved = korb_cframe_enter(c, base, m);   /* the body's block frame links to this window */
-    RESULT r = korb_dm_yield_simple(c, slots, p->iseq, p->env, base, argc, &base[-1]);
-    korb_cframe_leave(c, link_saved);
-    if (dm_cref) korb_cref_pop(c);
+    const RESULT r = korb_dm_entry_body(c, block, top);
     c->dm_entry = dm_saved;
-    if (LIKELY(r.state == KORB_NORMAL)) return r;
-    if (r.state == KORB_BREAK && c->break_blk == NULL) { r.state = KORB_NORMAL; c->return_target = NULL; }
-    else if (r.state == KORB_RETURN && (c->return_target == NULL || c->return_target >= slots)) { r.state = KORB_NORMAL; c->return_target = NULL; }
-    return r;
+    if (LIKELY(r.state == KORB_NORMAL) && LIKELY(!korb_frame_escaped(base))) return r;
+    return korb_dm_entry_exit(c, base, m, r);
+}
+__attribute__((noinline)) RESULT
+korb_dm_entry_run(CTX *c, korb_value *slots, const uint32_t argc)
+{
+    (void)argc;
+    return korb_dm_entry_disp(c, (NODE *)((const struct korb_method *)(uintptr_t)(korb_id_get(slots - argc) & ~(korb_value)7u))->simple_entry, slots);
 }
 
 /* a resolved simple method's own entry, from a frame staged with its header ([identity, link, EP, self, args]):
