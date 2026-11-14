@@ -991,6 +991,9 @@ korb_blk_ic_find(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_
     if (ic->klass == klass && (m->blk_entry != NULL || (m->entry_lazy & 1u)) && argc == (uint32_t)m->params_cnt && own) {   /* node_send_blk / node_call_blk: korb_invoke_blk_entry_ic */
         ic->body = korb_blk_entry_of(c, m); ic->ekey = klass;
     }
+    /* EXPERIMENT BLKSITE: korb_send_blk_site / korb_call_blk_site call it themselves */
+    if (ic->klass == klass && m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc) && own)
+        ic->cfunc_ok = KORB_IC_BLK_CFUNC;
     if (UNLIKELY(m->kind == KORB_METHOD_ISEQ && m->blk_unused) && (block != NULL || captured_self != NULL || !own))
         korb_unused_block_warn(c, slots, m, mid, line, argc, (!own || block == NULL || def_env == KORB_BLK_FWD) ? KORB_UB_BLOCKARG : 0u,
                                own && korb_blk_passed(block, def_env, captured_self), def_class);
@@ -1017,7 +1020,7 @@ korb_blk_ic_invoke(CTX *c, korb_value *slots, struct korb_method *const m, korb_
 }
 
 /* korb_invoke_blk_entry_ic's other outcomes: korb_blk_ic_invoke's break rule, then a plain call's (the raise's line rides the link) */
-__attribute__((noinline, cold)) RESULT
+static __attribute__((noinline, cold)) RESULT
 korb_blk_entry_ret_cold(CTX *c, RESULT r, korb_value *slots, uint32_t argc, uint32_t mid, const NODE *block,
                         korb_value *def_env, korb_value *captured_self)
 {
@@ -1025,6 +1028,70 @@ korb_blk_entry_ret_cold(CTX *c, RESULT r, korb_value *slots, uint32_t argc, uint
     if (r.state == KORB_BREAK && korb_break_orphan_p(c, def_env, captured_self, korb_link_base(c, slots - (korb_sword_t)argc - 3)))
         return korb_raise_break_lje(c, slots, r.value);
     return korb_call_ret_cold_s(c, r, slots, argc, mid);
+}
+
+/* ---- EXPERIMENT BLKSITE: a block site's operands read back from its node (the cache is the node's own field, as
+ * korb_call_site_miss), so the SD passes 4 arguments and keeps none live across its entry call ---- */
+#define KORB_SEND_BLK_OF(ic) (&((const NODE *)(const void *)((const char *)(ic) - offsetof(NODE, u.node_send_blk.ic)))->u.node_send_blk)
+#define KORB_CALL_BLK_OF(ic) (&((const NODE *)(const void *)((const char *)(ic) - offsetof(NODE, u.node_call_blk.ic)))->u.node_call_blk)
+#define KORB_SITE_DEF_ENV(slots, s) ((korb_value *)((uintptr_t)&(slots)[(s)->def_env_off] | 1u))
+
+__attribute__((noinline, cold)) RESULT
+korb_blk_entry_ret_cold_send(CTX *c, RESULT r, korb_value *slots, const struct korb_inlcache *ic)
+{
+    const struct node_send_blk_struct *const s = KORB_SEND_BLK_OF(ic);
+    return korb_blk_entry_ret_cold(c, r, slots, s->argv_cnt - 1, s->mid, s->block, KORB_SITE_DEF_ENV(slots, s), &slots[s->self_off]);
+}
+__attribute__((noinline, cold)) RESULT
+korb_blk_entry_ret_cold_call(CTX *c, RESULT r, korb_value *slots, const struct korb_inlcache *ic)
+{
+    const struct node_call_blk_struct *const s = KORB_CALL_BLK_OF(ic);
+    return korb_blk_entry_ret_cold(c, r, slots, s->argv_cnt - 1, s->mid, s->block, KORB_SITE_DEF_ENV(slots, s),
+                                   &slots[-(korb_sword_t)s->argv_cnt]);
+}
+
+/* korb_blk_ic_invoke's outcomes for a C method: the raise's frame, then the break rule */
+static __attribute__((noinline, cold)) RESULT
+korb_blk_cfunc_ret_cold(CTX *c, RESULT r, korb_value *slots, uint32_t argc, uint32_t mid, const struct korb_method *m,
+                        const NODE *block, korb_value *def_env, korb_value *captured_self)
+{
+    if (r.state == KORB_RAISE && KORB_EXC_P(r.value))
+        korb_bt_unwind(c, VAL2EXC(r.value), korb_flink_line(slots[-(korb_sword_t)argc - 3]), mid, (struct korb_method *)m);
+    if (r.state == KORB_BREAK && korb_break_owned(c, block, def_env)) r.state = KORB_NORMAL;
+    if (r.state == KORB_BREAK && korb_break_orphan_p(c, def_env, captured_self, korb_link_base(c, slots - (korb_sword_t)argc - 3)))
+        return korb_raise_break_lje(c, slots, r.value);
+    return r;
+}
+/* a block-taking C method the site's cache holds for its argc (KORB_IC_BLK_CFUNC): korb_blk_cfunc_call without
+ * korb_send_blk_ic's 11 arguments and stack protector in front (90 of a C block call's instructions) */
+static inline __attribute__((always_inline)) RESULT
+korb_blk_site_cfunc(CTX *c, korb_value *slots, const struct korb_method *const m, uint32_t argc, uint32_t mid,
+                    NODE *block, korb_value *def_env, korb_value *captured_self)
+{
+    korb_value *const cbase = &slots[-(korb_sword_t)argc];
+    const korb_flink_t saved = korb_cframe_enter(c, cbase, m);
+    const RESULT r = m->rbfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc), block, def_env, captured_self);
+    korb_cframe_leave(c, saved);
+    if (LIKELY(r.state == KORB_NORMAL)) return r;
+    return korb_blk_cfunc_ret_cold(c, r, slots, argc, mid, m, block, def_env, captured_self);
+}
+static __attribute__((noinline)) RESULT
+korb_send_blk_site_slow(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t argv_cnt)
+{
+    const struct node_send_blk_struct *const s = KORB_SEND_BLK_OF(ic);
+    const korb_value flink = slots[-(korb_sword_t)argv_cnt - 2];   /* the @framehdr window's link cell = the site's flink */
+    return korb_send_blk_ic_x(c, slots, s->mid, korb_flink_line(flink), argv_cnt - 1, s->block, KORB_SITE_DEF_ENV(slots, s),
+                              &slots[s->self_off], flink, slots[s->self_off], ic, true);
+}
+__attribute__((no_stack_protector)) RESULT
+korb_send_blk_site(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t argv_cnt)
+{
+    if (LIKELY(ic->cfunc_ok == KORB_IC_BLK_CFUNC) && LIKELY(korb_recv_ic_hit(c->vm, slots[-(korb_sword_t)argv_cnt], ic)) &&
+        LIKELY(!korb_site_refined(c))) {
+        const struct node_send_blk_struct *const s = KORB_SEND_BLK_OF(ic);
+        return korb_blk_site_cfunc(c, slots, ic->m, argv_cnt - 1, s->mid, s->block, KORB_SITE_DEF_ENV(slots, s), &slots[s->self_off]);
+    }
+    return korb_send_blk_site_slow(c, slots, ic, argv_cnt);
 }
 
 RESULT
@@ -1236,6 +1303,26 @@ korb_call_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_
                                       captured_self, true);
     }
     return korb_call_blk(c, slots, mid, line, argc, self, block, def_env, captured_self);
+}
+
+/* EXPERIMENT BLKSITE: node_call_blk past its entry hit (korb_send_blk_site's, self the receiver) */
+static __attribute__((noinline)) RESULT
+korb_call_blk_site_slow(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t argv_cnt)
+{
+    const struct node_call_blk_struct *const s = KORB_CALL_BLK_OF(ic);
+    korb_value *const self_cell = &slots[-(korb_sword_t)argv_cnt];
+    return korb_call_blk_ic(c, slots, s->mid, korb_flink_line(slots[-(korb_sword_t)argv_cnt - 2]), argv_cnt - 1, *self_cell, s->block,
+                            KORB_SITE_DEF_ENV(slots, s), self_cell, ic);
+}
+__attribute__((no_stack_protector)) RESULT
+korb_call_blk_site(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t argv_cnt)
+{
+    korb_value *const self_cell = &slots[-(korb_sword_t)argv_cnt];
+    if (LIKELY(ic->cfunc_ok == KORB_IC_BLK_CFUNC) && LIKELY(korb_recv_ic_hit(c->vm, *self_cell, ic)) && LIKELY(!korb_site_refined(c))) {
+        const struct node_call_blk_struct *const s = KORB_CALL_BLK_OF(ic);
+        return korb_blk_site_cfunc(c, slots, ic->m, argv_cnt - 1, s->mid, s->block, KORB_SITE_DEF_ENV(slots, s), self_cell);
+    }
+    return korb_call_blk_site_slow(c, slots, ic, argv_cnt);
 }
 
 RESULT

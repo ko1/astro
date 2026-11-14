@@ -15556,6 +15556,13 @@ korb_block_yield_tail(CTX *c, korb_value *slots, NODE *block, korb_value *bf1, u
     if (UNLIKELY(korb_frame_escaped(bf1))) r = korb_close_ret(c, bf1 + blocals, bf1, r);
     return korb_block_preempt(c, slots, r);
 }
+/* EXPERIMENT BLKSITE: korb_yield_inl's tail; the frame's identity cell (slots[0]) names the block */
+__attribute__((noinline, cold)) RESULT
+korb_block_yield_tail_e(CTX *c, korb_value *slots, RESULT r)
+{
+    NODE *const block = (NODE *)(uintptr_t)(slots[0] - KORB_FID_BLOCK);
+    return korb_block_yield_tail(c, slots, block, slots + 4, block->u.node_entry.locals_cnt, r, false);
+}
 
 /* A define_method'd body of required positionals only, called with exactly that many and no block: korb_block_yield's
  * binding with method semantics (a `return` / `break` ends here, nothing auto-splats).  korb_block_yield_full took

@@ -4220,15 +4220,15 @@ node_nesting(CTX *c, NODE *n, korb_value *slots, const char *name_syms, uint32_t
 NODE_DEF @framehdr
 node_call_blk(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, NODE *block, int32_t def_env_off, NODE **argv@children, struct korb_inlcache *ic@ref)
 {
-    (void)n; (void)block_dispatcher;
+    (void)n; (void)block_dispatcher; (void)mid; (void)flink;
     /* self staged as receiver (argv[0]) → base[-1]; it is also the block's captured
      * self.  def_env carries the raw PREV: tag the live slots base odd (eget path). */
     const uint32_t argc = argv_cnt - 1;
     korb_value *const self_cell = &slots[-(korb_sword_t)argv_cnt];
     korb_value *const def_env = (korb_value *)((uintptr_t)&slots[def_env_off] | 1u);
     if (LIKELY(AROH_IS_GC_OBJECT(*self_cell) && ic->ekey == korb_hdr_klass(*self_cell)) && LIKELY(korb_invoke_blk_entry_ok(c, slots, ic, argc)))
-        return korb_invoke_blk_entry_ic(c, slots, ic, argc, mid, block, def_env, self_cell);   /* as node_send_blk */
-    return korb_call_blk_ic(c, slots, mid, korb_flink_line(flink), argc, *self_cell, block, def_env, self_cell, ic);
+        return korb_invoke_blk_entry_ic(c, slots, ic, argc, block, def_env, self_cell, false);   /* as node_send_blk */
+    return korb_call_blk_site(c, slots, ic, argv_cnt);   /* EXPERIMENT BLKSITE */
 }
 
 // `m(args, &proc)` (implicit self) — forward a runtime Proc as the block.  Like
@@ -4428,14 +4428,14 @@ node_binding(CTX *c, NODE *n, korb_value *slots, int32_t def_env_off, int32_t se
 NODE_DEF @framehdr
 node_send_blk(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, int32_t self_off, NODE *block, int32_t def_env_off, NODE **argv@children, struct korb_inlcache *ic@ref)
 {
-    (void)n; (void)block_dispatcher;
+    (void)n; (void)block_dispatcher; (void)mid; (void)flink;
     const uint32_t argc = argv_cnt - 1;
     korb_value *const def_env = (korb_value *)((uintptr_t)&slots[def_env_off] | 1u);
     /* a plain instance whose class the cache holds with a yielding method's block entry: as node_send's entry hit */
     const korb_value recv = slots[-(korb_sword_t)argv_cnt];
     if (LIKELY(AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv)) && LIKELY(korb_invoke_blk_entry_ok(c, slots, ic, argc)))
-        return korb_invoke_blk_entry_ic(c, slots, ic, argc, mid, block, def_env, &slots[self_off]);
-    return korb_send_blk_ic(c, slots, mid, korb_flink_line(flink), argc, block, def_env, &slots[self_off], flink, slots[self_off], ic);
+        return korb_invoke_blk_entry_ic(c, slots, ic, argc, block, def_env, &slots[self_off], true);
+    return korb_send_blk_site(c, slots, ic, argv_cnt);   /* EXPERIMENT BLKSITE */
 }
 
 // `recv.mid(args, &proc)` — forward a runtime Proc as the block.  `proc_off` is a
