@@ -2053,7 +2053,8 @@ korb_ary_new(CTX *c, korb_value *slots, uint32_t capa)
         a->len = 0;
         a->capa = capa;
         korb_value *const d = (korb_value *)(uintptr_t)((char *)a + KORB_ARY_DATA_OFF);
-        for (uint32_t i = 0; i < capa; i++) { d[i] = 0; __asm__("" : "+r"(i)); }   /* zero = nil; stores, not rep stos */
+        d[0] = 0; d[1] = 0; d[2] = 0;   /* zero = nil; capa >= KORB_ARY_EMBED_MIN */
+        for (size_t i = KORB_ARY_EMBED_MIN; i < capa; i++) { d[i] = 0; __asm__("" : "+r"(i)); }   /* stores, not rep stos */
         ARO_STORE(c, a, (korb_value *)(uintptr_t)&a->items_priv, (korb_value)(uintptr_t)a);
         return RESULT_OK((korb_value)a);
     }

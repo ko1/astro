@@ -522,7 +522,7 @@ aro_gc_note_alloc(CTX *c, void *payload)
  * STRESS, a large / pretenured size, no room — calls the raw function.  AroGcFront mirrors the fields the fast
  * path reads and the backend _Static_asserts their offsets (ARO_GC_FRONT_CHECK).  The fast path is not taken
  * under `stress`, so an alloc_hook (which sets it) still sees every object.
- * Backends without ARO_GC_ALLOC_INLINE (malloc / free-list / immix holes), and any backend built with
+ * Backends without ARO_GC_ALLOC_INLINE (malloc / free-list), and any backend built with
  * -DARO_GC_NO_ALLOC_INLINE (for an A/B), get the raw call + the flags store.
  * ------------------------------------------------------------------------- */
 #if BARUBY_GC == BARUBY_GC_COPY
@@ -667,6 +667,44 @@ aro_gc_front_bump(AroGcFront *const g, const size_t payload_size, const size_t a
                          g->common.external_bytes > g->old_major_threshold, 0)) return NULL;
     *(AroObjectHeader *)p = (AroObjectHeader){ .flags = flags, .gc_flags = 0, .gc_size = (uint32_t)payload_size };
     g->young_top = p + aligned;
+    return p;
+}
+
+#elif BARUBY_GC == BARUBY_GC_IMMIX
+#  define ARO_GC_ALLOC_INLINE 1
+#  define ARO_GC_FRONT_FULL_STATS 1
+#  define ARO_GC_FRONT_BLOCK_BYTES (32u * 1024u)
+#  define ARO_GC_FRONT_MEDIUM_MAX  (ARO_GC_FRONT_BLOCK_BYTES / 2u)
+typedef struct AroGcFrontBlock {   /* gc_immix.c's BlockMeta */
+    uint8_t state;
+    uint8_t line_marks[ARO_GC_FRONT_BLOCK_BYTES / 128u];
+    uint64_t starts[ARO_GC_FRONT_BLOCK_BYTES / 8u / 64u];
+} AroGcFrontBlock;
+typedef struct AroGcFront {
+    AroGcCommonState common;
+    uint8_t cur_epoch;
+    char *arena_base;
+    AroGcFrontBlock *blocks;
+    size_t block_cursor, line_cursor;
+    char *cur_ptr, *cur_end;
+    size_t max_touched_block;
+    void *large_head;
+    size_t bytes_since_gc, gc_threshold;
+} AroGcFront;
+#  define ARO_GC_FRONT_FIELDS(X) X(arena_base) X(blocks) X(cur_ptr) X(cur_end) X(bytes_since_gc) X(gc_threshold)
+/* the current hole only: finding the next hole stays in the backend */
+static inline void *
+aro_gc_front_bump(AroGcFront *const g, const size_t payload_size, const size_t aligned, const uint16_t flags)
+{
+    char *const p = g->cur_ptr;
+    if (__builtin_expect(aligned > ARO_GC_FRONT_MEDIUM_MAX || g->common.stress ||
+                         g->bytes_since_gc + g->common.external_bytes + payload_size > g->gc_threshold ||
+                         p + aligned > g->cur_end, 0)) return NULL;
+    *(AroObjectHeader *)p = (AroObjectHeader){ .flags = flags, .gc_flags = 0, .gc_size = (uint32_t)payload_size };
+    g->cur_ptr = p + aligned;
+    const size_t off = (size_t)(p - g->arena_base), gr = off % ARO_GC_FRONT_BLOCK_BYTES / 8u;   /* start_set */
+    g->blocks[off / ARO_GC_FRONT_BLOCK_BYTES].starts[gr / 64u] |= (uint64_t)1 << (gr % 64u);
+    g->bytes_since_gc += payload_size;
     return p;
 }
 
