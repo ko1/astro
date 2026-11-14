@@ -105,10 +105,37 @@ code_repo_find(node_hash_t h)
     return NULL;
 }
 
+/* EXPERIMENT SPLIT: the specializer inlines at most ASTRO_SPEC_NODE_BUDGET nodes into one entry's SD; past that a child is
+ * left to its runtime dispatcher, i.e. the interpreter (protoboeuf's generated decode_from: most of the time).  A body
+ * bigger than KORB_SPLIT_BIG registers its largest subtrees under that size as entries of their own, so the children
+ * the budget cuts off are bound to SDs too.  Deterministic from the tree alone: the bake and every run register the same. */
+#define KORB_SPLIT_BIG 3000u
+#define KORB_SPLIT_MIN 16u
+struct korb_split_cnt { uint32_t n, cap; };
+static bool korb_split_count_fn(NODE *n, void *a) { struct korb_split_cnt *const k = a; (void)n; return ++k->n <= k->cap; }
+static uint32_t korb_split_size(NODE *n, uint32_t cap) { struct korb_split_cnt k = { 0, cap }; korb_node_walk(n, korb_split_count_fn, &k); return k.n; }
+struct korb_split_kids { NODE *v[16]; uint32_t n; bool over; };
+static bool korb_split_kid_fn(NODE *n, void *a) { struct korb_split_kids *const k = a; if (k->n < 16) k->v[k->n++] = n; else k->over = true; return false; }
+static void
+korb_split_body(NODE *n, uint32_t depth)
+{
+    struct korb_split_kids k = { .n = 0, .over = false };
+    (*n->head.kind->walk_func)(n, korb_split_kid_fn, &k);
+    if (k.over || depth > 100000) return;   /* a node with more children (an array literal's elements): left as it is */
+    for (uint32_t i = 0; i < k.n; i++) {
+        NODE *const ch = k.v[i];
+        const uint32_t sz = korb_split_size(ch, KORB_SPLIT_BIG + 1);
+        if (sz > KORB_SPLIT_BIG) korb_split_body(ch, depth + 1);
+        else if (sz >= KORB_SPLIT_MIN) code_repo_add("split", ch, true);
+    }
+}
+
 void
 code_repo_add(const char *name, NODE *body, bool force)
 {
     if (body == NULL) return;
+    if (force && name != NULL && strcmp(name, "split") != 0 && korb_split_size(body, KORB_SPLIT_BIG + 1) > KORB_SPLIT_BIG)
+        korb_split_body(body, 0);
     /* Registration must be cheap: HASH has no cache (see astro_node.c), so a
      * dedup scan here recomputes every registered body's subtree hash —
      * O(bodies²), ~0.26 s of the startup for the 1037-body prelude.  The
