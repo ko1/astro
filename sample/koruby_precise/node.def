@@ -3912,6 +3912,33 @@ node_aref(CTX *c, NODE *n, korb_value *slots, uint64_t flink, korb_ref recv@chil
     return korb_aref_generic(c, slots, r, idx, flink, ic);
 }
 
+// EXPERIMENT AREFSTR: `recv["lit"]` with an unfrozen literal.  A plain Hash is asked with the shared frozen literal
+// (CRuby's opt_aref_with: no String per lookup); anything else gets the fresh one the send would have been given.
+#ifndef NODE_SKIP_COLD
+RESULT
+korb_aref_str_generic(CTX *c, korb_value *slots, korb_ref recv, const char *bytes, uint32_t len, uint32_t chilled, uint64_t flink, struct korb_inlcache *ic)
+{
+    const korb_value k = UNWRAP(korb_str_new(c, slots, bytes, len));
+    if (chilled) ((AroObjectHeader *)(uintptr_t)k)->flags |= (KORB_FL_FROZEN | KORB_FL_CHILLED);
+    return korb_aref_body(c, slots, KORB_REF_GET(recv), k, flink, ic);
+}
+#endif
+NODE_DEF
+node_aref_str(CTX *c, NODE *n, korb_value *slots, uint64_t flink, korb_ref recv@child, const char *bytes, uint32_t len, uint32_t chilled, struct korb_fscache *fc@ref, struct korb_inlcache *ic@ref)
+{
+    (void)n;
+    const korb_value r = KORB_REF_GET(recv);
+    if (LIKELY(KORB_HASH_P(r) && KORB_PLAIN_BUILTIN(r) && !c->vm->hash_aref_redefined &&
+               !(((const AroObjectHeader *)(uintptr_t)r)->flags & (KORB_FL_CMP_BY_ID | KORB_FL_HAS_KLASS)))) {   /* by identity: only the fresh String is right */
+        const korb_value key = LIKELY(fc->idx_plus1 != 0) ? c->vm->fstr_vals[fc->idx_plus1 - 1] : korb_str_frozen_fill(c, slots, bytes, len, fc);
+        const KorbHash *const h = VAL2HASH(KORB_REF_GET(recv));   /* the fill may GC */
+        const int32_t hi = korb_hash_find(h, key);
+        if (hi >= 0) return RESULT_OK(korb_hash_pairs(h)[2 * hi + 1]);
+        if (LIKELY(h->default_proc == KORB_NIL)) return RESULT_OK(h->default_val);   /* a default_proc is handed the fresh key */
+    }
+    return korb_aref_str_generic(c, slots, recv, bytes, len, chilled, flink, ic);
+}
+
 // `recv[idx] = val` — type-fast-path for Array + in-range fixnum index; growth /
 // other receivers / redefined Array#[]= deopt to a real `[]=` send.
 // node_aset past its in-range Array store: the whole original body, one copy in the binary (sdi27)

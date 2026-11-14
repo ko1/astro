@@ -11,6 +11,9 @@
  * input (max_nesting: false) goes to the iterative Ruby parser. */
 
 #include "../vendor/json/fast_float_parser.h"
+#ifndef KORB_JSON_INDEX_MIN
+#define KORB_JSON_INDEX_MIN 8u   /* EXPERIMENT JSONIDX8 (KORB_HASH_INDEX_THRESHOLD: off, for A/B) */
+#endif
 
 enum {
     KJ_SYMBOLIZE = 1, KJ_FREEZE = 2, KJ_ALLOW_NAN = 4, KJ_TRAILING_COMMA = 8,
@@ -413,7 +416,8 @@ static RESULT kj_object(CTX *c, korb_value *slots, struct kj_state *const st)
         const KorbArray *const sa = VAL2ARY(*st->stack);
         ARO_STORE_BULK(c, korb_hash_owner(h), korb_hash_pairs(h), korb_ary_ptr(sa) + base, 2 * (size_t)n);
         h->len = n;
-        if (n >= KORB_HASH_INDEX_THRESHOLD) CHECK(korb_hash_index_build(c, slots + 1, hash));
+        /* EXPERIMENT JSONIDX8: String keys only here — a record of 8..15 fields is indexed too (etanni: 15-key specs, 10% in the scan) */
+        if (n >= KORB_JSON_INDEX_MIN) CHECK(korb_hash_index_build(c, slots + 1, hash));
     } else {                                                /* allow_duplicate_key: the last value wins */
         for (uint32_t i = 0; i < n; i++) {
             slots[1] = korb_ary_ptr(VAL2ARY(*st->stack))[base + 2 * i];

@@ -1432,6 +1432,20 @@ static RESULT korb_str_append_one(CTX *c, korb_value *slots, korb_ref self, korb
 /* node_shl's `str << str` (both plain Strings, String#<< not reopened): String#<< without the send */
 RESULT korb_str_shl_str(CTX *c, korb_value *slots, korb_ref self, korb_ref arg) {
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    {   /* EXPERIMENT STRSHL2: a 7-bit piece onto another ASCII-compatible encoding keeps self's (rb_enc_compatible) — copied
+         * in place.  erubi: `_buf = ::String.new` is BINARY and every piece UTF-8, so no `<<` took STRSHL's same-encoding path */
+        KorbString *const s = VAL2STR(KORB_REF_GET(self));
+        const korb_value ov = KORB_REF_GET(arg);
+        const KorbString *const o = VAL2STR(ov);
+        const uint32_t n = o->len;
+        if (KORB_STR_ENC((korb_value)s) <= KORB_ENC_BINARY && KORB_STR_ENC(ov) <= KORB_ENC_BINARY &&   /* UTF-8 / US-ASCII / BINARY */
+            (korb_value)s != ov && s->len + n <= KORB_STR_CAPA(s) && korb_str_ascii_only_p(c->vm, ov)) {
+            char *const d = korb_str_ptr(s) + s->len;
+            memcpy(d, korb_str_ptr(o), n);
+            s->len += n; d[n] = '\0';
+            return RESULT_OK((korb_value)s);
+        }
+    }
     CHECK(korb_str_append_one(c, slots, self, arg));
     return RESULT_OK(KORB_REF_GET(self));
 }

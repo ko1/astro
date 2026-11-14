@@ -1894,6 +1894,8 @@ extern const struct NodeKind kind_node_const_set_on;   /* `A::B = v`, A read lik
 extern const struct NodeKind kind_node_caseeq;       /* case/when `v === subj` */
 extern const struct NodeKind kind_node_entry;        /* block/lambda entry — guards proc/block reify */
 extern const struct NodeKind kind_node_aref;         /* recv[idx] */
+extern const struct NodeKind kind_node_aref_str;     /* recv["lit"] (EXPERIMENT AREFSTR) */
+extern const struct NodeKind kind_node_str, kind_node_str_chilled;
 extern const struct NodeKind kind_node_aset;         /* recv[idx] = val */
 extern const struct NodeKind kind_node_ary_push;     /* array-literal push chain */
 extern const struct NodeKind kind_node_massign, kind_node_massign_het, kind_node_massign_splat, kind_node_splat_view;   /* frame-link staging (to_ary / to_a) */
@@ -3519,6 +3521,14 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
             WITH_CHAIN(tc, kind_node_aref.slot_count,
                        (recv = transduce(tc, cn->receiver),
                         idx  = transduce(tc, cn->arguments->arguments.nodes[0])));
+            /* EXPERIMENT AREFSTR: an unfrozen plain literal index is not built for a Hash (the literal node is dropped) */
+            if ((idx->head.kind == &kind_node_str_chilled || idx->head.kind == &kind_node_str) &&
+                kind_node_aref_str.slot_count == kind_node_aref.slot_count) {
+                const bool ch = idx->head.kind == &kind_node_str_chilled;
+                return KP_LINK(tc, node_aref_str, kp_flink_at(tc, line, kind_node_aref.slot_count + 1), recv,
+                               ch ? idx->u.node_str_chilled.bytes : idx->u.node_str.bytes,
+                               ch ? idx->u.node_str_chilled.len : idx->u.node_str.len, ch);
+            }
             /* the deopt stages `recv.[](idx)` with a header, its link cell one above the node's cursor */
             return KP_LINK(tc, node_aref, kp_flink_at(tc, line, kind_node_aref.slot_count + 1), recv, idx);
         }

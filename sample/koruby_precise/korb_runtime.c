@@ -1968,6 +1968,17 @@ static RESULT korb_str_append_negotiated(CTX *c, korb_value *slots, korb_ref sel
 static inline RESULT korb_str_interp_add(CTX *c, korb_value *slots, korb_ref aref, korb_ref pref, uint32_t owned) {
     if (owned == 1) {
         const uint32_t pe = KORB_STR_ENC(KORB_REF_GET(pref));
+        {   /* EXPERIMENT INTERPCPY: the same encoding and room for it — copied in place (as STRSHL; etanni: 22% in this chain) */
+            KorbString *const s = VAL2STR(KORB_REF_GET(aref));
+            const KorbString *const o = VAL2STR(KORB_REF_GET(pref));
+            const uint32_t n = o->len;
+            if (LIKELY(KORB_STR_ENC((korb_value)s) == pe && s->len + n <= KORB_STR_CAPA(s))) {
+                char *const d = korb_str_ptr(s) + s->len;
+                memcpy(d, korb_str_ptr(o), n);
+                s->len += n; d[n] = '\0';
+                return RESULT_OK((korb_value)s);
+            }
+        }
         const bool us = KORB_STR_ENC(KORB_REF_GET(aref)) == KORB_ENC_USASCII;
         const RESULT r = korb_str_append_negotiated(c, slots, aref, pref);
         /* rb_str_concat_literals: a US-ASCII result takes the first other part's encoding */
@@ -14672,9 +14683,37 @@ korb_unchill_pos(CTX *c, korb_value *const scratch, const korb_value v, uint32_t
     return NULL;
 }
 static void korb_warn_emit(CTX *c, korb_value *slots, const char *msg, size_t len);   /* fwd */
+/* EXPERIMENT UNCHILLQ: deprecation warnings are known off without running Ruby ($VERBOSE nil, or the booted table says so) */
+static bool
+korb_deprecated_off_p(CTX *c)
+{
+    struct korb_vm *const vm = c->vm;
+    const uint32_t vi = vm->depw_verbose_ci1 - 1u, ki = vm->depw_cats_ci1 - 1u;   /* a row keeps its name until remove_const */
+    if (LIKELY(vi < vm->const_cnt && ki < vm->const_cnt && vm->const_names[vi] != 0 && vm->const_names[ki] != 0 &&
+               KORB_HASH_P(vm->const_vals[ki]))) {
+        if (vm->const_vals[vi] == KORB_NIL) return true;
+        const KorbHash *const h = VAL2HASH(vm->const_vals[ki]);
+        const int32_t hi = korb_hash_find(h, ID2SYM(vm->depw_sym));
+        return hi < 0 || !KORB_TRUTHY(korb_hash_pairs(h)[2 * hi + 1]);
+    }
+    const uint32_t v = korb_const_index(vm, korb_intern_lit(vm, "$VERBOSE", 8));
+    if (v == UINT32_MAX || vm->const_vals[v] == KORB_NIL) return true;
+    const korb_value w = korb_const_get(vm, korb_intern_lit(vm, "Warning", 7));
+    if (!KORB_CLASS_P(w)) return true;
+    const uint32_t ci = korb_const_index_owned(vm, korb_intern_lit(vm, "CATEGORIES__", 12), w);
+    if (ci == UINT32_MAX || !KORB_HASH_P(vm->const_vals[ci])) return false;
+    vm->depw_verbose_ci1 = v + 1; vm->depw_cats_ci1 = ci + 1; vm->depw_sym = korb_intern_lit(vm, "deprecated", 10);
+    const KorbHash *const h = VAL2HASH(vm->const_vals[ci]);
+    const int32_t hi = korb_hash_find(h, ID2SYM(vm->depw_sym));
+    return hi < 0 || !KORB_TRUTHY(korb_hash_pairs(h)[2 * hi + 1]);
+}
 RESULT
 korb_unchill(CTX *c, korb_value *slots, korb_value v)
 {
+    if (LIKELY(korb_deprecated_off_p(c))) {   /* no warning: skip the caller position (a frame walk per mutated literal) */
+        ((AroObjectHeader *)(uintptr_t)v)->flags &= (uint16_t)~(KORB_FL_CHILLED | KORB_FL_CHILLED_SYM | KORB_FL_FROZEN);
+        return RESULT_OK(KORB_NIL);
+    }
     uint32_t line = 0;
     const char *const file = korb_unchill_pos(c, slots, v, &line);
     const uint16_t fl = ((AroObjectHeader *)(uintptr_t)v)->flags;
@@ -23126,6 +23165,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     /* only a string that spells `super` can need the binding's method's parameters */
     char *const zsuper_args = (s->len >= 5 && memmem(korb_str_ptr(s), s->len, "super", 5) != NULL) ? korb_bind_zsuper_args(c->vm, b0) : NULL;
     c->vm->parse_eval_trio = korb_bind_eval_trio(c->vm, b0, outer_levels);
+    const uint32_t repo_before = code_repo_count();
     NODE *entry = koruby_parse_binding_eval(c, korb_str_ptr(s), s->len, fname, eline,
                                             korb_enc_name_of(c->vm, KORB_STR_ENC(*src_slot)), decl, dn,
                                             outer_names, outer_cnt, outer_levels,
@@ -23139,6 +23179,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     free(decl); free(outer_names); free(outer_cnt);
     if (UNLIKELY(wr.state != KORB_NORMAL)) return wr;
     if (UNLIKELY(entry == NULL)) return korb_raise_syntax_at(c, slots, "syntax error in eval string", fname);
+    korb_load_time_specialize(c, NULL, repo_before, fname);   /* EXPERIMENT EVALAOT: the blocks / methods the string defines (a template's Proc) */
     const uint32_t L = koruby_toplevel_locals_cnt;
     const uint32_t ncnt = koruby_toplevel_local_cnt;
     const uint32_t *const nsyms = koruby_toplevel_local_syms;   /* stable malloc'd array; capture before EVAL */

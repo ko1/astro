@@ -1449,6 +1449,7 @@ struct korb_vm {
     korb_method_fn s2s_fn[6];
     uint64_t s2s_serial;
     bool     s2s_ok;
+    uint32_t depw_verbose_ci1, depw_cats_ci1, depw_sym;   /* EXPERIMENT UNCHILLQ: const rows (+1) of $VERBOSE / Warning::CATEGORIES__, :deprecated */
     uint64_t reach_serial;   /* Range#each still the booted one (to_a / last(n) count in C), cached for that method_serial */
     bool     reach_ok;
     /* bumped whenever constant *resolution* could change: a new (name, owner)

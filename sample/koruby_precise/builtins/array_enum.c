@@ -1066,12 +1066,15 @@ static RESULT korb_m_ary_join(CTX *c, korb_value *slots, korb_ref self, korb_sli
         const uint32_t seplen = KORB_STRING_P(slots[0]) ? VAL2STR(slots[0])->len : 0;
         uint64_t total = (uint64_t)seplen * (ar->len - 1);
         uint32_t i = 0;
-        for (; i < ar->len && KORB_STRING_P(it[i]); i++) total += VAL2STR(it[i])->len;
+        /* EXPERIMENT JOINENC: every piece in one encoding is the result's — no 7-bit scan of each (etanni: 5% in the scans) */
+        const uint32_t enc0 = KORB_STRING_P(it[0]) ? KORB_STR_ENC(it[0]) : 0;
+        bool one_enc = seplen == 0 || KORB_STR_ENC(slots[0]) == enc0;
+        for (; i < ar->len && KORB_STRING_P(it[i]); i++) { total += VAL2STR(it[i])->len; one_enc &= KORB_STR_ENC(it[i]) == enc0; }
         if (i == ar->len && total < (1u << 31)) {
-            uint32_t jenc = KORB_JOIN_ENC_NONE, jbad[2] = {0, 0};
+            uint32_t jenc = one_enc ? enc0 : KORB_JOIN_ENC_NONE, jbad[2] = {0, 0};
             bool jasc = true;
             size_t acc = 0;
-            for (uint32_t k = 0; k < ar->len; k++) {             /* the order korb_join_rec merges them in */
+            for (uint32_t k = 0; k < ar->len && !one_enc; k++) {   /* the order korb_join_rec merges them in */
                 if (k != 0 && seplen != 0) { korb_join_enc_merge(c, slots[0], acc, &jenc, &jasc, jbad); acc += seplen; }
                 korb_join_enc_merge(c, it[k], acc, &jenc, &jasc, jbad);
                 acc += VAL2STR(it[k])->len;
