@@ -1785,6 +1785,94 @@ static RESULT korb_m_re_match_byte(CTX *c, korb_value *slots, korb_ref self, kor
     return RESULT_OK(slots[2]);
 }
 
+/* EXPERIMENT SSCAN: StringScanner#scan / #skip's hit in C (lib/ruby/strscan.rb), self = the scanner's \G form of the pattern:
+ * the cursor, the encoding check it memoized, the match and the cursor update without ~10 Ruby-level sends.  a[0] = the
+ * scanner, a[1] = 0 (scan: the matched String) | 1 (skip: its bytesize).  false = not taken here (the Ruby path runs). */
+enum { KSS_STRING, KSS_POS, KSS_CPOS, KSS_VOK, KSS_VSIZE, KSS_VEI, KSS_MD, KSS_MDBASE, KSS_PREV };
+static korb_value korb_ss_sym(CTX *c, int k) {
+    static const char *const names[] = { "@string", "@pos", "@cpos", "@venc_ok", "@venc_size", "@venc_ei", "@md", "@md_base", "@prev" };
+    uint32_t *const p = &c->vm->ss_ids[k];
+    if (UNLIKELY(*p == 0)) *p = korb_intern_lit(c->vm, names[k], strlen(names[k]));
+    return ID2SYM(*p);
+}
+/* the scanner's ivar slot for name k (a one-entry cache per name keyed by the shape), or -1 */
+static inline int32_t korb_ss_slot(CTX *c, const KorbObject *o, int k) {
+    struct korb_vm *const vm = c->vm;
+    if (LIKELY(vm->ss_shape[k] == o->shape_id && vm->ss_shape[k] != 0)) return (int32_t)vm->ss_slot[k];
+    const int32_t idx = korb_shape_index_cached(vm, o->shape_id, SYM2ID(korb_ss_sym(c, k)));
+    if (idx >= 0) { vm->ss_shape[k] = o->shape_id; vm->ss_slot[k] = (uint32_t)idx; }
+    return idx;
+}
+static inline korb_value korb_ss_iv(CTX *c, korb_value ss, int k) {
+    const KorbObject *const o = VAL2OBJ(ss);
+    const int32_t i = korb_ss_slot(c, o, k);
+    return i >= 0 ? korb_obj_iv(o)[i] : KORB_NIL;
+}
+/* set an ivar the scanner already has in place (all of scan's are set by #initialize or the Ruby path first) */
+static inline RESULT korb_ss_set(CTX *c, korb_value *slots, korb_ref ssref, int k, korb_value v) {
+    KorbObject *const o = VAL2OBJ(KORB_REF_GET(ssref));
+    const int32_t i = korb_ss_slot(c, o, k);
+    if (LIKELY(i >= 0)) { ARO_STORE(c, o, &korb_obj_iv(o)[i], v); return RESULT_OK(v); }
+    return korb_ivar_set(c, slots, ssref, korb_ss_sym(c, k), v);
+}
+static RESULT korb_m_re_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb_slice a) {
+    const korb_value ss = KORB_SLICE_GET(a, 0);
+    const korb_value g = KORB_REGEXP_P(KORB_REF_GET(pself)) ? VAL2RE(KORB_REF_GET(pself))->ss_g : KORB_NIL;
+    if (!KORB_REGEXP_P(g) || !KORB_OBJECT_P(ss) || (((const AroObjectHeader *)(uintptr_t)ss)->flags & KORB_FL_FROZEN)) return RESULT_OK(KORB_FALSE);
+    slots[0] = g;
+    const korb_ref self = KORB_REF_AT(&slots[0]);
+    const korb_value str = korb_ss_iv(c, ss, KSS_STRING), pos = korb_ss_iv(c, ss, KSS_POS);
+    const korb_value cpos = korb_ss_iv(c, ss, KSS_CPOS);
+    if (!KORB_STRING_P(str) || !FIXNUM_P(pos) || (cpos != KORB_NIL && !FIXNUM_P(cpos))) return RESULT_OK(KORB_FALSE);
+    const KorbString *const sp = VAL2STR(str);
+    const uint32_t enc = KORB_STR_ENC(str);
+    const bool utf8 = enc == KORB_ENC_UTF8;
+    if (cpos != KORB_NIL && !utf8 && !KORB_ENC_SB(c->vm, enc)) return RESULT_OK(KORB_FALSE);   /* the character cursor: these two only */
+    if (korb_ss_iv(c, ss, KSS_VOK) != KORB_TRUE || korb_ss_iv(c, ss, KSS_VSIZE) != LONG2FIX((long)sp->len) ||
+        korb_ss_iv(c, ss, KSS_VEI) != LONG2FIX((long)KORB_STR_ENC(str)))
+        return RESULT_OK(KORB_FALSE);
+    const korb_sword_t off = FIX2LONG(pos);
+    if (off < 0 || off > (korb_sword_t)sp->len) return RESULT_OK(KORB_FALSE);
+    KORB_RE_CHECK(c, slots, self);
+    slots[1] = str; slots[2] = ss;
+    korb_re_match_t m;
+    const RESULT rr = korb_re_run(c, slots + 3, slots[0], slots[1], (size_t)off, &m);
+    if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
+    const korb_ref ssref = KORB_REF_AT(&slots[2]);
+    if (rr.value != KORB_TRUE) {
+        korb_re_set_lastmatch(c, KORB_NIL);
+        CHECK(korb_ss_set(c, slots + 3, ssref, KSS_MD, KORB_NIL));
+        return RESULT_OK(KORB_NIL);
+    }
+    slots[3] = UNWRAP(korb_re_build_md(c, slots + 4, slots[1], slots[0], &m));
+    korb_re_set_lastmatch(c, slots[3]);
+    const long b = korb_md_off(VAL2MD(slots[3]), 0, 0), e = korb_md_off(VAL2MD(slots[3]), 0, 1);
+    const long blen = e - b;
+    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_MD, slots[3]));
+    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_MDBASE, LONG2FIX(0)));
+    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_PREV, LONG2FIX(off)));
+    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_POS, LONG2FIX(off + blen)));
+    if (cpos != KORB_NIL) {
+        const long nc = utf8 ? (long)korb_utf8_count(korb_str_ptr(VAL2STR(slots[1])) + b, (uint32_t)blen) : blen;
+        CHECK(korb_ss_set(c, slots + 4, ssref, KSS_CPOS, LONG2FIX(FIX2LONG(cpos) + nc)));
+    }
+    if (KORB_SLICE_GET(a, 1) == LONG2FIX(1)) return RESULT_OK(LONG2FIX(blen));
+    return korb_md_group(c, slots + 4, slots[3], 0);
+}
+
+/* Regexp#_ss_g_set(g): remember the \\G form strscan.rb built for this pattern (EXPERIMENT SSCAN) */
+static RESULT korb_m_re_ss_g_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)slots;
+    if (KORB_REGEXP_P(KORB_REF_GET(self)) && KORB_REGEXP_P(KORB_SLICE_GET(a, 0)))
+        ARO_STORE(c, VAL2RE(KORB_REF_GET(self)), &VAL2RE(KORB_REF_GET(self))->ss_g, KORB_SLICE_GET(a, 0));
+    return RESULT_OK(KORB_NIL);
+}
+/* String#__enc_idx: the encoding's index, the key strscan.rb memoizes its validity check under (EXPERIMENT SSCAN) */
+static RESULT korb_m_str_enc_idx(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)c; (void)slots; (void)a;
+    return RESULT_OK(LONG2FIX((long)KORB_STR_ENC(KORB_REF_GET(self))));
+}
+
 /* ---- String#match / match? ----------------------------------------------- */
 static RESULT korb_re_coerce_pat(CTX *c, korb_value *slots, korb_value pv, korb_value *out) {
     if (KORB_REGEXP_P(pv)) { *out = pv; return RESULT_OK(KORB_TRUE); }

@@ -433,6 +433,7 @@ typedef struct KorbRegexp {
     korb_value ARO_GC_EDGE to_s;          /* #to_s's String, kept (a pattern never changes; each call returns a copy), 0 / nil = not yet */
     uint32_t rslot, rgen, rflags;    /* the engine's handle for (source, rflags): run without re-hashing the source; rvalid = set */
     uint8_t rvalid;
+    korb_value ARO_GC_EDGE ss_g;     /* EXPERIMENT SSCAN: StringScanner's \G form of this pattern, 0 = not known */
 } KorbRegexp;
 /* the flag bits that take part in Regexp identity (bit 7 is the "source is
  * already the literal's encoding" marker, not part of ==) */
@@ -1710,6 +1711,8 @@ struct korb_vm {
                               * a define_method body IS a method, but only at run time. */
     uint32_t mid_band, mid_bor, mid_bxor, mid_shl, mid_shr;   /* bit-op dispatch fallbacks (avoid per-call korb_intern) */
     uint32_t mid_eq;                                          /* "==" — node_eq/node_neq user-object dispatch (avoid per-call korb_intern) */
+    uint32_t ss_ids[9];                                       /* EXPERIMENT SSCAN: strscan.rb ivar names, interned on first use (0 = not yet) */
+    uint32_t ss_shape[9], ss_slot[9];                         /* EXPERIMENT SSCAN: the last scanner shape each name was found in */
     uint32_t mid_hash;                                        /* "hash" — Array#hash / Hash#hash deciding per element */
     uint32_t mid_eql;                                         /* "eql?" — Hash key lookup with a user #hash */
     uint32_t *member_ivar;   /* [member sym id] → its "@!name" ivar id, 0 = not made yet (korb_member_ivar_sym) */
@@ -2591,6 +2594,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_re->source);                 \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_re->timeout);                \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_re->to_s);                   \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, &_re->ss_g);                   \
         (void)(payload_size);                                               \
         break;                                                               \
       }                                                                      \

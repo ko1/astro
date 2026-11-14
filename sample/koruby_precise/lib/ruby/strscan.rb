@@ -81,7 +81,7 @@ class StringScanner
     sz = @string.bytesize
     enc = @string.encoding
     unless @venc_size == sz && @venc_enc == enc
-      @venc_size = sz; @venc_enc = enc; @venc_ok = @string.valid_encoding?
+      @venc_size = sz; @venc_enc = enc; @venc_ok = @string.valid_encoding?; @venc_ei = @string.send(:__enc_idx)
     end
     raise ArgumentError, "invalid byte sequence in #{enc}" unless @venc_ok
   end
@@ -200,9 +200,14 @@ class StringScanner
   end
 
   def scan(pattern)
+    if pattern.is_a?(Regexp)   # EXPERIMENT SSCAN: the hit in C, on the \G form remembered in the pattern; false = the path below
+      r = pattern._ss_scan(self, 0)
+      return r unless false.equal?(r)
+    end
     g = FAST[pattern]
     g = StringScanner.__fast(pattern) if g.nil?
     if g
+      pattern._ss_g_set(g) if pattern.is_a?(Regexp)
       __check_encoding(pattern) unless @venc_ok && @venc_size == @string.bytesize && @venc_enc == @string.encoding
       m = g.send(:__match_byte, @string, @pos) or return (@md = nil)
       @md = m
@@ -222,6 +227,10 @@ class StringScanner
   end
 
   def skip(pattern)
+    if pattern.is_a?(Regexp)   # EXPERIMENT SSCAN
+      r = pattern._ss_scan(self, 1)
+      return r unless false.equal?(r)
+    end
     s = scan(pattern)
     s && s.bytesize
   end
