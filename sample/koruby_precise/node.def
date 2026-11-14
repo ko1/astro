@@ -951,6 +951,19 @@ korb_shl_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, struct
         KORB_CHECK_FROZEN_HEAP_AT(c, slots, l, "Array", korb_flink_line(flink));   /* inline write: no dispatch to place the raise */
         return korb_ary_push_val(c, slots, lhs, rhs);           /* grow path (no Ruby dispatch) */
     }
+    if (KORB_STRING_P(l) && FIXNUM_P(rhs) && KORB_PLAIN_BUILTIN(l) && !c->vm->str_shl_redefined &&
+        !(UNLIKELY(c->vm->refinements_active) && c->refinements != KORB_NIL)) {
+        /* EXPERIMENT STRSHLB: `buf << byte` with room — one byte stored (protoboeuf-encode: 5 calls deep a byte) */
+        KorbString *const s = VAL2STR(l);
+        const korb_word_t v = (korb_word_t)FIX2LONG(rhs);
+        const uint32_t enc = KORB_STR_ENC(l);
+        if (!(((const AroObjectHeader *)(uintptr_t)l)->flags & KORB_FL_FROZEN) && s->len < KORB_STR_CAPA(s) &&
+            ((enc == KORB_ENC_BINARY && v <= 255) || (v <= 127 && (enc == KORB_ENC_UTF8 || enc == KORB_ENC_USASCII)))) {
+            char *const d = korb_str_ptr(s);
+            d[s->len++] = (char)(uint8_t)v; d[s->len] = '\0';
+            return RESULT_OK(l);
+        }
+    }
     slots[0] = rhs;   /* recv rooted at slots[-1] (lhs); stage only the arg */
     if (LIKELY(KORB_STRING_P(l) && KORB_PLAIN_BUILTIN(l) && KORB_STRING_P(rhs) && !c->vm->str_shl_redefined &&
                !(UNLIKELY(c->vm->refinements_active) && c->refinements != KORB_NIL)))   /* liquid-il: 1.8M `out << str` per iteration */

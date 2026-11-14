@@ -172,10 +172,12 @@ static RESULT korb_m_ary_last(CTX *c, korb_value *slots, korb_ref self, korb_sli
 
 /* fresh array = self[start, len) */
 static RESULT korb_ary_subseq(CTX *c, korb_value *slots, korb_ref self, uint32_t start, uint32_t len) {
-    korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, len)));
-    for (uint32_t i = 0; i < len; i++)
-        CHECK(korb_ary_push_val(c, slots + 1, dst, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[start + i]));
-    return RESULT_OK(KORB_REF_GET(dst));
+    /* EXPERIMENT ARYSUBSEQ: one copy + one barrier (hexapdf: 300M elements an iteration pushed one by one) */
+    const korb_value d = UNWRAP(korb_ary_new(c, slots, len));
+    KorbArray *const da = VAL2ARY(d);
+    ARO_STORE_BULK(c, korb_ary_owner(da), korb_ary_ptr(da), korb_ary_ptr(VAL2ARY(KORB_REF_GET(self))) + start, (size_t)len);
+    da->len = len;
+    return RESULT_OK(d);
 }
 static RESULT korb_index_coerce(CTX *c, korb_value *slots, korb_value v, korb_sword_t *out);   /* fwd (defined below) */
 static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -360,7 +362,9 @@ static RESULT korb_ary_splice(CTX *c, korb_value *slots, korb_ref self, korb_swo
         korb_value *const d = it_d;
         const korb_sword_t from = start + eff_del, to = start + repl, tail = len - from;
         if (tail > 0 && from != to) {                     /* move the kept tail (overlap-safe direction) */
-            if (to > from) for (korb_sword_t k = tail - 1; k >= 0; k--) ARO_STORE(c, it, &d[to + k], d[from + k]);
+            /* EXPERIMENT ARYSUBSEQ: a right shift loses no value (SATB-safe), so one memmove + one holder barrier
+             * (hexapdf `rest[0..i] = items`: 738 shifts of ~113k elements an iteration) */
+            if (to > from) { memmove((void *)(uintptr_t)&d[to], &d[from], (size_t)tail * sizeof(korb_value)); ARO_WB_HOLDER(c, it); }
             else           for (korb_sword_t k = 0; k < tail; k++)      ARO_STORE(c, it, &d[to + k], d[from + k]);
         }
         for (korb_sword_t k = len; k < start; k++) ARO_STORE(c, it, &d[k], KORB_NIL);   /* gap past the end */

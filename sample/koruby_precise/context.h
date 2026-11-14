@@ -1428,6 +1428,8 @@ struct korb_vm {
     uint8_t *mid_undefed;    /* [mid]: an undef tombstone named mid exists somewhere (korb_method_undefed_p's fast no) */
     uint32_t mid_undefed_cap;
     uint32_t mid_looked_cap;
+    uint8_t *mid_refined;    /* [mid]: some refinement module has an entry named mid (korb_refined_find's fast no; EXPERIMENT REFMID) */
+    uint32_t mid_refined_cap;
     /* how many `undef :send` / :__send__ / :public_send (send_undef_cnt) and
      * `undef :new` (new_undef_cnt) tombstones exist.  Those names are
      * special-dispatched (no table entry), so the dispatch has to look for a
