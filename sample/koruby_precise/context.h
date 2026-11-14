@@ -812,8 +812,12 @@ typedef struct KorbObject {
     korb_value ARO_GC_EDGE klass;         /* KorbClass (its singleton when it has one) | nil */
     uint32_t shape_id;               /* ivar layout (vm->shapes index; 1 = root) */
     uint32_t ivar_capa;              /* values-array capacity (korb_value count) */
-    KorbArrayItems *ARO_GC_EDGE ivars;   /* ivar_capa korb_values (values only), or NULL */
+    KorbArrayItems *ARO_GC_EDGE ivars;   /* ivar_capa korb_values (values only), or NULL; EXPERIMENT OBJEMBED: or the object itself */
 } KorbObject;
+/* EXPERIMENT OBJEMBED: the ivar values sit KORB_OBJ_IV_OFF bytes into the object `ivars` points at — the object itself
+ * (allocated with them inline, as CRuby's embedded RObject), or a separate payload padded to match: no test to read them */
+#define KORB_OBJ_IV_OFF sizeof(KorbObject)
+static inline korb_value *korb_obj_iv(const KorbObject *o) { return (korb_value *)(uintptr_t)((char *)o->ivars + KORB_OBJ_IV_OFF); }
 
 /* Object shape: a node in the ivar-layout transition tree (VM-side, libc-stable;
  * objects hold an integer shape_id so the GC can't invalidate it).  Adding an
@@ -2668,7 +2672,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
          * exact, not conservative: the store is zero-filled at alloc, only   \
          * ever grows, and korb_ivar_remove nils the slot it vacates. */      \
         if (_ob->ivars) {                                                    \
-            korb_value *const _od = korb_items_data(ARO_GC_INTERIOR_AT(edge_visit, _iv0, _ob->ivars)); \
+            korb_value *const _od = (korb_value *)(uintptr_t)((char *)ARO_GC_INTERIOR_AT(edge_visit, _iv0, _ob->ivars) + KORB_OBJ_IV_OFF); \
             for (uint32_t _oi2 = 0; _oi2 < _ob->ivar_capa; _oi2++)          \
                 ARO_GC_VISIT_EDGE((ctx), edge_visit, &_od[_oi2]);           \
         }                                                                    \

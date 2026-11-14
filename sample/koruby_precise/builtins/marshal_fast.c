@@ -493,7 +493,7 @@ static bool korb_mdump_plain_object(CTX *const c, struct korb_mdump *const st, c
     for (uint32_t i = 0; ok && i < n; i++) {
         if (syms[i] == UINT32_MAX) continue;
         ok = korb_mdump_sym(vm, st, syms[i]) &&
-             korb_mdump_obj(c, st, korb_items_data(VAL2OBJ(v)->ivars)[i], depth + 1);
+             korb_mdump_obj(c, st, korb_obj_iv(VAL2OBJ(v))[i], depth + 1);
     }
     if (syms != sbuf) free(syms);
     return ok;

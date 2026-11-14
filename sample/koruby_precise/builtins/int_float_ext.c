@@ -779,7 +779,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
             if (UNLIKELY(!syms)) return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "out of memory");
             for (uint32_t sid = sid0; sid; ) { const struct korb_shape *s = &c->vm->shapes[sid]; if (s->ivar_count >= 1 && s->ivar_count <= nv) syms[s->ivar_count - 1] = s->edge_sym; sid = s->parent; }
             for (uint32_t i = 0; i < nv; i++) {
-                slots[2] = korb_items_data(VAL2OBJ(KORB_REF_GET(self))->ivars)[i];   /* re-read self (ivar_set GCs) */
+                slots[2] = korb_obj_iv(VAL2OBJ(KORB_REF_GET(self)))[i];   /* re-read self (ivar_set GCs) */
                 RESULT ir = korb_ivar_set(c, slots + 3, dst, ID2SYM(syms[i]), slots[2]);
                 if (UNLIKELY(ir.state != KORB_NORMAL)) { free(syms); return ir; }
             }

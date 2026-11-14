@@ -1134,8 +1134,12 @@ node_ge(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@c
  * the SD (and part of its PGSD name), 0 in the interpreter: the SD keeps only that kind's path plus a guard,
  * everything else is one shared out-of-line copy of the generic body in the binary. */
 static inline RESULT
-korb_eq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t flink)
+korb_eq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t flink, struct korb_inlcache *ic)
 {
+    if (AROH_IS_GC_OBJECT(l) && ic->ekey == korb_hdr_klass(l)) {   /* EXPERIMENT OPEQIC: this site's user #== entry, before the type chain */
+        slots[0] = 0; slots[1] = flink; slots[2] = 0; slots[3] = l; slots[4] = rhs;
+        return korb_invoke_entry_ic(c, slots + 5, ic, 1);
+    }
     if (UNLIKELY(c->basic_op_redefined)) { slots[0] = l; slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, c->vm->mid_eq, 0, 1)); }
     if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs)))    /* two fixnums: == is identity (skips korb_value_eq → korb_int_cmp PLT) */
         return RESULT_OK(l == rhs ? KORB_TRUE : KORB_FALSE);
@@ -1156,8 +1160,9 @@ korb_eq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t f
     if (KORB_OBJECT_P(l) || KORB_METHOD_P(l) || KORB_EXC_P(l) || KORB_HASH_P(l) || KORB_ARRAY_P(l)
         || KORB_REGEXP_P(l) || KORB_MATCHDATA_P(l) || KORB_PROC_P(l)
         || (AROH_IS_GC_OBJECT(l) && (((const AroObjectHeader *)(uintptr_t)l)->flags & KORB_FL_HAS_KLASS))) {   /* value == (user instance / Method / Hash / Array / Regexp / MatchData / Proc / a builtin subclass's instance, which may define its own #==) → dispatch */
-        slots[0] = l; slots[1] = rhs;
-        return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, c->vm->mid_eq, 0, 1));
+        /* EXPERIMENT OPEQIC: a send of #== from this site's cache, laid out as node_send's frame (the entry on a hit) */
+        slots[0] = 0; slots[1] = flink; slots[2] = 0; slots[3] = l; slots[4] = rhs;
+        return korb_send_alt(c, slots + 5, c->vm->mid_eq, flink, 1, ic, KORB_UNDEF);
     }
     if (UNLIKELY(c->value_eq_redefined)) {   /* a builtin's #== was reopened: dispatch */
         slots[0] = l; slots[1] = rhs;
@@ -1214,19 +1219,19 @@ korb_eq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t f
 }
 #ifndef NODE_SKIP_COLD
 RESULT
-korb_eq_generic(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t flink)
+korb_eq_generic(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t flink, struct korb_inlcache *ic)
 {
-    return korb_eq_body(c, slots, l, rhs, flink);
+    return korb_eq_body(c, slots, l, rhs, flink, ic);
 }
 #endif
 NODE_DEF
-node_eq(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink, korb_tyhint_t ty)
+node_eq(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink, korb_tyhint_t ty, struct korb_inlcache *ic@ref)
 {
     const korb_value l = KORB_REF_GET(lhs);
     KORB_TY_OBSERVE(c, n, l, rhs);
     if (ty == 0) {   /* no hint: two fixnums inline, the rest in the shared korb_eq_generic (sdi23) */
         if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs) && !c->basic_op_redefined)) return RESULT_OK(l == rhs ? KORB_TRUE : KORB_FALSE);
-        return korb_eq_generic(c, slots, l, rhs, flink);
+        return korb_eq_generic(c, slots, l, rhs, flink, ic);
     }
     if (ty == KORB_TY2(KORB_TY_FIX, KORB_TY_FIX)) {
         if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs) && !c->basic_op_redefined)) return RESULT_OK(l == rhs ? KORB_TRUE : KORB_FALSE);
@@ -1236,7 +1241,7 @@ node_eq(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@c
     } else if ((ty >> 4) == KORB_TY_IMM) {   /* nil / true / false / Symbol lhs: == is identity */
         if (LIKELY(KORB_TY_IMM_P(l) && !c->value_eq_redefined)) return RESULT_OK(l == rhs ? KORB_TRUE : KORB_FALSE);
     }
-    return korb_eq_generic(c, slots, l, rhs, flink);
+    return korb_eq_generic(c, slots, l, rhs, flink, ic);
 }
 
 // the whole of `a != b` past two fixnums: one copy in the binary (korb_neq_generic), not one per site (sdi23)
@@ -3099,7 +3104,7 @@ node_call(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, 
             if (LIKELY(ic->m->kind == KORB_METHOD_ATTR_R && KORB_OBJ_TYPE(self) == KORB_OBJ_OBJECT)) {
                 const KorbObject *const o = VAL2OBJ(self);
                 const struct korb_ivgcache *const g = &e->u.node_ivar_get.ic;
-                if (LIKELY(o->shape_id == g->shape_id)) return RESULT_OK(korb_items_data(o->ivars)[g->slot]);
+                if (LIKELY(o->shape_id == g->shape_id)) return RESULT_OK(korb_obj_iv(o)[g->slot]);
             }
             return korb_invoke_entry_ic(c, slots, ic, argc);
         }
@@ -3248,7 +3253,7 @@ node_send(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, 
             if (LIKELY(ic->m->kind == KORB_METHOD_ATTR_R && KORB_OBJ_TYPE(recv) == KORB_OBJ_OBJECT)) {
                 const KorbObject *const o = VAL2OBJ(recv);
                 const struct korb_ivgcache *const g = &e->u.node_ivar_get.ic;
-                if (LIKELY(o->shape_id == g->shape_id)) return RESULT_OK(korb_items_data(o->ivars)[g->slot]);
+                if (LIKELY(o->shape_id == g->shape_id)) return RESULT_OK(korb_obj_iv(o)[g->slot]);
             }
             return korb_invoke_entry_ic(c, slots, ic, argc);   /* a shape miss (the reader refills) or another entry */
         }
@@ -4700,8 +4705,8 @@ node_ivar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, uint32_t nam
         const KorbObject *const o = VAL2OBJ(self);
         const uint32_t sh = o->shape_id;
         /* shape inline cache: a hit guarantees the slot is valid for this layout. */
-        if (LIKELY(sh == ic->shape_id)) return RESULT_OK(korb_items_data(o->ivars)[ic->slot]);
-        if (sh == ic->shape_id2) return RESULT_OK(ic->slot2 >= 0 ? korb_items_data(o->ivars)[ic->slot2] : KORB_NIL);
+        if (LIKELY(sh == ic->shape_id)) return RESULT_OK(korb_obj_iv(o)[ic->slot]);
+        if (sh == ic->shape_id2) return RESULT_OK(ic->slot2 >= 0 ? korb_obj_iv(o)[ic->slot2] : KORB_NIL);
     }
     return RESULT_OK(korb_ivar_get_alt(c, self, name, ic));   /* misses and non-instance selves: shared, out of line (sdi20) */
 }
@@ -4719,7 +4724,7 @@ node_ivar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, uint32_t nam
         const bool tr = (sh == ic->from_shape) & (ic->from_shape != 0) & (o->ivars != NULL) & ((uint32_t)ic->slot < o->ivar_capa);
         if (LIKELY(((sh == ic->shape_id) | tr) & !(o->head.flags & KORB_FL_FROZEN))) {
             o->shape_id = ic->shape_id;
-            ARO_STORE(c, o, &korb_items_data(o->ivars)[ic->slot], val);   /* inline WB fast path (no PLT call) */
+            ARO_STORE(c, o, &korb_obj_iv(o)[ic->slot], val);   /* inline WB fast path (no PLT call) */
             return RESULT_OK(val);
         }
     }
@@ -4738,7 +4743,7 @@ node_ivar_arith(CTX *c, NODE *n, korb_value *slots, int32_t self_off, uint32_t n
     if (LIKELY(KORB_OBJECT_P(self) && !c->basic_op_redefined)) {
         KorbObject *const o = VAL2OBJ(self);
         if (LIKELY(o->shape_id == ic->shape_id && !(o->head.flags & KORB_FL_FROZEN))) {
-            korb_value *const p = &korb_items_data(o->ivars)[ic->slot];
+            korb_value *const p = &korb_obj_iv(o)[ic->slot];
             const korb_value cur = *p;
             KORB_TY_OBSERVE(c, n, cur, rhs);
             /* a uniform Float site: in place when the result is a flonum (an immediate store needs no barrier) */
