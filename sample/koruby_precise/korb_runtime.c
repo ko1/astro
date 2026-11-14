@@ -131,8 +131,8 @@ korb_fix_dec(char *const restrict b, const korb_sword_t v)
 }
 /* korb_alloc without the zero fill, for a String and its byte buffer: the caller sets every field before the next
  * allocation, and the GC reads only the type's edges (railsbench: the fill was 0.3% of cycles, §20.41) */
-static void *
-korb_alloc_nofill(CTX *c, korb_value *slots, const size_t size, const unsigned int type)
+static inline __attribute__((always_inline)) void *
+korb_alloc_nofill_inl(CTX *c, korb_value *slots, const size_t size, const unsigned int type)
 {
     ASTRO_ASSERT(slots >= c->slots && slots <= c->slots_limit);
     c->slots_top = slots;
@@ -148,6 +148,11 @@ korb_alloc_nofill(CTX *c, korb_value *slots, const size_t size, const unsigned i
         aro_gc_note_alloc(c, h);
     }
     return h;
+}
+static void *
+korb_alloc_nofill(CTX *c, korb_value *slots, const size_t size, const unsigned int type)
+{
+    return korb_alloc_nofill_inl(c, slots, size, type);
 }
 
 static void korb_klass_word_sync(CTX *c, korb_value v);   /* fwd */
@@ -2927,6 +2932,24 @@ korb_hash_remove_at(CTX *c, KorbHash *restrict h, const uint32_t idx)
 
 static bool korb_cext_has_alloc(CTX *c, korb_value klass);                     /* fwd (builtins/cext.c) */
 static RESULT korb_cext_obj_alloc(CTX *c, korb_value *slots, korb_value klass);   /* fwd (builtins/cext.c) */
+/* EXPERIMENT NEWFAST: korb_obj_new's body for a class at *kcell, a cell under slots (rooted across the allocation) */
+static inline __attribute__((always_inline)) korb_value
+korb_obj_alloc_plain(CTX *c, korb_value *slots, const korb_value *const kcell)
+{
+    const uint32_t hint = VAL2CLASS(*kcell)->ivar_hint;
+    const uint32_t capa = hint == 0 ? 0 : hint < 4 ? 4 : hint;
+    /* inline: Class#new's one allocation, not a call (EXPERIMENT NEWFAST) */
+    KorbObject *const o = korb_alloc_nofill_inl(c, slots, KORB_OBJ_IV_OFF + capa * sizeof(korb_value), KORB_OBJ_OBJECT);
+    o->shape_id = 1; o->ivar_capa = capa;   /* root shape (no ivars) */
+    ARO_STORE(c, o, (korb_value *)(uintptr_t)&o->klass, *kcell);
+    if (capa) {
+        korb_value *const d = (korb_value *)(uintptr_t)((char *)o + KORB_OBJ_IV_OFF);
+        d[0] = KORB_NIL; d[1] = KORB_NIL; d[2] = KORB_NIL; d[3] = KORB_NIL;
+        for (uint32_t i = 4; i < capa; i++) { d[i] = KORB_NIL; __asm__("" : "+r"(i)); }   /* stores, not gcc's rep stos */
+        ARO_GC_RAW_STORE(&o->ivars, (KorbArrayItems *)(uintptr_t)o);   /* an edge to itself: no barrier can want it */
+    } else ARO_GC_RAW_STORE(&o->ivars, (KorbArrayItems *)NULL);
+    return (korb_value)o;
+}
 RESULT
 korb_obj_new(CTX *c, korb_value *slots, korb_value klass)
 {
@@ -9057,6 +9080,8 @@ static __attribute__((noinline, no_stack_protector)) RESULT
 korb_new_with_init(CTX *c, korb_value *slots, korb_value flink, uint32_t argc, struct korb_method *init,
                    korb_value idef, korb_value recv, bool framed);
 static uint8_t korb_class_new_kind(CTX *const c, const korb_value cls);
+static void korb_new_entry_install(struct korb_vm *vm, struct korb_inlcache *ic, korb_value cls, korb_value klass,
+                                   const struct korb_method *init, uint32_t argc);   /* EXPERIMENT NEWFAST */
 static __attribute__((noinline)) RESULT
 korb_attr_write(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t line);
 static __attribute__((noinline, no_stack_protector)) RESULT
@@ -9385,6 +9410,7 @@ korb_dc_refill(struct korb_vm *vm, struct korb_inlcache *ic, const struct korb_m
     struct korb_dc_ent *const e = korb_dc_slot(vm, ic);
     if (e->ic == NULL) return;
     if (m != NULL && ic->m == m && ic->body != NULL && (ic->body == m->simple_entry || korb_opt_entry_p(m, ic->body))) return;
+    if (m != NULL && ic->m == m && ic->kind == KORB_IC_NEW && ic->body != NULL && ic->body->head.kind == &kind_node_new_entry) return;   /* EXPERIMENT NEWFAST */
     for (uint32_t k = 0; k < KORB_DC_RETS; k++)
         if (e->ret[k]) { astro_ld_call_reset(e->ret[k], (uintptr_t)korb_entry_call); e->ret[k] = NULL; }
     ic->poly = 1; vm->dc_resets++;   /* the entry stays (a tombstone keyed by ic): the site is refused above */

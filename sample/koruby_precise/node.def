@@ -1940,6 +1940,15 @@ node_dm_entry(CTX *c, NODE *n, korb_value *slots, uint32_t params_cnt)
     return korb_dm_entry_run(c, slots, params_cnt);
 }
 
+// EXPERIMENT NEWFAST: `Klass.new`'s entry on a NEW cache (korb_new_entry_install): the site's instance hit on the class allocates
+// here and enters the initialize.  Synthesized at runtime and never baked.
+NODE_DEF
+node_new_entry(CTX *c, NODE *n, korb_value *slots, uint32_t params_cnt)
+{
+    (void)n;
+    return korb_new_entry_run(c, slots, params_cnt);
+}
+
 // body is its own AOT entry (call sites dispatch via body->head.dispatcher
 // at runtime, which the specializer cannot constant-fold) — @noinline.
 // `self_off` reads the default definee: inside a `class` body self is the
