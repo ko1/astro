@@ -7001,11 +7001,23 @@ static inline int32_t korb_mtab_slot(const KorbClass *const k, const uint32_t mi
     return -1;
 }
 
+static korb_value korb_refinement_target(struct korb_vm *vm, korb_value mod);   /* fwd */
 static struct korb_method *
 korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mid)
 {
     k->eval_only = 0;                /* a real `def` here materializes the singleton for good */
     KORB_SIDE_WB(k);                 /* for the caller's stores into the entry: no allocation until they are done */
+    if (UNLIKELY(k->is_module) && korb_refinement_target(vm, (korb_value)(uintptr_t)k) != KORB_NIL) {   /* EXPERIMENT REFMID */
+        if (mid >= vm->mid_refined_cap) {
+            uint32_t cap = vm->mid_refined_cap ? vm->mid_refined_cap : 4096;
+            while (cap <= mid) cap *= 2;
+            uint8_t *const p = realloc(vm->mid_refined, cap);
+            if (!p) { fprintf(stderr, "koruby_precise: oom (mid_refined)\n"); abort(); }
+            memset(p + vm->mid_refined_cap, 0, cap - vm->mid_refined_cap);
+            vm->mid_refined = p; vm->mid_refined_cap = cap;
+        }
+        vm->mid_refined[mid] = 1;
+    }
     struct korb_method *m = NULL;
     uint32_t slot = 0;
     { const int32_t s = korb_mtab_slot(k, mid); if (s >= 0) { m = k->methods[s]; slot = (uint32_t)s; } }
@@ -9461,7 +9473,6 @@ static struct korb_method *
 korb_refined_try(korb_value klass, korb_value target, korb_value refi, uint32_t mid, korb_value *out_def)
 {
     if (!KORB_CLASS_P(target) || !KORB_CLASS_P(refi)) return NULL;
-    if (!korb_class_has_ancestor(klass, target)) return NULL;
     korb_value rdef = KORB_NIL;
     struct korb_method *m = korb_class_find_method(refi, mid, &rdef);
     if (m == NULL) {                                 /* `undef` in the refine block: the tombstone itself (callers raise) */
@@ -9470,6 +9481,9 @@ korb_refined_try(korb_value klass, korb_value target, korb_value refi, uint32_t 
             if (rk->methods[j]->mid == mid && rk->methods[j]->kind == KORB_METHOD_UNDEF) { m = rk->methods[j]; rdef = refi; }
         if (m == NULL) return NULL;
     }
+    /* EXPERIMENT REFTRY: the ancestor walk after the (small) refinement's own lookup — most sends under `using` name
+     * a method no refinement defines (hexapdf's layouter: every send walked the receiver's ancestors) */
+    if (!korb_class_has_ancestor(klass, target)) return NULL;
     /* A refinement is spliced in just above the class it refines, so a definition
      * BELOW that class (subclass / singleton / a module included later) wins. */
     korb_value own_def = KORB_NIL;
@@ -9496,6 +9510,8 @@ korb_refined_find(CTX *c, korb_value klass, uint32_t mid, korb_value *out_def)
 {
     const korb_value act = c->refinements;
     if (act == KORB_NIL || !KORB_ARRAY_P(act) || !KORB_CLASS_P(klass)) return NULL;
+    /* EXPERIMENT REFMID: a name no refinement has an entry for (refinements cannot include / prepend) */
+    if (LIKELY(mid >= c->vm->mid_refined_cap || !c->vm->mid_refined[mid])) return NULL;
     const KorbArray *const a = VAL2ARY(act);
     const korb_value *const av = korb_ary_ptr(a);
     struct korb_method *best = NULL;
