@@ -6330,8 +6330,9 @@ korb_const_path_missing(struct korb_vm *vm, uint32_t name_sym, char *out, size_t
         const uint32_t len = sep ? (uint32_t)(sep - p) : (uint32_t)strlen(p);
         const uint32_t id = korb_intern(vm, p, len);
         uint32_t idx;
-        if (used == 0) {                                   /* head: top level, then the flat name */
+        if (used == 0) {                                   /* head: top level, a module included there, then the flat name */
             idx = korb_const_index_owned(vm, id, KORB_NIL);
+            if (idx == UINT32_MAX) idx = korb_const_in_ancestry(vm, korb_builtin_class_obj(vm, KORB_C_OBJECT), id);
             if (idx == UINT32_MAX) idx = korb_const_index(vm, id);
         } else {
             idx = KORB_CLASS_P(cur) ? korb_const_index_owned(vm, id, cur) : UINT32_MAX;
@@ -6363,7 +6364,8 @@ korb_const_get_path(struct korb_vm *vm, uint32_t name_sym)
         const char *const sep = strstr(start, "::");
         const uint32_t hlen = sep ? (uint32_t)(sep - start) : (uint32_t)strlen(start);
         const uint32_t id = korb_intern(vm, start, hlen);
-        const uint32_t j = korb_const_index_owned(vm, id, KORB_NIL);
+        uint32_t j = korb_const_index_owned(vm, id, KORB_NIL);
+        if (j == UINT32_MAX) j = korb_const_in_ancestry(vm, korb_builtin_class_obj(vm, KORB_C_OBJECT), id);   /* a module included at the top level */
         korb_value cur = (j != UINT32_MAX) ? vm->const_vals[j] : korb_const_get(vm, id);
         for (const char *p = sep ? sep + 2 : NULL; p != NULL && KORB_CLASS_P(cur); ) {
             const char *const next = strstr(p, "::");
@@ -6560,7 +6562,10 @@ korb_cref_step(struct korb_vm *vm, korb_value owner, uint32_t elem)
         /* a plain name IS the element: interning it again costs a string hash per lookup */
         const uint32_t id = (p == nm && !sep) ? elem : korb_intern(vm, p, sep ? (uint32_t)(sep - p) : (uint32_t)strlen(p));
         uint32_t j = korb_const_index_owned(vm, id, KORB_CLASS_P(cur) ? cur : KORB_NIL);
-        if (j == UINT32_MAX && cur == KORB_NIL) j = korb_const_index(vm, id);   /* top-level: allow the flat name */
+        if (j == UINT32_MAX && cur == KORB_NIL) {   /* top-level: a module included there, then the flat name */
+            j = korb_const_in_ancestry(vm, korb_builtin_class_obj(vm, KORB_C_OBJECT), id);
+            if (j == UINT32_MAX) j = korb_const_index(vm, id);
+        }
         if (j == UINT32_MAX) return KORB_NIL;
         cur = vm->const_vals[j];
         if (!sep) return cur;
