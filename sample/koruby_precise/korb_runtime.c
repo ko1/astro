@@ -25728,6 +25728,9 @@ korb_ctx_new(void)
     c->vm->mid_shr         = korb_intern_lit(c->vm, ">>", 2);
     c->vm->mid_cmp         = korb_intern_lit(c->vm, "<=>", 3);
     c->vm->mid_eq          = korb_intern_lit(c->vm, "==", 2);
+    c->vm->op_ic = malloc(KORB_OPIC_N * sizeof *c->vm->op_ic);   /* EXPERIMENT OPALL */
+    if (!c->vm->op_ic) abort();
+    for (int i = 0; i < KORB_OPIC_N; i++) korb_ic_init(&c->vm->op_ic[i], sizeof c->vm->op_ic[i]);
     c->vm->mid_hash        = korb_intern_lit(c->vm, "hash", 4);
     c->vm->mid_eql         = korb_intern_lit(c->vm, "eql?", 4);
 

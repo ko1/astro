@@ -213,6 +213,8 @@ struct korb_inlcache {
     korb_value fid;                  /* m | KORB_FID_METHOD: the callee frame's identity, stored with one load */
 };
 
+enum korb_opic { KORB_OPIC_PLUS, KORB_OPIC_MINUS, KORB_OPIC_MUL, KORB_OPIC_LT, KORB_OPIC_LE, KORB_OPIC_GT, KORB_OPIC_GE, KORB_OPIC_NEQ, KORB_OPIC_N };   /* EXPERIMENT OPALL: vm->op_ic */
+
 /* node_head.h provides NodeKind, per-node structs, the Node union, and
  * ALLOC_* declarations. */
 #include "node_head.h"
