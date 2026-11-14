@@ -840,6 +840,7 @@ struct korb_cmc {
     uint32_t mask, cnt;
     struct korb_cmc_ent { uint32_t mid_plus1; struct korb_method *m; korb_value def_class; } e[];
 };
+#define KORB_MRO_MAX 1024   /* ancestors of one class, at most (the linearizer's buffers) */
 typedef struct KorbClass {
     AroObjectHeader head;            /* KORB_OBJ_CLASS */
     korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */

@@ -2879,8 +2879,8 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
 static __attribute__((noinline, cold)) bool
 korb_super_new_skip_p(CTX *c, korb_value self, korb_value sdef, const korb_value skip)
 {
-    korb_value smro[256];                                 /* no allocation below: raw class pointers are fine */
-    const int sn = korb_linearize_mro(korb_dispatch_class(c, self), smro, 256);
+    korb_value smro[KORB_MRO_MAX];                                 /* no allocation below: raw class pointers are fine */
+    const int sn = korb_linearize_mro(korb_dispatch_class(c, self), smro, KORB_MRO_MAX);
     int si = -1, sdi = -1;
     for (int i = 0; i < sn; i++) {
         if (si < 0 && smro[i] == sdef) si = i;
@@ -4443,8 +4443,8 @@ korb_super_find_slow(CTX *c, uint32_t mid, korb_value entry_cell, korb_value sel
      * (MRO [M, C, ...]); for plain inheritance / include it is equivalent to the
      * def_class.included-then-superclass walk.  From a refinement: at its target, inclusive. */
     if (KORB_CLASS_P(walk_from)) {
-        korb_value mro[256];
-        const int n = korb_linearize_mro(korb_dispatch_class(c, self), mro, 256);
+        korb_value mro[KORB_MRO_MAX];
+        const int n = korb_linearize_mro(korb_dispatch_class(c, self), mro, KORB_MRO_MAX);
         int di = -1;
         for (int i = 0, seen = 0; i < n; i++)            /* the occurrence this frame runs as */
             if (mro[i] == walk_from) { di = i; if (seen++ == (int)(cur ? cur->mro_occ : 0)) break; }
@@ -4456,8 +4456,8 @@ korb_super_find_slow(CTX *c, uint32_t mid, korb_value entry_cell, korb_value sel
         }
         int from = di + 1;
         if (di >= 0 && KORB_CLASS_P(rtarget)) {          /* the target's own lookup: its prepended modules first */
-            korb_value tm[256];
-            const int tn = korb_linearize_mro(rtarget, tm, 256);
+            korb_value tm[KORB_MRO_MAX];
+            const int tn = korb_linearize_mro(rtarget, tm, KORB_MRO_MAX);
             int p = 0;
             while (p < tn && tm[p] != rtarget) p++;
             from = (p < tn && di - p >= 0) ? di - p : di;
@@ -4579,8 +4579,8 @@ korb_dm_body_frame_p(CTX *c, korb_value entry_cell, const korb_value *frame_base
 static const struct korb_method *
 korb_dm_entry_on_chain(CTX *c, korb_value self, const korb_value *const frame_base)
 {
-    korb_value mro[256];
-    const int n = korb_linearize_mro(korb_dispatch_class(c, self), mro, 256);
+    korb_value mro[KORB_MRO_MAX];
+    const int n = korb_linearize_mro(korb_dispatch_class(c, self), mro, KORB_MRO_MAX);
     const korb_value *const lo = c->slots;
     const korb_value *limit = frame_base;
     korb_value id = korb_id_get(frame_base);
