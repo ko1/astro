@@ -1754,6 +1754,9 @@ struct korb_vm {
     /* EXPERIMENT KORB_BONSAI: a sample every bonsai_period dispatches; bonsai_keys/ids map a node to its dump id */
     uint32_t bonsai_left, bonsai_period, bonsai_mask, bonsai_nbuf, bonsai_rng;
     const struct Node **bonsai_keys; int32_t *bonsai_ids, *bonsai_buf;
+    const struct Node *bonsai_last;   /* the last node dispatched: where a graft grows from */
+    uint32_t bonsai_nkeys, bonsai_grafted, bonsai_nsites, bonsai_sites_capa; int32_t bonsai_nid;
+    struct korb_bonsai_site *bonsai_sites;
 #endif
     struct Node **ty_nodes; uint32_t ty_n, ty_capa;
     struct korb_pg_file *pg_files; uint32_t pg_files_n, pg_files_capa;   /* EXPERIMENT PGCOLD: loaded files' top levels, baked at exit */

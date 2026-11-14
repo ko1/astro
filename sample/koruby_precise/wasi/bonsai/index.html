@@ -104,6 +104,7 @@ dd { margin: 0; text-align: right; }
 #runstat { font-family: var(--f-data); font-size: 11px; line-height: 1.5; color: var(--mute); font-variant-numeric: tabular-nums; }
 #runstat b { font-weight: 400; color: var(--glow); }
 #prog { margin: 0; font-family: var(--f-data); font-size: 11px; line-height: 1.45; max-height: 7.5em; overflow: auto; white-space: pre-wrap; word-break: break-all; background: #11171a; border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; }
+#prog.art { white-space: pre; word-break: normal; line-height: 1.2; max-height: 46vh; }   /* a TRICK entry: its output is a picture */
 #prog:empty { display: none; }
 button.glow { background: #4a3a1c; border-color: #8a6a2c; }
 #drop { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(13,17,20,.8); font-size: 18px; border: 2px dashed var(--moss); }
@@ -158,6 +159,13 @@ button.glow { background: #4a3a1c; border-color: #8a6a2c; }
         <option value="code:nbody:200" data-i18n="s_nbody"></option>
         <option value="src:data/rubyboy_run.txt:10000" data-i18n="s_rubyboy"></option>
         <option value="src:data/optcarrot_run.txt:10000" data-i18n="s_optcarrot"></option>
+        <option value="trick:01" data-i18n="s_trick01"></option>
+        <option value="trick:05" data-i18n="s_trick05"></option>
+        <option value="trick:06" data-i18n="s_trick06"></option>
+        <option value="trick:07" data-i18n="s_trick07"></option>
+        <option value="trick:08" data-i18n="s_trick08"></option>
+        <option value="trick:11" data-i18n="s_trick11"></option>
+        <option value="trick:13" data-i18n="s_trick13"></option>
       </select>
     </div>
     <div id="msg" hidden></div>
@@ -223,6 +231,9 @@ const I18N = {
     s_raytrace: "ASCII ray tracer (Vec operators)", s_maze: "dig a maze, solve it breadth-first", s_editdist: "edit distance (dynamic programming)",
     s_exceptions: "unwinding (rescue, ensure, retry, throw)", s_nbody: "planet orbits (n-body)",
     s_rubyboy: "rubyboy (Game Boy, 15,500 nodes)", s_optcarrot: "optcarrot (NES, 22,326 nodes)",
+    s_trick01: "TRICK 2025: rot13 = rotate by π/13 (reads itself)", s_trick05: "TRICK 2025: FizzBuzz that loads itself 255 times (a browser's call stack ends near 233)",
+    s_trick06: "TRICK 2025: a picture for irb's coloring", s_trick07: "TRICK 2025: what time is it? (evals itself)",
+    s_trick08: "TRICK 2025: flowers (runs until stopped)", s_trick11: "TRICK 2025: the alphabet disappears", s_trick13: "TRICK 2025: goto",
     speed: "Playback", hue: "Glow color", decay: "Afterglow", period: "Sampling", nextRun: "next run",
     h_warm: "Warm, cycling", h_cool: "Cool, cycling", h_leaf: "Leaf green, cycling", h_sakura: "Cherry pink, cycling",
     h_rainbow: "Rainbow, cycling", h_orange: "Orange only", h_pale: "Pale blue only",
@@ -240,11 +251,13 @@ const I18N = {
     moreKinds: n => `${n} more kinds`,
     running: "Running", recv: (a, b) => ` · received ${a} samples (about ${b} dispatches)`,
     played: (a, rest, out) => `played ${a}${rest ? ` (${rest} left)` : ""} · outside the tree ${out}%`,
+    grafts: (g, left) => `grafted from eval / require: ${g}${left !== "0" ? ` · left out (too big): ${left} nodes` : ""}`,
     done: "Finished", doneRc: rc => `Finished (exit code ${rc})`, stopped: "Stopped", crashed: "Crashed", loadFailed: "Load failed",
     loc: (f, line, def) => `${f} line ${line}${def ? " (start of the definition)" : ""}`, input: "input", file: "File", bodyRoot: " (root of the body)",
     subtree: n => `subtree ${n} nodes`,
     cantRead: (l, m) => `Could not read ${l}: ${m}`, cantFetch: (u, m) => `Could not fetch ${u}: ${m}`,
     timeout30: "Did not finish in 30 seconds", workerDied: "The worker crashed", noDump: rc => `Exit code ${rc} (no dump came out)`, runTree: "the tree at run time",
+    c_trick: (e, cmd) => `<a href="https://github.com/tric/trick2025/tree/main/${e.dir}" target="_blank" rel="noopener">TRICK 2025</a> ${escapeHtml(e.award)} by ${escapeHtml(e.author)} (MIT) · run as <code>${escapeHtml(cmd)}</code>`,
     c_optcarrot: 'Emulator: <a href="https://github.com/mame/optcarrot" target="_blank" rel="noopener">optcarrot</a> (MIT) · ROM: Lan Master (public domain)',
     c_rubyboy: 'Emulator: <a href="https://github.com/sacckey/rubyboy" target="_blank" rel="noopener">rubyboy</a> (MIT) · ROM: <a href="https://tangramgames.dk/tobutobugirl/" target="_blank" rel="noopener">Tobu Tobu Girl</a> (Tangram Games; code MIT, assets CC BY 4.0)',
   },
@@ -260,6 +273,9 @@ const I18N = {
     s_raytrace: "文字のレイトレーサ（Vec の演算子）", s_maze: "迷路を掘って幅優先で解く", s_editdist: "編集距離（動的計画法）",
     s_exceptions: "例外で巻き戻す（rescue・ensure・retry・throw）", s_nbody: "惑星の軌道（n 体問題）",
     s_rubyboy: "rubyboy（ゲームボーイ・15,500 ノード）", s_optcarrot: "optcarrot（ファミコン・22,326 ノード）",
+    s_trick01: "TRICK 2025: rot13 = π/13 回す（自分を読む）", s_trick05: "TRICK 2025: 自分を 255 回 load する FizzBuzz（ブラウザの呼び出しスタックは 233 回あたりで尽きる）",
+    s_trick06: "TRICK 2025: irb の色づけ用の絵", s_trick07: "TRICK 2025: いま何時？（自分を eval する）",
+    s_trick08: "TRICK 2025: 花（止めるまで続く）", s_trick11: "TRICK 2025: アルファベットが消えていく", s_trick13: "TRICK 2025: goto",
     speed: "再生の速さ", hue: "発光色", decay: "残光", period: "間引き", nextRun: "次の実行から",
     h_warm: "暖色で巡る", h_cool: "寒色で巡る", h_leaf: "若葉色で巡る", h_sakura: "桜色で巡る",
     h_rainbow: "虹色で巡る", h_orange: "橙の一色", h_pale: "青白の一色",
@@ -277,11 +293,13 @@ const I18N = {
     moreKinds: n => `ほか ${n} 種`,
     running: "実行中", recv: (a, b) => `・受信 ${a} サンプル（約 ${b} dispatch）`,
     played: (a, rest, out) => `再生 ${a}${rest ? `（残り ${rest}）` : ""}・木の外 ${out}%`,
+    grafts: (g, left) => `eval・require から接ぎ木 ${g} 本${left !== "0" ? `・大きすぎて省いた ${left} ノード` : ""}`,
     done: "終了", doneRc: rc => `終了（終了コード ${rc}）`, stopped: "止めた", crashed: "異常終了", loadFailed: "読み込み失敗",
     loc: (f, line, def) => `${f} の ${line} 行目${def ? "（定義の先頭）" : ""}`, input: "入力", file: "ファイル", bodyRoot: "（本体の根）",
     subtree: n => `部分木 ${n} ノード`,
     cantRead: (l, m) => `${l} を読めませんでした: ${m}`, cantFetch: (u, m) => `${u} を取得できませんでした: ${m}`,
     timeout30: "30 秒で終わりませんでした", workerDied: "Worker が落ちました", noDump: rc => `終了コード ${rc}（dump が出ませんでした）`, runTree: "実行時の木",
+    c_trick: (e, cmd) => `<a href="https://github.com/tric/trick2025/tree/main/${e.dir}" target="_blank" rel="noopener">TRICK 2025</a> ${escapeHtml(e.award)}・${escapeHtml(e.author)}（MIT）・<code>${escapeHtml(cmd)}</code> として実行`,
     c_optcarrot: 'エミュレータ: <a href="https://github.com/mame/optcarrot" target="_blank" rel="noopener">optcarrot</a>（MIT）・ROM: Lan Master（public domain）',
     c_rubyboy: 'エミュレータ: <a href="https://github.com/sacckey/rubyboy" target="_blank" rel="noopener">rubyboy</a>（MIT）・ROM: <a href="https://tangramgames.dk/tobutobugirl/" target="_blank" rel="noopener">Tobu Tobu Girl</a>（Tangram Games、コード MIT・素材 CC BY 4.0）',
   },
@@ -315,9 +333,11 @@ function sampleCode(name) {
   return LANG === "en" && NOTE_EN[name] ? src.replace(/^# .*\n/, `# ${NOTE_EN[name]}\n`) : src;
 }
 let creditUrl = null, curSample = null;
+let runSpec = null;   // a TRICK entry: { script, argv, files, entry }.  The code box is run as that file, with those arguments
+const runArgs = () => runSpec ? { script: runSpec.script, argv: runSpec.argv } : {};
 function showCredit() {
   const key = creditUrl && "c_" + creditUrl.replace(/^data\//, "").replace(/_run\.txt$/, "");
-  const html = key && I18N.en[key] ? t(key) : "";
+  const html = runSpec ? t("c_trick", runSpec.entry, ["ruby", runSpec.script, ...runSpec.argv].join(" ")) : key && I18N.en[key] ? t(key) : "";
   $("credit").innerHTML = html; $("credit").hidden = !html;
 }
 function applyLang() {
@@ -1085,16 +1105,52 @@ function parse(text) {
     }
   }
   if (n === 0) throw new Error(t("errEmpty"));
-  const D = { n, par, kind, ent, file, line, label, kinds, files };
+  const D = { n, par, kind, ent, file, line, label, kinds, kmap, files, dead: new Uint8Array(n), groot: new Uint8Array(n), grafts: 0, left: 0 };
   D.entryName = entryNames(D);
   return D;
 }
+// a tree parsed while the program runs (eval, require): its ids follow on from the tree's, and its root hangs from the call
+const EVAL_CALL = /^:(__\w*eval\w*|eval|instance_eval|class_eval|module_eval|instance_exec|class_exec|require|require_relative|load)$/;
+function graftSite(D, g) {
+  if (g.site >= 0 && g.site < D.n && !D.dead[g.site]) {   // the site is the eval's last argument: climb to the call
+    for (let i = g.site, k = 0; i >= 0 && k < 8; i = D.par[i], k++) if (EVAL_CALL.test(D.label[i].split(" ")[0] || "")) return i;
+    return D.par[g.site] >= 0 ? D.par[g.site] : g.site;
+  }
+  const m = /^\(eval at (.*):(\d+)\)$/.exec(g.file);   // the site ran in the prelude (Binding#eval): the caller's line
+  if (m) {
+    const ln = +m[2], base = m[1].replace(/^.*\//, "");
+    for (let i = 0; i < D.n; i++) if (!D.dead[i] && D.line[i] === ln && (D.files.get(D.file[i]) || "").replace(/^.*\//, "") === base) return i;
+  }
+  return 0;
+}
+function graftData(D, g) {
+  if (g.base !== D.n) throw new Error(`graft base ${g.base} != ${D.n}`);
+  if (!g.n) { D.left += g.left; return D; }
+  const at = graftSite(D, g), n = D.n + g.n;
+  const grow = (a, T) => { const b = new T(n); b.set(a.subarray(0, D.n)); return b; };   // parse() leaves slack after D.n
+  const E = { ...D, n, par: grow(D.par, Int32Array), kind: grow(D.kind, Uint16Array), ent: grow(D.ent, Uint8Array), file: grow(D.file, Uint32Array),
+              line: grow(D.line, Uint32Array), dead: grow(D.dead, Uint8Array), groot: grow(D.groot, Uint8Array), label: D.label.slice(), grafts: D.grafts + 1 };
+  for (const l of g.lines) {
+    const f = l.split("\t");
+    if (f[0] === "f") { E.files.set(+f[1], f.slice(2).join("\t")); continue; }
+    const i = g.base + +f[1], p = +f[2];
+    E.par[i] = p < 0 ? at : g.base + p; if (p < 0) E.groot[i] = 1;
+    const kn = f[3].replace(/^DISPATCH_node_/, "");
+    let ki = E.kmap.get(kn); if (ki === undefined) { ki = E.kinds.length; E.kinds.push(kn); E.kmap.set(kn, ki); }
+    E.kind[i] = ki; E.ent[i] = +f[4]; E.file[i] = +f[5]; E.line[i] = +f[6];
+    E.label[i] = f.length > 7 ? unescapeLabel(f.slice(7).join("\t")) : "";
+  }
+  E.entryName = entryNames(E);
+  return E;
+}
+function dropData(D, d) { D.dead.fill(1, d.base, Math.min(D.n, d.base + d.n)); D.grafts--; return D; }
 
 // ---------- display tree: chain folding, file groups when there are several roots ----------
 function buildTree(D, opt) {
   const { n, par, kind } = D;
-  const lastChild = new Int32Array(n).fill(-1);
-  for (let i = 0; i < n; i++) if (par[i] >= 0) lastChild[par[i]] = i;   // pre-order: the largest id is the last child
+  const lastChild = new Int32Array(n).fill(-1), dead = new Uint8Array(n);
+  for (let i = 0; i < n; i++) if (par[i] >= 0 && !D.groot[i]) lastChild[par[i]] = i;   // pre-order: the largest id is the last child
+  for (let i = 0; i < n; i++) dead[i] = D.dead[i] || (par[i] >= 0 && dead[par[i]]);   // a graft's parent comes before it
   const roots = []; for (let i = 0; i < n; i++) if (par[i] < 0) roots.push(i);
   const groupName = [], groupOfRoot = new Map();
   if (roots.length > 1) {   // a dump with KORUBY_BONSAI_ALL: group the roots by file
@@ -1114,11 +1170,12 @@ function buildTree(D, opt) {
   for (let i = 0; i < n; i++) {
     const p = par[i];
     if (p < 0) { dp[i] = G ? n + groupOfRoot.get(i) : SUPER; continue; }
+    if (dead[i]) { dp[i] = p; continue; }
     if (opt.flat && kind[i] === kind[p] && lastChild[p] === i) merged[i] = 1;   // a right-leaning chain joins its head
     dp[i] = merged[p] ? dp[p] : p;
   }
   for (let g = 0; g < G; g++) dp[n + g] = SUPER;
-  const vis = i => i >= n || !merged[i];
+  const vis = i => i >= n || (!merged[i] && !dead[i]);
   const cnt = new Int32Array(N + 1);
   for (let i = 0; i < SUPER; i++) if (vis(i)) cnt[dp[i]]++;
   const start = new Int32Array(N + 1); for (let i = 0; i < N; i++) start[i + 1] = start[i] + cnt[i];
@@ -1129,14 +1186,17 @@ function buildTree(D, opt) {
   for (let i = n - 1; i >= 0; i--) if (vis(i)) w[dp[i]] += w[i];
   for (let g = 0; g < G; g++) w[SUPER] += w[n + g];
   // single: one root, so the super node is only the anchor the program's root grows from
-  return { N, SUPER, G, groupName, dp, start, kids, w, vis, single: G === 0 };
+  return { N, SUPER, G, groupName, dp, start, kids, w, vis, dead, single: G === 0 };
 }
 
 // ---------- 3D layout: each subtree gets a cone whose width follows its weight ----------
 function rnd(i) { let x = (i + 1) * 2654435761 >>> 0; x ^= x >>> 15; x = Math.imul(x, 2246822519) >>> 0; x ^= x >>> 13; return (x >>> 0) / 4294967296; }
-function layout(T) {
+function layout(T, prev) {   // prev (a graft): { L: the old layout, oldN, newN }; what it placed keeps its place
   const { N, SUPER, start, kids, w } = T;
-  const pos = new Float32Array(N * 3), dir = new Float32Array(N * 3), ang = new Float32Array(N);
+  const pos = new Float32Array(N * 3), dir = new Float32Array(N * 3), ang = new Float32Array(N), placed = new Uint8Array(N);
+  const was = i => !prev ? -1 : i < prev.newN ? (i < prev.oldN ? i : -1) : i - prev.newN + prev.oldN;   // index in the old layout
+  const keep = (i, o) => { for (let c = 0; c < 3; c++) { pos[i * 3 + c] = prev.L.pos[o * 3 + c]; dir[i * 3 + c] = prev.L.dir[o * 3 + c]; } ang[i] = prev.L.ang[o]; };
+  placed[SUPER] = 1;
   const order = new Int32Array(N); let head = 0, tail = 0;
   dir[SUPER * 3 + 1] = 1; ang[SUPER] = 1.25; order[tail++] = SUPER;
   const up = new THREE.Vector3(0, 1, 0), D = new THREE.Vector3(), U = new THREE.Vector3(), V = new THREE.Vector3(), c = new THREE.Vector3();
@@ -1148,13 +1208,15 @@ function layout(T) {
     U.set(1, 0, 0); if (Math.abs(D.x) > 0.9) U.set(0, 0, 1);
     U.crossVectors(D, U).normalize(); V.crossVectors(D, U);
     let W = 0; for (let j = s; j < e; j++) W += w[kids[j]];
-    const A = ang[p], az0 = rnd(p) * 6.283;
+    const A = ang[p], az0 = rnd(p) * 6.283, pOld = prev && placed[p] === 2;
     for (let j = 0; j < k; j++) {   // source order runs clockwise around the parent's axis
-      const ch = kids[s + j], share = w[ch] / W;
-      let phi, a;
-      if (k === 1) { phi = 0.06; a = Math.max(A * 0.94, 0.2); }
+      const ch = kids[s + j], share = w[ch] / W, o = was(ch);
+      if ((p === SUPER || pOld) && o >= 0 && prev.L.placed[o]) { keep(ch, o); placed[ch] = 2; order[tail++] = ch; continue; }
+      placed[ch] = 1;
+      let phi, a, az = az0 - j * 6.2832 / k;
+      if (pOld) { phi = A * 0.55; a = Math.min(1.1, Math.max(0.16, A * Math.sqrt(share) * 1.5)); az = rnd(ch) * 6.283; }   // a graft beside the kept branches
+      else if (k === 1) { phi = 0.06; a = Math.max(A * 0.94, 0.2); }
       else { phi = A * (0.25 + 0.75 * Math.sqrt(1 - share)); a = Math.min(1.1, Math.max(0.16, A * Math.sqrt(share) * 1.5)); }
-      const az = az0 - j * 6.2832 / k;
       c.copy(D).multiplyScalar(Math.cos(phi)).addScaledVector(U, Math.sin(phi) * Math.cos(az)).addScaledVector(V, Math.sin(phi) * Math.sin(az));
       c.addScaledVector(up, 0.10).normalize();   // a little upward tropism
       const L = (p === SUPER && !T.single ? 3 : 0.5) + 0.5 * Math.cbrt(w[ch]);
@@ -1163,7 +1225,7 @@ function layout(T) {
       order[tail++] = ch;
     }
   }
-  return { pos, order: order.subarray(0, tail) };
+  return { pos, dir, ang, placed, order: order.subarray(0, tail) };
 }
 
 // ---------- three.js scene ----------
@@ -1199,8 +1261,8 @@ function nodeColor(i, out) {
   const c = kindColorOf(DATA.kinds[DATA.kind[i]]); out[0] = c[0]; out[1] = c[1]; out[2] = c[2]; return out;
 }
 
-function rebuild(recolorOnly, keepView) {
-  if (!recolorOnly) { TREE = buildTree(DATA, { flat: $("flat").checked }); LAY = layout(TREE); }
+function rebuild(recolorOnly, keepView, prev) {
+  if (!recolorOnly) { TREE = buildTree(DATA, { flat: $("flat").checked }); LAY = layout(TREE, prev); }
   clearScene();
   for (const el of labelPool) el._node = -1;   // node numbers mean something else in the new tree
   const { n } = DATA, { dp, SUPER } = TREE, { pos, order } = LAY;
@@ -1250,7 +1312,7 @@ function rebuild(recolorOnly, keepView) {
   const glowPts = new THREE.Points(gg, glowMaterial());
   glowPts.frustumCulled = false; glowPts.renderOrder = 10;
   scene.add(glowPts); objs.push(glowPts);
-  setupGlow(nodes, edges, lc, glowPts, lines, mesh, thick);
+  setupGlow(nodes, edges, lc, glowPts, lines, mesh, thick, prev);
   Object.assign(growth, { lines, mesh, pts, nl: edges.length, nh: thick.length, np: nodes.length });
   if (!recolorOnly) growth.t = reduced || keepView ? 1 : 0;
   applyGrowth();
@@ -1346,20 +1408,37 @@ function glowMaterial() {
       void main() { float a = texture2D(map, gl_PointCoord).a; gl_FragColor = vec4(vc * a, a); }`,
     transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending });
 }
-function setupGlow(nodes, edges, lc, glowPts, lines, mesh, thick) {
+function setupGlow(nodes, edges, lc, glowPts, lines, mesh, thick, prev) {
   const D = DATA, T = TREE, n = D.n;
   const nodeK = new Int32Array(T.N).fill(-1); nodes.forEach((i, k) => { nodeK[i] = k; });
   const edgeK = new Int32Array(nodes.length).fill(-1); edges.forEach((i, e) => { edgeK[nodeK[i]] = e; });
   const instK = new Int32Array(nodes.length).fill(-1); thick.forEach((i, m) => { instK[nodeK[i]] = m; });
   const parK = new Int32Array(nodes.length); nodes.forEach((i, k) => { parK[k] = nodeK[T.dp[i]]; });
   const reprK = new Int32Array(n);   // a folded node lights the node it was folded into
-  for (let i = 0; i < n; i++) { let r = i; while (r >= 0 && !T.vis(r)) r = D.par[r]; reprK[i] = r >= 0 ? nodeK[r] : -1; }
+  for (let i = 0; i < n; i++) { let r = i; while (r >= 0 && !T.vis(r)) r = D.par[r]; reprK[i] = r >= 0 && !T.dead[i] ? nodeK[r] : -1; }
   const old = GLOW;
-  GLOW = { reprK, edgeK, instK, parK, glow: new Float32Array(nodes.length), hue: new Float32Array(nodes.length), path: new Float32Array(nodes.length), active: new Set(),
+  GLOW = { reprK, edgeK, instK, parK, nodes, glow: new Float32Array(nodes.length), hue: new Float32Array(nodes.length), path: new Float32Array(nodes.length), active: new Set(),
            baseLC: lc.slice(), baseIC: mesh.instanceColor ? mesh.instanceColor.array.slice() : null, dim: 1, mesh, pts,
            gcol: glowPts.geometry.attributes.gcolor, gsz: glowPts.geometry.attributes.gsize, lcol: lines.geometry.attributes.color,
            queue: old ? old.queue : [], qpos: old ? old.qpos : 0, carry: 0, played: old ? old.played : 0,
-           outside: old ? old.outside : 0, recv: old ? old.recv : 0 };
+           outside: old ? old.outside : 0, recv: old ? old.recv : 0, lastGraft: old ? old.lastGraft : 0 };
+  if (prev && old) for (const k of old.active) {   // a graft: what was lit stays lit
+    const i = old.nodes[k], j = i < prev.oldN ? i : i - prev.oldN + prev.newN, k2 = j < nodeK.length ? nodeK[j] : -1;
+    if (k2 < 0) continue;
+    GLOW.glow[k2] = old.glow[k]; GLOW.hue[k2] = old.hue[k]; GLOW.path[k2] = old.path[k]; GLOW.active.add(k2);
+  }
+}
+// grafts and drops wait in the sample queue, so the tree changes when the playback reaches them; one rebuild per 250 ms at most
+function applyGrafts(G, now) {
+  if (now - G.lastGraft < 250) return false;
+  const oldN = DATA.n, L = LAY;
+  while (G.queue.length && !(G.queue[0] instanceof Int32Array)) {
+    const ev = G.queue.shift();
+    DATA = ev.graft ? graftData(DATA, ev.graft) : dropData(DATA, ev.drop);
+  }
+  G.qpos = 0; G.lastGraft = now;
+  rebuild(false, true, { L, oldN, newN: DATA.n });
+  return true;
 }
 const HOT = [1.0, 0.62, 0.22], PATH_V = 0.45, DIM = 0.28, HUE_STEP = 0.2;
 // each hit moves the node's hue a step, so a node that keeps being hit cycles through colors instead of just staying lit;
@@ -1408,6 +1487,7 @@ function playGlow(dt) {
     let budget = Math.floor(G.carry); G.carry -= budget;
     while (budget > 0 && G.queue.length) {
       const chunk = G.queue[0];
+      if (!(chunk instanceof Int32Array)) { if (applyGrafts(G, performance.now())) { runStat(); return; } break; }
       const take = Math.min(budget, chunk.length - G.qpos);
       for (let j = 0; j < take; j++) {
         const id = chunk[G.qpos + j];
@@ -1442,7 +1522,8 @@ function runStat() {
   const G = GLOW, f = num, N = +runPeriod;
   const pend = G.recv - G.played;
   $("runstat").innerHTML = `${running ? `<b>${t("running")}</b>` : (exitNote ? t(...exitNote) : "")}${t("recv", f(G.recv), f(G.recv * N))}<br>` +
-    t("played", f(G.played), pend > 0 ? f(pend) : "", G.played ? (100 * G.outside / G.played).toFixed(1) : "0");
+    t("played", f(G.played), pend > 0 ? f(pend) : "", G.played ? (100 * G.outside / G.played).toFixed(1) : "0") +
+    (DATA.grafts || DATA.left ? `<br>${t("grafts", f(DATA.grafts), f(DATA.left))}` : "");
 }
 
 // ---------- labels: every node when small, else the nearest ones on screen ----------
@@ -1612,7 +1693,7 @@ async function runCode() {
       const timer = setTimeout(() => { w.terminate(); reject(new Error(t("timeout30"))); }, 30000);
       w.onmessage = ev => { clearTimeout(timer); w.terminate(); resolve(ev.data); };
       w.onerror = ev => { clearTimeout(timer); w.terminate(); reject(new Error(ev.message || t("workerDied"))); };
-      w.postMessage({ mode: "dump", mod, code });
+      w.postMessage({ mode: "dump", mod, code, files: runSpec && runSpec.files, ...runArgs() });
     });
     if (res.out.startsWith("# koruby bonsai")) {
       stopRun(null); load(res.out, t("input"), code); if (res.err) showMsg(res.err);
@@ -1624,12 +1705,24 @@ async function runCode() {
 }
 // a large sample: its source goes into the code box (so it can be run), with a sparser default sampling
 async function loadSource(url, period) {
-  creditUrl = url; showCredit();
+  creditUrl = url; runSpec = null; showCredit();
   $("busy").hidden = false; $("busy").textContent = t("loadingSrc");
   try {
     const r = await fetch(url); if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
     $("code").value = await r.text();
     if (period) $("period").value = period;
+    await runCode();
+  } catch (err) { showMsg(String(err.message || err)); $("busy").hidden = true; }
+}
+// a TRICK 2025 entry (MIT; data/trick2025.txt is made by trick2025.rb): entry.rb in the code box, run with the entry's arguments
+let trickData = null;
+async function loadTrick(id) {
+  $("busy").hidden = false; $("busy").textContent = t("loadingSrc");
+  try {
+    if (!trickData) { const r = await fetch("data/trick2025.txt"); if (!r.ok) throw new Error(`data/trick2025.txt: HTTP ${r.status}`); trickData = await r.json(); }
+    const e = trickData.entries[id], { [trickData.script]: code, ...files } = e.files;
+    creditUrl = null; curSample = null; runSpec = { script: trickData.script, argv: e.argv, files, entry: e }; showCredit();
+    $("code").value = code; $("period").value = e.period;
     await runCode();
   } catch (err) { showMsg(String(err.message || err)); $("busy").hidden = true; }
 }
@@ -1642,15 +1735,33 @@ async function filesFor(code) {
     if (!romCache[path]) { const r = await fetch(url); if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`); romCache[path] = Uint8Array.from(atob((await r.text()).replace(/\s+/g, "")), c => c.charCodeAt(0)); }
     files[path] = romCache[path];
   }
+  if (runSpec) Object.assign(files, runSpec.files);
   return files;
 }
 let running = false, worker = null, runPeriod = 50, exitNote = null;   // exitNote: [i18n key, ...args]
+const SGR = { 30: "#8a949a", 31: "#e0796b", 32: "#8fc27a", 33: "#d9b65c", 34: "#7fa6dd", 35: "#c592d6", 36: "#6fc7c9", 37: "" };
+let progLines = [], progOld = [];   // the output so far; progOld: the screen before the last clear (ESC [ 2 J), shown below what was redrawn
 function appendProg(lines) {
   if (!lines.length) return;
   const el = $("prog"), atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
-  const all = (el.textContent ? el.textContent.split("\n") : []).concat(lines);
-  el.textContent = all.slice(-300).join("\n");
-  if (atEnd) el.scrollTop = el.scrollHeight;
+  for (const l of lines) {
+    const parts = l.split("\x1b[2J");
+    for (let i = 0; i < parts.length; i++) {
+      if (i) { progOld = progLines; progLines = []; }
+      for (const m of parts[i].matchAll(/\x1b\[([0-9;]*)m/g)) for (const c of m[1].split(";")) if (c in SGR) el.style.color = SGR[c]; else if (c === "0" || c === "") el.style.color = "";
+      const s = parts[i].replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+      if (i < parts.length - 1 && !s) continue;   // nothing before the clear
+      progLines.push(s);
+    }
+  }
+  if (progLines.length > 300) progLines = progLines.slice(-300);
+  const all = progLines.concat(progOld.slice(progLines.length));
+  el.textContent = all.join("\n");
+  if (el.classList.contains("art")) {   // fit the widest line
+    const cols = all.reduce((m, l) => Math.max(m, l.length), 1);
+    el.style.fontSize = Math.max(5, Math.min(11, (el.clientWidth - 18) / (cols * 0.62))).toFixed(2) + "px";
+  }
+  if (atEnd && !progOld.length) el.scrollTop = el.scrollHeight;
 }
 function stopRun(note) {
   if (worker) { worker.terminate(); worker = null; }
@@ -1661,7 +1772,8 @@ async function execCode() {
   stopRun(null);
   const code = $("code").value;
   runPeriod = +$("period").value;
-  $("exec").disabled = true; $("run").disabled = true; $("runbox").hidden = false; $("prog").textContent = ""; showMsg("");
+  $("exec").disabled = true; $("run").disabled = true; $("runbox").hidden = false; showMsg("");
+  progLines = []; progOld = []; $("prog").textContent = ""; $("prog").style.color = ""; $("prog").style.fontSize = ""; $("prog").classList.toggle("art", !!runSpec);
   $("busy").hidden = false; $("busy").textContent = wasmMod ? t("starting") : t("loadingWasm");
   let mod, files;
   try { mod = await getWasm(); files = await filesFor(code); }
@@ -1677,12 +1789,13 @@ async function execCode() {
       GLOW.queue = []; GLOW.qpos = 0; GLOW.played = 0; GLOW.outside = 0; GLOW.recv = 0;
     }
     if (m.samples && GLOW) { if (m.samples.length) { GLOW.queue.push(m.samples); GLOW.recv += m.samples.length; } }
+    if ((m.graft || m.drop) && GLOW) GLOW.queue.push(m);
     if (m.out) appendProg(m.out);
     if (m.err && m.err.length) appendProg(m.err.map(l => "! " + l));
     if (m.done) { worker = null; stopRun(m.rc === 0 ? ["done"] : ["doneRc", m.rc]); if (m.error) showMsg(m.error); }
   };
   worker.onerror = ev => { showMsg(ev.message || t("workerDied")); stopRun(["crashed"]); };
-  worker.postMessage({ mode: "run", mod, code, period: runPeriod, files });
+  worker.postMessage({ mode: "run", mod, code, period: runPeriod, files, ...runArgs() });
 }
 $("exec").addEventListener("click", execCode);
 $("stop").addEventListener("click", () => stopRun(["stopped"]));
@@ -1703,7 +1816,8 @@ $("run").addEventListener("click", runCode);
 $("code").addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runCode(); } });
 $("src").addEventListener("change", e => {
   const v = e.target.value; e.target.value = "";
-  if (v.startsWith("code:")) { creditUrl = null; showCredit(); const [name, period] = v.slice(5).split(":"); curSample = name; $("code").value = sampleCode(name); $("period").value = period || "50"; runCode(); }
+  if (v.startsWith("trick:")) loadTrick(v.slice(6));
+  else if (v.startsWith("code:")) { creditUrl = null; runSpec = null; showCredit(); const [name, period] = v.slice(5).split(":"); curSample = name; $("code").value = sampleCode(name); $("period").value = period || "50"; runCode(); }
   else if (v.startsWith("src:")) loadSource(...v.slice(4).split(":"));
   else if (v) loadUrl(v);
 });
@@ -1722,7 +1836,7 @@ addEventListener("drop", e => {
   e.preventDefault(); dragDepth = 0; $("drop").hidden = true;
   const f = e.dataTransfer.files[0]; if (!f) return;
   const r = new FileReader();
-  r.onload = () => { if (/\.rb$/.test(f.name)) { $("code").value = r.result; runCode(); } else load(r.result, f.name); };
+  r.onload = () => { if (/\.rb$/.test(f.name)) { creditUrl = null; runSpec = null; showCredit(); $("code").value = r.result; runCode(); } else load(r.result, f.name); };
   r.readAsText(f);
 });
 $("code").value = SAMPLES.fib;

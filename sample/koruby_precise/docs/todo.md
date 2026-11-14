@@ -7304,3 +7304,28 @@ prelude 由来のメソッドだけは新しいエントリにした（`core` �
   `DB.new.d1(2)` すると CRuby は [:call, :d1] を 2 回、koruby は 1 回（trials/2026-11-07-koruby-pgo src/f30_fx.rb の初版、F30 の前の binary でも同じ）。
 - (2026-11-12) **`Thread.current` を消した後のトップレベルの `Thread.current` の NoMethodError で、バックトレースの先頭が `'Fiber.scheduler'` になる**（CRuby は `'<main>'`）。
   `class << Thread; remove_method :current; end; Thread.current`（trials/2026-11-07-koruby-pgo src/f31_fx.rb の初版、F30 の前の binary でも同じ）。prelude の枠の名前が漏れている。
+- (2026-11-14) **1 つのクラスの祖先は `KORB_MRO_MAX` = 1024 個まで。超えた分は黙って切り捨てる**（korb_linearize_mro_d の `n < max`）。
+  256 だったのを、TRICK 2025 の 05（自分を 255 回 load して Object の祖先が 260 個になる）のために上げた。CRuby に上限はない。
+  超えたら例外にするか、バッファを伸ばす。korb_warn_alias_prepended だけは 64 個のまま（警告を出すかどうかの判定）。
+- (2026-11-14) **組み込みクラスのメソッド名を alias_method で入れ替えると、Ruby で書いた prelude が入れ替え後の名前を呼んで落ちる**:
+  TRICK 2025 の 12（yhara）は Integer / Float / String / Array / Enumerator / Range / Kernel の全メソッド名を回す。stdout は CRuby と同じだが、
+  終了時に `'Kernel#instance_variable_set': wrong number of arguments (given 1, expected 2)`（`'Fiber.scheduler'` から）で status 1。
+  CRuby の内部は C の呼び出しなので名前を引かない。prelude の中の呼び出しを名前で引かない形にする手が要る
+  （trials/2026-10-28-ast-bonsai/tmp/trick/out/koruby5/12-slide）。
+- (2026-11-14) **WASI: `/dev/null` が無い**。TRICK 2025 の 05 は最後に `/dev/null` を load し、02 は入力に使う。wasmtime は空の `null` を置いた
+  ディレクトリを `--dir <dir>::/dev` で渡す。盆栽のビューアは worker が `/dev` を preopen して空の `null` を置いている。koruby 側で `/dev/null` を
+  特別扱いはしていない。
+- (2026-11-14) **wasm: 深い再帰は koruby の SystemStackError より先にエンジンの呼び出しスタックが尽きる**。koruby の番人（`c->cstack_limit`）が
+  見ているのは線形メモリ上の shadow stack（16 MiB）で、wasm の関数呼び出しのフレームはエンジン側の別のスタックに積まれ、koruby からは見えない。
+  - `def f(n) = f(n + 1)` は wasmtime で `wasm trap: call stack exhausted`（既定でも `-W max-wasm-stack=33554432` でも）、Chrome では
+    `RangeError: Maximum call stack size exceeded`。今回の変更の前の wasm でも同じ。
+  - TRICK 2025 の 05（load の入れ子 255 段）: Chrome は 233 行で RangeError。1 段あたりエンジンのフレームが 18 枚で、うち 8 枚が
+    DISPATCH_node_seq（文の並びが右に入れ子の node_seq になる、parse.c）。尽きる場所はその上で動く prism の構文解析。
+    wasmtime は既定のスタックだと trap、`-W max-wasm-stack=4194304` と `/dev` を渡すと CRuby と同じ 256 行。
+  - WASI の `cstack_limit` の予備値を「今の位置の 6 MiB 下」から `__stack_low + 2 MiB`（shadow stack の本当の底から）に変えた。
+    前の値だと 05 は wasmtime で 249 行出たところで SystemStackError になった（trials/2026-10-28-ast-bonsai/tmp/trick/out/wasm/05-fizzbuzz）。
+  - 却下した手: `-mtail-call`。EVAL / DISPATCH_node_entry などのフレームは消えて 1 段 15 枚になり、Chrome で 233 → 251 行まで進んだが、
+    256 には届かない。DISPATCH_node_seq の末尾呼び出しが `return_call_indirect` にならない（RESULT が wasm32 では sret で、IR は
+    `tail call` の後に共通の `ret void` へ `br` する形になり、LLVM の wasm backend は ret を複製しない。clang 22.1.0-wasi-sdk、
+    trials/2026-10-28-ast-bonsai/tmp/trick/tc/t.c）。tail call の無いブラウザで動かなくなる分の見返りが無いので戻した。
+    届かせるには node_seq を本当の末尾呼び出しにする（ASTroGen の生成の形か、文の並びを入れ子にしないノード）必要がある。未着手。
