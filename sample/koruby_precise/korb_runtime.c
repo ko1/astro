@@ -7199,7 +7199,10 @@ korb_dm_entry_make(const korb_value procv)
     if (p->refine_set != KORB_NIL || p->refined_copy || iseq == NULL || iseq == KORB_BLK_CPROC ||
         iseq->head.kind != &kind_node_entry || !iseq->head.flags.lambda_lit) return NULL;
     const uint32_t np = iseq->u.node_entry.params_cnt;
-    return korb_dm_simple_p(iseq, np) ? ALLOC_node_dm_entry(np) : NULL;
+    if (!korb_dm_simple_p(iseq, np)) return NULL;
+    NODE *const e = ALLOC_node_dm_entry(np);
+    e->head.dispatcher = korb_dm_entry_disp;   /* EXPERIMENT DMFRAME: one call less (never baked) */
+    return e;
 }
 
 
