@@ -436,8 +436,18 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
     korb_value def_class = KORB_NIL;
     struct korb_method *const m =
         KORB_CLASS_P(klass) ? korb_mcache_find(vm, klass, mid, &def_class) : NULL;
-    if (UNLIKELY(m == NULL) && KORB_CLASS_P(recv))   /* Fiber.yield / Struct & co. have no entry: korb_send_impl's own cases */
-        { korb_flink_stage(c, flink, slots - (korb_sword_t)argc - 3); return korb_send_impl(c, slots, mid, korb_flink_line(flink), argc, NULL, NULL, NULL); }
+    if (UNLIKELY(m == NULL) && KORB_CLASS_P(recv)) {   /* Fiber.yield / Struct & co. have no entry: korb_send_impl's own cases */
+        /* EXPERIMENT NEWFAST: a plain Struct class's new: the site's entry from the next call on (this one goes korb_send_impl) */
+        if (mid == vm->mid_new && c->refinements == KORB_NIL && !(vm->trace_mask & KORB_TRE_CFUNCS) &&
+            korb_class_new_kind(c, recv) == 2 && VAL2CLASS(recv)->new_init != NULL) {
+            struct korb_method *const init = VAL2CLASS(recv)->new_init;
+            ic = korb_ic_fill_site(c, ic, korb_ic_serial(c, vm->mid_initialize), klass, init, KORB_NIL, KORB_IC_NEW, argc, mid, 0);
+            korb_new_entry_install(vm, ic, recv, klass, init, argc);
+            korb_ic_kwsite(ic, slots, argc);
+            korb_mid_looked(vm, mid);
+        }
+        korb_flink_stage(c, flink, slots - (korb_sword_t)argc - 3); return korb_send_impl(c, slots, mid, korb_flink_line(flink), argc, NULL, NULL, NULL);
+    }
     if (UNLIKELY(m == NULL))   /* NoMethodError (rare) or a top-level def — korb_send_impl_vis formats/raises/guards */
         { korb_flink_stage(c, flink, slots - (korb_sword_t)argc - 3); return korb_send_impl_vis(c, slots, mid, korb_flink_line(flink), argc, NULL, NULL, NULL, caller_self); }
     if (UNLIKELY(m->visibility != 0)) {   /* private/protected: cache as _VIS (resolved) — node_send's inline fast path won't match it, so it always routes here to be guarded */
@@ -664,22 +674,25 @@ static uint8_t korb_class_new_kind(CTX *const c, const korb_value cls) {
             for (korb_value sc = cls; KORB_CLASS_P(sc); sc = VAL2CLASS(sc)->superclass)
                 if (sc == korb_const_get(vm, vm->name_struct)) { kind = 2; break; }
     }
-    if ((kind == 1 || seq) && (UNLIKELY(korb_new_undefined_p(c, cls)) || (UNLIKELY(vm->new_undef_cnt != 0) &&
+    /* EXPERIMENT NEWFAST: a Struct class (not Data) whose new node_new_entry may run with its built-in #initialize */
+    bool strct = kind == 2 && k->members != KORB_NIL && !k->is_data && !k->is_module && !k->is_singleton && !k->uninit;
+    if ((kind == 1 || seq || strct) && (UNLIKELY(korb_new_undefined_p(c, cls)) || (UNLIKELY(vm->new_undef_cnt != 0) &&
                                                          korb_method_undefed_p(c->vm, korb_dispatch_class(c, cls), vm->mid_new))))
-        kind = 2, seq = false;                         /* `undef_method :new` / no_new: the slow path raises */
-    if (kind == 1 || seq) {   /* a user/builtin `new` singleton method (def self.new / Time.new) overrides the default allocator → route to the smethod path */
+        kind = 2, seq = false, strct = false;          /* `undef_method :new` / no_new: the slow path raises */
+    if (kind == 1 || seq || strct) {   /* a user/builtin `new` singleton method (def self.new / Time.new) overrides the default allocator → route to the smethod path */
         const korb_value sing = korb_dispatch_class(c, cls);
         korb_value mdef = KORB_NIL;
         if (KORB_CLASS_P(sing) && korb_class_find_method(sing, vm->mid_new, &mdef) != NULL)
-            kind = 2, seq = false;
+            kind = 2, seq = false, strct = false;
     }
     if (seq) kind = 3;
     k->new_kind = kind;
     korb_mid_looked(vm, vm->mid_new);
     /* EXPERIMENT NEWFAST: node_new_entry runs this initialize while the stamp holds (a redefinition bumps the serial) */
     korb_value idef = KORB_NIL;
-    k->new_init = kind == 1 ? korb_class_find_method(cls, vm->mid_initialize, &idef) : NULL;
-    if (kind == 1) korb_mid_looked(vm, vm->mid_initialize);
+    struct korb_method *const ni = kind == 1 || strct ? korb_class_find_method(cls, vm->mid_initialize, &idef) : NULL;
+    k->new_init = kind == 1 || (ni != NULL && ni->kind == KORB_METHOD_CFUNC && ni->rfn == korb_m_struct_initialize) ? ni : NULL;
+    if (kind == 1 || strct) korb_mid_looked(vm, vm->mid_initialize);
     k->new_kind_serial = vm->method_serial;
     return kind;
 }
@@ -687,6 +700,14 @@ static uint8_t korb_class_new_kind(CTX *const c, const korb_value cls) {
 /* EXPERIMENT NEWFAST: `Klass.new` from a site's instance hit on the class (ic->ekey = its metaclass, ic->body = a
  * node_new_entry, CRuby's opt_new): allocate and enter the class's initialize here.  base[-1] holds the class; the
  * class's new_init stamp stands for korb_send_new_hit's tests, so a changed class or initialize takes the slow path. */
+/* a Struct instance node_new_entry can fill: positional values, no more than the members, room for all of them */
+static inline bool
+korb_new_struct_ok(const KorbClass *const k, const korb_value *const slots, const uint32_t argc)
+{
+    const uint32_t n = VAL2ARY(k->members)->len;
+    return k->struct_shape != 0 && k->struct_kwinit != 1 && argc <= n && k->ivar_hint >= n &&
+           !(argc == 1 && korb_struct_kw_call_p(k->struct_kwinit, 1, slots[-1]));
+}
 static __attribute__((noinline, cold)) RESULT
 korb_new_entry_slow(CTX *c, korb_value *slots, const uint32_t argc)
 {
@@ -694,6 +715,19 @@ korb_new_entry_slow(CTX *c, korb_value *slots, const uint32_t argc)
     korb_id_set(base, 0);   /* the header as the site staged it */
     struct korb_inlcache sic;
     return korb_send_cached_full(c, slots, c->vm->mid_new, base[-3], argc, korb_ic_scratch_init(&sic), KORB_UNDEF);
+}
+/* korb_m_struct_initialize's positional fill at once: the values, then the shape its korb_ivar_set calls reach.  Out of
+ * korb_new_entry_run, whose third inlined allocator made gcc leave them all calls */
+static __attribute__((noinline)) RESULT
+korb_new_struct_fill(CTX *c, korb_value *slots, const uint32_t argc, const uint32_t shape)
+{
+    korb_value *const base = slots - argc;
+    const korb_value ov = korb_obj_alloc_plain(c, slots, &base[-1]);
+    KorbObject *const o = VAL2OBJ(ov);
+    korb_value *const d = korb_obj_iv(o);
+    for (uint32_t i = 0; i < argc; i++) ARO_STORE(c, o, &d[i], base[i]);   /* the rest stay nil */
+    o->shape_id = shape;
+    return RESULT_OK(ov);
 }
 RESULT
 korb_new_entry_run(CTX *c, korb_value *slots, const uint32_t argc)
@@ -714,6 +748,8 @@ korb_new_entry_run(CTX *c, korb_value *slots, const uint32_t argc)
         }
         if (argc == 0 && init->kind == KORB_METHOD_CFUNC && init->rfn == korb_m_lit_nil)
             return RESULT_OK(korb_obj_alloc_plain(c, slots, &base[-1]));   /* Object#initialize: nothing runs */
+        if (init->kind == KORB_METHOD_CFUNC && init->rfn == korb_m_struct_initialize && korb_new_struct_ok(k, slots, argc))
+            return korb_new_struct_fill(c, slots, argc, k->struct_shape);
     }
     return korb_new_entry_slow(c, slots, argc);
 }
@@ -724,9 +760,21 @@ korb_new_entry_install(struct korb_vm *const vm, struct korb_inlcache *const ic,
 {
     if (ic->klass != klass || klass == KORB_NIL || init == NULL || VAL2CLASS(cls)->new_init != init ||
         argc >= sizeof vm->new_entries / sizeof vm->new_entries[0]) return;
+    const bool strct = init->kind == KORB_METHOD_CFUNC && init->rfn == korb_m_struct_initialize;
     if (!((init->kind == KORB_METHOD_ISEQ && init->is_simple && init->simple_entry != NULL && (uint32_t)init->params_cnt == argc) ||
-          (argc == 0 && init->kind == KORB_METHOD_CFUNC && init->rfn == korb_m_lit_nil && !(vm->trace_mask & KORB_TRE_CFUNCS))))
+          (argc == 0 && init->kind == KORB_METHOD_CFUNC && init->rfn == korb_m_lit_nil && !(vm->trace_mask & KORB_TRE_CFUNCS)) || strct))
         return;
+    if (strct) {   /* members are fixed: the full shape once, and every instance's values allocated with it */
+        KorbClass *const k = VAL2CLASS(cls);
+        const KorbArray *const mem = VAL2ARY(k->members);
+        if (mem->len > 255 || argc > mem->len || k->struct_kwinit == 1) return;   /* those always take korb_send_impl */
+        if (k->struct_shape == 0) {
+            uint32_t sh = 1;   /* the root (korb_obj_new) */
+            for (uint32_t i = 0; i < mem->len; i++) sh = korb_shape_transition(vm, sh, SYM2ID(korb_member_ivar_sym(vm, korb_ary_ptr(mem)[i])));
+            k->struct_shape = sh;
+        }
+        if (k->ivar_hint < mem->len) k->ivar_hint = (uint8_t)mem->len;
+    }
     if (vm->new_entries[argc] == NULL) vm->new_entries[argc] = ALLOC_node_new_entry(argc);
     ic->body = vm->new_entries[argc]; ic->ekey = klass;
 }

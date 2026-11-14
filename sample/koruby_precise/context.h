@@ -871,7 +871,9 @@ typedef struct KorbClass {
     uint8_t  is_main;                /* the singleton of a `main` (top-level self) */
     uint32_t new_kind_serial;        /* method_serial the new_kind above was classified at: a later `def self.new`
                                       * (or an rspec stub) turns a plain class into a special one */
-    struct korb_method *new_init;    /* EXPERIMENT NEWFAST: the initialize a new_kind 1 class's new runs, as of new_kind_serial (node_new_entry's check) */
+    struct korb_method *new_init;    /* EXPERIMENT NEWFAST: the initialize a new_kind 1 class's (or a plain Struct class's built-in) new runs,
+                                      * as of new_kind_serial (node_new_entry's check) */
+    uint32_t struct_shape;           /* EXPERIMENT NEWFAST: a Struct class's: the shape of an instance with every member set (0: not yet) */
     uint8_t  sp_undef_known, sp_undef_ans;   /* korb_method_undefed_p's answer for new / send / __send__ / public_send
                                       * (bits 0..3), valid while sp_undef_serial == the vm's method_serial */
     uint32_t sp_undef_serial;
