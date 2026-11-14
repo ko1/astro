@@ -117,6 +117,10 @@ typedef struct ASTroGC {
     size_t            gray_cnt;
     size_t            gray_capa;
 } ASTroGC;
+ARO_GC_FRONT_CHECK();
+_Static_assert(ARO_GC_FRONT_BLOCK_BYTES == BLOCK_BYTES && ARO_GC_FRONT_MEDIUM_MAX == MEDIUM_MAX &&
+               sizeof(AroGcFrontBlock) == sizeof(BlockMeta) && offsetof(AroGcFrontBlock, starts) == offsetof(BlockMeta, starts),
+               "gc.h's inline fast path");
 
 #define cur_epoch         (gc->cur_epoch)
 #define arena_base        (gc->arena_base)

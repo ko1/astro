@@ -86,8 +86,10 @@ korb_value korb_not_ref(korb_value v, const char *file, int line)
 }
 #endif
 
-void *
-korb_alloc(CTX *c, korb_value *slots, size_t size, unsigned int type)
+/* EXPERIMENT ALLOCINL: korb_alloc's body with the backend's bump fast path (gc.h), for the callers whose size
+ * and type are constants */
+static inline __attribute__((always_inline)) void *
+korb_alloc_inl(CTX *c, korb_value *slots, const size_t size, const unsigned int type)
 {
     ASTRO_ASSERT(slots >= c->slots && slots <= c->slots_limit);
     c->slots_top = slots;                 /* publish: live values are below */
@@ -103,19 +105,18 @@ korb_alloc(CTX *c, korb_value *slots, size_t size, unsigned int type)
      * and zero the tail so a VALUE_ARRAY's gc_size-derived edge scan reads a nil
      * phantom slot rather than garbage. */
     const size_t asize = size < 16 ? 16 : size;
-#if BARUBY_GC == 5
-    korb_value v = (korb_value)(uintptr_t)aro_gc_alloc_inline(c, asize);   /* EXPERIMENT acct43: bump inlined; may collect */
-#else
-    korb_value v = aro_gc_alloc(c, asize);     /* may collect; scans [slots, slots_top) */
-#endif
-    AroObjectHeader *h = (AroObjectHeader *)(uintptr_t)v;
-    h->flags = (uint16_t)type;
+    AroObjectHeader *const h = aro_gc_alloc_inline_f(c, asize, (uint16_t)type);   /* may collect; scans [slots, slots_top) */
     if (asize > size) memset((char *)h + size, 0, asize - size);
     /* GC.stat(:total_allocated_objects): CRuby keeps these payloads out of the object count */
     const unsigned int t = type & KORB_OBJ_TYPE_MASK;
     ((korb_value *)(void *)h)[1] = c->vm->type_klass[t];   /* a payload's is 0: the zero it was allocated with */
     ARO_GC_COMMON(c)->stats.total_objects -= (size_t)((t == KORB_OBJ_VALUE_ARRAY) | (t == KORB_OBJ_STR_BUF));
     return h;
+}
+void *
+korb_alloc(CTX *c, korb_value *slots, size_t size, unsigned int type)
+{
+    return korb_alloc_inl(c, slots, size, type);
 }
 /* v's decimal digits into b (24 bytes: no NUL), their count; for the places that printf'd "%lld" (§20.41) */
 static uint32_t
@@ -138,8 +139,7 @@ korb_alloc_nofill_inl(CTX *c, korb_value *slots, const size_t size, const unsign
     c->slots_top = slots;
     if (UNLIKELY(slots > c->slots_high_water)) c->slots_high_water = slots;
     const size_t asize = size < 16 ? 16 : size;   /* the forward overlay, as korb_alloc */
-    AroObjectHeader *const h = (AroObjectHeader *)(uintptr_t)aro_gc_alloc_byte(c, asize);
-    h->flags = (uint16_t)type;
+    AroObjectHeader *const h = aro_gc_alloc_byte_inline_f(c, asize, (uint16_t)type);   /* EXPERIMENT ALLOCINL */
     if (asize > size) memset((char *)h + size, 0, asize - size);
     const unsigned int t = type & KORB_OBJ_TYPE_MASK;
     ((korb_value *)(void *)h)[1] = c->vm->type_klass[t];
@@ -149,7 +149,7 @@ korb_alloc_nofill_inl(CTX *c, korb_value *slots, const size_t size, const unsign
     }
     return h;
 }
-static void *
+static inline __attribute__((always_inline)) void *   /* EXPERIMENT ALLOCINL: inline at every site */
 korb_alloc_nofill(CTX *c, korb_value *slots, const size_t size, const unsigned int type)
 {
     return korb_alloc_nofill_inl(c, slots, size, type);
@@ -249,7 +249,7 @@ korb_str_cat(CTX *c, korb_value *slots, korb_ref sref, const char *src, uint32_t
 RESULT
 korb_float_box(CTX *c, korb_value *slots, double d)
 {
-    KorbFloat *f = korb_alloc(c, slots, sizeof(KorbFloat), KORB_OBJ_FLOAT);
+    KorbFloat *f = korb_alloc_inl(c, slots, sizeof(KorbFloat), KORB_OBJ_FLOAT);
     f->val = d;
     return RESULT_OK((korb_value)f);
 }
@@ -2053,9 +2053,13 @@ korb_ary_new(CTX *c, korb_value *slots, uint32_t capa)
 {
     if (capa <= KORB_ARY_EMBED_MAX) {   /* small: the elements live in the object (one allocation) */
         if (capa < KORB_ARY_EMBED_MIN) capa = KORB_ARY_EMBED_MIN;
-        KorbArray *const a = korb_alloc(c, slots, KORB_ARY_DATA_OFF + (size_t)capa * sizeof(korb_value), KORB_OBJ_ARRAY);
+        /* EXPERIMENT ALLOCINL: every field is set here, so no generic zero fill */
+        KorbArray *const a = korb_alloc_nofill(c, slots, KORB_ARY_DATA_OFF + (size_t)capa * sizeof(korb_value), KORB_OBJ_ARRAY);
         a->len = 0;
-        a->capa = capa;                     /* zero-init = nil */
+        a->capa = capa;
+        korb_value *const d = (korb_value *)(uintptr_t)((char *)a + KORB_ARY_DATA_OFF);
+        d[0] = 0; d[1] = 0; d[2] = 0;   /* zero = nil; capa >= KORB_ARY_EMBED_MIN */
+        for (size_t i = KORB_ARY_EMBED_MIN; i < capa; i++) { d[i] = 0; __asm__("" : "+r"(i)); }   /* stores, not rep stos */
         ARO_STORE(c, a, (korb_value *)(uintptr_t)&a->items_priv, (korb_value)(uintptr_t)a);
         return RESULT_OK((korb_value)a);
     }
@@ -2063,7 +2067,7 @@ korb_ary_new(CTX *c, korb_value *slots, uint32_t capa)
     KorbArrayItems *it = korb_alloc(c, slots, KORB_ARY_DATA_OFF + (size_t)capa * sizeof(korb_value),
                                     KORB_OBJ_VALUE_ARRAY);   /* padded so the elements sit where an inline array's do */
     korb_ref itref = SLOTS_PUSH(slots, (korb_value)it);
-    KorbArray *a = korb_alloc(c, slots, sizeof(KorbArray), KORB_OBJ_ARRAY);
+    KorbArray *a = korb_alloc_inl(c, slots, sizeof(KorbArray), KORB_OBJ_ARRAY);
     it = (KorbArrayItems *)(uintptr_t)KORB_REF_GET(itref);   /* re-read after GC */
     a->len = 0;
     a->capa = capa;
@@ -2255,7 +2259,7 @@ korb_hash_new(CTX *c, korb_value *slots, uint32_t capa)
 {
     if (capa < 4) capa = 4;
     if (capa <= KORB_HASH_EMBED_MAX) {   /* small: the pairs follow the object (items_priv = the Hash itself) */
-        KorbHash *const h = korb_alloc(c, slots, KORB_HASH_DATA_OFF + (size_t)capa * 2 * sizeof(korb_value), KORB_OBJ_HASH);
+        KorbHash *const h = korb_alloc_inl(c, slots, KORB_HASH_DATA_OFF + (size_t)capa * 2 * sizeof(korb_value), KORB_OBJ_HASH);
         h->len = 0;
         h->capa = capa;
         ARO_STORE(c, h, (korb_value *)(uintptr_t)&h->items_priv, (korb_value)(uintptr_t)h);

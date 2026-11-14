@@ -136,6 +136,8 @@ typedef struct ASTroGC {
     bool   force_promote;     /* during major-fold-young: ignore age */
     bool   scan_saw_young;
 } ASTroGC;
+ARO_GC_FRONT_CHECK();
+_Static_assert(ARO_GC_FRONT_YOUNG_BYTES == NURSERY_BYTES && ARO_GC_FRONT_MEDIUM_MAX == MEDIUM_MAX, "gc.h's inline fast path");
 
 #define cur_epoch             (gc->cur_epoch)
 #define in_minor              (gc->in_minor)

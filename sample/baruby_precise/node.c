@@ -244,8 +244,7 @@ INIT(void)
 static inline BaByteData *
 baruby_bytes_new(CTX *c, uint32_t capa)
 {
-    BaByteData *bd = (BaByteData *)aro_gc_alloc_byte_raw(c, sizeof(BaByteData) + capa);
-    bd->head.flags = OBJ_BYTE_DATA;
+    BaByteData *bd = (BaByteData *)aro_gc_alloc_byte_inline_f(c, sizeof(BaByteData) + capa, OBJ_BYTE_DATA);
     return bd;
 }
 
@@ -254,17 +253,15 @@ baruby_ary_new(CTX *c, uint32_t capa)
 {
     VALUE ret;
     ARO_ROOT_SCOPE_START(c, r, 1) {
-        ARO_ROOT(r, 0) = aro_gc_alloc(c, sizeof(BaArray));
+        ARO_ROOT(r, 0) = (VALUE)(uintptr_t)aro_gc_alloc_inline_f(c, sizeof(BaArray), OBJ_ARRAY);
         BaArray *a = VAL2ARY(c, ARO_ROOT(r, 0));
-        a->head.flags = OBJ_ARRAY;
         a->len = 0;
         a->capa = capa;
         if (capa) {
             size_t items_sz = sizeof(BaArrayItems) + capa * sizeof(VALUE);
             /* items is stored in a->items (raw typed-ptr field), not a
              * scrambled VALUE slot — use _raw to avoid double-encode. */
-            BaArrayItems *items = (BaArrayItems *)aro_gc_alloc_raw(c, items_sz);
-            items->head.flags = OBJ_VALUE_ARRAY;
+            BaArrayItems *items = (BaArrayItems *)aro_gc_alloc_inline_f(c, items_sz, OBJ_VALUE_ARRAY);
             a = VAL2ARY(c, ARO_ROOT(r, 0));   // reload after potential GC
             ARO_STORE(c, a, &a->items, (VALUE)items);
         } else {
@@ -330,7 +327,7 @@ VALUE
 baruby_str_new(CTX *c, const char *bytes, uint32_t len)
 {
     VALUE *sp = c->sp;
-    sp[0] = aro_gc_alloc(c, sizeof(BaString));
+    sp[0] = (VALUE)(uintptr_t)aro_gc_alloc_inline_f(c, sizeof(BaString), OBJ_STRING);
     BaString *s = VAL2STR(c, sp[0]);
     s->head.flags = OBJ_STRING;
     s->len = len;
@@ -363,7 +360,7 @@ VALUE
 baruby_str_slice(CTX *c, VALUE *src_ref, uint32_t offset, uint32_t len)
 {
     VALUE *sp = c->sp;
-    sp[0] = aro_gc_alloc(c, sizeof(BaString));
+    sp[0] = (VALUE)(uintptr_t)aro_gc_alloc_inline_f(c, sizeof(BaString), OBJ_STRING);
     BaString *r = VAL2STR(c, sp[0]);
     r->head.flags = OBJ_STRING;
     r->len = len;
@@ -453,7 +450,7 @@ baruby_str_repeat(CTX *c, VALUE *sv_ref, intptr_t n)
     const BaString *s = VAL2STR(c, *sv_ref);
     uint64_t total = (uint64_t)s->len * (uint64_t)n;
     if (total > UINT32_MAX) total = UINT32_MAX;
-    sp[0] = aro_gc_alloc(c, sizeof(BaString));
+    sp[0] = (VALUE)(uintptr_t)aro_gc_alloc_inline_f(c, sizeof(BaString), OBJ_STRING);
     BaString *r = VAL2STR(c, sp[0]);
     s = VAL2STR(c, *sv_ref);   // reload after alloc
     r->head.flags = OBJ_STRING;
@@ -642,7 +639,7 @@ baruby_str_concat(CTX *c, VALUE *av_ref, VALUE *bv_ref)
     uint32_t b_len = VAL2STR(c, *bv_ref)->len;
     uint32_t total = a_len + b_len;
 
-    sp[0] = aro_gc_alloc(c, sizeof(BaString));
+    sp[0] = (VALUE)(uintptr_t)aro_gc_alloc_inline_f(c, sizeof(BaString), OBJ_STRING);
     BaString *r = VAL2STR(c, sp[0]);
     r->head.flags = OBJ_STRING;
     r->len = total;

@@ -31,6 +31,7 @@ typedef struct ASTroGC {
     char *region_top;
     char *region_end;
 } ASTroGC;
+ARO_GC_FRONT_CHECK();
 
 const char *aro_gc_backend_name = "bump";
 
