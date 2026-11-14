@@ -25480,9 +25480,14 @@ korb_ctx_new(void)
             korb_re_sync_floor(c);
         }
         else {
+#ifdef KORB_WASI
+            extern char __stack_low;   /* wasm-ld: the bottom of the shadow stack */
+            c->cstack_limit = &__stack_low + ((size_t)2 << 20);
+#else
             char here;
             c->cstack_limit = &here - ((size_t)6 << 20);   /* fallback: ~6 MiB below */
-    korb_re_sync_floor(c);
+#endif
+            korb_re_sync_floor(c);
         }
     }
 
