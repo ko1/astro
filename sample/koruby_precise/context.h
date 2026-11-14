@@ -871,6 +871,9 @@ typedef struct KorbClass {
     uint8_t  is_main;                /* the singleton of a `main` (top-level self) */
     uint32_t new_kind_serial;        /* method_serial the new_kind above was classified at: a later `def self.new`
                                       * (or an rspec stub) turns a plain class into a special one */
+    struct korb_method *new_init;    /* EXPERIMENT NEWFAST: the initialize a new_kind 1 class's (or a plain Struct class's built-in) new runs,
+                                      * as of new_kind_serial (node_new_entry's check) */
+    uint32_t struct_shape;           /* EXPERIMENT NEWFAST: a Struct class's: the shape of an instance with every member set (0: not yet) */
     uint8_t  sp_undef_known, sp_undef_ans;   /* korb_method_undefed_p's answer for new / send / __send__ / public_send
                                       * (bits 0..3), valid while sp_undef_serial == the vm's method_serial */
     uint32_t sp_undef_serial;
@@ -1962,6 +1965,7 @@ struct korb_vm {
         struct korb_method *m; korb_value def_class; struct Node *body;
         uint32_t mid, argc;   /* a splat / empty-** site calls with several argc: the entry is this one's */
     } *ptab;
+    struct Node *new_entries[8];     /* EXPERIMENT NEWFAST: node_new_entry for `Klass.new` of argc arguments, made at the first fill */
 };
 #define KORB_PTAB_N 4096u
 void korb_ic_flush_all(struct korb_vm *vm);   /* korb_runtime.c */

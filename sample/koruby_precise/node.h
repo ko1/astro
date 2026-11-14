@@ -1357,6 +1357,7 @@ RESULT korb_call_ret_cold_e(CTX *c, RESULT r, const korb_value *slots, uint32_t 
 RESULT korb_entry_exit(CTX *c, korb_value *top, uint32_t locals_cnt, RESULT r);   /* sdi28: node_simple_entry's slow exit (base = top - locals_cnt) */
 RESULT korb_dm_entry_run(CTX *c, korb_value *slots, uint32_t argc);   /* node_dm_entry's body (korb_send.c) */
 RESULT korb_dm_entry_disp(CTX *c, NODE *n, korb_value *slots);   /* node_dm_entry's dispatcher (korb_dm_entry_make) */
+RESULT korb_new_entry_run(CTX *c, korb_value *slots, uint32_t argc);   /* node_new_entry's body (korb_send.c), EXPERIMENT NEWFAST */
 RESULT korb_entry_overflow(CTX *c, korb_value *slots);   /* sdi28: node_simple_entry's stack overflow */
 /* the C stack's soft guard (korb_runtime.c): a PROT_NONE page under cstack_limit stands in for node_simple_entry's rsp compare */
 #define KORB_SIGSTK_HDR 64                                    /* the alternate signal stack's header: the CTX the fault handler serves */
@@ -1844,6 +1845,7 @@ korb_tyhint_of(const struct Node *n)
 typedef uint32_t korb_sitehint_t;
 extern const struct NodeKind kind_node_send;   /* node_alloc.c */
 extern const struct NodeKind kind_node_call;   /* node_alloc.c */
+extern const struct NodeKind kind_node_new_entry;   /* node_alloc.c (EXPERIMENT NEWFAST) */
 enum { KORB_SH_NONE = 0, KORB_SH_ATTR_R = 1, KORB_SH_CFUNC = 3 };
 static inline korb_sitehint_t
 korb_sitehint_of(const struct Node *n)
