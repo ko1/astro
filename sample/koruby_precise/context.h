@@ -1713,6 +1713,7 @@ struct korb_vm {
                               * a define_method body IS a method, but only at run time. */
     uint32_t mid_band, mid_bor, mid_bxor, mid_shl, mid_shr;   /* bit-op dispatch fallbacks (avoid per-call korb_intern) */
     uint32_t mid_eq;                                          /* "==" — node_eq/node_neq user-object dispatch (avoid per-call korb_intern) */
+    struct korb_inlcache *op_ic;                              /* EXPERIMENT OPALL: [enum korb_opic] a user binary operator's cache */
     uint32_t ss_ids[9];                                       /* EXPERIMENT SSCAN: strscan.rb ivar names, interned on first use (0 = not yet) */
     uint32_t ss_shape[9], ss_slot[9];                         /* EXPERIMENT SSCAN: the last scanner shape each name was found in */
     uint32_t mid_hash;                                        /* "hash" — Array#hash / Hash#hash deciding per element */
