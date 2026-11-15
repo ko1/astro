@@ -156,9 +156,11 @@ static __attribute__((cold, noinline)) void agre_arm_deadline(CTX *c) {
     astrogre_bt_next(c);
 }
 
+/* EXPERIMENT REFLOOR: the search with the C-stack floor handed in (0 = this thread's own): a host that knows the
+ * floor of the stack it runs on passes it per call, instead of a thread-local write before and a read here. */
 bool
-astrogre_search_from(astrogre_pattern *p, const char *str, size_t len,
-                     size_t start_from, astrogre_match_t *out)
+astrogre_search_from_floor(astrogre_pattern *p, const char *str, size_t len,
+                           size_t start_from, astrogre_match_t *out, uintptr_t floor)
 {
     /* Explicit field init.  CTX = {0} would zero ~600 bytes per call
      * (mainly the 32-entry capture arrays); but starts[]/ends[] are
@@ -184,7 +186,7 @@ astrogre_search_from(astrogre_pattern *p, const char *str, size_t len,
     c.ret_top      = NULL;
     if (p->sub_chains_n) { memset(c.open_cnt, 0, sizeof c.open_cnt); memset(c.cap_lvl, 0, sizeof c.cap_lvl); }
     c.sub_depth    = 0;
-    c.stack_base  = astrogre_stack_floor();   /* absolute low address the guard must not cross */
+    c.stack_base  = floor ? floor : astrogre_stack_floor();   /* absolute low address the guard must not cross */
     c.stack_limit = 0;                        /* unused now (guard compares against stack_base directly) */
     c.stack_overflow = false;                 /* set by the floor guard; surfaced via out->overflow */
 
@@ -264,6 +266,13 @@ astrogre_search_from(astrogre_pattern *p, const char *str, size_t len,
         }
     }
     return r;
+}
+
+bool
+astrogre_search_from(astrogre_pattern *p, const char *str, size_t len,
+                     size_t start_from, astrogre_match_t *out)
+{
+    return astrogre_search_from_floor(p, str, len, start_from, out, 0);
 }
 
 bool

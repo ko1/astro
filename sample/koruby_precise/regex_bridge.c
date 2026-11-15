@@ -84,11 +84,11 @@ static astrogre_pattern *kre_get(const char *pat, size_t patlen, unsigned flags)
     return e ? e->p : NULL;
 }
 /* Run `p` over str[start..] into *out (the body of koruby_re_exec). */
-static int kre_run(astrogre_pattern *p, const char *str, size_t slen, size_t start, koruby_re_match *out) {
+static int kre_run(astrogre_pattern *p, const char *str, size_t slen, size_t start, koruby_re_match *out, const uintptr_t floor) {
     astrogre_match_t m;
     m.matched = false; m.n_groups = 0;
     m.overflow = false;
-    bool ok = astrogre_search_from(p, str, slen, start, &m);
+    bool ok = astrogre_search_from_floor(p, str, slen, start, &m, floor);
     /* Honest failure: the engine bailed on a branch at the C-stack floor and
      * never found a match elsewhere.  Report -2 so the host raises RegexpError
      * rather than passing off a stack-overflow as a real "no match". */
@@ -118,7 +118,14 @@ int koruby_re_handle(const char *pat, size_t patlen, unsigned flags, unsigned *s
 __attribute__((visibility("default")))
 int koruby_re_exec_h(unsigned slot, unsigned gen, const char *str, size_t slen, size_t start, koruby_re_match *out) {
     if (slot >= KRE_CACHE_SLOTS || g_cache[slot].gen != gen || g_cache[slot].p == NULL) return -3;
-    return kre_run(g_cache[slot].p, str, slen, start, out);
+    return kre_run(g_cache[slot].p, str, slen, start, out, 0);
+}
+
+/* EXPERIMENT REFLOOR: koruby_re_exec_h with the caller's C-stack floor (0 = the one set by koruby_re_set_stack_floor) */
+__attribute__((visibility("default")))
+int koruby_re_exec_hf(unsigned slot, unsigned gen, const char *str, size_t slen, size_t start, koruby_re_match *out, const void *floor) {
+    if (slot >= KRE_CACHE_SLOTS || g_cache[slot].gen != gen || g_cache[slot].p == NULL) return -3;
+    return kre_run(g_cache[slot].p, str, slen, start, out, (uintptr_t)floor);
 }
 
 /* Search `str[start..]` for `pat` (compiled with prism-compatible `flags`).
@@ -133,7 +140,7 @@ int koruby_re_exec(const char *pat, size_t patlen, unsigned flags,
                    const char *str, size_t slen, size_t start, koruby_re_match *out) {
     astrogre_pattern *p = kre_get(pat, patlen, flags);
     if (p == NULL) return -1;
-    return kre_run(p, str, slen, start, out);
+    return kre_run(p, str, slen, start, out, 0);
 }
 
 /* Number of capture groups (excluding group 0) for `pat`; -1 on compile error. */

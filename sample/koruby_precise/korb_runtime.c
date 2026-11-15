@@ -5352,7 +5352,7 @@ static inline void korb_re_match_copy(korb_re_match_t *restrict d, const korb_re
 }
 typedef int (*korb_re_exec_fn_t)(const char *, size_t, unsigned, const char *, size_t, size_t, korb_re_match_t *);
 typedef int (*korb_re_handle_fn_t)(const char *, size_t, unsigned, unsigned *, unsigned *);
-typedef int (*korb_re_exec_h_fn_t)(unsigned, unsigned, const char *, size_t, size_t, korb_re_match_t *);
+typedef int (*korb_re_exec_h_fn_t)(unsigned, unsigned, const char *, size_t, size_t, korb_re_match_t *, const void *);   /* koruby_re_exec_hf (EXPERIMENT REFLOOR) */
 typedef const char *(*korb_re_named_fn_t)(const char *, size_t, unsigned, int, int *);
 typedef int (*korb_re_name_groups_fn_t)(const char *, size_t, unsigned, const char *, size_t, int *, int);
 typedef int (*korb_re_valid_fn_t)(const char *, size_t, unsigned);
@@ -5395,11 +5395,11 @@ extern const char *koruby_re_error(void);
 extern const char *koruby_re_warning(void);
 extern void koruby_re_set_timeout(double);
 extern int koruby_re_handle(const char *, size_t, unsigned, unsigned *, unsigned *);
-extern int koruby_re_exec_h(unsigned, unsigned, const char *, size_t, size_t, void *);
+extern int koruby_re_exec_hf(unsigned, unsigned, const char *, size_t, size_t, void *, const void *);
 static korb_re_exec_fn_t korb_re_load(struct korb_vm *vm) {
     if (vm->re_fn == NULL) {
         vm->re_handle_fn = (void *)koruby_re_handle;
-        vm->re_exec_h_fn = (void *)koruby_re_exec_h;
+        vm->re_exec_h_fn = (void *)koruby_re_exec_hf;
         vm->re_fn       = (void *)koruby_re_exec;
         vm->re_named_fn = (void *)koruby_re_named;
         vm->re_name_groups_fn = (void *)koruby_re_name_groups;
@@ -5424,7 +5424,7 @@ static korb_re_exec_fn_t korb_re_load(struct korb_vm *vm) {
         vm->re_warn_fn  = h ? dlsym(h, "koruby_re_warning") : NULL;
         vm->re_timeout_fn = h ? dlsym(h, "koruby_re_set_timeout") : NULL;
         vm->re_handle_fn = h ? dlsym(h, "koruby_re_handle") : NULL;
-        vm->re_exec_h_fn = h ? dlsym(h, "koruby_re_exec_h") : NULL;
+        vm->re_exec_h_fn = h ? dlsym(h, "koruby_re_exec_hf") : NULL;
         if (vm->re_handle_fn == NULL || vm->re_exec_h_fn == NULL) vm->re_handle_fn = vm->re_exec_h_fn = NULL;
         if (vm->re_fn == NULL) vm->re_fn = (void *)(korb_sword_t)-1;   /* mark load failure */
     }
@@ -18310,6 +18310,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_REGEXP, "hash", korb_m_re_hash, 0);
     korb_def_cmethod(c, KORB_C_REGEXP, "__match_byte", korb_m_re_match_byte, 2);   /* strscan: byte-offset match */
     korb_def_cmethod(c, KORB_C_REGEXP, "_ss_scan", korb_m_re_ss_scan, 2);
+    korb_def_cmethod(c, KORB_C_STRING, "_ss_scan", korb_m_str_ss_scan, 2);   /* EXPERIMENT SSSTR */
+    korb_def_cmethod(c, KORB_C_CLASS, "__ss_install", korb_m_class_ss_install, 0);   /* EXPERIMENT SSCF */
     korb_def_cmethod(c, KORB_C_REGEXP, "_ss_g_set", korb_m_re_ss_g_set, 1);   /* EXPERIMENT SSCAN */   /* EXPERIMENT SSCAN: strscan scan / skip hit (public: a send of a private one built an argument Array) */
     korb_def_cmethod(c, KORB_C_STRING, "__enc_idx", korb_m_str_enc_idx, 0);   /* EXPERIMENT SSCAN */
     korb_def_cmethod(c, KORB_C_REGEXP, "__init_pattern", korb_m_re_init_pattern, -1);   /* the prelude's #initialize calls this */

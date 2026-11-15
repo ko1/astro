@@ -261,6 +261,7 @@ static inline bool korb_re_enc_pinned(korb_value re)
 static RESULT korb_re_check_enc(CTX *c, korb_value *slots, korb_value re, korb_value subj)
 {
     const uint32_t senc = KORB_STR_ENC(subj);
+    if ((VAL2RE(re)->flags & 128u) && senc == KORB_ENC_BINARY) return RESULT_OK(KORB_NIL);   /* EXPERIMENT RENBIN: /n on a binary subject passes every rule below; no walk of the source per match */
     bool re_fixed = false, re_known = false;
     uint32_t renc = korb_re_enc_idx(c->vm, re, &re_fixed, &re_known);
     if (!re_fixed && renc == KORB_ENC_UTF8 && KORB_STRING_P(VAL2RE(re)->source) && korb_str_bytes_ascii(VAL2RE(re)->source))
@@ -679,7 +680,7 @@ static RESULT korb_re_run(CTX *c, korb_value *slots, korb_value re, korb_value s
     if (UNLIKELY(!KORB_REGEXP_P(re) || !KORB_STRING_P(subj))) return RESULT_OK(KORB_FALSE);
     const korb_re_exec_fn_t fn = korb_re_load(c->vm);
     if (UNLIKELY(fn == NULL)) return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "Regexp engine (koruby_regex.so) unavailable");
-    korb_re_sync_floor(c);   /* lazy first-load happens above; make sure the floor is set for THIS stack */
+    /* EXPERIMENT REFLOOR: the handle path hands this stack's floor to the engine per call; the other paths set it first */
     /* Also gate on the SUBJECT: rule 2 (ASCII-incompatible subject) does not
      * depend on the pattern, so a plain ASCII regexp must reach the check too. */
     const bool sb_subj = KORB_ENC_SB(c->vm, KORB_STR_ENC(subj));
@@ -687,6 +688,7 @@ static RESULT korb_re_run(CTX *c, korb_value *slots, korb_value re, korb_value s
     if (UNLIKELY(korb_re_enc_pinned(re) || KORB_STR_ENC(subj) >= KORB_ENC_OTHER_MIN)) {
         CHECK(korb_re_check_enc(c, slots, re, subj));
         if (KORB_STR_ENC(subj) >= KORB_ENC_OTHER_MIN && KORB_STRING_P(VAL2RE(re)->source)) {
+            korb_re_sync_floor(c);
             const RESULT wr = korb_re_run_wide(c, slots, re, subj, startb, m, fn);
             if (wr.state != KORB_NORMAL || wr.value != KORB_NIL) return wr;
         }
@@ -698,7 +700,7 @@ static RESULT korb_re_run(CTX *c, korb_value *slots, korb_value re, korb_value s
      * codepoint.  So `.` on a binary string consumes one byte, not a codepoint. */
     unsigned eff_flags = VAL2RE(re)->flags;
     if (sb_subj && !(eff_flags & (512u | KORB_RE_U8FIX))) eff_flags |= 128u;   /* a UTF-8-fixed pattern passed korb_re_check_enc: the subject is ASCII */
-    if (UNLIKELY(KORB_STR_ENC(VAL2RE(re)->source) != KORB_ENC_UTF8) && korb_re_pat_bytewise_p(c->vm, re)) eff_flags |= 128u;
+    if (!(eff_flags & 128u) && UNLIKELY(KORB_STR_ENC(VAL2RE(re)->source) != KORB_ENC_UTF8) && korb_re_pat_bytewise_p(c->vm, re)) eff_flags |= 128u;   /* EXPERIMENT RENBIN: already byte-wise = nothing to decide */
     eff_flags &= ~KORB_RE_DERIVED;
     /* The Regexp keeps the engine's handle for (source, eff_flags): the per-match re-hash / memcmp of the
      * source (railsbench: kre_get 0.6% of cycles) goes away; a stale handle (-3: the slot was reused) is re-taken. */
@@ -706,19 +708,21 @@ static RESULT korb_re_run(CTX *c, korb_value *slots, korb_value re, korb_value s
     KorbRegexp *const rp = VAL2RE(re);
     if (LIKELY(c->vm->re_exec_h_fn != NULL)) {
         if (LIKELY(rp->rvalid && rp->rflags == eff_flags))
-            rc = ((korb_re_exec_h_fn_t)c->vm->re_exec_h_fn)(rp->rslot, rp->rgen, korb_str_ptr(s), s->len, startb, m);
+            rc = ((korb_re_exec_h_fn_t)c->vm->re_exec_h_fn)(rp->rslot, rp->rgen, korb_str_ptr(s), s->len, startb, m, c->cstack_limit);
         if (rc == -3) {
             /* a Regexp.new(timeout:) never keeps a handle, so its matches all come here */
-            if (UNLIKELY(rp->timeout != KORB_NIL))
+            if (UNLIKELY(rp->timeout != KORB_NIL)) {
+                korb_re_sync_floor(c);
                 return korb_re_run_timed(c, slots, rp, pat, eff_flags, s, startb, m, fn);
+            }
             unsigned slot, gen;
             if (((korb_re_handle_fn_t)c->vm->re_handle_fn)(korb_str_ptr(pat), pat->len, eff_flags, &slot, &gen) == 0) {
                 rp->rslot = slot; rp->rgen = gen; rp->rflags = eff_flags; rp->rvalid = 1;
-                rc = ((korb_re_exec_h_fn_t)c->vm->re_exec_h_fn)(slot, gen, korb_str_ptr(s), s->len, startb, m);
+                rc = ((korb_re_exec_h_fn_t)c->vm->re_exec_h_fn)(slot, gen, korb_str_ptr(s), s->len, startb, m, c->cstack_limit);
             }
         }
     }
-    if (rc == -3) rc = fn(korb_str_ptr(pat), pat->len, eff_flags, korb_str_ptr(s), s->len, startb, m);
+    if (rc == -3) { korb_re_sync_floor(c); rc = fn(korb_str_ptr(pat), pat->len, eff_flags, korb_str_ptr(s), s->len, startb, m); }
     if (UNLIKELY(rc < 0)) return korb_re_run_raise(c, slots, rc);
     return RESULT_OK(rc == 1 ? KORB_TRUE : KORB_FALSE);
 }
@@ -748,12 +752,13 @@ static RESULT korb_re_build_md(CTX *c, korb_value *slots, korb_value subj, korb_
     const int ng = m->n_groups;
     slots[2] = UNWRAP(korb_ary_new(c, slots + 3, (uint32_t)(2 * (ng + 1))));
     ARO_GC_COMMON(c)->stats.total_objects--;             /* GC.stat: internal, as CRuby's malloc'd regs */
-    korb_ref off = KORB_REF_AT(&slots[2]);
-    for (int i = 0; i <= ng; i++) {
-        CHECK(korb_ary_push_val(c, slots + 3, off, LONG2FIX(m->starts[i])));
-        CHECK(korb_ary_push_val(c, slots + 3, off, LONG2FIX(m->ends[i])));
+    {   /* EXPERIMENT MDFILL: fixnums into a fresh Array of that capacity: no barrier, no growth, no call per offset */
+        KorbArray *const oa = VAL2ARY(slots[2]);
+        korb_value *const op = korb_ary_ptr(oa);
+        for (int i = 0; i <= ng; i++) { op[2 * i] = LONG2FIX(m->starts[i]); op[2 * i + 1] = LONG2FIX(m->ends[i]); }
+        oa->len = (uint32_t)(2 * (ng + 1));
     }
-    KorbMatchData *md = korb_alloc(c, slots + 3, sizeof(KorbMatchData), KORB_OBJ_MATCHDATA);
+    KorbMatchData *md = korb_alloc_nofill(c, slots + 3, sizeof(KorbMatchData), KORB_OBJ_MATCHDATA);   /* the three edges are set below */
     ARO_STORE(c, md, (korb_value *)(uintptr_t)&md->subject, slots[0]);
     ARO_STORE(c, md, (korb_value *)(uintptr_t)&md->regexp,  slots[1]);
     ARO_STORE(c, md, (korb_value *)(uintptr_t)&md->offsets, slots[2]);
@@ -1796,24 +1801,45 @@ static korb_value korb_ss_sym(CTX *c, int k) {
     return ID2SYM(*p);
 }
 /* the scanner's ivar slot for name k (a one-entry cache per name keyed by the shape), or -1 */
-static inline int32_t korb_ss_slot(CTX *c, const KorbObject *o, int k) {
+static __attribute__((noinline)) int32_t korb_ss_slot_find(CTX *c, const KorbObject *o, int k) {
     struct korb_vm *const vm = c->vm;
     if (LIKELY(vm->ss_shape[k] == o->shape_id && vm->ss_shape[k] != 0)) return (int32_t)vm->ss_slot[k];
     const int32_t idx = korb_shape_index_cached(vm, o->shape_id, SYM2ID(korb_ss_sym(c, k)));
     if (idx >= 0) { vm->ss_shape[k] = o->shape_id; vm->ss_slot[k] = (uint32_t)idx; }
     return idx;
 }
-static inline korb_value korb_ss_iv(CTX *c, korb_value ss, int k) {
+/* EXPERIMENT SSSHAPE: every name's slot is cached for this scanner's shape: one test a call, then indexed loads */
+static inline bool korb_ss_all(const CTX *c, korb_value ss) {
+    const struct korb_vm *const vm = c->vm;
+    const uint32_t sid = VAL2OBJ(ss)->shape_id;
+    uint32_t d = 0;
+    for (int k = 0; k <= KSS_PREV; k++) d |= vm->ss_shape[k] ^ sid;
+    return d == 0 && sid != 0;
+}
+/* the five a String pattern touches (a scanner that never saw a Regexp has no @venc_* / @md_base) */
+static inline bool korb_ss_all_str(const CTX *c, korb_value ss) {
+    const uint32_t *const sh = c->vm->ss_shape;
+    const uint32_t sid = VAL2OBJ(ss)->shape_id;
+    const uint32_t d = (sh[KSS_STRING] ^ sid) | (sh[KSS_POS] ^ sid) | (sh[KSS_CPOS] ^ sid) | (sh[KSS_MD] ^ sid) | (sh[KSS_PREV] ^ sid);
+    return d == 0 && sid != 0;
+}
+static inline __attribute__((always_inline)) int32_t korb_ss_slot(CTX *c, const KorbObject *o, int k, const bool all) {
+    return LIKELY(all) ? (int32_t)c->vm->ss_slot[k] : korb_ss_slot_find(c, o, k);
+}
+static inline __attribute__((always_inline)) korb_value korb_ss_iv(CTX *c, korb_value ss, int k, const bool all) {
     const KorbObject *const o = VAL2OBJ(ss);
-    const int32_t i = korb_ss_slot(c, o, k);
+    const int32_t i = korb_ss_slot(c, o, k, all);
     return i >= 0 ? korb_obj_iv(o)[i] : KORB_NIL;
 }
 /* set an ivar the scanner already has in place (all of scan's are set by #initialize or the Ruby path first) */
-static inline RESULT korb_ss_set(CTX *c, korb_value *slots, korb_ref ssref, int k, korb_value v) {
-    KorbObject *const o = VAL2OBJ(KORB_REF_GET(ssref));
-    const int32_t i = korb_ss_slot(c, o, k);
-    if (LIKELY(i >= 0)) { ARO_STORE(c, o, &korb_obj_iv(o)[i], v); return RESULT_OK(v); }
+static __attribute__((noinline, cold)) RESULT korb_ss_set_slow(CTX *c, korb_value *slots, korb_ref ssref, int k, korb_value v) {
     return korb_ivar_set(c, slots, ssref, korb_ss_sym(c, k), v);
+}
+static inline __attribute__((always_inline)) RESULT korb_ss_set(CTX *c, korb_value *slots, korb_ref ssref, int k, korb_value v, const bool all) {
+    KorbObject *const o = VAL2OBJ(KORB_REF_GET(ssref));
+    const int32_t i = korb_ss_slot(c, o, k, all);
+    if (LIKELY(i >= 0)) { ARO_STORE(c, o, &korb_obj_iv(o)[i], v); return RESULT_OK(v); }
+    return korb_ss_set_slow(c, slots, ssref, k, v);
 }
 static RESULT korb_m_re_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb_slice a) {
     const korb_value ss = KORB_SLICE_GET(a, 0);
@@ -1821,15 +1847,16 @@ static RESULT korb_m_re_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb_
     if (!KORB_REGEXP_P(g) || !KORB_OBJECT_P(ss) || (((const AroObjectHeader *)(uintptr_t)ss)->flags & KORB_FL_FROZEN)) return RESULT_OK(KORB_FALSE);
     slots[0] = g;
     const korb_ref self = KORB_REF_AT(&slots[0]);
-    const korb_value str = korb_ss_iv(c, ss, KSS_STRING), pos = korb_ss_iv(c, ss, KSS_POS);
-    const korb_value cpos = korb_ss_iv(c, ss, KSS_CPOS);
+    const bool all = korb_ss_all(c, ss);
+    const korb_value str = korb_ss_iv(c, ss, KSS_STRING, all), pos = korb_ss_iv(c, ss, KSS_POS, all);
+    const korb_value cpos = korb_ss_iv(c, ss, KSS_CPOS, all);
     if (!KORB_STRING_P(str) || !FIXNUM_P(pos) || (cpos != KORB_NIL && !FIXNUM_P(cpos))) return RESULT_OK(KORB_FALSE);
     const KorbString *const sp = VAL2STR(str);
     const uint32_t enc = KORB_STR_ENC(str);
     const bool utf8 = enc == KORB_ENC_UTF8;
     if (cpos != KORB_NIL && !utf8 && !KORB_ENC_SB(c->vm, enc)) return RESULT_OK(KORB_FALSE);   /* the character cursor: these two only */
-    if (korb_ss_iv(c, ss, KSS_VOK) != KORB_TRUE || korb_ss_iv(c, ss, KSS_VSIZE) != LONG2FIX((long)sp->len) ||
-        korb_ss_iv(c, ss, KSS_VEI) != LONG2FIX((long)KORB_STR_ENC(str)))
+    if (korb_ss_iv(c, ss, KSS_VOK, all) != KORB_TRUE || korb_ss_iv(c, ss, KSS_VSIZE, all) != LONG2FIX((long)sp->len) ||
+        korb_ss_iv(c, ss, KSS_VEI, all) != LONG2FIX((long)enc))
         return RESULT_OK(KORB_FALSE);
     const korb_sword_t off = FIX2LONG(pos);
     if (off < 0 || off > (korb_sword_t)sp->len) return RESULT_OK(KORB_FALSE);
@@ -1841,23 +1868,109 @@ static RESULT korb_m_re_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb_
     const korb_ref ssref = KORB_REF_AT(&slots[2]);
     if (rr.value != KORB_TRUE) {
         korb_re_set_lastmatch(c, KORB_NIL);
-        CHECK(korb_ss_set(c, slots + 3, ssref, KSS_MD, KORB_NIL));
+        CHECK(korb_ss_set(c, slots + 3, ssref, KSS_MD, KORB_NIL, all));
         return RESULT_OK(KORB_NIL);
     }
     slots[3] = UNWRAP(korb_re_build_md(c, slots + 4, slots[1], slots[0], &m));
     korb_re_set_lastmatch(c, slots[3]);
     const long b = korb_md_off(VAL2MD(slots[3]), 0, 0), e = korb_md_off(VAL2MD(slots[3]), 0, 1);
     const long blen = e - b;
-    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_MD, slots[3]));
-    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_MDBASE, LONG2FIX(0)));
-    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_PREV, LONG2FIX(off)));
-    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_POS, LONG2FIX(off + blen)));
+    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_MD, slots[3], all));
+    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_MDBASE, LONG2FIX(0), all));
+    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_PREV, LONG2FIX(off), all));
+    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_POS, LONG2FIX(off + blen), all));
     if (cpos != KORB_NIL) {
         const long nc = utf8 ? (long)korb_utf8_count(korb_str_ptr(VAL2STR(slots[1])) + b, (uint32_t)blen) : blen;
-        CHECK(korb_ss_set(c, slots + 4, ssref, KSS_CPOS, LONG2FIX(FIX2LONG(cpos) + nc)));
+        CHECK(korb_ss_set(c, slots + 4, ssref, KSS_CPOS, LONG2FIX(FIX2LONG(cpos) + nc), all));
     }
     if (KORB_SLICE_GET(a, 1) == LONG2FIX(1)) return RESULT_OK(LONG2FIX(blen));
     return korb_md_group(c, slots + 4, slots[3], 0);
+}
+
+/* korb_str_ascii_only_p for a token: a short pattern in a core encoding is checked here, not through a call */
+static inline bool korb_ss_pat_ascii(const struct korb_vm *const vm, const korb_value pat) {
+    const KorbString *const pp = VAL2STR(pat);
+    if (pp->len > 16 || KORB_STR_ENC(pat) >= KORB_ENC_OTHER_MIN) return korb_str_ascii_only_p(vm, pat);
+    const unsigned char *const y = (const unsigned char *)korb_str_ptr(pp);
+    unsigned char hi = 0;
+    for (uint32_t i = 0; i < pp->len; i++) hi |= y[i];
+    return hi < 0x80;
+}
+/* EXPERIMENT SSSTR: StringScanner#scan / #skip of a String pattern: memcmp at the cursor (CRuby strscan does the same), no Regexp.
+ * self = the pattern, a[0] = the scanner, a[1] = 0 scan | 1 skip.  @md = the matched text (the String form #getch uses). */
+static RESULT korb_m_str_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb_slice a) {
+    const korb_value ss = KORB_SLICE_GET(a, 0), pat = KORB_REF_GET(pself);
+    if (!KORB_STRING_P(pat) || !KORB_OBJECT_P(ss) || (((const AroObjectHeader *)(uintptr_t)ss)->flags & KORB_FL_FROZEN)) return RESULT_OK(KORB_FALSE);
+    const bool all = korb_ss_all_str(c, ss);
+    const korb_value str = korb_ss_iv(c, ss, KSS_STRING, all), pos = korb_ss_iv(c, ss, KSS_POS, all);
+    const korb_value cpos = korb_ss_iv(c, ss, KSS_CPOS, all);
+    if (!KORB_STRING_P(str) || !FIXNUM_P(pos) || (cpos != KORB_NIL && !FIXNUM_P(cpos))) return RESULT_OK(KORB_FALSE);
+    const KorbString *const sp = VAL2STR(str), *const pp = VAL2STR(pat);
+    const uint32_t enc = KORB_STR_ENC(str);
+    const bool utf8 = enc == KORB_ENC_UTF8;
+    if (!utf8 && !KORB_ENC_SB(c->vm, enc)) return RESULT_OK(KORB_FALSE);
+    const korb_sword_t off = FIX2LONG(pos);
+    const long blen = (long)pp->len;
+    if (off < 0 || off > (korb_sword_t)sp->len) return RESULT_OK(KORB_FALSE);
+    slots[0] = ss;
+    const korb_ref ssref = KORB_REF_AT(&slots[0]);
+    const bool mid = utf8 && off < (korb_sword_t)sp->len && ((unsigned char)korb_str_ptr(sp)[off] & 0xC0) == 0x80;   /* CRuby: no match inside a character */
+    if (!mid && enc != KORB_STR_ENC(pat) && !((enc < KORB_ENC_OTHER_MIN || korb_enc_ascii_compat_idx(c->vm, enc)) && korb_ss_pat_ascii(c->vm, pat))) return RESULT_OK(KORB_FALSE);
+    bool ne = mid || (long)sp->len - off < blen;
+    if (!ne) {   /* a token is short: compare here, not through libc */
+        const char *const x = korb_str_ptr(sp) + off, *const y = korb_str_ptr(pp);
+        if (blen <= 8) { for (long i = 0; i < blen; i++) if (x[i] != y[i]) { ne = true; break; } }
+        else ne = memcmp(x, y, (size_t)blen) != 0;
+    }
+    if (ne) {
+        CHECK(korb_ss_set(c, slots + 1, ssref, KSS_MD, KORB_NIL, all));
+        return RESULT_OK(KORB_NIL);
+    }
+    const long nc = utf8 ? (long)korb_utf8_count(korb_str_ptr(pp), (uint32_t)blen) : blen;
+    const bool skip = KORB_SLICE_GET(a, 1) == LONG2FIX(1);
+    slots[1] = str;
+    slots[2] = UNWRAP(korb_re_slice(c, slots + 3, &slots[1], off, off + blen));
+    CHECK(korb_ss_set(c, slots + 3, ssref, KSS_MD, slots[2], all));
+    CHECK(korb_ss_set(c, slots + 3, ssref, KSS_PREV, LONG2FIX(off), all));
+    CHECK(korb_ss_set(c, slots + 3, ssref, KSS_POS, LONG2FIX(off + blen), all));
+    if (cpos != KORB_NIL) CHECK(korb_ss_set(c, slots + 3, ssref, KSS_CPOS, LONG2FIX(FIX2LONG(cpos) + nc), all));
+    if (skip) return RESULT_OK(LONG2FIX(blen));
+    return korb_re_slice(c, slots + 3, &slots[1], off, off + blen);   /* not @md itself: the caller may mutate it */
+}
+
+/* EXPERIMENT SSCF: StringScanner#scan / #skip / #[] themselves (lib/ruby/strscan.rb installs them through Class#__ss_install):
+ * the hit runs without a Ruby frame; false from the C paths = the Ruby method (__scan_rb / __skip_rb / __aref_rb). */
+static RESULT korb_ss_entry(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const long mode) {
+    const korb_value pat = KORB_SLICE_GET(a, 0);
+    slots[0] = pat; slots[1] = KORB_REF_GET(self); slots[2] = LONG2FIX(mode);
+    RESULT r = RESULT_OK(KORB_FALSE);
+    if (KORB_REGEXP_P(pat)) r = korb_m_re_ss_scan(c, slots + 3, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 2));
+    else if (KORB_STRING_P(pat)) r = korb_m_str_ss_scan(c, slots + 3, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 2));
+    if (r.state != KORB_NORMAL || r.value != KORB_FALSE) return r;
+    slots[0] = KORB_REF_GET(self); slots[1] = KORB_SLICE_GET(a, 0);
+    return korb_send_impl(c, slots + 2, mode ? korb_intern_lit(c->vm, "__skip_rb", 9) : korb_intern_lit(c->vm, "__scan_rb", 9), 0, 1, NULL, NULL, NULL);
+}
+static RESULT korb_m_ss_scan_cf(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_ss_entry(c, slots, self, a, 0); }
+static RESULT korb_m_ss_skip_cf(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_ss_entry(c, slots, self, a, 1); }
+static RESULT korb_m_ss_aref_cf(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const korb_value ss = KORB_REF_GET(self), i = KORB_SLICE_GET(a, 0);
+    if (KORB_OBJECT_P(ss) && FIXNUM_P(i)) {
+        const korb_value md = korb_ss_iv(c, ss, KSS_MD, false);
+        if (KORB_MATCHDATA_P(md)) {
+            slots[0] = md; slots[1] = i;
+            return korb_m_md_aref(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 1));
+        }
+    }
+    slots[0] = KORB_REF_GET(self); slots[1] = KORB_SLICE_GET(a, 0);
+    return korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "__aref_rb", 9), 0, 1, NULL, NULL, NULL);
+}
+static RESULT korb_m_class_ss_install(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)slots; (void)a;
+    if (!KORB_CLASS_P(KORB_REF_GET(self))) return RESULT_OK(KORB_NIL);
+    korb_class_def_cfn(c, KORB_REF_GET(self), "scan", korb_m_ss_scan_cf, 1);
+    korb_class_def_cfn(c, KORB_REF_GET(self), "skip", korb_m_ss_skip_cf, 1);
+    korb_class_def_cfn(c, KORB_REF_GET(self), "[]", korb_m_ss_aref_cf, 1);
+    return RESULT_OK(KORB_NIL);
 }
 
 /* Regexp#_ss_g_set(g): remember the \\G form strscan.rb built for this pattern (EXPERIMENT SSCAN) */
@@ -2193,6 +2306,12 @@ static RESULT korb_emit_to_s(CTX *c, korb_value *slots, struct korb_bb *const ms
 static RESULT korb_m_hash_aref(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (hash.c) */
 RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, korb_value re, bool global, bool in_place, NODE *block, korb_value *def_env, korb_value *cself) {
     slots[0] = KORB_REF_GET(self); slots[1] = re;
+    if (in_place && block != NULL) {   /* EXPERIMENT GSUBNOHIT: gsub!/sub! with a block and no match: self stays, nothing to copy */
+        korb_re_match_t m0;
+        const RESULT r0 = korb_re_run(c, slots + 3, slots[1], slots[0], 0, &m0);
+        if (UNLIKELY(r0.state != KORB_NORMAL)) return r0;
+        if (r0.value != KORB_TRUE) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
+    }
     const KorbString *s0 = VAL2STR(slots[0]); const uint32_t sn = s0->len;
     char *const src = malloc(sn ? sn : 1); memcpy(src, korb_str_ptr(s0), sn);
     char *rep = NULL; uint32_t rn = 0; korb_value hashrep = KORB_NIL;

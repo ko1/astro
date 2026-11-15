@@ -210,6 +210,13 @@ static RESULT korb_m_str_force_encoding(CTX *c, korb_value *slots, korb_ref self
     KORB_CHECK_FROZEN(c, slots, s);          /* chilled → warn and carry on, frozen → raise */
     korb_value enc = KORB_SLICE_GET(a, 0);
     char nbuf[64] = {0};
+    if (!KORB_STRING_P(enc) && KORB_OBJECT_P(enc)) {   /* EXPERIMENT FENCOBJ: an Encoding is taken as one before any #to_str probe (CRuby's rb_to_encoding) */
+        const korb_value encm = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
+        if (KORB_CLASS_P(encm) && korb_hdr_klass(enc) == encm) {
+            const korb_value nm = korb_ivar_get(c, enc, ID2SYM(korb_intern_lit(c->vm, "@name", 5)));
+            if (KORB_STRING_P(nm)) enc = nm;
+        }
+    }
     if (!KORB_STRING_P(enc)) {                 /* a #to_str-coercible object, or an Encoding (read @name) */
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
         if (KORB_OBJECT_P(enc) && korb_responds_to_coerce_p(c, slots, &enc, to_str)) {   /* Encoding has no #to_str → skipped */
