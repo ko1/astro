@@ -1727,7 +1727,7 @@ struct korb_vm {
     const struct korb_method *rtm_default;   /* the prelude Kernel#respond_to_missing? (always false): respond_to? skips dispatching it */
     /* #respond_to? answers by (dispatch class, name, include_all), valid while method_serial holds (KORB_GC_CACHES
      * drops a moved / reused class).  Only answers no user #respond_to_missing? was asked for. */
-    struct { uint64_t serial; korb_value klass; uint32_t mid; uint8_t priv, ans; } rt_cache[256];
+    struct korb_rt_entry { uint64_t serial; korb_value klass; uint32_t mid; uint8_t priv, ans; } rt_cache[256];   /* 128 sets x 2 ways */
     uint32_t mid_dm_super;   /* sentinel name a `super` with no lexical `def` is baked with:
                               * a define_method body IS a method, but only at run time. */
     uint32_t mid_band, mid_bor, mid_bxor, mid_shl, mid_shr;   /* bit-op dispatch fallbacks (avoid per-call korb_intern) */
