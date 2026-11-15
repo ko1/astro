@@ -14,6 +14,8 @@ typedef mpz_ptr     korb_mp_ptr;
 typedef mp_limb_t   korb_mp_limb_t;
 typedef mp_size_t   korb_mp_size_t;
 typedef mp_bitcnt_t korb_mp_bitcnt_t;
+typedef long          korb_mp_si_t;   /* the _si / _ui values: GMP takes long */
+typedef unsigned long korb_mp_ui_t;
 
 #define korb_mp_abs          mpz_abs
 #define korb_mp_add          mpz_add

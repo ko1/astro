@@ -105,8 +105,9 @@ SGR の 30〜37 は欄全体の文字色にする（文字ごとの色は持た�
 | 2013 kinaba・yoshi-taka | `entry.rb` | 最後まで走る |
 
 入れていないもの:
-- ブラウザでだけ動かない（native の koruby は CRuby と同じ。docs/todo.md）: 2015 eregon（WASI で Fiber が作れない）、2018 10-tompng（wasm だけ復号した
-  文字列が壊れる）、2022 01-tompng（`matrix` が無い）、2022 06-mame（エンジンの呼び出しスタック）。
+- ブラウザでだけ動かない（native の koruby は CRuby と同じ。docs/todo.md）: 2015 eregon（WASI で Fiber が作れない）、2018 10-tompng と
+  2022 01-tompng（2**63 を超える整数が要り、wasm の多倍長 backend = 64 bit で wrap では答えが変わる。01 はさらに `matrix` が wasm に無い）、
+  2022 06-mame（エンジンの呼び出しスタック）。
 - koruby が CRuby と違う（docs/todo.md）: 2013 nari・2015 ko1_1（ObjectSpace.each_object）、2015 shinh（Symbol#to_proc 経由の eval）、2015 omoikane（stdout の 72 バイト目から違う、原因は未調査）。
 - 今の CRuby でも動かない・出力が無い・gem や端末や標準入力が要る・サーバになる・wav を書くなど、ページで見せるものが無いもの
   （2025 の 02・03・04・09・10・12 も含む。12 は出力は合うが終了時にエラー）。

@@ -88,8 +88,8 @@ static RESULT korb_aseq_to_array(CTX *c, korb_value *slots, korb_ref self) {
     slots[0] = UNWRAP(korb_ary_new(c, slots, 8));
     korb_ref dst = KORB_REF_AT(&slots[0]);
     if (use_float) {
-        const long cnt = korb_float_step_n(s, lim, st, excl);   /* CRuby's count formula (+ clamp) */
-        for (long i = 0; i < cnt; i++) {
+        const korb_sword_t cnt = korb_float_step_n(s, lim, st, excl);   /* CRuby's count formula (+ clamp) */
+        for (korb_sword_t i = 0; i < cnt; i++) {
             slots[1] = UNWRAP(korb_float_new(c, slots + 1, korb_float_step_at(s, lim, st, i, excl)));
             CHECK(korb_ary_push_val(c, slots + 2, dst, slots[1]));
         }
@@ -133,7 +133,7 @@ static RESULT korb_m_aseq_size(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (isinf(sd))                                                            /* infinite step: at most the first element */
         return RESULT_OK(LONG2FIX((sd > 0 ? bd <= ld : bd >= ld) ? 1 : 0));
     if (isinf(ld)) return ((sd > 0) == (ld > 0)) ? korb_float_new(c, slots, INFINITY) : RESULT_OK(LONG2FIX(0));
-    const long cnt = korb_float_step_n(bd, ld, sd, excl);                     /* CRuby's ruby_float_step_size */
+    const korb_sword_t cnt = korb_float_step_n(bd, ld, sd, excl);                     /* CRuby's ruby_float_step_size */
     if (UNLIKELY(cnt > FIXNUM_MAX)) {                                         /* rb_dbl2big: 2·(cnt/2) + cnt%2 */
         slots[0] = UNWRAP(korb_int_shift(c, slots, LONG2FIX(cnt >> 1), 1));
         return korb_int_arith(c, slots + 1, slots[0], LONG2FIX(cnt & 1), 0, 0);

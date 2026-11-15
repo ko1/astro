@@ -465,7 +465,7 @@ korb_rat_new_v(CTX *c, korb_value *slots, korb_value num, korb_value den)
 /* word → korb_value (Fixnum if FIXABLE, else Bignum — e.g. float_to_rat's 1<<62). */
 static RESULT korb_intptr_to_val(CTX *c, korb_value *slots, korb_sword_t n) {
     if (LIKELY(FIXABLE(n))) return RESULT_OK(LONG2FIX(n));
-    korb_mp_t z; korb_mp_init_set_si(z, (long)n);
+    korb_mp_t z; korb_mp_init_set_si(z, (korb_mp_si_t)n);
     RESULT r = korb_big_from_mpz(c, slots, z); korb_mp_clear(z); return r;
 }
 /* Legacy intptr entry (some callers pass values up to 1<<62, beyond Fixnum). */
@@ -600,7 +600,7 @@ static bool korb_cr_mp_fixable(korb_mp_srcptr x) { return korb_mp_fits_slong_p(x
 /* fix_fdiv_double / rb_big_fdiv_double on Integers held as mpz (consumed) */
 static double korb_cr_mp_fdiv(korb_mp_ptr mx, korb_mp_ptr my)
 {
-    const long lim = 1L << DBL_MANT_DIG;
+    const korb_sword_t lim = (korb_sword_t)1 << DBL_MANT_DIG;
     const bool xfix = korb_cr_mp_fixable(mx), yfix = korb_cr_mp_fixable(my);
     if (xfix && yfix && korb_mp_get_si(my) >= -lim && korb_mp_get_si(my) <= lim)
         return (double)korb_mp_get_si(mx) / (double)korb_mp_get_si(my);
@@ -611,7 +611,7 @@ static double korb_cr_mp_fdiv(korb_mp_ptr mx, korb_mp_ptr my)
 /* rb_int_fdiv_double: both Integer; reduced by the gcd unless both are exact in a double */
 static double korb_cr_int_fdiv(korb_value x, korb_value y)
 {
-    const long lim = 1L << DBL_MANT_DIG;
+    const korb_sword_t lim = (korb_sword_t)1 << DBL_MANT_DIG;
     if (FIXNUM_P(x) && FIXNUM_P(y) && FIX2LONG(y) >= -lim && FIX2LONG(y) <= lim)
         return (double)FIX2LONG(x) / (double)FIX2LONG(y);
     korb_mp_t mx, my; korb_to_mpz(x, mx); korb_to_mpz(y, my);
@@ -895,7 +895,7 @@ static RESULT korb_m_rat_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
             if (base_is_one) return korb_rat_new_v(c, slots, LONG2FIX((nsgn > 0 || !exp_odd) ? 1 : -1), LONG2FIX(1));
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");
         }
-        long n = korb_mp_get_si(en); korb_mp_clear(en);
+        const korb_mp_si_t n = korb_mp_get_si(en); korb_mp_clear(en);
         if (n == 0) return korb_rat_new_v(c, slots, LONG2FIX(1), LONG2FIX(1));
         korb_mp_t zn, zd, rn, rd; korb_to_mpz(slots[0], zn); korb_to_mpz(slots[1], zd); korb_mp_init(rn); korb_mp_init(rd);
         const unsigned long an = (unsigned long)(n < 0 ? -n : n);
@@ -4477,7 +4477,7 @@ static RESULT korb_m_struct_deconstruct_keys(CTX *c, korb_value *slots, korb_ref
                                        knm, knm, korb_coerce_name(c, sr.value));
             } else {
                 char db[64];                                   /* kv, not key: the respond_to? probe may GC */
-                if (FIXNUM_P(kv)) snprintf(db, sizeof db, "%ld", (long)FIX2LONG(kv));
+                if (FIXNUM_P(kv)) snprintf(db, sizeof db, "%lld", (long long)FIX2LONG(kv));
                 else              snprintf(db, sizeof db, "%s", korb_type_name(kv));
                 return korb_raise(c, slots + 5, KORB_E_TYPE, 0, "%s is not a symbol nor a string", db);
             }
@@ -16901,9 +16901,9 @@ korb_fmt_int(korb_sword_t n, int base, char *buf)
     char tmp[80];
     int ti = 0;
     bool neg = n < 0;
-    uintptr_t u = neg ? (uintptr_t)(-(n + 1)) + 1u : (uintptr_t)n;
+    uint64_t u = neg ? (uint64_t)(-(n + 1)) + 1u : (uint64_t)n;   /* not uintptr_t: 32 bits on wasm32 */
     if (u == 0) tmp[ti++] = '0';
-    while (u) { int d = (int)(u % (uintptr_t)base); tmp[ti++] = d < 10 ? (char)('0'+d) : (char)('a'+d-10); u /= (uintptr_t)base; }
+    while (u) { int d = (int)(u % (uint64_t)base); tmp[ti++] = d < 10 ? (char)('0'+d) : (char)('a'+d-10); u /= (uint64_t)base; }
     uint32_t len = 0;
     if (neg) buf[len++] = '-';
     while (ti) buf[len++] = tmp[--ti];
@@ -23417,7 +23417,7 @@ korb_str_to_int(CTX *c, korb_value *slots, const char *s, uint32_t len, int base
     }
     acc *= sign;
     if (UNLIKELY(!FIXABLE(acc))) {   /* fixnum-overflow but int64-fit (e.g. 2^62) → Bignum, not a wrapped Fixnum */
-        korb_mp_t z2; korb_mp_init_set_si(z2, (long)acc);
+        korb_mp_t z2; korb_mp_init_set_si(z2, (korb_mp_si_t)acc);
         RESULT r = korb_big_from_mpz(c, slots, z2);
         korb_mp_clear(z2);
         if (UNLIKELY(r.state != KORB_NORMAL)) return false;
@@ -25438,9 +25438,9 @@ static RESULT
 korb_bi_backtrace_limit(CTX *c, korb_value *slots, korb_slice args)
 {
     (void)c; (void)slots; (void)args;
-    const long n = OPTION.backtrace_limit_given ? OPTION.backtrace_limit : -1;
+    const korb_sword_t n = OPTION.backtrace_limit_given ? OPTION.backtrace_limit : -1;
     if (FIXABLE(n)) return RESULT_OK(LONG2FIX(n));
-    korb_mp_t z; korb_mp_init_set_si(z, n);              /* --backtrace-limit=LONG_MAX */
+    korb_mp_t z; korb_mp_init_set_si(z, (korb_mp_si_t)n);              /* --backtrace-limit=LONG_MAX */
     const RESULT r = korb_big_from_mpz(c, slots, z);
     korb_mp_clear(z);
     return r;

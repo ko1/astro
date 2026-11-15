@@ -3112,7 +3112,7 @@ static RESULT korb_m_str_append_as_bytes(CTX *c, korb_value *slots, korb_ref sel
             CHECK(korb_str_cat(c, slots, self, &b, 1));
         } else if (KORB_BIGNUM_P(o)) {                   /* a Bignum contributes its least significant byte too */
             korb_mp_t z; korb_to_mpz(o, z);
-            unsigned long lo = korb_mp_get_ui(z);
+            const korb_mp_ui_t lo = korb_mp_get_ui(z);
             const bool neg = korb_mp_sgn(z) < 0;
             korb_mp_clear(z);
             char b = (char)((neg ? (unsigned long)(-(long)(lo & 0xFF)) : lo) & 0xFF);
@@ -3353,7 +3353,7 @@ static RESULT korb_m_str_to_i(CTX *c, korb_value *slots, korb_ref self, korb_sli
     {
         const korb_sword_t v = sign * n;
         if (UNLIKELY(!FIXABLE(v))) {   /* fixnum-overflow but int64-fit (e.g. 2^62) → Bignum */
-            korb_mp_t z2; korb_mp_init_set_si(z2, (long)v);
+            korb_mp_t z2; korb_mp_init_set_si(z2, (korb_mp_si_t)v);
             RESULT r = korb_big_from_mpz(c, slots, z2);
             korb_mp_clear(z2);
             return r;

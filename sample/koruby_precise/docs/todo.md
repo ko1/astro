@@ -7356,9 +7356,15 @@ prelude 由来のメソッドだけは新しいエントリにした（`core` �
   TRICK 2015 の shinh（`->(&_){ _[_, "eval", …] }[&:send]` の形）がこれで落ちる（trials/2026-10-28-ast-bonsai/tmp/trick/repro/symproc_eval.rb）。
   TRICK 2013 の nari・2015 の ko1_1 は ObjectSpace.each_object（上の「0 を返すだけ」）で出力が空になる。
 - (2026-11-15) **wasm でだけ動かない TRICK の作品**（native の koruby は CRuby と同じ出力。trials/2026-10-28-ast-bonsai/tmp/trick/page/all1）:
-  - 2018 の 10-tompng: ゼロ幅空白で書いた本体を復号して `eval` する所で、wasm だけ復号した文字列が壊れて SyntaxError（`M-'i#A=`）。
-    wasm32 は `long` が 32 bit。wasm のビルドに出る 17 個の警告（builtins/string_ext.c:618 の shift count >= width、korb_runtime.c:599〜618 の
-    Fixnum 範囲の比較など）のどれかと見るが未確認。
+  - 2018 の 10-tompng と 2022 の 01-tompng（金魚鉢、matrix.rb を添えれば読める）: 本体を組み立てる計算が 2**63 を超える整数を使い、
+    wasm の多倍長 backend（KORB_BIGNUM=wrap、64 bit で wrap する）では答えが変わって、組み立てた文字列が壊れ SyntaxError。
+    native を BIGNUM=wrap で作っても同じ所で同じように落ちる（trials/2026-10-28-ast-bonsai/tmp/trick/wt10・fish）。直すには wasm に
+    本当の多倍長が要る（mini-gmp は sample/koruby/vendor にあるが mpq_* と gmp_fprintf が無く、API の long は wasm32 で 32 bit）。
+  - (2026-11-15 直した) それとは別に、wasm32 では `long` / `uintptr_t` / `size_t` が 32 bit なので、2**31 以上の Integer が途中で切れていた:
+    `2**40` が 0、`(2**40).to_s` が "0"、`2**31 - 1` が -2147483649。wrap backend の API が GMP にならって `long` を取り・返していたのと、
+    Integer#to_s（korb_fmt_int の uintptr_t）、sprintf の `%ld` に long long を渡していた所、Float の step 数、strftime の幅の合計など。
+    backend に値の型 `korb_mp_si_t` / `korb_mp_ui_t`（GMP は long、wrap は int64_t）を足して呼び出し側もそれで受けた。wasm のビルドの警告 17 個は 0 個に。
+    整数の probe（trials/2026-10-28-ast-bonsai/tmp/trick/probe32/wide.rb）は wasm と native の wrap で全部同じ。CRuby と違うのは 2**63 を跨ぐ所だけ。
+    エラーメッセージの `%ld` + `(long)` は wasm で値が切れたまま（表示だけ）。
   - 2015 の eregon: Fiber を作ると `mmap fiber vslots: Invalid argument`（WASI の mmap エミュレーション）。
   - 2022 の 06-mame: `RangeError: Maximum call stack size exceeded`（上の「深い再帰はエンジンの呼び出しスタックが先に尽きる」）。
-  - 2022 の 01-tompng: `require "matrix"`（bundled gem、wasm に入っていない）。

@@ -10,6 +10,7 @@
  *
  * backend が提供するもの:
  *   型     korb_mp_t / _srcptr / _ptr / _limb_t / _size_t / _bitcnt_t
+ *          korb_mp_si_t / _ui_t  _si / _ui の値の型 (GMP は long。wrap は 64bit: wasm32 の long は 32bit)
  *   演算   korb_mp_<op> (mpz_<op> と同じ形。使っているものだけで足りる)
  *   GC     korb_mp_extbytes(z)  外部 malloc しているバイト数
  *          korb_mp_free(z)      その解放 (context.h の AROH_FINALIZE から)

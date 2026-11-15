@@ -1536,24 +1536,24 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
     const uint32_t fl = VAL2STR(KORB_SLICE_GET(a, 0))->len;   /* the argument cell is rooted: read after the #abbr call */
     if (fl == 0 && korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_TRUE)
         korb_warn_caller(c, slots + 1, a.p + KORB_FLINK_OFF, "strftime called with empty format string");
-    size_t wsum = 0;
+    uint64_t wsum = 0;   /* 64-bit: size_t is 32 bits on wasm32 */
     for (uint32_t i = 0; i < fl; ) {
         if (korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i++] != '%') continue;
         while (i < fl && strchr("-_0^#:", korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i])) i++;   /* flags (0 included) */
-        size_t w = 0;
+        uint64_t w = 0;
         while (i < fl && korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i] >= '0' && korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i] <= '9') {
-            if (w < ((size_t)1 << 40)) w = w * 10 + (size_t)(korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i] - '0');
+            if (w < ((uint64_t)1 << 40)) w = w * 10 + (uint64_t)(korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i] - '0');
             i++;
         }
         wsum += w;
     }
-    const size_t limit = (size_t)(fl ? fl : 1) * ((size_t)1 << 20);
+    const uint64_t limit = (uint64_t)(fl ? fl : 1) * ((uint64_t)1 << 20);
     if (UNLIKELY(wsum > limit)) {
         char fb[256]; const uint32_t n0 = fl < sizeof fb - 1 ? fl : (uint32_t)sizeof fb - 1;
         memcpy(fb, korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0))), n0); fb[n0] = 0;
         return korb_raise_errno(c, slots, ERANGE, NULL, fb);
     }
-    const size_t ecap = (size_t)fl * 8 + wsum + 1024;
+    const size_t ecap = (size_t)fl * 8 + (size_t)wsum + 1024;
     char *const fmt = malloc((size_t)fl + 1), *const efmt = malloc(ecap);
     if (!fmt || !efmt) { fprintf(stderr, "koruby_precise: out of memory (strftime)\n"); abort(); }
     memcpy(fmt, korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0))), fl); fmt[fl] = 0;

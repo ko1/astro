@@ -609,13 +609,13 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 korb_mp_clear(z);
                 break;
             }
-            spec[si++] = 'l'; spec[si++] = 'd'; spec[si] = '\0';
+            spec[si++] = 'l'; spec[si++] = 'l'; spec[si++] = 'd'; spec[si] = '\0';   /* ll: long is 32 bits on wasm32 */
             fprintf(ms, spec, (long long)FIX2LONG(arg));
             break;
           }
           case 'f': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': {   /* a/A = hex float (C printf) */
             if (conv == 'f' && (KORB_BIGNUM_P(arg) || KORB_RATIONAL_P(arg) ||   /* exact, not via a double (CRuby) */
-                                (FIXNUM_P(arg) && (FIX2LONG(arg) > (1L << 53) || FIX2LONG(arg) < -(1L << 53) ||
+                                (FIXNUM_P(arg) && (FIX2LONG(arg) > ((korb_sword_t)1 << 53) || FIX2LONG(arg) < -((korb_sword_t)1 << 53) ||
                                                    memchr(spec, '#', (size_t)si) != NULL)))) {   /* a smaller one is exact in a double, but takes no `#` */
                 korb_fmt_exact_f(ms, spec, si, arg);
                 break;
@@ -921,10 +921,10 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 }
             }
             {   /* the padded character must fit an int (CRuby's CHECK): `%*c` of INT_MAX and a 2-byte char */
-                int k = 1; long w = 0;
+                int k = 1; int64_t w = 0;
                 while (k < si && strchr("-+ 0#", spec[k])) k++;
-                while (k < si && isdigit((unsigned char)spec[k])) { if (w < 4294967296L) w = w * 10 + (spec[k] - '0'); k++; }
-                if (w > 0 && w - 1 + cnbytes > 2147483647L) { err = true; errmsg = "width too big"; break; }
+                while (k < si && isdigit((unsigned char)spec[k])) { if (w < 4294967296LL) w = w * 10 + (spec[k] - '0'); k++; }
+                if (w > 0 && w - 1 + cnbytes > 2147483647LL) { err = true; errmsg = "width too big"; break; }
             }
             korb_fmt_emit_c(ms, cbytes, cnbytes, spec, si);
             break;
