@@ -383,8 +383,10 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
             return korb_dispatch_method(c, slots - 1, m, rmid, korb_flink_line(flink), argc - 1, def_class, NULL, NULL, NULL, framed);
         }
     }
+    /* EXPERIMENT NEWKIND: the class's kind once for both `new` tests below (a String / Array / Hash paid a second call) */
+    const uint8_t nk = mid == vm->mid_new && KORB_CLASS_P(recv) && !(vm->trace_mask & KORB_TRE_CFUNCS) ? korb_class_new_kind(c, recv) : 0;
     /* `Klass.new` of a plain user class: alloc + cached initialize, skipping korb_send_impl's long mid_new cascade */
-    if (mid == vm->mid_new && KORB_CLASS_P(recv) && !(vm->trace_mask & KORB_TRE_CFUNCS) && korb_class_new_kind(c, recv) == 1) {
+    if (nk == 1) {
         struct korb_method *init;
         korb_value idef;
         if (LIKELY(ic->kind == KORB_IC_NEW && ic->klass == klass)) {
@@ -412,8 +414,7 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
         KORB_CLASS_P(klass) ? korb_mcache_find(vm, klass, mid, &def_class) : NULL;
     if (UNLIKELY(m == NULL) && KORB_CLASS_P(recv)) {   /* Fiber.yield / Struct & co. have no entry: korb_send_impl's own cases */
         /* EXPERIMENT NEWFAST: a plain Struct class's new: the site's entry from the next call on (this one goes korb_send_impl) */
-        if (mid == vm->mid_new && c->refinements == KORB_NIL && !(vm->trace_mask & KORB_TRE_CFUNCS) &&
-            korb_class_new_kind(c, recv) == 2 && VAL2CLASS(recv)->new_init != NULL) {
+        if (nk == 2 && c->refinements == KORB_NIL && VAL2CLASS(recv)->new_init != NULL) {
             struct korb_method *const init = VAL2CLASS(recv)->new_init;
             ic = korb_ic_fill_site(c, ic, korb_ic_serial(c, vm->mid_initialize), klass, init, KORB_NIL, KORB_IC_NEW, argc, mid, 0);
             korb_new_entry_install(vm, ic, recv, klass, init, argc);
