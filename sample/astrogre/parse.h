@@ -111,6 +111,8 @@ bool astrogre_search(astrogre_pattern *p, const char *str, size_t len, astrogre_
  * single buffer.  The caller is responsible for advancing past
  * zero-width matches. */
 bool astrogre_search_from(astrogre_pattern *p, const char *str, size_t len, size_t start_from, astrogre_match_t *out);
+/* the same with the C-stack floor of the calling stack (0 = astrogre_set_stack_floor's / this thread's) */
+bool astrogre_search_from_floor(astrogre_pattern *p, const char *str, size_t len, size_t start_from, astrogre_match_t *out, uintptr_t floor);
 /* Host-supplied C-stack floor for the \g<> recursion guard (fiber-aware). */
 void astrogre_set_stack_floor(uintptr_t floor);
 

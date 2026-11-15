@@ -680,7 +680,7 @@ static RESULT korb_re_run(CTX *c, korb_value *slots, korb_value re, korb_value s
     if (UNLIKELY(!KORB_REGEXP_P(re) || !KORB_STRING_P(subj))) return RESULT_OK(KORB_FALSE);
     const korb_re_exec_fn_t fn = korb_re_load(c->vm);
     if (UNLIKELY(fn == NULL)) return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "Regexp engine (koruby_regex.so) unavailable");
-    korb_re_sync_floor(c);   /* lazy first-load happens above; make sure the floor is set for THIS stack */
+    /* EXPERIMENT REFLOOR: the handle path hands this stack's floor to the engine per call; the other paths set it first */
     /* Also gate on the SUBJECT: rule 2 (ASCII-incompatible subject) does not
      * depend on the pattern, so a plain ASCII regexp must reach the check too. */
     const bool sb_subj = KORB_ENC_SB(c->vm, KORB_STR_ENC(subj));
@@ -688,6 +688,7 @@ static RESULT korb_re_run(CTX *c, korb_value *slots, korb_value re, korb_value s
     if (UNLIKELY(korb_re_enc_pinned(re) || KORB_STR_ENC(subj) >= KORB_ENC_OTHER_MIN)) {
         CHECK(korb_re_check_enc(c, slots, re, subj));
         if (KORB_STR_ENC(subj) >= KORB_ENC_OTHER_MIN && KORB_STRING_P(VAL2RE(re)->source)) {
+            korb_re_sync_floor(c);
             const RESULT wr = korb_re_run_wide(c, slots, re, subj, startb, m, fn);
             if (wr.state != KORB_NORMAL || wr.value != KORB_NIL) return wr;
         }
@@ -707,19 +708,21 @@ static RESULT korb_re_run(CTX *c, korb_value *slots, korb_value re, korb_value s
     KorbRegexp *const rp = VAL2RE(re);
     if (LIKELY(c->vm->re_exec_h_fn != NULL)) {
         if (LIKELY(rp->rvalid && rp->rflags == eff_flags))
-            rc = ((korb_re_exec_h_fn_t)c->vm->re_exec_h_fn)(rp->rslot, rp->rgen, korb_str_ptr(s), s->len, startb, m);
+            rc = ((korb_re_exec_h_fn_t)c->vm->re_exec_h_fn)(rp->rslot, rp->rgen, korb_str_ptr(s), s->len, startb, m, c->cstack_limit);
         if (rc == -3) {
             /* a Regexp.new(timeout:) never keeps a handle, so its matches all come here */
-            if (UNLIKELY(rp->timeout != KORB_NIL))
+            if (UNLIKELY(rp->timeout != KORB_NIL)) {
+                korb_re_sync_floor(c);
                 return korb_re_run_timed(c, slots, rp, pat, eff_flags, s, startb, m, fn);
+            }
             unsigned slot, gen;
             if (((korb_re_handle_fn_t)c->vm->re_handle_fn)(korb_str_ptr(pat), pat->len, eff_flags, &slot, &gen) == 0) {
                 rp->rslot = slot; rp->rgen = gen; rp->rflags = eff_flags; rp->rvalid = 1;
-                rc = ((korb_re_exec_h_fn_t)c->vm->re_exec_h_fn)(slot, gen, korb_str_ptr(s), s->len, startb, m);
+                rc = ((korb_re_exec_h_fn_t)c->vm->re_exec_h_fn)(slot, gen, korb_str_ptr(s), s->len, startb, m, c->cstack_limit);
             }
         }
     }
-    if (rc == -3) rc = fn(korb_str_ptr(pat), pat->len, eff_flags, korb_str_ptr(s), s->len, startb, m);
+    if (rc == -3) { korb_re_sync_floor(c); rc = fn(korb_str_ptr(pat), pat->len, eff_flags, korb_str_ptr(s), s->len, startb, m); }
     if (UNLIKELY(rc < 0)) return korb_re_run_raise(c, slots, rc);
     return RESULT_OK(rc == 1 ? KORB_TRUE : KORB_FALSE);
 }
