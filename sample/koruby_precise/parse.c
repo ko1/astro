@@ -3290,9 +3290,11 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
                 return pset ? ALLOC_node_seq(pset, call) : call;
             }
         }
-        tc->next_block_is_dm = kp_defines_method_p(tc, mid);
+        const bool dm_blk = kp_defines_method_p(tc, mid);
+        tc->next_block_is_dm = dm_blk;
         NODE *entry = kp_block_entry(tc, cn->block);
         tc->next_block_is_dm = false;
+        if (OPTION.baking && dm_blk && entry) korb_dm_entry_of(tc->c->vm, entry, false);   /* EXPERIMENT DMSD: into the store (a run builds it at define_method) */
         if (!entry) return kp_unsupported(tc, (const pm_node_t *)cn, "&block argument (only literal block or &:sym)");
         /* `f(*arr) { ... }` — build the args Array and dispatch dynamically with
          * the block threaded (one staged child = the args array). */
@@ -3683,9 +3685,11 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
                 return SAFE_WRAP(pset ? ALLOC_node_seq(pset, call) : call);
             }
         }
-        tc->next_block_is_dm = kp_defines_method_p(tc, mid);
+        const bool dm_blk = kp_defines_method_p(tc, mid);
+        tc->next_block_is_dm = dm_blk;
         NODE *entry = kp_block_entry(tc, cn->block);
         tc->next_block_is_dm = false;
+        if (OPTION.baking && dm_blk && entry) korb_dm_entry_of(tc->c->vm, entry, false);   /* EXPERIMENT DMSD: into the store (a run builds it at define_method) */
         if (!entry) return kp_unsupported(tc, (const pm_node_t *)cn, "&block argument (only literal block or &:sym)");
         /* `recv.m(*arr) { ... }` — build the args Array and dispatch dynamically
          * with the block threaded (two staged children: recv + the args array). */

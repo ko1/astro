@@ -1736,7 +1736,7 @@ struct korb_vm {
      * klass word).  GC roots. */
     korb_value sdi_cls[64];
     korb_value type_klass[32];      /* korb_alloc's klass word by type tag: the class it fixes, else 0 (korb_type_klass_fill) */
-    struct korb_optent { const struct Node *body; struct Node **es; struct Node *blk, *kw, *kwd; struct Node **res; } *optent_tab;   /* the parser's per-argc entries of a method with
+    struct korb_optent { const struct Node *body; struct Node **es; struct Node *blk, *kw, *kwd, *dm; struct Node **res; } *optent_tab;   /* the parser's per-argc entries of a method with
                                                                               * optionals, by body (korb_opt_entries_build reuses them) */
     uint32_t optent_cap, optent_n;
     uint32_t optent_hits, optent_builds;   /* KORUBY_CC_STATS: korb_opt_entries_build reused the parser's / built its own */

@@ -1359,8 +1359,8 @@ RESULT korb_call_ret_cold(CTX *c, RESULT r, korb_value flink, uint32_t mid, korb
 RESULT korb_call_ret_cold_s(CTX *c, RESULT r, const korb_value *slots, uint32_t argc, uint32_t mid);   /* sdi28 */
 RESULT korb_call_ret_cold_e(CTX *c, RESULT r, const korb_value *slots, uint32_t argc);   /* the name from the callee's identity */
 RESULT korb_entry_exit(CTX *c, korb_value *top, uint32_t locals_cnt, RESULT r);   /* sdi28: node_simple_entry's slow exit (base = top - locals_cnt) */
-RESULT korb_dm_entry_run(CTX *c, korb_value *slots, uint32_t argc);   /* node_dm_entry's body (korb_send.c) */
-RESULT korb_dm_entry_disp(CTX *c, NODE *n, korb_value *slots);   /* node_dm_entry's dispatcher (korb_dm_entry_make) */
+RESULT korb_dm_entry_slow(CTX *c, NODE *n, korb_value *slots);   /* EXPERIMENT DMSD: node_dm_entry's rare entry (korb_send.c) */
+RESULT korb_dm_entry_exit(CTX *c, korb_value *base, const struct korb_method *dm_saved, RESULT r);   /* ... and its slow exit */
 RESULT korb_new_entry_run(CTX *c, korb_value *slots, uint32_t argc);   /* node_new_entry's body (korb_send.c), EXPERIMENT NEWFAST */
 RESULT korb_entry_overflow(CTX *c, korb_value *slots);   /* sdi28: node_simple_entry's stack overflow */
 /* the C stack's soft guard (korb_runtime.c): a PROT_NONE page under cstack_limit stands in for node_simple_entry's rsp compare */
@@ -1385,6 +1385,7 @@ void   korb_synth_node_ready_core(const struct korb_vm *vm, NODE *n);   /* main.
 struct Node *korb_blk_entry_of(CTX *c, struct korb_method *m);   /* korb_runtime.c: m->blk_entry, built at the first fill */
 struct Node *korb_kw_entry_of(CTX *c, struct korb_method *m);    /* korb_runtime.c: m->kw_entry, the same */
 void   korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node **es);   /* parse.c: the per-argc entries it built */
+NODE  *korb_dm_entry_of(struct korb_vm *vm, NODE *iseq, bool bind);   /* EXPERIMENT DMSD: a block's define_method entry (parse.c: bind = false) */
 void   korb_optent_blk_put(struct korb_vm *vm, const struct Node *body, struct Node *blk);   /* parse.c: a yielding method's block-call entry */
 void   korb_optent_kw_put(struct korb_vm *vm, const struct Node *body, struct Node *kw);   /* parse.c: a keyword method's dense entry */
 void   korb_optent_kwd_put(struct korb_vm *vm, const struct Node *body, struct Node *kwd);   /* parse.c: its no-keywords entry */
@@ -2053,6 +2054,7 @@ static inline bool korb_ic_entry_fits(const struct korb_inlcache *const ic, cons
 #define KORB_SD_COLD_ATTR __attribute__((cold))
 #define KORB_SD_COLD(f) extern __typeof__(f) f __attribute__((cold))
 KORB_SD_COLD(korb_call_ret_cold); KORB_SD_COLD(korb_call_ret_cold_e); KORB_SD_COLD(korb_blk_entry_ret_cold_send); KORB_SD_COLD(korb_blk_entry_ret_cold_call); KORB_SD_COLD(korb_block_yield_tail_e);
+KORB_SD_COLD(korb_dm_entry_slow); KORB_SD_COLD(korb_dm_entry_exit);
 KORB_SD_COLD(korb_entry_overflow); KORB_SD_COLD(korb_interrupts); KORB_SD_COLD(korb_ivar_arith_slow);
 KORB_SD_COLD(korb_const_path_miss); KORB_SD_COLD(korb_str_frozen_fill); KORB_SD_COLD(korb_regexp_lit_fill);
 KORB_SD_COLD(korb_raise); KORB_SD_COLD(korb_raise_line_fill); KORB_SD_COLD(korb_raise_break_lje_pub);

@@ -1982,13 +1982,34 @@ node_rest_pack(CTX *c, NODE *n, korb_value *slots, uint32_t req_cnt, uint32_t ar
     return RESULT_OK(KORB_NIL);
 }
 
-// define_method's entry (korb_dm_entry_make): a send site's entry hit runs the body on the frame it staged, the
-// identity cell naming the method.  Synthesized at runtime and never baked.
+// define_method's entry (korb_dm_entry_of): a send site's entry hit runs the block on the frame it staged ([identity = m,
+// link, EP, self, args]), which becomes the block's frame (identity = block, EP = the proc's env).
+// EXPERIMENT DMSD: baked like node_simple_entry, so the frame setup has constants and the block's body is in the SD.
 NODE_DEF
-node_dm_entry(CTX *c, NODE *n, korb_value *slots, uint32_t params_cnt)
+node_dm_entry(CTX *c, NODE *n, korb_value *slots, NODE *block, uint32_t params_cnt, uint32_t locals_cnt)
 {
-    (void)n;
-    return korb_dm_entry_run(c, slots, params_cnt);
+    korb_value *const base = slots - params_cnt;
+    korb_value *const resv = base + locals_cnt + KORB_FRAME_SLACK;
+    if (UNLIKELY(resv > c->slots_high_water)) {   /* as node_simple_entry */
+        if (resv > c->slots_limit) return korb_entry_overflow(c, slots);
+        c->slots_high_water = resv;
+    }
+#ifdef __wasi__
+    if (UNLIKELY(KORB_STACK_ADDR() < c->cstack_limit)) return korb_entry_overflow(c, slots);
+#endif
+    /* an interrupt to take, a `def` / class variable cref to park: all of it in C, so no call here keeps a register */
+    if (UNLIKELY(c->interrupt_flag) || UNLIKELY(c->def_definee != KORB_NIL) || UNLIKELY(c->cvar_cref != KORB_NIL))
+        return korb_dm_entry_slow(c, n, slots);
+    const struct korb_method *const m = (const struct korb_method *)(uintptr_t)(korb_id_get(base) & ~(korb_value)7u);
+    korb_id_set(base, (korb_value)(uintptr_t)block + KORB_FID_BLOCK);
+    base[KORB_EP_OFF] = VAL2PROC(m->dm_proc)->env;
+    for (uint32_t i = params_cnt; i < locals_cnt; i++) base[i] = 0;   /* body locals start nil */
+    const struct korb_method *const dm_saved = c->dm_entry;
+    c->dm_entry = m;
+    slots = base + locals_cnt;                  /* the body runs above the frame */
+    const RESULT r = EVAL_ARG(c, block);
+    if (LIKELY(r.state == KORB_NORMAL) && LIKELY(!korb_frame_escaped(base))) { c->dm_entry = dm_saved; return r; }
+    return korb_dm_entry_exit(c, base, dm_saved, r);   /* m is c->dm_entry there: nothing else stays live */
 }
 
 // EXPERIMENT NEWFAST: `Klass.new`'s entry on a NEW cache (korb_new_entry_install): the site's instance hit on the class allocates

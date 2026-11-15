@@ -7239,20 +7239,15 @@ static RESULT korb_m_alias_public_send(CTX *c, korb_value *slots, korb_ref self,
 
 /* define_method's entry for send sites (node_dm_entry), when the body is korb_dm_simple_p's shape (required positionals
  * only) with no refinements of its own: a site of that many arguments and no block then skips the send's method lookup */
-static bool korb_dm_simple_p(NODE *iseq, uint32_t argc);   /* fwd */
 static NODE *
-korb_dm_entry_make(const korb_value procv)
+korb_dm_entry_make(struct korb_vm *vm, const korb_value procv)
 {
     if (!KORB_PROC_P(procv)) return NULL;
     const KorbProc *const p = VAL2PROC(procv);
     NODE *const iseq = p->iseq;
     if (p->refine_set != KORB_NIL || p->refined_copy || iseq == NULL || iseq == KORB_BLK_CPROC ||
         iseq->head.kind != &kind_node_entry || !iseq->head.flags.lambda_lit) return NULL;
-    const uint32_t np = iseq->u.node_entry.params_cnt;
-    if (!korb_dm_simple_p(iseq, np)) return NULL;
-    NODE *const e = ALLOC_node_dm_entry(np);
-    e->head.dispatcher = korb_dm_entry_disp;   /* EXPERIMENT DMFRAME: one call less (never baked) */
-    return e;
+    return korb_dm_entry_of(vm, iseq, true);
 }
 
 
@@ -7612,7 +7607,7 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
         UNLIKELY(korb_auto_private_name_p(c->vm, mid))) m->visibility = 1;
     m->params_cnt = -1;                                  /* lenient arity (block semantics) */
     m->uses_block = 0; m->rest_slot = -1; m->post_cnt = 0;
-    m->simple_entry = korb_dm_entry_make(slots[1]);     /* send sites' entry (korb_ic_fill_raw) */
+    m->simple_entry = korb_dm_entry_make(c->vm, slots[1]);     /* send sites' entry (korb_ic_fill_raw) */
     m->param_info = (KORB_PROC_P(slots[1]) && VAL2PROC(slots[1])->iseq)   /* carry the block's params for Method#parameters */
                         ? VAL2PROC(slots[1])->iseq->u.node_entry.param_info : NULL;
     m->locals_info = (KORB_PROC_P(slots[1]) && VAL2PROC(slots[1])->iseq)   /* the block's local names, for the frame walk */
@@ -8265,6 +8260,32 @@ korb_optent_kwd_put(struct korb_vm *vm, const struct Node *body, struct Node *kw
     const uint32_t i = korb_optent_slot(vm, body);
     if (vm->optent_tab[i].body == NULL) vm->optent_n++;
     vm->optent_tab[i].body = body; vm->optent_tab[i].kwd = kwd;
+}
+static bool korb_dm_simple_p(NODE *iseq, uint32_t argc);   /* fwd */
+/* EXPERIMENT DMSD: a block's define_method entry, one per block (methods of one block share it), in the code repo so a
+ * store bakes it.  bind = false: the parser's, for a bake (the file's load binds it; the shape flag is the run's to set). */
+NODE *
+korb_dm_entry_of(struct korb_vm *vm, NODE *const iseq, const bool bind)
+{
+    if (iseq == NULL || iseq == KORB_BLK_CPROC || iseq->head.kind != &kind_node_entry) return NULL;
+    const uint32_t np = iseq->u.node_entry.params_cnt, nl = iseq->u.node_entry.locals_cnt;
+    const bool ys = iseq->head.flags.yield_simple;
+    const bool ok = korb_dm_simple_p(iseq, np);
+    if (!bind) iseq->head.flags.yield_simple = ys;
+    if (!ok) return NULL;
+    if (vm->optent_cap != 0) {
+        const struct korb_optent *const oe = &vm->optent_tab[korb_optent_slot(vm, iseq)];
+        if (oe->body == iseq && oe->dm != NULL && oe->dm->u.node_dm_entry.params_cnt == np && oe->dm->u.node_dm_entry.locals_cnt == nl)
+            return oe->dm;
+    }
+    NODE *const e = ALLOC_node_dm_entry(iseq, np, nl);
+    code_repo_add("dm_entry", e, true);
+    if (bind) korb_synth_node_ready(vm, e);
+    korb_optent_grow(vm);
+    const uint32_t i = korb_optent_slot(vm, iseq);
+    if (vm->optent_tab[i].body == NULL) vm->optent_n++;
+    vm->optent_tab[i].body = iseq; vm->optent_tab[i].dm = e;
+    return e;
 }
 extern const struct NodeKind kind_node_lit;   /* node_alloc.c */
 /* a keyword method called with none (`o.m(a)` of `def m(a, k: 1)`, korb_invoke_kw_simple_body's ~150 instructions): each keyword
