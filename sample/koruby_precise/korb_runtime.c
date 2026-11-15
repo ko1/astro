@@ -12646,8 +12646,8 @@ korb_plus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t
  * ivar, apply the operator through the same ladder node_plus / node_minus use,
  * then store.  `self` is re-read from the frame for the store because the
  * operator can run Ruby and move the object. */
-RESULT
-korb_ivar_arith_slow(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
+static __attribute__((noinline)) RESULT
+korb_ivar_arith_rest(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
                      uint32_t sub, korb_value rhs, struct korb_ivcache *ic, uint32_t line)
 {
     korb_value cur = KORB_NIL;
@@ -12699,6 +12699,30 @@ korb_ivar_arith_slow(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
                          : korb_plus_slow(c, sp, lref, rhs, line));
     }
     return korb_ivar_set(c, slots, KORB_REF_AT(&slots[self_off]), ID2SYM(name), val);
+}
+/* EXPERIMENT FLOLEAF: `@x += v` of immediate Floats (or one and a Fixnum) with an immediate result, on the cached slot of an
+ * unfrozen object: stored in place in a leaf (no barrier for an immediate).  The rest paid the ladder and korb_ivar_set's lookup */
+RESULT
+korb_ivar_arith_slow(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
+                     uint32_t sub, korb_value rhs, struct korb_ivcache *ic, uint32_t line)
+{
+    const korb_value self = slots[self_off];
+    if (LIKELY(KORB_OBJECT_P(self)) && LIKELY(!c->basic_op_redefined)) {
+        KorbObject *const o = VAL2OBJ(self);
+        if (LIKELY(o->shape_id == ic->shape_id && !(o->head.flags & KORB_FL_FROZEN))) {
+            korb_value *const p = &korb_obj_iv(o)[ic->slot];
+            const korb_value cur = *p;
+            korb_value v = 0;
+            if (FLONUM_P(cur)) {
+                if (LIKELY(FLONUM_P(rhs))) v = korb_d2flo(sub ? korb_flo2d(cur) - korb_flo2d(rhs) : korb_flo2d(cur) + korb_flo2d(rhs));
+                else if (FIXNUM_P(rhs)) v = korb_d2flo(sub ? korb_flo2d(cur) - (double)FIX2LONG(rhs) : korb_flo2d(cur) + (double)FIX2LONG(rhs));
+            } else if (FIXNUM_P(cur) && FLONUM_P(rhs)) {
+                v = korb_d2flo(sub ? (double)FIX2LONG(cur) - korb_flo2d(rhs) : (double)FIX2LONG(cur) + korb_flo2d(rhs));
+            }
+            if (LIKELY(v)) { *p = v; return RESULT_OK(v); }
+        }
+    }
+    return korb_ivar_arith_rest(c, slots, self_off, name, sub, rhs, ic, line);
 }
 
 /* `-` cold ladder, kept out-of-line so node_minus's SD stays small (mirrors
@@ -25627,7 +25651,8 @@ korb_ctx_new(void)
     c->vm->sigfd = -1;                                  /* calloc's 0 is a real fd */
     korb_sdi_preinit(c->vm);
     { const char *const e = getenv("KORUBY_QUAR"); c->vm->quar_max = e ? (uint32_t)strtoul(e, NULL, 10) : 16384u; }   /* dead classes held back per ic clear */
-    { const char *const e = getenv("KORUBY_TYHINT"); c->vm->ty_observe = e && *e && strcmp(e, "0") != 0; }   /* EXPERIMENT KORB_TYHINT */
+    /* EXPERIMENT KORB_TYHINT; TYOBS: only a baking run (or a dump) reads the observations, a consuming run's interpreted sites paid a call each */
+    { const char *const e = getenv("KORUBY_TYHINT"); c->vm->ty_observe = e && *e && strcmp(e, "0") != 0 && (OPTION.baking || getenv("KORUBY_TYHINT_DUMP") != NULL); }
     { const char *const e = getenv("KORUBY_DC_CHECK"); c->vm->dc_check = e && e[0] && strcmp(e, "0") != 0 ? (uint8_t)atoi(e) : 0; }   /* EXPERIMENT acct48 audit: see korb_dc_check */
                                /* calloc's NULL would match a Ruby method's rfn */
 #ifndef KORB_WASI
