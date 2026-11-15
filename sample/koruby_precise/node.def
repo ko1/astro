@@ -2004,6 +2004,8 @@ node_simple_entry(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t param
     /* a plain return with no env made: here; a RETURN to consume, an escaped frame, a RAISE: the shared
      * korb_entry_exit (sdi28: each method entry carried all of it) */
     if (LIKELY(r.state == KORB_NORMAL && korb_ep_get(base) == 0)) return r;
+    /* a plain `return v` of this method (node_return's target NULL, no env): fib's `return n` called korb_entry_exit (EXPERIMENT RETINL) */
+    if (r.state == KORB_RETURN && c->return_target == NULL && korb_ep_get(base) == 0) return RESULT_OK(r.value);
     return korb_entry_exit(c, slots, locals_cnt, r);   /* the top, not base: one pointer stays live */
 }
 
