@@ -2123,10 +2123,12 @@ korb_ary_own_payload(CTX *c, KorbArray *const a, KorbArrayItems *const nit, cons
 static RESULT
 korb_ary_set_capa(CTX *c, korb_value *slots, korb_ref aref, uint32_t ncapa)
 {
-    KorbArrayItems *nit = korb_alloc(c, slots, KORB_ARY_DATA_OFF + (size_t)ncapa * sizeof(korb_value),
-                                     KORB_OBJ_VALUE_ARRAY);
+    KorbArrayItems *nit = korb_alloc_nofill(c, slots, KORB_ARY_DATA_OFF + (size_t)ncapa * sizeof(korb_value),
+                                           KORB_OBJ_VALUE_ARRAY);   /* ARYNOFILL: the copied prefix is not zeroed first */
     KorbArray *const a = VAL2ARY(KORB_REF_GET(aref));   /* re-read after GC: a fixed up → its elements too */
-    ARO_STORE_BULK(c, a, (korb_value *)(uintptr_t)((char *)nit + KORB_ARY_DATA_OFF), korb_ary_ptr(a), (size_t)a->len);   /* new tail is zero-init = nil */
+    korb_value *const d = (korb_value *)(uintptr_t)((char *)nit + KORB_ARY_DATA_OFF);
+    ARO_STORE_BULK(c, a, d, korb_ary_ptr(a), (size_t)a->len);
+    memset(d + a->len, 0, (size_t)(ncapa - a->len) * sizeof(korb_value));   /* the new tail = nil */
     korb_ary_own_payload(c, a, nit, ncapa);
     return RESULT_OK(KORB_REF_GET(aref));
 }
@@ -2176,9 +2178,12 @@ korb_ary_unshare(CTX *c, korb_value *slots, korb_value av)
     AroGcCommonState *const cs = ARO_GC_COMMON(c);
     const bool was = cs->disabled;
     cs->disabled = true;
-    KorbArrayItems *const nit = korb_alloc(c, slots, KORB_ARY_DATA_OFF + (size_t)ncapa * sizeof(korb_value), KORB_OBJ_VALUE_ARRAY);
+    /* no zero fill under the copy: only the tail past len is nil'd (hexapdf: memset 1.8%, EXPERIMENT ARYNOFILL) */
+    KorbArrayItems *const nit = korb_alloc_nofill(c, slots, KORB_ARY_DATA_OFF + (size_t)ncapa * sizeof(korb_value), KORB_OBJ_VALUE_ARRAY);
     cs->disabled = was;
-    ARO_STORE_BULK(c, a, (korb_value *)(uintptr_t)((char *)nit + KORB_ARY_DATA_OFF), korb_ary_ptr(a), (size_t)a->len);
+    korb_value *const d = (korb_value *)(uintptr_t)((char *)nit + KORB_ARY_DATA_OFF);
+    ARO_STORE_BULK(c, a, d, korb_ary_ptr(a), (size_t)a->len);
+    memset(d + a->len, 0, (size_t)(ncapa - a->len) * sizeof(korb_value));
     korb_ary_own_payload(c, a, nit, ncapa);
     return RESULT_OK(KORB_NIL);
 }
