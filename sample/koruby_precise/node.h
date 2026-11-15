@@ -167,7 +167,8 @@ struct korb_constcache {
  * deliberately does NOT match it, so the call always routes through
  * korb_send_cached which runs the visibility guard on the cached entry. */
 /* KORB_IC_CASEEQ: node_caseeq's `when Klass` cache, keyed on the class itself (korb_caseeq_class_cached) */
-enum korb_ic_kind { KORB_IC_INSTANCE = 0, KORB_IC_CASEEQ = 1, KORB_IC_NEW = 2, KORB_IC_INSTANCE_VIS = 3, KORB_IC_SEND = 4 };
+enum korb_ic_kind { KORB_IC_INSTANCE = 0, KORB_IC_CASEEQ = 1, KORB_IC_NEW = 2, KORB_IC_INSTANCE_VIS = 3, KORB_IC_SEND = 4,
+                    KORB_IC_REFNO = 5 /* EXPERIMENT REFIC: a site under `using` whose class has no refinement for the name */ };
 /* one-shot flag for a node that must act only the first time it runs (END { }). */
 struct korb_oncecell { uint8_t done; };
 /* node_str_frozen: the literal's slot in the fstring pool; node_regexp: in vm->once_vals (+1; 0 = not yet).  The

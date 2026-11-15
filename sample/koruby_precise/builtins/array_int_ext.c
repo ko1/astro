@@ -34,6 +34,7 @@ static RESULT korb_m_ary_shift(CTX *c, korb_value *slots, korb_ref self, korb_sl
         korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, take)));
         for (uint32_t i = 0; i < take; i++)
             CHECK(korb_ary_push_val(c, slots + 1, dst, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
+        KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* #to_int ran Ruby (rb_ary_modify) */
         KorbArray *ary2 = VAL2ARY(KORB_REF_GET(self));   /* now compact self in place */
         void *const it2 = korb_ary_owner(ary2); korb_value *const it2_d = korb_ary_ptr(ary2);
         for (uint32_t i = take; i < ary2->len; i++) ARO_STORE(c, it2, &it2_d[i - take], it2_d[i]);
@@ -497,6 +498,7 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (UNLIKELY(beg + len > (korb_sword_t)0x7fffffff))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "argument too big");
     slots[0] = v;                                        /* root value across any grow */
+    KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* the coercions ran Ruby (rb_ary_modify) */
     /* No block and a region already inside the array: nothing in the loop can
      * allocate, so the array cannot move — hoist the per-element re-read and
      * the grow check out (they cost more than the store itself). */
@@ -515,6 +517,7 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value *slots, korb_ref self, korb_sli
             RESULT r = korb_block_yield(c, slots + 1, block, def_env, &iv, 1, cself);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             slots[0] = r.value;                          /* root before grow GC */
+            KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* the block may have frozen it (rb_ary_store) */
         }
         KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
         if ((uint32_t)i >= ary->len) {

@@ -267,6 +267,12 @@ enum korb_obj_type {
  * then says "temporarily locked", and #frozen? answers false. */
 #define KORB_STR_TMPLOCKED_P(fl) (((fl) & (KORB_FL_FROZEN | KORB_FL_CHILLED | KORB_FL_CHILLED_SYM)) == (KORB_FL_FROZEN | KORB_FL_CHILLED_SYM))
 
+/* EXPERIMENT ARYSHARE (Array only).  ARY_COW (CHILLED's bit, so the mutation guards' second test finds it): FROZEN is
+ * only the guards' mark — the elements are lent to, or borrowed from, another Array, and the first write re-homes
+ * them (korb_ary_unshare); #frozen? answers false.  ARY_VIEW: `items_priv` points into a payload another Array
+ * made, and the first inline word holds that payload (the edge). */
+#define KORB_FL_ARY_COW    0x200u
+#define KORB_FL_ARY_VIEW   0x80u
 /* bit 10 (Array, transient): array is on the current Array#join recursion path.
  * GC-safe cycle detection (survives moves) so join can dispatch element #to_s. */
 #define KORB_FL_JOIN_VISITING 0x400u
@@ -1031,7 +1037,15 @@ static inline ARO_BORROW korb_value *korb_ary_ptr(const KorbArray *a) {
     return (korb_value *)(uintptr_t)((char *)a->items_priv + KORB_ARY_DATA_OFF);
 }
 /* the Array, not the payload: a VALUE_ARRAY is scanned by its owner, so only the owner's barrier is seen */
+#ifdef KORB_ARYSHARE_AUDIT   /* debug: a write into a lent / borrowed payload (one that skipped the frozen guard) */
+#include <stdio.h>
+static inline void *korb_ary_owner(const KorbArray *a) {
+    if (a->head.flags & (KORB_FL_ARY_COW | KORB_FL_ARY_VIEW)) { fprintf(stderr, "ARYSHARE_AUDIT: write into a shared payload\n"); __builtin_trap(); }
+    return (void *)(uintptr_t)a;
+}
+#else
 static inline void *korb_ary_owner(const KorbArray *a) { return (void *)(uintptr_t)a; }
+#endif
 /* A Hash's [k0,v0,k1,v1,...] (inline after the object, or the payload's) and the object a write into them is barriered against. */
 #define KORB_HASH_EMBED_MAX 4u   /* pairs */
 #define KORB_HASH_DATA_OFF sizeof(KorbHash)   /* the pairs' offset in the object items_priv points at (payload padded to match) */
@@ -1290,6 +1304,7 @@ struct korb_method {
     struct Node *kwd_entry;      /* キーワードを 1 つも渡さない呼び出し用の node_simple_entry（各キーワードに既定値を入れてから本体）。無ければ NULL */
     struct Node **rest_entries;  /* rest を持つメソッドの、位置引数 req_cnt + i 個の呼び出し用の入口（[i]、i < KORB_REST_ENTRIES）。充填で作る */
     uint8_t entry_lazy;          /* bit 0: blk_entry、bit 1: kw_entry を最初にそれを使う充填で作ってよい（korb_blk_entry_of / korb_kw_entry_of） */
+#define KORB_ELAZY_REFSIMPLE 4u   /* EXPERIMENT REFIC: is_simple's shape, cleared because the method has a refine_set */
     /* struct Node *complex_entry;  — opt/rest/post/kw 用 (未実装、次段) */
     korb_value owner;             /* defining class/module (super's def_class), nil for a global fn.
                               * Manually GC-forwarded (entry is immortal libc, so the class
@@ -2524,10 +2539,22 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
       }                                                                      \
       case KORB_OBJ_ARRAY: {                                                 \
         KorbArray *_a = (KorbArray *)(payload);                             \
-        KorbArrayItems *const _ai0 = _a->items_priv;                        \
-        ARO_GC_VISIT_EDGE_PTR((ctx), edge_visit, &_a->items_priv);  /* may be _a itself */ \
+        KorbArrayItems *_ai0 = _a->items_priv;                              \
+        KorbArrayItems *_ai1;                                                \
+        if (__builtin_expect(_a->head.flags & KORB_FL_ARY_VIEW, 0)) {   /* ARYSHARE: follow the payload, keep the offset */ \
+            void **const _vs = (void **)(uintptr_t)((char *)_a + KORB_ARY_DATA_OFF); \
+            void *const _vb0 = *_vs;                                         \
+            const ptrdiff_t _vo = (const char *)_ai0 - (const char *)_vb0;  \
+            ARO_GC_VISIT_EDGE_PTR((ctx), edge_visit, _vs);                   \
+            _ai1 = (KorbArrayItems *)(uintptr_t)((char *)*_vs + _vo);        \
+            ARO_GC_RAW_STORE(&_a->items_priv, _ai1);                         \
+            _ai1 = (KorbArrayItems *)(uintptr_t)((char *)ARO_GC_INTERIOR_AT(edge_visit, _vb0, *_vs) + _vo); \
+        } else {                                                             \
+            ARO_GC_VISIT_EDGE_PTR((ctx), edge_visit, &_a->items_priv);  /* may be _a itself */ \
+            _ai1 = ARO_GC_INTERIOR_AT(edge_visit, _ai0, _a->items_priv);    \
+        }                                                                    \
         {   /* the elements are wherever the visit left the payload's contents */ \
-            korb_value *const _ad = (korb_value *)(uintptr_t)((char *)ARO_GC_INTERIOR_AT(edge_visit, _ai0, _a->items_priv) + KORB_ARY_DATA_OFF); \
+            korb_value *const _ad = (korb_value *)(uintptr_t)((char *)_ai1 + KORB_ARY_DATA_OFF); \
             for (uint32_t _ai2 = 0; _ai2 < _a->len; _ai2++)                 \
                 ARO_GC_VISIT_EDGE((ctx), edge_visit, &_ad[_ai2]);           \
         }                                                                    \
@@ -2544,7 +2571,9 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
          * len, Hash by 2*len, Object by ivar_capa (whose tail is kept nil),  \
          * Env by n.  An items buffer has exactly one owner — the four sites  \
          * that assign it all allocate it fresh — so nothing is missed and    \
-         * nothing is scanned twice. */                                       \
+         * nothing is scanned twice.  (EXPERIMENT ARYSHARE: an Array's is     \
+         * also walked by the views that borrow it, each its own range — a    \
+         * second visit of a slot must be a no-op, as a Cheney forward's is.) */ \
         (void)(payload_size);                                                \
         break;                                                               \
       case KORB_OBJ_HASH: {                                                  \

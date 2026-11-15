@@ -919,7 +919,7 @@ RESULT korb_obj_singleton(CTX *c, korb_value *slots, korb_value obj) {
     /* Giving a CHILLED literal a singleton class ends its chilled status, with the
      * same warning a mutation gets (CRuby) — otherwise the singleton would be
      * born frozen and `"lit".extend(M)` would raise. */
-    if (UNLIKELY(KORB_STRING_P(obj) && (((AroObjectHeader *)(uintptr_t)obj)->flags & KORB_FL_CHILLED))) {
+    if (UNLIKELY((KORB_STRING_P(obj) || KORB_ARRAY_P(obj)) && (((AroObjectHeader *)(uintptr_t)obj)->flags & KORB_FL_CHILLED))) {   /* or an ARY_COW Array (the same bit) */
         slots[0] = obj;
         CHECK(korb_raise_frozen(c, slots + 1, slots[0]));   /* chilled → warn + unchill, never raises here */
         obj = slots[0];
@@ -2495,7 +2495,7 @@ static RESULT korb_m_class_const_set(CTX *c, korb_value *slots, korb_ref self, k
         return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), cname, (uint32_t)strlen(cname));
     if (UNLIKELY(KORB_CLASS_P(KORB_REF_GET(self)) && VAL2CLASS(KORB_REF_GET(self))->is_singleton)) {   /* a frozen object's singleton: the class itself is the receiver */
         const korb_value att = korb_singleton_attached(c, KORB_REF_GET(self));
-        if (AROH_IS_GC_OBJECT(att) && (((const AroObjectHeader *)(uintptr_t)att)->flags & KORB_FL_FROZEN))
+        if (AROH_IS_GC_OBJECT(att) && (((const AroObjectHeader *)(uintptr_t)att)->flags & KORB_FL_FROZEN) && !korb_ary_cow_p(att))
             return korb_raise_frozen_at(c, slots, KORB_REF_GET(self), 0);
     }
     { RESULT fr = korb_check_def_frozen(c, slots, KORB_REF_GET(self)); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* const_set on a frozen module → FrozenError */

@@ -316,6 +316,41 @@ korb_send_ic_dispatch(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
     return korb_dispatch_method(c, slots, m, mid, line, argc, ic->def_class, NULL, NULL, NULL, framed);
 }
 
+/* the same refinements: each file's `using X` builds its own Array of them (hexapdf: 2/3 of the same-set calls) */
+static inline bool
+korb_refine_set_eq(const korb_value a, const korb_value b)
+{
+    if (a == b) return true;
+    if (!KORB_ARRAY_P(a) || !KORB_ARRAY_P(b)) return false;
+    const KorbArray *const x = VAL2ARY(a), *const y = VAL2ARY(b);
+    if (x->len != y->len) return false;
+    const korb_value *const xp = korb_ary_ptr(x), *const yp = korb_ary_ptr(y);
+    for (uint32_t i = 0; i < x->len; i++) if (xp[i] != yp[i]) return false;
+    return true;
+}
+/* EXPERIMENT REFIC: a REFNO hit takes an instance hit's short calls; a Ruby method defined under the caller's own set swaps nothing */
+static inline RESULT
+korb_refno_call(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+                const struct korb_inlcache *ic, korb_value recv)
+{
+    struct korb_method *const m = ic->m;
+    const uint32_t line = korb_flink_line(flink);
+    if (m->kind == KORB_METHOD_ISEQ) {   /* a plain one (no refine_set) needs the set swapped: korb_invoke_method */
+        if ((m->entry_lazy & KORB_ELAZY_REFSIMPLE) && korb_refine_set_eq(m->refine_set, c->refinements) &&
+            c->def_definee == KORB_NIL && c->cvar_cref == KORB_NIL) {
+            const korb_value set = c->refinements;
+            const RESULT r = korb_invoke_simple(c, slots, m, argc, line, mid, recv, ic->def_class);
+            c->refinements = set;   /* the body may have run `using` (korb_invoke_method's reset); an equal set is kept as it is */
+            return r;
+        }
+    } else if (m->kind == KORB_METHOD_ATTR_R) {
+        if (UNLIKELY(argc != 0)) return korb_raise_attr_arity(c, slots, line, argc);
+        return RESULT_OK(korb_ivar_get(c, recv, ID2SYM(m->attr_ivar)));
+    } else if (m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)) {
+        return korb_cfunc_call(c, slots, mid, flink, argc, m);
+    }
+    return korb_dispatch_method(c, slots, m, mid, line, argc, ic->def_class, NULL, NULL, NULL, KORB_FLINK_FRAMED(flink));
+}
 static __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
                       struct korb_inlcache *ic, korb_value caller_self)
@@ -324,6 +359,10 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
     const bool framed = KORB_FLINK_FRAMED(flink);   /* node_shl stages flush: no header to mark */
     korb_value recv = slots[-(korb_sword_t)argc - 1];
     if (UNLIKELY(vm->refinements_active) && c->refinements != KORB_NIL) {   /* refined receiver dispatch (only under `using`) */
+        /* EXPERIMENT REFIC: the site's last answer for this class was "no refinement, public method m" (the tail below);
+         * every def / using / refine flushes it (hexapdf: 12.5M sends an iteration under NumericRefinements, none cached) */
+        if (ic->kind == KORB_IC_REFNO && ic->klass == korb_value_klass(vm, recv))
+            return korb_refno_call(c, slots, mid, flink, argc, ic, recv);
         RESULT rr;
         if (korb_refined_dispatch(c, slots, mid, korb_flink_line(flink), argc, recv, NULL, NULL, NULL, &rr, framed, caller_self)) return rr;
         recv = slots[-(korb_sword_t)argc - 1];          /* not handled: it may still have run Ruby (as in korb_send_impl) */
@@ -439,6 +478,10 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
         const struct korb_ptab_ent *const pe = ic->pmulti ? korb_ptab_put(c, ic, klass, m, def_class, mid, argc, slots, false) : NULL;
         if (pe != NULL) return korb_ptab_call(c, slots, mid, flink, argc, pe);   /* the cache keeps its class */
         ic->pmulti = 1;   /* the first such change refills: a site whose class changed for good gets its fast path back */
+    }
+    if (UNLIKELY(korb_site_refined(c))) {   /* EXPERIMENT REFIC: a kind no other hit test takes; no entry, no SDI mark */
+        korb_ic_fill(vm, ic, 1, klass, m, def_class, KORB_IC_REFNO, argc, mid);
+        return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, def_class, NULL, NULL, NULL, framed);
     }
     ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, argc, mid, 0);
     korb_ic_kwsite(ic, slots, argc);   /* the 9th fill site, missed at first: it wrote shared caches with another key */
@@ -1296,8 +1339,23 @@ korb_call_cached_in(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, s
 {
     struct korb_vm *const vm = c->vm;
     if (UNLIKELY(korb_site_refined(c))) {   /* refined implicit-self call (only under `using`) */
+        /* EXPERIMENT REFIC, as korb_send_cached_full's: what korb_call_impl does with self's own Ruby method / reader
+         * (hexapdf: `style` 1.9M an iteration) */
+        if (ic->kind == KORB_IC_REFNO && ic->klass == korb_value_klass(vm, self)) {
+            struct korb_method *const rm = ic->m;
+            if (rm->kind == KORB_METHOD_ISEQ)
+                return korb_invoke_method(c, slots, rm, argc, korb_flink_line(flink), mid, self, ic->def_class, NULL, NULL, KORB_NIL);
+            if (LIKELY(argc == 0)) return RESULT_OK(korb_ivar_get(c, self, ID2SYM(rm->attr_ivar)));
+        }
         RESULT rr;
         if (korb_refined_call(c, slots, mid, korb_flink_line(flink), argc, self, &rr)) return rr;
+        if (KORB_OBJECT_P(self) && !(vm->trace_mask & KORB_TRE_CFUNCS)) {   /* this call goes the long way; the next one hits */
+            const korb_value key = korb_dispatch_class(c, self);
+            korb_value rdef = KORB_NIL;
+            struct korb_method *const um = KORB_CLASS_P(key) ? korb_mcache_find(vm, key, mid, &rdef) : NULL;
+            if (um != NULL && (um->kind == KORB_METHOD_ISEQ || um->kind == KORB_METHOD_ATTR_R))
+                korb_ic_fill(vm, ic, 1, key, um, rdef, KORB_IC_REFNO, argc, mid);
+        }
         return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
     }
     /* the key korb_send_cached uses: self's klass word (main's: its singleton, a class's: its metaclass) */
@@ -1763,8 +1821,12 @@ korb_invoke_self(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc
             return true;
         }
         if (UNLIKELY(AROH_IS_GC_OBJECT(self) && (((const AroObjectHeader *)(uintptr_t)self)->flags & KORB_FL_FROZEN))) {
-            *out = korb_raise(c, slots, KORB_E_FROZEN, line, "can't modify frozen %s", korb_type_name(self));
-            return true;
+            if (KORB_ARRAY_P(self) && (((const AroObjectHeader *)(uintptr_t)self)->flags & KORB_FL_ARY_COW))
+                (void)korb_raise_frozen(c, slots, self);   /* ARYSHARE: takes its own payload, no raise, no collection */
+            else {
+                *out = korb_raise(c, slots, KORB_E_FROZEN, line, "can't modify frozen %s", korb_type_name(self));
+                return true;
+            }
         }
         slots[0] = self;
         { korb_value v = slots[-(korb_sword_t)argc];

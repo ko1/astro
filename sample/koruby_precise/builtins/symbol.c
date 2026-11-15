@@ -167,7 +167,7 @@ static RESULT korb_m_obj_freeze(CTX *c, korb_value *slots, korb_ref self, korb_s
         /* A frozen Array gets capa=len so node_shl's existing `len < capa` room
          * check fails → the (rare) slow path does the FrozenError raise.  Keeps
          * the hot `a << x` fast path free of any frozen test. */
-        if (KORB_ARRAY_P(v)) VAL2ARY(v)->capa = VAL2ARY(v)->len;
+        if (KORB_ARRAY_P(v) && VAL2ARY(v)->capa != 0) VAL2ARY(v)->capa = VAL2ARY(v)->len;   /* 0: lent / borrowed elements (ARYSHARE) stay without room */
         /* already-materialized singleton classes freeze with their object, up the meta chain (CRuby, Bug #20319) */
         for (korb_value o = v; ((const AroObjectHeader *)(uintptr_t)o)->flags & KORB_FL_HAS_KLASS; ) {
             const korb_value ov = korb_klass_override_get(c->vm, o);
@@ -185,6 +185,7 @@ static RESULT korb_m_obj_frozen_q(CTX *c, korb_value *slots, korb_ref self, korb
     /* A CHILLED String carries FROZEN so the mutation guards catch it, but it is
      * not frozen yet as far as Ruby is concerned. */
     if (UNLIKELY(KORB_STRING_P(v) && (fl & (KORB_FL_CHILLED | KORB_FL_CHILLED_SYM)))) return RESULT_OK(KORB_FALSE);   /* also a temporarily locked one */
+    if (UNLIKELY(KORB_ARRAY_P(v) && (fl & KORB_FL_ARY_COW))) return RESULT_OK(KORB_FALSE);   /* ARYSHARE: the guards' mark, not frozen */
     return RESULT_OK((fl & KORB_FL_FROZEN) ? KORB_TRUE : KORB_FALSE);
 }
 /* String#__tmplock / __tmpunlock (IO::Buffer.for { }): see KORB_STR_TMPLOCKED_P.  A frozen String stays as it is. */
