@@ -3657,7 +3657,16 @@ KORB_SDI_DEF(KIND_OF_P, 1, KORB_SDI_KIND_OF_BODY)
 KORB_SDI_DEF(START_WITH_P, 1, KORB_SDI_DIRECT(1))
 KORB_SDI_DEF(END_WITH_P, 1, KORB_SDI_DIRECT(1))
 KORB_SDI_DEF(KEY_P, 1, KORB_SDI_DIRECT(1))
-KORB_SDI_DEF(INCLUDE_P, 1, KORB_SDI_DIRECT(1))
+/* `(lo...hi).include?(i)` of Integers (lee's Matrix#index, twice an access): the bounds in place (EXPERIMENT RANGEINC) */
+KORB_SDI_DEF(INCLUDE_P, 1, {
+    if (KORB_RANGE_P(r) && FIXNUM_P(a0)) {
+        const KorbRange *const g = VAL2RANGE(r);
+        if (FIXNUM_P(g->rbegin) && FIXNUM_P(g->rend))
+            return KORB_SDI_BOOL((korb_sword_t)a0 >= (korb_sword_t)g->rbegin &&
+                                 (g->exclude_end ? (korb_sword_t)a0 < (korb_sword_t)g->rend : (korb_sword_t)a0 <= (korb_sword_t)g->rend));
+    }
+    KORB_SDI_DIRECT(1)
+})
 /* `respond_to?(:sym)`: #respond_to?'s own answer cache, keyed on kl (the receiver's own class, as
  * korb_m_obj_respond_to keys it); a refined site never caches (8x YJIT before) */
 KORB_SDI_DEFX(ENCODING, 0, KORB_SDI_KL_STR, 1, KORB_SDI_DIRECT(0))   /* liquid-compile: 70k per iteration */

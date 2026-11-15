@@ -16903,7 +16903,7 @@ static const struct { const char *name; uint32_t argc; int cls[KORB_SDI_FN_MAX +
     KORB_SDI_E(START_WITH_P, "start_with?", 1, KORB_C_STRING),
     KORB_SDI_E(END_WITH_P, "end_with?", 1, KORB_C_STRING),
     KORB_SDI_E(KEY_P, "key?", 1, KORB_C_HASH),
-    KORB_SDI_E(INCLUDE_P, "include?", 1, KORB_C_ARRAY, KORB_C_HASH, KORB_C_STRING),
+    KORB_SDI_E(INCLUDE_P, "include?", 1, KORB_C_ARRAY, KORB_C_HASH, KORB_C_STRING, KORB_C_RANGE),
     KORB_SDI_E(RESPOND_TO_P, "respond_to?", 1, KORB_C_OBJECT),
     KORB_SDI_E(TO_S, "to_s", 0, KORB_C_STRING, KORB_C_INTEGER, KORB_C_SYMBOL),
     KORB_SDI_E(HASH, "hash", 0, KORB_C_STRING, KORB_C_INTEGER, KORB_C_SYMBOL, KORB_C_OBJECT),
