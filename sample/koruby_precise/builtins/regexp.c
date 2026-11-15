@@ -2229,6 +2229,12 @@ static RESULT korb_emit_to_s(CTX *c, korb_value *slots, struct korb_bb *const ms
 static RESULT korb_m_hash_aref(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (hash.c) */
 RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, korb_value re, bool global, bool in_place, NODE *block, korb_value *def_env, korb_value *cself) {
     slots[0] = KORB_REF_GET(self); slots[1] = re;
+    if (in_place && block != NULL) {   /* EXPERIMENT GSUBNOHIT: gsub!/sub! with a block and no match: self stays, nothing to copy */
+        korb_re_match_t m0;
+        const RESULT r0 = korb_re_run(c, slots + 3, slots[1], slots[0], 0, &m0);
+        if (UNLIKELY(r0.state != KORB_NORMAL)) return r0;
+        if (r0.value != KORB_TRUE) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
+    }
     const KorbString *s0 = VAL2STR(slots[0]); const uint32_t sn = s0->len;
     char *const src = malloc(sn ? sn : 1); memcpy(src, korb_str_ptr(s0), sn);
     char *rep = NULL; uint32_t rn = 0; korb_value hashrep = KORB_NIL;
