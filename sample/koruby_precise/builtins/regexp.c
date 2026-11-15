@@ -1906,6 +1906,41 @@ static RESULT korb_m_str_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb
     return korb_re_slice(c, slots + 3, &slots[1], off, off + blen);   /* not @md itself: the caller may mutate it */
 }
 
+/* EXPERIMENT SSCF: StringScanner#scan / #skip / #[] themselves (lib/ruby/strscan.rb installs them through Class#__ss_install):
+ * the hit runs without a Ruby frame; false from the C paths = the Ruby method (__scan_rb / __skip_rb / __aref_rb). */
+static RESULT korb_ss_entry(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const long mode) {
+    const korb_value pat = KORB_SLICE_GET(a, 0);
+    slots[0] = pat; slots[1] = KORB_REF_GET(self); slots[2] = LONG2FIX(mode);
+    RESULT r = RESULT_OK(KORB_FALSE);
+    if (KORB_REGEXP_P(pat)) r = korb_m_re_ss_scan(c, slots + 3, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 2));
+    else if (KORB_STRING_P(pat)) r = korb_m_str_ss_scan(c, slots + 3, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 2));
+    if (r.state != KORB_NORMAL || r.value != KORB_FALSE) return r;
+    slots[0] = KORB_REF_GET(self); slots[1] = KORB_SLICE_GET(a, 0);
+    return korb_send_impl(c, slots + 2, mode ? korb_intern_lit(c->vm, "__skip_rb", 9) : korb_intern_lit(c->vm, "__scan_rb", 9), 0, 1, NULL, NULL, NULL);
+}
+static RESULT korb_m_ss_scan_cf(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_ss_entry(c, slots, self, a, 0); }
+static RESULT korb_m_ss_skip_cf(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_ss_entry(c, slots, self, a, 1); }
+static RESULT korb_m_ss_aref_cf(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const korb_value ss = KORB_REF_GET(self), i = KORB_SLICE_GET(a, 0);
+    if (KORB_OBJECT_P(ss) && FIXNUM_P(i)) {
+        const korb_value md = korb_ss_iv(c, ss, KSS_MD);
+        if (KORB_MATCHDATA_P(md)) {
+            slots[0] = md; slots[1] = i;
+            return korb_m_md_aref(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 1));
+        }
+    }
+    slots[0] = KORB_REF_GET(self); slots[1] = KORB_SLICE_GET(a, 0);
+    return korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "__aref_rb", 9), 0, 1, NULL, NULL, NULL);
+}
+static RESULT korb_m_class_ss_install(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)slots; (void)a;
+    if (!KORB_CLASS_P(KORB_REF_GET(self))) return RESULT_OK(KORB_NIL);
+    korb_class_def_cfn(c, KORB_REF_GET(self), "scan", korb_m_ss_scan_cf, 1);
+    korb_class_def_cfn(c, KORB_REF_GET(self), "skip", korb_m_ss_skip_cf, 1);
+    korb_class_def_cfn(c, KORB_REF_GET(self), "[]", korb_m_ss_aref_cf, 1);
+    return RESULT_OK(KORB_NIL);
+}
+
 /* Regexp#_ss_g_set(g): remember the \\G form strscan.rb built for this pattern (EXPERIMENT SSCAN) */
 static RESULT korb_m_re_ss_g_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots;

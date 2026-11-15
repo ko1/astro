@@ -199,14 +199,9 @@ class StringScanner
       end
   end
 
-  def scan(pattern)
-    if pattern.is_a?(Regexp)   # EXPERIMENT SSCAN: the hit in C, on the \G form remembered in the pattern; false = the path below
-      r = pattern._ss_scan(self, 0)
-      return r unless false.equal?(r)
-    elsif pattern.is_a?(String)   # EXPERIMENT SSSTR: memcmp at the cursor in C
-      r = pattern._ss_scan(self, 0)
-      return r unless false.equal?(r)
-    end
+  # EXPERIMENT SSCF: #scan / #skip / #[] are C methods (Class#__ss_install below; SSCAN's Regexp#_ss_scan on the \G form
+  # remembered in the pattern, SSSTR's String#_ss_scan = memcmp at the cursor).  What C does not take comes here.
+  def __scan_rb(pattern)
     g = FAST[pattern]
     g = StringScanner.__fast(pattern) if g.nil?
     if g
@@ -229,17 +224,11 @@ class StringScanner
     r[0]
   end
 
-  def skip(pattern)
-    if pattern.is_a?(Regexp)   # EXPERIMENT SSCAN
-      r = pattern._ss_scan(self, 1)
-      return r unless false.equal?(r)
-    elsif pattern.is_a?(String)   # EXPERIMENT SSSTR: memcmp at the cursor in C
-      r = pattern._ss_scan(self, 1)
-      return r unless false.equal?(r)
-    end
-    s = scan(pattern)
+  def __skip_rb(pattern)
+    s = __scan_rb(pattern)
     s && s.bytesize
   end
+  private :__scan_rb, :__skip_rb
 
   def check(pattern)
     r = try(pattern)
@@ -306,7 +295,7 @@ class StringScanner
 
   # #getch / #get_byte also set the last-match state, but with no capture groups;
   # those store the read text directly in @md instead of a MatchData.
-  def [](i)
+  def __aref_rb(i)
     return nil unless @md
     unless i.is_a?(Integer) || i.is_a?(String) || i.is_a?(Symbol)
       raise TypeError, "no implicit conversion of #{i.class} into Integer" unless i.respond_to?(:to_int)
@@ -318,6 +307,9 @@ class StringScanner
     end
     @md[i]
   end
+
+  private :__aref_rb
+  send(:__ss_install)
 
   def matched;    @md && (@md.is_a?(String) ? @md.dup : @md[0]); end
   def matched?;   !@md.nil?; end
