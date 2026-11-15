@@ -1343,7 +1343,8 @@ void
 korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *file)
 {
     (void)file;
-    /* EXPERIMENT EVALAOT: ast == NULL binds only the bodies the parse registered (a binding eval: its program reads the binding) */
+    /* EXPERIMENT EVALPG: ast == NULL is a binding eval's bodies; only PGO (KORUBY_TYHINT) bakes and binds them (user 11/15) */
+    if (ast == NULL && !korb_tyhint_on()) return;
     if (OPTION.plain) {   /* EXPERIMENT PGCOLD=count: count every user dispatch (the interpreter runs them all) */
         if (korb_pgcold_mode() == 2) korb_pg_count_tree(c->vm, ast, repo_from, file);
         return;
