@@ -7307,6 +7307,14 @@ prelude 由来のメソッドだけは新しいエントリにした（`core` �
 - (2026-11-14) **1 つのクラスの祖先は `KORB_MRO_MAX` = 1024 個まで。超えた分は黙って切り捨てる**（korb_linearize_mro_d の `n < max`）。
   256 だったのを、TRICK 2025 の 05（自分を 255 回 load して Object の祖先が 260 個になる）のために上げた。CRuby に上限はない。
   超えたら例外にするか、バッファを伸ばす。korb_warn_alias_prepended だけは 64 個のまま（警告を出すかどうかの判定）。
+  - (2026-11-15) 祖先のバッファ（`korb_value [KORB_MRO_MAX]` = 8KB）は C スタックに置かない。スタックに置いた版は、Fiber / Thread の上で
+    SystemStackError を rescue した中のクラス操作（`Object.new` だけでも）が必ず SEGV した: rescue は番人のページの下の 48KB で走り、
+    korb_linearize_mro_d は superclass ごとに再帰して 1 段 9.3KB を使った。256 の頃（1 段 2.4KB）も階層が 20 段を超えると同じ形で落ちていた。
+    今の形: 読むだけの所は `KORB_MRO_OF`（korb_runtime.c `korb_mro_copy`）= クラスにキャッシュ済みの祖先を**その個数ぶんだけ** malloc に写して
+    出口で free（8KB の malloc は tcache に乗らず 1 組 ≈ 500 命令かかる。丸ごと 8KB を借りる版は extend +12% / Class.new + include +32% だった）。
+    バッファに書き足す 3 か所（korb_mro_flat_build・Class#ancestors・Method#super_method）だけ 8KB の `KORB_MRO_BUF`（context.h）。
+    korb_linearize_mro_d は 2 本目のバッファを持たない: 先に superclass のキャッシュを埋め（そのとき buf を下書きに使う）、キャッシュから写す。
+    テストは rubyharness/t/hand/sstack_rescue_mro.rb、数字は trials/2026-11-15-bonsai-eval-merge-perf。
 - (2026-11-14) **組み込みクラスのメソッド名を alias_method で入れ替えると、Ruby で書いた prelude が入れ替え後の名前を呼んで落ちる**:
   TRICK 2025 の 12（yhara）は Integer / Float / String / Array / Enumerator / Range / Kernel の全メソッド名を回す。stdout は CRuby と同じだが、
   終了時に `'Kernel#instance_variable_set': wrong number of arguments (given 1, expected 2)`（`'Fiber.scheduler'` から）で status 1。
@@ -7329,3 +7337,13 @@ prelude 由来のメソッドだけは新しいエントリにした（`core` �
     `tail call` の後に共通の `ret void` へ `br` する形になり、LLVM の wasm backend は ret を複製しない。clang 22.1.0-wasi-sdk、
     trials/2026-10-28-ast-bonsai/tmp/trick/tc/t.c）。tail call の無いブラウザで動かなくなる分の見返りが無いので戻した。
     届かせるには node_seq を本当の末尾呼び出しにする（ASTroGen の生成の形か、文の並びを入れ子にしないノード）必要がある。未着手。
+- (2026-11-15) **main thread で SystemStackError を 2 回 rescue すると 2 回目で SEGV**（未修正、master 8f994d48 でも同じ）。
+  `def r(n); r(n + 1); rescue SystemStackError; n; end; 2.times { r(0) }` で再現する。CRuby は 2 回とも戻る。
+  - 番人のページ（soft guard）は 1 回目の fault で開く（korb_cstack_guard_hit）。閉じ直すのは node_begin の rescue だけで
+    （node.def、korb_cstack_guard_rearm）、その rescue がまだ番人の 64KB 以内にいると「後の rescue に任せる」として何もしない。
+    いちばん深い枠で rescue して普通に戻る（または throw で抜ける）と後の rescue が無く、ページは開いたまま残る。
+    2 回目の再帰は番人に当たらずにスタックの本当の底まで進む。
+  - Fiber / Thread は作るたびに自分のスタックの番人を閉じる（korb_cstack_guard_arm）ので、新しい Fiber / Thread では起きない。
+    同じ Fiber の中で 2 回やる形は未確認。
+  - 閉じ直す場所をもう 1 つ要る（開いている間だけ通る遅い道で。メソッドの出口には置かない）。未着手。
+    再現: trials/2026-11-15-bonsai-eval-merge-perf/src/sstack_twice_main.rb。

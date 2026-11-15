@@ -1272,7 +1272,7 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
     const uint32_t mid = (km != NULL && km->orig_mid != 0) ? km->orig_mid : m->mid;
     const uint8_t unbound = m->unbound;
     const korb_value recv = m->recv;
-    korb_value mro[KORB_MRO_MAX];
+    KORB_MRO_BUF(mro);
     int n = korb_linearize_mro(start, mro, KORB_MRO_MAX);
     /* a class's singleton chain ends at #<Class:BasicObject>; CRuby's goes on into Class (Module for a module) */
     if (KORB_CLASS_P(start) && VAL2CLASS(start)->is_singleton && n < KORB_MRO_MAX) {

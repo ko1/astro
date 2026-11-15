@@ -841,6 +841,15 @@ struct korb_cmc {
     struct korb_cmc_ent { uint32_t mid_plus1; struct korb_method *m; korb_value def_class; } e[];
 };
 #define KORB_MRO_MAX 1024   /* ancestors of one class, at most (the linearizer's buffers) */
+/* a whole-capacity buffer (8KB) from malloc, not the C stack: a rescue of SystemStackError has 48KB of it left.
+ * Only for callers that refill it; readers take KORB_MRO_OF (korb_runtime.c), a copy at the cached size */
+static inline korb_value *korb_mro_buf_new(void) {
+    korb_value *const p = malloc(sizeof(korb_value) * KORB_MRO_MAX);
+    if (p == NULL) { perror("koruby_precise: malloc mro buffer"); abort(); }
+    return p;
+}
+static inline void korb_mro_buf_free(korb_value *const *const p) { free(*p); }
+#define KORB_MRO_BUF(name) korb_value *const name __attribute__((cleanup(korb_mro_buf_free))) = korb_mro_buf_new()
 typedef struct KorbClass {
     AroObjectHeader head;            /* KORB_OBJ_CLASS */
     korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */

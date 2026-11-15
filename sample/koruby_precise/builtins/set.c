@@ -1939,7 +1939,7 @@ static RESULT korb_m_mod_constants(CTX *c, korb_value *slots, korb_ref self, kor
  * korb_mro_seg_find does, so `ancestors` and dispatch agree). */
 static RESULT korb_m_class_ancestors(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
-    korb_value mro[KORB_MRO_MAX];
+    KORB_MRO_BUF(mro);                                            /* refilled below: the whole capacity */
     const int n = korb_linearize_mro(KORB_REF_GET(self), mro, KORB_MRO_MAX);
     slots[0] = UNWRAP(korb_ary_new(c, slots + 1, (uint32_t)n));   /* result (rooted) */
     korb_ref out = KORB_REF_AT(&slots[0]);
@@ -2397,8 +2397,7 @@ static RESULT korb_m_class_include_q(CTX *c, korb_value *slots, korb_ref self, k
      * prepended ones count too (CRuby) — the own `included` lists miss both */
     const korb_value cls = KORB_REF_GET(self);
     if (!KORB_CLASS_P(cls) || cls == target) return RESULT_OK(KORB_FALSE);
-    korb_value mro[KORB_MRO_MAX];
-    const int n = korb_linearize_mro(cls, mro, KORB_MRO_MAX);   /* pure reads → no GC, no rooting */
+    KORB_MRO_OF(mro, n, cls);   /* pure reads → no GC, no rooting */
     for (int i = 0; i < n; i++) if (mro[i] == target) return RESULT_OK(KORB_TRUE);
     return RESULT_OK(KORB_FALSE);
 }
