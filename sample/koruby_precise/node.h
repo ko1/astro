@@ -211,7 +211,8 @@ struct korb_inlcache {
     uint8_t  kind;
     uint8_t  poly : 1,               /* acct48: the site refilled to another method: it never binds a direct call again */
              cflip : 1,              /* the site's class changed once for the same method: further changes keep the key (korb_ic_same_method) */
-             pmulti : 1;             /* the site's class changed once to another method: further classes go to vm->ptab (korb_ptab_*) */
+             pmulti : 1,             /* the site's class changed once to another method: further classes go to vm->ptab (korb_ptab_*) */
+             selfrecv : 1;           /* EXPERIMENT SELFPRIV: the receiver is written `self`: a private / protected method is cached as a plain hit */
     uint8_t  dc_bound;               /* EXPERIMENT acct48: korb_entry_call bound a call to this cache (vm->dc_tab has it) */
     uint8_t  cfunc_ok;               /* EXPERIMENT acct46: 1 = m is a C method callable with this site's argc, or a Ruby method with an
                                       * entry that an immediate receiver reaches: korb_send_alt calls it when korb_recv_ic_hit */
@@ -677,8 +678,12 @@ static inline bool korb_break_owned(CTX *c, const struct Node *block, const korb
 /* keyword-parameter metadata for a method (NULL on the method if no keywords).
  * `slot` is the local index; `deflt` NULL = required keyword. */
 struct korb_kw_entry { uint32_t mid; uint32_t slot; struct Node *deflt; };
+#define KORB_KWPERM_MAX 16
 struct korb_kw_info  { uint32_t count; int32_t kwrest_slot; struct korb_kw_entry *entries;
-                       uint8_t mixed_defaults; };   /* 0 not yet known, 1 no, 2 literal and computed defaults both */
+                       uint8_t mixed_defaults;      /* 0 not yet known, 1 no, 2 literal and computed defaults both */
+                       /* EXPERIMENT KWPERM: the last out-of-order call shape that bound without an error: its names,
+                        * the entry each goes to, the bits of the entries given (pc_n 0 = none) */
+                       uint8_t pc_n; uint8_t pc_j[KORB_KWPERM_MAX]; uint32_t pc_sym[KORB_KWPERM_MAX]; uint64_t pc_present; };
 
 /* method machinery */
 bool   korb_fstring_p(const struct korb_vm *vm, korb_value v);

@@ -1140,6 +1140,8 @@ korb_cmp_rest(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t 
         return RESULT_OK(KORB_CMP(op, (korb_sword_t)l, (korb_sword_t)rhs) ? KORB_TRUE : KORB_FALSE);
     if (KORB_FLOAT_P(l) && KORB_FLOAT_P(rhs))
         return RESULT_OK(KORB_CMP(op, korb_float_val(l), korb_float_val(rhs)) ? KORB_TRUE : KORB_FALSE);
+    if ((FIXNUM_P(l) && KORB_FLOAT_P(rhs)) || (KORB_FLOAT_P(l) && FIXNUM_P(rhs)))   /* EXPERIMENT CMPFIXFLO: Integer x Float: no subclass probe, no operator send to look for */
+        return korb_cmp_slow(c, slots, l, rhs, op, korb_flink_line(flink));
     if (KORB_OBJECT_P(l)) return korb_op_user(c, slots, l, rhs, flink, KORB_OPIC_LT + op, KORB_CMP_NAME(op), KORB_CMP_LEN(op));   /* EXPERIMENT OPALL */
     if (UNLIKELY(korb_subclass_op_p(c, l, korb_intern_lit(c->vm, KORB_CMP_NAME(op), KORB_CMP_LEN(op))))) {   /* a builtin subclass defines its own op */
         slots[0] = l; slots[1] = rhs;
@@ -1240,6 +1242,8 @@ korb_eq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t f
     if (UNLIKELY(c->basic_op_redefined)) { slots[0] = l; slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, c->vm->mid_eq, 0, 1)); }
     if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs)))    /* two fixnums: == is identity (skips korb_value_eq → korb_int_cmp PLT) */
         return RESULT_OK(l == rhs ? KORB_TRUE : KORB_FALSE);
+    if (KORB_TY_IMM_P(l) && LIKELY(!c->value_eq_redefined))   /* EXPERIMENT EQIMM: nil / true / false / a Symbol: identity, before the type chain */
+        return RESULT_OK(l == rhs ? KORB_TRUE : KORB_FALSE);
     /* A user #== wins even for `x == x`; the inherited default still shortcuts.
      * A Class/Module counts: `class << self; include Cmp; end` puts a real #==
      * ahead of Module#== (immutable-ruby's EmptyList is a module doing that). */
@@ -1252,8 +1256,6 @@ korb_eq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t f
         slots[0] = l; slots[1] = rhs;                      /* same object, but a user #== decides */
         return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, c->vm->mid_eq, 0, 1));
     }
-    if (!AROH_IS_GC_OBJECT(l) && !FIXNUM_P(l) && !FLONUM_P(l) && LIKELY(!c->value_eq_redefined))
-        return RESULT_OK(KORB_FALSE);                  /* EXPERIMENT EQIMM: nil / true / false / a Symbol against another value — identity only */
     if (KORB_OBJECT_P(l) && !KORB_OBJ_MAIN_P(l) && korb_obj_eq_default_p(c, l, false))
         return RESULT_OK(KORB_FALSE);                  /* BasicObject#== of two distinct objects */
     if (KORB_OBJECT_P(l) || KORB_METHOD_P(l) || KORB_EXC_P(l) || KORB_HASH_P(l) || KORB_ARRAY_P(l)
@@ -1352,6 +1354,7 @@ korb_neq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t 
     if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs)))    /* two fixnums: != is identity */
         return RESULT_OK(l != rhs ? KORB_TRUE : KORB_FALSE);
     if (UNLIKELY(c->value_eq_redefined)) { slots[0] = l; slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, "!=", 2), 0, 1)); }   /* String#== / #!= reopened */
+    if (KORB_TY_IMM_P(l)) return RESULT_OK(l != rhs ? KORB_TRUE : KORB_FALSE);   /* EXPERIMENT EQIMM */
     if (l == rhs) {
         if (LIKELY(!KORB_USER_EQ_CANDIDATE(l)) || korb_default_eq_p(c, l, korb_intern_lit(c->vm, "!=", 2))) {   /* identity → not-equal is false — except NaN (a user #!= wins) */
             if (UNLIKELY(KORB_FLOAT_P(l))) { const double d_ = korb_float_val(l); if (d_ != d_) return RESULT_OK(KORB_TRUE); }   /* d_ != d_ ⇔ NaN */
@@ -1426,6 +1429,7 @@ korb_caseeq_body(CTX *c, korb_value *slots, korb_ref wv, korb_value subj, struct
     if (!AROH_IS_GC_OBJECT(w)) {                           /* fixnum / symbol / nil / true / false */
         if (LIKELY(FIXNUM_P(w) && FIXNUM_P(subj)) && LIKELY(!c->basic_op_redefined))
             return RESULT_OK(w == subj ? KORB_TRUE : KORB_FALSE);
+        if (KORB_TY_IMM_P(w) && LIKELY(!c->eqq_redefined)) return RESULT_OK(w == subj ? KORB_TRUE : KORB_FALSE);   /* EXPERIMENT EQIMM: `when :sym` / nil / true / false */
         if (UNLIKELY(((FIXNUM_P(w) || KORB_FLOAT_P(w)) && KORB_OBJECT_P(subj)) ||   /* Integer#== / Float#== ask a user object: subj == w */
                      (c->basic_op_redefined && (FIXNUM_P(w) || KORB_FLOAT_P(w))) ||   /* Integer#=== / Float#=== reopened */
                      c->eqq_redefined)) {                                             /* Symbol#=== / NilClass#=== … */

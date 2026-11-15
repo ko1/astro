@@ -12409,6 +12409,12 @@ korb_cmp_slow(CTX *c, korb_value *slots, korb_value l, korb_value r, int op, uin
         bool t = op == 0 ? x < y : op == 1 ? x <= y : op == 2 ? x > y : x >= y;
         return RESULT_OK(t ? KORB_TRUE : KORB_FALSE);
     }
+    if ((FIXNUM_P(l) && KORB_FLOAT_P(r)) || (KORB_FLOAT_P(l) && FIXNUM_P(r))) {   /* exact: past 2^53 the Integer loses digits in a double */
+        const int cmp = korb_cmp_values(l, r);
+        if (cmp == 2) return RESULT_OK(KORB_FALSE);      /* NaN */
+        const bool t = (op == 0) ? cmp < 0 : (op == 1) ? cmp <= 0 : (op == 2) ? cmp > 0 : cmp >= 0;
+        return RESULT_OK(t ? KORB_TRUE : KORB_FALSE);
+    }
     if (KORB_INTEGER_P(l) && KORB_INTEGER_P(r)) {        /* at least one Bignum */
         int cmp = korb_int_cmp(l, r);
         bool t = op == 0 ? cmp < 0 : op == 1 ? cmp <= 0 : op == 2 ? cmp > 0 : cmp >= 0;
@@ -12419,12 +12425,6 @@ korb_cmp_slow(CTX *c, korb_value *slots, korb_value l, korb_value r, int op, uin
         korb_ref lref = KORB_REF_AT(&slots[0]);
         korb_slice rsl = KORB_SLICE_MAKE(&slots[1], 1);
         return korb_hash_cmp_op(c, slots + 2, lref, rsl, op);
-    }
-    if ((FIXNUM_P(l) && KORB_FLOAT_P(r)) || (KORB_FLOAT_P(l) && FIXNUM_P(r))) {   /* exact: past 2^53 the Integer loses digits in a double */
-        const int cmp = korb_cmp_values(l, r);
-        if (cmp == 2) return RESULT_OK(KORB_FALSE);      /* NaN */
-        const bool t = (op == 0) ? cmp < 0 : (op == 1) ? cmp <= 0 : (op == 2) ? cmp > 0 : cmp >= 0;
-        return RESULT_OK(t ? KORB_TRUE : KORB_FALSE);
     }
     if (KORB_RATIONAL_P(l) || KORB_RATIONAL_P(r)) {     /* exact rational/int compare */
         int cmp = korb_rat_cmp(l, r);
@@ -26150,7 +26150,7 @@ void *
 korb_embed_kw_info(CTX *c, uint32_t count, int32_t kwrest_slot, ...)
 {
     struct korb_kw_info *const kw = korb_embed_alloc(sizeof(*kw));
-    kw->mixed_defaults = 0;
+    kw->mixed_defaults = 0; kw->pc_n = 0;
     kw->count = count;
     kw->kwrest_slot = kwrest_slot;
     kw->entries = korb_embed_alloc(sizeof(struct korb_kw_entry) * (count ? count : 1));

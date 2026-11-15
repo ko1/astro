@@ -3887,6 +3887,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
             return KP_SAFE_GUARD(ckws);
         }
         NODE *call = KP_LINK(tc, node_send, mid, kp_flink(tc, line), self_off, argv, cnt);
+        if (safe_tmp < 0 && PM_NODE_TYPE_P(cn->receiver, PM_SELF_NODE)) call->u.node_send.ic.selfrecv = 1;   /* EXPERIMENT SELFPRIV */
         bake_add(tc, &call->u.node_send.self_off);    /* fixed up by the caller frame_size (base[-1] = self) */
         call->head.flags.sd_inl = korb_sdi_kind(tc->c->vm, mid, (uint32_t)argc);   /* AOT-only inline body, if any */
         return KP_SAFE_GUARD(call);

@@ -44,6 +44,7 @@ struct korb_cext_vm {
     /* object → cell (open addressing, rebuilt after every collection).  The value sits beside the cell: a probe
      * then reads one line, not the cell behind it (railsbench: kcx_map_get 28 M cycles / iteration, acct53) */
     struct kcx_map_ent { korb_value v; korb_value *cell; } *map; uint32_t map_capa, map_n;
+    uint32_t map_shift;                   /* EXPERIMENT KCXHASH: 64 - log2(map_capa), the hash's top bits index the map */
     KVALUE **reg; uint32_t reg_n, reg_capa;           /* rb_gc_register_address */
     struct korb_cext_method *methods; uint32_t method_n;
     struct korb_cext_alloc *allocs; uint32_t alloc_n, alloc_capa;
@@ -148,7 +149,8 @@ kcx_cell_free(struct korb_cext_vm *x, korb_value *cell)
     x->free_list = cell;
 }
 
-static inline uint32_t kcx_hash(korb_value v) { uint64_t h = (uint64_t)v * 0x9E3779B97F4A7C15ull; return (uint32_t)(h >> 32); }
+/* EXPERIMENT KCXHASH: the product's top bits (bits 32.. clustered on bump-allocated neighbours: ~5 probes a lookup) */
+static inline uint32_t kcx_hash(const struct korb_cext_vm *x, korb_value v) { return (uint32_t)(((uint64_t)v * 0x9E3779B97F4A7C15ull) >> x->map_shift); }
 
 static void
 kcx_map_put(struct korb_cext_vm *x, korb_value *cell)
@@ -158,11 +160,11 @@ kcx_map_put(struct korb_cext_vm *x, korb_value *cell)
         struct kcx_map_ent *const om = x->map;
         x->map = calloc(nc, sizeof *x->map);
         if (!x->map) { fprintf(stderr, "koruby: oom (cext map)\n"); abort(); }
-        x->map_capa = nc; x->map_n = 0;
+        x->map_capa = nc; x->map_n = 0; x->map_shift = 64u - (uint32_t)__builtin_ctz(nc);
         for (uint32_t i = 0; i < oc; i++) if (om[i].cell) kcx_map_put(x, om[i].cell);
         free(om);
     }
-    uint32_t i = kcx_hash(*cell) & (x->map_capa - 1);
+    uint32_t i = kcx_hash(x, *cell);
     while (x->map[i].cell) i = (i + 1) & (x->map_capa - 1);
     x->map[i].v = *cell; x->map[i].cell = cell; x->map_n++;
 }
@@ -171,7 +173,7 @@ static korb_value *
 kcx_map_get(const struct korb_cext_vm *x, korb_value v)
 {
     if (x->map_capa == 0) return NULL;
-    for (uint32_t i = kcx_hash(v) & (x->map_capa - 1); x->map[i].cell; i = (i + 1) & (x->map_capa - 1))
+    for (uint32_t i = kcx_hash(x, v); x->map[i].cell; i = (i + 1) & (x->map_capa - 1))
         if (x->map[i].v == v) return x->map[i].cell;
     return NULL;
 }
@@ -556,11 +558,37 @@ kcx_send_fast(CTX *c, korb_value recv, uint32_t mid, int argc, const KVALUE *arg
     return true;
 }
 
+/* EXPERIMENT KCXSEND: any other receiver whose method the method cache has: korb_send_impl_vis's last step
+ * (korb_dispatch_method on a framed window) without the cascade before it.  False = that path (the send family,
+ * Class#new, a module receiver, refinements, a miss). */
+static bool
+kcx_send_resolved(CTX *c, korb_value recv, uint32_t mid, int argc, const KVALUE *argv, korb_value *out)
+{
+    struct korb_vm *const vm = c->vm;
+    if (c->refinements != KORB_NIL || mid == vm->mid_send || mid == vm->mid___send__ || mid == vm->mid_public_send ||
+        mid == vm->mid_method_missing) return false;
+    if (KORB_CLASS_P(recv) && (mid == vm->mid_new || VAL2CLASS(recv)->is_module)) return false;
+    korb_value *const s = kcx_slots(c);
+    s[3] = recv;                                     /* callee base[-1] (self) */
+    for (int i = 0; i < argc; i++) s[4 + i] = K(argv[i]);
+    const korb_value k = korb_dispatch_class(c, s[3]);   /* may make a metaclass: nothing below reads recv */
+    korb_value def = KORB_NIL;
+    struct korb_method *const m = KORB_CLASS_P(k) ? korb_mcache_find(vm, k, mid, &def) : NULL;
+    if (m == NULL) return false;
+    s[0] = 0;
+    s[1] = c->carry_base ? korb_flink_from_base(c, c->carry_base, c->carry_line_bits, &s[1]) : korb_flink_cur_cframe(c, &s[1]);
+    c->carry_base = NULL;
+    s[2] = 0;
+    *out = kcx_check(c, korb_dispatch_method(c, s + 4 + argc, m, mid, 0, (uint32_t)argc, def, NULL, NULL, NULL, true));
+    return true;
+}
+
 static korb_value
 kcx_send(CTX *c, korb_value recv, uint32_t mid, int argc, const KVALUE *argv)
 {
     korb_value fr;
     if (kcx_send_fast(c, recv, mid, argc, argv, false, &fr)) return fr;
+    if (kcx_send_resolved(c, recv, mid, argc, argv, &fr)) return fr;
     korb_value *const s = kcx_slots(c);
     s[0] = recv;
     for (int i = 0; i < argc; i++) s[1 + i] = K(argv[i]);
