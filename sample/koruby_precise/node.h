@@ -429,7 +429,8 @@ void korb_warn_method_redef_def(CTX *c, struct korb_redef_msg *rm, korb_value kl
  * events) and each method / block / class body; head.line = record index + 1.  Nothing reads them until a
  * TracePoint is enabled: then the user nodes go back to their interpreter dispatchers and the recorded ones to
  * korb_trace_dispatch (korb_trace_swap), and back again when the last one is disabled. */
-enum { KORB_TR_LINE = 1u, KORB_TR_CALL = 2u, KORB_TR_BCALL = 4u, KORB_TR_CLASS = 8u };
+enum { KORB_TR_LINE = 1u, KORB_TR_CALL = 2u, KORB_TR_BCALL = 4u, KORB_TR_CLASS = 8u,
+       KORB_TR_RETV = 16u };   /* RETV: a `return v` RETTAIL built away into v: its line is the :return's */
 struct korb_trace_rec {
     struct Node *n;
     uint32_t line, body_line, end_line, file;   /* body_line / end_line: the def / block / class extent (call-ish events) */

@@ -137,6 +137,9 @@ korb_send_new_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uin
 /* node_send past its instance hit (sdi20): the receiver's class against the cache's — a C method, an immediate's Ruby
  * method with an entry — then the NEW cache, then korb_send_cached.  One copy for every site. */
 __attribute__((noinline, no_stack_protector)) RESULT
+korb_send_refno(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+                struct korb_inlcache *ic, korb_value caller_self);   /* fwd */
+__attribute__((noinline, no_stack_protector)) RESULT
 korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
               struct korb_inlcache *ic, korb_value caller_self)
 {
@@ -149,6 +152,7 @@ korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_
         }
     }
     if (ic->kind == KORB_IC_NEW) return korb_send_new_hit(c, slots, mid, flink, argc, ic, caller_self);
+    if (UNLIKELY(ic->kind == KORB_IC_REFNO)) return korb_send_refno(c, slots, mid, flink, argc, ic, caller_self);
     return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self);
 }
 
@@ -350,6 +354,17 @@ korb_refno_call(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint3
         return korb_cfunc_call(c, slots, mid, flink, argc, m);
     }
     return korb_dispatch_method(c, slots, m, mid, line, argc, ic->def_class, NULL, NULL, NULL, KORB_FLINK_FRAMED(flink));
+}
+/* EXPERIMENT REFSHORT: a refined site's REFNO hit straight from korb_send_alt (it went korb_send_cached → korb_send_cached_full
+ * first: hexapdf's NumericRefinements scope, 12.5M sends an iteration) */
+__attribute__((noinline, no_stack_protector)) RESULT
+korb_send_refno(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+                struct korb_inlcache *ic, korb_value caller_self)
+{
+    const korb_value recv = slots[-(korb_sword_t)argc - 1];
+    if (LIKELY(c->vm->refinements_active && c->refinements != KORB_NIL && ic->klass == korb_value_klass(c->vm, recv)))
+        return korb_refno_call(c, slots, mid, flink, argc, ic, recv);
+    return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self);
 }
 static __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,

@@ -2123,10 +2123,12 @@ korb_ary_own_payload(CTX *c, KorbArray *const a, KorbArrayItems *const nit, cons
 static RESULT
 korb_ary_set_capa(CTX *c, korb_value *slots, korb_ref aref, uint32_t ncapa)
 {
-    KorbArrayItems *nit = korb_alloc(c, slots, KORB_ARY_DATA_OFF + (size_t)ncapa * sizeof(korb_value),
-                                     KORB_OBJ_VALUE_ARRAY);
+    KorbArrayItems *nit = korb_alloc_nofill(c, slots, KORB_ARY_DATA_OFF + (size_t)ncapa * sizeof(korb_value),
+                                           KORB_OBJ_VALUE_ARRAY);   /* ARYNOFILL: the copied prefix is not zeroed first */
     KorbArray *const a = VAL2ARY(KORB_REF_GET(aref));   /* re-read after GC: a fixed up → its elements too */
-    ARO_STORE_BULK(c, a, (korb_value *)(uintptr_t)((char *)nit + KORB_ARY_DATA_OFF), korb_ary_ptr(a), (size_t)a->len);   /* new tail is zero-init = nil */
+    korb_value *const d = (korb_value *)(uintptr_t)((char *)nit + KORB_ARY_DATA_OFF);
+    ARO_STORE_BULK(c, a, d, korb_ary_ptr(a), (size_t)a->len);
+    memset(d + a->len, 0, (size_t)(ncapa - a->len) * sizeof(korb_value));   /* the new tail = nil */
     korb_ary_own_payload(c, a, nit, ncapa);
     return RESULT_OK(KORB_REF_GET(aref));
 }
@@ -2176,9 +2178,12 @@ korb_ary_unshare(CTX *c, korb_value *slots, korb_value av)
     AroGcCommonState *const cs = ARO_GC_COMMON(c);
     const bool was = cs->disabled;
     cs->disabled = true;
-    KorbArrayItems *const nit = korb_alloc(c, slots, KORB_ARY_DATA_OFF + (size_t)ncapa * sizeof(korb_value), KORB_OBJ_VALUE_ARRAY);
+    /* no zero fill under the copy: only the tail past len is nil'd (hexapdf: memset 1.8%, EXPERIMENT ARYNOFILL) */
+    KorbArrayItems *const nit = korb_alloc_nofill(c, slots, KORB_ARY_DATA_OFF + (size_t)ncapa * sizeof(korb_value), KORB_OBJ_VALUE_ARRAY);
     cs->disabled = was;
-    ARO_STORE_BULK(c, a, (korb_value *)(uintptr_t)((char *)nit + KORB_ARY_DATA_OFF), korb_ary_ptr(a), (size_t)a->len);
+    korb_value *const d = (korb_value *)(uintptr_t)((char *)nit + KORB_ARY_DATA_OFF);
+    ARO_STORE_BULK(c, a, d, korb_ary_ptr(a), (size_t)a->len);
+    memset(d + a->len, 0, (size_t)(ncapa - a->len) * sizeof(korb_value));
     korb_ary_own_payload(c, a, nit, ncapa);
     return RESULT_OK(KORB_NIL);
 }
@@ -11743,6 +11748,9 @@ static int korb_flo_fix_cmp(const double d, const korb_sword_t i) {
 static int
 korb_cmp_values(korb_value a, korb_value b)
 {
+    /* two Fixnums by value: the double path below lost precision past 2**53 ((2**60..2**60).include?(2**60 + 1) was true)
+     * and was most of Range#include? / cover? (lee: korb_cmp_values 6%, korb_num_to_d 3%, EXPERIMENT CMPFIX) */
+    if (LIKELY(FIXNUM_P(a) && FIXNUM_P(b))) return ((korb_sword_t)a > (korb_sword_t)b) - ((korb_sword_t)a < (korb_sword_t)b);
     if (UNLIKELY(FIXNUM_P(a) && KORB_FLOAT_P(b))) { const int r = korb_flo_fix_cmp(korb_float_val(b), FIX2LONG(a)); return r == 2 ? 2 : -r; }
     if (UNLIKELY(KORB_FLOAT_P(a) && FIXNUM_P(b))) return korb_flo_fix_cmp(korb_float_val(a), FIX2LONG(b));
     if (UNLIKELY(KORB_BIGNUM_P(a) || KORB_BIGNUM_P(b))) {   /* a Bignum never fits the double path below */
@@ -16895,7 +16903,7 @@ static const struct { const char *name; uint32_t argc; int cls[KORB_SDI_FN_MAX +
     KORB_SDI_E(START_WITH_P, "start_with?", 1, KORB_C_STRING),
     KORB_SDI_E(END_WITH_P, "end_with?", 1, KORB_C_STRING),
     KORB_SDI_E(KEY_P, "key?", 1, KORB_C_HASH),
-    KORB_SDI_E(INCLUDE_P, "include?", 1, KORB_C_ARRAY, KORB_C_HASH, KORB_C_STRING),
+    KORB_SDI_E(INCLUDE_P, "include?", 1, KORB_C_ARRAY, KORB_C_HASH, KORB_C_STRING, KORB_C_RANGE),
     KORB_SDI_E(RESPOND_TO_P, "respond_to?", 1, KORB_C_OBJECT),
     KORB_SDI_E(TO_S, "to_s", 0, KORB_C_STRING, KORB_C_INTEGER, KORB_C_SYMBOL),
     KORB_SDI_E(HASH, "hash", 0, KORB_C_STRING, KORB_C_INTEGER, KORB_C_SYMBOL, KORB_C_OBJECT),
@@ -16939,6 +16947,7 @@ static const struct { const char *name; uint32_t argc; int cls[KORB_SDI_FN_MAX +
     KORB_SDI_E(REVERSE_BANG, "reverse!", 0, KORB_C_ARRAY, KORB_C_STRING),
     KORB_SDI_E(ENCODING, "encoding", 0, KORB_C_STRING),
     KORB_SDI_E(ITSELF, "itself", 0, KORB_C_OBJECT),
+    KORB_SDI_E(ALLOCATE, "allocate", 0, KORB_C_CLASS),
     KORB_SDI_E(PROC_CALL, "call", KORB_SDI_ANY_ARGC, KORB_C_PROC),   /* one method entry, so one kind (its mark) */
 };
 #undef KORB_SDI_E

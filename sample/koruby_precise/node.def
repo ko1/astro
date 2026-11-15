@@ -3657,7 +3657,16 @@ KORB_SDI_DEF(KIND_OF_P, 1, KORB_SDI_KIND_OF_BODY)
 KORB_SDI_DEF(START_WITH_P, 1, KORB_SDI_DIRECT(1))
 KORB_SDI_DEF(END_WITH_P, 1, KORB_SDI_DIRECT(1))
 KORB_SDI_DEF(KEY_P, 1, KORB_SDI_DIRECT(1))
-KORB_SDI_DEF(INCLUDE_P, 1, KORB_SDI_DIRECT(1))
+/* `(lo...hi).include?(i)` of Integers (lee's Matrix#index, twice an access): the bounds in place (EXPERIMENT RANGEINC) */
+KORB_SDI_DEF(INCLUDE_P, 1, {
+    if (KORB_RANGE_P(r) && FIXNUM_P(a0)) {
+        const KorbRange *const g = VAL2RANGE(r);
+        if (FIXNUM_P(g->rbegin) && FIXNUM_P(g->rend))
+            return KORB_SDI_BOOL((korb_sword_t)a0 >= (korb_sword_t)g->rbegin &&
+                                 (g->exclude_end ? (korb_sword_t)a0 < (korb_sword_t)g->rend : (korb_sword_t)a0 <= (korb_sword_t)g->rend));
+    }
+    KORB_SDI_DIRECT(1)
+})
 /* `respond_to?(:sym)`: #respond_to?'s own answer cache, keyed on kl (the receiver's own class, as
  * korb_m_obj_respond_to keys it); a refined site never caches (8x YJIT before) */
 KORB_SDI_DEFX(ENCODING, 0, KORB_SDI_KL_STR, 1, KORB_SDI_DIRECT(0))   /* liquid-compile: 70k per iteration */
@@ -3751,6 +3760,12 @@ KORB_SDI_DEF(KEYS, 0, KORB_SDI_DIRECT(0))
 KORB_SDI_DEF(IVAR_GET, 1, KORB_SDI_DIRECT(1))
 KORB_SDI_DEF(DELETE_AT, 1, KORB_SDI_DIRECT(1))
 KORB_SDI_DEF(REVERSE_BANG, 0, KORB_SDI_DIRECT(0))
+/* `Klass.allocate` of a plain user class (Class#allocate's alloc_plain, known after its first call): the object itself,
+ * without the cfunc send (EXPERIMENT ALLOCSDI) */
+KORB_SDI_DEF(ALLOCATE, 0, {
+    if (LIKELY(KORB_CLASS_P(r) && VAL2CLASS(r)->alloc_plain == 1)) return korb_obj_new(c, slots, r);
+    KORB_SDI_DIRECT(0)
+})
 
 // `recv.m(pos..., k: v...)` with literal symbol keys: [recv, pos..., kw values...]
 // staged; korb_send_kw binds the keywords without a Hash when the callee allows.
@@ -4908,16 +4923,21 @@ NODE_DEF
 node_ivar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, uint32_t name@sym, korb_value val@child, struct korb_ivcache *ic@ref)
 {
     (void)n;
-    if (LIKELY(KORB_OBJECT_P(slots[self_off]))) {
+    /* an unfrozen instance: the type and FROZEN in one compare of the flags (EXPERIMENT IVFLAGS) */
+    if (LIKELY(AROH_IS_GC_OBJECT(slots[self_off]) &&
+               (((const AroObjectHeader *)(uintptr_t)slots[self_off])->flags & (KORB_OBJ_TYPE_MASK | KORB_FL_FROZEN)) == KORB_OBJ_OBJECT)) {
         KorbObject *const o = VAL2OBJ(slots[self_off]);
         const uint32_t sh = o->shape_id;
         /* a hit (existing ivar at its known slot) or the cached transition (an `initialize` adding it, when the values
          * array has room) is the same store: one test with & so a site of either kind falls through (§20.30; with && before
          * the frozen test gcc split the | back into a jump over the hit test, §20.31) */
-        const bool tr = (sh == ic->from_shape) & (ic->from_shape != 0) & (o->ivars != NULL) & ((uint32_t)ic->slot < o->ivar_capa);
-        if (LIKELY(((sh == ic->shape_id) | tr) & !(o->head.flags & KORB_FL_FROZEN))) {
+        /* no object has shape 0 (an empty from_shape never matches), and a values array exists whenever ivar_capa > 0 */
+        const bool tr = (sh == ic->from_shape) & ((uint32_t)ic->slot < o->ivar_capa);
+        if (LIKELY((sh == ic->shape_id) | tr)) {
             o->shape_id = ic->shape_id;
-            ARO_STORE(c, o, &korb_obj_iv(o)[ic->slot], val);   /* inline WB fast path (no PLT call) */
+            /* an immediate needs no barrier: a literal's test folds away in the SD (EXPERIMENT IVIMM) */
+            if (AROH_IS_GC_OBJECT(val)) ARO_STORE(c, o, &korb_obj_iv(o)[ic->slot], val);
+            else ARO_GC_RAW_STORE(&korb_obj_iv(o)[ic->slot], val);
             return RESULT_OK(val);
         }
     }
@@ -4933,9 +4953,10 @@ NODE_DEF
 node_ivar_arith(CTX *c, NODE *n, korb_value *slots, int32_t self_off, uint32_t name@sym, uint32_t sub, korb_value rhs@child, struct korb_ivcache *ic@ref, uint32_t line, korb_tyhint_t ty)
 {
     const korb_value self = slots[self_off];
-    if (LIKELY(KORB_OBJECT_P(self) && !c->basic_op_redefined)) {
+    if (LIKELY(AROH_IS_GC_OBJECT(self) && !c->basic_op_redefined &&
+               (((const AroObjectHeader *)(uintptr_t)self)->flags & (KORB_OBJ_TYPE_MASK | KORB_FL_FROZEN)) == KORB_OBJ_OBJECT)) {   /* IVFLAGS */
         KorbObject *const o = VAL2OBJ(self);
-        if (LIKELY(o->shape_id == ic->shape_id && !(o->head.flags & KORB_FL_FROZEN))) {
+        if (LIKELY(o->shape_id == ic->shape_id)) {
             korb_value *const p = &korb_obj_iv(o)[ic->slot];
             const korb_value cur = *p;
             KORB_TY_OBSERVE(c, n, cur, rhs);

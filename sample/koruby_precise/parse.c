@@ -464,7 +464,7 @@ kp_trace_note(struct kp_ctx *tc, NODE *n, uint8_t kind, uint32_t line)
         bake_add(tc, &r->id_off);
     }
     r->kind |= kind;
-    if (kind == KORB_TR_LINE) r->line = line; else r->body_line = line;
+    if (kind == KORB_TR_LINE || kind == KORB_TR_RETV) r->line = line; else r->body_line = line;
     return r;
 }
 static void
@@ -1243,6 +1243,89 @@ transduce_statements(struct kp_ctx *tc, const pm_statements_node_t *stmts)
     }
     NODE *acc = ones[stmts->body.size - 1];
     for (size_t i = stmts->body.size - 1; i-- > 0; ) acc = ALLOC_node_seq(ones[i], acc);
+    if (ones != few) free(ones);
+    return acc;
+}
+
+/* EXPERIMENT RETTAIL: a method body's statements with its `return`s in tail position built away.  The last statement's
+ * `return v` is v; `if c; ...; return a; end; rest` is `if c then ...; a else rest end` (a guard clause).  Built so from the
+ * start (a node is never rebuilt: TracePoint's line records are keyed on it), only at a method's top-level statements and the
+ * branches of the ifs that end them, and not under Coverage.  A RETURN state the entry consumed in korb_entry_exit: fib's
+ * `return n` took 93 instructions a call, 66 without it. */
+static NODE *kp_jump_args_value(struct kp_ctx *tc, const pm_arguments_node_t *args);   /* fwd */
+static bool
+kp_stmts_end_in_return(const pm_statements_node_t *const s)
+{
+    return s != NULL && s->body.size > 0 && PM_NODE_TYPE_P(s->body.nodes[s->body.size - 1], PM_RETURN_NODE);
+}
+static NODE *transduce_stmts_tail(struct kp_ctx *tc, struct pm_node *const *nodes, size_t from, size_t n);
+static NODE *
+transduce_if_tail(struct kp_ctx *tc, const pm_if_node_t *const ifn, NODE *(*rest)(struct kp_ctx *, const void *), const void *rest_arg)
+{
+    NODE *const cond = transduce(tc, ifn->predicate);
+    NODE *const then_b = ifn->statements ? transduce_stmts_tail(tc, ifn->statements->body.nodes, 0, ifn->statements->body.size) : lit_nil();
+    return ALLOC_node_if(cond, then_b, rest(tc, rest_arg));
+}
+struct kp_tail_rest { struct pm_node *const *nodes; size_t from, n; };
+static NODE *
+kp_tail_rest_stmts(struct kp_ctx *tc, const void *a)
+{
+    const struct kp_tail_rest *const r = (const struct kp_tail_rest *)a;
+    return r->from < r->n ? transduce_stmts_tail(tc, r->nodes, r->from, r->n) : lit_nil();
+}
+static NODE *
+kp_tail_rest_else(struct kp_ctx *tc, const void *a)
+{
+    const pm_node_t *const sub = (const pm_node_t *)a;
+    if (sub == NULL) return lit_nil();
+    if (PM_NODE_TYPE_P(sub, PM_ELSE_NODE)) {
+        const pm_statements_node_t *const es = ((const pm_else_node_t *)sub)->statements;
+        return es ? transduce_stmts_tail(tc, es->body.nodes, 0, es->body.size) : lit_nil();
+    }
+    struct pm_node *const one[1] = { (struct pm_node *)(uintptr_t)sub };   /* an elsif: an if in tail position */
+    return transduce_stmts_tail(tc, one, 0, 1);
+}
+static NODE *
+transduce_stmts_tail(struct kp_ctx *tc, struct pm_node *const *nodes, size_t from, size_t n)
+{
+    if (from >= n) return lit_nil();
+    NODE *few[16];
+    NODE **const ones = n - from <= 16 ? few : malloc(sizeof(NODE *) * (n - from));
+    if (!ones) abort();
+    size_t k = 0;
+    uint32_t tr_last = 0;
+    for (size_t i = from; i < n; i++) {
+        const pm_node_t *const st = nodes[i];
+        const bool last = i + 1 == n;
+        const bool tr_line = tc->tr_ok && PM_NODE_FLAG_P(st, PM_NODE_FLAG_NEWLINE) && !PM_NODE_TYPE_P(st, PM_BEGIN_NODE);
+        const uint32_t tr_ln = tr_line ? kp_line(tc, st) : 0;
+        NODE *one;
+        bool done = false;
+        if (last && PM_NODE_TYPE_P(st, PM_RETURN_NODE)) {
+            one = kp_jump_args_value(tc, ((const pm_return_node_t *)st)->arguments);
+            kp_trace_note(tc, one, KORB_TR_RETV, kp_line(tc, st));   /* :return reports this line, as a RETURN through it would */
+        } else if (PM_NODE_TYPE_P(st, PM_IF_NODE) && (last || (((const pm_if_node_t *)st)->subsequent == NULL &&
+                                                                 kp_stmts_end_in_return(((const pm_if_node_t *)st)->statements)))) {
+            const pm_if_node_t *const ifn = (const pm_if_node_t *)st;
+            const pm_node_t *const saved_void = tc->void_stmt;
+            tc->void_stmt = NULL;
+            if (last) one = transduce_if_tail(tc, ifn, kp_tail_rest_else, ifn->subsequent);
+            else { const struct kp_tail_rest r = { nodes, i + 1, n }; one = transduce_if_tail(tc, ifn, kp_tail_rest_stmts, &r); done = true; }
+            tc->void_stmt = saved_void;
+        } else if (!last && PM_NODE_TYPE_P(st, PM_DEFINED_NODE)) {
+            one = lit_nil();
+        } else {
+            const pm_node_t *const saved_void = tc->void_stmt;
+            tc->void_stmt = last ? NULL : st;
+            one = transduce(tc, st);
+            tc->void_stmt = saved_void;
+        }
+        if (tr_line && tr_ln != tr_last) { kp_trace_note(tc, one, KORB_TR_LINE, tr_ln); tr_last = tr_ln; }
+        ones[k++] = one;
+        if (done) break;
+    }
+    NODE *acc = ones[k - 1];
+    for (size_t i = k - 1; i-- > 0; ) acc = ALLOC_node_seq(ones[i], acc);
     if (ones != few) free(ones);
     return acc;
 }
@@ -4210,7 +4293,8 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
         body = lit_nil();
     }
     else if (PM_NODE_TYPE_P(dn->body, PM_STATEMENTS_NODE)) {
-        body = transduce_statements(tc, (const pm_statements_node_t *)dn->body);
+        const pm_statements_node_t *const bs = (const pm_statements_node_t *)dn->body;
+        body = UNLIKELY(tc->cov_fi >= 0) ? transduce_statements(tc, bs) : transduce_stmts_tail(tc, bs->body.nodes, 0, bs->body.size);   /* RETTAIL */
     }
     else {
         /* def-body rescue/ensure — the body is an (implicit) begin node, handled
