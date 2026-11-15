@@ -1976,11 +1976,17 @@ static RESULT korb_str_append_negotiated(CTX *c, korb_value *slots, korb_ref sel
 static inline RESULT korb_str_interp_add(CTX *c, korb_value *slots, korb_ref aref, korb_ref pref, uint32_t owned) {
     if (owned == 1) {
         const uint32_t pe = KORB_STR_ENC(KORB_REF_GET(pref));
-        {   /* EXPERIMENT INTERPCPY: the same encoding and room for it — copied in place (as STRSHL; etanni: 22% in this chain) */
-            KorbString *const s = VAL2STR(KORB_REF_GET(aref));
-            const KorbString *const o = VAL2STR(KORB_REF_GET(pref));
+        {   /* EXPERIMENT INTERPCPY: the same encoding — copied in place (as STRSHL; etanni: 22% in this chain) */
+            KorbString *s = VAL2STR(KORB_REF_GET(aref));
+            const KorbString *o = VAL2STR(KORB_REF_GET(pref));
             const uint32_t n = o->len;
-            if (LIKELY(KORB_STR_ENC((korb_value)s) == pe && s->len + n <= KORB_STR_CAPA(s))) {
+            const uint32_t ae = KORB_STR_ENC((korb_value)s);
+            /* EXPERIMENT INTERPUS: a 7-bit US-ASCII part (Integer / Float#to_s) onto UTF-8 / BINARY keeps acc's encoding too (splay: 5%) */
+            if (LIKELY(ae == pe || (pe == KORB_ENC_USASCII && (ae == KORB_ENC_UTF8 || ae == KORB_ENC_BINARY) && korb_str_ascii_only_p(c->vm, (korb_value)o)))) {
+                if (UNLIKELY(s->len + n > KORB_STR_CAPA(s))) {   /* the parse-time estimate was short: grow, then the same copy */
+                    s = korb_str_ensure(c, slots, aref, s->len + n);
+                    o = VAL2STR(KORB_REF_GET(pref));
+                }
                 char *const d = korb_str_ptr(s) + s->len;
                 memcpy(d, korb_str_ptr(o), n);
                 s->len += n; d[n] = '\0';
