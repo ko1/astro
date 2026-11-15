@@ -104,7 +104,7 @@ svg text { fill:var(--mute); font-size:11px; }
 <script>
 // ---- 更新はここ --------------------------------------------------------------
 const DATA = {
-  updated: "2026-11-14 16:15 JST",
+  updated: "2026-11-15 23:22 JST",
   master: "master（rubyharness bench・単価・JSON・C 拡張の呼び出し・optcarrot・ruby-bench は 2cd4cc71（koruby-rbgap の 70 commit を入れた後）、rubyspec・手書きテスト・gem の回帰検査・CRuby の test/ruby・test/rubygems・C 拡張・DOOM は 1db0bc4b のまま）。optcarrot と ruby-bench の CRuby / YJIT / ZJIT は ruby 4.1.0dev (2026-11-14T03:28:47Z HEAD ccaceb137d)、rubyharness bench・単価・JSON・C 拡張の呼び出しの CRuby / YJIT は ruby 4.1.0dev (2026-08-28T07:43:16Z master 69b49ac7ae)",
   compat: [
     {"label": "rubyspec（core / language / library）", "value": "99.99%", "cls": "ok", "sub": "32,547 / 32,548 例（3,752 ファイル）。残りは Proc#binding の 1 例（外の変数を読まない proc の binding）。command_line は 177 / 177。Array#inspect / Hash#inspect の 1 例ずつ（11/04 の朝に落ちていた、#to_s を 2 回呼ぶ退行）は 851fb00d で直した", "date": "2026-11-05", "commit": "1db0bc4b", "mode": "interp", "note": "本物の mspec で spec ファイルを 1 つずつ（tools/spec_sweep/sweep.rb）。trials/2026-11-04-koruby-status-v67/logs/local-g1104a"},
@@ -133,6 +133,7 @@ const DATA = {
     {"label": "操作ごとの単価（AOT / YJIT）", "value": "YJIT 以下 10 / 24 操作", "cls": "warn", "sub": "遅いもの: send_sym 2.8×、respond_to 2.6×、is_a 2.6×、case_class 2.5×（前回 3.9×・2.9×・3.7×・3.4×）。call_kw 3.1× → 1.1×、call_block 3.0× → 1.4×", "date": "2026-11-14", "commit": "2cd4cc71", "mode": "AOT", "note": "sp4、trials/2026-10-02-koruby-unit-cost/run.sh（YJIT は run 64 の値）、trials/2026-11-13-koruby-status-v69/logs/sp4/03-unit-cost.tsv"},
     {"label": "JSON（json gem のデータ）", "value": "parse 0.53〜1.03× ／ generate 0.87〜1.41×", "sub": "CRuby（json C 拡張）比の時間、koruby AOT。小さいほど速い。3 巡の中央値（前回とほぼ同じ）", "date": "2026-11-14", "commit": "2cd4cc71", "mode": "AOT", "note": "sp4、trials/2026-09-29-koruby-json-native/src/run_sp4.sh（trials/2026-11-13-koruby-status-v69/logs/sp4/04-json.tsv）"},
     {"label": "C 拡張の呼び出し", "value": "0.58〜1.04×", "sub": "CRuby 比の時間（何もしない〜小さい拡張メソッド）。拡張から Ruby を呼ぶもの 0.88〜0.89×、SHA256 1 MiB 1.00×、MD5 の小さい入力 2.73×。前回（0.82〜1.33×）より比が下がったのは主に CRuby 側が遅く出たため（同じ binary で ext:noop0 0.0338 → 0.0440、koruby は 0.0276 → 0.0256）", "date": "2026-11-14", "commit": "2cd4cc71", "mode": "interp", "note": "sp4、trials/2026-09-29-koruby-cext-digest/src/run_sp4.sh（summarize.rb、trials/2026-11-13-koruby-status-v69/logs/sp4/05-cext.tsv）"},
+    {"label": "統合ブランチ koruby-zjg-all（未 merge）", "value": "AOT が ZJIT より速い 11 / 35", "cls": "ok", "sub": "master（2cd4cc71）比の時間 0.205〜1.077（35 本、AOT、2 回の平均）。大きく速くなったもの: ruby-json 400 → 82 ms、hexapdf 3,326 → 1,151、erubi-rails 789 → 341、tinygql 335 → 143、etanni 292 → 97、protoboeuf-encode 75 → 18、send_bmethod 54 → 19、struct-new-no-escape 60 → 13。遅くなったもの: optcarrot 642 → 653 ms（+1.6%、第 2 波の前から）、respond_to 13 → 14 ms（RT2WAY の 2-way 化の分）。interp / PGO の列はまだ取っていない", "date": "2026-11-15", "commit": "7f5dd575", "mode": "AOT", "note": "sp4 の A/B 5（master と交互に 2 回ずつ）、trials/2026-11-14-koruby-vs-zjit README §18"},
   ],
   optcarrot: {"date": "2026-11-14", "commit": "2cd4cc71", "rows": [["ZJIT", 323.2], ["koruby AOT", 316.76], ["koruby PGO", 314.19], ["YJIT", 295.83], ["koruby interp", 76.06], ["CRuby", 61.16]]},
   rubybench: [
@@ -158,6 +159,7 @@ const DATA = {
     "gem のテストの流し方: 依存 gem（bundler の Gemfile・rouge・oga・rack ほか）が足りず両側とも動かないファイルが 3,494。koruby だけ要約が出ない 221 の多くは、この流し方（CRuby の install を prefix に rubygems 無し）で racc・openssl/digest・irb・rbs が読めないため（koruby を普通に起動すれば読める）",
   ],
   recent: [
+    ["7f5dd575（未 merge）", "統合ブランチ koruby-zjg-all に第 2 波（ARYSHARE・REFIC・DATESTRF・CGIESC1・KCXHASH ほか）と RT2WAY（respond_to? の答えの表を 2-way に。機械ごとに 368M / 961M 命令に分かれていた）を入れ、sp4 で master と比べた（35 本、AOT）。ZJIT より速い本が 8 → 11"],
     ["この commit", "optcarrot と ruby-bench の CRuby / YJIT / ZJIT を今の upstream master（ccaceb137d、11/14）で取り直し（ruby-bench run 96）。ZJIT が YJIT より速い本が 25 → 42 / 78、optcarrot の ZJIT 316.1 → 323.2 fps"],
     ["33ed3a26", "status を 2cd4cc71 で取り直し（optcarrot・ruby-bench run 95・rubyharness bench・単価・JSON・C 拡張の呼び出し）。ruby-bench と optcarrot に ZJIT と koruby PGO の列を足して 6 列に。焼き時間は ccache 有効。比較対象の ruby の版を書いた"],
     ["2cd4cc71", "koruby-rbgap（11/07〜13 の PGO・呼び出しの入口・型札の判定をやめる 等）の 70 commit を master に入れた。make test は既知の 4 件だけ"],
