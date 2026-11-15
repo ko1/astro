@@ -464,7 +464,7 @@ kp_trace_note(struct kp_ctx *tc, NODE *n, uint8_t kind, uint32_t line)
         bake_add(tc, &r->id_off);
     }
     r->kind |= kind;
-    if (kind == KORB_TR_LINE) r->line = line; else r->body_line = line;
+    if (kind == KORB_TR_LINE || kind == KORB_TR_RETV) r->line = line; else r->body_line = line;
     return r;
 }
 static void
@@ -1303,6 +1303,7 @@ transduce_stmts_tail(struct kp_ctx *tc, struct pm_node *const *nodes, size_t fro
         bool done = false;
         if (last && PM_NODE_TYPE_P(st, PM_RETURN_NODE)) {
             one = kp_jump_args_value(tc, ((const pm_return_node_t *)st)->arguments);
+            kp_trace_note(tc, one, KORB_TR_RETV, kp_line(tc, st));   /* :return reports this line, as a RETURN through it would */
         } else if (PM_NODE_TYPE_P(st, PM_IF_NODE) && (last || (((const pm_if_node_t *)st)->subsequent == NULL &&
                                                                  kp_stmts_end_in_return(((const pm_if_node_t *)st)->statements)))) {
             const pm_if_node_t *const ifn = (const pm_if_node_t *)st;

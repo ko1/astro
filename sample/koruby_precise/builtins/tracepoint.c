@@ -485,8 +485,12 @@ korb_trace_dispatch(CTX *c, struct Node *n, korb_value *slots)
     RESULT res = d(c, n, slots);
     c->trace_cur_rec = prev_rec; c->trace_cur_base = prev_base;
     if ((r->kind & KORB_TR_LINE) && res.state == KORB_RETURN && c->trace_ret_line == 0) c->trace_ret_line = r->line;   /* the `return`'s line */
+    if ((r->kind & KORB_TR_RETV) && res.state == KORB_NORMAL) c->trace_ret_line = r->line;   /* a tail `return v` built away (RETTAIL) */
+    /* a normal end consumes that mark even untraced (a block's b_return must not see a callee's) */
+    if (close && res.state == KORB_NORMAL && !(close & vm->trace_mask && vm->trace_swapped)) c->trace_ret_line = 0;
     if (close & vm->trace_mask && vm->trace_swapped) {
-        const uint32_t line = (res.state == KORB_RETURN && c->trace_ret_line) ? c->trace_ret_line : r->end_line;
+        const bool ret_line = res.state == KORB_RETURN || (res.state == KORB_NORMAL && close == KORB_TRE_RETURN);
+        const uint32_t line = (ret_line && c->trace_ret_line) ? c->trace_ret_line : r->end_line;
         c->trace_ret_line = 0;
         slots[0] = res.value;                         /* rooted across the hook */
         slots[1] = res.state == KORB_RAISE ? KORB_NIL : res.value;
