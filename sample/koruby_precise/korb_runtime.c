@@ -21885,6 +21885,101 @@ static RESULT korb_bi_cgi_html_escape(CTX *c, korb_value *slots, korb_slice args
         return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, slots[0]));
     return korb_html_escape_str(c, slots, false);
 }
+/* EXPERIMENT DATESTRF: Date#strftime's common directives (no flags / width), as CRuby's date_strftime.c runs them in C */
+struct korb_dsf { long long year; int mon, mday, wday, df; long of; };
+#define KORB_DSF_MAX 1000   /* under __strftime_alloc's smallest limit (1024): longer goes to the Ruby port */
+/* a non-negative number, at least `width` wide */
+static inline uint32_t korb_dsf_put(char *const restrict out, uint32_t n, unsigned long long v, const int width, const char pad) {
+    char tmp[24]; int l = 0;
+    do { tmp[l++] = (char)('0' + v % 10); v /= 10; } while (v != 0);
+    for (int i = l; i < width; i++) out[n++] = pad;
+    while (l > 0) out[n++] = tmp[--l];
+    return n;
+}
+static bool korb_dsf_run(const struct korb_dsf *const restrict t, const char *const restrict fmt, const uint32_t flen,
+                         char *const restrict out, uint32_t *const restrict np) {
+    static const char *const days[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+    static const char *const months[] = { "January", "February", "March", "April", "May", "June", "July", "August",
+                                          "September", "October", "November", "December" };
+    const int hour = t->df / 3600, min = t->df % 3600 / 60, sec = t->df % 60;
+    uint32_t n = *np;
+    #define DSF_SUB(f) do { *np = n; if (!korb_dsf_run(t, f, sizeof(f) - 1, out, np)) return false; n = *np; } while (0)
+    #define DSF_NUM(w, pad, v) n = korb_dsf_put(out, n, (unsigned long long)(v), w, pad)
+    #define DSF_STR(s, l) do { memcpy(out + n, s, l); n += (uint32_t)(l); } while (0)
+    for (uint32_t i = 0; i < flen; i++) {
+        if (UNLIKELY(n >= KORB_DSF_MAX - 32)) return false;
+        const unsigned char ch = (unsigned char)fmt[i];
+        if (ch != '%') { if (UNLIKELY(ch >= 0x80)) return false; out[n++] = (char)ch; continue; }
+        if (UNLIKELY(++i >= flen)) return false;
+        int colons = 0;
+        while (fmt[i] == ':' && i + 1 < flen) { colons++; i++; }
+        if (UNLIKELY(colons != 0 && (colons > 2 || fmt[i] != 'z'))) return false;
+        switch (fmt[i]) {
+          case 'A': DSF_STR(days[t->wday], strlen(days[t->wday])); break;
+          case 'a': DSF_STR(days[t->wday], 3); break;
+          case 'B': DSF_STR(months[t->mon - 1], strlen(months[t->mon - 1])); break;
+          case 'b': case 'h': DSF_STR(months[t->mon - 1], 3); break;
+          case 'C': DSF_NUM(2, '0', t->year / 100); break;
+          case 'c': DSF_SUB("%a %b %e %H:%M:%S %Y"); break;
+          case 'D': case 'x': DSF_SUB("%m/%d/%y"); break;
+          case 'd': DSF_NUM(2, '0', t->mday); break;
+          case 'e': DSF_NUM(2, ' ', t->mday); break;
+          case 'F': DSF_SUB("%Y-%m-%d"); break;
+          case 'Y': DSF_NUM(4, '0', t->year); break;
+          case 'y': DSF_NUM(2, '0', t->year % 100); break;
+          case 'H': DSF_NUM(2, '0', hour); break;
+          case 'k': DSF_NUM(2, ' ', hour); break;
+          case 'I': DSF_NUM(2, '0', hour == 0 ? 12 : hour > 12 ? hour - 12 : hour); break;
+          case 'l': DSF_NUM(2, ' ', hour == 0 ? 12 : hour > 12 ? hour - 12 : hour); break;
+          case 'M': DSF_NUM(2, '0', min); break;
+          case 'm': DSF_NUM(2, '0', t->mon); break;
+          case 'n': out[n++] = '\n'; break;
+          case 't': out[n++] = '\t'; break;
+          case 'P': DSF_STR(hour < 12 ? "am" : "pm", 2); break;
+          case 'p': DSF_STR(hour < 12 ? "AM" : "PM", 2); break;
+          case 'R': DSF_SUB("%H:%M"); break;
+          case 'r': DSF_SUB("%I:%M:%S %p"); break;
+          case 'S': DSF_NUM(2, '0', sec); break;
+          case 'T': case 'X': DSF_SUB("%H:%M:%S"); break;
+          case 'w': DSF_NUM(1, '0', t->wday); break;
+          case 'z': {
+            const long a = t->of < 0 ? -t->of : t->of;
+            out[n++] = t->of < 0 ? '-' : '+';
+            DSF_NUM(2, '0', a / 3600);
+            if (colons >= 1) out[n++] = ':';
+            DSF_NUM(2, '0', a % 3600 / 60);
+            if (colons >= 2) { out[n++] = ':'; DSF_NUM(2, '0', a % 60); }
+            break;
+          }
+          case '%': out[n++] = '%'; break;
+          default: return false;
+        }
+    }
+    #undef DSF_SUB
+    #undef DSF_NUM
+    #undef DSF_STR
+    *np = n;
+    return true;
+}
+/* __date_strftime_fast(fmt, civil, jd, df, of, limit): the String, or nil for what the Ruby port in lib/ruby/date.rb must run */
+static RESULT korb_bi_date_strftime_fast(CTX *c, korb_value *slots, korb_slice args) {
+    const korb_value fv = KORB_SLICE_GET(args, 0), cv = KORB_SLICE_GET(args, 1), jd = KORB_SLICE_GET(args, 2),
+                     df = KORB_SLICE_GET(args, 3), of = KORB_SLICE_GET(args, 4), lim = KORB_SLICE_GET(args, 5);
+    if (UNLIKELY(!KORB_STRING_P(fv) || !KORB_ARRAY_P(cv) || VAL2ARY(cv)->len != 3 || !FIXNUM_P(jd) || !FIXNUM_P(df) ||
+                 !FIXNUM_P(of) || !FIXNUM_P(lim)))
+        return RESULT_OK(KORB_NIL);
+    const korb_value *const cp = korb_ary_ptr(VAL2ARY(cv));
+    if (UNLIKELY(!FIXNUM_P(cp[0]) || !FIXNUM_P(cp[1]) || !FIXNUM_P(cp[2]))) return RESULT_OK(KORB_NIL);
+    const long long y = FIX2LONG(cp[0]), mo = FIX2LONG(cp[1]), md = FIX2LONG(cp[2]), j = FIX2LONG(jd), d = FIX2LONG(df), o = FIX2LONG(of);
+    if (UNLIKELY(y < 0 || y > 999999999999LL || mo < 1 || mo > 12 || md < 1 || md > 31 || j < 0 || d < 0 || d >= 86400 ||
+                 o <= -86400 || o >= 86400))
+        return RESULT_OK(KORB_NIL);
+    const struct korb_dsf t = { .year = y, .mon = (int)mo, .mday = (int)md, .wday = (int)((j + 1) % 7), .df = (int)d, .of = (long)o };
+    char out[KORB_DSF_MAX + 64]; uint32_t n = 0;
+    if (!korb_dsf_run(&t, korb_str_ptr(VAL2STR(fv)), VAL2STR(fv)->len, out, &n) || n >= KORB_DSF_MAX || (long long)n >= FIX2LONG(lim))
+        return RESULT_OK(KORB_NIL);
+    return korb_str_new(c, slots, out, n);
+}
 /* CRuby's built-in globals, in the order its global_variables lists them */
 static const char *const korb_builtin_gvars[] = {
     "$>", "$stderr", "$PROGRAM_NAME", "$stdin", "$,", "$/", "$-0", "$\\", "$<", "$.", "$FILENAME", "$-i",
@@ -25684,6 +25779,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__erb_html_escape", korb_bi_erb_html_escape, 1);
     korb_builtin_define(c, "__gc_collectable?", korb_bi_gc_collectable_p, 1);
     korb_builtin_define(c, "__cgi_html_escape", korb_bi_cgi_html_escape, 1);
+    korb_builtin_define(c, "__date_strftime_fast", korb_bi_date_strftime_fast, 6);
     korb_builtin_define(c, "iterator?", korb_bi_block_given_p, 0);
     korb_builtin_define(c, "__callee__", korb_bi_method_name, 0);
     korb_builtin_define(c, "require", korb_bi_require, -1);
