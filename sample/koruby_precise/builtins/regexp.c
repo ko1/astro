@@ -261,6 +261,7 @@ static inline bool korb_re_enc_pinned(korb_value re)
 static RESULT korb_re_check_enc(CTX *c, korb_value *slots, korb_value re, korb_value subj)
 {
     const uint32_t senc = KORB_STR_ENC(subj);
+    if ((VAL2RE(re)->flags & 128u) && senc == KORB_ENC_BINARY) return RESULT_OK(KORB_NIL);   /* EXPERIMENT RENBIN: /n on a binary subject passes every rule below; no walk of the source per match */
     bool re_fixed = false, re_known = false;
     uint32_t renc = korb_re_enc_idx(c->vm, re, &re_fixed, &re_known);
     if (!re_fixed && renc == KORB_ENC_UTF8 && KORB_STRING_P(VAL2RE(re)->source) && korb_str_bytes_ascii(VAL2RE(re)->source))
@@ -698,7 +699,7 @@ static RESULT korb_re_run(CTX *c, korb_value *slots, korb_value re, korb_value s
      * codepoint.  So `.` on a binary string consumes one byte, not a codepoint. */
     unsigned eff_flags = VAL2RE(re)->flags;
     if (sb_subj && !(eff_flags & (512u | KORB_RE_U8FIX))) eff_flags |= 128u;   /* a UTF-8-fixed pattern passed korb_re_check_enc: the subject is ASCII */
-    if (UNLIKELY(KORB_STR_ENC(VAL2RE(re)->source) != KORB_ENC_UTF8) && korb_re_pat_bytewise_p(c->vm, re)) eff_flags |= 128u;
+    if (!(eff_flags & 128u) && UNLIKELY(KORB_STR_ENC(VAL2RE(re)->source) != KORB_ENC_UTF8) && korb_re_pat_bytewise_p(c->vm, re)) eff_flags |= 128u;   /* EXPERIMENT RENBIN: already byte-wise = nothing to decide */
     eff_flags &= ~KORB_RE_DERIVED;
     /* The Regexp keeps the engine's handle for (source, eff_flags): the per-match re-hash / memcmp of the
      * source (railsbench: kre_get 0.6% of cycles) goes away; a stale handle (-3: the slot was reused) is re-taken. */
