@@ -316,9 +316,41 @@ korb_send_ic_dispatch(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
     return korb_dispatch_method(c, slots, m, mid, line, argc, ic->def_class, NULL, NULL, NULL, framed);
 }
 
-/* EXPERIMENT REFIC: korb_inlcache.kind of a send site under `using` whose class has no refinement for the name.
- * It belongs in enum korb_ic_kind (node.h); kept here so the baked stores stay valid while this is a prototype. */
-#define KORB_IC_REFNO 5u
+/* the same refinements: each file's `using X` builds its own Array of them (hexapdf: 2/3 of the same-set calls) */
+static inline bool
+korb_refine_set_eq(const korb_value a, const korb_value b)
+{
+    if (a == b) return true;
+    if (!KORB_ARRAY_P(a) || !KORB_ARRAY_P(b)) return false;
+    const KorbArray *const x = VAL2ARY(a), *const y = VAL2ARY(b);
+    if (x->len != y->len) return false;
+    const korb_value *const xp = korb_ary_ptr(x), *const yp = korb_ary_ptr(y);
+    for (uint32_t i = 0; i < x->len; i++) if (xp[i] != yp[i]) return false;
+    return true;
+}
+/* EXPERIMENT REFIC: a REFNO hit takes an instance hit's short calls; a Ruby method defined under the caller's own set swaps nothing */
+static inline RESULT
+korb_refno_call(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+                const struct korb_inlcache *ic, korb_value recv)
+{
+    struct korb_method *const m = ic->m;
+    const uint32_t line = korb_flink_line(flink);
+    if (m->kind == KORB_METHOD_ISEQ) {   /* a plain one (no refine_set) needs the set swapped: korb_invoke_method */
+        if ((m->entry_lazy & KORB_ELAZY_REFSIMPLE) && korb_refine_set_eq(m->refine_set, c->refinements) &&
+            c->def_definee == KORB_NIL && c->cvar_cref == KORB_NIL) {
+            const korb_value set = c->refinements;
+            const RESULT r = korb_invoke_simple(c, slots, m, argc, line, mid, recv, ic->def_class);
+            c->refinements = set;   /* the body may have run `using` (korb_invoke_method's reset); an equal set is kept as it is */
+            return r;
+        }
+    } else if (m->kind == KORB_METHOD_ATTR_R) {
+        if (UNLIKELY(argc != 0)) return korb_raise_attr_arity(c, slots, line, argc);
+        return RESULT_OK(korb_ivar_get(c, recv, ID2SYM(m->attr_ivar)));
+    } else if (m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)) {
+        return korb_cfunc_call(c, slots, mid, flink, argc, m);
+    }
+    return korb_dispatch_method(c, slots, m, mid, line, argc, ic->def_class, NULL, NULL, NULL, KORB_FLINK_FRAMED(flink));
+}
 static __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
                       struct korb_inlcache *ic, korb_value caller_self)
@@ -330,7 +362,7 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
         /* EXPERIMENT REFIC: the site's last answer for this class was "no refinement, public method m" (the tail below);
          * every def / using / refine flushes it (hexapdf: 12.5M sends an iteration under NumericRefinements, none cached) */
         if (ic->kind == KORB_IC_REFNO && ic->klass == korb_value_klass(vm, recv))
-            return korb_dispatch_method(c, slots, ic->m, mid, korb_flink_line(flink), argc, ic->def_class, NULL, NULL, NULL, framed);
+            return korb_refno_call(c, slots, mid, flink, argc, ic, recv);
         RESULT rr;
         if (korb_refined_dispatch(c, slots, mid, korb_flink_line(flink), argc, recv, NULL, NULL, NULL, &rr, framed, caller_self)) return rr;
         recv = slots[-(korb_sword_t)argc - 1];          /* not handled: it may still have run Ruby (as in korb_send_impl) */

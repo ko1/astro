@@ -1304,6 +1304,7 @@ struct korb_method {
     struct Node *kwd_entry;      /* キーワードを 1 つも渡さない呼び出し用の node_simple_entry（各キーワードに既定値を入れてから本体）。無ければ NULL */
     struct Node **rest_entries;  /* rest を持つメソッドの、位置引数 req_cnt + i 個の呼び出し用の入口（[i]、i < KORB_REST_ENTRIES）。充填で作る */
     uint8_t entry_lazy;          /* bit 0: blk_entry、bit 1: kw_entry を最初にそれを使う充填で作ってよい（korb_blk_entry_of / korb_kw_entry_of） */
+#define KORB_ELAZY_REFSIMPLE 4u   /* EXPERIMENT REFIC: is_simple's shape, cleared because the method has a refine_set */
     /* struct Node *complex_entry;  — opt/rest/post/kw 用 (未実装、次段) */
     korb_value owner;             /* defining class/module (super's def_class), nil for a global fn.
                               * Manually GC-forwarded (entry is immortal libc, so the class

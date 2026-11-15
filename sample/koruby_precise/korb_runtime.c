@@ -8518,6 +8518,7 @@ korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body, NODE *
     m->blk_entry = NULL; m->kw_entry = NULL; m->rest_entries = NULL; m->entry_lazy = 0;
     m->kwd_entry = UNLIKELY(m->refine_set != KORB_NIL) ? NULL : korb_kwd_entry_get(c, m, uses_block);
     if (UNLIKELY(m->refine_set != KORB_NIL)) {   /* the short invokes and entries never install a set: none for this one */
+        if (m->is_simple) m->entry_lazy |= KORB_ELAZY_REFSIMPLE;
         m->is_simple = 0; m->simple_blk = 0; m->simple_entry = NULL; m->opt_entries = NULL;
     } else {   /* the entries are built at the first fill that takes one: most defs never get that call */
         if (m->simple_blk && entry != NULL) m->entry_lazy |= 1u;
