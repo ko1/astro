@@ -1816,6 +1816,13 @@ static inline bool korb_ss_all(const CTX *c, korb_value ss) {
     for (int k = 0; k <= KSS_PREV; k++) d |= vm->ss_shape[k] ^ sid;
     return d == 0 && sid != 0;
 }
+/* the five a String pattern touches (a scanner that never saw a Regexp has no @venc_* / @md_base) */
+static inline bool korb_ss_all_str(const CTX *c, korb_value ss) {
+    const uint32_t *const sh = c->vm->ss_shape;
+    const uint32_t sid = VAL2OBJ(ss)->shape_id;
+    const uint32_t d = (sh[KSS_STRING] ^ sid) | (sh[KSS_POS] ^ sid) | (sh[KSS_CPOS] ^ sid) | (sh[KSS_MD] ^ sid) | (sh[KSS_PREV] ^ sid);
+    return d == 0 && sid != 0;
+}
 static inline __attribute__((always_inline)) int32_t korb_ss_slot(CTX *c, const KorbObject *o, int k, const bool all) {
     return LIKELY(all) ? (int32_t)c->vm->ss_slot[k] : korb_ss_slot_find(c, o, k);
 }
@@ -1849,7 +1856,7 @@ static RESULT korb_m_re_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb_
     const bool utf8 = enc == KORB_ENC_UTF8;
     if (cpos != KORB_NIL && !utf8 && !KORB_ENC_SB(c->vm, enc)) return RESULT_OK(KORB_FALSE);   /* the character cursor: these two only */
     if (korb_ss_iv(c, ss, KSS_VOK, all) != KORB_TRUE || korb_ss_iv(c, ss, KSS_VSIZE, all) != LONG2FIX((long)sp->len) ||
-        korb_ss_iv(c, ss, KSS_VEI, all) != LONG2FIX((long)KORB_STR_ENC(str)))
+        korb_ss_iv(c, ss, KSS_VEI, all) != LONG2FIX((long)enc))
         return RESULT_OK(KORB_FALSE);
     const korb_sword_t off = FIX2LONG(pos);
     if (off < 0 || off > (korb_sword_t)sp->len) return RESULT_OK(KORB_FALSE);
@@ -1894,7 +1901,7 @@ static inline bool korb_ss_pat_ascii(const struct korb_vm *const vm, const korb_
 static RESULT korb_m_str_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb_slice a) {
     const korb_value ss = KORB_SLICE_GET(a, 0), pat = KORB_REF_GET(pself);
     if (!KORB_STRING_P(pat) || !KORB_OBJECT_P(ss) || (((const AroObjectHeader *)(uintptr_t)ss)->flags & KORB_FL_FROZEN)) return RESULT_OK(KORB_FALSE);
-    const bool all = korb_ss_all(c, ss);
+    const bool all = korb_ss_all_str(c, ss);
     const korb_value str = korb_ss_iv(c, ss, KSS_STRING, all), pos = korb_ss_iv(c, ss, KSS_POS, all);
     const korb_value cpos = korb_ss_iv(c, ss, KSS_CPOS, all);
     if (!KORB_STRING_P(str) || !FIXNUM_P(pos) || (cpos != KORB_NIL && !FIXNUM_P(cpos))) return RESULT_OK(KORB_FALSE);
