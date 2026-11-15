@@ -972,8 +972,28 @@ node_bxor(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs
 
 // node_shl past its fixnum shift and Array push with room: the whole original body, one copy in the binary (sdi29)
 #ifndef NODE_SKIP_COLD
+static RESULT korb_shl_generic_rest(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, struct korb_inlcache *ic, uint64_t flink);
 RESULT
 korb_shl_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, struct korb_inlcache *ic, uint64_t flink)
+{
+    const korb_value l = KORB_REF_GET(lhs);
+    if (KORB_STRING_P(l) && FIXNUM_P(rhs) && KORB_PLAIN_BUILTIN(l) && !c->vm->str_shl_redefined &&
+        !(UNLIKELY(c->vm->refinements_active) && c->refinements != KORB_NIL)) {
+        /* EXPERIMENT STRSHLB: `buf << byte` with room — one byte stored, ahead of the rest so it runs without its prologue */
+        KorbString *const s = VAL2STR(l);
+        const korb_word_t v = (korb_word_t)FIX2LONG(rhs);
+        const uint32_t enc = KORB_STR_ENC(l);
+        if (!(((const AroObjectHeader *)(uintptr_t)l)->flags & KORB_FL_FROZEN) && s->len < KORB_STR_CAPA(s) &&
+            ((enc == KORB_ENC_BINARY && v <= 255) || (v <= 127 && (enc == KORB_ENC_UTF8 || enc == KORB_ENC_USASCII)))) {
+            char *const d = korb_str_ptr(s);
+            d[s->len++] = (char)(uint8_t)v; d[s->len] = '\0';
+            return RESULT_OK(l);
+        }
+    }
+    return korb_shl_generic_rest(c, slots, lhs, rhs, ic, flink);
+}
+static __attribute__((noinline)) RESULT
+korb_shl_generic_rest(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, struct korb_inlcache *ic, uint64_t flink)
 {
     const korb_value l = KORB_REF_GET(lhs);
     if (LIKELY(!c->basic_op_redefined && FIXNUM_P(l) && FIXNUM_P(rhs))) {
@@ -995,19 +1015,6 @@ korb_shl_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, struct
          * this cold grow path only — keeps the hot `a << x` fast path free. */
         KORB_CHECK_FROZEN_HEAP_AT(c, slots, l, "Array", korb_flink_line(flink));   /* inline write: no dispatch to place the raise */
         return korb_ary_push_val(c, slots, lhs, rhs);           /* grow path (no Ruby dispatch) */
-    }
-    if (KORB_STRING_P(l) && FIXNUM_P(rhs) && KORB_PLAIN_BUILTIN(l) && !c->vm->str_shl_redefined &&
-        !(UNLIKELY(c->vm->refinements_active) && c->refinements != KORB_NIL)) {
-        /* EXPERIMENT STRSHLB: `buf << byte` with room — one byte stored (protoboeuf-encode: 5 calls deep a byte) */
-        KorbString *const s = VAL2STR(l);
-        const korb_word_t v = (korb_word_t)FIX2LONG(rhs);
-        const uint32_t enc = KORB_STR_ENC(l);
-        if (!(((const AroObjectHeader *)(uintptr_t)l)->flags & KORB_FL_FROZEN) && s->len < KORB_STR_CAPA(s) &&
-            ((enc == KORB_ENC_BINARY && v <= 255) || (v <= 127 && (enc == KORB_ENC_UTF8 || enc == KORB_ENC_USASCII)))) {
-            char *const d = korb_str_ptr(s);
-            d[s->len++] = (char)(uint8_t)v; d[s->len] = '\0';
-            return RESULT_OK(l);
-        }
     }
     slots[0] = rhs;   /* recv rooted at slots[-1] (lhs); stage only the arg */
     if (LIKELY(KORB_STRING_P(l) && KORB_PLAIN_BUILTIN(l) && KORB_STRING_P(rhs) && !c->vm->str_shl_redefined &&
@@ -1245,6 +1252,8 @@ korb_eq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t f
         slots[0] = l; slots[1] = rhs;                      /* same object, but a user #== decides */
         return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, c->vm->mid_eq, 0, 1));
     }
+    if (!AROH_IS_GC_OBJECT(l) && !FIXNUM_P(l) && !FLONUM_P(l) && LIKELY(!c->value_eq_redefined))
+        return RESULT_OK(KORB_FALSE);                  /* EXPERIMENT EQIMM: nil / true / false / a Symbol against another value — identity only */
     if (KORB_OBJECT_P(l) && !KORB_OBJ_MAIN_P(l) && korb_obj_eq_default_p(c, l, false))
         return RESULT_OK(KORB_FALSE);                  /* BasicObject#== of two distinct objects */
     if (KORB_OBJECT_P(l) || KORB_METHOD_P(l) || KORB_EXC_P(l) || KORB_HASH_P(l) || KORB_ARRAY_P(l)

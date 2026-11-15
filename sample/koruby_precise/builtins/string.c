@@ -209,6 +209,19 @@ static RESULT korb_m_str_force_encoding(CTX *c, korb_value *slots, korb_ref self
     const korb_value s = KORB_REF_GET(self);
     KORB_CHECK_FROZEN(c, slots, s);          /* chilled → warn and carry on, frozen → raise */
     korb_value enc = KORB_SLICE_GET(a, 0);
+    if (KORB_OBJECT_P(enc) && VAL2OBJ(enc)->klass == korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8))) {
+        /* EXPERIMENT FENC: an Encoding itself (rb_to_encoding asks no #to_str) under a core name: no probe, no name copy */
+        const korb_value nm = korb_ivar_get(c, enc, ID2SYM(korb_intern_lit(c->vm, "@name", 5)));
+        if (LIKELY(KORB_STRING_P(nm))) {
+            const KorbString *const ns = VAL2STR(nm);
+            const char *const np = korb_str_ptr(ns);
+            uint32_t idx = UINT32_MAX;
+            if (ns->len == 5 && memcmp(np, "UTF-8", 5) == 0) idx = KORB_ENC_UTF8;
+            else if (ns->len == 10 && memcmp(np, "ASCII-8BIT", 10) == 0) idx = KORB_ENC_BINARY;
+            else if (ns->len == 8 && memcmp(np, "US-ASCII", 8) == 0) idx = KORB_ENC_USASCII;
+            if (LIKELY(idx != UINT32_MAX)) { KORB_STR_ENC_SET(KORB_REF_GET(self), idx); return RESULT_OK(KORB_REF_GET(self)); }
+        }
+    }
     char nbuf[64] = {0};
     if (!KORB_STRING_P(enc) && KORB_OBJECT_P(enc)) {   /* EXPERIMENT FENCOBJ: an Encoding is taken as one before any #to_str probe (CRuby's rb_to_encoding) */
         const korb_value encm = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
@@ -2870,8 +2883,14 @@ static RESULT korb_m_str_ascii_only(CTX *c, korb_value *slots, korb_ref self, ko
     /* a non-ASCII-compatible encoding is never ASCII-only, whatever the bytes */
     if (!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_REF_GET(self)))) return RESULT_OK(KORB_FALSE);
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
-    for (uint32_t i = 0; i < s->len; i++)
-        if ((unsigned char)korb_str_ptr(s)[i] >= 0x80) return RESULT_OK(KORB_FALSE);
+    const unsigned char *const p = (const unsigned char *)korb_str_ptr(s);
+    uint32_t i = 0;
+    for (; i + 8 <= s->len; i += 8) {   /* a word at a time, as korb_str_ascii_only_p */
+        uint64_t w; memcpy(&w, p + i, 8);
+        if (w & 0x8080808080808080ull) return RESULT_OK(KORB_FALSE);
+    }
+    for (; i < s->len; i++)
+        if (p[i] >= 0x80) return RESULT_OK(KORB_FALSE);
     return RESULT_OK(KORB_TRUE);
 }
 /* partition/rpartition with a Regexp separator: first (or last) match wins;
