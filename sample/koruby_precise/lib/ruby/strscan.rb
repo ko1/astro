@@ -45,7 +45,7 @@ class StringScanner
   private :__cpos
 
   def pos; @pos; end
-  def pos=(n)
+  def __pos_set_rb(n)   # EXPERIMENT SSMSZ: #pos= / #pointer= are C (Class#__ss_install); this takes what C does not
     n = n.to_int if !n.is_a?(Integer) && n.respond_to?(:to_int)
     raise TypeError, "no implicit conversion into Integer" unless n.is_a?(Integer)
     n += @string.bytesize if n < 0
@@ -54,7 +54,6 @@ class StringScanner
     @pos = n
   end
   alias_method :pointer, :pos
-  alias_method :pointer=, :pos=
 
   def eos?; @pos >= @string.bytesize; end
   def rest; @string.byteslice(@pos, @string.bytesize - @pos) || ""; end
@@ -320,7 +319,8 @@ class StringScanner
   end
   def post_match; @md && (@md.is_a?(String) ? rest : @md.post_match); end
 
-  def matched_size; @md && (@md.is_a?(String) ? @md.bytesize : @md[0].bytesize); end
+  def __matched_size_rb; @md && (@md.is_a?(String) ? @md.bytesize : @md[0].bytesize); end   # EXPERIMENT SSMSZ: #matched_size's miss
+  private :__pos_set_rb, :__matched_size_rb
   def size;         @md && (@md.is_a?(String) ? 1 : @md.size); end
   def captures;     @md && (@md.is_a?(String) ? [] : @md.captures); end
   def named_captures; @md && !@md.is_a?(String) ? @md.named_captures : {}; end

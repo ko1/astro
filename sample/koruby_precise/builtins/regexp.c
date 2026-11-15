@@ -1964,12 +1964,55 @@ static RESULT korb_m_ss_aref_cf(CTX *c, korb_value *slots, korb_ref self, korb_s
     slots[0] = KORB_REF_GET(self); slots[1] = KORB_SLICE_GET(a, 0);
     return korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "__aref_rb", 9), 0, 1, NULL, NULL, NULL);
 }
+/* EXPERIMENT SSMSZ: #matched_size / #pos= / #pointer= (a tokenizer calls them once a token); a miss = __matched_size_rb / __pos_set_rb */
+static RESULT korb_m_ss_msize_cf(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)a;
+    const korb_value ss = KORB_REF_GET(self);
+    if (LIKELY(KORB_OBJECT_P(ss))) {
+        const korb_value md = korb_ss_iv(c, ss, KSS_MD, false);
+        if (md == KORB_NIL) return RESULT_OK(KORB_NIL);
+        if (KORB_STRING_P(md)) return RESULT_OK(LONG2FIX((long)VAL2STR(md)->len));
+        if (LIKELY(KORB_MATCHDATA_P(md))) {
+            const long n = (long)VAL2STR(VAL2MD(md)->subject)->len;   /* as MatchData#[]: a subject shortened since cuts the span */
+            long b = korb_md_off(VAL2MD(md), 0, 0), e = korb_md_off(VAL2MD(md), 0, 1);
+            if (e > n) e = n;
+            if (b > e) b = e;
+            if (LIKELY(b >= 0)) return RESULT_OK(LONG2FIX(e - b));
+        }
+    }
+    slots[0] = KORB_REF_GET(self);
+    return korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "__matched_size_rb", 17), 0, 0, NULL, NULL, NULL);
+}
+static RESULT korb_m_ss_pos_set_cf(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const korb_value ss = KORB_REF_GET(self), nv = KORB_SLICE_GET(a, 0);
+    if (LIKELY(KORB_OBJECT_P(ss) && FIXNUM_P(nv) && !(((const AroObjectHeader *)(uintptr_t)ss)->flags & KORB_FL_FROZEN))) {
+        const bool all = korb_ss_all_str(c, ss);
+        KorbObject *const o = VAL2OBJ(ss);
+        const korb_value str = korb_ss_iv(c, ss, KSS_STRING, all);
+        const int32_t ip = korb_ss_slot(c, o, KSS_POS, all), ic = korb_ss_slot(c, o, KSS_CPOS, all);
+        if (LIKELY(KORB_STRING_P(str) && ip >= 0 && ic >= 0)) {
+            const korb_sword_t len = (korb_sword_t)VAL2STR(str)->len;
+            korb_sword_t n = FIX2LONG(nv);
+            if (n < 0) n += len;
+            if (LIKELY(n >= 0 && n <= len)) {
+                ARO_STORE(c, o, &korb_obj_iv(o)[ic], KORB_NIL);
+                ARO_STORE(c, o, &korb_obj_iv(o)[ip], LONG2FIX(n));
+                return RESULT_OK(nv);
+            }
+        }
+    }
+    slots[0] = KORB_REF_GET(self); slots[1] = KORB_SLICE_GET(a, 0);
+    return korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "__pos_set_rb", 12), 0, 1, NULL, NULL, NULL);
+}
 static RESULT korb_m_class_ss_install(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots; (void)a;
     if (!KORB_CLASS_P(KORB_REF_GET(self))) return RESULT_OK(KORB_NIL);
     korb_class_def_cfn(c, KORB_REF_GET(self), "scan", korb_m_ss_scan_cf, 1);
     korb_class_def_cfn(c, KORB_REF_GET(self), "skip", korb_m_ss_skip_cf, 1);
     korb_class_def_cfn(c, KORB_REF_GET(self), "[]", korb_m_ss_aref_cf, 1);
+    korb_class_def_cfn(c, KORB_REF_GET(self), "matched_size", korb_m_ss_msize_cf, 0);   /* EXPERIMENT SSMSZ */
+    korb_class_def_cfn(c, KORB_REF_GET(self), "pos=", korb_m_ss_pos_set_cf, 1);
+    korb_class_def_cfn(c, KORB_REF_GET(self), "pointer=", korb_m_ss_pos_set_cf, 1);
     return RESULT_OK(KORB_NIL);
 }
 
