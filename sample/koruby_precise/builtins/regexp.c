@@ -1860,6 +1860,41 @@ static RESULT korb_m_re_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb_
     return korb_md_group(c, slots + 4, slots[3], 0);
 }
 
+/* EXPERIMENT SSSTR: StringScanner#scan / #skip of a String pattern: memcmp at the cursor (CRuby strscan does the same), no Regexp.
+ * self = the pattern, a[0] = the scanner, a[1] = 0 scan | 1 skip.  @md = the matched text (the String form #getch uses). */
+static RESULT korb_m_str_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb_slice a) {
+    const korb_value ss = KORB_SLICE_GET(a, 0), pat = KORB_REF_GET(pself);
+    if (!KORB_STRING_P(pat) || !KORB_OBJECT_P(ss) || (((const AroObjectHeader *)(uintptr_t)ss)->flags & KORB_FL_FROZEN)) return RESULT_OK(KORB_FALSE);
+    const korb_value str = korb_ss_iv(c, ss, KSS_STRING), pos = korb_ss_iv(c, ss, KSS_POS);
+    const korb_value cpos = korb_ss_iv(c, ss, KSS_CPOS);
+    if (!KORB_STRING_P(str) || !FIXNUM_P(pos) || (cpos != KORB_NIL && !FIXNUM_P(cpos))) return RESULT_OK(KORB_FALSE);
+    const KorbString *const sp = VAL2STR(str), *const pp = VAL2STR(pat);
+    const uint32_t enc = KORB_STR_ENC(str);
+    const bool utf8 = enc == KORB_ENC_UTF8;
+    if (!utf8 && !KORB_ENC_SB(c->vm, enc)) return RESULT_OK(KORB_FALSE);
+    const korb_sword_t off = FIX2LONG(pos);
+    const long blen = (long)pp->len;
+    if (off < 0 || off > (korb_sword_t)sp->len) return RESULT_OK(KORB_FALSE);
+    slots[0] = ss;
+    const korb_ref ssref = KORB_REF_AT(&slots[0]);
+    const bool mid = utf8 && off < (korb_sword_t)sp->len && ((unsigned char)korb_str_ptr(sp)[off] & 0xC0) == 0x80;   /* CRuby: no match inside a character */
+    if (!mid && enc != KORB_STR_ENC(pat) && !(korb_enc_ascii_compat_idx(c->vm, enc) && korb_str_ascii_only_p(c->vm, pat))) return RESULT_OK(KORB_FALSE);
+    if (mid || (long)sp->len - off < blen || memcmp(korb_str_ptr(sp) + off, korb_str_ptr(pp), (size_t)blen) != 0) {
+        CHECK(korb_ss_set(c, slots + 1, ssref, KSS_MD, KORB_NIL));
+        return RESULT_OK(KORB_NIL);
+    }
+    const long nc = utf8 ? (long)korb_utf8_count(korb_str_ptr(pp), (uint32_t)blen) : blen;
+    const bool skip = KORB_SLICE_GET(a, 1) == LONG2FIX(1);
+    slots[1] = str;
+    slots[2] = UNWRAP(korb_re_slice(c, slots + 3, &slots[1], off, off + blen));
+    CHECK(korb_ss_set(c, slots + 3, ssref, KSS_MD, slots[2]));
+    CHECK(korb_ss_set(c, slots + 3, ssref, KSS_PREV, LONG2FIX(off)));
+    CHECK(korb_ss_set(c, slots + 3, ssref, KSS_POS, LONG2FIX(off + blen)));
+    if (cpos != KORB_NIL) CHECK(korb_ss_set(c, slots + 3, ssref, KSS_CPOS, LONG2FIX(FIX2LONG(cpos) + nc)));
+    if (skip) return RESULT_OK(LONG2FIX(blen));
+    return korb_re_slice(c, slots + 3, &slots[1], off, off + blen);   /* not @md itself: the caller may mutate it */
+}
+
 /* Regexp#_ss_g_set(g): remember the \\G form strscan.rb built for this pattern (EXPERIMENT SSCAN) */
 static RESULT korb_m_re_ss_g_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots;

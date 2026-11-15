@@ -203,6 +203,9 @@ class StringScanner
     if pattern.is_a?(Regexp)   # EXPERIMENT SSCAN: the hit in C, on the \G form remembered in the pattern; false = the path below
       r = pattern._ss_scan(self, 0)
       return r unless false.equal?(r)
+    elsif pattern.is_a?(String)   # EXPERIMENT SSSTR: memcmp at the cursor in C
+      r = pattern._ss_scan(self, 0)
+      return r unless false.equal?(r)
     end
     g = FAST[pattern]
     g = StringScanner.__fast(pattern) if g.nil?
@@ -228,6 +231,9 @@ class StringScanner
 
   def skip(pattern)
     if pattern.is_a?(Regexp)   # EXPERIMENT SSCAN
+      r = pattern._ss_scan(self, 1)
+      return r unless false.equal?(r)
+    elsif pattern.is_a?(String)   # EXPERIMENT SSSTR: memcmp at the cursor in C
       r = pattern._ss_scan(self, 1)
       return r unless false.equal?(r)
     end
@@ -308,12 +314,12 @@ class StringScanner
     end
     if @md.is_a?(String)
       raise IndexError, "undefined group name reference: #{i}" unless i.is_a?(Integer)
-      return i == 0 || i == -1 ? @md : nil
+      return i == 0 || i == -1 ? @md.dup : nil
     end
     @md[i]
   end
 
-  def matched;    @md && (@md.is_a?(String) ? @md : @md[0]); end
+  def matched;    @md && (@md.is_a?(String) ? @md.dup : @md[0]); end
   def matched?;   !@md.nil?; end
   def pre_match
     return nil unless @md
