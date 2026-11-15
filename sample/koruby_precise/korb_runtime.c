@@ -11132,6 +11132,7 @@ korb_init_builtin_classes(CTX *c, korb_value *slots)
     vm->class_name[KORB_C_EXCEPTION] = korb_intern_lit(vm, "Exception", 9);
     korb_type_klass_fill(vm);
     if (vm->method_serial == 0) vm->method_serial = 1;   /* a zeroed cache (serial 0) never hits: its ekey 0 is a class's klass word */
+    if (vm->const_serial == 0) vm->const_serial = 1;     /* EXPERIMENT CONSTCELL: a zeroed constant cache (cell_serial 0) never hits */
     /* ArithmeticSequence's display name is the nested path; its top-level key is an internal name (not a constant
      * to Ruby: CRuby has no top-level ArithmeticSequence), Enumerator::ArithmeticSequence is registered below. */
     { korb_value as = korb_const_get(vm, vm->class_name[KORB_C_ARITHSEQ]);
