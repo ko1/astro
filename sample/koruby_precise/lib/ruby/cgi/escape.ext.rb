@@ -12,6 +12,8 @@ class CGI
       s
     end
     def escapeHTML(string)
+      # EXPERIMENT CGIESC1: the usual argument (a String, ASCII-compatible) is one C call, as in escape.so
+      s = __cgi_html_escape_fast(string) and return s
       string = EscapeExt.__str(string)
       string.encoding.ascii_compatible? ? __cgi_html_escape(string) : super(string)
     end

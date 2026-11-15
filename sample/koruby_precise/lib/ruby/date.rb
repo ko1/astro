@@ -604,7 +604,10 @@ class Date
 
   private def __default_strftime_format = "%F"
 
-  private def __strftimev(fmt) = __strftime_alloc(fmt).force_encoding(Encoding::US_ASCII)
+  # EXPERIMENT DATESTRF: its formats are this file's own (short, no "\0"): straight to the C core, else as before
+  private def __strftimev(fmt)
+    (__date_strftime_fast(fmt, __civil, @jd, @df, @of, 1024) || __strftime_alloc(fmt)).force_encoding(Encoding::US_ASCII)
+  end
 
   # date_strftime_internal / date_strftime_alloc: "\0" splits the format, and
   # the output may grow to 1024 * 2**k >= 1024 * flen bytes before ERANGE.
@@ -654,6 +657,8 @@ class Date
 
   # date_strftime_with_tmx; nil when the result cannot fit in `limit`.
   private def __strftime_tmx(format, limit)
+    # EXPERIMENT DATESTRF: the common directives run in C (date_strftime.c is C in CRuby); nil = the port below
+    s = __date_strftime_fast(format, __civil, @jd, @df, @of, limit) and return s
     out = +""
     fi = 0
     flen = format.length
@@ -2725,7 +2730,8 @@ class DateTime < Date
   alias_method :second_fraction, :sec_fraction
 
   def to_s = __strftimev("%Y-%m-%dT%H:%M:%S%:z")
-  def iso8601(n = 0) = __strftimev("%Y-%m-%d") + __iso8601_timediv(n)
+  # EXPERIMENT DATESTRF: n == 0 is one strftime (the same directives in one format)
+  def iso8601(n = 0) = n.equal?(0) ? __strftimev("%Y-%m-%dT%H:%M:%S%:z") : __strftimev("%Y-%m-%d") + __iso8601_timediv(n)
   alias_method :xmlschema, :iso8601
   def rfc3339(n = 0) = iso8601(n)
   def jisx0301(n = 0) = super() + __iso8601_timediv(n)
