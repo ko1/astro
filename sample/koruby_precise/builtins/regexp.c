@@ -749,12 +749,13 @@ static RESULT korb_re_build_md(CTX *c, korb_value *slots, korb_value subj, korb_
     const int ng = m->n_groups;
     slots[2] = UNWRAP(korb_ary_new(c, slots + 3, (uint32_t)(2 * (ng + 1))));
     ARO_GC_COMMON(c)->stats.total_objects--;             /* GC.stat: internal, as CRuby's malloc'd regs */
-    korb_ref off = KORB_REF_AT(&slots[2]);
-    for (int i = 0; i <= ng; i++) {
-        CHECK(korb_ary_push_val(c, slots + 3, off, LONG2FIX(m->starts[i])));
-        CHECK(korb_ary_push_val(c, slots + 3, off, LONG2FIX(m->ends[i])));
+    {   /* EXPERIMENT MDFILL: fixnums into a fresh Array of that capacity: no barrier, no growth, no call per offset */
+        KorbArray *const oa = VAL2ARY(slots[2]);
+        korb_value *const op = korb_ary_ptr(oa);
+        for (int i = 0; i <= ng; i++) { op[2 * i] = LONG2FIX(m->starts[i]); op[2 * i + 1] = LONG2FIX(m->ends[i]); }
+        oa->len = (uint32_t)(2 * (ng + 1));
     }
-    KorbMatchData *md = korb_alloc(c, slots + 3, sizeof(KorbMatchData), KORB_OBJ_MATCHDATA);
+    KorbMatchData *md = korb_alloc_nofill(c, slots + 3, sizeof(KorbMatchData), KORB_OBJ_MATCHDATA);   /* the three edges are set below */
     ARO_STORE(c, md, (korb_value *)(uintptr_t)&md->subject, slots[0]);
     ARO_STORE(c, md, (korb_value *)(uintptr_t)&md->regexp,  slots[1]);
     ARO_STORE(c, md, (korb_value *)(uintptr_t)&md->offsets, slots[2]);
@@ -1810,11 +1811,14 @@ static inline korb_value korb_ss_iv(CTX *c, korb_value ss, int k) {
     return i >= 0 ? korb_obj_iv(o)[i] : KORB_NIL;
 }
 /* set an ivar the scanner already has in place (all of scan's are set by #initialize or the Ruby path first) */
-static inline RESULT korb_ss_set(CTX *c, korb_value *slots, korb_ref ssref, int k, korb_value v) {
+static __attribute__((noinline, cold)) RESULT korb_ss_set_slow(CTX *c, korb_value *slots, korb_ref ssref, int k, korb_value v) {
+    return korb_ivar_set(c, slots, ssref, korb_ss_sym(c, k), v);
+}
+static inline __attribute__((always_inline)) RESULT korb_ss_set(CTX *c, korb_value *slots, korb_ref ssref, int k, korb_value v) {
     KorbObject *const o = VAL2OBJ(KORB_REF_GET(ssref));
     const int32_t i = korb_ss_slot(c, o, k);
     if (LIKELY(i >= 0)) { ARO_STORE(c, o, &korb_obj_iv(o)[i], v); return RESULT_OK(v); }
-    return korb_ivar_set(c, slots, ssref, korb_ss_sym(c, k), v);
+    return korb_ss_set_slow(c, slots, ssref, k, v);
 }
 static RESULT korb_m_re_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb_slice a) {
     const korb_value ss = KORB_SLICE_GET(a, 0);
@@ -1880,7 +1884,13 @@ static RESULT korb_m_str_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb
     const korb_ref ssref = KORB_REF_AT(&slots[0]);
     const bool mid = utf8 && off < (korb_sword_t)sp->len && ((unsigned char)korb_str_ptr(sp)[off] & 0xC0) == 0x80;   /* CRuby: no match inside a character */
     if (!mid && enc != KORB_STR_ENC(pat) && !(korb_enc_ascii_compat_idx(c->vm, enc) && korb_str_ascii_only_p(c->vm, pat))) return RESULT_OK(KORB_FALSE);
-    if (mid || (long)sp->len - off < blen || memcmp(korb_str_ptr(sp) + off, korb_str_ptr(pp), (size_t)blen) != 0) {
+    bool ne = mid || (long)sp->len - off < blen;
+    if (!ne) {   /* a token is short: compare here, not through libc */
+        const char *const x = korb_str_ptr(sp) + off, *const y = korb_str_ptr(pp);
+        if (blen <= 8) { for (long i = 0; i < blen; i++) if (x[i] != y[i]) { ne = true; break; } }
+        else ne = memcmp(x, y, (size_t)blen) != 0;
+    }
+    if (ne) {
         CHECK(korb_ss_set(c, slots + 1, ssref, KSS_MD, KORB_NIL));
         return RESULT_OK(KORB_NIL);
     }
