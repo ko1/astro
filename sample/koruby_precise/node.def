@@ -3665,10 +3665,8 @@ KORB_SDI_DEF(RESPOND_TO_P, 1, {
     const struct korb_vm *const vm = c->vm;
     if (SYMBOL_P(a0) && !(UNLIKELY(vm->refinements_active) && c->refinements != KORB_NIL)) {
         const uint32_t mid = SYM2ID(a0);
-        const uint32_t i = korb_rt_index(kl, mid, false);
-        if (vm->rt_cache[i].serial == vm->method_serial && vm->rt_cache[i].klass == kl &&
-            vm->rt_cache[i].mid == mid && !vm->rt_cache[i].priv)
-            return KORB_SDI_BOOL(vm->rt_cache[i].ans);
+        const struct korb_rt_entry *const e = korb_rt_find(vm, korb_rt_set(c->vm, kl, mid, false), kl, mid, false);
+        if (e) return KORB_SDI_BOOL(e->ans);
     }
     KORB_SDI_DIRECT(1)
 })

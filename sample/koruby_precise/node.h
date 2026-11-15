@@ -798,10 +798,21 @@ bool korb_sdi_class_ok(CTX *c, korb_value kl, unsigned k);   /* korb_runtime.c: 
 struct korb_vm;
 void korb_sdi_preinit(struct korb_vm *vm);   /* korb_runtime.c */
 
-/* #respond_to?'s answer cache slot for (dispatch class, name, include_all): builtins/set.c fills it,
- * the AOT inline send reads it */
-static inline uint32_t korb_rt_index(korb_value rk, uint32_t mid, bool priv) {
-    return (uint32_t)(((uintptr_t)rk >> 4) ^ (mid * 2654435761u) ^ priv) & 255u;
+/* #respond_to?'s answer cache set for (dispatch class, name, include_all): builtins/set.c fills it,
+ * the AOT inline send reads it.  2 ways: direct-mapped, a bench's 12 pairs collided by class address (respond_to 368M <-> 961M) */
+static inline struct korb_rt_entry *korb_rt_set(struct korb_vm *const vm, const korb_value rk, const uint32_t mid, const bool priv) {
+    return &vm->rt_cache[((((uintptr_t)rk >> 4) ^ (mid * 2654435761u) ^ priv) & 127u) << 1];
+}
+static inline const struct korb_rt_entry *korb_rt_find(const struct korb_vm *const vm, const struct korb_rt_entry *const restrict e,
+                                                       const korb_value rk, const uint32_t mid, const bool priv) {
+    for (int w = 0; w < 2; w++)
+        if (e[w].serial == vm->method_serial && e[w].klass == rk && e[w].mid == mid && e[w].priv == priv) return &e[w];
+    return NULL;
+}
+static inline void korb_rt_fill(const struct korb_vm *const vm, struct korb_rt_entry *const restrict e,
+                                const korb_value rk, const uint32_t mid, const bool priv, const bool ans) {
+    if (e[0].serial == vm->method_serial) e[1] = e[0];   /* the newer answer takes way 0 */
+    e[0].serial = vm->method_serial; e[0].klass = rk; e[0].mid = mid; e[0].priv = priv; e[0].ans = ans;
 }
 
 /* an empty `**h` at a call site: no argument at all (CRuby 3.0) */

@@ -860,12 +860,12 @@ static RESULT korb_m_obj_respond_to(CTX *c, korb_value *slots, korb_ref self, ko
      * dispatch class, yet answer differently (NilClass has no ::new, Object does) */
     /* a refined scope answers by its own refinements too (korb_responds_to): no cache there */
     const korb_value rk = (KORB_CLASS_P(KORB_REF_GET(self)) || korb_site_refined(c)) ? KORB_NIL : korb_dispatch_class(c, KORB_REF_GET(self));
-    const uint32_t rki = korb_rt_index(rk, mid, include_priv);
-    if (LIKELY(KORB_CLASS_P(rk) && vm->rt_cache[rki].serial == vm->method_serial && vm->rt_cache[rki].klass == rk &&
-               vm->rt_cache[rki].mid == mid && vm->rt_cache[rki].priv == include_priv))
-        return RESULT_OK(vm->rt_cache[rki].ans ? KORB_TRUE : KORB_FALSE);
-#define KORB_RT_ANSWER(b) do { if (KORB_CLASS_P(rk)) { vm->rt_cache[rki].serial = vm->method_serial; vm->rt_cache[rki].klass = rk; \
-        vm->rt_cache[rki].mid = mid; vm->rt_cache[rki].priv = include_priv; vm->rt_cache[rki].ans = (b); } \
+    struct korb_rt_entry *const rts = korb_rt_set(vm, rk, mid, include_priv);
+    if (LIKELY(KORB_CLASS_P(rk))) {
+        const struct korb_rt_entry *const e = korb_rt_find(vm, rts, rk, mid, include_priv);
+        if (LIKELY(e != NULL)) return RESULT_OK(e->ans ? KORB_TRUE : KORB_FALSE);
+    }
+#define KORB_RT_ANSWER(b) do { if (KORB_CLASS_P(rk)) korb_rt_fill(vm, rts, rk, mid, include_priv, (b)); \
         return RESULT_OK((b) ? KORB_TRUE : KORB_FALSE); } while (0)
     if (korb_responds_to(c, KORB_REF_GET(self), mid)) {
         /* Private/protected methods are not "responded to" unless include_all —
