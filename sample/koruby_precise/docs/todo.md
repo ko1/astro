@@ -7310,9 +7310,13 @@ prelude 由来のメソッドだけは新しいエントリにした（`core` �
   - (2026-11-15) 祖先のバッファ（`korb_value [KORB_MRO_MAX]` = 8KB）は C スタックに置かない。スタックに置いた版は、Fiber / Thread の上で
     SystemStackError を rescue した中のクラス操作（`Object.new` だけでも）が必ず SEGV した: rescue は番人のページの下の 48KB で走り、
     korb_linearize_mro_d は superclass ごとに再帰して 1 段 9.3KB を使った。256 の頃（1 段 2.4KB）も階層が 20 段を超えると同じ形で落ちていた。
-    今の形: 読むだけの所は `KORB_MRO_OF`（korb_runtime.c `korb_mro_copy`）= クラスにキャッシュ済みの祖先を**その個数ぶんだけ** malloc に写して
-    出口で free（8KB の malloc は tcache に乗らず 1 組 ≈ 500 命令かかる。丸ごと 8KB を借りる版は extend +12% / Class.new + include +32% だった）。
-    バッファに書き足す 3 か所（korb_mro_flat_build・Class#ancestors・Method#super_method）だけ 8KB の `KORB_MRO_BUF`（context.h）。
+    今の形: 読むだけで Ruby もアロケーションも走らない所（korb_vis_clone_source・korb_super_new_skip_p・korb_class_find_dedup・
+    Module#include?）は `KORB_MRO_PEEK` = クラスの平坦な MRO のキャッシュをそのまま読む（写さない）。ほかの読む所は `KORB_MRO_OF`
+    （korb_runtime.c `korb_mro_copy`）= キャッシュをその個数ぶんだけ malloc に写して出口で free。キャッシュが外れたときの並べ直しは
+    VM に 1 本の 8KB（`vm->mro_scratch`。linearizer は Ruby を呼ばず thread は green なので入れ子にならない）。
+    バッファに書き足す 2 か所（Class#ancestors・Method#super_method）だけ毎回 8KB の `KORB_MRO_BUF`（context.h）。
+    8KB の malloc は tcache に乗らず 1 組 ≈ 500 命令: 全部 8KB を借りる版は extend +12% / Class.new + include +32%、個数ぶんの写しだけの版でも
+    railsbench の起動が +0.9%（korb_vis_clone_source が起動中に 50 万回写した）だった。今の形は railsbench の 1 反復 −0.05%・起動 −0.09%。
     korb_linearize_mro_d は 2 本目のバッファを持たない: 先に superclass のキャッシュを埋め（そのとき buf を下書きに使う）、キャッシュから写す。
     テストは rubyharness/t/hand/sstack_rescue_mro.rb、数字は trials/2026-11-15-bonsai-eval-merge-perf。
 - (2026-11-14) **組み込みクラスのメソッド名を alias_method で入れ替えると、Ruby で書いた prelude が入れ替え後の名前を呼んで落ちる**:

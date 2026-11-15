@@ -842,7 +842,7 @@ struct korb_cmc {
 };
 #define KORB_MRO_MAX 1024   /* ancestors of one class, at most (the linearizer's buffers) */
 /* a whole-capacity buffer (8KB) from malloc, not the C stack: a rescue of SystemStackError has 48KB of it left.
- * Only for callers that refill it; readers take KORB_MRO_OF (korb_runtime.c), a copy at the cached size */
+ * Only for callers that refill it; readers take KORB_MRO_PEEK / KORB_MRO_OF (korb_runtime.c) */
 static inline korb_value *korb_mro_buf_new(void) {
     korb_value *const p = malloc(sizeof(korb_value) * KORB_MRO_MAX);
     if (p == NULL) { perror("koruby_precise: malloc mro buffer"); abort(); }
@@ -1700,6 +1700,7 @@ struct korb_vm {
     struct korb_method *public_send_m;   /* in no table: the C frame public_send's redispatch runs under */
     uint32_t mid_include, mid_prepend, mid_ruby2_keywords;   /* korb_call_impl's class-body / main forms */
     uint64_t mro_serial;     /* bumped when any MRO may change: validates KorbClass.mro_c (the GC forwards a current one) */
+    korb_value *mro_scratch;   /* the linearizer's KORB_MRO_MAX buffer on a cache miss (korb_mro_scratch) */
     uint64_t gc_serial_bumps;   /* how many method_serial bumps were GCs: method_serial - this changes only on a def / undef / include ... */
     korb_value utf8_ok[8];   /* frozen (not chilled) Strings already found valid UTF-8, by address;
                               * cleared at every GC (addresses move / get reused) */

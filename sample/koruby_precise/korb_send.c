@@ -2879,7 +2879,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
 static __attribute__((noinline, cold)) bool
 korb_super_new_skip_p(CTX *c, korb_value self, korb_value sdef, const korb_value skip)
 {
-    KORB_MRO_OF(smro, sn, korb_dispatch_class(c, self));                                 /* no allocation below: raw class pointers are fine */
+    KORB_MRO_PEEK(smro, sn, korb_dispatch_class(c, self));   /* no allocation below: raw class pointers are fine */
     int si = -1, sdi = -1;
     for (int i = 0; i < sn; i++) {
         if (si < 0 && smro[i] == sdef) si = i;
