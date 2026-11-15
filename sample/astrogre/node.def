@@ -657,6 +657,7 @@ NODE_DEF
 node_re_lit(CTX * restrict c, NODE * restrict n, const char *bytes, uint32_t len, NODE *next)
 {
     if (c->pos + (size_t)len > c->str_len) return MR_FAIL;
+    if (len != 0 && c->str[c->pos] != (uint8_t)bytes[0]) return MR_FAIL;   /* EXPERIMENT RELIT1: most alternatives miss on the first byte: no memcmp call */
     if (memcmp(c->str + c->pos, bytes, len) != 0) return MR_FAIL;
     c->pos += len;
     VALUE r = EVAL_ARG(c, next);
