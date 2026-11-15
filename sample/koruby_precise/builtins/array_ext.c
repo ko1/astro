@@ -168,7 +168,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
      * `buffer:` kwargs Hash can be honoured (pack appends into it, zero-copy). */
     const uint32_t na = KORB_SLICE_LEN(a);
     if (UNLIKELY(na < 1))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1+)");
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)");   /* CRuby's pack.rb: pack(fmt, buffer: nil) */
     slots[0] = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_STRING_P(slots[0]))) {             /* #to_str (a wrong-typed one raises) */
         korb_value tv = slots[0];
@@ -191,7 +191,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(kk)));
         }
         if (kh->len == 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1)", na);
-        if (bi >= 0) {
+        if (bi >= 0 && korb_hash_pairs(kh)[2 * bi + 1] != KORB_NIL) {   /* buffer: nil = no buffer */
             const korb_value bv = korb_hash_pairs(kh)[2 * bi + 1];
             if (UNLIKELY(!KORB_STRING_P(bv)))
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "buffer must be String, not %s", korb_type_name(bv));
@@ -577,7 +577,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (na >= 2 && KORB_HASH_P(KORB_SLICE_GET(a, na - 1))) {
         const KorbHash *kh = VAL2HASH(KORB_SLICE_GET(a, na - 1));
         const int32_t bi = korb_hash_find(kh, ID2SYM(korb_intern_lit(c->vm, "buffer", 6)));
-        if (bi >= 0) {
+        if (bi >= 0 && korb_hash_pairs(kh)[2 * bi + 1] != KORB_NIL) {
             slots[1] = korb_hash_pairs(kh)[2 * bi + 1];                 /* root the buffer String across the cat's GC */
             if (UNLIKELY(!KORB_STRING_P(slots[1]))) { free(ob); return korb_raise(c, slots, KORB_E_TYPE, 0, "buffer must be String, not %s", korb_type_name(slots[1])); }
             if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)slots[1])->flags & KORB_FL_FROZEN)) {
