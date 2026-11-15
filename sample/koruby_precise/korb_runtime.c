@@ -6330,8 +6330,9 @@ korb_const_path_missing(struct korb_vm *vm, uint32_t name_sym, char *out, size_t
         const uint32_t len = sep ? (uint32_t)(sep - p) : (uint32_t)strlen(p);
         const uint32_t id = korb_intern(vm, p, len);
         uint32_t idx;
-        if (used == 0) {                                   /* head: top level, then the flat name */
+        if (used == 0) {                                   /* head: top level, a module included there, then the flat name */
             idx = korb_const_index_owned(vm, id, KORB_NIL);
+            if (idx == UINT32_MAX) idx = korb_const_in_ancestry(vm, korb_builtin_class_obj(vm, KORB_C_OBJECT), id);
             if (idx == UINT32_MAX) idx = korb_const_index(vm, id);
         } else {
             idx = KORB_CLASS_P(cur) ? korb_const_index_owned(vm, id, cur) : UINT32_MAX;
@@ -6363,7 +6364,8 @@ korb_const_get_path(struct korb_vm *vm, uint32_t name_sym)
         const char *const sep = strstr(start, "::");
         const uint32_t hlen = sep ? (uint32_t)(sep - start) : (uint32_t)strlen(start);
         const uint32_t id = korb_intern(vm, start, hlen);
-        const uint32_t j = korb_const_index_owned(vm, id, KORB_NIL);
+        uint32_t j = korb_const_index_owned(vm, id, KORB_NIL);
+        if (j == UINT32_MAX) j = korb_const_in_ancestry(vm, korb_builtin_class_obj(vm, KORB_C_OBJECT), id);   /* a module included at the top level */
         korb_value cur = (j != UINT32_MAX) ? vm->const_vals[j] : korb_const_get(vm, id);
         for (const char *p = sep ? sep + 2 : NULL; p != NULL && KORB_CLASS_P(cur); ) {
             const char *const next = strstr(p, "::");
@@ -6560,7 +6562,10 @@ korb_cref_step(struct korb_vm *vm, korb_value owner, uint32_t elem)
         /* a plain name IS the element: interning it again costs a string hash per lookup */
         const uint32_t id = (p == nm && !sep) ? elem : korb_intern(vm, p, sep ? (uint32_t)(sep - p) : (uint32_t)strlen(p));
         uint32_t j = korb_const_index_owned(vm, id, KORB_CLASS_P(cur) ? cur : KORB_NIL);
-        if (j == UINT32_MAX && cur == KORB_NIL) j = korb_const_index(vm, id);   /* top-level: allow the flat name */
+        if (j == UINT32_MAX && cur == KORB_NIL) {   /* top-level: a module included there, then the flat name */
+            j = korb_const_in_ancestry(vm, korb_builtin_class_obj(vm, KORB_C_OBJECT), id);
+            if (j == UINT32_MAX) j = korb_const_index(vm, id);
+        }
         if (j == UINT32_MAX) return KORB_NIL;
         cur = vm->const_vals[j];
         if (!sep) return cur;
@@ -6943,11 +6948,57 @@ static void korb_sing_flush(struct korb_vm *vm, KorbClass *k, const uint32_t mid
     vm->method_serial++; vm->sing_serial_bumps++;
 }
 static int korb_linearize_mro(korb_value klass, korb_value *buf, int max);   /* fwd */
+/* one per VM, never freed: the linearizer runs no Ruby, so with green threads nothing re-enters it */
+static korb_value *
+korb_mro_scratch(struct korb_vm *const vm)
+{
+    if (UNLIKELY(vm->mro_scratch == NULL)) vm->mro_scratch = korb_mro_buf_new();
+    return vm->mro_scratch;
+}
+/* klass's ancestors copied to malloc at their own size (8KB misses malloc's fast path); KORB_MRO_OF frees it at scope exit */
+static korb_value *
+korb_mro_copy(const korb_value klass, int *const n)
+{
+    const KorbClass *const kc = KORB_CLASS_P(klass) ? VAL2CLASS(klass) : NULL;
+    const korb_value *src = NULL;
+    *n = 0;
+    if (kc && kc->mro_c && kc->mro_ser == kc->vm->mro_serial) { src = kc->mro_c; *n = (int)kc->mro_n; }
+    else if (kc) {
+        korb_value *const s = korb_mro_scratch(kc->vm);
+        *n = korb_linearize_mro(klass, s, KORB_MRO_MAX);
+        src = s;
+    }
+    korb_value *const p = malloc(sizeof(korb_value) * (size_t)(*n ? *n : 1));
+    if (p == NULL) { perror("koruby_precise: malloc mro copy"); abort(); }
+    if (*n) memcpy(p, src, sizeof(korb_value) * (size_t)*n);
+    return p;
+}
+static inline void korb_mro_copy_free(const korb_value *const *const p) { free((void *)*p); }
+#define KORB_MRO_OF(name, n, klass) \
+    int name##_n; \
+    const korb_value *const name __attribute__((cleanup(korb_mro_copy_free))) = korb_mro_copy((klass), &name##_n); \
+    const int n = name##_n
+static inline const korb_value *korb_mro_flat(korb_value klass, uint32_t *n);   /* fwd */
+/* the cached flat MRO itself, else a copy (*own): only for a read that neither allocates nor runs Ruby */
+static const korb_value *
+korb_mro_peek(const korb_value klass, int *const n, korb_value **const own)
+{
+    if (KORB_CLASS_P(klass)) {
+        uint32_t fn;
+        const korb_value *const f = korb_mro_flat(klass, &fn);
+        if (LIKELY(f != NULL)) { *n = (int)fn; return f; }
+    }
+    return *own = korb_mro_copy(klass, n);
+}
+#define KORB_MRO_PEEK(name, n, klass) \
+    int name##_n; \
+    korb_value *name##_own __attribute__((cleanup(korb_mro_buf_free))) = NULL; \
+    const korb_value *const name = korb_mro_peek((klass), &name##_n, &name##_own); \
+    const int n = name##_n
 /* the same for `mod` mixed into k: the inline caches of each name mod's ancestry defines */
 static void korb_sing_flush_mod(struct korb_vm *vm, KorbClass *k, const korb_value mod) {
-    korb_value mbuf[256];
-    const int mn = KORB_CLASS_P(mod) ? korb_linearize_mro(mod, mbuf, (int)(sizeof mbuf / sizeof mbuf[0])) : 256;
-    if (mn >= (int)(sizeof mbuf / sizeof mbuf[0])) korb_ic_flush_all(vm);
+    KORB_MRO_OF(mbuf, mn, mod);
+    if (!KORB_CLASS_P(mod) || mn >= KORB_MRO_MAX) korb_ic_flush_all(vm);
     else
         for (int i = 0; i < mn; i++)
             for (uint32_t j = 0; j < VAL2CLASS(mbuf[i])->method_cnt; j++) korb_ic_flush_mid(vm, VAL2CLASS(mbuf[i])->methods[j]->mid);
@@ -8537,8 +8588,7 @@ korb_vis_clone_source(struct korb_vm *const vm, const korb_value holder, const u
 {
     const korb_value tgt = korb_refinement_target(vm, holder);
     if (KORB_CLASS_P(tgt)) return korb_class_find_method(tgt, mid, NULL);
-    korb_value mro[256];
-    const int n = korb_linearize_mro(holder, mro, (int)(sizeof mro / sizeof mro[0]));
+    KORB_MRO_PEEK(mro, n, holder);
     int i = 0;
     while (i < n && mro[i] != holder) i++;
     for (i++; i < n; i++) {
@@ -8733,8 +8783,7 @@ static int korb_linearize_mro(korb_value klass, korb_value *buf, int max);   /* 
 static struct korb_method *
 korb_class_find_dedup(korb_value klass, uint32_t mid, korb_value *out_def)
 {
-    korb_value mro[256];
-    const int n = korb_linearize_mro(klass, mro, (int)(sizeof mro / sizeof mro[0]));
+    KORB_MRO_PEEK(mro, n, klass);
     for (int i = 0; i < n; i++) {
         struct korb_method *const m = korb_class_own_method(mro[i], mid);
         if (m) {
@@ -8745,12 +8794,11 @@ korb_class_find_dedup(korb_value klass, uint32_t mid, korb_value *out_def)
     return NULL;
 }
 /* klass's deduped ancestry as one flat array (CRuby keeps it as the iclass chain): the cached MRO,
- * built on a miss.  NULL when it is not cacheable (longer than 256) — walk the segments then. */
+ * built on a miss.  NULL when it is not cacheable (KORB_MRO_MAX or longer) — walk the segments then. */
 static __attribute__((noinline)) const korb_value *
 korb_mro_flat_build(korb_value klass, uint32_t *n)
 {
-    korb_value buf[256];
-    korb_linearize_mro(klass, buf, 256);
+    korb_linearize_mro(klass, korb_mro_scratch(VAL2CLASS(klass)->vm), KORB_MRO_MAX);
     const KorbClass *const kc = VAL2CLASS(klass);
     if (kc->mro_c && kc->mro_ser == kc->vm->mro_serial) { *n = kc->mro_n; return kc->mro_c; }
     return NULL;
@@ -9485,10 +9533,10 @@ korb_refined_try(korb_value klass, korb_value target, korb_value refi, uint32_t 
 
 /* Where `target` sits in klass's ancestors (`mro`, filled on first use), INT32_MAX if absent. */
 static int32_t
-korb_refined_rank(const korb_value klass, const korb_value target, korb_value *const mro, int *const n)
+korb_refined_rank(const korb_value klass, const korb_value target, korb_value **const mro, int *const n)
 {
-    if (*n < 0) *n = korb_linearize_mro(klass, mro, 256);
-    for (int i = 0; i < *n; i++) if (mro[i] == target) return i;
+    if (*n < 0) *mro = korb_mro_copy(klass, n);
+    for (int i = 0; i < *n; i++) if ((*mro)[i] == target) return i;
     return INT32_MAX;
 }
 
@@ -9505,7 +9553,7 @@ korb_refined_find(CTX *c, korb_value klass, uint32_t mid, korb_value *out_def)
     struct korb_method *best = NULL;
     korb_value best_target = KORB_NIL, best_def = KORB_NIL;
     int32_t best_rank = INT32_MAX;
-    korb_value mro[256];                               /* no allocation below: raw class pointers are fine */
+    korb_value *mro __attribute__((cleanup(korb_mro_buf_free))) = NULL;   /* no allocation below: raw class pointers are fine */
     int mn = -1;
     for (int32_t i = (int32_t)a->len - 3; i >= 0; i -= 3) {
         const korb_value *pairs = &av[i];
@@ -9525,7 +9573,7 @@ korb_refined_find(CTX *c, korb_value klass, uint32_t mid, korb_value *out_def)
             struct korb_method *const m = korb_refined_try(klass, t, pairs[2 * j + 1], mid, &d);
             if (m == NULL) continue;
             if (klass == t) { if (out_def) *out_def = d; return m; }   /* nothing is nearer */
-            const int32_t rank = korb_refined_rank(klass, t, mro, &mn);
+            const int32_t rank = korb_refined_rank(klass, t, &mro, &mn);
             if (best == NULL || rank < best_rank) { best = m; best_target = t; best_def = d; best_rank = rank; }
         }
     }
@@ -9966,9 +10014,8 @@ static bool
 korb_mix_has_cvars(const korb_value mod)
 {
     if (!KORB_CLASS_P(mod)) return true;
-    korb_value mbuf[256];
-    const int mn = korb_linearize_mro(mod, mbuf, (int)(sizeof mbuf / sizeof mbuf[0]));
-    if (mn >= (int)(sizeof mbuf / sizeof mbuf[0])) return true;
+    KORB_MRO_OF(mbuf, mn, mod);
+    if (mn >= KORB_MRO_MAX) return true;
     for (int i = 0; i < mn; i++) if (VAL2CLASS(mbuf[i])->cvars != KORB_NIL) return true;
     return false;
 }
@@ -9988,8 +10035,8 @@ korb_ext_skip_note(CTX *c, korb_value *slots, korb_ref cref, korb_value mod)
 {
     slots[0] = mod;   /* rooted: a push may move the modules, so re-linearize after each */
     for (;;) {
-        korb_value mbuf[256], hit = 0;
-        const int mn = korb_linearize_mro(slots[0], mbuf, (int)(sizeof mbuf / sizeof mbuf[0]));
+        KORB_MRO_OF(mbuf, mn, slots[0]);
+        korb_value hit = 0;
         const KorbClass *const tk = VAL2CLASS(KORB_REF_GET(cref));
         for (int i = 0; i < mn && !hit; i++)
             if (korb_class_has_ancestor(tk->superclass, mbuf[i]) && !korb_ext_skipped(tk, mbuf[i])) hit = mbuf[i];
@@ -10026,8 +10073,7 @@ korb_include_apply_raw(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, k
     }
     /* a module bringing a basic operator into Integer/String/... deopts its fast path, like a def there */
     if (KORB_CLASS_P(mod)) {
-        korb_value mbuf[256];
-        const int mn = korb_linearize_mro(mod, mbuf, (int)(sizeof mbuf / sizeof mbuf[0]));
+        KORB_MRO_OF(mbuf, mn, mod);
         for (int i = 0; i < mn; i++) {
             const KorbClass *const mk = VAL2CLASS(mbuf[i]);
             for (uint32_t j = 0; j < mk->method_cnt; j++) korb_check_basic_op_redef(c, KORB_REF_GET(cref), mk->methods[j]->mid);
@@ -10039,8 +10085,7 @@ korb_include_apply_raw(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, k
     if (!prepend && KORB_CLASS_P(mod) && !VAL2CLASS(KORB_REF_GET(cref))->mro_dup) {
         bool dup = VAL2CLASS(mod)->mro_dup;
         if (!dup) {
-            korb_value mbuf[256];
-            const int mn = korb_linearize_mro(mod, mbuf, (int)(sizeof mbuf / sizeof mbuf[0]));
+            KORB_MRO_OF(mbuf, mn, mod);
             for (int i = 0; i < mn && !dup; i++)
                 dup = korb_class_has_ancestor(KORB_REF_GET(cref), mbuf[i]);
         }
@@ -10177,9 +10222,8 @@ korb_mix_flushes(const struct korb_vm *vm, const korb_value base, const korb_val
     const KorbClass *const k = VAL2CLASS(base);
     if (!k->sing_plain || !KORB_CLASS_P(mod)) return true;
     if ((k->sdi_known[0] | k->sdi_known[1]) != 0 && k->sdi_serial == vm->method_serial) return true;   /* AOT inline-send answers on base */
-    korb_value mbuf[256];
-    const int mn = korb_linearize_mro(mod, mbuf, (int)(sizeof mbuf / sizeof mbuf[0]));
-    if (mn >= (int)(sizeof mbuf / sizeof mbuf[0])) return true;
+    KORB_MRO_OF(mbuf, mn, mod);
+    if (mn >= KORB_MRO_MAX) return true;
     for (int i = 0; i < mn; i++) {
         const KorbClass *const mk = VAL2CLASS(mbuf[i]);
         for (uint32_t j = 0; j < mk->method_cnt; j++) {
@@ -10251,7 +10295,7 @@ korb_linearize_seg(korb_value klass, korb_value *buf, uint8_t *pre, int n, int m
             /* what a prepended module INCLUDES is an include like any other (only the prepended one is a fresh iclass) */
             n = korb_linearize_seg(korb_ary_ptr(ia)[j], buf, pre, n, max, depth + 1, 0);
             /* include lists are flattened, so each child re-expands the ones after it: dedup as we
-             * go (keep-last composes) or a chain of 8 nested includes fills the 256-entry buffer */
+             * go (keep-last composes) or a chain of 8 nested includes fills the buffer */
             n = start + korb_mro_dedup_pre(buf + start, pre + start, n - start);
         }
     }
@@ -10307,9 +10351,12 @@ korb_linearize_mro_d(korb_value klass, korb_value *buf, int max, int depth)
         memcpy(buf, kc->mro_c, sizeof(korb_value) * kc->mro_n);
         return (int)kc->mro_n;
     }
-    uint8_t pre[256];
+    uint8_t pre[KORB_MRO_MAX];
     const int max0 = max;
     if (max > (int)sizeof pre) max = (int)sizeof pre;
+    /* the superclass's MRO is taken from its cache below: fill that first, while buf is still free to be the scratch */
+    const KorbClass *const sk = kc && KORB_CLASS_P(kc->superclass) && depth < 32 && max0 >= KORB_MRO_MAX ? VAL2CLASS(kc->superclass) : NULL;
+    if (sk && !(sk->mro_c && sk->mro_ser == sk->vm->mro_serial)) (void)korb_linearize_mro_d(kc->superclass, buf, KORB_MRO_MAX, depth + 1);
     int n = 0;
     korb_value k = klass;
     if (KORB_CLASS_P(k)) {
@@ -10323,20 +10370,16 @@ korb_linearize_mro_d(korb_value klass, korb_value *buf, int max, int depth)
     }
     /* the rest is the superclass's own (cached) MRO, already deduped: its entries stay where they are.
      * A fresh singleton per request re-expanded Rails' whole ancestry (railsbench: 2.3k times an iteration) */
-    if (KORB_CLASS_P(k) && n < max && depth < 32 && max0 >= 256) {
-        korb_value sbuf[256];
-        const int sn = korb_linearize_mro_d(k, sbuf, 256, depth + 1);
-        if (n + sn < max) {
-            memcpy(buf + n, sbuf, sizeof(korb_value) * (size_t)sn);
-            memset(pre + n, 1, (size_t)sn);
-            n += sn;
-            k = KORB_NIL;
-        }
+    if (sk && sk->mro_c && sk->mro_ser == sk->vm->mro_serial && n + (int)sk->mro_n < max) {
+        memcpy(buf + n, sk->mro_c, sizeof(korb_value) * sk->mro_n);
+        memset(pre + n, 1, sk->mro_n);
+        n += (int)sk->mro_n;
+        k = KORB_NIL;
     }
     for (; KORB_CLASS_P(k) && n < max; k = VAL2CLASS(k)->superclass)
         n = korb_linearize_seg(k, buf, pre, n, max, 0, 0);
     n = korb_mro_dedup(buf, pre, n);
-    if (kc && max0 >= 256 && n < max) {   /* a complete answer only */
+    if (kc && max0 >= KORB_MRO_MAX && n < max) {   /* a complete answer only */
         korb_value *const nc = realloc(kc->mro_c, sizeof(korb_value) * (size_t)(n ? n : 1));
         if (nc) {
             memcpy(nc, buf, sizeof(korb_value) * (size_t)n);
@@ -14520,8 +14563,7 @@ korb_autoload_registered_p(CTX *c, korb_value mod, uint32_t sym)
 bool
 korb_autoload_in_ancestry_p(CTX *c, const korb_value cls, const uint32_t sym)
 {
-    korb_value mro[256];
-    const int n = korb_linearize_mro(cls, mro, (int)(sizeof mro / sizeof mro[0]));
+    KORB_MRO_OF(mro, n, cls);
     for (int i = 0; i < n; i++) if (korb_autoload_registered_p(c, mro[i], sym)) return true;
     return false;
 }
@@ -23049,6 +23091,9 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     /* only a string that spells `super` can need the binding's method's parameters */
     char *const zsuper_args = (s->len >= 5 && memmem(korb_str_ptr(s), s->len, "super", 5) != NULL) ? korb_bind_zsuper_args(c->vm, b0) : NULL;
     c->vm->parse_eval_trio = korb_bind_eval_trio(c->vm, b0, outer_levels);
+#if KORB_BONSAI_TRACE
+    const uint32_t bonsai_repo = code_repo_count();
+#endif
     NODE *entry = koruby_parse_binding_eval(c, korb_str_ptr(s), s->len, fname, eline,
                                             korb_enc_name_of(c->vm, KORB_STR_ENC(*src_slot)), decl, dn,
                                             outer_names, outer_cnt, outer_levels,
@@ -23062,6 +23107,9 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     free(decl); free(outer_names); free(outer_cnt);
     if (UNLIKELY(wr.state != KORB_NORMAL)) return wr;
     if (UNLIKELY(entry == NULL)) return korb_raise_syntax_at(c, slots, "syntax error in eval string", fname);
+#if KORB_BONSAI_TRACE
+    korb_bonsai_graft(c, entry, bonsai_repo, fname);
+#endif
     const uint32_t L = koruby_toplevel_locals_cnt;
     const uint32_t ncnt = koruby_toplevel_local_cnt;
     const uint32_t *const nsyms = koruby_toplevel_local_syms;   /* stable malloc'd array; capture before EVAL */
@@ -24834,8 +24882,7 @@ korb_dm_owner_of(CTX *const c, const korb_value self, const NODE *const entry)
 {
     const korb_value klass = korb_dispatch_class(c, self);
     if (!KORB_CLASS_P(klass)) return KORB_NIL;
-    korb_value mro[256];
-    const int n = korb_linearize_mro(klass, mro, (int)(sizeof mro / sizeof mro[0]));
+    KORB_MRO_OF(mro, n, klass);
     for (int i = 0; i < n; i++) {
         if (!KORB_CLASS_P(mro[i])) continue;
         const KorbClass *const k = VAL2CLASS(mro[i]);
@@ -25475,9 +25522,14 @@ korb_ctx_new(void)
             korb_re_sync_floor(c);
         }
         else {
+#ifdef KORB_WASI
+            extern char __stack_low;   /* wasm-ld: the bottom of the shadow stack */
+            c->cstack_limit = &__stack_low + ((size_t)2 << 20);
+#else
             char here;
             c->cstack_limit = &here - ((size_t)6 << 20);   /* fallback: ~6 MiB below */
-    korb_re_sync_floor(c);
+#endif
+            korb_re_sync_floor(c);
         }
     }
 

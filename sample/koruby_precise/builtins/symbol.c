@@ -1272,17 +1272,17 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
     const uint32_t mid = (km != NULL && km->orig_mid != 0) ? km->orig_mid : m->mid;
     const uint8_t unbound = m->unbound;
     const korb_value recv = m->recv;
-    korb_value mro[256];
-    int n = korb_linearize_mro(start, mro, 256);
+    KORB_MRO_BUF(mro);
+    int n = korb_linearize_mro(start, mro, KORB_MRO_MAX);
     /* a class's singleton chain ends at #<Class:BasicObject>; CRuby's goes on into Class (Module for a module) */
-    if (KORB_CLASS_P(start) && VAL2CLASS(start)->is_singleton && n < 256) {
+    if (KORB_CLASS_P(start) && VAL2CLASS(start)->is_singleton && n < KORB_MRO_MAX) {
         const korb_value at = korb_singleton_attached_vm(c->vm, start);
         if (KORB_CLASS_P(at)) {
             const korb_value tail = VAL2CLASS(at)->is_module ? korb_const_get(c->vm, korb_intern_lit(c->vm, "Module", 6))
                                                         : korb_builtin_class_obj(c->vm, KORB_C_CLASS);
             bool seen = false;
             for (int i = 0; i < n && !seen; i++) seen = mro[i] == tail;
-            if (!seen && KORB_CLASS_P(tail)) n += korb_linearize_mro(tail, mro + n, 256 - n);
+            if (!seen && KORB_CLASS_P(tail)) n += korb_linearize_mro(tail, mro + n, KORB_MRO_MAX - n);
         }
     }
     int di = -1;

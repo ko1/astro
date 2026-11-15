@@ -840,6 +840,16 @@ struct korb_cmc {
     uint32_t mask, cnt;
     struct korb_cmc_ent { uint32_t mid_plus1; struct korb_method *m; korb_value def_class; } e[];
 };
+#define KORB_MRO_MAX 1024   /* ancestors of one class, at most (the linearizer's buffers) */
+/* a whole-capacity buffer (8KB) from malloc, not the C stack: a rescue of SystemStackError has 48KB of it left.
+ * Only for callers that refill it; readers take KORB_MRO_PEEK / KORB_MRO_OF (korb_runtime.c) */
+static inline korb_value *korb_mro_buf_new(void) {
+    korb_value *const p = malloc(sizeof(korb_value) * KORB_MRO_MAX);
+    if (p == NULL) { perror("koruby_precise: malloc mro buffer"); abort(); }
+    return p;
+}
+static inline void korb_mro_buf_free(korb_value *const *const p) { free(*p); }
+#define KORB_MRO_BUF(name) korb_value *const name __attribute__((cleanup(korb_mro_buf_free))) = korb_mro_buf_new()
 typedef struct KorbClass {
     AroObjectHeader head;            /* KORB_OBJ_CLASS */
     korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
@@ -1690,6 +1700,7 @@ struct korb_vm {
     struct korb_method *public_send_m;   /* in no table: the C frame public_send's redispatch runs under */
     uint32_t mid_include, mid_prepend, mid_ruby2_keywords;   /* korb_call_impl's class-body / main forms */
     uint64_t mro_serial;     /* bumped when any MRO may change: validates KorbClass.mro_c (the GC forwards a current one) */
+    korb_value *mro_scratch;   /* the linearizer's KORB_MRO_MAX buffer on a cache miss (korb_mro_scratch) */
     uint64_t gc_serial_bumps;   /* how many method_serial bumps were GCs: method_serial - this changes only on a def / undef / include ... */
     korb_value utf8_ok[8];   /* frozen (not chilled) Strings already found valid UTF-8, by address;
                               * cleared at every GC (addresses move / get reused) */
@@ -1753,6 +1764,9 @@ struct korb_vm {
     /* EXPERIMENT KORB_BONSAI: a sample every bonsai_period dispatches; bonsai_keys/ids map a node to its dump id */
     uint32_t bonsai_left, bonsai_period, bonsai_mask, bonsai_nbuf, bonsai_rng;
     const struct Node **bonsai_keys; int32_t *bonsai_ids, *bonsai_buf;
+    const struct Node *bonsai_last;   /* the last node dispatched: where a graft grows from */
+    uint32_t bonsai_nkeys, bonsai_grafted, bonsai_nsites, bonsai_sites_capa; int32_t bonsai_nid;
+    struct korb_bonsai_site *bonsai_sites;
 #endif
     struct Node **ty_nodes; uint32_t ty_n, ty_capa;
     struct korb_pg_file *pg_files; uint32_t pg_files_n, pg_files_capa;   /* EXPERIMENT PGCOLD: loaded files' top levels, baked at exit */

@@ -73,7 +73,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
     def result_type = "RESULT"
 
     # EXPERIMENT KORB_BONSAI: a trace build (KORB_BONSAI_TRACE=1, the wasm viewer) samples every Nth dispatch
-    def dispatch_prologue = "#if KORB_BONSAI_TRACE\n    if (UNLIKELY(--c->vm->bonsai_left == 0)) korb_bonsai_sample(c, n);\n#endif\n"
+    def dispatch_prologue = "#if KORB_BONSAI_TRACE\n    c->vm->bonsai_last = n;\n    if (UNLIKELY(--c->vm->bonsai_left == 0)) korb_bonsai_sample(c, n);\n#endif\n"
 
     def build_label_func
       lines = @operands.filter_map do |op|

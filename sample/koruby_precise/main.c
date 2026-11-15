@@ -743,6 +743,7 @@ struct korb_bonsai {
     const NODE **seen; uint32_t seen_mask, nseen;   /* open-addressing pointer set */
     uint32_t *files; uint32_t nfiles, fcapa;
     const NODE **order; uint32_t ocapa;   /* order[id] = the node (kept for the trace's node -> id table) */
+    bool (*known)(const struct korb_vm *, const NODE *);   /* a graft leaves out what the trace already numbers */
 };
 static size_t
 korb_utf8_len(const unsigned char *p)   /* length of a valid UTF-8 sequence at p, 0 if invalid */
@@ -813,7 +814,7 @@ korb_bonsai_kid(NODE *n, void *a)
 static void
 korb_bonsai_node(struct korb_bonsai *w, NODE *n, int64_t parent, unsigned depth)
 {
-    if (!korb_bonsai_mark(w, n)) return;
+    if ((w->known && w->known(w->vm, n)) || !korb_bonsai_mark(w, n)) return;
     const uint32_t id = w->id++;
     if (id == w->ocapa) { w->ocapa = w->ocapa ? w->ocapa * 2 : 1024; w->order = realloc(w->order, w->ocapa * sizeof(*w->order)); }
     w->order[id] = n;
@@ -876,9 +877,44 @@ korb_bonsai_dump(const struct korb_vm *vm, NODE *ast, const char *path, bool all
 #if KORB_BONSAI_TRACE
 /* KORUBY_BONSAI_TRACE=N: the program's tree goes to stderr as it starts, then "#S id id ..." lines, one id per
  * about N dispatches (jittered over N/2..3N/2; -1 = a node outside the tree: prelude, a node made at run time),
- * and "#E" when it ends. */
+ * and "#E" when it ends.  A tree parsed while it runs (eval, instance_eval/class_eval(String), require) is grafted:
+ *   g\t<base id>\t<site id, -1 = unknown>\t<nodes>\t<left out>\t<file>   then its n/f lines, ids relative to base
+ *   d\t<base id>\t<nodes>   the previous graft at that site is gone (a different source was parsed there)
+ * The site is the last node dispatched before the parse (an argument of the eval; unknown when that ran in the prelude,
+ * as Binding#eval does: <file> then names the caller, "(eval at FILE:LINE)"); the same source parsed again at
+ * the same site takes the ids it had.  A graft over KORB_BONSAI_GRAFT_MAX nodes, or past KORB_BONSAI_GRAFTS_MAX in
+ * all, comes with 0 nodes and its size as <left out>. */
 #define KORB_BONSAI_BUF 256
+#define KORB_BONSAI_GRAFT_MAX  50000    /* optcarrot's generated PPU is 35,279 */
+#define KORB_BONSAI_GRAFTS_MAX 200000
+#define KORB_BONSAI_KEYS_MAX   (1u << 22)   /* node -> id entries: evals in a loop parse new nodes every time */
+struct korb_bonsai_site { const NODE *site; uint64_t hash; size_t len; int32_t base; uint32_t n; };
 static uint32_t korb_bonsai_slot(const NODE *n, uint32_t mask) { return (uint32_t)(((uintptr_t)n >> 4) * 2654435761u) & mask; }
+static int32_t
+korb_bonsai_id(const struct korb_vm *vm, const NODE *n)
+{
+    for (uint32_t h = korb_bonsai_slot(n, vm->bonsai_mask); vm->bonsai_keys[h]; h = (h + 1) & vm->bonsai_mask)
+        if (vm->bonsai_keys[h] == n) return vm->bonsai_ids[h];
+    return -1;
+}
+static bool korb_bonsai_known(const struct korb_vm *vm, const NODE *n) { return korb_bonsai_id(vm, n) >= 0; }
+static void
+korb_bonsai_put(struct korb_vm *vm, const NODE *n, int32_t id)
+{
+    if ((vm->bonsai_nkeys + 1) * 2 > vm->bonsai_mask + 1) {
+        const uint32_t om = vm->bonsai_mask;
+        const NODE **const ok = vm->bonsai_keys; int32_t *const oi = vm->bonsai_ids;
+        vm->bonsai_mask = om * 2 + 1;
+        vm->bonsai_keys = calloc(vm->bonsai_mask + 1, sizeof(*vm->bonsai_keys));
+        vm->bonsai_ids = malloc((vm->bonsai_mask + 1) * sizeof(*vm->bonsai_ids));
+        vm->bonsai_nkeys = 0;
+        for (uint32_t i = 0; i <= om; i++) if (ok[i]) korb_bonsai_put(vm, ok[i], oi[i]);
+        free(ok); free(oi);
+    }
+    uint32_t h = korb_bonsai_slot(n, vm->bonsai_mask);
+    while (vm->bonsai_keys[h]) h = (h + 1) & vm->bonsai_mask;
+    vm->bonsai_keys[h] = n; vm->bonsai_ids[h] = id; vm->bonsai_nkeys++;
+}
 static void
 korb_bonsai_flush(struct korb_vm *vm)
 {
@@ -898,28 +934,73 @@ korb_bonsai_sample(CTX *c, NODE *n)
     if (!vm->bonsai_period) { vm->bonsai_left = UINT32_MAX; return; }
     vm->bonsai_rng = vm->bonsai_rng * 1664525u + 1013904223u;   /* jittered period: a fixed one aliases with loops */
     vm->bonsai_left = vm->bonsai_period / 2 + (vm->bonsai_rng >> 8) % vm->bonsai_period + 1;
-    int32_t id = -1;
-    for (uint32_t h = korb_bonsai_slot(n, vm->bonsai_mask); vm->bonsai_keys[h]; h = (h + 1) & vm->bonsai_mask)
-        if (vm->bonsai_keys[h] == n) { id = vm->bonsai_ids[h]; break; }
-    vm->bonsai_buf[vm->bonsai_nbuf++] = id;
+    vm->bonsai_buf[vm->bonsai_nbuf++] = korb_bonsai_id(vm, n);
     if (vm->bonsai_nbuf == KORB_BONSAI_BUF) korb_bonsai_flush(vm);
+}
+void
+korb_bonsai_graft(CTX *c, NODE *ast, uint32_t repo_from, const char *file)
+{
+    struct korb_vm *const vm = c->vm;
+    if (!vm->bonsai_period || ast == NULL || korb_bonsai_known(vm, ast)) return;
+    struct korb_bonsai w = { .vm = vm, .known = korb_bonsai_known };
+    char *text = NULL; size_t len = 0;
+    w.f = open_memstream(&text, &len);
+    w.nents = code_repo_count() - repo_from;   /* the bodies this parse added */
+    w.ents = calloc(w.nents ? w.nents : 1, sizeof(*w.ents));
+    for (uint32_t i = 0; i < w.nents; i++) w.ents[i] = code_repo_body_at(repo_from + i);
+    qsort(w.ents, w.nents, sizeof(*w.ents), korb_bonsai_ptr_cmp);
+    korb_bonsai_node(&w, ast, -1, 0);
+    for (uint32_t i = 0; i < w.nfiles; i++) fprintf(w.f, "f\t%u\t%s\n", w.files[i], korb_sym_name(vm, w.files[i]));
+    fclose(w.f);
+    uint64_t hash = 14695981039346656037ull;
+    for (size_t i = 0; i < len; i++) hash = (hash ^ (unsigned char)text[i]) * 1099511628211ull;
+    const NODE *const site = vm->bonsai_last;
+    struct korb_bonsai_site *s = NULL;
+    for (uint32_t i = 0; i < vm->bonsai_nsites && !s; i++) if (vm->bonsai_sites[i].site == site) s = &vm->bonsai_sites[i];
+    korb_bonsai_flush(vm);   /* the samples so far refer to the tree before this graft */
+    const bool room = vm->bonsai_nkeys + w.id <= KORB_BONSAI_KEYS_MAX;
+    if (s && s->hash == hash && s->len == len) {   /* the same source again */
+        for (uint32_t i = 0; i < w.id && s->n && room; i++) korb_bonsai_put(vm, w.order[i], s->base + (int32_t)i);
+    }
+    else {
+        if (s == NULL) {
+            if (vm->bonsai_nsites == vm->bonsai_sites_capa) {
+                vm->bonsai_sites_capa = vm->bonsai_sites_capa ? vm->bonsai_sites_capa * 2 : 16;
+                vm->bonsai_sites = realloc(vm->bonsai_sites, vm->bonsai_sites_capa * sizeof(*vm->bonsai_sites));
+            }
+            s = &vm->bonsai_sites[vm->bonsai_nsites++];
+            s->site = site;
+        }
+        else if (s->n) {
+            fprintf(stderr, "d\t%d\t%u\n", s->base, s->n);
+            vm->bonsai_grafted -= s->n;
+        }
+        s->hash = hash; s->len = len; s->base = vm->bonsai_nid;
+        const bool fits = room && w.id <= KORB_BONSAI_GRAFT_MAX && vm->bonsai_grafted + w.id <= KORB_BONSAI_GRAFTS_MAX;
+        s->n = fits ? w.id : 0;
+        fprintf(stderr, "g\t%d\t%d\t%u\t%u\t", s->base, site ? korb_bonsai_id(vm, site) : -1, s->n, fits ? 0 : w.id);
+        korb_label_text(stderr, file ? file : "", 200);
+        fputc('\n', stderr);
+        if (fits) {
+            fwrite(text, 1, len, stderr);
+            for (uint32_t i = 0; i < w.id; i++) korb_bonsai_put(vm, w.order[i], s->base + (int32_t)i);
+            vm->bonsai_nid += w.id; vm->bonsai_grafted += w.id;
+        }
+    }
+    free(text); free(w.order); free(w.seen); free(w.files); free(w.kids); free(w.ents);
 }
 static void
 korb_bonsai_trace_start(struct korb_vm *vm, NODE *ast, uint32_t period)
 {
     const NODE **order; uint32_t n;
     korb_bonsai_dump_to(vm, ast, stderr, false, &order, &n);
-    uint32_t cap = 1024; while (cap < n * 2) cap *= 2;
-    vm->bonsai_mask = cap - 1;
-    vm->bonsai_keys = calloc(cap, sizeof(*vm->bonsai_keys));
-    vm->bonsai_ids = malloc(cap * sizeof(*vm->bonsai_ids));
+    vm->bonsai_mask = 1023;
+    vm->bonsai_keys = calloc(vm->bonsai_mask + 1, sizeof(*vm->bonsai_keys));
+    vm->bonsai_ids = malloc((vm->bonsai_mask + 1) * sizeof(*vm->bonsai_ids));
     vm->bonsai_buf = malloc(KORB_BONSAI_BUF * sizeof(*vm->bonsai_buf));
-    for (uint32_t i = 0; i < n; i++) {
-        uint32_t h = korb_bonsai_slot(order[i], vm->bonsai_mask);
-        while (vm->bonsai_keys[h]) h = (h + 1) & vm->bonsai_mask;
-        vm->bonsai_keys[h] = order[i]; vm->bonsai_ids[h] = (int32_t)i;
-    }
+    for (uint32_t i = 0; i < n; i++) korb_bonsai_put(vm, order[i], (int32_t)i);
     free(order);
+    vm->bonsai_nid = (int32_t)n;
     vm->bonsai_nbuf = 0; vm->bonsai_period = period; vm->bonsai_left = period; vm->bonsai_rng = 12345;
 }
 static void
@@ -1344,6 +1425,9 @@ korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *fil
 {
     (void)file;
     if (ast == NULL) return;
+#if KORB_BONSAI_TRACE
+    korb_bonsai_graft(c, ast, repo_from, file);
+#endif
     if (OPTION.plain) {   /* EXPERIMENT PGCOLD=count: count every user dispatch (the interpreter runs them all) */
         if (korb_pgcold_mode() == 2) korb_pg_count_tree(c->vm, ast, repo_from, file);
         return;
