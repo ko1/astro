@@ -267,6 +267,12 @@ enum korb_obj_type {
  * then says "temporarily locked", and #frozen? answers false. */
 #define KORB_STR_TMPLOCKED_P(fl) (((fl) & (KORB_FL_FROZEN | KORB_FL_CHILLED | KORB_FL_CHILLED_SYM)) == (KORB_FL_FROZEN | KORB_FL_CHILLED_SYM))
 
+/* EXPERIMENT ARYSHARE (Array only).  ARY_COW (CHILLED's bit, so the mutation guards' second test finds it): FROZEN is
+ * only the guards' mark — the elements are lent to, or borrowed from, another Array, and the first write re-homes
+ * them (korb_ary_unshare); #frozen? answers false.  ARY_VIEW: `items_priv` points into a payload another Array
+ * made, and the first inline word holds that payload (the edge). */
+#define KORB_FL_ARY_COW    0x200u
+#define KORB_FL_ARY_VIEW   0x80u
 /* bit 10 (Array, transient): array is on the current Array#join recursion path.
  * GC-safe cycle detection (survives moves) so join can dispatch element #to_s. */
 #define KORB_FL_JOIN_VISITING 0x400u
@@ -2524,10 +2530,22 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
       }                                                                      \
       case KORB_OBJ_ARRAY: {                                                 \
         KorbArray *_a = (KorbArray *)(payload);                             \
-        KorbArrayItems *const _ai0 = _a->items_priv;                        \
-        ARO_GC_VISIT_EDGE_PTR((ctx), edge_visit, &_a->items_priv);  /* may be _a itself */ \
+        KorbArrayItems *_ai0 = _a->items_priv;                              \
+        KorbArrayItems *_ai1;                                                \
+        if (__builtin_expect(_a->head.flags & KORB_FL_ARY_VIEW, 0)) {   /* ARYSHARE: follow the payload, keep the offset */ \
+            void **const _vs = (void **)(uintptr_t)((char *)_a + KORB_ARY_DATA_OFF); \
+            void *const _vb0 = *_vs;                                         \
+            const ptrdiff_t _vo = (const char *)_ai0 - (const char *)_vb0;  \
+            ARO_GC_VISIT_EDGE_PTR((ctx), edge_visit, _vs);                   \
+            _ai1 = (KorbArrayItems *)(uintptr_t)((char *)*_vs + _vo);        \
+            ARO_GC_RAW_STORE(&_a->items_priv, _ai1);                         \
+            _ai1 = (KorbArrayItems *)(uintptr_t)((char *)ARO_GC_INTERIOR_AT(edge_visit, _vb0, *_vs) + _vo); \
+        } else {                                                             \
+            ARO_GC_VISIT_EDGE_PTR((ctx), edge_visit, &_a->items_priv);  /* may be _a itself */ \
+            _ai1 = ARO_GC_INTERIOR_AT(edge_visit, _ai0, _a->items_priv);    \
+        }                                                                    \
         {   /* the elements are wherever the visit left the payload's contents */ \
-            korb_value *const _ad = (korb_value *)(uintptr_t)((char *)ARO_GC_INTERIOR_AT(edge_visit, _ai0, _a->items_priv) + KORB_ARY_DATA_OFF); \
+            korb_value *const _ad = (korb_value *)(uintptr_t)((char *)_ai1 + KORB_ARY_DATA_OFF); \
             for (uint32_t _ai2 = 0; _ai2 < _a->len; _ai2++)                 \
                 ARO_GC_VISIT_EDGE((ctx), edge_visit, &_ad[_ai2]);           \
         }                                                                    \
@@ -2544,7 +2562,9 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
          * len, Hash by 2*len, Object by ivar_capa (whose tail is kept nil),  \
          * Env by n.  An items buffer has exactly one owner — the four sites  \
          * that assign it all allocate it fresh — so nothing is missed and    \
-         * nothing is scanned twice. */                                       \
+         * nothing is scanned twice.  (EXPERIMENT ARYSHARE: an Array's is     \
+         * also walked by the views that borrow it, each its own range — a    \
+         * second visit of a slot must be a no-op, as a Cheney forward's is.) */ \
         (void)(payload_size);                                                \
         break;                                                               \
       case KORB_OBJ_HASH: {                                                  \

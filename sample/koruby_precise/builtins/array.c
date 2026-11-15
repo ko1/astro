@@ -179,6 +179,12 @@ static RESULT korb_ary_subseq(CTX *c, korb_value *slots, korb_ref self, uint32_t
     da->len = len;
     return RESULT_OK(d);
 }
+/* self[start, len) handed straight to Ruby: a long one borrows (EXPERIMENT ARYSHARE: a write copies at most twice what this saves) */
+static RESULT korb_ary_subseq_ro(CTX *c, korb_value *slots, korb_ref self, uint32_t start, uint32_t len) {
+    if (len >= KORB_ARY_SHARE_MIN && (size_t)len * 2 >= VAL2ARY(KORB_REF_GET(self))->len)
+        return korb_ary_view_new(c, slots, self, start, len);
+    return korb_ary_subseq(c, slots, self, start, len);
+}
 static RESULT korb_index_coerce(CTX *c, korb_value *slots, korb_value v, korb_sword_t *out);   /* fwd (defined below) */
 static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
@@ -205,7 +211,7 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
         const korb_sword_t cur = SELF_ARY->len;            /* #to_int may have shrunk self: ary_subseq_len */
         if (b > cur) cnt = 0, b = 0;
         else if (b + cnt > cur) cnt = cur - b;
-        return korb_ary_subseq(c, slots, self, (uint32_t)b, (uint32_t)cnt);
+        return korb_ary_subseq_ro(c, slots, self, (uint32_t)b, (uint32_t)cnt);
     }
     if (KORB_ARITHSEQ_P(i0)) {                             /* a[(b..e).step(s)] → strided subarray */
         if (UNLIKELY(KORB_SLICE_LEN(a) >= 2))
@@ -321,7 +327,7 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
         }
         if (len < 0 || i < 0 || i > (korb_sword_t)n) return RESULT_OK(KORB_NIL);
         if (i + len > (korb_sword_t)n) len = (korb_sword_t)n - i;
-        return korb_ary_subseq(c, slots, self, (uint32_t)i, (uint32_t)len);
+        return korb_ary_subseq_ro(c, slots, self, (uint32_t)i, (uint32_t)len);
     }
     if (i < 0 || (uint32_t)i >= n) return RESULT_OK(KORB_NIL);
     return RESULT_OK(korb_ary_ptr(SELF_ARY)[i]);
@@ -335,6 +341,7 @@ static RESULT korb_ary_splice(CTX *c, korb_value *slots, korb_ref self, korb_swo
     if (UNLIKELY(start < 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too small for array; minimum: -%ld", (long)(start - len + len), (long)len);
     if (UNLIKELY(start >= (korb_sword_t)INT32_MAX)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too big", (long)start);   /* before start + n can overflow */
     if (dellen < 0) dellen = 0;
+    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* the callers' coercions ran Ruby since their check (rb_ary_modify) */
     bool splat = KORB_ARRAY_P(KORB_REF_GET(valref));
     /* fast path: same-length in-range replacement (a[i, n] = n-elem array, or a[i]=v).
      * No length change → overwrite in place: O(n), no temp array, no full rebuild.
@@ -478,6 +485,7 @@ static RESULT korb_m_ary_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
     }
     korb_sword_t i;
     CHECK(korb_index_coerce(c, slots, iv, &i));          /* may GC (via #to_int) → read ary after */
+    if (UNLIKELY(!FIXNUM_P(iv))) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* #to_int ran Ruby (rb_ary_modify) */
     KorbArray *ary = SELF_ARY;
     const korb_sword_t i0 = i;
     if (i < 0) i += ary->len;
@@ -590,6 +598,7 @@ static RESULT korb_m_ary_pop(CTX *c, korb_value *slots, korb_ref self, korb_slic
         uint32_t start = SELF_ARY->len - take;
         korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, take)));
         for (uint32_t i = 0; i < take; i++) CHECK(korb_ary_push_val(c, slots + 1, dst, korb_ary_ptr(SELF_ARY)[start + i]));
+        KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* #to_int ran Ruby (rb_ary_modify) */
         KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
         for (uint32_t i = start; i < ary->len; i++) ARO_STORE(c, korb_ary_owner(ary), &korb_ary_ptr(ary)[i], KORB_NIL);
         ary->len = start;

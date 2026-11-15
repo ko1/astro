@@ -1766,8 +1766,12 @@ korb_invoke_self(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc
             return true;
         }
         if (UNLIKELY(AROH_IS_GC_OBJECT(self) && (((const AroObjectHeader *)(uintptr_t)self)->flags & KORB_FL_FROZEN))) {
-            *out = korb_raise(c, slots, KORB_E_FROZEN, line, "can't modify frozen %s", korb_type_name(self));
-            return true;
+            if (KORB_ARRAY_P(self) && (((const AroObjectHeader *)(uintptr_t)self)->flags & KORB_FL_ARY_COW))
+                (void)korb_raise_frozen(c, slots, self);   /* ARYSHARE: takes its own payload, no raise, no collection */
+            else {
+                *out = korb_raise(c, slots, KORB_E_FROZEN, line, "can't modify frozen %s", korb_type_name(self));
+                return true;
+            }
         }
         slots[0] = self;
         { korb_value v = slots[-(korb_sword_t)argc];

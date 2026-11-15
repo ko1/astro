@@ -3620,7 +3620,8 @@ KORB_SDI_DEF(FROZEN_P, 0, {
     if (AROH_IS_GC_OBJECT(r) && (KORB_STRING_P(r) || KORB_ARRAY_P(r) || KORB_HASH_P(r) || KORB_OBJECT_P(r))) {
         /* a chilled String carries FROZEN but is not frozen yet */
         const uint16_t fl = ((const AroObjectHeader *)(uintptr_t)r)->flags;
-        return KORB_SDI_BOOL((fl & KORB_FL_FROZEN) && !(KORB_STRING_P(r) && (fl & (KORB_FL_CHILLED | KORB_FL_CHILLED_SYM))));
+        return KORB_SDI_BOOL((fl & KORB_FL_FROZEN) && !(KORB_STRING_P(r) && (fl & (KORB_FL_CHILLED | KORB_FL_CHILLED_SYM))) &&
+                             !(KORB_ARRAY_P(r) && (fl & KORB_FL_ARY_COW)));   /* nor is an Array whose FROZEN is the ARYSHARE mark */
     }
     KORB_SDI_DIRECT(0)
 })

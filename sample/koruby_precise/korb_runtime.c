@@ -2088,6 +2088,24 @@ korb_ary_new(CTX *c, korb_value *slots, uint32_t capa)
 
 /* Give `a` a separately-allocated payload of `ncapa` (>= len) elements holding its current ones: growth,
  * and the end of an inline array's life as inline (its object keeps the now-dead inline room). */
+/* FROZEN on an Array that only lent or borrowed its elements: not frozen (ARYSHARE) */
+static inline bool
+korb_ary_cow_p(const korb_value v)
+{
+    return KORB_ARRAY_P(v) && (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_ARY_COW) != 0;
+}
+/* `a` takes the fresh payload `nit`; one that borrowed (or lent) its elements stops being marked (ARYSHARE) */
+static inline void
+korb_ary_own_payload(CTX *c, KorbArray *const a, KorbArrayItems *const nit, const uint32_t ncapa)
+{
+    const uint16_t fl = a->head.flags;
+    if (UNLIKELY(fl & (KORB_FL_ARY_COW | KORB_FL_ARY_VIEW))) {
+        if (fl & KORB_FL_ARY_VIEW) *(korb_value *)(uintptr_t)((char *)a + KORB_ARY_DATA_OFF) = 0;
+        a->head.flags = (uint16_t)(fl & ~(KORB_FL_ARY_VIEW | ((fl & KORB_FL_ARY_COW) ? (KORB_FL_ARY_COW | KORB_FL_FROZEN) : 0u)));
+    }
+    ARO_STORE(c, a, (korb_value *)(uintptr_t)&a->items_priv, (korb_value)(uintptr_t)nit);
+    a->capa = ncapa;
+}
 static RESULT
 korb_ary_set_capa(CTX *c, korb_value *slots, korb_ref aref, uint32_t ncapa)
 {
@@ -2095,9 +2113,53 @@ korb_ary_set_capa(CTX *c, korb_value *slots, korb_ref aref, uint32_t ncapa)
                                      KORB_OBJ_VALUE_ARRAY);
     KorbArray *const a = VAL2ARY(KORB_REF_GET(aref));   /* re-read after GC: a fixed up → its elements too */
     ARO_STORE_BULK(c, a, (korb_value *)(uintptr_t)((char *)nit + KORB_ARY_DATA_OFF), korb_ary_ptr(a), (size_t)a->len);   /* new tail is zero-init = nil */
-    ARO_STORE(c, a, (korb_value *)(uintptr_t)&a->items_priv, (korb_value)(uintptr_t)nit);
-    a->capa = ncapa;
+    korb_ary_own_payload(c, a, nit, ncapa);
     return RESULT_OK(KORB_REF_GET(aref));
+}
+
+/* EXPERIMENT ARYSHARE: a[s, n] of a long array borrows the source's payload — `items_priv` points n elements into it
+ * and the object's first inline word holds the payload (the edge the collector follows).  Both sides carry
+ * FROZEN | ARY_COW, so every mutation guard stops and korb_ary_unshare gives the written one its own payload
+ * (hexapdf: 300M elements an iteration copied, and each copy scanned by the minors that followed). */
+#ifndef KORB_ARY_SHARE_MIN
+#define KORB_ARY_SHARE_MIN 64u   /* elements; below it the copy is cheaper than the mark's upkeep */
+#endif
+static RESULT
+korb_ary_view_new(CTX *c, korb_value *slots, korb_ref src, uint32_t start, uint32_t len)
+{
+    KorbArray *const v = korb_alloc_nofill(c, slots, KORB_ARY_DATA_OFF + KORB_ARY_EMBED_MIN * sizeof(korb_value), KORB_OBJ_ARRAY);
+    KorbArray *const s = VAL2ARY(KORB_REF_GET(src));   /* re-read after GC */
+    korb_value *const vd = (korb_value *)(uintptr_t)((char *)v + KORB_ARY_DATA_OFF);
+    const char *const base = (s->head.flags & KORB_FL_ARY_VIEW)   /* a view of a view borrows the same payload */
+        ? (const char *)(uintptr_t)*(const korb_value *)(uintptr_t)((const char *)s + KORB_ARY_DATA_OFF)
+        : (const char *)s->items_priv;
+    vd[1] = 0; vd[2] = 0;
+    v->len = len;
+    v->capa = 0;   /* no room, whatever len becomes: every push takes the path that re-homes it */
+    v->head.flags |= KORB_FL_FROZEN | KORB_FL_ARY_COW | KORB_FL_ARY_VIEW;
+    ARO_STORE(c, v, &vd[0], (korb_value)(uintptr_t)base);
+    ARO_GC_RAW_STORE(&v->items_priv, (KorbArrayItems *)(uintptr_t)((const char *)s->items_priv + (size_t)start * sizeof(korb_value)));   /* interior: no barrier reads it */
+    if (!(s->head.flags & KORB_FL_FROZEN)) {   /* a really frozen source needs no mark */
+        s->head.flags |= KORB_FL_FROZEN | KORB_FL_ARY_COW;
+        s->capa = 0;
+    }
+    return RESULT_OK((korb_value)(uintptr_t)v);
+}
+/* The write side of ARYSHARE: `av` (FROZEN | ARY_COW) gets a payload of its own.  No collection runs, so a
+ * guard may call it with raw pointers in hand — the same contract as clearing a chilled String's mark. */
+static RESULT
+korb_ary_unshare(CTX *c, korb_value *slots, korb_value av)
+{
+    KorbArray *const a = VAL2ARY(av);
+    const uint32_t ncapa = a->len + (a->len >> 3) + 4;
+    AroGcCommonState *const cs = ARO_GC_COMMON(c);
+    const bool was = cs->disabled;
+    cs->disabled = true;
+    KorbArrayItems *const nit = korb_alloc(c, slots, KORB_ARY_DATA_OFF + (size_t)ncapa * sizeof(korb_value), KORB_OBJ_VALUE_ARRAY);
+    cs->disabled = was;
+    ARO_STORE_BULK(c, a, (korb_value *)(uintptr_t)((char *)nit + KORB_ARY_DATA_OFF), korb_ary_ptr(a), (size_t)a->len);
+    korb_ary_own_payload(c, a, nit, ncapa);
+    return RESULT_OK(KORB_NIL);
 }
 
 static RESULT
@@ -14710,6 +14772,7 @@ korb_deprecated_off_p(CTX *c)
 RESULT
 korb_unchill(CTX *c, korb_value *slots, korb_value v)
 {
+    if (KORB_ARRAY_P(v)) return korb_ary_unshare(c, slots, v);   /* ARY_COW is CHILLED's bit: the guards' second test */
     if (LIKELY(korb_deprecated_off_p(c))) {   /* no warning: skip the caller position (a frame walk per mutated literal) */
         ((AroObjectHeader *)(uintptr_t)v)->flags &= (uint16_t)~(KORB_FL_CHILLED | KORB_FL_CHILLED_SYM | KORB_FL_FROZEN);
         return RESULT_OK(KORB_NIL);
@@ -14798,6 +14861,8 @@ korb_raise_frozen_at(CTX *c, korb_value *slots, korb_value v, uint32_t line)
 {
     if (UNLIKELY(KORB_STRING_P(v) && (((AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_CHILLED)))
         return korb_unchill(c, slots, v);          /* reached from the non-macro callers */
+    if (UNLIKELY(KORB_ARRAY_P(v) && (((AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_ARY_COW)))
+        return korb_ary_unshare(c, slots, v);
     if (UNLIKELY(KORB_STRING_P(v) && KORB_STR_TMPLOCKED_P(((AroObjectHeader *)(uintptr_t)v)->flags)))
         return korb_raise(c, slots, KORB_E_RUNTIME, line, "can't modify string; temporarily locked");
     /* name the object's real class and let it inspect itself: a user instance is
@@ -20716,7 +20781,7 @@ korb_load_abspath_wrap(CTX *c, korb_value *slots, const char *abspath, bool dedu
     /* CRuby provides the feature AFTER the body ran: files it required come first */
     if (dedup) {
         const korb_value lf = korb_const_get(vm, korb_intern_lit(vm, "$LOADED_FEATURES", 16));
-        if (UNLIKELY(AROH_IS_GC_OBJECT(lf) && (((const AroObjectHeader *)(uintptr_t)lf)->flags & KORB_FL_FROZEN))) {
+        if (UNLIKELY(AROH_IS_GC_OBJECT(lf) && (((const AroObjectHeader *)(uintptr_t)lf)->flags & KORB_FL_FROZEN) && !korb_ary_cow_p(lf))) {
             korb_loading_remove(vm, abspath);
             if (other_key) korb_loading_remove(vm, realkey);
             return korb_raise(c, slots, KORB_E_RUNTIME, 0, "$LOADED_FEATURES is frozen; cannot append feature");   /* rb_provide_feature */

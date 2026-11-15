@@ -1109,7 +1109,7 @@ static RESULT korb_m_ary_take(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to take negative size");
     uint32_t len = VAL2ARY(KORB_REF_GET(self))->len;
     if (n > (korb_sword_t)len) n = (korb_sword_t)len;   /* clamp before narrowing */
-    return korb_ary_subseq(c, slots, self, 0, (uint32_t)n);
+    return korb_ary_subseq_ro(c, slots, self, 0, (uint32_t)n);
 }
 /* Array#sample([n][, random:]) — CRuby-exact via the MT19937 generator.
  * sample (no arg): one random element.  sample(n), n<=10: CRuby's rnds[] +
@@ -1230,6 +1230,7 @@ static RESULT korb_m_ary_shuffle_bang(CTX *c, korb_value *slots, korb_ref self, 
         uint32_t j; CHECK(korb_rand_upto(c, slots, a, i - 1, &j));
         if (UNLIKELY(VAL2ARY(KORB_REF_GET(self))->len != len))     /* #rand ran Ruby that resized it */
             return korb_raise(c, slots, KORB_E_RUNTIME, 0, "modified during shuffle");
+        KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));           /* or froze it (rb_ary_modify) */
         korb_value *const it_d = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)));   /* re-read after any #rand GC */
         const korb_value t = it_d[i - 1]; it_d[i - 1] = it_d[j]; it_d[j] = t;
     }
@@ -1247,7 +1248,7 @@ static RESULT korb_m_ary_drop(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to drop negative size");
     uint32_t len = VAL2ARY(KORB_REF_GET(self))->len;
     if (n > (korb_sword_t)len) n = (korb_sword_t)len;   /* clamp before narrowing */
-    return korb_ary_subseq(c, slots, self, (uint32_t)n, len - (uint32_t)n);
+    return korb_ary_subseq_ro(c, slots, self, (uint32_t)n, len - (uint32_t)n);
 }
 static RESULT korb_m_ary_delete(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     /* Two passes: collect the survivors (dispatching a user element's #== is
@@ -1296,6 +1297,7 @@ static RESULT korb_m_ary_delete_at(CTX *c, korb_value *slots, korb_ref self, kor
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         if (!korb_to_index(iv, &i)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
     }
+    if (UNLIKELY(!FIXNUM_P(KORB_SLICE_GET(a, 0)))) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* #to_int ran Ruby (rb_ary_modify) */
     KorbArray *ary = VAL2ARY(KORB_REF_GET(self));       /* re-read after possible dispatch */
     if (i < 0) i += ary->len;
     if (i < 0 || (uint32_t)i >= ary->len) return RESULT_OK(KORB_NIL);

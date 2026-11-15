@@ -872,8 +872,10 @@ static RESULT korb_m_ary_sort_bang(CTX *c, korb_value *slots, korb_ref self, kor
     if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
     slots[0] = sr.value;
     /* the block may have frozen or replaced self: CRuby checks, then the sorted copy wins whole */
-    if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)KORB_REF_GET(self))->flags & KORB_FL_FROZEN))
-        return korb_raise(c, slots + 1, KORB_E_FROZEN, 0, "array frozen during sort");
+    if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)KORB_REF_GET(self))->flags & KORB_FL_FROZEN)) {
+        if (!korb_ary_cow_p(KORB_REF_GET(self))) return korb_raise(c, slots + 1, KORB_E_FROZEN, 0, "array frozen during sort");
+        CHECK(korb_ary_unshare(c, slots + 1, KORB_REF_GET(self)));   /* the block sliced it (ARYSHARE) */
+    }
     if (UNLIKELY(VAL2ARY(KORB_REF_GET(self))->len != VAL2ARY(slots[0])->len))
         return korb_m_ary_replace(c, slots + 1, self, KORB_SLICE_MAKE(slots, 1));
     KorbArray *const dst = VAL2ARY(KORB_REF_GET(self));
@@ -1894,6 +1896,7 @@ static RESULT korb_m_ary_map_bang(CTX *c, korb_value *slots, korb_ref self, korb
         slots[0] = korb_ary_ptr(ary)[i];
         RESULT r = korb_yseq_call(c, &ys, &slots[0], 1);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* the block may have frozen it (rb_ary_store); raw r.value: no collection here */
         KorbArray *a2 = VAL2ARY(KORB_REF_GET(self));
         ARO_STORE(c, korb_ary_owner(a2), &korb_ary_ptr(a2)[i], r.value);
     }
