@@ -1798,25 +1798,36 @@ static korb_value korb_ss_sym(CTX *c, int k) {
     return ID2SYM(*p);
 }
 /* the scanner's ivar slot for name k (a one-entry cache per name keyed by the shape), or -1 */
-static inline int32_t korb_ss_slot(CTX *c, const KorbObject *o, int k) {
+static __attribute__((noinline)) int32_t korb_ss_slot_find(CTX *c, const KorbObject *o, int k) {
     struct korb_vm *const vm = c->vm;
     if (LIKELY(vm->ss_shape[k] == o->shape_id && vm->ss_shape[k] != 0)) return (int32_t)vm->ss_slot[k];
     const int32_t idx = korb_shape_index_cached(vm, o->shape_id, SYM2ID(korb_ss_sym(c, k)));
     if (idx >= 0) { vm->ss_shape[k] = o->shape_id; vm->ss_slot[k] = (uint32_t)idx; }
     return idx;
 }
-static inline korb_value korb_ss_iv(CTX *c, korb_value ss, int k) {
+/* EXPERIMENT SSSHAPE: every name's slot is cached for this scanner's shape: one test a call, then indexed loads */
+static inline bool korb_ss_all(const CTX *c, korb_value ss) {
+    const struct korb_vm *const vm = c->vm;
+    const uint32_t sid = VAL2OBJ(ss)->shape_id;
+    uint32_t d = 0;
+    for (int k = 0; k <= KSS_PREV; k++) d |= vm->ss_shape[k] ^ sid;
+    return d == 0 && sid != 0;
+}
+static inline __attribute__((always_inline)) int32_t korb_ss_slot(CTX *c, const KorbObject *o, int k, const bool all) {
+    return LIKELY(all) ? (int32_t)c->vm->ss_slot[k] : korb_ss_slot_find(c, o, k);
+}
+static inline __attribute__((always_inline)) korb_value korb_ss_iv(CTX *c, korb_value ss, int k, const bool all) {
     const KorbObject *const o = VAL2OBJ(ss);
-    const int32_t i = korb_ss_slot(c, o, k);
+    const int32_t i = korb_ss_slot(c, o, k, all);
     return i >= 0 ? korb_obj_iv(o)[i] : KORB_NIL;
 }
 /* set an ivar the scanner already has in place (all of scan's are set by #initialize or the Ruby path first) */
 static __attribute__((noinline, cold)) RESULT korb_ss_set_slow(CTX *c, korb_value *slots, korb_ref ssref, int k, korb_value v) {
     return korb_ivar_set(c, slots, ssref, korb_ss_sym(c, k), v);
 }
-static inline __attribute__((always_inline)) RESULT korb_ss_set(CTX *c, korb_value *slots, korb_ref ssref, int k, korb_value v) {
+static inline __attribute__((always_inline)) RESULT korb_ss_set(CTX *c, korb_value *slots, korb_ref ssref, int k, korb_value v, const bool all) {
     KorbObject *const o = VAL2OBJ(KORB_REF_GET(ssref));
-    const int32_t i = korb_ss_slot(c, o, k);
+    const int32_t i = korb_ss_slot(c, o, k, all);
     if (LIKELY(i >= 0)) { ARO_STORE(c, o, &korb_obj_iv(o)[i], v); return RESULT_OK(v); }
     return korb_ss_set_slow(c, slots, ssref, k, v);
 }
@@ -1826,15 +1837,16 @@ static RESULT korb_m_re_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb_
     if (!KORB_REGEXP_P(g) || !KORB_OBJECT_P(ss) || (((const AroObjectHeader *)(uintptr_t)ss)->flags & KORB_FL_FROZEN)) return RESULT_OK(KORB_FALSE);
     slots[0] = g;
     const korb_ref self = KORB_REF_AT(&slots[0]);
-    const korb_value str = korb_ss_iv(c, ss, KSS_STRING), pos = korb_ss_iv(c, ss, KSS_POS);
-    const korb_value cpos = korb_ss_iv(c, ss, KSS_CPOS);
+    const bool all = korb_ss_all(c, ss);
+    const korb_value str = korb_ss_iv(c, ss, KSS_STRING, all), pos = korb_ss_iv(c, ss, KSS_POS, all);
+    const korb_value cpos = korb_ss_iv(c, ss, KSS_CPOS, all);
     if (!KORB_STRING_P(str) || !FIXNUM_P(pos) || (cpos != KORB_NIL && !FIXNUM_P(cpos))) return RESULT_OK(KORB_FALSE);
     const KorbString *const sp = VAL2STR(str);
     const uint32_t enc = KORB_STR_ENC(str);
     const bool utf8 = enc == KORB_ENC_UTF8;
     if (cpos != KORB_NIL && !utf8 && !KORB_ENC_SB(c->vm, enc)) return RESULT_OK(KORB_FALSE);   /* the character cursor: these two only */
-    if (korb_ss_iv(c, ss, KSS_VOK) != KORB_TRUE || korb_ss_iv(c, ss, KSS_VSIZE) != LONG2FIX((long)sp->len) ||
-        korb_ss_iv(c, ss, KSS_VEI) != LONG2FIX((long)KORB_STR_ENC(str)))
+    if (korb_ss_iv(c, ss, KSS_VOK, all) != KORB_TRUE || korb_ss_iv(c, ss, KSS_VSIZE, all) != LONG2FIX((long)sp->len) ||
+        korb_ss_iv(c, ss, KSS_VEI, all) != LONG2FIX((long)KORB_STR_ENC(str)))
         return RESULT_OK(KORB_FALSE);
     const korb_sword_t off = FIX2LONG(pos);
     if (off < 0 || off > (korb_sword_t)sp->len) return RESULT_OK(KORB_FALSE);
@@ -1846,32 +1858,42 @@ static RESULT korb_m_re_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb_
     const korb_ref ssref = KORB_REF_AT(&slots[2]);
     if (rr.value != KORB_TRUE) {
         korb_re_set_lastmatch(c, KORB_NIL);
-        CHECK(korb_ss_set(c, slots + 3, ssref, KSS_MD, KORB_NIL));
+        CHECK(korb_ss_set(c, slots + 3, ssref, KSS_MD, KORB_NIL, all));
         return RESULT_OK(KORB_NIL);
     }
     slots[3] = UNWRAP(korb_re_build_md(c, slots + 4, slots[1], slots[0], &m));
     korb_re_set_lastmatch(c, slots[3]);
     const long b = korb_md_off(VAL2MD(slots[3]), 0, 0), e = korb_md_off(VAL2MD(slots[3]), 0, 1);
     const long blen = e - b;
-    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_MD, slots[3]));
-    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_MDBASE, LONG2FIX(0)));
-    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_PREV, LONG2FIX(off)));
-    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_POS, LONG2FIX(off + blen)));
+    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_MD, slots[3], all));
+    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_MDBASE, LONG2FIX(0), all));
+    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_PREV, LONG2FIX(off), all));
+    CHECK(korb_ss_set(c, slots + 4, ssref, KSS_POS, LONG2FIX(off + blen), all));
     if (cpos != KORB_NIL) {
         const long nc = utf8 ? (long)korb_utf8_count(korb_str_ptr(VAL2STR(slots[1])) + b, (uint32_t)blen) : blen;
-        CHECK(korb_ss_set(c, slots + 4, ssref, KSS_CPOS, LONG2FIX(FIX2LONG(cpos) + nc)));
+        CHECK(korb_ss_set(c, slots + 4, ssref, KSS_CPOS, LONG2FIX(FIX2LONG(cpos) + nc), all));
     }
     if (KORB_SLICE_GET(a, 1) == LONG2FIX(1)) return RESULT_OK(LONG2FIX(blen));
     return korb_md_group(c, slots + 4, slots[3], 0);
 }
 
+/* korb_str_ascii_only_p for a token: a short pattern in a core encoding is checked here, not through a call */
+static inline bool korb_ss_pat_ascii(const struct korb_vm *const vm, const korb_value pat) {
+    const KorbString *const pp = VAL2STR(pat);
+    if (pp->len > 16 || KORB_STR_ENC(pat) >= KORB_ENC_OTHER_MIN) return korb_str_ascii_only_p(vm, pat);
+    const unsigned char *const y = (const unsigned char *)korb_str_ptr(pp);
+    unsigned char hi = 0;
+    for (uint32_t i = 0; i < pp->len; i++) hi |= y[i];
+    return hi < 0x80;
+}
 /* EXPERIMENT SSSTR: StringScanner#scan / #skip of a String pattern: memcmp at the cursor (CRuby strscan does the same), no Regexp.
  * self = the pattern, a[0] = the scanner, a[1] = 0 scan | 1 skip.  @md = the matched text (the String form #getch uses). */
 static RESULT korb_m_str_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb_slice a) {
     const korb_value ss = KORB_SLICE_GET(a, 0), pat = KORB_REF_GET(pself);
     if (!KORB_STRING_P(pat) || !KORB_OBJECT_P(ss) || (((const AroObjectHeader *)(uintptr_t)ss)->flags & KORB_FL_FROZEN)) return RESULT_OK(KORB_FALSE);
-    const korb_value str = korb_ss_iv(c, ss, KSS_STRING), pos = korb_ss_iv(c, ss, KSS_POS);
-    const korb_value cpos = korb_ss_iv(c, ss, KSS_CPOS);
+    const bool all = korb_ss_all(c, ss);
+    const korb_value str = korb_ss_iv(c, ss, KSS_STRING, all), pos = korb_ss_iv(c, ss, KSS_POS, all);
+    const korb_value cpos = korb_ss_iv(c, ss, KSS_CPOS, all);
     if (!KORB_STRING_P(str) || !FIXNUM_P(pos) || (cpos != KORB_NIL && !FIXNUM_P(cpos))) return RESULT_OK(KORB_FALSE);
     const KorbString *const sp = VAL2STR(str), *const pp = VAL2STR(pat);
     const uint32_t enc = KORB_STR_ENC(str);
@@ -1883,7 +1905,7 @@ static RESULT korb_m_str_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb
     slots[0] = ss;
     const korb_ref ssref = KORB_REF_AT(&slots[0]);
     const bool mid = utf8 && off < (korb_sword_t)sp->len && ((unsigned char)korb_str_ptr(sp)[off] & 0xC0) == 0x80;   /* CRuby: no match inside a character */
-    if (!mid && enc != KORB_STR_ENC(pat) && !(korb_enc_ascii_compat_idx(c->vm, enc) && korb_str_ascii_only_p(c->vm, pat))) return RESULT_OK(KORB_FALSE);
+    if (!mid && enc != KORB_STR_ENC(pat) && !((enc < KORB_ENC_OTHER_MIN || korb_enc_ascii_compat_idx(c->vm, enc)) && korb_ss_pat_ascii(c->vm, pat))) return RESULT_OK(KORB_FALSE);
     bool ne = mid || (long)sp->len - off < blen;
     if (!ne) {   /* a token is short: compare here, not through libc */
         const char *const x = korb_str_ptr(sp) + off, *const y = korb_str_ptr(pp);
@@ -1891,17 +1913,17 @@ static RESULT korb_m_str_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb
         else ne = memcmp(x, y, (size_t)blen) != 0;
     }
     if (ne) {
-        CHECK(korb_ss_set(c, slots + 1, ssref, KSS_MD, KORB_NIL));
+        CHECK(korb_ss_set(c, slots + 1, ssref, KSS_MD, KORB_NIL, all));
         return RESULT_OK(KORB_NIL);
     }
     const long nc = utf8 ? (long)korb_utf8_count(korb_str_ptr(pp), (uint32_t)blen) : blen;
     const bool skip = KORB_SLICE_GET(a, 1) == LONG2FIX(1);
     slots[1] = str;
     slots[2] = UNWRAP(korb_re_slice(c, slots + 3, &slots[1], off, off + blen));
-    CHECK(korb_ss_set(c, slots + 3, ssref, KSS_MD, slots[2]));
-    CHECK(korb_ss_set(c, slots + 3, ssref, KSS_PREV, LONG2FIX(off)));
-    CHECK(korb_ss_set(c, slots + 3, ssref, KSS_POS, LONG2FIX(off + blen)));
-    if (cpos != KORB_NIL) CHECK(korb_ss_set(c, slots + 3, ssref, KSS_CPOS, LONG2FIX(FIX2LONG(cpos) + nc)));
+    CHECK(korb_ss_set(c, slots + 3, ssref, KSS_MD, slots[2], all));
+    CHECK(korb_ss_set(c, slots + 3, ssref, KSS_PREV, LONG2FIX(off), all));
+    CHECK(korb_ss_set(c, slots + 3, ssref, KSS_POS, LONG2FIX(off + blen), all));
+    if (cpos != KORB_NIL) CHECK(korb_ss_set(c, slots + 3, ssref, KSS_CPOS, LONG2FIX(FIX2LONG(cpos) + nc), all));
     if (skip) return RESULT_OK(LONG2FIX(blen));
     return korb_re_slice(c, slots + 3, &slots[1], off, off + blen);   /* not @md itself: the caller may mutate it */
 }
@@ -1923,7 +1945,7 @@ static RESULT korb_m_ss_skip_cf(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_ss_aref_cf(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value ss = KORB_REF_GET(self), i = KORB_SLICE_GET(a, 0);
     if (KORB_OBJECT_P(ss) && FIXNUM_P(i)) {
-        const korb_value md = korb_ss_iv(c, ss, KSS_MD);
+        const korb_value md = korb_ss_iv(c, ss, KSS_MD, false);
         if (KORB_MATCHDATA_P(md)) {
             slots[0] = md; slots[1] = i;
             return korb_m_md_aref(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 1));
