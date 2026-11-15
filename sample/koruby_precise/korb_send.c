@@ -4088,6 +4088,15 @@ korb_invoke_kw_simple_body(CTX *c, korb_value *slots, struct korb_method *m, uin
     }
     /* bind present keywords now (pure copies, no GC) → kwbuf dead afterwards */
     uint64_t present = 0;
+    if (kw_argc == kw->pc_n && kw_argc != 0) {   /* EXPERIMENT KWPERM: the shape checked last time: bind by its map, no scans */
+        uint32_t p = 0;
+        while (p < kw_argc && kw_syms[p] == kw->pc_sym[p]) p++;
+        if (LIKELY(p == kw_argc)) {
+            for (p = 0; p < kw_argc; p++) base[kw->entries[kw->pc_j[p]].slot] = kwbuf[p];
+            present = kw->pc_present;
+            goto kw_bound;
+        }
+    }
     for (uint32_t j = 0; j < kw->count; j++) {
         for (uint32_t p = 0; p < kw_argc; p++)
             if (kw_syms[p] == kw->entries[j].mid) { base[kw->entries[j].slot] = kwbuf[p]; if (j < 64) present |= (1ull << j); break; }
@@ -4102,6 +4111,18 @@ korb_invoke_kw_simple_body(CTX *c, korb_value *slots, struct korb_method *m, uin
         for (uint32_t j = 0; j < kw->count; j++) if (kw_syms[p] == kw->entries[j].mid) { declared = true; break; }
         if (UNLIKELY(!declared)) return korb_raise_unknown_kw_syms(c, slots, m, mid, line, kw, kw_syms, kw_argc);
     }
+    /* EXPERIMENT KWPERM: remember this shape (every name declared once, nothing missing) */
+    if (kw_argc != 0 && kw_argc <= KORB_KWPERM_MAX && kw->count <= 64 && (uint32_t)__builtin_popcountll(present) == kw_argc) {
+        struct korb_kw_info *const kwc = (struct korb_kw_info *)(uintptr_t)kw;   /* a cache in the immortal table, as mixed_defaults */
+        kwc->pc_n = 0;
+        for (uint32_t p = 0; p < kw_argc; p++) {
+            kwc->pc_sym[p] = kw_syms[p];
+            for (uint32_t j = 0; j < kw->count; j++) if (kw_syms[p] == kw->entries[j].mid) { kwc->pc_j[p] = (uint8_t)j; break; }
+        }
+        kwc->pc_present = present;
+        kwc->pc_n = (uint8_t)kw_argc;
+    }
+  kw_bound:
     /* optional positional defaults (after the provided positionals) */
     if (pos_argc < (uint32_t)m->params_cnt) korb_kw_static_fill(kw, base, present);
     for (uint32_t pi = pos_argc; pi < (uint32_t)m->params_cnt; pi++) {

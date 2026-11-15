@@ -25912,7 +25912,7 @@ void *
 korb_embed_kw_info(CTX *c, uint32_t count, int32_t kwrest_slot, ...)
 {
     struct korb_kw_info *const kw = korb_embed_alloc(sizeof(*kw));
-    kw->mixed_defaults = 0;
+    kw->mixed_defaults = 0; kw->pc_n = 0;
     kw->count = count;
     kw->kwrest_slot = kwrest_slot;
     kw->entries = korb_embed_alloc(sizeof(struct korb_kw_entry) * (count ? count : 1));

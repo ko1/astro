@@ -673,8 +673,12 @@ static inline bool korb_break_owned(CTX *c, const struct Node *block, const korb
 /* keyword-parameter metadata for a method (NULL on the method if no keywords).
  * `slot` is the local index; `deflt` NULL = required keyword. */
 struct korb_kw_entry { uint32_t mid; uint32_t slot; struct Node *deflt; };
+#define KORB_KWPERM_MAX 16
 struct korb_kw_info  { uint32_t count; int32_t kwrest_slot; struct korb_kw_entry *entries;
-                       uint8_t mixed_defaults; };   /* 0 not yet known, 1 no, 2 literal and computed defaults both */
+                       uint8_t mixed_defaults;      /* 0 not yet known, 1 no, 2 literal and computed defaults both */
+                       /* EXPERIMENT KWPERM: the last out-of-order call shape that bound without an error: its names,
+                        * the entry each goes to, the bits of the entries given (pc_n 0 = none) */
+                       uint8_t pc_n; uint8_t pc_j[KORB_KWPERM_MAX]; uint32_t pc_sym[KORB_KWPERM_MAX]; uint64_t pc_present; };
 
 /* method machinery */
 bool   korb_fstring_p(const struct korb_vm *vm, korb_value v);
