@@ -46,7 +46,7 @@
 #include "gc.h"
 #include "gc_pinspace.h"
 
-#define YOUNG_BYTES    ((size_t)16u << 20)        /* 16 MiB per young half: where a minor collection is due */
+#define YOUNG_BYTES    ARO_GC_FRONT_YOUNG_BYTES   /* per young half (16 MiB unless ARO_GC_YOUNG_MB): where a minor collection is due */
 #define YOUNG_VIRT_BYTES ARO_GC_REGION_VIRT_BYTES  /* reserved per half: GC.disable keeps allocating past YOUNG_BYTES */
 #define TENURED_BYTES  ARO_GC_REGION_VIRT_BYTES   /* 64 GiB virt per tenured half */
 #define ALIGN8(n)      (((n) + 7u) & ~(size_t)7u)

@@ -564,7 +564,10 @@ typedef struct AroGcFront {
     size_t old_alloc_since_major, old_major_threshold;
 } AroGcFront;
 #  define ARO_GC_FRONT_FIELDS(X) X(young_active_base) X(young_top) X(old_major_threshold)
-#  define ARO_GC_FRONT_YOUNG_BYTES ((size_t)16u << 20)
+#  ifndef ARO_GC_YOUNG_MB
+#    define ARO_GC_YOUNG_MB 16u   /* per young half; -DARO_GC_YOUNG_MB=N to try another (both gc.h and gc_copy_gen.c read it) */
+#  endif
+#  define ARO_GC_FRONT_YOUNG_BYTES ((size_t)ARO_GC_YOUNG_MB << 20)
 static inline void *
 aro_gc_front_bump(AroGcFront *const g, const size_t payload_size, const size_t aligned, const uint16_t flags)
 {
