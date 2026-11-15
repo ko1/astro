@@ -2124,6 +2124,12 @@ korb_ary_set_capa(CTX *c, korb_value *slots, korb_ref aref, uint32_t ncapa)
 #ifndef KORB_ARY_SHARE_MIN
 #define KORB_ARY_SHARE_MIN 64u   /* elements; below it the copy is cheaper than the mark's upkeep */
 #endif
+_Static_assert(KORB_ARY_SHARE_MIN > KORB_ARY_EMBED_MAX, "a lender's payload is a VALUE_ARRAY, never an inline Array");
+/* a borrowed range is walked once per Array that sees it: a sliding compactor's pointer update is not idempotent */
+#if BARUBY_GC == BARUBY_GC_MARK_COMPACT || BARUBY_GC == BARUBY_GC_MARK_COMPACT_GEN
+#define KORB_ARY_SHARE 0
+#else
+#define KORB_ARY_SHARE 1
 static RESULT
 korb_ary_view_new(CTX *c, korb_value *slots, korb_ref src, uint32_t start, uint32_t len)
 {
@@ -2145,6 +2151,7 @@ korb_ary_view_new(CTX *c, korb_value *slots, korb_ref src, uint32_t start, uint3
     }
     return RESULT_OK((korb_value)(uintptr_t)v);
 }
+#endif
 /* The write side of ARYSHARE: `av` (FROZEN | ARY_COW) gets a payload of its own.  No collection runs, so a
  * guard may call it with raw pointers in hand — the same contract as clearing a chilled String's mark. */
 static RESULT

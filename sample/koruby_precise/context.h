@@ -1037,7 +1037,15 @@ static inline ARO_BORROW korb_value *korb_ary_ptr(const KorbArray *a) {
     return (korb_value *)(uintptr_t)((char *)a->items_priv + KORB_ARY_DATA_OFF);
 }
 /* the Array, not the payload: a VALUE_ARRAY is scanned by its owner, so only the owner's barrier is seen */
+#ifdef KORB_ARYSHARE_AUDIT   /* debug: a write into a lent / borrowed payload (one that skipped the frozen guard) */
+#include <stdio.h>
+static inline void *korb_ary_owner(const KorbArray *a) {
+    if (a->head.flags & (KORB_FL_ARY_COW | KORB_FL_ARY_VIEW)) { fprintf(stderr, "ARYSHARE_AUDIT: write into a shared payload\n"); __builtin_trap(); }
+    return (void *)(uintptr_t)a;
+}
+#else
 static inline void *korb_ary_owner(const KorbArray *a) { return (void *)(uintptr_t)a; }
+#endif
 /* A Hash's [k0,v0,k1,v1,...] (inline after the object, or the payload's) and the object a write into them is barriered against. */
 #define KORB_HASH_EMBED_MAX 4u   /* pairs */
 #define KORB_HASH_DATA_OFF sizeof(KorbHash)   /* the pairs' offset in the object items_priv points at (payload padded to match) */

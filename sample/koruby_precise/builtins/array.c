@@ -181,8 +181,10 @@ static RESULT korb_ary_subseq(CTX *c, korb_value *slots, korb_ref self, uint32_t
 }
 /* self[start, len) handed straight to Ruby: a long one borrows (EXPERIMENT ARYSHARE: a write copies at most twice what this saves) */
 static RESULT korb_ary_subseq_ro(CTX *c, korb_value *slots, korb_ref self, uint32_t start, uint32_t len) {
+#if KORB_ARY_SHARE
     if (len >= KORB_ARY_SHARE_MIN && (size_t)len * 2 >= VAL2ARY(KORB_REF_GET(self))->len)
         return korb_ary_view_new(c, slots, self, start, len);
+#endif
     return korb_ary_subseq(c, slots, self, start, len);
 }
 static RESULT korb_index_coerce(CTX *c, korb_value *slots, korb_value v, korb_sword_t *out);   /* fwd (defined below) */
