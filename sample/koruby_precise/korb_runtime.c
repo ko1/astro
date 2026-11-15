@@ -11748,6 +11748,9 @@ static int korb_flo_fix_cmp(const double d, const korb_sword_t i) {
 static int
 korb_cmp_values(korb_value a, korb_value b)
 {
+    /* two Fixnums by value: the double path below lost precision past 2**53 ((2**60..2**60).include?(2**60 + 1) was true)
+     * and was most of Range#include? / cover? (lee: korb_cmp_values 6%, korb_num_to_d 3%, EXPERIMENT CMPFIX) */
+    if (LIKELY(FIXNUM_P(a) && FIXNUM_P(b))) return ((korb_sword_t)a > (korb_sword_t)b) - ((korb_sword_t)a < (korb_sword_t)b);
     if (UNLIKELY(FIXNUM_P(a) && KORB_FLOAT_P(b))) { const int r = korb_flo_fix_cmp(korb_float_val(b), FIX2LONG(a)); return r == 2 ? 2 : -r; }
     if (UNLIKELY(KORB_FLOAT_P(a) && FIXNUM_P(b))) return korb_flo_fix_cmp(korb_float_val(a), FIX2LONG(b));
     if (UNLIKELY(KORB_BIGNUM_P(a) || KORB_BIGNUM_P(b))) {   /* a Bignum never fits the double path below */
