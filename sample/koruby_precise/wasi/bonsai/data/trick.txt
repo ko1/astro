@@ -1,0 +1,329 @@
+{
+  "script": "entry.rb",
+  "years": {
+    "2013": {
+      "commit": "27b9cf33649a9a84f554a31c9b5b205fad00e159",
+      "license": "This work is licensed under the MIT License.\n\nCopyright (c) 2013, TRICK Winners and Judges.\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE."
+    },
+    "2015": {
+      "commit": "afe06cf819b5f0133d2fc546656c680af6963a55",
+      "license": "This work is licensed under the MIT License.\n\nCopyright (c) 2015, TRICK Winners and Judges.\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE."
+    },
+    "2018": {
+      "commit": "8f6e3e2e04706cc27eac72eabd16b923c85b13b2",
+      "license": "This work is licensed under the MIT License.\n\nCopyright (c) 2018, TRICK Winners and Judges.\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE."
+    },
+    "2022": {
+      "commit": "bb9bc225ed0c1a4122b2ea8131f091162175d1ba",
+      "license": "This work is licensed under the MIT License.\n\nCopyright (c) 2022, TRICK Winners and Judges.\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE."
+    },
+    "2025": {
+      "commit": "e6ad6afe1db80e5149db90b2445773fd0a4f3853",
+      "license": "This work is licensed under the MIT License.\n\nCopyright (c) 2024, 2025, TRICK Winners and Judges.\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE."
+    }
+  },
+  "entries": {
+    "2013/kinaba": {
+      "year": "2013",
+      "dir": "kinaba",
+      "url": "https://github.com/tric/trick2013/tree/27b9cf33649a9a84f554a31c9b5b205fad00e159/kinaba",
+      "award": "Gold \"Best pangram\"",
+      "author": "kinaba",
+      "argv": [],
+      "period": 5,
+      "files": {
+        "entry.rb": "!@THEqQUICKbBROWNfFXjJMPSvVLAZYDGgkyz&[%r{\\\"}mosx,4>6]|?'while(putc 3_0-~$.+=9/2^5;)<18*7and:`#"
+      }
+    },
+    "2013/yoshi-taka": {
+      "year": "2013",
+      "dir": "yoshi-taka",
+      "url": "https://github.com/tric/trick2013/tree/27b9cf33649a9a84f554a31c9b5b205fad00e159/yoshi-taka",
+      "award": "\"Most characteristic\"",
+      "author": "yoshi-taka",
+      "argv": [],
+      "period": 1,
+      "files": {
+        "entry.rb": "# coding: utf-8\r\n%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%\r\ndef  \r\n  %QFlipping Storm! (╯°□°）╯︵ ┻━┻\r\nend\r\n%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%\r\ndef ‌\r\n  print\r\nend\r\n%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%\r\n․1 = ‌||'‫'&& '̥̥͊͊͊͊͊'<<([*(?̀..?ͯ)]-[?͏])*%  \r\n%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%\r\n$><< \r\nprint(?%'c'%(?\\r::ord<< <<−1.hex)<<(%w::.fill *[․1,p,5e1])*%)))\r\n5.class.class_eval do\r\n  def hex\r\n    self.to_s 16.\r\n    tap{%;#{  ('ß')  [%r]^ss$]i]};}\r\n  end\r\nend\r\nexit\r\n−1\r\n%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%\r\ndefined? ♥‿♥= (abort exit exit!)\r\nsleep $&.ord>>-~-~-~$.-~-~-~$..tap{alias （つ╹ω╹）つ♡ print}\r\n%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%\r\n（つ╹ω╹）つ♡ ( (♥‿♥ ).to_i.rect.fill (?t<<․1),~%r,%r!%r!,e,5e2)*(%%%%%%%.class)<<?6'c'\"u‮z?\".to_i((-1.polar*%%%).size<<1)\r\n%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%\r\n%\r\n\r\n"
+      }
+    },
+    "2015/ko1_2": {
+      "year": "2015",
+      "dir": "ko1_2",
+      "url": "https://github.com/tric/trick2015/tree/afe06cf819b5f0133d2fc546656c680af6963a55/ko1_2",
+      "award": "",
+      "author": "Koichi Sasada (ko1)",
+      "argv": [],
+      "period": 1,
+      "files": {
+        "entry.rb": "p (?\\A-p +\n   ?\\B-p +\n   ?\\C-p +\n   ?\\D-p +\n   ?\\E-p +\n   ?\\F-p +\n   ?\\G-p +\n   ?\\H-p +\n   ?\\I-p +\n   ?\\J-p +\n   ?\\K-p +\n   ?\\L-p +\n   ?\\M-p +\n   ?\\N-p +\n   ?\\O-p +\n   ?\\P-p +\n   ?\\Q-p +\n   ?\\R-p +\n   ?\\S-p +\n   ?\\T-p +\n   ?\\U-p +\n   ?\\V-p +\n   ?\\W-p +\n   ?\\X-p +\n   ?\\Y-p +\n   ?\\Z-p).b\n   .tr 'A-Z', ('_')/~0\n\nBEGIN{class Object ; def\n-(o)self end;alias/ -end}\n"
+      }
+    },
+    "2015/ksk_1": {
+      "year": "2015",
+      "dir": "ksk_1",
+      "url": "https://github.com/tric/trick2015/tree/afe06cf819b5f0133d2fc546656c680af6963a55/ksk_1",
+      "award": "",
+      "author": "Keisuke Nakano",
+      "argv": [
+        "27"
+      ],
+      "period": 50,
+      "files": {
+        "entry.rb": "%%%while eval '_=%%r%%(.)...\\1=%%=~[%%%%,,,,,%%%s  ?=]*%%%%%%#\"]*%%%%3x+1?%%'.% %%\",%*p(_||=eval($**%%%))\n"
+      }
+    },
+    "2015/ksk_2": {
+      "year": "2015",
+      "dir": "ksk_2",
+      "url": "https://github.com/tric/trick2015/tree/afe06cf819b5f0133d2fc546656c680af6963a55/ksk_2",
+      "award": "",
+      "author": "Keisuke Nakano",
+      "argv": [
+        "uf20-01.cnf"
+      ],
+      "period": 50,
+      "files": {
+        "entry.rb": "_='s %sSATISFIABLE';puts eval$<.read.gsub(/.*p.*?(\\d+).*?$|\\d+/m){$1?%w[?-* +'=-'=~/#{'(-?)'* }-*=(?=]*$1:$&>?0?\"\\\\#$&$|\":'$)(?='}+')/x?[_%p%i=0,[*$~].map{|x|x>?-?:v:eval(x+?1)*i-=1}*\" \"]:_%:UN'",
+        "uf20-01.cnf": "c This Formular is generated by mcnf\nc\nc    horn? no \nc    forced? no \nc    mixed sat? no \nc    clause length = 3 \nc\np cnf 20  91 \n 4 -18 19 0\n3 18 -5 0\n-5 -8 -15 0\n-20 7 -16 0\n10 -13 -7 0\n-12 -9 17 0\n17 19 5 0\n-16 9 15 0\n11 -5 -14 0\n18 -10 13 0\n-3 11 12 0\n-6 -17 -8 0\n-18 14 1 0\n-19 -15 10 0\n12 18 -19 0\n-8 4 7 0\n-8 -9 4 0\n7 17 -15 0\n12 -7 -14 0\n-10 -11 8 0\n2 -15 -11 0\n9 6 1 0\n-11 20 -17 0\n9 -15 13 0\n12 -7 -17 0\n-18 -2 20 0\n20 12 4 0\n19 11 14 0\n-16 18 -4 0\n-1 -17 -19 0\n-13 15 10 0\n-12 -14 -13 0\n12 -14 -7 0\n-7 16 10 0\n6 10 7 0\n20 14 -16 0\n-19 17 11 0\n-7 1 -20 0\n-5 12 15 0\n-4 -9 -13 0\n12 -11 -7 0\n-5 19 -8 0\n1 16 17 0\n20 -14 -15 0\n13 -4 10 0\n14 7 10 0\n-5 9 20 0\n10 1 -19 0\n-16 -15 -1 0\n16 3 -11 0\n-15 -10 4 0\n4 -15 -3 0\n-10 -16 11 0\n-8 12 -5 0\n14 -6 12 0\n1 6 11 0\n-13 -5 -1 0\n-7 -2 12 0\n1 -20 19 0\n-2 -13 -8 0\n15 18 4 0\n-11 14 9 0\n-6 -15 -2 0\n5 -12 -15 0\n-6 17 5 0\n-13 5 -19 0\n20 -1 14 0\n9 -17 15 0\n-5 19 -18 0\n-12 8 -10 0\n-18 14 -4 0\n15 -9 13 0\n9 -5 -1 0\n10 -19 -14 0\n20 9 4 0\n-9 -2 19 0\n-5 13 -17 0\n2 -10 -18 0\n-18 3 11 0\n7 -9 17 0\n-15 -6 -3 0\n-2 3 -13 0\n12 3 -2 0\n-2 -3 17 0\n20 -15 -16 0\n-5 -17 -19 0\n-20 -18 11 0\n-9 1 -5 0\n-19 9 17 0\n12 -2 17 0\n4 -16 -5 0\n"
+      }
+    },
+    "2015/monae": {
+      "year": "2015",
+      "dir": "monae",
+      "url": "https://github.com/tric/trick2015/tree/afe06cf819b5f0133d2fc546656c680af6963a55/monae",
+      "award": "Bronze \"Doubling amphisbaena award\"",
+      "author": "monae",
+      "argv": [],
+      "period": 20,
+      "files": {
+        "entry.rb": "          ;;  ;;          ;;  ;;\r\n           ;;  ;;          ;;  ;;\r\n        ;;eval$s        =%q[i=1#\r\n         eval(%q[        xxxxxxxx\r\n        xx  xxxx  xx    xx  xxxx  xx\r\n         xx  xxxx  xx    xx  xxxx  xx\r\n            xxxxxxxx        xxxxxxxx\r\n             xxxxxxxx        xxxxxxxx\r\n  xx  xx  xxxxxxxxxx  xx  xxxxxxxx\r\n   j,  t,  p=0,[?;],\"  ev  al$s=%qx\r\n[#$s]\".split*\"\";i,j,t=i-j,i+j,(x\r\n [b=?\\s]*j.abs+t).map{|s|r=t.shix\r\nft  ||b;r.gsub!(?;){p.slice!0}if  $x\r\n f|  |=p>p=p.center(i*i+j*j,?;);r  ,x\r\n    s=[s,r]if(i*j<0);(b*i.abs+s).ljx\r\n     ust(r.size).gsub(b){r[$`.size]|x\r\n  |b}}unti  l$  f;puts(t)#  xx  xx\r\n   xxxxxxxx  xx  xxxxxxxxxx  xx  xx\r\nxxxxxxxx        xxxxxxxx\r\n xxxxxxxx        xxxxxxxx\r\nxx  xxxx  xx    xx  xxxx  xx\r\n xx  xxxx  xx    xx  xxxx  xx\r\n    xxxxxxxx        x].gsub\\\r\n     /x.*|\\s/        ,\"\")#];;\r\n    ;;  ;;          ;;  ;;\r\n     ;;  ;;          ;;  ;;\r\n"
+      }
+    },
+    "2015/unak": {
+      "year": "2015",
+      "dir": "unak",
+      "url": "https://github.com/tric/trick2015/tree/afe06cf819b5f0133d2fc546656c680af6963a55/unak",
+      "award": "shinh award \"Most fragile\"",
+      "author": "NAKAMURA Usaku",
+      "argv": [],
+      "period": 5,
+      "files": {
+        "entry.rb": "lines = Array.new\nopen(__FILE__) do |fl|\n  fl.each_line{|line|\n    lines.push(line)\n  }\n  m=15+15\n  n=62\n  $e = lines.\n   map do|ln|\n    sz = ln.size\n;\n    (sz<5?sz+m:sz+n).\n     chr().swapcase\n  end.join\n  $e\n  eval \"#$e\"\nend\n"
+      }
+    },
+    "2018/02-mame": {
+      "year": "2018",
+      "dir": "02-mame",
+      "url": "https://github.com/tric/trick2018/tree/8f6e3e2e04706cc27eac72eabd16b923c85b13b2/02-mame",
+      "award": "2nd (Silver) \"Best spiral\"",
+      "author": "Yusuke Endoh",
+      "argv": [],
+      "period": 5,
+      "files": {
+        "entry.rb": "'';eval(r=%q(->z{r=\"'';eval(r=\\\n%q(#{r}))[%q`#{z}`]\";i=-040;31.\ntimes{|n|(15+n%2*15-n/2).times{\nr<<r[i+=(1.-n&2)*(32-n%2*31)]}}\ni=r[524,0]=?\\0;eval(r[479..-1])\nc['\"']}))[%q`GFEDCBA\"+\"[e\\\"'\"'t\nkE*;;\\\";\"  TRICK2018  \";tb,;{{r\n2E0$ob[us@*0)[90,336])#_i\\n}s#i\n0H}>[\"t]];};o[1,?\\n*8];ex\"-}eac\n1Hl<1[-1]*2*t=n%2];o[14-n,0)mvk\n8M$<4,?\\n];15.times{|n|;o[35ie2\n!Pss.slice!(0,1)+x;sleep(0.0t;0\n'W=%q\"<<95<<$s<<95;o=->n,x{n.'1\n;@[2]}|\\e../,%@s=\"'%trick2018!8\neval$s=%q_eval($s.gsub!(/#{%@`]\n"
+      }
+    },
+    "2018/06-mame": {
+      "year": "2018",
+      "dir": "06-mame",
+      "url": "https://github.com/tric/trick2018/tree/8f6e3e2e04706cc27eac72eabd16b923c85b13b2/06-mame",
+      "award": "6th & eban award \"Most reversible\"",
+      "author": "Yusuke Endoh",
+      "argv": [
+        "entry.rb"
+      ],
+      "period": 5,
+      "files": {
+        "entry.rb": "a,b=:reverse,:itself;b=b\na=b=:itself;b\n r||=->s,m=a{s.send(m)};a\n puts r[$<.sort_by(&r),b]\n ;r||=->s,m=a{s.send(m)};\n  a=b=:reverse;0\n  b,a=:reverse,:itself#\n"
+      }
+    },
+    "2018/09-yhara": {
+      "year": "2018",
+      "dir": "09-yhara",
+      "url": "https://github.com/tric/trick2018/tree/8f6e3e2e04706cc27eac72eabd16b923c85b13b2/09-yhara",
+      "award": "9th \"Most (un)readable\"",
+      "author": "Yutaka HARA",
+      "argv": [],
+      "period": 5,
+      "files": {
+        "entry.rb": "def method_missing(n);$*<<n.to_s.bytesize\nn[-1]==\"!\" and eval$*.map(&:chr).join;end\n\n＊自己言及的なプログラム.\nこれは「自己に言及」したQuineプログラムです.\n動かすには普通に無引数で実行してください.\nMRIの最新の安定版で動作確認を行っています.\n＊冒頭の2行が日本語プログラミングのDSLを提供します.\nRubyはピリオドまでの部分がメソッド名であると解釈します.\nそのままではNoMethodErrorになります.\nそれをmethod_missingを使って検知しメソッド名のbytesizeをASCIIコードとして文字にします.\nメソッド名が半角の！で終わる場合、記憶した文字たちをjoinしてevalします.\nこれにより任意のRubyプログラムを日本語により記述することができます.\nこのプログラムの場合はこのファイルをreadし出力するようになっています.\n＊Note：文の長さは注意が必要.\nUTF_8の日本語は1文字が3bytes.\n端数が丁度になるよう英語を入れる.\n以上、自己言及的programでした!\n"
+      }
+    },
+    "2018/11-tompng": {
+      "year": "2018",
+      "dir": "11-tompng",
+      "url": "https://github.com/tric/trick2018/tree/8f6e3e2e04706cc27eac72eabd16b923c85b13b2/11-tompng",
+      "award": "11th & eto award \"Most attractive\"",
+      "author": "Tomoya Ishida (tompng)",
+      "argv": [],
+      "period": 1000,
+      "files": {
+        "entry.rb": "                           p,i,u,f,v,q    ,h,x=[],\n                         Math,->x{i.sin x},->x,y,z{\n                       x*=1.2;      r,a,m=(1   -y=y*1.4+0.15)/2+0.1,y+u[3*x+4*y+5*z*=1.2]  /12,x*\n                     x+z*z;         l,s,b=     m**0.5,i.atan2(z,x),u[6*a]**2/36+((x*x+z*z)**0.5-r)**\n                     2-(1-   a*      a)/2      /500;l-=   (1-y   )/8   *d=  (u[   2*s  +3*3*t   =1-y-\n                    l/2]*    u[       3*       s-3*2       *                            t])    **2/(\n                     1+i.  exp(       t        *10-   9-  5.5      ));e       =4*l /(   1+(    0.01+\n                     (1-a=y-d*    (       1    -y)       /8)**    2)**0.5    -a)*(1-a    *    a+((1-\n                      a*a)**2+   0.01   )**    0.5    )** 0.5    ;(i.atan(   (1-0.2*i.         asin(\n                      0.98*      u[+   +5.0    *           i.    atan2(y=   3*y-3.4,x         *=3)]\n                      ))*(       (0.01+x*x+     y*y      )**    0.5-0.1)    +4*(0.01+z        *z*4\n          )**0.5-1)* i.atan(     a*a+e*e-1-10/(1+(40*m)**10+((a+1)*10)**10))-0.01)*b},%w&    MMM##\n      TTTQQBKPTVVpQAk5Y7*pgw43v7*pgaor<*\"ggau]/~\"gau];-~'ga;,,,.'MerryChristmas!&*'',->x    ,y,z,\n    s,m{if(m==    1);g=f   [x+=s/2,y+=s/2,z+=s/2];a,  b,c=f[x+d=0.01,y,z]-g,f[x,y+d,z]-    g,f[x,\n   y,z+d]           -g;   p<<[x,y,z,a/d=(a*a+b*b+c    *c)**0.5,b/d,c/d];else;(r=0        ...n=[m,4].min).map{|i|r.map{\n  |j|a,    b=[f[   x+k    =s*i/n,y+l=s*j/n,z+s],f   [x+k,y+l,z],f[    x,y+k,z+l],f[x+l,y,z+k],f[x+s,y+k,z+l],f[x+l,y++s,\n z+k]].  minmax;return    8.   times    {     |     i|q[x      +          s     *    i     [0],y+s       *i[1]      ,z+s*\ni[2],    s,m/2]}if a*b          <0           &&     s/=    2  }}         ;                 end},         0,1    ..  j=128\n(0..7)   .each{|i|q[i[    0]    -z=      1.0,i[1    ]-z     ,i[2]    -z,z,64]         ;    $><<   v[2   *i+64     ,2]};;;\nsleep    1;loop{  r,s    ,m,    l,d,    w=i.cos(   h+=0.02   ),u[   h],i.cos(  m=    u[    2.3    *h    ]/5),u     [++m],\nx.map    {[7]*j},  x.    map    {[7]    *j};;p.    each{|     x,y    ,z,a,b,   e|    x,    z=x    *r    +s*z,z     *r-s*\nx;y,z     =m*y+   l*z    ,m       *z    -l*y;x,      y=64*    (x+    1  ),64   *(    1-      y     )       ;x<j    &&y<\n j&&z<            d[x    ][     y]&&   (d[x][y]     ,w       [x][      y]=z    ,(    8*     (1           +(      a*r+b+\n  e*s)/2)    /2).floor)};32.times{|i|4.times{|x|w[((u[i**3]+u[h/4+i]/4)*j+x[0])%j][(h/2+u[i*i])%1*j+x[1]]=5}};f=[1,1]\n      $><<27.chr+   ?[+f*  ';'+?H+(0..63)     .map{|y|x.map{|x|  v[w[x-=1  ][2*y]*8+w[x][2*y+  1]]}.join}*$/}\n"
+      }
+    },
+    "2022/03-mame": {
+      "year": "2022",
+      "dir": "03-mame",
+      "url": "https://github.com/tric/trick2022/tree/bb9bc225ed0c1a4122b2ea8131f091162175d1ba/03-mame",
+      "award": "Bronze \"Most anti-gravity\"",
+      "author": "Yusuke Endoh",
+      "argv": [],
+      "period": 1,
+      "files": {
+        "entry.rb": "2022;\"#\n\n.chars} {puts'TRICK+2022'\n        \\  {         ;\n#';$><< b\n   ?!\n};#{s=' ' #           0\n! s[0]? (   b=$<.read  ;'\n}            ub(      ,''}\n';a=            ''<<32\nb.lines      {puts( ?.. *(\nb.size)   .gsub(/./) {\nb.sub!(        /^#$`\\K(\\S)\n             /x,a)?$1:a }\n               .rstrip)}):\n      ( [ 12,1,12,11].\ncycle { | i | t = ( s *\n\n10<<\n10)*\n10+            %(\\e[A)*\n10\n10.             times{t[i*\n    _1  ] =  'TRICK+2022'[\n    _1  ]     };$><<t\n            sleep 1})\n               }\"\n"
+      }
+    },
+    "2022/04-tompng": {
+      "year": "2022",
+      "dir": "04-tompng",
+      "url": "https://github.com/tric/trick2022/tree/bb9bc225ed0c1a4122b2ea8131f091162175d1ba/04-tompng",
+      "award": "shinh award \"Most orderly code\"",
+      "author": "Tomoya Ishida (tompng)",
+      "argv": [],
+      "period": 200,
+      "files": {
+        "entry.rb": "rule = $*[00]&.to_i || 30\nh  ||= $*[01]&.to_i || 32\n[ % if % TRICK-2022 %% %]\n# ] if a /%{(?<a>)/ =~ %} if + %} - %[\n# } if b /%<(?<b>)/ =~ %> if - %> + %{\n# > if c /%+(?<c>)/ =~ %+ if + %+ - %<\n# + if d /%-(?<d>)/ =~ %- if - %- + %+\n# - if e f, g, h, / =~ %/ if def e(f, g, h, *) =\n# + if d /%-(?<d>)/ =~ %- if g.map! do rule.[] _1.join.to_i 2 end.!\n# > if c /%+(?<c>)/ =~ %+ if !(g = *[g[-1], *g, g[0]].each_cons(3))\n# } if b /%<(?<b>)/ =~ %> if puts(g.join.tr '01', ' #') || h > 0 &&\n# ] if a /%{(?<a>)/ =~ %} if !g ||= [*g = [0] * h, 1] + g if h -= 1\neval(File.read f ||= __FILE__)\n"
+      }
+    },
+    "2022/05-yhara": {
+      "year": "2022",
+      "dir": "05-yhara",
+      "url": "https://github.com/tric/trick2022/tree/bb9bc225ed0c1a4122b2ea8131f091162175d1ba/05-yhara",
+      "award": "",
+      "author": "Yutaka HARA",
+      "argv": [],
+      "period": 1000,
+      "files": {
+        "entry.rb": "%;;;;Symbol.define_method(:method_missing){|n|t=\"#{self}#{n[..-2]}\"; n[-1]==\"⠠\" &&\neval(t.unpack(\"U*\").map{((_1&64)/8+(_1&56)*2+(_1&135)).chr}*\"\"+t)||:\"#{self}#{n}\"}\n:⠥⠥⠥⠐⡝⠐⠒⡬⠽⠚⡘⠚⠘⠒⡂⡦⠐⡝⠐⡘⠙⡂⠴⠵⠶⠐⠶⠼⡐⠻⡑⠐⠓⡕⡞⠐⠫⠼⠺⡱⡶⠷⡂⠼⡝⡫⡭⡂⡴⡝⠻⡖⠳⡰⠱⠺⠻⡂⠶⡔⠺⡝⡴⡫⠘⡔⡦⡕⠙⡭⡔⡴⡫⡦⡕⠙⡖⡖⡭⡂.\n⠼⡜⡜⠒⡚⠓⡻⠶⡖⡲⡷⡱⡶⡽⡖⠒⡂⡒⠱⡔⡺⡝⠺⡖⠵⠱⠳⡰⡯⠻⡴⡱⠳⠵⡐⡦⡑⡖⡵⠱⠸⡐⠖⡚⡲⡷⡱⡶⡑⡂⠱⡖⠵⠱⠳⡰⡻⡼⡴⡼⠐⠼⡜⡜⠒⠓⡻⡴⡽⡖⠒⡽⡂⠼⡜⡜⠒⠓⡻⡺⡽.\n⠓⡻⠥⠥⠥⡽⠒⡂⠼⡖⡲⡷⡱⡶⡐⠒⡬⡶⠒⡑⡂⠵⡶⠴⡂⡠⠐⡝⠐⠕⠹⡻⠕⡛⡛⡛⡛⠫⡹⡵⠲⡷⡴⡖⠴⠵⠶⡱⡶⠵⡯⡵⠵⠼⡰⡷⠴⡐⡚⡵⠵⠼⡰⡷⠴⡯⡵⡱⠻⠻⡱⡶⠷⡑⡻⡼⡶⡼⠼⡝⠒.\n⠓⡻⠻⠵⡴⠶⡽⠓⡻⡶⡫⡖⡖⡕⠚⡭⡽⠒⡛⠐⡶⡫⡕⠙⡭⡝⡝⠒⡬⠽⠚⡘⠚⠘⠒⠐⠖⠖⡂⠵⠾⠱⡴⡐⠼⡖⠽⡶⠸⠱⠳⡳⡐⠒⠭⡒⠒⡑⡖⡵⠱⠸⡻⡐⡐⡯⠙⠖⠞⠜⡑⡗⡘⡓⡐⡯⠙⠖⠝⠞⡑.\n⡒⠚⡓⡐⡯⠙⠖⠙⠛⠝⡑⡑⡖⠳⡰⠺⡽⡒⠒⠒⡓⠼⡑⡼⡼⡚⠒⠓⡻⠻⠵⡴⠶⡽⠓⡻⡶⡽⠒⡽⡂⡽⡖⠷⠻⠽⠲⠐⠒⡬⡬⠽⠚⡘⠚⠘⠒⡔⠒⡬⠽⠚⡘⠚⠘⠒⡂⡠⡠⠐⡝⠐⡠⡖⠷⠻⠽⠲⠐⡗⡖.\n⡗⡔⠒⠐⠒⡂⠴⠵⠶⠐⠴⠵⠳⡐⠳⡑⡂⠺⠵⠼⠽⠺⡶⠐⠳⠐⡱⠶⠐⠳⡝⡝⠒⡚⠒⡼⡼⠳⡝⡝⠒⡖⠒⡂⠽⠐⡝⠐⠳⡖⠽⡶⠸⠱⠳⡳⡐⠒⠭⡒⠒⡑⡫⠘⡭⡂⡐⠽⠖⠞⠜⡑⡗⡘⡓⡐⠽⠖⠝⠞⡑.\n⡒⠚⡓⡐⠽⠖⠙⠛⠝⡑⡂⠵⡶⠴⡂⠴⠵⠶⠐⠺⠴⡐⠸⡸⡔⠐⠿⡔⠐⡰⡑⡂⡐⠘⡖⡖⡖⡰⡗⠜⡑⡖⠵⠱⠳⡰⡻⡼⠾⡼⡂⡐⠘⡖⡖⡖⠿⡗⠚⡑⡖⠵⠱⠳⡰⡻⡼⠽⡼⡂⡸⡝⠽⡒⠚⡛⡹⡝⠾⡒⠜.\n⡂⡳⡝⠸⡸⡫⡹⡭⡫⡸⡭⡂⡱⠶⠐⠫⠼⠺⡱⡶⠷⡝⡝⡝⡳⠐⡂⠸⠺⡱⡶⠼⠐⡳⡂⠵⡴⠻⡱⠶⠐⡳⡂⡶⡝⠸⡸⡫⡹⡭⡫⡸⡭⡼⠸⡸⡫⡹⡭⡫⡸⡓⠙⡭⡜⡜⠛⡼⡂⠸⡸⡫⡹⡓⠙⡭⡫⡸⡭⡜⡜.\n⠙⡼⠸⡸⡫⡹⡓⠙⡭⡫⡸⡓⠙⡭⡜⡜⠜⡼⡂⠸⡸⡫⡹⡓⠚⡭⡫⡸⡭⡜⡜⠚⡼⠸⡸⡫⡹⡓⠚⡭⡫⡸⡓⠙⡭⡜⡜⠝⡼⡂⠸⡸⡫⡹⡓⠛⡭⡫⡸⡭⡜⡜⠞⡼⠸⡸⡫⡹⡓⠛⡭⡫⡸⡓⠙⡭⡜⡜⠟⡂⠸.\n⠺⡱⡶⠼⠐⡫⠘⡸⠚⡘⠘⠘⡓⡶⡭⡖⠸⠱⠳⡳⡐⠒⠭⠒⡑⡂⠵⡶⠴⡂⡽⡂⠸⠽⠼⠻⡂⡽⡂⠵⡶⠴⡂⠴⠵⠶⠐⠺⠽⡶⡐⡸⡑⡂⠸⠺⡱⡶⠼⠐⠒⠕⠕⡬⡶⡬⠵⡫⠚⡢⠒⡂⠳⠳⡝⠶⠼⡐⡸⡖⠼.\n⡷⡯⠻⡑⡖⡴⡱⡶⠵⠻⡖⡵⠱⠸⡻⡯⠙⡖⠳⡰⡷⡵⠸⡖⠳⡰⠱⠺⠻⡽⡂⡵⠻⡝⠳⠳⡖⠶⡴⠱⠼⡯⡵⠱⠸⡻⡼⠺⡷⠿⡼⡂⡐⠘⡖⡖⠛⡑⡖⡵⠱⠸⡻⡼⡹⡹⡼⡂⠺⡷⠿⡖⠶⡴⠱⠼⡯⡵⠱⠸⡻.\n⡼⠳⡼⡂⡶⡝⠴⠵⠳⡐⠳⡑⡂⡱⠶⠐⡡⡶⠼⠵⠷⠵⠺⡝⡝⡝⡶⡂⡫⡶⡫⡹⡹⡓⠘⡭⡔⡶⡫⡹⡹⡓⠜⡭⡭⡂⠵⡴⠻⡱⠶⠐⡹⡹⡝⡝⠘⡂⡫⡶⡔⠘⡭⡂⠵⡴⠻⠵⡂⡫⠘⡔⠘⡭⡂⠵⡶⠴⡂⡽⡂.\n⡽⡂⡽⡂⠳⠺⡝⡵⠻⡖⡵⠱⠸⡻⡯⠙⡖⡵⠱⠸⡻⠘⡽⡽⡂⡰⡝⠳⠺⡖⠻⡱⡺⠵⡂⠿⡝⠳⠺⡫⠘⡭⡖⠻⡱⡺⠵⡂⠾⡝⡐⠘⡖⡖⡖⠿⡑⡖⠶⡴⠱⠼⡯⡵⠱⠸⡻⡼⡸⡼⡐⠘⡖⡖⡖⡰⡑⡖⡵⠱⠸.\n⡻⡼⡹⡼⡫⡸⡔⠐⡹⡭⡽⡽⡖⠻⡰⠽⠶⠶⡴⠵⡂⡶⡝⠙⡂⠴⡶⡝⠙⡖⠘⠚⠘⡂⡴⡷⡷⠸⠐⠴⡷⡂⠸⠺⡱⡶⠼⠐⠒⡬⠵⡫⠙⡛⠙⡠⠒⡂⡶⡖⠶⡴⡷⡷⠺⡖⠼⡱⡵⠵⠻⠐⠴⡷⡂⡸⡔⡹⡝⠾⡖.\n⠻⡰⡱⠶⠼⡂⠳⡝⡵⠻⡫⡹⡭⡫⡸⡭⡂⠳⠺⡫⡹⡭⡫⡸⡭⡝⠳⠐⡱⠶⠐⠳⡂⠾⡖⠵⡵⠸⠼⡹⡟⠖⠖⠲⠺⠵⠱⡳⡂⠵⡶⠴⡂⡶⡒⡝⠴⡶⡂⠸⠽⠼⠻⠐⡠⡠⡂⠺⠴⠐⠳⠺⡔⠿⡔⡰⡂⠻⡴⠵⠵.\n⠸⠐⠘⡖⠘⠙⡂⠲⠺⠵⠱⡳⠐⡱⠶⠐⠾⡖⠵⡵⠸⠼⡹⡟⡂⠵⡶⠴⡂⠸⠺⡱⡶⠼⠐⠒⡬⠵⡫⠙⡛⠙⡠⠒⡂⠸⠽⠼⠻⠐⡠⡂⠸⠽⠼⠻⠐⠳⠳⡖⡵⠱⠸⡐⠖⡚⡲⡷⡱⡶⡑⡂⠵⡶⠴⡂⠺⠽⡶⠐⡚⠠\n"
+      }
+    },
+    "2022/07-lonelyelk": {
+      "year": "2022",
+      "dir": "07-lonelyelk",
+      "url": "https://github.com/tric/trick2022/tree/bb9bc225ed0c1a4122b2ea8131f091162175d1ba/07-lonelyelk",
+      "award": "matz award \"Most reactive and diffusive\"",
+      "author": "Sergey Kruk",
+      "argv": [],
+      "period": 1000,
+      "files": {
+        "entry.rb": "$q=%w[$w&&!$s&&exit;W=130;H=80;HS=40;puts(q=\"$q=%w[#$q].join;at_exit{eval($q)}\".chars.each_slice(W).map(&:join).join(\"\\n\"));$s&&$w\n&&(puts('$w=\"'+$w+?\"+\";at_exit{$s=#$s}\\n#{q}\")||exit);srand($s||=Random.new_seed);f=0.03+0.03*rand;k=0.057+0.006*rand;g=32.chr+\".:\n-=+*#%@\";mc=800+400*rand;spt=(1..(3+5*rand)).map{{x:(W*rand).floor,y:(H*rand).floor,r2:(10+10*rand)**2}};z=(0...H).map{|y|(0...W).\nmap{|x|{a:1.0,b:spt.any?{|s|s[:r2]>=(x-s[:x])**2+(y-s[:y])**2}&&1.0||0.0}}};n=(1..H).map{(1..W).to_a};$l=->(v,x,y,s){(l=x-1)<0&&l=\nW-1;(r=x+1)>=W&&r=0;(t=y-1)<0&&t=H-1;(b=y+1)>=H&&b=0;0.2*(v[y][r][s]+v[y][l][s]+v[t][x][s]+v[b][x][s])+0.05*(v[t][r][s]+v[t][l][s]\n+v[b][r][s]+v[b][l][s])-v[y][x][s]};print('$w=\"');pc=4;mc.to_i.times{|c|(0...W).map{|x|(0...H).map{|y|la=$l.call(z,x,y,:a);lb=$l.c\nall(z,x,y,:b);a=z[y][x][:a];b=z[y][x][:b];n[y][x]={a:(a+1.0*la-a*b*b+f*(1-a)).clamp(0,1),b:(b+0.5*lb+a*b*b-(k+f)*b).clamp(0,1)}}};\nz,n=[n,z];((c+=1)/mc*W).floor>pc&&(pc+=1)&&print(?.)};puts(?.*(W-pc));dmi,dma=z.map{|l|l.map{|v|v[:a]-v[:b]}.minmax}.flatten.minma\nx;z.each_slice(H/HS){|l|W.times{|x|sum=l.inject(0.0){|a,l|l[x,1].inject(a){|s,v|s+((v[:a]-v[:b]-dmi)/dma)}};print(g.chars[(sum*W*H\nS*g.size/(W*H)).clamp(0,g.size-1).floor])};puts};ft=?\"+\";at_exit{$s=#$s}\";puts(?.*(W-ft.size)+ft+10.chr+q)].join;at_exit{eval($q)}\n"
+      }
+    },
+    "2022/08-yhara": {
+      "year": "2022",
+      "dir": "08-yhara",
+      "url": "https://github.com/tric/trick2022/tree/bb9bc225ed0c1a4122b2ea8131f091162175d1ba/08-yhara",
+      "award": "",
+      "author": "Yutaka HARA",
+      "argv": [],
+      "period": 5,
+      "files": {
+        "entry.rb": "module Kumimoji\n  class UnitMismatch < StandardError; end\n\n  class Value\n    def initialize(amount, unit)\n      @amount, @unit = Rational(amount), unit\n    end\n    attr_reader :amount, :unit\n\n    def ==(other)\n      @amount == other.amount && @unit == other.unit\n    end\n\n    %i(+ -).each do |o|\n      define_method o do |other|\n        raise UnitMismatch if other.unit != @unit\n        Value.new(@amount.send(o, other.amount), @unit)\n      end\n    end\n\n    %i(* /).each do |o|\n      define_method o do |other|\n        case other\n        when Value\n          raise UnitMismatch if other.unit != @unit\n          @amount.send(o, other.amount)\n        when Numeric\n          Value.new(@amount.send(o, other))\n        else\n          raise TypeError, \"invalid arg for #{o}: #{other.inspect}\"\n        end\n      end\n    end\n\n    def to_s\n      \"#{@amount.to_f}#{@unit}\"\n    end\n\n    def inspect\n      \"#<Kumimoji::Value #{@amount} #{@unit}>\"\n    end\n  end\n\n  refine Numeric do\n    %w(㌰ -12 ㌨ -9 ㍃ -6 ㍉ -3 ㌢ -2 _ 0 ㌥ 1 ㌔ 3 ㍋ 6 ㌐ 9).each_slice(2) do |m, s|\n      %w(㍍ ㌘ ㌃ ㍑ ㍗).each do |u|\n        define_method \"#{m if m != '_'}#{u}\" do\n          Value.new((10r ** s.to_i) * self, u)\n        end\n      end\n    end\n    \n    %w(\n      1 ㌅ = 2.54 ㌢㍍\n      1 ㌳ = 30.48 ㌢㍍\n      1 ㍎ = 0.9144 ㍍\n      1 ㍄ = 1609.344 ㍍\n      1 ㍀ = 453.6 ㌘\n      1 ㌎ = 3.785_412 ㍑\n      1 ㌴ = 35.239_070_166_88 ㍑\n      1 ㌭ = 158.987_294_928 ㍑\n      1 ㌶ = 100 ㌃\n      1 ㌧ = 1000 ㌔㌘\n      1 ㍌ = 1_000_000 ㌧\n      1 ㌋ = 1852 ㍍\n    ).each_slice(5) do |_, name, _, amount, unit|\n      define_method name do\n        amount.to_r.send(unit)\n      end\n    end\n\n    alias ㌖ ㌔㍍\n    alias ㌕ ㌔㌘\n    alias ㌗ ㌔㍗\n    alias ㍈ ㍃㍍ \n    alias ㍏ ㍎ \n  end\nend\nusing Kumimoji\n\na = 1.㌢㍍\nb = 10.㍉㍍\n\np a == b\nputs \"a + b = #{a + b}\"\nputs\n\na = 1.㌋\nb = 1.㍄\nprintf \"1㌋ ≒ %f㍄\\n\", a/b\nputs\n\n%w(㌅ ㌳ ㍎ ㍄).each_cons(2) do |x, y|\n  puts \"1#{y} is #{1.send(y) / 1.send(x)}#{x}\"\nend\n"
+      }
+    },
+    "2022/10-jimlock": {
+      "year": "2022",
+      "dir": "10-jimlock",
+      "url": "https://github.com/tric/trick2022/tree/bb9bc225ed0c1a4122b2ea8131f091162175d1ba/10-jimlock",
+      "award": "mame award \"Most calculating\"",
+      "author": "SAITOH Jinroq",
+      "argv": [],
+      "period": 5,
+      "files": {
+        "entry.rb": "puts(\n  {\n    2*0-2-2 => 2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2,\n    2/2+0*2 => 2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2+2+2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0,\n    2+2/2+0 => 2*2*2+0+2-2/2+0+2*2*2+0+2*2*2+0-2+2+2+0+2*2*2+0+2+2+2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2,\n    0*2+2*2 => 0+2*2*2+0+2+2+2+0+2+2+2+0+2+2+2+0+2+2+2+0+2+2+2+0+2+2+2+0+2+2+2+0+2*2*2+0+2*2*2+0+2/2,\n    2*0*2*2 => 2+0+2*2*2+0+2*2*2+0+2*2+2+0+2-2/2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2,\n    2/2+0-2 => 2*2+0+2*2*2+0+2*2*2+0+2*2*2+0-2-2-2+0-2-2-2+0+2+2+2+0+2+2+2+0+2*2*2+0+2*2*2+0+2+2+2+0,\n    2*2*2+0 => 2*2*2+0-2*2*2+0+2-2*2+0+2*2*2+0-2-2-2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2,\n    0<2|2-2 => 0+2+2+2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0-2*2*2+0-2*2*2+0+2*2,\n    2<0|2-2 => 2+0-2*2*2+0-2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2*2*2+0+2+2+2+0+2,\n  }.map { _2.chr }.join)\n"
+      }
+    },
+    "2025/01-omoikane": {
+      "year": "2025",
+      "dir": "01-omoikane",
+      "url": "https://github.com/tric/trick2025/tree/e6ad6afe1db80e5149db90b2445773fd0a4f3853/01-omoikane",
+      "award": "1st \"Most revolutionary\"",
+      "author": "Don Yang",
+      "argv": [
+        "entry.rb"
+      ],
+      "period": 50,
+      "files": {
+        "entry.rb": "            a=+Math::PI/13\n          #Z---z';#za-mRUBY\n         #A-ZaA-Mn--\\[+>+>++\n         '\"N-Z(\\++\\[->++++@\"\n        b=\\[->+>     +>+>\\[h_\n        p%{}             eact\n       zoraq  ;%{   GF.  rin);\n       %{eb} r   A R   p *\"\"\\]\n      <<<{{{             }<\\]<b\n     ]<l(%w|    }   ;    a;a=%Y/\n    evar{|c)}    <][    #pgny\\W{f\n    chaa,b)]>++[     ->+>>>>>[40v\n   .tr(= ' ;eval(%w{r=u=b= y =0;%{\n  (ct;c ) ; ] <<->--<<< < < ] >>[>,\n exi}; a * = A RGV.siz e > 0 ? -1:1;\n z=[] ; A R G F .ea c h _ l i n e{|i\n|i.eac h _ g r aph e m e _ c l u ster\n{|j|i f ( k = j.o r d ) < 3 3 ; r+=k<\n32?k==9? 8 - r%8 : k = = 1 0 | |k==13\n?[u+=1,-r][ 1]: 0 : 1 ; e lse;z+=[[u,\nr,j]];b+=r;y+=u;r+=1;end;}};if(s=z.si\nze)>0;b/=s;y/=s;m,n=z[0];i=Math::tan(\na/2);j=Math::sin(a);z.map!{|d|p=d[1]-\nb;q=d[0]-y;p-=(i*q).round;m=[m,q+=(j*\n p).round].min;n=[n,p-=(i*q).round].\n  min;[q,p,d[2]]};r=n;u=m;z.sort.eac\n   h{|d|p,b=d;r=(u<p)?n:r;print\"\\n\"\n    *(p-u),\"\\40\"*(b-r),d[2];u=p;r=\n     b+1};print\"\\n\";end}*\"\");%(]>\n       \"tyvuts(}}.--.>--.>+.<++'\n         )b\\40\"gena.(c)2025<<<\n           #)#ehol\"\"+a*.^_^\n"
+      }
+    },
+    "2025/05-tompng": {
+      "year": "2025",
+      "dir": "05-tompng",
+      "url": "https://github.com/tric/trick2025/tree/e6ad6afe1db80e5149db90b2445773fd0a4f3853/05-tompng",
+      "award": "5th \"Most maintainable\"",
+      "author": "Tomoya Ishida",
+      "argv": [],
+      "period": 100,
+      "files": {
+        "entry.rb": "module ReadableFizzBuzz\n  module Chain\n  end\nend\n\ninclude ReadableFizzBuzz\n\nChain::Itself = Chain\n\nmodule Chain::Itself\n  module Void\n    A = B = C = D = E = F = G = H = I = J = K = L = M = Void\n    N = O = P = Q = R = S = T = U = V = W = X = Y = Z = Void\n\n    module Set\n    end\n\n    module Put\n    end\n\n    module WriteBack\n    end\n\n    module Not\n      include Void\n    end\n  end\n\n  module Off\n    include Void\n  end\n\n  module Nil\n    A = B = C = D = E = F = G = H = I = J = K = L = M = Off\n    N = O = P = Q = R = S = T = U = V = W = X = Y = Z = Off\n  end\n\n  module Next\n    include Nil\n  end\n\n  module Current\n    include Nil\n\n    Not = Off\n    Set = Put = Next\n    WriteBack = Current\n  end\n\n  True = If = Current\n  On = Next\n\n  module On\n    INT = 1\n    FIZZ = 'Fizz'\n    BUZZ = 'Buzz'\n    PREFIX = '0b'\n    FORMAT = \"%d%s%s\\n\"\n    NEXT = __FILE__\n  end\n\n  module Off\n    INT = 0\n    FIZZ = BUZZ = nil\n    PREFIX = '0b1'\n    FORMAT = \"%2$s%3$s\\n\"\n    NEXT = '/dev/null'\n    Not = True\n  end\n\n  module Initial\n    C = D = True\n  end\n\n  module ReadableFizzBuzz::Chain::Current\n    include Initial\n  end\n\n  If::C::Set::E = If::E::Set::F = If::F::Set::C = On\n  If::D::Set::G = If::G::Set::H = If::H::Set::I = If::I::Set::J = If::J::Set::D = On\n  If::F::Not::J::Not::Set::B = On\n  If::K::Not::Set::K = On\n  If::K::WriteBack::L = True\n  If::L::Not::M::Set::M = On\n  If::L::M::Not::Put::M = On\n  If::L::M::WriteBack::N = True\n  If::N::Not::O::Set::O = On\n  If::N::O::Not::Put::O = On\n  If::N::O::WriteBack::P = True\n  If::P::Not::Q::Set::Q = On\n  If::P::Q::Not::Put::Q = On\n  If::P::Q::WriteBack::R = True\n  If::R::Not::S::Set::S = On\n  If::R::S::Not::Put::S = On\n  If::R::S::WriteBack::T = True\n  If::T::Not::U::Set::U = On\n  If::T::U::Not::Put::U = On\n  If::T::U::WriteBack::V = True\n  If::V::Not::W::Set::W = On\n  If::V::W::Not::Put::W = On\n  If::V::W::WriteBack::X = True\n  If::X::Not::Y::Set::Y = On\n  If::X::Y::Not::Put::Y = On\n  If::X::Y::WriteBack::Z = True\n  If::Z::Not::Set::A = On\nend\n\nmodule Chain::Chain\n  Current = Chain::Next\nend\n\ninclude Chain\n\nmodule Chain::Current\n  NUMBER = A::PREFIX, Y::INT, W::INT, U::INT, S::INT, Q::INT, O::INT, M::INT, K::INT\n  printf B::FORMAT, NUMBER.join, C::FIZZ, D::BUZZ\n  load A::NEXT\nend\n"
+      }
+    },
+    "2025/06-mame": {
+      "year": "2025",
+      "dir": "06-mame",
+      "url": "https://github.com/tric/trick2025/tree/e6ad6afe1db80e5149db90b2445773fd0a4f3853/06-mame",
+      "award": "flagitious award \"Best bonus\"",
+      "author": "Yusuke Endoh",
+      "argv": [
+        "trick.txt"
+      ],
+      "period": 5,
+      "files": {
+        "entry.rb": "o=j=u=-~hash-hash;w=u+v=u+u;t=n=w*v*v;f=->b,a=[]{b>w+v+v ?f[b-w-i=b==n-u||+\nb>n+w ?w:v,a<<i]:(a+[f,:@TRICK,n,[u],[v],[w],[w,-v],[u]*v][b]).shuffle.map(\n&j)};t=+'1$~<e\";:';k=->a=:TR,h=((2025_04)),z,&b{s=a.size;h&&s-=u;b[s,s-v]+z\n};t+=\"nilselfalse/((\";;g=:IC[(t<<050<<+98;j=false ||->x{t[x*w+v+w,v+x]};u)]\nt<<\")|(c|(m))|r|(g|(y)\"++:K![u+u,235711r];pp nil+fork unless(l,d,*a=t.chars\n);t+='))\\2*)(($)|[^y'+g;!:\"\";a=a[013& +17..];nil;t+=(def+;end;u+0e1||2e3;b,\ne,*a=a;'brgm\\n]|()');q,o,*a=(z=t[+19..+23*w];nil||a);not y=d+b;(4.5-6.7);z,\ns=eval(z+')|\\S/i'),eval(y).read;p,_,i=a||se|false|f;;END{(not w-890e+9+w);s\n.display &&`\\/`};s.gsub!(z){_,a,x,b,c,m,g,y,_,z,h=*(p!unless(u);8.7*6.5;;[*\neval(t[u,v])]);a ?k.[](a,h,z||o){|s,a|s<(b ?u:(c)?w:v)?o*s:(g)?(4e3;;2e1 ||\n!_TRICK_2025_!;y ?p:d)+i*(s-u):b ?l*s:m ?l+e+l*a:c ?f[s]*o:x ?q+o*a+q:o}:o}\n",
+        "trick.txt": "\n YYYYYYY  BBBBBBB   CCCCC   GGGGGG   MMM  MMM\n   YYY    BBB  BBB   CCC   GGG  GGG  MMM MMM\n   YYY    BBBBBBB    CCC   GGG       MMMMMM\n   YYY    BBB  BBB   CCC   GGG  GGG  MMM MMM\n   YYY    BBB  BBB  CCCCC   GGGGGG   MMM  MMM\n\n      wwwwww    wwwwww   wwwwww   wwwwwww\n          www  www  www      www  www\n       wwwww   www  www   wwwww   wwwwww\n      www      www  www  www          www\n      wwwwwww   wwwwww   wwwwwww  wwwwww\n\n                  RRRRRRRRRRR\n               RRRRRRRRRRRRRRRRR\n             RRRRRRRRRRRRRRRRRRRRR\n               RRRRRRRRRRRRRRRRR\n                 RRRRRRRRRRRRR\n                   RRRRRRRRR\n                     RRRRR\n\n"
+      }
+    },
+    "2025/07-ko1": {
+      "year": "2025",
+      "dir": "07-ko1",
+      "url": "https://github.com/tric/trick2025/tree/e6ad6afe1db80e5149db90b2445773fd0a4f3853/07-ko1",
+      "award": "shinh award \"Most it-tensive\"",
+      "author": "Koichi Sasada",
+      "argv": [],
+      "period": 5,
+      "files": {
+        "entry.rb": "\nit's a celebration of the extra=power of the *IT* keyword & Ruby 3.4 Pm(^_^)m;?'''\n\nit{it(it){it{it(it){it{it(it){it}}}}}};it{it(it){it{it}}};it{it(it){it{it{it{it}}}\n}};it{it};it{it{it(it){it{it{it{it{it}}}}}}};it{it{it(it){it}}};it{it(it){it{it}}}\nit{it{it}};it{};it{it(it){it{it}}};it{it{it{it(it){it{it{it{it}}}}}}};it{it{it(it,\n){it{it(it){it{it}}}}}};it{it{it{it{it(it){it{it{it}}}}}}};it{it{it{it(it){it(it){\nit}}}}};it{it{it(it){it(it){it(it){it(it){it}}}}}};it{it{it(it){it{it(it){it{it{it\n}}}}}}};it{it(it){it{it(it){it{it(it){it}}}}}};it{it(it){it{it}}};it{it(it){it{it{\nit{it}}}}};it{it};it{it{it{it(it){it}}}};it{it(it){it(it){it{it}}}};it{it(it){;it(\nit){it{it(it){it{it{it}}}}}}};it{it};it{it{it{it(it){it(it){it}}}}};it{;it(it){it{\nit(it){it(it){it}}}}};it{it{it{it(it){it{it{it{it}}}}}}};it{it{it{it(it){it(it){it\nit{it}}}}}};it{it{it{it(it){it}}}};it{it(it){it(it){it{it{it{it{it}}}}}}};it{it(it\n){it{it}}};it{it(it){it(it){it(it){it(it){it(it){it}}}}}};it{it{it(it){it(it){it}}\n}};it{it(it){it{it(it){it}}}};it{it(it){it(it){it(it){it(it){it}}}}};it{;it{it{it{\nit(it){it{it{it}}}}}}};it{it(it){it(it){it(it){it{it(it){it}}}}}};it{it(it){it(it,\n){it(it){it{it(it){it}}}}}};it{it(it){it{it}}};it{it{it{it{it(it){it}}}}};it{it{it\nit{it(it){it}}}};it{it(it){it(it){it{it}}}};BEGIN{def to_str()=It.map{@it[+it]}*''\ndef it(it=it,&iT)=(iT)?(its=iT[self.it]||$.;caller.any?{/#it'/=~_1}?(its*2)+(it||0\n):It<<its):(it)?defined?(@it)?it(it):@it=it:1;*It=*it};it,it=it;it=it&it|it^it=>it\n\nPlease eval itself and now what time is it?\n\nAs you can see the it keyword is very legible.\n\nThis is it!\n"
+      }
+    },
+    "2025/08-beta_chelsea": {
+      "year": "2025",
+      "dir": "08-beta_chelsea",
+      "url": "https://github.com/tric/trick2025/tree/e6ad6afe1db80e5149db90b2445773fd0a4f3853/08-beta_chelsea",
+      "award": "yhara award \"Most natural\"",
+      "author": "beta_chelsea",
+      "argv": [],
+      "period": 1000,
+      "files": {
+        "entry.rb": "\n                    eval(\n                   %w(S=40;L\n                  =60;P=L/2.0;                             CX=((S\n                  *2+1)/2).floor                        ;CY=((S+1)/\n                  2).floor;f=0;k=                      0;loop()do;p\n                  ps=[];s=(0...(S+1                 )).map{(\"\\s\"*S*\n                   2)+\"\\s\"};(f.zero?              )&&($x2=rand(3..2\n                   0);$y2=rand(3..20            );$x3=rand(10..20);\n                    $pn=ARGV[0]&.to_i          ||rand(3..8);$cl=(3\n                     1..37).to_a.sampl        e.to_s;);$pn.times{\n                       |p|r=Math::PI/1       80*(360/$pn*p+(f+k)\n                        *5);cr=Math.cos     (r);sr=Math.sin(r)\n                          ;d=f<P;y2c=(d    )?($y2/P*f):($y2-\n                            $y2/P*(f-P))  ;x2c=(d)?($x2/P*\n                             f):($x2-$x2  /P*(f-P));x3c\n                                =(d)?($x 3/P*f):($x3\n                -$x3/P*(f-P));a=[];b=[];(0..40).ea\n         ch{|div|t=0.025*div;x=(2*(1-t)*t*x2c)+((t\n      **2)*x3c);ya=(2*(1-t)*t*y2c);a<<[x*cr-ya*sr,x*sr+ya*cr]\n    ;yb=(2*(1-t)*t*(y2c*-1));b<<[x*cr-yb*sr,x*sr+yb*cr];};pps<<a;p\n  ps<<b;};pps.each{|ps|ps.each.wi th_index{|p,i|ey=(p[1]).floor+CY;ex\n =(p[0]*2).floor+CX;if(!(ey>(s.    length-1  ))&&!(ex>s[0].length-1))the\nn;if(i==0)then;s[ey][ex]=\"*\"      ;else;dy=(   p[1]-ps[i-1][1]);dx=(p[0]-p\n   s[i-1][0]);(dx.zero?)         &&(m=\"!\");de     c=((p[1].round(1)-p[1].flo\n         or)*10).t              o_i;m||=(\"```        TRICK2025\"[dec])||\",\";(m\n                                =~/\\w/)&&(m=\"          *;\"[(dy/dx).round]||'l\n                               ');s[ey][ex]=m              ;end;end;};};pri\n                              nt\"\\e[2J\";print                   \"\\e[\"+$cl\n                              +\"m\";print\"\\e[1\n                              ;1H\"+s.join(\"\\n\n                              \");(f>P&&k<20)?\n                              (k+=1):(f+=1);\n                              (f>L)&&(f=0;k=\n                              0;);sleep(0.03\n                               );end;)*\"\");\n                                RubyKaigi\n                                 @Matsuy\n                                  ama!\n"
+      }
+    },
+    "2025/11-shinh": {
+      "year": "2025",
+      "dir": "11-shinh",
+      "url": "https://github.com/tric/trick2025/tree/e6ad6afe1db80e5149db90b2445773fd0a4f3853/11-shinh",
+      "award": "matz award \"Best fadeaway\"",
+      "author": "Shinichiro Hamaji",
+      "argv": [
+        "entry.rb"
+      ],
+      "period": 5,
+      "files": {
+        "entry.rb": "w,     y=\" n\\o\",?p*2\n      m,  e,d,  *p=  g=\n   j= my=[[],*?`..?z]\n        t=[?d+   ?i+\n   ?s ,y+?e, ?r ]* z=g[2]\n         h=   r=:\"#{[ (x=\n->{_1*\", \"}; ?r),  ?v,k=\n      my[19,2]*\"\",?!]*\n   j[6]}\";   o=    [?g+\n\" #{(\"m\"+\"e\"+?r+\"#{  5=>f\n    }\").then(&r)}\"+z, k[1\n]+\" \",\"\"];  $o=  \" #{g[24\n           ]}orl\"+   g[ f\n];  s=my[7]+ ?r+ p[13]\n$><< \"# the #{  []=>v\n            d }l\\p#{\n}\"+    [\"h#{d  }b#{  g[ 6\n      ]}t \",\n   \"s \"+t,?n +      \"g \"+\n    s]*          \"i\" +\n     \"m the#$o.#$/\"\n ([*$<].then(&r)+[ z]).\n    sum{            v+=\n (c=(_1.then(&:\"#{\n ?c     }h#{d}r#{p[17\n]}\"      )&[d]+  p)-v)\n$q&&  m<<[_1[1]?_1:\"\",\n  c[0]?   \"# #{        x[\n  c]   } h#{d\n   }s #{t}e\\d #{ p\n    s}m the#$o.#$/\":\"\"]\n$q=      $en=->{$><<\"#\"+\nw+    [\"th\",*o]*(?i+\nw[1])+\" the#$o.#$/\"}\n   0};m.then(\n        &h).\n    sum([]) do\n $><<(m=_1)+\n    (u=_2)&&\n             o\n          end\n         $en[]\n          ?n\n"
+      }
+    },
+    "2025/13-yoshi-taka": {
+      "year": "2025",
+      "dir": "13-yoshi-taka",
+      "url": "https://github.com/tric/trick2025/tree/e6ad6afe1db80e5149db90b2445773fd0a4f3853/13-yoshi-taka",
+      "award": "leonid award \"Most harmful\"",
+      "author": "yoshi-taka",
+      "argv": [],
+      "period": 5,
+      "files": {
+        "entry.rb": "#==============================================================================\n#  作成日    : 2004/01/5\n#  (Created on: Jan 5, 2004)\n#  改修者    : Real Programmer\n#  (Modified by: Real Programmer)\n#  備考      : 自己参照コードを用いた実験的実装\n#  (Note: experimental implementation using self-referential code.)\n#==============================================================================\n\n#----------------------------------------------------------------------\n# 関数: goto\n#  説明:\n# Func: goto\n#   Desc:\n#  引数:\n#    @iTargetLine  - (Integer) 実行開始行番号 (1始まり)\n#                     (Target starting line number (1-indexed))\n#    @b     - (Binding) 評価コンテキスト\n#                     (Evaluation context)\n#----------------------------------------------------------------------\nstrTemp=\"\"\narrLines=[]\ndef goto(iTaragetLine, b = TOPLEVEL_BINDING)\n\n    strTemp = File.read(__FILE__)\n    arrLines = strTemp.lines\n\n    if 1 > iTaragetLine || iTaragetLine > arrLines.size\n        raise \"invalid line: #{iTaragetLine}\"\n    end\n\n    strNewCode = arrLines[(iTaragetLine - 1)..-1]*\n    'Go To Statement Considered Harmful'[//]\n# print strNewCode\n    eval(strNewCode, b, __FILE__, iTaragetLine)\n\n    exit %w!Go To Statement Considered Harmful![0].to_i\n    Go To Statement Considered Harmful\n    %!\n    goto 96\n    def !\nend\n#==============================================================================\n#  メインルーチン開始\n#  (Main Routine Start)\n#==============================================================================\n\n# フラグ変数にtrueを設定する\n# (Set the flag variable to true)\nbFlag= true\ni=0\n# 2025/01/13 Real Programmer 修正\n# (Revision: January 13, 2025 by Real Programmer)\n# goto 17\ngoto 65\nGo To Statement Considered Harmful\n\n💍 Treasury 🧈 宝部屋 💰\n🧈🧈🧈🧈🧈💰💰💰💰💰💰\n\ngoto(91){You got 👑💰💎} and\nGoto Stmt Considered Harmful\n💰💰💰💰💰💰🧈🧈🧈🧈🧈\n🪙 宝部屋 🧈 Treasury 🗝️\n\n# 条件分岐で真偽値の比較\n# (Conditional branch: comparing boolean values)\nif(true==bFlag)\n    goto 78\n    Go To Statement Considered Harmful\nelse\n    Go To Statement Considered Harmful\n<<goto\n\n    goto 40;if fi\ngoto\nend\n\n\nif(10>i)\n    i+=1\n    ++i\n    puts \"increment #{i} times\"\n    goto 78 or rand(100)\nelse\n    goto(%\"Go To Statement Considered Harmful\"[20].ord-5-10)\nend\nGo To Statement\n                Considered Harmful\ngoto(__LINE__-30){Go To Statement Considered Harmful}\n\n# fix よくわからないけど動いているので直さないこと\n# Not sure why it works; don’t touch it.\n\ngoto 99\nputs \"Considered Harmful\"\n__END__\n\nputs \"Go To Statement\"\nGo To Statement Considered Harmful nonetheless goto 74\n"
+      }
+    }
+  }
+}

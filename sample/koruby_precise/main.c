@@ -2960,9 +2960,6 @@ main(int argc, char *argv[])
         { const char *const bt = getenv("KORUBY_BONSAI_TRACE"); if (bt && atoi(bt) > 0) korb_bonsai_trace_start(c->vm, ast, (uint32_t)atoi(bt)); }
 #endif
         RESULT r = EVAL(c, ast, toplevel_cursor);
-#if KORB_BONSAI_TRACE
-        korb_bonsai_trace_end(c->vm);
-#endif
         clock_gettime(CLOCK_MONOTONIC, &t1);
         {   /* the main thread's Fiber scheduler runs to completion before at_exit (CRuby) */
             extern RESULT korb_fiber_thread_end(CTX *, korb_value *);
@@ -3010,6 +3007,9 @@ main(int argc, char *argv[])
             toplevel_cursor[4] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Thread", 6));
             (void)korb_send(c, toplevel_cursor + 5, korb_intern_lit(c->vm, "__terminate_all", 15), 0, 0);   /* errors there are dropped (CRuby) */
         }
+#if KORB_BONSAI_TRACE
+        korb_bonsai_trace_end(c->vm);   /* after at_exit: some programs do their work there */
+#endif
         bool sig_quiet = false;
         const int die_sig = handler_sig > 0 ? handler_sig : uncaught ? korb_uncaught_signo(c, toplevel_cursor[0], &sig_quiet) : 0;
         /* CRuby reports the uncaught exception AFTER at_exit, even when a handler called exit or abort

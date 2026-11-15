@@ -159,13 +159,40 @@ button.glow { background: #4a3a1c; border-color: #8a6a2c; }
         <option value="code:nbody:200" data-i18n="s_nbody"></option>
         <option value="src:data/rubyboy_run.txt:10000" data-i18n="s_rubyboy"></option>
         <option value="src:data/optcarrot_run.txt:10000" data-i18n="s_optcarrot"></option>
-        <option value="trick:01" data-i18n="s_trick01"></option>
-        <option value="trick:05" data-i18n="s_trick05"></option>
-        <option value="trick:06" data-i18n="s_trick06"></option>
-        <option value="trick:07" data-i18n="s_trick07"></option>
-        <option value="trick:08" data-i18n="s_trick08"></option>
-        <option value="trick:11" data-i18n="s_trick11"></option>
-        <option value="trick:13" data-i18n="s_trick13"></option>
+        <optgroup label="TRICK 2025">
+          <option value="trick:2025/01-omoikane" data-i18n="t:2025/01-omoikane"></option>
+          <option value="trick:2025/05-tompng" data-i18n="t:2025/05-tompng"></option>
+          <option value="trick:2025/06-mame" data-i18n="t:2025/06-mame"></option>
+          <option value="trick:2025/07-ko1" data-i18n="t:2025/07-ko1"></option>
+          <option value="trick:2025/08-beta_chelsea" data-i18n="t:2025/08-beta_chelsea"></option>
+          <option value="trick:2025/11-shinh" data-i18n="t:2025/11-shinh"></option>
+          <option value="trick:2025/13-yoshi-taka" data-i18n="t:2025/13-yoshi-taka"></option>
+        </optgroup>
+        <optgroup label="TRICK 2022">
+          <option value="trick:2022/03-mame" data-i18n="t:2022/03-mame"></option>
+          <option value="trick:2022/04-tompng" data-i18n="t:2022/04-tompng"></option>
+          <option value="trick:2022/05-yhara" data-i18n="t:2022/05-yhara"></option>
+          <option value="trick:2022/07-lonelyelk" data-i18n="t:2022/07-lonelyelk"></option>
+          <option value="trick:2022/08-yhara" data-i18n="t:2022/08-yhara"></option>
+          <option value="trick:2022/10-jimlock" data-i18n="t:2022/10-jimlock"></option>
+        </optgroup>
+        <optgroup label="TRICK 2018">
+          <option value="trick:2018/02-mame" data-i18n="t:2018/02-mame"></option>
+          <option value="trick:2018/06-mame" data-i18n="t:2018/06-mame"></option>
+          <option value="trick:2018/09-yhara" data-i18n="t:2018/09-yhara"></option>
+          <option value="trick:2018/11-tompng" data-i18n="t:2018/11-tompng"></option>
+        </optgroup>
+        <optgroup label="TRICK 2015">
+          <option value="trick:2015/ko1_2" data-i18n="t:2015/ko1_2"></option>
+          <option value="trick:2015/ksk_1" data-i18n="t:2015/ksk_1"></option>
+          <option value="trick:2015/ksk_2" data-i18n="t:2015/ksk_2"></option>
+          <option value="trick:2015/monae" data-i18n="t:2015/monae"></option>
+          <option value="trick:2015/unak" data-i18n="t:2015/unak"></option>
+        </optgroup>
+        <optgroup label="TRICK 2013">
+          <option value="trick:2013/kinaba" data-i18n="t:2013/kinaba"></option>
+          <option value="trick:2013/yoshi-taka" data-i18n="t:2013/yoshi-taka"></option>
+        </optgroup>
       </select>
     </div>
     <div id="msg" hidden></div>
@@ -176,7 +203,7 @@ button.glow { background: #4a3a1c; border-color: #8a6a2c; }
     <div class="ctl"><label for="hue" data-i18n="hue"></label><select id="hue"><option value="warm" selected data-i18n="h_warm"></option><option value="cool" data-i18n="h_cool"></option><option value="leaf" data-i18n="h_leaf"></option><option value="sakura" data-i18n="h_sakura"></option><option value="rainbow" data-i18n="h_rainbow"></option><option value="orange" data-i18n="h_orange"></option><option value="pale" data-i18n="h_pale"></option></select><span></span></div>
     <div class="ctl"><label for="decay" data-i18n="decay"></label><input type="range" id="decay" min="0.05" max="3" step="0.05" value="0.5"><output id="decayv"></output></div>
     <div class="ctl"><label for="period" data-i18n="period"></label><select id="period">
-      <option value="5" data-i18n="per" data-n="5"></option><option value="20" data-i18n="per" data-n="20"></option><option value="50" selected data-i18n="per" data-n="50"></option><option value="100" data-i18n="per" data-n="100"></option>
+      <option value="1" data-i18n="per" data-n="1"></option><option value="2" data-i18n="per" data-n="2"></option><option value="5" data-i18n="per" data-n="5"></option><option value="20" data-i18n="per" data-n="20"></option><option value="50" selected data-i18n="per" data-n="50"></option><option value="100" data-i18n="per" data-n="100"></option>
       <option value="200" data-i18n="per" data-n="200"></option><option value="500" data-i18n="per" data-n="500"></option><option value="1000" data-i18n="per" data-n="1000"></option><option value="10000" data-i18n="per" data-n="10000"></option>
     </select><output data-i18n="nextRun"></output></div>
     <div id="runstat"></div>
@@ -231,9 +258,18 @@ const I18N = {
     s_raytrace: "ASCII ray tracer (Vec operators)", s_maze: "dig a maze, solve it breadth-first", s_editdist: "edit distance (dynamic programming)",
     s_exceptions: "unwinding (rescue, ensure, retry, throw)", s_nbody: "planet orbits (n-body)",
     s_rubyboy: "rubyboy (Game Boy, 15,500 nodes)", s_optcarrot: "optcarrot (NES, 22,326 nodes)",
-    s_trick01: "TRICK 2025: rot13 = rotate by π/13 (reads itself)", s_trick05: "TRICK 2025: FizzBuzz that loads itself 255 times (a browser's call stack ends near 233)",
-    s_trick06: "TRICK 2025: a picture for irb's coloring", s_trick07: "TRICK 2025: what time is it? (evals itself)",
-    s_trick08: "TRICK 2025: flowers (runs until stopped)", s_trick11: "TRICK 2025: the alphabet disappears", s_trick13: "TRICK 2025: goto",
+    "t:2025/01-omoikane": "rot13 = rotate by π/13 (reads itself)", "t:2025/05-tompng": "FizzBuzz that loads itself 255 times (a browser's call stack ends near 233)",
+    "t:2025/06-mame": "a picture for irb's coloring", "t:2025/07-ko1": "what time is it? (evals itself)",
+    "t:2025/08-beta_chelsea": "flowers (runs until stopped)", "t:2025/11-shinh": "the alphabet disappears",
+    "t:2025/13-yoshi-taka": "goto", "t:2022/03-mame": "a shaking string (runs until stopped)",
+    "t:2022/04-tompng": "a cellular automaton, rule 30", "t:2022/05-yhara": "an animated quine in Braille",
+    "t:2022/07-lonelyelk": "a reaction-diffusion quine (random each run)", "t:2022/08-yhara": "kumimoji (squared characters such as ㍍)",
+    "t:2022/10-jimlock": "prints TRICK2022, by calculating", "t:2018/02-mame": "a quine drawn in a spiral (moves the cursor)",
+    "t:2018/06-mame": "sorts the lines of a file (here itself)", "t:2018/09-yhara": "a self-referential quine",
+    "t:2018/11-tompng": "a Christmas tree (runs until stopped)", "t:2015/ko1_2": "a “find the exceptions” quiz",
+    "t:2015/ksk_1": "the Collatz sequence from 27", "t:2015/ksk_2": "a SAT solver (uf20-01.cnf)",
+    "t:2015/monae": "a quine that about doubles each run", "t:2015/unak": "“the real meta programming”",
+    "t:2013/kinaba": "every printable ASCII character", "t:2013/yoshi-taka": "a table-flipping storm",
     speed: "Playback", hue: "Glow color", decay: "Afterglow", period: "Sampling", nextRun: "next run",
     h_warm: "Warm, cycling", h_cool: "Cool, cycling", h_leaf: "Leaf green, cycling", h_sakura: "Cherry pink, cycling",
     h_rainbow: "Rainbow, cycling", h_orange: "Orange only", h_pale: "Pale blue only",
@@ -257,7 +293,7 @@ const I18N = {
     subtree: n => `subtree ${n} nodes`,
     cantRead: (l, m) => `Could not read ${l}: ${m}`, cantFetch: (u, m) => `Could not fetch ${u}: ${m}`,
     timeout30: "Did not finish in 30 seconds", workerDied: "The worker crashed", noDump: rc => `Exit code ${rc} (no dump came out)`, runTree: "the tree at run time",
-    c_trick: (e, cmd) => `<a href="https://github.com/tric/trick2025/tree/main/${e.dir}" target="_blank" rel="noopener">TRICK 2025</a> ${escapeHtml(e.award)} by ${escapeHtml(e.author)} (MIT) · run as <code>${escapeHtml(cmd)}</code>`,
+    c_trick: (e, cmd) => `<a href="${e.url}" target="_blank" rel="noopener">TRICK ${e.year}</a> ${e.award ? escapeHtml(e.award) + " " : ""}by ${escapeHtml(e.author)} (MIT) · run as <code>${escapeHtml(cmd)}</code>`,
     c_optcarrot: 'Emulator: <a href="https://github.com/mame/optcarrot" target="_blank" rel="noopener">optcarrot</a> (MIT) · ROM: Lan Master (public domain)',
     c_rubyboy: 'Emulator: <a href="https://github.com/sacckey/rubyboy" target="_blank" rel="noopener">rubyboy</a> (MIT) · ROM: <a href="https://tangramgames.dk/tobutobugirl/" target="_blank" rel="noopener">Tobu Tobu Girl</a> (Tangram Games; code MIT, assets CC BY 4.0)',
   },
@@ -273,9 +309,18 @@ const I18N = {
     s_raytrace: "文字のレイトレーサ（Vec の演算子）", s_maze: "迷路を掘って幅優先で解く", s_editdist: "編集距離（動的計画法）",
     s_exceptions: "例外で巻き戻す（rescue・ensure・retry・throw）", s_nbody: "惑星の軌道（n 体問題）",
     s_rubyboy: "rubyboy（ゲームボーイ・15,500 ノード）", s_optcarrot: "optcarrot（ファミコン・22,326 ノード）",
-    s_trick01: "TRICK 2025: rot13 = π/13 回す（自分を読む）", s_trick05: "TRICK 2025: 自分を 255 回 load する FizzBuzz（ブラウザの呼び出しスタックは 233 回あたりで尽きる）",
-    s_trick06: "TRICK 2025: irb の色づけ用の絵", s_trick07: "TRICK 2025: いま何時？（自分を eval する）",
-    s_trick08: "TRICK 2025: 花（止めるまで続く）", s_trick11: "TRICK 2025: アルファベットが消えていく", s_trick13: "TRICK 2025: goto",
+    "t:2025/01-omoikane": "rot13 = π/13 回す（自分を読む）", "t:2025/05-tompng": "自分を 255 回 load する FizzBuzz（ブラウザの呼び出しスタックは 233 回あたりで尽きる）",
+    "t:2025/06-mame": "irb の色づけ用の絵", "t:2025/07-ko1": "いま何時？（自分を eval する）",
+    "t:2025/08-beta_chelsea": "花（止めるまで続く）", "t:2025/11-shinh": "アルファベットが消えていく",
+    "t:2025/13-yoshi-taka": "goto", "t:2022/03-mame": "揺れる文字列（止めるまで続く）",
+    "t:2022/04-tompng": "セル・オートマトン（rule 30）", "t:2022/05-yhara": "点字で動くクワイン",
+    "t:2022/07-lonelyelk": "反応拡散のクワイン（毎回違う）", "t:2022/08-yhara": "組文字（㍍ のような文字）",
+    "t:2022/10-jimlock": "計算して TRICK2022 と出す", "t:2018/02-mame": "渦巻きに描かれるクワイン（カーソルを動かす）",
+    "t:2018/06-mame": "ファイルの行を並べ替える（ここでは自分自身）", "t:2018/09-yhara": "自己言及的なクワイン",
+    "t:2018/11-tompng": "クリスマスツリー（止めるまで続く）", "t:2015/ko1_2": "「例外を探せ」クイズ",
+    "t:2015/ksk_1": "27 から始まるコラッツ数列", "t:2015/ksk_2": "SAT ソルバ（uf20-01.cnf を解く）",
+    "t:2015/monae": "実行するたびに約 2 倍になるクワイン", "t:2015/unak": "「本当のメタプログラミング」",
+    "t:2013/kinaba": "印字できる ASCII 文字を全部出す", "t:2013/yoshi-taka": "ちゃぶ台返しの嵐",
     speed: "再生の速さ", hue: "発光色", decay: "残光", period: "間引き", nextRun: "次の実行から",
     h_warm: "暖色で巡る", h_cool: "寒色で巡る", h_leaf: "若葉色で巡る", h_sakura: "桜色で巡る",
     h_rainbow: "虹色で巡る", h_orange: "橙の一色", h_pale: "青白の一色",
@@ -299,7 +344,7 @@ const I18N = {
     subtree: n => `部分木 ${n} ノード`,
     cantRead: (l, m) => `${l} を読めませんでした: ${m}`, cantFetch: (u, m) => `${u} を取得できませんでした: ${m}`,
     timeout30: "30 秒で終わりませんでした", workerDied: "Worker が落ちました", noDump: rc => `終了コード ${rc}（dump が出ませんでした）`, runTree: "実行時の木",
-    c_trick: (e, cmd) => `<a href="https://github.com/tric/trick2025/tree/main/${e.dir}" target="_blank" rel="noopener">TRICK 2025</a> ${escapeHtml(e.award)}・${escapeHtml(e.author)}（MIT）・<code>${escapeHtml(cmd)}</code> として実行`,
+    c_trick: (e, cmd) => `<a href="${e.url}" target="_blank" rel="noopener">TRICK ${e.year}</a> ${e.award ? escapeHtml(e.award) + "・" : ""}${escapeHtml(e.author)}（MIT）・<code>${escapeHtml(cmd)}</code> として実行`,
     c_optcarrot: 'エミュレータ: <a href="https://github.com/mame/optcarrot" target="_blank" rel="noopener">optcarrot</a>（MIT）・ROM: Lan Master（public domain）',
     c_rubyboy: 'エミュレータ: <a href="https://github.com/sacckey/rubyboy" target="_blank" rel="noopener">rubyboy</a>（MIT）・ROM: <a href="https://tangramgames.dk/tobutobugirl/" target="_blank" rel="noopener">Tobu Tobu Girl</a>（Tangram Games、コード MIT・素材 CC BY 4.0）',
   },
@@ -1714,12 +1759,12 @@ async function loadSource(url, period) {
     await runCode();
   } catch (err) { showMsg(String(err.message || err)); $("busy").hidden = true; }
 }
-// a TRICK 2025 entry (MIT; data/trick2025.txt is made by trick2025.rb): entry.rb in the code box, run with the entry's arguments
+// a TRICK entry (MIT; data/trick.txt is made by trick.rb): entry.rb in the code box, run with the entry's arguments
 let trickData = null;
 async function loadTrick(id) {
   $("busy").hidden = false; $("busy").textContent = t("loadingSrc");
   try {
-    if (!trickData) { const r = await fetch("data/trick2025.txt"); if (!r.ok) throw new Error(`data/trick2025.txt: HTTP ${r.status}`); trickData = await r.json(); }
+    if (!trickData) { const r = await fetch("data/trick.txt"); if (!r.ok) throw new Error(`data/trick.txt: HTTP ${r.status}`); trickData = await r.json(); }
     const e = trickData.entries[id], { [trickData.script]: code, ...files } = e.files;
     creditUrl = null; curSample = null; runSpec = { script: trickData.script, argv: e.argv, files, entry: e }; showCredit();
     $("code").value = code; $("period").value = e.period;
@@ -1740,28 +1785,69 @@ async function filesFor(code) {
 }
 let running = false, worker = null, runPeriod = 50, exitNote = null;   // exitNote: [i18n key, ...args]
 const SGR = { 30: "#8a949a", 31: "#e0796b", 32: "#8fc27a", 33: "#d9b65c", 34: "#7fa6dd", 35: "#c592d6", 36: "#6fc7c9", 37: "" };
-let progLines = [], progOld = [];   // the output so far; progOld: the screen before the last clear (ESC [ 2 J), shown below what was redrawn
-function appendProg(lines) {
-  if (!lines.length) return;
-  const el = $("prog"), atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
-  for (const l of lines) {
-    const parts = l.split("\x1b[2J");
-    for (let i = 0; i < parts.length; i++) {
-      if (i) { progOld = progLines; progLines = []; }
-      for (const m of parts[i].matchAll(/\x1b\[([0-9;]*)m/g)) for (const c of m[1].split(";")) if (c in SGR) el.style.color = SGR[c]; else if (c === "0" || c === "") el.style.color = "";
-      const s = parts[i].replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
-      if (i < parts.length - 1 && !s) continue;   // nothing before the clear
-      progLines.push(s);
+// The output pane is a small terminal: rows of characters and a cursor, with the CSI codes the TRICK entries use
+// (cursor moves, erase, ESC [ 2 J; SGR 30-37 colors the whole pane).  Rows a clear erased stay shown until written
+// over (a frame is drawn across several batches), and are dropped when the program ends.
+const TERM_ROWS = 300;
+let scr = [], stale = [], cur = { r: 0, c: 0 }, redrawn = false;
+function termReset() { scr = []; stale = []; cur = { r: 0, c: 0 }; redrawn = false; }
+function termRow(r) {
+  while (scr.length <= r) { scr.push([]); stale.push(false); }
+  if (stale[r]) { scr[r] = []; stale[r] = false; }
+  return scr[r];
+}
+function termWrite(s, el) {
+  for (const m of s.matchAll(/\x1b\[([0-9;?]*)([@-~])|\x1b.|[\r\n\b\t]|[^\x1b\r\n\b\t]+/gs)) {
+    const tok = m[0];
+    if (tok === "\n") { cur.r++; cur.c = 0; }
+    else if (tok === "\r") cur.c = 0;
+    else if (tok === "\b") cur.c = Math.max(0, cur.c - 1);
+    else if (tok === "\t") cur.c = (cur.c >> 3 << 3) + 8;
+    else if (m[2]) {
+      const p = m[1].replace("?", "").split(";").map(x => +x || 0), n = Math.max(1, p[0]);
+      switch (m[2]) {
+        case "H": case "f": cur.r = Math.max(0, (p[0] || 1) - 1); cur.c = Math.max(0, (p[1] || 1) - 1); redrawn = true; break;
+        case "A": cur.r = Math.max(0, cur.r - n); break;
+        case "B": cur.r += n; break;
+        case "C": cur.c += n; break;
+        case "D": cur.c = Math.max(0, cur.c - n); break;
+        case "G": cur.c = n - 1; break;
+        case "d": cur.r = n - 1; break;
+        case "J":
+          if (p[0] === 2 || p[0] === 3) { stale.fill(true); cur = { r: 0, c: 0 }; redrawn = true; }   // the old programs clear and draw from the top
+          else if (p[0] === 0) { termRow(cur.r).length = Math.min(scr[cur.r].length, cur.c); for (let r = cur.r + 1; r < scr.length; r++) stale[r] = true; }
+          break;
+        case "K": { const row = termRow(cur.r); if (p[0] === 0) row.length = Math.min(row.length, cur.c); else if (p[0] === 2) row.length = 0; else for (let c = 0; c < Math.min(cur.c + 1, row.length); c++) row[c] = " "; break; }
+        case "m": for (const c of p) if (c in SGR) el.style.color = SGR[c]; else if (c === 0) el.style.color = ""; break;
+      }
+    }
+    else if (tok[0] !== "\x1b") {
+      const row = termRow(cur.r);
+      while (row.length < cur.c) row.push(" ");
+      for (const ch of tok) row[cur.c++] = ch;
     }
   }
-  if (progLines.length > 300) progLines = progLines.slice(-300);
-  const all = progLines.concat(progOld.slice(progLines.length));
-  el.textContent = all.join("\n");
+  if (scr.length > TERM_ROWS) { const k = scr.length - TERM_ROWS; scr.splice(0, k); stale.splice(0, k); cur.r = Math.max(0, cur.r - k); }
+}
+function termShow() {
+  const el = $("prog"), atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+  let n = scr.length; while (n && !scr[n - 1].length) n--;
+  const rows = scr.slice(0, n).map(r => r.join(""));
+  el.textContent = rows.join("\n");
   if (el.classList.contains("art")) {   // fit the widest line
-    const cols = all.reduce((m, l) => Math.max(m, l.length), 1);
+    const cols = rows.reduce((m, l) => Math.max(m, l.length), 1);
     el.style.fontSize = Math.max(5, Math.min(11, (el.clientWidth - 18) / (cols * 0.62))).toFixed(2) + "px";
   }
-  if (atEnd && !progOld.length) el.scrollTop = el.scrollHeight;
+  if (atEnd && !redrawn) el.scrollTop = el.scrollHeight;
+}
+function appendProg(lines) {
+  if (!lines.length) return;
+  for (const l of lines) termWrite(l + "\n", $("prog"));   // stdout comes line by line
+  termShow();
+}
+function endProg() {
+  for (let r = 0; r < scr.length; r++) if (stale[r]) scr[r] = [];
+  termShow();
 }
 function stopRun(note) {
   if (worker) { worker.terminate(); worker = null; }
@@ -1773,7 +1859,7 @@ async function execCode() {
   const code = $("code").value;
   runPeriod = +$("period").value;
   $("exec").disabled = true; $("run").disabled = true; $("runbox").hidden = false; showMsg("");
-  progLines = []; progOld = []; $("prog").textContent = ""; $("prog").style.color = ""; $("prog").style.fontSize = ""; $("prog").classList.toggle("art", !!runSpec);
+  termReset(); $("prog").textContent = ""; $("prog").style.color = ""; $("prog").style.fontSize = ""; $("prog").classList.toggle("art", !!runSpec);
   $("busy").hidden = false; $("busy").textContent = wasmMod ? t("starting") : t("loadingWasm");
   let mod, files;
   try { mod = await getWasm(); files = await filesFor(code); }
@@ -1792,7 +1878,7 @@ async function execCode() {
     if ((m.graft || m.drop) && GLOW) GLOW.queue.push(m);
     if (m.out) appendProg(m.out);
     if (m.err && m.err.length) appendProg(m.err.map(l => "! " + l));
-    if (m.done) { worker = null; stopRun(m.rc === 0 ? ["done"] : ["doneRc", m.rc]); if (m.error) showMsg(m.error); }
+    if (m.done) { worker = null; endProg(); stopRun(m.rc === 0 ? ["done"] : ["doneRc", m.rc]); if (m.error) showMsg(m.error); }
   };
   worker.onerror = ev => { showMsg(ev.message || t("workerDied")); stopRun(["crashed"]); };
   worker.postMessage({ mode: "run", mod, code, period: runPeriod, files, ...runArgs() });

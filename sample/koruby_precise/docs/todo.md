@@ -7351,3 +7351,14 @@ prelude 由来のメソッドだけは新しいエントリにした（`core` �
     同じ Fiber の中で 2 回やる形は未確認。
   - 閉じ直す場所をもう 1 つ要る（開いている間だけ通る遅い道で。メソッドの出口には置かない）。未着手。
     再現: trials/2026-11-15-bonsai-eval-merge-perf/src/sstack_twice_main.rb。
+- (2026-11-15) **Symbol#to_proc 経由で呼んだ Kernel#eval が、呼んだ側のローカル変数を見ない**（未修正）。
+  `d = 5; p :send.to_proc.call(self, :eval, "d")` は CRuby が 5、koruby は NameError（`'Proc#call'` から）。`send(:eval, "d")` は通る。
+  TRICK 2015 の shinh（`->(&_){ _[_, "eval", …] }[&:send]` の形）がこれで落ちる（trials/2026-10-28-ast-bonsai/tmp/trick/repro/symproc_eval.rb）。
+  TRICK 2013 の nari・2015 の ko1_1 は ObjectSpace.each_object（上の「0 を返すだけ」）で出力が空になる。
+- (2026-11-15) **wasm でだけ動かない TRICK の作品**（native の koruby は CRuby と同じ出力。trials/2026-10-28-ast-bonsai/tmp/trick/page/all1）:
+  - 2018 の 10-tompng: ゼロ幅空白で書いた本体を復号して `eval` する所で、wasm だけ復号した文字列が壊れて SyntaxError（`M-'i#A=`）。
+    wasm32 は `long` が 32 bit。wasm のビルドに出る 17 個の警告（builtins/string_ext.c:618 の shift count >= width、korb_runtime.c:599〜618 の
+    Fixnum 範囲の比較など）のどれかと見るが未確認。
+  - 2015 の eregon: Fiber を作ると `mmap fiber vslots: Invalid argument`（WASI の mmap エミュレーション）。
+  - 2022 の 06-mame: `RangeError: Maximum call stack size exceeded`（上の「深い再帰はエンジンの呼び出しスタックが先に尽きる」）。
+  - 2022 の 01-tompng: `require "matrix"`（bundled gem、wasm に入っていない）。
