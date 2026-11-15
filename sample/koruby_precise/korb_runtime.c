@@ -25605,7 +25605,8 @@ korb_ctx_new(void)
     c->vm->sigfd = -1;                                  /* calloc's 0 is a real fd */
     korb_sdi_preinit(c->vm);
     { const char *const e = getenv("KORUBY_QUAR"); c->vm->quar_max = e ? (uint32_t)strtoul(e, NULL, 10) : 16384u; }   /* dead classes held back per ic clear */
-    { const char *const e = getenv("KORUBY_TYHINT"); c->vm->ty_observe = e && *e && strcmp(e, "0") != 0; }   /* EXPERIMENT KORB_TYHINT */
+    /* EXPERIMENT KORB_TYHINT; TYOBS: only a baking run (or a dump) reads the observations, a consuming run's interpreted sites paid a call each */
+    { const char *const e = getenv("KORUBY_TYHINT"); c->vm->ty_observe = e && *e && strcmp(e, "0") != 0 && (OPTION.baking || getenv("KORUBY_TYHINT_DUMP") != NULL); }
     { const char *const e = getenv("KORUBY_DC_CHECK"); c->vm->dc_check = e && e[0] && strcmp(e, "0") != 0 ? (uint8_t)atoi(e) : 0; }   /* EXPERIMENT acct48 audit: see korb_dc_check */
                                /* calloc's NULL would match a Ruby method's rfn */
 #ifndef KORB_WASI
