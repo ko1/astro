@@ -21826,29 +21826,30 @@ static RESULT korb_html_escape_str(CTX *c, korb_value *slots, const bool keep) {
         switch (p[i]) {
           case '&': extra += 4; break;
           case '<': case '>': extra += 3; break;
-          case '"': case '\'': extra += 5; break;
+          case '\'': extra += 4; break;
+          case '"': extra += 5; break;
           default: break;
         }
     if (extra == 0 && keep) return RESULT_OK(slots[0]);
     if (UNLIKELY(n + extra > UINT32_MAX)) return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "string size too big");
-    char *const buf = malloc(n + extra + 1);
-    if (UNLIKELY(buf == NULL)) abort();
-    char *restrict d = buf;
-    for (uint32_t i = 0; i < n; i++)
-        switch (p[i]) {
-          case '&':  memcpy(d, "&amp;", 5);  d += 5; break;
-          case '<':  memcpy(d, "&lt;", 4);   d += 4; break;
-          case '>':  memcpy(d, "&gt;", 4);   d += 4; break;
-          case '"':  memcpy(d, "&quot;", 6); d += 6; break;
-          case '\'': memcpy(d, "&#39;", 5);  d += 5; break;
-          default:   *d++ = (char)p[i]; break;
-        }
     const uint32_t enc = KORB_STR_ENC(slots[0]);
-    const RESULT r = korb_str_new(c, slots + 1, buf, (uint32_t)(d - buf));   /* p is dead from here on */
-    free(buf);
-    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    KORB_STR_ENC_SET(r.value, enc);
-    return r;
+    /* EXPERIMENT CGIESC1: straight into the result (no malloc'd copy); the allocation may move the source */
+    KorbString *const dst = korb_str_alloc(c, slots + 1, (uint32_t)(n + extra));
+    const unsigned char *const restrict q = (const unsigned char *)korb_str_ptr(VAL2STR(slots[0]));
+    char *restrict d = korb_str_ptr(dst);
+    if (extra == 0) memcpy(d, q, n);
+    else
+        for (uint32_t i = 0; i < n; i++)
+            switch (q[i]) {
+              case '&':  memcpy(d, "&amp;", 5);  d += 5; break;
+              case '<':  memcpy(d, "&lt;", 4);   d += 4; break;
+              case '>':  memcpy(d, "&gt;", 4);   d += 4; break;
+              case '"':  memcpy(d, "&quot;", 6); d += 6; break;
+              case '\'': memcpy(d, "&#39;", 5);  d += 5; break;
+              default:   *d++ = (char)q[i]; break;
+            }
+    KORB_STR_ENC_SET((korb_value)dst, enc);
+    return RESULT_OK((korb_value)dst);
 }
 /* __gc_collectable?(v): what WeakKeyMap / WeakMap accept as a key — not an Integer / Float / Symbol / nil /
  * true / false (CRuby's special constants and flonums; a heap Float or Bignum counts too, as Integer === /
@@ -21883,6 +21884,12 @@ static RESULT korb_bi_cgi_html_escape(CTX *c, korb_value *slots, korb_slice args
     slots[0] = KORB_SLICE_GET(args, 0);
     if (UNLIKELY(!KORB_STRING_P(slots[0])))
         return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, slots[0]));
+    return korb_html_escape_str(c, slots, false);
+}
+/* EXPERIMENT CGIESC1: CGI.escapeHTML of a String in an ASCII-compatible encoding in one call; nil = the Ruby conversions */
+static RESULT korb_bi_cgi_html_escape_fast(CTX *c, korb_value *slots, korb_slice args) {
+    slots[0] = KORB_SLICE_GET(args, 0);
+    if (UNLIKELY(!KORB_STRING_P(slots[0]) || !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(slots[0])))) return RESULT_OK(KORB_NIL);
     return korb_html_escape_str(c, slots, false);
 }
 /* EXPERIMENT DATESTRF: Date#strftime's common directives (no flags / width), as CRuby's date_strftime.c runs them in C */
@@ -25780,6 +25787,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__gc_collectable?", korb_bi_gc_collectable_p, 1);
     korb_builtin_define(c, "__cgi_html_escape", korb_bi_cgi_html_escape, 1);
     korb_builtin_define(c, "__date_strftime_fast", korb_bi_date_strftime_fast, 6);
+    korb_builtin_define(c, "__cgi_html_escape_fast", korb_bi_cgi_html_escape_fast, 1);
     korb_builtin_define(c, "iterator?", korb_bi_block_given_p, 0);
     korb_builtin_define(c, "__callee__", korb_bi_method_name, 0);
     korb_builtin_define(c, "require", korb_bi_require, -1);
