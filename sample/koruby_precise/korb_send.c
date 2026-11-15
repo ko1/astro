@@ -316,6 +316,9 @@ korb_send_ic_dispatch(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
     return korb_dispatch_method(c, slots, m, mid, line, argc, ic->def_class, NULL, NULL, NULL, framed);
 }
 
+/* EXPERIMENT REFIC: korb_inlcache.kind of a send site under `using` whose class has no refinement for the name.
+ * It belongs in enum korb_ic_kind (node.h); kept here so the baked stores stay valid while this is a prototype. */
+#define KORB_IC_REFNO 5u
 static __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
                       struct korb_inlcache *ic, korb_value caller_self)
@@ -324,6 +327,10 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
     const bool framed = KORB_FLINK_FRAMED(flink);   /* node_shl stages flush: no header to mark */
     korb_value recv = slots[-(korb_sword_t)argc - 1];
     if (UNLIKELY(vm->refinements_active) && c->refinements != KORB_NIL) {   /* refined receiver dispatch (only under `using`) */
+        /* EXPERIMENT REFIC: the site's last answer for this class was "no refinement, public method m" (the tail below);
+         * every def / using / refine flushes it (hexapdf: 12.5M sends an iteration under NumericRefinements, none cached) */
+        if (ic->kind == KORB_IC_REFNO && ic->klass == korb_value_klass(vm, recv))
+            return korb_dispatch_method(c, slots, ic->m, mid, korb_flink_line(flink), argc, ic->def_class, NULL, NULL, NULL, framed);
         RESULT rr;
         if (korb_refined_dispatch(c, slots, mid, korb_flink_line(flink), argc, recv, NULL, NULL, NULL, &rr, framed, caller_self)) return rr;
         recv = slots[-(korb_sword_t)argc - 1];          /* not handled: it may still have run Ruby (as in korb_send_impl) */
@@ -438,6 +445,10 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
         const struct korb_ptab_ent *const pe = ic->pmulti ? korb_ptab_put(c, ic, klass, m, def_class, mid, argc, slots, false) : NULL;
         if (pe != NULL) return korb_ptab_call(c, slots, mid, flink, argc, pe);   /* the cache keeps its class */
         ic->pmulti = 1;   /* the first such change refills: a site whose class changed for good gets its fast path back */
+    }
+    if (UNLIKELY(korb_site_refined(c))) {   /* EXPERIMENT REFIC: a kind no other hit test takes; no entry, no SDI mark */
+        korb_ic_fill(vm, ic, 1, klass, m, def_class, KORB_IC_REFNO, argc, mid);
+        return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, def_class, NULL, NULL, NULL, framed);
     }
     ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, argc, mid, 0);
     korb_ic_kwsite(ic, slots, argc);   /* the 9th fill site, missed at first: it wrote shared caches with another key */
@@ -1299,8 +1310,23 @@ korb_call_cached_in(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, s
 {
     struct korb_vm *const vm = c->vm;
     if (UNLIKELY(korb_site_refined(c))) {   /* refined implicit-self call (only under `using`) */
+        /* EXPERIMENT REFIC, as korb_send_cached_full's: what korb_call_impl does with self's own Ruby method / reader
+         * (hexapdf: `style` 1.9M an iteration) */
+        if (ic->kind == KORB_IC_REFNO && ic->klass == korb_value_klass(vm, self)) {
+            struct korb_method *const rm = ic->m;
+            if (rm->kind == KORB_METHOD_ISEQ)
+                return korb_invoke_method(c, slots, rm, argc, korb_flink_line(flink), mid, self, ic->def_class, NULL, NULL, KORB_NIL);
+            if (LIKELY(argc == 0)) return RESULT_OK(korb_ivar_get(c, self, ID2SYM(rm->attr_ivar)));
+        }
         RESULT rr;
         if (korb_refined_call(c, slots, mid, korb_flink_line(flink), argc, self, &rr)) return rr;
+        if (KORB_OBJECT_P(self) && !(vm->trace_mask & KORB_TRE_CFUNCS)) {   /* this call goes the long way; the next one hits */
+            const korb_value key = korb_dispatch_class(c, self);
+            korb_value rdef = KORB_NIL;
+            struct korb_method *const um = KORB_CLASS_P(key) ? korb_mcache_find(vm, key, mid, &rdef) : NULL;
+            if (um != NULL && (um->kind == KORB_METHOD_ISEQ || um->kind == KORB_METHOD_ATTR_R))
+                korb_ic_fill(vm, ic, 1, key, um, rdef, KORB_IC_REFNO, argc, mid);
+        }
         return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
     }
     /* the key korb_send_cached uses: self's klass word (main's: its singleton, a class's: its metaclass) */
