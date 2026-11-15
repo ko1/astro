@@ -1591,12 +1591,20 @@ korb_float_to_s(double d, char *buf)
         if (d < 0) *o++ = '-';
     } else {
         char tmp[48];
-        int sig = 1;
-        for (; sig < 17; sig++) {
-            snprintf(tmp, sizeof tmp, "%.*e", sig - 1, d);
-            if (strtod(tmp, NULL) == d) break;
+        /* EXPERIMENT FTOS17: a value that does not read back from 15 digits needs 16 or 17 (round-tripping is monotonic in
+         * the digit count), so the search from 1 runs only below that (a random double: 17 printf + strtod pairs → 2 or 3) */
+        int sig = 15;
+        snprintf(tmp, sizeof tmp, "%.*e", sig - 1, d);
+        if (strtod(tmp, NULL) == d) {
+            for (sig = 1; sig < 15; sig++) {
+                snprintf(tmp, sizeof tmp, "%.*e", sig - 1, d);
+                if (strtod(tmp, NULL) == d) break;
+            }
+            if (sig == 15) snprintf(tmp, sizeof tmp, "%.*e", 14, d);
+        } else {
+            snprintf(tmp, sizeof tmp, "%.*e", 15, d);
+            if (strtod(tmp, NULL) != d) snprintf(tmp, sizeof tmp, "%.*e", 16, d);
         }
-        if (sig == 17) snprintf(tmp, sizeof tmp, "%.*e", 16, d);
         const char *p = tmp;
         if (*p == '-') { *o++ = '-'; p++; }
         for (; *p && *p != 'e'; p++) if (*p != '.') dg[nd++] = *p;
