@@ -161,6 +161,12 @@ static void korb_mp_from_groups7(korb_mp_ptr z, const unsigned char *const src, 
     korb_mp_import(z, nb, -1, 1, 0, 0, by);
     free(by);
 }
+/* EXPERIMENT KWTWIN: `d` when the template is exactly one of E e G g (a float, explicit byte order) in a core encoding, else 0 */
+static inline char korb_pack_float1(const korb_value tv) {
+    if (!KORB_STRING_P(tv) || VAL2STR(tv)->len != 1 || KORB_STR_ENC(tv) >= KORB_ENC_OTHER_MIN) return 0;
+    const char d = korb_str_ptr(VAL2STR(tv))[0];
+    return (d == 'E' || d == 'e' || d == 'G' || d == 'g') ? d : 0;
+}
 static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     /* Template lives in slots[0] for the whole call (rooted) so it survives an
      * element #to_str dispatch; self is a rooted korb_ref (GC re-reads it), so
@@ -1095,6 +1101,63 @@ static RESULT korb_m_str_unpack1(CTX *c, korb_value *slots, korb_ref self, korb_
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     const KorbArray *arr = VAL2ARY(r.value);
     return RESULT_OK(arr->len > 0 ? korb_ary_ptr(arr)[0] : KORB_NIL);
+}
+/* EXPERIMENT KWTWIN: the general bodies read their keyword from a trailing Hash: { name: v } after the template */
+static RESULT korb_pack_kw_hash(CTX *c, korb_value *slots, korb_slice a, const char *name, size_t nlen) {
+    slots[0] = KORB_SLICE_GET(a, 0);
+    slots[1] = UNWRAP(korb_hash_new(c, slots + 2, 1));
+    slots[2] = ID2SYM(korb_intern_lit(c->vm, name, nlen));
+    slots[3] = KORB_SLICE_GET(a, 1);   /* staged as korb_kw_hashify does */
+    return korb_hash_set(c, slots + 4, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2]), slots[3]);
+}
+/* String#unpack1(fmt, offset: v) as (fmt, v) — korb_send_kw's twin call: the keyword arrives as a positional, so the
+ * call builds no Hash; one float at an in-range offset needs no result Array either (protoboeuf) */
+static RESULT korb_m_str_unpack1_off(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const korb_value ov = KORB_SLICE_GET(a, 1);
+    if (LIKELY(FIXNUM_P(ov))) {
+        const char d = korb_pack_float1(KORB_SLICE_GET(a, 0));
+        const KorbString *const s = VAL2STR(KORB_REF_GET(self));
+        const korb_sword_t off = FIX2LONG(ov);
+        const uint32_t sz = (d == 'E' || d == 'G') ? 8 : 4;
+        if (d && off >= 0 && (uint64_t)off + sz <= s->len) {   /* a negative / short offset: the general path decides */
+            unsigned char tmp[8];
+            const unsigned char *const p = (const unsigned char *)korb_str_ptr(s) + off;
+            for (uint32_t k = 0; k < sz; k++) tmp[k] = p[(d == 'G' || d == 'g') ? sz - 1 - k : k];
+            double dv;
+            if (sz == 4) { float f; memcpy(&f, tmp, 4); dv = (double)f; } else memcpy(&dv, tmp, 8);
+            return korb_float_new(c, slots, dv);
+        }
+        if (off == 0) return korb_m_str_unpack1(c, slots, self, KORB_SLICE_MAKE(a.p, 1));
+    }
+    CHECK(korb_pack_kw_hash(c, slots, a, "offset", 6));
+    return korb_m_str_unpack1(c, slots + 2, self, KORB_SLICE_MAKE(&slots[0], 2));
+}
+/* Array#pack(fmt, buffer: v) as (fmt, v): nil = no buffer; one float into a binary buffer is appended in place
+ * (protoboeuf-encode) */
+static RESULT korb_m_ary_pack_buf(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const korb_value bv = KORB_SLICE_GET(a, 1);
+    if (bv == KORB_NIL) return korb_m_ary_pack(c, slots, self, KORB_SLICE_MAKE(a.p, 1));
+    const char d = korb_pack_float1(KORB_SLICE_GET(a, 0));
+    const KorbArray *const ary = SELF_ARY;
+    if (d && ary->len == 1 && KORB_FLOAT_P(korb_ary_ptr(ary)[0]) && KORB_STRING_P(bv) && KORB_STR_ENC(bv) == KORB_ENC_BINARY &&
+        !(((const AroObjectHeader *)(uintptr_t)bv)->flags & KORB_FL_FROZEN)) {
+        const double dv = korb_float_val(korb_ary_ptr(ary)[0]);
+        const int sz = (d == 'E' || d == 'G') ? 8 : 4;
+        unsigned char tmp[8], out[8];
+        if (sz == 4) { const float f = (float)dv; memcpy(tmp, &f, 4); } else memcpy(tmp, &dv, 8);
+        for (int k = 0; k < sz; k++) out[k] = tmp[(d == 'G' || d == 'g') ? sz - 1 - k : k];
+        CHECK(korb_str_cat(c, slots, KORB_REF_AT(&a.p[1]), (const char *)out, (uint32_t)sz));
+        return RESULT_OK(KORB_SLICE_GET(a, 1));
+    }
+    CHECK(korb_pack_kw_hash(c, slots, a, "buffer", 6));
+    return korb_m_ary_pack(c, slots + 2, self, KORB_SLICE_MAKE(&slots[0], 2));
+}
+/* EXPERIMENT KWTWIN (korb_send_kw): the body of C method m that takes its one keyword `kw` as a positional, or NULL */
+korb_method_fn korb_kw1_twin(struct korb_vm *vm, const struct korb_method *m, uint32_t kw) {
+    if (m->kind != KORB_METHOD_CFUNC || m->uses_block) return NULL;
+    if (m->rfn == korb_m_str_unpack1 && kw == korb_intern_lit(vm, "offset", 6)) return korb_m_str_unpack1_off;
+    if (m->rfn == korb_m_ary_pack && kw == korb_intern_lit(vm, "buffer", 6)) return korb_m_ary_pack_buf;
+    return NULL;
 }
 
 static RESULT korb_m_ary_take(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {

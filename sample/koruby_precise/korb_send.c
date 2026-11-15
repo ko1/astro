@@ -1008,6 +1008,7 @@ korb_kw_site_dense_p(CTX *c, struct korb_method *m, uint32_t pos_argc, const uin
  * to slots; everything else (private / protected, C methods, misses, refined
  * sites, the send family) builds the kwargs Hash and takes the cached send.  The
  * Hash was built on every call before (a kwargs call was 15x YJIT). */
+korb_method_fn korb_kw1_twin(struct korb_vm *vm, const struct korb_method *m, uint32_t kw);   /* builtins/array_ext.c (EXPERIMENT KWTWIN) */
 RESULT
 korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct korb_inlcache *ic,
              uint32_t pos_argc, const uint32_t *kw_syms, uint32_t kw_argc, korb_value caller_self)
@@ -1054,6 +1055,21 @@ korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct k
                 : korb_invoke_kw_simple(c, slots, init, pos_argc, kw_syms, kw_argc, line, vm->mid_initialize, obj, ic->def_class);
             if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
             return RESULT_OK(base[-1]);   /* the (possibly moved) obj */
+        }
+    }
+    /* EXPERIMENT KWTWIN: a cached C method whose one keyword has a positional twin (String#unpack1 offset:, Array#pack
+     * buffer:) takes the value where the site staged it — no kwargs Hash (the hit is korb_send_alt's class test) */
+    if (kw_argc == 1 && pos_argc == 1 && LIKELY(c->refinements == KORB_NIL) && ic->cfunc_ok == 1 && ic->ekey == KORB_IC_NONE &&
+        korb_recv_ic_hit(vm, recv, ic)) {
+        const struct korb_method *const cm = ic->m;
+        const korb_method_fn tw = korb_kw1_twin(vm, cm, kw_syms[0]);
+        if (tw != NULL) {
+            const bool framed = KORB_FLINK_FRAMED(flink);
+            const korb_flink_t saved = LIKELY(framed) ? korb_cframe_enter(c, base, cm) : 0;
+            const RESULT r = tw(c, slots, KORB_REF_AT(&base[-1]), KORB_SLICE_MAKE(base, 2));
+            if (LIKELY(framed)) korb_cframe_leave(c, saved);
+            if (LIKELY(r.state == KORB_NORMAL)) return r;
+            return korb_call_ret_cold(c, r, flink, mid, (korb_value)((uintptr_t)cm | KORB_FID_CFUNC));
         }
     }
     slots[0] = caller_self;                          /* parked: the Hash moves it (a protected call's check reads it) */
