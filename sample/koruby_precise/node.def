@@ -1224,6 +1224,8 @@ korb_eq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t f
         slots[0] = l; slots[1] = rhs;                      /* same object, but a user #== decides */
         return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, c->vm->mid_eq, 0, 1));
     }
+    if (!AROH_IS_GC_OBJECT(l) && !FIXNUM_P(l) && !FLONUM_P(l) && LIKELY(!c->value_eq_redefined))
+        return RESULT_OK(KORB_FALSE);                  /* EXPERIMENT EQIMM: nil / true / false / a Symbol against another value — identity only */
     if (KORB_OBJECT_P(l) && !KORB_OBJ_MAIN_P(l) && korb_obj_eq_default_p(c, l, false))
         return RESULT_OK(KORB_FALSE);                  /* BasicObject#== of two distinct objects */
     if (KORB_OBJECT_P(l) || KORB_METHOD_P(l) || KORB_EXC_P(l) || KORB_HASH_P(l) || KORB_ARRAY_P(l)
