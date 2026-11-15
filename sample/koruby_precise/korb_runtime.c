@@ -16939,6 +16939,7 @@ static const struct { const char *name; uint32_t argc; int cls[KORB_SDI_FN_MAX +
     KORB_SDI_E(REVERSE_BANG, "reverse!", 0, KORB_C_ARRAY, KORB_C_STRING),
     KORB_SDI_E(ENCODING, "encoding", 0, KORB_C_STRING),
     KORB_SDI_E(ITSELF, "itself", 0, KORB_C_OBJECT),
+    KORB_SDI_E(ALLOCATE, "allocate", 0, KORB_C_CLASS),
     KORB_SDI_E(PROC_CALL, "call", KORB_SDI_ANY_ARGC, KORB_C_PROC),   /* one method entry, so one kind (its mark) */
 };
 #undef KORB_SDI_E

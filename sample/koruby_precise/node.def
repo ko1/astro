@@ -2004,6 +2004,8 @@ node_simple_entry(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t param
     /* a plain return with no env made: here; a RETURN to consume, an escaped frame, a RAISE: the shared
      * korb_entry_exit (sdi28: each method entry carried all of it) */
     if (LIKELY(r.state == KORB_NORMAL && korb_ep_get(base) == 0)) return r;
+    /* a plain `return v` of this method (node_return's target NULL, no env): fib's `return n` called korb_entry_exit (EXPERIMENT RETINL) */
+    if (r.state == KORB_RETURN && c->return_target == NULL && korb_ep_get(base) == 0) return RESULT_OK(r.value);
     return korb_entry_exit(c, slots, locals_cnt, r);   /* the top, not base: one pointer stays live */
 }
 
@@ -3751,6 +3753,12 @@ KORB_SDI_DEF(KEYS, 0, KORB_SDI_DIRECT(0))
 KORB_SDI_DEF(IVAR_GET, 1, KORB_SDI_DIRECT(1))
 KORB_SDI_DEF(DELETE_AT, 1, KORB_SDI_DIRECT(1))
 KORB_SDI_DEF(REVERSE_BANG, 0, KORB_SDI_DIRECT(0))
+/* `Klass.allocate` of a plain user class (Class#allocate's alloc_plain, known after its first call): the object itself,
+ * without the cfunc send (EXPERIMENT ALLOCSDI) */
+KORB_SDI_DEF(ALLOCATE, 0, {
+    if (LIKELY(KORB_CLASS_P(r) && VAL2CLASS(r)->alloc_plain == 1)) return korb_obj_new(c, slots, r);
+    KORB_SDI_DIRECT(0)
+})
 
 // `recv.m(pos..., k: v...)` with literal symbol keys: [recv, pos..., kw values...]
 // staged; korb_send_kw binds the keywords without a Hash when the callee allows.
@@ -4914,10 +4922,13 @@ node_ivar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, uint32_t nam
         /* a hit (existing ivar at its known slot) or the cached transition (an `initialize` adding it, when the values
          * array has room) is the same store: one test with & so a site of either kind falls through (§20.30; with && before
          * the frozen test gcc split the | back into a jump over the hit test, §20.31) */
-        const bool tr = (sh == ic->from_shape) & (ic->from_shape != 0) & (o->ivars != NULL) & ((uint32_t)ic->slot < o->ivar_capa);
+        /* no object has shape 0 (an empty from_shape never matches), and a values array exists whenever ivar_capa > 0 */
+        const bool tr = (sh == ic->from_shape) & ((uint32_t)ic->slot < o->ivar_capa);
         if (LIKELY(((sh == ic->shape_id) | tr) & !(o->head.flags & KORB_FL_FROZEN))) {
             o->shape_id = ic->shape_id;
-            ARO_STORE(c, o, &korb_obj_iv(o)[ic->slot], val);   /* inline WB fast path (no PLT call) */
+            /* an immediate needs no barrier: a literal's test folds away in the SD (EXPERIMENT IVIMM) */
+            if (AROH_IS_GC_OBJECT(val)) ARO_STORE(c, o, &korb_obj_iv(o)[ic->slot], val);
+            else ARO_GC_RAW_STORE(&korb_obj_iv(o)[ic->slot], val);
             return RESULT_OK(val);
         }
     }
