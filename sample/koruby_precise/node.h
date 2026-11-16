@@ -1293,6 +1293,14 @@ static inline void korb_flink_stage(CTX *c, const korb_value flink, const korb_v
     c->carry_base = korb_flink_base(flink, slots);
     c->carry_line_bits = korb_flink_line_bits_of(flink);
 }
+/* An operator node's caller self for the private/protected check: base[-1] of the frame its deopt staged (UNDEF = unchecked) */
+static inline korb_value korb_carry_self(const CTX *c) { return c->carry_base ? c->carry_base[-1] : KORB_UNDEF; }
+/* Same, from the baked link and the link cell it is measured from (node_aref / node_aset) */
+static inline korb_value korb_flink_self(const korb_value flink, const korb_value *const cell)
+{
+    const korb_value *const b = korb_flink_base(flink, cell);
+    return b ? b[-1] : KORB_UNDEF;
+}
 /* Same, from a frame base known only at run time (a `yield` inside a block: the
  * block frame's base is where its EP cell is). */
 static inline void korb_flink_stage_at(CTX *c, const korb_value *const base, const uint32_t line)

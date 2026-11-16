@@ -36,7 +36,12 @@ ik2n（92916e48）27 秒、ik2p（317431a1）194 秒、master 1db0bc4b 196 秒�
 CRuby 66・ik2n 93・master 634。korb_dispatch_class は作らない（いちばん近い作られたものを返す）ので、どこで作られるかは未確認。
 trials/2026-11-05-koruby-call-paths（logs/simplecov.data、wt-gcb-fp の --plain）。
 
-## 未: 演算子で呼ぶ private メソッドが外から呼べる (2026-11-04)
+## 済 (2026-11-17): 演算子で呼ぶ private メソッドが外から呼べる (2026-11-04)
+
+（11/17 直した: 演算子ノードは deopt で呼び手のフレームの位置（flink）を既に持つので、その base[-1] を caller self として送る（korb_carry_self / korb_flink_self）。
+ノードの形は変えない。private・protected とも、+ - * / % < == != ! -@ [] []= << & で CRuby と一致（t/hand/operator_visibility_1117.rb）。
+残る差: private の判定は他の send と同じく「レシーバ == 呼び手の self」で、CRuby の「レシーバが字面の self」ではない。
+`c.instance_eval { o == 1 }`（o は c）を CRuby は NoMethodError、koruby は通す。）
 
 `class P; private def <<(x) = 1; end; P.new << 2` は CRuby では NoMethodError（private method '<<' called）、koruby は 1 を返す。
 `<<` / `==` / `+` / `[]` で確認（どれも値を返す）。演算子ノード（node_shl・node_eq・node_plus・node_aref ほか）は self_off を持たず、
