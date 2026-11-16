@@ -899,7 +899,8 @@ static RESULT korb_m_enum_set_size(CTX *c, korb_value *slots, korb_ref self, kor
     (void)slots;
     KorbEnumerator *const e = SELF_ENUM;
     const korb_value n = KORB_SLICE_GET(a, 0);
-    ARO_STORE(c, e, (korb_value *)(uintptr_t)&e->size, n);
+    if (KORB_BIGNUM_P(n)) ARO_STORE(c, e, (korb_value *)(uintptr_t)&e->size_proc, n);   /* the size slot is not a GC edge (Enumerator#size) */
+    else ARO_STORE(c, e, (korb_value *)(uintptr_t)&e->size, n);
     e->size_unknown = 0;
     return RESULT_OK(KORB_REF_GET(self));
 }

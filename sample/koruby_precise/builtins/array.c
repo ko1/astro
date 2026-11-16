@@ -979,8 +979,10 @@ static RESULT korb_m_ary_map(CTX *c, korb_value *slots, korb_ref self, korb_slic
 
 static RESULT korb_m_int_times(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     (void)a;
-    korb_sword_t n = FIX2LONG(KORB_REF_GET(self));
-    if (block == NULL) {                              /* → Enumerator over 0...n */
+    const bool big = KORB_BIGNUM_P(KORB_REF_GET(self));
+    const bool neg = big ? korb_mp_sgn(VAL2BIG(KORB_REF_GET(self))->z) < 0 : FIX2LONG(KORB_REF_GET(self)) < 0;
+    if (block == NULL && !big && FIX2LONG(KORB_REF_GET(self)) <= (1 << 20)) {   /* small: an Enumerator over a 0...n array (4x faster to drive than to_enum) */
+        const korb_sword_t n = FIX2LONG(KORB_REF_GET(self));
         slots[0] = UNWRAP(korb_ary_new(c, slots, (uint32_t)(n > 0 ? n : 0)));
         korb_ref dst = KORB_REF_AT(&slots[0]);
         for (korb_sword_t i = 0; i < n; i++) CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX(i)));
@@ -988,6 +990,15 @@ static RESULT korb_m_int_times(CTX *c, korb_value *slots, korb_ref self, korb_sl
         const RESULT er = korb_enum_new(c, slots + 2, KORB_REF_GET(dst), slots[1]);
         return korb_enum_each_like(c, er, KORB_REF_GET(self));
     }
+    if (block == NULL) {                              /* large: to_enum(:times), size max(self, 0) (int_dotimes_size), driven lazily */
+        slots[0] = KORB_REF_GET(self);
+        slots[1] = ID2SYM(korb_intern_lit(c->vm, "times", 5));
+        slots[0] = UNWRAP(korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_enum", 7), 0, 1, NULL, NULL, NULL));
+        slots[1] = neg ? LONG2FIX(0) : KORB_REF_GET(self);
+        return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__set_size", 10), 0, 1);
+    }
+    if (neg) return RESULT_OK(KORB_REF_GET(self));
+    const korb_sword_t n = big ? FIXNUM_MAX : FIX2LONG(KORB_REF_GET(self));   /* a positive Bignum count never ends: run the Fixnums */
     struct korb_yseq ys;
     CHECK(korb_yseq_init(c, slots, &ys, block, def_env, captured_self));
     for (korb_sword_t i = 0; i < n; i++) {
