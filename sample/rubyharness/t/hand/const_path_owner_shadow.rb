@@ -11,7 +11,7 @@ class ERBX::Compiler
   S2 = Scanner
 end
 p ERBX::Compiler::S2.new.hi
-p ERBX.constants, Temple2::ERBX.constants, ERBX::Compiler.constants
+p ERBX.constants, Temple2::ERBX.constants, ERBX::Compiler.constants.sort   # CRuby lists in id_table hash order (variable.c rb_mod_const_at), not definition order
 # 囲むクラスの名前も (末尾だけでなく) パス全体で焼く
 module NsA
   class Inner; end

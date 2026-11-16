@@ -23,7 +23,7 @@ def go
 end
 go
 $out.each { p _1 }
-class B; def self.inherited(s); super; p caller(1).grep_v(/Class#initialize/).first(2).map { _1[/:(\d+):in '(.*)'/] }; end; end   # koruby has no Class#initialize frame
+class B; def self.inherited(s); super; p caller(1).grep_v(/Class#initialize|Class\.new/).first(2).map { _1[/:(\d+):in '(.*)'/] }; end; end   # C frames (Class.new / Class#initialize) are not compared: backtrace shape is not a compat target (user 10/28)
 def mk = Class.new(B)
 [1].each { mk }
 class C < B; end
