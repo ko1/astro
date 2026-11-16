@@ -104,7 +104,7 @@ svg text { fill:var(--mute); font-size:11px; }
 <script>
 // ---- 更新はここ --------------------------------------------------------------
 const DATA = {
-  updated: "2026-11-17 02:50 JST",
+  updated: "2026-11-17 02:40 JST",
   master: "master（rubyharness bench・単価・JSON・C 拡張の呼び出し・optcarrot・ruby-bench は 2cd4cc71（koruby-rbgap の 70 commit を入れた後）、rubyspec・手書きテスト・gem の回帰検査・CRuby の test/ruby・test/rubygems・C 拡張・DOOM は 1db0bc4b のまま）。optcarrot と ruby-bench の CRuby / YJIT / ZJIT は ruby 4.1.0dev (2026-11-14T03:28:47Z HEAD ccaceb137d)、rubyharness bench・単価・JSON・C 拡張の呼び出しの CRuby / YJIT は ruby 4.1.0dev (2026-08-28T07:43:16Z master 69b49ac7ae)",
   compat: [
     {"label": "rubyspec（core / language / library）", "value": "99.99%", "cls": "ok", "sub": "32,547 / 32,548 例（3,752 ファイル）。残りは Proc#binding の 1 例（外の変数を読まない proc の binding）。command_line は 177 / 177。Array#inspect / Hash#inspect の 1 例ずつ（11/04 の朝に落ちていた、#to_s を 2 回呼ぶ退行）は 851fb00d で直した", "date": "2026-11-05", "commit": "1db0bc4b", "mode": "interp", "note": "本物の mspec で spec ファイルを 1 つずつ（tools/spec_sweep/sweep.rb）。trials/2026-11-04-koruby-status-v67/logs/local-g1104a"},
