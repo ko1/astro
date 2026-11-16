@@ -172,26 +172,8 @@ static int korb_signal_reap(void) {
     return s > 0 ? s : 0;
 }
 
-static int korb_signo_of(CTX *c, korb_value v);        /* fwd (defined with the trap builtins below) */
 static int korb_blop_signal_wake(struct korb_vm *vm);   /* fwd (thread.c) */
-static int korb_signo_of_name(const char *nm);    /* fwd (同上) */
 RESULT korb_signal_deliver(CTX *c, korb_value *slots);   /* fwd (defined just below korb_kill_self) */
-
-/* A Symbol/String signal argument into `buf`; false for any other type. */
-static bool korb_signal_name_arg(CTX *c, korb_value v, char *const buf, size_t cap) {
-    if (SYMBOL_P(v)) {
-        const char *const p = korb_sym_name(c->vm, SYM2ID(v));
-        snprintf(buf, cap, "%s", p ? p : "");
-        return true;
-    }
-    if (KORB_STRING_P(v)) {
-        uint32_t n; const char *const p = korb_str_cstr_len(v, &n);
-        if (n >= cap) n = (uint32_t)cap - 1;
-        memcpy(buf, p, n); buf[n] = '\0';
-        return true;
-    }
-    return false;
-}
 
 /* __signal_block(signo, flag) — add/remove one signal from the blocked (i.e.
  * koruby-delivered) set.  Signal.trap uses it to take over INT/QUIT. */
@@ -2009,41 +1991,6 @@ static RESULT korb_m_process_daemon(CTX *c, korb_value *slots, korb_ref self, ko
     return RESULT_OK(LONG2FIX(0));
 }
 
-/* Signal name ("INT" / "SIGINT") → signal number, or -1. */
-static int korb_signo_of_name(const char *const nm) {
-    const char *const b = strncmp(nm, "SIG", 3) == 0 ? nm + 3 : nm;
-    static const struct { const char *n; int s; } tab[] = {
-        {"HUP", SIGHUP}, {"INT", SIGINT}, {"QUIT", SIGQUIT}, {"ILL", SIGILL},
-        {"TRAP", SIGTRAP}, {"ABRT", SIGABRT}, {"FPE", SIGFPE}, {"KILL", SIGKILL},
-        {"BUS", SIGBUS}, {"SEGV", SIGSEGV}, {"SYS", SIGSYS}, {"PIPE", SIGPIPE},
-        {"ALRM", SIGALRM}, {"TERM", SIGTERM}, {"URG", SIGURG}, {"STOP", SIGSTOP},
-        {"TSTP", SIGTSTP}, {"CONT", SIGCONT}, {"CHLD", SIGCHLD}, {"TTIN", SIGTTIN},
-        {"TTOU", SIGTTOU}, {"XCPU", SIGXCPU}, {"XFSZ", SIGXFSZ}, {"VTALRM", SIGVTALRM},
-        {"PROF", SIGPROF}, {"WINCH", SIGWINCH}, {"USR1", SIGUSR1}, {"USR2", SIGUSR2},
-#ifdef SIGIO
-        {"IO", SIGIO},
-#endif
-#ifdef SIGPOLL
-        {"POLL", SIGPOLL},
-#endif
-#ifdef SIGPWR
-        {"PWR", SIGPWR},
-#endif
-        {"EXIT", 0},
-    };
-    for (size_t i = 0; i < sizeof tab / sizeof tab[0]; i++)
-        if (!strcmp(b, tab[i].n)) return tab[i].s;
-    return -1;
-}
-
-/* A signal argument ("INT" / "SIGINT" / :INT / 2) → signal number, or -1. */
-static int korb_signo_of(CTX *c, korb_value v) {
-    if (FIXNUM_P(v)) return (int)FIX2LONG(v);
-    char nm[32] = "";
-    if (!korb_signal_name_arg(c, v, nm, sizeof nm)) return -1;
-    return korb_signo_of_name(nm);
-}
-
 /* __signal_trap(sig, command) → the previous command String.
  * "IGNORE"/"SIG_IGN" and "DEFAULT"/"SIG_DFL" are installed for real; a Proc or
  * "" is accepted and the signal ignored, because koruby has no safe point to run
@@ -2068,41 +2015,6 @@ static RESULT korb_m_signal_trap(CTX *c, korb_value *slots, korb_ref self, korb_
     return korb_str_new(c, slots, pname, (uint32_t)strlen(pname));
 }
 
-static RESULT korb_m_signal_signame(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)self;
-    slots[0] = KORB_SLICE_GET(a, 0);
-    CHECK(korb_coerce_to_int_pub(c, slots + 1, &slots[0]));   /* #to_int is honoured */
-    if (!FIXNUM_P(slots[0]) && !KORB_BIGNUM_P(slots[0]))
-        return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
-                          korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
-    if (!FIXNUM_P(slots[0])) return RESULT_OK(KORB_NIL);       /* a Bignum is never a signal number */
-    const int want = (int)FIX2LONG(slots[0]);
-    static const struct { const char *n; int s; } tab[] = {
-        {"EXIT", 0},                                          /* signal 0 has the reserved name EXIT */
-        {"HUP", SIGHUP}, {"INT", SIGINT}, {"QUIT", SIGQUIT}, {"ILL", SIGILL},
-        {"TRAP", SIGTRAP}, {"ABRT", SIGABRT}, {"FPE", SIGFPE}, {"KILL", SIGKILL},
-        {"BUS", SIGBUS}, {"SEGV", SIGSEGV}, {"SYS", SIGSYS}, {"PIPE", SIGPIPE},
-        {"ALRM", SIGALRM}, {"TERM", SIGTERM}, {"URG", SIGURG}, {"STOP", SIGSTOP},
-        {"TSTP", SIGTSTP}, {"CONT", SIGCONT}, {"CHLD", SIGCHLD}, {"TTIN", SIGTTIN},
-        {"TTOU", SIGTTOU}, {"XCPU", SIGXCPU}, {"XFSZ", SIGXFSZ}, {"VTALRM", SIGVTALRM},
-        {"PROF", SIGPROF}, {"WINCH", SIGWINCH}, {"USR1", SIGUSR1}, {"USR2", SIGUSR2},
-#ifdef SIGIO
-        {"IO", SIGIO},
-#endif
-#ifdef SIGPWR
-        {"PWR", SIGPWR},
-#endif
-    };
-    for (size_t i = 0; i < sizeof tab / sizeof tab[0]; i++)
-        if (tab[i].s == want) return korb_str_new(c, slots, tab[i].n, (uint32_t)strlen(tab[i].n));
-    return RESULT_OK(KORB_NIL);
-}
-
-static RESULT korb_m_signal_signo(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)slots; (void)self;
-    const int s = korb_signo_of(c, KORB_SLICE_GET(a, 0));
-    return RESULT_OK(s < 0 ? KORB_NIL : LONG2FIX(s));
-}
 
 
 

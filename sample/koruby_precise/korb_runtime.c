@@ -17087,6 +17087,7 @@ RESULT korb_fiber_thread_end(CTX *c, korb_value *slots) {
     return korb_send(c, slots + 1, korb_intern_lit(c->vm, "__thread_end", 12), 0, 0);
 }
 #include "builtins/io.c"
+#include "builtins/signame.c"
 #ifdef KORB_WASI
 #  include "wasi/wasi_stubs.c"      /* WASI: プロセスもソケットも無い */
 #else

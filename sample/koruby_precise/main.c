@@ -1917,7 +1917,7 @@ koruby_do_build(CTX *c, NODE *prelude_ast, uint32_t prelude_locals,
         }
         char *const cwd = getcwd(NULL, 0);
         fprintf(mf, "BIN := %s/koruby_precise\n\n", KORUBY_SRC_DIR);
-        fprintf(mf, "OBJS = host/node.o host/korb_runtime.o host/parse.o"
+        fprintf(mf, "OBJS = host/node.o host/korb_runtime.o host/parse.o host/minigmp.o"
                     " host/gc_common.o host/gc_backend.o host/main_embed.o"
                     " host/_embed.o%s\n",
                 wasi ? " host/wasi_missing.o" : "");
@@ -1952,12 +1952,12 @@ koruby_do_build(CTX *c, NODE *prelude_ast, uint32_t prelude_locals,
 
     /* 4. Link: host objects + logged SD objects + libprism. */
     const uint32_t n_sd = astro_cs_compile_log_size();
-    /* 7 host + wasi_missing + prism + regex + NULL terminator + slack */
+    /* 8 host + wasi_missing + prism + regex + NULL terminator + slack */
     const char **objs = calloc(n_sd + 12, sizeof(*objs));
     uint32_t no = 0;
     static const char *const host_objs[] = {
         "host/main_embed.o", "host/_embed.o", "host/node.o", "host/korb_runtime.o",
-        "host/parse.o", "host/gc_common.o", "host/gc_backend.o",
+        "host/parse.o", "host/minigmp.o", "host/gc_common.o", "host/gc_backend.o",
     };
     for (size_t i = 0; i < sizeof(host_objs) / sizeof(host_objs[0]); i++) {
         char *p = malloc(strlen(store) + strlen(host_objs[i]) + 2);
@@ -2888,13 +2888,16 @@ main(int argc, char *argv[])
             toplevel_cursor[1] = korb_str_new(c, toplevel_cursor + 1, OPTION.inplace, (uint32_t)strlen(OPTION.inplace)).value;
             (void)korb_send(c, toplevel_cursor + 2, korb_intern(c->vm, "inplace_mode=", 13), 0, 1);
         }
+#ifndef KORUBY_EMBED   /* an embedded program never comes from stdin */
         if (stdin_script) {
             if (stdin_data) {
                 korb_io_stdin_unread(c->vm, stdin_data, stdin_data_len);
                 free(stdin_data);
                 korb_const_define(c, korb_intern(c->vm, "DATA", 4), korb_const_get(c->vm, korb_intern(c->vm, "STDIN", 5)));
             }
-        } else if (data_offset >= 0) {          /* DATA = the script itself, seeked past __END__ */
+        } else
+#endif
+        if (data_offset >= 0) {          /* DATA = the script itself, seeked past __END__ */
             toplevel_cursor[0] = korb_const_get(c->vm, korb_intern(c->vm, "File", 4));
             toplevel_cursor[1] = korb_str_new(c, toplevel_cursor + 1, src_name, (uint32_t)strlen(src_name)).value;
             const RESULT fr = korb_send(c, toplevel_cursor + 2, korb_intern(c->vm, "open", 4), 0, 1);

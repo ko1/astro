@@ -34,7 +34,8 @@ static void korb_digits_finish_si(korb_mp_ptr z, const korb_sword_t head, KorbDi
  * it.  The copy is independent of the GC heap, so it survives later allocs. */
 static void korb_to_mpz(korb_value v, korb_mp_t out) {
     if (FIXNUM_P(v)) korb_mp_init_set_si(out, (korb_mp_si_t)FIX2LONG(v));
-    else             korb_mp_init_set(out, VAL2BIG(v)->z);
+    else if (KORB_BIGNUM_P(v)) korb_mp_init_set(out, VAL2BIG(v)->z);
+    else __builtin_unreachable();   /* callers pass an Integer: drops the path gcc warned on with mini-gmp inlined (-Wstringop-overread) */
 }
 /* Normalise an mpz result → Fixnum when it fits, else a fresh Bignum object. */
 static RESULT korb_big_from_mpz(CTX *c, korb_value *slots, const korb_mp_t src) {

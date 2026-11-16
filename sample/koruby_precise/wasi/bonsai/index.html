@@ -169,6 +169,7 @@ button.glow { background: #4a3a1c; border-color: #8a6a2c; }
           <option value="trick:2025/13-yoshi-taka" data-i18n="t:2025/13-yoshi-taka"></option>
         </optgroup>
         <optgroup label="TRICK 2022">
+          <option value="trick:2022/01-tompng" data-i18n="t:2022/01-tompng"></option>
           <option value="trick:2022/03-mame" data-i18n="t:2022/03-mame"></option>
           <option value="trick:2022/04-tompng" data-i18n="t:2022/04-tompng"></option>
           <option value="trick:2022/05-yhara" data-i18n="t:2022/05-yhara"></option>
@@ -180,6 +181,7 @@ button.glow { background: #4a3a1c; border-color: #8a6a2c; }
           <option value="trick:2018/02-mame" data-i18n="t:2018/02-mame"></option>
           <option value="trick:2018/06-mame" data-i18n="t:2018/06-mame"></option>
           <option value="trick:2018/09-yhara" data-i18n="t:2018/09-yhara"></option>
+          <option value="trick:2018/10-tompng" data-i18n="t:2018/10-tompng"></option>
           <option value="trick:2018/11-tompng" data-i18n="t:2018/11-tompng"></option>
         </optgroup>
         <optgroup label="TRICK 2015">
@@ -225,6 +227,7 @@ button.glow { background: #4a3a1c; border-color: #8a6a2c; }
     <p data-i18n="helpWhat"></p>
     <dl class="keys"><dt data-i18n="k_drag"></dt><dd data-i18n="d_drag"></dd><dt data-i18n="k_wheel"></dt><dd data-i18n="d_wheel"></dd><dt data-i18n="k_rdrag"></dt><dd data-i18n="d_rdrag"></dd><dt data-i18n="k_click"></dt><dd data-i18n="d_click"></dd><dt data-i18n="k_ctrl"></dt><dd data-i18n="d_ctrl"></dd><dt data-i18n="k_drop"></dt><dd data-i18n="d_drop"></dd></dl>
     <p class="dumpcmd" data-i18n-html="helpDump"></p>
+    <p class="dumpcmd" data-i18n-html="helpLicense"></p>
   </details>
 </aside>
 <div id="tip" hidden></div>
@@ -266,7 +269,8 @@ const I18N = {
     "t:2022/07-lonelyelk": "a reaction-diffusion quine (random each run)", "t:2022/08-yhara": "kumimoji (squared characters such as ㍍)",
     "t:2022/10-jimlock": "prints TRICK2022, by calculating", "t:2018/02-mame": "a quine drawn in a spiral (moves the cursor)",
     "t:2018/06-mame": "sorts the lines of a file (here itself)", "t:2018/09-yhara": "a self-referential quine",
-    "t:2018/11-tompng": "a Christmas tree (runs until stopped)", "t:2015/ko1_2": "a “find the exceptions” quiz",
+    "t:2018/11-tompng": "a Christmas tree (runs until stopped)", "t:2018/10-tompng": "a FizzBuzz hidden in non-ASCII spaces",
+    "t:2022/01-tompng": "a fishbowl quine that repairs itself (runs until stopped)", "t:2015/ko1_2": "a “find the exceptions” quiz",
     "t:2015/ksk_1": "the Collatz sequence from 27", "t:2015/ksk_2": "a SAT solver (uf20-01.cnf)",
     "t:2015/monae": "a quine that about doubles each run", "t:2015/unak": "“the real meta programming”",
     "t:2013/kinaba": "every printable ASCII character", "t:2013/yoshi-taka": "a table-flipping storm",
@@ -280,6 +284,7 @@ const I18N = {
     k_drag: "Drag", d_drag: "rotate around the root", k_wheel: "Wheel", d_wheel: "zoom", k_rdrag: "Right-drag", d_rdrag: "move up and down the trunk",
     k_click: "Click a node", d_click: "go to its height", k_ctrl: "Ctrl+Enter", d_ctrl: "grow the tree", k_drop: "Drop a file", d_drop: "load a .rb or a dump",
     helpDump: "Dump from the command line: <code>KORUBY_BONSAI_DUMP=out.tsv koruby_precise --dump-ast foo.rb</code>",
+    helpLicense: 'koruby.wasm is <a href="https://github.com/ko1/astro/tree/master/sample/koruby_precise" target="_blank" rel="noopener">koruby</a> built for WASI (<code>make -C wasi bonsai</code>). Its Integer uses mini-gmp from GNU MP 6.3.0, under the <a href="data/lgpl-3.0.txt" target="_blank" rel="noopener">LGPLv3</a> (with the <a href="data/gpl-3.0.txt" target="_blank" rel="noopener">GPLv3</a>); the source is in the repository at <code>sample/koruby_precise/vendor/mini-gmp</code>.',
     drop: "Drop a dump or .rb", loading: "Loading…", loadingWasm: "Loading koruby.wasm…", loadingSrc: "Loading the source…", parsing: "Parsing…", starting: "Starting…",
     errNotDump: "Not a koruby bonsai dump (the first line is not # koruby bonsai v1–v3)", errSeq: (a, b) => `Node numbers are not sequential: ${a} (expected ${b})`,
     errEmpty: "There are no nodes", mainProg: "(main program)", unknownLoc: "(unknown location)",
@@ -293,7 +298,7 @@ const I18N = {
     subtree: n => `subtree ${n} nodes`,
     cantRead: (l, m) => `Could not read ${l}: ${m}`, cantFetch: (u, m) => `Could not fetch ${u}: ${m}`,
     timeout30: "Did not finish in 30 seconds", workerDied: "The worker crashed", noDump: rc => `Exit code ${rc} (no dump came out)`, runTree: "the tree at run time",
-    c_trick: (e, cmd) => `<a href="${e.url}" target="_blank" rel="noopener">TRICK ${e.year}</a> ${e.award ? escapeHtml(e.award) + " " : ""}by ${escapeHtml(e.author)} (MIT) · run as <code>${escapeHtml(cmd)}</code>`,
+    c_trick: (e, cmd) => `<a href="${e.url}" target="_blank" rel="noopener">TRICK ${e.year}</a> ${e.award ? escapeHtml(e.award) + " " : ""}by ${escapeHtml(e.author)} (MIT) · run as <code>${escapeHtml(cmd)}</code>${gemCredit(e)}`,
     c_optcarrot: 'Emulator: <a href="https://github.com/mame/optcarrot" target="_blank" rel="noopener">optcarrot</a> (MIT) · ROM: Lan Master (public domain)',
     c_rubyboy: 'Emulator: <a href="https://github.com/sacckey/rubyboy" target="_blank" rel="noopener">rubyboy</a> (MIT) · ROM: <a href="https://tangramgames.dk/tobutobugirl/" target="_blank" rel="noopener">Tobu Tobu Girl</a> (Tangram Games; code MIT, assets CC BY 4.0)',
   },
@@ -317,7 +322,8 @@ const I18N = {
     "t:2022/07-lonelyelk": "反応拡散のクワイン（毎回違う）", "t:2022/08-yhara": "組文字（㍍ のような文字）",
     "t:2022/10-jimlock": "計算して TRICK2022 と出す", "t:2018/02-mame": "渦巻きに描かれるクワイン（カーソルを動かす）",
     "t:2018/06-mame": "ファイルの行を並べ替える（ここでは自分自身）", "t:2018/09-yhara": "自己言及的なクワイン",
-    "t:2018/11-tompng": "クリスマスツリー（止めるまで続く）", "t:2015/ko1_2": "「例外を探せ」クイズ",
+    "t:2018/11-tompng": "クリスマスツリー（止めるまで続く）", "t:2018/10-tompng": "見えない空白に隠した FizzBuzz",
+    "t:2022/01-tompng": "欠けても直る金魚鉢の quine（止めるまで続く）", "t:2015/ko1_2": "「例外を探せ」クイズ",
     "t:2015/ksk_1": "27 から始まるコラッツ数列", "t:2015/ksk_2": "SAT ソルバ（uf20-01.cnf を解く）",
     "t:2015/monae": "実行するたびに約 2 倍になるクワイン", "t:2015/unak": "「本当のメタプログラミング」",
     "t:2013/kinaba": "印字できる ASCII 文字を全部出す", "t:2013/yoshi-taka": "ちゃぶ台返しの嵐",
@@ -331,6 +337,7 @@ const I18N = {
     k_drag: "ドラッグ", d_drag: "根を軸に回す", k_wheel: "ホイール", d_wheel: "拡大・縮小", k_rdrag: "右ドラッグ", d_rdrag: "幹に沿って上下",
     k_click: "ノードをクリック", d_click: "その高さへ寄る", k_ctrl: "Ctrl+Enter", d_ctrl: "木にする", k_drop: "ファイルをドロップ", d_drop: ".rb か dump を読む",
     helpDump: "コマンドラインで dump を作る: <code>KORUBY_BONSAI_DUMP=out.tsv koruby_precise --dump-ast foo.rb</code>",
+    helpLicense: 'koruby.wasm は <a href="https://github.com/ko1/astro/tree/master/sample/koruby_precise" target="_blank" rel="noopener">koruby</a> を WASI 向けにビルドしたもの（<code>make -C wasi bonsai</code>）。Integer に GNU MP 6.3.0 の mini-gmp を使っていて、それは <a href="data/lgpl-3.0.txt" target="_blank" rel="noopener">LGPLv3</a>（と <a href="data/gpl-3.0.txt" target="_blank" rel="noopener">GPLv3</a>）。ソースは repository の <code>sample/koruby_precise/vendor/mini-gmp</code>。',
     drop: "dump か .rb をドロップ", loading: "読み込み中…", loadingWasm: "koruby.wasm を読み込み中…", loadingSrc: "ソースを読み込み中…", parsing: "パース中…", starting: "起動中…",
     errNotDump: "koruby bonsai の dump ではありません（先頭行が # koruby bonsai v1〜v3 でない）", errSeq: (a, b) => `ノード番号が連番でない: ${a}（期待 ${b}）`,
     errEmpty: "ノードが 1 つもありません", mainProg: "（プログラム本体）", unknownLoc: "（場所不明）",
@@ -344,7 +351,7 @@ const I18N = {
     subtree: n => `部分木 ${n} ノード`,
     cantRead: (l, m) => `${l} を読めませんでした: ${m}`, cantFetch: (u, m) => `${u} を取得できませんでした: ${m}`,
     timeout30: "30 秒で終わりませんでした", workerDied: "Worker が落ちました", noDump: rc => `終了コード ${rc}（dump が出ませんでした）`, runTree: "実行時の木",
-    c_trick: (e, cmd) => `<a href="${e.url}" target="_blank" rel="noopener">TRICK ${e.year}</a> ${e.award ? escapeHtml(e.award) + "・" : ""}${escapeHtml(e.author)}（MIT）・<code>${escapeHtml(cmd)}</code> として実行`,
+    c_trick: (e, cmd) => `<a href="${e.url}" target="_blank" rel="noopener">TRICK ${e.year}</a> ${e.award ? escapeHtml(e.award) + "・" : ""}${escapeHtml(e.author)}（MIT）・<code>${escapeHtml(cmd)}</code> として実行${gemCredit(e)}`,
     c_optcarrot: 'エミュレータ: <a href="https://github.com/mame/optcarrot" target="_blank" rel="noopener">optcarrot</a>（MIT）・ROM: Lan Master（public domain）',
     c_rubyboy: 'エミュレータ: <a href="https://github.com/sacckey/rubyboy" target="_blank" rel="noopener">rubyboy</a>（MIT）・ROM: <a href="https://tangramgames.dk/tobutobugirl/" target="_blank" rel="noopener">Tobu Tobu Girl</a>（Tangram Games、コード MIT・素材 CC BY 4.0）',
   },
@@ -379,7 +386,8 @@ function sampleCode(name) {
 }
 let creditUrl = null, curSample = null;
 let runSpec = null;   // a TRICK entry: { script, argv, files, entry }.  The code box is run as that file, with those arguments
-const runArgs = () => runSpec ? { script: runSpec.script, argv: runSpec.argv } : {};
+const runArgs = () => runSpec ? { script: runSpec.script, argv: runSpec.argv, env: runSpec.env } : {};
+const gemCredit = e => e.gems.map(g => ` · <a href="${g.url}" target="_blank" rel="noopener">${escapeHtml(g.name)} ${escapeHtml(g.version)}</a> (Ruby / BSD-2-Clause)`).join("");
 function showCredit() {
   const key = creditUrl && "c_" + creditUrl.replace(/^data\//, "").replace(/_run\.txt$/, "");
   const html = runSpec ? t("c_trick", runSpec.entry, ["ruby", runSpec.script, ...runSpec.argv].join(" ")) : key && I18N.en[key] ? t(key) : "";
@@ -1766,7 +1774,7 @@ async function loadTrick(id) {
   try {
     if (!trickData) { const r = await fetch("data/trick.txt"); if (!r.ok) throw new Error(`data/trick.txt: HTTP ${r.status}`); trickData = await r.json(); }
     const e = trickData.entries[id], { [trickData.script]: code, ...files } = e.files;
-    creditUrl = null; curSample = null; runSpec = { script: trickData.script, argv: e.argv, files, entry: e }; showCredit();
+    creditUrl = null; curSample = null; runSpec = { script: trickData.script, argv: e.argv, env: e.env || [], files, entry: { ...e, gems: (e.gems || []).map(g => ({ name: g, ...trickData.gems[g] })) } }; showCredit();
     $("code").value = code; $("period").value = e.period;
     await runCode();
   } catch (err) { showMsg(String(err.message || err)); $("busy").hidden = true; }

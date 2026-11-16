@@ -55,16 +55,19 @@ optflags = -O2
 
 # 多倍長整数 backend (builtins/bignum_backend.h): gmp = 真の任意精度 (既定),
 # wrap = Bignum 非対応 (外部依存なし)。fixnum (±2^62) 内は CRuby と一致、超えると
-# 結果は保証されない (2**62→0 等; wasi/README.md 参照)
+# 結果は保証されない (2**62→0 等; wasi/README.md 参照)、minigmp = 同梱の mini-gmp
+# による真の任意精度 (外部依存なし、wasm の既定。minigmp.c がそれだけ中身を持つ)
 BIGNUM ?= gmp
 BIGNUM_NUM_gmp  := 1
 BIGNUM_NUM_wrap := 2
+BIGNUM_NUM_minigmp := 3
 BIGNUM_NUM := $(BIGNUM_NUM_$(BIGNUM))
 ifeq ($(BIGNUM_NUM),)
-  $(error unknown BIGNUM=$(BIGNUM) (gmp|wrap))
+  $(error unknown BIGNUM=$(BIGNUM) (gmp|wrap|minigmp))
 endif
 BIGNUM_LIBS_gmp  := -lgmp
 BIGNUM_LIBS_wrap :=
+BIGNUM_LIBS_minigmp :=
 BIGNUM_LIBS := $(BIGNUM_LIBS_$(BIGNUM))
 
 # ASTRO_DEBUG: ASTRO_ASSERT + invariant checks.  Off by default (perf-true
@@ -108,7 +111,7 @@ KORUBY_SRC_DIR     := $(abspath .)
 RUNTIME_ABSPATH    := $(abspath $(RUNTIME))
 PRISM_INC_ABSPATH  := $(abspath ./prism/include)
 
-SRCS = main.c node.c korb_runtime.c parse.c
+SRCS = main.c node.c korb_runtime.c parse.c minigmp.c
 # builtins/*.c are #included into korb_runtime.c's TU (not compiled separately);
 # list them + korb_runtime.h so edits trigger a rebuild.
 BUILTINS_INCLUDED = $(wildcard builtins/*.c) $(wildcard builtins/*.h)
@@ -125,7 +128,7 @@ $(PRISM_LIB): $(PRISM_REV_FILE)
 ruby_prism/.done: $(PRISM_LIB) tools/gen_ruby_prism.rb lib/ruby/prism/prism.rb
 	ruby tools/gen_ruby_prism.rb . ruby_prism && touch $@
 
-KORUBY_DEPS = $(PRISM_LIB) .built_gc Makefile $(SRCS) korb_send.c context.h node.h korb_runtime.h $(BUILTINS_INCLUDED) $(NODE_GENFILES) \
+KORUBY_DEPS = $(PRISM_LIB) .built_gc Makefile $(SRCS) $(wildcard vendor/mini-gmp/*.[ch]) korb_send.c context.h node.h korb_runtime.h $(BUILTINS_INCLUDED) $(NODE_GENFILES) \
               $(wildcard $(ASTROGRE)/unicode_*.h) \
               $(GC_COMMON_SRC) $(GC_SRC) $(PRECISE_GC_DIR)/gc.h $(PRECISE_GC_DIR)/gc_types.h \
               $(RUNTIME)/astro_node.c $(RUNTIME)/astro_code_store.c $(RUNTIME)/astro_code_store.h \
