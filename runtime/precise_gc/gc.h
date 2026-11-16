@@ -563,10 +563,11 @@ typedef struct AroGcFront {
     size_t remset_cnt, remset_capa;
     bool remset_overflow;
     size_t old_alloc_since_major, old_major_threshold;
+    char *young_limit;
 } AroGcFront;
-#  define ARO_GC_FRONT_FIELDS(X) X(young_active_base) X(young_top) X(old_major_threshold)
+#  define ARO_GC_FRONT_FIELDS(X) X(young_top) X(old_major_threshold) X(young_limit)
 #  ifndef ARO_GC_YOUNG_MB
-#    define ARO_GC_YOUNG_MB 16u   /* per young half; -DARO_GC_YOUNG_MB=N to try another (both gc.h and gc_copy_gen.c read it) */
+#    define ARO_GC_YOUNG_MB 16u   /* initial young half (it grows); -DARO_GC_YOUNG_MB=N, both gc.h and gc_copy_gen.c read it */
 #  endif
 #  define ARO_GC_FRONT_YOUNG_BYTES ((size_t)ARO_GC_YOUNG_MB << 20)
 #  define ARO_GC_HAS_REQUEST 1   /* its slow allocation always asks aro_gc_stress_due (unless GC.disable) */
@@ -575,7 +576,7 @@ aro_gc_front_bump(AroGcFront *const g, const size_t payload_size, const size_t a
 {
     char *const p = g->young_top;
     if (__builtin_expect(aligned > ARO_GC_FRONT_YOUNG_BYTES / 2 || g->common.stress ||
-                         (size_t)(p - g->young_active_base) + aligned > ARO_GC_FRONT_YOUNG_BYTES ||
+                         p + aligned > g->young_limit ||
                          g->common.external_bytes > g->old_major_threshold, 0)) return NULL;
     *(AroObjectHeader *)p = (AroObjectHeader){ .flags = flags, .gc_flags = 0, .gc_size = (uint32_t)payload_size };
     g->young_top = p + aligned;
