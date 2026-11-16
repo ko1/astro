@@ -566,7 +566,15 @@ koruby_extra_cflags(char *buf, size_t n)
              " -I" ASTRO_RUNTIME_DIR
              " -I" ASTRO_PRISM_INC_DIR
              " -DKORB_BIGNUM=%d"   /* SD は本体と同じ多倍長 backend で焼く */
-             " -DBARUBY_GC=%d", KORB_BIGNUM, BARUBY_GC);   /* framework backend-select macros */
+             " -DBARUBY_GC=%d"
+#ifdef ARO_GC_YOUNG_MB
+             " -DARO_GC_YOUNG_MB=%uu"   /* gc.h's inline bump bound must match the runtime's */
+#endif
+             , KORB_BIGNUM, BARUBY_GC
+#ifdef ARO_GC_YOUNG_MB
+             , (unsigned)ARO_GC_YOUNG_MB
+#endif
+             );   /* framework backend-select macros */
 }
 
 #ifndef __wasi__

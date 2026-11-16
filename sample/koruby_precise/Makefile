@@ -73,6 +73,8 @@ ASTRO_DEBUG ?= 0
 
 # GC backend selector — default copy_gen (generational copying; copy was the default until 2026-11-04).
 GC ?= copy_gen
+# copy_gen's young half: 64 MB cut hexapdf -16% / binarytrees -11% vs 16 MB on sp4 (2026-11-16, ~+96 MB RSS)
+GC_YOUNG_MB ?= 64
 GC_NUM_none             := 1
 GC_NUM_mark             := 2
 GC_NUM_mark_gen         := 3
@@ -134,6 +136,7 @@ KORUBY_DEPS = $(PRISM_LIB) .built_gc Makefile $(SRCS) korb_send.c context.h node
               $(RUNTIME)/astro_build.c $(RUNTIME)/astro_build.h $(RUNTIME)/astro_ref_template.h
 KORUBY_CPPFLAGS = -I. -I./prism/include -I$(RUNTIME) \
 	    -DBARUBY_GC=$(GC_NUM) \
+	    -DARO_GC_YOUNG_MB=$(GC_YOUNG_MB)u \
 	    -DASTRO_DEBUG=$(ASTRO_DEBUG) \
 	    -DKORUBY_SRC_DIR='"$(KORUBY_SRC_DIR)"' \
 	    -DASTRO_RUNTIME_DIR='"$(RUNTIME_ABSPATH)"' \
