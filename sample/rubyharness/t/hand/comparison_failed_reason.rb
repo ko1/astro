@@ -22,8 +22,10 @@ t(:int_step_nil_e) { 1.step(nil, 2).first(3) }
 
 t(:ary_sort)       { [1, "a"].sort }
 t(:ary_sort_blk)   { [1, "a"].sort { |x, y| x <=> y } }
-t(:ary_max)        { [1, "a"].max }
-t(:ary_min)        { [1, "a"].min }
+# 変数を通す: リテラルに直接だと CRuby は opt_newarray_send で逆向き (e <=> best) に比べる。合わせない (todo 参照)
+ary = [1, "a"]
+t(:ary_max)        { ary.max }
+t(:ary_min)        { ary.min }
 t(:ary_sort_by)    { [1, "a"].sort_by { |x| x } }
 # 除外: `minmax` と `max(n)` は CRuby と探索アルゴリズムが違うので、どちらの
 # オペランドを blame するかの順序だけが揃わない (理由サフィックスは一致する)。
