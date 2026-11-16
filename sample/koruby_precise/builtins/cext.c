@@ -58,7 +58,11 @@ struct korb_cext_vm {
     /* set around a dmark call so rb_gc_mark can visit */
     void *gc_ctx; void (*gc_visit)(void *, void **);
     bool roots_pending;                   /* a sliding compactor's weak walk ran before its root update */
+    uint32_t map_n_gc;                    /* map_n after the last collection */
 };
+/* handles made since the last collection before asking for one: they die only in a GC, and a 64 MB young let
+ * graphql-native's map grow to 0.8 M entries (+21% cycles from its misses); 1<<18 got back only a third */
+#define KCX_GC_PRESSURE (1u << 17)
 
 struct korb_cext_jmp {
     jmp_buf jb;
@@ -211,6 +215,7 @@ kcx_wrap(CTX *c, korb_value v)
         *cell = v;
         kcx_block_of(cell)->state[kcx_index(cell)] = KCX_RETIRED;
         kcx_map_put(x, cell);
+        if (UNLIKELY(x->map_n == x->map_n_gc + KCX_GC_PRESSURE)) aro_gc_request_collect(c);
     }
     if (c->cext_top) kcx_frame_hold(c->cext_top, cell);
     return (KVALUE)(uintptr_t)cell;
@@ -278,6 +283,7 @@ kcx_cells_settle(struct korb_cext_vm *x)
             b->state[i] = (uint8_t)(b->state[i] & 0x0Fu);
             kcx_map_put(x, &b->cells[i]);
         }
+    x->map_n_gc = x->map_n;
 }
 
 void

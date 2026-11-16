@@ -561,9 +561,11 @@ typedef struct AroGcFront {
     AroObjectHeader **remset_buf;
     size_t remset_cnt, remset_capa;
     bool remset_overflow;
+    bool gc_request;   /* aro_gc_request_collect: the next allocation collects */
     size_t old_alloc_since_major, old_major_threshold;
 } AroGcFront;
-#  define ARO_GC_FRONT_FIELDS(X) X(young_active_base) X(young_top) X(old_major_threshold)
+#  define ARO_GC_FRONT_FIELDS(X) X(young_active_base) X(young_top) X(old_major_threshold) X(gc_request)
+#  define ARO_GC_HAS_REQUEST 1
 #  ifndef ARO_GC_YOUNG_MB
 #    define ARO_GC_YOUNG_MB 16u   /* per young half; -DARO_GC_YOUNG_MB=N to try another (both gc.h and gc_copy_gen.c read it) */
 #  endif
@@ -572,7 +574,7 @@ static inline void *
 aro_gc_front_bump(AroGcFront *const g, const size_t payload_size, const size_t aligned, const uint16_t flags)
 {
     char *const p = g->young_top;
-    if (__builtin_expect(aligned > ARO_GC_FRONT_YOUNG_BYTES / 2 || g->common.stress ||
+    if (__builtin_expect(aligned > ARO_GC_FRONT_YOUNG_BYTES / 2 || g->common.stress || g->gc_request ||
                          (size_t)(p - g->young_active_base) + aligned > ARO_GC_FRONT_YOUNG_BYTES ||
                          g->common.external_bytes > g->old_major_threshold, 0)) return NULL;
     *(AroObjectHeader *)p = (AroObjectHeader){ .flags = flags, .gc_flags = 0, .gc_size = (uint32_t)payload_size };
@@ -748,6 +750,13 @@ aro_gc_front_bump(AroGcFront *const g, const size_t payload_size, const size_t a
     g->young_top = p + aligned;
     return p;
 }
+#endif
+
+/* Ask for a collection at the next allocation (a safe point): memory outside the heap that only a GC frees is piling up. */
+#ifdef ARO_GC_HAS_REQUEST
+static inline void aro_gc_request_collect(CTX *c) { ((AroGcFront *)c->astro_gc)->gc_request = true; }
+#else
+static inline void aro_gc_request_collect(CTX *c) { (void)c; }
 #endif
 
 #ifdef ARO_GC_ALLOC_INLINE
