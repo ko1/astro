@@ -75,6 +75,7 @@ static RESULT korb_m_env_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
     RESULT err; const char *name = korb_env_name(c, slots, KORB_SLICE_GET(a, 0), &err);
     if (!name) return err;
     const korb_value val = KORB_SLICE_GET(a, 1);
+    c->vm->tz_known = 0;   /* TZ may change: the next local Time re-reads it */
     if (val == KORB_NIL) { unsetenv(name); return RESULT_OK(KORB_NIL); }   /* a nil value deletes, even for a bad name (CRuby) */
     if (UNLIKELY(name[0] == '\0' || strchr(name, '=') != NULL))
         return korb_raise_errno(c, slots + 2, EINVAL, "setenv", name);   /* CRuby: Errno::EINVAL */
@@ -202,7 +203,7 @@ static RESULT korb_m_env_delete(CTX *c, korb_value *slots, korb_ref self, korb_s
     const char *v = getenv(name);
     if (!v) return RESULT_OK(KORB_NIL);
     slots[0] = UNWRAP(korb_env_str_new(c, slots, v, (uint32_t)strlen(v)));
-    unsetenv(name);
+    unsetenv(name); c->vm->tz_known = 0;
     return RESULT_OK(slots[0]);
 }
 
@@ -319,7 +320,7 @@ static RESULT korb_m_env_keepdel(CTX *c, korb_value *slots, korb_ref self, korb_
             if (!name) return er;
             char nm[1024]; size_t nl = strlen(name); if (nl >= sizeof nm) nl = sizeof nm - 1;
             memcpy(nm, name, nl); nm[nl] = '\0';
-            unsetenv(nm); changed = true;
+            unsetenv(nm); changed = true; c->vm->tz_known = 0;
         }
     }
     if (bang) return RESULT_OK(changed ? KORB_REF_GET(self) : KORB_NIL);
@@ -484,7 +485,7 @@ static RESULT korb_m_env_clear(CTX *c, korb_value *slots, korb_ref self, korb_sl
         const korb_value key = korb_hash_pairs(snap)[2 * i];
         if (!KORB_STRING_P(key)) continue;
         char nm[1024]; uint32_t kl; const char *kc = korb_str_cstr_len(key, &kl); if (kl >= sizeof nm) kl = sizeof nm - 1;
-        memcpy(nm, kc, kl); nm[kl] = '\0'; unsetenv(nm);
+        memcpy(nm, kc, kl); nm[kl] = '\0'; unsetenv(nm); c->vm->tz_known = 0;
     }
     return RESULT_OK(KORB_REF_GET(self));
 }
