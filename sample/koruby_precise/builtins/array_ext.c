@@ -105,7 +105,7 @@ static RESULT korb_pack_int_val(CTX *c, korb_value *sc, korb_value e, int64_t *o
  * path above truncates a Bignum, and pack("r") is specified over any Integer.
  * Initialises `out` only on success (the caller korb_mp_clear's it). */
 static RESULT korb_pack_mpz_val(CTX *c, korb_value *sc, korb_value e, korb_mp_t out) {
-    if (FIXNUM_P(e)) { korb_mp_init_set_si(out, (long)FIX2LONG(e)); return RESULT_OK(KORB_NIL); }
+    if (FIXNUM_P(e)) { korb_mp_init_set_si(out, (korb_mp_si_t)FIX2LONG(e)); return RESULT_OK(KORB_NIL); }
     if (KORB_BIGNUM_P(e)) { korb_to_mpz(e, out); return RESULT_OK(KORB_NIL); }
     if (KORB_RATIONAL_P(e)) { korb_mp_init(out); korb_pack_rat_trunc(e, out); return RESULT_OK(KORB_NIL); }
     if (KORB_FLOAT_P(e)) {
@@ -767,7 +767,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
                 for (int k = 0; k < 8; k++) { const KorbString *s = VAL2STR(slots[1]); v |= (uint64_t)(unsigned char)korb_str_ptr(s)[si + k] << (8 * (big ? (7 - k) : k)); }
                 si += 8;
                 if (!sgn && (v >> 63)) {                  /* unsigned 64 > INT64_MAX → Bignum */
-                    korb_mp_t z; korb_mp_init_set_ui(z, (unsigned long)v); RESULT br = korb_big_from_mpz(c, slots + 4, z); korb_mp_clear(z);
+                    korb_mp_t z; korb_mp_init_set_ui(z, (korb_mp_ui_t)v); RESULT br = korb_big_from_mpz(c, slots + 4, z); korb_mp_clear(z);
                     if (UNLIKELY(br.state != KORB_NORMAL)) return br;
                     CHECK(korb_ary_push_val(c, slots + 3, res, br.value));
                 } else
@@ -879,7 +879,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
                     CHECK(korb_ary_push_val(c, slots + 3, res, LONG2FIX(iv)));
                 }
                 else if (!sgn && (v >> 63)) {            /* unsigned 64 > INT64_MAX → Bignum */
-                    korb_mp_t z; korb_mp_init_set_ui(z, (unsigned long)v); RESULT br = korb_big_from_mpz(c, slots + 4, z); korb_mp_clear(z);
+                    korb_mp_t z; korb_mp_init_set_ui(z, (korb_mp_ui_t)v); RESULT br = korb_big_from_mpz(c, slots + 4, z); korb_mp_clear(z);
                     if (UNLIKELY(br.state != KORB_NORMAL)) return br;
                     CHECK(korb_ary_push_val(c, slots + 3, res, br.value));
                 }

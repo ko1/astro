@@ -3,7 +3,7 @@
 
 /* CRuby's ruby_float_step: how many values a float step yields, and the i-th one
  * (an inclusive range clamps an overshooting last value back to `end`). */
-long korb_float_step_n(double beg, double end, double unit, bool excl) {
+korb_sword_t korb_float_step_n(double beg, double end, double unit, bool excl) {   /* not long: 32 bits on wasm32 */
     if (UNLIKELY(isinf(unit))) return (unit > 0 ? beg <= end : beg >= end) ? 1 : 0;
     double n = (end - beg) / unit;
     if (UNLIKELY(isnan(n))) return 0;             /* both ends the same infinity */
@@ -16,16 +16,16 @@ long korb_float_step_n(double beg, double end, double unit, bool excl) {
         if (n < 0) return 0;
         n = floor(n + err);
     }
-    /* an infinite endpoint means "yield until the block breaks"; (long)inf is UB */
-    if (UNLIKELY(n >= (double)LONG_MAX)) return LONG_MAX;
+    /* an infinite endpoint means "yield until the block breaks"; (int64_t)inf is UB */
+    if (UNLIKELY(n >= (double)INT64_MAX)) return INT64_MAX;
     /* one more step may still fit within the rounding error (CRuby) */
     const double d = (n + 1) * unit + beg;
     if (beg < end) { if (excl ? d < end : d <= end) n++; }
     else if (beg > end) { if (excl ? d > end : d >= end) n++; }
     const double r = n + 1;                       /* in doubles, as CRuby: past 2**53 the +1 can vanish */
-    return r >= (double)LONG_MAX ? LONG_MAX : (long)r;
+    return r >= (double)INT64_MAX ? INT64_MAX : (korb_sword_t)r;
 }
-double korb_float_step_at(double beg, double end, double unit, long i, bool excl) {
+double korb_float_step_at(double beg, double end, double unit, korb_sword_t i, bool excl) {
     if (UNLIKELY(isinf(unit))) return beg;        /* only i == 0 exists; 0 * inf is NaN */
     const double d = beg + (double)i * unit;
     if (!excl && (unit >= 0 ? end < d : d < end)) return end;
@@ -1925,8 +1925,8 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
             if (korb_num_to_d(rng->rbegin, &dbeg) && korb_num_to_d(rng->rend, &dend) && korb_num_to_d(sv, &dstep)) {
                 if (UNLIKELY(dstep == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");   /* negative → count formula gives empty/backward */
                 const bool excl = rng->exclude_end;
-                const long lim = korb_float_step_n(dbeg, dend, dstep, excl);
-                for (long i = 0; i < lim; i++) {
+                const korb_sword_t lim = korb_float_step_n(dbeg, dend, dstep, excl);
+                for (korb_sword_t i = 0; i < lim; i++) {
                     slots[0] = UNWRAP(korb_float_new(c, slots + 1, korb_float_step_at(dbeg, dend, dstep, i, excl)));
                     RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, captured_self);
                     if (UNLIKELY(r.state != KORB_NORMAL)) return r;

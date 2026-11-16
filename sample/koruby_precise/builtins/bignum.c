@@ -18,7 +18,7 @@ static void korb_digits_push(KorbDigits *const dg, const char ch) {
 }
 /* z (initialised here) = head * base^n + the pushed digits; frees the buffer */
 static void korb_digits_finish_si(korb_mp_ptr z, const korb_sword_t head, KorbDigits *const dg, const int base) {
-    korb_mp_init_set_si(z, (long long)head);
+    korb_mp_init_set_si(z, (korb_mp_si_t)head);
     if (dg->n) {
         dg->p[dg->n] = 0;
         korb_mp_t rest, pw;
@@ -33,13 +33,14 @@ static void korb_digits_finish_si(korb_mp_ptr z, const korb_sword_t head, KorbDi
 /* Initialise a local temp mpz from a Fixnum / Bignum korb_value.  Caller korb_mp_clear's
  * it.  The copy is independent of the GC heap, so it survives later allocs. */
 static void korb_to_mpz(korb_value v, korb_mp_t out) {
-    if (FIXNUM_P(v)) korb_mp_init_set_si(out, (long long)FIX2LONG(v));
-    else             korb_mp_init_set(out, VAL2BIG(v)->z);
+    if (FIXNUM_P(v)) korb_mp_init_set_si(out, (korb_mp_si_t)FIX2LONG(v));
+    else if (KORB_BIGNUM_P(v)) korb_mp_init_set(out, VAL2BIG(v)->z);
+    else __builtin_unreachable();   /* callers pass an Integer: drops the path gcc warned on with mini-gmp inlined (-Wstringop-overread) */
 }
 /* Normalise an mpz result → Fixnum when it fits, else a fresh Bignum object. */
 static RESULT korb_big_from_mpz(CTX *c, korb_value *slots, const korb_mp_t src) {
     if (korb_mp_fits_slong_p(src)) {
-        long v = korb_mp_get_si(src);
+        const korb_mp_si_t v = korb_mp_get_si(src);
         if (FIXABLE((korb_sword_t)v)) return RESULT_OK(LONG2FIX((korb_sword_t)v));
     }
     KorbBignum *b = korb_alloc(c, slots, sizeof(KorbBignum), KORB_OBJ_BIGNUM);   /* may GC; src is local */
@@ -167,7 +168,7 @@ RESULT korb_int_pow(CTX *c, korb_value *slots, korb_value base, korb_value expv,
     (void)line;
     if (FIXNUM_P(expv) && FIX2LONG(expv) < 0) {           /* a ** -n → Rational(1, a**n) */
         korb_mp_t zb, zr; korb_to_mpz(base, zb);
-        const unsigned long e = (unsigned long)(-FIX2LONG(expv));
+        const korb_mp_ui_t e = (korb_mp_ui_t)(-FIX2LONG(expv));
         if (korb_mp_cmpabs_ui(zb, 1) > 0 && (double)e * (double)korb_mp_sizeinbase(zb, 2) > 1073741824.0) {
             korb_mp_clear(zb);
             return korb_raise(c, slots, KORB_E_ARGUMENT, line, "exponent is too large");
@@ -202,8 +203,8 @@ RESULT korb_int_pow(CTX *c, korb_value *slots, korb_value base, korb_value expv,
         korb_mp_clear(zb);
         return RESULT_OK(LONG2FIX(res));
     }
-    unsigned long e;
-    if (FIXNUM_P(expv)) e = (unsigned long)FIX2LONG(expv);
+    korb_mp_ui_t e;
+    if (FIXNUM_P(expv)) e = (korb_mp_ui_t)FIX2LONG(expv);
     else {
         korb_mp_t ze; korb_to_mpz(expv, ze);
         const bool fits = korb_mp_fits_ulong_p(ze) != 0;

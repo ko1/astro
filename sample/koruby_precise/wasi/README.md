@@ -155,8 +155,13 @@ libkoruby-regex-wasm.a にまとめる (wasi/Makefile。llvm-objcopy は wasm ob
   `--build` クロスコンパイルを使う (AOT 済み全埋め込み .wasm が出る)。
 - `BARUBY_GC_PURGE` — mprotect(PROT_NONE) ベースなので wasm では
   `mmap PURGE arena: Invalid argument`。STRESS は使える。
-- **多倍長整数 (Bignum) — BIGNUM=wrap の意味論に注意**。wasm ビルドは外部依存
-  を避けるため GMP でなく wrap backend でビルドしている。契約は:
+- **多倍長整数 (Bignum)**。interpreter の wasm (`make`・`make bonsai`) は
+  2026-11-16 から BIGNUM=minigmp (同梱の vendor/mini-gmp = GNU MP 6.3.0 の部分集合、
+  LGPLv3 / GPLv2。vendor/mini-gmp/README.md) で、GMP 版と同じ本当の多倍長。
+  できた .wasm は mini-gmp を静的に含むので、配るときは LGPLv3 の表示と全文を添える
+  (bonsai のページは data/lgpl-3.0.txt・gpl-3.0.txt)。
+  **AOT (`make aot`、main.c の `--build`) はまだ BIGNUM=wrap** で、以下の注意はそちらの話
+  (demo/koruby.wasm も作り直すまでは wrap)。wrap の契約は:
   **fixnum (±2^62) に収まる限り CRuby と完全一致。超えた瞬間から結果は保証
   されない** — Bignum への昇格が起きず、名前に反してきれいな 64bit wrap
   ですらない (実測: `2**62` → `0`、`2**64` → `0`、fixnum 超のリテラル

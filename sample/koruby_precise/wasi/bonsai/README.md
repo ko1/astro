@@ -4,6 +4,13 @@ koruby_precise がパースした AST（ASTro のノード木）を、根から�
 Ruby のコードを貼ると、ブラウザの中の koruby.wasm がパースして木にする。「Run and glow」で実際に実行し、
 dispatch の間引きサンプルに当たったノードを光らせる。
 
+サンプルは待ち行列に積み、「再生の速さ」で取り出して光らせる。プログラムがそれより速くサンプルを出すと光が遅れるので、
+「合わせ方」で選ぶ（2026-11-16）:
+- 実時間に追従（既定）: 届いてから 0.5 秒（LIVE_LAG）を過ぎたサンプルは飛ばす。光は出力とおおよそ揃うが、速い作品では間引かれる。
+- 溜めて再生: 全部を順に光らせる。出力は届いた時に出るので、光は出力より遅れていく。
+- 出力を光に合わせる: 出力の行も待ち行列に入れ、再生がそこまで来たら出す。ずれは無いが、出力が実行より遅れて出る。
+Stop（と次の実行）は、まだ再生していないサンプルと出力を捨てる（eval / require で接ぐ木はそのまま接ぐ）。飛ばした数は統計の欄に出る。
+
 試作の経緯・確認・デモ動画は `~/ruby/src/trials/2026-10-28-ast-bonsai/`（README）。
 
 ## 動かす
@@ -59,7 +66,7 @@ v1/v2 は `<kind>` の次に実行回数の列があった（`head.flags.ran`、
 |---|---|
 | `index.html` | ビューア（three.js r128、CDN から読む） |
 | `bonsai_worker.js` | module Worker。koruby.wasm を `--dump-ast`（木にする）か `KORUBY_BONSAI_TRACE`（実行）で走らせる。`script` を渡すと、コードをその名前のファイルに置いて `koruby <script> <argv...>` として走らせる（`__FILE__` を読む・load するプログラム用）。空の `/dev/null` も置く |
-| `trick2025.rb`, `data/trick2025.txt` | TRICK 2025 の入賞作（下の節） |
+| `trick.rb`, `data/trick.txt` | TRICK の入賞作（下の節） |
 | `samples/*.rb` | 見本の元。`index.html` の `SAMPLES` に埋め込んである。CRuby と同じ出力になることを確かめたもの |
 | `bundle.rb` | 複数ファイルのプログラムを 1 ファイルにまとめる（行頭の `require_relative` と、`-I` の lib にある `require` を展開） |
 | `data/optcarrot_run.rb` | optcarrot（MIT）の bundle。Fiber を使わない生成 PPU を埋め込み、30 フレームで止める |
@@ -69,31 +76,50 @@ v1/v2 は `<kind>` の次に実行回数の列があった（`head.flags.ran`、
 
 `koruby.wasm`（trace 版、strip 済み）と `data/*.txt`（ページが読む .rb のテキスト版・ROM の base64）は `make bonsai` が作り、GitHub Pages でそのまま動くように commit してある。koruby を変えたら `make bonsai` で作り直して commit する。
 
-## TRICK 2025
+koruby.wasm の Integer は同梱の mini-gmp（GNU MP 6.3.0 の部分集合、vendor/mini-gmp）で、それは LGPLv3（または GPLv2）。
+静的に含むので、配るときは表示と全文を添える: ページのヘルプに一文と `data/lgpl-3.0.txt`・`data/gpl-3.0.txt`（`make bonsai` が
+vendor/mini-gmp の COPYING.LESSERv3・COPYINGv3 を写す）へのリンクがある。作り直しに要るソースと手順はこの repository にある。
 
-見本の「TRICK 2025: ...」は https://github.com/tric/trick2025 の入賞作（MIT、Copyright (c) 2024, 2025, TRICK Winners and Judges）。
-`data/trick2025.txt` は commit e6ad6afe1db8 の `entry.rb`（と 06 の `trick.txt`）をそのまま JSON にまとめたもので、ライセンス全文も入っている。
-拡張子が .txt なのは、ほかの `data/*.txt` と同じ理由（artifact として配るときに読める型にする）。作り直し:
+## TRICK
+
+見本の「TRICK 年」の組は https://github.com/tric の各回（2013・2015・2018・2022・2025）の入賞作。どの回も MIT
+（Copyright (c) <年>, TRICK Winners and Judges）。`data/trick.txt` は各 clone の `entry.rb`（と作品が読むファイル）をそのまま JSON にまとめたもので、
+回ごとの commit とライセンス全文も入っている。作品ごとのリンクはその commit を指す。拡張子が .txt なのは、ほかの `data/*.txt` と同じ理由
+（artifact として配るときに読める型にする）。作り直し:
 
 ```sh
-git clone https://github.com/tric/trick2025
-ruby trick2025.rb trick2025 > data/trick2025.txt     # 入れる作品・引数・間引きは trick2025.rb の ENTRIES
+for y in 2013 2015 2018 2022 2025; do git clone https://github.com/tric/trick$y; done
+ruby trick.rb --gem <matrix-0.4.3 の gem ディレクトリ> trick2013 trick2015 trick2018 trick2022 trick2025 > data/trick.txt   # 作品・引数・間引きは trick.rb の ENTRIES
 ```
 
-（`make bonsai` の対象にはしていない。元の clone が要るため。）
+（`make bonsai` の対象にはしていない。元の clone が要るため。）賞は README で作品と結び付くものだけ書き、結び付かないもの
+（同じ回に同じ作者が 2 作: 2015 の ko1・Nakano、2022 の HARA）は作者だけにした。
+2022 の 01-tompng（金魚鉢）は bundled gem の matrix を使うので、`--gem` で渡した gem の `lib/` 以下を作品のファイルに `lib/…` として入れ、
+`RUBYLIB=lib` で走らせる（data/trick.txt の `env`・`gems`。matrix は Ruby / BSD-2-Clause で、COPYING と BSDL の全文も入れてある）。
 
-ページは作品を `entry.rb` として置き、remarks.markdown にある使い方（`ruby entry.rb`、`ruby entry.rb entry.rb` など）で走らせる。
-出力欄は端末のまねを少しだけする: `ESC [ 2 J` で描き直し、SGR の 30〜37 を欄の文字色にし、ほかの CSI は捨てる。標準入力は無い。
+ページは作品を `entry.rb` として置き、remarks.markdown にある使い方（`ruby entry.rb`、`ruby entry.rb entry.rb` など）で走らせる。標準入力は無い
+（2015 の ksk_2 は入力の cnf を引数で渡す。`$<` なので同じ結果）。
+出力欄は小さな端末: 文字の行とカーソルを持ち、CR・LF・BS・TAB と CSI の H / f（位置）、A〜D・G・d（移動）、J（0 = 下を消す、2・3 = 全部消してカーソルを左上へ）、
+K（行を消す）を解く。消した行は書き直されるまで見せたまま残し（1 コマが何回かに分けて届くため）、終わったときに捨てる。
+SGR の 30〜37 は欄全体の文字色にする（文字ごとの色は持たない）。全角の幅は数えない（1 文字 1 桁）。CRuby の出力をこの端末に通すと、
+2018 の 02-mame と 2022 の 05-yhara は最後の画面が entry.rb と同じになる。
 
-| | 実行 | ブラウザ（headless Chrome）での結果 |
+選んだのは、CRuby master と native の koruby で走らせて stdout が同じ（乱数・時刻を使うものは形が同じ）で、ブラウザ（headless Chrome）でも
+最後まで走る（終わらない作品は止めるまで動く）もの 26 本。ブラウザで見た結果:
+
+| 作品 | 実行 | 結果 |
 |---|---|---|
-| 01 omoikane | `entry.rb entry.rb` | 自分を読んで回した絵を出す。`eval` が 1 本継がれる |
-| 05 tompng | `entry.rb` | 自分を 255 回 `load` する FizzBuzz。**233 回目あたりで `RangeError: Maximum call stack size exceeded`**（ブラウザのエンジンのスタック。docs/todo.md） |
-| 06 mame | `entry.rb trick.txt` | 絵を出す。接ぎ木 3 本 |
-| 07 ko1 | `entry.rb` | 時刻（UTC）を出す。自分を `eval` する |
-| 08 beta_chelsea | `entry.rb` | 花のアニメーション。終わらないので Stop で止める |
-| 11 shinh | `entry.rb entry.rb` | 文字が消えていく。接ぎ木なし |
-| 13 yoshi-taka | `entry.rb` | goto。同じ場所で接ぎ木が入れ替わる |
+| 2025 01 omoikane・06 mame・07 ko1・11 shinh・13 yoshi-taka | `entry.rb entry.rb` / `trick.txt` など | 最後まで走る。01・06・07・13 は eval が継がれる |
+| 2025 05 tompng | `entry.rb` | **233 回目あたりで `RangeError: Maximum call stack size exceeded`**（ブラウザのエンジンのスタック。docs/todo.md） |
+| 2025 08 beta_chelsea・2018 11 tompng・2022 01 tompng・03 mame | `entry.rb` | 終わらないアニメーション。Stop で止める。01（金魚鉢）は 2**63 を超える整数と matrix を使う |
+| 2022 04 tompng・05 yhara・07 lonelyelk・08 yhara・10 jimlock | `entry.rb` | 最後まで走る。04 は eval が 156 本継がれる。07 は本体を `at_exit` で走らせる |
+| 2018 02 mame・06 mame・09 yhara・10 tompng | `entry.rb`（06 は `entry.rb entry.rb`） | 最後まで走る。02 はカーソルを動かして渦巻きに描く。10 は 2**63 を超える整数を使う |
+| 2015 ko1_2・ksk_1・ksk_2・monae・unak | `entry.rb`（ksk_1 は `27`、ksk_2 は `uf20-01.cnf`） | 最後まで走る |
+| 2013 kinaba・yoshi-taka | `entry.rb` | 最後まで走る |
 
-入れていないもの: 02（標準入力に patch を取る）、03・09（標準出力が空）、04（wav を書く）、10（`require "js"`、CRuby でも失敗）、
-12（出力は合うが終了時にエラー、docs/todo.md）。
+入れていないもの:
+- ブラウザでだけ動かない（native の koruby は CRuby と同じ。docs/todo.md）: 2015 eregon（WASI で Fiber が作れない）、
+  2022 06-mame（エンジンの呼び出しスタック）。2018 10-tompng と 2022 01-tompng は 2026-11-16 に koruby.wasm の多倍長を mini-gmp にして入った。
+- koruby が CRuby と違う（docs/todo.md）: 2013 nari・2015 ko1_1（ObjectSpace.each_object）、2015 shinh（Symbol#to_proc 経由の eval）、2015 omoikane（stdout の 72 バイト目から違う、原因は未調査）。
+- 今の CRuby でも動かない・出力が無い・gem や端末や標準入力が要る・サーバになる・wav を書くなど、ページで見せるものが無いもの
+  （2025 の 02・03・04・09・10・12 も含む。12 は出力は合うが終了時にエラー）。

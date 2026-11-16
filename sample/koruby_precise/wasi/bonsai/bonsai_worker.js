@@ -7,6 +7,7 @@
 //   files: { "dir/name": Uint8Array or string } is mounted read-only-ish at "." (optcarrot's ROM).
 //   /dev/null is there too, as an empty file.
 //   script: the code is put at this path and run as a file (its __FILE__ can be read or loaded), with argv after it.
+//   env: ["NAME=value"] added to the run's environment (RUBYLIB=lib for a TRICK entry with a bundled gem).
 import { WASI, File, Directory, OpenFile, PreopenDirectory, ConsoleStdout, WASIProcExit } from '../demo/shim/index.js';
 
 function preopen(files) {
@@ -29,13 +30,13 @@ function start(mod, args, env, onOut, onErr, files) {
 }
 
 onmessage = async (ev) => {
-  const { mode, mod, code, period, script, argv } = ev.data;
+  const { mode, mod, code, period, script, argv } = ev.data, env = ev.data.env || [];
   const prog = script ? [script, ...(argv || [])] : ['-e', code];
   const files = script ? { ...ev.data.files, [script]: code } : ev.data.files;
   if (mode === 'dump') {
     const out = [], err = [];
     try {
-      const rc = await start(mod, ['koruby', '--dump-ast', ...(script ? [script] : prog)], ['KORUBY_BONSAI_DUMP=-'], l => out.push(l), l => err.push(l), files);
+      const rc = await start(mod, ['koruby', '--dump-ast', ...(script ? [script] : prog)], ['KORUBY_BONSAI_DUMP=-', ...env], l => out.push(l), l => err.push(l), files);
       postMessage({ out: out.join('\n'), err: err.join('\n'), rc });
     } catch (e) { postMessage({ out: '', err: err.concat(String(e)).join('\n'), rc: -1 }); }
     return;
@@ -70,7 +71,7 @@ onmessage = async (ev) => {
     flush(false);
   };
   try {
-    const rc = await start(mod, ['koruby', ...prog], [`KORUBY_BONSAI_TRACE=${period}`], l => { out.push(l); flush(false); }, onErr, files);
+    const rc = await start(mod, ['koruby', ...prog], [`KORUBY_BONSAI_TRACE=${period}`, ...env], l => { out.push(l); flush(false); }, onErr, files);
     if (tree && tree.length) sendTree();
     endGraft(); flush(true);
     postMessage({ done: true, rc });

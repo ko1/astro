@@ -8,7 +8,8 @@
  *   - 残りは呼ばれたら NotImplementedError
  *
  * 「動かないものは動かないと分かる」ことを優先している。黙って 0 を返すと
- * Process.wait が成功したように見えてしまう。
+ * Process.wait が成功したように見えてしまう。例外は Signal.trap の登録で、
+ * 届かないシグナルのハンドラは登録しても嘘にならないので受け付ける。
  *
  * #included into korb_runtime.c's TU. */
 
@@ -25,8 +26,10 @@ static RESULT korb_wasi_rlimit_table(CTX *c, korb_value *slots, korb_ref self, k
     return korb_hash_new(c, slots, 0);
 }
 
-/* シグナル名 ↔ 番号。WASI にシグナルは無いので「そんな名前は無い」を返す。 */
-static RESULT korb_wasi_nil(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+/* Signal.trap: 名前と番号は wasi-libc の emulated signal.h にあるので本物 (builtins/signame.c)。
+ * シグナルは届かないので、登録は受け付けて何もしない (trap(:INT){...} で始まる
+ * プログラムが動く。Process.kill は上の NotImplementedError のまま)。 */
+static RESULT korb_wasi_signal_noop(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)c; (void)slots; (void)self; (void)a;
     return RESULT_OK(KORB_NIL);
 }
@@ -40,13 +43,15 @@ void korb_init_process(CTX *c, korb_value *slots) {
         "system", "spawn", "exec", "`", "__system", "__spawn", "__exec",
         "__waitpid", "__waitpid2", "__set_last_status", "__kill", "__getpgid",
         "__setpgid", "__getpriority", "__setpriority", "__getrlimit", "__setrlimit",
-        "__signal_trap", "__signal_block", "__deliver", "__process_test",
+        "__deliver", "__process_test",
         "__process_times", "__time_at", "__mkstatus", NULL };
     for (uint32_t i = 0; unsupported[i] != NULL; i++)
         korb_class_def_cfn(c, obj, unsupported[i], korb_wasi_unsupported, -1);
     korb_class_def_cfn(c, obj, "__rlimit_table",   korb_wasi_rlimit_table, -1);
-    korb_class_def_cfn(c, obj, "__signal_signame", korb_wasi_nil,          -1);
-    korb_class_def_cfn(c, obj, "__signal_signo",   korb_wasi_nil,          -1);
+    korb_class_def_cfn(c, obj, "__signal_trap",    korb_wasi_signal_noop,  -1);
+    korb_class_def_cfn(c, obj, "__signal_block",   korb_wasi_signal_noop,  -1);
+    korb_class_def_cfn(c, obj, "__signal_signame", korb_m_signal_signame,  1);
+    korb_class_def_cfn(c, obj, "__signal_signo",   korb_m_signal_signo,    1);
 }
 
 /* thread.c が呼ぶが、実体は除外した process.c にある。WASI ではシグナルが

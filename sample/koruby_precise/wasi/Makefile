@@ -25,7 +25,9 @@ BUILD   := build
 
 # The store version must not depend on the host: the SD hashes baked by the
 # emit run have to match what the linked module computes at startup.
-BIGNUM_NUM = 2
+# 3 = minigmp (real Bignums, vendor/mini-gmp: LGPLv3/GPLv2).  `make aot` still
+# bakes with 2 = wrap (main.c --build).
+BIGNUM_NUM = 3
 GC_NUM     = 5
 
 CPPFLAGS = -I$(SRC) -I$(SRC)/wasi -I$(SRC)/prism/include -I$(RUNTIME) \
@@ -42,7 +44,7 @@ LDFLAGS  = -lwasi-emulated-mman -lwasi-emulated-signal -lwasi-emulated-process-c
 # NODE_SKIP_COLD) and are generated code, so they get their own flag set.
 SDFLAGS = --target=wasm32-wasip1 -O2 -w
 
-CORE_SRCS = $(SRC)/main.c $(SRC)/node.c $(SRC)/korb_runtime.c $(SRC)/parse.c \
+CORE_SRCS = $(SRC)/main.c $(SRC)/node.c $(SRC)/korb_runtime.c $(SRC)/parse.c $(SRC)/minigmp.c \
             $(SRC)/wasi/wasi_missing.c \
             $(RUNTIME)/precise_gc/gc_common.c $(RUNTIME)/precise_gc/gc_copy.c
 CORE_OBJS = $(patsubst %.c,$(BUILD)/obj/%.o,$(notdir $(CORE_SRCS))) \
@@ -81,6 +83,7 @@ $(BUILD)/obj/korb_runtime.o: $(wildcard $(SRC)/builtins/*.c) $(SRC)/korb_send.c 
 $(BUILD)/obj/node.o: $(wildcard $(SRC)/node_*.c) $(SRC)/node.h $(SRC)/node_head.h \
                      $(RUNTIME)/astro_node.c $(RUNTIME)/astro_code_store.c
 $(CORE_OBJS): $(SRC)/context.h Makefile
+$(BUILD)/obj/minigmp.o $(BUILD)/obj/korb_runtime.o: $(wildcard $(SRC)/vendor/mini-gmp/*.[ch]) $(SRC)/builtins/bignum_minigmp.h
 
 # --- regex (astrogre + bridge, statically linked) --------------------------
 # wasm has no dlopen, so the koruby_regex.so / libastrogre.so pair becomes a
@@ -150,12 +153,18 @@ demo-wasm: $(BUILD)/koruby.wasm
 
 # The AST viewer (bonsai/, see bonsai/README.md): a trace build of koruby.wasm beside the page (committed, like demo/), and the
 # data the page fetches as text (.rb as .txt, ROMs as base64) so the same files also serve as an artifact.
-BONSAI_DATA = bonsai/data/optcarrot_run.txt bonsai/data/rubyboy_run.txt bonsai/data/Lan_Master.b64.txt bonsai/data/tobu.b64.txt
+# lgpl-3.0.txt / gpl-3.0.txt: the license of the mini-gmp inside koruby.wasm (vendor/mini-gmp), linked from the page.
+BONSAI_DATA = bonsai/data/optcarrot_run.txt bonsai/data/rubyboy_run.txt bonsai/data/Lan_Master.b64.txt bonsai/data/tobu.b64.txt \
+              bonsai/data/lgpl-3.0.txt bonsai/data/gpl-3.0.txt
 bonsai: $(BONSAI_DATA)
 	$(MAKE) BONSAI_TRACE=1 BUILD=build-trace build-trace/koruby.wasm
 	cp build-trace/koruby.wasm bonsai/koruby.wasm
 	$(WASI_SDK)/bin/llvm-strip bonsai/koruby.wasm
 bonsai/data/%.txt: bonsai/data/%.rb
+	cp $< $@
+bonsai/data/lgpl-3.0.txt: $(SRC)/vendor/mini-gmp/COPYING.LESSERv3
+	cp $< $@
+bonsai/data/gpl-3.0.txt: $(SRC)/vendor/mini-gmp/COPYINGv3
 	cp $< $@
 bonsai/data/%.b64.txt: bonsai/data/%.nes
 	base64 -w 76 $< > $@

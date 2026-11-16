@@ -159,13 +159,42 @@ button.glow { background: #4a3a1c; border-color: #8a6a2c; }
         <option value="code:nbody:200" data-i18n="s_nbody"></option>
         <option value="src:data/rubyboy_run.txt:10000" data-i18n="s_rubyboy"></option>
         <option value="src:data/optcarrot_run.txt:10000" data-i18n="s_optcarrot"></option>
-        <option value="trick:01" data-i18n="s_trick01"></option>
-        <option value="trick:05" data-i18n="s_trick05"></option>
-        <option value="trick:06" data-i18n="s_trick06"></option>
-        <option value="trick:07" data-i18n="s_trick07"></option>
-        <option value="trick:08" data-i18n="s_trick08"></option>
-        <option value="trick:11" data-i18n="s_trick11"></option>
-        <option value="trick:13" data-i18n="s_trick13"></option>
+        <optgroup label="TRICK 2025">
+          <option value="trick:2025/01-omoikane" data-i18n="t:2025/01-omoikane"></option>
+          <option value="trick:2025/05-tompng" data-i18n="t:2025/05-tompng"></option>
+          <option value="trick:2025/06-mame" data-i18n="t:2025/06-mame"></option>
+          <option value="trick:2025/07-ko1" data-i18n="t:2025/07-ko1"></option>
+          <option value="trick:2025/08-beta_chelsea" data-i18n="t:2025/08-beta_chelsea"></option>
+          <option value="trick:2025/11-shinh" data-i18n="t:2025/11-shinh"></option>
+          <option value="trick:2025/13-yoshi-taka" data-i18n="t:2025/13-yoshi-taka"></option>
+        </optgroup>
+        <optgroup label="TRICK 2022">
+          <option value="trick:2022/01-tompng" data-i18n="t:2022/01-tompng"></option>
+          <option value="trick:2022/03-mame" data-i18n="t:2022/03-mame"></option>
+          <option value="trick:2022/04-tompng" data-i18n="t:2022/04-tompng"></option>
+          <option value="trick:2022/05-yhara" data-i18n="t:2022/05-yhara"></option>
+          <option value="trick:2022/07-lonelyelk" data-i18n="t:2022/07-lonelyelk"></option>
+          <option value="trick:2022/08-yhara" data-i18n="t:2022/08-yhara"></option>
+          <option value="trick:2022/10-jimlock" data-i18n="t:2022/10-jimlock"></option>
+        </optgroup>
+        <optgroup label="TRICK 2018">
+          <option value="trick:2018/02-mame" data-i18n="t:2018/02-mame"></option>
+          <option value="trick:2018/06-mame" data-i18n="t:2018/06-mame"></option>
+          <option value="trick:2018/09-yhara" data-i18n="t:2018/09-yhara"></option>
+          <option value="trick:2018/10-tompng" data-i18n="t:2018/10-tompng"></option>
+          <option value="trick:2018/11-tompng" data-i18n="t:2018/11-tompng"></option>
+        </optgroup>
+        <optgroup label="TRICK 2015">
+          <option value="trick:2015/ko1_2" data-i18n="t:2015/ko1_2"></option>
+          <option value="trick:2015/ksk_1" data-i18n="t:2015/ksk_1"></option>
+          <option value="trick:2015/ksk_2" data-i18n="t:2015/ksk_2"></option>
+          <option value="trick:2015/monae" data-i18n="t:2015/monae"></option>
+          <option value="trick:2015/unak" data-i18n="t:2015/unak"></option>
+        </optgroup>
+        <optgroup label="TRICK 2013">
+          <option value="trick:2013/kinaba" data-i18n="t:2013/kinaba"></option>
+          <option value="trick:2013/yoshi-taka" data-i18n="t:2013/yoshi-taka"></option>
+        </optgroup>
       </select>
     </div>
     <div id="msg" hidden></div>
@@ -173,10 +202,11 @@ button.glow { background: #4a3a1c; border-color: #8a6a2c; }
   </div>
   <div id="runbox" hidden>
     <div class="ctl"><label for="speed" data-i18n="speed"></label><input type="range" id="speed" min="1" max="5" step="0.05" value="3"><output id="speedv"></output></div>
+    <div class="ctl"><label for="sync" data-i18n="sync"></label><select id="sync"><option value="live" selected data-i18n="y_live"></option><option value="buffer" data-i18n="y_buffer"></option><option value="output" data-i18n="y_output"></option></select><span></span></div>
     <div class="ctl"><label for="hue" data-i18n="hue"></label><select id="hue"><option value="warm" selected data-i18n="h_warm"></option><option value="cool" data-i18n="h_cool"></option><option value="leaf" data-i18n="h_leaf"></option><option value="sakura" data-i18n="h_sakura"></option><option value="rainbow" data-i18n="h_rainbow"></option><option value="orange" data-i18n="h_orange"></option><option value="pale" data-i18n="h_pale"></option></select><span></span></div>
     <div class="ctl"><label for="decay" data-i18n="decay"></label><input type="range" id="decay" min="0.05" max="3" step="0.05" value="0.5"><output id="decayv"></output></div>
     <div class="ctl"><label for="period" data-i18n="period"></label><select id="period">
-      <option value="5" data-i18n="per" data-n="5"></option><option value="20" data-i18n="per" data-n="20"></option><option value="50" selected data-i18n="per" data-n="50"></option><option value="100" data-i18n="per" data-n="100"></option>
+      <option value="1" data-i18n="per" data-n="1"></option><option value="2" data-i18n="per" data-n="2"></option><option value="5" data-i18n="per" data-n="5"></option><option value="20" data-i18n="per" data-n="20"></option><option value="50" selected data-i18n="per" data-n="50"></option><option value="100" data-i18n="per" data-n="100"></option>
       <option value="200" data-i18n="per" data-n="200"></option><option value="500" data-i18n="per" data-n="500"></option><option value="1000" data-i18n="per" data-n="1000"></option><option value="10000" data-i18n="per" data-n="10000"></option>
     </select><output data-i18n="nextRun"></output></div>
     <div id="runstat"></div>
@@ -198,6 +228,7 @@ button.glow { background: #4a3a1c; border-color: #8a6a2c; }
     <p data-i18n="helpWhat"></p>
     <dl class="keys"><dt data-i18n="k_drag"></dt><dd data-i18n="d_drag"></dd><dt data-i18n="k_wheel"></dt><dd data-i18n="d_wheel"></dd><dt data-i18n="k_rdrag"></dt><dd data-i18n="d_rdrag"></dd><dt data-i18n="k_click"></dt><dd data-i18n="d_click"></dd><dt data-i18n="k_ctrl"></dt><dd data-i18n="d_ctrl"></dd><dt data-i18n="k_drop"></dt><dd data-i18n="d_drop"></dd></dl>
     <p class="dumpcmd" data-i18n-html="helpDump"></p>
+    <p class="dumpcmd" data-i18n-html="helpLicense"></p>
   </details>
 </aside>
 <div id="tip" hidden></div>
@@ -231,10 +262,21 @@ const I18N = {
     s_raytrace: "ASCII ray tracer (Vec operators)", s_maze: "dig a maze, solve it breadth-first", s_editdist: "edit distance (dynamic programming)",
     s_exceptions: "unwinding (rescue, ensure, retry, throw)", s_nbody: "planet orbits (n-body)",
     s_rubyboy: "rubyboy (Game Boy, 15,500 nodes)", s_optcarrot: "optcarrot (NES, 22,326 nodes)",
-    s_trick01: "TRICK 2025: rot13 = rotate by π/13 (reads itself)", s_trick05: "TRICK 2025: FizzBuzz that loads itself 255 times (a browser's call stack ends near 233)",
-    s_trick06: "TRICK 2025: a picture for irb's coloring", s_trick07: "TRICK 2025: what time is it? (evals itself)",
-    s_trick08: "TRICK 2025: flowers (runs until stopped)", s_trick11: "TRICK 2025: the alphabet disappears", s_trick13: "TRICK 2025: goto",
-    speed: "Playback", hue: "Glow color", decay: "Afterglow", period: "Sampling", nextRun: "next run",
+    "t:2025/01-omoikane": "rot13 = rotate by π/13 (reads itself)", "t:2025/05-tompng": "FizzBuzz that loads itself 255 times (a browser's call stack ends near 233)",
+    "t:2025/06-mame": "a picture for irb's coloring", "t:2025/07-ko1": "what time is it? (evals itself)",
+    "t:2025/08-beta_chelsea": "flowers (runs until stopped)", "t:2025/11-shinh": "the alphabet disappears",
+    "t:2025/13-yoshi-taka": "goto", "t:2022/03-mame": "a shaking string (runs until stopped)",
+    "t:2022/04-tompng": "a cellular automaton, rule 30", "t:2022/05-yhara": "an animated quine in Braille",
+    "t:2022/07-lonelyelk": "a reaction-diffusion quine (random each run)", "t:2022/08-yhara": "kumimoji (squared characters such as ㍍)",
+    "t:2022/10-jimlock": "prints TRICK2022, by calculating", "t:2018/02-mame": "a quine drawn in a spiral (moves the cursor)",
+    "t:2018/06-mame": "sorts the lines of a file (here itself)", "t:2018/09-yhara": "a self-referential quine",
+    "t:2018/11-tompng": "a Christmas tree (runs until stopped)", "t:2018/10-tompng": "a FizzBuzz hidden in non-ASCII spaces",
+    "t:2022/01-tompng": "a fishbowl quine that repairs itself (runs until stopped)", "t:2015/ko1_2": "a “find the exceptions” quiz",
+    "t:2015/ksk_1": "the Collatz sequence from 27", "t:2015/ksk_2": "a SAT solver (uf20-01.cnf)",
+    "t:2015/monae": "a quine that about doubles each run", "t:2015/unak": "“the real meta programming”",
+    "t:2013/kinaba": "every printable ASCII character", "t:2013/yoshi-taka": "a table-flipping storm",
+    speed: "Playback", hue: "Glow color", sync: "Timing",
+    y_live: "Live: skip what falls behind", y_buffer: "Buffered: glow every sample", y_output: "Output waits for the glow", decay: "Afterglow", period: "Sampling", nextRun: "next run",
     h_warm: "Warm, cycling", h_cool: "Cool, cycling", h_leaf: "Leaf green, cycling", h_sakura: "Cherry pink, cycling",
     h_rainbow: "Rainbow, cycling", h_orange: "Orange only", h_pale: "Pale blue only",
     per: n => `1 in ${num(+n)}`, perSec: s => `${s}/s`, sec: s => `${s} s`,
@@ -244,20 +286,21 @@ const I18N = {
     k_drag: "Drag", d_drag: "rotate around the root", k_wheel: "Wheel", d_wheel: "zoom", k_rdrag: "Right-drag", d_rdrag: "move up and down the trunk",
     k_click: "Click a node", d_click: "go to its height", k_ctrl: "Ctrl+Enter", d_ctrl: "grow the tree", k_drop: "Drop a file", d_drop: "load a .rb or a dump",
     helpDump: "Dump from the command line: <code>KORUBY_BONSAI_DUMP=out.tsv koruby_precise --dump-ast foo.rb</code>",
+    helpLicense: 'koruby.wasm is <a href="https://github.com/ko1/astro/tree/master/sample/koruby_precise" target="_blank" rel="noopener">koruby</a> built for WASI (<code>make -C wasi bonsai</code>). Its Integer uses mini-gmp from GNU MP 6.3.0, under the <a href="data/lgpl-3.0.txt" target="_blank" rel="noopener">LGPLv3</a> (with the <a href="data/gpl-3.0.txt" target="_blank" rel="noopener">GPLv3</a>); the source is in the repository at <code>sample/koruby_precise/vendor/mini-gmp</code>.',
     drop: "Drop a dump or .rb", loading: "Loading…", loadingWasm: "Loading koruby.wasm…", loadingSrc: "Loading the source…", parsing: "Parsing…", starting: "Starting…",
     errNotDump: "Not a koruby bonsai dump (the first line is not # koruby bonsai v1–v3)", errSeq: (a, b) => `Node numbers are not sequential: ${a} (expected ${b})`,
     errEmpty: "There are no nodes", mainProg: "(main program)", unknownLoc: "(unknown location)",
     stNodes: "Nodes", stShown: "Shown (after folding)", stDepth: "Depth (before folding)", stKinds: "Node kinds", stRoots: "Roots", stFiles: "Files",
     moreKinds: n => `${n} more kinds`,
     running: "Running", recv: (a, b) => ` · received ${a} samples (about ${b} dispatches)`,
-    played: (a, rest, out) => `played ${a}${rest ? ` (${rest} left)` : ""} · outside the tree ${out}%`,
+    played: (a, rest, out, skip) => `played ${a}${rest ? ` (${rest} left)` : ""}${skip ? ` · skipped ${skip}` : ""} · outside the tree ${out}%`,
     grafts: (g, left) => `grafted from eval / require: ${g}${left !== "0" ? ` · left out (too big): ${left} nodes` : ""}`,
     done: "Finished", doneRc: rc => `Finished (exit code ${rc})`, stopped: "Stopped", crashed: "Crashed", loadFailed: "Load failed",
     loc: (f, line, def) => `${f} line ${line}${def ? " (start of the definition)" : ""}`, input: "input", file: "File", bodyRoot: " (root of the body)",
     subtree: n => `subtree ${n} nodes`,
     cantRead: (l, m) => `Could not read ${l}: ${m}`, cantFetch: (u, m) => `Could not fetch ${u}: ${m}`,
     timeout30: "Did not finish in 30 seconds", workerDied: "The worker crashed", noDump: rc => `Exit code ${rc} (no dump came out)`, runTree: "the tree at run time",
-    c_trick: (e, cmd) => `<a href="https://github.com/tric/trick2025/tree/main/${e.dir}" target="_blank" rel="noopener">TRICK 2025</a> ${escapeHtml(e.award)} by ${escapeHtml(e.author)} (MIT) · run as <code>${escapeHtml(cmd)}</code>`,
+    c_trick: (e, cmd) => `<a href="${e.url}" target="_blank" rel="noopener">TRICK ${e.year}</a> ${e.award ? escapeHtml(e.award) + " " : ""}by ${escapeHtml(e.author)} (MIT) · run as <code>${escapeHtml(cmd)}</code>${gemCredit(e)}`,
     c_optcarrot: 'Emulator: <a href="https://github.com/mame/optcarrot" target="_blank" rel="noopener">optcarrot</a> (MIT) · ROM: Lan Master (public domain)',
     c_rubyboy: 'Emulator: <a href="https://github.com/sacckey/rubyboy" target="_blank" rel="noopener">rubyboy</a> (MIT) · ROM: <a href="https://tangramgames.dk/tobutobugirl/" target="_blank" rel="noopener">Tobu Tobu Girl</a> (Tangram Games; code MIT, assets CC BY 4.0)',
   },
@@ -273,10 +316,21 @@ const I18N = {
     s_raytrace: "文字のレイトレーサ（Vec の演算子）", s_maze: "迷路を掘って幅優先で解く", s_editdist: "編集距離（動的計画法）",
     s_exceptions: "例外で巻き戻す（rescue・ensure・retry・throw）", s_nbody: "惑星の軌道（n 体問題）",
     s_rubyboy: "rubyboy（ゲームボーイ・15,500 ノード）", s_optcarrot: "optcarrot（ファミコン・22,326 ノード）",
-    s_trick01: "TRICK 2025: rot13 = π/13 回す（自分を読む）", s_trick05: "TRICK 2025: 自分を 255 回 load する FizzBuzz（ブラウザの呼び出しスタックは 233 回あたりで尽きる）",
-    s_trick06: "TRICK 2025: irb の色づけ用の絵", s_trick07: "TRICK 2025: いま何時？（自分を eval する）",
-    s_trick08: "TRICK 2025: 花（止めるまで続く）", s_trick11: "TRICK 2025: アルファベットが消えていく", s_trick13: "TRICK 2025: goto",
-    speed: "再生の速さ", hue: "発光色", decay: "残光", period: "間引き", nextRun: "次の実行から",
+    "t:2025/01-omoikane": "rot13 = π/13 回す（自分を読む）", "t:2025/05-tompng": "自分を 255 回 load する FizzBuzz（ブラウザの呼び出しスタックは 233 回あたりで尽きる）",
+    "t:2025/06-mame": "irb の色づけ用の絵", "t:2025/07-ko1": "いま何時？（自分を eval する）",
+    "t:2025/08-beta_chelsea": "花（止めるまで続く）", "t:2025/11-shinh": "アルファベットが消えていく",
+    "t:2025/13-yoshi-taka": "goto", "t:2022/03-mame": "揺れる文字列（止めるまで続く）",
+    "t:2022/04-tompng": "セル・オートマトン（rule 30）", "t:2022/05-yhara": "点字で動くクワイン",
+    "t:2022/07-lonelyelk": "反応拡散のクワイン（毎回違う）", "t:2022/08-yhara": "組文字（㍍ のような文字）",
+    "t:2022/10-jimlock": "計算して TRICK2022 と出す", "t:2018/02-mame": "渦巻きに描かれるクワイン（カーソルを動かす）",
+    "t:2018/06-mame": "ファイルの行を並べ替える（ここでは自分自身）", "t:2018/09-yhara": "自己言及的なクワイン",
+    "t:2018/11-tompng": "クリスマスツリー（止めるまで続く）", "t:2018/10-tompng": "見えない空白に隠した FizzBuzz",
+    "t:2022/01-tompng": "欠けても直る金魚鉢の quine（止めるまで続く）", "t:2015/ko1_2": "「例外を探せ」クイズ",
+    "t:2015/ksk_1": "27 から始まるコラッツ数列", "t:2015/ksk_2": "SAT ソルバ（uf20-01.cnf を解く）",
+    "t:2015/monae": "実行するたびに約 2 倍になるクワイン", "t:2015/unak": "「本当のメタプログラミング」",
+    "t:2013/kinaba": "印字できる ASCII 文字を全部出す", "t:2013/yoshi-taka": "ちゃぶ台返しの嵐",
+    speed: "再生の速さ", hue: "発光色", sync: "合わせ方",
+    y_live: "実時間に追従（遅れた分は飛ばす）", y_buffer: "溜めて再生（全部光らせる）", y_output: "出力を光に合わせる", decay: "残光", period: "間引き", nextRun: "次の実行から",
     h_warm: "暖色で巡る", h_cool: "寒色で巡る", h_leaf: "若葉色で巡る", h_sakura: "桜色で巡る",
     h_rainbow: "虹色で巡る", h_orange: "橙の一色", h_pale: "青白の一色",
     per: n => `${num(+n)} 回に 1 回`, perSec: s => `${s}/秒`, sec: s => `${s} 秒`,
@@ -286,20 +340,21 @@ const I18N = {
     k_drag: "ドラッグ", d_drag: "根を軸に回す", k_wheel: "ホイール", d_wheel: "拡大・縮小", k_rdrag: "右ドラッグ", d_rdrag: "幹に沿って上下",
     k_click: "ノードをクリック", d_click: "その高さへ寄る", k_ctrl: "Ctrl+Enter", d_ctrl: "木にする", k_drop: "ファイルをドロップ", d_drop: ".rb か dump を読む",
     helpDump: "コマンドラインで dump を作る: <code>KORUBY_BONSAI_DUMP=out.tsv koruby_precise --dump-ast foo.rb</code>",
+    helpLicense: 'koruby.wasm は <a href="https://github.com/ko1/astro/tree/master/sample/koruby_precise" target="_blank" rel="noopener">koruby</a> を WASI 向けにビルドしたもの（<code>make -C wasi bonsai</code>）。Integer に GNU MP 6.3.0 の mini-gmp を使っていて、それは <a href="data/lgpl-3.0.txt" target="_blank" rel="noopener">LGPLv3</a>（と <a href="data/gpl-3.0.txt" target="_blank" rel="noopener">GPLv3</a>）。ソースは repository の <code>sample/koruby_precise/vendor/mini-gmp</code>。',
     drop: "dump か .rb をドロップ", loading: "読み込み中…", loadingWasm: "koruby.wasm を読み込み中…", loadingSrc: "ソースを読み込み中…", parsing: "パース中…", starting: "起動中…",
     errNotDump: "koruby bonsai の dump ではありません（先頭行が # koruby bonsai v1〜v3 でない）", errSeq: (a, b) => `ノード番号が連番でない: ${a}（期待 ${b}）`,
     errEmpty: "ノードが 1 つもありません", mainProg: "（プログラム本体）", unknownLoc: "（場所不明）",
     stNodes: "ノード", stShown: "表示中（畳んだ後）", stDepth: "深さ（畳む前）", stKinds: "ノードの種類", stRoots: "根", stFiles: "ファイル",
     moreKinds: n => `ほか ${n} 種`,
     running: "実行中", recv: (a, b) => `・受信 ${a} サンプル（約 ${b} dispatch）`,
-    played: (a, rest, out) => `再生 ${a}${rest ? `（残り ${rest}）` : ""}・木の外 ${out}%`,
+    played: (a, rest, out, skip) => `再生 ${a}${rest ? `（残り ${rest}）` : ""}${skip ? `・飛ばした ${skip}` : ""}・木の外 ${out}%`,
     grafts: (g, left) => `eval・require から接ぎ木 ${g} 本${left !== "0" ? `・大きすぎて省いた ${left} ノード` : ""}`,
     done: "終了", doneRc: rc => `終了（終了コード ${rc}）`, stopped: "止めた", crashed: "異常終了", loadFailed: "読み込み失敗",
     loc: (f, line, def) => `${f} の ${line} 行目${def ? "（定義の先頭）" : ""}`, input: "入力", file: "ファイル", bodyRoot: "（本体の根）",
     subtree: n => `部分木 ${n} ノード`,
     cantRead: (l, m) => `${l} を読めませんでした: ${m}`, cantFetch: (u, m) => `${u} を取得できませんでした: ${m}`,
     timeout30: "30 秒で終わりませんでした", workerDied: "Worker が落ちました", noDump: rc => `終了コード ${rc}（dump が出ませんでした）`, runTree: "実行時の木",
-    c_trick: (e, cmd) => `<a href="https://github.com/tric/trick2025/tree/main/${e.dir}" target="_blank" rel="noopener">TRICK 2025</a> ${escapeHtml(e.award)}・${escapeHtml(e.author)}（MIT）・<code>${escapeHtml(cmd)}</code> として実行`,
+    c_trick: (e, cmd) => `<a href="${e.url}" target="_blank" rel="noopener">TRICK ${e.year}</a> ${e.award ? escapeHtml(e.award) + "・" : ""}${escapeHtml(e.author)}（MIT）・<code>${escapeHtml(cmd)}</code> として実行${gemCredit(e)}`,
     c_optcarrot: 'エミュレータ: <a href="https://github.com/mame/optcarrot" target="_blank" rel="noopener">optcarrot</a>（MIT）・ROM: Lan Master（public domain）',
     c_rubyboy: 'エミュレータ: <a href="https://github.com/sacckey/rubyboy" target="_blank" rel="noopener">rubyboy</a>（MIT）・ROM: <a href="https://tangramgames.dk/tobutobugirl/" target="_blank" rel="noopener">Tobu Tobu Girl</a>（Tangram Games、コード MIT・素材 CC BY 4.0）',
   },
@@ -334,7 +389,8 @@ function sampleCode(name) {
 }
 let creditUrl = null, curSample = null;
 let runSpec = null;   // a TRICK entry: { script, argv, files, entry }.  The code box is run as that file, with those arguments
-const runArgs = () => runSpec ? { script: runSpec.script, argv: runSpec.argv } : {};
+const runArgs = () => runSpec ? { script: runSpec.script, argv: runSpec.argv, env: runSpec.env } : {};
+const gemCredit = e => e.gems.map(g => ` · <a href="${g.url}" target="_blank" rel="noopener">${escapeHtml(g.name)} ${escapeHtml(g.version)}</a> (Ruby / BSD-2-Clause)`).join("");
 function showCredit() {
   const key = creditUrl && "c_" + creditUrl.replace(/^data\//, "").replace(/_run\.txt$/, "");
   const html = runSpec ? t("c_trick", runSpec.entry, ["ruby", runSpec.script, ...runSpec.argv].join(" ")) : key && I18N.en[key] ? t(key) : "";
@@ -1421,7 +1477,7 @@ function setupGlow(nodes, edges, lc, glowPts, lines, mesh, thick, prev) {
            baseLC: lc.slice(), baseIC: mesh.instanceColor ? mesh.instanceColor.array.slice() : null, dim: 1, mesh, pts,
            gcol: glowPts.geometry.attributes.gcolor, gsz: glowPts.geometry.attributes.gsize, lcol: lines.geometry.attributes.color,
            queue: old ? old.queue : [], qpos: old ? old.qpos : 0, carry: 0, played: old ? old.played : 0,
-           outside: old ? old.outside : 0, recv: old ? old.recv : 0, lastGraft: old ? old.lastGraft : 0 };
+           outside: old ? old.outside : 0, recv: old ? old.recv : 0, skipped: old ? old.skipped : 0, lastGraft: old ? old.lastGraft : 0 };
   if (prev && old) for (const k of old.active) {   // a graft: what was lit stays lit
     const i = old.nodes[k], j = i < prev.oldN ? i : i - prev.oldN + prev.newN, k2 = j < nodeK.length ? nodeK[j] : -1;
     if (k2 < 0) continue;
@@ -1432,7 +1488,7 @@ function setupGlow(nodes, edges, lc, glowPts, lines, mesh, thick, prev) {
 function applyGrafts(G, now) {
   if (now - G.lastGraft < 250) return false;
   const oldN = DATA.n, L = LAY;
-  while (G.queue.length && !(G.queue[0] instanceof Int32Array)) {
+  while (G.queue.length && (G.queue[0].graft || G.queue[0].drop)) {
     const ev = G.queue.shift();
     DATA = ev.graft ? graftData(DATA, ev.graft) : dropData(DATA, ev.drop);
   }
@@ -1440,7 +1496,7 @@ function applyGrafts(G, now) {
   rebuild(false, true, { L, oldN, newN: DATA.n });
   return true;
 }
-const HOT = [1.0, 0.62, 0.22], PATH_V = 0.45, DIM = 0.28, HUE_STEP = 0.2;
+const HOT = [1.0, 0.62, 0.22], PATH_V = 0.45, DIM = 0.28, HUE_STEP = 0.2, LIVE_LAG = 500;
 // each hit moves the node's hue a step, so a node that keeps being hit cycles through colors instead of just staying lit;
 // the hue swings back and forth within the palette's band [a, b] (in turns); a fixed color instead when the palette has one
 const PALETTES = { warm: [-0.03, 0.15], cool: [0.47, 0.70], leaf: [0.17, 0.40], sakura: [0.80, 0.98], rainbow: [0, 1],
@@ -1482,11 +1538,16 @@ function playGlow(dt) {
     G.glow[k] *= decay; G.path[k] *= decay;
     if (G.glow[k] < 0.01 && G.path[k] < 0.01) { G.glow[k] = G.path[k] = 0; G.active.delete(k); }
   }
+  if (G.queue.length && $("sync").value === "live") {   // samples that came more than LIVE_LAG ago are skipped, so the glow stays with the program
+    const old = performance.now() - LIVE_LAG;
+    while (G.queue.length && G.queue[0] instanceof Int32Array && G.queue[0].t < old) { G.skipped += G.queue[0].length - G.qpos; G.qpos = 0; G.queue.shift(); }
+  }
   if (G.queue.length) {
     G.carry += Math.pow(10, +$("speed").value) * dt;
     let budget = Math.floor(G.carry); G.carry -= budget;
     while (budget > 0 && G.queue.length) {
       const chunk = G.queue[0];
+      if (chunk.out || chunk.end) { G.queue.shift(); if (chunk.out) appendProg(chunk.out); else endProg(); continue; }   // "output waits for the glow"
       if (!(chunk instanceof Int32Array)) { if (applyGrafts(G, performance.now())) { runStat(); return; } break; }
       const take = Math.min(budget, chunk.length - G.qpos);
       for (let j = 0; j < take; j++) {
@@ -1520,9 +1581,9 @@ function playGlow(dt) {
 let bloomOn = false;
 function runStat() {
   const G = GLOW, f = num, N = +runPeriod;
-  const pend = G.recv - G.played;
+  const pend = G.recv - G.played - G.skipped;
   $("runstat").innerHTML = `${running ? `<b>${t("running")}</b>` : (exitNote ? t(...exitNote) : "")}${t("recv", f(G.recv), f(G.recv * N))}<br>` +
-    t("played", f(G.played), pend > 0 ? f(pend) : "", G.played ? (100 * G.outside / G.played).toFixed(1) : "0") +
+    t("played", f(G.played), pend > 0 ? f(pend) : "", G.played ? (100 * G.outside / G.played).toFixed(1) : "0", G.skipped ? f(G.skipped) : "") +
     (DATA.grafts || DATA.left ? `<br>${t("grafts", f(DATA.grafts), f(DATA.left))}` : "");
 }
 
@@ -1697,7 +1758,7 @@ async function runCode() {
     });
     if (res.out.startsWith("# koruby bonsai")) {
       stopRun(null); load(res.out, t("input"), code); if (res.err) showMsg(res.err);
-      Object.assign(GLOW, { queue: [], qpos: 0, played: 0, outside: 0, recv: 0 }); $("runbox").hidden = true;
+      Object.assign(GLOW, { queue: [], qpos: 0, played: 0, outside: 0, recv: 0, skipped: 0 }); $("runbox").hidden = true;
     }
     else showMsg(res.err || t("noDump", res.rc));
   } catch (err) { showMsg(String(err.message || err)); }
@@ -1714,14 +1775,14 @@ async function loadSource(url, period) {
     await runCode();
   } catch (err) { showMsg(String(err.message || err)); $("busy").hidden = true; }
 }
-// a TRICK 2025 entry (MIT; data/trick2025.txt is made by trick2025.rb): entry.rb in the code box, run with the entry's arguments
+// a TRICK entry (MIT; data/trick.txt is made by trick.rb): entry.rb in the code box, run with the entry's arguments
 let trickData = null;
 async function loadTrick(id) {
   $("busy").hidden = false; $("busy").textContent = t("loadingSrc");
   try {
-    if (!trickData) { const r = await fetch("data/trick2025.txt"); if (!r.ok) throw new Error(`data/trick2025.txt: HTTP ${r.status}`); trickData = await r.json(); }
+    if (!trickData) { const r = await fetch("data/trick.txt"); if (!r.ok) throw new Error(`data/trick.txt: HTTP ${r.status}`); trickData = await r.json(); }
     const e = trickData.entries[id], { [trickData.script]: code, ...files } = e.files;
-    creditUrl = null; curSample = null; runSpec = { script: trickData.script, argv: e.argv, files, entry: e }; showCredit();
+    creditUrl = null; curSample = null; runSpec = { script: trickData.script, argv: e.argv, env: e.env || [], files, entry: { ...e, gems: (e.gems || []).map(g => ({ name: g, ...trickData.gems[g] })) } }; showCredit();
     $("code").value = code; $("period").value = e.period;
     await runCode();
   } catch (err) { showMsg(String(err.message || err)); $("busy").hidden = true; }
@@ -1740,31 +1801,80 @@ async function filesFor(code) {
 }
 let running = false, worker = null, runPeriod = 50, exitNote = null;   // exitNote: [i18n key, ...args]
 const SGR = { 30: "#8a949a", 31: "#e0796b", 32: "#8fc27a", 33: "#d9b65c", 34: "#7fa6dd", 35: "#c592d6", 36: "#6fc7c9", 37: "" };
-let progLines = [], progOld = [];   // the output so far; progOld: the screen before the last clear (ESC [ 2 J), shown below what was redrawn
-function appendProg(lines) {
-  if (!lines.length) return;
-  const el = $("prog"), atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
-  for (const l of lines) {
-    const parts = l.split("\x1b[2J");
-    for (let i = 0; i < parts.length; i++) {
-      if (i) { progOld = progLines; progLines = []; }
-      for (const m of parts[i].matchAll(/\x1b\[([0-9;]*)m/g)) for (const c of m[1].split(";")) if (c in SGR) el.style.color = SGR[c]; else if (c === "0" || c === "") el.style.color = "";
-      const s = parts[i].replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
-      if (i < parts.length - 1 && !s) continue;   // nothing before the clear
-      progLines.push(s);
+// The output pane is a small terminal: rows of characters and a cursor, with the CSI codes the TRICK entries use
+// (cursor moves, erase, ESC [ 2 J; SGR 30-37 colors the whole pane).  Rows a clear erased stay shown until written
+// over (a frame is drawn across several batches), and are dropped when the program ends.
+const TERM_ROWS = 300;
+let scr = [], stale = [], cur = { r: 0, c: 0 }, redrawn = false;
+function termReset() { scr = []; stale = []; cur = { r: 0, c: 0 }; redrawn = false; }
+function termRow(r) {
+  while (scr.length <= r) { scr.push([]); stale.push(false); }
+  if (stale[r]) { scr[r] = []; stale[r] = false; }
+  return scr[r];
+}
+function termWrite(s, el) {
+  for (const m of s.matchAll(/\x1b\[([0-9;?]*)([@-~])|\x1b.|[\r\n\b\t]|[^\x1b\r\n\b\t]+/gs)) {
+    const tok = m[0];
+    if (tok === "\n") { cur.r++; cur.c = 0; }
+    else if (tok === "\r") cur.c = 0;
+    else if (tok === "\b") cur.c = Math.max(0, cur.c - 1);
+    else if (tok === "\t") cur.c = (cur.c >> 3 << 3) + 8;
+    else if (m[2]) {
+      const p = m[1].replace("?", "").split(";").map(x => +x || 0), n = Math.max(1, p[0]);
+      switch (m[2]) {
+        case "H": case "f": cur.r = Math.max(0, (p[0] || 1) - 1); cur.c = Math.max(0, (p[1] || 1) - 1); redrawn = true; break;
+        case "A": cur.r = Math.max(0, cur.r - n); break;
+        case "B": cur.r += n; break;
+        case "C": cur.c += n; break;
+        case "D": cur.c = Math.max(0, cur.c - n); break;
+        case "G": cur.c = n - 1; break;
+        case "d": cur.r = n - 1; break;
+        case "J":
+          if (p[0] === 2 || p[0] === 3) { stale.fill(true); cur = { r: 0, c: 0 }; redrawn = true; }   // the old programs clear and draw from the top
+          else if (p[0] === 0) { termRow(cur.r).length = Math.min(scr[cur.r].length, cur.c); for (let r = cur.r + 1; r < scr.length; r++) stale[r] = true; }
+          break;
+        case "K": { const row = termRow(cur.r); if (p[0] === 0) row.length = Math.min(row.length, cur.c); else if (p[0] === 2) row.length = 0; else for (let c = 0; c < Math.min(cur.c + 1, row.length); c++) row[c] = " "; break; }
+        case "m": for (const c of p) if (c in SGR) el.style.color = SGR[c]; else if (c === 0) el.style.color = ""; break;
+      }
+    }
+    else if (tok[0] !== "\x1b") {
+      const row = termRow(cur.r);
+      while (row.length < cur.c) row.push(" ");
+      for (const ch of tok) row[cur.c++] = ch;
     }
   }
-  if (progLines.length > 300) progLines = progLines.slice(-300);
-  const all = progLines.concat(progOld.slice(progLines.length));
-  el.textContent = all.join("\n");
+  if (scr.length > TERM_ROWS) { const k = scr.length - TERM_ROWS; scr.splice(0, k); stale.splice(0, k); cur.r = Math.max(0, cur.r - k); }
+}
+function termShow() {
+  const el = $("prog"), atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+  let n = scr.length; while (n && !scr[n - 1].length) n--;
+  const rows = scr.slice(0, n).map(r => r.join(""));
+  el.textContent = rows.join("\n");
   if (el.classList.contains("art")) {   // fit the widest line
-    const cols = all.reduce((m, l) => Math.max(m, l.length), 1);
+    const cols = rows.reduce((m, l) => Math.max(m, l.length), 1);
     el.style.fontSize = Math.max(5, Math.min(11, (el.clientWidth - 18) / (cols * 0.62))).toFixed(2) + "px";
   }
-  if (atEnd && !progOld.length) el.scrollTop = el.scrollHeight;
+  if (atEnd && !redrawn) el.scrollTop = el.scrollHeight;
+}
+function appendProg(lines) {
+  if (!lines.length) return;
+  for (const l of lines) termWrite(l + "\n", $("prog"));   // stdout comes line by line
+  termShow();
+}
+function endProg() {
+  for (let r = 0; r < scr.length; r++) if (stale[r]) scr[r] = [];
+  termShow();
+}
+// Stop (and a new run) drops the samples and output not played yet; grafts still apply, so the tree keeps what the program loaded
+function dropPending(G) {
+  for (const e of G.queue) if (e instanceof Int32Array) G.skipped += e.length;
+  G.skipped -= G.qpos; G.qpos = 0;
+  if (G.queue.some(e => e.end)) endProg();
+  G.queue = G.queue.filter(e => e.graft || e.drop);
 }
 function stopRun(note) {
   if (worker) { worker.terminate(); worker = null; }
+  if (GLOW && (note === null || note[0] === "stopped")) dropPending(GLOW);
   running = false; exitNote = note; $("stop").hidden = true; $("exec").disabled = false; $("run").disabled = false;
   if (GLOW) runStat();
 }
@@ -1773,26 +1883,28 @@ async function execCode() {
   const code = $("code").value;
   runPeriod = +$("period").value;
   $("exec").disabled = true; $("run").disabled = true; $("runbox").hidden = false; showMsg("");
-  progLines = []; progOld = []; $("prog").textContent = ""; $("prog").style.color = ""; $("prog").style.fontSize = ""; $("prog").classList.toggle("art", !!runSpec);
+  termReset(); $("prog").textContent = ""; $("prog").style.color = ""; $("prog").style.fontSize = ""; $("prog").classList.toggle("art", !!runSpec);
   $("busy").hidden = false; $("busy").textContent = wasmMod ? t("starting") : t("loadingWasm");
   let mod, files;
   try { mod = await getWasm(); files = await filesFor(code); }
   catch (err) { showMsg(String(err.message || err)); stopRun(["loadFailed"]); $("busy").hidden = true; return; }
   $("busy").hidden = true; $("busy").textContent = t("loading");
   running = true; $("stop").hidden = false; exitNote = null;
+  let treeIn = false;
   worker = new Worker("bonsai_worker.js", { type: "module" });
   worker.onmessage = ev => {
     const m = ev.data;
     if (m.tree !== undefined) {
       load(m.tree, t("runTree"), code);
       growth.t = 1; applyGrowth();
-      GLOW.queue = []; GLOW.qpos = 0; GLOW.played = 0; GLOW.outside = 0; GLOW.recv = 0;
+      GLOW.queue = []; GLOW.qpos = 0; GLOW.played = 0; GLOW.outside = 0; GLOW.recv = 0; GLOW.skipped = 0; treeIn = true;
     }
-    if (m.samples && GLOW) { if (m.samples.length) { GLOW.queue.push(m.samples); GLOW.recv += m.samples.length; } }
+    if (m.samples && GLOW) { if (m.samples.length) { m.samples.t = performance.now(); GLOW.queue.push(m.samples); GLOW.recv += m.samples.length; } }
     if ((m.graft || m.drop) && GLOW) GLOW.queue.push(m);
-    if (m.out) appendProg(m.out);
-    if (m.err && m.err.length) appendProg(m.err.map(l => "! " + l));
-    if (m.done) { worker = null; stopRun(m.rc === 0 ? ["done"] : ["doneRc", m.rc]); if (m.error) showMsg(m.error); }
+    const lines = (m.out || []).concat((m.err || []).map(l => "! " + l));
+    const wait = treeIn && GLOW && $("sync").value === "output";   // the lines come out when the playback reaches them
+    if (lines.length) { if (wait) GLOW.queue.push({ out: lines }); else appendProg(lines); }
+    if (m.done) { worker = null; if (wait) GLOW.queue.push({ end: true }); else endProg(); stopRun(m.rc === 0 ? ["done"] : ["doneRc", m.rc]); if (m.error) showMsg(m.error); }
   };
   worker.onerror = ev => { showMsg(ev.message || t("workerDied")); stopRun(["crashed"]); };
   worker.postMessage({ mode: "run", mod, code, period: runPeriod, files, ...runArgs() });

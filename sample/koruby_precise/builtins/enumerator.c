@@ -1392,9 +1392,9 @@ static RESULT korb_m_enum_map(CTX *c, korb_value *slots, korb_ref self, korb_sli
 /* a 128-bit value as an Integer: a Fixnum, else a Bignum (hi * 2**64 + lo) */
 static RESULT korb_int_from_i128(CTX *c, korb_value *slots, const __int128 v) {
     if (LIKELY(v >= FIXNUM_MIN && v <= FIXNUM_MAX)) return RESULT_OK(LONG2FIX((korb_sword_t)v));
-    korb_mp_t z; korb_mp_init_set_si(z, (long)(v >> 64));
-    korb_mp_mul_ui(z, z, 1ul << 32); korb_mp_mul_ui(z, z, 1ul << 32);
-    korb_mp_add_ui(z, z, (unsigned long)(uint64_t)v);
+    korb_mp_t z; korb_mp_init_set_si(z, (korb_mp_si_t)(v >> 64));
+    korb_mp_mul_2exp(z, z, 64);
+    korb_mp_add_ui(z, z, (korb_mp_ui_t)(uint64_t)v);
     const RESULT r = korb_big_from_mpz(c, slots, z);
     korb_mp_clear(z);
     return r;

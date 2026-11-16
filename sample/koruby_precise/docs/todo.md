@@ -5,6 +5,21 @@
 
 
 
+## 未: Fixnum の端で Integer#round / floor / ceil に負の桁を渡すと桁あふれする (2026-11-16)
+
+`(2**62-1).round(-3)` → koruby `-4611686018427387808`、CRuby `4611686018427388000`（答えが Bignum になる所で Fixnum のまま wrap）。`(-(2**62)).round(-3)` / `.floor(-5)`、`(2**62-1).ceil(-2)` も同じ。GMP 版 (11/10, 11/11 のビルド) でも出るので backend とは無関係。mini-gmp の確認中に trials/2026-10-28-ast-bonsai/tmp/trick/probe32/wide.rb で見つけた。
+
+## 未: native の `--build OUT prog.rb` が実行ファイルを作らずに exit 0 で終わる (2026-11-16)
+
+10/18（08bee6bd6）から `--build` は main.c の `stdin_script` が KORUBY_EMBED で未宣言のためホスト側のコンパイルで落ちていた（11/16 に
+`#ifndef KORUBY_EMBED` で直した）。直したあとは SD とホスト側の .o は作るが、最後のリンク（astro_build_executable）が走らず、
+メッセージも無く exit 0（strace で cc `-o OUT` の execve が無い）。同じ 11/16 に host.mk に minigmp.o を足しているが、それが原因かは
+未確認（10/18 から通っていないので前の状態と比べられない）。再現: trials/2026-10-28-ast-bonsai/tmp/minigmp/aot/hello.rb。
+
+## 未: native で `(2**64).times.class` が返ってこない (2026-11-16)
+
+`p((2**64).times.class)` が native では 10 秒たっても終わらない（GMP 版 11/11 ビルド・minigmp 版とも）。wasm の interpreter（minigmp）はすぐ `Enumerator` を返す。CRuby も `Enumerator`。native だけの経路（preload の SD など）を疑うが未確認。
+
 ## 未: 特異クラスが増え続け、ObjectSpace.each_object(Module) が遅くなる (2026-11-05)
 
 gem の回帰検査で simplecov の spec 5 本が 200 秒の時間切れ（10/28 は 1 本 40〜90 秒）。spec/simple_cov/configuration_spec.rb 単独で
@@ -7351,3 +7366,23 @@ prelude 由来のメソッドだけは新しいエントリにした（`core` �
     同じ Fiber の中で 2 回やる形は未確認。
   - 閉じ直す場所をもう 1 つ要る（開いている間だけ通る遅い道で。メソッドの出口には置かない）。未着手。
     再現: trials/2026-11-15-bonsai-eval-merge-perf/src/sstack_twice_main.rb。
+- (2026-11-15) **Symbol#to_proc 経由で呼んだ Kernel#eval が、呼んだ側のローカル変数を見ない**（未修正）。
+  `d = 5; p :send.to_proc.call(self, :eval, "d")` は CRuby が 5、koruby は NameError（`'Proc#call'` から）。`send(:eval, "d")` は通る。
+  TRICK 2015 の shinh（`->(&_){ _[_, "eval", …] }[&:send]` の形）がこれで落ちる（trials/2026-10-28-ast-bonsai/tmp/trick/repro/symproc_eval.rb）。
+  TRICK 2013 の nari・2015 の ko1_1 は ObjectSpace.each_object（上の「0 を返すだけ」）で出力が空になる。
+- (2026-11-15) **wasm でだけ動かない TRICK の作品**（native の koruby は CRuby と同じ出力。trials/2026-10-28-ast-bonsai/tmp/trick/page/all1）:
+  - (2026-11-16 直した) 2018 の 10-tompng と 2022 の 01-tompng（金魚鉢）: 本体を組み立てる計算が 2**63 を超える整数を使い、
+    wasm の多倍長 backend（KORB_BIGNUM=wrap、64 bit で wrap する）では答えが変わって、組み立てた文字列が壊れ SyntaxError だった。
+    native を BIGNUM=wrap で作っても同じ所で同じように落ちた（trials/2026-10-28-ast-bonsai/tmp/trick/wt10・fish）。
+    interpreter の wasm を BIGNUM=minigmp（vendor/mini-gmp = GMP 6.3.0 の mini-gmp・mini-mpq、builtins/bignum_minigmp.h）にして直った。
+    wasm32 の long は 32 bit なので _si / _ui は 64 bit を分けて渡す包みを通す（native で試すには -DKORB_MINIGMP_NARROW）。
+    金魚鉢はさらに `trap(:INT)` が WASI で ArgumentError だったので、WASI でも Signal.trap の登録は受け付けて何もしないようにした
+    （シグナルは届かない。名前と番号は builtins/signame.c に出して process.c と共有）。AOT の wasm（`make aot`）はまだ wrap。
+  - (2026-11-15 直した) それとは別に、wasm32 では `long` / `uintptr_t` / `size_t` が 32 bit なので、2**31 以上の Integer が途中で切れていた:
+    `2**40` が 0、`(2**40).to_s` が "0"、`2**31 - 1` が -2147483649。wrap backend の API が GMP にならって `long` を取り・返していたのと、
+    Integer#to_s（korb_fmt_int の uintptr_t）、sprintf の `%ld` に long long を渡していた所、Float の step 数、strftime の幅の合計など。
+    backend に値の型 `korb_mp_si_t` / `korb_mp_ui_t`（GMP は long、wrap は int64_t）を足して呼び出し側もそれで受けた。wasm のビルドの警告 17 個は 0 個に。
+    整数の probe（trials/2026-10-28-ast-bonsai/tmp/trick/probe32/wide.rb）は wasm と native の wrap で全部同じ。CRuby と違うのは 2**63 を跨ぐ所だけ。
+    エラーメッセージの `%ld` + `(long)` は wasm で値が切れたまま（表示だけ）。
+  - 2015 の eregon: Fiber を作ると `mmap fiber vslots: Invalid argument`（WASI の mmap エミュレーション）。
+  - 2022 の 06-mame: `RangeError: Maximum call stack size exceeded`（上の「深い再帰はエンジンの呼び出しスタックが先に尽きる」）。

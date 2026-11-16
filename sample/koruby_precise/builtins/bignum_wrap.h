@@ -16,6 +16,7 @@
 #ifndef KORB_BIGNUM_WRAP_H
 #define KORB_BIGNUM_WRAP_H
 
+#include <limits.h>   /* gmp.h brings it in for the GMP build; koruby relies on it */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,8 @@ typedef int64_t       *korb_mp_ptr;
 typedef uint64_t       korb_mp_limb_t;
 typedef long           korb_mp_size_t;
 typedef unsigned long  korb_mp_bitcnt_t;
+typedef int64_t        korb_mp_si_t;   /* not long: wasm32 has a 32-bit long */
+typedef uint64_t       korb_mp_ui_t;
 
 /* 符号なしで計算して戻す = 2 の補数で wrap (符号付きの overflow は UB なので) */
 #define KORB_MPW_U(x)  ((uint64_t)(x))
@@ -36,9 +39,9 @@ typedef unsigned long  korb_mp_bitcnt_t;
 static inline void korb_mp_init(korb_mp_ptr r)                  { *r = 0; }
 static inline void korb_mp_clear(korb_mp_ptr r)                 { (void)r; }
 static inline void korb_mp_init_set(korb_mp_ptr r, korb_mp_srcptr a) { *r = *a; }
-static inline void korb_mp_init_set_si(korb_mp_ptr r, long v)   { *r = (int64_t)v; }
-static inline void korb_mp_init_set_ui(korb_mp_ptr r, unsigned long v) { *r = KORB_MPW_S(v); }
-static inline void korb_mp_set_ui(korb_mp_ptr r, unsigned long v)     { *r = KORB_MPW_S(v); }
+static inline void korb_mp_init_set_si(korb_mp_ptr r, korb_mp_si_t v)   { *r = (int64_t)v; }
+static inline void korb_mp_init_set_ui(korb_mp_ptr r, korb_mp_ui_t v) { *r = KORB_MPW_S(v); }
+static inline void korb_mp_set_ui(korb_mp_ptr r, korb_mp_ui_t v)     { *r = KORB_MPW_S(v); }
 static inline void korb_mp_swap(korb_mp_ptr a, korb_mp_ptr b)   { const int64_t t = *a; *a = *b; *b = t; }
 
 /* double → 整数。範囲外は wrap ではなく飽和させる (UB を避けるため) */
@@ -54,9 +57,9 @@ static inline void korb_mp_init_set_d(korb_mp_ptr r, double d)  { korb_mp_set_d(
 static inline void korb_mp_add(korb_mp_ptr r, korb_mp_srcptr a, korb_mp_srcptr b) { *r = KORB_MPW_S(KORB_MPW_U(*a) + KORB_MPW_U(*b)); }
 static inline void korb_mp_sub(korb_mp_ptr r, korb_mp_srcptr a, korb_mp_srcptr b) { *r = KORB_MPW_S(KORB_MPW_U(*a) - KORB_MPW_U(*b)); }
 static inline void korb_mp_mul(korb_mp_ptr r, korb_mp_srcptr a, korb_mp_srcptr b) { *r = KORB_MPW_S(KORB_MPW_U(*a) * KORB_MPW_U(*b)); }
-static inline void korb_mp_add_ui(korb_mp_ptr r, korb_mp_srcptr a, unsigned long b) { *r = KORB_MPW_S(KORB_MPW_U(*a) + (uint64_t)b); }
-static inline void korb_mp_sub_ui(korb_mp_ptr r, korb_mp_srcptr a, unsigned long b) { *r = KORB_MPW_S(KORB_MPW_U(*a) - (uint64_t)b); }
-static inline void korb_mp_mul_ui(korb_mp_ptr r, korb_mp_srcptr a, unsigned long b) { *r = KORB_MPW_S(KORB_MPW_U(*a) * (uint64_t)b); }
+static inline void korb_mp_add_ui(korb_mp_ptr r, korb_mp_srcptr a, korb_mp_ui_t b) { *r = KORB_MPW_S(KORB_MPW_U(*a) + (uint64_t)b); }
+static inline void korb_mp_sub_ui(korb_mp_ptr r, korb_mp_srcptr a, korb_mp_ui_t b) { *r = KORB_MPW_S(KORB_MPW_U(*a) - (uint64_t)b); }
+static inline void korb_mp_mul_ui(korb_mp_ptr r, korb_mp_srcptr a, korb_mp_ui_t b) { *r = KORB_MPW_S(KORB_MPW_U(*a) * (uint64_t)b); }
 static inline void korb_mp_neg(korb_mp_ptr r, korb_mp_srcptr a) { *r = KORB_MPW_S(0u - KORB_MPW_U(*a)); }
 static inline void korb_mp_abs(korb_mp_ptr r, korb_mp_srcptr a) { *r = (*a < 0) ? KORB_MPW_S(0u - KORB_MPW_U(*a)) : *a; }
 static inline void korb_mp_com(korb_mp_ptr r, korb_mp_srcptr a) { *r = KORB_MPW_S(~KORB_MPW_U(*a)); }
@@ -66,12 +69,12 @@ static inline void korb_mp_xor(korb_mp_ptr r, korb_mp_srcptr a, korb_mp_srcptr b
 
 static inline int korb_mp_sgn(korb_mp_srcptr a) { return (*a > 0) - (*a < 0); }
 static inline int korb_mp_cmp(korb_mp_srcptr a, korb_mp_srcptr b) { return (*a > *b) - (*a < *b); }
-static inline int korb_mp_cmp_ui(korb_mp_srcptr a, unsigned long b) {
+static inline int korb_mp_cmp_ui(korb_mp_srcptr a, korb_mp_ui_t b) {
     if (*a < 0) return -1;
     const uint64_t ua = (uint64_t)*a;
     return (ua > (uint64_t)b) - (ua < (uint64_t)b);
 }
-static inline int korb_mp_cmpabs_ui(korb_mp_srcptr a, unsigned long b) {
+static inline int korb_mp_cmpabs_ui(korb_mp_srcptr a, korb_mp_ui_t b) {
     const uint64_t ua = (*a < 0) ? (0u - KORB_MPW_U(*a)) : KORB_MPW_U(*a);
     return (ua > (uint64_t)b) - (ua < (uint64_t)b);
 }
@@ -103,10 +106,10 @@ static inline void korb_mp_fdiv_q(korb_mp_ptr q, korb_mp_srcptr a, korb_mp_srcpt
 static inline void korb_mp_fdiv_r(korb_mp_ptr r, korb_mp_srcptr a, korb_mp_srcptr b) { korb_mp_t t; korb_mp_fdiv_qr(t, r, a, b); }
 static inline void korb_mp_cdiv_q(korb_mp_ptr q, korb_mp_srcptr a, korb_mp_srcptr b) { korb_mp_t t; korb_mp_cdiv_qr(q, t, a, b); }
 static inline void korb_mp_divexact(korb_mp_ptr q, korb_mp_srcptr a, korb_mp_srcptr b) { *q = *a / *b; }
-static inline unsigned long korb_mp_fdiv_q_ui(korb_mp_ptr q, korb_mp_srcptr a, unsigned long b) {
+static inline korb_mp_ui_t korb_mp_fdiv_q_ui(korb_mp_ptr q, korb_mp_srcptr a, korb_mp_ui_t b) {
     korb_mp_t bb; *bb = KORB_MPW_S(b); korb_mp_t r;
     korb_mp_fdiv_qr(q, r, a, bb);
-    return (unsigned long)*r;
+    return (korb_mp_ui_t)*r;
 }
 
 /* シフト。64 以上のシフトは C では UB なので 0 に潰す */
@@ -131,12 +134,12 @@ static inline void korb_mp_lcm(korb_mp_ptr r, korb_mp_srcptr a, korb_mp_srcptr b
     korb_mp_mul(r, q, b);
     korb_mp_abs(r, r);
 }
-static inline void korb_mp_pow_ui(korb_mp_ptr r, korb_mp_srcptr a, unsigned long e) {
+static inline void korb_mp_pow_ui(korb_mp_ptr r, korb_mp_srcptr a, korb_mp_ui_t e) {
     uint64_t base = KORB_MPW_U(*a), acc = 1;
     while (e) { if (e & 1) acc *= base; base *= base; e >>= 1; }
     *r = KORB_MPW_S(acc);
 }
-static inline void korb_mp_ui_pow_ui(korb_mp_ptr r, unsigned long b, unsigned long e) {
+static inline void korb_mp_ui_pow_ui(korb_mp_ptr r, korb_mp_ui_t b, korb_mp_ui_t e) {
     korb_mp_t bb; *bb = KORB_MPW_S(b); korb_mp_pow_ui(r, bb, e);
 }
 static inline void korb_mp_powm(korb_mp_ptr r, korb_mp_srcptr b, korb_mp_srcptr e, korb_mp_srcptr m) {
@@ -154,8 +157,8 @@ static inline void korb_mp_sqrt(korb_mp_ptr r, korb_mp_srcptr a) {
     *r = KORB_MPW_S(x);
 }
 
-static inline long   korb_mp_get_si(korb_mp_srcptr a) { return (long)*a; }
-static inline unsigned long korb_mp_get_ui(korb_mp_srcptr a) { return (unsigned long)KORB_MPW_U(*a); }
+static inline korb_mp_si_t   korb_mp_get_si(korb_mp_srcptr a) { return (korb_mp_si_t)*a; }
+static inline korb_mp_ui_t korb_mp_get_ui(korb_mp_srcptr a) { return (korb_mp_ui_t)KORB_MPW_U(*a); }
 static inline double korb_mp_get_d(korb_mp_srcptr a)  { return (double)*a; }
 static inline double korb_mp_get_d_2exp(long *e, korb_mp_srcptr a) {
     if (*a == 0) { *e = 0; return 0.0; }
@@ -248,7 +251,7 @@ static inline korb_mp_ptr korb_mq_denref(korb_mq_ptr q) { return &q->d; }
 static inline void korb_mq_set_num(korb_mq_ptr q, korb_mp_srcptr v) { q->n = *v; }
 static inline void korb_mq_set_den(korb_mq_ptr q, korb_mp_srcptr v) { q->d = *v; }
 static inline void korb_mq_set_z(korb_mq_ptr q, korb_mp_srcptr v)   { q->n = *v; q->d = 1; }
-static inline void korb_mq_set_si(korb_mq_ptr q, long n, unsigned long d) { q->n = (int64_t)n; q->d = KORB_MPW_S(d); }
+static inline void korb_mq_set_si(korb_mq_ptr q, korb_mp_si_t n, korb_mp_ui_t d) { q->n = (int64_t)n; q->d = KORB_MPW_S(d); }
 static inline int  korb_mq_sgn(korb_mq_srcptr q) { const int s = (q->n > 0) - (q->n < 0); return (q->d < 0) ? -s : s; }
 static inline double korb_mq_get_d(korb_mq_srcptr q) { return (double)q->n / (double)q->d; }
 
