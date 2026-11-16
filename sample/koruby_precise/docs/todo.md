@@ -1008,7 +1008,9 @@ none / bump は回収しないので、回収を確かめる 5 ファイル（fi
 - Hash の既定値ブロックが `h[:x]` の中で raise したとき、backtrace_locations に CRuby に無い `Hash#[]` の C フレームが 1 段多い（[1, 3, 3] vs [1, 3]）。
   （行番号 0 になっていた不具合は ea2307d7 の次の commit で修正: korb_cfunc_ic_call が flink 用の関数に生の行番号を渡していた）
 
-## 未: private な `[]` / `[]=` が `obj[k]` / `obj[k] = v` から呼べてしまう (2026-10-04)
+## 済 (2026-11-17): private な `[]` / `[]=` が `obj[k]` / `obj[k] = v` から呼べてしまう (2026-10-04)
+
+（b024e2d64 の演算子の可視性の修正で直った。`Reg[3]`（特異クラスで private にした `[]`）と `x.==(1)` も CRuby と同じ NoMethodError を 11/17 に確かめた。パーサから self リテラルかを渡す形ではなく、呼び手のフレームの self と比べる形。下の「変数経由の self」の差は残る）
 - CRuby は NoMethodError（private method '[]' called）。node_aref / node_aset の deopt が korb_send（可視性を見ない内部送り）に落ちるため。
 - クラスの特異メソッドでも同じ（2026-10-05 確認）: `class << Reg; private :[]; end` の後の `Reg[3]` が通る（CRuby は NoMethodError）。
 - 同じことが演算子と明示 `.==` でも起きる（2026-10-05 確認）: `private def ==` に対し `x == 1` も `x.==(1)` も true を返す（CRuby は両方 NoMethodError）。node_eq の deopt も korb_send。
