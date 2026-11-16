@@ -4899,6 +4899,10 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
             name_id = korb_intern(vm, korb_str_ptr(ns), ns->len); has_name = true; mstart = 1;
         } else if (first == KORB_NIL) {
             mstart = 1;                                       /* explicit anonymous */
+        } else if (!SYMBOL_P(first) &&
+                   !(KORB_HASH_P(first) && (((const AroObjectHeader *)(uintptr_t)first)->flags & KORB_FL_KWARGS))) {
+            /* any other first argument is the class name (rb_struct_s_def → new_struct's rb_str_to_str) */
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, first));
         }
     }
     { korb_value st = KORB_REF_GET(bref);                                   /* anon class, super = base (Struct or a Struct subclass) */
