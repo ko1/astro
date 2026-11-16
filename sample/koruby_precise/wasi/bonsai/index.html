@@ -202,6 +202,7 @@ button.glow { background: #4a3a1c; border-color: #8a6a2c; }
   </div>
   <div id="runbox" hidden>
     <div class="ctl"><label for="speed" data-i18n="speed"></label><input type="range" id="speed" min="1" max="5" step="0.05" value="3"><output id="speedv"></output></div>
+    <div class="ctl"><label for="sync" data-i18n="sync"></label><select id="sync"><option value="live" selected data-i18n="y_live"></option><option value="buffer" data-i18n="y_buffer"></option><option value="output" data-i18n="y_output"></option></select><span></span></div>
     <div class="ctl"><label for="hue" data-i18n="hue"></label><select id="hue"><option value="warm" selected data-i18n="h_warm"></option><option value="cool" data-i18n="h_cool"></option><option value="leaf" data-i18n="h_leaf"></option><option value="sakura" data-i18n="h_sakura"></option><option value="rainbow" data-i18n="h_rainbow"></option><option value="orange" data-i18n="h_orange"></option><option value="pale" data-i18n="h_pale"></option></select><span></span></div>
     <div class="ctl"><label for="decay" data-i18n="decay"></label><input type="range" id="decay" min="0.05" max="3" step="0.05" value="0.5"><output id="decayv"></output></div>
     <div class="ctl"><label for="period" data-i18n="period"></label><select id="period">
@@ -274,7 +275,8 @@ const I18N = {
     "t:2015/ksk_1": "the Collatz sequence from 27", "t:2015/ksk_2": "a SAT solver (uf20-01.cnf)",
     "t:2015/monae": "a quine that about doubles each run", "t:2015/unak": "“the real meta programming”",
     "t:2013/kinaba": "every printable ASCII character", "t:2013/yoshi-taka": "a table-flipping storm",
-    speed: "Playback", hue: "Glow color", decay: "Afterglow", period: "Sampling", nextRun: "next run",
+    speed: "Playback", hue: "Glow color", sync: "Timing",
+    y_live: "Live: skip what falls behind", y_buffer: "Buffered: glow every sample", y_output: "Output waits for the glow", decay: "Afterglow", period: "Sampling", nextRun: "next run",
     h_warm: "Warm, cycling", h_cool: "Cool, cycling", h_leaf: "Leaf green, cycling", h_sakura: "Cherry pink, cycling",
     h_rainbow: "Rainbow, cycling", h_orange: "Orange only", h_pale: "Pale blue only",
     per: n => `1 in ${num(+n)}`, perSec: s => `${s}/s`, sec: s => `${s} s`,
@@ -291,7 +293,7 @@ const I18N = {
     stNodes: "Nodes", stShown: "Shown (after folding)", stDepth: "Depth (before folding)", stKinds: "Node kinds", stRoots: "Roots", stFiles: "Files",
     moreKinds: n => `${n} more kinds`,
     running: "Running", recv: (a, b) => ` · received ${a} samples (about ${b} dispatches)`,
-    played: (a, rest, out) => `played ${a}${rest ? ` (${rest} left)` : ""} · outside the tree ${out}%`,
+    played: (a, rest, out, skip) => `played ${a}${rest ? ` (${rest} left)` : ""}${skip ? ` · skipped ${skip}` : ""} · outside the tree ${out}%`,
     grafts: (g, left) => `grafted from eval / require: ${g}${left !== "0" ? ` · left out (too big): ${left} nodes` : ""}`,
     done: "Finished", doneRc: rc => `Finished (exit code ${rc})`, stopped: "Stopped", crashed: "Crashed", loadFailed: "Load failed",
     loc: (f, line, def) => `${f} line ${line}${def ? " (start of the definition)" : ""}`, input: "input", file: "File", bodyRoot: " (root of the body)",
@@ -327,7 +329,8 @@ const I18N = {
     "t:2015/ksk_1": "27 から始まるコラッツ数列", "t:2015/ksk_2": "SAT ソルバ（uf20-01.cnf を解く）",
     "t:2015/monae": "実行するたびに約 2 倍になるクワイン", "t:2015/unak": "「本当のメタプログラミング」",
     "t:2013/kinaba": "印字できる ASCII 文字を全部出す", "t:2013/yoshi-taka": "ちゃぶ台返しの嵐",
-    speed: "再生の速さ", hue: "発光色", decay: "残光", period: "間引き", nextRun: "次の実行から",
+    speed: "再生の速さ", hue: "発光色", sync: "合わせ方",
+    y_live: "実時間に追従（遅れた分は飛ばす）", y_buffer: "溜めて再生（全部光らせる）", y_output: "出力を光に合わせる", decay: "残光", period: "間引き", nextRun: "次の実行から",
     h_warm: "暖色で巡る", h_cool: "寒色で巡る", h_leaf: "若葉色で巡る", h_sakura: "桜色で巡る",
     h_rainbow: "虹色で巡る", h_orange: "橙の一色", h_pale: "青白の一色",
     per: n => `${num(+n)} 回に 1 回`, perSec: s => `${s}/秒`, sec: s => `${s} 秒`,
@@ -344,7 +347,7 @@ const I18N = {
     stNodes: "ノード", stShown: "表示中（畳んだ後）", stDepth: "深さ（畳む前）", stKinds: "ノードの種類", stRoots: "根", stFiles: "ファイル",
     moreKinds: n => `ほか ${n} 種`,
     running: "実行中", recv: (a, b) => `・受信 ${a} サンプル（約 ${b} dispatch）`,
-    played: (a, rest, out) => `再生 ${a}${rest ? `（残り ${rest}）` : ""}・木の外 ${out}%`,
+    played: (a, rest, out, skip) => `再生 ${a}${rest ? `（残り ${rest}）` : ""}${skip ? `・飛ばした ${skip}` : ""}・木の外 ${out}%`,
     grafts: (g, left) => `eval・require から接ぎ木 ${g} 本${left !== "0" ? `・大きすぎて省いた ${left} ノード` : ""}`,
     done: "終了", doneRc: rc => `終了（終了コード ${rc}）`, stopped: "止めた", crashed: "異常終了", loadFailed: "読み込み失敗",
     loc: (f, line, def) => `${f} の ${line} 行目${def ? "（定義の先頭）" : ""}`, input: "入力", file: "ファイル", bodyRoot: "（本体の根）",
@@ -1474,7 +1477,7 @@ function setupGlow(nodes, edges, lc, glowPts, lines, mesh, thick, prev) {
            baseLC: lc.slice(), baseIC: mesh.instanceColor ? mesh.instanceColor.array.slice() : null, dim: 1, mesh, pts,
            gcol: glowPts.geometry.attributes.gcolor, gsz: glowPts.geometry.attributes.gsize, lcol: lines.geometry.attributes.color,
            queue: old ? old.queue : [], qpos: old ? old.qpos : 0, carry: 0, played: old ? old.played : 0,
-           outside: old ? old.outside : 0, recv: old ? old.recv : 0, lastGraft: old ? old.lastGraft : 0 };
+           outside: old ? old.outside : 0, recv: old ? old.recv : 0, skipped: old ? old.skipped : 0, lastGraft: old ? old.lastGraft : 0 };
   if (prev && old) for (const k of old.active) {   // a graft: what was lit stays lit
     const i = old.nodes[k], j = i < prev.oldN ? i : i - prev.oldN + prev.newN, k2 = j < nodeK.length ? nodeK[j] : -1;
     if (k2 < 0) continue;
@@ -1485,7 +1488,7 @@ function setupGlow(nodes, edges, lc, glowPts, lines, mesh, thick, prev) {
 function applyGrafts(G, now) {
   if (now - G.lastGraft < 250) return false;
   const oldN = DATA.n, L = LAY;
-  while (G.queue.length && !(G.queue[0] instanceof Int32Array)) {
+  while (G.queue.length && (G.queue[0].graft || G.queue[0].drop)) {
     const ev = G.queue.shift();
     DATA = ev.graft ? graftData(DATA, ev.graft) : dropData(DATA, ev.drop);
   }
@@ -1493,7 +1496,7 @@ function applyGrafts(G, now) {
   rebuild(false, true, { L, oldN, newN: DATA.n });
   return true;
 }
-const HOT = [1.0, 0.62, 0.22], PATH_V = 0.45, DIM = 0.28, HUE_STEP = 0.2;
+const HOT = [1.0, 0.62, 0.22], PATH_V = 0.45, DIM = 0.28, HUE_STEP = 0.2, LIVE_LAG = 500;
 // each hit moves the node's hue a step, so a node that keeps being hit cycles through colors instead of just staying lit;
 // the hue swings back and forth within the palette's band [a, b] (in turns); a fixed color instead when the palette has one
 const PALETTES = { warm: [-0.03, 0.15], cool: [0.47, 0.70], leaf: [0.17, 0.40], sakura: [0.80, 0.98], rainbow: [0, 1],
@@ -1535,11 +1538,16 @@ function playGlow(dt) {
     G.glow[k] *= decay; G.path[k] *= decay;
     if (G.glow[k] < 0.01 && G.path[k] < 0.01) { G.glow[k] = G.path[k] = 0; G.active.delete(k); }
   }
+  if (G.queue.length && $("sync").value === "live") {   // samples that came more than LIVE_LAG ago are skipped, so the glow stays with the program
+    const old = performance.now() - LIVE_LAG;
+    while (G.queue.length && G.queue[0] instanceof Int32Array && G.queue[0].t < old) { G.skipped += G.queue[0].length - G.qpos; G.qpos = 0; G.queue.shift(); }
+  }
   if (G.queue.length) {
     G.carry += Math.pow(10, +$("speed").value) * dt;
     let budget = Math.floor(G.carry); G.carry -= budget;
     while (budget > 0 && G.queue.length) {
       const chunk = G.queue[0];
+      if (chunk.out || chunk.end) { G.queue.shift(); if (chunk.out) appendProg(chunk.out); else endProg(); continue; }   // "output waits for the glow"
       if (!(chunk instanceof Int32Array)) { if (applyGrafts(G, performance.now())) { runStat(); return; } break; }
       const take = Math.min(budget, chunk.length - G.qpos);
       for (let j = 0; j < take; j++) {
@@ -1573,9 +1581,9 @@ function playGlow(dt) {
 let bloomOn = false;
 function runStat() {
   const G = GLOW, f = num, N = +runPeriod;
-  const pend = G.recv - G.played;
+  const pend = G.recv - G.played - G.skipped;
   $("runstat").innerHTML = `${running ? `<b>${t("running")}</b>` : (exitNote ? t(...exitNote) : "")}${t("recv", f(G.recv), f(G.recv * N))}<br>` +
-    t("played", f(G.played), pend > 0 ? f(pend) : "", G.played ? (100 * G.outside / G.played).toFixed(1) : "0") +
+    t("played", f(G.played), pend > 0 ? f(pend) : "", G.played ? (100 * G.outside / G.played).toFixed(1) : "0", G.skipped ? f(G.skipped) : "") +
     (DATA.grafts || DATA.left ? `<br>${t("grafts", f(DATA.grafts), f(DATA.left))}` : "");
 }
 
@@ -1750,7 +1758,7 @@ async function runCode() {
     });
     if (res.out.startsWith("# koruby bonsai")) {
       stopRun(null); load(res.out, t("input"), code); if (res.err) showMsg(res.err);
-      Object.assign(GLOW, { queue: [], qpos: 0, played: 0, outside: 0, recv: 0 }); $("runbox").hidden = true;
+      Object.assign(GLOW, { queue: [], qpos: 0, played: 0, outside: 0, recv: 0, skipped: 0 }); $("runbox").hidden = true;
     }
     else showMsg(res.err || t("noDump", res.rc));
   } catch (err) { showMsg(String(err.message || err)); }
@@ -1857,8 +1865,16 @@ function endProg() {
   for (let r = 0; r < scr.length; r++) if (stale[r]) scr[r] = [];
   termShow();
 }
+// Stop (and a new run) drops the samples and output not played yet; grafts still apply, so the tree keeps what the program loaded
+function dropPending(G) {
+  for (const e of G.queue) if (e instanceof Int32Array) G.skipped += e.length;
+  G.skipped -= G.qpos; G.qpos = 0;
+  if (G.queue.some(e => e.end)) endProg();
+  G.queue = G.queue.filter(e => e.graft || e.drop);
+}
 function stopRun(note) {
   if (worker) { worker.terminate(); worker = null; }
+  if (GLOW && (note === null || note[0] === "stopped")) dropPending(GLOW);
   running = false; exitNote = note; $("stop").hidden = true; $("exec").disabled = false; $("run").disabled = false;
   if (GLOW) runStat();
 }
@@ -1874,19 +1890,21 @@ async function execCode() {
   catch (err) { showMsg(String(err.message || err)); stopRun(["loadFailed"]); $("busy").hidden = true; return; }
   $("busy").hidden = true; $("busy").textContent = t("loading");
   running = true; $("stop").hidden = false; exitNote = null;
+  let treeIn = false;
   worker = new Worker("bonsai_worker.js", { type: "module" });
   worker.onmessage = ev => {
     const m = ev.data;
     if (m.tree !== undefined) {
       load(m.tree, t("runTree"), code);
       growth.t = 1; applyGrowth();
-      GLOW.queue = []; GLOW.qpos = 0; GLOW.played = 0; GLOW.outside = 0; GLOW.recv = 0;
+      GLOW.queue = []; GLOW.qpos = 0; GLOW.played = 0; GLOW.outside = 0; GLOW.recv = 0; GLOW.skipped = 0; treeIn = true;
     }
-    if (m.samples && GLOW) { if (m.samples.length) { GLOW.queue.push(m.samples); GLOW.recv += m.samples.length; } }
+    if (m.samples && GLOW) { if (m.samples.length) { m.samples.t = performance.now(); GLOW.queue.push(m.samples); GLOW.recv += m.samples.length; } }
     if ((m.graft || m.drop) && GLOW) GLOW.queue.push(m);
-    if (m.out) appendProg(m.out);
-    if (m.err && m.err.length) appendProg(m.err.map(l => "! " + l));
-    if (m.done) { worker = null; endProg(); stopRun(m.rc === 0 ? ["done"] : ["doneRc", m.rc]); if (m.error) showMsg(m.error); }
+    const lines = (m.out || []).concat((m.err || []).map(l => "! " + l));
+    const wait = treeIn && GLOW && $("sync").value === "output";   // the lines come out when the playback reaches them
+    if (lines.length) { if (wait) GLOW.queue.push({ out: lines }); else appendProg(lines); }
+    if (m.done) { worker = null; if (wait) GLOW.queue.push({ end: true }); else endProg(); stopRun(m.rc === 0 ? ["done"] : ["doneRc", m.rc]); if (m.error) showMsg(m.error); }
   };
   worker.onerror = ev => { showMsg(ev.message || t("workerDied")); stopRun(["crashed"]); };
   worker.postMessage({ mode: "run", mod, code, period: runPeriod, files, ...runArgs() });
