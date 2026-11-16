@@ -470,6 +470,12 @@ static RESULT korb_int_round_to(CTX *c, korb_value *slots, korb_sword_t v, int k
         break;
       }
     }
+    if (UNLIKELY(!FIXABLE(res))) {   /* snapping a Fixnum near the edge can leave the Fixnum range */
+        korb_mp_t z; korb_mp_init_set_si(z, (korb_mp_si_t)res);
+        const RESULT r = korb_big_from_mpz(c, slots, z);
+        korb_mp_clear(z);
+        return r;
+    }
     return RESULT_OK(LONG2FIX(res));
 }
 /* round/floor/ceil/truncate for a Bignum receiver with a negative digit count —
