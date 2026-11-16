@@ -12356,7 +12356,7 @@ korb_cmp_slow(CTX *c, korb_value *slots, korb_value l, korb_value r, int op, uin
          * Class falling through means Module#< below, not method_missing.) */
         if (KORB_OBJECT_P(l) || korb_responds_to(c, l, mid)) {
             slots[0] = l; slots[1] = r;
-            return korb_send_impl(c, slots + 2, mid, line, 1, NULL, NULL, NULL);   /* the line names the site in a NoMethodError */
+            return korb_send_impl_vis(c, slots + 2, mid, line, 1, NULL, NULL, NULL, korb_carry_self(c));   /* the line names the site in a NoMethodError */
         }
     }
     if ((KORB_INTEGER_P(l) || KORB_FLOAT_P(l) || KORB_RATIONAL_P(l)) && KORB_OBJECT_P(r)) {
@@ -12447,7 +12447,7 @@ RESULT korb_user_binop(CTX *c, korb_value *slots, korb_value l, korb_value rhs, 
     const uint32_t mid = korb_intern(c->vm, op, (uint32_t)strlen(op));
     if (korb_responds_to(c, l, mid) || KORB_OBJECT_P(l)) {
         slots[0] = l; slots[1] = rhs; *handled = true;
-        return korb_send_impl(c, slots + 2, mid, line, 1, NULL, NULL, NULL);   /* the line names the site in a NoMethodError */
+        return korb_send_impl_vis(c, slots + 2, mid, line, 1, NULL, NULL, NULL, korb_carry_self(c));   /* the line names the site in a NoMethodError */
     }
     *handled = false;
     return RESULT_OK(KORB_NIL);

@@ -69,7 +69,7 @@ korb_not_generic(CTX *c, korb_value *slots, korb_value v, uint64_t flink)
 {
     if (!c->vm->ops_trace_forced && !korb_find_bang_override(c, v)) return RESULT_OK(KORB_TRUTHY(v) ? KORB_FALSE : KORB_TRUE);
     slots[0] = v;
-    return KP_DEOPT(c, flink, slots + 1, korb_send(c, slots + 1, korb_intern_lit(c->vm, "!", 1), korb_flink_line(flink), 0));
+    return KP_DEOPT(c, flink, slots + 1, korb_send_vis(c, slots + 1, korb_intern_lit(c->vm, "!", 1), korb_flink_line(flink), 0, korb_carry_self(c)));
 }
 #endif
 
@@ -640,7 +640,7 @@ node_massign_splat(CTX *c, NODE *n, korb_value *slots, void *offsets, uint32_t n
 static inline __attribute__((always_inline)) RESULT
 korb_arith_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink, const int op)
 {
-    if (UNLIKELY(c->basic_op_redefined)) { slots[0] = KORB_REF_GET(lhs); slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, KORB_ARITH_NAME(op), 1), korb_flink_line(flink), 1)); }
+    if (UNLIKELY(c->basic_op_redefined)) { slots[0] = KORB_REF_GET(lhs); slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, korb_intern_lit(c->vm, KORB_ARITH_NAME(op), 1), korb_flink_line(flink), 1, korb_carry_self(c))); }
     const korb_value l = KORB_REF_GET(lhs);
     if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
         /* tagged: l=2x+1, rhs-1=2y.  l±(rhs-1) is already the tagged x±y; x*(rhs-1)=2xy, |1 tags it.
@@ -662,7 +662,7 @@ korb_arith_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint
         return korb_flo(c, slots, KORB_ARITH_D(op, (double)FIX2LONG(l), korb_float_val(rhs)));
     if (UNLIKELY(korb_subclass_op_p(c, l, korb_intern_lit(c->vm, KORB_ARITH_NAME(op), 1)))) {   /* a builtin subclass defines its own op */
         slots[0] = l; slots[1] = rhs;
-        return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, KORB_ARITH_NAME(op), 1), korb_flink_line(flink), 1));
+        return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, korb_intern_lit(c->vm, KORB_ARITH_NAME(op), 1), korb_flink_line(flink), 1, korb_carry_self(c)));
     }
     /* complex / rational / array / user / raise, out of line */
     const uint32_t line = korb_flink_line(flink);
@@ -755,7 +755,7 @@ RESULT
 korb_div_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink)
 {
     korb_value *const slots = below + 1;
-    if (UNLIKELY(c->basic_op_redefined)) { slots[0] = KORB_REF_GET(lhs); slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, "/", 1), korb_flink_line(flink), 1)); }
+    if (UNLIKELY(c->basic_op_redefined)) { slots[0] = KORB_REF_GET(lhs); slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, korb_intern_lit(c->vm, "/", 1), korb_flink_line(flink), 1, korb_carry_self(c))); }
     korb_value l = KORB_REF_GET(lhs);
     if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
         korb_sword_t a = FIX2LONG(l), b = FIX2LONG(rhs);
@@ -788,7 +788,7 @@ korb_div_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64
         return KP_OPD(c, flink, slots, lhs, "/", korb_raise(c, slots, KORB_E_TYPE, korb_flink_line(flink), "%s can't be coerced into Integer", korb_coerce_fail_name(c, rhs)));
     }
     slots[0] = rhs;                                      /* rooted: the user-op probes may run Ruby */
-    { bool h; RESULT ur = korb_user_binop(c, slots + 1, l, rhs, "/", korb_flink_line(flink), &h); if (h) return ur; }
+    { bool h; RESULT ur = KP_DEOPT(c, flink, slots, korb_user_binop(c, slots + 1, l, rhs, "/", korb_flink_line(flink), &h)); if (h) return ur; }
     return KP_OPD(c, flink, slots, lhs, "/", korb_raise_op_nomethod(c, slots + 1, korb_flink_line(flink), "/", KORB_REF_GET(lhs), slots[0]));
 }
 #endif
@@ -830,7 +830,7 @@ RESULT
 korb_mod_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink)
 {
     korb_value *const slots = below + 1;
-    if (UNLIKELY(c->basic_op_redefined)) { slots[0] = KORB_REF_GET(lhs); slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, "%", 1), korb_flink_line(flink), 1)); }
+    if (UNLIKELY(c->basic_op_redefined)) { slots[0] = KORB_REF_GET(lhs); slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, korb_intern_lit(c->vm, "%", 1), korb_flink_line(flink), 1, korb_carry_self(c))); }
     korb_value l = KORB_REF_GET(lhs);
     if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
         korb_sword_t a = FIX2LONG(l), b = FIX2LONG(rhs);
@@ -852,7 +852,7 @@ korb_mod_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64
     if (KORB_INTEGER_P(l) && !KORB_OBJECT_P(rhs) && !KORB_RATIONAL_P(rhs) && !KORB_COMPLEX_P(rhs))   /* Integer % non-object (nil/true/...) → TypeError, not NoMethodError */
         return KP_OPD(c, flink, slots, lhs, "%", korb_raise(c, slots, KORB_E_TYPE, korb_flink_line(flink), "%s can't be coerced into Integer", korb_coerce_fail_name(c, rhs)));
     slots[0] = l; slots[1] = rhs;                       /* Integer#% (coerces obj#coerce) / Range#% / user-defined % via dispatch */
-    return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, "%", 1), korb_flink_line(flink), 1));
+    return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, korb_intern_lit(c->vm, "%", 1), korb_flink_line(flink), 1, korb_carry_self(c)));
 }
 #endif
 NODE_DEF
@@ -880,7 +880,7 @@ RESULT
 korb_bitop_generic(CTX *c, korb_value *slots, korb_value rhs, uint32_t mid, uint64_t flink)
 {
     slots[0] = rhs;   /* recv already rooted at slots[-1] (lhs); stage only the arg */
-    return KP_DEOPT(c, flink, slots, korb_send(c, slots + 1, mid, korb_flink_line(flink), 1));
+    return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 1, mid, korb_flink_line(flink), 1, korb_carry_self(c)));
 }
 #endif
 // ---- bitwise / shift -------------------------------------------------------
@@ -959,12 +959,12 @@ korb_shl_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, struct
      * over the caller's live slots.  A subclass's or a singleton's own #<< is not KORB_PLAIN_BUILTIN. */
     if (LIKELY(KORB_STRING_P(l) && KORB_PLAIN_BUILTIN(l) && !c->vm->str_shl_redefined &&
                !(UNLIKELY(c->vm->refinements_active) && c->refinements != KORB_NIL)))
-        return KP_DEOPT(c, flink, slots, korb_send_cached(c, slots + 1, c->vm->mid_shl, korb_flink_make(korb_flink_line(flink), 0), 1, ic, KORB_UNDEF));
+        return KP_DEOPT(c, flink, slots, korb_send_cached(c, slots + 1, c->vm->mid_shl, korb_flink_make(korb_flink_line(flink), 0), 1, ic, korb_carry_self(c)));
     /* A user (ISEQ) `<<` needs a full call frame; node_shl's slot window is too
      * tight for korb_send_cached's direct dispatch when the operand is staged by a
      * multiple-assignment / array-literal RHS (frame collision → stack overflow),
      * so route everything else through the robust uncached path (it restages). */
-    return KP_DEOPT(c, flink, slots, korb_send(c, slots + 1, c->vm->mid_shl, korb_flink_line(flink), 1));
+    return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 1, c->vm->mid_shl, korb_flink_line(flink), 1, korb_carry_self(c)));
 }
 #endif
 NODE_DEF
@@ -1011,7 +1011,7 @@ RESULT
 korb_neg_generic(CTX *c, korb_value *slots, korb_value v, uint64_t flink, struct korb_inlcache *ic)
 {
     const uint32_t line = korb_flink_line(flink);
-    if (UNLIKELY(c->basic_op_redefined)) { slots[0] = v; return KP_DEOPT(c, flink, slots + 1, korb_send(c, slots + 1, c->vm->mid_uminus, line, 0)); }
+    if (UNLIKELY(c->basic_op_redefined)) { slots[0] = v; return KP_DEOPT(c, flink, slots + 1, korb_send_vis(c, slots + 1, c->vm->mid_uminus, line, 0, korb_carry_self(c))); }
     if (LIKELY(FIXNUM_P(v))) {
         korb_sword_t i = -FIX2LONG(v);
         if (LIKELY(FIXABLE(i)))
@@ -1023,7 +1023,7 @@ korb_neg_generic(CTX *c, korb_value *slots, korb_value v, uint64_t flink, struct
     slots[0] = v;                                /* String (→ frozen dup) / Rational / Complex / user-defined -@ via dispatch */
     RESULT dr;                                   /* `-str` (psych dedups every scalar: ~5M per run) through the node's cache */
     if (korb_deopt_cfunc_cached(c, slots + 1, c->vm->mid_uminus, line, 0, ic, &dr)) return dr;
-    return KP_DEOPT(c, flink, slots + 1, korb_send(c, slots + 1, c->vm->mid_uminus, line, 0));
+    return KP_DEOPT(c, flink, slots + 1, korb_send_vis(c, slots + 1, c->vm->mid_uminus, line, 0, korb_carry_self(c)));
 }
 #endif
 // Unary minus.  Single child → register form.
@@ -1049,7 +1049,7 @@ node_neg(CTX *c, NODE *n, korb_value *slots, korb_value v@child, uint64_t flink,
 static inline __attribute__((always_inline)) RESULT
 korb_cmp_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64_t flink, const int op)
 {
-    if (UNLIKELY(c->basic_op_redefined)) { slots[0] = KORB_REF_GET(lhs); slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, KORB_CMP_NAME(op), KORB_CMP_LEN(op)), korb_flink_line(flink), 1)); }
+    if (UNLIKELY(c->basic_op_redefined)) { slots[0] = KORB_REF_GET(lhs); slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, korb_intern_lit(c->vm, KORB_CMP_NAME(op), KORB_CMP_LEN(op)), korb_flink_line(flink), 1, korb_carry_self(c))); }
     const korb_value l = KORB_REF_GET(lhs);
     if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs)))
         return RESULT_OK(KORB_CMP(op, (korb_sword_t)l, (korb_sword_t)rhs) ? KORB_TRUE : KORB_FALSE);
@@ -1057,7 +1057,7 @@ korb_cmp_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint64
         return RESULT_OK(KORB_CMP(op, korb_float_val(l), korb_float_val(rhs)) ? KORB_TRUE : KORB_FALSE);
     if (UNLIKELY(korb_subclass_op_p(c, l, korb_intern_lit(c->vm, KORB_CMP_NAME(op), KORB_CMP_LEN(op))))) {   /* a builtin subclass defines its own op */
         slots[0] = l; slots[1] = rhs;
-        return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, KORB_CMP_NAME(op), KORB_CMP_LEN(op)), korb_flink_line(flink), 1));
+        return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, korb_intern_lit(c->vm, KORB_CMP_NAME(op), KORB_CMP_LEN(op)), korb_flink_line(flink), 1, korb_carry_self(c)));
     }
     return KP_OPD_N(c, flink, slots, lhs, KORB_CMP_NAME(op), KORB_CMP_LEN(op), korb_cmp_slow_n(c, slots, l, rhs, op, korb_flink_line(flink)));
 }
@@ -1136,7 +1136,7 @@ node_ge(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@c
 static inline RESULT
 korb_eq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t flink)
 {
-    if (UNLIKELY(c->basic_op_redefined)) { slots[0] = l; slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, c->vm->mid_eq, 0, 1)); }
+    if (UNLIKELY(c->basic_op_redefined)) { slots[0] = l; slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, c->vm->mid_eq, 0, 1, korb_carry_self(c))); }
     if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs)))    /* two fixnums: == is identity (skips korb_value_eq → korb_int_cmp PLT) */
         return RESULT_OK(l == rhs ? KORB_TRUE : KORB_FALSE);
     /* A user #== wins even for `x == x`; the inherited default still shortcuts.
@@ -1149,7 +1149,7 @@ korb_eq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t f
             return RESULT_OK(KORB_TRUE);
         }
         slots[0] = l; slots[1] = rhs;                      /* same object, but a user #== decides */
-        return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, c->vm->mid_eq, 0, 1));
+        return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, c->vm->mid_eq, 0, 1, korb_carry_self(c)));
     }
     if (KORB_OBJECT_P(l) && !KORB_OBJ_MAIN_P(l) && korb_obj_eq_default_p(c, l, false))
         return RESULT_OK(KORB_FALSE);                  /* BasicObject#== of two distinct objects */
@@ -1157,18 +1157,18 @@ korb_eq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t f
         || KORB_REGEXP_P(l) || KORB_MATCHDATA_P(l) || KORB_PROC_P(l)
         || (AROH_IS_GC_OBJECT(l) && (((const AroObjectHeader *)(uintptr_t)l)->flags & KORB_FL_HAS_KLASS))) {   /* value == (user instance / Method / Hash / Array / Regexp / MatchData / Proc / a builtin subclass's instance, which may define its own #==) → dispatch */
         slots[0] = l; slots[1] = rhs;
-        return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, c->vm->mid_eq, 0, 1));
+        return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, c->vm->mid_eq, 0, 1, korb_carry_self(c)));
     }
     if (UNLIKELY(c->value_eq_redefined)) {   /* a builtin's #== was reopened: dispatch */
         slots[0] = l; slots[1] = rhs;
-        return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, c->vm->mid_eq, 0, 1));
+        return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, c->vm->mid_eq, 0, 1, korb_carry_self(c)));
     }
     if (korb_value_eq(l, rhs)) return RESULT_OK(KORB_TRUE);
     /* A Set / Range of user objects: its #== asks their #eql? / #==, which the
      * C comparison above cannot (cold: only after "not equal"). */
     if (UNLIKELY(KORB_SET_P(l) || KORB_RANGE_P(l))) {
         slots[0] = l; slots[1] = rhs;
-        return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, c->vm->mid_eq, 0, 1));
+        return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, c->vm->mid_eq, 0, 1, korb_carry_self(c)));
     }
     /* String#== with a #to_str object defers to it: `"a" == obj` → `obj == "a"`,
      * and the ANSWER is that call's truthiness, not its return value (rb_equal). */
@@ -1177,7 +1177,7 @@ korb_eq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t f
     if (KORB_STRING_P(l) && AROH_IS_GC_OBJECT(rhs) && !KORB_STRING_P(rhs)) {   /* a Module too (ActiveSupport's DeprecatedConstantProxy) */
         slots[0] = rhs; slots[1] = l;                /* rooted: respond_to_missing? may be asked */
         if (korb_respond_to_p(c, slots + 2, &slots[0], korb_intern_lit(c->vm, "to_str", 6))) {
-            const RESULT r = KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, c->vm->mid_eq, 0, 1));
+            const RESULT r = KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, c->vm->mid_eq, 0, 1, korb_carry_self(c)));
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             return RESULT_OK(KORB_TRUTHY(r.value) ? KORB_TRUE : KORB_FALSE);
         }
@@ -1186,14 +1186,14 @@ korb_eq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t f
     /* Complex#== with a user Numeric asks its #real? first (nucomp_eqeq_p, in korb_m_cpx_eq) */
     if (UNLIKELY(KORB_COMPLEX_P(l) && KORB_OBJECT_P(rhs))) {
         slots[0] = l; slots[1] = rhs;
-        return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, c->vm->mid_eq, 0, 1));
+        return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, c->vm->mid_eq, 0, 1, korb_carry_self(c)));
     }
     /* Numeric#== is reflexive for a non-numeric other: `5 == obj` → `obj == 5`,
      * answered as a boolean (CRuby's num_equal: RTEST of that call). */
     if (KORB_OBJECT_P(rhs) &&
         (FIXNUM_P(l) || KORB_FLOAT_P(l) || KORB_BIGNUM_P(l) || KORB_RATIONAL_P(l) || KORB_COMPLEX_P(l))) {
         slots[0] = rhs; slots[1] = l;
-        const RESULT r = KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, c->vm->mid_eq, 0, 1));
+        const RESULT r = KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, c->vm->mid_eq, 0, 1, korb_carry_self(c)));
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         return RESULT_OK(KORB_TRUTHY(r.value) ? KORB_TRUE : KORB_FALSE);
     }
@@ -1201,14 +1201,14 @@ korb_eq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t f
      * here in the cold tail so the hot type chain above is untouched. */
     if (UNLIKELY(KORB_ARITHSEQ_P(l))) {
         slots[0] = l; slots[1] = rhs;
-        return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, c->vm->mid_eq, 0, 1));
+        return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, c->vm->mid_eq, 0, 1, korb_carry_self(c)));
     }
     /* Cold tail: the answer is "not equal" unless this Class/Module carries its
      * own #== (mixed into its singleton).  Tested here so the type chain above
      * pays nothing for the common `Foo == Bar`. */
     if (UNLIKELY(KORB_CLASS_P(l)) && !korb_default_eq_p(c, l, c->vm->mid_eq)) {
         slots[0] = l; slots[1] = rhs;
-        return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, c->vm->mid_eq, 0, 1));
+        return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, c->vm->mid_eq, 0, 1, korb_carry_self(c)));
     }
     return RESULT_OK(KORB_FALSE);
 }
@@ -1243,17 +1243,17 @@ node_eq(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@c
 static inline RESULT
 korb_neq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t flink)
 {
-    if (UNLIKELY(c->basic_op_redefined)) { slots[0] = l; slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, "!=", 2), 0, 1)); }
+    if (UNLIKELY(c->basic_op_redefined)) { slots[0] = l; slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, korb_intern_lit(c->vm, "!=", 2), 0, 1, korb_carry_self(c))); }
     if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs)))    /* two fixnums: != is identity */
         return RESULT_OK(l != rhs ? KORB_TRUE : KORB_FALSE);
-    if (UNLIKELY(c->value_eq_redefined)) { slots[0] = l; slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, "!=", 2), 0, 1)); }   /* String#== / #!= reopened */
+    if (UNLIKELY(c->value_eq_redefined)) { slots[0] = l; slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, korb_intern_lit(c->vm, "!=", 2), 0, 1, korb_carry_self(c))); }   /* String#== / #!= reopened */
     if (l == rhs) {
         if (LIKELY(!KORB_USER_EQ_CANDIDATE(l)) || korb_default_eq_p(c, l, korb_intern_lit(c->vm, "!=", 2))) {   /* identity → not-equal is false — except NaN (a user #!= wins) */
             if (UNLIKELY(KORB_FLOAT_P(l))) { const double d_ = korb_float_val(l); if (d_ != d_) return RESULT_OK(KORB_TRUE); }   /* d_ != d_ ⇔ NaN */
             return RESULT_OK(KORB_FALSE);
         }
         slots[0] = l; slots[1] = rhs;                      /* same object, but a user #!= / #== decides */
-        return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, "!=", 2), 0, 1));
+        return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, korb_intern_lit(c->vm, "!=", 2), 0, 1, korb_carry_self(c)));
     }
     if (KORB_OBJECT_P(l) && !KORB_OBJ_MAIN_P(l) && korb_obj_eq_default_p(c, l, true))
         return RESULT_OK(KORB_TRUE);                   /* BasicObject#!= over BasicObject#== of two distinct objects */
@@ -1261,7 +1261,7 @@ korb_neq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t 
         || KORB_REGEXP_P(l) || KORB_MATCHDATA_P(l)
         || (AROH_IS_GC_OBJECT(l) && (((const AroObjectHeader *)(uintptr_t)l)->flags & KORB_FL_HAS_KLASS))) {   /* dispatch #!= — honours a user-defined `!=` / `==` (also a builtin subclass's), else Object#!= (= !(==)) */
         slots[0] = l; slots[1] = rhs;
-        return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, "!=", 2), 0, 1));
+        return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, korb_intern_lit(c->vm, "!=", 2), 0, 1, korb_carry_self(c)));
     }
     if (korb_value_eq(l, rhs)) return RESULT_OK(KORB_FALSE);
     if (KORB_STRING_P(l) && AROH_IS_GC_OBJECT(rhs) && !KORB_STRING_P(rhs)) {  /* see node_eq: a #to_str object answers */
@@ -1284,7 +1284,7 @@ korb_neq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t 
     /* see node_eq's tail: a Class/Module with its own #== answers for itself */
     if (UNLIKELY(KORB_CLASS_P(l)) && !korb_default_eq_p(c, l, korb_intern_lit(c->vm, "!=", 2))) {
         slots[0] = l; slots[1] = rhs;
-        return KP_DEOPT(c, flink, slots, korb_send(c, slots + 2, korb_intern_lit(c->vm, "!=", 2), 0, 1));
+        return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, korb_intern_lit(c->vm, "!=", 2), 0, 1, korb_carry_self(c)));
     }
     return RESULT_OK(KORB_TRUE);
 }
@@ -3770,7 +3770,7 @@ korb_aref_body(CTX *c, korb_value *slots, korb_value r, korb_value idx, uint64_t
     slots[3] = r; slots[4] = idx;
     if (AROH_IS_GC_OBJECT(r) && ic->ekey == korb_hdr_klass(r))   /* as node_send */
         return korb_invoke_entry_ic(c, slots + 5, ic, 1);
-    return korb_send_cached(c, slots + 5, c->vm->mid_aref, flink, 1, ic, KORB_UNDEF);
+    return korb_send_cached(c, slots + 5, c->vm->mid_aref, flink, 1, ic, korb_flink_self(flink, slots + 1));
 }
 #ifndef NODE_SKIP_COLD
 RESULT
@@ -3851,7 +3851,7 @@ korb_aset_body(CTX *c, korb_value *slots, uint64_t flink, korb_ref recv, korb_re
     if (AROH_IS_GC_OBJECT(r) && ic->ekey == korb_hdr_klass(r))   /* as node_send */
         CHECK(korb_invoke_entry_ic(c, slots + 7, ic, 2));
     else
-        CHECK(korb_send_cached(c, slots + 7, c->vm->mid_aset, flink, 2, ic, KORB_UNDEF));
+        CHECK(korb_send_cached(c, slots + 7, c->vm->mid_aset, flink, 2, ic, korb_flink_self(flink, slots + 2)));
     return RESULT_OK(slots[0]);}
 #ifndef NODE_SKIP_COLD
 RESULT
