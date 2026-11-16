@@ -9316,6 +9316,7 @@ static bool
 korb_invoke_self(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc,
                  uint32_t line, uint32_t mid, korb_value self, korb_value def_class, RESULT *out);
 static inline bool korb_site_refined(const CTX *c);
+static inline bool korb_refsite_plain_p(const CTX *c, uint32_t mid, const struct korb_method *m);   /* REFSITE (korb_send.c) */
 static __attribute__((noinline)) bool
 korb_refined_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                   korb_value self, RESULT *out);

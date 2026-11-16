@@ -260,7 +260,7 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint
 {
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
     struct korb_method *const m = ic->m;
-    if (m != NULL && !korb_site_refined(c)) {
+    if (m != NULL && (!korb_site_refined(c) || korb_refsite_plain_p(c, mid, m))) {
         korb_value key = korb_value_klass(c->vm, recv);
         /* writes the word; a class without its metaclass gets one in korb_send_cached_full */
         if (UNLIKELY(key == KORB_NIL) && AROH_IS_GC_OBJECT(recv) && !KORB_CLASS_P(recv)) key = korb_dispatch_class(c, recv);
@@ -489,16 +489,18 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
         }
         return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, def_class, NULL, NULL, NULL, framed);
     }
-    if (ic->kind == KORB_IC_INSTANCE && ic->klass != KORB_IC_NONE && ic->klass != klass && ic->m != m) {   /* another class, another method */
+    if (ic->kind == KORB_IC_INSTANCE && ic->klass != KORB_IC_NONE && ic->klass != klass && ic->m != m &&
+        (!korb_site_refined(c) || korb_refsite_plain_p(c, mid, m))) {   /* another class, another method (REFSITE: a refined site's only if plain) */
         const struct korb_ptab_ent *const pe = ic->pmulti ? korb_ptab_put(c, ic, klass, m, def_class, mid, argc, slots, false) : NULL;
         if (pe != NULL) return korb_ptab_call(c, slots, mid, flink, argc, pe);   /* the cache keeps its class */
         ic->pmulti = 1;   /* the first such change refills: a site whose class changed for good gets its fast path back */
     }
-    if (UNLIKELY(korb_site_refined(c))) {   /* EXPERIMENT REFIC: a kind no other hit test takes; no entry, no SDI mark */
+    const bool refsite = korb_site_refined(c);
+    if (UNLIKELY(refsite) && !korb_refsite_plain_p(c, mid, m)) {   /* EXPERIMENT REFIC: a kind no other hit test takes; no entry, no SDI mark */
         korb_ic_fill(vm, ic, 1, klass, m, def_class, KORB_IC_REFNO, argc, mid);
         return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, def_class, NULL, NULL, NULL, framed);
     }
-    ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, argc, mid, 0);
+    ic = korb_ic_fill_site(c, ic, refsite ? vm->method_serial : korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, argc, mid, 0);
     korb_ic_kwsite(ic, slots, argc);   /* the 9th fill site, missed at first: it wrote shared caches with another key */
     (void)ic;
     return korb_dispatch_method(c, slots, m, mid, korb_flink_line(flink), argc, def_class, NULL, NULL, NULL, framed);
@@ -1872,6 +1874,14 @@ korb_invoke_self(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc
  * no longer turns the site caches off everywhere (lobsters). */
 static inline bool korb_site_refined(const CTX *c) {
     return UNLIKELY(c->vm->refinements_active) && c->refinements != KORB_NIL;
+}
+/* EXPERIMENT REFSITE: a refined site may still take the plain caches for `mid` and `m` when no refinement defines the
+ * name and m runs no Ruby body under the caller's set (a Ruby method needs korb_invoke_method's swap): hexapdf's
+ * NumericRefinements files sent every Array / Hash / Integer C method through REFNO */
+static inline bool korb_refsite_plain_p(const CTX *c, const uint32_t mid, const struct korb_method *const m) {
+    const struct korb_vm *const vm = c->vm;
+    return m != NULL && (mid >= vm->mid_refined_cap || !vm->mid_refined[mid]) &&
+           (m->kind == KORB_METHOD_CFUNC || m->kind == KORB_METHOD_ATTR_R || m->kind == KORB_METHOD_ATTR_W);
 }
 
 /* Same, for an implicit-self call (args at slots[-argc..], self passed apart). */
