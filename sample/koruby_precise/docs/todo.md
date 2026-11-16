@@ -11,7 +11,9 @@
 
 `(2**62-1).round(-3)` → koruby `-4611686018427387808`、CRuby `4611686018427388000`（答えが Bignum になる所で Fixnum のまま wrap）。`(-(2**62)).round(-3)` / `.floor(-5)`、`(2**62-1).ceil(-2)` も同じ。GMP 版 (11/10, 11/11 のビルド) でも出るので backend とは無関係。mini-gmp の確認中に trials/2026-10-28-ast-bonsai/tmp/trick/probe32/wide.rb で見つけた。
 
-## 未: native の `--build OUT prog.rb` が実行ファイルを作らずに exit 0 で終わる (2026-11-16)
+## 済 (2026-11-17): native の `--build OUT prog.rb` が実行ファイルを作らずに exit 0 で終わる (2026-11-16)
+
+11/17: リンクのコマンドが SD の .o 約 4,000 個で 1 引数の上限（MAX_ARG_STRLEN 128 KiB）を超え、`sh -c` の execve が E2BIG、sh が 127 で終わっていた。system() の 32512 を main がそのまま返し、exit で 0 に切れていた。一覧が 32 KiB を超えたら応答ファイル（OUT.objs、@file）で渡し（runtime/astro_build.c）、失敗は「astro_build: link failed」と exit 1。minigmp.o は無関係。
 
 10/18（08bee6bd6）から `--build` は main.c の `stdin_script` が KORUBY_EMBED で未宣言のためホスト側のコンパイルで落ちていた（11/16 に
 `#ifndef KORUBY_EMBED` で直した）。直したあとは SD とホスト側の .o は作るが、最後のリンク（astro_build_executable）が走らず、

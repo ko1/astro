@@ -453,10 +453,31 @@ astro_build_executable(const struct astro_build_config *cfg)
             sb_append_arg(&cmd, &len, &capa, *p);
         }
     }
-    // Extra objects / archives.
+    // Extra objects / archives.  Thousands of SD objects overflow one exec argument (MAX_ARG_STRLEN 128 KiB for
+    // `sh -c`): a long list goes to a response file the compiler driver reads (@file).
+    char *rsp = NULL;
     if (cfg->extra_objects) {
+        size_t total = 0;
+        for (const char *const *p = cfg->extra_objects; *p; p++) total += strlen(*p) + 3;
+        FILE *rf = NULL;
+        if (total > 32 * 1024) {
+            rsp = malloc(strlen(cfg->out_exe) + 6);
+            sprintf(rsp, "%s.objs", cfg->out_exe);
+            rf = fopen(rsp, "w");
+            if (!rf) { perror(rsp); free(rsp); free(cmd); return 1; }
+        }
         for (const char *const *p = cfg->extra_objects; *p; p++) {
-            sb_append_arg(&cmd, &len, &capa, *p);
+            if (!rf) { sb_append_arg(&cmd, &len, &capa, *p); continue; }
+            fputc('"', rf);   // gcc / clang @file: double quotes, backslash escapes
+            for (const char *s2 = *p; *s2; s2++) { if (*s2 == '"' || *s2 == '\\') fputc('\\', rf); fputc(*s2, rf); }
+            fputs("\"\n", rf);
+        }
+        if (rf) {
+            fclose(rf);
+            sb_append(&cmd, &len, &capa, " @");
+            char *qr = sh_squote(rsp);
+            sb_append(&cmd, &len, &capa, qr);
+            free(qr);
         }
     }
 
@@ -488,6 +509,8 @@ astro_build_executable(const struct astro_build_config *cfg)
 
     int ret = system(cmd);
     free(cmd);
+    if (rsp) { if (!cfg->keep_intermediates) unlink(rsp); free(rsp); }
+    if (ret != 0) fprintf(stderr, "astro_build: link failed (status %d)\n", ret);
 
     if (ret == 0 && cfg->strip) {
         char *strip_cmd = NULL;

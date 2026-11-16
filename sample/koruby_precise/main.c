@@ -2669,7 +2669,7 @@ main(int argc, char *argv[])
             fprintf(stderr, "koruby_precise: built %s (program + prelude + %u bodies embedded)\n",
                     bcfg.out_exe, code_repo_count());
         korb_io_flush_all(c->vm);
-        return rc;
+        return rc == 0 ? 0 : 1;   /* rc can be a raw system() status (127 << 8), which `exit` would truncate to 0 */
     }
 
     if (OPTION.plain && korb_pgcold_mode() == 2)   /* EXPERIMENT PGCOLD=count under --plain: the main program too */
