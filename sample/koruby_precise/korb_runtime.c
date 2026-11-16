@@ -24276,10 +24276,11 @@ korb_bi_gc_stress(CTX *c, korb_value *slots, korb_slice args)
     if (KORB_SLICE_LEN(args) >= 1) {
         const korb_value v = KORB_SLICE_GET(args, 0);
         const bool on = (v != KORB_NIL && v != KORB_FALSE);
+        aro_gc_request_cancel(c);
         ARO_GC_COMMON(c)->stress = on;
         if (on) ARO_GC_COMMON(c)->stress_interval = 1;   /* every alloc, as CRuby does */
     }
-    return RESULT_OK(ARO_GC_COMMON(c)->stress ? KORB_TRUE : KORB_FALSE);
+    return RESULT_OK(ARO_GC_COMMON(c)->stress && !ARO_GC_COMMON(c)->gc_request ? KORB_TRUE : KORB_FALSE);
 }
 
 /* --- ObjectSpace.each_object -----------------------------------------------

@@ -135,7 +135,6 @@ typedef struct ASTroGC {
     size_t            remset_cnt;
     size_t            remset_capa;
     bool              remset_overflow;
-    bool              gc_request;   /* aro_gc_request_collect */
 
     /* Adaptive major trigger. */
     size_t old_alloc_since_major;
@@ -306,7 +305,7 @@ nursery_bump(CTX *c, size_t payload_size, size_t aligned)
 
     const size_t young_used = (size_t)(young_top - young_active_base);
     if (__builtin_expect((!aro_gc_auto_disabled(c) &&
-                          (aro_gc_stress_due(c) || gc->gc_request || young_used + total > YOUNG_BYTES
+                          (aro_gc_stress_due(c) || young_used + total > YOUNG_BYTES
                            || gc->common.external_bytes > old_major_threshold))
                          || young_used + total > YOUNG_VIRT_BYTES, 0)) {
         nursery_collect_cold(c, total);
@@ -622,7 +621,6 @@ static void __attribute__((noinline))
 minor_gc(CTX *c)
 {
     ASTroGC *gc = ARO_GC_INSTANCE(c);
-    gc->gc_request = false;
     if (__builtin_expect(gc->verify_wb, 0)) verify_wb(gc);
     struct timespec t0 = aro_gc_time_begin(c);
 
@@ -755,7 +753,6 @@ static void
 major_gc(CTX *c)
 {
     ASTroGC *gc = ARO_GC_INSTANCE(c);
-    gc->gc_request = false;
     struct timespec t0 = aro_gc_time_begin(c);
 
     in_minor = false;

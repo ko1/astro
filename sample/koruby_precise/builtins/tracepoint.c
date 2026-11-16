@@ -609,6 +609,7 @@ korb_alloc_trace_set(CTX *const c, const bool on)
 {
     struct korb_vm *const vm = c->vm;
     AroGcCommonState *const g = ARO_GC_COMMON(c);
+    aro_gc_request_cancel(c);   /* a pending request would otherwise pass for STRESS here */
     if (on) {
         vm->alloc_saved_stress = g->stress; vm->alloc_saved_iv = g->stress_interval;
         if (!g->stress) { g->stress = true; g->stress_interval = UINT64_MAX; }   /* every allocation to the hook, none collects */

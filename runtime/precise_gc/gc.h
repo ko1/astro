@@ -493,6 +493,7 @@ aro_gc_stress_due(CTX *c)
 {
     AroGcCommonState *const cs = ARO_GC_COMMON(c);
     if (__builtin_expect(!cs->stress, 1)) return false;
+    if (cs->gc_request) { cs->gc_request = false; cs->stress = false; return true; }
     if (cs->stress_interval <= 1) return true;
     if (++cs->stress_count < cs->stress_interval) return false;
     cs->stress_count = 0;
@@ -561,20 +562,19 @@ typedef struct AroGcFront {
     AroObjectHeader **remset_buf;
     size_t remset_cnt, remset_capa;
     bool remset_overflow;
-    bool gc_request;   /* aro_gc_request_collect: the next allocation collects */
     size_t old_alloc_since_major, old_major_threshold;
 } AroGcFront;
-#  define ARO_GC_FRONT_FIELDS(X) X(young_active_base) X(young_top) X(old_major_threshold) X(gc_request)
-#  define ARO_GC_HAS_REQUEST 1
+#  define ARO_GC_FRONT_FIELDS(X) X(young_active_base) X(young_top) X(old_major_threshold)
 #  ifndef ARO_GC_YOUNG_MB
 #    define ARO_GC_YOUNG_MB 16u   /* per young half; -DARO_GC_YOUNG_MB=N to try another (both gc.h and gc_copy_gen.c read it) */
 #  endif
 #  define ARO_GC_FRONT_YOUNG_BYTES ((size_t)ARO_GC_YOUNG_MB << 20)
+#  define ARO_GC_HAS_REQUEST 1   /* its slow allocation always asks aro_gc_stress_due (unless GC.disable) */
 static inline void *
 aro_gc_front_bump(AroGcFront *const g, const size_t payload_size, const size_t aligned, const uint16_t flags)
 {
     char *const p = g->young_top;
-    if (__builtin_expect(aligned > ARO_GC_FRONT_YOUNG_BYTES / 2 || g->common.stress || g->gc_request ||
+    if (__builtin_expect(aligned > ARO_GC_FRONT_YOUNG_BYTES / 2 || g->common.stress ||
                          (size_t)(p - g->young_active_base) + aligned > ARO_GC_FRONT_YOUNG_BYTES ||
                          g->common.external_bytes > g->old_major_threshold, 0)) return NULL;
     *(AroObjectHeader *)p = (AroObjectHeader){ .flags = flags, .gc_flags = 0, .gc_size = (uint32_t)payload_size };
@@ -752,11 +752,26 @@ aro_gc_front_bump(AroGcFront *const g, const size_t payload_size, const size_t a
 }
 #endif
 
-/* Ask for a collection at the next allocation (a safe point): memory outside the heap that only a GC frees is piling up. */
+/* Collect at the next allocation (a safe point): memory outside the heap that only a GC frees is piling up.
+ * It borrows `stress` so the inline fast path needs no flag of its own; only backends whose slow path asks
+ * aro_gc_stress_due take it. */
 #ifdef ARO_GC_HAS_REQUEST
-static inline void aro_gc_request_collect(CTX *c) { ((AroGcFront *)c->astro_gc)->gc_request = true; }
+static inline void
+aro_gc_request_collect(CTX *c)
+{
+    AroGcCommonState *const cs = ARO_GC_COMMON(c);
+    if (!cs->stress) { cs->stress = true; cs->gc_request = true; }
+}
+/* Drop a pending request (someone is about to raise `stress` for their own reason). */
+static inline void
+aro_gc_request_cancel(CTX *c)
+{
+    AroGcCommonState *const cs = ARO_GC_COMMON(c);
+    if (cs->gc_request) { cs->gc_request = false; cs->stress = false; }
+}
 #else
 static inline void aro_gc_request_collect(CTX *c) { (void)c; }
+static inline void aro_gc_request_cancel(CTX *c) { (void)c; }
 #endif
 
 #ifdef ARO_GC_ALLOC_INLINE

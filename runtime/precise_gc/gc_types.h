@@ -190,6 +190,8 @@ typedef struct AroGcCommonState {
     /* GC.disable: the allocation-driven trigger does not collect (an explicit collection still does,
      * and a backend that runs out of room collects anyway).  Honored by the copy backend. */
     bool            disabled;
+    /* aro_gc_request_collect raised `stress` for one collection (the next slow allocation lowers both) */
+    bool            gc_request;
     /* stress_interval / stress_count: when set via BARUBY_GC_STRESS=N
      * (N > 1), force GC every N allocs instead of every alloc.  Lets
      * larger workloads finish under STRESS+PURGE without timing out
