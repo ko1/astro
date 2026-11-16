@@ -347,6 +347,14 @@ korb_refno_call(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint3
             c->refinements = set;   /* the body may have run `using` (korb_invoke_method's reset); an equal set is kept as it is */
             return r;
         }
+        /* EXPERIMENT RSWAP: a plain simple method (defined under no `using`) only needs the set off for its body:
+         * hexapdf's layout files call the other files' methods this way, each through korb_invoke_method */
+        if (m->is_simple && m->refine_set == KORB_NIL && c->def_definee == KORB_NIL && c->cvar_cref == KORB_NIL) {
+            korb_refine_push(c); c->refinements = KORB_NIL;
+            const RESULT r = korb_invoke_simple(c, slots, m, argc, line, mid, recv, ic->def_class);
+            korb_refine_pop(c);
+            return r;
+        }
     } else if (m->kind == KORB_METHOD_ATTR_R) {
         if (UNLIKELY(argc != 0)) return korb_raise_attr_arity(c, slots, line, argc);
         return RESULT_OK(korb_ivar_get(c, recv, ID2SYM(m->attr_ivar)));
