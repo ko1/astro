@@ -104,7 +104,7 @@ svg text { fill:var(--mute); font-size:11px; }
 <script>
 // ---- 更新はここ --------------------------------------------------------------
 const DATA = {
-  updated: "2026-11-15 23:22 JST",
+  updated: "2026-11-17 02:50 JST",
   master: "master（rubyharness bench・単価・JSON・C 拡張の呼び出し・optcarrot・ruby-bench は 2cd4cc71（koruby-rbgap の 70 commit を入れた後）、rubyspec・手書きテスト・gem の回帰検査・CRuby の test/ruby・test/rubygems・C 拡張・DOOM は 1db0bc4b のまま）。optcarrot と ruby-bench の CRuby / YJIT / ZJIT は ruby 4.1.0dev (2026-11-14T03:28:47Z HEAD ccaceb137d)、rubyharness bench・単価・JSON・C 拡張の呼び出しの CRuby / YJIT は ruby 4.1.0dev (2026-08-28T07:43:16Z master 69b49ac7ae)",
   compat: [
     {"label": "rubyspec（core / language / library）", "value": "99.99%", "cls": "ok", "sub": "32,547 / 32,548 例（3,752 ファイル）。残りは Proc#binding の 1 例（外の変数を読まない proc の binding）。command_line は 177 / 177。Array#inspect / Hash#inspect の 1 例ずつ（11/04 の朝に落ちていた、#to_s を 2 回呼ぶ退行）は 851fb00d で直した", "date": "2026-11-05", "commit": "1db0bc4b", "mode": "interp", "note": "本物の mspec で spec ファイルを 1 つずつ（tools/spec_sweep/sweep.rb）。trials/2026-11-04-koruby-status-v67/logs/local-g1104a"},
@@ -159,6 +159,7 @@ const DATA = {
     "gem のテストの流し方: 依存 gem（bundler の Gemfile・rouge・oga・rack ほか）が足りず両側とも動かないファイルが 3,494。koruby だけ要約が出ない 221 の多くは、この流し方（CRuby の install を prefix に rubygems 無し）で racc・openssl/digest・irb・rbs が読めないため（koruby を普通に起動すれば読める）",
   ],
   recent: [
+    ["44bb07dd（試作、統合ブランチに入れない）", "copy_gen の若い領域を 8 MB から始め、minor GC の後に空きが半分未満なら倍にする形（上限なし）を試した。手元の観測では minor GC の時間は写す量にほぼ比例し、8 MB と 64 MB の差は中くらいの寿命のものから来る。hexapdf の最大 RSS は 64 MB 固定の 432 MB に対して 356 MB。sp4 の 64 MB 固定との比は graphql-native 0.917・erubi-rails 0.954 だが、若い領域が大きくならなかった hexapdf・binarytrees・gcbench が 1.13〜1.14 なので、統合ブランチは 64 MB 固定のまま。ここで性能向上はひと区切り"],
     ["fd3a87b5（未 merge）", "統合ブランチに、refinement の地点の速い経路（REFSITE）、tzset を ENV が変わった後の 1 回だけに（TZONCE）、copy_gen の若い領域 16 → 64 MB（hexapdf −18%・binarytrees −11%・lobsters −5%）、C 拡張のハンドルが溜まったら次の割り当てで GC を頼む KGC2（64 MB で graphql-native が +43% になったのを戻す。速い経路には判定を足さず stress 旗を 1 回借りる）を足した。hexapdf 1,130 → 880.5 ms で ZJIT（906）より速くなった"],
     ["5dea4662（未 merge）", "統合ブランチに生成と ivar 代入（ALLOCSDI・IVIMM・IVFLAGS）、refinement の地点（REFSHORT）、配列の写し（ARYNOFILL）、自分宛ての return（RETINL）、整数の比較と Range#include?（CMPFIX・RANGEINC、2**53 を超える整数の比較の誤りも直る）を足した。末尾の return を消す RETTAIL は命令が減るのに sp4 で optcarrot +3% で外した。ZJIT より速い本が 11 → 15（lee 105 対 134、optcarrot 632 対 637）"],
     ["7f5dd575（未 merge）", "統合ブランチ koruby-zjg-all に第 2 波（ARYSHARE・REFIC・DATESTRF・CGIESC1・KCXHASH ほか）と RT2WAY（respond_to? の答えの表を 2-way に。機械ごとに 368M / 961M 命令に分かれていた）を入れ、sp4 で master と比べた（35 本、AOT）。ZJIT より速い本が 8 → 11"],
