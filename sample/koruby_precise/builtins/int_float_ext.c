@@ -149,6 +149,7 @@ static RESULT korb_m_ary_insert(CTX *c, korb_value *slots, korb_ref self, korb_s
     }
     uint32_t k = KORB_SLICE_LEN(a) - 1;
     if (k == 0) return RESULT_OK(KORB_REF_GET(self));
+    if (UNLIKELY(!FIXNUM_P(KORB_SLICE_GET(a, 0)))) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* #to_int ran Ruby (rb_ary_modify) */
     korb_sword_t orig = idx;
     uint32_t oldlen = VAL2ARY(KORB_REF_GET(self))->len;
     if (idx < 0) idx += (korb_sword_t)oldlen + 1;
@@ -779,7 +780,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
             if (UNLIKELY(!syms)) return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "out of memory");
             for (uint32_t sid = sid0; sid; ) { const struct korb_shape *s = &c->vm->shapes[sid]; if (s->ivar_count >= 1 && s->ivar_count <= nv) syms[s->ivar_count - 1] = s->edge_sym; sid = s->parent; }
             for (uint32_t i = 0; i < nv; i++) {
-                slots[2] = korb_items_data(VAL2OBJ(KORB_REF_GET(self))->ivars)[i];   /* re-read self (ivar_set GCs) */
+                slots[2] = korb_obj_iv(VAL2OBJ(KORB_REF_GET(self)))[i];   /* re-read self (ivar_set GCs) */
                 RESULT ir = korb_ivar_set(c, slots + 3, dst, ID2SYM(syms[i]), slots[2]);
                 if (UNLIKELY(ir.state != KORB_NORMAL)) { free(syms); return ir; }
             }
@@ -862,7 +863,8 @@ static RESULT korb_m_obj_clone(CTX *c, korb_value *slots, korb_ref self, korb_sl
     slots[0] = (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) ? KORB_SLICE_GET(a, n - 1) : KORB_NIL;
     const korb_value sv = KORB_REF_GET(self);
     const bool self_frozen = AROH_IS_GC_OBJECT(sv) && (((const AroObjectHeader *)(uintptr_t)sv)->flags & KORB_FL_FROZEN) &&
-                             !(KORB_STRING_P(sv) && KORB_STR_TMPLOCKED_P(((const AroObjectHeader *)(uintptr_t)sv)->flags));   /* locked, not frozen */
+                             !(KORB_STRING_P(sv) && KORB_STR_TMPLOCKED_P(((const AroObjectHeader *)(uintptr_t)sv)->flags)) &&   /* locked, not frozen */
+                             !korb_ary_cow_p(sv);
     RESULT r = korb_obj_copy_impl(c, slots + 1, self, korb_intern_lit(c->vm, "initialize_clone", 16), &slots[0]);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     korb_value sv2 = KORB_REF_GET(self);   /* re-fetch: korb_m_obj_dup GC-moved the receiver; `sv` is stale */
@@ -916,6 +918,7 @@ static RESULT korb_m_ary_rotate_bang(CTX *c, korb_value *slots, korb_ref self, k
             RESULT cr = korb_coerce_to_int(c, slots + 1, &cv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (!korb_to_index(cv, &cnt)) return korb_raise_no_int(c, slots + 1, slots[0]);
+            KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* #to_int ran Ruby (rb_ary_modify) */
         }
     }
     KorbArray *ary = VAL2ARY(KORB_REF_GET(self));

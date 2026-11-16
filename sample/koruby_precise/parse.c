@@ -1894,6 +1894,8 @@ extern const struct NodeKind kind_node_const_set_on;   /* `A::B = v`, A read lik
 extern const struct NodeKind kind_node_caseeq;       /* case/when `v === subj` */
 extern const struct NodeKind kind_node_entry;        /* block/lambda entry — guards proc/block reify */
 extern const struct NodeKind kind_node_aref;         /* recv[idx] */
+extern const struct NodeKind kind_node_aref_str;     /* recv["lit"] (EXPERIMENT AREFSTR) */
+extern const struct NodeKind kind_node_str, kind_node_str_chilled;
 extern const struct NodeKind kind_node_aset;         /* recv[idx] = val */
 extern const struct NodeKind kind_node_ary_push;     /* array-literal push chain */
 extern const struct NodeKind kind_node_massign, kind_node_massign_het, kind_node_massign_splat, kind_node_splat_view;   /* frame-link staging (to_ary / to_a) */
@@ -3288,9 +3290,11 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
                 return pset ? ALLOC_node_seq(pset, call) : call;
             }
         }
-        tc->next_block_is_dm = kp_defines_method_p(tc, mid);
+        const bool dm_blk = kp_defines_method_p(tc, mid);
+        tc->next_block_is_dm = dm_blk;
         NODE *entry = kp_block_entry(tc, cn->block);
         tc->next_block_is_dm = false;
+        if (OPTION.baking && dm_blk && entry) korb_dm_entry_of(tc->c->vm, entry, false);   /* EXPERIMENT DMSD: into the store (a run builds it at define_method) */
         if (!entry) return kp_unsupported(tc, (const pm_node_t *)cn, "&block argument (only literal block or &:sym)");
         /* `f(*arr) { ... }` — build the args Array and dispatch dynamically with
          * the block threaded (one staged child = the args array). */
@@ -3519,6 +3523,14 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
             WITH_CHAIN(tc, kind_node_aref.slot_count,
                        (recv = transduce(tc, cn->receiver),
                         idx  = transduce(tc, cn->arguments->arguments.nodes[0])));
+            /* EXPERIMENT AREFSTR: an unfrozen plain literal index is not built for a Hash (the literal node is dropped) */
+            if ((idx->head.kind == &kind_node_str_chilled || idx->head.kind == &kind_node_str) &&
+                kind_node_aref_str.slot_count == kind_node_aref.slot_count) {
+                const bool ch = idx->head.kind == &kind_node_str_chilled;
+                return KP_LINK(tc, node_aref_str, kp_flink_at(tc, line, kind_node_aref.slot_count + 1), recv,
+                               ch ? idx->u.node_str_chilled.bytes : idx->u.node_str.bytes,
+                               ch ? idx->u.node_str_chilled.len : idx->u.node_str.len, ch);
+            }
             /* the deopt stages `recv.[](idx)` with a header, its link cell one above the node's cursor */
             return KP_LINK(tc, node_aref, kp_flink_at(tc, line, kind_node_aref.slot_count + 1), recv, idx);
         }
@@ -3673,9 +3685,11 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
                 return SAFE_WRAP(pset ? ALLOC_node_seq(pset, call) : call);
             }
         }
-        tc->next_block_is_dm = kp_defines_method_p(tc, mid);
+        const bool dm_blk = kp_defines_method_p(tc, mid);
+        tc->next_block_is_dm = dm_blk;
         NODE *entry = kp_block_entry(tc, cn->block);
         tc->next_block_is_dm = false;
+        if (OPTION.baking && dm_blk && entry) korb_dm_entry_of(tc->c->vm, entry, false);   /* EXPERIMENT DMSD: into the store (a run builds it at define_method) */
         if (!entry) return kp_unsupported(tc, (const pm_node_t *)cn, "&block argument (only literal block or &:sym)");
         /* `recv.m(*arr) { ... }` — build the args Array and dispatch dynamically
          * with the block threaded (two staged children: recv + the args array). */
@@ -3873,6 +3887,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
             return KP_SAFE_GUARD(ckws);
         }
         NODE *call = KP_LINK(tc, node_send, mid, kp_flink(tc, line), self_off, argv, cnt);
+        if (safe_tmp < 0 && PM_NODE_TYPE_P(cn->receiver, PM_SELF_NODE)) call->u.node_send.ic.selfrecv = 1;   /* EXPERIMENT SELFPRIV */
         bake_add(tc, &call->u.node_send.self_off);    /* fixed up by the caller frame_size (base[-1] = self) */
         call->head.flags.sd_inl = korb_sdi_kind(tc->c->vm, mid, (uint32_t)argc);   /* AOT-only inline body, if any */
         return KP_SAFE_GUARD(call);
@@ -5004,6 +5019,17 @@ static NODE *
 build_array(struct kp_ctx *tc, struct pm_node **elems, size_t n, uint32_t capa)
 {
     if (n == 0) return ALLOC_node_array_new(capa);
+    if (n <= KP_ARY_CHUNK && capa == n) {   /* EXPERIMENT ARYLIT: no splat / keywords bundle → stage all, allocate once */
+        bool plain = true;
+        for (size_t i = 0; i < n && plain; i++)
+            plain = !PM_NODE_TYPE_P(elems[i], PM_SPLAT_NODE) && !PM_NODE_TYPE_P(elems[i], PM_KEYWORD_HASH_NODE);
+        if (plain) {
+            NODE **argv = malloc(sizeof(NODE *) * n);
+            if (!argv) abort();
+            WITH_CHAIN(tc, (int32_t)n, ({ for (size_t i = 0; i < n; i++) argv[i] = transduce(tc, elems[i]); 0; }));
+            return ALLOC_node_ary_lit(argv, (uint32_t)n);
+        }
+    }
     if (n > KP_ARY_CHUNK) {   /* a long literal (mail's Ragel tables: 229k) nests per chunk, not per element */
         const size_t m = n % KP_ARY_CHUNK ? n % KP_ARY_CHUNK : KP_ARY_CHUNK;
         NODE *acc, *tail;

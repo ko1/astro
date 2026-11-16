@@ -872,8 +872,10 @@ static RESULT korb_m_ary_sort_bang(CTX *c, korb_value *slots, korb_ref self, kor
     if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
     slots[0] = sr.value;
     /* the block may have frozen or replaced self: CRuby checks, then the sorted copy wins whole */
-    if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)KORB_REF_GET(self))->flags & KORB_FL_FROZEN))
-        return korb_raise(c, slots + 1, KORB_E_FROZEN, 0, "array frozen during sort");
+    if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)KORB_REF_GET(self))->flags & KORB_FL_FROZEN)) {
+        if (!korb_ary_cow_p(KORB_REF_GET(self))) return korb_raise(c, slots + 1, KORB_E_FROZEN, 0, "array frozen during sort");
+        CHECK(korb_ary_unshare(c, slots + 1, KORB_REF_GET(self)));   /* the block sliced it (ARYSHARE) */
+    }
     if (UNLIKELY(VAL2ARY(KORB_REF_GET(self))->len != VAL2ARY(slots[0])->len))
         return korb_m_ary_replace(c, slots + 1, self, KORB_SLICE_MAKE(slots, 1));
     KorbArray *const dst = VAL2ARY(KORB_REF_GET(self));
@@ -1066,12 +1068,15 @@ static RESULT korb_m_ary_join(CTX *c, korb_value *slots, korb_ref self, korb_sli
         const uint32_t seplen = KORB_STRING_P(slots[0]) ? VAL2STR(slots[0])->len : 0;
         uint64_t total = (uint64_t)seplen * (ar->len - 1);
         uint32_t i = 0;
-        for (; i < ar->len && KORB_STRING_P(it[i]); i++) total += VAL2STR(it[i])->len;
+        /* EXPERIMENT JOINENC: every piece in one encoding is the result's — no 7-bit scan of each (etanni: 5% in the scans) */
+        const uint32_t enc0 = KORB_STRING_P(it[0]) ? KORB_STR_ENC(it[0]) : 0;
+        bool one_enc = seplen == 0 || KORB_STR_ENC(slots[0]) == enc0;
+        for (; i < ar->len && KORB_STRING_P(it[i]); i++) { total += VAL2STR(it[i])->len; one_enc &= KORB_STR_ENC(it[i]) == enc0; }
         if (i == ar->len && total < (1u << 31)) {
-            uint32_t jenc = KORB_JOIN_ENC_NONE, jbad[2] = {0, 0};
+            uint32_t jenc = one_enc ? enc0 : KORB_JOIN_ENC_NONE, jbad[2] = {0, 0};
             bool jasc = true;
             size_t acc = 0;
-            for (uint32_t k = 0; k < ar->len; k++) {             /* the order korb_join_rec merges them in */
+            for (uint32_t k = 0; k < ar->len && !one_enc; k++) {   /* the order korb_join_rec merges them in */
                 if (k != 0 && seplen != 0) { korb_join_enc_merge(c, slots[0], acc, &jenc, &jasc, jbad); acc += seplen; }
                 korb_join_enc_merge(c, it[k], acc, &jenc, &jasc, jbad);
                 acc += VAL2STR(it[k])->len;
@@ -1891,6 +1896,7 @@ static RESULT korb_m_ary_map_bang(CTX *c, korb_value *slots, korb_ref self, korb
         slots[0] = korb_ary_ptr(ary)[i];
         RESULT r = korb_yseq_call(c, &ys, &slots[0], 1);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* the block may have frozen it (rb_ary_store); raw r.value: no collection here */
         KorbArray *a2 = VAL2ARY(KORB_REF_GET(self));
         ARO_STORE(c, korb_ary_owner(a2), &korb_ary_ptr(a2)[i], r.value);
     }

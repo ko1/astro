@@ -120,6 +120,8 @@ typedef struct ASTroGC {
     size_t remset_cnt, remset_capa;
     bool   remset_overflow;
 } ASTroGC;
+ARO_GC_FRONT_CHECK();
+_Static_assert(ARO_GC_FRONT_YOUNG_BYTES == YOUNG_BYTES, "gc.h's inline fast path");
 
 #define young_active_base     (gc->young_active_base)
 #define young_top             (gc->young_top)

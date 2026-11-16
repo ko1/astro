@@ -566,7 +566,15 @@ koruby_extra_cflags(char *buf, size_t n)
              " -I" ASTRO_RUNTIME_DIR
              " -I" ASTRO_PRISM_INC_DIR
              " -DKORB_BIGNUM=%d"   /* SD は本体と同じ多倍長 backend で焼く */
-             " -DBARUBY_GC=%d", KORB_BIGNUM, BARUBY_GC);   /* framework backend-select macros */
+             " -DBARUBY_GC=%d"
+#ifdef ARO_GC_YOUNG_MB
+             " -DARO_GC_YOUNG_MB=%uu"   /* gc.h's inline bump bound must match the runtime's */
+#endif
+             , KORB_BIGNUM, BARUBY_GC
+#ifdef ARO_GC_YOUNG_MB
+             , (unsigned)ARO_GC_YOUNG_MB
+#endif
+             );   /* framework backend-select macros */
 }
 
 #ifndef __wasi__
@@ -1424,9 +1432,10 @@ void
 korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *file)
 {
     (void)file;
-    if (ast == NULL) return;
+    /* EXPERIMENT EVALPG: ast == NULL is a binding eval's bodies; only PGO (KORUBY_TYHINT) bakes and binds them (user 11/15) */
+    if (ast == NULL && !korb_tyhint_on()) return;
 #if KORB_BONSAI_TRACE
-    korb_bonsai_graft(c, ast, repo_from, file);
+    if (ast != NULL) korb_bonsai_graft(c, ast, repo_from, file);
 #endif
     if (OPTION.plain) {   /* EXPERIMENT PGCOLD=count: count every user dispatch (the interpreter runs them all) */
         if (korb_pgcold_mode() == 2) korb_pg_count_tree(c->vm, ast, repo_from, file);
@@ -1444,7 +1453,7 @@ korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *fil
          * .so generation mapped: rubocop's bake reached 61 GB and addressable's never
          * finished.  The producing run itself does not need compiled code. */
         const double t0 = korb_pg_now();
-        korb_cs_compile(ast, NULL);
+        if (ast != NULL) korb_cs_compile(ast, NULL);
         for (uint32_t i = repo_from; i < code_repo_count(); i++) {
             if (code_repo_skip_specialize_at(i)) continue;
             korb_cs_compile(code_repo_body_at(i), NULL);
@@ -1453,7 +1462,7 @@ korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *fil
         return;
     }
 
-    astro_cs_load(ast, NULL);
+    if (ast != NULL) astro_cs_load(ast, NULL);
     for (uint32_t i = repo_from; i < code_repo_count(); i++) {
         NODE *const b = code_repo_body_at(i);
         if (ty) korb_cs_load_loc(c->vm, b);

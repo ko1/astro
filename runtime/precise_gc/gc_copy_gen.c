@@ -46,7 +46,7 @@
 #include "gc.h"
 #include "gc_pinspace.h"
 
-#define YOUNG_BYTES    ((size_t)16u << 20)        /* 16 MiB per young half: where a minor collection is due */
+#define YOUNG_BYTES    ARO_GC_FRONT_YOUNG_BYTES   /* per young half (16 MiB unless ARO_GC_YOUNG_MB): where a minor collection is due */
 #define YOUNG_VIRT_BYTES ARO_GC_REGION_VIRT_BYTES  /* reserved per half: GC.disable keeps allocating past YOUNG_BYTES */
 #define TENURED_BYTES  ARO_GC_REGION_VIRT_BYTES   /* 64 GiB virt per tenured half */
 #define ALIGN8(n)      (((n) + 7u) & ~(size_t)7u)
@@ -75,6 +75,12 @@ _Static_assert(sizeof(AroObjectHeader) == 8, "Cheney: head must be 8 bytes");
 #define HDR_PS_QUAR      (uint16_t)0x0100u   /* a pinned-space slot held back after its payload died */
 #define HDR_PS_FREE      (uint16_t)0x0200u   /* a pinned-space slot on a free list */
 #define PROMOTE_AGE      3u
+/* EXPERIMENT ADAPTAGE: while minors keep most of what was allocated since the last one, a survivor is promoted one
+ * survival sooner (each survival below the age is one more copy of it); a minor that keeps less resets the age.
+ * With `a` older generations in the young (all kept), kept / used = (a + 1) s / (1 + a s) for a fresh survival rate s. */
+#define ADAPT_AGE_MIN_USED (YOUNG_BYTES / 2)   /* judge only a minor of a reasonably full young */
+#define ADAPT_AGE_HIGH_P(kept, used, a) ((kept) * (10 + 6 * (size_t)(a)) > 6 * ((size_t)(a) + 1) * (used))   /* s > 0.6 */
+#define ADAPT_AGE_LOW_P(kept, used, a)  ((kept) * (10 + 4 * (size_t)(a)) < 4 * ((size_t)(a) + 1) * (used))   /* s < 0.4 */
 
 #define HDR_OLD(h)           (((h)->gc_flags & HDR_OLD_BIT) != 0)
 #define HDR_DIRTY(h)         (((h)->gc_flags & HDR_DIRTY_BIT) != 0)
@@ -153,12 +159,15 @@ typedef struct ASTroGC {
     AroPinSpace ps;                  /* aro_gc_alloc_pinned_raw's: young (traced by a minor) until PROMOTE_AGE, then old */
     size_t ps_new_bytes;             /* pinned bytes since the last collection: they count toward the minor trigger */
     bool in_minor;
+    uint16_t promote_age;            /* EXPERIMENT ADAPTAGE: 0..PROMOTE_AGE */
     char *young_scan, *tenured_scan;   /* drain's Cheney cursors */
     bool verify_wb;          /* ARO_GC_VERIFY_WB: abort on a clean tenured edge into young */
     bool scan_saw_young;     /* set by forward_edge_minor when target lands
                               * in young-to; consumed by process_object's
                               * "promote needs WB" check.  Per-scan-pass. */
 } ASTroGC;
+ARO_GC_FRONT_CHECK();
+_Static_assert(ARO_GC_FRONT_YOUNG_BYTES == YOUNG_BYTES, "gc.h's inline fast path");
 
 /* Field aliases — every helper must have `ASTroGC *gc` in scope. */
 #define young_active_base     (gc->young_active_base)
@@ -212,6 +221,7 @@ aro_gc_init(CTX *c)
     c->astro_gc = gc;
     gc_ctx = c;
     old_major_threshold = MAJOR_THRESHOLD_MIN;
+    gc->promote_age = PROMOTE_AGE;
 
     young_active_base = mmap_region(YOUNG_VIRT_BYTES);
     young_alt_base    = mmap_region(YOUNG_VIRT_BYTES);
@@ -414,7 +424,7 @@ forward_obj(ASTroGC *gc, AroObjectHeader *oldh)
 
     if (in_minor) {
         uint16_t age = HDR_GET_AGE(oldh);
-        if (age >= PROMOTE_AGE) {
+        if (age >= gc->promote_age) {
             ASTRO_ASSERT(tenured_top + aligned <= tenured_end);
             newh = (AroObjectHeader *)tenured_top;
             tenured_top += aligned;
@@ -713,6 +723,14 @@ minor_gc(CTX *c)
 
     /* Commit. */
     old_alloc_since_major += (size_t)(tenured_top - old_tenured_top);
+    if (!gc->common.stress) {   /* EXPERIMENT ADAPTAGE */
+        const size_t used = (size_t)(young_from_end - young_from_base);
+        const size_t kept = (size_t)(young_to_top - young_to_base) + (size_t)(tenured_top - old_tenured_top);
+        if (used >= ADAPT_AGE_MIN_USED) {
+            if (ADAPT_AGE_HIGH_P(kept, used, gc->promote_age)) { if (gc->promote_age > 0) gc->promote_age--; }
+            else if (ADAPT_AGE_LOW_P(kept, used, gc->promote_age)) gc->promote_age = PROMOTE_AGE;
+        }
+    }
 
     /* Swap young halves: alt (= where survivors landed) becomes active. */
     char *old_active = young_active_base;

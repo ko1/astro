@@ -153,6 +153,10 @@ struct korb_constcache {
     const uint32_t *owner_chain;
     uint32_t chain_len;
     uint32_t cref_serial;   /* a read whose cref is unnamed (`class << self`): that cref's KorbClass.serial (GC-stable) */
+    /* EXPERIMENT CONSTCELL: the value's cell and the const_serial it holds under (the table moves only when a new
+     * constant bumps the serial; 0 never matches a VM's) */
+    const korb_value *cell;
+    uint64_t cell_serial;
 };
 
 /* Per-call-site monomorphic method cache — embedded in send nodes via @ref.
@@ -163,7 +167,8 @@ struct korb_constcache {
  * deliberately does NOT match it, so the call always routes through
  * korb_send_cached which runs the visibility guard on the cached entry. */
 /* KORB_IC_CASEEQ: node_caseeq's `when Klass` cache, keyed on the class itself (korb_caseeq_class_cached) */
-enum korb_ic_kind { KORB_IC_INSTANCE = 0, KORB_IC_CASEEQ = 1, KORB_IC_NEW = 2, KORB_IC_INSTANCE_VIS = 3, KORB_IC_SEND = 4 };
+enum korb_ic_kind { KORB_IC_INSTANCE = 0, KORB_IC_CASEEQ = 1, KORB_IC_NEW = 2, KORB_IC_INSTANCE_VIS = 3, KORB_IC_SEND = 4,
+                    KORB_IC_REFNO = 5 /* EXPERIMENT REFIC: a site under `using` whose class has no refinement for the name */ };
 /* one-shot flag for a node that must act only the first time it runs (END { }). */
 struct korb_oncecell { uint8_t done; };
 /* node_str_frozen: the literal's slot in the fstring pool; node_regexp: in vm->once_vals (+1; 0 = not yet).  The
@@ -195,6 +200,7 @@ void korb_supcache_register(struct korb_vm *vm, struct korb_supcache *sc);
 #define KORB_IC_NONE ((korb_value)1)
 #define KORB_IC_REG_END ((struct korb_inlcache *)(uintptr_t)1)   /* reg_next of a registry list's last cache */
 #define KORB_IC_NOREG ((struct korb_inlcache *)(uintptr_t)2)     /* reg_next of a scratch (stack) cache: never registered */
+#define KORB_IC_BLK_CFUNC 2u   /* EXPERIMENT BLKSITE: korb_inlcache.cfunc_ok of a block site whose m is a block-taking C method for its argc */
 struct korb_inlcache {
     struct korb_inlcache *reg_next;  /* the link in vm->icreg[mid] (NULL: not registered) */
     korb_value    klass;
@@ -205,13 +211,16 @@ struct korb_inlcache {
     uint8_t  kind;
     uint8_t  poly : 1,               /* acct48: the site refilled to another method: it never binds a direct call again */
              cflip : 1,              /* the site's class changed once for the same method: further changes keep the key (korb_ic_same_method) */
-             pmulti : 1;             /* the site's class changed once to another method: further classes go to vm->ptab (korb_ptab_*) */
+             pmulti : 1,             /* the site's class changed once to another method: further classes go to vm->ptab (korb_ptab_*) */
+             selfrecv : 1;           /* EXPERIMENT SELFPRIV: the receiver is written `self`: a private / protected method is cached as a plain hit */
     uint8_t  dc_bound;               /* EXPERIMENT acct48: korb_entry_call bound a call to this cache (vm->dc_tab has it) */
     uint8_t  cfunc_ok;               /* EXPERIMENT acct46: 1 = m is a C method callable with this site's argc, or a Ruby method with an
                                       * entry that an immediate receiver reaches: korb_send_alt calls it when korb_recv_ic_hit */
     uint32_t smid;                   /* KORB_IC_SEND: the name `send(:name, ...)` resolved (in kind's pad) */
     korb_value fid;                  /* m | KORB_FID_METHOD: the callee frame's identity, stored with one load */
 };
+
+enum korb_opic { KORB_OPIC_PLUS, KORB_OPIC_MINUS, KORB_OPIC_MUL, KORB_OPIC_LT, KORB_OPIC_LE, KORB_OPIC_GT, KORB_OPIC_GE, KORB_OPIC_NEQ, KORB_OPIC_N };   /* EXPERIMENT OPALL: vm->op_ic */
 
 /* node_head.h provides NodeKind, per-node structs, the Node union, and
  * ALLOC_* declarations. */
@@ -277,6 +286,7 @@ RESULT korb_dregx_interp(CTX *c, korb_value *slots, korb_ref acc, korb_value par
 
 /* Array (korb_runtime.c) */
 RESULT korb_ary_new(CTX *c, korb_value *slots, uint32_t capa);
+RESULT korb_ary_new_vals(CTX *c, korb_value *slots, uint32_t n);   /* a new Array of the n values staged at slots[-n..-1] */
 RESULT korb_capture_backtrace(CTX *c, korb_value *slots, const korb_value *fbase);   /* position list into the exc at slots[0]; fbase = the rescuing frame's base (NULL: unwound frames only) */
 RESULT korb_capture_backtrace_thread(CTX *c, korb_value *slots);   /* the same for a thread's uncaught raise (no '<main>' closer) */
 RESULT korb_ary_push_val(CTX *c, korb_value *slots, korb_ref aref, korb_value elem);
@@ -559,6 +569,9 @@ RESULT korb_send_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                          struct korb_inlcache *ic);   /* node_send_blkfwd: the method's own block passed on */
 RESULT korb_call_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                         korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic);   /* node_call_blk / _blkproc */
+/* EXPERIMENT BLKSITE: node_send_blk / node_call_blk past the entry hit; the node's operands are read back from its cache */
+RESULT korb_send_blk_site(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t argv_cnt);
+RESULT korb_call_blk_site(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t argv_cnt);
 RESULT korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_method *m);   /* EXPERIMENT acct46 */
 RESULT korb_send_entry_hit(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc, uint32_t mid);
 RESULT korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
@@ -666,8 +679,12 @@ static inline bool korb_break_owned(CTX *c, const struct Node *block, const korb
 /* keyword-parameter metadata for a method (NULL on the method if no keywords).
  * `slot` is the local index; `deflt` NULL = required keyword. */
 struct korb_kw_entry { uint32_t mid; uint32_t slot; struct Node *deflt; };
+#define KORB_KWPERM_MAX 16
 struct korb_kw_info  { uint32_t count; int32_t kwrest_slot; struct korb_kw_entry *entries;
-                       uint8_t mixed_defaults; };   /* 0 not yet known, 1 no, 2 literal and computed defaults both */
+                       uint8_t mixed_defaults;      /* 0 not yet known, 1 no, 2 literal and computed defaults both */
+                       /* EXPERIMENT KWPERM: the last out-of-order call shape that bound without an error: its names,
+                        * the entry each goes to, the bits of the entries given (pc_n 0 = none) */
+                       uint8_t pc_n; uint8_t pc_j[KORB_KWPERM_MAX]; uint32_t pc_sym[KORB_KWPERM_MAX]; uint64_t pc_present; };
 
 /* method machinery */
 bool   korb_fstring_p(const struct korb_vm *vm, korb_value v);
@@ -782,10 +799,21 @@ bool korb_sdi_class_ok(CTX *c, korb_value kl, unsigned k);   /* korb_runtime.c: 
 struct korb_vm;
 void korb_sdi_preinit(struct korb_vm *vm);   /* korb_runtime.c */
 
-/* #respond_to?'s answer cache slot for (dispatch class, name, include_all): builtins/set.c fills it,
- * the AOT inline send reads it */
-static inline uint32_t korb_rt_index(korb_value rk, uint32_t mid, bool priv) {
-    return (uint32_t)(((uintptr_t)rk >> 4) ^ (mid * 2654435761u) ^ priv) & 255u;
+/* #respond_to?'s answer cache set for (dispatch class, name, include_all): builtins/set.c fills it,
+ * the AOT inline send reads it.  2 ways: direct-mapped, a bench's 12 pairs collided by class address (respond_to 368M <-> 961M) */
+static inline struct korb_rt_entry *korb_rt_set(struct korb_vm *const vm, const korb_value rk, const uint32_t mid, const bool priv) {
+    return &vm->rt_cache[((((uintptr_t)rk >> 4) ^ (mid * 2654435761u) ^ priv) & 127u) << 1];
+}
+static inline const struct korb_rt_entry *korb_rt_find(const struct korb_vm *const vm, const struct korb_rt_entry *const restrict e,
+                                                       const korb_value rk, const uint32_t mid, const bool priv) {
+    for (int w = 0; w < 2; w++)
+        if (e[w].serial == vm->method_serial && e[w].klass == rk && e[w].mid == mid && e[w].priv == priv) return &e[w];
+    return NULL;
+}
+static inline void korb_rt_fill(const struct korb_vm *const vm, struct korb_rt_entry *const restrict e,
+                                const korb_value rk, const uint32_t mid, const bool priv, const bool ans) {
+    if (e[0].serial == vm->method_serial) e[1] = e[0];   /* the newer answer takes way 0 */
+    e[0].serial = vm->method_serial; e[0].klass = rk; e[0].mid = mid; e[0].priv = priv; e[0].ans = ans;
 }
 
 /* an empty `**h` at a call site: no argument at all (CRuby 3.0) */
@@ -1353,7 +1381,9 @@ RESULT korb_call_ret_cold(CTX *c, RESULT r, korb_value flink, uint32_t mid, korb
 RESULT korb_call_ret_cold_s(CTX *c, RESULT r, const korb_value *slots, uint32_t argc, uint32_t mid);   /* sdi28 */
 RESULT korb_call_ret_cold_e(CTX *c, RESULT r, const korb_value *slots, uint32_t argc);   /* the name from the callee's identity */
 RESULT korb_entry_exit(CTX *c, korb_value *top, uint32_t locals_cnt, RESULT r);   /* sdi28: node_simple_entry's slow exit (base = top - locals_cnt) */
-RESULT korb_dm_entry_run(CTX *c, korb_value *slots, uint32_t argc);   /* node_dm_entry's body (korb_send.c) */
+RESULT korb_dm_entry_slow(CTX *c, NODE *n, korb_value *slots);   /* EXPERIMENT DMSD: node_dm_entry's rare entry (korb_send.c) */
+RESULT korb_dm_entry_exit(CTX *c, korb_value *base, const struct korb_method *dm_saved, RESULT r);   /* ... and its slow exit */
+RESULT korb_new_entry_run(CTX *c, korb_value *slots, uint32_t argc);   /* node_new_entry's body (korb_send.c), EXPERIMENT NEWFAST */
 RESULT korb_entry_overflow(CTX *c, korb_value *slots);   /* sdi28: node_simple_entry's stack overflow */
 /* the C stack's soft guard (korb_runtime.c): a PROT_NONE page under cstack_limit stands in for node_simple_entry's rsp compare */
 #define KORB_SIGSTK_HDR 64                                    /* the alternate signal stack's header: the CTX the fault handler serves */
@@ -1377,6 +1407,7 @@ void   korb_synth_node_ready_core(const struct korb_vm *vm, NODE *n);   /* main.
 struct Node *korb_blk_entry_of(CTX *c, struct korb_method *m);   /* korb_runtime.c: m->blk_entry, built at the first fill */
 struct Node *korb_kw_entry_of(CTX *c, struct korb_method *m);    /* korb_runtime.c: m->kw_entry, the same */
 void   korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node **es);   /* parse.c: the per-argc entries it built */
+NODE  *korb_dm_entry_of(struct korb_vm *vm, NODE *iseq, bool bind);   /* EXPERIMENT DMSD: a block's define_method entry (parse.c: bind = false) */
 void   korb_optent_blk_put(struct korb_vm *vm, const struct Node *body, struct Node *blk);   /* parse.c: a yielding method's block-call entry */
 void   korb_optent_kw_put(struct korb_vm *vm, const struct Node *body, struct Node *kw);   /* parse.c: a keyword method's dense entry */
 void   korb_optent_kwd_put(struct korb_vm *vm, const struct Node *body, struct Node *kwd);   /* parse.c: its no-keywords entry */
@@ -1550,6 +1581,7 @@ korb_block_flink_at(CTX *c, const NODE *block, korb_value prev, const korb_value
 
 /* the yield's abnormal or rare tail (korb_runtime.c): redo, next, break / raise, an escaped frame, a preemption */
 RESULT korb_block_yield_tail(CTX *c, korb_value *slots, NODE *block, korb_value *bf1, uint32_t blocals, RESULT r, bool is_lambda);
+RESULT korb_block_yield_tail_e(CTX *c, korb_value *slots, RESULT r);   /* EXPERIMENT BLKSITE: the block read back from its frame's identity */
 /* korb_yield_inl's way out: korb_yield wants the link staged (a raise before the block frame's header names the yield) */
 static inline RESULT
 korb_yield_staged(CTX *c, korb_value *slots, uint32_t argc, uint32_t line, uint64_t flink,
@@ -1588,7 +1620,7 @@ korb_yield_inl(CTX *c, korb_value *slots, const uint32_t argc, uint32_t line, co
     bf[0] = *captured_self;
     const RESULT r = (*block->head.dispatcher)(c, block, bf + 1 + blocals);
     if (LIKELY(r.state == KORB_NORMAL) && LIKELY(!korb_frame_escaped(bf + 1)) && LIKELY(!c->interrupt_flag)) return r;
-    return korb_block_yield_tail(c, slots, block, bf + 1, blocals, r, false);
+    return korb_block_yield_tail_e(c, slots, r);   /* nothing but slots live across the block (2 spills + 2 reloads a yield) */
 }
 
 RESULT korb_proc_call_tail(CTX *c, korb_value *slots, uint32_t argc, NODE *block, korb_value *bf1, uint32_t blocals, RESULT r,
@@ -1786,8 +1818,10 @@ korb_super_sd(CTX *c, korb_value *const w, const struct korb_supcache *sc, const
 /* node_send_blk's hit (korb_blk_ic_find put m->blk_entry in the cache): the block trio into the callee's top 3 cells,
  * its identity, then its entry — what korb_invoke_blk does, with the frame setup in the entry's SD.  An instance_eval'd
  * definee or a frame past the limit takes korb_send_blk_ic. */
-RESULT korb_blk_entry_ret_cold(CTX *c, RESULT r, korb_value *slots, uint32_t argc, uint32_t mid, const NODE *block,
-                               korb_value *def_env, korb_value *captured_self);   /* korb_send.c */
+/* EXPERIMENT BLKSITE: the cold tail reads mid / block / def_env / self back from the site's node (ic is its field), so
+ * the hit keeps no operand live across the call (3 spills + 3 reloads) */
+RESULT korb_blk_entry_ret_cold_send(CTX *c, RESULT r, korb_value *slots, const struct korb_inlcache *ic);   /* korb_send.c */
+RESULT korb_blk_entry_ret_cold_call(CTX *c, RESULT r, korb_value *slots, const struct korb_inlcache *ic);
 static inline __attribute__((always_inline, no_stack_protector)) bool
 korb_invoke_blk_entry_ok(const CTX *c, const korb_value *slots, const struct korb_inlcache *ic, uint32_t argc)
 {
@@ -1795,8 +1829,8 @@ korb_invoke_blk_entry_ok(const CTX *c, const korb_value *slots, const struct kor
            slots - argc + ic->m->locals_cnt + KORB_FRAME_SLACK <= c->slots_limit;
 }
 static inline __attribute__((always_inline, no_stack_protector)) RESULT
-korb_invoke_blk_entry_ic(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc, uint32_t mid,
-                         const NODE *block, korb_value *def_env, korb_value *captured_self)
+korb_invoke_blk_entry_ic(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc,
+                         const NODE *block, korb_value *def_env, const korb_value *captured_self, const bool recv_site)
 {
     korb_value *const top = slots - argc + ic->m->locals_cnt;
     top[-3] = (korb_value)((uintptr_t)block | 1u);
@@ -1805,7 +1839,7 @@ korb_invoke_blk_entry_ic(CTX *c, korb_value *slots, const struct korb_inlcache *
     korb_id_set(slots - argc, (korb_value)((uintptr_t)ic->m | KORB_FID_METHOD));
     const RESULT r = (*ic->body->head.dispatcher)(c, ic->body, slots);
     if (LIKELY(r.state == KORB_NORMAL)) return r;
-    return korb_blk_entry_ret_cold(c, r, slots, argc, mid, block, def_env, captured_self);
+    return recv_site ? korb_blk_entry_ret_cold_send(c, r, slots, ic) : korb_blk_entry_ret_cold_call(c, r, slots, ic);
 }
 
 /* ---- EXPERIMENT KORB_TYHINT: per-site operand kinds, observed in the interpreter, baked into the SD ---- */
@@ -1841,6 +1875,7 @@ korb_tyhint_of(const struct Node *n)
 typedef uint32_t korb_sitehint_t;
 extern const struct NodeKind kind_node_send;   /* node_alloc.c */
 extern const struct NodeKind kind_node_call;   /* node_alloc.c */
+extern const struct NodeKind kind_node_new_entry;   /* node_alloc.c (EXPERIMENT NEWFAST) */
 enum { KORB_SH_NONE = 0, KORB_SH_ATTR_R = 1, KORB_SH_CFUNC = 3 };
 static inline korb_sitehint_t
 korb_sitehint_of(const struct Node *n)
@@ -1866,7 +1901,7 @@ void korb_site_observe(CTX *c, struct Node *n, const struct korb_inlcache *ic, k
 #else
 #define KORB_TY_OBSERVE(c, n, l, r) do { if (UNLIKELY((c)->vm->ty_observe)) korb_ty_observe((c), (n), korb_ty_kind(l), korb_ty_kind(r)); } while (0)
 #endif
-RESULT korb_eq_generic(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t flink);   /* node.def, binary only */
+RESULT korb_eq_generic(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t flink, struct korb_inlcache *ic);   /* node.def, binary only */
 RESULT korb_neq_generic(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi23) */
 RESULT korb_aset_generic(CTX *c, korb_value *slots, uint64_t flink, korb_ref recv, korb_ref idx, korb_value val, struct korb_inlcache *ic);   /* sdi27 */
 RESULT korb_caseeq_generic(CTX *c, korb_value *slots, korb_ref wv, korb_value subj, struct korb_inlcache *ic, korb_value flink);   /* sdi27 */
@@ -1893,6 +1928,7 @@ RESULT korb_gt_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, 
 RESULT korb_le_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
 RESULT korb_ge_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
 RESULT korb_aref_generic(CTX *c, korb_value *slots, korb_value r, korb_value idx, uint64_t flink, struct korb_inlcache *ic);
+RESULT korb_aref_str_generic(CTX *c, korb_value *slots, korb_ref recv, const char *bytes, uint32_t len, uint32_t chilled, uint64_t flink, struct korb_inlcache *ic);   /* EXPERIMENT AREFSTR */
 RESULT korb_shl_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, struct korb_inlcache *ic, uint64_t flink);   /* sdi29 */
 korb_value korb_str_frozen_fill(CTX *c, korb_value *slots, const char *bytes, uint32_t len, struct korb_fscache *fc);   /* sdi29 */
 RESULT korb_not_generic(CTX *c, korb_value *slots, korb_value v, uint64_t flink);   /* sdi29 */
@@ -2039,7 +2075,8 @@ static inline bool korb_ic_entry_fits(const struct korb_inlcache *const ic, cons
 #if defined(ASTRO_SD_PATCH)
 #define KORB_SD_COLD_ATTR __attribute__((cold))
 #define KORB_SD_COLD(f) extern __typeof__(f) f __attribute__((cold))
-KORB_SD_COLD(korb_call_ret_cold); KORB_SD_COLD(korb_call_ret_cold_e); KORB_SD_COLD(korb_blk_entry_ret_cold);
+KORB_SD_COLD(korb_call_ret_cold); KORB_SD_COLD(korb_call_ret_cold_e); KORB_SD_COLD(korb_blk_entry_ret_cold_send); KORB_SD_COLD(korb_blk_entry_ret_cold_call); KORB_SD_COLD(korb_block_yield_tail_e);
+KORB_SD_COLD(korb_dm_entry_slow); KORB_SD_COLD(korb_dm_entry_exit);
 KORB_SD_COLD(korb_entry_overflow); KORB_SD_COLD(korb_interrupts); KORB_SD_COLD(korb_ivar_arith_slow);
 KORB_SD_COLD(korb_const_path_miss); KORB_SD_COLD(korb_str_frozen_fill); KORB_SD_COLD(korb_regexp_lit_fill);
 KORB_SD_COLD(korb_raise); KORB_SD_COLD(korb_raise_line_fill); KORB_SD_COLD(korb_raise_break_lje_pub);

@@ -86,8 +86,10 @@ korb_value korb_not_ref(korb_value v, const char *file, int line)
 }
 #endif
 
-void *
-korb_alloc(CTX *c, korb_value *slots, size_t size, unsigned int type)
+/* EXPERIMENT ALLOCINL: korb_alloc's body with the backend's bump fast path (gc.h), for the callers whose size
+ * and type are constants */
+static inline __attribute__((always_inline)) void *
+korb_alloc_inl(CTX *c, korb_value *slots, const size_t size, const unsigned int type)
 {
     ASTRO_ASSERT(slots >= c->slots && slots <= c->slots_limit);
     c->slots_top = slots;                 /* publish: live values are below */
@@ -103,19 +105,18 @@ korb_alloc(CTX *c, korb_value *slots, size_t size, unsigned int type)
      * and zero the tail so a VALUE_ARRAY's gc_size-derived edge scan reads a nil
      * phantom slot rather than garbage. */
     const size_t asize = size < 16 ? 16 : size;
-#if BARUBY_GC == 5
-    korb_value v = (korb_value)(uintptr_t)aro_gc_alloc_inline(c, asize);   /* EXPERIMENT acct43: bump inlined; may collect */
-#else
-    korb_value v = aro_gc_alloc(c, asize);     /* may collect; scans [slots, slots_top) */
-#endif
-    AroObjectHeader *h = (AroObjectHeader *)(uintptr_t)v;
-    h->flags = (uint16_t)type;
+    AroObjectHeader *const h = aro_gc_alloc_inline_f(c, asize, (uint16_t)type);   /* may collect; scans [slots, slots_top) */
     if (asize > size) memset((char *)h + size, 0, asize - size);
     /* GC.stat(:total_allocated_objects): CRuby keeps these payloads out of the object count */
     const unsigned int t = type & KORB_OBJ_TYPE_MASK;
     ((korb_value *)(void *)h)[1] = c->vm->type_klass[t];   /* a payload's is 0: the zero it was allocated with */
     ARO_GC_COMMON(c)->stats.total_objects -= (size_t)((t == KORB_OBJ_VALUE_ARRAY) | (t == KORB_OBJ_STR_BUF));
     return h;
+}
+void *
+korb_alloc(CTX *c, korb_value *slots, size_t size, unsigned int type)
+{
+    return korb_alloc_inl(c, slots, size, type);
 }
 /* v's decimal digits into b (24 bytes: no NUL), their count; for the places that printf'd "%lld" (§20.41) */
 static uint32_t
@@ -131,15 +132,14 @@ korb_fix_dec(char *const restrict b, const korb_sword_t v)
 }
 /* korb_alloc without the zero fill, for a String and its byte buffer: the caller sets every field before the next
  * allocation, and the GC reads only the type's edges (railsbench: the fill was 0.3% of cycles, §20.41) */
-static void *
-korb_alloc_nofill(CTX *c, korb_value *slots, const size_t size, const unsigned int type)
+static inline __attribute__((always_inline)) void *
+korb_alloc_nofill_inl(CTX *c, korb_value *slots, const size_t size, const unsigned int type)
 {
     ASTRO_ASSERT(slots >= c->slots && slots <= c->slots_limit);
     c->slots_top = slots;
     if (UNLIKELY(slots > c->slots_high_water)) c->slots_high_water = slots;
     const size_t asize = size < 16 ? 16 : size;   /* the forward overlay, as korb_alloc */
-    AroObjectHeader *const h = (AroObjectHeader *)(uintptr_t)aro_gc_alloc_byte(c, asize);
-    h->flags = (uint16_t)type;
+    AroObjectHeader *const h = aro_gc_alloc_byte_inline_f(c, asize, (uint16_t)type);   /* EXPERIMENT ALLOCINL */
     if (asize > size) memset((char *)h + size, 0, asize - size);
     const unsigned int t = type & KORB_OBJ_TYPE_MASK;
     ((korb_value *)(void *)h)[1] = c->vm->type_klass[t];
@@ -148,6 +148,11 @@ korb_alloc_nofill(CTX *c, korb_value *slots, const size_t size, const unsigned i
         aro_gc_note_alloc(c, h);
     }
     return h;
+}
+static inline __attribute__((always_inline)) void *   /* EXPERIMENT ALLOCINL: inline at every site */
+korb_alloc_nofill(CTX *c, korb_value *slots, const size_t size, const unsigned int type)
+{
+    return korb_alloc_nofill_inl(c, slots, size, type);
 }
 
 static void korb_klass_word_sync(CTX *c, korb_value v);   /* fwd */
@@ -244,7 +249,7 @@ korb_str_cat(CTX *c, korb_value *slots, korb_ref sref, const char *src, uint32_t
 RESULT
 korb_float_box(CTX *c, korb_value *slots, double d)
 {
-    KorbFloat *f = korb_alloc(c, slots, sizeof(KorbFloat), KORB_OBJ_FLOAT);
+    KorbFloat *f = korb_alloc_inl(c, slots, sizeof(KorbFloat), KORB_OBJ_FLOAT);
     f->val = d;
     return RESULT_OK((korb_value)f);
 }
@@ -1586,12 +1591,20 @@ korb_float_to_s(double d, char *buf)
         if (d < 0) *o++ = '-';
     } else {
         char tmp[48];
-        int sig = 1;
-        for (; sig < 17; sig++) {
-            snprintf(tmp, sizeof tmp, "%.*e", sig - 1, d);
-            if (strtod(tmp, NULL) == d) break;
+        /* EXPERIMENT FTOS17: a value that does not read back from 15 digits needs 16 or 17 (round-tripping is monotonic in
+         * the digit count), so the search from 1 runs only below that (a random double: 17 printf + strtod pairs → 2 or 3) */
+        int sig = 15;
+        snprintf(tmp, sizeof tmp, "%.*e", sig - 1, d);
+        if (strtod(tmp, NULL) == d) {
+            for (sig = 1; sig < 15; sig++) {
+                snprintf(tmp, sizeof tmp, "%.*e", sig - 1, d);
+                if (strtod(tmp, NULL) == d) break;
+            }
+            if (sig == 15) snprintf(tmp, sizeof tmp, "%.*e", 14, d);
+        } else {
+            snprintf(tmp, sizeof tmp, "%.*e", 15, d);
+            if (strtod(tmp, NULL) != d) snprintf(tmp, sizeof tmp, "%.*e", 16, d);
         }
-        if (sig == 17) snprintf(tmp, sizeof tmp, "%.*e", 16, d);
         const char *p = tmp;
         if (*p == '-') { *o++ = '-'; p++; }
         for (; *p && *p != 'e'; p++) if (*p != '.') dg[nd++] = *p;
@@ -1963,6 +1976,23 @@ static RESULT korb_str_append_negotiated(CTX *c, korb_value *slots, korb_ref sel
 static inline RESULT korb_str_interp_add(CTX *c, korb_value *slots, korb_ref aref, korb_ref pref, uint32_t owned) {
     if (owned == 1) {
         const uint32_t pe = KORB_STR_ENC(KORB_REF_GET(pref));
+        {   /* EXPERIMENT INTERPCPY: the same encoding — copied in place (as STRSHL; etanni: 22% in this chain) */
+            KorbString *s = VAL2STR(KORB_REF_GET(aref));
+            const KorbString *o = VAL2STR(KORB_REF_GET(pref));
+            const uint32_t n = o->len;
+            const uint32_t ae = KORB_STR_ENC((korb_value)s);
+            /* EXPERIMENT INTERPUS: a 7-bit US-ASCII part (Integer / Float#to_s) onto UTF-8 / BINARY keeps acc's encoding too (splay: 5%) */
+            if (LIKELY(ae == pe || (pe == KORB_ENC_USASCII && (ae == KORB_ENC_UTF8 || ae == KORB_ENC_BINARY) && korb_str_ascii_only_p(c->vm, (korb_value)o)))) {
+                if (UNLIKELY(s->len + n > KORB_STR_CAPA(s))) {   /* the parse-time estimate was short: grow, then the same copy */
+                    s = korb_str_ensure(c, slots, aref, s->len + n);
+                    o = VAL2STR(KORB_REF_GET(pref));
+                }
+                char *const d = korb_str_ptr(s) + s->len;
+                memcpy(d, korb_str_ptr(o), n);
+                s->len += n; d[n] = '\0';
+                return RESULT_OK((korb_value)s);
+            }
+        }
         const bool us = KORB_STR_ENC(KORB_REF_GET(aref)) == KORB_ENC_USASCII;
         const RESULT r = korb_str_append_negotiated(c, slots, aref, pref);
         /* rb_str_concat_literals: a US-ASCII result takes the first other part's encoding */
@@ -2048,9 +2078,13 @@ korb_ary_new(CTX *c, korb_value *slots, uint32_t capa)
 {
     if (capa <= KORB_ARY_EMBED_MAX) {   /* small: the elements live in the object (one allocation) */
         if (capa < KORB_ARY_EMBED_MIN) capa = KORB_ARY_EMBED_MIN;
-        KorbArray *const a = korb_alloc(c, slots, KORB_ARY_DATA_OFF + (size_t)capa * sizeof(korb_value), KORB_OBJ_ARRAY);
+        /* EXPERIMENT ALLOCINL: every field is set here, so no generic zero fill */
+        KorbArray *const a = korb_alloc_nofill(c, slots, KORB_ARY_DATA_OFF + (size_t)capa * sizeof(korb_value), KORB_OBJ_ARRAY);
         a->len = 0;
-        a->capa = capa;                     /* zero-init = nil */
+        a->capa = capa;
+        korb_value *const d = (korb_value *)(uintptr_t)((char *)a + KORB_ARY_DATA_OFF);
+        d[0] = 0; d[1] = 0; d[2] = 0;   /* zero = nil; capa >= KORB_ARY_EMBED_MIN */
+        for (size_t i = KORB_ARY_EMBED_MIN; i < capa; i++) { d[i] = 0; __asm__("" : "+r"(i)); }   /* stores, not rep stos */
         ARO_STORE(c, a, (korb_value *)(uintptr_t)&a->items_priv, (korb_value)(uintptr_t)a);
         return RESULT_OK((korb_value)a);
     }
@@ -2058,7 +2092,7 @@ korb_ary_new(CTX *c, korb_value *slots, uint32_t capa)
     KorbArrayItems *it = korb_alloc(c, slots, KORB_ARY_DATA_OFF + (size_t)capa * sizeof(korb_value),
                                     KORB_OBJ_VALUE_ARRAY);   /* padded so the elements sit where an inline array's do */
     korb_ref itref = SLOTS_PUSH(slots, (korb_value)it);
-    KorbArray *a = korb_alloc(c, slots, sizeof(KorbArray), KORB_OBJ_ARRAY);
+    KorbArray *a = korb_alloc_inl(c, slots, sizeof(KorbArray), KORB_OBJ_ARRAY);
     it = (KorbArrayItems *)(uintptr_t)KORB_REF_GET(itref);   /* re-read after GC */
     a->len = 0;
     a->capa = capa;
@@ -2068,16 +2102,90 @@ korb_ary_new(CTX *c, korb_value *slots, uint32_t capa)
 
 /* Give `a` a separately-allocated payload of `ncapa` (>= len) elements holding its current ones: growth,
  * and the end of an inline array's life as inline (its object keeps the now-dead inline room). */
+/* FROZEN on an Array that only lent or borrowed its elements: not frozen (ARYSHARE) */
+static inline bool
+korb_ary_cow_p(const korb_value v)
+{
+    return KORB_ARRAY_P(v) && (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_ARY_COW) != 0;
+}
+/* `a` takes the fresh payload `nit`; one that borrowed (or lent) its elements stops being marked (ARYSHARE) */
+static inline void
+korb_ary_own_payload(CTX *c, KorbArray *const a, KorbArrayItems *const nit, const uint32_t ncapa)
+{
+    const uint16_t fl = a->head.flags;
+    if (UNLIKELY(fl & (KORB_FL_ARY_COW | KORB_FL_ARY_VIEW))) {
+        if (fl & KORB_FL_ARY_VIEW) *(korb_value *)(uintptr_t)((char *)a + KORB_ARY_DATA_OFF) = 0;
+        a->head.flags = (uint16_t)(fl & ~(KORB_FL_ARY_VIEW | ((fl & KORB_FL_ARY_COW) ? (KORB_FL_ARY_COW | KORB_FL_FROZEN) : 0u)));
+    }
+    ARO_STORE(c, a, (korb_value *)(uintptr_t)&a->items_priv, (korb_value)(uintptr_t)nit);
+    a->capa = ncapa;
+}
 static RESULT
 korb_ary_set_capa(CTX *c, korb_value *slots, korb_ref aref, uint32_t ncapa)
 {
-    KorbArrayItems *nit = korb_alloc(c, slots, KORB_ARY_DATA_OFF + (size_t)ncapa * sizeof(korb_value),
-                                     KORB_OBJ_VALUE_ARRAY);
+    KorbArrayItems *nit = korb_alloc_nofill(c, slots, KORB_ARY_DATA_OFF + (size_t)ncapa * sizeof(korb_value),
+                                           KORB_OBJ_VALUE_ARRAY);   /* ARYNOFILL: the copied prefix is not zeroed first */
     KorbArray *const a = VAL2ARY(KORB_REF_GET(aref));   /* re-read after GC: a fixed up → its elements too */
-    ARO_STORE_BULK(c, a, (korb_value *)(uintptr_t)((char *)nit + KORB_ARY_DATA_OFF), korb_ary_ptr(a), (size_t)a->len);   /* new tail is zero-init = nil */
-    ARO_STORE(c, a, (korb_value *)(uintptr_t)&a->items_priv, (korb_value)(uintptr_t)nit);
-    a->capa = ncapa;
+    korb_value *const d = (korb_value *)(uintptr_t)((char *)nit + KORB_ARY_DATA_OFF);
+    ARO_STORE_BULK(c, a, d, korb_ary_ptr(a), (size_t)a->len);
+    memset(d + a->len, 0, (size_t)(ncapa - a->len) * sizeof(korb_value));   /* the new tail = nil */
+    korb_ary_own_payload(c, a, nit, ncapa);
     return RESULT_OK(KORB_REF_GET(aref));
+}
+
+/* EXPERIMENT ARYSHARE: a[s, n] of a long array borrows the source's payload — `items_priv` points n elements into it
+ * and the object's first inline word holds the payload (the edge the collector follows).  Both sides carry
+ * FROZEN | ARY_COW, so every mutation guard stops and korb_ary_unshare gives the written one its own payload
+ * (hexapdf: 300M elements an iteration copied, and each copy scanned by the minors that followed). */
+#ifndef KORB_ARY_SHARE_MIN
+#define KORB_ARY_SHARE_MIN 64u   /* elements; below it the copy is cheaper than the mark's upkeep */
+#endif
+_Static_assert(KORB_ARY_SHARE_MIN > KORB_ARY_EMBED_MAX, "a lender's payload is a VALUE_ARRAY, never an inline Array");
+/* a borrowed range is walked once per Array that sees it: a sliding compactor's pointer update is not idempotent */
+#if BARUBY_GC == BARUBY_GC_MARK_COMPACT || BARUBY_GC == BARUBY_GC_MARK_COMPACT_GEN
+#define KORB_ARY_SHARE 0
+#else
+#define KORB_ARY_SHARE 1
+static RESULT
+korb_ary_view_new(CTX *c, korb_value *slots, korb_ref src, uint32_t start, uint32_t len)
+{
+    KorbArray *const v = korb_alloc_nofill(c, slots, KORB_ARY_DATA_OFF + KORB_ARY_EMBED_MIN * sizeof(korb_value), KORB_OBJ_ARRAY);
+    KorbArray *const s = VAL2ARY(KORB_REF_GET(src));   /* re-read after GC */
+    korb_value *const vd = (korb_value *)(uintptr_t)((char *)v + KORB_ARY_DATA_OFF);
+    const char *const base = (s->head.flags & KORB_FL_ARY_VIEW)   /* a view of a view borrows the same payload */
+        ? (const char *)(uintptr_t)*(const korb_value *)(uintptr_t)((const char *)s + KORB_ARY_DATA_OFF)
+        : (const char *)s->items_priv;
+    vd[1] = 0; vd[2] = 0;
+    v->len = len;
+    v->capa = 0;   /* no room, whatever len becomes: every push takes the path that re-homes it */
+    v->head.flags |= KORB_FL_FROZEN | KORB_FL_ARY_COW | KORB_FL_ARY_VIEW;
+    ARO_STORE(c, v, &vd[0], (korb_value)(uintptr_t)base);
+    ARO_GC_RAW_STORE(&v->items_priv, (KorbArrayItems *)(uintptr_t)((const char *)s->items_priv + (size_t)start * sizeof(korb_value)));   /* interior: no barrier reads it */
+    if (!(s->head.flags & KORB_FL_FROZEN)) {   /* a really frozen source needs no mark */
+        s->head.flags |= KORB_FL_FROZEN | KORB_FL_ARY_COW;
+        s->capa = 0;
+    }
+    return RESULT_OK((korb_value)(uintptr_t)v);
+}
+#endif
+/* The write side of ARYSHARE: `av` (FROZEN | ARY_COW) gets a payload of its own.  No collection runs, so a
+ * guard may call it with raw pointers in hand — the same contract as clearing a chilled String's mark. */
+static RESULT
+korb_ary_unshare(CTX *c, korb_value *slots, korb_value av)
+{
+    KorbArray *const a = VAL2ARY(av);
+    const uint32_t ncapa = a->len + (a->len >> 3) + 4;
+    AroGcCommonState *const cs = ARO_GC_COMMON(c);
+    const bool was = cs->disabled;
+    cs->disabled = true;
+    /* no zero fill under the copy: only the tail past len is nil'd (hexapdf: memset 1.8%, EXPERIMENT ARYNOFILL) */
+    KorbArrayItems *const nit = korb_alloc_nofill(c, slots, KORB_ARY_DATA_OFF + (size_t)ncapa * sizeof(korb_value), KORB_OBJ_VALUE_ARRAY);
+    cs->disabled = was;
+    korb_value *const d = (korb_value *)(uintptr_t)((char *)nit + KORB_ARY_DATA_OFF);
+    ARO_STORE_BULK(c, a, d, korb_ary_ptr(a), (size_t)a->len);
+    memset(d + a->len, 0, (size_t)(ncapa - a->len) * sizeof(korb_value));
+    korb_ary_own_payload(c, a, nit, ncapa);
+    return RESULT_OK(KORB_NIL);
 }
 
 static RESULT
@@ -2113,6 +2221,28 @@ korb_ary_fill_vals(CTX *c, korb_value ary, const korb_value *src, uint32_t n)
     KorbArray *const a = VAL2ARY(ary);
     for (uint32_t i = 0; i < n; i++) ARO_STORE(c, korb_ary_owner(a), &korb_ary_ptr(a)[i], src[i]);
     a->len = n;
+}
+/* EXPERIMENT ARYLIT: node_ary_lit's Array; the values below slots stay rooted across the allocation.  An inline one
+ * skips the zero fill: every word is set here before the next allocation (korb_alloc_nofill's rule) */
+RESULT
+korb_ary_new_vals(CTX *c, korb_value *slots, uint32_t n)
+{
+    if (LIKELY(n <= KORB_ARY_EMBED_MAX)) {
+        const uint32_t capa = n < KORB_ARY_EMBED_MIN ? KORB_ARY_EMBED_MIN : n;
+        KorbArray *const a = korb_alloc_nofill(c, slots, KORB_ARY_DATA_OFF + (size_t)capa * sizeof(korb_value), KORB_OBJ_ARRAY);
+        a->len = n;
+        a->capa = capa;
+        ARO_STORE(c, a, (korb_value *)(uintptr_t)&a->items_priv, (korb_value)(uintptr_t)a);
+        korb_value *const d = korb_ary_ptr(a);
+        const korb_value *const src = slots - n;
+        for (uint32_t i = 0; i < n; i++) ARO_STORE(c, a, &d[i], src[i]);
+        for (uint32_t i = n; i < capa; i++) d[i] = KORB_NIL;
+        return RESULT_OK((korb_value)(uintptr_t)a);
+    }
+    const RESULT r = korb_ary_new(c, slots, n);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    korb_ary_fill_vals(c, r.value, slots - n, n);
+    return r;
 }
 /* In-place store ary[i] = val (write-barriered).  Caller guarantees i is in
  * range.  Exported for node_aset's fast path (node_eval.c lacks the GC macros). */
@@ -2228,7 +2358,7 @@ korb_hash_new(CTX *c, korb_value *slots, uint32_t capa)
 {
     if (capa < 4) capa = 4;
     if (capa <= KORB_HASH_EMBED_MAX) {   /* small: the pairs follow the object (items_priv = the Hash itself) */
-        KorbHash *const h = korb_alloc(c, slots, KORB_HASH_DATA_OFF + (size_t)capa * 2 * sizeof(korb_value), KORB_OBJ_HASH);
+        KorbHash *const h = korb_alloc_inl(c, slots, KORB_HASH_DATA_OFF + (size_t)capa * 2 * sizeof(korb_value), KORB_OBJ_HASH);
         h->len = 0;
         h->capa = capa;
         ARO_STORE(c, h, (korb_value *)(uintptr_t)&h->items_priv, (korb_value)(uintptr_t)h);
@@ -2927,31 +3057,45 @@ korb_hash_remove_at(CTX *c, KorbHash *restrict h, const uint32_t idx)
 
 static bool korb_cext_has_alloc(CTX *c, korb_value klass);                     /* fwd (builtins/cext.c) */
 static RESULT korb_cext_obj_alloc(CTX *c, korb_value *slots, korb_value klass);   /* fwd (builtins/cext.c) */
+/* EXPERIMENT NEWFAST: korb_obj_new's body for a class at *kcell, a cell under slots (rooted across the allocation) */
+static inline __attribute__((always_inline)) korb_value
+korb_obj_alloc_plain(CTX *c, korb_value *slots, const korb_value *const kcell)
+{
+    const uint32_t hint = VAL2CLASS(*kcell)->ivar_hint;
+    const uint32_t capa = hint == 0 ? 0 : hint < 4 ? 4 : hint;
+    /* inline: Class#new's one allocation, not a call (EXPERIMENT NEWFAST) */
+    KorbObject *const o = korb_alloc_nofill_inl(c, slots, KORB_OBJ_IV_OFF + capa * sizeof(korb_value), KORB_OBJ_OBJECT);
+    o->shape_id = 1; o->ivar_capa = capa;   /* root shape (no ivars) */
+    ARO_STORE(c, o, (korb_value *)(uintptr_t)&o->klass, *kcell);
+    if (capa) {
+        korb_value *const d = (korb_value *)(uintptr_t)((char *)o + KORB_OBJ_IV_OFF);
+        d[0] = KORB_NIL; d[1] = KORB_NIL; d[2] = KORB_NIL; d[3] = KORB_NIL;
+        for (uint32_t i = 4; i < capa; i++) { d[i] = KORB_NIL; __asm__("" : "+r"(i)); }   /* stores, not gcc's rep stos */
+        ARO_GC_RAW_STORE(&o->ivars, (KorbArrayItems *)(uintptr_t)o);   /* an edge to itself: no barrier can want it */
+    } else ARO_GC_RAW_STORE(&o->ivars, (KorbArrayItems *)NULL);
+    return (korb_value)o;
+}
 RESULT
 korb_obj_new(CTX *c, korb_value *slots, korb_value klass)
 {
     /* a class with a C extension's allocator (rb_define_alloc_func): Class#new,
      * #allocate, Marshal and aliases of them all come through here, as in CRuby */
     if (UNLIKELY(c->vm->cext != NULL) && korb_cext_has_alloc(c, klass)) return korb_cext_obj_alloc(c, slots, klass);
+    /* instances of this class get ivars: their values are allocated now, as many as an instance has grown to, so every
+     * `@a = a` in initialize takes node_ivar_set's cached transition instead of korb_ivar_set's grow (new_obj: 14%;
+     * a fixed 4 left railsbench's 5+-ivar objects growing at each new one).  EXPERIMENT OBJEMBED: inline, one allocation */
+    const uint32_t hint = KORB_CLASS_P(klass) ? VAL2CLASS(klass)->ivar_hint : 0;
+    const uint32_t capa = hint == 0 ? 0 : hint < 4 ? 4 : hint;
     korb_ref kref = SLOTS_PUSH(slots, klass);        /* root klass across alloc */
     /* every field is set here, so no zero fill (Class#new: two libc memsets, ~40 instructions) */
-    KorbObject *o = korb_alloc_nofill(c, slots, sizeof(KorbObject), KORB_OBJ_OBJECT);
-    o->klass = KORB_NIL; o->shape_id = 1; o->ivar_capa = 0; o->ivars = NULL;   /* root shape (no ivars) */
-    if (KORB_REF_GET(kref) != KORB_NIL) ARO_STORE(c, o, (korb_value *)(uintptr_t)&o->klass, KORB_REF_GET(kref));
-    /* instances of this class get ivars: allocate the values array now, as large as an instance has grown, so every
-     * `@a = a` in initialize takes node_ivar_set's cached transition instead of korb_ivar_set's grow (new_obj: 14%;
-     * a fixed 4 left railsbench's 5+-ivar objects growing at each new one) */
-    const uint32_t hint = KORB_CLASS_P(KORB_REF_GET(kref)) ? VAL2CLASS(KORB_REF_GET(kref))->ivar_hint : 0;
-    if (hint) {
-        const uint32_t capa = hint < 4 ? 4 : hint;
-        korb_ref oref = SLOTS_PUSH(slots, (korb_value)o);
-        KorbArrayItems *const it = korb_alloc_nofill(c, slots, sizeof(KorbArrayItems) + capa * sizeof(korb_value), KORB_OBJ_VALUE_ARRAY);
-        korb_value *const d = korb_items_data(it);
+    KorbObject *o = korb_alloc_nofill(c, slots, KORB_OBJ_IV_OFF + capa * sizeof(korb_value), KORB_OBJ_OBJECT);
+    o->klass = KORB_NIL; o->shape_id = 1; o->ivar_capa = capa; o->ivars = NULL;   /* root shape (no ivars) */
+    if (capa) {
+        korb_value *const d = (korb_value *)(uintptr_t)((char *)o + KORB_OBJ_IV_OFF);
         for (uint32_t i = 0; i < capa; i++) { d[i] = KORB_NIL; __asm__("" : "+r"(i)); }   /* stores, not gcc's rep stos */
-        o = VAL2OBJ(KORB_REF_GET(oref));
-        ARO_STORE(c, o, (korb_value *)(uintptr_t)&o->ivars, (korb_value)(uintptr_t)it);
-        o->ivar_capa = capa;
+        ARO_STORE(c, o, (korb_value *)(uintptr_t)&o->ivars, (korb_value)(uintptr_t)o);
     }
+    if (KORB_REF_GET(kref) != KORB_NIL) ARO_STORE(c, o, (korb_value *)(uintptr_t)&o->klass, KORB_REF_GET(kref));
     return RESULT_OK((korb_value)o);
 }
 
@@ -3487,13 +3631,13 @@ korb_ivar_get(CTX *c, korb_value self, korb_value name_sym)
     const KorbObject *o = VAL2OBJ(self);
     int32_t idx = korb_shape_index_cached(c->vm, o->shape_id, SYM2ID(name_sym));
     if (idx < 0) return KORB_NIL;
-    return korb_items_data(o->ivars)[idx];
+    return korb_obj_iv(o)[idx];
 }
 
 void
 korb_ivar_store_at(CTX *c, KorbObject *o, uint32_t slot, korb_value val)
 {
-    ARO_STORE(c, o, &korb_items_data(o->ivars)[slot], val);   /* values-only array */
+    ARO_STORE(c, o, &korb_obj_iv(o)[slot], val);   /* values-only array */
 }
 
 RESULT
@@ -3520,7 +3664,7 @@ korb_ivar_set(CTX *c, korb_value *slots, korb_ref selfref, korb_value name_sym, 
     if (UNLIKELY(o->head.flags & KORB_FL_FROZEN)) return korb_raise_frozen(c, slots, KORB_REF_GET(selfref));
     int32_t idx = korb_shape_index_cached(c->vm, o->shape_id, sym);
     if (idx >= 0) {                                   /* existing ivar: in-place (no GC) */
-        ARO_STORE(c, o, &korb_items_data(o->ivars)[idx], val);
+        ARO_STORE(c, o, &korb_obj_iv(o)[idx], val);
         return RESULT_OK(val);
     }
     /* new ivar: transition shape + (maybe) grow the values array. */
@@ -3533,15 +3677,15 @@ korb_ivar_set(CTX *c, korb_value *slots, korb_ref selfref, korb_value name_sym, 
             VAL2CLASS(o->klass)->ivar_hint = (uint8_t)(ncount < 255 ? ncount : 255);
         uint32_t ncapa = o->ivar_capa ? o->ivar_capa * 2 : 4;
         while (ncapa < ncount) ncapa *= 2;
-        KorbArrayItems *nit = korb_alloc(c, slots, sizeof(KorbArrayItems) + (size_t)ncapa * sizeof(korb_value),
-                                         KORB_OBJ_VALUE_ARRAY);
+        KorbArrayItems *nit = korb_alloc(c, slots, KORB_OBJ_IV_OFF + (size_t)ncapa * sizeof(korb_value),
+                                         KORB_OBJ_VALUE_ARRAY);   /* EXPERIMENT OBJEMBED: padded, values where an embedded object's are */
         o = VAL2OBJ(KORB_REF_GET(selfref));          /* re-read after GC */
-        if (o->ivars) ARO_STORE_BULK(c, o, korb_items_data(nit), korb_items_data(o->ivars), (size_t)(ncount - 1));
+        if (o->ivars) ARO_STORE_BULK(c, o, (korb_value *)(uintptr_t)((char *)nit + KORB_OBJ_IV_OFF), korb_obj_iv(o), (size_t)(ncount - 1));
         ARO_STORE(c, o, (korb_value *)(uintptr_t)&o->ivars, (korb_value)(uintptr_t)nit);
         o->ivar_capa = ncapa;
     }
     o->shape_id = nshape;                             /* commit transition */
-    ARO_STORE(c, o, &korb_items_data(o->ivars)[ncount - 1], KORB_REF_GET(vref));
+    ARO_STORE(c, o, &korb_obj_iv(o)[ncount - 1], KORB_REF_GET(vref));
     return RESULT_OK(KORB_REF_GET(vref));
 }
 
@@ -3585,7 +3729,7 @@ korb_ivar_remove(CTX *c, korb_value self, korb_value name_sym, bool *found)
         const int32_t idx = korb_shape_index(vm, o->shape_id, sym);
         if (idx < 0) { *found = false; return KORB_NIL; }
         *found = true;
-        const korb_value old = korb_items_data(o->ivars)[idx];
+        const korb_value old = korb_obj_iv(o)[idx];
         const uint32_t n = vm->shapes[o->shape_id].ivar_count;
         uint32_t *const syms = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));   /* libc, no GC */
         if (UNLIKELY(!syms)) { fprintf(stderr, "koruby_precise: oom (ivar remove)\n"); abort(); }
@@ -3599,10 +3743,10 @@ korb_ivar_remove(CTX *c, korb_value self, korb_value name_sym, bool *found)
             if (i != (uint32_t)idx) ns = korb_shape_transition(vm, ns, syms[i]);
         free(syms);
         for (uint32_t i = (uint32_t)idx; i + 1 < n; i++)          /* compact values (store-only, no GC) */
-            ARO_STORE(c, o, &korb_items_data(o->ivars)[i], korb_items_data(o->ivars)[i + 1]);
+            ARO_STORE(c, o, &korb_obj_iv(o)[i], korb_obj_iv(o)[i + 1]);
         /* nil the slot the shift vacated: GC walks ivar_capa (it cannot reach
          * vm->shapes), so a leftover duplicate here would keep a dead ref. */
-        ARO_STORE(c, o, &korb_items_data(o->ivars)[n - 1], KORB_NIL);
+        ARO_STORE(c, o, &korb_obj_iv(o)[n - 1], KORB_NIL);
         o->shape_id = ns;
         return old;
     }
@@ -5300,7 +5444,7 @@ static inline void korb_re_match_copy(korb_re_match_t *restrict d, const korb_re
 }
 typedef int (*korb_re_exec_fn_t)(const char *, size_t, unsigned, const char *, size_t, size_t, korb_re_match_t *);
 typedef int (*korb_re_handle_fn_t)(const char *, size_t, unsigned, unsigned *, unsigned *);
-typedef int (*korb_re_exec_h_fn_t)(unsigned, unsigned, const char *, size_t, size_t, korb_re_match_t *);
+typedef int (*korb_re_exec_h_fn_t)(unsigned, unsigned, const char *, size_t, size_t, korb_re_match_t *, const void *);   /* koruby_re_exec_hf (EXPERIMENT REFLOOR) */
 typedef const char *(*korb_re_named_fn_t)(const char *, size_t, unsigned, int, int *);
 typedef int (*korb_re_name_groups_fn_t)(const char *, size_t, unsigned, const char *, size_t, int *, int);
 typedef int (*korb_re_valid_fn_t)(const char *, size_t, unsigned);
@@ -5343,11 +5487,11 @@ extern const char *koruby_re_error(void);
 extern const char *koruby_re_warning(void);
 extern void koruby_re_set_timeout(double);
 extern int koruby_re_handle(const char *, size_t, unsigned, unsigned *, unsigned *);
-extern int koruby_re_exec_h(unsigned, unsigned, const char *, size_t, size_t, void *);
+extern int koruby_re_exec_hf(unsigned, unsigned, const char *, size_t, size_t, void *, const void *);
 static korb_re_exec_fn_t korb_re_load(struct korb_vm *vm) {
     if (vm->re_fn == NULL) {
         vm->re_handle_fn = (void *)koruby_re_handle;
-        vm->re_exec_h_fn = (void *)koruby_re_exec_h;
+        vm->re_exec_h_fn = (void *)koruby_re_exec_hf;
         vm->re_fn       = (void *)koruby_re_exec;
         vm->re_named_fn = (void *)koruby_re_named;
         vm->re_name_groups_fn = (void *)koruby_re_name_groups;
@@ -5372,7 +5516,7 @@ static korb_re_exec_fn_t korb_re_load(struct korb_vm *vm) {
         vm->re_warn_fn  = h ? dlsym(h, "koruby_re_warning") : NULL;
         vm->re_timeout_fn = h ? dlsym(h, "koruby_re_set_timeout") : NULL;
         vm->re_handle_fn = h ? dlsym(h, "koruby_re_handle") : NULL;
-        vm->re_exec_h_fn = h ? dlsym(h, "koruby_re_exec_h") : NULL;
+        vm->re_exec_h_fn = h ? dlsym(h, "koruby_re_exec_hf") : NULL;
         if (vm->re_handle_fn == NULL || vm->re_exec_h_fn == NULL) vm->re_handle_fn = vm->re_exec_h_fn = NULL;
         if (vm->re_fn == NULL) vm->re_fn = (void *)(korb_sword_t)-1;   /* mark load failure */
     }
@@ -7060,11 +7204,23 @@ static inline int32_t korb_mtab_slot(const KorbClass *const k, const uint32_t mi
     return -1;
 }
 
+static korb_value korb_refinement_target(struct korb_vm *vm, korb_value mod);   /* fwd */
 static struct korb_method *
 korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mid)
 {
     k->eval_only = 0;                /* a real `def` here materializes the singleton for good */
     KORB_SIDE_WB(k);                 /* for the caller's stores into the entry: no allocation until they are done */
+    if (UNLIKELY(k->is_module) && korb_refinement_target(vm, (korb_value)(uintptr_t)k) != KORB_NIL) {   /* EXPERIMENT REFMID */
+        if (mid >= vm->mid_refined_cap) {
+            uint32_t cap = vm->mid_refined_cap ? vm->mid_refined_cap : 4096;
+            while (cap <= mid) cap *= 2;
+            uint8_t *const p = realloc(vm->mid_refined, cap);
+            if (!p) { fprintf(stderr, "koruby_precise: oom (mid_refined)\n"); abort(); }
+            memset(p + vm->mid_refined_cap, 0, cap - vm->mid_refined_cap);
+            vm->mid_refined = p; vm->mid_refined_cap = cap;
+        }
+        vm->mid_refined[mid] = 1;
+    }
     struct korb_method *m = NULL;
     uint32_t slot = 0;
     { const int32_t s = korb_mtab_slot(k, mid); if (s >= 0) { m = k->methods[s]; slot = (uint32_t)s; } }
@@ -7226,17 +7382,15 @@ static RESULT korb_m_alias_public_send(CTX *c, korb_value *slots, korb_ref self,
 
 /* define_method's entry for send sites (node_dm_entry), when the body is korb_dm_simple_p's shape (required positionals
  * only) with no refinements of its own: a site of that many arguments and no block then skips the send's method lookup */
-static bool korb_dm_simple_p(NODE *iseq, uint32_t argc);   /* fwd */
 static NODE *
-korb_dm_entry_make(const korb_value procv)
+korb_dm_entry_make(struct korb_vm *vm, const korb_value procv)
 {
     if (!KORB_PROC_P(procv)) return NULL;
     const KorbProc *const p = VAL2PROC(procv);
     NODE *const iseq = p->iseq;
     if (p->refine_set != KORB_NIL || p->refined_copy || iseq == NULL || iseq == KORB_BLK_CPROC ||
         iseq->head.kind != &kind_node_entry || !iseq->head.flags.lambda_lit) return NULL;
-    const uint32_t np = iseq->u.node_entry.params_cnt;
-    return korb_dm_simple_p(iseq, np) ? ALLOC_node_dm_entry(np) : NULL;
+    return korb_dm_entry_of(vm, iseq, true);
 }
 
 
@@ -7596,7 +7750,7 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
         UNLIKELY(korb_auto_private_name_p(c->vm, mid))) m->visibility = 1;
     m->params_cnt = -1;                                  /* lenient arity (block semantics) */
     m->uses_block = 0; m->rest_slot = -1; m->post_cnt = 0;
-    m->simple_entry = korb_dm_entry_make(slots[1]);     /* send sites' entry (korb_ic_fill_raw) */
+    m->simple_entry = korb_dm_entry_make(c->vm, slots[1]);     /* send sites' entry (korb_ic_fill_raw) */
     m->param_info = (KORB_PROC_P(slots[1]) && VAL2PROC(slots[1])->iseq)   /* carry the block's params for Method#parameters */
                         ? VAL2PROC(slots[1])->iseq->u.node_entry.param_info : NULL;
     m->locals_info = (KORB_PROC_P(slots[1]) && VAL2PROC(slots[1])->iseq)   /* the block's local names, for the frame walk */
@@ -8250,6 +8404,32 @@ korb_optent_kwd_put(struct korb_vm *vm, const struct Node *body, struct Node *kw
     if (vm->optent_tab[i].body == NULL) vm->optent_n++;
     vm->optent_tab[i].body = body; vm->optent_tab[i].kwd = kwd;
 }
+static bool korb_dm_simple_p(NODE *iseq, uint32_t argc);   /* fwd */
+/* EXPERIMENT DMSD: a block's define_method entry, one per block (methods of one block share it), in the code repo so a
+ * store bakes it.  bind = false: the parser's, for a bake (the file's load binds it; the shape flag is the run's to set). */
+NODE *
+korb_dm_entry_of(struct korb_vm *vm, NODE *const iseq, const bool bind)
+{
+    if (iseq == NULL || iseq == KORB_BLK_CPROC || iseq->head.kind != &kind_node_entry) return NULL;
+    const uint32_t np = iseq->u.node_entry.params_cnt, nl = iseq->u.node_entry.locals_cnt;
+    const bool ys = iseq->head.flags.yield_simple;
+    const bool ok = korb_dm_simple_p(iseq, np);
+    if (!bind) iseq->head.flags.yield_simple = ys;
+    if (!ok) return NULL;
+    if (vm->optent_cap != 0) {
+        const struct korb_optent *const oe = &vm->optent_tab[korb_optent_slot(vm, iseq)];
+        if (oe->body == iseq && oe->dm != NULL && oe->dm->u.node_dm_entry.params_cnt == np && oe->dm->u.node_dm_entry.locals_cnt == nl)
+            return oe->dm;
+    }
+    NODE *const e = ALLOC_node_dm_entry(iseq, np, nl);
+    code_repo_add("dm_entry", e, true);
+    if (bind) korb_synth_node_ready(vm, e);
+    korb_optent_grow(vm);
+    const uint32_t i = korb_optent_slot(vm, iseq);
+    if (vm->optent_tab[i].body == NULL) vm->optent_n++;
+    vm->optent_tab[i].body = iseq; vm->optent_tab[i].dm = e;
+    return e;
+}
 extern const struct NodeKind kind_node_lit;   /* node_alloc.c */
 /* a keyword method called with none (`o.m(a)` of `def m(a, k: 1)`, korb_invoke_kw_simple_body's ~150 instructions): each keyword
  * set to its default, then the body.  Built inside out: the expressions run in declared order after the literals, which CRuby
@@ -8433,6 +8613,7 @@ korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body, NODE *
     m->blk_entry = NULL; m->kw_entry = NULL; m->rest_entries = NULL; m->entry_lazy = 0;
     m->kwd_entry = UNLIKELY(m->refine_set != KORB_NIL) ? NULL : korb_kwd_entry_get(c, m, uses_block);
     if (UNLIKELY(m->refine_set != KORB_NIL)) {   /* the short invokes and entries never install a set: none for this one */
+        if (m->is_simple) m->entry_lazy |= KORB_ELAZY_REFSIMPLE;
         m->is_simple = 0; m->simple_blk = 0; m->simple_entry = NULL; m->opt_entries = NULL;
     } else {   /* the entries are built at the first fill that takes one: most defs never get that call */
         if (m->simple_blk && entry != NULL) m->entry_lazy |= 1u;
@@ -9113,6 +9294,8 @@ static __attribute__((noinline, no_stack_protector)) RESULT
 korb_new_with_init(CTX *c, korb_value *slots, korb_value flink, uint32_t argc, struct korb_method *init,
                    korb_value idef, korb_value recv, bool framed);
 static uint8_t korb_class_new_kind(CTX *const c, const korb_value cls);
+static void korb_new_entry_install(struct korb_vm *vm, struct korb_inlcache *ic, korb_value cls, korb_value klass,
+                                   const struct korb_method *init, uint32_t argc);   /* EXPERIMENT NEWFAST */
 static __attribute__((noinline)) RESULT
 korb_attr_write(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t line);
 static __attribute__((noinline, no_stack_protector)) RESULT
@@ -9185,6 +9368,7 @@ static bool
 korb_invoke_self(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc,
                  uint32_t line, uint32_t mid, korb_value self, korb_value def_class, RESULT *out);
 static inline bool korb_site_refined(const CTX *c);
+static inline bool korb_refsite_plain_p(const CTX *c, uint32_t mid, const struct korb_method *m);   /* REFSITE (korb_send.c) */
 static __attribute__((noinline)) bool
 korb_refined_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                   korb_value self, RESULT *out);
@@ -9441,6 +9625,7 @@ korb_dc_refill(struct korb_vm *vm, struct korb_inlcache *ic, const struct korb_m
     struct korb_dc_ent *const e = korb_dc_slot(vm, ic);
     if (e->ic == NULL) return;
     if (m != NULL && ic->m == m && ic->body != NULL && (ic->body == m->simple_entry || korb_opt_entry_p(m, ic->body))) return;
+    if (m != NULL && ic->m == m && ic->kind == KORB_IC_NEW && ic->body != NULL && ic->body->head.kind == &kind_node_new_entry) return;   /* EXPERIMENT NEWFAST */
     for (uint32_t k = 0; k < KORB_DC_RETS; k++)
         if (e->ret[k]) { astro_ld_call_reset(e->ret[k], (uintptr_t)korb_entry_call); e->ret[k] = NULL; }
     ic->poly = 1; vm->dc_resets++;   /* the entry stays (a tombstone keyed by ic): the site is refused above */
@@ -9517,7 +9702,6 @@ static struct korb_method *
 korb_refined_try(korb_value klass, korb_value target, korb_value refi, uint32_t mid, korb_value *out_def)
 {
     if (!KORB_CLASS_P(target) || !KORB_CLASS_P(refi)) return NULL;
-    if (!korb_class_has_ancestor(klass, target)) return NULL;
     korb_value rdef = KORB_NIL;
     struct korb_method *m = korb_class_find_method(refi, mid, &rdef);
     if (m == NULL) {                                 /* `undef` in the refine block: the tombstone itself (callers raise) */
@@ -9526,6 +9710,9 @@ korb_refined_try(korb_value klass, korb_value target, korb_value refi, uint32_t 
             if (rk->methods[j]->mid == mid && rk->methods[j]->kind == KORB_METHOD_UNDEF) { m = rk->methods[j]; rdef = refi; }
         if (m == NULL) return NULL;
     }
+    /* EXPERIMENT REFTRY: the ancestor walk after the (small) refinement's own lookup — most sends under `using` name
+     * a method no refinement defines (hexapdf's layouter: every send walked the receiver's ancestors) */
+    if (!korb_class_has_ancestor(klass, target)) return NULL;
     /* A refinement is spliced in just above the class it refines, so a definition
      * BELOW that class (subclass / singleton / a module included later) wins. */
     korb_value own_def = KORB_NIL;
@@ -9552,6 +9739,8 @@ korb_refined_find(CTX *c, korb_value klass, uint32_t mid, korb_value *out_def)
 {
     const korb_value act = c->refinements;
     if (act == KORB_NIL || !KORB_ARRAY_P(act) || !KORB_CLASS_P(klass)) return NULL;
+    /* EXPERIMENT REFMID: a name no refinement has an entry for (refinements cannot include / prepend) */
+    if (LIKELY(mid >= c->vm->mid_refined_cap || !c->vm->mid_refined[mid])) return NULL;
     const KorbArray *const a = VAL2ARY(act);
     const korb_value *const av = korb_ary_ptr(a);
     struct korb_method *best = NULL;
@@ -11080,6 +11269,7 @@ korb_init_builtin_classes(CTX *c, korb_value *slots)
     vm->class_name[KORB_C_EXCEPTION] = korb_intern_lit(vm, "Exception", 9);
     korb_type_klass_fill(vm);
     if (vm->method_serial == 0) vm->method_serial = 1;   /* a zeroed cache (serial 0) never hits: its ekey 0 is a class's klass word */
+    if (vm->const_serial == 0) vm->const_serial = 1;     /* EXPERIMENT CONSTCELL: a zeroed constant cache (cell_serial 0) never hits */
     /* ArithmeticSequence's display name is the nested path; its top-level key is an internal name (not a constant
      * to Ruby: CRuby has no top-level ArithmeticSequence), Enumerator::ArithmeticSequence is registered below. */
     { korb_value as = korb_const_get(vm, vm->class_name[KORB_C_ARITHSEQ]);
@@ -11606,6 +11796,9 @@ static int korb_flo_fix_cmp(const double d, const korb_sword_t i) {
 static int
 korb_cmp_values(korb_value a, korb_value b)
 {
+    /* two Fixnums by value: the double path below lost precision past 2**53 ((2**60..2**60).include?(2**60 + 1) was true)
+     * and was most of Range#include? / cover? (lee: korb_cmp_values 6%, korb_num_to_d 3%, EXPERIMENT CMPFIX) */
+    if (LIKELY(FIXNUM_P(a) && FIXNUM_P(b))) return ((korb_sword_t)a > (korb_sword_t)b) - ((korb_sword_t)a < (korb_sword_t)b);
     if (UNLIKELY(FIXNUM_P(a) && KORB_FLOAT_P(b))) { const int r = korb_flo_fix_cmp(korb_float_val(b), FIX2LONG(a)); return r == 2 ? 2 : -r; }
     if (UNLIKELY(KORB_FLOAT_P(a) && FIXNUM_P(b))) return korb_flo_fix_cmp(korb_float_val(a), FIX2LONG(b));
     if (UNLIKELY(KORB_BIGNUM_P(a) || KORB_BIGNUM_P(b))) {   /* a Bignum never fits the double path below */
@@ -12272,6 +12465,12 @@ korb_cmp_slow(CTX *c, korb_value *slots, korb_value l, korb_value r, int op, uin
         bool t = op == 0 ? x < y : op == 1 ? x <= y : op == 2 ? x > y : x >= y;
         return RESULT_OK(t ? KORB_TRUE : KORB_FALSE);
     }
+    if ((FIXNUM_P(l) && KORB_FLOAT_P(r)) || (KORB_FLOAT_P(l) && FIXNUM_P(r))) {   /* exact: past 2^53 the Integer loses digits in a double */
+        const int cmp = korb_cmp_values(l, r);
+        if (cmp == 2) return RESULT_OK(KORB_FALSE);      /* NaN */
+        const bool t = (op == 0) ? cmp < 0 : (op == 1) ? cmp <= 0 : (op == 2) ? cmp > 0 : cmp >= 0;
+        return RESULT_OK(t ? KORB_TRUE : KORB_FALSE);
+    }
     if (KORB_INTEGER_P(l) && KORB_INTEGER_P(r)) {        /* at least one Bignum */
         int cmp = korb_int_cmp(l, r);
         bool t = op == 0 ? cmp < 0 : op == 1 ? cmp <= 0 : op == 2 ? cmp > 0 : cmp >= 0;
@@ -12282,12 +12481,6 @@ korb_cmp_slow(CTX *c, korb_value *slots, korb_value l, korb_value r, int op, uin
         korb_ref lref = KORB_REF_AT(&slots[0]);
         korb_slice rsl = KORB_SLICE_MAKE(&slots[1], 1);
         return korb_hash_cmp_op(c, slots + 2, lref, rsl, op);
-    }
-    if ((FIXNUM_P(l) && KORB_FLOAT_P(r)) || (KORB_FLOAT_P(l) && FIXNUM_P(r))) {   /* exact: past 2^53 the Integer loses digits in a double */
-        const int cmp = korb_cmp_values(l, r);
-        if (cmp == 2) return RESULT_OK(KORB_FALSE);      /* NaN */
-        const bool t = (op == 0) ? cmp < 0 : (op == 1) ? cmp <= 0 : (op == 2) ? cmp > 0 : cmp >= 0;
-        return RESULT_OK(t ? KORB_TRUE : KORB_FALSE);
     }
     if (KORB_RATIONAL_P(l) || KORB_RATIONAL_P(r)) {     /* exact rational/int compare */
         int cmp = korb_rat_cmp(l, r);
@@ -12593,8 +12786,8 @@ korb_plus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t
  * ivar, apply the operator through the same ladder node_plus / node_minus use,
  * then store.  `self` is re-read from the frame for the store because the
  * operator can run Ruby and move the object. */
-RESULT
-korb_ivar_arith_slow(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
+static __attribute__((noinline)) RESULT
+korb_ivar_arith_rest(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
                      uint32_t sub, korb_value rhs, struct korb_ivcache *ic, uint32_t line)
 {
     korb_value cur = KORB_NIL;
@@ -12602,11 +12795,11 @@ korb_ivar_arith_slow(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
     if (LIKELY(KORB_OBJECT_P(self))) {
         const KorbObject *const o = VAL2OBJ(self);
         if (o->shape_id == ic->shape_id) {
-            cur = korb_items_data(o->ivars)[ic->slot];
+            cur = korb_obj_iv(o)[ic->slot];
         }
         else {
             const int32_t idx = korb_shape_index(c->vm, o->shape_id, name);
-            if (idx >= 0) { ic->shape_id = o->shape_id; ic->slot = idx; cur = korb_items_data(o->ivars)[idx]; }
+            if (idx >= 0) { ic->shape_id = o->shape_id; ic->slot = idx; cur = korb_obj_iv(o)[idx]; }
         }
     }
     else if (AROH_IS_GC_OBJECT(self)) {
@@ -12646,6 +12839,30 @@ korb_ivar_arith_slow(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
                          : korb_plus_slow(c, sp, lref, rhs, line));
     }
     return korb_ivar_set(c, slots, KORB_REF_AT(&slots[self_off]), ID2SYM(name), val);
+}
+/* EXPERIMENT FLOLEAF: `@x += v` of immediate Floats (or one and a Fixnum) with an immediate result, on the cached slot of an
+ * unfrozen object: stored in place in a leaf (no barrier for an immediate).  The rest paid the ladder and korb_ivar_set's lookup */
+RESULT
+korb_ivar_arith_slow(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
+                     uint32_t sub, korb_value rhs, struct korb_ivcache *ic, uint32_t line)
+{
+    const korb_value self = slots[self_off];
+    if (LIKELY(KORB_OBJECT_P(self)) && LIKELY(!c->basic_op_redefined)) {
+        KorbObject *const o = VAL2OBJ(self);
+        if (LIKELY(o->shape_id == ic->shape_id && !(o->head.flags & KORB_FL_FROZEN))) {
+            korb_value *const p = &korb_obj_iv(o)[ic->slot];
+            const korb_value cur = *p;
+            korb_value v = 0;
+            if (FLONUM_P(cur)) {
+                if (LIKELY(FLONUM_P(rhs))) v = korb_d2flo(sub ? korb_flo2d(cur) - korb_flo2d(rhs) : korb_flo2d(cur) + korb_flo2d(rhs));
+                else if (FIXNUM_P(rhs)) v = korb_d2flo(sub ? korb_flo2d(cur) - (double)FIX2LONG(rhs) : korb_flo2d(cur) + (double)FIX2LONG(rhs));
+            } else if (FIXNUM_P(cur) && FLONUM_P(rhs)) {
+                v = korb_d2flo(sub ? (double)FIX2LONG(cur) - korb_flo2d(rhs) : (double)FIX2LONG(cur) + korb_flo2d(rhs));
+            }
+            if (LIKELY(v)) { *p = v; return RESULT_OK(v); }
+        }
+    }
+    return korb_ivar_arith_rest(c, slots, self_off, name, sub, rhs, ic, line);
 }
 
 /* `-` cold ladder, kept out-of-line so node_minus's SD stays small (mirrors
@@ -14651,9 +14868,38 @@ korb_unchill_pos(CTX *c, korb_value *const scratch, const korb_value v, uint32_t
     return NULL;
 }
 static void korb_warn_emit(CTX *c, korb_value *slots, const char *msg, size_t len);   /* fwd */
+/* EXPERIMENT UNCHILLQ: deprecation warnings are known off without running Ruby ($VERBOSE nil, or the booted table says so) */
+static bool
+korb_deprecated_off_p(CTX *c)
+{
+    struct korb_vm *const vm = c->vm;
+    const uint32_t vi = vm->depw_verbose_ci1 - 1u, ki = vm->depw_cats_ci1 - 1u;   /* a row keeps its name until remove_const */
+    if (LIKELY(vi < vm->const_cnt && ki < vm->const_cnt && vm->const_names[vi] != 0 && vm->const_names[ki] != 0 &&
+               KORB_HASH_P(vm->const_vals[ki]))) {
+        if (vm->const_vals[vi] == KORB_NIL) return true;
+        const KorbHash *const h = VAL2HASH(vm->const_vals[ki]);
+        const int32_t hi = korb_hash_find(h, ID2SYM(vm->depw_sym));
+        return hi < 0 || !KORB_TRUTHY(korb_hash_pairs(h)[2 * hi + 1]);
+    }
+    const uint32_t v = korb_const_index(vm, korb_intern_lit(vm, "$VERBOSE", 8));
+    if (v == UINT32_MAX || vm->const_vals[v] == KORB_NIL) return true;
+    const korb_value w = korb_const_get(vm, korb_intern_lit(vm, "Warning", 7));
+    if (!KORB_CLASS_P(w)) return true;
+    const uint32_t ci = korb_const_index_owned(vm, korb_intern_lit(vm, "CATEGORIES__", 12), w);
+    if (ci == UINT32_MAX || !KORB_HASH_P(vm->const_vals[ci])) return false;
+    vm->depw_verbose_ci1 = v + 1; vm->depw_cats_ci1 = ci + 1; vm->depw_sym = korb_intern_lit(vm, "deprecated", 10);
+    const KorbHash *const h = VAL2HASH(vm->const_vals[ci]);
+    const int32_t hi = korb_hash_find(h, ID2SYM(vm->depw_sym));
+    return hi < 0 || !KORB_TRUTHY(korb_hash_pairs(h)[2 * hi + 1]);
+}
 RESULT
 korb_unchill(CTX *c, korb_value *slots, korb_value v)
 {
+    if (KORB_ARRAY_P(v)) return korb_ary_unshare(c, slots, v);   /* ARY_COW is CHILLED's bit: the guards' second test */
+    if (LIKELY(korb_deprecated_off_p(c))) {   /* no warning: skip the caller position (a frame walk per mutated literal) */
+        ((AroObjectHeader *)(uintptr_t)v)->flags &= (uint16_t)~(KORB_FL_CHILLED | KORB_FL_CHILLED_SYM | KORB_FL_FROZEN);
+        return RESULT_OK(KORB_NIL);
+    }
     uint32_t line = 0;
     const char *const file = korb_unchill_pos(c, slots, v, &line);
     const uint16_t fl = ((AroObjectHeader *)(uintptr_t)v)->flags;
@@ -14738,6 +14984,8 @@ korb_raise_frozen_at(CTX *c, korb_value *slots, korb_value v, uint32_t line)
 {
     if (UNLIKELY(KORB_STRING_P(v) && (((AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_CHILLED)))
         return korb_unchill(c, slots, v);          /* reached from the non-macro callers */
+    if (UNLIKELY(KORB_ARRAY_P(v) && (((AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_ARY_COW)))
+        return korb_ary_unshare(c, slots, v);
     if (UNLIKELY(KORB_STRING_P(v) && KORB_STR_TMPLOCKED_P(((AroObjectHeader *)(uintptr_t)v)->flags)))
         return korb_raise(c, slots, KORB_E_RUNTIME, line, "can't modify string; temporarily locked");
     /* name the object's real class and let it inspect itself: a user instance is
@@ -15605,6 +15853,13 @@ korb_block_yield_tail(CTX *c, korb_value *slots, NODE *block, korb_value *bf1, u
     else if (r.state != KORB_NORMAL) r = korb_block_leave_cold(c, r, block, bf1, is_lambda);   /* a lambda's own break / return end it */
     if (UNLIKELY(korb_frame_escaped(bf1))) r = korb_close_ret(c, bf1 + blocals, bf1, r);
     return korb_block_preempt(c, slots, r);
+}
+/* EXPERIMENT BLKSITE: korb_yield_inl's tail; the frame's identity cell (slots[0]) names the block */
+__attribute__((noinline, cold)) RESULT
+korb_block_yield_tail_e(CTX *c, korb_value *slots, RESULT r)
+{
+    NODE *const block = (NODE *)(uintptr_t)(slots[0] - KORB_FID_BLOCK);
+    return korb_block_yield_tail(c, slots, block, slots + 4, block->u.node_entry.locals_cnt, r, false);
 }
 
 /* A define_method'd body of required positionals only, called with exactly that many and no block: korb_block_yield's
@@ -16695,7 +16950,7 @@ static const struct { const char *name; uint32_t argc; int cls[KORB_SDI_FN_MAX +
     KORB_SDI_E(START_WITH_P, "start_with?", 1, KORB_C_STRING),
     KORB_SDI_E(END_WITH_P, "end_with?", 1, KORB_C_STRING),
     KORB_SDI_E(KEY_P, "key?", 1, KORB_C_HASH),
-    KORB_SDI_E(INCLUDE_P, "include?", 1, KORB_C_ARRAY, KORB_C_HASH, KORB_C_STRING),
+    KORB_SDI_E(INCLUDE_P, "include?", 1, KORB_C_ARRAY, KORB_C_HASH, KORB_C_STRING, KORB_C_RANGE),
     KORB_SDI_E(RESPOND_TO_P, "respond_to?", 1, KORB_C_OBJECT),
     KORB_SDI_E(TO_S, "to_s", 0, KORB_C_STRING, KORB_C_INTEGER, KORB_C_SYMBOL),
     KORB_SDI_E(HASH, "hash", 0, KORB_C_STRING, KORB_C_INTEGER, KORB_C_SYMBOL, KORB_C_OBJECT),
@@ -16739,6 +16994,7 @@ static const struct { const char *name; uint32_t argc; int cls[KORB_SDI_FN_MAX +
     KORB_SDI_E(REVERSE_BANG, "reverse!", 0, KORB_C_ARRAY, KORB_C_STRING),
     KORB_SDI_E(ENCODING, "encoding", 0, KORB_C_STRING),
     KORB_SDI_E(ITSELF, "itself", 0, KORB_C_OBJECT),
+    KORB_SDI_E(ALLOCATE, "allocate", 0, KORB_C_CLASS),
     KORB_SDI_E(PROC_CALL, "call", KORB_SDI_ANY_ARGC, KORB_C_PROC),   /* one method entry, so one kind (its mark) */
 };
 #undef KORB_SDI_E
@@ -18197,6 +18453,11 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_REGEXP, "eql?", korb_m_re_eq, 1);
     korb_def_cmethod(c, KORB_C_REGEXP, "hash", korb_m_re_hash, 0);
     korb_def_cmethod(c, KORB_C_REGEXP, "__match_byte", korb_m_re_match_byte, 2);   /* strscan: byte-offset match */
+    korb_def_cmethod(c, KORB_C_REGEXP, "_ss_scan", korb_m_re_ss_scan, 2);
+    korb_def_cmethod(c, KORB_C_STRING, "_ss_scan", korb_m_str_ss_scan, 2);   /* EXPERIMENT SSSTR */
+    korb_def_cmethod(c, KORB_C_CLASS, "__ss_install", korb_m_class_ss_install, 0);   /* EXPERIMENT SSCF */
+    korb_def_cmethod(c, KORB_C_REGEXP, "_ss_g_set", korb_m_re_ss_g_set, 1);   /* EXPERIMENT SSCAN */   /* EXPERIMENT SSCAN: strscan scan / skip hit (public: a send of a private one built an argument Array) */
+    korb_def_cmethod(c, KORB_C_STRING, "__enc_idx", korb_m_str_enc_idx, 0);   /* EXPERIMENT SSCAN */
     korb_def_cmethod(c, KORB_C_REGEXP, "__init_pattern", korb_m_re_init_pattern, -1);   /* the prelude's #initialize calls this */
     { struct korb_method *const mi = korb_class_own_method(korb_builtin_class_obj(c->vm, KORB_C_REGEXP),
                                                           korb_intern_lit(c->vm, "__init_pattern", 14));
@@ -20647,7 +20908,7 @@ korb_load_abspath_wrap(CTX *c, korb_value *slots, const char *abspath, bool dedu
     /* CRuby provides the feature AFTER the body ran: files it required come first */
     if (dedup) {
         const korb_value lf = korb_const_get(vm, korb_intern_lit(vm, "$LOADED_FEATURES", 16));
-        if (UNLIKELY(AROH_IS_GC_OBJECT(lf) && (((const AroObjectHeader *)(uintptr_t)lf)->flags & KORB_FL_FROZEN))) {
+        if (UNLIKELY(AROH_IS_GC_OBJECT(lf) && (((const AroObjectHeader *)(uintptr_t)lf)->flags & KORB_FL_FROZEN) && !korb_ary_cow_p(lf))) {
             korb_loading_remove(vm, abspath);
             if (other_key) korb_loading_remove(vm, realkey);
             return korb_raise(c, slots, KORB_E_RUNTIME, 0, "$LOADED_FEATURES is frozen; cannot append feature");   /* rb_provide_feature */
@@ -21757,29 +22018,30 @@ static RESULT korb_html_escape_str(CTX *c, korb_value *slots, const bool keep) {
         switch (p[i]) {
           case '&': extra += 4; break;
           case '<': case '>': extra += 3; break;
-          case '"': case '\'': extra += 5; break;
+          case '\'': extra += 4; break;
+          case '"': extra += 5; break;
           default: break;
         }
     if (extra == 0 && keep) return RESULT_OK(slots[0]);
     if (UNLIKELY(n + extra > UINT32_MAX)) return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "string size too big");
-    char *const buf = malloc(n + extra + 1);
-    if (UNLIKELY(buf == NULL)) abort();
-    char *restrict d = buf;
-    for (uint32_t i = 0; i < n; i++)
-        switch (p[i]) {
-          case '&':  memcpy(d, "&amp;", 5);  d += 5; break;
-          case '<':  memcpy(d, "&lt;", 4);   d += 4; break;
-          case '>':  memcpy(d, "&gt;", 4);   d += 4; break;
-          case '"':  memcpy(d, "&quot;", 6); d += 6; break;
-          case '\'': memcpy(d, "&#39;", 5);  d += 5; break;
-          default:   *d++ = (char)p[i]; break;
-        }
     const uint32_t enc = KORB_STR_ENC(slots[0]);
-    const RESULT r = korb_str_new(c, slots + 1, buf, (uint32_t)(d - buf));   /* p is dead from here on */
-    free(buf);
-    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    KORB_STR_ENC_SET(r.value, enc);
-    return r;
+    /* EXPERIMENT CGIESC1: straight into the result (no malloc'd copy); the allocation may move the source */
+    KorbString *const dst = korb_str_alloc(c, slots + 1, (uint32_t)(n + extra));
+    const unsigned char *const restrict q = (const unsigned char *)korb_str_ptr(VAL2STR(slots[0]));
+    char *restrict d = korb_str_ptr(dst);
+    if (extra == 0) memcpy(d, q, n);
+    else
+        for (uint32_t i = 0; i < n; i++)
+            switch (q[i]) {
+              case '&':  memcpy(d, "&amp;", 5);  d += 5; break;
+              case '<':  memcpy(d, "&lt;", 4);   d += 4; break;
+              case '>':  memcpy(d, "&gt;", 4);   d += 4; break;
+              case '"':  memcpy(d, "&quot;", 6); d += 6; break;
+              case '\'': memcpy(d, "&#39;", 5);  d += 5; break;
+              default:   *d++ = (char)q[i]; break;
+            }
+    KORB_STR_ENC_SET((korb_value)dst, enc);
+    return RESULT_OK((korb_value)dst);
 }
 /* __gc_collectable?(v): what WeakKeyMap / WeakMap accept as a key — not an Integer / Float / Symbol / nil /
  * true / false (CRuby's special constants and flonums; a heap Float or Bignum counts too, as Integer === /
@@ -21815,6 +22077,107 @@ static RESULT korb_bi_cgi_html_escape(CTX *c, korb_value *slots, korb_slice args
     if (UNLIKELY(!KORB_STRING_P(slots[0])))
         return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, slots[0]));
     return korb_html_escape_str(c, slots, false);
+}
+/* EXPERIMENT CGIESC1: CGI.escapeHTML of a String in an ASCII-compatible encoding in one call; nil = the Ruby conversions */
+static RESULT korb_bi_cgi_html_escape_fast(CTX *c, korb_value *slots, korb_slice args) {
+    slots[0] = KORB_SLICE_GET(args, 0);
+    if (UNLIKELY(!KORB_STRING_P(slots[0]) || !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(slots[0])))) return RESULT_OK(KORB_NIL);
+    return korb_html_escape_str(c, slots, false);
+}
+/* EXPERIMENT DATESTRF: Date#strftime's common directives (no flags / width), as CRuby's date_strftime.c runs them in C */
+struct korb_dsf { long long year; int mon, mday, wday, df; long of; };
+#define KORB_DSF_MAX 1000   /* under __strftime_alloc's smallest limit (1024): longer goes to the Ruby port */
+/* a non-negative number, at least `width` wide */
+static inline uint32_t korb_dsf_put(char *const restrict out, uint32_t n, unsigned long long v, const int width, const char pad) {
+    char tmp[24]; int l = 0;
+    do { tmp[l++] = (char)('0' + v % 10); v /= 10; } while (v != 0);
+    for (int i = l; i < width; i++) out[n++] = pad;
+    while (l > 0) out[n++] = tmp[--l];
+    return n;
+}
+static bool korb_dsf_run(const struct korb_dsf *const restrict t, const char *const restrict fmt, const uint32_t flen,
+                         char *const restrict out, uint32_t *const restrict np) {
+    static const char *const days[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+    static const char *const months[] = { "January", "February", "March", "April", "May", "June", "July", "August",
+                                          "September", "October", "November", "December" };
+    const int hour = t->df / 3600, min = t->df % 3600 / 60, sec = t->df % 60;
+    uint32_t n = *np;
+    #define DSF_SUB(f) do { *np = n; if (!korb_dsf_run(t, f, sizeof(f) - 1, out, np)) return false; n = *np; } while (0)
+    #define DSF_NUM(w, pad, v) n = korb_dsf_put(out, n, (unsigned long long)(v), w, pad)
+    #define DSF_STR(s, l) do { memcpy(out + n, s, l); n += (uint32_t)(l); } while (0)
+    for (uint32_t i = 0; i < flen; i++) {
+        if (UNLIKELY(n >= KORB_DSF_MAX - 32)) return false;
+        const unsigned char ch = (unsigned char)fmt[i];
+        if (ch != '%') { if (UNLIKELY(ch >= 0x80)) return false; out[n++] = (char)ch; continue; }
+        if (UNLIKELY(++i >= flen)) return false;
+        int colons = 0;
+        while (fmt[i] == ':' && i + 1 < flen) { colons++; i++; }
+        if (UNLIKELY(colons != 0 && (colons > 2 || fmt[i] != 'z'))) return false;
+        switch (fmt[i]) {
+          case 'A': DSF_STR(days[t->wday], strlen(days[t->wday])); break;
+          case 'a': DSF_STR(days[t->wday], 3); break;
+          case 'B': DSF_STR(months[t->mon - 1], strlen(months[t->mon - 1])); break;
+          case 'b': case 'h': DSF_STR(months[t->mon - 1], 3); break;
+          case 'C': DSF_NUM(2, '0', t->year / 100); break;
+          case 'c': DSF_SUB("%a %b %e %H:%M:%S %Y"); break;
+          case 'D': case 'x': DSF_SUB("%m/%d/%y"); break;
+          case 'd': DSF_NUM(2, '0', t->mday); break;
+          case 'e': DSF_NUM(2, ' ', t->mday); break;
+          case 'F': DSF_SUB("%Y-%m-%d"); break;
+          case 'Y': DSF_NUM(4, '0', t->year); break;
+          case 'y': DSF_NUM(2, '0', t->year % 100); break;
+          case 'H': DSF_NUM(2, '0', hour); break;
+          case 'k': DSF_NUM(2, ' ', hour); break;
+          case 'I': DSF_NUM(2, '0', hour == 0 ? 12 : hour > 12 ? hour - 12 : hour); break;
+          case 'l': DSF_NUM(2, ' ', hour == 0 ? 12 : hour > 12 ? hour - 12 : hour); break;
+          case 'M': DSF_NUM(2, '0', min); break;
+          case 'm': DSF_NUM(2, '0', t->mon); break;
+          case 'n': out[n++] = '\n'; break;
+          case 't': out[n++] = '\t'; break;
+          case 'P': DSF_STR(hour < 12 ? "am" : "pm", 2); break;
+          case 'p': DSF_STR(hour < 12 ? "AM" : "PM", 2); break;
+          case 'R': DSF_SUB("%H:%M"); break;
+          case 'r': DSF_SUB("%I:%M:%S %p"); break;
+          case 'S': DSF_NUM(2, '0', sec); break;
+          case 'T': case 'X': DSF_SUB("%H:%M:%S"); break;
+          case 'w': DSF_NUM(1, '0', t->wday); break;
+          case 'z': {
+            const long a = t->of < 0 ? -t->of : t->of;
+            out[n++] = t->of < 0 ? '-' : '+';
+            DSF_NUM(2, '0', a / 3600);
+            if (colons >= 1) out[n++] = ':';
+            DSF_NUM(2, '0', a % 3600 / 60);
+            if (colons >= 2) { out[n++] = ':'; DSF_NUM(2, '0', a % 60); }
+            break;
+          }
+          case '%': out[n++] = '%'; break;
+          default: return false;
+        }
+    }
+    #undef DSF_SUB
+    #undef DSF_NUM
+    #undef DSF_STR
+    *np = n;
+    return true;
+}
+/* __date_strftime_fast(fmt, civil, jd, df, of, limit): the String, or nil for what the Ruby port in lib/ruby/date.rb must run */
+static RESULT korb_bi_date_strftime_fast(CTX *c, korb_value *slots, korb_slice args) {
+    const korb_value fv = KORB_SLICE_GET(args, 0), cv = KORB_SLICE_GET(args, 1), jd = KORB_SLICE_GET(args, 2),
+                     df = KORB_SLICE_GET(args, 3), of = KORB_SLICE_GET(args, 4), lim = KORB_SLICE_GET(args, 5);
+    if (UNLIKELY(!KORB_STRING_P(fv) || !KORB_ARRAY_P(cv) || VAL2ARY(cv)->len != 3 || !FIXNUM_P(jd) || !FIXNUM_P(df) ||
+                 !FIXNUM_P(of) || !FIXNUM_P(lim)))
+        return RESULT_OK(KORB_NIL);
+    const korb_value *const cp = korb_ary_ptr(VAL2ARY(cv));
+    if (UNLIKELY(!FIXNUM_P(cp[0]) || !FIXNUM_P(cp[1]) || !FIXNUM_P(cp[2]))) return RESULT_OK(KORB_NIL);
+    const long long y = FIX2LONG(cp[0]), mo = FIX2LONG(cp[1]), md = FIX2LONG(cp[2]), j = FIX2LONG(jd), d = FIX2LONG(df), o = FIX2LONG(of);
+    if (UNLIKELY(y < 0 || y > 999999999999LL || mo < 1 || mo > 12 || md < 1 || md > 31 || j < 0 || d < 0 || d >= 86400 ||
+                 o <= -86400 || o >= 86400))
+        return RESULT_OK(KORB_NIL);
+    const struct korb_dsf t = { .year = y, .mon = (int)mo, .mday = (int)md, .wday = (int)((j + 1) % 7), .df = (int)d, .of = (long)o };
+    char out[KORB_DSF_MAX + 64]; uint32_t n = 0;
+    if (!korb_dsf_run(&t, korb_str_ptr(VAL2STR(fv)), VAL2STR(fv)->len, out, &n) || n >= KORB_DSF_MAX || (long long)n >= FIX2LONG(lim))
+        return RESULT_OK(KORB_NIL);
+    return korb_str_new(c, slots, out, n);
 }
 /* CRuby's built-in globals, in the order its global_variables lists them */
 static const char *const korb_builtin_gvars[] = {
@@ -23096,9 +23459,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     /* only a string that spells `super` can need the binding's method's parameters */
     char *const zsuper_args = (s->len >= 5 && memmem(korb_str_ptr(s), s->len, "super", 5) != NULL) ? korb_bind_zsuper_args(c->vm, b0) : NULL;
     c->vm->parse_eval_trio = korb_bind_eval_trio(c->vm, b0, outer_levels);
-#if KORB_BONSAI_TRACE
-    const uint32_t bonsai_repo = code_repo_count();
-#endif
+    const uint32_t repo_before = code_repo_count();
     NODE *entry = koruby_parse_binding_eval(c, korb_str_ptr(s), s->len, fname, eline,
                                             korb_enc_name_of(c->vm, KORB_STR_ENC(*src_slot)), decl, dn,
                                             outer_names, outer_cnt, outer_levels,
@@ -23113,8 +23474,9 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     if (UNLIKELY(wr.state != KORB_NORMAL)) return wr;
     if (UNLIKELY(entry == NULL)) return korb_raise_syntax_at(c, slots, "syntax error in eval string", fname);
 #if KORB_BONSAI_TRACE
-    korb_bonsai_graft(c, entry, bonsai_repo, fname);
+    korb_bonsai_graft(c, entry, repo_before, fname);
 #endif
+    korb_load_time_specialize(c, NULL, repo_before, fname);   /* EXPERIMENT EVALAOT: the blocks / methods the string defines (a template's Proc) */
     const uint32_t L = koruby_toplevel_locals_cnt;
     const uint32_t ncnt = koruby_toplevel_local_cnt;
     const uint32_t *const nsyms = koruby_toplevel_local_syms;   /* stable malloc'd array; capture before EVAL */
@@ -23964,10 +24326,11 @@ korb_bi_gc_stress(CTX *c, korb_value *slots, korb_slice args)
     if (KORB_SLICE_LEN(args) >= 1) {
         const korb_value v = KORB_SLICE_GET(args, 0);
         const bool on = (v != KORB_NIL && v != KORB_FALSE);
+        aro_gc_request_cancel(c);
         ARO_GC_COMMON(c)->stress = on;
         if (on) ARO_GC_COMMON(c)->stress_interval = 1;   /* every alloc, as CRuby does */
     }
-    return RESULT_OK(ARO_GC_COMMON(c)->stress ? KORB_TRUE : KORB_FALSE);
+    return RESULT_OK(ARO_GC_COMMON(c)->stress && !ARO_GC_COMMON(c)->gc_request ? KORB_TRUE : KORB_FALSE);
 }
 
 /* --- ObjectSpace.each_object -----------------------------------------------
@@ -25544,7 +25907,8 @@ korb_ctx_new(void)
     c->vm->sigfd = -1;                                  /* calloc's 0 is a real fd */
     korb_sdi_preinit(c->vm);
     { const char *const e = getenv("KORUBY_QUAR"); c->vm->quar_max = e ? (uint32_t)strtoul(e, NULL, 10) : 16384u; }   /* dead classes held back per ic clear */
-    { const char *const e = getenv("KORUBY_TYHINT"); c->vm->ty_observe = e && *e && strcmp(e, "0") != 0; }   /* EXPERIMENT KORB_TYHINT */
+    /* EXPERIMENT KORB_TYHINT; TYOBS: only a baking run (or a dump) reads the observations, a consuming run's interpreted sites paid a call each */
+    { const char *const e = getenv("KORUBY_TYHINT"); c->vm->ty_observe = e && *e && strcmp(e, "0") != 0 && (OPTION.baking || getenv("KORUBY_TYHINT_DUMP") != NULL); }
     { const char *const e = getenv("KORUBY_DC_CHECK"); c->vm->dc_check = e && e[0] && strcmp(e, "0") != 0 ? (uint8_t)atoi(e) : 0; }   /* EXPERIMENT acct48 audit: see korb_dc_check */
                                /* calloc's NULL would match a Ruby method's rfn */
 #ifndef KORB_WASI
@@ -25623,6 +25987,8 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__erb_html_escape", korb_bi_erb_html_escape, 1);
     korb_builtin_define(c, "__gc_collectable?", korb_bi_gc_collectable_p, 1);
     korb_builtin_define(c, "__cgi_html_escape", korb_bi_cgi_html_escape, 1);
+    korb_builtin_define(c, "__date_strftime_fast", korb_bi_date_strftime_fast, 6);
+    korb_builtin_define(c, "__cgi_html_escape_fast", korb_bi_cgi_html_escape_fast, 1);
     korb_builtin_define(c, "iterator?", korb_bi_block_given_p, 0);
     korb_builtin_define(c, "__callee__", korb_bi_method_name, 0);
     korb_builtin_define(c, "require", korb_bi_require, -1);
@@ -25786,6 +26152,9 @@ korb_ctx_new(void)
     c->vm->mid_shr         = korb_intern_lit(c->vm, ">>", 2);
     c->vm->mid_cmp         = korb_intern_lit(c->vm, "<=>", 3);
     c->vm->mid_eq          = korb_intern_lit(c->vm, "==", 2);
+    c->vm->op_ic = malloc(KORB_OPIC_N * sizeof *c->vm->op_ic);   /* EXPERIMENT OPALL */
+    if (!c->vm->op_ic) abort();
+    for (int i = 0; i < KORB_OPIC_N; i++) korb_ic_init(&c->vm->op_ic[i], sizeof c->vm->op_ic[i]);
     c->vm->mid_hash        = korb_intern_lit(c->vm, "hash", 4);
     c->vm->mid_eql         = korb_intern_lit(c->vm, "eql?", 4);
 
@@ -25846,7 +26215,7 @@ void *
 korb_embed_kw_info(CTX *c, uint32_t count, int32_t kwrest_slot, ...)
 {
     struct korb_kw_info *const kw = korb_embed_alloc(sizeof(*kw));
-    kw->mixed_defaults = 0;
+    kw->mixed_defaults = 0; kw->pc_n = 0;
     kw->count = count;
     kw->kwrest_slot = kwrest_slot;
     kw->entries = korb_embed_alloc(sizeof(struct korb_kw_entry) * (count ? count : 1));
@@ -26196,7 +26565,7 @@ korb_ivar_get_alt(CTX *c, korb_value self, uint32_t name, struct korb_ivgcache *
         const uint32_t old = *(const volatile uint32_t *)&ic->shape_id;
         if (old != KORB_IVC_CLASS) { ic->shape_id2 = old; ic->slot2 = ic->slot; }
         ic->shape_id = sh; ic->slot = idx;
-        return korb_items_data(o->ivars)[idx];
+        return korb_obj_iv(o)[idx];
     }
     if (KORB_CLASS_P(self)) {   /* the class's own @ivars: a pair of its side hash, remembered by position */
         const korb_value h = VAL2CLASS(self)->class_ivars;

@@ -45,7 +45,7 @@ class StringScanner
   private :__cpos
 
   def pos; @pos; end
-  def pos=(n)
+  def __pos_set_rb(n)   # EXPERIMENT SSMSZ: #pos= / #pointer= are C (Class#__ss_install); this takes what C does not
     n = n.to_int if !n.is_a?(Integer) && n.respond_to?(:to_int)
     raise TypeError, "no implicit conversion into Integer" unless n.is_a?(Integer)
     n += @string.bytesize if n < 0
@@ -54,7 +54,6 @@ class StringScanner
     @pos = n
   end
   alias_method :pointer, :pos
-  alias_method :pointer=, :pos=
 
   def eos?; @pos >= @string.bytesize; end
   def rest; @string.byteslice(@pos, @string.bytesize - @pos) || ""; end
@@ -81,7 +80,7 @@ class StringScanner
     sz = @string.bytesize
     enc = @string.encoding
     unless @venc_size == sz && @venc_enc == enc
-      @venc_size = sz; @venc_enc = enc; @venc_ok = @string.valid_encoding?
+      @venc_size = sz; @venc_enc = enc; @venc_ok = @string.valid_encoding?; @venc_ei = @string.send(:__enc_idx)
     end
     raise ArgumentError, "invalid byte sequence in #{enc}" unless @venc_ok
   end
@@ -199,10 +198,13 @@ class StringScanner
       end
   end
 
-  def scan(pattern)
+  # EXPERIMENT SSCF: #scan / #skip / #[] are C methods (Class#__ss_install below; SSCAN's Regexp#_ss_scan on the \G form
+  # remembered in the pattern, SSSTR's String#_ss_scan = memcmp at the cursor).  What C does not take comes here.
+  def __scan_rb(pattern)
     g = FAST[pattern]
     g = StringScanner.__fast(pattern) if g.nil?
     if g
+      pattern._ss_g_set(g) if pattern.is_a?(Regexp)
       __check_encoding(pattern) unless @venc_ok && @venc_size == @string.bytesize && @venc_enc == @string.encoding
       m = g.send(:__match_byte, @string, @pos) or return (@md = nil)
       @md = m
@@ -221,10 +223,11 @@ class StringScanner
     r[0]
   end
 
-  def skip(pattern)
-    s = scan(pattern)
+  def __skip_rb(pattern)
+    s = __scan_rb(pattern)
     s && s.bytesize
   end
+  private :__scan_rb, :__skip_rb
 
   def check(pattern)
     r = try(pattern)
@@ -291,7 +294,7 @@ class StringScanner
 
   # #getch / #get_byte also set the last-match state, but with no capture groups;
   # those store the read text directly in @md instead of a MatchData.
-  def [](i)
+  def __aref_rb(i)
     return nil unless @md
     unless i.is_a?(Integer) || i.is_a?(String) || i.is_a?(Symbol)
       raise TypeError, "no implicit conversion of #{i.class} into Integer" unless i.respond_to?(:to_int)
@@ -299,12 +302,15 @@ class StringScanner
     end
     if @md.is_a?(String)
       raise IndexError, "undefined group name reference: #{i}" unless i.is_a?(Integer)
-      return i == 0 || i == -1 ? @md : nil
+      return i == 0 || i == -1 ? @md.dup : nil
     end
     @md[i]
   end
 
-  def matched;    @md && (@md.is_a?(String) ? @md : @md[0]); end
+  private :__aref_rb
+  send(:__ss_install)
+
+  def matched;    @md && (@md.is_a?(String) ? @md.dup : @md[0]); end
   def matched?;   !@md.nil?; end
   def pre_match
     return nil unless @md
@@ -313,7 +319,8 @@ class StringScanner
   end
   def post_match; @md && (@md.is_a?(String) ? rest : @md.post_match); end
 
-  def matched_size; @md && (@md.is_a?(String) ? @md.bytesize : @md[0].bytesize); end
+  def __matched_size_rb; @md && (@md.is_a?(String) ? @md.bytesize : @md[0].bytesize); end   # EXPERIMENT SSMSZ: #matched_size's miss
+  private :__pos_set_rb, :__matched_size_rb
   def size;         @md && (@md.is_a?(String) ? 1 : @md.size); end
   def captures;     @md && (@md.is_a?(String) ? [] : @md.captures); end
   def named_captures; @md && !@md.is_a?(String) ? @md.named_captures : {}; end

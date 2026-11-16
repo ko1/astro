@@ -399,7 +399,7 @@ static RESULT korb_time_set_subns(CTX *c, korb_value *slots, korb_ref t, int64_t
 static RESULT korb_time_make_ns(CTX *c, korb_value *slots, korb_value cls, double sec_int, long nsec, bool utc) {
     /* a new local Time takes TZ as it is now (glibc's localtime_r reads it only once);
      * derived ones (korb_time_derive) keep rendering in the zone they were made in */
-    if (!utc) tzset();
+    if (!utc && UNLIKELY(!c->vm->tz_known)) { tzset(); c->vm->tz_known = 1; }
     slots[0] = UNWRAP(korb_time_make(c, slots, cls, sec_int + (double)nsec / 1e9, utc));
     CHECK(korb_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), korb_time_ns_sym(c->vm), LONG2FIX((korb_sword_t)nsec)));
     return RESULT_OK(slots[0]);

@@ -2348,14 +2348,62 @@ ire_alt_byte_set(const ire_node_t *n, uint64_t bm[4], bool ci)
  * old bytes (those allocations leak — acceptable since the IR lives
  * for the lifetime of the parse anyway).  Captures and their bodies
  * (IRE_GROUP) are not collapsed: lower keeps them intact. */
+static bool ire_must_consume(const ire_node_t *n);
+static void ire_free(ire_node_t *n);
+
+/* through non-capturing groups and one-element concats */
+static ire_node_t *ire_peel_nc(ire_node_t *n) {
+    for (;;) {
+        if (n && n->kind == IRE_NCGROUP) n = n->u.nc.body;
+        else if (n && n->kind == IRE_CONCAT && n->u.cat.n == 1) n = n->u.cat.xs[0];
+        else return n;
+    }
+}
+static ire_node_t *ire_class_dup(const ire_node_t *const c) {
+    ire_node_t *const d = ire_new(c->kind);
+    d->u = c->u;
+    if (c->kind == IRE_UNICLASS && c->u.uni.n) {
+        d->u.uni.r = (agre_cprange_t *)malloc(sizeof(*d->u.uni.r) * c->u.uni.n);
+        memcpy(d->u.uni.r, c->u.uni.r, sizeof(*d->u.uni.r) * c->u.uni.n);
+    }
+    return d;
+}
+static ire_node_t *ire_star(ire_node_t *const body) {
+    ire_node_t *const r = ire_new(IRE_REP);
+    r->u.rep.body = body; r->u.rep.min = 0; r->u.rep.max = -1; r->u.rep.greedy = true;
+    return r;
+}
+/* EXPERIMENT REPCLS: `(?:C|R)*`, C one class and R always consuming, becomes `C*(?:R C*)*`.  The backtracking order is
+ * the same (every backed-off position tries R, then the exit), but a run of C is a loop, not rep_cont + alt per byte.
+ * Only for a pattern tried at one position (\G / \A: StringScanner's tokens). */
+static void ire_rep_class_lead(ire_node_t *const n, const bool one_start) {
+    if (!one_start) return;   /* a search from every position leans on the rep / alt MatchCache to stay linear on a miss */
+    if (n->u.rep.min != 0 || n->u.rep.max != -1 || !n->u.rep.greedy) return;
+    ire_node_t *const alt = ire_peel_nc(n->u.rep.body);
+    if (!alt || alt->kind != IRE_ALT) return;
+    const ire_node_t *const cls = ire_peel_nc(alt->u.alt.l);
+    if (!cls || (cls->kind != IRE_CLASS && cls->kind != IRE_UNICLASS)) return;
+    if (!ire_must_consume(alt->u.alt.r)) return;
+    ire_node_t *const inner = ire_new(IRE_CONCAT);
+    ire_cat_push(inner, alt->u.alt.r);
+    ire_cat_push(inner, ire_star(ire_class_dup(cls)));
+    ire_node_t *const lead = ire_star(ire_class_dup(cls));
+    alt->u.alt.r = NULL;
+    ire_free(n->u.rep.body);
+    n->kind = IRE_CONCAT;
+    memset(&n->u, 0, sizeof n->u);
+    ire_cat_push(n, lead);
+    ire_cat_push(n, ire_star(inner));
+}
+
 static void
-ire_optimize(ire_node_t *n)
+ire_optimize(ire_node_t *n, const bool one_start)
 {
     if (!n) return;
     switch (n->kind) {
     case IRE_ALT: {
-        ire_optimize(n->u.alt.l);
-        ire_optimize(n->u.alt.r);
+        ire_optimize(n->u.alt.l, one_start);
+        ire_optimize(n->u.alt.r, one_start);
         /* Try to fold into a single class. */
         uint64_t bm[4] = {0};
         /* Pick `ci` from the first leaf we see — only collapse when all
@@ -2371,20 +2419,20 @@ ire_optimize(ire_node_t *n)
         break;
     }
     case IRE_CONCAT:
-        for (size_t i = 0; i < n->u.cat.n; i++) ire_optimize(n->u.cat.xs[i]);
+        for (size_t i = 0; i < n->u.cat.n; i++) ire_optimize(n->u.cat.xs[i], one_start);
         break;
-    case IRE_REP:        ire_optimize(n->u.rep.body);   break;
-    case IRE_GROUP:      ire_optimize(n->u.group.body); break;
+    case IRE_REP:        ire_optimize(n->u.rep.body, one_start); ire_rep_class_lead(n, one_start); break;
+    case IRE_GROUP:      ire_optimize(n->u.group.body, one_start); break;
     case IRE_NCGROUP:
     case IRE_LOOKAHEAD:
     case IRE_NEG_LOOKAHEAD:
     case IRE_LOOKBEHIND:
     case IRE_NEG_LOOKBEHIND:
     case IRE_ATOMIC:
-    case IRE_ABSENCE:    ire_optimize(n->u.nc.body); break;
+    case IRE_ABSENCE:    ire_optimize(n->u.nc.body, one_start); break;
     case IRE_CONDITIONAL:
-        ire_optimize(n->u.cond.yes);
-        ire_optimize(n->u.cond.no);
+        ire_optimize(n->u.cond.yes, one_start);
+        ire_optimize(n->u.cond.no, one_start);
         break;
     default: break;
     }
@@ -3236,7 +3284,7 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
      * tree walk that lets the lower pass see structural simplifications
      * (a|b|c) ↦ [abc] without each lower case having to special-case
      * the alt shape. */
-    ire_optimize(ir);
+    ire_optimize(ir, anchored_g || anchored_bos);
 
     /* Allocate the pattern up-front and route every node built below onto it
      * (via astrogre_g_building) so astrogre_pattern_free releases the whole AST.

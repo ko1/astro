@@ -90,6 +90,8 @@ typedef struct ASTroGC {
     size_t     gray_capa;
     LargeObj *large_head;
 } ASTroGC;
+ARO_GC_FRONT_CHECK();
+_Static_assert(ARO_GC_FRONT_LARGE == LARGE_THRESHOLD, "gc.h's inline fast path");
 
 #define region_base     (gc->region_base)
 #define region_top      (gc->region_top)

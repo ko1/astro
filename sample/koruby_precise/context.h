@@ -267,6 +267,12 @@ enum korb_obj_type {
  * then says "temporarily locked", and #frozen? answers false. */
 #define KORB_STR_TMPLOCKED_P(fl) (((fl) & (KORB_FL_FROZEN | KORB_FL_CHILLED | KORB_FL_CHILLED_SYM)) == (KORB_FL_FROZEN | KORB_FL_CHILLED_SYM))
 
+/* EXPERIMENT ARYSHARE (Array only).  ARY_COW (CHILLED's bit, so the mutation guards' second test finds it): FROZEN is
+ * only the guards' mark — the elements are lent to, or borrowed from, another Array, and the first write re-homes
+ * them (korb_ary_unshare); #frozen? answers false.  ARY_VIEW: `items_priv` points into a payload another Array
+ * made, and the first inline word holds that payload (the edge). */
+#define KORB_FL_ARY_COW    0x200u
+#define KORB_FL_ARY_VIEW   0x80u
 /* bit 10 (Array, transient): array is on the current Array#join recursion path.
  * GC-safe cycle detection (survives moves) so join can dispatch element #to_s. */
 #define KORB_FL_JOIN_VISITING 0x400u
@@ -433,6 +439,7 @@ typedef struct KorbRegexp {
     korb_value ARO_GC_EDGE to_s;          /* #to_s's String, kept (a pattern never changes; each call returns a copy), 0 / nil = not yet */
     uint32_t rslot, rgen, rflags;    /* the engine's handle for (source, rflags): run without re-hashing the source; rvalid = set */
     uint8_t rvalid;
+    korb_value ARO_GC_EDGE ss_g;     /* EXPERIMENT SSCAN: StringScanner's \G form of this pattern, 0 = not known */
 } KorbRegexp;
 /* the flag bits that take part in Regexp identity (bit 7 is the "source is
  * already the literal's encoding" marker, not part of ==) */
@@ -812,8 +819,12 @@ typedef struct KorbObject {
     korb_value ARO_GC_EDGE klass;         /* KorbClass (its singleton when it has one) | nil */
     uint32_t shape_id;               /* ivar layout (vm->shapes index; 1 = root) */
     uint32_t ivar_capa;              /* values-array capacity (korb_value count) */
-    KorbArrayItems *ARO_GC_EDGE ivars;   /* ivar_capa korb_values (values only), or NULL */
+    KorbArrayItems *ARO_GC_EDGE ivars;   /* ivar_capa korb_values (values only), or NULL; EXPERIMENT OBJEMBED: or the object itself */
 } KorbObject;
+/* EXPERIMENT OBJEMBED: the ivar values sit KORB_OBJ_IV_OFF bytes into the object `ivars` points at — the object itself
+ * (allocated with them inline, as CRuby's embedded RObject), or a separate payload padded to match: no test to read them */
+#define KORB_OBJ_IV_OFF sizeof(KorbObject)
+static inline korb_value *korb_obj_iv(const KorbObject *o) { return (korb_value *)(uintptr_t)((char *)o->ivars + KORB_OBJ_IV_OFF); }
 
 /* Object shape: a node in the ivar-layout transition tree (VM-side, libc-stable;
  * objects hold an integer shape_id so the GC can't invalidate it).  Adding an
@@ -876,6 +887,9 @@ typedef struct KorbClass {
     uint8_t  is_main;                /* the singleton of a `main` (top-level self) */
     uint32_t new_kind_serial;        /* method_serial the new_kind above was classified at: a later `def self.new`
                                       * (or an rspec stub) turns a plain class into a special one */
+    struct korb_method *new_init;    /* EXPERIMENT NEWFAST: the initialize a new_kind 1 class's (or a plain Struct class's built-in) new runs,
+                                      * as of new_kind_serial (node_new_entry's check) */
+    uint32_t struct_shape;           /* EXPERIMENT NEWFAST: a Struct class's: the shape of an instance with every member set (0: not yet) */
     uint8_t  sp_undef_known, sp_undef_ans;   /* korb_method_undefed_p's answer for new / send / __send__ / public_send
                                       * (bits 0..3), valid while sp_undef_serial == the vm's method_serial */
     uint32_t sp_undef_serial;
@@ -1033,7 +1047,15 @@ static inline ARO_BORROW korb_value *korb_ary_ptr(const KorbArray *a) {
     return (korb_value *)(uintptr_t)((char *)a->items_priv + KORB_ARY_DATA_OFF);
 }
 /* the Array, not the payload: a VALUE_ARRAY is scanned by its owner, so only the owner's barrier is seen */
+#ifdef KORB_ARYSHARE_AUDIT   /* debug: a write into a lent / borrowed payload (one that skipped the frozen guard) */
+#include <stdio.h>
+static inline void *korb_ary_owner(const KorbArray *a) {
+    if (a->head.flags & (KORB_FL_ARY_COW | KORB_FL_ARY_VIEW)) { fprintf(stderr, "ARYSHARE_AUDIT: write into a shared payload\n"); __builtin_trap(); }
+    return (void *)(uintptr_t)a;
+}
+#else
 static inline void *korb_ary_owner(const KorbArray *a) { return (void *)(uintptr_t)a; }
+#endif
 /* A Hash's [k0,v0,k1,v1,...] (inline after the object, or the payload's) and the object a write into them is barriered against. */
 #define KORB_HASH_EMBED_MAX 4u   /* pairs */
 #define KORB_HASH_DATA_OFF sizeof(KorbHash)   /* the pairs' offset in the object items_priv points at (payload padded to match) */
@@ -1227,7 +1249,7 @@ enum korb_sdi {
     KORB_SDI_ROTATE_BANG, KORB_SDI_CHOMP_BANG, KORB_SDI_BYTESLICE2, KORB_SDI_UPLUS, KORB_SDI_RINDEX, KORB_SDI_ASCII_ONLY_P,
     KORB_SDI_INSERT, KORB_SDI_B, KORB_SDI_MATCH_OP, KORB_SDI_CASECMP, KORB_SDI_ORD, KORB_SDI_RJUST2, KORB_SDI_KEYS,
     KORB_SDI_IVAR_GET, KORB_SDI_DELETE_AT, KORB_SDI_REVERSE_BANG, KORB_SDI_ENCODING,
-    KORB_SDI_ITSELF,
+    KORB_SDI_ITSELF, KORB_SDI_ALLOCATE,
     /* Proc#call of a plain block run in place (korb_proc_call_inl), any argc; the builtin itself is never called from it */
     KORB_SDI_PROC_CALL,
     KORB_SDI_N
@@ -1292,6 +1314,7 @@ struct korb_method {
     struct Node *kwd_entry;      /* キーワードを 1 つも渡さない呼び出し用の node_simple_entry（各キーワードに既定値を入れてから本体）。無ければ NULL */
     struct Node **rest_entries;  /* rest を持つメソッドの、位置引数 req_cnt + i 個の呼び出し用の入口（[i]、i < KORB_REST_ENTRIES）。充填で作る */
     uint8_t entry_lazy;          /* bit 0: blk_entry、bit 1: kw_entry を最初にそれを使う充填で作ってよい（korb_blk_entry_of / korb_kw_entry_of） */
+#define KORB_ELAZY_REFSIMPLE 4u   /* EXPERIMENT REFIC: is_simple's shape, cleared because the method has a refine_set */
     /* struct Node *complex_entry;  — opt/rest/post/kw 用 (未実装、次段) */
     korb_value owner;             /* defining class/module (super's def_class), nil for a global fn.
                               * Manually GC-forwarded (entry is immortal libc, so the class
@@ -1433,6 +1456,8 @@ struct korb_vm {
     uint8_t *mid_undefed;    /* [mid]: an undef tombstone named mid exists somewhere (korb_method_undefed_p's fast no) */
     uint32_t mid_undefed_cap;
     uint32_t mid_looked_cap;
+    uint8_t *mid_refined;    /* [mid]: some refinement module has an entry named mid (korb_refined_find's fast no; EXPERIMENT REFMID) */
+    uint32_t mid_refined_cap;
     /* how many `undef :send` / :__send__ / :public_send (send_undef_cnt) and
      * `undef :new` (new_undef_cnt) tombstones exist.  Those names are
      * special-dispatched (no table entry), so the dispatch has to look for a
@@ -1449,6 +1474,7 @@ struct korb_vm {
     korb_method_fn s2s_fn[6];
     uint64_t s2s_serial;
     bool     s2s_ok;
+    uint32_t depw_verbose_ci1, depw_cats_ci1, depw_sym;   /* EXPERIMENT UNCHILLQ: const rows (+1) of $VERBOSE / Warning::CATEGORIES__, :deprecated */
     uint64_t reach_serial;   /* Range#each still the booted one (to_a / last(n) count in C), cached for that method_serial */
     bool     reach_ok;
     /* bumped whenever constant *resolution* could change: a new (name, owner)
@@ -1712,11 +1738,14 @@ struct korb_vm {
     const struct korb_method *rtm_default;   /* the prelude Kernel#respond_to_missing? (always false): respond_to? skips dispatching it */
     /* #respond_to? answers by (dispatch class, name, include_all), valid while method_serial holds (KORB_GC_CACHES
      * drops a moved / reused class).  Only answers no user #respond_to_missing? was asked for. */
-    struct { uint64_t serial; korb_value klass; uint32_t mid; uint8_t priv, ans; } rt_cache[256];
+    struct korb_rt_entry { uint64_t serial; korb_value klass; uint32_t mid; uint8_t priv, ans; } rt_cache[256];   /* 128 sets x 2 ways */
     uint32_t mid_dm_super;   /* sentinel name a `super` with no lexical `def` is baked with:
                               * a define_method body IS a method, but only at run time. */
     uint32_t mid_band, mid_bor, mid_bxor, mid_shl, mid_shr;   /* bit-op dispatch fallbacks (avoid per-call korb_intern) */
     uint32_t mid_eq;                                          /* "==" — node_eq/node_neq user-object dispatch (avoid per-call korb_intern) */
+    struct korb_inlcache *op_ic;                              /* EXPERIMENT OPALL: [enum korb_opic] a user binary operator's cache */
+    uint32_t ss_ids[9];                                       /* EXPERIMENT SSCAN: strscan.rb ivar names, interned on first use (0 = not yet) */
+    uint32_t ss_shape[9], ss_slot[9];                         /* EXPERIMENT SSCAN: the last scanner shape each name was found in */
     uint32_t mid_hash;                                        /* "hash" — Array#hash / Hash#hash deciding per element */
     uint32_t mid_eql;                                         /* "eql?" — Hash key lookup with a user #hash */
     uint32_t *member_ivar;   /* [member sym id] → its "@!name" ivar id, 0 = not made yet (korb_member_ivar_sym) */
@@ -1733,7 +1762,7 @@ struct korb_vm {
      * klass word).  GC roots. */
     korb_value sdi_cls[64];
     korb_value type_klass[32];      /* korb_alloc's klass word by type tag: the class it fixes, else 0 (korb_type_klass_fill) */
-    struct korb_optent { const struct Node *body; struct Node **es; struct Node *blk, *kw, *kwd; struct Node **res; } *optent_tab;   /* the parser's per-argc entries of a method with
+    struct korb_optent { const struct Node *body; struct Node **es; struct Node *blk, *kw, *kwd, *dm; struct Node **res; } *optent_tab;   /* the parser's per-argc entries of a method with
                                                                               * optionals, by body (korb_opt_entries_build reuses them) */
     uint32_t optent_cap, optent_n;
     uint32_t optent_hits, optent_builds;   /* KORUBY_CC_STATS: korb_opt_entries_build reused the parser's / built its own */
@@ -1759,6 +1788,7 @@ struct korb_vm {
      * nodes, for the exit dump and the bake */
     bool ty_observe;
     struct korb_dc_ent *dc_tab; uint32_t dc_cap, dc_n; uint64_t dc_calls, dc_patches, dc_unbound, dc_resets;   /* dc_*: EXPERIMENT acct48 (direct entry calls) */
+    uint8_t tz_known;   /* tzset() ran since ENV last changed: a local Time skips it (glibc re-stats /etc/localtime each call; sequel 8k an iteration) */
     uint8_t dc_check; struct korb_dc_chk *dc_chk; uint32_t dc_chk_cap, dc_chk_n; uint64_t dc_conflicts;   /* KORUBY_DC_CHECK: a call instruction reached for two callees */
 #if KORB_BONSAI_TRACE
     /* EXPERIMENT KORB_BONSAI: a sample every bonsai_period dispatches; bonsai_keys/ids map a node to its dump id */
@@ -1966,6 +1996,7 @@ struct korb_vm {
         struct korb_method *m; korb_value def_class; struct Node *body;
         uint32_t mid, argc;   /* a splat / empty-** site calls with several argc: the entry is this one's */
     } *ptab;
+    struct Node *new_entries[8];     /* EXPERIMENT NEWFAST: node_new_entry for `Klass.new` of argc arguments, made at the first fill */
 };
 #define KORB_PTAB_N 4096u
 void korb_ic_flush_all(struct korb_vm *vm);   /* korb_runtime.c */
@@ -2523,10 +2554,22 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
       }                                                                      \
       case KORB_OBJ_ARRAY: {                                                 \
         KorbArray *_a = (KorbArray *)(payload);                             \
-        KorbArrayItems *const _ai0 = _a->items_priv;                        \
-        ARO_GC_VISIT_EDGE_PTR((ctx), edge_visit, &_a->items_priv);  /* may be _a itself */ \
+        KorbArrayItems *_ai0 = _a->items_priv;                              \
+        KorbArrayItems *_ai1;                                                \
+        if (__builtin_expect(_a->head.flags & KORB_FL_ARY_VIEW, 0)) {   /* ARYSHARE: follow the payload, keep the offset */ \
+            void **const _vs = (void **)(uintptr_t)((char *)_a + KORB_ARY_DATA_OFF); \
+            void *const _vb0 = *_vs;                                         \
+            const ptrdiff_t _vo = (const char *)_ai0 - (const char *)_vb0;  \
+            ARO_GC_VISIT_EDGE_PTR((ctx), edge_visit, _vs);                   \
+            _ai1 = (KorbArrayItems *)(uintptr_t)((char *)*_vs + _vo);        \
+            ARO_GC_RAW_STORE(&_a->items_priv, _ai1);                         \
+            _ai1 = (KorbArrayItems *)(uintptr_t)((char *)ARO_GC_INTERIOR_AT(edge_visit, _vb0, *_vs) + _vo); \
+        } else {                                                             \
+            ARO_GC_VISIT_EDGE_PTR((ctx), edge_visit, &_a->items_priv);  /* may be _a itself */ \
+            _ai1 = ARO_GC_INTERIOR_AT(edge_visit, _ai0, _a->items_priv);    \
+        }                                                                    \
         {   /* the elements are wherever the visit left the payload's contents */ \
-            korb_value *const _ad = (korb_value *)(uintptr_t)((char *)ARO_GC_INTERIOR_AT(edge_visit, _ai0, _a->items_priv) + KORB_ARY_DATA_OFF); \
+            korb_value *const _ad = (korb_value *)(uintptr_t)((char *)_ai1 + KORB_ARY_DATA_OFF); \
             for (uint32_t _ai2 = 0; _ai2 < _a->len; _ai2++)                 \
                 ARO_GC_VISIT_EDGE((ctx), edge_visit, &_ad[_ai2]);           \
         }                                                                    \
@@ -2543,7 +2586,9 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
          * len, Hash by 2*len, Object by ivar_capa (whose tail is kept nil),  \
          * Env by n.  An items buffer has exactly one owner — the four sites  \
          * that assign it all allocate it fresh — so nothing is missed and    \
-         * nothing is scanned twice. */                                       \
+         * nothing is scanned twice.  (EXPERIMENT ARYSHARE: an Array's is     \
+         * also walked by the views that borrow it, each its own range — a    \
+         * second visit of a slot must be a no-op, as a Cheney forward's is.) */ \
         (void)(payload_size);                                                \
         break;                                                               \
       case KORB_OBJ_HASH: {                                                  \
@@ -2601,6 +2646,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_re->source);                 \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_re->timeout);                \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_re->to_s);                   \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, &_re->ss_g);                   \
         (void)(payload_size);                                               \
         break;                                                               \
       }                                                                      \
@@ -2682,7 +2728,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
          * exact, not conservative: the store is zero-filled at alloc, only   \
          * ever grows, and korb_ivar_remove nils the slot it vacates. */      \
         if (_ob->ivars) {                                                    \
-            korb_value *const _od = korb_items_data(ARO_GC_INTERIOR_AT(edge_visit, _iv0, _ob->ivars)); \
+            korb_value *const _od = (korb_value *)(uintptr_t)((char *)ARO_GC_INTERIOR_AT(edge_visit, _iv0, _ob->ivars) + KORB_OBJ_IV_OFF); \
             for (uint32_t _oi2 = 0; _oi2 < _ob->ivar_capa; _oi2++)          \
                 ARO_GC_VISIT_EDGE((ctx), edge_visit, &_od[_oi2]);           \
         }                                                                    \

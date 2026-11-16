@@ -1327,6 +1327,15 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
     const bool enc_ok = korb_str_enc_combine(c->vm, KORB_REF_GET(self), repl, &newenc);
     uint32_t sufoff = (uint32_t)(start + dellen), suflen = bn - sufoff;
     uint32_t newlen = (uint32_t)start + rn + suflen;
+    if (KORB_SLICE_GET(a, repl_pos) != KORB_REF_GET(self)) {   /* EXPERIMENT BYTESPLICE: in place, only the suffix moves (protoboeuf: the whole buffer twice a submessage) */
+        KorbString *const ns = korb_str_ensure(c, slots, self, newlen);   /* may GC: repl re-read from its rooted arg */
+        char *const p = korb_str_ptr(ns);
+        memmove(p + start + rn, p + sufoff, suflen);
+        memcpy(p + start, korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, repl_pos))) + roff, rn);
+        ns->len = newlen; p[newlen] = '\0';
+        if (enc_ok) KORB_STR_ENC_SET(KORB_REF_GET(self), newenc);
+        return RESULT_OK(KORB_REF_GET(self));
+    }
     char *out = malloc(newlen ? newlen : 1);                /* assemble full new content (no GC) */
     s = VAL2STR(KORB_REF_GET(self));
     memcpy(out, korb_str_ptr(s), (size_t)start);
