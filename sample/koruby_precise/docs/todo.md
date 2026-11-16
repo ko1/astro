@@ -5,7 +5,9 @@
 
 
 
-## 未: Fixnum の端で Integer#round / floor / ceil に負の桁を渡すと桁あふれする (2026-11-16)
+## 済 (2026-11-17): Fixnum の端で Integer#round / floor / ceil に負の桁を渡すと桁あふれする (2026-11-16)
+
+11/17: 64 ビットの計算は正しく、最後の LONG2FIX で Fixnum の範囲を見ていなかった。範囲外は Bignum にする（builtins/float.c korb_int_round_to）。t/hand/int_round_fixnum_edge_1117.rb。
 
 `(2**62-1).round(-3)` → koruby `-4611686018427387808`、CRuby `4611686018427388000`（答えが Bignum になる所で Fixnum のまま wrap）。`(-(2**62)).round(-3)` / `.floor(-5)`、`(2**62-1).ceil(-2)` も同じ。GMP 版 (11/10, 11/11 のビルド) でも出るので backend とは無関係。mini-gmp の確認中に trials/2026-10-28-ast-bonsai/tmp/trick/probe32/wide.rb で見つけた。
 
@@ -16,7 +18,9 @@
 メッセージも無く exit 0（strace で cc `-o OUT` の execve が無い）。同じ 11/16 に host.mk に minigmp.o を足しているが、それが原因かは
 未確認（10/18 から通っていないので前の状態と比べられない）。再現: trials/2026-10-28-ast-bonsai/tmp/minigmp/aot/hello.rb。
 
-## 未: native で `(2**64).times.class` が返ってこない (2026-11-16)
+## 済 (2026-11-17): native で `(2**64).times.class` が返ってこない (2026-11-16)
+
+11/17: native だけの経路ではなかった。ブロック無しの Integer#times が 0...n の配列を先に作っていた（n に比例）うえ、Bignum の受け手を FIX2LONG で読んでいた。2**20 を超える n と Bignum は to_enum(:times) に size を付けて返す（小さい n は配列のまま: to_enum は 4 倍遅い）。Bignum の size は GC が辿る size_proc に置く（Enumerator#__set_size）。t/hand/int_times_enum_1117.rb。wasm の interpreter で返ったのは未確認（別の版の Integer#times を使っている可能性）。
 
 `p((2**64).times.class)` が native では 10 秒たっても終わらない（GMP 版 11/11 ビルド・minigmp 版とも）。wasm の interpreter（minigmp）はすぐ `Enumerator` を返す。CRuby も `Enumerator`。native だけの経路（preload の SD など）を疑うが未確認。
 
@@ -37,10 +41,9 @@ trials/2026-11-05-koruby-call-paths（logs/simplecov.data、wt-gcb-fp の --plai
 ユーザのメソッドへは caller_self = KORB_UNDEF（可視性を見ない合成の send）で送る。`self << x` は CRuby でも通るので、直すなら
 演算子ノードに呼び手の self を持たせる要がある。
 
-## 未: `Struct.new(1)` の TypeError の文言 (2026-11-04)
+## 済 (2026-11-17): `Struct.new(1)` の TypeError の文言 (2026-11-04)
 
-CRuby は "1 is not a symbol nor a string"、koruby は "no implicit conversion of Integer into String"（前からの差。
-t/hand/new_raise_frames_1104.rb はこの文言を比べない）。
+11/04 の記録は逆だった。11/17 の CRuby（4.1.0dev）は最初の引数が Symbol でなければクラス名として rb_str_to_str し "no implicit conversion of Integer into String"、koruby が "1 is not a symbol nor a string" だった。CRuby に合わせた（kwargs の Hash は除く）。t/hand/struct_new_name_arg_1117.rb。
 
 ## 未: Redmine（Rails 8.1.4、master 4db2e90）を koruby で動かしたときの残り (2026-10-29)
 
@@ -665,7 +668,7 @@ vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= �
 - 動的な要素を含む配列リテラルに直接 `.max` / `.min`（`[1, "a"].max`）: CRuby は opt_newarray_send で `e <=> best` と比べ、
   エラーは (e, best) を名指す（"String with 1"）。koruby は rb_ary_max と同じ (best, e)（"Integer with String"）。
   パーサでその形を別の経路にし、Array#max の再定義と backtrace のフレーム名を合わせる必要がある（hand/comparison_failed_reason の 15・16 行目）。
-- 2026-11-11 の `make test`（RUBY=master 4.1.0dev、10/19 build）で、上の件のほかに 2 つ FAIL。~/ruby/astro の binary（11/10 build）でも同じ差なので bonsai の変更とは無関係。未調査。
+- （11/17 に 2 つともテストの側で解決: フレームの並びは互換の対象外（user 10/28）、Module#constants の順は CRuby では id_table のハッシュ順で定義順でない。e37dc0bf）2026-11-11 の `make test`（RUBY=master 4.1.0dev、10/19 build）で、上の件のほかに 2 つ FAIL。~/ruby/astro の binary（11/10 build）でも同じ差なので bonsai の変更とは無関係。未調査。
   hand/const_path_owner_shadow 4 行目: koruby `[:Scanner, :S2]`、CRuby `[:S2, :Scanner]`（定数一覧の順）。
   hand/hook_caller_frames 14 行目: koruby `["Object#mk", "block in <main>"]`、CRuby `["Class.new", "Object#mk"]`（hook の呼び出し元に Class.new のフレームが無い）。
 - CRuby の test/ruby/enc/（22 ファイル、tools/cruby_tests.sh ruby は test/ruby 直下だけで数えていなかった）: CRuby は全部通り、
