@@ -1013,6 +1013,29 @@ korb_ascii_prefix(const unsigned char *const p, const uint32_t n)
     return i;
 }
 
+/* VALID UTF-8 only (the coderange says so): a character is a non-continuation byte, counted 8 at a time
+ * (CRuby's count_utf8_lead_bytes_with_word / str_utf8_nth) */
+static inline uint32_t korb_utf8_leads_word(uint64_t d) {
+    d = ((d >> 6) | (~d >> 7)) & 0x0101010101010101ULL;   /* byte bit 0: bit 6 set or bit 7 clear */
+    d += d >> 8; d += d >> 16; d += d >> 32;              /* the byte sum (no -mpopcnt: popcountll is a libgcc call) */
+    return (uint32_t)(d & 0xF);
+}
+static uint32_t korb_utf8_count_valid(const unsigned char *const p, const uint32_t n) {
+    uint32_t i = 0, k = 0;
+    for (; i + 8 <= n; i += 8) { uint64_t w; memcpy(&w, p + i, 8); k += korb_utf8_leads_word(w); }
+    for (; i < n; i++) k += (p[i] & 0xC0) != 0x80;
+    return k;
+}
+/* the byte offset nth characters after the character at off (clamped to len) */
+static uint32_t korb_utf8_step_valid(const unsigned char *const p, const uint32_t len, uint32_t off, uint32_t nth) {
+    while (nth >= 8 && off + 8 <= len) {   /* a word holds at most 8 heads: none of them is the one sought */
+        uint64_t w; memcpy(&w, p + off, 8);
+        nth -= korb_utf8_leads_word(w); off += 8;
+    }
+    for (; off < len; off++)
+        if ((p[off] & 0xC0) != 0x80) { if (nth == 0) break; nth--; }
+    return off;
+}
 /* count UTF-8 codepoints in the first nbytes bytes (lead bytes only) */
 static uint32_t
 korb_utf8_count(const char *b, uint32_t nbytes)
@@ -1783,7 +1806,9 @@ RESULT korb_re_lastmatch_detach(CTX *c, korb_value *slots);   /* regexp.c: $~ ge
 /* Character count of the whole string — an O(n) walk, so the span code pulls it
  * only when a negative or open bound actually needs it. */
 static uint32_t korb_span_ncp(CTX *const c, const KorbString *const s, const uint32_t enc, uint32_t *const cache) {
-    if (*cache == UINT32_MAX) *cache = korb_enc_charcount(c->vm, enc, korb_str_ptr(s), s->len);
+    if (*cache == UINT32_MAX)
+        *cache = enc == KORB_ENC_UTF8 && KORB_STR_CR(s) == KORB_STR_CR_VALID ? korb_utf8_count_valid((const unsigned char *)korb_str_ptr(s), s->len)
+               : korb_enc_charcount(c->vm, enc, korb_str_ptr(s), s->len);
     return *cache;
 }
 static bool korb_str_broken_sep_p(CTX *c, korb_value *slots, korb_value sv);   /* fwd */
@@ -3932,7 +3957,12 @@ static RESULT korb_m_str_charlen(CTX *c, korb_value *slots, korb_ref self, korb_
     const korb_value v = KORB_REF_GET(self);
     const KorbString *const s = VAL2STR(v);
     const uint32_t enc = KORB_STR_ENC(v);
-    if (LIKELY(enc == KORB_ENC_UTF8)) return RESULT_OK(LONG2FIX((korb_sword_t)korb_utf8_count(korb_str_ptr(s), s->len)));
+    if (LIKELY(enc == KORB_ENC_UTF8)) {
+        const uint32_t cr = korb_str_cr_scan(c->vm, v);
+        return RESULT_OK(LONG2FIX((korb_sword_t)(cr == KORB_STR_CR_7BIT ? s->len
+            : cr == KORB_STR_CR_VALID ? korb_utf8_count_valid((const unsigned char *)korb_str_ptr(s), s->len)
+            : korb_utf8_count(korb_str_ptr(s), s->len))));
+    }
     if (KORB_ENC_SB(c->vm, enc)) return RESULT_OK(LONG2FIX((korb_sword_t)s->len));
     /* the ASCII shortcut is only valid for ASCII-compatible encodings: in
      * UTF-16/32 four ASCII-range bytes are one character, not four */
@@ -4113,10 +4143,13 @@ static RESULT korb_m_str_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
     uint32_t ncp_cache = UINT32_MAX;
     (void)korb_str_cr_scan(c->vm, KORB_REF_GET(self));   /* 7bit: a character index is a byte index (read live: a #to_int below may write self) */
     #define XENC (KORB_STR_CR(s) == KORB_STR_CR_7BIT ? KORB_ENC_BINARY : enc)
-    #define BOFF(ci) korb_enc_byteoff(c->vm, XENC, korb_str_ptr(s), s->len, (uint32_t)(ci))
+    #define UVALID (enc == KORB_ENC_UTF8 && KORB_STR_CR(s) == KORB_STR_CR_VALID)
+    #define BOFF(ci) (UVALID ? korb_utf8_step_valid((const unsigned char *)korb_str_ptr(s), s->len, 0, (uint32_t)(ci)) \
+                             : korb_enc_byteoff(c->vm, XENC, korb_str_ptr(s), s->len, (uint32_t)(ci)))
     /* ncp <= s->len, so a start byte that lands before the last byte is already
      * in range: the O(n) character count stays unread on every in-range read. */
-    #define STEP(off, n) korb_enc_step_fwd(c->vm, XENC, korb_str_ptr(s), s->len, (off), (uint32_t)(n))
+    #define STEP(off, n) (UVALID ? korb_utf8_step_valid((const unsigned char *)korb_str_ptr(s), s->len, (off), (uint32_t)(n)) \
+                                 : korb_enc_step_fwd(c->vm, XENC, korb_str_ptr(s), s->len, (off), (uint32_t)(n)))
 
     if (KORB_STRING_P(i0)) {                       /* s[substr] → copy of substr if present */
         int32_t at;
@@ -4179,6 +4212,7 @@ static RESULT korb_m_str_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
     #undef STEP
     #undef BOFF
     #undef XENC
+    #undef UVALID
 }
 
 static uint32_t korb_utf8_decode(const char *p, uint32_t avail, uint32_t *clen) {
