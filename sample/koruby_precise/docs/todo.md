@@ -410,11 +410,14 @@ CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、�
   最初のインライン語、GC がずれを保って付け替える）があるので、持ち主のままの VIEW で shift は `items_priv` を進めて capa を 1 減らす
   だけにできる（読み出しに税なし、COW 印は付けない）。前に空きを持てば unshift も O(1) の両端キュー（CRuby より良い:
   CRuby の unshift は共有を作り直すことがある）。容量が尽きたら今の伸ばす処理が詰め直すので、ならして O(1)。
-- Array#uniq（Integer の要素でも 16、116 倍）・uniq の String（17.5、4N で 514 倍）。自前の重複除去。Hash（kindex）で数えれば線形。
-- Hash の Float の鍵・Bignum の鍵（伸び 16、2 万件を引くのに 1.86 s / 6.79 s、CRuby 0.001 s）。#hash の値は散っているので、
+- （11/17 に対処、c6b0f2419: 開番地の表 / korb_hset）Array#uniq（Integer の要素でも 16、116 倍）・uniq の String（17.5、4N で 514 倍）。自前の重複除去。Hash（kindex）で数えれば線形。
+- （11/17 に対処、37e6134d3: korb_key_indexable に Float / Bignum、値の hash。h[Float::NAN] が nil だった前からの不具合も）Hash の Float の鍵・Bignum の鍵（伸び 16、2 万件を引くのに 1.86 s / 6.79 s、CRuby 0.001 s）。#hash の値は散っているので、
   Class の鍵と同じく索引を使わず線形探索に回っていると見ている（未確認）。Float は flonum なので値の bit で索引に載せられるはず。
 - Hash#delete を末尾から（2 万件で 0.77 s、先頭からは 0.0006 s）と真ん中から（既知、下の節）。Set#delete も同じ（124 倍）。
   削除は詰め直しなので、墓標（pair を回すループが飛ばす印）か、索引の整数を直さずに済む並びにする。
+  11/17 調べ: 対の並びに直に触る所が約 370 か所（korb_hash_pairs と h->len）あり、穴を空けると全部に飛ばす確かめが要る
+  （速い道に分岐を足すことになる）。末尾を消すと前の対を全部 1 つ後ろへずらし（idx 個）、索引も全部見直す（容量ぶん）。
+  案: 末尾の削除だけ（len-1）は対を動かさず、索引の 1 項目を「鍵が UNDEF の位置」を指す墓標にして消す（数を持って作り直しを決める）。
 - String#[i]（ASCII の文字列でも伸び 15、2.5 万で 20 倍）。`ascii_only?` を先に呼んでも変わらないので、ASCII の印ではなく
   添字までのたどり方（未確認）。String#[]= を添字で回す（16、65 倍）、String#index(pat, pos) を pos を進めて回す（16、101 倍）も
   同じ根と見ている。koruby の文字列は 7bit かどうかを覚えていない（`korb_str_ascii_only_p` は毎回全バイトを見る、11/17 確認）。
@@ -423,13 +426,19 @@ CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、�
   VALID かつ UTF-8 のとき、続きのバイトでない数を 1 語ずつ popcount で数える `count_utf8_lead_bytes_with_word`）を真似る。
   koruby にはこの道が無い（11/17 確認）。VALID の印が前提なので coderange が先。
   文字列ごとに文字→バイトの索引を持つ案は、メモリと書き換えのたびの無効化が重いので採らない（user 11/17「さすがに too much」）。
-- Regexp `/.*x/` が x の無い長い行で二乗（2 万で 0.75 s、CRuby 0）。astrogre に「必ず含む文字列」の事前検査が無い
+  11/17 調べ: korb_utf8_step_fwd は既に ASCII の続きを 8 バイトずつ飛ばす（korb_ascii_span / prefix）ので、残りは O(i) そのもの。
+  O(1) には coderange が要る。文字列のバイトに触る所が 813 か所、ヘッダの flag は encoding の bit でほぼ埋まっている
+  （capa_enc の上位 bit を使うなら capa の上限が下がる）。書き換えの経路を洗い出してから入れる。
+- （11/17 に対処、3b70d04c7: 先頭の非 /m `.*` は開始を c->pos と改行の直後だけ。5 万字で 8.37 s → 0.0008 s）Regexp `/.*x/` が x の無い長い行で二乗（2 万で 0.75 s、CRuby 0）。astrogre に「必ず含む文字列」の事前検査が無い
   （`/x/` は速い）。Onigmo の exact / map 最適化に当たるもの。
-- Array#flatten の深い入れ子（深さ 2 万で 14 倍、伸び 15）。再帰の検査が深さに比例していると見ている（未確認）。
-- Rational の和（伸び 26、CRuby 10.8）: Bignum の乗算・gcd の算法の差と見ている（未確認。CRuby は GMP / Karatsuba）。
+- （11/17 に対処、cc8106f19: 道の確かめを長さが 2 の冪のときだけ）Array#flatten の深い入れ子（深さ 2 万で 14 倍、伸び 15）。再帰の検査が深さに比例していると見ている（未確認）。
+- （11/17 に対処、58ba633d1: Knuth の形、2 万項 15.48 s → 0.62 s、CRuby 1.38 s）Rational の和（伸び 26、CRuby 10.8）: Bignum の乗算・gcd の算法の差と見ている（未確認。CRuby は GMP / Karatsuba）。
 - instance_variable_set で ivar を 1 つずつ増やす（伸び 13、CRuby 4.7）。読み出しは数に依らない（4000 個で最初も最後も同じ）ので、
   追加のたびに表を作り直していると見ている（未確認）。
-- Bignum#bit_length が大きさに比例（64k bit と 256k bit で 4 倍、CRuby は一定）。
+  11/17 調べ: 違った。新しい ivar の「まだ無い」の確かめ（korb_shape_index_cached が外れたとき）が shape の鎖を根までたどる
+  （korb_shape_index、O(ivar 数)）。値の配列は倍々で伸ばしている。CRuby のように先祖の索引（永続の木）を持つなら直る。
+  1 つの object に何千も足すときだけなので後回し（4N で CRuby の 8 倍）。
+- （11/17 に対処、c6b0f2419: 写さずに mpz_sizeinbase）Bignum#bit_length が大きさに比例（64k bit と 256k bit で 4 倍、CRuby は一定）。
 
 **B. 線形どうしだが桁が違う（10 倍以上、4N で）**
 - Array#dup（10 万要素で 430 倍）: CRuby は共有（O(1)）、koruby は写す。ARYSHARE の切り出しは共有するので dup も同じ道に乗せられる。
@@ -439,7 +448,10 @@ CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、�
   UTF-8 の String#length（15 倍）、UTF-8 の String#index（13 倍）。算法は同じで実装の定数（Ruby で書いた本体・1 文字ずつ）。
 
 **C. 互換の不具合（サーベイで見つけた）**
-- 入れ子が 50 段を超える配列の to_s / inspect が途中を `[...]` にする（CRuby は全部出す。`[...]` は自分を含むときだけ）。
+- （11/17 に対処、a40728fd3: 固定の 48 段をやめ C のスタックとスロットの残りで止める）入れ子が 50 段を超える配列の to_s / inspect が途中を `[...]` にする（CRuby は全部出す。`[...]` は自分を含むときだけ）。
+
+- `=~` と `\K`: `"abc" =~ /b\Kc/` が CRuby 1（\K の前の開始位置）、koruby 2（$~.begin(0) と同じ）。11/17 に regex_dotstar_check.rb で見つけた。
+- Array#delete_at(0) も 1 つずつ詰めていた（サーベイで打ち切り）→ 11/17 に ARYDEQUE で O(1)（c6b0f2419）。
 
 **koruby のほうが良いもの（参考）**: Array#delete（CRuby は 8 万で 20 s を超える二乗、koruby は線形）、$LOADED_FEATURES の
 include?（同じ）、深い再帰（CRuby は 2 万段で SystemStackError）。
