@@ -2044,9 +2044,10 @@ static inline RESULT korb_str_interp_add(CTX *c, korb_value *slots, korb_ref are
                     s = korb_str_ensure(c, slots, aref, s->len + n);
                     o = VAL2STR(KORB_REF_GET(pref));
                 }
-                char *const d = korb_str_ptr(s) + s->len;
+                char *const d = korb_str_ptr_keep(s) + s->len;
                 memcpy(d, korb_str_ptr(o), n);
-                korb_str_set_len(s, s->len + (n)); d[n] = '\0';
+                korb_str_len_keep(s, s->len + n); d[n] = '\0';
+                KORB_STR_CR_SET(s, korb_str_cr_cat(KORB_STR_CR(s), KORB_STR_CR(o)));
                 return RESULT_OK((korb_value)s);
             }
         }

@@ -1461,9 +1461,9 @@ RESULT korb_str_shl_str(CTX *c, korb_value *slots, korb_ref self, korb_ref arg) 
         const uint32_t n = o->len;
         if (KORB_STR_ENC((korb_value)s) <= KORB_ENC_BINARY && KORB_STR_ENC(ov) <= KORB_ENC_BINARY &&   /* UTF-8 / US-ASCII / BINARY */
             (korb_value)s != ov && s->len + n <= KORB_STR_CAPA(s) && korb_str_ascii_only_p(c->vm, ov)) {
-            char *const d = korb_str_ptr(s) + s->len;
+            char *const d = korb_str_ptr_keep(s) + s->len;   /* a 7-bit piece: self's coderange stays */
             memcpy(d, korb_str_ptr(o), n);
-            korb_str_set_len(s, s->len + (n)); d[n] = '\0';
+            korb_str_len_keep(s, s->len + n); d[n] = '\0';
             return RESULT_OK((korb_value)s);
         }
     }

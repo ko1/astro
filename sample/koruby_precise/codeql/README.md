@@ -65,6 +65,7 @@ the `interior_encapsulation` query is the CodeQL backstop.
 | `scan_case_type.ql` | **scan shape** | A SCAN_EDGES case reaching a view of the object as another tag's struct (`KORB_OBJ_FIBER` read as `KorbThread`) → error (§12). |
 | `scan_interior_after_visit.ql` | **scan shape** | A scan reading through an edge it has just visited instead of `ARO_GC_INTERIOR_AT` (wrong under a sliding compactor) → error (§12). |
 | `weak_walk_contents.ql` | **scan shape** | The weak walk reading a GC object's fields at an address not from `aro_gc_finalize_contents` → error (§12). |
+| `str_write_cr.ql` | **coderange** | A String's bytes or length written while its cached coderange (7bit / valid / broken, `capa_enc` bits 29-30) is kept → error.  Bytes are written through `korb_str_ptr_w` / `korb_str_data_w` (drop it) or `korb_str_ptr_keep` (the writer sets it), the length through `korb_str_set_len` / `korb_str_len_keep`.  Flags a store / `++` / `memcpy`-style destination through a pointer from `korb_str_ptr` / `korb_str_data` — following it through offsets, casts and locals, and into callees that write the parameter (transitively) — and a direct `KorbString::len` store.  Came with the coderange (2026-11-17): 113 sites when it was introduced, 2 more (an offset taken in the initializer, `korb_str_ptr(s) + s->len`) found by the self-test's `bad_local` case. |
 
 ## Fixtures (query self-tests)
 

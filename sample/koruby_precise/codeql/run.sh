@@ -32,6 +32,7 @@ n_side()   { grep -c "with no class write barrier around it" 2>/dev/null || true
 n_case()   { grep -c "reaches a view of the object as" 2>/dev/null || true; }
 n_intr()   { grep -c "after visiting it" 2>/dev/null || true; }
 n_weak()   { grep -c "off an address not from aro_gc_finalize_contents" 2>/dev/null || true; }
+n_strcr()  { grep -c "coderange kept across" 2>/dev/null || true; }
 runq()     { "$CQ" query run --database="$1" "$HERE/$2" 2>/dev/null; }
 
 # interior-encapsulation ratchet: fail if direct interior accesses EXCEED this.
@@ -112,6 +113,11 @@ SCDB=$DBDIR/scfix
 ( cd "$HERE/test" && "$CQ" database create "$SCDB" --language=cpp --overwrite \
     --command="gcc -c scan_cases.c -o scan_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/scan_cases.o"
+
+CRDB=$DBDIR/crfix
+( cd "$HERE/test" && "$CQ" database create "$CRDB" --language=cpp --overwrite \
+    --command="gcc -c strcr_cases.c -o strcr_cases.o" ) >/dev/null 2>&1
+rm -f "$HERE/test/strcr_cases.o"
 
 # ---- real koruby DB (build trace) ----
 KDB=$DBDIR/koruby
@@ -222,3 +228,9 @@ echo "scan-interior-after-visit: self-test 2 TP / 1 TN, koruby 0              ok
 NWW=$(runq "$KDB" weak_walk_contents.ql | n_weak)
 [ "$NWW" -eq 0 ] || { runq "$KDB" weak_walk_contents.ql | grep "aro_gc_finalize_contents"; fail "$NWW weak-walk read(s) off a renamed address"; }
 echo "weak-walk-contents:     self-test 1 TP / 1 TN,  koruby 0                 ok"
+
+# 17. str-write-cr  (a String's bytes / length written with its coderange kept; 2026-11-17)
+[ "$(runq "$CRDB" str_write_cr.ql | n_strcr)" -eq 7 ] || fail "str_write_cr self-test != 7"
+NCR=$(runq "$KDB" str_write_cr.ql | n_strcr)
+[ "$NCR" -eq 0 ] || { runq "$KDB" str_write_cr.ql | grep "coderange kept"; fail "$NCR coderange-stale write(s)"; }
+echo "str-write-cr:           self-test 7 TP / 7 TN,  koruby 0 writes         ok"

@@ -33,6 +33,10 @@ predicate derived(Expr e, DataFlow::Node src) {
   derived(e.(ConditionalExpr).getThen(), src)
   or
   derived(e.(ConditionalExpr).getElse(), src)
+  or
+  exists(Expr m | derived(m, src) and not m = src.asExpr() and
+    (m instanceof PointerArithmeticOperation or m instanceof Cast or m instanceof AddressOfExpr or m instanceof ConditionalExpr) and
+    DataFlow::localFlow(DataFlow::exprNode(m), DataFlow::exprNode(e)) and not e = m)
 }
 
 string memWriter() {
