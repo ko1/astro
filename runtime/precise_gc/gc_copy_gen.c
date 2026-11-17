@@ -145,6 +145,7 @@ typedef struct ASTroGC {
     unsigned young_sparse;   /* minors in a row that kept < 1/8 */
     bool   young_log;        /* ARO_GC_YOUNG_LOG */
     bool   young_fixed;      /* ARO_GC_YOUNG_FIXED: never resize (to compare) */
+    unsigned young_grow_div, young_shrink_div, young_shrink_n;   /* ARO_GC_YOUNG_GROW / _SHRINK / _SHRINK_N (evaluation knobs) */
 
     /* Minor scratch (set up at minor entry, used by forward_obj /
      * forward_edge_minor). */
@@ -236,6 +237,9 @@ aro_gc_init(CTX *c)
     gc->young_limit   = young_active_base + gc->young_bytes;
     gc->young_log     = getenv("ARO_GC_YOUNG_LOG") != NULL;
     gc->young_fixed   = getenv("ARO_GC_YOUNG_FIXED") != NULL;
+    gc->young_grow_div   = getenv("ARO_GC_YOUNG_GROW")     ? (unsigned)atoi(getenv("ARO_GC_YOUNG_GROW"))     : 2;
+    gc->young_shrink_div = getenv("ARO_GC_YOUNG_SHRINK")   ? (unsigned)atoi(getenv("ARO_GC_YOUNG_SHRINK"))   : 8;
+    gc->young_shrink_n   = getenv("ARO_GC_YOUNG_SHRINK_N") ? (unsigned)atoi(getenv("ARO_GC_YOUNG_SHRINK_N")) : 4;
 
     tenured_base     = mmap_region(TENURED_BYTES);
     tenured_top      = tenured_base;
@@ -627,7 +631,7 @@ saw_young_edge(void *ctx, void **slot)
     if (AROH_IS_GC_OBJECT(v) && (in_young_to(gc, (void *)v) || ps_young_p(gc, (void *)v))) gc->scan_saw_young = true;
 }
 
-/* After a minor: keep at least half the young free (else double it, no cap); halve it after 4 minors that kept < 1/8. */
+/* After a minor: double while kept > young/grow_div (no cap); halve after shrink_n minors in a row that kept < young/shrink_div (0: never). */
 static void
 young_resize(ASTroGC *const gc, const size_t kept, const size_t used, const size_t promoted, const struct timespec *const ts)
 {
@@ -635,12 +639,12 @@ young_resize(ASTroGC *const gc, const size_t kept, const size_t used, const size
     if (gc->young_fixed) {
         /* ARO_GC_YOUNG_FIXED: observe only */
     }
-    else if (kept > before / 2) {
-        while (kept > gc->young_bytes / 2) gc->young_bytes *= 2;
+    else if (kept > before / gc->young_grow_div) {
+        while (kept > gc->young_bytes / gc->young_grow_div) gc->young_bytes *= 2;
         gc->young_sparse = 0;
     }
-    else if (kept < before / 8 && before > ARO_GC_FRONT_YOUNG_BYTES) {
-        if (++gc->young_sparse >= 4) {
+    else if (gc->young_shrink_n && kept < before / gc->young_shrink_div && before > ARO_GC_FRONT_YOUNG_BYTES) {
+        if (++gc->young_sparse >= gc->young_shrink_n) {
             gc->young_bytes = before / 2;
             gc->young_sparse = 0;
             madvise(young_active_base + gc->young_bytes, before - gc->young_bytes, MADV_DONTNEED);

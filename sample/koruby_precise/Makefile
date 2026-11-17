@@ -76,7 +76,7 @@ ASTRO_DEBUG ?= 0
 
 # GC backend selector — default copy_gen (generational copying; copy was the default until 2026-11-04).
 GC ?= copy_gen
-# copy_gen's young half: 64 MB cut hexapdf -16% / binarytrees -11% vs 16 MB on sp4 (2026-11-16, ~+96 MB RSS)
+# copy_gen's initial young half (it doubles when a minor keeps > half, gc_copy_gen.c young_resize; 64 MB fixed was 2026-11-16)
 GC_YOUNG_MB ?= 8
 GC_NUM_none             := 1
 GC_NUM_mark             := 2
