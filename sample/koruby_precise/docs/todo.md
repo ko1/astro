@@ -404,7 +404,7 @@ CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、�
 直し方は CRuby に合わせなくてよい（user 11/17「もっと目が覚めるいい方法があればそっちでもいい」）。案は未計測。
 
 **A. koruby だけ二乗（CRuby は線形）— 普通のプログラムが踏む**
-- Array#shift / shift(n)（伸び 16、1 万で CRuby の 230〜340 倍）、unshift（16、107 倍）、それを使う Queue（Thread::Queue の
+- （11/17 に対処、5e8b60943 ARYDEQUE、sp4 の時間は未計測）Array#shift / shift(n)（伸び 16、1 万で CRuby の 230〜340 倍）、unshift（16、107 倍）、それを使う Queue（Thread::Queue の
   fill → drain 81 倍）。毎回残りを詰め直している。9/28 に「items ヘッダに先頭のずれ」で O(1) にしたが全配列アクセスに税が乗って
   却下（ideas/rejected/koruby-array-shift-items-offset）。今は ARYSHARE の VIEW（`items_priv` が payload の途中を指し、payload は
   最初のインライン語、GC がずれを保って付け替える）があるので、持ち主のままの VIEW で shift は `items_priv` を進めて capa を 1 減らす
