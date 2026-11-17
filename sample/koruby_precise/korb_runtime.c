@@ -19509,7 +19509,13 @@ korb_fprint_range(CTX *c, korb_value *slots, FILE *fp, korb_value v, bool insp)
  * container collapses to its `...` marker (CRuby shows the marker at the exact
  * cycle point; a depth cap reaches it a few levels deeper — both contain the
  * "[...]" / "{...}" / "Set[...]" substring the specs check, and neither loops). */
-#define KORB_PRINT_DEPTH_MAX 48
+#define KORB_PRINT_DEPTH_MAX 48   /* only without a CTX to ask */
+/* nesting the stacks can't take any further (a cycle is caught by its mark; a fixed cap cut [[[...]]] at 48 levels) */
+static inline bool korb_print_too_deep(const CTX *const c, const korb_value *const slots, const int depth) {
+    if (c == NULL) return depth >= KORB_PRINT_DEPTH_MAX;
+    const char probe = 0;
+    return &probe < c->cstack_limit + 65536 || (slots != NULL && slots + 256 > c->slots_limit);
+}
 static void korb_fprint_inspect_d(CTX *c, korb_value *slots, FILE *fp, korb_value v, int depth);
 
 /* Park an exception an element's #inspect / #to_s raised, for the #inspect entry
@@ -19587,7 +19593,7 @@ static void
 korb_fprint_ary_d(CTX *c, korb_value *slots, FILE *fp, korb_value v, int depth)
 {
     if (UNLIKELY(VAL2ARY(v)->head.flags & KORB_FL_JOIN_VISITING)) { fputs("[...]", fp); return; }   /* recursive → [...] */
-    if (UNLIKELY(depth >= KORB_PRINT_DEPTH_MAX)) { fputs("[...]", fp); return; }
+    if (UNLIKELY(korb_print_too_deep(c, slots, depth))) { fputs("[...]", fp); return; }
     korb_value *const r = slots ? &slots[0] : &v;                 /* root across element dispatch (none without slots) */
     *r = v;
     VAL2ARY(*r)->head.flags |= KORB_FL_JOIN_VISITING;
@@ -19607,7 +19613,7 @@ static void
 korb_fprint_hash_d(CTX *c, korb_value *slots, FILE *fp, korb_value v, int depth)
 {
     if (UNLIKELY(VAL2HASH(v)->head.flags & KORB_FL_JOIN_VISITING)) { fputs("{...}", fp); return; }   /* recursive → {...} */
-    if (UNLIKELY(depth >= KORB_PRINT_DEPTH_MAX)) { fputs("{...}", fp); return; }
+    if (UNLIKELY(korb_print_too_deep(c, slots, depth))) { fputs("{...}", fp); return; }
     korb_value *const r = slots ? &slots[0] : &v;                 /* root across k/v dispatch (none without slots) */
     *r = v;
     VAL2HASH(*r)->head.flags |= KORB_FL_JOIN_VISITING;
@@ -19653,7 +19659,7 @@ korb_fprint_set_d(CTX *c, korb_value *slots, FILE *fp, korb_value v, int depth)
     if (core_sub) { korb_fprint_class_tostr(c, fp, sub); fputc('[', fp); sub = KORB_NIL; }
     else if (sub != KORB_NIL) { fputs("#<", fp); korb_fprint_class_tostr(c, fp, sub); fputs(": {", fp); }
     else fputs("Set[", fp);
-    if (UNLIKELY((VAL2SET(v)->head.flags & KORB_FL_JOIN_VISITING) || depth >= KORB_PRINT_DEPTH_MAX)) { fputs(sub != KORB_NIL ? "...}>" : "...]", fp); return; }
+    if (UNLIKELY((VAL2SET(v)->head.flags & KORB_FL_JOIN_VISITING) || korb_print_too_deep(c, slots, depth))) { fputs(sub != KORB_NIL ? "...}>" : "...]", fp); return; }
     korb_value *const r = slots ? &slots[0] : &v;                 /* root across element dispatch (none without slots) */
     *r = v;
     VAL2SET(*r)->head.flags |= KORB_FL_JOIN_VISITING;
@@ -19706,7 +19712,7 @@ korb_fprint_inspect_d(CTX *c, korb_value *slots, FILE *fp, korb_value v, int dep
                     fputs(":...>", fp);
                     return;
                 }
-                if (UNLIKELY(depth >= KORB_PRINT_DEPTH_MAX)) {      /* cycle safety net (direct self-refs are handled precisely upstream) */
+                if (UNLIKELY(korb_print_too_deep(c, slots, depth))) {      /* cycle safety net (direct self-refs are handled precisely upstream) */
                     fputs(k->is_data ? "#<data ...>" : "#<struct ...>", fp); return;
                 }
                 fputc('#', fp); fputc('<', fp); fputs(k->is_data ? "data" : "struct", fp);
