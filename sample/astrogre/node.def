@@ -58,7 +58,8 @@ node_grep_search(CTX * restrict c, NODE * restrict n, NODE *body, uint32_t ancho
 {
     size_t start = c->pos;
     /* 1 = \A (only offset 0 is meaningful); 2 = the pattern opens with an
-     * unbounded multiline `.` run, so ONE attempt from c->pos decides it. */
+     * unbounded multiline `.` run, so ONE attempt from c->pos decides it; 3 = a non-multiline one: c->pos and
+     * each line start. */
     size_t start_max = anchored_bos == 1 ? (start == 0 ? 1 : 0)
                      : anchored_bos == 2 ? start + 1
                      : c->str_len + 1;
@@ -68,6 +69,11 @@ node_grep_search(CTX * restrict c, NODE * restrict n, NODE *body, uint32_t ancho
         c->rep_top = NULL;
         if (EVAL_ARG(c, body)) return MR_STOP;
         if (c->stack_overflow) return MR_FAIL;   /* floor guard tripped: abandon the search */
+        if (anchored_bos == 3) {   /* leading non-/m `.*`: the next try is after the next newline */
+            const char *const nl = s < c->str_len ? memchr(c->str + s, '\n', c->str_len - s) : NULL;
+            if (nl == NULL) return MR_FAIL;
+            s = (size_t)(nl - (const char *)c->str);
+        }
     }
     return MR_FAIL;
 }

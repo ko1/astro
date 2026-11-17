@@ -3223,6 +3223,24 @@ static bool ire_leading_any_run(const ire_node_t *n)
     return false;
 }
 
+/* The pattern opens with a non-/m `.*` outside any capture: a failed start s fails at every start up to the next
+ * newline too (`.*` from s reaches each of them in the same state), so only s and the starts after a newline are
+ * tried (Onigmo's ANCHOR_ANYCHAR_STAR; `/.*x/` on a long line without x was quadratic). */
+static bool ire_leading_line_any_run(const ire_node_t *n)
+{
+    while (n) {
+        switch (n->kind) {
+          case IRE_CONCAT: if (n->u.cat.n == 0) return false; n = n->u.cat.xs[0]; continue;
+          case IRE_NCGROUP: n = n->u.nc.body; continue;
+          case IRE_REP:
+            return n->u.rep.min == 0 && n->u.rep.max == -1 &&
+                   n->u.rep.body && n->u.rep.body->kind == IRE_DOT && !n->u.rep.body->u.dot.ml;
+          default: return false;
+        }
+    }
+    return false;
+}
+
 /* Message from the most recent failed astrogre_parse.  The library does not
  * print it: `are` reports it to the user, and an embedder (koruby's Regexp)
  * turns it into its own exception message. */
@@ -3406,6 +3424,10 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
 
     if (anchored_g) {                                   /* one attempt at c->pos: no prefilter scan */
         root = ALLOC_node_grep_search(body, 2);
+        if (ac_handle) { astrogre_ac_free(ac_handle); ac_handle = NULL; }
+    }
+    else if (!a && ire_leading_line_any_run(ir)) {      /* leading non-/m `.*`: c->pos and each line start */
+        root = ALLOC_node_grep_search(body, 3);
         if (ac_handle) { astrogre_ac_free(ac_handle); ac_handle = NULL; }
     }
     else if (consumes && !fp.ci && fp.len >= 4) {
