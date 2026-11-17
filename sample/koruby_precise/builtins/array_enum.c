@@ -1405,11 +1405,21 @@ static RESULT korb_m_ary_uniq_bang(CTX *c, korb_value *slots, korb_ref self, kor
     ary->len = after;
     return RESULT_OK(KORB_REF_GET(self));
 }
+/* uniq's seen-set: dst positions + 1 by hash, open addressing (a scan of every kept element made uniq quadratic) */
+static uint32_t korb_uniq_tab_mask(const uint32_t n) { uint32_t m = 16; while (m < 2u * n) m <<= 1; return m - 1; }
+static void korb_uniq_tab_put(uint32_t *restrict tab, const uint32_t mask, const uint64_t he, const uint32_t j) {
+    uint32_t s = (uint32_t)(he ^ (he >> 29)) & mask;
+    while (tab[s]) s = (s + 1) & mask;
+    tab[s] = j + 1;
+}
 static RESULT korb_m_ary_uniq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     const uint32_t n0 = SELF_ARY->len;
     uint64_t *const hashes = n0 ? (uint64_t *)malloc((size_t)n0 * sizeof(uint64_t)) : NULL;   /* stored elems' hashes (parallel to dst) */
     if (n0 && UNLIKELY(!hashes)) return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "out of memory");
+    const uint32_t tmask = korb_uniq_tab_mask(n0);
+    uint32_t *const tab = (uint32_t *)calloc((size_t)tmask + 1, sizeof(uint32_t));
+    if (UNLIKELY(!tab)) { free(hashes); return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "out of memory"); }
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, n0)));
     const uint32_t eqm = korb_intern_lit(c->vm, "eql?", 4);
     RESULT ret = RESULT_OK(KORB_NIL);
@@ -1420,7 +1430,8 @@ static RESULT korb_m_ary_uniq(CTX *c, korb_value *slots, korb_ref self, korb_sli
         { RESULT hr = korb_elem_hash(c, slots + 1, slots[0], &he); if (UNLIKELY(hr.state != KORB_NORMAL)) { ret = hr; goto done; } }
         const KorbArray *d = VAL2ARY(KORB_REF_GET(dst));
         bool seen = false;
-        for (uint32_t j = 0; j < d->len; j++) {
+        for (uint32_t s = (uint32_t)(he ^ (he >> 29)) & tmask; tab[s]; s = (s + 1) & tmask) {
+            const uint32_t j = tab[s] - 1;
             if (hashes[j] != he) continue;               /* hash mismatch → never call #eql? */
             const korb_value existing = korb_ary_ptr(d)[j];
             if (existing == slots[0]) { seen = true; break; }   /* identity short-circuit (CRuby rb_any_cmp), even when #eql? is non-reflexive */
@@ -1437,11 +1448,13 @@ static RESULT korb_m_ary_uniq(CTX *c, korb_value *slots, korb_ref self, korb_sli
             RESULT pr = korb_ary_push_val(c, slots + 1, dst, slots[0]);
             if (UNLIKELY(pr.state != KORB_NORMAL)) { ret = pr; goto done; }
             hashes[idx] = he;
+            korb_uniq_tab_put(tab, tmask, he, idx);
         }
     }
     ret = RESULT_OK(KORB_REF_GET(dst));
 done:
     free(hashes);
+    free(tab);
     return ret;
 }
 /* ---- CRuby's Array set operations (rb_ary_diff / and / or / intersect_p): up to KORB_ARY_SMALL elements a linear
@@ -1537,20 +1550,31 @@ static RESULT korb_m_ary_uniq_b(CTX *c, korb_value *slots, korb_ref self, korb_s
     korb_ref keys = KORB_REF_AT(&slots[1]);
     struct korb_yseq ys;
     CHECK(korb_yseq_init(c, slots + 3, &ys, block, def_env, cself));
+    struct korb_hset hs;   /* the keys by hash (a scan of every key made it quadratic); a block that grows self past it scans */
+    korb_hset_init(&hs, SELF_ARY->len);
+    RESULT ret = RESULT_OK(KORB_NIL);
     for (uint32_t i = 0; ; i++) {
         if (i >= VAL2ARY(KORB_REF_GET(self))->len) break;
         slots[2] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];   /* element */
-        RESULT r = korb_yseq_call(c, &ys, &slots[2], 1);
-        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        slots[3] = r.value;                                        /* key */
-        bool seen;
-        CHECK(korb_ary_includes_eql(c, slots + 4, keys, slots[3], &seen));   /* slots[4] = the key again */
+        ret = korb_yseq_call(c, &ys, &slots[2], 1);
+        if (UNLIKELY(ret.state != KORB_NORMAL)) goto done;
+        slots[3] = ret.value;                                      /* key */
+        bool seen; uint64_t h = 0; uint32_t j = 0;
+        if (hs.cap_left > 0) ret = korb_hset_find(c, slots + 4, &hs, keys, slots[3], &h, &j, &seen);
+        else ret = korb_ary_includes_eql(c, slots + 4, keys, slots[3], &seen);
+        if (UNLIKELY(ret.state != KORB_NORMAL)) goto done;
         if (!seen) {
-            CHECK(korb_ary_push_val(c, slots + 4, keys, slots[3]));
-            CHECK(korb_ary_push_val(c, slots + 4, dst, slots[2]));
+            ret = korb_ary_push_val(c, slots + 4, keys, slots[3]);
+            if (UNLIKELY(ret.state != KORB_NORMAL)) goto done;
+            if (hs.cap_left > 0) { hs.hs[j] = h; hs.ix[j] = VAL2ARY(KORB_REF_GET(keys))->len; hs.cap_left--; }
+            ret = korb_ary_push_val(c, slots + 4, dst, slots[2]);
+            if (UNLIKELY(ret.state != KORB_NORMAL)) goto done;
         }
     }
-    return RESULT_OK(KORB_REF_GET(dst));
+    ret = RESULT_OK(KORB_REF_GET(dst));
+done:
+    korb_hset_free(&hs);
+    return ret;
 }
 
 /* recursive flatten helper: append all leaves of `src` into dst */

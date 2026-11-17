@@ -1366,6 +1366,7 @@ static RESULT korb_m_ary_delete_at(CTX *c, korb_value *slots, korb_ref self, kor
     if (i < 0 || (uint32_t)i >= ary->len) return RESULT_OK(KORB_NIL);
     void *const it = korb_ary_owner(ary); korb_value *const it_d = korb_ary_ptr(ary);
     korb_value removed = it_d[i];
+    if (i == 0 && korb_ary_deque_ok(ary)) { korb_ary_drop_front(c, ary, 1); return RESULT_OK(removed); }   /* ARYDEQUE, as shift */
     for (uint32_t r = (uint32_t)i; r + 1 < ary->len; r++) ARO_STORE(c, it, &it_d[r], it_d[r + 1]);
     ary->len--; ARO_STORE(c, it, &it_d[ary->len], KORB_NIL);
     return RESULT_OK(removed);

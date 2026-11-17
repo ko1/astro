@@ -577,11 +577,16 @@ static RESULT korb_m_int_size(CTX *c, korb_value *slots, korb_ref self, korb_sli
 }
 static RESULT korb_m_int_bit_length(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)c;(void)slots;(void)a;
-    if (KORB_BIGNUM_P(KORB_REF_GET(self))) {
-        korb_mp_t z; korb_to_mpz(KORB_REF_GET(self), z);
-        if (korb_mp_sgn(z) < 0) korb_mp_com(z, z);             /* ~z = -z-1: two's-complement magnitude */
-        const size_t len = (korb_mp_sgn(z) == 0) ? 0 : korb_mp_sizeinbase(z, 2);
-        korb_mp_clear(z);
+    if (KORB_BIGNUM_P(KORB_REF_GET(self))) {   /* in place, no copy: O(1) unless a negative's low limbs are zero */
+        const KorbBignum *const b = VAL2BIG(KORB_REF_GET(self));
+        size_t len = korb_mp_sizeinbase(b->z, 2);
+        if (korb_mp_sgn(b->z) < 0) {   /* ~z = |z|-1: one bit less when |z| is a power of two */
+            const size_t n = korb_mp_size(b->z);
+            size_t i = 0;
+            while (i + 1 < n && korb_mp_getlimbn(b->z, (korb_mp_size_t)i) == 0) i++;
+            const uint64_t top = (uint64_t)korb_mp_getlimbn(b->z, (korb_mp_size_t)i);
+            if (i + 1 == n && (top & (top - 1)) == 0) len--;
+        }
         return RESULT_OK(LONG2FIX((korb_sword_t)len));
     }
     korb_sword_t n = FIX2LONG(KORB_REF_GET(self));
