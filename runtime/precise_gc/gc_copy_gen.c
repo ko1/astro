@@ -46,7 +46,8 @@
 #include "gc.h"
 #include "gc_pinspace.h"
 
-#define YOUNG_BYTES    ARO_GC_FRONT_YOUNG_BYTES   /* per young half (16 MiB unless ARO_GC_YOUNG_MB): where a minor collection is due */
+#define YOUNG_BYTES    (gc->young_bytes)   /* per young half now: starts at ARO_GC_FRONT_YOUNG_BYTES, see young_resize */
+#define PRETENURE_BYTES (ARO_GC_FRONT_YOUNG_BYTES / 2)   /* fixed: the inline fast path bakes it */
 #define YOUNG_VIRT_BYTES ARO_GC_REGION_VIRT_BYTES  /* reserved per half: GC.disable keeps allocating past YOUNG_BYTES */
 #define TENURED_BYTES  ARO_GC_REGION_VIRT_BYTES   /* 64 GiB virt per tenured half */
 #define ALIGN8(n)      (((n) + 7u) & ~(size_t)7u)
@@ -139,6 +140,11 @@ typedef struct ASTroGC {
     /* Adaptive major trigger. */
     size_t old_alloc_since_major;
     size_t old_major_threshold;
+    char  *young_limit;   /* young_active_base + young_bytes: the fast path's bound */
+    size_t young_bytes;
+    unsigned young_sparse;   /* minors in a row that kept < 1/8 */
+    bool   young_log;        /* ARO_GC_YOUNG_LOG */
+    bool   young_fixed;      /* ARO_GC_YOUNG_FIXED: never resize (to compare) */
 
     /* Minor scratch (set up at minor entry, used by forward_obj /
      * forward_edge_minor). */
@@ -167,7 +173,6 @@ typedef struct ASTroGC {
                               * "promote needs WB" check.  Per-scan-pass. */
 } ASTroGC;
 ARO_GC_FRONT_CHECK();
-_Static_assert(ARO_GC_FRONT_YOUNG_BYTES == YOUNG_BYTES, "gc.h's inline fast path");
 
 /* Field aliases — every helper must have `ASTroGC *gc` in scope. */
 #define young_active_base     (gc->young_active_base)
@@ -226,6 +231,11 @@ aro_gc_init(CTX *c)
     young_active_base = mmap_region(YOUNG_VIRT_BYTES);
     young_alt_base    = mmap_region(YOUNG_VIRT_BYTES);
     young_top         = young_active_base;
+    gc->young_bytes   = ARO_GC_FRONT_YOUNG_BYTES;
+    if (getenv("ARO_GC_YOUNG_INIT_MB")) gc->young_bytes = (size_t)atoi(getenv("ARO_GC_YOUNG_INIT_MB")) << 20;   /* observation only */
+    gc->young_limit   = young_active_base + gc->young_bytes;
+    gc->young_log     = getenv("ARO_GC_YOUNG_LOG") != NULL;
+    gc->young_fixed   = getenv("ARO_GC_YOUNG_FIXED") != NULL;
 
     tenured_base     = mmap_region(TENURED_BYTES);
     tenured_top      = tenured_base;
@@ -299,7 +309,7 @@ nursery_bump(CTX *c, size_t payload_size, size_t aligned)
     size_t total = aligned;
 
     /* Pretenure huge allocations directly into tenured. */
-    if (__builtin_expect(total > YOUNG_BYTES / 2, 0)) {
+    if (__builtin_expect(total > PRETENURE_BYTES, 0)) {
         return pretenure_alloc(c, payload_size, total);
     }
 
@@ -617,12 +627,47 @@ saw_young_edge(void *ctx, void **slot)
     if (AROH_IS_GC_OBJECT(v) && (in_young_to(gc, (void *)v) || ps_young_p(gc, (void *)v))) gc->scan_saw_young = true;
 }
 
+/* After a minor: keep at least half the young free (else double it, no cap); halve it after 4 minors that kept < 1/8. */
+static void
+young_resize(ASTroGC *const gc, const size_t kept, const size_t used, const size_t promoted, const struct timespec *const ts)
+{
+    const size_t before = gc->young_bytes;
+    if (gc->young_fixed) {
+        /* ARO_GC_YOUNG_FIXED: observe only */
+    }
+    else if (kept > before / 2) {
+        while (kept > gc->young_bytes / 2) gc->young_bytes *= 2;
+        gc->young_sparse = 0;
+    }
+    else if (kept < before / 8 && before > ARO_GC_FRONT_YOUNG_BYTES) {
+        if (++gc->young_sparse >= 4) {
+            gc->young_bytes = before / 2;
+            gc->young_sparse = 0;
+            madvise(young_active_base + gc->young_bytes, before - gc->young_bytes, MADV_DONTNEED);
+            madvise(young_alt_base + gc->young_bytes, before - gc->young_bytes, MADV_DONTNEED);
+        }
+    }
+    else {
+        gc->young_sparse = 0;
+    }
+    gc->young_limit = young_active_base + gc->young_bytes;
+    if (__builtin_expect(gc->young_log, 0)) {
+        struct timespec t1;
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        fprintf(stderr, "ygc minor=%zu used=%zuK kept=%zuK promoted=%zuK us=%ld young=%zuM->%zuM\n", (size_t)gc->common.stats.minor_count,
+                used >> 10, kept >> 10, promoted >> 10, (t1.tv_sec - ts->tv_sec) * 1000000L + (t1.tv_nsec - ts->tv_nsec) / 1000,
+                before >> 20, gc->young_bytes >> 20);
+    }
+}
+
 static void __attribute__((noinline))
 minor_gc(CTX *c)
 {
     ASTroGC *gc = ARO_GC_INSTANCE(c);
     if (__builtin_expect(gc->verify_wb, 0)) verify_wb(gc);
     struct timespec t0 = aro_gc_time_begin(c);
+    struct timespec ts = {0, 0};
+    if (__builtin_expect(gc->young_log, 0)) clock_gettime(CLOCK_MONOTONIC, &ts);
 
     in_minor = true;
     gc->ps_new_bytes = 0;
@@ -737,6 +782,7 @@ minor_gc(CTX *c)
     young_active_base = young_to_base;
     young_top         = young_to_top;
     young_alt_base    = old_active;
+    young_resize(gc, (size_t)(young_to_top - young_to_base), (size_t)(young_from_end - young_from_base), (size_t)(tenured_top - old_tenured_top), &ts);
 
     in_minor = false;
 
@@ -812,6 +858,7 @@ major_gc(CTX *c)
 
     gc->common.stats.gc_count++;
     gc->common.stats.major_count++;
+    if (__builtin_expect(gc->young_log, 0)) fprintf(stderr, "ygc major=%zu live=%zuK\n", (size_t)gc->common.stats.major_count, live >> 10);
     aro_gc_time_end(c, t0);
 }
 
