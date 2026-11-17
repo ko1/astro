@@ -1075,6 +1075,39 @@ korb_utf8_count(const char *b, uint32_t nbytes)
     }
     return n;
 }
+/* korb_utf8_count that also tells the coderange (one pass: the length and the mark together) */
+static uint32_t
+korb_utf8_count_cr(const char *b, uint32_t nbytes, uint32_t *const cr)
+{
+    *cr = KORB_STR_CR_7BIT;
+    /* A broken sequence counts one character PER BYTE (CRuby): the lead byte is
+     * only a character with all its continuation bytes present. */
+    /* All-ASCII is the common case and the answer is the byte count; the
+     * word-at-a-time test replaces a per-character decode of the whole buffer
+     * (81% of crack's 2.4MB JSON conversion was spent right here). */
+    if (korb_ascii_span((const unsigned char *)b, nbytes)) return nbytes;
+    *cr = KORB_STR_CR_VALID;
+    const uint32_t asc = korb_ascii_prefix((const unsigned char *)b, nbytes);
+    uint32_t n = asc, i = asc;
+    while (i < nbytes) {
+        const unsigned char c0 = (unsigned char)b[i];
+        if (LIKELY(c0 < 0x80)) { n++; i++; continue; }
+        const uint32_t need = (c0 & 0xE0) == 0xC0 ? 2 : (c0 & 0xF0) == 0xE0 ? 3 : (c0 & 0xF8) == 0xF0 ? 4 : 0;
+        if (need == 0 || i + need > nbytes) { n++; i++; *cr = KORB_STR_CR_BROKEN; continue; }
+        bool ok = true;
+        for (uint32_t k = 1; k < need; k++) if (((unsigned char)b[i + k] & 0xC0) != 0x80) { ok = false; break; }
+        if (ok) {   /* reject overlongs, surrogates and > U+10FFFF, like CRuby */
+            const unsigned char c1 = (unsigned char)b[i + 1];
+            if (need == 2)      ok = c0 >= 0xC2;
+            else if (need == 3) ok = !(c0 == 0xE0 && c1 < 0xA0) && !(c0 == 0xED && c1 >= 0xA0);
+            else                ok = c0 <= 0xF4 && !(c0 == 0xF0 && c1 < 0x90) && !(c0 == 0xF4 && c1 > 0x8F);
+        }
+        n++;
+        if (!ok) *cr = KORB_STR_CR_BROKEN;
+        i += ok ? need : 1;
+    }
+    return n;
+}
 /* raise NotImplementedError for a character-level op on an unhooked "other"
  * encoding (the per-encoding hooks are future work). */
 static RESULT korb_str_enc_notimpl(CTX *c, korb_value *slots, korb_value v) {
@@ -3978,10 +4011,14 @@ static RESULT korb_m_str_charlen(CTX *c, korb_value *slots, korb_ref self, korb_
     const KorbString *const s = VAL2STR(v);
     const uint32_t enc = KORB_STR_ENC(v);
     if (LIKELY(enc == KORB_ENC_UTF8)) {
-        const uint32_t cr = korb_str_cr_scan(c->vm, v);
-        return RESULT_OK(LONG2FIX((korb_sword_t)(cr == KORB_STR_CR_7BIT ? s->len
-            : cr == KORB_STR_CR_VALID ? korb_utf8_count_valid((const unsigned char *)korb_str_ptr(s), s->len)
-            : korb_utf8_count(korb_str_ptr(s), s->len))));
+        const uint32_t cr = KORB_STR_CR(s);
+        if (cr == KORB_STR_CR_7BIT) return RESULT_OK(LONG2FIX((korb_sword_t)s->len));
+        if (cr == KORB_STR_CR_VALID) return RESULT_OK(LONG2FIX((korb_sword_t)korb_utf8_count_valid((const unsigned char *)korb_str_ptr(s), s->len)));
+        if (cr == KORB_STR_CR_BROKEN) return RESULT_OK(LONG2FIX((korb_sword_t)korb_utf8_count(korb_str_ptr(s), s->len)));
+        uint32_t ncr;
+        const uint32_t n = korb_utf8_count_cr(korb_str_ptr(s), s->len, &ncr);   /* the count and the mark in one pass */
+        KORB_STR_CR_SET(VAL2STR(v), ncr);
+        return RESULT_OK(LONG2FIX((korb_sword_t)n));
     }
     if (KORB_ENC_SB(c->vm, enc)) return RESULT_OK(LONG2FIX((korb_sword_t)s->len));
     /* the ASCII shortcut is only valid for ASCII-compatible encodings: in

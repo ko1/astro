@@ -1035,7 +1035,7 @@ korb_shl_generic_rest(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, s
                 char *const d = korb_str_ptr_keep(s) + s->len;
                 memcpy(d, korb_str_ptr(o), n);
                 korb_str_len_keep(s, s->len + n); d[n] = '\0';
-                KORB_STR_CR_SET(s, korb_str_cr_cat(KORB_STR_CR(s), KORB_STR_CR(o)));
+                { const uint32_t cs = KORB_STR_CR(s); if (cs) KORB_STR_CR_SET(s, korb_str_cr_cat(cs, KORB_STR_CR(o))); }   /* unknown stays unknown */
                 return RESULT_OK((korb_value)s);
             }
         }

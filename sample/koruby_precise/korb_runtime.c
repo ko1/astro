@@ -1844,16 +1844,21 @@ static inline uint32_t korb_7bit_prefix(const unsigned char *const p, const uint
 }
 /* The String's coderange, computed once and kept in capa_enc until a write drops it (CRuby's rb_enc_str_coderange).
  * An ASCII-incompatible encoding is not cached: its 7-bit bytes are not ASCII characters. */
+static uint32_t korb_utf8_count_cr(const char *b, uint32_t nbytes, uint32_t *cr);   /* fwd (builtins/string.c) */
 static uint32_t korb_str_cr_scan(const struct korb_vm *vm, const korb_value sv) {
     KorbString *const s = VAL2STR(sv);
     const uint32_t known = KORB_STR_CR(s);
     if (known != KORB_STR_CR_UNKNOWN) return known;
     const uint32_t enc = KORB_STR_ENC(sv);
-    if (!korb_enc_ascii_compat_idx(vm, enc)) return KORB_STR_CR_UNKNOWN;
+    if (enc > KORB_ENC_BINARY && !korb_enc_ascii_compat_idx(vm, enc)) return KORB_STR_CR_UNKNOWN;   /* UTF-8 / US-ASCII / BINARY are */
     const unsigned char *const p = (const unsigned char *)korb_str_ptr(s);
-    const uint32_t a = korb_7bit_prefix(p, s->len);
-    const uint32_t cr = a == s->len ? KORB_STR_CR_7BIT
-                      : korb_enc_bytes_valid(vm, enc, (const char *)p + a, s->len - a) ? KORB_STR_CR_VALID : KORB_STR_CR_BROKEN;
+    uint32_t cr;
+    if (enc == KORB_ENC_UTF8) (void)korb_utf8_count_cr((const char *)p, s->len, &cr);   /* one pass */
+    else {
+        const uint32_t a = korb_7bit_prefix(p, s->len);
+        cr = a == s->len ? KORB_STR_CR_7BIT
+           : korb_enc_bytes_valid(vm, enc, (const char *)p + a, s->len - a) ? KORB_STR_CR_VALID : KORB_STR_CR_BROKEN;
+    }
     KORB_STR_CR_SET(s, cr);
     return cr;
 }
@@ -2047,7 +2052,7 @@ static inline RESULT korb_str_interp_add(CTX *c, korb_value *slots, korb_ref are
                 char *const d = korb_str_ptr_keep(s) + s->len;
                 memcpy(d, korb_str_ptr(o), n);
                 korb_str_len_keep(s, s->len + n); d[n] = '\0';
-                KORB_STR_CR_SET(s, korb_str_cr_cat(KORB_STR_CR(s), KORB_STR_CR(o)));
+                { const uint32_t cs = KORB_STR_CR(s); if (cs) KORB_STR_CR_SET(s, korb_str_cr_cat(cs, KORB_STR_CR(o))); }   /* unknown stays unknown */
                 return RESULT_OK((korb_value)s);
             }
         }
