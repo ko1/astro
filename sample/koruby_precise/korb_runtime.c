@@ -1852,12 +1852,11 @@ static uint32_t korb_str_cr_scan(const struct korb_vm *vm, const korb_value sv) 
     const uint32_t enc = KORB_STR_ENC(sv);
     if (enc > KORB_ENC_BINARY && !korb_enc_ascii_compat_idx(vm, enc)) return KORB_STR_CR_UNKNOWN;   /* UTF-8 / US-ASCII / BINARY are */
     const unsigned char *const p = (const unsigned char *)korb_str_ptr(s);
-    uint32_t cr;
-    if (enc == KORB_ENC_UTF8) (void)korb_utf8_count_cr((const char *)p, s->len, &cr);   /* one pass */
-    else {
-        const uint32_t a = korb_7bit_prefix(p, s->len);
-        cr = a == s->len ? KORB_STR_CR_7BIT
-           : korb_enc_bytes_valid(vm, enc, (const char *)p + a, s->len - a) ? KORB_STR_CR_VALID : KORB_STR_CR_BROKEN;
+    const uint32_t a = korb_7bit_prefix(p, s->len);   /* inline: a short literal is decided here */
+    uint32_t cr = KORB_STR_CR_7BIT;
+    if (a != s->len) {
+        if (enc == KORB_ENC_UTF8) { (void)korb_utf8_count_cr((const char *)p + a, s->len - a, &cr); if (cr == KORB_STR_CR_7BIT) cr = KORB_STR_CR_VALID; }
+        else cr = korb_enc_bytes_valid(vm, enc, (const char *)p + a, s->len - a) ? KORB_STR_CR_VALID : KORB_STR_CR_BROKEN;
     }
     KORB_STR_CR_SET(s, cr);
     return cr;

@@ -1419,6 +1419,7 @@ korb_str_slice_new(CTX *c, korb_value *slots, korb_ref sref, uint32_t start, uin
     const KorbString *s = VAL2STR(KORB_REF_GET(sref));   /* re-read: GC may have moved it */
     memcpy(korb_str_ptr_w(r), korb_str_ptr(s) + start, len);
     KORB_STR_ENC_SET((korb_value)r, KORB_STR_ENC(KORB_REF_GET(sref)));   /* a slice keeps the source encoding */
+    if (KORB_STR_CR(s) == KORB_STR_CR_7BIT) KORB_STR_CR_SET(r, KORB_STR_CR_7BIT);   /* and a 7bit source's mark */
     return RESULT_OK((korb_value)r);
 }
 
