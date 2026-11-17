@@ -398,9 +398,50 @@ CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、�
   置き換えた）は書き換えた後の文字列を読む（切り出しは長さで抑えるので壊れはしない）。<< / concat / append_as_bytes は
   速い経路なので見ていない: キャプチャは変わらないが #string / #post_match に足した分が出る。CRuby は共有の凍った複製。
 
-## 未（性能）: Array#shift が O(n)（2026-11-17、手元）
-- 先頭を取るたびに残りを詰め直している。`a << x; a.shift if a.size > N` を 30 万回で N=2 万 3.10 s・4 万 5.69 s（CRuby 0.06・0.08 s）。
-  CRuby は先頭をずらすだけ（共有配列）。キューとして使うプログラムが二乗になる。若い領域の評価の probe で踏んだ（trials/2026-11-17-koruby-young-adaptive）。
+## 未（性能）: アルゴリズムの穴（計算量のサーベイ、2026-11-17、手元）
+280 の操作を N と 4N で CRuby（master）と比べた（trials/2026-11-17-koruby-complexity-survey、`src/cases.rb`・`logs/survey1.tsv`、
+時間切れの 16 本は N/20 で `logs/survey2-scale20.tsv`、原因の見当は `logs/probe1-*.txt`）。「伸び」は t(4N)/t(N)（線形 ~4、二乗 ~16）。
+直し方は CRuby に合わせなくてよい（user 11/17「もっと目が覚めるいい方法があればそっちでもいい」）。案は未計測。
+
+**A. koruby だけ二乗（CRuby は線形）— 普通のプログラムが踏む**
+- Array#shift / shift(n)（伸び 16、1 万で CRuby の 230〜340 倍）、unshift（16、107 倍）、それを使う Queue（Thread::Queue の
+  fill → drain 81 倍）。毎回残りを詰め直している。9/28 に「items ヘッダに先頭のずれ」で O(1) にしたが全配列アクセスに税が乗って
+  却下（ideas/rejected/koruby-array-shift-items-offset）。今は ARYSHARE の VIEW（`items_priv` が payload の途中を指し、payload は
+  最初のインライン語、GC がずれを保って付け替える）があるので、持ち主のままの VIEW で shift は `items_priv` を進めて capa を 1 減らす
+  だけにできる（読み出しに税なし、COW 印は付けない）。前に空きを持てば unshift も O(1) の両端キュー（CRuby より良い:
+  CRuby の unshift は共有を作り直すことがある）。容量が尽きたら今の伸ばす処理が詰め直すので、ならして O(1)。
+- Array#uniq（Integer の要素でも 16、116 倍）・uniq の String（17.5、4N で 514 倍）。自前の重複除去。Hash（kindex）で数えれば線形。
+- Hash の Float の鍵・Bignum の鍵（伸び 16、2 万件を引くのに 1.86 s / 6.79 s、CRuby 0.001 s）。#hash の値は散っているので、
+  Class の鍵と同じく索引を使わず線形探索に回っていると見ている（未確認）。Float は flonum なので値の bit で索引に載せられるはず。
+- Hash#delete を末尾から（2 万件で 0.77 s、先頭からは 0.0006 s）と真ん中から（既知、下の節）。Set#delete も同じ（124 倍）。
+  削除は詰め直しなので、墓標（pair を回すループが飛ばす印）か、索引の整数を直さずに済む並びにする。
+- String#[i]（ASCII の文字列でも伸び 15、2.5 万で 20 倍）。`ascii_only?` を先に呼んでも変わらないので、ASCII の印ではなく
+  添字までのたどり方（未確認）。String#[]= を添字で回す（16、65 倍）、String#index(pat, pos) を pos を進めて回す（16、101 倍）も
+  同じ根と見ている。ASCII なら O(1)、UTF-8 は文字位置の索引（一定間隔の文字→バイトの表）を文字列に持たせれば CRuby より速くなる
+  （CRuby も UTF-8 の s[i] は先頭からたどる: `str [i] utf8 mixed` は両方とも伸び 15.5）。
+- Regexp `/.*x/` が x の無い長い行で二乗（2 万で 0.75 s、CRuby 0）。astrogre に「必ず含む文字列」の事前検査が無い
+  （`/x/` は速い）。Onigmo の exact / map 最適化に当たるもの。
+- Array#flatten の深い入れ子（深さ 2 万で 14 倍、伸び 15）。再帰の検査が深さに比例していると見ている（未確認）。
+- Rational の和（伸び 26、CRuby 10.8）: Bignum の乗算・gcd の算法の差と見ている（未確認。CRuby は GMP / Karatsuba）。
+- instance_variable_set で ivar を 1 つずつ増やす（伸び 13、CRuby 4.7）。読み出しは数に依らない（4000 個で最初も最後も同じ）ので、
+  追加のたびに表を作り直していると見ている（未確認）。
+- Bignum#bit_length が大きさに比例（64k bit と 256k bit で 4 倍、CRuby は一定）。
+
+**B. 線形どうしだが桁が違う（10 倍以上、4N で）**
+- Array#dup（10 万要素で 430 倍）: CRuby は共有（O(1)）、koruby は写す。ARYSHARE の切り出しは共有するので dup も同じ道に乗せられる。
+- String =~（短い照合を長い文字列に、28 倍）: 照合のたびに全体を検査（下の「korb_re_run の UTF-8 検査」の節。coderange の
+  キャッシュが無い）。
+- Array#min(k)（41 倍）、String#count（42 倍）、Array#uniq { }（39 倍）、String#casecmp?（22 倍）、inject(:+)（16 倍）、
+  UTF-8 の String#length（15 倍）、UTF-8 の String#index（13 倍）。算法は同じで実装の定数（Ruby で書いた本体・1 文字ずつ）。
+
+**C. 互換の不具合（サーベイで見つけた）**
+- 入れ子が 50 段を超える配列の to_s / inspect が途中を `[...]` にする（CRuby は全部出す。`[...]` は自分を含むときだけ）。
+
+**koruby のほうが良いもの（参考）**: Array#delete（CRuby は 8 万で 20 s を超える二乗、koruby は線形）、$LOADED_FEATURES の
+include?（同じ）、深い再帰（CRuby は 2 万段で SystemStackError）。
+
+関係する既知の節: 「Hash の O(n²)」（Class の鍵・型の混ざった鍵・真ん中の delete）、UTF-16 の Regexp の decode キャッシュ（O(n²) の CSV）、
+korb_re_run の UTF-8 検査（coderange が無い）、MatchData の共有（gsub が二乗になりうる）、pin の登録がソート配列への挿入。
 
 ## 未（性能）: Hash の O(n²) (2026-10-21 計測、手元・参考)
 - （10/21 に対処）#hash / #eql? が Kernel のままのオブジェクトのキー: 16 件以上の Hash では #hash を hint にして kindex で引く。
