@@ -1598,8 +1598,11 @@ static RESULT korb_ary_flatten_depth(CTX *c, korb_value *slots, korb_ref dst, ko
             }
         }
         if (KORB_ARRAY_P(e) && depth != 0) {
-            if (depth < 0) {                              /* only unlimited flatten can loop; a finite depth bounds it (and CRuby doesn't raise) */
-                const KorbArray *const g = VAL2ARY(KORB_REF_GET(guard));
+            const KorbArray *const g = VAL2ARY(KORB_REF_GET(guard));
+            /* only unlimited flatten can loop; a finite depth bounds it (and CRuby doesn't raise).  The path is looked at
+             * when its length is a power of two: a cycle repeats, so it is caught at most twice as deep, and a deep
+             * chain costs log(depth) scans instead of one a level (20k levels were 14x CRuby) */
+            if (depth < 0 && (g->len & (g->len - 1)) == 0) {
                 for (uint32_t j = 0; j < g->len; j++)
                     if (korb_ary_ptr(g)[j] == e) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to flatten recursive array");
             }
