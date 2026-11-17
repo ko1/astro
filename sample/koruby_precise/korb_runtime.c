@@ -2437,10 +2437,10 @@ korb_hash_new(CTX *c, korb_value *slots, uint32_t capa)
 }
 
 /* Keys whose hash is unambiguous w.r.t. korb_value_eq (no cross-type ==): only
- * these go in the O(1) index.  Float (1==1.0) and heap objects are excluded. */
+ * these go in the O(1) index (eql? semantics: 1 and 1.0 are different keys).  Other heap objects are excluded. */
 static inline bool korb_key_indexable(korb_value v) {
     return FIXNUM_P(v) || SYMBOL_P(v) || KORB_STRING_P(v) || KORB_ARRAY_P(v) ||
-           v == KORB_NIL || v == KORB_TRUE || v == KORB_FALSE;
+           v == KORB_NIL || v == KORB_TRUE || v == KORB_FALSE || KORB_FLOAT_P(v) || KORB_BIGNUM_P(v);   /* eql?: 1 and 1.0 differ */
 }
 static uint64_t korb_value_hash_d(korb_value v, int depth) {
     if (FIXNUM_P(v)) { uint64_t x = (uint64_t)v; x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 29; return x; }
@@ -2468,6 +2468,20 @@ static uint64_t korb_value_hash_d(korb_value v, int depth) {
         /* fmix64: without it the low bits (the index slot) of keys that differ only in their last bytes
          * ("key1".."key160") cluster, and linear probing walked 14 slots per lookup at load 0.63 */
         h ^= h >> 32; h *= 0xff51afd7ed558ccdULL; h ^= h >> 32;
+        return h;
+    }
+    if (KORB_FLOAT_P(v)) {   /* by value: 0.0.eql?(-0.0) */
+        union { double d; uint64_t u; } t; t.d = korb_float_val(v);
+        uint64_t x = (t.d == 0.0) ? 0x7ff1ULL : t.u;
+        x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 29; x *= 0xc4ceb9fe1a85ec53ULL; x ^= x >> 32;
+        return x;
+    }
+    if (KORB_BIGNUM_P(v)) {
+        korb_mp_t z; korb_to_mpz(v, z);
+        uint64_t h = (korb_mp_sgn(z) < 0) ? 0xABCDEF01ULL : 0x12345678ULL;
+        const size_t n = korb_mp_size(z);
+        for (size_t i = 0; i < n; i++) { h = (h ^ (uint64_t)korb_mp_getlimbn(z, (korb_mp_size_t)i)) * 0xff51afd7ed558ccdULL; h ^= h >> 32; }
+        korb_mp_clear(z);
         return h;
     }
     if (v == KORB_NIL)  return 0x9e3779b97f4a7c15ULL;
@@ -2604,8 +2618,8 @@ korb_hash_find(const KorbHash *h, korb_value key)
         }
         return -1;
     }
-    for (uint32_t i = 0; i < h->len; i++)
-        if (korb_value_eql(d[2 * i], key)) return (int32_t)i;   /* eql?: 1 and 1.0 are distinct keys */
+    for (uint32_t i = 0; i < h->len; i++)   /* identity first, as CRuby's any_cmp: a NaN key finds itself */
+        if (d[2 * i] == key || korb_value_eql(d[2 * i], key)) return (int32_t)i;   /* eql?: 1 and 1.0 are distinct keys */
     return -1;
 }
 
