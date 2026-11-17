@@ -603,6 +603,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         KorbString *r = korb_str_alloc(c, slots + 1, len);
         memcpy(korb_str_ptr_w(r), korb_str_ptr(VAL2STR(KORB_REF_GET(self))), len);   /* re-read after alloc */
         KORB_STR_ENC_SET((korb_value)r, KORB_STR_ENC(KORB_REF_GET(self)));   /* preserve encoding */
+        KORB_STR_CR_SET(r, KORB_STR_CR(VAL2STR(KORB_REF_GET(self))));     /* the same bytes: the same coderange */
         slots[1] = (korb_value)r;
         need_initcopy = true;
     } else if (KORB_ARRAY_P(v)) {

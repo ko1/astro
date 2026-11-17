@@ -317,11 +317,12 @@ enum korb_obj_type {
 #define KORB_STR_ENC(v)     korb_str_enc_of((korb_value)(uintptr_t)KORB_SC(v))   /* v read once (korb_str_enc_of below KorbString) */
 #define KORB_STR_ENC_SET(v, idx) do { AroObjectHeader *h__ = (AroObjectHeader *)(uintptr_t)KORB_SC(v); \
     const uint32_t i__ = (uint32_t)(idx); \
+    const uint32_t cr__ = korb_str_enc_of((korb_value)(uintptr_t)h__) == i__ ? 0u : KORB_STR_CR_MASK;   /* the same encoding keeps the coderange */ \
     h__->flags = (uint16_t)((h__->flags & ~(KORB_STR_ENC_MASK | KORB_STR_ENC_HI_MASK | KORB_STR_ENC_HI2)) | \
                             ((i__ << KORB_STR_ENC_SHIFT) & KORB_STR_ENC_MASK) | \
                             ((i__ << 4) & KORB_STR_ENC_HI_MASK) | ((i__ << 6) & KORB_STR_ENC_HI2)); \
     KorbString *s__ = (KorbString *)(uintptr_t)h__; \
-    s__->capa_enc = (s__->capa_enc & ~(KORB_STR_CAPA_ENCBIT | KORB_STR_CR_MASK)) | ((i__ << 25) & KORB_STR_CAPA_ENCBIT); } while (0)
+    s__->capa_enc = (s__->capa_enc & ~(KORB_STR_CAPA_ENCBIT | cr__)) | ((i__ << 25) & KORB_STR_CAPA_ENCBIT); } while (0)
 /* the buffer capacity, without the encoding bit that shares the field */
 #define KORB_STR_CAPA(s)        ((s)->capa_enc & KORB_STR_CAPA_MAX)
 #define KORB_STR_CAPA_SET(s, n) ((s)->capa_enc = ((s)->capa_enc & (KORB_STR_CAPA_ENCBIT | KORB_STR_CR_MASK)) | ((uint32_t)(n) & KORB_STR_CAPA_MAX))
