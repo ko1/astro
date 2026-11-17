@@ -607,10 +607,16 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         need_initcopy = true;
     } else if (KORB_ARRAY_P(v)) {
         uint32_t n = VAL2ARY(v)->len;
-        slots[1] = UNWRAP(korb_ary_new(c, slots + 1, n));
-        KorbArray *const da = VAL2ARY(slots[1]);
-        ARO_STORE_BULK(c, korb_ary_owner(da), korb_ary_ptr(da), korb_ary_ptr(VAL2ARY(KORB_REF_GET(self))), n);
-        da->len = n;
+#if KORB_ARY_SHARE
+        if (n >= KORB_ARY_SHARE_MIN) slots[1] = UNWRAP(korb_ary_view_new(c, slots + 1, self, 0, n));   /* ARYSHARE: the first write copies */
+        else
+#endif
+        {
+            slots[1] = UNWRAP(korb_ary_new(c, slots + 1, n));
+            KorbArray *const da = VAL2ARY(slots[1]);
+            ARO_STORE_BULK(c, korb_ary_owner(da), korb_ary_ptr(da), korb_ary_ptr(VAL2ARY(KORB_REF_GET(self))), n);
+            da->len = n;
+        }
         need_initcopy = true;
     } else if (KORB_HASH_P(v)) {
         slots[1] = UNWRAP(korb_hash_copy_table(c, slots + 1, self));
@@ -877,8 +883,10 @@ static RESULT korb_m_obj_clone(CTX *c, korb_value *slots, korb_ref self, korb_sl
         CHECK(korb_clone_singleton(c, slots, self));
         r.value = slots[1]; sv2 = KORB_REF_GET(self);     /* the singleton copy allocates */
     }
-    if (((fmode == 1) || (fmode == -1 && self_frozen)) && AROH_IS_GC_OBJECT(r.value))
+    if (((fmode == 1) || (fmode == -1 && self_frozen)) && AROH_IS_GC_OBJECT(r.value)) {
         ((AroObjectHeader *)(uintptr_t)r.value)->flags |= KORB_FL_FROZEN;
+        if (KORB_ARRAY_P(r.value)) ((AroObjectHeader *)(uintptr_t)r.value)->flags &= (uint16_t)~KORB_FL_ARY_COW;   /* a shared copy (ARYSHARE) becomes really frozen, as #freeze does */
+    }
     /* #clone preserves chilled status (a plain clone of a literal is still a
      * literal as far as the warning is concerned); an explicit freeze: true
      * ends it, exactly as #freeze does. */
