@@ -1446,8 +1446,8 @@ static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (univ_after && ok && KORB_STRING_P(r.value)) {
             KorbString *const ts = VAL2STR(r.value);
             uint8_t skip = 0;
-            ts->len = korb_univ_nl_inplace(korb_str_ptr(ts), ts->len, &skip);
-            korb_str_ptr(ts)[ts->len] = '\0';
+            korb_str_set_len(ts, korb_univ_nl_inplace(korb_str_ptr_w(ts), ts->len, &skip));
+            korb_str_ptr_w(ts)[ts->len] = '\0';
         }
     }
     return r;

@@ -213,7 +213,7 @@ static RESULT korb_io_fill_buf(CTX *c, korb_value *slots, korb_ref dst, korb_sli
 /* Empty a String buffer argument, keeping its own encoding (CRuby clears the
  * caller's buffer before a read can fail). */
 static void korb_io_clear_buf(korb_value bufv) {
-    if (KORB_STRING_P(bufv)) VAL2STR(bufv)->len = 0;
+    if (KORB_STRING_P(bufv)) korb_str_set_len(VAL2STR(bufv), 0);
 }
 /* rb_str_locktmp on the caller's buffer while a read parks: another thread's mutation raises "temporarily locked" */
 static bool korb_io_buf_lock(korb_value bufv) {
@@ -834,7 +834,7 @@ static RESULT korb_io_read_bytes(CTX *c, korb_value *slots, KorbIORep *rep, uint
             size_t chunk = want - len;
             if (!rep->nonblk) { const RESULT wr = korb_io_slow_wait(c, slots + 1, rep, &chunk); if (UNLIKELY(wr.state != KORB_NORMAL)) KORB_RB_FAIL(wr); }
             KorbString *const s = VAL2STR(KORB_REF_GET(sref));
-            const ssize_t n0 = read(rep->fd, korb_str_ptr(s) + len, chunk);
+            const ssize_t n0 = read(rep->fd, korb_str_ptr_w(s) + len, chunk);
             const ssize_t n = (n0 < 0 && KORB_IO_DUPLEX_EOF(rep)) ? 0 : n0;
             if (n < 0) {
                 if (errno == EINTR) continue;
@@ -850,7 +850,7 @@ static RESULT korb_io_read_bytes(CTX *c, korb_value *slots, KorbIORep *rep, uint
             }
             if (n == 0) { rep->eof = 1; break; }
             len += (uint32_t)n;
-            VAL2STR(KORB_REF_GET(sref))->len = len;                /* re-derive: park may have moved it */
+            korb_str_set_len(VAL2STR(KORB_REF_GET(sref)), len);                /* re-derive: park may have moved it */
             continue;
         }
         const uint32_t avail = korb_io_fill_p(c, slots + 1, rep, &err);   /* may park → may GC */
@@ -858,14 +858,14 @@ static RESULT korb_io_read_bytes(CTX *c, korb_value *slots, KorbIORep *rep, uint
         if (avail == 0) break;
         const uint32_t take = (want - len) < avail ? (want - len) : avail;
         KorbString *const s = VAL2STR(KORB_REF_GET(sref));   /* re-derive: the fill may have moved it */
-        memcpy(korb_str_ptr(s) + len, rep->rbuf + rep->rpos, take);
+        memcpy(korb_str_ptr_w(s) + len, rep->rbuf + rep->rpos, take);
         rep->rpos += take;
         len += take;
-        s->len = len;
+        korb_str_set_len(s, len);
     }
     KorbString *const s = VAL2STR(KORB_REF_GET(sref));
-    s->len = len;                                         /* shrink in place; capa stays */
-    korb_str_ptr(s)[len] = '\0';
+    korb_str_set_len(s, len);                                         /* shrink in place; capa stays */
+    korb_str_ptr_w(s)[len] = '\0';
     *got_out = len;
     return RESULT_OK(KORB_REF_GET(sref));
     #undef KORB_RB_FAIL
@@ -888,14 +888,14 @@ static RESULT korb_io_read_all_bytes(CTX *c, korb_value *slots, KorbIORep *rep) 
         /* keep s->len in step: korb_str_ensure's grow copies only s->len bytes,
            so a stale 0 here would drop everything read so far. */
         KorbString *const s = korb_str_ensure(c, slots + 1, sref, len + avail);
-        memcpy(korb_str_ptr(s) + len, rep->rbuf + rep->rpos, avail);
+        memcpy(korb_str_ptr_w(s) + len, rep->rbuf + rep->rpos, avail);
         rep->rpos += avail;
         len += avail;
-        s->len = len;
+        korb_str_set_len(s, len);
     }
     KorbString *s = VAL2STR(KORB_REF_GET(sref));
-    s->len = len;
-    korb_str_ptr(s)[len] = '\0';
+    korb_str_set_len(s, len);
+    korb_str_ptr_w(s)[len] = '\0';
     return RESULT_OK(KORB_REF_GET(sref));
 }
 
@@ -1299,7 +1299,7 @@ static RESULT korb_io_apply_newline(CTX *c, korb_value *slots, korb_value v, int
     KorbString *const r = korb_str_alloc(c, slots + 1, s->len + (nl == 1 ? nlf : 0));
     s = VAL2STR(slots[0]);
     const char *const src = korb_str_ptr(s);
-    char *const out = korb_str_ptr(r);
+    char *const out = korb_str_ptr_w(r);
     uint32_t o = 0;
     for (uint32_t k = 0; k < s->len; k++) {
         if (src[k] != hit) { out[o++] = src[k]; continue; }
@@ -1307,8 +1307,8 @@ static RESULT korb_io_apply_newline(CTX *c, korb_value *slots, korb_value v, int
         if (nl == 1) out[o++] = '\r';
         out[o++] = (nl == 1) ? '\n' : '\r';
     }
-    r->len = o;
-    korb_str_ptr(r)[o] = '\0';
+    korb_str_set_len(r, o);
+    korb_str_ptr_w(r)[o] = '\0';
     KORB_STR_ENC_SET((korb_value)r, KORB_STR_ENC(slots[0]));
     return RESULT_OK((korb_value)r);
 }
@@ -1601,7 +1601,7 @@ static RESULT korb_m_io_read(CTX *c, korb_value *slots, korb_ref self, korb_slic
     }
     if (KORB_REF_GET(bufref) == KORB_NIL)
         return eof ? RESULT_OK(KORB_NIL) : RESULT_OK(slots[1]);
-    VAL2STR(KORB_REF_GET(bufref))->len = 0;            /* replace the buffer's contents */
+    korb_str_set_len(VAL2STR(KORB_REF_GET(bufref)), 0);            /* replace the buffer's contents */
     if (!eof) CHECK(korb_str_append_str(c, slots + 2, bufref, KORB_REF_AT(&slots[1])));
     /* a bounded read leaves the buffer's own encoding alone, and so does hitting
      * EOF; an unbounded read takes the encoding of what it read (ruby-lang #20416) */
@@ -1694,10 +1694,10 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
             if (hit) take = (uint32_t)(hit - at) + sp->len;
         }
         KorbString *s = korb_str_ensure(c, slots + 1, sref, len + take);   /* may GC; rep is libc-stable */
-        memcpy(korb_str_ptr(s) + len, rep->rbuf + rep->rpos, take);
+        memcpy(korb_str_ptr_w(s) + len, rep->rbuf + rep->rpos, take);
         rep->rpos += take;
         len += take;
-        s->len = len;
+        korb_str_set_len(s, len);
         if (!la->slurp) {
             const KorbString *const sp = VAL2STR(KORB_REF_GET(sepref));
             const uint32_t sl = sp->len;
@@ -1733,8 +1733,8 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
             if (avail == 0) break;
             const uint32_t take = need < avail ? need : avail;
             KorbString *const s2 = korb_str_ensure(c, slots + 1, sref, len + take);
-            memcpy(korb_str_ptr(s2) + len, rep->rbuf + rep->rpos, take);
-            rep->rpos += take; len += take; need -= take; s2->len = len;
+            memcpy(korb_str_ptr_w(s2) + len, rep->rbuf + rep->rpos, take);
+            rep->rpos += take; len += take; need -= take; korb_str_set_len(s2, len);
         }
     } else if (la->limit >= 0 && len == (uint32_t)la->limit && la->mbenc != NULL) {
         for (int guard = 0; guard < 8; guard++) {           /* at most a few bytes: the last character's tail */
@@ -1746,8 +1746,8 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
             if (UNLIKELY(err.state != KORB_NORMAL)) return err;
             if (avail == 0) break;
             KorbString *const s2 = korb_str_ensure(c, slots + 1, sref, len + 1);
-            korb_str_ptr(s2)[len] = rep->rbuf[rep->rpos];
-            rep->rpos += 1; len += 1; s2->len = len;
+            korb_str_ptr_w(s2)[len] = rep->rbuf[rep->rpos];
+            rep->rpos += 1; len += 1; korb_str_set_len(s2, len);
         }
     } else if (la->limit >= 0 && len == (uint32_t)la->limit) {
         /* a byte limit must not split a character: take the continuation bytes of
@@ -1771,8 +1771,8 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
                 if (take > avail) take = avail;
                 if (take > 16 - (len - base_len)) take = 16 - (len - base_len);
                 KorbString *const s2 = korb_str_ensure(c, slots + 1, sref, len + take);
-                memcpy(korb_str_ptr(s2) + len, rep->rbuf + rep->rpos, take);
-                rep->rpos += take; len += take; have += take; s2->len = len;
+                memcpy(korb_str_ptr_w(s2) + len, rep->rbuf + rep->rpos, take);
+                rep->rpos += take; len += take; have += take; korb_str_set_len(s2, len);
                 more = true;
             }
         }
@@ -1808,8 +1808,8 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
         }
     }
     KorbString *const s = VAL2STR(KORB_REF_GET(sref));
-    s->len = len;
-    korb_str_ptr(s)[len] = '\0';
+    korb_str_set_len(s, len);
+    korb_str_ptr_w(s)[len] = '\0';
     return RESULT_OK(KORB_REF_GET(sref));
 }
 
@@ -3108,7 +3108,7 @@ static RESULT korb_m_io_sysread(CTX *c, korb_value *slots, korb_ref self, korb_s
         /* re-derive each round: the park below may GC and move the String.
            read(2) itself allocates nothing, so the borrow is safe up to it. */
         KorbString *const sb = VAL2STR(slots[0]);
-        r = read(rep->fd, korb_str_ptr(sb), (size_t)want);
+        r = read(rep->fd, korb_str_ptr_w(sb), (size_t)want);
         if (r < 0 && KORB_IO_DUPLEX_EOF(rep)) r = 0;
         if (r >= 0) break;
         if (errno == EINTR) continue;
@@ -3129,8 +3129,8 @@ static RESULT korb_m_io_sysread(CTX *c, korb_value *slots, korb_ref self, korb_s
         return korb_io_raise_eof(c, slots + 1);
     }
     KorbString *const s = VAL2STR(slots[0]);
-    s->len = (uint32_t)r;
-    korb_str_ptr(s)[r] = '\0';
+    korb_str_set_len(s, (uint32_t)r);
+    korb_str_ptr_w(s)[r] = '\0';
     KORB_STR_ENC_SET(slots[0], KORB_ENC_BINARY);
     if (KORB_SLICE_LEN(a) >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL) {   /* sysread(n, buf) fills and returns buf */
         korb_value bv = KORB_SLICE_GET(a, 1);
@@ -3148,8 +3148,8 @@ static RESULT korb_m_io_sysread(CTX *c, korb_value *slots, korb_ref self, korb_s
         korb_ref bref = KORB_REF_AT(&slots[1]);
         KORB_CHECK_FROZEN(c, slots + 2, KORB_REF_GET(bref));
         KorbString *const dst = korb_str_ensure(c, slots + 2, bref, (uint32_t)r);   /* may move slots[0] */
-        memcpy(korb_str_ptr(dst), korb_str_ptr(VAL2STR(slots[0])), (size_t)r);
-        dst->len = (uint32_t)r; korb_str_ptr(dst)[r] = '\0';   /* the buffer keeps its encoding (CRuby) */
+        memcpy(korb_str_ptr_w(dst), korb_str_ptr(VAL2STR(slots[0])), (size_t)r);
+        korb_str_set_len(dst, (uint32_t)r); korb_str_ptr_w(dst)[r] = '\0';   /* the buffer keeps its encoding (CRuby) */
         return RESULT_OK(KORB_REF_GET(bref));
     }
     return RESULT_OK(slots[0]);
@@ -3445,7 +3445,7 @@ static RESULT korb_m_io_pread(CTX *c, korb_value *slots, korb_ref self, korb_sli
     ssize_t r;
     do {
         KorbString *const sb = VAL2STR(slots[0]);                 /* re-derive: nothing allocs in between */
-        r = pread(rep->fd, korb_str_ptr(sb), (size_t)want, (off_t)off);
+        r = pread(rep->fd, korb_str_ptr_w(sb), (size_t)want, (off_t)off);
     } while (r < 0 && errno == EINTR);
     if (r < 0) return korb_raise_errno(c, slots + 1, errno, "pread", "");
     /* re-read the buffer argument: the alloc above may have moved it */
@@ -3455,8 +3455,8 @@ static RESULT korb_m_io_pread(CTX *c, korb_value *slots, korb_ref self, korb_sli
         return korb_io_raise_eof(c, slots + 1);
     }
     { KorbString *const s = VAL2STR(slots[0]);
-      s->len = (uint32_t)r;
-      korb_str_ptr(s)[r] = '\0'; }
+      korb_str_set_len(s, (uint32_t)r);
+      korb_str_ptr_w(s)[r] = '\0'; }
     if (bufv2 == KORB_NIL) return RESULT_OK(slots[0]);
     slots[1] = bufv2;                                             /* replace into the caller's buffer, keeping its encoding */
     if (UNLIKELY(!KORB_STRING_P(slots[1]))) {                     /* a buffer may be any #to_str object */

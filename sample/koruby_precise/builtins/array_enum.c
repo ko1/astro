@@ -1086,7 +1086,7 @@ static RESULT korb_m_ary_join(CTX *c, korb_value *slots, korb_ref self, korb_sli
             KorbString *const out = korb_str_alloc(c, slots + 2, (uint32_t)total);
             const KorbArray *const a2 = VAL2ARY(slots[1]);       /* re-read after the alloc */
             const korb_value *const it2 = korb_ary_ptr(a2);
-            char *dst = korb_str_ptr(out);
+            char *dst = korb_str_ptr_w(out);
             for (uint32_t k = 0; k < a2->len; k++) {
                 if (k != 0 && seplen != 0) { memcpy(dst, korb_str_ptr(VAL2STR(slots[0])), seplen); dst += seplen; }
                 const KorbString *const e = VAL2STR(it2[k]);

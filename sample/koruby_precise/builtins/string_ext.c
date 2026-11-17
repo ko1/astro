@@ -1214,7 +1214,7 @@ static RESULT korb_m_str_insert(CTX *c, korb_value *slots, korb_ref self, korb_s
     memcpy(out + boff, korb_str_ptr(VAL2STR(slots[1])), inn);
     memcpy(out + boff + inn, korb_str_ptr(s) + boff, s->len - boff);
     KorbString *ns = korb_str_ensure(c, slots, self, newlen);
-    memcpy(korb_str_ptr(ns), out, newlen); ns->len = newlen; korb_str_ptr(ns)[newlen] = '\0';
+    memcpy(korb_str_ptr_w(ns), out, newlen); korb_str_set_len(ns, newlen); korb_str_ptr_w(ns)[newlen] = '\0';
     free(out);
     KORB_STR_ENC_SET(KORB_REF_GET(self), renc);
     return RESULT_OK(KORB_REF_GET(self));
@@ -1329,10 +1329,10 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
     uint32_t newlen = (uint32_t)start + rn + suflen;
     if (KORB_SLICE_GET(a, repl_pos) != KORB_REF_GET(self)) {   /* EXPERIMENT BYTESPLICE: in place, only the suffix moves (protoboeuf: the whole buffer twice a submessage) */
         KorbString *const ns = korb_str_ensure(c, slots, self, newlen);   /* may GC: repl re-read from its rooted arg */
-        char *const p = korb_str_ptr(ns);
+        char *const p = korb_str_ptr_w(ns);
         memmove(p + start + rn, p + sufoff, suflen);
         memcpy(p + start, korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, repl_pos))) + roff, rn);
-        ns->len = newlen; p[newlen] = '\0';
+        korb_str_set_len(ns, newlen); p[newlen] = '\0';
         if (enc_ok) KORB_STR_ENC_SET(KORB_REF_GET(self), newenc);
         return RESULT_OK(KORB_REF_GET(self));
     }
@@ -1342,7 +1342,7 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
     memcpy(out + start, korb_str_ptr(VAL2STR(repl)) + roff, rn);
     memcpy(out + start + rn, korb_str_ptr(s) + sufoff, suflen);
     KorbString *ns = korb_str_ensure(c, slots, self, newlen);   /* may move; out is libc-stable */
-    memcpy(korb_str_ptr(ns), out, newlen); ns->len = newlen; korb_str_ptr(ns)[newlen] = '\0';
+    memcpy(korb_str_ptr_w(ns), out, newlen); korb_str_set_len(ns, newlen); korb_str_ptr_w(ns)[newlen] = '\0';
     free(out);
     if (enc_ok) KORB_STR_ENC_SET(KORB_REF_GET(self), newenc);
     return RESULT_OK(KORB_REF_GET(self));
@@ -1361,7 +1361,7 @@ static RESULT korb_m_str_copy_bytes(CTX *c, korb_value *slots, korb_ref self, ko
     if (!tmp) abort();
     memcpy(tmp, korb_str_ptr(VAL2STR(src)) + off, n);
     KorbString *const ns = korb_str_ensure(c, slots, self, n);
-    memcpy(korb_str_ptr(ns), tmp, n); ns->len = n; korb_str_ptr(ns)[n] = '\0';
+    memcpy(korb_str_ptr_w(ns), tmp, n); korb_str_set_len(ns, n); korb_str_ptr_w(ns)[n] = '\0';
     free(tmp);
     return RESULT_OK(KORB_REF_GET(self));
 }
@@ -1398,7 +1398,7 @@ static RESULT korb_m_str_setbyte(CTX *c, korb_value *slots, korb_ref self, korb_
     KorbString *s = VAL2STR(KORB_REF_GET(self));
     korb_sword_t idx = i; if (idx < 0) idx += s->len;
     if (UNLIKELY(idx < 0 || (uint32_t)idx >= s->len)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld out of string", (long)i);
-    korb_str_ptr(s)[idx] = (char)(b & 0xFF);
+    korb_str_ptr_w(s)[idx] = (char)(b & 0xFF);
     return RESULT_OK(KORB_SLICE_GET(a, 1));                /* returns the original value argument */
 }
 /* --- Ruby 4.1: the byte string as a bit vector ------------------------------
@@ -1521,7 +1521,7 @@ static RESULT korb_str_bit_write(CTX *c, korb_value *slots, korb_ref self, korb_
         KORB_STR_MODIFY(c, slots, self);
         KorbString *const s = VAL2STR(KORB_REF_GET(self));
         if (beg / 8 >= (uint64_t)s->len) return korb_raise(c, slots, KORB_E_INDEX, 0, "bit index out of range");
-        korb_str_bit_apply((unsigned char *)&korb_str_ptr(s)[beg >> 3], KORB_STR_BITMASK(beg, lsb), op);
+        korb_str_bit_apply((unsigned char *)&korb_str_ptr_w(s)[beg >> 3], KORB_STR_BITMASK(beg, lsb), op);
         return RESULT_OK(KORB_REF_GET(self));
     }
     if (is_range) {
@@ -1541,7 +1541,7 @@ static RESULT korb_str_bit_write(CTX *c, korb_value *slots, korb_ref self, korb_
     }
     if (beg > total || len > total - beg) return korb_raise(c, slots, KORB_E_INDEX, 0, "bit range out of range");
     if (len == 0) return RESULT_OK(KORB_REF_GET(self));
-    unsigned char *const p = (unsigned char *)korb_str_ptr(s);
+    unsigned char *const p = (unsigned char *)korb_str_ptr_w(s);
     const uint64_t last = beg + len - 1, fb = beg / 8, lb = last / 8;
     if (fb == lb) {
         korb_str_bit_apply(p + fb, korb_str_bit_mask((unsigned)(beg & 7), (unsigned)(last & 7), lsb), op);
@@ -1618,7 +1618,7 @@ static RESULT korb_str_bitwise(CTX *c, korb_value *slots, korb_ref self, korb_sl
     }
     if (in_place) {
         KORB_CHECK_FROZEN(c, slots + 2, slots[0]);
-        unsigned char *const d = (unsigned char *)korb_str_ptr(VAL2STR(slots[0]));
+        unsigned char *const d = (unsigned char *)korb_str_ptr_w(VAL2STR(slots[0]));
         const unsigned char *const o = (op == 3) ? NULL : (const unsigned char *)korb_str_ptr(VAL2STR(slots[1]));
         for (uint32_t i = 0; i < n; i++)
             d[i] = (unsigned char)(op == 0 ? (d[i] & o[i]) : op == 1 ? (d[i] | o[i]) : op == 2 ? (d[i] ^ o[i]) : (unsigned char)~d[i]);
@@ -2168,8 +2168,8 @@ static RESULT korb_m_str_undump(CTX *c, korb_value *slots, korb_ref self, korb_s
         enc = korb_enc_index_pub(c->vm, ename);
     }
     KorbString *r = korb_str_alloc(c, slots, olen);   /* may move; out is libc-stable */
-    memcpy(korb_str_ptr(r), out, olen); free(out);
-    korb_str_ptr(r)[olen] = '\0'; r->len = olen;
+    memcpy(korb_str_ptr_w(r), out, olen); free(out);
+    korb_str_ptr_w(r)[olen] = '\0'; korb_str_set_len(r, olen);
     KORB_STR_ENC_SET((korb_value)r, enc);
     return RESULT_OK((korb_value)r);
     #undef UNDUMP_FAIL
@@ -2241,7 +2241,7 @@ static RESULT korb_str_pad(CTX *c, korb_value *slots, korb_ref self, korb_slice 
     KorbString *const r = korb_str_alloc(c, slots + 1, olen);   /* may move self and the pad (slots[0]) */
     s = VAL2STR(KORB_REF_GET(self));
     if (padstr) pb = korb_str_ptr(VAL2STR(slots[0]));
-    char *p = korb_str_pad_fill(c, penc, pb, pl, left, korb_str_ptr(r));
+    char *p = korb_str_pad_fill(c, penc, pb, pl, left, korb_str_ptr_w(r));
     memcpy(p, korb_str_ptr(s), s->len);
     korb_str_pad_fill(c, penc, pb, pl, right, p + s->len);
     KORB_STR_ENC_SET((korb_value)r, renc);

@@ -1106,8 +1106,8 @@ rb_str_new(const char *ptr, long len)
     if (len < 0) kcx_throw(c, kcx_raise_c(c, KORB_E_ARGUMENT, "negative string size (or size too big)"));
     korb_value *const s = kcx_slots(c);
     KorbString *const str = korb_str_alloc(c, s, (uint32_t)len);
-    if (ptr) memcpy(korb_str_ptr(str), ptr, (size_t)len);
-    else memset(korb_str_ptr(str), 0, (size_t)len);
+    if (ptr) memcpy(korb_str_ptr_w(str), ptr, (size_t)len);
+    else memset(korb_str_ptr_w(str), 0, (size_t)len);
     KORB_STR_ENC_SET((korb_value)str, KORB_ENC_BINARY);   /* CRuby: rb_str_new is ASCII-8BIT */
     return W((korb_value)str);
 }
@@ -1124,8 +1124,8 @@ rb_str_buf_new(long capa)
 {
     CTX *const c = kcx_c();
     KorbString *const str = korb_str_alloc(c, kcx_slots(c), (uint32_t)(capa > 0 ? capa : 0));
-    str->len = 0;
-    korb_str_ptr(str)[0] = '\0';
+    korb_str_set_len(str, 0);
+    korb_str_ptr_w(str)[0] = '\0';
     KORB_STR_ENC_SET((korb_value)str, KORB_ENC_BINARY);
     return W((korb_value)str);
 }
@@ -1191,17 +1191,17 @@ rb_str_resize(KVALUE str, long len)
     korb_value *const s = kcx_slots(c);
     s[0] = K(str);
     KorbString *const x = korb_str_ensure(c, s + 1, KORB_REF_AT(&s[0]), (uint32_t)len);
-    if ((uint32_t)len > x->len) memset(korb_str_ptr(x) + x->len, 0, (size_t)len - x->len);
-    x->len = (uint32_t)len;
-    korb_str_ptr(x)[len] = '\0';
+    if ((uint32_t)len > x->len) memset(korb_str_ptr_w(x) + x->len, 0, (size_t)len - x->len);
+    korb_str_set_len(x, (uint32_t)len);
+    korb_str_ptr_w(x)[len] = '\0';
     return str;
 }
 KCX_API void
 rb_str_set_len(KVALUE str, long len)
 {
     KorbString *const x = VAL2STR(K(str));
-    x->len = (uint32_t)len;
-    korb_str_ptr(x)[len] = '\0';
+    korb_str_set_len(x, (uint32_t)len);
+    korb_str_ptr_w(x)[len] = '\0';
 }
 KCX_API KVALUE
 rb_check_string_type(KVALUE h)
@@ -1246,7 +1246,7 @@ KCX_API ARO_BORROW char *rb_string_ptr(KVALUE h)
     CTX *const c = kcx_c();
     korb_value *const cell = (korb_value *)(uintptr_t)h;
     KorbString *s = VAL2STR(*cell);
-    if ((void *)s->buf != (void *)s && aro_gc_pinned_p(s->buf)) return korb_str_ptr(s);
+    if ((void *)s->buf != (void *)s && aro_gc_pinned_p(s->buf)) return korb_str_ptr_w(s);   /* the extension may write */
     if (c->cext_top) kcx_frame_hold(c->cext_top, cell);       /* a root across the copy */
     korb_value *const slots = kcx_slots(c);
     c->slots_top = slots;
@@ -1257,7 +1257,7 @@ KCX_API ARO_BORROW char *rb_string_ptr(KVALUE h)
     s = VAL2STR(*cell);                                       /* the alloc may have collected */
     memcpy((char *)nb + KORB_STR_DATA_OFF, korb_str_ptr(s), (size_t)s->len + 1);
     ARO_STORE(c, s, (korb_value *)(uintptr_t)&s->buf, (korb_value)(uintptr_t)nb);
-    return korb_str_ptr(s);
+    return korb_str_ptr_w(s);
 }
 KCX_API long rb_string_len(KVALUE h) { return (long)VAL2STR(K(h))->len; }
 
@@ -3409,7 +3409,7 @@ rb_integer_unpack(const void *words, size_t numwords, size_t wordsize, size_t na
     return r;
 }
 
-KCX_API void rb_str_modify(KVALUE str) { rb_check_frozen(str); }
+KCX_API void rb_str_modify(KVALUE str) { rb_check_frozen(str); KORB_STR_CR_SET(VAL2STR(K(str)), KORB_STR_CR_UNKNOWN); }   /* about to write (CRuby clears the coderange too) */
 KCX_API void
 rb_str_modify_expand(KVALUE str, long expand)
 {

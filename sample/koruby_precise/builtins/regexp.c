@@ -1586,7 +1586,7 @@ static RESULT korb_m_re_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slic
         slots[1] = VAL2RE(slots[0])->to_s;
         const uint32_t n = VAL2STR(slots[1])->len;
         KorbString *const s = korb_str_alloc(c, slots + 2, n);
-        memcpy(korb_str_ptr(s), korb_str_ptr(VAL2STR(slots[1])), n);   /* re-read after the alloc */
+        memcpy(korb_str_ptr_w(s), korb_str_ptr(VAL2STR(slots[1])), n);   /* re-read after the alloc */
         KORB_STR_ENC_SET((korb_value)s, KORB_STR_ENC(slots[1]));
         return RESULT_OK((korb_value)s);
     }
@@ -2121,7 +2121,7 @@ static RESULT korb_re_scan_elem(CTX *c, korb_value *slots, korb_value subj, korb
     if (m->n_groups == 0) {
         slots[0] = subj; const uint32_t ml = (uint32_t)(m->ends[0] - m->starts[0]);
         KorbString *r = korb_str_alloc(c, slots + 1, ml);
-        memcpy(korb_str_ptr(r), korb_str_ptr(VAL2STR(slots[0])) + m->starts[0], ml);
+        memcpy(korb_str_ptr_w(r), korb_str_ptr(VAL2STR(slots[0])) + m->starts[0], ml);
         KORB_STR_ENC_SET((korb_value)r, KORB_STR_ENC(slots[0]));   /* result keeps self's encoding */
         return RESULT_OK((korb_value)r);
     }
@@ -2512,7 +2512,7 @@ RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, 
     if (!in_place) return nr;
     slots[3] = nr.value; const KorbString *res = VAL2STR(slots[3]); const uint32_t w = res->len;
     KorbString *s2 = korb_str_ensure(c, slots + 4, self, w); res = VAL2STR(slots[3]);
-    memcpy(korb_str_ptr(s2), korb_str_ptr(res), w); s2->len = w; korb_str_ptr(s2)[w] = '\0';
+    memcpy(korb_str_ptr_w(s2), korb_str_ptr(res), w); korb_str_set_len(s2, w); korb_str_ptr_w(s2)[w] = '\0';
     if (replaced) KORB_STR_ENC_SET(KORB_REF_GET(self), renc);   /* gsub! widens self's encoding too */
     return RESULT_OK(replaced ? KORB_REF_GET(self) : KORB_NIL);
 }

@@ -985,8 +985,10 @@ korb_shl_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, struct
         const uint32_t enc = KORB_STR_ENC(l);
         if (!(((const AroObjectHeader *)(uintptr_t)l)->flags & KORB_FL_FROZEN) && s->len < KORB_STR_CAPA(s) &&
             ((enc == KORB_ENC_BINARY && v <= 255) || (v <= 127 && (enc == KORB_ENC_UTF8 || enc == KORB_ENC_USASCII)))) {
-            char *const d = korb_str_ptr(s);
-            d[s->len++] = (char)(uint8_t)v; d[s->len] = '\0';
+            char *const d = korb_str_ptr_keep(s);   /* a byte <= 127 keeps any coderange; a BINARY high byte drops it */
+            if (v > 127) KORB_STR_CR_SET(s, KORB_STR_CR_UNKNOWN);
+            const uint32_t n0 = s->len;
+            d[n0] = (char)(uint8_t)v; d[n0 + 1] = '\0'; korb_str_len_keep(s, n0 + 1);
             return RESULT_OK(l);
         }
     }
@@ -1030,9 +1032,10 @@ korb_shl_generic_rest(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, s
             const KorbString *const o = VAL2STR(rhs);
             const uint32_t n = o->len;
             if (LIKELY(KORB_STR_ENC((korb_value)s) == KORB_STR_ENC(rhs) && s->len + n <= KORB_STR_CAPA(s))) {
-                char *const d = korb_str_ptr(s) + s->len;
+                char *const d = korb_str_ptr_keep(s) + s->len;
                 memcpy(d, korb_str_ptr(o), n);
-                s->len += n; d[n] = '\0';
+                korb_str_len_keep(s, s->len + n); d[n] = '\0';
+                KORB_STR_CR_SET(s, korb_str_cr_cat(KORB_STR_CR(s), KORB_STR_CR(o)));
                 return RESULT_OK((korb_value)s);
             }
         }
@@ -3543,10 +3546,10 @@ KORB_SDI_DEFX(GETBYTE, 1, KORB_SDI_KL_STR, 1, {
 })
 KORB_SDI_DEFX(SETBYTE, 2, KORB_SDI_KL_STR, 1, {
     if (FIXNUM_P(a0) && FIXNUM_P(a1) && !(((const AroObjectHeader *)(uintptr_t)r)->flags & KORB_FL_FROZEN)) {
-        const KorbString *const s = VAL2STR(r);
+        KorbString *const s = VAL2STR(r);
         korb_sword_t x = FIX2LONG(a0);
         if (x < 0) x += (korb_sword_t)s->len;
-        if ((uintptr_t)x < s->len) { korb_str_ptr(s)[x] = (char)(FIX2LONG(a1) & 0xFF); return RESULT_OK(a1); }
+        if ((uintptr_t)x < s->len) { korb_str_ptr_w(s)[x] = (char)(FIX2LONG(a1) & 0xFF); return RESULT_OK(a1); }
     }
 })
 KORB_SDI_DEF(EQUAL_P, 1, { return KORB_SDI_BOOL(r == a0); })

@@ -301,7 +301,14 @@ enum korb_obj_type {
 #define KORB_STR_ENC_HI_MASK 0x0180u
 #define KORB_STR_ENC_HI2     0x0800u
 #define KORB_STR_CAPA_ENCBIT 0x80000000u
-#define KORB_STR_CAPA_MAX    0x7fffffffu
+/* bits 29-30 of capa_enc: the coderange (CRuby's ENC_CODERANGE), 0 = not known.  Cleared by every byte write
+ * (korb_str_ptr_w), length change (korb_str_set_len) and encoding change; codeql/str_write_cr.ql holds the line. */
+#define KORB_STR_CR_MASK     0x60000000u
+#define KORB_STR_CR_UNKNOWN  0x00000000u
+#define KORB_STR_CR_7BIT     0x20000000u
+#define KORB_STR_CR_VALID    0x40000000u
+#define KORB_STR_CR_BROKEN   0x60000000u
+#define KORB_STR_CAPA_MAX    0x1fffffffu   /* 512 MiB: the top 3 bits are the encoding bit and the coderange */
 #define KORB_STR_ENC_MAX    128u
 #define KORB_ENC_UTF8       0u
 #define KORB_ENC_USASCII    1u
@@ -314,10 +321,12 @@ enum korb_obj_type {
                             ((i__ << KORB_STR_ENC_SHIFT) & KORB_STR_ENC_MASK) | \
                             ((i__ << 4) & KORB_STR_ENC_HI_MASK) | ((i__ << 6) & KORB_STR_ENC_HI2)); \
     KorbString *s__ = (KorbString *)(uintptr_t)h__; \
-    s__->capa_enc = (s__->capa_enc & ~KORB_STR_CAPA_ENCBIT) | ((i__ << 25) & KORB_STR_CAPA_ENCBIT); } while (0)
+    s__->capa_enc = (s__->capa_enc & ~(KORB_STR_CAPA_ENCBIT | KORB_STR_CR_MASK)) | ((i__ << 25) & KORB_STR_CAPA_ENCBIT); } while (0)
 /* the buffer capacity, without the encoding bit that shares the field */
 #define KORB_STR_CAPA(s)        ((s)->capa_enc & KORB_STR_CAPA_MAX)
-#define KORB_STR_CAPA_SET(s, n) ((s)->capa_enc = ((s)->capa_enc & KORB_STR_CAPA_ENCBIT) | ((uint32_t)(n) & KORB_STR_CAPA_MAX))
+#define KORB_STR_CAPA_SET(s, n) ((s)->capa_enc = ((s)->capa_enc & (KORB_STR_CAPA_ENCBIT | KORB_STR_CR_MASK)) | ((uint32_t)(n) & KORB_STR_CAPA_MAX))
+#define KORB_STR_CR(s)          ((s)->capa_enc & KORB_STR_CR_MASK)
+#define KORB_STR_CR_SET(s, cr)  ((s)->capa_enc = ((s)->capa_enc & ~KORB_STR_CR_MASK) | (uint32_t)(cr))
 /* single-byte encodings: 1 byte = 1 character.  US-ASCII / ASCII-8BIT always,
  * plus any "other" slot holding a single-byte encoding (Latin-1 family, KOI8,
  * Windows-125x, 8-bit code pages) — vm->str_enc_sb records which. */
@@ -1069,6 +1078,24 @@ static inline ARO_BORROW char *korb_str_ptr(const KorbString *s) {
     return (char *)(uintptr_t)s->buf + KORB_STR_DATA_OFF;
 }
 static inline ARO_BORROW char  *korb_str_data   (korb_value v)           { return korb_str_ptr(VAL2STR(v)); }
+/* the bytes for writing: the coderange is no longer known (reads take korb_str_ptr) */
+static inline ARO_BORROW char *korb_str_ptr_w(KorbString *s) {
+    s->capa_enc &= ~KORB_STR_CR_MASK;
+    return (char *)(uintptr_t)s->buf + KORB_STR_DATA_OFF;
+}
+static inline ARO_BORROW char *korb_str_data_w(korb_value v) { return korb_str_ptr_w(VAL2STR(v)); }
+/* the bytes / length for a writer that sets the coderange right itself (append fast paths); grep for these to audit */
+static inline ARO_BORROW char *korb_str_ptr_keep(KorbString *s) { return (char *)(uintptr_t)s->buf + KORB_STR_DATA_OFF; }
+static inline void korb_str_len_keep(KorbString *s, const uint32_t len) { s->len = len; }
+/* the coderange of a ++ b from theirs: 7bit only from two 7bit halves (VALID ++ VALID needs no char cut, but is not proved here) */
+static inline uint32_t korb_str_cr_cat(const uint32_t a, const uint32_t b) {
+    return (a == KORB_STR_CR_7BIT && b == KORB_STR_CR_7BIT) ? KORB_STR_CR_7BIT : KORB_STR_CR_UNKNOWN;
+}
+/* a new byte length: 7bit stays 7bit when it shrinks, otherwise the coderange is no longer known */
+static inline void korb_str_set_len(KorbString *s, const uint32_t len) {
+    if (!(len <= s->len && KORB_STR_CR(s) == KORB_STR_CR_7BIT)) s->capa_enc &= ~KORB_STR_CR_MASK;
+    s->len = len;
+}
 #define VAL2RANGE(v)       ((KorbRange *)(uintptr_t)KORB_SC(v))
 #define VAL2OBJ(v)         ((KorbObject *)(uintptr_t)KORB_SC(v))
 #define VAL2CLASS(v)       ((KorbClass *)(uintptr_t)KORB_SC(v))

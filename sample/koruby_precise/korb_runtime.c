@@ -186,7 +186,7 @@ korb_str_alloc_capa(CTX *c, korb_value *slots, const uint32_t len, const uint32_
         KorbString *const s = korb_alloc_nofill(c, slots, size, KORB_OBJ_STRING);
         s->len = len; s->capa_enc = (uint32_t)(size - KORB_STR_DATA_OFF - 1);   /* fresh: encoding index 0 */
         ARO_STORE(c, s, (korb_value *)(uintptr_t)&s->buf, (korb_value)(uintptr_t)s);
-        korb_str_ptr(s)[len] = '\0';
+        korb_str_ptr_w(s)[len] = '\0';
         return s;
     }
     if (UNLIKELY(capa > KORB_STR_CAPA_MAX)) { fprintf(stderr, "koruby_precise: String too long (%u bytes)\n", capa); abort(); }
@@ -196,7 +196,7 @@ korb_str_alloc_capa(CTX *c, korb_value *slots, const uint32_t len, const uint32_
     b = (KorbStrBuf *)(uintptr_t)KORB_REF_GET(bref);    /* re-read after GC */
     s->len = len; s->capa_enc = capa;                   /* encoding index 0 */
     ARO_STORE(c, s, (korb_value *)(uintptr_t)&s->buf, (korb_value)(uintptr_t)b);
-    korb_str_ptr(s)[len] = '\0';
+    korb_str_ptr_w(s)[len] = '\0';
     return s;
 }
 
@@ -204,7 +204,7 @@ RESULT
 korb_str_new(CTX *c, korb_value *slots, const char *bytes, uint32_t len)
 {
     KorbString *s = korb_str_alloc(c, slots, len);
-    memcpy(korb_str_ptr(s), bytes, len);
+    memcpy(korb_str_ptr_w(s), bytes, len);
     return RESULT_OK((korb_value)s);
 }
 
@@ -236,9 +236,9 @@ static RESULT
 korb_str_cat(CTX *c, korb_value *slots, korb_ref sref, const char *src, uint32_t n)
 {
     KorbString *s = korb_str_ensure(c, slots, sref, VAL2STR(KORB_REF_GET(sref))->len + n);
-    memcpy(korb_str_ptr(s) + s->len, src, n);
-    s->len += n;
-    korb_str_ptr(s)[s->len] = '\0';
+    memcpy(korb_str_ptr_w(s) + s->len, src, n);
+    korb_str_set_len(s, s->len + (n));
+    korb_str_ptr_w(s)[s->len] = '\0';
     return RESULT_OK(KORB_REF_GET(sref));
 }
 
@@ -1831,18 +1831,34 @@ korb_enc_ascii_compat_idx(const struct korb_vm *vm, uint32_t idx)
 }
 /* "ASCII-only" the way CRuby means it: 7-bit *and* in an ASCII-compatible
  * encoding (a UTF-16 string of ASCII bytes is not ASCII-only). */
-static bool korb_str_ascii_only_p(const struct korb_vm *vm, korb_value sv) {
-    if (!korb_enc_ascii_compat_idx(vm, KORB_STR_ENC(sv))) return false;
-    const KorbString *const s = VAL2STR(sv);
-    const unsigned char *const p = (const unsigned char *)korb_str_ptr(s);
+static bool korb_enc_bytes_valid(const struct korb_vm *vm, uint32_t enc, const char *bytes, uint32_t len);   /* fwd: builtins/transcode.c */
+/* the length of the 7-bit prefix of p[0, n) */
+static inline uint32_t korb_7bit_prefix(const unsigned char *const p, const uint32_t n) {
     uint32_t i = 0;
-    for (; i + 8 <= s->len; i += 8) {               /* a word at a time: join / concat scan every element (railsbench 0.3%) */
+    for (; i + 8 <= n; i += 8) {                     /* a word at a time: join / concat scan every element (railsbench 0.3%) */
         uint64_t w; memcpy(&w, p + i, 8);
-        if (w & 0x8080808080808080ull) return false;
+        if (w & 0x8080808080808080ull) break;
     }
-    for (; i < s->len; i++)
-        if (p[i] >= 0x80) return false;
-    return true;
+    for (; i < n; i++) if (p[i] >= 0x80) break;
+    return i;
+}
+/* The String's coderange, computed once and kept in capa_enc until a write drops it (CRuby's rb_enc_str_coderange).
+ * An ASCII-incompatible encoding is not cached: its 7-bit bytes are not ASCII characters. */
+static uint32_t korb_str_cr_scan(const struct korb_vm *vm, const korb_value sv) {
+    KorbString *const s = VAL2STR(sv);
+    const uint32_t known = KORB_STR_CR(s);
+    if (known != KORB_STR_CR_UNKNOWN) return known;
+    const uint32_t enc = KORB_STR_ENC(sv);
+    if (!korb_enc_ascii_compat_idx(vm, enc)) return KORB_STR_CR_UNKNOWN;
+    const unsigned char *const p = (const unsigned char *)korb_str_ptr(s);
+    const uint32_t a = korb_7bit_prefix(p, s->len);
+    const uint32_t cr = a == s->len ? KORB_STR_CR_7BIT
+                      : korb_enc_bytes_valid(vm, enc, (const char *)p + a, s->len - a) ? KORB_STR_CR_VALID : KORB_STR_CR_BROKEN;
+    KORB_STR_CR_SET(s, cr);
+    return cr;
+}
+static bool korb_str_ascii_only_p(const struct korb_vm *vm, korb_value sv) {
+    return korb_str_cr_scan(vm, sv) == KORB_STR_CR_7BIT;
 }
 /* CRuby's rb_str_comparable: whether byte-identical Strings in different
  * encodings still count as equal.  Only reached once the bytes match. */
@@ -1962,8 +1978,8 @@ korb_str_plus_room(CTX *c, korb_value *slots, korb_ref a, korb_ref b, const uint
     KorbString *s = korb_str_alloc_capa(c, slots, alen + blen, alen + blen + room);
     const KorbString *as = VAL2STR(KORB_REF_GET(a));   /* re-read: fixed up */
     const KorbString *bs = VAL2STR(KORB_REF_GET(b));
-    memcpy(korb_str_ptr(s), korb_str_ptr(as), alen);
-    memcpy(korb_str_ptr(s) + alen, korb_str_ptr(bs), blen);
+    memcpy(korb_str_ptr_w(s), korb_str_ptr(as), alen);
+    memcpy(korb_str_ptr_w(s) + alen, korb_str_ptr(bs), blen);
     /* result encoding: same enc → that; else the non-ASCII-only side's (US-ASCII
      * yields).  No shared encoding → Encoding::CompatibilityError. */
     uint32_t renc;
@@ -1986,7 +2002,7 @@ korb_str_repeat_ref(CTX *c, korb_value *slots, korb_ref src, korb_sword_t cnt, u
     const KorbString *ss = VAL2STR(KORB_REF_GET(src));
     KORB_STR_ENC_SET((korb_value)s, KORB_STR_ENC(KORB_REF_GET(src)));   /* the copy keeps the source's encoding */
     if (total == 0) return RESULT_OK((korb_value)s);          /* "" * huge and str * 0: the 0-byte payload must not take the memcpy below */
-    char *const dst = korb_str_ptr(s);
+    char *const dst = korb_str_ptr_w(s);
     if (len == 1) {                                      /* "\0" * 848640 was 848640 one-byte memcpy calls */
         memset(dst, korb_str_ptr(ss)[0], total);
         return RESULT_OK((korb_value)s);
@@ -2030,7 +2046,7 @@ static inline RESULT korb_str_interp_add(CTX *c, korb_value *slots, korb_ref are
                 }
                 char *const d = korb_str_ptr(s) + s->len;
                 memcpy(d, korb_str_ptr(o), n);
-                s->len += n; d[n] = '\0';
+                korb_str_set_len(s, s->len + (n)); d[n] = '\0';
                 return RESULT_OK((korb_value)s);
             }
         }
@@ -2045,7 +2061,7 @@ static inline RESULT korb_str_interp_add(CTX *c, korb_value *slots, korb_ref are
     if (owned >= 2) {   /* the first part of several starts the result in ITS encoding (CRuby's rb_str_concat_literals: no seed) */
         const uint32_t n = VAL2STR(KORB_REF_GET(pref))->len, est = owned - 2;   /* parse-time size estimate */
         KorbString *const s = korb_str_alloc_capa(c, slots, n, est > n ? est : n);
-        memcpy(korb_str_ptr(s), korb_str_ptr(VAL2STR(KORB_REF_GET(pref))), n);   /* re-read after the alloc */
+        memcpy(korb_str_ptr_w(s), korb_str_ptr(VAL2STR(KORB_REF_GET(pref))), n);   /* re-read after the alloc */
         KORB_STR_ENC_SET((korb_value)s, KORB_STR_ENC(KORB_REF_GET(pref)));
         return RESULT_OK((korb_value)s);
     }
@@ -22150,7 +22166,7 @@ static RESULT korb_html_escape_str(CTX *c, korb_value *slots, const bool keep) {
     /* EXPERIMENT CGIESC1: straight into the result (no malloc'd copy); the allocation may move the source */
     KorbString *const dst = korb_str_alloc(c, slots + 1, (uint32_t)(n + extra));
     const unsigned char *const restrict q = (const unsigned char *)korb_str_ptr(VAL2STR(slots[0]));
-    char *restrict d = korb_str_ptr(dst);
+    char *restrict d = korb_str_ptr_w(dst);
     if (extra == 0) memcpy(d, q, n);
     else
         for (uint32_t i = 0; i < n; i++)

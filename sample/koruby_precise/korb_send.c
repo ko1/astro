@@ -2546,7 +2546,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 slots[0] = slots[-1];                           /* root source across the alloc */
                 uint32_t len = VAL2STR(slots[0])->len;
                 KorbString *r = korb_str_alloc(c, slots + 1, len);
-                memcpy(korb_str_ptr(r), korb_str_ptr(VAL2STR(slots[0])), len);   /* re-read src (moved) */
+                memcpy(korb_str_ptr_w(r), korb_str_ptr(VAL2STR(slots[0])), len);   /* re-read src (moved) */
                 KORB_STR_ENC_SET((korb_value)r, KORB_STR_ENC(slots[0]));   /* String.new(str) keeps str's encoding */
                 return RESULT_OK((korb_value)r);
             }
@@ -2722,7 +2722,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                         slots[1] = slots[-(korb_sword_t)argc];
                         uint32_t len = VAL2STR(slots[1])->len;
                         KorbString *r = korb_str_alloc(c, slots + 2, len);
-                        memcpy(korb_str_ptr(r), korb_str_ptr(VAL2STR(slots[1])), len);
+                        memcpy(korb_str_ptr_w(r), korb_str_ptr(VAL2STR(slots[1])), len);
                         KORB_STR_ENC_SET((korb_value)r, KORB_STR_ENC(slots[1]));   /* copy keeps the source's encoding */
                         inst = (korb_value)r;
                     } else {

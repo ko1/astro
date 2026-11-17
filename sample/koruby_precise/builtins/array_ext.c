@@ -603,7 +603,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                   (void)any;
                   skip = n <= olen ? n : olen;
                   KorbString *const bs = VAL2STR(slots[1]);
-                  if (bs->len > skip) bs->len = (uint32_t)skip;          /* truncate to the offset */
+                  if (bs->len > skip) korb_str_set_len(bs, (uint32_t)skip);          /* truncate to the offset */
                   while (VAL2STR(slots[1])->len < skip) {                 /* … or NUL-pad up to it */
                       static const char z[64] = { 0 };
                       const uint32_t need = (uint32_t)skip - VAL2STR(slots[1])->len;
@@ -734,7 +734,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
                 while (vlen > 0) { const char ch = korb_str_ptr(VAL2STR(slots[1]))[si + vlen - 1]; if (ch == ' ' || ch == '\0') vlen--; else break; }
             }
             KorbString *r = korb_str_alloc(c, slots + 3, vlen);   /* may move slots[0..2] */
-            memcpy(korb_str_ptr(r), korb_str_ptr(VAL2STR(slots[1])) + si, vlen);   /* re-read subject */
+            memcpy(korb_str_ptr_w(r), korb_str_ptr(VAL2STR(slots[1])) + si, vlen);   /* re-read subject */
             slots[3] = (korb_value)r;
             KORB_STR_ENC_SET(slots[3], KORB_ENC_BINARY);          /* a/A/Z yield ASCII-8BIT */
             CHECK(korb_ary_push_val(c, slots + 4, res, slots[3]));
@@ -833,7 +833,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
             }
             #undef UU_CH
             KorbString *r = korb_str_alloc(c, slots + 3, olen);   /* may move slots; out is libc-stable */
-            memcpy(korb_str_ptr(r), out, olen); free(out);
+            memcpy(korb_str_ptr_w(r), out, olen); free(out);
             slots[3] = (korb_value)r;
             KORB_STR_ENC_SET(slots[3], KORB_ENC_BINARY);
             CHECK(korb_ary_push_val(c, slots + 4, res, slots[3]));
@@ -852,7 +852,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
                  * a NUL-terminated pointer → the whole string. */
                 const uint32_t take = (d == 'p' || star) ? plen : ((uint32_t)cnt < plen ? (uint32_t)cnt : plen);
                 KorbString *r = korb_str_alloc(c, slots + 3, take);       /* may move slots */
-                memcpy(korb_str_ptr(r), pd, take);
+                memcpy(korb_str_ptr_w(r), pd, take);
                 slots[3] = (korb_value)r;
                 CHECK(korb_ary_push_val(c, slots + 4, res, slots[3]));
             }
@@ -970,9 +970,9 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
             for (uint32_t k = 0; k < nbits; k++) {
                 const unsigned char byte = (unsigned char)korb_str_ptr(s)[si + k / 8];
                 const int bit = (d == 'B') ? ((byte >> (7 - (k % 8))) & 1) : ((byte >> (k % 8)) & 1);
-                korb_str_ptr(r)[k] = (char)('0' + bit);
+                korb_str_ptr_w(r)[k] = (char)('0' + bit);
             }
-            r->len = nbits; korb_str_ptr(r)[nbits] = '\0';
+            korb_str_set_len(r, nbits); korb_str_ptr_w(r)[nbits] = '\0';
             slots[3] = (korb_value)r;
             KORB_STR_ENC_SET(slots[3], KORB_ENC_USASCII);         /* bit strings are US-ASCII */
             CHECK(korb_ary_push_val(c, slots + 4, res, slots[3]));
@@ -986,9 +986,9 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
                 const unsigned char byte = (unsigned char)korb_str_ptr(s)[si + k / 2];
                 const int nib = (d == 'H') ? ((k % 2 == 0) ? (byte >> 4) : (byte & 0xF))
                                            : ((k % 2 == 0) ? (byte & 0xF) : (byte >> 4));
-                korb_str_ptr(r)[k] = "0123456789abcdef"[nib];
+                korb_str_ptr_w(r)[k] = "0123456789abcdef"[nib];
             }
-            r->len = nnib; korb_str_ptr(r)[nnib] = '\0';
+            korb_str_set_len(r, nnib); korb_str_ptr_w(r)[nnib] = '\0';
             slots[3] = (korb_value)r;
             KORB_STR_ENC_SET(slots[3], KORB_ENC_USASCII);         /* hex strings are US-ASCII */
             CHECK(korb_ary_push_val(c, slots + 4, res, slots[3]));
@@ -1034,7 +1034,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
             if (bad) { free(out); return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid base64"); }
             if (qn >= 2) { out[olen++] = (unsigned char)((quad[0] << 2) | (quad[1] >> 4)); if (qn >= 3) out[olen++] = (unsigned char)((quad[1] << 4) | (quad[2] >> 2)); }
             KorbString *r = korb_str_alloc(c, slots + 3, olen);   /* may move slots; out is libc-stable */
-            memcpy(korb_str_ptr(r), out, olen); free(out);
+            memcpy(korb_str_ptr_w(r), out, olen); free(out);
             slots[3] = (korb_value)r;
             KORB_STR_ENC_SET(slots[3], KORB_ENC_BINARY);          /* decoded payload is ASCII-8BIT */
             CHECK(korb_ary_push_val(c, slots + 4, res, slots[3]));
@@ -1064,7 +1064,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
             #undef KORB_HEXV
             memcpy(out + olen, qp + ss, s->len - ss); olen += s->len - ss;
             KorbString *r = korb_str_alloc(c, slots + 3, olen);   /* may move slots; out is libc-stable */
-            memcpy(korb_str_ptr(r), out, olen); free(out);
+            memcpy(korb_str_ptr_w(r), out, olen); free(out);
             slots[3] = (korb_value)r;
             KORB_STR_ENC_SET(slots[3], KORB_ENC_BINARY);          /* decoded payload is ASCII-8BIT */
             CHECK(korb_ary_push_val(c, slots + 4, res, slots[3]));
