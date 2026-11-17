@@ -219,6 +219,15 @@ mmap_region(size_t bytes)
     return p;
 }
 
+static unsigned
+young_knob(const char *const name, const unsigned dflt, const unsigned min)
+{
+    const char *const v = getenv(name);
+    const int n = v ? atoi(v) : (int)dflt;
+    return n < (int)min ? dflt : (unsigned)n;
+}
+
+
 void
 aro_gc_init(CTX *c)
 {
@@ -237,9 +246,10 @@ aro_gc_init(CTX *c)
     gc->young_limit   = young_active_base + gc->young_bytes;
     gc->young_log     = getenv("ARO_GC_YOUNG_LOG") != NULL;
     gc->young_fixed   = getenv("ARO_GC_YOUNG_FIXED") != NULL;
-    gc->young_grow_div   = getenv("ARO_GC_YOUNG_GROW")     ? (unsigned)atoi(getenv("ARO_GC_YOUNG_GROW"))     : 2;
-    gc->young_shrink_div = getenv("ARO_GC_YOUNG_SHRINK")   ? (unsigned)atoi(getenv("ARO_GC_YOUNG_SHRINK"))   : 8;
-    gc->young_shrink_n   = getenv("ARO_GC_YOUNG_SHRINK_N") ? (unsigned)atoi(getenv("ARO_GC_YOUNG_SHRINK_N")) : 4;
+    /* 4 / 16 / 8: sp4 2026-11-17 (trials/2026-11-17-koruby-young-adaptive); 2 / 8 / 4 was slower on hexapdf */
+    gc->young_grow_div   = young_knob("ARO_GC_YOUNG_GROW", 4, 1);
+    gc->young_shrink_div = young_knob("ARO_GC_YOUNG_SHRINK", 16, 1);
+    gc->young_shrink_n   = young_knob("ARO_GC_YOUNG_SHRINK_N", 8, 0);
 
     tenured_base     = mmap_region(TENURED_BYTES);
     tenured_top      = tenured_base;

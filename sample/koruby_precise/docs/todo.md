@@ -417,8 +417,12 @@ CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、�
   削除は詰め直しなので、墓標（pair を回すループが飛ばす印）か、索引の整数を直さずに済む並びにする。
 - String#[i]（ASCII の文字列でも伸び 15、2.5 万で 20 倍）。`ascii_only?` を先に呼んでも変わらないので、ASCII の印ではなく
   添字までのたどり方（未確認）。String#[]= を添字で回す（16、65 倍）、String#index(pat, pos) を pos を進めて回す（16、101 倍）も
-  同じ根と見ている。ASCII なら O(1)、UTF-8 は文字位置の索引（一定間隔の文字→バイトの表）を文字列に持たせれば CRuby より速くなる
-  （CRuby も UTF-8 の s[i] は先頭からたどる: `str [i] utf8 mixed` は両方とも伸び 15.5）。
+  同じ根と見ている。koruby の文字列は 7bit かどうかを覚えていない（`korb_str_ascii_only_p` は毎回全バイトを見る、11/17 確認）。
+  案: CRuby の coderange と同じ 4 状態（未知 / 7bit / VALID / BROKEN）をヘッダの flag に持ち、書き換えで未知に戻す。7bit なら添字は O(1)。
+  UTF-8 は CRuby と同じく先頭からたどる（CRuby も伸び 15.5）が、CRuby の UTF-8 専用の道（string.c の `str_utf8_nth` / `enc_strlen`:
+  VALID かつ UTF-8 のとき、続きのバイトでない数を 1 語ずつ popcount で数える `count_utf8_lead_bytes_with_word`）を真似る。
+  koruby にはこの道が無い（11/17 確認）。VALID の印が前提なので coderange が先。
+  文字列ごとに文字→バイトの索引を持つ案は、メモリと書き換えのたびの無効化が重いので採らない（user 11/17「さすがに too much」）。
 - Regexp `/.*x/` が x の無い長い行で二乗（2 万で 0.75 s、CRuby 0）。astrogre に「必ず含む文字列」の事前検査が無い
   （`/x/` は速い）。Onigmo の exact / map 最適化に当たるもの。
 - Array#flatten の深い入れ子（深さ 2 万で 14 倍、伸び 15）。再帰の検査が深さに比例していると見ている（未確認）。
