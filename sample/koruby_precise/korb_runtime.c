@@ -485,6 +485,45 @@ static bool korb_as_rat_v(korb_value v, korb_value *num, korb_value *den) {
     if (KORB_RATIONAL_P(v)) { *num = VAL2RAT(v)->num; *den = VAL2RAT(v)->den; return true; }
     return false;
 }
+/* A Rational of the reduced zn / zd (zd > 0); clears both */
+static RESULT korb_rat_from_reduced_mpz(CTX *c, korb_value *slots, korb_mp_t zn, korb_mp_t zd) {
+    RESULT nr = korb_big_from_mpz(c, slots, zn); korb_mp_clear(zn);
+    if (UNLIKELY(nr.state != KORB_NORMAL)) { korb_mp_clear(zd); return nr; }
+    slots[0] = nr.value;
+    RESULT dr = korb_big_from_mpz(c, slots + 1, zd); korb_mp_clear(zd);
+    if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
+    slots[1] = dr.value;
+    KorbRational *r = korb_alloc(c, slots + 2, sizeof(KorbRational), KORB_OBJ_RATIONAL);
+    ARO_STORE(c, r, (korb_value *)(uintptr_t)&r->num, slots[0]);
+    ARO_STORE(c, r, (korb_value *)(uintptr_t)&r->den, slots[1]);
+    return RESULT_OK((korb_value)r);
+}
+/* a/b ± x/y and a/b * x/y of reduced operands (b, y > 0) by Knuth's gcd-first forms (CRuby's f_addsub / f_muldiv):
+ * the products never grow past the result, and no gcd of the full product is taken (harmonic sums grew 26x per 4x) */
+static RESULT korb_rat_arith_mp(CTX *c, korb_value *slots, korb_value ln, korb_value ld, korb_value rn, korb_value rd, int op) {
+    korb_mp_t a, b, x, y, g, t, u;
+    korb_to_mpz(ln, a); korb_to_mpz(ld, b); korb_to_mpz(rn, x); korb_to_mpz(rd, y);
+    korb_mp_init(g); korb_mp_init(t); korb_mp_init(u);
+    if (op == 2) {
+        korb_mp_gcd(g, a, y); if (korb_mp_cmp_ui(g, 1) > 0) { korb_mp_divexact(a, a, g); korb_mp_divexact(y, y, g); }
+        korb_mp_gcd(g, x, b); if (korb_mp_cmp_ui(g, 1) > 0) { korb_mp_divexact(x, x, g); korb_mp_divexact(b, b, g); }
+        korb_mp_mul(t, a, x); korb_mp_mul(u, b, y);
+    } else {
+        korb_mp_gcd(g, b, y);
+        if (korb_mp_cmp_ui(g, 1) > 0) { korb_mp_divexact(b, b, g); korb_mp_divexact(y, y, g); }   /* b, y = b/g, y/g */
+        korb_mp_mul(t, a, y); korb_mp_mul(u, x, b);
+        if (op == 0) korb_mp_add(t, t, u); else korb_mp_sub(t, t, u);
+        if (korb_mp_cmp_ui(g, 1) > 0) {   /* den = (b/g) * (y/g) * g / gcd(t, g) */
+            korb_mp_gcd(u, t, g);
+            korb_mp_divexact(t, t, u); korb_mp_divexact(g, g, u);
+            korb_mp_mul(y, y, g);
+        }
+        korb_mp_mul(u, b, y);
+    }
+    if (korb_mp_sgn(t) == 0) korb_mp_set_ui(u, 1);
+    korb_mp_clear(a); korb_mp_clear(b); korb_mp_clear(x); korb_mp_clear(y); korb_mp_clear(g);
+    return korb_rat_from_reduced_mpz(c, slots, t, u);
+}
 /* Rational arithmetic (op 0+ 1- 2* 3/); Float involved → Float, else exact Rational.
  * Integer num/den products go through korb_int_arith (Fixnum → Bignum on overflow),
  * staged in slots[0..] so each Bignum alloc keeps the operands rooted. */
@@ -504,6 +543,8 @@ RESULT korb_rat_arith(CTX *c, korb_value *slots, korb_value l, korb_value r, int
     /* Modulo is not a variant of division: it needs the floored quotient, which
      * korb_int_rat_divmod computes (it only ever calls back with ops 1/2/3). */
     if (op == 4) return korb_int_rat_divmod(c, slots, l, r, 1);
+    if (op <= 2 && !(FIXNUM_P(slots[0]) && FIXNUM_P(slots[1]) && FIXNUM_P(slots[2]) && FIXNUM_P(slots[3])))
+        return korb_rat_arith_mp(c, slots + 4, slots[0], slots[1], slots[2], slots[3], op);
     /* slots[0..3] = ln, ld, rn, rd (rooted); compute num→slots[6], den→slots[7]. */
     if (op == 0 || op == 1) {                                  /* (ln*rd ± rn*ld) / (ld*rd) */
         slots[4] = UNWRAP(korb_int_arith(c, slots + 4, slots[0], slots[3], 2, 0));   /* ln*rd */
