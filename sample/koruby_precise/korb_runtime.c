@@ -2092,8 +2092,9 @@ korb_ary_new(CTX *c, korb_value *slots, uint32_t capa)
     KorbArrayItems *it = korb_alloc(c, slots, KORB_ARY_DATA_OFF + (size_t)capa * sizeof(korb_value),
                                     KORB_OBJ_VALUE_ARRAY);   /* padded so the elements sit where an inline array's do */
     korb_ref itref = SLOTS_PUSH(slots, (korb_value)it);
-    KorbArray *a = korb_alloc_inl(c, slots, sizeof(KorbArray), KORB_OBJ_ARRAY);
+    KorbArray *a = korb_alloc_inl(c, slots, KORB_ARY_DATA_OFF + sizeof(korb_value), KORB_OBJ_ARRAY);   /* + the word a shifted one keeps its payload in */
     it = (KorbArrayItems *)(uintptr_t)KORB_REF_GET(itref);   /* re-read after GC */
+    *(korb_value *)(uintptr_t)((char *)a + KORB_ARY_DATA_OFF) = 0;
     a->len = 0;
     a->capa = capa;
     ARO_STORE(c, a, (korb_value *)(uintptr_t)&a->items_priv, (korb_value)(uintptr_t)it);
@@ -2168,6 +2169,66 @@ korb_ary_view_new(CTX *c, korb_value *slots, korb_ref src, uint32_t start, uint3
     return RESULT_OK((korb_value)(uintptr_t)v);
 }
 #endif
+/* ARYDEQUE: shift / unshift on an Array that owns a separate payload move `items_priv` instead of the elements — the
+ * owner's own view (ARY_VIEW without ARY_COW, payload in the first inline word), so reads pay nothing; growth
+ * (korb_ary_set_capa) drops the front room. */
+#define KORB_ARY_DEQUE_MIN 16u   /* elements; below it moving them is cheaper */
+static inline bool
+korb_ary_deque_ok(const KorbArray *const a)
+{
+#if KORB_ARY_SHARE
+    return (const void *)a->items_priv != (const void *)a && !(a->head.flags & KORB_FL_ARY_COW)
+        && a->head.gc_size >= KORB_ARY_DATA_OFF + sizeof(korb_value);
+#else
+    (void)a;
+    return false;
+#endif
+}
+/* bytes of room before the elements */
+static inline size_t
+korb_ary_front_room(const KorbArray *const a)
+{
+    if (!(a->head.flags & KORB_FL_ARY_VIEW)) return 0;
+    const char *const base = (const char *)(uintptr_t)*(const korb_value *)(uintptr_t)((const char *)a + KORB_ARY_DATA_OFF);
+    return (size_t)((const char *)a->items_priv - base);
+}
+/* move the start k elements later (k <= len): the dropped ones stay as dead words the collector never walks */
+static inline void
+korb_ary_drop_front(CTX *c, KorbArray *const a, const uint32_t k)
+{
+    if (!(a->head.flags & KORB_FL_ARY_VIEW)) {
+        ARO_STORE(c, a, (korb_value *)(uintptr_t)((char *)a + KORB_ARY_DATA_OFF), (korb_value)(uintptr_t)a->items_priv);
+        a->head.flags |= KORB_FL_ARY_VIEW;
+    }
+    ARO_GC_RAW_STORE(&a->items_priv, (KorbArrayItems *)(uintptr_t)((char *)a->items_priv + (size_t)k * sizeof(korb_value)));
+    a->len -= k;
+    a->capa -= k;
+}
+/* make room for k elements before the first (unshift): use the front room, or re-home with room of about len */
+static RESULT
+korb_ary_open_front(CTX *c, korb_value *slots, korb_ref aref, const uint32_t k)
+{
+    KorbArray *a = VAL2ARY(KORB_REF_GET(aref));
+    if (korb_ary_front_room(a) < (size_t)k * sizeof(korb_value)) {
+        const size_t front = (size_t)a->len + k + 4, back = (size_t)(a->capa - a->len);
+        const size_t total = front + a->len + back;
+        if (total > UINT32_MAX) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "array size too big");
+        KorbArrayItems *const nit = korb_alloc_nofill(c, slots, KORB_ARY_DATA_OFF + total * sizeof(korb_value), KORB_OBJ_VALUE_ARRAY);
+        a = VAL2ARY(KORB_REF_GET(aref));   /* re-read after GC */
+        korb_value *const d = (korb_value *)(uintptr_t)((char *)nit + KORB_ARY_DATA_OFF);
+        memset(d, 0, front * sizeof(korb_value));
+        ARO_STORE_BULK(c, a, d + front, korb_ary_ptr(a), (size_t)a->len);
+        memset(d + front + a->len, 0, back * sizeof(korb_value));
+        korb_ary_own_payload(c, a, nit, (uint32_t)(total - front));
+        ARO_STORE(c, a, (korb_value *)(uintptr_t)((char *)a + KORB_ARY_DATA_OFF), (korb_value)(uintptr_t)nit);
+        a->head.flags |= KORB_FL_ARY_VIEW;
+        ARO_GC_RAW_STORE(&a->items_priv, (KorbArrayItems *)(uintptr_t)((char *)nit + front * sizeof(korb_value)));
+    }
+    ARO_GC_RAW_STORE(&a->items_priv, (KorbArrayItems *)(uintptr_t)((char *)a->items_priv - (size_t)k * sizeof(korb_value)));
+    a->len += k;
+    a->capa += k;
+    return RESULT_OK(KORB_REF_GET(aref));
+}
 /* The write side of ARYSHARE: `av` (FROZEN | ARY_COW) gets a payload of its own.  No collection runs, so a
  * guard may call it with raw pointers in hand — the same contract as clearing a chilled String's mark. */
 static RESULT

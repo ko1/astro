@@ -6,6 +6,16 @@ static RESULT korb_m_ary_unshift(CTX *c, korb_value *slots, korb_ref self, korb_
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     uint32_t k = KORB_SLICE_LEN(a);
     if (k == 0) return RESULT_OK(KORB_REF_GET(self));
+    {
+        KorbArray *const a0 = VAL2ARY(KORB_REF_GET(self));
+        if (a0->len + (size_t)k >= KORB_ARY_DEQUE_MIN && korb_ary_deque_ok(a0)) {   /* O(1) amortized: room at the front */
+            CHECK(korb_ary_open_front(c, slots, self, k));
+            KorbArray *const ad = VAL2ARY(KORB_REF_GET(self));
+            korb_value *const d = korb_ary_ptr(ad);
+            for (uint32_t i = 0; i < k; i++) ARO_STORE(c, ad, &d[i], KORB_SLICE_GET(a, i));
+            return RESULT_OK(KORB_REF_GET(self));
+        }
+    }
     CHECK(korb_ary_ensure(c, slots, self, k));
     KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
     void *const it = korb_ary_owner(ary); korb_value *const it_d = korb_ary_ptr(ary);
@@ -36,6 +46,7 @@ static RESULT korb_m_ary_shift(CTX *c, korb_value *slots, korb_ref self, korb_sl
             CHECK(korb_ary_push_val(c, slots + 1, dst, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
         KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* #to_int ran Ruby (rb_ary_modify) */
         KorbArray *ary2 = VAL2ARY(KORB_REF_GET(self));   /* now compact self in place */
+        if (korb_ary_deque_ok(ary2)) { korb_ary_drop_front(c, ary2, take); return RESULT_OK(KORB_REF_GET(dst)); }
         void *const it2 = korb_ary_owner(ary2); korb_value *const it2_d = korb_ary_ptr(ary2);
         for (uint32_t i = take; i < ary2->len; i++) ARO_STORE(c, it2, &it2_d[i - take], it2_d[i]);
         for (uint32_t i = ary2->len - take; i < ary2->len; i++) ARO_STORE(c, it2, &it2_d[i], KORB_NIL);
@@ -46,6 +57,7 @@ static RESULT korb_m_ary_shift(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (ary->len == 0) return RESULT_OK(KORB_NIL);
     void *const it = korb_ary_owner(ary); korb_value *const it_d = korb_ary_ptr(ary);
     korb_value first = it_d[0];
+    if (korb_ary_deque_ok(ary)) { korb_ary_drop_front(c, ary, 1); return RESULT_OK(first); }
     for (uint32_t i = 1; i < ary->len; i++) ARO_STORE(c, it, &it_d[i - 1], it_d[i]);
     ary->len--;
     ARO_STORE(c, it, &it_d[ary->len], KORB_NIL);

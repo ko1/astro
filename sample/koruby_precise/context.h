@@ -270,7 +270,8 @@ enum korb_obj_type {
 /* EXPERIMENT ARYSHARE (Array only).  ARY_COW (CHILLED's bit, so the mutation guards' second test finds it): FROZEN is
  * only the guards' mark — the elements are lent to, or borrowed from, another Array, and the first write re-homes
  * them (korb_ary_unshare); #frozen? answers false.  ARY_VIEW: `items_priv` points into a payload another Array
- * made, and the first inline word holds that payload (the edge). */
+ * made, and the first inline word holds that payload (the edge); VIEW without COW is the owner's own payload with
+ * the front dropped by shift (ARYDEQUE). */
 #define KORB_FL_ARY_COW    0x200u
 #define KORB_FL_ARY_VIEW   0x80u
 /* bit 10 (Array, transient): array is on the current Array#join recursion path.
@@ -1050,7 +1051,7 @@ static inline ARO_BORROW korb_value *korb_ary_ptr(const KorbArray *a) {
 #ifdef KORB_ARYSHARE_AUDIT   /* debug: a write into a lent / borrowed payload (one that skipped the frozen guard) */
 #include <stdio.h>
 static inline void *korb_ary_owner(const KorbArray *a) {
-    if (a->head.flags & (KORB_FL_ARY_COW | KORB_FL_ARY_VIEW)) { fprintf(stderr, "ARYSHARE_AUDIT: write into a shared payload\n"); __builtin_trap(); }
+    if (a->head.flags & KORB_FL_ARY_COW) { fprintf(stderr, "ARYSHARE_AUDIT: write into a shared payload\n"); __builtin_trap(); }   /* VIEW alone: its own (ARYDEQUE) */
     return (void *)(uintptr_t)a;
 }
 #else
