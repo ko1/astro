@@ -3961,6 +3961,21 @@ korb_aref_generic(CTX *c, korb_value *slots, korb_value r, korb_value idx, uint6
 {
     return korb_aref_body(c, slots, r, idx, flink, ic);
 }
+RESULT
+korb_aref_hash(CTX *c, korb_value *slots, korb_value r, korb_value idx, uint64_t flink, struct korb_inlcache *ic)
+{
+    if (LIKELY(KORB_HASH_P(r) && KORB_PLAIN_BUILTIN(r) && !c->vm->hash_aref_redefined &&
+               !(AROH_IS_GC_OBJECT(idx) && (korb_eq_needs_send(idx) || (KORB_CLASS_P(idx) && c->vm->sing_hash_redef))))) {   /* a key whose equality Ruby owns falls to the CTX-aware method */
+        const KorbHash *const h = VAL2HASH(r);
+        const int32_t hi = korb_hash_find_inl(h, idx);
+        if (hi >= 0) return RESULT_OK(korb_hash_pairs(h)[2 * hi + 1]);
+        /* miss → default; a default_proc or a subclass (which may override #default) falls through to the send */
+        if (LIKELY(h->default_proc == KORB_NIL) &&
+            LIKELY(!(((const AroObjectHeader *)(uintptr_t)r)->flags & KORB_FL_HAS_KLASS)))
+            return RESULT_OK(h->default_val);
+    }
+    return korb_aref_body(c, slots, r, idx, flink, ic);
+}
 #endif
 NODE_DEF
 node_aref(CTX *c, NODE *n, korb_value *slots, uint64_t flink, korb_ref recv@child, korb_value idx@child, struct korb_inlcache *ic@ref, korb_tyhint_t ty)
@@ -3984,17 +3999,7 @@ node_aref(CTX *c, NODE *n, korb_value *slots, uint64_t flink, korb_ref recv@chil
             return RESULT_OK(LONG2FIX((v >> i) & 1));
         }
     } else if ((ty >> 4) == KORB_TY_HASH) {
-    if (LIKELY(KORB_HASH_P(r) && KORB_PLAIN_BUILTIN(r) && !c->vm->hash_aref_redefined &&
-               !(AROH_IS_GC_OBJECT(idx) && (korb_eq_needs_send(idx) || (KORB_CLASS_P(idx) && c->vm->sing_hash_redef))))) {   /* hash[key] → inline lookup, skip the send + dispatch (a key whose equality Ruby owns falls to the CTX-aware method) */
-        const KorbHash *const h = VAL2HASH(r);
-        const int32_t hi = korb_hash_find_inl(h, idx);
-        if (hi >= 0) return RESULT_OK(korb_hash_pairs(h)[2 * hi + 1]);
-        /* miss → default; a default_proc or a subclass (which may override
-         * #default) falls through to the send */
-        if (LIKELY(h->default_proc == KORB_NIL) &&
-            LIKELY(!(((const AroObjectHeader *)(uintptr_t)r)->flags & KORB_FL_HAS_KLASS)))
-            return RESULT_OK(h->default_val);
-    }
+        return korb_aref_hash(c, slots, r, idx, flink, ic);   /* the lookup out of line: ~400 B a site in the SD (SDSLIM) */
     }
     return korb_aref_generic(c, slots, r, idx, flink, ic);
 }
