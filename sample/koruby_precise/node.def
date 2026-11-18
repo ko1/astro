@@ -2002,9 +2002,9 @@ node_simple_entry(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t param
     /* preemption point (CRuby checks interrupts at every leave): a call-only computation (fib) has no loop or block to yield at */
     if (UNLIKELY(c->interrupt_flag)) CHECK(korb_interrupts(c, slots));
     const bool bref_scope = UNLIKELY((uses_backref & 3u) != 0);   /* $~ is per method frame */
-    if (bref_scope) { korb_value *const bcell = korb_re_tilde_cell(c); korb_bref_push(c, *bcell, base, (uses_backref & 2u) != 0); *bcell = KORB_NIL; }
+    if (bref_scope) korb_bref_enter(c, base, (uses_backref & 2u) != 0);   /* out of line: a copy per $~ method was ~160 B (SDSLIM) */
     RESULT r = EVAL_ARG(c, body);
-    if (bref_scope) *korb_re_tilde_cell(c) = korb_bref_pop(c);
+    if (bref_scope) korb_bref_leave(c);
     /* a plain return with no env made: here; a RETURN to consume, an escaped frame, a RAISE: the shared
      * korb_entry_exit (sdi28: each method entry carried all of it) */
     if (LIKELY(r.state == KORB_NORMAL && korb_ep_get(base) == 0)) return r;
@@ -3577,11 +3577,8 @@ EVAL_node_send_inl_PROC_CALL(CTX *c, NODE *n, korb_value *slots, uint32_t mid, u
     const uint32_t argc = argv_cnt - 1;
     const korb_value r = slots[-(korb_sword_t)argc - 1];
     const korb_value kl = korb_sdi_klass(c->vm, r);
-    if (LIKELY(kl != KORB_NIL && KORB_SDI_HIT(c, ic, kl, KORB_SDI_PROC_CALL, 1))) {
-        RESULT pr;
-        if (korb_proc_call_inl(c, slots, flink, r, argc, &pr)) return pr;
-        return korb_send_site(c, slots, mid, self_off, argv_cnt, ic);
-    }
+    if (LIKELY(kl != KORB_NIL && KORB_SDI_HIT(c, ic, kl, KORB_SDI_PROC_CALL, 1)))
+        return korb_proc_call_site(c, slots, mid, flink, self_off, argv_cnt, ic);   /* the block is only known at run time: nothing folds inline (SDSLIM) */
     if (LIKELY(AROH_IS_GC_OBJECT(r) && ic->ekey == korb_hdr_klass(r))) return korb_invoke_entry_ic(c, slots, ic, argc);
     return korb_sdi_alt_PROC_CALL(c, n, slots, mid, self_off, argv_cnt, ic, kl);
 }
@@ -3975,6 +3972,26 @@ korb_aref_hash(CTX *c, korb_value *slots, korb_value r, korb_value idx, uint64_t
             return RESULT_OK(h->default_val);
     }
     return korb_aref_body(c, slots, r, idx, flink, ic);
+}
+RESULT
+korb_proc_call_site(CTX *c, korb_value *slots, uint32_t mid, uint64_t flink, int32_t self_off, uint32_t argv_cnt, struct korb_inlcache *ic)
+{
+    const uint32_t argc = argv_cnt - 1;
+    RESULT pr;
+    if (korb_proc_call_inl(c, slots, flink, slots[-(korb_sword_t)argc - 1], argc, &pr)) return pr;
+    return korb_send_site(c, slots, mid, self_off, argv_cnt, ic);
+}
+void
+korb_bref_enter(CTX *c, const korb_value *base, bool ll)
+{
+    korb_value *const bcell = korb_re_tilde_cell(c);
+    korb_bref_push(c, *bcell, base, ll);
+    *bcell = KORB_NIL;
+}
+void
+korb_bref_leave(CTX *c)
+{
+    *korb_re_tilde_cell(c) = korb_bref_pop(c);
 }
 #endif
 NODE_DEF

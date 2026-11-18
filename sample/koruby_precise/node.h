@@ -1938,6 +1938,9 @@ RESULT korb_le_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, 
 RESULT korb_ge_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
 RESULT korb_aref_generic(CTX *c, korb_value *slots, korb_value r, korb_value idx, uint64_t flink, struct korb_inlcache *ic);
 RESULT korb_aref_hash(CTX *c, korb_value *slots, korb_value r, korb_value idx, uint64_t flink, struct korb_inlcache *ic);   /* node.def: a Hash-hinted site */
+RESULT korb_proc_call_site(CTX *c, korb_value *slots, uint32_t mid, uint64_t flink, int32_t self_off, uint32_t argv_cnt, struct korb_inlcache *ic);   /* node.def */
+void korb_bref_enter(CTX *c, const korb_value *base, bool ll);   /* node.def: a $~ method's entry / exit */
+void korb_bref_leave(CTX *c);
 RESULT korb_aref_str_generic(CTX *c, korb_value *slots, korb_ref recv, const char *bytes, uint32_t len, uint32_t chilled, uint64_t flink, struct korb_inlcache *ic);   /* EXPERIMENT AREFSTR */
 RESULT korb_shl_generic(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, struct korb_inlcache *ic, uint64_t flink);   /* sdi29 */
 korb_value korb_str_frozen_fill(CTX *c, korb_value *slots, const char *bytes, uint32_t len, struct korb_fscache *fc);   /* sdi29 */
