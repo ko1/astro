@@ -3708,7 +3708,18 @@ KORB_SDI_DEF(TO_I, 0, {
     if (FIXNUM_P(r)) return RESULT_OK(r);
     KORB_SDI_DIRECT(0)
 })
-KORB_SDI_DEF(PUSH, 1, KORB_SDI_DIRECT(1))
+/* one value onto a plain Array with room: in place (node_shl's push); full / frozen (capa = len) → the builtin (SDIBODY) */
+KORB_SDI_DEF(PUSH, 1, {
+    if (KORB_ARRAY_P(r)) {
+        KorbArray *const arr = VAL2ARY(r);
+        if (LIKELY(arr->len < arr->capa)) {
+            korb_ary_store_at(c, r, arr->len, a0);
+            arr->len++;
+            return RESULT_OK(r);
+        }
+    }
+    KORB_SDI_DIRECT(1)
+})
 KORB_SDI_DEF(POP, 0, KORB_SDI_DIRECT(0))
 KORB_SDI_DEF(JOIN0, 0, KORB_SDI_DIRECT(0))
 KORB_SDI_DEF(JOIN1, 1, KORB_SDI_DIRECT(1))
@@ -3737,7 +3748,23 @@ KORB_SDI_DEF(ASET2, 2, {
     KORB_SDI_DIRECT(2)
 })
 KORB_SDI_DEF(ASET3, 3, KORB_SDI_DIRECT(3))
-KORB_SDI_DEF(POW, 1, KORB_SDI_DIRECT(1))
+/* Fixnum ** a small Fixnum (lee's 2**depth): squaring in place, an overflow → the builtin (SDIBODY) */
+KORB_SDI_DEF(POW, 1, {
+    if (FIXNUM_P(r) && FIXNUM_P(a0) && (uint64_t)a0 <= (uint64_t)LONG2FIX(62)) {   /* unsigned: a negative exponent is out (0 ** -1 raises) */
+        korb_sword_t b = FIX2LONG(r);   /* one declarator a line: a comma would split the macro argument */
+        korb_sword_t y = 1;
+        uint32_t e = (uint32_t)FIX2LONG(a0);
+        bool ov = false;
+        for (;;) {
+            if (e & 1) ov |= __builtin_mul_overflow(y, b, &y);
+            e >>= 1;
+            if (!e) break;
+            ov |= __builtin_mul_overflow(b, b, &b);
+        }
+        if (LIKELY(!ov && FIXABLE(y))) return RESULT_OK(LONG2FIX(y));
+    }
+    KORB_SDI_DIRECT(1)
+})
 KORB_SDI_DEF(TO_F, 0, {
     if (FLONUM_P(r)) return RESULT_OK(r);
     if (FIXNUM_P(r)) return korb_float_new(c, slots, (double)FIX2LONG(r));
