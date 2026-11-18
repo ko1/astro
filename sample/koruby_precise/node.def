@@ -1023,9 +1023,10 @@ korb_shl_generic_rest(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, s
                !(UNLIKELY(c->vm->refinements_active) && c->refinements != KORB_NIL)))   /* liquid-il: 1.8M `out << str` per iteration */
     {
         if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)l)->flags & KORB_FL_FROZEN)) {
-            if (((const AroObjectHeader *)(uintptr_t)l)->flags & KORB_FL_CHILLED)   /* the staged frame names where the warning points */
+            if (((const AroObjectHeader *)(uintptr_t)l)->flags & KORB_FL_CHILLED) {   /* the staged frame names where the warning points */
                 CHECK(KP_DEOPT(c, flink, slots, korb_unchill(c, slots + 1, l)));   /* no longer frozen after; l may have moved */
-            else KORB_CHECK_FROZEN_HEAP_AT(c, slots + 1, l, "String", korb_flink_line(flink));   /* scratch above the staged rhs */
+                return korb_shl_generic_rest(c, slots, lhs, slots[0], ic, flink);   /* the warning may GC: start over from the slots */
+            } else return korb_raise_frozen_at(c, slots + 1, l, korb_flink_line(flink));   /* scratch above the staged rhs */
         }
         {   /* EXPERIMENT STRSHL: the same encoding and room for it — the bytes copied in place (str_concat: 423 instructions a `<<`) */
             KorbString *const s = VAL2STR(KORB_REF_GET(lhs));

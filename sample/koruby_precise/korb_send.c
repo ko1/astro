@@ -342,9 +342,9 @@ korb_refno_call(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint3
     if (m->kind == KORB_METHOD_ISEQ) {   /* a plain one (no refine_set) needs the set swapped: korb_invoke_method */
         if ((m->entry_lazy & KORB_ELAZY_REFSIMPLE) && korb_refine_set_eq(m->refine_set, c->refinements) &&
             c->def_definee == KORB_NIL && c->cvar_cref == KORB_NIL) {
-            const korb_value set = c->refinements;
+            korb_refine_push(c);   /* a GC root: a C local holding the set would go stale */
             const RESULT r = korb_invoke_simple(c, slots, m, argc, line, mid, recv, ic->def_class);
-            c->refinements = set;   /* the body may have run `using` (korb_invoke_method's reset); an equal set is kept as it is */
+            korb_refine_pop(c);   /* the body may have run `using` (korb_invoke_method's reset); an equal set is kept as it is */
             return r;
         }
         /* EXPERIMENT RSWAP: a plain simple method (defined under no `using`) only needs the set off for its body:

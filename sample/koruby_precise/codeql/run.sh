@@ -50,10 +50,15 @@ ENCAP_BASELINE=0
 # 2026-10-24: 268 (node.def: the plus/minus/mul and lt/le/gt/ge generic bodies are one template each).
 # 2026-10-27: 259 (node_def parks `definee` before the FrozenError check).
 # 2026-10-27: 242 (korb_class_enclosing parks `enclosing` across the private-path checks).
-VRAG_BASELINE=242
+# 2026-11-18: 244. Read the rows added since 10/27 (245): korb_refno_call's saved set was a bug (fixed); not bugs:
+# ss_scan's cpos (a Fixnum or nil), ary_aset's iv (only FIXNUM_P after GC), aref_str's key (other branch), call_cached_in (pinned class).
+VRAG_BASELINE=244
 # objptr-after-gc / parked-param-after-gc ratchets (2026-10-21), same triage (value 296 → 291, parked 20 → 8 with §10).
 # 2026-10-27: objptr 190 (super into a define_method'd method takes the Proc after korb_dm_call_check).
-OBJPTR_BASELINE=190
+# 2026-11-18: objptr 196. korb_proc_call_inl's Proc after korb_interrupts and after the body were bugs (fixed); korb_ary_unshare's
+# 6 rows are not (the GC is disabled around its one allocation). parked: korb_shl_generic_rest's rhs after the
+# chilled warning was a bug (fixed), back to 8.
+OBJPTR_BASELINE=196
 PARKED_BASELINE=8
 # local-value-array ratchet (2026-10-21): 37 rows before that day's fixes (the yaml_bridge.c one was a SEGV);
 # what is left is immediates-only arrays (Symbols / Fixnums) and the korb_fprint_* family (README).

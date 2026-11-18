@@ -1641,7 +1641,7 @@ RESULT korb_proc_call_tail(CTX *c, korb_value *slots, uint32_t argc, NODE *block
 static inline __attribute__((always_inline, no_stack_protector)) bool
 korb_proc_call_inl(CTX *c, korb_value *slots, const uint64_t flink, const korb_value pv, const uint32_t argc, RESULT *out)
 {
-    const KorbProc *const p = VAL2PROC(pv);
+    const KorbProc *p = VAL2PROC(pv);
     NODE *const block = p->iseq;
     if (UNLIKELY(block == NULL || block == KORB_BLK_CPROC || !block->head.flags.yield_simple || p->ruby2_kw ||
                  p->refine_set != KORB_NIL || block->u.node_entry.params_cnt != argc ||
@@ -1653,6 +1653,7 @@ korb_proc_call_inl(CTX *c, korb_value *slots, const uint64_t flink, const korb_v
     if (UNLIKELY(c->interrupt_flag)) {
         const RESULT ir = korb_interrupts(c, slots);
         if (UNLIKELY(ir.state != KORB_NORMAL)) { *out = ir; return true; }
+        p = VAL2PROC(slots[-(korb_sword_t)argc - 1]);   /* pv is staged there by both callers; a trap may have GC'd */
     }
     const korb_value *const argv = slots - argc;
     const uint32_t blocals = block->u.node_entry.locals_cnt;
@@ -1675,7 +1676,7 @@ korb_proc_call_inl(CTX *c, korb_value *slots, const uint64_t flink, const korb_v
     bf[0] = p->self;
     const RESULT r = (*block->head.dispatcher)(c, block, bf + 1 + blocals);
     if (LIKELY(r.state == KORB_NORMAL) && LIKELY(!korb_frame_escaped(bf + 1)) && LIKELY(!c->interrupt_flag)) *out = r;
-    else *out = korb_proc_call_tail(c, slots, argc, block, bf + 1, blocals, r, from, p->is_lambda);
+    else *out = korb_proc_call_tail(c, slots, argc, block, bf + 1, blocals, r, from, VAL2PROC(slots[-(korb_sword_t)argc - 1])->is_lambda);   /* the body may have GC'd */
     return true;
 }
 
