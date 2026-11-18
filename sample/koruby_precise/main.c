@@ -1070,12 +1070,20 @@ struct korb_pgc {
     uint32_t br[2][4];   /* [if, && / ||][first arm only, second only, both, neither]: if = then / else, && || = rhs ran / skipped */
 };
 static bool korb_pg_counted(const NODE *n) { return n->head.dispatcher == korb_pg_count_dispatch; }
+/* KORUBY_PGCOLD_MIN=N: fewer than N dispatches in the producing run counts as not run (default 1 = never ran) */
+static uint64_t
+korb_pg_min(void)
+{
+    static uint64_t m;
+    if (m == 0) { const char *const e = getenv("KORUBY_PGCOLD_MIN"); const long long v = e ? atoll(e) : 1; m = v > 1 ? (uint64_t)v : 1; }
+    return m;
+}
 static bool
 korb_pg_ran_walk(NODE *n, void *a)
 {
     struct korb_pgc *const s = a;
     if (!korb_pg_counted(n)) s->unknown = true;
-    else if (n->head.hash_opt) s->ran = true;
+    else if (n->head.hash_opt >= korb_pg_min()) s->ran = true;
     return true;
 }
 /* a body ran when any node of it was dispatched; one the counter never saw (made at run time) counts as run */
@@ -1110,7 +1118,7 @@ korb_pg_mark(NODE *n, void *a)
         const uint64_t rc = korb_pg_counted(r) ? r->head.hash_opt : n->head.hash_opt;
         korb_pg_branch(s, 1, n, r, n->head.hash_opt - (rc < n->head.hash_opt ? rc : n->head.hash_opt));
     }
-    if (n->head.hash_opt == 0 && n != s->entry) { n->head.flags.pg_cold = true; s->cold++; }
+    if (n->head.hash_opt < korb_pg_min() && n != s->entry) { n->head.flags.pg_cold = true; s->cold++; }
     return true;
 }
 
@@ -1153,9 +1161,9 @@ bake_code_store_pgcold(CTX *c, NODE *ast)
     for (uint32_t i = from; i < cnt; i++)
         if (ran[i] && loc[i] && !code_repo_skip_specialize_at(i)) astro_cs_compile(code_repo_body_at(i), loc[i]);
     if (OPTION.verbose)
-        fprintf(stderr, "koruby_precise: pgcold: bodies %u (ran %u: PGSD %u, SD %u; not baked %u), files %u (ran %u), "
+        fprintf(stderr, "koruby_precise: pgcold (min %llu): bodies %u (ran %u: PGSD %u, SD %u; not baked %u), files %u (ran %u), "
                 "PGSD nodes %llu (cold %llu, uncounted %llu), if then/else/both/none %u/%u/%u/%u, && || rhs ran/skipped/both/none %u/%u/%u/%u\n",
-                nb, nran, nran - nsd, nsd, nb - nran, vm->pg_files_n, nfran,
+                (unsigned long long)korb_pg_min(), nb, nran, nran - nsd, nsd, nb - nran, vm->pg_files_n, nfran,
                 (unsigned long long)s.nodes, (unsigned long long)s.cold, (unsigned long long)s.uncounted,
                 s.br[0][0], s.br[0][1], s.br[0][2], s.br[0][3], s.br[1][0], s.br[1][1], s.br[1][2], s.br[1][3]);
     free(loc); free(ran);
