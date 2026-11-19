@@ -13,50 +13,52 @@
 
 size_t node_cnt;
 
-/* AST nodes live in per-unit arenas (one unit per parse; unit 0 = everything made outside a parse).
- * A unit is a chain of KORB_NCHUNK-aligned chunks whose first word is the unit, so
- * korb_node_unit_of(n) is one mask.  Nothing is freed yet (P0). */
-#ifndef KORB_NCHUNK
-#define KORB_NCHUNK 4096u
-#endif
+/* AST nodes live in per-unit arenas (one unit per parse; the immortal unit = everything made outside a parse).
+ * Units are packed back to back in one bump region: a unit owns one or more extents [start, end), and
+ * korb_node_unit_of(n) searches the extent table (GC-time only).  Nothing is freed yet (P0). */
 #define KORB_NSLAB (4u << 20)
-struct korb_nchunk { struct korb_node_unit *unit; struct korb_nchunk *next; };
 struct korb_node_unit {
-    char *cur, *end;
-    struct korb_nchunk *chunks;
     struct korb_node_unit *all_next;
     size_t bytes, nodes;
-    uint32_t nchunks;
+    uint32_t nextents;
     bool is_eval;
 };
+struct korb_nextent { char *start, *end; struct korb_node_unit *unit; };
 /* TODO(P1): move into the VM; the generated ALLOC_node_* take no CTX */
-static struct { struct korb_node_unit immortal, *cur, *all; char *slab, *slab_end; size_t units, max_node; } node_arena;
+static struct {
+    struct korb_node_unit immortal, *cur, *all, *owner;   /* owner: the unit of the open extent */
+    char *bump, *slab_end;
+    struct korb_nextent *ext;
+    size_t next, ext_cap, units, max_node, slabs;
+    bool ext_sorted;
+} node_arena;
 
-static struct korb_nchunk *
-node_chunk_new(struct korb_node_unit *const u)
+static void
+node_extent_open(struct korb_node_unit *const u, const size_t size)
 {
-    if (node_arena.slab == node_arena.slab_end) {
+    if (node_arena.owner) node_arena.ext[node_arena.next - 1].end = node_arena.bump;   /* close the open one (always the last) */
+    if ((size_t)(node_arena.slab_end - node_arena.bump) < size) {
+        if (size > KORB_NSLAB) { fprintf(stderr, "koruby_precise: AST node of %zu bytes\n", size); abort(); }
 #ifdef __wasi__
-        char *const m = aligned_alloc(KORB_NCHUNK, KORB_NSLAB);
+        char *const m = calloc(1, KORB_NSLAB);
         if (!m) { fprintf(stderr, "koruby_precise: out of memory (AST)\n"); abort(); }
-        memset(m, 0, KORB_NSLAB);
-        node_arena.slab = m;
 #else
-        char *const m = mmap(NULL, KORB_NSLAB + KORB_NCHUNK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        char *const m = mmap(NULL, KORB_NSLAB, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (m == MAP_FAILED) { fprintf(stderr, "koruby_precise: out of memory (AST)\n"); abort(); }
-        node_arena.slab = (char *)(((uintptr_t)m + KORB_NCHUNK - 1) & ~(uintptr_t)(KORB_NCHUNK - 1));
 #endif
-        node_arena.slab_end = node_arena.slab + KORB_NSLAB;
+        node_arena.bump = m;
+        node_arena.slab_end = m + KORB_NSLAB;
+        node_arena.slabs++;
     }
-    struct korb_nchunk *const ch = (struct korb_nchunk *)node_arena.slab;
-    node_arena.slab += KORB_NCHUNK;
-    ch->unit = u;
-    ch->next = u->chunks;
-    u->chunks = ch;
-    u->nchunks++;
-    u->cur = (char *)ch + sizeof(struct korb_nchunk);
-    u->end = (char *)ch + KORB_NCHUNK;
-    return ch;
+    if (node_arena.next == node_arena.ext_cap) {
+        node_arena.ext_cap = node_arena.ext_cap ? node_arena.ext_cap * 2 : 1024;
+        node_arena.ext = realloc(node_arena.ext, node_arena.ext_cap * sizeof *node_arena.ext);
+        if (!node_arena.ext) abort();
+    }
+    node_arena.ext[node_arena.next++] = (struct korb_nextent){ node_arena.bump, node_arena.slab_end, u };
+    node_arena.ext_sorted = false;
+    node_arena.owner = u;
+    u->nextents++;
 }
 
 static NODE *
@@ -64,12 +66,9 @@ node_allocate(size_t size)
 {
     size = (size + 7) & ~(size_t)7;
     struct korb_node_unit *const u = node_arena.cur ? node_arena.cur : &node_arena.immortal;
-    if (UNLIKELY((size_t)(u->end - u->cur) < size)) {
-        if (size > KORB_NCHUNK - sizeof(struct korb_nchunk)) { fprintf(stderr, "koruby_precise: AST node of %zu bytes\n", size); abort(); }
-        node_chunk_new(u);
-    }
-    NODE *const n = (NODE *)u->cur;
-    u->cur += size;
+    if (UNLIKELY(node_arena.owner != u || (size_t)(node_arena.slab_end - node_arena.bump) < size)) node_extent_open(u, size);
+    NODE *const n = (NODE *)node_arena.bump;
+    node_arena.bump += size;
     u->bytes += size;
     u->nodes++;
     if (size > node_arena.max_node) node_arena.max_node = size;
@@ -77,10 +76,32 @@ node_allocate(size_t size)
     return n;
 }
 
+static int
+node_extent_cmp(const void *const a, const void *const b)
+{
+    const char *const x = ((const struct korb_nextent *)a)->start, *const y = ((const struct korb_nextent *)b)->start;
+    return x < y ? -1 : x > y;
+}
+
+/* NULL when n is not an arena node */
 struct korb_node_unit *
 korb_node_unit_of(const NODE *const n)
 {
-    return ((const struct korb_nchunk *)((uintptr_t)n & ~(uintptr_t)(KORB_NCHUNK - 1)))->unit;
+    if (node_arena.next == 0) return NULL;
+    if (!node_arena.ext_sorted) {
+        if (node_arena.owner) node_arena.ext[node_arena.next - 1].end = node_arena.bump;
+        qsort(node_arena.ext, node_arena.next, sizeof *node_arena.ext, node_extent_cmp);
+        node_arena.ext_sorted = true;
+        node_arena.owner = NULL;   /* the open extent may have moved: start a new one next time */
+    }
+    size_t lo = 0, hi = node_arena.next;
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        if ((const char *)n < node_arena.ext[mid].start) hi = mid;
+        else if ((const char *)n >= node_arena.ext[mid].end) lo = mid + 1;
+        else return node_arena.ext[mid].unit;
+    }
+    return NULL;
 }
 
 /* Start a unit for one parse; returns the unit to hand back to korb_node_unit_end. */
@@ -108,21 +129,34 @@ korb_node_unit_end(struct korb_node_unit *const prev)
 void
 korb_node_arena_stats(FILE *const f)
 {
-    size_t hist[2][24] = {{0}}, n[2] = {0}, bytes[2] = {0}, chunks[2] = {0}, empty[2] = {0};
+    size_t hist[2][24] = {{0}}, n[2] = {0}, bytes[2] = {0}, ext[2] = {0};
     for (const struct korb_node_unit *u = node_arena.all; u; u = u->all_next) {
         const int e = u->is_eval;
-        n[e]++; bytes[e] += u->bytes; chunks[e] += u->nchunks;
-        if (u->bytes == 0) { empty[e]++; continue; }
+        n[e]++; bytes[e] += u->bytes; ext[e] += u->nextents;
         int b = 0;
         while (b < 23 && ((size_t)64 << b) < u->bytes) b++;
         hist[e][b]++;
     }
-    fprintf(f, "node arena: chunk=%u max_node=%zu immortal=%zu B / %zu nodes / %u chunks\n", (unsigned)KORB_NCHUNK,
-            node_arena.max_node, node_arena.immortal.bytes, node_arena.immortal.nodes, node_arena.immortal.nchunks);
+    fprintf(f, "node arena: slabs=%zu (= %zu B) extents=%zu max_node=%zu immortal=%zu B / %zu nodes / %u extents\n", node_arena.slabs,
+            node_arena.slabs * (size_t)KORB_NSLAB, node_arena.next, node_arena.max_node, node_arena.immortal.bytes,
+            node_arena.immortal.nodes, node_arena.immortal.nextents);
     for (int e = 0; e < 2; e++) {
-        fprintf(f, "  %s units=%zu (empty %zu) bytes=%zu chunks=%zu (= %zu B)\n", e ? "eval" : "file", n[e], empty[e], bytes[e],
-                chunks[e], chunks[e] * (size_t)KORB_NCHUNK);
+        fprintf(f, "  %s units=%zu bytes=%zu extents=%zu\n", e ? "eval" : "file", n[e], bytes[e], ext[e]);
         for (int b = 0; b < 24; b++) if (hist[e][b]) fprintf(f, "    <=%zu B: %zu\n", (size_t)64 << b, hist[e][b]);
+    }
+    if (getenv("KORUBY_NODE_STATS")[0] == '2') {   /* self-check: every unit's first extent maps back to it */
+        size_t bad = 0;
+        const size_t cnt = node_arena.next;
+        (void)korb_node_unit_of(NULL);   /* closes and sorts */
+        struct korb_nextent *const copy = malloc(cnt * sizeof *copy);
+        memcpy(copy, node_arena.ext, cnt * sizeof *copy);
+        for (size_t i = 0; i < cnt; i++) {
+            if (copy[i].start == copy[i].end) continue;
+            if (korb_node_unit_of((const NODE *)copy[i].start) != copy[i].unit) bad++;
+            if (korb_node_unit_of((const NODE *)(copy[i].end - 8)) != copy[i].unit) bad++;
+        }
+        free(copy);
+        fprintf(f, "  unit_of self-check: %zu extents, %zu bad\n", cnt, bad);
     }
 }
 
