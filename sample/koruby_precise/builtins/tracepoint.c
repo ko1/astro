@@ -33,6 +33,21 @@ korb_trace_rec_of(const struct korb_vm *const vm, const struct Node *const n)
     return r->n == n ? r : NULL;
 }
 
+/* Node units are dying (korb_node_gc_purge): their records stay (parse baked the indices) but name no node,
+ * and their saved dispatchers are forgotten. */
+static void
+korb_trace_purge_dead(struct korb_vm *const vm)
+{
+    for (uint32_t i = 0; i < vm->tr_n; i++) {
+        struct korb_trace_rec *const r = &vm->tr_chunk[i / KORB_TR_CHUNK][i % KORB_TR_CHUNK];
+        if (korb_node_dead_p(r->n)) r->n = korb_node_dead_dummy();
+    }
+    uint32_t w = 0;
+    for (uint32_t i = 0; i < vm->tr_saved_n; i++)
+        if (!korb_node_dead_p(vm->tr_saved[i].n)) vm->tr_saved[w++] = vm->tr_saved[i];
+    vm->tr_saved_n = w;
+}
+
 /* ---- the swap ----------------------------------------------------------------------------------------- */
 
 struct korb_trace_walk { struct korb_vm *vm; struct Node **seen; uint32_t cap, n; };

@@ -1470,6 +1470,8 @@ struct korb_vm {
      * pins them: immortal, and their korb_value fields stay roots (AROH_VISIT_ROOTS) */
     struct korb_method **orphans;
     uint32_t orphan_cnt, orphan_capa;
+    struct korb_method **orphan_sorted;   /* major GC: the orphans by address (korb_node_gc_orphan) */
+    uint32_t orphan_sorted_cnt;
     uint64_t method_serial;  /* bumped by def — invalidates the caches that are not in the registry below */
     uint32_t quar_max;       /* dead classes held back before their addresses are released (KORUBY_QUAR) */
     uint64_t quar_flushes;   /* releases: each clears the caches keyed on a class address (korb_quar_release) */
@@ -2153,6 +2155,7 @@ struct CTX_struct {
      * roots it otherwise).  Saved/restored around each use, so recursion nests. */
     korb_value     kwargs_park;
     korb_value     def_definee;
+    struct korb_node_unit *parsed_unit;   /* the unit the last parse on this context made (read right after it) */
     /* the block an instance_exec / class_exec runs in the current cref scope (LONG2FIX of its NODE*), else nil:
      * a Binding taken in that frame later finds the definee the exec installed (korb_exec_definee_at) */
     korb_value     exec_blk;
@@ -2357,7 +2360,22 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
             ARO_GC_VISIT_EDGE((ctx), edge_visit, _cr[_k]);                   \
 } while (0)
 
+/* AST node units (node.c): a major GC marks the units in use and frees the rest */
+extern bool korb_node_gc_major;
+void korb_node_gc_touch(const void *p);
+void korb_node_gc_scan_words(const uintptr_t *lo, const uintptr_t *hi);
+void korb_node_gc_begin(CTX *c);
+void korb_node_gc_orphan(CTX *c, const void *p);
+void korb_node_gc_end(CTX *c);
+bool korb_node_dead_p(const void *p);
+struct Node *korb_node_dead_dummy(void);
+void korb_node_gc_purge(CTX *c);
+void korb_node_gc_class(const KorbClass *k);
+void korb_node_gc_roots(CTX *c);
+#define AROH_MAJOR_BEGIN(c) korb_node_gc_begin(c)
+#define AROH_MAJOR_END(c) korb_node_gc_end(c)
 #define AROH_VISIT_ROOTS(c, ctx, edge_visit) do {                            \
+    if (korb_node_gc_major) korb_node_gc_roots(c);                           \
     if ((c)->vm->cext) korb_cext_visit_roots((c), (ctx), (void (*)(void *, void **))(edge_visit)); \
     korb_value *_aro_top = (c)->slots_top;                                        \
     if (_aro_top > (c)->slots_high_water) (c)->slots_high_water = _aro_top;  \
@@ -2707,6 +2725,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
       }                                                                      \
       case KORB_OBJ_BINDING: {                                              \
         KorbBinding *_b = (KorbBinding *)(payload);                         \
+        if (korb_node_gc_major) korb_node_gc_touch(_b->src_node);           \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_b->env);                     \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_b->self);                    \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_b->extra);                   \
@@ -2779,6 +2798,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
       }                                                                      \
       case KORB_OBJ_CLASS: {                                                 \
         KorbClass *_cl = (KorbClass *)(payload);                            \
+        if (korb_node_gc_major) korb_node_gc_class(_cl);                    \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->superclass);            \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->included);             \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->prepended);           \
@@ -2813,6 +2833,8 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
       }                                                                      \
       case KORB_OBJ_ENV: {                                                   \
         KorbEnv *_ev = (KorbEnv *)(payload);                                \
+        if (korb_node_gc_major) korb_node_gc_scan_words((const uintptr_t *)&_ev->id, (const uintptr_t *)&_ev->id + 1); \
+        if (korb_node_gc_major) korb_node_gc_touch(_ev->home);              \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_ev->prev);   /* odd slots-ptr skipped, KorbEnv* fwd */ \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_ev->blk);    /* 0 / nil skipped, reified block Proc fwd */ \
         if (_ev->closed) {                                                   \
@@ -2829,6 +2851,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
       }                                                                      \
       case KORB_OBJ_PROC: {                                                  \
         KorbProc *_pr = (KorbProc *)(payload);                              \
+        if (korb_node_gc_major) korb_node_gc_touch(_pr->iseq);              \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_pr->env);    /* odd slots-ptr skipped, KorbEnv* fwd */ \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_pr->self);                   \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_pr->refine_set);             \

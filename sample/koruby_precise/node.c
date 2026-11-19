@@ -7,6 +7,9 @@
 #include "node.h"
 #include "astro_code_store.h"
 #include "astro_build.h"
+#ifndef __wasi__
+#include <sys/mman.h>
+#endif
 
 size_t node_cnt;
 
@@ -21,17 +24,53 @@ struct korb_node_unit {
     struct korb_node_unit *all_next;
     size_t bytes, nodes, held;       /* held: bytes of all blocks */
     uint32_t nblocks;
+    uint32_t epoch;                  /* the last major GC that saw something of this unit in use */
     bool is_eval;
+    bool collectable;                /* its top-level frame names it (korb_node_unit_frame_word): may be freed */
+    bool dead;                       /* this sweep found it unused: being purged from the VM's tables, then freed */
 };
 /* TODO(P1): move into the VM; the generated ALLOC_node_* take no CTX */
-static struct { struct korb_node_unit *immortal, *cur, *all; size_t units, max_node, moved; } node_arena;
+struct korb_nidx { const char *start, *end; struct korb_node_unit *unit; };
+static struct {
+    struct korb_node_unit *immortal, *cur, *all;
+    size_t units, max_node;
+    struct korb_nidx *idx;           /* every block, sorted by address: rebuilt when idx_dirty (GC-time lookups) */
+    size_t nidx, idx_cap;
+    uint32_t epoch;                  /* the id the next (or running) major GC writes */
+    int mode;                        /* KORUBY_NODE_GC: 0 count only, 1 guard (PROT_NONE instead of free), 2 free */
+    bool mode_set, idx_dirty;
+    CTX *gc_ctx;                     /* the context of the running major GC */
+    NODE *repo_dummy;                /* stands in for a dead body in code_repo (rows keep their index) */
+    size_t dead_units, dead_bytes, sweeps;
+} node_arena;
+bool korb_node_gc_major;             /* a major GC is tracing: touches count */
+
+static int
+node_gc_mode(void)
+{
+    if (!node_arena.mode_set) {
+        const char *const e = getenv("KORUBY_NODE_GC");
+        node_arena.mode = e ? atoi(e) : 0;
+        node_arena.mode_set = true;
+    }
+    return node_arena.mode;
+}
 
 static struct korb_nblock *
-node_block_new(const size_t size)
+node_block_new(size_t size)
 {
-    struct korb_nblock *const b = calloc(1, size);
+    struct korb_nblock *b;
+#ifndef __wasi__
+    if (node_gc_mode() == 1) {   /* guard: whole pages of its own, so the unit can be made inaccessible */
+        size = (size + 4095) & ~(size_t)4095;
+        b = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (b == MAP_FAILED) b = NULL;
+    } else
+#endif
+        b = calloc(1, size);
     if (!b) { fprintf(stderr, "koruby_precise: out of memory (AST)\n"); abort(); }
     b->size = size;
+    node_arena.idx_dirty = true;
     return b;
 }
 
@@ -44,8 +83,9 @@ node_unit_new(const bool is_eval, const size_t room)
     struct korb_node_unit *const u = (struct korb_node_unit *)(b + 1);
     u->blocks = b;
     u->cur = (char *)(u + 1);
-    u->end = (char *)b + size;
-    u->held = size;
+    u->end = (char *)b + b->size;
+    u->held = b->size;
+    u->epoch = node_arena.epoch;     /* as if seen by the coming major: it survives that one unconditionally */
     u->nblocks = 1;
     u->is_eval = is_eval;
     u->all_next = node_arena.all;
@@ -71,8 +111,8 @@ node_allocate(size_t size)
         b->next = u->blocks;
         u->blocks = b;
         u->cur = (char *)(b + 1);
-        u->end = (char *)b + bs;
-        u->held += bs;
+        u->end = (char *)b + b->size;
+        u->held += b->size;
         u->nblocks++;
     }
     NODE *const n = (NODE *)u->cur;
@@ -101,7 +141,7 @@ korb_node_unit_end(struct korb_node_unit *const prev)
 {
     struct korb_node_unit *const u = node_arena.cur;
     const size_t used = (size_t)(u->cur - (char *)u->blocks);
-    if (used < u->blocks->size) {
+    if (used < u->blocks->size && node_gc_mode() != 1) {
         const uintptr_t was = (uintptr_t)u->blocks;
         const size_t cut = u->blocks->size - used;
         struct korb_nblock *const nb = realloc(u->blocks, used);
@@ -114,6 +154,131 @@ korb_node_unit_end(struct korb_node_unit *const prev)
         u->end = u->cur;
     }
     node_arena.cur = prev;
+}
+
+/* The unit the innermost parse on this thread just made (valid right after the parse returns). */
+struct korb_node_unit *
+korb_node_unit_parsed(void)
+{
+    return node_arena.cur;
+}
+
+/* The word a top-level / eval frame keeps in a cell of its own: the GC's stack scan finds the unit through it. */
+uintptr_t
+korb_node_unit_frame_word(struct korb_node_unit *const u)
+{
+    u->collectable = true;
+    return (uintptr_t)u | 1u;
+}
+
+static int
+node_idx_cmp(const void *const a, const void *const b)
+{
+    const char *const x = ((const struct korb_nidx *)a)->start, *const y = ((const struct korb_nidx *)b)->start;
+    return x < y ? -1 : x > y;
+}
+
+static struct korb_node_unit *
+node_unit_at(const void *const p)
+{
+    if (node_arena.idx_dirty) {
+        size_t n = 0;
+        for (const struct korb_node_unit *u = node_arena.all; u; u = u->all_next) n += u->nblocks;
+        if (n > node_arena.idx_cap) {
+            node_arena.idx_cap = n + n / 2 + 64;
+            node_arena.idx = realloc(node_arena.idx, node_arena.idx_cap * sizeof *node_arena.idx);
+            if (!node_arena.idx) abort();
+        }
+        n = 0;
+        for (struct korb_node_unit *u = node_arena.all; u; u = u->all_next)
+            for (const struct korb_nblock *b = u->blocks; b; b = b->next)
+                node_arena.idx[n++] = (struct korb_nidx){ (const char *)b, (const char *)b + b->size, u };
+        qsort(node_arena.idx, n, sizeof *node_arena.idx, node_idx_cmp);
+        node_arena.nidx = n;
+        node_arena.idx_dirty = false;
+    }
+    size_t lo = 0, hi = node_arena.nidx;
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        if ((const char *)p < node_arena.idx[mid].start) hi = mid;
+        else if ((const char *)p >= node_arena.idx[mid].end) lo = mid + 1;
+        else return node_arena.idx[mid].unit;
+    }
+    return NULL;
+}
+
+/* Major GC: `p` (a node, or anything inside a unit) is in use. */
+void
+korb_node_gc_touch(const void *const p)
+{
+    if (!korb_node_gc_major || p == NULL) return;
+    struct korb_node_unit *const u = node_unit_at(p);
+    if (u) u->epoch = node_arena.epoch;
+    else korb_node_gc_orphan(node_arena.gc_ctx, p);   /* a method entry out of its table that something still names? */
+}
+
+/* Major GC: stack cells [lo, hi).  A frame's identity cell (entry | 1, node_entry | 3) and a top-level frame's
+ * unit word are odd-tagged pointers; a Fixnum that happens to look like one only keeps a unit one more cycle. */
+void
+korb_node_gc_scan_words(const uintptr_t *lo, const uintptr_t *const hi)
+{
+    if (!korb_node_gc_major) return;
+    for (; lo < hi; lo++) {
+        const uintptr_t v = *lo;
+        if ((v & 1u) && v > 0x10000) korb_node_gc_touch((const void *)(v & ~(uintptr_t)7));
+    }
+}
+
+void
+korb_node_gc_begin(CTX *c)
+{
+    node_arena.gc_ctx = c;
+    korb_node_gc_major = true;
+}
+
+static void code_repo_purge_dead(void);
+/* During korb_node_gc_purge: does `p` lie in a unit this sweep is about to free? */
+bool
+korb_node_dead_p(const void *const p)
+{
+    const struct korb_node_unit *const u = p ? node_unit_at(p) : NULL;
+    return u != NULL && u->dead;
+}
+
+/* Major GC, after the trace: units nothing touched are dead. */
+void
+korb_node_gc_end(CTX *c)
+{
+    korb_node_gc_major = false;
+    const int mode = node_gc_mode();
+    size_t ndead = 0;
+    for (struct korb_node_unit *u = node_arena.all; u; u = u->all_next) {
+        if (!u->collectable || u->epoch >= node_arena.epoch || u == node_arena.cur) continue;
+        node_arena.dead_units++;
+        node_arena.dead_bytes += u->held;
+        if (mode == 0) u->collectable = false;   /* counted once */
+        else { u->dead = true; ndead++; }
+    }
+    if (ndead) {
+        code_repo_purge_dead();
+        korb_node_gc_purge(c);   /* the VM's tables and lists drop what lives in the dead units */
+        for (struct korb_node_unit **link = &node_arena.all; *link != NULL; ) {
+            struct korb_node_unit *const u = *link;
+            if (!u->dead) { link = &u->all_next; continue; }
+            *link = u->all_next;
+            node_arena.units--;
+            for (struct korb_nblock *b = u->blocks, *next; b; b = next) {   /* the unit itself is in the last one */
+                next = b->next;
+#ifndef __wasi__
+                if (mode == 1) { mprotect(b, b->size, PROT_NONE); continue; }
+#endif
+                free(b);
+            }
+        }
+        node_arena.idx_dirty = true;
+    }
+    node_arena.epoch++;
+    node_arena.sweeps++;
 }
 
 /* KORUBY_NODE_STATS=1: unit sizes at exit */
@@ -132,6 +297,8 @@ korb_node_arena_stats(FILE *const f)
     const struct korb_node_unit *const im = node_arena.immortal;
     fprintf(f, "node arena: max_node=%zu immortal=%zu B / %zu nodes / %u blocks (held %zu)\n", node_arena.max_node,
             im ? im->bytes : 0, im ? im->nodes : 0, im ? im->nblocks : 0, im ? im->held : 0);
+    fprintf(f, "  gc: mode=%d majors=%zu dead units=%zu (%zu B)\n", node_gc_mode(), node_arena.sweeps, node_arena.dead_units,
+            node_arena.dead_bytes);
     for (int e = 0; e < 2; e++) {
         fprintf(f, "  %s units=%zu bytes=%zu held=%zu blocks=%zu (single-block units %zu)\n", e ? "eval" : "file", n[e], bytes[e],
                 held[e], blk[e], one[e]);
@@ -281,6 +448,29 @@ code_repo_add(const char *name, NODE *body, bool force)
     ce->skip_specialize = found;
 }
 
+/* What a table row that cannot be removed points at once its node is gone: an immortal node nothing runs. */
+NODE *
+korb_node_dead_dummy(void)
+{
+    if (!node_arena.repo_dummy) {
+        struct korb_node_unit *const cur = node_arena.cur;
+        node_arena.cur = NULL;                      /* in the immortal unit */
+        node_arena.repo_dummy = ALLOC_node_self(0);
+        node_arena.cur = cur;
+    }
+    return node_arena.repo_dummy;
+}
+
+/* Rows whose body is in a dying unit get a stand-in: indices into the repo stay valid. */
+static void
+code_repo_purge_dead(void)
+{
+    for (uint32_t i = 0; i < code_repo.size; i++) {
+        if (!korb_node_dead_p(code_repo.entries[i].body)) continue;
+        code_repo.entries[i].body = korb_node_dead_dummy();
+        code_repo.entries[i].skip_specialize = true;
+    }
+}
 uint32_t code_repo_count(void) { return code_repo.size; }
 
 /* EXPERIMENT (KORUBY_ENTRY_MAP): entry name, SD name, file:line per registered body */

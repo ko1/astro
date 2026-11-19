@@ -8257,6 +8257,7 @@ koruby_parse_source_at(CTX *c, const char *src, size_t len, const char *fname, i
     struct korb_node_unit *const prev = korb_node_unit_begin(in_eval, len);
     NODE *const ast = kp_parse_source_at_body(c, src, len, fname, first_line, exit_on_error, src_enc, cref_name, cref_chain,
                                               cref_chain_len, in_eval);
+    c->parsed_unit = korb_node_unit_parsed();
     korb_node_unit_end(prev);
     return ast;
 }
@@ -8293,6 +8294,7 @@ kp_parse_binding_eval_src(CTX *c, const char *src, size_t len, const char *fname
     struct korb_node_unit *const prev = korb_node_unit_begin(true, len);
     NODE *const ast = kp_parse_binding_eval_body(c, src, len, fname, first_line, src_enc, name_syms, name_cnt, outer_names, outer_cnt,
                                                  outer_levels, method_mid, cref_name, cref_chain, cref_chain_len, cref_is_caller);
+    c->parsed_unit = korb_node_unit_parsed();
     korb_node_unit_end(prev);
     return ast;
 }

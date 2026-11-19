@@ -836,6 +836,9 @@ major_gc(CTX *c)
     to_top  = new_active_base;
 
     struct timespec tcheney = aro_gc_phase_begin();
+#ifdef AROH_MAJOR_BEGIN
+    AROH_MAJOR_BEGIN(c);   /* sample hook: a full trace starts */
+#endif
     AROH_VISIT_ROOTS(c, gc, forward_edge_major);
 
     gc->tenured_scan = to_base;
@@ -844,6 +847,9 @@ major_gc(CTX *c)
     aro_gc_phase_end(tcheney, &gc->common.stats.reclaim_seconds);
 
     aro_gc_finalize_walk(c);
+#ifdef AROH_MAJOR_END
+    AROH_MAJOR_END(c);     /* sample hook: everything live has been visited */
+#endif
 
     PS_EACH(&gc->ps, ph) {
         if (ph->gc_flags & (HDR_PS_QUAR | HDR_PS_FREE)) continue;

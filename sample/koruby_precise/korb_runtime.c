@@ -7370,7 +7370,9 @@ korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mi
      * irb's Binding#irb replacing the prelude's): it keeps naming its entry, so
      * overwriting that entry in place gave the frame the new body's file.  Only
      * prelude methods, so the orphans stay bounded (each is replaced once). */
-    if (m != NULL && (m->pinned || (m->core && vm->boot_done))) {
+    /* …and any Ruby-bodied method: its entry keeps its body for the frames still in it (the node units' GC
+     * keeps that body's unit alive through the entry they name). */
+    if (m != NULL && (m->pinned || (m->core && vm->boot_done) || (vm->boot_done && m->kind == KORB_METHOD_ISEQ && m->body != NULL))) {
         korb_vm_orphan_method(vm, m);
         m = NULL;
         struct korb_method *const nm = calloc(1, sizeof(struct korb_method));
@@ -20363,6 +20365,7 @@ korb_eval_toplevel_wrap(CTX *c, korb_value *slots, const char *src, size_t len, 
     }
     korb_load_time_specialize(c, ast, repo_before, fname);          /* AOT: bind (+compile when producing) at load */
     const uint32_t locals = koruby_toplevel_locals_cnt;
+    slots[0] = (korb_value)korb_node_unit_frame_word(c->parsed_unit); slots++;   /* the unit this frame runs: the GC finds it here */
     slots[0] = 0; slots[1] = 0; slots[2] = 0; slots[3] = 0;   /* frame meta: fb[-4]=identity, fb[-3]=link, fb[-2]=EP, fb[-1]=self */
     korb_value *const fb = slots + 4;
     korb_value *const cur = fb + locals;
@@ -23396,6 +23399,7 @@ korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_va
     korb_load_time_specialize(c, ast, repo_before, fname);
     const uint32_t locals = koruby_toplevel_locals_cnt;
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) CHECK(korb_trace_event(c, slots, KORB_TRE_SCRIPT_COMPILED, NULL, KORB_NIL, str));
+    slots[0] = (korb_value)korb_node_unit_frame_word(c->parsed_unit); slots++;   /* the unit this frame runs: the GC finds it here */
     slots[0] = 0; slots[1] = 0; slots[2] = 0; slots[3] = 0;   /* eval frame meta: fb[-4..-1] */
     korb_value *const fb = slots + 4;
     korb_value *const cur = fb + locals;                     /* the eval program's body cursor */
@@ -23417,6 +23421,77 @@ korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_va
  * (self = a throwaway `main`).  No caller-binding/lvar access (M0 minimal): the
  * eval'd code sees its own locals + a fresh self, which suffices for the common
  * literal/expression eval (e.g. eval("(1..)")). */
+/* Major GC: what the trace does not reach as an object edge — the nodes method entries name, and every
+ * value stack (frame identity cells + top-level frames' unit words). */
+static void
+korb_node_gc_method(const struct korb_method *const m)
+{
+    korb_node_gc_touch(m->body);
+    korb_node_gc_touch(m->bt_file_node);
+}
+static int
+korb_ptr_cmp(const void *const a, const void *const b)
+{
+    const uintptr_t x = (uintptr_t)*(void *const *)a, y = (uintptr_t)*(void *const *)b;
+    return x < y ? -1 : x > y;
+}
+void
+korb_node_gc_orphan(CTX *c, const void *const p)
+{
+    const struct korb_vm *const vm = c->vm;
+    uint32_t lo = 0, hi = vm->orphan_sorted_cnt;
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) / 2;
+        const void *const q = vm->orphan_sorted[mid];
+        if (p < q) hi = mid;
+        else if (p > q) lo = mid + 1;
+        else { korb_node_gc_touch(vm->orphan_sorted[mid]->body); return; }
+    }
+}
+void
+korb_node_gc_class(const KorbClass *const k)
+{
+    for (uint32_t i = 0; i < k->method_cnt; i++) korb_node_gc_method(k->methods[i]);
+}
+void
+korb_node_gc_roots(CTX *c)
+{
+    struct korb_vm *const vm = c->vm;
+    for (uint32_t i = 0; i < vm->method_cnt; i++) korb_node_gc_method(vm->methods[i]);
+    /* an entry out of its table lives on only while a Method object pinned it, it is the prelude's, or a
+     * frame / env still names it (korb_node_gc_orphan, from the scans) */
+    vm->orphan_sorted = realloc(vm->orphan_sorted, (vm->orphan_cnt + 1) * sizeof *vm->orphan_sorted);
+    if (!vm->orphan_sorted) abort();
+    memcpy(vm->orphan_sorted, vm->orphans, vm->orphan_cnt * sizeof *vm->orphan_sorted);
+    vm->orphan_sorted_cnt = vm->orphan_cnt;
+    qsort(vm->orphan_sorted, vm->orphan_sorted_cnt, sizeof *vm->orphan_sorted, korb_ptr_cmp);
+    for (uint32_t i = 0; i < vm->orphan_cnt; i++)
+        if (vm->orphans[i]->pinned || vm->orphans[i]->core) korb_node_gc_method(vm->orphans[i]);
+    korb_node_gc_scan_words((const uintptr_t *)(c->slots - 4), (const uintptr_t *)c->slots_top);
+    if (vm->running_fiber != NULL && vm->main_slots != NULL)
+        korb_node_gc_scan_words((const uintptr_t *)(vm->main_slots - 4), (const uintptr_t *)vm->main_slots_top);
+    for (const struct KorbFiberRep *fr = vm->fiber_list; fr; fr = fr->link)
+        if (fr->vslots != NULL && fr != vm->running_fiber && (fr->fstate == 2 || fr->fstate == 1))
+            korb_node_gc_scan_words((const uintptr_t *)(fr->vslots - 4), (const uintptr_t *)fr->vslots_top);
+    for (const struct korb_thread *t = vm->thread_list; t; t = t->next)
+        if (t != vm->cur_thread && t->started && (t->state != KORB_TH_DEAD || t->fork_orphan))
+            korb_node_gc_scan_words((const uintptr_t *)(t->saved_base - 4), (const uintptr_t *)t->saved_top);
+}
+
+/* Major GC found dead node units: drop every pointer the VM keeps into them (korb_node_dead_p), before they go. */
+void
+korb_node_gc_purge(CTX *c)
+{
+    struct korb_vm *const vm = c->vm;
+    korb_ic_flush_all(vm);                       /* the registry lists thread through the caches inside nodes */
+    korb_ic_flush_list(&vm->icreg_any, NULL);
+    korb_trace_purge_dead(vm);
+    uint32_t w = 0;
+    for (uint32_t k = 0; k < vm->refine_cross_cnt; k++)
+        if (!korb_node_dead_p(vm->refine_cross[k])) vm->refine_cross[w++] = vm->refine_cross[k];
+    vm->refine_cross_cnt = w;
+}
+
 /* Run a parsed eval program with the named file in effect, so a raise inside it
  * is reported against that file (the backtrace is snapshotted before the name is
  * restored).  `slots` is scratch for the snapshot; `cur` is the program cursor. */
@@ -23631,6 +23706,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
         const korb_value at = korb_singleton_attached(c, bcref);
         if (KORB_CLASS_P(at)) bcref = at;
     }
+    slots[0] = (korb_value)korb_node_unit_frame_word(c->parsed_unit); slots++;   /* the unit this frame runs: the GC finds it here */
     slots[0] = 0; slots[1] = 0; slots[2] = 0; slots[3] = 0;   /* eval frame meta: fb[-4..-1] */
     korb_value *const fb = slots + 4;
     korb_value *const cur = fb + L;
@@ -23864,6 +23940,7 @@ korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args)
     const uint32_t locals = koruby_toplevel_locals_cnt;
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED))   /* the source from its slot: the parse warnings may GC */
         CHECK(korb_trace_event(c, slots, KORB_TRE_SCRIPT_COMPILED, NULL, KORB_NIL, KORB_SLICE_GET(args, 0)));
+    slots[0] = (korb_value)korb_node_unit_frame_word(c->parsed_unit); slots++;   /* the unit this frame runs: the GC finds it here */
     slots[0] = 0; slots[1] = 0; slots[2] = 0; slots[3] = 0;   /* eval frame meta: fb[-4..-1] */
     korb_value *const fb = slots + 4;
     korb_value *const cur = fb + locals;                     /* the eval program's body cursor */
