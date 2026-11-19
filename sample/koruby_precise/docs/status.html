@@ -80,10 +80,11 @@ svg text { fill:var(--mute); font-size:11px; }
 <div class="card" style="margin-top:12px"><div class="label">optcarrot fps（180 frame、中央値、高いほど速い）</div><div id="optc"></div><div id="optc_stamp"></div></div>
 <h3>ベンチスイートの網羅</h3>
 <div class="card"><div class="wrap"><table id="rbench"></table></div></div>
-<h3>ruby-bench のベンチごと（1 反復の ms、sp4 専有。比は小さいほど koruby が速い）</h3>
+<h3>ruby-bench のベンチごと（sp4 専有。比は小さいほど koruby が速い・軽い）</h3>
 <div class="card">
   <div class="controls">
     <span id="rbsum"></span>
+    <label>表示 <select id="rbview"><option value="time">1 反復の時間 ms</option><option value="rss">最大 RSS MB</option><option value="bake">焼き時間 s</option></select></label>
     <label>並べ方 <select id="rbsort"><option value="name">カテゴリ・名前</option><option value="kc">interp / CRuby の遅い順</option><option value="ay">AOT / YJIT の遅い順</option><option value="py">PGO / YJIT の遅い順</option><option value="qy">PGO1000 / YJIT の遅い順</option><option value="hr">最大 RSS（AOT / YJIT）の大きい順</option><option value="bake">AOT 焼き時間の長い順</option></select></label>
     <input type="search" id="rbq" placeholder="ベンチ名で絞り込み">
   </div>
@@ -278,11 +279,12 @@ $("perf").innerHTML = DATA.perf.map(card).join("");
 $("rbench").innerHTML = `<tr><th>スイート</th><th>内容</th><th>状態</th></tr>` + DATA.rubybench.map((r) =>
   `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td class="warn">${esc(r[2])}</td></tr>`).join("");
 function renderRbench() {
-  const q = $("rbq").value.trim().toLowerCase(), by = $("rbsort").value;
+  const q = $("rbq").value.trim().toLowerCase(), by = $("rbsort").value, view = $("rbview").value;
   const f = (v) => (v == null ? "-" : v >= 100 ? v.toFixed(0) : v.toFixed(1));
   const ratio = (a, b) => (a != null && b != null && b > 0 ? a / b : null);
   const rcls = (x) => (x == null ? "" : x < 1 ? "ok" : x <= 2 ? "warn" : "bad");
-  const run = (r) => (r ? `<sup class="meta">${esc(r)}</sup>` : "");
+  const latest = RBENCH.runs[RBENCH.runs.length - 1].label, used = new Set();
+  const run = (r) => { if (!r || r === latest) return ""; used.add(r); return `<sup class="meta">${esc(r)}</sup>`; };
   const bk = (w, cpu, r) => (w == null ? "-" : `${w}${cpu == null ? "" : " / " + cpu}${run(r)}`);
   let rows = RBENCH.rows.map((r) => ({ ...r, kc: ratio(r.k, r.c), ay: r.bake_ok === false ? null : ratio(r.a, r.y), py: r.pbake_ok === false ? null : ratio(r.p, r.y), qy: r.qbake_ok === false ? null : ratio(r.q, r.y), hr: ratio(r.ha, r.hy) }))
     .filter((r) => !q || r.b.toLowerCase().includes(q));
@@ -292,22 +294,39 @@ function renderRbench() {
   const valid = RBENCH.rows.filter((r) => !DATA.rbnotes[r.b]?.startsWith("比較にならない")).map((r) => ratio(r.k, r.c)).filter((x) => x != null);
   $("rbsum").textContent = `${rows.length} 本 ／ koruby が CRuby より速い ${valid.filter((x) => x < 1).length} 本・2 倍以内 ${valid.filter((x) => x <= 2).length} 本（${valid.length} 本中、比較にならないものを除く）`;
   const catLabel = { headline: "headline（実アプリ系）", other: "other", micro: "micro", gc: "gc" };
-  let lastCat = null;
-  $("rbtbl").innerHTML = `<tr><th>ベンチ</th><th>カテゴリ</th><th class="num">CRuby</th><th class="num">YJIT</th><th class="num">ZJIT</th><th class="num">koruby interp</th><th class="num">koruby AOT</th><th class="num">koruby PGO</th><th class="num">koruby PGO1000</th><th class="num">interp / CRuby</th><th class="num">AOT / YJIT</th><th class="num">PGO / YJIT</th><th class="num">PGO1000 / YJIT</th><th class="num">最大 RSS MB（CRuby / YJIT / interp / AOT）</th><th class="num">AOT 焼き s（実時間 / CPU）</th><th class="num">PGO 焼き s</th><th class="num">PGO1000 焼き s</th><th>注記</th></tr>` +
-    rows.map((r) => {
-      const head = by === "name" && r.cat !== lastCat ? `<tr><th colspan="18">${esc(catLabel[r.cat] || r.cat)}</th></tr>` : "";
-      lastCat = r.cat;
-      return head + `<tr><td title="${esc(r.desc)}">${esc(r.b)}</td><td class="meta">${esc(r.cat)}</td><td class="num">${f(r.c)}${run(r.cr)}</td><td class="num">${f(r.y)}${run(r.yr)}</td><td class="num">${f(r.z)}${run(r.zr)}</td>
-      <td class="num">${f(r.k)}${run(r.kr)}</td><td class="num">${r.bake_ok === false ? "焼き失敗" : f(r.a)}${r.bake_ok === false ? "" : run(r.ar)}</td>
-      <td class="num">${r.pbake_ok === false ? "焼き失敗" : f(r.p)}${r.pbake_ok === false ? "" : run(r.pr)}</td><td class="num">${r.qbake_ok === false ? "焼き失敗" : f(r.q)}${r.qbake_ok === false ? "" : run(r.qr)}</td>
+  const modes = "<th class=\"num\">CRuby</th><th class=\"num\">YJIT</th><th class=\"num\">ZJIT</th><th class=\"num\">koruby interp</th><th class=\"num\">koruby AOT</th><th class=\"num\">koruby PGO</th><th class=\"num\">koruby PGO1000</th>";
+  const views = {
+    time: {
+      head: modes + `<th class="num">interp / CRuby</th><th class="num">AOT / YJIT</th><th class="num">PGO / YJIT</th><th class="num">PGO1000 / YJIT</th>`,
+      cells: (r) => `<td class="num">${f(r.c)}${run(r.cr)}</td><td class="num">${f(r.y)}${run(r.yr)}</td><td class="num">${f(r.z)}${run(r.zr)}</td>
+      <td class="num">${f(r.k)}${run(r.kr)}</td><td class="num">${r.bake_ok === false ? "焼き失敗" : f(r.a) + run(r.ar)}</td>
+      <td class="num">${r.pbake_ok === false ? "焼き失敗" : f(r.p) + run(r.pr)}</td><td class="num">${r.qbake_ok === false ? "焼き失敗" : f(r.q) + run(r.qr)}</td>
       <td class="num ${rcls(r.kc)}">${r.kc == null ? "-" : r.kc.toFixed(2)}</td><td class="num ${rcls(r.ay)}">${r.ay == null ? "-" : r.ay.toFixed(2)}</td>
-      <td class="num ${rcls(r.py)}">${r.py == null ? "-" : r.py.toFixed(2)}</td><td class="num ${rcls(r.qy)}">${r.qy == null ? "-" : r.qy.toFixed(2)}</td>
-      <td class="num">${[r.hc, r.hy, r.hk, r.ha].map((x) => x ?? "-").join(" / ")}</td>
-      <td class="num">${bk(r.bake, r.bcpu, r.bakr)}</td><td class="num">${bk(r.pbake, r.pbcpu, r.pbakr)}</td><td class="num">${bk(r.qbake, r.qbcpu, r.qbakr)}</td><td class="meta">${esc(DATA.rbnotes[r.b] || "")}</td></tr>`;
+      <td class="num ${rcls(r.py)}">${r.py == null ? "-" : r.py.toFixed(2)}</td><td class="num ${rcls(r.qy)}">${r.qy == null ? "-" : r.qy.toFixed(2)}</td>`,
+    },
+    rss: {
+      head: modes + `<th class="num">AOT / YJIT</th>`,
+      cells: (r) => [r.hc, r.hy, r.hz, r.hk, r.ha, r.hp, r.hq].map((x) => `<td class="num">${x ?? "-"}</td>`).join("") +
+        `<td class="num ${rcls(r.hr)}">${r.hr == null ? "-" : r.hr.toFixed(2)}</td>`,
+    },
+    bake: {
+      head: `<th class="num">AOT 焼き s（実時間 / CPU）</th><th class="num">PGO 焼き s</th><th class="num">PGO1000 焼き s</th>`,
+      cells: (r) => `<td class="num">${r.bake_ok === false ? "失敗 " : ""}${bk(r.bake, r.bcpu, r.bakr)}</td><td class="num">${r.pbake_ok === false ? "失敗 " : ""}${bk(r.pbake, r.pbcpu, r.pbakr)}</td><td class="num">${r.qbake_ok === false ? "失敗 " : ""}${bk(r.qbake, r.qbcpu, r.qbakr)}</td>`,
+    },
+  }, v = views[view];
+  const ncol = 3 + (v.head.match(/<th/g) || []).length;
+  let lastCat = null;
+  $("rbtbl").innerHTML = `<tr><th>ベンチ</th><th>カテゴリ</th>${v.head}<th>注記</th></tr>` +
+    rows.map((r) => {
+      const head = by === "name" && r.cat !== lastCat ? `<tr><th colspan="${ncol}">${esc(catLabel[r.cat] || r.cat)}</th></tr>` : "";
+      lastCat = r.cat;
+      return head + `<tr><td title="${esc(r.desc)}">${esc(r.b)}</td><td class="meta">${esc(r.cat)}</td>${v.cells(r)}<td class="meta">${esc(DATA.rbnotes[r.b] || "")}</td></tr>`;
     }).join("");
-  $("rbruns").innerHTML = "計測: " + RBENCH.runs.map((r) => `<sup>${esc(r.label)}</sup> ${esc(r.date)} <code>${esc(r.commit)}</code>`).join("、");
+  const lr = RBENCH.runs[RBENCH.runs.length - 1], old = RBENCH.runs.filter((r) => used.has(r.label));
+  $("rbruns").innerHTML = `計測: 回 ${esc(lr.label)}（${esc(lr.date)}、<code>${esc(lr.commit)}</code>）。` +
+    (old.length ? "上付きの番号は、この回で取れず前の回の値を出しているもの: " + old.map((r) => `<sup>${esc(r.label)}</sup> ${esc(r.date)} <code>${esc(r.commit)}</code>`).join("、") : "");
 }
-$("rbq").addEventListener("input", renderRbench); $("rbsort").addEventListener("change", renderRbench);
+$("rbq").addEventListener("input", renderRbench); $("rbsort").addEventListener("change", renderRbench); $("rbview").addEventListener("change", renderRbench);
 renderRbench();
 $("gaps").innerHTML = DATA.gaps.map((g) => `<li>${esc(g)}</li>`).join("");
 $("recent").innerHTML = DATA.recent.map((r) => `<li><code>${esc(r[0])}</code> ${esc(r[1])}</li>`).join("");
