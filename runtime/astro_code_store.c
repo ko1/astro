@@ -869,6 +869,16 @@ astro_cs_load(NODE *n, const char *file)
 // ---------------------------------------------------------------------------
 // astro_cs_compile: generate SD_<hash>.c
 // ---------------------------------------------------------------------------
+
+// The includes every SD shares after node.h; also the body of the store's sdpre.h.
+static void
+astro_cs_write_sd_includes(FILE *const fp)
+{
+    fprintf(fp, "#define NODE_SKIP_COLD 1\n");
+    fprintf(fp, "#include \"%s/node_eval.c\"\n", astro_cs.src_dir);
+    fprintf(fp, "#include \"%s/node_dispatch.c\"\n", astro_cs.src_dir);
+}
+
 //
 // Two modes selected by `file`:
 //   - file == NULL: AOT.  Filename and internal SD_* names use Horg.
@@ -946,8 +956,10 @@ astro_cs_compile(NODE *entry, const char *file)
 #endif
     // node.h comes first either way: the descriptors are offsetof expressions,
     // so even a descriptor-only build needs the node layout.
+    // ASTRO_SD_PRE: the store's make passed `-include sdpre.h` (the same includes, precompiled).
+    fprintf(fp, "#ifndef ASTRO_SD_PRE\n");
     fprintf(fp, "#include \"%s/node.h\"\n", astro_cs.src_dir);
-    fprintf(fp, "\n");
+    fprintf(fp, "#endif\n\n");
 #ifdef ASTRO_NODEHEAD_POOL
     // Everything from here to the descriptors is the SD text.  A loader-only
     // store compiles this file with -DASTRO_SD_DESC_ONLY and keeps only the
@@ -959,9 +971,9 @@ astro_cs_compile(NODE *entry, const char *file)
     // without this macro); SD_*.o references them via extern declarations
     // in node.h and resolves at dlopen time.  Saves both per-SD .text size
     // and per-SD compile work (preprocessor elides the guarded blocks).
-    fprintf(fp, "#define NODE_SKIP_COLD 1\n");
-    fprintf(fp, "#include \"%s/node_eval.c\"\n", astro_cs.src_dir);
-    fprintf(fp, "#include \"%s/node_dispatch.c\"\n\n", astro_cs.src_dir);
+    fprintf(fp, "#ifndef ASTRO_SD_PRE\n");
+    astro_cs_write_sd_includes(fp);
+    fprintf(fp, "#endif\n\n");
 
     // Generate specialized code (entry is public, children are static).
     // Set the entry's is_specializing flag so that recursive references
@@ -1033,6 +1045,20 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     astro_cs_path(makefile_path, sizeof(makefile_path),
                   astro_cs.store_dir, "Makefile");
 
+    // sdpre.h: the head every SD includes, compiled once per store into sdpre.h.gch/ (below).
+    char pre_path[ASTRO_CS_PATH_MAX];
+    astro_cs_path(pre_path, sizeof(pre_path), astro_cs.store_dir, "sdpre.h");
+    FILE *const pf = fopen(pre_path, "w");
+    if (pf) {
+        fprintf(pf, "#define ASTRO_SD_PRE 1\n");
+#ifdef ASTRO_NODEHEAD_POOL
+        fprintf(pf, "#define ASTRO_SD_POOL 1\n");
+#endif
+        fprintf(pf, "#include \"%s/node.h\"\n", astro_cs.src_dir);
+        astro_cs_write_sd_includes(pf);
+        fclose(pf);
+    }
+
     FILE *fp = fopen(makefile_path, "w");
     if (!fp) {
         fprintf(stderr, "astro_cs_build: cannot create Makefile\n");
@@ -1081,6 +1107,19 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     }
     fprintf(fp, "\n");
     fprintf(fp, "\n");
+    // Precompiled sdpre.h: every SD parses the same ~19k lines (node.h, node_eval.c, node_dispatch.c).
+    // gcc only, and off under ccache: ccache hashes the .gch, which gcc does not write byte-identically.
+    // gcc does not check a .gch against the headers it read, hence the -MMD depfiles.
+    fprintf(fp, "ASTRO_CS_PCH ?= $(if $(findstring Free Software,$(shell $(CC) --version 2>/dev/null)),"
+                "$(if $(CCACHE_DISABLE),1,$(if $(findstring ccache,$(realpath $(shell command -v $(CC) 2>/dev/null))),0,1)),0)\n");
+    fprintf(fp, "ifeq ($(ASTRO_CS_PCH),1)\n");
+    fprintf(fp, "PCH_O = sdpre.h.gch/o.gch\n");
+    fprintf(fp, "PCH_OP = sdpre.h.gch/op.gch\n");
+    fprintf(fp, "PCH_INC = -include $(CURDIR)/sdpre.h -Winvalid-pch\n");
+    fprintf(fp, "endif\n");
+    fprintf(fp, "PCH_BUILD = mkdir -p sdpre.h.gch && $(CC) $(1) -MMD -MF sdpre.$(2).d -MT $@ -x c-header sdpre.h -o $@.tmp"
+                " && mv $@.tmp $@ || rm -f $@.tmp\n");
+    fprintf(fp, "\n");
     fprintf(fp, "SRCS = $(wildcard c/SD_*.c) $(wildcard c/PGSD_*.c)\n");
     fprintf(fp, "OBJS = $(patsubst c/%%.c,o/%%.o,$(SRCS))\n");
     fprintf(fp, "\n");
@@ -1097,8 +1136,10 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     fprintf(fp, "POBJS = $(patsubst c/%%.c,op/%%.o,$(SRCS))\n");
     fprintf(fp, "patch: $(POBJS)\n");
     fprintf(fp, ".PHONY: patch\n");
-    fprintf(fp, "op/%%.o: c/%%.c | op\n");
-    fprintf(fp, "\t$(CC) $(CFLAGS_PATCH) -c $< -o $@\n");
+    fprintf(fp, "op/%%.o: c/%%.c | op $(PCH_OP)\n");
+    fprintf(fp, "\t$(CC) $(CFLAGS_PATCH) $(PCH_INC) -c $< -o $@\n");
+    fprintf(fp, "sdpre.h.gch/op.gch: sdpre.h Makefile\n");
+    fprintf(fp, "\t$(call PCH_BUILD,$(CFLAGS_PATCH),op)\n");
     fprintf(fp, "op:\n");
     fprintf(fp, "\tmkdir -p op\n");
     fprintf(fp, "\n");
@@ -1132,8 +1173,11 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     fprintf(fp, "\t$(CC) -shared $(LDFLAGS) -o all.tmp.so @all.link.rsp\n");
     fprintf(fp, "\tmv all.tmp.so $@\n");
     fprintf(fp, "\n");
-    fprintf(fp, "o/%%.o: c/%%.c | o\n");
-    fprintf(fp, "\t$(CC) $(CFLAGS) -c $< -o $@\n");
+    fprintf(fp, "o/%%.o: c/%%.c | o $(PCH_O)\n");
+    fprintf(fp, "\t$(CC) $(CFLAGS) $(PCH_INC) -c $< -o $@\n");
+    fprintf(fp, "sdpre.h.gch/o.gch: sdpre.h Makefile\n");
+    fprintf(fp, "\t$(call PCH_BUILD,$(CFLAGS),o)\n");
+    fprintf(fp, "-include sdpre.o.d sdpre.op.d\n");
     fprintf(fp, "\n");
     // Objects only — the exe builder (astro_cs_build_objs) links the .o
     // itself, so no .so is produced (or even producible: wasm).
@@ -1144,7 +1188,7 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     fprintf(fp, "\tmkdir -p o\n");
     fprintf(fp, "\n");
     fprintf(fp, "clean:\n");
-    fprintf(fp, "\trm -rf o op all.so all.link.rsp\n");
+    fprintf(fp, "\trm -rf o op all.so all.link.rsp sdpre.h.gch sdpre.o.d sdpre.op.d\n");
 
     fclose(fp);
 
