@@ -2198,6 +2198,8 @@ static void korb_crash_install(void) {
 }
 #endif
 
+static void korb_node_stats_exit(void) { korb_node_arena_stats(stderr); }
+
 int
 main(int argc, char *argv[])
 {
@@ -2213,6 +2215,7 @@ main(int argc, char *argv[])
 #ifndef __wasi__
     korb_crash_install();
 #endif
+    if (getenv("KORUBY_NODE_STATS")) atexit(korb_node_stats_exit);
     if (getenv("RUBY_FREE_AT_EXIT") && *getenv("RUBY_FREE_AT_EXIT"))   /* accepted and ignored, with CRuby's notice */
         fprintf(stderr, "%s: warning: Free at exit is experimental and may be unstable\n", korb_progname);
     struct astro_build_config bcfg = ASTRO_BUILD_CONFIG_INIT;

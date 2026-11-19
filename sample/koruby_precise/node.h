@@ -916,6 +916,11 @@ bool korb_const_deprecated_p(const struct korb_vm *vm, korb_value owner, uint32_
 void korb_const_deprecated_warn(CTX *c, korb_value *slots, korb_value owner, uint32_t sym);
 void korb_class_desc_into(CTX *c, korb_value cls, char *out, size_t outsz);
 void korb_name_error_where(CTX *c, korb_value *slots, korb_value *excp, uint32_t name, korb_value recv);
+struct korb_node_unit;
+struct korb_node_unit *korb_node_unit_of(const NODE *n);
+struct korb_node_unit *korb_node_unit_begin(bool is_eval);
+void korb_node_unit_end(struct korb_node_unit *prev);
+void korb_node_arena_stats(FILE *f);
 NODE *koruby_parse_source_at(CTX *c, const char *src, size_t len, const char *fname, int32_t first_line, bool exit_on_error,
                              const char *src_enc, uint32_t cref_name,
                              const uint32_t *cref_chain, uint32_t cref_chain_len, bool in_eval);

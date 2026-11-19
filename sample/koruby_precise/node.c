@@ -7,17 +7,123 @@
 #include "node.h"
 #include "astro_code_store.h"
 #include "astro_build.h"
+#ifndef __wasi__
+#include <sys/mman.h>
+#endif
 
 size_t node_cnt;
 
-/* AST nodes are immortal (v2_design §9.3): plain calloc, never freed. */
+/* AST nodes live in per-unit arenas (one unit per parse; unit 0 = everything made outside a parse).
+ * A unit is a chain of KORB_NCHUNK-aligned chunks whose first word is the unit, so
+ * korb_node_unit_of(n) is one mask.  Nothing is freed yet (P0). */
+#ifndef KORB_NCHUNK
+#define KORB_NCHUNK 4096u
+#endif
+#define KORB_NSLAB (4u << 20)
+struct korb_nchunk { struct korb_node_unit *unit; struct korb_nchunk *next; };
+struct korb_node_unit {
+    char *cur, *end;
+    struct korb_nchunk *chunks;
+    struct korb_node_unit *all_next;
+    size_t bytes, nodes;
+    uint32_t nchunks;
+    bool is_eval;
+};
+/* TODO(P1): move into the VM; the generated ALLOC_node_* take no CTX */
+static struct { struct korb_node_unit immortal, *cur, *all; char *slab, *slab_end; size_t units, max_node; } node_arena;
+
+static struct korb_nchunk *
+node_chunk_new(struct korb_node_unit *const u)
+{
+    if (node_arena.slab == node_arena.slab_end) {
+#ifdef __wasi__
+        char *const m = aligned_alloc(KORB_NCHUNK, KORB_NSLAB);
+        if (!m) { fprintf(stderr, "koruby_precise: out of memory (AST)\n"); abort(); }
+        memset(m, 0, KORB_NSLAB);
+        node_arena.slab = m;
+#else
+        char *const m = mmap(NULL, KORB_NSLAB + KORB_NCHUNK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m == MAP_FAILED) { fprintf(stderr, "koruby_precise: out of memory (AST)\n"); abort(); }
+        node_arena.slab = (char *)(((uintptr_t)m + KORB_NCHUNK - 1) & ~(uintptr_t)(KORB_NCHUNK - 1));
+#endif
+        node_arena.slab_end = node_arena.slab + KORB_NSLAB;
+    }
+    struct korb_nchunk *const ch = (struct korb_nchunk *)node_arena.slab;
+    node_arena.slab += KORB_NCHUNK;
+    ch->unit = u;
+    ch->next = u->chunks;
+    u->chunks = ch;
+    u->nchunks++;
+    u->cur = (char *)ch + sizeof(struct korb_nchunk);
+    u->end = (char *)ch + KORB_NCHUNK;
+    return ch;
+}
+
 static NODE *
 node_allocate(size_t size)
 {
-    NODE *n = calloc(1, size);
-    if (!n) { fprintf(stderr, "koruby_precise: out of memory (AST)\n"); abort(); }
+    size = (size + 7) & ~(size_t)7;
+    struct korb_node_unit *const u = node_arena.cur ? node_arena.cur : &node_arena.immortal;
+    if (UNLIKELY((size_t)(u->end - u->cur) < size)) {
+        if (size > KORB_NCHUNK - sizeof(struct korb_nchunk)) { fprintf(stderr, "koruby_precise: AST node of %zu bytes\n", size); abort(); }
+        node_chunk_new(u);
+    }
+    NODE *const n = (NODE *)u->cur;
+    u->cur += size;
+    u->bytes += size;
+    u->nodes++;
+    if (size > node_arena.max_node) node_arena.max_node = size;
     node_cnt++;
     return n;
+}
+
+struct korb_node_unit *
+korb_node_unit_of(const NODE *const n)
+{
+    return ((const struct korb_nchunk *)((uintptr_t)n & ~(uintptr_t)(KORB_NCHUNK - 1)))->unit;
+}
+
+/* Start a unit for one parse; returns the unit to hand back to korb_node_unit_end. */
+struct korb_node_unit *
+korb_node_unit_begin(const bool is_eval)
+{
+    struct korb_node_unit *const prev = node_arena.cur;
+    struct korb_node_unit *const u = calloc(1, sizeof *u);
+    if (!u) abort();
+    u->is_eval = is_eval;
+    u->all_next = node_arena.all;
+    node_arena.all = u;
+    node_arena.units++;
+    node_arena.cur = u;
+    return prev;
+}
+
+void
+korb_node_unit_end(struct korb_node_unit *const prev)
+{
+    node_arena.cur = prev;
+}
+
+/* KORUBY_NODE_STATS=1: unit sizes at exit */
+void
+korb_node_arena_stats(FILE *const f)
+{
+    size_t hist[2][24] = {{0}}, n[2] = {0}, bytes[2] = {0}, chunks[2] = {0}, empty[2] = {0};
+    for (const struct korb_node_unit *u = node_arena.all; u; u = u->all_next) {
+        const int e = u->is_eval;
+        n[e]++; bytes[e] += u->bytes; chunks[e] += u->nchunks;
+        if (u->bytes == 0) { empty[e]++; continue; }
+        int b = 0;
+        while (b < 23 && ((size_t)64 << b) < u->bytes) b++;
+        hist[e][b]++;
+    }
+    fprintf(f, "node arena: chunk=%u max_node=%zu immortal=%zu B / %zu nodes / %u chunks\n", (unsigned)KORB_NCHUNK,
+            node_arena.max_node, node_arena.immortal.bytes, node_arena.immortal.nodes, node_arena.immortal.nchunks);
+    for (int e = 0; e < 2; e++) {
+        fprintf(f, "  %s units=%zu (empty %zu) bytes=%zu chunks=%zu (= %zu B)\n", e ? "eval" : "file", n[e], empty[e], bytes[e],
+                chunks[e], chunks[e] * (size_t)KORB_NCHUNK);
+        for (int b = 0; b < 24; b++) if (hist[e][b]) fprintf(f, "    <=%zu B: %zu\n", (size_t)64 << b, hist[e][b]);
+    }
 }
 
 /* --- framework runtime helpers (order matters; see docs/usage.md) ------- */

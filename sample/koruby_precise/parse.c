@@ -8152,10 +8152,10 @@ kp_parser_free(pm_parser_t *const parser, pm_arena_t *const arena, pm_options_t 
     pm_options_free(options);
 }
 
-NODE *
-koruby_parse_source_at(CTX *c, const char *src, size_t len, const char *fname, int32_t first_line, bool exit_on_error,
-                       const char *src_enc, uint32_t cref_name, const uint32_t *cref_chain, uint32_t cref_chain_len,
-                       bool in_eval)
+static NODE *
+kp_parse_source_at_body(CTX *c, const char *src, size_t len, const char *fname, int32_t first_line, bool exit_on_error,
+                        const char *src_enc, uint32_t cref_name, const uint32_t *cref_chain, uint32_t cref_chain_len,
+                        bool in_eval)
 {
     pm_options_t *const options = pm_options_new();
     if (OPTION.frozen_literals) pm_options_frozen_string_literal_set(options, true);   /* --enable-frozen-string-literal */
@@ -8248,6 +8248,19 @@ koruby_parse_source_at(CTX *c, const char *src, size_t len, const char *fname, i
     return ast;
 }
 
+/* one parse = one node unit */
+NODE *
+koruby_parse_source_at(CTX *c, const char *src, size_t len, const char *fname, int32_t first_line, bool exit_on_error,
+                       const char *src_enc, uint32_t cref_name, const uint32_t *cref_chain, uint32_t cref_chain_len,
+                       bool in_eval)
+{
+    struct korb_node_unit *const prev = korb_node_unit_begin(in_eval);
+    NODE *const ast = kp_parse_source_at_body(c, src, len, fname, first_line, exit_on_error, src_enc, cref_name, cref_chain,
+                                              cref_chain_len, in_eval);
+    korb_node_unit_end(prev);
+    return ast;
+}
+
 /* eval/require with no explicit position: line numbering starts at 1. */
 NODE *
 koruby_parse_source(CTX *c, const char *src, size_t len, const char *fname, bool exit_on_error)
@@ -8261,12 +8274,28 @@ koruby_parse_source(CTX *c, const char *src, size_t len, const char *fname, bool
  * set to the eval program's frame (caller seeds those slots from the binding and
  * writes them back).  NULL on syntax error. */
 static NODE *
-kp_parse_binding_eval_src(CTX *c, const char *src, size_t len, const char *fname, int32_t first_line, const char *src_enc,
+kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fname, int32_t first_line, const char *src_enc,
                           const uint32_t *name_syms, uint32_t name_cnt,
                           const uint32_t *outer_names, const uint32_t *outer_cnt, uint32_t outer_levels,
                           uint32_t method_mid,
                           uint32_t cref_name, const uint32_t *cref_chain, uint32_t cref_chain_len,
                           bool cref_is_caller);
+
+/* one parse = one node unit */
+static NODE *
+kp_parse_binding_eval_src(CTX *c, const char *src, size_t len, const char *fname, int32_t first_line, const char *src_enc,
+                          const uint32_t *name_syms, uint32_t name_cnt,
+                          const uint32_t *outer_names, const uint32_t *outer_cnt, uint32_t outer_levels,
+                          uint32_t method_mid,
+                          uint32_t cref_name, const uint32_t *cref_chain, uint32_t cref_chain_len,
+                          bool cref_is_caller)
+{
+    struct korb_node_unit *const prev = korb_node_unit_begin(true);
+    NODE *const ast = kp_parse_binding_eval_body(c, src, len, fname, first_line, src_enc, name_syms, name_cnt, outer_names, outer_cnt,
+                                                 outer_levels, method_mid, cref_name, cref_chain, cref_chain_len, cref_is_caller);
+    korb_node_unit_end(prev);
+    return ast;
+}
 
 /* the bare `super`s an eval'd string writes outside any def of its own */
 struct kp_zsup { uint32_t *pos; uint32_t n, cap; };
@@ -8337,7 +8366,7 @@ koruby_parse_binding_eval(CTX *c, const char *src, size_t len, const char *fname
 }
 
 static NODE *
-kp_parse_binding_eval_src(CTX *c, const char *src, size_t len, const char *fname, int32_t first_line, const char *src_enc,
+kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fname, int32_t first_line, const char *src_enc,
                           const uint32_t *name_syms, uint32_t name_cnt,
                           const uint32_t *outer_names, const uint32_t *outer_cnt, uint32_t outer_levels,
                           uint32_t method_mid,
