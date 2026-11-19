@@ -419,6 +419,7 @@ korb_thread_ctx_load(CTX *c, struct korb_thread *t)
         c->cstack_limit = (const char *)f->cstack + KORB_FIBER_CSTACK_MARGIN;
         vm->running_fiber = f;
         vm->main_slots = t->saved_base; vm->main_slots_top = t->saved_top;
+        vm->main_slots_hw = t->saved_main_hw;
     } else {                                  /* 再開: suspend 時の tuple */
         c->slots = t->saved_base; c->slots_top = t->saved_top;
         c->slots_limit = t->vslots_limit; c->slots_high_water = t->saved_hw;
@@ -451,6 +452,7 @@ korb_thread_ctx_save(CTX *c, struct korb_thread *cur, korb_value *slots)
         f->vslots_top = slots; f->vslots_hw = c->slots_high_water;
         cur->saved_base = vm->main_slots; cur->saved_top = vm->main_slots_top;
         cur->saved_hw = NULL; cur->saved_cstack_limit = NULL;
+        cur->saved_main_hw = vm->main_slots_hw;
     } else {
         if (cur->vslots == NULL) {            /* boot が fiber 内だった main (遅延分) */
             cur->vslots = c->slots; cur->vslots_limit = c->slots_limit;

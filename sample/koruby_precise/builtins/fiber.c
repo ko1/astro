@@ -183,7 +183,7 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
      * top.  Use `slots` (the resume frame's true cursor), not the possibly-lagging
      * c->slots_top (== s_top) — same fix as Fiber.yield.  s_top is still used to
      * RESTORE c->slots_top after the fiber returns. */
-    if (prev == NULL) { c->vm->main_slots = s_slots; c->vm->main_slots_top = slots; }
+    if (prev == NULL) { c->vm->main_slots = s_slots; c->vm->main_slots_top = slots; c->vm->main_slots_hw = s_hw; }
     else { prev->vslots_top = slots; prev->vslots_hw = s_hw; }
 
     ucontext_t here;

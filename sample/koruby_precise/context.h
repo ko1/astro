@@ -659,6 +659,7 @@ struct korb_thread {
     /* stacks / context */
     korb_value *vslots;                   /* 自分の value stack base (main: main slots) */
     korb_value *vslots_limit;
+    korb_value *saved_main_hw;       /* suspended inside a fiber: vm->main_slots_hw of the root stack it parked */
     korb_value *saved_base, *saved_top, *saved_hw;   /* suspend 中の c->slots tuple (fiber 内なら root stack の範囲) */
     const char *saved_cstack_limit;
     struct KorbFiberRep *saved_fiber;   /* fiber の中で suspend した: 再開時に running_fiber へ戻す (stack tuple は fiber 側) */
@@ -1691,6 +1692,7 @@ struct korb_vm {
     struct KorbFiberRep *running_fiber;
     struct KorbFiberRep *starting_fiber;
     korb_value *main_slots, *main_slots_top;
+    korb_value *main_slots_hw;        /* the parked root stack's high water (its residue above the top is cleared at GC) */
 
     /* green threads (Thread) — docs/io_design.md。cur_thread == NULL は
      * thread サブシステム未起動 (最初の Thread API 使用で boot): それまで
@@ -2494,9 +2496,12 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
     memset((c)->vm->utf8_ok, 0, sizeof (c)->vm->utf8_ok);                    \
     /* main value-stack, suspended while a fiber runs (active stack scanned   \
      * above as c->slots..slots_top). */                                      \
+    /* A suspended stack gets the same stale-residue hygiene as the running one (above): what lies   \
+     * between its top and its high water was not fixed up by this collection either. */            \
     if ((c)->vm->running_fiber != NULL && (c)->vm->main_slots != NULL) {      \
         for (korb_value *_p = (c)->vm->main_slots - 4; _p < (c)->vm->main_slots_top; _p++) \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, _p);                         \
+        for (korb_value *_p = (c)->vm->main_slots_top; _p < (c)->vm->main_slots_hw; _p++) *_p = 0; \
     }                                                                        \
     /* every live fiber's transfer/captured_self roots + (suspended) value    \
      * stack.  The rep is libc-stable; the active fiber's stack is the         \
@@ -2518,6 +2523,7 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
             (_fr->fstate == 2 || _fr->fstate == 1)) {                            \
             for (korb_value *_p = _fr->vslots - 4; _p < _fr->vslots_top; _p++)         \
                 ARO_GC_VISIT_EDGE((ctx), edge_visit, _p);                     \
+            for (korb_value *_p = _fr->vslots_top; _p < _fr->vslots_hw; _p++) *_p = 0; \
         }                                                                    \
     }                                                                        \
     /* every green thread rep's roots + (suspended) stack range.  The running \
@@ -2546,6 +2552,10 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
         if (_t != (c)->vm->cur_thread && _t->started && (_t->state != KORB_TH_DEAD || _t->fork_orphan)) { \
             for (korb_value *_p = _t->saved_base - 4; _p < _t->saved_top; _p++)    \
                 ARO_GC_VISIT_EDGE((ctx), edge_visit, _p);                     \
+            {   /* its own stack, or (suspended inside a fiber) the root stack it parked */ \
+                korb_value *const _hw = _t->saved_hw ? _t->saved_hw : _t->saved_main_hw; \
+                for (korb_value *_p = _t->saved_top; _p < _hw; _p++) *_p = 0;  \
+            }                                                                \
         }                                                                    \
     }                                                                        \
 } while (0)
