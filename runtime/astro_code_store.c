@@ -1045,7 +1045,7 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     astro_cs_path(makefile_path, sizeof(makefile_path),
                   astro_cs.store_dir, "Makefile");
 
-    // sdpre.h: the head every SD includes, compiled once per store into sdpre.h.gch/ (below).
+    // sdpre.h: the head every SD includes.  make copies it to the store's pch/<flags>/ and precompiles it there once (below).
     char pre_path[ASTRO_CS_PATH_MAX];
     astro_cs_path(pre_path, sizeof(pre_path), astro_cs.store_dir, "sdpre.h");
     FILE *const pf = fopen(pre_path, "w");
@@ -1107,18 +1107,33 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     }
     fprintf(fp, "\n");
     fprintf(fp, "\n");
-    // Precompiled sdpre.h: every SD parses the same ~19k lines (node.h, node_eval.c, node_dispatch.c).
-    // gcc only, and off under ccache: ccache hashes the .gch, which gcc does not write byte-identically.
-    // gcc does not check a .gch against the headers it read, hence the -MMD depfiles.
-    fprintf(fp, "ASTRO_CS_PCH ?= $(if $(findstring Free Software,$(shell $(CC) --version 2>/dev/null)),"
-                "$(if $(CCACHE_DISABLE),1,$(if $(findstring ccache,$(realpath $(shell command -v $(CC) 2>/dev/null))),0,1)),0)\n");
+    fprintf(fp, "\n");
+#if ASTRO_LOADER_SUPPORTED
+    // Loader-path flags (the op/ rules are below).  -fno-plt has to go: it is what turns a direct rel32 call
+    // into a GOT load, and it comes from the shared CFLAGS.
+    fprintf(fp, "CFLAGS_PATCH ?= $(filter-out -fPIC -fno-semantic-interposition -fno-plt,$(CFLAGS))"
+                " %s -DASTRO_SD_PATCH=1\n", ASTRO_ARCH_CFLAGS);
+#endif
+    fprintf(fp, "comma := ,\n");
+    // Precompiled sdpre.h: every SD parses the same ~19k lines (node.h, node_eval.c, node_dispatch.c).  gcc only.
+    // One .gch per (compiler version, flags) in the store's pch/, made by the first bake that needs it and kept:
+    // ccache hashes the .gch (rewritten = every cached SD misses; another store's .gch differs, so no hits across
+    // stores), and it only caches a PCH compile under these sloppiness settings.
+    // gcc does not check a .gch against the headers it read: -MMD depfiles.
+    fprintf(fp, "ASTRO_CS_PCH ?= $(if $(findstring Free Software,$(shell $(CC) --version 2>/dev/null)),1,0)\n");
     fprintf(fp, "ifeq ($(ASTRO_CS_PCH),1)\n");
-    fprintf(fp, "PCH_O = sdpre.h.gch/o.gch\n");
-    fprintf(fp, "PCH_OP = sdpre.h.gch/op.gch\n");
-    fprintf(fp, "PCH_INC = -include $(CURDIR)/sdpre.h -Winvalid-pch\n");
+    fprintf(fp, "PCH_DIR := pch/$(shell { $(CC) --version 2>/dev/null | head -1; echo '$(CFLAGS) $(CFLAGS_PATCH)'; } | md5sum | cut -c1-16)\n");
+    fprintf(fp, "PCH_OK := $(shell mkdir -p $(PCH_DIR)/sdpre.h.gch 2>/dev/null && { cmp -s sdpre.h $(PCH_DIR)/sdpre.h ||"
+                " { cp sdpre.h $(PCH_DIR)/sdpre.h.tmp.$$$$ && mv $(PCH_DIR)/sdpre.h.tmp.$$$$ $(PCH_DIR)/sdpre.h; }; } && echo 1)\n");
     fprintf(fp, "endif\n");
-    fprintf(fp, "PCH_BUILD = mkdir -p sdpre.h.gch && $(CC) $(1) -MMD -MF sdpre.$(2).d -MT $@ -x c-header sdpre.h -o $@.tmp"
-                " && mv $@.tmp $@ || rm -f $@.tmp\n");
+    fprintf(fp, "ifeq ($(PCH_OK),1)\n");
+    fprintf(fp, "PCH_O = $(PCH_DIR)/sdpre.h.gch/o.gch\n");
+    fprintf(fp, "PCH_OP = $(PCH_DIR)/sdpre.h.gch/op.gch\n");
+    fprintf(fp, "PCH_INC = -include $(PCH_DIR)/sdpre.h\n");
+    fprintf(fp, "export CCACHE_SLOPPINESS := $(if $(CCACHE_SLOPPINESS),$(CCACHE_SLOPPINESS)$(comma))pch_defines,time_macros\n");
+    fprintf(fp, "endif\n");
+    fprintf(fp, "PCH_BUILD = $(CC) $(1) -MMD -MF $(PCH_DIR)/sdpre.$(2).d -MT $@ -x c-header $(PCH_DIR)/sdpre.h -o $@.tmp.$$$$"
+                " && mv $@.tmp.$$$$ $@ || rm -f $@.tmp.$$$$\n");
     fprintf(fp, "\n");
     fprintf(fp, "SRCS = $(wildcard c/SD_*.c) $(wildcard c/PGSD_*.c)\n");
     fprintf(fp, "OBJS = $(patsubst c/%%.c,o/%%.o,$(SRCS))\n");
@@ -1129,17 +1144,15 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     // Loader-path objects (docs/idea_code_store.md §7, astro_cs_instantiate):
     // the same sources, non-PIC with holes left as relocations.  Kept in op/
     // (never linked into all.so).  Built by `make patch`.
-    // -fno-plt has to go: it is what turns a direct rel32 call into a GOT load,
-    // and it comes from the shared CFLAGS.
-    fprintf(fp, "CFLAGS_PATCH ?= $(filter-out -fPIC -fno-semantic-interposition -fno-plt,$(CFLAGS))"
-                " %s -DASTRO_SD_PATCH=1\n", ASTRO_ARCH_CFLAGS);
     fprintf(fp, "POBJS = $(patsubst c/%%.c,op/%%.o,$(SRCS))\n");
     fprintf(fp, "patch: $(POBJS)\n");
     fprintf(fp, ".PHONY: patch\n");
     fprintf(fp, "op/%%.o: c/%%.c | op $(PCH_OP)\n");
     fprintf(fp, "\t$(CC) $(CFLAGS_PATCH) $(PCH_INC) -c $< -o $@\n");
-    fprintf(fp, "sdpre.h.gch/op.gch: sdpre.h Makefile\n");
+    fprintf(fp, "ifeq ($(PCH_OK),1)\n");
+    fprintf(fp, "$(PCH_OP): $(PCH_DIR)/sdpre.h\n");
     fprintf(fp, "\t$(call PCH_BUILD,$(CFLAGS_PATCH),op)\n");
+    fprintf(fp, "endif\n");
     fprintf(fp, "op:\n");
     fprintf(fp, "\tmkdir -p op\n");
     fprintf(fp, "\n");
@@ -1175,9 +1188,11 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     fprintf(fp, "\n");
     fprintf(fp, "o/%%.o: c/%%.c | o $(PCH_O)\n");
     fprintf(fp, "\t$(CC) $(CFLAGS) $(PCH_INC) -c $< -o $@\n");
-    fprintf(fp, "sdpre.h.gch/o.gch: sdpre.h Makefile\n");
+    fprintf(fp, "ifeq ($(PCH_OK),1)\n");
+    fprintf(fp, "$(PCH_O): $(PCH_DIR)/sdpre.h\n");
     fprintf(fp, "\t$(call PCH_BUILD,$(CFLAGS),o)\n");
-    fprintf(fp, "-include sdpre.o.d sdpre.op.d\n");
+    fprintf(fp, "-include $(PCH_DIR)/sdpre.o.d $(PCH_DIR)/sdpre.op.d\n");
+    fprintf(fp, "endif\n");
     fprintf(fp, "\n");
     // Objects only — the exe builder (astro_cs_build_objs) links the .o
     // itself, so no .so is produced (or even producible: wasm).
@@ -1188,7 +1203,7 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     fprintf(fp, "\tmkdir -p o\n");
     fprintf(fp, "\n");
     fprintf(fp, "clean:\n");
-    fprintf(fp, "\trm -rf o op all.so all.link.rsp sdpre.h.gch sdpre.o.d sdpre.op.d\n");
+    fprintf(fp, "\trm -rf o op all.so all.link.rsp\n");
 
     fclose(fp);
 
