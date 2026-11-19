@@ -5929,6 +5929,7 @@ RESULT korb_make_proc(CTX *c, korb_value *slots, struct Node *entry, korb_value 
          * frame's EP cell and closed by its exit, so "is the frame still there"
          * is read from the env, never from a stale identity cell. */
         korb_value envh = 0;
+        slots[1] = 0;                                    /* published by the allocs below even when no env chain is built */
         if (entry->u.node_entry.blk_label == 0 && entry->u.node_entry.blk_top_level == 0) {
             korb_value *bs[32];
             uint32_t nb = 0;

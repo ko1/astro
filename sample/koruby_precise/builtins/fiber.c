@@ -101,6 +101,7 @@ korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb
 {
     if (UNLIKELY(block == NULL))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to create a Fiber without a block");
+    slots[0] = 0;   /* below the cells used here: the allocs publish it too */
     /* the block as a Proc: that closes the creating frame's env, which the fiber
      * may outlive (graphql's Dataloader resumes fibers after spawn_fiber returned) */
     if (def_env == KORB_BLK_FWD || block == KORB_BLK_CPROC) slots[1] = KORB_CSELF_VAL(captured_self);   /* &blk: already a Proc */
