@@ -36,6 +36,7 @@ static struct {
     size_t units, max_node;
     struct korb_nidx *idx;           /* every block, sorted by address: rebuilt when idx_dirty (GC-time lookups) */
     size_t nidx, idx_cap;
+    const char *idx_hit_end;         /* the end of the block the last successful lookup found */
     uint32_t epoch;                  /* the id the next (or running) major GC writes */
     int mode;                        /* KORUBY_NODE_GC: 0 count only, 1 guard (PROT_NONE instead of free), 2 free */
     bool mode_set, idx_dirty;
@@ -202,7 +203,7 @@ node_unit_at(const void *const p)
         const size_t mid = (lo + hi) / 2;
         if ((const char *)p < node_arena.idx[mid].start) hi = mid;
         else if ((const char *)p >= node_arena.idx[mid].end) lo = mid + 1;
-        else return node_arena.idx[mid].unit;
+        else { node_arena.idx_hit_end = node_arena.idx[mid].end; return node_arena.idx[mid].unit; }
     }
     return NULL;
 }
@@ -219,13 +220,25 @@ korb_node_gc_touch(const void *const p)
 
 /* Major GC: stack cells [lo, hi).  A frame's identity cell (entry | 1, node_entry | 3) and a top-level frame's
  * unit word are odd-tagged pointers; a Fixnum that happens to look like one only keeps a unit one more cycle. */
+extern const struct NodeKind kind_node_entry;
 void
 korb_node_gc_scan_words(const uintptr_t *lo, const uintptr_t *const hi)
 {
     if (!korb_node_gc_major) return;
     for (; lo < hi; lo++) {
         const uintptr_t v = *lo;
-        if ((v & 1u) && v > 0x10000) korb_node_gc_touch((const void *)(v & ~(uintptr_t)7));
+        if (!(v & 1u) || v < 0x10000) continue;
+        const uintptr_t tag = v & 7u;
+        const char *const p = (const char *)(v & ~(uintptr_t)7);
+        struct korb_node_unit *const u = node_unit_at(p);
+        if (u == NULL) {                                     /* entry | 1 (method frame), entry | 7 (C frame) */
+            if (tag == KORB_FID_METHOD || tag == KORB_FID_CFUNC) korb_node_gc_orphan(node_arena.gc_ctx, p);
+        } else if (tag == KORB_FID_BLOCK) {                  /* node_entry | 3: exactly a node_entry's address */
+            if (p + sizeof(struct NodeHead) <= node_arena.idx_hit_end && ((const NODE *)p)->head.kind == &kind_node_entry)
+                u->epoch = node_arena.epoch;
+        } else if (tag == 1u) {                              /* a top-level frame's unit word: exactly the unit */
+            if (p == (const char *)u) u->epoch = node_arena.epoch;
+        }
     }
 }
 
