@@ -27,12 +27,10 @@ rubyspec 由来の「残り」は、本物の mspec の全体実行が 32,548 �
 
 ## 未: 捨てたクラス・Fiber・スレッドが残る形の残り (2026-11-20)
 
-`remove_const` + `load`（開発モードの読み直しの形）で回収されない原因のうち、定数の表・差し替えた def・終わった Fiber は 2026-11-20 に直した（done.md）。残り:
+`remove_const` + `load`（開発モードの読み直しの形）で回収されない原因のうち、定数の表・差し替えた def・終わった Fiber / 止めた Fiber・終わったスレッドの rep は 2026-11-20 に直した（done.md）。残り:
 - **`refine` を持つモジュール**: `module TM; refine(String) { }; end` を remove_const しても残る（300 回で +600）。refinement の登録が根。
 - **Fiber の生成が遅い**（2026-11-20、前からの状態）: `Fiber.new { 1 }.resume` 20 万回が 5.6 s、CRuby は 0.69 s。Fiber ごとに値のスタック（2 MB）と C のスタックを
   mmap / munmap している。スレッドにはスタックの使い回し（vm->thread_stack_pool）があり、Fiber には無い。原因の裏は取っていない。
-- **終わったスレッドの rep**（1 本約 460 B、32 万本で +111 MB）: Thread のオブジェクトは回収されるが、vm->thread_list の rep は外さない。
-  rep を指す所（合流待ち・Mutex の持ち主・Fiber の owner・vm->reap_thread）を確かめてから。
 - 探し方: trials/2026-11-19-koruby-node-arena/src/leak/class_features*.rb（形ごとに 300 回作って捨て、GC 後の Module の数の増分を見る）。
 
 ## 未: 特異クラスが増え続け、ObjectSpace.each_object(Module) が遅くなる (2026-11-05)

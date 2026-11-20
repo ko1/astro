@@ -697,8 +697,9 @@ struct korb_thread {
                                         `in '<label>'` フレームが 1 枚見える (busy-yield でも
                                         観測上は blocked として振る舞う)。 */
     int     priority;                /* Thread#priority (保持のみ; scheduler は無視) */
+    uint32_t mutex_held;             /* Mutexes naming this rep as owner: it is not freed while one may read it (korb_mutex_owner) */
     struct korb_thread *rq_next;     /* run queue link (READY FIFO) */
-    struct korb_thread *next;        /* vm->thread_list link (全 rep; 解放しない) */
+    struct korb_thread *next;        /* vm->thread_list link (全 rep; 終わった rep は korb_thread_weak_walk が外す) */
     struct korb_thread *joiners;     /* 自分の死を #join で待つ thread 群 */
     struct korb_thread *join_next;
     struct korb_blop *blop;          /* PENDED 中に待っている blop (M2)、他は NULL */
@@ -709,6 +710,7 @@ struct korb_thread {
 /* its body ran to the end or it was killed before it started (not one a fork stopped): its rep is no root any
  * more, the Thread object holds its fields */
 #define KORB_THREAD_REP_ENDED(t) ((t)->ended && !(t)->fork_orphan)
+#define KORB_THREAD_GONE ((struct korb_thread *)(uintptr_t)8)   /* an owner whose rep was freed: compared, never read */
 typedef struct KorbThread {
     AroObjectHeader head;            /* KORB_OBJ_THREAD (no GC edges; rep is libc) */
     korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */

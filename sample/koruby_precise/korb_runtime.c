@@ -3684,11 +3684,33 @@ static void korb_fin_sweep(CTX *c) {
     t->cnt = w;
     if (t->idx && (shrunk || w)) korb_wtab_rebuild(t);
 }
-static void korb_thread_weak_walk(CTX *c) {   /* an ended thread's handle is weak (KORB_THREAD_REP_ENDED) */
-    for (struct korb_thread *t = c->vm->thread_list; t; t = t->next) {
-        if (!KORB_THREAD_REP_ENDED(t) || t->thval == KORB_NIL) continue;
-        void *const np = aro_gc_finalize_check(c, (void *)(uintptr_t)t->thval);
-        t->thval = np ? (korb_value)(uintptr_t)np : KORB_NIL;
+/* An ended thread's handle is weak (KORB_THREAD_REP_ENDED).  Once the handle is gone nothing reaches the rep but
+ * the lists here: it is unlinked and freed, unless something may still read it (a Mutex it held, a joiner, its
+ * stacks waiting for the next thread to reap them). */
+static void korb_thread_weak_walk(CTX *c) {
+    struct korb_vm *const vm = c->vm;
+    for (struct korb_thread **link = &vm->thread_list; *link != NULL; ) {
+        struct korb_thread *const t = *link;
+        if (KORB_THREAD_REP_ENDED(t) && t->thval != KORB_NIL) {
+            void *const np = aro_gc_finalize_check(c, (void *)(uintptr_t)t->thval);
+            t->thval = np ? (korb_value)(uintptr_t)np : KORB_NIL;
+        }
+        if (!(KORB_THREAD_REP_ENDED(t) && t->thval == KORB_NIL && t->state == KORB_TH_DEAD && t != vm->cur_thread &&
+              t != vm->main_thread && t != vm->reap_thread && t->cstack == NULL && t->joiners == NULL &&
+              t->mutex_held == 0 && !t->fork_root)) { link = &t->next; continue; }
+        for (KorbFiberRep *f = vm->fiber_list; f != NULL; f = f->link) {
+            if (f->owner == t) f->owner = KORB_THREAD_GONE;   /* its fibers stay foreign to every thread */
+            if (f == t->root_fiber) {                         /* the stand-in for its root fiber: goes with its Fiber object */
+                f->fstate = 3;
+                f->transfer = f->captured_self = f->proc = f->storage = f->tls = f->tilde = KORB_NIL;
+            }
+        }
+        for (uint32_t i = 0; i < vm->loading_cnt; i++) if (vm->loading[i].owner == t) vm->loading[i].owner = KORB_THREAD_GONE;
+        for (uint32_t i = 0; i < vm->ald_n; i++) if (vm->ald[i].th == t) vm->ald[i].th = KORB_THREAD_GONE;
+        *link = t->next;
+        free(t->ss.refine_saved); free(t->ss.cref_saved); free(t->ss.bref_saved); free(t->ss.bref_base);
+        free(t->ss.bref_ll); free(t->ss.errinfo);
+        free(t);
     }
 }
 static void korb_io_weak_walk(CTX *c);   /* builtins/io.c */

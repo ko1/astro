@@ -3,6 +3,15 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-20 に入れたもの: 終わったスレッドの rep を解放する
+
+終わったスレッドの Thread オブジェクトは回収されていたが、vm->thread_list の rep（約 460 B）は残り続けた（32 万本で 74 → 185 MB）。
+- major GC の weak walk（korb_thread_weak_walk）で、終わっていて Thread オブジェクトも死んだ rep を一覧から外して free する。
+  外さない条件: 今のスレッド・main・reap_thread・スタックの回収待ち（cstack）・合流待ちが居る・Mutex の持ち主（mutex_held）・fork の根。
+- rep を指していた所は KORB_THREAD_GONE（比べるだけで読まない値）にする: Fiber の owner、vm->loading の owner、vm->ald の th。
+- Mutex の持ち主の書き込みは korb_mutex_own の 1 か所に集め、rep ごとに持っている本数を数える。
+- 32 万本で 185 → 58 MB。試験: t/hand/thread_rep_reap_1120.rb。
+
 ## 2026-11-20 に入れたもの: 走っていない Fiber は、Fiber のオブジェクトと一緒に消える
 
 まだ始めていない / Fiber.yield で止まっている Fiber は、参照を捨てても回収されなかった（vm->fiber_list の rep が根で、スタックも走査していた）。
