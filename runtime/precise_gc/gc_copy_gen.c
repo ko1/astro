@@ -144,6 +144,7 @@ typedef struct ASTroGC {
     size_t young_bytes;
     unsigned young_sparse;   /* minors in a row that kept < 1/8 */
     bool   young_log;        /* ARO_GC_YOUNG_LOG */
+    uint32_t major_every, major_tick;   /* ARO_GC_MAJOR_EVERY=n: every n-th collection is a major (stress) */
     bool   young_fixed;      /* ARO_GC_YOUNG_FIXED: never resize (to compare) */
     unsigned young_grow_div, young_shrink_div, young_shrink_n;   /* ARO_GC_YOUNG_GROW / _SHRINK / _SHRINK_N (evaluation knobs) */
 
@@ -245,6 +246,7 @@ aro_gc_init(CTX *c)
     if (getenv("ARO_GC_YOUNG_INIT_MB")) gc->young_bytes = (size_t)atoi(getenv("ARO_GC_YOUNG_INIT_MB")) << 20;   /* observation only */
     gc->young_limit   = young_active_base + gc->young_bytes;
     gc->young_log     = getenv("ARO_GC_YOUNG_LOG") != NULL;
+    if (getenv("ARO_GC_MAJOR_EVERY")) gc->major_every = (uint32_t)atoi(getenv("ARO_GC_MAJOR_EVERY"));
     gc->young_fixed   = getenv("ARO_GC_YOUNG_FIXED") != NULL;
     /* 4 / 16 / 8: sp4 2026-11-17 (trials/2026-11-17-koruby-young-adaptive); 2 / 8 / 4 was slower on hexapdf */
     gc->young_grow_div   = young_knob("ARO_GC_YOUNG_GROW", 4, 1);
@@ -302,7 +304,8 @@ nursery_collect_cold(CTX *c, size_t total)
      *       bignum, external never drops, retrigger). */
     if (tenured_top + young_used > tenured_end
         || old_alloc_since_major > old_major_threshold
-        || gc->common.external_bytes > old_major_threshold) {
+        || gc->common.external_bytes > old_major_threshold
+        || (gc->major_every != 0 && ++gc->major_tick % gc->major_every == 0)) {
         major_gc(c);
     } else {
         minor_gc(c);
