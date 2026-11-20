@@ -303,7 +303,12 @@ korb_value korb_once_get(const struct korb_vm *const vm, const struct Node *cons
     for (uint32_t i = 0; i < vm->once_cnt; i++) if (vm->once_keys[i] == n) return vm->once_vals[i];
     return 0;
 }
-void korb_once_set(struct korb_vm *const vm, const struct Node *const n, const korb_value v) {
+/* Returns the slot + 1: nodes bake it, so a slot never moves (a dead node's is reused). */
+uint32_t korb_once_set(struct korb_vm *const vm, const struct Node *const n, const korb_value v) {
+    if (vm->once_nfree) {
+        for (uint32_t i = 0; i < vm->once_cnt; i++)
+            if (vm->once_keys[i] == NULL) { vm->once_keys[i] = n; vm->once_vals[i] = v; vm->once_nfree--; return i + 1; }
+    }
     if (vm->once_cnt == vm->once_capa) {
         vm->once_capa = vm->once_capa ? vm->once_capa * 2 : 8;
         vm->once_keys = realloc(vm->once_keys, sizeof(*vm->once_keys) * vm->once_capa);
@@ -312,6 +317,7 @@ void korb_once_set(struct korb_vm *const vm, const struct Node *const n, const k
     }
     vm->once_keys[vm->once_cnt] = n;
     vm->once_vals[vm->once_cnt++] = v;
+    return vm->once_cnt;
 }
 /* A string literal's bytes, noted at parse time: CRuby makes every literal's content an fstring when it compiles,
  * so String#-@ adopts a frozen receiver only when no literal has its bytes.  Only a hash is kept (a collision
@@ -23506,10 +23512,8 @@ korb_node_gc_purge(CTX *c)
     w = 0;
     for (uint32_t k = 0; k < vm->srcrange_cnt; k++) if (!korb_node_dead_p(vm->srcranges[k].node)) vm->srcranges[w++] = vm->srcranges[k];
     vm->srcrange_cnt = w;
-    w = 0;
-    for (uint32_t k = 0; k < vm->once_cnt; k++)
-        if (!korb_node_dead_p(vm->once_keys[k])) { vm->once_keys[w] = vm->once_keys[k]; vm->once_vals[w++] = vm->once_vals[k]; }
-    vm->once_cnt = w;
+    for (uint32_t k = 0; k < vm->once_cnt; k++)   /* slots are baked into nodes: emptied, not moved */
+        if (vm->once_keys[k] != NULL && korb_node_dead_p(vm->once_keys[k])) { vm->once_keys[k] = NULL; vm->once_vals[k] = 0; vm->once_nfree++; }
     w = 0;
     for (uint32_t k = 0; k < vm->ty_n; k++) if (!korb_node_dead_p(vm->ty_nodes[k])) vm->ty_nodes[w++] = vm->ty_nodes[k];
     vm->ty_n = w;

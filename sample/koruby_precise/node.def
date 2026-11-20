@@ -232,8 +232,7 @@ korb_regexp_lit_fill(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint
     }
     slots[0] = src;
     const korb_value re = UNWRAP(korb_regexp_new(c, slots + 1, slots[0], rf));
-    korb_once_set(c->vm, n, re);                             /* once_vals is a GC root */
-    rc->idx_plus1 = c->vm->once_cnt;
+    rc->idx_plus1 = korb_once_set(c->vm, n, re);                             /* once_vals is a GC root */
     return RESULT_OK(re);
 }
 #endif
@@ -4280,8 +4279,7 @@ node_range_lit(CTX *c, NODE *n, korb_value *slots, uint32_t exclude_end, korb_va
     if (LIKELY(rc->idx_plus1 != 0)) return RESULT_OK(c->vm->once_vals[rc->idx_plus1 - 1]);
     slots[0] = rb;
     const korb_value r = UNWRAP(korb_range_new(c, slots + 1, KORB_REF_AT(&slots[0]), re, exclude_end));
-    korb_once_set(c->vm, n, r);                              /* once_vals is a GC root */
-    rc->idx_plus1 = c->vm->once_cnt;
+    rc->idx_plus1 = korb_once_set(c->vm, n, r);                              /* once_vals is a GC root */
     return RESULT_OK(r);
 }
 

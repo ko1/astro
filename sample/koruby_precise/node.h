@@ -939,7 +939,7 @@ RESULT korb_undef_cref(CTX *c, korb_value *slots, korb_value self, korb_value en
 bool korb_user_const_missing_p(CTX *c, korb_value mod);
 RESULT korb_const_path_miss(CTX *c, korb_value *slots, uint32_t name, uint32_t line, int32_t fb_off, struct korb_cpcache *cache);   /* node_const_path's slow path */   /* a const_missing other than Module's default */
 korb_value korb_once_get(const struct korb_vm *vm, const struct Node *n);   /* `/.../o`: 0 until the first run */
-void korb_once_set(struct korb_vm *vm, const struct Node *n, korb_value v);
+uint32_t korb_once_set(struct korb_vm *vm, const struct Node *n, korb_value v);
 void  korb_mark_sdef(korb_value klass, uint32_t mid);   /* the entry was written `def recv.m` */
 korb_value korb_cref_from_path(struct korb_vm *vm, uint32_t sym);
 void korb_binding_note_exec_definee(CTX *c, KorbBinding *b, korb_value *fbase);   /* a Binding in an instance_exec'd block: its def target */   /* "A::B" (one interned path) → the class/module, nil if unresolved */

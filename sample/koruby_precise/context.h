@@ -1605,7 +1605,7 @@ struct korb_vm {
     /* `/#{x}/o`: the Regexp each such node built the first time, keyed by the node */
     const struct Node **once_keys;
     korb_value    *once_vals;
-    uint32_t  once_cnt, once_capa;
+    uint32_t  once_cnt, once_capa, once_nfree;
     uint32_t  fstr_idx_mask;
     uint32_t *lit_hs;                 /* hashes of every string literal parsed (0 = empty): -str adopts a receiver no literal has */
     uint32_t  lit_hs_cnt, lit_hs_mask;
