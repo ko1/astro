@@ -181,7 +181,7 @@ uintptr_t
 korb_node_unit_frame_word(CTX *c, struct korb_node_unit *const u)
 {
     u->collectable = true;
-    if (node_gc_mode() == 2) {   /* nothing else asks for the major GC that frees units */
+    if (node_gc_mode() >= 2) {   /* nothing else asks for the major GC that frees units (3: ask, but only count) */
         node_arena.since_major += u->held + 128;
         const size_t lim = node_arena.live_held > NODE_GC_MIN_BYTES ? node_arena.live_held : NODE_GC_MIN_BYTES;
         if (node_arena.since_major > lim) __atomic_or_fetch(&c->interrupt_flag, KORB_INT_GC, __ATOMIC_RELAXED);   /* a loop of evals may allocate no object: ask */
@@ -279,7 +279,7 @@ void
 korb_node_gc_end(CTX *c)
 {
     korb_node_gc_major = false;
-    const int mode = korb_node_gc_allowed(c) ? node_gc_mode() : 0;
+    const int mode = korb_node_gc_allowed(c) && node_gc_mode() != 3 ? node_gc_mode() : 0;
     size_t ndead = 0;
     for (struct korb_node_unit *u = node_arena.all; u; u = u->all_next) {
         if (!u->collectable || u->epoch >= node_arena.epoch || u == node_arena.cur) continue;
