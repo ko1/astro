@@ -1444,6 +1444,8 @@ typedef struct korb_wmap {
 } korb_wmap;
 
 struct korb_pg_file { struct Node *ast; const char *name; };   /* EXPERIMENT PGCOLD */
+struct korb_noderow { const void *key; korb_value val; };
+struct korb_nodetab { struct korb_noderow *rows; uint32_t cnt, cap; };   /* keyed by node address; rows die with the node's unit */
 struct korb_vm {
     /* symbol intern table: id -> name (libc strings, never freed).  `sym_lens`
      * caches each name's length; `sym_hash` is an open-addressing index
@@ -1668,8 +1670,8 @@ struct korb_vm {
     korb_value     yielder_class;
     korb_value     vis_clone_holders;    /* Array of the classes / refinements holding a korb_method.vis_clone (or nil) */
     korb_value     top_refinements;      /* Hash: file symbol (Integer) => the set its top-level `using` made (or nil) */
-    korb_value     dm_refinements;       /* Hash: block body entry (Integer) => its lexical set: a define_method'd body, a block that ran `using` (or nil) */
-    korb_value     blk_definee;          /* Hash: has_def block entry (Integer) => the eval definee it was handed under (korb_note_blk_definee) */
+    struct korb_nodetab dmref;           /* block body entry => its lexical set: a define_method'd body, a block / class body that ran `using` */
+    struct korb_nodetab blkdef;          /* has_def block entry => the eval definee it was handed under (korb_note_blk_definee) */
     korb_value     sym_proc_cache[64];   /* Symbol#to_proc's Procs by id (CRuby's sym_proc_cache: the same Proc back) */
     uint32_t       sym_proc_mid[64];
     /* Active streaming-each sink for a (possibly infinite) generator enumerator.
@@ -2378,6 +2380,10 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
 struct korb_node_arena;
 extern struct korb_node_arena *korb_node_gc_tracing;   /* non-NULL while a major GC traces */
 void korb_node_gc_touch(const void *p);
+bool korb_node_gc_live_p(const void *p);
+bool korb_nodetab_weak_p(const CTX *c);
+korb_value korb_nodetab_get(const struct korb_nodetab *t, const void *key);
+void korb_nodetab_set(struct korb_nodetab *t, const void *key, korb_value val);
 void korb_node_gc_scan_words(const uintptr_t *lo, const uintptr_t *hi);
 void korb_node_gc_begin(CTX *c);
 void korb_node_gc_orphan(CTX *c, const void *p);
@@ -2514,8 +2520,14 @@ void korb_node_gc_roots(CTX *c);
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->yielder_class);            \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->vis_clone_holders);        \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->top_refinements);          \
-    ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->dm_refinements);           \
-    ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->blk_definee);              \
+    /* dmref / blkdef: a major GC that frees units keeps a row only while its node's unit lives (korb_nodetab_ephemerons) */ \
+    if (!korb_nodetab_weak_p(c)) {                                            \
+        struct korb_nodetab *const _nt[2] = { &(c)->vm->dmref, &(c)->vm->blkdef }; \
+        for (int _ti = 0; _ti < 2; _ti++)                                     \
+            for (uint32_t _di = 0; _di < _nt[_ti]->cap; _di++)                \
+                if (_nt[_ti]->rows[_di].key != NULL)                          \
+                    ARO_GC_VISIT_EDGE((ctx), edge_visit, &_nt[_ti]->rows[_di].val); \
+    }                                                                         \
     for (uint32_t _pi = 0; _pi < 64; _pi++)                                  \
         if ((c)->vm->sym_proc_mid[_pi] != 0)                                 \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->sym_proc_cache[_pi]); \

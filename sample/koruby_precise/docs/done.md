@@ -3,6 +3,17 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-20 に入れたもの: ノードの番地を鍵にした表（refine の scope・def ブロックの行き先）は、ノードの単位と一緒に消える
+
+`module TM; refine(String) { }; end` を remove_const しても TM が残った（300 回で Module +600）。`o.instance_eval { r.run { def x = 1 } }` の
+形も同じ（+300）。ブロックのノードの番地 → 値 の Hash（vm->dm_refinements / vm->blk_definee）が根で、値がモジュールを指し続けていた。
+ノードを解放した後に同じ番地の別ブロックが古い行を拾う恐れもあった（再現はしていない）。
+- 2 つの Hash を struct korb_nodetab（C の表）に置き換え、単位を解放する major GC では ephemeron にした: 行のノードの単位に届いたときだけ値を辿り
+  （korb_nodetab_ephemerons、korb_node_gc_live_p）、届かなかった行は weak walk で消す（korb_nodetab_sweep）。minor GC と、単位を解放しない
+  構成（bake・検査なしの数えるだけ）では今まで通り根。
+- refine +600 → 0、refine + using +600 → 3 以下、instance_eval / class_eval の def ブロック +300 → +1。
+- 試験: t/hand/refine_scope_node_reuse_1120.rb（古いバイナリでも通る。取り違えの負の対照にはなっていない）。
+
 ## 2026-11-20 に入れたもの: 終わったスレッドの rep を解放する
 
 終わったスレッドの Thread オブジェクトは回収されていたが、vm->thread_list の rep（約 460 B）は残り続けた（32 万本で 74 → 185 MB）。

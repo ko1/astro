@@ -311,6 +311,14 @@ korb_node_dead_p(struct korb_node_arena *const na, const void *const p)
     return u != NULL && u->dead;
 }
 
+/* Major GC, during the trace: has `p`'s unit been reached (or can it not die)?  The test korb_node_gc_end makes. */
+bool
+korb_node_gc_live_p(const void *const p)
+{
+    struct korb_node_arena *const na = korb_node_gc_tracing;
+    const struct korb_node_unit *const u = na ? node_unit_at(na, p) : NULL;
+    return u == NULL || !u->collectable || u->epoch >= na->epoch || u == na->cur;
+}
 /* Major GC, after the trace: units nothing touched are dead. */
 void
 korb_node_gc_end(CTX *c)

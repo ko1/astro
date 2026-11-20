@@ -3511,11 +3511,73 @@ static bool korb_orphan_ephemerons(CTX *c) {
     }
     return more;
 }
+/* A table keyed by node address (struct korb_nodetab): a row lives with its node's unit. */
+static inline uint32_t korb_nodetab_slot(const struct korb_noderow *const t, const uint32_t cap, const void *const key) {
+    uint32_t i = (uint32_t)(((uintptr_t)key >> 4) * 0x9E3779B97F4A7C15ull >> 40) & (cap - 1);
+    while (t[i].key != NULL && t[i].key != key) i = (i + 1) & (cap - 1);
+    return i;
+}
+korb_value korb_nodetab_get(const struct korb_nodetab *const t, const void *const key) {   /* KORB_UNDEF: no row */
+    if (t->cnt == 0) return KORB_UNDEF;
+    const uint32_t i = korb_nodetab_slot(t->rows, t->cap, key);
+    return t->rows[i].key != NULL ? t->rows[i].val : KORB_UNDEF;
+}
+void korb_nodetab_set(struct korb_nodetab *const t, const void *const key, const korb_value val) {
+    if ((t->cnt + 1) * 2 > t->cap) {
+        const uint32_t ocap = t->cap, ncap = ocap ? ocap * 2 : 16;
+        struct korb_noderow *const old = t->rows, *const nt = calloc(ncap, sizeof *nt);
+        if (nt == NULL) abort();
+        for (uint32_t k = 0; k < ocap; k++) if (old[k].key != NULL) nt[korb_nodetab_slot(nt, ncap, old[k].key)] = old[k];
+        free(old);
+        t->rows = nt; t->cap = ncap;
+    }
+    const uint32_t i = korb_nodetab_slot(t->rows, t->cap, key);
+    if (t->rows[i].key == NULL) { t->rows[i].key = key; t->cnt++; }
+    t->rows[i].val = val;
+}
+/* The rows are weak only in a major GC that frees units: otherwise a node never goes, and neither does its row. */
+bool korb_nodetab_weak_p(const CTX *c) {
+    if (korb_node_gc_tracing == NULL || !korb_node_gc_allowed(c)) return false;
+    const int mode = korb_node_gc_mode(c->vm->node_arena);
+    return mode == 1 || mode == 2;
+}
+static bool korb_nodetab_ephemerons(CTX *c, const struct korb_nodetab *const t) {
+    if (t->cnt == 0 || !korb_nodetab_weak_p(c)) return false;
+    bool more = false;
+    for (uint32_t i = 0; i < t->cap; i++) {
+        const korb_value v = t->rows[i].val;
+        if (t->rows[i].key == NULL || !AROH_IS_GC_OBJECT(v) || aro_gc_reached_p(c, (const void *)(uintptr_t)v)) continue;
+        if (!korb_node_gc_live_p(t->rows[i].key)) continue;
+        aro_gc_ephemeron_mark(c, (void *)(uintptr_t)v);
+        more |= aro_gc_reached_p(c, (const void *)(uintptr_t)v);
+    }
+    return more;
+}
+/* AROH_WEAK_WALK: the rows of dead units go (their address may be handed out again); the others follow their value. */
+static void korb_nodetab_sweep(CTX *c, struct korb_nodetab *const t) {
+    if (t->cnt == 0 || !korb_nodetab_weak_p(c)) return;
+    struct korb_noderow *const old = t->rows;
+    const uint32_t cap = t->cap;
+    t->rows = calloc(cap, sizeof *old); t->cnt = 0;
+    if (t->rows == NULL) abort();
+    for (uint32_t i = 0; i < cap; i++) {
+        if (old[i].key == NULL || !korb_node_gc_live_p(old[i].key)) continue;
+        korb_value v = old[i].val;
+        if (AROH_IS_GC_OBJECT(v)) {
+            void *const np = aro_gc_finalize_check(c, (void *)(uintptr_t)v);
+            if (np != NULL) v = (korb_value)(uintptr_t)np;
+        }
+        const uint32_t j = korb_nodetab_slot(t->rows, cap, old[i].key);
+        t->rows[j].key = old[i].key; t->rows[j].val = v; t->cnt++;
+    }
+    free(old);
+}
 bool korb_ephemeron_walk(CTX *c) {
     const bool a = korb_wtab_ephemerons(c, &c->vm->objivar);
     const bool b = korb_const_ephemerons(c);
     const bool f = korb_fiber_ephemerons(c);
-    return korb_orphan_ephemerons(c) || a || b || f;
+    const bool d = korb_nodetab_ephemerons(c, &c->vm->dmref) | korb_nodetab_ephemerons(c, &c->vm->blkdef);
+    return korb_orphan_ephemerons(c) || a || b || f || d;
 }
 static void korb_const_free_push(struct korb_vm *const vm, const uint32_t i) {
     if (vm->const_nfree == vm->const_free_capa) {
@@ -3723,6 +3785,8 @@ void korb_weak_walk(CTX *c) {
     korb_const_sweep(c);
     korb_fiber_sweep(c);
     korb_orphan_sweep(c);
+    korb_nodetab_sweep(c, &c->vm->dmref);
+    korb_nodetab_sweep(c, &c->vm->blkdef);
     korb_wtab_sweep(c, &c->vm->oid, false);
     korb_wtab_sweep(c, &c->vm->alloc_tab, false);
     korb_wmap_sweep(c, &c->vm->wmap);
@@ -7874,11 +7938,9 @@ static RESULT
 korb_dm_note_refinements(CTX *c, korb_value *slots, const korb_value proc)
 {
     struct korb_vm *const vm = c->vm;
-    slots[0] = proc;
-    if (vm->dm_refinements == KORB_NIL) vm->dm_refinements = UNWRAP(korb_hash_new(c, slots + 1, 4));
-    slots[1] = vm->dm_refinements;
-    slots[2] = LONG2FIX((korb_sword_t)(uintptr_t)VAL2PROC(slots[0])->iseq);
-    return korb_hash_set(c, slots + 3, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2]), VAL2PROC(slots[0])->refine_set);
+    (void)slots;
+    korb_nodetab_set(&vm->dmref, VAL2PROC(proc)->iseq, VAL2PROC(proc)->refine_set);
+    return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     korb_value klass = KORB_REF_GET(self);
@@ -10180,11 +10242,9 @@ static __attribute__((noinline, cold)) RESULT
 korb_cbody_note_refinements(CTX *c, korb_value *slots, const NODE *const body_entry)
 {
     struct korb_vm *const vm = c->vm;
-    if (vm->dm_refinements == KORB_NIL) vm->dm_refinements = UNWRAP(korb_hash_new(c, slots, 4));
-    slots[0] = vm->dm_refinements;
-    slots[1] = LONG2FIX((korb_sword_t)(uintptr_t)body_entry);
-    slots[2] = c->refinements;
-    return korb_hash_set(c, slots + 3, KORB_REF_AT(&slots[0]), KORB_REF_AT(&slots[1]), slots[2]);
+    (void)slots;
+    korb_nodetab_set(&vm->dmref, body_entry, c->refinements);
+    return RESULT_OK(KORB_NIL);
 }
 
 RESULT
@@ -16052,10 +16112,8 @@ korb_block_home_refinements(CTX *c, const korb_value *def_env, korb_value *captu
         if ((id & 7u) == KORB_FID_METHOD) return korb_bt_known_method(c->vm, ptr) ? ((const struct korb_method *)ptr)->refine_set : KORB_UNDEF;
         if ((id & 7u) != KORB_FID_BLOCK) break;
         const struct Node *const e = (const struct Node *)ptr;
-        if (c->vm->dm_refinements != KORB_NIL) {   /* a define_method'd body (korb_dm_note_refinements), a block's / class body's `using` */
-            const int32_t di = korb_hash_find(VAL2HASH(c->vm->dm_refinements), LONG2FIX((korb_sword_t)ptr));
-            if (di >= 0) return korb_hash_pairs(VAL2HASH(c->vm->dm_refinements))[2 * di + 1];
-        }
+        { const korb_value dv = korb_nodetab_get(&c->vm->dmref, (const void *)ptr);   /* a define_method'd body (korb_dm_note_refinements), a block's / class body's `using` */
+          if (dv != KORB_UNDEF) return dv; }
         if (e->head.kind != &kind_node_entry || e->u.node_entry.def_top_off != KORB_ID_OFF) break;
         h = base ? korb_bt_outer_handle(korb_ep_get(base), base) : VAL2ENV(h)->prev;
     }

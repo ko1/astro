@@ -3422,18 +3422,14 @@ RESULT korb_definee_class(CTX *c, korb_value *slots) {
  * long after: mdl's RuleSet) lands there, as CRuby's cref of the block. */
 RESULT korb_note_blk_definee(CTX *c, korb_value *slots, const NODE *block) {
     struct korb_vm *const vm = c->vm;
-    if (vm->blk_definee == KORB_NIL) vm->blk_definee = UNWRAP(korb_hash_new(c, slots, 4));
-    slots[0] = vm->blk_definee;
-    slots[1] = LONG2FIX((korb_sword_t)(uintptr_t)block);
-    return korb_hash_set(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_REF_AT(&slots[1]), c->def_definee);
+    (void)slots;
+    korb_nodetab_set(&vm->blkdef, block, c->def_definee);
+    return RESULT_OK(KORB_NIL);
 }
 /* … the class a `def` in that block's frame (identity cell `block_id`) lands on, or nil */
 RESULT korb_blk_definee(CTX *c, korb_value *slots, korb_value block_id) {
-    const korb_value tab = c->vm->blk_definee;
-    if (tab == KORB_NIL) return RESULT_OK(KORB_NIL);
-    const int32_t i = korb_hash_find(VAL2HASH(tab), LONG2FIX((korb_sword_t)(block_id & ~(korb_value)7u)));
-    if (i < 0) return RESULT_OK(KORB_NIL);
-    const korb_value d = korb_hash_pairs(VAL2HASH(tab))[2 * i + 1];
+    const korb_value d = korb_nodetab_get(&c->vm->blkdef, (const void *)(uintptr_t)(block_id & ~(korb_value)7u));
+    if (d == KORB_UNDEF) return RESULT_OK(KORB_NIL);
     if (KORB_CLASS_P(d) || !korb_singleton_able(c->vm, d)) return RESULT_OK(KORB_CLASS_P(d) ? d : KORB_NIL);
     return korb_obj_singleton_for_eval(c, slots, d);
 }
@@ -4008,10 +4004,7 @@ static RESULT korb_m_mod_refine(CTX *c, korb_value *slots, korb_ref self, korb_s
     /* the block's scope, for an import_methods inside it (its prelude wrapper's frame has swapped c->refinements out) */
     CHECK(korb_class_ivar_set(c, slots + 2, rref, ID2SYM(korb_intern_lit(vm, "__korb_refine_scope", 19)), slots[1]));
     if (block != NULL && block != KORB_BLK_CPROC) {   /* korb_block_home_refinements: the block's own scope */
-        if (vm->dm_refinements == KORB_NIL) vm->dm_refinements = UNWRAP(korb_hash_new(c, slots + 2, 4));
-        slots[2] = vm->dm_refinements;
-        slots[3] = LONG2FIX((korb_sword_t)(uintptr_t)block);
-        CHECK(korb_hash_set(c, slots + 4, KORB_REF_AT(&slots[2]), KORB_REF_AT(&slots[3]), slots[1]));
+        korb_nodetab_set(&vm->dmref, block, slots[1]);
     }
     korb_cref_push(c);
     korb_refine_push(c);                              /* nothing may raise between here and the pop */
@@ -4102,10 +4095,7 @@ static RESULT korb_m_mod_using(CTX *c, korb_value *slots, korb_ref self, korb_sl
         } else if (caller != NULL && (korb_id_get(caller) & 7u) == KORB_FID_BLOCK) {
             /* a block's body (hexapdf's `describe ... do using X; it ... end`): its entry → the set, which a block
              * written after it finds walking out (korb_block_home_refinements, as for a define_method'd body) */
-            if (vm->dm_refinements == KORB_NIL) vm->dm_refinements = UNWRAP(korb_hash_new(c, slots + 1, 4));
-            slots[1] = vm->dm_refinements;
-            slots[2] = LONG2FIX((korb_sword_t)(korb_id_get(caller) & ~(korb_value)7u));
-            CHECK(korb_hash_set(c, slots + 3, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2]), KORB_REF_GET(dst)));
+            korb_nodetab_set(&vm->dmref, (const void *)(uintptr_t)(korb_id_get(caller) & ~(korb_value)7u), KORB_REF_GET(dst));
         }
     }
     korb_caches_flush(vm);   /* every activation: a site cached while no set was active may now be under one */

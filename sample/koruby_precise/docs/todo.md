@@ -25,10 +25,9 @@ rubyspec 由来の「残り」は、本物の mspec の全体実行が 32,548 �
   エンコーディングが ASCII 互換かを vm なしで知る手（String のヘッダに印を持つ、など）が要る（下の 2026-11-11 の項目と同じもの）。
 - 2026-11-20 に直したもの（done.md）: Rational と NaN の比較、Rational と実数の Complex の比較、Complex.polar の軸の上の角度。
 
-## 未: 捨てたクラス・Fiber・スレッドが残る形の残り (2026-11-20)
+## 未: Fiber の生成が遅い (2026-11-20)
 
-`remove_const` + `load`（開発モードの読み直しの形）で回収されない原因のうち、定数の表・差し替えた def・終わった Fiber / 止めた Fiber・終わったスレッドの rep は 2026-11-20 に直した（done.md）。残り:
-- **`refine` を持つモジュール**: `module TM; refine(String) { }; end` を remove_const しても残る（300 回で +600）。refinement の登録が根。
+捨てたクラス・Fiber・スレッドが残る形（定数の表・差し替えた def・Fiber・スレッドの rep・refine / def ブロックの表）は 2026-11-20 に全部直した（done.md）。残り:
 - **Fiber の生成が遅い**（2026-11-20、前からの状態）: `Fiber.new { 1 }.resume` 20 万回が 5.6 s、CRuby は 0.69 s。Fiber ごとに値のスタック（2 MB）と C のスタックを
   mmap / munmap している。スレッドにはスタックの使い回し（vm->thread_stack_pool）があり、Fiber には無い。原因の裏は取っていない。
 - 探し方: trials/2026-11-19-koruby-node-arena/src/leak/class_features*.rb（形ごとに 300 回作って捨て、GC 後の Module の数の増分を見る）。

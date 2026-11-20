@@ -2084,7 +2084,7 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
     if (definee == KORB_NIL) {
         /* a block an instance_eval body handed to a method (korb_note_blk_definee): the eval's definee */
         korb_value bd = KORB_NIL;
-        if (UNLIKELY(c->vm->blk_definee != KORB_NIL) && !KORB_CLASS_P(slots[self_off]) && dc_off != INT32_MIN &&
+        if (UNLIKELY(c->vm->blkdef.cnt != 0) && !KORB_CLASS_P(slots[self_off]) && dc_off != INT32_MIN &&
             ((uintptr_t)slots[dc_off] & 7u) == KORB_FID_BLOCK)
             bd = UNWRAP(korb_blk_definee(c, slots, slots[dc_off]));   /* before self is read: it may collect */
         definee = KORB_CLASS_P(bd) ? bd : slots[self_off];
