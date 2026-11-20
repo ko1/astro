@@ -588,16 +588,7 @@ static void
 korb_thread_free_stacks(struct korb_vm *const vm, struct korb_thread *const t, korb_value *const hw)
 {
     if (t->cstack == NULL) return;                      /* main: the process stack */
-    const uint32_t n = vm->thread_stack_pool_n;
-    if (n < sizeof vm->thread_stack_pool / sizeof vm->thread_stack_pool[0]) {   /* keep it for the next Thread.new */
-        vm->thread_stack_pool[n].vslots = t->vslots; vm->thread_stack_pool[n].hw = hw;
-        vm->thread_stack_pool[n].cstack = t->cstack; vm->thread_stack_pool[n].uctx = t->uctx;
-        vm->thread_stack_pool_n = n + 1;
-    } else {
-        munmap(t->vslots - 4, KORB_FIBER_VSLOTS_BYTES);
-        korb_cstack_free(t->cstack);
-        free(t->uctx);
-    }
+    korb_stacks_give(vm, t->vslots, hw, t->cstack, t->uctx);
     t->vslots = NULL; t->vslots_limit = NULL; t->cstack = NULL; t->uctx = NULL;
 }
 static void
@@ -1030,26 +1021,7 @@ korb_thread_init_body(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
           t->root_fiber = korb_fiber_root_rep_alloc(c, slots + 3);
           t->root_fiber->storage = slots[2];
       } }
-    void *vs;
-    if (c->vm->thread_stack_pool_n > 0) {     /* a dead thread's: clear what it used, as a fresh map would be */
-        const uint32_t n = --c->vm->thread_stack_pool_n;
-        korb_value *const pv = c->vm->thread_stack_pool[n].vslots;
-        korb_value *const hw = c->vm->thread_stack_pool[n].hw;
-        vs = pv - 4;
-        memset(vs, 0, (size_t)((hw > pv ? hw : pv) - (korb_value *)vs) * sizeof(korb_value));
-        t->cstack = c->vm->thread_stack_pool[n].cstack;
-        korb_cstack_guard_arm(c, (const char *)t->cstack + KORB_FIBER_CSTACK_MARGIN);
-        t->uctx = c->vm->thread_stack_pool[n].uctx;
-        memset(t->uctx, 0, sizeof(ucontext_t));
-    } else {
-        vs = mmap(NULL, KORB_FIBER_VSLOTS_BYTES, PROT_READ | PROT_WRITE,
-                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (vs == MAP_FAILED) { perror("koruby_precise: mmap thread vslots"); abort(); }
-        t->cstack = korb_cstack_alloc();
-        korb_cstack_guard_arm(c, (const char *)t->cstack + KORB_FIBER_CSTACK_MARGIN);
-        t->uctx = calloc(1, sizeof(ucontext_t));
-        if (!t->uctx) abort();
-    }
+    void *const vs = korb_stacks_take(c, &t->cstack, &t->uctx);
     t->vslots = (korb_value *)vs + 4;              /* bottom-header slack (base[-1]=self, [-2]=EP, [-3]=link, [-4]=identity) */
     t->vslots[-1] = 0; t->vslots[-2] = 0; t->vslots[-3] = 0; t->vslots[-4] = 0;
     t->vslots_limit = (korb_value *)vs + KORB_FIBER_VSLOTS_BYTES / sizeof(korb_value) - KORB_FIBER_VSLOTS_MARGIN;

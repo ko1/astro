@@ -3,6 +3,25 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-20 に入れたもの: fstring の表を弱参照に
+
+`-str`・JSON.parse のキー・Symbol#name が入る表（vm->fstr_vals）は根で、増える一方だった。`-"key-#{i}…"` 100 万回で 245 MB（CRuby 21 MB）、
+`JSON.parse(%({"k#{i}": 1}))` 100 万回で 119 MB（CRuby 22 MB）。
+- スロット番号をノードやシンボルが持つ行（korb_fstr_slot を通ったもの: リテラル、Symbol#name）だけ根（fstr_pin）。ほかは weak walk で
+  String が死んだら行を空け（korb_fstr_sweep）、空いた行は次の登録で使い回す。番号は動かない。
+- 後: 上の 2 つとも約 40 MB で頭打ち。試験 t/hand/fstring_pool_weak_1120.rb。
+
+## 2026-11-20 に入れたもの: Fiber のスタックの使い回し
+
+Fiber.new のたびに値のスタック（2 MB）と C のスタックを mmap / munmap していた（1 個につき mmap 2・munmap 2・mprotect 2）。スレッド用の置き場
+（vm->thread_stack_pool）を 8 組にして Fiber と共用（korb_stacks_give / korb_stacks_take）。sp4 で `Fiber.new { 1 }.resume` 20 万回が
+3.2〜3.4 s → 0.47 s（CRuby 0.34 s）。resume ⇄ yield は変わらない。trials/2026-11-20-koruby-fiber-stack-pool。試験 t/hand/fiber_stack_reuse_1120.rb。
+
+## 2026-11-20 に入れたもの: instance_eval(String) の中の @@ は呼び出し側のクラスで引く
+
+`K.new.instance_eval("@@c")` が K の @@c を返していた（CRuby はトップレベルから呼べば RuntimeError、メソッドの中から呼べばそのメソッドのクラス）。
+受け手の特異クラスは @@ の scope にならないので、呼び出し側の字句のクラスを使う。23 形中 20 が一致（残りは todo.md）。試験 t/hand/instance_eval_str_cvar_1120.rb。
+
 ## 2026-11-20 に入れたもの: ノードの番地を鍵にした表（refine の scope・def ブロックの行き先）は、ノードの単位と一緒に消える
 
 `module TM; refine(String) { }; end` を remove_const しても TM が残った（300 回で Module +600）。`o.instance_eval { r.run { def x = 1 } }` の

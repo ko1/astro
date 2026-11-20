@@ -13,8 +13,8 @@ rubyspec 由来の「残り」は、本物の mspec の全体実行が 32,548 �
 
 ## 古い節の棚卸しで残ったもの (2026-11-20)
 
-- **`instance_eval(String)` の中のクラス変数**: `K.new.instance_eval("@@c")` は CRuby が RuntimeError
-  「class variable access from toplevel」、koruby は K の @@c を返す（元: 2026-08-20「instance_eval(String) の定数・クラス変数スコープ」）。
+- **`instance_eval(String)` の中のクラス変数の残り**: 呼び出し側のクラスで引くのは 2026-11-20 に直した（done.md）。残り 3 形は koruby が値を返し CRuby は
+  「class variable access from toplevel」: 入れ子（instance_eval(String) の中の instance_eval(String)）、その中で取った binding への eval、その中の `def` の本体。
 - **`send(:block_given?)`**: ブロック付きで呼ばれたメソッドの中の `send(:block_given?)` が CRuby は true、koruby は false
   （元: 2026-09-16「Kernel に無いメソッド」。block_given? を本物のメソッドにするには呼び出し規約を触る必要がある、と記録）。
 - **IO::Buffer**: koruby にだけ `external?` `free` `internal?` `mapped?` `private?` `resize` `shared?` `transfer` がある
@@ -25,11 +25,13 @@ rubyspec 由来の「残り」は、本物の mspec の全体実行が 32,548 �
   エンコーディングが ASCII 互換かを vm なしで知る手（String のヘッダに印を持つ、など）が要る（下の 2026-11-11 の項目と同じもの）。
 - 2026-11-20 に直したもの（done.md）: Rational と NaN の比較、Rational と実数の Complex の比較、Complex.polar の軸の上の角度。
 
-## 未: Fiber の生成が遅い (2026-11-20)
+## 未: Fiber の切り替えが遅い (2026-11-20)
 
 捨てたクラス・Fiber・スレッドが残る形（定数の表・差し替えた def・Fiber・スレッドの rep・refine / def ブロックの表）は 2026-11-20 に全部直した（done.md）。残り:
-- **Fiber の生成が遅い**（2026-11-20、前からの状態）: `Fiber.new { 1 }.resume` 20 万回が 5.6 s、CRuby は 0.69 s。Fiber ごとに値のスタック（2 MB）と C のスタックを
-  mmap / munmap している。スレッドにはスタックの使い回し（vm->thread_stack_pool）があり、Fiber には無い。原因の裏は取っていない。
+- **Fiber の resume ⇄ yield が CRuby の約 8 倍遅い**（sp4、20 万往復で 0.152 s 対 0.018〜0.020 s。trials/2026-11-20-koruby-fiber-stack-pool）。
+  切り替えは swapcontext で、1 回ごとに rt_sigprocmask が出る（CRuby は自前の切り替え）。原因の裏は取っていない。
+  生成（Fiber.new + resume）は 2026-11-20 にスタックの使い回しで 3.2〜3.4 s → 0.47 s（CRuby 0.34 s）にした（done.md）。残る 1 個あたりの
+  rt_sigprocmask 4 回・rt_sigtimedwait 1 回（新しい Fiber の mask_gen が 0 で始まる）・mprotect 1 回も同じ節。
 - 探し方: trials/2026-11-19-koruby-node-arena/src/leak/class_features*.rb（形ごとに 300 回作って捨て、GC 後の Module の数の増分を見る）。
 
 ## 未: 特異クラスが増え続け、ObjectSpace.each_object(Module) が遅くなる (2026-11-05)
@@ -519,11 +521,11 @@ test_module の test_prepend_after_include / test_include_with_prepend。
 （`prepend M` と include された M は元が違うので両方残り、`M, B, A, M` は変わらない）。p の 2 つ目は、CRuby では a に s を
 include した時点で p が既に祖先（a の prepend）にあるので入らない、という順番依存で、構造だけからは決まらない。
 
-## 未: fstring プールが弱参照でない (2026-10-20)
-vm->fstr_vals は増える一方（GC で消えない）。CRuby の Hash#[]= は素の String キーを fstring にする
-（test_hash の test_ASET_fstring_key / NEWHASH_fstring_key）が、koruby で同じことをするとキーの数だけプールが育つ。
-プールを弱参照にしてからキーを入れる。
-
+## 未: Hash#[]= が素の String キーを fstring にしない (2026-10-20、11-20 更新)
+fstring の表は 2026-11-20 に弱参照になった（done.md）。CRuby の Hash#[]= は素の String キーを全部 fstring にする
+（test_hash の test_ASET_fstring_key / NEWHASH_fstring_key）。koruby は等しい fstring か 256 件の小さな表だけ。全部を表に入れると、表の sweep
+（GC ごとに全件）がキーの数に比例するので計測つき（~/ruby/src/ideas/idea/koruby-hash-string-keys-all-fstring.md）。
+スロット番号をノード・シンボルが持つ行（リテラル・Symbol#name）は、ノードが解放されても残る（pin を外す仕組みは無い）。
 ## 未: 2026-10-20 に見つけた小さな差（まとめ）
 - koruby の標準ライブラリ（lib/erb.rb など）は $LOAD_PATH に木の lib/ そのままで載るので、backtrace のパスが `/lib/ruby/<ver>/` の
   形にならない。rspec の既定の backtrace の除外（`/lib\d*\/ruby\//`）にかからず、ERB#result の段が CRuby より多く出る

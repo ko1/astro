@@ -1611,6 +1611,9 @@ struct korb_vm {
      * table does.  Root-scanned alongside flit_vals. */
     korb_value    *fstr_vals;
     uint32_t  fstr_cnt, fstr_capa;
+    uint8_t  *fstr_pin;               /* [slot]: a node / a symbol holds this slot's number (korb_fstr_slot): a root.  Others are weak (korb_fstr_sweep) */
+    uint32_t *fstr_free;              /* slots whose String died: reused by the next entry */
+    uint32_t  fstr_nfree, fstr_free_capa;
     uint32_t *fstr_idx;               /* open-addressing index into fstr_vals (entry+1, 0 = empty) */
     korb_value hkey_cache[256];       /* frozen copies of short mutable String hash keys, shared by content (0 = empty) */
     uint32_t *sym_fstr;               /* [symbol id]: its name's fstr_vals slot + 1 (Symbol#name / #to_s), 0 = not yet */
@@ -1716,7 +1719,7 @@ struct korb_vm {
     struct korb_thread *thread_list;   /* 全 rep (GC scan 用) */
     struct korb_thread *cur_thread;    /* RUNNING (NULL = single-threaded) */
     struct korb_thread *reap_thread;   /* died and switched away: its stacks are freed by whoever runs next */
-    struct { korb_value *vslots, *hw; void *cstack, *uctx; } thread_stack_pool[4];   /* a dead thread's, for the next Thread.new */
+    struct { korb_value *vslots, *hw; void *cstack, *uctx; } thread_stack_pool[8];   /* a dead thread's / fiber's, for the next Thread.new / Fiber.new */
     uint32_t thread_stack_pool_n;
     struct korb_thread *main_thread;
     struct korb_thread *runq_head, *runq_tail;   /* READY FIFO */
@@ -2450,7 +2453,8 @@ void korb_node_gc_roots(CTX *c);
     }                                                                        \
     /* frozen String-literal pool: same rule */                              \
     for (uint32_t _si = 0; _si < (c)->vm->fstr_cnt; _si++) {                 \
-        ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->fstr_vals[_si]);      \
+        if ((c)->vm->fstr_pin[_si])                                          \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->fstr_vals[_si]);  \
     }                                                                        \
     for (uint32_t _hi = 0; _hi < 256; _hi++)                                 \
         if ((c)->vm->hkey_cache[_hi] != 0)                                   \

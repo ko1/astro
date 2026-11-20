@@ -39,6 +39,48 @@ korb_cstack_free(void *const cs)
     munmap((char *)cs - KORB_CSTACK_GUARD, KORB_FIBER_CSTACK_BYTES + KORB_CSTACK_GUARD);
 }
 
+/* A dead fiber's / thread's value stack (used up to `hw`), native stack and context: kept for the next one, else unmapped. */
+static void
+korb_stacks_give(struct korb_vm *const vm, korb_value *const vslots, korb_value *const hw, void *const cstack, void *const uctx)
+{
+    const uint32_t n = vm->thread_stack_pool_n;
+    if (n < sizeof vm->thread_stack_pool / sizeof vm->thread_stack_pool[0]) {
+        vm->thread_stack_pool[n].vslots = vslots; vm->thread_stack_pool[n].hw = hw;
+        vm->thread_stack_pool[n].cstack = cstack; vm->thread_stack_pool[n].uctx = uctx;
+        vm->thread_stack_pool_n = n + 1;
+    } else {
+        munmap(vslots - 4, KORB_FIBER_VSLOTS_BYTES);
+        korb_cstack_free(cstack);
+        free(uctx);
+    }
+}
+/* Stacks for a new fiber / thread: a kept set, cleared as a fresh map would be, else new maps.  Returns the value stack's map. */
+static void *
+korb_stacks_take(CTX *c, void **const cstack, void **const uctx)
+{
+    struct korb_vm *const vm = c->vm;
+    void *vs;
+    if (vm->thread_stack_pool_n > 0) {
+        const uint32_t n = --vm->thread_stack_pool_n;
+        korb_value *const pv = vm->thread_stack_pool[n].vslots;
+        korb_value *const hw = vm->thread_stack_pool[n].hw;
+        vs = pv - 4;
+        memset(vs, 0, (size_t)((hw > pv ? hw : pv) - (korb_value *)vs) * sizeof(korb_value));
+        *cstack = vm->thread_stack_pool[n].cstack;
+        *uctx = vm->thread_stack_pool[n].uctx;
+        memset(*uctx, 0, sizeof(ucontext_t));
+    } else {
+        vs = mmap(NULL, KORB_FIBER_VSLOTS_BYTES, PROT_READ | PROT_WRITE,
+                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (vs == MAP_FAILED) { perror("koruby_precise: mmap vslots"); abort(); }
+        *cstack = korb_cstack_alloc();
+        *uctx = calloc(1, sizeof(ucontext_t));
+        if (!*uctx) abort();
+    }
+    korb_cstack_guard_arm(c, (const char *)*cstack + KORB_FIBER_CSTACK_MARGIN);
+    return vs;
+}
+
 /* ---- FiberError (const-only class; etype stays RUNTIME, exc_class drives
  * rescue/#class — same pattern as ThreadError) ------------------------------ */
 static RESULT
@@ -102,9 +144,7 @@ korb_fiber_release(struct korb_vm *const vm, KorbFiberRep *const rep)
 {
     if (rep->fstate != 3 || rep->vslots == NULL || rep->fork_root) return;
     if (rep->body == NULL || !korb_get_srcloc(vm, rep->body, &rep->loc_fsym, &rep->loc_line)) rep->loc_fsym = 0;   /* #inspect still shows where its block is */
-    munmap(rep->vslots - 4, KORB_FIBER_VSLOTS_BYTES);
-    korb_cstack_free(rep->cstack);
-    free(rep->uctx);
+    korb_stacks_give(vm, rep->vslots, rep->vslots_hw, rep->cstack, rep->uctx);
     free(rep->ss.refine_saved); free(rep->ss.cref_saved); free(rep->ss.bref_saved); free(rep->ss.bref_base);
     free(rep->ss.bref_ll); free(rep->ss.errinfo);
     memset(&rep->ss, 0, sizeof rep->ss);
@@ -157,12 +197,10 @@ korb_fiber_ephemerons(CTX *c)
 }
 /* A fiber nobody can switch into any more (its Fiber object is dead): its stacks and its rep go.  Its `ensure`s do not run (CRuby). */
 static void
-korb_fiber_destroy(KorbFiberRep *const rep)
+korb_fiber_destroy(struct korb_vm *const vm, KorbFiberRep *const rep)
 {
     if (rep->vslots != NULL) {
-        munmap(rep->vslots - 4, KORB_FIBER_VSLOTS_BYTES);
-        korb_cstack_free(rep->cstack);
-        free(rep->uctx);
+        korb_stacks_give(vm, rep->vslots, rep->fstate == 0 ? rep->vslots : rep->vslots_hw, rep->cstack, rep->uctx);
         free(rep->ss.refine_saved); free(rep->ss.cref_saved); free(rep->ss.bref_saved); free(rep->ss.bref_base);
         free(rep->ss.bref_ll); free(rep->ss.errinfo);
     }
@@ -178,7 +216,7 @@ korb_fiber_sweep(CTX *c)
         const bool released = rep->fstate == 3 && rep->vslots == NULL && AROH_IS_GC_OBJECT(rep->fibobj);
         if (released || KORB_FIBER_WEAK_P(rep)) {
             void *const np = aro_gc_finalize_check(c, (void *)(uintptr_t)rep->fibobj);
-            if (np == NULL) { *link = rep->link; korb_fiber_destroy(rep); continue; }
+            if (np == NULL) { *link = rep->link; korb_fiber_destroy(c->vm, rep); continue; }
             rep->fibobj = (korb_value)(uintptr_t)np;
             if (!released) {
                 korb_fiber_each_edge(c, rep, korb_fiber_edge_forward);
@@ -216,9 +254,7 @@ korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb
     rep->fibobj = (korb_value)fb;                           /* Fiber.current (root; no GC between alloc and here) */
     rep->fstate = 0;
     rep->owner = korb_thread_boot(c);                  /* only this thread may resume/transfer it */
-    void *vs = mmap(NULL, KORB_FIBER_VSLOTS_BYTES, PROT_READ | PROT_WRITE,
-                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (vs == MAP_FAILED) { perror("koruby_precise: mmap fiber vslots"); abort(); }
+    void *const vs = korb_stacks_take(c, &rep->cstack, &rep->uctx);
     rep->vslots = (korb_value *)vs + 4;                     /* leading slack: the four bottom-header cells */
     rep->vslots[-1] = 0;                               /* fiber toplevel self cell (base[-1]; step 2) */
     rep->vslots[-2] = 0;                               /* fiber toplevel EP (base[-2]) */
@@ -227,10 +263,6 @@ korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb
     rep->vslots_top = rep->vslots;
     rep->vslots_limit = (korb_value *)vs + KORB_FIBER_VSLOTS_BYTES / sizeof(korb_value) - KORB_FIBER_VSLOTS_MARGIN;
     rep->vslots_hw = rep->vslots;
-    rep->cstack = korb_cstack_alloc();
-    korb_cstack_guard_arm(c, (const char *)rep->cstack + KORB_FIBER_CSTACK_MARGIN);
-    rep->uctx = calloc(1, sizeof(ucontext_t));
-    if (!rep->uctx) abort();
     rep->link = c->vm->fiber_list;                    /* register for GC scanning */
     c->vm->fiber_list = rep;
     /* a fiber is 2 stacks outside the heap the GC counts: without this, a loop that drops suspended fibers never collects them */
@@ -314,6 +346,7 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
      * the fiber (external enumeration) must not chain onto the resumer's */
     { struct korb_gen_sink *const g = c->vm->gen_sink; c->vm->gen_sink = rep->gen_sink; rep->gen_sink = g; }
     swapcontext(&here, (ucontext_t *)rep->uctx);       /* === into the fiber === */
+    if (rep->fstate == 3) rep->vslots_hw = c->slots_high_water;   /* what it used: cleared when its stack is reused */
     korb_sigmask_resume(c->vm, mask_gen);
     korb_scope_stacks_swap(c, &rep->ss);
     { korb_value *const tc = korb_re_tilde_cell(c); const korb_value t = *tc; *tc = rep->tilde; rep->tilde = t; }

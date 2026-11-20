@@ -293,6 +293,7 @@ korb_value korb_fstr_find(const struct korb_vm *const vm, const char *const byte
     }
 }
 static void korb_fstr_index_put(struct korb_vm *const vm, const uint32_t i) {
+    if (vm->fstr_vals[i] == 0) return;   /* a free slot */
     const KorbString *const s = VAL2STR(vm->fstr_vals[i]);
     uint32_t slot = korb_fstr_hash(korb_str_ptr(s), s->len, KORB_STR_ENC(vm->fstr_vals[i])) & vm->fstr_idx_mask;
     while (vm->fstr_idx[slot] != 0) slot = (slot + 1) & vm->fstr_idx_mask;
@@ -360,11 +361,19 @@ bool korb_lit_maybe(const struct korb_vm *const vm, const char *const bytes, con
 }
 /* Enter the frozen String v in the pool (no entry for its bytes yet). */
 static void korb_fstr_put(struct korb_vm *const vm, const korb_value v) {
+    if (vm->fstr_nfree != 0) {                          /* a dead entry's slot: the index has room for it already */
+        const uint32_t i = vm->fstr_free[--vm->fstr_nfree];
+        vm->fstr_vals[i] = v; vm->fstr_pin[i] = 0;
+        korb_fstr_index_put(vm, i);
+        return;
+    }
     if (vm->fstr_cnt == vm->fstr_capa) {
         vm->fstr_capa = vm->fstr_capa ? vm->fstr_capa * 2 : 16;
         vm->fstr_vals = realloc(vm->fstr_vals, sizeof(korb_value) * vm->fstr_capa);
-        if (!vm->fstr_vals) abort();
+        vm->fstr_pin = realloc(vm->fstr_pin, vm->fstr_capa);
+        if (!vm->fstr_vals || !vm->fstr_pin) abort();
     }
+    vm->fstr_pin[vm->fstr_cnt] = 0;
     vm->fstr_vals[vm->fstr_cnt++] = v;
     if ((vm->fstr_cnt + 1) * 2 > vm->fstr_idx_mask + 1 || vm->fstr_idx == NULL) {   /* keep the load under 1/2 */
         const uint32_t n = vm->fstr_idx ? (vm->fstr_idx_mask + 1) * 2 : 64;
@@ -392,13 +401,36 @@ korb_value korb_fstr_get(CTX *c, korb_value *slots, const char *bytes, uint32_t 
     return v;
 }
 
-/* The pool slot of an fstring korb_fstr_get returned (its index in fstr_vals). */
-uint32_t korb_fstr_slot(const struct korb_vm *const vm, const korb_value v) {
+/* The pool slot of an fstring korb_fstr_get returned (its index in fstr_vals).  The caller keeps the number, so the
+ * entry stays for good. */
+uint32_t korb_fstr_slot(struct korb_vm *const vm, const korb_value v) {
     const KorbString *const s = VAL2STR(v);
     for (uint32_t slot = korb_fstr_hash(korb_str_ptr(s), s->len, KORB_STR_ENC(v)) & vm->fstr_idx_mask; ; slot = (slot + 1) & vm->fstr_idx_mask) {
         const uint32_t e = vm->fstr_idx[slot];
         if (e == 0) abort();                                   /* korb_fstr_get just put it there */
-        if (vm->fstr_vals[e - 1] == v) return e - 1;
+        if (vm->fstr_vals[e - 1] == v) { vm->fstr_pin[e - 1] = 1; return e - 1; }
+    }
+}
+/* AROH_WEAK_WALK: an entry nobody names by slot goes when its String does; the others follow it. */
+static void korb_fstr_sweep(CTX *c) {
+    struct korb_vm *const vm = c->vm;
+    bool died = false;
+    for (uint32_t i = 0; i < vm->fstr_cnt; i++) {
+        if (vm->fstr_pin[i] || vm->fstr_vals[i] == 0) continue;
+        void *const np = aro_gc_finalize_check(c, (void *)(uintptr_t)vm->fstr_vals[i]);
+        if (np != NULL) { vm->fstr_vals[i] = (korb_value)(uintptr_t)np; continue; }
+        vm->fstr_vals[i] = 0;
+        if (vm->fstr_nfree == vm->fstr_free_capa) {
+            vm->fstr_free_capa = vm->fstr_free_capa ? vm->fstr_free_capa * 2 : 64;
+            vm->fstr_free = realloc(vm->fstr_free, sizeof(uint32_t) * vm->fstr_free_capa);
+            if (!vm->fstr_free) abort();
+        }
+        vm->fstr_free[vm->fstr_nfree++] = i;
+        died = true;
+    }
+    if (died) {                                         /* open addressing: no single delete */
+        memset(vm->fstr_idx, 0, sizeof(uint32_t) * ((size_t)vm->fstr_idx_mask + 1));
+        for (uint32_t i = 0; i < vm->fstr_cnt; i++) korb_fstr_index_put(vm, i);
     }
 }
 /* An interned (fstring) String — a pool entry: CRuby gives it no singleton class. */
@@ -3785,6 +3817,7 @@ void korb_weak_walk(CTX *c) {
     korb_const_sweep(c);
     korb_fiber_sweep(c);
     korb_orphan_sweep(c);
+    korb_fstr_sweep(c);
     korb_nodetab_sweep(c, &c->vm->dmref);
     korb_nodetab_sweep(c, &c->vm->blkdef);
     korb_wtab_sweep(c, &c->vm->oid, false);
@@ -24121,6 +24154,8 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     if (self_slot == NULL) {   /* @@x in eval(str, binding): the binding's class, not an instance_exec around the eval */
         const korb_value bc = VAL2BIND(*bind_slot)->cref;
         c->cvar_cref = korb_cvar_cref_or_top(KORB_CLASS_P(bc) ? bc : KORB_NIL);
+    } else if (KORB_CLASS_P(cref) && VAL2CLASS(cref)->is_singleton) {   /* instance_eval(str): the receiver's singleton is no @@ scope, the caller's class is */
+        c->cvar_cref = korb_cvar_cref_or_top(KORB_CLASS_P(bcref) ? bcref : KORB_NIL);
     }
     const char *const saved_name = c->vm->script_name;
     /* instance_eval/class_eval(String) name the definee outright, so their cref
