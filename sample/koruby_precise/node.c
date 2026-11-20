@@ -11,8 +11,6 @@
 #include <sys/mman.h>
 #endif
 
-size_t node_cnt;
-
 /* AST nodes live in per-unit arenas (one unit per parse; the immortal unit = everything made outside a parse).
  * A unit is a chain of calloc'd blocks; the korb_node_unit sits at the head of the first one.  A block never
  * moves (nodes point at each other): a full one is followed by a new one, and the last is shrunk in place
@@ -30,9 +28,8 @@ struct korb_node_unit {
     bool collectable;                /* its top-level frame names it (korb_node_unit_frame_word): may be freed */
     bool dead;                       /* this sweep found it unused: being purged from the VM's tables, then freed */
 };
-/* TODO(P1): move into the VM; the generated ALLOC_node_* take no CTX */
 struct korb_nidx { const struct korb_nblock *b; };   /* the size is read off the block: the last one of a unit shrinks */
-static struct {
+struct korb_node_arena {   /* one per VM (vm->node_arena) */
     struct korb_node_unit *immortal, *cur, *all;
     size_t units, max_node;
     struct korb_nidx *idx;           /* every block, sorted by address: rebuilt when idx_dirty (GC-time lookups) */
@@ -43,31 +40,33 @@ static struct {
     size_t since_major;              /* bytes of collectable units made since the last major GC */
     size_t live_held;                /* bytes of the collectable units that survived it */
     int mode;                        /* KORUBY_NODE_GC: 0 count only, 1 guard (PROT_NONE instead of free), 2 free */
-    bool mode_set, idx_dirty;
+    bool idx_dirty;
+    bool repo_window;                /* code_repo rows keep their index (code_repo_window) */
     CTX *gc_ctx;                     /* the context of the running major GC */
     NODE *repo_dummy;                /* stands in for a dead body in code_repo (rows keep their index) */
     size_t dead_units, dead_bytes, sweeps;
-} node_arena;
+    size_t node_cnt;
+};
 #define NODE_GC_MIN_BYTES ((size_t)8 << 20)   /* collectable units made before a major GC is asked for */
-bool korb_node_gc_major;             /* a major GC is tracing: touches count */
+/* The arena a running major GC is tracing, else NULL: the GC's object scan (AROH_SCAN_EDGES) has no VM to reach it by. */
+struct korb_node_arena *korb_node_gc_tracing;
 
-static int
-node_gc_mode(void)
+struct korb_node_arena *
+korb_node_arena_new(void)
 {
-    if (!node_arena.mode_set) {
-        const char *const e = getenv("KORUBY_NODE_GC");
-        node_arena.mode = e ? atoi(e) : 0;
-        node_arena.mode_set = true;
-    }
-    return node_arena.mode;
+    struct korb_node_arena *const na = calloc(1, sizeof *na);
+    if (!na) abort();
+    const char *const e = getenv("KORUBY_NODE_GC");
+    na->mode = e ? atoi(e) : 0;
+    return na;
 }
 
 static struct korb_nblock *
-node_block_new(size_t size)
+node_block_new(struct korb_node_arena *const na, size_t size)
 {
     struct korb_nblock *b;
 #ifndef __wasi__
-    if (node_gc_mode() == 1) {   /* guard: whole pages of its own, so the unit can be made inaccessible */
+    if (na->mode == 1) {   /* guard: whole pages of its own, so the unit can be made inaccessible */
         size = (size + 4095) & ~(size_t)4095;
         b = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (b == MAP_FAILED) b = NULL;
@@ -76,48 +75,48 @@ node_block_new(size_t size)
         b = calloc(1, size);
     if (!b) { fprintf(stderr, "koruby_precise: out of memory (AST)\n"); abort(); }
     b->size = size;
-    if (!node_arena.idx_dirty) {
-        if (node_arena.npend == sizeof node_arena.pend / sizeof node_arena.pend[0]) node_arena.idx_dirty = true;
-        else node_arena.pend[node_arena.npend++] = b;
+    if (!na->idx_dirty) {
+        if (na->npend == sizeof na->pend / sizeof na->pend[0]) na->idx_dirty = true;
+        else na->pend[na->npend++] = b;
     }
     return b;
 }
 
 /* `room`: bytes for nodes in the first block */
 static struct korb_node_unit *
-node_unit_new(const bool is_eval, const size_t room)
+node_unit_new(struct korb_node_arena *const na, const bool is_eval, const size_t room)
 {
     const size_t size = sizeof(struct korb_nblock) + sizeof(struct korb_node_unit) + room;
-    struct korb_nblock *const b = node_block_new(size);
+    struct korb_nblock *const b = node_block_new(na, size);
     struct korb_node_unit *const u = (struct korb_node_unit *)(b + 1);
     u->blocks = b;
     b->unit = u;
     u->cur = (char *)(u + 1);
     u->end = (char *)b + b->size;
     u->held = b->size;
-    u->epoch = node_arena.epoch;     /* as if seen by the coming major: it survives that one unconditionally */
+    u->epoch = na->epoch;     /* as if seen by the coming major: it survives that one unconditionally */
     u->nblocks = 1;
     u->is_eval = is_eval;
-    u->all_next = node_arena.all;
-    node_arena.all = u;
-    node_arena.units++;
+    u->all_next = na->all;
+    na->all = u;
+    na->units++;
     return u;
 }
 
 static NODE *
-node_unit_bytes(size_t size)
+node_unit_bytes(struct korb_node_arena *const na, size_t size)
 {
     size = (size + 7) & ~(size_t)7;
-    struct korb_node_unit *u = node_arena.cur;
+    struct korb_node_unit *u = na->cur;
     if (UNLIKELY(!u)) {
-        if (!node_arena.immortal) node_arena.immortal = node_unit_new(false, 64 * 1024);
-        u = node_arena.immortal;
+        if (!na->immortal) na->immortal = node_unit_new(na, false, 64 * 1024);
+        u = na->immortal;
     }
     if (UNLIKELY((size_t)(u->end - u->cur) < size)) {
         size_t bs = u->closed ? 512 : u->blocks->size * 2;
         if (bs > (1u << 20)) bs = 1u << 20;
         if (bs < sizeof(struct korb_nblock) + size) bs = sizeof(struct korb_nblock) + size;
-        struct korb_nblock *const b = node_block_new(bs);
+        struct korb_nblock *const b = node_block_new(na, bs);
         b->unit = u;
         b->next = u->blocks;
         u->blocks = b;
@@ -132,37 +131,37 @@ node_unit_bytes(size_t size)
     return n;
 }
 static NODE *
-node_allocate(const size_t size)
+node_allocate(struct korb_node_arena *const na, const size_t size)
 {
-    NODE *const n = node_unit_bytes(size);
-    (node_arena.cur ? node_arena.cur : node_arena.immortal)->nodes++;
-    if (size > node_arena.max_node) node_arena.max_node = size;
-    node_cnt++;
+    NODE *const n = node_unit_bytes(na, size);
+    (na->cur ? na->cur : na->immortal)->nodes++;
+    if (size > na->max_node) na->max_node = size;
+    na->node_cnt++;
     return n;
 }
 /* Zeroed memory that lives and dies with the unit being parsed (what its nodes point at). */
-void *korb_node_unit_alloc(const size_t size) { return node_unit_bytes(size ? size : 1); }
-int korb_node_gc_mode(void) { return node_gc_mode(); }
-uint32_t korb_node_gc_epoch(void) { return node_arena.epoch; }
+void *korb_node_unit_alloc(struct korb_node_arena *const na, const size_t size) { return node_unit_bytes(na, size ? size : 1); }
+int korb_node_gc_mode(const struct korb_node_arena *const na) { return na->mode; }
+uint32_t korb_node_gc_epoch(const struct korb_node_arena *const na) { return na->epoch; }
 
 /* Start a unit for one parse of `src_len` bytes; returns the unit to hand back to korb_node_unit_end. */
 struct korb_node_unit *
-korb_node_unit_begin(const bool is_eval, const size_t src_len)
+korb_node_unit_begin(struct korb_node_arena *const na, const bool is_eval, const size_t src_len)
 {
-    struct korb_node_unit *const prev = node_arena.cur;
+    struct korb_node_unit *const prev = na->cur;
     size_t room = src_len * 20;   /* nodes take 12-16x the source (trials/2026-11-19-koruby-rss-why) */
     if (room < 512) room = 512;
-    node_arena.cur = node_unit_new(is_eval, room);
+    na->cur = node_unit_new(na, is_eval, room);
     return prev;
 }
 
 /* The parse is over: give back the unused tail of the last block. */
 void
-korb_node_unit_end(struct korb_node_unit *const prev)
+korb_node_unit_end(struct korb_node_arena *const na, struct korb_node_unit *const prev)
 {
-    struct korb_node_unit *const u = node_arena.cur;
+    struct korb_node_unit *const u = na->cur;
     const size_t used = (size_t)(u->cur - (char *)u->blocks);
-    if (used < u->blocks->size && node_gc_mode() != 1) {
+    if (used < u->blocks->size && na->mode != 1) {
         const uintptr_t was = (uintptr_t)u->blocks;
         const size_t cut = u->blocks->size - used;
         struct korb_nblock *const nb = realloc(u->blocks, used);
@@ -175,25 +174,26 @@ korb_node_unit_end(struct korb_node_unit *const prev)
         u->end = u->cur;
     }
     u->closed = true;
-    node_arena.cur = prev;
+    na->cur = prev;
 }
 
 /* The unit the innermost parse on this thread just made (valid right after the parse returns). */
 struct korb_node_unit *
-korb_node_unit_parsed(void)
+korb_node_unit_parsed(const struct korb_node_arena *const na)
 {
-    return node_arena.cur;
+    return na->cur;
 }
 
 /* The word a top-level / eval frame keeps in a cell of its own: the GC's stack scan finds the unit through it. */
 uintptr_t
 korb_node_unit_frame_word(CTX *c, struct korb_node_unit *const u)
 {
+    struct korb_node_arena *const na = c->vm->node_arena;
     u->collectable = true;
-    if (node_gc_mode() >= 2) {   /* nothing else asks for the major GC that frees units (3: ask, but only count) */
-        node_arena.since_major += u->held + 128;
-        const size_t lim = node_arena.live_held > NODE_GC_MIN_BYTES ? node_arena.live_held : NODE_GC_MIN_BYTES;
-        if (node_arena.since_major > lim) __atomic_or_fetch(&c->interrupt_flag, KORB_INT_GC, __ATOMIC_RELAXED);   /* a loop of evals may allocate no object: ask */
+    if (na->mode >= 2) {   /* nothing else asks for the major GC that frees units (3: ask, but only count) */
+        na->since_major += u->held + 128;
+        const size_t lim = na->live_held > NODE_GC_MIN_BYTES ? na->live_held : NODE_GC_MIN_BYTES;
+        if (na->since_major > lim) __atomic_or_fetch(&c->interrupt_flag, KORB_INT_GC, __ATOMIC_RELAXED);   /* a loop of evals may allocate no object: ask */
     }
     return (uintptr_t)u | 1u;
 }
@@ -206,36 +206,36 @@ node_idx_cmp(const void *const a, const void *const b)
 }
 
 static struct korb_node_unit *
-node_unit_at(const void *const p)
+node_unit_at(struct korb_node_arena *const na, const void *const p)
 {
-    if (node_arena.idx_dirty) {
+    if (na->idx_dirty) {
         size_t n = 0;
-        for (const struct korb_node_unit *u = node_arena.all; u; u = u->all_next) n += u->nblocks;
-        if (n > node_arena.idx_cap) {
-            node_arena.idx_cap = n + n / 2 + 64;
-            node_arena.idx = realloc(node_arena.idx, node_arena.idx_cap * sizeof *node_arena.idx);
-            if (!node_arena.idx) abort();
+        for (const struct korb_node_unit *u = na->all; u; u = u->all_next) n += u->nblocks;
+        if (n > na->idx_cap) {
+            na->idx_cap = n + n / 2 + 64;
+            na->idx = realloc(na->idx, na->idx_cap * sizeof *na->idx);
+            if (!na->idx) abort();
         }
         n = 0;
-        for (struct korb_node_unit *u = node_arena.all; u; u = u->all_next)
+        for (struct korb_node_unit *u = na->all; u; u = u->all_next)
             for (const struct korb_nblock *b = u->blocks; b; b = b->next)
-                node_arena.idx[n++] = (struct korb_nidx){ b };
-        qsort(node_arena.idx, n, sizeof *node_arena.idx, node_idx_cmp);
-        node_arena.nidx = n;
-        node_arena.idx_dirty = false;
-        node_arena.npend = 0;
+                na->idx[n++] = (struct korb_nidx){ b };
+        qsort(na->idx, n, sizeof *na->idx, node_idx_cmp);
+        na->nidx = n;
+        na->idx_dirty = false;
+        na->npend = 0;
     }
-    size_t lo = 0, hi = node_arena.nidx;
+    size_t lo = 0, hi = na->nidx;
     while (lo < hi) {
         const size_t mid = (lo + hi) / 2;
-        const struct korb_nblock *const b = node_arena.idx[mid].b;
+        const struct korb_nblock *const b = na->idx[mid].b;
         if ((const char *)p < (const char *)b) hi = mid;
         else if ((const char *)p >= (const char *)b + b->size) lo = mid + 1;
-        else { node_arena.idx_hit_end = (const char *)b + b->size; return b->unit; }
+        else { na->idx_hit_end = (const char *)b + b->size; return b->unit; }
     }
-    for (size_t i = 0; i < node_arena.npend; i++) {
-        const struct korb_nblock *const b = node_arena.pend[i];
-        if ((const char *)p >= (const char *)b && (const char *)p < (const char *)b + b->size) { node_arena.idx_hit_end = (const char *)b + b->size; return b->unit; }
+    for (size_t i = 0; i < na->npend; i++) {
+        const struct korb_nblock *const b = na->pend[i];
+        if ((const char *)p >= (const char *)b && (const char *)p < (const char *)b + b->size) { na->idx_hit_end = (const char *)b + b->size; return b->unit; }
     }
     return NULL;
 }
@@ -243,29 +243,30 @@ node_unit_at(const void *const p)
 /* Major GC: `p` (a node, or anything inside a unit) is in use. */
 /* Nodes built after the parse (a method's per-argc entries, ...) go where `in` lives, so they die with it. */
 struct korb_node_unit *
-korb_node_unit_reopen(const void *const in)
+korb_node_unit_reopen(struct korb_node_arena *const na, const void *const in)
 {
-    struct korb_node_unit *const prev = node_arena.cur;
-    node_arena.cur = in ? node_unit_at(in) : NULL;
+    struct korb_node_unit *const prev = na->cur;
+    na->cur = in ? node_unit_at(na, in) : NULL;
     return prev;
 }
-void korb_node_unit_restore(struct korb_node_unit *const prev) { node_arena.cur = prev; }
+void korb_node_unit_restore(struct korb_node_arena *const na, struct korb_node_unit *const prev) { na->cur = prev; }
 /* A unit of its own for nodes no parse made (an attr's entry): freed when nothing touches it. */
 struct korb_node_unit *
-korb_node_unit_begin_owned(const size_t room)
+korb_node_unit_begin_owned(struct korb_node_arena *const na, const size_t room)
 {
-    struct korb_node_unit *const prev = korb_node_unit_begin(true, 0);
+    struct korb_node_unit *const prev = korb_node_unit_begin(na, true, 0);
     (void)room;
-    node_arena.cur->collectable = true;
+    na->cur->collectable = true;
     return prev;
 }
 void
 korb_node_gc_touch(const void *const p)
 {
-    if (!korb_node_gc_major || p == NULL) return;
-    struct korb_node_unit *const u = node_unit_at(p);
-    if (u) u->epoch = node_arena.epoch;
-    else korb_node_gc_orphan(node_arena.gc_ctx, p);   /* a method entry out of its table that something still names? */
+    struct korb_node_arena *const na = korb_node_gc_tracing;
+    if (!na || p == NULL) return;
+    struct korb_node_unit *const u = node_unit_at(na, p);
+    if (u) u->epoch = na->epoch;
+    else korb_node_gc_orphan(na->gc_ctx, p);   /* a method entry out of its table that something still names? */
 }
 
 /* Major GC: stack cells [lo, hi).  A frame's identity cell (entry | 1, node_entry | 3) and a top-level frame's
@@ -274,21 +275,22 @@ extern const struct NodeKind kind_node_entry;
 void
 korb_node_gc_scan_words(const uintptr_t *lo, const uintptr_t *const hi)
 {
-    if (!korb_node_gc_major) return;
+    struct korb_node_arena *const na = korb_node_gc_tracing;
+    if (!na) return;
     for (; lo < hi; lo++) {
         const uintptr_t v = *lo;
         const uintptr_t tag = v & 7u;
-        if (tag == KORB_FID_MAIN) { if (KORB_FID_EVAL_P(v)) korb_eval_locals_mark(node_arena.gc_ctx, KORB_FID_EVAL_LOCALS(v)); continue; }
+        if (tag == KORB_FID_MAIN) { if (KORB_FID_EVAL_P(v)) korb_eval_locals_mark(na->gc_ctx, KORB_FID_EVAL_LOCALS(v)); continue; }
         if (!(v & 1u) || v < 0x10000) continue;
         const char *const p = (const char *)(v & ~(uintptr_t)7);
-        struct korb_node_unit *const u = node_unit_at(p);
+        struct korb_node_unit *const u = node_unit_at(na, p);
         if (u == NULL) {                                     /* entry | 1 (method frame), entry | 7 (C frame) */
-            if (tag == KORB_FID_METHOD || tag == KORB_FID_CFUNC) korb_node_gc_orphan(node_arena.gc_ctx, p);
+            if (tag == KORB_FID_METHOD || tag == KORB_FID_CFUNC) korb_node_gc_orphan(na->gc_ctx, p);
         } else if (tag == KORB_FID_BLOCK) {                  /* node_entry | 3: exactly a node_entry's address */
-            if (p + sizeof(struct NodeHead) <= node_arena.idx_hit_end && ((const NODE *)p)->head.kind == &kind_node_entry)
-                u->epoch = node_arena.epoch;
+            if (p + sizeof(struct NodeHead) <= na->idx_hit_end && ((const NODE *)p)->head.kind == &kind_node_entry)
+                u->epoch = na->epoch;
         } else if (tag == 1u) {                              /* a top-level frame's unit word: exactly the unit */
-            if (p == (const char *)u) u->epoch = node_arena.epoch;
+            if (p == (const char *)u) u->epoch = na->epoch;
         }
     }
 }
@@ -296,15 +298,16 @@ korb_node_gc_scan_words(const uintptr_t *lo, const uintptr_t *const hi)
 void
 korb_node_gc_begin(CTX *c)
 {
-    node_arena.gc_ctx = c;
-    korb_node_gc_major = true;
+    struct korb_node_arena *const na = c->vm->node_arena;
+    na->gc_ctx = c;
+    korb_node_gc_tracing = na;
 }
 
 /* During korb_node_gc_purge: does `p` lie in a unit this sweep is about to free? */
 bool
-korb_node_dead_p(const void *const p)
+korb_node_dead_p(struct korb_node_arena *const na, const void *const p)
 {
-    const struct korb_node_unit *const u = p ? node_unit_at(p) : NULL;
+    const struct korb_node_unit *const u = p ? node_unit_at(na, p) : NULL;
     return u != NULL && u->dead;
 }
 
@@ -312,23 +315,24 @@ korb_node_dead_p(const void *const p)
 void
 korb_node_gc_end(CTX *c)
 {
-    korb_node_gc_major = false;
-    const int mode = korb_node_gc_allowed(c) && node_gc_mode() != 3 ? node_gc_mode() : 0;
+    struct korb_node_arena *const na = c->vm->node_arena;
+    korb_node_gc_tracing = NULL;
+    const int mode = korb_node_gc_allowed(c) && na->mode != 3 ? na->mode : 0;
     size_t ndead = 0;
-    for (struct korb_node_unit *u = node_arena.all; u; u = u->all_next) {
-        if (!u->collectable || u->epoch >= node_arena.epoch || u == node_arena.cur) continue;
-        node_arena.dead_units++;
-        node_arena.dead_bytes += u->held;
+    for (struct korb_node_unit *u = na->all; u; u = u->all_next) {
+        if (!u->collectable || u->epoch >= na->epoch || u == na->cur) continue;
+        na->dead_units++;
+        na->dead_bytes += u->held;
         if (mode == 0) u->collectable = false;   /* counted once */
         else { u->dead = true; ndead++; }
     }
     if (ndead) {
         korb_node_gc_purge(c);   /* the VM's tables and lists drop what lives in the dead units */
-        for (struct korb_node_unit **link = &node_arena.all; *link != NULL; ) {
+        for (struct korb_node_unit **link = &na->all; *link != NULL; ) {
             struct korb_node_unit *const u = *link;
             if (!u->dead) { link = &u->all_next; continue; }
             *link = u->all_next;
-            node_arena.units--;
+            na->units--;
             for (struct korb_nblock *b = u->blocks, *next; b; b = next) {   /* the unit itself is in the last one */
                 next = b->next;
 #ifndef __wasi__
@@ -337,37 +341,37 @@ korb_node_gc_end(CTX *c)
                 free(b);
             }
         }
-        node_arena.idx_dirty = true;
+        na->idx_dirty = true;
     }
     if (mode == 2) korb_eval_locals_sweep(c);
     /* what was proven live: not the units made since the last major, which all survive this one unseen */
-    const size_t born = node_arena.since_major;
-    node_arena.since_major = 0;
-    node_arena.live_held = 0;
-    for (const struct korb_node_unit *u = node_arena.all; u; u = u->all_next) if (u->collectable) node_arena.live_held += u->held;
-    node_arena.live_held = node_arena.live_held > born ? node_arena.live_held - born : 0;
-    node_arena.epoch++;
-    node_arena.sweeps++;
+    const size_t born = na->since_major;
+    na->since_major = 0;
+    na->live_held = 0;
+    for (const struct korb_node_unit *u = na->all; u; u = u->all_next) if (u->collectable) na->live_held += u->held;
+    na->live_held = na->live_held > born ? na->live_held - born : 0;
+    na->epoch++;
+    na->sweeps++;
 }
 
 /* KORUBY_NODE_STATS=1: unit sizes at exit */
 void
-korb_node_arena_stats(FILE *const f)
+korb_node_arena_stats(const struct korb_node_arena *const na, FILE *const f)
 {
     size_t hist[2][24] = {{0}}, n[2] = {0}, bytes[2] = {0}, held[2] = {0}, blk[2] = {0}, one[2] = {0};
-    for (const struct korb_node_unit *u = node_arena.all; u; u = u->all_next) {
-        if (u == node_arena.immortal) continue;
+    for (const struct korb_node_unit *u = na->all; u; u = u->all_next) {
+        if (u == na->immortal) continue;
         const int e = u->is_eval;
         n[e]++; bytes[e] += u->bytes; held[e] += u->held; blk[e] += u->nblocks; one[e] += u->nblocks == 1;
         int b = 0;
         while (b < 23 && ((size_t)64 << b) < u->bytes) b++;
         hist[e][b]++;
     }
-    const struct korb_node_unit *const im = node_arena.immortal;
-    fprintf(f, "node arena: max_node=%zu immortal=%zu B / %zu nodes / %u blocks (held %zu)\n", node_arena.max_node,
+    const struct korb_node_unit *const im = na->immortal;
+    fprintf(f, "node arena: max_node=%zu immortal=%zu B / %zu nodes / %u blocks (held %zu)\n", na->max_node,
             im ? im->bytes : 0, im ? im->nodes : 0, im ? im->nblocks : 0, im ? im->held : 0);
-    fprintf(f, "  gc: mode=%d majors=%zu dead units=%zu (%zu B)\n", node_gc_mode(), node_arena.sweeps, node_arena.dead_units,
-            node_arena.dead_bytes);
+    fprintf(f, "  gc: mode=%d majors=%zu dead units=%zu (%zu B)\n", na->mode, na->sweeps, na->dead_units,
+            na->dead_bytes);
     for (int e = 0; e < 2; e++) {
         fprintf(f, "  %s units=%zu bytes=%zu held=%zu blocks=%zu (single-block units %zu)\n", e ? "eval" : "file", n[e], bytes[e],
                 held[e], blk[e], one[e]);
@@ -519,32 +523,31 @@ code_repo_add(const char *name, NODE *body, bool force)
 
 /* What a table row that cannot be removed points at once its node is gone: an immortal node nothing runs. */
 NODE *
-korb_node_dead_dummy(void)
+korb_node_dead_dummy(struct korb_node_arena *const na)
 {
-    if (!node_arena.repo_dummy) {
-        struct korb_node_unit *const cur = node_arena.cur;
-        node_arena.cur = NULL;                      /* in the immortal unit */
-        node_arena.repo_dummy = ALLOC_node_self(0);
-        node_arena.cur = cur;
+    if (!na->repo_dummy) {
+        struct korb_node_unit *const cur = na->cur;
+        na->cur = NULL;                      /* in the immortal unit */
+        na->repo_dummy = ALLOC_node_self(na, 0);
+        na->cur = cur;
     }
-    return node_arena.repo_dummy;
+    return na->repo_dummy;
 }
 
 /* Rows whose body is in a dying unit get a stand-in: indices into the repo stay valid. */
 /* A caller took code_repo_count() and will walk [from, count) after its parse: rows keep their index until it has.
  * A caller that leaves early (syntax error) leaves it set; the next parse's walk clears it. */
-static bool code_repo_windows;
-void code_repo_window(const bool open) { code_repo_windows = open; }
+void code_repo_window(struct korb_node_arena *const na, const bool open) { na->repo_window = open; }
 void
-code_repo_purge_dead(const uint32_t floor)
+code_repo_purge_dead(struct korb_node_arena *const na, const uint32_t floor)
 {
-    const bool pack = !code_repo_windows;   /* rows under `floor` (boot) are addressed by index for good */
+    const bool pack = !na->repo_window;   /* rows under `floor` (boot) are addressed by index for good */
     uint32_t w = 0;
     for (uint32_t i = 0; i < code_repo.size; i++) {
         struct code_entry *const e = &code_repo.entries[i];
-        if (korb_node_dead_p(e->body) || (pack && i >= floor && e->body == node_arena.repo_dummy)) {
+        if (korb_node_dead_p(na, e->body) || (pack && i >= floor && e->body == na->repo_dummy)) {
             if (pack && i >= floor) continue;
-            e->body = korb_node_dead_dummy();
+            e->body = korb_node_dead_dummy(na);
             e->skip_specialize = true;
         }
         if (w != i) code_repo.entries[w] = *e;

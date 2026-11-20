@@ -1470,6 +1470,7 @@ struct korb_vm {
      * pins them: immortal, and their korb_value fields stay roots (AROH_VISIT_ROOTS) */
     struct korb_method **orphans;
     uint32_t orphan_cnt, orphan_capa;
+    struct korb_node_arena *node_arena;   /* where AST nodes live (node.c) */
     struct korb_method **orphan_sorted;   /* major GC: the orphans by address (korb_node_gc_orphan) */
     uint32_t orphan_sorted_cnt;
     uint64_t method_serial;  /* bumped by def — invalidates the caches that are not in the registry below */
@@ -2365,29 +2366,30 @@ static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_
 } while (0)
 
 /* AST node units (node.c): a major GC marks the units in use and frees the rest */
-extern bool korb_node_gc_major;
+struct korb_node_arena;
+extern struct korb_node_arena *korb_node_gc_tracing;   /* non-NULL while a major GC traces */
 void korb_node_gc_touch(const void *p);
 void korb_node_gc_scan_words(const uintptr_t *lo, const uintptr_t *hi);
 void korb_node_gc_begin(CTX *c);
 void korb_node_gc_orphan(CTX *c, const void *p);
 void korb_node_gc_end(CTX *c);
-bool korb_node_dead_p(const void *p);
-struct Node *korb_node_dead_dummy(void);
+bool korb_node_dead_p(struct korb_node_arena *na, const void *p);
+struct Node *korb_node_dead_dummy(struct korb_node_arena *na);
 void korb_node_gc_purge(CTX *c);
 bool korb_node_gc_allowed(const CTX *c);
-uint32_t korb_node_gc_epoch(void);
+uint32_t korb_node_gc_epoch(const struct korb_node_arena *na);
 void korb_eval_locals_mark(CTX *c, uint32_t ix);
 void korb_eval_locals_sweep(CTX *c);
-void *korb_node_unit_alloc(size_t size);
-void code_repo_purge_dead(uint32_t floor);
-void code_repo_window(bool open);
-int korb_node_gc_mode(void);
+void *korb_node_unit_alloc(struct korb_node_arena *na, size_t size);
+void code_repo_purge_dead(struct korb_node_arena *na, uint32_t floor);
+void code_repo_window(struct korb_node_arena *na, bool open);
+int korb_node_gc_mode(const struct korb_node_arena *na);
 void korb_node_gc_class(const KorbClass *k);
 void korb_node_gc_roots(CTX *c);
 #define AROH_MAJOR_BEGIN(c) korb_node_gc_begin(c)
 #define AROH_MAJOR_END(c) korb_node_gc_end(c)
 #define AROH_VISIT_ROOTS(c, ctx, edge_visit) do {                            \
-    if (korb_node_gc_major) korb_node_gc_roots(c);                           \
+    if (korb_node_gc_tracing) korb_node_gc_roots(c);                           \
     if ((c)->vm->cext) korb_cext_visit_roots((c), (ctx), (void (*)(void *, void **))(edge_visit)); \
     korb_value *_aro_top = (c)->slots_top;                                        \
     if (_aro_top > (c)->slots_high_water) (c)->slots_high_water = _aro_top;  \
@@ -2737,7 +2739,7 @@ void korb_node_gc_roots(CTX *c);
       }                                                                      \
       case KORB_OBJ_BINDING: {                                              \
         KorbBinding *_b = (KorbBinding *)(payload);                         \
-        if (korb_node_gc_major) korb_node_gc_touch(_b->src_node);           \
+        if (korb_node_gc_tracing) korb_node_gc_touch(_b->src_node);           \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_b->env);                     \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_b->self);                    \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_b->extra);                   \
@@ -2810,7 +2812,7 @@ void korb_node_gc_roots(CTX *c);
       }                                                                      \
       case KORB_OBJ_CLASS: {                                                 \
         KorbClass *_cl = (KorbClass *)(payload);                            \
-        if (korb_node_gc_major) korb_node_gc_class(_cl);                    \
+        if (korb_node_gc_tracing) korb_node_gc_class(_cl);                    \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->superclass);            \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->included);             \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->prepended);           \
@@ -2845,8 +2847,8 @@ void korb_node_gc_roots(CTX *c);
       }                                                                      \
       case KORB_OBJ_ENV: {                                                   \
         KorbEnv *_ev = (KorbEnv *)(payload);                                \
-        if (korb_node_gc_major) korb_node_gc_scan_words((const uintptr_t *)&_ev->id, (const uintptr_t *)&_ev->id + 1); \
-        if (korb_node_gc_major) korb_node_gc_touch(_ev->home);              \
+        if (korb_node_gc_tracing) korb_node_gc_scan_words((const uintptr_t *)&_ev->id, (const uintptr_t *)&_ev->id + 1); \
+        if (korb_node_gc_tracing) korb_node_gc_touch(_ev->home);              \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_ev->prev);   /* odd slots-ptr skipped, KorbEnv* fwd */ \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_ev->blk);    /* 0 / nil skipped, reified block Proc fwd */ \
         if (_ev->closed) {                                                   \
@@ -2863,7 +2865,7 @@ void korb_node_gc_roots(CTX *c);
       }                                                                      \
       case KORB_OBJ_PROC: {                                                  \
         KorbProc *_pr = (KorbProc *)(payload);                              \
-        if (korb_node_gc_major) korb_node_gc_touch(_pr->iseq);              \
+        if (korb_node_gc_tracing) korb_node_gc_touch(_pr->iseq);              \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_pr->env);    /* odd slots-ptr skipped, KorbEnv* fwd */ \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_pr->self);                   \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_pr->refine_set);             \

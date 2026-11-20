@@ -827,7 +827,7 @@ korb_new_entry_install(struct korb_vm *const vm, struct korb_inlcache *const ic,
         }
         if (k->ivar_hint < mem->len) k->ivar_hint = (uint8_t)mem->len;
     }
-    if (vm->new_entries[argc] == NULL) vm->new_entries[argc] = ALLOC_node_new_entry(argc);
+    if (vm->new_entries[argc] == NULL) vm->new_entries[argc] = ALLOC_node_new_entry(vm->node_arena, argc);
     ic->body = vm->new_entries[argc]; ic->ekey = klass;
 }
 

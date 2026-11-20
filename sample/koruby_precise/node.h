@@ -917,13 +917,15 @@ void korb_const_deprecated_warn(CTX *c, korb_value *slots, korb_value owner, uin
 void korb_class_desc_into(CTX *c, korb_value cls, char *out, size_t outsz);
 void korb_name_error_where(CTX *c, korb_value *slots, korb_value *excp, uint32_t name, korb_value recv);
 struct korb_node_unit;
-struct korb_node_unit *korb_node_unit_begin(bool is_eval, size_t src_len);
-void korb_node_unit_end(struct korb_node_unit *prev);
-void korb_node_arena_stats(FILE *f);
-struct korb_node_unit *korb_node_unit_parsed(void);
-struct korb_node_unit *korb_node_unit_reopen(const void *in);
-void korb_node_unit_restore(struct korb_node_unit *prev);
-struct korb_node_unit *korb_node_unit_begin_owned(size_t room);
+struct korb_node_arena;
+struct korb_node_arena *korb_node_arena_new(void);
+struct korb_node_unit *korb_node_unit_begin(struct korb_node_arena *na, bool is_eval, size_t src_len);
+void korb_node_unit_end(struct korb_node_arena *na, struct korb_node_unit *prev);
+void korb_node_arena_stats(const struct korb_node_arena *na, FILE *f);
+struct korb_node_unit *korb_node_unit_parsed(const struct korb_node_arena *na);
+struct korb_node_unit *korb_node_unit_reopen(struct korb_node_arena *na, const void *in);
+void korb_node_unit_restore(struct korb_node_arena *na, struct korb_node_unit *prev);
+struct korb_node_unit *korb_node_unit_begin_owned(struct korb_node_arena *na, size_t room);
 uintptr_t korb_node_unit_frame_word(CTX *c, struct korb_node_unit *u);
 NODE *koruby_parse_source_at(CTX *c, const char *src, size_t len, const char *fname, int32_t first_line, bool exit_on_error,
                              const char *src_enc, uint32_t cref_name,
@@ -1144,7 +1146,6 @@ bool code_repo_skip_specialize_at(uint32_t i);
  * once, after the file is parsed (offsets finalized).  No-op under --plain. */
 void korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *file);
 
-extern size_t node_cnt;
 
 /* Frame-push headroom: covers in-frame expression staging without a per-node
  * check (v2_design §3.5).  Defined here (not only korb_runtime.h) so the
@@ -1430,9 +1431,9 @@ void   korb_optent_kw_put(struct korb_vm *vm, const struct Node *body, struct No
 void   korb_optent_kwd_put(struct korb_vm *vm, const struct Node *body, struct Node *kwd);   /* parse.c: its no-keywords entry */
 #define KORB_REST_ENTRIES 4u   /* a rest method's entries: argc = req_cnt .. req_cnt + 3 */
 void   korb_optent_rest_put(struct korb_vm *vm, const struct Node *body, struct Node **rs);   /* parse.c: a rest method's entries */
-struct Node *korb_rest_entry_build(struct Node *body, uint32_t req_cnt, uint32_t argc, int32_t rest_slot, uint32_t locals_cnt, uint32_t flags);
+struct Node *korb_rest_entry_build(struct korb_node_arena *na, struct Node *body, uint32_t req_cnt, uint32_t argc, int32_t rest_slot, uint32_t locals_cnt, uint32_t flags);
 struct Node *korb_rest_entry_of(const struct korb_vm *vm, struct korb_method *m, uint32_t argc);   /* NULL: not that shape / argc */
-struct Node *korb_kwd_entry_build(const struct korb_kw_info *kw, struct Node *body, uint32_t params_cnt, uint32_t locals_cnt, uint32_t flags);
+struct Node *korb_kwd_entry_build(struct korb_node_arena *na, const struct korb_kw_info *kw, struct Node *body, uint32_t params_cnt, uint32_t locals_cnt, uint32_t flags);
 /* ic->ekey of a keyword site's dense entry: the kwargs fallback's korb_send_cached shares the cache and installs a plain
  * entry there (an attr writer, a class's `self.[]`), which the dense test must never take (a klass word is 8-aligned) */
 #define KORB_KW_EKEY(klass) ((korb_value)(klass) | 2u)

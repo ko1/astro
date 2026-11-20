@@ -351,6 +351,11 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
     # Allocator: identical to the base, but @children operands need two field
     # assignments (array ptr + count) — done via Operand#alloc_assignment.
+    # nodes live in the VM's arena (node.c); the embed builders (--build) have `CTX *_ectx`
+    def alloc_ctx_param = "struct korb_node_arena *na"
+    def alloc_ctx_arg = "na"
+    def alloc_ctx_emit = "_ectx->vm->node_arena"
+
     def build_allocator
       # @ref fields as KORB_REF_INIT does them (an inline cache starts empty, not zeroed: its 0 is a class's klass word)
       return super.gsub(/memset\(&(_n->u\.[\w.]+), 0, sizeof\(\1\)\);/) { "KORB_REF_INIT(&#{$1});" } unless children_op
@@ -359,8 +364,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
       sname = "#{@name}_struct"
       <<~C
       NODE *
-      ALLOC_#{name}(#{alloc_ops.empty? ? 'void' : alloc_ops.map { it.join }.join(', ')}) {
-          NODE *_n = node_allocate(sizeof(struct NodeHead) + sizeof(struct #{sname}));
+      ALLOC_#{name}(#{alloc_params}) {
+          NODE *_n = #{alloc_node_allocate("sizeof(struct NodeHead) + sizeof(struct #{sname})")};
           _n->head.dispatcher = #{alloc_dispatcher_expr};
           _n->head.dispatcher_name = "DISPATCH_#{@name}";
           _n->head.kind = &kind_#{@name};

@@ -2198,7 +2198,8 @@ static void korb_crash_install(void) {
 }
 #endif
 
-static void korb_node_stats_exit(void) { korb_node_arena_stats(stderr); }
+static const struct korb_node_arena *korb_stats_arena;   /* KORUBY_NODE_STATS (debug): atexit takes no argument */
+static void korb_node_stats_exit(void) { if (korb_stats_arena) korb_node_arena_stats(korb_stats_arena, stderr); }
 
 int
 main(int argc, char *argv[])
@@ -2215,7 +2216,7 @@ main(int argc, char *argv[])
 #ifndef __wasi__
     korb_crash_install();
 #endif
-    if (getenv("KORUBY_NODE_STATS")) atexit(korb_node_stats_exit);
+    const bool node_stats = getenv("KORUBY_NODE_STATS") != NULL;
     if (getenv("RUBY_FREE_AT_EXIT") && *getenv("RUBY_FREE_AT_EXIT"))   /* accepted and ignored, with CRuby's notice */
         fprintf(stderr, "%s: warning: Free at exit is experimental and may be unstable\n", korb_progname);
     struct astro_build_config bcfg = ASTRO_BUILD_CONFIG_INIT;
@@ -2563,6 +2564,7 @@ main(int argc, char *argv[])
 #endif /* !KORUBY_EMBED */
 
     CTX *c = korb_ctx_new();
+    if (node_stats) { korb_stats_arena = c->vm->node_arena; atexit(korb_node_stats_exit); }
 #ifndef __wasi__
     korb_cstack_guard_start(c);
 #endif
@@ -2623,8 +2625,8 @@ main(int argc, char *argv[])
      * ivar as a hole) all share one shape; register a prototype so preload.so
      * bakes that SD once and korb_synth_node_ready binds each real entry to it
      * (--aot-compile does not run the program, so it cannot see the real ones). */
-    code_repo_add("attr_reader", ALLOC_node_ivar_get(-1, 0), true);
-    code_repo_add("attr_writer", ALLOC_node_ivar_set(-2, 0, ALLOC_node_lget(-1)), true);
+    code_repo_add("attr_reader", ALLOC_node_ivar_get(c->vm->node_arena, -1, 0), true);
+    code_repo_add("attr_writer", ALLOC_node_ivar_set(c->vm->node_arena, -2, 0, ALLOC_node_lget(c->vm->node_arena, -1)), true);
     /* Prelude method bodies registered so far form [0, g_prelude_repo_count);
      * they are baked into preload.so, not the program's code store. */
     g_prelude_repo_count = code_repo_count();
@@ -2642,7 +2644,7 @@ main(int argc, char *argv[])
             return 1;
         }
         if (OPTION.syntax_check || OPTION.dump_ast || OPTION.dump_mode) { fputs(c->vm->syntax_report, stderr); return 1; }
-        ast = ALLOC_node_lit(KORB_NIL);
+        ast = ALLOC_node_lit(c->vm->node_arena, KORB_NIL);
     }
 #endif /* KORUBY_EMBED */
     const uint32_t *const main_local_syms = koruby_toplevel_local_syms;   /* a later parse (-r) overwrites these */

@@ -48,8 +48,8 @@ korb_trace_purge_dead(struct korb_vm *const vm)
 {
     for (uint32_t i = 0; i < vm->tr_n; i++) {
         struct korb_trace_rec *const r = &vm->tr_chunk[i / KORB_TR_CHUNK][i % KORB_TR_CHUNK];
-        if (!korb_node_dead_p(r->n)) continue;
-        r->n = korb_node_dead_dummy();
+        if (!korb_node_dead_p(vm->node_arena, r->n)) continue;
+        r->n = korb_node_dead_dummy(vm->node_arena);
         if (vm->tr_free_n == vm->tr_free_cap) {
             vm->tr_free_cap = vm->tr_free_cap ? vm->tr_free_cap * 2 : 256;
             vm->tr_free = realloc(vm->tr_free, sizeof(uint32_t) * vm->tr_free_cap);
@@ -59,7 +59,7 @@ korb_trace_purge_dead(struct korb_vm *const vm)
     }
     uint32_t w = 0;
     for (uint32_t i = 0; i < vm->tr_saved_n; i++)
-        if (!korb_node_dead_p(vm->tr_saved[i].n)) vm->tr_saved[w++] = vm->tr_saved[i];
+        if (!korb_node_dead_p(vm->node_arena, vm->tr_saved[i].n)) vm->tr_saved[w++] = vm->tr_saved[i];
     vm->tr_saved_n = w;
 }
 
