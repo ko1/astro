@@ -24,6 +24,7 @@
 #   ruby run_specs.rb --interp ./koruby --runner run_one.rb --dir spec/ruby/core
 #
 require 'open3'
+require 'fileutils'
 require 'etc'
 
 MAX_RECOVER = 30  # give up per-line recovery past this many crashing lines/file
@@ -103,6 +104,11 @@ def classify_diff(file, interp, ref, secs, tmp)
     pass = fail = 0
     fail_lines = []   # 1-based output line numbers that differ (first few)
     [a.size, b.size].max.times { |i| a[i] == b[i] ? pass += 1 : (fail += 1; fail_lines << i + 1) }
+    if fail > 0 && (keep = ENV['RUN_SPECS_KEEP_FAIL'])   # a failure that does not reproduce alone: keep what was seen
+      FileUtils.mkdir_p(keep)
+      base = File.join(keep, File.basename(file, '.rb'))
+      File.write("#{base}.out", out); File.write("#{base}.ref", ref_out)
+    end
     return { status: :ok, pass: pass, fail: fail, crash: crash_lines.size, crash_lines: crash_lines,
              fail_lines: fail_lines.first(5) }
   end

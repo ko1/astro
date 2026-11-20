@@ -219,11 +219,11 @@ stress-banner: koruby_precise
 test: stress-banner
 # GC gate: the corpus under STRESS+PURGE at each interval (minors), then with every GC a major (a minor never
 # traces the old generation or the AST node units).  Stops at the first run that fails.  Majors at 17 or below
-# need TIMEOUT well over 300: sstack_rescue_mro takes 706 s alone at 17, io_universal_newline_read 263 s.
+# need TIMEOUT well over 300 (a failing file's output and reference are kept in tmp/test-gc-fail/): sstack_rescue_mro takes 706 s alone at 17, io_universal_newline_read 263 s.
 STRESS_INTERVALS ?= 64 17
 STRESS_MAJOR_INTERVALS ?= 64
 test-gc: koruby_precise root
-	@set -e; for iv in $(STRESS_INTERVALS); do echo "== STRESS=$$iv"; \
+	@set -e; export RUN_SPECS_KEEP_FAIL=$(CURDIR)/tmp/test-gc-fail; for iv in $(STRESS_INTERVALS); do echo "== STRESS=$$iv"; \
 	  $(MAKE) --no-print-directory test STRESS=1 TIMEOUT=300 GC_STRESS_ENV="BARUBY_GC_STRESS=$$iv BARUBY_GC_PURGE=1"; done; \
 	for iv in $(STRESS_MAJOR_INTERVALS); do echo "== STRESS=$$iv, every GC a major"; \
 	  $(MAKE) --no-print-directory test STRESS=1 TIMEOUT=300 GC_STRESS_ENV="BARUBY_GC_STRESS=$$iv BARUBY_GC_PURGE=1 ARO_GC_MAJOR_EVERY=1"; done
