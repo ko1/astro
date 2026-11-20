@@ -3494,9 +3494,27 @@ static bool korb_const_ephemerons(CTX *c) {
     }
     return more;
 }
+/* major GC: a replaced `def` (KORB_ORPHAN_WEAK_P) keeps what it points at only while a frame / env names it */
+static bool korb_orphan_ephemerons(CTX *c) {
+    if (korb_node_gc_tracing == NULL) return false;
+    const struct korb_vm *const vm = c->vm;
+    bool more = false;
+    for (uint32_t i = 0; i < vm->orphan_cnt; i++) {
+        const struct korb_method *const m = vm->orphans[i];
+        if (!m->gc_named || !KORB_ORPHAN_WEAK_P(m)) continue;
+        const korb_value es[4] = { m->owner, m->super_owner, m->refine_set, m->def_cref };
+        for (int k = 0; k < 4; k++) {
+            if (!AROH_IS_GC_OBJECT(es[k]) || aro_gc_reached_p(c, (const void *)(uintptr_t)es[k])) continue;
+            aro_gc_ephemeron_mark(c, (void *)(uintptr_t)es[k]);
+            more |= aro_gc_reached_p(c, (const void *)(uintptr_t)es[k]);
+        }
+    }
+    return more;
+}
 bool korb_ephemeron_walk(CTX *c) {
     const bool a = korb_wtab_ephemerons(c, &c->vm->objivar);
-    return korb_const_ephemerons(c) || a;
+    const bool b = korb_const_ephemerons(c);
+    return korb_orphan_ephemerons(c) || a || b;
 }
 static void korb_const_free_push(struct korb_vm *const vm, const uint32_t i) {
     if (vm->const_nfree == vm->const_free_capa) {
@@ -3680,6 +3698,8 @@ void korb_weak_walk(CTX *c) {
     korb_subclasses_sweep(c);
     korb_wtab_sweep(c, &c->vm->objivar, true);
     korb_const_sweep(c);
+    korb_fiber_sweep(c);
+    korb_orphan_sweep(c);
     korb_wtab_sweep(c, &c->vm->oid, false);
     korb_wtab_sweep(c, &c->vm->alloc_tab, false);
     korb_wmap_sweep(c, &c->vm->wmap);
@@ -23604,7 +23624,7 @@ korb_node_gc_orphan(CTX *c, const void *const p)
         const void *const q = vm->orphan_sorted[mid];
         if (p < q) hi = mid;
         else if (p > q) lo = mid + 1;
-        else { korb_node_gc_touch(vm->orphan_sorted[mid]->body); return; }
+        else { vm->orphan_sorted[mid]->gc_named = 1; korb_node_gc_touch(vm->orphan_sorted[mid]->body); return; }
     }
 }
 void
@@ -23725,6 +23745,55 @@ korb_node_gc_purge(CTX *c)
         if (gmode == 1) memset(vm->orphan_sorted[k], 0xdb, sizeof(struct korb_method));   /* guard: a use shows */
         else free(vm->orphan_sorted[k]);
     }
+}
+/* AROH_WEAK_WALK of a major GC: the replaced `def`s no frame named are gone (their owner was not kept by them);
+ * the named ones follow what they point at.  A minor GC keeps them all as roots. */
+void
+korb_orphan_sweep(CTX *c)
+{
+    struct korb_vm *const vm = c->vm;
+    if (korb_node_gc_tracing == NULL || vm->orphan_cnt == 0) return;
+    uint32_t w = 0, nfreed = 0;
+    struct korb_method **freed = NULL;
+    for (uint32_t k = 0; k < vm->orphan_cnt; k++) {
+        struct korb_method *const m = vm->orphans[k];
+        if (!KORB_ORPHAN_WEAK_P(m)) { vm->orphans[w++] = m; continue; }
+        if (m->gc_named) {
+            m->gc_named = 0;
+            korb_value *const es[4] = { &m->owner, &m->super_owner, &m->refine_set, &m->def_cref };
+            for (int i = 0; i < 4; i++) {
+                if (!AROH_IS_GC_OBJECT(*es[i])) continue;
+                void *const np = aro_gc_finalize_check(c, (void *)(uintptr_t)*es[i]);
+                if (np != NULL) *es[i] = (korb_value)(uintptr_t)np;
+            }
+            vm->orphans[w++] = m;
+            continue;
+        }
+        if (freed == NULL) { freed = malloc(sizeof *freed * vm->orphan_cnt); if (!freed) abort(); }
+        freed[nfreed++] = m;
+    }
+    vm->orphan_cnt = w;
+    if (nfreed == 0) return;
+    vm->orphan_sorted_cnt = 0;   /* names freed entries: rebuilt by the next major */
+    qsort(freed, nfreed, sizeof *freed, korb_ptr_cmp);
+    if (vm->bt_ptr_cap) {        /* the backtrace's table of entries must not keep them */
+        uintptr_t *const old = vm->bt_ptrs;
+        const uint32_t oc = vm->bt_ptr_cap;
+        vm->bt_ptrs = calloc(oc, sizeof(uintptr_t)); vm->bt_ptr_cnt = 0;
+        if (vm->bt_ptrs == NULL) abort();
+        for (uint32_t k = 0; k < oc; k++) {
+            const void *const bp = (const void *)(old[k] & ~(uintptr_t)7);
+            if (old[k] == 0 || bsearch(&bp, freed, nfreed, sizeof *freed, korb_ptr_cmp)) continue;
+            vm->bt_ptrs[korb_bt_ptr_slot(vm->bt_ptrs, oc, old[k])] = old[k]; vm->bt_ptr_cnt++;
+        }
+        free(old);
+    }
+    const int gmode = korb_node_gc_mode(vm->node_arena);
+    for (uint32_t k = 0; k < nfreed; k++) {
+        if (gmode == 1) memset(freed[k], 0xdb, sizeof(struct korb_method));   /* guard: a use shows */
+        else free(freed[k]);
+    }
+    free(freed);
 }
 /* Units may go only when nothing walks every node at exit (a bake) or keys a side table by node (bonsai, PGCOLD). */
 bool

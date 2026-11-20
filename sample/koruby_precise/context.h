@@ -622,6 +622,7 @@ typedef struct KorbFiberRep {
     uint8_t killing;                 /* Fiber#kill: unwind the fiber at its suspension point */
     uint8_t blocking;                /* Fiber.new(blocking: true) — #blocking? and Fiber.blocking? */
     uint8_t fork_root;               /* a fork's child was made in it: it is that process's root, its end ends the process */
+    uint32_t loc_fsym, loc_line;     /* a finished fiber's block position (its body pointer is gone) */
     struct KorbFiberRep *link;       /* vm fiber list (stable ptrs) */
     struct KorbFiberRep *resumer;    /* the fiber below it on the C stack while it runs (NULL = the root) */
     struct korb_thread *owner;       /* creating green thread — resume from another is a FiberError */
@@ -1317,6 +1318,7 @@ struct korb_method {
     uint8_t  vis_clone;      /* made by `public :m` & co. for an inherited m: a redefinition in its owner
                               * reaches it (CRuby's ZSUPER entry), see korb_vis_clone_refresh */
     uint8_t  zsuper_gone;    /* a vis_clone whose source is gone: an UNDEF to dispatch, still listed (CRuby's ZSUPER) */
+    uint8_t  gc_named;       /* an orphan a frame / env named during this major GC (korb_node_gc_orphan) */
     uint8_t  pinned;         /* a live Method/UnboundMethod was made from this entry: a redefinition
                               * must leave it intact (korb_class_method_slot orphans it instead) */
     uint8_t  retired;        /* a top-level `def` this entry shadowed is gone: a bare-name call must
@@ -2405,6 +2407,8 @@ void korb_node_gc_roots(CTX *c);
         ARO_GC_VISIT_EDGE((ctx), edge_visit, _p);                            \
     }                                                                        \
     for (uint32_t _oi = 0; _oi < (c)->vm->orphan_cnt; _oi++) {               \
+        /* a replaced `def`: in a major GC it is a root only while a frame names it (korb_orphan_ephemerons) */ \
+        if (korb_node_gc_tracing != NULL && KORB_ORPHAN_WEAK_P((c)->vm->orphans[_oi])) continue; \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->orphans[_oi]->owner);  \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->orphans[_oi]->super_owner); \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->orphans[_oi]->dm_proc); \
@@ -2541,7 +2545,9 @@ void korb_node_gc_roots(CTX *c);
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_fr->transfer);                \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_fr->captured_self);           \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_fr->proc);                    \
-        ARO_GC_VISIT_EDGE((ctx), edge_visit, &_fr->fibobj);                  \
+        /* a finished fiber that gave its stacks back is not a root: it goes with its Fiber (korb_fiber_sweep) */ \
+        if (!(_fr->fstate == 3 && _fr->vslots == NULL))                      \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_fr->fibobj);              \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_fr->storage);                 \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_fr->tls);                     \
         KORB_SCOPE_STACKS_VISIT(&_fr->ss, ctx, edge_visit);                  \
@@ -2910,6 +2916,12 @@ void korb_node_gc_roots(CTX *c);
 void korb_weak_walk(CTX *c);
 #define AROH_WEAK_WALK(c) (korb_weak_walk(c), korb_cext_weak_walk(c))
 bool korb_ephemeron_walk(CTX *c);
+void korb_orphan_sweep(CTX *c);
+/* An entry out of its table that only a running frame can still name: a replaced Ruby `def` no Method pinned.
+ * Not an occurrence copy (korb_method_occ): its original names it through occ_next. */
+#define KORB_ORPHAN_WEAK_P(m) (!(m)->pinned && !(m)->core && (m)->kind == KORB_METHOD_ISEQ && (m)->body != NULL && \
+                               (m)->mro_occ == 0 && (m)->occ_next == NULL && !AROH_IS_GC_OBJECT((m)->dm_proc))
+void korb_fiber_sweep(CTX *c);
 #define AROH_EPHEMERON_WALK(c) korb_ephemeron_walk(c)
 #define AROH_FINALIZE(payload) do {                                            \
     AroObjectHeader *_aro_h = (AroObjectHeader *)(payload);                    \

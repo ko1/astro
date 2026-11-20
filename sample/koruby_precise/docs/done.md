@@ -3,6 +3,29 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-20 に入れたもの: 終わった Fiber のスタックを返す・差し替えた古い `def` がクラスを生かし続けない
+
+**Fiber**: Fiber を作るたびに値のスタック（2 MB の mmap）・C のスタック・ucontext・rep を確保し、どれも解放していなかった。全 rep が vm->fiber_list で
+GC の根だったので、終わった Fiber のオブジェクトと、それが指すものも残っていた（4 万個で 391 MB。CRuby は 30 MB）。
+- 最後まで走った Fiber（fstate 3）は、制御が切り替えた側に戻った所でスタックを返す（korb_fiber_release。始まる前に kill されたものも）。
+  #inspect が出すブロックの位置は rep に控える。
+- 返した後の rep は根にしない（fibobj を辿らない）。Fiber のオブジェクトが死んだら rep を一覧から外して free（korb_fiber_sweep、AROH_WEAK_WALK）。
+- 計測（src/leak/fiber_thread.rb、--plain）: 4 万個で 27.6 → 41.7 MB、32 万個で 51.1 → 57.5 → 57.9 → 59.0 MB。
+- 残り（todo.md）: 途中で止まったまま捨てられた Fiber、終わったスレッドの rep。
+
+**差し替えた `def`**: 起動後に Ruby のメソッドを差し替えると（再定義・alias_method の連なり・undef・module_function の写し）、古い entry が vm->orphans に移り、
+その owner などの辺が GC の根だった。owner のクラス → そのメソッド → 同じファイルの AST の単位、と辿れるので、古い entry は永久に残り、クラスも
+remove_const の後に回収されなかった（`class K; def a = 1; def a = 2; end` を 300 回で 300 個）。
+- major GC では、差し替えた `def`（Method に pin されておらず、core でも define_method でも出現の写しでもないもの = KORB_ORPHAN_WEAK_P）の辺を根にしない。
+  フレーム / env がその entry を名指していたら（korb_node_gc_orphan が gc_named を立てる）、ephemeron として辺に届く。
+  辿り終わった後、名指されなかったものは一覧から外し、backtrace 用の表からも外して free（korb_orphan_sweep）。minor GC では今までどおり全部が根。
+- 出現の写し（同じモジュールが MRO に 2 回出るときの korb_method_occ の写し）は元の entry が occ_next で指すので対象外。最初の版はこれも解放して、
+  gate の「STRESS 64 + 毎回 major」で super_method_refined_mro_1020（SystemStackError）と super_duplicate_module（クラッシュ）が落ちた。
+- t/hand/redef_orphan_gc_1120.rb（走っている最中に差し替えられたメソッド・ブロック・super、先に取った Method）、fiber_done_release_1120.rb。
+- gate（並列 6、logs/gate4/）: make test 34,337 PASS、STRESS 64 / 17 / 7 と 64 + 毎回 major は FAIL 0・CRASH 0、検査モード（KORUBY_NODE_GC=1）の 64 + 毎回 major も同じ、
+  rubyspec 退行なし（途中で core/fiber/inspect_spec の退行 1 を拾って直した）、AOT 3 本の checksum 同じ、負荷パターン 92 / 92、
+  Rails 3 本 free モード・検査モードとも rc 0。
+
 ## 2026-11-20 に入れたもの: クラスが持つ定数は、そのクラスと一緒に消える（定数の表がクラスを生かし続けていた）
 
 `class K; C = 1; end` の後で `Object.send(:remove_const, :K)` しても、K が回収されなかった。定数の表（vm->const_names / vals / owners）は全部の行が

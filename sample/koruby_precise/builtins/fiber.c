@@ -94,6 +94,40 @@ korb_fiber_trampoline(unsigned hi, unsigned lo)
     swapcontext((ucontext_t *)rep->uctx, (ucontext_t *)rep->resume_uctx);  /* never returns */
 }
 
+/* A finished fiber gives back its stacks as soon as control is back in whoever switched into it; the rep itself
+ * goes with the Fiber object (korb_fiber_sweep).  Released = fstate 3 with vslots NULL: no edge of it is a root. */
+static void
+korb_fiber_release(struct korb_vm *const vm, KorbFiberRep *const rep)
+{
+    if (rep->fstate != 3 || rep->vslots == NULL || rep->fork_root) return;
+    if (rep->body == NULL || !korb_get_srcloc(vm, rep->body, &rep->loc_fsym, &rep->loc_line)) rep->loc_fsym = 0;   /* #inspect still shows where its block is */
+    munmap(rep->vslots - 4, KORB_FIBER_VSLOTS_BYTES);
+    korb_cstack_free(rep->cstack);
+    free(rep->uctx);
+    free(rep->ss.refine_saved); free(rep->ss.cref_saved); free(rep->ss.bref_saved); free(rep->ss.bref_base);
+    free(rep->ss.bref_ll); free(rep->ss.errinfo);
+    memset(&rep->ss, 0, sizeof rep->ss);
+    rep->ss.def_definee = rep->ss.cvar_cref = rep->ss.eval_cref = rep->ss.eval_outer_cref = rep->ss.kwargs_park = rep->ss.exec_blk = KORB_NIL;
+    rep->vslots = rep->vslots_top = rep->vslots_limit = rep->vslots_hw = NULL;
+    rep->cstack = NULL; rep->uctx = NULL; rep->resume_uctx = NULL; rep->resumer = NULL; rep->gen_sink = NULL;
+    rep->proc = rep->captured_self = rep->tilde = rep->storage = rep->tls = rep->transfer = KORB_NIL;
+    rep->body = NULL; rep->def_env = NULL;
+}
+/* AROH_WEAK_WALK: a released rep whose Fiber object died is unlinked and freed. */
+void
+korb_fiber_sweep(CTX *c)
+{
+    for (KorbFiberRep **link = &c->vm->fiber_list; *link != NULL; ) {
+        KorbFiberRep *const rep = *link;
+        if (rep->fstate == 3 && rep->vslots == NULL && AROH_IS_GC_OBJECT(rep->fibobj)) {
+            void *const np = aro_gc_finalize_check(c, (void *)(uintptr_t)rep->fibobj);
+            if (np == NULL) { *link = rep->link; free(rep); continue; }
+            rep->fibobj = (korb_value)(uintptr_t)np;
+        }
+        link = &rep->link;
+    }
+}
+
 static struct korb_thread *korb_thread_boot(CTX *c);   /* fwd (thread.c, included later) */
 
 static RESULT
@@ -237,9 +271,12 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
 
     /* While we were away, someone may have killed US (a child fiber calling
      * parent.kill).  We are the one at a switch point, so unwind here. */
-    if (prev != NULL && prev->killing) { prev->killing = 0; return RESULT_RAISE_(korb_fiber_kill_sentinel(c)); }
-    if (rep->raised) { rep->raised = 0; return RESULT_RAISE_(rep->transfer); }
-    return RESULT_OK(rep->transfer);
+    if (prev != NULL && prev->killing) { prev->killing = 0; korb_fiber_release(c->vm, rep); return RESULT_RAISE_(korb_fiber_kill_sentinel(c)); }
+    const korb_value xv = rep->transfer;                /* read before a finished fiber is released */
+    const bool xraised = rep->raised;
+    rep->raised = 0;
+    korb_fiber_release(c->vm, rep);
+    return xraised ? RESULT_RAISE_(xv) : RESULT_OK(xv);
 }
 
 /* The value several arguments travel as between resume and Fiber.yield:
@@ -345,7 +382,7 @@ korb_m_fiber_kill(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
     (void)a;
     KorbFiberRep *const rep = VAL2FIBER(KORB_REF_GET(self))->rep;
-    if (rep->fstate == 0 || rep->fstate == 3) { rep->fstate = 3; return RESULT_OK(KORB_REF_GET(self)); }
+    if (rep->fstate == 0 || rep->fstate == 3) { rep->fstate = 3; korb_fiber_release(c->vm, rep); return RESULT_OK(KORB_REF_GET(self)); }   /* never ran: nothing is on its stacks */
     if (UNLIKELY(rep == c->vm->running_fiber))
         return RESULT_RAISE_(korb_fiber_kill_sentinel(c));   /* killing myself: unwind here */
     if (rep->fstate == 1) {
@@ -588,7 +625,8 @@ korb_m_fiber_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     static const char *const st[4] = { "created", "resumed", "suspended", "terminated" };
     char loc[256] = "";
     uint32_t fsym = 0, line = 0;
-    if (rep->body != NULL && korb_get_srcloc(c->vm, rep->body, &fsym, &line))   /* a root fiber has none: no location */
+    if (rep->body == NULL && rep->loc_fsym != 0) { fsym = rep->loc_fsym; line = rep->loc_line; }   /* finished: kept by korb_fiber_release */
+    if (fsym != 0 || (rep->body != NULL && korb_get_srcloc(c->vm, rep->body, &fsym, &line)))   /* a root fiber has none: no location */
         snprintf(loc, sizeof loc, " %s:%u", korb_sym_name(c->vm, fsym), line);
     char buf[320];
     const int n = snprintf(buf, sizeof buf, "#<Fiber:0x%016zx%s (%s)>",
