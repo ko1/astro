@@ -582,7 +582,7 @@ static int korb_rat_cmp(korb_value l, korb_value r) {
         return (cmp > 0) - (cmp < 0);
     }
     double x, y;
-    if (korb_num_to_d(l, &x) && korb_num_to_d(r, &y)) return (x > y) - (x < y);
+    if (korb_num_to_d(l, &x) && korb_num_to_d(r, &y)) return UNLIKELY(x != x || y != y) ? 2 : (x > y) - (x < y);   /* NaN: incomparable */
     return 2;
 }
 static RESULT korb_m_rat_num(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; return RESULT_OK(SELF_RAT->num); }
@@ -1516,10 +1516,18 @@ static RESULT korb_m_cpx_polar(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_cpx_new(c, slots + 2, slots[0], slots[1]);
     }
     if (UNLIKELY(!korb_polar_real_d(KORB_SLICE_GET(a, 1), &ar))) return korb_raise(c, slots, KORB_E_TYPE, 0, "not a real");
-    if (ar == 0.0 && !KORB_COMPLEX_P(KORB_SLICE_GET(a, 0))) {       /* angle 0 → real keeps the magnitude's type, imag 0.0 */
+    if ((ar == 0.0 || ab == 0.0) && !KORB_COMPLEX_P(KORB_SLICE_GET(a, 0))) {       /* angle 0 (or magnitude 0) → real keeps the magnitude's type, imag 0.0 */
         slots[0] = KORB_SLICE_GET(a, 0);
         slots[1] = UNWRAP(korb_float_new(c, slots + 1, 0.0));
         return korb_cpx_new(c, slots + 2, slots[0], slots[1]);
+    }
+    if (KORB_FLOAT_P(KORB_SLICE_GET(a, 1)) &&
+        (ar == M_PI || ar == M_PI_2 || ar == M_PI_2 + M_PI)) {      /* CRuby f_complex_polar_real: the axes are exact */
+        slots[0] = KORB_COMPLEX_P(KORB_SLICE_GET(a, 0)) ? VAL2CPX(KORB_SLICE_GET(a, 0))->re : KORB_SLICE_GET(a, 0);   /* (x+0i) is x */
+        slots[1] = UNWRAP(korb_float_new(c, slots + 1, 0.0));
+        if (ar == M_PI_2) return korb_cpx_new(c, slots + 2, slots[1], slots[0]);
+        slots[2] = UNWRAP(korb_num_binop(c, slots + 3, LONG2FIX(0), slots[0], 1));
+        return ar == M_PI ? korb_cpx_new(c, slots + 3, slots[2], slots[1]) : korb_cpx_new(c, slots + 3, slots[1], slots[2]);
     }
     slots[0] = UNWRAP(korb_float_new(c, slots, ab * cos(ar)));
     slots[1] = UNWRAP(korb_float_new(c, slots + 1, ab * sin(ar)));
@@ -12662,11 +12670,14 @@ korb_cmp_slow(CTX *c, korb_value *slots, korb_value l, korb_value r, int op, uin
         return korb_hash_cmp_op(c, slots + 2, lref, rsl, op);
     }
     if (KORB_RATIONAL_P(l) || KORB_RATIONAL_P(r)) {     /* exact rational/int compare */
-        int cmp = korb_rat_cmp(l, r);
+        korb_value rr = r;
+        if (KORB_RATIONAL_P(l) && KORB_COMPLEX_P(r)) (void)korb_cpx_real_part(r, &rr);   /* Complex#coerce: a real Complex compares as its real part */
+        int cmp = korb_rat_cmp(l, rr);
         if (cmp != 2) {
             bool t = (op == 0) ? cmp < 0 : (op == 1) ? cmp <= 0 : (op == 2) ? cmp > 0 : cmp >= 0;
             return RESULT_OK(t ? KORB_TRUE : KORB_FALSE);
         }
+        if (KORB_RATIONAL_P(l) && KORB_FLOAT_P(r)) return korb_raise_cmperr(c, slots, line, l, r, false);   /* NaN: Rational#<=> is nil */
     }
     /* Bignum vs Float: compare exactly — casting the Bignum to double would lose
      * precision (e.g. 2**64+39 <= (2**64+39).to_f is false, not true). */
