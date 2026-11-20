@@ -26109,20 +26109,24 @@ korb_note_source(struct korb_vm *const vm, const char *const fname, const char *
     if (fname == NULL || len > UINT32_MAX || strcmp(fname, KORB_PRELUDE_FILE) == 0) return;   /* the prelude has no source_range */
     const uint8_t kind = in_eval ? KORB_SRC_EVAL : strcmp(fname, "-e") == 0 ? KORB_SRC_E : KORB_SRC_FILE;
     const uint32_t fsym = korb_intern(vm, fname, (uint32_t)strlen(fname));
-    /* only the newest record of a path is read: a repeated eval / load overwrites its own (looked for among the last few) */
-    for (uint32_t i = vm->srcrec_cnt, k = 0; i-- > 0 && k < 8; k++) {
-        struct korb_srcrec *const r = &vm->srcrecs[i];
-        if (r->fsym != fsym) continue;
-        char *copy = NULL;
-        if (kind == KORB_SRC_E || (kind == KORB_SRC_EVAL && vm->keep_script_lines)) {
-            copy = malloc(len + 1);
-            if (!copy) abort();
-            memcpy(copy, src, len); copy[len] = 0;
-        }
+    char *copy = NULL;
+    if (kind == KORB_SRC_E || (kind == KORB_SRC_EVAL && vm->keep_script_lines)) {
+        copy = malloc(len + 1);
+        if (!copy) abort();
+        memcpy(copy, src, len); copy[len] = 0;
+    }
+    const struct korb_srcrec nr = { fsym, kind, first_line, korb_src_digest(src, len), copy, (uint32_t)len };
+    if (fsym >= vm->srcrec_ix_cap) {   /* one record per path (only the newest parse is read): path symbol -> record + 1 */
+        const uint32_t cap = fsym + fsym / 2 + 64;
+        vm->srcrec_ix = realloc(vm->srcrec_ix, sizeof(*vm->srcrec_ix) * cap);
+        if (!vm->srcrec_ix) abort();
+        memset(vm->srcrec_ix + vm->srcrec_ix_cap, 0, sizeof(*vm->srcrec_ix) * (cap - vm->srcrec_ix_cap));
+        vm->srcrec_ix_cap = cap;
+    }
+    if (vm->srcrec_ix[fsym] != 0) {
+        struct korb_srcrec *const r = &vm->srcrecs[vm->srcrec_ix[fsym] - 1];
         free(r->src);
-        const struct korb_srcrec nr = { fsym, kind, first_line, korb_src_digest(src, len), copy, (uint32_t)len };
-        memmove(r, r + 1, sizeof *r * (vm->srcrec_cnt - 1 - i));   /* stays the newest */
-        vm->srcrecs[vm->srcrec_cnt - 1] = nr;
+        *r = nr;
         return;
     }
     if (vm->srcrec_cnt == vm->srcrec_cap) {
@@ -26130,14 +26134,8 @@ korb_note_source(struct korb_vm *const vm, const char *const fname, const char *
         vm->srcrecs = realloc(vm->srcrecs, sizeof(*vm->srcrecs) * vm->srcrec_cap);
         if (!vm->srcrecs) abort();
     }
-    char *copy = NULL;
-    if (kind == KORB_SRC_E || (kind == KORB_SRC_EVAL && vm->keep_script_lines)) {
-        copy = malloc(len + 1);
-        if (!copy) abort();
-        memcpy(copy, src, len); copy[len] = 0;
-    }
-    vm->srcrecs[vm->srcrec_cnt++] = (struct korb_srcrec){ fsym, kind, first_line,
-                                                          korb_src_digest(src, len), copy, (uint32_t)len };
+    vm->srcrecs[vm->srcrec_cnt++] = nr;
+    vm->srcrec_ix[fsym] = vm->srcrec_cnt;
 }
 
 /* __source_record(path, current) — the newest parse under `path`: [kind (0 file / 1 eval / 2 -e), kept
@@ -26149,9 +26147,8 @@ korb_bi_source_record(CTX *c, korb_value *slots, korb_slice args)
     if (!KORB_STRING_P(pv)) return RESULT_OK(KORB_NIL);
     struct korb_vm *const vm = c->vm;
     const uint32_t fsym = korb_intern(vm, korb_str_ptr(VAL2STR(pv)), VAL2STR(pv)->len);
-    const struct korb_srcrec *r = NULL;
-    for (uint32_t i = vm->srcrec_cnt; i-- > 0; ) if (vm->srcrecs[i].fsym == fsym) { r = &vm->srcrecs[i]; break; }
-    if (r == NULL) return RESULT_OK(KORB_NIL);
+    if (fsym >= vm->srcrec_ix_cap || vm->srcrec_ix[fsym] == 0) return RESULT_OK(KORB_NIL);
+    const struct korb_srcrec *const r = &vm->srcrecs[vm->srcrec_ix[fsym] - 1];
     const korb_value cur = KORB_SLICE_GET(args, 1);
     const korb_value same = !KORB_STRING_P(cur) ? KORB_NIL
         : korb_src_digest(korb_str_ptr(VAL2STR(cur)), VAL2STR(cur)->len) == r->digest ? KORB_TRUE : KORB_FALSE;

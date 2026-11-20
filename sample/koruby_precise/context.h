@@ -1547,9 +1547,10 @@ struct korb_vm {
     bool exc_set_backtrace_redefined;   /* … or #set_backtrace: the captured backtrace is handed to it (setup_exception) */
     bool class_new_redefined;   /* Class#new defined again or in a refinement of Class: traced, `X.new` is Class#new's c_call */
     bool str_freeze_redefined;      /* String#freeze reopened: "lit".freeze sends it (opt_str_freeze) */
-    /* every source parsed, newest last (korb_note_source): Location#source_range */
+    /* the newest parse of every path (korb_note_source): Location#source_range */
     struct korb_srcrec { uint32_t fsym; uint8_t kind; int32_t first_line; uint64_t digest; char *src; uint32_t len; } *srcrecs;
     uint32_t srcrec_cnt, srcrec_cap;
+    uint32_t *srcrec_ix, srcrec_ix_cap;   /* path symbol -> its record + 1 */
     bool keep_script_lines;      /* RubyVM.keep_script_lines: eval keeps its source */
     /* set the first time a `using` activates a refinement (docs/refinements.md).
      * Same deopt-flag pattern as basic_op_redefined: while false the dispatch
