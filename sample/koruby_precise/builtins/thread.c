@@ -1514,6 +1514,12 @@ RESULT korb_interrupts(CTX *c, korb_value *slots) {
     const uint32_t f = __atomic_exchange_n(&c->interrupt_flag, 0u, __ATOMIC_RELAXED);
     if (UNLIKELY(f & KORB_INT_STACK)) return korb_entry_overflow(c, slots);   /* in the margin under the open guard */
     if (f & KORB_INT_TRAP) CHECK(korb_thread_check_ints_nb(c, slots));       /* even before any Thread exists */
+    if ((f & KORB_INT_GC) && !aro_gc_auto_disabled(c)) {
+        c->slots_top = slots;
+        if (slots > c->slots_high_water) c->slots_high_water = slots;
+        aro_gc_collect(c);
+        CHECK(korb_fin_run_ready(c, slots));
+    }
     return korb_loop_yield(c, slots);
 }
 RESULT korb_loop_yield(CTX *c, korb_value *slots) {

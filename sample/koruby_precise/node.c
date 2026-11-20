@@ -38,12 +38,15 @@ static struct {
     size_t nidx, idx_cap;
     const char *idx_hit_end;         /* the end of the block the last successful lookup found */
     uint32_t epoch;                  /* the id the next (or running) major GC writes */
+    size_t since_major;              /* bytes of collectable units made since the last major GC */
+    size_t live_held;                /* bytes of the collectable units that survived it */
     int mode;                        /* KORUBY_NODE_GC: 0 count only, 1 guard (PROT_NONE instead of free), 2 free */
     bool mode_set, idx_dirty;
     CTX *gc_ctx;                     /* the context of the running major GC */
     NODE *repo_dummy;                /* stands in for a dead body in code_repo (rows keep their index) */
     size_t dead_units, dead_bytes, sweeps;
 } node_arena;
+#define NODE_GC_MIN_BYTES ((size_t)8 << 20)   /* collectable units made before a major GC is asked for */
 bool korb_node_gc_major;             /* a major GC is tracing: touches count */
 
 static int
@@ -175,9 +178,14 @@ korb_node_unit_parsed(void)
 
 /* The word a top-level / eval frame keeps in a cell of its own: the GC's stack scan finds the unit through it. */
 uintptr_t
-korb_node_unit_frame_word(struct korb_node_unit *const u)
+korb_node_unit_frame_word(CTX *c, struct korb_node_unit *const u)
 {
     u->collectable = true;
+    if (node_gc_mode() == 2) {   /* nothing else asks for the major GC that frees units */
+        node_arena.since_major += u->held + 128;
+        const size_t lim = node_arena.live_held > NODE_GC_MIN_BYTES ? node_arena.live_held : NODE_GC_MIN_BYTES;
+        if (node_arena.since_major > lim) __atomic_or_fetch(&c->interrupt_flag, KORB_INT_GC, __ATOMIC_RELAXED);   /* a loop of evals may allocate no object: ask */
+    }
     return (uintptr_t)u | 1u;
 }
 
@@ -297,6 +305,12 @@ korb_node_gc_end(CTX *c)
         }
         node_arena.idx_dirty = true;
     }
+    /* what was proven live: not the units made since the last major, which all survive this one unseen */
+    const size_t born = node_arena.since_major;
+    node_arena.since_major = 0;
+    node_arena.live_held = 0;
+    for (const struct korb_node_unit *u = node_arena.all; u; u = u->all_next) if (u->collectable) node_arena.live_held += u->held;
+    node_arena.live_held = node_arena.live_held > born ? node_arena.live_held - born : 0;
     node_arena.epoch++;
     node_arena.sweeps++;
 }

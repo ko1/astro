@@ -921,7 +921,7 @@ struct korb_node_unit *korb_node_unit_begin(bool is_eval, size_t src_len);
 void korb_node_unit_end(struct korb_node_unit *prev);
 void korb_node_arena_stats(FILE *f);
 struct korb_node_unit *korb_node_unit_parsed(void);
-uintptr_t korb_node_unit_frame_word(struct korb_node_unit *u);
+uintptr_t korb_node_unit_frame_word(CTX *c, struct korb_node_unit *u);
 NODE *koruby_parse_source_at(CTX *c, const char *src, size_t len, const char *fname, int32_t first_line, bool exit_on_error,
                              const char *src_enc, uint32_t cref_name,
                              const uint32_t *cref_chain, uint32_t cref_chain_len, bool in_eval);

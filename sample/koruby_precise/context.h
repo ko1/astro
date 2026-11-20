@@ -2108,6 +2108,7 @@ struct CTX_struct {
                                  * method entries, block returns and loop back edges poll it (korb_interrupts) */
 #define KORB_INT_TIMER 1u       /* a timeslice tick: pump, maybe switch */
 #define KORB_INT_STACK 2u       /* the C stack's soft guard faulted (korb_cstack_guard_hit): SystemStackError */
+#define KORB_INT_GC    8u       /* node units piled up (korb_node_unit_frame_word): a major GC frees the dead ones */
 #define KORB_INT_TRAP  4u       /* a trapped signal is pending (the timer saw the signalfd ready): deliver it */
     uint8_t cstack_guard_off;   /* the current C stack's soft guard is open (after a hit, until korb_cstack_guard_rearm) */
     uint32_t cstack_pg;         /* the page size the soft guard is cut in (0: no guard, node_simple_entry compares rsp) */

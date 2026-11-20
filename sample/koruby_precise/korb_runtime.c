@@ -20367,7 +20367,7 @@ korb_eval_toplevel_wrap(CTX *c, korb_value *slots, const char *src, size_t len, 
     korb_load_time_specialize(c, ast, repo_before, fname);          /* AOT: bind (+compile when producing) at load */
     code_repo_window(false);
     const uint32_t locals = koruby_toplevel_locals_cnt;
-    slots[0] = (korb_value)korb_node_unit_frame_word(c->parsed_unit); slots++;   /* the unit this frame runs: the GC finds it here */
+    slots[0] = (korb_value)korb_node_unit_frame_word(c, c->parsed_unit); slots++;   /* the unit this frame runs: the GC finds it here */
     slots[0] = 0; slots[1] = 0; slots[2] = 0; slots[3] = 0;   /* frame meta: fb[-4]=identity, fb[-3]=link, fb[-2]=EP, fb[-1]=self */
     korb_value *const fb = slots + 4;
     korb_value *const cur = fb + locals;
@@ -23403,7 +23403,7 @@ korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_va
     code_repo_window(false);
     const uint32_t locals = koruby_toplevel_locals_cnt;
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) CHECK(korb_trace_event(c, slots, KORB_TRE_SCRIPT_COMPILED, NULL, KORB_NIL, str));
-    slots[0] = (korb_value)korb_node_unit_frame_word(c->parsed_unit); slots++;   /* the unit this frame runs: the GC finds it here */
+    slots[0] = (korb_value)korb_node_unit_frame_word(c, c->parsed_unit); slots++;   /* the unit this frame runs: the GC finds it here */
     slots[0] = 0; slots[1] = 0; slots[2] = 0; slots[3] = 0;   /* eval frame meta: fb[-4..-1] */
     korb_value *const fb = slots + 4;
     korb_value *const cur = fb + locals;                     /* the eval program's body cursor */
@@ -23798,7 +23798,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
         const korb_value at = korb_singleton_attached(c, bcref);
         if (KORB_CLASS_P(at)) bcref = at;
     }
-    slots[0] = (korb_value)korb_node_unit_frame_word(c->parsed_unit); slots++;   /* the unit this frame runs: the GC finds it here */
+    slots[0] = (korb_value)korb_node_unit_frame_word(c, c->parsed_unit); slots++;   /* the unit this frame runs: the GC finds it here */
     slots[0] = 0; slots[1] = 0; slots[2] = 0; slots[3] = 0;   /* eval frame meta: fb[-4..-1] */
     korb_value *const fb = slots + 4;
     korb_value *const cur = fb + L;
@@ -24034,7 +24034,7 @@ korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args)
     const uint32_t locals = koruby_toplevel_locals_cnt;
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED))   /* the source from its slot: the parse warnings may GC */
         CHECK(korb_trace_event(c, slots, KORB_TRE_SCRIPT_COMPILED, NULL, KORB_NIL, KORB_SLICE_GET(args, 0)));
-    slots[0] = (korb_value)korb_node_unit_frame_word(c->parsed_unit); slots++;   /* the unit this frame runs: the GC finds it here */
+    slots[0] = (korb_value)korb_node_unit_frame_word(c, c->parsed_unit); slots++;   /* the unit this frame runs: the GC finds it here */
     slots[0] = 0; slots[1] = 0; slots[2] = 0; slots[3] = 0;   /* eval frame meta: fb[-4..-1] */
     korb_value *const fb = slots + 4;
     korb_value *const cur = fb + locals;                     /* the eval program's body cursor */
