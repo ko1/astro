@@ -14,7 +14,7 @@
 /* AST nodes live in per-unit arenas (one unit per parse; the immortal unit = everything made outside a parse).
  * A unit is a chain of calloc'd blocks; the korb_node_unit sits at the head of the first one.  A block never
  * moves (nodes point at each other): a full one is followed by a new one, and the last is shrunk in place
- * when the parse ends.  Nothing is freed yet (P0). */
+ * when the parse ends.  A major GC frees the units nothing uses any more (korb_node_gc_end). */
 struct korb_nblock { struct korb_nblock *next; size_t size; struct korb_node_unit *unit; };   /* at the head of each block */
 struct korb_node_unit {
     struct korb_nblock *blocks;      /* newest first; the oldest is the one this struct lives in */
@@ -39,7 +39,7 @@ struct korb_node_arena {   /* one per VM (vm->node_arena) */
     uint32_t epoch;                  /* the id the next (or running) major GC writes */
     size_t since_major;              /* bytes of collectable units made since the last major GC */
     size_t live_held;                /* bytes of the collectable units that survived it */
-    int mode;                        /* KORUBY_NODE_GC: 0 count only, 1 guard (PROT_NONE instead of free), 2 free */
+    int mode;                        /* KORUBY_NODE_GC: 0 count only, 1 guard (PROT_NONE instead of free), 2 free (default), 3 ask for majors like 2 but only count */
     bool idx_dirty;
     bool repo_window;                /* code_repo rows keep their index (code_repo_window) */
     CTX *gc_ctx;                     /* the context of the running major GC */
@@ -57,7 +57,7 @@ korb_node_arena_new(void)
     struct korb_node_arena *const na = calloc(1, sizeof *na);
     if (!na) abort();
     const char *const e = getenv("KORUBY_NODE_GC");
-    na->mode = e ? atoi(e) : 0;
+    na->mode = e ? atoi(e) : 2;   /* default: free dead units */
     return na;
 }
 

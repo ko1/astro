@@ -886,3 +886,14 @@ side table を導入:
 修正: AST 経路の入口で argv を `korb_value saved_argv[argc]` (VLA) に snapshot
 してから zero-fill。 caller がどこに argv を置いていても安全。 同様の
 snapshot を cfunc_r 経路にも適用 (consistency)。
+
+## AST ノードの置き場と回収（node.c、2026-11）
+
+- **単位**: parse 1 回（ファイル 1 つ、eval 1 回）で作ったノードは 1 つの単位にまとまる。単位は calloc のブロックの鎖で、ノードから指す付属のメモリ（引数の配列、名前、kw_info など）も `korb_node_unit_alloc` で同じ単位から取る。parse の外で作るノード（起動時など）は消えない単位に入る。
+- **置き場**: `struct korb_node_arena` を VM に 1 個（`vm->node_arena`）。`ALLOC_node_*(na, ...)` と単位の関数は引数で受け取る（astrogen の `alloc_ctx_param`）。
+- **生死**: major GC のとき、使われている単位に印を付ける。印の元はクラスの表のメソッド、Proc / Binding、スタック上のフレームの ID 語、トップレベル / eval のフレームが持つ単位の語。印の無い単位は、VM の表（code_repo、ic、srclocs、once、optent など）から行を外してから free する（`korb_node_gc_end` → `korb_node_gc_purge`）。
+- **major GC を頼む**: load / eval のループは Ruby のオブジェクトを確保しないことがあるので、単位が 8 MB（か、生きている単位の合計）ぶん増えたら割り込みの確認点で major GC を頼む（`KORB_INT_GC`）。
+- **回収しない走行**: 焼く走行（`--aot-compile` / `--pg-compile`）、盆栽の記録中、PG の記録があるとき（`korb_node_gc_allowed`）。
+- **`KORUBY_NODE_GC`**: 2 = free（既定）、0 = 数えるだけ、1 = 検査（free の代わりに mprotect(PROT_NONE)。死んだ単位に触ると SEGV になり、印の漏れが見つかる）、3 = 2 と同じ条件で major GC を頼むが free しない（切り分け用）。`KORUBY_NODE_STATS=1` で終了時に統計。
+- **残っている大域**: `korb_node_gc_tracing`（major GC の最中だけ置き場を指す。GC のオブジェクト走査のフックに VM が届かないため）と `code_repo`。
+- 経緯と計測: `~/ruby/src/trials/2026-11-19-koruby-node-arena/README.md`。
