@@ -2010,6 +2010,7 @@ struct korb_vm {
     uint32_t tr_n, tr_nchunk;
     struct korb_trace_save { struct Node *n; void *d; } *tr_saved;   /* d: the node_dispatcher_func_t it had */
     uint32_t tr_saved_n, tr_saved_cap;
+    uint32_t *tr_free; uint32_t tr_free_n, tr_free_cap;   /* records whose node died: reused */
     uint32_t trace_mask;               /* KORB_TRE_* of the enabled TracePoints */
     bool trace_swapped;                /* user nodes run on the interpreter, records on korb_trace_dispatch */
     /* ObjectSpace.trace_object_allocations: object -> FIX(index into alloc_recs), weak (korb_weak_walk) */
@@ -2370,6 +2371,11 @@ void korb_node_gc_end(CTX *c);
 bool korb_node_dead_p(const void *p);
 struct Node *korb_node_dead_dummy(void);
 void korb_node_gc_purge(CTX *c);
+bool korb_node_gc_allowed(const CTX *c);
+void *korb_node_unit_alloc(size_t size);
+void code_repo_purge_dead(uint32_t floor);
+void code_repo_window(bool open);
+int korb_node_gc_mode(void);
 void korb_node_gc_class(const KorbClass *k);
 void korb_node_gc_roots(CTX *c);
 #define AROH_MAJOR_BEGIN(c) korb_node_gc_begin(c)

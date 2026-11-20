@@ -20358,12 +20358,14 @@ korb_eval_toplevel_wrap(CTX *c, korb_value *slots, const char *src, size_t len, 
                         const korb_value *req_base)
 {
     const uint32_t repo_before = code_repo_count();               /* bodies this file adds: [repo_before, count) */
+    code_repo_window(true);
     NODE *ast = koruby_parse_source(c, src, len, fname, false);   /* immortal AST; no GC */
     CHECK(korb_flush_parse_warnings_r(c, slots));
     if (UNLIKELY(ast == NULL)) {
         return korb_raise_syntax_at(c, slots, "syntax error", fname);   /* prism's diagnostics, as CRuby; #path = the file */
     }
     korb_load_time_specialize(c, ast, repo_before, fname);          /* AOT: bind (+compile when producing) at load */
+    code_repo_window(false);
     const uint32_t locals = koruby_toplevel_locals_cnt;
     slots[0] = (korb_value)korb_node_unit_frame_word(c->parsed_unit); slots++;   /* the unit this frame runs: the GC finds it here */
     slots[0] = 0; slots[1] = 0; slots[2] = 0; slots[3] = 0;   /* frame meta: fb[-4]=identity, fb[-3]=link, fb[-2]=EP, fb[-1]=self */
@@ -21029,7 +21031,7 @@ korb_load_abspath_wrap(CTX *c, korb_value *slots, const char *abspath, bool dedu
     }
     const char *const saved = vm->cur_load_file;
     const char *const saved_abs = vm->cur_load_abs;
-    char *const abscopy = strdup(abspath);             /* stable across the eval (fname baked into AST) */
+    const char *const abscopy = korb_sym_name(vm, korb_intern(vm, abspath, (uint32_t)strlen(abspath)));   /* stable (fname baked into AST), one per path */
     vm->cur_load_file = abscopy;
     vm->cur_load_abs = korb_reg_abspath(vm, abscopy);  /* resolve now: the file may be a symlink, or be deleted while it runs */
     /* refinement activation is per file: a `using` at the top of the loaded file
@@ -23384,6 +23386,7 @@ korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_va
     const bool seeded_sing = cref_name != 0 && KORB_CLASS_P(cref) && VAL2CLASS(cref)->is_singleton;
     c->vm->parse_anon_cref = KORB_CLASS_P(cref) && ((cref_name == 0 && !VAL2CLASS(cref)->is_singleton) || seeded_sing);   /* class_eval on an unnamed class */
     const uint32_t repo_before = code_repo_count();
+    code_repo_window(true);
     NODE *ast = koruby_parse_source_at(c, korb_str_ptr(s), s->len, fname, line, false,
                                        korb_enc_name_of(c->vm, KORB_STR_ENC(str)), cref_name,
                                        nencl ? encl : NULL, nencl, true);   /* immortal AST; no GC */
@@ -23397,6 +23400,7 @@ korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_va
     /* AOT: bind (+ compile when producing) as a loaded file is — class_eval'd methods (Rails' attribute
      * methods, compiled ERB views) ran on the interpreter: 16% of railsbench's AOT instructions */
     korb_load_time_specialize(c, ast, repo_before, fname);
+    code_repo_window(false);
     const uint32_t locals = koruby_toplevel_locals_cnt;
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) CHECK(korb_trace_event(c, slots, KORB_TRE_SCRIPT_COMPILED, NULL, KORB_NIL, str));
     slots[0] = (korb_value)korb_node_unit_frame_word(c->parsed_unit); slots++;   /* the unit this frame runs: the GC finds it here */
@@ -23483,6 +23487,7 @@ void
 korb_node_gc_purge(CTX *c)
 {
     struct korb_vm *const vm = c->vm;
+    code_repo_purge_dead(vm->boot_repo_end ? vm->boot_repo_end : UINT32_MAX);
     korb_ic_flush_all(vm);                       /* the registry lists thread through the caches inside nodes */
     korb_ic_flush_list(&vm->icreg_any, NULL);
     korb_trace_purge_dead(vm);
@@ -23490,6 +23495,91 @@ korb_node_gc_purge(CTX *c)
     for (uint32_t k = 0; k < vm->refine_cross_cnt; k++)
         if (!korb_node_dead_p(vm->refine_cross[k])) vm->refine_cross[w++] = vm->refine_cross[k];
     vm->refine_cross_cnt = w;
+    /* tables keyed by a node's address: a later unit may get the same address */
+    w = 0;
+    for (uint32_t k = 0; k < vm->srcloc_cnt; k++) if (!korb_node_dead_p(vm->srclocs[k].node)) vm->srclocs[w++] = vm->srclocs[k];
+    if (w != vm->srcloc_cnt) {
+        vm->srcloc_cnt = w;
+        memset(vm->srcloc_idx, 0, sizeof(uint32_t) * ((size_t)vm->srcloc_idx_mask + 1));
+        for (uint32_t k = 0; k < w; k++) vm->srcloc_idx[korb_srcloc_slot(vm, vm->srclocs[k].node)] = k + 1;
+    }
+    w = 0;
+    for (uint32_t k = 0; k < vm->srcrange_cnt; k++) if (!korb_node_dead_p(vm->srcranges[k].node)) vm->srcranges[w++] = vm->srcranges[k];
+    vm->srcrange_cnt = w;
+    w = 0;
+    for (uint32_t k = 0; k < vm->once_cnt; k++)
+        if (!korb_node_dead_p(vm->once_keys[k])) { vm->once_keys[w] = vm->once_keys[k]; vm->once_vals[w++] = vm->once_vals[k]; }
+    vm->once_cnt = w;
+    w = 0;
+    for (uint32_t k = 0; k < vm->ty_n; k++) if (!korb_node_dead_p(vm->ty_nodes[k])) vm->ty_nodes[w++] = vm->ty_nodes[k];
+    vm->ty_n = w;
+    if (vm->optent_cap) {
+        struct korb_optent *const old = vm->optent_tab;
+        const uint32_t oc = vm->optent_cap;
+        vm->optent_tab = calloc(oc, sizeof *old); vm->optent_n = 0;
+        if (vm->optent_tab == NULL) abort();
+        for (uint32_t k = 0; k < oc; k++) {
+            if (old[k].body == NULL) continue;
+            if (korb_node_dead_p(old[k].body)) { free(old[k].es); free(old[k].res); continue; }
+            vm->optent_tab[korb_optent_slot(vm, old[k].body)] = old[k]; vm->optent_n++;
+        }
+        free(old);
+    }
+#ifndef KORB_WASI
+    if (vm->dc_tab) {
+        struct korb_dc_ent *const old = vm->dc_tab;
+        const uint32_t oc = vm->dc_cap;
+        vm->dc_tab = calloc(oc, sizeof *old); vm->dc_n = 0;
+        if (vm->dc_tab == NULL) abort();
+        for (uint32_t k = 0; k < oc; k++) {
+            if (old[k].ic == NULL) continue;
+            if (korb_node_dead_p(old[k].ic)) {
+                for (uint32_t r = 0; r < KORB_DC_RETS; r++) if (old[k].ret[r]) astro_ld_call_reset(old[k].ret[r], (uintptr_t)korb_entry_call);
+                continue;
+            }
+            *korb_dc_slot(vm, old[k].ic) = old[k]; vm->dc_n++;
+        }
+        free(old);
+    }
+#endif
+    /* entries out of their table whose body is going: nothing names them (a frame / env / Method would have kept the body) */
+    const int gmode = korb_node_gc_mode();
+    w = 0;
+    uint32_t nfreed = 0;
+    for (uint32_t k = 0; k < vm->orphan_cnt; k++) {
+        struct korb_method *const m = vm->orphans[k];
+        if (m->pinned || m->core || m->body == NULL || !korb_node_dead_p(m->body)) { vm->orphans[w++] = m; continue; }
+        vm->orphan_sorted[nfreed++] = m;   /* reused as the freed set (rebuilt by the next major) */
+    }
+    vm->orphan_cnt = w;
+    vm->orphan_sorted_cnt = 0;
+    if (nfreed) qsort(vm->orphan_sorted, nfreed, sizeof *vm->orphan_sorted, korb_ptr_cmp);
+    if (vm->bt_ptr_cap) {
+        uintptr_t *const old = vm->bt_ptrs;
+        const uint32_t oc = vm->bt_ptr_cap;
+        vm->bt_ptrs = calloc(oc, sizeof(uintptr_t)); vm->bt_ptr_cnt = 0;
+        if (vm->bt_ptrs == NULL) abort();
+        for (uint32_t k = 0; k < oc; k++) {
+            const void *const bp = (const void *)(old[k] & ~(uintptr_t)7);
+            if (old[k] == 0 || korb_node_dead_p(bp)) continue;
+            if (nfreed && bsearch(&bp, vm->orphan_sorted, nfreed, sizeof *vm->orphan_sorted, korb_ptr_cmp)) continue;
+            vm->bt_ptrs[korb_bt_ptr_slot(vm->bt_ptrs, oc, old[k])] = old[k]; vm->bt_ptr_cnt++;
+        }
+        free(old);
+    }
+    for (uint32_t k = 0; k < nfreed; k++) {
+        if (gmode == 1) memset(vm->orphan_sorted[k], 0xdb, sizeof(struct korb_method));   /* guard: a use shows */
+        else free(vm->orphan_sorted[k]);
+    }
+}
+/* Units may go only when nothing walks every node at exit (a bake) or keys a side table by node (bonsai, PGCOLD). */
+bool
+korb_node_gc_allowed(const CTX *c)
+{
+#if KORB_BONSAI_TRACE
+    if (c->vm->bonsai_keys != NULL) return false;
+#endif
+    return !OPTION.baking && c->vm->pg_files_n == 0;
 }
 
 /* Run a parsed eval program with the named file in effect, so a raise inside it
@@ -23679,6 +23769,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     char *const zsuper_args = (s->len >= 5 && memmem(korb_str_ptr(s), s->len, "super", 5) != NULL) ? korb_bind_zsuper_args(c->vm, b0) : NULL;
     c->vm->parse_eval_trio = korb_bind_eval_trio(c->vm, b0, outer_levels);
     const uint32_t repo_before = code_repo_count();
+    code_repo_window(true);
     NODE *entry = koruby_parse_binding_eval(c, korb_str_ptr(s), s->len, fname, eline,
                                             korb_enc_name_of(c->vm, KORB_STR_ENC(*src_slot)), decl, dn,
                                             outer_names, outer_cnt, outer_levels,
@@ -23696,6 +23787,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     korb_bonsai_graft(c, entry, repo_before, fname);
 #endif
     korb_load_time_specialize(c, NULL, repo_before, fname);   /* EXPERIMENT EVALAOT: the blocks / methods the string defines (a template's Proc) */
+    code_repo_window(false);
     const uint32_t L = koruby_toplevel_locals_cnt;
     const uint32_t ncnt = koruby_toplevel_local_cnt;
     const uint32_t *const nsyms = koruby_toplevel_local_syms;   /* stable malloc'd array; capture before EVAL */
@@ -23932,11 +24024,13 @@ korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args)
         }
     }
     const uint32_t repo_before = code_repo_count();
+    code_repo_window(true);
     NODE *ast = koruby_parse_source_at(c, korb_str_ptr(s), s->len, fname, eline, false,
                                        korb_enc_name_of(c->vm, KORB_STR_ENC(sv)), 0, NULL, 0, true);   /* immortal AST; no GC */
     CHECK(korb_flush_parse_warnings_r(c, slots));
     if (UNLIKELY(ast == NULL)) return korb_raise_syntax_at(c, slots, "syntax error in eval string", fname);
     korb_load_time_specialize(c, ast, repo_before, fname);   /* AOT: bind (+ compile when producing), as a loaded file */
+    code_repo_window(false);
     const uint32_t locals = koruby_toplevel_locals_cnt;
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED))   /* the source from its slot: the parse warnings may GC */
         CHECK(korb_trace_event(c, slots, KORB_TRE_SCRIPT_COMPILED, NULL, KORB_NIL, KORB_SLICE_GET(args, 0)));
@@ -25955,6 +26049,23 @@ korb_note_source(struct korb_vm *const vm, const char *const fname, const char *
 {
     if (fname == NULL || len > UINT32_MAX || strcmp(fname, KORB_PRELUDE_FILE) == 0) return;   /* the prelude has no source_range */
     const uint8_t kind = in_eval ? KORB_SRC_EVAL : strcmp(fname, "-e") == 0 ? KORB_SRC_E : KORB_SRC_FILE;
+    const uint32_t fsym = korb_intern(vm, fname, (uint32_t)strlen(fname));
+    /* only the newest record of a path is read: a repeated eval / load overwrites its own (looked for among the last few) */
+    for (uint32_t i = vm->srcrec_cnt, k = 0; i-- > 0 && k < 8; k++) {
+        struct korb_srcrec *const r = &vm->srcrecs[i];
+        if (r->fsym != fsym) continue;
+        char *copy = NULL;
+        if (kind == KORB_SRC_E || (kind == KORB_SRC_EVAL && vm->keep_script_lines)) {
+            copy = malloc(len + 1);
+            if (!copy) abort();
+            memcpy(copy, src, len); copy[len] = 0;
+        }
+        free(r->src);
+        const struct korb_srcrec nr = { fsym, kind, first_line, korb_src_digest(src, len), copy, (uint32_t)len };
+        memmove(r, r + 1, sizeof *r * (vm->srcrec_cnt - 1 - i));   /* stays the newest */
+        vm->srcrecs[vm->srcrec_cnt - 1] = nr;
+        return;
+    }
     if (vm->srcrec_cnt == vm->srcrec_cap) {
         vm->srcrec_cap = vm->srcrec_cap ? vm->srcrec_cap * 2 : 64;
         vm->srcrecs = realloc(vm->srcrecs, sizeof(*vm->srcrecs) * vm->srcrec_cap);
@@ -25966,7 +26077,7 @@ korb_note_source(struct korb_vm *const vm, const char *const fname, const char *
         if (!copy) abort();
         memcpy(copy, src, len); copy[len] = 0;
     }
-    vm->srcrecs[vm->srcrec_cnt++] = (struct korb_srcrec){ korb_intern(vm, fname, (uint32_t)strlen(fname)), kind, first_line,
+    vm->srcrecs[vm->srcrec_cnt++] = (struct korb_srcrec){ fsym, kind, first_line,
                                                           korb_src_digest(src, len), copy, (uint32_t)len };
 }
 

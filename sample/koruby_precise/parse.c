@@ -359,23 +359,23 @@ static NODE *kp_sdi_tag(struct kp_ctx *tc, NODE *call, uint32_t mid, uint32_t ar
 }
 static bool kp_internal_source(const char *const fname);   /* fwd (below) */
 static NODE *kp_send0(struct kp_ctx *tc, uint32_t mid, uint32_t line, NODE *recv) {
-    NODE **argv = malloc(sizeof(NODE *)); if (!argv) abort();
+    NODE **argv = korb_node_unit_alloc(sizeof(NODE *)); if (!argv) abort();
     argv[0] = recv;
     return kp_sdi_tag(tc, KP_LINK(tc, node_send, mid, kp_flink(tc, line), INT32_MIN, argv, 1), mid, 0);
 }
 static NODE *kp_send1(struct kp_ctx *tc, uint32_t mid, uint32_t line, NODE *recv, NODE *a0) {
-    NODE **argv = malloc(sizeof(NODE *) * 2); if (!argv) abort();
+    NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * 2); if (!argv) abort();
     argv[0] = recv; argv[1] = a0;
     return kp_sdi_tag(tc, KP_LINK(tc, node_send, mid, kp_flink(tc, line), INT32_MIN, argv, 2), mid, 1);
 }
 static NODE *kp_send2(struct kp_ctx *tc, uint32_t mid, uint32_t line, NODE *recv, NODE *a0, NODE *a1) {
-    NODE **argv = malloc(sizeof(NODE *) * 3); if (!argv) abort();
+    NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * 3); if (!argv) abort();
     argv[0] = recv; argv[1] = a0; argv[2] = a1;
     return kp_sdi_tag(tc, KP_LINK(tc, node_send, mid, kp_flink(tc, line), INT32_MIN, argv, 3), mid, 2);
 }
 /* recv.mid(args[0..n)) — n args of any count (recv + n → n+1 children). */
 static NODE *kp_send_n(struct kp_ctx *tc, uint32_t mid, uint32_t line, NODE *recv, NODE *const *args, uint32_t n) {
-    NODE **argv = malloc(sizeof(NODE *) * (1u + n)); if (!argv) abort();
+    NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * (1u + n)); if (!argv) abort();
     argv[0] = recv;
     for (uint32_t i = 0; i < n; i++) argv[1u + i] = args[i];
     return kp_sdi_tag(tc, KP_LINK(tc, node_send, mid, kp_flink(tc, line), INT32_MIN, argv, 1u + n), mid, n);
@@ -436,7 +436,7 @@ static void bake_add(struct kp_ctx *tc, int32_t *cell);   /* fwd */
 /* kp_send0 / kp_send1 for a call the source wrote (`recv.m op= v`'s read and write): private / protected checked */
 static NODE *kp_send_vis(struct kp_ctx *tc, uint32_t mid, uint32_t line, NODE *recv, NODE *a0) {
     const uint32_t cnt = a0 != NULL ? 2u : 1u;
-    NODE **argv = malloc(sizeof(NODE *) * cnt); if (!argv) abort();
+    NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * cnt); if (!argv) abort();
     argv[0] = recv;
     if (a0 != NULL) argv[1] = a0;
     NODE *const call = KP_LINK(tc, node_send, mid, kp_flink(tc, line), -1 - tc->chain - (int32_t)cnt - KORB_FRAME_HDR, argv, cnt);
@@ -652,7 +652,7 @@ kp_gvar_readonly_write(struct kp_ctx *tc, const pm_node_t *at, pm_constant_id_t 
     }
     if (!ro) return NULL;
     const char *const written = kp_cid_cstr(tc, cid);
-    char *msgname = malloc(strlen(written) + 1);         /* immortal (baked into the node) */
+    char *msgname = korb_node_unit_alloc(strlen(written) + 1);         /* immortal (baked into the node) */
     if (!msgname) abort();
     strcpy(msgname, written);
     return ALLOC_node_readonly_gvar(msgname, kp_line(tc, at));
@@ -1682,7 +1682,7 @@ build_pattern_elem(struct kp_ctx *tc, const pm_node_t *pat)
 static struct korb_pat *
 build_pattern_desc_r(struct kp_ctx *tc, const pm_node_t *pat)
 {
-    struct korb_pat *p = calloc(1, sizeof(*p));
+    struct korb_pat *p = korb_node_unit_alloc(sizeof(*p));
     if (!p) abort();
     p->line = kp_line(tc, pat);
     if (PM_NODE_TYPE_P(pat, PM_IMPLICIT_NODE))                      /* `{key:}` shorthand wraps the target */
@@ -1699,7 +1699,7 @@ build_pattern_desc_r(struct kp_ctx *tc, const pm_node_t *pat)
         if (!ap->rest && ap->posts.size == 0) {
             p->kind = 2; p->n = (uint32_t)ap->requireds.size;
             if (ap->constant) p->value_node = kp_pat_value(tc, ap->constant);   /* `Const[...]` → Const === subject first */
-            p->elems = calloc(p->n ? p->n : 1, sizeof(struct korb_pat *));
+            p->elems = korb_node_unit_alloc((p->n ? p->n : 1) * sizeof(struct korb_pat *));
             for (uint32_t i = 0; i < p->n; i++) p->elems[i] = build_pattern_elem(tc, ap->requireds.nodes[i]);
             return p;
         }
@@ -1707,7 +1707,7 @@ build_pattern_desc_r(struct kp_ctx *tc, const pm_node_t *pat)
             p->kind = 6; p->n = (uint32_t)ap->requireds.size; p->npost = (uint32_t)ap->posts.size;
             if (ap->constant) p->value_node = kp_pat_value(tc, ap->constant);
             const uint32_t total = p->n + p->npost;
-            p->elems = calloc(total ? total : 1, sizeof(struct korb_pat *));
+            p->elems = korb_node_unit_alloc((total ? total : 1) * sizeof(struct korb_pat *));
             for (uint32_t i = 0; i < p->n; i++) p->elems[i] = build_pattern_elem(tc, ap->requireds.nodes[i]);
             for (uint32_t i = 0; i < p->npost; i++) p->elems[p->n + i] = build_pattern_elem(tc, ap->posts.nodes[i]);
             p->bind_off = INT32_MIN;                          /* anonymous `*` (no bind); valid offsets are negative */
@@ -1725,7 +1725,7 @@ build_pattern_desc_r(struct kp_ctx *tc, const pm_node_t *pat)
         {
             p->kind = 8; p->n = (uint32_t)fp->requireds.size;
             if (fp->constant) p->value_node = kp_pat_value(tc, fp->constant);   /* `Const[*, …, *]` */
-            p->elems = calloc(p->n ? p->n : 1, sizeof(struct korb_pat *));
+            p->elems = korb_node_unit_alloc((p->n ? p->n : 1) * sizeof(struct korb_pat *));
             for (uint32_t i = 0; i < p->n; i++) p->elems[i] = build_pattern_elem(tc, fp->requireds.nodes[i]);
             p->bind_off = INT32_MIN;                              /* leading `*pre` slot (or anonymous) */
             if (fp->left && fp->left->expression && PM_NODE_TYPE_P(fp->left->expression, PM_LOCAL_VARIABLE_TARGET_NODE)) {
@@ -1751,8 +1751,8 @@ build_pattern_desc_r(struct kp_ctx *tc, const pm_node_t *pat)
             p->kind = 3; p->n = (uint32_t)hp->elements.size;
             p->npost = 0; p->bind_off = INT32_MIN;        /* rest mode: 0=none, 1=**rest, 2=**nil */
             if (hp->constant) p->value_node = kp_pat_value(tc, hp->constant);   /* `Const(k: …)` → Const === subject */
-            p->keys  = calloc(p->n ? p->n : 1, sizeof(korb_value));
-            p->elems = calloc(p->n ? p->n : 1, sizeof(struct korb_pat *));
+            p->keys  = korb_node_unit_alloc((p->n ? p->n : 1) * sizeof(korb_value));
+            p->elems = korb_node_unit_alloc((p->n ? p->n : 1) * sizeof(struct korb_pat *));
             for (uint32_t i = 0; i < p->n; i++) {
                 if (!PM_NODE_TYPE_P(hp->elements.nodes[i], PM_ASSOC_NODE)) { ok = false; break; }
                 const pm_assoc_node_t *as = (const pm_assoc_node_t *)hp->elements.nodes[i];
@@ -1773,7 +1773,7 @@ build_pattern_desc_r(struct kp_ctx *tc, const pm_node_t *pat)
                     }
                     if (li >= 0) li += (int32_t)kp_it_shift(tc->frame);
                     if (li < 0) { ok = false; break; }
-                    struct korb_pat *bp = calloc(1, sizeof(*bp));
+                    struct korb_pat *bp = korb_node_unit_alloc(sizeof(*bp));
                     if (!bp) abort();
                     bp->kind = 0;
                     bp->bind_off = li - tc->chain;
@@ -1800,7 +1800,7 @@ build_pattern_desc_r(struct kp_ctx *tc, const pm_node_t *pat)
     } else if (PM_NODE_TYPE_P(pat, PM_CAPTURE_PATTERN_NODE)) {     /* `pat => name` */
         const pm_capture_pattern_node_t *cp = (const pm_capture_pattern_node_t *)pat;
         p->kind = 4; p->n = 1;
-        p->elems = calloc(1, sizeof(struct korb_pat *));
+        p->elems = korb_node_unit_alloc(sizeof(struct korb_pat *));
         p->elems[0] = build_pattern_desc_r(tc, cp->value);
         p->bind_off = kp_pat_slot(tc, (const pm_node_t *)cp->target, cp->target->name, cp->target->depth);
         bake_add(tc, &p->bind_off);
@@ -1810,7 +1810,7 @@ build_pattern_desc_r(struct kp_ctx *tc, const pm_node_t *pat)
         if (pattern_binds_var(tc, ap->left) || pattern_binds_var(tc, ap->right))
             tc->syntax_error = true;   /* CRuby: "illegal variable in alternative pattern" → SyntaxError */
         p->kind = 5; p->n = 2;
-        p->elems = calloc(2, sizeof(struct korb_pat *));
+        p->elems = korb_node_unit_alloc((2) * sizeof(struct korb_pat *));
         p->elems[0] = build_pattern_desc_r(tc, ap->left);
         p->elems[1] = build_pattern_desc_r(tc, ap->right);
         return p;
@@ -1877,7 +1877,7 @@ static const char *
 kp_strdup_pm(const pm_string_t *s, uint32_t *len_out)
 {
     size_t len = pm_string_length(s);
-    char *buf = malloc(len + 1);
+    char *buf = korb_node_unit_alloc(len + 1);
     if (!buf) abort();
     memcpy(buf, pm_string_source(s), len);
     buf[len] = '\0';
@@ -2145,7 +2145,7 @@ build_locals_info(struct kp_ctx *tc)
     const uint32_t it_slot = kp_it_shift(f);   /* `{ it }` binds slot 0 with no prism local */
     const uint32_t n = (uint32_t)f->locals->size + it_slot;
     if (n == 0) return NULL;
-    struct korb_locals_info *const li = malloc(sizeof(*li) + n * sizeof(uint32_t));   /* immortal */
+    struct korb_locals_info *const li = korb_node_unit_alloc(sizeof(*li) + n * sizeof(uint32_t));
     if (!li) abort();
     li->n = n;
     /* the implicit `it` is not a local variable (CRuby): leave its slot
@@ -2176,7 +2176,7 @@ build_param_info(struct kp_ctx *tc, const pm_node_t *blk_params)
     if (!blk_params) return NULL;
     if (PM_NODE_TYPE_P(blk_params, PM_NUMBERED_PARAMETERS_NODE)) {
         uint32_t n = ((const pm_numbered_parameters_node_t *)blk_params)->maximum;
-        struct korb_param_info *pi = malloc(sizeof(*pi) + n * sizeof(struct korb_param_entry));
+        struct korb_param_info *pi = korb_node_unit_alloc(sizeof(*pi) + n * sizeof(struct korb_param_entry));
         if (!pi) abort();
         pi->n = n; pi->r2k = 0;
         for (uint32_t i = 0; i < n; i++) { char nm[8]; snprintf(nm, sizeof(nm), "_%u", i + 1);
@@ -2184,7 +2184,7 @@ build_param_info(struct kp_ctx *tc, const pm_node_t *blk_params)
         return pi;
     }
     if (PM_NODE_TYPE_P(blk_params, PM_IT_PARAMETERS_NODE)) {
-        struct korb_param_info *pi = malloc(sizeof(*pi) + sizeof(struct korb_param_entry));
+        struct korb_param_info *pi = korb_node_unit_alloc(sizeof(*pi) + sizeof(struct korb_param_entry));
         if (!pi) abort();
         pi->n = 1; pi->r2k = 0; pi->e[0].kind = 0; pi->e[0].name = 0;   /* `it` is anonymous */
         return pi;
@@ -2204,7 +2204,7 @@ build_param_info(struct kp_ctx *tc, const pm_node_t *blk_params)
                             ps->posts.size + ps->keywords.size + (ps->keyword_rest ? (fwd ? 3 : 1) : 0) +
                             (ps->block ? 1 : 0));
     if (n == 0) return NULL;
-    struct korb_param_info *pi = malloc(sizeof(*pi) + n * sizeof(struct korb_param_entry));
+    struct korb_param_info *pi = korb_node_unit_alloc(sizeof(*pi) + n * sizeof(struct korb_param_entry));
     if (!pi) abort();
     uint32_t k = 0;
     #define PI_ADD(knd, cid) do { pi->e[k].kind = (knd); pi->e[k].name = (cid) ? kp_intern_cid(tc, (cid)) : 0; k++; } while (0)
@@ -2258,6 +2258,14 @@ build_param_info(struct kp_ctx *tc, const pm_node_t *blk_params)
  * the format).  `loc` counts leaves so a caller can tell how many locals the
  * spec consumes; `bad` marks a shape the binder cannot describe. */
 struct kp_destr { uint8_t *buf; uint32_t len, cap, loc; bool bad; };
+/* A parse-time buffer's final bytes, moved into the unit its node lives in. */
+static uint8_t *
+kp_unit_dup(const uint8_t *const buf, const uint32_t len)
+{
+    uint8_t *const p = korb_node_unit_alloc(len);
+    if (len) memcpy(p, buf, len);
+    return p;
+}
 
 static void
 kp_destr_put(struct kp_destr *e, uint32_t b)
@@ -2494,11 +2502,11 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
                                    : (int32_t)lvar_index(tc, bpn, ((const pm_block_parameter_node_t *)bpn)->name);
             }
             if (ps->keywords.size || ps->keyword_rest) {   /* keyword params (built after positional) */
-                kw_info = calloc(1, sizeof(*kw_info));
+                kw_info = korb_node_unit_alloc(sizeof(*kw_info));
                 if (!kw_info) abort();
                 kw_info->count = (uint32_t)ps->keywords.size;
                 kw_info->kwrest_slot = -1;
-                kw_info->entries = ps->keywords.size ? malloc(sizeof(struct korb_kw_entry) * ps->keywords.size) : NULL;
+                kw_info->entries = ps->keywords.size ? korb_node_unit_alloc(sizeof(struct korb_kw_entry) * ps->keywords.size) : NULL;
                 for (uint32_t j = 0; j < kw_info->count; j++) {
                     const pm_node_t *kp = ps->keywords.nodes[j];
                     pm_constant_id_t name; NODE *deflt = NULL;
@@ -2611,7 +2619,7 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
                             { kp_destr_put(&e2, 0x00); kp_destr_put(&e2, (uint32_t)rest_slot); e2.loc++; }
                     }
                     if (e2.bad) { free(e2.buf); pop_frame(tc); return kp_unsupported(tc, (const pm_node_t *)ps, "destructuring block param with opt/rest"); }
-                    destructure_spec = e2.buf;
+                    destructure_spec = kp_unit_dup(e2.buf, e2.len); free(e2.buf);
                     destr_len = e2.len;
                     req_cnt = (uint32_t)ps->requireds.size;   /* logical: the binder places posts and a lambda checks arity by it */
                     if (rest_slot == -1) {                 /* no rest: still the general binder (front + optionals + posts) */
@@ -2657,7 +2665,7 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
                     struct kp_destr enc = { NULL, 0, 0, 0, false };
                     kp_encode_destr(tc, ps->requireds.nodes[0], &enc);
                     if (enc.bad) { free(enc.buf); pop_frame(tc); return kp_unsupported(tc, (const pm_node_t *)ps, "repeated name in a destructuring block parameter"); }
-                    destructure_spec = enc.buf;
+                    destructure_spec = kp_unit_dup(enc.buf, enc.len); free(enc.buf);
                     destr_len = enc.len;
                 } else destructure_n = (uint32_t)mt->lefts.size;
             } else {
@@ -2696,7 +2704,7 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
                         kp_destr_put(&enc, 0x00); kp_destr_put(&enc, li);
                     }
                     if (enc.bad) { free(enc.buf); pop_frame(tc); return kp_unsupported(tc, (const pm_node_t *)ps, "repeated block parameter name"); }
-                    destructure_spec = enc.buf;
+                    destructure_spec = kp_unit_dup(enc.buf, enc.len); free(enc.buf);
                     destr_len = enc.len;
                 } else if (any_destr) {
                     /* mixed scalar + |(...)| destructuring params, e.g. |a, (k, v)|
@@ -2717,7 +2725,7 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
                         kp_encode_destr(tc, p, &enc);
                     }
                     if (enc.bad) { free(enc.buf); pop_frame(tc); return kp_unsupported(tc, (const pm_node_t *)ps, "destructuring block parameter"); }
-                    destructure_spec = enc.buf;
+                    destructure_spec = kp_unit_dup(enc.buf, enc.len); free(enc.buf);
                     destr_len = enc.len;
                 }
             }
@@ -2744,7 +2752,7 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
     const uint32_t cap_yield = tc->frame->yield_depth;
     uint16_t *cap_ns = NULL;
     if (cap_depth > 0) {
-        cap_ns = malloc(sizeof(uint16_t) * cap_depth);
+        cap_ns = korb_node_unit_alloc(sizeof(uint16_t) * cap_depth);
         if (!cap_ns) abort();
         for (uint32_t k = 0; k < cap_depth; k++) {
             const struct kp_frame *const encl = kp_frame_at(tc, k + 1);
@@ -2903,7 +2911,7 @@ transduce_call_with_block(struct kp_ctx *tc, const pm_call_node_t *cn, uint32_t 
      * argc.  bake_add fixes up by the caller's frame_size.  node_call_blk stages
      * the args via argv@children (any fixed arity). */
     uint32_t cnt = 1u + (uint32_t)argc;                 /* self receiver + args */
-    NODE **argv = malloc(sizeof(NODE *) * cnt);
+    NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * cnt);
     if (!argv) abort();
     int32_t saved = tc->chain;
     tc->chain = saved + (int32_t)cnt + KORB_FRAME_HDR;  /* @framehdr cursor +HDR */
@@ -3056,7 +3064,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
             const uint32_t line = kp_line(tc, (const pm_node_t *)cn);
             /* [self, str, binding] plus whatever followed the nil (file, line) */
             const uint32_t cnt = (argc == 1) ? 3 : (uint32_t)argc + 1;
-            NODE **argv = malloc(sizeof(NODE *) * cnt);
+            NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * cnt);
             if (!argv) abort();
             int32_t saved = tc->chain;
             tc->chain = saved + (int32_t)cnt + KORB_FRAME_HDR;
@@ -3088,7 +3096,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
         if (plain) {
             const uint32_t line2 = kp_line(tc, (const pm_node_t *)cn);
             uint32_t cnt = 2u + (uint32_t)argc + 1u;     /* [self, recv = self, args..., binding] */
-            NODE **argv = malloc(sizeof(NODE *) * cnt);
+            NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * cnt);
             if (!argv) abort();
             int32_t saved = tc->chain;
             tc->chain = saved + (int32_t)cnt + KORB_FRAME_HDR;
@@ -3106,7 +3114,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
      * while the method is Kernel's, else calls self's own (irb's Context#local_variables) */
     if (cn->receiver == NULL && argc == 0 && cn->block == NULL &&
         strcmp(kp_cid_cstr(tc, cn->name), "local_variables") == 0) {
-        NODE **argv = malloc(sizeof(NODE *) * 2);
+        NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * 2);
         if (!argv) abort();
         const int32_t saved = tc->chain;
         tc->chain = saved + 2 + KORB_FRAME_HDR;
@@ -3159,7 +3167,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
                 }
                 /* the ORIGINAL argument names, so a class that overrides
                  * attr_reader/writer/accessor can still be dispatched */
-                uint32_t *names = malloc(sizeof(uint32_t) * argc);
+                uint32_t *names = korb_node_unit_alloc(sizeof(uint32_t) * argc);
                 if (!names) abort();
                 for (size_t i = 0; i < argc; i++) {
                     const pm_symbol_node_t *sn2 = (const pm_symbol_node_t *)args->arguments.nodes[i];
@@ -3201,7 +3209,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
             const pm_block_argument_node_t *ba = (const pm_block_argument_node_t *)cn->block;
             if (kp_blkfwd_arg_p(tc, ba)) {      /* the method's own block passed on: its trio, no Proc */
                 const uint32_t cnt = 1u + (uint32_t)argc;
-                NODE **argv = malloc(sizeof(NODE *) * cnt);
+                NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * cnt);
                 if (!argv) abort();
                 const int32_t saved = tc->chain;
                 tc->chain = saved + (int32_t)cnt + KORB_FRAME_HDR;   /* @framehdr cursor +HDR */
@@ -3214,7 +3222,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
             uint32_t fd = 0; struct kp_frame *fmf = NULL;
             if (kp_blkfwd_outer_arg_p(tc, ba, &fd, &fmf)) {   /* ... from inside a block: its trio via the env chain */
                 const uint32_t cnt = 1u + (uint32_t)argc;
-                NODE **argv = malloc(sizeof(NODE *) * cnt);
+                NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * cnt);
                 if (!argv) abort();
                 const int32_t saved = tc->chain;
                 tc->chain = saved + (int32_t)cnt + KORB_FRAME_HDR;   /* @framehdr cursor +HDR */
@@ -3269,7 +3277,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
                     return pre ? ALLOC_node_seq(pre, _cs) : _cs;
                 }
                 uint32_t cnt = 1u + (uint32_t)argc;     /* self receiver + args */
-                NODE **argv = malloc(sizeof(NODE *) * cnt);
+                NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * cnt);
                 if (!argv) abort();
                 int32_t saved = tc->chain;
                 tc->chain = saved + (int32_t)cnt + KORB_FRAME_HDR;   /* @framehdr cursor +HDR */
@@ -3363,14 +3371,14 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
         }
         if (ok) {
             const uint32_t pos_argc = (uint32_t)argc - 1, kw_cnt = (uint32_t)kh->elements.size, total = pos_argc + kw_cnt;
-            uint32_t *kw_syms = malloc(sizeof(uint32_t) * kw_cnt);
+            uint32_t *kw_syms = korb_node_unit_alloc(sizeof(uint32_t) * kw_cnt);
             if (!kw_syms) abort();
             for (uint32_t j = 0; j < kw_cnt; j++) {
                 const pm_symbol_node_t *sn = (const pm_symbol_node_t *)((const pm_assoc_node_t *)kh->elements.nodes[j])->key;
                 kw_syms[j] = korb_intern(tc->c->vm, (const char *)pm_string_source(&sn->unescaped), pm_string_length(&sn->unescaped));
             }
             uint32_t cnt = 1u + total;                   /* self receiver + pos + kw */
-            NODE **argv = malloc(sizeof(NODE *) * cnt);
+            NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * cnt);
             if (!argv) abort();
             int32_t saved = tc->chain; tc->chain = saved + (int32_t)cnt + KORB_FRAME_HDR;   /* @framehdr cursor +HDR */
             argv[0] = bake_self(tc);   /* self → base[-1] */
@@ -3386,7 +3394,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
      * cell on return).  node_call keeps the global-fn (cc) path for top-level defs. */
     {
         uint32_t cnt = 1u + (uint32_t)argc;
-        NODE **argv = malloc(sizeof(NODE *) * cnt);
+        NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * cnt);
         if (!argv) abort();
         int32_t saved = tc->chain;
         tc->chain = saved + (int32_t)cnt + KORB_FRAME_HDR;   /* @framehdr: dispatcher reserves HDR cells → cursor +HDR */
@@ -3458,7 +3466,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         NODE *const store_val = bake_lset(tc, tv, transduce(tc, cn->arguments->arguments.nodes[0]));
         /* the setter call is an ordinary node_send: it must carry self_off so a
          * private `attr=` stays callable only through `self.` */
-        NODE **argv = malloc(sizeof(NODE *) * 2);
+        NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * 2);
         if (!argv) abort();
         const int32_t self_off = -1 - tc->chain - 2 - KORB_FRAME_HDR;
         const int32_t saved = tc->chain;
@@ -3585,7 +3593,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
             const pm_block_argument_node_t *ba = (const pm_block_argument_node_t *)cn->block;
             if (kp_blkfwd_arg_p(tc, ba) && safe_tmp < 0) {   /* the method's own block passed on: its trio, no Proc */
                 const uint32_t sc = 1u + (uint32_t)argc;
-                NODE **argv = malloc(sizeof(NODE *) * sc);
+                NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * sc);
                 if (!argv) abort();
                 const int32_t saved = tc->chain;
                 tc->chain = saved + (int32_t)sc + KORB_FRAME_HDR;   /* @framehdr cursor +HDR */
@@ -3600,7 +3608,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
             uint32_t fd = 0; struct kp_frame *fmf = NULL;
             if (kp_blkfwd_outer_arg_p(tc, ba, &fd, &fmf) && safe_tmp < 0) {   /* ... from inside a block: its trio via the env chain */
                 const uint32_t sc = 1u + (uint32_t)argc;
-                NODE **argv = malloc(sizeof(NODE *) * sc);
+                NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * sc);
                 if (!argv) abort();
                 const int32_t saved = tc->chain;
                 tc->chain = saved + (int32_t)sc + KORB_FRAME_HDR;   /* @framehdr cursor +HDR */
@@ -3661,7 +3669,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
                     return SAFE_WRAP(pre ? ALLOC_node_seq(pre, _cs) : _cs);
                 }
                 uint32_t sc = 1u + (uint32_t)argc;
-                NODE **argv = malloc(sizeof(NODE *) * sc);
+                NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * sc);
                 if (!argv) abort();
                 int32_t saved = tc->chain;
                 tc->chain = saved + (int32_t)sc + KORB_FRAME_HDR;   /* @framehdr cursor +HDR */
@@ -3714,7 +3722,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
          * node_send_blk stages [recv, args...] via argv@children (any arity). */
         uint32_t sc = 1u + (uint32_t)argc;
         int32_t self_off = -1 - tc->chain - (int32_t)sc - KORB_FRAME_HDR;   /* block's captured self, from the +HDR-shifted cursor */
-        NODE **argv = malloc(sizeof(NODE *) * sc);
+        NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * sc);
         if (!argv) abort();
         int32_t saved = tc->chain;
         tc->chain = saved + (int32_t)sc + KORB_FRAME_HDR;   /* @framehdr cursor +HDR */
@@ -3793,7 +3801,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         }
         if (plain) {
             uint32_t cnt = 2u + (uint32_t)argc + 1u;     /* [self, recv, args..., binding] */
-            NODE **argv = malloc(sizeof(NODE *) * cnt);
+            NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * cnt);
             if (!argv) abort();
             int32_t saved = tc->chain;
             tc->chain = saved + (int32_t)cnt + KORB_FRAME_HDR;
@@ -3844,7 +3852,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
             }
             if (ok) {
                 const uint32_t pos_argc = (uint32_t)argc - 1, kw_cnt = (uint32_t)kh->elements.size, total = pos_argc + kw_cnt;
-                uint32_t *kw_syms = calloc(kw_cnt + 1, sizeof(uint32_t));
+                uint32_t *kw_syms = korb_node_unit_alloc((kw_cnt + 1) * sizeof(uint32_t));
                 if (!kw_syms) abort();
                 for (uint32_t j = 0; j < kw_cnt; j++) {
                     const pm_symbol_node_t *sn = (const pm_symbol_node_t *)((const pm_assoc_node_t *)kh->elements.nodes[j])->key;
@@ -3852,7 +3860,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
                 }
                 const uint32_t kcnt = 1u + total;            /* recv + pos + kw */
                 const int32_t kself_off = -1 - tc->chain - (int32_t)kcnt - KORB_FRAME_HDR;
-                NODE **kargv = malloc(sizeof(NODE *) * kcnt);
+                NODE **kargv = korb_node_unit_alloc(sizeof(NODE *) * kcnt);
                 if (!kargv) abort();
                 const int32_t ksaved = tc->chain;
                 tc->chain = ksaved + (int32_t)kcnt + KORB_FRAME_HDR;   /* @framehdr cursor +HDR */
@@ -3867,7 +3875,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         }
         uint32_t cnt = 1u + (uint32_t)argc;
         int32_t self_off = -1 - tc->chain - (int32_t)cnt - KORB_FRAME_HDR;   /* caller self at base[-1], from the +HDR-shifted cursor */
-        NODE **argv = malloc(sizeof(NODE *) * cnt);
+        NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * cnt);
         if (!argv) abort();
         int32_t saved = tc->chain;
         tc->chain = saved + (int32_t)cnt + KORB_FRAME_HDR;   /* @framehdr: cursor +HDR (node_send/safe reserve a frame header) */
@@ -4170,11 +4178,11 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
     struct korb_kw_info *kw_info = NULL;
     if (ps && (ps->keywords.size ||
                (ps->keyword_rest && !PM_NODE_TYPE_P(ps->keyword_rest, PM_FORWARDING_PARAMETER_NODE)))) {
-        kw_info = calloc(1, sizeof(*kw_info));
+        kw_info = korb_node_unit_alloc(sizeof(*kw_info));
         if (!kw_info) abort();
         kw_info->count = (uint32_t)ps->keywords.size;
         kw_info->kwrest_slot = -1;
-        kw_info->entries = ps->keywords.size ? malloc(sizeof(struct korb_kw_entry) * ps->keywords.size) : NULL;
+        kw_info->entries = ps->keywords.size ? korb_node_unit_alloc(sizeof(struct korb_kw_entry) * ps->keywords.size) : NULL;
         for (uint32_t j = 0; j < kw_info->count; j++) {
             const pm_node_t *kp = ps->keywords.nodes[j];
             pm_constant_id_t name; NODE *deflt = NULL;
@@ -4620,7 +4628,7 @@ massign_general(struct kp_ctx *tc, const pm_node_list_t *lefts, const pm_node_t 
     const pm_node_t *const splat_t = has_splat ? ((const pm_splat_node_t *)rest)->expression : NULL;
 
     uint32_t *const synth = malloc(sizeof(uint32_t) * no);
-    int32_t  *const offs  = malloc(sizeof(int32_t) * no);
+    int32_t  *const offs  = korb_node_unit_alloc(sizeof(int32_t) * no);
     int32_t  *const rcv   = malloc(sizeof(int32_t) * no);
     if (!synth || !offs || !rcv) abort();
     for (uint32_t k = 0; k < no; k++) { synth[k] = alloc_synth_local(tc); offs[k] = (int32_t)synth[k] - tc->chain; }
@@ -4945,7 +4953,7 @@ emit_super_staged(struct kp_ctx *tc, const uint32_t m_mid, const uint32_t line, 
             PM_NODE_TYPE_P(nodes[i], PM_BLOCK_ARGUMENT_NODE) || PM_NODE_TYPE_P(nodes[i], PM_FORWARDING_ARGUMENTS_NODE))
             return NULL;
     mf->uses_block = true;                                /* reserve the block trio */
-    NODE **const a = malloc(sizeof(NODE *) * (argc ? argc : 1));
+    NODE **const a = korb_node_unit_alloc(sizeof(NODE *) * (argc ? argc : 1));
     if (!a) abort();
     WITH_CHAIN(tc, argc, ({ for (uint32_t i = 0; i < argc; i++) a[i] = transduce(tc, nodes[i]); 0; }));
     const int32_t N = (int32_t)argc;
@@ -5024,7 +5032,7 @@ build_array(struct kp_ctx *tc, struct pm_node **elems, size_t n, uint32_t capa)
         for (size_t i = 0; i < n && plain; i++)
             plain = !PM_NODE_TYPE_P(elems[i], PM_SPLAT_NODE) && !PM_NODE_TYPE_P(elems[i], PM_KEYWORD_HASH_NODE);
         if (plain) {
-            NODE **argv = malloc(sizeof(NODE *) * n);
+            NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * n);
             if (!argv) abort();
             WITH_CHAIN(tc, (int32_t)n, ({ for (size_t i = 0; i < n; i++) argv[i] = transduce(tc, elems[i]); 0; }));
             return ALLOC_node_ary_lit(argv, (uint32_t)n);
@@ -5126,7 +5134,7 @@ kp_binding_scope_tbl(struct kp_ctx *tc, uint32_t *out_name_cnt)
         const pm_constant_id_list_t *ls = levels[d]->locals;
         total += (uint32_t)ls->size + kp_it_shift(levels[d]);
     }
-    uint32_t *tbl = malloc(sizeof(uint32_t) * (1 + L + 3 * (total + 5 * L + 1)));   /* immortal; +5/level: anonymous slots */
+    uint32_t *tbl = korb_node_unit_alloc(sizeof(uint32_t) * (1 + L + 3 * (total + 5 * L + 1)));   /* immortal; +5/level: anonymous slots */
     if (!tbl) abort();
     tbl[0] = L;
     uint32_t cnt = 0;
@@ -5190,7 +5198,7 @@ kp_nesting_baked(const struct kp_ctx *tc, uint32_t *out_n)
      * hash runs hash_cstr over these bytes.  At top level n == 0 and the
      * one-element padding would be uninitialized — a per-process hash, which
      * makes --compiled-only miss the SD the bake produced. */
-    uint32_t *const baked = calloc(n ? n : 1, sizeof(uint32_t));
+    uint32_t *const baked = korb_node_unit_alloc((n ? n : 1) * sizeof(uint32_t));
     if (!baked) abort();
     for (uint32_t i = 0; i < n; i++) baked[i] = syms[i];
     *out_n = n;
@@ -5434,7 +5442,7 @@ bake_cref_chain(struct kp_ctx *tc, struct korb_constcache *cache)
     for (struct kp_frame *f = tc->frame; f; f = f->prev)
         if (f->class_name_sym != 0) depth++;
     if (depth == 0) return;
-    uint32_t *const chain = malloc(sizeof(uint32_t) * depth);   /* immortal (compile-time) */
+    uint32_t *const chain = korb_node_unit_alloc(sizeof(uint32_t) * depth);   /* immortal (compile-time) */
     if (chain == NULL) return;
     uint32_t i = depth;                                         /* fill innermost→outermost; store outermost at [0] */
     for (struct kp_frame *f = tc->frame; f && i > tc->seed_chain_len; f = f->prev)
@@ -5681,7 +5689,7 @@ kp_for_block(struct kp_ctx *tc, const pm_for_node_t *fn)
     const uint32_t cap_yield = tc->frame->yield_depth;
     uint16_t *cap_ns = NULL;
     if (cap_depth > 0) {
-        cap_ns = malloc(sizeof(uint16_t) * cap_depth);
+        cap_ns = korb_node_unit_alloc(sizeof(uint16_t) * cap_depth);
         if (!cap_ns) abort();
         for (uint32_t k = 0; k < cap_depth; k++) {
             const struct kp_frame *const encl = kp_frame_at(tc, k + 1);
@@ -5813,7 +5821,7 @@ transduce_shareable(struct kp_ctx *tc, const pm_shareable_constant_node_t *sn)
     char *shape = malloc(cap); if (!shape) abort();
     kp_share_shape(val, &shape, &len, &cap);
     const size_t nl = strlen(name);
-    char *const spec = malloc(1 + nl + 1 + len + 1); if (!spec) abort();
+    char *const spec = korb_node_unit_alloc(1 + nl + 1 + len + 1); if (!spec) abort();
     spec[0] = mode;
     memcpy(spec + 1, name, nl);
     spec[1 + nl] = '\x01';
@@ -5906,7 +5914,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         korb_sword_t v;
         if (!kp_integer_value(&in->value, &v)) {       /* beyond Fixnum → bake source digits, rebuild Bignum at eval */
             const size_t slen = node->location.length;
-            char *buf = malloc(slen + 1);
+            char *buf = korb_node_unit_alloc(slen + 1);
             if (!buf) abort();
             memcpy(buf, pm_parser_start(tc->parser) + node->location.start, slen);
             buf[slen] = '\0';
@@ -6092,7 +6100,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 NODE *u;
                 if (PM_NODE_TYPE_P(nm, PM_SYMBOL_NODE)) {
                     const pm_symbol_node_t *sn = (const pm_symbol_node_t *)nm;
-                    uint32_t *const one = calloc(1, sizeof(uint32_t));   /* immortal (baked) */
+                    uint32_t *const one = korb_node_unit_alloc(sizeof(uint32_t));   /* immortal (baked) */
                     if (!one) abort();
                     one[0] = korb_intern(tc->c->vm, (const char *)pm_string_source(&sn->unescaped), pm_string_length(&sn->unescaped));
                     u = KP_LINK(tc, node_undef, (const char *)(const void *)one, 1, -1 - tc->chain, -4 - tc->chain, cref_name, kp_flink(tc, kp_line(tc, node)));
@@ -6107,7 +6115,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             }
             return seq ? seq : lit_nil();
         }
-        uint32_t *mids = calloc(cnt ? cnt : 1, sizeof(uint32_t));   /* immortal (baked); calloc so the hash_cstr over these bytes is deterministic */
+        uint32_t *mids = korb_node_unit_alloc((cnt ? cnt : 1) * sizeof(uint32_t));   /* immortal (baked); calloc so the hash_cstr over these bytes is deterministic */
         if (!mids) abort();
         for (uint32_t i = 0; i < cnt; i++) {
             const pm_node_t *nm = un->names.nodes[i];
@@ -6344,7 +6352,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 total += pm_string_length(&((const pm_string_node_t *)pt)->unescaped);
             }
             if (all_lit) {
-                char *const bytes = malloc(total + 1);
+                char *const bytes = korb_node_unit_alloc(total + 1);
                 if (bytes == NULL) abort();
                 size_t off = 0;
                 for (size_t i = 0; i < in->parts.size; i++) {
@@ -6477,7 +6485,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 return g;
             }
             if (all_local) {
-                int32_t *offs = malloc(sizeof(int32_t) * (nt ? nt : 1));
+                int32_t *offs = korb_node_unit_alloc(sizeof(int32_t) * (nt ? nt : 1));
                 if (!offs) abort();
                 pm_constant_id_t cid;
                 NODE *rhs = transduce(tc, mw->value);             /* register child */
@@ -6491,7 +6499,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             }
             /* heterogeneous: {kind, data} per target (matches node_massign_het) */
             struct kp_mdesc { int32_t kind; int32_t data; };
-            struct kp_mdesc *descs = malloc(sizeof(*descs) * (nt ? nt : 1));
+            struct kp_mdesc *descs = korb_node_unit_alloc(sizeof(*descs) * (nt ? nt : 1));
             if (!descs) abort();
             NODE *rhs = transduce(tc, mw->value);                 /* register child */
             for (uint32_t i = 0; i < nt; i++) {
@@ -6536,7 +6544,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         }
         uint32_t npre = (uint32_t)mw->lefts.size, npost = (uint32_t)mw->rights.size;
         uint32_t no = npre + 1u + npost;
-        int32_t *offs = malloc(sizeof(int32_t) * no);
+        int32_t *offs = korb_node_unit_alloc(sizeof(int32_t) * no);
         if (!offs) abort();
         pm_constant_id_t cid;
         NODE *rhs = transduce(tc, mw->value);
@@ -6848,7 +6856,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         if (cn->else_clause) {
             chain = transduce_statements(tc, cn->else_clause->statements);
         } else {
-            struct korb_pat *fail = calloc(1, sizeof(*fail));   /* unknown kind → matcher returns false → raise */
+            struct korb_pat *fail = korb_node_unit_alloc(sizeof(*fail));   /* unknown kind → matcher returns false → raise */
             if (!fail) abort();
             fail->kind = 255;
             fail->n = cn->conditions.size == 1;            /* only a single clause names why it failed */
@@ -7460,7 +7468,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         }
 
         if (depth == 0) {                        /* yield at method top-level: read this frame's trio */
-            NODE **argv = malloc(sizeof(NODE *) * (yargc ? yargc : 1));   /* yield a, b, ... */
+            NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * (yargc ? yargc : 1));   /* yield a, b, ... */
             if (!argv) abort();
             const int32_t saved = tc->chain;
             tc->chain = saved + (int32_t)yargc;
@@ -7471,7 +7479,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         }
         /* yield inside a block: trio_base = method frame_size - 3 (add-baked at
          * the method's pop); prev_off addresses this block frame's EP (base[-2]). */
-        NODE **argv = malloc(sizeof(NODE *) * (yargc ? yargc : 1));   /* yield a, b, ... inside a block */
+        NODE **argv = korb_node_unit_alloc(sizeof(NODE *) * (yargc ? yargc : 1));   /* yield a, b, ... inside a block */
         if (!argv) abort();
         const int32_t saved = tc->chain;
         tc->chain = saved + (int32_t)yargc;
@@ -7627,7 +7635,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             for (uint32_t i = 0; dep[i]; i++) {
                 if (strcmp(rn, dep[i]) != 0) continue;
                 const char *const written = kp_cid_cstr(tc, gw->name);
-                char *msgname = malloc(strlen(written) + 1);   /* immortal (baked) */
+                char *msgname = korb_node_unit_alloc(strlen(written) + 1);   /* immortal (baked) */
                 if (!msgname) abort();
                 strcpy(msgname, written);
                 NODE *v2, *warn;

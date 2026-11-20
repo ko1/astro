@@ -11,6 +11,14 @@ static RESULT korb_binding_at_frame(CTX *c, korb_value *slots, korb_value *fbase
 struct korb_trace_rec *
 korb_trace_rec_new(struct korb_vm *const vm, struct Node *const n, const uint8_t kind)
 {
+    if (vm->tr_free_n) {
+        const uint32_t i = vm->tr_free[--vm->tr_free_n];
+        struct korb_trace_rec *const r = &vm->tr_chunk[i / KORB_TR_CHUNK][i % KORB_TR_CHUNK];
+        memset(r, 0, sizeof *r);
+        r->n = n; r->kind = kind;
+        n->head.line = (int32_t)(i + 1);
+        return r;
+    }
     if (vm->tr_n == vm->tr_nchunk * KORB_TR_CHUNK) {
         struct korb_trace_rec **const nc = realloc(vm->tr_chunk, sizeof(*nc) * (vm->tr_nchunk + 1));
         struct korb_trace_rec *const ch = nc ? calloc(KORB_TR_CHUNK, sizeof(*ch)) : NULL;
@@ -40,7 +48,14 @@ korb_trace_purge_dead(struct korb_vm *const vm)
 {
     for (uint32_t i = 0; i < vm->tr_n; i++) {
         struct korb_trace_rec *const r = &vm->tr_chunk[i / KORB_TR_CHUNK][i % KORB_TR_CHUNK];
-        if (korb_node_dead_p(r->n)) r->n = korb_node_dead_dummy();
+        if (!korb_node_dead_p(r->n)) continue;
+        r->n = korb_node_dead_dummy();
+        if (vm->tr_free_n == vm->tr_free_cap) {
+            vm->tr_free_cap = vm->tr_free_cap ? vm->tr_free_cap * 2 : 256;
+            vm->tr_free = realloc(vm->tr_free, sizeof(uint32_t) * vm->tr_free_cap);
+            if (!vm->tr_free) abort();
+        }
+        vm->tr_free[vm->tr_free_n++] = i;
     }
     uint32_t w = 0;
     for (uint32_t i = 0; i < vm->tr_saved_n; i++)

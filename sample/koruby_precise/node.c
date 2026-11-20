@@ -96,7 +96,7 @@ node_unit_new(const bool is_eval, const size_t room)
 }
 
 static NODE *
-node_allocate(size_t size)
+node_unit_bytes(size_t size)
 {
     size = (size + 7) & ~(size_t)7;
     struct korb_node_unit *u = node_arena.cur;
@@ -119,11 +119,20 @@ node_allocate(size_t size)
     NODE *const n = (NODE *)u->cur;
     u->cur += size;
     u->bytes += size;
-    u->nodes++;
+    return n;
+}
+static NODE *
+node_allocate(const size_t size)
+{
+    NODE *const n = node_unit_bytes(size);
+    (node_arena.cur ? node_arena.cur : node_arena.immortal)->nodes++;
     if (size > node_arena.max_node) node_arena.max_node = size;
     node_cnt++;
     return n;
 }
+/* Zeroed memory that lives and dies with the unit being parsed (what its nodes point at). */
+void *korb_node_unit_alloc(const size_t size) { return node_unit_bytes(size ? size : 1); }
+int korb_node_gc_mode(void) { return node_gc_mode(); }
 
 /* Start a unit for one parse of `src_len` bytes; returns the unit to hand back to korb_node_unit_end. */
 struct korb_node_unit *
@@ -249,7 +258,6 @@ korb_node_gc_begin(CTX *c)
     korb_node_gc_major = true;
 }
 
-static void code_repo_purge_dead(void);
 /* During korb_node_gc_purge: does `p` lie in a unit this sweep is about to free? */
 bool
 korb_node_dead_p(const void *const p)
@@ -263,7 +271,7 @@ void
 korb_node_gc_end(CTX *c)
 {
     korb_node_gc_major = false;
-    const int mode = node_gc_mode();
+    const int mode = korb_node_gc_allowed(c) ? node_gc_mode() : 0;
     size_t ndead = 0;
     for (struct korb_node_unit *u = node_arena.all; u; u = u->all_next) {
         if (!u->collectable || u->epoch >= node_arena.epoch || u == node_arena.cur) continue;
@@ -273,7 +281,6 @@ korb_node_gc_end(CTX *c)
         else { u->dead = true; ndead++; }
     }
     if (ndead) {
-        code_repo_purge_dead();
         korb_node_gc_purge(c);   /* the VM's tables and lists drop what lives in the dead units */
         for (struct korb_node_unit **link = &node_arena.all; *link != NULL; ) {
             struct korb_node_unit *const u = *link;
@@ -475,14 +482,26 @@ korb_node_dead_dummy(void)
 }
 
 /* Rows whose body is in a dying unit get a stand-in: indices into the repo stay valid. */
-static void
-code_repo_purge_dead(void)
+/* A caller took code_repo_count() and will walk [from, count) after its parse: rows keep their index until it has.
+ * A caller that leaves early (syntax error) leaves it set; the next parse's walk clears it. */
+static bool code_repo_windows;
+void code_repo_window(const bool open) { code_repo_windows = open; }
+void
+code_repo_purge_dead(const uint32_t floor)
 {
+    const bool pack = !code_repo_windows;   /* rows under `floor` (boot) are addressed by index for good */
+    uint32_t w = 0;
     for (uint32_t i = 0; i < code_repo.size; i++) {
-        if (!korb_node_dead_p(code_repo.entries[i].body)) continue;
-        code_repo.entries[i].body = korb_node_dead_dummy();
-        code_repo.entries[i].skip_specialize = true;
+        struct code_entry *const e = &code_repo.entries[i];
+        if (korb_node_dead_p(e->body) || (pack && i >= floor && e->body == node_arena.repo_dummy)) {
+            if (pack && i >= floor) continue;
+            e->body = korb_node_dead_dummy();
+            e->skip_specialize = true;
+        }
+        if (w != i) code_repo.entries[w] = *e;
+        w++;
     }
+    code_repo.size = w;
 }
 uint32_t code_repo_count(void) { return code_repo.size; }
 
