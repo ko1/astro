@@ -3172,6 +3172,7 @@ static RESULT korb_m_class_remove_const(CTX *c, korb_value *slots, korb_ref self
             slots[0] = vm->const_vals[i];      /* park: the deprecation warning allocates */
             korb_const_deprecated_warn(c, slots + 1, vm->const_owners[i], id);
             vm->const_names[i] = 0;            /* tombstone (interned ids are >0) */
+            korb_const_free_push(vm, i); vm->const_owners[i] = KORB_NIL;   /* reused by the next new constant */
             korb_const_index_sync(vm);         /* the (name, owner) index must drop the row */
             vm->const_vals[i] = KORB_NIL;
             korb_caches_flush(vm);

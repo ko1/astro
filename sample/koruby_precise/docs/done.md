@@ -3,6 +3,21 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-20 に入れたもの: クラスが持つ定数は、そのクラスと一緒に消える（定数の表がクラスを生かし続けていた）
+
+`class K; C = 1; end` の後で `Object.send(:remove_const, :K)` しても、K が回収されなかった。定数の表（vm->const_names / vals / owners）は全部の行が
+GC の根で、K::C の行の owner が K を指していたため。K のメソッド・その AST の単位・定数の値もまとめて残り、`remove_const` + `load` の繰り返し
+（Rails の開発モードの読み直しの形）で 1 回あたり約 82 KB ずつ増えていた（4 万回で 3.3 GB。CRuby は 41 → 45 MB）。
+- 根として辿るのは owner が nil の行（トップレベルの定数と gvar）だけ。クラスが owner の行は ephemeron: owner に届いたときだけ値に届く
+  （korb_const_ephemerons、AROH_EPHEMERON_WALK）。辿り終わった後、owner が死んだ行は墓標にする（korb_const_sweep）。
+- 墓標の行（remove_const のものも）は空きの一覧に積み、次の新しい定数が使い回す（行の番号はノードのキャッシュが持つので詰めない。const_serial は上げる）。
+- private_constant / deprecate_constant の印（privconsts / deprconsts）も owner を根にせず、owner が死んだら外す。
+- 計測（--plain、src/leak/reload_class.rb: 30 メソッドと定数を持つクラスを remove_const + load）: 2 万回で 54.8 → 57.9 → 58.0 → 58.0 MB。
+- t/hand/const_owner_weak_1120.rb（GC をまたいで定数が残る、無名モジュールの定数、300 回の読み直し、自分を指す定数。STRESS 1 / 3 / 7 の minor・major とも一致）。
+- gate: make test 34,295 PASS、STRESS 64 / 17 / 7 FAIL 0、64 + 毎回 major は sstack_rescue_mro が 300 s で時間切れ 1（load 42 の中。単独の user 時間は
+  変更なし 214〜254 s、変更あり 221 s で差なし）、rubyspec 退行なし、AOT 3 本の checksum 同じ、負荷パターン 69 / 69、Rails 3 本 rc 0。
+- 残り（todo.md）: `module_function :a` を使ったモジュール、`refine` を持つモジュール、終わった Fiber。
+
 ## 2026-11-20 に入れたもの: zlib のエラーの文言・`undef` の警告の位置
 
 - Zlib::DataError の文言が一律 "data error" だった。zlib 自身の msg（"incorrect header check"・"invalid block type" など）を C から渡して使う（CRuby と同じ）。

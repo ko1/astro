@@ -3481,8 +3481,65 @@ static bool korb_wtab_ephemerons(CTX *c, const korb_wtab *restrict t) {
     }
     return more;
 }
+/* a constant owned by a class is reached only while the class is */
+static bool korb_const_ephemerons(CTX *c) {
+    const struct korb_vm *const vm = c->vm;
+    bool more = false;
+    for (uint32_t i = 0; i < vm->const_cnt; i++) {
+        const korb_value o = vm->const_owners[i], v = vm->const_vals[i];
+        if (!AROH_IS_GC_OBJECT(o) || !AROH_IS_GC_OBJECT(v) || aro_gc_reached_p(c, (const void *)(uintptr_t)v)) continue;
+        if (!aro_gc_reached_p(c, (const void *)(uintptr_t)o)) continue;
+        aro_gc_ephemeron_mark(c, (void *)(uintptr_t)v);
+        more |= aro_gc_reached_p(c, (const void *)(uintptr_t)v);
+    }
+    return more;
+}
 bool korb_ephemeron_walk(CTX *c) {
-    return korb_wtab_ephemerons(c, &c->vm->objivar);
+    const bool a = korb_wtab_ephemerons(c, &c->vm->objivar);
+    return korb_const_ephemerons(c) || a;
+}
+static void korb_const_free_push(struct korb_vm *const vm, const uint32_t i) {
+    if (vm->const_nfree == vm->const_free_capa) {
+        vm->const_free_capa = vm->const_free_capa ? vm->const_free_capa * 2 : 16;
+        vm->const_free = realloc(vm->const_free, sizeof(uint32_t) * vm->const_free_capa);
+        if (!vm->const_free) abort();
+    }
+    vm->const_free[vm->const_nfree++] = i;
+}
+/* After the trace: rows of dead owners become tombstones (reused later); live ones follow their owner / value. */
+static void korb_const_sweep(CTX *c) {
+    struct korb_vm *const vm = c->vm;
+    bool gone = false;
+    for (uint32_t i = 0; i < vm->const_cnt; i++) {
+        if (!AROH_IS_GC_OBJECT(vm->const_owners[i])) continue;
+        void *const no = aro_gc_finalize_check(c, (void *)(uintptr_t)vm->const_owners[i]);
+        if (no == NULL) {
+            if (vm->const_names[i] != 0) korb_const_free_push(vm, i);   /* not already on the list (remove_const) */
+            vm->const_names[i] = 0; vm->const_vals[i] = KORB_NIL; vm->const_owners[i] = KORB_NIL;
+            gone = true;
+            continue;
+        }
+        vm->const_owners[i] = (korb_value)(uintptr_t)no;
+        if (AROH_IS_GC_OBJECT(vm->const_vals[i])) {
+            void *const nv = aro_gc_finalize_check(c, (void *)(uintptr_t)vm->const_vals[i]);
+            if (nv != NULL) vm->const_vals[i] = (korb_value)(uintptr_t)nv;
+        }
+    }
+    for (int t = 0; t < 2; t++) {   /* private_constant / deprecate_constant marks */
+        struct korb_privconst *const tab = t ? vm->deprconsts : vm->privconsts;
+        uint32_t *const n = t ? &vm->deprconst_cnt : &vm->privconst_cnt, w = 0;
+        for (uint32_t i = 0; i < *n; i++) {
+            korb_value o = tab[i].owner;
+            if (AROH_IS_GC_OBJECT(o)) {
+                void *const no = aro_gc_finalize_check(c, (void *)(uintptr_t)o);
+                if (no == NULL) continue;
+                o = (korb_value)(uintptr_t)no;
+            }
+            tab[w] = tab[i]; tab[w].owner = o; w++;
+        }
+        *n = w;
+    }
+    if (gone) { korb_const_index_sync(vm); vm->const_serial++; }
 }
 /* AROH_WEAK_WALK: runs after mark/forward in every backend, before sweep. */
 /* ---- ObjectSpace::WeakMap rows (korb_wmap) ---------------------------------- */
@@ -3622,6 +3679,7 @@ void korb_weak_walk(CTX *c) {
     korb_fin_sweep(c);
     korb_subclasses_sweep(c);
     korb_wtab_sweep(c, &c->vm->objivar, true);
+    korb_const_sweep(c);
     korb_wtab_sweep(c, &c->vm->oid, false);
     korb_wtab_sweep(c, &c->vm->alloc_tab, false);
     korb_wmap_sweep(c, &c->vm->wmap);
@@ -7117,6 +7175,13 @@ korb_const_define_owned(CTX *c, uint32_t name_sym, korb_value val, korb_value ow
     { const uint32_t i = korb_const_index_owned(vm, name_sym, owner);
       if (i != UINT32_MAX) { vm->const_vals[i] = val; return; } }
     vm->const_serial++;                               /* a new (name, owner) can change what a lookup finds */
+    if (vm->const_nfree != 0) {                       /* a tombstone: rows keep their index, so a dead one is filled again */
+        const uint32_t i = vm->const_free[--vm->const_nfree];
+        vm->const_names[i] = name_sym; vm->const_vals[i] = val; vm->const_owners[i] = owner;
+        if (KORB_CLASS_P(owner)) VAL2CLASS(owner)->owns_consts = 1;
+        korb_const_index_sync(vm);
+        return;
+    }
     if (vm->const_cnt == vm->const_capa) {
         uint32_t nc = vm->const_capa ? vm->const_capa * 2 : 16;
         vm->const_names  = realloc(vm->const_names,  sizeof(uint32_t) * nc);

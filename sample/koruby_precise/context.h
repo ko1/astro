@@ -1584,6 +1584,8 @@ struct korb_vm {
     uint32_t  lastline_idx1;         /* the same for "$_" */
     korb_value    *const_owners;
     uint32_t  const_cnt, const_capa;
+    uint32_t *const_free;            /* tombstoned rows (remove_const, a dead owner): reused by the next new constant */
+    uint32_t  const_nfree, const_free_capa;
     /* Open-addressed index over the table above: (name_sym, owner class serial)
      * → entry+1.  The table is append-only apart from remove_const, so the index
      * is grown in step with it and only trusted while `cidx_n == const_cnt`.
@@ -2422,10 +2424,11 @@ void korb_node_gc_roots(CTX *c);
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->sdi_cls[_si]);          \
     for (unsigned _si = 0; _si < 32; _si++)                                  \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->type_klass[_si]);       \
-    /* constants (class values) + their defining-module owners are roots too */ \
+    /* top-level constants (and gvars) are roots; a row owned by a class lives with that class: it is an    \
+     * ephemeron (korb_const_ephemerons) and goes when the class does (korb_const_sweep) */                 \
     for (uint32_t _ci = 0; _ci < (c)->vm->const_cnt; _ci++) {                \
+        if (AROH_IS_GC_OBJECT((c)->vm->const_owners[_ci])) continue;         \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->const_vals[_ci]);     \
-        ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->const_owners[_ci]);   \
     }                                                                        \
     /* boxed Float-literal pool: forward each box so cached entries stay live */ \
     for (uint32_t _fi = 0; _fi < (c)->vm->flit_cnt; _fi++) {                 \
@@ -2441,12 +2444,7 @@ void korb_node_gc_roots(CTX *c);
     for (uint32_t _oi2 = 0; _oi2 < (c)->vm->once_cnt; _oi2++) {              \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->once_vals[_oi2]);     \
     }                                                                        \
-    for (uint32_t _pi = 0; _pi < (c)->vm->privconst_cnt; _pi++) {            \
-        ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->privconsts[_pi].owner); \
-    }                                                                        \
-    for (uint32_t _di = 0; _di < (c)->vm->deprconst_cnt; _di++) {            \
-        ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->deprconsts[_di].owner); \
-    }                                                                        \
+    /* privconsts / deprconsts name their owner weakly (korb_const_sweep) */  \
     /* `$!` stack: exceptions being handled (a suspended thread's / fiber's    \
      * own stack is in its korb_scope_stacks, visited with it). */            \
     for (uint32_t _xi = 0; _xi < (c)->errinfo_n; _xi++) {                    \
