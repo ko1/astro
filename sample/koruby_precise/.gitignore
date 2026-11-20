@@ -24,3 +24,5 @@ bench-report/
 /root.tmp/
 /cext/test/build/
 /ruby_prism/
+# rubyspec (IO.write("|cat", ...)) leaves this where it ran
+/|cat
