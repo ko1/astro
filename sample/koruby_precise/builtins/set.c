@@ -1504,7 +1504,7 @@ static RESULT korb_m_class_attr_n(CTX *c, korb_value *slots, korb_ref self, korb
         }
         const uint32_t nenc = vm->sym_encs[SYM2ID(sym)];   /* "@r\xE9sum\xE9" in ISO-8859-1 is the name's ivar, not a UTF-8 one */
         char buf[256]; snprintf(buf, sizeof buf, "@%s", nm); uint32_t ivar = korb_intern_enc(vm, buf, strlen(buf), nenc);
-        if (reader) { const uint32_t rid = (uint32_t)SYM2ID(sym); korb_warn_serious_redef(c, slots + 2, slots[0], rid); KORB_ATTR_DEF(rid, 0); CHECK(korb_ary_push_val(c, slots + 2, res, ID2SYM(rid))); CHECK(korb_fire_method_added(c, slots + 2, slots[0], rid)); }
+        if (reader) { const uint32_t rid = (uint32_t)SYM2ID(sym); korb_warn_serious_redef_link(c, slots + 2, slots[0], rid, a.p + KORB_FLINK_OFF); KORB_ATTR_DEF(rid, 0); CHECK(korb_ary_push_val(c, slots + 2, res, ID2SYM(rid))); CHECK(korb_fire_method_added(c, slots + 2, slots[0], rid)); }
         if (writer) { snprintf(buf, sizeof buf, "%s=", nm); const uint32_t wid = korb_intern_enc(vm, buf, strlen(buf), nenc); KORB_ATTR_DEF(wid, 1); CHECK(korb_ary_push_val(c, slots + 2, res, ID2SYM(wid))); CHECK(korb_fire_method_added(c, slots + 2, slots[0], wid)); }
     }
     #undef KORB_ATTR_DEF
