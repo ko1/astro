@@ -768,11 +768,25 @@ module ASTroGen
         "#define HOPT_#{name} NULL"
       end
 
+      # A host whose node_allocate must be told where nodes live (an arena, a VM) overrides these:
+      # ALLOC_<name> then takes `alloc_ctx_param` first and hands `alloc_ctx_arg` to node_allocate (ASTro only
+      # passes it through).  `alloc_ctx_emit` is the expression EMIT_AST writes for it in generated C source.
+      def alloc_ctx_param = nil
+      def alloc_ctx_arg = nil
+      def alloc_ctx_emit = alloc_ctx_arg
+
+      def alloc_params
+        ps = @operands.reject{|o| o.ref? || o.storageless?}.map{it.join}
+        ps.unshift(alloc_ctx_param) if alloc_ctx_param
+        ps.empty? ? 'void' : ps.join(', ')
+      end
+
+      def alloc_node_allocate(size_expr)
+        alloc_ctx_arg ? "node_allocate(#{alloc_ctx_arg}, #{size_expr})" : "node_allocate(#{size_expr})"
+      end
+
       def build_allocator_decl
-        alloc_ops = @operands.reject{|o| o.ref? || o.storageless?}
-        params = alloc_ops.map{it.join}.join(', ')
-        params = 'void' if params.empty?
-        "NODE *ALLOC_#{name}(#{params});"
+        "NODE *ALLOC_#{name}(#{alloc_params});"
       end
 
       def no_inline?
@@ -786,8 +800,8 @@ module ASTroGen
         sname = "#{@name}_struct"
         <<~C
         NODE *
-        ALLOC_#{name}(#{alloc_ops.empty? ? 'void' : alloc_ops.map{it.join}.join(', ')}) {
-            NODE *_n = node_allocate(sizeof(struct NodeHead) + sizeof(struct #{sname}));
+        ALLOC_#{name}(#{alloc_params}) {
+            NODE *_n = #{alloc_node_allocate("sizeof(struct NodeHead) + sizeof(struct #{sname})")};
             _n->head.dispatcher = #{alloc_dispatcher_expr};
             _n->head.dispatcher_name = "DISPATCH_#{@name}";
             _n->head.kind = &kind_#{@name};
@@ -1102,10 +1116,10 @@ module ASTroGen
 
         if alloc_ops.empty?
           # ALLOC_<name>(void) → no args.
-          body = "    fprintf(fp, \"ALLOC_#{@name}()\");"
+          body = "    fprintf(fp, \"ALLOC_#{@name}(#{alloc_ctx_emit})\");"
         else
           parts = []
-          parts << "    fprintf(fp, \"ALLOC_#{@name}(\");"
+          parts << "    fprintf(fp, \"ALLOC_#{@name}(#{alloc_ctx_emit ? "#{alloc_ctx_emit}, " : ''}\");"
           op_emits.each_with_index do |emit, i|
             parts << "    fprintf(fp, \"#{i.zero? ? '' : ', '}\");" if i > 0
             parts << emit
