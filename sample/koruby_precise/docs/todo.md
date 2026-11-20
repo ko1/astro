@@ -29,8 +29,8 @@ rubyspec 由来の「残り」は、本物の mspec の全体実行が 32,548 �
 
 `remove_const` + `load`（開発モードの読み直しの形）で回収されない原因のうち、定数の表・差し替えた def・終わった Fiber は 2026-11-20 に直した（done.md）。残り:
 - **`refine` を持つモジュール**: `module TM; refine(String) { }; end` を remove_const しても残る（300 回で +600）。refinement の登録が根。
-- **途中で止まったまま捨てられた Fiber**（`Fiber.new { Fiber.yield 1; 2 }.resume` して参照を捨てる）: スタックも rep も残る（4 万個で 392 MB。CRuby は 278 MB で頭打ち）。
-  Fiber のオブジェクトが生きているときだけスタックを走査する形（ephemeron）にすれば回収できる。その Fiber を使うメソッドを持つクラスも巻き添えで残る。
+- **Fiber の生成が遅い**（2026-11-20、前からの状態）: `Fiber.new { 1 }.resume` 20 万回が 5.6 s、CRuby は 0.69 s。Fiber ごとに値のスタック（2 MB）と C のスタックを
+  mmap / munmap している。スレッドにはスタックの使い回し（vm->thread_stack_pool）があり、Fiber には無い。原因の裏は取っていない。
 - **終わったスレッドの rep**（1 本約 460 B、32 万本で +111 MB）: Thread のオブジェクトは回収されるが、vm->thread_list の rep は外さない。
   rep を指す所（合流待ち・Mutex の持ち主・Fiber の owner・vm->reap_thread）を確かめてから。
 - 探し方: trials/2026-11-19-koruby-node-arena/src/leak/class_features*.rb（形ごとに 300 回作って捨て、GC 後の Module の数の増分を見る）。

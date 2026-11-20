@@ -3,6 +3,22 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-20 に入れたもの: 走っていない Fiber は、Fiber のオブジェクトと一緒に消える
+
+まだ始めていない / Fiber.yield で止まっている Fiber は、参照を捨てても回収されなかった（vm->fiber_list の rep が根で、スタックも走査していた）。
+`Fiber.new { Fiber.yield 1; 2 }.resume` を 4 万回で 392 MB（CRuby は 278 MB で頭打ち）。その Fiber を使うメソッドを持つクラスも巻き添えで残っていた。
+- 走っていない Fiber（fstate 0 / 2、KORB_FIBER_WEAK_P）の rep とスタックは根にしない。Fiber のオブジェクトに届いたときだけ、rep の値・scope の退避スタック・
+  値のスタックに届く（korb_fiber_ephemerons、AROH_EPHEMERON_WALK）。辿り終わった後、オブジェクトが死んでいればスタック 2 本と rep を解放し、
+  生きていれば各セルを新しい番地に直す（korb_fiber_sweep）。捨てられた Fiber の ensure は走らない（CRuby と同じ）。
+- 走っている Fiber と、resume の連なりの祖先・止まっているスレッドの中の Fiber（どれも fstate 1）は今までどおり根。
+- Fiber のスタックは GC が数えないメモリなので、Fiber.new を 4,096 回（KORB_FIBER_GC_EVERY）するごとに GC を頼む（KORB_INT_GC）。
+  これが無いと、止めた Fiber を作って捨てるだけのループでは GC が来ない。
+- 計測（src/leak/fiber_thread.rb、--plain）: 止めたまま捨てる 4 万個 43.6 / 58.0 / 40.2 / 54.3 MB、32 万個 46.6 / 31.8 / 48.8 / 33.8 MB。最後まで走らせる 4 万個 26.0 MB で平ら。
+  速さ: 20 万個の生成 + resume が 5.6〜8.0 s（変更前 5.8〜6.5 s）、2,000 本 × 100 周の切り替え 0.51 → 0.41 s。
+- t/hand/fiber_suspended_weak_1120.rb（残した Fiber の局所変数・Fiber の中の Fiber・自分を指す Fiber・始めていない Fiber・スレッドの中の Fiber。STRESS 1 / 7 / 64 の minor・major とも一致）。
+- gate（並列 4、logs/gate5.out）: make test 34,354 PASS、STRESS 64 / 17 / 7・64 + 毎回 major・検査モードの 64 + 毎回 major とも FAIL 0 CRASH 0、rubyspec 退行なし、
+  AOT 3 本の checksum 同じ、負荷パターン 92 / 92、Rails 3 本 free モード・検査モードとも rc 0。
+
 ## 2026-11-20 に入れたもの: 終わった Fiber のスタックを返す・差し替えた古い `def` がクラスを生かし続けない
 
 **Fiber**: Fiber を作るたびに値のスタック（2 MB の mmap）・C のスタック・ucontext・rep を確保し、どれも解放していなかった。全 rep が vm->fiber_list で

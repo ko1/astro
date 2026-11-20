@@ -3514,7 +3514,8 @@ static bool korb_orphan_ephemerons(CTX *c) {
 bool korb_ephemeron_walk(CTX *c) {
     const bool a = korb_wtab_ephemerons(c, &c->vm->objivar);
     const bool b = korb_const_ephemerons(c);
-    return korb_orphan_ephemerons(c) || a || b;
+    const bool f = korb_fiber_ephemerons(c);
+    return korb_orphan_ephemerons(c) || a || b || f;
 }
 static void korb_const_free_push(struct korb_vm *const vm, const uint32_t i) {
     if (vm->const_nfree == vm->const_free_capa) {

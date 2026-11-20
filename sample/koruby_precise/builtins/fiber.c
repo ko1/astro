@@ -16,6 +16,7 @@ static inline void korb_sigmask_resume(const struct korb_vm *const vm, const uin
 }
 
 #define KORB_FIBER_VSLOTS_BYTES ((size_t)2 << 20)   /* per-fiber value stack */
+#define KORB_FIBER_GC_EVERY 4096u                   /* fibers made since the last GC before one is asked for */
 #define KORB_FIBER_CSTACK_BYTES ((size_t)1 << 20)   /* per-fiber native stack (1 MiB) */
 #define KORB_FIBER_VSLOTS_MARGIN 1024               /* slots reserved below limit */
 #define KORB_FIBER_CSTACK_MARGIN ((size_t)64 << 10) /* native-stack floor margin */
@@ -113,16 +114,77 @@ korb_fiber_release(struct korb_vm *const vm, KorbFiberRep *const rep)
     rep->proc = rep->captured_self = rep->tilde = rep->storage = rep->tls = rep->transfer = KORB_NIL;
     rep->body = NULL; rep->def_env = NULL;
 }
-/* AROH_WEAK_WALK: a released rep whose Fiber object died is unlinked and freed. */
+/* Every GC edge of a fiber that is not running: its rep's values, its scope save stacks, its value stack. */
+static void
+korb_fiber_each_edge(CTX *c, KorbFiberRep *const rep, void (*const fn)(CTX *, korb_value *))
+{
+    korb_value *const es[6] = { &rep->transfer, &rep->captured_self, &rep->proc, &rep->storage, &rep->tls, &rep->tilde };
+    for (int i = 0; i < 6; i++) fn(c, es[i]);
+    struct korb_scope_stacks *const ss = &rep->ss;   /* as KORB_SCOPE_STACKS_VISIT */
+    for (uint32_t k = 0; k < ss->refine_n; k++) fn(c, &ss->refine_saved[k]);
+    for (uint32_t k = 0; k < ss->cref_n; k++) if (ss->cref_saved[k] != KORB_NIL) fn(c, &ss->cref_saved[k]);
+    for (uint32_t k = 0; k < ss->bref_n; k++) {
+        if (ss->bref_saved[k] != KORB_NIL && ss->bref_saved[k] != 0) fn(c, &ss->bref_saved[k]);
+        if (((uintptr_t)ss->bref_base[k] & 2u) && ss->bref_ll[k] != KORB_NIL) fn(c, &ss->bref_ll[k]);
+    }
+    for (uint32_t k = 0; k < ss->errinfo_n; k++) fn(c, &ss->errinfo[k]);
+    korb_value *const cr[5] = { &ss->def_definee, &ss->cvar_cref, &ss->eval_cref, &ss->eval_outer_cref, &ss->kwargs_park };
+    for (int k = 0; k < 5; k++) if (*cr[k] != 0 && *cr[k] != KORB_NIL) fn(c, cr[k]);
+    if (rep->fstate == 2)
+        for (korb_value *p = rep->vslots - 4; p < rep->vslots_top; p++) fn(c, p);
+}
+static void korb_fiber_edge_mark(CTX *c, korb_value *const p) {
+    if (AROH_IS_GC_OBJECT(*p) && !aro_gc_reached_p(c, (const void *)(uintptr_t)*p)) aro_gc_ephemeron_mark(c, (void *)(uintptr_t)*p);
+}
+static void korb_fiber_edge_forward(CTX *c, korb_value *const p) {
+    if (!AROH_IS_GC_OBJECT(*p)) return;
+    void *const np = aro_gc_finalize_check(c, (void *)(uintptr_t)*p);
+    if (np != NULL) *p = (korb_value)(uintptr_t)np;
+}
+/* AROH_EPHEMERON_WALK: a fiber that is not running is reached through its Fiber object only. */
+bool
+korb_fiber_ephemerons(CTX *c)
+{
+    bool more = false;
+    for (KorbFiberRep *rep = c->vm->fiber_list; rep != NULL; rep = rep->link) {
+        if (rep->gc_seen || !KORB_FIBER_WEAK_P(rep)) continue;
+        if (!aro_gc_reached_p(c, (const void *)(uintptr_t)rep->fibobj)) continue;
+        rep->gc_seen = 1;
+        korb_fiber_each_edge(c, rep, korb_fiber_edge_mark);
+        more = true;
+    }
+    return more;
+}
+/* A fiber nobody can switch into any more (its Fiber object is dead): its stacks and its rep go.  Its `ensure`s do not run (CRuby). */
+static void
+korb_fiber_destroy(KorbFiberRep *const rep)
+{
+    if (rep->vslots != NULL) {
+        munmap(rep->vslots - 4, KORB_FIBER_VSLOTS_BYTES);
+        korb_cstack_free(rep->cstack);
+        free(rep->uctx);
+        free(rep->ss.refine_saved); free(rep->ss.cref_saved); free(rep->ss.bref_saved); free(rep->ss.bref_base);
+        free(rep->ss.bref_ll); free(rep->ss.errinfo);
+    }
+    free(rep);
+}
+/* AROH_WEAK_WALK: the reps whose Fiber object died are unlinked and freed; the live ones follow what they point at. */
 void
 korb_fiber_sweep(CTX *c)
 {
+    c->vm->fiber_new_since_gc = 0;
     for (KorbFiberRep **link = &c->vm->fiber_list; *link != NULL; ) {
         KorbFiberRep *const rep = *link;
-        if (rep->fstate == 3 && rep->vslots == NULL && AROH_IS_GC_OBJECT(rep->fibobj)) {
+        const bool released = rep->fstate == 3 && rep->vslots == NULL && AROH_IS_GC_OBJECT(rep->fibobj);
+        if (released || KORB_FIBER_WEAK_P(rep)) {
             void *const np = aro_gc_finalize_check(c, (void *)(uintptr_t)rep->fibobj);
-            if (np == NULL) { *link = rep->link; free(rep); continue; }
+            if (np == NULL) { *link = rep->link; korb_fiber_destroy(rep); continue; }
             rep->fibobj = (korb_value)(uintptr_t)np;
+            if (!released) {
+                korb_fiber_each_edge(c, rep, korb_fiber_edge_forward);
+                if (rep->fstate == 2) for (korb_value *p = rep->vslots_top; p < rep->vslots_hw; p++) *p = 0;
+                rep->gc_seen = 0;
+            }
         }
         link = &rep->link;
     }
@@ -171,6 +233,8 @@ korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb
     if (!rep->uctx) abort();
     rep->link = c->vm->fiber_list;                    /* register for GC scanning */
     c->vm->fiber_list = rep;
+    /* a fiber is 2 stacks outside the heap the GC counts: without this, a loop that drops suspended fibers never collects them */
+    if (UNLIKELY(++c->vm->fiber_new_since_gc >= KORB_FIBER_GC_EVERY)) __atomic_or_fetch(&c->interrupt_flag, KORB_INT_GC, __ATOMIC_RELAXED);
     korb_scope_stacks_init(c, &rep->ss);
     /* a new fiber starts with a COPY of its creator's storage (CRuby), so writes
      * never leak back; Fiber.new(storage:) overwrites it at the call site */

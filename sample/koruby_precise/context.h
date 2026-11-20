@@ -622,6 +622,7 @@ typedef struct KorbFiberRep {
     uint8_t killing;                 /* Fiber#kill: unwind the fiber at its suspension point */
     uint8_t blocking;                /* Fiber.new(blocking: true) — #blocking? and Fiber.blocking? */
     uint8_t fork_root;               /* a fork's child was made in it: it is that process's root, its end ends the process */
+    uint8_t gc_seen;                 /* this GC reached its Fiber object and went through its edges (korb_fiber_ephemerons) */
     uint32_t loc_fsym, loc_line;     /* a finished fiber's block position (its body pointer is gone) */
     struct KorbFiberRep *link;       /* vm fiber list (stable ptrs) */
     struct KorbFiberRep *resumer;    /* the fiber below it on the C stack while it runs (NULL = the root) */
@@ -1698,6 +1699,7 @@ struct korb_vm {
      * GC roots), the currently-running fiber (NULL = main), the main stack's
      * saved scan bounds while a fiber runs, and the trampoline hand-off. */
     struct KorbFiberRep *fiber_list;
+    uint32_t fiber_new_since_gc;       /* Fiber.new calls since the last GC (korb_fiber_new asks for one) */
     struct KorbFiberRep *root_fiber;   /* stand-in rep for the main stack (Fiber.current) */
     struct KorbFiberRep *running_fiber;
     struct KorbFiberRep *starting_fiber;
@@ -2542,6 +2544,8 @@ void korb_node_gc_roots(CTX *c);
      * stack.  The rep is libc-stable; the active fiber's stack is the         \
      * c->slots scan above. */                                                \
     for (struct KorbFiberRep *_fr = (c)->vm->fiber_list; _fr; _fr = _fr->link) { \
+        /* a fiber that is not running lives with its Fiber object: korb_fiber_ephemerons / korb_fiber_sweep */ \
+        if (KORB_FIBER_WEAK_P(_fr)) continue;                                \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_fr->transfer);                \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_fr->captured_self);           \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_fr->proc);                    \
@@ -2922,6 +2926,9 @@ void korb_orphan_sweep(CTX *c);
 #define KORB_ORPHAN_WEAK_P(m) (!(m)->pinned && !(m)->core && (m)->kind == KORB_METHOD_ISEQ && (m)->body != NULL && \
                                (m)->mro_occ == 0 && (m)->occ_next == NULL && !AROH_IS_GC_OBJECT((m)->dm_proc))
 void korb_fiber_sweep(CTX *c);
+bool korb_fiber_ephemerons(CTX *c);
+/* created (0) or suspended (2), with stacks of its own: nothing but its Fiber object can switch into it */
+#define KORB_FIBER_WEAK_P(fr) (((fr)->fstate == 0 || (fr)->fstate == 2) && (fr)->vslots != NULL && !(fr)->fork_root && AROH_IS_GC_OBJECT((fr)->fibobj))
 #define AROH_EPHEMERON_WALK(c) korb_ephemeron_walk(c)
 #define AROH_FINALIZE(payload) do {                                            \
     AroObjectHeader *_aro_h = (AroObjectHeader *)(payload);                    \
