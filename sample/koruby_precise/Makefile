@@ -230,17 +230,14 @@ test-gc: koruby_precise root
 .PHONY: test-gc
 test bench: koruby_precise root
 
-# Real rubyspec compat gate: run the actual CRuby core specs through the mspec
-# shim and fail on any regression vs tools/rubyspec_baseline.txt (encoding/regex/
-# IO stay failing by design — the baseline encodes the supported set).  This
-# tests behavioural contracts (frozen?/equal?/raises/warnings/mocks) that the
-# generated `p (expr)` golden can't.  `make rubyspec-update` re-records the
-# baseline after reviewing the reported improvements.
+# rubyspec gate: core / language / library through the real mspec (tools/spec_sweep/sweep.rb, about a minute),
+# compared file by file with tools/spec_sweep/baseline.tsv; any file whose failures + errors rise fails it.
+# `make rubyspec-update` re-records the baseline (refused while there is a regression).
 .PHONY: rubyspec rubyspec-update
-rubyspec: koruby_precise
-	@$(RUBY) tools/rubyspec_gate.rb
-rubyspec-update: koruby_precise
-	@$(RUBY) tools/rubyspec_gate.rb --update
+rubyspec: koruby_precise root
+	@$(RUBY) tools/spec_sweep/gate.rb
+rubyspec-update: koruby_precise root
+	@$(RUBY) tools/spec_sweep/gate.rb --update
 
 # Persist a full benchmark sweep to bench-report/<timestamp>-<commit>.txt.
 # (The shared `bench` target only prints to stdout.)  Knobs: BENCHRUNS=, BENCHMODES=.

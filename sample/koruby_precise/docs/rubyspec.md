@@ -1,6 +1,13 @@
 # rubyspec 充足率 (koruby_precise, CRuby drop-in 目標)
 
-計測: `ruby tools/rubyspec_run.rb <spec_dir> [jobs]` (shim+spec+trailer 連結方式)。
+**今の測り方（2026-11-20〜）**: `make rubyspec` = `tools/spec_sweep/gate.rb`。本物の mspec で core / language / library を流し
+（`tools/spec_sweep/sweep.rb`、16 並列で約 1 分）、`tools/spec_sweep/baseline.tsv` とファイル単位で比べる。失敗 + エラーが増えたファイルが
+1 つでもあれば落ちる（3 回流して同じ表だったので許容幅なし）。良くなったら `make rubyspec-update`。
+2026-11-20（master 5732cd4c7）: 3,752 ファイル・32,548 例・F 0・E 1（core/proc/binding_spec の 1 例、10/16 に測って却下）。
+1 ファイルだけ流すときは `./koruby_precise tools/mspec_launch.rb <spec>`。
+
+以下の 2026-06〜08 の節は shim（`tools/mspec_shim.rb` + `tools/rubyspec_run.rb`、spec を 1 ファイルに連結して流す簡易版）の時代の記録。
+shim は `guard` の条件を見ない・`require_relative` を無効にする・`new_io` が無い、などで本物と結果が違い、2026-11-20 に gate ごと消した。
 
 ## 2026-06-24 core baseline
 ```
