@@ -697,21 +697,22 @@ astro_cs_check_version(uint64_t current)
         return;
     }
 
-    // Version mismatch: clear c/, o/, all.so
+    // Version mismatch: clear everything a build of another version made.  od/ op/ loader_only (a loader-only
+    // bake) and pch/ too: left behind, a newer binary read the old descriptors (sp4 2026-10-30, a prelude method
+    // came out with an empty name).
     char path[ASTRO_CS_PATH_MAX];
-
-    astro_cs_path(path, sizeof(path), astro_cs.store_dir, "c");
     char cmd[ASTRO_CS_PATH_MAX + 16];
-    snprintf(cmd, sizeof(cmd), "rm -rf %s", path);
-    (void)!system(cmd);
-
-    astro_cs_path(path, sizeof(path), astro_cs.store_dir, "o");
-    snprintf(cmd, sizeof(cmd), "rm -rf %s", path);
-    (void)!system(cmd);
-
+    static const char *const dirs[] = { "c", "o", "od", "op", "pch" };
+    for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; i++) {
+        astro_cs_path(path, sizeof(path), astro_cs.store_dir, dirs[i]);
+        snprintf(cmd, sizeof(cmd), "rm -rf %s", path);
+        (void)!system(cmd);
+    }
     astro_cs_path(path, sizeof(path), astro_cs.store_dir, "all.so");
     remove(path);
-
+    astro_cs_path(path, sizeof(path), astro_cs.store_dir, "loader_only");
+    remove(path);
+    
     // Save new version
     mkdir(astro_cs.store_dir, 0755);
     fp = fopen(version_path, "w");
