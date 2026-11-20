@@ -64,14 +64,6 @@ CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、�
 - 世代別 backend は ovf / groupby で copy の 1.8〜3.1 倍（copy_gen の GC 1.1 s 対 copy 0.13 s）。remset の溢れ → tenured 全走査と見ているが回数は未計測。
 - GC 統計の major の数え方が backend で不揃い: 非世代別でも copy / mark_freelist / mark_compact は毎回 major_count++、mark / immix は数えない（minor=0 major=0）。
 
-## 未: code store の版の違いで od/ op/ と loader_only が残り、別のバイナリが古い SD の .o を読む (2026-10-30)
-
-- `astro_cs_check_version`（runtime/astro_code_store.c:666）は版が違うと c/・o/・all.so を消すが、loader-only の od/・op/ と印 `loader_only` を消さない。
-- sp4 の ruby-bench/benchmarks/railsbench に 10/21 の焼きの残り（op/ 582 MB）があり、別の版のバイナリで `bundle --version` が
-  `undefined method '' for class '#<Class:Marshal>'`（prelude の marshal.rb）で落ちた。店を退避すると通る（trials/2026-10-30-gc-backend-perf）。
-- このとき版の検査が走って version を書き直したので、その店に c/ と all.so があったなら消えている（10/21 の run94 の残りで、使っている人は無い見込み・未確認）。
-- 直し方の候補: 版が違うときは od/・op/・loader_only も消す。runtime は全サンプル共通なので他サンプルの店でも確かめる。
-
 ## 未: Hash の文字列キーの共有が一部だけ (2026-10-26 更新)
 
 - 2026-10-26: 凍っていない String キーは、等しい fstring があればそれ、無ければ 256 件の小さな表（256 bytes までのキー）の凍ったコピーを
@@ -1011,30 +1003,13 @@ for は obj.each にブロックを渡して回す（korb_for_each）。範囲�
 - Hash の既定値ブロックが `h[:x]` の中で raise したとき、backtrace_locations に CRuby に無い `Hash#[]` の C フレームが 1 段多い（[1, 3, 3] vs [1, 3]）。
   （行番号 0 になっていた不具合は ea2307d7 の次の commit で修正: korb_cfunc_ic_call が flink 用の関数に生の行番号を渡していた）
 
-## 未: t/hand/hash_mutated_key.rb がまれに CRuby と食い違う (2026-10-04 記録、2026-10-05 に 4 回目)
-- 2026-10-20 の make test（s95、並列 16）でも 1, 3, 4 行目が食い違った。単独 5 回は一致。
-- 挿入後に変更したキーで引くと、CRuby は（挿入時の #hash のバケットなので）見つからないが、まれに koruby は見つける
-  （出力の 1・3・4 行目）。make test の全体（並列・負荷下）で g6c43・gf8ce・2026-10-04 の 3 回。単独では 200 回・40 回とも再現しない。
-- 4 回目: gemb4（koruby-embhash a382ce46、負荷 20 超）で 6 行目。同じ binary と 9783214a を単独で 40 回ずつ流して 0 回。
-- 5 回目: gdup1（koruby-dup、2026-10-06）で 1・3・4 行目。同じ binary で単独 40 回・GC STRESS 1/7/64・12 並列 400 回とも 0 回。
-  #hash はプロセスごとに種が変わる（{a: 1, only: ["x"]}.hash が毎回違う）ので、種に依存する稀な衝突も候補（未確認）。
-- 挿入時の hash を覚える khints が、何かの拍子に捨てられて（構造変更で落ちる）線形の eql? 探索になると見つかってしまう、と推測（未確認）。
-  GC の時機か並列実行の何かで khints の状態が変わる経路を探す。
-- **決定的に再現する近縁（2026-10-06）**: Array キーも O(1) 索引（idx_mask）に入り、索引は挿入時の中身のハッシュで振られる。
-  ところが索引の作り直し（`korb_hash_index_build`：負荷率超え・削除後の再挿入など）は**今の中身**で振り直すので、挿入後に変えたキーが
-  また引ける。`s = {}; ks = (0...20).map { [_1] }; ks.each { s[_1] = 1 }; ks[3] << 9; 30.times { s[[_1, _1]] = _1 }; p s[[3, 9]]`
-  が CRuby nil・koruby 1。CRuby は各エントリの hash を持っていて rehash 以外では振り直さない。直すなら khints（あれば）で振る。
-  Hash#dup は 2026-10-06 から索引をそのまま写すので dup 経由では起きない（t/hand/dup_bulk_copy.rb）。
-- 同系統の疑い: t/hand/builtin_subclass_hash_eql_caseeq.rb（独自 #hash / #eql? の Array サブクラスをキーにする）が
-  gate gsmall14（2026-10-04、wt-flat ea2307d7、全体 make test・並列）で出力 7 行目だけ 1 回食い違った。
-  同じ木で全体 make test 2 回・単独並列 200 回とも再現しない。
-  g1023d（10/22、master 06ae74cf + 1 バイト系 regexp）では make test で出力 7 行目・STRESS で 9 行目と同じ gate の中で 2 回出た
-  （どちらも全体を並列で流す中）。直後に hand/ 全体 3 回・単独 200 回超・STRESS=64 単独 40 回では再現しない。
-- 2026-10-23（e486f390 + Range の Bignum 端）: 全体の make test で t/hand/dup_bulk_copy.rb の出力 16・37 行目（`hk[[1, 2]]`：挿入後に
-  変えた Array キー、CRuby nil）が 2 回とも食い違った。同じプロセスの 2 周で揃って出るので、プロセスごとの種で決まる衝突と見る
-  （単独 6 回は一致）。g1023u の同じ回では dm_super_escaped_proc_1019 の 12 行目も 1 回だけ違ったが、こちらは別件（BINARY の定数名で
-  名前の先を読んでいた、e486f390 の後に修正）。
-  g1023p（10/23、master 13d9943a + Time の usec）の STRESS でも出力 7 行目が 1 回（make test は通常どおり）。
+## 未: Hash の索引を作り直すと、挿入後に中身を変えた Array のキーがまた引ける (2026-10-06)
+- `s = {}; ks = (0...20).map { [_1] }; ks.each { s[_1] = 1 }; ks[3] << 9; 30.times { s[[_1, _1]] = _1 }; p s[[3, 9]]` が CRuby nil・koruby 1
+  （2026-11-20 も同じ）。Array のキーも O(1) の索引（idx_mask）に入り、索引は挿入時の中身のハッシュで振られるが、作り直し
+  （korb_hash_index_build → korb_hash_index_put: 負荷率超え・削除後の再挿入）は **今の中身** で振り直す。CRuby は各エントリの hash を持ち、rehash 以外では振り直さない。
+- 直し方の見立て: 挿入時のハッシュは khints にある（Array のキーは `korb_value_hash(key) | 1`）。索引の置き場所と探索の出発点を Array のキーだけ
+  `(hash | 1) & mask` に揃え、探索で khints を比べる。korb_hash_find（と SD に展開される korb_hash_find_inl）の速い道に触るので計測つき。
+- この節にあった「t/hand/hash_mutated_key.rb がまれに食い違う」は解決済み（CRuby の側の 1/256 の揺れ。done.md）。
 
 ## 未: gem drop-in (w13) で見つかった残り (2026-09-28)
 
