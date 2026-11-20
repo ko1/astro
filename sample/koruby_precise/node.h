@@ -579,7 +579,7 @@ RESULT korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, 
 struct korb_ivgcache;
 korb_value korb_ivar_get_alt(CTX *c, korb_value self, uint32_t name, struct korb_ivgcache *ic);   /* sdi20: node_ivar_get's miss side */
 struct korb_ivcache;
-RESULT korb_ivar_set_alt(CTX *c, korb_value *slots, korb_value *selfp, uint32_t name, korb_value val, struct korb_ivcache *ic);   /* sdi22 */
+RESULT korb_ivar_set_alt(CTX *c, korb_value *slots, korb_value *selfp, uint32_t name, korb_value val, struct korb_ivcache *ic, uint32_t line);   /* sdi22 */
 RESULT korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
                         struct korb_inlcache *ic, korb_value caller_self);   /* caller_self = KORB_UNDEF → no visibility check (shared-cc patch key) or NULL */
 /* `site` is the call node, or NULL when there is none; read ONLY on the
@@ -1062,7 +1062,9 @@ RESULT korb_singleton_copy(CTX *c, korb_value *slots, korb_value dst, korb_value
 RESULT korb_class_dup(CTX *c, korb_value *slots, korb_value src);
 void korb_warn(CTX *c, korb_value *slots, const char *fmt, ...);
 void korb_warn_serious(CTX *c, korb_value *slots, uint32_t mid, bool undefining);
-void korb_warn_serious_redef(CTX *c, korb_value *slots, korb_value klass, uint32_t mid);   /* only over an existing one */   /* __send__ / __id__ / object_id / initialize */
+void korb_warn_serious_redef(CTX *c, korb_value *slots, korb_value klass, uint32_t mid);
+void korb_warn_serious_redef_link(CTX *c, korb_value *slots, korb_value klass, uint32_t mid, const korb_value *link);   /* positioned at the C method's caller */
+void korb_warn_serious_redef_node(CTX *c, korb_value *slots, korb_value klass, uint32_t mid, const struct Node *where);   /* positioned at the def / attr_* */   /* only over an existing one */   /* __send__ / __id__ / object_id / initialize */
 void korb_warn_ignore_verbose(CTX *c, korb_value *slots, const char *fmt, ...);   /* category warnings ($VERBOSE-independent) */
 void korb_warn_deprecated(CTX *c, korb_value *slots, const char *msg);   /* gated on Warning[:deprecated] */
 void korb_warn_at(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *fmt, ...);

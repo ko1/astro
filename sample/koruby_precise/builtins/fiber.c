@@ -81,6 +81,57 @@ korb_stacks_take(CTX *c, void **const cstack, void **const uctx)
     return vs;
 }
 
+#if defined(__x86_64__) && defined(__linux__) && !defined(KORB_WASI)
+/* swap rsp with callee-saved registers and the FP control words; the signal mask stays (see fctx.rb in the trial) */
+__attribute__((visibility("hidden"))) void korb_fctx_switch(void **save_sp, void *to_sp);
+__attribute__((visibility("hidden"))) void korb_fctx_start(void);
+__asm__(
+    ".text\n"
+    ".globl korb_fctx_switch\n.hidden korb_fctx_switch\n.type korb_fctx_switch,@function\n"
+    "korb_fctx_switch:\n"
+    "    pushq %rbp\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    pushq %r14\n    pushq %r15\n"
+    "    subq $8, %rsp\n    stmxcsr (%rsp)\n    fnstcw 4(%rsp)\n"
+    "    movq %rsp, (%rdi)\n    movq %rsi, %rsp\n"
+    "    ldmxcsr (%rsp)\n    fldcw 4(%rsp)\n    addq $8, %rsp\n"
+    "    popq %r15\n    popq %r14\n    popq %r13\n    popq %r12\n    popq %rbx\n    popq %rbp\n    ret\n"
+    ".size korb_fctx_switch, .-korb_fctx_switch\n"
+    ".globl korb_fctx_start\n.hidden korb_fctx_start\n.type korb_fctx_start,@function\n"
+    "korb_fctx_start:\n"                    /* a new fiber's first switch lands here: rbx = entry, r12 = its argument */
+    "    .cfi_startproc\n    .cfi_undefined rip\n"
+    "    movq %r12, %rdi\n    call *%rbx\n    ud2\n"
+    "    .cfi_endproc\n"
+    ".size korb_fctx_start, .-korb_fctx_start\n");
+#include <asm/prctl.h>
+#include <sys/syscall.h>
+/* glibc's switch keeps a shadow stack (CET) in step; this one does not, so it is used only when none is on */
+static bool korb_fctx_on(struct korb_vm *const vm) {
+    if (LIKELY(vm->fctx_mode != 0)) return vm->fctx_mode == 1;
+    unsigned long f = 0;
+#ifdef ARCH_SHSTK_STATUS
+    if (syscall(SYS_arch_prctl, ARCH_SHSTK_STATUS, &f) != 0) f = 0;
+#endif
+    vm->fctx_mode = (f & 1) || getenv("KORUBY_FIBER_UCONTEXT") ? 2 : 1;
+    return vm->fctx_mode == 1;
+}
+/* a new fiber's first frame: korb_fctx_switch pops it and returns into korb_fctx_start */
+static void *korb_fctx_make(void *const cstack, void (*const entry)(CTX *), CTX *const c) {
+    uint64_t *const t = (uint64_t *)(((uintptr_t)cstack + KORB_FIBER_CSTACK_BYTES) & ~(uintptr_t)15);
+    t[-1] = (uint64_t)(uintptr_t)korb_fctx_start;
+    t[-2] = 0;                                    /* rbp */
+    t[-3] = (uint64_t)(uintptr_t)entry;           /* rbx */
+    t[-4] = (uint64_t)(uintptr_t)c;               /* r12 */
+    t[-5] = t[-6] = t[-7] = 0;                    /* r13 r14 r15 */
+    uint32_t ctl[2] = { __builtin_ia32_stmxcsr(), 0 };
+    { uint16_t cw; __asm__ volatile("fnstcw %0" : "=m"(cw)); ctl[1] = cw; }
+    memcpy(&t[-8], ctl, 8);
+    return &t[-8];
+}
+#else
+static bool korb_fctx_on(struct korb_vm *const vm) { (void)vm; return false; }
+static void korb_fctx_switch(void **save_sp, void *to_sp) { (void)save_sp; (void)to_sp; abort(); }
+static void *korb_fctx_make(void *cstack, void (*entry)(CTX *), CTX *c) { (void)cstack; (void)entry; (void)c; abort(); }
+#endif
+
 /* ---- FiberError (const-only class; etype stays RUNTIME, exc_class drives
  * rescue/#class — same pattern as ThreadError) ------------------------------ */
 static RESULT
@@ -94,13 +145,11 @@ korb_raise_fiber_error(CTX *c, korb_value *slots, const char *msg)
     return r;
 }
 
-/* runs on the fiber's native stack; CTX passed split across two int args. */
+/* runs on the fiber's native stack (both entries below) */
 static void
-korb_fiber_trampoline(unsigned hi, unsigned lo)
+korb_fiber_run(CTX *const c)
 {
-    CTX *const c = (CTX *)(uintptr_t)(((uint64_t)hi << 32) | (uint64_t)lo);
     KorbFiberRep *const rep = c->vm->starting_fiber;
-    korb_sigmask_resume(c->vm, c->vm->sigmask_gen - 1);   /* the context was built with an older mask */
     rep->fstate = 1;                                  /* running */
     korb_value *const base = c->slots;                     /* proc.call(first resume's values) */
     base[0] = rep->proc;
@@ -133,8 +182,18 @@ korb_fiber_trampoline(unsigned hi, unsigned lo)
 #endif
     rep->raised = (r.state == KORB_RAISE) ? 1u : 0u;
     rep->transfer = (r.state == KORB_NORMAL || r.state == KORB_RAISE) ? r.value : KORB_NIL;
+    if (korb_fctx_on(c->vm)) korb_fctx_switch(&rep->fsp, *(void **)rep->resume_uctx);   /* never returns */
     if (rep->resumer_mask_gen != c->vm->sigmask_gen) korb_signal_park_pending(c->vm);
     swapcontext((ucontext_t *)rep->uctx, (ucontext_t *)rep->resume_uctx);  /* never returns */
+}
+static void korb_fiber_fentry(CTX *c) { korb_fiber_run(c); }
+/* ucontext's entry: CTX passed split across two int args */
+static void
+korb_fiber_trampoline(unsigned hi, unsigned lo)
+{
+    CTX *const c = (CTX *)(uintptr_t)(((uint64_t)hi << 32) | (uint64_t)lo);
+    korb_sigmask_resume(c->vm, c->vm->sigmask_gen - 1);   /* the context was built with an older mask */
+    korb_fiber_run(c);
 }
 
 /* A finished fiber gives back its stacks as soon as control is back in whoever switched into it; the rep itself
@@ -316,10 +375,15 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
     if (prev == NULL) { c->vm->main_slots = s_slots; c->vm->main_slots_top = slots; c->vm->main_slots_hw = s_hw; }
     else { prev->vslots_top = slots; prev->vslots_hw = s_hw; }
 
+    const bool fast = korb_fctx_on(c->vm);
     ucontext_t here;
-    rep->resume_uctx = &here;
+    void *here_sp = NULL;
+    rep->resume_uctx = fast ? (void *)&here_sp : (void *)&here;
     rep->resumer = prev;
-    if (rep->fstate == 0) {                            /* first resume → build context */
+    if (rep->fstate == 0 && fast) {
+        c->vm->starting_fiber = rep;
+        rep->fsp = korb_fctx_make(rep->cstack, korb_fiber_fentry, c);
+    } else if (rep->fstate == 0) {                     /* first resume → build context */
         getcontext((ucontext_t *)rep->uctx);
         ((ucontext_t *)rep->uctx)->uc_stack.ss_sp = rep->cstack;
         ((ucontext_t *)rep->uctx)->uc_stack.ss_size = KORB_FIBER_CSTACK_BYTES;
@@ -339,13 +403,14 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
 
     const uint32_t mask_gen = c->vm->sigmask_gen;
     rep->resumer_mask_gen = mask_gen;
-    if (rep->mask_gen != mask_gen) korb_signal_park_pending(c->vm);   /* its saved mask predates a trap */
+    if (!fast && rep->mask_gen != mask_gen) korb_signal_park_pending(c->vm);   /* its saved mask predates a trap */
     korb_scope_stacks_swap(c, &rep->ss);               /* the fiber's own $!, save stacks and $~ while it runs */
     { korb_value *const tc = korb_re_tilde_cell(c); const korb_value t = *tc; *tc = rep->tilde; rep->tilde = t; }
     /* the generator sinks live on each fiber's C stack: an `each` driven inside
      * the fiber (external enumeration) must not chain onto the resumer's */
     { struct korb_gen_sink *const g = c->vm->gen_sink; c->vm->gen_sink = rep->gen_sink; rep->gen_sink = g; }
-    swapcontext(&here, (ucontext_t *)rep->uctx);       /* === into the fiber === */
+    if (fast) korb_fctx_switch(&here_sp, rep->fsp);    /* === into the fiber === */
+    else swapcontext(&here, (ucontext_t *)rep->uctx);
     if (rep->fstate == 3) rep->vslots_hw = c->slots_high_water;   /* what it used: cleared when its stack is reused */
     korb_sigmask_resume(c->vm, mask_gen);
     korb_scope_stacks_swap(c, &rep->ss);
@@ -749,8 +814,11 @@ korb_fiber_suspend(CTX *c, korb_value *slots, KorbFiberRep *const rep)
     rep->vcarry_base = c->carry_base; rep->vcarry_line_bits = c->carry_line_bits;
     const uint32_t mask_gen = c->vm->sigmask_gen;
     rep->mask_gen = mask_gen;
-    if (rep->resumer_mask_gen != mask_gen) korb_signal_park_pending(c->vm);
-    swapcontext((ucontext_t *)rep->uctx, (ucontext_t *)rep->resume_uctx);  /* === out === */
+    if (korb_fctx_on(c->vm)) korb_fctx_switch(&rep->fsp, *(void **)rep->resume_uctx);   /* === out === */
+    else {
+        if (rep->resumer_mask_gen != mask_gen) korb_signal_park_pending(c->vm);
+        swapcontext((ucontext_t *)rep->uctx, (ucontext_t *)rep->resume_uctx);
+    }
     korb_sigmask_resume(c->vm, mask_gen);
     /* === resumed: resume() restored c->slots to ours === */
     rep->fstate = 1;

@@ -2267,6 +2267,9 @@ static RESULT korb_enum_redesc(CTX *c, korb_value *slots, korb_ref self, RESULT 
     slots[1] = UNWRAP(korb_enum_desc_args(c, slots + 1, KORB_REF_GET(self), meth, a));
     KorbEnumerator *const e = VAL2ENUM(slots[0]);
     ARO_STORE(c, e, (korb_value *)(uintptr_t)&e->desc, slots[1]);
+    const korb_value sm = ID2SYM(korb_intern_lit(c->vm, "@__src_meth", 11));
+    if (SYMBOL_P(korb_ivar_get(c, slots[0], sm)))   /* built by the prelude's to_enum: its #inspect reads this name */
+        CHECK(korb_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), sm, ID2SYM(korb_intern(c->vm, meth, (uint32_t)strlen(meth)))));
     return RESULT_OK(slots[0]);
 }
 

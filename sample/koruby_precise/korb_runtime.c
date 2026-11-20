@@ -8010,7 +8010,7 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
         klass = KORB_REF_GET(self);                     /* to_str dispatch may have moved the class (self is rooted) */
     }
     slots[0] = klass;                                    /* root class across allocs */
-    korb_warn_serious_redef(c, slots + 1, slots[0], mid);   /* redefining __send__ / __id__ / object_id */
+    korb_warn_serious_redef_link(c, slots + 1, slots[0], mid, a.p + KORB_FLINK_OFF);   /* redefining __send__ / __id__ / object_id */
     klass = slots[0];                                    /* re-read: the warning is Ruby (Warning.warn) */
     /* An explicit 2nd argument wins over a block (CRuby): `define_method(:x, pr) { }`
      * defines pr, not the block. */
@@ -9054,7 +9054,7 @@ korb_class_def_attr(CTX *c, korb_value klass, uint32_t mid, uint32_t ivar_sym, i
      * binds its SD.  Without one a writer went through korb_dispatch_method
      * (Struct setters 3.7x CRuby, ruby-bench structaset). */
     struct korb_node_unit *const pu = korb_node_unit_begin_owned(c->vm->node_arena, 0);   /* kept by this entry (korb_node_gc_method) */
-    NODE *const entry = is_writer ? ALLOC_node_ivar_set(c->vm->node_arena, -2, ivar_sym, ALLOC_node_lget(c->vm->node_arena, -1))
+    NODE *const entry = is_writer ? ALLOC_node_ivar_set(c->vm->node_arena, -2, ivar_sym, ALLOC_node_lget(c->vm->node_arena, -1), 0)
                                   : ALLOC_node_ivar_get(c->vm->node_arena, -1, ivar_sym);
     korb_node_unit_end(c->vm->node_arena, pu);
     code_repo_add(is_writer ? "attr_writer" : "attr_reader", entry, true);
@@ -9093,6 +9093,32 @@ korb_warn_serious_redef(CTX *c, korb_value *slots, korb_value klass, uint32_t mi
     /* __send__ / __id__ are BasicObject's (the former has no table entry here); object_id is Kernel's */
     if (mid == vm->mid_object_id && KORB_CLASS_P(klass) && korb_class_find_method(klass, mid, NULL) == NULL) return;
     korb_warn_serious(c, slots, mid, false);
+}
+
+static bool korb_caller_pos(CTX *c, const korb_value *link, uint32_t *file_sym, uint32_t *line);
+void
+korb_warn_serious_redef_link(CTX *c, korb_value *slots, korb_value klass, uint32_t mid, const korb_value *const link)
+{
+    const struct korb_vm *const vm = c->vm;
+    if (LIKELY(mid != vm->mid___send__ && mid != vm->mid___id__ && mid != vm->mid_object_id)) return;
+    if (mid == vm->mid_object_id && KORB_CLASS_P(klass) && korb_class_find_method(klass, mid, NULL) == NULL) return;
+    uint32_t fs = 0, ln = 0;
+    if (link != NULL && korb_caller_pos(c, link, &fs, &ln) && fs != 0)
+        korb_warn_at(c, slots, korb_sym_name(vm, fs), ln, "redefining '%s' may cause serious problems", korb_sym_name(vm, mid));
+    else
+        korb_warn_serious(c, slots, mid, false);
+}
+void
+korb_warn_serious_redef_node(CTX *c, korb_value *slots, korb_value klass, uint32_t mid, const struct Node *const where)
+{
+    const struct korb_vm *const vm = c->vm;
+    if (LIKELY(mid != vm->mid___send__ && mid != vm->mid___id__ && mid != vm->mid_object_id)) return;
+    if (mid == vm->mid_object_id && KORB_CLASS_P(klass) && korb_class_find_method(klass, mid, NULL) == NULL) return;
+    uint32_t fs = 0, ln = 0;
+    if (where != NULL && korb_get_srcloc(c->vm, where, &fs, &ln) && fs != 0)
+        korb_warn_at(c, slots, korb_sym_name(vm, fs), ln, "redefining '%s' may cause serious problems", korb_sym_name(vm, mid));
+    else
+        korb_warn_serious(c, slots, mid, false);
 }
 
 /* Install an undef tombstone for `mid` on `k` (owner `cls`). */
@@ -19310,7 +19336,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "__each_orig", korb_m_enum_each, -1);   /* prelude Enumerator#each falls back to this */
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "__inspect_orig", korb_m_enum_inspect, 0);  /* ditto for #inspect */
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "map", korb_m_enum_map, 0);
-    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "collect", korb_m_enum_map, 0);
+    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "collect", korb_m_enum_collect, 0);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "with_index", korb_m_enum_with_index, -1);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "each_with_index", korb_m_enum_with_index, 0);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "with_object", korb_m_enum_with_object, -1);
@@ -19326,8 +19352,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "drop", korb_m_enum_drop, 1);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "drop_while", korb_m_enum_drop_while, 0);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "select", korb_m_enum_select, 0);
-    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "find_all", korb_m_enum_select, 0);   /* find_all is an alias for select (lazy-aware) */
-    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "filter", korb_m_enum_select, 0);
+    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "find_all", korb_m_enum_find_all, 0);   /* aliases of select: a Lazy shows the name it was called by */
+    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "filter", korb_m_enum_filter, 0);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "reject", korb_m_enum_reject, 0);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "filter_map", korb_m_enum_filter_map, 0);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "take_while", korb_m_enum_take_while, 0);
@@ -23582,6 +23608,12 @@ korb_bi_complex(CTX *c, korb_value *slots, korb_slice args)
     return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Complex", korb_coerce_name(c, KORB_SLICE_GET(args, 0)));
 }
 
+/* a heap value whose #inspect is Ruby code (a subclass of Array / Hash / String that defines it) */
+static bool korb_inspect_ruby_p(CTX *c, const korb_value v) {
+    if (!AROH_IS_GC_OBJECT(v)) return false;
+    const struct korb_method *const m = korb_class_find_method(korb_dispatch_class(c, v), korb_intern_lit(c->vm, "inspect", 7), NULL);
+    return m != NULL && m->kind == KORB_METHOD_ISEQ && !m->core;   /* the prelude's are the C printer's job */
+}
 static RESULT
 korb_bi_p(CTX *c, korb_value *slots, korb_slice args)
 {
@@ -23599,7 +23631,7 @@ korb_bi_p(CTX *c, korb_value *slots, korb_slice args)
         /* user-class instance → honour a (possibly user-defined) #inspect via
          * dispatch; the default Object#inspect yields the same "#<Class>" form as
          * korb_fprint_inspect, so non-overriding objects are unaffected. */
-        if (KORB_OBJECT_P(v) && !KORB_OBJ_MAIN_P(v)) {
+        if ((KORB_OBJECT_P(v) && !KORB_OBJ_MAIN_P(v)) || (!KORB_OBJECT_P(v) && korb_inspect_ruby_p(c, v))) {
             slots[0] = v;
             RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) { fclose(ms); free(buf); return r; }
@@ -27261,8 +27293,9 @@ __attribute__((noinline)) bool korb_eq_needs_send_slow(korb_value v) { return ko
 /* node_ivar_set past its hit and cached transition (sdi22): korb_ivar_set + cache refill, a class's own @ivar, side
  * storage, frozen immediates.  One copy for every site; `selfp` is the site's self slot (rooted). */
 __attribute__((noinline)) RESULT
-korb_ivar_set_alt(CTX *c, korb_value *slots, korb_value *selfp, uint32_t name, korb_value val, struct korb_ivcache *ic)
+korb_ivar_set_alt(CTX *c, korb_value *slots, korb_value *selfp, uint32_t name, korb_value val, struct korb_ivcache *ic, const uint32_t line)
 {
+    KORB_CHECK_FROZEN_AT(c, slots, *selfp, line);   /* the site's line in the FrozenError's frame */
     if (LIKELY(KORB_OBJECT_P(*selfp))) {
         const KorbObject *const o = VAL2OBJ(*selfp);
         const uint32_t before = o->shape_id;
@@ -27288,7 +27321,7 @@ korb_ivar_set_alt(CTX *c, korb_value *slots, korb_value *selfp, uint32_t name, k
     }
     if (AROH_IS_GC_OBJECT(*selfp))   /* class / exception / container / heap object → side storage (cold) */
         return korb_ivar_set(c, slots, KORB_REF_AT(selfp), ID2SYM(name), val);
-    return korb_raise_frozen(c, slots, *selfp);   /* immediates are frozen (CRuby's FrozenError) */
+    return korb_raise_frozen_at(c, slots, *selfp, line);   /* immediates are frozen (CRuby's FrozenError) */
 }
 
 #include "korb_send.c"   /* the send / call / invoke / super paths, grouped by call relation */

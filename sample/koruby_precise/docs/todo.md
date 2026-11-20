@@ -25,13 +25,10 @@ rubyspec 由来の「残り」は、本物の mspec の全体実行が 32,548 �
   エンコーディングが ASCII 互換かを vm なしで知る手（String のヘッダに印を持つ、など）が要る（下の 2026-11-11 の項目と同じもの）。
 - 2026-11-20 に直したもの（done.md）: Rational と NaN の比較、Rational と実数の Complex の比較、Complex.polar の軸の上の角度。
 
-## 未: Fiber の切り替えが遅い (2026-11-20)
-
-捨てたクラス・Fiber・スレッドが残る形（定数の表・差し替えた def・Fiber・スレッドの rep・refine / def ブロックの表）は 2026-11-20 に全部直した（done.md）。残り:
-- **Fiber の resume ⇄ yield が CRuby の約 8 倍遅い**（sp4、20 万往復で 0.152 s 対 0.018〜0.020 s。trials/2026-11-20-koruby-fiber-stack-pool）。
-  切り替えは swapcontext で、1 回ごとに rt_sigprocmask が出る（CRuby は自前の切り替え）。原因の裏は取っていない。
-  生成（Fiber.new + resume）は 2026-11-20 にスタックの使い回しで 3.2〜3.4 s → 0.47 s（CRuby 0.34 s）にした（done.md）。残る 1 個あたりの
-  rt_sigprocmask 4 回・rt_sigtimedwait 1 回（新しい Fiber の mask_gen が 0 で始まる）・mprotect 1 回も同じ節。
+## 未: Fiber の残り (2026-11-20)
+切り替え（自前、x86_64）とスタックの使い回しは 2026-11-20 に入れた（done.md）。残り:
+- スレッドの切り替えは ucontext のまま（切り替えごとに rt_sigprocmask）。
+- CET のシャドウスタックが有効な環境では Fiber も ucontext に戻る（arch_prctl ARCH_SHSTK_STATUS を見る）。
 - 探し方: trials/2026-11-19-koruby-node-arena/src/leak/class_features*.rb（形ごとに 300 回作って捨て、GC 後の Module の数の増分を見る）。
 
 ## 未: 特異クラスが増え続け、ObjectSpace.each_object(Module) が遅くなる (2026-11-05)
@@ -597,7 +594,7 @@ fstring の表は 2026-11-20 に弱参照になった（done.md）。CRuby の H
 - Thread.handle_interrupt の :on_blocking と、IO への書き出しを配送点にすること（test_thread 2 件）。
 - Enumerator::Lazy#inspect: C の演算の連なり（map / select / take(n) / grep …）は 10/21 に CRuby の入れ子の形にした。残り:
   `"foo".each_char.lazy` が `#<Enumerator::Lazy: ["f", "o", "o"]>`（korb_lazy_new が受け手を写した配列だけを持つ）、
-  prelude の Lazy.new で作る with_index / zip / flat_map.uniq は source が Proc に見える、別名（collect / filter）は元の名前で出る。
+  prelude の Lazy.new で作る with_index / zip / flat_map.uniq は source が Proc に見える（別名の名前は 2026-11-20 に直した）。
   lazy.to_enum(:take_while / :drop_while) のブロック無しの細部も違う（test_lazy_enumerator）。
 - 継承順に 2 回出るモジュール（C と SC の両方に prepend した M）の 2 回目の Method を #call すると、中の super が 1 回目の位置から辿る
   （`SC.new.method(:m).super_method.super_method.call` が CRuby は [:M, :C]、koruby は [:M, :SC, :M, :C]）。#super_method の連なり自体は
@@ -1011,8 +1008,8 @@ for は obj.each にブロックを渡して回す（korb_for_each）。範囲�
 - Monitor#mon_exit を所有者以外が呼ぶと、CRuby は 'Thread::Monitor#exit' 1 段、koruby は 'Monitor#mon_check_owner' と '#exit' の 2 段。
 
 ## 未: `[]` まわりの小さな互換差 (2026-10-04)
-- Hash の既定値ブロックが `h[:x]` の中で raise したとき、backtrace_locations に CRuby に無い `Hash#[]` の C フレームが 1 段多い（[1, 3, 3] vs [1, 3]）。
-  （行番号 0 になっていた不具合は ea2307d7 の次の commit で修正: korb_cfunc_ic_call が flink 用の関数に生の行番号を渡していた）
+- Hash の既定値ブロックが `h[:x]` の中で raise したとき、backtrace に CRuby に無い `Hash#[]` の C フレームが 1 段多い（CRuby は `h[k]` の形
+  だけ opt_aref で段を積まない。`send(:[])` / `method(:[]).call` では積む）。
 
 ## 未: Hash の索引を作り直すと、挿入後に中身を変えた Array のキーがまた引ける (2026-10-06)
 - `s = {}; ks = (0...20).map { [_1] }; ks.each { s[_1] = 1 }; ks[3] << 9; 30.times { s[[_1, _1]] = _1 }; p s[[3, 9]]` が CRuby nil・koruby 1

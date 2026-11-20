@@ -594,6 +594,7 @@ node_massign_het(CTX *c, NODE *n, korb_value *slots, void *descs, uint32_t nt, i
           case 0: slots[d[i].data] = v; break;                              /* local */
           case 1:                                                            /* @ivar */
             slots[2] = v;                                                    /* root across alloc (slots[1] keeps the coerced Array) */
+            KORB_CHECK_FROZEN_AT(c, slots + 3, slots[self_off], korb_flink_line(flink));   /* the statement's line in the FrozenError */
             CHECK(korb_ivar_set(c, slots + 3, KORB_REF_AT(&slots[self_off]), ID2SYM((uint32_t)d[i].data), slots[2]));
             break;
           case 2: korb_const_define(c, (uint32_t)d[i].data, v); break;       /* CONST */
@@ -2131,7 +2132,7 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
         const uint8_t saved_vis = VAL2CLASS(slots[0])->cur_visibility;
         if (nested) VAL2CLASS(slots[0])->cur_visibility = 0;
         else if (main_priv) VAL2CLASS(slots[0])->cur_visibility = 1;
-        korb_warn_serious_redef(c, slots + 1, slots[0], mid);   /* redefining __send__ / __id__ / object_id */
+        korb_warn_serious_redef_node(c, slots + 1, slots[0], mid, body);   /* redefining __send__ / __id__ / object_id */
         struct korb_redef_msg rm;
         korb_warn_method_redef_def(c, &rm, slots[0], mid, body);
         korb_class_def_method(c, slots[0], mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, locals_cnt, uses_block, (struct Node **)opt_defaults, kw_info, param_info, locals_info);
@@ -2180,7 +2181,7 @@ node_singleton_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *b
     slots[0] = sing;                                     /* park: the check formats the receiver */
     { RESULT fr = korb_check_def_frozen(c, slots + 1, slots[0]); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* `obj.singleton_class.freeze` */
     sing = slots[0];
-    korb_warn_serious_redef(c, slots + 1, slots[0], mid);
+    korb_warn_serious_redef_node(c, slots + 1, slots[0], mid, body);
     struct korb_redef_msg rm;
     korb_warn_method_redef_def(c, &rm, slots[0], mid, body);
     sing = slots[0];
@@ -2343,6 +2344,7 @@ node_attr(CTX *c, NODE *n, korb_value *slots, int32_t self_off, void *descs, uin
     if (!korb_get_srcloc(c->vm, n, &def_fs, &def_ln)) def_fs = 0;
     for (uint32_t i = 0; i < count; i++) {
         /* re-read self each round: the method_added hook is Ruby code and may move the class */
+        if (!d[i].is_writer) korb_warn_serious_redef_node(c, slots, slots[self_off], d[i].mid, n);
         struct korb_redef_msg rm;
         korb_warn_method_redef_frame(c, &rm, slots[self_off], d[i].mid, &slots[self_off + 1], line);
         struct korb_method *const dm = korb_class_def_attr(c, slots[self_off], d[i].mid, d[i].ivar, d[i].is_writer);
@@ -4973,7 +4975,7 @@ node_ivar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, uint32_t nam
 }
 
 NODE_DEF
-node_ivar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, uint32_t name@sym, korb_value val@child, struct korb_ivcache *ic@ref)
+node_ivar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, uint32_t name@sym, korb_value val@child, struct korb_ivcache *ic@ref, uint32_t line)
 {
     (void)n;
     /* an unfrozen instance: the type and FROZEN in one compare of the flags (EXPERIMENT IVFLAGS) */
@@ -4994,7 +4996,7 @@ node_ivar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, uint32_t nam
             return RESULT_OK(val);
         }
     }
-    return korb_ivar_set_alt(c, slots, &slots[self_off], name, val, ic);   /* refill, class / other selves: shared (sdi22) */
+    return korb_ivar_set_alt(c, slots, &slots[self_off], name, val, ic, line);   /* refill, class / other selves: shared (sdi22) */
 }
 
 /* `@x += v` / `@x -= v`.  The three-node form (ivar_get, plus, ivar_set) pays

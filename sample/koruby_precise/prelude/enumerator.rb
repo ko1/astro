@@ -514,9 +514,10 @@ class Enumerator::Lazy
   # Lazy.instance_methods(false) reports, and why Lazy#grep takes exactly one
   # argument).  koruby registers them on Enumerator, so re-expose them here as
   # forwarding wrappers — one extra frame per *chain build*, not per element.
-  def map(&blk) = super
+  # an alias's chain shows the name it was called by (#inspect): Enumerator has an entry per name
+  def map(&blk) = __callee__ == :map ? super : ::Enumerator.instance_method(__callee__).bind_call(self, &blk)
   alias collect map                          # CRuby: the same UnboundMethod, not a copy
-  def select(&blk) = super
+  def select(&blk) = __callee__ == :select ? super : ::Enumerator.instance_method(__callee__).bind_call(self, &blk)
   alias filter select
   alias find_all select
   def reject(&blk) = super
@@ -532,7 +533,7 @@ class Enumerator::Lazy
     raise ArgumentError, "tried to call lazy flat_map without a block" unless blk
     # CRuby flattens an Array, and anything that answers BOTH #each and #force
     # (i.e. another lazy); everything else is one element.
-    __lazy_gen(nil, [:flat_map]) do |y|
+    __lazy_gen(nil, [__callee__]) do |y|
       each do |x|
         r = blk.call(x)
         # koruby registers the lazy ops on Enumerator itself, so a PLAIN
@@ -759,10 +760,11 @@ class Enumerator::Lazy
   end
   # lazy_with_index: the value and its index go on as one [v, i]; with a block,
   # the block sees each pair and the value passes through unchanged
-  def with_index(offset = 0, &b)
+  def with_index(offset = 0, &b) = __lazy_with_index(:with_index, offset, &b)
+  private def __lazy_with_index(name, offset, &b)
     off = offset.nil? ? 0 : __wi_offset(offset)
     src = self
-    __lazy_gen(-> { src.size }, [:with_index, offset]) do |y|
+    __lazy_gen(-> { src.size }, [name, offset]) do |y|
       i = off
       src.each do |*vs|
         v = vs.size <= 1 ? vs[0] : vs
@@ -776,7 +778,7 @@ class Enumerator::Lazy
       end
     end
   end
-  def each_with_index(&b) = with_index(0, &b)
+  def each_with_index(&b) = __lazy_with_index(:each_with_index, 0, &b)   # chained as each_with_index(0) (#inspect)
 
   def cycle(n = nil, &b)
     return super if b

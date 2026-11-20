@@ -3,6 +3,20 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-20 に入れたもの: Fiber の切り替えでシグナルマスクに触らない
+
+swapcontext は切り替えのたびに rt_sigprocmask を出す（10 万往復で 20 万回、時間の約半分がカーネル）。x86_64 Linux では callee-saved レジスタ・rsp・
+MXCSR / x87 制御語だけを入れ替える自前の切り替え（korb_fctx_switch、builtins/fiber.c）にした。マスクは vm->sigmask が持ち、切り替えで変わらない。
+CET のシャドウスタックが有効なとき・KORUBY_FIBER_UCONTEXT=1 のときは ucontext のまま。sp4 で resume ⇄ yield 20 万往復 0.154 → 0.014 s（CRuby 0.018）、
+Fiber.new + resume 0.47 → 0.156 s（CRuby 0.34）。trials/2026-11-20-koruby-fiber-stack-pool。試験 t/hand/fiber_switch_fpctl_1120.rb。
+
+## 2026-11-20 に入れたもの: 小さな互換差（Kernel#p・警告の位置・ivar の行・Lazy の別名・each_entry）
+- `p` が Array / Hash / String のサブクラスの、利用者が書いた #inspect を呼ぶ（prelude の #inspect は従来どおり C の表示。t/hand/p_builtin_subclass_inspect_1120.rb）。
+- 「redefining 'object_id' may cause serious problems」に位置（def / attr の行、attr_reader / attr_accessor / define_method でも出す。t/hand/serious_warn_pos_1120.rb）。
+- 凍ったオブジェクトへの `@x = v`（多重代入も）の FrozenError の段に行番号（node_ivar_set に line。t/hand/ivar_set_frozen_line_1120.rb）。
+- Lazy の collect / filter / find_all / collect_concat / each_with_index が #inspect で呼んだ名前を出す（t/hand/lazy_alias_inspect_1120.rb）。
+- `{a: 1}.each_entry.inspect` が `:each` と出ていた（prelude の to_enum が覚えた名前を korb_enum_redesc が直していなかった）。
+
 ## 2026-11-20 に入れたもの: fstring の表を弱参照に
 
 `-str`・JSON.parse のキー・Symbol#name が入る表（vm->fstr_vals）は根で、増える一方だった。`-"key-#{i}…"` 100 万回で 245 MB（CRuby 21 MB）、

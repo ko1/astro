@@ -609,7 +609,8 @@ typedef struct KorbFiberRep {
     korb_value proc;                      /* the block as a Proc (root): its env is closed, so the fiber can run
                                       * after the creating method returned */
     void  *uctx;                     /* ucontext_t * (fiber's saved context) */
-    void  *resume_uctx;              /* ucontext_t * to switch back to on yield */
+    void  *resume_uctx;              /* ucontext_t * to switch back to on yield (korb_fctx: the resumer's saved rsp cell) */
+    void  *fsp;                      /* korb_fctx: its saved rsp while it is not running */
     void  *cstack;                   /* malloc'd native stack for the fiber */
     struct korb_scope_stacks ss;     /* its scope save stacks while it is not running */
     korb_value tilde;                     /* its `$~` while it is not running (root; nil at start) */
@@ -1738,6 +1739,7 @@ struct korb_vm {
     uint32_t sig_armed;                /* bit s: untrapped, raises SignalException when it arrives during a sleep */
     uint32_t sig_caught;               /* bit s: reaped (during a sleep / from another thread), for the main thread to deliver */
     sigset_t sigmask;                  /* the blocked set: swapcontext restores a stale one, so resumers re-apply it */
+    uint8_t  fctx_mode;                /* fiber switches: 0 not decided, 1 korb_fctx_switch, 2 ucontext (a shadow stack is on) */
     uint32_t sigmask_gen;              /* bumped whenever sigmask changes */
     bool     sig_blocked_any;          /* a deliverable signal has been blocked (ever): until then none can be pending to reap */
     bool     sig_reap_force;           /* korb_kill_self's own short block: reap even though sigmask says none */

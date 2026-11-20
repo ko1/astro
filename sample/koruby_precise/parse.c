@@ -1105,7 +1105,7 @@ bake_ivar_get(struct kp_ctx *tc, uint32_t name)
 static NODE *
 bake_ivar_set(struct kp_ctx *tc, uint32_t name, NODE *val)
 {
-    NODE *n = ALLOC_node_ivar_set(tc->na, -1 - tc->chain, name, val);
+    NODE *n = ALLOC_node_ivar_set(tc->na, -1 - tc->chain, name, val, kp_cur_line(tc));
     bake_add(tc, &n->u.node_ivar_set.self_off);
     return n;
 }
