@@ -1537,6 +1537,8 @@ struct korb_vm {
     uint32_t file_locals_cnt, file_locals_cap;
     const struct korb_locals_info **eval_locals;   /* an eval string's own locals, by KORB_FID_EVAL_LOCALS */
     uint32_t eval_locals_cnt, eval_locals_cap;
+    uint32_t *eval_locals_epoch;      /* the last major GC that saw a frame / env with this number */
+    uint32_t *eval_locals_free; uint32_t eval_locals_nfree, eval_locals_free_cap;
     struct korb_shtrans_ent { uint32_t shape, sym, child; } *shtrans;   /* (shape, ivar) → child shape (korb_shape_transition) */
     uint32_t time_iv[3];        /* @__t / @__ns / @__subns: interned once (every Time method reads them) */
     bool num_to_f_redefined;        /* Integer#to_f / Rational#to_f reopened: Math sends it (rb_to_float's basic_to_f_p) */
@@ -2373,6 +2375,9 @@ bool korb_node_dead_p(const void *p);
 struct Node *korb_node_dead_dummy(void);
 void korb_node_gc_purge(CTX *c);
 bool korb_node_gc_allowed(const CTX *c);
+uint32_t korb_node_gc_epoch(void);
+void korb_eval_locals_mark(CTX *c, uint32_t ix);
+void korb_eval_locals_sweep(CTX *c);
 void *korb_node_unit_alloc(size_t size);
 void code_repo_purge_dead(uint32_t floor);
 void code_repo_window(bool open);

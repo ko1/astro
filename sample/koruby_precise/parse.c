@@ -2545,7 +2545,7 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
                 }
                 req_cnt = loc;
                 if (ps->optionals.size) {
-                    opt_defaults = malloc(sizeof(struct Node *) * ps->optionals.size);
+                    opt_defaults = korb_node_unit_alloc(sizeof(struct Node *) * ps->optionals.size);
                     if (!opt_defaults) abort();
                     for (uint32_t j = 0; j < ps->optionals.size; j++) {
                         const pm_optional_parameter_node_t *op = (const pm_optional_parameter_node_t *)ps->optionals.nodes[j];
@@ -2553,7 +2553,7 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
                          * spec below names each optional's own local (0x01 <local> <default>) */
                         if (!needs_spec && lvar_index(tc, (const pm_node_t *)op, op->name) != loc &&
                             !(dup_us && kp_param_repeated_before(tc, ps, (const pm_node_t *)op, op->name)))
-                            { free(opt_defaults); pop_frame(tc);   /* skip this block, don't abort the file */
+                            { pop_frame(tc);   /* skip this block, don't abort the file */
                               return kp_unsupported(tc, (const pm_node_t *)op, "block optional parameter slot ordering"); }
                         opt_defaults[j] = transduce(tc, op->value);   /* default runs in block scope */
                         loc++;
@@ -3148,7 +3148,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
             }
             if (all_syms) {
                 uint32_t count = (uint32_t)argc * (mode == 2 ? 2u : 1u);
-                struct korb_attr_desc *descs = malloc(sizeof(*descs) * count);
+                struct korb_attr_desc *descs = korb_node_unit_alloc(sizeof(*descs) * count);
                 if (!descs) abort();
                 uint32_t di = 0;
                 for (size_t i = 0; i < argc; i++) {
@@ -3156,7 +3156,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
                     const char *bn = (const char *)pm_string_source(&sn->unescaped);
                     size_t blen = pm_string_length(&sn->unescaped);
                     char buf[256];
-                    if (blen + 2 >= sizeof(buf)) { free(descs); return kp_unsupported(tc, (const pm_node_t *)cn, "attr name too long"); }
+                    if (blen + 2 >= sizeof(buf)) return kp_unsupported(tc, (const pm_node_t *)cn, "attr name too long");
                     buf[0] = '@'; memcpy(buf + 1, bn, blen);                 /* "@name" */
                     uint32_t ivar = korb_intern(tc->c->vm, buf, blen + 1);
                     uint32_t rmid = korb_intern(tc->c->vm, bn, blen);        /* "name" */
@@ -4102,7 +4102,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
             }
         }
         if (opt_cnt) {
-            opt_defaults = malloc(sizeof(struct Node *) * opt_cnt);
+            opt_defaults = korb_node_unit_alloc(sizeof(struct Node *) * opt_cnt);
             if (!opt_defaults) abort();
             for (uint32_t j = 0; j < opt_cnt; j++) {
                 const pm_optional_parameter_node_t *op =
@@ -4110,7 +4110,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
                 if (lvar_index(tc, (const pm_node_t *)op, op->name) != req_cnt + j
                     && !has_destructured                        /* a `(a, b)` param shifts every later local */
                     && kp_cid_cstr(tc, op->name)[0] != '_') {   /* non-`_` repeat: unsupported (see required-param note) */
-                    pop_frame(tc); free(opt_defaults);
+                    pop_frame(tc);
                     return kp_unsupported(tc, (const pm_node_t *)op, "repeated parameter name");
                 }
                 /* default expr runs in method scope at the body cursor (chain 0) */
@@ -4168,7 +4168,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
         pm_constant_id_t cid = ((const pm_required_parameter_node_t *)p)->name;
         if (lvar_index(tc, p, cid) != post_base + i && !post_destructured
             && kp_cid_cstr(tc, cid)[0] != '_') {   /* non-`_` repeat: unsupported (see required-param note) */
-            pop_frame(tc); free(opt_defaults);
+            pop_frame(tc);
             return kp_unsupported(tc, p, "repeated parameter name");
         }
     }
@@ -5617,7 +5617,7 @@ kp_note_file_locals(struct kp_ctx *tc, const uint32_t *const syms, const uint32_
     for (uint32_t i = 0; i < n; i++) li->names[i] = syms[i];
     const uint32_t fsym = korb_intern(vm, tc->fname, (uint32_t)strlen(tc->fname));
     for (uint32_t i = 0; i < vm->file_locals_cnt; i++)
-        if (vm->file_locals[i].fsym == fsym) { vm->file_locals[i].li = li; return; }   /* loaded again */
+        if (vm->file_locals[i].fsym == fsym) { free((void *)vm->file_locals[i].li); vm->file_locals[i].li = li; return; }   /* loaded again: readers look the file up each time */
     if (vm->file_locals_cnt == vm->file_locals_cap) {
         const uint32_t cap = vm->file_locals_cap ? vm->file_locals_cap * 2 : 16;
         struct korb_file_locals *const nt = realloc(vm->file_locals, sizeof *nt * cap);
@@ -5843,7 +5843,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         const pm_program_node_t *pn = (const pm_program_node_t *)node;
         /* expose the toplevel local-name table (for TOPLEVEL_BINDING). */
         koruby_toplevel_local_cnt = (uint32_t)pn->locals.size;
-        uint32_t *tl_syms = koruby_toplevel_local_cnt ? malloc(sizeof(uint32_t) * koruby_toplevel_local_cnt) : NULL;
+        uint32_t *tl_syms = koruby_toplevel_local_cnt ? korb_node_unit_alloc(sizeof(uint32_t) * koruby_toplevel_local_cnt) : NULL;   /* readers copy the names */
         for (uint32_t i = 0; i < koruby_toplevel_local_cnt; i++)
             tl_syms[i] = kp_intern_cid(tc, pn->locals.ids[i]);
         koruby_toplevel_local_syms = tl_syms;

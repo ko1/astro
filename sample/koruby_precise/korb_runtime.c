@@ -8567,7 +8567,9 @@ korb_dm_entry_of(struct korb_vm *vm, NODE *const iseq, const bool bind)
         if (oe->body == iseq && oe->dm != NULL && oe->dm->u.node_dm_entry.params_cnt == np && oe->dm->u.node_dm_entry.locals_cnt == nl)
             return oe->dm;
     }
+    struct korb_node_unit *const pu = korb_node_unit_reopen(iseq);
     NODE *const e = ALLOC_node_dm_entry(iseq, np, nl);
+    korb_node_unit_restore(pu);
     code_repo_add("dm_entry", e, true);
     if (bind) korb_synth_node_ready(vm, e);
     korb_optent_grow(vm);
@@ -8583,6 +8585,7 @@ extern const struct NodeKind kind_node_lit;   /* node_alloc.c */
 struct Node *
 korb_kwd_entry_build(const struct korb_kw_info *kw, struct Node *body, uint32_t params_cnt, uint32_t locals_cnt, uint32_t flags)
 {
+    struct korb_node_unit *const pu = korb_node_unit_reopen(body);
     NODE *b = body;
     for (int lit = 0; lit < 2; lit++)
         for (uint32_t j = kw->count; j-- > 0; ) {
@@ -8590,7 +8593,9 @@ korb_kwd_entry_build(const struct korb_kw_info *kw, struct Node *body, uint32_t 
             if ((d->head.kind == &kind_node_lit) == (lit == 1))
                 b = ALLOC_node_seq(ALLOC_node_lset((int32_t)kw->entries[j].slot - (int32_t)locals_cnt, d), b);
         }
-    return ALLOC_node_simple_entry(b, params_cnt, locals_cnt, flags);
+    NODE *const e = ALLOC_node_simple_entry(b, params_cnt, locals_cnt, flags);
+    korb_node_unit_restore(pu);
+    return e;
 }
 static struct Node *
 korb_kwd_entry_get(CTX *c, const struct korb_method *m, uint32_t uses_block)
@@ -8622,8 +8627,11 @@ korb_optent_rest_put(struct korb_vm *vm, const struct Node *body, struct Node **
 struct Node *
 korb_rest_entry_build(struct Node *body, uint32_t req_cnt, uint32_t argc, int32_t rest_slot, uint32_t locals_cnt, uint32_t flags)
 {
+    struct korb_node_unit *const pu = korb_node_unit_reopen(body);
     NODE *const b = ALLOC_node_seq(ALLOC_node_rest_pack(req_cnt, argc, rest_slot, locals_cnt), body);
-    return ALLOC_node_simple_entry(b, argc, locals_cnt, flags);
+    NODE *const e = ALLOC_node_simple_entry(b, argc, locals_cnt, flags);
+    korb_node_unit_restore(pu);
+    return e;
 }
 struct Node *
 korb_rest_entry_of(const struct korb_vm *vm, struct korb_method *m, uint32_t argc)
@@ -8631,7 +8639,11 @@ korb_rest_entry_of(const struct korb_vm *vm, struct korb_method *m, uint32_t arg
     if (m->kw_info != NULL || m->rest_slot < 0 || m->post_cnt != 0 || m->req_cnt != (uint32_t)m->params_cnt || m->no_block ||
         m->refine_set != KORB_NIL || argc < m->req_cnt || argc - m->req_cnt >= KORB_REST_ENTRIES) return NULL;
     const uint32_t k = argc - m->req_cnt;
-    if (m->rest_entries == NULL && (m->rest_entries = calloc(KORB_REST_ENTRIES, sizeof *m->rest_entries)) == NULL) return NULL;
+    if (m->rest_entries == NULL) {   /* in the body's unit: gone with it */
+        struct korb_node_unit *const pu = korb_node_unit_reopen(m->body);
+        m->rest_entries = korb_node_unit_alloc(KORB_REST_ENTRIES * sizeof *m->rest_entries);
+        korb_node_unit_restore(pu);
+    }
     if (m->rest_entries[k] == NULL) {
         NODE *e = NULL;
         if (vm->optent_cap != 0) {   /* the parser's own node: what the bake registered */
@@ -8656,7 +8668,9 @@ korb_kw_entry_get(CTX *c, const struct korb_method *m)
         if (oe->body == m->body && oe->kw != NULL) return oe->kw;
     }
     const struct korb_kw_info *const kw = (const struct korb_kw_info *)m->kw_info;
+    struct korb_node_unit *const pu = korb_node_unit_reopen(m->body);
     NODE *const e = ALLOC_node_simple_entry(m->body, (uint32_t)m->params_cnt + kw->count, m->locals_cnt, m->uses_backref);
+    korb_node_unit_restore(pu);
     code_repo_add("kw_entry", e, true);
     if (m->core) korb_synth_node_ready_core(c->vm, e); else korb_synth_node_ready(c->vm, e);
     korb_optent_kw_put(c->vm, m->body, e);
@@ -8676,7 +8690,9 @@ korb_blk_entry_get(CTX *c, const struct korb_method *m)
         const struct korb_optent *const oe = &c->vm->optent_tab[korb_optent_slot(c->vm, m->body)];
         if (oe->body == m->body && oe->blk != NULL) return oe->blk;
     }
+    struct korb_node_unit *const pu = korb_node_unit_reopen(m->body);
     NODE *const e = ALLOC_node_simple_entry(m->body, (uint32_t)m->params_cnt, m->locals_cnt, 4u);
+    korb_node_unit_restore(pu);
     code_repo_add("blk_entry", e, true);
     if (m->core) korb_synth_node_ready_core(c->vm, e); else korb_synth_node_ready(c->vm, e);
     korb_optent_blk_put(c->vm, m->body, e);
@@ -8699,17 +8715,20 @@ korb_opt_entries_build(CTX *c, const struct korb_method *m, uint32_t uses_block)
         if (oe->body == m->body) { c->vm->optent_hits++; return oe->es; }
     }
     c->vm->optent_builds++;
-    struct Node **const es = calloc(np - req + 1, sizeof *es);   /* argc = req .. np (np: all given, no default to set) */
-    if (es == NULL) return NULL;
+    struct korb_node_unit *const pu = korb_node_unit_reopen(m->body);
+    struct Node **const es = korb_node_unit_alloc((np - req + 1) * sizeof *es);   /* argc = req .. np (np: all given, no default to set) */
     for (uint32_t a = req; a <= np; a++) {
+        korb_node_unit_reopen(m->body);   /* korb_synth_node_ready below may parse or build elsewhere */
         NODE *b = m->body;
         for (uint32_t pi = np; pi-- > a; )
             b = ALLOC_node_seq(ALLOC_node_lset((int32_t)pi - (int32_t)m->locals_cnt, dflts[pi - req]), b);
         NODE *const e = ALLOC_node_simple_entry(b, a, m->locals_cnt, ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
         code_repo_add("opt_entry", e, true);
+        korb_node_unit_restore(pu);
         korb_synth_node_ready(c->vm, e);
         es[a - req] = e;
     }
+    korb_node_unit_restore(pu);
     return es;
 }
 void
@@ -8811,8 +8830,10 @@ korb_class_def_attr(CTX *c, korb_value klass, uint32_t mid, uint32_t ivar_sym, i
      * node_simple_entry.  Registered like a parsed body so the AOT store bakes /
      * binds its SD.  Without one a writer went through korb_dispatch_method
      * (Struct setters 3.7x CRuby, ruby-bench structaset). */
+    struct korb_node_unit *const pu = korb_node_unit_begin_owned(0);   /* kept by this entry (korb_node_gc_method) */
     NODE *const entry = is_writer ? ALLOC_node_ivar_set(-2, ivar_sym, ALLOC_node_lget(-1))
                                   : ALLOC_node_ivar_get(-1, ivar_sym);
+    korb_node_unit_end(pu);
     code_repo_add(is_writer ? "attr_writer" : "attr_reader", entry, true);
     korb_synth_node_ready(c->vm, entry);
     m->simple_entry = entry;
@@ -13633,18 +13654,50 @@ static korb_value
 korb_fid_with_eval_locals(struct korb_vm *const vm, const korb_value fid, const uint32_t *const syms, const uint32_t n)
 {
     if (n == 0 || vm->eval_locals_cnt >= 0x7ffffffu) return fid;
-    struct korb_locals_info *const li = malloc(sizeof *li + sizeof(uint32_t) * n);   /* immortal, as the AST is */
+    struct korb_locals_info *const li = malloc(sizeof *li + sizeof(uint32_t) * n);   /* until no frame / env has its number (korb_eval_locals_sweep) */
     if (li == NULL) return fid;
     li->n = n;
     for (uint32_t i = 0; i < n; i++) li->names[i] = syms[i];
-    if (vm->eval_locals_cnt == vm->eval_locals_cap) {
-        const uint32_t cap = vm->eval_locals_cap ? vm->eval_locals_cap * 2 : 16;
-        const struct korb_locals_info **const nt = realloc(vm->eval_locals, sizeof *nt * cap);
-        if (nt == NULL) { free(li); return fid; }
-        vm->eval_locals = nt; vm->eval_locals_cap = cap;
+    uint32_t ix;
+    if (vm->eval_locals_nfree) ix = vm->eval_locals_free[--vm->eval_locals_nfree];
+    else {
+        if (vm->eval_locals_cnt == vm->eval_locals_cap) {
+            const uint32_t cap = vm->eval_locals_cap ? vm->eval_locals_cap * 2 : 16;
+            const struct korb_locals_info **const nt = realloc(vm->eval_locals, sizeof *nt * cap);
+            uint32_t *const ne = nt ? realloc(vm->eval_locals_epoch, sizeof *ne * cap) : NULL;
+            if (nt) vm->eval_locals = nt;
+            if (ne == NULL) { free(li); return fid; }
+            vm->eval_locals_epoch = ne; vm->eval_locals_cap = cap;
+        }
+        ix = vm->eval_locals_cnt++;
     }
-    vm->eval_locals[vm->eval_locals_cnt++] = li;
-    return fid | ((korb_value)vm->eval_locals_cnt << 5);
+    vm->eval_locals[ix] = li;
+    vm->eval_locals_epoch[ix] = korb_node_gc_epoch();   /* survives the coming major: its frame may not exist yet */
+    return fid | ((korb_value)(ix + 1) << 5);
+}
+void
+korb_eval_locals_mark(CTX *c, const uint32_t ix)
+{
+    if (ix != 0 && ix <= c->vm->eval_locals_cnt) c->vm->eval_locals_epoch[ix - 1] = korb_node_gc_epoch();
+}
+/* Major GC, after the trace: the tables no frame or env named go, their numbers are reused. */
+void
+korb_eval_locals_sweep(CTX *c)
+{
+    struct korb_vm *const vm = c->vm;
+    const uint32_t ep = korb_node_gc_epoch();
+    for (uint32_t i = 0; i < vm->eval_locals_cnt; i++) {
+        if (vm->eval_locals[i] == NULL || vm->eval_locals_epoch[i] >= ep) continue;
+        free((void *)vm->eval_locals[i]);
+        vm->eval_locals[i] = NULL;
+        if (vm->eval_locals_nfree == vm->eval_locals_free_cap) {
+            const uint32_t cap = vm->eval_locals_free_cap ? vm->eval_locals_free_cap * 2 : 64;
+            uint32_t *const nf = realloc(vm->eval_locals_free, sizeof *nf * cap);
+            if (nf == NULL) continue;   /* the number is lost, not reused */
+            vm->eval_locals_free = nf; vm->eval_locals_free_cap = cap;
+        }
+        vm->eval_locals_free[vm->eval_locals_nfree++] = i;
+    }
 }
 
 /* An eval frame's identity.  CRuby compiles the string into the binding's scope
@@ -23438,6 +23491,7 @@ korb_node_gc_method(const struct korb_method *const m)
 {
     korb_node_gc_touch(m->body);
     korb_node_gc_touch(m->bt_file_node);
+    if (m->body == NULL && (m->kind == KORB_METHOD_ATTR_R || m->kind == KORB_METHOD_ATTR_W)) korb_node_gc_touch(m->simple_entry);
 }
 static int
 korb_ptr_cmp(const void *const a, const void *const b)
@@ -23552,7 +23606,8 @@ korb_node_gc_purge(CTX *c)
     uint32_t nfreed = 0;
     for (uint32_t k = 0; k < vm->orphan_cnt; k++) {
         struct korb_method *const m = vm->orphans[k];
-        if (m->pinned || m->core || m->body == NULL || !korb_node_dead_p(m->body)) { vm->orphans[w++] = m; continue; }
+        const NODE *const own = m->body ? m->body : (m->kind == KORB_METHOD_ATTR_R || m->kind == KORB_METHOD_ATTR_W) ? m->simple_entry : NULL;
+        if (m->pinned || m->core || own == NULL || !korb_node_dead_p(own)) { vm->orphans[w++] = m; continue; }
         vm->orphan_sorted[nfreed++] = m;   /* reused as the freed set (rebuilt by the next major) */
     }
     vm->orphan_cnt = w;
