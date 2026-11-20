@@ -166,7 +166,7 @@ module Zlib
     private def __run(str, flush)
       __zstream_run(@h, str, flush)
     rescue RuntimeError => e
-      raise Zlib::DataError, "data error", cause: nil if e.message.include?("error 1")
+      raise Zlib::DataError, (e.message[/error 1: (.+)/, 1] || "data error"), cause: nil if e.message.include?("error 1")   # zlib's own msg, as CRuby
       raise Zlib::NeedDict, "need dictionary", cause: nil if e.message.include?("error 2")
       raise Zlib::BufError, "buffer error", cause: nil
     end
@@ -709,7 +709,7 @@ module Zlib
     private def __read_header
       raise Zlib::GzipFile::Error, "not in gzip format" unless __raw_need(10)
       raise Zlib::GzipFile::Error, "not in gzip format" unless @raw.getbyte(0) == 0x1f && @raw.getbyte(1) == 0x8b
-      raise Zlib::GzipFile::Error, "unsupported compression method" unless @raw.getbyte(2) == 8
+      raise Zlib::GzipFile::Error, "unsupported compression method #{@raw.getbyte(2)}" unless @raw.getbyte(2) == 8
       flg = @raw.getbyte(3)
       @mtime = Time.at(@raw.byteslice(4, 4).unpack1("V"))
       @level = @raw.getbyte(8) == 2 ? BEST_COMPRESSION : (@raw.getbyte(8) == 4 ? BEST_SPEED : DEFAULT_COMPRESSION)
@@ -780,7 +780,14 @@ module Zlib
   end
 
   def gunzip(str)
-    GzipReader.new(StringIO.new(str.b)).read
+    s = str.b
+    raise GzipFile::Error, "unexpected end of string" if s.bytesize < 10   # CRuby zlib_gunzip checks the sizes of the String itself
+    r = GzipReader.new(StringIO.new(s))
+    out = r.read
+    fe = r.instance_variable_get(:@footer_err)                             # the trailer: a short one ends the String, a wrong one is its own error
+    raise GzipFile::Error, "unexpected end of string" if fe && fe[0] == GzipFile::NoFooter
+    raise(*fe) if fe
+    out
   end
   module_function :gzip, :gunzip
 end

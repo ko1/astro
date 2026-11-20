@@ -7,7 +7,9 @@
 「todo.md から移した節」へ移した。古い節に書かれていた未解決の主張 101 件を 1 行の試験にして今のバイナリと CRuby で比べ
 （src/probes1〜3.rb）、今も差があった 6 件だけを下の「古い節の棚卸しで残ったもの」に書き直してある。
 rubyspec 由来の「残り」は、本物の mspec の全体実行が 32,548 例・失敗 0・エラー 1 なので解決済みとして扱った。
-この下の「未:」の節（2026-09-26 以降）と末尾の gem / C 拡張の節は、1 つずつは確かめていない。
+この下の「未:」の節（2026-09-26 以降）からは 39 件を同じように試験にした（src/probes4.rb）。21 件は今も差があり、一致した 18 件も節に書かれた
+再現例より試験のほうが緩いものがあるので、節は消していない（古い節と違って、直近の節はほぼそのまま未解決）。
+末尾の gem / C 拡張の節は確かめていない。
 
 ## 古い節の棚卸しで残ったもの (2026-11-20)
 
@@ -183,8 +185,9 @@ CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、�
 - public_send の別名（`alias_method :__ps, :public_send; undef_method :public_send`）は undef の後に呼べない（別名の
   trampoline が :public_send を送り直す。send / __send__ の別名は 10/27 に直した。public_send の可視性の検査は
   korb_send_impl_vis の中にあり、切り出しが要る）。
-- `undef __send__` / `undef_method :object_id` / `def __send__` の「may cause serious problems」の警告に「パス:行:」が無い
-  （korb_warn_serious が位置を取らない。呼び出し元は 10 か所ほど）。
+- `undef_method :object_id` / `def __send__` / `define_method(:__id__)` / `alias_method :object_id, …` / `def o.object_id` の
+  「may cause serious problems」の警告に「パス:行:」が無い（`undef` の文の形は 2026-11-20 から付く。メソッド呼び出しの形は呼び手の位置を
+  korb_warn_serious に渡す口が無い）。`attr_reader :object_id` は警告そのものが出ない（CRuby は出す）。
 - BasicObject のサブクラスの instance_methods の並び（CRuby は表の順）。
 - `extend self` したモジュールが、特異クラスの祖先から重複除去で消える（mini_portile2。todo の二重 include と同じ根）。
 - rspec-given（w19）の natural_assertion_spec の 1 例（CRuby だけ失敗）も同じ根: 複数行の Then ブロックの先頭 2 行
@@ -263,7 +266,6 @@ CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、�
   呼ぶ。単体のスクリプトに切り出すと再現しない。
 - Thread の report_on_exception の表示に prelude のフレームが利用者のファイル名・大きな行番号で出る
   （`ra.rb:13119:in 'BasicObject#instance_exec'`。CRuby はブロックの行だけ）。
-- `Zlib::Inflate.inflate("xx")` の文言が "data error"（CRuby は zlib の msg: "incorrect header check"）。
 - C 拡張の代わりに Ruby で書いた lib/ruby/*.rb（zlib・date ほか）の中から出た例外の backtrace に、その .rb の私的なフレーム
   （`zlib.rb:169:in 'Zlib::ZStream#__run'`…）が並ぶ。CRuby は C のメソッド 1 段（呼び手の file:line に 'Zlib::Inflate.inflate'）。
 - client_side_validations（w20）: regexp_property_values の C 拡張が koruby に無く、Ruby の代替が range_compressor gem を

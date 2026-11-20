@@ -3,6 +3,15 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-20 に入れたもの: zlib のエラーの文言・`undef` の警告の位置
+
+- Zlib::DataError の文言が一律 "data error" だった。zlib 自身の msg（"incorrect header check"・"invalid block type" など）を C から渡して使う（CRuby と同じ）。
+- `Zlib.gunzip`（String の形）: 10 バイト未満と、末尾の 8 バイト（CRC32・ISIZE）が足りないときは "unexpected end of string"、CRC / 長さの誤りはその場で
+  CRCError / LengthError（前は足りない末尾を黙って通していた）。GzipReader は前のまま（CRuby も別の文言）。
+- 圧縮方式が 8 以外のとき "unsupported compression method 9" と番号を付ける。
+- `undef __send__` / `undef initialize` の「may cause serious problems」の警告に「パス:行:」を付ける（メソッド呼び出しの形は todo.md）。
+- t/hand/zlib_error_messages_1120.rb・warn_serious_position_1120.rb。make test 34,277 PASS、rubyspec 退行なし。
+
 ## 2026-11-20 に入れたもの: code store の版が違うとき、loader-only の部品（od/ op/ loader_only）と pch/ も消す
 
 astro_cs_check_version（runtime/astro_code_store.c、全サンプル共通）は c/・o/・all.so しか消さず、別の版のバイナリが古い記述子の .o を読んでいた

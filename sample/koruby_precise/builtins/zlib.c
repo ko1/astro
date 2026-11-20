@@ -111,11 +111,12 @@ static RESULT korb_m_zlib_inflate(CTX *c, korb_value *slots, korb_ref self, korb
         if (rc != Z_OK) break;
         if (len == cap) { cap *= 2; char *const g = realloc(out, cap); if (!g) { free(out); inflateEnd(&zs); abort(); } out = g; }
     }
+    const char *const zmsg = zs.msg;   /* a static string of zlib: valid after inflateEnd */
     inflateEnd(&zs);
     if (rc != Z_STREAM_END && rc != Z_BUF_ERROR) {
         free(out);
         const int kind = (rc == Z_DATA_ERROR) ? 1 : (rc == Z_NEED_DICT ? 2 : 0);
-        return korb_raise(c, slots, KORB_E_RUNTIME, 0, "zlib inflate error %d", kind);
+        return korb_raise(c, slots, KORB_E_RUNTIME, 0, "zlib inflate error %d: %s", kind, zmsg ? zmsg : "");
     }
     const RESULT r = korb_str_new(c, slots, out, (uint32_t)len);
     free(out);
@@ -229,7 +230,7 @@ static RESULT korb_m_zstream_run(CTX *c, korb_value *slots, korb_ref self, korb_
         }
         free(in);
         const int kind = (rc == Z_DATA_ERROR) ? 1 : (rc == Z_NEED_DICT ? 2 : 0);
-        return korb_raise(c, slots, KORB_E_RUNTIME, 0, "zlib inflate error %d", kind);
+        return korb_raise(c, slots, KORB_E_RUNTIME, 0, "zlib inflate error %d: %s", kind, z->zs.msg ? z->zs.msg : "");
     }
     free(in);
     const RESULT r = korb_str_new(c, slots, out, (uint32_t)len);

@@ -8861,6 +8861,7 @@ korb_class_def_attr(CTX *c, korb_value klass, uint32_t mid, uint32_t ivar_sym, i
     return m;
 }
 
+static bool korb_cur_pos(CTX *c, korb_value *scratch, const korb_value *link, const korb_value *carry, uint32_t carry_line_bits, uint32_t *file_sym, uint32_t *line);
 /* CRuby warns when a program redefines or undefines the identity primitives.
  * `undef` also warns about #initialize (undefining only). */
 void
@@ -8869,8 +8870,14 @@ korb_warn_serious(CTX *c, korb_value *slots, uint32_t mid, bool undefining)
     const struct korb_vm *const vm = c->vm;
     const bool ident = mid == vm->mid___send__ || mid == vm->mid___id__ || mid == vm->mid_object_id;
     if (LIKELY(!ident && !(undefining && mid == vm->mid_initialize))) return;
-    if (undefining) korb_warn(c, slots, "undefining '%s' may cause serious problems", korb_sym_name(vm, mid));
-    if (ident)      korb_warn(c, slots, "redefining '%s' may cause serious problems", korb_sym_name(vm, mid));
+    uint32_t fs = 0, ln = 0;   /* where the def / undef is, when the site staged a link (as the performance warning) */
+    const char *const file = c->carry_base != NULL && korb_cur_pos(c, slots, NULL, c->carry_base, c->carry_line_bits, &fs, &ln) ? korb_sym_name(vm, fs) : NULL;
+    for (int k = 0; k < 2; k++) {
+        if (!(k == 0 ? undefining : ident)) continue;
+        const char *const fmt = k == 0 ? "undefining '%s' may cause serious problems" : "redefining '%s' may cause serious problems";
+        if (file) korb_warn_at(c, slots + 1, file, ln, fmt, korb_sym_name(vm, mid));
+        else korb_warn(c, slots, fmt, korb_sym_name(vm, mid));
+    }
 }
 
 /* korb_warn_serious for a definition on `klass` (rooted by the caller): only when it replaces one the
