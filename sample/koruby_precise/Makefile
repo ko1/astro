@@ -210,6 +210,24 @@ INTERP ?= ./koruby_precise
 # would set the wrong vars and silently NOT stress (green but no GC audit).
 GC_STRESS_ENV := BARUBY_GC_STRESS=1 BARUBY_GC_PURGE=1
 include ../rubyharness/harness.mk
+# The stress banner (stderr) lands in the output of every test that runs a child koruby (248 false FAILs in 26
+# files): show it once (proof that the env took effect), then run the corpus with it silenced.
+GCWRAP = $(if $(STRESS),env $(GC_STRESS_ENV) ARO_GC_QUIET=1 ,)
+stress-banner: koruby_precise
+	@$(if $(STRESS),env $(GC_STRESS_ENV) ./koruby_precise --plain -e 0,true)
+.PHONY: stress-banner
+test: stress-banner
+# GC gate: the corpus under STRESS+PURGE at each interval (minors), then with every GC a major (a minor never
+# traces the old generation or the AST node units).  Stops at the first run that fails.  Majors at 17 or below
+# need TIMEOUT well over 300: sstack_rescue_mro takes 706 s alone at 17, io_universal_newline_read 263 s.
+STRESS_INTERVALS ?= 64 17
+STRESS_MAJOR_INTERVALS ?= 64
+test-gc: koruby_precise root
+	@set -e; for iv in $(STRESS_INTERVALS); do echo "== STRESS=$$iv"; \
+	  $(MAKE) --no-print-directory test STRESS=1 TIMEOUT=300 GC_STRESS_ENV="BARUBY_GC_STRESS=$$iv BARUBY_GC_PURGE=1"; done; \
+	for iv in $(STRESS_MAJOR_INTERVALS); do echo "== STRESS=$$iv, every GC a major"; \
+	  $(MAKE) --no-print-directory test STRESS=1 TIMEOUT=300 GC_STRESS_ENV="BARUBY_GC_STRESS=$$iv BARUBY_GC_PURGE=1 ARO_GC_MAJOR_EVERY=1"; done
+.PHONY: test-gc
 test bench: koruby_precise root
 
 # Real rubyspec compat gate: run the actual CRuby core specs through the mspec
