@@ -371,6 +371,9 @@ class Enumerator
     if @__ext_buf.nil?
       e = StopIteration.new("iteration reached an end")
       e.instance_variable_set(:@result, @__ext_result)
+      first = @__stop_exc                  # the first one is the cause of the later ones (CRuby's stop_exc)
+      raise e, cause: first if first
+      @__stop_exc = e
       raise e
     end
     @__ext_buf

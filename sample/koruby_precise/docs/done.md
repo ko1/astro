@@ -98,6 +98,21 @@ trials/2026-11-21-koruby-todo-small。試験 t/hand/public_send_alias_undef_1121
   define_method / using は C の特別扱いのままで、`main.method(:include)` は NameError（引数無しの `private` は呼び出し側の既定可視性に
   効く必要があり、委譲する特異メソッドでは置けない）。（w13 09/28）
   → 11/21 に確かめると 6 つとも main の特異クラスが持ち主で CRuby と同じ（いつ直ったかは追っていない）。残っていた arity を直した: main#define_method は -1（prelude を可変長に、引数の数の誤りは CRuby と同じ文言）、Module#using / main.using は 1（-1 で登録していた）。試験 t/hand/main_singleton_arity_1121.rb。
+- **test_enumerator の残り**: test_enumerator の残り（10/19、5F/1E）: 尽きた後の 2 回目の StopIteration が 1 回目を #cause に持たない（CRuby は
+  stop_exc を覚えて新しい例外の cause にする）、next した後の Enumerator#dup が TypeError にならない、
+  `(0..10).each_cons(2).inspect` が値の Array を見せる（C の enumerator は元の Range を覚えていない）、
+  Hash から作った Enumerator の size、chain の each に lambda を渡したときの lambda?。（test/ruby 10/17〜）
+  → 11/21: 5 つとも CRuby master と一致。直したのは 2 つ（next の後の dup の TypeError は上の Enumerator#dup、ジェネレータの 2 回目の StopIteration の #cause は prelude の外部反復が最初の例外を @__stop_exc に覚える）、残りの 3 つ（each_cons の inspect・Hash から作った Enumerator の size・chain の each の lambda?）は確かめたら一致していた。試験 t/hand/enum_stop_cause_1121.rb。
+- **Hash の反復中の新キー: 外部イテレータで止めている間**: Hash の反復中の新キー（iter_lev）は 10/18 に入れた。残り: `e = h.each; e.next` で止めている間は CRuby では反復中のままで
+  `h[:new] = 1` が RuntimeError（koruby の Enumerator は先に配列に取るので通る）。Hash#select / #reject は CRuby では開始時の複製を
+  回るのでブロック中に足したキーは結果に入らないが、koruby は元の Hash を回るので入る。（test/ruby 10/17〜）
+  → 11/21 に確かめたら CRuby master と一致（`e.next` で止めている間の `h[:new] = 1` が RuntimeError、select の中で足したキーは結果に入らない。いつ直ったかは追っていない）。
+- **Array#join が最初の走査で to_str を呼ばない**: Array#join は CRuby の rb_ary_join と違い、長さを数える最初の走査で to_str を呼ばない。to_str の中で配列を書き換える
+  場合に CRuby はその内容で続ける（test_array の join_recheck_array_length / elements_type）。Array#pack の書式文字列を
+  処理中に書き換えると CRuby は RuntimeError（test_pack_format_mutation）。callcc（continuation）は無い（*_with_callcc 8 件）。（test/ruby 10/17〜）
+  → 11/21 に test_array の join_recheck_array_length / elements_type と test_pack_format_mutation の形で確かめたら CRuby master と一致（いつ直ったかは追っていない）。callcc は合わせないものへ。試験 t/hand/join_pack_recheck_1121.rb。
+- **Hash の既定値の Proc の中の `break` が rescue に捕まらない**: `h = Hash.new { break 42 }; (h[:z] rescue $!.class)` を CRuby は LocalJumpError として rescue する。koruby は rescue を素通りしてトップレベルで `hbrk.rb:0:in '<main>': break from proc-closure` で終わる（`h.send(:[], :z)`・`h.default(1)` も同じ。素の `proc { break 1 }.call` は rescue できる）。11/21 調べ: break の行き先が終わったかの判定（korb_proc_break_orphan、korb_send.c）は Ruby のメソッドが `&b` で受けたブロックの印（brk_own / brk_base / brk_id）しか見ず、Hash.new のような C のメソッドが Proc にしたブロックは「行き先は生きている」とみなす。C のメソッドの呼び出しの寿命を Proc に持たせる要。再現 trials/2026-11-21-koruby-todo-small/fx/hbrk.rb。（11/21）
+  → 11/21 直した: Hash.new / Hash のサブクラスの new（korb_send.c）と Hash#initialize がリテラルのブロックから作る既定値の Proc に brk_orphan（`proc {}` と同じ印。Hash.new が戻った後にしか呼ばれないので break の行き先は無い）。`Hash.new(&pr)` の pr には触れない。試験 t/hand/hash_default_proc_break_1121.rb。
 - **`defined?(@@x)` が読みと違う cref で探す**: トップレベルの `def g.m = defined?(@@cv)` の後で g.extend(CV) すると koruby は "class variable"、CRuby は nil（読むと両方とも "class variable access from toplevel"）。ブロックの中の def も同じ。→ 11/21 直した: node_defined_cvar に読み（node_cvar_get）と同じ字句的な cref の名前を持たせ、トップレベルなら nil、ブロックならその cref から探す。試験 t/hand/defined_cvar_cref_1121.rb（ブロック・define_method・Class.new・instance_eval・class_eval の 15 形）。`class << obj` の本体の def の差は todo に残した。（Redmine 10/29）
 - **public_send の別名が undef の後に呼べない**: public_send の別名（`alias_method :__ps, :public_send; undef_method :public_send`）は undef の後に呼べない（別名の
   trampoline が :public_send を送り直す。send / __send__ の別名は 10/27 に直した。public_send の可視性の検査は

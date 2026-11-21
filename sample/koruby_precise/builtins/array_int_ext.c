@@ -681,6 +681,7 @@ static RESULT korb_m_hash_initialize(CTX *c, korb_value *slots, korb_ref self, k
     if (block != NULL) {
         slots[0] = KORB_REF_GET(self);                  /* park across korb_make_proc's alloc */
         dp = UNWRAP(korb_block_to_proc(c, slots + 1, block, def_env, cself));
+        if (def_env != KORB_BLK_FWD && KORB_PROC_P(dp)) VAL2PROC(dp)->brk_orphan = 1;   /* runs after Hash.new returned: its break has no target (CRuby LocalJumpError) */
         KorbHash *const h0 = VAL2HASH(slots[0]);
         ARO_STORE(c, h0, (korb_value *)(uintptr_t)&h0->default_val, KORB_NIL);
         ARO_STORE(c, h0, (korb_value *)(uintptr_t)&h0->default_proc, dp);
