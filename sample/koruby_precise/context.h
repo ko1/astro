@@ -1829,7 +1829,7 @@ struct korb_vm {
      * klass word).  GC roots. */
     korb_value sdi_cls[64];
     korb_value type_klass[32];      /* korb_alloc's klass word by type tag: the class it fixes, else 0 (korb_type_klass_fill) */
-    struct korb_optent { const struct Node *body; struct Node **es; struct Node *blk, *kw, *kwd, *dm; struct Node **res; } *optent_tab;   /* the parser's per-argc entries of a method with
+    struct korb_optent { const struct Node *body; struct Node **es; struct Node *blk, *kw, *kwd, *dm; struct Node **res; uint32_t es_n; } *optent_tab;   /* the parser's per-argc entries of a method with
                                                                               * optionals, by body (korb_opt_entries_build reuses them) */
     uint32_t optent_cap, optent_n;
     uint32_t optent_hits, optent_builds;   /* KORUBY_CC_STATS: korb_opt_entries_build reused the parser's / built its own */
@@ -3006,6 +3006,7 @@ struct koruby_option {
     bool baking;         /* --aot-compile / --pg-compile / --build: the parser also registers the lazily built call entries */
     bool clear_store;    /* --ccs */
     bool dump_ast;       /* --dump-ast */
+    const char *emit_prelude_ast;   /* --emit-prelude-ast=FILE: write the prelude's builder (prelude_ast.so's source) and exit */
     bool quiet;
     bool verbose;
     int  verbose_warn;   /* -w/-W2 → 1 ($VERBOSE=true), -W0 → -1 (nil), 0 = default */

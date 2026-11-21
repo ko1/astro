@@ -3,6 +3,20 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-21 に入れたもの: todo の小さな差（public_send の別名・Rational の分母の消えた指数）と、直っていた項目
+
+trials/2026-11-21-koruby-todo-small。試験 t/hand/public_send_alias_undef_1121.rb・rational_str_vanish_exp_1121.rb（直す前の版で差が出ることを確かめた）。「直っていた」は todo の文言どおりの再現が CRuby master と一致したもの（いつ直ったかは追っていない）。
+
+- **public_send の別名が undef の後に呼べない**: public_send の別名（`alias_method :__ps, :public_send; undef_method :public_send`）は undef の後に呼べない（別名の
+  trampoline が :public_send を送り直す。send / __send__ の別名は 10/27 に直した。public_send の可視性の検査は
+  korb_send_impl_vis の中にあり、切り出しが要る）。（w19 / w20 10/27）→ 11/21 直した: 別名の trampoline が public_send でも名前を取り出して直接送る（公開のメソッドだけ、KORB_VIS_OUTSIDE）。
+- **`Rational(2, "1e-99999999999999999999")` が ZeroDivisionError**: Rational: `Rational(2, "1e-99999999999999999999")` は CRuby では文字列側が Float 0.0 になり `2 / 0.0` で Infinity（koruby は ZeroDivisionError）。（残りの 2 行は todo.md の「Rational の残り」へ）→ 11/21 直した: 文字列の指数が負にあふれたことを korb_str_to_mpq が返し（2 / 3 = 符号）、分母なら Float の ±0.0 での割り算（Infinity / -Infinity / NaN、exception: false でも）。（test/ruby 10/17〜）
+- **`lambda(&b)` に字面のブロックを渡すと CRuby は ArgumentError**: `def h(&b) = lambda(&b)` に字面のブロックを渡すと CRuby は ArgumentError（the lambda method requires a literal block）。koruby は
+  ブロック引数の転送で元のブロックをそのまま渡すので lambda から区別がつかず、lambda を作る（test_lambda_warning_pass_block）。（test/ruby 10/17〜）→ 11/21 に確かめたら直っていた（同じ ArgumentError と文言）。
+- **`module TM::Priv::X`（Priv が private_constant）が NameError にならない**: `module TM::Priv::X`（Priv が private_constant）が NameError にならない。cpath は字面の外側の入れ子を前に付けた 1 本の名前で
+  焼かれる（kp_qualify_owner）ので、どの区切りが書かれた `::` かが実行時に分からない。parse.c で書かれた段数を持たせる要。（test/ruby 10/17〜）→ 11/21 に確かめたら直っていた（module / class とも同じ NameError）。
+- **Set#merge がサブクラスの #add を呼ばない**: Set#merge がサブクラスの #add を呼ばない（CRuby 4.1 は呼ぶ）。（drop-in 09/26）→ 11/21 に確かめたら直っていた。
+
 ## 2026-11-21: todo.md の整理で移した、直っていた項目（原文のまま）
 
 todo.md を 1 項目 = 1 つの差に整理したとき（trials/2026-11-21-koruby-todo-reorg）、直ったと書かれていた項目と今日直した項目をここへ移した。
@@ -124,6 +138,17 @@ todo.md を 1 項目 = 1 つの差に整理したとき（trials/2026-11-21-koru
 - ~~**ruby-bench protoboeuf-encode の AOT が実行時に SEGV**~~（2026-10-02 JST 修正、3c8bde3a）: 親の穴の記述子が、同じ名前の子 SD の
   別ファイルの版（最初に保存された版）を展開し、ヘッダの穴の数を超えて pool を書き越していた。記述子を書くときに照合して焼きを止める検査も入れた。
   経緯と再現は trials/2026-10-02-koruby-aot-desc-overrun。（Track A 09/29〜）
+
+## 2026-11-21 に入れたもの: prelude の構文解析を前もって組み立てた .so に（`-e 'p 1'` 212.8M → 126.8M 命令、preload なし）
+
+make が `prelude_ast.so` を作る: `koruby_precise --emit-prelude-ast=prelude_ast.c` が、焼くときと同じ構文解析で作った prelude の木と
+code repo の全本体を、--build（単一バイナリの生成）の AST の書き出しで C の組み立て関数にし、記号の登録の順・リテラルの表・optent・
+見出しの印（is_vcall ほか、runtime の weak な口 astro_emit_ast_node_extra で書く）を再生する部分を足す。起動時は prelude の本文の
+ハッシュと実行ファイルの mtime が合うときだけ dlopen して組み立て、合わなければ今までどおり構文解析する（KORUBY_PRELUDE_AST=0 で常に構文解析）。
+末尾の Gem / DidYouMean などの autoload の数行は指定で変わるので別に構文解析する。
+途中で --build の書き出しの既存の漏れを 2 つ直した: node_send_kw.kw_syms と node_binding.nest_syms を NUL 終端の文字列として書いていた
+（記号の配列なのに数え方の一覧に無かった。今は一覧に無ければ生成で止まる）、node_str_chilled ほかの文字列が NUL で切れていた。
+make test は既定・KORUBY_PRELUDE_AST=0 とも 35,332 / 35,332。数字は [perf.md](./perf.md)、trials/2026-11-21-koruby-startup。
 
 ## 2026-11-21 に入れたもの: 起動を速く（`-e 'p 1'` 528M → 260M 命令、preload あり）
 

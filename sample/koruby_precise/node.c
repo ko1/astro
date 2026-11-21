@@ -626,6 +626,18 @@ code_repo_purge_dead(struct korb_node_arena *const na, const uint32_t floor)
     code_repo.size = w;
 }
 uint32_t code_repo_count(void) { return code_repo.size; }
+void
+code_repo_append(const char *name, NODE *body, bool skip)
+{
+    if (code_repo.size == code_repo.capa) {
+        const uint32_t capa = code_repo.capa ? code_repo.capa * 2 : 16;
+        struct code_entry *const e = realloc(code_repo.entries, sizeof(*e) * capa);
+        if (!e) { fprintf(stderr, "koruby_precise: out of memory (code repo)\n"); abort(); }
+        code_repo.entries = e; code_repo.capa = capa;
+    }
+    struct code_entry *const ce = &code_repo.entries[code_repo.size++];
+    ce->name = name; ce->body = body; ce->skip_specialize = skip;
+}
 
 /* EXPERIMENT (KORUBY_ENTRY_MAP): entry name, SD name, file:line per registered body */
 bool korb_srcloc_find(const struct korb_vm *vm, const struct Node *node, uint32_t *file_sym, uint32_t *line);

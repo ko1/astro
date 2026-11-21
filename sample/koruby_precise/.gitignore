@@ -27,3 +27,5 @@ bench-report/
 # rubyspec (IO.write("|cat", ...)) leaves this where it ran
 /|cat
 /tmp/
+/prelude_ast.c
+/prelude_ast.so

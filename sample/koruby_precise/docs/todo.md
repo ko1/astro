@@ -27,9 +27,6 @@
 - **instance_eval(String) の Module.nesting に受け手の特異クラスの段が出ない**: instance_eval(String) の Module.nesting に受け手の特異クラスの段が出ない（CRuby は `[Outer::Ctx, Outer::Proc1]`、koruby は
   `[Outer::Proc1]`。トップレベルで呼ぶと CRuby `[Outer::Proc1]` / koruby `[]`）。定数の探索は 10/27 に直した（sprockets）。
   class_eval(String) は受け手の名前空間（enclosing）も探す（rake の FileUtilsExt のため。CRuby は探さない）。（w19 / w20 10/27）
-- **public_send の別名が undef の後に呼べない**: public_send の別名（`alias_method :__ps, :public_send; undef_method :public_send`）は undef の後に呼べない（別名の
-  trampoline が :public_send を送り直す。send / __send__ の別名は 10/27 に直した。public_send の可視性の検査は
-  korb_send_impl_vis の中にあり、切り出しが要る）。（w19 / w20 10/27）
 - **`*rest` と分割代入を伴うブロックの既定値が staged 引数の上で評価される**: `*rest` と分割代入（`|(a, b), c = …, *r|`）を伴うブロックの既定値は、まだ staged 引数の上で評価している（前の引数を読めない）。（w19 / w20 10/27）
 - **`Class.method(:new).owner` が Class（CRuby は特異メソッド）**: CRuby master では Class.new・String.new・Array.new・IO.new ほかが特異メソッド（`Class.method(:new).owner` が `#<Class:Class>`、
   unbind した Class.new を別のクラスに bind すると TypeError）。koruby は Class#new。xmlrpc の test_client は CRuby だけが 18 errors（10/28）。（w19 / w20 10/27）
@@ -101,10 +98,6 @@
   同じ根: `yield arg, **kw`（kw が空）は CRuby では引数 1 個 + kw_splat 印で、印があるとブロックの自動 splat をしない
   （`|a, b = 0|` で [arg, 0]）。koruby は {} を位置引数で渡す。配列を組む経路に回すと空は消えるが自動 splat が起きるので、
   yield ノードに「自動 splat しない」印が要る（test_proc の test_proc_autosplat）。（test/ruby 10/17〜）
-- **`lambda(&b)` に字面のブロックを渡すと CRuby は ArgumentError**: `def h(&b) = lambda(&b)` に字面のブロックを渡すと CRuby は ArgumentError（the lambda method requires a literal block）。koruby は
-  ブロック引数の転送で元のブロックをそのまま渡すので lambda から区別がつかず、lambda を作る（test_lambda_warning_pass_block）。（test/ruby 10/17〜）
-- **`module TM::Priv::X`（Priv が private_constant）が NameError にならない**: `module TM::Priv::X`（Priv が private_constant）が NameError にならない。cpath は字面の外側の入れ子を前に付けた 1 本の名前で
-  焼かれる（kp_qualify_owner）ので、どの区切りが書かれた `::` かが実行時に分からない。parse.c で書かれた段数を持たせる要。（test/ruby 10/17〜）
 - **clone したクラスに写したメソッドの @@x が clone 側を引く**: clone したクラスに写したメソッドの @@x が clone 側を引く（CRuby は元のクラス、test_variable の test_cloned_allows_setting_cvar）。
   korb_class_dup で def_cref に元の owner を入れれば cvar は直るが、def_cref は eval の cref として定数の探索にも使うので、
   cvar 専用の欄を足すかを決めてから。extend したモジュールの @@x が特異クラスの class_variables に出る件も同じ組。（test/ruby 10/17〜）
@@ -330,8 +323,7 @@
   - private の判定が「受け手 == self」なので `(self).priv` や `o = self; o.priv` も通ってしまう（CRuby は字句的な `self.` だけ）。
   - `Enumerator#lazy` が元の Enumerator を配列にしてしまう（`"foo".each_char.lazy.inspect`）。
   - NoMethodError#private_call? が `self.foo` で false（CRuby は字句的な `self.` を FCALL として true）。上の `(self).priv` と同じく構文の印が要る。（test/ruby 10/17〜）
-- **`Rational(2, "1e-99999999999999999999")` が ZeroDivisionError**: Rational: `Rational(2, "1e-99999999999999999999")` は CRuby では文字列側が Float 0.0 になり `2 / 0.0` で Infinity（koruby は ZeroDivisionError）。
-  指数が 2^28〜2^32 の `Rational("1e300000000")` は koruby が Integer#** と同じ上限で "exponent is too large"（CRuby は計算する、数秒〜数分）。
+- **Rational の残り（大きな指数の上限・派生クラス・coerce）**: 指数が 2^28〜2^32 の `Rational("1e300000000")` は koruby が Integer#** と同じ上限で "exponent is too large"（CRuby は計算する、数秒〜数分）。
   `RationalSub.convert(1)` と派生クラスを保つ演算（test_ratsub）、`Rational#coerce` 周りは未着手。（test/ruby 10/17〜）
 - **test_m17n / test_m17n_comb の残り（正規表現の EUC-JP / Shift_JIS ほか）**: test_m17n / test_m17n_comb の残り（10/18、13F / 12F+1E）: 大半は正規表現（EUC-JP / Shift_JIS の \xHH、埋め込みの escape 検査、
   Regexp.union の符号化の不一致、/ሴ#{"\x80"}/ の SyntaxError）。それ以外: 不正な UTF-8 の受け手で count / squeeze /
@@ -397,11 +389,8 @@
 - **`:s.to_s.freeze` を CRuby は fstring として扱う**: `:s.to_s.freeze` を CRuby は fstring として扱う（singleton_class / def が TypeError）。koruby は
   FrozenError。62aa8337 でプールに入る fstring だけ TypeError にした残り。（drop-in 09/26）
 - **JSON::ResumableParser が無い**: JSON::ResumableParser は未移植 (json 3.0.2 の純 Ruby 移植 lib/json/ext/parser.rb に無い)。（drop-in 09/26）
-- **`{ Regexp.allocate => 1 }` が TypeError にならない**: `{ Regexp.allocate => 1 }` が TypeError にならない（CRuby は #hash の rb_reg_check）。Hash のキーの hash は C
-  （korb_value_hash_d）で dispatch の口が無い。未初期化 Regexp をキーにするためだけに hot path は触らない。（drop-in 09/26）
 - **Marshal.dump(例外) の ivar の並び**: Marshal.dump(例外) の ivar の並びが CRuby と違う（CRuby: mesg, bt, 先に積んだ user ivar, cause, bt_locations。
   raise していない例外も cause: nil を持つ）。load は CRuby の bytes で proc の呼び順まで一致するので相互運用は可。（drop-in 09/26）
-- **Set#merge がサブクラスの #add を呼ばない**: Set#merge がサブクラスの #add を呼ばない（CRuby 4.1 は呼ぶ）。（drop-in 09/26）
 - **JSON.generate の深い入れ子で SystemStackError**: JSON.generate の深い入れ子: koruby 4,000〜8,000 段で SystemStackError（CRuby の C 実装は 50,000 段まで）。
   lib/json/ext/generator.rb の gen ↔ array/object が Ruby 再帰。gen が省略可能引数を持つので汎用の引数束縛経路
   （korb_invoke_method）を通り、その C フレームが大きかった（エラーメッセージ用の配列: 936 → 424 byte に縮めて
@@ -1075,6 +1064,7 @@
 
 ## 合わせないもの・CRuby 側の揺れ・記録
 
+- **字面の `{ Regexp.allocate => 1 }` で CRuby は #hash を呼ばない**: 11/21 に確かめると逆になっていた。koruby は `[]=` でも字面でも TypeError（uninitialized Regexp）、CRuby master は `h[r] = 1` で TypeError、字面の 1 組の Hash では #hash を呼ばず通る（CRuby の内部の都合）。合わせない。（drop-in 09/26）
 - **sorbet-runtime の割り当ての数（CRuby の call cache の分）**: sorbet-runtime の edge_cases の 6 本は、割り当ての数が 1 であることを見る（10/27 から koruby は数えるが 0）。CRuby の 1 は
   呼び出し位置の初回に作る call cache（imemo）で、同じ位置の 2 回目は 0。合わせない。
   eval の top level の frame は名前の表を持たない（identity が即値）ので、表を持たせる手段が要る。（10/25、power_assert）

@@ -3,6 +3,14 @@
 本書は **どんな最適化を試したか** と **その結果** を一覧する。
 成功例だけでなく **見送ったもの** も同じ重みで記録する (再評価のために)。
 
+## 2026-11-21: prelude の構文解析を前もって組み立てる（D）: `-e 'p 1'` 212.8M → 126.8M 命令（preload なし）
+
+上の節の「残り: prelude の parse + transduce 104M」を消す手。手元（共有機、preload なし、空の cwd、各 3 回）の user 命令:
+gems あり 212.6〜212.9M → 126.8〜128.0M、--disable-gems 129.8M → 43.9M。task-clock は目安で 119〜122 → 85〜91 ms、45〜57 → 34〜35 ms
+（sp4 では未計測）。prelude_ast.c は約 10 MB・7 万ノードで、-O0 のコンパイルに約 1 分半かかる（make の時間が延びる、分割して並列にする余地）。
+正しさの確かめ: 組み立てた経路と構文解析の経路で code repo の 4,555 行（構造ハッシュ・名前・位置）が一致。ただしハッシュは記号の配列を
+数えないので、これだけでは足りなかった（kw_syms の漏れはこれで見えず、make test の gem install で見つかった）。
+
 ## 2026-11-21: 起動 `-e 'p 1'` の命令数 528M → 260M（preload あり）、305M → 212M（preload なし）
 
 内訳（base e131c5bb1、user 命令、preload あり）: prelude の parse 52M・transduce 113M・swap_in_cached_sds 160M・prelude の実行 28M・

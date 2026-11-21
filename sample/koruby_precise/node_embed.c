@@ -287,3 +287,44 @@ koruby_emit_binding_scope(FILE *fp, const char *ptr, uint32_t name_cnt)
     }
     fprintf(fp, ")");
 }
+
+/* The slot each node got in the builder being emitted (astro_emit_ast_c_program numbers them): the prelude builder's
+ * replay (main.c, --emit-prelude-ast) names nodes by it.  Emit time only. */
+static struct { const struct Node **k; int *v; uint32_t n, cap; } koruby_emit_ids;
+static void
+koruby_emit_id_put(const struct Node *const n, const int id)
+{
+    if (2 * (koruby_emit_ids.n + 1) > koruby_emit_ids.cap) {
+        const uint32_t oc = koruby_emit_ids.cap, nc = oc ? 2 * oc : 65536;
+        const struct Node **const ok = koruby_emit_ids.k; int *const ov = koruby_emit_ids.v;
+        koruby_emit_ids.k = calloc(nc, sizeof *ok); koruby_emit_ids.v = malloc(nc * sizeof *ov);
+        if (!koruby_emit_ids.k || !koruby_emit_ids.v) abort();
+        koruby_emit_ids.cap = nc; koruby_emit_ids.n = 0;
+        for (uint32_t i = 0; i < oc; i++) if (ok[i]) koruby_emit_id_put(ok[i], ov[i]);
+        free(ok); free(ov);
+    }
+    uint32_t i = (uint32_t)((uintptr_t)n >> 4) & (koruby_emit_ids.cap - 1);
+    while (koruby_emit_ids.k[i] != NULL && koruby_emit_ids.k[i] != n) i = (i + 1) & (koruby_emit_ids.cap - 1);
+    if (koruby_emit_ids.k[i] == NULL) koruby_emit_ids.n++;
+    koruby_emit_ids.k[i] = n; koruby_emit_ids.v[i] = id;
+}
+/* -1: not in the emitted builder */
+int
+koruby_emit_id_of(const struct Node *const n)
+{
+    if (n == NULL || koruby_emit_ids.cap == 0) return -1;
+    for (uint32_t i = (uint32_t)((uintptr_t)n >> 4) & (koruby_emit_ids.cap - 1); koruby_emit_ids.k[i] != NULL; i = (i + 1) & (koruby_emit_ids.cap - 1))
+        if (koruby_emit_ids.k[i] == n) return koruby_emit_ids.v[i];
+    return -1;
+}
+void
+astro_emit_ast_node_extra(FILE *fp, const char *arr, int id, struct Node *n)
+{
+    koruby_emit_id_put(n, id);
+    const struct NodeFlags *const f = &n->head.flags;
+    if (f->is_vcall)    fprintf(fp, "    %s[%d]->head.flags.is_vcall = 1;\n", arr, id);
+    if (f->lambda_lit)  fprintf(fp, "    %s[%d]->head.flags.lambda_lit = 1;\n", arr, id);
+    if (f->thread_body) fprintf(fp, "    %s[%d]->head.flags.thread_body = 1;\n", arr, id);
+    if (f->has_def)     fprintf(fp, "    %s[%d]->head.flags.has_def = 1;\n", arr, id);
+    if (f->sd_inl)      fprintf(fp, "    %s[%d]->head.flags.sd_inl = %uU;\n", arr, id, (unsigned)f->sd_inl);
+}

@@ -33,6 +33,12 @@ node_hash_t korb_hash_node(struct Node *n);   /* node.c: the structural hash (Ho
 
 NODE *code_repo_find(node_hash_t h);
 void code_repo_add(const char *name, NODE *body, bool force);
+/* a row exactly as a parse registered it (a prelude builder's replay: its split rows come along as rows of their own) */
+void code_repo_append(const char *name, NODE *body, bool skip);
+/* the prelude builder's replay of what the parse noted outside the tree */
+void korb_lit_note_hash(struct korb_vm *vm, uint32_t h);
+void korb_optent_restore(struct korb_vm *vm, const struct Node *body, struct Node **es, uint32_t es_n, struct Node *blk,
+                         struct Node *kw, struct Node *kwd, struct Node *dm, struct Node **res);
 
 struct NodeHead {
     struct NodeFlags {
@@ -1436,7 +1442,7 @@ void   korb_synth_node_ready(const struct korb_vm *vm, NODE *n);
 void   korb_synth_node_ready_core(const struct korb_vm *vm, NODE *n);   /* main.c: a prelude method's entry (also under --plain) */
 struct Node *korb_blk_entry_of(CTX *c, struct korb_method *m);   /* korb_runtime.c: m->blk_entry, built at the first fill */
 struct Node *korb_kw_entry_of(CTX *c, struct korb_method *m);    /* korb_runtime.c: m->kw_entry, the same */
-void   korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node **es);   /* parse.c: the per-argc entries it built */
+void   korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node **es, uint32_t es_n);   /* parse.c: the per-argc entries it built */
 NODE  *korb_dm_entry_of(struct korb_vm *vm, NODE *iseq, bool bind);   /* EXPERIMENT DMSD: a block's define_method entry (parse.c: bind = false) */
 void   korb_optent_blk_put(struct korb_vm *vm, const struct Node *body, struct Node *blk);   /* parse.c: a yielding method's block-call entry */
 void   korb_optent_kw_put(struct korb_vm *vm, const struct Node *body, struct Node *kw);   /* parse.c: a keyword method's dense entry */

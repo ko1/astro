@@ -4445,7 +4445,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
             es[a - req_cnt] = ALLOC_node_simple_entry(tc->na, b, a, frame_size, ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
             code_repo_add("opt_entry", es[a - req_cnt], true);
         }
-        korb_optent_put(tc->c->vm, body, es);   /* the def reuses these nodes (korb_opt_entries_build) */
+        korb_optent_put(tc->c->vm, body, es, params_cnt - req_cnt + 1);   /* the def reuses these nodes (korb_opt_entries_build) */
     }
     return def;
 }

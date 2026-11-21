@@ -849,7 +849,10 @@ class KorubyNodeDef < ASTroGen::NodeDef
       SYM_ARRAY_CNT = {
         %w[node_call_kw kw_syms] =>
           '(n->u.node_call_kw.argv_cnt - 1U - n->u.node_call_kw.pos_argc)',
+        %w[node_send_kw kw_syms] =>
+          '(n->u.node_send_kw.argv_cnt - 1U - n->u.node_send_kw.pos_argc)',
         %w[node_undef mids]        => 'n->u.node_undef.cnt',
+        %w[node_binding nest_syms] => 'n->u.node_binding.nest_cnt',
         %w[node_nesting name_syms] => 'n->u.node_nesting.name_cnt',
       }.freeze
 
@@ -865,6 +868,9 @@ class KorubyNodeDef < ASTroGen::NodeDef
       BYTES_LEN = {
         %w[node_str bytes]        => 'len',
         %w[node_str_frozen bytes] => 'len',
+        %w[node_str_chilled bytes] => 'len',
+        %w[node_str_frozen_dbg bytes] => 'len',
+        %w[node_str_chilled_dbg bytes] => 'len',
         %w[node_str_freeze_lit bytes] => 'len',
         %w[node_str_enc bytes]    => 'len',
         %w[node_aref_str bytes]   => 'len',
@@ -921,6 +927,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
             "    koruby_emit_binding_scope(fp, #{field}, n->u.#{node_name}.name_cnt);"
           elsif (cnt = SYM_ARRAY_CNT[[node_name, self.name]])
             "    koruby_emit_syms(fp, #{field}, #{cnt});"
+          elsif SYM_ID_ARRAYS.include?([node_name, self.name])
+            raise ASTroGen::NodeDef::UnsupportedOperand, "#{node_name}.#{self.name}: symbol IDs with no count in SYM_ARRAY_CNT"
           elsif (len = BYTES_LEN[[node_name, self.name]])
             "    koruby_emit_cstr_len(fp, #{field}, n->u.#{node_name}.#{len});"
           else

@@ -4,7 +4,7 @@
 # is tracked through a marker file so `make GC=foo` after `make GC=bar`
 # relinks even when no source changed.
 
-all: koruby_precise koruby_regex.so ruby_prism/.done
+all: koruby_precise koruby_regex.so ruby_prism/.done prelude_ast.so
 
 # root/: CRuby's stdlib + rubygems + the bundled gems, so koruby alone requires what
 # CRuby would (tools/make_root.sh; needs a CRuby of the same version, CRUBY=).
@@ -166,6 +166,11 @@ endef
 koruby_precise: $(KORUBY_DEPS)
 	$(call KORUBY_LINK)
 
+# The prelude's parse, prebuilt (main.c koruby_pa_load): used only while it matches the prelude text and this binary.
+prelude_ast.so: koruby_precise $(wildcard prelude/*.rb)
+	./koruby_precise --emit-prelude-ast=prelude_ast.c -e 0 < /dev/null
+	$(CC) $(KORUBY_CPPFLAGS) -O0 -w -fPIC -shared -o $@ prelude_ast.c
+
 # Generated files: grouped target (single generator invocation).
 $(NODE_GENFILES) &: node.def koruby_gen.rb $(LIB)/astrogen.rb
 	ruby -I $(LIB) -r ./koruby_gen -e 'ASTroGen.start([], node_def_class: KorubyNodeDef)'
@@ -181,7 +186,7 @@ leak-check: koruby_precise
 .PHONY: leak-check
 
 clean:
-	rm -f koruby_precise $(NODE_GENFILES) .built_gc
+	rm -f koruby_precise $(NODE_GENFILES) .built_gc prelude_ast.c prelude_ast.so
 	rm -rf code_store
 
 # CodeQL GC-borrow gate (docs/c_ext_api_design.md §4.1).  Run after changes:
@@ -228,7 +233,7 @@ test-gc: koruby_precise root
 	for iv in $(STRESS_MAJOR_INTERVALS); do echo "== STRESS=$$iv, every GC a major"; \
 	  $(MAKE) --no-print-directory test STRESS=1 TIMEOUT=300 GC_STRESS_ENV="BARUBY_GC_STRESS=$$iv BARUBY_GC_PURGE=1 ARO_GC_MAJOR_EVERY=1"; done
 .PHONY: test-gc
-test bench: koruby_precise root
+test bench: koruby_precise root prelude_ast.so
 
 # rubyspec gate: core / language / library through the real mspec (tools/spec_sweep/sweep.rb, about a minute),
 # compared file by file with tools/spec_sweep/baseline.tsv; any file whose failures + errors rise fails it.

@@ -845,6 +845,7 @@ astro_emit_ctx_emit_node(struct astro_emit_ctx *ctx, FILE *fp, NODE *n)
     // Run the EMIT_AST function with the emit-phase active.
     (*n->head.kind->emit_ast)(fp, n);
     fprintf(fp, ";\n");
+    if (astro_emit_ast_node_extra) astro_emit_ast_node_extra(fp, ctx->arr, id, n);
 }
 
 // Public: write a full function definition for a self-contained AST

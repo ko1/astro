@@ -53,6 +53,9 @@ void astro_emit_ast_c_program(FILE *fp, struct Node *root,
 // Same, but the generated function takes `params` (e.g. "CTX *_ectx") instead
 // of void — for hosts whose operand emitters need runtime context (interning
 // symbol names at exe startup).  NULL params = "void".
+// Called after each node's `<arr>[<id>] = ALLOC_...;` line when the host defines it (weak): a host writes what its parser
+// set outside the ALLOC operands, and may note the node's slot.
+void astro_emit_ast_node_extra(FILE *fp, const char *arr, int id, struct Node *n) __attribute__((weak));
 void astro_emit_ast_c_program_params(FILE *fp, struct Node *root,
                                      const char *func_name,
                                      const char *include_header,

@@ -345,7 +345,7 @@ static uint32_t korb_lit_hash(const char *const bytes, const uint32_t len) {
     const uint32_t h = korb_fstr_hash(bytes, len, 0);
     return h ? h : 1;
 }
-void korb_lit_note(struct korb_vm *const vm, const char *const bytes, const uint32_t len) {
+static void korb_lit_hs_grow(struct korb_vm *const vm) {
     if ((vm->lit_hs_cnt + 1) * 2 > vm->lit_hs_mask + 1 || vm->lit_hs == NULL) {   /* keep the load under 1/2 */
         const uint32_t n = vm->lit_hs ? (vm->lit_hs_mask + 1) * 2 : 1024;
         uint32_t *const t = calloc(n, sizeof(uint32_t));
@@ -361,7 +361,10 @@ void korb_lit_note(struct korb_vm *const vm, const char *const bytes, const uint
         vm->lit_hs = t;
         vm->lit_hs_mask = n - 1;
     }
-    const uint32_t h = korb_lit_hash(bytes, len);
+}
+void korb_lit_note(struct korb_vm *const vm, const char *const bytes, const uint32_t len) { korb_lit_note_hash(vm, korb_lit_hash(bytes, len)); }
+void korb_lit_note_hash(struct korb_vm *const vm, const uint32_t h) {
+    korb_lit_hs_grow(vm);
     uint32_t j = h & vm->lit_hs_mask;
     while (vm->lit_hs[j] != 0) {
         if (vm->lit_hs[j] == h) return;
@@ -7796,12 +7799,13 @@ korb_send_alias_tramp(CTX *c, korb_value *const slots, const korb_ref self, cons
     const uint32_t n = KORB_SLICE_LEN(a);
     slots[0] = KORB_REF_GET(self);
     for (uint32_t i = 0; i < n; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
-    if (orig != c->vm->mid_public_send && n >= 1 && (SYMBOL_P(slots[1]) || KORB_STRING_P(slots[1]))) {
-        /* send's own redispatch: the alias works after `undef_method :send` */
+    if (n >= 1 && (SYMBOL_P(slots[1]) || KORB_STRING_P(slots[1]))) {
+        /* send's own redispatch: the alias works after `undef_method :send` / `:public_send` */
         const uint32_t rmid = SYMBOL_P(slots[1]) ? SYM2ID(slots[1])
                             : korb_intern(c->vm, korb_str_ptr(VAL2STR(slots[1])), VAL2STR(slots[1])->len);
         for (uint32_t i = 1; i < n; i++) slots[i] = slots[i + 1];
-        return korb_send_impl(c, slots + n, rmid, 0, n - 1, block, def_env, cself);
+        return korb_send_impl_vis(c, slots + n, rmid, 0, n - 1, block, def_env, cself,
+                                  orig == c->vm->mid_public_send ? KORB_VIS_OUTSIDE : KORB_UNDEF);
     }
     return korb_send_impl(c, slots + 1 + n, orig, 0, n, block, def_env, cself);
 }
@@ -8803,12 +8807,21 @@ korb_optent_grow(struct korb_vm *vm)
     }
 }
 void
-korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node **es)
+korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node **es, const uint32_t es_n)
 {
     korb_optent_grow(vm);
     const uint32_t i = korb_optent_slot(vm, body);
     if (vm->optent_tab[i].body == NULL) vm->optent_n++;
-    vm->optent_tab[i].body = body; vm->optent_tab[i].es = es;
+    vm->optent_tab[i].body = body; vm->optent_tab[i].es = es; vm->optent_tab[i].es_n = es_n;
+}
+void
+korb_optent_restore(struct korb_vm *vm, const struct Node *body, struct Node **es, const uint32_t es_n, struct Node *blk,
+                    struct Node *kw, struct Node *kwd, struct Node *dm, struct Node **res)
+{
+    korb_optent_grow(vm);
+    const uint32_t i = korb_optent_slot(vm, body);
+    if (vm->optent_tab[i].body == NULL) vm->optent_n++;
+    vm->optent_tab[i] = (struct korb_optent){ body, es, blk, kw, kwd, dm, res, es_n };
 }
 void
 korb_optent_blk_put(struct korb_vm *vm, const struct Node *body, struct Node *blk)
@@ -23226,7 +23239,7 @@ static bool korb_rat_decimal(const char *restrict *const sp, const char *const e
     return true;
 }
 /* CRuby's strict Rational(String): [sign] decimal [/ decimal], blanks around.
- * 1 = parsed (a vanishing exponent reads as 0), 0 = invalid, -1 = zero denominator, -KORB_EXP10_INF/BIG. */
+ * 1 = parsed, 2 / 3 = a vanishing exponent (+ / -, read as 0), 0 = invalid, -1 = zero denominator, -KORB_EXP10_INF/BIG. */
 static int korb_str_to_mpq(const char *b, const char *e, korb_mq_t out) {
     while (b < e && isspace((unsigned char)*b)) b++;
     while (e > b && isspace((unsigned char)e[-1])) e--;
@@ -23252,14 +23265,15 @@ static int korb_str_to_mpq(const char *b, const char *e, korb_mq_t out) {
             if (neg) korb_mp_neg(zn, zn);
             korb_mq_set_num(out, zn); korb_mq_set_den(out, zd); korb_mq_canonicalize(out);
         }
-        st = ek == KORB_EXP10_OK || ek == KORB_EXP10_ZERO ? 1 : -ek;
+        st = ek == KORB_EXP10_OK ? 1 : ek == KORB_EXP10_ZERO ? (neg ? 3 : 2) : -ek;
     }
     korb_mp_clear(zn); korb_mp_clear(zd);
 done:
     free(nb); free(db);
     return st;
 }
-/* 1 = converted; 0 = not convertible; < 0 = a FloatDomainError / "exponent is too large" (korb_rat_arg_raise). */
+/* 1 = converted; 2 / 3 = a String whose exponent vanished (+ / -, `out` is 0); 0 = not convertible;
+ * < 0 = a FloatDomainError / "exponent is too large" (korb_rat_arg_raise). */
 static int korb_arg_to_mpq(korb_value v, korb_mq_t out) {
     if (FIXNUM_P(v)) { korb_mq_set_si(out, (long long)FIX2LONG(v), 1); return 1; }
     if (KORB_BIGNUM_P(v)) { korb_mp_t z; korb_to_mpz(v, z); korb_mq_set_z(out, z); korb_mp_clear(z); return 1; }
@@ -23275,7 +23289,7 @@ static int korb_arg_to_mpq(korb_value v, korb_mq_t out) {
         const char *const d = korb_str_ptr(s);
         if (memchr(d, 0, s->len)) return 0;
         const int st = korb_str_to_mpq(d, d + s->len, out);
-        return st == -KORB_EXP10_INF || st == -KORB_EXP10_BIG ? st : st == 1;
+        return st == -KORB_EXP10_INF || st == -KORB_EXP10_BIG ? st : st >= 1 ? st : 0;
     }
     return 0;
 }
@@ -23350,11 +23364,20 @@ korb_bi_rational(CTX *c, korb_value *slots, korb_slice args)
     {
         korb_mq_t q0, q1; korb_mq_init(q0);
         const int s0 = korb_arg_to_mpq(nv, q0);
-        if (s0 != 1) { korb_mq_clear(q0); if (s0 == 0) goto bad; goto domain; }
+        if (s0 < 1) { korb_mq_clear(q0); if (s0 == 0) goto bad; goto domain; }
         if (n >= 2) {
             korb_mq_init(q1);
             const int s1 = korb_arg_to_mpq(KORB_SLICE_GET(args, 1), q1);
-            if (s1 != 1) { korb_mq_clear(q0); korb_mq_clear(q1); if (s1 == 0) goto bad; goto domain; }
+            if (s1 < 1) { korb_mq_clear(q0); korb_mq_clear(q1); if (s1 == 0) goto bad; goto domain; }
+            if (s1 > 1) {   /* CRuby reads the vanished exponent as Float +-0.0: a Float division (Infinity / NaN) */
+                korb_mq_clear(q1); korb_mq_canonicalize(q0);
+                slots[0] = UNWRAP(korb_big_from_mpz(c, slots, korb_mq_numref(q0)));
+                slots[1] = UNWRAP(korb_big_from_mpz(c, slots + 1, korb_mq_denref(q0)));
+                korb_mq_clear(q0);
+                double nd = 0.0, dd = 1.0;
+                korb_num_to_d(slots[0], &nd); korb_num_to_d(slots[1], &dd);
+                return korb_float_new(c, slots, (nd / dd) / (s1 == 3 ? -0.0 : 0.0));
+            }
             if (korb_mq_sgn(q1) == 0) { korb_mq_clear(q0); korb_mq_clear(q1); return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0"); }
             korb_mq_div(q0, q0, q1); korb_mq_clear(q1);
         }
