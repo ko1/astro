@@ -111,6 +111,24 @@ hash_node(NODE *n)
 // General node operations
 // ---------------------------------------------------------------------------
 
+// Hash memo for a phase in which no node changes (a code-store load binds many nested bodies: recomputing each
+// subtree made it O(nodes x depth)).  Only the nodes it marked are unmarked at the end.
+static struct { NODE **v; uint32_t n, capa, depth; } astro_hash_memo;
+
+void
+astro_hash_memo_begin(void)
+{
+    astro_hash_memo.depth++;
+}
+
+void
+astro_hash_memo_end(void)
+{
+    if (--astro_hash_memo.depth > 0) return;
+    for (uint32_t i = 0; i < astro_hash_memo.n; i++) astro_hash_memo.v[i]->head.flags.has_hash_value = false;
+    astro_hash_memo.n = 0;
+}
+
 node_hash_t
 HASH(NODE *n)
 {
@@ -130,7 +148,19 @@ HASH(NODE *n)
      * reintroduce caching with explicit invalidation hooks plumbed
      * through every kind-mutation site. */
     if (n->head.kind->hash_func) {
-        return (*n->head.kind->hash_func)(n);
+        const node_hash_t h = (*n->head.kind->hash_func)(n);
+        if (astro_hash_memo.depth > 0 && !n->head.flags.has_hash_value) {
+            if (astro_hash_memo.n == astro_hash_memo.capa) {
+                astro_hash_memo.capa = astro_hash_memo.capa ? astro_hash_memo.capa * 2 : 4096;
+                NODE **const v = (NODE **)realloc(astro_hash_memo.v, sizeof(*v) * astro_hash_memo.capa);
+                if (!v) { fprintf(stderr, "astro_hash_memo: out of memory\n"); exit(1); }
+                astro_hash_memo.v = v;
+            }
+            astro_hash_memo.v[astro_hash_memo.n++] = n;
+            n->head.hash_value = h;
+            n->head.flags.has_hash_value = true;
+        }
+        return h;
     }
     return 0;
 }

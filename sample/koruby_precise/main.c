@@ -1470,12 +1470,14 @@ korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *fil
         return;
     }
 
+    astro_hash_memo_begin();
     if (ast != NULL) astro_cs_load(ast, NULL);
     for (uint32_t i = repo_from; i < code_repo_count(); i++) {
         NODE *const b = code_repo_body_at(i);
         if (ty) korb_cs_load_loc(c->vm, b);
         else astro_cs_load(b, NULL);
     }
+    astro_hash_memo_end();
     koruby_instantiate_sds(ast, repo_from);
     if (korb_pgcold_mode() == 2) korb_pg_count_tree(c->vm, ast, repo_from, file);
 }
@@ -1518,6 +1520,7 @@ swap_in_cached_sds(CTX *c, NODE *ast)
 {
     unsigned int swaps = 0;
     const bool ty = korb_pgexit_on();
+    astro_hash_memo_begin();   /* a class body's hash covers its methods': each node once */
     if (astro_cs_load(ast, NULL)) swaps++;
     else if (OPTION.compiled_only && !ast->head.flags.no_inline) ast->head.dispatcher = korb_poison_dispatch;
     for (uint32_t i = 0; i < code_repo_count(); i++) {
@@ -1525,6 +1528,7 @@ swap_in_cached_sds(CTX *c, NODE *ast)
         if (ty && i >= g_prelude_repo_count ? korb_cs_load_loc(c->vm, body) : astro_cs_load(body, NULL)) swaps++;
         else if (OPTION.compiled_only && !body->head.flags.no_inline) body->head.dispatcher = korb_poison_dispatch;
     }
+    astro_hash_memo_end();
     return swaps;
 }
 
@@ -2726,9 +2730,11 @@ main(int argc, char *argv[])
          * No INIT(): the program's code_store stays untouched. */
         ensure_preload();
         if (prelude_ast) {
+            astro_hash_memo_begin();
             unsigned int pswaps = astro_cs_load(prelude_ast, NULL) ? 1 : 0;
             for (uint32_t i = 0; i < g_prelude_repo_count; i++)
                 if (astro_cs_load(code_repo_body_at(i), NULL)) pswaps++;
+            astro_hash_memo_end();
             korb_dispatchers_swapped(c->vm);
             if (OPTION.verbose)
                 fprintf(stderr, "koruby_precise: plain: prelude on %u baked SDs "

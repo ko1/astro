@@ -14,6 +14,10 @@
 
 struct Node;
 
+// HASH memoized between begin and end (nestable): no node may change in between (astro_node.c)
+void astro_hash_memo_begin(void);
+void astro_hash_memo_end(void);
+
 // ---------------------------------------------------------------------------
 // AST → C source emitters (defined in astro_node.c, exposed by node.c).
 // Used by --generate-executable to embed a parsed AST in a generated exe.
