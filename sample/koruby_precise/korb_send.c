@@ -3092,7 +3092,8 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
             }
             slots[-(korb_sword_t)argc] = self;                 /* recv → arg0 slot; args shift down by one */
             korb_flink_hand_on(c, slots - (korb_sword_t)argc - 3);   /* the re-stage below shifts the cell out of reach */
-            return korb_send_impl(c, slots, rmid, line, argc - 1, block, def_env, captured_self);
+            return korb_send_impl_vis(c, slots, rmid, line, argc - 1, block, def_env, captured_self,
+                                      SYMBOL_P(name) ? self : KORB_UNDEF);   /* a Symbol name: a call on self, a miss is a private call (CRuby) */
         }
     }
 

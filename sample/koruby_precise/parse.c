@@ -7007,7 +7007,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         tc->frame->loop_depth++;
         NODE *body = kp_cov_br_wrap(tc, bb, transduce_statements(tc, wn->statements));
         tc->frame->loop_depth--;
-        return post ? ALLOC_node_post_while(tc->na, cond, body, 0) : ALLOC_node_while(tc->na, cond, body, 0);
+        return post ? ALLOC_node_post_while(tc->na, cond, body, 0, kp_line(tc, wn->predicate)) : ALLOC_node_while(tc->na, cond, body, 0, kp_line(tc, node));
       }
       case PM_UNTIL_NODE: {
         const pm_until_node_t *un = (const pm_until_node_t *)node;
@@ -7021,7 +7021,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         tc->frame->loop_depth++;
         NODE *body = kp_cov_br_wrap(tc, bb, transduce_statements(tc, un->statements));
         tc->frame->loop_depth--;
-        return post ? ALLOC_node_post_while(tc->na, cond, body, 1) : ALLOC_node_while(tc->na, cond, body, 1);
+        return post ? ALLOC_node_post_while(tc->na, cond, body, 1, kp_line(tc, un->predicate)) : ALLOC_node_while(tc->na, cond, body, 1, kp_line(tc, node));
       }
       case PM_LAMBDA_NODE: {   /* ->(args) { body } — a lambda Proc */
         const pm_lambda_node_t *ln = (const pm_lambda_node_t *)node;

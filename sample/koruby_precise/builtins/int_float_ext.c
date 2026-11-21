@@ -676,11 +676,15 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         if (UNLIKELY(icr.state != KORB_NORMAL)) return icr;
     } else if (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_MATCHDATA) {   /* MatchData → fresh shallow copy (was aliasing self) */
         slots[1] = v;                                      /* root the source across the alloc */
-        KorbMatchData *nm = korb_alloc(c, slots + 2, sizeof(KorbMatchData), KORB_OBJ_MATCHDATA);
+        const korb_value fv = UNWRAP(korb_md_subject_x(c, slots + 2, slots[1], true));   /* a frozen subject: the copy needs no bytes of its own */
+        slots[2] = fv;
+        KorbMatchData *nm = korb_alloc(c, slots + 3, sizeof(KorbMatchData), KORB_OBJ_MATCHDATA);
         const KorbMatchData *sm = (const KorbMatchData *)(uintptr_t)slots[1];   /* re-read: alloc may have GC-moved the source */
         ARO_STORE(c, nm, (korb_value *)(uintptr_t)&nm->subject, sm->subject);
         ARO_STORE(c, nm, (korb_value *)(uintptr_t)&nm->regexp,  sm->regexp);
         ARO_STORE(c, nm, (korb_value *)(uintptr_t)&nm->offsets, sm->offsets);
+        ARO_STORE(c, nm, (korb_value *)(uintptr_t)&nm->sbuf, (korb_value)(uintptr_t)VAL2STR(sm->subject)->buf);
+        nm->slen = sm->slen;
         slots[1] = (korb_value)nm;
         CHECK(korb_copy_gen_ivars(c, slots + 2, self, &slots[1]));
         gen_done = true;

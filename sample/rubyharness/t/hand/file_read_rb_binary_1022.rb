@@ -6,3 +6,4 @@ File.binwrite("rbm.dat", "a\xffb\r\nc")
 end
 p IO.read("rbm.dat", mode: "rb").encoding, File.readlines("rbm.dat", mode: "rb").map(&:encoding).uniq, File.foreach("rbm.dat", mode: "rb").first.encoding
 p File.open("rbm.dat", mode: "rb", &:read).encoding, File.read("rbm.dat", 2, mode: "rb").encoding
+File.delete("rbm.dat")   # leave the cwd as found

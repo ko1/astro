@@ -758,12 +758,45 @@ static RESULT korb_re_build_md(CTX *c, korb_value *slots, korb_value subj, korb_
         for (int i = 0; i <= ng; i++) { op[2 * i] = LONG2FIX(m->starts[i]); op[2 * i + 1] = LONG2FIX(m->ends[i]); }
         oa->len = (uint32_t)(2 * (ng + 1));
     }
-    KorbMatchData *md = korb_alloc_nofill(c, slots + 3, sizeof(KorbMatchData), KORB_OBJ_MATCHDATA);   /* the three edges are set below */
+    /* the subject's bytes now: its buffer, marked so a later in-place change copies first; an inline String that may
+     * change has no buffer of its own, so its bytes come along */
+    const KorbString *s0 = VAL2STR(slots[0]);
+    const bool inl = (const void *)s0->buf == (const void *)s0 &&
+                     (s0->head.flags & (KORB_FL_FROZEN | KORB_FL_CHILLED | KORB_FL_CHILLED_SYM)) != KORB_FL_FROZEN;
+    const size_t extra = inl ? (((size_t)s0->len + 8) & ~(size_t)7) : 0;
+    KorbMatchData *md = korb_alloc_nofill(c, slots + 3, sizeof(KorbMatchData) + extra, KORB_OBJ_MATCHDATA);   /* the edges are set below */
     ARO_STORE(c, md, (korb_value *)(uintptr_t)&md->subject, slots[0]);
     ARO_STORE(c, md, (korb_value *)(uintptr_t)&md->regexp,  slots[1]);
     ARO_STORE(c, md, (korb_value *)(uintptr_t)&md->offsets, slots[2]);
+    KorbString *const s = VAL2STR(slots[0]);             /* re-read after the alloc */
+    md->slen = s->len; md->pad_ = 0;
+    if (inl) { md->sbuf = 0; memcpy(md + 1, korb_str_ptr(s), s->len); }
+    else {
+        ((AroObjectHeader *)(uintptr_t)s->buf)->flags |= KORB_FL_SBUF_MD;
+        ARO_STORE(c, md, (korb_value *)(uintptr_t)&md->sbuf, (korb_value)(uintptr_t)s->buf);
+    }
     return RESULT_OK((korb_value)md);
 }
+/* mdv's subject as it was at the match: the String while it still has those bytes, else a frozen copy of them (kept).
+ * force: a frozen String either way (MatchData#string).  slots[0] holds mdv. */
+static RESULT korb_md_subject_x(CTX *c, korb_value *slots, const korb_value mdv, const bool force) {
+    KorbMatchData *md = VAL2MD(mdv);
+    const KorbString *const s = VAL2STR(md->subject);
+    const bool same = s->len == md->slen &&
+        (md->sbuf ? (korb_value)(uintptr_t)s->buf == md->sbuf : memcmp(korb_str_ptr(s), md + 1, md->slen) == 0);
+    if (LIKELY(same) && (!force || (s->head.flags & (KORB_FL_FROZEN | KORB_FL_CHILLED | KORB_FL_CHILLED_SYM)) == KORB_FL_FROZEN))
+        return RESULT_OK(md->subject);
+    slots[0] = mdv;
+    KorbString *const t = korb_str_alloc(c, slots + 1, md->slen);
+    md = VAL2MD(slots[0]);                               /* re-read after the alloc */
+    memcpy(korb_str_ptr_w(t), korb_md_bytes(md), md->slen);
+    KORB_STR_ENC_SET((korb_value)t, KORB_STR_ENC(md->subject));
+    t->head.flags |= KORB_FL_FROZEN;
+    ARO_STORE(c, md, (korb_value *)(uintptr_t)&md->subject, (korb_value)t);
+    ARO_STORE(c, md, (korb_value *)(uintptr_t)&md->sbuf, (korb_value)(uintptr_t)t->buf);   /* never changes now */
+    return RESULT_OK((korb_value)t);
+}
+static RESULT korb_md_subject(CTX *c, korb_value *slots, const korb_value mdv) { return korb_md_subject_x(c, slots, mdv, false); }
 
 /* $~ : stored in the flat const table under "$~".  The table is append-only, so
  * the row is found once and then addressed directly — a match used to pay a
@@ -781,27 +814,6 @@ korb_value *korb_re_tilde_cell(CTX *c) {
 }
 static void korb_re_set_lastmatch(CTX *c, korb_value md_or_nil) { *korb_re_tilde_cell(c) = md_or_nil; }
 static korb_value korb_re_get_lastmatch(CTX *c) { return *korb_re_tilde_cell(c); }
-/* A String about to change in place: if it is $~'s subject, $~ keeps the text it matched
- * (CRuby's MatchData#string is a frozen snapshot).  `slots` is the mutator's scratch. */
-RESULT korb_re_lastmatch_unshare(CTX *c, korb_value *slots, const korb_value str) {
-    const uint32_t ix = c->vm->tilde_idx1;
-    if (ix == 0) return RESULT_OK(KORB_NIL);
-    const korb_value md = c->vm->const_vals[ix - 1];
-    if (LIKELY(!KORB_MATCHDATA_P(md) || VAL2MD(md)->subject != str)) return RESULT_OK(KORB_NIL);
-    return korb_re_lastmatch_detach(c, slots);
-}
-/* Give $~ its own frozen copy of the subject, for callers about to mutate it
- * in place (gsub!/sub!/slice!): CRuby's MatchData#string is a frozen snapshot. */
-RESULT korb_re_lastmatch_detach(CTX *c, korb_value *slots) {
-    slots[0] = korb_re_get_lastmatch(c);
-    if (!KORB_MATCHDATA_P(slots[0]) || !KORB_STRING_P(VAL2MD(slots[0])->subject)) return RESULT_OK(KORB_NIL);
-    slots[1] = VAL2MD(slots[0])->subject;
-    const uint32_t n = VAL2STR(slots[1])->len;
-    slots[2] = UNWRAP(korb_str_slice_new(c, slots + 2, KORB_REF_AT(&slots[1]), 0, n));
-    ((AroObjectHeader *)(uintptr_t)slots[2])->flags |= KORB_FL_FROZEN;
-    ARO_STORE(c, VAL2MD(slots[0]), (korb_value *)(uintptr_t)&VAL2MD(slots[0])->subject, slots[2]);
-    return RESULT_OK(KORB_NIL);
-}
 
 /* Regexp#=== that also sets $~ (like CRuby's `when /re/` / grep).  Returns the
  * bool result; on a match, $~ becomes the MatchData, else nil.  Only called for
@@ -864,7 +876,7 @@ static RESULT korb_md_group(CTX *c, korb_value *slots, korb_value mdv, int i) {
      * encoding (like pre_match/post_match) — a match over an ASCII-8BIT string
      * must yield ASCII-8BIT captures, else String#length counts UTF-8 chars and
      * byte-based callers (e.g. StringScanner) desync.  Also GC-safe (re-reads). */
-    slots[0] = md->subject;
+    slots[0] = UNWRAP(korb_md_subject(c, slots, mdv));
     return korb_re_slice(c, slots + 1, &slots[0], b, e);
 }
 /* A String naming a group must be in an encoding compatible with the pattern's (CRuby's IndexError otherwise). */
@@ -1033,14 +1045,13 @@ static RESULT korb_m_md_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_md_pre(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     const long b0 = korb_md_off(VAL2MD(KORB_REF_GET(self)), 0, 0);
-    slots[0] = VAL2MD(KORB_REF_GET(self))->subject;     /* slice the SUBJECT, not the MatchData */
+    slots[0] = UNWRAP(korb_md_subject(c, slots, KORB_REF_GET(self)));     /* slice the SUBJECT, not the MatchData */
     return korb_re_slice(c, slots + 1, &slots[0], 0, b0);
 }
 static RESULT korb_m_md_post(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
-    const KorbMatchData *md = VAL2MD(KORB_REF_GET(self));
-    const long e0 = korb_md_off(md, 0, 1), slen = (long)VAL2STR(md->subject)->len;
-    slots[0] = md->subject;
+    const long e0 = korb_md_off(VAL2MD(KORB_REF_GET(self)), 0, 1), slen = (long)VAL2MD(KORB_REF_GET(self))->slen;
+    slots[0] = UNWRAP(korb_md_subject(c, slots, KORB_REF_GET(self)));
     return korb_re_slice(c, slots + 1, &slots[0], e0, slen);
 }
 /* Resolve a begin/end/offset arg (Integer, or Symbol/String name) to a group
@@ -1070,10 +1081,11 @@ static RESULT korb_md_arg_gi(CTX *c, korb_value *slots, korb_value mdv, korb_val
 static RESULT korb_md_pos(CTX *c, korb_value *slots, korb_ref self, korb_value arg, int which, bool bytes) {
     int gi = 0; RESULT r = korb_md_arg_gi(c, slots, KORB_REF_GET(self), arg, &gi);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    KorbMatchData *md = VAL2MD(KORB_REF_GET(self));
-    const long o = korb_md_off(md, gi, which);
+    const long o = korb_md_off(VAL2MD(KORB_REF_GET(self)), gi, which);
     if (o < 0) return RESULT_OK(KORB_NIL);
-    return RESULT_OK(LONG2FIX(bytes ? o : korb_re_bchar(c->vm, VAL2STR(md->subject), o)));
+    if (bytes) return RESULT_OK(LONG2FIX(o));
+    const korb_value sv = UNWRAP(korb_md_subject(c, slots, KORB_REF_GET(self)));
+    return RESULT_OK(LONG2FIX(korb_re_bchar(c->vm, VAL2STR(sv), o)));
 }
 static RESULT korb_m_md_begin(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_md_pos(c, slots, self, KORB_SLICE_GET(a, 0), 0, false); }
 static RESULT korb_m_md_end(CTX *c, korb_value *slots, korb_ref self, korb_slice a)   { return korb_md_pos(c, slots, self, KORB_SLICE_GET(a, 0), 1, false); }
@@ -1086,6 +1098,7 @@ static RESULT korb_md_offset_impl(CTX *c, korb_value *slots, korb_ref self, korb
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     KorbMatchData *md = VAL2MD(KORB_REF_GET(self));
     const long b = korb_md_off(md, gi, 0), e = korb_md_off(md, gi, 1);
+    if (b >= 0 && !bytes) (void)UNWRAP(korb_md_subject(c, slots, KORB_REF_GET(self)));   /* chars count over the match's text */
     slots[0] = KORB_REF_GET(self); slots[1] = UNWRAP(korb_ary_new(c, slots + 1, 2));
     if (b < 0) { CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_NIL)); CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_NIL)); }
     else { const KorbString *s = VAL2STR(VAL2MD(slots[0])->subject);
@@ -1176,16 +1189,8 @@ static RESULT korb_m_md_integer_at(CTX *c, korb_value *slots, korb_ref self, kor
 }
 static RESULT korb_m_md_size(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; return RESULT_OK(LONG2FIX(korb_md_ngroups(VAL2MD(KORB_REF_GET(self))))); }
 static RESULT korb_m_md_string(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)a; slots[0] = KORB_REF_GET(self);
-    slots[1] = VAL2MD(slots[0])->subject;
-    if ((((const AroObjectHeader *)(uintptr_t)slots[1])->flags & (KORB_FL_FROZEN | KORB_FL_CHILLED)) == KORB_FL_FROZEN)
-        return RESULT_OK(slots[1]);                       /* already a snapshot (a chilled literal is not frozen) */
-    const uint32_t n = VAL2STR(slots[1])->len;
-    slots[2] = UNWRAP(korb_str_slice_new(c, slots + 2, KORB_REF_AT(&slots[1]), 0, n));   /* CRuby: a frozen copy */
-    ((AroObjectHeader *)(uintptr_t)slots[2])->flags |= KORB_FL_FROZEN;
-    slots[0] = KORB_REF_GET(self);                            /* re-read: the copy allocated */
-    ARO_STORE(c, VAL2MD(slots[0]), &VAL2MD(slots[0])->subject, slots[2]);   /* the same String on every call */
-    return RESULT_OK(slots[2]);
+    (void)a;
+    return korb_md_subject_x(c, slots, KORB_REF_GET(self), true);   /* CRuby: a frozen copy, the same on every call */
 }
 static RESULT korb_m_md_regexp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; return RESULT_OK(VAL2MD(KORB_REF_GET(self))->regexp); }
 static RESULT korb_md_names_into(CTX *c, korb_value *slots, korb_value mdv_or_re, bool is_md, korb_ref dst_ary) {
@@ -1249,8 +1254,7 @@ static RESULT korb_m_md_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice 
     (void)slots; const korb_value o = KORB_SLICE_GET(a, 0), s = KORB_REF_GET(self);
     if (!KORB_MATCHDATA_P(o)) return RESULT_OK(KORB_FALSE);
     const KorbMatchData *m1 = VAL2MD(s), *m2 = VAL2MD(o);
-    const KorbString *s1 = VAL2STR(m1->subject), *s2 = VAL2STR(m2->subject);
-    if (s1->len != s2->len || memcmp(korb_str_ptr(s1), korb_str_ptr(s2), s1->len) != 0) return RESULT_OK(KORB_FALSE);
+    if (m1->slen != m2->slen || memcmp(korb_md_bytes(m1), korb_md_bytes(m2), m1->slen) != 0) return RESULT_OK(KORB_FALSE);
     if (KORB_REGEXP_P(m1->regexp) && KORB_REGEXP_P(m2->regexp)) {
         if (((VAL2RE(m1->regexp)->flags ^ VAL2RE(m2->regexp)->flags) & ~KORB_RE_DERIVED) != 0) return RESULT_OK(KORB_FALSE);
         const KorbString *p1 = VAL2STR(VAL2RE(m1->regexp)->source), *p2 = VAL2STR(VAL2RE(m2->regexp)->source);
@@ -1264,9 +1268,9 @@ static RESULT korb_m_md_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice 
 static RESULT korb_m_md_hash(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)c; (void)slots; (void)a;
     const KorbMatchData *md = VAL2MD(KORB_REF_GET(self));
-    const KorbString *s = VAL2STR(md->subject);
+    const char *const sb = korb_md_bytes(md);
     uint64_t h = 1469598103934665603ULL;                 /* FNV-1a over subject + offsets */
-    for (uint32_t i = 0; i < s->len; i++) { h ^= (unsigned char)korb_str_ptr(s)[i]; h *= 1099511628211ULL; }
+    for (uint32_t i = 0; i < md->slen; i++) { h ^= (unsigned char)sb[i]; h *= 1099511628211ULL; }
     const KorbArray *o = VAL2ARY(md->offsets);
     for (uint32_t i = 0; i < o->len; i++) { h ^= (uint64_t)FIX2LONG(korb_ary_ptr(o)[i]); h *= 1099511628211ULL; }
     return RESULT_OK(LONG2FIX((korb_sword_t)(h & (((korb_word_t)1 << 62) - 1))));
@@ -1618,17 +1622,9 @@ static RESULT korb_m_re_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slic
     free(buf);
     return r;
 }
-/* /source/flags: Regexp#inspect and the C printer (p, Array#inspect) */
-static void korb_re_fprint_inspect(CTX *c, FILE *ms, const KorbRegexp *const re) {
-    const uint32_t f = re->flags;
-    const korb_value srcv = re->source;                /* nil for an allocate'd / never-compiled Regexp */
-    const KorbString *const src = KORB_STRING_P(srcv) ? VAL2STR(srcv) : NULL;
-    fputc('/', ms);
-    /* escape bare forward slashes; pass through existing "\x" escape pairs verbatim */
-    const char *p = src ? korb_str_ptr(src) : ""; const char *const end = p + (src ? src->len : 0);
-    /* CRuby rb_reg_expr_str: a printable character or a space as is, any other byte as \xHH (all of 0x80..
-     * in an ASCII-8BIT / US-ASCII Regexp, an invalid byte in a UTF-8 one) */
-    const uint32_t senc = src ? KORB_STR_ENC(srcv) : KORB_ENC_UTF8;
+/* CRuby rb_reg_expr_str: a pattern's text between the slashes.  A printable character or a space as is, `/` escaped, "\x"
+ * pairs verbatim, any other byte as \xHH (all of 0x80.. in an ASCII-8BIT / US-ASCII pattern, an invalid byte in a UTF-8 one) */
+static void korb_re_fprint_src(CTX *c, FILE *ms, const char *p, const char *const end, const uint32_t senc) {
     while (p < end) {
         const unsigned char b = (unsigned char)*p;
         if (b == '\\' && p + 1 < end) { fputc('\\', ms); fputc(p[1], ms); p += 2; continue; }
@@ -1647,6 +1643,26 @@ static void korb_re_fprint_inspect(CTX *c, FILE *ms, const KorbRegexp *const re)
         }
         fputc(*p++, ms);
     }
+}
+/* "<why>: /<pattern>/" (rb_reg_desc), the pattern quoted as #inspect does */
+static RESULT korb_re_raise_desc(CTX *c, korb_value *slots, const char *const why, const korb_value pat) {
+    char *buf = NULL; size_t z = 0; FILE *const ms = open_memstream(&buf, &z);
+    const KorbString *const ps = VAL2STR(pat);
+    fprintf(ms, "%s: /", why);
+    korb_re_fprint_src(c, ms, korb_str_ptr(ps), korb_str_ptr(ps) + ps->len, KORB_STR_ENC(pat));
+    fputc('/', ms); fclose(ms);
+    const RESULT r = korb_raise(c, slots, KORB_E_REGEXP, 0, "%s", buf);
+    free(buf);
+    return r;
+}
+/* /source/flags: Regexp#inspect and the C printer (p, Array#inspect) */
+static void korb_re_fprint_inspect(CTX *c, FILE *ms, const KorbRegexp *const re) {
+    const uint32_t f = re->flags;
+    const korb_value srcv = re->source;                /* nil for an allocate'd / never-compiled Regexp */
+    const KorbString *const src = KORB_STRING_P(srcv) ? VAL2STR(srcv) : NULL;
+    fputc('/', ms);
+    const char *const p = src ? korb_str_ptr(src) : "";
+    korb_re_fprint_src(c, ms, p, p + (src ? src->len : 0), src ? KORB_STR_ENC(srcv) : KORB_ENC_UTF8);
     fputc('/', ms);
     if (f & 16u) fputc('m', ms);
     if (f & 4u) fputc('i', ms);
@@ -1973,7 +1989,7 @@ static RESULT korb_m_ss_msize_cf(CTX *c, korb_value *slots, korb_ref self, korb_
         if (md == KORB_NIL) return RESULT_OK(KORB_NIL);
         if (KORB_STRING_P(md)) return RESULT_OK(LONG2FIX((long)VAL2STR(md)->len));
         if (LIKELY(KORB_MATCHDATA_P(md))) {
-            const long n = (long)VAL2STR(VAL2MD(md)->subject)->len;   /* as MatchData#[]: a subject shortened since cuts the span */
+            const long n = (long)VAL2MD(md)->slen;
             long b = korb_md_off(VAL2MD(md), 0, 0), e = korb_md_off(VAL2MD(md), 0, 1);
             if (e > n) e = n;
             if (b > e) b = e;
@@ -2501,7 +2517,7 @@ RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, 
     /* $~ = MatchData of the last match (nil if none), for access after gsub returns */
     if (have_last) {
         slots[3] = UNWRAP(korb_re_build_md(c, slots + 3, slots[0], slots[1], &last_m)); korb_re_set_lastmatch(c, slots[3]);
-        if (in_place) CHECK(korb_re_lastmatch_detach(c, slots + 4));   /* $~ keeps the pre-substitution text */
+        if (in_place) CHECK(korb_str_md_cow(c, slots + 4, KORB_REF_AT(&slots[0])));   /* $~ keeps the pre-substitution text */
     }
     else korb_re_set_lastmatch(c, KORB_NIL);
     if (renc_bad) { korb_bb_free(ms); return korb_raise_enc_compat(c, slots + 3, renc_at_bad, renc_other); }
@@ -2816,9 +2832,8 @@ RESULT korb_re_validate_pub(CTX *c, korb_value *slots, korb_value src, uint32_t 
                              !korb_str_bytes_ascii(src)) ? (flags | 128u) : flags;
     if (UNLIKELY(wv < 0)) return korb_raise(c, slots, KORB_E_REGEXP, 0, "invalid multibyte character");
     if (wv == 0 || (wv == 2 && !vf(korb_str_ptr(ps), ps->len, vflags))) {
-        char why[288]; const char *const m = korb_re_error(c->vm);
-        snprintf(why, sizeof why, "%s: /%.*s/", m ? m : "invalid regular expression", (int)ps->len, korb_str_ptr(ps));
-        return korb_raise(c, slots, KORB_E_REGEXP, 0, "%s", why);
+        const char *const m = korb_re_error(c->vm);
+        return korb_re_raise_desc(c, slots, m ? m : "invalid regular expression", src);
     }
     return RESULT_OK(KORB_NIL);
 }
@@ -2935,7 +2950,7 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
         const KorbString *const ps = VAL2STR(slots[0]);
         uint32_t fixed;
         const char *const why = korb_re_preprocess_check(c->vm, korb_str_ptr(ps), ps->len, KORB_STR_ENC(slots[0]), (flags & 8u) != 0, &fixed);
-        if (UNLIKELY(why != NULL)) return korb_raise(c, slots, KORB_E_REGEXP, 0, "%s: /%.*s/", why, (int)ps->len, korb_str_ptr(ps));
+        if (UNLIKELY(why != NULL)) return korb_re_raise_desc(c, slots, why, slots[0]);
         if (fixed != UINT32_MAX && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(slots[0]))) flags |= KORB_RE_FIXENC;
     }
     /* CRuby tags a 7-bit ASCII pattern US-ASCII, and #source reports that — so
@@ -2960,11 +2975,8 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
         if (UNLIKELY(wv < 0)) return korb_raise(c, slots, KORB_E_REGEXP, 0, "invalid multibyte character");
         if (wv == 0 || (wv == 2 && !vf(korb_str_ptr(ps), ps->len, vflags))) {
             /* the engine's own reason, quoted like CRuby ("<why>: /<pattern>/") */
-            char why[288]; const char *const m = korb_re_error(c->vm);
-            const KorbString *const ps2 = VAL2STR(slots[0]);
-            snprintf(why, sizeof why, "%s: /%.*s/", m ? m : "invalid regular expression",
-                     (int)ps2->len, korb_str_ptr(ps2));
-            return korb_raise(c, slots, KORB_E_REGEXP, 0, "%s", why);
+            const char *const m = korb_re_error(c->vm);
+            return korb_re_raise_desc(c, slots, m ? m : "invalid regular expression", slots[0]);
         }
     }
     slots[1] = KORB_NIL;                                  /* the timeout as a Float (CRuby's NUM2DBL), rooted across the alloc */
@@ -3210,7 +3222,7 @@ RESULT korb_backref(CTX *c, korb_value *slots, int kind) {
     }
     /* $` (pre-match) / $' (post-match): slice the *subject* (not the MatchData). */
     const long b0 = korb_md_off(VAL2MD(md), 0, 0), e0 = korb_md_off(VAL2MD(md), 0, 1);
-    slots[0] = VAL2MD(md)->subject;                       /* root the subject across the slice alloc */
+    slots[0] = UNWRAP(korb_md_subject(c, slots, md));     /* root the subject across the slice alloc */
     const long slen = (long)VAL2STR(slots[0])->len;
     if (kind == 1) return korb_re_slice(c, slots + 1, &slots[0], 0, b0);
     if (kind == 2) return korb_re_slice(c, slots + 1, &slots[0], e0, slen);

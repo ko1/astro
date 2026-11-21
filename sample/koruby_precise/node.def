@@ -1732,7 +1732,7 @@ node_redo(CTX *c, NODE *n, korb_value *slots)
 // node_post_while — the pre/post split is a parse-time control-flow shape, so
 // it is encoded as the node kind (no runtime `post` discriminator).  Result nil.
 NODE_DEF @nogc
-node_while(CTX *c, NODE *n, korb_value *slots, NODE *cond, NODE *body, uint32_t negate)
+node_while(CTX *c, NODE *n, korb_value *slots, NODE *cond, NODE *body, uint32_t negate, uint32_t line)
 {
     (void)n;
     for (;;) {
@@ -1746,7 +1746,7 @@ node_while(CTX *c, NODE *n, korb_value *slots, NODE *cond, NODE *body, uint32_t 
         }
         /* Preemption point: green threads are cooperative, so a spinning loop
          * would starve everyone else (Thread#raise undeliverable, timers stuck). */
-        if (UNLIKELY(c->interrupt_flag)) CHECK(korb_interrupts(c, slots));
+        if (UNLIKELY(c->interrupt_flag)) CHECK(korb_raise_line_fill(c, korb_interrupts(c, slots), line));
     }
     return RESULT_OK(KORB_NIL);
 }
@@ -1754,7 +1754,7 @@ node_while(CTX *c, NODE *n, korb_value *slots, NODE *cond, NODE *body, uint32_t 
 // Post-test while (negate=0) / until (negate=1): `begin; body; end while cond`
 // — the body always runs at least once, the condition is tested after it.
 NODE_DEF @nogc
-node_post_while(CTX *c, NODE *n, korb_value *slots, NODE *cond, NODE *body, uint32_t negate)
+node_post_while(CTX *c, NODE *n, korb_value *slots, NODE *cond, NODE *body, uint32_t negate, uint32_t line)
 {
     (void)n;
     for (;;) {
@@ -1764,7 +1764,7 @@ node_post_while(CTX *c, NODE *n, korb_value *slots, NODE *cond, NODE *body, uint
             if (br.state == KORB_BREAK && c->break_blk == NULL) return RESULT_OK(br.value);   /* a *loop* break (an unconsumed block break belongs to an outer call) */
             if (br.state != KORB_NEXT) return br;                      /* return / raise propagate; `next` → continue */
         }
-        if (UNLIKELY(c->interrupt_flag)) CHECK(korb_interrupts(c, slots));
+        if (UNLIKELY(c->interrupt_flag)) CHECK(korb_raise_line_fill(c, korb_interrupts(c, slots), line));
         korb_value cv = UNWRAP(EVAL_ARG(c, cond));
         if (negate ? KORB_TRUTHY(cv) : !KORB_TRUTHY(cv)) break;
     }
@@ -1831,6 +1831,7 @@ node_for(CTX *c, NODE *n, korb_value *slots, int32_t orig_off, int32_t iter_off,
                 if (br.state == KORB_BREAK && c->break_blk == NULL) return RESULT_OK(br.value);
                 if (br.state != KORB_NEXT) return br;
             }
+            if (UNLIKELY(c->interrupt_flag)) CHECK(korb_raise_line_fill(c, korb_interrupts(c, slots), line));   /* preemption point, as node_while */
         }
         return RESULT_OK(slots[orig_off]);
     }
@@ -1849,6 +1850,7 @@ node_for(CTX *c, NODE *n, korb_value *slots, int32_t orig_off, int32_t iter_off,
             if (br.state == KORB_BREAK && c->break_blk == NULL) return RESULT_OK(br.value);
             if (br.state != KORB_NEXT) return br;           /* return/raise propagate; `next` continues */
         }
+        if (UNLIKELY(c->interrupt_flag)) CHECK(korb_raise_line_fill(c, korb_interrupts(c, slots), line));   /* preemption point, as node_while */
     }
     return RESULT_OK(slots[orig_off]);
 }

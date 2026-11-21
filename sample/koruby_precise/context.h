@@ -314,6 +314,7 @@ enum korb_obj_type {
 #define KORB_ENC_USASCII    1u
 #define KORB_ENC_BINARY     2u
 #define KORB_ENC_OTHER_MIN  3u
+#define KORB_ENC_NONASCII_MIN 112u   /* [112, 128): the ASCII-incompatible encodings (korb_enc_index_for_name), known without vm */
 #define KORB_STR_ENC(v)     korb_str_enc_of((korb_value)(uintptr_t)KORB_SC(v))   /* v read once (korb_str_enc_of below KorbString) */
 #define KORB_STR_ENC_SET(v, idx) do { AroObjectHeader *h__ = (AroObjectHeader *)(uintptr_t)KORB_SC(v); \
     const uint32_t i__ = (uint32_t)(idx); \
@@ -466,7 +467,12 @@ typedef struct KorbMatchData {
     korb_value ARO_GC_EDGE subject;       /* the string that was matched against */
     korb_value ARO_GC_EDGE regexp;        /* the source Regexp (or nil) */
     korb_value ARO_GC_EDGE offsets;       /* KorbArray of Integer byte offsets, 2*(n_groups+1) */
+    korb_value ARO_GC_EDGE sbuf;          /* the subject's buffer at the match (marked KORB_FL_SBUF_MD); 0: the bytes follow */
+    uint32_t slen;                        /* the subject's length at the match */
+    uint32_t pad_;
 } KorbMatchData;
+/* a STR_BUF a MatchData reads (FROZEN's bit: an inline String reaching a mutation guard has it clear) */
+#define KORB_FL_SBUF_MD KORB_FL_FROZEN
 
 /* Binding: a captured local scope.  `env` is the frame's closure env (open →
  * live slots, or closed → heap vals after the frame returned), `self` the
@@ -1084,6 +1090,10 @@ static inline ARO_BORROW korb_value *korb_hash_pairs(const KorbHash *h) { return
 static inline void *korb_hash_owner(const KorbHash *h) { return (void *)(uintptr_t)h; }
 static inline ARO_BORROW char *korb_str_ptr(const KorbString *s) {
     return (char *)(uintptr_t)s->buf + KORB_STR_DATA_OFF;
+}
+/* the subject's bytes at the match (md->slen of them) */
+static inline ARO_BORROW const char *korb_md_bytes(const KorbMatchData *md) {
+    return md->sbuf ? (const char *)(uintptr_t)md->sbuf + KORB_STR_DATA_OFF : (const char *)(md + 1);
 }
 static inline ARO_BORROW char  *korb_str_data   (korb_value v)           { return korb_str_ptr(VAL2STR(v)); }
 /* the bytes for writing: the coderange is no longer known (reads take korb_str_ptr) */
@@ -2756,6 +2766,7 @@ void korb_node_gc_roots(CTX *c);
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_md->subject);               \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_md->regexp);                \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_md->offsets);              \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, &_md->sbuf);                 \
         (void)(payload_size);                                               \
         break;                                                               \
       }                                                                      \

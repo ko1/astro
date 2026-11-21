@@ -51,6 +51,7 @@ struct korb_tc {
     uint8_t kind;
     uint8_t fam;
     uint8_t ejsj;                             /* source side of a direct EUC-JP (1) / Shift_JIS (2) pair, 0 = via Unicode */
+    uint8_t mac;                              /* UTF8-MAC: decomposed as a target, composed as a source (korb_u8mac_*) */
     const uint16_t *sb;                       /* KTC_SB: 0x80..0xFF → codepoint; KTC_SB256: every byte */
     const struct korb_tc_pair *by_bytes, *by_cp;   /* KTC_MB */
     uint32_t nb, n;
@@ -120,9 +121,62 @@ static uint32_t korb_tc_ejsj_char(const unsigned char *const p, const size_t len
 }
 
 /* Resolve an encoding name to a converter.  false = koruby can't transcode it. */
+#include "utf8mac_table.h"
+/* UTF8-MAC (HFS+): Hangul by the algorithm, the rest by the tables CRuby's own converter gave */
+enum { KORB_U8M_SB = 0xAC00, KORB_U8M_LB = 0x1100, KORB_U8M_VB = 0x1161, KORB_U8M_TB = 0x11A7, KORB_U8M_NC = 21 * 28, KORB_U8M_N = 19 * 21 * 28 };
+static uint32_t korb_u8mac_decompose(const uint32_t cp, uint32_t *const out) {   /* out: >= 4; returns the count */
+    if (cp >= KORB_U8M_SB && cp < KORB_U8M_SB + KORB_U8M_N) {
+        const uint32_t s = cp - KORB_U8M_SB;
+        out[0] = KORB_U8M_LB + s / KORB_U8M_NC; out[1] = KORB_U8M_VB + (s % KORB_U8M_NC) / 28;
+        if (s % 28 == 0) return 2;
+        out[2] = KORB_U8M_TB + s % 28;
+        return 3;
+    }
+    size_t lo = 0, hi = sizeof korb_u8mac_dec / sizeof korb_u8mac_dec[0];
+    while (lo < hi) {
+        const size_t m = (lo + hi) / 2;
+        if (korb_u8mac_dec[m].cp < cp) lo = m + 1;
+        else if (korb_u8mac_dec[m].cp > cp) hi = m;
+        else { for (uint32_t k = 0; k < korb_u8mac_dec[m].len; k++) out[k] = korb_u8mac_seq[korb_u8mac_dec[m].off + k]; return korb_u8mac_dec[m].len; }
+    }
+    out[0] = cp;
+    return 1;
+}
+static uint32_t korb_u8mac_compose(const uint32_t a, const uint32_t b) {   /* 0: no composite */
+    if (a >= KORB_U8M_LB && a < KORB_U8M_LB + 19 && b >= KORB_U8M_VB && b < KORB_U8M_VB + 21)
+        return KORB_U8M_SB + ((a - KORB_U8M_LB) * 21 + (b - KORB_U8M_VB)) * 28;
+    if (a >= KORB_U8M_SB && a < KORB_U8M_SB + KORB_U8M_N && (a - KORB_U8M_SB) % 28 == 0 && b > KORB_U8M_TB && b < KORB_U8M_TB + 28)
+        return a + (b - KORB_U8M_TB);
+    size_t lo = 0, hi = sizeof korb_u8mac_comp / sizeof korb_u8mac_comp[0];
+    while (lo < hi) {
+        const size_t m = (lo + hi) / 2;
+        const uint32_t ma = korb_u8mac_comp[m].a, mb = korb_u8mac_comp[m].b;
+        if (ma < a || (ma == a && mb < b)) lo = m + 1;
+        else if (ma > a || mb > b) hi = m;
+        else return korb_u8mac_comp[m].c;
+    }
+    return 0;
+}
+static uint32_t korb_tc_decode(const struct korb_tc *tc, const unsigned char *p, size_t len, uint32_t *cp);   /* fwd */
+/* a UTF8-MAC source: the codepoint at p, with the ones after it that compose into it; returns the bytes used */
+static uint32_t korb_u8mac_decode(const struct korb_tc *const tc, const unsigned char *const p, const size_t len, uint32_t *const cp) {
+    uint32_t used = korb_tc_decode(tc, p, len, cp);
+    if (used == 0) return 0;
+    for (;;) {
+        uint32_t nx = 0;
+        const uint32_t u = korb_tc_decode(tc, p + used, len - used, &nx);
+        const uint32_t k = u ? korb_u8mac_compose(*cp, nx) : 0;
+        if (k == 0) return used;
+        *cp = k; used += u;
+    }
+}
+
 static bool korb_tc_find(const char *name, struct korb_tc *out)
 {
     if (strcmp(name, "UTF-8") == 0) { memset(out, 0, sizeof *out); out->kind = KTC_UTF8; return true; }
+    if (strcasecmp(name, "UTF8-MAC") == 0 || strcasecmp(name, "UTF-8-MAC") == 0 || strcasecmp(name, "UTF-8-HFS") == 0) {
+        memset(out, 0, sizeof *out); out->kind = KTC_UTF8; out->mac = 1; return true;
+    }
     for (size_t i = 0; korb_tc_alias[i].alias; i++)
         if (strcasecmp(name, korb_tc_alias[i].alias) == 0) { name = korb_tc_alias[i].real; break; }
     memset(out, 0, sizeof *out);
@@ -638,6 +692,7 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
         }
         const uint32_t used = (from->kind == KTC_ISO2022JP)
             ? korb_tc_jis_decode(from, src + i, slen - i, &cp, *smode)
+            : (from->mac && !to->mac) ? korb_u8mac_decode(from, src + i, slen - i, &cp)
             : korb_tc_decode(from, src + i, slen - i, &cp);
         if (used == 0) {
             /* well-formed in the source encoding but with no Unicode mapping: an
@@ -662,10 +717,18 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
             i += bad;
             continue;
         }
-        unsigned char buf[8];
-        uint32_t wrote = (to->kind == KTC_ISO2022JP)
-            ? korb_tc_jis_encode(to, cp, buf, dmode)
-            : korb_tc_encode(to, cp, buf);
+        unsigned char buf[16];
+        uint32_t wrote;
+        if (to->mac && !from->mac) {                      /* decomposed; U+100000.. is undefined in UTF8-MAC (CRuby) */
+            uint32_t seq[4];
+            const uint32_t ns = cp >= 0x100000 ? 0 : korb_u8mac_decompose(cp, seq);
+            wrote = 0;
+            for (uint32_t k = 0; k < ns; k++) wrote += korb_tc_encode(to, seq[k], buf + wrote);
+        } else {
+            wrote = (to->kind == KTC_ISO2022JP)
+                ? korb_tc_jis_encode(to, cp, buf, dmode)
+                : korb_tc_encode(to, cp, buf);
+        }
         /* ASCII-8BIT is a destination only for bytes that ARE ASCII: CRuby has no
          * X→ASCII-8BIT converter for U+0080.. (a BINARY→BINARY copy is identity). */
         if (UNLIKELY(wrote > 0 && to->kind == KTC_BINARY && from->kind != KTC_BINARY && cp >= 0x80)) wrote = 0;
@@ -929,8 +992,13 @@ static RESULT korb_bi_tc_char(CTX *c, korb_value *slots, korb_slice args)
     if (k == 0) return RESULT_OK(KORB_NIL);
     if (k < 0) return RESULT_OK(KORB_FALSE);
     if (k == 2) return RESULT_OK(KORB_TRUE);
-    unsigned char out[8];
-    uint32_t n = korb_tc_encode(&to, cp, out);
+    unsigned char out[16];
+    uint32_t n = 0;
+    if (to.mac && !from.mac) {                          /* decomposed (U+100000.. undefined) */
+        uint32_t seq[4];
+        const uint32_t ns = cp >= 0x100000 ? 0 : korb_u8mac_decompose(cp, seq);
+        for (uint32_t k2 = 0; k2 < ns; k2++) n += korb_tc_encode(&to, seq[k2], out + n);
+    } else n = korb_tc_encode(&to, cp, out);
     if ((to.kind == KTC_BINARY && cp >= 0x80) || to.kind == KTC_ISO2022JP) n = 0;
     if (n == 0) return RESULT_OK(KORB_TRUE);
     const RESULT r = korb_str_new(c, slots, (const char *)out, n);
@@ -963,12 +1031,21 @@ static RESULT korb_tc_convert(CTX *c, korb_value *slots, korb_value src, const c
         }
         const uint32_t used = (from.kind == KTC_ISO2022JP)
             ? korb_tc_jis_decode(&from, buf + i, slen - i, &cp, smode)
+            : (from.mac && !to.mac) ? korb_u8mac_decode(&from, buf + i, slen - i, &cp)
             : korb_tc_decode(&from, buf + i, slen - i, &cp);
         if (used == 0) { bad = true; break; }
-        unsigned char ob[8];
-        const uint32_t wrote = (to.kind == KTC_ISO2022JP)
-            ? korb_tc_jis_encode(&to, cp, ob, &dmode)
-            : korb_tc_encode(&to, cp, ob);
+        unsigned char ob[16];
+        uint32_t wrote;
+        if (to.mac && !from.mac) {
+            uint32_t seq[4];
+            const uint32_t ns = cp >= 0x100000 ? 0 : korb_u8mac_decompose(cp, seq);
+            wrote = 0;
+            for (uint32_t k = 0; k < ns; k++) wrote += korb_tc_encode(&to, seq[k], ob + wrote);
+        } else {
+            wrote = (to.kind == KTC_ISO2022JP)
+                ? korb_tc_jis_encode(&to, cp, ob, &dmode)
+                : korb_tc_encode(&to, cp, ob);
+        }
         if (wrote == 0) { bad = true; break; }
         korb_tc_put(&out, ob, wrote);
         i += used;

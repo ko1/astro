@@ -27,10 +27,9 @@ static RESULT korb_m_str_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static inline bool korb_str_is_frozen(korb_value v) {
     return AROH_IS_GC_OBJECT(v) && (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_FROZEN);
 }
-RESULT korb_re_lastmatch_unshare(CTX *c, korb_value *slots, korb_value str);   /* regexp.c */
-/* an in-place change to the bytes: frozen check, and $~ keeps its own copy if it matched this String */
+/* an in-place change to the bytes: frozen check, and a buffer a MatchData reads is left to it */
 #define KORB_STR_MODIFY(c, slots, self) do { KORB_CHECK_FROZEN((c), (slots), KORB_REF_GET(self)); \
-    CHECK(korb_re_lastmatch_unshare((c), (slots), KORB_REF_GET(self))); } while (0)
+    CHECK(korb_str_md_cow((c), (slots), (self))); } while (0)
 static RESULT korb_str_enc_notimpl(CTX *c, korb_value *slots, korb_value v);                               /* fwd */
 /* All bytes 7-bit?  A multi-byte "other" encoding still indexes byte-wise while
  * the content is pure ASCII, so such a string needs no per-encoding hook. */
@@ -135,15 +134,18 @@ static uint32_t korb_enc_index_for_name(struct korb_vm *vm, const char *name) {
     for (uint32_t i = KORB_ENC_OTHER_MIN; i < KORB_STR_ENC_MAX; i++)
         if (vm->str_enc_names[i] != 0 &&
             (vm->str_enc_names[i] == sym || strcasecmp(korb_sym_name(vm, vm->str_enc_names[i]), name) == 0)) return i;
-    for (uint32_t i = KORB_ENC_OTHER_MIN; i < KORB_STR_ENC_MAX - 1; i++) if (vm->str_enc_names[i] == 0) {
+    /* ASCII-compatible ones from the bottom, the others from KORB_ENC_NONASCII_MIN: the index alone tells which */
+    const bool compat = korb_enc_name_ascii_compat(name);
+    const uint32_t lo = compat ? KORB_ENC_OTHER_MIN : KORB_ENC_NONASCII_MIN, hi = compat ? KORB_ENC_NONASCII_MIN : KORB_STR_ENC_MAX;
+    for (uint32_t i = lo; i < hi - 1; i++) if (vm->str_enc_names[i] == 0) {
         vm->str_enc_names[i] = sym;
         vm->str_enc_sb[i] = korb_enc_name_single_byte(name);   /* byte == character */
         return i;
     }
-    /* Registry full: the last slot is an overflow slot that takes the latest name
+    /* Range full: its last slot is an overflow slot that takes the latest name
      * (and its byte/character nature).  Older strings in it are misreported, but
      * one about to be used is judged as its own encoding, not some other slot's. */
-    const uint32_t ov = KORB_STR_ENC_MAX - 1;
+    const uint32_t ov = hi - 1;
     vm->str_enc_names[ov] = sym;
     vm->str_enc_sb[ov] = korb_enc_name_single_byte(name);
     return ov;
@@ -1850,7 +1852,6 @@ static RESULT korb_coerce_to_hash_x(CTX *c, korb_value *slots, korb_value *v, bo
 }
 static RESULT korb_coerce_to_hash(CTX *c, korb_value *slots, korb_value *v) { return korb_coerce_to_hash_x(c, slots, v, false); }
 static RESULT korb_str_idx_conv(CTX *c, korb_value *slots, korb_value v, korb_sword_t *out);   /* fwd: index→long, Bignum too big → RangeError */
-RESULT korb_re_lastmatch_detach(CTX *c, korb_value *slots);   /* regexp.c: $~ gets a frozen subject copy */
 /* Character count of the whole string — an O(n) walk, so the span code pulls it
  * only when a negative or open bound actually needs it. */
 static uint32_t korb_span_ncp(CTX *const c, const KorbString *const s, const uint32_t enc, uint32_t *const cache) {
@@ -2038,7 +2039,7 @@ static RESULT korb_m_str_slice_bang(CTX *c, korb_value *slots, korb_ref self, ko
         if (UNLIKELY(bs > cur)) return RESULT_OK(KORB_NIL);
         if (UNLIKELY(be > cur)) be = cur;
     }
-    if (re_idx) CHECK(korb_re_lastmatch_detach(c, slots));   /* $~ keeps the pre-slice text */
+    if (re_idx) CHECK(korb_str_md_cow(c, slots, self));   /* $~ (just set) keeps the pre-slice text */
     slots[0] = UNWRAP(korb_str_slice_new(c, slots, self, bs, be - bs));   /* removed part */
     if (KORB_STRING_P(KORB_SLICE_GET(a, 0))) KORB_STR_ENC_SET(slots[0], KORB_STR_ENC(KORB_SLICE_GET(a, 0)));   /* a copy of the argument (rb_str_aref) */
     CHECK(korb_str_splice(c, slots + 1, self, bs, be, self, false));      /* delete it */

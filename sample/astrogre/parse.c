@@ -1352,6 +1352,7 @@ static bool parse_braces(re_parser_t *q, int32_t *out_min, int32_t *out_max, boo
     if (q->p >= q->end || *q->p != '}') return false;
     q->p++;
     if (mn > ASTROGRE_MAX_REPEAT || (have_mx && mx > ASTROGRE_MAX_REPEAT)) re_error(q, "too big number for repeat range");
+    if (comma && have_mn && have_mx && mx < mn) re_error(q, "upper is smaller than lower in repeat range");   /* Onigmo */
 
     *out_min = mn;
     *out_max = have_mx ? mx : -1;

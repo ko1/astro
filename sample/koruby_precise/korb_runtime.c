@@ -229,6 +229,24 @@ korb_str_ensure(CTX *c, korb_value *slots, korb_ref sref, uint32_t need)
     return s;
 }
 
+/* sref's buffer is a MatchData's (KORB_FL_SBUF_MD): give the String a copy to change */
+static __attribute__((noinline)) RESULT
+korb_str_md_cow_slow(CTX *c, korb_value *slots, korb_ref sref)
+{
+    const uint32_t capa = KORB_STR_CAPA(VAL2STR(KORB_REF_GET(sref)));
+    KorbStrBuf *const nb = korb_alloc_nofill(c, slots, KORB_STR_DATA_OFF + capa + 1, KORB_OBJ_STR_BUF);
+    KorbString *const s = VAL2STR(KORB_REF_GET(sref));   /* re-read after GC */
+    memcpy((char *)nb + KORB_STR_DATA_OFF, korb_str_ptr(s), s->len + 1);
+    ARO_STORE(c, s, (korb_value *)(uintptr_t)&s->buf, (korb_value)(uintptr_t)nb);
+    return RESULT_OK(KORB_NIL);
+}
+static inline RESULT
+korb_str_md_cow(CTX *c, korb_value *slots, korb_ref sref)
+{
+    if (LIKELY(!(((const AroObjectHeader *)(uintptr_t)VAL2STR(KORB_REF_GET(sref))->buf)->flags & KORB_FL_SBUF_MD))) return RESULT_OK(KORB_NIL);
+    return korb_str_md_cow_slow(c, slots, sref);
+}
+
 /* Append `n` bytes to string `s` (rooted via sref). src must NOT point into a
  * GC-movable buffer across the grow (copy it to a stable place first, or pass a
  * pointer re-read from a rooted slot — callers ensure this). */
@@ -1867,13 +1885,17 @@ korb_enc_inspect_name_of(const struct korb_vm *vm, uint32_t idx)
 }
 /* the UTF-16/32, UTF-7 and stateful families are not ASCII-compatible */
 bool
-korb_enc_ascii_compat_idx(const struct korb_vm *vm, uint32_t idx)
+korb_enc_name_ascii_compat(const char *const nm)
 {
-    if (idx < KORB_ENC_OTHER_MIN || idx >= KORB_STR_ENC_MAX || vm->str_enc_names[idx] == 0) return true;
-    const char *const nm = korb_sym_name(vm, vm->str_enc_names[idx]);
     return !(strncasecmp(nm, "UTF-16", 6) == 0 || strncasecmp(nm, "UTF-32", 6) == 0 ||
              strcasecmp(nm, "UTF-7") == 0 || strncasecmp(nm, "ISO-2022", 8) == 0 ||
              strncasecmp(nm, "CP502", 5) == 0 || strcasecmp(nm, "IBM037") == 0);   /* IBM037: EBCDIC */
+}
+bool
+korb_enc_ascii_compat_idx(const struct korb_vm *vm, uint32_t idx)
+{
+    (void)vm;
+    return idx < KORB_ENC_NONASCII_MIN;   /* korb_enc_index_for_name places them by kind */
 }
 /* "ASCII-only" the way CRuby means it: 7-bit *and* in an ASCII-compatible
  * encoding (a UTF-16 string of ASCII bytes is not ASCII-only). */
@@ -2600,7 +2622,7 @@ static uint64_t korb_value_hash_d(korb_value v, int depth) {
         const KorbArray *const a = VAL2ARY(v);
         uint64_t h = 0x345678ULL ^ ((uint64_t)a->len * 0x9e3779b97f4a7c15ULL);
         for (uint32_t i = 0; i < a->len; i++) { h ^= korb_value_hash_d(korb_ary_ptr(a)[i], depth + 1); h *= 1099511628211ULL; }
-        return h;
+        return h | 1u;                                  /* odd: the same as the pair's recorded hint (korb_hash_index_put) */
     }
     return 0x200000002ULL;                              /* other heap objects: single bucket (rare; value_eq confirms) */
 }
@@ -2623,11 +2645,12 @@ static inline bool korb_bytes_eq(const char *restrict const p, const char *restr
     for (uint32_t i = 0; i < n; i++) if (p[i] != q[i]) return false;
     return true;
 }
-/* String == String by content: same bytes, and equal encodings or plain ASCII (CRuby's rb_str_comparable; no vm here,
- * so the non-ASCII-compatible half of that test lives in korb_str_comparable) */
+/* String == String by content: same bytes, and equal encodings or plain ASCII in two ASCII-compatible ones (CRuby's rb_str_comparable) */
 static inline bool korb_str_eq_bytes(const KorbString *const x, const KorbString *const y, const korb_value a, const korb_value b) {
     if (x->len != y->len || !korb_bytes_eq(korb_str_ptr(x), korb_str_ptr(y), x->len)) return false;
-    if (LIKELY(KORB_STR_ENC(a) == KORB_STR_ENC(b))) return true;
+    const uint32_t ea = KORB_STR_ENC(a), eb = KORB_STR_ENC(b);
+    if (LIKELY(ea == eb)) return true;
+    if (x->len != 0 && (ea >= KORB_ENC_NONASCII_MIN || eb >= KORB_ENC_NONASCII_MIN)) return false;   /* never 7-bit; "" equals any "" (rb_str_comparable) */
     const char *const d = korb_str_ptr(x);
     for (uint32_t i = 0; i < x->len; i++) if ((unsigned char)d[i] >= 0x80) return false;
     return true;
@@ -2999,7 +3022,13 @@ static void korb_hash_index_put(KorbHash *h, uint32_t pi) {
     const bool by_id = (h->head.flags & KORB_FL_CMP_BY_ID) != 0;
     const uint32_t mask = by_id ? h->id_mask : h->idx_mask;
     const korb_value k = korb_hash_pairs(h)[2 * pi];
-    uint32_t slot = (uint32_t)(by_id ? korb_id_hash(k) : korb_value_hash(k)) & mask;
+    uint64_t hv;
+    if (by_id) hv = korb_id_hash(k);
+    else if (UNLIKELY(KORB_ARRAY_P(k)) && h->khints != NULL && h->khint_len == h->len &&
+             ((const uint64_t *)korb_strbuf_data(h->khints))[pi] != 0)
+        hv = ((const uint64_t *)korb_strbuf_data(h->khints))[pi];   /* its hash when stored: a key changed since stays lost (CRuby) */
+    else hv = korb_value_hash(k);
+    uint32_t slot = (uint32_t)hv & mask;
     while (tab[slot]) slot = (slot + 1) & mask;
     tab[slot] = h->off + pi + 1;
 }
@@ -10471,7 +10500,8 @@ korb_sclass_body(CTX *c, korb_value *slots, NODE *body_entry, korb_value recv, k
     VAL2CLASS(slots[0])->cur_visibility = 0;
     korb_cref_push(c);                           /* the body defines on the singleton, via self */
     korb_refine_push(c);                         /* `using` in a body ends with the body */
-    c->def_definee = KORB_NIL; c->cvar_cref = KORB_NIL;
+    c->def_definee = KORB_NIL;
+    c->cvar_cref = KORB_CLASS_P(slots[1]) ? slots[1] : KORB_FALSE;   /* @@x: the class around the body; false at the top level (raises) */
     c->carry_base = caller_base; c->carry_line_bits = korb_flink_line_bits(caller_line);   /* the body frame's link (see korb_class_body) */
     const RESULT br = korb_block_yield(c, slots + 1, body_entry, NULL, NULL, 0, &slots[0]);
     VAL2CLASS(slots[0])->cur_visibility = saved_vis;   /* re-read: the body may have moved the singleton */
@@ -20478,7 +20508,7 @@ korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         return;
       case KORB_OBJ_MATCHDATA: {                        /* inspect: #<MatchData "g0" 1:"g1" name:"g2"> */
         const KorbMatchData *md = VAL2MD(v);
-        const KorbString *subj = VAL2STR(md->subject);
+        const char *const subj = korb_md_bytes(md);       /* the text at the match */
         const KorbArray *off = VAL2ARY(md->offsets);
         if (KORB_REGEXP_P(md->regexp) && c->vm->re_named_fn == NULL) korb_re_load(c->vm);
         const korb_re_named_fn_t nf = KORB_REGEXP_P(md->regexp) ? (korb_re_named_fn_t)c->vm->re_named_fn : NULL;
@@ -20497,7 +20527,7 @@ korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
             }
             if (i && name) fprintf(fp, " %s:", name);
             else if (i) fprintf(fp, " %u:", i);
-            if (b >= 0) korb_fprint_quoted(fp, korb_str_ptr(subj) + b, (uint32_t)(e - b));
+            if (b >= 0) korb_fprint_quoted(fp, subj + b, (uint32_t)(e - b));
             else fputs("nil", fp);
         }
         fputc('>', fp);

@@ -36,6 +36,62 @@ Fiber.new のたびに値のスタック（2 MB）と C のスタックを mmap 
 `K.new.instance_eval("@@c")` が K の @@c を返していた（CRuby はトップレベルから呼べば RuntimeError、メソッドの中から呼べばそのメソッドのクラス）。
 受け手の特異クラスは @@ の scope にならないので、呼び出し側の字句のクラスを使う。23 形中 20 が一致（残りは todo.md）。試験 t/hand/instance_eval_str_cvar_1120.rb。
 
+## 2026-11-21 に入れたもの: MatchData は照合した時点の中身を読む
+
+CRuby の MatchData は照合した時点の凍結した写し（バッファ共有）を持つ。koruby は元の String と位置だけを持ち、`$~` だけ書き換えの前に写していたので、
+変数に取った MatchData や `$~` が入れ替わった後の MatchData は書き換えた後の中身を読んだ（iniparse・date の C 拡張の subx、`<<` の後の #string / #post_match）。
+- 照合の時に MatchData が String の置き場（KorbStrBuf、sbuf / slen）を持ち、置き場に印（KORB_FL_SBUF_MD、STR_BUF の FROZEN の bit）を付ける。
+  印の付いた置き場の String を書き換えるときは、先に置き場を写す（korb_str_md_cow、KORB_STR_MODIFY と sub! / gsub! / slice! の中）。追記（<<）は
+  照合した範囲を書かないので写さない。
+- 中身が本体に入っている短い String（39 バイト以下）で凍結していないものは、その場で MatchData の後ろに写す（割り当ては増えない）。
+- 読む側は、String がまだその中身なら String をそのまま、違えば一度だけその中身の凍結した写しを作って持つ（korb_md_subject）。MatchData#string は CRuby どおり凍結した写し。
+- `$~` だけの写し（korb_re_lastmatch_unshare / detach）は消した。
+- 照合だけを回す微小ベンチで照合 1 回あたり約 38 命令増（手元 perf stat、10,718M → 10,868M、+1.4%）。9/28 の「4 KiB 以下を毎回写す」案は +10% で取り下げていた。
+- 試験 t/hand/md_snapshot_1121.rb（直す前の版で差が出ることも確認）。
+
+## 2026-11-21 に入れたもの: Hash の索引の作り直しで Array のキーを挿入時のハッシュで置く
+
+`ks[3] << 9` の後で索引を作り直す（負荷率超え）と、作り直しが今の中身で置き直すので `s[[3, 9]]` が見つかった（CRuby は各エントリの hash を持ち rehash までは置き直さない）。
+Array のキーは記録してある挿入時のハッシュ（khints）で置く（korb_hash_index_put）。Array の中身のハッシュを常に奇数にして、記録した値（hash | 1）と
+探す側の計算を同じにしたので、探索の速い道は変えていない。挿入の微小ベンチ（300 万回）は 3,460M → 3,454M 命令。試験 t/hand/hash_mutated_ary_key_1121.rb。
+
+## 2026-11-21 に入れたもの: private / public / protected / define_method は main と Module だけ
+
+main の特異クラスに写したうえで Kernel にも置いていたので、`class C; def bar; private; end; end; C.new.bar` が通った（CRuby は NameError）。
+main の特異クラスが受け取った後に Kernel から消す（prelude の Object.__korb_main_setup）。refine / using も同じ。main は本物の特異クラスを持っている
+（11/21 の報告で「main に本物の特異クラスが無い」と書いたのは誤りで、訂正した）。試験 t/hand/main_only_vis_1121.rb。
+
+## 2026-11-21 に入れたもの: for のループの割り込み点・ループの中で受けた Thread#raise の行
+
+- node_for（Range / Array）にも while と同じ割り込み点（他のスレッドが動く、Thread#raise / kill が効く）。for の 1 周あたり約 3 命令（手元 3,219M → 3,319M、+3.1%）、
+  user の判断で入れた（2026-11-21）。試験 t/hand/for_loop_preempt_1120.rb。
+- 割り込みで届いた例外の行が 0 だった（行は呼び出し地点が書く欄から取るので、呼び出しの無いループでは誰も書いていない）。while / until / for のノードに行を持たせ、
+  割り込み点で出た例外にだけ入れる（korb_raise_line_fill）。毎周の処理は変わらない。begin..end while は条件の行（CRuby）。試験 t/hand/loop_raise_line_1121.rb。
+
+## 2026-11-21 に入れたもの: ASCII 非互換の String の `==`・UTF8-MAC・class << C の本体の @@・send の private_call?
+
+- `"a\0".force_encoding("UTF-16LE") == "a\0"` が true だった。演算子の近道は vm を持たないので、ASCII 非互換のエンコーディングに番号の上の範囲
+  [112, 128) を割り当て（korb_enc_index_for_name）、番号だけで分かるようにした。試験 t/hand/str_eq_ascii_incompat_1120.rb。
+- UTF8-MAC の分解・合成（HFS+ の表。NFD / NFC とは違う）。表は CRuby の変換から作った（tools/gen_utf8mac.rb → builtins/utf8mac_table.h、分解 953・合成 871、
+  ハングルは計算）。String#encode・Encoding::Converter・IO の境界。分解のある区画は全コードポイントで CRuby と往復一致（t/hand/utf8mac_roundtrip_1120.rb）。
+- 最上位の `class << C` の本体の @@ が C に入っていた（CRuby は「class variable access from toplevel」）。試験 t/hand/sclass_body_cvar_1120.rb。
+- `obj.send(:nope)` の NoMethodError#private_call? が偽だった（send は FCALL）。試験 t/hand/send_private_call_1120.rb。
+
+## 2026-11-21 に入れたもの: RegexpError の文言のパターンの書き方・`{2,1}` をエラーに
+
+- RegexpError の「<理由>: /<パターン>/」のパターンを #inspect と同じ書き方にした（`/` を逃がす、制御文字・不正なバイトは \xHH。CRuby の rb_reg_desc）。
+  生のバイトを出していた。#inspect の本体を korb_re_fprint_src に切り出して共用。
+- astrogre が `a{2,1}`（上限が下限より小さい）を通していた。Onigmo と同じく「upper is smaller than lower in repeat range」。試験 t/hand/re_error_desc_1121.rb、
+  astrogre の self-test 118 本も通過。
+- ASCII 非互換の String の `==`（上）の直し漏れ: 空の String どうしはエンコーディングによらず等しい（rb_str_comparable の最初の判定）。gate13 の rubyspec
+  （Encoding::Converter#finish / #putback が "" と比べる 5 例）で見つけた。
+
+## 2026-11-21 に移したもの: 古い記録で、確かめたら CRuby と一致していたもの
+
+trials/2026-11-20-koruby-todo-triage の probes7 / probes9 で確かめた。「make test（rubyharness）に残る違い」の節（String#succ の Unicode、小数の utc_offset、
+Float の端無し bsearch、`# encoding: bogus`、トップレベル定数、rindex / byterindex の `\G`）と、w14 / w17 の Hash#each の Enumerator#size、
+`\M-a` / `\xFF` の RegexpError、cgi/escape、`class << self` の Module.nesting、`"foo".each_char.lazy.inspect`。
+
 ## 2026-11-20 に入れたもの: ノードの番地を鍵にした表（refine の scope・def ブロックの行き先）は、ノードの単位と一緒に消える
 
 `module TM; refine(String) { }; end` を remove_const しても TM が残った（300 回で Module +600）。`o.instance_eval { r.run { def x = 1 } }` の

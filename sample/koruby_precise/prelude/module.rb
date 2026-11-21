@@ -422,6 +422,7 @@ def Object.__korb_main_setup(main)
     private def ruby2_keywords(*names) = ::Object.__send__(:ruby2_keywords, *names)
     %i[define_method private public using].each { |m| alias_method m, m; private m }   # the C ones, listed here
   end
+  ::Kernel.__send__(:remove_method, :private, :public, :protected, :refine, :using, :define_method)   # main's only (CRuby: NameError elsewhere)
   nil
 end
 
