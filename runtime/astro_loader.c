@@ -16,9 +16,11 @@
 
 #define ASTRO_LOADER_IMPL 1
 #include <elf.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #include "loader/arch.h"
@@ -372,18 +374,23 @@ astro_ld_call_reset(const void *ret, uintptr_t host)
 static bool
 astro_ld_read(struct astro_ld_obj *o, const char *path)
 {
-    FILE *fp = fopen(path, "rb");
-    if (!fp) return false;
-    fseek(fp, 0, SEEK_END);
-    long len = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
-    if (len <= (long)sizeof(Elf64_Ehdr)) { fclose(fp); return false; }
-    o->data = malloc((size_t)len);
-    if (!o->data || fread(o->data, 1, (size_t)len, fp) != (size_t)len) {
-        fclose(fp); free(o->data); o->data = NULL; return false;
+    // a weave per body reached at startup: plain read(2), no stdio buffer
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= (off_t)sizeof(Elf64_Ehdr)) { close(fd); return false; }
+    const size_t len = (size_t)st.st_size;
+    o->data = malloc(len);
+    size_t got = 0;
+    while (o->data && got < len) {
+        const ssize_t r = read(fd, o->data + got, len - got);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        got += (size_t)r;
     }
-    fclose(fp);
-    o->size = (size_t)len;
+    close(fd);
+    if (!o->data || got != len) { free(o->data); o->data = NULL; return false; }
+    o->size = len;
     o->eh = (const Elf64_Ehdr *)o->data;
     const Elf64_Ehdr *const eh = o->eh;
     if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 || eh->e_ident[EI_CLASS] != ELFCLASS64
@@ -430,7 +437,8 @@ astro_ld_obj_open(struct astro_ld_obj *const o, const char *const name)
     strcpy(o->name, name);
     char path[ASTRO_CS_PATH_MAX];
     snprintf(path, sizeof(path), "%s/op/%s.o", astro_cs.store_dir, name);
-    bool ok = astro_ld_read(o, path);
+    // without a program all.so the descriptor came from the preload store: its op/ is the only place
+    bool ok = (astro_cs.all_handle || !astro_ld_preload_dir[0]) && astro_ld_read(o, path);
     if (!ok && astro_ld_preload_dir[0]) {
         free(o->data); o->data = NULL; o->sym = NULL;
         snprintf(path, sizeof(path), "%s/op/%s.o", astro_ld_preload_dir, name);
