@@ -13,11 +13,6 @@ rubyspec 由来の「残り」は、本物の mspec の全体実行が 32,548 �
 
 ## 古い節の棚卸しで残ったもの (2026-11-20)
 
-- **`instance_eval(String)` の中のクラス変数の残り**: 入れ子と、その中で取った binding への eval は 2026-11-21 に直した（done.md）。残り:
-  - その中の `def` の本体（`o.instance_eval("def zz = @@x; zz")`）: CRuby は呼び手のクラス（トップレベルなら RuntimeError）、koruby は
-    受け手の特異クラスで引いて NameError。メソッドが @@ を引くのは def_cref（定数の探索にも使う）なので、別の欄が要る。
-  - instance_eval(String) の中の class_eval(String)（`o.instance_eval("D.class_eval('@@y')")`）: CRuby は D、koruby は外側の呼び手のクラス
-    （c->cvar_cref が class_eval(String) で入れ替わらない。11/21 以前から）。trials/2026-11-20-koruby-todo-triage/probes8/ieval_cvar*.rb。
 - **IO::Buffer**: koruby にだけ `external?` `free` `internal?` `mapped?` `private?` `resize` `shared?` `transfer` がある
   （CRuby 4.1.0dev の `IO::Buffer.instance_methods(false)` には無い）。4.1 で消えたものか、参照の CRuby のビルドの違いかは未確認。
 - 2026-11-20〜21 に直したもの（done.md）: Rational と NaN の比較、Rational と実数の Complex の比較、Complex.polar の軸の上の角度、ASCII 非互換の String の `==`。
@@ -204,9 +199,6 @@ CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、�
 - Ripper のイベントの順序と lineno / column（sord・annotaterb: parser event の column は CRuby では先読みしたトークンの位置。`require 'x'` の on_command が CRuby 1:23 / koruby 1:22）、構文エラーの "expecting ..." の文言（rspec-given。yard-junk の閉じ括弧は 10/27 に直した）。
 - C 拡張の rb_thread_call_without_gvl が他の thread を止める（httpi・savon のハング、既知）。statsd-instrument の UDS sink は
   送信のたびに thread が切り替わらず送信バッファが埋まって止まる（sendmsg の後に Thread.pass を入れると CRuby と同じ回数になる）。
-- メソッドが返った後に外へ出た binding の `eval("yield")` / `block_given?`（`def m = binding; b = m { 5 }; b.eval("yield")`）は
-  LocalJumpError / false（CRuby は 5 / true）。binding を取るときにメソッドのブロックを Proc にして env に持たせていない
-  （korb_outer_trio は閉じた env では e->blk を見るが、binding の経路では入らない）。メソッドが生きている間の eval の yield は 10/27 に直した。
 - `*rest` と分割代入（`|(a, b), c = …, *r|`）を伴うブロックの既定値は、まだ staged 引数の上で評価している（前の引数を読めない）。
 - rspec-mocks の `receive(:key?)` のように ENV の singleton を差し替えると、ENV の特異クラスの inspect が中身を出す（CRuby は
   `#<Class:#<Object:0x…>>`）。
@@ -445,7 +437,7 @@ core/proc/equal_value_spec の「別の呼び出しなら偽」を落とす。�
 逆向きの差も同じ根（10/21 確認）: `Array.new(1000) { capture { :foo } }` の Proc が全部 == で hash も 1 種類（CRuby は 1000）。
 外のブロックのフレームが毎回同じ番地なので、&block で受けた Proc の env（生のフレーム）が揃う。test_proc の test_hash_uniqueness。
 印は呼び出しごとに 1 store 増えるので sp4 で測ってから。
-2026-11-21 の案（未実装）: 呼び出しごとの印をやめ、ブロックを Proc にする地点を持つメソッドだけ（構文で分かる）に隠れた局所を 1 つ足す。
+2026-11-21 の案（未実装。user 11/21: 急がない、進めるなら railsbench で費用を見ながら）: 呼び出しごとの印をやめ、ブロックを Proc にする地点を持つメソッドだけ（構文で分かる）に隠れた局所を 1 つ足す。
 入口の局所の 0 埋めがその枠も消すので、その呼び出しで最初に Proc にしたときの識別用の env を置いて 2 度目以降は使い回す。普通の呼び出しの費用は増えない。
 `&b` で受けた生のフレームの env も同じ枠の env に揃えれば、test_hash_uniqueness の逆向きの差も消える見込み。
 
@@ -971,11 +963,6 @@ for は obj.each にブロックを渡して回す（korb_for_each）。範囲�
 - Hash の既定値ブロックが `h[:x]` の中で raise したとき、backtrace に CRuby に無い `Hash#[]` の C フレームが 1 段多い（CRuby は `h[k]` の形
   だけ opt_aref で段を積まない。`send(:[])` / `method(:[]).call` では積む）。
 
-## 未: 中身を変えた Array のキーが、探索の連なりの上で偶然引ける (2026-10-06、11/21 更新)
-索引の作り直しは 2026-11-21 から挿入時のハッシュで置く（done.md）。残り: 速い探索（korb_hash_find の索引の probe）は eql? だけで比べ、
-挿入時のハッシュを比べないので、変えた後の中身のバケットの連なりに古いキーが居合わせると見つかる（CRuby は hash を先に比べる）。
-直すと当たりの探索に検査が 1 つ増える（速い道）。
-
 ## 未: gem drop-in (w13) で見つかった残り (2026-09-28)
 
 - **thread の rep が解放されない**: 終わった thread の stack は解放・再利用するようになった
@@ -1049,6 +1036,10 @@ for は obj.each にブロックを渡して回す（korb_for_each）。範囲�
 
 - 変数経由の self に private が呼べる（`o = self; o.priv`。CRuby は字句の `self.` だけ）: 直さない（user 2026-11-21「まぁ、これはいいかなぁ」）。
   直すなら送信サイトに「受け手が self ノードか」を持たせる（node_send 系の全サイト）。test_refinement の test_main_using_is_private。
+- 中身を変えた Array のキーが Hash の探索の連なりの上で偶然引ける（CRuby は挿入時のハッシュを先に比べる）: 直さない（user 2026-11-21、
+  キーを変えてから引くのは Ruby でも不正な使い方で、直すと Hash#[] の速い道の当たりに検査が 1 つ増える）。索引の作り直しは 11/21 に合わせた。
+- `/k/i` `/[s]/i` が Kelvin 記号（U+212A）・長い s（U+017F）に当たらない: 直さない（user 2026-11-21。astrogre は ASCII だけのクラス・リテラルを
+  バイトの bitmap で持つ。k / s を含む /i（`/[a-z]/i` も）が UTF-8 で多バイトの確認を通るようになる。直すなら astrogre のベンチで /i を測ってから）。
 
 これらは TODO ではなく **scope の外**。 触らない。
 
@@ -1182,8 +1173,7 @@ prelude 由来のメソッドだけは新しいエントリにした（`core` �
 - ObjectSpace::WeakMap は 2026-09-28 に弱い表（korb_wmap: map / 鍵 / 値のどれかが死んだ行を korb_weak_walk で落とす）。残り: WeakKeyMap は強参照のまま。
   weakref の test_recycled は GC がスロットスタックを最深点まで走査するため make_weakref(10) の再帰で積んだ死んだ参照が残り、100 回回しても回収されない。
 - 正規表現 /i の Unicode 折り畳み（2026-09-28 に単純折り畳み、10/23 に複数文字への折り畳みを実装: astrogre の unicode_fold.h。
-  残りの細部は sample/astrogre/docs/todo.md）の残り: ASCII だけのクラス・リテラルが非 ASCII の相手を持たない（`"\u212A" =~ /k/i`・`"ſ" =~ /[s]/i`。
-  バイト bitmap を保つため。クラスに非 ASCII があれば入る）。
+  残りの細部は sample/astrogre/docs/todo.md）。Kelvin 記号・長い s は §0 範囲外（11/21）。
 - 正規表現の RegexpError の文言でパターン中の不正バイトをエスケープしない（CRuby は `/\c\xFF/`、koruby は生のバイト）。
 
 ## w17 で見つけた残り（2026-09-29）

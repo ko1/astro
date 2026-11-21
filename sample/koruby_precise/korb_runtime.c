@@ -4654,6 +4654,7 @@ static korb_value korb_cvar_scope_of(CTX *c, korb_value self, korb_value entry_c
                                                        * never self's — `extend M` runs M's methods with a
                                                        * class self, yet @@vars stay M's (CRuby). */
         const struct korb_method *const m = (const struct korb_method *)((uintptr_t)entry_cell & ~(uintptr_t)7u);
+        if (UNLIKELY(m->cvar_cref != KORB_NIL)) return korb_cvar_scope(c, m->cvar_cref);   /* defined in instance_eval(String) code */
         const korb_value own = korb_cvar_scope(c, KORB_CLASS_P(m->def_cref) ? m->def_cref : m->owner);   /* a def in a block / an eval: its cref */
         if (KORB_CLASS_P(own)) return own;
     }
@@ -6481,6 +6482,23 @@ RESULT korb_make_binding(CTX *c, korb_value *slots, korb_value *frame_base, cons
         slots[1] = (korb_value)(uintptr_t)e;
         korb_ep_set(bases[k], slots[1]);                 /* frame owns its env */
     }
+    /* the binding may outlive the method: its block goes into the method's env now, as for a closure that yields
+     * (korb_make_proc's cap_yield), so a later eval("yield") / block_given? through it still finds it */
+    for (korb_value h = slots[1]; h != 0 && (h & 7u) == 0; h = VAL2ENV(h)->prev) {
+        const KorbEnv *const ve = VAL2ENV(h);
+        if ((ve->id & 7u) != KORB_FID_METHOD) continue;
+        if (ve->blk == 0 && !ve->closed) {
+            korb_value *const trio = korb_env_method_trio(ve);
+            if (trio != NULL && ((trio[0] & 7u) != 1u || trio[1] == 0)) break;   /* the cells hold a staged call (super into C), not a block */
+            slots[2] = h;                                    /* root the env across the reify */
+            const korb_value bp = trio ? UNWRAP(korb_block_to_proc(c, slots + 3, (NODE *)(uintptr_t)(trio[0] & ~(uintptr_t)1u),
+                                                              (korb_value *)(uintptr_t)trio[1], &trio[2]))
+                                  : KORB_NIL;                 /* no block was passed: remember that */
+            KorbEnv *const oe = VAL2ENV(slots[2]);
+            ARO_STORE(c, oe, (korb_value *)(uintptr_t)&oe->blk, bp);
+        }
+        break;
+    }
     /* The cref is resolved HERE, from its baked name, so nothing has to survive
      * the env allocations above (a parked korb_value did not). */
     korb_value cref = cref_name ? korb_cref_from_path(c->vm, cref_name) : KORB_NIL;
@@ -7673,6 +7691,7 @@ korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mi
     m->rfn = NULL; m->rbfn = NULL; m->bfn = NULL; m->is_simple = 0; m->dm_proc = KORB_NIL; m->sdi_k = 0;
     m->ruby2_kw = 0;                              /* a redefinition drops the ruby2_keywords flag */
     m->def_cref = KORB_NIL;                       /* … and the eval cref it was defined under */
+    m->cvar_cref = KORB_NIL;
     m->simple_entry = NULL; m->opt_entries = NULL; m->blk_entry = NULL; m->kw_entry = NULL; m->kwd_entry = NULL; m->rest_entries = NULL; m->entry_lazy = 0;   /* 再定義でスロットを使い回すので必ず落とす */
     m->super_owner = KORB_NIL;             /* a redefinition drops any inherited alias origin */
     m->label_src = NULL;
@@ -9014,6 +9033,7 @@ korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body, NODE *
     /* an eval'd String's cref (see the field) — only for a def at the string's own
      * level: a `class P; def m` inside it has P as its cref */
     m->def_cref = KORB_CLASS_P(c->eval_cref) ? c->eval_cref : KORB_NIL;   /* node_def clears it for a def inside a class body of the eval */
+    m->cvar_cref = (c->cvar_cref != KORB_NIL && KORB_CLASS_P(c->eval_cref) && VAL2CLASS(c->eval_cref)->is_singleton) ? c->cvar_cref : KORB_NIL;
     m->uses_block = (uint8_t)(uses_block & KORB_DEFF_USES_BLOCK);
     m->uses_backref = (uint8_t)(((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
     m->ruby2_kw = (uint8_t)((uses_block & KORB_DEFF_FWD_ALL) != 0);   /* `def m(...)` carries keywords through its synth *rest */
@@ -23949,8 +23969,8 @@ korb_orphan_sweep(CTX *c)
         if (!KORB_ORPHAN_WEAK_P(m)) { vm->orphans[w++] = m; continue; }
         if (m->gc_named) {
             m->gc_named = 0;
-            korb_value *const es[4] = { &m->owner, &m->super_owner, &m->refine_set, &m->def_cref };
-            for (int i = 0; i < 4; i++) {
+            korb_value *const es[5] = { &m->owner, &m->super_owner, &m->refine_set, &m->def_cref, &m->cvar_cref };
+            for (int i = 0; i < 5; i++) {
                 if (!AROH_IS_GC_OBJECT(*es[i])) continue;
                 void *const np = aro_gc_finalize_check(c, (void *)(uintptr_t)*es[i]);
                 if (np != NULL) *es[i] = (korb_value)(uintptr_t)np;
@@ -24232,7 +24252,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     } else if (KORB_CLASS_P(cref) && VAL2CLASS(cref)->is_singleton) {   /* instance_eval(str): the receiver's singleton is no @@ scope, the caller's class is */
         const korb_value bv = VAL2BIND(*bind_slot)->cvar;   /* called from an eval's code (nested): the class that eval had */
         c->cvar_cref = bv != 0 ? bv : korb_cvar_cref_or_top(KORB_CLASS_P(bcref) ? bcref : KORB_NIL);
-    }
+    } else if (KORB_CLASS_P(cref)) c->cvar_cref = KORB_NIL;   /* class_eval(str): the class itself, not an enclosing instance_eval's */
     const char *const saved_name = c->vm->script_name;
     /* instance_eval/class_eval(String) name the definee outright, so their cref
      * sets both.  A cref that merely came from the BINDING (`eval(str)`) is

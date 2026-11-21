@@ -36,13 +36,22 @@ Fiber.new のたびに値のスタック（2 MB）と C のスタックを mmap 
 `K.new.instance_eval("@@c")` が K の @@c を返していた（CRuby はトップレベルから呼べば RuntimeError、メソッドの中から呼べばそのメソッドのクラス）。
 受け手の特異クラスは @@ の scope にならないので、呼び出し側の字句のクラスを使う。23 形中 20 が一致（残りは todo.md）。試験 t/hand/instance_eval_str_cvar_1120.rb。
 
+## 2026-11-21 に入れたもの: メソッドが返った後の binding の eval("yield")
+
+`def m = binding; b = m { 5 }; b.eval("yield")` が LocalJumpError（block_given? も false）だった（CRuby は 5 / true）。ブロックはメソッドの
+フレームの 3 つ組にしか無く、メソッドが返ると消えていた。binding を取るときにメソッドのブロックを Proc にして env に持たせる（yield する
+クロージャを作るときの cap_yield と同じ。CRuby も env を外に出すときにブロックを Proc にする）。ブロック付きで呼ばれたメソッドの中の
+binding 1 つにつき約 290 命令（Proc 1 つ。probes8/bind_cost.rb、手元 perf stat 3 回ずつ）。試験 t/hand/binding_escape_yield_1121.rb。
+
 ## 2026-11-21 に入れたもの: 入れ子の instance_eval(String) と、その中で取った binding の @@
 
 `C.go(o, "instance_eval('@@x')")`（C のメソッドが o.instance_eval を呼ぶ）や、instance_eval(String) の中で取った binding への eval の @@ が
 受け手の特異クラスで引かれて NameError だった。CRuby は eval が積んだ cref を飛ばして元の呼び手のクラスで引く（vm_get_cvar_base）。
 Binding に cvar（instance_eval(String) のコードの中で取ったときの @@ の引き先）を足し、内側の instance_eval と eval(str, binding) はそれを使う。
 instance_exec / class_exec が入れる c->cvar_cref はブロックが捕まえた self から作るので（class_eval のブロックの中では書き換わっている）、
-binding が覚えるのは instance_eval(String) のコードの中で取ったときだけ。試験 t/hand/instance_eval_str_cvar_nested_1121.rb。
+binding が覚えるのは instance_eval(String) のコードの中で取ったときだけ。instance_eval(String) の中の class_eval(String) の @@ は
+そのクラスの（外側の引き先が残っていた。11/21 以前から）。instance_eval(String) のコードの中で def したメソッドの @@ も、その instance_eval の
+引き先（メソッドに cvar_cref を足した。トップレベルなら RuntimeError）。試験 t/hand/instance_eval_str_cvar_nested_1121.rb。
 
 ## 2026-11-21 に入れたもの: send(:block_given?) / method(:block_given?).call
 

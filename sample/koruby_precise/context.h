@@ -1383,6 +1383,7 @@ struct korb_method {
                               * the ONLY thing separating `obj.instance_eval("def m; binding; end")` (cref =
                               * obj's singleton) from `TOPLEVEL_BINDING.eval("def self.m; binding; end")`
                               * (cref = Object, though the owner is main's singleton).  Forwarded next to owner. */
+    korb_value cvar_cref;         /* defined in instance_eval(String) code: @@'s class there (false = toplevel), nil otherwise */
     struct Node **opt_defaults;  /* ISEQ: default-value exprs for optionals (len = params_cnt-req_cnt), NULL if none */
     struct Node **opt_entries;   /* ISEQ with optionals only: [argc - req_cnt] = a node_simple_entry that sets the missing
                                   * defaults, then runs the body (korb_opt_entries_build); NULL if none */
@@ -2441,6 +2442,7 @@ void korb_node_gc_roots(CTX *c);
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->orphans[_oi]->dm_proc); \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->orphans[_oi]->refine_set); \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->orphans[_oi]->def_cref); \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->orphans[_oi]->cvar_cref); \
     }                                                                        \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->super_new_skip);         \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->kernel_mod);            \
@@ -2525,6 +2527,7 @@ void korb_node_gc_roots(CTX *c);
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->methods[_mi]->dm_proc); \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->methods[_mi]->refine_set); \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->methods[_mi]->def_cref); \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->methods[_mi]->cvar_cref); \
     }                                                                        \
     /* weak side tables: objivar is an ephemeron (AROH_EPHEMERON_WALK), \
      * the define_finalizer values are strong; #object_id values are Fixnums. */ \
@@ -2884,6 +2887,7 @@ void korb_node_gc_roots(CTX *c);
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->methods[_mi]->dm_proc); \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->methods[_mi]->refine_set); \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->methods[_mi]->def_cref); \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->methods[_mi]->cvar_cref); \
         }                                                                  \
         (void)(payload_size);                                               \
         break;                                                               \

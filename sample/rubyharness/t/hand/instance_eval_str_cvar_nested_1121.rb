@@ -24,3 +24,13 @@ t(:top_binding) { o.instance_eval("binding").eval("@@x") }
 t(:c_nested_from_top) { C.class_eval("o2 = Object.new; o2.instance_eval('instance_eval(%q(@@x))')") }
 t(:c_ie_binding) { C.class_eval("Object.new.instance_eval('binding')").eval("@@x") }
 t(:iexec_ie) { C.class_eval { o.instance_exec { instance_eval("@@x") } } }
+class D; @@y = 2; end
+t(:class_eval_in_ie) { C.go(o, "D.class_eval('@@y')") }
+t(:class_eval_in_ie_x) { C.go(o, "D.class_eval('@@x')") }
+# a method defined in instance_eval(String) code reads @@ where that code did
+t(:def_body) { C.go(o, "def zz = @@x; zz") }
+t(:def_body_sdef) { C.go(o, "def self.yy = @@x; yy") }
+t(:def_body_later) { o.zz }
+t(:top_def) { Object.new.instance_eval("def ww = @@x; ww") }
+t(:c_ie_def) { C.class_eval("Object.new.instance_eval('def vv = @@x; vv')") }
+t(:def_in_class_in_ie) { C.go(o, "class ::E; @@e = 5; def ee = @@e; end; ::E.new.ee") }
