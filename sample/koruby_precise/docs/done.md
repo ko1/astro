@@ -36,6 +36,27 @@ Fiber.new のたびに値のスタック（2 MB）と C のスタックを mmap 
 `K.new.instance_eval("@@c")` が K の @@c を返していた（CRuby はトップレベルから呼べば RuntimeError、メソッドの中から呼べばそのメソッドのクラス）。
 受け手の特異クラスは @@ の scope にならないので、呼び出し側の字句のクラスを使う。23 形中 20 が一致（残りは todo.md）。試験 t/hand/instance_eval_str_cvar_1120.rb。
 
+## 2026-11-21 に入れたもの: 入れ子の instance_eval(String) と、その中で取った binding の @@
+
+`C.go(o, "instance_eval('@@x')")`（C のメソッドが o.instance_eval を呼ぶ）や、instance_eval(String) の中で取った binding への eval の @@ が
+受け手の特異クラスで引かれて NameError だった。CRuby は eval が積んだ cref を飛ばして元の呼び手のクラスで引く（vm_get_cvar_base）。
+Binding に cvar（instance_eval(String) のコードの中で取ったときの @@ の引き先）を足し、内側の instance_eval と eval(str, binding) はそれを使う。
+instance_exec / class_exec が入れる c->cvar_cref はブロックが捕まえた self から作るので（class_eval のブロックの中では書き換わっている）、
+binding が覚えるのは instance_eval(String) のコードの中で取ったときだけ。試験 t/hand/instance_eval_str_cvar_nested_1121.rb。
+
+## 2026-11-21 に入れたもの: send(:block_given?) / method(:block_given?).call
+
+ブロック付きで呼ばれたメソッドの中で false だった（CRuby は true）。本体でブロックに触れないメソッドはブロックをフレームに残さないので、
+Kernel#block_given?（C）が読めなかった。parse が send / __send__ / method の第 1 引数の記号リテラル :block_given? / :iterator? を見たら、
+囲むメソッドに uses_block を立てる（素の block_given? と同じ。ほかのメソッドの費用は変わらない）。Method#call を通ると呼び手が C の段
+（KORB_FID_CFUNC）になるので、C の段は飛ばして Ruby の段まで下りる（CRuby の vm_get_ruby_level_caller_cfp）。試験 t/hand/send_block_given_1121.rb。
+
+## 2026-11-21 に入れたもの: UTF8-MAC から読む Converter が 1 文字持ち越す
+
+`ec.convert("e") + ec.convert("\u0301")` が "e" + U+0301 のままだった（合成は 1 回の convert の中だけ）。CRuby の utf8_mac は最後の 1 文字を
+次の文字（か #finish）まで持ち越し、合成できればまとめて出す。prelude の Converter の段に :mac_dec を足して同じ形にした（合成の表は C の
+__u8mac_compose）。1 回の convert の末尾の文字も #finish まで出ないのは CRuby と同じ。試験 t/hand/u8mac_converter_stream_1121.rb。
+
 ## 2026-11-21 に入れたもの: Time の年と秒に大きさの上限が無い
 
 `Time.utc(2**31 - 1, 3, 4)` から年月日が壊れていた（年 219250468、to_i が int64 の最大）。CRuby は年も秒も任意の Integer。

@@ -3414,9 +3414,29 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
 
 static uint8_t kp_forced_enc(pm_node_flags_t flags, uint8_t src_enc);   /* fwd (literal `.freeze`) */
 
+/* send(:block_given?) / method(:iterator?): Kernel#block_given? reads the enclosing method's block, so the method keeps
+ * it as a bare block_given? would make it */
+static void
+kp_note_block_given_ref(struct kp_ctx *const tc, const pm_call_node_t *const cn)
+{
+    if (cn->arguments == NULL || cn->arguments->arguments.size == 0) return;
+    const pm_node_t *const a0 = cn->arguments->arguments.nodes[0];
+    if (!PM_NODE_TYPE_P(a0, PM_SYMBOL_NODE)) return;
+    const char *const name = kp_cid_cstr(tc, cn->name);
+    if (strcmp(name, "send") != 0 && strcmp(name, "__send__") != 0 && strcmp(name, "method") != 0) return;
+    const pm_string_t *const us = &((const pm_symbol_node_t *)a0)->unescaped;
+    const size_t sl = pm_string_length(us);
+    const char *const sp = (const char *)pm_string_source(us);
+    if (!((sl == 12 && memcmp(sp, "block_given?", 12) == 0) || (sl == 9 && memcmp(sp, "iterator?", 9) == 0))) return;
+    struct kp_frame *mf = tc->frame;
+    while (mf->method_mid == 0 && mf->prev) mf = mf->prev;
+    if (mf->method_mid != 0) mf->uses_block = true;
+}
+
 static NODE *
 transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
 {
+    kp_note_block_given_ref(tc, cn);
     if (cn->receiver == NULL) {
         return transduce_func_call(tc, cn);
     }

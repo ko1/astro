@@ -13,10 +13,11 @@ rubyspec 由来の「残り」は、本物の mspec の全体実行が 32,548 �
 
 ## 古い節の棚卸しで残ったもの (2026-11-20)
 
-- **`instance_eval(String)` の中のクラス変数の残り**: 呼び出し側のクラスで引くのは 2026-11-20 に直した（done.md）。残り 3 形は koruby が値を返し CRuby は
-  「class variable access from toplevel」: 入れ子（instance_eval(String) の中の instance_eval(String)）、その中で取った binding への eval、その中の `def` の本体。
-- **`send(:block_given?)`**: ブロック付きで呼ばれたメソッドの中の `send(:block_given?)` が CRuby は true、koruby は false
-  （元: 2026-09-16「Kernel に無いメソッド」。block_given? を本物のメソッドにするには呼び出し規約を触る必要がある、と記録）。
+- **`instance_eval(String)` の中のクラス変数の残り**: 入れ子と、その中で取った binding への eval は 2026-11-21 に直した（done.md）。残り:
+  - その中の `def` の本体（`o.instance_eval("def zz = @@x; zz")`）: CRuby は呼び手のクラス（トップレベルなら RuntimeError）、koruby は
+    受け手の特異クラスで引いて NameError。メソッドが @@ を引くのは def_cref（定数の探索にも使う）なので、別の欄が要る。
+  - instance_eval(String) の中の class_eval(String)（`o.instance_eval("D.class_eval('@@y')")`）: CRuby は D、koruby は外側の呼び手のクラス
+    （c->cvar_cref が class_eval(String) で入れ替わらない。11/21 以前から）。trials/2026-11-20-koruby-todo-triage/probes8/ieval_cvar*.rb。
 - **IO::Buffer**: koruby にだけ `external?` `free` `internal?` `mapped?` `private?` `resize` `shared?` `transfer` がある
   （CRuby 4.1.0dev の `IO::Buffer.instance_methods(false)` には無い）。4.1 で消えたものか、参照の CRuby のビルドの違いかは未確認。
 - 2026-11-20〜21 に直したもの（done.md）: Rational と NaN の比較、Rational と実数の Complex の比較、Complex.polar の軸の上の角度、ASCII 非互換の String の `==`。
@@ -477,7 +478,8 @@ rb_str_ellipsize、rb_define_dummy_encoding、rb_str_conv_enc_opts、ruby_qsort 
 
 ## 未: EUC-JIS-2004 の「1 つのバイト列が 2 文字」の行 (2026-10-20)
 基底 + 結合文字の 2 文字になる行を表に入れていない（1 文字の行だけ）。UTF8-MAC の合成・分解は 2026-11-21 に入れた（done.md）。
-残り: Encoding::Converter で UTF8-MAC → UTF-8 の合成が convert の区切りをまたぐと合成されない（1 回の convert の中だけ）。
+convert の区切りをまたぐ合成は 2026-11-21 に直した。残る差: UTF8-MAC で読む IO の gets の後の read(n) は、CRuby では変換器が持ち越した
+1 文字のバイトを飛ばした位置から返る（koruby は飛ばさない）。CRuby の内部の作りの結果なので合わせていない。
 
 ## 未: include / prepend の組み合わせで MRO が CRuby と違う (2026-10-20)
 CRuby は include / prepend の時点で iclass の鎖を確定し、既に鎖にあるモジュールは入れない。koruby は毎回 included / prepended

@@ -704,7 +704,7 @@ UTF-8>UTF-32 1e
         @src, @dst, @unit, @type = rec
         @deco = @src.empty?
         @impl = Converter.__impl(@src, @dst)
-        @finish = %i[iso_enc cp_enc universal_newline lf_newline xml_attr_quote].include?(@impl)
+        @finish = %i[iso_enc cp_enc mac_dec universal_newline lf_newline xml_attr_quote].include?(@impl)
         @st = 0
         @pos = :top
         @chr = "".b; @rec = 0; @ra = 0; @rbuf = "".b
@@ -850,6 +850,17 @@ UTF-8>UTF-32 1e
             return "".b
           end
           __tc_char("#{@src}#{@st == 1 ? "BE" : "LE"}", "UTF-8", c)
+        when :mac_dec                                   # the last character waits: the next may compose into it (utf8_mac)
+          r = __tc_char(@src, @dst, c)
+          return r unless r.is_a?(String)
+          cp = r.unpack1("U")
+          if @mac && (k = __u8mac_compose(@mac, cp))
+            @mac = k
+            return "".b
+          end
+          o = @mac ? [@mac].pack("U").b : "".b
+          @mac = cp
+          o
         when :iso_enc, :cp_enc
           @dst.casecmp?("CP50220") ? __cp50220(c, b) : __jis_char(c, b)
         when :sl2euc
@@ -1016,6 +1027,10 @@ UTF-8>UTF-32 1e
             o << __jis_state(2) << KANA0208__.byteslice((@held - 0xa1) * 2, 2); @held = nil
           end
           o << __jis_state(0)
+        when :mac_dec
+          o = @mac ? [@mac].pack("U").b : "".b
+          @mac = nil
+          o
         when :universal_newline, :lf_newline
           o = @st == 1 ? "\n".b : "".b
           @st = 0
@@ -1040,6 +1055,7 @@ UTF-8>UTF-32 1e
       when ["cp51932", "cp50220"], ["cp51932", "cp50221"] then :cp_enc
       when ["utf-8", "utf-16"], ["utf-8", "utf-32"] then :bom_enc
       when ["utf-16", "utf-8"], ["utf-32", "utf-8"] then :bom_dec
+      when ["utf8-mac", "utf-8"] then :mac_dec
       else (__transcodable?(s) && __transcodable?(d)) ? :table : nil
       end
     end

@@ -6509,6 +6509,8 @@ RESULT korb_make_binding(CTX *c, korb_value *slots, korb_value *frame_base, cons
     ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->refine_set, c->refinements);
     if (KORB_CLASS_P(c->eval_outer_cref) && slots[2] == c->eval_cref)   /* taken right in a class_eval(String) */
         ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->outer_cref, c->eval_outer_cref);
+    if (c->cvar_cref != KORB_NIL && KORB_CLASS_P(c->eval_cref) && VAL2CLASS(c->eval_cref)->is_singleton && slots[2] == c->eval_cref)   /* right in an instance_eval(String) */
+        ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->cvar, c->cvar_cref);
     /* Resolve the owning method NOW: a binding taken inside an eval'd string has
      * an eval frame at the head of its chain and could never name it later. */
     { const uint32_t mm = korb_bind_method_mid_walk(c->vm, b);
@@ -24225,10 +24227,11 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     fb[-1] = self_slot ? *self_slot : VAL2BIND(*bind_slot)->self;   /* self cell (base[-1]) */
     korb_cref_push(c);
     if (self_slot == NULL) {   /* @@x in eval(str, binding): the binding's class, not an instance_exec around the eval */
-        const korb_value bc = VAL2BIND(*bind_slot)->cref;
-        c->cvar_cref = korb_cvar_cref_or_top(KORB_CLASS_P(bc) ? bc : KORB_NIL);
+        const korb_value bv = VAL2BIND(*bind_slot)->cvar, bc = VAL2BIND(*bind_slot)->cref;
+        c->cvar_cref = bv != 0 ? bv : korb_cvar_cref_or_top(KORB_CLASS_P(bc) ? bc : KORB_NIL);   /* taken in an instance_eval: its @@ class */
     } else if (KORB_CLASS_P(cref) && VAL2CLASS(cref)->is_singleton) {   /* instance_eval(str): the receiver's singleton is no @@ scope, the caller's class is */
-        c->cvar_cref = korb_cvar_cref_or_top(KORB_CLASS_P(bcref) ? bcref : KORB_NIL);
+        const korb_value bv = VAL2BIND(*bind_slot)->cvar;   /* called from an eval's code (nested): the class that eval had */
+        c->cvar_cref = bv != 0 ? bv : korb_cvar_cref_or_top(KORB_CLASS_P(bcref) ? bcref : KORB_NIL);
     }
     const char *const saved_name = c->vm->script_name;
     /* instance_eval/class_eval(String) name the definee outright, so their cref
@@ -25952,6 +25955,8 @@ korb_bi_block_given_p(CTX *c, korb_value *slots, korb_slice args)
                           KORB_SLICE_LEN(args));
     const korb_value *fbase = korb_link_base(c, args.p - 3);
     if (fbase == NULL) fbase = c->bi_caller_base;          /* reached by `super`: the frame travels in CTX */
+    for (int hop = 0; fbase != NULL && (korb_id_get((korb_value *)(uintptr_t)fbase) == 0 || (korb_id_get((korb_value *)(uintptr_t)fbase) & 7u) == KORB_FID_CFUNC) && hop < 8; hop++)
+        fbase = korb_link_base(c, fbase - 3);              /* a C method's frame (Method#call): the Ruby-level caller below it */
     if (fbase == NULL) return RESULT_OK(KORB_FALSE);
     struct korb_scope_level lv, nx;
     korb_scope_at_base((korb_value *)(uintptr_t)fbase, &lv);
@@ -26747,6 +26752,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__transcode",    korb_bi_transcode,  -1);
     korb_builtin_define(c, "__transcodable?", korb_bi_transcodable, 1);
     korb_builtin_define(c, "__tc_char",      korb_bi_tc_char,    3);
+    korb_builtin_define(c, "__u8mac_compose", korb_bi_u8mac_compose, 2);
     korb_builtin_define(c, "sleep", korb_bi_sleep, -1);   /* TIMER blop (thread.c) — 他 green thread は走れる */
     korb_builtin_define(c, "rand",  korb_bi_rand,  -1);
     korb_builtin_define(c, "srand", korb_bi_srand, -1);

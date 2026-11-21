@@ -1006,6 +1006,17 @@ static RESULT korb_bi_tc_char(CTX *c, korb_value *slots, korb_slice args)
     return r;
 }
 
+/* __u8mac_compose(a, b) — the UTF8-MAC composite of codepoints a + b, or nil (Encoding::Converter's UTF8-MAC decoder) */
+static RESULT korb_bi_u8mac_compose(CTX *c, korb_value *slots, korb_slice args)
+{
+    (void)c; (void)slots;
+    const korb_value a = KORB_SLICE_GET(args, 0), b = KORB_SLICE_GET(args, 1);
+    if (!FIXNUM_P(a) || !FIXNUM_P(b) || FIX2LONG(a) < 0 || FIX2LONG(b) < 0 || FIX2LONG(a) > 0x10FFFF || FIX2LONG(b) > 0x10FFFF)
+        return RESULT_OK(KORB_NIL);
+    const uint32_t k = korb_u8mac_compose((uint32_t)FIX2LONG(a), (uint32_t)FIX2LONG(b));
+    return RESULT_OK(k ? LONG2FIX((korb_sword_t)k) : KORB_NIL);
+}
+
 /* C-callable convenience: convert `src` from → to with no error handling.
  * Returns the converted String, or KORB_UNDEF in *out when the conversion is
  * impossible (the caller decides whether that is an error). */

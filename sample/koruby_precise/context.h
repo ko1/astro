@@ -494,6 +494,8 @@ typedef struct KorbBinding {
                                       * chain still holds under the receiver — a later eval searches it too */
     korb_value ARO_GC_EDGE definee;       /* taken in a block an instance_exec / class_exec runs: where a `def` of an
                                       * eval through it lands (that frame's cref in CRuby); 0 = none */
+    korb_value ARO_GC_EDGE cvar;          /* taken where an instance_eval / instance_exec set @@'s class (c->cvar_cref): an eval
+                                      * through it reads @@ there too; 0 = none */
     const uint32_t *name_syms;       /* immortal: name_syms[i] = sym of local at env index i */
     uint32_t name_cnt;
     const struct Node *src_node;     /* immortal: the `binding` call node (for #source_location); NULL if unknown */
@@ -2787,6 +2789,7 @@ void korb_node_gc_roots(CTX *c);
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_b->outer_cref);              \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_b->refine_set);              \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_b->definee);                 \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, &_b->cvar);                    \
         (void)(payload_size);                                               \
         break;                                                               \
       }                                                                      \
