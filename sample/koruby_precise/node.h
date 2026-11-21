@@ -1137,6 +1137,16 @@ void koruby_emit_cstr_len(FILE *fp, const char *p, uint32_t len);
 
 /* code repo iteration (main.c) — every method body is its own AOT entry
  * because call sites dispatch through body->head.dispatcher at runtime. */
+/* korb_sym_memo bits: a name's membership in the parse's fixed name tables */
+#define KORB_SYMM_SDI_KNOWN   0x01u
+#define KORB_SYMM_SDI_NAME    0x02u   /* some korb_sdi_tab entry has this name */
+#define KORB_SYMM_BREF_KNOWN  0x04u
+#define KORB_SYMM_BREF_SET    0x08u   /* kp_note_backref_call's setters */
+#define KORB_SYMM_BREF_LINE   0x10u   /* ... and it sets `$_` */
+#define KORB_SYMM_REFL_KNOWN  0x20u
+#define KORB_SYMM_REFL_MID    0x40u   /* some korb_reflect_owner_tab entry has this method name */
+#define KORB_SYMM_SDI_SHIFT   8       /* the first korb_sdi_tab index with this name */
+uint16_t *korb_sym_memo(struct korb_vm *vm, uint32_t mid);
 uint32_t code_repo_count(void);
 NODE *code_repo_body_at(uint32_t i);
 const char *code_repo_name_at(uint32_t i);

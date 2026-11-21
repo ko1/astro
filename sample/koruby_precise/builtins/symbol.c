@@ -1190,8 +1190,16 @@ static korb_value korb_reflect_owner(CTX *c, const korb_value klass, const uint3
 /* Is (owner, mid) in the table, i.e. would a definition there shadow a core class's? */
 static bool korb_reflect_owner_mid_p(struct korb_vm *const vm, const korb_value owner, const uint32_t mid) {
     if (!KORB_CLASS_P(owner) || VAL2CLASS(owner)->name_sym == 0) return false;
-    const char *const on = korb_sym_name(vm, VAL2CLASS(owner)->name_sym);
+    uint16_t *const memo = korb_sym_memo(vm, mid);
     const char *const mn = korb_sym_name(vm, mid);
+    if (!(*memo & KORB_SYMM_REFL_KNOWN)) {
+        bool in = false;
+        for (size_t i = 0; i < sizeof korb_reflect_owner_tab / sizeof korb_reflect_owner_tab[0] && !in; i++)
+            in = strcmp(korb_reflect_owner_tab[i].mid, mn) == 0;
+        *memo |= (uint16_t)(KORB_SYMM_REFL_KNOWN | (in ? KORB_SYMM_REFL_MID : 0));
+    }
+    if (!(*memo & KORB_SYMM_REFL_MID)) return false;
+    const char *const on = korb_sym_name(vm, VAL2CLASS(owner)->name_sym);
     for (size_t i = 0; i < sizeof korb_reflect_owner_tab / sizeof korb_reflect_owner_tab[0]; i++)
         if (strcmp(korb_reflect_owner_tab[i].owner, on) == 0 && strcmp(korb_reflect_owner_tab[i].mid, mn) == 0)
             return korb_const_get_path(vm, korb_intern(vm, on, strlen(on))) == owner;

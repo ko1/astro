@@ -112,6 +112,7 @@ struct kp_hoist {
 };
 
 struct kp_ctx {
+    uint32_t *cid_sym; size_t cid_sym_n;   /* prism constant id -> symbol id + 1 (0 = not interned yet) */
     const pm_node_t *cur_node;    /* the prism node being transduced: its line names a raise from a helper (kp_cur_line) */
     const pm_node_t *share_val;   /* `# shareable_constant_value:`: the constant's value node, wrapped when reached */
     char *share_spec;             /* its __korb_shareable argument: mode, name, shape */
@@ -516,10 +517,21 @@ kp_unsupported(struct kp_ctx *tc, const pm_node_t *node, const char *what)
 static uint32_t
 kp_intern_cid(struct kp_ctx *tc, pm_constant_id_t cid)
 {
+    if (cid < tc->cid_sym_n && tc->cid_sym[cid]) return tc->cid_sym[cid] - 1;
     const pm_constant_t *const ct = pm_parser_constant(tc->parser, cid);
-    if (UNLIKELY(tc->src_enc != KORB_ENC_UTF8))          /* an identifier carries the source's encoding (CRuby) */
-        return korb_intern_enc(tc->c->vm, (const char *)pm_constant_start(ct), (uint32_t)pm_constant_length(ct), tc->src_enc);
-    return korb_intern(tc->c->vm, (const char *)pm_constant_start(ct), pm_constant_length(ct));
+    const uint32_t id = UNLIKELY(tc->src_enc != KORB_ENC_UTF8)   /* an identifier carries the source's encoding (CRuby) */
+        ? korb_intern_enc(tc->c->vm, (const char *)pm_constant_start(ct), (uint32_t)pm_constant_length(ct), tc->src_enc)
+        : korb_intern(tc->c->vm, (const char *)pm_constant_start(ct), pm_constant_length(ct));
+    if (cid >= tc->cid_sym_n) {
+        size_t n = pm_parser_constants_size(tc->parser) + 1;
+        if (n <= cid) n = (size_t)cid + 1;
+        uint32_t *const v = realloc(tc->cid_sym, n * sizeof(*v));
+        if (!v) abort();
+        memset(v + tc->cid_sym_n, 0, (n - tc->cid_sym_n) * sizeof(*v));
+        tc->cid_sym = v; tc->cid_sym_n = n;
+    }
+    tc->cid_sym[cid] = id + 1;
+    return id;
 }
 
 /* Full dotted name of a constant-path parent ("Net::HTTP" for `class Net::HTTP::Get`),
@@ -744,7 +756,14 @@ static void kp_note_lastline(struct kp_ctx *tc) {
  * frame from a C method, so a Ruby method that calls one must own the save).
  * A regexp literal in the same body already marks it; this catches the shapes
  * that pass a Regexp around in a variable. */
-static void kp_note_backref_call(struct kp_ctx *tc, const char *name) {
+static void kp_note_backref_call(struct kp_ctx *tc, const char *name, const uint32_t mid) {
+    uint16_t *const memo = korb_sym_memo(tc->c->vm, mid);
+    if (*memo & KORB_SYMM_BREF_KNOWN) {
+        if (*memo & KORB_SYMM_BREF_LINE) kp_note_lastline(tc);
+        else if (*memo & KORB_SYMM_BREF_SET) kp_note_backref(tc);
+        return;
+    }
+    *memo |= KORB_SYMM_BREF_KNOWN;
     static const char *const setters[] = {
         "=~", "!~", "match", "scan", "gsub", "gsub!", "sub", "sub!", "split",
         "grep", "grep_v", "index", "rindex", "byteindex", "byterindex", "partition", "rpartition",
@@ -754,7 +773,9 @@ static void kp_note_backref_call(struct kp_ctx *tc, const char *name) {
     };
     for (uint32_t i = 0; setters[i]; i++)
         if (strcmp(name, setters[i]) == 0) {
-            if (strcmp(name, "gets") == 0 || strcmp(name, "readline") == 0) kp_note_lastline(tc);
+            const bool line = strcmp(name, "gets") == 0 || strcmp(name, "readline") == 0;
+            *memo |= (uint16_t)(KORB_SYMM_BREF_SET | (line ? KORB_SYMM_BREF_LINE : 0));
+            if (line) kp_note_lastline(tc);
             else kp_note_backref(tc);
             return;
         }
@@ -3451,7 +3472,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
     /* CRuby's line for a call is its method name's (`recv\n  .m(...)` is on the second line) */
     uint32_t line = cn->message_loc.length ? (uint32_t)kp_line_column(tc->parser, cn->message_loc.start).line
                                            : kp_line(tc, (const pm_node_t *)cn);
-    kp_note_backref_call(tc, name);   /* a name that can set `$~` makes this method save/restore it */
+    kp_note_backref_call(tc, name, mid);   /* a name that can set `$~` makes this method save/restore it */
     size_t argc = cn->arguments ? cn->arguments->arguments.size : 0;
 
     /* `"lit".freeze` IS the fstring-pool entry (CRuby's opt_str_freeze), so
@@ -8261,6 +8282,7 @@ kp_parse_source_at_body(CTX *c, const char *src, size_t len, const char *fname, 
     free(tc.pre_list);
     free(tc.bake_list);
     free(tc.flink_list);
+    free(tc.cid_sym);
     if (tc.syntax_error) {                           /* transduce-time SyntaxError (e.g. binding in alternative pattern) */
         kp_parser_free(parser, arena, options);
         if (!exit_on_error) {                        /* eval(str): caller raises SyntaxError */
@@ -8511,6 +8533,7 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
     free(tc.pre_list);
     free(tc.bake_list);
     free(tc.flink_list);
+    free(tc.cid_sym);
     bool serr = tc.syntax_error;
     if (serr && tc.syntax_err) { c->vm->last_syntax_msg = tc.syntax_err; c->vm->last_syntax_compile = tc.syntax_compile; }   /* the real reason, not the generic */
     kp_parser_free(parser, arena, options);

@@ -1474,6 +1474,7 @@ struct korb_vm {
     uint8_t *sym_encs;
     uint32_t *sym_hash;
     uint32_t sym_cnt, sym_capa, sym_hash_cap;
+    uint16_t *sym_memo, sym_memo_none; uint32_t sym_memo_capa;   /* per-symbol KORB_SYMM_* bits: the parse's name-table lookups, once per name */
     /* korb_intern_lit: a C string literal's (address, length) → its id; symbols are never freed */
     struct korb_ilit_ent { const char *p; uint32_t len, id; } ilit[512];
 

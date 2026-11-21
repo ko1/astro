@@ -17525,11 +17525,36 @@ korb_sdi_kind_call(const struct korb_vm *vm, uint32_t mid, uint32_t argc)
     const uint8_t k = korb_sdi_kind(vm, mid, argc);
     return korb_sdi_call_eval[k] != NULL ? k : KORB_SDI_NONE;
 }
+uint16_t *
+korb_sym_memo(struct korb_vm *const vm, const uint32_t mid)
+{
+    if (UNLIKELY(mid >= vm->sym_cnt)) { vm->sym_memo_none = 0; return &vm->sym_memo_none; }   /* not a name (UINT32_MAX = every method) */
+    if (mid >= vm->sym_memo_capa) {
+        uint32_t capa = vm->sym_memo_capa ? vm->sym_memo_capa : 4096;
+        while (capa <= mid) capa *= 2;   /* mid < sym_cnt: no wrap */
+        uint16_t *const m = realloc(vm->sym_memo, capa * sizeof(*m));
+        if (!m) abort();
+        memset(m + vm->sym_memo_capa, 0, (capa - vm->sym_memo_capa) * sizeof(*m));
+        vm->sym_memo = m; vm->sym_memo_capa = capa;
+    }
+    return &vm->sym_memo[mid];
+}
 uint8_t
 korb_sdi_kind(const struct korb_vm *vm, uint32_t mid, uint32_t argc)
 {
+    _Static_assert(KORB_SDI_N <= 256, "korb_sym_memo keeps the index in 8 bits");
+    uint16_t *const memo = korb_sym_memo((struct korb_vm *)(uintptr_t)vm, mid);
+    if ((*memo & KORB_SYMM_SDI_KNOWN) && !(*memo & KORB_SYMM_SDI_NAME)) return KORB_SDI_NONE;
     const char *const nm = korb_sym_name((struct korb_vm *)(uintptr_t)vm, mid);
-    for (uint8_t k = 1; k < KORB_SDI_N; k++)
+    uint8_t k = 1;
+    if (!(*memo & KORB_SYMM_SDI_KNOWN)) {
+        while (k < KORB_SDI_N && strcmp(nm, korb_sdi_tab[k].name) != 0) k++;
+        *memo |= (uint16_t)(KORB_SYMM_SDI_KNOWN | (k < KORB_SDI_N ? KORB_SYMM_SDI_NAME | (k << KORB_SYMM_SDI_SHIFT) : 0));
+        if (k == KORB_SDI_N) return KORB_SDI_NONE;
+    } else {
+        k = (uint8_t)(*memo >> KORB_SYMM_SDI_SHIFT);
+    }
+    for (; k < KORB_SDI_N; k++)
         if ((argc == korb_sdi_tab[k].argc || korb_sdi_tab[k].argc == KORB_SDI_ANY_ARGC) && strcmp(nm, korb_sdi_tab[k].name) == 0) return k;
     return KORB_SDI_NONE;
 }
