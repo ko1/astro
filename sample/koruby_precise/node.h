@@ -33,10 +33,6 @@ node_hash_t korb_hash_node(struct Node *n);   /* node.c: the structural hash (Ho
 
 NODE *code_repo_find(node_hash_t h);
 void code_repo_add(const char *name, NODE *body, bool force);
-/* the sizes (up to the split cap) of the bodies one parse registered: an outer body's walk adds them instead of walking in */
-struct korb_split_memo { NODE **k; uint32_t *v; uint32_t n, cap; };
-void code_repo_add_m(const char *name, NODE *body, bool force, struct korb_split_memo *memo);
-void korb_split_memo_free(struct korb_split_memo *m);
 
 struct NodeHead {
     struct NodeFlags {
@@ -53,7 +49,6 @@ struct NodeHead {
         bool has_def : 1;           /* node_entry block: its own body runs a plain `def` (korb_note_blk_definee) */
         bool ty_observed : 1;       /* EXPERIMENT KORB_TYHINT: ty_l / ty_r hold the operand kinds this site saw */
         bool pg_cold : 1;           /* EXPERIMENT PGCOLD: the producing run never dispatched it — the bake leaves it to the interpreter */
-        bool split_sized : 1;       /* a parse registered this body and kept its size (struct korb_split_memo) */
         uint8_t ty_l, ty_r;         /* bit (kind - 1) per korb_ty_kind seen (a body can be the site itself, so not head.line) */
         uint8_t sd_inl;             /* node_send: which AOT-only inline body its SD calls (enum korb_sdi, 0 = none) */
     } flags;

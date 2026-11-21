@@ -112,7 +112,6 @@ struct kp_hoist {
 };
 
 struct kp_ctx {
-    struct korb_split_memo split_memo;   /* the sizes of the bodies this parse registered (code_repo_add_m) */
     const pm_node_t *cur_node;    /* the prism node being transduced: its line names a raise from a helper (kp_cur_line) */
     const pm_node_t *share_val;   /* `# shareable_constant_value:`: the constant's value node, wrapped when reached */
     char *share_spec;             /* its __korb_shareable argument: mode, name, shape */
@@ -746,18 +745,16 @@ static void kp_note_lastline(struct kp_ctx *tc) {
  * A regexp literal in the same body already marks it; this catches the shapes
  * that pass a Regexp around in a variable. */
 static void kp_note_backref_call(struct kp_ctx *tc, const char *name) {
-#define KP_BR(s, ll) { s, sizeof s - 1, ll }
-    static const struct { const char *s; uint8_t len; bool lastline; } setters[] = {   /* lastline: these set the caller's `$_` */
-        KP_BR("=~", 0), KP_BR("!~", 0), KP_BR("match", 0), KP_BR("scan", 0), KP_BR("gsub", 0), KP_BR("gsub!", 0), KP_BR("sub", 0),
-        KP_BR("sub!", 0), KP_BR("split", 0), KP_BR("grep", 0), KP_BR("grep_v", 0), KP_BR("index", 0), KP_BR("rindex", 0),
-        KP_BR("byteindex", 0), KP_BR("byterindex", 0), KP_BR("partition", 0), KP_BR("rpartition", 0), KP_BR("last_match", 0),
-        KP_BR("start_with?", 0), KP_BR("end_with?", 0), KP_BR("slice", 0), KP_BR("slice!", 0), KP_BR("gets", 1), KP_BR("readline", 1),
+    static const char *const setters[] = {
+        "=~", "!~", "match", "scan", "gsub", "gsub!", "sub", "sub!", "split",
+        "grep", "grep_v", "index", "rindex", "byteindex", "byterindex", "partition", "rpartition",
+        "last_match", "start_with?", "end_with?", "slice", "slice!",
+        "gets", "readline",                                  /* these set the caller's `$_` */
+        NULL,
     };
-#undef KP_BR
-    const size_t n = strlen(name);                    /* every call node passes here: the length first, no strcmp per row */
-    for (size_t i = 0; i < sizeof setters / sizeof setters[0]; i++)
-        if (setters[i].len == n && memcmp(name, setters[i].s, n) == 0) {
-            if (setters[i].lastline) kp_note_lastline(tc);
+    for (uint32_t i = 0; setters[i]; i++)
+        if (strcmp(name, setters[i]) == 0) {
+            if (strcmp(name, "gets") == 0 || strcmp(name, "readline") == 0) kp_note_lastline(tc);
             else kp_note_backref(tc);
             return;
         }
@@ -2791,7 +2788,7 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
      * node, so an empty `{ }` still gets a line). */
     /* node_entry is the dispatch root (yield → entry->head.dispatcher); its own
      * AOT entry, body inlined into its SD. */
-    code_repo_add_m("block", entry, true, &tc->split_memo);
+    code_repo_add("block", entry, true);
     return entry;
 }
 
@@ -2834,7 +2831,7 @@ kp_symbol_block(struct kp_ctx *tc, uint32_t sym_id)
     NODE *body = kp_send0(tc, sym_id, 0, recv);
     uint32_t frame_size = pop_frame(tc);
     NODE *entry = ALLOC_node_entry(tc->na, body, 1, frame_size, 0, NULL, 0, 0, NULL, 0, -1, NULL, 0, NULL, NULL, NULL, -1, 0, -1, 0, 0, 0, 0, sym_id);
-    code_repo_add_m("symblock", entry, true, &tc->split_memo);
+    code_repo_add("symblock", entry, true);
     return entry;
 }
 
@@ -4378,31 +4375,31 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
 
     /* Every method body is its own AOT entry: call sites reach it through
      * body->head.dispatcher at runtime (specializer can't fold that). */
-    code_repo_add_m(korb_sym_name(tc->c->vm, mid), body, true, &tc->split_memo);
+    code_repo_add(korb_sym_name(tc->c->vm, mid), body, true);
     /* the simple entry is its own AOT root (call sites dispatch it via
      * ic->dispatch).  The body stays registered too: refinements can demote
      * is_simple at run time, and korb_invoke_method then dispatches the body
      * directly — it must still have an SD. */
-    if (entry) code_repo_add_m(korb_sym_name(tc->c->vm, mid), entry, true, &tc->split_memo);
+    if (entry) code_repo_add(korb_sym_name(tc->c->vm, mid), entry, true);
     /* a block call's entry for a method that yields (m->simple_blk's shape): the caller lays the block trio itself
      * (korb_invoke_blk_entry_ic); built here only for a bake (a run builds it at the first fill that takes it) */
     if (OPTION.baking && entry && (uses_block & ~KORB_DEFF_BLK_UNUSED) == KORB_DEFF_USES_BLOCK && !korb_pi_no_block(pinfo)) {
         NODE *const be = ALLOC_node_simple_entry(tc->na, body, params_cnt, frame_size, 4u);
-        code_repo_add_m("blk_entry", be, true, &tc->split_memo);
+        code_repo_add("blk_entry", be, true);
         korb_optent_blk_put(tc->c->vm, body, be);
     }
     if (OPTION.baking && kw_info != NULL && rest_slot < 0 && post_cnt == 0 && req_cnt == params_cnt && !korb_pi_no_block(pinfo) &&
         korb_kw_dense_layout_p(kw_info, params_cnt)) {   /* korb_kw_entry_get */
         NODE *const ke = ALLOC_node_simple_entry(tc->na, body, params_cnt + kw_info->count, frame_size,
                                                  ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
-        code_repo_add_m("kw_entry", ke, true, &tc->split_memo);
+        code_repo_add("kw_entry", ke, true);
         korb_optent_kw_put(tc->c->vm, body, ke);
     }
     if (OPTION.baking && kw_info != NULL && kw_info->count != 0 && rest_slot < 0 && post_cnt == 0 && req_cnt == params_cnt &&
         !korb_pi_no_block(pinfo) && korb_kwd_layout_p(kw_info, params_cnt)) {   /* korb_kwd_entry_get's, for the store */
         NODE *const de = korb_kwd_entry_build(tc->na, kw_info, body, params_cnt, frame_size,
                                               ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
-        code_repo_add_m("kwd_entry", de, true, &tc->split_memo);
+        code_repo_add("kwd_entry", de, true);
         korb_optent_kwd_put(tc->c->vm, body, de);
     }
     if (OPTION.baking && kw_info == NULL && rest_slot >= 0 && post_cnt == 0 && req_cnt == params_cnt && !korb_pi_no_block(pinfo)) {
@@ -4411,7 +4408,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
         for (uint32_t k = 0; k < 3; k++) {
             rs[k] = korb_rest_entry_build(tc->na, body, req_cnt, req_cnt + k, rest_slot, frame_size,
                                           ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
-            code_repo_add_m("rest_entry", rs[k], true, &tc->split_memo);
+            code_repo_add("rest_entry", rs[k], true);
         }
         korb_optent_rest_put(tc->c->vm, body, rs);
     }
@@ -4425,7 +4422,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
             for (uint32_t pi = params_cnt; pi-- > a; )
                 b = ALLOC_node_seq(tc->na, ALLOC_node_lset(tc->na, (int32_t)pi - (int32_t)frame_size, opt_defaults[pi - req_cnt]), b);
             es[a - req_cnt] = ALLOC_node_simple_entry(tc->na, b, a, frame_size, ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
-            code_repo_add_m("opt_entry", es[a - req_cnt], true, &tc->split_memo);
+            code_repo_add("opt_entry", es[a - req_cnt], true);
         }
         korb_optent_put(tc->c->vm, body, es);   /* the def reuses these nodes (korb_opt_entries_build) */
     }
@@ -4541,7 +4538,7 @@ transduce_class(struct kp_ctx *tc, const pm_class_node_t *cn)
     uint32_t frame_size = pop_frame(tc);
 
     NODE *entry = ALLOC_node_entry(tc->na, body, 0, frame_size, 0, NULL, 0, 0, NULL, 0, -1, NULL, 0, NULL, NULL, linfo, -1, 0, -1, 0, blabel, 0, 0, 0);
-    code_repo_add_m("class", entry, true, &tc->split_memo);          /* its own AOT entry */
+    code_repo_add("class", entry, true);          /* its own AOT entry */
     /* the BODY's own srcloc: a backtrace has to recognise this node as one of
      * ours to label the class-body frame `<class:Foo>` (korb_bt_known_ptr) */
     korb_reg_srcloc(tc->c->vm, entry, korb_intern(tc->c->vm, tc->fname, (uint32_t)strlen(tc->fname)), kp_line(tc, (const pm_node_t *)cn));
@@ -5035,7 +5032,7 @@ transduce_module(struct kp_ctx *tc, const pm_module_node_t *mn)
     uint32_t frame_size = pop_frame(tc);
 
     NODE *entry = ALLOC_node_entry(tc->na, body, 0, frame_size, 0, NULL, 0, 0, NULL, 0, -1, NULL, 0, NULL, NULL, linfo, -1, 0, -1, 0, blabel, 0, 0, 0);
-    code_repo_add_m("module", entry, true, &tc->split_memo);
+    code_repo_add("module", entry, true);
     korb_reg_srcloc(tc->c->vm, entry, korb_intern(tc->c->vm, tc->fname, (uint32_t)strlen(tc->fname)), kp_line(tc, (const pm_node_t *)mn));   /* see transduce_class */
     NODE *_nmod = KP_LINK(tc, node_module, name_sym, kp_flink_at(tc, kp_line(tc, (const pm_node_t *)mn), 1), entry, lex_top ? INT32_MIN : -1 - tc->chain - 1, path_owner, path_kind, base_node);   /* self_off = enclosing self (base[-1]); -1 for the staged base child */
     korb_reg_srcloc(tc->c->vm, _nmod, korb_intern(tc->c->vm, tc->fname, (uint32_t)strlen(tc->fname)), kp_line(tc, (const pm_node_t *)mn));   /* Module#const_source_location */
@@ -5735,7 +5732,7 @@ kp_for_block(struct kp_ctx *tc, const pm_for_node_t *fn)
     entry->u.node_entry.def_line = kp_line(tc, (const pm_node_t *)fn);
     korb_reg_srcloc(tc->c->vm, entry, korb_intern(tc->c->vm, tc->fname, strlen(tc->fname)), kp_line(tc, (const pm_node_t *)fn));
     kp_reg_srcrange(tc, entry, (const pm_node_t *)fn);   /* Proc#source_range / syntax_tree: the `for` .. `end` */
-    code_repo_add_m("block", entry, true, &tc->split_memo);
+    code_repo_add("block", entry, true);
     return entry;
 }
 
@@ -7559,7 +7556,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         void *const linfo = build_locals_info(tc);   /* before pop_frame: it frees the frame */
         uint32_t frame_size = pop_frame(tc);
         NODE *entry = ALLOC_node_entry(tc->na, body, 0, frame_size, 0, NULL, 0, 0, NULL, 0, -1, NULL, 0, NULL, NULL, linfo, -1, 0, -1, 0, blabel, 0, 0, 0);
-        code_repo_add_m("sclass", entry, true, &tc->split_memo);       /* its own AOT entry */
+        code_repo_add("sclass", entry, true);       /* its own AOT entry */
         korb_reg_srcloc(tc->c->vm, entry, korb_intern(tc->c->vm, tc->fname, (uint32_t)strlen(tc->fname)), kp_line(tc, node));   /* see transduce_class */
         NODE *_sc = KP_LINK(tc, node_sclass, kp_flink_at(tc, kp_line(tc, node), 1), entry, -1 - tc->chain - 1, -4 - tc->chain - 1, recv_node);   /* -1 extra for the staged recv child */
         bake_add(tc, &_sc->u.node_sclass.self_off);
@@ -8261,7 +8258,6 @@ kp_parse_source_at_body(CTX *c, const char *src, size_t len, const char *fname, 
     NODE *ast = transduce(&tc, root);
     if (ast == NULL) ast = lit_nil(&tc);
     for (uint32_t pi = tc.pre_cnt; pi-- > 0; ) ast = ALLOC_node_seq(tc.na, tc.pre_list[pi], ast);   /* BEGIN { } first */
-    korb_split_memo_free(&tc.split_memo);
     free(tc.pre_list);
     free(tc.bake_list);
     free(tc.flink_list);
@@ -8512,7 +8508,6 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
     free(outer_lists); free(outer); free(dummy);
     if (ast == NULL) ast = lit_nil(&tc);
     for (uint32_t pi = tc.pre_cnt; pi-- > 0; ) ast = ALLOC_node_seq(tc.na, tc.pre_list[pi], ast);   /* BEGIN { } first */
-    korb_split_memo_free(&tc.split_memo);
     free(tc.pre_list);
     free(tc.bake_list);
     free(tc.flink_list);

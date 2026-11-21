@@ -36,15 +36,6 @@ Fiber.new のたびに値のスタック（2 MB）と C のスタックを mmap 
 `K.new.instance_eval("@@c")` が K の @@c を返していた（CRuby はトップレベルから呼べば RuntimeError、メソッドの中から呼べばそのメソッドのクラス）。
 受け手の特異クラスは @@ の scope にならないので、呼び出し側の字句のクラスを使う。23 形中 20 が一致（残りは todo.md）。試験 t/hand/instance_eval_str_cvar_1120.rb。
 
-## 2026-11-21 に入れたもの: 起動の構文解析まわりの無駄を減らす（`-e 0` 約 −22%）
-
-`-e 0` の命令の 1/3 が、code_repo に本体を登録するたびの「3,000 ノードを超えるか」の数え歩き（入れ子のブロックやメソッドの入口は外側の
-本体と別に何度も歩かれた）だった。構文解析 1 回分の作業領域に登録した本体の大きさを覚え、外側を歩くときはその数を足して中に入らない
-（印のビット split_sized のあるノードでだけ表を引く。分け方の判断が変わらないことを make test 全体で両方数えて確かめた）。
-korb_sdi_kind（送信ノードごと）の 67 個の名前の strcmp を記号の番号の比較に、kp_note_backref_call（呼び出しのノードごと）の 24 個の strcmp を
-長さを先に見る形に。命令数 192.2M → 137.5M（--disable-gems）、305.4M → 225.3M（gems あり）。時間（手元、preload なし同士）67〜70 → 53 ms。
-preload の読み込み（約 35 ms）は残り。trials/2026-11-21-koruby-startup。
-
 ## 2026-11-21 に入れたもの: メソッドが返った後の binding の eval("yield")
 
 `def m = binding; b = m { 5 }; b.eval("yield")` が LocalJumpError（block_given? も false）だった（CRuby は 5 / true）。ブロックはメソッドの
