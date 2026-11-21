@@ -290,18 +290,131 @@ astro_cs_static_sd_count(void)
     return 0;
 }
 
+#if !ASTRO_CS_NO_DLOPEN && defined(__linux__) && defined(__GLIBC__)
+// A store's SD_ / PGSD_ symbols, read once from its ELF dynamic symbol table: a dlsym per bound body (two, with
+// the descriptor) was a fifth of a startup that binds the ~5,700 prelude bodies.
+#include <link.h>
+#ifndef RTLD_DI_LINKMAP
+#define RTLD_DI_LINKMAP 2
+int dlinfo(void *restrict handle, int request, void *restrict arg);   // _GNU_SOURCE is the host's to set
+#endif
+#define ASTRO_CS_SYMIDX 1
+struct astro_cs_symidx {
+    const void *handle;               // the handle indexed (NULL: none yet)
+    bool ok;                          // false: could not read it, ask dlsym
+    uint32_t mask;
+    const char **name;
+    const void **addr;
+};
+static struct astro_cs_symidx astro_cs_symidx_all, astro_cs_symidx_pre;
+
+static uint32_t
+astro_cs_symidx_hash(const char *s)
+{
+    uint32_t h = 2166136261u;
+    while (*s) { h ^= (unsigned char)*s++; h *= 16777619u; }
+    return h;
+}
+
+static uintptr_t
+astro_cs_dyn_ptr(const struct link_map *const lm, const ElfW(Dyn) *const d)
+{
+    // glibc relocates these in place on most targets; one that keeps them read-only leaves the offset
+    return d->d_un.d_ptr < lm->l_addr ? lm->l_addr + d->d_un.d_ptr : d->d_un.d_ptr;
+}
+
+static void
+astro_cs_symidx_build(struct astro_cs_symidx *const ix, void *const handle)
+{
+    free(ix->name); free(ix->addr);
+    *ix = (struct astro_cs_symidx){ .handle = handle };
+    struct link_map *lm = NULL;
+    if (getenv("ASTRO_CS_NO_SYMIDX") || dlinfo(handle, RTLD_DI_LINKMAP, &lm) != 0 || !lm) return;
+    const ElfW(Sym) *symtab = NULL;
+    const char *strtab = NULL;
+    const uint32_t *hash = NULL, *gnu = NULL;
+    for (const ElfW(Dyn) *d = lm->l_ld; d->d_tag != DT_NULL; d++) {
+        switch (d->d_tag) {
+        case DT_SYMTAB:   symtab = (const ElfW(Sym) *)astro_cs_dyn_ptr(lm, d); break;
+        case DT_STRTAB:   strtab = (const char *)astro_cs_dyn_ptr(lm, d); break;
+        case DT_HASH:     hash = (const uint32_t *)astro_cs_dyn_ptr(lm, d); break;
+        case DT_GNU_HASH: gnu = (const uint32_t *)astro_cs_dyn_ptr(lm, d); break;
+        default: break;
+        }
+    }
+    if (!symtab || !strtab || (!hash && !gnu)) return;
+    uint32_t nsym;
+    if (hash) nsym = hash[1];
+    else {   // the GNU table has no count: the highest bucket's chain ends at the last symbol
+        const uint32_t nbuckets = gnu[0], symoffset = gnu[1], bloom = gnu[2];
+        const uint32_t *const buckets = gnu + 4 + bloom * (sizeof(ElfW(Addr)) / 4);
+        const uint32_t *const chains = buckets + nbuckets;
+        uint32_t last = 0;
+        for (uint32_t b = 0; b < nbuckets; b++) if (buckets[b] > last) last = buckets[b];
+        if (last < symoffset) nsym = symoffset;
+        else { while (!(chains[last - symoffset] & 1)) last++; nsym = last + 1; }
+    }
+    uint32_t cnt = 0;
+    for (uint32_t i = 0; i < nsym; i++) cnt += symtab[i].st_shndx != SHN_UNDEF && symtab[i].st_name != 0;
+    uint32_t cap = 16;
+    while (cap < cnt * 2) cap *= 2;
+    ix->name = calloc(cap, sizeof(*ix->name));
+    ix->addr = malloc(cap * sizeof(*ix->addr));
+    if (!ix->name || !ix->addr) { free(ix->name); free(ix->addr); ix->name = NULL; ix->addr = NULL; return; }
+    ix->mask = cap - 1;
+    for (uint32_t i = 0; i < nsym; i++) {
+        const ElfW(Sym) *const s = &symtab[i];
+        if (s->st_shndx == SHN_UNDEF || s->st_name == 0) continue;
+        const char *const nm = strtab + s->st_name;
+        uint32_t k = astro_cs_symidx_hash(nm) & ix->mask;
+        while (ix->name[k] && strcmp(ix->name[k], nm) != 0) k = (k + 1) & ix->mask;
+        if (ix->name[k]) continue;   // a version's second entry: the first (default) one wins, as dlsym
+        ix->name[k] = nm;
+        ix->addr[k] = (const void *)(lm->l_addr + s->st_value);
+    }
+    ix->ok = true;
+}
+
+// true: the answer is in *out (NULL = not in this object); false: ask dlsym
+static bool
+astro_cs_symidx_find(struct astro_cs_symidx *const ix, void *const handle, const char *const sym, const void **const out)
+{
+    if (ix->handle != handle) astro_cs_symidx_build(ix, handle);
+    if (!ix->ok) return false;
+    uint32_t k = astro_cs_symidx_hash(sym) & ix->mask;
+    while (ix->name[k] && strcmp(ix->name[k], sym) != 0) k = (k + 1) & ix->mask;
+    *out = ix->name[k] ? ix->addr[k] : NULL;
+    return true;
+}
+#endif
+
+// dlsym on a store's handle, through its symbol index when there is one
+static const void *
+astro_cs_handle_sym(void *const handle, const char *const sym, const bool preload)
+{
+#if ASTRO_CS_NO_DLOPEN
+    (void)handle; (void)sym; (void)preload;
+    return NULL;
+#else
+    if (!handle) return NULL;
+#ifdef ASTRO_CS_SYMIDX
+    const void *p;
+    if (astro_cs_symidx_find(preload ? &astro_cs_symidx_pre : &astro_cs_symidx_all, handle, sym, &p)) return p;
+#else
+    (void)preload;
+#endif
+    return dlsym(handle, sym);
+#endif
+}
+
 // Resolve an SD_/PGSD_ symbol against the static table, then the primary
 // all.so, falling back to the optional preload handle.  All may be absent.
 static node_dispatcher_func_t
 astro_cs_dlsym(const char *sym)
 {
     node_dispatcher_func_t func = astro_cs_static_sd_lookup(sym);
-#if !ASTRO_CS_NO_DLOPEN
-    if (!func && astro_cs.all_handle)
-        func = (node_dispatcher_func_t)dlsym(astro_cs.all_handle, sym);
-    if (!func && astro_cs.preload_handle)
-        func = (node_dispatcher_func_t)dlsym(astro_cs.preload_handle, sym);
-#endif
+    if (!func) func = (node_dispatcher_func_t)(uintptr_t)astro_cs_handle_sym(astro_cs.all_handle, sym, false);
+    if (!func) func = (node_dispatcher_func_t)(uintptr_t)astro_cs_handle_sym(astro_cs.preload_handle, sym, true);
     return func;
 }
 
@@ -366,12 +479,8 @@ astro_cs_dlsym_desc(const char *sd_sym)
     char sym[160];
     snprintf(sym, sizeof(sym), "%s_desc", sd_sym);
     const uint8_t *d = astro_cs_static_desc_lookup(sym);
-#if !ASTRO_CS_NO_DLOPEN
-    if (!d && astro_cs.all_handle)
-        d = (const uint8_t *)dlsym(astro_cs.all_handle, sym);
-    if (!d && astro_cs.preload_handle)
-        d = (const uint8_t *)dlsym(astro_cs.preload_handle, sym);
-#endif
+    if (!d) d = (const uint8_t *)astro_cs_handle_sym(astro_cs.all_handle, sym, false);
+    if (!d) d = (const uint8_t *)astro_cs_handle_sym(astro_cs.preload_handle, sym, true);
     return d;
 }
 
@@ -527,9 +636,9 @@ astro_cs_preload_has(NODE *n)
     if (!astro_cs.preload_handle || !n || !n->head.kind->specializer) return false;
     char sym[160];
     snprintf(sym, sizeof(sym), "SD_%lx", (unsigned long)hash_node(n));
-    if (dlsym(astro_cs.preload_handle, sym)) return true;
+    if (astro_cs_handle_sym(astro_cs.preload_handle, sym, true)) return true;
     snprintf(sym + strlen(sym), sizeof(sym) - strlen(sym), "_desc");
-    return dlsym(astro_cs.preload_handle, sym) != NULL;
+    return astro_cs_handle_sym(astro_cs.preload_handle, sym, true) != NULL;
 #endif
 }
 
@@ -846,9 +955,10 @@ astro_cs_load(NODE *n, const char *file)
     // iff its descriptor is there.  Keep the interpreter dispatcher; the
     // embedder weaves the body (astro_cs_instantiate) when it is first
     // reached.  Binding the name and the pool here is what makes that possible.
+    // No pool either: the weave fills the holes from the descriptor (astro_ld_values_get), so a body never
+    // reached never walks it.
     if (astro_cs_loader_only && astro_cs_dlsym_desc(sym_name)) {
         n->head.dispatcher_name = alloc_dispatcher_name(n);
-        astro_cs_bind_pool(n, sym_name);
         if (n->head.dispatcher == NULL && n->head.kind->default_dispatcher)
             n->head.dispatcher = n->head.kind->default_dispatcher;
         n->head.flags.is_specialized = true;
