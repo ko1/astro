@@ -357,6 +357,7 @@ static RESULT korb_m_obj_ivars(CTX *c, korb_value *slots, korb_ref self, korb_sl
             if (UNLIKELY(k == hidden)) continue;
             if (SYMBOL_P(k) && korb_sym_name(c->vm, SYM2ID(k))[0] != '@') continue;   /* a C extension's hidden ivar (rb_ivar_set(obj, rb_intern("x"), ...)) */
             if (SYMBOL_P(k) && strncmp(korb_sym_name(c->vm, SYM2ID(k)), "@__refine", 9) == 0) continue;   /* refine / using bookkeeping (builtins/set.c) */
+            if (SYMBOL_P(k) && SYM2ID(k) < c->vm->boot_sym_cnt && strncmp(korb_sym_name(c->vm, SYM2ID(k)), "@__", 3) == 0) continue;   /* the prelude's own state (Thread @__fiber_scheduler), as for objects below */
             CHECK(korb_ary_push_val(c, slots + 1, dst, k));
         }
         #undef KORB_IVH

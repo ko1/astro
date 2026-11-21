@@ -57,6 +57,10 @@ trials/2026-11-21-koruby-todo-small。試験 t/hand/public_send_alias_undef_1121
   `o.raising(7)` で呼ぶと、CRuby は `backtrace_locations.first.label` が `"C#raising"`（既定値はメソッドの枠の中で評価）、koruby は `"<main>"`。
   korb_invoke_method でも korb_invoke_opt でも同じ（既定値の評価が識別子の設定後でも、フレームのリンクがまだ呼び出し元を指す）。（09/27）
   → 11/21 に確かめたら CRuby master と一致（`[[3, "Object#raising"], [4, "<main>"]]`、いつ直ったかは追っていない）。
+- **String.new(capacity:) が容量を確保しない**: **String.new(capacity:) が容量を確保しない**（2026-09-30）: ruby-bench string_malloc_pressure（64 KB × 10 万本）で CRuby RSS 6.3 GB に対し
+  koruby 64 MB、時間も 0.04 倍で比較にならない。意味は変わらないが、malloc の負荷試験としては別物を測っている。（Track A 09/29〜）
+  → 11/21 直した: capacity:（正の Fixnum、KORB_STR_CAPA_MAX まで）で korb_str_ensure する（元の文字列がある形は写した後）。手元で 64 KB × 2 万本: CRuby 1.30 GB・1.96 s、koruby 2.38 GB・4.26 s（前は確保しないので比べられなかった。koruby の大きなバッファの方が重い理由は未確認）。json の generator（capacity: 1024 を毎回作る）は命令数・RSS とも変わらない（ネイティブ経路 2,489M、Ruby の gen 経路 3,388M → 3,377M）。試験 t/hand/str_new_capacity_1121.rb は振る舞いが変わらないことだけを見る（容量は Ruby から見えない）。
+- **名前を入れ替えた instance_variable_get / set で終了時に落ちる（TRICK 2025 の 12）**: 終了時の Fiber.__thread_end → Fiber.scheduler が Thread.current と instance_variable_get を名前で呼んでいた。→ 11/21 直した: Thread.__current と prelude の Thread#__fiber_sched / __fiber_sched_set（@__fiber_scheduler を直接）。あわせて組み込みのオブジェクト（Thread など、横の表に ivar を持つ）の #instance_variables が prelude の @__ の名前を隠していなかった（@__fiber_scheduler が出た）のを、普通のオブジェクトと同じ規則に。試験 t/hand/swap_ivar_names_1121.rb・fiber_sched_ivars_1121.rb。（11/21）
 - **`defined?(@@x)` が読みと違う cref で探す**: トップレベルの `def g.m = defined?(@@cv)` の後で g.extend(CV) すると koruby は "class variable"、CRuby は nil（読むと両方とも "class variable access from toplevel"）。ブロックの中の def も同じ。→ 11/21 直した: node_defined_cvar に読み（node_cvar_get）と同じ字句的な cref の名前を持たせ、トップレベルなら nil、ブロックならその cref から探す。試験 t/hand/defined_cvar_cref_1121.rb（ブロック・define_method・Class.new・instance_eval・class_eval の 15 形）。`class << obj` の本体の def の差は todo に残した。（Redmine 10/29）
 - **public_send の別名が undef の後に呼べない**: public_send の別名（`alias_method :__ps, :public_send; undef_method :public_send`）は undef の後に呼べない（別名の
   trampoline が :public_send を送り直す。send / __send__ の別名は 10/27 に直した。public_send の可視性の検査は

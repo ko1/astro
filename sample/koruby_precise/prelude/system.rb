@@ -2646,10 +2646,16 @@ class Regexp
   end
 end
 
+class Thread
+  # the scheduler slot, read and written without a method a program may have renamed (TRICK 2025 12 swaps every name)
+  def __fiber_sched = @__fiber_scheduler
+  def __fiber_sched_set(s) = (@__fiber_scheduler = s)
+end
+
 class Fiber
   # The Fiber scheduler is per thread (CRuby).  Kernel#sleep and the backtick's pipe
   # read in a non-blocking fiber go through it; Mutex / Queue / IO in general do not yet.
-  def self.scheduler = Thread.__current.instance_variable_get(:@__fiber_scheduler)
+  def self.scheduler = Thread.__current.__fiber_sched
   # nil in a blocking fiber (the root, or Fiber.new(blocking: true))
   def self.current_scheduler = blocking? ? nil : scheduler
   def self.set_scheduler(sched)
@@ -2659,15 +2665,15 @@ class Fiber
       end
     end
     th = Thread.__current
-    old = th.instance_variable_get(:@__fiber_scheduler)
+    old = th.__fiber_sched
     if old                                 # the previous one runs to completion first
       begin
         __scheduler_close(old)
       ensure
-        th.instance_variable_set(:@__fiber_scheduler, nil)
+        th.__fiber_sched_set(nil)
       end
     end
-    th.instance_variable_set(:@__fiber_scheduler, sched)
+    th.__fiber_sched_set(sched)
   end
   # #scheduler_close first: a legacy #close may itself call set_scheduler(nil)
   def self.__scheduler_close(s)

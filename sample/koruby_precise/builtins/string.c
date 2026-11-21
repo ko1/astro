@@ -1582,6 +1582,14 @@ static RESULT korb_str_init_encoding(CTX *c, korb_value *slots, korb_ref self, k
     KORB_STR_ENC_SET(KORB_REF_GET(self), korb_enc_index_for_name(c->vm, nm));
     return RESULT_OK(KORB_NIL);
 }
+/* capacity: n → a buffer of n bytes now (CRuby); a non-Fixnum or an oversized one is left to the growth on demand */
+static void korb_str_init_capacity(CTX *c, korb_value *slots, korb_ref self, korb_value kw) {
+    const int32_t hi = korb_hash_find(VAL2HASH(kw), ID2SYM(korb_intern_lit(c->vm, "capacity", 8)));
+    if (hi < 0) return;
+    const korb_value cv = korb_hash_pairs(VAL2HASH(kw))[2 * hi + 1];
+    if (!FIXNUM_P(cv) || FIX2LONG(cv) <= 0 || FIX2LONG(cv) > (korb_sword_t)KORB_STR_CAPA_MAX) return;
+    (void)korb_str_ensure(c, slots, self, (uint32_t)FIX2LONG(cv));
+}
 static RESULT korb_m_str_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const uint32_t na = KORB_SLICE_LEN(a);
     if (na == 0) return RESULT_OK(KORB_REF_GET(self));
@@ -1591,11 +1599,15 @@ static RESULT korb_m_str_initialize(CTX *c, korb_value *slots, korb_ref self, ko
         if (korb_hash_find(kh, ID2SYM(korb_intern_lit(c->vm, "capacity", 8))) >= 0)
             korb_str_set_len(VAL2STR(KORB_REF_GET(self)), 0);     /* a capacity without a source empties the string (CRuby), the encoding stays */
         CHECK(korb_str_init_encoding(c, slots, self, KORB_SLICE_GET(a, 0)));
+        korb_str_init_capacity(c, slots, self, KORB_SLICE_GET(a, 0));
         return RESULT_OK(KORB_REF_GET(self));
     }
     RESULT r = korb_m_str_replace(c, slots, self, a);   /* replace content from the string source (#replace reads only arg0) */
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (na >= 2 && KORB_HASH_P(KORB_SLICE_GET(a, na - 1))) CHECK(korb_str_init_encoding(c, slots, self, KORB_SLICE_GET(a, na - 1)));
+    if (na >= 2 && KORB_HASH_P(KORB_SLICE_GET(a, na - 1))) {
+        CHECK(korb_str_init_encoding(c, slots, self, KORB_SLICE_GET(a, na - 1)));
+        korb_str_init_capacity(c, slots, self, KORB_SLICE_GET(a, na - 1));
+    }
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_str_replace(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {

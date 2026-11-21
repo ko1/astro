@@ -171,7 +171,7 @@
   trials/2026-11-07-koruby-pgo の src/f30_fx.rb の初版（`class DA; x = 10; define_method(:d0) { x } ... end` の後で `class DA; define_method(:d1) { |a| a - x }; end`
   を開き直し、`o.d1(100)` を呼ぶ。CRuby は NameError）。korb_call_impl → korb_frame_local_names → korb_scope_outer → korb_scope_at_handle が 0xa8 を読む。
   ブロックの EP が、もう戻った 2 回目のクラス本体のフレームを指している（korb_block_bodied_p の注釈の「depth-0 の Proc が返ったフレームへの生の link を持つ」）と見るが未確認。
-  入口（node_dm_entry）を作らない版でも同じく落ちるので F30 の前からある。小さく切り出した形（tmp/f30gate/repro/d.rb・e.rb）では落ちず、スタックの残りの値による。（Track A 09/29〜）
+  入口（node_dm_entry）を作らない版でも同じく落ちるので F30 の前からある。小さく切り出した形（tmp/f30gate/repro/d.rb・e.rb）では落ちず、スタックの残りの値による。11/21: 今の f30_fx.rb の後ろに開き直した define_method（同名 d1 の再定義・rescue あり / なし・3 回）を足した形、GC STRESS 1 / 3 / 7 / 17 / 64 + PURGE、深さを変えたブロックからの呼び出しの形（trials/2026-11-21-koruby-todo-small/fx/dmne*.rb）は、今の版・直す前の版とも落ちない。初版のファイルは残っていない。（Track A 09/29〜）
 - **1 つのクラスの祖先は 1024 個まで（超えた分は黙って切り捨て）**: (2026-11-14) **1 つのクラスの祖先は `KORB_MRO_MAX` = 1024 個まで。超えた分は黙って切り捨てる**（korb_linearize_mro_d の `n < max`）。
   256 だったのを、TRICK 2025 の 05（自分を 255 回 load して Object の祖先が 260 個になる）のために上げた。CRuby に上限はない。
   超えたら例外にするか、バッファを伸ばす。korb_warn_alias_prepended だけは 64 個のまま（警告を出すかどうかの判定）。
@@ -191,7 +191,7 @@
   TRICK 2025 の 12（yhara）は Integer / Float / String / Array / Enumerator / Range / Kernel の全メソッド名を回す。stdout は CRuby と同じだが、
   終了時に `'Kernel#instance_variable_set': wrong number of arguments (given 1, expected 2)`（`'Fiber.scheduler'` から）で status 1。
   CRuby の内部は C の呼び出しなので名前を引かない。prelude の中の呼び出しを名前で引かない形にする手が要る
-  （trials/2026-10-28-ast-bonsai/tmp/trick/out/koruby5/12-slide）。（Track A 09/29〜）
+  （trials/2026-10-28-ast-bonsai/tmp/trick/out/koruby5/12-slide）。11/21: 終了時に通る Fiber.scheduler / set_scheduler を Thread.__current と Thread#__fiber_sched（@ を直接読み書き）にして、この作品は CRuby と同じ stdout・status 0 になった（done.md）。prelude の他の名前での呼び出しは残る。（Track A 09/29〜）
 - **Symbol#to_proc 経由で呼んだ Kernel#eval が呼んだ側のローカル変数を見ない**: (2026-11-15) **Symbol#to_proc 経由で呼んだ Kernel#eval が、呼んだ側のローカル変数を見ない**（未修正）。
   `d = 5; p :send.to_proc.call(self, :eval, "d")` は CRuby が 5、koruby は NameError（`'Proc#call'` から）。`send(:eval, "d")` は通る。
   TRICK 2015 の shinh（`->(&_){ _[_, "eval", …] }[&:send]` の形）がこれで落ちる（trials/2026-10-28-ast-bonsai/tmp/trick/repro/symproc_eval.rb）。
@@ -376,8 +376,6 @@
   新しい local Time を作るとき（korb_time_make_ns）だけ tzset し、派生（ceil / + など）は作られたときの状態のまま描く、という
   近似で rubyspec の time 系は揃えた。CRuby は作成時に vtm に offset と zone を焼き込むので、ENV["TZ"] を変えた後に古い Time と
   新しい Time を混ぜて表示すると koruby だけずれる（新しい方の tzset が古い方の表示も変える）。（w17 09/29）
-- **String.new(capacity:) が容量を確保しない**: **String.new(capacity:) が容量を確保しない**（2026-09-30）: ruby-bench string_malloc_pressure（64 KB × 10 万本）で CRuby RSS 6.3 GB に対し
-  koruby 64 MB、時間も 0.04 倍で比較にならない。意味は変わらないが、malloc の負荷試験としては別物を測っている。（Track A 09/29〜）
 
 ## 例外・backtrace・警告
 
