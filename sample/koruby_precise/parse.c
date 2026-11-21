@@ -3479,7 +3479,8 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
      * `-"lit".freeze` gives back the same object.  Without this a literal
      * `.freeze` yields a private frozen copy and `-it` finds an unrelated pool
      * entry instead (rubyspec core/string/uminus). */
-    if (argc == 0 && cn->block == NULL && strcmp(name, "freeze") == 0 &&
+    const bool lit_uminus = strcmp(name, "-@") == 0 && !OPTION.debug_fsl && !tc->c->vm->parse_debug_fsl;   /* `-"lit"`: opt_str_uminus */
+    if (argc == 0 && cn->block == NULL && (strcmp(name, "freeze") == 0 || lit_uminus) &&
         !(cn->base.flags & PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) &&
         PM_NODE_TYPE_P(cn->receiver, PM_STRING_NODE)) {
         const pm_string_node_t *const sn = (const pm_string_node_t *)cn->receiver;
@@ -3489,7 +3490,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         const uint8_t senc = kp_forced_enc(sn->base.flags, tc->src_enc);
         if (senc == KORB_ENC_UTF8 && UNLIKELY(OPTION.debug_fsl || tc->c->vm->parse_debug_fsl)) return ALLOC_node_str_frozen_dbg(tc->na, sbytes, slen, tc->fname, line);
         return (senc != KORB_ENC_UTF8) ? ALLOC_node_str_enc(tc->na, sbytes, slen, senc, 2u)
-                                       : ALLOC_node_str_freeze_lit(tc->na, sbytes, slen, line);
+                                       : ALLOC_node_str_freeze_lit(tc->na, sbytes, slen, line, lit_uminus ? 1u : 0u);
     }
 
     /* `recv.attr = v` is an assignment: it yields v, not whatever the setter

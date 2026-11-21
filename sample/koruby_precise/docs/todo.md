@@ -111,8 +111,6 @@
   - refine の中の `public :m` が ZSUPER エントリにならない: refine の中の `public :m`（継承した private メソッドの可視性だけを変える）は CRuby では ZSUPER エントリで、呼ぶたびに
     元のクラス側を引き直す。koruby は定義をその時点で写すだけなので、後から親で再定義・prepend・remove した変化に追従しない
     （test_refinement の *_zsuper_refinement_method_* 13 件）。可視性コピー（vis_clone）の refresh も refinement には届かない。（test/ruby 10/17〜）
-- **`ruby -n -e 'sub(/x/, "z"); p $~'` が nil**: `ruby -n -e 'sub(/x/, "z"); p $~'` が nil（CRuby は MatchData）。-n の sub / gsub は prelude の Ruby メソッドで、
-  自分の `$~` を持つ（2026-10-21 に `$_` 側は呼び手に書くよう直した。`$~` が前から nil だったかは未確認）。（test/ruby 10/17〜）
 - **空の `**h` をブロックに渡すときの速い経路**: 空の `**h` をブロックに渡す: 一般の束縛（korb_block_yield_full）は捨てて自動展開もしない（10/19）が、単純な引数のブロックの
   速い経路（korb_block_yield の yield_simple）は空ハッシュを位置引数のまま渡す（`def m(**kw) = yield(**kw); m { |x| x }` が {}、
   CRuby は nil）。速い経路に検査を足すと全 yield が払うので保留。`pr.call(x, **{})` もリテラルの空 ** が呼び出し側で消えて自動展開する。（test/ruby 10/17〜）
@@ -193,7 +191,7 @@
   CRuby の内部は C の呼び出しなので名前を引かない。prelude の中の呼び出しを名前で引かない形にする手が要る
   （trials/2026-10-28-ast-bonsai/tmp/trick/out/koruby5/12-slide）。11/21: 終了時に通る Fiber.scheduler / set_scheduler を Thread.__current と Thread#__fiber_sched（@ を直接読み書き）にして、この作品は CRuby と同じ stdout・status 0 になった（done.md）。prelude の他の名前での呼び出しは残る。（Track A 09/29〜）
 - **Symbol#to_proc 経由で呼んだ Kernel#eval が呼んだ側のローカル変数を見ない**: (2026-11-15) **Symbol#to_proc 経由で呼んだ Kernel#eval が、呼んだ側のローカル変数を見ない**（未修正）。
-  `d = 5; p :send.to_proc.call(self, :eval, "d")` は CRuby が 5、koruby は NameError（`'Proc#call'` から）。`send(:eval, "d")` は通る。
+  `d = 5; p :send.to_proc.call(self, :eval, "d")` は CRuby が 5、koruby は NameError（`'Proc#call'` から）。`send(:eval, "d")` は通る。11/21 調べ: `eval(str)` / `send(:eval, …)` は parse の時点で隠れた binding を付ける形に書き換えるので通り、Proc#call → send → eval のように C のメソッドだけを経て来た eval（korb_bi_eval_body）は binding が無く、呼び出し元の Ruby の枠を辿る手段を持たない。
   TRICK 2015 の shinh（`->(&_){ _[_, "eval", …] }[&:send]` の形）がこれで落ちる（trials/2026-10-28-ast-bonsai/tmp/trick/repro/symproc_eval.rb）。
   TRICK 2013 の nari・2015 の ko1_1 は ObjectSpace.each_object（上の「0 を返すだけ」）で出力が空になる。（Track A 09/29〜）
 
@@ -426,7 +424,7 @@
   残り: 同じ行に同名の呼び出しが 2 つ以上 / 引数の中の呼び出し、eval（module_eval(src, "x.erb", n) の ERB テンプレート）は
   名前のファイルを読むので当たらない（Rails のエラー画面でテンプレートの行に下線が付かない。CRuby は付く）。正確にするには
   呼び出し地点ごとの node id を frame link か側表で持つ設計が要る。（Track A 09/29〜）
-- **`Array.new(n, default) { }` の警告: サブクラスの `super(a, b)` から呼ぶと位置が無い**: 11/21 に確かめると、直接の呼び出しは CRuby と同じく呼び出しごとに file:line 付き。Array のサブクラスの initialize の `super(a, b) { }` から呼ぶと、koruby は位置なし（korb_warn_caller の link が super の経路で置かれていない）。（trials/2026-11-21-koruby-todo-small/fx/w2.rb、Track A 09/29〜）
+- **`Array.new(n, default) { }` の警告: サブクラスの `super(a, b)` から呼ぶと位置が無い**: 11/21 に確かめると、直接の呼び出しは CRuby と同じく呼び出しごとに file:line 付き。Array のサブクラスの initialize の `super(a, b) { }` から呼ぶと、koruby は位置なし（korb_warn_caller の link が super の経路で置かれていない。11/21 調べ: ブロック付きの super（node_super_blk）は引数を Array にまとめて渡すので、組み込みの引数の並びの手前に呼び出し元の印が無い）。（trials/2026-11-21-koruby-todo-small/fx/w2.rb、Track A 09/29〜）
 - **同じ行に raise が 2 つあるときの error_highlight の下線**: (2026-11-20) **同じ行に `raise` が 2 つあるとき、full_message / 捕まえない例外の表示の下線（error_highlight）が 1 つ目の `raise` に付く**
   （`begin; raise "inner"; rescue; raise TypeError, "outer"; end` で CRuby は 2 つ目の `raise TypeError, "outer"` の引数の下、koruby は 1 つ目の `"inner"` の下）。
   位置を行だけで引いているためと見るが未確認。trials/2026-11-20-koruby-unmerged-branches（8/31 の backtrace の枝の意図を確かめた試験 bt_intent.rb の唯一の差）。（Track A 09/29〜）
@@ -444,7 +442,6 @@
 
 - **define_method のメソッドの b_call / b_return の method_id が nil**: define_method のメソッドの b_call / b_return の method_id が nil（CRuby は :bm）。block の frame から定義したメソッドを引けない。（10/25、power_assert）
 - **C メソッドの中から呼ぶメソッドの c_call が出ない**: `Array(nil)` の中の `nil.to_a`、`1 == :b` の中の `Symbol#==` のように、C メソッドの中から呼ぶメソッドの c_call が出ない。（10/25、power_assert）
-- **`-'a'` で c_call -@ が出る（CRuby は出ない）**: `-'a'`（文字列リテラルの -@）は CRuby では opt_str_uminus で何も出ないが、koruby は c_call -@ を出す。（10/25、power_assert）
 - **eval の中で作った Proc の #binding に、その eval で初めて代入した局所変数が出ない**: eval(str) の中で作った Proc の #binding に、その eval の中で初めて代入した局所変数が出ない（外の binding の変数は出る）。（10/25、power_assert）
 - **c_like のメソッド: Enumerator の fiber の中の c_call :each が出ない**: CRuby で C の method を prelude の Ruby で書いたもの（c_like。Enumerator#next など）の c_call / c_return は 10/28 から
   korb_dispatch_method の ISEQ の枝で出す（:c_call を追う間は KORB_TRACE_C_KIND_P が c_like をキャッシュから外す）。CRuby が
@@ -466,7 +463,6 @@
   残り: env の無いトップレベルの binding で eval したとき、その中のブロックの binding に外のトップレベルの変数が出ない
   （`eval("items = [1]\n->() { items }", binding).binding.local_variables` が CRuby は [:items, :b, :l, …]、koruby は [:items]。
   env の無い binding の名前は eval のフレームの自前の局所変数として写すので、外の段へ鎖が続かない）。（w19 / w20 10/27）
-- **BasicObject のサブクラスの instance_methods の並び**: BasicObject のサブクラスの instance_methods の並び（CRuby は表の順）。（w19 / w20 10/27）
 - **:raise が C のメソッドの例外で :c_call を追うときだけ出る**: TracePoint の :raise: C のメソッドが投げた例外は :c_call / :c_return を追っているときだけ出す（:raise だけを追うときは出ない。
   korb_raise から Ruby の hook を呼べないため）。その :raise の method_id は呼んだ側（CRuby は C のメソッド名 :fetch など）。
   Kernel#raise の中の c_call :exception / :initialize / :backtrace も出ない。（w19 / w20 10/27）
@@ -481,10 +477,6 @@
     `-n "/#(test_remove_in_trace|test_define_method_on_exception)$/" --seed=1` の 2 本で再現し、CPU 100% で traced な C 呼び出し
     （korb_dispatch_cfunc_traced → korb_trace_rb_core_p）を回り続ける。test_remove_in_trace は hook の中で set_trace_func(nil) を
     呼ぶ。単体のスクリプトに切り出すと再現しない。（w19 / w20 10/27）
-- **attr_reader / attr_writer の Method#source_location が nil**: attr_reader / attr_writer の Method#source_location が nil（CRuby は attr_* を呼んだ行）。合成ノードに srcloc を登録すれば出るが、
-  上のノード残留と同じくクラスごとに表が伸びる。（test/ruby 10/17〜）
-- **`Method#inspect` が受け手のクラスの #inspect を呼ばない**: `Method#inspect` が受け手のクラスの #inspect を呼ばない（EnvUtil.labeled_class の名前が出ない、test_method 2 件）。
-  C の fprint 経路なので Ruby を呼べない。（test/ruby 10/17〜）
 - **大域の組み込みと特殊化された組み込みの直呼びの :c_call**: :c_call / :c_return は 10/23 に入れた（done.md）。残り: 大域の組み込み（puts・p・require など KORB_METHOD_BUILTIN）と
   特殊化された組み込みの直呼び（Class#new の KORB_IC_NEW、演算子の node）には出ない。CRuby が Ruby で書く組み込みの中の
   呼び出し（Integer#times の < / succ）は koruby では C なので出ない。:call / :return だけを有効にしたときは、CRuby が Ruby で
@@ -1014,6 +1006,7 @@
 
 ## 合わせないもの・CRuby 側の揺れ・記録
 
+- **BasicObject のサブクラスの instance_methods の並び**: CRuby は内部の表（id_table）の順で、定義の順でも名前の順でもない（11/21: `def zz; def aa; def mm` が CRuby `[:mm, :zz, :aa]`、koruby は定義の順）。合わせない。（w19 / w20 10/27）
 - **IO::Buffer の resize / free ほか 8 つの持ち主**: 11/21 に確かめると CRuby master にもある（`respond_to?` は真）。CRuby は `IO::Buffer::Storage`（祖先に出ない）が持つので `IO::Buffer.instance_methods(false)` に出ない、koruby は IO::Buffer が持つ。呼べることは同じで反省だけの差。合わせない。（11/20 棚卸し）
 - **字面の `{ Regexp.allocate => 1 }` で CRuby は #hash を呼ばない**: 11/21 に確かめると逆になっていた。koruby は `[]=` でも字面でも TypeError（uninitialized Regexp）、CRuby master は `h[r] = 1` で TypeError、字面の 1 組の Hash では #hash を呼ばず通る（CRuby の内部の都合）。合わせない。（drop-in 09/26）
 - **sorbet-runtime の割り当ての数（CRuby の call cache の分）**: sorbet-runtime の edge_cases の 6 本は、割り当ての数が 1 であることを見る（10/27 から koruby は数えるが 0）。CRuby の 1 は

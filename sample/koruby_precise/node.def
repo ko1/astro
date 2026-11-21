@@ -163,21 +163,22 @@ node_str_chilled_dbg(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint
 }
 
 #ifndef NODE_SKIP_COLD
-// node_str_freeze_lit with String#freeze redefined: a new String, sent #freeze
+// node_str_freeze_lit with String#freeze (or #-@) redefined: a new String, sent it
 RESULT
-korb_str_freeze_send(CTX *c, korb_value *slots, const char *bytes, uint32_t len, uint32_t line)
+korb_str_freeze_send(CTX *c, korb_value *slots, const char *bytes, uint32_t len, uint32_t line, uint32_t uminus)
 {
     slots[0] = UNWRAP(korb_str_new(c, slots, bytes, len));
-    return korb_send(c, slots + 1, korb_intern_lit(c->vm, "freeze", 6), line, 0);
+    return korb_send(c, slots + 1, uminus ? korb_intern_lit(c->vm, "-@", 2) : korb_intern_lit(c->vm, "freeze", 6), line, 0);
 }
 #endif
-// `"lit".freeze`: the pool entry, unless String#freeze was reopened — then a fresh copy gets the send
-// (CRuby's opt_str_freeze).
+// `"lit".freeze` / `-"lit"` (uminus 1): the pool entry, unless String#freeze / #-@ was reopened — then a fresh copy
+// gets the send (CRuby's opt_str_freeze / opt_str_uminus).
 NODE_DEF
-node_str_freeze_lit(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint32_t len, uint32_t line, struct korb_fscache *fc@ref)
+node_str_freeze_lit(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint32_t len, uint32_t line, uint32_t uminus, struct korb_fscache *fc@ref)
 {
     (void)n;
-    if (UNLIKELY(c->vm->str_freeze_redefined)) return korb_str_freeze_send(c, slots, bytes, len, line);
+    if (UNLIKELY(uminus ? c->vm->str_uminus_redefined : c->vm->str_freeze_redefined))
+        return korb_str_freeze_send(c, slots, bytes, len, line, uminus);
     if (LIKELY(fc->idx_plus1 != 0)) return RESULT_OK(c->vm->fstr_vals[fc->idx_plus1 - 1]);
     return RESULT_OK(korb_str_frozen_fill(c, slots, bytes, len, fc));
 }

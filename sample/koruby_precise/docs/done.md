@@ -61,6 +61,17 @@ trials/2026-11-21-koruby-todo-small。試験 t/hand/public_send_alias_undef_1121
   koruby 64 MB、時間も 0.04 倍で比較にならない。意味は変わらないが、malloc の負荷試験としては別物を測っている。（Track A 09/29〜）
   → 11/21 直した: capacity:（正の Fixnum、KORB_STR_CAPA_MAX まで）で korb_str_ensure する（元の文字列がある形は写した後）。手元で 64 KB × 2 万本: CRuby 1.30 GB・1.96 s、koruby 2.38 GB・4.26 s（前は確保しないので比べられなかった。koruby の大きなバッファの方が重い理由は未確認）。json の generator（capacity: 1024 を毎回作る）は命令数・RSS とも変わらない（ネイティブ経路 2,489M、Ruby の gen 経路 3,388M → 3,377M）。試験 t/hand/str_new_capacity_1121.rb は振る舞いが変わらないことだけを見る（容量は Ruby から見えない）。
 - **名前を入れ替えた instance_variable_get / set で終了時に落ちる（TRICK 2025 の 12）**: 終了時の Fiber.__thread_end → Fiber.scheduler が Thread.current と instance_variable_get を名前で呼んでいた。→ 11/21 直した: Thread.__current と prelude の Thread#__fiber_sched / __fiber_sched_set（@__fiber_scheduler を直接）。あわせて組み込みのオブジェクト（Thread など、横の表に ivar を持つ）の #instance_variables が prelude の @__ の名前を隠していなかった（@__fiber_scheduler が出た）のを、普通のオブジェクトと同じ規則に。試験 t/hand/swap_ivar_names_1121.rb・fiber_sched_ivars_1121.rb。（11/21）
+- **`ruby -n -e 'sub(/x/, "z"); p $~'` が nil**: `ruby -n -e 'sub(/x/, "z"); p $~'` が nil（CRuby は MatchData）。-n の sub / gsub は prelude の Ruby メソッドで、
+  自分の `$~` を持つ（2026-10-21 に `$_` 側は呼び手に書くよう直した。`$~` が前から nil だったかは未確認）。（test/ruby 10/17〜）
+  → 11/21 直した: -n / -p の Kernel#sub / gsub / chomp / chop を C のメソッドに（korb_m_k_dn_*、prelude/io.rb の __dash_n_helpers が __dash_n_define で定義）。C のメソッドは $~ の範囲を作らないので、String#sub の $~ が呼び手の枠に入り、gsub のブロックの $& も読める（前は -p の `gsub(/x/) { $&.upcase }` が NoMethodError）。CRuby に無い sub! / gsub! を外した。$_ が String でなければ CRuby と同じ TypeError。あわせて包みの行（while gets; ほか）を 1 行目の前に数え（開始行を 1 − 行数に）、BEGIN を前へ移した所に改行を残して、-n / -p のプログラムの行番号を CRuby と同じに（前は -e:4 / -e:5）。試験 t/hand/dash_n_helpers_1121.rb（RbConfig.ruby を -n / -p / -l / -a で起動）。
+- **`Method#inspect` が受け手のクラスの #inspect を呼ばない**: `Method#inspect` が受け手のクラスの #inspect を呼ばない（EnvUtil.labeled_class の名前が出ない、test_method 2 件）。
+  C の fprint 経路なので Ruby を呼べない。（test/ruby 10/17〜）
+  → 11/21 直した: 束縛された Method の受け手のクラスが自分の特異クラスに #inspect を持てば呼ぶ（CRuby の rb_inspect(mklass)、UnboundMethod は前から）。括弧の中の定義元は to_s のまま（CRuby も）。試験 t/hand/method_inspect_labeled_1121.rb。
+- **attr_reader / attr_writer の Method#source_location が nil**: attr_reader / attr_writer の Method#source_location が nil（CRuby は attr_* を呼んだ行）。合成ノードに srcloc を登録すれば出るが、
+  上のノード残留と同じくクラスごとに表が伸びる。（test/ruby 10/17〜）
+  → 11/21 に確かめたら CRuby master と一致（attr_* を呼んだ行、いつ直ったかは追っていない）。
+- **`-'a'` で c_call -@ が出る（CRuby は出ない）**: `-'a'`（文字列リテラルの -@）は CRuby では opt_str_uminus で何も出ないが、koruby は c_call -@ を出す。（10/25、power_assert）
+  → 11/21 直した: `-"lit"` を `"lit".freeze` と同じく fstring の表の項目にする（node_str_freeze_lit に uminus、String#-@ を開き直したら send。CRuby の opt_str_uminus）。呼び出しが無いので c_call も出ない。試験 t/hand/str_uminus_lit_1121.rb。
 - **`defined?(@@x)` が読みと違う cref で探す**: トップレベルの `def g.m = defined?(@@cv)` の後で g.extend(CV) すると koruby は "class variable"、CRuby は nil（読むと両方とも "class variable access from toplevel"）。ブロックの中の def も同じ。→ 11/21 直した: node_defined_cvar に読み（node_cvar_get）と同じ字句的な cref の名前を持たせ、トップレベルなら nil、ブロックならその cref から探す。試験 t/hand/defined_cvar_cref_1121.rb（ブロック・define_method・Class.new・instance_eval・class_eval の 15 形）。`class << obj` の本体の def の差は todo に残した。（Redmine 10/29）
 - **public_send の別名が undef の後に呼べない**: public_send の別名（`alias_method :__ps, :public_send; undef_method :public_send`）は undef の後に呼べない（別名の
   trampoline が :public_send を送り直す。send / __send__ の別名は 10/27 に直した。public_send の可視性の検査は

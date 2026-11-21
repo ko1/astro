@@ -8457,6 +8457,9 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
     if (!vm->str_freeze_redefined && vm->boot_done && klass == korb_builtin_class_obj(vm, KORB_C_STRING) &&
         mid == korb_intern_lit(vm, "freeze", 6))
         vm->str_freeze_redefined = true;
+    if (!vm->str_uminus_redefined && vm->boot_done && klass == korb_builtin_class_obj(vm, KORB_C_STRING) &&
+        mid == korb_intern_lit(vm, "-@", 2))
+        vm->str_uminus_redefined = true;
     if (!vm->num_to_f_redefined && vm->boot_done && mid == korb_intern_lit(vm, "to_f", 4) &&
         (klass == korb_builtin_class_obj(vm, KORB_C_INTEGER) || klass == korb_builtin_class_obj(vm, KORB_C_RATIONAL)))
         vm->num_to_f_redefined = true;
@@ -17845,6 +17848,39 @@ korb_value korb_body_cref(CTX *c, korb_value self, korb_value entry_cell, uint32
     return KORB_CLASS_P(lex) ? lex : korb_const_get(c->vm, c->vm->class_name[KORB_C_OBJECT]);
 }
 #include "builtins/math.c"
+/* -n / -p's Kernel#sub / gsub / chomp / chop: the method on $_, and the answer back in $_ (CRuby ruby.c).  A C method opens no
+ * backref scope, so String#sub's $~ is the caller's, and a block's $& reads it. */
+static RESULT
+korb_dn_call(CTX *c, korb_value *slots, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, const char *name)
+{
+    const korb_value ll = *korb_lastline_cell(c);
+    if (UNLIKELY(!KORB_STRING_P(ll)))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "$_ value need to be String (%s given)", ll == KORB_NIL ? "nil" : korb_type_name(ll));
+    const uint32_t n = KORB_SLICE_LEN(a);
+    slots[0] = ll;
+    for (uint32_t i = 0; i < n; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
+    const RESULT r = korb_send_impl(c, slots + 1 + n, korb_intern(c->vm, name, (uint32_t)strlen(name)), 0, n, block, def_env, cself);
+    if (r.state == KORB_NORMAL) *korb_lastline_cell(c) = r.value;
+    return r;
+}
+static RESULT korb_m_k_dn_sub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself)
+{ (void)self; return korb_dn_call(c, slots, a, block, def_env, cself, "sub"); }
+static RESULT korb_m_k_dn_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself)
+{ (void)self; return korb_dn_call(c, slots, a, block, def_env, cself, "gsub"); }
+static RESULT korb_m_k_dn_chomp(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself)
+{ (void)self; return korb_dn_call(c, slots, a, block, def_env, cself, "chomp"); }
+static RESULT korb_m_k_dn_chop(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself)
+{ (void)self; return korb_dn_call(c, slots, a, block, def_env, cself, "chop"); }
+static RESULT korb_m_k_dash_n_define(CTX *c, korb_value *slots, korb_ref self, korb_slice a)   /* self: Kernel */
+{
+    (void)slots; (void)self; (void)a;
+    const korb_value k = c->vm->kernel_mod;
+    korb_class_def_cfn_blk(c, k, "sub", korb_m_k_dn_sub, -1);
+    korb_class_def_cfn_blk(c, k, "gsub", korb_m_k_dn_gsub, -1);
+    korb_class_def_cfn_blk(c, k, "chomp", korb_m_k_dn_chomp, -1);
+    korb_class_def_cfn_blk(c, k, "chop", korb_m_k_dn_chop, 0);
+    return RESULT_OK(KORB_NIL);
+}
 #include "builtins/regexp.c"
 #include "builtins/file.c"
 #include "builtins/env.c"
@@ -18912,6 +18948,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_CONDVAR, "__num_waiting", korb_m_condvar_num_waiting, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "current", korb_m_thread_s_current, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "__current", korb_m_thread_s_current, 0);   /* the prelude calls this: a user may remove Thread.current */
+    korb_def_cmethod(c, KORB_C_OBJECT, "__dash_n_define", korb_m_k_dash_n_define, 0);   /* -n / -p (prelude/io.rb); moves to Kernel with the rest */
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "__ignore_deadlock_set", korb_m_thread_s_ignore_deadlock_set, 1);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "__main_exiting", korb_m_thread_s_main_exiting, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "main", korb_m_thread_s_main, 0);
@@ -20456,7 +20493,17 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
                 else { fputs("#<Class:", fp); korb_fprint_class_tostr(c, fp, m->recv); fputc('>', fp); }
             } else {
                 mk = korb_class_obj_of(c, m->recv);
-                if (KORB_CLASS_P(mk)) korb_fprint_class_tostr(c, fp, mk); else fputs("Object", fp);
+                const korb_value msc = KORB_CLASS_P(mk) ? korb_own_singleton_class(c->vm, mk) : KORB_NIL;
+                const uint32_t imid = korb_intern_lit(c->vm, "inspect", 7);
+                if (slots != NULL && KORB_CLASS_P(msc) && korb_class_own_method(msc, imid) != NULL) {
+                    /* its own #inspect (EnvUtil.labeled_class): rb_inspect(mklass) dispatches */
+                    slots[0] = v; slots[1] = def_cls; slots[2] = mk;   /* slots[2]: the receiver of the send */
+                    const RESULT ir = korb_send(c, slots + 3, imid, 0, 0);
+                    v = slots[0]; m = (const KorbMethod *)(uintptr_t)v; def_cls = slots[1]; mk = slots[2];   /* it ran Ruby: re-read what moved */
+                    if (ir.state == KORB_NORMAL && KORB_STRING_P(ir.value)) fwrite(korb_str_ptr(VAL2STR(ir.value)), 1, VAL2STR(ir.value)->len, fp);
+                    else korb_fprint_class_tostr(c, fp, mk);
+                }
+                else if (KORB_CLASS_P(mk)) korb_fprint_class_tostr(c, fp, mk); else fputs("Object", fp);
             }
             if (KORB_CLASS_P(def_cls) && def_cls != mk) { fputc('(', fp); korb_fprint_class_tostr(c, fp, def_cls); fputc(')', fp); }
         }

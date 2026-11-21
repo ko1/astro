@@ -2330,6 +2330,9 @@ static void korb_crash_install(void) {
 static const struct korb_node_arena *korb_stats_arena;   /* KORUBY_NODE_STATS (debug): atexit takes no argument */
 static void korb_node_stats_exit(void) { if (korb_stats_arena) korb_node_arena_stats(korb_stats_arena, stderr); }
 
+#ifndef KORUBY_EMBED
+static int32_t koruby_program_first_line = 1;   /* -n / -p: 1 - the wrapper's lines in front of the program */
+#endif
 int
 main(int argc, char *argv[])
 {
@@ -2659,6 +2662,7 @@ main(int argc, char *argv[])
                     if (b < src_len) {                  /* copy the body (without the braces) to the prefix */
                         memcpy(pre + pl, src + k + 1, b - k - 1); pl += b - k - 1;
                         pre[pl++] = '\n';
+                        for (size_t q = r; q <= b; q++) if (src[q] == '\n') src[w++] = '\n';   /* the program keeps its line numbers */
                         r = b + 1;
                         continue;
                     }
@@ -2689,6 +2693,12 @@ main(int argc, char *argv[])
         if (!wrapped2) abort();
         snprintf(wrapped, nl, "%s%s%s%s%.*s%s", dollar_us, flags, head, split, (int)src_len, src, tail);
         snprintf(wrapped2, nl + pl + 2, "%s\n%s", pre, wrapped);
+        {   /* the wrapper's lines come before the program's line 1 (CRuby reports -e:1) */
+            const char *const at = strstr(wrapped2 + pl + 1, head);
+            int32_t pfx = 0;
+            for (const char *p = wrapped2; at != NULL && p < at + strlen(head) + strlen(split); p++) if (*p == '\n') pfx++;
+            if (at != NULL) koruby_program_first_line = 1 - pfx;
+        }
         free(wrapped); free(pre); free(src);
         src = wrapped2;
         src_len = strlen(src);
@@ -2784,7 +2794,7 @@ main(int argc, char *argv[])
 
     c->vm->defer_syntax_exit = true;   /* reported after rubygems / -r through SyntaxError#detailed_message (syntax_suggest), as CRuby */
     c->vm->parsing_main = true;
-    NODE *ast = koruby_parse_source(c, src, src_len, src_name, true);
+    NODE *ast = koruby_parse_source_at(c, src, src_len, src_name, koruby_program_first_line, true, NULL, 0, NULL, 0, false);
     c->vm->parsing_main = false;
     c->vm->boot_repo_from = code_repo_count();
     c->vm->defer_syntax_exit = false;
