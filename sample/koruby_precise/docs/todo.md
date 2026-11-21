@@ -34,7 +34,6 @@
 - **instance_exec の中で作ったブロックが外へ出ると definee を失う**: ruby-hl7（w20）: instance_exec の中で作ったブロックが外へ出ると definee を失う。`eval("def m…", blk.binding)` が特異クラスに
   入らない（`o.instance_exec { binding }` の束縛も同じ）、`pr = o.instance_exec { proc { def zz; end } }; pr.call` の def が
   どこにも入らない。Proc / Binding が作られたときの definee を持っていない（eval_cref は eval の中だけ）。（w19 / w20 10/27）
-- **method_missing で答える Method を #unbind すると missing が落ちる**: method_missing で答える Method を #unbind すると missing が落ち、#inspect に `(*)` が付かない。（w19 / w20 10/27）
 - **module_exec / class_exec の中で作ったブロックを後で instance_exec すると @@ が作ったときの self のクラスで引ける**: module_exec / class_exec の中で作ったブロックを後で instance_exec すると、@@ が作ったときの self のクラスで引ける（CRuby は
   字句的にトップレベルなので RuntimeError）。rspec の after(:all) の @@（rspec-retry の retry_spec は CRuby だけ 3 F + 1 error）。
   Proc に作ったときの cvar の cref を持たせる必要がある。（gem 10/26）
@@ -94,9 +93,6 @@
 - **`pr.call([1, 2], **{})` を `|a, b, **kw|` の Proc で受けると autosplat する**: （10/22 に対処、done.md）ブロックへの yield とキーワード。残り: `pr.call([1, 2], **{})` を `|a, b, **kw|` の Proc で受けると
   autosplat する（CRuby はしない）: Proc#call の呼び出し側で空の `**{}` を先に落としている。（test/ruby 10/17〜）
   11/21 調べ: `yield arg, **h` は直っている（yield のノードが空でも印の付いた Hash を運ぶ）。Proc#call / `.()` / Proc#yield / `[]` では、呼び出し位置で引数の配列を組むnode_ary_push_kw が呼び先を知る前に空の Hash を捨てる。ブロックの束縛（korb_block_yield_full の kw_dropped）は届けば正しく扱う。運ぶには呼び出しの経路全体で空の `**` の印が要る。
-- **clone したクラスに写したメソッドの @@x が clone 側を引く**: clone したクラスに写したメソッドの @@x が clone 側を引く（CRuby は元のクラス、test_variable の test_cloned_allows_setting_cvar）。
-  korb_class_dup で def_cref に元の owner を入れれば cvar は直るが、def_cref は eval の cref として定数の探索にも使うので、
-  cvar 専用の欄を足すかを決めてから。extend したモジュールの @@x が特異クラスの class_variables に出る件も同じ組。（test/ruby 10/17〜）
 - **flip-flop の状態をノードに持つのでスレッド間で共有する**: flip-flop の状態を node に持つので、同じ proc を 2 つのスレッドで回すと状態を共有する（CRuby はスレッドごと、test_flip の test_shared_thread）。（test/ruby 10/17〜）
 - **test_refinement の残り（精製メソッドからの super ほか）**: test_refinement の残り（10/18、175 件中 22F。うち 12 件は下の zsuper）: 精製メソッドからの super が次の精製（親クラスの
   精製・後から有効にした精製）を見ない（test_super_to_module、Method#super_method の多段 7 件）。refine(String, &proc) の
@@ -119,13 +115,6 @@
 - **匿名の `*` / `**` / `&` を持つメソッドからの eval の素の `super`**: (2026-10-16 修正) eval の素の `super` は binding のメソッドの引数並びで `super(a, b: b, &blk)` に書き換えて
   parse、eval の最上位の `return` は binding の鎖の最初の lambda 本体かメソッドへ。匿名の `*` / `**` / `&` を
   持つメソッドからの eval の素の `super` は未対応のまま。（10/16）
-- **main の include / public / private / define_method / using が特異メソッドでない**: **main の特異メソッドが一部しか無い** (w16 ruby2_keywords 1 行は 2026-09-28 に `to_s` / `inspect` / `ruby2_keywords` を特異メソッドにして済): CRuby の main は `include` / `public` /
-  `private` / `define_method` / `using` / `ruby2_keywords` / `to_s` / `inspect` を特異メソッドで持つ
-  (`main.method(:include).owner` が main の特異クラス、`singleton_methods` が `[:inspect, :to_s]`)。
-  koruby は Kernel の global と `klass == KORB_NIL` 判定の特別扱いなので、`method(:include)` /
-  `method(:ruby2_keywords)` が NameError、`respond_to?(:ruby2_keywords, true)` が false だった。残り: include / public / private /
-  define_method / using は C の特別扱いのままで、`main.method(:include)` は NameError（引数無しの `private` は呼び出し側の既定可視性に
-  効く必要があり、委譲する特異メソッドでは置けない）。（w13 09/28）
 - **refined なスコープで定義した特異メソッドの super に refinement が効かない**: **refined なスコープで定義した特異メソッドの super に refinement が効かない（2026-10-02 発見、以前から）**:
   `using R`（R は B#m を refine）の後に `o = B.new; def o.m(x) = "o(" + super + ")"` → CRuby は `o(R(B#m…))`、koruby は R を飛ばして
   `o(B#m…)`。CRuby は super の行き先にも呼び出し地点の refinement を当てる。super キャッシュを refinement 下でも効かせた変更の前の
@@ -392,8 +381,7 @@
 - **#to_str が String 以外を返したときの文言**: #to_str が String 以外を返したときの文言: 手書きの変換が多く、「no implicit conversion of X into String」と出す所が残る
   （string.c だけで 20 か所余り。10/21 に Regexp のパターン・String#index・force_encoding・Regexp.union は
   korb_raise_conv_mismatch に直した）。共通の korb_coerce_to_str に寄せると揃う。（10/20）
-- **1 引数の #respond_to? の非推奨の警告に位置が無い**: 1 引数の #respond_to? への非推奨の警告（10/21）: 1 行目に呼んだ位置が付かない（c->carry_base が無い経路）。暗黙の変換
-  のうち korb_check_funcall を通らないもの（Array#concat の to_ary など）では警告が出ない。（10/20）
+- **1 引数の #respond_to? の非推奨の警告に位置が無い（C のメソッドの中の変換）**: Array#concat の to_ary・Kernel#Array・Integer() の中で尋ねた 1 引数の #respond_to? の警告に、CRuby は呼んだ行（Integer() は `<internal:kernel>:279`）を付けるが、koruby は位置なし（korb_user_respond_to は c->carry_base しか見ず、C のメソッドの呼び出し元の印が届かない）。警告そのものと振る舞いは 11/21 に揃えた（done.md）。（10/20）
 - **C から出す警告が Warning.warn の raise を捨てる**: C から出す警告（korb_warn / korb_warn_at、void）は Warning.warn が raise した例外を捨てる（CRuby の rb_warn は伝える）。
   10/21 に String#== を undef した後の性能警告が黙って消えたのはこれが隠していた。呼び手が多いので RESULT 化は別途。（10/20）
 - **caller_locations の C メソッドの段（group_by の each）**: caller_locations の C メソッドの段: CRuby の Enumerable#group_by は #each を経るので "each" の段があるが、
@@ -409,10 +397,6 @@
     `t.rb:8910:in 'Kernel#test'` と出ていた（行番号は prelude のもの、パスは実行中のスクリプト）。error_highlight の
     `callee:` も同じ。CRuby は `<internal:...>`。（Track A 09/29〜）
 - **Hash の既定値の Proc の中の `break` が rescue に捕まらない**: `h = Hash.new { break 42 }; (h[:z] rescue $!.class)` を CRuby は LocalJumpError として rescue する。koruby は rescue を素通りしてトップレベルで `hbrk.rb:0:in '<main>': break from proc-closure` で終わる（`h.send(:[], :z)`・`h.default(1)` も同じ。素の `proc { break 1 }.call` は rescue できる）。11/21 調べ: break の行き先が終わったかの判定（korb_proc_break_orphan、korb_send.c）は Ruby のメソッドが `&b` で受けたブロックの印（brk_own / brk_base / brk_id）しか見ず、Hash.new のような C のメソッドが Proc にしたブロックは「行き先は生きている」とみなす。C のメソッドの呼び出しの寿命を Proc に持たせる要。再現 trials/2026-11-21-koruby-todo-small/fx/hbrk.rb。（11/21）
-- **捕まらなかった例外の報告が #message / #detailed_message の上書きを見ない**: 捕まらなかった例外の報告は Ruby を呼ばないので、`#message` / `#detailed_message` の上書きを
-  見ない（`def message = ""` の例外で CRuby は "E"、koruby は "E (E)"）。（drop-in 09/26）
-- **未捕捉例外の表示に "Did you mean?" が付かない**: ~~did_you_mean を起動時に require~~ → CRuby 4.1 と同じく autoload、最初の detailed_message で読み込む。
-  残り: 未捕捉例外の表示に "Did you mean?" が付かない（C の表示経路は Ruby を呼ばない）。ErrorHighlight は無い。（drop-in 09/26）
 - **実行中のメソッドを再定義するとそのフレームの file が新しい定義になる**: korb_class_method_slot は再定義でエントリを使い回す（in place）ので、走っている古いフレームの
   backtrace は新しい本体のファイルを名乗る（`def m; require "x"（m を再定義）; m; end` の外側の m が x.rb）。
   prelude 由来のメソッドだけは新しいエントリにした（`core` フラグ、irb の Binding#irb）。一般化すると
@@ -646,8 +630,6 @@
     `reopen(path, autoclose: false)` が残す元の fd（test_reopen_opt）。失敗にはならないが、後続テストの ObjectSpace 走査を誘発する
     （その走査で `closed?` を undef した IO の inspect が落ちていた。2026-10-19 に inspect / autoclose? を C の closed? に固定して修正）。（test/ruby 10/17〜）
 - **Thread.handle_interrupt の :on_blocking と IO の書き出しの配送点**: Thread.handle_interrupt の :on_blocking と、IO への書き出しを配送点にすること（test_thread 2 件）。（10/20）
-- **`trap(:ABRT) { }` のブロックが呼ばれない**: `trap(:ABRT) { }` のブロックが呼ばれない（無視になる）: SIGABRT が korb_sig_deliverable に無い。CRuby は handler を呼ぶ。
-  足すなら abort() との兼ね合い（glibc は SIGABRT を外して raise し直す）と、DEFAULT で bug report の handler に戻すこと。（test/ruby 10/17〜）
 - **IO.popen("r+") の socketpair と ECONNRESET**: IO.popen("r+") は 1 本の fd で双方向にするため socketpair を使う。子が入力を読まずに閉じると read が ECONNRESET になるので、
   その IO（popen_duplex）では EOF と読み替えている（2026-10-19）。CRuby は 2 本のパイプ（tied_io_for_writing）。
   close_write / 半分だけ閉じる挙動まで揃えるなら KorbIORep に書き込み用の fd を持たせる。（test/ruby 10/17〜）

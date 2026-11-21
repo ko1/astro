@@ -11527,19 +11527,14 @@ korb_respond_to_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
  * BasicObject with `def obj.respond_to?` therefore sees the call.  Everything
  * else falls back to the plain lookup + #respond_to_missing?.
  * slots needs >= 3 free cells; *selfp is written back after the dispatch. */
+static int korb_user_respond_to(CTX *c, korb_value *slots, korb_value *v, const uint32_t mid, RESULT *err);   /* fwd */
 static bool
 korb_check_funcall_respond_to(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
 {
-    const korb_value dcls = korb_dispatch_class(c, *selfp);
-    if (!KORB_CLASS_P(dcls)) return false;
-    const uint32_t rt_mid = korb_intern_lit(c->vm, "respond_to?", 11);
-    const struct korb_method *const rt = korb_class_find_method(dcls, rt_mid, NULL);
-    if (rt == NULL || rt->kind == KORB_METHOD_CFUNC)     /* the built-in one */
-        return korb_responds_to_coerce_p(c, slots, selfp, mid);
-    slots[0] = *selfp; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;
-    const RESULT r = korb_send_impl(c, slots + 3, rt_mid, 0, 2, NULL, NULL, NULL);
-    *selfp = slots[0];                                   /* writeback: the dispatch may have moved it */
-    return r.state == KORB_NORMAL && KORB_TRUTHY(r.value);
+    RESULT err;   /* a user #respond_to?: its own arity, and the 1-parameter one warned (korb_user_respond_to) */
+    const int ur = korb_user_respond_to(c, slots, selfp, mid, &err);
+    if (ur < 0) return korb_responds_to_coerce_p(c, slots, selfp, mid);   /* the built-in one */
+    return ur == 1;
 }
 /* rb_check_funcall for an explicit conversion (Integer() / String() / Array()): an overridden #respond_to? decides,
  * and a "yes" still needs the method itself, a #respond_to_missing?, or a user #method_missing (check_funcall_missing) */
@@ -11606,8 +11601,8 @@ korb_user_respond_to(CTX *c, korb_value *slots, korb_value *v, const uint32_t mi
         if (have_loc) korb_warn_deprecated_at(c, slots + 1, korb_sym_name(vm, dfile), dline, "respond_to? is defined here");
         *v = slots[0];
     }
-    slots[0] = *v; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;
-    const RESULT r = korb_send_impl(c, slots + 3, rtid, 0, ar == 1 ? 1 : 2, NULL, NULL, NULL);
+    slots[0] = *v; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;   /* the receiver sits argc + 1 below the cursor */
+    const RESULT r = korb_send_impl(c, slots + (ar == 1 ? 2 : 3), rtid, 0, ar == 1 ? 1 : 2, NULL, NULL, NULL);
     *v = slots[0];
     if (UNLIKELY(r.state != KORB_NORMAL)) { *err = r; return 0; }
     return KORB_TRUTHY(r.value) ? 1 : 0;
@@ -19131,8 +19126,8 @@ korb_register_core_methods(CTX *c)
      * treat as a no-op returning a fresh module so the call site doesn't raise. */
     korb_def_cmethod_blk(c, KORB_C_CLASS,  "refine", korb_m_mod_refine, -1);
     korb_def_cmethod_blk(c, KORB_C_OBJECT, "refine", korb_m_mod_refine, -1);
-    korb_def_cmethod(c, KORB_C_OBJECT, "using",  korb_m_mod_using, -1);
-    korb_def_cmethod(c, KORB_C_CLASS,  "using",  korb_m_mod_using, -1);
+    korb_def_cmethod(c, KORB_C_OBJECT, "using",  korb_m_mod_using, 1);
+    korb_def_cmethod(c, KORB_C_CLASS,  "using",  korb_m_mod_using, 1);
     /* constant/method visibility — koruby tracks no visibility, so these are
      * no-ops returning their argument (matches `private`/`public`). */
     korb_def_cmethod(c, KORB_C_CLASS, "private_constant", korb_m_mod_private_constant, -1);
@@ -19259,7 +19254,7 @@ korb_register_core_methods(CTX *c)
     MOD_CFN_BLK("class_exec", korb_m_mod_class_exec, -1);
     MOD_CFN_BLK("module_exec", korb_m_mod_class_exec, -1);
     MOD_CFN_BLK("refine", korb_m_mod_refine, -1);   /* Module-only: undef'd on Class just below */
-    MOD_CFN("using", korb_m_mod_using, -1);
+    MOD_CFN("using", korb_m_mod_using, 1);
     #undef MOD_CFN
     #undef MOD_CFN_BLK
     {   /* CRuby keeps #refine / #using PRIVATE, so `mod.methods` does not list

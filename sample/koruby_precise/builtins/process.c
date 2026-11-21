@@ -42,7 +42,7 @@ static void korb_fork_child_threads(struct korb_vm *vm);   /* fwd: every child t
 static void korb_timer_start(struct korb_vm *vm);          /* fwd (thread.c): it also watches the signalfd */
 static const int korb_sig_deliverable[] = {
     SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM,
-    SIGVTALRM, SIGXCPU, SIGXFSZ, SIGPROF, SIGWINCH, SIGCONT, SIGCHLD,
+    SIGVTALRM, SIGXCPU, SIGXFSZ, SIGPROF, SIGWINCH, SIGCONT, SIGCHLD, SIGABRT,   /* ABRT: only once trapped (abort(3) unblocks it) */
 };
 
 /* Everything koruby is willing to reap.  Reaping is by wait-set, so listing an
@@ -205,6 +205,13 @@ static RESULT korb_kill_self(CTX *c, korb_value *slots, int sig) {
         return RESULT_OK(KORB_NIL);
     }
     sigset_t one, old;
+    if (sig == SIGABRT) {                                        /* untrapped (not blocked): the crash report, as CRuby */
+        (void)pthread_sigmask(SIG_BLOCK, NULL, &old);
+        if (!sigismember(&old, SIGABRT)) {
+            if (kill(getpid(), sig) != 0) return korb_raise_errno(c, slots, errno, "kill", "");
+            return RESULT_OK(KORB_NIL);
+        }
+    }
     sigemptyset(&one);
     sigaddset(&one, sig);
     (void)pthread_sigmask(SIG_BLOCK, &one, &old);

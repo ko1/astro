@@ -1822,7 +1822,16 @@ static RESULT korb_coerce_to_ary_x(CTX *c, korb_value *slots, korb_value *v, boo
         return korb_raise_conv_mismatch(c, slots + 1, slots[0], got, "Array", "to_ary");
     }
     slots[0] = *v;
-    if (!korb_responds_to_coerce(c, slots + 1, slots[0], to_ary)) { *v = slots[0]; return RESULT_OK(KORB_FALSE); }
+    {   /* a user #respond_to? is asked as rb_check_funcall does (its arity, the deprecated 1-parameter warning) */
+        RESULT err;
+        const int ur = korb_user_respond_to(c, slots + 1, &slots[0], to_ary, &err);
+        if (UNLIKELY(err.state != KORB_NORMAL)) return err;
+        if (ur == 0 || (ur < 0 && !korb_responds_to_coerce(c, slots + 1, slots[0], to_ary))) { *v = slots[0]; return RESULT_OK(KORB_FALSE); }
+        if (ur == 1 && !korb_responds_to(c, slots[0], to_ary)) {   /* a yes with no #to_ary: only a user #method_missing can answer (check_funcall_missing) */
+            const struct korb_method *const mm = korb_class_find_method(korb_dispatch_class(c, slots[0]), c->vm->mid_method_missing, NULL);
+            if (mm == NULL || (mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing)) { *v = slots[0]; return RESULT_OK(KORB_FALSE); }
+        }
+    }
     RESULT r = korb_send_impl(c, slots + 1, to_ary, 0, 0, NULL, NULL, NULL);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     if (!KORB_ARRAY_P(r.value)) {

@@ -72,6 +72,32 @@ trials/2026-11-21-koruby-todo-small。試験 t/hand/public_send_alias_undef_1121
   → 11/21 に確かめたら CRuby master と一致（attr_* を呼んだ行、いつ直ったかは追っていない）。
 - **`-'a'` で c_call -@ が出る（CRuby は出ない）**: `-'a'`（文字列リテラルの -@）は CRuby では opt_str_uminus で何も出ないが、koruby は c_call -@ を出す。（10/25、power_assert）
   → 11/21 直した: `-"lit"` を `"lit".freeze` と同じく fstring の表の項目にする（node_str_freeze_lit に uminus、String#-@ を開き直したら send。CRuby の opt_str_uminus）。呼び出しが無いので c_call も出ない。試験 t/hand/str_uminus_lit_1121.rb。
+- **1 引数の #respond_to? の非推奨の警告に位置が無い**: 1 引数の #respond_to? への非推奨の警告（10/21）: 1 行目に呼んだ位置が付かない（c->carry_base が無い経路）。暗黙の変換
+  のうち korb_check_funcall を通らないもの（Array#concat の to_ary など）では警告が出ない。（10/20）
+  → 11/21: 暗黙の変換（korb_coerce_to_ary_x）と明示の変換（korb_check_funcall_respond_to）が利用者の #respond_to? を korb_user_respond_to で尋ねる（引数の数を見て 1 引数なら 1 つで呼び、非推奨の警告を出す。前は Array#concat の to_ary で警告が出ず、Kernel#Array は 2 引数で呼んで ArgumentError を黙って偽にしていた）。korb_user_respond_to が 1 引数で呼ぶときの受け手の位置の誤り（:sym が受け手になり `true is not a symbol` で落ちた）を直した。「はい」と答えても #to_ary も利用者の #method_missing も無ければ変換できない（CRuby は TypeError、前は NoMethodError）。位置は todo に残した。試験 t/hand/respond_to_one_arg_conv_1121.rb。
+- **捕まらなかった例外の報告が #message / #detailed_message の上書きを見ない**: 捕まらなかった例外の報告は Ruby を呼ばないので、`#message` / `#detailed_message` の上書きを
+  見ない（`def message = ""` の例外で CRuby は "E"、koruby は "E (E)"）。（drop-in 09/26）
+  → 11/21 に確かめたら CRuby master と一致（`def message = ""` は "E"、detailed_message の上書きも出る。いつ直ったかは追っていない）。
+- **未捕捉例外の表示に "Did you mean?" が付かない**: ~~did_you_mean を起動時に require~~ → CRuby 4.1 と同じく autoload、最初の detailed_message で読み込む。
+  残り: 未捕捉例外の表示に "Did you mean?" が付かない（C の表示経路は Ruby を呼ばない）。ErrorHighlight は無い。（drop-in 09/26）
+  → 11/21 に確かめたら CRuby master と一致（未定義のローカル変数の Did you mean? が出る）。
+- **`trap(:ABRT) { }` のブロックが呼ばれない**: `trap(:ABRT) { }` のブロックが呼ばれない（無視になる）: SIGABRT が korb_sig_deliverable に無い。CRuby は handler を呼ぶ。
+  足すなら abort() との兼ね合い（glibc は SIGABRT を外して raise し直す）と、DEFAULT で bug report の handler に戻すこと。（test/ruby 10/17〜）
+  → 11/21 直した: SIGABRT を korb_sig_deliverable に（trap したときだけ止まる。abort(3) は止めを解いて送るので koruby 自身の abort の報告は変わらない）。trap していない自分への Process.kill(:ABRT) は止めずに送り、CRuby と同じく [BUG] Aborted の報告で終わる（一覧に入れただけでは報告なしに終わった）。試験 t/hand/trap_abrt_1121.rb。
+- **method_missing で答える Method を #unbind すると missing が落ちる**: method_missing で答える Method を #unbind すると missing が落ち、#inspect に `(*)` が付かない。（w19 / w20 10/27）
+  → 11/21 に確かめたら CRuby master と一致（unbind した UnboundMethod の inspect に `(*)`、bind して call も通る。いつ直ったかは追っていない）。
+- **clone したクラスに写したメソッドの @@x が clone 側を引く**: clone したクラスに写したメソッドの @@x が clone 側を引く（CRuby は元のクラス、test_variable の test_cloned_allows_setting_cvar）。
+  korb_class_dup で def_cref に元の owner を入れれば cvar は直るが、def_cref は eval の cref として定数の探索にも使うので、
+  cvar 専用の欄を足すかを決めてから。extend したモジュールの @@x が特異クラスの class_variables に出る件も同じ組。（test/ruby 10/17〜）
+  → 11/21 に test_variable の test_cloned_allows_setting_cvar の形（Gods / Titans / Zeus = Gods.clone）で確かめたら CRuby master と一致（いつ直ったかは追っていない）。
+- **main の include / public / private / define_method / using が特異メソッドでない**: **main の特異メソッドが一部しか無い** (w16 ruby2_keywords 1 行は 2026-09-28 に `to_s` / `inspect` / `ruby2_keywords` を特異メソッドにして済): CRuby の main は `include` / `public` /
+  `private` / `define_method` / `using` / `ruby2_keywords` / `to_s` / `inspect` を特異メソッドで持つ
+  (`main.method(:include).owner` が main の特異クラス、`singleton_methods` が `[:inspect, :to_s]`)。
+  koruby は Kernel の global と `klass == KORB_NIL` 判定の特別扱いなので、`method(:include)` /
+  `method(:ruby2_keywords)` が NameError、`respond_to?(:ruby2_keywords, true)` が false だった。残り: include / public / private /
+  define_method / using は C の特別扱いのままで、`main.method(:include)` は NameError（引数無しの `private` は呼び出し側の既定可視性に
+  効く必要があり、委譲する特異メソッドでは置けない）。（w13 09/28）
+  → 11/21 に確かめると 6 つとも main の特異クラスが持ち主で CRuby と同じ（いつ直ったかは追っていない）。残っていた arity を直した: main#define_method は -1（prelude を可変長に、引数の数の誤りは CRuby と同じ文言）、Module#using / main.using は 1（-1 で登録していた）。試験 t/hand/main_singleton_arity_1121.rb。
 - **`defined?(@@x)` が読みと違う cref で探す**: トップレベルの `def g.m = defined?(@@cv)` の後で g.extend(CV) すると koruby は "class variable"、CRuby は nil（読むと両方とも "class variable access from toplevel"）。ブロックの中の def も同じ。→ 11/21 直した: node_defined_cvar に読み（node_cvar_get）と同じ字句的な cref の名前を持たせ、トップレベルなら nil、ブロックならその cref から探す。試験 t/hand/defined_cvar_cref_1121.rb（ブロック・define_method・Class.new・instance_eval・class_eval の 15 形）。`class << obj` の本体の def の差は todo に残した。（Redmine 10/29）
 - **public_send の別名が undef の後に呼べない**: public_send の別名（`alias_method :__ps, :public_send; undef_method :public_send`）は undef の後に呼べない（別名の
   trampoline が :public_send を送り直す。send / __send__ の別名は 10/27 に直した。public_send の可視性の検査は

@@ -363,7 +363,9 @@ end
 # 関数表に入り Kernel.define_method まで奪って、Kernel に付けたはずのメソッドが Object に
 # 載っていた（irb のテストの require 差し替え）。Module 側は Module#define_method が先に当たる。
 class Object
-  private def define_method(name, method = nil, &block)
+  private def define_method(*a, &block)   # variadic as CRuby's C method (arity -1)
+    raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 1..2)" unless a.size == 1 || a.size == 2
+    name, method = a
     if method
       Object.__send__(:define_method, name, method)
     else
