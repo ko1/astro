@@ -874,7 +874,7 @@ static RESULT korb_m_obj_respond_to(CTX *c, korb_value *slots, korb_ref self, ko
         const korb_value dcls = korb_dispatch_class(c, KORB_REF_GET(self));
         korb_value mdef = KORB_NIL;
         const struct korb_method *const me = KORB_CLASS_P(dcls) ? korb_find_method_c(c->vm, dcls, mid, &mdef) : NULL;
-        if (me == NULL || me->visibility == 0 || include_priv) KORB_RT_ANSWER(true);
+        if (me == NULL || (me->visibility == 0 && !me->hidden) || include_priv) KORB_RT_ANSWER(true);   /* koruby's own `__` plumbing: as CRuby, no such method */
     }
     /* respond_to_missing?(name, include_private) fallback (pairs with method_missing). */
     const uint32_t rtm = vm->mid_respond_to_missing;
@@ -3134,7 +3134,7 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
         }
         if (UNLIKELY(vm->deprconst_cnt != 0)) {
             slots[0] = vm->const_vals[idx];                 /* park: the warning path allocates */
-            korb_const_deprecated_warn(c, slots + 1, vm->const_owners[idx], cid);
+            korb_const_deprecated_warn(c, slots + 1, vm->const_owners[idx], cid, 0, a.p + KORB_FLINK_OFF);
             result = slots[0];
         } else result = vm->const_vals[idx];
         owner = result;                                     /* next component resolves within this */
@@ -3170,7 +3170,10 @@ static RESULT korb_m_class_remove_const(CTX *c, korb_value *slots, korb_ref self
         if (vm->const_names[i] == id &&
             (vm->const_owners[i] == selfv || (vm->const_owners[i] == KORB_NIL && selfv == objc))) {
             slots[0] = vm->const_vals[i];      /* park: the deprecation warning allocates */
-            korb_const_deprecated_warn(c, slots + 1, vm->const_owners[i], id);
+            if (UNLIKELY(vm->deprconst_cnt != 0)) {
+                korb_const_deprecated_warn(c, slots + 1, vm->const_owners[i], id, 0, a.p + KORB_FLINK_OFF);
+                korb_const_deprecated_drop(vm, vm->const_owners[i], id);
+            }
             vm->const_names[i] = 0;            /* tombstone (interned ids are >0) */
             korb_const_free_push(vm, i); vm->const_owners[i] = KORB_NIL;   /* reused by the next new constant */
             korb_const_index_sync(vm);         /* the (name, owner) index must drop the row */

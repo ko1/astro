@@ -919,7 +919,9 @@ const char *korb_re_preprocess_check(const struct korb_vm *vm, const char *bytes
 korb_value korb_exc_ivar_get_pub(korb_value exc, korb_value name_sym);   /* an Exception's side-hash ivar */
 void korb_const_set_deprecated(CTX *c, korb_value owner, uint32_t sym);
 bool korb_const_deprecated_p(const struct korb_vm *vm, korb_value owner, uint32_t sym);
-void korb_const_deprecated_warn(CTX *c, korb_value *slots, korb_value owner, uint32_t sym);
+void korb_const_deprecated_warn(CTX *c, korb_value *slots, korb_value owner, uint32_t sym, uint32_t line, const korb_value *link);   /* link: a C method's caller */
+void korb_const_deprecated_drop(struct korb_vm *vm, korb_value owner, uint32_t sym);
+RESULT korb_hash_default_proc_call(CTX *c, korb_value *slots, korb_value proc, korb_value hash, korb_value key);   /* slots: >= 3 free */
 void korb_class_desc_into(CTX *c, korb_value cls, char *out, size_t outsz);
 void korb_name_error_where(CTX *c, korb_value *slots, korb_value *excp, uint32_t name, korb_value recv);
 struct korb_node_unit;

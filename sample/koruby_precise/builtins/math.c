@@ -247,6 +247,7 @@ static void korb_def_classfunc(CTX *c, korb_value *slots, korb_value clsobj, con
     const korb_value sing = korb_obj_singleton(c, slots + 1, slots[0]).value;
     struct korb_method *const m = korb_class_method_slot(c->vm, VAL2CLASS(sing), korb_intern(c->vm, name, strlen(name)));
     m->kind = KORB_METHOD_CFUNC; m->owner = sing; m->params_cnt = arity; m->rfn = fn; m->rbfn = NULL; m->uses_block = 0;
+    m->hidden = korb_internal_helper_name_p(name);   /* Thread.__current and the like: not listed by reflection */
 }
 
 void korb_init_math(CTX *c, korb_value *slots) {

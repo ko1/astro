@@ -3,7 +3,7 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
-## 2026-11-21 に入れたもの: todo の小さな差（public_send の別名・Rational の分母の消えた指数・Enumerator#dup・defined?(@@x)・SystemStackError の 2 回目の SEGV）と、直っていた項目
+## 2026-11-21 に入れたもの: todo の小さな差（public_send の別名・Rational の分母の消えた指数・Enumerator#dup・defined?(@@x)・SystemStackError の 2 回目の SEGV・Thread.current を消した後の終了・deprecate_constant の警告・Hash の既定値の Proc の段）と、直っていた項目
 
 trials/2026-11-21-koruby-todo-small。試験 t/hand/public_send_alias_undef_1121.rb・rational_str_vanish_exp_1121.rb（直す前の版で差が出ることを確かめた）。「直っていた」は todo の文言どおりの再現が CRuby master と一致したもの（いつ直ったかは追っていない）。
 
@@ -43,6 +43,20 @@ trials/2026-11-21-koruby-todo-small。試験 t/hand/public_send_alias_undef_1121
   - 閉じ直す場所をもう 1 つ要る（開いている間だけ通る遅い道で。メソッドの出口には置かない）。未着手。
   再現: trials/2026-11-15-bonsai-eval-merge-perf/src/sstack_twice_main.rb。（Track A 09/29〜）
   → 11/21 直した: 番人に当たると開いたページを CTX の表（8 個）に覚え、interrupt_flag に KORB_INT_GUARD を立てる。要所の遅い道（korb_interrupts）は、走っているスタックのページが開いていれば korb_cstack_guard_rearm（64KB 以上浅ければ閉じる）を試し、まだなら印を立て直す。スタックは Thread / Fiber で替わるので、閉じるのはそのページのスタックの上だけ（以前は CTX の 1 ビットで、別のスタックで閉じて main のページを忘れ、Thread.new の後でも SEGV した）。切り替えで入ったとき（korb_cstack_guard_switched）に印を立て、返したスタック・張り直したスタックは表から外す。止まった Fiber のページが開いたままでも他のスタックの要所は遅くならない（後のループの命令数は 5 形とも 506〜507M で同じ）。試験 t/hand/sstack_rearm_1121.rb（rescue して戻る・throw・外の rescue・Thread・止めた Fiber の再開、直す前の版は SEGV）。
+- **`Thread.current` を消した後の NoMethodError の backtrace の先頭**: (2026-11-12) **`Thread.current` を消した後のトップレベルの `Thread.current` の NoMethodError で、バックトレースの先頭が `'Fiber.scheduler'` になる**（CRuby は `'<main>'`）。
+  `class << Thread; remove_method :current; end; Thread.current`（trials/2026-11-07-koruby-pgo src/f31_fx.rb の初版、F30 の前の binary でも同じ）。prelude の枠の名前が漏れている。（Track A 09/29〜）
+  → 11/21 調べ: 利用者の rescue は CRuby と同じに働いていて、違ったのは終了時: prelude の Fiber.scheduler ほか 26 か所が Thread.current を呼び、消されたメソッドで NoMethodError になって 'Fiber.scheduler' の段で終わっていた。→ 直した: 同じ C 関数を Thread.__current として登録し、prelude はそれを呼ぶ。あわせて korb_def_classfunc の `__` の特異メソッドに hidden を付け（Thread.singleton_methods に __ignore_deadlock_set ほかが出ていた）、respond_to?（include_all 無し）は hidden に答えない。試験 t/hand/thread_current_removed_1121.rb。残り: `Thread.respond_to?(:__current, true)` は true（CRuby は false、prelude の respond_to?(:__x, true) のため）。
+- **deprecate_constant の警告が CRuby と違う**: **deprecate_constant の警告が CRuby と違う**（2026-10-03 に発覚、未修正）: koruby は `M::Y` を読むたびに位置なしで警告する。
+  CRuby は `file:line:` 付きで、同じ地点は 1 回だけ（ループで 3 回読んでも 1 行）。`remove_const` した定数を `const_set` し直すと
+  CRuby は remove_const の行で 1 回出して以後は deprecated でなくなるが、koruby は deprecated のまま 2 回出す。（Track A 09/29〜）
+  → 11/21 直した: 警告に読んだ所の file:line（ノードの line、C のメソッド const_get / remove_const は呼び出し元の link）、警告の後はその地点のキャッシュに載せる（CRuby のインラインキャッシュと同じく同じ地点は 1 回）。remove_const は警告して印を外す（const_set し直した定数は deprecated でない）。試験 t/hand/deprconst_site_1121.rb。
+- **Hash の既定値ブロックの raise で `Hash#[]` の段が 1 段多い**: Hash の既定値ブロックが `h[:x]` の中で raise したとき、backtrace に CRuby に無い `Hash#[]` の C フレームが 1 段多い（CRuby は `h[k]` の形
+  だけ opt_aref で段を積まない。`send(:[])` / `method(:[]).call` では積む）。（10/04）
+  → 11/21 直した: `h[k]` のノード（korb_aref_body / korb_aref_hash）が、素の Hash の既定値の Proc を呼び出し位置を置いてから直接呼ぶ（Hash#[] を send しない）。`h.send(:[], k)` は従来どおり段がある（CRuby も）。試験 t/hand/hash_default_proc_frame_1121.rb。
+- **省略可能引数の既定値の中で raise したときの backtrace の先頭**: **省略可能引数の既定値の中で raise したときの backtrace の先頭（2026-10-02 発見、以前から）**: `def raising(a, b = raise(...))` を
+  `o.raising(7)` で呼ぶと、CRuby は `backtrace_locations.first.label` が `"C#raising"`（既定値はメソッドの枠の中で評価）、koruby は `"<main>"`。
+  korb_invoke_method でも korb_invoke_opt でも同じ（既定値の評価が識別子の設定後でも、フレームのリンクがまだ呼び出し元を指す）。（09/27）
+  → 11/21 に確かめたら CRuby master と一致（`[[3, "Object#raising"], [4, "<main>"]]`、いつ直ったかは追っていない）。
 - **`defined?(@@x)` が読みと違う cref で探す**: トップレベルの `def g.m = defined?(@@cv)` の後で g.extend(CV) すると koruby は "class variable"、CRuby は nil（読むと両方とも "class variable access from toplevel"）。ブロックの中の def も同じ。→ 11/21 直した: node_defined_cvar に読み（node_cvar_get）と同じ字句的な cref の名前を持たせ、トップレベルなら nil、ブロックならその cref から探す。試験 t/hand/defined_cvar_cref_1121.rb（ブロック・define_method・Class.new・instance_eval・class_eval の 15 形）。`class << obj` の本体の def の差は todo に残した。（Redmine 10/29）
 - **public_send の別名が undef の後に呼べない**: public_send の別名（`alias_method :__ps, :public_send; undef_method :public_send`）は undef の後に呼べない（別名の
   trampoline が :public_send を送り直す。send / __send__ の別名は 10/27 に直した。public_send の可視性の検査は

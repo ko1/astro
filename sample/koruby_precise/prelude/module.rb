@@ -136,7 +136,7 @@ class Module
     # になる)。成功したときだけ一度きりの登録を外す。
     busy = owner || self                            # other threads see the constant only once this is done
     busy.send(:__autoload_busy, name, true)
-    loading = (Thread.current[:__autoload_paths] ||= [])
+    loading = (Thread.__current[:__autoload_paths] ||= [])
     loading.push(path)
     begin
       Module.__autoload_require(path)               # main.require (CRuby; mockable in specs)
@@ -245,7 +245,7 @@ class Module
     return nil unless path
     # `class BeNil` in be.rb while this thread loads be.rb for another of its autoloads: it is being defined
     # right here (CRuby), not a file to require again (circular require)
-    loading = (Thread.current[:__autoload_paths] ||= [])
+    loading = (Thread.__current[:__autoload_paths] ||= [])
     return nil if loading.include?(path)
     loading.push(path)
     begin

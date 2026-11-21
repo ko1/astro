@@ -123,7 +123,7 @@ class Ractor
   end
 
   def self.current
-    Thread.current.instance_variable_get(:@__ractor) || main
+    Thread.__current.instance_variable_get(:@__ractor) || main
   end
 
   def self.main? = current.equal?(main)
@@ -262,9 +262,9 @@ class Ractor
     @monitors = []
     me = self
     @thread = Thread.new do
-      Thread.current.instance_variable_set(:@__ractor, me)
+      Thread.__current.instance_variable_set(:@__ractor, me)
       Fiber.current.storage&.clear          # Thread.new copied the creator's storage; a Ractor starts with none (CRuby)
-      ThreadGroup.new.add(Thread.current)   # each Ractor has its own default group; its threads inherit it
+      ThreadGroup.new.add(Thread.__current)   # each Ractor has its own default group; its threads inherit it
       begin
         v = me.instance_exec(*args, &blk)
       rescue Exception

@@ -412,11 +412,7 @@
   - ユーザのファイル名で出る、9/30: **prelude のフレームの場所がユーザのファイル名で出る**（2026-09-30）: `def test` の前は Kernel#test（prelude/system.rb）が
     `t.rb:8910:in 'Kernel#test'` と出ていた（行番号は prelude のもの、パスは実行中のスクリプト）。error_highlight の
     `callee:` も同じ。CRuby は `<internal:...>`。（Track A 09/29〜）
-- **Hash の既定値ブロックの raise で `Hash#[]` の段が 1 段多い**: Hash の既定値ブロックが `h[:x]` の中で raise したとき、backtrace に CRuby に無い `Hash#[]` の C フレームが 1 段多い（CRuby は `h[k]` の形
-  だけ opt_aref で段を積まない。`send(:[])` / `method(:[]).call` では積む）。（10/04）
-- **省略可能引数の既定値の中で raise したときの backtrace の先頭**: **省略可能引数の既定値の中で raise したときの backtrace の先頭（2026-10-02 発見、以前から）**: `def raising(a, b = raise(...))` を
-  `o.raising(7)` で呼ぶと、CRuby は `backtrace_locations.first.label` が `"C#raising"`（既定値はメソッドの枠の中で評価）、koruby は `"<main>"`。
-  korb_invoke_method でも korb_invoke_opt でも同じ（既定値の評価が識別子の設定後でも、フレームのリンクがまだ呼び出し元を指す）。（09/27）
+- **Hash の既定値の Proc の中の `break` が rescue に捕まらない**: `h = Hash.new { break 42 }; (h[:z] rescue $!.class)` を CRuby は LocalJumpError として rescue する。koruby は rescue を素通りしてトップレベルで `hbrk.rb:0:in '<main>': break from proc-closure` で終わる（`h.send(:[], :z)`・`h.default(1)` も同じ。素の `proc { break 1 }.call` は rescue できる）。11/21 調べ: break の行き先が終わったかの判定（korb_proc_break_orphan、korb_send.c）は Ruby のメソッドが `&b` で受けたブロックの印（brk_own / brk_base / brk_id）しか見ず、Hash.new のような C のメソッドが Proc にしたブロックは「行き先は生きている」とみなす。C のメソッドの呼び出しの寿命を Proc に持たせる要。再現 trials/2026-11-21-koruby-todo-small/fx/hbrk.rb。（11/21）
 - **捕まらなかった例外の報告が #message / #detailed_message の上書きを見ない**: 捕まらなかった例外の報告は Ruby を呼ばないので、`#message` / `#detailed_message` の上書きを
   見ない（`def message = ""` の例外で CRuby は "E"、koruby は "E (E)"）。（drop-in 09/26）
 - **未捕捉例外の表示に "Did you mean?" が付かない**: ~~did_you_mean を起動時に require~~ → CRuby 4.1 と同じく autoload、最初の detailed_message で読み込む。
@@ -432,14 +428,7 @@
   残り: 同じ行に同名の呼び出しが 2 つ以上 / 引数の中の呼び出し、eval（module_eval(src, "x.erb", n) の ERB テンプレート）は
   名前のファイルを読むので当たらない（Rails のエラー画面でテンプレートの行に下線が付かない。CRuby は付く）。正確にするには
   呼び出し地点ごとの node id を frame link か側表で持つ設計が要る。（Track A 09/29〜）
-- **deprecate_constant の警告が CRuby と違う**: **deprecate_constant の警告が CRuby と違う**（2026-10-03 に発覚、未修正）: koruby は `M::Y` を読むたびに位置なしで警告する。
-  CRuby は `file:line:` 付きで、同じ地点は 1 回だけ（ループで 3 回読んでも 1 行）。`remove_const` した定数を `const_set` し直すと
-  CRuby は remove_const の行で 1 回出して以後は deprecated でなくなるが、koruby は deprecated のまま 2 回出す。（Track A 09/29〜）
-- **`Array.new(n, default) { }` の警告**: (2026-11-11) **`Array.new(n, default) { }`（Array のサブクラスの `super(a, b)` からも）の「warning: block supersedes default value argument」が、CRuby は呼び出しごとに
-  ファイルと行付き、koruby は位置なしで、回数も少ない**（trials/2026-11-07-koruby-pgo src/bisubinit_fx.rb、5 回呼んで CRuby 5 行・koruby 3 行。
-  koruby-rbgap 37816ca0 の木でも同じ）。koruby の警告がどこで間引かれているか（一度きりの印か）は確かめていない。（Track A 09/29〜）
-- **`Thread.current` を消した後の NoMethodError の backtrace の先頭**: (2026-11-12) **`Thread.current` を消した後のトップレベルの `Thread.current` の NoMethodError で、バックトレースの先頭が `'Fiber.scheduler'` になる**（CRuby は `'<main>'`）。
-  `class << Thread; remove_method :current; end; Thread.current`（trials/2026-11-07-koruby-pgo src/f31_fx.rb の初版、F30 の前の binary でも同じ）。prelude の枠の名前が漏れている。（Track A 09/29〜）
+- **`Array.new(n, default) { }` の警告: サブクラスの `super(a, b)` から呼ぶと位置が無い**: 11/21 に確かめると、直接の呼び出しは CRuby と同じく呼び出しごとに file:line 付き。Array のサブクラスの initialize の `super(a, b) { }` から呼ぶと、koruby は位置なし（korb_warn_caller の link が super の経路で置かれていない）。（trials/2026-11-21-koruby-todo-small/fx/w2.rb、Track A 09/29〜）
 - **同じ行に raise が 2 つあるときの error_highlight の下線**: (2026-11-20) **同じ行に `raise` が 2 つあるとき、full_message / 捕まえない例外の表示の下線（error_highlight）が 1 つ目の `raise` に付く**
   （`begin; raise "inner"; rescue; raise TypeError, "outer"; end` で CRuby は 2 つ目の `raise TypeError, "outer"` の引数の下、koruby は 1 つ目の `"inner"` の下）。
   位置を行だけで引いているためと見るが未確認。trials/2026-11-20-koruby-unmerged-branches（8/31 の backtrace の枝の意図を確かめた試験 bt_intent.rb の唯一の差）。（Track A 09/29〜）

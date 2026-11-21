@@ -352,6 +352,8 @@ korb_hash_call_default_proc(CTX *c, korb_value *slots, const korb_value proc, co
         return korb_m_proc_call(c, slots + 3, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 2), NULL, NULL, NULL);
     return korb_send_impl(c, slots + 3, korb_intern_lit(c->vm, "call", 4), 0, 2, NULL, NULL, NULL);
 }
+RESULT korb_hash_default_proc_call(CTX *c, korb_value *slots, korb_value proc, korb_value hash, korb_value key)
+{ return korb_hash_call_default_proc(c, slots, proc, hash, key); }
 static RESULT korb_m_hash_default(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (KORB_SLICE_LEN(a) >= 1 && SELF_HASH->default_proc != KORB_NIL)   /* default(key) + proc → proc.(self, key) */
         return korb_hash_call_default_proc(c, slots, SELF_HASH->default_proc, KORB_REF_GET(self), KORB_SLICE_GET(a, 0));

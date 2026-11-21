@@ -15212,9 +15212,17 @@ korb_const_deprecated_p(const struct korb_vm *vm, korb_value owner, uint32_t sym
         if (vm->deprconsts[i].name == sym && vm->deprconsts[i].owner == owner) return true;
     return false;
 }
+/* remove_const: the name defined again later is not deprecated (CRuby) */
+void
+korb_const_deprecated_drop(struct korb_vm *vm, korb_value owner, uint32_t sym)
+{
+    for (uint32_t i = 0; i < vm->deprconst_cnt; i++)
+        if (vm->deprconsts[i].name == sym && vm->deprconsts[i].owner == owner) { vm->deprconsts[i] = vm->deprconsts[--vm->deprconst_cnt]; return; }
+}
+static bool korb_caller_pos(CTX *c, const korb_value *link, uint32_t *file_sym, uint32_t *line);   /* fwd */
 /* "warning: constant Owner::NAME is deprecated", gated on Warning[:deprecated]. */
 void
-korb_const_deprecated_warn(CTX *c, korb_value *slots, korb_value owner, uint32_t sym)
+korb_const_deprecated_warn(CTX *c, korb_value *slots, korb_value owner, uint32_t sym, uint32_t line, const korb_value *const link)
 {
     struct korb_vm *const vm = c->vm;
     if (LIKELY(vm->deprconst_cnt == 0) || !korb_const_deprecated_p(vm, owner, sym)) return;
@@ -15228,7 +15236,11 @@ korb_const_deprecated_warn(CTX *c, korb_value *slots, korb_value owner, uint32_t
     }
     char qn[256]; korb_class_desc_into(c, owner, qn, sizeof qn);
     vm->warn_category = "deprecated";                  /* Warning.warn(msg, category: :deprecated) */
-    korb_warn(c, slots, "constant %s::%s is deprecated", qn, korb_sym_name(vm, sym));
+    uint32_t fs = 0, ln = line;   /* line 0: a C method (const_get / remove_const): the Ruby code that called it */
+    const char *const file = line != 0 ? korb_bt_cur_file(vm)
+                           : link != NULL && korb_caller_pos(c, link, &fs, &ln) && fs != 0 ? korb_sym_name(vm, fs) : NULL;
+    if (file) korb_warn_at(c, slots, file, ln, "constant %s::%s is deprecated", qn, korb_sym_name(vm, sym));
+    else korb_warn(c, slots, "constant %s::%s is deprecated", qn, korb_sym_name(vm, sym));
 }
 bool
 korb_const_private_p(const struct korb_vm *vm, korb_value owner, uint32_t sym)
@@ -18899,6 +18911,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_CONDVAR, "broadcast", korb_m_condvar_broadcast, 0);
     korb_def_cmethod(c, KORB_C_CONDVAR, "__num_waiting", korb_m_condvar_num_waiting, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "current", korb_m_thread_s_current, 0);
+    korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "__current", korb_m_thread_s_current, 0);   /* the prelude calls this: a user may remove Thread.current */
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "__ignore_deadlock_set", korb_m_thread_s_ignore_deadlock_set, 1);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "__main_exiting", korb_m_thread_s_main_exiting, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "main", korb_m_thread_s_main, 0);
@@ -27379,8 +27392,8 @@ korb_const_path_miss(CTX *c, korb_value *slots, uint32_t name, uint32_t line, in
             (korb_const_deprecated_p(vm, slots[0], name) || korb_const_deprecated_p(vm, vm->const_owners[idx], name))) {
             const korb_value downer = korb_const_deprecated_p(vm, slots[0], name) ? slots[0] : vm->const_owners[idx];
             slots[1] = vm->const_vals[idx];               /* park: the warning path allocates */
-            korb_const_deprecated_warn(c, slots + 2, downer, name);
-            return RESULT_OK(slots[1]);
+            korb_const_deprecated_warn(c, slots + 2, downer, name, line, NULL);
+            if (vm->const_vals[idx] != slots[1]) return RESULT_OK(slots[1]);   /* a Warning.warn reassigned it: no cache */
         }
         /* the plain answer (no autoload pending, not private, not deprecated) is cached */
         cache->idx_plus1 = idx + 1; cache->parent_serial = VAL2CLASS(slots[0])->serial; cache->serial = vm->const_serial;

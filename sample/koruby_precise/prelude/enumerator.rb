@@ -417,7 +417,7 @@ class Enumerator
   # knows the desc string a BUILTIN enumerator carries, so use the recorded
   # source when there is one.
   def inspect
-    seen = (Thread.current[:__enum_inspect] ||= {}.compare_by_identity)   # rb_exec_recursive
+    seen = (Thread.__current[:__enum_inspect] ||= {}.compare_by_identity)   # rb_exec_recursive
     return "#<#{self.class}: ...>" if seen[self]
     seen[self] = true
     begin

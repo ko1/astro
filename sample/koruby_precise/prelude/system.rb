@@ -68,11 +68,11 @@ class Thread
   # #backtrace).  Another thread's stack is not reachable from here, so it keeps
   # the stub answer (nil when dead, else a frame naming what it is blocked in).
   def backtrace(*args)
-    return __backtrace_other(*args) unless equal?(Thread.current)
+    return __backtrace_other(*args) unless equal?(Thread.__current)
     __bt_current('Thread#backtrace', args)
   end
   def backtrace_locations(*args)
-    strs = equal?(Thread.current) ? __bt_current('Thread#backtrace_locations', args)
+    strs = equal?(Thread.__current) ? __bt_current('Thread#backtrace_locations', args)
                                   : __backtrace_other(*args)
     strs && strs.map { |s| Thread::Backtrace::Location.__new(s) }
   end
@@ -335,20 +335,20 @@ class Monitor
   end
 
   def enter
-    @__mutex.lock unless @__owner == Thread.current
-    @__owner = Thread.current
+    @__mutex.lock unless @__owner == Thread.__current
+    @__owner = Thread.__current
     @__count += 1
     nil
   end
   alias mon_enter enter
 
   def try_enter
-    if @__owner == Thread.current
+    if @__owner == Thread.__current
       @__count += 1
       return true
     end
     return false unless @__mutex.try_lock
-    @__owner = Thread.current
+    @__owner = Thread.__current
     @__count = 1
     true
   end
@@ -371,17 +371,17 @@ class Monitor
   end
 
   def mon_owned?
-    @__owner == Thread.current
+    @__owner == Thread.__current
   end
 
   def mon_check_owner
-    raise ThreadError, "current fiber not owner" unless @__owner == Thread.current
+    raise ThreadError, "current fiber not owner" unless @__owner == Thread.__current
     nil
   end
 
   # enter / exit inlined: railsbench synchronizes ~10 times a request and each step was a call
   def synchronize
-    th = Thread.current
+    th = Thread.__current
     if @__owner.equal?(th)
       @__count += 1
     else
@@ -392,7 +392,7 @@ class Monitor
     begin
       yield
     ensure
-      raise ThreadError, "current fiber not owner" unless @__owner.equal?(Thread.current)
+      raise ThreadError, "current fiber not owner" unless @__owner.equal?(Thread.__current)
       if (@__count -= 1) == 0
         @__owner = nil
         @__mutex.unlock
@@ -414,7 +414,7 @@ class Monitor
     begin
       cond.__wait(@__mutex, timeout) ? true : false   # CRuby: whether it was woken
     ensure
-      @__owner = Thread.current
+      @__owner = Thread.__current
       @__count = count
     end
   end
@@ -481,7 +481,7 @@ module Process
     # CRuby と同じく fork(2) 本体は Process._fork にあり、fork はそれを呼ぶ
     # (差し替えれば fork の側にも効く)。
     def _fork
-      raise Ractor::IsolationError, "can not fork from non-main Ractors" if Thread.current.instance_variable_get(:@__ractor)
+      raise Ractor::IsolationError, "can not fork from non-main Ractors" if Thread.__current.instance_variable_get(:@__ractor)
       __fork_raw
     end
     def fork(&blk)
@@ -1842,7 +1842,7 @@ module Kernel
 
   def at_exit(&block)
     raise ArgumentError, "called without a block" unless block
-    raise Ractor::IsolationError, "can not call at_exit from non-main Ractors" if Thread.current.instance_variable_get(:@__ractor)
+    raise Ractor::IsolationError, "can not call at_exit from non-main Ractors" if Thread.__current.instance_variable_get(:@__ractor)
     if $__exit_trap && $__at_exit.last.equal?($__exit_trap)
       $__at_exit.insert(-2, block)      # stay below the EXIT trap
     else
@@ -1852,7 +1852,7 @@ module Kernel
   end
   module_function :at_exit   # private Kernel#at_exit and public Kernel.at_exit, as in CRuby
   private def __end_block(pr)   # END { } (node_end_block), the first time it runs
-    raise Ractor::IsolationError, "can not use END{} in non-main Ractors" if Thread.current.instance_variable_get(:@__ractor)
+    raise Ractor::IsolationError, "can not use END{} in non-main Ractors" if Thread.__current.instance_variable_get(:@__ractor)
     if $__exit_trap && $__at_exit.last.equal?($__exit_trap)
       $__at_exit.insert(-2, pr)         # below the EXIT trap, as at_exit
     else
@@ -2435,7 +2435,7 @@ class Dir
   def self.__chdir_guard(block_given)
     lk = @__chdir_lock
     return unless lk && lk[1] > 0
-    raise RuntimeError, "conflicting chdir during another chdir block" unless lk[0].equal?(Thread.current)
+    raise RuntimeError, "conflicting chdir during another chdir block" unless lk[0].equal?(Thread.__current)
     return if block_given
     note = lk[2] ? "\n#{lk[2].path}:#{lk[2].lineno}: note: previous chdir was here" : ""
     warn("conflicting chdir during another chdir block#{note}", uplevel: 0)   # prelude frames do not count
@@ -2444,7 +2444,7 @@ class Dir
   def self.__chdir_enter(loc)
     lk = (@__chdir_lock ||= [nil, 0, nil])
     if lk[1] == 0
-      lk[0] = Thread.current
+      lk[0] = Thread.__current
       lk[2] = loc
     end
     lk[1] += 1
@@ -2649,7 +2649,7 @@ end
 class Fiber
   # The Fiber scheduler is per thread (CRuby).  Kernel#sleep and the backtick's pipe
   # read in a non-blocking fiber go through it; Mutex / Queue / IO in general do not yet.
-  def self.scheduler = Thread.current.instance_variable_get(:@__fiber_scheduler)
+  def self.scheduler = Thread.__current.instance_variable_get(:@__fiber_scheduler)
   # nil in a blocking fiber (the root, or Fiber.new(blocking: true))
   def self.current_scheduler = blocking? ? nil : scheduler
   def self.set_scheduler(sched)
@@ -2658,7 +2658,7 @@ class Fiber
         raise ArgumentError, "Scheduler must implement ##{m}" unless sched.respond_to?(m)
       end
     end
-    th = Thread.current
+    th = Thread.__current
     old = th.instance_variable_get(:@__fiber_scheduler)
     if old                                 # the previous one runs to completion first
       begin

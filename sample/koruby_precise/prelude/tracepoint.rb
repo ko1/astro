@@ -65,7 +65,7 @@ class TracePoint
 
   def __deliver(ev, f)   # ev: the EVENTS index; f: [ev, file, lineno, self, mid, callee_id, defined_class, frame, value, params]
     return unless @enabled && @mask[ev] == 1
-    return if @thread && !@thread.equal?(Thread.current)
+    return if @thread && !@thread.equal?(Thread.__current)
     return if @target_key && !((key = __trace_keys(f[7])) && key.include?(@target_key))
     return if @target_line && (ev != 0 || f[2] != @target_line)
     outer = @frame                                # non-nil only under TracePoint.allow_reentry
@@ -127,7 +127,7 @@ class TracePoint
       raise ArgumentError, "can't nest-enable a targeting TracePoint"
     end
     raise ArgumentError, "can not enable any hooks" if target && !__hookable?(target, target_line)
-    th = target_thread.equal?(:default) ? (block ? Thread.current : nil) : target_thread
+    th = target_thread.equal?(:default) ? (block ? Thread.__current : nil) : target_thread
     __swap(true, target, target_line, block, th, &block)
   end
 

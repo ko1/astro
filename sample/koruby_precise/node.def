@@ -2586,7 +2586,7 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
         if (eidx != UINT32_MAX) {
             if (UNLIKELY(vm->deprconst_cnt != 0) && korb_const_deprecated_p(vm, vm->const_owners[eidx], name_sym)) {   /* `c.class_eval "FOO"` */
                 slots[0] = vm->const_vals[eidx];
-                korb_const_deprecated_warn(c, slots + 1, vm->const_owners[eidx], name_sym);
+                korb_const_deprecated_warn(c, slots + 1, vm->const_owners[eidx], name_sym, line, NULL);
                 return RESULT_OK(slots[0]);
             }
             return RESULT_OK(vm->const_vals[eidx]);
@@ -2809,10 +2809,10 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
         }
         return nr;
     }
-    if (UNLIKELY(vm->deprconst_cnt != 0) && korb_const_deprecated_p(vm, vm->const_owners[idx], name_sym)) {   /* warns every time: not cached */
+    if (UNLIKELY(vm->deprconst_cnt != 0) && korb_const_deprecated_p(vm, vm->const_owners[idx], name_sym)) {   /* warns at its first read; then cached (CRuby: once a site) */
         slots[0] = vm->const_vals[idx];
-        korb_const_deprecated_warn(c, slots + 1, vm->const_owners[idx], name_sym);
-        return RESULT_OK(slots[0]);
+        korb_const_deprecated_warn(c, slots + 1, vm->const_owners[idx], name_sym, line, NULL);
+        if (vm->const_vals[idx] != slots[0]) return RESULT_OK(slots[0]);   /* a Warning.warn reassigned it: no cache */
     }
     if (UNLIKELY(vm->ald_n != 0) && korb_autoload_busy_other_p(vm, vm->const_owners[idx], name_sym)) {
         /* another thread is still autoloading it: wait in its require (CRuby's autoload lock), then read again */
@@ -3968,9 +3968,11 @@ korb_aref_body(CTX *c, korb_value *slots, korb_value r, korb_value idx, uint64_t
         if (hi >= 0) return RESULT_OK(korb_hash_pairs(h)[2 * hi + 1]);
         /* miss → default; a default_proc or a subclass (which may override
          * #default) falls through to the send */
-        if (LIKELY(h->default_proc == KORB_NIL) &&
-            LIKELY(!(((const AroObjectHeader *)(uintptr_t)r)->flags & KORB_FL_HAS_KLASS)))
-            return RESULT_OK(h->default_val);
+        if (LIKELY(!(((const AroObjectHeader *)(uintptr_t)r)->flags & KORB_FL_HAS_KLASS))) {
+            if (LIKELY(h->default_proc == KORB_NIL)) return RESULT_OK(h->default_val);
+            korb_flink_stage(c, flink, slots + 1);   /* CRuby's opt_aref runs the proc with no Hash#[] frame */
+            return korb_hash_default_proc_call(c, slots + 2, h->default_proc, r, idx);
+        }
     }
     if (KORB_METHOD_P(r) && !c->vm->method_aref_redefined) {   /* meth[arg] = Method#[] = recv.mid(arg): collapse the [] + meth_call double dispatch (optcarrot @fetch[addr][addr], ~7M/run) */
         const KorbMethod *const m = VAL2METH(r);
@@ -4004,9 +4006,11 @@ korb_aref_hash(CTX *c, korb_value *slots, korb_value r, korb_value idx, uint64_t
         const int32_t hi = korb_hash_find_inl(h, idx);
         if (hi >= 0) return RESULT_OK(korb_hash_pairs(h)[2 * hi + 1]);
         /* miss → default; a default_proc or a subclass (which may override #default) falls through to the send */
-        if (LIKELY(h->default_proc == KORB_NIL) &&
-            LIKELY(!(((const AroObjectHeader *)(uintptr_t)r)->flags & KORB_FL_HAS_KLASS)))
-            return RESULT_OK(h->default_val);
+        if (LIKELY(!(((const AroObjectHeader *)(uintptr_t)r)->flags & KORB_FL_HAS_KLASS))) {
+            if (LIKELY(h->default_proc == KORB_NIL)) return RESULT_OK(h->default_val);
+            korb_flink_stage(c, flink, slots + 1);   /* CRuby's opt_aref runs the proc with no Hash#[] frame */
+            return korb_hash_default_proc_call(c, slots + 2, h->default_proc, r, idx);
+        }
     }
     return korb_aref_body(c, slots, r, idx, flink, ic);
 }
