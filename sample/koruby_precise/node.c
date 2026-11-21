@@ -478,31 +478,67 @@ code_repo_find(node_hash_t h)
  * the budget cuts off are bound to SDs too.  Deterministic from the tree alone: the bake and every run register the same. */
 #define KORB_SPLIT_BIG 3000u
 #define KORB_SPLIT_MIN 16u
-struct korb_split_cnt { uint32_t n, cap; };
-static bool korb_split_count_fn(NODE *n, void *a) { struct korb_split_cnt *const k = a; (void)n; return ++k->n <= k->cap; }
-static uint32_t korb_split_size(NODE *n, uint32_t cap) { struct korb_split_cnt k = { 0, cap }; korb_node_walk(n, korb_split_count_fn, &k); return k.n; }
+static bool korb_split_memo_get(const struct korb_split_memo *const m, const NODE *const n, uint32_t *const out) {
+    if (m == NULL || m->cap == 0) return false;
+    for (uint32_t i = (uint32_t)((uintptr_t)n >> 4) & (m->cap - 1); m->k[i] != NULL; i = (i + 1) & (m->cap - 1))
+        if (m->k[i] == n) { *out = m->v[i]; return true; }
+    return false;
+}
+static void korb_split_memo_put(struct korb_split_memo *const m, NODE *const n, const uint32_t v) {
+    if (2 * (m->n + 1) > m->cap) {                   /* grow at half full */
+        const uint32_t oc = m->cap, nc = oc ? 2 * oc : 1024;
+        NODE **const ok = m->k; uint32_t *const ov = m->v;
+        m->k = calloc(nc, sizeof *m->k); m->v = malloc(nc * sizeof *m->v);
+        if (!m->k || !m->v) abort();
+        m->cap = nc; m->n = 0;
+        for (uint32_t i = 0; i < oc; i++) if (ok[i]) korb_split_memo_put(m, ok[i], ov[i]);
+        free(ok); free(ov);
+    }
+    uint32_t i = (uint32_t)((uintptr_t)n >> 4) & (m->cap - 1);
+    while (m->k[i] != NULL && m->k[i] != n) i = (i + 1) & (m->cap - 1);
+    if (m->k[i] == NULL) m->n++;
+    m->k[i] = n; m->v[i] = v;
+}
+void korb_split_memo_free(struct korb_split_memo *const m) { free(m->k); free(m->v); m->k = NULL; m->v = NULL; m->n = m->cap = 0; }
+struct korb_split_cnt { uint32_t n, cap; const NODE *root; const struct korb_split_memo *memo; };
+static bool korb_split_count_fn(NODE *n, void *a) {
+    struct korb_split_cnt *const k = a;
+    uint32_t s;
+    if (n->head.flags.split_sized && n != k->root && korb_split_memo_get(k->memo, n, &s)) { k->n += s; return false; }   /* a registered body: its size */
+    return ++k->n <= k->cap;
+}
+static uint32_t korb_split_size(NODE *n, uint32_t cap, const struct korb_split_memo *const memo) {
+    struct korb_split_cnt k = { 0, cap, n, memo };
+    korb_node_walk(n, korb_split_count_fn, &k);
+    return k.n;
+}
 struct korb_split_kids { NODE *v[16]; uint32_t n; bool over; };
 static bool korb_split_kid_fn(NODE *n, void *a) { struct korb_split_kids *const k = a; if (k->n < 16) k->v[k->n++] = n; else k->over = true; return false; }
 static void
-korb_split_body(NODE *n, uint32_t depth)
+korb_split_body(NODE *n, uint32_t depth, const struct korb_split_memo *const memo)
 {
     struct korb_split_kids k = { .n = 0, .over = false };
     (*n->head.kind->walk_func)(n, korb_split_kid_fn, &k);
     if (k.over || depth > 100000) return;   /* a node with more children (an array literal's elements): left as it is */
     for (uint32_t i = 0; i < k.n; i++) {
         NODE *const ch = k.v[i];
-        const uint32_t sz = korb_split_size(ch, KORB_SPLIT_BIG + 1);
-        if (sz > KORB_SPLIT_BIG) korb_split_body(ch, depth + 1);
+        const uint32_t sz = korb_split_size(ch, KORB_SPLIT_BIG + 1, memo);
+        if (sz > KORB_SPLIT_BIG) korb_split_body(ch, depth + 1, memo);
         else if (sz >= KORB_SPLIT_MIN) code_repo_add("split", ch, true);
     }
 }
 
 void
-code_repo_add(const char *name, NODE *body, bool force)
+code_repo_add(const char *name, NODE *body, bool force) { code_repo_add_m(name, body, force, NULL); }
+void
+code_repo_add_m(const char *name, NODE *body, bool force, struct korb_split_memo *const memo)
 {
     if (body == NULL) return;
-    if (force && name != NULL && strcmp(name, "split") != 0 && korb_split_size(body, KORB_SPLIT_BIG + 1) > KORB_SPLIT_BIG)
-        korb_split_body(body, 0);
+    if (force && name != NULL && strcmp(name, "split") != 0) {
+        const uint32_t sz = korb_split_size(body, KORB_SPLIT_BIG + 1, memo);
+        if (memo) { korb_split_memo_put(memo, body, sz); body->head.flags.split_sized = true; }
+        if (sz > KORB_SPLIT_BIG) korb_split_body(body, 0, memo);
+    }
     /* Registration must be cheap: HASH has no cache (see astro_node.c), so a
      * dedup scan here recomputes every registered body's subtree hash —
      * O(bodies²), ~0.26 s of the startup for the 1037-body prelude.  The

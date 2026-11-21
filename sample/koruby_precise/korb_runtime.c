@@ -17528,9 +17528,11 @@ korb_sdi_kind_call(const struct korb_vm *vm, uint32_t mid, uint32_t argc)
 uint8_t
 korb_sdi_kind(const struct korb_vm *vm, uint32_t mid, uint32_t argc)
 {
-    const char *const nm = korb_sym_name((struct korb_vm *)(uintptr_t)vm, mid);
+    struct korb_vm *const w = (struct korb_vm *)(uintptr_t)vm;
+    if (UNLIKELY(w->sdi_mid[1] == 0))                /* the first parse (before korb_sdi_init): the rows' names as symbols, once */
+        for (uint8_t k = 1; k < KORB_SDI_N; k++) w->sdi_mid[k] = korb_intern(w, korb_sdi_tab[k].name, (uint32_t)strlen(korb_sdi_tab[k].name));
     for (uint8_t k = 1; k < KORB_SDI_N; k++)
-        if ((argc == korb_sdi_tab[k].argc || korb_sdi_tab[k].argc == KORB_SDI_ANY_ARGC) && strcmp(nm, korb_sdi_tab[k].name) == 0) return k;
+        if (vm->sdi_mid[k] == mid && (argc == korb_sdi_tab[k].argc || korb_sdi_tab[k].argc == KORB_SDI_ANY_ARGC)) return k;
     return KORB_SDI_NONE;
 }
 const char *
