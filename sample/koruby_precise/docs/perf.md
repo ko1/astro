@@ -3,6 +3,22 @@
 本書は **どんな最適化を試したか** と **その結果** を一覧する。
 成功例だけでなく **見送ったもの** も同じ重みで記録する (再評価のために)。
 
+## 2026-11-21: 起動 `-e 'p 1'` の命令数 528M → 260M（preload あり）、305M → 212M（preload なし）
+
+内訳（base e131c5bb1、user 命令、preload あり）: prelude の parse 52M・transduce 113M・swap_in_cached_sds 160M・prelude の実行 28M・
+rubygems 158M（その中の読み込み時の cs_load 44M）。直したもの（commit 順、各段の前後は trials/2026-11-21-koruby-startup）:
+- 本体の分割（KORB_SPLIT_BIG）で子ごとに 3,001 ノードまで数え直していた（文の数 × 3000）。部分木の大きさを 1 本体の間だけ表に持つ。transduce 113 → 71M。
+- korb_sdi_kind / kp_note_backref_call / korb_reflect_owner_mid_p の strcmp の表引きをシンボルごとの印（vm->sym_memo）で 1 度に、
+  prism の定数 id → シンボルを parse の間だけ表に。transduce 71 → 52M。
+- code store の読み込みの間だけ HASH を覚える（astro_hash_memo_begin / end、07-14 の節の「(b) load-phase 限定 cache」）。
+  読み込みの間はノードを書き換えない（HASH が読むのは operand と sd_inl）。swap 160 → 51M、rubygems の cs_load 44 → 17M。
+- SD_ / _desc を dlsym ではなく store の .so の動的シンボル表から作った索引で引く。loader-only の束縛で pool を作らない（織り込みが記述子から埋める）。swap 51 → 22M。
+- 織り込みの .o を read(2) で読む、program の all.so が無ければ code_store/op を探さない（kernel 56 → 50M、openat 1,232 → 672）。
+
+code repo の本体の並び（5,751 本の HASH と名前）・swapped 3553・first 560/5416 は全段で同じ。時間（交互、load 7〜13）: task-clock 122〜133 → 77〜83 ms、
+--disable-gems 81〜86 → 51〜53 ms。optcarrot AOT 180 フレームは命令数 −2.4%（起動の分）、fps は負荷の幅の中。
+残り: prelude の parse + transduce 104M（全体の 4 割、snapshot が要る）、swap 22M、織り込み 14M、rubygems 94M。
+
 ## 2026-09-30: main に特異クラスができてトップレベル呼び出しが 2〜4 倍遅くなっていた（退行の修正）
 
 ruby-bench の fib が sp4 で koruby AOT 118 ms 対 YJIT 15 ms だったのが発端。bench/fib.rb の命令数を commit ごとに

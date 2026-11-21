@@ -3,6 +3,11 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-21 に入れたもの: 起動を速く（`-e 'p 1'` 528M → 260M 命令、preload あり）
+
+本体の分割の数え直し・parse の名前の表引き・code store の読み込みの HASH の辿り直しと dlsym・使わない本体の pool を削った。
+内訳と各段の数字は [perf.md](./perf.md) の 2026-11-21 の節、trials/2026-11-21-koruby-startup。
+
 ## 2026-11-20 に入れたもの: Fiber の切り替えでシグナルマスクに触らない
 
 swapcontext は切り替えのたびに rt_sigprocmask を出す（10 万往復で 20 万回、時間の約半分がカーネル）。x86_64 Linux では callee-saved レジスタ・rsp・
