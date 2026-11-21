@@ -650,8 +650,8 @@ NODE_DEF
 node_re_succ(CTX * restrict c, NODE * restrict n)
 {
     /* Reached end of pattern: record end of whole match and signal success. */
-    c->ends[0]  = c->pos;
-    c->valid[0] = true;
+    c->caps[0].end  = c->pos;
+    c->caps[0].valid = true;
     return MR_STOP;
 }
 
@@ -869,9 +869,9 @@ node_re_greedy_class_cap(CTX * restrict c, NODE * restrict n, uint64_t bm0, uint
     const uint64_t bm[4] = { bm0, bm1, bm2, bm3 };
 
     /* Save capture state for restore on fail. */
-    const size_t saved_cap_start = c->starts[cap_idx];
-    const size_t saved_cap_end   = c->ends[cap_idx];
-    const bool   saved_cap_valid = c->valid[cap_idx];
+    const size_t saved_cap_start = c->caps[cap_idx].start;
+    const size_t saved_cap_end   = c->caps[cap_idx].end;
+    const bool   saved_cap_valid = c->caps[cap_idx].valid;
 
     /* Forward scan. */
     size_t pos = start;
@@ -889,11 +889,11 @@ node_re_greedy_class_cap(CTX * restrict c, NODE * restrict n, uint64_t bm0, uint
     /* Backtrack with capture update. */
     for (;;) {
         if (count > 0) {
-            c->starts[cap_idx] = pos - 1;
-            c->ends[cap_idx]   = pos;
-            c->valid[cap_idx]  = true;
+            c->caps[cap_idx].start = pos - 1;
+            c->caps[cap_idx].end   = pos;
+            c->caps[cap_idx].valid  = true;
         } else {
-            c->valid[cap_idx]  = saved_cap_valid;
+            c->caps[cap_idx].valid  = saved_cap_valid;
         }
         c->pos = pos;
         const VALUE r = EVAL_ARG(c, next);
@@ -904,9 +904,9 @@ node_re_greedy_class_cap(CTX * restrict c, NODE * restrict n, uint64_t bm0, uint
         count--;
     }
     c->pos = start;
-    c->starts[cap_idx] = saved_cap_start;
-    c->ends[cap_idx]   = saved_cap_end;
-    c->valid[cap_idx]  = saved_cap_valid;
+    c->caps[cap_idx].start = saved_cap_start;
+    c->caps[cap_idx].end   = saved_cap_end;
+    c->caps[cap_idx].valid  = saved_cap_valid;
     return MR_FAIL;
 }
 
@@ -1314,8 +1314,8 @@ rep_capsig(const CTX *c)
 {
     uint64_t h = 1469598103934665603ULL;
     for (int g = 1; g <= c->n_groups && g < ASTROGRE_MAX_GROUPS; g++) {
-        h = (h ^ (c->valid[g] ? (uint64_t)c->starts[g] + 1 : 0)) * 1099511628211ULL;
-        h = (h ^ (c->valid[g] ? (uint64_t)c->ends[g] + 1 : 0)) * 1099511628211ULL;
+        h = (h ^ (c->caps[g].valid ? (uint64_t)c->caps[g].start + 1 : 0)) * 1099511628211ULL;
+        h = (h ^ (c->caps[g].valid ? (uint64_t)c->caps[g].end + 1 : 0)) * 1099511628211ULL;
     }
     return h;
 }
@@ -1478,13 +1478,13 @@ node_re_rep_cont(CTX * restrict c, NODE * restrict n)
 NODE_DEF
 node_re_cap_start(CTX * restrict c, NODE * restrict n, uint32_t idx, NODE *next)
 {
-    size_t saved_start = c->starts[idx];
-    bool   saved_valid = c->valid[idx];
-    c->starts[idx] = c->pos;
+    size_t saved_start = c->caps[idx].start;
+    bool   saved_valid = c->caps[idx].valid;
+    c->caps[idx].start = c->pos;
     VALUE r = EVAL_ARG(c, next);
     if (!r) {
-        c->starts[idx] = saved_start;
-        c->valid[idx]  = saved_valid;
+        c->caps[idx].start = saved_start;
+        c->caps[idx].valid  = saved_valid;
     }
     return r;
 }
@@ -1498,14 +1498,14 @@ node_re_cap_end(CTX * restrict c, NODE * restrict n, uint32_t idx, NODE *next)
      * is the absolute low address + margin (host-supplied for fibers). */
     char stack_marker;
     if ((uintptr_t)&stack_marker <= c->stack_base) { c->stack_overflow = true; c->stack_base = UINTPTR_MAX; return MR_FAIL; }
-    size_t saved_end   = c->ends[idx];
-    bool   saved_valid = c->valid[idx];
-    c->ends[idx]  = c->pos;
-    c->valid[idx] = true;
+    size_t saved_end   = c->caps[idx].end;
+    bool   saved_valid = c->caps[idx].valid;
+    c->caps[idx].end  = c->pos;
+    c->caps[idx].valid = true;
     VALUE r = EVAL_ARG(c, next);
     if (!r) {
-        c->ends[idx]  = saved_end;
-        c->valid[idx] = saved_valid;
+        c->caps[idx].end  = saved_end;
+        c->caps[idx].valid = saved_valid;
     }
     return r;
 }
@@ -1516,15 +1516,15 @@ node_re_cap_end(CTX * restrict c, NODE * restrict n, uint32_t idx, NODE *next)
 NODE_DEF
 node_re_cap_start_rec(CTX * restrict c, NODE * restrict n, uint32_t idx, NODE *next)
 {
-    size_t saved_start = c->starts[idx];
-    bool   saved_valid = c->valid[idx];
-    c->starts[idx] = c->pos;
-    c->open_cnt[idx]++;
+    size_t saved_start = c->caps[idx].start;
+    bool   saved_valid = c->caps[idx].valid;
+    c->caps[idx].start = c->pos;
+    c->rec[idx].open_cnt++;
     VALUE r = EVAL_ARG(c, next);
     if (!r) {
-        c->starts[idx] = saved_start;
-        c->valid[idx]  = saved_valid;
-        c->open_cnt[idx]--;
+        c->caps[idx].start = saved_start;
+        c->caps[idx].valid  = saved_valid;
+        c->rec[idx].open_cnt--;
     }
     return r;
 }
@@ -1534,19 +1534,19 @@ node_re_cap_end_rec(CTX * restrict c, NODE * restrict n, uint32_t idx, NODE *nex
 {
     char stack_marker;
     if ((uintptr_t)&stack_marker <= c->stack_base) { c->stack_overflow = true; c->stack_base = UINTPTR_MAX; return MR_FAIL; }
-    size_t saved_end   = c->ends[idx];
-    bool   saved_valid = c->valid[idx];
-    const uint16_t saved_lvl = c->cap_lvl[idx];
-    c->ends[idx]  = c->pos;
-    c->valid[idx] = true;
-    c->open_cnt[idx]--;
-    c->cap_lvl[idx] = (uint16_t)c->sub_depth;
+    size_t saved_end   = c->caps[idx].end;
+    bool   saved_valid = c->caps[idx].valid;
+    const uint16_t saved_lvl = c->rec[idx].cap_lvl;
+    c->caps[idx].end  = c->pos;
+    c->caps[idx].valid = true;
+    c->rec[idx].open_cnt--;
+    c->rec[idx].cap_lvl = (uint16_t)c->sub_depth;
     VALUE r = EVAL_ARG(c, next);
     if (!r) {
-        c->ends[idx]  = saved_end;
-        c->valid[idx] = saved_valid;
-        c->open_cnt[idx]++;
-        c->cap_lvl[idx] = saved_lvl;
+        c->caps[idx].end  = saved_end;
+        c->caps[idx].valid = saved_valid;
+        c->rec[idx].open_cnt++;
+        c->rec[idx].cap_lvl = saved_lvl;
     }
     return r;
 }
@@ -1650,9 +1650,9 @@ node_re_non_word_boundary(CTX * restrict c, NODE * restrict n, void *set, NODE *
 NODE_DEF
 node_re_backref(CTX * restrict c, NODE * restrict n, uint32_t idx, NODE *next)
 {
-    if (!c->valid[idx]) return MR_FAIL;
-    size_t s = c->starts[idx];
-    size_t e = c->ends[idx];
+    if (!c->caps[idx].valid) return MR_FAIL;
+    size_t s = c->caps[idx].start;
+    size_t e = c->caps[idx].end;
     size_t cap_len = e - s;
     if (c->case_insensitive && c->encoding == AGRE_ENC_UTF8) {   /* folded per character: the lengths may differ */
         const size_t m = agre_backref_ci_len(c->str + s, cap_len, c->str + c->pos, c->str_len - c->pos);
@@ -1687,13 +1687,13 @@ node_re_backref_lv(CTX * restrict c, NODE * restrict n, uint32_t idx, uint32_t l
     if (!c->sub_chains_n || target < 0) return MR_FAIL;   /* a level that does not exist */
     /* the capture as level `target` has it: the current one when that level closed it last, else the copy a call
      * took — the call `target` made (still running, for an outer level) or one that returned into it */
-    bool v = c->valid[idx];
-    size_t s = c->starts[idx], e = c->ends[idx];
-    if (lvl == 0 ? c->cap_lvl[idx] > c->sub_depth : (lvl < 0 || c->cap_lvl[idx] != target)) {
+    bool v = c->caps[idx].valid;
+    size_t s = c->caps[idx].start, e = c->caps[idx].end;
+    if (lvl == 0 ? c->rec[idx].cap_lvl > c->sub_depth : (lvl < 0 || c->rec[idx].cap_lvl != target)) {
         const struct sub_call_frame *fr = lvl < 0 ? c->sub_top : c->ret_top;
         while (fr && fr->depth != target + 1) fr = lvl < 0 ? fr->prev : fr->ret_prev;
-        if (!fr || !fr->snap_v) return MR_FAIL;
-        v = fr->snap_v[idx]; s = fr->snap_s[idx]; e = fr->snap_e[idx];
+        if (!fr || !fr->snap) return MR_FAIL;
+        v = fr->snap[idx].valid; s = fr->snap[idx].start; e = fr->snap[idx].end;
     }
     if (!v) return MR_FAIL;
     size_t cap_len = e - s;
@@ -1750,17 +1750,13 @@ node_re_neg_lookahead(CTX * restrict c, NODE * restrict n, NODE *body, NODE *nex
     /* Snapshot caps so the inner body can't leak captures on success
      * (which we treat as failure here). */
     const size_t ng = (size_t)c->n_groups + 1;   /* only the pattern's groups are live */
-    size_t st[ng], en[ng];
-    bool   vd[ng];
-    memcpy(st, c->starts, sizeof(st));
-    memcpy(en, c->ends,   sizeof(en));
-    memcpy(vd, c->valid,  sizeof(vd));
+    struct agre_cap *const snap = AGRE_SNAP(ng);
+    memcpy(snap, c->caps, ng * sizeof *snap);
 
     VALUE r = EVAL_ARG(c, body);
     c->pos = saved_pos;
-    memcpy(c->starts, st, sizeof(st));
-    memcpy(c->ends,   en, sizeof(en));
-    memcpy(c->valid,  vd, sizeof(vd));
+    memcpy(c->caps, snap, ng * sizeof *snap);
+    AGRE_SNAP_FREE(snap, ng);
     if (r) return MR_FAIL;
     return EVAL_ARG(c, next);
 }
@@ -1769,10 +1765,10 @@ node_re_neg_lookahead(CTX * restrict c, NODE * restrict n, NODE *body, NODE *nex
 NODE_DEF
 node_re_keep(CTX * restrict c, NODE * restrict n, NODE *next)
 {
-    const size_t saved = c->starts[0];
-    c->starts[0] = c->pos;
+    const size_t saved = c->caps[0].start;
+    c->caps[0].start = c->pos;
     const VALUE r = EVAL_ARG(c, next);
-    if (!r) c->starts[0] = saved;
+    if (!r) c->caps[0].start = saved;
     return r;
 }
 
@@ -1887,11 +1883,8 @@ node_re_absence(CTX * restrict c, NODE * restrict n, NODE *body, int32_t width, 
     const size_t start = c->pos;
     const size_t saved_target = c->lb_target;
     const size_t ng = (size_t)c->n_groups + 1;
-    size_t st[ng], en[ng];
-    bool   vd[ng];
-    memcpy(st, c->starts, sizeof(st));
-    memcpy(en, c->ends,   sizeof(en));
-    memcpy(vd, c->valid,  sizeof(vd));
+    struct agre_cap *const snap = AGRE_SNAP(ng);
+    memcpy(snap, c->caps, ng * sizeof *snap);
     size_t emax = 0;
     bool any = false;
     for (size_t e = start; ; e++) {
@@ -1901,9 +1894,7 @@ node_re_absence(CTX * restrict c, NODE * restrict n, NODE *body, int32_t width, 
             if (width < 0 || e - i == (size_t)width) {
                 c->pos = i;
                 hit = EVAL_ARG(c, body) != 0;
-                memcpy(c->starts, st, sizeof(st));
-                memcpy(c->ends,   en, sizeof(en));
-                memcpy(c->valid,  vd, sizeof(vd));
+                memcpy(c->caps, snap, ng * sizeof *snap);
                 if (hit) break;
             }
             if (i == start || (width >= 0 && e - i >= (size_t)width)) break;
@@ -1913,6 +1904,7 @@ node_re_absence(CTX * restrict c, NODE * restrict n, NODE *body, int32_t width, 
         if (e == c->str_len) break;
     }
     c->lb_target = saved_target;
+    AGRE_SNAP_FREE(snap, ng);
     if (!any) { c->pos = start; return MR_FAIL; }
     for (size_t cur = emax; ; cur--) {
         c->pos = cur;
@@ -1931,7 +1923,7 @@ node_re_conditional(CTX * restrict c, NODE * restrict n, uint32_t idx, NODE *yes
     /* Dispatch the picked chain via EVAL_ARG (rather than via a
      * NODE *target local) so the SD specialiser can constant-fold
      * each branch's dispatcher into a direct call to its inlined SD. */
-    if (idx <= (uint32_t)c->n_groups && c->valid[idx])
+    if (idx <= (uint32_t)c->n_groups && c->caps[idx].valid)
         return EVAL_ARG(c, yes_chain);
     else
         return EVAL_ARG(c, no_chain);
@@ -1958,17 +1950,13 @@ node_re_subroutine_call(CTX * restrict c, NODE * restrict n, uint32_t idx, NODE 
     f.return_to = outer_next;
     f.prev      = c->sub_top;
     f.idx       = idx;
-    f.restore   = c->open_cnt[idx] != 0;
-    f.saved_start = c->starts[idx];
-    f.snap_s = NULL; f.snap_e = NULL; f.snap_v = NULL; f.ret_prev = NULL;
+    f.restore   = c->rec[idx].open_cnt != 0;
+    f.saved_start = c->caps[idx].start;
+    f.ret_prev = NULL;
     const size_t ng = (size_t)c->n_groups + 1;
-    size_t *const ss = snap ? __builtin_alloca(ng * sizeof(size_t) * 2 + ng) : NULL;
-    if (ss) {                                         /* this level's captures, for `\k<name-0>` after the call */
-        memcpy(ss, c->starts, ng * sizeof(size_t));
-        memcpy(ss + ng, c->ends, ng * sizeof(size_t));
-        memcpy((bool *)(ss + 2 * ng), c->valid, ng);
-        f.snap_s = ss; f.snap_e = ss + ng; f.snap_v = (const bool *)(ss + 2 * ng);
-    }
+    struct agre_cap *const ss = snap ? AGRE_SNAP(ng) : NULL;   /* this level's captures, for `\k<name-0>` after the call */
+    if (ss) memcpy(ss, c->caps, ng * sizeof *ss);
+    f.snap = ss;
     c->sub_top  = &f;
     c->sub_depth++;
     f.depth = c->sub_depth;
@@ -1977,6 +1965,7 @@ node_re_subroutine_call(CTX * restrict c, NODE * restrict n, uint32_t idx, NODE 
 
     c->sub_top = f.prev;
     c->sub_depth--;
+    if (ss) AGRE_SNAP_FREE(ss, ng);
     return r;
 }
 
@@ -1990,12 +1979,12 @@ node_re_sub_return(CTX * restrict c, NODE * restrict n)
     c->sub_top = f->prev;
     c->sub_depth--;
     size_t inner = 0;
-    if (f->restore) { inner = c->starts[f->idx]; c->starts[f->idx] = f->saved_start; }
+    if (f->restore) { inner = c->caps[f->idx].start; c->caps[f->idx].start = f->saved_start; }
     f->ret_prev = c->ret_top;                         /* returned into its continuation (node_re_backref_lv0) */
     c->ret_top = f;
     const VALUE r = EVAL(c, f->return_to);
     c->ret_top = f->ret_prev;
-    if (!r && f->restore) c->starts[f->idx] = inner;
+    if (!r && f->restore) c->caps[f->idx].start = inner;
     c->sub_top = f;
     c->sub_depth++;
     return r;

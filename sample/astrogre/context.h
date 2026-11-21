@@ -26,8 +26,12 @@
 /* Grapheme cluster segmentation — node_re_grapheme (`\X`). */
 #include "unicode_grapheme.h"
 
-/* Maximum number of capturing groups (including \0 = whole match). */
-#define ASTROGRE_MAX_GROUPS 256
+/* capturing groups a pattern may have, \0 included (Onigmo's ONIG_MAX_CAPTURE_NUM 32767, + 1) */
+#define ASTROGRE_MAX_GROUPS 32768
+/* the groups astrogre_match_t holds; astrogre_search_spans reports any number */
+#define ASTROGRE_MATCH_INLINE 256
+/* up to this many groups a search keeps its captures (and their snapshots) on the C stack, more on the heap */
+#define AGRE_CAPS_STACK 192
 
 /* Match-result type returned by EVAL.  Width matters: the framework's
  * SPECIALIZE emits `(VALUE)<n>ULL` for uint64_t fields (class bitmaps),
@@ -69,6 +73,12 @@ typedef enum {
     AGRE_ENC_UTF8  = 1,
 } agre_encoding_t;
 
+/* One capture group's state during a search. */
+struct agre_cap { size_t start, end; bool valid; };
+/* Per group, kept only when the pattern has subroutine calls: entered-but-not-ended instances, and the call depth
+ * the group last closed at (_rec captures). */
+struct agre_rec { uint16_t open_cnt, cap_lvl; };
+
 /* Stack frame for a `\g<…>` subroutine call in flight. */
 struct sub_call_frame {
     struct Node *return_to;
@@ -81,8 +91,7 @@ struct sub_call_frame {
     /* `\k<name-0>` patterns only: the captures as the call found them (this level's), the call's depth, and
      * the chain of calls that returned into the continuation running now (node_re_backref_lv0) */
     int depth;
-    const size_t *snap_s, *snap_e;
-    const bool *snap_v;
+    const struct agre_cap *snap;
     struct sub_call_frame *ret_prev;
 };
 
@@ -128,14 +137,8 @@ typedef struct CTX_struct {
      * `\G` matches against.  Stays fixed for the lifetime of one search. */
     size_t scan_start;
 
-    /* Capture state.  Index 0 is the whole match. */
-    size_t starts[ASTROGRE_MAX_GROUPS];
-    size_t ends[ASTROGRE_MAX_GROUPS];
-    bool   valid[ASTROGRE_MAX_GROUPS];
     int    n_groups;
-    /* entered-but-not-ended instances per group; kept only when the pattern has
-     * subroutine calls (sub_chains_n != 0) */
-    uint16_t open_cnt[ASTROGRE_MAX_GROUPS];
+    struct agre_rec *rec;   /* n_groups + 1 entries after caps[] when the pattern has subroutine calls, else unused */
 
     /* Repetition stack. */
     struct rep_frame *rep_top;
@@ -158,7 +161,6 @@ typedef struct CTX_struct {
     struct sub_call_frame *sub_top;
     int           sub_depth;
     struct sub_call_frame *ret_top;     /* calls whose continuation is running (innermost first) */
-    uint16_t      cap_lvl[ASTROGRE_MAX_GROUPS];   /* the call depth each group last closed at (_rec captures) */
     uintptr_t     stack_base;
     size_t        stack_limit;
 
@@ -204,7 +206,19 @@ typedef struct CTX_struct {
     bool timed_out;         /* valid only while agre_timeout_ns != 0 (armed per search) */
     uint64_t deadline_ns;
     size_t bt_next;     /* backtrack_count past which agre_bt_slow runs (memo / deadline) */
+    /* Capture state, n_groups + 1 entries.  Index 0 is the whole match. */
+    struct agre_cap caps[];
 } CTX;
+
+/* A CTX with room for the captures of `ng` groups (\0 included) and, with `rec`, their struct agre_rec */
+static inline size_t agre_ctx_size(const size_t ng, const bool rec) {
+    return sizeof(CTX) + ng * sizeof(struct agre_cap) + (rec ? ng * sizeof(struct agre_rec) : 0);
+}
+static inline void *agre_xmalloc(const size_t n) { void *const p = malloc(n); if (!p) abort(); return p; }
+/* room for a copy of `ng` captures, freed with AGRE_SNAP_FREE in the same function */
+#define AGRE_SNAP(ng) ((struct agre_cap *)((ng) <= AGRE_CAPS_STACK ? __builtin_alloca((ng) * sizeof(struct agre_cap)) \
+                                                                 : agre_xmalloc((ng) * sizeof(struct agre_cap))))
+#define AGRE_SNAP_FREE(p, ng) do { if ((ng) > AGRE_CAPS_STACK) free(p); } while (0)
 
 /* astrogre_set_timeout's limit (0 = none).  No Ruby runs inside a search, so it
  * cannot change mid-search: non-zero means this search's deadline is armed. */
@@ -219,11 +233,9 @@ static inline void astrogre_bt_next(CTX *const c) {
     c->bt_next = nx;
 }
 
-/* Reset the capture flags before a match attempt.  A fixed 32-byte clear
- * compiles to two stores; only a pattern with more groups pays a memset call. */
+/* Reset the capture flags before a match attempt. */
 static inline void agre_clear_valid(CTX *const c) {
-    if (c->n_groups < 32) memset(c->valid, 0, 32);
-    else memset(c->valid, 0, (size_t)c->n_groups + 1);
+    for (int i = 0; i <= c->n_groups; i++) c->caps[i].valid = false;
 }
 
 /* The memo key (id, pos) omits rep counters, so it is only sound while every

@@ -17,13 +17,14 @@
 #include "../astrogre/context.h"   /* ASTROGRE_MAX_GROUPS, astrogre_match_t via parse.h */
 #include "../astrogre/parse.h"
 
-/* Match result handed back to koruby.  Byte offsets into the whole subject;
- * starts[i]/ends[i] == -1 for a group that did not participate. */
+/* Match result handed back to koruby (korb_re_match_t's head).  Byte offsets into the whole subject;
+ * starts[i]/ends[i] == -1 for a group that did not participate.  room for `cap` groups; a pattern with more gets a
+ * malloc'd block here (heap, replacing any earlier one), which koruby frees. */
 typedef struct koruby_re_match {
     int  matched;
     int  n_groups;                       /* capture groups excluding group 0 */
-    long starts[ASTROGRE_MAX_GROUPS];
-    long ends[ASTROGRE_MAX_GROUPS];
+    long *starts, *ends, *heap;
+    unsigned cap;
 } koruby_re_match;
 
 /* ---- compiled-pattern cache (direct-mapped, source+flags keyed) ---------- */
@@ -85,25 +86,18 @@ static astrogre_pattern *kre_get(const char *pat, size_t patlen, unsigned flags)
 }
 /* Run `p` over str[start..] into *out (the body of koruby_re_exec). */
 static int kre_run(astrogre_pattern *p, const char *str, size_t slen, size_t start, koruby_re_match *out, const uintptr_t floor) {
-    astrogre_match_t m;
-    m.matched = false; m.n_groups = 0;
-    m.overflow = false;
-    bool ok = astrogre_search_from_floor(p, str, slen, start, &m, floor);
-    /* Honest failure: the engine bailed on a branch at the C-stack floor and
-     * never found a match elsewhere.  Report -2 so the host raises RegexpError
-     * rather than passing off a stack-overflow as a real "no match". */
-    if (!ok && m.overflow) return m.timeout ? -5 : -2;   /* -5: past Regexp.timeout */
-    if (!ok) { if (out) { out->matched = 0; out->n_groups = 0; } return 0; }
-    if (out) {
-        out->matched = 1;
-        out->n_groups = m.n_groups;
-        int ng = m.n_groups < ASTROGRE_MAX_GROUPS ? m.n_groups : ASTROGRE_MAX_GROUPS - 1;
-        for (int i = 0; i <= ng; i++) {
-            if (m.valid[i]) { out->starts[i] = (long)m.starts[i]; out->ends[i] = (long)m.ends[i]; }
-            else            { out->starts[i] = -1; out->ends[i] = -1; }
-        }
+    const unsigned ng = (unsigned)p->n_groups + 1;
+    if (out && UNLIKELY(ng > out->cap)) {
+        long *const h = malloc(2 * (size_t)ng * sizeof(long));
+        if (h == NULL) return -2;
+        free(out->heap);
+        out->heap = out->starts = h; out->ends = h + ng; out->cap = ng;
     }
-    return 1;
+    /* -2: the engine bailed on a branch at the C-stack floor and never found a match elsewhere, so the host raises
+     * RegexpError rather than passing that off as "no match"; -5: past Regexp.timeout */
+    const int rc = astrogre_search_spans(p, str, slen, start, floor, out ? out->starts : NULL, out ? out->ends : NULL);
+    if (out && rc >= 0) { out->matched = rc; out->n_groups = rc ? p->n_groups : 0; }
+    return rc;
 }
 /* A handle (cache slot + its generation) for `pat`/`flags`, so a Regexp object can run its
  * compiled pattern without re-hashing or memcmp'ing the source per match.  0 ok, -1 compile error. */

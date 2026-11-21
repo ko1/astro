@@ -156,12 +156,16 @@ static __attribute__((cold, noinline)) void agre_arm_deadline(CTX *c) {
     astrogre_bt_next(c);
 }
 
-/* EXPERIMENT REFLOOR: the search with the C-stack floor handed in (0 = this thread's own): a host that knows the
- * floor of the stack it runs on passes it per call, instead of a thread-local write before and a read here. */
-bool
-astrogre_search_from_floor(astrogre_pattern *p, const char *str, size_t len,
-                           size_t start_from, astrogre_match_t *out, uintptr_t floor)
+/* The search; the captures go to `out` (up to ASTROGRE_MATCH_INLINE groups) and/or to ls / le (all of them, -1 for a
+ * group that did not take part).  *ovf: the C-stack guard cut a branch and there is no match, *tmo: that was the timeout. */
+static inline __attribute__((always_inline)) bool
+agre_search(astrogre_pattern *p, const char *str, size_t len, size_t start_from, uintptr_t floor,
+            astrogre_match_t *out, long *const ls, long *const le, bool *const ovf, bool *const tmo)
 {
+    const size_t ng = (size_t)p->n_groups + 1;
+    const size_t csz = agre_ctx_size(ng, p->sub_chains_n != 0);
+    _Alignas(CTX) char cbuf[sizeof(CTX) + AGRE_CAPS_STACK * (sizeof(struct agre_cap) + sizeof(struct agre_rec))];
+    CTX *const cp = ng <= AGRE_CAPS_STACK ? (CTX *)cbuf : agre_xmalloc(csz);
     /* Explicit field init.  CTX = {0} would zero ~600 bytes per call
      * (mainly the 32-entry capture arrays); but starts[]/ends[] are
      * only read after valid[] is true, and valid[] is reset by
@@ -169,26 +173,26 @@ astrogre_search_from_floor(astrogre_pattern *p, const char *str, size_t len,
      * also reset there.  So skipping the bulk zero is safe AND saves
      * ~50 ns / call — measurable on grep -c paths that call search_from
      * once per matching line. */
-    CTX c;
-    c.str = (const uint8_t *)str;
-    c.str_len = len;
-    c.case_insensitive = p->case_insensitive;
-    c.multiline = p->multiline;
-    c.encoding = p->encoding;
-    c.n_groups = p->n_groups;
-    c.rep_cont_sentinel = astrogre_rep_cont_singleton();
-    c.pos = start_from;
-    c.scan_start = start_from;
-    c.rep_top = NULL;
-    c.sub_chains   = p->sub_chains;
-    c.sub_chains_n = p->sub_chains_n;
-    c.sub_top      = NULL;
-    c.ret_top      = NULL;
-    if (p->sub_chains_n) { memset(c.open_cnt, 0, sizeof c.open_cnt); memset(c.cap_lvl, 0, sizeof c.cap_lvl); }
-    c.sub_depth    = 0;
-    c.stack_base  = floor ? floor : astrogre_stack_floor();   /* absolute low address the guard must not cross */
-    c.stack_limit = 0;                        /* unused now (guard compares against stack_base directly) */
-    c.stack_overflow = false;                 /* set by the floor guard; surfaced via out->overflow */
+    cp->str = (const uint8_t *)str;
+    cp->str_len = len;
+    cp->case_insensitive = p->case_insensitive;
+    cp->multiline = p->multiline;
+    cp->encoding = p->encoding;
+    cp->n_groups = p->n_groups;
+    cp->rep_cont_sentinel = astrogre_rep_cont_singleton();
+    cp->pos = start_from;
+    cp->scan_start = start_from;
+    cp->rep_top = NULL;
+    cp->sub_chains   = p->sub_chains;
+    cp->sub_chains_n = p->sub_chains_n;
+    cp->sub_top      = NULL;
+    cp->ret_top      = NULL;
+    cp->rec = p->sub_chains_n ? (struct agre_rec *)(cp->caps + ng) : NULL;
+    if (p->sub_chains_n) memset(cp->rec, 0, ng * sizeof *cp->rec);
+    cp->sub_depth    = 0;
+    cp->stack_base  = floor ? floor : astrogre_stack_floor();   /* absolute low address the guard must not cross */
+    cp->stack_limit = 0;                        /* unused now (guard compares against stack_base directly) */
+    cp->stack_overflow = false;                 /* set by the floor guard; surfaced via out->overflow */
 
     /* MatchCache state.  Allocated lazily by node_re_alt /
      * node_re_rep_cont once backtrack_count exceeds memo_threshold.
@@ -200,35 +204,35 @@ astrogre_search_from_floor(astrogre_pattern *p, const char *str, size_t len,
      * Keeping the threshold proportional to n_branches avoids paying
      * memory on patterns that just have a lot of branches but each
      * fails quickly (alt-3-of-literals on long input etc.). */
-    c.memo            = NULL;
-    c.n_branches      = p->n_branches;
-    c.backtrack_count = 0;
-    c.memo_threshold  = (size_t)len * (size_t)(p->n_branches > 0 ? p->n_branches : 1);
-    c.memo_eligible   = p->memo_eligible;
-    c.bt_next = c.memo_threshold;   /* agre_bt_slow settles n_branches == 0 the first time */
-    if (UNLIKELY(agre_timeout_ns != 0)) agre_arm_deadline(&c);   /* else deadline_ns / timed_out stay unread */
+    cp->memo            = NULL;
+    cp->n_branches      = p->n_branches;
+    cp->backtrack_count = 0;
+    cp->memo_threshold  = (size_t)len * (size_t)(p->n_branches > 0 ? p->n_branches : 1);
+    cp->memo_eligible   = p->memo_eligible;
+    cp->bt_next = cp->memo_threshold;   /* agre_bt_slow settles n_branches == 0 the first time */
+    if (UNLIKELY(agre_timeout_ns != 0)) agre_arm_deadline(cp);   /* else deadline_ns / timed_out stay unread */
 
-    bool r = (bool)EVAL(&c, p->root);
+    bool r = (bool)EVAL(cp, p->root);
 
     /* The floor guard cut some path, so r may be a lower-priority match (or a
      * false "no match"): redo the whole search on a big dedicated stack. */
-    if (c.stack_overflow && !(agre_timeout_ns != 0 && c.timed_out) && !agre_on_alt_stack) {
+    if (cp->stack_overflow && !(agre_timeout_ns != 0 && cp->timed_out) && !agre_on_alt_stack) {
         uintptr_t alt_floor;
         char *const alt = agre_alt_stack(&alt_floor);
         if (alt) {
-            if (c.memo) free(c.memo);
-            c.memo = NULL;
-            c.backtrack_count = 0;
-            astrogre_bt_next(&c);
-            c.pos = start_from;
-            c.rep_top = NULL;
-            c.sub_top = NULL;
-            c.ret_top = NULL;
-            c.sub_depth = 0;
-            if (p->sub_chains_n) { memset(c.open_cnt, 0, sizeof c.open_cnt); memset(c.cap_lvl, 0, sizeof c.cap_lvl); }
-            c.stack_base = alt_floor;
-            c.stack_overflow = false;
-            r = agre_eval_on_alt_stack(alt, &c, p->root);
+            if (cp->memo) free(cp->memo);
+            cp->memo = NULL;
+            cp->backtrack_count = 0;
+            astrogre_bt_next(cp);
+            cp->pos = start_from;
+            cp->rep_top = NULL;
+            cp->sub_top = NULL;
+            cp->ret_top = NULL;
+            cp->sub_depth = 0;
+            if (p->sub_chains_n) memset(cp->rec, 0, ng * sizeof *cp->rec);
+            cp->stack_base = alt_floor;
+            cp->stack_overflow = false;
+            r = agre_eval_on_alt_stack(alt, cp, p->root);
         }
     }
 
@@ -240,32 +244,59 @@ astrogre_search_from_floor(astrogre_pattern *p, const char *str, size_t len,
     if (memo_debug < 0) memo_debug = (getenv("ASTROGRE_MEMO_DEBUG") != NULL);
     if (memo_debug) {
         fprintf(stderr, "[memo] eligible=%d n_branches=%d backtracks=%zu memo_alloc=%s\n",
-                p->memo_eligible, p->n_branches, c.backtrack_count,
-                c.memo ? "yes" : "no");
+                p->memo_eligible, p->n_branches, cp->backtrack_count,
+                cp->memo ? "yes" : "no");
     }
-    if (c.memo) free(c.memo);
+    if (cp->memo) free(cp->memo);
 
+    /* A floor-guard abort only counts as an "overflow" outcome when no
+     * other branch found a match — a successful match is the truth. */
+    *ovf = !r && cp->stack_overflow;
+    *tmo = *ovf && agre_timeout_ns != 0 && cp->timed_out;
+    if (r && ls) {
+        for (size_t i = 0; i < ng; i++) {
+            if (cp->caps[i].valid) { ls[i] = (long)cp->caps[i].start; le[i] = (long)cp->caps[i].end; }
+            else ls[i] = le[i] = -1;
+        }
+    }
     if (out) {
         out->matched = r;
-        /* A floor-guard abort only counts as an "overflow" outcome when no
-         * other branch found a match — a successful match is the truth. */
-        out->overflow = (!r && c.stack_overflow);
-        if (UNLIKELY(out->overflow)) out->timeout = agre_timeout_ns != 0 && c.timed_out;
+        out->overflow = *ovf;
+        if (UNLIKELY(out->overflow)) out->timeout = *tmo;
         if (r) {
-            out->n_groups = p->n_groups;
+            out->n_groups = p->n_groups < ASTROGRE_MATCH_INLINE ? p->n_groups : ASTROGRE_MATCH_INLINE - 1;
             /* Only copy slots that node_grep_search actually marked
              * valid.  Entries past n_groups are left as they were:
              * readers stop at n_groups. */
-            for (int i = 0; i <= p->n_groups; i++) {
-                out->valid[i] = c.valid[i];
-                if (c.valid[i]) {
-                    out->starts[i] = c.starts[i];
-                    out->ends[i]   = c.ends[i];
+            for (int i = 0; i <= out->n_groups; i++) {
+                out->valid[i] = cp->caps[i].valid;
+                if (cp->caps[i].valid) {
+                    out->starts[i] = cp->caps[i].start;
+                    out->ends[i]   = cp->caps[i].end;
                 }
             }
         }
     }
+    if (ng > AGRE_CAPS_STACK) free(cp);
     return r;
+}
+
+/* EXPERIMENT REFLOOR: the search with the C-stack floor handed in (0 = this thread's own): a host that knows the
+ * floor of the stack it runs on passes it per call, instead of a thread-local write before and a read here. */
+bool
+astrogre_search_from_floor(astrogre_pattern *p, const char *str, size_t len,
+                           size_t start_from, astrogre_match_t *out, uintptr_t floor)
+{
+    bool ovf, tmo;
+    return agre_search(p, str, len, start_from, floor, out, NULL, NULL, &ovf, &tmo);
+}
+
+int
+astrogre_search_spans(astrogre_pattern *p, const char *str, size_t len, size_t start_from, uintptr_t floor, long *starts, long *ends)
+{
+    bool ovf, tmo;
+    if (agre_search(p, str, len, start_from, floor, NULL, starts, ends, &ovf, &tmo)) return 1;
+    return ovf ? (tmo ? -5 : -2) : 0;
 }
 
 bool

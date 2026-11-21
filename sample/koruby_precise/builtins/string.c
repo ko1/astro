@@ -2974,13 +2974,13 @@ static RESULT korb_m_str_ascii_only(CTX *c, korb_value *slots, korb_ref self, ko
  * sets $~ like Regexp#match. */
 static RESULT korb_str_partition_re(CTX *c, korb_value *slots, korb_ref self, korb_value re, bool reverse) {
     slots[0] = re;                                     /* root the regexp */
-    korb_re_match_t m, last; last.matched = 0;
+    KORB_RE_MATCH(m); KORB_RE_MATCH(last); last.matched = 0;
     size_t start = 0;
     for (;;) {
         RESULT rr = korb_re_run(c, slots + 1, slots[0], KORB_REF_GET(self), start, &m);
         if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
         if (rr.value != KORB_TRUE || !m.matched) break;
-        last = m; last.matched = 1;
+        korb_re_match_copy(&last, &m); last.matched = 1;
         if (!reverse) break;
         const KorbString *const s = VAL2STR(KORB_REF_GET(self));   /* one char on: later overlapping matches must win */
         start = (size_t)m.starts[0] + ((size_t)m.starts[0] < s->len
@@ -3269,7 +3269,7 @@ static RESULT korb_m_str_start_with(CTX *c, korb_value *slots, korb_ref self, ko
     for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++) {
         korb_value pv = KORB_SLICE_GET(a, i);
         if (KORB_REGEXP_P(pv)) {                          /* Regexp prefix: matches iff it anchors at byte 0 */
-            korb_re_match_t m;
+            KORB_RE_MATCH(m);
             slots[1] = pv;
             RESULT rr = korb_re_run(c, slots + 2, pv, KORB_REF_GET(self), 0, &m);
             if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;

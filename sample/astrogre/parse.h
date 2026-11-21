@@ -87,10 +87,10 @@ void astrogre_own(void *ptr);
 /* Match result (filled by astrogre_search / astrogre_search_from). */
 typedef struct astrogre_match {
     bool matched;
-    size_t starts[ASTROGRE_MAX_GROUPS];
-    size_t ends[ASTROGRE_MAX_GROUPS];
-    bool   valid[ASTROGRE_MAX_GROUPS];
-    int    n_groups;
+    size_t starts[ASTROGRE_MATCH_INLINE];
+    size_t ends[ASTROGRE_MATCH_INLINE];
+    bool   valid[ASTROGRE_MATCH_INLINE];
+    int    n_groups;     /* at most ASTROGRE_MATCH_INLINE - 1: the groups past it are not reported here (astrogre_search_spans) */
     /* True when the match ended without success AND a stack-floor guard
      * aborted at least one branch.  The result is then not a trustworthy
      * "no match": the host should raise (RegexpError) rather than return
@@ -112,6 +112,9 @@ bool astrogre_search(astrogre_pattern *p, const char *str, size_t len, astrogre_
  * zero-width matches. */
 bool astrogre_search_from(astrogre_pattern *p, const char *str, size_t len, size_t start_from, astrogre_match_t *out);
 /* the same with the C-stack floor of the calling stack (0 = astrogre_set_stack_floor's / this thread's) */
+/* The search with the captures as byte offsets into starts[] / ends[] (-1: the group did not take part), n_groups + 1
+ * entries of each.  1 match, 0 no match, -2 the C-stack guard cut a branch (no trustworthy answer), -5 past the timeout. */
+int astrogre_search_spans(astrogre_pattern *p, const char *str, size_t len, size_t start_from, uintptr_t floor, long *starts, long *ends);
 bool astrogre_search_from_floor(astrogre_pattern *p, const char *str, size_t len, size_t start_from, astrogre_match_t *out, uintptr_t floor);
 /* Host-supplied C-stack floor for the \g<> recursion guard (fiber-aware). */
 void astrogre_set_stack_floor(uintptr_t floor);

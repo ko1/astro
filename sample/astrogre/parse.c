@@ -1524,7 +1524,7 @@ static ire_node_t *parse_atom(re_parser_t *q) {
 
         int idx = 0;
         if (capture) {
-            if (q->n_groups + 1 >= ASTROGRE_MAX_GROUPS) { re_error(q, "too many capture groups"); return NULL; }
+            if (q->n_groups + 1 >= ASTROGRE_MAX_GROUPS) { re_error(q, "too many capture groups are specified"); return NULL; }
             idx = ++q->n_groups;
             if (pending_name_start) {
                 re_register_name(q, pending_name_start,
@@ -3778,19 +3778,19 @@ astrogre_pattern_count_lines(astrogre_pattern *p, const char *str, size_t len)
         astro_cs_load(cont, NULL);
     }
 
-    CTX c;
-    c.str = (const uint8_t *)str;
-    c.str_len = len;
-    c.pos = 0;
-    c.case_insensitive = p->case_insensitive;
-    c.multiline = p->multiline;
-    c.encoding = p->encoding;
-    c.n_groups = p->n_groups;
-    c.rep_top = NULL;
-    c.rep_cont_sentinel = NULL;
-    c.count_result = 0;
-    EVAL(&c, p->count_lines_root);
-    return c.count_result;
+    CTX *const c = __builtin_alloca(agre_ctx_size(1, false));   /* a pure literal: \0 only */
+    c->str = (const uint8_t *)str;
+    c->str_len = len;
+    c->pos = 0;
+    c->case_insensitive = p->case_insensitive;
+    c->multiline = p->multiline;
+    c->encoding = p->encoding;
+    c->n_groups = p->n_groups;
+    c->rep_top = NULL;
+    c->rep_cont_sentinel = NULL;
+    c->count_result = 0;
+    EVAL(c, p->count_lines_root);
+    return c->count_result;
 }
 
 long
@@ -3826,23 +3826,23 @@ astrogre_pattern_print_lines(astrogre_pattern *p, const char *str, size_t len,
         astro_cs_load(cont, NULL);
     }
 
-    CTX c;
-    c.str = (const uint8_t *)str;
-    c.str_len = len;
-    c.pos = 0;
-    c.case_insensitive = p->case_insensitive;
-    c.multiline = p->multiline;
-    c.encoding = p->encoding;
-    c.n_groups = p->n_groups;
-    c.rep_top = NULL;
-    c.rep_cont_sentinel = NULL;
-    c.count_result = 0;
-    c.fname = fname;
-    c.out = out;
-    c.lineno = 0;
-    c.lineno_pos = 0;
-    EVAL(&c, p->print_lines_root);
-    return c.count_result;
+    CTX *const c = __builtin_alloca(agre_ctx_size(1, false));   /* a pure literal: \0 only */
+    c->str = (const uint8_t *)str;
+    c->str_len = len;
+    c->pos = 0;
+    c->case_insensitive = p->case_insensitive;
+    c->multiline = p->multiline;
+    c->encoding = p->encoding;
+    c->n_groups = p->n_groups;
+    c->rep_top = NULL;
+    c->rep_cont_sentinel = NULL;
+    c->count_result = 0;
+    c->fname = fname;
+    c->out = out;
+    c->lineno = 0;
+    c->lineno_pos = 0;
+    EVAL(c, p->print_lines_root);
+    return c->count_result;
 }
 
 void

@@ -36,6 +36,31 @@ Fiber.new のたびに値のスタック（2 MB）と C のスタックを mmap 
 `K.new.instance_eval("@@c")` が K の @@c を返していた（CRuby はトップレベルから呼べば RuntimeError、メソッドの中から呼べばそのメソッドのクラス）。
 受け手の特異クラスは @@ の scope にならないので、呼び出し側の字句のクラスを使う。23 形中 20 が一致（残りは todo.md）。試験 t/hand/instance_eval_str_cvar_1120.rb。
 
+## 2026-11-21 に入れたもの: Time の年と秒に大きさの上限が無い
+
+`Time.utc(2**31 - 1, 3, 4)` から年月日が壊れていた（年 219250468、to_i が int64 の最大）。CRuby は年も秒も任意の Integer。
+- 秒は 128 bit で正確に扱う（korb_time_sec128。2**53 を超えると double の @__t の横に整数の @__s を持つ形は前から。今は作る所すべてが付ける:
+  Time.utc / local / new / at / + / - / round / getutc / getlocal）。上限は 2**126 秒（年でおよそ 2.7e30）。
+- 暦: libc が年を int で扱えない所だけ、瞬間を 400 年（146097 日 = ちょうど週の整数倍）単位でずらして libc に渡し、ずらした周期の数を年に
+  足し戻す（korb_tm128 / korb_time_civil）。ずらす先は、未来は 2400 年から（今の夏時間の規則）、過去は 1000 年から（LMT）。CRuby の外挿と同じ
+  結果になる。libc が扱える間（年が int に入る間）は libc のまま（glibc は西暦 20 億年の 7 月を EST にする。CRuby も同じ）。
+- 年を出す所（year / to_a / inspect / to_s / strftime の %Y %C %G %g %s / Marshal）は 128 bit の年から。
+- ついでに: glibc が 1〜999 年の %C を 2 桁に埋めない（CRuby は "09"）、%EC / %EY などの E / O 修飾も同じ道を通す。Bignum を含む Rational の
+  Time.at が小数部を落としていた。
+- test_time 10 → 2 件（残りは %N の 10 桁目以降・memsize）、test_time_tz の test_america_los_angeles が通る。試験 t/hand/time_wide_1121.rb
+  （年 2**31 前後 / 10**12 / 2**64 / 2**100 / 負の年、ローカル時刻は America/New_York）。trials/2026-11-21-koruby-time-wide。
+
+## 2026-11-21 に入れたもの: 捕獲グループの上限を Onigmo と同じ 32767 に
+
+astrogre の照合の作業領域（CTX）の捕獲の配列が 256 個固定だった。1 グループ 1 つの構造体（start / end / valid）を CTX の末尾に可変長で並べ、
+サブルーチン呼び出しにだけ要る数（open_cnt / cap_lvl）は別の配列にした。192 グループまでは CTX をスタックの固定の大きさの領域に置き
+（前の固定の CTX と同じくらい）、それより多いとヒープ。先読み・否定先読み・absence・`g<>` の捕獲の写しも同じ線で分ける。
+結果は astrogre_search_spans が koruby の形（-1 = 参加していない）で直接書く。koruby の照合結果は 256 グループまで手元、多いときだけ
+ブリッジが確保した領域（スコープを抜けるときに __attribute__((cleanup)) で解放）。上限の文言は CRuby の "too many capture groups are specified"。
+命令数（手元 perf stat、同じ木で前後を作った 3 回ずつ）: グループなし −0.3%、2 グループ −1.2%、8 グループ −4.3%、先読み −4.7%、gsub −2.0%、
+scan −0.9%（最初の版は大きさ可変の alloca にしていて、スタックの probe とアラインで照合 1 回 +43 命令だった）。試験 t/hand/re_many_groups_1121.rb、
+astrogre の self-test 118 本。300 グループの照合を 8 万回回して RSS 一定（38 MB）。
+
 ## 2026-11-21 に入れたもの: MatchData は照合した時点の中身を読む
 
 CRuby の MatchData は照合した時点の凍結した写し（バッファ共有）を持つ。koruby は元の String と位置だけを持ち、`$~` だけ書き換えの前に写していたので、

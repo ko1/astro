@@ -157,14 +157,6 @@ CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、�
 - String の header の 16 bit は全部使っている。KorbString に 1 byte 足す（今は 32 B で、8 B 境界なので 40 B になる）か、
   capa の上位を使うか。割り当ての大きさが変わるので計測が要る。
 
-## 未: Time の秒が double で表せない範囲 (2026-10-24、10/26 一部)
-
-- 2026-10-26: 2**53 を超える整数秒は Time.at が @__s に正確に持ち、to_i / tv_sec / <=> / eql? はそれを読む（msgpack の timestamp96）。
-  年月日（gmtime）・加減算・strftime はまだ double のまま。CRuby は Rational で持つ。
-- 2026-11-21: `Time.utc(2**31 - 1, 3, 4)` からもう壊れる（年 219250468、to_i が int64 の最大）。年が int を超えると struct tm に入らず、
-  秒の double も精度が足りない。CRuby に合わせるには Time の持ち方の作り直し（@__t の double → 整数の秒 + ナノ秒、年月日は自前の暦の計算、
-  int を超える年のローカル時刻は CRuby と同じく 400 年周期で同じ曜日・閏の年の時差を借りる）が要る。trials/2026-11-20-koruby-todo-triage/probes8/time_big.rb。
-
 ## 未: 2026-10-27 に w19 / w20 の gem のテストで見つけた差（まとめ）
 
 - 無名モジュールへの module_eval(String) の中の定数（jira-ruby の全ファイルが落ちていた根は 10/27 に直した auth-sanitizer の方。この再現の `Ly.q` も今は 1 を返し、Module.nesting の中身だけが違う）: `Module.new.module_eval("module Ly; Q = 1;
@@ -470,10 +462,6 @@ Method オブジェクトの側（builtins/symbol.c の korb_m_meth_super_method
 refinement の連なりも出現位置（mro_occ）も持たない。test_refinement の super_method 系 13 件
 （Feature #22309 と、その後の 2026-09 の一連の修正で増えたテスト）。
 
-## 未: astrogre のキャプチャ数の上限が 256 (2026-10-20、11/21 更新)
-`Regexp.new("(a)" * 256)` が RegexpError（CRuby の上限は 32767）。照合の作業領域（context.h / parse.h の starts / ends / valid / open_cnt /
-cap_lvl）が 256 個の固定配列。可変にする案: 5 つの配列を 1 つの構造体の配列（AoS）にして作業領域の末尾に可変長で置く
-（`c->cap[g].start`。ポインタを 1 つ挟む形と違い、捕獲を読むたびの余分な load が無い）。astrogre 全体（are も）に響くので計測つき。
 test_string の test_start_with_timeout_memory_leak。
 
 ## 未: 子プロセスを待つ signalfd が test の「漏れた fd」に出る (2026-10-20)
@@ -617,8 +605,7 @@ fstring の表は 2026-11-20 に弱参照になった（done.md）。CRuby の H
 - `trap(:ABRT) { }` のブロックが呼ばれない（無視になる）: SIGABRT が korb_sig_deliverable に無い。CRuby は handler を呼ぶ。
   足すなら abort() との兼ね合い（glibc は SIGABRT を外して raise し直す）と、DEFAULT で bug report の handler に戻すこと。
 - crash report の Control frame / Ruby level backtrace は空（handler から CTX を引く手段が無い: 大域の current ctx は禁止）。
-- Time: 年が Bignum（`Time.new(2**64, 1)`）は TypeError。CRuby は 400 年周期で外挿する（test_time_tz 2 件、test_time の past/future/2038）。
-  `%s` の Bignum 秒、Rational の秒の 10 桁目以降（`Time.utc(…, "58.979…".to_r)` の `%N` が 0 埋め）、Marshal の壊れた月・offset。
+- Time（年・秒の大きさは 2026-11-21 に直した、done.md）: Rational の秒の 10 桁目以降（`Time.utc(…, "58.979…".to_r)` の `%N` が 0 埋め）、Marshal の壊れた月・offset（11/21 時点で未確認）。
 - Proc#hash の一意性は上の「Proc 同士が == にならない」の節にまとめた。
 - `method(:putc).parameters` が `[[:req, :obj]]`（CRuby は C 定義なので `[[:req]]`）。prelude の Ruby 定義に名前無し引数の印が無い。
 - `yielder([[:a, :b], Hash.ruby2_keywords_hash({})]) {|a, b, **| }` の自動 splat（bug 19759）。
@@ -717,7 +704,6 @@ fstring の表は 2026-11-20 に弱参照になった（done.md）。CRuby の H
     まで等しくなるので、直すならフレームごとに識別用の env を使い回す（EP セルとの関係を要検討）。
   - Hash の String キーを fstring にしない（test_hash の fstring キー 3 件）。プールが強い根なので、キーを全部入れると消えなくなる
     （CRuby の fstring 表は弱参照）。`String#-@` の受け手を入れない件は 10/22 に直した（done.md）。
-  - astrogre の捕獲グループは 256 個まで（CRuby は 32767）。配列が固定長（context.h ASTROGRE_MAX_GROUPS）。
   - `Proc#refined` の入れ子: refined 本体の中で作った Proc を refined すると外側の refinement を引き継がない
     （Proc が作られた時点の字句的な refinement を持っていない）。test_proc の refined 系 9 件もこの機能まわり。
   - `module it::Foo; X; end` を別の外側で 2 回: 定数表が平らなので 2 回目も最初の `Foo::X` を読む（test_class、Bug #20948）。
@@ -787,9 +773,8 @@ fstring の表は 2026-11-20 に弱参照になった（done.md）。CRuby の H
   `$. =` が ARGF.lineno も変える。dup した ARGF の gets では `$.` がファイルごとの行番号）、$FILENAME の参照で次のファイルを
   開く（CRuby の getter は next_argv を呼ぶ）、標準入力のスクリプトの shebang 行の -i（test_inplace_bug_17117）。
 - test_pattern_matching の残り（1E）: パターンの #=== に精製が効かない（C から korb_send した先は呼び出し側の精製を見ない）。
-- test_time（16）: Time が double の秒なので年が Bignum の時刻（test_future / test_past / test_2038 / strftime の年 /
-  marshal の遠い年）は表せない。表現の作り直しが要る。小さいもの: Inexact のメッセージ、utc_or_local の RangeError、
-  marshal した offset の復元。
+- test_time の残り（2026-11-21、2 件）: %N の 10 桁目以降（`Time.utc(…, "58.979…".to_r)` の `%N` が 0 埋め、test_strftime_rational）、
+  ObjectSpace.memsize_of（test_memsize）。秒の上限は 2**126（CRuby は無い）。
 - Lazy の残り: Enumerator::Lazy.new(…, size).with_index.size が nil、"foo".each_char.lazy.inspect が値の Array を見せる
   （C の lazy は元の Enumerator を覚えていない）、lazy.each(4) の引数が元の #each に渡らない。
 - test_io_m17n の残り（31F）: "rt" で読んだ途中の binmode（変換済みの先読みを生のバイトに戻せない）、読みの変換での
@@ -1000,8 +985,6 @@ for は obj.each にブロックを渡して回す（korb_for_each）。範囲�
   (Shift_JIS / EUC-JP ...) の subject は UTF-8 に写して照合し、位置を元のバイトに戻す（UTF-16/32 と同じ
   `korb_re_exec_wide` の経路、Unicode に無い文字は私用領域の符号点）。残り: `\w` などの文字クラスは
   Unicode 基準なので Onigmo の SJIS 表と細部が違いうる（未確認）。
-- **捕獲グループ 256 個以上は RegexpError**: CRuby (Onigmo) は 32767 まで。以前は 32 個超で
-  メモリ破壊 (ipaddress で SEGV)。
 - **UTF-8 → EUC-KR の変換器が無い** (erb test_erb_m17n の 2 例、ConverterNotFoundError)。
 - ~~**ブロックの `$~` が定義元メソッドのものにならない**~~ (2026-09-29 済): `$~` を触るブロックの本体を
   node_bref_block で包み、定義元フレームより上で最初に積まれた bref エントリ（= 定義元の値）をセルに入れて走らせ、戻りで書き戻す。

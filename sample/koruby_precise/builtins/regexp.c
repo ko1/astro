@@ -599,7 +599,7 @@ korb_re_exec_wide(struct korb_vm *const vm, const korb_re_exec_fn_t fn, const ko
     const uint32_t *const back = sw->back;               /* the engine does not re-enter here: sw stays live */
     const int rc = fn(pw.u8, pw.len, VAL2RE(re)->flags & ~(KORB_RE_DERIVED | 128u), sw->u8, sw->len, lo, m);
     if (rc == 1 && m)
-        for (int g = 0; g <= m->n_groups && g < KORB_RE_MAX_GROUPS; g++)
+        for (int g = 0; g <= m->n_groups; g++)
             if (m->starts[g] >= 0) { m->starts[g] = back[m->starts[g]]; m->ends[g] = back[m->ends[g]]; }
     free(pw.u8);
     return rc;
@@ -833,7 +833,7 @@ bool korb_re_caseeq_backref(CTX *c, korb_value *slots, korb_value pat, korb_valu
     const korb_re_exec_fn_t fn = korb_re_load(c->vm);
     if (UNLIKELY(fn == NULL)) return false;
     korb_re_sync_floor(c);
-    korb_re_match_t m;
+    KORB_RE_MATCH(m);
     bool wbe = false;
     const uint32_t wunit = UNLIKELY(KORB_STR_ENC(slots[0]) >= KORB_ENC_OTHER_MIN)
                          ? korb_re_wide_unit(c->vm, slots[1], KORB_STR_ENC(slots[0]), &wbe) : 0;
@@ -1350,7 +1350,7 @@ static RESULT korb_re_match_set(CTX *c, korb_value *slots, korb_value re, korb_v
     }
     slots[0] = re; slots[1] = str;
     CHECK(korb_re_check_subject(c, slots + 2, slots[1]));
-    korb_re_match_t m;
+    KORB_RE_MATCH(m);
     RESULT rr = korb_re_run(c, slots + 2, slots[0], slots[1], 0, &m);
     if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
     if (rr.value != KORB_TRUE) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
@@ -1438,7 +1438,7 @@ static RESULT korb_m_re_match_q(CTX *c, korb_value *slots, korb_ref self, korb_s
         }
     }
     CHECK(korb_re_check_subject(c, slots + 2, slots[1]));
-    korb_re_match_t m;
+    KORB_RE_MATCH(m);
     RESULT rr = korb_re_run(c, slots + 2, slots[0], slots[1], startb, &m);
     if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
     return RESULT_OK(rr.value == KORB_TRUE ? KORB_TRUE : KORB_FALSE);
@@ -1769,7 +1769,7 @@ static RESULT korb_m_re_match(CTX *c, korb_value *slots, korb_ref self, korb_sli
     }
     size_t startb = (startc <= 0) ? 0 : korb_re_startb(c->vm, slots[1], startc);
     CHECK(korb_re_check_subject(c, slots + 2, slots[1]));
-    korb_re_match_t m;
+    KORB_RE_MATCH(m);
     RESULT rr = korb_re_run(c, slots + 2, slots[0], slots[1], startb, &m);
     if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
     if (rr.value != KORB_TRUE) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
@@ -1797,7 +1797,7 @@ static RESULT korb_m_re_match_byte(CTX *c, korb_value *slots, korb_ref self, kor
     const KorbString *const s = VAL2STR(slots[1]);
     if (off < 0) off += (korb_sword_t)s->len;
     if (off < 0 || off > (korb_sword_t)s->len) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
-    korb_re_match_t m;
+    KORB_RE_MATCH(m);
     RESULT rr = korb_re_run(c, slots + 2, slots[0], slots[1], (size_t)off, &m);
     if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
     if (rr.value != KORB_TRUE) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
@@ -1878,7 +1878,7 @@ static RESULT korb_m_re_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb_
     if (off < 0 || off > (korb_sword_t)sp->len) return RESULT_OK(KORB_FALSE);
     KORB_RE_CHECK(c, slots, self);
     slots[1] = str; slots[2] = ss;
-    korb_re_match_t m;
+    KORB_RE_MATCH(m);
     const RESULT rr = korb_re_run(c, slots + 3, slots[0], slots[1], (size_t)off, &m);
     if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
     const korb_ref ssref = KORB_REF_AT(&slots[2]);
@@ -2106,7 +2106,7 @@ static RESULT korb_m_str_match(CTX *c, korb_value *slots, korb_ref self, korb_sl
         { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }   /* out of range → no match */
     size_t startb = korb_re_startb(c->vm, slots[0], startc);
     CHECK(korb_re_check_subject(c, slots + 2, slots[0]));
-    korb_re_match_t m;
+    KORB_RE_MATCH(m);
     RESULT rr = korb_re_run(c, slots + 2, slots[1], slots[0], startb, &m);
     if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
     if (rr.value != KORB_TRUE) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
@@ -2126,7 +2126,7 @@ static RESULT korb_m_str_match_q(CTX *c, korb_value *slots, korb_ref self, korb_
         return RESULT_OK(KORB_FALSE);                    /* out of range → no match */
     size_t startb = korb_re_startb(c->vm, slots[0], startc);
     CHECK(korb_re_check_subject(c, slots + 2, slots[0]));
-    korb_re_match_t m;
+    KORB_RE_MATCH(m);
     RESULT rr = korb_re_run(c, slots + 2, slots[1], slots[0], startb, &m);
     if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
     return RESULT_OK(rr.value == KORB_TRUE ? KORB_TRUE : KORB_FALSE);
@@ -2260,7 +2260,7 @@ static RESULT korb_m_str_scan(CTX *c, korb_value *slots, korb_ref self, korb_sli
     long off = 0;
     for (;;) {
         const KorbString *s = VAL2STR(slots[0]); if (off > (long)s->len) break;
-        korb_re_match_t m; RESULT rr = korb_re_run(c, slots + 3, slots[1], slots[0], (size_t)off, &m);
+        KORB_RE_MATCH(m); RESULT rr = korb_re_run(c, slots + 3, slots[1], slots[0], (size_t)off, &m);
         if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
         if (rr.value != KORB_TRUE) break;
         slots[3] = UNWRAP(korb_re_build_md(c, slots + 3, slots[0], slots[1], &m)); korb_re_set_lastmatch(c, slots[3]);
@@ -2366,7 +2366,7 @@ static RESULT korb_m_hash_aref(CTX *c, korb_value *slots, korb_ref self, korb_sl
 RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, korb_value re, bool global, bool in_place, NODE *block, korb_value *def_env, korb_value *cself) {
     slots[0] = KORB_REF_GET(self); slots[1] = re;
     if (in_place && block != NULL) {   /* EXPERIMENT GSUBNOHIT: gsub!/sub! with a block and no match: self stays, nothing to copy */
-        korb_re_match_t m0;
+        KORB_RE_MATCH(m0);
         const RESULT r0 = korb_re_run(c, slots + 3, slots[1], slots[0], 0, &m0);
         if (UNLIKELY(r0.state != KORB_NORMAL)) return r0;
         if (r0.value != KORB_TRUE) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
@@ -2436,9 +2436,9 @@ RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, 
         if (khi_ || renc != senc || ms->len == 0) KORB_GSUB_FOLD(senc, !khi_, kn_); \
         korb_bb_put(ms, (p), kn_); \
     } while (0)
-    korb_re_match_t last_m; bool have_last = false;   /* POD copy of the final match → $~ after the loop */
+    KORB_RE_MATCH(last_m); bool have_last = false;   /* POD copy of the final match → $~ after the loop */
     while (off <= (long)sn) {
-        korb_re_match_t m; RESULT rr = korb_re_run(c, slots + 3, slots[1], slots[0], (size_t)off, &m);
+        KORB_RE_MATCH(m); RESULT rr = korb_re_run(c, slots + 3, slots[1], slots[0], (size_t)off, &m);
         if (UNLIKELY(rr.state != KORB_NORMAL)) { free(src); free(rep); korb_bb_free(ms); return rr; }
         if (rr.value != KORB_TRUE) break;
         korb_re_match_copy(&last_m, &m); have_last = true;
@@ -2558,7 +2558,7 @@ RESULT korb_re_str_split(CTX *c, korb_value *slots, korb_ref self, korb_value re
     for (;;) {
         const KorbString *s = VAL2STR(slots[0]); const long len = (long)s->len;
         if (start > len) break;
-        korb_re_match_t m; RESULT rr = korb_re_run(c, slots + 5, slots[1], slots[0], (size_t)start, &m);
+        KORB_RE_MATCH(m); RESULT rr = korb_re_run(c, slots + 5, slots[1], slots[0], (size_t)start, &m);
         if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
         if (rr.value != KORB_TRUE) break;
         const long b0 = m.starts[0], e0 = m.ends[0];
@@ -2599,7 +2599,7 @@ RESULT korb_re_str_split(CTX *c, korb_value *slots, korb_ref self, korb_value re
 RESULT korb_re_str_span(CTX *c, korb_value *slots, korb_ref self, korb_value re, korb_value group_or_nil, bool *found, uint32_t *bs, uint32_t *be, bool write) {
     /* the capture argument outlives the match run (which allocates), so it is
      * parked in a slot rather than kept in a C local */
-    slots[0] = KORB_REF_GET(self); slots[1] = re; slots[2] = group_or_nil; korb_re_match_t m;
+    slots[0] = KORB_REF_GET(self); slots[1] = re; slots[2] = group_or_nil; KORB_RE_MATCH(m);
     RESULT rr = korb_re_run(c, slots + 3, slots[1], slots[0], 0, &m);
     if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
     if (rr.value != KORB_TRUE) {
@@ -2643,7 +2643,7 @@ RESULT korb_re_str_span(CTX *c, korb_value *slots, korb_ref self, korb_value re,
     return RESULT_OK(KORB_TRUE);
 }
 RESULT korb_re_str_aref(CTX *c, korb_value *slots, korb_ref self, korb_value re, korb_value group_or_nil) {
-    slots[0] = KORB_REF_GET(self); slots[1] = re; slots[2] = group_or_nil; korb_re_match_t m;   /* group arg: rooted across the match run */
+    slots[0] = KORB_REF_GET(self); slots[1] = re; slots[2] = group_or_nil; KORB_RE_MATCH(m);   /* group arg: rooted across the match run */
     RESULT rr = korb_re_run(c, slots + 3, slots[1], slots[0], 0, &m);
     if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
     if (rr.value != KORB_TRUE) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
@@ -2683,7 +2683,7 @@ RESULT korb_re_str_index(CTX *c, korb_value *slots, korb_ref self, korb_value re
     if (startc < 0) startc += ncp;
     if (startc < 0 || startc > ncp) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
     size_t startb = bytes ? (size_t)startc : korb_re_startb(c->vm, slots[0], startc);
-    korb_re_match_t m; RESULT rr = korb_re_run(c, slots + 2, slots[1], slots[0], startb, &m);
+    KORB_RE_MATCH(m); RESULT rr = korb_re_run(c, slots + 2, slots[1], slots[0], startb, &m);
     if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
     if (rr.value != KORB_TRUE) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
     slots[2] = UNWRAP(korb_re_build_md(c, slots + 2, slots[0], slots[1], &m)); korb_re_set_lastmatch(c, slots[2]);
@@ -2699,7 +2699,7 @@ RESULT korb_re_str_rindex(CTX *c, korb_value *slots, korb_ref self, korb_value r
     if (stop < 0) stop += ncp;
     if (stop < 0) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
     const long stopb = bytes ? stop : (stop >= ncp ? slen : (long)korb_re_startb(c->vm, slots[0], stop));
-    korb_re_match_t last_m; bool have = false; long off = 0;
+    KORB_RE_MATCH(last_m); bool have = false; long off = 0;
     {   /* `\G` is where the search starts — the limit, for a backward search (CRuby): prelude's __rindex_g */
         const KorbString *const src = KORB_STRING_P(VAL2RE(slots[1])->source) ? VAL2STR(VAL2RE(slots[1])->source) : NULL;
         if (src != NULL && korb_byte_find(korb_str_ptr(src), src->len, "\\G", 2) >= 0) {
@@ -2712,7 +2712,7 @@ RESULT korb_re_str_rindex(CTX *c, korb_value *slots, korb_ref self, korb_value r
         }
     }
     while (off <= slen) {
-        korb_re_match_t m; RESULT rr = korb_re_run(c, slots + 2, slots[1], slots[0], (size_t)off, &m);
+        KORB_RE_MATCH(m); RESULT rr = korb_re_run(c, slots + 2, slots[1], slots[0], (size_t)off, &m);
         if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
         if (rr.value != KORB_TRUE) break;
         if (m.starts[0] > stopb) break;                  /* start past the limit → later ones are too */

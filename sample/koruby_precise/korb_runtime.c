@@ -5811,11 +5811,22 @@ static RESULT korb_data_define(CTX *c, korb_value *slots, korb_ref self, korb_sl
 /* ---- Regexp (matching via astrogre through koruby_regex.so → libastrogre.so) --
  * The bridge (regex_bridge.c) exposes koruby_re_exec (per-group captures),
  * koruby_re_ngroups, koruby_re_named, koruby_re_valid. */
-#define KORB_RE_MAX_GROUPS 256   /* = ASTROGRE_MAX_GROUPS (koruby_re_match in regex_bridge.c) */
-typedef struct { int matched; int n_groups; long starts[KORB_RE_MAX_GROUPS]; long ends[KORB_RE_MAX_GROUPS]; } korb_re_match_t;
-/* Copy only the groups the pattern has: the arrays are 4 KB, a match loop copies per hit. */
+#define KORB_RE_INL 256      /* groups a match result holds in place; more: a heap block (koruby_re_match in regex_bridge.c) */
+typedef struct { int matched; int n_groups; long *starts, *ends, *heap; unsigned cap; long inl[2 * KORB_RE_INL]; } korb_re_match_t;
+static inline void korb_re_match_init(korb_re_match_t *const m) {
+    m->starts = m->inl; m->ends = m->inl + KORB_RE_INL; m->heap = NULL; m->cap = KORB_RE_INL;
+}
+static inline void korb_re_match_free(korb_re_match_t *const m) { if (UNLIKELY(m->heap != NULL)) free(m->heap); }
+/* a match result, its heap block (if any) freed when the scope ends */
+#define KORB_RE_MATCH(m) korb_re_match_t m __attribute__((cleanup(korb_re_match_free))); korb_re_match_init(&m)
+/* Copy only the groups the pattern has: a match loop copies per hit. */
 static inline void korb_re_match_copy(korb_re_match_t *restrict d, const korb_re_match_t *restrict s) {
-    const size_t ng = (size_t)(s->n_groups < KORB_RE_MAX_GROUPS ? s->n_groups : KORB_RE_MAX_GROUPS - 1) + 1;
+    const size_t ng = (size_t)s->n_groups + 1;
+    if (UNLIKELY(ng > d->cap)) {
+        long *const h = malloc(2 * ng * sizeof(long));
+        if (h == NULL) abort();
+        free(d->heap); d->heap = d->starts = h; d->ends = h + ng; d->cap = (unsigned)ng;
+    }
     d->matched = s->matched; d->n_groups = s->n_groups;
     memcpy(d->starts, s->starts, sizeof(long) * ng);
     memcpy(d->ends, s->ends, sizeof(long) * ng);
