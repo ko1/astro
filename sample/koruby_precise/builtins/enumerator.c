@@ -1557,6 +1557,11 @@ static RESULT korb_m_enum_mode(CTX *c, korb_value *slots, korb_ref self, korb_sl
     (void)c;(void)slots;(void)a;
     return RESULT_OK(LONG2FIX(SELF_ENUM->mode));
 }
+/* __enum_started?: next has moved the C external iteration's cursor (Enumerator#initialize_copy) */
+static RESULT korb_m_enum_started_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)c;(void)slots;(void)a;
+    return RESULT_OK(SELF_ENUM->cursor > 0 ? KORB_TRUE : KORB_FALSE);
+}
 /* An eager enumerator ran out: StopIteration whose #result is what `each` returned (the receiver, for the
  * each-like ones; unknown otherwise, nil) */
 static RESULT korb_enum_stop(CTX *c, korb_value *slots, korb_ref self) {

@@ -43,6 +43,7 @@ korb_cstack_free(void *const cs)
 static void
 korb_stacks_give(struct korb_vm *const vm, korb_value *const vslots, korb_value *const hw, void *const cstack, void *const uctx)
 {
+    korb_cstack_guard_forget(vm->ctx, (const char *)cstack + KORB_FIBER_CSTACK_MARGIN);   /* died with its guard open */
     const uint32_t n = vm->thread_stack_pool_n;
     if (n < sizeof vm->thread_stack_pool / sizeof vm->thread_stack_pool[0]) {
         vm->thread_stack_pool[n].vslots = vslots; vm->thread_stack_pool[n].hw = hw;
@@ -399,6 +400,7 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
     c->cfunc_link = rep->vcfunc_link;                  /* 0 on the first resume: no frames yet */
     c->carry_base = rep->vcarry_base; c->carry_line_bits = rep->vcarry_line_bits;
     korb_re_sync_floor(c);   /* astrogre \g<> guard must use the fiber's stack */
+    korb_cstack_guard_switched(c);
     c->vm->running_fiber = rep;
 
     const uint32_t mask_gen = c->vm->sigmask_gen;
@@ -424,6 +426,7 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
     c->cfunc_link = s_cfunc_link;
     c->carry_base = s_carry_base; c->carry_line_bits = s_carry_line;
     korb_re_sync_floor(c);   /* restore the outer stack's floor */
+    korb_cstack_guard_switched(c);
     if (prev == NULL) c->vm->main_slots = NULL;
 
     if (UNLIKELY(c->vm->xfer_to != NULL)) {            /* a transfer down the C stack is passing through */

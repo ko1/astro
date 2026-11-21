@@ -1424,6 +1424,12 @@ RESULT korb_entry_overflow(CTX *c, korb_value *slots);   /* sdi28: node_simple_e
 /* the C stack's soft guard (korb_runtime.c): a PROT_NONE page under cstack_limit stands in for node_simple_entry's rsp compare */
 #define KORB_SIGSTK_HDR 64                                    /* the alternate signal stack's header: the CTX the fault handler serves */
 void korb_cstack_guard_arm(CTX *c, const char *limit);
+void korb_cstack_guard_forget(CTX *c, const char *limit);   /* a stack given back: drop its open guard from the list */
+bool korb_cstack_guard_open_here(const CTX *c);              /* the running stack's guard is one of the open ones */
+/* a Thread / Fiber switch: the stack now running may have its guard open, so the next poll tries to close it */
+static inline void korb_cstack_guard_switched(CTX *c) {
+    if (UNLIKELY(c->cstack_guard_off)) __atomic_or_fetch(&c->interrupt_flag, KORB_INT_GUARD, __ATOMIC_RELAXED);
+}
 void korb_cstack_guard_start(CTX *c);                        /* main.c: after the CTX, the process stack's guard */
 void korb_cstack_guard_rearm(CTX *c);                        /* a rescue well above an opened guard closes it */
 bool korb_cstack_guard_hit(const void *addr);                /* the SIGSEGV handler: was it the guard? */

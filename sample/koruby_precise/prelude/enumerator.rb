@@ -253,7 +253,10 @@ class Enumerator
   # peek hands back a copy: the caller may modify it without touching the lookahead (CRuby rb_ary_dup)
   def peek
     __check_frozen_ext
-    return __c_peek if __c_ext?
+    if __c_ext?
+      @__c_peeked = true   # dup refuses a started external iteration (peek leaves the cursor where it is)
+      return __c_peek
+    end
     vals = __ext_peek_values
     vals.size <= 1 ? vals[0] : vals.dup
   end
@@ -266,7 +269,10 @@ class Enumerator
 
   def peek_values
     __check_frozen_ext
-    return __c_peek_values if __c_ext?
+    if __c_ext?
+      @__c_peeked = true
+      return __c_peek_values
+    end
     __ext_peek_values.dup
   end
 
@@ -278,6 +284,7 @@ class Enumerator
     @__ext_done = false
     @__ext_feed = nil
     @__ext_fed = false
+    @__c_peeked = false
     # CRuby rewinds the enclosed object too, when it knows how.
     @__src_recv.rewind if defined?(@__src_recv) && @__src_recv.respond_to?(:rewind)
     __c_rewind
@@ -288,8 +295,13 @@ class Enumerator
   def initialize_copy(other)
     raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen? && !other.equal?(self)
     raise TypeError, "can't copy execution context" if other.instance_variable_defined?(:@__ext_fiber) && other.instance_variable_get(:@__ext_fiber)&.alive?
+    # the C external iteration (eager / cycle): started by next or peek, live until its StopIteration (CRuby's fiber)
+    if other.__send__(:__c_ext?) && (other.__send__(:__enum_started?) || other.instance_variable_get(:@__c_peeked)) &&
+       !other.instance_variable_get(:@__stop_exc)
+      raise TypeError, "can't copy execution context"
+    end
     %i[@__ext_fiber @__ext_started @__ext_fresh @__ext_buf @__ext_have
-       @__ext_done @__ext_feed @__ext_fed].each do |iv|
+       @__ext_done @__ext_feed @__ext_fed @__c_peeked].each do |iv|
       remove_instance_variable(iv) if instance_variable_defined?(iv)
     end
     self

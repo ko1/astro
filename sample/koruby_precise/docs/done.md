@@ -3,10 +3,47 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
-## 2026-11-21 に入れたもの: todo の小さな差（public_send の別名・Rational の分母の消えた指数）と、直っていた項目
+## 2026-11-21 に入れたもの: todo の小さな差（public_send の別名・Rational の分母の消えた指数・Enumerator#dup・defined?(@@x)・SystemStackError の 2 回目の SEGV）と、直っていた項目
 
 trials/2026-11-21-koruby-todo-small。試験 t/hand/public_send_alias_undef_1121.rb・rational_str_vanish_exp_1121.rb（直す前の版で差が出ることを確かめた）。「直っていた」は todo の文言どおりの再現が CRuby master と一致したもの（いつ直ったかは追っていない）。
 
+- **`yield arg, **kw`（kw が空）の自動 splat（bug 19759）**: `yielder([[:a, :b], Hash.ruby2_keywords_hash({})]) {|a, b, **| }` の自動 splat（bug 19759）。
+  同じ根: `yield arg, **kw`（kw が空）は CRuby では引数 1 個 + kw_splat 印で、印があるとブロックの自動 splat をしない
+  （`|a, b = 0|` で [arg, 0]）。koruby は {} を位置引数で渡す。配列を組む経路に回すと空は消えるが自動 splat が起きるので、
+  yield ノードに「自動 splat しない」印が要る（test_proc の test_proc_autosplat）。（test/ruby 10/17〜）→ 11/21 に todo の文言どおりの形で確かめたら CRuby master と一致（probe/、いつ直ったかは追っていない）。`|a, b = 0|` / `|a, b, **|` とも。
+- **`1.step(10, {by: "1"})` の波括弧の Hash をキーワードとして読む ほか**: `1.step(10, {by: "1"})`（波括弧の Hash を位置引数で渡す）を koruby はキーワードとして読む。default_internal が US-ASCII のときの
+  Symbol#inspect（`:"\u3042"`）も未対応（test_numeric）。（test/ruby 10/17〜）→ 11/21 に todo の文言どおりの形で確かめたら CRuby master と一致（probe/、いつ直ったかは追っていない）。Symbol#inspect（default_internal US-ASCII）も。
+- **at_exit の handler の中の `raise rescue nil` の後の `$!`**: at_exit の handler の中で `raise 'x' rescue nil` の後の `$!` は CRuby では nil、koruby は handler に入ったときの $!（SystemExit）。（test/ruby 10/17〜）→ 11/21 に todo の文言どおりの形で確かめたら CRuby master と一致（probe/、いつ直ったかは追っていない）。
+- **define_method のブロックから外に出た Proc の super**: `define_method(:m) { Proc.new { super() } }` の Proc を m が戻った後に呼ぶと "super called outside of method"
+  （CRuby は親の m を呼ぶ、Bug #4881）。define_method の super は実行中の入口 c->dm_entry で探すので、戻った後は NULL。
+  Proc に入口を持たせると Proc 1 つ 8 バイトと呼び出しごとの分岐 1 つが増えるので見送り中。test_method の 1 件。（10/17）→ 11/21 に todo の文言どおりの形で確かめたら CRuby master と一致（probe/、いつ直ったかは追っていない）。
+- **メソッドの中の `eval("class X; __method__; end")` が外側のメソッド名を返す**: メソッドの中の `eval("class X; __method__; end")` が外側のメソッド名を返す（CRuby は nil）。test_method の test_callee。（10/17）→ 11/21 に todo の文言どおりの形で確かめたら CRuby master と一致（probe/、いつ直ったかは追っていない）。
+- **`eval("return 1", b)`（返ったメソッドの binding）が静かに終了する**: (2026-11-07) `eval("return 1", b)` の b が返ったメソッドの binding のとき、CRuby は LocalJumpError、koruby はトップレベルの return として静かに終了していた
+  （korb_eval_return_target が閉じた env で NULL = 最寄りのメソッド）。→ 直した: 返った home（メソッド / lambda）は KORB_RETURN_LAMBDA_GONE で LocalJumpError、
+  返ったブロックは home まで辿る、MAIN の binding はトップレベルの return（TOPLEVEL_BINDING をメソッドの中で使っても script が終わる）、ブロック経由で MAIN に着いたら LocalJumpError。
+  t/hand/eval_return_binding_home_1107.rb / eval_return_toplevel_binding_1107.rb。（Track A 09/29〜）→ 本文どおり 11/07 に直っていた（todo に残っていた）。
+- **Regexp リテラルが評価のたびに新しい Regexp を作る**: **Regexp リテラルが評価のたびに新しい Regexp を作る**: `3.times.map { /a/.object_id }.uniq.size` が 3（CRuby は 1、
+  `/o` 付きも 1）。identity の違いに加え、毎回 source String のコピーと Regexp の alloc。node は VALUE を持てない（AOT）ので
+  fstring 表のような vm 側の表が要る（ただし CRuby はサイトごとに別物: 同じ文字列の別リテラルは equal? でない）。
+  UTF-8 固定の判定（KORB_RE_U8FIX）はこのためリテラルだけ parse 時に node の flags へ焼いている。（09/27）→ 11/21 に todo の文言どおりの形で確かめたら CRuby master と一致（probe/、いつ直ったかは追っていない）。`/o` 付き、別のサイトの同じ字面が equal? でないことも。
+- **`:s.to_s.freeze` を CRuby は fstring として扱う**: `:s.to_s.freeze` を CRuby は fstring として扱う（singleton_class / def が TypeError）。koruby は
+  FrozenError。62aa8337 でプールに入る fstring だけ TypeError にした残り。（drop-in 09/26）→ 11/21 に todo の文言どおりの形で確かめたら CRuby master と一致（probe/、いつ直ったかは追っていない）。def / singleton_class とも TypeError。
+- **`method(:putc).parameters` が `[[:req, :obj]]`**: `method(:putc).parameters` が `[[:req, :obj]]`（CRuby は C 定義なので `[[:req]]`）。prelude の Ruby 定義に名前無し引数の印が無い。（test/ruby 10/17〜）→ 11/21 に todo の文言どおりの形で確かめたら CRuby master と一致（probe/、いつ直ったかは追っていない）。
+- **`.try_convert` が singleton_methods / respond_to? に出ない**: String / Array / Hash / Integer の `.try_convert` が `singleton_methods` / `respond_to?` に出ない（C の特別扱いで、表に無い）。（test/ruby 10/17〜）→ 11/21 に todo の文言どおりの形で確かめたら CRuby master と一致（probe/、いつ直ったかは追っていない）。String / Array / Hash / Integer / Regexp / IO。
+- **`Enumerator#dup` / `clone` が外部イテレーションの後でも複製する**: `Enumerator#dup` / `clone` は `next` で外部イテレーションを始めた後なら CRuby は TypeError
+  (`can't copy execution context`)。koruby は複製する。（09/27）→ 11/21 直した: 配列・cycle の Enumerator の外部反復は C の cursor で回り Fiber が無いので、検査に掛かっていなかった。next（cursor > 0、__enum_started?）か peek（prelude で印）で始めてから StopIteration までは TypeError、rewind で戻る（CRuby の fiber が生きている間）。試験 t/hand/enum_dup_live_1121.rb。
+- **main thread で SystemStackError を 2 回 rescue すると 2 回目で SEGV**: (2026-11-15) **main thread で SystemStackError を 2 回 rescue すると 2 回目で SEGV**（未修正、master 8f994d48 でも同じ）。
+  `def r(n); r(n + 1); rescue SystemStackError; n; end; 2.times { r(0) }` で再現する。CRuby は 2 回とも戻る。
+  - 番人のページ（soft guard）は 1 回目の fault で開く（korb_cstack_guard_hit）。閉じ直すのは node_begin の rescue だけで
+  （node.def、korb_cstack_guard_rearm）、その rescue がまだ番人の 64KB 以内にいると「後の rescue に任せる」として何もしない。
+  いちばん深い枠で rescue して普通に戻る（または throw で抜ける）と後の rescue が無く、ページは開いたまま残る。
+  2 回目の再帰は番人に当たらずにスタックの本当の底まで進む。
+  - Fiber / Thread は作るたびに自分のスタックの番人を閉じる（korb_cstack_guard_arm）ので、新しい Fiber / Thread では起きない。
+  同じ Fiber の中で 2 回やる形は未確認。
+  - 閉じ直す場所をもう 1 つ要る（開いている間だけ通る遅い道で。メソッドの出口には置かない）。未着手。
+  再現: trials/2026-11-15-bonsai-eval-merge-perf/src/sstack_twice_main.rb。（Track A 09/29〜）
+  → 11/21 直した: 番人に当たると開いたページを CTX の表（8 個）に覚え、interrupt_flag に KORB_INT_GUARD を立てる。要所の遅い道（korb_interrupts）は、走っているスタックのページが開いていれば korb_cstack_guard_rearm（64KB 以上浅ければ閉じる）を試し、まだなら印を立て直す。スタックは Thread / Fiber で替わるので、閉じるのはそのページのスタックの上だけ（以前は CTX の 1 ビットで、別のスタックで閉じて main のページを忘れ、Thread.new の後でも SEGV した）。切り替えで入ったとき（korb_cstack_guard_switched）に印を立て、返したスタック・張り直したスタックは表から外す。止まった Fiber のページが開いたままでも他のスタックの要所は遅くならない（後のループの命令数は 5 形とも 506〜507M で同じ）。試験 t/hand/sstack_rearm_1121.rb（rescue して戻る・throw・外の rescue・Thread・止めた Fiber の再開、直す前の版は SEGV）。
+- **`defined?(@@x)` が読みと違う cref で探す**: トップレベルの `def g.m = defined?(@@cv)` の後で g.extend(CV) すると koruby は "class variable"、CRuby は nil（読むと両方とも "class variable access from toplevel"）。ブロックの中の def も同じ。→ 11/21 直した: node_defined_cvar に読み（node_cvar_get）と同じ字句的な cref の名前を持たせ、トップレベルなら nil、ブロックならその cref から探す。試験 t/hand/defined_cvar_cref_1121.rb（ブロック・define_method・Class.new・instance_eval・class_eval の 15 形）。`class << obj` の本体の def の差は todo に残した。（Redmine 10/29）
 - **public_send の別名が undef の後に呼べない**: public_send の別名（`alias_method :__ps, :public_send; undef_method :public_send`）は undef の後に呼べない（別名の
   trampoline が :public_send を送り直す。send / __send__ の別名は 10/27 に直した。public_send の可視性の検査は
   korb_send_impl_vis の中にあり、切り出しが要る）。（w19 / w20 10/27）→ 11/21 直した: 別名の trampoline が public_send でも名前を取り出して直接送る（公開のメソッドだけ、KORB_VIS_OUTSIDE）。

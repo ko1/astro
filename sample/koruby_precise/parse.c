@@ -7362,8 +7362,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             return dy;
         }
         if (PM_NODE_TYPE_P(v, PM_CLASS_VARIABLE_READ_NODE)) {            /* "class variable" iff present */
+            kp_needs_definee(tc);
             NODE *_d = ALLOC_node_defined_cvar(tc->na, -1 - tc->chain, -4 - tc->chain,
-                                               kp_intern_cid(tc, ((const pm_class_variable_read_node_t *)v)->name));
+                                               kp_intern_cid(tc, ((const pm_class_variable_read_node_t *)v)->name), kp_cvar_cref_name(tc));
             bake_add(tc, &_d->u.node_defined_cvar.self_off);
             bake_add(tc, &_d->u.node_defined_cvar.dc_off);
             return _d;

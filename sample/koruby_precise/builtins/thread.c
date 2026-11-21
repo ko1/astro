@@ -427,6 +427,7 @@ korb_thread_ctx_load(CTX *c, struct korb_thread *t)
         vm->running_fiber = NULL; vm->main_slots = vm->main_slots_top = NULL;
     }
     korb_re_sync_floor(c);                    /* astrogre の C-stack floor も切替 */
+    korb_cstack_guard_switched(c);
     vm->root_fiber = t->root_fiber;           /* Fiber.current / storage は thread 毎 */
     /* backtrace: この thread の stack を指すので一緒に載せ替える (未開始なら空) */
     c->cfunc_link = t->started ? t->saved_cfunc_link : 0;
@@ -1483,7 +1484,12 @@ korb_timer_start(struct korb_vm *const vm)
 #endif
 /* a poll point saw the flag: clear it, then what a yield does (pump, switch after the quantum, pending interrupts) */
 RESULT korb_interrupts(CTX *c, korb_value *slots) {
-    const uint32_t f = __atomic_exchange_n(&c->interrupt_flag, 0u, __ATOMIC_RELAXED);
+    uint32_t f = __atomic_exchange_n(&c->interrupt_flag, 0u, __ATOMIC_RELAXED);
+    if (UNLIKELY(c->cstack_guard_off) && korb_cstack_guard_open_here(c)) {   /* no rescue far enough up closed it */
+        korb_cstack_guard_rearm(c);
+        if (korb_cstack_guard_open_here(c)) __atomic_or_fetch(&c->interrupt_flag, KORB_INT_GUARD, __ATOMIC_RELAXED);   /* still deep */
+        else f &= ~KORB_INT_STACK;   /* closed here: as korb_cstack_guard_rearm drops a pending one */
+    }
     if (UNLIKELY(f & KORB_INT_STACK)) return korb_entry_overflow(c, slots);   /* in the margin under the open guard */
     if (f & KORB_INT_TRAP) CHECK(korb_thread_check_ints_nb(c, slots));       /* even before any Thread exists */
     if ((f & KORB_INT_GC) && !aro_gc_auto_disabled(c)) {

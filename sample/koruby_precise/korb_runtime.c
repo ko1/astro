@@ -17933,9 +17933,26 @@ korb_cstack_guard_page(const CTX *const c, const char *const limit)
     const uintptr_t pg = c->cstack_pg;
     return (char *)((((uintptr_t)limit - KORB_CSTACK_GUARD_GAP) & ~(pg - 1)) - pg);
 }
+bool
+korb_cstack_guard_open_here(const CTX *c)
+{
+    const char *const g = korb_cstack_guard_page(c, c->cstack_limit);
+    for (uint32_t i = 0; i < c->cstack_guard_off; i++) if (c->cstack_guard_open[i] == g) return true;
+    return false;
+}
+/* a stack given back (or armed afresh): its guard is no longer one to close later */
+void
+korb_cstack_guard_forget(CTX *c, const char *limit)
+{
+    if (c->cstack_guard_off == 0) return;
+    char *const g = korb_cstack_guard_page(c, limit);
+    for (uint32_t i = 0; i < c->cstack_guard_off; i++)
+        if (c->cstack_guard_open[i] == g) { c->cstack_guard_open[i] = c->cstack_guard_open[--c->cstack_guard_off]; break; }
+}
 void
 korb_cstack_guard_arm(CTX *c, const char *limit)
 {
+    korb_cstack_guard_forget(c, limit);
     if (c->cstack_pg != 0) (void)mprotect(korb_cstack_guard_page(c, limit), c->cstack_pg, PROT_NONE);
 }
 /* the process stack grows down on demand: one touch at its floor extends the mapping (nothing between is committed), so
@@ -17970,22 +17987,27 @@ korb_cstack_guard_hit(const void *addr)
     char *const g = korb_cstack_guard_page(c, c->cstack_limit);
     if ((const char *)addr < g || (const char *)addr >= g + c->cstack_pg) return false;
     if (mprotect(g, c->cstack_pg, PROT_READ | PROT_WRITE) != 0) return false;
-    c->cstack_guard_off = 1;
-    __atomic_or_fetch(&c->interrupt_flag, KORB_INT_STACK, __ATOMIC_RELAXED);
+    if (c->cstack_guard_off < 8) c->cstack_guard_open[c->cstack_guard_off++] = g;   /* past 8: that one stays open */
+    __atomic_or_fetch(&c->interrupt_flag, KORB_INT_STACK | KORB_INT_GUARD, __ATOMIC_RELAXED);
     return true;
 }
 void
 korb_cstack_guard_rearm(CTX *c)
 {
     char *const g = korb_cstack_guard_page(c, c->cstack_limit);
+    uint32_t i = 0;
+    while (i < c->cstack_guard_off && c->cstack_guard_open[i] != g) i++;
+    if (i == c->cstack_guard_off) return;                                     /* this stack's guard is closed: another one is open */
     if (KORB_STACK_ADDR() < g + c->cstack_pg + ((size_t)64 << 10)) return;   /* still near it: a later rescue */
     if (mprotect(g, c->cstack_pg, PROT_NONE) == 0) {
-        c->cstack_guard_off = 0;
-        __atomic_and_fetch(&c->interrupt_flag, ~KORB_INT_STACK, __ATOMIC_RELAXED);   /* a compare raised first: the fault's flag is moot */
+        c->cstack_guard_open[i] = c->cstack_guard_open[--c->cstack_guard_off];
+        __atomic_and_fetch(&c->interrupt_flag, ~(KORB_INT_STACK | KORB_INT_GUARD), __ATOMIC_RELAXED);   /* a compare raised first: the fault's flag is moot */
     }
 }
 #else
 void korb_cstack_guard_arm(CTX *c, const char *limit) { (void)c; (void)limit; }
+void korb_cstack_guard_forget(CTX *c, const char *limit) { (void)c; (void)limit; }
+bool korb_cstack_guard_open_here(const CTX *c) { (void)c; return false; }
 void korb_cstack_guard_start(CTX *c) { (void)c; }
 void korb_cstack_guard_rearm(CTX *c) { (void)c; }
 bool korb_cstack_guard_hit(const void *addr) { (void)addr; return false; }
@@ -19443,6 +19465,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "with_object", korb_m_enum_with_object, -1);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "each_with_object", korb_m_enum_with_object, 1);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "__enum_mode", korb_m_enum_mode, 0);
+    korb_def_cmethod(c, KORB_C_ENUMERATOR, "__enum_started?", korb_m_enum_started_p, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "next", korb_m_enum_next, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "peek", korb_m_enum_peek, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "rewind", korb_m_enum_rewind, 0);

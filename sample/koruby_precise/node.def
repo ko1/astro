@@ -2965,10 +2965,17 @@ node_defined_call(CTX *c, NODE *n, korb_value *slots, NODE *recv, uint32_t mid@s
 // defined?(@@x): "class variable" iff the name is present in the cref's class-
 // variable chain (a nil-valued one still counts); nil at toplevel.
 NODE_DEF
-node_defined_cvar(CTX *c, NODE *n, korb_value *slots, int32_t self_off, int32_t dc_off, uint32_t name@sym)
+node_defined_cvar(CTX *c, NODE *n, korb_value *slots, int32_t self_off, int32_t dc_off, uint32_t name@sym, uint32_t cref_name@sym)
 {
     (void)n;
-    if (!korb_cvar_defined_p(c, slots[self_off], slots[dc_off], name)) return RESULT_OK(KORB_NIL);
+    korb_value self = slots[self_off], ecell = slots[dc_off];
+    if (cref_name == c->vm->sym_cref_toplevel) return RESULT_OK(KORB_NIL);   /* the read raises "from toplevel" (node_cvar_get) */
+    if (((uintptr_t)ecell & 7u) == KORB_FID_BLOCK) {
+        korb_value lc = cref_name != 0 ? korb_cref_from_path(c->vm, cref_name) : KORB_NIL;
+        if (!KORB_CLASS_P(lc)) lc = korb_cvar_block_cref(c, KORB_FBASE_AT(slots, dc_off));
+        if (KORB_CLASS_P(lc)) { self = lc; ecell = KORB_UNDEF; }
+    }
+    if (!korb_cvar_defined_p(c, self, ecell, name)) return RESULT_OK(KORB_NIL);
     return RESULT_OK(korb_defined_str(c, slots, "class variable"));
 }
 
