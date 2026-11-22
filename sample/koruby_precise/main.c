@@ -663,10 +663,27 @@ koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, u
         fprintf(fp, ", %d, %d },\n", koruby_pa_id(code_repo_body_at(i), &missing), code_repo_skip_specialize_at(i) ? 1 : 0);
     }
     fprintf(fp, "  { 0, -1, 0 } };\n");
+    /* a srcloc's file goes by name: the symbol ids below the prelude's parse differ between the bake and a run */
+    uint32_t files[16], nfiles = 0;
     fprintf(fp, "static const struct { int id; uint32_t file, line; } koruby_pa_srcloc[] = {\n");
-    for (uint32_t i = sl0; i < sl1; i++)
-        fprintf(fp, "  { %d, %uU, %uU },\n", koruby_pa_id(vm->srclocs[i].node, &missing), vm->srclocs[i].file_sym, vm->srclocs[i].line);
+    for (uint32_t i = sl0; i < sl1; i++) {
+        const uint32_t fs = vm->srclocs[i].file_sym;
+        uint32_t k = 0;
+        while (k < nfiles && files[k] != fs) k++;
+        if (k == nfiles) {
+            if (nfiles == sizeof files / sizeof files[0]) { fprintf(stderr, "koruby_precise: too many prelude source files\n"); fclose(fp); return 1; }
+            files[nfiles++] = fs;
+        }
+        fprintf(fp, "  { %d, %uU, %uU },\n", koruby_pa_id(vm->srclocs[i].node, &missing), k, vm->srclocs[i].line);
+    }
     fprintf(fp, "  { -1, 0, 0 } };\n");
+    fprintf(fp, "static const struct { const char *s; uint32_t n; uint8_t enc; } koruby_pa_files[] = {\n");
+    for (uint32_t k = 0; k < nfiles; k++) {
+        fprintf(fp, "  { ");
+        koruby_emit_cstr_len(fp, vm->sym_names[files[k]], vm->sym_lens[files[k]]);
+        fprintf(fp, ", %uU, %u },\n", vm->sym_lens[files[k]], (unsigned)vm->sym_encs[files[k]]);
+    }
+    fprintf(fp, "  { 0, 0, 0 } };\n");
     fprintf(fp, "static const uint32_t koruby_pa_lits[] = {");
     for (uint32_t i = 0; vm->lit_hs && i <= vm->lit_hs_mask; i++) if (vm->lit_hs[i]) fprintf(fp, " %uU,", vm->lit_hs[i]);
     fprintf(fp, " 0 };\n");
@@ -686,7 +703,9 @@ koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, u
                 "    for (uint32_t i = 0; koruby_pa_symtab[i].s; i++) korb_intern_enc(c->vm, koruby_pa_symtab[i].s, koruby_pa_symtab[i].n, koruby_pa_symtab[i].enc);\n}\n");
     fprintf(fp, "void\nkoruby_pa_replay(CTX *c)\n{\n    NODE **const n = koruby_pa_build_nodes;\n    struct korb_vm *const vm = c->vm;\n"
                 "    for (uint32_t i = 0; koruby_pa_repo[i].id >= 0; i++) code_repo_append(koruby_pa_repo[i].name, n[koruby_pa_repo[i].id], koruby_pa_repo[i].skip);\n"
-                "    for (uint32_t i = 0; koruby_pa_srcloc[i].id >= 0; i++) korb_reg_srcloc(vm, n[koruby_pa_srcloc[i].id], koruby_pa_srcloc[i].file, koruby_pa_srcloc[i].line);\n"
+                "    uint32_t fsym[16];\n"
+                "    for (uint32_t k = 0; koruby_pa_files[k].s; k++) fsym[k] = korb_intern_enc(vm, koruby_pa_files[k].s, koruby_pa_files[k].n, koruby_pa_files[k].enc);\n"
+                "    for (uint32_t i = 0; koruby_pa_srcloc[i].id >= 0; i++) korb_reg_srcloc(vm, n[koruby_pa_srcloc[i].id], fsym[koruby_pa_srcloc[i].file], koruby_pa_srcloc[i].line);\n"
                 "    for (uint32_t i = 0; koruby_pa_lits[i]; i++) korb_lit_note_hash(vm, koruby_pa_lits[i]);\n"
                 "    for (const int *o = koruby_pa_optent; o[0] >= 0; ) {\n"
                 "        const int es_n = o[5];\n"
