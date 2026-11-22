@@ -688,6 +688,22 @@ korb_proc_call_ends(CTX *c, korb_value *slots, const korb_value pv, RESULT r, co
                  (c->break_blk == NULL || c->break_blk == VAL2PROC(pv)->iseq) &&   /* its own break, not one passing through */
                  korb_proc_break_orphan(c, VAL2PROC(pv), from)))
         return korb_raise_break_lje(c, slots, r.value);
+    if (UNLIKELY(r.state == KORB_RETURN && c->return_target == NULL && !is_lam) && KORB_PROC_P(pv)) {
+        /* written in an eval(String) at a file's top level: the eval's scope closed, but its home is that live top level */
+        korb_value h = VAL2PROC(pv)->env;
+        for (int k = 0; k < 256 && h != 0; k++) {
+            korb_value id; korb_value *loc; bool closed;
+            if (h & 1u) { loc = (korb_value *)(uintptr_t)(h & ~(uintptr_t)1u); id = korb_id_get(loc); closed = false; }
+            else if ((h & 7u) == 0) { const KorbEnv *const e = VAL2ENV(h); loc = e->closed ? NULL : e->loc; id = e->id; closed = e->closed; }
+            else break;
+            if ((id & 7u) == KORB_FID_BLOCK || KORB_FID_EVAL_P(id)) { h = (h & 1u) ? korb_ep_get(loc) : VAL2ENV(h)->prev; continue; }
+            if ((id & 7u) == KORB_FID_MAIN && !closed && loc != NULL && loc >= c->slots && loc < c->slots_limit && k > 0) {
+                c->return_target = loc;                       /* the top-level return CRuby makes: the script ends */
+                return r;
+            }
+            break;                                            /* a method (or a finished file top): LocalJumpError below */
+        }
+    }
     if (UNLIKELY(r.state == KORB_RETURN && c->return_target == NULL && !is_lam)) {
         /* A non-local `return` always names its home method frame; a NULL target
          * here means the chain was closed — the method already returned, so this

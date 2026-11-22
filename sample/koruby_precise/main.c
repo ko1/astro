@@ -734,6 +734,13 @@ koruby_pa_load(CTX *c, const char *src, size_t len, NODE **ast, uint32_t *locals
     return true;                                      /* never closed: the code repo rows name its strings */
 }
 #endif
+#if defined(__wasi__) && !defined(KORUBY_EMBED)
+/* no dlopen on WASI: the prelude is always parsed */
+static uint64_t koruby_pa_digest(const char *p, size_t n) { (void)p; (void)n; return 0; }
+static int koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, uint64_t digest, uint32_t sym0, uint32_t repo0, uint32_t sl0)
+{ (void)c; (void)path; (void)root; (void)locals; (void)digest; (void)sym0; (void)repo0; (void)sl0; fprintf(stderr, "koruby_precise: --emit-prelude-ast needs dlopen (not on WASI)\n"); return 1; }
+static bool koruby_pa_load(CTX *c, const char *src, size_t len, NODE **ast, uint32_t *locals) { (void)c; (void)src; (void)len; (void)ast; (void)locals; return false; }
+#endif
 #ifdef __wasi__
 uint64_t koruby_store_version(void) { return 0; }
 #endif

@@ -833,7 +833,7 @@
 > Redmine（Rails 8.1.4）を koruby で動かしたときの状況（10/29）: trials/2026-10-29-koruby-redmine。puma + sqlite3 の production で 31 ページ（匿名・admin、PDF、フォームからのチケット作成）が
 > CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、残りは RUBY_PATCHLEVEL の項目）。そのための回避と見つけた差は、各分類の出どころ「Redmine 10/29」の項目。
 
-- **korb_entry_plain_twin の写しがノードの単位の外にある**: #lambda を再定義したときの入口の写し（calloc、元の番地を鍵にした表）は、元の入口が eval のノードの単位にあると、単位の回収後に宙に浮き、表が同じ番地の別の入口に古い写しを返しうる（11/21 に同じ作りの define_method 用の写しが STRESS の p10 で SEGV した。plain_twin 自体での再現は未確認）。（11/21）
+- **korb_entry_plain_twin の写しがノードの単位の外にある**: #lambda を再定義したときの入口の写し（calloc、元の番地を鍵にした表）は、元の入口が eval のノードの単位にあると、単位の回収後に宙に浮き、表が同じ番地の別の入口に古い写しを返しうる（11/21 に同じ作りの define_method 用の写しが STRESS の p10 で SEGV した。plain_twin 自体での再現は未確認。11/22: #lambda を再定義して eval のブロックを 600 回渡し GC STRESS 64 / 7 + NODE_GC で回しても値の誤りも落ちもしない、trials/2026-11-21-koruby-todo-small/fx/plaintwin.rb）。（11/21）
 - **`--build`（exe）のリンクも引数の数に上限がある**: Redmine の店は SD 84,020 本で、all.so のリンクが `Argument list too long` で落ちた
   （10/29、応答ファイルで直した）。koruby_do_build（main.c）は objs[] を argv でそのまま cc に渡すので、同じ規模の program を `--build` すると同じく落ちるはず（未確認）。（Redmine 10/29、trials/2026-10-29-koruby-redmine）
 - **bootsnap を有効にすると koruby 自前の stdlib の .rb が gem の C 拡張に勝つ**: bootsnap の load path cache は全パスの `feature.rb` を
@@ -883,24 +883,6 @@
   （eval で足された局所変数を含む）・cref を鍵にコンパイル結果を使い回す（未着手。鍵の漏れが誤動作になるので要設計）。（test/ruby 10/17〜）
 - **test_call の test_call_rb_call_bmethod_large_array_splat_fail がテストの順序で落ちる**: test_call の test_call_rb_call_bmethod_large_array_splat_fail がテストの順序で落ちる（`--seed=26325` で再現、単独では通る）:
   `TypeError: wrong argument type nil (expected koruby/cblock)`。902e2c99 の binary でも同じなので今日の変更による退行ではない（10/19 確認）。（test/ruby 10/17〜）
-- **WASI ビルドが execinfo.h で止まる（既存）**: korb_runtime.c の `#include <execinfo.h>`（EXPERIMENT acct45、2026-10-09 master）が wasm32-wasip1 に無い。
-  正規表現部分（build/libkoruby-regex-wasm.a）だけは今回の変更後もビルドできることを確認。
-  2026-10-28（branch astro-bonsai）: execinfo・dladdr・F_DUPFD・syscall・`__builtin_return_address`（acct48 の束縛は WASI では
-  しない）を外し、`astro_ld_call_reset` / `korb_cext_dsize` を wasi_missing.c に足してリンクまで通した。wasmtime で `-e` 実行を確認。
-  残り: wasm32 の `long` が 32 bit であることによる警告が 8 か所（korb_runtime.c:556-575・24989、arithseq.c:137、enumerator.c:1392、
-  string_ext.c:617・925、time.c:1545。`-Wshift-count-overflow` / `-Winteger-overflow` / 常に真の比較）。2^31 を超える整数で誤動作しうる。未調査。
-  2026-11-11 観測（bonsai の trace 版 koruby.wasm・wasmtime）: fixnum の範囲内でも `2**31` → `-2147483648`、`2**32` → `0`、`2**40` → `0`、
-  `10 * (2**31)` → `-21474836480`（`1 << 40` と `+` は正しい）。wasi/README の「fixnum に収まる限り CRuby と一致」に反する。`**` の経路のどこかで
-  `long` に落ちていると思われるが未確認。円周率の栓抜き算法（多倍長が要る）は wrap 契約の外なので、それとは別件。
-  同日、wasm だけで落ちるもの: rubykon（ruby-bench の lib を 1 ファイルに展開、`srand(42)`・9 路・MCTS 300 回）が
-  `Rubykon::GroupTracker#join_group_of_friendly_stones` で `undefined method 'connect' for nil`（native は CRuby と一致）。上の整数の件と同根かは未確認。
-  再現: `~/ruby/src/trials/2026-10-28-ast-bonsai/tmp/rk/run.rb` を `wasmtime run --dir . koruby.wasm --plain run.rb`。
-  2026-11-11（master 6d69b3f1 に載せ替え）: 上の WASI 修正を master に入れた。master の wasm は起動時に
-  `aro_gc: pinned space: Invalid argument` で落ちていた（fe8808ed のピン領域。8 GiB が 32bit で 0、wasi-libc の mmap が
-  MAP_NORESERVE を断る）ので gc_pinspace.h で 32bit は 64 MiB・NORESERVE なしにした（wasi/README「32bit で踏むもの」）。
-  同日、bonsai の optcarrot bundle（trials/2026-10-28-ast-bonsai/data/optcarrot_run.rb、生成 PPU 埋め込み・30 フレーム）を
-  `--aot-compile` してから `--compiled-only` で走らせると、body 'run'（DISPATCH_node_seq）で compile-miss（rc 7）。~/ruby/astro の
-  binary（11/10 build）でも同じなので既存。`--compiled-only` なしの AOT 実行は checksum 60838 で plain と一致。未調査（焼き順か hash か）。（10/16）
 - **astrogre の tests/regex_test.rb が `[\xNN]` の compile で止まる（既存）**: `ASTrogre.compile` が "failed to parse pattern: [\xNN]" で ArgumentError。HEAD の astrogre を別ディレクトリに
   展開しても同じなので今回の変更とは無関係。（10/16）
 - **codeql value_param.ql を gate に入れるか（検討）**: korb_puts_one_to が変換の呼び出しの後で引数 `v` を根に戻していた（2cab5fb8 で修正、STRESS+PURGE で SEGV）。

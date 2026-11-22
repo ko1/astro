@@ -3640,7 +3640,9 @@ bool korb_ephemeron_walk(CTX *c) {
     const bool a = korb_wtab_ephemerons(c, &c->vm->objivar);
     const bool b = korb_const_ephemerons(c);
     const bool f = korb_fiber_ephemerons(c);
-    const bool d = korb_nodetab_ephemerons(c, &c->vm->dmref) | korb_nodetab_ephemerons(c, &c->vm->blkdef);
+    const bool d1 = korb_nodetab_ephemerons(c, &c->vm->dmref);   /* both tables are walked: no short-circuit */
+    const bool d2 = korb_nodetab_ephemerons(c, &c->vm->blkdef);
+    const bool d = d1 || d2;
     return korb_orphan_ephemerons(c) || a || b || f || d;
 }
 static void korb_const_free_push(struct korb_vm *const vm, const uint32_t i) {

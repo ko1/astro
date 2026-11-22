@@ -117,6 +117,27 @@ trials/2026-11-21-koruby-todo-small。試験 t/hand/public_send_alias_undef_1121
   `return` も lambda のように止まる（CRuby は define_method が lambda 化した写しを作り、元の proc は proc のまま）。（10/16）
   11/21 調べ: 「止まる」より悪く、define_method(:m, &pr) の後で pr.call の `return` がスクリプトを黙って終わらせる（status 0、以降の出力なし。`def h; pr = proc { return 1 }; Class.new.define_method(:m, &pr); pr.call; 2; end` も同じ）。定義の時点と、メソッドを呼ぶたび（korb_send.c の KORB_METHOD_DM）に、pr と共有する入口へ lambda の印を付けるため。入口の写し（lambda の印付き、calloc）を作ってメソッドに持たせる直し方を試したが、gate28 の STRESS（src/stress/p10_define_method_from_eval.rb: eval で作った proc を 500 回 define_method）で値の誤りと SEGV が出て戻した。写しは元の入口のノードの単位の外にあるので単位が回収され、写しの表（元の番地が鍵）が同じ番地に来た別の入口に古い写しを返す、と見ている（未確認）。写すなら元の単位の中に作るか、印を入口に付けず「この呼び出しは lambda か」を CTX で渡す要。再現 trials/2026-11-21-koruby-todo-small/fx/dmproc.rb。
   → 11/22 直した（写しは作らない）: 普通の proc の呼び出しの終わり（korb_proc_call_ends、Proc#call と .() の両方の経路が通る）で、lambda の印のある入口の `return` がこの呼び出しの中で止まっていたら、proc の home（env の鎖を外へたどったメソッド / ファイルの枠、korb_proc_home_frame）へ向け直す。home が戻っていれば CRuby と同じ LocalJumpError。proc の中の each のブロックからの return も同じ。STRESS のパターン（p10 ほか）も一致。試験 t/hand/define_method_proc_return_1121.rb。pr をブロックとして渡した形（`each(&pr)`・`yield`・`map(&pr)`）も、ブロックの遅い終わり（korb_block_leave_cold）で同じく向け直す（home が戻っていれば LocalJumpError）。
+- **トップレベルの eval で作った proc の `return`**: `pr = eval("proc { |x| return x }"); pr.call(1)` を CRuby はトップレベルの return としてスクリプトを終える。koruby は LocalJumpError（eval の枠の外の main を home とみない見込み、未調査）。メソッドの中の eval で作った proc はどちらも LocalJumpError で同じ。（11/22）
+  → 11/22 直した: Proc#call の終わり（korb_proc_call_ends）で行き先の無い return が LocalJumpError になる前に、proc の env の鎖をブロックと eval の枠を越えて外へたどり、生きているファイルのトップに着いたらそこへ（CRuby と同じくスクリプトが終わる）。メソッドに着けば今までどおり LocalJumpError。クラス本体・binding 付きの eval も一致。試験 t/hand/eval_top_proc_return_1122.rb。
+- **WASI ビルドが execinfo.h で止まる（既存）**: korb_runtime.c の `#include <execinfo.h>`（EXPERIMENT acct45、2026-10-09 master）が wasm32-wasip1 に無い。
+  正規表現部分（build/libkoruby-regex-wasm.a）だけは今回の変更後もビルドできることを確認。
+  2026-10-28（branch astro-bonsai）: execinfo・dladdr・F_DUPFD・syscall・`__builtin_return_address`（acct48 の束縛は WASI では
+  しない）を外し、`astro_ld_call_reset` / `korb_cext_dsize` を wasi_missing.c に足してリンクまで通した。wasmtime で `-e` 実行を確認。
+  残り: wasm32 の `long` が 32 bit であることによる警告が 8 か所（korb_runtime.c:556-575・24989、arithseq.c:137、enumerator.c:1392、
+  string_ext.c:617・925、time.c:1545。`-Wshift-count-overflow` / `-Winteger-overflow` / 常に真の比較）。2^31 を超える整数で誤動作しうる。未調査。
+  2026-11-11 観測（bonsai の trace 版 koruby.wasm・wasmtime）: fixnum の範囲内でも `2**31` → `-2147483648`、`2**32` → `0`、`2**40` → `0`、
+  `10 * (2**31)` → `-21474836480`（`1 << 40` と `+` は正しい）。wasi/README の「fixnum に収まる限り CRuby と一致」に反する。`**` の経路のどこかで
+  `long` に落ちていると思われるが未確認。円周率の栓抜き算法（多倍長が要る）は wrap 契約の外なので、それとは別件。
+  同日、wasm だけで落ちるもの: rubykon（ruby-bench の lib を 1 ファイルに展開、`srand(42)`・9 路・MCTS 300 回）が
+  `Rubykon::GroupTracker#join_group_of_friendly_stones` で `undefined method 'connect' for nil`（native は CRuby と一致）。上の整数の件と同根かは未確認。
+  再現: `~/ruby/src/trials/2026-10-28-ast-bonsai/tmp/rk/run.rb` を `wasmtime run --dir . koruby.wasm --plain run.rb`。
+  2026-11-11（master 6d69b3f1 に載せ替え）: 上の WASI 修正を master に入れた。master の wasm は起動時に
+  `aro_gc: pinned space: Invalid argument` で落ちていた（fe8808ed のピン領域。8 GiB が 32bit で 0、wasi-libc の mmap が
+  MAP_NORESERVE を断る）ので gc_pinspace.h で 32bit は 64 MiB・NORESERVE なしにした（wasi/README「32bit で踏むもの」）。
+  同日、bonsai の optcarrot bundle（trials/2026-10-28-ast-bonsai/data/optcarrot_run.rb、生成 PPU 埋め込み・30 フレーム）を
+  `--aot-compile` してから `--compiled-only` で走らせると、body 'run'（DISPATCH_node_seq）で compile-miss（rc 7）。~/ruby/astro の
+  binary（11/10 build）でも同じなので既存。`--compiled-only` なしの AOT 実行は checksum 60838 で plain と一致。未調査（焼き順か hash か）。（10/16）
+  → 11/22: execinfo.h は KORB_WASI / __wasi__ で外れていた（wasi/Makefile が -DKORB_WASI=1）。代わりに 11/21 の prelude_ast.so（D）で wasm のビルドが壊れていた（koruby_pa_load ほか 3 つが dlopen の側だけに定義）ので、WASI 用に何もしない版を置いた。clang の -Wbitwise-instead-of-logical（korb_runtime.c の ephemeron の |）も直して警告 0。gate（trials/2026-11-19-koruby-node-arena/src/gate_wt.sh）に wasm のビルドと 1 行の実行を足した。
 - **`defined?(@@x)` が読みと違う cref で探す**: トップレベルの `def g.m = defined?(@@cv)` の後で g.extend(CV) すると koruby は "class variable"、CRuby は nil（読むと両方とも "class variable access from toplevel"）。ブロックの中の def も同じ。→ 11/21 直した: node_defined_cvar に読み（node_cvar_get）と同じ字句的な cref の名前を持たせ、トップレベルなら nil、ブロックならその cref から探す。試験 t/hand/defined_cvar_cref_1121.rb（ブロック・define_method・Class.new・instance_eval・class_eval の 15 形）。`class << obj` の本体の def の差は todo に残した。（Redmine 10/29）
 - **public_send の別名が undef の後に呼べない**: public_send の別名（`alias_method :__ps, :public_send; undef_method :public_send`）は undef の後に呼べない（別名の
   trampoline が :public_send を送り直す。send / __send__ の別名は 10/27 に直した。public_send の可視性の検査は
