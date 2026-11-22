@@ -222,10 +222,11 @@ static RESULT korb_m_sock_connect(CTX *c, korb_value *slots, korb_ref self, korb
         if (errno == EINPROGRESS || errno == EALREADY || errno == EINTR) return RESULT_OK(KORB_NIL);
         return korb_raise_errno(c, slots, errno, "connect", host);
     }
-    /* A bounded connect has to be able to give up, so it goes out non-blocking
-     * and the wait below enforces the deadline; the flag is put back after. */
+    /* Always out non-blocking, the flag put back after: a connect blocked in the kernel would stop every green
+     * thread (the 7th of 16 clients against a backlog-5 server waited on accepts that could not run), and a
+     * bounded one has to be able to give up.  The wait below parks on the blop. */
     int saved_fl = -1;
-    if (tmo >= 0.0) {
+    {
         saved_fl = fcntl(fd, F_GETFL);
         if (saved_fl >= 0 && !(saved_fl & O_NONBLOCK)) (void)fcntl(fd, F_SETFL, saved_fl | O_NONBLOCK);
         else saved_fl = -1;

@@ -290,12 +290,6 @@
 - **crash report の Control frame / Ruby level backtrace が空**: crash report の Control frame / Ruby level backtrace は空（handler から CTX を引く手段が無い: 大域の current ctx は禁止）。（test/ruby 10/17〜）
 - **130000 引数の eval の SystemStackError（test_exception の test_too_many_args_in_eval）**: 11/22 に test/ruby/test_exception.rb を koruby で流すと 99 件中 1F でこれだけ（SyntaxError#detailed_message 経由の表示・$DEBUG の errinfo・NameError の文の NUL は CRuby と同じになっていた）。test_proc の 6F+1E は全部 Proc#refined（別の項目）。koruby は 140000 個の引数が値のスタックに入るので `raise` が ArgumentError（given 140000, expected 0..3）。CRuby の SystemStackError は VM スタックがあふれること由来で、合わせるならわざと上限を設けることになる（要判断）。（test/ruby 10/17〜）
 - **END ブロック中の NameError で error_highlight の抜粋が出ない**: END ブロック中の NameError をファイル実行したとき error_highlight の抜粋が出ない。（test/ruby 10/17〜）11/22 調べ: at_exit の中の例外は korb_drain_report → korb_report_uncaught_fp_shown（#detailed_message を通らない）で出る。korb_report_uncaught_detailed_x に切り替え、先に korb_capture_backtrace すると下線は出るが、余計な「from x.rb:0:in <main>」が付き、cause のある形（shown の数え）とシグナル用の memstream の経路は別に要る。戻した。
-- **prelude の Ruby 実装が backtrace / 警告の位置に出る**: Monitor#mon_exit を所有者以外が呼ぶと、CRuby は 'Thread::Monitor#exit' 1 段、koruby は 'Monitor#mon_check_owner' と '#exit' の 2 段。（10/06）
-  - report_on_exception: Thread の report_on_exception の表示に prelude のフレームが利用者のファイル名・大きな行番号で出る
-    （`ra.rb:13119:in 'BasicObject#instance_exec'`。CRuby はブロックの行だけ）。（w19 / w20 10/27）
-  - ユーザのファイル名で出る、9/30: **prelude のフレームの場所がユーザのファイル名で出る**（2026-09-30）: `def test` の前は Kernel#test（prelude/system.rb）が
-    `t.rb:8910:in 'Kernel#test'` と出ていた（行番号は prelude のもの、パスは実行中のスクリプト）。error_highlight の
-    `callee:` も同じ。CRuby は `<internal:...>`。（Track A 09/29〜）
 - **実行中のメソッドを再定義するとそのフレームの file が新しい定義になる**: korb_class_method_slot は再定義でエントリを使い回す（in place）ので、走っている古いフレームの
   backtrace は新しい本体のファイルを名乗る（`def m; require "x"（m を再定義）; m; end` の外側の m が x.rb）。
   prelude 由来のメソッドだけは新しいエントリにした（`core` フラグ、irb の Binding#irb）。一般化すると
@@ -346,10 +340,7 @@
   残り: env の無いトップレベルの binding で eval したとき、その中のブロックの binding に外のトップレベルの変数が出ない
   （`eval("items = [1]\n->() { items }", binding).binding.local_variables` が CRuby は [:items, :b, :l, …]、koruby は [:items]。
   env の無い binding の名前は eval のフレームの自前の局所変数として写すので、外の段へ鎖が続かない）。（w19 / w20 10/27）
-- **:raise が C のメソッドの例外で :c_call を追うときだけ出る**: TracePoint の :raise: C のメソッドが投げた例外は :c_call / :c_return を追っているときだけ出す（:raise だけを追うときは出ない。
-  korb_raise から Ruby の hook を呼べないため）。その :raise の method_id は呼んだ側（CRuby は C のメソッド名 :fetch など）。
-  Kernel#raise の中の c_call :exception / :initialize / :backtrace も出ない。（w19 / w20 10/27）
-  - :raise は Kernel#raise だけ、:line の 1 行 1 回は文の並びの中だけ: :raise は Kernel#raise だけ（C の korb_raise からは出ない）。:line の 1 行 1 回は文の並びの中だけで見る。（10/16）
+- **:raise の method_id と Kernel#raise の中の c_call**: C のメソッドが投げた例外の :raise は、2026-11-22 から :raise だけを追っていても出る（どの経路でも出ていなければ、捕まえた rescue 節が :rescue の前に出す。t/hand/trace_raise_from_c_1122.rb）。残り: その :raise の method_id は呼んだ側（CRuby は C のメソッド名 :fetch など）。Kernel#raise の中の c_call :exception / :initialize / :backtrace も出ない。捕まえられずに終わる C の例外の :raise も出ない。（w19 / w20 10/27）
 - **test_settracefunc がシードによってファイルごと止まる**: `tool/test/runner.rb test/ruby/test_settracefunc.rb --seed=N` で、N=1, 2, 4, 63517 は途中で AssertionFailedError（[Bug #18031] のテストの
   `<[:tp2, :tp1]> expected but was <[]>`）が run_test の外に抜けて止まる。N=3 は最後まで走る（39 failures）。整理前の 3f1da1d1 でも同じ。
   test/ruby の一括では、通るシードに当たったときだけ数が出る（38 / 39 の差もシード次第）。（10/24）
@@ -483,11 +474,11 @@
 
 ## スレッド・Fiber・シグナル・IO・プロセス
 
-- **スレッドの切り替えは ucontext のまま**: スレッドの切り替えは ucontext のまま（切り替えごとに rt_sigprocmask）。（11/20）
+- **blop engine の既定と、io_uring の READ / WRITE**: epoll / io_uring の engine は 2026-11-22 に入った（`make BLOP=epoll|uring`、既定は poll）。待つ fd が少ないと poll が速く、多いと epoll / uring が桁違いに速い（trials/2026-11-22-koruby-blop-engines）。残り: 既定をどれにするか（fd の数で切り替える案も）、io_uring で POLL_ADD でなく READ / WRITE を直接積む形（ideas/idea/koruby-uring-read-write-op.md）、実行時の probe（uring → epoll → poll）。（11/22）
 - **CET のシャドウスタックが有効なら Fiber も ucontext**: CET のシャドウスタックが有効な環境では Fiber も ucontext に戻る（arch_prctl ARCH_SHSTK_STATUS を見る）。（11/20）
 - **RUBY_THREAD_VM_STACK_SIZE を読まない**: test_thread test_vm_machine_stack_size: RUBY_THREAD_VM_STACK_SIZE を読まないので、0 / 既定 / 10 MB で再帰の深さが同じ
   （14309〜14312）。通るかは環境変数の長さで決まる運（058c4f70 は通り、5fe6a82b は落ちた）。10/28。（10/25、power_assert）
-- **rb_thread_call_without_gvl / rb_nogvl がその場で関数を呼ぶだけ**: kompat の rb_thread_call_without_gvl は `func(d1)` を直に呼ぶ。そのため、C 拡張の blocking 呼び出し（nio4r の libev が epoll_wait を
+- **rb_thread_call_without_gvl の後で、nio4r / httpi / savon / statsd を流し直していない**: 11/22 にコードを見ると、kcx_nogvl_call はもう別の pthread で関数を走らせ、終わりを pipe で知らせ、VM の側はその pipe を blop で待つ（ほかの green thread は走る。ubf は RUBY_UBF_IO なら SIGVTALRM）。下は、その前（10/25）に書いた症状。nio4r の selector_spec・httpi・savon・statsd-instrument を流し直して、消えたかを確かめる。以前の記述: C 拡張の blocking 呼び出し（nio4r の libev が epoll_wait を
   without_gvl で呼ぶ）の間、ほかの green thread が止まる。
   さらにスケジューラの timer signal で EINTR になり、早く戻る。nio4r の selector_spec 2 本（別 thread で `select` → `wakeup`）が、
   `[]` ではなく nil を返す。puma の reactor も同じ経路にいる。（10/25）
@@ -517,7 +508,7 @@
 - **spawn で O_NONBLOCK を外したパイプに CRuby は付け直す**: StringIO#read_nonblock / IO#read_nonblock の後、spawn で O_NONBLOCK を外したパイプに CRuby はまた O_NONBLOCK を付ける
   （koruby は付けない。表に出る差は fcntl で読んだときだけ）。（w19 / w20 10/27）
 - **子プロセスを待つ signalfd が test の「漏れた fd」に出る**: 最初の子プロセスを待つときに signalfd を作るので、tool/test の fd 漏れ検査がその test で `[signalfd]` を報告する
-  （失敗にはならない）。起動時に作るか、CRuby の timer thread の fd と同じく検査対象から外れる番号に置く。（10/20）
+  （失敗にはならない）。起動時に作るか、CRuby の timer thread の fd と同じく検査対象から外れる番号に置く。（10/20。11/22 に test_fiber でも「Leaked file descriptor: …: 100 … [signalfd]」）
   - test_io のリーク検査が警告する fd（signalfd と reopen）: test_io のリーク検査が koruby だけ警告する fd: 遅延で作る signalfd（fd 100、test_sysread_with_not_empty_buffer の後）と、
     `reopen(path, autoclose: false)` が残す元の fd（test_reopen_opt）。失敗にはならないが、後続テストの ObjectSpace 走査を誘発する
     （その走査で `closed?` を undef した IO の inspect が落ちていた。2026-10-19 に inspect / autoclose? を C の closed? に固定して修正）。（test/ruby 10/17〜）
@@ -560,7 +551,6 @@
     - Enumerator: delete_if などの Enumerator に with_object を付けたとき元のメソッドの意味で動かない（値を先に集めるため）。
     Enumerator::Product の空の要素の size、Chain の each に lambda。（test/ruby 10/17〜）
 - **test_fiber の残り（-test-/fatal）**: 11/22 に test/ruby/test_fiber.rb を koruby で流すと 36 件中 1F: test_fatal_in_fiber（-test-/fatal の試験用拡張が無い）。Fiber の中の fork（test_fork_from_fiber）・`Fiber.new(&Module.method(:nesting))` は CRuby と同じ。プールの上限は 11/22 に入れた（done.md）。（test/ruby 10/17〜）
-- **最初の子プロセスの待ちで開く signalfd が test/lib の fd 漏れの検査に出る**: test_fiber を流すと「Leaked file descriptor: …: 100 … [signalfd]」の警告。koruby は子を最初に待つときに signalfd を開くので、その試験の間に増えた fd に見える（警告だけで失敗には数えない）。起動時に開くか、検査から見えない形にするか。（11/22）
 - **autoload 中の定数をノードのキャッシュ経由で見る他スレッド**: const_get / const_source_location は読み込み中のスレッド以外には未定義に見せて require で待たせるようにした
   （vm->ald）。`Foo::Bar` のような定数ノードは探索結果をキャッシュするので、読み込み中のスレッドが先に
   キャッシュを埋めると他スレッドが中身の無いモジュールを掴みうる（rubyspec は const_get だけで確かめる）。（10/16）

@@ -3,6 +3,18 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-22 に入れたもの: blop engine（epoll / io_uring）・期限付きの待ちのリスト・Thread の切り替えをアセンブラに・多数の connect
+
+- **blop engine をビルド時に選ぶ**: `make BLOP=poll|epoll|uring`（builtins/blop_engine.h、既定 poll）。epoll は EPOLLONESHOT（待つたびに MOD 1 回、close で DEL、通常ファイルは poll(2) で確かめる）、io_uring は liburing なしで IORING_OP_POLL_ADD と POLL_REMOVE（slot 表で取り消し後の CQE を安全に）。fork の子では作り直す。作れなければ poll(2)。sp4 で idle 1000 本の横の pingpong が poll 2.349 / epoll 0.197 / uring 0.193 秒、fd が少ないと poll が少し速い。trials/2026-11-22-koruby-blop-engines。
+- **期限付きの blop だけのリスト（vm->blop_timed）**: korb_blop_expire と眠る長さの計算が、毎回 pending の全部をなめていた（idle 5000 本の perf で 37% + 17%）。期限付きのものだけをつなぐ。epoll で idle 5000 本の横の pingpong 5000 回が 3.19 → 0.049 秒。
+- **Thread の切り替えを korb_fctx_switch に**: swapcontext / makecontext（切り替えごとに rt_sigprocmask）から、Fiber と同じアセンブラの切り替えへ。CET のシャドウスタックが有効なとき・KORUBY_FIBER_UCONTEXT=1 のときは ucontext のまま。Thread.pass の往復 100 万回が 1.830 → 1.183 秒（sp4）。
+- **多数のスレッドの connect がプロセスを止めた**: TCPServer の backlog が 5 固定で、期限なしの connect はブロックのまま呼んでいた。16 本のうち 7 本目の connect がカーネルの中で止まり、accept するスレッドが回らなかった（SYN の再送が尽きて ETIMEDOUT）。connect はいつも非ブロックで投げて blop で待ち、TCPServer / UNIXServer の backlog は CRuby と同じ SOMAXCONN に。t/hand/tcp_connect_many_threads_1122.rb。
+
+## 2026-11-22 に入れたもの: Monitor#exit の backtrace・C のメソッドの例外の :raise
+
+- **prelude の Ruby 実装が backtrace / 警告の位置に出る**（2026-11-22 解消）: 所有者でない Monitor#exit / mon_exit は 'Thread::Monitor#exit' 1 段になった（exit / wait_for_cond が所有者を自分で確かめ、mon_check_owner の段を作らない。t/hand/monitor_exit_backtrace_1122.rb）。残っていた小項目は 11/22 に確かめると CRuby と同じだった: Thread の report_on_exception の表示は利用者のブロックの行だけ、Kernel#test と instance_exec の段は利用者のファイル・行で出る。
+- **C のメソッドが投げた例外の TracePoint :raise**（2026-11-22）: :c_call / :c_return を追っていないとき、C のメソッドの例外の :raise が出なかった（korb_trace_c_raise は trace 付きの呼び出しの経路にしか無い）。rescue 節が、まだ :raise の出ていない例外を捕まえたら、:rescue の前にその例外の行で :raise を出す。t/hand/trace_raise_from_c_1122.rb。
+
 ## 2026-11-21 に入れたもの: todo の小さな差（public_send の別名・Rational の分母の消えた指数・Enumerator#dup・defined?(@@x)・SystemStackError の 2 回目の SEGV・Thread.current を消した後の終了・deprecate_constant の警告・Hash の既定値の Proc の段）と、直っていた項目
 
 trials/2026-11-21-koruby-todo-small。試験 t/hand/public_send_alias_undef_1121.rb・rational_str_vanish_exp_1121.rb（直す前の版で差が出ることを確かめた）。「直っていた」は todo の文言どおりの再現が CRuby master と一致したもの（いつ直ったかは追っていない）。

@@ -386,7 +386,7 @@ class TCPServer < TCPSocket
     fd = __sock_open(fam, Socket::SOCK_STREAM, 0)
     __sock_setopt(fd, Socket::SOL_SOCKET, Socket::SO_REUSEADDR, 1)
     __sock_bind(fd, fam, host, port)
-    __sock_listen(fd, 5)
+    __sock_listen(fd, Socket::SOMAXCONN)   # CRuby's TCPServer / UNIXServer listen with SOMAXCONN
     __init_fd(fd, "r+b")     # not TCPSocket#initialize: a server binds, never connects
   end
 
@@ -508,7 +508,7 @@ class UNIXServer < UNIXSocket
     path = UNIXSocket.__check_path(path)
     fd = __sock_open(Socket::AF_UNIX, Socket::SOCK_STREAM, 0)
     __sock_bind(fd, Socket::AF_UNIX, path.to_s, 0)
-    __sock_listen(fd, 5)
+    __sock_listen(fd, Socket::SOMAXCONN)   # CRuby's TCPServer / UNIXServer listen with SOMAXCONN
     @path = path.to_s
     __init_fd(fd, "r+b")
   end

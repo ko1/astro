@@ -58,6 +58,12 @@ optflags = -O2
 # 結果は保証されない (2**62→0 等; wasi/README.md 参照)、minigmp = 同梱の mini-gmp
 # による真の任意精度 (外部依存なし、wasm の既定。minigmp.c がそれだけ中身を持つ)
 BIGNUM ?= gmp
+# blop engine (builtins/blop_engine.h): poll | epoll | uring — what a thread parked on an fd waits in
+BLOP ?= poll
+BLOP_NUM_poll  := 0
+BLOP_NUM_epoll := 1
+BLOP_NUM_uring := 2
+BLOP_NUM := $(BLOP_NUM_$(BLOP))
 BIGNUM_NUM_gmp  := 1
 BIGNUM_NUM_wrap := 2
 BIGNUM_NUM_minigmp := 3
@@ -103,7 +109,7 @@ GC_SRC         := $(PRECISE_GC_DIR)/gc_$(GC).c
 GC_COMMON_SRC  := $(PRECISE_GC_DIR)/gc_common.c
 
 # Marker file: rebuild when the GC / bignum selection (or debug level) changes.
-GC_VARIANT := $(GC)-b$(BIGNUM)-d$(ASTRO_DEBUG)
+GC_VARIANT := $(GC)-b$(BIGNUM)-d$(ASTRO_DEBUG)-blop$(BLOP)
 GC_MARKER  := $(shell test -f .built_gc && cat .built_gc 2>/dev/null)
 ifneq ($(GC_MARKER),$(GC_VARIANT))
 $(shell echo "$(GC_VARIANT)" > .built_gc)
@@ -145,6 +151,7 @@ KORUBY_CPPFLAGS = -I. -I./prism/include -I$(RUNTIME) \
 	    -DASTRO_RUNTIME_DIR='"$(RUNTIME_ABSPATH)"' \
 	    -DASTRO_PRISM_INC_DIR='"$(PRISM_INC_ABSPATH)"' \
 	    -DKORB_BIGNUM=$(BIGNUM_NUM) \
+	    -DKORB_BLOP_ENGINE=$(BLOP_NUM) \
 	    -DKORUBY_GC_SRC='"$(RUNTIME_ABSPATH)/precise_gc/gc_$(GC).c"' \
 	    -DGC_THRESHOLD_MIN='(4u*1024u*1024u)' \
 	    $(CPPFLAGS_EXTRA)

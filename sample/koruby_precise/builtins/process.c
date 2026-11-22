@@ -2034,7 +2034,9 @@ static RESULT korb_m_signal_trap(CTX *c, korb_value *slots, korb_ref self, korb_
 /* In the child only the forking thread survives (CRuby): every other green
  * thread is marked dead, its pending blop dropped, and the run queue emptied. */
 static void korb_blop_cancel(struct korb_vm *vm, struct korb_blop *b, int neg_errno);   /* fwd (thread.c) */
+static void korb_blop_engine_atfork(struct korb_vm *vm);   /* fwd (thread.c) */
 static void korb_fork_child_threads(struct korb_vm *vm) {
+    korb_blop_engine_atfork(vm);   /* first: cancelling a parked blop must not touch the parent's epoll set / ring */
     if (vm->running_fiber != NULL) {   /* rb_fiber_atfork: the root now, so a finished transfer comes back to it */
         vm->running_fiber->fork_root = 1;
         vm->running_fiber->transferred = 0;

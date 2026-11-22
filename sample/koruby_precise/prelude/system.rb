@@ -356,7 +356,7 @@ class Monitor
   alias try_mon_enter try_enter
 
   def exit
-    mon_check_owner
+    raise ThreadError, "current fiber not owner" unless @__owner == Thread.__current   # inline: no frame above #exit (CRuby's is C)
     @__count -= 1
     if @__count == 0
       @__owner = nil
@@ -407,7 +407,7 @@ class Monitor
 
   # ConditionVariable#wait: 再入回数ごと手放して待ち、起きたら同じ深さまで取り直す。
   def wait_for_cond(cond, timeout)
-    mon_check_owner
+    raise ThreadError, "current fiber not owner" unless @__owner == Thread.__current
     count = @__count
     @__owner = nil
     @__count = 0

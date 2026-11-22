@@ -28,19 +28,24 @@ static void korb_thread_runq_push(struct korb_vm *vm, struct korb_thread *t);   
 static RESULT korb_bi_exit(CTX *c, korb_value *slots, korb_slice args);            /* fwd (korb_runtime.c) */
 static RESULT korb_thread_tmo_arg(CTX *c, korb_value *slots, korb_value v, double *out);  /* fwd (下の IO 節) */
 
+#include "blop_engine.h"   /* the engine's record type (make BLOP=poll|epoll|uring) */
 struct korb_blop {
     uint8_t  kind, flags;
     struct timespec deadline;         /* 絶対時刻 (CLOCK_MONOTONIC)。F_TIMEOUT 時有効 */
     ssize_t  result;                  /* 完了時: TIMER 0=満了 / -ETIMEDOUT / -ECANCELED */
     struct korb_thread *waiter;
     struct korb_blop *bl_prev, *bl_next;   /* vm->blop_pending 双方向リスト */
+    struct korb_blop *tm_prev, *tm_next;   /* vm->blop_timed (F_TIMEOUT のものだけ) */
     union {                           /* op 固有 (M3 で使用) */
         struct { struct pollfd *fds; nfds_t nfds; }             poll;
         struct { int fd; void *buf; size_t len; int64_t off; }  rw;
         struct { void *(*fn)(void *); void *arg;
                  void  (*ubf)(void *); void *ubf_arg; }         cfunc;
     } u;
+    KORB_BLOP_ENG_FIELDS
 };
+static void korb_blop_post(struct korb_vm *vm, struct korb_blop *b, ssize_t result);   /* fwd: the engine posts */
+#include "blop_engine.h"
 
 static void
 korb_blop_now(struct timespec *ts)
@@ -98,6 +103,12 @@ korb_blop_prep(struct korb_vm *vm, struct korb_blop *b)
     if (vm->blop_pending) vm->blop_pending->bl_prev = b;
     vm->blop_pending = b;
     vm->blop_npending++;
+    if (b->flags & KORB_BLOP_F_TIMEOUT) {
+        b->tm_prev = NULL; b->tm_next = vm->blop_timed;
+        if (vm->blop_timed) vm->blop_timed->tm_prev = b;
+        vm->blop_timed = b;
+    }
+    korb_blop_eng_add(vm, b);
     korb_sched_refresh(vm);
 }
 
@@ -106,9 +117,15 @@ static void
 korb_blop_post(struct korb_vm *vm, struct korb_blop *b, ssize_t result)
 {
     if (b->flags & KORB_BLOP_F_DONE) return;
+    korb_blop_eng_del(vm, b);
     if (b->bl_prev) b->bl_prev->bl_next = b->bl_next; else vm->blop_pending = b->bl_next;
     if (b->bl_next) b->bl_next->bl_prev = b->bl_prev;
     b->bl_prev = b->bl_next = NULL;
+    if (b->flags & KORB_BLOP_F_TIMEOUT) {
+        if (b->tm_prev) b->tm_prev->tm_next = b->tm_next; else vm->blop_timed = b->tm_next;
+        if (b->tm_next) b->tm_next->tm_prev = b->tm_prev;
+        b->tm_prev = b->tm_next = NULL;
+    }
     vm->blop_npending--;
     korb_sched_refresh(vm);
     b->result = result;
@@ -127,11 +144,11 @@ korb_blop_cancel(struct korb_vm *vm, struct korb_blop *b, int neg_errno)
 static int
 korb_blop_expire(struct korb_vm *vm)
 {
-    if (vm->blop_pending == NULL) return 0;   /* nothing waiting: no clock read per pump (railsbench: 17k per iteration) */
+    if (vm->blop_timed == NULL) return 0;   /* no deadline waiting: no clock read per pump (railsbench: 17k per iteration) */
     struct timespec now; korb_blop_now(&now);
     int posted = 0;
-    for (struct korb_blop *b = vm->blop_pending, *nx; b; b = nx) {
-        nx = b->bl_next;
+    for (struct korb_blop *b = vm->blop_timed, *nx; b; b = nx) {
+        nx = b->tm_next;
         if (korb_blop_deadline_passed(b, &now)) {
             korb_blop_post(vm, b, b->kind == KORB_BLOP_TIMER ? 0 : -ETIMEDOUT);
             posted++;
@@ -147,6 +164,7 @@ korb_blop_expire(struct korb_vm *vm)
 static void korb_blop_wake_fd(struct korb_vm *vm, int fd)
 {
     if (fd < 0) return;
+    korb_blop_eng_closed(vm, fd);
     for (struct korb_blop *b = vm->blop_pending, *nx; b; b = nx) {
         nx = b->bl_next;
         if (b->kind != KORB_BLOP_POLL) continue;
@@ -187,6 +205,29 @@ korb_blop_pump(struct korb_vm *vm, int block)
     sigset_t sig_old;
     const bool sig_armed = block && korb_signal_sleep_begin(vm, &sig_old);
     const int sigfd = block ? korb_signal_wait_fd(vm) : -1;
+    /* 眠る長さ: 既に post 済み or 非 block なら 0、それ以外は最短 deadline (無ければ無期限)。
+     * ns で持つ: ms に切り捨てると残り 1 ms 未満が poll(0) の空回りになる */
+    int64_t wait_ns = 0;
+    if (!posted && block) {
+        wait_ns = -1;
+        struct timespec now; korb_blop_now(&now);
+        for (const struct korb_blop *b = vm->blop_timed; b; b = b->tm_next) {
+            int64_t d = (int64_t)(b->deadline.tv_sec - now.tv_sec) * 1000000000
+                      + (b->deadline.tv_nsec - now.tv_nsec);
+            if (d < 0) d = 0;
+            if (wait_ns < 0 || d < wait_ns) wait_ns = d;
+        }
+    }
+#if KORB_BLOP_ENGINE
+    if (KORB_BLOP_ENG_ON(vm)) {                     /* the kernel holds the registrations: collect what is ready */
+        bool sig_ready_e = false;
+        posted += korb_blop_eng_wait(vm, wait_ns, sigfd, &sig_ready_e);
+        if (sig_armed) korb_signal_sleep_end(vm, &sig_old);
+        posted += korb_blop_expire(vm);
+        if (sig_ready_e) posted += korb_blop_signal_wake(vm);
+        return posted;
+    }
+#endif
     /* fd 収集 (POLL blops) */
     nfds_t total = (sigfd >= 0) ? 1 : 0;
     for (const struct korb_blop *b = vm->blop_pending; b; b = b->bl_next)
@@ -202,20 +243,6 @@ korb_blop_pump(struct korb_vm *vm, int block)
             for (nfds_t i = 0; i < b->u.poll.nfds; i++) {
                 pf[k] = b->u.poll.fds[i]; pf[k].revents = 0; k++;
             }
-    /* 眠る長さ: 既に post 済み or 非 block なら 0、それ以外は最短 deadline (無ければ無期限)。
-     * ns で持つ: ms に切り捨てると残り 1 ms 未満が poll(0) の空回りになる */
-    int64_t wait_ns = 0;
-    if (!posted && block) {
-        wait_ns = -1;
-        struct timespec now; korb_blop_now(&now);
-        for (const struct korb_blop *b = vm->blop_pending; b; b = b->bl_next) {
-            if (!(b->flags & KORB_BLOP_F_TIMEOUT)) continue;
-            int64_t d = (int64_t)(b->deadline.tv_sec - now.tv_sec) * 1000000000
-                      + (b->deadline.tv_nsec - now.tv_nsec);
-            if (d < 0) d = 0;
-            if (wait_ns < 0 || d < wait_ns) wait_ns = d;
-        }
-    }
     if (total == 0 && wait_ns == 0) {
         if (sig_armed) korb_signal_sleep_end(vm, &sig_old);
         if (pf != sbuf) free(pf);
@@ -576,7 +603,8 @@ korb_thread_yield_cpu(CTX *c, korb_value *slots)
     const uint32_t mask_gen = vm->sigmask_gen;
     cur->mask_gen = mask_gen;
     if (next->mask_gen != mask_gen) korb_signal_park_pending(vm);   /* next's saved mask predates a trap */
-    swapcontext((ucontext_t *)cur->uctx, (ucontext_t *)next->uctx);
+    if (korb_fctx_on(vm)) korb_fctx_switch(&cur->fsp, next->fsp);
+    else swapcontext((ucontext_t *)cur->uctx, (ucontext_t *)next->uctx);
     korb_sigmask_resume(vm, mask_gen);
     korb_thread_reap_pending(vm);
     /* === 再開: 切替元が我々の saved_* を c に載せてから swap してきている === */
@@ -616,6 +644,7 @@ korb_thread_exit_switch(CTX *c)
     next->state = KORB_TH_RUNNING;
     korb_thread_ctx_load(c, next);
     if (next->mask_gen != vm->sigmask_gen) korb_signal_park_pending(vm);
+    if (korb_fctx_on(vm)) { void *gone; korb_fctx_switch(&gone, next->fsp); }   /* never returns */
     setcontext((ucontext_t *)next->uctx);     /* never returns */
 }
 
@@ -890,12 +919,10 @@ korb_thread_report(CTX *c, korb_value *base, struct korb_thread *t)
 }
 
 static void
-korb_thread_trampoline(unsigned hi, unsigned lo)
+korb_thread_run(CTX *const c)
 {
-    CTX *const c = (CTX *)(uintptr_t)(((uint64_t)hi << 32) | (uint64_t)lo);
     struct korb_thread *const t = c->vm->cur_thread;
     t->started = 1;
-    korb_sigmask_resume(c->vm, c->vm->sigmask_gen - 1);   /* the context was built with an older mask */
     korb_thread_reap_pending(c->vm);
     /* body Proc を自分の (scan される) value stack で proc.call(*args) する。
      * recv = base[0], args = base[1..n] → korb_send(base+1+n, :call, n)。 */
@@ -950,6 +977,14 @@ korb_thread_trampoline(unsigned hi, unsigned lo)
     t->saved_hw = c->slots_high_water;        /* how much of the value stack a reuse must clear */
     c->vm->reap_thread = t;                   /* this stack is still in use: the next thread frees it */
     korb_thread_exit_switch(c);               /* never returns */
+}
+/* ucontext's entry: CTX passed split across two int args */
+static void
+korb_thread_trampoline(unsigned hi, unsigned lo)
+{
+    CTX *const c = (CTX *)(uintptr_t)(((uint64_t)hi << 32) | (uint64_t)lo);
+    korb_sigmask_resume(c->vm, c->vm->sigmask_gen - 1);   /* the context was built with an older mask */
+    korb_thread_run(c);
 }
 
 /* ---- Thread.new ----------------------------------------------------------- */
@@ -1026,12 +1061,16 @@ korb_thread_init_body(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
     t->vslots = (korb_value *)vs + 4;              /* bottom-header slack (base[-1]=self, [-2]=EP, [-3]=link, [-4]=identity) */
     t->vslots[-1] = 0; t->vslots[-2] = 0; t->vslots[-3] = 0; t->vslots[-4] = 0;
     t->vslots_limit = (korb_value *)vs + KORB_FIBER_VSLOTS_BYTES / sizeof(korb_value) - KORB_FIBER_VSLOTS_MARGIN;
-    getcontext((ucontext_t *)t->uctx);
-    ((ucontext_t *)t->uctx)->uc_stack.ss_sp = t->cstack;
-    ((ucontext_t *)t->uctx)->uc_stack.ss_size = KORB_FIBER_CSTACK_BYTES;
-    ((ucontext_t *)t->uctx)->uc_link = NULL;
-    makecontext((ucontext_t *)t->uctx, (void (*)(void))korb_thread_trampoline, 2,
-                (unsigned)((uint64_t)(uintptr_t)c >> 32), (unsigned)((uintptr_t)c & 0xFFFFFFFFu));
+    if (korb_fctx_on(c->vm)) {                     /* the fibers' switch: no sigprocmask per switch */
+        t->fsp = korb_fctx_make(t->cstack, korb_thread_run, c);
+    } else {
+        getcontext((ucontext_t *)t->uctx);
+        ((ucontext_t *)t->uctx)->uc_stack.ss_sp = t->cstack;
+        ((ucontext_t *)t->uctx)->uc_stack.ss_size = KORB_FIBER_CSTACK_BYTES;
+        ((ucontext_t *)t->uctx)->uc_link = NULL;
+        makecontext((ucontext_t *)t->uctx, (void (*)(void))korb_thread_trampoline, 2,
+                    (unsigned)((uint64_t)(uintptr_t)c >> 32), (unsigned)((uintptr_t)c & 0xFFFFFFFFu));
+    }
     t->state = KORB_TH_READY;
     korb_thread_runq_push(c->vm, t);
     return RESULT_OK(KORB_REF_GET(self));

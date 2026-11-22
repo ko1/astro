@@ -686,6 +686,7 @@ struct korb_thread {
     uint32_t saved_carry_line_bits;
     struct korb_scope_stacks ss;     /* its scope save stacks while it is switched out */
     void  *uctx;                     /* ucontext_t* */
+    void  *fsp;                      /* korb_fctx_switch (fiber.c): its saved rsp while switched out */
     void  *cstack;                   /* malloc native stack (NULL = main/process stack) */
     /* scheduling */
     uint8_t state;                   /* enum korb_thread_state */
@@ -1751,8 +1752,11 @@ struct korb_vm {
     /* blop 層 (blocking operations; docs/io_design.md)。pending は engine に
      * 登録済みで完了待ちの blop の連結リスト (rep 同様 C スタック上の実体)。 */
     struct korb_blop *blop_pending;
+    struct korb_blop *blop_timed;      /* the pending ones with a deadline (tm_next): expiry and the sleep length walk only these */
     uint32_t blop_npending;
     int64_t blop_next_poll_ns;         /* earliest next non-blocking pump while others are runnable */
+    void *blop_eng;                    /* the epoll / io_uring engine's state (builtins/blop_engine.h), made at the first fd wait */
+    uint8_t blop_eng_failed;           /* it could not be set up (io_uring_disabled, seccomp): poll(2) */
     uint8_t ignore_deadlock;           /* Thread.ignore_deadlock = true: no `fatal`, the pump waits (for a signal) */
     uint8_t main_exiting;              /* the main thread is past its program, killing the others (alive? false) */
     uint64_t slice_start_ns;           /* when the running thread was switched in: preemption waits out a quantum */

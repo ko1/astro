@@ -12,10 +12,13 @@ select/epoll/io_uring の差し替え可能な backend で多重化する。**Ph
 > pending_ints + check_ints)。**fd ベースの IO 層も完了** (下の「IO 層の作り直し」節、
 > stdio 撤去済み)。
 >
-> 未実装: **engine は poll(2) の 1 本だけ** (vtable 化も epoll / uring engine もまだ。
-> probe 順序 uring→epoll→poll は設計のみ)、**blop kind も POLL と TIMER しか使っていない**
-> (READ / WRITE / CFUNC は enum と union のフィールドだけ)、eventfd wake、close cancel、
-> dead thread の stack reap。詳細は `docs/todo.md` の Thread/IO 節。
+> 2026-11-22: **engine は poll / epoll / io_uring をビルド時に選ぶ**（`make BLOP=poll|epoll|uring`、`builtins/blop_engine.h`、既定 poll。
+> 実行時の probe はしない）。epoll は EPOLLONESHOT、io_uring は IORING_OP_POLL_ADD（readiness の使い方。liburing なし）。
+> 比べた結果は trials/2026-11-22-koruby-blop-engines: 待つ fd が多いと epoll / uring が桁違いに速く、少ないと poll が少し速い。
+> Thread の切り替えは Fiber と同じ korb_fctx_switch（アセンブラ、CET のときは ucontext）。期限付きの blop は vm->blop_timed に別につなぐ。
+>
+> 未実装: **blop kind は POLL と TIMER だけ**（READ / WRITE は enum とフィールドだけ。io_uring で READ / WRITE を直接積む completion 型は未）、
+> CFUNC は blop ではなく kompat の kcx_nogvl_call（別の pthread + pipe を POLL で待つ）、eventfd wake、close cancel、dead thread の stack reap。詳細は `docs/todo.md` の Thread/IO 節。
 
 ## フェーズ
 
