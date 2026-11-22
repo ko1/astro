@@ -16,7 +16,6 @@ static inline void korb_sigmask_resume(const struct korb_vm *const vm, const uin
 }
 
 #define KORB_FIBER_VSLOTS_BYTES ((size_t)2 << 20)   /* per-fiber value stack */
-#define KORB_FIBER_GC_EVERY 4096u                   /* fibers made since the last GC before one is asked for */
 #define KORB_FIBER_CSTACK_BYTES ((size_t)1 << 20)   /* per-fiber native stack (1 MiB) */
 #define KORB_FIBER_VSLOTS_MARGIN 1024               /* slots reserved below limit */
 #define KORB_FIBER_CSTACK_MARGIN ((size_t)64 << 10) /* native-stack floor margin */

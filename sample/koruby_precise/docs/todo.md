@@ -184,7 +184,6 @@
 
 ## 組み込みクラス・標準ライブラリ（String / Encoding / Regexp / Hash / Array / Enumerator / Time / IO の変換ほか）
 
-- **RUBY_PATCHLEVEL / RUBY_RELEASE_DATE が CRuby と違う**: `RUBY_PATCHLEVEL` が 0、`RUBY_RELEASE_DATE` が "2026-01-01"（CRuby master は -1 と build の日付）。Redmine の /admin/info に出る。（Redmine 10/29、trials/2026-10-29-koruby-redmine）
 - **String が持てるエンコーディングは 32 種類まで**: 文字列のエンコーディングは header の 5 bit（KORB_STR_ENC_MASK と HI_MASK、0〜2 は UTF-8 / US-ASCII / BINARY、残り 29 は名前の表）。
   表が埋まると最後の枠（overflow slot）が最新の名前に入れ替わる。その枠にいた古い文字列は別のエンコーディングを名乗る
   （korb_enc_index_for_name の「Registry full」）。（10/25）
@@ -250,10 +249,7 @@
     `#<Enumerator::Lazy: ["f", "o", "o"]>` になる（CRuby は `#<Enumerator: "foo":each_char>`）。（10/20）
   - Lazy.new の size ほか: Lazy の残り: Enumerator::Lazy.new(…, size).with_index.size が nil、"foo".each_char.lazy.inspect が値の Array を見せる
     （C の lazy は元の Enumerator を覚えていない）、lazy.each(4) の引数が元の #each に渡らない。（test/ruby 10/17〜）
-- **ブロックなしの Hash#each などがその時点の要素の写しの Enumerator を返す**: ブロックなしの Hash#each / each_key / each_pair / each_value や Array#reverse_each は、その時点の要素を写した Array の
-  Enumerator を返す。後から元を変えても size・to_a・inspect が古い（test_enumerator の size_for_enum_created_from_hash、
-  `(0..10).each_cons(2)` の inspect が Array になる）。源を持って each を呼び直す Enumerator にすると直るが、外部反復の
-  速さとの兼ね合いを測ってから。同じ組で StopIteration#cause（peek の後の next で前の例外を cause にする）も無い。（test/ruby 10/17〜）
+- **ブロックなしの Array#reverse_each がその時点の要素の写しの Enumerator を返す**: 11/22 に確かめると Hash#each / each_key / each_pair / each_value は直っていた（後で足したキーが to_a / size に出る）。残りは Array#reverse_each: 後で `<<` した要素が出ない。`__to_enum_sized`（each を呼び直すジェネレータ）にすると正しいが、手元で `a.reverse_each.map { }` 10 万回が 0.57 → 1.09 s（CRuby 0.88）、`.next` が 0.45 → 4.43 s（sys 3.40 s、Fiber のスタック）になったので戻した。C の配列の Enumerator に元の配列と演算を持たせ、反復を始めるたび（each / size / rewind）に作り直す形が要る。StopIteration#cause は 11/21 に直した。（test/ruby 10/17〜）
 - **Kernel#inspect の結果のエンコーディング**: Kernel#inspect の結果のエンコーディング: 非 ASCII の ivar 名が UTF-8 以外だけのとき、CRuby はその名前のエンコーディング（EUC-JP 等）で返すが
   koruby は UTF-8（名前は UTF-8 に変換して書く）。（test/ruby 10/17〜）
 - **--disable-gems の起動で RbConfig などが定義されている**: --disable-gems の起動で RbConfig・CROSS_COMPILING・MonitorMixin が定義されている（CRuby は require するまで無い）。

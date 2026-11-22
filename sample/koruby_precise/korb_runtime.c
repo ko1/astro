@@ -27013,7 +27013,7 @@ korb_ctx_new(void)
             {"RUBY_PLATFORM", "x86_64-linux"}, {"RUBY_ENGINE_VERSION", "4.1.0"},
             {"RUBY_DESCRIPTION", KORUBY_RUBY_DESCRIPTION},
             {"RUBY_COPYRIGHT", "ruby - Copyright (C) 1993-2026 Yukihiro Matsumoto"},
-            {"RUBY_RELEASE_DATE", "2026-01-01"}, {"RUBY_REVISION", "0000000000000000000000000000000000000000"},
+            {"RUBY_RELEASE_DATE", "2026-10-19"}, {"RUBY_REVISION", "0000000000000000000000000000000000000000"},
         };
         for (size_t i = 0; i < sizeof(rc) / sizeof(rc[0]); i++) {
             const korb_value s = korb_str_new(c, c->slots, rc[i][1], (uint32_t)strlen(rc[i][1])).value;
@@ -27021,7 +27021,7 @@ korb_ctx_new(void)
             ((AroObjectHeader *)(uintptr_t)s)->flags |= KORB_FL_FROZEN;
             korb_const_define(c, korb_intern(c->vm, rc[i][0], (uint32_t)strlen(rc[i][0])), s);
         }
-        korb_const_define(c, korb_intern_lit(c->vm, "RUBY_PATCHLEVEL", 15), LONG2FIX(0));
+        korb_const_define(c, korb_intern_lit(c->vm, "RUBY_PATCHLEVEL", 15), LONG2FIX(-1));   /* a development build, as master */
     }
     korb_register_core_methods(c);
     {   /* Module.used_refinements / .used_modules (docs/refinements.md) */

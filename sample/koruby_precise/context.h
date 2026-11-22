@@ -1450,6 +1450,9 @@ typedef struct korb_wtab {
 /* ObjectSpace::WeakMap entries of every map, as (map, key, value) rows where all
  * three are weak: korb_weak_walk drops a row once any of them is collected.
  * idx maps hash(map, key) to row + 1 (open addressing), rebuilt after a GC. */
+#define KORB_FIBER_GC_EVERY 4096u   /* fibers made since the last GC before one is asked for (builtins/fiber.c) */
+/* dead stacks kept for the next fiber / thread: as many as a GC frees at once, or each new one maps again (trials/2026-11-22-koruby-fiber-pool) */
+#define KORB_STACK_POOL_N KORB_FIBER_GC_EVERY
 typedef struct korb_wmap {
     korb_value    *map, *key, *val;
     uint32_t  cnt, capa;
@@ -1735,7 +1738,7 @@ struct korb_vm {
     struct korb_thread *thread_list;   /* 全 rep (GC scan 用) */
     struct korb_thread *cur_thread;    /* RUNNING (NULL = single-threaded) */
     struct korb_thread *reap_thread;   /* died and switched away: its stacks are freed by whoever runs next */
-    struct { korb_value *vslots, *hw; void *cstack, *uctx; } thread_stack_pool[8];   /* a dead thread's / fiber's, for the next Thread.new / Fiber.new */
+    struct { korb_value *vslots, *hw; void *cstack, *uctx; } thread_stack_pool[KORB_STACK_POOL_N];   /* a dead thread's / fiber's, for the next Thread.new / Fiber.new */
     uint32_t thread_stack_pool_n;
     struct korb_thread *main_thread;
     struct korb_thread *runq_head, *runq_tail;   /* READY FIFO */
