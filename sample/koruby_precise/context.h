@@ -274,6 +274,7 @@ enum korb_obj_type {
  * the front dropped by shift (ARYDEQUE). */
 #define KORB_FL_ARY_COW    0x200u
 #define KORB_FL_ARY_VIEW   0x80u
+#define KORB_FL_ARY_KWEMPTY 0x4000u   /* a call's staged args Array whose `**h` was empty and dropped (node_ary_push_kw) */
 /* bit 10 (Array, transient): array is on the current Array#join recursion path.
  * GC-safe cycle detection (survives moves) so join can dispatch element #to_s. */
 #define KORB_FL_JOIN_VISITING 0x400u
@@ -1729,6 +1730,7 @@ struct korb_vm {
     uint32_t fiber_new_since_gc;       /* Fiber.new calls since the last GC (korb_fiber_new asks for one) */
     uint32_t fiber_stacks_live;        /* fibers holding stacks (taken in korb_fiber_new, given back on release / destroy) */
     uint32_t fiber_pool_max;           /* RUBY_SHARED_FIBER_POOL_MAXIMUM_COUNT, 0 = none; UINT32_MAX until read */
+    uint32_t load_fname_enc;           /* while require runs: its name's encoding (__FILE__ of the file it parses), else 0 */
     struct KorbFiberRep *root_fiber;   /* stand-in rep for the main stack (Fiber.current) */
     struct KorbFiberRep *running_fiber;
     struct KorbFiberRep *starting_fiber;

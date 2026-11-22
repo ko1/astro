@@ -131,9 +131,13 @@ static RESULT korb_path_nul_check(CTX *c, korb_value *slots, korb_value v) {
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "path name contains null byte");
     return RESULT_OK(v);
 }
+static RESULT korb_path_to_os(CTX *c, korb_value *slots, korb_value v);   /* fwd (below korb_path_os_copy) */
 static RESULT korb_path_coerce(CTX *c, korb_value *slots, korb_slice a, uint32_t idx) {
     korb_value v = KORB_SLICE_GET(a, idx);
-    if (LIKELY(KORB_STRING_P(v))) { CHECK(korb_path_enc_check(c, slots, v)); return korb_path_nul_check(c, slots, KORB_SLICE_GET(a, idx)); }
+    if (LIKELY(KORB_STRING_P(v))) {
+        if (UNLIKELY(c->vm->enc_internal != UINT32_MAX)) { v = UNWRAP(korb_path_to_os(c, slots, v)); KORB_REF_SET(KORB_SLICE_REF(a, idx), v); }
+        CHECK(korb_path_enc_check(c, slots, v)); return korb_path_nul_check(c, slots, KORB_SLICE_GET(a, idx));
+    }
     const char *const tname = korb_coerce_name(c, v);   /* interned: capture before any dispatch can move `v` */
     static const struct { const char *name; uint32_t len; } conv[] = { { "to_path", 7 }, { "to_str", 6 } };
     for (size_t i = 0; i < sizeof conv / sizeof conv[0] && !KORB_STRING_P(v); i++) {
@@ -150,6 +154,7 @@ static RESULT korb_path_coerce(CTX *c, korb_value *slots, korb_slice a, uint32_t
     }
     if (UNLIKELY(!KORB_STRING_P(v)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", tname);
+    if (UNLIKELY(c->vm->enc_internal != UINT32_MAX)) v = UNWRAP(korb_path_to_os(c, slots, v));
     KORB_REF_SET(KORB_SLICE_REF(a, idx), v);     /* keep the coerced String where the caller reads it */
     CHECK(korb_path_enc_check(c, slots, v));
     return korb_path_nul_check(c, slots, v);
@@ -1905,12 +1910,49 @@ static RESULT korb_m_file_delete(CTX *c, korb_value *slots, korb_ref self, korb_
     return RESULT_OK(LONG2FIX(cnt));
 }
 
-/* copy a String arg into a stack buffer (path args are movable interior ptrs). */
-static bool korb_file_pathbuf(korb_value v, char *buf, size_t bufsz) {
+/* the bytes the OS gets for path p[0, n) in encoding enc, NUL-terminated in out: a non-ASCII path in an ASCII-compatible
+ * default_internal (under -Eext:int) is converted to the filesystem's, default_external on Linux; any other path keeps its bytes */
+static void korb_path_os_copy(struct korb_vm *const vm, const char *const p, uint32_t n, const uint32_t enc, char *const out, const size_t cap)
+{
+    bool hi = false;
+    for (uint32_t i = 0; i < n && !hi; i++) hi = (unsigned char)p[i] >= 0x80;
+    struct korb_tc tf, tt;
+    const uint32_t fs = vm->enc_external;
+    if (hi && vm->enc_internal != UINT32_MAX && enc == vm->enc_internal && enc != fs && enc != KORB_ENC_BINARY && enc != KORB_ENC_USASCII && korb_enc_ascii_compat_idx(vm, enc) &&
+        korb_enc_ascii_compat_idx(vm, fs) && korb_tc_find(korb_enc_name_of(vm, enc), &tf) && tf.kind != KTC_ISO2022JP &&
+        korb_tc_find(korb_enc_name_of(vm, fs), &tt) && tt.kind != KTC_ISO2022JP) {
+        size_t o = 0;
+        bool ok = true;
+        for (uint32_t i = 0; i < n && ok; ) {
+            uint32_t cp; unsigned char ob[8];
+            const uint32_t used = korb_tc_decode(&tf, (const unsigned char *)p + i, n - i, &cp);
+            const uint32_t wrote = used ? korb_tc_encode(&tt, cp, ob) : 0;
+            if (wrote == 0 || o + wrote >= cap) ok = false;
+            else { memcpy(out + o, ob, wrote); o += wrote; i += used; }
+        }
+        if (ok) { out[o] = '\0'; return; }
+    }
+    if (n >= cap) n = (uint32_t)cap - 1;
+    memcpy(out, p, n); out[n] = '\0';
+}
+/* path String v in default_internal with non-ASCII bytes → a new String of its bytes in the filesystem's encoding; else v */
+static RESULT korb_path_to_os(CTX *c, korb_value *slots, const korb_value v) {
+    const uint32_t enc = KORB_STR_ENC(v);
+    if (enc != c->vm->enc_internal || enc == c->vm->enc_external) return RESULT_OK(v);
+    uint32_t l; const char *const p = korb_str_cstr_len(v, &l);
+    if (korb_str_bytes_ascii_p(p, l)) return RESULT_OK(v);
+    char ob[4096];
+    korb_path_os_copy(c->vm, p, l, enc, ob, sizeof ob);
+    if (strlen(ob) == l && memcmp(ob, p, l) == 0) return RESULT_OK(v);   /* nothing converted */
+    slots[0] = UNWRAP(korb_str_new(c, slots, ob, (uint32_t)strlen(ob)));
+    KORB_STR_ENC_SET(slots[0], c->vm->enc_external);
+    return RESULT_OK(slots[0]);
+}
+/* copy a String arg into a stack buffer (path args are movable interior ptrs), in the OS's encoding */
+static bool korb_file_pathbuf(struct korb_vm *const vm, korb_value v, char *buf, size_t bufsz) {
     if (!KORB_STRING_P(v)) return false;
     uint32_t l; const char *p = korb_str_cstr_len(v, &l);
-    if (l >= bufsz) l = (uint32_t)bufsz - 1;
-    memcpy(buf, p, l); buf[l] = '\0';
+    korb_path_os_copy(vm, p, l, KORB_STR_ENC(v), buf, bufsz);
     return true;
 }
 /* File.link(old, new) → 0 (hard link). */
@@ -1920,7 +1962,7 @@ static RESULT korb_m_file_link(CTX *c, korb_value *slots, korb_ref self, korb_sl
     CHECK(korb_file_path_arg(c, slots, &ov)); slots[0] = ov;
     korb_value nv = KORB_SLICE_GET(a, 1);                  /* after the first coercion's dispatch */
     CHECK(korb_file_path_arg(c, slots + 1, &nv)); slots[1] = nv;
-    if (!korb_file_pathbuf(slots[0], ob, sizeof ob) || !korb_file_pathbuf(slots[1], nb, sizeof nb))
+    if (!korb_file_pathbuf(c->vm, slots[0], ob, sizeof ob) || !korb_file_pathbuf(c->vm, slots[1], nb, sizeof nb))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
     if (link(ob, nb) != 0) return korb_raise_errno(c, slots, errno, "link", ob);
     return RESULT_OK(LONG2FIX(0));
@@ -1932,7 +1974,7 @@ static RESULT korb_m_file_symlink(CTX *c, korb_value *slots, korb_ref self, korb
     CHECK(korb_file_path_arg(c, slots, &ov)); slots[0] = ov;
     korb_value nv = KORB_SLICE_GET(a, 1);                  /* after the first coercion's dispatch */
     CHECK(korb_file_path_arg(c, slots + 1, &nv)); slots[1] = nv;
-    if (!korb_file_pathbuf(slots[0], ob, sizeof ob) || !korb_file_pathbuf(slots[1], nb, sizeof nb))
+    if (!korb_file_pathbuf(c->vm, slots[0], ob, sizeof ob) || !korb_file_pathbuf(c->vm, slots[1], nb, sizeof nb))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
     if (symlink(ob, nb) != 0) return korb_raise_errno(c, slots, errno, "symlink", ob);
     return RESULT_OK(LONG2FIX(0));
@@ -1942,7 +1984,7 @@ static RESULT korb_m_file_readlink(CTX *c, korb_value *slots, korb_ref self, kor
     (void)self; char pb[4096], buf[4096];
     korb_value pv = KORB_SLICE_GET(a, 0);
     CHECK(korb_file_path_arg(c, slots, &pv)); slots[0] = pv;
-    if (!korb_file_pathbuf(pv, pb, sizeof pb))
+    if (!korb_file_pathbuf(c->vm, pv, pb, sizeof pb))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
     const ssize_t n = readlink(pb, buf, sizeof buf - 1);
     if (n < 0) return korb_raise_errno(c, slots, errno, "readlink", pb);
@@ -1982,7 +2024,7 @@ static RESULT korb_m_stat_initialize(CTX *c, korb_value *slots, korb_ref self, k
     char pb[4096];
     korb_value pv = KORB_SLICE_GET(a, 0);
     CHECK(korb_file_path_arg(c, slots, &pv)); slots[0] = pv;   /* #to_path / #to_str */
-    if (!korb_file_pathbuf(pv, pb, sizeof pb))
+    if (!korb_file_pathbuf(c->vm, pv, pb, sizeof pb))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
     struct stat st;
     if (stat(pb, &st) != 0) return korb_raise_errno(c, slots, errno, "rb_stat_init", pb);
@@ -2140,7 +2182,7 @@ static RESULT korb_m_stat_birthtime(CTX *c, korb_value *slots, korb_ref self, ko
     (void)a;
     const korb_value pv = korb_ivar_get(c, KORB_REF_GET(self), korb_stat_iv(c, "@__path"));
     char pb[4096];
-    if (!KORB_STRING_P(pv) || !korb_file_pathbuf(pv, pb, sizeof pb))
+    if (!KORB_STRING_P(pv) || !korb_file_pathbuf(c->vm, pv, pb, sizeof pb))
         return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "birthtime() function is unimplemented on this machine");
     return korb_birthtime_of(c, slots, pb);
 }
@@ -2159,6 +2201,7 @@ static RESULT korb_m_stat_spaceship(CTX *c, korb_value *slots, korb_ref self, ko
 /* A path argument: a String as is, otherwise #to_path then #to_str (CRuby's
  * FilePathValue).  Dispatches → may GC, so the caller must re-read its korb_values. */
 static RESULT korb_file_path_arg(CTX *c, korb_value *slots, korb_value *v) {
+    if (KORB_STRING_P(*v) && UNLIKELY(c->vm->enc_internal != UINT32_MAX)) *v = UNWRAP(korb_path_to_os(c, slots, *v));
     if (LIKELY(KORB_STRING_P(*v))) { CHECK(korb_path_enc_check(c, slots, *v)); CHECK(korb_path_nul_check(c, slots, *v)); return RESULT_OK(KORB_TRUE); }
     const char *const cls = korb_type_name(*v);            /* capture before dispatch */
     static const char *const conv[2] = { "to_path", "to_str" };
@@ -2184,7 +2227,7 @@ static RESULT korb_file_stat_impl(CTX *c, korb_value *slots, korb_slice a, bool 
     char pb[4096];
     korb_value pv = KORB_SLICE_GET(a, 0);
     CHECK(korb_file_path_arg(c, slots, &pv)); slots[0] = pv;   /* also rejects a non-ASCII-compatible path */
-    if (!korb_file_pathbuf(pv, pb, sizeof pb))
+    if (!korb_file_pathbuf(c->vm, pv, pb, sizeof pb))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
     struct stat st;
     if ((is_l ? lstat(pb, &st) : stat(pb, &st)) != 0) return korb_raise_errno(c, slots, errno, is_l ? "lstat" : "stat", pb);
@@ -2197,7 +2240,7 @@ static RESULT korb_file_time_impl(CTX *c, korb_value *slots, korb_slice a, int w
     char pb[4096];
     korb_value pv = KORB_SLICE_GET(a, 0);
     CHECK(korb_file_path_arg(c, slots, &pv)); slots[0] = pv;   /* #to_path / #to_str */
-    if (!korb_file_pathbuf(pv, pb, sizeof pb))
+    if (!korb_file_pathbuf(c->vm, pv, pb, sizeof pb))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
     struct stat st;
     if (stat(pb, &st) != 0) return korb_raise_errno(c, slots, errno, "stat", pb);
@@ -2211,7 +2254,7 @@ static RESULT korb_m_file_truncate(CTX *c, korb_value *slots, korb_ref self, kor
     (void)self; char pb[4096];
     korb_value pv = KORB_SLICE_GET(a, 0);
     CHECK(korb_file_path_arg(c, slots, &pv)); slots[0] = pv;
-    if (!korb_file_pathbuf(pv, pb, sizeof pb))
+    if (!korb_file_pathbuf(c->vm, pv, pb, sizeof pb))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
     const korb_value lv = KORB_SLICE_GET(a, 1);
     if (!FIXNUM_P(lv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
@@ -2231,7 +2274,7 @@ static RESULT korb_m_file_birthtime(CTX *c, korb_value *slots, korb_ref self, ko
     (void)self; char pb[4096];
     korb_value pv = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_STRING_P(pv))) { CHECK(korb_file_path_arg(c, slots, &pv)); slots[0] = pv; }
-    if (!korb_file_pathbuf(pv, pb, sizeof pb))
+    if (!korb_file_pathbuf(c->vm, pv, pb, sizeof pb))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
     struct stat st;                                    /* ENOENT etc. surface as CRuby's errno */
     if (stat(pb, &st) != 0) return korb_raise_errno(c, slots, errno, "rb_file_s_birthtime", pb);
@@ -2255,7 +2298,8 @@ static RESULT korb_m_dir_exist_p(CTX *c, korb_value *slots, korb_ref self, korb_
 ARO_BORROW static const char *korb_path_arg(CTX *c, korb_value *slots, korb_slice a, RESULT *err) {
     const RESULT pr = korb_path_coerce(c, slots, a, 0);   /* String / #to_path / #to_str */
     if (UNLIKELY(pr.state != KORB_NORMAL)) { *err = pr; return NULL; }
-    err->state = KORB_NORMAL; uint32_t plen; return korb_str_cstr_len(pr.value, &plen);
+    err->state = KORB_NORMAL; uint32_t plen; const char *const ps = korb_str_cstr_len(pr.value, &plen);
+    return ps;
 }
 /* Dir.mkdir(path[, mode]) → 0 (raises on failure). */
 static RESULT korb_m_dir_mkdir(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {

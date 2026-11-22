@@ -1645,6 +1645,27 @@ static void korb_re_fprint_src(CTX *c, FILE *ms, const char *p, const char *cons
         fputc(*p++, ms);
     }
 }
+/* a \uXXXX / \u{X ...} escape naming a code point >= 0x80 in pattern source p[0, n) */
+static bool korb_re_has_u80(const char *const p, const uint32_t n)
+{
+    for (uint32_t i = 0; i + 1 < n; i++) {
+        if (p[i] != '\\') continue;
+        if (p[i + 1] != 'u') { i++; continue; }
+        uint32_t j = i + 2;
+        const bool braced = j < n && p[j] == '{';
+        if (braced) j++;
+        for (;;) {
+            unsigned long v = 0; uint32_t k = 0;
+            while (j < n && k < (braced ? 8u : 4u) && isxdigit((unsigned char)p[j])) { v = v * 16 + (unsigned long)(isdigit((unsigned char)p[j]) ? p[j] - '0' : (tolower((unsigned char)p[j]) - 'a' + 10)); j++; k++; }
+            if (k > 0 && v >= 0x80) return true;
+            if (!braced) break;
+            while (j < n && p[j] == ' ') j++;
+            if (j >= n || p[j] == '}' || !isxdigit((unsigned char)p[j])) break;
+        }
+        i = j - 1;
+    }
+    return false;
+}
 /* "<why>: /<pattern>/" (rb_reg_desc), the pattern quoted as #inspect does */
 static RESULT korb_re_raise_desc(CTX *c, korb_value *slots, const char *const why, const korb_value pat) {
     char *buf = NULL; size_t z = 0; FILE *const ms = open_memstream(&buf, &z);
@@ -2950,6 +2971,8 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
         for (uint32_t i = 0; i + 1 < ps->len; i++)
             if (pp[i] == '\\') { if (pp[i + 1] == 'p' || pp[i + 1] == 'P') { flags |= KORB_RE_FIXENC; break; } i++; }
     }
+    if (UNLIKELY(flags & 128u) && korb_re_has_u80(korb_str_ptr(VAL2STR(slots[0])), VAL2STR(slots[0])->len))   /* /n: no non-ASCII \u (CRuby) */
+        return korb_re_raise_desc(c, slots, "incompatible character encoding", slots[0]);
     if (!(flags & (64u | 128u | 256u | 512u))) {          /* rb_reg_preprocess: bad escapes, and what pins the encoding */
         const KorbString *const ps = VAL2STR(slots[0]);
         uint32_t fixed;

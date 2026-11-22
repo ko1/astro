@@ -2336,11 +2336,14 @@ node_attr(CTX *c, NODE *n, korb_value *slots, int32_t self_off, void *descs, uin
     cls = slots[self_off];                               /* the check is a may-GC call */
     const struct korb_attr_desc *d = (const struct korb_attr_desc *)descs;
     /* a class (or a module it extends) may define attr_reader itself — then the
+     * call is an ordinary send; so is one that runs Ruby (a user method_added, a redefinition warning):
+     * the builtin Module#attr_* then gives the hook / Warning.warn its frame (caller, CRuby) —
      * call is an ordinary send, not this node (equatable collects the names that
      * way).  Only a RUBY-level definition counts: the builtin is this node. */
-    if (UNLIKELY(korb_attr_overridden_p(c, cls, attr_mid))) {
+    if (UNLIKELY(korb_attr_overridden_p(c, cls, attr_mid) || korb_attr_needs_call(c, cls, descs, count))) {
         slots[0] = cls;
         for (uint32_t i = 0; i < nnames; i++) slots[1 + i] = ID2SYM(((const uint32_t *)names)[i]);
+        korb_flink_stage_at(c, &slots[self_off + 1], line);   /* the call's frame link, as a call site stages it */
         return korb_send(c, slots + 1 + nnames, attr_mid, line, nnames);
     }
     uint32_t def_fs = 0, def_ln = 0;                      /* #source_location: this attr_* line */
@@ -3869,6 +3872,16 @@ node_send_splat(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t f
      * call (railsbench: 19k `recv.m(*a)` an iteration) */
     slots[0] = 0; slots[1] = flink; slots[2] = 0; slots[3] = rv;
     N = korb_splat_spread(slots + 4, arr, N);
+    if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)arr)->flags & KORB_FL_ARY_KWEMPTY) && KORB_PROC_P(rv) &&
+        korb_block_takes_kw_p(VAL2PROC(rv)->iseq) &&
+        (mid == korb_intern_lit(c->vm, "call", 4) || mid == korb_intern_lit(c->vm, "yield", 5) || mid == c->vm->mid_aref || mid == c->vm->mid_eqq)) {
+        /* `pr.call(x, **{})`: the empty keywords reach a block with keyword params, which then does not auto-splat x (CRuby).
+         * A block without them binds through paths that take no keywords: left as before (todo) */
+        const korb_value eh = UNWRAP(korb_hash_new(c, slots + 4 + N + 1, 0));
+        ((AroObjectHeader *)(uintptr_t)eh)->flags |= KORB_FL_KWARGS;
+        slots[4 + N] = eh;
+        N++;
+    }
     struct korb_inlcache scratch;
     struct korb_inlcache *const use = LIKELY(korb_ic_entry_fits(ic, N)) ? ic : korb_ic_scratch_init(&scratch);
     return korb_send_cached(c, slots + 4 + N, mid, flink, N, use, self_off == INT32_MIN ? KORB_UNDEF : slots[self_off]);
@@ -4198,7 +4211,10 @@ NODE_DEF
 node_ary_push_kw(CTX *c, NODE *n, korb_value *slots, korb_ref ary@child, korb_value elem@child)
 {
     (void)n;
-    if (KORB_HASH_P(elem) && VAL2HASH(elem)->len == 0) return RESULT_OK(KORB_REF_GET(ary));
+    if (KORB_HASH_P(elem) && VAL2HASH(elem)->len == 0) {   /* a Proc#call still sees it as keywords (node_send_splat) */
+        ((AroObjectHeader *)(uintptr_t)KORB_REF_GET(ary))->flags |= KORB_FL_ARY_KWEMPTY;
+        return RESULT_OK(KORB_REF_GET(ary));
+    }
     KorbArray *const a = VAL2ARY(KORB_REF_GET(ary));
     if (LIKELY(a->len < a->capa)) {
         korb_ary_store_at(c, KORB_REF_GET(ary), a->len, elem);

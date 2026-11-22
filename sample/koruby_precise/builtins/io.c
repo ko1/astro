@@ -3927,7 +3927,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         const mode_t perm = korb_file_perm_val(c, a, npos, fopts_idx);
         const int acc = fl & 3;   /* O_RDONLY=0 / O_WRONLY=1 / O_RDWR=2 */
         rw = acc == 1 ? 2 : acc == 2 ? 3 : 1;
-        snprintf(pbuf, sizeof pbuf, "%.*s", (int)plen, path);
+        korb_path_os_copy(c->vm, path, plen, penc, pbuf, sizeof pbuf);   /* in the OS's encoding (CRuby) */
         RESULT operr;
         fd = korb_open_no_stall(c, slots, pbuf, fl | extra_flags, perm, &operr);
         if (UNLIKELY(operr.state != KORB_NORMAL)) return operr;
@@ -3955,7 +3955,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         /* 'x' (O_EXCL) is only meaningful when the open creates the file */
         if (strchr(mode, 'x') != NULL && b != 'w')
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid access mode %s", mode);
-        snprintf(pbuf, sizeof pbuf, "%.*s", (int)plen, path);
+        korb_path_os_copy(c->vm, path, plen, penc, pbuf, sizeof pbuf);   /* in the OS's encoding (CRuby) */
         RESULT operr;
         const mode_t perm2 = korb_file_perm_val(c, a, npos, fopts_idx);
         fd = korb_open_no_stall(c, slots, pbuf, korb_io_open_flags(mode) | extra_flags, perm2, &operr);

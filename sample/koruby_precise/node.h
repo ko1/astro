@@ -735,6 +735,8 @@ korb_value *korb_return_lambda_stop(korb_value *frame_base, korb_value prev_hand
 #define KORB_RETURN_LAMBDA_GONE ((korb_value *)(uintptr_t)8)   /* korb_return_lambda_stop: the lambda already returned */
 #define KORB_RET_NO_HOME 0x80000000u   /* node_return_outer depth bit: written in a class body (no method home) */
 RESULT korb_for_each(CTX *c, korb_value *slots, struct Node *blk, korb_value *fbase, korb_value *self_cell, uint32_t line);   /* node_for: slots[0].each { blk }; KORB_UNDEF = ran to the end, else a break's value */
+bool korb_block_takes_kw_p(const struct Node *block);   /* korb_runtime.c */
+bool korb_attr_needs_call(CTX *c, korb_value cls, const void *descs, uint32_t count);   /* node.def */
 RESULT korb_raise_break_lje_pub(CTX *c, korb_value *slots, korb_value value, uint32_t line);   /* LocalJumpError "break from proc-closure" */
 RESULT korb_raise_return_lje_pub(CTX *c, korb_value *slots, korb_value value, uint32_t line);  /* LocalJumpError "unexpected return" */
 struct Node *korb_entry_plain_twin(struct korb_vm *vm, struct Node *entry);

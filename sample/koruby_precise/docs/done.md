@@ -223,6 +223,43 @@ trials/2026-11-21-koruby-todo-small。試験 t/hand/public_send_alias_undef_1121
 - **Marshal.dump(例外) の ivar の並び**: Marshal.dump(例外) の ivar の並びが CRuby と違う（CRuby: mesg, bt, 先に積んだ user ivar, cause, bt_locations。
   raise していない例外も cause: nil を持つ）。load は CRuby の bytes で proc の呼び順まで一致するので相互運用は可。（drop-in 09/26）
   → 11/22 に確かめると `RuntimeError.new("m")` に @u を足したものの Marshal.dump のバイト列が CRuby と同じ（往復も同じ）。
+- **`pr.call([1, 2], **{})` を `|a, b, **kw|` の Proc で受けると autosplat する**: （10/22 に対処、done.md）ブロックへの yield とキーワード。残り: `pr.call([1, 2], **{})` を `|a, b, **kw|` の Proc で受けると
+  autosplat する（CRuby はしない）: Proc#call の呼び出し側で空の `**{}` を先に落としている。（test/ruby 10/17〜）
+  11/21 調べ: `yield arg, **h` は直っている（yield のノードが空でも印の付いた Hash を運ぶ）。Proc#call / `.()` / Proc#yield / `[]` では、呼び出し位置で引数の配列を組むnode_ary_push_kw が呼び先を知る前に空の Hash を捨てる。ブロックの束縛（korb_block_yield_full の kw_dropped）は届けば正しく扱う。運ぶには呼び出しの経路全体で空の `**` の印が要る。
+  → 11/22: キーワード引数のあるブロックは直した。node_ary_push_kw が空の Hash を捨てるときに引数の配列に印（KORB_FL_ARY_KWEMPTY）を付け、node_send_splat で受け手が Proc で call / yield / [] / === のとき、キーワードの印の付いた空の Hash を足して渡す（korb_block_yield_full が「キーワードを受けた」と扱う）。ふつうの呼び出しは何も足さない。試験 t/hand/proc_call_empty_kwsplat_1122.rb、trials/2026-11-21-koruby-todo-small/proc_call_empty_kwsplat.rb。
+- **Regexp の encoding 検査の残り**: Regexp の encoding 検査の残り（w12min/A/05b・05c）: `Regexp.new("\\u00C0", Regexp::NOENCODING)` / `/\u00C0/n` を拒否しない、
+  `\u`≥0x80 と UTF-8 でない生バイトの混在（`Regexp.new("\\u00C0\xFF".b)` 等 4 形）を拒否しない、リテラル `/\xFF/` が
+  SyntaxError にならない、`Regexp.new("\\p{Alpha}".b)` が BINARY 固定にならず astrogre が `\p needs UTF-8 mode`。
+  `/i` が非 ASCII を case fold しない（`/À/i =~ "à"` が nil）。（09/27）
+  → 11/22: 7 つの形は既に CRuby と同じだった（混在 4 形・/\xFF/ の SyntaxError・\p の BINARY 固定・/i の非 ASCII の折り畳み）。残りの `Regexp.new("\\u00C0", Regexp::NOENCODING)`（\u{41 c0} も）は、/n のとき korb_re_has_u80 で 0x80 以上の \u を見て「incompatible character encoding」にした。試験 t/hand/regexp_noenc_u80_1122.rb。
+- **ObjectSpace::WeakKeyMap が強参照のまま**: ObjectSpace::WeakMap は 2026-09-28 に弱い表（korb_wmap: map / 鍵 / 値のどれかが死んだ行を korb_weak_walk で落とす）。残り: WeakKeyMap は強参照のまま。
+  weakref の test_recycled は GC がスロットスタックを最深点まで走査するため make_weakref(10) の再帰で積んだ死んだ参照が残り、100 回回しても回収されない。（w14 09/28）
+  → 11/22: prelude の WeakKeyMap を WeakMap の上に組み直した。鍵の #hash ごとに holder [値] を @idx に強く持ち、WeakMap が holder => 鍵（鍵が死ぬと行が落ちる）。引くときは同じ hash の holder の鍵を eql? で比べ、死んだ holder はその場で、挿入が生きている数の 2 倍を超えたらまとめて除く。1000 個の鍵を捨てると GC で減る（前は全部残った）。試験 t/hand/weakkeymap_weak_1122.rb、trials/2026-11-21-koruby-todo-small/weakkeymap_new.rb。
+- **ファイル名のエンコーディング（rb_str_encode_ospath が無い）**: ファイル名のエンコーディング: パスが UTF-8 以外（EUC-JP の "\xA4\xA2"）でも、システム呼び出しにはそのバイトを渡す
+  （CRuby は rb_str_encode_ospath でファイルシステムの符号化へ直す）。`-EUTF-8:EUC-JP` の Dir.entries も名前を
+  default_internal へ直さない。パスの入口（korb_file_pathbuf / korb_path_coerce / String の近道）が多いので一括で要る
+  （test_dir_m17n の extutf8_inteucjp 2 件、test_require の nonascii_path_shift_jis / load_ospath）。（10/20）
+  - -EUTF-8:EUC-JP の open: パスの符号化（CRuby の rb_str_encode_ospath）: `-EUTF-8:EUC-JP` で EUC-JP の名前を open すると、ファイルシステムの
+    符号化（UTF-8）に変換せずに開いて ENOENT。Dir.glob の結果が内部符号化にならない（Dir.entries / children はなる）。
+    パスの取り出しが file.c の korb_file_pathbuf 10 か所と io.c の open ほかに散っているので、共通の取り出しに変換を足す形で
+    （test_dir_m17n の extutf8_inteucjp 2 件）。（test/ruby 10/17〜）
+  → 11/22: default_internal のパス（-EUTF-8:EUC-JP の EUC-JP の名前）は、default_external（Linux の CRuby のファイルシステムの符号化）の String に直して引数を置き換える（korb_path_to_os を korb_path_coerce / korb_file_path_arg から。CRuby の rb_get_path と同じく File#path も直した名前になる。korb_file_pathbuf と File.open の写しも korb_path_os_copy を通す）。default_internal が無ければバイトのまま（test_filename_as_bytes_extutf8）。Dir.entries の名前を default_internal へ直すのは既にできていた。test_dir_m17n 22 件が全部通る（前は 2E）。test_require の nonascii_path_shift_jis は別の項目（__FILE__ の符号化）。試験 t/hand/path_internal_to_external_1122.rb、trials/2026-11-21-koruby-todo-small/path_os_encoding.rb・path_coerce_convert.rb。
+- **非 ASCII の Shift_JIS 名で require したファイルの `__FILE__` が UTF-8**: 非 ASCII の Shift_JIS 名で require したファイルの `__FILE__` が UTF-8（CRuby は require に渡した名前の符号化:
+  test_require の test_require_nonascii_path_shift_jis）。koruby はファイル名を UTF-8 の Symbol で持つ。（test/ruby 10/17〜）
+  → 11/22: korb_bi_require が名前の符号化を vm->load_fname_enc に置いて呼び（入れ子は元に戻す）、PM_SOURCE_FILE_NODE が非 ASCII の名前ならその符号化の String（node_str_enc）にする。test_require は 52 件中 1F+3E → 0F+3E（nonascii_path_shift_jis が通る）。試験 t/hand/require_sjis_file_enc_1122.rb、trials/2026-11-21-koruby-todo-small/require_file_enc.rb。
+- **ローカル時刻の Time が自分の utc_offset / zone を持たない**: **ローカル時刻の Time が自分の utc_offset / zone を持たない**（2026-09-29）: 表示のたびに localtime_r を引き、TZ はプロセスの状態頼み。
+  新しい local Time を作るとき（korb_time_make_ns）だけ tzset し、派生（ceil / + など）は作られたときの状態のまま描く、という
+  近似で rubyspec の time 系は揃えた。CRuby は作成時に vtm に offset と zone を焼き込むので、ENV["TZ"] を変えた後に古い Time と
+  新しい Time を混ぜて表示すると koruby だけずれる（新しい方の tzset が古い方の表示も変える）。（w17 09/29）
+  → 11/22 に確かめると CRuby master も ENV["TZ"] を変えた後は古い Time の utc_offset / zone / to_s / strftime が新しい TZ になる（焼き込まない）。koruby も同じ出力。項目の前提が違っていた。
+- **「may cause serious problems」の警告の位置（メソッド呼び出しの形）**: `undef_method :object_id` / `def __send__` / `define_method(:__id__)` / `alias_method :object_id, …` / `def o.object_id` の
+  「may cause serious problems」の警告に「パス:行:」が無い（`undef` の文の形は 2026-11-20 から付く。メソッド呼び出しの形は呼び手の位置を
+  korb_warn_serious に渡す口が無い）。`attr_reader :object_id` は警告そのものが出ない（CRuby は出す）。（w19 / w20 10/27）
+  → 11/22: korb_warn_serious_link（呼んだ側のリンクから位置を取る）を足し、undef_method は korb_undef_one_link で、alias_method は korb_do_alias の where で渡す。attr_reader :object_id の警告と `def __send__` / define_method / `def o.object_id` の位置は既に CRuby と同じだった。試験 t/hand/serious_warning_position_1122.rb。
+- **C から出す警告の Warning.warn の中の `caller` が空**: C から出す警告で呼ばれる Warning.warn の中の `caller` が空（warning gem の :backtrace、test_warning の 2 件）。`def` の再定義と
+  未初期化の gvar の読みは 10/27 に直した。残り: parse 時に node_attr になる `attr_accessor :a` の再定義（`Module#attr_accessor` の
+  フレームがそもそも無いので、method_added の caller にも出ない）。（w19 / w20 10/27）
+  → 11/22: 残りの node_attr（クラス本体の attr_*）は、Ruby を走らせる時（ユーザの method_added・$VERBOSE で再定義の警告・object_id ほかの名前）だけ組み込みの Module#attr_* へ普通に送る（korb_attr_needs_call、フレームのリンクを置いてから）。その段が caller に出る。試験 t/hand/attr_caller_frame_1122.rb。
 - **`defined?(@@x)` が読みと違う cref で探す**: トップレベルの `def g.m = defined?(@@cv)` の後で g.extend(CV) すると koruby は "class variable"、CRuby は nil（読むと両方とも "class variable access from toplevel"）。ブロックの中の def も同じ。→ 11/21 直した: node_defined_cvar に読み（node_cvar_get）と同じ字句的な cref の名前を持たせ、トップレベルなら nil、ブロックならその cref から探す。試験 t/hand/defined_cvar_cref_1121.rb（ブロック・define_method・Class.new・instance_eval・class_eval の 15 形）。`class << obj` の本体の def の差は todo に残した。（Redmine 10/29）
 - **public_send の別名が undef の後に呼べない**: public_send の別名（`alias_method :__ps, :public_send; undef_method :public_send`）は undef の後に呼べない（別名の
   trampoline が :public_send を送り直す。send / __send__ の別名は 10/27 に直した。public_send の可視性の検査は

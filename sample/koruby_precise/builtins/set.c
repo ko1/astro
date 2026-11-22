@@ -2817,8 +2817,14 @@ static void korb_undef_class_desc(CTX *c, korb_value cls, char *out, size_t outs
 /* One `undef_method` / `undef` name: NameError when the name exists nowhere,
  * else an undef tombstone on `cls` plus the method_undefined hook.  `slots[0]`
  * and up are used as scratch. */
+RESULT korb_undef_one_link(CTX *c, korb_value *slots, korb_value cls, uint32_t mid, const korb_value *link);   /* below */
 RESULT
 korb_undef_one(CTX *c, korb_value *slots, korb_value cls, uint32_t mid)
+{
+    return korb_undef_one_link(c, slots, cls, mid, NULL);
+}
+RESULT
+korb_undef_one_link(CTX *c, korb_value *slots, korb_value cls, uint32_t mid, const korb_value *const link)
 {
     {
         KorbClass *const k = VAL2CLASS(cls);
@@ -2842,7 +2848,7 @@ korb_undef_one(CTX *c, korb_value *slots, korb_value cls, uint32_t mid)
                                   korb_sym_name(c->vm, mid), k->is_module ? "module" : "class", cnm); }
         }
         slots[0] = cls;                              /* the warning is Ruby code (Warning#warn): root the class */
-        korb_warn_serious(c, slots + 1, mid, true);
+        korb_warn_serious_link(c, slots + 1, mid, true, link);   /* undef_method: at its caller */
         korb_class_undef_slot(c->vm, VAL2CLASS(slots[0]), slots[0], mid);   /* re-read: the warn may have moved it */
         korb_caches_flush(c->vm);
         if (UNLIKELY(c->vm->vis_clone_cnt != 0)) korb_vis_clones_resync(c->vm, mid);   /* a clone of it loses its source */
@@ -2859,7 +2865,7 @@ static RESULT korb_m_class_undef_method(CTX *c, korb_value *slots, korb_ref self
         uint32_t mid;                                 /* Symbol/String, or #to_str-coercible (bad type is checked before frozen-ness, CRuby order) */
         { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, ai), &mid); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
         const korb_value cls = KORB_REF_GET(self);        /* re-read: the coercion may have GC-moved the class */
-        CHECK(korb_undef_one(c, slots, cls, mid));
+        CHECK(korb_undef_one_link(c, slots, cls, mid, a.p + KORB_FLINK_OFF));
     }
     korb_caches_flush(c->vm);
     return RESULT_OK(KORB_REF_GET(self));

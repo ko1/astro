@@ -1517,7 +1517,7 @@ $. = 0             # input line number, bumped by every #gets
 module ObjectSpace
   # WeakMap: rows in the VM's weak table (__wmap_op), dropped by the GC once the
   # key, the value or the map itself is collected.  Keys compare by identity.
-  # WeakKeyMap below still holds its entries strongly.
+  # WeakKeyMap below builds on it (weak keys compared by eql?, strong values).
   class WeakMap
     include Enumerable
 
@@ -1583,47 +1583,93 @@ module ObjectSpace
     format("#<%s:0x%016x>", cls ? cls.name : "BasicObject", id)
   end
 
+  # Keys held weakly (compared by eql? / hash, as CRuby), values strongly while their key lives.  A holder [value]
+  # per entry is kept in @idx under the key's hash at insertion; the WeakMap @w maps holder => key, and that row goes
+  # when the key is collected (the holder itself stays reachable through @idx).  Dead holders are dropped when their
+  # bucket is touched, and all at once when the insertions since the last sweep outnumber the live entries.
   class WeakKeyMap
-    def initialize; @h = {}; end
+    def initialize
+      @idx = {}
+      @w = ObjectSpace::WeakMap.new
+      @ins = 0
+    end
 
     def [](key)
       return nil unless __collectable?(key)
-      e = @h[key]
-      e && e[1]
+      h = __find(key, key.__send__(:hash))
+      h && h[0]
     end
 
-    # The key object itself is stored (Hash#[]= would dup+freeze a String key,
-    # which #getkey must not observe), so entries are [key, value] pairs.
     def []=(key, value)
       raise ArgumentError, "WeakKeyMap keys must be garbage collectable" unless __collectable?(key)
-      @h[key] = [key, value]
+      kh = key.__send__(:hash)                       # once (CRuby), even a private #hash
+      if (h = __find(key, kh))
+        h[0] = value
+        return value
+      end
+      __sweep if (@ins += 1) > 64 && @ins > 2 * @w.size
+      h = [value]
+      (@idx[kh] ||= []) << h
+      @w[h] = key
       value
     end
 
     def key?(key)
       return false unless __collectable?(key)
-      @h.key?(key)
+      !__find(key, key.__send__(:hash)).nil?
     end
 
     def getkey(key)
       return nil unless __collectable?(key)
-      e = @h[key]
-      e && e[0]
+      h = __find(key, key.__send__(:hash))
+      h && @w[h]
     end
 
     def delete(key, &blk)
-      if __collectable?(key) && @h.key?(key)
-        @h.delete(key)[1]
+      kh = __collectable?(key) ? key.__send__(:hash) : nil
+      if kh && (h = __find(key, kh))
+        @idx[kh].delete(h)
+        @idx.delete(kh) if @idx[kh].empty?
+        @w.delete(h)
+        h[0]
       elsif blk
         blk.call(key)
       end
     end
 
-    def clear; @h.clear; self; end
+    def clear
+      @idx.clear
+      @w = ObjectSpace::WeakMap.new
+      @ins = 0
+      self
+    end
+
     # No #size/#length: CRuby's WeakKeyMap exposes the count only via #inspect.
-    def inspect; format("#<ObjectSpace::WeakKeyMap:0x%016x size=%d>", object_id, @h.size); end
+    def inspect
+      __sweep
+      format("#<ObjectSpace::WeakKeyMap:0x%016x size=%d>", object_id, @w.size)
+    end
 
     private
+
+    # the holder of an entry for `key` (hash kh): the same object, or one the queried key calls eql? (CRuby's direction);
+    # dead ones in that bucket go
+    def __find(key, kh)
+      b = @idx[kh] or return nil
+      found = nil
+      b.reject! do |h|
+        next true unless @w.key?(h)
+        found ||= h if (k = @w[h]).equal?(key) || key.eql?(k)
+        false
+      end
+      @idx.delete(kh) if b.empty?
+      found
+    end
+
+    def __sweep
+      @idx.delete_if { |_, b| b.select! { |h| @w.key?(h) }; b.empty? }
+      @ins = 0
+    end
 
     # Integers / Floats / Symbols / true / false / nil are never collected, so
     # CRuby refuses them as keys and reports them as absent on reads.  Tested

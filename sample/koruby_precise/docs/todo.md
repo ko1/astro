@@ -68,11 +68,7 @@
   10/20 に KorbMethod#mro_pos で直した。呼び出しの super 解決に位置を渡す口が要る。（10/20）
 - **`alias $& $foo` を eval した後も先にコンパイルした `$&` が直前のマッチを読む**: `alias $& $foo` を eval で実行した後も、先にコンパイル済みの `$&` は直前のマッチを読む（gvar の別名をパース時に解決している。
   CRuby の test_parse の test_global_variable）。警告「global variable '$-x' not initialized」に位置（`(eval at f:4):1: `）が無い。（test/ruby 10/17〜）
-- **非 ASCII の Shift_JIS 名で require したファイルの `__FILE__` が UTF-8**: 非 ASCII の Shift_JIS 名で require したファイルの `__FILE__` が UTF-8（CRuby は require に渡した名前の符号化:
-  test_require の test_require_nonascii_path_shift_jis）。koruby はファイル名を UTF-8 の Symbol で持つ。（test/ruby 10/17〜）
-- **`pr.call([1, 2], **{})` を `|a, b, **kw|` の Proc で受けると autosplat する**: （10/22 に対処、done.md）ブロックへの yield とキーワード。残り: `pr.call([1, 2], **{})` を `|a, b, **kw|` の Proc で受けると
-  autosplat する（CRuby はしない）: Proc#call の呼び出し側で空の `**{}` を先に落としている。（test/ruby 10/17〜）
-  11/21 調べ: `yield arg, **h` は直っている（yield のノードが空でも印の付いた Hash を運ぶ）。Proc#call / `.()` / Proc#yield / `[]` では、呼び出し位置で引数の配列を組むnode_ary_push_kw が呼び先を知る前に空の Hash を捨てる。ブロックの束縛（korb_block_yield_full の kw_dropped）は届けば正しく扱う。運ぶには呼び出しの経路全体で空の `**` の印が要る。
+- **`pr.call([1, 2], **{})` を任意引数・rest のブロック（キーワード引数なし）で受けると autosplat する**: `proc { |a, b = 9| }.call([1, 2], **{})` が CRuby [[1, 2], 9]、koruby [1, 2]（`|a, *r|` も同じ）。キーワード引数のあるブロックは 11/22 に直した（done.md）。これらのブロックは Proc#call の速い束縛（opt / rest の入口）を通り、印の付いた空の Hash を見ないので、その入口に「キーワードが渡った（autosplat しない）」を伝える手段が要る。（test/ruby 10/17〜）
 - **flip-flop の状態をノードに持つのでスレッド間で共有する**: flip-flop の状態を node に持つので、同じ proc を 2 つのスレッドで回すと状態を共有する（CRuby はスレッドごと、test_flip の test_shared_thread: 11/21 も koruby は 2 本目が [3, 4]）。CRuby の状態はメソッドの起動ごとの特殊変数（svar、getspecial / setspecial）で、トップレベルではスレッドごとの root_svar に置く。合わせるには $~ と同じ枠ごとの置き場所と、トップレベルのスレッドごとの置き場所が要る。（test/ruby 10/17〜）
 - **test_refinement の残り（精製メソッドからの super ほか）**: test_refinement の残り（10/18、175 件中 22F。うち 12 件は下の zsuper）: 精製メソッドからの super が次の精製（親クラスの
   精製・後から有効にした精製）を見ない（test_super_to_module、Method#super_method の多段 7 件）。refine(String, &proc) の
@@ -199,14 +195,6 @@
     小さい Hash（CRuby の ar 表）で keep_if / delete_if のブロックが凍結すると CRuby は黙って反復を止めるが、koruby は大きい Hash
     （st 表）と同じく次の削除で FrozenError。delete_if 中の `h.size` は CRuby では減っていくが koruby は最後に詰めるので減らない。
     Hash#filter の Enumerator が :select と名乗る（cfunc から呼ばれた名前が取れない。select と同じ入口であることは rubyspec が要求）。（test/ruby 10/17〜）
-- **ファイル名のエンコーディング（rb_str_encode_ospath が無い）**: ファイル名のエンコーディング: パスが UTF-8 以外（EUC-JP の "\xA4\xA2"）でも、システム呼び出しにはそのバイトを渡す
-  （CRuby は rb_str_encode_ospath でファイルシステムの符号化へ直す）。`-EUTF-8:EUC-JP` の Dir.entries も名前を
-  default_internal へ直さない。パスの入口（korb_file_pathbuf / korb_path_coerce / String の近道）が多いので一括で要る
-  （test_dir_m17n の extutf8_inteucjp 2 件、test_require の nonascii_path_shift_jis / load_ospath）。（10/20）
-  - -EUTF-8:EUC-JP の open: パスの符号化（CRuby の rb_str_encode_ospath）: `-EUTF-8:EUC-JP` で EUC-JP の名前を open すると、ファイルシステムの
-    符号化（UTF-8）に変換せずに開いて ENOENT。Dir.glob の結果が内部符号化にならない（Dir.entries / children はなる）。
-    パスの取り出しが file.c の korb_file_pathbuf 10 か所と io.c の open ほかに散っているので、共通の取り出しに変換を足す形で
-    （test_dir_m17n の extutf8_inteucjp 2 件）。（test/ruby 10/17〜）
 - **Enumerator::Lazy#inspect の残り（to_enum(:take_while / :drop_while)）**: `lazy.to_enum(:take_while)` の inspect が CRuby は `#<Enumerator::Lazy: #<Enumerator::Lazy: 1..5>:_enumerable_take_while>`、koruby は Generator の形。11/22 に確かめると `each_char.lazy`・with_index・zip・flat_map.uniq の inspect は CRuby と同じ。値の差（yielder が返る）は 11/22 に直した（done.md）。（10/20）
 - **ブロックなしの Array#reverse_each がその時点の要素の写しの Enumerator を返す**: 11/22 に確かめると Hash#each / each_key / each_pair / each_value は直っていた（後で足したキーが to_a / size に出る）。残りは Array#reverse_each: 後で `<<` した要素が出ない。`__to_enum_sized`（each を呼び直すジェネレータ）にすると正しいが、手元で `a.reverse_each.map { }` 10 万回が 0.57 → 1.09 s（CRuby 0.88）、`.next` が 0.45 → 4.43 s（sys 3.40 s、Fiber のスタック）になったので戻した。C の配列の Enumerator に元の配列と演算を持たせ、反復を始めるたび（each / size / rewind）に作り直す形が要る。StopIteration#cause は 11/21 に直した。（test/ruby 10/17〜）
 - **--disable-gems の起動で RbConfig などが定義されている**: --disable-gems の起動で RbConfig・CROSS_COMPILING・MonitorMixin が定義されている（CRuby は require するまで無い）。
@@ -270,10 +258,6 @@
   エラーのときだけ Converter でやり直して例外を作り、stateless-ISO-2022-JP / CP5022x と ASCII 非互換・ISO-2022-JP 側の
   `xml:` だけ Converter に回している。Converter を速くするなら Elem__#run0 の :table 経路を C にする。（test/ruby 10/17〜）
 - **挿入後に特異メソッドで #hash を変えたクラスのキーが Hash で引けてしまう**: `h = { K => 1 }; class << K; def hash = 7; end; h[K]` → CRuby は nil（挿入時のバケットと違う）、koruby は 1。挿入時に hint を記録しない経路で入ったキーは、後の #hash を比べずに eql? で見つかる。master でも同じ。（10/06）
-- **Regexp の encoding 検査の残り**: Regexp の encoding 検査の残り（w12min/A/05b・05c）: `Regexp.new("\\u00C0", Regexp::NOENCODING)` / `/\u00C0/n` を拒否しない、
-  `\u`≥0x80 と UTF-8 でない生バイトの混在（`Regexp.new("\\u00C0\xFF".b)` 等 4 形）を拒否しない、リテラル `/\xFF/` が
-  SyntaxError にならない、`Regexp.new("\\p{Alpha}".b)` が BINARY 固定にならず astrogre が `\p needs UTF-8 mode`。
-  `/i` が非 ASCII を case fold しない（`/À/i =~ "à"` が nil）。（09/27）
 - **選択肢の `*` が astrogre の generic rep で 1 反復 1 C フレーム**: 大きな入力で選択肢の `*`（`"(?:[^%&"]|%NAME;|&NAME;)*"` など、class でない body）が astrogre の generic rep で
   1 反復 1 C フレームになり stack overflow（rexml parse/test_entity_declaration・test_attribute_list_declaration の
   linear_performance）。設計検討中。（09/27）
@@ -289,21 +273,9 @@
   lib/json/ext/generator.rb の gen ↔ array/object が Ruby 再帰。gen が省略可能引数を持つので汎用の引数束縛経路
   （korb_invoke_method）を通り、その C フレームが大きかった（エラーメッセージ用の配列: 936 → 424 byte に縮めて
   2,000〜4,000 段 → 4,000〜8,000 段）。明示スタックの反復に書き直すのが本筋。parse は反復なので 100,000 段でも通る。（drop-in 09/26）
-- **ObjectSpace::WeakKeyMap が強参照のまま**: ObjectSpace::WeakMap は 2026-09-28 に弱い表（korb_wmap: map / 鍵 / 値のどれかが死んだ行を korb_weak_walk で落とす）。残り: WeakKeyMap は強参照のまま。
-  weakref の test_recycled は GC がスロットスタックを最深点まで走査するため make_weakref(10) の再帰で積んだ死んだ参照が残り、100 回回しても回収されない。（w14 09/28）
-- **ローカル時刻の Time が自分の utc_offset / zone を持たない**: **ローカル時刻の Time が自分の utc_offset / zone を持たない**（2026-09-29）: 表示のたびに localtime_r を引き、TZ はプロセスの状態頼み。
-  新しい local Time を作るとき（korb_time_make_ns）だけ tzset し、派生（ceil / + など）は作られたときの状態のまま描く、という
-  近似で rubyspec の time 系は揃えた。CRuby は作成時に vtm に offset と zone を焼き込むので、ENV["TZ"] を変えた後に古い Time と
-  新しい Time を混ぜて表示すると koruby だけずれる（新しい方の tzset が古い方の表示も変える）。（w17 09/29）
 
 ## 例外・backtrace・警告
 
-- **「may cause serious problems」の警告の位置（メソッド呼び出しの形）**: `undef_method :object_id` / `def __send__` / `define_method(:__id__)` / `alias_method :object_id, …` / `def o.object_id` の
-  「may cause serious problems」の警告に「パス:行:」が無い（`undef` の文の形は 2026-11-20 から付く。メソッド呼び出しの形は呼び手の位置を
-  korb_warn_serious に渡す口が無い）。`attr_reader :object_id` は警告そのものが出ない（CRuby は出す）。（w19 / w20 10/27）
-- **C から出す警告の Warning.warn の中の `caller` が空**: C から出す警告で呼ばれる Warning.warn の中の `caller` が空（warning gem の :backtrace、test_warning の 2 件）。`def` の再定義と
-  未初期化の gvar の読みは 10/27 に直した。残り: parse 時に node_attr になる `attr_accessor :a` の再定義（`Module#attr_accessor` の
-  フレームがそもそも無いので、method_added の caller にも出ない）。（w19 / w20 10/27）
 - **C 拡張の代わりの lib/ruby/*.rb の私的なフレームが backtrace に並ぶ**: C 拡張の代わりに Ruby で書いた lib/ruby/*.rb（zlib・date ほか）の中から出た例外の backtrace に、その .rb の私的なフレーム
   （`zlib.rb:169:in 'Zlib::ZStream#__run'`…）が並ぶ。CRuby は C のメソッド 1 段（呼び手の file:line に 'Zlib::Inflate.inflate'）。（w19 / w20 10/27）
 - **koruby の標準ライブラリの backtrace のパスが `/lib/ruby/<ver>/` の形にならない**: koruby の標準ライブラリ（lib/erb.rb など）は $LOAD_PATH に木の lib/ そのままで載るので、backtrace のパスが `/lib/ruby/<ver>/` の
@@ -311,14 +283,13 @@
   （rspec-core の documentation / progress formatter の spec 2 本）。root/lib/ruby/<ver>/ に lib を載せて $LOAD_PATH をそちらに
   するのが筋だが、AOT の profile の key がパスを含むので要計測（10/22）。（10/20）
 - **#to_str が nil を返したとき・変換を遅らせる所の文言**: 11/22 に、String でも nil でもない値を返す #to_str は、to_str を送る 59 か所（送った直後の state 確かめに 1 行）とパスの 3 か所で CRuby の「can't convert X into String (X#to_str gives Y)」にした（done.md）。残り: (1) #to_str が nil を返すとき、StringValue 相当の所（`"s" + x`・count・[1].join・File.join ほか）は CRuby が「(X#to_str gives nil)」、koruby は「no implicit conversion」（所ごとに check 型か strict 型かを分ける必要がある）。(2) each_line / upto はブロック無しで CRuby が Enumerator を返し変換を後に回すが、koruby はその場で raise。(3) encode・require・between?（Comparable の <=> が nil 扱い）は別の経路で「no implicit conversion」/ ArgumentError のまま。（10/20）
-- **1 引数の #respond_to? の非推奨の警告に位置が無い（C のメソッドの中の変換）**: Array#concat の to_ary・Kernel#Array・Integer() の中で尋ねた 1 引数の #respond_to? の警告に、CRuby は呼んだ行（Integer() は `<internal:kernel>:279`）を付けるが、koruby は位置なし（korb_user_respond_to は c->carry_base しか見ず、C のメソッドの呼び出し元の印が届かない）。警告そのものと振る舞いは 11/21 に揃えた（done.md）。（10/20）
+- **1 引数の #respond_to? の非推奨の警告に位置が無い（C のメソッドの中の変換）**: Array#concat の to_ary・Kernel#Array・Integer() の中で尋ねた 1 引数の #respond_to? の警告に、CRuby は呼んだ行（Integer() は `<internal:kernel>:279`）を付けるが、koruby は位置なし（korb_user_respond_to は c->carry_base しか見ず、C のメソッドの呼び出し元の印が届かない）。警告そのものと振る舞いは 11/21 に揃えた（done.md）。11/22: 2 行目の「respond_to? is defined here」は CRuby では非推奨のカテゴリの付かない警告（Warning[:deprecated] が偽でも出る）なので、korb_warn_at にした（試験 t/hand/respond_to_one_arg_warn_1122.rb）。位置の差は残る: C のメソッドの呼び出し元へのリンクを korb_user_respond_to の呼び手から渡す口が無い（c->cfunc_link はブロックを走らせている C のメソッドだけ）。（10/20）
 - **C から出す警告が Warning.warn の raise を捨てる（korb_warn / korb_warn_at の残り）**: 11/22 に korb_warn_caller（C のメソッドの警告、35 か所）と定数の再定義の警告は伝えるようにした（done.md）。残りは void の korb_warn（9 か所）・korb_warn_at（16 か所）を直接呼ぶ所で、Warning.warn が raise した例外を捨てる。（10/20）
 - **caller_locations の C メソッドの段（group_by の each）**: caller_locations の C メソッドの段: CRuby の Enumerable#group_by は #each を経るので "each" の段があるが、
   koruby の Array#group_by は C で直接回すので無い（test_backtrace の cfunc_iseq_no_pc 2 件）。（10/20）
 - **crash report の Control frame / Ruby level backtrace が空**: crash report の Control frame / Ruby level backtrace は空（handler から CTX を引く手段が無い: 大域の current ctx は禁止）。（test/ruby 10/17〜）
-- **test_exception の SyntaxError#detailed_message 経由の表示ほか**: test_proc の Proc#refined 系（master の新機能）、test_exception の SyntaxError#detailed_message 経由の表示・$DEBUG の errinfo、
-  NameError メッセージ中の NUL、130000 引数の eval の SystemStackError。（test/ruby 10/17〜）
-- **END ブロック中の NameError で error_highlight の抜粋が出ない**: END ブロック中の NameError をファイル実行したとき error_highlight の抜粋が出ない。（test/ruby 10/17〜）
+- **130000 引数の eval の SystemStackError（test_exception の test_too_many_args_in_eval）**: 11/22 に test/ruby/test_exception.rb を koruby で流すと 99 件中 1F でこれだけ（SyntaxError#detailed_message 経由の表示・$DEBUG の errinfo・NameError の文の NUL は CRuby と同じになっていた）。test_proc の 6F+1E は全部 Proc#refined（別の項目）。koruby は 140000 個の引数が値のスタックに入るので `raise` が ArgumentError（given 140000, expected 0..3）。CRuby の SystemStackError は VM スタックがあふれること由来で、合わせるならわざと上限を設けることになる（要判断）。（test/ruby 10/17〜）
+- **END ブロック中の NameError で error_highlight の抜粋が出ない**: END ブロック中の NameError をファイル実行したとき error_highlight の抜粋が出ない。（test/ruby 10/17〜）11/22 調べ: at_exit の中の例外は korb_drain_report → korb_report_uncaught_fp_shown（#detailed_message を通らない）で出る。korb_report_uncaught_detailed_x に切り替え、先に korb_capture_backtrace すると下線は出るが、余計な「from x.rb:0:in <main>」が付き、cause のある形（shown の数え）とシグナル用の memstream の経路は別に要る。戻した。
 - **prelude の Ruby 実装が backtrace / 警告の位置に出る**: Monitor#mon_exit を所有者以外が呼ぶと、CRuby は 'Thread::Monitor#exit' 1 段、koruby は 'Monitor#mon_check_owner' と '#exit' の 2 段。（10/06）
   - report_on_exception: Thread の report_on_exception の表示に prelude のフレームが利用者のファイル名・大きな行番号で出る
     （`ra.rb:13119:in 'BasicObject#instance_exec'`。CRuby はブロックの行だけ）。（w19 / w20 10/27）

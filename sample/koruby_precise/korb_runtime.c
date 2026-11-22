@@ -7900,7 +7900,7 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
     { RESULT fr = korb_check_def_frozen(c, slots, klass); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* alias in a frozen class → FrozenError */
     if (UNLIKELY(newm == c->vm->mid_object_id || newm == c->vm->mid___id__ || newm == c->vm->mid___send__)) {
         slots[0] = klass;                                /* the warning is Ruby (Warning.warn) */
-        korb_warn_serious_redef(c, slots + 1, slots[0], newm);
+        korb_warn_serious_redef_link(c, slots + 1, slots[0], newm, where);   /* alias_method: at its caller */
         klass = slots[0];
     }
     korb_value src_def = KORB_NIL;
@@ -9158,14 +9158,24 @@ korb_class_def_attr(CTX *c, korb_value klass, uint32_t mid, uint32_t ivar_sym, i
 static bool korb_cur_pos(CTX *c, korb_value *scratch, const korb_value *link, const korb_value *carry, uint32_t carry_line_bits, uint32_t *file_sym, uint32_t *line);
 /* CRuby warns when a program redefines or undefines the identity primitives.
  * `undef` also warns about #initialize (undefining only). */
+void korb_warn_serious_link(CTX *c, korb_value *slots, uint32_t mid, bool undefining, const korb_value *link);   /* below */
+static bool korb_caller_pos(CTX *c, const korb_value *link, uint32_t *file_sym, uint32_t *line);   /* fwd */
 void
 korb_warn_serious(CTX *c, korb_value *slots, uint32_t mid, bool undefining)
+{
+    korb_warn_serious_link(c, slots, mid, undefining, NULL);
+}
+/* the same, positioned at the Ruby code that called a C method (undef_method / alias_method): `link` = its base[-3] */
+void
+korb_warn_serious_link(CTX *c, korb_value *slots, uint32_t mid, bool undefining, const korb_value *const link)
 {
     const struct korb_vm *const vm = c->vm;
     const bool ident = mid == vm->mid___send__ || mid == vm->mid___id__ || mid == vm->mid_object_id;
     if (LIKELY(!ident && !(undefining && mid == vm->mid_initialize))) return;
     uint32_t fs = 0, ln = 0;   /* where the def / undef is, when the site staged a link (as the performance warning) */
-    const char *const file = c->carry_base != NULL && korb_cur_pos(c, slots, NULL, c->carry_base, c->carry_line_bits, &fs, &ln) ? korb_sym_name(vm, fs) : NULL;
+    const char *file = link != NULL && korb_caller_pos(c, link, &fs, &ln) && fs != 0 ? korb_sym_name(vm, fs) : NULL;
+    if (file == NULL)
+        file = c->carry_base != NULL && korb_cur_pos(c, slots, NULL, c->carry_base, c->carry_line_bits, &fs, &ln) ? korb_sym_name(vm, fs) : NULL;
     for (int k = 0; k < 2; k++) {
         if (!(k == 0 ? undefining : ident)) continue;
         const char *const fmt = k == 0 ? "undefining '%s' may cause serious problems" : "redefining '%s' may cause serious problems";
@@ -9409,6 +9419,24 @@ korb_perf_warn_flush_link(CTX *c, korb_value *slots, const korb_value *link)
                  c->vm->perf_warn_cname, korb_sym_name(c->vm, pm));
 }
 
+/* node_attr's work runs Ruby whose `caller` must show Module#attr_*: a user method_added, a $VERBOSE redefinition
+ * warning, a "may cause serious problems" name.  Then the attr_* is an ordinary call (its builtin has the frame). */
+bool
+korb_attr_needs_call(CTX *c, korb_value cls, const void *descs, uint32_t count)
+{
+    const struct korb_attr_desc *const d = (const struct korb_attr_desc *)descs;
+    struct korb_vm *const vm = c->vm;
+    const korb_value dcls = korb_dispatch_class(c, cls);
+    korb_value def = KORB_NIL;
+    const struct korb_method *const hm = KORB_CLASS_P(dcls) ? korb_find_method_c(vm, dcls, korb_intern_lit(vm, "method_added", 12), &def) : NULL;
+    if (hm != NULL && hm->kind != KORB_METHOD_CFUNC) return true;
+    const bool verbose = korb_const_get(vm, korb_intern_lit(vm, "$VERBOSE", 8)) == KORB_TRUE;
+    for (uint32_t i = 0; i < count; i++) {
+        if (d[i].mid == vm->mid___send__ || d[i].mid == vm->mid___id__ || d[i].mid == vm->mid_object_id) return true;
+        if (verbose && korb_class_find_method(cls, d[i].mid, NULL) != NULL) return true;
+    }
+    return false;
+}
 RESULT
 korb_fire_method_added(CTX *c, korb_value *slots, korb_value definee, uint32_t mid)
 {
@@ -11626,7 +11654,7 @@ korb_user_respond_to(CTX *c, korb_value *slots, korb_value *v, const uint32_t mi
         if (c->carry_base != NULL && korb_cur_pos(c, slots + 1, NULL, c->carry_base, c->carry_line_bits, &cf, &cl))
             korb_warn_deprecated_at(c, slots + 1, korb_sym_name(vm, cf), cl, msg);
         else korb_warn_deprecated(c, slots + 1, msg);
-        if (have_loc) korb_warn_deprecated_at(c, slots + 1, korb_sym_name(vm, dfile), dline, "respond_to? is defined here");
+        if (have_loc) korb_warn_at(c, slots + 1, korb_sym_name(vm, dfile), dline, "respond_to? is defined here");   /* a plain warning in CRuby: shown without Warning[:deprecated] */
         *v = slots[0];
     }
     slots[0] = *v; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;   /* the receiver sits argc + 1 below the cursor */
@@ -16646,6 +16674,12 @@ korb_ary_each_yield(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_
     }
 }
 
+/* a block with keyword params (or **nil): its binding reads a trailing keyword-marked Hash (korb_block_yield_full) */
+bool korb_block_takes_kw_p(const struct Node *const block)
+{
+    if (block == NULL || block == KORB_BLK_CPROC || block->head.kind != &kind_node_entry) return false;
+    return korb_entry_kw_info((NODE *)(uintptr_t)block) != NULL;
+}
 /* Core block invocation: lay out the block frame at cursor `slots` and
  * dispatch the entry.  Args come from `argv` (argv[i] copied into block
  * params; extra dropped, missing → nil — CRuby semantics).  argv may alias the
@@ -22063,8 +22097,20 @@ korb_resolve_so(const char *dir, const char *name, char *out, size_t outsz)
 static const char *const korb_builtin_features[] = { "set", "stringio", "enumerator", "comparable", "rbconfig", "pp", "prettyprint", "date", "delegate", "complex", "rational", "thread", "ruby2_keywords", NULL };
 /* require(name): search CWD / $LOAD_PATH; load once (false if already loaded). */
 static const char *korb_builtin_feature_path(CTX *c, const char *stem, char *buf, size_t bsz);   /* fwd */
+static RESULT korb_bi_require_impl(CTX *c, korb_value *slots, korb_slice args);   /* below */
+/* require: the name's encoding rides along to the parse of the file (__FILE__ keeps it, CRuby) */
 static RESULT
 korb_bi_require(CTX *c, korb_value *slots, korb_slice args)
+{
+    const uint32_t saved = c->vm->load_fname_enc;
+    const korb_value nv = KORB_SLICE_LEN(args) >= 1 ? KORB_SLICE_GET(args, 0) : KORB_NIL;
+    c->vm->load_fname_enc = KORB_STRING_P(nv) && KORB_STR_ENC(nv) != KORB_ENC_UTF8 ? KORB_STR_ENC(nv) + 1 : 0;
+    const RESULT res = korb_bi_require_impl(c, slots, args);
+    c->vm->load_fname_enc = saved;
+    return res;
+}
+static RESULT
+korb_bi_require_impl(CTX *c, korb_value *slots, korb_slice args)
 {
     korb_value nv = KORB_SLICE_GET(args, 0);
     /* Converted in place, as require_relative / load do: re-entering with a
