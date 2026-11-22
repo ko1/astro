@@ -3886,7 +3886,7 @@ static RESULT korb_m_str_split(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (sepv == KORB_NIL) {                                  /* default: $; (deprecated; warns when set) */
         const uint32_t fs = korb_const_index(c->vm, korb_intern_lit(c->vm, "$;", 2));
         if (fs != UINT32_MAX && c->vm->const_vals[fs] != KORB_NIL) {
-            if (korb_warn_deprecated_p(c->vm)) korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "$; is set to non-nil value");
+            if (korb_warn_deprecated_p(c->vm)) CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "$; is set to non-nil value"));
             sepv = c->vm->const_vals[fs];                    /* after the warning: it runs Ruby (may GC) */
         }
     }

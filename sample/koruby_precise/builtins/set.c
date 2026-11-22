@@ -1223,7 +1223,7 @@ static RESULT korb_set_visibility(CTX *c, korb_value *slots, korb_ref self, korb
                          KORB_CLASS_P(c->eval_cref);
     if (UNLIKELY(wrapped) && korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_TRUE) {
         static const char *const vn[] = { "public", "private", "protected" };
-        korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "main.%s in the wrapped load is effective only in wrapper module", vn[vis < 3 ? vis : 1]);
+        CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "main.%s in the wrapped load is effective only in wrapper module", vn[vis < 3 ? vis : 1]));
     }
     if (argc == 0) {                                  /* bare `private` → set the body's default */
         uintptr_t setter = 0;
@@ -1231,7 +1231,7 @@ static RESULT korb_set_visibility(CTX *c, korb_value *slots, korb_ref self, korb
             if (fb != NULL) setter = (uintptr_t)korb_id_get(fb);
             if (fb != NULL && (korb_id_get(fb) & 7u) == KORB_FID_METHOD) {
                 static const char *const vn[] = { "public", "private", "protected" };
-                korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "calling %s without arguments inside a method may not have the intended effect", vn[vis < 3 ? vis : 1]);
+                CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "calling %s without arguments inside a method may not have the intended effect", vn[vis < 3 ? vis : 1]));
             } }
         const korb_value sv = KORB_REF_GET(self);      /* re-read: the warning ran Ruby (Warning.warn) and may have moved it */
         if (KORB_CLASS_P(sv)) { VAL2CLASS(sv)->cur_visibility = vis; VAL2CLASS(sv)->cur_vis_frame = setter; }
@@ -1287,7 +1287,7 @@ static RESULT korb_m_module_function(CTX *c, korb_value *slots, korb_ref self, k
         {   const korb_value *const fb = korb_link_base(c, a.p + KORB_FLINK_OFF);   /* called from a method's body */
             if (fb != NULL) setter = (uintptr_t)korb_id_get(fb);
             if (fb != NULL && (korb_id_get(fb) & 7u) == KORB_FID_METHOD)
-                korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "calling module_function without arguments inside a method may not have the intended effect"); }
+                CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "calling module_function without arguments inside a method may not have the intended effect")); }
         slots[0] = KORB_REF_GET(self);
         (void)UNWRAP(korb_obj_singleton(c, slots + 1, slots[0]));   /* create the singleton now so the (slots-less) def path can copy into it without allocating */
         VAL2CLASS(slots[0])->cur_visibility = 3;
@@ -1526,7 +1526,7 @@ static RESULT korb_m_class_attr1(CTX *c, korb_value *slots, korb_ref self, korb_
         if (last == KORB_TRUE || last == KORB_FALSE) {
             writer = (last == KORB_TRUE) ? 1 : 0; n--;
             if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_TRUE && korb_warn_deprecated_p(c->vm))   /* rb_category_warning */
-                korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "optional boolean argument is obsoleted");
+                CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "optional boolean argument is obsoleted"));
         }
     }
     return korb_m_class_attr_n(c, slots, self, a, n, 1, writer);
@@ -2505,8 +2505,8 @@ static RESULT korb_m_class_const_set(CTX *c, korb_value *slots, korb_ref self, k
     slots[1] = KORB_CLASS_P(KORB_REF_GET(self)) ? KORB_REF_GET(self) : KORB_NIL;   /* cowner */
     if (UNLIKELY(korb_const_index_owned(c->vm, id, slots[1]) != UINT32_MAX)) {   /* CRuby warns on reassignment, at the call */
         uint32_t wfs, wln;
-        if (korb_caller_pos(c, a.p - 3, &wfs, &wln)) korb_warn_const_redef_at(c, slots + 2, id, slots[1], korb_sym_name(c->vm, wfs), wln);
-        else korb_warn_const_redef(c, slots + 2, id, slots[1]);
+        if (korb_caller_pos(c, a.p - 3, &wfs, &wln)) CHECK(korb_warn_const_redef_at(c, slots + 2, id, slots[1], korb_sym_name(c->vm, wfs), wln));
+        else CHECK(korb_warn_const_redef(c, slots + 2, id, slots[1]));
     }
     korb_const_define_owned(c, id, slots[0], slots[1]);   /* libc realloc only → no GC move */
     {   /* Module#const_source_location reports the const_set CALL site (CRuby) */
@@ -3210,7 +3210,7 @@ static RESULT korb_mod_const_vis(CTX *c, korb_value *slots, korb_ref self, korb_
 static RESULT korb_m_mod_private_constant(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (KORB_SLICE_LEN(a) > 0) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* a frozen class's constants keep their visibility */
     else if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_TRUE)   /* rb_warning: -w only */
-        korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "private_constant with no argument is just ignored");
+        CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "private_constant with no argument is just ignored"));
     return korb_mod_const_vis(c, slots, self, a, true);
 }
 static RESULT korb_m_mod_public_constant(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -4240,7 +4240,7 @@ static RESULT korb_bi_refinement_import(CTX *c, korb_value *slots, korb_slice a)
           const KorbClass *const mk = VAL2CLASS(m);
           if (mk->included != KORB_NIL || mk->prepended != KORB_NIL) {
               char nm[224]; korb_class_desc_into(c, m, nm, sizeof nm);
-              korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "%s has ancestors, but Refinement#import_methods doesn't import their methods", nm);
+              CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "%s has ancestors, but Refinement#import_methods doesn't import their methods", nm));
           } }
         /* a non-Ruby method aborts here — the modules before this one stay imported */
         { const korb_value m = korb_ary_ptr(VAL2ARY(KORB_REF_GET(mref)))[i];   /* re-read: the warn dispatched */

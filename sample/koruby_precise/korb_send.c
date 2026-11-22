@@ -2424,7 +2424,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             }
             /* same rb_warn pair as Array#initialize (the fast path skips it) */
             if (UNLIKELY(block != NULL && argc != 1))
-                korb_warn_caller(c, slots, slots - argc + KORB_FLINK_OFF, argc == 0 ? "given block not used" : "block supersedes default value argument");
+                CHECK(korb_warn_caller_r(c, slots, slots - argc + KORB_FLINK_OFF, argc == 0 ? "given block not used" : "block supersedes default value argument"));
             slots[0] = UNWRAP(korb_ary_new(c, slots, (uint32_t)n));
             korb_ref dst = KORB_REF_AT(&slots[0]);
             for (korb_sword_t i = 0; i < n; i++) {

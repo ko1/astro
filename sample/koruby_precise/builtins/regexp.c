@@ -2910,7 +2910,7 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
     }
     /* A Regexp first argument carries its own options; a 2nd positional is ignored (with a warning, as in CRuby). */
     if (from_regexp && npos >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL)
-        korb_warn_caller(c, slots + 1, a.p + KORB_FLINK_OFF, "flags ignored");
+        CHECK(korb_warn_caller_r(c, slots + 1, a.p + KORB_FLINK_OFF, "flags ignored"));
     if (!from_regexp && npos >= 2) {
         korb_value opt = KORB_SLICE_GET(a, 1);
         if (opt == KORB_NIL || opt == KORB_FALSE) {}
@@ -2940,7 +2940,7 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
             char *ib = NULL; size_t iz = 0;
             FILE *const ims = open_memstream(&ib, &iz);
             if (ims) { korb_fprint_inspect_s(c, slots + 2, ims, slots[1]); fclose(ims); }
-            korb_warn_caller(c, slots + 2, a.p + KORB_FLINK_OFF, "expected true or false as ignorecase: %s", ib ? ib : "");
+            CHECK(korb_warn_caller_r(c, slots + 2, a.p + KORB_FLINK_OFF, "expected true or false as ignorecase: %s", ib ? ib : ""));
             free(ib);
         }
     }

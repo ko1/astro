@@ -15429,6 +15429,7 @@ korb_unchill_pos(CTX *c, korb_value *const scratch, const korb_value v, uint32_t
     return NULL;
 }
 static void korb_warn_emit(CTX *c, korb_value *slots, const char *msg, size_t len);   /* fwd */
+static RESULT korb_warn_emit_r(CTX *c, korb_value *slots, const char *msg, size_t len);   /* fwd */
 /* EXPERIMENT UNCHILLQ: deprecation warnings are known off without running Ruby ($VERBOSE nil, or the booted table says so) */
 static bool
 korb_deprecated_off_p(CTX *c)
@@ -20980,11 +20981,11 @@ korb_eval_toplevel_wrap(CTX *c, korb_value *slots, const char *src, size_t len, 
 /* source_location: register a def/block body NODE → (file, line) at parse time. */
 /* CRuby warns on every constant reassignment, naming where the previous one was
  * (which is exactly what the const-location table records). */
-void
+RESULT
 korb_warn_const_redef_at(CTX *c, korb_value *slots, uint32_t name_sym, korb_value owner,
                          const char *file, uint32_t line0)
 {
-    if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL) return;
+    if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL) return RESULT_OK(KORB_NIL);
     const char *const nm = korb_sym_name(c->vm, name_sym);
     char qual[256];
     if (KORB_CLASS_P(owner) && owner != korb_builtin_class_obj(c->vm, KORB_C_OBJECT)) {  /* CRuby names it Owner::CONST (Object is implicit) */
@@ -20995,10 +20996,16 @@ korb_warn_const_redef_at(CTX *c, korb_value *slots, uint32_t name_sym, korb_valu
      * builds a String, so park the owner across it — a bare korb_value would go
      * stale under the moving GC and korb_const_get_loc would read freed memory. */
     slots[0] = owner;
-    korb_warn_at(c, slots + 1, file, line0, "already initialized constant %s", qual);
+    /* both lines go to Warning.warn as one message (CRuby); a raise there leaves the constant unassigned */
+    char msg[1024]; int ml = file ? snprintf(msg, sizeof msg, "%s:%u: warning: already initialized constant %s\n", file, line0, qual)
+                              : snprintf(msg, sizeof msg, "warning: already initialized constant %s\n", qual);
+    if (ml < 0 || ml >= (int)sizeof msg) ml = ml < 0 ? 0 : (int)sizeof msg - 1;
     uint32_t fsym = 0, line = 0;
-    if (korb_const_get_loc(c->vm, name_sym, slots[0], &fsym, &line))
-        korb_warn_at(c, slots + 1, korb_sym_name(c->vm, fsym), line, "previous definition of %s was here", nm);
+    if (korb_const_get_loc(c->vm, name_sym, slots[0], &fsym, &line)) {
+        const int m2 = snprintf(msg + ml, sizeof msg - (size_t)ml, "%s:%u: warning: previous definition of %s was here\n", korb_sym_name(c->vm, fsym), line, nm);
+        if (m2 > 0) ml = ml + m2 < (int)sizeof msg ? ml + m2 : (int)sizeof msg - 1;
+    }
+    return korb_warn_emit_r(c, slots + 1, msg, (size_t)ml);
 }
 /* A constant / class variable written in a refine block is the outer module's (CRuby warns) */
 void korb_warn_refine_outer(CTX *c, korb_value *slots, const struct Node *n, uint32_t line)
@@ -21047,8 +21054,8 @@ korb_const_assign_at(CTX *c, korb_value *slots, const struct Node *n, uint32_t n
         { uint32_t wf, wl;                                /* warn with this assignment's position */
           slots[0] = val; slots[1] = ownc;                /* park: the warning goes out through $stderr,
                                                            * which a harness can replace with a Ruby object */
-          if (korb_get_srcloc(c->vm, n, &wf, &wl)) korb_warn_const_redef_at(c, slots + 2, name_sym, slots[1], korb_sym_name(c->vm, wf), wl);
-          else korb_warn_const_redef(c, slots + 2, name_sym, slots[1]);
+          if (korb_get_srcloc(c->vm, n, &wf, &wl)) CHECK(korb_warn_const_redef_at(c, slots + 2, name_sym, slots[1], korb_sym_name(c->vm, wf), wl));
+          else CHECK(korb_warn_const_redef(c, slots + 2, name_sym, slots[1]));
           val = slots[0]; ownc = slots[1]; }              /* re-read: the warning ran Ruby */
     korb_const_define_owned(c, name_sym, val, ownc);
     if (UNLIKELY(gvar && c->vm->gvar_traced)) return korb_gvar_trace_fire(c, slots, name_sym, val);
@@ -21069,10 +21076,10 @@ korb_const_assign_at(CTX *c, korb_value *slots, const struct Node *n, uint32_t n
     }
     return RESULT_OK(val);
 }
-void
+RESULT
 korb_warn_const_redef(CTX *c, korb_value *slots, uint32_t name_sym, korb_value owner)
 {
-    korb_warn_const_redef_at(c, slots, name_sym, owner, NULL, 0);
+    return korb_warn_const_redef_at(c, slots, name_sym, owner, NULL, 0);
 }
 
 /* Where a constant was assigned, for Module#const_source_location.  Keyed by
@@ -23093,6 +23100,18 @@ void korb_warn_caller(CTX *c, korb_value *slots, const korb_value *link, const c
     const char *const file = link != NULL && korb_caller_pos(c, link, &fs, &ln) ? korb_sym_name(c->vm, fs) : NULL;
     korb_warn_at(c, slots, file, ln, "%s", body);
 }
+/* korb_warn_caller with Warning.warn's result: a raise there is the C method's (CRuby's rb_warn) */
+RESULT korb_warn_caller_r(CTX *c, korb_value *slots, const korb_value *link, const char *fmt, ...) {
+    if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL) return RESULT_OK(KORB_NIL);
+    char body[240];
+    va_list ap; va_start(ap, fmt);
+    const int bl = vsnprintf(body, sizeof body, fmt, ap);
+    va_end(ap);
+    if (bl < 0) return RESULT_OK(KORB_NIL);
+    uint32_t fs = 0, ln = 0;
+    const char *const file = link != NULL && korb_caller_pos(c, link, &fs, &ln) ? korb_sym_name(c->vm, fs) : NULL;
+    return korb_warn_at_r(c, slots, file, ln, body);
+}
 /* `undef_method :singleton_method_added` on obj's singleton: the hook must then be sent (and raise) */
 bool korb_hook_undefed_p(CTX *c, korb_value obj, uint32_t mid)
 {
@@ -23253,7 +23272,7 @@ korb_out_writev(CTX *c, korb_value *slots, const korb_value *const link, const c
                 if (sing) korb_desc_inspect(c, slots[0], nm, sizeof nm);
                 else korb_class_qname_into(c, korb_class_obj_of(c, slots[0]), nm, sizeof nm);
                 c->vm->warn_category = "deprecated";
-                korb_warn_caller(c, slots + 1, link, "%s%cwrite is outdated interface which accepts just one argument", nm, sing ? '.' : '#');
+                CHECK(korb_warn_caller_r(c, slots + 1, link, "%s%cwrite is outdated interface which accepts just one argument", nm, sing ? '.' : '#'));
             }
             out = korb_out_target(c, "$stdout", 7, &def);
         }

@@ -1660,7 +1660,7 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
     /* The output may be as wide as the widths ask, up to CRuby's limit of 1 MiB per format byte (else ERANGE). */
     const uint32_t fl = VAL2STR(KORB_SLICE_GET(a, 0))->len;   /* the argument cell is rooted: read after the #abbr call */
     if (fl == 0 && korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_TRUE)
-        korb_warn_caller(c, slots + 1, a.p + KORB_FLINK_OFF, "strftime called with empty format string");
+        CHECK(korb_warn_caller_r(c, slots + 1, a.p + KORB_FLINK_OFF, "strftime called with empty format string"));
     uint64_t wsum = 0;   /* 64-bit: size_t is 32 bits on wasm32 */
     for (uint32_t i = 0; i < fl; ) {
         if (korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i++] != '%') continue;

@@ -1665,7 +1665,7 @@ static RESULT korb_m_range_one(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_one(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
-    if (UNLIKELY(has_pat && block != NULL)) korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "given block not used");   /* the pattern wins */
+    if (UNLIKELY(has_pat && block != NULL)) CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "given block not used"));   /* the pattern wins */
     uint32_t cnt = 0;
     for (korb_sword_t i = lo; i < hi; i++) {
         korb_value iv = LONG2FIX(i);
@@ -1710,7 +1710,7 @@ static RESULT korb_m_range_reduce(CTX *c, korb_value *slots, korb_ref self, korb
     if (UNLIKELY(KORB_SLICE_LEN(a) > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", KORB_SLICE_LEN(a));
     if (KORB_SLICE_LEN(a) != 0) korb_kwargs_unmark(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1));   /* positional: the seed may be yielded */
     if (UNLIKELY(KORB_SLICE_LEN(a) >= 2 && block != NULL)) {   /* (init, sym) wins over the block */
-        korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "given block not used");
+        CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "given block not used"));
         block = NULL;
     }
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {     /* non-integer range → reduce over to_a */
@@ -1802,7 +1802,7 @@ static RESULT korb_range_quant(CTX *c, korb_value *slots, korb_ref self, korb_sl
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi))       /* Enumerable's, over #each: it stops at the answer (0..Float::INFINITY) */
         return korb_range_via_enum(c, slots, self, mode == 0 ? "any?" : mode == 1 ? "all?" : "none?", a, block, def_env, captured_self);
-    if (UNLIKELY(has_pat && block != NULL)) korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "given block not used");   /* the pattern wins */
+    if (UNLIKELY(has_pat && block != NULL)) CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "given block not used"));   /* the pattern wins */
     for (korb_sword_t i = lo; i < hi; i++) {
         korb_value iv = LONG2FIX(i);
         bool t;

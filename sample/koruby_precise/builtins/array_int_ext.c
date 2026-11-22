@@ -98,7 +98,7 @@ static RESULT korb_m_ary_rassoc(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_ary_fetch(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..2)");
     const bool have_default = KORB_SLICE_LEN(a) >= 2;
-    if (UNLIKELY(have_default && block != NULL)) korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "block supersedes default value argument");
+    if (UNLIKELY(have_default && block != NULL)) CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "block supersedes default value argument"));
     slots[0] = KORB_SLICE_GET(a, 0);                     /* original index arg (rooted; yielded to the block as-is) */
     slots[1] = have_default ? KORB_SLICE_GET(a, 1) : KORB_NIL;
     korb_sword_t i;
@@ -1310,7 +1310,7 @@ static RESULT korb_hash_quant(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (UNLIKELY(KORB_SLICE_LEN(a) > 1))                 /* all?/any?/none?/one? take at most one pattern arg */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
     if (KORB_SLICE_LEN(a) >= 1) {                        /* pattern === [k,v] pair */
-        if (UNLIKELY(block != NULL)) korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "given block not used");   /* the pattern wins */
+        if (UNLIKELY(block != NULL)) CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "given block not used"));   /* the pattern wins */
         for (uint32_t i = 0; ; i++) {
             const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
             if (i >= h->len) break;
@@ -1426,7 +1426,7 @@ static RESULT korb_m_hash_one(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (UNLIKELY(KORB_SLICE_LEN(a) > 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
     bool has_pat = KORB_SLICE_LEN(a) >= 1;
-    if (UNLIKELY(has_pat && block != NULL)) korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "given block not used");   /* the pattern wins */
+    if (UNLIKELY(has_pat && block != NULL)) CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "given block not used"));   /* the pattern wins */
     if (!has_pat && UNLIKELY(block == NULL)) {        /* no block, no pattern → exactly one pair */
         return RESULT_OK(VAL2HASH(KORB_REF_GET(self))->len == 1 ? KORB_TRUE : KORB_FALSE);
     }
@@ -1801,7 +1801,7 @@ static RESULT korb_m_hash_reduce(CTX *c, korb_value *slots, korb_ref self, korb_
     if (UNLIKELY(na0 > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", na0);
     if (na0 != 0) korb_kwargs_unmark(KORB_SLICE_GET(a, na0 - 1));   /* positional: the seed may be yielded */
     bool sym_form = false;
-    if (UNLIKELY(na0 >= 2 && block != NULL)) korb_warn_caller(c, slots, a.p + KORB_FLINK_OFF, "given block not used");
+    if (UNLIKELY(na0 >= 2 && block != NULL)) CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "given block not used"));
     if (na0 >= 2 || (na0 == 1 && block == NULL)) {
         bool ok; RESULT rr = korb_reduce_resolve_op(c, slots, KORB_SLICE_GET(a, na0 - 1), &op_mid, &ok);
         if (UNLIKELY(!ok)) return rr;

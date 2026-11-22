@@ -361,8 +361,7 @@
   するのが筋だが、AOT の profile の key がパスを含むので要計測（10/22）。（10/20）
 - **#to_str が nil を返したとき・変換を遅らせる所の文言**: 11/22 に、String でも nil でもない値を返す #to_str は、to_str を送る 59 か所（送った直後の state 確かめに 1 行）とパスの 3 か所で CRuby の「can't convert X into String (X#to_str gives Y)」にした（done.md）。残り: (1) #to_str が nil を返すとき、StringValue 相当の所（`"s" + x`・count・[1].join・File.join ほか）は CRuby が「(X#to_str gives nil)」、koruby は「no implicit conversion」（所ごとに check 型か strict 型かを分ける必要がある）。(2) each_line / upto はブロック無しで CRuby が Enumerator を返し変換を後に回すが、koruby はその場で raise。(3) encode・require・between?（Comparable の <=> が nil 扱い）は別の経路で「no implicit conversion」/ ArgumentError のまま。（10/20）
 - **1 引数の #respond_to? の非推奨の警告に位置が無い（C のメソッドの中の変換）**: Array#concat の to_ary・Kernel#Array・Integer() の中で尋ねた 1 引数の #respond_to? の警告に、CRuby は呼んだ行（Integer() は `<internal:kernel>:279`）を付けるが、koruby は位置なし（korb_user_respond_to は c->carry_base しか見ず、C のメソッドの呼び出し元の印が届かない）。警告そのものと振る舞いは 11/21 に揃えた（done.md）。（10/20）
-- **C から出す警告が Warning.warn の raise を捨てる**: C から出す警告（korb_warn / korb_warn_at、void）は Warning.warn が raise した例外を捨てる（CRuby の rb_warn は伝える）。
-  10/21 に String#== を undef した後の性能警告が黙って消えたのはこれが隠していた。呼び手が多いので RESULT 化は別途。（10/20）
+- **C から出す警告が Warning.warn の raise を捨てる（korb_warn / korb_warn_at の残り）**: 11/22 に korb_warn_caller（C のメソッドの警告、35 か所）と定数の再定義の警告は伝えるようにした（done.md）。残りは void の korb_warn（9 か所）・korb_warn_at（16 か所）を直接呼ぶ所で、Warning.warn が raise した例外を捨てる。（10/20）
 - **caller_locations の C メソッドの段（group_by の each）**: caller_locations の C メソッドの段: CRuby の Enumerable#group_by は #each を経るので "each" の段があるが、
   koruby の Array#group_by は C で直接回すので無い（test_backtrace の cfunc_iseq_no_pc 2 件）。（10/20）
 - **crash report の Control frame / Ruby level backtrace が空**: crash report の Control frame / Ruby level backtrace は空（handler から CTX を引く手段が無い: 大域の current ctx は禁止）。（test/ruby 10/17〜）
