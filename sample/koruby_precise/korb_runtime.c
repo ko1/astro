@@ -14084,6 +14084,10 @@ korb_bt_push(struct korb_vm *const vm, const char *const file, const uint32_t li
     if (korb_bt_internal_frame_p(file, name)) return;
     /* a prelude frame shows at its caller's position, like a C frame (CRuby's <internal:>) */
     const bool prelude = file != NULL && strcmp(file, KORB_PRELUDE_FILE) == 0;
+    if (prelude && name != NULL && strncmp(name, "block ", 6) == 0) {   /* a block in a prelude method: no frame in CRuby (C) */
+        for (uint32_t i = vm->bt_cnt; i > 0 && vm->bt[i - 1].file == NULL; ) vm->bt[--i].borrow_line = 1;
+        return;
+    }
     if (prelude && vm->bt_cnt > 0 && vm->bt[vm->bt_cnt - 1].file == NULL && name != NULL && vm->bt[vm->bt_cnt - 1].name != NULL &&
         strcmp(vm->bt[vm->bt_cnt - 1].name, name) == 0) {   /* Enumerator#next over its C __c_next: one frame (CRuby's is C) */
         for (uint32_t i = vm->bt_cnt; i > 0 && vm->bt[i - 1].file == NULL; ) vm->bt[--i].borrow_line = 1;   /* they sat at a prelude line */
@@ -14306,6 +14310,12 @@ korb_frames_snapshot_at(CTX *c, const korb_value *const lo, const korb_value *co
     /* A C frame has no source of its own: CRuby reports it at the position of the
      * frame below it — which is its call site, and the same file.  Innermost
      * first, so a run of nested C frames all take the first Ruby frame below. */
+    /* A block in a prelude method has no frame in CRuby, whose method is C: drop it */
+    { uint32_t w = 0;
+      for (uint32_t i = 0; i < n; i++)
+          if (!(vm->fscratch[i].kind == KORB_FID_BLOCK && vm->fscratch[i].file != NULL && strcmp(vm->fscratch[i].file, KORB_PRELUDE_FILE) == 0))
+              vm->fscratch[w++] = vm->fscratch[i];
+      n = w; }
     /* A prelude frame stands in for a CRuby core method written in Ruby, whose
      * <internal:...> frame CRuby likewise shows at its caller's position. */
     for (uint32_t i = n; i-- > 0; )
