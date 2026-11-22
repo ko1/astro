@@ -1342,6 +1342,7 @@ static RESULT korb_re_match_set(CTX *c, korb_value *slots, korb_value re, korb_v
             slots[1] = str;
             RESULT sr = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], sr.value, "String", "to_str");
             if (!KORB_STRING_P(sr.value))
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)", korb_coerce_name(c, slots[1]), korb_coerce_name(c, slots[1]), korb_coerce_name(c, sr.value));
             str = sr.value;
@@ -2056,6 +2057,7 @@ static RESULT korb_re_coerce_pat(CTX *c, korb_value *slots, korb_value pv, korb_
             slots[0] = cv;
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
             if (KORB_STRING_P(sr.value)) {
                 slots[0] = sr.value;
                 *out = UNWRAP(korb_re_alloc(c, slots + 1, slots[0], 0));
@@ -2399,6 +2401,7 @@ RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, 
                 slots[3] = rv;
                 RESULT sr = korb_send_impl(c, slots + 4, to_str, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) { free(src); return sr; }
+                if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 4, (slots + 4)[-1], sr.value, "String", "to_str");
                 if (!KORB_STRING_P(sr.value)) {   /* it answered, with the wrong type: CRuby names the method */
                     free(src);
                     const char *const rn0 = korb_coerce_name(c, slots[3]);
@@ -2878,6 +2881,7 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
         if (korb_responds_to(c, src, korb_intern_lit(c->vm, "to_str", 6))) {
             RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
             if (!KORB_STRING_P(r.value)) {   /* CRuby names the method that misbehaved, not the conversion */
                 const char *const cn = korb_coerce_name(c, slots[0]);
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)",

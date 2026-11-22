@@ -1487,6 +1487,7 @@ static RESULT korb_m_class_attr_n(CTX *c, korb_value *slots, korb_ref self, korb
                 slots[2] = nv;
                 RESULT sr = korb_send_impl(c, slots + 3, to_str, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+                if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 3, (slots + 3)[-1], sr.value, "String", "to_str");
                 if (!KORB_STRING_P(sr.value)) return korb_raise_not_sym(c, slots, KORB_SLICE_GET(a, i));
                 sym = sr.value;
             } else return korb_raise_not_sym(c, slots, KORB_SLICE_GET(a, i));   /* the probe dispatched: re-read */
@@ -2882,6 +2883,7 @@ static RESULT korb_m_mod_const_source_location(CTX *c, korb_value *slots, korb_r
         slots[0] = name;
         const RESULT r = korb_send(c, slots + 1, to_str, 0, 0);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
         if (UNLIKELY(!KORB_STRING_P(r.value)))            /* #to_str that is not a String */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, slots[0]));
         name = r.value;
@@ -3257,6 +3259,7 @@ static RESULT korb_m_class_const_defined(CTX *c, korb_value *slots, korb_ref sel
             slots[0] = name;
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
             if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
             name = sr.value;
         } else return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, name));
@@ -3536,6 +3539,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
                 slots[1] = src;
                 RESULT sr = korb_send_impl(c, slots + 2, to_str, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+                if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], sr.value, "String", "to_str");
                 if (KORB_STRING_P(sr.value)) { KORB_REF_SET(KORB_SLICE_REF(a, 0), sr.value); src = sr.value; }
                 else return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)",
                                        snm, snm, korb_coerce_name(c, sr.value));
@@ -3555,6 +3559,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
                     return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", fnm);
                 const RESULT fr = korb_send(c, slots + 1, to_str, 0, 0);
                 if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
+                if (UNLIKELY(!KORB_STRING_P(fr.value) && fr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], fr.value, "String", "to_str");
                 if (!KORB_STRING_P(fr.value))
                     return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)",
                                       fnm, fnm, korb_coerce_name(c, fr.value));

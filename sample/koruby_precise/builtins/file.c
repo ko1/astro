@@ -143,9 +143,10 @@ static RESULT korb_path_coerce(CTX *c, korb_value *slots, korb_slice a, uint32_t
         const RESULT r = korb_send_impl(c, slots + 1, mid, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         v = r.value;
-        if (UNLIKELY(!KORB_STRING_P(v)))           /* it answered, with the wrong type (CRuby names the method) */
-            return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into String (%s#%s gives %s)",
-                              tname, tname, conv[i].name, korb_coerce_name(c, v));
+        if (UNLIKELY(!KORB_STRING_P(v)))           /* the wrong type: #to_str names itself, #to_path's result goes through StringValue (CRuby) */
+            return i == 1 ? korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into String (%s#%s gives %s)",
+                                       tname, tname, conv[i].name, korb_coerce_name(c, v))
+                          : korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, v));
     }
     if (UNLIKELY(!KORB_STRING_P(v)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", tname);
@@ -463,6 +464,7 @@ static RESULT korb_file_join_str(CTX *c, korb_value *slots, korb_value pv, char 
         /* #to_path first, then #to_str (CRuby's rb_get_path_check).  The result
          * is parked so the borrowed bytes below stay valid. */
         static const char *const conv[2] = { "to_path", "to_str" };
+        const char *const tname = korb_coerce_name(c, pv);   /* interned: before any dispatch */
         for (uint32_t k = 0; k < 2 && !KORB_STRING_P(pv); k++) {
             const uint32_t mid = korb_intern(c->vm, conv[k], (uint32_t)strlen(conv[k]));
             if (!AROH_IS_GC_OBJECT(pv) || !korb_responds_to(c, pv, mid)) continue;
@@ -470,6 +472,9 @@ static RESULT korb_file_join_str(CTX *c, korb_value *slots, korb_value pv, char 
             const RESULT r = korb_send(c, slots + 1, mid, 0, 0);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             pv = r.value;
+            if (UNLIKELY(!KORB_STRING_P(pv) && pv != KORB_NIL))   /* as korb_file_path_arg */
+                return k == 1 ? korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into String (%s#%s gives %s)", tname, tname, conv[k], korb_coerce_name(c, pv))
+                              : korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, pv));
         }
         if (UNLIKELY(!KORB_STRING_P(pv)))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, pv));
@@ -810,13 +815,18 @@ static RESULT korb_m_file_fnmatch(CTX *c, korb_value *slots, korb_ref self, korb
         if (KORB_STRING_P(v)) continue;
         if (KORB_OBJECT_P(v)) {
             static const char *const mids[2] = { "to_path", "to_str" };
-            for (int m = 0; m < 2; m++) {
+            for (int m = i == 0 ? 1 : 0; m < 2; m++) {     /* the pattern is StringValue: no #to_path (CRuby) */
                 korb_value cv = KORB_SLICE_GET(a, i);   /* re-read: the previous probe may have run Ruby */
                 if (korb_responds_to_coerce_p(c, slots, &cv, korb_intern(c->vm, mids[m], (uint32_t)strlen(mids[m])))) {
                     slots[0] = cv;
                     RESULT sr = korb_send_impl(c, slots + 1, korb_intern(c->vm, mids[m], (uint32_t)strlen(mids[m])), 0, 0, NULL, NULL, NULL);
                     if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
                     if (KORB_STRING_P(sr.value)) { KORB_REF_SET(KORB_SLICE_REF(a, i), sr.value); break; }
+                    if (sr.value != KORB_NIL) {
+                        const char *const tn = korb_coerce_name(c, slots[0]);
+                        return m == 1 ? korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into String (%s#%s gives %s)", tn, tn, mids[m], korb_coerce_name(c, sr.value))
+                                      : korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, sr.value));
+                    }
                 }
             }
         }
@@ -1618,6 +1628,7 @@ korb_io_line_args(CTX *c, korb_value *slots, korb_slice a, uint32_t from, struct
             return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, sep));
         const RESULT sr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_str", 6), 0, 0);
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+        if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
         if (!KORB_STRING_P(sr.value))   /* the dispatch ran Ruby: name the receiver from the rooted slot */
             return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, slots[0]));
         sep = sr.value;
@@ -2160,6 +2171,9 @@ static RESULT korb_file_path_arg(CTX *c, korb_value *slots, korb_value *v) {
         const RESULT pr = korb_send(c, slots + 1, mid, 0, 0);
         if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
         *v = pr.value;
+        if (UNLIKELY(!KORB_STRING_P(*v) && *v != KORB_NIL))   /* the wrong type: #to_str names itself, #to_path's result goes through StringValue (CRuby) */
+            return i == 1 ? korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into String (%s#%s gives %s)", cls, cls, conv[i], korb_coerce_name(c, *v))
+                          : korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, *v));
         if (KORB_STRING_P(*v)) { slots[0] = *v; CHECK(korb_path_enc_check(c, slots + 1, slots[0])); CHECK(korb_path_nul_check(c, slots + 1, slots[0])); *v = slots[0]; return RESULT_OK(KORB_TRUE); }
     }
     return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", cls);

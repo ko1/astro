@@ -359,9 +359,8 @@
   形にならない。rspec の既定の backtrace の除外（`/lib\d*\/ruby\//`）にかからず、ERB#result の段が CRuby より多く出る
   （rspec-core の documentation / progress formatter の spec 2 本）。root/lib/ruby/<ver>/ に lib を載せて $LOAD_PATH をそちらに
   するのが筋だが、AOT の profile の key がパスを含むので要計測（10/22）。（10/20）
-- **#to_str が String 以外を返したときの文言**: #to_str が String 以外を返したときの文言: 手書きの変換が多く、「no implicit conversion of X into String」と出す所が残る
-  （string.c だけで 20 か所余り。10/21 に Regexp のパターン・String#index・force_encoding・Regexp.union は
-  korb_raise_conv_mismatch に直した）。共通の korb_coerce_to_str に寄せると揃う。（10/20）
+- **curry した lambda に渡したブロックの「given block not used」の位置が prelude の中**: `b = lambda {|x, y, &blk| … }.curry; b.call(2) { }` の警告が、CRuby は呼んだ行（curry.rb:2）、koruby は `$LOADED_FEATURES:1453`（prelude の Proc#curry の中）。警告の位置を prelude のフレームの外の呼び出し元から取っていない。（11/22、t/hand/proc_method_fixes_1017.rb の 1 行目で見つけた。stderr なので harness は比べていない）
+- **#to_str が nil を返したとき・変換を遅らせる所の文言**: 11/22 に、String でも nil でもない値を返す #to_str は、to_str を送る 59 か所（送った直後の state 確かめに 1 行）とパスの 3 か所で CRuby の「can't convert X into String (X#to_str gives Y)」にした（done.md）。残り: (1) #to_str が nil を返すとき、StringValue 相当の所（`"s" + x`・count・[1].join・File.join ほか）は CRuby が「(X#to_str gives nil)」、koruby は「no implicit conversion」（所ごとに check 型か strict 型かを分ける必要がある）。(2) each_line / upto はブロック無しで CRuby が Enumerator を返し変換を後に回すが、koruby はその場で raise。(3) encode・require・between?（Comparable の <=> が nil 扱い）は別の経路で「no implicit conversion」/ ArgumentError のまま。（10/20）
 - **1 引数の #respond_to? の非推奨の警告に位置が無い（C のメソッドの中の変換）**: Array#concat の to_ary・Kernel#Array・Integer() の中で尋ねた 1 引数の #respond_to? の警告に、CRuby は呼んだ行（Integer() は `<internal:kernel>:279`）を付けるが、koruby は位置なし（korb_user_respond_to は c->carry_base しか見ず、C のメソッドの呼び出し元の印が届かない）。警告そのものと振る舞いは 11/21 に揃えた（done.md）。（10/20）
 - **C から出す警告が Warning.warn の raise を捨てる**: C から出す警告（korb_warn / korb_warn_at、void）は Warning.warn が raise した例外を捨てる（CRuby の rb_warn は伝える）。
   10/21 に String#== を undef した後の性能警告が黙って消えたのはこれが隠していた。呼び手が多いので RESULT 化は別途。（10/20）

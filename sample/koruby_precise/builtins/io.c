@@ -1579,6 +1579,7 @@ static RESULT korb_m_io_read(CTX *c, korb_value *slots, korb_ref self, korb_slic
             slots[1] = slots[0];
             const RESULT sr = korb_send(c, slots + 2, korb_intern_lit(c->vm, "to_str", 6), 0, 0);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], sr.value, "String", "to_str");
             if (!KORB_STRING_P(sr.value))
                 return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion into String");
             slots[0] = sr.value;
@@ -2738,6 +2739,7 @@ static RESULT korb_io_mode_coerce(CTX *c, korb_value *slots, korb_value *mv, cha
             slots[0] = recv;
             const RESULT r = korb_send(c, slots + 1, to_str, 0, 0);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
             *mv = r.value;
             if (KORB_STRING_P(*mv) && korb_io_mode_arg(*mv, mode, cap)) return RESULT_OK(KORB_TRUE);
             return KORB_IO_BAD_MODE(slots + 1);
@@ -3151,6 +3153,7 @@ static RESULT korb_m_io_sysread(CTX *c, korb_value *slots, korb_ref self, korb_s
             slots[1] = bv;
             RESULT br = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(br.state != KORB_NORMAL)) return br;
+            if (UNLIKELY(!KORB_STRING_P(br.value) && br.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], br.value, "String", "to_str");
             if (UNLIKELY(!KORB_STRING_P(br.value)))
                 return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion into String");
             bv = br.value;

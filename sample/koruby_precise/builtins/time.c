@@ -872,6 +872,7 @@ static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, ko
                 slots[1] = cv;
                 RESULT r = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+                if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], r.value, "String", "to_str");
                 if (KORB_STRING_P(r.value)) cv = r.value;
                 else return korb_raise_no_int(c, slots + 1, KORB_SLICE_GET(a, cstyle ? cidx[i] : (uint32_t)i));
             } else return korb_raise_no_int(c, slots + 1, cv);

@@ -283,6 +283,7 @@ static RESULT korb_m_range_include(CTX *c, korb_value *slots, korb_ref self, kor
                 const char *onm = korb_type_name(slots[1]);
                 RESULT sr = korb_send_impl(c, slots + 2, to_str, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+                if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], sr.value, "String", "to_str");
                 if (!KORB_STRING_P(sr.value))
                     return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)", onm, onm, korb_coerce_name(c, sr.value));
                 slots[1] = sr.value;

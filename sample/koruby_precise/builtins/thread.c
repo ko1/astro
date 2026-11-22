@@ -1192,6 +1192,7 @@ korb_m_thread_name_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
                 slots[0] = v;
                 RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+                if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
                 if (KORB_STRING_P(sr.value)) v = sr.value;
             }
             if (UNLIKELY(!KORB_STRING_P(v)))
@@ -1219,6 +1220,7 @@ korb_thread_tls_key(CTX *c, korb_value *slots, korb_value k, korb_value *out)
             slots[0] = k;
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
             k = KORB_STRING_P(sr.value) ? sr.value : slots[0];   /* the send may have moved k */
         }
         if (UNLIKELY(!KORB_STRING_P(k))) {            /* CRuby は inspect 形式で報告 */

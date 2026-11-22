@@ -822,6 +822,8 @@ static RESULT korb_m_rat_zero(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static RESULT korb_m_rat_integerp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)self;(void)a; return RESULT_OK(KORB_FALSE); }
 static void korb_class_qname_into(CTX *c, korb_value cls, char *out, size_t outsz);   /* defined below */
 static RESULT korb_raise_attr_arity(CTX *c, korb_value *slots, uint32_t line, uint32_t argc);   /* defined below */
+static RESULT korb_raise_conv_mismatch(CTX *c, korb_value *slots, korb_value recv, korb_value got,
+                                       const char *target, const char *meth);   /* fwd (builtins/string.c) */
 static RESULT korb_hash_index_build(CTX *c, korb_value *slots, korb_ref href);   /* fwd */
 /* compare_by_identity bucket: the address (moves with the GC, which drops the index) */
 static inline uint64_t korb_id_hash(korb_value v) { uint64_t x = (uint64_t)v; x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 29; return x; }
@@ -4997,6 +4999,7 @@ static RESULT korb_m_struct_deconstruct_keys(CTX *c, korb_value *slots, korb_ref
                 slots[5] = kv;
                 RESULT sr = korb_send_impl(c, slots + 6, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+                if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 6, (slots + 6)[-1], sr.value, "String", "to_str");
                 if (KORB_STRING_P(sr.value)) {
                     msym = ID2SYM(korb_intern_enc(c->vm, korb_str_ptr(VAL2STR(sr.value)), VAL2STR(sr.value)->len, KORB_STR_ENC(sr.value)));
                     outkey = sr.value;
@@ -5413,6 +5416,7 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
                 slots[0] = first;
                 RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+                if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
                 if (KORB_STRING_P(sr.value)) first = sr.value;
             }
         }
@@ -8011,6 +8015,7 @@ static RESULT korb_alias_argsym(CTX *c, korb_value *slots, korb_value v, uint32_
         slots[0] = v;
         RESULT r = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
         if (KORB_STRING_P(r.value)) return korb_alias_argsym(c, slots, r.value, out);   /* the String's own checks */
         /* it answered #to_str but gave the wrong type: CRuby names the converter */
         return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)",
@@ -12269,6 +12274,7 @@ static RESULT korb_arg_to_mid(CTX *c, korb_value *slots, korb_value v, uint32_t 
         slots[0] = v;
         RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+        if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
         if (KORB_STRING_P(sr.value)) { *mid_out = korb_intern_enc(c->vm, korb_str_ptr(VAL2STR(sr.value)), VAL2STR(sr.value)->len, KORB_STR_ENC(sr.value)); return RESULT_OK(KORB_NIL); }
         v = slots[0];                                  /* the dispatch ran Ruby: re-read the (moved) receiver */
     }
@@ -13236,6 +13242,7 @@ korb_plus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t
             slots[0] = o;
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
             if (KORB_STRING_P(sr.value)) {
                 korb_ref r = SLOTS_PUSH(slots, sr.value);
                 return korb_str_plus_ref(c, slots, lhs, r);
@@ -22539,6 +22546,7 @@ korb_bi_abort(CTX *c, korb_value *slots, korb_slice args)
             slots[0] = mv;
             const RESULT sr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_str", 6), 0, 0);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
             if (KORB_STRING_P(sr.value)) { ((korb_value *)args.p)[0] = sr.value; ok = true; }
         }
         if (!ok)
@@ -24548,6 +24556,7 @@ korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args)
             slots[0] = sv;                                 /* root receiver across the dispatch */
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
             if (KORB_STRING_P(sr.value)) { KORB_REF_SET(KORB_SLICE_REF(args, 0), sr.value); sv = sr.value; }
             else sv = slots[0];                            /* the send may have moved it */
         }
@@ -24571,6 +24580,7 @@ korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args)
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, slots[0]));
             const RESULT fr = korb_send(c, slots + 1, to_str, 0, 0);
             if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
+            if (UNLIKELY(!KORB_STRING_P(fr.value) && fr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], fr.value, "String", "to_str");
             if (!KORB_STRING_P(fr.value))
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, slots[0]));
             slots[0] = fr.value;
@@ -24827,6 +24837,7 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
             slots[0] = KORB_SLICE_GET(args, 0);
             RESULT r = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return exc ? r : RESULT_OK(KORB_NIL);
+            if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
             if (KORB_STRING_P(r.value)) {
                 if (base_given && base != 0 && (base < 2 || base > 36)) INT_FAIL(KORB_E_ARGUMENT, 0, "invalid radix %d", base);
                 slots[0] = r.value; const KorbString *s = VAL2STR(slots[0]); korb_value iv;
@@ -24870,6 +24881,7 @@ korb_bi_format(CTX *c, korb_value *slots, korb_slice args)
         if (korb_responds_to(c, fmt, korb_intern_lit(c->vm, "to_str", 6))) {
             RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
             if (UNLIKELY(!KORB_STRING_P(r.value)))
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(args, 0)));
             fmt = r.value;

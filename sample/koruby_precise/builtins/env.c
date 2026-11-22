@@ -15,6 +15,7 @@ ARO_BORROW static const char *korb_env_name_at(CTX *c, korb_value *slots, uint32
             slots[park] = v;
             const RESULT r = korb_send(c, slots + park + 1, to_str, 0, 0);
             if (UNLIKELY(r.state != KORB_NORMAL)) { *err = r; return NULL; }
+            if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) { *err = korb_raise_conv_mismatch(c, slots + park + 1, slots[park], r.value, "String", "to_str"); return NULL; }
             v = r.value;
         }
         if (UNLIKELY(!KORB_STRING_P(v))) {

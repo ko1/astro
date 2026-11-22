@@ -1042,6 +1042,7 @@ static bool korb_casecmp_coerce(CTX *c, korb_value *slots, korb_value *o, RESULT
     if (!korb_responds_to_coerce(c, slots + 1, slots[0], to_str)) { *o = slots[0]; return false; }
     RESULT cr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
     if (UNLIKELY(cr.state != KORB_NORMAL)) { *err = cr; return false; }
+    if (UNLIKELY(!KORB_STRING_P(cr.value) && cr.value != KORB_NIL)) { *err = korb_raise_conv_mismatch(c, slots + 1, slots[0], cr.value, "String", "to_str"); return false; }
     if (!KORB_STRING_P(cr.value)) return false;
     *o = cr.value;
     return true;
@@ -1195,6 +1196,7 @@ static RESULT korb_m_str_insert(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (KORB_OBJECT_P(slots[1]) && korb_responds_to_coerce(c, slots + 2, slots[1], to_str)) {
             RESULT sr = korb_send_impl(c, slots + 2, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], sr.value, "String", "to_str");
             slots[1] = sr.value;
         }
         if (!KORB_STRING_P(slots[1])) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 1)));
@@ -1958,6 +1960,7 @@ static RESULT korb_m_str_rindex(CTX *c, korb_value *slots, korb_ref self, korb_s
         slots[0] = sv;
         RESULT cr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (UNLIKELY(!KORB_STRING_P(cr.value) && cr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], cr.value, "String", "to_str");
         if (UNLIKELY(!KORB_STRING_P(cr.value)))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "type mismatch: %s given", korb_type_name(slots[0]));
         sv = cr.value;
@@ -2213,6 +2216,7 @@ static RESULT korb_str_pad(CTX *c, korb_value *slots, korb_ref self, korb_slice 
             slots[0] = padv;
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
             padv = sr.value;
         }
         if (UNLIKELY(!KORB_STRING_P(padv)))
