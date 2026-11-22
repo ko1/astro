@@ -181,6 +181,17 @@ trials/2026-11-21-koruby-todo-small。試験 t/hand/public_send_alias_undef_1121
     （test_lazy_enumerator の test_with_index。rubyspec の lazy/with_index_spec は 1 個の配列で渡すことを要求）。（test/ruby 10/17〜）
   → 11/22 に確かめると CRuby と同じ: `lazy.with_index.map(&->(v, i) {})`・`|v, i|`・`|a|`・`each { |*a| }`（[[v, i]]）・select のラムダ（ArgumentError）・each_with_index。
 - **Lazy#to_enum(meth) のブロックの値が Yielder になる**: (11/22) prelude の Lazy#to_enum が値を `y << v` で流していて、`<<` は yielder を返すので、ブロックの値を使う map / take_while / drop_while / select ほかが Yielder を受け取った（`(1..5).lazy.to_enum(:map).each { _1 * 2 }.first(2)` が CRuby [2, 4]、koruby は Yielder 2 つ）。CRuby の lazy_to_enum と同じく y.yield にした。試験 t/hand/lazy_to_enum_yield_1122.rb。
+- **`*rest` と分割代入を伴うブロックの既定値が staged 引数の上で評価される**: `*rest` と分割代入（`|(a, b), c = …, *r|`）を伴うブロックの既定値は、まだ staged 引数の上で評価している（前の引数を読めない）。（w19 / w20 10/27）
+  → 11/22 に確かめると CRuby と同じ（7 通り）: 前の引数を読む既定値（`|a, b = (a + 1), *r, d|`）は読め、分割代入の中の変数を既定値から読むと CRuby も nil（NoMethodError）。
+- **Array#dup が写す（CRuby は共有）**: Array#dup（10 万要素で 430 倍）: CRuby は共有（O(1)）、koruby は写す。ARYSHARE の切り出しは共有するので dup も同じ道に乗せられる。（計算量のサーベイ 11/17）
+  → 11/22 に確かめると、64 要素以上の dup は korb_obj_copy_impl が korb_ary_view_new で共有している（ARYSHARE）。10 万要素の dup 1000 回が koruby 0.0002 s、CRuby 0.0004 s（手元）。
+- **include したモジュールの中の prepend が MRO に 2 回出る**: (11/22) `q = Module.new; r = Module.new { prepend q }; s = Module.new { include r }` を include すると koruby は [K, s, q, q, r]（CRuby [K, s, q, r]）。korb_linearize_seg が include したモジュールの prepend にも「新しい iclass」の印（pre）を付けて重複を消さなかった。印はクラス自身の prepend（とその中の prepend）だけに付け、クラス自身の prepend の範囲の中は 1 回にする（`prepend A; prepend B`（B は A を include）が [B, A, C, T2]）。試験 t/hand/mro_prepend_include_1122.rb。
+- **test_enum の残り（empty.first の後のブロック）**: test_enum の残り（10/18、84 件中 1F）: `empty.first` の後で each に渡ったブロックを呼ぶと CRuby は C の rb_iter_break 由来の
+  "unexpected break"、koruby は prelude の Ruby の break なので "break from proc-closure"（行番号も 0 になる）。
+  組の印（ENUM_MULTI）は Enumerator#to_a では外れたが、find / sort_by / select などの結果に入った組は印付きのまま。その配列から
+  また Enumerator を作ると（`e.each_with_index.sort_by { }.each.map { |x| }`）組が広がって x が先頭の要素になる。
+  `->(x, *a)` のような可変長の lambda には C の経路では組を広げない（CRuby は広げる）。（test/ruby 10/17〜）
+  → 11/22: 組の印の項目は CRuby と同じになっていた（sort_by / find / select の結果、可変長の lambda）。empty.first の後のブロックは、break が break のまま rescue を素通りして最上位で「:0: unexpected break」になっていた。Proc#call の出口（korb_proc_call_ends）で、通り過ぎる break の proc の家が返っていれば LocalJumpError にする（ふつうの break には足さない。毎回の break で見る案は +2〜5% 命令で却下、trials/2026-11-22-koruby-break-home）。試験 t/hand/break_kept_each_block_1122.rb。
 - **`defined?(@@x)` が読みと違う cref で探す**: トップレベルの `def g.m = defined?(@@cv)` の後で g.extend(CV) すると koruby は "class variable"、CRuby は nil（読むと両方とも "class variable access from toplevel"）。ブロックの中の def も同じ。→ 11/21 直した: node_defined_cvar に読み（node_cvar_get）と同じ字句的な cref の名前を持たせ、トップレベルなら nil、ブロックならその cref から探す。試験 t/hand/defined_cvar_cref_1121.rb（ブロック・define_method・Class.new・instance_eval・class_eval の 15 形）。`class << obj` の本体の def の差は todo に残した。（Redmine 10/29）
 - **public_send の別名が undef の後に呼べない**: public_send の別名（`alias_method :__ps, :public_send; undef_method :public_send`）は undef の後に呼べない（別名の
   trampoline が :public_send を送り直す。send / __send__ の別名は 10/27 に直した。public_send の可視性の検査は

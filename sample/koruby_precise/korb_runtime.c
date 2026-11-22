@@ -10982,8 +10982,22 @@ korb_linearize_seg(korb_value klass, korb_value *buf, uint8_t *pre, int n, int m
     const KorbClass *const k = VAL2CLASS(klass);
     if (k->prepended != KORB_NIL) {
         const KorbArray *const pa = VAL2ARY(k->prepended);
+        /* a prepend is a fresh iclass only where it lands on the class itself (or inside such a prepend);
+         * an included module's own prepends are part of that include (CRuby) */
+        const uint8_t fresh = depth == 0 ? 1 : in_prep;
+        const int pstart = n;
         for (int32_t j = (int32_t)pa->len - 1; j >= 0; j--)
-            n = korb_linearize_seg(korb_ary_ptr(pa)[j], buf, pre, n, max, depth + 1, 1);
+            n = korb_linearize_seg(korb_ary_ptr(pa)[j], buf, pre, n, max, depth + 1, fresh);
+        if (depth == 0) {   /* the prepended area holds a module once (CRuby skips one already there): keep the last */
+            int w = n;
+            for (int i = n; i-- > pstart; ) {
+                bool dup = false;
+                for (int j = i + 1; j < n && !dup; j++) dup = (buf[j] == buf[i]);
+                if (!dup) { --w; buf[w] = buf[i]; pre[w] = pre[i]; }
+            }
+            if (w > pstart) { memmove(buf + pstart, buf + w, sizeof(korb_value) * (size_t)(n - w)); memmove(pre + pstart, pre + w, (size_t)(n - w)); }
+            n = pstart + (n - w);
+        }
     }
     if (n < max) {
         if (n == 0 || buf[n - 1] != klass) { pre[n] = in_prep; buf[n++] = klass; }
@@ -10992,7 +11006,8 @@ korb_linearize_seg(korb_value klass, korb_value *buf, uint8_t *pre, int n, int m
         const int start = n;
         const KorbArray *const ia = VAL2ARY(k->included);
         for (int32_t j = (int32_t)ia->len - 1; j >= 0; j--) {
-            /* what a prepended module INCLUDES is an include like any other (only the prepended one is a fresh iclass) */
+            /* what a prepended module INCLUDES is an include like any other (only the prepended one is a fresh iclass);
+             * CRuby decides by history (an include present at prepend time comes along fresh), which the lists do not keep */
             n = korb_linearize_seg(korb_ary_ptr(ia)[j], buf, pre, n, max, depth + 1, 0);
             /* include lists are flattened, so each child re-expands the ones after it: dedup as we
              * go (keep-last composes) or a chain of 8 nested includes fills the buffer */

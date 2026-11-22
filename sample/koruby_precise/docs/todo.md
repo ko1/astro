@@ -26,9 +26,8 @@
 - **instance_eval(String) の Module.nesting に受け手の特異クラスの段が出ない**: instance_eval(String) の Module.nesting に受け手の特異クラスの段が出ない（CRuby は `[Outer::Ctx, Outer::Proc1]`、koruby は
   `[Outer::Proc1]`。トップレベルで呼ぶと CRuby `[Outer::Proc1]` / koruby `[]`）。定数の探索は 10/27 に直した（sprockets）。
   class_eval(String) は受け手の名前空間（enclosing）も探す（rake の FileUtilsExt のため。CRuby は探さない）。（w19 / w20 10/27）
-- **`*rest` と分割代入を伴うブロックの既定値が staged 引数の上で評価される**: `*rest` と分割代入（`|(a, b), c = …, *r|`）を伴うブロックの既定値は、まだ staged 引数の上で評価している（前の引数を読めない）。（w19 / w20 10/27）
 - **`Class.method(:new).owner` が Class（CRuby は特異メソッド）**: CRuby master では Class.new・String.new・Array.new・IO.new ほかが特異メソッド（`Class.method(:new).owner` が `#<Class:Class>`、
-  unbind した Class.new を別のクラスに bind すると TypeError）。koruby は Class#new。xmlrpc の test_client は CRuby だけが 18 errors（10/28）。（w19 / w20 10/27）
+  unbind した Class.new を別のクラスに bind すると TypeError）。koruby は Class#new。xmlrpc の test_client は CRuby だけが 18 errors（10/28）。11/22 に確かめると、CRuby master で特異メソッドなのは Class・String・Array・Struct の 4 つ（IO・Hash・Object・Module・Exception は Class#new）。Array.new / String.new は速い経路（Class#new の特殊化）を通るので、特異メソッドを置くなら測ってから（見送り）。（w19 / w20 10/27）
   - xmlrpc: `Class.method(:new)` の owner が Class（CRuby は `#<Class:Class>` の特異メソッドで、別のクラスに bind すると TypeError）。
     Class.singleton_methods(false) も CRuby は [:allocate, :new]。xmlrpc の test_client は CRuby だけ 18 errors。（gem 10/26）
 - **instance_exec の中で作ったブロックが外へ出ると definee を失う**: ruby-hl7（w20）: instance_exec の中で作ったブロックが外へ出ると definee を失う。`eval("def m…", blk.binding)` が特異クラスに
@@ -76,6 +75,7 @@
   - test_super の double_include、10/19: 二重 include（test_super の double_include 2 件、10/19）: `B.include M` の後で `A.include M`（A は B の親）すると、CRuby は
     include 時点の判断で両方を残す（ancestors = [B, M, A, M, Base]）。koruby は線形化のたびに重複を消すので B の M が消える。
     include 時に「その時点で上に居ない」を記録する形にすると直るが、MRO キャッシュと railsbench に響くので未着手。（test/ruby 10/17〜）
+  11/22: (2) の「include したモジュールの中の prepend が 2 つ目の写しになる」（`r = Module { prepend q }` を include すると q が 2 回）は直した（done.md）。残りは CRuby が履歴で決める形: prepend した時点で既に include していたモジュールは prepend 側にも新しく入る（`sc.include n1; sc.prepend m; sc.prepend n1` で n0 が 2 回）が、prepend の後でそのモジュールに include したものは入らない（t/hand/cruby_test_ruby_fixes_1017.rb の 108 行目）。koruby は included / prepended の一覧から組むので順を持たず、両方は合わせられない。test_include_with_prepend の p の重複、`prepend z（r を include）; include s（r を include）` の q, r の重複も同じ根。
 - **Proc#refined の細部（test_proc の test_refined_*）**: Proc#refined のメモ化・警告まわり（test_proc の test_refined_memo_* / chain_warning / first_call_error_in_fiber ほか 6 件）。（10/20）
   - test_proc の 7 件: Proc#refined の細部（CRuby の test_proc の test_refined_* 7 件）: 本体の using の文言（「using is not permitted in a proc with
     refinements」）、copy の memo と Warning[:performance] の警告の回数、ruby2_keywords が兄弟の copy に漏れない、fiber の中の
@@ -283,11 +283,7 @@
   "invalid pattern in look-behind"）、複数文字の大文字小文字畳み込み（/(?i:ss)/ と ſS、/\u00df/i と "ss"）、ISO-8859-1 などの /i、
   未定義の後方参照・{,n} の解釈・重複した文字クラスの警告などの細かいエラーと警告、/o の多スレッド。
   astrogre の tests/regex_test.rb はバイナリの文字クラス Regexp.new("[\xc3]".b) で CRuby 拡張の compile が失敗して途中で止まる（既存）。（test/ruby 10/17〜）
-- **test_enum の残り（empty.first の後のブロック）**: test_enum の残り（10/18、84 件中 1F）: `empty.first` の後で each に渡ったブロックを呼ぶと CRuby は C の rb_iter_break 由来の
-  "unexpected break"、koruby は prelude の Ruby の break なので "break from proc-closure"（行番号も 0 になる）。
-  組の印（ENUM_MULTI）は Enumerator#to_a では外れたが、find / sort_by / select などの結果に入った組は印付きのまま。その配列から
-  また Enumerator を作ると（`e.each_with_index.sort_by { }.each.map { |x| }`）組が広がって x が先頭の要素になる。
-  `->(x, *a)` のような可変長の lambda には C の経路では組を広げない（CRuby は広げる）。（test/ruby 10/17〜）
+- **行き先の無い break の backtrace にブロックの段が無い**: `pr = m { break 1 }; pr.call` の LocalJumpError の backtrace が、CRuby は「block in <main>」（break を書いた行）から、koruby は呼んだ行の <main> から。（test_enum の残りから 11/22）
 - **変換（test_transcode）の残り**: 変換（2026-10-17、Encoding::Converter を CRuby の econv の写しにした後の残り、test_transcode 5F/22E）:
   GBK・GB2312・GB12345・GB18030・EUC-JIS-2004・eucJP-ms・Big5-HKSCS・Big5-UAO・EUC-KR・CP949 などの変換表が無い
   （ConverterNotFoundError）。UTF8-MAC（NFD の合成）・CESU-8 は UTF-8 の別名扱い。CP51932→CP50220 の符号化器は
@@ -684,7 +680,7 @@
   削除は詰め直しなので、墓標（pair を回すループが飛ばす印）か、索引の整数を直さずに済む並びにする。
   11/17 調べ: 対の並びに直に触る所が約 370 か所（korb_hash_pairs と h->len）あり、穴を空けると全部に飛ばす確かめが要る
   （速い道に分岐を足すことになる）。末尾を消すと前の対を全部 1 つ後ろへずらし（idx 個）、索引も全部見直す（容量ぶん）。
-  案: 末尾の削除だけ（len-1）は対を動かさず、索引の 1 項目を「鍵が UNDEF の位置」を指す墓標にして消す（数を持って作り直しを決める）。（計算量のサーベイ 11/17）
+  案: 末尾の削除だけ（len-1）は対を動かさず、索引の 1 項目を「鍵が UNDEF の位置」を指す墓標にして消す（数を持って作り直しを決める）。（計算量のサーベイ 11/17）11/22: 4 万件を末尾から消すと koruby 6.3 s、CRuby 0.0076 s（2 万件で 1.16 s）。末尾の墓標は、空いた場所を次の挿入が使うと本物の対を指してしまう（前の側は off で二度と使わないので安全）。専用の印は探索の速い道に分岐が要る。
   - Hash の真ん中の #delete が O(n): （10/21 に対処）Hash#shift は O(1)（先頭の off）。残り: 真ん中の #delete は O(n) のまま（前の部分をずらして索引の整数を
     直す。4 万で 89 µs/回、CRuby 0.24 µs）。pair の墓標にすると pair を回す全ループ（321 か所）に触る。key hints を持つ Hash
     （Ruby 定義の #hash の鍵）は shift も従来の詰め直しで O(n)。off の足し算の費用（手元の microbench で命令 +0.72%）は sp4 の ruby-bench 5 本の実時間では見えない（10/22、旧版どうしの差 ~1% の中。
@@ -706,7 +702,6 @@
   11/17 調べ: 違った。新しい ivar の「まだ無い」の確かめ（korb_shape_index_cached が外れたとき）が shape の鎖を根までたどる
   （korb_shape_index、O(ivar 数)）。値の配列は倍々で伸ばしている。CRuby のように先祖の索引（永続の木）を持つなら直る。
   1 つの object に何千も足すときだけなので後回し（4N で CRuby の 8 倍）。（計算量のサーベイ 11/17）
-- **Array#dup が写す（CRuby は共有）**: Array#dup（10 万要素で 430 倍）: CRuby は共有（O(1)）、koruby は写す。ARYSHARE の切り出しは共有するので dup も同じ道に乗せられる。（計算量のサーベイ 11/17）
 - **String =~ が照合のたびに全体を検査する**: String =~（短い照合を長い文字列に、28 倍）: 照合のたびに全体を検査（下の「korb_re_run の UTF-8 検査」の節。coderange の
   キャッシュが無い）。（計算量のサーベイ 11/17）
 - **実装の定数が大きいもの（min(k)・count・uniq { }・casecmp? ほか）**: Array#min(k)（41 倍）、String#count（42 倍）、Array#uniq { }（39 倍）、String#casecmp?（22 倍）、inject(:+)（16 倍）、
@@ -970,6 +965,7 @@
   パーサでその形を別の経路にし、Array#max の再定義と backtrace のフレーム名を合わせる必要がある（hand/comparison_failed_reason の 15・16 行目）。（test/ruby 10/17〜）
 - **test_time_tz の test_america_managua が不安定（両方で）**: test_time_tz の test_america_managua が不安定（10/19 HEAD で 3 回中 1 回 `Time.local(1993,1,1)` が -0600 になる）。
   以前の binary で出るかは未確認。（test/ruby 10/17〜）
+- **crash_report_1022.rb の ABRT の 2 行がまれに落ちる（STRESS の gate）**: t/hand/crash_report_1022.rb の 9・10 行目（ほかのプロセスから送った SIGABRT の crash report の「[BUG] Aborted」と「sent by pid」）が、STRESS 64 の gate で 40 回に 2 回ほど false になる（gate30 は stress 64 MAJOR、gate40 は stress 64）。手で STRESS 64 + PURGE を 8 回流すと 8 回とも通る。原因は未調査（子が puts した直後に ABRT を送るので、crash report を書き終える前に何かがずれる時機の問題に見える）。（11/22）
 - **thread_time_quantum.rb はロード平均 30 以上で落ちる**: t/hand/thread_time_quantum.rb はロード平均 30 以上で落ちる（子スレッドが :main2 より先に走る）。10/16 の binary でも
   同じなので負荷による偽の失敗。make test が落ちたら負荷を見てから単独で再実行する。（test/ruby 10/17〜）
 - **dup_bulk_copy の STRESS での食い違いも CRuby 側の揺れ**: （10/29）t/hand/dup_bulk_copy.rb の 16・37 行目（挿入後に変えた配列キーの dup）が mark_gen_inc の STRESS で食い違ったのも

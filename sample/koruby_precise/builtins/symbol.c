@@ -558,6 +558,10 @@ static RESULT korb_m_meth_to_proc(CTX *c, korb_value *slots, korb_ref self, korb
  * a tagged-odd live-slots pointer (correct while the defining frame is alive). */
 /* LocalJumpError for a `break` whose target call is gone (CRuby's "break from proc-closure") */
 /* The block that broke (c->break_blk) is koruby's own prelude one, standing in for a C block of CRuby's (Enumerable#first's) */
+static bool korb_blk_prelude_p(CTX *c, const struct Node *const b) {
+    uint32_t fs = 0, ln = 0;
+    return b != NULL && b != KORB_BLK_CPROC && korb_get_srcloc(c->vm, b, &fs, &ln) && strcmp(korb_sym_name(c->vm, fs), KORB_PRELUDE_FILE) == 0;
+}
 bool korb_break_blk_prelude_p(CTX *c) {
     uint32_t fs = 0, ln = 0;
     return c->break_blk != NULL && korb_get_srcloc(c->vm, c->break_blk, &fs, &ln) && strcmp(korb_sym_name(c->vm, fs), KORB_PRELUDE_FILE) == 0;
@@ -688,6 +692,13 @@ korb_proc_call_ends(CTX *c, korb_value *slots, const korb_value pv, RESULT r, co
     if (UNLIKELY(r.state == KORB_BREAK && KORB_PROC_P(pv) &&   /* the call / method it would end is gone */
                  (c->break_blk == NULL || c->break_blk == VAL2PROC(pv)->iseq) &&   /* its own break, not one passing through */
                  korb_proc_break_orphan(c, VAL2PROC(pv), from)))
+        return korb_raise_break_lje(c, slots, r.value);
+    if (UNLIKELY(r.state == KORB_BREAK && KORB_PROC_P(pv) && c->break_blk != NULL && c->break_blk != VAL2PROC(pv)->iseq &&
+                 korb_break_blk_prelude_p(c) && korb_blk_prelude_p(c, VAL2PROC(pv)->iseq) &&
+                 korb_proc_home_frame(VAL2PROC(pv)->env) == NULL))
+        /* the prelude's relay block (`__each_el`'s, kept by an each and called after `first` returned) yielded to a prelude
+         * block whose break ended a call that has returned: CRuby's C block raises "unexpected break" there.  Only prelude
+         * blocks: a user's Proc can pass on a break that is still live (an Enumerator generator's `y << x`) */
         return korb_raise_break_lje(c, slots, r.value);
     if (UNLIKELY(r.state == KORB_RETURN && c->return_target == NULL && !is_lam) && KORB_PROC_P(pv)) {
         /* written in an eval(String) at a file's top level: the eval's scope closed, but its home is that live top level */
