@@ -138,6 +138,16 @@ trials/2026-11-21-koruby-todo-small。試験 t/hand/public_send_alias_undef_1121
   `--aot-compile` してから `--compiled-only` で走らせると、body 'run'（DISPATCH_node_seq）で compile-miss（rc 7）。~/ruby/astro の
   binary（11/10 build）でも同じなので既存。`--compiled-only` なしの AOT 実行は checksum 60838 で plain と一致。未調査（焼き順か hash か）。（10/16）
   → 11/22: execinfo.h は KORB_WASI / __wasi__ で外れていた（wasi/Makefile が -DKORB_WASI=1）。代わりに 11/21 の prelude_ast.so（D）で wasm のビルドが壊れていた（koruby_pa_load ほか 3 つが dlopen の側だけに定義）ので、WASI 用に何もしない版を置いた。clang の -Wbitwise-instead-of-logical（korb_runtime.c の ephemeron の |）も直して警告 0。gate（trials/2026-11-19-koruby-node-arena/src/gate_wt.sh）に wasm のビルドと 1 行の実行を足した。
+- **astrogre の tests/regex_test.rb が `[\xNN]` の compile で止まる（既存）**: `ASTrogre.compile` が "failed to parse pattern: [\xNN]" で ArgumentError。HEAD の astrogre を別ディレクトリに
+  展開しても同じなので今回の変更とは無関係。（10/16）
+  → 11/22 直した: rubyext/astrogre_ext.c がバイナリの Regexp / String に PR_FLAGS_ASCII_8BIT を渡していなかった（`[\xc3]` を UTF-8 として読んで失敗）。これで試験は 884 行の左再帰の所まで進む（そちらは todo の別の項目）。
+- **IO.popen("r+") の socketpair と ECONNRESET**: IO.popen("r+") は 1 本の fd で双方向にするため socketpair を使う。子が入力を読まずに閉じると read が ECONNRESET になるので、
+  その IO（popen_duplex）では EOF と読み替えている（2026-10-19）。CRuby は 2 本のパイプ（tied_io_for_writing）。
+  close_write / 半分だけ閉じる挙動まで揃えるなら KorbIORep に書き込み用の fd を持たせる。（test/ruby 10/17〜）
+  → 11/22 に確かめたら見える振る舞いは CRuby master と一致（子が読まずに終わる read は ""、close_write の後の read・write の IOError、close_read の後の read の IOError）。作りの違い（socketpair 1 本とパイプ 2 本）だけが残るので移した。
+- **`$stdout.reopen(w)` 後の STDOUT の EPIPE**: `$stdout.reopen(w)` 後の STDOUT の EPIPE: CRuby は reopen で「EPIPE で SIGPIPE」の印を落とす
+  （捕まらなければ Errno::EPIPE を表示して exit 1）、koruby は fd 1 の rep で判定するので無言で 141。（drop-in 09/26）
+  → 11/22: EPIPE で exit 1 になる所は前から揃っていた。調べる途中で、EPIPE / EMSGSIZE / EBADF 以外の書き込みの誤り（/dev/full の ENOSPC など）をwrite / flush / close / sync 書きが黙って捨てていた（書けなかったデータが消える）のを見つけて直した: どの errno も CRuby と同じく例外にする。文言も CRuby の形に（パスのある IO は `@ rb_sys_fail_on_write - パス`、syswrite は rb_io_syswrite、close は fptr_finalize_flush、パスの無い stdout / stderr は <STDOUT> / <STDERR>、パイプは strerror だけ）。reopen(IO) は相手のパスを写す。試験 t/hand/io_write_errors_1122.rb。
 - **`defined?(@@x)` が読みと違う cref で探す**: トップレベルの `def g.m = defined?(@@cv)` の後で g.extend(CV) すると koruby は "class variable"、CRuby は nil（読むと両方とも "class variable access from toplevel"）。ブロックの中の def も同じ。→ 11/21 直した: node_defined_cvar に読み（node_cvar_get）と同じ字句的な cref の名前を持たせ、トップレベルなら nil、ブロックならその cref から探す。試験 t/hand/defined_cvar_cref_1121.rb（ブロック・define_method・Class.new・instance_eval・class_eval の 15 形）。`class << obj` の本体の def の差は todo に残した。（Redmine 10/29）
 - **public_send の別名が undef の後に呼べない**: public_send の別名（`alias_method :__ps, :public_send; undef_method :public_send`）は undef の後に呼べない（別名の
   trampoline が :public_send を送り直す。send / __send__ の別名は 10/27 に直した。public_send の可視性の検査は

@@ -601,9 +601,9 @@
   socket を push の後に作ると CRuby は socket の生成・connect か直後の sendmsg の途中で切り替わり、どちらになるかは回ごとに
   違う（3 回中 2 回が生成の途中）。GVL を手放す syscall で、起こされたスレッドが GVL を待ち始めていれば渡る、という時機の
   問題に見えるが確かめていない（trials/2026-09-19-gem-dropin/tmp/dbg/sy4.rb・sy5.rb）。（w19 / w20 10/27）
-- **finalizer を走らせる点が GC.start・配送点・終了時だけ、IO の finalizer が無い**: finalizer は 10/27 から GC の後に走る。走らせる点は GC.start・スレッドの配送点・終了時だけで、割り当てで起きた GC の後に
+- **finalizer を走らせる点が GC.start・配送点・終了時だけ**: finalizer は 10/27 から GC の後に走る。走らせる点は GC.start・スレッドの配送点・終了時だけで、割り当てで起きた GC の後に
   配送点の無いループを回っている間は走らない（CRuby は postponed job で次の割り込み検査の点）。IO の finalizer（GC で回収された
-  IO が fd を閉じる。test_io の test_autoclose_true_closed_by_finalizer）は別の経路でまだ無い。（w19 / w20 10/27）
+  IO が fd を閉じる）は 11/22 に確かめると入っていた（test_io の test_autoclose_true_closed_by_finalizer の形で EBADF、trials/2026-11-21-koruby-todo-small の ioft.rb）。（w19 / w20 10/27）
 - **subprocess の test_0020（二重所有の fd を GC が閉じる時機）**: subprocess（w20）の test_0020 が koruby だけ "someone closed our self-pipe!"（test_0026 の子の漏れはその巻き添え）。
   test_0006 が Tempfile の fd を `:stdout => tmp.fileno` で渡し、lib が `IO.new(fd)` を作るので同じ fd 4 を 2 つの IO が持つ。
   strace（tmp/dbg/kstrace.sh、10/28）: test_0020 の途中の GC で IO.new の方が close(4)、直後の IO.pipe が [3, 4] を取り、
@@ -618,9 +618,6 @@
     `reopen(path, autoclose: false)` が残す元の fd（test_reopen_opt）。失敗にはならないが、後続テストの ObjectSpace 走査を誘発する
     （その走査で `closed?` を undef した IO の inspect が落ちていた。2026-10-19 に inspect / autoclose? を C の closed? に固定して修正）。（test/ruby 10/17〜）
 - **Thread.handle_interrupt の :on_blocking と IO の書き出しの配送点**: Thread.handle_interrupt の :on_blocking と、IO への書き出しを配送点にすること（test_thread 2 件）。（10/20）
-- **IO.popen("r+") の socketpair と ECONNRESET**: IO.popen("r+") は 1 本の fd で双方向にするため socketpair を使う。子が入力を読まずに閉じると read が ECONNRESET になるので、
-  その IO（popen_duplex）では EOF と読み替えている（2026-10-19）。CRuby は 2 本のパイプ（tied_io_for_writing）。
-  close_write / 半分だけ閉じる挙動まで揃えるなら KorbIORep に書き込み用の fd を持たせる。（test/ruby 10/17〜）
 - **test_io の残り（10/18）**: test_io の残り（10/18、268 件中 3F/5E。うち 2E は CRuby も落ちる -test-/file 拡張）: IO の finalizer が無い（GC で回収された
   IO が fd を閉じない、test_autoclose_true_closed_by_finalizer）。`$stdout` が 1 引数の #write しか持たないときの
   "write is outdated" 警告（puts は writev 相当で 2 引数を渡す）。popen "r+" は socketpair 1 本なので、dup した側の
@@ -676,8 +673,6 @@
   例外にするのは pump で眠っている間だけ（ea797363 の次）。CRuby は割り込みフラグをバックエッジ・
   呼び出しで見るので、CPU ループでも Interrupt になり ensure / at_exit が走る。koruby で同じことを
   するには、シグナルハンドラから VM に届く書き込み先（プロセス大域）か、ループ側の検査が要る。（drop-in 09/26）
-- **`$stdout.reopen(w)` 後の STDOUT の EPIPE**: `$stdout.reopen(w)` 後の STDOUT の EPIPE: CRuby は reopen で「EPIPE で SIGPIPE」の印を落とす
-  （捕まらなければ Errno::EPIPE を表示して exit 1）、koruby は fd 1 の rep で判定するので無言で 141。（drop-in 09/26）
 - **Ractor は green thread の上の最小実装（分離が無い）**: Ractor は green thread の上の最小実装（prelude/ractor.rb）: 分離が無い（Ractor 間で任意のオブジェクトが見える、
   Ractor.new のブロックが外側のローカルを参照しても IsolationError にならない）、`shareable_proc(self:)` は self を
   差し替えられない（Proc の self のまま freeze）、move: は無視、Ractor 内の例外報告の場所表示が prelude の行になる。
@@ -883,8 +878,7 @@
   （eval で足された局所変数を含む）・cref を鍵にコンパイル結果を使い回す（未着手。鍵の漏れが誤動作になるので要設計）。（test/ruby 10/17〜）
 - **test_call の test_call_rb_call_bmethod_large_array_splat_fail がテストの順序で落ちる**: test_call の test_call_rb_call_bmethod_large_array_splat_fail がテストの順序で落ちる（`--seed=26325` で再現、単独では通る）:
   `TypeError: wrong argument type nil (expected koruby/cblock)`。902e2c99 の binary でも同じなので今日の変更による退行ではない（10/19 確認）。（test/ruby 10/17〜）
-- **astrogre の tests/regex_test.rb が `[\xNN]` の compile で止まる（既存）**: `ASTrogre.compile` が "failed to parse pattern: [\xNN]" で ArgumentError。HEAD の astrogre を別ディレクトリに
-  展開しても同じなので今回の変更とは無関係。（10/16）
+- **左に自分を呼ぶ部分式 `(?<x>\g<x>?a)` の誤りの出る時点**: CRuby（Onigmo）は Regexp.new の時点で RegexpError "never ending recursion"、koruby（astrogre）は match の時点で "regexp match stack overflow"。astrogre の tests/regex_test.rb の 884 行（"optional self-ref" は match を期待）も Onigmo と合っていない。（11/22）
 - **codeql value_param.ql を gate に入れるか（検討）**: korb_puts_one_to が変換の呼び出しの後で引数 `v` を根に戻していた（2cab5fb8 で修正、STRESS+PURGE で SEGV）。
   value_read_after_gc は局所変数だけを見るので検出しない。value_param.ql は README で「gate 外の実験」。
   全体に流すと 20 分以上かかり、件数・誤検出率は未計測。（10/15）

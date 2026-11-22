@@ -20,6 +20,7 @@
 #define _GNU_SOURCE 1
 
 #include <ruby.h>
+#include <ruby/encoding.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -76,6 +77,7 @@ extern void astrogre_ext_dump_root(astrogre_pattern *p, FILE *fp);
 #define PR_FLAGS_IGNORE_CASE 4
 #define PR_FLAGS_EXTENDED    8
 #define PR_FLAGS_MULTI_LINE  16
+#define PR_FLAGS_ASCII_8BIT  128   /* parse.c: the pattern is bytes (a binary Regexp / String) */
 
 extern void INIT(void);
 
@@ -143,10 +145,12 @@ m_compile(int argc, VALUE *argv, VALUE self)
         if (ropts & RB_RE_OPT_IGNORECASE) flags |= PR_FLAGS_IGNORE_CASE;
         if (ropts & RB_RE_OPT_EXTENDED)   flags |= PR_FLAGS_EXTENDED;
         if (ropts & RB_RE_OPT_MULTILINE)  flags |= PR_FLAGS_MULTI_LINE;
+        if (rb_enc_get_index(input) == rb_ascii8bit_encindex()) flags |= PR_FLAGS_ASCII_8BIT;   /* a binary Regexp: bytes, not UTF-8 */
     } else {
         Check_Type(input, T_STRING);
         pat = RSTRING_PTR(input);
         pat_len = RSTRING_LEN(input);
+        if (rb_enc_get_index(input) == rb_ascii8bit_encindex()) flags |= PR_FLAGS_ASCII_8BIT;
         if (!NIL_P(opts)) {
             long ropts = NUM2LONG(opts);
             if (ropts & RB_RE_OPT_IGNORECASE) flags |= PR_FLAGS_IGNORE_CASE;

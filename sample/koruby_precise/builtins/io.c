@@ -651,14 +651,24 @@ static int korb_io_getb_text_p(CTX *c, korb_value *slots, KorbIORep *const rep, 
 
 /* Raise a write error.  EPIPE on stdout carries SIGPIPE: uncaught, the process
  * then dies by that signal without a message (CRuby's FMODE_SIGNAL_ON_EPIPE). */
-static RESULT korb_raise_write_errno(CTX *c, korb_value *slots, const KorbIORep *const rep, const int e) {
-    RESULT r = korb_raise_errno(c, slots, e, "write", "");
+/* the path CRuby names in a write error: the opened file's, <STDOUT> / <STDERR> for the standard streams, none for a pipe */
+static const char *korb_io_err_path(const KorbIORep *const rep) {
+    if (rep == NULL) return NULL;
+    if (rep->path != NULL) return rep->path;
+    return rep->fd == 1 ? "<STDOUT>" : rep->fd == 2 ? "<STDERR>" : NULL;
+}
+static RESULT korb_raise_write_errno_f(CTX *c, korb_value *slots, const KorbIORep *const rep, const int e, const char *const func) {
+    const char *const path = korb_io_err_path(rep);
+    RESULT r = path != NULL ? korb_raise_errno(c, slots, e, func, path) : korb_raise_errno(c, slots, e, NULL, NULL);
     if (e == EPIPE && rep != NULL && rep->sig_epipe && KORB_EXC_P(r.value)) {
         slots[0] = r.value;
         CHECK(korb_exc_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), ID2SYM(korb_intern_lit(c->vm, "__signo", 7)), LONG2FIX(SIGPIPE)));
         r.value = slots[0];
     }
     return r;
+}
+static RESULT korb_raise_write_errno(CTX *c, korb_value *slots, const KorbIORep *const rep, const int e) {
+    return korb_raise_write_errno_f(c, slots, rep, e, "rb_sys_fail_on_write");
 }
 
 /* Write to a sink, reporting a vanished reader as Errno::EPIPE.
@@ -672,7 +682,7 @@ static RESULT korb_io_wr_checked(CTX *c, korb_value *slots, KorbIORep *const rep
     errno = 0;
     if (!korb_io_wr_p(c, slots, rep, p, n, &werr)) {
         if (UNLIKELY(werr.state != KORB_NORMAL)) return werr;
-        if (errno == EPIPE || errno == EBADF) return korb_raise_write_errno(c, slots, rep, errno);   /* EBADF: fd closed under us (spawn :err => :close) */
+        if (errno != 0) return korb_raise_write_errno(c, slots, rep, errno);   /* any failure, as CRuby (EBADF: fd closed under us) */
     }
     return RESULT_OK(KORB_NIL);
 }
@@ -686,7 +696,7 @@ static RESULT korb_io_wr_checked(CTX *c, korb_value *slots, KorbIORep *const rep
     /* Only EPIPE (a vanished reader) and EMSGSIZE (an oversized datagram):    \
        a write that fails for any other reason has always been silent          \
        here, and turning those into raises changes unrelated paths. */          \
-    if (UNLIKELY(!wok__ && (errno == EPIPE || errno == EMSGSIZE || errno == EBADF))) { \
+    if (UNLIKELY(!wok__ && errno != 0)) {   /* any failed write raises (CRuby); a dropped one lost data */ \
         (rep_)->wlen = 0;    /* a direct write keeps nothing; only #flush's buffered bytes stay */ \
         return korb_raise_write_errno((c_), (slots_), (rep_), errno);          \
     }                                                                          \
@@ -2068,13 +2078,13 @@ static RESULT korb_m_io_close(CTX *c, korb_value *slots, korb_ref self, korb_sli
             }
             errno = 0;
             if (rep->sync) rep->wlen = 0;          /* sync mode: what is left was written before it, abandoned (CRuby 4.1) */
-            const bool epipe = !korb_io_flush_rep(rep) && errno == EPIPE;   /* pending bytes, reader gone */
+            const int fe = korb_io_flush_rep(rep) ? 0 : errno;   /* the pending bytes' write error, raised after the close */
             /* autoclose = false leaves the descriptor open for whoever else holds it */
             const korb_value acv = korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@autoclose", 10)));
             if (rep->popen_duplex && !rep->wr_shut && acv != KORB_FALSE && !korb_io_duplex_other_writer(c->vm, rep))
                 (void)shutdown(rep->fd, SHUT_WR);  /* the last writer: a dup that only half-closed keeps the socket open */
             const int ce = korb_io_close_rep_fd(c->vm, rep, acv == KORB_FALSE);
-            if (epipe) return korb_raise_errno(c, slots, EPIPE, "write", "");
+            if (fe != 0) return korb_raise_write_errno_f(c, slots, rep, fe, "fptr_finalize_flush");
             if (UNLIKELY(ce)) return korb_raise_errno(c, slots, ce, rep->path ? "fptr_finalize_flush" : NULL, rep->path);   /* the path outlives the fd */
             if (FIXNUM_P(pidv)) {          /* popen'd: reap the child and publish $? */
                 int raw = 0; pid_t got;
@@ -2127,8 +2137,8 @@ static RESULT korb_m_io_flush(CTX *c, korb_value *slots, korb_ref self, korb_sli
     KORB_IO_NEED_OPEN(c, slots, self);
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     errno = 0;
-    if (rep && !korb_io_flush_rep(rep) && errno == EPIPE)   /* a vanished reader, like KORB_IO_WR */
-        return korb_raise_write_errno(c, slots, rep, EPIPE);
+    if (rep && !korb_io_flush_rep(rep) && errno != 0)   /* any failure, like KORB_IO_WR */
+        return korb_raise_write_errno(c, slots, rep, errno);
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_io_eof_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -2858,6 +2868,7 @@ static RESULT korb_m_io_reopen(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (dup2(other->fd, rep->fd) < 0) return korb_raise_errno(c, slots, errno, "dup2", "");
     if (ooff >= 0 && (off_t)opend <= ooff) (void)lseek(rep->fd, ooff - (off_t)opend, SEEK_SET);
     korb_io_drop_rbuf(rep);
+    if (other->path != NULL) korb_io_rep_set_path(rep, other->path);   /* CRuby takes the other's path (a pipe has none: the name stays) */
     rep->sync = other->sync;                             /* CRuby copies the donor's mode, FMODE_SYNC included */
     if (rep->fd > 2) (void)fcntl(rep->fd, F_SETFD, FD_CLOEXEC);   /* non-STDIO only: fd 0/1/2 must survive exec */
     /* The receiver takes on the other stream's mode and path, so a read after
@@ -3082,7 +3093,7 @@ static RESULT korb_m_io_syswrite(CTX *c, korb_value *slots, korb_ref self, korb_
             if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
             continue;
         }
-        return korb_raise_errno(c, slots, errno, "syswrite", "");
+        return korb_raise_write_errno_f(c, slots, rep, errno, "rb_io_syswrite");
     }
     return RESULT_OK(LONG2FIX((korb_sword_t)w));
 }
