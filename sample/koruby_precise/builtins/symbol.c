@@ -678,6 +678,12 @@ static RESULT korb_m_proc_call(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT
 korb_proc_call_ends(CTX *c, korb_value *slots, const korb_value pv, RESULT r, const bool is_lam, const korb_value *const from)
 {
+    if (UNLIKELY(r.state == KORB_RETURN && !is_lam && c->return_target != NULL && c->return_target >= slots && KORB_PROC_P(pv)) &&
+        VAL2PROC(pv)->iseq != NULL && VAL2PROC(pv)->iseq != KORB_BLK_CPROC && VAL2PROC(pv)->iseq->head.flags.lambda_lit) {
+        /* a define_method'd entry run as a plain proc: its lambda mark stopped the return here; CRuby returns from the home */
+        korb_value *const home = korb_proc_home_frame(VAL2PROC(pv)->env);
+        c->return_target = (home != NULL && home >= c->slots && home < c->slots_limit) ? home : NULL;   /* NULL: LocalJumpError below */
+    }
     if (UNLIKELY(r.state == KORB_BREAK && KORB_PROC_P(pv) &&   /* the call / method it would end is gone */
                  (c->break_blk == NULL || c->break_blk == VAL2PROC(pv)->iseq) &&   /* its own break, not one passing through */
                  korb_proc_break_orphan(c, VAL2PROC(pv), from)))

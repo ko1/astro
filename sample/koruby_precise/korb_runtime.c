@@ -16174,6 +16174,22 @@ korb_dm_arity_frame(CTX *const c, korb_value *const slots, const struct korb_met
     return r;
 }
 
+/* The frame a plain proc's `return` leaves: the method (or file top) the block was written in, walking its env chain out;
+ * NULL when that frame has returned. */
+static korb_value *korb_proc_home_frame(korb_value h) {
+    for (int k = 0; k < 256 && h != 0; k++) {
+        if (h & 1u) {
+            korb_value *const fb = (korb_value *)(uintptr_t)(h & ~(uintptr_t)1u);
+            if ((korb_id_get(fb) & 7u) != KORB_FID_BLOCK) return fb;
+            h = korb_ep_get(fb);
+        } else if ((h & 7u) == 0) {
+            const KorbEnv *const e = VAL2ENV(h);
+            if ((e->id & 7u) != KORB_FID_BLOCK) return e->closed ? NULL : e->loc;
+            h = e->prev;
+        } else return NULL;
+    }
+    return NULL;
+}
 /* The abnormal tail of a block call: a `break` to claim, or a raise that must
  * leave this block's frame behind in the backtrace.  Out of line so the yield
  * path tests only "did the body return normally". */
@@ -16181,6 +16197,16 @@ static __attribute__((noinline, cold)) RESULT
 korb_block_leave_cold(CTX *const c, RESULT r, struct Node *const block,
                       const korb_value *const base, const bool is_lambda)
 {
+    if (UNLIKELY(!is_lambda && r.state == KORB_RETURN && c->return_target != NULL && c->return_target >= base &&
+                 block != NULL && block != KORB_BLK_CPROC && block->head.kind == &kind_node_entry && block->head.flags.lambda_lit)) {
+        /* a define_method'd entry yielded as a plain block (`each(&pr)`): the return leaves the block's home (CRuby) */
+        korb_value *const home = korb_proc_home_frame(korb_ep_get(base));
+        if (home != NULL && home >= c->slots && home < c->slots_limit) c->return_target = home;
+        else {   /* the home returned: LocalJumpError, scratch above the finished block frame */
+            c->return_target = NULL;
+            return korb_raise_return_lje_pub(c, (korb_value *)(uintptr_t)base + korb_entry_locals_cnt(block) + 4, r.value, 0);
+        }
+    }
     if (r.state == KORB_RAISE) {
         if (LIKELY(KORB_EXC_P(r.value))) korb_bt_unwind_block(c, VAL2EXC(r.value), block, base);
         return r;

@@ -110,9 +110,6 @@
 - **空の `**h` をブロックに渡すときの速い経路**: 空の `**h` をブロックに渡す: 一般の束縛（korb_block_yield_full）は捨てて自動展開もしない（10/19）が、単純な引数のブロックの
   速い経路（korb_block_yield の yield_simple）は空ハッシュを位置引数のまま渡す（`def m(**kw) = yield(**kw); m { |x| x }` が {}、
   CRuby は nil）。速い経路に検査を足すと全 yield が払うので保留。`pr.call(x, **{})` もリテラルの空 ** が呼び出し側で消えて自動展開する。（test/ruby 10/17〜）
-- **define_method に渡した proc を普通に call したときの `return` も lambda のように止まる**: define_method に渡したブロックの入口に lambda の印を付けるので（10/23 から定義の時点で）、同じ proc を普通に call したときの
-  `return` も lambda のように止まる（CRuby は define_method が lambda 化した写しを作り、元の proc は proc のまま）。（10/16）
-  11/21 調べ: 「止まる」より悪く、define_method(:m, &pr) の後で pr.call の `return` がスクリプトを黙って終わらせる（status 0、以降の出力なし。`def h; pr = proc { return 1 }; Class.new.define_method(:m, &pr); pr.call; 2; end` も同じ）。定義の時点と、メソッドを呼ぶたび（korb_send.c の KORB_METHOD_DM）に、pr と共有する入口へ lambda の印を付けるため。入口の写し（lambda の印付き、calloc）を作ってメソッドに持たせる直し方を試したが、gate28 の STRESS（src/stress/p10_define_method_from_eval.rb: eval で作った proc を 500 回 define_method）で値の誤りと SEGV が出て戻した。写しは元の入口のノードの単位の外にあるので単位が回収され、写しの表（元の番地が鍵）が同じ番地に来た別の入口に古い写しを返す、と見ている（未確認）。写すなら元の単位の中に作るか、印を入口に付けず「この呼び出しは lambda か」を CTX で渡す要。再現 trials/2026-11-21-koruby-todo-small/fx/dmproc.rb。
 - **匿名の `*` / `**` / `&` を持つメソッドからの eval の素の `super`**: (2026-10-16 修正) eval の素の `super` は binding のメソッドの引数並びで `super(a, b: b, &blk)` に書き換えて
   parse、eval の最上位の `return` は binding の鎖の最初の lambda 本体かメソッドへ。匿名の `*` / `**` / `&` を
   持つメソッドからの eval の素の `super` は未対応のまま。（10/16）
@@ -197,6 +194,7 @@
     capa の上位を使うか。割り当ての大きさが変わるので計測が要る。（10/25）
 - **ENV の singleton を差し替えると特異クラスの inspect が中身を出す**: rspec-mocks の `receive(:key?)` のように ENV の singleton を差し替えると、ENV の特異クラスの inspect が中身を出す（CRuby は
   `#<Class:#<Object:0x…>>`）。（w19 / w20 10/27）
+  11/21 調べ: 根は ENV が koruby の中ではモジュール（builtins/env.c が korb_class_new + is_module）であること。`ENV.is_a?(Module)` / `Module === ENV` / `ENV.respond_to?(:instance_methods)` が true、`ENV.name` が "ENV"（CRuby はどれも false / NoMethodError）。普通の Object にするには、Ractor の共有の印（KorbClass の ivar_isolated）を別に持たせる要。
 - **Ruby::Box（RUBY_BOX=1）が無い**: Ruby::Box（CRuby 4.0 の実験機能、RUBY_BOX=1）が無い。irb の test_irb test_context_mode_ruby_box が koruby だけ落ちる（10/28）。（w19 / w20 10/27）
   - irb: Ruby::Box（RUBY_BOX=1、CRuby 4.0 の実験機能）が無い。irb の test_context_mode_ruby_box（context mode 5）。組み込みクラスのメソッド表を
     box ごとに分ける必要がある。（gem 10/26）
