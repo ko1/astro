@@ -410,6 +410,8 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
     /* the generator sinks live on each fiber's C stack: an `each` driven inside
      * the fiber (external enumeration) must not chain onto the resumer's */
     { struct korb_gen_sink *const g = c->vm->gen_sink; c->vm->gen_sink = rep->gen_sink; rep->gen_sink = g; }
+    { struct korb_cext_frame *const t = c->cext_top; c->cext_top = rep->cext_top; rep->cext_top = t; }
+    { struct korb_cext_jmp *const j = c->cext_jmp; c->cext_jmp = rep->cext_jmp; rep->cext_jmp = j; }
     if (fast) korb_fctx_switch(&here_sp, rep->fsp);    /* === into the fiber === */
     else swapcontext(&here, (ucontext_t *)rep->uctx);
     if (rep->fstate == 3) rep->vslots_hw = c->slots_high_water;   /* what it used: cleared when its stack is reused */
@@ -417,6 +419,8 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
     korb_scope_stacks_swap(c, &rep->ss);
     { korb_value *const tc = korb_re_tilde_cell(c); const korb_value t = *tc; *tc = rep->tilde; rep->tilde = t; }
     { struct korb_gen_sink *const g = c->vm->gen_sink; c->vm->gen_sink = rep->gen_sink; rep->gen_sink = g; }
+    { struct korb_cext_frame *const t = c->cext_top; c->cext_top = rep->cext_top; rep->cext_top = t; }
+    { struct korb_cext_jmp *const j = c->cext_jmp; c->cext_jmp = rep->cext_jmp; rep->cext_jmp = j; }
 
     /* === back: fiber yielded or finished === */
     c->vm->running_fiber = prev;

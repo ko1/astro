@@ -298,11 +298,7 @@
   - EUC-JP / Windows-31J の正規表現の `\xHH` の escape が合わない: EUC-JP / Windows-31J の正規表現を同じ符号化の文字列に照合すると、`/\xc2\xa1/e` のようなバイトの escape が合わない（nil）。
     照合は UTF-8 に寄せて行うが、パターンの \xHH 列を元の符号化の 1 文字として読み替えていない（test_m17n の regexp_euc / sjis）。
     `/#{s1}#{s2}/` の埋め込みごとの escape 検査（"too short escaped multibyte character"）も無い。（test/ruby 10/17〜）
-- **Time の残り（%N の 10 桁目以降・subsec の Rational・Marshal）**: test_time の残り（2026-11-21、2 件）: %N の 10 桁目以降（`Time.utc(…, "58.979…".to_r)` の `%N` が 0 埋め、test_strftime_rational）、
-  ObjectSpace.memsize_of（test_memsize）。秒の上限は 2**126（CRuby は無い）。（test/ruby 10/17〜）
-  - 10 桁目以降・Marshal: Time（年・秒の大きさは 2026-11-21 に直した、done.md）: Rational の秒の 10 桁目以降（`Time.utc(…, "58.979…".to_r)` の `%N` が 0 埋め）、Marshal の壊れた月・offset（11/21 時点で未確認）。（test/ruby 10/17〜）
-  - subsec を整数 ns で持つ: Time は subsec を整数 ns（@__ns）で持つ: `Time.at(Rational(2,3)).subsec` が CRuby は (2/3)、koruby は 666666667/1e9。
-    iso8601(10) / %N の桁・Time#to_r が違う（time gem test_time の 4 failures）。（09/27）
+- **Time の残り（memsize・秒の上限・Marshal の壊れた値）**: test_time の残り: ObjectSpace.memsize_of（test_memsize）。秒の上限は 2**126（CRuby は無い）。Marshal の壊れた月・offset は未確認。11/22 に確かめると、Rational の subsec（`Time.at(Rational(2,3)).subsec` が (2/3)）・%N / %15N の 10 桁目以降・iso8601(12)・to_r・round・Marshal の往復は CRuby と同じだった。（test/ruby 10/17〜）
 - **test_regexp の残り**: test_regexp の残り（10/18、打ち切り系を除く 143 件中 24F/2E）: マッチキャッシュ（test_cache_opcodes_* と linear_performance が
   指数時間で止まる）、Regexp.timeout 系（打ち切り）、可変長の後読み（astrogre は are の機能として受け付け、CRuby は
   "invalid pattern in look-behind"）、複数文字の大文字小文字畳み込み（/(?i:ss)/ と ſS、/\u00df/i と "ss"）、ISO-8859-1 などの /i、
@@ -553,8 +549,6 @@
 - **未対応 API（rb_define_variable・エンコーディング・IO）**: 未対応 API: `rb_define_variable`、エンコーディング API（`rb_enc_*`・`ruby/encoding.h` は空）、IO API（`ruby/io.h` は空）。
   ext/openssl は動く（CRuby の test/openssl 35 本が CRuby と同じ要約）。IO の rb_io_t は fd と表だけの最小版、
   エンコーディングは UTF-8 / US-ASCII / BINARY の 3 つだけを rb_encoding として渡している。（Track A 09/29〜）
-- **Fiber の切り替えで cext_top / cext_jmp を退避していない**: Fiber の切り替えで `c->cext_top` / `c->cext_jmp` を退避していない（green thread はした）。拡張の中から Ruby を呼び、
-  そこで Fiber.yield（Enumerator#next など）するとフレームの鎖が混ざる。（Track A 09/29〜）
 - **gem の拡張で足りない API（2026-09-29）**: gem の拡張で足りない API（2026-09-29、gem install で拡張抜きになったもの）:
   strscan: Onigmo の構造体（`RREGEXP_PTR`・`onig_search`・`onig_region_*`）/
   stringio: `rb_io_enc_t`・`rb_io_extract_modeenc`・`FMODE_*`・`RBASIC`・`FL_USER*`・`rb_io_puts/print/printf`・`rb_rs` ほか /

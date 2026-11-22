@@ -300,3 +300,9 @@ t(:nogvl_read) {
 }
 t(:nogvl_read_alone) { r, w = IO.pipe; w.write("y"); [T.nogvl_read(r.fileno), r.close, w.close] }
 puts "done"
+
+# an extension frame suspended in a fiber (Enumerator#next over a C each) must not leak into the resumer's frame / unwind chain
+t(:fiber_cext_next) { e = T.enum_for(:yield_each, 3); [e.next, e.next, e.next, (e.next rescue $!.class)] }
+t(:fiber_cext_raise) { e = T.enum_for(:yield_each, 5); T.yield(0) { e.next; raise "in block" } }
+t(:fiber_cext_after) { e = T.enum_for(:yield_each, 5); e.next; r = T.protect_yield { e.next; raise "p" } rescue $!; [r.class, e.next] }
+t(:fiber_cext_inner) { e = T.enum_for(:yield_each, 4); T.yield_each(2) { e.next }; [e.next, e.next] }
