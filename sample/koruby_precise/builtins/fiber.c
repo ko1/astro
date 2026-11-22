@@ -204,6 +204,7 @@ korb_fiber_release(struct korb_vm *const vm, KorbFiberRep *const rep)
     if (rep->fstate != 3 || rep->vslots == NULL || rep->fork_root) return;
     if (rep->body == NULL || !korb_get_srcloc(vm, rep->body, &rep->loc_fsym, &rep->loc_line)) rep->loc_fsym = 0;   /* #inspect still shows where its block is */
     korb_stacks_give(vm, rep->vslots, rep->vslots_hw, rep->cstack, rep->uctx);
+    vm->fiber_stacks_live--;
     free(rep->ss.refine_saved); free(rep->ss.cref_saved); free(rep->ss.bref_saved); free(rep->ss.bref_base);
     free(rep->ss.bref_ll); free(rep->ss.errinfo);
     memset(&rep->ss, 0, sizeof rep->ss);
@@ -260,6 +261,7 @@ korb_fiber_destroy(struct korb_vm *const vm, KorbFiberRep *const rep)
 {
     if (rep->vslots != NULL) {
         korb_stacks_give(vm, rep->vslots, rep->fstate == 0 ? rep->vslots : rep->vslots_hw, rep->cstack, rep->uctx);
+        vm->fiber_stacks_live--;
         free(rep->ss.refine_saved); free(rep->ss.cref_saved); free(rep->ss.bref_saved); free(rep->ss.bref_base);
         free(rep->ss.bref_ll); free(rep->ss.errinfo);
     }
@@ -294,6 +296,20 @@ korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb
 {
     if (UNLIKELY(block == NULL))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to create a Fiber without a block");
+    struct korb_vm *const vm = c->vm;
+    if (UNLIKELY(vm->fiber_pool_max == UINT32_MAX)) {
+        const char *const e = getenv("RUBY_SHARED_FIBER_POOL_MAXIMUM_COUNT");
+        const unsigned long v = e != NULL ? strtoul(e, NULL, 10) : 0;
+        vm->fiber_pool_max = v < UINT32_MAX ? (uint32_t)v : UINT32_MAX - 1;
+    }
+    if (UNLIKELY(vm->fiber_pool_max != 0 && vm->fiber_stacks_live >= vm->fiber_pool_max)) {
+        c->slots_top = slots;                          /* publish like GC.start: the caller's frame stays live */
+        if (slots > c->slots_high_water) c->slots_high_water = slots;
+        aro_gc_collect(c);                             /* unreachable suspended fibers give their stacks back (even under GC.disable) */
+        CHECK(korb_fin_run_ready(c, slots));
+        if (vm->fiber_stacks_live >= vm->fiber_pool_max)
+            return korb_raise_fiber_error(c, slots, "can't allocate fiber stack: the fiber pool is at its maximum count");
+    }
     slots[0] = 0;   /* below the cells used here: the allocs publish it too */
     /* the block as a Proc: that closes the creating frame's env, which the fiber
      * may outlive (graphql's Dataloader resumes fibers after spawn_fiber returned) */
@@ -314,6 +330,7 @@ korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb
     rep->fstate = 0;
     rep->owner = korb_thread_boot(c);                  /* only this thread may resume/transfer it */
     void *const vs = korb_stacks_take(c, &rep->cstack, &rep->uctx);
+    vm->fiber_stacks_live++;
     rep->vslots = (korb_value *)vs + 4;                     /* leading slack: the four bottom-header cells */
     rep->vslots[-1] = 0;                               /* fiber toplevel self cell (base[-1]; step 2) */
     rep->vslots[-2] = 0;                               /* fiber toplevel EP (base[-2]) */

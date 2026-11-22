@@ -26881,6 +26881,7 @@ korb_ctx_new(void)
     }
 
     c->vm = calloc(1, sizeof(struct korb_vm));
+    if (c->vm != NULL) c->vm->fiber_pool_max = UINT32_MAX;   /* RUBY_SHARED_FIBER_POOL_MAXIMUM_COUNT: read at the first Fiber.new */
     c->vm->node_arena = korb_node_arena_new();
     if (!c->vm) { fprintf(stderr, "koruby_precise: out of memory (VM)\n"); abort(); }
     c->vm->ctx = c;

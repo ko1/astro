@@ -584,10 +584,7 @@
   Test::Sanitizers）、Process._fork のフック（popen・raise は after_fork）、duplex な popen IO をリダイレクトに渡したときの
   ArgumentError（socketpair 1 本では見分けられない）、setgroups / initgroups の ArgumentError、wait_and_sigchild の self-pipe、
   popen_fork_ensure（fork した子の ensure の出力）、argv0_keep_alive。（test/ruby 10/17〜）
-- **test_argf の残り（`$.` と ARGF.lineno ほか）**: test_argf の残り（10/18 夜、4F）: `$.` と ARGF.lineno の連動（CRuby は IO#gets が大域 ARGF の last_lineno を書き、
-  `$. =` が ARGF.lineno も変える。dup した ARGF の gets では `$.` がファイルごとの行番号）、$FILENAME の参照で次のファイルを
-  開く（CRuby の getter は next_argv を呼ぶ）、標準入力のスクリプトの shebang 行の -i（test_inplace_bug_17117）。（test/ruby 10/17〜）
-  - ARGF: dup・rewind・`$.=`・inplace の puts: ARGF: dup した ARGF とのストリーム共有、rewind / `$.=` と lineno の相互作用、ARGF への puts / print（inplace）。（test/ruby 10/17〜）
+- **ARGF.dup のストリーム共有**: 11/22 に確かめると、`$.` と ARGF.lineno の連動（`$. =`・ARGF.lineno =・別の IO の gets）、$FILENAME、-i の puts / print / ARGF.puts は CRuby と同じ。残り: ARGF.dup の共有（CRuby は dup が次のファイルへ進むと元の ARGF の今のファイルを閉じ、元の gets / rewind が IOError "closed stream"。koruby は元がそのまま読む）。標準入力のスクリプトの shebang 行の -i（test_inplace_bug_17117）も 11/22 には CRuby と同じ。（test/ruby 10/17〜）
 - **IO の m17n・読み出し変換の残り（test_io_m17n）**: test_io_m17n の残り（31F）: "rt" で読んだ途中の binmode（変換済みの先読みを生のバイトに戻せない）、読みの変換での
   InvalidByteSequenceError（getc / gets / read の invalid 系）、ISO-2022-JP など状態を持つ変換の行区切り、ungetc の
   変換後の位置、BOM の検査（Unsupported encoding / BOM のエラー）。（test/ruby 10/17〜）
@@ -615,9 +612,8 @@
     - Module: include と prepend を組み合わせた祖先の並び（test_module の include_with_prepend / prepend_after_include）。
     - Enumerator: delete_if などの Enumerator に with_object を付けたとき元のメソッドの意味で動かない（値を先に集めるため）。
     Enumerator::Product の空の要素の size、Chain の each に lambda。（test/ruby 10/17〜）
-- **test_fiber の残り**: test_fiber の残り（10/18、36 件中 4F/1E）: Fiber の中で fork した子で、CRuby は今の Fiber を根にする（rb_fiber_atfork）。
-  koruby の根は running_fiber == NULL で表すので、子で転送した Fiber が終わると fork 前の main に戻ってしまう
-  （test_fork_from_fiber、子が ECHILD）。他は -test-/fatal 拡張、Fiber の stack pool の上限、`method(:nesting)`。（test/ruby 10/17〜）
+- **test_fiber の残り（-test-/fatal）**: 11/22 に test/ruby/test_fiber.rb を koruby で流すと 36 件中 1F: test_fatal_in_fiber（-test-/fatal の試験用拡張が無い）。Fiber の中の fork（test_fork_from_fiber）・`Fiber.new(&Module.method(:nesting))` は CRuby と同じ。プールの上限は 11/22 に入れた（done.md）。（test/ruby 10/17〜）
+- **最初の子プロセスの待ちで開く signalfd が test/lib の fd 漏れの検査に出る**: test_fiber を流すと「Leaked file descriptor: …: 100 … [signalfd]」の警告。koruby は子を最初に待つときに signalfd を開くので、その試験の間に増えた fd に見える（警告だけで失敗には数えない）。起動時に開くか、検査から見えない形にするか。（11/22）
 - **autoload 中の定数をノードのキャッシュ経由で見る他スレッド**: const_get / const_source_location は読み込み中のスレッド以外には未定義に見せて require で待たせるようにした
   （vm->ald）。`Foo::Bar` のような定数ノードは探索結果をキャッシュするので、読み込み中のスレッドが先に
   キャッシュを埋めると他スレッドが中身の無いモジュールを掴みうる（rubyspec は const_get だけで確かめる）。（10/16）
@@ -965,7 +961,7 @@
   パーサでその形を別の経路にし、Array#max の再定義と backtrace のフレーム名を合わせる必要がある（hand/comparison_failed_reason の 15・16 行目）。（test/ruby 10/17〜）
 - **test_time_tz の test_america_managua が不安定（両方で）**: test_time_tz の test_america_managua が不安定（10/19 HEAD で 3 回中 1 回 `Time.local(1993,1,1)` が -0600 になる）。
   以前の binary で出るかは未確認。（test/ruby 10/17〜）
-- **crash_report_1022.rb の ABRT の 2 行がまれに落ちる（STRESS の gate）**: t/hand/crash_report_1022.rb の 9・10 行目（ほかのプロセスから送った SIGABRT の crash report の「[BUG] Aborted」と「sent by pid」）が、STRESS 64 の gate で 40 回に 2 回ほど false になる（gate30 は stress 64 MAJOR、gate40 は stress 64）。手で STRESS 64 + PURGE を 8 回流すと 8 回とも通る。原因は未調査（子が puts した直後に ABRT を送るので、crash report を書き終える前に何かがずれる時機の問題に見える）。（11/22）
+- **crash_report_1022.rb の ABRT の 2 行がまれに落ちる（STRESS の gate）**: t/hand/crash_report_1022.rb の 9・10 行目（ほかのプロセスから送った SIGABRT の crash report の「[BUG] Aborted」と「sent by pid」）が、STRESS 64 の gate で 40 回に 2 回ほど false になる（gate30 は stress 64 MAJOR、gate40 は stress 64）。手で STRESS 64 + PURGE を 8 回流すと 8 回とも通る。gate42（stress 64 MAJOR + NODE_GC）でも 3 回目。単独 12 回・6 本並列 ×4 でも再現しない。harness は試験ごとの出力を残さないので、落ちた回の abrt.log の中身は不明。読んで分かったこと: korb_crash_handler はシグナルの中で fopen（malloc）と fprintf を呼ぶ（async-signal-safe でない。本体が malloc の最中なら止まりうるが、それなら false ではなく時間切れになるはず）。次に落ちたら出力を残すよう、試験を一時的に abrt.log の中身を p する形にして調べる。（11/22）
 - **thread_time_quantum.rb はロード平均 30 以上で落ちる**: t/hand/thread_time_quantum.rb はロード平均 30 以上で落ちる（子スレッドが :main2 より先に走る）。10/16 の binary でも
   同じなので負荷による偽の失敗。make test が落ちたら負荷を見てから単独で再実行する。（test/ruby 10/17〜）
 - **dup_bulk_copy の STRESS での食い違いも CRuby 側の揺れ**: （10/29）t/hand/dup_bulk_copy.rb の 16・37 行目（挿入後に変えた配列キーの dup）が mark_gen_inc の STRESS で食い違ったのも

@@ -1727,6 +1727,8 @@ struct korb_vm {
      * saved scan bounds while a fiber runs, and the trampoline hand-off. */
     struct KorbFiberRep *fiber_list;
     uint32_t fiber_new_since_gc;       /* Fiber.new calls since the last GC (korb_fiber_new asks for one) */
+    uint32_t fiber_stacks_live;        /* fibers holding stacks (taken in korb_fiber_new, given back on release / destroy) */
+    uint32_t fiber_pool_max;           /* RUBY_SHARED_FIBER_POOL_MAXIMUM_COUNT, 0 = none; UINT32_MAX until read */
     struct KorbFiberRep *root_fiber;   /* stand-in rep for the main stack (Fiber.current) */
     struct KorbFiberRep *running_fiber;
     struct KorbFiberRep *starting_fiber;
