@@ -27,4 +27,5 @@ Dir.mktmpdir do |dir|
   end
   r = File.read(File.join(dir, "abrt.log"))
   p r.include?("[BUG] Aborted"), r.include?("(sent by pid #{Process.pid})")
+  p [:abrt_log, r.bytesize, r[0, 300]] unless r.include?("[BUG] Aborted") && r.include?("(sent by pid #{Process.pid})")   # only when it fails (a flake on the STRESS gate): what the report said
 end

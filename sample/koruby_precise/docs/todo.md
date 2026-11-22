@@ -9,7 +9,6 @@
 
 ## 言語・評価器（構文、eval / binding、cref・定数・クラス変数、可視性、refinement、Proc / ブロック）
 
-- **`class << obj` の本体の def の @@x が、特異クラスの祖先（extend したモジュール）を探す**: CRuby は @@x の起点を字句的な cref から探し、特異クラスの段は外へ飛ばす（vm_get_cvar_base）。トップレベルの `class << h; def s = @@cv; end` は toplevel（defined? は nil、読むと RuntimeError）、`class B; class << A; def s = @@b` は B の @@b。koruby は特異クラス（持ち主がクラスなら持ち主）から探すので、h が extend した CV の @@cv を見つける。parse で「特異クラスの段を飛ばした外側」の名前を渡す要（kp_cvar_cref_name は `class << obj` で 0 を返し、実行時の特異クラスに任せている）。11/21 に `def g.m = defined?(@@cv)` / ブロックの中の def の `defined?` が読みとずれていた分は直した（done.md）。（Redmine 10/29、trials/2026-10-29-koruby-redmine）
 - **無名モジュールへの module_eval(String) の中の `class << self` のメソッドの cref**: 無名モジュールへの module_eval(String) の中の定数（jira-ruby の全ファイルが落ちていた根は 10/27 に直した auth-sanitizer の方。この再現の `Ly.q` も今は 1 を返し、Module.nesting の中身だけが違う）: `Module.new.module_eval("module Ly; Q = 1;
   class << self; def q = Q; end; end")` を、モジュールのメソッドの中から呼ぶと `Ly.q` が NameError。`class << self` の中の
   メソッドの cref（Module.nesting）が呼び出し側のモジュール（A）になり、トップレベルから 2 回呼ぶと 2 回目の Ly のメソッドが
@@ -30,22 +29,6 @@
   unbind した Class.new を別のクラスに bind すると TypeError）。koruby は Class#new。xmlrpc の test_client は CRuby だけが 18 errors（10/28）。11/22 に確かめると、CRuby master で特異メソッドなのは Class・String・Array・Struct の 4 つ（IO・Hash・Object・Module・Exception は Class#new）。Array.new / String.new は速い経路（Class#new の特殊化）を通るので、特異メソッドを置くなら測ってから（見送り）。（w19 / w20 10/27）
   - xmlrpc: `Class.method(:new)` の owner が Class（CRuby は `#<Class:Class>` の特異メソッドで、別のクラスに bind すると TypeError）。
     Class.singleton_methods(false) も CRuby は [:allocate, :new]。xmlrpc の test_client は CRuby だけ 18 errors。（gem 10/26）
-- **instance_exec の中で作ったブロックが外へ出ると definee を失う**: ruby-hl7（w20）: instance_exec の中で作ったブロックが外へ出ると definee を失う。`eval("def m…", blk.binding)` が特異クラスに
-  入らない（`o.instance_exec { binding }` の束縛も同じ）、`pr = o.instance_exec { proc { def zz; end } }; pr.call` の def が
-  どこにも入らない。Proc / Binding が作られたときの definee を持っていない（eval_cref は eval の中だけ）。（w19 / w20 10/27）
-- **module_exec / class_exec の中で作ったブロックを後で instance_exec すると @@ が作ったときの self のクラスで引ける**: module_exec / class_exec の中で作ったブロックを後で instance_exec すると、@@ が作ったときの self のクラスで引ける（CRuby は
-  字句的にトップレベルなので RuntimeError）。rspec の after(:all) の @@（rspec-retry の retry_spec は CRuby だけ 3 F + 1 error）。
-  Proc に作ったときの cvar の cref を持たせる必要がある。（gem 10/26）
-- **外側の変数を読まないブロックの Proc 同士が == にならない（急がない: user 11/21）**: `def m(&b) = [m0(&b), m0(&b)]` に `{}` を渡すと、CRuby では別オブジェクトだが == は真（同じブロック・同じ呼び出しの env）。
-  koruby は cap_depth 0 のブロックを Proc にするたびに識別用の KorbEnv を新しく作るので、env のポインタが違い偽になる。
-  env の (loc, id) で比べる案は試して取り下げた: 同じメソッドを 2 回呼ぶと frame の番地が同じになり、
-  core/proc/equal_value_spec の「別の呼び出しなら偽」を落とす。呼び出しごとの一意な印が frame に要る。test_proc の test_eq。
-  逆向きの差も同じ根（10/21 確認）: `Array.new(1000) { capture { :foo } }` の Proc が全部 == で hash も 1 種類（CRuby は 1000）。
-  外のブロックのフレームが毎回同じ番地なので、&block で受けた Proc の env（生のフレーム）が揃う。test_proc の test_hash_uniqueness。
-  印は呼び出しごとに 1 store 増えるので sp4 で測ってから。
-  2026-11-21 の案（未実装。user 11/21: 急がない、進めるなら railsbench で費用を見ながら）: 呼び出しごとの印をやめ、ブロックを Proc にする地点を持つメソッドだけ（構文で分かる）に隠れた局所を 1 つ足す。
-  入口の局所の 0 埋めがその枠も消すので、その呼び出しで最初に Proc にしたときの識別用の env を置いて 2 度目以降は使い回す。普通の呼び出しの費用は増えない。
-  `&b` で受けた生のフレームの env も同じ枠の env に揃えれば、test_hash_uniqueness の逆向きの差も消える見込み。（10/20）
 - **自分の `binding` に eval した `using` が、その後の自分のコードに効かない**: `eval("using M", binding)`（top-level で）の後の同じ top-level の `1 + 2` に、CRuby は M を効かせる（binding の cref が
   その scope と同じもの）。koruby は eval の中の using を binding に書き戻すだけで、eval の後で呼び出し元の
   c->refinements を元に戻すので効かない。11/05 まではこの書き換えが eval の外へ漏れていて（関係のないコードにまで効き、
@@ -85,9 +68,6 @@
   10/20 に KorbMethod#mro_pos で直した。呼び出しの super 解決に位置を渡す口が要る。（10/20）
 - **`alias $& $foo` を eval した後も先にコンパイルした `$&` が直前のマッチを読む**: `alias $& $foo` を eval で実行した後も、先にコンパイル済みの `$&` は直前のマッチを読む（gvar の別名をパース時に解決している。
   CRuby の test_parse の test_global_variable）。警告「global variable '$-x' not initialized」に位置（`(eval at f:4):1: `）が無い。（test/ruby 10/17〜）
-- **非 UTF-8 の定数名が「wrong constant name」**: 非 UTF-8 の定数名（ISO-8859-15 の `Þ`、cp932 / EUC-JP の `Α`）: const_defined? / const_get が「wrong constant name」
-  （korb_valid_const_name が UTF-8 前提で先頭の大文字を見る）。CRuby の test_parse の test_nonascii_constant / const_set。
-  直すには名前の符号化での大文字判定、符号化つきの Symbol、その符号化の文字列を eval するときのソースの扱いまで要る。（test/ruby 10/17〜）
 - **非 ASCII の Shift_JIS 名で require したファイルの `__FILE__` が UTF-8**: 非 ASCII の Shift_JIS 名で require したファイルの `__FILE__` が UTF-8（CRuby は require に渡した名前の符号化:
   test_require の test_require_nonascii_path_shift_jis）。koruby はファイル名を UTF-8 の Symbol で持つ。（test/ruby 10/17〜）
 - **`pr.call([1, 2], **{})` を `|a, b, **kw|` の Proc で受けると autosplat する**: （10/22 に対処、done.md）ブロックへの yield とキーワード。残り: `pr.call([1, 2], **{})` を `|a, b, **kw|` の Proc で受けると
@@ -99,9 +79,7 @@
   ArgumentError（字面のブロックかが分からない、lambda(&b) と同じ根）、`recv = self; recv.using` の NoMethodError（private の
   判定が値で self を見る、test_method の test_visibility と同じ根）、"1" >= "2" で Comparable の中の <=> に精製が効いてしまう
   （builtin_method_no_local_rebinding）、精製されたモジュールのメソッドからの super の禁止（Bug #22071）。（test/ruby 10/17〜）
-- **パターンの #=== に精製が効かない**: test_pattern_matching の残り（1E）: パターンの #=== に精製が効かない（C から korb_send した先は呼び出し側の精製を見ない）。（test/ruby 10/17〜）
-- **Binding#eval の裸の `super`（test_super の from_eval）**: eval した文字列の裸の `super`（`binding.eval("super")`、test_super の from_eval）: Kernel#eval は通るが Binding#eval は
-  "super outside a method body"。束縛のメソッドの引数情報（param_info）を eval の transduce に渡せば組める。（test/ruby 10/17〜）
+- **凍ったオブジェクトへの特異メソッドの定義の FrozenError の行が 0**: `r = (1..3); def r.===(x) = true` の FrozenError の位置が CRuby は定義の行、koruby は `:0`。（11/22）
 - **zsuper（`public :a` の可視性の写し）の再解決**: zsuper（`public :a` で作る可視性の写し）の再解決（test_refinement 9 件・test_method の zsuper_method_removed 系）: 親での再定義は
   korb_vis_clone_refresh で写すが、remove_method・include・prepend で親側が変わったのは追わない。（test/ruby 10/17〜）
   - refine の中の `public :m` が ZSUPER エントリにならない: refine の中の `public :m`（継承した private メソッドの可視性だけを変える）は CRuby では ZSUPER エントリで、呼ぶたびに
@@ -307,8 +285,6 @@
 - **Big5 / GBK / EUC-KR の transcoder が無い**: Big5 / GBK / EUC-KR の transcoder が無い（w12 A11、csv test_encoding_with_default_internal）。（09/27）
   - UTF-8 → EUC-KR の変換器が無い: **UTF-8 → EUC-KR の変換器が無い** (erb test_erb_m17n の 2 例、ConverterNotFoundError)。（w13 09/28）
 - **JSON::ResumableParser が無い**: JSON::ResumableParser は未移植 (json 3.0.2 の純 Ruby 移植 lib/json/ext/parser.rb に無い)。（drop-in 09/26）
-- **Marshal.dump(例外) の ivar の並び**: Marshal.dump(例外) の ivar の並びが CRuby と違う（CRuby: mesg, bt, 先に積んだ user ivar, cause, bt_locations。
-  raise していない例外も cause: nil を持つ）。load は CRuby の bytes で proc の呼び順まで一致するので相互運用は可。（drop-in 09/26）
 - **JSON.generate の深い入れ子で SystemStackError**: JSON.generate の深い入れ子: koruby 4,000〜8,000 段で SystemStackError（CRuby の C 実装は 50,000 段まで）。
   lib/json/ext/generator.rb の gen ↔ array/object が Ruby 再帰。gen が省略可能引数を持つので汎用の引数束縛経路
   （korb_invoke_method）を通り、その C フレームが大きかった（エラーメッセージ用の配列: 936 → 424 byte に縮めて

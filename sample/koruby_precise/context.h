@@ -2142,6 +2142,7 @@ struct CTX_struct {
     bool strary_op_redefined;   /* a String/Array basic operator, after boot */
     bool value_eq_redefined;    /* `==` on another builtin (String, Complex, …): node_eq's korb_value_eq shortcut */
     bool eqq_redefined;         /* `===` on a builtin that case/when and `in` compare without a send (Symbol, String, nil, …) */
+    bool eqq_defined_any;       /* some `===` defined after boot (`def self.===`): a pattern looks its #=== up (korb_pat_caseeq) */
     bool bang_redefined;        /* `!` in any class: node_not (BasicObject proxies such as Delegator) */
     uint8_t sched_busy;         /* VM-wide: runq_head || blop_npending — a method entry / block return / loop must yield now and then */
     uint32_t interrupt_flag;    /* CRuby's ec->interrupt_flag: the timer thread (korb_timer_start) sets it while others wait;

@@ -2975,6 +2975,9 @@ node_defined_cvar(CTX *c, NODE *n, korb_value *slots, int32_t self_off, int32_t 
         korb_value lc = cref_name != 0 ? korb_cref_from_path(c->vm, cref_name) : KORB_NIL;
         if (!KORB_CLASS_P(lc)) lc = korb_cvar_block_cref(c, KORB_FBASE_AT(slots, dc_off));
         if (KORB_CLASS_P(lc)) { self = lc; ecell = KORB_UNDEF; }
+    } else if (cref_name != 0) {                           /* a def in `class << obj`: the class around it (node_cvar_get) */
+        const korb_value lc = korb_cref_from_path(c->vm, cref_name);
+        if (KORB_CLASS_P(lc)) { self = lc; ecell = KORB_UNDEF; }
     }
     if (!korb_cvar_defined_p(c, self, ecell, name)) return RESULT_OK(KORB_NIL);
     return RESULT_OK(korb_defined_str(c, slots, "class variable"));
@@ -5072,6 +5075,9 @@ node_cvar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, int32_t dc_o
         if (KORB_CLASS_P(lc)) { self = lc; ecell = KORB_UNDEF; }   /* its home method's class, past any instance_exec's cvar_cref */
     } else if (UNLIKELY(cref_name == vm->sym_cref_toplevel)) {   /* a def at the top level (in a Class.new block) */
         return soft ? RESULT_OK(KORB_NIL) : korb_raise(c, slots, KORB_E_RUNTIME, line, "class variable access from toplevel");
+    } else if (UNLIKELY(cref_name != 0)) {               /* a def in `class << obj`: the class around it (CRuby skips the singleton) */
+        const korb_value lc = korb_cref_from_path(c->vm, cref_name);
+        if (KORB_CLASS_P(lc)) { self = lc; ecell = KORB_UNDEF; }
     }
     return korb_cvar_get_c(c, slots, self, ecell, name, soft, cc, line);
 }
@@ -5101,6 +5107,9 @@ node_cvar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, int32_t dc_o
         val = slots[0];
     } else if (UNLIKELY(cref_name == c->vm->sym_cref_toplevel)) {
         return korb_raise(c, slots, KORB_E_RUNTIME, line, "class variable access from toplevel");
+    } else if (UNLIKELY(cref_name != 0)) {               /* a def in `class << obj`: the class around it (as node_cvar_get) */
+        const korb_value lc = korb_cref_from_path(c->vm, cref_name);
+        if (KORB_CLASS_P(lc)) { self = lc; ecell = KORB_UNDEF; }
     }
     return korb_raise_line_fill(c, korb_cvar_set(c, slots, self, ecell, name, val), line);
 }

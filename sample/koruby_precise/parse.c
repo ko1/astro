@@ -1136,10 +1136,12 @@ bake_ivar_set(struct kp_ctx *tc, uint32_t name, NODE *val)
 static uint32_t kp_cvar_cref_name(struct kp_ctx *tc)
 {
     bool in_def = false;   /* a def's own cref decides, unless the def itself sits at the top level (in a Class.new block) */
+    bool past_sclass = false;   /* a def in `class << obj`: its @@ is the enclosing class's */
     for (const struct kp_frame *f = tc->frame; f; f = f->prev) {   /* a define_method body is still lexically a block */
-        if (f->method_mid != 0) { if (in_def) return 0u; in_def = true; continue; }
+        if (f->method_mid != 0) { if (in_def || past_sclass) return 0u; in_def = true; continue; }
+        if (f->anon_class_body && in_def && !f->sclass_of_self) { past_sclass = true; continue; }   /* `class << obj`: skipped (vm_get_cvar_base) */
         if (f->anon_class_body || f->sclass_of_self) return 0u;
-        if (f->class_name_sym != 0) return (in_def || f == tc->frame) ? 0u : kp_cref_owner_path(tc);
+        if (f->class_name_sym != 0) return past_sclass ? kp_cref_owner_path(tc) : (in_def || f == tc->frame) ? 0u : kp_cref_owner_path(tc);
     }
     return (!tc->in_eval && tc->frame != NULL && (in_def || tc->frame->prev != NULL)) ? tc->c->vm->sym_cref_toplevel : 0u;
 }

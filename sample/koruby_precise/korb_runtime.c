@@ -8357,11 +8357,11 @@ static void korb_perf_bop_note(struct korb_vm *const vm, const korb_value klass,
 /* the op deopt flags, packed (korb_trace_force_ops) */
 static uint8_t korb_ops_flags_get(const struct korb_vm *const vm) {
     return (uint8_t)(vm->ctx->basic_op_redefined | vm->ctx->strary_op_redefined << 1 | vm->ctx->value_eq_redefined << 2 |
-                     vm->ctx->eqq_redefined << 3 | vm->ctx->bang_redefined << 4);
+                     vm->ctx->eqq_redefined << 3 | vm->ctx->bang_redefined << 4 | vm->ctx->eqq_defined_any << 5);
 }
 static void korb_ops_flags_set(struct korb_vm *const vm, const uint8_t f) {
     vm->ctx->basic_op_redefined = f & 1; vm->ctx->strary_op_redefined = (f >> 1) & 1; vm->ctx->value_eq_redefined = (f >> 2) & 1;
-    vm->ctx->eqq_redefined = (f >> 3) & 1; vm->ctx->bang_redefined = (f >> 4) & 1;
+    vm->ctx->eqq_redefined = (f >> 3) & 1; vm->ctx->bang_redefined = (f >> 4) & 1; vm->ctx->eqq_defined_any = (f >> 5) & 1;
 }
 /* While :c_call / :c_return are traced the nodes that compute an op in place must send it (CRuby fires the events) */
 void
@@ -8470,6 +8470,12 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
     if (!vm->num_to_f_redefined && vm->boot_done && mid == korb_intern_lit(vm, "to_f", 4) &&
         (klass == korb_builtin_class_obj(vm, KORB_C_INTEGER) || klass == korb_builtin_class_obj(vm, KORB_C_RATIONAL)))
         vm->num_to_f_redefined = true;
+    if (vm->boot_done && mid == vm->mid_eqq && !vm->ctx->eqq_defined_any && KORB_CLASS_P(klass) &&   /* what a class / regexp pattern's #=== can come from */
+        (VAL2CLASS(klass)->is_singleton || klass == korb_const_get(vm, korb_intern_lit(vm, "Module", 6)) ||
+         klass == korb_const_get(vm, korb_intern_lit(vm, "Class", 5)) || klass == korb_builtin_class_obj(vm, KORB_C_OBJECT) ||
+         klass == korb_const_get(vm, korb_intern_lit(vm, "BasicObject", 11)) ||
+         klass == korb_builtin_class_obj(vm, KORB_C_REGEXP) || klass == korb_const_get(vm, korb_intern_lit(vm, "Kernel", 6))))
+        vm->ctx->eqq_defined_any = true;
     if (!vm->ctx->eqq_redefined && vm->boot_done && mid == vm->mid_eqq) {
         static const int eqq_classes[] = { KORB_C_STRING, KORB_C_SYMBOL, KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE,
                                            KORB_C_ARRAY, KORB_C_HASH, KORB_C_RATIONAL, KORB_C_COMPLEX };
@@ -12665,6 +12671,35 @@ korb_pat_deconstruct(CTX *c, korb_value *cur, korb_ref subjref, bool *ok, const 
  * writes land in its locals); `cur` is scratch above the rooted subject.
  * Returns RESULT{KORB_TRUE|KORB_FALSE} (or a raise from a value pattern's
  * EVAL).  Subject re-read from subjref after any GC point. */
+/* `pat === subject` for a pattern: korb_case_eq (no send) while pat's #=== is the builtin one and no refinement is
+ * active, else a real #=== (a user's `def self.===`, a refined one).  `cur` needs 4 free cells. */
+static __attribute__((noinline)) RESULT
+korb_pat_caseeq_slow(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line, bool *const out)
+{
+    bool user = KORB_PROC_P(pat) || KORB_OBJECT_P(pat) || KORB_RANGE_P(pat) || c->refinements != KORB_NIL || c->eqq_redefined;
+    if (!user && UNLIKELY(c->eqq_defined_any) && AROH_IS_GC_OBJECT(pat)) {   /* a class / regexp / ... whose #=== was (re)defined, maybe on its singleton */
+        const korb_value dcls = korb_dispatch_class(c, pat);
+        korb_value def = KORB_NIL;
+        const struct korb_method *const m = KORB_CLASS_P(dcls) ? korb_find_method_c(c->vm, dcls, c->vm->mid_eqq, &def) : NULL;
+        user = m != NULL && m->kind != KORB_METHOD_CFUNC;
+    }
+    if (!user) { *out = korb_case_eq(c, pat, KORB_REF_GET(subjref)); return RESULT_OK(KORB_NIL); }
+    cur[0] = pat; cur[1] = KORB_REF_GET(subjref);
+    const RESULT er = korb_send(c, cur + 2, c->vm->mid_eqq, line, 1);
+    if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+    *out = KORB_TRUTHY(er.value);
+    return RESULT_OK(KORB_NIL);
+}
+static inline RESULT
+korb_pat_caseeq(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line, bool *const out)
+{
+    if (LIKELY(!KORB_PROC_P(pat) && !KORB_OBJECT_P(pat) && !KORB_RANGE_P(pat) && c->refinements == KORB_NIL &&
+               !c->eqq_redefined && !c->eqq_defined_any)) {   /* the usual: a builtin #=== nobody redefined */
+        *out = korb_case_eq(c, pat, KORB_REF_GET(subjref));
+        return RESULT_OK(KORB_NIL);
+    }
+    return korb_pat_caseeq_slow(c, cur, pat, subjref, line, out);
+}
 static RESULT
 korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, const struct korb_pat *p)
 {
@@ -12680,17 +12715,11 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
          * `^(t1..t2)` of Times) whose <=> the no-alloc korb_case_eq can't
          * dispatch → route these through the real #=== method.  Class/Regexp/
          * literal patterns keep the fast path. */
-        if (KORB_PROC_P(pv.value) || KORB_OBJECT_P(pv.value) || KORB_RANGE_P(pv.value) ||
-            UNLIKELY(c->refinements != KORB_NIL || c->eqq_redefined)) {   /* a refined / reopened #=== must win over korb_case_eq */
-            cur[0] = pv.value; cur[1] = KORB_REF_GET(subjref);
-            RESULT er = korb_send(c, cur + 2, korb_intern_lit(c->vm, "===", 3), p->line, 1);
-            if (UNLIKELY(er.state != KORB_NORMAL)) return er;
-            if (KORB_TRUTHY(er.value)) return RESULT_OK(KORB_TRUE);
-            korb_pat_note_eqq(c, cur[0], KORB_REF_GET(subjref));
-            return RESULT_OK(KORB_FALSE);
-        }
-        if (korb_case_eq(c, pv.value, KORB_REF_GET(subjref))) return RESULT_OK(KORB_TRUE);
-        korb_pat_note_eqq(c, pv.value, KORB_REF_GET(subjref));
+        cur[3] = pv.value;                               /* rooted across the #=== a user / refined pattern gets */
+        bool hit = false;
+        CHECK(korb_pat_caseeq(c, cur + 4, pv.value, subjref, p->line, &hit));
+        if (hit) return RESULT_OK(KORB_TRUE);
+        korb_pat_note_eqq(c, cur[3], KORB_REF_GET(subjref));
         return RESULT_OK(KORB_FALSE);
       }
       case 7: {                                          /* pin `^var`: EVAL in the match frame (base) so the
@@ -12699,13 +12728,17 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
                                                           * scratch write, so the subject at base[0] survives. */
         RESULT pv = EVAL(c, p->value_node, base);
         if (UNLIKELY(pv.state != KORB_NORMAL)) return pv;
-        if (korb_case_eq(c, pv.value, KORB_REF_GET(subjref))) return RESULT_OK(KORB_TRUE);
-        korb_pat_note_eqq(c, pv.value, KORB_REF_GET(subjref));
+        cur[3] = pv.value;
+        bool hit = false;
+        CHECK(korb_pat_caseeq(c, cur + 4, pv.value, subjref, p->line, &hit));
+        if (hit) return RESULT_OK(KORB_TRUE);
+        korb_pat_note_eqq(c, cur[3], KORB_REF_GET(subjref));
         return RESULT_OK(KORB_FALSE);
       }
       case 2: {                                          /* array pattern [e0..en) — Array, else #deconstruct'd to one */
         if (p->value_node) { RESULT cv = EVAL(c, p->value_node, cur); if (UNLIKELY(cv.state != KORB_NORMAL)) return cv;   /* `Const[…]` → Const === subject */
-                             if (!korb_case_eq(c, cv.value, KORB_REF_GET(subjref))) { korb_pat_note_eqq(c, cv.value, KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); } }
+                             cur[3] = cv.value; bool hit = false; CHECK(korb_pat_caseeq(c, cur + 4, cv.value, subjref, p->line, &hit));
+                             if (!hit) { korb_pat_note_eqq(c, cur[3], KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); } }
         if (korb_pat_plain_array(c, KORB_REF_GET(subjref))) {
             cur[0] = KORB_REF_GET(subjref);
         } else {
@@ -12726,7 +12759,8 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
       }
       case 3: {                                          /* hash pattern {k: e ...} */
         if (p->value_node) { RESULT cv = EVAL(c, p->value_node, cur); if (UNLIKELY(cv.state != KORB_NORMAL)) return cv;   /* `Const(k: …)` → Const === subject */
-                             if (!korb_case_eq(c, cv.value, KORB_REF_GET(subjref))) { korb_pat_note_eqq(c, cv.value, KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); } }
+                             cur[3] = cv.value; bool hit = false; CHECK(korb_pat_caseeq(c, cur + 4, cv.value, subjref, p->line, &hit));
+                             if (!hit) { korb_pat_note_eqq(c, cur[3], KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); } }
         /* materialize the hash at cur[0]: a real Hash directly, else via the
          * object's #deconstruct_keys (Struct/Data/custom pattern-match hook). */
         if (KORB_HASH_P(KORB_REF_GET(subjref)) && !UNLIKELY(c->refinements != KORB_NIL)) {
@@ -12816,7 +12850,8 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
       }
       case 8: {                                          /* find pattern [*left, mid..., *right] */
         if (p->value_node) { RESULT cv = EVAL(c, p->value_node, cur); if (UNLIKELY(cv.state != KORB_NORMAL)) return cv;   /* `Const[*, …, *]` */
-                             if (!korb_case_eq(c, cv.value, KORB_REF_GET(subjref))) { korb_pat_note_eqq(c, cv.value, KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); } }
+                             cur[3] = cv.value; bool hit = false; CHECK(korb_pat_caseeq(c, cur + 4, cv.value, subjref, p->line, &hit));
+                             if (!hit) { korb_pat_note_eqq(c, cur[3], KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); } }
         if (korb_pat_plain_array(c, KORB_REF_GET(subjref))) {
             cur[0] = KORB_REF_GET(subjref);
         } else {
@@ -12874,7 +12909,8 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
       }
       case 6: {                                          /* array w/ rest: [pre..., *rest, post...] — Array or #deconstruct'd */
         if (p->value_node) { RESULT cv = EVAL(c, p->value_node, cur); if (UNLIKELY(cv.state != KORB_NORMAL)) return cv;   /* `Const[…, *rest, …]` */
-                             if (!korb_case_eq(c, cv.value, KORB_REF_GET(subjref))) { korb_pat_note_eqq(c, cv.value, KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); } }
+                             cur[3] = cv.value; bool hit = false; CHECK(korb_pat_caseeq(c, cur + 4, cv.value, subjref, p->line, &hit));
+                             if (!hit) { korb_pat_note_eqq(c, cur[3], KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); } }
         if (korb_pat_plain_array(c, KORB_REF_GET(subjref))) {
             cur[0] = KORB_REF_GET(subjref);
         } else {

@@ -193,6 +193,36 @@ trials/2026-11-21-koruby-todo-small。試験 t/hand/public_send_alias_undef_1121
   `->(x, *a)` のような可変長の lambda には C の経路では組を広げない（CRuby は広げる）。（test/ruby 10/17〜）
   → 11/22: 組の印の項目は CRuby と同じになっていた（sort_by / find / select の結果、可変長の lambda）。empty.first の後のブロックは、break が break のまま rescue を素通りして最上位で「:0: unexpected break」になっていた。Proc#call の出口（korb_proc_call_ends）で、通り過ぎる break の proc の家が返っていれば LocalJumpError にする（ふつうの break には足さない。毎回の break で見る案は +2〜5% 命令で却下、trials/2026-11-22-koruby-break-home）。試験 t/hand/break_kept_each_block_1122.rb。
 - **RUBY_SHARED_FIBER_POOL_MAXIMUM_COUNT が無い**: (11/22) CRuby master の Fiber のスタックの数の上限。vm->fiber_stacks_live を数え（作るとき +1、release / destroy で −1）、上限に達したら Fiber.new がまず GC を走らせ（GC.disable 中でも）、それでも空かなければ FiberError。環境変数は最初の Fiber.new で 1 回読む（無ければ比較 1 回）。test_fiber の test_fiber_pool_stack_acquire_failure / _at_maximum_count が通る。試験 t/hand/fiber_pool_max_1122.rb。
+- **instance_exec の中で作ったブロックが外へ出ると definee を失う**: ruby-hl7（w20）: instance_exec の中で作ったブロックが外へ出ると definee を失う。`eval("def m…", blk.binding)` が特異クラスに
+  入らない（`o.instance_exec { binding }` の束縛も同じ）、`pr = o.instance_exec { proc { def zz; end } }; pr.call` の def が
+  どこにも入らない。Proc / Binding が作られたときの definee を持っていない（eval_cref は eval の中だけ）。（w19 / w20 10/27）
+- **module_exec / class_exec の中で作ったブロックを後で instance_exec すると @@ が作ったときの self のクラスで引ける**: module_exec / class_exec の中で作ったブロックを後で instance_exec すると、@@ が作ったときの self のクラスで引ける（CRuby は
+  字句的にトップレベルなので RuntimeError）。rspec の after(:all) の @@（rspec-retry の retry_spec は CRuby だけ 3 F + 1 error）。
+  Proc に作ったときの cvar の cref を持たせる必要がある。（gem 10/26）
+- **外側の変数を読まないブロックの Proc 同士が == にならない（急がない: user 11/21）**: `def m(&b) = [m0(&b), m0(&b)]` に `{}` を渡すと、CRuby では別オブジェクトだが == は真（同じブロック・同じ呼び出しの env）。
+  koruby は cap_depth 0 のブロックを Proc にするたびに識別用の KorbEnv を新しく作るので、env のポインタが違い偽になる。
+  env の (loc, id) で比べる案は試して取り下げた: 同じメソッドを 2 回呼ぶと frame の番地が同じになり、
+  core/proc/equal_value_spec の「別の呼び出しなら偽」を落とす。呼び出しごとの一意な印が frame に要る。test_proc の test_eq。
+  逆向きの差も同じ根（10/21 確認）: `Array.new(1000) { capture { :foo } }` の Proc が全部 == で hash も 1 種類（CRuby は 1000）。
+  外のブロックのフレームが毎回同じ番地なので、&block で受けた Proc の env（生のフレーム）が揃う。test_proc の test_hash_uniqueness。
+  印は呼び出しごとに 1 store 増えるので sp4 で測ってから。
+  2026-11-21 の案（未実装。user 11/21: 急がない、進めるなら railsbench で費用を見ながら）: 呼び出しごとの印をやめ、ブロックを Proc にする地点を持つメソッドだけ（構文で分かる）に隠れた局所を 1 つ足す。
+  入口の局所の 0 埋めがその枠も消すので、その呼び出しで最初に Proc にしたときの識別用の env を置いて 2 度目以降は使い回す。普通の呼び出しの費用は増えない。
+  `&b` で受けた生のフレームの env も同じ枠の env に揃えれば、test_hash_uniqueness の逆向きの差も消える見込み。（10/20）
+  → 11/22 に確かめると 3 つとも CRuby と同じ（`o.instance_exec { proc { def zz; end } }.call` が o の特異メソッド、instance_exec の binding への eval の def も、class_exec のブロックを別の self で instance_exec した @@ は RuntimeError、`mm {}` の 2 つの Proc は == で equal? でない）。
+- **`class << obj` の本体の def の @@x が、特異クラスの祖先（extend したモジュール）を探す**: CRuby は @@x の起点を字句的な cref から探し、特異クラスの段は外へ飛ばす（vm_get_cvar_base）。トップレベルの `class << h; def s = @@cv; end` は toplevel（defined? は nil、読むと RuntimeError）、`class B; class << A; def s = @@b` は B の @@b。koruby は特異クラス（持ち主がクラスなら持ち主）から探すので、h が extend した CV の @@cv を見つける。parse で「特異クラスの段を飛ばした外側」の名前を渡す要（kp_cvar_cref_name は `class << obj` で 0 を返し、実行時の特異クラスに任せている）。11/21 に `def g.m = defined?(@@cv)` / ブロックの中の def の `defined?` が読みとずれていた分は直した（done.md）。（Redmine 10/29、trials/2026-10-29-koruby-redmine）
+  → 11/22: kp_cvar_cref_name が def の外の `class << 式`（`class << self` 以外）の段を飛ばし、外のクラスのパス（無ければ <toplevel>）を名前にする。node_cvar_get / _set / node_defined_cvar はメソッドのフレームでもその名前のクラスから探す（いままで名前が付くのは toplevel だけ）。試験 t/hand/cvar_in_sclass_def_1122.rb、trials/2026-11-21-koruby-todo-small/cvar_sclass_skip.rb。
+- **パターンの #=== に精製が効かない**: test_pattern_matching の残り（1E）: パターンの #=== に精製が効かない（C から korb_send した先は呼び出し側の精製を見ない）。（test/ruby 10/17〜）
+  → 11/22: 精製だけでなく、ユーザが定義した #=== も無視していた（`class K; def self.===(o) = …; end; case x; in K`、`in ^obj`、`K(...)` / `K[...]`）。korb_pat_caseeq: 組み込みの #=== のまま・精製なしなら korb_case_eq、それ以外は #=== を送る。印 eqq_defined_any（特異クラス・Module / Class / Object / BasicObject / Kernel / Regexp に === を定義したら立つ）で、ふつうは引かない（`in Integer` の照合 1 回 +5 命令、印を全クラスにした版は +88 命令で却下）。test_pattern_matching 30 件が全部通る。試験 t/hand/pattern_user_eqq_1122.rb。
+- **Binding#eval の裸の `super`（test_super の from_eval）**: eval した文字列の裸の `super`（`binding.eval("super")`、test_super の from_eval）: Kernel#eval は通るが Binding#eval は
+  "super outside a method body"。束縛のメソッドの引数情報（param_info）を eval の transduce に渡せば組める。（test/ruby 10/17〜）
+- **非 UTF-8 の定数名が「wrong constant name」**: 非 UTF-8 の定数名（ISO-8859-15 の `Þ`、cp932 / EUC-JP の `Α`）: const_defined? / const_get が「wrong constant name」
+  （korb_valid_const_name が UTF-8 前提で先頭の大文字を見る）。CRuby の test_parse の test_nonascii_constant / const_set。
+  直すには名前の符号化での大文字判定、符号化つきの Symbol、その符号化の文字列を eval するときのソースの扱いまで要る。（test/ruby 10/17〜）
+  → 11/22 に CRuby の test_super（from_eval）と test_parse（test_nonascii_constant）を koruby で流すと通る。test_super の残りは test_double_include / _include2、test_parse の残りは test_global_variable ほか 3 件。
+- **Marshal.dump(例外) の ivar の並び**: Marshal.dump(例外) の ivar の並びが CRuby と違う（CRuby: mesg, bt, 先に積んだ user ivar, cause, bt_locations。
+  raise していない例外も cause: nil を持つ）。load は CRuby の bytes で proc の呼び順まで一致するので相互運用は可。（drop-in 09/26）
+  → 11/22 に確かめると `RuntimeError.new("m")` に @u を足したものの Marshal.dump のバイト列が CRuby と同じ（往復も同じ）。
 - **`defined?(@@x)` が読みと違う cref で探す**: トップレベルの `def g.m = defined?(@@cv)` の後で g.extend(CV) すると koruby は "class variable"、CRuby は nil（読むと両方とも "class variable access from toplevel"）。ブロックの中の def も同じ。→ 11/21 直した: node_defined_cvar に読み（node_cvar_get）と同じ字句的な cref の名前を持たせ、トップレベルなら nil、ブロックならその cref から探す。試験 t/hand/defined_cvar_cref_1121.rb（ブロック・define_method・Class.new・instance_eval・class_eval の 15 形）。`class << obj` の本体の def の差は todo に残した。（Redmine 10/29）
 - **public_send の別名が undef の後に呼べない**: public_send の別名（`alias_method :__ps, :public_send; undef_method :public_send`）は undef の後に呼べない（別名の
   trampoline が :public_send を送り直す。send / __send__ の別名は 10/27 に直した。public_send の可視性の検査は
