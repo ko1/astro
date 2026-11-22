@@ -159,6 +159,28 @@ trials/2026-11-21-koruby-todo-small。試験 t/hand/public_send_alias_undef_1121
 - **prelude のメソッドの中のブロックのフレームが backtrace に出る**: `lambda { … }.curry` を呼ぶと caller_locations に「block in Proc#curry」「block (2 levels) in Proc#curry」が呼び出し元の行で 2 段出る（CRuby は C なので出ない）。prelude のメソッドの段は C の段と同じに見せているが、その中のブロックの段は隠していない。（11/22）
   → 11/22: ファイルが prelude のブロックの段は、korb_frames_snapshot_at（caller_locations）と korb_bt_push（例外の backtrace）の両方で落とす。試験 t/hand/prelude_block_frames_1122.rb。C の特殊化のメソッドの段の形（Array#each・Enumerable#each_slice の段が無い）は別の項目のまま。
 - **C のメソッドの警告・定数の再定義の警告が Warning.warn の raise を捨てていた**: (11/22) korb_warn_caller_r（RESULT）を足し、C のメソッドの 35 か所を `CHECK(korb_warn_caller_r(...))` にした（trials/2026-11-21-koruby-todo-small/warn_caller_r.rb、どれも RESULT を返す関数の中だった）。korb_warn_const_redef(_at) も RESULT にし、raise なら代入しない（CRuby）。定数の再定義の 2 行（already initialized / previous definition）は、CRuby と同じく 1 回の Warning.warn にまとめて渡す（前は 2 回）。試験 t/hand/warn_raise_propagates_1122.rb。
+- **Kernel#inspect の結果のエンコーディング**: Kernel#inspect の結果のエンコーディング: 非 ASCII の ivar 名が UTF-8 以外だけのとき、CRuby はその名前のエンコーディング（EUC-JP 等）で返すが
+  koruby は UTF-8（名前は UTF-8 に変換して書く）。（test/ruby 10/17〜）
+  → 11/22: UTF-8 以外の非 ASCII の ivar 名がある時だけ、結果を String で組み、名前はその encoding のまま、値は #inspect の結果をkorb_str_append_negotiated で足す（CRuby の rb_str_buf_append）。EUC-JP の名前なら EUC-JP、UTF-8 の非 ASCII の値と混ざると CompatibilityError。後に来る別の encoding の名前は、結果の encoding に変換して足す（CRuby、例外にしない）。ほかの形は今の速い経路のまま。試験 t/hand/inspect_ivar_name_enc_1122.rb。
+- **Module.constants が CRuby と 5 つ違う**: **Module.constants が CRuby と 5 つ違う**（2026-09-29）: koruby に余分 ARGFClass・ArithmeticSequence（内部名が top-level に
+  出ている）・StringIO（prelude で起動時に定義。CRuby は require してから）、足りない SyntaxSuggest（CRuby は autoload）・
+  UnicodeNormalize（CRuby は起動時にモジュールだけある）。ErrorHighlight の autoload を足すまでは数が偶然 120 で一致していて、
+  t/spec/module_000.rb の `Module.constants.size` が 121 になった（make test 13 → 14、fail_base に入れた）。（Track A 09/29〜）
+  → 11/22 に確かめると、gems ありの起動では Object.constants が CRuby と完全に一致（ARGFClass・ArithmeticSequence・StringIO は出ず、SyntaxSuggest・UnicodeNormalize はある）。--disable-gems の RbConfig・CROSS_COMPILING・MonitorMixin の 3 つは「--disable-gems の起動で RbConfig などが定義されている」の項目に残る。t/spec/module_000.rb はもう無い。
+- **rb_backref_get / rb_backref_set が何もしない**: `rb_backref_get` / `rb_backref_set` は何もしない。拡張から Regexp#match を呼んだとき呼び出し元の $~ が変わるかは未確認（date を動かすときに見る）。（Track A 09/29〜）
+  → 11/22: 拡張を呼んだ Ruby のフレームの $~（korb_re_tilde_cell）を読み書きする。拡張から rb_funcall した Regexp#match の $~ も、CRuby と同じく呼んだ側に残る。宣言を CRuby と同じく ruby.h から見えるようにした（cext/include/ruby.h、ruby/re.h にもある）。cext/test/api_test.rb に backref_* の 4 件。
+- **ENV の特異クラスの inspect が ENV の中身を出す**: (11/22) ENV は koruby の中ではモジュールなので、特異クラスの inspect が ENV#inspect（全部の環境変数）を呼んでいた。korb_env_obj_p で起動時の ENV を見分け、korb_m_class_to_s と korb_fprint_obj_default_inspect で「#<Object:0x…>」の形にする（CRuby）。試験 t/hand/env_singleton_inspect_1122.rb。
+- **Enumerator::Lazy#with_index（ブロック無し）の値の展開**: Enumerator::Lazy#with_index（ブロック無し）の値: CRuby は [v, i] を 1 つにまとめて渡し、後の lazy 演算のブロックが lambda なら (v, i) に展開する
+  （`lazy.with_index.map(&->(v, i) { })`、test_lazy_enumerator の test_with_index）。koruby はまとめたまま渡して lambda が ArgumentError。
+  2 値で渡すと rubyspec の lazy/with_index_spec（each { |*a| } が [[v, i]]）が落ちる。（10/20）
+  - 印の無い [v, i]: Lazy#with_index が詰めた [v, i] に印を付けられないので、後の `map(&->(i, j) {})` のようなラムダに展開されない
+    （CRuby は印付きの値だけ rb_yield_values で展開する。test_lazy_enumerator の test_with_index）。
+    Array のサブクラスで印を付けると to_a の要素の class が変わって見えるので未着手。（10/20）
+  - 後段の lambda の展開: Lazy#with_index（ブロックなし）の `[v, i]` は CRuby では「詰めた値」の印付きで、後段の lazy の map / select などの proc には
+    展開して 2 引数で渡る（`with_index(2).map(&->(i, j) {})`）。koruby の生成器は印を持たないので lambda が 1 引数で落ちる
+    （test_lazy_enumerator の test_with_index。rubyspec の lazy/with_index_spec は 1 個の配列で渡すことを要求）。（test/ruby 10/17〜）
+  → 11/22 に確かめると CRuby と同じ: `lazy.with_index.map(&->(v, i) {})`・`|v, i|`・`|a|`・`each { |*a| }`（[[v, i]]）・select のラムダ（ArgumentError）・each_with_index。
+- **Lazy#to_enum(meth) のブロックの値が Yielder になる**: (11/22) prelude の Lazy#to_enum が値を `y << v` で流していて、`<<` は yielder を返すので、ブロックの値を使う map / take_while / drop_while / select ほかが Yielder を受け取った（`(1..5).lazy.to_enum(:map).each { _1 * 2 }.first(2)` が CRuby [2, 4]、koruby は Yielder 2 つ）。CRuby の lazy_to_enum と同じく y.yield にした。試験 t/hand/lazy_to_enum_yield_1122.rb。
 - **`defined?(@@x)` が読みと違う cref で探す**: トップレベルの `def g.m = defined?(@@cv)` の後で g.extend(CV) すると koruby は "class variable"、CRuby は nil（読むと両方とも "class variable access from toplevel"）。ブロックの中の def も同じ。→ 11/21 直した: node_defined_cvar に読み（node_cvar_get）と同じ字句的な cref の名前を持たせ、トップレベルなら nil、ブロックならその cref から探す。試験 t/hand/defined_cvar_cref_1121.rb（ブロック・define_method・Class.new・instance_eval・class_eval の 15 形）。`class << obj` の本体の def の差は todo に残した。（Redmine 10/29）
 - **public_send の別名が undef の後に呼べない**: public_send の別名（`alias_method :__ps, :public_send; undef_method :public_send`）は undef の後に呼べない（別名の
   trampoline が :public_send を送り直す。send / __send__ の別名は 10/27 に直した。public_send の可視性の検査は

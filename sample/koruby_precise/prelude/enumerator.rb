@@ -822,12 +822,12 @@ class Enumerator::Lazy
          :filter_map, :reject, :grep, :grep_v, :zip, :take, :take_while, :drop,
          :drop_while, :uniq
       m = Enumerable.instance_method(meth).bind(src)
-      __lazy_gen(sz) { |y| m.call(*args) { |*vs| y << (vs.size <= 1 ? vs[0] : vs) } }
+      __lazy_gen(sz) { |y| m.call(*args) { |*vs| y.yield(vs.size <= 1 ? vs[0] : vs) } }   # yield: the block's value back (CRuby)
     when :with_index, :each_with_index
       off = (meth == :with_index && !args.empty? && args[0]) ? args[0] : 0
-      __lazy_gen(sz) { |y| i = off; src.each { |*vs| y << [(vs.size <= 1 ? vs[0] : vs), i]; i += 1 } }
+      __lazy_gen(sz) { |y| i = off; src.each { |*vs| r = y.yield([(vs.size <= 1 ? vs[0] : vs), i]); i += 1; r } }
     else
-      __lazy_gen(sz) { |y| src.__send__(meth, *args) { |*vs| y << (vs.size <= 1 ? vs[0] : vs) } }
+      __lazy_gen(sz) { |y| src.__send__(meth, *args) { |*vs| y.yield(vs.size <= 1 ? vs[0] : vs) } }
     end
   end
   alias enum_for to_enum   # a real alias: #method(:enum_for) == #method(:to_enum)

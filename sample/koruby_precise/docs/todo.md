@@ -191,7 +191,7 @@
     stateless-ISO-2022-JP-KDDI を名乗り、escapeHTML が素通しし、diff の String#size が NotImplementedError になる（2 F + 2 E）。（10/25）
   - 直し方: String の header の 16 bit は全部使っている。KorbString に 1 byte 足す（今は 32 B で、8 B 境界なので 40 B になる）か、
     capa の上位を使うか。割り当ての大きさが変わるので計測が要る。（10/25）
-- **ENV の singleton を差し替えると特異クラスの inspect が中身を出す**: rspec-mocks の `receive(:key?)` のように ENV の singleton を差し替えると、ENV の特異クラスの inspect が中身を出す（CRuby は
+- **ENV が koruby の中ではモジュール（is_a?(Module)・name・ancestors）**: 11/22 に特異クラスの inspect / to_s は「#<Class:#<Object:0x…>>」にした（done.md）。残りは下の根の方: rspec-mocks の `receive(:key?)` のように ENV の singleton を差し替えると、ENV の特異クラスの inspect が中身を出す（CRuby は
   `#<Class:#<Object:0x…>>`）。（w19 / w20 10/27）
   11/21 調べ: 根は ENV が koruby の中ではモジュール（builtins/env.c が korb_class_new + is_module）であること。`ENV.is_a?(Module)` / `Module === ENV` / `ENV.respond_to?(:instance_methods)` が true、`ENV.name` が "ENV"（CRuby はどれも false / NoMethodError）。普通の Object にするには、Ractor の共有の印（KorbClass の ivar_isolated）を別に持たせる要。
 - **Ruby::Box（RUBY_BOX=1）が無い**: Ruby::Box（CRuby 4.0 の実験機能、RUBY_BOX=1）が無い。irb の test_irb test_context_mode_ruby_box が koruby だけ落ちる（10/28）。（w19 / w20 10/27）
@@ -229,29 +229,8 @@
     符号化（UTF-8）に変換せずに開いて ENOENT。Dir.glob の結果が内部符号化にならない（Dir.entries / children はなる）。
     パスの取り出しが file.c の korb_file_pathbuf 10 か所と io.c の open ほかに散っているので、共通の取り出しに変換を足す形で
     （test_dir_m17n の extutf8_inteucjp 2 件）。（test/ruby 10/17〜）
-- **Enumerator::Lazy#with_index（ブロック無し）の値の展開**: Enumerator::Lazy#with_index（ブロック無し）の値: CRuby は [v, i] を 1 つにまとめて渡し、後の lazy 演算のブロックが lambda なら (v, i) に展開する
-  （`lazy.with_index.map(&->(v, i) { })`、test_lazy_enumerator の test_with_index）。koruby はまとめたまま渡して lambda が ArgumentError。
-  2 値で渡すと rubyspec の lazy/with_index_spec（each { |*a| } が [[v, i]]）が落ちる。（10/20）
-  - 印の無い [v, i]: Lazy#with_index が詰めた [v, i] に印を付けられないので、後の `map(&->(i, j) {})` のようなラムダに展開されない
-    （CRuby は印付きの値だけ rb_yield_values で展開する。test_lazy_enumerator の test_with_index）。
-    Array のサブクラスで印を付けると to_a の要素の class が変わって見えるので未着手。（10/20）
-  - 後段の lambda の展開: Lazy#with_index（ブロックなし）の `[v, i]` は CRuby では「詰めた値」の印付きで、後段の lazy の map / select などの proc には
-    展開して 2 引数で渡る（`with_index(2).map(&->(i, j) {})`）。koruby の生成器は印を持たないので lambda が 1 引数で落ちる
-    （test_lazy_enumerator の test_with_index。rubyspec の lazy/with_index_spec は 1 個の配列で渡すことを要求）。（test/ruby 10/17〜）
-- **Enumerator::Lazy#inspect の残り**: Enumerator::Lazy#inspect: C の演算の連なり（map / select / take(n) / grep …）は 10/21 に CRuby の入れ子の形にした。残り:
-  `"foo".each_char.lazy` が `#<Enumerator::Lazy: ["f", "o", "o"]>`（korb_lazy_new が受け手を写した配列だけを持つ）、
-  prelude の Lazy.new で作る with_index / zip / flat_map.uniq は source が Proc に見える（別名の名前は 2026-11-20 に直した）。
-  lazy.to_enum(:take_while / :drop_while) のブロック無しの細部も違う（test_lazy_enumerator）。（10/20）
-  - 10/28: Enumerator::Lazy#inspect の残り（backports の test_inspect は 10/28 に揃った）: `[1].lazy.each_with_index` が CRuby
-    `…:each_with_index(0)>`、koruby `…:with_index(0)>`。`[1].lazy.eager` が CRuby `#<Enumerator: #<Enumerator::Lazy: [1]>:each>`。
-    独自の Enumerable の `each_slice(1)`（ブロック無し）が CRuby `#<Enumerator: FOO:each_slice(1)>`、koruby は generator の形。（w19 / w20 10/27）
-  - ブロック無しの C の列挙: `"foo".each_char` などブロック無しの C の列挙が値を並べた配列を持つので、Lazy#inspect が
-    `#<Enumerator::Lazy: ["f", "o", "o"]>` になる（CRuby は `#<Enumerator: "foo":each_char>`）。（10/20）
-  - Lazy.new の size ほか: Lazy の残り: Enumerator::Lazy.new(…, size).with_index.size が nil、"foo".each_char.lazy.inspect が値の Array を見せる
-    （C の lazy は元の Enumerator を覚えていない）、lazy.each(4) の引数が元の #each に渡らない。（test/ruby 10/17〜）
+- **Enumerator::Lazy#inspect の残り（to_enum(:take_while / :drop_while)）**: `lazy.to_enum(:take_while)` の inspect が CRuby は `#<Enumerator::Lazy: #<Enumerator::Lazy: 1..5>:_enumerable_take_while>`、koruby は Generator の形。11/22 に確かめると `each_char.lazy`・with_index・zip・flat_map.uniq の inspect は CRuby と同じ。値の差（yielder が返る）は 11/22 に直した（done.md）。（10/20）
 - **ブロックなしの Array#reverse_each がその時点の要素の写しの Enumerator を返す**: 11/22 に確かめると Hash#each / each_key / each_pair / each_value は直っていた（後で足したキーが to_a / size に出る）。残りは Array#reverse_each: 後で `<<` した要素が出ない。`__to_enum_sized`（each を呼び直すジェネレータ）にすると正しいが、手元で `a.reverse_each.map { }` 10 万回が 0.57 → 1.09 s（CRuby 0.88）、`.next` が 0.45 → 4.43 s（sys 3.40 s、Fiber のスタック）になったので戻した。C の配列の Enumerator に元の配列と演算を持たせ、反復を始めるたび（each / size / rewind）に作り直す形が要る。StopIteration#cause は 11/21 に直した。（test/ruby 10/17〜）
-- **Kernel#inspect の結果のエンコーディング**: Kernel#inspect の結果のエンコーディング: 非 ASCII の ivar 名が UTF-8 以外だけのとき、CRuby はその名前のエンコーディング（EUC-JP 等）で返すが
-  koruby は UTF-8（名前は UTF-8 に変換して書く）。（test/ruby 10/17〜）
 - **--disable-gems の起動で RbConfig などが定義されている**: --disable-gems の起動で RbConfig・CROSS_COMPILING・MonitorMixin が定義されている（CRuby は require するまで無い）。
   RbConfig は prelude（system.rb）で、prelude の中でも使っているので移すなら使う側も見直す。（test/ruby 10/17〜）
 - **Complex の子クラスが演算で保たれない**: Complex の子クラス: `ComplexSub.__send__(:convert, 1)` が Complex を返し、演算も子クラスを保たない（test_complex の test_compsub）。（test/ruby 10/17〜）
@@ -468,10 +447,6 @@
 - **Thread::Backtrace::Location#source_range**: **Thread::Backtrace::Location#source_range**（Ruby 4.1、`Ruby::SourceRange`）: 呼び出し位置の
   桁範囲が要る。koruby のフレームは行番号しか持たない（core/thread/backtrace/location/source_range_spec
   113 例が全部 NoMethodError）。Proc/Method#syntax_tree も同系統。（drop-in 09/26）
-- **Module.constants が CRuby と 5 つ違う**: **Module.constants が CRuby と 5 つ違う**（2026-09-29）: koruby に余分 ARGFClass・ArithmeticSequence（内部名が top-level に
-  出ている）・StringIO（prelude で起動時に定義。CRuby は require してから）、足りない SyntaxSuggest（CRuby は autoload）・
-  UnicodeNormalize（CRuby は起動時にモジュールだけある）。ErrorHighlight の autoload を足すまでは数が偶然 120 で一致していて、
-  t/spec/module_000.rb の `Module.constants.size` が 121 になった（make test 13 → 14、fail_base に入れた）。（Track A 09/29〜）
 - **define_method のメソッドから super で入った define_method で :call / :return が出ない**: (2026-11-12) **TracePoint の :call / :return が、define_method のメソッドから `super` で入った define_method のメソッドでは出ない**:
   `class DA; define_method(:d1) { |a| a }; end; class DB < DA; define_method(:d1) { |a| super(a) * 10 }; end` を TracePoint(:call, :return) の下で
   `DB.new.d1(2)` すると CRuby は [:call, :d1] を 2 回、koruby は 1 回（trials/2026-11-07-koruby-pgo src/f30_fx.rb の初版、F30 の前の binary でも同じ）。（Track A 09/29〜）
@@ -559,7 +534,6 @@
   ハンドルなので、要素のハンドル配列を作って pin する読み取り専用の写しが要る（書き込みを反映するかは設計が要る）。（Track A 09/29〜）
 - **date の C 拡張（KNOWN_BAD を外せるか）**: date の C 拡張: MatchData の写しは 2026-11-21 に入れた（done.md）。gem install が date の拡張を入れない設定（operating_system.rb の KNOWN_BAD）を
   外せるかは未確認（Date._parse の subx が照合範囲を空白で上書きしてから捕獲を読む）。（Track A 09/29〜）
-- **rb_backref_get / rb_backref_set が何もしない**: `rb_backref_get` / `rb_backref_set` は何もしない。拡張から Regexp#match を呼んだとき呼び出し元の $~ が変わるかは未確認（date を動かすときに見る）。（Track A 09/29〜）
 - **pin は gc_copy だけ**: pin は gc_copy だけ（`aro_gc_alloc_byte_pinned_raw`）。他の moving backend では RSTRING_PTR が NotImplementedError。
   large object の登録がソート配列への挿入（O(n)）なので、pin が数万を超えると遅くなる見込み（未計測）。（Track A 09/29〜）
 - **代替の lib/digest*.rb・lib/openssl.rb は予備**: 代替の lib/digest*.rb・lib/openssl.rb は、拡張を組めない root（CRUBY_SRC 無し・wasm）用の予備。（Track A 09/29〜）

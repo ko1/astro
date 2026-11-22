@@ -1291,6 +1291,17 @@ static inline int rb_st_locale_insensitive_strcasecmp(const char *s1, const char
 #define STRNCASECMP(s1, s2, n) rb_st_locale_insensitive_strncasecmp((s1), (s2), (n))
 #define STRCASECMP(s1, s2) rb_st_locale_insensitive_strcasecmp((s1), (s2))
 
+/* CRuby declares these in ruby.h's reach (internal/intern/re.h, parse.h); ruby/re.h repeats them */
+VALUE rb_reg_new(const char *src, long len, int options);
+VALUE rb_reg_new_str(VALUE src, int options);
+VALUE rb_reg_regcomp(VALUE str);
+VALUE rb_reg_match(VALUE re, VALUE str);
+VALUE rb_reg_nth_match(int nth, VALUE match);
+VALUE rb_reg_last_match(VALUE match);
+VALUE rb_backref_get(void);
+void  rb_backref_set(VALUE match);
+void  rb_match_busy(VALUE match);
+
 #ifdef __cplusplus
 }
 #endif

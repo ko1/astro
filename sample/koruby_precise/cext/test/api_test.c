@@ -213,6 +213,10 @@ static VALUE t_yield_splat(VALUE self, VALUE a) { return rb_yield_splat(a); }
 static VALUE t_block_proc(VALUE self) { VALUE p = rb_block_proc(); return rb_funcall(p, rb_intern("call"), 1, INT2FIX(5)); }
 static VALUE t_need_block(VALUE self) { rb_need_block(); return Qtrue; }
 static VALUE t_passing_block(VALUE self, VALUE ary) { return rb_funcall_passing_block(ary, rb_intern("map"), 0, NULL); }
+/* rb_backref_get / rb_backref_set: $~ of the calling Ruby frame */
+static VALUE t_backref_match(VALUE self, VALUE re, VALUE s) { rb_funcall(re, rb_intern("match"), 1, s); return rb_backref_get(); }
+static VALUE t_backref_get(VALUE self) { return rb_backref_get(); }
+static VALUE t_backref_set(VALUE self, VALUE m) { rb_backref_set(m); return Qnil; }
 static VALUE
 t_yield_each(VALUE self, VALUE n)
 {
@@ -811,6 +815,9 @@ Init_cext_api_test(void)
     rb_define_module_function(mT, "need_block", t_need_block, 0);
     rb_define_module_function(mT, "passing_block", t_passing_block, 1);
     rb_define_module_function(mT, "yield_each", t_yield_each, 1);
+    rb_define_module_function(mT, "backref_match", t_backref_match, 2);
+    rb_define_module_function(mT, "backref_get", t_backref_get, 0);
+    rb_define_module_function(mT, "backref_set", t_backref_set, 1);
     rb_define_module_function(mT, "raise", t_raise, 2);
     rb_define_module_function(mT, "protect", t_protect, 1);
     rb_define_module_function(mT, "protect_rethrow", t_protect_rethrow, 0);

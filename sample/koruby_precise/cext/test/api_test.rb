@@ -306,3 +306,9 @@ t(:fiber_cext_next) { e = T.enum_for(:yield_each, 3); [e.next, e.next, e.next, (
 t(:fiber_cext_raise) { e = T.enum_for(:yield_each, 5); T.yield(0) { e.next; raise "in block" } }
 t(:fiber_cext_after) { e = T.enum_for(:yield_each, 5); e.next; r = T.protect_yield { e.next; raise "p" } rescue $!; [r.class, e.next] }
 t(:fiber_cext_inner) { e = T.enum_for(:yield_each, 4); T.yield_each(2) { e.next }; [e.next, e.next] }
+
+# rb_backref_get / rb_backref_set see and write the calling Ruby frame's $~
+t(:backref_get) { "xyz" =~ /y/; [T.backref_get&.to_s, T.backref_get.class] }
+t(:backref_match) { m = T.backref_match(/b(.)/, "abc"); [m&.to_a, $~&.to_a, $1] }
+t(:backref_set) { "q" =~ /q/; T.backref_set(/(z)/.match("az")); [$~&.to_a, $1] }
+t(:backref_set_nil) { "q" =~ /q/; T.backref_set(nil); [$~, $1] }

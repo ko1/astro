@@ -624,6 +624,69 @@ static void korb_fput_name_u8(const struct korb_vm *const vm, FILE *const ms, co
         i += used;
     }
 }
+/* an ivar name with non-ASCII bytes in an encoding other than UTF-8 */
+static bool korb_sym_foreign_p(const struct korb_vm *const vm, const uint32_t id) {
+    if (vm->sym_encs[id] == KORB_ENC_UTF8) return false;
+    const unsigned char *const p = (const unsigned char *)korb_sym_name(vm, id);
+    for (uint32_t i = 0; i < vm->sym_lens[id]; i++) if (p[i] >= 0x80) return true;
+    return false;
+}
+/* the bytes of name `id` in encoding `to` (n of them); false when it cannot be transcoded */
+static bool korb_name_in_enc(const struct korb_vm *const vm, const uint32_t id, const uint32_t to, char *const out, const uint32_t cap, uint32_t *const n) {
+    struct korb_tc tf, tt;
+    if (!korb_tc_find(korb_enc_name_of(vm, vm->sym_encs[id]), &tf) || !korb_tc_find(korb_enc_name_of(vm, to), &tt) ||
+        tf.kind == KTC_ISO2022JP || tt.kind == KTC_ISO2022JP) return false;
+    const unsigned char *const p = (const unsigned char *)korb_sym_name(vm, id);
+    const uint32_t len = vm->sym_lens[id];
+    uint32_t o = 0;
+    for (uint32_t i = 0; i < len; ) {
+        uint32_t cp; unsigned char ob[8];
+        const uint32_t used = korb_tc_decode(&tf, p + i, len - i, &cp);
+        const uint32_t wrote = used ? korb_tc_encode(&tt, cp, ob) : 0;
+        if (wrote == 0 || o + wrote > cap) return false;
+        memcpy(out + o, ob, wrote); o += wrote; i += used;
+    }
+    *n = o;
+    return true;
+}
+/* "#<C:0x… @a=v, …>" appended piece by piece with encoding negotiation (CRuby's rb_str_buf_append): slots[0] the
+ * object, slots[1] its values; `head` the "#<C:0x…" part */
+static RESULT korb_obj_inspect_negotiated(CTX *c, korb_value *slots, const char *const head, const uint32_t *const syms, const uint32_t n) {
+    slots[2] = UNWRAP(korb_str_new(c, slots + 2, head, (uint32_t)strlen(head)));
+    KORB_STR_ENC_SET(slots[2], KORB_ENC_USASCII);
+    const korb_ref out = KORB_REF_AT(&slots[2]);
+    const uint32_t mid_inspect = korb_intern_lit(c->vm, "inspect", 7);
+    for (uint32_t i = 0; i < n; i++) {
+        CHECK(korb_str_cat(c, slots + 3, out, i == 0 ? " " : ", ", i == 0 ? 1 : 2));
+        /* a name: the first non-ASCII one sets the encoding, later ones are transcoded into it (CRuby) */
+        bool ascii_so_far = true;
+        { const uint32_t ol = VAL2STR(slots[2])->len; const unsigned char *const op = (const unsigned char *)korb_str_ptr(VAL2STR(slots[2]));
+          for (uint32_t k = 0; k < ol && ascii_so_far; k++) ascii_so_far = op[k] < 0x80; }
+        char nb[512]; uint32_t nl = 0;
+        if (!ascii_so_far && c->vm->sym_encs[syms[i]] != KORB_STR_ENC(slots[2]) &&
+            korb_name_in_enc(c->vm, syms[i], KORB_STR_ENC(slots[2]), nb, sizeof nb, &nl)) {
+            CHECK(korb_str_cat(c, slots + 3, out, nb, nl));
+        } else {
+            slots[3] = UNWRAP(korb_str_new(c, slots + 3, korb_sym_name(c->vm, syms[i]), c->vm->sym_lens[syms[i]]));
+            KORB_STR_ENC_SET(slots[3], c->vm->sym_encs[syms[i]]);
+            CHECK(korb_str_append_negotiated(c, slots + 4, out, KORB_REF_AT(&slots[3])));
+        }
+        CHECK(korb_str_cat(c, slots + 3, out, "=", 1));
+        slots[3] = korb_ary_ptr(VAL2ARY(slots[1]))[i];
+        const RESULT ir = korb_send_impl(c, slots + 4, mid_inspect, 0, 0, NULL, NULL, NULL);   /* receiver at slots[3] */
+        if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+        slots[3] = ir.value;
+        if (UNLIKELY(!KORB_STRING_P(slots[3]))) {   /* rb_inspect: a non-String #inspect goes through #to_s */
+            const RESULT sr = korb_send_impl(c, slots + 4, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            slots[3] = sr.value;
+            if (!KORB_STRING_P(slots[3])) continue;
+        }
+        CHECK(korb_str_append_negotiated(c, slots + 4, out, KORB_REF_AT(&slots[3])));
+    }
+    CHECK(korb_str_cat(c, slots + 3, out, ">", 1));
+    return RESULT_OK(slots[2]);
+}
 static RESULT korb_m_obj_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     /* Start clean: a formatter call that does NOT re-raise (korb_raise_frozen_at
@@ -718,6 +781,18 @@ static RESULT korb_m_obj_inspect(CTX *c, korb_value *slots, korb_ref self, korb_
             for (uint32_t i = 0; i < n; i++) {
                 const RESULT pr = korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[1]), korb_ivar_get(c, slots[0], ID2SYM(syms[i])));
                 if (UNLIKELY(pr.state != KORB_NORMAL)) { fclose(ms); free(buf); return pr; }
+            }
+            bool foreign = false;
+            for (uint32_t i = 0; i < n && !foreign; i++) foreign = korb_sym_foreign_p(c->vm, syms[i]);
+            if (UNLIKELY(foreign)) {                       /* a non-UTF-8 name: the result takes its encoding (CRuby) */
+                fclose(ms);
+                char head[256];
+                snprintf(head, sizeof head, "%.*s", (int)(sz < sizeof head - 1 ? sz : sizeof head - 1), buf ? buf : "");
+                free(buf);
+                ((AroObjectHeader *)(uintptr_t)slots[0])->flags |= KORB_FL_JOIN_VISITING;
+                const RESULT fr = korb_obj_inspect_negotiated(c, slots, head, syms, n);
+                ((AroObjectHeader *)(uintptr_t)slots[0])->flags &= ~KORB_FL_JOIN_VISITING;
+                return fr;
             }
             ((AroObjectHeader *)(uintptr_t)slots[0])->flags |= KORB_FL_JOIN_VISITING;
             for (uint32_t i = 0; i < n; i++) {
@@ -1783,9 +1858,15 @@ static korb_value korb_singleton_attached(CTX *c, korb_value cls) {
     return att == KORB_UNDEF ? KORB_NIL : att;
 }
 static void korb_fprint_class_tostr(CTX *c, FILE *ms, korb_value cls);
+/* ENV is a module inside koruby but a plain Object in CRuby: its singleton class shows "#<Object:0x…>" for it */
+static bool korb_env_obj_p(CTX *c, const korb_value v) {
+    return KORB_CLASS_P(v) && VAL2CLASS(v)->is_module && VAL2CLASS(v)->name_sym == korb_intern_lit(c->vm, "ENV", 3) &&
+           v == korb_const_get(c->vm, korb_intern_lit(c->vm, "ENV", 3));
+}
 /* Default #inspect rendering without dispatching a user #inspect: a Class/Module
  * uses its own to_s, any other object the bare "#<ClassName:0xADDR>". */
 static void korb_fprint_obj_default_inspect(CTX *c, FILE *ms, korb_value v) {
+    if (UNLIKELY(korb_env_obj_p(c, v))) { fprintf(ms, "#<Object:0x%016zx>", korb_inspect_addr(c, v)); return; }
     if (KORB_CLASS_P(v)) { korb_fprint_class_tostr(c, ms, v); return; }
     korb_value oc = korb_dispatch_class(c, v);
     while (KORB_CLASS_P(oc) && VAL2CLASS(oc)->is_singleton) oc = VAL2CLASS(oc)->superclass;   /* real class */
@@ -1834,6 +1915,10 @@ static RESULT korb_m_class_to_s(CTX *c, korb_value *slots, korb_ref self, korb_s
     const KorbClass *const k = VAL2CLASS(cls);
     if (UNLIKELY(k->is_singleton)) {   /* a class/module attachee is shown by its own #inspect (CRuby rb_class_path) */
         const korb_value att = korb_sklass_attached(c->vm, cls);
+        if (UNLIKELY(korb_env_obj_p(c, att))) {
+            char b[64]; const int bl = snprintf(b, sizeof b, "#<Class:#<Object:0x%016zx>>", korb_inspect_addr(c, att));
+            return korb_str_new(c, slots, b, (uint32_t)bl);
+        }
         if (KORB_CLASS_P(att)) {
             slots[0] = att;
             const korb_value iv = UNWRAP(korb_send(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7), 0, 0));

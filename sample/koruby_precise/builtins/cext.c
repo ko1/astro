@@ -3244,8 +3244,9 @@ rb_reg_nth_match(int nth, KVALUE m)
     return W(kcx_send_name(c, K(m), "[]", 1, &n));
 }
 KCX_API KVALUE rb_reg_last_match(KVALUE m) { return rb_reg_nth_match(0, m); }
-KCX_API KVALUE rb_backref_get(void) { return KQnil; }
-KCX_API void rb_backref_set(KVALUE m) { (void)m; }
+/* $~ of the Ruby frame that called the extension: koruby keeps the current one in one cell (korb_re_tilde_cell) */
+KCX_API KVALUE rb_backref_get(void) { CTX *const c = kcx_c(); return kcx_wrap(c, *korb_re_tilde_cell(c)); }
+KCX_API void rb_backref_set(KVALUE m) { CTX *const c = kcx_c(); *korb_re_tilde_cell(c) = kcx_unwrap(m); }
 KCX_API void rb_match_busy(KVALUE m) { (void)m; }
 KCX_API KVALUE rb_thread_local_aref(KVALUE th, KVALUE id) { CTX *const c = kcx_c(); const KVALUE k = rb_id2sym(id); return W(kcx_send_name(c, K(th), "[]", 1, &k)); }
 KCX_API KVALUE rb_thread_local_aset(KVALUE th, KVALUE id, KVALUE v) { CTX *const c = kcx_c(); const KVALUE a[2] = { rb_id2sym(id), v }; (void)kcx_send_name(c, K(th), "[]=", 2, a); return v; }
