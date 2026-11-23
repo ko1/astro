@@ -67,7 +67,7 @@
   （`SC.new.method(:m).super_method.super_method.call` が CRuby は [:M, :C]、koruby は [:M, :SC, :M, :C]）。#super_method の連なり自体は
   10/20 に KorbMethod#mro_pos で直した。呼び出しの super 解決に位置を渡す口が要る。（10/20）
 - **`alias $& $foo` を eval した後も先にコンパイルした `$&` が直前のマッチを読む**: `alias $& $foo` を eval で実行した後も、先にコンパイル済みの `$&` は直前のマッチを読む（gvar の別名をパース時に解決している。
-  CRuby の test_parse の test_global_variable）。警告「global variable '$-x' not initialized」に位置（`(eval at f:4):1: `）が無い。（test/ruby 10/17〜）
+  CRuby の test_parse の test_global_variable）。警告「global variable '$-x' not initialized」に位置（`(eval at f:4):1: `）が無い。（test/ruby 10/17〜） 11/23 調べ: test_global_variable の 925 行目の失敗の根は alias ではなく、assert_warning の `pat === stderr` の $~ が test メソッドに漏れていたこと（`===` が上の名前の一覧に無かった、done.md）。alias の後の `$&` は CRuby も直前のマッチを読む（`"abc" =~ /b/; eval("alias $& $foo"); $&` は両方 "b"）。残りは警告の位置だけ。
 - **flip-flop の状態をノードに持つのでスレッド間で共有する**: flip-flop の状態を node に持つので、同じ proc を 2 つのスレッドで回すと状態を共有する（CRuby はスレッドごと、test_flip の test_shared_thread: 11/21 も koruby は 2 本目が [3, 4]）。CRuby の状態はメソッドの起動ごとの特殊変数（svar、getspecial / setspecial）で、トップレベルではスレッドごとの root_svar に置く。合わせるには $~ と同じ枠ごとの置き場所と、トップレベルのスレッドごとの置き場所が要る。（test/ruby 10/17〜）
 - **test_refinement の残り（精製メソッドからの super ほか）**: test_refinement の残り（10/18、175 件中 22F。うち 12 件は下の zsuper）: 精製メソッドからの super が次の精製（親クラスの
   精製・後から有効にした精製）を見ない（test_super_to_module、Method#super_method の多段 7 件）。refine(String, &proc) の
@@ -118,12 +118,7 @@
   ブロックが instance_eval 由来だと知る手段が要る）。Module.nesting にも特異クラスが入らない。（w14 09/28）
 - **`$~` を C の組み込みが呼び出し元のフレームに書く判定は名前の一覧**: **`$~` を C の組み込みが呼び出し元のフレームに書く判定は名前の一覧**（parse.c kp_note_backref_call）。2026-09-29 に byteindex /
   byterindex を足した（json の Ruby port が `b.byteindex(@re, pos)` で JSON.parse の呼び出し元の `$1` を消していた）。
-  残り: `String#[]` / `slice` 以外の Regexp 引数（`str[@re]` は `[]` を一覧に入れると全メソッドが遅くなるので未対応）。（w17 09/29）
-- **識別子だけの env の生存判定が破れる**: (2026-11-07) **識別子だけの env（捕獲も `return` も無いブロックの proc）の生存判定が、home が呼び出し点の cursor より深いと破れる**:
-  `def mk3 = proc { $~ && $~[0] }; def mk_outer = mk3; def run3(x) = ("zzz" =~ /z/; x.call); "abc" =~ /b/; pr = mk_outer; p run3(pr)` は CRuby が nil、koruby は "b"
-  （trials/2026-11-05-koruby-call-paths tmp/hdr/bref_home5.rb）。korb_ep_home_base は `korb_id_get(loc) != env->id` で死んだフレームを見分けるが、識別子は m|FID でフレームごとではなく、
-  呼び出し点の 0 書き（base[-4] = 0）は cursor の位置しか消さない。→ 直した: 識別子だけの env も korb_ep_set でフレームに持たせ、出口の korb_close_ret が閉じる
-  （n = 0 なら vals なしで closed だけ）。既存の env を共有するときは n を広げる。（Track A 09/29〜）
+  残り: `String#[]` / `slice` 以外の Regexp 引数（`str[@re]` は `[]` を一覧に入れると全メソッドが遅くなるので未対応）。11/23 に `===` と、case の `when 変数・式` を足した（done.md）。`when 定数`（`when HEADER_RE`）は残り: `when Integer` まで $~ の退避が付き、手元の試しで 1 呼び出しあたり約 33 命令増える（`$~` を読んで返す分も含む）。（w17 09/29）
 - **クラス本体で書いた define_method の本体の NameError で SEGV することがある**: (2026-11-12) **クラス本体で書いた define_method の本体で未定義の名前を呼ぶと、NameError の文を作るところで SEGV することがある**:
   trials/2026-11-07-koruby-pgo の src/f30_fx.rb の初版（`class DA; x = 10; define_method(:d0) { x } ... end` の後で `class DA; define_method(:d1) { |a| a - x }; end`
   を開き直し、`o.d1(100)` を呼ぶ。CRuby は NameError）。korb_call_impl → korb_frame_local_names → korb_scope_outer → korb_scope_at_handle が 0xa8 を読む。

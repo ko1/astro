@@ -767,7 +767,7 @@ static void kp_note_backref_call(struct kp_ctx *tc, const char *name, const uint
     static const char *const setters[] = {
         "=~", "!~", "match", "scan", "gsub", "gsub!", "sub", "sub!", "split",
         "grep", "grep_v", "index", "rindex", "byteindex", "byterindex", "partition", "rpartition",
-        "last_match", "start_with?", "end_with?", "slice", "slice!",
+        "last_match", "start_with?", "end_with?", "slice", "slice!", "===",   /* Regexp#=== (an assert_warning's `pat === stderr`) */
         "gets", "readline",                                  /* these set the caller's `$_` */
         NULL,
     };
@@ -779,6 +779,16 @@ static void kp_note_backref_call(struct kp_ctx *tc, const char *name, const uint
             else kp_note_backref(tc);
             return;
         }
+}
+/* a `when` value that is never a Regexp (its === cannot set $~) */
+static bool kp_when_lit_no_bref(const pm_node_t *const v) {
+    switch (PM_NODE_TYPE(v)) {
+      case PM_INTEGER_NODE: case PM_FLOAT_NODE: case PM_STRING_NODE: case PM_SYMBOL_NODE: case PM_NIL_NODE:
+      case PM_TRUE_NODE: case PM_FALSE_NODE: case PM_RANGE_NODE: case PM_RATIONAL_NODE: case PM_IMAGINARY_NODE:
+      case PM_CONSTANT_READ_NODE: case PM_CONSTANT_PATH_NODE:   /* a class / module (a constant Regexp is left to its =~ users) */
+        return true;
+      default: return false;
+    }
 }
 static void kp_needs_definee(struct kp_ctx *tc) {
     struct kp_frame *mf = tc->frame;
@@ -6957,6 +6967,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             NODE *cond = NULL;
             for (size_t ci = 0; ci < wn->conditions.size; ci++) {
                 const pm_node_t *cv = wn->conditions.nodes[ci];
+                if (has_subj && !kp_when_lit_no_bref(cv)) kp_note_backref(tc);   /* `when pat`: a Regexp's === sets this frame's $~ */
                 if (PM_NODE_TYPE_P(cv, PM_SPLAT_NODE)) {
                     /* `when *pats` — expand at runtime: pats.__korb_when_splat(subj)
                      * (a prelude helper: any? { |p| p === subj }).  Subject-less

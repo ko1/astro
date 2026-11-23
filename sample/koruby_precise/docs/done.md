@@ -3,6 +3,19 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: 引数の正規表現への `===` / `case ... when pat` の $~ が呼び出し元に漏れる
+
+`def aw(pat) = (pat === str; 1)` を呼んだメソッドで `$&` が aw のマッチを返した（CRuby は nil。test_parse の test_global_variable が assert_warning の `pat === stderr` で落ちていた）。$~ を書きうる呼び出しの名前の一覧（parse.c kp_note_backref_call）に `===` が無く、aw が自分の $~ を持たないので、書き込みが持っている外のフレームへ行っていた。`===` を一覧に足し、case の `when` の値が変数・式（リテラルの数値・文字列・Symbol・nil・true / false・Range・定数以外）なら同じく印を付ける。手の試験 backref_eqq_leak_1123.rb（素・STRESS 64 / 7）。
+
+## 2026-11-23 の棚卸し: todo に残っていた済みの項目
+
+- **識別子だけの env の生存判定が破れる**: (2026-11-07) **識別子だけの env（捕獲も `return` も無いブロックの proc）の生存判定が、home が呼び出し点の cursor より深いと破れる**:
+  `def mk3 = proc { $~ && $~[0] }; def mk_outer = mk3; def run3(x) = ("zzz" =~ /z/; x.call); "abc" =~ /b/; pr = mk_outer; p run3(pr)` は CRuby が nil、koruby は "b"
+  （trials/2026-11-05-koruby-call-paths tmp/hdr/bref_home5.rb）。korb_ep_home_base は `korb_id_get(loc) != env->id` で死んだフレームを見分けるが、識別子は m|FID でフレームごとではなく、
+  呼び出し点の 0 書き（base[-4] = 0）は cursor の位置しか消さない。→ 直した: 識別子だけの env も korb_ep_set でフレームに持たせ、出口の korb_close_ret が閉じる
+  （n = 0 なら vals なしで closed だけ）。既存の env を共有するときは n を広げる。（Track A 09/29〜）
+  → 11/23 に確かめると CRuby と同じ nil（素・STRESS 64 / 7）。t/hand/env_identity_only_close_1107.rb が見ている。todo から移した。
+
 ## 2026-11-23 に入れたもの: 始まる前に kill したスレッドがあると Thread.pass が SEGV（11/22 の fctx の退行）
 
 `t = Thread.new { 1 }; t.kill; Thread.pass` が `[BUG] Segmentation fault`（CRuby の test_proc を通しで流すと全部の試験の後で落ちて気づいた）。run queue に残った死んだスレッドを pop が飛ばすと自分自身が返る。swapcontext は自分への切り替えでも害が無かったが、11/22 に入れた korb_fctx_switch は引数の `next->fsp`（古い値）を読んでから同じ場所に今の sp を書くので、古い sp へ跳んで ldmxcsr で落ちる。korb_thread_yield_cpu は next == cur なら切り替えずに戻る。KORUBY_FIBER_UCONTEXT=1 では落ちないことで fctx の退行と切り分けた。手の試験 thread_pass_killed_unstarted_1123.rb（直す前の binary は SEGV、後は CRuby と一致、STRESS 64 / 7 も）。test_proc は seed 1〜3 とも 174 件 6F 1E（ucontext と同じ）。
