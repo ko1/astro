@@ -190,7 +190,6 @@
     小さい Hash（CRuby の ar 表）で keep_if / delete_if のブロックが凍結すると CRuby は黙って反復を止めるが、koruby は大きい Hash
     （st 表）と同じく次の削除で FrozenError。delete_if 中の `h.size` は CRuby では減っていくが koruby は最後に詰めるので減らない。
     Hash#filter の Enumerator が :select と名乗る（cfunc から呼ばれた名前が取れない。select と同じ入口であることは rubyspec が要求）。（test/ruby 10/17〜）
-- **Enumerator::Lazy#inspect の残り（to_enum(:take_while / :drop_while)）**: `lazy.to_enum(:take_while)` の inspect が CRuby は `#<Enumerator::Lazy: #<Enumerator::Lazy: 1..5>:_enumerable_take_while>`、koruby は Generator の形。11/22 に確かめると `each_char.lazy`・with_index・zip・flat_map.uniq の inspect は CRuby と同じ。値の差（yielder が返る）は 11/22 に直した（done.md）。（10/20）
 - **ブロックなしの Array#reverse_each / each_with_index / each_slice がその時点の要素の写しの Enumerator を返す**: 11/23: each_with_index と each_slice も写し（`a.each_with_index` の後の `a << 4` が出ない）。Enumerator の values を読む所は enumerator.c だけで 25 か所（each / to_a / size / next / peek / rewind / with_index / take…）あり、一部だけ作り直すと食い違いが増えるので、作り直す入り口を 1 つに集めてからにする。以前の記述: 11/22 に確かめると Hash#each / each_key / each_pair / each_value は直っていた（後で足したキーが to_a / size に出る）。残りは Array#reverse_each: 後で `<<` した要素が出ない。`__to_enum_sized`（each を呼び直すジェネレータ）にすると正しいが、手元で `a.reverse_each.map { }` 10 万回が 0.57 → 1.09 s（CRuby 0.88）、`.next` が 0.45 → 4.43 s（sys 3.40 s、Fiber のスタック）になったので戻した。C の配列の Enumerator に元の配列と演算を持たせ、反復を始めるたび（each / size / rewind）に作り直す形が要る。StopIteration#cause は 11/21 に直した。（test/ruby 10/17〜）
   RbConfig は prelude（system.rb）で、prelude の中でも使っているので移すなら使う側も見直す。（test/ruby 10/17〜）
 - **`[buf].pack("p")` のアドレスが buffer: への書き込みの後で変わる**: `[buf].pack("p")` のアドレスが、buffer: への書き込みの後で変わる（test_pack の test_pack_with_buffer）。（test/ruby 10/17〜）
@@ -242,7 +241,7 @@
   "invalid pattern in look-behind"）、複数文字の大文字小文字畳み込み（/(?i:ss)/ と ſS、/\u00df/i と "ss"）、ISO-8859-1 などの /i、
   未定義の後方参照・{,n} の解釈・重複した文字クラスの警告などの細かいエラーと警告、/o の多スレッド。
   astrogre の tests/regex_test.rb はバイナリの文字クラス Regexp.new("[\xc3]".b) で CRuby 拡張の compile が失敗して途中で止まる（既存）。（test/ruby 10/17〜）
-- **行き先の無い break の backtrace にブロックの段が無い**: `pr = m { break 1 }; pr.call` の LocalJumpError の backtrace が、CRuby は「block in <main>」（break を書いた行）から、koruby は呼んだ行の <main> から。（test_enum の残りから 11/22）
+- **行き先の無い break の backtrace にブロックの段が無い**: `pr = m { break 1 }; pr.call` の LocalJumpError の backtrace が、CRuby は「block in <main>」（break を書いた行）から、koruby は呼んだ行の <main> から。11/23 調べ: LocalJumpError はブロックが抜けた後、Proc#call の側（korb_send.c の korb_break_orphan_p の後の korb_raise_break_lje）で作るので、ブロックの段は既に無い。break の時点（node_break_blk）で行き先の無さを判定するには、ブロックの中から自分の Proc を引く手段が要る。（test_enum の残りから 11/22）
 - **変換（test_transcode）の残り**: 変換（2026-10-17、Encoding::Converter を CRuby の econv の写しにした後の残り、test_transcode 5F/22E）:
   GBK・GB2312・GB12345・GB18030・EUC-JIS-2004・eucJP-ms・Big5-HKSCS・Big5-UAO・EUC-KR・CP949 などの変換表が無い
   （ConverterNotFoundError）。UTF8-MAC（NFD の合成）・CESU-8 は UTF-8 の別名扱い。CP51932→CP50220 の符号化器は
@@ -292,7 +291,7 @@
   残り: 同じ行に同名の呼び出しが 2 つ以上 / 引数の中の呼び出し、eval（module_eval(src, "x.erb", n) の ERB テンプレート）は
   名前のファイルを読むので当たらない（Rails のエラー画面でテンプレートの行に下線が付かない。CRuby は付く）。正確にするには
   呼び出し地点ごとの node id を frame link か側表で持つ設計が要る。（Track A 09/29〜）
-- **`Array.new(n, default) { }` の警告: サブクラスの `super(a, b)` から呼ぶと位置が無い**: 11/21 に確かめると、直接の呼び出しは CRuby と同じく呼び出しごとに file:line 付き。Array のサブクラスの initialize の `super(a, b) { }` から呼ぶと、koruby は位置なし（korb_warn_caller の link が super の経路で置かれていない。11/21 調べ: ブロック付きの super（node_super_blk）は引数を Array にまとめて渡すので、組み込みの引数の並びの手前に呼び出し元の印が無い）。（trials/2026-11-21-koruby-todo-small/fx/w2.rb、Track A 09/29〜）
+- **`Array.new(n, default) { }` の警告: サブクラスの `super(a, b)` から呼ぶと位置が無い**: 11/21 に確かめると、直接の呼び出しは CRuby と同じく呼び出しごとに file:line 付き。Array のサブクラスの initialize の `super(a, b) { }` から呼ぶと、koruby は位置なし（korb_warn_caller の link が super の経路で置かれていない。11/21 調べ: ブロック付きの super（node_super_blk）は引数を Array にまとめて渡すので、組み込みの引数の並びの手前に呼び出し元の印が無い）。11/23 調べ: `super(a, b, &bl)`（node_super_blkproc）も同じ。super から C のメソッドに入る korb_super_cfunc は引数を呼び出し側の slots のまま slice にするので args.p[-3] に link が無い。置くには引数を写し直して link を積む（super で C に入る毎回の書き込み、railsbench の SafeBuffer → String が通る）ので保留。（trials/2026-11-21-koruby-todo-small/fx/w2.rb、Track A 09/29〜）
 - **同じ行に raise が 2 つあるときの error_highlight の下線**: (2026-11-20) **同じ行に `raise` が 2 つあるとき、full_message / 捕まえない例外の表示の下線（error_highlight）が 1 つ目の `raise` に付く**
   （`begin; raise "inner"; rescue; raise TypeError, "outer"; end` で CRuby は 2 つ目の `raise TypeError, "outer"` の引数の下、koruby は 1 つ目の `"inner"` の下）。
   位置を行だけで引いているためと見るが未確認。trials/2026-11-20-koruby-unmerged-branches（8/31 の backtrace の枝の意図を確かめた試験 bt_intent.rb の唯一の差）。（Track A 09/29〜）
@@ -890,6 +889,9 @@
 - **hash_hints_after_compact の一度だけの不一致**: 一度だけの不一致: 2026-10-18 の make test（gate60、JOBS=12）で t/hand/hash_hints_after_compact.rb の 31 行目
   （delete_if の後の配列キー検索）が CRuby と違った。単独・並列 16 で計 340 回、STRESS+PURGE 2 回は全部一致で再現せず。
   ハッシュのキーヒントか移動 GC のタイミング依存を疑う（未確認）。再発したら出力を保存する。
+  → 11/23 撤回: 再発（gate51）で原因は CRuby 側と分かった。31 行目は delete_if ではなく、挿入後に書き換えたキー `h[a]` を
+  shift の後に引く値で、CRuby 自身が 2000 回中 10 回 1 を返す（koruby は 300 回中 300 回 nil）。期待値（CRuby の出力）が揺れていた。
+  試験からその値を外した（done.md 11/23）。dup_bulk_copy と同じ型。
   同じ型の一度きりの不一致: 2026-10-18 の make test（並列 16）で t/hand/hash_mutated_key.rb の 6 行目（要素を足した配列キーの
   検索は nil のはず）。単独 5 回は一致。どちらも「中身が変わったキー」なので同じ根の可能性（未確認）。（test/ruby 10/17〜）
 - **変数経由の self に private が呼べる（user 11/21 直さない）**: 変数経由の self に private が呼べる（`o = self; o.priv`。CRuby は字句の `self.` だけ）: 直さない（user 2026-11-21「まぁ、これはいいかなぁ」）。

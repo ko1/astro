@@ -37,12 +37,13 @@ h = build(40); h.reject! { |k, v| v.even? }
 40.upto(90) { |i| h[[K.new(i)]] = i }
 p h.size, h[[K.new(1)]], h[[K.new(2)]], h[[K.new(90)]], h[[K.new(64)]]
 
-# a key mutated after insertion stays unreachable across a shift (CRuby)
+# a key mutated after insertion, across a shift (h[a] itself is left out: CRuby finds it when the
+# 8-bit hint collides, about 1 run in 200, 11/23)
 a = [K.new(1)]
 h = { [K.new(0)] => 0, a => 1, [K.new(2)] => 2 }
 a << 9
 h.shift
-p h[a], h[[K.new(1)]], h[[K.new(2)]], h.size
+p h[[K.new(1)]], h[[K.new(2)]], h.size
 h.rehash
 p h[a]
 

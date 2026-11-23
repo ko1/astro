@@ -815,7 +815,22 @@ class Enumerator::Lazy
   # EAGER Enumerable version (Lazy#map would only build another chain and never
   # feed the yielder).  The Enumerable ones stream through #each, so an infinite
   # source still terminates when the consumer breaks.
+  LAZY_SUPER_OPS__ = %i[map collect flat_map collect_concat select find_all filter filter_map reject grep grep_v
+                        zip take take_while drop drop_while uniq with_index each_with_index].freeze
+  private_constant :LAZY_SUPER_OPS__
+  LAZY_SUPER_OPS__.each do |m|   # CRuby's private Lazy#_enumerable_<meth>: the eager Enumerable one
+    um = m == :with_index ? Enumerator.instance_method(:with_index) : Enumerable.instance_method(m)
+    define_method(:"_enumerable_#{m}", um)
+    private :"_enumerable_#{m}"
+  end
   def to_enum(meth = :each, *args, &sz)
+    e = __lazy_to_enum(meth, *args, &sz)
+    e.instance_variable_set(:@__src_recv, self)   # #inspect (CRuby lazy_to_enum)
+    e.instance_variable_set(:@__src_meth, LAZY_SUPER_OPS__.include?(meth) ? :"_enumerable_#{meth}" : meth)
+    e.instance_variable_set(:@__src_args, args)
+    e
+  end
+  private def __lazy_to_enum(meth, *args, &sz)
     src = self
     case meth
     when :map, :collect, :flat_map, :collect_concat, :select, :find_all, :filter,

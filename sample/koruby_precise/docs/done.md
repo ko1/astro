@@ -3,6 +3,12 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: Lazy#to_enum の inspect と private な _enumerable_<meth>
+
+`(1..5).lazy.to_enum(:take_while)` の inspect が Generator の形だった（10/20〜）。CRuby は受け手と `_enumerable_take_while`（lazy_use_super_method の 19 個は Lazy の private メソッド `_enumerable_<meth>` = Enumerable / Enumerator の eager 版）を名乗る。prelude で同じ 19 個の private メソッドを定義し、Lazy#to_enum は Enumerator#inspect / #each が読む受け手・メソッド・引数を記録する。手の試験 lazy_to_enum_inspect_1123.rb が CRuby と一致（素・STRESS 64 / 7）。
+
+あわせて t/hand/hash_hints_after_compact.rb から、挿入後に変えたキー `h[a]` を shift の後に引く値を外した。CRuby 自身が 2000 回中 10 回 1 を返す（小さい Hash は 8 bit の hint の一致で見つける）ので期待値が揺れ、gate51 の素の make test を 1 件落とした。
+
 ## 2026-11-23 に入れたもの: --disable-gems の起動で RbConfig / CROSS_COMPILING / MonitorMixin を出さない
 
 CRuby は rubygems の require で入るので、--disable-gems では require するまで無い。koruby は prelude で定義済みだった。main.c が --disable-gems のとき（provided features を積んだ後）prelude の Kernel#__korb_hide_rbconfig で RbConfig と CROSS_COMPILING を脇へ置き、MonitorMixin の autoload を外す。`require "rbconfig"`（組み込みの feature）が戻す（StringIO と同じ形）。`require "monitor"` は MonitorMixin が無ければ「最初からある」扱いをやめて lib/monitor.rb を読む（CRuby は true）。手の試験 disable_gems_rbconfig_1123.rb（子プロセスで比べる）が CRuby と一致（素・STRESS 64 / 7）。
