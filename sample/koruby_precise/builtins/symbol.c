@@ -661,6 +661,8 @@ static RESULT korb_m_proc_call(CTX *c, korb_value *slots, korb_ref self, korb_sl
             entry->head.flags.yield_simple = true;
         r = korb_block_yield_full(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 1);
     }
+    else if (UNLIKELY(argc >= 2 && korb_kwargs_hash_p(slots[argc]) && VAL2HASH(slots[argc])->len == 0))   /* `**{}`: no autosplat (CRuby) */
+        r = korb_block_yield_full(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 0);
     else
         r = korb_block_yield_c(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0]);
     if (UNLIKELY(ecref)) korb_cref_pop(c);

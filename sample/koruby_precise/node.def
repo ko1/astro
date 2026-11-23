@@ -3881,10 +3881,10 @@ node_send_splat(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t f
     slots[0] = 0; slots[1] = flink; slots[2] = 0; slots[3] = rv;
     N = korb_splat_spread(slots + 4, arr, N);
     if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)arr)->flags & KORB_FL_ARY_KWEMPTY) && KORB_PROC_P(rv) &&
-        korb_block_takes_kw_p(VAL2PROC(rv)->iseq) &&
+        korb_block_kwempty_matters_p(VAL2PROC(rv)->iseq) &&
         (mid == korb_intern_lit(c->vm, "call", 4) || mid == korb_intern_lit(c->vm, "yield", 5) || mid == c->vm->mid_aref || mid == c->vm->mid_eqq)) {
-        /* `pr.call(x, **{})`: the empty keywords reach a block with keyword params, which then does not auto-splat x (CRuby).
-         * A block without them binds through paths that take no keywords: left as before (todo) */
+        /* `pr.call(x, **{})`: the empty keywords reach a block with keyword / optional / rest params, which then does not
+         * auto-splat x (CRuby; Proc#call sends it to korb_block_yield_full) */
         const korb_value eh = UNWRAP(korb_hash_new(c, slots + 4 + N + 1, 0));
         ((AroObjectHeader *)(uintptr_t)eh)->flags |= KORB_FL_KWARGS;
         slots[4 + N] = eh;

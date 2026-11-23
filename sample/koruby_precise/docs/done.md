@@ -3,6 +3,14 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: 始まる前に kill したスレッドがあると Thread.pass が SEGV（11/22 の fctx の退行）
+
+`t = Thread.new { 1 }; t.kill; Thread.pass` が `[BUG] Segmentation fault`（CRuby の test_proc を通しで流すと全部の試験の後で落ちて気づいた）。run queue に残った死んだスレッドを pop が飛ばすと自分自身が返る。swapcontext は自分への切り替えでも害が無かったが、11/22 に入れた korb_fctx_switch は引数の `next->fsp`（古い値）を読んでから同じ場所に今の sp を書くので、古い sp へ跳んで ldmxcsr で落ちる。korb_thread_yield_cpu は next == cur なら切り替えずに戻る。KORUBY_FIBER_UCONTEXT=1 では落ちないことで fctx の退行と切り分けた。手の試験 thread_pass_killed_unstarted_1123.rb（直す前の binary は SEGV、後は CRuby と一致、STRESS 64 / 7 も）。test_proc は seed 1〜3 とも 174 件 6F 1E（ucontext と同じ）。
+
+## 2026-11-23 に入れたもの: `pr.call(x, **{})` を任意引数・rest のブロックで受けても autosplat しない
+
+`proc { |a, b = 9| }.call([1, 2], **{})` が koruby は [1, 2]（CRuby は [[1, 2], 9]、`|a, *r|` も）。11/22 のキーワード引数のあるブロックの対処（node_send_splat が印の付いた空の Hash を足す）を、任意引数・rest のあるブロックにも広げ（korb_block_kwempty_matters_p）、Proc#call は最後の引数がその空の Hash なら一般の束縛（korb_block_yield_full）へ回す。必須だけのブロック（`|a, b|`）は CRuby も autosplat するので何も足さない。手の試験 proc_call_kwempty_optrest_1123.rb（素・STRESS 64 / 7）。test_keyword は前後とも 114 件 1F。
+
 ## 2026-11-23 に入れたもの: Lazy#to_enum の inspect と private な _enumerable_<meth>
 
 `(1..5).lazy.to_enum(:take_while)` の inspect が Generator の形だった（10/20〜）。CRuby は受け手と `_enumerable_take_while`（lazy_use_super_method の 19 個は Lazy の private メソッド `_enumerable_<meth>` = Enumerable / Enumerator の eager 版）を名乗る。prelude で同じ 19 個の private メソッドを定義し、Lazy#to_enum は Enumerator#inspect / #each が読む受け手・メソッド・引数を記録する。手の試験 lazy_to_enum_inspect_1123.rb が CRuby と一致（素・STRESS 64 / 7）。

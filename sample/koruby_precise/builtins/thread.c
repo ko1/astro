@@ -619,8 +619,8 @@ korb_thread_yield_cpu(CTX *c, korb_value *slots)
             next = korb_thread_runq_pop(vm);
             if (next) break;
         }
-        if (next == cur) { cur->state = KORB_TH_RUNNING; return RESULT_OK(KORB_NIL); }   /* 自分の blop が完了 */
     }
+    if (next == cur) { cur->state = KORB_TH_RUNNING; return RESULT_OK(KORB_NIL); }   /* 自分の blop が完了 / 自分だけが runnable（fctx は自分へ切り替えられない） */
     korb_thread_ctx_save(c, cur, slots);
     vm->cur_thread = next;
     next->state = KORB_TH_RUNNING;

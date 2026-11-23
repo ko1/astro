@@ -16751,6 +16751,16 @@ bool korb_block_takes_kw_p(const struct Node *const block)
     if (block == NULL || block == KORB_BLK_CPROC || block->head.kind != &kind_node_entry) return false;
     return korb_entry_kw_info((NODE *)(uintptr_t)block) != NULL;
 }
+/* `pr.call(x, **{})` changes the binding: keyword params, or an optional / rest one (no autosplat of x, CRuby) */
+bool korb_block_kwempty_matters_p(const struct Node *const block)
+{
+    if (korb_block_takes_kw_p(block)) return true;
+    if (block == NULL || block == KORB_BLK_CPROC || block->head.kind != &kind_node_entry) return false;
+    const struct korb_param_info *const pi = (const struct korb_param_info *)korb_entry_param_info((NODE *)(uintptr_t)block);
+    for (uint32_t i = 0; pi != NULL && i < pi->n; i++)
+        if (pi->e[i].kind == 1 || pi->e[i].kind == 2) return true;
+    return false;
+}
 /* Core block invocation: lay out the block frame at cursor `slots` and
  * dispatch the entry.  Args come from `argv` (argv[i] copied into block
  * params; extra dropped, missing → nil — CRuby semantics).  argv may alias the

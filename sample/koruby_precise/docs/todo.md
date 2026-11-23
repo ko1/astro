@@ -68,7 +68,6 @@
   10/20 に KorbMethod#mro_pos で直した。呼び出しの super 解決に位置を渡す口が要る。（10/20）
 - **`alias $& $foo` を eval した後も先にコンパイルした `$&` が直前のマッチを読む**: `alias $& $foo` を eval で実行した後も、先にコンパイル済みの `$&` は直前のマッチを読む（gvar の別名をパース時に解決している。
   CRuby の test_parse の test_global_variable）。警告「global variable '$-x' not initialized」に位置（`(eval at f:4):1: `）が無い。（test/ruby 10/17〜）
-- **`pr.call([1, 2], **{})` を任意引数・rest のブロック（キーワード引数なし）で受けると autosplat する**: `proc { |a, b = 9| }.call([1, 2], **{})` が CRuby [[1, 2], 9]、koruby [1, 2]（`|a, *r|` も同じ）。キーワード引数のあるブロックは 11/22 に直した（done.md）。これらのブロックは Proc#call の速い束縛（opt / rest の入口）を通り、印の付いた空の Hash を見ないので、その入口に「キーワードが渡った（autosplat しない）」を伝える手段が要る。（test/ruby 10/17〜）
 - **flip-flop の状態をノードに持つのでスレッド間で共有する**: flip-flop の状態を node に持つので、同じ proc を 2 つのスレッドで回すと状態を共有する（CRuby はスレッドごと、test_flip の test_shared_thread: 11/21 も koruby は 2 本目が [3, 4]）。CRuby の状態はメソッドの起動ごとの特殊変数（svar、getspecial / setspecial）で、トップレベルではスレッドごとの root_svar に置く。合わせるには $~ と同じ枠ごとの置き場所と、トップレベルのスレッドごとの置き場所が要る。（test/ruby 10/17〜）
 - **test_refinement の残り（精製メソッドからの super ほか）**: test_refinement の残り（10/18、175 件中 22F。うち 12 件は下の zsuper）: 精製メソッドからの super が次の精製（親クラスの
   精製・後から有効にした精製）を見ない（test_super_to_module、Method#super_method の多段 7 件）。refine(String, &proc) の
