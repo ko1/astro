@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: Symbol#to_proc 経由の Kernel#eval が呼んだ側のローカル変数を見る
+
+- **`d = 5; :send.to_proc.call(self, :eval, "d")` が 5**（11/15 から NameError）: binding なしで C のメソッドだけを経て来た eval（korb_bi_eval_body）は、link をたどって呼んだ側のフレームを引くが、Symbol の proc の経路では Proc#call の C のフレーム（KORB_FID_CFUNC、ローカル変数が無い）を呼んだ側と取り違えていた。引いたフレームが FID_CFUNC なら、その link からたどり直す。TRICK 2015 の shinh（`->(&_){ _[_, "eval", …] }[&:send]`）が CRuby と同じ出力になった（master の koruby は違う）。t/hand/symproc_eval_caller_locals_1123.rb。（途中の誤り: 最初は link の FORWARD をたどらないのが原因と考えて直したが効かず、link の値を出して FID_CFUNC のフレームだと分かった。）
+
 ## 2026-11-23 に入れたもの: 凍ったものへの def の例外の行
 
 - **`def frozen.m`・凍ったクラスの中の def・instance_eval の中の def の FrozenError / TypeError（can't define singleton）が def の行に**: 行 0 で raise していたので、文の位置が入っていない所（endless の def、ブロックの中、eval の中）で「f.rb:in」になっていた。korb_def_line（本体の行、空の本体なら entry の行）を渡し、korb_check_def_frozen_at を足した。t/hand/def_frozen_line_1123.rb。

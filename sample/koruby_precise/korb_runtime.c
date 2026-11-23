@@ -24817,7 +24817,11 @@ korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args)
             if ((v & 7u) != 7u) break;                     /* not a CFRAME link */
             cell = korb_flink_ptr(v) + KORB_FLINK_OFF;
         }
-        korb_value *const fbase = korb_link_base(c, cell);
+        korb_value *fbase = korb_link_base(c, cell);
+        for (int g = 0; g < 8 && fbase != NULL && (korb_id_get(fbase) & 7u) == KORB_FID_CFUNC; g++) {   /* a C method running a block (Proc#call of :send.to_proc): no locals, its caller's */
+            cell = fbase + KORB_FLINK_OFF;
+            fbase = korb_link_base(c, cell);
+        }
         if (fbase != NULL) {
             uint32_t bfile = 0, bline = 0;
             (void)korb_caller_pos(c, cell, &bfile, &bline);

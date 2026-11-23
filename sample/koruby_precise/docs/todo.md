@@ -150,10 +150,7 @@
   終了時に `'Kernel#instance_variable_set': wrong number of arguments (given 1, expected 2)`（`'Fiber.scheduler'` から）で status 1。
   CRuby の内部は C の呼び出しなので名前を引かない。prelude の中の呼び出しを名前で引かない形にする手が要る
   （trials/2026-10-28-ast-bonsai/tmp/trick/out/koruby5/12-slide）。11/21: 終了時に通る Fiber.scheduler / set_scheduler を Thread.__current と Thread#__fiber_sched（@ を直接読み書き）にして、この作品は CRuby と同じ stdout・status 0 になった（done.md）。prelude の他の名前での呼び出しは残る。（Track A 09/29〜）
-- **Symbol#to_proc 経由で呼んだ Kernel#eval が呼んだ側のローカル変数を見ない**: (2026-11-15) **Symbol#to_proc 経由で呼んだ Kernel#eval が、呼んだ側のローカル変数を見ない**（未修正）。
-  `d = 5; p :send.to_proc.call(self, :eval, "d")` は CRuby が 5、koruby は NameError（`'Proc#call'` から）。`send(:eval, "d")` は通る。11/21 調べ: `eval(str)` / `send(:eval, …)` は parse の時点で隠れた binding を付ける形に書き換えるので通り、Proc#call → send → eval のように C のメソッドだけを経て来た eval（korb_bi_eval_body）は binding が無く、呼び出し元の Ruby の枠を辿る手段を持たない。
-  TRICK 2015 の shinh（`->(&_){ _[_, "eval", …] }[&:send]` の形）がこれで落ちる（trials/2026-10-28-ast-bonsai/tmp/trick/repro/symproc_eval.rb）。
-  TRICK 2013 の nari・2015 の ko1_1 は ObjectSpace.each_object（上の「0 を返すだけ」）で出力が空になる。（Track A 09/29〜）
+- **TRICK 2013 の nari・2015 の ko1_1 が ObjectSpace.each_object で空になる**: TRICK 2013 の nari・2015 の ko1_1 は ObjectSpace.each_object（上の「0 を返すだけ」）で出力が空になる。（Track A 09/29〜）
 
 ## 組み込みクラス・標準ライブラリ（String / Encoding / Regexp / Hash / Array / Enumerator / Time / IO の変換ほか）
 
