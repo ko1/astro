@@ -83,6 +83,12 @@ static int korb_sock_fill_addr_s(int family, const char *host, const char *serv,
     if (family == AF_UNIX) {
         struct sockaddr_un *un = (struct sockaddr_un *)ss;
         un->sun_family = AF_UNIX;
+        if (host && host[0] == '\0' && host[1] != '\0') {   /* Linux abstract name: "\0name", its length exactly ("" stays unnamed) */
+            const size_t m = strnlen(host + 1, sizeof un->sun_path - 1);
+            memcpy(un->sun_path + 1, host + 1, m);
+            *len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + m);
+            return 0;
+        }
         snprintf(un->sun_path, sizeof un->sun_path, "%s", host ? host : "");
         *len = (socklen_t)sizeof(struct sockaddr_un);
         return 0;
@@ -164,6 +170,7 @@ static bool korb_sock_cstr(korb_value v, char *buf, size_t cap) {
     uint32_t n; const char *s = korb_str_cstr_len(v, &n);
     if (n >= cap) n = (uint32_t)cap - 1;
     memcpy(buf, s, n); buf[n] = '\0';
+    if (n + 1 < cap) buf[n + 1] = '\0';   /* "" is not "\0name": fill_addr reads buf[1] for an abstract name */
     return true;
 }
 
@@ -180,17 +187,20 @@ static RESULT korb_m_sock_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 
 /* CRuby's rsock_syserr_fail_host_port: "<strerror> - <func>(2) for \"<host>\" port <port>" */
-static RESULT korb_sock_raise_hp(CTX *c, korb_value *slots, const int e, const char *const func, const char *const host,
-                                 const char *const serv) {
+static RESULT korb_sock_raise_hp(CTX *c, korb_value *slots, const int e, const char *const func, const int fam,
+                                 const char *const host, const char *const serv) {
     char d[700];
-    snprintf(d, sizeof d, "%s(2) for \"%s\" port %s", func, host, serv);
+    if (fam == AF_UNIX)   /* rsock_syserr_fail_path: "connect(2) for <path>" (bind too), an abstract name as \0name */
+        snprintf(d, sizeof d, "connect(2) for %s%s", host[0] == '\0' ? "\\0" : "", host[0] == '\0' ? host + 1 : host);
+    else
+        snprintf(d, sizeof d, "%s(2) for \"%s\" port %s", func, host, serv);
     return korb_raise_errno(c, slots, e, NULL, d);
 }
 /* connect(2) on a descriptor koruby made non-blocking returns EINPROGRESS and
  * completes asynchronously.  Park on POLLOUT and then read SO_ERROR — that is
  * the only way to learn whether it actually connected.  `host` is a stack
  * buffer, so it survives the park's GC. */
-static RESULT korb_sock_finish_connect(CTX *c, korb_value *slots, int fd, const char *host, const char *serv, double timeout) {
+static RESULT korb_sock_finish_connect(CTX *c, korb_value *slots, int fd, const int fam, const char *host, const char *serv, double timeout) {
     struct pollfd pf; pf.fd = fd; pf.events = POLLOUT; pf.revents = 0;
     ssize_t ready = 0;
     const RESULT pr = korb_blop_poll_wait(c, slots, &pf, 1, timeout, &ready);
@@ -199,8 +209,8 @@ static RESULT korb_sock_finish_connect(CTX *c, korb_value *slots, int fd, const 
         return korb_raise_io_timeout(c, slots, "Connect timed out!");
     int err = 0; socklen_t el = sizeof err;
     if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) != 0)
-        return korb_sock_raise_hp(c, slots, errno, "connect", host, serv);
-    if (err != 0) return korb_sock_raise_hp(c, slots, err, "connect", host, serv);
+        return korb_sock_raise_hp(c, slots, errno, "connect", fam, host, serv);
+    if (err != 0) return korb_sock_raise_hp(c, slots, err, "connect", fam, host, serv);
     return RESULT_OK(LONG2FIX(0));
 }
 
@@ -227,7 +237,7 @@ static RESULT korb_m_sock_connect(CTX *c, korb_value *slots, korb_ref self, korb
         const int cr = connect(fd, (struct sockaddr *)&ss, len);
         if (cr == 0) return RESULT_OK(LONG2FIX(0));
         if (errno == EINPROGRESS || errno == EALREADY || errno == EINTR) return RESULT_OK(KORB_NIL);
-        return korb_sock_raise_hp(c, slots, errno, "connect", host, serv);
+        return korb_sock_raise_hp(c, slots, errno, "connect", fam, host, serv);
     }
     /* Always out non-blocking, the flag put back after: a connect blocked in the kernel would stop every green
      * thread (the 7th of 16 clients against a backlog-5 server waited on accepts that could not run), and a
@@ -245,12 +255,12 @@ static RESULT korb_m_sock_connect(CTX *c, korb_value *slots, korb_ref self, korb
         return RESULT_OK(LONG2FIX(0));
     }
     if (cerr == EINPROGRESS || cerr == EALREADY || cerr == EINTR) {
-        const RESULT r = korb_sock_finish_connect(c, slots, fd, host, serv, tmo);
+        const RESULT r = korb_sock_finish_connect(c, slots, fd, fam, host, serv, tmo);
         if (saved_fl >= 0) (void)fcntl(fd, F_SETFL, saved_fl);
         return r;
     }
     if (saved_fl >= 0) (void)fcntl(fd, F_SETFL, saved_fl);
-    return korb_sock_raise_hp(c, slots, cerr, "connect", host, serv);
+    return korb_sock_raise_hp(c, slots, cerr, "connect", fam, host, serv);
 }
 
 /* __sock_bind(fd, family, host, port) */
@@ -266,7 +276,7 @@ static RESULT korb_m_sock_bind(CTX *c, korb_value *slots, korb_ref self, korb_sl
     struct sockaddr_storage ss; socklen_t len = 0;
     { const int gr = korb_sock_fill_addr_s(fam, host, serv, AI_PASSIVE, &ss, &len);
       if (gr != 0) return korb_sock_raise_gai_host(c, slots, gr, KORB_SLICE_GET(a, 2)); }
-    if (bind(fd, (struct sockaddr *)&ss, len) != 0) return korb_sock_raise_hp(c, slots, errno, "bind", host, serv);
+    if (bind(fd, (struct sockaddr *)&ss, len) != 0) return korb_sock_raise_hp(c, slots, errno, "bind", fam, host, serv);
     return RESULT_OK(LONG2FIX(0));
 }
 
@@ -679,8 +689,9 @@ static RESULT korb_m_sock_sendto(CTX *c, korb_value *slots, korb_ref self, korb_
     struct sockaddr_storage ss;
     socklen_t alen = 0;
     char host[512], serv[64];
+    int fam = AF_UNSPEC;
     if (KORB_SLICE_LEN(a) >= 5 && KORB_SLICE_GET(a, 4) != KORB_NIL) {
-        const int fam = korb_sock_family_of(c, KORB_SLICE_GET(a, 3));
+        fam = korb_sock_family_of(c, KORB_SLICE_GET(a, 3));
         if (!korb_sock_cstr(KORB_SLICE_GET(a, 4), host, sizeof host))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
         korb_sock_serv_arg(c, KORB_SLICE_LEN(a) >= 6 ? KORB_SLICE_GET(a, 5) : KORB_NIL, serv, sizeof serv);
@@ -690,7 +701,7 @@ static RESULT korb_m_sock_sendto(CTX *c, korb_value *slots, korb_ref self, korb_
     uint32_t n; const char *const p = korb_str_cstr_len(sv, &n);   /* nothing allocates before the send */
     const ssize_t w = alen ? sendto(fd, p, n, fl, (struct sockaddr *)&ss, alen)
                            : send(fd, p, n, fl);
-    if (w < 0) return alen ? korb_sock_raise_hp(c, slots, errno, "sendto", host, serv) : korb_raise_errno(c, slots, errno, "send(2)", NULL);
+    if (w < 0) return alen ? korb_sock_raise_hp(c, slots, errno, "sendto", fam, host, serv) : korb_raise_errno(c, slots, errno, "send(2)", NULL);
     return RESULT_OK(LONG2FIX((korb_sword_t)w));
 }
 

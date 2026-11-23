@@ -3,6 +3,14 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: UNIX ソケットのパス（抽象名・NUL・長さ・型）と文言
+
+- 抽象名（先頭が NUL の Linux の abstract namespace）を C の sockaddr に `snprintf("%s")` で写していたので、名前が空になり、抽象名のソケットは全部同じ名前に潰れていた（違う名前に繋がった）。先頭 NUL の後を長さどおり写し、長さも offsetof(sun_path) + 1 + n に。
+- パスの確かめ（UNIXSocket.__check_path）: #to_path / #to_str、それ以外は TypeError（`UNIXServer.new(nil)` は通っていた）、先頭以外の NUL は ArgumentError（先頭は抽象名として通す、以前は一律に拒んでいた）、108 バイト超は ArgumentError「too long unix socket path (300bytes given but 108bytes max)」。
+- errno の文言は CRuby の rsock_syserr_fail_path「… - connect(2) for <path>」（UNIXServer の bind の失敗でも connect(2)、抽象名は \0name）。同じ日に入れた host / port の形を AF_UNIX にも当てていた。
+- test_unix 10F 7E → 8F 6E。t/hand/unixsocket_path_rules_1123.rb（素・STRESS 64 / 7）。
+- 抽象名の判定は先頭 NUL の次のバイト（buf[1]）を読むので、空のパス `""` では korb_sock_cstr の終端の後ろの初期化していないバイトを読んでいた（gate71 で rubyspec の basicsocket/local_address_spec が落ちて気づいた: 名前の無いソケットの Addrinfo#to_s にゴミ）。korb_sock_cstr は終端の次も 0 にする。名前の無いソケットの pack は CRuby の 2 バイトに対して koruby は 110 バイト（以前から）。
+
 ## 2026-11-23 に入れたもの: TCPSocket.new の open_timeout の併用と host / port が両方 nil
 
 `TCPSocket.new(h, p, open_timeout:, resolv_timeout:)`（connect_timeout も）は CRuby と同じ ArgumentError「Cannot specify open_timeout along with connect_timeout or resolv_timeout」。`TCPSocket.open(nil, nil)` は getaddrinfo の失敗を握りつぶして空のホストに connect していた（CRuby は Socket::ResolutionError）。test_tcp 7F 8E → 5F 8E（残りは todo の Happy Eyeballs の試験用の引数）。t/hand/tcpsocket_args_1123.rb（素・STRESS 64 / 7）。

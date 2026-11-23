@@ -578,6 +578,7 @@
   ASTroGen / runtime 共通なので全サンプルに影響）、(3) 呼ばれないメソッドの AST を作らない。（Track A 09/29〜）
 
 ## 性能
+- **optcarrot の AOT の L1d miss が YJIT の約 3 倍（user 11/23、未確認）**: saruby の調査の表（1 フレームあたり、500 フレーム − 200 フレームの差 ÷ 300、bake 済みのコード、ユーザー空間）で koruby AOT は cycles 15641K・instructions 79152K・L1d miss 126K、YJIT は 17631K・74158K・40K（L1i miss は koruby 4K・YJIT 5K）。cycles は koruby が少ないが L1d miss は 3 倍。裏を取る（sp4 で同じ測り方で取り直す、反復とばらつき）→ perf の L1d miss の番地を関数・行に引いて、どのデータ（フレームの slots・IC・オブジェクトのヘッダ・ROM 配列など）か見る → 改善を検討。（user 11/23「ひと段落したら裏を取ってから改善検討」）
 
 > 計算量のサーベイ（11/17）: 280 の操作を N と 4N で CRuby（master）と比べた（trials/2026-11-17-koruby-complexity-survey、`src/cases.rb`・`logs/survey1.tsv`、
 > 時間切れの 16 本は N/20 で `logs/survey2-scale20.tsv`、原因の見当は `logs/probe1-*.txt`）。「伸び」は t(4N)/t(N)（線形 ~4、二乗 ~16）。

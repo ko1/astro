@@ -453,9 +453,15 @@ class UNIXSocket < BasicSocket
 
   # An embedded NUL would truncate the sun_path handed to connect(2)/bind(2)
   # (CVE-2018-8779), so reject it the way CRuby's rb_get_path does.
+  # A leading NUL is Linux's abstract namespace (CRuby accepts it); #to_path / #to_str, else TypeError.
   def self.__check_path(path)
-    s = path.to_s
-    raise ArgumentError, "path name contains null byte" if s.include?("\0")
+    s = !path.is_a?(String) && path.respond_to?(:to_path) ? path.to_path : path
+    s = s.to_str if !s.is_a?(String) && s.respond_to?(:to_str)
+    unless s.is_a?(String)
+      raise TypeError, "no implicit conversion of #{s.nil? ? "nil" : s.equal?(true) ? "true" : s.equal?(false) ? "false" : s.class} into String"
+    end
+    raise ArgumentError, "path name contains null byte" if s.index("\0", 1)
+    raise ArgumentError, "too long unix socket path (#{s.bytesize}bytes given but 108bytes max)" if s.bytesize > 108
     s
   end
 
