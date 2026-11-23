@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: RbConfig::MAKEFILE_CONFIG の $(...) の形
+
+tools/make_mkmf_config.rb（make root が root/lib/ruby/<ver>/<arch>/koruby_makefile_config.rb を作る）は、koruby の CONFIG に絶対パスで入っているキーを全部 MAKEFILE_CONFIG に上書きしていたので、rubyarchdir などが展開済みのパスになり、test_rbconfig の test_archdirs / sitearchdirs / vendorarchdirs（`$(arch)` / `$(sitearch)` の形を見る）が落ちていた。prefix / exec_prefix だけ koruby のものにし、CRuby の `$(...)` の形を展開して koruby の値と一致するキーはその形のまま残す（一致しないキーだけ上書き）。展開した値は CONFIG の全キーで一致、mkmf で小さな拡張を作って読めることを確認。test_rbconfig 7 件全部通る。**root/ を作り直すまで効かない**（make root）。t/hand/rbconfig_makefile_unexpanded_1123.rb。
+
 ## 2026-11-23 に入れたもの: self が BasicObject のときの warn の uplevel
 
 prelude/exception.rb の Kernel#warn は Ruby で書いてあり、中の `caller_locations(1)` を self に対して呼んでいた。self が BasicObject（Delegator など、Kernel を dup して private メソッドを undef したもの）だと、その呼び出しが method_missing → UnboundMethod#bind_call を経由し、数える段が 3 つずれていた（SimpleDelegator#respond_to?(m, true) の「delegator does not forward private method」が delegate.rb:90 に出ていた。CRuby は呼んだ行）。`::Kernel.caller_locations(1)` を直接呼ぶ。同じ理由で lambda を `->` に。t/hand/warn_uplevel_basicobject_1123.rb（素・STRESS 64 / 7）。

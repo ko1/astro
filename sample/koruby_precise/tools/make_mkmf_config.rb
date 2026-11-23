@@ -10,10 +10,6 @@ puts <<~HEAD
     MAKEFILE_CONFIG = #{RbConfig::MAKEFILE_CONFIG.inspect}
 HEAD
 puts <<~'BODY'
-    # koruby's layout: every path koruby's own CONFIG has (prefix, *dir, *hdrdir ...)
-    CONFIG.each do |k, v|
-      MAKEFILE_CONFIG[k] = v.dup if MAKEFILE_CONFIG.key?(k) && v.is_a?(String) && v.start_with?("/")
-    end
     %w[ruby_version ruby_install_name RUBY_INSTALL_NAME RUBY_SO_NAME].each { |k| MAKEFILE_CONFIG[k] = CONFIG[k].dup }
     MAKEFILE_CONFIG["DLEXT"] = "kompat.so"             # foo.so is CRuby's, foo.ko.so koruby's native API
     # -lkoruby is root/lib/libkoruby.so: link-time stand-ins for the rb_* the koruby
@@ -58,6 +54,16 @@ puts <<~'BODY'
       deps.each {|k| conf[k] = mkconf[k].dup}
       deps.each {|k| expand(conf[k])}
       deps
+    end
+
+    # koruby's layout: every path koruby's own CONFIG has (prefix, *dir, *hdrdir ...).  A key whose
+    # CRuby $(...) form already expands to koruby's path keeps that form (test_rbconfig's archdirs check it).
+    %w[prefix exec_prefix].each { |k| MAKEFILE_CONFIG[k] = CONFIG[k].dup if CONFIG[k] }
+    CONFIG.each do |k, v|
+      next unless MAKEFILE_CONFIG.key?(k) && v.is_a?(String) && v.start_with?("/")
+      mk = MAKEFILE_CONFIG[k]
+      next if mk.include?("$(") && expand(mk.dup, MAKEFILE_CONFIG.transform_values { |x| x.is_a?(String) ? x.dup : x }) == v
+      MAKEFILE_CONFIG[k] = v.dup
     end
 
     # CRuby's CONFIG is MAKEFILE_CONFIG expanded: add the build keys koruby's table lacks
