@@ -1698,6 +1698,7 @@ module RbConfig
     "MINOR" => RUBY_VERSION.split(".")[1], "TEENY" => RUBY_VERSION.split(".")[2],
   }
   CONFIG["PATCHLEVEL"] = RUBY_PATCHLEVEL.to_s
+  CONFIG["configure_args"] = ""   # not configured: test_rbconfig shellsplits it
   CONFIG["modular_gc_dir"] = ""             # no loadable GC (CRuby's configure without --with-modular-gc)
   CONFIG["UNICODE_VERSION"] = "17.0.0"      # the tables in builtins/unicode_case.h
   CONFIG["UNICODE_EMOJI_VERSION"] = "17.0"
@@ -1855,6 +1856,43 @@ module RbConfig
   TOPDIR = nil
 
   def self.ruby; File.join(CONFIG["bindir"], CONFIG["ruby_install_name"] + CONFIG["EXEEXT"]); end
+
+  # CRuby's rbconfig.rb: $(VAR) / ${VAR} references expanded in place (`$(V:pat=sub)` too)
+  def self.expand(val, config = CONFIG)
+    newval = val.gsub(/\$\$|\$\(([^()]+)\)|\$\{([^{}]+)\}/) {
+      var = $&
+      if !(v = $1 || $2)
+        "$"
+      elsif (key = config[v = v[/\A[^:]+(?=(?::(.*?)=(.*))?\z)/]])
+        pat, sub = $1, $2
+        config[v] = false
+        config[v] = RbConfig.expand(key, config)
+        key = key.gsub(/#{Regexp.quote(pat)}(?=\s|\z)/n) { sub } if pat
+        key
+      else
+        var
+      end
+    }
+    val.replace(newval) unless newval == val
+    val
+  end
+
+  # CRuby's: set key in mkconf and recompute every conf value that (transitively) references it; the keys updated
+  def self.fire_update!(key, val, mkconf = MAKEFILE_CONFIG, conf = CONFIG)
+    return if mkconf[key] == val
+    mkconf[key] = val
+    keys = [key]
+    deps = []
+    begin
+      re = Regexp.new("\\$\\((?:%1$s)\\)|\\$\\{(?:%1$s)\\}" % keys.join("|"))
+      deps |= keys
+      keys.clear
+      mkconf.each { |k, v| keys << k if re =~ v }
+    end until keys.empty?
+    deps.each { |k| conf[k] = mkconf[k].dup }
+    deps.each { |k| expand(conf[k]) }
+    deps
+  end
 end
 
 # CRuby の rbconfig.rb はこれを **top-level** に置く。bundler の rubygems_ext.rb

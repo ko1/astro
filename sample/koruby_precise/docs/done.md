@@ -3,6 +3,11 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: RbConfig.expand / fire_update!、CONFIG["configure_args"]
+
+- **RbConfig.fire_update! が無い（CRuby の test/mkmf 17 本が読み込みで落ちる）**: test/mkmf/base.rb の 4 行目 `RbConfig.fire_update!("top_srcdir", ...)` が NoMethodError。CRuby の rbconfig.rb は fire_update!（CONFIG と MAKEFILE_CONFIG の値を書き換え、それを参照する値を作り直す）を持つ。test_rbconfig も件数の行が出ない（根は未確認）。（test-all 調べ 11/23、trials/2026-11-23-koruby-cruby-test-all）
+  → 11/23: CRuby の rbconfig.rb の RbConfig.expand と fire_update! を prelude の RbConfig に写した（MAKEFILE_CONFIG は autoload のまま、引数の既定値で触れたときに読む）。CONFIG["configure_args"] は ""（test_rbconfig が読み込みで shellsplit していた。7 件中 4 件が通る、残りは todo）。test/mkmf の 17 本はこれで先へ進むが、topdir の Makefile（CRuby のビルドの木）を読むので、インストールした CRuby でも通らない（test-all 調べの表でも CRuby 1/18）。t/hand/rbconfig_fire_update_1123.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-23 に入れたもの: define_method(:m, &:sym) のメソッドの parameters と文言
 
 `Class.new { define_method(:klass, :class.to_proc) }.instance_method(:klass).parameters` が [] だった（CRuby は Symbol#to_proc と同じ [[:req], [:rest]]、test_symbol の test_to_proc_iseq）。本体の param_info が無いので数の代わりの経路に落ちていた。引数なしで呼んだときの文言も "no receiver is available"（CRuby は "no receiver given"）。test_symbol は 1F → 0F。t/hand/define_method_symproc_params_1123.rb（素・STRESS 64 / 7）。
