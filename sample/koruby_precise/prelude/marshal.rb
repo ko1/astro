@@ -654,6 +654,10 @@ module Marshal
             "\tformat version #{MAJOR_VERSION}.#{MINOR_VERSION} required; " \
             "#{maj}.#{min} given"
     end
+    if min < MINOR_VERSION && $VERBOSE   # an older minor still loads (r_object's rb_warning)
+      warn("incompatible marshal file format (can be read)\n" \
+           "\tformat version #{MAJOR_VERSION}.#{MINOR_VERSION} required; #{maj}.#{min} given", uplevel: 1)
+    end
     _read(st)
   end
   class << self; alias restore load; end

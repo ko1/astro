@@ -63,8 +63,17 @@ class Date
 
   # ---- calendar conversions (module functions, as in the C version) -------
 
-  def self.gregorian_leap?(y) = (y % 4).zero? && (!(y % 100).zero? || (y % 400).zero?)
-  def self.julian_leap?(y) = (y % 4).zero?
+  # date_core's check_numeric: a non-Numeric argument is a TypeError naming the field
+  def self.__num!(v, what)
+    raise TypeError, "invalid #{what} (not numeric)" unless v.is_a?(Numeric)
+    v
+  end
+  private_class_method :__num!
+  def self.gregorian_leap?(y)
+    y = __num!(y, "year").floor
+    (y % 4).zero? && (!(y % 100).zero? || (y % 400).zero?)
+  end
+  def self.julian_leap?(y) = (__num!(y, "year").floor % 4).zero?
   def self.leap?(y) = gregorian_leap?(y)
 
   # Julian-vs-Gregorian tests compare a jd against the reform day; a
@@ -171,14 +180,21 @@ class Date
 
   def self.time_to_day_fraction(h, min, s) = Rational(h * 3600 + min * 60 + s, 86400)
 
+  # a non-Numeric argument is just invalid here; fractions are truncated (date_core valid_*_p)
   def self.valid_civil?(y, m, d, sg = ITALY)
-    jd = _valid_civil_jd(y, m, d, sg)
-    !jd.nil?
+    return false unless y.is_a?(Numeric) && m.is_a?(Numeric) && d.is_a?(Numeric)
+    !_valid_civil_jd(y.floor, m.floor, d.floor, sg).nil?
   end
   class << self; alias_method :valid_date?, :valid_civil?; end
 
-  def self.valid_ordinal?(y, d, sg = ITALY) = !_valid_ordinal_jd(y, d, sg).nil?
-  def self.valid_commercial?(y, w, d, sg = ITALY) = !_valid_commercial_jd(y, w, d, sg).nil?
+  def self.valid_ordinal?(y, d, sg = ITALY)
+    return false unless y.is_a?(Numeric) && d.is_a?(Numeric)
+    !_valid_ordinal_jd(y.floor, d.floor, sg).nil?
+  end
+  def self.valid_commercial?(y, w, d, sg = ITALY)
+    return false unless y.is_a?(Numeric) && w.is_a?(Numeric) && d.is_a?(Numeric)
+    !_valid_commercial_jd(y.floor, w.floor, d.floor, sg).nil?
+  end
   def self.valid_jd?(jd, sg = ITALY) = jd.is_a?(Numeric)
 
   def self._valid_civil_jd(y, m, d, sg)
@@ -256,28 +272,27 @@ class Date
   private_class_method :__trunc, :__frac_new
 
   def self.jd(jd = 0, sg = ITALY)
-    jd = jd.to_int if jd.respond_to?(:to_int) && !jd.is_a?(Integer) && !jd.is_a?(Numeric)
-    jd, fr = __trunc(jd)
+    jd, fr = __trunc(__num!(jd, "jd"))
     __frac_new(jd, fr, sg)
   end
 
   def infinite? = false   # Float::INFINITY <=> date asks it (flo_cmp), as for Date::Infinity
 
   def self.civil(y = -4712, m = 1, d = 1, sg = ITALY)
-    y, = __trunc(y); m, = __trunc(m); d, fr = __trunc(d)
+    y, = __trunc(__num!(y, "year")); m, = __trunc(__num!(m, "month")); d, fr = __trunc(__num!(d, "day"))
     jd = _valid_civil_jd(y, m, d, sg) or raise Date::Error, "invalid date"
     __frac_new(jd, fr, sg)
   end
   class << self; alias_method :new, :civil; end
 
   def self.ordinal(y = -4712, d = 1, sg = ITALY)
-    y, = __trunc(y); d, fr = __trunc(d)
+    y, = __trunc(__num!(y, "year")); d, fr = __trunc(__num!(d, "yday"))
     jd = _valid_ordinal_jd(y, d, sg) or raise Date::Error, "invalid date"
     __frac_new(jd, fr, sg)
   end
 
   def self.commercial(y = -4712, w = 1, d = 1, sg = ITALY)
-    y, = __trunc(y); w, = __trunc(w); d, fr = __trunc(d)
+    y, = __trunc(__num!(y, "year")); w, = __trunc(__num!(w, "cweek")); d, fr = __trunc(__num!(d, "cwday"))
     jd = _valid_commercial_jd(y, w, d, sg) or raise Date::Error, "invalid date"
     __frac_new(jd, fr, sg)
   end
@@ -309,6 +324,14 @@ class Date
     @of = of
     @sg = sg
     self
+  end
+
+  # d_lite_initialize_copy: a Date may take a Date only; a DateTime may take either
+  private def initialize_copy(other)
+    raise TypeError, "wrong argument type #{other.class} (expected Date)" unless other.is_a?(Date)
+    raise ArgumentError, "cannot load complex into simple" if other.is_a?(DateTime) && !is_a?(DateTime)
+    __setup(other.jd, other.instance_variable_get(:@df), other.instance_variable_get(:@sf),
+            other.instance_variable_get(:@of), other.instance_variable_get(:@sg))
   end
 
   protected def __df = @df
@@ -564,17 +587,29 @@ class Date
   end
 
   # CRuby's format: [nth, jd, df, sf, of, sg] with jd / df in UTC; the old
-  # [ajd, of, sg] / [ajd, sg] (of a fraction of a day) still loads
+  # [ajd, of, sg] (1.8 / 1.9.2) and 1.6's [jd, sg] still load
   def marshal_dump
     jd, df = __utc_jd_df
     [0, jd, df, @sf.is_a?(Rational) && @sf.denominator == 1 ? @sf.to_i : @sf, @of, start]
+  end
+
+  # Ruby 1.4〜1.8 dumped a Date with _dump (the 'u' type): the payload is a Marshal of [ajd, of, sg]
+  def self._load(s)
+    d = allocate
+    d.marshal_load(Marshal.load(s))
+    d
   end
 
   def marshal_load(a)
     raise TypeError, "expected an array" unless a.is_a?(Array)
     case a.size
     when 2, 3
-      ajd, of, sg = a.size == 2 ? [a[0], 0, a[1]] : a
+      if a.size == 2   # 1.6: [jd, sg], sg may be true / false for Gregorian / Julian
+        ajd, of, sg = a[0] - Rational(1, 2), 0, a[1]
+        sg = sg ? GREGORIAN : JULIAN unless sg.is_a?(Numeric)
+      else             # 1.8 / 1.9.2: [ajd, of, sg]
+        ajd, of, sg = a
+      end
       of = (of * 86400).round
       t = ajd + Rational(1, 2)
       jd = t.floor
@@ -586,6 +621,7 @@ class Date
     else
       raise TypeError, "invalid size"
     end
+    sg = sg.d < 0 ? -Float::INFINITY : Float::INFINITY if sg.is_a?(Date::Infinity)   # 1.8's Date::GREGORIAN
     sg = sg.to_i if sg.is_a?(Float) && sg.finite? && sg == sg.floor
     df += of
     if df >= 86400
@@ -2665,40 +2701,67 @@ end
 class DateTime < Date
   private def __default_strftime_format = "%FT%T%:z"
 
-  def self.civil(y = -4712, m = 1, d = 1, h = nil, min = nil, s = 0, of = 0, sg = ITALY)
-    if h.nil? && d.is_a?(Numeric) && !d.is_a?(Integer)
-      # `DateTime.new(y, m, d)` — with no hour given the day may carry a
-      # fraction, which becomes the time of day (the C short form).
-      h = (d - d.floor) * 24
-      d = d.floor
-    end
-    jd = _valid_civil_jd(y, m, d, sg) or raise Date::Error, "invalid date"
-    carry, df, sf = __time_parts(h || 0, min, s)
-    __new!(jd + carry, df, sf, __offset_seconds(of), sg)
+  def self.civil(y = -4712, m = 1, d = 1, h = UNSET__, min = UNSET__, s = UNSET__, of = 0, sg = ITALY)
+    __num!(y, "year"); __num!(m, "month")
+    d, h, min, s, extra = __dt_fields(d, "day", h, min, s)
+    jd = _valid_civil_jd(y.floor, m.floor, d, sg) or raise Date::Error, "invalid date"
+    __dt_new(jd, h, min, s, extra, of, sg)
   end
   class << self; alias_method :new, :civil; end
 
-  def self.jd(jd = 0, h = 0, min = nil, s = 0, of = 0, sg = ITALY)
-    if jd.is_a?(Numeric) && !jd.is_a?(Integer) && h == 0 && min.nil?   # a day fraction is the time of day
-      whole = jd.floor
-      h = (jd - whole) * 24
-      jd = whole
+  def self.jd(jd = 0, h = UNSET__, min = UNSET__, s = UNSET__, of = 0, sg = ITALY)
+    jd, h, min, s, extra = __dt_fields(jd, "jd", h, min, s)
+    __dt_new(jd, h, min, s, extra, of, sg)
+  end
+
+  def self.ordinal(y = -4712, d = 1, h = UNSET__, min = UNSET__, s = UNSET__, of = 0, sg = ITALY)
+    __num!(y, "year")
+    d, h, min, s, extra = __dt_fields(d, "yday", h, min, s)
+    jd = _valid_ordinal_jd(y.floor, d, sg) or raise Date::Error, "invalid date"
+    __dt_new(jd, h, min, s, extra, of, sg)
+  end
+
+  def self.commercial(y = -4712, w = 1, d = 1, h = UNSET__, min = UNSET__, s = UNSET__, of = 0, sg = ITALY)
+    __num!(y, "year"); __num!(w, "cweek")
+    d, h, min, s, extra = __dt_fields(d, "cwday", h, min, s)
+    jd = _valid_commercial_jd(y.floor, w.floor, d, sg) or raise Date::Error, "invalid date"
+    __dt_new(jd, h, min, s, extra, of, sg)
+  end
+
+  UNSET__ = Object.new.freeze   # an omitted argument (an explicit nil is a TypeError)
+  private_constant :UNSET__
+  # date_core: only the last given of day / hour / minute / second may carry a fraction, which
+  # becomes time (extra seconds); a fraction in an earlier one is "invalid fraction".
+  def self.__dt_fields(d, dname, h, min, s)
+    vals = [d, h, min, s]
+    names = [dname, "hour", "minute", "second"]
+    last = vals.rindex { |v| !UNSET__.equal?(v) }
+    extra = 0
+    out = vals.each_with_index.map do |v, i|
+      next 0 if UNSET__.equal?(v)
+      __num!(v, names[i])
+      next v if i == 3 && i == last     # a fractional second stays as the sub-second part
+      w, fr = __trunc(v)
+      if fr != 0
+        raise Date::Error, "invalid fraction" if i < last
+        extra = fr * [86400, 3600, 60, 1][i]
+      end
+      w
     end
-    carry, df, sf = __time_parts(h, min, s)
-    __new!(jd + carry, df, sf, __offset_seconds(of), sg)
+    out << extra
   end
-
-  def self.ordinal(y = -4712, d = 1, h = 0, min = nil, s = 0, of = 0, sg = ITALY)
-    jd = _valid_ordinal_jd(y, d, sg) or raise Date::Error, "invalid date"
+  def self.__dt_new(jd, h, min, s, extra, of, sg)
     carry, df, sf = __time_parts(h, min, s)
-    __new!(jd + carry, df, sf, __offset_seconds(of), sg)
+    if extra != 0
+      c2, x = (df + Rational(sf, 1_000_000_000) + extra).divmod(86400)
+      carry += c2
+      df = x.floor
+      sf = (x - df) * 1_000_000_000
+    end
+    __new!(jd + carry, df, sf, __offset_seconds(of, 3), sg)
   end
-
-  def self.commercial(y = -4712, w = 1, d = 1, h = 0, min = nil, s = 0, of = 0, sg = ITALY)
-    jd = _valid_commercial_jd(y, w, d, sg) or raise Date::Error, "invalid date"
-    carry, df, sf = __time_parts(h, min, s)
-    __new!(jd + carry, df, sf, __offset_seconds(of), sg)
-  end
+  private_class_method :__dt_fields, :__dt_new
+  class << self; undef_method :today; end   # DateTime.today is not defined (date_core undefs it)
 
   def self.now(sg = ITALY)
     t = Date.send(:__clock_now)
@@ -2740,17 +2803,18 @@ class DateTime < Date
 
   # Accepts a day fraction or a zone string ("+9" / "+09:00" / "Z" / "JST").
   # A numeric outside (-1, 1) is not a day fraction — CRuby answers 0 there.
-  def self.__offset_seconds(of)
+  def self.__offset_seconds(of, uplevel = 2)
     case of
     when String
       # C offset_to_sec: a string that is not a zone, or out of range, is 0
       sec = __zone_to_offset(of)
-      sec.is_a?(Integer) && sec.abs <= 86400 ? sec : 0
+      return sec if sec.is_a?(Integer) && sec.abs < 86400
     when Numeric
-      return 0 if of <= -1 || of >= 1
-      (of * 86400).round
-    else 0
+      return (of * 86400).round unless of < -1 || of > 1
+    else return 0
     end
+    warn("invalid offset is ignored", uplevel: uplevel) if $VERBOSE   # rb_warning in date_core
+    0
   end
 
   public :offset, :zone
@@ -2876,3 +2940,8 @@ class Time
   end
   def to_time = self
 end
+
+# A class's first object gets a small cell (ivars spill out of line); later ones are sized by the ivars seen.
+# Make one of each now so every Date / DateTime has the same layout (ObjectSpace.memsize_of stays put).
+Date.__send__(:__new!, 0)
+DateTime.__send__(:__new!, 0)
