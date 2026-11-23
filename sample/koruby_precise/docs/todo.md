@@ -328,10 +328,6 @@
     `-n "/#(test_remove_in_trace|test_define_method_on_exception)$/" --seed=1` の 2 本で再現し、CPU 100% で traced な C 呼び出し
     （korb_dispatch_cfunc_traced → korb_trace_rb_core_p）を回り続ける。test_remove_in_trace は hook の中で set_trace_func(nil) を
     呼ぶ。単体のスクリプトに切り出すと再現しない。（w19 / w20 10/27）
-- **大域の組み込みと特殊化された組み込みの直呼びの :c_call**: :c_call / :c_return は 10/23 に入れた（done.md）。残り: 大域の組み込み（puts・p・require など KORB_METHOD_BUILTIN）と
-  特殊化された組み込みの直呼び（Class#new の KORB_IC_NEW、演算子の node）には出ない。CRuby が Ruby で書く組み込みの中の
-  呼び出し（Integer#times の < / succ）は koruby では C なので出ない。:call / :return だけを有効にしたときは、CRuby が Ruby で
-  書く組み込みの :call が出ない（IC を外すのは C のトレースのときだけ → 11/23 に :call / :return のときも外す、done.md）。power_assert の block_test は失敗 10（値の拾い漏れ）。（10/16）
 - **外の変数を読まない proc の binding が cref を持たない**: メソッドの中の、外の変数を読まない proc の binding は cref を持たない（定義元の手がかりが proc に残らない）。（10/16）
 - **有効化した時点で走っているフレームの残りの兄弟に効かない**: 有効化した時点で走っているフレームの、同じ node_seq の残りの兄弟には効かない（ASTro は子の dispatcher を親の
   dispatch 開始時に読む）。後から dispatch される文（begin の中、呼んだメソッド）には効く。AOT では走っているフレームの

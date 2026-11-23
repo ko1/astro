@@ -8433,20 +8433,25 @@ static void korb_perf_bop_note(struct korb_vm *const vm, const korb_value klass,
     }
 }
 /* the op deopt flags, packed (korb_trace_force_ops) */
-static uint8_t korb_ops_flags_get(const struct korb_vm *const vm) {
-    return (uint8_t)(vm->ctx->basic_op_redefined | vm->ctx->strary_op_redefined << 1 | vm->ctx->value_eq_redefined << 2 |
-                     vm->ctx->eqq_redefined << 3 | vm->ctx->bang_redefined << 4 | vm->ctx->eqq_defined_any << 5);
+static uint16_t korb_ops_flags_get(const struct korb_vm *const vm) {
+    return (uint16_t)(vm->ctx->basic_op_redefined | vm->ctx->strary_op_redefined << 1 | vm->ctx->value_eq_redefined << 2 |
+                      vm->ctx->eqq_redefined << 3 | vm->ctx->bang_redefined << 4 | vm->ctx->eqq_defined_any << 5 |
+                      vm->aref_redefined << 6 | vm->arr_shl_redefined << 7 | vm->str_shl_redefined << 8 |
+                      vm->hash_aref_redefined << 9 | vm->int_aref_redefined << 10);
 }
-static void korb_ops_flags_set(struct korb_vm *const vm, const uint8_t f) {
+static void korb_ops_flags_set(struct korb_vm *const vm, const uint16_t f) {
     vm->ctx->basic_op_redefined = f & 1; vm->ctx->strary_op_redefined = (f >> 1) & 1; vm->ctx->value_eq_redefined = (f >> 2) & 1;
     vm->ctx->eqq_redefined = (f >> 3) & 1; vm->ctx->bang_redefined = (f >> 4) & 1; vm->ctx->eqq_defined_any = (f >> 5) & 1;
+    vm->aref_redefined = (f >> 6) & 1; vm->arr_shl_redefined = (f >> 7) & 1; vm->str_shl_redefined = (f >> 8) & 1;
+    vm->hash_aref_redefined = (f >> 9) & 1; vm->int_aref_redefined = (f >> 10) & 1;
 }
+#define KORB_OPS_FORCED 0x7dfu   /* every op flag but eqq_defined_any (bit 5) */
 /* While :c_call / :c_return are traced the nodes that compute an op in place must send it (CRuby fires the events) */
 void
 korb_trace_force_ops(struct korb_vm *const vm, const bool on)
 {
     if (on == vm->ops_trace_forced) return;
-    if (on) { vm->ops_trace_saved = korb_ops_flags_get(vm); korb_ops_flags_set(vm, 0x1f); }
+    if (on) { vm->ops_trace_saved = korb_ops_flags_get(vm); korb_ops_flags_set(vm, KORB_OPS_FORCED); }
     else korb_ops_flags_set(vm, vm->ops_trace_saved);
     vm->ops_trace_forced = on;
 }
@@ -8460,7 +8465,7 @@ korb_check_basic_op_redef(CTX *c, korb_value klass, uint32_t mid)
     vm->ops_trace_forced = false;
     korb_check_basic_op_redef_body(c, klass, mid);
     vm->ops_trace_saved = korb_ops_flags_get(vm);
-    korb_ops_flags_set(vm, 0x1f);
+    korb_ops_flags_set(vm, KORB_OPS_FORCED);
     vm->ops_trace_forced = true;
 }
 static void

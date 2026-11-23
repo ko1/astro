@@ -3,6 +3,14 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: 特殊化された組み込み（Array#[] / << ・Hash#[]）の :c_call
+
+- **大域の組み込みと特殊化された組み込みの直呼びの :c_call**: :c_call / :c_return は 10/23 に入れた（done.md）。残り: 大域の組み込み（puts・p・require など KORB_METHOD_BUILTIN）と
+  特殊化された組み込みの直呼び（Class#new の KORB_IC_NEW、演算子の node）には出ない。CRuby が Ruby で書く組み込みの中の
+  呼び出し（Integer#times の < / succ）は koruby では C なので出ない。:call / :return だけを有効にしたときは、CRuby が Ruby で
+  書く組み込みの :call が出ない（IC を外すのは C のトレースのときだけ → 11/23 に :call / :return のときも外す、done.md）。power_assert の block_test は失敗 10（値の拾い漏れ）。（10/16）
+  → 11/23 に確かめると、大域の組み込み（format・String・rand ほか）と `X.new` の :initialize・演算子は既に CRuby と同じ。足りなかったのは Array#[] / Array#<< / Hash#[]（String#<< も）: korb_trace_force_ops が立てる印は CTX の演算子の 5 つだけで、vm の aref / shl の印（aref・arr_shl・str_shl・hash_aref・int_aref）は立てていなかった。両方を 1 つの印の組（korb_ops_flags_get / set、16 bit）にまとめ、traced の間は全部立てる。traced の間の本当の再定義はその組の保存側に入る（`tp.enable { class Hash; def [](k) = :hm; end }` の後も :hm）。`Array(nil)` の中の nil.to_a の c_call は別項目（C のメソッドの中から呼ぶメソッド）。t/hand/trace_ccall_specialized_1123.rb（素・STRESS 64 / 7）、TracePoint の手の試験 24 本一致。
+
 ## 2026-11-23 に入れたもの: C のメソッドが投げた例外の :raise を、その C のメソッドのフレームで
 
 - **:raise の method_id と Kernel#raise の中の c_call**: C のメソッドが投げた例外の :raise は、2026-11-22 から :raise だけを追っていても出る（どの経路でも出ていなければ、捕まえた rescue 節が :rescue の前に出す。t/hand/trace_raise_from_c_1122.rb）。残り: その :raise の method_id は呼んだ側（CRuby は C のメソッド名 :fetch など）。Kernel#raise の中の c_call :exception / :initialize / :backtrace も出ない。捕まえられずに終わる C の例外の :raise も出ない。（w19 / w20 10/27）

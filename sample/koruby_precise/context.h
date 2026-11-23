@@ -1855,7 +1855,7 @@ struct korb_vm {
     bool str_shl_redefined;                                   /* String#<< reopened: node_shl stops appending in place */
     /* C calls traced: CTX's op deopt flags are forced on, their own values parked here (korb_trace_force_ops) */
     bool ops_trace_forced;
-    uint8_t ops_trace_saved;
+    uint16_t ops_trace_saved;
     bool module_in_module;   /* some module includes / prepends a module: is_a? must look through nested ones */
     /* set when Hash#[] is redefined: node_aref's Hash fast path then deopts. */
     bool hash_aref_redefined;
