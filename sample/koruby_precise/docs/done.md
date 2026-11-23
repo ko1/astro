@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: socket の errno の文言（bind / connect / sendto / send）と UDPSocket#bind / #connect の変換の順
+
+errno の文言が koruby は "Address already in use @ bind - 127.0.0.1"、CRuby（rsock_syserr_fail_host_port）は "Address already in use - bind(2) for \"127.0.0.1\" port N"。bind / connect（4 か所）/ sendto をこの形に、接続済みの send は "… - send(2)"。UDPSocket#bind / #connect はホストの #to_str を #fileno より先に（中で閉じたら IOError）。test_udp 4F → 0F、test_tcp / unix は前後で同じ。t/hand/socket_errno_host_port_1123.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-23 に入れたもの: Addrinfo の 4 つ（test_addrinfo 4F → 0F）
 
 lib/ruby/socket.rb の Addrinfo: 配列の形 `Addrinfo.new(["AF_UNIX", path])` がパスを IP の位置（3 番目）から読んでいた（socktype の既定も CRuby は SOCK_STREAM）、`Addrinfo.unix(path, :DGRAM)` が socktype を Symbol のまま持っていた、`Addrinfo.ip("…\0x")` が ArgumentError にならなかった、IP の `family_addrinfo(host, port)` が同じファミリーで引き直さず `"::1"` を通していた（CRuby は Socket::ResolutionError）。t/hand/addrinfo_unix_ip_1123.rb（素・STRESS 64 / 7）。test_unix / tcp / udp は前後で同じ。

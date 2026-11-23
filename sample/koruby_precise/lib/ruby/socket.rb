@@ -563,8 +563,10 @@ class UDPSocket < IPSocket
   end
   def family = @family
 
-  def bind(host, port) = (__sock_bind(fileno, @family, host, port); 0)
-  def connect(host, port) = (__sock_connect(fileno, @family, host, port); 0)
+  # host's #to_str before #fileno: it may close self (IOError, CRuby)
+  def bind(host, port) = (h = __host_arg(host); __sock_bind(fileno, @family, h, port); 0)
+  def connect(host, port) = (h = __host_arg(host); __sock_connect(fileno, @family, h, port); 0)
+  private def __host_arg(host) = !host.is_a?(String) && !host.nil? && host.respond_to?(:to_str) ? host.to_str : host
   # UDPSocket#send takes either (host, port) or a single packed sockaddr.
   def send(mesg, flags = 0, host = nil, port = nil)
     return super(mesg, flags, host) if port.nil?
