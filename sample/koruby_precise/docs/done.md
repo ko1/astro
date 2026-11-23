@@ -3,6 +3,11 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: lib/ruby/ の古い標準ライブラリの写しを CRuby の今の版に
+
+CRuby の test-all 調べ（trials/2026-11-23-koruby-cruby-test-all）で test_fileutils の `ln_s(relative: true)` が、シンボリックリンクのディレクトリの下で空の相対パスを作っていた。koruby は $LOAD_PATH で root/ より前に lib/ruby/ を置き、そこに初期（root/ が無かった頃）に持ち込んだ標準ライブラリの写しがある。fileutils.rb は 1.8.0 のままで、CRuby の 1.8.1 の修正（`link1 = link2 if !link2.empty? and ...`）が無かった。
+lib/ruby/ の写しのうち CRuby の lib/ に同じ名前があるもの 88 本を比べ、違う 23 本のうち持ち込みと移動の 2 回しか履歴の無い 16 本を CRuby の今の版にした（fileutils、cgi.rb、cgi/util、erb・erb/compiler・erb/util・erb/version、open3・open3/version、prettyprint、resolv、timeout、uri/generic・uri/version）。訂正: 「履歴が 2 回なら手を入れていない」は誤りで、持ち込みの時点で手を入れたものがあった（古い写しの "koruby" の注記で確かめた）。unicode_normalize/tables（Encoding::UNICODE_VERSION の門番を外していた。CRuby の版にすると gate63 で String#unicode_normalize が NameError、rubyspec 2 本と手の試験 1 本が落ちた）と optionparser（koruby の optparse を読ませる差し替え）は元に戻した。timeout（Proc の中の外の yield の回避）と erb（`def m((a, b))` の回避）は今の koruby では要らないので CRuby の版のまま。前後で CRuby の試験: test_fileutils 1F → 0F、test_erb 12F 3E → 0F 3E（残りは Ractor の分離）、test_erb_m17n 1F → 0F、resolv の test_dns 19F 1E → 0F 0E、test_resource 2F → 0F、test_open3 4F → 0F。test_erb_escape・uri・prettyprint・timeout・cgi_escape・optparse は前後とも 0F。
+
 ## 2026-11-23 に入れたもの: RbConfig.expand / fire_update!、CONFIG["configure_args"]
 
 - **RbConfig.fire_update! が無い（CRuby の test/mkmf 17 本が読み込みで落ちる）**: test/mkmf/base.rb の 4 行目 `RbConfig.fire_update!("top_srcdir", ...)` が NoMethodError。CRuby の rbconfig.rb は fire_update!（CONFIG と MAKEFILE_CONFIG の値を書き換え、それを参照する値を作り直す）を持つ。test_rbconfig も件数の行が出ない（根は未確認）。（test-all 調べ 11/23、trials/2026-11-23-koruby-cruby-test-all）

@@ -289,12 +289,11 @@ module Timeout
       state = State.instance
       state.ensure_timeout_thread_created
 
-      blk = block   # koruby: FWD 実行される Proc 内の outer-yield が未対応 → 明示 capture
       perform = Proc.new do |exc|
         request = Request.new(Thread.current, sec, exc, message)
         state.add_request(request)
         begin
-          return blk.call(sec)
+          return yield(sec)
         ensure
           request.finished
         end
