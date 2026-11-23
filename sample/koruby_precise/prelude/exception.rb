@@ -366,7 +366,7 @@ module Kernel
       # A level past the bottom of the stack keeps the "warning: " prefix but
       # names no position (CRuby).
       # `<internal:` frames (core methods written in Ruby, rubygems' require) are not counted (CRuby)
-      locs = caller_locations(1) || []
+      locs = ::Kernel.caller_locations(1) || []   # not self's: a BasicObject (Delegator) would detour via method_missing
       locs = locs.reject { |l| l.path.start_with?("<internal:") } if locs.any? { |l| l.path.start_with?("<internal:") }
       loc = locs[uplevel]
       prefix = loc ? "#{loc.path}:#{loc.lineno}: warning: " : "warning: "
@@ -380,7 +380,7 @@ module Kernel
     end
     return nil if msgs.empty?
     msg = +""
-    append = lambda do |m|                    # an Array argument prints one element per line (like puts)
+    append = ->(m) do                         # an Array argument prints one element per line (like puts)
       if m.is_a?(Array)
         m.each { |e| append.call(e) }
       else
