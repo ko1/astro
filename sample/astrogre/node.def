@@ -1765,10 +1765,11 @@ node_re_neg_lookahead(CTX * restrict c, NODE * restrict n, NODE *body, NODE *nex
 NODE_DEF
 node_re_keep(CTX * restrict c, NODE * restrict n, NODE *next)
 {
-    const size_t saved = c->caps[0].start;
+    const size_t saved = c->caps[0].start, ks = c->kept_start;
+    if (ks == SIZE_MAX) c->kept_start = saved;   /* where the match began: what CRuby's =~ answers */
     c->caps[0].start = c->pos;
     const VALUE r = EVAL_ARG(c, next);
-    if (!r) c->caps[0].start = saved;
+    if (!r) { c->caps[0].start = saved; c->kept_start = ks; }
     return r;
 }
 

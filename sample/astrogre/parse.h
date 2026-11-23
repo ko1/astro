@@ -115,6 +115,8 @@ bool astrogre_search_from(astrogre_pattern *p, const char *str, size_t len, size
 /* The search with the captures as byte offsets into starts[] / ends[] (-1: the group did not take part), n_groups + 1
  * entries of each.  1 match, 0 no match, -2 the C-stack guard cut a branch (no trustworthy answer), -5 past the timeout. */
 int astrogre_search_spans(astrogre_pattern *p, const char *str, size_t len, size_t start_from, uintptr_t floor, long *starts, long *ends);
+/* the same, and *kept = the whole match's start before a `\K` in it (-1: none) */
+int astrogre_search_spans_k(astrogre_pattern *p, const char *str, size_t len, size_t start_from, uintptr_t floor, long *starts, long *ends, long *kept);
 bool astrogre_search_from_floor(astrogre_pattern *p, const char *str, size_t len, size_t start_from, astrogre_match_t *out, uintptr_t floor);
 /* Host-supplied C-stack floor for the \g<> recursion guard (fiber-aware). */
 void astrogre_set_stack_floor(uintptr_t floor);

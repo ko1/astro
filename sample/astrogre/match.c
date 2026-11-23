@@ -160,7 +160,7 @@ static __attribute__((cold, noinline)) void agre_arm_deadline(CTX *c) {
  * group that did not take part).  *ovf: the C-stack guard cut a branch and there is no match, *tmo: that was the timeout. */
 static inline __attribute__((always_inline)) bool
 agre_search(astrogre_pattern *p, const char *str, size_t len, size_t start_from, uintptr_t floor,
-            astrogre_match_t *out, long *const ls, long *const le, bool *const ovf, bool *const tmo)
+            astrogre_match_t *out, long *const ls, long *const le, bool *const ovf, bool *const tmo, long *const kept)
 {
     const size_t ng = (size_t)p->n_groups + 1;
     const size_t csz = agre_ctx_size(ng, p->sub_chains_n != 0);
@@ -210,6 +210,7 @@ agre_search(astrogre_pattern *p, const char *str, size_t len, size_t start_from,
     cp->memo_threshold  = (size_t)len * (size_t)(p->n_branches > 0 ? p->n_branches : 1);
     cp->memo_eligible   = p->memo_eligible;
     cp->bt_next = cp->memo_threshold;   /* agre_bt_slow settles n_branches == 0 the first time */
+    cp->kept_start = SIZE_MAX;
     if (UNLIKELY(agre_timeout_ns != 0)) agre_arm_deadline(cp);   /* else deadline_ns / timed_out stay unread */
 
     bool r = (bool)EVAL(cp, p->root);
@@ -232,6 +233,7 @@ agre_search(astrogre_pattern *p, const char *str, size_t len, size_t start_from,
             if (p->sub_chains_n) memset(cp->rec, 0, ng * sizeof *cp->rec);
             cp->stack_base = alt_floor;
             cp->stack_overflow = false;
+            cp->kept_start = SIZE_MAX;
             r = agre_eval_on_alt_stack(alt, cp, p->root);
         }
     }
@@ -253,6 +255,7 @@ agre_search(astrogre_pattern *p, const char *str, size_t len, size_t start_from,
      * other branch found a match — a successful match is the truth. */
     *ovf = !r && cp->stack_overflow;
     *tmo = *ovf && agre_timeout_ns != 0 && cp->timed_out;
+    if (kept) *kept = r && cp->kept_start != SIZE_MAX ? (long)cp->kept_start : -1;
     if (r && ls) {
         for (size_t i = 0; i < ng; i++) {
             if (cp->caps[i].valid) { ls[i] = (long)cp->caps[i].start; le[i] = (long)cp->caps[i].end; }
@@ -288,14 +291,23 @@ astrogre_search_from_floor(astrogre_pattern *p, const char *str, size_t len,
                            size_t start_from, astrogre_match_t *out, uintptr_t floor)
 {
     bool ovf, tmo;
-    return agre_search(p, str, len, start_from, floor, out, NULL, NULL, &ovf, &tmo);
+    return agre_search(p, str, len, start_from, floor, out, NULL, NULL, &ovf, &tmo, NULL);
 }
 
 int
 astrogre_search_spans(astrogre_pattern *p, const char *str, size_t len, size_t start_from, uintptr_t floor, long *starts, long *ends)
 {
     bool ovf, tmo;
-    if (agre_search(p, str, len, start_from, floor, NULL, starts, ends, &ovf, &tmo)) return 1;
+    if (agre_search(p, str, len, start_from, floor, NULL, starts, ends, &ovf, &tmo, NULL)) return 1;
+    return ovf ? (tmo ? -5 : -2) : 0;
+}
+
+/* astrogre_search_spans, and *kept = the whole match's start before a `\K` in it (-1: none) — CRuby's =~ answers that */
+int
+astrogre_search_spans_k(astrogre_pattern *p, const char *str, size_t len, size_t start_from, uintptr_t floor, long *starts, long *ends, long *kept)
+{
+    bool ovf, tmo;
+    if (agre_search(p, str, len, start_from, floor, NULL, starts, ends, &ovf, &tmo, kept)) return 1;
     return ovf ? (tmo ? -5 : -2) : 0;
 }
 

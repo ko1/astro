@@ -1355,7 +1355,7 @@ static RESULT korb_re_match_set(CTX *c, korb_value *slots, korb_value re, korb_v
     RESULT rr = korb_re_run(c, slots + 2, slots[0], slots[1], 0, &m);
     if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
     if (rr.value != KORB_TRUE) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
-    const long cidx = korb_re_bchar(c->vm, VAL2STR(slots[1]), m.starts[0]);
+    const long cidx = korb_re_bchar(c->vm, VAL2STR(slots[1]), m.kept >= 0 ? m.kept : m.starts[0]);   /* =~ answers where the match began, before a \K (CRuby) */
     slots[2] = UNWRAP(korb_re_build_md(c, slots + 2, slots[1], slots[0], &m));
     korb_re_set_lastmatch(c, slots[2]);
     return RESULT_OK(LONG2FIX(cidx));

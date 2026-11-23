@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: =~ と \K の戻り値
+
+- **`"abc" =~ /b\Kc/` が 1**（koruby は 2 = $~.begin(0) を返していた）: astrogre の \K のノードが、最初の \K の前の始まりを CTX の kept_start（新しいフィールド）に残し、失敗で戻すときは元に戻す。共有の関数の形は変えず、astrogre_search_spans_k（*kept を返す）を足して regex_bridge.c から使い、koruby_re_match / korb_re_match_t の kept でkorb_re_match_set（=~・~）がそれを返す。astrogre の self-test 118 件。t/hand/regexp_keep_match_op_1123.rb。
+
 ## 2026-11-23 に入れたもの: 「respond_to? is defined here」のカテゴリ（11/22 の判断の訂正）
 
 - **訂正**: 11/22 に「respond_to? is defined here は CRuby では非推奨のカテゴリの付かない警告（Warning[:deprecated] が偽でも出る）」として korb_warn_at にしたのは誤り。CRuby はこの行も category: :deprecated で Warning.warn に渡す（上書きした Warning.warn は受け取り、既定の Warning.warn は Warning[:deprecated] が偽なら黙る）。11/22 の試験（t/hand/respond_to_one_arg_warn_1122.rb）は Warning.warn を上書きしていたので、カテゴリの差が見えなかった。11/22〜23 の koruby は、既定の Warning.warn でこの行だけを出していた。いまは category を付けて送る。t/hand/respond_to_one_arg_default_warn_1123.rb。

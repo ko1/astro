@@ -206,6 +206,7 @@ typedef struct CTX_struct {
     bool timed_out;         /* valid only while agre_timeout_ns != 0 (armed per search) */
     uint64_t deadline_ns;
     size_t bt_next;     /* backtrack_count past which agre_bt_slow runs (memo / deadline) */
+    size_t kept_start;  /* `\K`: the whole match's start before the first \K of the match (SIZE_MAX = none) */
     /* Capture state, n_groups + 1 entries.  Index 0 is the whole match. */
     struct agre_cap caps[];
 } CTX;

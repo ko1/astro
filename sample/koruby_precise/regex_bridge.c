@@ -25,6 +25,7 @@ typedef struct koruby_re_match {
     int  n_groups;                       /* capture groups excluding group 0 */
     long *starts, *ends, *heap;
     unsigned cap;
+    long kept;                           /* the whole match's start before a `\K` in it, -1 none (=~ answers it) */
 } koruby_re_match;
 
 /* ---- compiled-pattern cache (direct-mapped, source+flags keyed) ---------- */
@@ -95,7 +96,9 @@ static int kre_run(astrogre_pattern *p, const char *str, size_t slen, size_t sta
     }
     /* -2: the engine bailed on a branch at the C-stack floor and never found a match elsewhere, so the host raises
      * RegexpError rather than passing that off as "no match"; -5: past Regexp.timeout */
-    const int rc = astrogre_search_spans(p, str, slen, start, floor, out ? out->starts : NULL, out ? out->ends : NULL);
+    long kept = -1;
+    const int rc = astrogre_search_spans_k(p, str, slen, start, floor, out ? out->starts : NULL, out ? out->ends : NULL, &kept);
+    if (out) out->kept = kept;
     if (out && rc >= 0) { out->matched = rc; out->n_groups = rc ? p->n_groups : 0; }
     return rc;
 }
