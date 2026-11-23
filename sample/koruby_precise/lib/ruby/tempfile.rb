@@ -157,7 +157,7 @@ require 'tmpdir'
 class Tempfile < DelegateClass(File)
 
   # The version
-  VERSION = "0.3.1"
+  VERSION = "0.3.2"
 
   # Creates a file in the underlying file system;
   # returns a new \Tempfile object based on that file.
@@ -346,7 +346,6 @@ class Tempfile < DelegateClass(File)
   # buffer is flushed before determining the size.
   def size
     if !__getobj__.closed?
-      __getobj__.flush   # koruby's IO#size does not flush the write buffer
       __getobj__.size # File#size calls rb_io_flush_raw()
     else
       File.size(__getobj__.path)
@@ -391,7 +390,7 @@ class Tempfile < DelegateClass(File)
         $stderr.puts "removing #{@path}..." if $DEBUG
         begin
           File.unlink(@path)
-        rescue Errno::ENOENT
+        rescue Errno::ENOENT, Errno::EACCES
         end
         $stderr.puts "done" if $DEBUG
       end
