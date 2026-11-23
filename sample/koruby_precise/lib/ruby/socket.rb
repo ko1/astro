@@ -82,7 +82,9 @@ class BasicSocket < IO
     lv = Socket.__level_strict(level)
     # nil is not a value: CRuby will not guess (true/false and Integer are).
     raise TypeError, "no implicit conversion of nil into Integer" if value.nil?
-    __sock_setopt(fileno, lv, Socket.__optname(optname, lv), value)
+    nm = Socket.__optname(optname, lv)   # the conversions before #fileno: they may close self (IOError, CRuby)
+    value = value.to_str if !(String === value || Integer === value || true == value || false == value) && value.respond_to?(:to_str)
+    __sock_setopt(fileno, lv, nm, value)
     0
   end
 
@@ -409,7 +411,7 @@ class TCPServer < TCPSocket
     end
     TCPSocket.for_fd(pair[0])
   end
-  def listen(backlog) = (__sock_listen(fileno, __backlog(backlog)); 0)
+  def listen(backlog) = (bl = __backlog(backlog); __sock_listen(fileno, bl); 0)   # the conversion first: it may close self (IOError)
 
   # Like #accept, but hands back the raw descriptor.
   def sysaccept
@@ -532,7 +534,7 @@ class UNIXServer < UNIXSocket
     end
     UNIXSocket.for_fd(pair[0])
   end
-  def listen(backlog) = (__sock_listen(fileno, __backlog(backlog)); 0)
+  def listen(backlog) = (bl = __backlog(backlog); __sock_listen(fileno, bl); 0)   # the conversion first: it may close self (IOError)
 
   # Like #accept, but hands back the raw descriptor.
   def sysaccept
@@ -891,7 +893,7 @@ class Socket < BasicSocket
     __sock_connect(fileno, @family, ai.ip_address, ai.ip_port, timeout)
     0
   end
-  def listen(backlog) = (__sock_listen(fileno, __backlog(backlog)); 0)
+  def listen(backlog) = (bl = __backlog(backlog); __sock_listen(fileno, bl); 0)   # the conversion first: it may close self (IOError)
 
   def accept
     loop do

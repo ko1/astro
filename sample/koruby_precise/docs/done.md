@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: BasicSocket#listen / #setsockopt は引数の変換の後で fileno を読む
+
+引数の #to_int / #to_str の中でソケットを閉じると、CRuby は IOError（閉じたストリーム）。koruby（lib/ruby/socket.rb）は先に読んだ fileno のまま C を呼び、Errno::EBADF だった（test_basicsocket の test_listen / test_setsockopt、2F → 0F）。listen の 3 か所と setsockopt で変換を先にする。ほかの socket の試験（tcp・unix・udp・addrinfo・sockopt・nonblock・ancdata）は前後で同じ。
+
 ## 2026-11-23 に入れたもの: lib/ruby/ の古い標準ライブラリの写しを CRuby の今の版に
 
 CRuby の test-all 調べ（trials/2026-11-23-koruby-cruby-test-all）で test_fileutils の `ln_s(relative: true)` が、シンボリックリンクのディレクトリの下で空の相対パスを作っていた。koruby は $LOAD_PATH で root/ より前に lib/ruby/ を置き、そこに初期（root/ が無かった頃）に持ち込んだ標準ライブラリの写しがある。fileutils.rb は 1.8.0 のままで、CRuby の 1.8.1 の修正（`link1 = link2 if !link2.empty? and ...`）が無かった。
