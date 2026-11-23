@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: Addrinfo の 4 つ（test_addrinfo 4F → 0F）
+
+lib/ruby/socket.rb の Addrinfo: 配列の形 `Addrinfo.new(["AF_UNIX", path])` がパスを IP の位置（3 番目）から読んでいた（socktype の既定も CRuby は SOCK_STREAM）、`Addrinfo.unix(path, :DGRAM)` が socktype を Symbol のまま持っていた、`Addrinfo.ip("…\0x")` が ArgumentError にならなかった、IP の `family_addrinfo(host, port)` が同じファミリーで引き直さず `"::1"` を通していた（CRuby は Socket::ResolutionError）。t/hand/addrinfo_unix_ip_1123.rb（素・STRESS 64 / 7）。test_unix / tcp / udp は前後で同じ。
+
 ## 2026-11-23 に入れたもの: BasicSocket#listen / #setsockopt は引数の変換の後で fileno を読む
 
 引数の #to_int / #to_str の中でソケットを閉じると、CRuby は IOError（閉じたストリーム）。koruby（lib/ruby/socket.rb）は先に読んだ fileno のまま C を呼び、Errno::EBADF だった（test_basicsocket の test_listen / test_setsockopt、2F → 0F）。listen の 3 か所と setsockopt で変換を先にする。ほかの socket の試験（tcp・unix・udp・addrinfo・sockopt・nonblock・ancdata）は前後で同じ。

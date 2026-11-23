@@ -1372,6 +1372,7 @@ class Addrinfo
     if sockaddr.is_a?(Array)
       a = sockaddr
       af = Socket.__family_strict(a[0])
+      a = [a[0], 0, a[1].to_s, a[1].to_s] if af == Socket::AF_UNIX   # ["AF_UNIX", path]
       # CRuby validates the Array form up front: the literal must be of the
       # declared family (an IPv4 address under AF_INET6 is an error).
       if af == Socket::AF_INET || af == Socket::AF_INET6
@@ -1393,7 +1394,7 @@ class Addrinfo
     else
       a = Socket.__unpack(sockaddr)
     end
-    st = socktype.nil? ? 0 : Socket.__socktype_strict(socktype)
+    st = socktype.nil? ? (sockaddr.is_a?(Array) && af == Socket::AF_UNIX ? Socket::SOCK_STREAM : 0) : Socket.__socktype_strict(socktype)
     if sockaddr.is_a?(Array) && (af == Socket::AF_INET || af == Socket::AF_INET6)
       # CRuby's resolver pairs an unspecified socktype only with IPPROTO_IP/UDP
       if st == 0 && ![0, Socket::IPPROTO_UDP].include?(protocol || 0)
@@ -1425,6 +1426,7 @@ class Addrinfo
 
   # Addrinfo.ip leaves socktype/protocol unspecified (0), unlike .tcp/.udp.
   def self.ip(host)
+    raise ArgumentError, "string contains null byte" if host.is_a?(String) && host.include?("\0")
     r = getaddrinfo(host, nil, nil, Socket::SOCK_STREAM)
     raise SocketError, "getaddrinfo: no address for #{host}" if r.empty?
     a = r[0].to_a
@@ -1440,7 +1442,7 @@ class Addrinfo
   def self.udp(host, port) = getaddrinfo(host, port, nil, Socket::SOCK_DGRAM).first
 
   def self.unix(path, socktype = Socket::SOCK_STREAM)
-    __from_ary(["AF_UNIX", 0, path.to_s, path.to_s, socktype, 0])
+    __from_ary(["AF_UNIX", 0, path.to_s, path.to_s, Socket.__socktype_strict(socktype), 0])
   end
 
   def ip? = @famname == "AF_INET" || @famname == "AF_INET6"
@@ -1715,7 +1717,7 @@ class Addrinfo
       return Addrinfo.unix(args[0].to_s, @socktype == 0 ? Socket::SOCK_STREAM : @socktype)
     end
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 2)" unless args.size == 2
-    Addrinfo.__from_ary([@famname, args[1], args[0].to_s, args[0].to_s, @socktype, @protocol])
+    Addrinfo.getaddrinfo(args[0], args[1], @afamily, @socktype, @protocol).first   # this family only (CRuby: ResolutionError otherwise)
   end
   def afamily_name = @famname
 end
