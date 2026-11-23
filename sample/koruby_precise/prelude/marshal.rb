@@ -164,7 +164,7 @@ module Marshal
     when Rational                                      # 'U' user-marshal
       out << "U"; _symdump(:Rational, out, st); _dump([o.numerator, o.denominator], out, st)
     when Complex
-      out << "U"; _symdump(:Complex, out, st); _dump([o.real, o.imaginary], out, st)
+      out << "U"; _symdump(o.class.equal?(Complex) ? :Complex : o.class.name.to_sym, out, st); _dump([o.real, o.imaginary], out, st)
     else
       _raise_if_undumpable(o)
       if defined?(Data) && Data === o
@@ -1198,12 +1198,13 @@ module Marshal
     when 0x55                                            # 'U' user marshal_dump
       idx = st[:objs].size; st[:objs] << nil
       cls = _read0(st)
-      if cls == :Rational || cls == :Complex
+      csub = cls != :Complex && cls != :Rational && (k = _const(cls)).is_a?(Class) && k < Complex ? k : nil   # a Complex subclass (CRuby keeps it)
+      if cls == :Rational || cls == :Complex || csub
         data = _read(st)
         raise TypeError, "wrong argument type #{data.class} (expected Array)" unless Array === data
         raise ArgumentError, "marshaled #{cls.to_s.downcase} must have an array whose length is 2 but #{data.size}" unless data.size == 2
       end
-      obj = case cls
+      obj = csub ? Complex(data[0], data[1]).__send__(:__with_class, csub) : case cls
             when :Rational then Rational(data[0], data[1])
             when :Complex  then Complex(data[0], data[1])
             else

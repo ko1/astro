@@ -2946,6 +2946,10 @@ main(int argc, char *argv[])
         c->vm->boot_class_serial = c->vm->class_serial;
         c->vm->main_public = false;             /* a bare `public` in the prelude does not reach the script */
         korb_seed_provided_features(c, pcur);   /* CRuby-parity: fiber/pathname preload + pseudo $LOADED_FEATURES */
+        if (OPTION.no_gems) {                   /* CRuby: RbConfig / MonitorMixin come with rubygems' requires */
+            pcur[0] = c->vm->kernel_mod;
+            (void)korb_send(c, pcur + 1, korb_intern_lit(c->vm, "__korb_hide_rbconfig", 20), 0, 0);
+        }
         if (OPTION.debug) korb_const_define(c, korb_intern(c->vm, "$DEBUG", 6), KORB_TRUE);
         korb_const_define(c, korb_intern(c->vm, "$-p", 3), OPTION.loop_print ? KORB_TRUE : KORB_FALSE);   /* the switches, false unset */
         korb_const_define(c, korb_intern(c->vm, "$-l", 3), OPTION.chomp_lines ? KORB_TRUE : KORB_FALSE);

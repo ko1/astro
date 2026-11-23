@@ -1351,7 +1351,21 @@ static RESULT korb_cpx_safe_mul(CTX *c, korb_value *slots, korb_value a, korb_va
         slots[1] = UNWRAP(korb_float_new(c, slots + 2, signbit(korb_float_val(slots[1])) ? -1.0 : 1.0));
     return korb_cpx_binop(c, slots + 2, slots[0], slots[1], 2);
 }
+static void korb_klass_override_set(CTX *c, korb_value obj, korb_value cls);   /* fwd */
+korb_value korb_class_obj_of(CTX *c, korb_value self);   /* fwd */
+static korb_value korb_builtin_class_obj(const struct korb_vm *vm, enum korb_class k);   /* fwd */
+static RESULT korb_cpx_arith_body(CTX *c, korb_value *slots, korb_value l, korb_value r, int op);
+/* a Complex subclass's + - * / answer that subclass (CRuby f_complex_new2(CLASS_OF(self), ...); fix_plus / fix_mul swap) */
 RESULT korb_cpx_arith(CTX *c, korb_value *slots, korb_value l, korb_value r, int op) {
+    const korb_value z = KORB_COMPLEX_P(l) ? l : (KORB_INTEGER_P(l) && KORB_COMPLEX_P(r) && (op == 0 || op == 2)) ? r : KORB_NIL;
+    if (LIKELY(z == KORB_NIL || KORB_PLAIN_BUILTIN(z))) return korb_cpx_arith_body(c, slots, l, r, op);
+    slots[0] = korb_class_obj_of(c, z);
+    const RESULT res = korb_cpx_arith_body(c, slots + 1, l, r, op);
+    if (res.state == KORB_NORMAL && KORB_COMPLEX_P(res.value) && slots[0] != korb_builtin_class_obj(c->vm, KORB_C_COMPLEX))
+        korb_klass_override_set(c, res.value, slots[0]);
+    return res;
+}
+static RESULT korb_cpx_arith_body(CTX *c, korb_value *slots, korb_value l, korb_value r, int op) {
     korb_value lre, lim, rre, rim;
     if (UNLIKELY(!KORB_COMPLEX_P(l) && KORB_OBJECT_P(l) && !korb_cpx_parts(l, &lre, &lim) && op >= 0 && op <= 4)) {
         static const char *const opn[] = { "+", "-", "*", "/", "%" };   /* a user receiver's own operator, not Complex's */
@@ -1620,6 +1634,13 @@ static RESULT korb_m_cpx_add(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_cpx_sub(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_cpx_arith(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 1); }
 static RESULT korb_m_cpx_mul(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_cpx_arith(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 2); }
 static RESULT korb_m_cpx_div(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_cpx_arith(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 3); }
+/* Complex.convert on a subclass (prelude): the result retagged with it */
+static RESULT korb_m_cpx_with_class(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)slots;
+    const korb_value k = KORB_SLICE_GET(a, 0);
+    if (KORB_CLASS_P(k) && k != korb_builtin_class_obj(c->vm, KORB_C_COMPLEX)) korb_klass_override_set(c, KORB_REF_GET(self), k);
+    return RESULT_OK(KORB_REF_GET(self));
+}
 /* Complex#fdiv(n) → Complex(re.fdiv(n), im.fdiv(n)) with Float components. */
 
 bool
@@ -4507,7 +4528,13 @@ korb_frame_home_method_thru_eval(const CTX *const c, const korb_value *base)
     const korb_value *const lo = c->slots, *const hi = c->slots_limit;   /* a frame the EP names lives on this stack */
     for (int guard = 0; guard < 16; guard++) {
         const korb_value id = korb_id_get(base);
-        if (!((id & 7u) == KORB_FID_MAIN && KORB_FID_EVAL_P(id))) return korb_frame_home_method(vm, base);
+        if ((id & 7u) == KORB_FID_BLOCK) {           /* a define_method body (or a block in one) runs as that method (CRuby) */
+            const struct korb_method *const dm = c->dm_entry;
+            if (dm != NULL && KORB_PROC_P(dm->dm_proc) && VAL2PROC(dm->dm_proc)->iseq == (const struct Node *)(uintptr_t)(id & ~(korb_value)7u))
+                return dm;
+            const struct korb_method *const hm = korb_frame_home_method(vm, base);
+            if (hm != NULL || dm == NULL) return hm;
+        } else if (!((id & 7u) == KORB_FID_MAIN && KORB_FID_EVAL_P(id))) return korb_frame_home_method(vm, base);
         korb_value nh = korb_ep_get(base);
         if (nh != 0 && (nh & 7u) == 0 && KORB_ENV_P(nh) && !VAL2ENV(nh)->closed && VAL2ENV(nh)->loc == base)
             nh = VAL2ENV(nh)->prev;                  /* the frame's own env: its prev is the outer level */
@@ -19661,6 +19688,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_COMPLEX, "*", korb_m_cpx_mul, 1);
     korb_def_cmethod(c, KORB_C_COMPLEX, "/", korb_m_cpx_div, 1);
     korb_def_cmethod(c, KORB_C_COMPLEX, "quo", korb_m_cpx_div, 1);
+    korb_def_cmethod(c, KORB_C_COMPLEX, "__with_class", korb_m_cpx_with_class, 1);
     korb_def_cmethod(c, KORB_C_COMPLEX, "<=>", korb_m_cpx_cmp, 1);
     korb_def_cmethod(c, KORB_C_COMPLEX, "**", korb_m_cpx_pow, 1);
     korb_def_cmethod(c, KORB_C_COMPLEX, "eql?", korb_m_cpx_eql, 1);
@@ -22178,6 +22206,7 @@ korb_bi_require_impl(CTX *c, korb_value *slots, korb_slice args)
             if (strcmp(namebuf, provided[i]) == 0 || (strncmp(namebuf, provided[i], strlen(provided[i])) == 0 &&
                                                        (strcmp(namebuf + strlen(provided[i]), ".so") == 0 ||
                                                         strcmp(namebuf + strlen(provided[i]), ".rb") == 0))) {
+                if (i == 1 && strcmp(namebuf, "monitor.so") != 0 && korb_const_get(c->vm, korb_intern_lit(c->vm, "MonitorMixin", 12)) == KORB_NIL) break;   /* --disable-gems: "monitor" reads lib/monitor.rb (monitor.so is there) */
                 char so[64];
                 snprintf(so, sizeof so, "%s.so", provided[i]);
                 if (korb_feature_loaded_p(c, so) || korb_feature_basename_loaded_p(c, so)) return RESULT_OK(KORB_FALSE);
@@ -22298,6 +22327,10 @@ korb_bi_require_impl(CTX *c, korb_value *slots, korb_slice args)
         if (strcmp(stem, builtin_features[i]) == 0) {                 /* built-in: load-once contract by feature name */
             if (korb_feature_basename_loaded_p(c, stem)) return RESULT_OK(KORB_FALSE);
             (void)korb_mark_loaded(c->vm, stem);
+            if (strcmp(stem, "rbconfig") == 0) {            /* --disable-gems kept RbConfig aside until now */
+                slots[0] = c->vm->kernel_mod;
+                CHECK(korb_send(c, slots + 1, korb_intern_lit(c->vm, "__korb_feature_rbconfig", 23), 0, 0));
+            }
             char fpath[1024];                             /* rbconfig: CRuby lists <rubyarchdir>/rbconfig.rb */
             korb_loaded_features_push(c, slots, korb_builtin_feature_path(c, stem, fpath, sizeof fpath));
             if (strcmp(stem, "stringio") == 0) {            /* the prelude's StringIO becomes a constant now (CRuby) */

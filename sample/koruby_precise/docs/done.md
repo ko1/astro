@@ -3,6 +3,18 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: --disable-gems の起動で RbConfig / CROSS_COMPILING / MonitorMixin を出さない
+
+CRuby は rubygems の require で入るので、--disable-gems では require するまで無い。koruby は prelude で定義済みだった。main.c が --disable-gems のとき（provided features を積んだ後）prelude の Kernel#__korb_hide_rbconfig で RbConfig と CROSS_COMPILING を脇へ置き、MonitorMixin の autoload を外す。`require "rbconfig"`（組み込みの feature）が戻す（StringIO と同じ形）。`require "monitor"` は MonitorMixin が無ければ「最初からある」扱いをやめて lib/monitor.rb を読む（CRuby は true）。手の試験 disable_gems_rbconfig_1123.rb（子プロセスで比べる）が CRuby と一致（素・STRESS 64 / 7）。
+
+## 2026-11-23 に入れたもの: Complex の子クラスを演算・convert・Marshal で保つ
+
+`ComplexSub.__send__(:convert, 1)` が Complex を返し、`c + 1` なども子クラスを保たなかった（test_complex の test_compsub、10/17〜）。korb_cpx_arith の入り口で、受け手（Integer の + / * は右の Complex。CRuby の fix_plus の入れ替え）が子クラスなら結果をそのクラスにする（素の Complex はフラグ 1 つ見るだけ）。convert は Complex(...) を子クラスに付け替え、Marshal は子クラスの名前で書き、読むときその名前のクラスで作る。手の試験 complex_subclass_1123.rb が CRuby と一致（素・STRESS 64 / 7）。
+
+## 2026-11-23 に入れたもの: define_method の本体の TracePoint の method_id
+
+- **define_method のメソッドの b_call / b_return / :line の method_id / defined_class**（10/25 から nil）: 本体のブロックの identity はブロックの入り口で、書かれた所（クラス本体）のメソッドを引いていた。korb_frame_home_method_thru_eval は、いま走っている define_method（c->dm_entry）の Proc の iseq がそのブロックならそのメソッドを返し、ほかのブロックで持ち主が無ければ EP をたどる（本体の中の入れ子のブロックも同じメソッド、外から渡されて中で呼ばれたブロックは書いた所のもの）。t/hand/trace_define_method_id_1123.rb。
+
 ## 2026-11-23 に入れたもの: Symbol#to_proc 経由の Kernel#eval が呼んだ側のローカル変数を見る
 
 - **`d = 5; :send.to_proc.call(self, :eval, "d")` が 5**（11/15 から NameError）: binding なしで C のメソッドだけを経て来た eval（korb_bi_eval_body）は、link をたどって呼んだ側のフレームを引くが、Symbol の proc の経路では Proc#call の C のフレーム（KORB_FID_CFUNC、ローカル変数が無い）を呼んだ側と取り違えていた。引いたフレームが FID_CFUNC なら、その link からたどり直す。TRICK 2015 の shinh（`->(&_){ _[_, "eval", …] }[&:send]`）が CRuby と同じ出力になった（master の koruby は違う）。t/hand/symproc_eval_caller_locals_1123.rb。（途中の誤り: 最初は link の FORWARD をたどらないのが原因と考えて直したが効かず、link の値を出して FID_CFUNC のフレームだと分かった。）

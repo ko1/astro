@@ -192,9 +192,7 @@
     Hash#filter の Enumerator が :select と名乗る（cfunc から呼ばれた名前が取れない。select と同じ入口であることは rubyspec が要求）。（test/ruby 10/17〜）
 - **Enumerator::Lazy#inspect の残り（to_enum(:take_while / :drop_while)）**: `lazy.to_enum(:take_while)` の inspect が CRuby は `#<Enumerator::Lazy: #<Enumerator::Lazy: 1..5>:_enumerable_take_while>`、koruby は Generator の形。11/22 に確かめると `each_char.lazy`・with_index・zip・flat_map.uniq の inspect は CRuby と同じ。値の差（yielder が返る）は 11/22 に直した（done.md）。（10/20）
 - **ブロックなしの Array#reverse_each / each_with_index / each_slice がその時点の要素の写しの Enumerator を返す**: 11/23: each_with_index と each_slice も写し（`a.each_with_index` の後の `a << 4` が出ない）。Enumerator の values を読む所は enumerator.c だけで 25 か所（each / to_a / size / next / peek / rewind / with_index / take…）あり、一部だけ作り直すと食い違いが増えるので、作り直す入り口を 1 つに集めてからにする。以前の記述: 11/22 に確かめると Hash#each / each_key / each_pair / each_value は直っていた（後で足したキーが to_a / size に出る）。残りは Array#reverse_each: 後で `<<` した要素が出ない。`__to_enum_sized`（each を呼び直すジェネレータ）にすると正しいが、手元で `a.reverse_each.map { }` 10 万回が 0.57 → 1.09 s（CRuby 0.88）、`.next` が 0.45 → 4.43 s（sys 3.40 s、Fiber のスタック）になったので戻した。C の配列の Enumerator に元の配列と演算を持たせ、反復を始めるたび（each / size / rewind）に作り直す形が要る。StopIteration#cause は 11/21 に直した。（test/ruby 10/17〜）
-- **--disable-gems の起動で RbConfig などが定義されている**: --disable-gems の起動で RbConfig・CROSS_COMPILING・MonitorMixin が定義されている（CRuby は require するまで無い）。
   RbConfig は prelude（system.rb）で、prelude の中でも使っているので移すなら使う側も見直す。（test/ruby 10/17〜）
-- **Complex の子クラスが演算で保たれない**: Complex の子クラス: `ComplexSub.__send__(:convert, 1)` が Complex を返し、演算も子クラスを保たない（test_complex の test_compsub）。（test/ruby 10/17〜）
 - **`[buf].pack("p")` のアドレスが buffer: への書き込みの後で変わる**: `[buf].pack("p")` のアドレスが、buffer: への書き込みの後で変わる（test_pack の test_pack_with_buffer）。（test/ruby 10/17〜）
 - **Hash の探索で hash が等しいとき CRuby は探す側の eql? を呼ぶ**: Hash の探索で `hash` が等しいとき、CRuby は探す側の `eql?` を呼ぶ（`{M[] => 1}.key?([])` は `[].eql?(M[])` で true。M は Array の子で `hash` と `eql?` を定義）。koruby は 2 つの向きとも false で、`M#eql?` も呼ばない（2026-11-17、手で確かめた 1 例だけ）。11/21 調べ: 今は `{[] => 1}.key?(M[])` は CRuby と同じく false、`{M[] => 1}.key?([])` だけが違う。探す側が素の Array なので korb_hash_find_ctx_h は C の探索（korb_hash_find）に行き、入っている M[] の #hash / #eql? を尋ねない。小さい Hash にも「利用者の #hash を持つキーが入っている」印が要る（khints は大きい Hash だけ）。
   hand/builtin_subclass_hash_eql_caseeq の 7 行目（`{M.new([]) => 1}.key?([])`、期待 false）が、統合ブランチを master に merge した試しの STRESS=64+PURGE のゲートで 1 回だけ違った。STRESS ありで直接 90 回・ハーネスで 10 回流しても再現しない。この経路との関係は未確認。（test/ruby 10/17〜）
@@ -310,14 +308,12 @@
 > （共有ランタイム、既定 NULL）が TracePoint の文の記録（いま走っているユーザコードの文とそのフレーム）から位置を取り、
 > 弱い表 alloc_tab（GC の移動に追従）に入れる。無効時の速い経路は不変。
 
-- **define_method のメソッドの b_call / b_return の method_id が nil**: define_method のメソッドの b_call / b_return の method_id が nil（CRuby は :bm）。block の frame から定義したメソッドを引けない。（10/25、power_assert）
 - **C メソッドの中から呼ぶメソッドの c_call が出ない**: `Array(nil)` の中の `nil.to_a`、`1 == :b` の中の `Symbol#==` のように、C メソッドの中から呼ぶメソッドの c_call が出ない。（10/25、power_assert）
 - **eval の中で作った Proc の #binding に、その eval で初めて代入した局所変数が出ない**: eval(str) の中で作った Proc の #binding に、その eval の中で初めて代入した局所変数が出ない（外の binding の変数は出る）。（10/25、power_assert）
 - **c_like のメソッド: Enumerator の fiber の中の c_call :each が出ない**: CRuby で C の method を prelude の Ruby で書いたもの（c_like。Enumerator#next など）の c_call / c_return は 10/28 から
   korb_dispatch_method の ISEQ の枝で出す（:c_call を追う間は KORB_TRACE_C_KIND_P が c_like をキャッシュから外す）。CRuby が
   Enumerator の fiber の中で出す `c_call :each`（path が空）はまだ出ない。（10/25、power_assert）
 - **binding.eval の中の例外の backtrace**: `b = binding`（1 行目）… `b.eval("raise")`（3 行目）の backtrace が、CRuby は「(eval at f:3):1」と 'Binding#eval' の 3 段、koruby は「(eval at f:1):1」と 'Kernel#eval'（11/22 までは 'Kernel.eval'）の 4 段。koruby の Binding#eval は prelude の Ruby（__keval = Kernel#eval を自分を受け手に呼ぶ）で、その段と、eval の場所が binding を取った行になる。（11/22）
-- **test_settracefunc を 1 ファイルで流すと止まる / 途中で抜ける**: 11/22 に tool/test/runner.rb で test/ruby/test_settracefunc.rb を koruby（master c556436f3）で流すと、--seed=1〜3 は 120 秒で止まり（8〜9 行の出力のまま）、--seed=4 は test_target_different_bmethod_same_iseq の失敗が試験の外へ漏れて runner ごと終わる。どの試験で止まるかは未調査。（11/22）
 - **String.new / Class.new の c_call と owner**: CRuby の String.new / Class.new は特異クラスの C のメソッド（owner #<Class:String> / #<Class:Class>）で、c_call :new と中の c_call :initialize が出る。koruby は汎用の Class#new（owner Class）で、TracePoint の c_call / c_return が 1 つも出ない（Object.new と利用者のクラスの .new は出る）。（11/23）
 - **Ruby で書かれた組み込みの :call / :return が :c_call も追うときだけ出る**: CRuby が Ruby で書いている組み込み（Integer#times など、korb_trace_rb_core の表）の :call / :return を、koruby は
   :c_call / :c_return も追っているときだけ出す（C のメソッドの呼び出しを traced な経路に回すのがそのときだけ）。
@@ -333,7 +329,7 @@
   （`eval("items = [1]\n->() { items }", binding).binding.local_variables` が CRuby は [:items, :b, :l, …]、koruby は [:items]。
   env の無い binding の名前は eval のフレームの自前の局所変数として写すので、外の段へ鎖が続かない）。（w19 / w20 10/27）
 - **:raise の method_id と Kernel#raise の中の c_call**: C のメソッドが投げた例外の :raise は、2026-11-22 から :raise だけを追っていても出る（どの経路でも出ていなければ、捕まえた rescue 節が :rescue の前に出す。t/hand/trace_raise_from_c_1122.rb）。残り: その :raise の method_id は呼んだ側（CRuby は C のメソッド名 :fetch など）。Kernel#raise の中の c_call :exception / :initialize / :backtrace も出ない。捕まえられずに終わる C の例外の :raise も出ない。（w19 / w20 10/27）
-- **test_settracefunc がシードによってファイルごと止まる**: `tool/test/runner.rb test/ruby/test_settracefunc.rb --seed=N` で、N=1, 2, 4, 63517 は途中で AssertionFailedError（[Bug #18031] のテストの
+- **test_settracefunc がシードによってファイルごと止まる**: 11/22 にも確かめた（master c556436f3 と dev の両方で、--seed=1〜3 は 120 秒で 8〜9 行のまま止まり、--seed=4 は test_target_different_bmethod_same_iseq の失敗が runner の外へ漏れて終わる）。 `tool/test/runner.rb test/ruby/test_settracefunc.rb --seed=N` で、N=1, 2, 4, 63517 は途中で AssertionFailedError（[Bug #18031] のテストの
   `<[:tp2, :tp1]> expected but was <[]>`）が run_test の外に抜けて止まる。N=3 は最後まで走る（39 failures）。整理前の 3f1da1d1 でも同じ。
   test/ruby の一括では、通るシードに当たったときだけ数が出る（38 / 39 の差もシード次第）。（10/24）
   - 10/28: test_settracefunc を流すと test_thread_trace の AssertionFailedError が runner の rescue を抜けてファイルごと止まることがある

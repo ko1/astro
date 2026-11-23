@@ -534,9 +534,11 @@ end
 class Complex
   def self.convert(*a)
     raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 1..2)" unless (1..2).cover?(a.size)
-    Complex(*a)
+    r = Complex(*a)
+    equal?(Complex) || !r.is_a?(Complex) ? r : r.__send__(:__with_class, self)
   end
   private_class_method :convert
+  private :__with_class
 end
 class Rational
   def self.convert(*a)

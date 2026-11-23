@@ -1861,6 +1861,24 @@ end
 # が `CROSS_COMPILING || RUBY_PLATFORM` と裸で参照するので、無いと gem の解決が
 # NameError で止まる (i18n のテストが全滅していた)。
 CROSS_COMPILING = nil unless defined?(CROSS_COMPILING)
+# --disable-gems (main.c): RbConfig / CROSS_COMPILING / MonitorMixin are not there until required (CRuby)
+module Kernel
+  private def __korb_hide_rbconfig
+    Kernel.instance_variable_set(:@__korb_rbconfig, [RbConfig, CROSS_COMPILING])
+    Object.__send__(:remove_const, :RbConfig)
+    Object.__send__(:remove_const, :CROSS_COMPILING)
+    Object.__send__(:remove_const, :MonitorMixin) if Object.autoload?(:MonitorMixin)
+    nil
+  end
+  private def __korb_feature_rbconfig
+    rc, cc = Kernel.instance_variable_get(:@__korb_rbconfig)
+    return nil unless rc
+    Kernel.remove_instance_variable(:@__korb_rbconfig)
+    Object.const_set(:RbConfig, rc)
+    Object.const_set(:CROSS_COMPILING, cc)
+    nil
+  end
+end
 
 # at_exit: register a block to run (in reverse order) when the program ends.  The
 # C main loop drains $__at_exit after the top-level program returns.
