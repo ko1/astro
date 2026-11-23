@@ -978,6 +978,7 @@ void   korb_hide_main_only_methods(struct korb_vm *vm);   /* after Object.__korb
 RESULT korb_raise_frozen_at(CTX *c, korb_value *slots, korb_value v, uint32_t line);
 RESULT korb_unchill(CTX *c, korb_value *slots, korb_value v);   /* chilled String: warn once, drop the mark, allow the mutation */
 RESULT korb_check_def_frozen(CTX *c, korb_value *slots, korb_value definee);   /* def on a frozen class / singleton-of-frozen-obj → FrozenError */
+RESULT korb_check_def_frozen_at(CTX *c, korb_value *slots, korb_value definee, uint32_t line);   /* the same, raised at `line` (0: the current statement) */
 /* The genuinely-frozen path stays a plain tail return, so the guard's shape is
  * unchanged for it.  Only a CHILLED String (a Ruby 3.4 literal) takes the second
  * bit test and the warn-then-continue call — and that happens once per object,
@@ -1058,6 +1059,11 @@ bool korb_get_srcloc(struct korb_vm *vm, const struct Node *node, uint32_t *file
 static inline uint32_t korb_body_line(struct korb_vm *const vm, const struct Node *const body) {
     uint32_t f = 0, l = 0;
     return korb_get_srcloc(vm, body, &f, &l) ? l : 0;
+}
+/* the def's line from its body, or its entry (an empty body `def m; end` has none of its own) */
+static inline uint32_t korb_def_line(struct korb_vm *const vm, const struct Node *const body, const struct Node *const entry) {
+    const uint32_t l = korb_body_line(vm, body);
+    return l ? l : korb_body_line(vm, entry);
 }
 /* Ruby 4.1 #source_range: the extent of a def/block/lambda node (see korb_srcrange). */
 void korb_reg_srcrange(struct korb_vm *vm, struct Node *node, uint32_t start_col, uint32_t end_line, uint32_t end_col);

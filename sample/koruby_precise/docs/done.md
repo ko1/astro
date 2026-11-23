@@ -3,6 +3,18 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: 凍ったものへの def の例外の行
+
+- **`def frozen.m`・凍ったクラスの中の def・instance_eval の中の def の FrozenError / TypeError（can't define singleton）が def の行に**: 行 0 で raise していたので、文の位置が入っていない所（endless の def、ブロックの中、eval の中）で「f.rb:in」になっていた。korb_def_line（本体の行、空の本体なら entry の行）を渡し、korb_check_def_frozen_at を足した。t/hand/def_frozen_line_1123.rb。
+
+## 2026-11-23 に入れたもの: spawn が O_NONBLOCK を外した fd の記録
+
+- **spawn に渡したパイプのその後の read_nonblock が止まった**（todo の「表に出る差は fcntl で読んだときだけ」は誤りだった）: spawn の子は渡された fd の O_NONBLOCK を外す（親と同じ開いたファイル）が、親の IO の rep->nonblk は 1 のままで、read_nonblock は付け直さずに read してプロセスごと止まり、ふつうの読み出しも「非ブロックだから EAGAIN を待つ」つもりで read を直に呼んでいた。spawn の前に、渡す fd の IO の記録を戻す（korb_io_nonblk_forget）。t/hand/spawn_clears_nonblock_1123.rb（master の koruby は止まる）。
+
+## 2026-11-23 に入れたもの: signalfd を起動時に開く
+
+- **signalfd を起動時に開く**（korb_signal_arm_init → korb_signal_open_fd、番号は 100 以上）: 最初の子プロセスの待ち・trap で開いていたので、tool/test の fd 漏れの検査がその試験で「Leaked file descriptor: … [signalfd]」を出していた（test_fiber・test_io）。signalfd は止めた（blocked）シグナルしか読まないので、早く開いても振る舞いは変わらない。t/hand/signalfd_at_boot_1123.rb。test_io の reopen(path, autoclose: false) が残す fd は別の項目（todo）。
+
 ## 2026-11-23 に入れたもの: =~ と \K の戻り値
 
 - **`"abc" =~ /b\Kc/` が 1**（koruby は 2 = $~.begin(0) を返していた）: astrogre の \K のノードが、最初の \K の前の始まりを CTX の kept_start（新しいフィールド）に残し、失敗で戻すときは元に戻す。共有の関数の形は変えず、astrogre_search_spans_k（*kept を返す）を足して regex_bridge.c から使い、koruby_re_match / korb_re_match_t の kept でkorb_re_match_set（=~・~）がそれを返す。astrogre の self-test 118 件。t/hand/regexp_keep_match_op_1123.rb。

@@ -75,7 +75,6 @@
   ArgumentError（字面のブロックかが分からない、lambda(&b) と同じ根）、`recv = self; recv.using` の NoMethodError（private の
   判定が値で self を見る、test_method の test_visibility と同じ根）、"1" >= "2" で Comparable の中の <=> に精製が効いてしまう
   （builtin_method_no_local_rebinding）、精製されたモジュールのメソッドからの super の禁止（Bug #22071）。（test/ruby 10/17〜）
-- **凍ったオブジェクトへの特異メソッドの定義の FrozenError の行が 0**: `r = (1..3); def r.===(x) = true` の FrozenError の位置が CRuby は定義の行、koruby は `:0`。（11/22）
 - **zsuper（`public :a` の可視性の写し）の再解決**: zsuper（`public :a` で作る可視性の写し）の再解決（test_refinement 9 件・test_method の zsuper_method_removed 系）: 親での再定義は
   korb_vis_clone_refresh で写すが、remove_method・include・prepend で親側が変わったのは追わない。（test/ruby 10/17〜）
   - refine の中の `public :m` が ZSUPER エントリにならない: refine の中の `public :m`（継承した private メソッドの可視性だけを変える）は CRuby では ZSUPER エントリで、呼ぶたびに
@@ -195,7 +194,7 @@
     （st 表）と同じく次の削除で FrozenError。delete_if 中の `h.size` は CRuby では減っていくが koruby は最後に詰めるので減らない。
     Hash#filter の Enumerator が :select と名乗る（cfunc から呼ばれた名前が取れない。select と同じ入口であることは rubyspec が要求）。（test/ruby 10/17〜）
 - **Enumerator::Lazy#inspect の残り（to_enum(:take_while / :drop_while)）**: `lazy.to_enum(:take_while)` の inspect が CRuby は `#<Enumerator::Lazy: #<Enumerator::Lazy: 1..5>:_enumerable_take_while>`、koruby は Generator の形。11/22 に確かめると `each_char.lazy`・with_index・zip・flat_map.uniq の inspect は CRuby と同じ。値の差（yielder が返る）は 11/22 に直した（done.md）。（10/20）
-- **ブロックなしの Array#reverse_each がその時点の要素の写しの Enumerator を返す**: 11/22 に確かめると Hash#each / each_key / each_pair / each_value は直っていた（後で足したキーが to_a / size に出る）。残りは Array#reverse_each: 後で `<<` した要素が出ない。`__to_enum_sized`（each を呼び直すジェネレータ）にすると正しいが、手元で `a.reverse_each.map { }` 10 万回が 0.57 → 1.09 s（CRuby 0.88）、`.next` が 0.45 → 4.43 s（sys 3.40 s、Fiber のスタック）になったので戻した。C の配列の Enumerator に元の配列と演算を持たせ、反復を始めるたび（each / size / rewind）に作り直す形が要る。StopIteration#cause は 11/21 に直した。（test/ruby 10/17〜）
+- **ブロックなしの Array#reverse_each / each_with_index / each_slice がその時点の要素の写しの Enumerator を返す**: 11/23: each_with_index と each_slice も写し（`a.each_with_index` の後の `a << 4` が出ない）。Enumerator の values を読む所は enumerator.c だけで 25 か所（each / to_a / size / next / peek / rewind / with_index / take…）あり、一部だけ作り直すと食い違いが増えるので、作り直す入り口を 1 つに集めてからにする。以前の記述: 11/22 に確かめると Hash#each / each_key / each_pair / each_value は直っていた（後で足したキーが to_a / size に出る）。残りは Array#reverse_each: 後で `<<` した要素が出ない。`__to_enum_sized`（each を呼び直すジェネレータ）にすると正しいが、手元で `a.reverse_each.map { }` 10 万回が 0.57 → 1.09 s（CRuby 0.88）、`.next` が 0.45 → 4.43 s（sys 3.40 s、Fiber のスタック）になったので戻した。C の配列の Enumerator に元の配列と演算を持たせ、反復を始めるたび（each / size / rewind）に作り直す形が要る。StopIteration#cause は 11/21 に直した。（test/ruby 10/17〜）
 - **--disable-gems の起動で RbConfig などが定義されている**: --disable-gems の起動で RbConfig・CROSS_COMPILING・MonitorMixin が定義されている（CRuby は require するまで無い）。
   RbConfig は prelude（system.rb）で、prelude の中でも使っているので移すなら使う側も見直す。（test/ruby 10/17〜）
 - **Complex の子クラスが演算で保たれない**: Complex の子クラス: `ComplexSub.__send__(:convert, 1)` が Complex を返し、演算も子クラスを保たない（test_complex の test_compsub）。（test/ruby 10/17〜）
@@ -501,13 +500,7 @@
   あとで走る Tempfile の finalizer（Ruby の proc）が close(4) で self-pipe の書き口を閉じる。テストの側の二重所有で、
   当たるかは GC と finalizer の時機による。CRuby は毎 test 後に GC.start を挟んでも当たらない（GC.start が finalizer まで
   走らせるからか、未確認）。test_0006 と test_0020 の 2 本だけで 3 回とも再現する。（w19 / w20 10/27）
-- **spawn で O_NONBLOCK を外したパイプに CRuby は付け直す**: StringIO#read_nonblock / IO#read_nonblock の後、spawn で O_NONBLOCK を外したパイプに CRuby はまた O_NONBLOCK を付ける
-  （koruby は付けない。表に出る差は fcntl で読んだときだけ）。（w19 / w20 10/27）
-- **子プロセスを待つ signalfd が test の「漏れた fd」に出る**: 最初の子プロセスを待つときに signalfd を作るので、tool/test の fd 漏れ検査がその test で `[signalfd]` を報告する
-  （失敗にはならない）。起動時に作るか、CRuby の timer thread の fd と同じく検査対象から外れる番号に置く。（10/20。11/22 に test_fiber でも「Leaked file descriptor: …: 100 … [signalfd]」）
-  - test_io のリーク検査が警告する fd（signalfd と reopen）: test_io のリーク検査が koruby だけ警告する fd: 遅延で作る signalfd（fd 100、test_sysread_with_not_empty_buffer の後）と、
-    `reopen(path, autoclose: false)` が残す元の fd（test_reopen_opt）。失敗にはならないが、後続テストの ObjectSpace 走査を誘発する
-    （その走査で `closed?` を undef した IO の inspect が落ちていた。2026-10-19 に inspect / autoclose? を C の closed? に固定して修正）。（test/ruby 10/17〜）
+- **reopen(path, autoclose: false) が残す元の fd が test_io の fd 漏れの検査に出る**: test_io の test_reopen_opt で、`reopen(path, autoclose: false)` が残す元の fd をtool/test の fd 漏れの検査が koruby だけ警告する（失敗にはならないが、後続の試験の ObjectSpace 走査を誘発する）。（10/20、11/23 に signalfd の分と分けた）
 - **Thread.handle_interrupt の :on_blocking と IO の書き出しの配送点**: Thread.handle_interrupt の :on_blocking と、IO への書き出しを配送点にすること（test_thread 2 件）。（10/20）
 - **test_io の残り（10/18）**: test_io の残り（10/18、268 件中 3F/5E。うち 2E は CRuby も落ちる -test-/file 拡張）: IO の finalizer が無い（GC で回収された
   IO が fd を閉じない、test_autoclose_true_closed_by_finalizer）。`$stdout` が 1 引数の #write しか持たないときの

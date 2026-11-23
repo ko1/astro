@@ -244,6 +244,14 @@ static RESULT korb_io_raise_closed(CTX *c, korb_value *slots, const korb_value s
  * thread in the process.  Only for descriptors koruby owns both ends of the
  * policy for (pipes, sockets) — a shared std stream keeps kernel blocking, since
  * O_NONBLOCK there is visible to whatever else holds the same open file. */
+/* `fd`'s open file lost O_NONBLOCK behind our back (a spawned child is handed it blocking): every IO on it reads and
+ * writes as a blocking one again (wait, then the call) until something sets it back — read_nonblock does */
+static void korb_io_nonblk_forget(struct korb_vm *const vm, const int fd) {
+    for (uint32_t i = 0; i < vm->io_cnt; i++) {
+        KorbIORep *const rep = vm->io_reps[i];
+        if (rep != NULL && rep->fd == fd) rep->nonblk = 0;
+    }
+}
 static void korb_io_set_nonblock(KorbIORep *const rep) {
     if (!rep || rep->fd < 0) return;
     const int fl = fcntl(rep->fd, F_GETFL);

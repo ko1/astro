@@ -2125,7 +2125,7 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
         }
     }
     if (UNLIKELY(!KORB_CLASS_P(definee) && c->def_definee != KORB_NIL))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "can't define singleton");   /* instance_eval on a value with no singleton */
+        return korb_raise(c, slots, KORB_E_TYPE, korb_def_line(c->vm, body, entry), "can't define singleton");   /* instance_eval on a value with no singleton */
     /* A def with no class to define in is an Object method: private as written for main, public after a bare
      * `public`, nested in a method body, or in a block run with another self (whose cref koruby does not track). */
     bool main_priv = false;
@@ -2137,7 +2137,7 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
     }
     if (KORB_CLASS_P(definee)) {
         slots[0] = definee;                               /* park: the frozen check can raise, the hook is Ruby code */
-        { RESULT fr = korb_check_def_frozen(c, slots + 1, slots[0]); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* frozen class / metaclass-of-frozen → FrozenError */
+        { RESULT fr = korb_check_def_frozen_at(c, slots + 1, slots[0], korb_def_line(c->vm, body, entry)); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* frozen class / metaclass-of-frozen → FrozenError, at the def */
         /* a def nested in a method body is always public, whatever private/
          * protected scope the enclosing class body was left in (CRuby) */
         const uint8_t saved_vis = VAL2CLASS(slots[0])->cur_visibility;
@@ -2181,12 +2181,12 @@ node_singleton_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *b
         /* nil/true/false have a sole instance, so a singleton def lands on their class;
          * other immediates (Integer/Float/Symbol) genuinely can't take one. */
         if (UNLIKELY(obj != KORB_NIL && obj != KORB_TRUE && obj != KORB_FALSE))
-            return korb_raise(c, slots, KORB_E_TYPE, korb_body_line(c->vm, body), "can't define singleton");
+            return korb_raise(c, slots, KORB_E_TYPE, korb_def_line(c->vm, body, entry), "can't define singleton");
         korb_class_def_method(c, korb_class_obj_of(c, obj), mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, locals_cnt, uses_block, (struct Node **)opt_defaults, kw_info, param_info, locals_info);
         return RESULT_OK(ID2SYM(mid));
     }
-    if (UNLIKELY(korb_fstring_p(c->vm, obj))) return korb_raise(c, slots, KORB_E_TYPE, korb_body_line(c->vm, body), "can't define singleton");   /* before the frozen check (CRuby) */
-    KORB_CHECK_FROZEN(c, slots, obj);                    /* `def frozen_obj.m` → FrozenError */
+    if (UNLIKELY(korb_fstring_p(c->vm, obj))) return korb_raise(c, slots, KORB_E_TYPE, korb_def_line(c->vm, body, entry), "can't define singleton");   /* before the frozen check (CRuby) */
+    KORB_CHECK_FROZEN_AT(c, slots, obj, korb_def_line(c->vm, body, entry));   /* `def frozen_obj.m` → FrozenError, at the def (an endless one / in a block had no statement line) */
     obj = KORB_REF_GET(recv);                            /* the check is a may-GC call */
     korb_value sing = UNWRAP(korb_obj_singleton(c, slots, obj));
     slots[0] = sing;                                     /* park: the check formats the receiver */

@@ -65,6 +65,18 @@ static void korb_child_reset_signals(void) {
  * signals is pending.  Nothing ever read(2)s it — korb_signal_reap dequeues
  * with sigtimedwait(2), and that is what clears the readiness.  Without it a
  * `sleep` in a process that trapped TERM would never see the kill(2). */
+/* The signalfd itself, above the low numbers so a script's fds don't shift by one.  Made at boot too (a test
+ * runner's fd-leak check saw it appear in whichever test first trapped or waited for a child, CRuby's timer fds
+ * exist from the start); it only ever reads signals that are blocked. */
+static void korb_signal_open_fd(struct korb_vm *vm) {
+    if (vm->sigfd >= 0) return;
+    sigset_t set;
+    korb_sigset_deliverable(&set);
+    const int fd = signalfd(-1, &set, SFD_NONBLOCK | SFD_CLOEXEC);
+    const int hi = fd >= 0 ? fcntl(fd, F_DUPFD_CLOEXEC, 100) : -1;
+    if (hi >= 0) { close(fd); vm->sigfd = hi; }
+    else vm->sigfd = fd;
+}
 static int korb_signal_wait_fd(struct korb_vm *vm) {
     if (vm->sigfd < 0) {
         /* Nothing is blocked until the program traps something, and taking a
@@ -75,13 +87,7 @@ static int korb_signal_wait_fd(struct korb_vm *vm) {
         for (size_t i = 0; i < sizeof korb_sig_deliverable / sizeof korb_sig_deliverable[0]; i++)
             if (sigismember(&blocked, korb_sig_deliverable[i])) { any = true; break; }
         if (!any) return -1;
-        sigset_t set;
-        korb_sigset_deliverable(&set);
-        const int fd = signalfd(-1, &set, SFD_NONBLOCK | SFD_CLOEXEC);
-        /* kept above the low numbers so a script's fds don't shift by one */
-        const int hi = fd >= 0 ? fcntl(fd, F_DUPFD_CLOEXEC, 100) : -1;
-        if (hi >= 0) { close(fd); vm->sigfd = hi; }
-        else vm->sigfd = fd;
+        korb_signal_open_fd(vm);
     }
     return vm->sigfd;
 }
@@ -99,7 +105,9 @@ static void korb_sigmask_sync(struct korb_vm *vm) {
         if (sigismember(&vm->sigmask, korb_sig_deliverable[i])) vm->sig_blocked_any = true;
 }
 
+static void korb_signal_open_fd(struct korb_vm *vm);   /* fwd */
 static void korb_signal_arm_init(struct korb_vm *vm) {
+    korb_signal_open_fd(vm);   /* at boot: not a descriptor that appears mid-run */
     korb_sigmask_sync(vm);
     vm->sig_armed = vm->sig_caught = 0;
     for (size_t i = 0; i < sizeof korb_sig_armed_default / sizeof korb_sig_armed_default[0]; i++) {
@@ -1021,6 +1029,8 @@ static ssize_t korb_spawn_read_report(CTX *c, korb_value *slots, const int fd, i
 }
 static pid_t korb_spawn_run_r(CTX *c, korb_value *slots, const struct korb_spawn_plan *p, int *cerr, int *cchdir, RESULT *const intr) {
     *intr = RESULT_OK(KORB_NIL);
+    for (uint32_t i = 0; i < p->nredir; i++)   /* the child clears O_NONBLOCK on what it is handed: the same open file as ours */
+        if (p->redir[i].to >= 0 && !p->redir[i].child) korb_io_nonblk_forget(c->vm, p->redir[i].to);
     int ep[2] = { -1, -1 };
     if (cerr != NULL) {
         *cerr = 0;

@@ -15725,6 +15725,11 @@ korb_raise_frozen(CTX *c, korb_value *slots, korb_value v)
 RESULT
 korb_check_def_frozen(CTX *c, korb_value *slots, korb_value definee)
 {
+    return korb_check_def_frozen_at(c, slots, definee, 0);
+}
+RESULT
+korb_check_def_frozen_at(CTX *c, korb_value *slots, korb_value definee, uint32_t line)
+{
     korb_value target = definee;
     if (KORB_CLASS_P(definee) && VAL2CLASS(definee)->is_singleton) {   /* singleton → its attached object governs */
         struct korb_vm *const vm = c->vm;
@@ -15735,7 +15740,7 @@ korb_check_def_frozen(CTX *c, korb_value *slots, korb_value definee)
     /* a directly frozen definee counts too (`obj.singleton_class.freeze`), and
      * CRuby still names the attached object in the message */
     if (UNLIKELY(KORB_FROZEN_OBJ_P(target) || KORB_FROZEN_OBJ_P(definee)))
-        return korb_raise_frozen(c, slots, target);
+        return korb_raise_frozen_at(c, slots, target, line);
     #undef KORB_FROZEN_OBJ_P
     return RESULT_OK(KORB_NIL);
 }
