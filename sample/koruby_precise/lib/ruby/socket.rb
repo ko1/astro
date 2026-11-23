@@ -325,12 +325,16 @@ class TCPSocket < IPSocket
   # accepted and ignored (resolution here is a single getaddrinfo call).
   def initialize(host, port, local_host = nil, local_port = nil,
                  connect_timeout: nil, open_timeout: nil, resolv_timeout: nil)
+    if open_timeout && (connect_timeout || resolv_timeout)
+      raise ArgumentError, "Cannot specify open_timeout along with connect_timeout or resolv_timeout"
+    end
     tmo = connect_timeout || open_timeout
     host = host.to_str if !host.nil? && !host.is_a?(String) && host.respond_to?(:to_str)
     # nil host: CRuby tries each address getaddrinfo(3) answers for the local
     # host (typically ::1 then 127.0.0.1) and keeps the first that connects
     cands = if host.nil?
-              rows = __sock_getaddrinfo(nil, port, nil, Socket::SOCK_STREAM) rescue []
+              rows = port.nil? ? __sock_getaddrinfo(nil, nil, nil, Socket::SOCK_STREAM)   # no host, no port: getaddrinfo's error (CRuby)
+                               : (__sock_getaddrinfo(nil, port, nil, Socket::SOCK_STREAM) rescue [])
               rows.map { |r| [Socket.__family(r[0]), r[3]] }
             end
     cands = [[Socket.__family_of_host(host), host.to_s]] if cands.nil? || cands.empty?   # "::1" must open an AF_INET6 socket

@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: TCPSocket.new の open_timeout の併用と host / port が両方 nil
+
+`TCPSocket.new(h, p, open_timeout:, resolv_timeout:)`（connect_timeout も）は CRuby と同じ ArgumentError「Cannot specify open_timeout along with connect_timeout or resolv_timeout」。`TCPSocket.open(nil, nil)` は getaddrinfo の失敗を握りつぶして空のホストに connect していた（CRuby は Socket::ResolutionError）。test_tcp 7F 8E → 5F 8E（残りは todo の Happy Eyeballs の試験用の引数）。t/hand/tcpsocket_args_1123.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-23 に入れたもの: socket の errno の文言（bind / connect / sendto / send）と UDPSocket#bind / #connect の変換の順
 
 errno の文言が koruby は "Address already in use @ bind - 127.0.0.1"、CRuby（rsock_syserr_fail_host_port）は "Address already in use - bind(2) for \"127.0.0.1\" port N"。bind / connect（4 か所）/ sendto をこの形に、接続済みの send は "… - send(2)"。UDPSocket#bind / #connect はホストの #to_str を #fileno より先に（中で閉じたら IOError）。test_udp 4F → 0F、test_tcp / unix は前後で同じ。t/hand/socket_errno_host_port_1123.rb（素・STRESS 64 / 7）。
