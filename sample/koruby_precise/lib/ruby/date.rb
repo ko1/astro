@@ -71,7 +71,19 @@ class Date
   # Date::Infinity start has to become a Float first.
   def self.__sgnum(sg) = sg.is_a?(Infinity) ? sg.to_f : sg
 
+  # Years / JDs past a Float's exact range fold by whole 400-year cycles (146097 days Gregorian, 146100 Julian),
+  # as date_core's decode_year does; the Float formulas below are exact only for moderate values.
+  BIG_YEAR__ = 1_000_000
+  BIG_JD__ = 400_000_000
+  private_constant :BIG_YEAR__, :BIG_JD__
+
   def self.civil_to_jd(y, m, d, sg = GREGORIAN)
+    if y.abs > BIG_YEAR__
+      base = y > 0 ? 2000 : -4000
+      n, ry = (y - base).divmod(400)
+      jd0 = civil_to_jd(ry + base, m, d, sg)
+      return jd0 + n * (jd0 < __sgnum(sg) ? 146100 : 146097)
+    end
     sg = __sgnum(sg)
     if m <= 2
       y -= 1
@@ -84,6 +96,13 @@ class Date
   end
 
   def self.jd_to_civil(jd, sg = GREGORIAN)
+    if jd.abs > BIG_JD__
+      base = civil_to_jd(jd > 0 ? 2000 : -4000, 1, 1, sg)
+      cyc = jd < __sgnum(sg) ? 146100 : 146097
+      n, r = (jd - base).divmod(cyc)
+      y, m, d = jd_to_civil(base + r, sg)
+      return [y + n * 400, m, d]
+    end
     sg = __sgnum(sg)
     if jd < sg
       a = jd
@@ -221,25 +240,46 @@ class Date
 
   # ---- constructors ------------------------------------------------------
 
+  # date_core's d_trunc: a non-Integer Numeric floors; the last argument's fraction becomes the time of day
+  # (Date.civil(2001, 2, 3.5) holds 43200s), the others' is dropped.
+  def self.__trunc(v)
+    return [v, 0] if v.is_a?(Integer) || !v.is_a?(Numeric)
+    i = v.floor
+    [i, (v.is_a?(Float) ? v.to_r : v) - i]
+  end
+  def self.__frac_new(jd, fr, sg)
+    return __new!(jd, 0, 0, 0, sg) if fr == 0
+    secs = fr * 86400
+    df = secs.floor
+    __new!(jd, df, ((secs - df) * 1_000_000_000).to_r, 0, sg)
+  end
+  private_class_method :__trunc, :__frac_new
+
   def self.jd(jd = 0, sg = ITALY)
-    jd = jd.to_int if jd.respond_to?(:to_int) && !jd.is_a?(Integer)
-    __new!(jd, 0, 0, 0, sg)
+    jd = jd.to_int if jd.respond_to?(:to_int) && !jd.is_a?(Integer) && !jd.is_a?(Numeric)
+    jd, fr = __trunc(jd)
+    __frac_new(jd, fr, sg)
   end
 
+  def infinite? = false   # Float::INFINITY <=> date asks it (flo_cmp), as for Date::Infinity
+
   def self.civil(y = -4712, m = 1, d = 1, sg = ITALY)
+    y, = __trunc(y); m, = __trunc(m); d, fr = __trunc(d)
     jd = _valid_civil_jd(y, m, d, sg) or raise Date::Error, "invalid date"
-    __new!(jd, 0, 0, 0, sg)
+    __frac_new(jd, fr, sg)
   end
   class << self; alias_method :new, :civil; end
 
   def self.ordinal(y = -4712, d = 1, sg = ITALY)
+    y, = __trunc(y); d, fr = __trunc(d)
     jd = _valid_ordinal_jd(y, d, sg) or raise Date::Error, "invalid date"
-    __new!(jd, 0, 0, 0, sg)
+    __frac_new(jd, fr, sg)
   end
 
   def self.commercial(y = -4712, w = 1, d = 1, sg = ITALY)
+    y, = __trunc(y); w, = __trunc(w); d, fr = __trunc(d)
     jd = _valid_commercial_jd(y, w, d, sg) or raise Date::Error, "invalid date"
-    __new!(jd, 0, 0, 0, sg)
+    __frac_new(jd, fr, sg)
   end
 
   # CRuby reads the clock in C: a stubbed Time.now (minitest's Time.stub) must

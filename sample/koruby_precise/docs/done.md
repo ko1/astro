@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: Date の日の端数・Bignum の年・Date#infinite?
+
+lib/ruby/date.rb（koruby の Ruby の Date）: (1) `Date.civil(2001, 2, 3.5)` が Date::Error（引数を Integer に限っていた）。date_core の d_trunc と同じく floor し、最後の引数の端数は日の中の時刻（43200s）に、年・月などの端数は捨てる（civil / jd / ordinal / commercial）。(2) civil_to_jd / jd_to_civil が浮動小数で計算していて、`Date.new(3171505571716611468830131104691, 2, 19)` が invalid date。大きな年・jd は 400 年の周期（グレゴリオ 146097 日、ユリウス 146100 日）で畳む（date_core の decode_year と同じ考え）。(3) Date#infinite?（false）が無く、`(-Float::INFINITY)...date` の Range が「bad value for range」（Float#<=> は相手の infinite? を見る）。test_date 2E → 0、test_switch_hitter 1F 7E → 0F 4E、test_date_new 3F 4E → 3F 3E。t/hand/date_frac_bigyear_1123.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-23 に入れたもの: Monitor の持ち主は Fiber、kill されたスレッドの数、MonitorMixin の ConditionVariable の ivar
 
 prelude の Monitor: 持ち主を Thread で見ていたので、同じスレッドの別の Fiber の try_enter が true（CRuby は Fiber が持ち主で false）。enter は持ち主でなければ Mutex を取って `@__count += 1` で、Monitor を握ったまま kill されたスレッドの数 1 を引き継ぎ、次の exit で解放されず別のスレッドが待ったまま（Mutex 自体は死んだスレッドの分を解放していた）。新しく取ったときは 1 から。Monitor::ConditionVariable の ivar を CRuby と同じ @monitor / @cond に（`@__` は instance_variables に出ない）。持ち主の取得は Fiber.__current（Fiber.current の別名、利用者の再定義に巻き込まれない）。test_monitor 3F → 0F。synchronize 200 万回の命令数 4.814G → 4.621G（−4%、3 回）。t/hand/monitor_fiber_kill_cond_1123.rb（素・STRESS 64 / 7）。
