@@ -3698,6 +3698,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
         if (singleton_definee && bind_ptr)
             c->cvar_cref = korb_cvar_self_class_pub(c, VAL2BIND(*bind_ptr)->self);
         RESULT er;
+        if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) c->eval_link = a.p + KORB_FLINK_OFF;
         if (bind_ptr) {                                    /* caller binding → its locals are visible + written back */
             slots[0] = src;
             slots[1] = KORB_REF_GET(self);

@@ -22,7 +22,8 @@
 enum korb_blop_kind  { KORB_BLOP_POLL, KORB_BLOP_READ, KORB_BLOP_WRITE, KORB_BLOP_TIMER, KORB_BLOP_CFUNC };
 enum korb_blop_flags { KORB_BLOP_F_TIMEOUT = 1, KORB_BLOP_F_DONE = 2,
                        KORB_BLOP_F_DEADLOCKABLE = 4 /* Mutex#sleep forever: only another thread can end it */,
-                       KORB_BLOP_F_SPURIOUS_OK = 8  /* Mutex#sleep: may return after a signal (the caller rechecks) */ };
+                       KORB_BLOP_F_SPURIOUS_OK = 8  /* Mutex#sleep: may return after a signal (the caller rechecks) */,
+                       KORB_BLOP_F_ENGRES = 16      /* the engine's result (eng_ready) wins: a READ that got bytes before it was cancelled */ };
 
 static void korb_thread_runq_push(struct korb_vm *vm, struct korb_thread *t);   /* fwd (下の scheduler 節) */
 static RESULT korb_bi_exit(CTX *c, korb_value *slots, korb_slice args);            /* fwd (korb_runtime.c) */
@@ -118,6 +119,9 @@ korb_blop_post(struct korb_vm *vm, struct korb_blop *b, ssize_t result)
 {
     if (b->flags & KORB_BLOP_F_DONE) return;
     korb_blop_eng_del(vm, b);
+#if KORB_BLOP_ENGINE
+    if (UNLIKELY(b->flags & KORB_BLOP_F_ENGRES)) { b->flags &= (uint8_t)~KORB_BLOP_F_ENGRES; result = b->eng_ready; }
+#endif
     if (b->bl_prev) b->bl_prev->bl_next = b->bl_next; else vm->blop_pending = b->bl_next;
     if (b->bl_next) b->bl_next->bl_prev = b->bl_prev;
     b->bl_prev = b->bl_next = NULL;
@@ -167,6 +171,7 @@ static void korb_blop_wake_fd(struct korb_vm *vm, int fd)
     korb_blop_eng_closed(vm, fd);
     for (struct korb_blop *b = vm->blop_pending, *nx; b; b = nx) {
         nx = b->bl_next;
+        if (b->kind == KORB_BLOP_READ && b->u.rw.fd == fd) { korb_blop_post(vm, b, -EBADF); continue; }
         if (b->kind != KORB_BLOP_POLL) continue;
         ssize_t hit = 0;
         for (nfds_t i = 0; i < b->u.poll.nfds; i++)
@@ -315,6 +320,26 @@ korb_blop_poll_wait(CTX *c, korb_value *slots, struct pollfd *fds, nfds_t nfds,
     *out_ready = (b.result > 0) ? b.result : 0;     /* -ETIMEDOUT / -ECANCELED → 0 */
     return RESULT_OK(KORB_NIL);
 }
+
+#if KORB_BLOP_ENGINE == 2
+/* READ blop (uring engine only, korb_blop_rw_ok): up to `len` bytes of `fd` through the ring.  The bytes are copied to
+ * dst(arg) once this thread runs again (asked then: a String's buffer may have moved while parked).  *out = bytes,
+ * 0 = EOF, or -errno (-ETIMEDOUT past timeout_sec >= 0). */
+static RESULT
+korb_blop_read_wait(CTX *c, korb_value *slots, int fd, size_t len, double timeout_sec, void *(*dst)(void *), void *arg, ssize_t *out)
+{
+    struct korb_blop b; memset(&b, 0, sizeof b);
+    b.kind = KORB_BLOP_READ;
+    b.u.rw.fd = fd; b.u.rw.buf = NULL; b.u.rw.len = len; b.u.rw.off = -1;
+    if (timeout_sec >= 0) korb_blop_deadline_in(&b, timeout_sec);
+    const RESULT r = korb_blop_wait(c, slots, &b);
+    const bool ok = r.state == KORB_NORMAL && b.result > 0;
+    korb_blop_rw_take(c->vm, &b, ok ? dst(arg) : NULL, ok ? (size_t)b.result : 0);   /* an interrupt drops the bytes */
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    *out = b.result;
+    return RESULT_OK(KORB_NIL);
+}
+#endif
 
 /* ---- ThreadError (const-only class) -------------------------------------- */
 static RESULT

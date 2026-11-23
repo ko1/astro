@@ -4498,6 +4498,36 @@ korb_frame_home_method(const struct korb_vm *const vm, const korb_value *const b
         return korb_bt_known_method(vm, (uintptr_t)(id & ~(korb_value)7u)) ? (const struct korb_method *)(uintptr_t)(id & ~(korb_value)7u) : NULL;
     return (id & 7u) == KORB_FID_BLOCK ? korb_block_home_method(vm, base) : NULL;
 }
+/* korb_frame_home_method, but an eval's top level answers for the scope it runs in (its EP) — TracePoint's
+ * #method_id / #defined_class inside `def m = eval("...")` are :m / its class (CRuby) */
+static const struct korb_method *
+korb_frame_home_method_thru_eval(const CTX *const c, const korb_value *base)
+{
+    const struct korb_vm *const vm = c->vm;
+    const korb_value *const lo = c->slots, *const hi = c->slots_limit;   /* a frame the EP names lives on this stack */
+    for (int guard = 0; guard < 16; guard++) {
+        const korb_value id = korb_id_get(base);
+        if (!((id & 7u) == KORB_FID_MAIN && KORB_FID_EVAL_P(id))) return korb_frame_home_method(vm, base);
+        korb_value nh = korb_ep_get(base);
+        if (nh != 0 && (nh & 7u) == 0 && KORB_ENV_P(nh) && !VAL2ENV(nh)->closed && VAL2ENV(nh)->loc == base)
+            nh = VAL2ENV(nh)->prev;                  /* the frame's own env: its prev is the outer level */
+        if (nh & 1u) {
+            base = (const korb_value *)(uintptr_t)(nh & ~(korb_value)1u);
+            if (((uintptr_t)base & 7u) || base < lo || base >= hi) return NULL;
+            continue;
+        }
+        if (nh == 0 || !KORB_ENV_P(nh)) return NULL;
+        if (!VAL2ENV(nh)->closed && VAL2ENV(nh)->loc != NULL) {   /* a live scope's env (a block, an outer eval): its frame */
+            base = VAL2ENV(nh)->loc;
+            if (((uintptr_t)base & 7u) || base < lo || base >= hi) return NULL;
+            continue;
+        }
+        const korb_value eid = VAL2ENV(nh)->id;        /* a closed scope: a method's, or nothing we can name */
+        return (eid & 7u) == KORB_FID_METHOD && korb_bt_known_method(vm, (uintptr_t)(eid & ~(korb_value)7u))
+             ? (const struct korb_method *)(uintptr_t)(eid & ~(korb_value)7u) : NULL;
+    }
+    return NULL;
+}
 /* korb_const_cref through the identity cell: a block's cref is its home
  * method's, whatever self a define_method / instance_exec rebinds it to. */
 korb_value
@@ -11473,6 +11503,7 @@ korb_mod_hook_custom(CTX *c, korb_value mod, uint32_t mid)
     korb_value owner = KORB_NIL;
     const struct korb_method *const m = korb_class_find_method(dcls, mid, &owner);
     if (m == NULL) return false;
+    if (UNLIKELY(c->vm->trace_mask & (KORB_TRE_C_CALL | KORB_TRE_C_RETURN))) return true;   /* CRuby calls the default too: its c_call shows */
     /* a reopened `class Module; def const_added` is custom too: only the prelude's no-op is not */
     return owner != korb_const_get(c->vm, korb_intern_lit(c->vm, "Module", 6)) || !m->core;
 }
@@ -11620,6 +11651,7 @@ korb_conv_check_funcall(CTX *c, korb_value *slots, korb_value *selfp, uint32_t m
  * or the raise.  slots: >= 6 free cells. */
 static korb_sword_t korb_method_arity(const struct korb_method *km);   /* fwd (symbol.c) */
 static void korb_warn_deprecated_at(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *msg);   /* fwd */
+static void korb_warn_ignore_verbose_at(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *body);   /* fwd */
 /* vm_respond_to with priv: an overridden #respond_to? asked for mid (a 2-arity one with true).  A 1-arity one is the
  * deprecated signature, warned under Warning[:deprecated] with where it is defined.  -1 = not overridden, else 0 / 1. */
 static int
@@ -11654,7 +11686,10 @@ korb_user_respond_to(CTX *c, korb_value *slots, korb_value *v, const uint32_t mi
         if (c->carry_base != NULL && korb_cur_pos(c, slots + 1, NULL, c->carry_base, c->carry_line_bits, &cf, &cl))
             korb_warn_deprecated_at(c, slots + 1, korb_sym_name(vm, cf), cl, msg);
         else korb_warn_deprecated(c, slots + 1, msg);
-        if (have_loc) korb_warn_at(c, slots + 1, korb_sym_name(vm, dfile), dline, "respond_to? is defined here");   /* a plain warning in CRuby: shown without Warning[:deprecated] */
+        if (have_loc) {                                  /* CRuby hands it to Warning.warn as :deprecated, whatever the flag: the default one drops it */
+            vm->warn_category = "deprecated";
+            korb_warn_ignore_verbose_at(c, slots + 1, korb_sym_name(vm, dfile), dline, "respond_to? is defined here");
+        }
         *v = slots[0];
     }
     slots[0] = *v; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;   /* the receiver sits argc + 1 below the cursor */
@@ -13860,6 +13895,10 @@ korb_bt_label_slow(CTX *c, uint32_t mid, const struct korb_method *m)
     const char *const nm = korb_sym_name(vm, m->orig_mid ? m->orig_mid : mid);   /* an alias frame shows the original name (CRuby 3.4) */
     korb_value owner = korb_bt_owner(c, m);
     if (!KORB_CLASS_P(owner)) return nm;
+    if (m->kind != KORB_METHOD_ISEQ) {             /* koruby's own copy on a core class (Array#group_by): CRuby's owner names it */
+        const korb_value ro = korb_reflect_owner_vm(vm, owner, m->orig_mid ? m->orig_mid : mid);
+        if (KORB_CLASS_P(ro)) owner = ro;
+    }
     char sep = '#';
     if (VAL2CLASS(owner)->is_singleton) {         /* `def self.x` / `class << self` → "Owner.x" */
         sep = '.';
@@ -18023,6 +18062,11 @@ static RESULT korb_blop_poll_wait(CTX *c, korb_value *slots, struct pollfd *fds,
                                   double timeout_sec, ssize_t *out_ready);
 /* wake whoever is parked on `fd`, because we are about to close it (thread.c) */
 static void korb_blop_wake_fd(struct korb_vm *vm, int fd);
+static void korb_blop_eng_closed(struct korb_vm *vm, int fd);   /* builtins/blop_engine.h */
+#if KORB_BLOP_ENGINE == 2
+static bool korb_blop_rw_ok(struct korb_vm *vm);   /* builtins/blop_engine.h */
+static RESULT korb_blop_read_wait(CTX *c, korb_value *slots, int fd, size_t len, double timeout_sec, void *(*dst)(void *), void *arg, ssize_t *out);   /* thread.c */
+#endif
 #include <sys/wait.h>
 #ifdef __linux__
 #include <sys/syscall.h>   /* SYS_pidfd_open */
@@ -24031,6 +24075,34 @@ korb_bi_p(CTX *c, korb_value *slots, korb_slice args)
  * Shared by Kernel#eval (self = a throwaway main) and instance/class/module_eval's
  * String form (self = the receiver, so `def` in class_eval attaches to the class).
  * The eval'd code sees its own locals only (no caller binding). */
+/* :script_compiled at the eval's caller (CRuby: its path / lineno, and that frame's Binding) */
+static RESULT
+korb_trace_script_compiled(CTX *c, korb_value *slots, korb_value src)
+{
+        const korb_value *const link = c->eval_link;
+    c->eval_link = NULL;
+    korb_value *const fb = link ? korb_link_base(c, link) : NULL;
+    uint32_t file = 0, line = 0;
+    if (link) (void)korb_caller_pos(c, link, &file, &line);
+    return korb_trace_event_at(c, slots, KORB_TRE_SCRIPT_COMPILED, fb, fb ? fb[-1] : KORB_NIL, src, line);
+}
+/* an eval through `bind` (a plain eval(str) is lowered to one with the caller's hidden binding): that Binding, and
+ * where it was taken, are the caller's */
+static RESULT
+korb_trace_script_compiled_bind(CTX *c, korb_value *slots, korb_value src, korb_value bind)
+{
+    const korb_value *const link = c->eval_link;
+    c->eval_link = NULL;
+    if (!KORB_BINDING_P(bind)) return korb_trace_script_compiled(c, slots, src);
+    const KorbBinding *const b = VAL2BIND(bind);
+    uint32_t file = 0, line = 0, cfile = 0, cline = 0;
+    if (!(b->src_node != NULL && korb_get_srcloc(c->vm, b->src_node, &file, &line))) { file = b->src_file; line = b->src_line; }
+    if (link) (void)korb_caller_pos(c, link, &cfile, &cline);
+    if (file == 0) { file = cfile; line = cline; }
+    const korb_value self = link ? link[2] : b->self;   /* the eval method's receiver (its window's base[-1]) */
+    slots[0] = bind; slots[1] = src; slots[2] = self;
+    return korb_trace_fire_compiled(c, slots + 3, file, line, &slots[0], &slots[1], &slots[2]);
+}
 static RESULT
 korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_val, const char *fname, int32_t line, korb_value cref)
 {
@@ -24073,7 +24145,7 @@ korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_va
     korb_load_time_specialize(c, ast, repo_before, fname);
     code_repo_window(c->vm->node_arena, false);
     const uint32_t locals = koruby_toplevel_locals_cnt;
-    if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) CHECK(korb_trace_event(c, slots, KORB_TRE_SCRIPT_COMPILED, NULL, KORB_NIL, str));
+    if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) CHECK(korb_trace_script_compiled(c, slots, str));
     slots[0] = (korb_value)korb_node_unit_frame_word(c, c->parsed_unit); slots++;   /* the unit this frame runs: the GC finds it here */
     slots[0] = 0; slots[1] = 0; slots[2] = 0; slots[3] = 0;   /* eval frame meta: fb[-4..-1] */
     korb_value *const fb = slots + 4;
@@ -24511,7 +24583,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     const uint32_t L = koruby_toplevel_locals_cnt;
     const uint32_t ncnt = koruby_toplevel_local_cnt;
     const uint32_t *const nsyms = koruby_toplevel_local_syms;   /* stable malloc'd array; capture before EVAL */
-    if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) CHECK(korb_trace_event(c, slots, KORB_TRE_SCRIPT_COMPILED, NULL, KORB_NIL, *src_slot));
+    if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) CHECK(korb_trace_script_compiled_bind(c, slots, *src_slot, *bind_slot));
     cref = *cref_cell;                                   /* both re-read after the Ruby above */
     bcref = VAL2BIND(*bind_slot)->cref;
     if (KORB_CLASS_P(bcref) && VAL2CLASS(bcref)->is_singleton) {
@@ -24673,6 +24745,7 @@ korb_bi_eval(CTX *c, korb_value *slots, korb_slice args)
 static RESULT
 korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args)
 {
+    if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) c->eval_link = args.p + KORB_FLINK_OFF;
     if (UNLIKELY(KORB_SLICE_LEN(args) < 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..3)");
     korb_value sv = KORB_SLICE_GET(args, 0);
@@ -24761,7 +24834,7 @@ korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args)
     code_repo_window(c->vm->node_arena, false);
     const uint32_t locals = koruby_toplevel_locals_cnt;
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED))   /* the source from its slot: the parse warnings may GC */
-        CHECK(korb_trace_event(c, slots, KORB_TRE_SCRIPT_COMPILED, NULL, KORB_NIL, KORB_SLICE_GET(args, 0)));
+        CHECK(korb_trace_script_compiled(c, slots, KORB_SLICE_GET(args, 0)));
     slots[0] = (korb_value)korb_node_unit_frame_word(c, c->parsed_unit); slots++;   /* the unit this frame runs: the GC finds it here */
     slots[0] = 0; slots[1] = 0; slots[2] = 0; slots[3] = 0;   /* eval frame meta: fb[-4..-1] */
     korb_value *const fb = slots + 4;

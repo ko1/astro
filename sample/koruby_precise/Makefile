@@ -192,8 +192,18 @@ leak-check: koruby_precise
 	tools/leak_check.sh ./koruby_precise
 .PHONY: leak-check
 
+# The other blop engines (builtins/blop_engine.h) as binaries of their own, and the blop tests under all three
+# (tools/test_blop.sh: t/hand/blop_*.rb, plain and STRESS, against the reference ruby).  ./koruby_precise is left as built.
+koruby_precise_epoll: BLOP_NUM = 1
+koruby_precise_uring: BLOP_NUM = 2
+koruby_precise_epoll koruby_precise_uring: $(KORUBY_DEPS)
+	$(call KORUBY_LINK)
+test-blop: koruby_precise koruby_precise_epoll koruby_precise_uring
+	RUBY=$(CEXT_RUBY) bash tools/test_blop.sh
+.PHONY: test-blop
+
 clean:
-	rm -f koruby_precise $(NODE_GENFILES) .built_gc prelude_ast.c prelude_ast.so
+	rm -f koruby_precise koruby_precise_epoll koruby_precise_uring $(NODE_GENFILES) .built_gc prelude_ast.c prelude_ast.so
 	rm -rf code_store
 
 # CodeQL GC-borrow gate (docs/c_ext_api_design.md §4.1).  Run after changes:

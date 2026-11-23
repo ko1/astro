@@ -20,7 +20,7 @@ DUMP = <<~'RUBY'
       end
     end
     m.constants(false).sort.each do |cn|
-      v = (m.const_get(cn, false) rescue nil)
+      v = begin; m.const_get(cn, false); rescue Exception; nil; end   # a file it loads may raise or exit (Ruby::Prism::Translation::RubyParser): skip it, not the rest
       walk.(v, path == "Object" ? cn.to_s : "#{path}::#{cn}") if v.is_a?(Module) && !m.autoload?(cn)
     end
   end

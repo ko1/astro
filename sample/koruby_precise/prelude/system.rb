@@ -29,8 +29,7 @@ class Thread
     olds = @__trace_funcs || []
     olds.each { |tp, _| tp.disable }
     @__trace_funcs = []
-    loc = caller_locations(1, 1)&.first
-    olds.each { |_, op| op.call("c-call", loc&.path, loc&.lineno || 0, :set_trace_func, nil, Thread) }
+    loc = caller_locations(1, 1)&.first   # set_trace_func's own c-call reaches the old procs as a C method's does (cfunc_sigs)
     return nil unless pr
     __add_trace_func(pr, :set_trace_func, loc)
   end
@@ -42,11 +41,12 @@ class Thread
 
   private def __add_trace_func(pr, mid, loc)
     tp = TracePoint.new(:line, :class, :end, :call, :return, :c_call, :c_return, :raise) do |t|
-      pr.call(t.event.to_s.tr("_", "-"), t.path, t.lineno, t.method_id, t.binding, t.defined_class)
+      pr.call(t.event.to_s.tr("_", "-"), t.path, t.lineno, t.method_id, t.binding, TracePoint.__stf_klass(t.defined_class))
     end
+    auto = TracePoint.__tracing?(:c_return)   # traced at the call (a C method in CRuby, cfunc_sigs): its c-return reaches the new proc too
     (@__trace_funcs ||= []) << [tp, pr]
-    pr.call("c-return", loc&.path, loc&.lineno || 0, mid, nil, Thread)
     tp.enable(target_thread: self)
+    pr.call("c-return", loc&.path, loc&.lineno || 0, mid, nil, Thread) unless auto
     pr
   end
 end
@@ -2263,7 +2263,7 @@ module Kernel
     old[1].call("c-call", loc&.path, loc&.lineno || 0, :set_trace_func, nil, Kernel) if old   # the replaced one sees this call
     return nil unless pr
     tp = TracePoint.new(:line, :class, :end, :call, :return, :c_call, :c_return, :raise) do |t|
-      pr.call(t.event.to_s.tr("_", "-"), t.path, t.lineno, t.method_id, t.binding, t.defined_class)
+      pr.call(t.event.to_s.tr("_", "-"), t.path, t.lineno, t.method_id, t.binding, TracePoint.__stf_klass(t.defined_class))
     end
     TracePoint.__stf = [tp, pr]
     pr.call("c-return", loc&.path, loc&.lineno || 0, :set_trace_func, nil, Kernel)

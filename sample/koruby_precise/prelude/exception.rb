@@ -645,8 +645,10 @@ class Binding
   class << self; undef_method :new; end   # made only by #binding (CRuby)
   IMPLICIT_PARAM_NAMES__ = [:it, :_1, :_2, :_3, :_4, :_5, :_6, :_7, :_8, :_9].freeze
 
+  alias_method :__keval, :eval   # Kernel#eval with this binding as the receiver (CRuby's Binding#eval is C: :script_compiled's self)
+  private :__keval
   def eval(src, *rest)
-    Kernel.eval(src, self, *rest)
+    __keval(src, self, *rest)
   end
 
   alias_method :__lvars_all, :local_variables

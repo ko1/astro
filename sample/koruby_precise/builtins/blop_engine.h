@@ -26,7 +26,8 @@ struct korb_blop_fdrec {
     struct korb_blop_fdrec rec1;            /* nfds == 1: no malloc */ \
     struct korb_blop_fdrec *recs;           /* NULL = not registered */ \
     struct korb_blop *rd_next;              /* the pump's ready list */ \
-    int32_t eng_ready;
+    int32_t eng_ready; \
+    uint32_t eng_held;                      /* io_uring READ: the slot + 1 whose bounce buffer holds its bytes for the waiter */
 #endif
 #else   /* second #include (after korb_blop_post's declaration): the engine */
 #if KORB_BLOP_ENGINE == 0
@@ -34,7 +35,7 @@ static inline void korb_blop_eng_add(struct korb_vm *vm, struct korb_blop *b) { 
 static inline void korb_blop_eng_del(struct korb_vm *vm, struct korb_blop *b) { (void)vm; (void)b; }
 static void korb_blop_engine_atfork(struct korb_vm *vm) { (void)vm; }
 #define KORB_BLOP_ENG_ON(vm) 0
-static inline void korb_blop_eng_closed(struct korb_vm *vm, int fd) { (void)vm; (void)fd; }
+static void korb_blop_eng_closed(struct korb_vm *vm, int fd) { (void)vm; (void)fd; }
 #else
 
 #define KORB_BLOP_ENG_ON(vm) ((vm)->blop_eng != NULL)
@@ -87,9 +88,17 @@ static void korb_blop_eng_fini(struct korb_vm *vm);
 static void korb_blop_eng_reg(struct korb_vm *vm, struct korb_blop *b);
 static void korb_blop_eng_unreg(struct korb_vm *vm, struct korb_blop *b);
 
+static void korb_blop_eng_rw_reg(struct korb_vm *vm, struct korb_blop *b);
+static void korb_blop_eng_rw_unreg(struct korb_vm *vm, struct korb_blop *b);
 static void
 korb_blop_eng_add(struct korb_vm *vm, struct korb_blop *b)
 {
+    if (b->kind == KORB_BLOP_READ) {               /* made only while the uring engine is on (korb_blop_rw_ok) */
+        if (vm->blop_eng == NULL && (vm->blop_eng_failed || !korb_blop_eng_init(vm))) abort();   /* a fork child re-adds after making its ring */
+        b->recs = &b->rec1; b->rec1.b = b; b->rec1.idx = 0; b->rec1.next = NULL; b->rec1.slot = 0;
+        korb_blop_eng_rw_reg(vm, b);
+        return;
+    }
     if (b->kind != KORB_BLOP_POLL || b->u.poll.nfds == 0) return;
     if (vm->blop_eng == NULL && (vm->blop_eng_failed || !korb_blop_eng_init(vm))) return;
     b->recs = korb_blop_eng_recs(b);
@@ -100,6 +109,7 @@ static void
 korb_blop_eng_del(struct korb_vm *vm, struct korb_blop *b)
 {
     if (b->recs == NULL) return;
+    if (b->kind == KORB_BLOP_READ) { korb_blop_eng_rw_unreg(vm, b); b->recs = NULL; return; }
     korb_blop_eng_unreg(vm, b);
     korb_blop_eng_recs_free(b);
 }
@@ -155,8 +165,7 @@ korb_ep_arm(struct korb_ep *ep, int fd)
     struct korb_ep_fd *const e = &ep->tab[fd];
     uint32_t want = 0;
     for (const struct korb_blop_fdrec *r = e->head; r; r = r->next) want |= (uint32_t)r->b->u.poll.fds[r->idx].events & KORB_EP_MASK;
-    if (e->armed && (e->armed & want) == want) return;
-    want |= e->armed & KORB_EP_MASK;
+    want |= e->armed & KORB_EP_MASK;           /* always MOD: a number whose file closed under us (GC, C code) must not look armed */
     struct epoll_event ev = { .events = want | EPOLLONESHOT, .data.u64 = (uint64_t)fd };
     int rc = epoll_ctl(ep->epfd, e->known ? EPOLL_CTL_MOD : EPOLL_CTL_ADD, fd, &ev);
     if (rc < 0 && errno == ENOENT) rc = epoll_ctl(ep->epfd, EPOLL_CTL_ADD, fd, &ev);   /* closed and reopened under us */
@@ -207,6 +216,8 @@ korb_blop_eng_unreg(struct korb_vm *vm, struct korb_blop *b)
     }
 }
 
+static void korb_blop_eng_rw_reg(struct korb_vm *vm, struct korb_blop *b) { (void)vm; (void)b; abort(); }
+static void korb_blop_eng_rw_unreg(struct korb_vm *vm, struct korb_blop *b) { (void)vm; (void)b; }
 /* fd closed: forget it (a new file under the same number is ADDed afresh) */
 static void
 korb_blop_eng_closed(struct korb_vm *vm, int fd)
@@ -273,11 +284,15 @@ struct korb_ur {
     void *sq_ptr, *cq_ptr; size_t sq_sz, cq_sz, sqes_sz;
     struct korb_blop_fdrec **slot;   /* request slot → its rec; NULL = cancelled (freed when its CQE comes) */
     uint32_t nslot, *freel, nfree, inflight;
+    void **sbuf; uint32_t *scap;     /* a READ slot's bounce buffer (kept with the slot) */
+    struct korb_blop *deferred;      /* completions reaped while cancelling: posted by the next pump */
+    uint32_t cancel_k1;              /* the READ slot + 1 being cancelled; its CQE is caught, not posted */
+    int32_t cancel_res; uint8_t cancel_seen;
     uint8_t sig_polling, sig_fired;
 };
 #define KORB_UR_CANCEL UINT64_MAX
 #define KORB_UR_SIG    (UINT64_MAX - 1)
-static inline void korb_blop_eng_closed(struct korb_vm *vm, int fd) { (void)vm; (void)fd; }   /* a poll on a closed file completes by itself */
+static void korb_blop_eng_closed(struct korb_vm *vm, int fd) { (void)vm; (void)fd; }   /* a poll on a closed file completes by itself */
 
 static int korb_ur_enter(int fd, unsigned sub, unsigned minc, unsigned flags, void *arg, size_t argsz)
 {
@@ -321,7 +336,8 @@ korb_blop_eng_fini(struct korb_vm *vm)
     munmap(u->sqes, u->sqes_sz);
     if (u->cq_ptr != u->sq_ptr) munmap(u->cq_ptr, u->cq_sz);
     munmap(u->sq_ptr, u->sq_sz);
-    close(u->fd); free(u->slot); free(u->freel); free(u);
+    for (uint32_t k = 0; k < u->nslot; k++) free(u->sbuf[k]);
+    close(u->fd); free(u->slot); free(u->freel); free(u->sbuf); free(u->scap); free(u);
     vm->blop_eng = NULL;
 }
 
@@ -359,8 +375,11 @@ static uint32_t korb_ur_slot(struct korb_ur *u, struct korb_blop_fdrec *r)
         const uint32_t n = u->nslot ? u->nslot * 2 : 64;
         struct korb_blop_fdrec **const s = realloc(u->slot, n * sizeof *s);
         uint32_t *const f = realloc(u->freel, n * sizeof *f);
-        if (s == NULL || f == NULL) abort();
-        u->slot = s; u->freel = f;
+        void **const sb = realloc(u->sbuf, n * sizeof *sb);
+        uint32_t *const sc = realloc(u->scap, n * sizeof *sc);
+        if (s == NULL || f == NULL || sb == NULL || sc == NULL) abort();
+        for (uint32_t k = u->nslot; k < n; k++) { sb[k] = NULL; sc[k] = 0; }
+        u->slot = s; u->freel = f; u->sbuf = sb; u->scap = sc;
         for (uint32_t k = n; k > u->nslot; k--) u->freel[u->nfree++] = k - 1;
         u->nslot = n;
     }
@@ -413,12 +432,88 @@ korb_ur_reap(struct korb_ur *u, struct korb_blop **ready)
         if (e->user_data == KORB_UR_SIG) { u->sig_polling = 0; u->sig_fired = 1; continue; }
         const uint32_t k = (uint32_t)(e->user_data - 1);
         struct korb_blop_fdrec *const r = u->slot[k];
-        u->slot[k] = NULL; u->freel[u->nfree++] = k; u->inflight--;
+        u->slot[k] = NULL; u->inflight--;
+        if (u->cancel_k1 == k + 1) {               /* the READ being cancelled: what it got is the result */
+            u->cancel_seen = 1; u->cancel_res = e->res;
+            if (e->res <= 0) u->freel[u->nfree++] = k;   /* bytes stay with the slot for the waiter */
+            continue;
+        }
+        if (r == NULL || r->b->kind != KORB_BLOP_READ || e->res <= 0) u->freel[u->nfree++] = k;
         if (r == NULL) continue;                  /* cancelled */
         r->slot = 0;
+        if (r->b->kind == KORB_BLOP_READ) {        /* the waiter copies out of the slot when it runs (korb_blop_rw_take) */
+            r->b->eng_held = e->res > 0 ? k + 1 : 0;
+            r->b->eng_ready = e->res;
+            r->b->rd_next = *ready; *ready = r->b;
+            continue;
+        }
         korb_blop_eng_mark(ready, r, e->res < 0 ? POLLNVAL : (short)e->res);
     }
     __atomic_store_n(u->cq_head, head, __ATOMIC_RELEASE);
+}
+
+/* a READ's bytes, once its waiter runs: copied to wherever they go now (a String may have moved), the slot given back */
+static void
+korb_blop_rw_take(struct korb_vm *vm, struct korb_blop *b, void *dst, size_t n)
+{
+    struct korb_ur *const u = vm->blop_eng;
+    if (b->eng_held == 0) return;
+    if (dst != NULL && n > 0) memcpy(dst, u->sbuf[b->eng_held - 1], n);
+    u->freel[u->nfree++] = b->eng_held - 1;
+    b->eng_held = 0;
+}
+/* io.c may read through the ring: the engine is (or can be) up */
+static bool korb_blop_rw_ok(struct korb_vm *vm) { return vm->blop_eng != NULL || (!vm->blop_eng_failed && korb_blop_eng_init(vm)); }
+
+static void
+korb_blop_eng_rw_reg(struct korb_vm *vm, struct korb_blop *b)
+{
+    struct korb_ur *const u = vm->blop_eng;
+    const uint32_t k = korb_ur_slot(u, &b->rec1);
+    const size_t len = b->u.rw.len;
+    if (u->scap[k] < len) {
+        const uint32_t cap = len < 65536 ? 65536 : (uint32_t)len;
+        free(u->sbuf[k]);
+        if ((u->sbuf[k] = malloc(cap)) == NULL) abort();
+        u->scap[k] = cap;
+    }
+    struct io_uring_sqe *const s = korb_ur_sqe(u);
+    s->opcode = IORING_OP_READ; s->fd = b->u.rw.fd;
+    s->addr = (uint64_t)(uintptr_t)u->sbuf[k]; s->len = (uint32_t)len; s->off = (uint64_t)-1;   /* the file position */
+    s->user_data = (uint64_t)k + 1;
+    korb_ur_push(u);
+    b->rec1.slot = k + 1;
+    b->eng_ready = 0; b->eng_held = 0;
+}
+/* the blop is being posted for another reason: take it off the deferred list (its stack goes away), and stop a READ
+ * still in flight — waiting for its CQE here, so bytes it already took become the result (KORB_BLOP_F_ENGRES) */
+static void
+korb_blop_eng_rw_unreg(struct korb_vm *vm, struct korb_blop *b)
+{
+    struct korb_ur *const u = vm->blop_eng;
+    for (struct korb_blop **pp = &u->deferred; *pp; pp = &(*pp)->rd_next)
+        if (*pp == b) { *pp = b->rd_next; b->rd_next = NULL; b->flags |= KORB_BLOP_F_ENGRES; return; }   /* completed, not yet posted */
+    const uint32_t k1 = b->rec1.slot;
+    if (k1 == 0) return;
+    b->rec1.slot = 0;
+    u->slot[k1 - 1] = NULL;
+    struct io_uring_sqe *const s = korb_ur_sqe(u);
+    s->opcode = IORING_OP_ASYNC_CANCEL; s->fd = -1; s->addr = k1;
+    s->user_data = KORB_UR_CANCEL;
+    korb_ur_push(u);
+    u->cancel_k1 = k1; u->cancel_seen = 0;
+    while (!u->cancel_seen) {
+        const int n = korb_ur_enter(u->fd, u->to_submit, 1, IORING_ENTER_GETEVENTS, NULL, 0);
+        if (n > 0) u->to_submit -= (unsigned)n < u->to_submit ? (unsigned)n : u->to_submit;
+        else if (n < 0 && errno != EINTR && errno != EBUSY) break;
+        korb_ur_reap(u, &u->deferred);
+    }
+    u->cancel_k1 = 0;
+    if (u->cancel_seen && u->cancel_res >= 0) {    /* data (or EOF) before the cancel reached it */
+        b->eng_held = u->cancel_res > 0 ? k1 : 0;
+        b->eng_ready = u->cancel_res;
+        b->flags |= KORB_BLOP_F_ENGRES;
+    }
 }
 
 static int
@@ -432,7 +527,8 @@ korb_blop_eng_wait(struct korb_vm *vm, int64_t wait_ns, int sigfd, bool *sig_rea
         korb_ur_push(u);
         u->sig_polling = 1;
     }
-    struct korb_blop *ready = NULL;
+    struct korb_blop *ready = u->deferred;          /* reaped while a READ was being cancelled */
+    u->deferred = NULL;
     korb_ur_reap(u, &ready);                       /* the ring is shared memory: no syscall when something is there */
     if (ready != NULL || (sigfd >= 0 && u->sig_fired)) wait_ns = 0;
     if (wait_ns == 0) {

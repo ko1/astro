@@ -283,10 +283,8 @@
   （rspec-core の documentation / progress formatter の spec 2 本）。root/lib/ruby/<ver>/ に lib を載せて $LOAD_PATH をそちらに
   するのが筋だが、AOT の profile の key がパスを含むので要計測（10/22）。（10/20）
 - **#to_str が nil を返したとき・変換を遅らせる所の文言**: 11/22 に、String でも nil でもない値を返す #to_str は、to_str を送る 59 か所（送った直後の state 確かめに 1 行）とパスの 3 か所で CRuby の「can't convert X into String (X#to_str gives Y)」にした（done.md）。残り: (1) #to_str が nil を返すとき、StringValue 相当の所（`"s" + x`・count・[1].join・File.join ほか）は CRuby が「(X#to_str gives nil)」、koruby は「no implicit conversion」（所ごとに check 型か strict 型かを分ける必要がある）。(2) each_line / upto はブロック無しで CRuby が Enumerator を返し変換を後に回すが、koruby はその場で raise。(3) encode・require・between?（Comparable の <=> が nil 扱い）は別の経路で「no implicit conversion」/ ArgumentError のまま。（10/20）
-- **1 引数の #respond_to? の非推奨の警告に位置が無い（C のメソッドの中の変換）**: Array#concat の to_ary・Kernel#Array・Integer() の中で尋ねた 1 引数の #respond_to? の警告に、CRuby は呼んだ行（Integer() は `<internal:kernel>:279`）を付けるが、koruby は位置なし（korb_user_respond_to は c->carry_base しか見ず、C のメソッドの呼び出し元の印が届かない）。警告そのものと振る舞いは 11/21 に揃えた（done.md）。11/22: 2 行目の「respond_to? is defined here」は CRuby では非推奨のカテゴリの付かない警告（Warning[:deprecated] が偽でも出る）なので、korb_warn_at にした（試験 t/hand/respond_to_one_arg_warn_1122.rb）。位置の差は残る: C のメソッドの呼び出し元へのリンクを korb_user_respond_to の呼び手から渡す口が無い（c->cfunc_link はブロックを走らせている C のメソッドだけ）。（10/20）
+- **1 引数の #respond_to? の非推奨の警告に位置が無い（C のメソッドの中の変換）**: Array#concat の to_ary・Kernel#Array・Integer() の中で尋ねた 1 引数の #respond_to? の警告に、CRuby は呼んだ行（Integer() は `<internal:kernel>:279`）を付けるが、koruby は位置なし（korb_user_respond_to は c->carry_base しか見ず、C のメソッドの呼び出し元の印が届かない。届けるには C のメソッドの呼び出しごとに CTX へ書くことになり、それはしない）。Array#first(o) の to_int では koruby は尋ねない（CRuby の Array#first は Ruby、<internal:array>:137）。警告そのものと振る舞いは 11/21 に揃えた。2 行目の「respond_to? is defined here」は 11/23 に category: :deprecated 付きにした（下の訂正）。（10/20）
 - **C から出す警告が Warning.warn の raise を捨てる（korb_warn / korb_warn_at の残り）**: 11/22 に korb_warn_caller（C のメソッドの警告、35 か所）と定数の再定義の警告は伝えるようにした（done.md）。残りは void の korb_warn（9 か所）・korb_warn_at（16 か所）を直接呼ぶ所で、Warning.warn が raise した例外を捨てる。（10/20）
-- **caller_locations の C メソッドの段（group_by の each）**: caller_locations の C メソッドの段: CRuby の Enumerable#group_by は #each を経るので "each" の段があるが、
-  koruby の Array#group_by は C で直接回すので無い（test_backtrace の cfunc_iseq_no_pc 2 件）。（10/20）
 - **crash report の Control frame / Ruby level backtrace が空**: crash report の Control frame / Ruby level backtrace は空（handler から CTX を引く手段が無い: 大域の current ctx は禁止）。（test/ruby 10/17〜）
 - **130000 引数の eval の SystemStackError（test_exception の test_too_many_args_in_eval）**: 11/22 に test/ruby/test_exception.rb を koruby で流すと 99 件中 1F でこれだけ（SyntaxError#detailed_message 経由の表示・$DEBUG の errinfo・NameError の文の NUL は CRuby と同じになっていた）。test_proc の 6F+1E は全部 Proc#refined（別の項目）。koruby は 140000 個の引数が値のスタックに入るので `raise` が ArgumentError（given 140000, expected 0..3）。CRuby の SystemStackError は VM スタックがあふれること由来で、合わせるならわざと上限を設けることになる（要判断）。（test/ruby 10/17〜）
 - **END ブロック中の NameError で error_highlight の抜粋が出ない**: END ブロック中の NameError をファイル実行したとき error_highlight の抜粋が出ない。（test/ruby 10/17〜）11/22 調べ: at_exit の中の例外は korb_drain_report → korb_report_uncaught_fp_shown（#detailed_message を通らない）で出る。korb_report_uncaught_detailed_x に切り替え、先に korb_capture_backtrace すると下線は出るが、余計な「from x.rb:0:in <main>」が付き、cause のある形（shown の数え）とシグナル用の memstream の経路は別に要る。戻した。
@@ -323,10 +321,9 @@
 - **c_like のメソッド: Enumerator の fiber の中の c_call :each が出ない**: CRuby で C の method を prelude の Ruby で書いたもの（c_like。Enumerator#next など）の c_call / c_return は 10/28 から
   korb_dispatch_method の ISEQ の枝で出す（:c_call を追う間は KORB_TRACE_C_KIND_P が c_like をキャッシュから外す）。CRuby が
   Enumerator の fiber の中で出す `c_call :each`（path が空）はまだ出ない。（10/25、power_assert）
-- **:script_compiled の #path / #binding が nil**: :script_compiled の #path / #binding が nil（CRuby は String と Binding を返す）。（10/25、power_assert）
-- **メソッドの中の eval(String) の :line で method_id / defined_class が nil**: メソッドの中の eval(String) の :line で #method_id / #defined_class が nil（CRuby は :m / T）。eval の frame の identity は
-  label（"T#m"）しか持たず、korb_frame_home_method が NULL を返す。set_trace_func も同じ（test_settracefunc の
-  test_thread_trace）。g1028x の前（71a53c73）から同じ（10/28）。（10/25、power_assert）
+- **binding.eval の中の例外の backtrace**: `b = binding`（1 行目）… `b.eval("raise")`（3 行目）の backtrace が、CRuby は「(eval at f:3):1」と 'Binding#eval' の 3 段、koruby は「(eval at f:1):1」と 'Kernel#eval'（11/22 までは 'Kernel.eval'）の 4 段。koruby の Binding#eval は prelude の Ruby（__keval = Kernel#eval を自分を受け手に呼ぶ）で、その段と、eval の場所が binding を取った行になる。（11/22）
+- **test_settracefunc を 1 ファイルで流すと止まる / 途中で抜ける**: 11/22 に tool/test/runner.rb で test/ruby/test_settracefunc.rb を koruby（master c556436f3）で流すと、--seed=1〜3 は 120 秒で止まり（8〜9 行の出力のまま）、--seed=4 は test_target_different_bmethod_same_iseq の失敗が試験の外へ漏れて runner ごと終わる。どの試験で止まるかは未調査。（11/22）
+- **String.new / Class.new の c_call と owner**: CRuby の String.new / Class.new は特異クラスの C のメソッド（owner #<Class:String> / #<Class:Class>）で、c_call :new と中の c_call :initialize が出る。koruby は汎用の Class#new（owner Class）で、TracePoint の c_call / c_return が 1 つも出ない（Object.new と利用者のクラスの .new は出る）。（11/23）
 - **Ruby で書かれた組み込みの :call / :return が :c_call も追うときだけ出る**: CRuby が Ruby で書いている組み込み（Integer#times など、korb_trace_rb_core の表）の :call / :return を、koruby は
   :c_call / :c_return も追っているときだけ出す（C のメソッドの呼び出しを traced な経路に回すのがそのときだけ）。
   `TracePoint.new(:call)` だけだと `3.times { m }` が CRuby [:times, :m, :m, :m]、koruby [:m, :m, :m]（10/28。最初に
@@ -474,7 +471,7 @@
 
 ## スレッド・Fiber・シグナル・IO・プロセス
 
-- **blop engine の既定と、io_uring の READ / WRITE**: epoll / io_uring の engine は 2026-11-22 に入った（`make BLOP=epoll|uring`、既定は poll）。待つ fd が少ないと poll が速く、多いと epoll / uring が桁違いに速い（trials/2026-11-22-koruby-blop-engines）。残り: 既定をどれにするか（fd の数で切り替える案も）、io_uring で POLL_ADD でなく READ / WRITE を直接積む形（ideas/idea/koruby-uring-read-write-op.md）、実行時の probe（uring → epoll → poll）。（11/22）
+- **blop engine の既定と、io_uring の READ / WRITE**: epoll / io_uring の engine は 2026-11-22 に入った（`make BLOP=epoll|uring`、既定は poll）。待つ fd が少ないと poll が速く、多いと epoll / uring が桁違いに速い（trials/2026-11-22-koruby-blop-engines）。残り: 既定をどれにするか（fd の数で切り替える案も）、実行時の probe（uring → epoll → poll）、io_uring の WRITE（READ は 11/22 に入れたが sp4 で速くならなかった。trials の README の r3）。（11/22）
 - **CET のシャドウスタックが有効なら Fiber も ucontext**: CET のシャドウスタックが有効な環境では Fiber も ucontext に戻る（arch_prctl ARCH_SHSTK_STATUS を見る）。（11/20）
 - **RUBY_THREAD_VM_STACK_SIZE を読まない**: test_thread test_vm_machine_stack_size: RUBY_THREAD_VM_STACK_SIZE を読まないので、0 / 既定 / 10 MB で再帰の深さが同じ
   （14309〜14312）。通るかは環境変数の長さで決まる運（058c4f70 は通り、5fe6a82b は落ちた）。10/28。（10/25、power_assert）
@@ -841,6 +838,8 @@
   - 2022 の 06-mame: `RangeError: Maximum call stack size exceeded`（上の「深い再帰はエンジンの呼び出しスタックが先に尽きる」）。（Track A 09/29〜）
 
 ## 合わせないもの・CRuby 側の揺れ・記録
+- **Enumerable のメソッドの backtrace の #each の段**: CRuby の Enumerable#group_by などは #each を経るので「Array#each」の段があるが、koruby は Array / Hash / Range にC で直に持つので無い（test_backtrace の cfunc_iseq_no_pc 2 件）。段の並びは合わせない。段の名前（Enumerable#group_by）は 11/23 に CRuby と同じにした（done.md）。（10/20）
+- **RubyVM::InstructionSequence.compile_option（specialized_instruction: false）を見ない**: test_settracefunc は setup で specialized_instruction を切るので、`X.new` の c-call :new を期待する（test_thread_trace の 8 行目）。既定の CRuby は opt_new で c-call :new を出さず、koruby の出力は既定の CRuby（e4e11a7147）と 47 行一致（11/23 に runner の下で確かめた）。test_thread_trace は 11/22 に 2 → 29 assertion まで来て、残りはこの差。（11/23）
 
 - **callcc（continuation）が無い**: `require "continuation"` / callcc は入れない（test_array の *_with_callcc 8 件ほか）。（test/ruby 10/17〜）
 - **BasicObject のサブクラスの instance_methods の並び**: CRuby は内部の表（id_table）の順で、定義の順でも名前の順でもない（11/21: `def zz; def aa; def mm` が CRuby `[:mm, :zz, :aa]`、koruby は定義の順）。合わせない。（w19 / w20 10/27）

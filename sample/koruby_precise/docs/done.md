@@ -3,6 +3,35 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: 「respond_to? is defined here」のカテゴリ（11/22 の判断の訂正）
+
+- **訂正**: 11/22 に「respond_to? is defined here は CRuby では非推奨のカテゴリの付かない警告（Warning[:deprecated] が偽でも出る）」として korb_warn_at にしたのは誤り。CRuby はこの行も category: :deprecated で Warning.warn に渡す（上書きした Warning.warn は受け取り、既定の Warning.warn は Warning[:deprecated] が偽なら黙る）。11/22 の試験（t/hand/respond_to_one_arg_warn_1122.rb）は Warning.warn を上書きしていたので、カテゴリの差が見えなかった。11/22〜23 の koruby は、既定の Warning.warn でこの行だけを出していた。いまは category を付けて送る。t/hand/respond_to_one_arg_default_warn_1123.rb。
+
+## 2026-11-23 に入れたもの: core のクラスに直に持つ C のメソッドの backtrace の名前
+
+- **Array#group_by などの backtrace の段の名前を CRuby の持ち主で**: koruby は Enumerable のメソッドを Array / Hash / Range に C で直に持ち、反省（instance_method の owner）はkorb_reflect_owner_vm の表で Enumerable に見せていたが、backtrace の段は「Array#group_by」だった。korb_bt_label_slow も C のメソッドならその表の持ち主で名前を作る（「Enumerable#group_by」）。t/hand/bt_label_core_owner_1123.rb。
+
+## 2026-11-22 に入れたもの: cfunc_sigs の S〜Z・C のメソッドの中の event・set_trace_func
+
+- **prelude/cfunc_sigs.rb に S〜Z の module が無かった**（10/19 の生成から）: tools/gen_cfunc_sigs.rb の walk が Ruby::Prism::Translation::RubyParser の定数を読んだとき、その require が「Unable to load sexp」でプロセスを終わらせ、Regexp より後ろ（Set・String・Struct・Symbol・Thread・Time…）を拾っていなかった。定数の読み込みの例外（SystemExit も）を拾ってその定数だけ飛ばし、生成し直した（63 → 84 行）。
+- **CRuby では C のメソッド（c_like）の中の event を見せない**: TracePoint の c_call / c_return は、呼んだフレームから利用者のフレームまで prelude の core のフレームをたどり、途中に c_like / hidden のメソッドがあれば出さない（Thread#add_trace_func の中の caller_locations の String#rindex などが見えていた）。利用者のブロック・メソッドの中は出る。
+- **trace 中は既定の Module#const_added も呼ぶ**: korb_mod_hook_custom は上書きが無ければ呼ばない（1 定数ごとの費用）が、c_call / c_return を追う間は呼んで、その c-call を見せる（CRuby）。
+- **Thread#set_trace_func / #add_trace_func・Kernel#set_trace_func**: c_like になったので、自分の c-call / c-return は自動で出る。prelude が手で送っていた c-call を外し、c-return は呼んだ時点で c_return を追う TracePoint が無かったときだけ手で送る（TracePoint.__tracing?）。特異メソッドの klass は持ち主（CRuby の call_trace_func）。t/hand/thread_trace_func_1122.rb・kernel_set_trace_func_1122.rb。test_settracefunc の test_thread_trace は 2 → 29 assertion。
+
+## 2026-11-22 に入れたもの: eval(String) の中の TracePoint の method_id / defined_class
+
+- **メソッドの中の eval(String) の :line などの #method_id / #defined_class**（10/25 から nil）: eval のフレームの identity はラベルしか持たないので、TracePoint の 3 か所は korb_frame_home_method_thru_eval で eval の EP をたどり、走っているスコープのメソッドを引く（生きたフレーム・閉じていない env はその先へ、閉じた env はメソッドの identity なら使う）。EP の先が値のスタックの範囲にあることを確かめる（確かめない最初の版で、test_settracefunc の全体の走行が 1 回 SEGV した。確かめを入れた後は seed 1〜4 で出ていない。SEGV の原因がこれだったかは確定していない）。ブロックの中・eval の中の eval・返った後の binding・特異メソッド・instance_eval・set_trace_func。t/hand/trace_eval_line_method_id_1122.rb。
+
+## 2026-11-22 に入れたもの: TracePoint :script_compiled の path / lineno / binding / self
+
+- **:script_compiled の #path / #lineno / #binding / #self**（10/25 から nil だった）: 素の eval(str) は隠れた binding 付きの eval に書き換えられ、instance_eval / class_eval(String) も呼んだ側の binding で korb_eval_binding_core に入るので、そこで発火するときはその Binding そのものを TracePoint#binding にし、path / lineno は Binding を取った場所、#self は eval のメソッドの受け手（呼び出しの窓の base[-1]）。Binding を持たない 2 か所は呼んだ側の link（c->eval_link、trace 中だけ置く）から引く。prelude の Binding#eval は Kernel#eval を __keval として自分を受け手に呼ぶ（#self が Binding になる）。t/hand/trace_script_compiled_1122.rb。
+
+## 2026-11-22 に入れたもの: io_uring で READ を積む・GC が閉じた fd の epoll の記録・make test-blop
+
+- **io_uring の engine で、読み出しの待ちは IORING_OP_READ を積む**（korb_io_fill_p と korb_io_read_bytes の EAGAIN の後）。slot ごとの bounce buffer に読み、待ち手が起きてから行き先（rbuf か、動いたかもしれない String）へ写す。取り消し（期限切れ・close・割り込み）は CQE まで待ち、もう読んだバイトは結果にする。1 往復の read は 2 回 → 1 回になったが、sp4 で pingpong / tcp_echo の時間は POLL_ADD 版と同じ（sys の時間も同じ）。
+- **GC が閉じた IO の fd を epoll の engine が登録済みと覚えていた**: korb_io_weak_walk の close が engine の記録を消さず、同じ番号の次の pipe を MOD を省いて登録しなかった（BLOP=epoll の STRESS で trap の試験が止まった）。GC の close でも korb_blop_eng_closed を呼び、待つたびにいつも MOD を出す。t/hand/blop_gc_closed_fd_reuse_1122.rb。
+- **make test-blop**: koruby_precise_epoll / koruby_precise_uring を別の名前で作り、t/hand/blop_*.rb と TCP の試験を 3 つの engine × 通常 / STRESS で CRuby と比べる（tools/test_blop.sh）。gate の段にも入れた。fork のときに別のスレッドが READ で待っている形で io_uring の READ 版が SEGV することを、これで見つけた（直した）。
+
 ## 2026-11-22 に入れたもの: blop engine（epoll / io_uring）・期限付きの待ちのリスト・Thread の切り替えをアセンブラに・多数の connect
 
 - **blop engine をビルド時に選ぶ**: `make BLOP=poll|epoll|uring`（builtins/blop_engine.h、既定 poll）。epoll は EPOLLONESHOT（待つたびに MOD 1 回、close で DEL、通常ファイルは poll(2) で確かめる）、io_uring は liburing なしで IORING_OP_POLL_ADD と POLL_REMOVE（slot 表で取り消し後の CQE を安全に）。fork の子では作り直す。作れなければ poll(2)。sp4 で idle 1000 本の横の pingpong が poll 2.349 / epoll 0.197 / uring 0.193 秒、fd が少ないと poll が少し速い。trials/2026-11-22-koruby-blop-engines。

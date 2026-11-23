@@ -43,6 +43,9 @@ class TracePoint
 
   class << self; attr_accessor :__stf; end   # Kernel#set_trace_func's TracePoint
   def self.__add(tp); @__active << tp unless @__active.include?(tp); __rehook; end
+  def self.__tracing?(ev); i = EVENTS.index(ev); @__active.any? { |t| t.__mask[i] == 1 }; end
+  # set_trace_func's klass: a singleton method's is the object it belongs to (CRuby's call_trace_func)
+  def self.__stf_klass(k) = k.is_a?(Class) && k.singleton_class? ? k.attached_object : k
   def self.__remove(tp); @__active.delete(tp); __rehook; end
 
   def initialize(*events, &block)
@@ -160,7 +163,7 @@ class TracePoint
     end
   end
   def path; (f = @frame) or raise RuntimeError, "access from outside"; f[1] && __trace_path(f[1]); end
-  def binding; (f = @frame) or raise RuntimeError, "access from outside"; f[7] && __trace_binding(f[7], f[3]); end
+  def binding; (f = @frame) or raise RuntimeError, "access from outside"; (b = f[7]).is_a?(Binding) ? b : (b && __trace_binding(b, f[3])); end   # :script_compiled carries the eval's Binding
   def eval_script; (f = @frame) or raise RuntimeError, "access from outside"; f[0] == 16 ? f[8] : nil; end   # 16: :script_compiled
   def instruction_sequence; @frame or raise RuntimeError, "access from outside"; nil; end
 

@@ -1,4 +1,6 @@
 /koruby_precise
+/koruby_precise_epoll
+/koruby_precise_uring
 /code_store/
 /preload_store/
 /node_eval.c

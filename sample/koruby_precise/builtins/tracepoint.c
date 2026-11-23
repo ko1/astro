@@ -236,7 +236,7 @@ korb_trace_fire_frame(CTX *c, korb_value *const sc, const uint32_t ev, korb_valu
 {
     struct korb_vm *const vm = c->vm;
     if (c->trace_in_hook) return RESULT_OK(KORB_NIL);
-    const struct korb_method *const hm = base ? korb_frame_home_method(vm, base) : NULL;
+    const struct korb_method *const hm = base ? korb_frame_home_method_thru_eval(c, base) : NULL;
     sc[0] = korb_const_get(vm, korb_intern_lit(vm, "TracePoint", 10));
     sc[1] = LONG2FIX((long)__builtin_ctz(ev));
     sc[2] = file ? LONG2FIX((long)file) : KORB_NIL;
@@ -257,6 +257,28 @@ korb_trace_fire_frame(CTX *c, korb_value *const sc, const uint32_t ev, korb_valu
     }
     c->trace_in_hook = true;
     if (base) korb_flink_stage_at(c, base, line);   /* the hook's caller is the traced frame, at the event's line */
+    const RESULT fr = korb_trace_send_fire(c, sc);
+    c->trace_in_hook = false;
+    return fr;
+}
+
+/* :script_compiled carrying the eval's Binding itself in the frame cell (TracePoint#binding returns it) */
+static RESULT
+korb_trace_fire_compiled(CTX *c, korb_value *const sc, const uint32_t file, const uint32_t line,
+                         const korb_value *const bind_cell, const korb_value *const src_cell, const korb_value *const self_cell)
+{
+    struct korb_vm *const vm = c->vm;
+    if (c->trace_in_hook) return RESULT_OK(KORB_NIL);
+    sc[0] = korb_const_get(vm, korb_intern_lit(vm, "TracePoint", 10));
+    sc[1] = LONG2FIX((long)__builtin_ctz(KORB_TRE_SCRIPT_COMPILED));
+    sc[2] = file ? LONG2FIX((long)file) : KORB_NIL;
+    sc[3] = LONG2FIX((long)line);
+    sc[4] = *self_cell;
+    sc[5] = sc[6] = sc[7] = KORB_NIL;
+    sc[8] = *bind_cell;
+    sc[9] = *src_cell;
+    sc[10] = KORB_NIL;
+    c->trace_in_hook = true;
     const RESULT fr = korb_trace_send_fire(c, sc);
     c->trace_in_hook = false;
     return fr;
@@ -432,7 +454,15 @@ korb_trace_meth(CTX *c, korb_value *const sc, const uint32_t ev, const struct ko
          * through the C methods between (Array#include? calling #==) */
         korb_value *fb = base;
         for (int k = 0; k < 4 && fb != NULL && (korb_id_get(fb) & 7u) == KORB_FID_CFUNC; k++) fb = korb_link_base(c, fb - 3);
-        const struct korb_method *const hm = fb ? korb_frame_home_method(vm, fb) : NULL;
+        const struct korb_method *const hm = fb ? korb_frame_home_method_thru_eval(c, fb) : NULL;
+        /* up through the prelude's own frames to the program's: inside one that is C in CRuby, nothing is the program's */
+        for (korb_value *ub = fb; ub != NULL && hm != NULL && hm->core; ) {
+            const struct korb_method *const um = korb_frame_home_method_thru_eval(c, ub);
+            if (um == NULL || !um->core) break;
+            if (um->c_like || um->hidden) return RESULT_OK(KORB_NIL);
+            ub = korb_link_base(c, ub - 3);
+            for (int k = 0; k < 4 && ub != NULL && (korb_id_get(ub) & 7u) == KORB_FID_CFUNC; k++) ub = korb_link_base(c, ub - 3);
+        }
         if (hm != NULL && hm->core) {
             korb_value ow = hm->owner;
             if (KORB_CLASS_P(ow) && VAL2CLASS(ow)->is_singleton) ow = korb_singleton_attached_vm(vm, ow);
@@ -623,7 +653,7 @@ korb_alloc_trace_hook(void *const ctx, void *const payload)
     if (cf != NULL && cf > c->trace_cur_base && (korb_id_get(cf) & 7u) == KORB_FID_CFUNC)
         m = (const struct korb_method *)(uintptr_t)(korb_id_get(cf) & ~(korb_value)7u);   /* a C method running for the statement */
     else if (c->trace_cur_base != NULL)
-        m = korb_frame_home_method(vm, c->trace_cur_base);
+        m = korb_frame_home_method_thru_eval(c, c->trace_cur_base);
     if (vm->alloc_n == vm->alloc_cap) {
         vm->alloc_cap = vm->alloc_cap ? vm->alloc_cap * 2 : 1024;
         vm->alloc_recs = realloc(vm->alloc_recs, sizeof(*vm->alloc_recs) * vm->alloc_cap);

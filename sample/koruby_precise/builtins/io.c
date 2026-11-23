@@ -148,6 +148,7 @@ static void korb_io_weak_walk(CTX *c) {
         if (rep == NULL || rep->fd < 0 || rep->keep_fd) continue;
         (void)korb_io_flush_rep(rep);                    /* libc only: no allocation inside the GC */
         if (rep->fd <= 2) continue;                      /* IO.open(1) dropped: stdio stays open (CRuby's finalizer) */
+        korb_blop_eng_closed(vm, rep->fd);               /* epoll: its record of the number goes with it (the next file there is ADDed) */
         close(rep->fd);
         rep->fd = -1;
     }
@@ -463,6 +464,9 @@ static RESULT korb_io_slow_wait(CTX *c, korb_value *slots, KorbIORep *const rep,
             return korb_raise(c, slots, KORB_E_IOERROR, 0, "stream closed in another thread");
     }
 }
+#if KORB_BLOP_ENGINE == 2
+static void *korb_io_rbuf_dst(void *rep);   /* fwd */
+#endif
 static uint32_t korb_io_fill_p(CTX *c, korb_value *slots, KorbIORep *const rep, RESULT *perr) {
     if (rep->rpos < rep->rlen) return rep->rlen - rep->rpos;
     rep->rpos = rep->rlen = rep->cvt = 0;
@@ -483,7 +487,25 @@ static uint32_t korb_io_fill_p(CTX *c, korb_value *slots, KorbIORep *const rep, 
         if (UNLIKELY(wr.state != KORB_NORMAL)) { if (perr) *perr = wr; return 0; }
     }
     for (;;) {
-        const ssize_t n0 = read(rep->fd, rep->rbuf, want);
+        ssize_t n0 = read(rep->fd, rep->rbuf, want);
+#if KORB_BLOP_ENGINE == 2
+        if (n0 < 0 && korb_io_would_block(errno) && rep->nonblk && c != NULL && korb_blop_rw_ok(c->vm)) {
+            ssize_t got = 0;                         /* io_uring: the read itself waits on the ring (no POLL + read again) */
+            const RESULT pr = korb_blop_read_wait(c, slots, rep->fd, want, rep->has_timeout ? rep->timeout_s : -1.0,
+                                                  korb_io_rbuf_dst, rep, &got);   /* may GC */
+            if (UNLIKELY(pr.state != KORB_NORMAL)) { if (perr) *perr = pr; return 0; }
+            if (UNLIKELY(!korb_io_open_p(rep))) {
+                if (perr) *perr = korb_raise(c, slots, KORB_E_IOERROR, 0, "stream closed in another thread");
+                return 0;
+            }
+            if (UNLIKELY(got == -ETIMEDOUT)) {
+                rep->timed_out = 1;
+                if (perr) *perr = korb_raise_io_timeout(c, slots, "Blocking operation timed out!");
+                return 0;
+            }
+            if (got >= 0) n0 = got; else { errno = (int)-got; n0 = -1; }
+        }
+#endif
         const ssize_t n = (n0 < 0 && KORB_IO_DUPLEX_EOF(rep)) ? 0 : n0;
         if (n < 0) {
             if (errno == EINTR) continue;
@@ -817,6 +839,12 @@ static RESULT korb_io_make(CTX *c, korb_value *slots, korb_value klass, int fd, 
     return RESULT_OK(slots[0]);
 }
 
+#if KORB_BLOP_ENGINE == 2
+/* where a ring READ's bytes go, asked once the reader runs again */
+static void *korb_io_rbuf_dst(void *rep) { return ((KorbIORep *)rep)->rbuf; }
+struct korb_io_strdst { korb_ref sref; uint32_t len; };
+static void *korb_io_str_dst(void *p) { const struct korb_io_strdst *const d = p; return korb_str_ptr_w(VAL2STR(KORB_REF_GET(d->sref))) + d->len; }
+#endif
 /* ---- String-facing read helpers -----------------------------------------
  * The transfer target is a freshly allocated String's buffer: korb_str_alloc
  * hands back an uninitialized run of bytes and korb_io_rd allocates nothing, so
@@ -844,7 +872,22 @@ static RESULT korb_io_read_bytes(CTX *c, korb_value *slots, KorbIORep *rep, uint
             size_t chunk = want - len;
             if (!rep->nonblk) { const RESULT wr = korb_io_slow_wait(c, slots + 1, rep, &chunk); if (UNLIKELY(wr.state != KORB_NORMAL)) KORB_RB_FAIL(wr); }
             KorbString *const s = VAL2STR(KORB_REF_GET(sref));
-            const ssize_t n0 = read(rep->fd, korb_str_ptr_w(s) + len, chunk);
+            ssize_t n0 = read(rep->fd, korb_str_ptr_w(s) + len, chunk);
+#if KORB_BLOP_ENGINE == 2
+            if (n0 < 0 && korb_io_would_block(errno) && rep->nonblk && korb_blop_rw_ok(c->vm)) {
+                /* io_uring: the read waits on the ring.  It lands in the rep's (empty, unmoving) buffer — the String may
+                 * move while we are parked — and is copied in after; at most `chunk`, so the fd is still left `want` in */
+                struct korb_io_strdst sd = { sref, len };
+                ssize_t got = 0;
+                const RESULT pr = korb_blop_read_wait(c, slots + 1, rep->fd, chunk, rep->has_timeout ? rep->timeout_s : -1.0,
+                                                      korb_io_str_dst, &sd, &got);   /* may GC */
+                if (UNLIKELY(pr.state != KORB_NORMAL)) KORB_RB_FAIL(pr);
+                if (UNLIKELY(!korb_io_open_p(rep)))
+                    return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "stream closed in another thread");
+                if (UNLIKELY(got == -ETIMEDOUT)) { rep->timed_out = 1; KORB_RB_FAIL(korb_raise_io_timeout(c, slots + 1, "Blocking operation timed out!")); }
+                if (got >= 0) n0 = got; else { errno = (int)-got; n0 = -1; }
+            }
+#endif
             const ssize_t n = (n0 < 0 && KORB_IO_DUPLEX_EOF(rep)) ? 0 : n0;
             if (n < 0) {
                 if (errno == EINTR) continue;
