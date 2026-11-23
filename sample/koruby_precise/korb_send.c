@@ -3400,7 +3400,8 @@ korb_dm_traced(CTX *c, korb_value *slots, struct korb_method *const m, const uin
 
 /* :raise for the exception `*excp` a C method called through `link` raised, unless it fired already */
 static __attribute__((noinline, cold)) RESULT
-korb_trace_c_raise(CTX *c, korb_value *slots, const korb_value *const link, korb_value *const excp)
+korb_trace_c_raise(CTX *c, korb_value *slots, const korb_value *const link, korb_value *const excp,
+                   const struct korb_method *const m, const korb_value self)
 {
     if (!(c->vm->trace_mask & KORB_TRE_RAISE) || !KORB_EXC_P(*excp) || VAL2EXC(*excp)->raise_traced) return RESULT_OK(KORB_NIL);
     VAL2EXC(*excp)->raise_traced = 1;
@@ -3412,6 +3413,8 @@ korb_trace_c_raise(CTX *c, korb_value *slots, const korb_value *const link, korb
         (void)korb_capture_backtrace(c, slots, fb);
         *excp = slots[0];
     }
+    if (m != NULL && !korb_trace_rb_core_p(c, m))   /* CRuby: in the C method's frame (its method_id / defined_class) */
+        return korb_trace_bmethod(c, slots, KORB_TRE_RAISE, m, link, self, *excp, 0, 0);
     return korb_trace_event_at(c, slots, KORB_TRE_RAISE, fb, fb ? fb[-1] : KORB_NIL, *excp, rline);
 }
 
@@ -3431,11 +3434,11 @@ korb_builtin_call_traced(CTX *c, korb_value *slots, const struct korb_method *co
     c->raise_defer = false;
     if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), line, mid, m);
     slots[0] = r.value;                                  /* rooted across the hook */
-    if (UNLIKELY(r.state == KORB_RAISE) && !raise_ev) CHECK(korb_trace_c_raise(c, slots + 1, link, &slots[0]));
+    if (UNLIKELY(r.state == KORB_RAISE) && !raise_ev) CHECK(korb_trace_c_raise(c, slots + 1, link, &slots[0], m, base[-1]));
     CHECK(korb_trace_cfunc(c, slots + 1, KORB_TRE_C_RETURN, m, link, base[-1], r.state == KORB_NORMAL ? slots[0] : KORB_NIL));
     if (raise_ev && r.state == KORB_RAISE && KORB_EXC_P(slots[0])) {   /* CRuby: c_return :raise, then :raise */
         VAL2EXC(slots[0])->raise_traced = 0;
-        CHECK(korb_trace_c_raise(c, slots + 1, link, &slots[0]));
+        CHECK(korb_trace_c_raise(c, slots + 1, link, &slots[0], NULL, KORB_NIL));
     }
     r.value = slots[0];
     return r;
@@ -3469,11 +3472,11 @@ korb_dispatch_cfunc_traced(CTX *c, korb_value *slots, const struct korb_method *
     korb_cframe_leave(c, saved);
     if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), line, mid, m);
     if (!rbc) {
-        if (UNLIKELY(r.state == KORB_RAISE) && !mm) CHECK(korb_trace_c_raise(c, slots + 1, link, &slots[0]));
+        if (UNLIKELY(r.state == KORB_RAISE) && !mm) CHECK(korb_trace_c_raise(c, slots + 1, link, &slots[0], m, cbase[-1]));
         const RESULT tr = korb_trace_cfunc(c, slots + 1, KORB_TRE_C_RETURN, m, link, cbase[-1], r.state == KORB_NORMAL ? slots[0] : KORB_NIL);
         if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
     }
-    if (UNLIKELY(r.state == KORB_RAISE) && mm) CHECK(korb_trace_c_raise(c, slots + 1, link, &slots[0]));
+    if (UNLIKELY(r.state == KORB_RAISE) && mm) CHECK(korb_trace_c_raise(c, slots + 1, link, &slots[0], NULL, KORB_NIL));
     r.value = slots[0];
     return r;
 }

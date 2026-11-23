@@ -446,7 +446,7 @@ korb_trace_meth(CTX *c, korb_value *const sc, const uint32_t ev, const struct ko
     sc[9] = val;
     sc[7] = owner != KORB_UNDEF ? owner : KORB_CLASS_P(korb_trace_owner(vm, m)) ? korb_trace_owner(vm, m) : korb_object_class(vm);
     uint32_t fev = ev;   /* a method CRuby writes in Ruby gives :call / :return there */
-    if (korb_trace_rb_core_p(c, m)) fev = ev == KORB_TRE_C_CALL ? KORB_TRE_CALL : KORB_TRE_RETURN;
+    if ((ev == KORB_TRE_C_CALL || ev == KORB_TRE_C_RETURN) && korb_trace_rb_core_p(c, m)) fev = ev == KORB_TRE_C_CALL ? KORB_TRE_CALL : KORB_TRE_RETURN;
     if (!(vm->trace_mask & fev)) return RESULT_OK(KORB_NIL);
     KORB_CFUNC_SIGS_ENSURE(c, sc + 12);            /* the c_like marks below (above the event cells) */
     korb_value *const base = korb_link_base(c, link);

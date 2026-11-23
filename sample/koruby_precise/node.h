@@ -453,7 +453,7 @@ enum {   /* TracePoint events: bit = the index in prelude TracePoint::EVENTS */
 };
 /* C methods traced (:c_call / :c_return, and :call / :return for the ones CRuby writes in Ruby, korb_trace_rb_core): their
  * inline-cache entries never hit (serial 0), so every call reaches korb_dispatch_method / super's C arm, which fire the events */
-#define KORB_TRE_CFUNCS (KORB_TRE_C_CALL | KORB_TRE_C_RETURN | KORB_TRE_CALL | KORB_TRE_RETURN)
+#define KORB_TRE_CFUNCS (KORB_TRE_C_CALL | KORB_TRE_C_RETURN | KORB_TRE_CALL | KORB_TRE_RETURN | KORB_TRE_RAISE)
 /* the kinds CRuby calls C methods: a C function and attr_reader / attr_writer */
 #define KORB_TRACE_C_KIND_P(m) ((m)->kind == KORB_METHOD_CFUNC || (m)->kind == KORB_METHOD_ATTR_R || (m)->kind == KORB_METHOD_ATTR_W || \
                                 (m)->kind == KORB_METHOD_BUILTIN || (m)->c_like)

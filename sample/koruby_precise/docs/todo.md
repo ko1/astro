@@ -317,7 +317,7 @@
   残り: env の無いトップレベルの binding で eval したとき、その中のブロックの binding に外のトップレベルの変数が出ない
   （`eval("items = [1]\n->() { items }", binding).binding.local_variables` が CRuby は [:items, :b, :l, …]、koruby は [:items]。
   env の無い binding の名前は eval のフレームの自前の局所変数として写すので、外の段へ鎖が続かない）。（w19 / w20 10/27）
-- **:raise の method_id と Kernel#raise の中の c_call**: C のメソッドが投げた例外の :raise は、2026-11-22 から :raise だけを追っていても出る（どの経路でも出ていなければ、捕まえた rescue 節が :rescue の前に出す。t/hand/trace_raise_from_c_1122.rb）。残り: その :raise の method_id は呼んだ側（CRuby は C のメソッド名 :fetch など）。Kernel#raise の中の c_call :exception / :initialize / :backtrace も出ない。捕まえられずに終わる C の例外の :raise も出ない。（w19 / w20 10/27）
+- **Kernel#raise の中の c_call**: C のメソッドが投げた例外の :raise の method_id・行と、捕まえられずに終わる C の例外の :raise は 11/23 に直した（done.md）。残り: Kernel#raise の中の c_call :exception / :initialize / :backtrace が出ない。（w19 / w20 10/27）
 - **test_settracefunc がシードによってファイルごと止まる**: 11/22 にも確かめた（master c556436f3 と dev の両方で、--seed=1〜3 は 120 秒で 8〜9 行のまま止まり、--seed=4 は test_target_different_bmethod_same_iseq の失敗が runner の外へ漏れて終わる）。 `tool/test/runner.rb test/ruby/test_settracefunc.rb --seed=N` で、N=1, 2, 4, 63517 は途中で AssertionFailedError（[Bug #18031] のテストの
   `<[:tp2, :tp1]> expected but was <[]>`）が run_test の外に抜けて止まる。N=3 は最後まで走る（39 failures）。整理前の 3f1da1d1 でも同じ。
   test/ruby の一括では、通るシードに当たったときだけ数が出る（38 / 39 の差もシード次第）。（10/24）

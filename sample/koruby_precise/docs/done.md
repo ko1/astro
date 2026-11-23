@@ -3,6 +3,11 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: C のメソッドが投げた例外の :raise を、その C のメソッドのフレームで
+
+- **:raise の method_id と Kernel#raise の中の c_call**: C のメソッドが投げた例外の :raise は、2026-11-22 から :raise だけを追っていても出る（どの経路でも出ていなければ、捕まえた rescue 節が :rescue の前に出す。t/hand/trace_raise_from_c_1122.rb）。残り: その :raise の method_id は呼んだ側（CRuby は C のメソッド名 :fetch など）。Kernel#raise の中の c_call :exception / :initialize / :backtrace も出ない。捕まえられずに終わる C の例外の :raise も出ない。（w19 / w20 10/27）
+  → 11/23: :raise を追っているときも C のメソッドを traced な経路に回し（KORB_TRE_CFUNCS に :raise）、korb_trace_c_raise はその C のメソッドを method_id / defined_class に、呼んだ所の行で出す（korb_trace_meth）。`{}.fetch(:x)` の :raise が CRuby と同じ [:fetch, Hash, 行]、`1 / 0` も [:/, Integer]。捕まえられずに終わる例外も出る。Kernel#Integer は CRuby では kernel.rb（Ruby）の中なので合わない。t/hand/trace_raise_c_method_id_1123.rb（素・STRESS 64 / 7）、TracePoint の手の試験 22 本一致、test_settracefunc は 1 試験ずつ前後で 102 本とも同じ。
+
 ## 2026-11-23 に入れたもの: :call だけを追っても Integer#times などの :call / :return が出る
 
 - **Ruby で書かれた組み込みの :call / :return が :c_call も追うときだけ出る**: CRuby が Ruby で書いている組み込み（Integer#times など、korb_trace_rb_core の表）の :call / :return を、koruby は
