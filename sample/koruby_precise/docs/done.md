@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: 凍ったクラスを clone した複製の特異クラスも凍る
+
+`Class.new.freeze.clone.singleton_class.frozen?` が false（CRuby は true、test_class の test_singleton_class_of_frozen_class_is_frozen）。Kernel#clone は複製に FROZEN を立てるだけで、korb_class_dup が写した特異クラスには立てていなかった。複製の自前の特異クラスにも立てる（CRuby rb_freeze_singleton_class）。test_class は 1F → 0F（試験用の拡張つき）。t/hand/clone_frozen_singleton_1123.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-23 に入れたもの: 特殊化された組み込み（Array#[] / << ・Hash#[]）の :c_call
 
 - **大域の組み込みと特殊化された組み込みの直呼びの :c_call**: :c_call / :c_return は 10/23 に入れた（done.md）。残り: 大域の組み込み（puts・p・require など KORB_METHOD_BUILTIN）と

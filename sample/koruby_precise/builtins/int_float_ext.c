@@ -892,6 +892,8 @@ static RESULT korb_m_obj_clone(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (((fmode == 1) || (fmode == -1 && self_frozen)) && AROH_IS_GC_OBJECT(r.value)) {
         ((AroObjectHeader *)(uintptr_t)r.value)->flags |= KORB_FL_FROZEN;
         if (KORB_ARRAY_P(r.value)) ((AroObjectHeader *)(uintptr_t)r.value)->flags &= (uint16_t)~KORB_FL_ARY_COW;   /* a shared copy (ARYSHARE) becomes really frozen, as #freeze does */
+        const korb_value sc = korb_own_singleton_class(c->vm, r.value);   /* its copied singleton too (CRuby rb_freeze_singleton_class) */
+        if (KORB_CLASS_P(sc)) ((AroObjectHeader *)(uintptr_t)sc)->flags |= KORB_FL_FROZEN;
     }
     /* #clone preserves chilled status (a plain clone of a literal is still a
      * literal as far as the warning is concerned); an explicit freeze: true
