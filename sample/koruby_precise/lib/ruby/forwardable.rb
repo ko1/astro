@@ -207,13 +207,12 @@ module Forwardable
       accessor = "(#{accessor}())"
     end
 
-    args = '...'
+    args = RUBY_VERSION >= '2.7' ? '...' : '*args, &block'
     method_call = ".__send__(:#{method}, #{args})"
     if method.match?(/\A[_a-zA-Z]\w*[?!]?\z/)
       loc, = caller_locations(2,1)
-      loc ||= nil
       pre = "_ ="
-      mesg = "#{Module === obj ? obj : obj.class}\##{ali} at #{loc ? loc.path : '(unknown)'}:#{loc ? loc.lineno : 0} forwarding to private method "
+      mesg = "#{Module === obj ? obj : obj.class}\##{ali} at #{loc.path}:#{loc.lineno} forwarding to private method "
       method_call = <<~RUBY.chomp
         if defined?(_.#{method})
           _.#{method}(#{args})
