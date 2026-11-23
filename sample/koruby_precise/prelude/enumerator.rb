@@ -431,11 +431,12 @@ class Enumerator
   end
 
   def __inspect_src
-    return __inspect_orig unless defined?(@__src_recv)
-    r = @__src_recv.inspect
-    s = +"#<#{self.class}: #{r}:#{@__src_meth}"
-    if @__src_args && !@__src_args.empty?
-      args = @__src_args
+    if defined?(@__insp) then recv, meth, args = @__insp   # shown only (Lazy#to_enum): #each does not re-drive it
+    elsif defined?(@__src_recv) then recv, meth, args = @__src_recv, @__src_meth, @__src_args
+    else return __inspect_orig
+    end
+    s = +"#<#{self.class}: #{recv.inspect}:#{meth}"
+    if args && !args.empty?
       kw = args.last.is_a?(Hash) && !args.last.empty? && args.last.each_key.all?(Symbol) ? args.last : nil
       parts = (kw ? args[0...-1] : args).map(&:inspect)
       kw&.each { |k, v| parts << "#{k}: #{v.inspect}" }   # keywords as CRuby prints them
@@ -825,9 +826,7 @@ class Enumerator::Lazy
   end
   def to_enum(meth = :each, *args, &sz)
     e = __lazy_to_enum(meth, *args, &sz)
-    e.instance_variable_set(:@__src_recv, self)   # #inspect (CRuby lazy_to_enum)
-    e.instance_variable_set(:@__src_meth, LAZY_SUPER_OPS__.include?(meth) ? :"_enumerable_#{meth}" : meth)
-    e.instance_variable_set(:@__src_args, args)
+    e.instance_variable_set(:@__insp, [self, LAZY_SUPER_OPS__.include?(meth) ? :"_enumerable_#{meth}" : meth, args])   # #inspect (CRuby lazy_to_enum)
     e
   end
   private def __lazy_to_enum(meth, *args, &sz)

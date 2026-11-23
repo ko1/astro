@@ -54,7 +54,7 @@
 
 ## 2026-11-23 に入れたもの: Lazy#to_enum の inspect と private な _enumerable_<meth>
 
-`(1..5).lazy.to_enum(:take_while)` の inspect が Generator の形だった（10/20〜）。CRuby は受け手と `_enumerable_take_while`（lazy_use_super_method の 19 個は Lazy の private メソッド `_enumerable_<meth>` = Enumerable / Enumerator の eager 版）を名乗る。prelude で同じ 19 個の private メソッドを定義し、Lazy#to_enum は Enumerator#inspect / #each が読む受け手・メソッド・引数を記録する。手の試験 lazy_to_enum_inspect_1123.rb が CRuby と一致（素・STRESS 64 / 7）。
+`(1..5).lazy.to_enum(:take_while)` の inspect が Generator の形だった（10/20〜）。CRuby は受け手と `_enumerable_take_while`（lazy_use_super_method の 19 個は Lazy の private メソッド `_enumerable_<meth>` = Enumerable / Enumerator の eager 版）を名乗る。prelude で同じ 19 個の private メソッドを定義し、Lazy#to_enum は Enumerator#inspect が読む受け手・メソッド・引数を記録する（11/23 の夕方に訂正: 最初は #each も読む @__src_recv に置いたので、#each が `_enumerable_take` などを呼び直す形に変わっていた。inspect だけが読む @__insp に分けた）。手の試験 lazy_to_enum_inspect_1123.rb が CRuby と一致（素・STRESS 64 / 7）。
 
 あわせて t/hand/hash_hints_after_compact.rb から、挿入後に変えたキー `h[a]` を shift の後に引く値を外した。CRuby 自身が 2000 回中 10 回 1 を返す（小さい Hash は 8 bit の hint の一致で見つける）ので期待値が揺れ、gate51 の素の make test を 1 件落とした。
 
