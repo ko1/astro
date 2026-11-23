@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: define_method(:m, &:sym) のメソッドの parameters と文言
+
+`Class.new { define_method(:klass, :class.to_proc) }.instance_method(:klass).parameters` が [] だった（CRuby は Symbol#to_proc と同じ [[:req], [:rest]]、test_symbol の test_to_proc_iseq）。本体の param_info が無いので数の代わりの経路に落ちていた。引数なしで呼んだときの文言も "no receiver is available"（CRuby は "no receiver given"）。test_symbol は 1F → 0F。t/hand/define_method_symproc_params_1123.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-23 に入れたもの: 凍ったクラスを clone した複製の特異クラスも凍る
 
 `Class.new.freeze.clone.singleton_class.frozen?` が false（CRuby は true、test_class の test_singleton_class_of_frozen_class_is_frozen）。Kernel#clone は複製に FROZEN を立てるだけで、korb_class_dup が写した特異クラスには立てていなかった。複製の自前の特異クラスにも立てる（CRuby rb_freeze_singleton_class）。test_class は 1F → 0F（試験用の拡張つき）。t/hand/clone_frozen_singleton_1123.rb（素・STRESS 64 / 7）。

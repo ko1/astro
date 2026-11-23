@@ -3322,7 +3322,7 @@ static RESULT korb_cproc_call_blk(CTX *c, korb_value *restrict slots, korb_value
     }
     if (UNLIKELY(argc < 1)) {                            /* Symbol#to_proc: args[0].mid(args[1..]) */
         c->carry_base = NULL;                            /* the yield's link dies with it */
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no receiver is available");
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no receiver given");   /* CRuby's Symbol#to_proc */
     }
     for (int32_t i = (int32_t)argc - 1; i >= 0; i--) slots[i] = argv[i];
     if (UNLIKELY(p->refine_set != KORB_NIL)) {           /* the refinements where `&:sym` was written */

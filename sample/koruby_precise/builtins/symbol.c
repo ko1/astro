@@ -1442,6 +1442,12 @@ static RESULT korb_push_method_params(CTX *c, korb_value *slots, korb_ref res, c
      * — methods are strict (a required positional is :req, never :opt). param_info is
      * immortal libc (no GC). NULL (e.g. define_method) → fall back to the counts. */
     const struct korb_param_info *const pi = (const struct korb_param_info *)km->param_info;
+    if (km->kind == KORB_METHOD_DM && pi == NULL && KORB_PROC_P(km->dm_proc) &&
+        VAL2PROC(km->dm_proc)->iseq == NULL && VAL2PROC(km->dm_proc)->self == KORB_NIL && VAL2PROC(km->dm_proc)->meth == 0) {
+        CHECK(korb_param_push(c, slots + 1, res, "req"));   /* define_method(:m, &:sym): Symbol#to_proc's (CRuby) */
+        CHECK(korb_param_push(c, slots + 1, res, "rest"));
+        return RESULT_OK(KORB_REF_GET(res));
+    }
     if ((km->kind == KORB_METHOD_ISEQ || km->kind == KORB_METHOD_DM) && pi != NULL) {   /* define_method carries its block's params */
         static const char *const knames[] = { "req", "opt", "rest", "keyreq", "key", "keyrest", "block", "nokey", "noblock" };
         /* ruby2_keywords adds an anonymous `**` before the block param (CRuby):
