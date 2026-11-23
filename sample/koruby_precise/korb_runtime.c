@@ -19122,6 +19122,7 @@ korb_register_core_methods(CTX *c)
         #define fib korb_builtin_class_obj(c->vm, KORB_C_FIBER)   /* re-fetched per call: each def allocates (moving GC) */
         korb_def_classfunc(c, c->slots, fib, "yield",     korb_m_fiber_yield,        -1);
         korb_def_classfunc(c, c->slots, fib, "current",   korb_m_fiber_s_current,     0);
+        korb_def_classfunc(c, c->slots, fib, "__current", korb_m_fiber_s_current,     0);   /* the prelude's Monitor: a user may redefine Fiber.current */
         korb_def_classfunc(c, c->slots, fib, "[]",        korb_m_fiber_s_aref,        1);
         korb_def_classfunc(c, c->slots, fib, "[]=",       korb_m_fiber_s_aset,        2);
         korb_def_classfunc(c, c->slots, fib, "blocking?", korb_m_fiber_s_blocking_p,  0);

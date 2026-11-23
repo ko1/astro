@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: Monitor の持ち主は Fiber、kill されたスレッドの数、MonitorMixin の ConditionVariable の ivar
+
+prelude の Monitor: 持ち主を Thread で見ていたので、同じスレッドの別の Fiber の try_enter が true（CRuby は Fiber が持ち主で false）。enter は持ち主でなければ Mutex を取って `@__count += 1` で、Monitor を握ったまま kill されたスレッドの数 1 を引き継ぎ、次の exit で解放されず別のスレッドが待ったまま（Mutex 自体は死んだスレッドの分を解放していた）。新しく取ったときは 1 から。Monitor::ConditionVariable の ivar を CRuby と同じ @monitor / @cond に（`@__` は instance_variables に出ない）。持ち主の取得は Fiber.__current（Fiber.current の別名、利用者の再定義に巻き込まれない）。test_monitor 3F → 0F。synchronize 200 万回の命令数 4.814G → 4.621G（−4%、3 回）。t/hand/monitor_fiber_kill_cond_1123.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-23 に入れたもの: UNIX ソケットのパス（抽象名・NUL・長さ・型）と文言
 
 - 抽象名（先頭が NUL の Linux の abstract namespace）を C の sockaddr に `snprintf("%s")` で写していたので、名前が空になり、抽象名のソケットは全部同じ名前に潰れていた（違う名前に繋がった）。先頭 NUL の後を長さどおり写し、長さも offsetof(sun_path) + 1 + n に。

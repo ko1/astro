@@ -334,21 +334,27 @@ class Monitor
     @__count = 0
   end
 
+  # the owner is the fiber (CRuby); a fresh acquire starts the count at 1: a thread killed while holding it left its count behind
   def enter
-    @__mutex.lock unless @__owner == Thread.__current
-    @__owner = Thread.__current
-    @__count += 1
+    f = Fiber.__current
+    if @__owner.equal?(f)
+      @__count += 1
+    else
+      @__mutex.lock
+      @__owner = f
+      @__count = 1
+    end
     nil
   end
   alias mon_enter enter
 
   def try_enter
-    if @__owner == Thread.__current
+    if @__owner == Fiber.__current
       @__count += 1
       return true
     end
     return false unless @__mutex.try_lock
-    @__owner = Thread.__current
+    @__owner = Fiber.__current
     @__count = 1
     true
   end
@@ -356,7 +362,7 @@ class Monitor
   alias try_mon_enter try_enter
 
   def exit
-    raise ThreadError, "current fiber not owner" unless @__owner == Thread.__current   # inline: no frame above #exit (CRuby's is C)
+    raise ThreadError, "current fiber not owner" unless @__owner == Fiber.__current   # inline: no frame above #exit (CRuby's is C)
     @__count -= 1
     if @__count == 0
       @__owner = nil
@@ -371,17 +377,17 @@ class Monitor
   end
 
   def mon_owned?
-    @__owner == Thread.__current
+    @__owner == Fiber.__current
   end
 
   def mon_check_owner
-    raise ThreadError, "current fiber not owner" unless @__owner == Thread.__current
+    raise ThreadError, "current fiber not owner" unless @__owner == Fiber.__current
     nil
   end
 
   # enter / exit inlined: railsbench synchronizes ~10 times a request and each step was a call
   def synchronize
-    th = Thread.__current
+    th = Fiber.__current
     if @__owner.equal?(th)
       @__count += 1
     else
@@ -392,7 +398,7 @@ class Monitor
     begin
       yield
     ensure
-      raise ThreadError, "current fiber not owner" unless @__owner.equal?(Thread.__current)
+      raise ThreadError, "current fiber not owner" unless @__owner.equal?(Fiber.__current)
       if (@__count -= 1) == 0
         @__owner = nil
         @__mutex.unlock
@@ -407,26 +413,26 @@ class Monitor
 
   # ConditionVariable#wait: 再入回数ごと手放して待ち、起きたら同じ深さまで取り直す。
   def wait_for_cond(cond, timeout)
-    raise ThreadError, "current fiber not owner" unless @__owner == Thread.__current
+    raise ThreadError, "current fiber not owner" unless @__owner == Fiber.__current
     count = @__count
     @__owner = nil
     @__count = 0
     begin
       cond.__wait(@__mutex, timeout) ? true : false   # CRuby: whether it was woken
     ensure
-      @__owner = Thread.__current
+      @__owner = Fiber.__current
       @__count = count
     end
   end
 
   class ConditionVariable
     def initialize(monitor)
-      @__monitor = monitor
-      @__cond = ::ConditionVariable.new
+      @monitor = monitor
+      @cond = ::ConditionVariable.new
     end
 
     def wait(timeout = nil)
-      @__monitor.wait_for_cond(self, timeout)
+      @monitor.wait_for_cond(self, timeout)
     end
 
     def wait_until
@@ -442,19 +448,19 @@ class Monitor
     end
 
     def signal
-      @__monitor.mon_check_owner
-      @__cond.signal
+      @monitor.mon_check_owner
+      @cond.signal
       self
     end
 
     def broadcast
-      @__monitor.mon_check_owner
-      @__cond.broadcast
+      @monitor.mon_check_owner
+      @cond.broadcast
       self
     end
 
     def __wait(mutex, timeout)   # :nodoc: Monitor#wait_for_cond からのみ
-      @__cond.wait(mutex, timeout)
+      @cond.wait(mutex, timeout)
     end
   end
 end
