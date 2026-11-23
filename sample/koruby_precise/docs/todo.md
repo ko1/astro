@@ -308,10 +308,6 @@
   Enumerator の fiber の中で出す `c_call :each`（path が空）はまだ出ない。（10/25、power_assert）
 - **binding.eval の中の例外の backtrace**: `b = binding`（1 行目）… `b.eval("raise")`（3 行目）の backtrace が、CRuby は「(eval at f:3):1」と 'Binding#eval' の 3 段、koruby は「(eval at f:1):1」と 'Kernel#eval'（11/22 までは 'Kernel.eval'）の 4 段。koruby の Binding#eval は prelude の Ruby（__keval = Kernel#eval を自分を受け手に呼ぶ）で、その段と、eval の場所が binding を取った行になる。（11/22）
 - **String.new / Class.new の c_call と owner**: CRuby の String.new / Class.new は特異クラスの C のメソッド（owner #<Class:String> / #<Class:Class>）で、c_call :new と中の c_call :initialize が出る。koruby は汎用の Class#new（owner Class）で、TracePoint の c_call / c_return が 1 つも出ない（Object.new と利用者のクラスの .new は出る）。（11/23）
-- **Ruby で書かれた組み込みの :call / :return が :c_call も追うときだけ出る**: CRuby が Ruby で書いている組み込み（Integer#times など、korb_trace_rb_core の表）の :call / :return を、koruby は
-  :c_call / :c_return も追っているときだけ出す（C のメソッドの呼び出しを traced な経路に回すのがそのときだけ）。
-  `TracePoint.new(:call)` だけだと `3.times { m }` が CRuby [:times, :m, :m, :m]、koruby [:m, :m, :m]（10/28。最初に
-  「`n.times { }` で出ない」と書いたのは誤りで、:c_call を足すと出る）。（10/25、power_assert）
 - **rbs の読み込みの :call の回数が CRuby と違うメソッドがある**: rbs の読み込みを :call で数えると、CRuby と回数の違うメソッドがある（TypeParam#unchecked? CRuby 612 / koruby 591、
   Namespace#absolute? 35468 / 35349）。koruby の数は毎回同じだが、hook の割り当てを減らすと 602 / 35411 に動く。原因は未調査（10/28）。（10/25、power_assert）
 - **RubyVM::InstructionSequence#to_a に命令列が無い**: koruby の ISeq は構文検査と #eval だけ。to_a の命令列には、Method / Proc の ISeq に限って、本体の静的な Regexp リテラルを
@@ -335,7 +331,7 @@
 - **大域の組み込みと特殊化された組み込みの直呼びの :c_call**: :c_call / :c_return は 10/23 に入れた（done.md）。残り: 大域の組み込み（puts・p・require など KORB_METHOD_BUILTIN）と
   特殊化された組み込みの直呼び（Class#new の KORB_IC_NEW、演算子の node）には出ない。CRuby が Ruby で書く組み込みの中の
   呼び出し（Integer#times の < / succ）は koruby では C なので出ない。:call / :return だけを有効にしたときは、CRuby が Ruby で
-  書く組み込みの :call が出ない（IC を外すのは C のトレースのときだけ）。power_assert の block_test は失敗 10（値の拾い漏れ）。（10/16）
+  書く組み込みの :call が出ない（IC を外すのは C のトレースのときだけ → 11/23 に :call / :return のときも外す、done.md）。power_assert の block_test は失敗 10（値の拾い漏れ）。（10/16）
 - **外の変数を読まない proc の binding が cref を持たない**: メソッドの中の、外の変数を読まない proc の binding は cref を持たない（定義元の手がかりが proc に残らない）。（10/16）
 - **有効化した時点で走っているフレームの残りの兄弟に効かない**: 有効化した時点で走っているフレームの、同じ node_seq の残りの兄弟には効かない（ASTro は子の dispatcher を親の
   dispatch 開始時に読む）。後から dispatch される文（begin の中、呼んだメソッド）には効く。AOT では走っているフレームの

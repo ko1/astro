@@ -3,6 +3,14 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: :call だけを追っても Integer#times などの :call / :return が出る
+
+- **Ruby で書かれた組み込みの :call / :return が :c_call も追うときだけ出る**: CRuby が Ruby で書いている組み込み（Integer#times など、korb_trace_rb_core の表）の :call / :return を、koruby は
+  :c_call / :c_return も追っているときだけ出す（C のメソッドの呼び出しを traced な経路に回すのがそのときだけ）。
+  `TracePoint.new(:call)` だけだと `3.times { m }` が CRuby [:times, :m, :m, :m]、koruby [:m, :m, :m]（10/28。最初に
+  「`n.times { }` で出ない」と書いたのは誤りで、:c_call を足すと出る）。（10/25、power_assert）
+  → 11/23: C のメソッドを traced な経路（korb_dispatch_cfunc_traced、そこで korb_trace_rb_core の表のものは :call / :return を出す）に回す判定 KORB_TRE_CFUNCS に :call / :return を足した。増えるのは :call を追っている間だけ。t/hand/trace_call_rb_core_1123.rb（素・STRESS 64 / 7）。TracePoint を使う手の試験 21 本は CRuby と一致、test_settracefunc は 1 試験ずつ流して前後で 102 本とも同じ。
+
 ## 2026-11-23 に入れたもの: Rational の子クラスを保つ、Numeric#eql? は組み込みの型で比べる
 
 - `RationalSub.__send__(:convert, 1)` と + - * / quo・abs・-@・**・Marshal が子クラスを保つ（test_ratsub、test_rational は 1F → 0F）。CRuby の規則は「結果の型の側の値のクラス」で、`1 - r` も子クラス。korb_rat_arith の入り口でそう付け直す（素の Rational はフラグ 1 つ見るだけ）。
