@@ -3,6 +3,13 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-23 に入れたもの: Rational の子クラスを保つ、Numeric#eql? は組み込みの型で比べる
+
+- `RationalSub.__send__(:convert, 1)` と + - * / quo・abs・-@・**・Marshal が子クラスを保つ（test_ratsub、test_rational は 1F → 0F）。CRuby の規則は「結果の型の側の値のクラス」で、`1 - r` も子クラス。korb_rat_arith の入り口でそう付け直す（素の Rational はフラグ 1 つ見るだけ）。
+- 同じ日に入れた Complex の規則も同じ形に直した: 左が Integer の + / * だけでなく、`1 - z`・`2.0 + z`・`r + z` も Complex の側の子クラス（CRuby で確かめた）。
+- Numeric#eql?（prelude）がクラスの一致を見ていたので、子クラスと素の値が eql? でなかった。CRuby の num_eql は TYPE（子クラスは基の型、利用者の Numeric は全部 T_OBJECT）で比べる。
+- 手の試験 rational_subclass_1123.rb（素・STRESS 64 / 7）。test_complex / test_numeric / test_integer / test_float は前後で同じ。
+
 ## 2026-11-23 に入れたもの: 引数の正規表現への `===` / `case ... when pat` の $~ が呼び出し元に漏れる
 
 `def aw(pat) = (pat === str; 1)` を呼んだメソッドで `$&` が aw のマッチを返した（CRuby は nil。test_parse の test_global_variable が assert_warning の `pat === stderr` で落ちていた）。$~ を書きうる呼び出しの名前の一覧（parse.c kp_note_backref_call）に `===` が無く、aw が自分の $~ を持たないので、書き込みが持っている外のフレームへ行っていた。`===` を一覧に足し、case の `when` の値が変数・式（リテラルの数値・文字列・Symbol・nil・true / false・Range・定数以外）なら同じく印を付ける。手の試験 backref_eqq_leak_1123.rb（素・STRESS 64 / 7）。

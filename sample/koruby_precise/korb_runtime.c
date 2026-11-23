@@ -586,7 +586,21 @@ static RESULT korb_rat_arith_mp(CTX *c, korb_value *slots, korb_value ln, korb_v
 /* Rational arithmetic (op 0+ 1- 2* 3/); Float involved → Float, else exact Rational.
  * Integer num/den products go through korb_int_arith (Fixnum → Bignum on overflow),
  * staged in slots[0..] so each Bignum alloc keeps the operands rooted. */
+static RESULT korb_rat_arith_body(CTX *c, korb_value *slots, korb_value l, korb_value r, int op);
+static void korb_klass_override_set(CTX *c, korb_value obj, korb_value cls);   /* fwd */
+korb_value korb_class_obj_of(CTX *c, korb_value self);   /* fwd */
+static korb_value korb_builtin_class_obj(const struct korb_vm *vm, enum korb_class k);   /* fwd */
+/* a Rational subclass operand's class is a Rational result's (CRuby: `1 - r` too) */
 RESULT korb_rat_arith(CTX *c, korb_value *slots, korb_value l, korb_value r, int op) {
+    const korb_value z = KORB_RATIONAL_P(l) ? l : KORB_RATIONAL_P(r) ? r : KORB_NIL;
+    if (LIKELY(z == KORB_NIL || KORB_PLAIN_BUILTIN(z))) return korb_rat_arith_body(c, slots, l, r, op);
+    slots[0] = korb_class_obj_of(c, z);
+    const RESULT res = korb_rat_arith_body(c, slots + 1, l, r, op);
+    if (res.state == KORB_NORMAL && KORB_RATIONAL_P(res.value) && slots[0] != korb_builtin_class_obj(c->vm, KORB_C_RATIONAL))
+        korb_klass_override_set(c, res.value, slots[0]);
+    return res;
+}
+static RESULT korb_rat_arith_body(CTX *c, korb_value *slots, korb_value l, korb_value r, int op) {
     if (KORB_FLOAT_P(l) || KORB_FLOAT_P(r)) return korb_num_arith(c, slots, l, r, op, 0);
     /* Rational ⊗ Complex is Complex arithmetic (korb_cpx_parts takes a Rational
      * component as-is) — decided before the Rational conversion, which a Complex
@@ -1051,6 +1065,16 @@ static RESULT korb_m_rat_neg(CTX *c, korb_value *slots, korb_ref self, korb_slic
     slots[2] = UNWRAP(korb_int_arith(c, slots + 2, LONG2FIX(0), slots[0], 1, 0));   /* 0 - num */
     return korb_rat_new_v(c, slots + 3, slots[2], slots[1]);
 }
+/* abs / -@ / ** of a Rational subclass answer that subclass (CRuby f_rational_new2(CLASS_OF(self), ...)) */
+static RESULT korb_rat_keep_class(CTX *c, const korb_ref self, const RESULT r) {
+    if (LIKELY(KORB_PLAIN_BUILTIN(KORB_REF_GET(self))) || r.state != KORB_NORMAL || !KORB_RATIONAL_P(r.value)) return r;
+    const korb_value k = korb_class_obj_of(c, KORB_REF_GET(self));
+    if (k != korb_class_obj_of(c, r.value)) korb_klass_override_set(c, r.value, k);
+    return r;
+}
+static RESULT korb_m_rat_abs_k(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_keep_class(c, self, korb_m_rat_abs(c, slots, self, a)); }
+static RESULT korb_m_rat_neg_k(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_keep_class(c, self, korb_m_rat_neg(c, slots, self, a)); }
+static RESULT korb_m_rat_pow_k(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_keep_class(c, self, korb_m_rat_pow(c, slots, self, a)); }
 static RESULT korb_m_rat_add(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_arith(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 0); }
 static RESULT korb_m_rat_sub(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_arith(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 1); }
 static RESULT korb_m_rat_mul(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_arith(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 2); }
@@ -1351,13 +1375,10 @@ static RESULT korb_cpx_safe_mul(CTX *c, korb_value *slots, korb_value a, korb_va
         slots[1] = UNWRAP(korb_float_new(c, slots + 2, signbit(korb_float_val(slots[1])) ? -1.0 : 1.0));
     return korb_cpx_binop(c, slots + 2, slots[0], slots[1], 2);
 }
-static void korb_klass_override_set(CTX *c, korb_value obj, korb_value cls);   /* fwd */
-korb_value korb_class_obj_of(CTX *c, korb_value self);   /* fwd */
-static korb_value korb_builtin_class_obj(const struct korb_vm *vm, enum korb_class k);   /* fwd */
 static RESULT korb_cpx_arith_body(CTX *c, korb_value *slots, korb_value l, korb_value r, int op);
-/* a Complex subclass's + - * / answer that subclass (CRuby f_complex_new2(CLASS_OF(self), ...); fix_plus / fix_mul swap) */
+/* a Complex subclass operand's class is the result's (CRuby: `1 - z`, `2.0 + z` too) */
 RESULT korb_cpx_arith(CTX *c, korb_value *slots, korb_value l, korb_value r, int op) {
-    const korb_value z = KORB_COMPLEX_P(l) ? l : (KORB_INTEGER_P(l) && KORB_COMPLEX_P(r) && (op == 0 || op == 2)) ? r : KORB_NIL;
+    const korb_value z = KORB_COMPLEX_P(l) ? l : KORB_COMPLEX_P(r) ? r : KORB_NIL;
     if (LIKELY(z == KORB_NIL || KORB_PLAIN_BUILTIN(z))) return korb_cpx_arith_body(c, slots, l, r, op);
     slots[0] = korb_class_obj_of(c, z);
     const RESULT res = korb_cpx_arith_body(c, slots + 1, l, r, op);
@@ -1634,11 +1655,11 @@ static RESULT korb_m_cpx_add(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_cpx_sub(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_cpx_arith(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 1); }
 static RESULT korb_m_cpx_mul(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_cpx_arith(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 2); }
 static RESULT korb_m_cpx_div(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_cpx_arith(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 3); }
-/* Complex.convert on a subclass (prelude): the result retagged with it */
-static RESULT korb_m_cpx_with_class(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+/* Complex / Rational.convert on a subclass (prelude): the result retagged with it */
+static RESULT korb_m_num_with_class(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots;
     const korb_value k = KORB_SLICE_GET(a, 0);
-    if (KORB_CLASS_P(k) && k != korb_builtin_class_obj(c->vm, KORB_C_COMPLEX)) korb_klass_override_set(c, KORB_REF_GET(self), k);
+    if (KORB_CLASS_P(k) && k != korb_class_obj_of(c, KORB_REF_GET(self))) korb_klass_override_set(c, KORB_REF_GET(self), k);
     return RESULT_OK(KORB_REF_GET(self));
 }
 /* Complex#fdiv(n) → Complex(re.fdiv(n), im.fdiv(n)) with Float components. */
@@ -19659,13 +19680,13 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_RATIONAL, "%", korb_m_rat_mod, 1);
     korb_def_cmethod(c, KORB_C_RATIONAL, "modulo", korb_m_rat_mod, 1);
     korb_def_cmethod(c, KORB_C_RATIONAL, "marshal_dump", korb_m_rat_marshal_dump, 0);
-    korb_def_cmethod(c, KORB_C_RATIONAL, "**", korb_m_rat_pow, 1);
+    korb_def_cmethod(c, KORB_C_RATIONAL, "**", korb_m_rat_pow_k, 1);
     korb_def_cmethod(c, KORB_C_RATIONAL, "pow", korb_m_rat_pow, 1);
     korb_def_cmethod(c, KORB_C_RATIONAL, "to_r", korb_m_rat_self, 0);
     korb_def_cmethod(c, KORB_C_RATIONAL, "rationalize", korb_m_rat_rationalize, -1);
-    korb_def_cmethod(c, KORB_C_RATIONAL, "abs", korb_m_rat_abs, 0);
-    korb_def_cmethod(c, KORB_C_RATIONAL, "magnitude", korb_m_rat_abs, 0);
-    korb_def_cmethod(c, KORB_C_RATIONAL, "-@", korb_m_rat_neg, 0);
+    korb_def_cmethod(c, KORB_C_RATIONAL, "abs", korb_m_rat_abs_k, 0);
+    korb_def_cmethod(c, KORB_C_RATIONAL, "magnitude", korb_m_rat_abs_k, 0);
+    korb_def_cmethod(c, KORB_C_RATIONAL, "-@", korb_m_rat_neg_k, 0);
     korb_def_cmethod(c, KORB_C_RATIONAL, "+", korb_m_rat_add, 1);
     korb_def_cmethod(c, KORB_C_RATIONAL, "-", korb_m_rat_sub, 1);
     korb_def_cmethod(c, KORB_C_RATIONAL, "*", korb_m_rat_mul, 1);
@@ -19698,7 +19719,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_COMPLEX, "*", korb_m_cpx_mul, 1);
     korb_def_cmethod(c, KORB_C_COMPLEX, "/", korb_m_cpx_div, 1);
     korb_def_cmethod(c, KORB_C_COMPLEX, "quo", korb_m_cpx_div, 1);
-    korb_def_cmethod(c, KORB_C_COMPLEX, "__with_class", korb_m_cpx_with_class, 1);
+    korb_def_cmethod(c, KORB_C_COMPLEX, "__with_class", korb_m_num_with_class, 1);
+    korb_def_cmethod(c, KORB_C_RATIONAL, "__with_class", korb_m_num_with_class, 1);
     korb_def_cmethod(c, KORB_C_COMPLEX, "<=>", korb_m_cpx_cmp, 1);
     korb_def_cmethod(c, KORB_C_COMPLEX, "**", korb_m_cpx_pow, 1);
     korb_def_cmethod(c, KORB_C_COMPLEX, "eql?", korb_m_cpx_eql, 1);

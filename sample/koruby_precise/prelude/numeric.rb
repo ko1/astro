@@ -53,10 +53,20 @@ class Numeric
     raise ArgumentError, "can't unfreeze #{self.class}" if freeze == false
     self
   end
-  # CRuby num_eql: values of different types are never eql?; same type defers to #==
+  # CRuby num_eql: values of different builtin types (TYPE: a subclass keeps its base's; user Numerics are all
+  # T_OBJECT) are never eql?; the same type defers to #==
   def eql?(other)
-    return false unless other.is_a?(Numeric) && self.class == other.class
+    return false unless other.is_a?(Numeric) && __num_type == other.__send__(:__num_type)
     (self == other) ? true : false
+  end
+  private def __num_type
+    case self
+    when Integer then Integer
+    when Float then Float
+    when Rational then Rational
+    when Complex then Complex
+    else Object
+    end
   end
   # CRuby's num_remainder: a non-Numeric argument is coerced first, then the
   # sign test is two explicit comparisons per side, in this order (a Numeric
@@ -543,7 +553,9 @@ end
 class Rational
   def self.convert(*a)
     raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 1..2)" unless (1..2).cover?(a.size)
-    Rational(*a)
+    r = Rational(*a)
+    equal?(Rational) || !r.is_a?(Rational) ? r : r.__send__(:__with_class, self)
   end
   private_class_method :convert
+  private :__with_class
 end
