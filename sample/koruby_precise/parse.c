@@ -3540,6 +3540,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         argv[1] = bake_lget(tc, tv);
         tc->chain = saved;
         NODE *const set = KP_LINK(tc, node_send, mid, kp_flink(tc, line), self_off, argv, 2);
+        if (!safe && !PM_NODE_TYPE_P(cn->receiver, PM_SELF_NODE)) set->u.node_send.ic.nonself = 1;   /* `o.foo = v`: a private foo= only via `self.` */
         bake_add(tc, &set->u.node_send.self_off);
         NODE *body = ALLOC_node_seq(tc->na, store_val, ALLOC_node_seq(tc->na, set, bake_lget(tc, tv)));
         if (safe) body = kp_cov_safe_guard(tc, safe_cov, tr, body);   /* nil receiver: no rhs, no call */
@@ -3600,12 +3601,16 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
             if ((idx->head.kind == &kind_node_str_chilled || idx->head.kind == &kind_node_str) &&
                 kind_node_aref_str.slot_count == kind_node_aref.slot_count) {
                 const bool ch = idx->head.kind == &kind_node_str_chilled;
-                return KP_LINK(tc, node_aref_str, kp_flink_at(tc, line, kind_node_aref.slot_count + 1), recv,
+                NODE *const ars = KP_LINK(tc, node_aref_str, kp_flink_at(tc, line, kind_node_aref.slot_count + 1), recv,
                                ch ? idx->u.node_str_chilled.bytes : idx->u.node_str.bytes,
                                ch ? idx->u.node_str_chilled.len : idx->u.node_str.len, ch);
+            if (!PM_NODE_TYPE_P(cn->receiver, PM_SELF_NODE)) ars->u.node_aref_str.ic.nonself = 1;
+            return ars;
             }
             /* the deopt stages `recv.[](idx)` with a header, its link cell one above the node's cursor */
-            return KP_LINK(tc, node_aref, kp_flink_at(tc, line, kind_node_aref.slot_count + 1), recv, idx);
+            NODE *const ar = KP_LINK(tc, node_aref, kp_flink_at(tc, line, kind_node_aref.slot_count + 1), recv, idx);
+            if (!PM_NODE_TYPE_P(cn->receiver, PM_SELF_NODE)) ar->u.node_aref.ic.nonself = 1;   /* a private [] only via `self[i]` */
+            return ar;
         }
         if (mid == tc->c->vm->mid_aset && argc == 2 &&
             kp_no_splat_p(cn->arguments->arguments.nodes, 2)) {
@@ -3615,7 +3620,9 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
                         idx  = transduce(tc, cn->arguments->arguments.nodes[0]),
                         val  = transduce(tc, cn->arguments->arguments.nodes[1])));
             /* as node_aref; the value kept below the window puts the link cell two above */
-            return KP_LINK(tc, node_aset, kp_flink_at(tc, line, kind_node_aset.slot_count + 2), recv, idx, val);
+            NODE *const as = KP_LINK(tc, node_aset, kp_flink_at(tc, line, kind_node_aset.slot_count + 2), recv, idx, val);
+            if (!PM_NODE_TYPE_P(cn->receiver, PM_SELF_NODE)) as->u.node_aset.ic.nonself = 1;   /* a private []= only via `self[i] =` */
+            return as;
         }
         /* `recv[i, j, ...] = v` (more than one index): an element assignment
          * yields the assigned value, not []='s return.  Stage v in a temp while
@@ -3961,6 +3968,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         }
         NODE *call = KP_LINK(tc, node_send, mid, kp_flink(tc, line), self_off, argv, cnt);
         if (safe_tmp < 0 && PM_NODE_TYPE_P(cn->receiver, PM_SELF_NODE)) call->u.node_send.ic.selfrecv = 1;   /* EXPERIMENT SELFPRIV */
+        else if (safe_tmp < 0 && cn->receiver != NULL) call->u.node_send.ic.nonself = 1;
         bake_add(tc, &call->u.node_send.self_off);    /* fixed up by the caller frame_size (base[-1] = self) */
         call->head.flags.sd_inl = korb_sdi_kind(tc->c->vm, mid, (uint32_t)argc);   /* AOT-only inline body, if any */
         return KP_SAFE_GUARD(call);

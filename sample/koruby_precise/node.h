@@ -218,7 +218,9 @@ struct korb_inlcache {
     uint8_t  poly : 1,               /* acct48: the site refilled to another method: it never binds a direct call again */
              cflip : 1,              /* the site's class changed once for the same method: further changes keep the key (korb_ic_same_method) */
              pmulti : 1,             /* the site's class changed once to another method: further classes go to vm->ptab (korb_ptab_*) */
-             selfrecv : 1;           /* EXPERIMENT SELFPRIV: the receiver is written `self`: a private / protected method is cached as a plain hit */
+             selfrecv : 1,           /* EXPERIMENT SELFPRIV: the receiver is written `self`: a private / protected method is cached as a plain hit */
+             nonself : 1;            /* the receiver is written, and not as `self` (`recv = self; recv.m`): private is a violation even when it
+                                      * is self at run time (CRuby's rule is the syntax) */
     uint8_t  dc_bound;               /* EXPERIMENT acct48: korb_entry_call bound a call to this cache (vm->dc_tab has it) */
     uint8_t  cfunc_ok;               /* EXPERIMENT acct46: 1 = m is a C method callable with this site's argc, or a Ruby method with an
                                       * entry that an immediate receiver reaches: korb_send_alt calls it when korb_recv_ic_hit */

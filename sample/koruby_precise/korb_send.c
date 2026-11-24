@@ -305,8 +305,8 @@ korb_send_ic_dispatch(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
     struct korb_method *const m = ic->m;
     if (UNLIKELY(ic->kind == KORB_IC_INSTANCE_VIS && caller_self != KORB_UNDEF)) {   /* cached private/protected — guard the cached entry (no re-lookup) */
         bool mm_handled = false;
-        const RESULT vr = korb_check_call_vis(c, slots, m, mid, line, recv, caller_self, ic->def_class, argc, &mm_handled,
-                                              korb_flink_site_link(flink, slots - (korb_sword_t)argc - 3));
+        const RESULT vr = korb_check_call_vis(c, slots, m, mid, line, recv, (ic->nonself && m->visibility == 1) ? KORB_VIS_OUTSIDE : caller_self,
+                                              ic->def_class, argc, &mm_handled, korb_flink_site_link(flink, slots - (korb_sword_t)argc - 3));
         if (mm_handled || vr.state != KORB_NORMAL) return vr;
     }
     if (LIKELY(m->kind == KORB_METHOD_ISEQ && m->is_simple))   /* hot path: inlines invoke_simple, skips dispatch_method PLT */
@@ -491,7 +491,8 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
         ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE_VIS, argc, mid, 0);
         if (caller_self != KORB_UNDEF) {
             bool mm_handled = false;
-            const RESULT vr = korb_check_call_vis(c, slots, m, mid, korb_flink_line(flink), recv, caller_self, def_class, argc, &mm_handled,
+            const RESULT vr = korb_check_call_vis(c, slots, m, mid, korb_flink_line(flink), recv,
+                                                          (ic->nonself && m->visibility == 1) ? KORB_VIS_OUTSIDE : caller_self, def_class, argc, &mm_handled,
                                                           korb_flink_site_link(flink, slots - (korb_sword_t)argc - 3));
             if (mm_handled || vr.state != KORB_NORMAL) return vr;
         }

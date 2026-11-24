@@ -3,6 +3,14 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: private はレシーバを字面の self で書いたときだけ（ふつうの send・属性代入・[] / []=）
+
+koruby は private の可否を「レシーバが実行時に self と同じオブジェクトか」（korb_check_call_vis_blk の recv != caller_self）で決めていたので、`o.instance_eval { o.foo = 1 }`・`recv = self; recv.include`・`(self).mv2` が通っていた（CRuby は字面の `self.` だけ許すので NoMethodError。test_assignment の test_assign_private_self = Bug #11096、test_method の test_visibility、test_module の test_private_top_methods）。inline cache に `nonself` の印（node.h、selfrecv の隣の 1 bit）を足し、パース時にレシーバが書かれていて `self` でない plain node_send・属性代入（`o.foo = v`）・node_aref / node_aref_str / node_aset に付ける。可視性の遅い経路（korb_send.c の VIS の 2 か所）は、nonself で private なら KORB_VIS_OUTSIDE として違反にする。速い経路は変わらない。残り: op-assign（`o.foo += 1`、`o[0] ||= 1`）は内部の send が可視性を見ない（todo）。test_assignment 1F → 0、test_method 3F → 2F、test_module 4F → 3F、test_refinement 5F → 4F。language の spec 2937 例・可視性の spec 258 例は 0F。t/hand/private_nonself_receiver_1124.rb（素・STRESS 64 / 7）。
+
+## 2026-11-24 に入れたもの: Etc::Passwd のメンバと passwd の入れ子の繰り返し
+
+lib/ruby/etc.rb の Etc::Passwd は BSD のメンバ（change / quota / age / class / comment / expire）まで持っていて、Linux の CRuby の 7 つと違ううえ、`class` メンバが #class を隠して `Etc.passwd.class` が nil だった（test_etc の test_passwd: 値が nil の change が Integer でない）。Linux のメンバにする。Etc.passwd のブロックの中で Etc.passwd を呼ぶと RuntimeError「parallel passwd iteration」（group も文言を「parallel group iteration」に）。test_etc 2F → 1F（残りは Ractor）。t/hand/etc_passwd_members_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: 非 ASCII のクラス名と非 UTF-8 の ivar 名の inspect
 
 `class Inspectあ; def initialize = @い = 42; end` のオブジェクトに EUC-JP の名前の ivar を足すと inspect が CompatibilityError「US-ASCII and UTF-8」（CRuby は名前を UTF-8 に変換して「#<Inspectあ:… @い=42, @う=6>」、test_object の test_inspect）。builtins/set.c の korb_obj_inspect_negotiated が「#<クラス名:0x…」の先頭を常に US-ASCII にしていたので、非 ASCII のクラス名だと次の UTF-8 の連結で衝突していた。先頭に非 ASCII があれば UTF-8 にする。test_object 2F1E → 2F0E。t/hand/obj_inspect_nonascii_class_1124.rb（素・STRESS 64 / 7）。
