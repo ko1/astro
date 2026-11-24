@@ -3,6 +3,18 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: Psych::Emitter の引数の型
+
+lib/ruby/psych/koruby_ext.rb の Psych::Emitter（koruby の Ruby 版）に CRuby の psych_emitter.c と同じ検査を足した: start_document の version は Array で中身は NUM2INT（nil は TypeError）、tag_directives は真なら Array・各組は Array（2 未満は RuntimeError「tag tuple must be of length 2」）・名前と値は StringValue。scalar / start_sequence / start_mapping の style は NUM2INT（Symbol は TypeError）。test_emitter 3F → 0、test_document 1F → 0（psych の他のファイルは変わらず）。t/hand/psych_emitter_args_1124.rb（素・STRESS 64 / 7）。
+
+## 2026-11-24 に入れたもの: io/wait は読み込みバッファの残りを「読める」とする
+
+`r.gets` で先読みした残りがバッファにあるとき、CRuby の IO#wait / wait_readable は待たずに true、`wait(IO::READABLE, t)` は READABLE（rb_io_read_pending）。koruby は poll(2) だけを見て、パイプに新しいデータが無ければ nil だった（test_io_wait の test_wait_buffered / test_wait_readable_buffered / test_wait_mask_readable）。builtins/thread.c の wait_readable（C）は先にバッファを見る。prelude/system.rb の IO#wait は新しい組み込み IO#__read_pending? で同じことをする。test_io_wait 3F → 0（test_io / io_m17n / io_console は変わらず、test_unix は 10F7E → 8F6E）。t/hand/io_wait_buffered_1124.rb（素・STRESS 64 / 7）。
+
+## 2026-11-24 に入れたもの: crash report のハンドラを async-signal-safe に（fopen / fprintf をやめる）
+
+t/hand/crash_report_1022.rb の ABRT の 2 行が STRESS の gate でまれに落ちていた件（todo）: gate83 で残った出力は `[:abrt_error, Errno::ENOENT, "…/abrt.log", "\n", "pid … SIGABRT (signal 6) (core dumped)", ["-e.….log"]]`。子は報告ファイルを作らずに SIGABRT の既定の動作（core）で死んでいた。main.c の korb_crash_handler はシグナルの中で fopen / fprintf（malloc）を呼んでいたので、malloc の最中に届いた SIGABRT では glibc が再入を見つけて abort し、SA_RESETHAND で既定の動作になる（この説明は観測と合うが、再現できていないので確かめていない）。korb_crash_open は open(2) / pipe / fork / execv で fd を返し、ハンドラは snprintf した行を write(2) するだけにした。出力は変わらない（t/hand/crash_report_1022.rb は素で CRuby と同じ）。gate で再び落ちないかを見る。
+
 ## 2026-11-24 に入れたもの: private はレシーバを字面の self で書いたときだけ（ふつうの send・属性代入・[] / []=）
 
 koruby は private の可否を「レシーバが実行時に self と同じオブジェクトか」（korb_check_call_vis_blk の recv != caller_self）で決めていたので、`o.instance_eval { o.foo = 1 }`・`recv = self; recv.include`・`(self).mv2` が通っていた（CRuby は字面の `self.` だけ許すので NoMethodError。test_assignment の test_assign_private_self = Bug #11096、test_method の test_visibility、test_module の test_private_top_methods）。inline cache に `nonself` の印（node.h、selfrecv の隣の 1 bit）を足し、パース時にレシーバが書かれていて `self` でない plain node_send・属性代入（`o.foo = v`）・node_aref / node_aref_str / node_aset に付ける。可視性の遅い経路（korb_send.c の VIS の 2 か所）は、nonself で private なら KORB_VIS_OUTSIDE として違反にする。速い経路は変わらない。残り: op-assign（`o.foo += 1`、`o[0] ||= 1`）は内部の send が可視性を見ない（todo）。test_assignment 1F → 0、test_method 3F → 2F、test_module 4F → 3F、test_refinement 5F → 4F。language の spec 2937 例・可視性の spec 258 例は 0F。t/hand/private_nonself_receiver_1124.rb（素・STRESS 64 / 7）。

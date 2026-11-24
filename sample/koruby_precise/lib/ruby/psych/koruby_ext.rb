@@ -137,12 +137,34 @@ module Psych
       raise TypeError, "no implicit conversion into String" unless ::String === v
       v
     end
+    # NUM2INT: an Integer, a Float (truncated) or a #to_int; nil and anything else are TypeErrors
+    private def __yaml_int v
+      return v if ::Integer === v
+      return v.to_i if ::Float === v
+      raise TypeError, "no implicit conversion from nil to integer" if v.nil?
+      raise TypeError, "no implicit conversion of #{v.class} into Integer" unless v.respond_to?(:to_int)
+      v.to_int
+    end
+    # StringValue: a String or a #to_str
+    private def __yaml_str v
+      return v if ::String === v
+      raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.class} into String" unless v.respond_to?(:to_str)
+      v.to_str
+    end
     public
 
     def start_document version, tag_directives, implicit
-      raise TypeError, "expected Array" unless ::Array === version && ::Array === tag_directives
-      tag_directives.each do |t|
-        raise TypeError, "expected Array of two String" unless ::Array === t && t.length == 2
+      raise TypeError, "wrong argument type #{version.nil? ? 'nil' : version.class} (expected Array)" unless ::Array === version
+      version = [__yaml_int(version[0]), __yaml_int(version[1])] unless version.empty?
+      if tag_directives                                    # psych_emitter's start_document: RTEST(tags)
+        raise TypeError, "wrong argument type #{tag_directives.class} (expected Array)" unless ::Array === tag_directives
+        tag_directives = tag_directives.map do |t|
+          raise TypeError, "wrong argument type #{t.nil? ? 'nil' : t.class} (expected Array)" unless ::Array === t
+          raise RuntimeError, "tag tuple must be of length 2" if t.length < 2
+          [__yaml_str(t[0]), __yaml_str(t[1])]
+        end
+      else
+        tag_directives = []
       end
       @events << [1, (version.empty? ? nil : version), tag_directives, implicit]
     end
@@ -157,11 +179,11 @@ module Psych
 
     def scalar value, anchor, tag, plain, quoted, style
       raise TypeError, "no implicit conversion into String" unless ::String === value
-      @events << [4, value, __yaml_opt_str(anchor), __yaml_opt_str(tag), plain, quoted, style]
+      @events << [4, value, __yaml_opt_str(anchor), __yaml_opt_str(tag), plain, quoted, __yaml_int(style)]
     end
 
     def start_sequence anchor, tag, implicit, style
-      @events << [5, __yaml_opt_str(anchor), __yaml_opt_str(tag), implicit, style]
+      @events << [5, __yaml_opt_str(anchor), __yaml_opt_str(tag), implicit, __yaml_int(style)]
     end
 
     def end_sequence
@@ -169,7 +191,7 @@ module Psych
     end
 
     def start_mapping anchor, tag, implicit, style
-      @events << [7, __yaml_opt_str(anchor), __yaml_opt_str(tag), implicit, style]
+      @events << [7, __yaml_opt_str(anchor), __yaml_opt_str(tag), implicit, __yaml_int(style)]
     end
 
     def end_mapping
