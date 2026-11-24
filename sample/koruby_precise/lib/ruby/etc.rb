@@ -10,8 +10,9 @@ module Etc
   # reads the system database whatever Ruby's File is
   FILE__ = ::File
   private_constant :FILE__
-  Passwd = Struct.new(:name, :passwd, :uid, :gid, :gecos, :dir, :shell,
-                      :change, :quota, :age, :class, :comment, :expire)
+  # the members CRuby has on Linux (change / quota / age / class / comment / expire are BSD's; a `class`
+  # member would also hide #class)
+  Passwd = Struct.new(:name, :passwd, :uid, :gid, :gecos, :dir, :shell)
   Group  = Struct.new(:name, :passwd, :gid, :mem)
 
   __etc_conf_table.each { |name, value| const_set(name, value) }
@@ -27,7 +28,13 @@ module Etc
 
     def passwd(&blk)
       if blk
-        __passwd_all.each(&blk)
+        raise RuntimeError, "parallel passwd iteration" if @pw_iterating
+        @pw_iterating = true
+        begin
+          __passwd_all.each(&blk)
+        ensure
+          @pw_iterating = false
+        end
         nil
       else
         e = (@pw_index ||= 0)
@@ -55,7 +62,7 @@ module Etc
 
     def group(&blk)
       if blk
-        raise RuntimeError, "parallel iteration" if @gr_iterating
+        raise RuntimeError, "parallel group iteration" if @gr_iterating
         @gr_iterating = true
         begin
           __group_all.each(&blk)
