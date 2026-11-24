@@ -263,13 +263,23 @@ class Date
     i = v.floor
     [i, (v.is_a?(Float) ? v.to_r : v) - i]
   end
+  # rb_category_warn(DEPRECATED) from date_core: at the caller's line outside date.rb
+  def self.__dep_warn(msg)
+    return unless Warning[:deprecated]
+    up = (caller_locations(1).index { |l| !l.path.end_with?("/date.rb") } || -1) + 1
+    warn(msg, uplevel: up, category: :deprecated)
+  end
+  FRAC_DAY_DEPRECATED__ = "Date with fractional day is deprecated, use DateTime if you need a fractional day"
+  private_constant :FRAC_DAY_DEPRECATED__
+
   def self.__frac_new(jd, fr, sg)
     return __new!(jd, 0, 0, 0, sg) if fr == 0
+    __dep_warn(FRAC_DAY_DEPRECATED__) unless self <= DateTime   # check_date_fraction
     secs = fr * 86400
     df = secs.floor
     __new!(jd, df, ((secs - df) * 1_000_000_000).to_r, 0, sg)
   end
-  private_class_method :__trunc, :__frac_new
+  private_class_method :__trunc, :__frac_new, :__dep_warn
 
   def self.jd(jd = 0, sg = ITALY)
     jd, fr = __trunc(__num!(jd, "jd"))
@@ -425,6 +435,7 @@ class Date
   # loses ~10 µs of the time of day.  A Float operand is taken at the
   # nanosecond resolution the receiver stores anyway.
   private def __plus_fraction(fr)
+    Date.__send__(:__dep_warn, FRAC_DAY_DEPRECATED__) if !is_a?(DateTime) && (fr.is_a?(Float) || fr.is_a?(Rational)) && fr != fr.truncate   # d_lite_plus: check_date_fraction (the Float / Rational cases)
     if fr.is_a?(Float)                                   # d_lite_plus: days, then seconds, then the rounded ns (modf by modf)
       sg = fr < 0 ? -1 : 1
       o = fr.abs
@@ -530,7 +541,9 @@ class Date
   def <=>(other)
     case other
     when Date    then ajd <=> other.ajd
-    when Numeric then ajd <=> other
+    when Numeric
+      r = ajd <=> other
+      r.is_a?(Integer) ? r <=> 0 : r   # f_cmp: rb_cmpint (a coerced #<=> may answer 5)
     else
       return nil unless other.respond_to?(:coerce)
       pair = other.coerce(self)
@@ -1503,6 +1516,7 @@ class Date
           sec += 1 # round half to even
         end
         sec *= 36
+        ::Date.__send__(:__dep_warn, "decimal hour in a zone offset is deprecated and will be ignored in a future version")   # date_zone_to_diff
         if sign
           hour = -hour
           sec = -sec

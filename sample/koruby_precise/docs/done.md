@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: date の小数の日・小数の時の非推奨の警告、Date <=> Numeric の丸め
+
+新しい master の date（date_core.c check_date_fraction / date_zone_to_diff）: Date（DateTime でない）で日に小数を渡す（new / civil / jd / ordinal / commercial、Float・Rational の + / -、それを通る next_day / prev_day / step）と Warning[:deprecated] の時に「Date with fractional day is deprecated, use DateTime if you need a fractional day」、zone の文字列が小数の時（+00.5 / +05,25）だと「decimal hour in a zone offset is deprecated and will be ignored in a future version」（_parse・_strptime %z・DateTime.new の offset・new_offset）。lib/ruby/date.rb の __frac_new・__plus_fraction（Float / Rational の時だけ: 自前の Numeric は従来どおり TypeError）・zone_to_diff の小数の時の分岐から private の Date.__dep_warn（date.rb の外の最初のフレームの行）。Date#<=> の Numeric の答えは rb_cmpint と同じく -1 / 0 / 1 に（coerce した #<=> が 5 を返す: test__compare）。test/date の 8 本は全部通る（arith 2F・conv 2F・parse 2F → 0）、library/date・datetime の spec は前後で同じ。t/hand/date_fraction_deprecated_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: Marshal.dump(obj, io) の途中の書き出し
 
 koruby の Marshal.dump（prelude/marshal.rb）は全部を組み立ててから最後に 1 回 io.write していた。CRuby は w_nbyte でバッファが BUFSIZ を超えるたびに書き、w_bytes は書いた後で文字列の長さを見直す: io の #write が dump 中の文字列を書き換えると RuntimeError「string modified during dump」（test_marshal の test_modify_string_during_dump）。_dump_string で長さを書いた後、io があってバッファが 8192 バイト以上なら書き出して空にし、文字列の長さが変わっていれば同じ例外。最後の write は空なら呼ばない。test_marshal 1F → 0、core/marshal は前後で同じ。t/hand/marshal_dump_io_flush_1124.rb（素・STRESS 64 / 7）。
