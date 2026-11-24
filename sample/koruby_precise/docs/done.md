@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: 深い入れ子の Array / Hash の == が SEGV せず SystemStackError
+
+`a, b = [], []; 100_000.times { a, b = [a], [b] }; a == b` が SEGV（CRuby は SystemStackError、test_exception の test_stackoverflow_by_funcall）。Array#== / #eql?（builtins/array.c）と Hash#== / #eql?（builtins/hash.c）は要素の #== を C の korb_send_impl で呼ぶので Ruby のフレームを作らず、フレームの入口のスタック検査を通らない。入口で C のスタック（cstack_limit）と slots の残りを見て SystemStackError。test_exception 2F → 1F、core/array・core/hash の equal_value / eql の spec は前後で同じ。t/hand/deep_nested_eq_stack_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: op-assign の private の検査
 
 `o.a += 1` / `o.a ||= 1` / `o[k] += 1` / `o[k] ||= 1`（o = self）が private な a / a= / [] / []= を通していた（CRuby は NoMethodError、`self.a += 1` は通る）。parse.c の op-assign の内部の send に、普通の send と同じく受け手が字面の self でなければ ic.nonself を立てる。index の側は self_off を持たない kp_send_n（INT32_MIN: 可視性を見ない）だったので、caller の self を持つ kp_send_n_vis を足した。protected・method_missing・Hash / Array / Struct の op-assign は前後で同じ。`a[i] += 1; h[k] += 1` のループの命令数は −3%（手元、2 回ずつ）。test_assignment と optional_assignments / send / private の spec は前後で同じ。t/hand/opassign_private_nonself_1124.rb（素・STRESS 64 / 7）。

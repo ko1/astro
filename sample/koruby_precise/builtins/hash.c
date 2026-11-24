@@ -444,6 +444,8 @@ static RESULT korb_m_hash_key_q(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_hash_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value other = KORB_SLICE_GET(a, 0);
     if (KORB_REF_GET(self) == other) return RESULT_OK(KORB_TRUE);
+    if (UNLIKELY(KORB_STACK_ADDR() < c->cstack_limit || slots + 64 > c->slots_limit))   /* recursion through values runs no Ruby frame */
+        return korb_raise(c, slots, KORB_E_SYSSTACK, 0, "stack level too deep");
     if (!KORB_HASH_P(other)) {                            /* Hash-like (responds to #to_hash) → other == self */
         korb_value o = other;
         if (korb_ary_respond_to_pub(c, slots, &o, korb_intern_lit(c->vm, "to_hash", 7))) {   /* any receiver (rb_respond_to) */
@@ -488,6 +490,8 @@ static RESULT korb_m_hash_eq(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_hash_eql(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value other = KORB_SLICE_GET(a, 0);
     if (KORB_REF_GET(self) == other) return RESULT_OK(KORB_TRUE);
+    if (UNLIKELY(KORB_STACK_ADDR() < c->cstack_limit || slots + 64 > c->slots_limit))   /* recursion through values runs no Ruby frame */
+        return korb_raise(c, slots, KORB_E_SYSSTACK, 0, "stack level too deep");
     if (!KORB_HASH_P(other)) {                            /* Hash-like (responds to #to_hash) → other.eql?(self) */
         korb_value o = other;
         if (!korb_ary_respond_to_pub(c, slots, &o, korb_intern_lit(c->vm, "to_hash", 7))) return RESULT_OK(KORB_FALSE);

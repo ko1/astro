@@ -651,6 +651,10 @@ static bool korb_ary_respond_to_pub(CTX *c, korb_value *slots, korb_value *selfp
 /* Array#== — same length, elements compared with #== (object/array/hash elements
  * dispatch, so user == and nested value-equality are honoured; korb_value_eq alone
  * cannot dispatch without a CTX). */
+/* A C method that recurses through element #== / #eql? runs no Ruby frame, so it checks the stacks itself */
+#define KORB_ARY_RECUR_GUARD(c, slots) do { \
+        if (UNLIKELY(KORB_STACK_ADDR() < (c)->cstack_limit || (slots) + 64 > (c)->slots_limit)) \
+            return korb_raise((c), (slots), KORB_E_SYSSTACK, 0, "stack level too deep"); } while (0)
 static RESULT korb_m_ary_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value other = KORB_SLICE_GET(a, 0);
     if (KORB_REF_GET(self) == other) return RESULT_OK(KORB_TRUE);
@@ -664,6 +668,7 @@ static RESULT korb_m_ary_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice
     }
     if (VAL2ARY(KORB_REF_GET(self))->len != VAL2ARY(other)->len) return RESULT_OK(KORB_FALSE);
     if (VAL2ARY(KORB_REF_GET(self))->head.flags & KORB_FL_JOIN_VISITING) return RESULT_OK(KORB_TRUE);   /* recursive: CRuby assumes equal */
+    KORB_ARY_RECUR_GUARD(c, slots);
     slots[0] = KORB_REF_GET(self); slots[1] = other;     /* root both across element == dispatch */
     uint32_t n = VAL2ARY(slots[0])->len;
     VAL2ARY(slots[0])->head.flags |= KORB_FL_JOIN_VISITING;
@@ -700,6 +705,7 @@ static RESULT korb_m_ary_eql(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (!KORB_ARRAY_P(other)) return RESULT_OK(KORB_FALSE);
     if (VAL2ARY(KORB_REF_GET(self))->len != VAL2ARY(other)->len) return RESULT_OK(KORB_FALSE);
     if (VAL2ARY(KORB_REF_GET(self))->head.flags & KORB_FL_JOIN_VISITING) return RESULT_OK(KORB_TRUE);   /* recursive */
+    KORB_ARY_RECUR_GUARD(c, slots);
     slots[0] = KORB_REF_GET(self); slots[1] = other;
     const uint32_t mid_eql = korb_intern_lit(c->vm, "eql?", 4);
     uint32_t n = VAL2ARY(slots[0])->len;
