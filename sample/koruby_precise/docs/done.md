@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: IO#wait の「違う向きで準備ができた」は false
+
+CRuby の io_wait_event は poll の結果を向きの印（POLLIN / POLLHUP / POLLERR は読める、POLLOUT / POLLERR は書ける）に読み替え、頼んだ向きと重ならなければ false。書き手の閉じたパイプの読み側を書けるかで待つと POLLHUP だけが返り false。koruby の C の wait_readable / wait_writable（builtins/thread.c korb_m_io_wait_ev）と prelude の IO#wait は poll が何か返せば self / mask を返していた。あわせて向きの違う IO の wait_readable / wait_writable は IOError「not opened for reading / writing」（rb_io_check_readable / writable）。test_io_wait・core/io・library/socket は前後で同じ。t/hand/io_wait_wrong_event_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: Ripper の終わりの無い setter の定義の文面
 
 `def foo=(v) = v` の parse_error を CRuby の Ripper（parse.y）は「setter method cannot be defined in an endless method definition」、prism は「invalid method name; a …」。lib/ruby/ripper.rb のエラー一覧を作る所に parse.y の文面の表（PARSE_Y_MESSAGE__）を置いた（利用者が on_parse_error を上書きするので event の手前で）。language/method_spec 1F → 0、test_parser_events は前後で同じ。t/hand/ripper_endless_setter_msg_1124.rb（素・STRESS 64 / 7）。

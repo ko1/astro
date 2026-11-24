@@ -2217,13 +2217,17 @@ korb_m_io_wait_ev(CTX *c, korb_value *slots, korb_ref self, korb_slice a, short 
 {
     const int wfd = korb_io_fd(c, KORB_REF_GET(self));
     if (UNLIKELY(wfd < 0)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    if (ev == POLLIN) KORB_IO_NEED_READ(c, slots, self); else KORB_IO_NEED_WRITE(c, slots, self);   /* rb_io_check_readable / writable */
     double tmo = -1.0;
     if (KORB_SLICE_LEN(a) >= 1) CHECK(korb_thread_tmo_arg(c, slots, KORB_SLICE_GET(a, 0), &tmo));
     if (ev == POLLIN && korb_io_read_pending_p(c, KORB_REF_GET(self))) return RESULT_OK(KORB_TRUE);   /* io_wait_readable: rb_io_read_pending */
     struct pollfd p; p.fd = wfd; p.events = ev; p.revents = 0;
     ssize_t ready = 0;
     CHECK(korb_blop_poll_wait(c, slots, &p, 1, tmo, &ready));
-    return RESULT_OK(ready ? KORB_REF_GET(self) : KORB_NIL);
+    if (!ready) return RESULT_OK(KORB_NIL);
+    /* io_wait_event: ready, but not for the event asked (a pipe's read end polled for POLLOUT gives POLLHUP) → false */
+    const short set = ev == POLLIN ? (POLLIN | POLLHUP | POLLERR) : (POLLOUT | POLLERR);
+    return RESULT_OK((p.revents & (set | POLLNVAL)) ? KORB_REF_GET(self) : KORB_FALSE);
 }
 
 /* IO#__read_pending? — bytes already read ahead into the buffer (CRuby's rb_io_read_pending) */

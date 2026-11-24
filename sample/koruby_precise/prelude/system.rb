@@ -1017,7 +1017,8 @@ class IO
       raise ArgumentError, "Events must be positive integer!" if ev <= 0
       return READABLE if (ev & READABLE) != 0 && __read_pending?   # io_wait_event: buffered bytes are readable now
       r = __wait_events(__io_poll(ev, args[1]), ev)
-      return r.zero? ? nil : r
+      return nil if r.zero?
+      return (r & ev).zero? ? false : r              # io_wait_event: ready, but not for what was asked
     end
     events = 0
     timeout = nil
@@ -1040,7 +1041,9 @@ class IO
     end
     events = READABLE if events.zero?
     return true if (events & READABLE) != 0 && __read_pending?   # the legacy form answers true for buffered bytes (CRuby)
-    __wait_events(__io_poll(events, timeout), events).zero? ? nil : self
+    r = __wait_events(__io_poll(events, timeout), events)
+    return nil if r.zero?
+    (r & events).zero? ? false : self
   end
   # io/wait: priority (POLLPRI) data ready → self, else nil after the timeout
   def wait_priority(timeout = nil)
