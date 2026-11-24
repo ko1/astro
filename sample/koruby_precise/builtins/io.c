@@ -313,6 +313,17 @@ korb_raise_io_timeout(CTX *c, korb_value *slots, const char *msg)
     return r;
 }
 static RESULT korb_io_park(CTX *c, korb_value *slots, const KorbIORep *const rep, short events) {
+    if (UNLIKELY(c->vm->running_fiber != NULL && !c->vm->running_fiber->blocking)) {   /* rb_io_wait → scheduler.io_wait */
+        slots[1] = UNWRAP(korb_fiber_current_scheduler(c, slots + 2));
+        if (slots[1] != KORB_NIL) {
+            slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "IO", 2));
+            slots[2] = LONG2FIX(rep->fd);
+            slots[3] = LONG2FIX(events == POLLOUT ? 4 : 1);   /* IO::WRITABLE / IO::READABLE */
+            slots[4] = KORB_NIL;
+            if (rep->has_timeout) slots[4] = UNWRAP(korb_float_new(c, slots + 5, rep->timeout_s));
+            return korb_send(c, slots + 5, korb_intern_lit(c->vm, "__sched_park", 12), 0, 4);
+        }
+    }
     struct pollfd pf; pf.fd = rep->fd; pf.events = events; pf.revents = 0;
     ssize_t ready = 0;
     const double tmo = rep->has_timeout ? rep->timeout_s : -1.0;

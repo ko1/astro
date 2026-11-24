@@ -1039,7 +1039,7 @@ core/io/tty_spec.rb	4	0	0	4
 core/io/ungetbyte_spec.rb	6	0	0	6
 core/io/ungetc_spec.rb	14	0	0	14
 core/io/write_nonblock_spec.rb	19	0	0	19
-core/io/write_spec.rb	WFAIL
+core/io/write_spec.rb	55	0	0	55
 core/kernel/Array_spec.rb	14	0	0	14
 core/kernel/Complex_spec.rb	69	0	0	69
 core/kernel/Float_spec.rb	101	0	0	101
@@ -3328,12 +3328,12 @@ library/socket/socket/unix_spec.rb	3	0	0	3
 library/socket/socket/unpack_sockaddr_in_spec.rb	6	0	0	6
 library/socket/socket/unpack_sockaddr_un_spec.rb	4	0	0	4
 library/socket/tcpserver/accept_nonblock_spec.rb	8	0	0	8
-library/socket/tcpserver/accept_spec.rb	WFAIL
+library/socket/tcpserver/accept_spec.rb	21	1	0	20
 library/socket/tcpserver/gets_spec.rb	1	0	0	1
 library/socket/tcpserver/initialize_spec.rb	12	0	0	12
 library/socket/tcpserver/listen_spec.rb	4	0	0	4
 library/socket/tcpserver/new_spec.rb	13	0	0	13
-library/socket/tcpserver/sysaccept_spec.rb	WFAIL
+library/socket/tcpserver/sysaccept_spec.rb	9	0	0	9
 library/socket/tcpsocket/gethostbyname_spec.rb	0	0	0	0
 library/socket/tcpsocket/initialize_spec.rb	36	1	3	32
 library/socket/tcpsocket/local_address_spec.rb	16	0	0	16
@@ -3354,13 +3354,13 @@ library/socket/udpsocket/remote_address_spec.rb	16	0	0	16
 library/socket/udpsocket/send_spec.rb	16	0	0	16
 library/socket/udpsocket/write_spec.rb	1	0	0	1
 library/socket/unixserver/accept_nonblock_spec.rb	7	0	0	7
-library/socket/unixserver/accept_spec.rb	WFAIL
+library/socket/unixserver/accept_spec.rb	13	0	0	13
 library/socket/unixserver/for_fd_spec.rb	1	0	0	1
 library/socket/unixserver/initialize_spec.rb	3	0	0	3
 library/socket/unixserver/listen_spec.rb	1	0	0	1
 library/socket/unixserver/new_spec.rb	2	0	0	2
 library/socket/unixserver/open_spec.rb	2	0	0	2
-library/socket/unixserver/sysaccept_spec.rb	WFAIL
+library/socket/unixserver/sysaccept_spec.rb	6	0	0	6
 library/socket/unixsocket/addr_spec.rb	4	0	0	4
 library/socket/unixsocket/initialize_spec.rb	6	0	0	6
 library/socket/unixsocket/inspect_spec.rb	1	0	0	1

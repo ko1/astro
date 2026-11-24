@@ -983,6 +983,17 @@ $stdout = STDOUT if defined?(STDOUT)
 $stderr = STDERR if defined?(STDERR)
 
 class IO
+  # A read / write that would block in a non-blocking fiber waits in scheduler.io_wait
+  # (rb_io_maybe_wait).  The C side knows only the descriptor, so the scheduler gets
+  # a non-owning IO on it.
+  def self.__sched_park(sched, fd, events, timeout)
+    r = sched.io_wait(IO.for_fd(fd, autoclose: false), events, timeout)
+    raise IO::TimeoutError, "Timed out waiting for IO to become #{events == IO::WRITABLE ? "writable" : "readable"}!" if r == false
+    raise Errno::EAGAIN if r.nil?
+    nil
+  end
+end
+class IO
   READABLE = 1   # POLLIN
   PRIORITY = 2   # POLLPRI
   WRITABLE = 4   # POLLOUT

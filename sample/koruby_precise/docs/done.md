@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: accept と IO の待ちを Fiber scheduler の io_wait に
+
+新しい spec（868587dd18）の「Fiber scheduler の下の accept / write」で koruby はその場で待ち、tcpserver / unixserver の accept・sysaccept と core/io/write_spec が WFAIL（止まらない）になった。(1) lib/ruby/socket.rb の accept / sysaccept（TCPServer・UNIXServer・Socket）は EAGAIN で BasicSocket#__accept_wait を通る: rsock_s_accept の rb_io_maybe_wait_readable と同じく、non-blocking fiber に scheduler があれば io_wait(self, IO::READABLE, nil)、false は IO::TimeoutError「Timed out waiting for IO to become readable!」、nil は Errno::EAGAIN「accept(2)」。(2) builtins/io.c の korb_io_park（read / write が EAGAIN で待つ唯一の所）も同じ条件で IO.__sched_park（prelude）に回す。C 側は fd しか持たないので scheduler には同じ fd の閉じない IO（IO.for_fd(fd, autoclose: false)）を渡す（CRuby は元の IO）。scheduler の無い経路には何も足していない。WFAIL 5 本のうち 4 本は全例を最後まで走るようになり（tcpserver/accept は 1 F: 下記 todo の close 中の fiber_interrupt）、io/write_spec は 55 例すべて通る。t/hand/sched_io_wait_accept_write_1124.rb（素・STRESS 64 / 7、変更前の build ではこれが止まる）。
+
 ## 2026-11-24 に入れたもの: 比較の基準を新しい master（868587dd18）に・rb_out_of_int / rb_out_of_long・lib の同期
 
 user（11/24）「比較は常に新しい master でいいよ」。手元の ~/ruby/install/master が 868587dd18 になったので、gate の sp3 にも同じ commit の CRuby を作った（~/ruby/install/gate-868587、ソースは ~/ruby/src/cruby-868587。gate_sp3.sh は gate-cur / cruby-cur の symlink を見るので、次に基準を上げる時はビルドして symlink を張り替えるだけ。revision.h は手元から写す: git archive には git の情報が無く ruby -v から revision が消える）。gate_sp3.sh は基準の CRuby の revision が変わったら root/ を作り直す（root/.gate_cruby_rev）。手元の gate の後半（gate_wt_back.sh）は install/master のまま。(1) 新しい master の ext/openssl が rb_out_of_int を呼ぶ（4.1 で公開になった ruby/internal/arithmetic/long.h の NUM2INT の範囲外の raise）ので make root の openssl kompat が落ちた: builtins/cext.c に rb_out_of_int / rb_out_of_long（RangeError「integer N too big to convert to 'int'」）、cext/include/ruby.h に宣言。(2) lib/ruby の ipaddr（1.3.1）・shellwords（0.3.0）・English を新しい基準の版に（gate87 で e4e11a7 の sp3 と食い違って一度取り下げたもの）。test_ipaddr 7F1E → 0。t/hand/lib_sync_ipaddr_shellwords_1124.rb。

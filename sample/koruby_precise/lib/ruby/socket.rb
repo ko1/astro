@@ -9,6 +9,17 @@
 class SocketError < StandardError; end
 
 class BasicSocket < IO
+  # rb_io_maybe_wait_readable(EAGAIN, io, nil) in rsock_s_accept: a non-blocking fiber waits in
+  # scheduler.io_wait (false → IO::TimeoutError, nil → the accept(2) error itself)
+  private def __accept_wait
+    if (sched = Fiber.current_scheduler)
+      r = sched.io_wait(self, IO::READABLE, nil)
+      raise IO::TimeoutError, "Timed out waiting for IO to become readable!" if r == false
+      raise Errno::EAGAIN, "accept(2)" if r.nil?
+    else
+      wait_readable
+    end
+  end
   # IO.new is a C singleton that wraps a descriptor, so socket subclasses cannot
   # inherit it (their ::new takes a host/port/path).  Route ::new back through
   # allocate + #initialize, and attach the fd with IO#__init_fd.
@@ -409,7 +420,7 @@ class TCPServer < TCPSocket
         nfd, _addr = pair
         return TCPSocket.for_fd(nfd)
       end
-      wait_readable
+      __accept_wait
     end
   end
 
@@ -428,7 +439,7 @@ class TCPServer < TCPSocket
     loop do
       pair = __sock_accept(fileno)
       return pair[0] if pair
-      wait_readable
+      __accept_wait
     end
   end
 
@@ -542,7 +553,7 @@ class UNIXServer < UNIXSocket
         nfd, _addr = pair
         return UNIXSocket.for_fd(nfd)
       end
-      wait_readable
+      __accept_wait
     end
   end
 
@@ -561,7 +572,7 @@ class UNIXServer < UNIXSocket
     loop do
       pair = __sock_accept(fileno)
       return pair[0] if pair
-      wait_readable
+      __accept_wait
     end
   end
 
@@ -931,7 +942,7 @@ class Socket < BasicSocket
         nfd, addr = pair
         return [Socket.for_fd(nfd), Addrinfo.__from_ary(addr)]
       end
-      wait_readable
+      __accept_wait
     end
   end
 
@@ -943,7 +954,7 @@ class Socket < BasicSocket
         nfd, addr = pair
         return [nfd, Addrinfo.__from_ary(addr)]
       end
-      wait_readable
+      __accept_wait
     end
   end
 
