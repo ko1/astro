@@ -73,7 +73,7 @@ core/array/fetch_spec.rb	9	0	0	9
 core/array/fetch_values_spec.rb	8	0	0	8
 core/array/fill_spec.rb	47	0	0	47
 core/array/filter_spec.rb	2	0	0	2
-core/array/find_index_spec.rb	12	4	0	8
+core/array/find_index_spec.rb	12	0	0	12
 core/array/find_spec.rb	16	0	0	16
 core/array/first_spec.rb	15	0	0	15
 core/array/flatten_spec.rb	34	0	0	34
@@ -141,7 +141,7 @@ core/array/replace_spec.rb	7	0	0	7
 core/array/reverse_each_spec.rb	8	0	0	8
 core/array/reverse_spec.rb	6	0	0	6
 core/array/rfind_spec.rb	16	0	0	16
-core/array/rindex_spec.rb	17	3	0	14
+core/array/rindex_spec.rb	17	0	0	17
 core/array/rotate_spec.rb	14	0	0	14
 core/array/sample_spec.rb	24	0	0	24
 core/array/select_spec.rb	20	0	0	20
@@ -195,7 +195,7 @@ core/builtin_constants/builtin_constants_spec.rb	27	0	0	27
 core/class/allocate_spec.rb	3	0	0	3
 core/class/attached_object_spec.rb	4	0	0	4
 core/class/dup_spec.rb	6	0	0	6
-core/class/inherited_spec.rb	11	2	0	9
+core/class/inherited_spec.rb	11	0	0	11
 core/class/initialize_spec.rb	1	0	0	1
 core/class/new_spec.rb	15	0	0	15
 core/class/subclasses_spec.rb	8	0	0	8
@@ -511,7 +511,7 @@ core/env/merge_spec.rb	14	0	0	14
 core/env/rassoc_spec.rb	5	0	0	5
 core/env/rehash_spec.rb	1	0	0	1
 core/env/reject_spec.rb	12	0	0	12
-core/env/replace_spec.rb	11	1	0	10
+core/env/replace_spec.rb	11	0	0	11
 core/env/select_spec.rb	10	0	0	10
 core/env/shift_spec.rb	5	0	0	5
 core/env/size_spec.rb	1	0	0	1

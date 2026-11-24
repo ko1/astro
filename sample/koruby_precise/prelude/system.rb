@@ -3312,14 +3312,20 @@ class << ENV
     [k, v]
   end
 
-  # ENV.replace validates the WHOLE hash before touching the environment, so a
-  # bad entry leaves it untouched ("does not accept good data following an error").
+  # env_replace: each pair is set as it is checked, and only then are the names it did not
+  # mention deleted, so an error keeps the pairs before it and deletes nothing.
   def replace(other)
+    keys = self.keys
+    return self if other.equal?(self)
     h = other.is_a?(Hash) ? other : (other.respond_to?(:to_hash) ? other.to_hash : nil)
     raise TypeError, "no implicit conversion of #{other.class} into Hash" unless h.is_a?(Hash)
-    pairs = h.map { |k, v| [__env_name(k), (__env_value(v) unless v.nil?)] }
-    clear
-    pairs.each { |k, v| self[k] = v unless v.nil? }
+    h.each do |k, v|
+      name = __env_name(k)
+      self[name] = v
+      nb = name.b
+      keys.reject! { |x| x.b == nb }   # keylist_delete: the name's bytes, whatever the key's encoding
+    end
+    keys.each { |k| delete(k) }
     self
   end
 

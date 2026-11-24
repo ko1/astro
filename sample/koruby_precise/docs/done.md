@@ -3,6 +3,14 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: Struct.new / Data.define の inherited・ENV.replace の途中の例外
+
+(1) Struct.new / Data.define の作ったクラスで superclass.inherited(cls) が呼ばれていなかった（CRuby は rb_class_inherited）。members を設定し class 側の members などを定義した後、ブロックの前に korb_fire_inherited（4.1 はメンバをクラスに持つので inherited の中で k.members が使える）。core/class/inherited_spec 2 F → 0、core/struct / data は前後で同じ。t/hand/struct_data_inherited_1124.rb。(2) ENV.replace（prelude/system.rb）は全体を検査してから入れ替えていた。新しい spec は CRuby の env_replace どおり、組を検査しながら順に入れ、最後に言及の無い名前を消す（途中の例外の前の組は残り、削除は起きない）。言及済みの名前はバイト列で突き合わせる（key.b でも同じ変数）。core/env 1 F → 0、test_env は前後で同じ。t/hand/env_replace_partial_1124.rb。いずれも素・STRESS 64 / 7。
+
+## 2026-11-24 に入れたもの: Array#index / #find_index / #rindex の offset:
+
+CRuby 4.1（Feature #17056）の `offset:`（array.c offset_option / rb_ary_index / rb_ary_rindex）。index / find_index は開始位置（負は長さを足し、まだ負なら nil）。rindex は負なら末尾からの開始位置（len + offset、負なら nil）、0 以上なら探す下限（長さ以上なら nil）。値は #to_int、offset 以外のキーワードは ArgumentError「unknown keyword: :k」。キーワード Hash が最後に来た時だけ cold な korb_ary_offset_kw（builtins/array_enum.c）が取り出す: キーワードの無い呼び出しは従来どおり。新しい spec で core/array の 7 F → 0。t/hand/ary_index_offset_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: nil / true / false の ==
 
 CRuby 3249ea75ca（「Register `==` as an optimized method on nil/true/false」）で NilClass / TrueClass / FalseClass が自前の ==（rb_obj_equal、arity 1）を持つ: owner・public_instance_methods(false)・inspect が変わる。koruby も Symbol と同じく korb_m_obj_equal を 3 つに登録。gem_w19_misc_fixes_1027 が一致。`nil == x` などのループの命令数は増えていない（手元、2 回ずつ）。
