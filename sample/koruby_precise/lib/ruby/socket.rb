@@ -520,7 +520,7 @@ class UNIXSocket < BasicSocket
     begin                             # the block form closes both (Ruby 4.1)
       yield(*pair)
     ensure
-      pair.each { |sk| sk.close unless sk.closed? }
+      pair.each { |sk| begin; sk.close unless sk.closed?; rescue StandardError; end }   # a failing #close leaves the other one closed too
     end
   end
   class << self; alias_method :socketpair, :pair; end
@@ -965,7 +965,7 @@ class Socket < BasicSocket
     begin                             # the block form closes both (Ruby 4.1)
       yield(*pair)
     ensure
-      pair.each { |sk| sk.close unless sk.closed? }
+      pair.each { |sk| begin; sk.close unless sk.closed?; rescue StandardError; end }   # a failing #close leaves the other one closed too
     end
   end
   class << self; alias_method :socketpair, :pair; end
