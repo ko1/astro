@@ -2590,16 +2590,18 @@ static RESULT korb_m_class_const_set(CTX *c, korb_value *slots, korb_ref self, k
      * scanned slots and re-read them afterwards (a bare korb_value goes stale). */
     slots[0] = KORB_SLICE_GET(a, 1);
     slots[1] = KORB_CLASS_P(KORB_REF_GET(self)) ? KORB_REF_GET(self) : KORB_NIL;   /* cowner */
-    if (UNLIKELY(korb_const_index_owned(c->vm, id, slots[1]) != UINT32_MAX)) {   /* CRuby warns on reassignment, at the call */
+    char wmsg[1024]; size_t wlen = 0;                     /* CRuby warns on reassignment, at the call, after the store */
+    if (UNLIKELY(korb_const_index_owned(c->vm, id, slots[1]) != UINT32_MAX)) {
         uint32_t wfs, wln;
-        if (korb_caller_pos(c, a.p - 3, &wfs, &wln)) CHECK(korb_warn_const_redef_at(c, slots + 2, id, slots[1], korb_sym_name(c->vm, wfs), wln));
-        else CHECK(korb_warn_const_redef(c, slots + 2, id, slots[1]));
+        wlen = korb_caller_pos(c, a.p - 3, &wfs, &wln) ? korb_const_redef_msg(c, id, slots[1], korb_sym_name(c->vm, wfs), wln, wmsg, sizeof wmsg)
+                                                       : korb_const_redef_msg(c, id, slots[1], NULL, 0, wmsg, sizeof wmsg);
     }
     korb_const_define_owned(c, id, slots[0], slots[1]);   /* libc realloc only → no GC move */
     {   /* Module#const_source_location reports the const_set CALL site (CRuby) */
         uint32_t fsym, cline;
         if (korb_caller_pos(c, a.p - 3, &fsym, &cline)) korb_const_reg_loc(c->vm, id, slots[1], fsym, cline);
     }
+    if (UNLIKELY(wlen != 0)) CHECK(korb_warn_emit_r(c, slots + 2, wmsg, wlen));   /* slots[0..1] root value and owner */
     const korb_value owner = KORB_REF_GET(self);              /* re-read: the warning may have moved it */
     if (UNLIKELY(KORB_CLASS_P(owner) && korb_mod_hook_custom(c, owner, korb_intern_lit(c->vm, "const_added", 11)))) {
         slots[1] = KORB_REF_GET(self); slots[2] = ID2SYM(id);   /* slots[0] still roots the value */

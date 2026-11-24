@@ -21234,31 +21234,28 @@ korb_eval_toplevel_wrap(CTX *c, korb_value *slots, const char *src, size_t len, 
 /* source_location: register a def/block body NODE → (file, line) at parse time. */
 /* CRuby warns on every constant reassignment, naming where the previous one was
  * (which is exactly what the const-location table records). */
-RESULT
-korb_warn_const_redef_at(CTX *c, korb_value *slots, uint32_t name_sym, korb_value owner,
-                         const char *file, uint32_t line0)
+/* Build the reassignment warning into msg (0 = none): before the store, which moves the "previous" position.
+ * CRuby (ad531b0f18) stores first and warns after, so a raise in Warning.warn leaves the new value. */
+size_t
+korb_const_redef_msg(CTX *c, uint32_t name_sym, korb_value owner, const char *file, uint32_t line0, char *const msg, size_t cap)
 {
-    if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL) return RESULT_OK(KORB_NIL);
+    if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL) return 0;
     const char *const nm = korb_sym_name(c->vm, name_sym);
     char qual[256];
     if (KORB_CLASS_P(owner) && owner != korb_builtin_class_obj(c->vm, KORB_C_OBJECT)) {  /* CRuby names it Owner::CONST (Object is implicit) */
         char obuf[192]; korb_class_desc_into(c, owner, obuf, sizeof obuf);   /* anonymous → #<Module:0x…> */
         snprintf(qual, sizeof qual, "%s::%s", obuf, nm);
     } else snprintf(qual, sizeof qual, "%s", nm);
-    /* CRuby prefixes both lines with the position they happen at.  korb_warn_at
-     * builds a String, so park the owner across it — a bare korb_value would go
-     * stale under the moving GC and korb_const_get_loc would read freed memory. */
-    slots[0] = owner;
-    /* both lines go to Warning.warn as one message (CRuby); a raise there leaves the constant unassigned */
-    char msg[1024]; int ml = file ? snprintf(msg, sizeof msg, "%s:%u: warning: already initialized constant %s\n", file, line0, qual)
-                              : snprintf(msg, sizeof msg, "warning: already initialized constant %s\n", qual);
-    if (ml < 0 || ml >= (int)sizeof msg) ml = ml < 0 ? 0 : (int)sizeof msg - 1;
+    /* both lines go to Warning.warn as one message (CRuby) */
+    int ml = file ? snprintf(msg, cap, "%s:%u: warning: already initialized constant %s\n", file, line0, qual)
+                  : snprintf(msg, cap, "warning: already initialized constant %s\n", qual);
+    if (ml < 0 || ml >= (int)cap) ml = ml < 0 ? 0 : (int)cap - 1;
     uint32_t fsym = 0, line = 0;
-    if (korb_const_get_loc(c->vm, name_sym, slots[0], &fsym, &line)) {
-        const int m2 = snprintf(msg + ml, sizeof msg - (size_t)ml, "%s:%u: warning: previous definition of %s was here\n", korb_sym_name(c->vm, fsym), line, nm);
-        if (m2 > 0) ml = ml + m2 < (int)sizeof msg ? ml + m2 : (int)sizeof msg - 1;
+    if (korb_const_get_loc(c->vm, name_sym, owner, &fsym, &line)) {
+        const int m2 = snprintf(msg + ml, cap - (size_t)ml, "%s:%u: warning: previous definition of %s was here\n", korb_sym_name(c->vm, fsym), line, nm);
+        if (m2 > 0) ml = ml + m2 < (int)cap ? ml + m2 : (int)cap - 1;
     }
-    return korb_warn_emit_r(c, slots + 1, msg, (size_t)ml);
+    return (size_t)ml;
 }
 /* A constant / class variable written in a refine block is the outer module's (CRuby warns) */
 void korb_warn_refine_outer(CTX *c, korb_value *slots, const struct Node *n, uint32_t line)
@@ -21303,17 +21300,21 @@ korb_const_assign_at(CTX *c, korb_value *slots, const struct Node *n, uint32_t n
         korb_warn_refine_outer(c, slots + 2, n, 0);
         val = slots[0]; ownc = slots[1];
     }
-    if (UNLIKELY(idx != UINT32_MAX) && !gvar)
-        { uint32_t wf, wl;                                /* warn with this assignment's position */
-          slots[0] = val; slots[1] = ownc;                /* park: the warning goes out through $stderr,
-                                                           * which a harness can replace with a Ruby object */
-          if (korb_get_srcloc(c->vm, n, &wf, &wl)) CHECK(korb_warn_const_redef_at(c, slots + 2, name_sym, slots[1], korb_sym_name(c->vm, wf), wl));
-          else CHECK(korb_warn_const_redef(c, slots + 2, name_sym, slots[1]));
-          val = slots[0]; ownc = slots[1]; }              /* re-read: the warning ran Ruby */
+    char wmsg[1024]; size_t wlen = 0;                    /* reassignment: the warning goes out after the store */
+    if (UNLIKELY(idx != UINT32_MAX) && !gvar) {
+        uint32_t wf, wl;                                 /* with this assignment's position */
+        wlen = korb_get_srcloc(c->vm, n, &wf, &wl) ? korb_const_redef_msg(c, name_sym, ownc, korb_sym_name(c->vm, wf), wl, wmsg, sizeof wmsg)
+                                                   : korb_const_redef_msg(c, name_sym, ownc, NULL, 0, wmsg, sizeof wmsg);
+    }
     korb_const_define_owned(c, name_sym, val, ownc);
     if (UNLIKELY(gvar && c->vm->gvar_traced)) return korb_gvar_trace_fire(c, slots, name_sym, val);
     { uint32_t fsym, fline;                              /* Module#const_source_location */
       if (korb_get_srcloc(c->vm, n, &fsym, &fline)) korb_const_reg_loc(c->vm, name_sym, ownc, fsym, fline); }
+    if (UNLIKELY(wlen != 0)) {                           /* park: Warning.warn / $stderr may run Ruby */
+        slots[0] = val; slots[1] = ownc;
+        CHECK(korb_warn_emit_r(c, slots + 2, wmsg, wlen));
+        val = slots[0]; ownc = slots[1];
+    }
     if (korb_sym_name(c->vm, name_sym)[0] != '$') {      /* fire const_added(name) if the module defines the hook */
         const uint32_t ca = korb_intern_lit(c->vm, "const_added", 11);
         const korb_value hook_owner = ownc != KORB_NIL ? ownc : korb_builtin_class_obj(c->vm, KORB_C_OBJECT);   /* top level: Object */
@@ -21329,11 +21330,7 @@ korb_const_assign_at(CTX *c, korb_value *slots, const struct Node *n, uint32_t n
     }
     return RESULT_OK(val);
 }
-RESULT
-korb_warn_const_redef(CTX *c, korb_value *slots, uint32_t name_sym, korb_value owner)
-{
-    return korb_warn_const_redef_at(c, slots, name_sym, owner, NULL, 0);
-}
+
 
 /* Where a constant was assigned, for Module#const_source_location.  Keyed by
  * (name, owner) like the constant table itself; append-only with the newest

@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: 定数の再代入は書いてから警告
+
+新しい master（ad531b0f18「Warn about constant redefinition after releasing the VM lock」）は再代入の警告を表の更新の後に出す: Warning.warn が raise しても定数は新しい値になっている（それまでは代入されなかった）。koruby の korb_warn_const_redef_at を、文面を作る korb_const_redef_msg（「previous definition」の位置は更新前に読む）と korb_warn_emit_r に分け、korb_const_assign_at（`X = v`）と Module#const_set（builtins/set.c）は 文面 → 書く → 位置の記録 → 警告 → const_added の順にした。t/hand/warn_raise_propagates_1122.rb が一致（素・STRESS 64 / 7）。定数を扱う hand test と const_set / constants / const_source_location / const_added / warning の spec は前後で同じ。
+
 ## 2026-11-24 に入れたもの: Fiber scheduler の無い経路を fast path に・Method#inspect の B(A)#f
 
 (1) user（11/24）「fiber scheduler はあんまり推奨したくない機能なので、ないほうを fastpass にしてください」。c5bb56a74 の accept は EAGAIN ごとに Ruby で Fiber.current_scheduler（→ blocking?）を呼んでいた。__sock_accept（builtins/socket.c）が EAGAIN のとき、non-blocking fiber の中なら false、それ以外は従来どおり nil を返し、Ruby 側は false の時だけ __accept_wait_nb で scheduler を見る（scheduler なしは c5bb56a74 以前と同じ wait_readable 直行）。korb_io_park は scheduler の処理を noinline / cold の korb_io_park_sched に出し、本体に残るのは running_fiber の検査 1 回。(2) 新しい master（proc.c method_super_method の mklass = CLASS_OF(recv)）で bound な Method#super_method の inspect が「B(A)#f」になった。koruby は from_super の Method を定義元だけで出していた: 定義元が class なら受け手のクラスと (定義元) を出す（定義元が module なら従来どおり module だけ）。bind した Method（A.instance_method(:f).bind(B.new) は CRuby も e4e11a7 から「B(A)#f」）と super_method.bind の定義元の取り違え（「B#f」）も同時に直った。t/hand/method_inspect_super_class_line.rb が一致。#inspect を出す hand test 57 本・test_method・core/method・core/unboundmethod は前後で同じ。
