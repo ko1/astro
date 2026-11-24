@@ -973,7 +973,7 @@ static int korb_time_iso_parse(const char *s, uint32_t len, korb_sword_t comp[6]
     korb_sword_t y = 0;
     while (i < len && isdigit((unsigned char)s[i])) { y = y * 10 + (s[i] - '0'); i++; }
     if (i == d0) return kiso_cant(emsg, emax, s, len);
-    if (i - d0 < 4) { snprintf(emsg, emax, "year must be 4 or more digits: %.*s", (int)(i - d0), s + d0); return 2; }
+    if (i - d0 < 4) { snprintf(emsg, emax, "year must be 4 or more digits: %.*s", (int)i, s); return 2; }   /* the sign shows too (CRuby) */
     comp[0] = ysign * y;
     if (i == len) return 0;                              /* a bare year is a valid time */
     bool have_time = false;
@@ -1630,6 +1630,12 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
         if (!KORB_STRING_P(slots[0])) {
             const uint32_t ab = korb_intern_lit(c->vm, "abbr", 4);
             if (korb_responds_to(c, slots[0], ab)) {
+                {   /* #abbr is the user's code: the format is read from a copy taken before it (CRuby keeps its own) */
+                    const KorbString *const f = VAL2STR(KORB_SLICE_GET(a, 0));
+                    slots[1] = UNWRAP(korb_str_new(c, slots + 1, korb_str_ptr(f), f->len));
+                    KORB_STR_ENC_SET(slots[1], KORB_STR_ENC(KORB_SLICE_GET(a, 0)));
+                    KORB_SLICE_SET(a, 0, slots[1]);
+                }
                 slots[1] = slots[0]; slots[2] = KORB_REF_GET(self);
                 const RESULT zr = korb_send(c, slots + 3, ab, 0, 1);
                 if (UNLIKELY(zr.state != KORB_NORMAL)) return zr;
