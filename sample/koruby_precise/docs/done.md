@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: BigDecimal と Float の比較・#precision_scale（bigdecimal 4.1.3）
+
+基準の CRuby が同梱する bigdecimal 4.1.3 に合わせた（koruby は lib/ruby/bigdecimal.rb の純 Ruby）。(1) 比較・演算の Float は BigDecimal(other.to_s) で全桁を使っていた: 4.1.3 の rb_float_convert_to_BigDecimal は最短の 10 進表現（dtoa mode 0）を 16 桁で切る。Kernel#BigDecimal(Float)（既にその切り方）に揃えた: BigDecimal("1.2345678901234567") <=> 1.2345678901234567 は 1。(2) BigDecimal#precision_scale = [precision, scale]。library/bigdecimal 2F 2E → 0。t/hand/bigdecimal_float_cmp_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: 無名の module の中の module の名前と Marshal.dump
 
 (1) `X = m::N`（m は無名、N は「#<Module:0x…>::N」）: korb_const_define_owned は owner が Object の時だけトップレベル扱いで enclosing を外していたが、トップレベルの定数の owner の鍵は nil なので無名の m を指したまま「#<Module:0x…>::X」になっていた。nil も同じ扱いに（CRuby は「X」）。(2) set_temporary_name(nil) が消した内側の名前（Bug #21094）は、外側が定数で名前を得た時に korb_rename_nested で戻す（m.set_temporary_name nil; Y = m → m::N は「Y::N」）。(3) Marshal.dump（prelude/marshal.rb）の _class_name は # で始まる名前（無名の路）も無名とみなす（class2path）: 「can't dump anonymous module #<Module:0x…>::N」、instance も壊れた名前を書かない。singleton class 自体は「singleton class can't be dumped」。core/module 2F → 1F（set_temporary_name）、core/marshal 1F 1E → 0。足した Marshal._anon_label は private_class_method の表に（core_api_surface が Marshal の公開メソッドに見つけた）。t/hand/anon_path_naming_marshal_1124.rb（素・STRESS 64 / 7）。

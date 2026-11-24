@@ -1165,7 +1165,7 @@ core/main/public_spec.rb	5	0	0	5
 core/main/ruby2_keywords_spec.rb	1	0	0	1
 core/main/to_s_spec.rb	1	0	0	1
 core/main/using_spec.rb	10	0	0	10
-core/marshal/dump_spec.rb	212	1	1	210
+core/marshal/dump_spec.rb	212	0	0	212
 core/marshal/float_spec.rb	18	0	0	18
 core/marshal/load_spec.rb	269	0	0	269
 core/marshal/major_version_spec.rb	1	0	0	1
@@ -1336,7 +1336,7 @@ core/module/remove_class_variable_spec.rb	8	0	0	8
 core/module/remove_const_spec.rb	12	0	0	12
 core/module/remove_method_spec.rb	14	0	0	14
 core/module/ruby2_keywords_spec.rb	15	0	0	15
-core/module/set_temporary_name_spec.rb	22	1	0	21
+core/module/set_temporary_name_spec.rb	22	0	0	22
 core/module/singleton_class_spec.rb	5	0	0	5
 core/module/to_s_spec.rb	10	0	0	10
 core/module/undef_method_spec.rb	19	0	0	19
@@ -2251,7 +2251,7 @@ library/bigdecimal/case_compare_spec.rb	1	0	0	1
 library/bigdecimal/ceil_spec.rb	6	0	0	6
 library/bigdecimal/clone_spec.rb	1	0	0	1
 library/bigdecimal/coerce_spec.rb	1	0	0	1
-library/bigdecimal/comparison_spec.rb	6	1	0	5
+library/bigdecimal/comparison_spec.rb	6	0	0	6
 library/bigdecimal/constants_spec.rb	25	0	0	25
 library/bigdecimal/core_spec.rb	8	0	0	8
 library/bigdecimal/div_spec.rb	17	0	0	17
@@ -2260,7 +2260,7 @@ library/bigdecimal/divmod_spec.rb	9	0	0	9
 library/bigdecimal/double_fig_spec.rb	1	0	0	1
 library/bigdecimal/dup_spec.rb	1	0	0	1
 library/bigdecimal/eql_spec.rb	1	0	0	1
-library/bigdecimal/equal_value_spec.rb	7	1	0	6
+library/bigdecimal/equal_value_spec.rb	7	0	0	7
 library/bigdecimal/exponent_spec.rb	11	0	0	11
 library/bigdecimal/finite_spec.rb	2	0	0	2
 library/bigdecimal/fix_spec.rb	5	0	0	5
@@ -2284,7 +2284,7 @@ library/bigdecimal/new_spec.rb	1	0	0	1
 library/bigdecimal/nonzero_spec.rb	2	0	0	2
 library/bigdecimal/plus_spec.rb	5	0	0	5
 library/bigdecimal/power_spec.rb	9	0	0	9
-library/bigdecimal/precision_scale_spec.rb	2	0	2	0
+library/bigdecimal/precision_scale_spec.rb	2	0	0	2
 library/bigdecimal/quo_spec.rb	9	0	0	9
 library/bigdecimal/remainder_spec.rb	8	0	0	8
 library/bigdecimal/round_spec.rb	22	0	0	22

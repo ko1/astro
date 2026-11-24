@@ -200,6 +200,7 @@ class BigDecimal < Numeric
     [__ndigits, @exp].max
   end
   def scale = finite? ? [__ndigits - @exp, 0].max : 0
+  def precision_scale = [precision, scale]
   def precs = [precision, precision]
   def n_significant_digits = zero? ? 0 : __ndigits
   def __ndigits = @digits.zero? ? 0 : @digits.to_s.length
@@ -298,7 +299,7 @@ class BigDecimal < Numeric
     case other
     when BigDecimal then other
     when Integer    then BigDecimal(other, 0)
-    when Float      then BigDecimal(other.to_s)
+    when Float      then BigDecimal(other)              # rb_float_convert_to_BigDecimal: the shortest digits, cut at 16
     when Rational   then BigDecimal(other, __coerce_prec)
     else nil
     end
