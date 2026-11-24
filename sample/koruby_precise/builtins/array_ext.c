@@ -1377,8 +1377,10 @@ static RESULT korb_m_ary_rindex(CTX *c, korb_value *slots, korb_ref self, korb_s
     int32_t start = -1;                              /* -1: the last element */
     uint32_t end_pos = 0;
     if (UNLIKELY(KORB_SLICE_LEN(a) >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1)))) {
+        const korb_slice a0 = a;                         /* the Enumerator replays the call with offset: (RETURN_ENUMERATOR) */
         bool has; korb_sword_t off;                  /* rb_ary_rindex's offset: negative → from the end, else the lowest index */
         CHECK(korb_ary_offset_kw(c, slots, &a, &has, &off));
+        if (KORB_SLICE_LEN(a) == 0 && block == NULL) return korb_ary_to_enum_unsized(c, slots, self, "rindex", a0);
         if (has) {
             const korb_sword_t len = (korb_sword_t)VAL2ARY(KORB_REF_GET(self))->len;
             if (off < 0) {

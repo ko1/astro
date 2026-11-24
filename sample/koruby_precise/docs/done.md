@@ -11,6 +11,10 @@
 
 KORB_ARGC_CHECK 0..1 を足した（2 個以上は ArgumentError「wrong number of arguments (given 2, expected 0..1)」）。t/hand/ary_find_argc_1124.rb（素・STRESS 64 / 7）。
 
+## 2026-11-24 に入れたもの: Array#index / #find_index / #rindex の offset: 付きでブロック無しの Enumerator
+
+ブロック無しで offset: 付きの時に返す Enumerator が offset を引き継ぐ（array_enum.c / array_ext.c の a0）。`a.index(offset: 2).each { |e| e == 99 }` → 3。t/hand/ary_index_enum_offset_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: Time.new の年の桁の文面の符号・strftime の書式の写し
 
 (1) Time.new("+00") の ArgumentError「year must be 4 or more digits: +00」は符号も見せる（builtins/time.c は数字だけ出していた）。(2) Time#strftime は zone オブジェクトの #abbr を書式を読む前に呼ぶので、#abbr が書式の文字列を書き換えると koruby は書き換え後を読んだ（CRuby は書式の写しを読む: test_strftime_drop_bytes_from_format）。#abbr を呼ぶ時だけ書式を写して引数の枠に置き換える。test_time 3F 1E → 1F 1E（残りは 1 ns 未満の精度と GC.stat_heap）。t/hand/time_new_year_sign_strftime_copy_1124.rb（素・STRESS 64 / 7）。
