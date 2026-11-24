@@ -7368,7 +7368,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             if (cn->receiver != NULL) {                                  /* recv.meth: eval recv, check it responds */
                 /* `self.meth` too: a private one is nil, a protected one "method" (CRuby 4.1) */
                 NODE *recv = transduce(tc, cn->receiver);
-                NODE *_dc = ALLOC_node_defined_call(tc->na, recv, kp_intern_cid(tc, cn->name), self_off);
+                NODE *_dc = KP_LINK(tc, node_defined_call, recv, kp_intern_cid(tc, cn->name), self_off, kp_flink_at(tc, kp_cur_line(tc), 1)   /* staged from slots + 1: a 0 distance (an empty block frame) would mean no link */);
                 bake_add(tc, &_dc->u.node_defined_call.self_off);   /* the caller's self decides protected visibility */
                 /* the RECEIVER must be defined too: `defined?($unset.foo)` and
                  * `defined?(!@unset)` are both nil in CRuby */

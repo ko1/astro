@@ -2975,7 +2975,7 @@ node_defined_const(CTX *c, NODE *n, korb_value *slots, uint32_t id@sym, int32_t 
 // defined?(recv.meth): evaluate the receiver (nil if it raises), then report
 // "method" only when the receiver actually responds to the method.
 NODE_DEF
-node_defined_call(CTX *c, NODE *n, korb_value *slots, NODE *recv, uint32_t mid@sym, int32_t self_off)
+node_defined_call(CTX *c, NODE *n, korb_value *slots, NODE *recv, uint32_t mid@sym, int32_t self_off, uint64_t flink)
 {
     (void)n;
     RESULT rr = EVAL_ARG(c, recv);
@@ -2984,7 +2984,10 @@ node_defined_call(CTX *c, NODE *n, korb_value *slots, NODE *recv, uint32_t mid@s
     if (rr.state == KORB_RAISE) return RESULT_OK(KORB_NIL);
     if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
     slots[0] = rr.value;
-    if (!korb_defined_call_p(c, slots, mid, self_off)) return RESULT_OK(KORB_NIL);
+    korb_flink_stage(c, flink, slots + 1);   /* the deprecated respond_to? warning names this line */
+    const bool def = korb_defined_call_p(c, slots, mid, self_off);
+    c->carry_base = NULL;
+    if (!def) return RESULT_OK(KORB_NIL);
     return RESULT_OK(korb_defined_str(c, slots + 1, "method"));   /* the pooled frozen String, as the other kinds */
 }
 
