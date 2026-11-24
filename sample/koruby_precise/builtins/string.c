@@ -4259,6 +4259,8 @@ static RESULT korb_m_str_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (b < 0) b += korb_span_ncp(c, s, XENC, &ncp_cache);
         if (!endless && e < 0) e += korb_span_ncp(c, s, XENC, &ncp_cache);
         if (b < 0) return RESULT_OK(KORB_NIL);
+        if (e > (korb_sword_t)s->len) e = (korb_sword_t)s->len;   /* past the end either way (chars <= bytes); no overflow below */
+        else if (e < -1) e = -1;
         korb_sword_t last = (endless || r->exclude_end) ? e - 1 : e;
         korb_sword_t cnt = last - b + 1;
         if (cnt < 0) cnt = 0;

@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: 範囲の終端が long の上限の時の溢れ
+
+終端が 2**63-1 の範囲で長さ計算が溢れていた: Array#[] / []= / slice! / values_at / fill、String#[] / byteslice、caller（Bignum の long を受ける）、a[(0..m) % 2]。長さ・終端の計算を溢れない形に直した。test_array の test_range_with_len_max_end ほか、test_array 10F → 0F。core/array・core/string・caller の spec は前後で同じ（0F 0E）。t/hand/range_end_long_max_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: Time.new の年の桁の文面の符号・strftime の書式の写し
 
 (1) Time.new("+00") の ArgumentError「year must be 4 or more digits: +00」は符号も見せる（builtins/time.c は数字だけ出していた）。(2) Time#strftime は zone オブジェクトの #abbr を書式を読む前に呼ぶので、#abbr が書式の文字列を書き換えると koruby は書き換え後を読んだ（CRuby は書式の写しを読む: test_strftime_drop_bytes_from_format）。#abbr を呼ぶ時だけ書式を写して引数の枠に置き換える。test_time 3F 1E → 1F 1E（残りは 1 ns 未満の精度と GC.stat_heap）。t/hand/time_new_year_sign_strftime_copy_1124.rb（素・STRESS 64 / 7）。

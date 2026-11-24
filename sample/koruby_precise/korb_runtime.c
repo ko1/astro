@@ -26282,6 +26282,12 @@ korb_caller_int(CTX *c, korb_value *slots, korb_value v, korb_sword_t *out)
     slots[0] = v;                               /* park: #to_int is Ruby and can move it */
     slots[1] = v;
     CHECK(korb_coerce_to_int_pub(c, slots + 2, &slots[1]));
+    if (KORB_BIGNUM_P(slots[1])) {              /* past a Fixnum but maybe a long (2**63-1) */
+        if (!korb_mp_fits_slong_p(VAL2BIG(slots[1])->z))
+            return korb_raise(c, slots + 2, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+        *out = (korb_sword_t)korb_mp_get_si(VAL2BIG(slots[1])->z);
+        return RESULT_OK(KORB_NIL);
+    }
     if (!FIXNUM_P(slots[1]))
         return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
                           korb_coerce_name(c, slots[0]));
@@ -26325,7 +26331,7 @@ korb_caller_common(CTX *c, korb_value *slots, korb_slice args, const korb_value 
     if (is_range) {
         if (!has_b) b = 0;
         if (!has_e) e = (korb_sword_t)total - 1;
-        else { if (e < 0) e += (korb_sword_t)total; if (excl) e--; }
+        else { if (e < 0) e += (korb_sword_t)total; if (e > (korb_sword_t)total) e = (korb_sword_t)total; if (excl) e--; }
         if (b < 0) b += (korb_sword_t)total;
         if (b < 0 || b > (korb_sword_t)total) return RESULT_OK(KORB_NIL);
         start = b;

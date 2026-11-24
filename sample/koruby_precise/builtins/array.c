@@ -207,6 +207,8 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (b < 0) b += n;
         if (!endless && e < 0) e += n;
         if (b < 0 || b > (korb_sword_t)n) return RESULT_OK(KORB_NIL);
+        if (e > (korb_sword_t)n) e = (korb_sword_t)n;      /* a[0..2**63-1]: last - b + 1 would overflow */
+        else if (e < -1) e = -1;
         korb_sword_t last = (endless || excl) ? e - 1 : e, cnt = last - b + 1;   /* endless end is exclusive of n */
         if (cnt < 0) cnt = 0;
         if (b + cnt > (korb_sword_t)n) cnt = (korb_sword_t)n - b;
@@ -227,8 +229,11 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if ((bv != KORB_NIL && !FIXNUM_P(bv)) || (ev != KORB_NIL && !FIXNUM_P(ev))) {   /* bounds via #to_int (NUM2LONG) */
             slots[1] = ev;
             korb_sword_t t;
-            if (bv != KORB_NIL && !FIXNUM_P(bv)) { CHECK(korb_index_coerce(c, slots + 2, bv, &t)); bv = LONG2FIX(t); }
-            if (slots[1] != KORB_NIL && !FIXNUM_P(slots[1])) { CHECK(korb_index_coerce(c, slots + 2, slots[1], &t)); slots[1] = LONG2FIX(t); }
+            /* a long past Fixnum (2**63-1) is far past any array either way: kept beyond it, not truncated */
+#define KORB_ASEQ_FIX(t) LONG2FIX((t) > (1L << 40) ? (1L << 40) : (t) < -(1L << 40) ? -(1L << 40) : (t))
+            if (bv != KORB_NIL && !FIXNUM_P(bv)) { CHECK(korb_index_coerce(c, slots + 2, bv, &t)); bv = KORB_ASEQ_FIX(t); }
+            if (slots[1] != KORB_NIL && !FIXNUM_P(slots[1])) { CHECK(korb_index_coerce(c, slots + 2, slots[1], &t)); slots[1] = KORB_ASEQ_FIX(t); }
+#undef KORB_ASEQ_FIX
             ev = slots[1];
         }
         /* CRuby (rb_arithmetic_sequence_beg_len_step): a negative step reverses the
@@ -480,6 +485,8 @@ static RESULT korb_m_ary_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
             return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld%s%ld out of range", (long)braw, excl ? "..." : "..", (long)eraw);
         }
         if (!endless && e < 0) e += len;
+        if (e > len) e = len;                               /* a[1..2**63-1] = x: last - b + 1 would overflow */
+        else if (e < -1) e = -1;
         korb_sword_t last = (endless || excl) ? e - 1 : e, dellen = last - b + 1;
         if (dellen < 0) dellen = 0;
         CHECK(korb_ary_aset_rhs(c, slots, KORB_SLICE_GET(a, 1)));   /* → slots[0] */
@@ -526,6 +533,8 @@ static RESULT korb_m_ary_slice_bang(CTX *c, korb_value *slots, korb_ref self, ko
         if (endless) e = n;
         if (b < 0) b += n;
         if (!endless && e < 0) e += n;
+        if (e > (korb_sword_t)n) e = (korb_sword_t)n;      /* slice!(1..2**63-1): last - b + 1 would overflow */
+        else if (e < -1) e = -1;
         korb_sword_t last = (endless || excl) ? e - 1 : e;
         start = b; dellen = last - b + 1; if (dellen < 0) dellen = 0;
         subseq_form = true;

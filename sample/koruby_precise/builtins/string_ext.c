@@ -1136,8 +1136,9 @@ static RESULT korb_m_str_byteslice(CTX *c, korb_value *slots, korb_ref self, kor
         else { CHECK(korb_byteslice_bound(c, slots + 1, r->rend, &e));
                bn = VAL2STR(KORB_REF_GET(self))->len;
                if (e < 0) e += bn;
-               if (!VAL2RANGE(slots[0])->exclude_end) e += 1; }
-        korb_sword_t len = e - b; if (len < 0) len = 0; if (b + len > (korb_sword_t)bn) len = (korb_sword_t)bn - b;
+               if (e > (korb_sword_t)bn) e = bn;          /* byteslice(1..2**63-1): the +1 would overflow */
+               else if (!VAL2RANGE(slots[0])->exclude_end) e += 1; }
+        korb_sword_t len = e - b; if (len < 0) len = 0; if (len > (korb_sword_t)bn - b) len = (korb_sword_t)bn - b;
         return korb_str_slice_new(c, slots, self, (uint32_t)b, (uint32_t)len);
     }
     korb_sword_t i;
@@ -1175,7 +1176,7 @@ static RESULT korb_m_str_byteslice(CTX *c, korb_value *slots, korb_ref self, kor
     const korb_sword_t len0 = two_arg ? lentmp : 1;
     korb_sword_t len = len0;
     if (len < 0) return RESULT_OK(KORB_NIL);
-    if (i + len > (korb_sword_t)bn) len = (korb_sword_t)bn - i;
+    if (len > (korb_sword_t)bn - i) len = (korb_sword_t)bn - i;   /* not i + len: a length near LONG_MAX overflows */
     return korb_str_slice_new(c, slots, self, (uint32_t)i, (uint32_t)len);
 }
 /* String#insert(index, str) — insert str before the char at index (negative
