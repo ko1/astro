@@ -4916,6 +4916,14 @@ static korb_value korb_member_ivar_sym(struct korb_vm *vm, korb_value member_sym
     return ID2SYM(vm->member_ivar[id]);
 }
 
+/* superclass.inherited(cls) for a class made by Struct.new / Data.define (CRuby's rb_class_inherited) */
+static RESULT korb_fire_inherited(CTX *c, korb_value *slots, korb_ref cls) {
+    const uint32_t inh = korb_intern_lit(c->vm, "inherited", 9);
+    slots[0] = VAL2CLASS(KORB_REF_GET(cls))->superclass;
+    if (!KORB_CLASS_P(slots[0]) || !korb_responds_to(c, slots[0], inh)) return RESULT_OK(KORB_NIL);
+    slots[1] = KORB_REF_GET(cls);
+    return korb_send_impl(c, slots + 2, inh, 0, 1, NULL, NULL, NULL);
+}
 /* Struct.new(*members) — build an anonymous class with attr_accessor per member
  * and the member list recorded (for positional .new).  Symbol or String members;
  * a trailing keyword_init: hash is ignored (minimal). */
@@ -5650,6 +5658,7 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
     korb_class_def_cfn(c, slots[3], "keyword_init?", korb_m_struct_keyword_init_p, 0);
     if (kwinit == 1) korb_class_def_cfn(c, slots[3], "inspect", korb_m_struct_s_inspect, 0);
     korb_class_def_cfn_blk(c, slots[3], "[]", korb_m_class_new_bracket, -1);   /* Rec[...] == Rec.new(...) */
+    CHECK(korb_fire_inherited(c, slots + 2, cls));   /* rb_class_inherited: after the members (4.1 keeps them in the class), before the block */
     if (block != NULL) {                                      /* Struct.new(...) do ... end → class-body methods */
         slots[2] = KORB_REF_GET(cls);                       /* root the class as the block's self/cref */
         korb_cref_push(c);                            /* a class body: `def` lands on the class */
@@ -5921,6 +5930,7 @@ static RESULT korb_data_define(CTX *c, korb_value *slots, korb_ref self, korb_sl
     korb_class_def_cfn(c, slots[3], "members", korb_m_struct_class_members, 0);
     korb_class_def_cfn_blk(c, slots[3], "[]", korb_m_class_new_bracket, -1);   /* D[...] == D.new(...) */
     korb_class_undef_slot(vm, VAL2CLASS(slots[3]), slots[3], korb_intern_lit(vm, "define", 6));   /* a defined class cannot define (CRuby) */
+    CHECK(korb_fire_inherited(c, slots + 2, cls));   /* rb_class_inherited: after the members, before the block */
     if (block != NULL) {                                      /* Data.define(...) do ... end → class-body methods */
         slots[2] = KORB_REF_GET(cls);
         korb_cref_push(c);                            /* a class body: `def` lands on the class */
