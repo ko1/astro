@@ -7472,6 +7472,7 @@ static bool korb_class_path_anonymous(korb_value cls)
     return false;
 }
 
+static void korb_rename_nested(CTX *c, const korb_value mod, const uint32_t depth);   /* builtins/set.c */
 void
 korb_const_define_owned(CTX *c, uint32_t name_sym, korb_value val, korb_value owner)
 {
@@ -7499,7 +7500,7 @@ korb_const_define_owned(CTX *c, uint32_t name_sym, korb_value val, korb_value ow
          * path anonymous — so the new namespace replaces it */
         if (KORB_CLASS_P(owner) && owner != objc && !cyclic)
             ARO_STORE(c, VAL2CLASS(val), (korb_value *)(uintptr_t)&VAL2CLASS(val)->enclosing, owner);
-        else if (owner == objc) VAL2CLASS(val)->enclosing = KORB_NIL;   /* rooted at top level */
+        else if (owner == objc || owner == KORB_NIL) VAL2CLASS(val)->enclosing = KORB_NIL;   /* rooted at top level (a top-level constant's owner key is nil) */
         else if (cyclic) {   /* `m.const_set(:R, m)`: no permanent name, the path as a temporary one ("#<Module:0x…>::R") */
             VAL2CLASS(val)->name_sym = 0;
             char *pb = NULL; size_t pz = 0;
@@ -7507,7 +7508,7 @@ korb_const_define_owned(CTX *c, uint32_t name_sym, korb_value val, korb_value ow
             if (ms) { korb_fprint_class_desc(c, ms, owner); fprintf(ms, "::%s", korb_sym_name(vm, name_sym)); fclose(ms); }
             if (pb) { VAL2CLASS(val)->temp_name_sym = korb_intern(vm, pb, (uint32_t)pz); free(pb); }
         }
-       
+        if (!cyclic) korb_rename_nested(c, val, 0);   /* modules a set_temporary_name(nil) unnamed under it get their path back */
         KORB_NAMING_CHANGED(c->vm);   /* the qualified name may have changed */
     }
     /* keyed by (name, owner): reassigning the same constant in the same namespace

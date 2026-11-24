@@ -39,7 +39,12 @@ module Marshal
   # CRuby marshals the real class name; a user-defined `self.name` override is
   # ignored, so go through Module#name directly.
   MODULE_NAME = Module.instance_method(:name)
-  def self._class_name(k) = MODULE_NAME.bind_call(k)
+  # class2path: a name that is not a constant path (nil, or "#<Module:0x…>::N" under an anonymous module) is anonymous
+  def self._class_name(k)
+    n = MODULE_NAME.bind_call(k)
+    n.nil? || n.start_with?("#") ? nil : n
+  end
+  def self._anon_label(k) = MODULE_NAME.bind_call(k) || k.inspect   # the message names the temporary path (#<Module:0x…>::N)
 
   # A BasicObject subclass has neither #class nor #instance_variables; CRuby
   # reads both from the object header, so go through the unbound methods.
@@ -121,7 +126,7 @@ module Marshal
     when Class  then return _dump_class(o, out, st)    # (before String: Class subjects mis-match `when String`)
     when Module
       n = _class_name(o)
-      raise TypeError, "can't dump anonymous module #{o}" if n.nil?
+      raise TypeError, "can't dump anonymous module #{_anon_label(o)}" if n.nil?
       _dump_named(o, "m", n, out, st)
       return
     end
@@ -212,16 +217,17 @@ module Marshal
       pre = anc[0...si] & exts
       exts -= pre
       pre.each do |m|
-        raise TypeError, "can't dump anonymous class #{m}" if m.name.nil?
-        out << "e"; _symdump(m.name.to_sym, out, st)
+        nm = _class_name(m)
+        raise TypeError, "can't dump anonymous class #{_anon_label(m)}" if nm.nil?
+        out << "e"; _symdump(nm.to_sym, out, st)
       end
       unless pre.empty?                                # the marker: the object's own class
         out << "e"; _symdump(_class_name(_klass(o)).to_sym, out, st)
       end
     end
     exts.each do |m|
-      nm = m.name
-      raise TypeError, "can't dump anonymous class #{m}" if nm.nil?
+      nm = _class_name(m)
+      raise TypeError, "can't dump anonymous class #{_anon_label(m)}" if nm.nil?
       out << "e"; _symdump(nm.to_sym, out, st)
     end
     k = _klass(o)
@@ -352,9 +358,9 @@ module Marshal
   end
 
   def self._dump_class(o, out, st)
+    raise TypeError, "singleton class can't be dumped" if o.singleton_class?   # w_object: the class itself (an object with singleton methods is "singleton can't be dumped")
     n = _class_name(o)
-    raise TypeError, "can't dump anonymous class #{o}" if n.nil?
-    raise TypeError, "singleton can't be dumped" if o.inspect.start_with?("#<Class:")
+    raise TypeError, "can't dump anonymous class #{_anon_label(o)}" if n.nil?
     _dump_named(o, "c", n, out, st)
   end
 
@@ -1274,7 +1280,7 @@ module Marshal
   end
   # CRuby's Marshal exposes only dump / load / restore; the rest is machinery.
   private_class_method(*%i[
-    __resym _bignum _byte _bytes _check_o_type _class_name _const _dump _dump0 _dump_array
+    __resym _anon_label _bignum _byte _bytes _check_o_type _class_name _const _dump _dump0 _dump_array
     _dump_class _dump_data _dump_exception _dump_generic _dump_hash _dump_ivars _dump_named
     _dump_regexp _dump_string _dump_struct _dump_udump _dump_udump0 _dump_umarshal _dump_val _enc_marker
     _exc_with_cause _float_str _klass _long _need _raise_if_undumpable _undump_verdict _responds? _read _read0 _read_body _read_body1 _extend _apply_ext
