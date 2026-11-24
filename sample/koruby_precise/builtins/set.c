@@ -653,7 +653,9 @@ static bool korb_name_in_enc(const struct korb_vm *const vm, const uint32_t id, 
  * object, slots[1] its values; `head` the "#<C:0x…" part */
 static RESULT korb_obj_inspect_negotiated(CTX *c, korb_value *slots, const char *const head, const uint32_t *const syms, const uint32_t n) {
     slots[2] = UNWRAP(korb_str_new(c, slots + 2, head, (uint32_t)strlen(head)));
-    KORB_STR_ENC_SET(slots[2], KORB_ENC_USASCII);
+    bool head_ascii = true;   /* "#<Inspectあ:0x…": a non-ASCII class name is UTF-8 */
+    for (const unsigned char *p = (const unsigned char *)head; *p && head_ascii; p++) head_ascii = *p < 0x80;
+    KORB_STR_ENC_SET(slots[2], head_ascii ? KORB_ENC_USASCII : KORB_ENC_UTF8);
     const korb_ref out = KORB_REF_AT(&slots[2]);
     const uint32_t mid_inspect = korb_intern_lit(c->vm, "inspect", 7);
     for (uint32_t i = 0; i < n; i++) {
