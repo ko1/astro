@@ -1253,7 +1253,7 @@ core/method/receiver_spec.rb	3	0	0	3
 core/method/source_location_spec.rb	12	0	0	12
 core/method/source_range_spec.rb	15	0	0	15
 core/method/super_method_spec.rb	6	0	0	6
-core/method/syntax_tree_spec.rb	4	3	0	1
+core/method/syntax_tree_spec.rb	4	0	0	4
 core/method/to_proc_spec.rb	11	0	0	11
 core/method/to_s_spec.rb	16	0	0	16
 core/method/unbind_spec.rb	7	0	0	7
@@ -1465,7 +1465,7 @@ core/proc/refined_spec.rb	27	0	0	27
 core/proc/ruby2_keywords_spec.rb	7	0	0	7
 core/proc/source_location_spec.rb	9	0	0	9
 core/proc/source_range_spec.rb	18	0	0	18
-core/proc/syntax_tree_spec.rb	7	3	0	4
+core/proc/syntax_tree_spec.rb	7	0	0	7
 core/proc/to_proc_spec.rb	1	0	0	1
 core/proc/to_s_spec.rb	10	0	0	10
 core/proc/yield_spec.rb	1	0	0	1
@@ -2148,7 +2148,7 @@ core/unboundmethod/public_spec.rb	1	0	0	1
 core/unboundmethod/source_location_spec.rb	7	0	0	7
 core/unboundmethod/source_range_spec.rb	15	0	0	15
 core/unboundmethod/super_method_spec.rb	6	0	0	6
-core/unboundmethod/syntax_tree_spec.rb	4	3	0	1
+core/unboundmethod/syntax_tree_spec.rb	4	0	0	4
 core/unboundmethod/to_s_spec.rb	9	0	0	9
 core/warning/categories_spec.rb	1	0	0	1
 core/warning/element_reference_spec.rb	4	0	0	4

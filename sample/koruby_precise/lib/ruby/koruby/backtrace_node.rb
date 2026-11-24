@@ -82,7 +82,7 @@ module Koruby
         n, parent = stack.pop
         l = n.location
         if [l.start_line, l.start_column, l.end_line, l.end_column] == key
-          return parent if n.is_a?(Ruby::Prism::BlockNode) && parent.is_a?(Ruby::Prism::CallNode)
+          return n if n.is_a?(Ruby::Prism::BlockNode)   # Feature #22520: the block itself, not the call it is passed to
           return n if n.is_a?(Ruby::Prism::DefNode) || n.is_a?(Ruby::Prism::LambdaNode) || n.is_a?(Ruby::Prism::ForNode)
         end
         n.compact_child_nodes.each { |ch| stack << [ch, n] }
