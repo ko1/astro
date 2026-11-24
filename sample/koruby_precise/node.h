@@ -290,6 +290,7 @@ double korb_int_ratio_to_d(korb_value num, korb_value den);   /* nearest double 
 
 /* string interpolation step: acc (String) + to_s(part) → new String */
 RESULT korb_str_interp(CTX *c, korb_value *slots, korb_ref acc, korb_value part, uint32_t owned);
+#define KORB_DSTR_SEEDED 0x40000000u   /* node_dstr_concat owned: the first step negotiates with the seed */
 RESULT korb_dregx_interp(CTX *c, korb_value *slots, korb_ref acc, korb_value part, uint32_t owned, uint32_t flags);
 
 /* Array (korb_runtime.c) */

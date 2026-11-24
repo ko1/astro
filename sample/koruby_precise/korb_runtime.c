@@ -2217,11 +2217,16 @@ static inline RESULT korb_str_interp_add(CTX *c, korb_value *slots, korb_ref are
             KORB_STR_ENC_SET(KORB_REF_GET(aref), pe);
         return r;
     }
-    if (owned >= 2) {   /* the first part of several starts the result in ITS encoding (CRuby's rb_str_concat_literals: no seed) */
-        const uint32_t n = VAL2STR(KORB_REF_GET(pref))->len, est = owned - 2;   /* parse-time size estimate */
+    if (owned >= 2) {   /* the first part of several starts the result in ITS encoding (CRuby's rb_str_concat_literals) */
+        const uint32_t n = VAL2STR(KORB_REF_GET(pref))->len, est = (owned & ~KORB_DSTR_SEEDED) - 2;   /* parse-time size estimate */
         KorbString *const s = korb_str_alloc_capa(c, slots, n, est > n ? est : n);
         memcpy(korb_str_ptr_w(s), korb_str_ptr(VAL2STR(KORB_REF_GET(pref))), n);   /* re-read after the alloc */
-        KORB_STR_ENC_SET((korb_value)s, KORB_STR_ENC(KORB_REF_GET(pref)));
+        uint32_t enc = KORB_STR_ENC(KORB_REF_GET(pref));
+        if (owned & KORB_DSTR_SEEDED) {   /* rb_enc_compatible("" in the source encoding, part) */
+            const uint32_t se = KORB_STR_ENC(KORB_REF_GET(aref));
+            if (n == 0 || (korb_enc_ascii_compat_idx(c->vm, se) && korb_str_ascii_only_p(c->vm, KORB_REF_GET(pref)))) enc = se;
+        }
+        KORB_STR_ENC_SET((korb_value)s, enc);
         return RESULT_OK((korb_value)s);
     }
     return korb_str_plus_ref(c, slots, aref, pref);

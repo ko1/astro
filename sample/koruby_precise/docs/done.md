@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: 埋め込みで始まる文字列は source encoding から（CRuby Bug #22519）
+
+新しい master（7a07e456e4「Fix up interpolation in prism compiler」）は、文字列が埋め込みで始まるとき source encoding の空文字列を先頭に置いて concatstrings する（それまでは最初の部分の encoding で始めた）。"#{us_ascii}#{1}" は UTF-8、"#{sjis_ascii}#{1}" も UTF-8 になる。正規表現は埋め込みだけのときに限る（従来どおり）。koruby: parse.c の build_dstr_enc_n が先頭の段（node_dstr_concat の owned >= 2）に KORB_DSTR_SEEDED を立て、korb_str_interp_add はその段で seed（acc の空文字列）と rb_enc_compatible の規則で encoding を決める（部分が空か、seed が ASCII 互換で部分が ASCII だけなら seed、それ以外は部分の encoding）。容量の見積もりはそのまま。hand test の dstr_append_in_place・dstr_encoding_first_part・erubi_template_paths_1114・m17n_compat_1018 が一致（素・STRESS 64 / 7）。test_m17n / m17n_comb / symbol / compile_prism と language/string・regexp・symbol、core/string/encoding の spec は前後で同じ。
+
 ## 2026-11-24 に入れたもの: accept と IO の待ちを Fiber scheduler の io_wait に
 
 新しい spec（868587dd18）の「Fiber scheduler の下の accept / write」で koruby はその場で待ち、tcpserver / unixserver の accept・sysaccept と core/io/write_spec が WFAIL（止まらない）になった。(1) lib/ruby/socket.rb の accept / sysaccept（TCPServer・UNIXServer・Socket）は EAGAIN で BasicSocket#__accept_wait を通る: rsock_s_accept の rb_io_maybe_wait_readable と同じく、non-blocking fiber に scheduler があれば io_wait(self, IO::READABLE, nil)、false は IO::TimeoutError「Timed out waiting for IO to become readable!」、nil は Errno::EAGAIN「accept(2)」。(2) builtins/io.c の korb_io_park（read / write が EAGAIN で待つ唯一の所）も同じ条件で IO.__sched_park（prelude）に回す。C 側は fd しか持たないので scheduler には同じ fd の閉じない IO（IO.for_fd(fd, autoclose: false)）を渡す（CRuby は元の IO）。scheduler の無い経路には何も足していない。WFAIL 5 本のうち 4 本は全例を最後まで走るようになり（tcpserver/accept は 1 F: 下記 todo の close 中の fiber_interrupt）、io/write_spec は 55 例すべて通る。t/hand/sched_io_wait_accept_write_1124.rb（素・STRESS 64 / 7、変更前の build ではこれが止まる）。

@@ -5478,7 +5478,10 @@ build_dstr_enc_n(struct kp_ctx *tc, struct pm_node **parts, size_t n, uint8_t se
                         part = transduce(tc, parts[n - 1])));
     /* 1: acc is an inner concat's fresh String (append in place); 2 + est: the first step of a longer chain,
      * room for est bytes (a short result then stays one embedded String) */
-    return ALLOC_node_dstr_concat(tc->na, n > 1 ? 1 : (total > 1 ? 2 + est : 0), acc, part);
+    /* KORB_DSTR_SEEDED: a string that starts with an interpolation negotiates its first part with the
+     * seed (CRuby 4.1 prism_compile puts an empty source-encoded string first, Bug #22519) */
+    const uint32_t seeded = (n == 1 && !PM_NODE_TYPE_P(parts[0], PM_STRING_NODE)) ? KORB_DSTR_SEEDED : 0;
+    return ALLOC_node_dstr_concat(tc->na, n > 1 ? 1 : (total > 1 ? (2 + est) | seeded : 0), acc, part);
 }
 /* build_dstr_enc_n for a dynamic regexp's source: node_dregx_concat checks each piece. */
 static NODE *
