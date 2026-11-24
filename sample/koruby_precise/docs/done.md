@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: Marshal.dump(obj, io) の途中の書き出し
+
+koruby の Marshal.dump（prelude/marshal.rb）は全部を組み立ててから最後に 1 回 io.write していた。CRuby は w_nbyte でバッファが BUFSIZ を超えるたびに書き、w_bytes は書いた後で文字列の長さを見直す: io の #write が dump 中の文字列を書き換えると RuntimeError「string modified during dump」（test_marshal の test_modify_string_during_dump）。_dump_string で長さを書いた後、io があってバッファが 8192 バイト以上なら書き出して空にし、文字列の長さが変わっていれば同じ例外。最後の write は空なら呼ばない。test_marshal 1F → 0、core/marshal は前後で同じ。t/hand/marshal_dump_io_flush_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: テキストモードで先読みした後の binmode は読み残しを元のバイト列で
 
 `open("t.txt", "rt") { |f| f.getc; f.getc; f.binmode; f.getc }` で CRuby は binmode 以降 "\r" を返す。koruby は先読みのかたまりをその場で universal newline 変換していたので "\n"。変換器の無い経路（builtins/io.c korb_io_fill_text_p）は、位置 0 から変換するかたまりの元のバイト列と変換を始めた時の nl_skip を rep に写して持ち（uraw、universal newline の時だけ）、binmode（korb_io_unconvert_rest）は同じ規則で変換を辿り直して読んだ所が元の何バイト目かを求め、その先を元のバイト列に戻す。写しは cvt がその変換長と一致する時だけ使う（バッファを空にすると無効）。test_io_m17n 5F → 4F（test_binmode）、core/io は前後で同じ。t/hand/io_binmode_after_text_read_1124.rb（fixture は t/hand/bm_fixture/、素・STRESS 64 / 7）。

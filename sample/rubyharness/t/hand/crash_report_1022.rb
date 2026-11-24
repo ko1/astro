@@ -23,7 +23,7 @@ Dir.mktmpdir do |dir|
 
   begin   # a flake on the STRESS gate ended the script here with no output (11/23, 11/24): say what was raised
     got = nil
-    IO.popen([{"RUBY_CRASH_REPORT" => File.join(dir, "abrt.log")}, ruby, "-e", "STDOUT.sync = true; puts; sleep", err: File::NULL]) do |io|
+    IO.popen([{"RUBY_CRASH_REPORT" => File.join(dir, "abrt.log")}, ruby, "-e", "STDOUT.sync = true; puts; sleep", err: File.join(dir, "abrt.err")]) do |io|
       got = io.gets
       Process.kill(:ABRT, io.pid)
     end
@@ -31,6 +31,7 @@ Dir.mktmpdir do |dir|
     p r.include?("[BUG] Aborted"), r.include?("(sent by pid #{Process.pid})")
     p [:abrt_log, r.bytesize, r[0, 300]] unless r.include?("[BUG] Aborted") && r.include?("(sent by pid #{Process.pid})")   # only when it fails: what the report said
   rescue => e
-    p [:abrt_error, e.class, e.message, got, $?&.to_s, Dir.children(dir)]
+    ae = File.join(dir, "abrt.err")   # the report goes to stderr when the file cannot be opened: which one failed (11/24 gate102)
+    p [:abrt_error, e.class, e.message, got, $?&.to_s, Dir.children(dir).sort, File.exist?(ae) ? File.read(ae)[0, 300] : nil]
   end
 end

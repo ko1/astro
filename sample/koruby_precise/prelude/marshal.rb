@@ -22,13 +22,14 @@ module Marshal
     # An IO/StringIO is not dumpable: CRuby refuses before it starts writing.
     _raise_if_undumpable(obj)
     an_io.binmode if an_io.respond_to?(:binmode)
-    st = { syms: {}, objs: {}.compare_by_identity, limit: limit, depth: 0 }
+    st = { syms: {}, objs: {}.compare_by_identity, limit: limit, depth: 0, dest: an_io }
     out = (+"\x04\x08").force_encoding("ASCII-8BIT")   # a byte stream, not text
     _dump(obj, out, st)
     # an append of non-ASCII text may have retagged the buffer; it is bytes
     out.force_encoding("ASCII-8BIT") if out.respond_to?(:force_encoding)
     if an_io
-      an_io.write(out); an_io
+      an_io.write(out) unless out.empty?
+      an_io
     else
       out
     end
@@ -496,7 +497,15 @@ module Marshal
     # has o.class == String but needs the 'e' marker.
     out << "I" if enc || !uiv.empty?
     _wrap_prefix(o, String, out, st)
-    out << "\""; _long(o.bytesize, out); out << o.b
+    len = o.bytesize
+    out << "\""; _long(len, out)
+    if (dest = st[:dest]) && out.bytesize >= 8192          # w_nbyte: a full buffer goes to the io as the dump goes
+      out.force_encoding("ASCII-8BIT")
+      dest.write(out.dup)
+      out.clear
+      raise RuntimeError, "string modified during dump" if o.bytesize != len   # the write ran user code (w_bytes checks the length)
+    end
+    out << o.b
     if enc || !uiv.empty?
       _long((enc ? 1 : 0) + uiv.length, out)
       _write_enc(enc, out, st) if enc
