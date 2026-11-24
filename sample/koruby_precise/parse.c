@@ -1505,42 +1505,42 @@ kp_cid_is(struct kp_ctx *tc, pm_constant_id_t cid, const char *name)
     return pm_constant_length(ct) == n && memcmp(pm_constant_start(ct), name, n) == 0;
 }
 struct kp_bpt { struct kp_ctx *tc; pm_constant_id_t name; uint32_t depth; bool ok; };
-static bool
+static pm_visit_result_t
 kp_bpt_visit(const pm_node_t *node, void *data)
 {
     struct kp_bpt *const st = data;
-    if (!st->ok) return false;
+    if (!st->ok) return PM_VISIT_SKIP;
     switch (PM_NODE_TYPE(node)) {
       case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE:
-        return false;                                    /* a new scope: the method's locals are not visible */
+        return PM_VISIT_SKIP;                                    /* a new scope: the method's locals are not visible */
       case PM_BLOCK_NODE: case PM_LAMBDA_NODE:
         st->depth++;
         pm_visit_child_nodes(node, kp_bpt_visit, data);
         st->depth--;
-        return false;
+        return PM_VISIT_SKIP;
       case PM_CALL_NODE: {
         const pm_call_node_t *const cn = (const pm_call_node_t *)node;
         if (kp_cid_is(st->tc, cn->name, "binding") || kp_cid_is(st->tc, cn->name, "eval") ||
-            kp_cid_is(st->tc, cn->name, "local_variables")) { st->ok = false; return false; }
+            kp_cid_is(st->tc, cn->name, "local_variables")) { st->ok = false; return PM_VISIT_SKIP; }
         if (kp_cid_is(st->tc, cn->name, "lambda") && cn->block &&
-            PM_NODE_TYPE_P(cn->block, PM_BLOCK_ARGUMENT_NODE)) { st->ok = false; return false; }   /* lambda(&b) must see a Proc, not the literal block */
+            PM_NODE_TYPE_P(cn->block, PM_BLOCK_ARGUMENT_NODE)) { st->ok = false; return PM_VISIT_SKIP; }   /* lambda(&b) must see a Proc, not the literal block */
         if (cn->block && PM_NODE_TYPE_P(cn->block, PM_BLOCK_ARGUMENT_NODE)) {
             const pm_node_t *const ex = ((const pm_block_argument_node_t *)cn->block)->expression;
             if (ex && PM_NODE_TYPE_P(ex, PM_LOCAL_VARIABLE_READ_NODE) &&
                 ((const pm_local_variable_read_node_t *)ex)->name == st->name &&
                 ((const pm_local_variable_read_node_t *)ex)->depth == st->depth) {
-                if (!kp_blkfwd_call_shape_p(cn)) { st->ok = false; return false; }   /* in a block too: node_*_blkfwd_outer */
+                if (!kp_blkfwd_call_shape_p(cn)) { st->ok = false; return PM_VISIT_SKIP; }   /* in a block too: node_*_blkfwd_outer */
                 if (cn->receiver) pm_visit_node(cn->receiver, kp_bpt_visit, data);   /* everything but the `&blk` */
                 if (cn->arguments) pm_visit_node((const pm_node_t *)cn->arguments, kp_bpt_visit, data);
-                return false;
+                return PM_VISIT_SKIP;
             }
         }
-        return true;
+        return PM_VISIT_DESCEND;
       }
       case PM_LOCAL_VARIABLE_READ_NODE:
         if (((const pm_local_variable_read_node_t *)node)->name == st->name &&
             ((const pm_local_variable_read_node_t *)node)->depth == st->depth) st->ok = false;
-        return false;
+        return PM_VISIT_SKIP;
       case PM_LOCAL_VARIABLE_WRITE_NODE: case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE:
       case PM_LOCAL_VARIABLE_AND_WRITE_NODE: case PM_LOCAL_VARIABLE_OR_WRITE_NODE:
       case PM_LOCAL_VARIABLE_TARGET_NODE: {
@@ -1552,11 +1552,11 @@ kp_bpt_visit(const pm_node_t *node, void *data)
           case PM_LOCAL_VARIABLE_OR_WRITE_NODE: nm = ((const pm_local_variable_or_write_node_t *)node)->name; dp = ((const pm_local_variable_or_write_node_t *)node)->depth; break;
           default: nm = ((const pm_local_variable_target_node_t *)node)->name; dp = ((const pm_local_variable_target_node_t *)node)->depth; break;
         }
-        if (nm == st->name && dp == st->depth) { st->ok = false; return false; }
-        return true;
+        if (nm == st->name && dp == st->depth) { st->ok = false; return PM_VISIT_SKIP; }
+        return PM_VISIT_DESCEND;
       }
       default:
-        return true;
+        return PM_VISIT_DESCEND;
     }
 }
 /* `def m(&blk)` whose blk only ever appears as the `&blk` of a call (in the method's body or a block in it; no
@@ -1868,17 +1868,8 @@ build_pattern_desc_r(struct kp_ctx *tc, const pm_node_t *pat)
 static bool
 kp_integer_value(const pm_integer_t *integer, korb_sword_t *out)
 {
-    uint64_t mag;
-    if (integer->values == NULL) {
-        mag = integer->value;
-    }
-    else if (integer->length <= 2) {
-        mag = (uint64_t)integer->values[0];
-        if (integer->length == 2) mag |= (uint64_t)integer->values[1] << 32;
-    }
-    else {
-        return false;
-    }
+    if (integer->length > 2) return false;
+    const uint64_t mag = pm_integer_uint64_value(integer);
     if (integer->negative) {
         if (mag > (uint64_t)FIXNUM_MAX + 1) return false;
         *out = -(korb_sword_t)mag;
@@ -1895,8 +1886,9 @@ static char *
 kp_integer_to_decimal(const pm_integer_t *iv)
 {
     korb_mp_t z; korb_mp_init(z);
-    if (iv->values == NULL) korb_mp_set_ui(z, iv->value);
-    else                    korb_mp_import(z, iv->length, -1, sizeof(uint32_t), 0, 0, iv->values);
+    uint32_t wn;
+    const uint32_t *const w = pm_integer_words(iv, &wn);
+    if (wn > 0) korb_mp_import(z, wn, -1, sizeof(uint32_t), 0, 0, w);
     if (iv->negative) korb_mp_neg(z, z);
     char *gs = korb_mp_get_str(NULL, 10, z);                 /* GMP-malloc'd */
     korb_mp_clear(z);
@@ -2401,7 +2393,7 @@ kp_numbered_first_locals(struct kp_ctx *tc, const pm_constant_id_list_t *const l
     if (w != locals->size) { free(ids); return NULL; }   /* duplicate ids: leave it alone */
     pm_constant_id_list_t *const out = malloc(sizeof(*out));
     if (!out) abort();
-    out->ids = ids; out->size = locals->size; out->capacity = locals->size;
+    out->ids = ids; out->size = locals->size;
     return out;
 }
 
@@ -2859,7 +2851,7 @@ static NODE *
 kp_symbol_block(struct kp_ctx *tc, uint32_t sym_id)
 {
     static pm_constant_id_t one_id[1] = { 0 };       /* one synthetic local `x` */
-    pm_constant_id_list_t fake; fake.ids = one_id; fake.size = 1; fake.capacity = 1;
+    pm_constant_id_list_t fake; fake.ids = one_id; fake.size = 1;
     push_frame(tc, &fake);
     NODE *recv;
     WITH_CHAIN(tc, KP_SEND0_SC, (recv = bake_lget(tc, 0)));     /* x (local 0), staged as send recv */
@@ -4056,30 +4048,30 @@ kp_param_first_locals(struct kp_ctx *tc, const pm_constant_id_list_t *locals,
     if (w != out_size) { free(ids); return NULL; }       /* duplicate local ids: leave it alone */
     pm_constant_id_list_t *const out = malloc(sizeof(*out));
     if (!out) abort();
-    out->ids = ids; out->size = out_size; out->capacity = out_size;
+    out->ids = ids; out->size = out_size;
     (void)tc;
     return out;
 }
 
 /* Does a def use its block, as CRuby counts it (use_block): yield (also in defined?), a super that passes
  * no block of its own, a block parameter or `...`.  block_given? / binding / Proc.new do not count. */
-static bool
+static pm_visit_result_t
 kp_blk_use_visit(const pm_node_t *node, void *data)
 {
     switch (PM_NODE_TYPE(node)) {
       case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE:
-        return false;                                        /* a scope of its own */
+        return PM_VISIT_SKIP;                                        /* a scope of its own */
       case PM_YIELD_NODE:
         *(bool *)data = true;
-        return false;
+        return PM_VISIT_SKIP;
       case PM_SUPER_NODE: case PM_FORWARDING_SUPER_NODE: {   /* `super(&nil)` / `super {}` hand over another block */
         const pm_node_t *const blk = PM_NODE_TYPE_P(node, PM_SUPER_NODE) ? ((const pm_super_node_t *)node)->block
                                                                          : (const pm_node_t *)((const pm_forwarding_super_node_t *)node)->block;
-        if (blk == NULL) { *(bool *)data = true; return false; }
-        return true;
+        if (blk == NULL) { *(bool *)data = true; return PM_VISIT_SKIP; }
+        return PM_VISIT_DESCEND;
       }
       default:
-        return !*(bool *)data;
+        return *(bool *)data ? PM_VISIT_STOP : PM_VISIT_DESCEND;
     }
 }
 static bool
@@ -6446,7 +6438,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 }
                 bytes[total] = '\0';
                 korb_lit_note(tc->c->vm, bytes, (uint32_t)total);
-                const uint32_t mode = ((in->base.flags & PM_STRING_FLAGS_FROZEN) || tc->fsl_true) ? 2u
+                const uint32_t mode = ((in->base.flags & PM_INTERPOLATED_STRING_NODE_FLAGS_FROZEN) || tc->fsl_true) ? 2u
                                     : (tc->fsl_false ? 0u : 1u);
                 if (lenc != KORB_ENC_UTF8) return ALLOC_node_str_enc(tc->na, bytes, (uint32_t)total, lenc, mode);
                 if (mode == 2) return ALLOC_node_str_frozen(tc->na, bytes, (uint32_t)total);
@@ -7043,7 +7035,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 const pm_when_node_t *wn = (const pm_when_node_t *)cn->conditions.nodes[wi];
                 for (size_t ci = 0; ci < wn->conditions.size; ci++) {
                     const pm_node_t *const cv = wn->conditions.nodes[ci];
-                    korb_sword_t v;
+                    korb_sword_t v = 0;   /* fixnums: checked when the split was chosen */
                     (void)kp_integer_value(&((const pm_integer_node_t *)cv)->value, &v);
                     vals[nv++] = (struct kp_case_val){ v, bodies[wi], cv };
                 }
@@ -8119,6 +8111,17 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
 
 /* ---------------------------------------------------------------------- */
 
+/* prism 2.1 iterates diagnostics with *_first / pm_diagnostic_next */
+static void
+pm_parser_errors_each(const pm_parser_t *const parser, void (*const cb)(const pm_diagnostic_t *, void *), void *const data)
+{
+    for (const pm_diagnostic_t *d = pm_parser_errors_first(parser); d != NULL; d = pm_diagnostic_next(d)) cb(d, data);
+}
+static void
+pm_parser_warnings_each(const pm_parser_t *const parser, void (*const cb)(const pm_diagnostic_t *, void *), void *const data)
+{
+    for (const pm_diagnostic_t *d = pm_parser_warnings_first(parser); d != NULL; d = pm_diagnostic_next(d)) cb(d, data);
+}
 static void
 kp_diag_first(const pm_diagnostic_t *const d, void *const data)
 {
@@ -8395,10 +8398,10 @@ kp_parse_binding_eval_src(CTX *c, const char *src, size_t len, const char *fname
 
 /* the bare `super`s an eval'd string writes outside any def of its own */
 struct kp_zsup { uint32_t *pos; uint32_t n, cap; };
-static bool
+static pm_visit_result_t
 kp_zsuper_visit(const pm_node_t *node, void *data)
 {
-    if (PM_NODE_TYPE_P(node, PM_DEF_NODE)) return false;      /* its own method: its own params */
+    if (PM_NODE_TYPE_P(node, PM_DEF_NODE)) return PM_VISIT_SKIP;      /* its own method: its own params */
     if (PM_NODE_TYPE_P(node, PM_FORWARDING_SUPER_NODE)) {
         struct kp_zsup *const z = data;
         if (z->n == z->cap) {
@@ -8408,7 +8411,7 @@ kp_zsuper_visit(const pm_node_t *node, void *data)
         }
         z->pos[z->n++] = node->location.start;
     }
-    return true;
+    return PM_VISIT_DESCEND;
 }
 static int kp_u32_cmp(const void *a, const void *b) { const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
 
@@ -8503,14 +8506,14 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
                                                  PM_OPTIONS_SCOPE_FORWARDING_ALL };
                 fwd |= flag[ak];
                 snprintf(dummy[off], sizeof dummy[off], "#%u.%u", lv, i);
-                pm_string_constant_init(pm_options_scope_local_mut(sc, i), dummy[off], strlen(dummy[off]));
+                pm_string_init(pm_options_scope_local_mut(sc, i), (const uint8_t *)dummy[off], strlen(dummy[off]));
                 off++;
             } else if (sym != 0) {
                 const char *const nm = korb_sym_name(c->vm, sym);
-                pm_string_constant_init(pm_options_scope_local_mut(sc, i), nm, strlen(nm));
+                pm_string_init(pm_options_scope_local_mut(sc, i), (const uint8_t *)nm, strlen(nm));
             } else {
                 snprintf(dummy[off], sizeof dummy[off], "#%u.%u", lv, i);
-                pm_string_constant_init(pm_options_scope_local_mut(sc, i), dummy[off], strlen(dummy[off]));
+                pm_string_init(pm_options_scope_local_mut(sc, i), (const uint8_t *)dummy[off], strlen(dummy[off]));
                 off++;
             }
         }
@@ -8520,7 +8523,7 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
     pm_options_scope_init(scope, name_cnt);
     for (uint32_t i = 0; i < name_cnt; i++) {
         const char *nm = korb_sym_name(c->vm, name_syms[i]);
-        pm_string_constant_init(pm_options_scope_local_mut(scope, i), nm, strlen(nm));
+        pm_string_init(pm_options_scope_local_mut(scope, i), (const uint8_t *)nm, strlen(nm));
     }
     pm_arena_t *const arena = pm_arena_new();
     pm_parser_t *const parser = pm_parser_new(arena, (const uint8_t *)src, len, options);
@@ -8538,7 +8541,7 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
     if (outer_levels && (!outer || !outer_lists)) abort();
     for (uint32_t lv = 0, loff = 0; lv < outer_levels; loff += outer_cnt[lv], lv++) {
         pm_constant_id_list_t *const ls = &outer_lists[lv];
-        ls->size = ls->capacity = outer_cnt[lv];
+        ls->size = outer_cnt[lv];
         ls->ids = outer_cnt[lv] ? calloc(outer_cnt[lv], sizeof *ls->ids) : NULL;
         outer[lv].fwd_slot = outer[lv].fwd_blk_slot = outer[lv].anon_rest_slot = -1;
         outer[lv].anon_kwrest_slot = outer[lv].anon_blk_slot = -1;

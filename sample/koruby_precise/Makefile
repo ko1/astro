@@ -250,15 +250,15 @@ test-gc: koruby_precise root
 	for iv in $(STRESS_MAJOR_INTERVALS); do echo "== STRESS=$$iv, every GC a major"; \
 	  $(MAKE) --no-print-directory test STRESS=1 TIMEOUT=300 GC_STRESS_ENV="BARUBY_GC_STRESS=$$iv BARUBY_GC_PURGE=1 ARO_GC_MAJOR_EVERY=1"; done
 .PHONY: test-gc
-test bench: koruby_precise root prelude_ast.so
+test bench: koruby_precise root prelude_ast.so ruby_prism/.done   # Ruby::Prism: error_highlight, #syntax_tree
 
 # rubyspec gate: core / language / library through the real mspec (tools/spec_sweep/sweep.rb, about a minute),
 # compared file by file with tools/spec_sweep/baseline.tsv; any file whose failures + errors rise fails it.
 # `make rubyspec-update` re-records the baseline (refused while there is a regression).
 .PHONY: rubyspec rubyspec-update
-rubyspec: koruby_precise root
+rubyspec: koruby_precise root ruby_prism/.done
 	@$(RUBY) tools/spec_sweep/gate.rb
-rubyspec-update: koruby_precise root
+rubyspec-update: koruby_precise root ruby_prism/.done
 	@$(RUBY) tools/spec_sweep/gate.rb --update
 
 # Persist a full benchmark sweep to bench-report/<timestamp>-<commit>.txt.
