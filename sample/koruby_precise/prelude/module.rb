@@ -283,7 +283,8 @@ class Module
     # 先に問うと自分の登録を見失う
     if __autoload_table_r.key?(n)
       p0 = __autoload_table_r[n]
-      return __autoload_loaded?(p0) ? nil : p0     # 既に require 済みなら nil (CRuby)
+      # 既に require 済み、または本物の定数が入った（require が定義の後で raise しても）なら nil (CRuby)
+      return __autoload_loaded?(p0) || __const_own_real?(n, p0) ? nil : p0
     end
     return nil if const_defined?(n, false)
     return nil unless inherit

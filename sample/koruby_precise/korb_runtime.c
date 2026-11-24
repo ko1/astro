@@ -19454,6 +19454,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_CLASS, "const_get", korb_m_class_const_get, -1);
     korb_def_cmethod(c, KORB_C_CLASS, "const_source_location", korb_m_mod_const_source_location, -1);
     korb_def_cmethod(c, KORB_C_CLASS, "__const_reg_loc", korb_m_mod_const_reg_loc, 3);   /* prelude: Module#autoload */
+    korb_def_cmethod(c, KORB_C_CLASS, "__const_own_real?", korb_m_mod_const_own_real_p, 2);
     korb_def_cmethod(c, KORB_C_CLASS, "__autoload_busy", korb_m_mod_autoload_busy, 2);
     korb_def_cmethod(c, KORB_C_CLASS, "__lexical_parent", korb_m_mod_lexical_parent, 0);
     korb_def_cmethod(c, KORB_C_CLASS, "autoload_relative", korb_m_mod_autoload_relative, 2);
@@ -19502,6 +19503,7 @@ korb_register_core_methods(CTX *c)
     MOD_CFN("const_get", korb_m_class_const_get, -1);
     MOD_CFN("const_source_location", korb_m_mod_const_source_location, -1);
     MOD_CFN("__const_reg_loc", korb_m_mod_const_reg_loc, 3);
+    MOD_CFN("__const_own_real?", korb_m_mod_const_own_real_p, 2);
     MOD_CFN("__autoload_busy", korb_m_mod_autoload_busy, 2);
     MOD_CFN("__lexical_parent", korb_m_mod_lexical_parent, 0);
     MOD_CFN("autoload_relative", korb_m_mod_autoload_relative, 2);

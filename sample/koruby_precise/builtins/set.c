@@ -3112,6 +3112,22 @@ static RESULT korb_m_mod_autoload_busy(CTX *c, korb_value *slots, korb_ref self,
  * registration site here, because CRuby's #const_source_location answers that
  * position while the constant is still unresolved.  A later real definition
  * overwrites the entry, so the resolved constant reports its own position. */
+/* __const_own_real?(sym, path): self's own constant table has sym (an autoload registration alone does not
+ * count) and path is not being loaded by any thread (mid-load, other threads still see the autoload) */
+static RESULT korb_m_mod_const_own_real_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)slots;
+    const korb_value sv = KORB_SLICE_GET(a, 0);
+    if (!SYMBOL_P(sv)) return RESULT_OK(KORB_FALSE);
+    const korb_value pv = KORB_SLICE_GET(a, 1);
+    if (KORB_STRING_P(pv)) {
+        const KorbString *const p = VAL2STR(pv);
+        const size_t plen = p->len;
+        const bool has_rb = plen >= 3 && memcmp(korb_str_ptr(p) + plen - 3, ".rb", 3) == 0;
+        if (korb_autoload_loading_state(c, korb_str_ptr(p), plen, has_rb, has_rb ? plen : plen + 3) != 0) return RESULT_OK(KORB_FALSE);
+    }
+    const korb_value owner = KORB_REF_GET(self) == korb_builtin_class_obj(c->vm, KORB_C_OBJECT) ? KORB_NIL : KORB_REF_GET(self);   /* top-level constants are keyed by nil */
+    return RESULT_OK(korb_const_index_owned(c->vm, SYM2ID(sv), owner) != UINT32_MAX ? KORB_TRUE : KORB_FALSE);
+}
 static RESULT korb_m_mod_const_reg_loc(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots;
     const korb_value nv = KORB_SLICE_GET(a, 0), fv = KORB_SLICE_GET(a, 1), lv = KORB_SLICE_GET(a, 2);
