@@ -11,4 +11,4 @@ o2 = Object.new
 o2.singleton_class.prepend(P)
 o2.extend(Q)
 def o2.own = 1
-p o2.singleton_methods
+p o2.singleton_methods.sort   # the order follows the method tables, which differ between builds (sp3 vs here at the same CRuby commit)

@@ -1748,13 +1748,50 @@ static RESULT korb_m_ary_rfind(CTX *c, korb_value *slots, korb_ref self, korb_sl
     }
     return korb_find_ifnone(c, slots, a);   /* rfind(ifnone) — same contract as #find */
 }
+/* `offset:` of Array#index / #rindex / #find_index (offset_option): drops the keyword Hash from *a.
+ * *has = whether it was given; *off = its #to_int value. */
+static __attribute__((noinline, cold)) RESULT
+korb_ary_offset_kw(CTX *c, korb_value *slots, korb_slice *const a, bool *const has, korb_sword_t *const off) {
+    const korb_value h = KORB_SLICE_GET(*a, KORB_SLICE_LEN(*a) - 1);
+    a->cnt--;
+    *has = false;
+    const KorbHash *const hh = VAL2HASH(h);
+    const uint32_t oid = korb_intern_lit(c->vm, "offset", 6);
+    for (uint32_t i = 0; i < hh->len; i++) {
+        const korb_value k = korb_hash_pairs(hh)[2 * i];
+        if (!SYMBOL_P(k) || SYM2ID(k) != oid) {
+            if (SYMBOL_P(k)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(k)));
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword");
+        }
+    }
+    const int32_t hx = korb_hash_find(VAL2HASH(h), ID2SYM(oid));
+    if (hx < 0) return RESULT_OK(KORB_NIL);
+    korb_value v = korb_hash_pairs(VAL2HASH(h))[2 * hx + 1];
+    if (!korb_to_index(v, off)) {
+        const korb_value orig = v;
+        CHECK(korb_coerce_to_int_pub(c, slots, &v));
+        if (!korb_to_index(v, off)) return korb_raise_no_int(c, slots, orig);
+    }
+    *has = true;
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_m_ary_find_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
+    uint32_t pos = 0;
+    if (UNLIKELY(KORB_SLICE_LEN(a) >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1)))) {
+        bool has; korb_sword_t off;
+        CHECK(korb_ary_offset_kw(c, slots, &a, &has, &off));
+        if (has) {
+            const korb_sword_t len = (korb_sword_t)VAL2ARY(KORB_REF_GET(self))->len;
+            if (off < 0 && (off += len) < 0) return RESULT_OK(KORB_NIL);
+            pos = off > (korb_sword_t)UINT32_MAX ? UINT32_MAX : (uint32_t)off;
+        }
+        if (KORB_SLICE_LEN(a) == 0 && block == NULL) return korb_ary_to_enum_unsized(c, slots, self, "find_index", a);
+    }
     if (KORB_SLICE_LEN(a) >= 1) {                    /* find_index(obj): first index == obj */
         if (block != NULL) CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "given block not used"));   /* arg wins */
         slots[0] = KORB_SLICE_GET(a, 0);            /* needle (root across element == dispatch) */
-        const uint32_t n = VAL2ARY(KORB_REF_GET(self))->len;
         const bool eqr = KORB_EQ_REDEF(c);   /* read once: the loop calls out of line */
-        for (uint32_t i = 0; i < n; i++) {
+        for (uint32_t i = pos; i < VAL2ARY(KORB_REF_GET(self))->len; i++) {
             const korb_value e = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];   /* re-read each iter (dispatch may GC) */
             if (korb_eq_send_p_(eqr, e, slots[0])) {   /* user #== → dispatch element == needle */
                 slots[1] = e; slots[2] = slots[0];
@@ -1768,7 +1805,7 @@ static RESULT korb_m_ary_find_index(CTX *c, korb_value *slots, korb_ref self, ko
         return RESULT_OK(KORB_NIL);
     }
     ARY_REQUIRE_BLOCK("Array#find_index");
-    for (uint32_t i = 0; ; i++) {
+    for (uint32_t i = pos; ; i++) {
         const KorbArray *ary = SELF_ARY;
         if (i >= ary->len) break;
         slots[0] = korb_ary_ptr(ary)[i];
