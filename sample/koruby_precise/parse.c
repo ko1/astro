@@ -439,6 +439,16 @@ kp_line(struct kp_ctx *tc, const pm_node_t *node)
 static uint32_t kp_cur_line(struct kp_ctx *tc) { return tc->cur_node ? kp_line(tc, tc->cur_node) : 0; }
 static void bake_add(struct kp_ctx *tc, int32_t *cell);   /* fwd */
 /* kp_send0 / kp_send1 for a call the source wrote (`recv.m op= v`'s read and write): private / protected checked */
+/* kp_send_n for a call that checks visibility as a written one does (an op-assign's [] / []=): the caller's self */
+static NODE *kp_send_n_vis(struct kp_ctx *tc, uint32_t mid, uint32_t line, NODE *recv, NODE *const *args, uint32_t n, bool nonself) {
+    NODE **argv = korb_node_unit_alloc(tc->na, sizeof(NODE *) * (1u + n)); if (!argv) abort();
+    argv[0] = recv;
+    for (uint32_t i = 0; i < n; i++) argv[1u + i] = args[i];
+    NODE *const call = KP_LINK(tc, node_send, mid, kp_flink(tc, line), -1 - tc->chain - (int32_t)(1u + n) - KORB_FRAME_HDR, argv, 1u + n);
+    bake_add(tc, &call->u.node_send.self_off);
+    if (nonself) call->u.node_send.ic.nonself = 1;   /* `o[k] op= v`: a private [] / []= only via `self[k]` */
+    return kp_sdi_tag(tc, call, mid, n);
+}
 static NODE *kp_send_vis(struct kp_ctx *tc, uint32_t mid, uint32_t line, NODE *recv, NODE *a0) {
     const uint32_t cnt = a0 != NULL ? 2u : 1u;
     NODE **argv = korb_node_unit_alloc(tc->na, sizeof(NODE *) * cnt); if (!argv) abort();
@@ -6709,7 +6719,8 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
           g_recv = bake_lget(tc, t0);
           for (size_t i = 0; i < argc; i++) g_k[i] = bake_lget(tc, tk[i]);
           tc->chain = _s; }
-        NODE *get = kp_send_n(tc, aref, line, g_recv, g_k, (uint32_t)argc);
+        const bool ns = !PM_NODE_TYPE_P(iw->receiver, PM_SELF_NODE);
+        NODE *get = kp_send_n_vis(tc, aref, line, g_recv, g_k, (uint32_t)argc, ns);
         free(g_k);
 
         /* rhs branch (falsy for ||=, truthy for &&=): t_val = value; recv[k...] = t_val; yield t_val.
@@ -6722,7 +6733,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
           for (size_t i = 0; i < argc; i++) s_args[i] = bake_lget(tc, tk[i]);
           s_args[argc] = bake_lget(tc, t_val);
           tc->chain = _s;
-          set = kp_send_n(tc, aset, line, s_recv, s_args, (uint32_t)(argc + 1));
+          set = kp_send_n_vis(tc, aset, line, s_recv, s_args, (uint32_t)(argc + 1), ns);
           free(s_args); }
         free(tk);
         NODE *set_branch = ALLOC_node_seq(tc->na, store_val, ALLOC_node_seq(tc->na, set, bake_lget(tc, t_val)));
@@ -6766,7 +6777,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
               g_recv = bake_lget(tc, t0);
               for (size_t i = 0; i < argc; i++) g_k[i] = bake_lget(tc, tk[i]);
               tc->chain = _s; }
-            get = kp_send_n(tc, aref, line, g_recv, g_k, (uint32_t)argc);
+            get = kp_send_n_vis(tc, aref, line, g_recv, g_k, (uint32_t)argc, !PM_NODE_TYPE_P(iw->receiver, PM_SELF_NODE));
             free(g_k);
             val = transduce(tc, iw->value);
             newval = (op != KP_BINOP_NONE) ? alloc_binop(tc, op, get, val, line) : kp_send1(tc, opmid, line, get, val);
@@ -6782,7 +6793,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
           for (size_t i = 0; i < argc; i++) s_args[i] = bake_lget(tc, tk[i]);
           s_args[argc] = bake_lget(tc, t_new);
           tc->chain = _s;
-          set = kp_send_n(tc, aset, line, s_recv, s_args, (uint32_t)(argc + 1));
+          set = kp_send_n_vis(tc, aset, line, s_recv, s_args, (uint32_t)(argc + 1), !PM_NODE_TYPE_P(iw->receiver, PM_SELF_NODE));
           free(s_args); }
         free(tk);
         /* value of `recv[k...] op= v` is the assigned value (t_new) */
@@ -6807,6 +6818,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             NODE *g_recv, *get, *val;
             WITH_CHAIN(tc, KP_SEND0_SC, (g_recv = bake_lget(tc, t0)));
             get = kp_send_vis(tc, read_mid, line, g_recv, NULL);
+            if (cw->receiver && !PM_NODE_TYPE_P(cw->receiver, PM_SELF_NODE)) get->u.node_send.ic.nonself = 1;   /* `o.a op= v`: a private a only via `self.` */
             val = transduce(tc, cw->value);
             newval = (op != KP_BINOP_NONE) ? alloc_binop(tc, op, get, val, line) : kp_send1(tc, opmid, line, get, val);
         }));
@@ -6815,6 +6827,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         NODE *s_recv, *s_val;
         WITH_CHAIN(tc, KP_SEND1_SC, (s_recv = bake_lget(tc, t0), s_val = bake_lget(tc, t1)));
         NODE *set = kp_send_vis(tc, write_mid, line, s_recv, s_val);
+        if (cw->receiver && !PM_NODE_TYPE_P(cw->receiver, PM_SELF_NODE)) set->u.node_send.ic.nonself = 1;
         NODE *body = ALLOC_node_seq(tc->na, store_newval, ALLOC_node_seq(tc->na, set, bake_lget(tc, t1)));
         /* `recv&.attr op= v` — a nil receiver yields nil and runs nothing else */
         if (cw->base.flags & PM_CALL_NODE_FLAGS_SAFE_NAVIGATION)
@@ -6837,10 +6850,13 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         NODE *g_recv;
         WITH_CHAIN(tc, KP_SEND0_SC, (g_recv = bake_lget(tc, t0)));
         NODE *get = kp_send_vis(tc, read_mid, line, g_recv, NULL);
+        const bool ns = cw->receiver && !PM_NODE_TYPE_P(cw->receiver, PM_SELF_NODE);   /* `o.a ||= v`: a private a / a= only via `self.` */
+        if (ns) get->u.node_send.ic.nonself = 1;
         NODE *store_val = bake_lset(tc, t1, transduce(tc, cw->value));   /* only the taken branch runs it */
         NODE *s_recv, *s_val;
         WITH_CHAIN(tc, KP_SEND1_SC, (s_recv = bake_lget(tc, t0), s_val = bake_lget(tc, t1)));
         NODE *set = kp_send_vis(tc, write_mid, line, s_recv, s_val);
+        if (ns) set->u.node_send.ic.nonself = 1;
         NODE *set_branch = ALLOC_node_seq(tc->na, store_val, ALLOC_node_seq(tc->na, set, bake_lget(tc, t1)));
         NODE *body = is_or ? ALLOC_node_or(tc->na, get, set_branch) : ALLOC_node_and(tc->na, get, set_branch);
         /* `recv&.attr ||= v` / `&&=` — a nil receiver yields nil, reads nothing */

@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: op-assign の private の検査
+
+`o.a += 1` / `o.a ||= 1` / `o[k] += 1` / `o[k] ||= 1`（o = self）が private な a / a= / [] / []= を通していた（CRuby は NoMethodError、`self.a += 1` は通る）。parse.c の op-assign の内部の send に、普通の send と同じく受け手が字面の self でなければ ic.nonself を立てる。index の側は self_off を持たない kp_send_n（INT32_MIN: 可視性を見ない）だったので、caller の self を持つ kp_send_n_vis を足した。protected・method_missing・Hash / Array / Struct の op-assign は前後で同じ。`a[i] += 1; h[k] += 1` のループの命令数は −3%（手元、2 回ずつ）。test_assignment と optional_assignments / send / private の spec は前後で同じ。t/hand/opassign_private_nonself_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: IO#wait の「違う向きで準備ができた」は false
 
 CRuby の io_wait_event は poll の結果を向きの印（POLLIN / POLLHUP / POLLERR は読める、POLLOUT / POLLERR は書ける）に読み替え、頼んだ向きと重ならなければ false。書き手の閉じたパイプの読み側を書けるかで待つと POLLHUP だけが返り false。koruby の C の wait_readable / wait_writable（builtins/thread.c korb_m_io_wait_ev）と prelude の IO#wait は poll が何か返せば self / mask を返していた。あわせて向きの違う IO の wait_readable / wait_writable は IOError「not opened for reading / writing」（rb_io_check_readable / writable）。test_io_wait・core/io・library/socket は前後で同じ。t/hand/io_wait_wrong_event_1124.rb（素・STRESS 64 / 7）。
