@@ -517,6 +517,40 @@ static RESULT korb_spawn_plan_build(CTX *c, korb_value *slots, korb_slice a, str
     return korb_spawn_plan_build_x(c, slots, a, p, false);
 }
 /* argv_form: IO.popen's Array command — even a lone String is the program, never a shell line. */
+/* NUM2UINT for the umask: option (rb_num2uint): a Float truncates, #to_int is asked, out of range is a RangeError */
+static RESULT
+korb_spawn_num2uint(CTX *c, korb_value *slots, korb_value v, unsigned int *out)
+{
+    if (KORB_FLOAT_P(v)) {
+        const double d = korb_float_val(v);
+        if (isnan(d)) return korb_raise(c, slots, KORB_E_RANGE, 0, "float NaN out of range of integer");
+        if (isinf(d)) return korb_raise(c, slots, KORB_E_RANGE, 0, "float %sInf out of range of integer", d < 0 ? "-" : "");
+        if (d >= 9223372036854775808.0 || d < -9223372036854775808.0) {
+            char fb[32]; snprintf(fb, sizeof fb, "%-.10g", d);
+            return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", fb);
+        }
+        v = LONG2FIX((long)d);
+    }
+    if (!FIXNUM_P(v) && !KORB_BIGNUM_P(v)) {
+        if (v == KORB_NIL || !korb_responds_to(c, v, korb_intern_lit(c->vm, "to_int", 6)))
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", v == KORB_NIL ? "nil" : korb_type_name(v));
+        korb_value t = v;
+        CHECK(korb_coerce_to_int_pub(c, slots, &t));
+        if (!FIXNUM_P(t) && !KORB_BIGNUM_P(t)) return korb_raise_no_int(c, slots, v);
+        v = t;
+    }
+    if (KORB_BIGNUM_P(v)) {
+        korb_mp_srcptr z = VAL2BIG(v)->z;
+        if (korb_mp_sgn(z) < 0) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum out of range of unsigned long");
+        if (!korb_mp_fits_ulong_p(z)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %lu too big to convert to 'unsigned int'", (unsigned long)korb_mp_get_ui(z));
+    }
+    const long l = FIX2LONG(v);
+    if (l > (long)UINT_MAX) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too big to convert to 'unsigned int'", l);
+    if (l < (long)INT_MIN) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too small to convert to 'unsigned int'", l);
+    *out = (unsigned int)l;
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, struct korb_spawn_plan *p, const bool argv_form) {
     korb_spawn_plan_free(p);
     memset(p, 0, sizeof *p);
@@ -678,10 +712,9 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
                 continue;
             }
             if (SYMBOL_P(k) && (uint32_t)SYM2ID(k) == umask_id) {
-                if (UNLIKELY(!FIXNUM_P(v)))
-                    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
-                                      korb_type_name(v));
-                p->umask_val = (int)(FIX2LONG(v) & 0777);
+                unsigned int um = 0;
+                CHECK(korb_spawn_num2uint(c, slots, v, &um));
+                p->umask_val = (int)(um & 0777);
                 continue;
             }
             if (SYMBOL_P(k) && (uint32_t)SYM2ID(k) == chdir_id) {
