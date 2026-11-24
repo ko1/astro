@@ -135,7 +135,11 @@ module Psych
     private def __yaml_opt_str v
       return nil if v.nil?
       raise TypeError, "no implicit conversion into String" unless ::String === v
-      v
+      __yaml_u8(v)
+    end
+    # rb_str_export_to_enc(v, UTF-8): libyaml takes UTF-8 bytes
+    private def __yaml_u8 v
+      v.encoding == ::Encoding::UTF_8 || (v.ascii_only? && v.encoding.ascii_compatible?) ? v : v.encode(::Encoding::UTF_8)
     end
     # NUM2INT: an Integer, a Float (truncated) or a #to_int; nil and anything else are TypeErrors
     private def __yaml_int v
@@ -161,7 +165,7 @@ module Psych
         tag_directives = tag_directives.map do |t|
           raise TypeError, "wrong argument type #{t.nil? ? 'nil' : t.class} (expected Array)" unless ::Array === t
           raise RuntimeError, "tag tuple must be of length 2" if t.length < 2
-          [__yaml_str(t[0]), __yaml_str(t[1])]
+          [__yaml_u8(__yaml_str(t[0])), __yaml_u8(__yaml_str(t[1]))]
         end
       else
         tag_directives = []
@@ -174,12 +178,16 @@ module Psych
     end
 
     def alias anchor
-      @events << [3, anchor]
+      a = __yaml_opt_str(anchor)
+      # yaml_emitter_analyze_anchor: libyaml refuses the event as soon as it is emitted
+      raise RuntimeError, "alias value must not be empty" if a.nil? || a.empty?
+      raise RuntimeError, "alias value must contain alphanumerical characters only" unless a.match?(/\A[0-9A-Za-z_-]+\z/)
+      @events << [3, a]
     end
 
     def scalar value, anchor, tag, plain, quoted, style
       raise TypeError, "no implicit conversion into String" unless ::String === value
-      @events << [4, value, __yaml_opt_str(anchor), __yaml_opt_str(tag), plain, quoted, __yaml_int(style)]
+      @events << [4, __yaml_u8(value), __yaml_opt_str(anchor), __yaml_opt_str(tag), plain, quoted, __yaml_int(style)]
     end
 
     def start_sequence anchor, tag, implicit, style

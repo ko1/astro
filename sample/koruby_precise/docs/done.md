@@ -7,6 +7,10 @@
 
 user（11/24）「比較は常に新しい master でいいよ」。手元の ~/ruby/install/master が 868587dd18 になったので、gate の sp3 にも同じ commit の CRuby を作った（~/ruby/install/gate-868587、ソースは ~/ruby/src/cruby-868587。gate_sp3.sh は gate-cur / cruby-cur の symlink を見るので、次に基準を上げる時はビルドして symlink を張り替えるだけ。revision.h は手元から写す: git archive には git の情報が無く ruby -v から revision が消える）。gate_sp3.sh は基準の CRuby の revision が変わったら root/ を作り直す（root/.gate_cruby_rev）。手元の gate の後半（gate_wt_back.sh）は install/master のまま。(1) 新しい master の ext/openssl が rb_out_of_int を呼ぶ（4.1 で公開になった ruby/internal/arithmetic/long.h の NUM2INT の範囲外の raise）ので make root の openssl kompat が落ちた: builtins/cext.c に rb_out_of_int / rb_out_of_long（RangeError「integer N too big to convert to 'int'」）、cext/include/ruby.h に宣言。(2) lib/ruby の ipaddr（1.3.1）・shellwords（0.3.0）・English を新しい基準の版に（gate87 で e4e11a7 の sp3 と食い違って一度取り下げたもの）。test_ipaddr 7F1E → 0。t/hand/lib_sync_ipaddr_shellwords_1124.rb。
 
+## 2026-11-24 に入れたもの: Psych::Emitter の文字列の UTF-8 への変換と alias の名前の検査
+
+lib/ruby/psych/koruby_ext.rb の Emitter は UTF-8 でない文字列（Shift_JIS の anchor・UTF-16LE の tag・EUC-JP の tag の組・EUC-JP の値）をそのまま積み、end_stream で「failed to initialize a YAML event」。psych_emitter.c と同じく rb_str_export_to_enc（UTF-8 に変換）してから積む。alias は libyaml がその場で検査する（yaml_emitter_analyze_anchor）ので、空や英数字と _ - 以外を含む名前は RuntimeError「alias value must …」。test_encoding 2F6E → 1F2E（残り: default_internal への変換、UTF-16 の IO）。t/hand/psych_emitter_encoding_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: rlimit の Bignum は RangeError
 
 spawn / system の rlimit_*（builtins/process.c）と Process.setrlimit（__setrlimit）は Bignum の値を TypeError「no implicit conversion into Integer」にしていた。CRuby は NUM2RLIM で RangeError「bignum too big to convert into 'unsigned long'」（test_process の test_execopts_rlimit_out_of_range）。t/hand/rlimit_bignum_range_1124.rb（素・STRESS 64 / 7）。
