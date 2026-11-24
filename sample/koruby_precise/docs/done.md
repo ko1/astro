@@ -7,6 +7,10 @@
 
 `def foo=(v) = v` の parse_error を CRuby の Ripper（parse.y）は「setter method cannot be defined in an endless method definition」、prism は「invalid method name; a …」。lib/ruby/ripper.rb のエラー一覧を作る所に parse.y の文面の表（PARSE_Y_MESSAGE__）を置いた（利用者が on_parse_error を上書きするので event の手前で）。language/method_spec 1F → 0、test_parser_events は前後で同じ。t/hand/ripper_endless_setter_msg_1124.rb（素・STRESS 64 / 7）。
 
+## 2026-11-24 に入れたもの: 1 引数の respond_to? の非推奨の警告は Warning[:deprecated] の時だけ組み立てる
+
+defined?(obj.m) が 1 引数の #respond_to? を聞くとき、korb_user_respond_to は $VERBOSE だけ見て文面を作り（特異クラスなら受け手の #to_s を呼ぶ）、出すかどうかは後で Warning[:deprecated] で決めていた。CRuby は rb_warning_category_enabled_p を先に見る: korb_deprecated_enabled_p（Warning::CATEGORIES__ を直に読む）で先に判定。2 行目の「respond_to? is defined here」は従来どおり $VERBOSE だけで Warning.warn へ（category :deprecated、標準の Warning.warn は捨てる）: 一度これも止めて gate99 で respond_to_one_arg_warn_1122 が落ちた。language/defined_spec 1F → 0。t/hand/respond_to_one_param_quiet_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: 本物の定数が入った autoload は autoload? が nil
 
 Module#autoload?（prelude/module.rb）は登録の feature が $LOADED_FEATURES に無ければ path を返していた。ファイルを直接 require して定数を定義した後で raise した場合（feature は載らない）や、定数を直接代入した場合も、CRuby は nil。module 自身の定数の表に本物の定数があるかを答える __const_own_real?(sym, path)（builtins/set.c）を足し、その feature を誰かが読み込み中の間は偽（読み込み中は他のスレッドにはまだ path: 既存の spec）。core/module/autoload 1F → 0、test_autoload は前後で同じ。t/hand/autoload_satisfied_raise_1124.rb（fixture は t/hand/al_fixture/、素・STRESS 64 / 7）。

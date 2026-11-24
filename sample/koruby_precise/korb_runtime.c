@@ -11760,6 +11760,17 @@ korb_conv_check_funcall(CTX *c, korb_value *slots, korb_value *selfp, uint32_t m
 static korb_sword_t korb_method_arity(const struct korb_method *km);   /* fwd (symbol.c) */
 static void korb_warn_deprecated_at(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *msg);   /* fwd */
 static void korb_warn_ignore_verbose_at(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *body);   /* fwd */
+/* Warning[:deprecated] (and not -W0), read without dispatch: CRuby checks it before building a deprecation message */
+static bool korb_deprecated_enabled_p(CTX *c) {
+    struct korb_vm *const vm = c->vm;
+    if (korb_const_get(vm, korb_intern_lit(vm, "$VERBOSE", 8)) == KORB_NIL) return false;
+    const korb_value w = korb_const_get(vm, korb_intern_lit(vm, "Warning", 7));
+    if (!KORB_CLASS_P(w)) return true;
+    const uint32_t ci = korb_const_index_owned(vm, korb_intern_lit(vm, "CATEGORIES__", 12), w);
+    if (ci == UINT32_MAX || !KORB_HASH_P(vm->const_vals[ci])) return true;
+    const int32_t hi = korb_hash_find(VAL2HASH(vm->const_vals[ci]), ID2SYM(korb_intern_lit(vm, "deprecated", 10)));
+    return hi >= 0 && KORB_TRUTHY(korb_hash_pairs(VAL2HASH(vm->const_vals[ci]))[2 * hi + 1]);
+}
 /* vm_respond_to with priv: an overridden #respond_to? asked for mid (a 2-arity one with true).  A 1-arity one is the
  * deprecated signature, warned under Warning[:deprecated] with where it is defined.  -1 = not overridden, else 0 / 1. */
 static int
@@ -11781,6 +11792,7 @@ korb_user_respond_to(CTX *c, korb_value *slots, korb_value *v, const uint32_t mi
         const bool have_loc = rt->body != NULL && korb_get_srcloc(vm, rt->body, &dfile, &dline);
         const bool sing = VAL2CLASS(dcls)->is_singleton;
         slots[0] = *v;                                   /* the warning runs Ruby: park the receiver */
+        if (korb_deprecated_enabled_p(c)) {              /* the message calls the receiver's #to_s: only when it would be shown */
         char who[256];
         if (sing) {                                      /* PRIsVALUE of the object: its #to_s */
             const RESULT ts = korb_send(c, slots + 1, korb_intern_lit(vm, "to_s", 4), 0, 0);
@@ -11794,6 +11806,7 @@ korb_user_respond_to(CTX *c, korb_value *slots, korb_value *v, const uint32_t mi
         if (c->carry_base != NULL && korb_cur_pos(c, slots + 1, NULL, c->carry_base, c->carry_line_bits, &cf, &cl))
             korb_warn_deprecated_at(c, slots + 1, korb_sym_name(vm, cf), cl, msg);
         else korb_warn_deprecated(c, slots + 1, msg);
+        }
         if (have_loc) {                                  /* CRuby hands it to Warning.warn as :deprecated, whatever the flag: the default one drops it */
             vm->warn_category = "deprecated";
             korb_warn_ignore_verbose_at(c, slots + 1, korb_sym_name(vm, dfile), dline, "respond_to? is defined here");
