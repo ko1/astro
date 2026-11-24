@@ -490,8 +490,8 @@ korb_m_fiber_resume(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
         return korb_raise_fiber_error(c, slots,
             (rep == c->vm->running_fiber || (c->vm->running_fiber == NULL && rep == c->vm->root_fiber))
             ? "attempt to resume the current fiber" : "attempt to resume a resuming fiber");
-    if (UNLIKELY(rep->transferred))   /* CRuby: a transferred fiber is not resumable */
-        return korb_raise_fiber_error(c, slots, "attempt to yield on a not resumed fiber");
+    if (UNLIKELY(rep->transferred))   /* CRuby: a transferred fiber is not resumable (fiber_resume_kw) */
+        return korb_raise_fiber_error(c, slots, "attempt to resume a transferring fiber");
     if (rep->fstate == 0) rep->start_splat = KORB_SLICE_LEN(a) == 0 ? 2 : KORB_SLICE_LEN(a) > 1;   /* the block takes them as its arguments */
     const korb_value xfer = UNWRAP(korb_fiber_pack(c, slots + 1, a, rep->fstate == 0));
     return korb_fiber_switch_in(c, slots + 1, VAL2FIBER(KORB_REF_GET(self))->rep, xfer, 0);
