@@ -18414,6 +18414,9 @@ korb_register_core_methods(CTX *c)
      * and keeps case/when (`5 === x`) behaviourally identical. */
     korb_def_cmethod(c, KORB_C_INTEGER, "==", korb_m_num_eq, 1);   /* reflexive for a non-numeric other (overrides Comparable#==) */
     korb_def_cmethod(c, KORB_C_SYMBOL, "==", korb_m_obj_equal, 1);   /* identity, like CRuby — not Comparable#== */
+    korb_def_cmethod(c, KORB_C_NIL,    "==", korb_m_obj_equal, 1);   /* CRuby 3249ea75ca: nil / true / false own their == */
+    korb_def_cmethod(c, KORB_C_TRUE,   "==", korb_m_obj_equal, 1);
+    korb_def_cmethod(c, KORB_C_FALSE,  "==", korb_m_obj_equal, 1);
     korb_def_cmethod(c, KORB_C_SYMBOL, "===", korb_m_obj_equal, 1);
     korb_def_cmethod(c, KORB_C_INTEGER, "===", korb_m_num_eq, 1);  /* #=== is the same method as #== */
     korb_def_cmethod(c, KORB_C_FLOAT,   "==", korb_m_num_eq, 1);

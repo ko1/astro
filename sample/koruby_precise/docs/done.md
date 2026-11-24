@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: nil / true / false の ==
+
+CRuby 3249ea75ca（「Register `==` as an optimized method on nil/true/false」）で NilClass / TrueClass / FalseClass が自前の ==（rb_obj_equal、arity 1）を持つ: owner・public_instance_methods(false)・inspect が変わる。koruby も Symbol と同じく korb_m_obj_equal を 3 つに登録。gem_w19_misc_fixes_1027 が一致。`nil == x` などのループの命令数は増えていない（手元、2 回ずつ）。
+
 ## 2026-11-24 に入れたもの: prism を 2.1.0（19396fe2fd）に・ブロックの #syntax_tree は BlockNode
 
 (1) 基準の CRuby 868587dd18 が同期している prism（ruby/prism 19396fe2fd、2.1.0）に上げた（7e8c702c33 = 2.0.0.rc1 から 338 commit）。parse.c の追従: visitor の戻り値が pm_visit_result_t（true → PM_VISIT_DESCEND、false → PM_VISIT_SKIP、kp_blk_use_visit の見つけた後は STOP）、pm_integer_t は pm_integer_uint64_value / pm_integer_words で読む、pm_constant_id_list_t の capacity が無くなった、diagnostic の列挙は pm_parser_*_first + pm_diagnostic_next（parse.c に同名の小さな each を置いた）、pm_string_constant_init → pm_string_init。kp_integer_value のインライン展開で case の split の `v` に -Wmaybe-uninitialized が出たので 0 で初期化。lib/ruby/prism/prism.rb の raise_error に ffi.rb と同じエラーの種類 3（SystemStackError）と 4（Encoding::CompatibilityError）。新しい prism は正規表現を自前で検査し Prism の書式のエラーを出すので、regexp_preprocess_1019 が一致（koruby の kp_re_preprocess より先に prism が止める）。隣り合う文字列リテラル（`"a" "b"`）の InterpolatedStringNode に parse.c が String 用の PM_STRING_FLAGS_FROZEN（16）を当てていた: 古い prism はそこが 0 でたまたま合い、新しい prism は 16 を立てるので凍った文字列になった（core/string/chilled_string_spec、gate93）。PM_INTERPOLATED_STRING_NODE_FLAGS_FROZEN（4）に。Makefile の test / bench / rubyspec / rubyspec-update に ruby_prism/.done を足した（無いと Ruby::Prism が古い prism の Ruby 側のまま残り、gate92 の sp3 で error_highlight と #syntax_tree が 182 件・rubyspec 6 本落ちた）。wasi は prism を glob でビルドするので、git archive で古い mtime になったソースが古い .o のまま残らないよう wasi/build/prism と libprism-wasm.a を消した。(2) CRuby 16ee033bec（Feature #22520）: Proc / Method / UnboundMethod#syntax_tree はブロックに対してブロックを渡した呼び出しではなく BlockNode を返す。lib/ruby/koruby/backtrace_node.rb の node_of_range。syntax_tree_nodes が一致、core/proc・method・unboundmethod の syntax_tree_spec は全例通過。language / regexp / eval の spec は前後で同じ。
