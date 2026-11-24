@@ -649,16 +649,24 @@ korb_op_ic_hit(const korb_value l, const struct korb_inlcache *const ic)
 {
     return AROH_IS_GC_OBJECT(l) && ic->ekey == korb_hdr_klass(l);
 }
+/* The baked binop link is measured from the node's cursor (KP_DEOPT's base); these windows put the link cell one above
+ * it, so the distance grows by one (else a break through a Proc called inside a user operator loses its target) */
+static inline __attribute__((always_inline)) korb_value
+korb_op_link(const uint64_t flink)
+{
+    const uint32_t d = korb_flink_dist(flink);
+    return d ? korb_flink_make_wide_bits(korb_flink_line_bits_of(flink), (uint64_t)d + 1) : (korb_value)flink;
+}
 static inline __attribute__((always_inline)) RESULT
 korb_op_entry_ic(CTX *c, korb_value *slots, const korb_value l, const korb_value rhs, const uint64_t flink, const struct korb_inlcache *const ic)
 {
-    slots[0] = 0; slots[1] = flink; slots[2] = 0; slots[3] = l; slots[4] = rhs;
+    slots[0] = 0; slots[1] = korb_op_link(flink); slots[2] = 0; slots[3] = l; slots[4] = rhs;
     return korb_invoke_entry_ic(c, slots + 5, ic, 1);
 }
 static inline __attribute__((always_inline)) RESULT
 korb_op_send_ic(CTX *c, korb_value *slots, const korb_value l, const korb_value rhs, const uint64_t flink, struct korb_inlcache *const ic, const uint32_t mid)
 {
-    slots[0] = 0; slots[1] = flink; slots[2] = 0; slots[3] = l; slots[4] = rhs;
+    slots[0] = 0; slots[1] = korb_op_link(flink); slots[2] = 0; slots[3] = l; slots[4] = rhs;
     return korb_send_alt(c, slots + 5, mid, flink, 1, ic, korb_flink_self(flink, slots));   /* the caller's self, as KP_DEOPT stages it */
 }
 #ifndef NODE_SKIP_COLD
@@ -1241,7 +1249,7 @@ static inline RESULT
 korb_eq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t flink, struct korb_inlcache *ic)
 {
     if (AROH_IS_GC_OBJECT(l) && ic->ekey == korb_hdr_klass(l)) {   /* EXPERIMENT OPEQIC: this site's user #== entry, before the type chain */
-        slots[0] = 0; slots[1] = flink; slots[2] = 0; slots[3] = l; slots[4] = rhs;
+        slots[0] = 0; slots[1] = korb_op_link(flink); slots[2] = 0; slots[3] = l; slots[4] = rhs;
         return korb_invoke_entry_ic(c, slots + 5, ic, 1);
     }
     if (UNLIKELY(c->basic_op_redefined)) { slots[0] = l; slots[1] = rhs; return KP_DEOPT(c, flink, slots, korb_send_vis(c, slots + 2, c->vm->mid_eq, 0, 1, korb_carry_self(c))); }
@@ -1267,7 +1275,7 @@ korb_eq_body(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t f
         || KORB_REGEXP_P(l) || KORB_MATCHDATA_P(l) || KORB_PROC_P(l)
         || (AROH_IS_GC_OBJECT(l) && (((const AroObjectHeader *)(uintptr_t)l)->flags & KORB_FL_HAS_KLASS))) {   /* value == (user instance / Method / Hash / Array / Regexp / MatchData / Proc / a builtin subclass's instance, which may define its own #==) → dispatch */
         /* EXPERIMENT OPEQIC: a send of #== from this site's cache, laid out as node_send's frame (the entry on a hit) */
-        slots[0] = 0; slots[1] = flink; slots[2] = 0; slots[3] = l; slots[4] = rhs;
+        slots[0] = 0; slots[1] = korb_op_link(flink); slots[2] = 0; slots[3] = l; slots[4] = rhs;
         return korb_send_alt(c, slots + 5, c->vm->mid_eq, flink, 1, ic, korb_flink_self(flink, slots));
     }
     if (UNLIKELY(c->value_eq_redefined)) {   /* a builtin's #== was reopened: dispatch */

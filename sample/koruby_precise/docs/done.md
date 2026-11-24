@@ -3,6 +3,14 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: 利用者の演算子メソッドの中で call した Proc の break（演算子の送りの link の距離）
+
+`def read_body(&block) = (Adapter.new(block) << s; …)` で、Adapter#<< の中の `@block.call` の break が LocalJumpError「break from proc-closure」（CRuby はブロックを受けた read_body から抜ける。net/http の test_get__break / test_chunked_break = `res.read_body { break }`）。break の判定（korb_proc_break_orphan → korb_frame_on_chain）は呼ばれた側の base[-3] の link から呼び出し元をたどる。演算子の node（node_shl / plus / minus / eq / neq …）のパース時の link の距離は node の cursor から測った KP_DEOPT 用だが、EXPERIMENT OPALL / OPEQIC の korb_op_send_ic・korb_op_entry_ic・node_eq の利用者の #== は link のセルを cursor の 1 つ上（slots[1]）に置いていたので、たどった先が 1 セルずれて呼び出し元を見失っていた（backtrace は別の手段でたどるので正しく見えていた）。積むときに距離を 1 足す（korb_op_link）。test/net/http/test_http 1F2E → 0。演算子の中の caller / backtrace は CRuby と同じのまま。t/hand/op_send_link_break_1124.rb（素・STRESS 64 / 7）。
+
+## 2026-11-24 に入れたもの: send_io の型・recv_io の close-on-exec・getsockopt の Option のファミリと inspect
+
+(1) UNIXSocket#send_io は IO か Integer だけ（unix_send_io: それ以外は TypeError「neither IO nor file descriptor」。以前は nil に to_int を呼んで NoMethodError）。(2) __sock_recv_fd の recvmsg に MSG_CMSG_CLOEXEC（受けた fd は close-on-exec、CRuby と同じ）。(3) BasicSocket#getsockopt の Option のファミリは常に INET だった: ソケットの getsockname のファミリ（rsock_getfamily）。(4) Socket::Option#inspect: SO_TYPE は「SOCK_STREAM」、SO_PEERCRED（struct ucred の 12 バイト）は「pid=… euid=… egid=… (ucred)」（option.c の inspect_socktype / inspect_peercred）。test_unix 5F5E → 4F4E（残りは recvmsg / sendmsg の補助データと sendcred）。socket の option / basicsocket / unixsocket の spec 504 例 0F。t/hand/unix_sendio_sockopt_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: Linux の抽象名の UNIX ソケット
 
 (1) builtins/socket.c の korb_sock_addr_ary は sun_path を strnlen で切っていたので、先頭が NUL の抽象名が "" になっていた（UNIXServer.new("\0foo").path・addr・local_address）。先頭が NUL なら addrlen の分の全バイトを名前にする（rsock_unixpath_len）。(2) korb_sock_fill_addr_s の AF_UNIX は "" でも struct 全体の長さで、Socket.sockaddr_un("") が 110 バイト・bind しても autobind にならなかった。rsock_unix_sockaddr_len と同じく "" は sa_family だけ（2 バイト）。(3) Socket.unix_server_socket は抽象名でも File.exist? / unlink を呼んで NUL で ArgumentError。CRuby の lib/socket.rb と同じく抽象名（"" と "\0…"）は飛ばし、ファイルは lstat して自分のソケットだけ消す。test_unix 8F6E → 5F5E（test_addrinfo / basicsocket / udp / tcp は悪化なし）。t/hand/unix_abstract_name_1124.rb（素・STRESS 64 / 7）。
