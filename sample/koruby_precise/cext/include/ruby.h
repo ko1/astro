@@ -391,6 +391,8 @@ unsigned long rb_num2ulong(VALUE v);
 long long rb_num2ll(VALUE v);
 unsigned long long rb_num2ull(VALUE v);
 long   rb_num2int(VALUE v);
+NORETURN(void rb_out_of_int(SIGNED_VALUE num));
+NORETURN(void rb_out_of_long(SIGNED_VALUE num));
 long   rb_fix2int(VALUE v);
 unsigned long rb_num2uint(VALUE v);
 double rb_num2dbl(VALUE v);

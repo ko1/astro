@@ -961,6 +961,19 @@ rb_num2int(KVALUE h)
     }
     return l;
 }
+/* the raise of NUM2INT / NUM2LONG past their range (ruby/internal/arithmetic/long.h, public since 4.1: openssl calls it) */
+KCX_API void
+rb_out_of_int(intptr_t num)
+{
+    CTX *const c = kcx_c();
+    kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)num, num < 0 ? "small" : "big"));
+}
+KCX_API void
+rb_out_of_long(intptr_t num)
+{
+    CTX *const c = kcx_c();
+    kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_RANGE, 0, "integer %ld too %s to convert to 'long'", (long)num, num < 0 ? "small" : "big"));
+}
 KCX_API short
 rb_num2short(KVALUE h)
 {
