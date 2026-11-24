@@ -31,6 +31,7 @@ static RESULT korb_sock_addr_ary(CTX *c, korb_value *slots, const struct sockadd
     char host[NI_MAXHOST] = "", serv[NI_MAXSERV] = "";
     const char *fam = "AF_UNSPEC";
     int port = 0;
+    size_t hlen = SIZE_MAX;   /* a UNIX path's length when it may hold NULs (an abstract name), else strlen */
     if (sa->sa_family == AF_INET || sa->sa_family == AF_INET6) {
         fam = sa->sa_family == AF_INET ? "AF_INET" : "AF_INET6";
         /* a caller-supplied sockaddr String may be shorter than the struct
@@ -51,10 +52,12 @@ static RESULT korb_sock_addr_ary(CTX *c, korb_value *slots, const struct sockadd
         if ((size_t)len > off) {
             size_t avail = (size_t)len - off;
             if (avail > sizeof un->sun_path) avail = sizeof un->sun_path;
-            size_t plen = strnlen(un->sun_path, avail);
+            /* rsock_unixpath_len: an abstract name (leading NUL) is every byte addrlen covers */
+            size_t plen = (un->sun_path[0] == '\0' && avail > 1) ? avail : strnlen(un->sun_path, avail);
             if (plen >= sizeof host) plen = sizeof host - 1;
             memcpy(host, un->sun_path, plen);
             host[plen] = '\0';
+            hlen = plen;
         }
     }
     slots[0] = UNWRAP(korb_ary_new(c, slots, 4));
@@ -62,9 +65,10 @@ static RESULT korb_sock_addr_ary(CTX *c, korb_value *slots, const struct sockadd
     slots[1] = UNWRAP(korb_str_new(c, slots + 1, fam, (uint32_t)strlen(fam)));
     CHECK(korb_ary_push_val(c, slots + 2, ar, slots[1]));
     CHECK(korb_ary_push_val(c, slots + 2, ar, LONG2FIX(port)));
-    slots[1] = UNWRAP(korb_str_new(c, slots + 1, host, (uint32_t)strlen(host)));
+    const uint32_t hn = (uint32_t)(hlen != SIZE_MAX ? hlen : strlen(host));
+    slots[1] = UNWRAP(korb_str_new(c, slots + 1, host, hn));
     CHECK(korb_ary_push_val(c, slots + 2, ar, slots[1]));
-    slots[1] = UNWRAP(korb_str_new(c, slots + 1, host, (uint32_t)strlen(host)));
+    slots[1] = UNWRAP(korb_str_new(c, slots + 1, host, hn));
     CHECK(korb_ary_push_val(c, slots + 2, ar, slots[1]));
     return RESULT_OK(KORB_REF_GET(ar));
 }
@@ -89,7 +93,11 @@ static int korb_sock_fill_addr_s(int family, const char *host, const char *serv,
             *len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + m);
             return 0;
         }
-        snprintf(un->sun_path, sizeof un->sun_path, "%s", host ? host : "");
+        if (!host || host[0] == '\0') {                  /* rsock_unix_sockaddr_len: "" is autobind, the family alone */
+            *len = (socklen_t)sizeof(sa_family_t);
+            return 0;
+        }
+        snprintf(un->sun_path, sizeof un->sun_path, "%s", host);
         *len = (socklen_t)sizeof(struct sockaddr_un);
         return 0;
     }

@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: Linux の抽象名の UNIX ソケット
+
+(1) builtins/socket.c の korb_sock_addr_ary は sun_path を strnlen で切っていたので、先頭が NUL の抽象名が "" になっていた（UNIXServer.new("\0foo").path・addr・local_address）。先頭が NUL なら addrlen の分の全バイトを名前にする（rsock_unixpath_len）。(2) korb_sock_fill_addr_s の AF_UNIX は "" でも struct 全体の長さで、Socket.sockaddr_un("") が 110 バイト・bind しても autobind にならなかった。rsock_unix_sockaddr_len と同じく "" は sa_family だけ（2 バイト）。(3) Socket.unix_server_socket は抽象名でも File.exist? / unlink を呼んで NUL で ArgumentError。CRuby の lib/socket.rb と同じく抽象名（"" と "\0…"）は飛ばし、ファイルは lstat して自分のソケットだけ消す。test_unix 8F6E → 5F5E（test_addrinfo / basicsocket / udp / tcp は悪化なし）。t/hand/unix_abstract_name_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: Psych::Emitter の引数の型
 
 lib/ruby/psych/koruby_ext.rb の Psych::Emitter（koruby の Ruby 版）に CRuby の psych_emitter.c と同じ検査を足した: start_document の version は Array で中身は NUM2INT（nil は TypeError）、tag_directives は真なら Array・各組は Array（2 未満は RuntimeError「tag tuple must be of length 2」）・名前と値は StringValue。scalar / start_sequence / start_mapping の style は NUM2INT（Symbol は TypeError）。test_emitter 3F → 0、test_document 1F → 0（psych の他のファイルは変わらず）。t/hand/psych_emitter_args_1124.rb（素・STRESS 64 / 7）。

@@ -1097,7 +1097,10 @@ class Socket < BasicSocket
 
   # A listening UNIX socket at `path`.
   def self.unix_server_socket(path, &blk)
-    File.unlink(path) if File.exist?(path) && File.socket?(path)
+    unless unix_socket_abstract_name?(path)               # a stale socket file of ours goes (CRuby's lib/socket.rb)
+      st = begin; File.lstat(path); rescue Errno::ENOENT; nil; end
+      File.unlink(path) if st&.socket? && st.owned?
+    end
     s = Socket.new(:UNIX, :STREAM)
     s.bind(Socket.pack_sockaddr_un(path))
     s.listen(Socket::SOMAXCONN)
@@ -1106,9 +1109,13 @@ class Socket < BasicSocket
       blk.call(s)
     ensure
       s.close unless s.closed?
-      File.unlink(path) rescue nil
+      File.unlink(path) rescue nil unless unix_socket_abstract_name?(path)
     end
   end
+
+  # Linux: "" (autobind) and "\0name" are not files
+  def self.unix_socket_abstract_name?(path) = path.empty? || path.start_with?("\0")
+  private_class_method :unix_socket_abstract_name?
 
   # Bound (not listening) UDP sockets for host/port.
   def self.udp_server_sockets(host_or_port, port = nil, &blk)
