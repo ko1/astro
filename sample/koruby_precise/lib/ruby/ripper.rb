@@ -271,6 +271,7 @@ class Ripper
     def visit_call_node(node)
       rc = node.receiver
       return __visit_call_do_block(node) if __call_do_block?(node)
+      return __visit_colon_const_brace(node) if __colon_const_brace?(node)
       return super unless node.name == :! && node.message == "not" && node.opening_loc.nil? &&
                           rc.is_a?(Prism::ParenthesesNode) && rc.body.nil? &&
                           rc.opening_loc.start_offset > node.message_loc.end_offset
@@ -279,6 +280,26 @@ class Ripper
       receiver = visit(rc)
       bounds(node.location)
       on_unary(:not, receiver)
+    end
+
+    # `a::C {}`: parse.y reduces a `::` call of a constant name with a brace block and no arguments as a
+    # command_call with nil arguments (primary_value tCOLON2 tCONSTANT brace_block)
+    private def __colon_const_brace?(node)
+      node.call_operator == "::" && node.opening_loc.nil? && node.arguments.nil? &&
+        node.block.is_a?(Prism::BlockNode) && node.block.opening == "{" && node.message&.match?(/\A[A-Z]/)
+    end
+
+    private def __visit_colon_const_brace(node)
+      receiver = visit(node.receiver)
+      bounds(node.call_operator_loc)
+      call_operator = visit_call_operator(node.call_operator)
+      bounds(node.message_loc)
+      message = visit_token(node.message, false)
+      bounds(node.block.opening_loc)
+      call = on_command_call(receiver, call_operator, message, nil)
+      block = visit(node.block)
+      bounds(node.block.location)
+      on_method_add_block(call, block)
     end
 
     # `m args do ... end` / `r.m(args) do ... end`: the forms below are the translator's, with the call's event

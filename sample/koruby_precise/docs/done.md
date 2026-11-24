@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: Ripper の `a::C {}` は command_call
+
+parse.y は `primary_value tCOLON2 tCONSTANT brace_block` を引数 nil の command_call にする。Prism の翻訳器は call。lib/ruby/ripper.rb の visit_call_node で、:: と大文字で始まる名前・括弧も引数も無い・波括弧のブロックの時だけ on_command_call(recv, op, name, nil) + on_method_add_block。`a::c {}`・`a.C {}`・`a::C() {}` は従来どおり call。test_sexp 1F → 0、test_parser_events / test_scanner_events は前後で同じ。t/hand/ripper_colon_const_brace_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: date の小数の日・小数の時の非推奨の警告、Date <=> Numeric の丸め
 
 新しい master の date（date_core.c check_date_fraction / date_zone_to_diff）: Date（DateTime でない）で日に小数を渡す（new / civil / jd / ordinal / commercial、Float・Rational の + / -、それを通る next_day / prev_day / step）と Warning[:deprecated] の時に「Date with fractional day is deprecated, use DateTime if you need a fractional day」、zone の文字列が小数の時（+00.5 / +05,25）だと「decimal hour in a zone offset is deprecated and will be ignored in a future version」（_parse・_strptime %z・DateTime.new の offset・new_offset）。lib/ruby/date.rb の __frac_new・__plus_fraction（Float / Rational の時だけ: 自前の Numeric は従来どおり TypeError）・zone_to_diff の小数の時の分岐から private の Date.__dep_warn（date.rb の外の最初のフレームの行）。Date#<=> の Numeric の答えは rb_cmpint と同じく -1 / 0 / 1 に（coerce した #<=> が 5 を返す: test__compare）。test/date の 8 本は全部通る（arith 2F・conv 2F・parse 2F → 0）、library/date・datetime の spec は前後で同じ。t/hand/date_fraction_deprecated_1124.rb（素・STRESS 64 / 7）。
