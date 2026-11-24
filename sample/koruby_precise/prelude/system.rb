@@ -1004,6 +1004,7 @@ class IO
       ev = ev.to_int if !ev.is_a?(Integer) && ev.respond_to?(:to_int)
       raise TypeError, "no implicit conversion of #{ev.class} into Integer" unless ev.is_a?(Integer)
       raise ArgumentError, "Events must be positive integer!" if ev <= 0
+      return READABLE if (ev & READABLE) != 0 && __read_pending?   # io_wait_event: buffered bytes are readable now
       r = __wait_events(__io_poll(ev, args[1]), ev)
       return r.zero? ? nil : r
     end
@@ -1027,6 +1028,7 @@ class IO
       end
     end
     events = READABLE if events.zero?
+    return true if (events & READABLE) != 0 && __read_pending?   # the legacy form answers true for buffered bytes (CRuby)
     __wait_events(__io_poll(events, timeout), events).zero? ? nil : self
   end
   # io/wait: priority (POLLPRI) data ready → self, else nil after the timeout

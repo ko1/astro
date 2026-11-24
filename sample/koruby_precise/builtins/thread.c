@@ -2219,11 +2219,17 @@ korb_m_io_wait_ev(CTX *c, korb_value *slots, korb_ref self, korb_slice a, short 
     if (UNLIKELY(wfd < 0)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
     double tmo = -1.0;
     if (KORB_SLICE_LEN(a) >= 1) CHECK(korb_thread_tmo_arg(c, slots, KORB_SLICE_GET(a, 0), &tmo));
+    if (ev == POLLIN && korb_io_read_pending_p(c, KORB_REF_GET(self))) return RESULT_OK(KORB_TRUE);   /* io_wait_readable: rb_io_read_pending */
     struct pollfd p; p.fd = wfd; p.events = ev; p.revents = 0;
     ssize_t ready = 0;
     CHECK(korb_blop_poll_wait(c, slots, &p, 1, tmo, &ready));
     return RESULT_OK(ready ? KORB_REF_GET(self) : KORB_NIL);
 }
+
+/* IO#__read_pending? — bytes already read ahead into the buffer (CRuby's rb_io_read_pending) */
+static RESULT
+korb_m_io_read_pending(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
+{ (void)slots; (void)a; return RESULT_OK(korb_io_read_pending_p(c, KORB_REF_GET(self)) ? KORB_TRUE : KORB_FALSE); }
 
 static RESULT
 korb_m_io_wait_readable(CTX *c, korb_value *slots, korb_ref self, korb_slice a)

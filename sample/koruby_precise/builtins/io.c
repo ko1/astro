@@ -202,6 +202,10 @@ static KorbIORep *korb_io_rep(CTX *c, korb_value self) {
     if (idx < 0 || (uint32_t)idx >= c->vm->io_cnt) return NULL;
     return c->vm->io_reps[idx];
 }
+static bool korb_io_read_pending_p(CTX *c, korb_value self) {
+    const KorbIORep *const rep = korb_io_rep(c, self);
+    return rep != NULL && rep->rpos < rep->rlen;
+}
 /* Fill a caller-supplied read buffer.  CRuby's read/readpartial/sysread keep the
  * buffer's own encoding (only its bytes are replaced), while String#replace
  * adopts the source's — so put it back. */
@@ -4143,7 +4147,8 @@ void korb_init_io(CTX *c, korb_value *slots) {
     IOM("close_on_exec=", close_on_exec_set, 1);
     IOM("wait_readable", wait_readable, -1);   /* POLL blop (builtins/thread.c) */
     IOM("wait_writable", wait_writable, -1);
-    IOM("__io_poll", poll_raw, -1);            /* 汎用 events poll (IO#wait 用) */
+    IOM("__io_poll", poll_raw, -1);
+    IOM("__read_pending?", read_pending, 0);   /* io/wait's IO#wait: buffered bytes are ready */            /* 汎用 events poll (IO#wait 用) */
     korb_const_define_owned(c, korb_intern_lit(vm, "SEEK_SET", 8),  LONG2FIX(SEEK_SET), io_cls);
     korb_const_define_owned(c, korb_intern_lit(vm, "SEEK_CUR", 8),  LONG2FIX(SEEK_CUR), io_cls);
     korb_const_define_owned(c, korb_intern_lit(vm, "SEEK_END", 8),  LONG2FIX(SEEK_END), io_cls);

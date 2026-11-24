@@ -18169,6 +18169,7 @@ static RESULT korb_m_io_wait_readable(CTX *c, korb_value *slots, korb_ref self, 
 static RESULT korb_m_io_wait_writable(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
 static RESULT korb_m_io_s_select(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
 static RESULT korb_m_io_poll_raw(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
+static RESULT korb_m_io_read_pending(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
 /* park the current green thread until `fd` is ready (thread.c, included later) */
 static RESULT korb_blop_poll_wait(CTX *c, korb_value *slots, struct pollfd *fds, nfds_t nfds,
                                   double timeout_sec, ssize_t *out_ready);
