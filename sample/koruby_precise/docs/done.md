@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: rlimit の Bignum は RangeError
+
+spawn / system の rlimit_*（builtins/process.c）と Process.setrlimit（__setrlimit）は Bignum の値を TypeError「no implicit conversion into Integer」にしていた。CRuby は NUM2RLIM で RangeError「bignum too big to convert into 'unsigned long'」（test_process の test_execopts_rlimit_out_of_range）。t/hand/rlimit_bignum_range_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: 利用者の演算子メソッドの中で call した Proc の break（演算子の送りの link の距離）
 
 `def read_body(&block) = (Adapter.new(block) << s; …)` で、Adapter#<< の中の `@block.call` の break が LocalJumpError「break from proc-closure」（CRuby はブロックを受けた read_body から抜ける。net/http の test_get__break / test_chunked_break = `res.read_body { break }`）。break の判定（korb_proc_break_orphan → korb_frame_on_chain）は呼ばれた側の base[-3] の link から呼び出し元をたどる。演算子の node（node_shl / plus / minus / eq / neq …）のパース時の link の距離は node の cursor から測った KP_DEOPT 用だが、EXPERIMENT OPALL / OPEQIC の korb_op_send_ic・korb_op_entry_ic・node_eq の利用者の #== は link のセルを cursor の 1 つ上（slots[1]）に置いていたので、たどった先が 1 セルずれて呼び出し元を見失っていた（backtrace は別の手段でたどるので正しく見えていた）。積むときに距離を 1 足す（korb_op_link）。test/net/http/test_http 1F2E → 0。演算子の中の caller / backtrace は CRuby と同じのまま。t/hand/op_send_link_break_1124.rb（素・STRESS 64 / 7）。

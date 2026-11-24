@@ -647,6 +647,8 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
                 if (KORB_ARRAY_P(v) && (VAL2ARY(v)->len == 0 || VAL2ARY(v)->len > 2))
                     return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec rlimit option");
                 if (KORB_ARRAY_P(v)) { cv = korb_ary_ptr(VAL2ARY(v))[0]; mv = VAL2ARY(v)->len >= 2 ? korb_ary_ptr(VAL2ARY(v))[1] : cv; }
+                if (KORB_BIGNUM_P(cv) || KORB_BIGNUM_P(mv))       /* rlimit_resource_value → NUM2RLIM */
+                    return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
                 if (!FIXNUM_P(cv) || !FIXNUM_P(mv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
                 if (p->nrlim < sizeof p->rlim / sizeof p->rlim[0]) {
                     p->rlim[p->nrlim].res = res;
@@ -1829,6 +1831,8 @@ static RESULT korb_m_getrlimit(CTX *c, korb_value *slots, korb_ref self, korb_sl
 /* __setrlimit(resource, soft[, hard]) → nil */
 static RESULT korb_m_setrlimit(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
+    for (uint32_t i = 1; i < KORB_SLICE_LEN(a) && i < 3; i++)   /* NUM2RLIM */
+        if (KORB_BIGNUM_P(KORB_SLICE_GET(a, i))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
     if (!FIXNUM_P(KORB_SLICE_GET(a, 0)) || !FIXNUM_P(KORB_SLICE_GET(a, 1)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
     struct rlimit rl;
