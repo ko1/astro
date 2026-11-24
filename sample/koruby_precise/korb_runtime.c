@@ -20744,6 +20744,8 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         const struct korb_method *km = KORB_CLASS_P(start) ? korb_class_find_method(start, m->mid, &def_cls) : NULL;
         if (m->entry != NULL) km = m->entry;                      /* the pinned definition (a super_method's, not the override) */
         if (m->owner != KORB_NIL) def_cls = m->owner;             /* fixed owner (bound-from-unbound / super_method) */
+        if (!m->unbound && m->from_super && m->entry != NULL && KORB_CLASS_P(m->entry->owner))
+            def_cls = m->entry->owner;                            /* bound: the pinned definition's class (super_method.bind) */
         if (km != NULL && km->vis_clone && KORB_CLASS_P(km->owner))
             def_cls = km->owner;                                  /* a visibility copy (`private :foo` in a subclass) shows the original's */
         else if (km != NULL && km->orig_mid && km->orig_mid != km->mid && KORB_CLASS_P(km->super_owner))
@@ -20752,7 +20754,9 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         { const korb_value ro = korb_reflect_owner(c, def_cls, m->mid); if (ro != KORB_NIL) def_cls = ro; }   /* Integer(Comparable)#clamp */
         fprintf(fp, "#<%s: ", m->unbound ? "UnboundMethod" : "Method");
         const char *sharp = "#";
-        if (m->unbound || m->from_super) {               /* CRuby prints only the defining module */
+        /* UnboundMethod, or a bound one defined in a module: CRuby prints only the defining module; a bound one
+         * from a class shows the receiver's class and (Def) like any other (method_inspect: data->klass) */
+        if (m->unbound || (m->from_super && !(KORB_CLASS_P(def_cls) && !VAL2CLASS(def_cls)->is_module))) {
             const korb_value d = KORB_CLASS_P(def_cls) ? def_cls : start;
             const korb_value sc = KORB_CLASS_P(d) ? korb_own_singleton_class(c->vm, d) : KORB_NIL;
             const uint32_t imid = korb_intern_lit(c->vm, "inspect", 7);
