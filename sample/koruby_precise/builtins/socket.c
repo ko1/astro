@@ -523,7 +523,11 @@ static RESULT korb_m_sock_recv_fd(CTX *c, korb_value *slots, korb_ref self, korb
         memset(&msg, 0, sizeof msg);
         msg.msg_iov = &iov; msg.msg_iovlen = 1;
         msg.msg_control = cm.buf; msg.msg_controllen = sizeof cm.buf;
+#ifdef MSG_CMSG_CLOEXEC
+        const ssize_t n = recvmsg(fd, &msg, MSG_CMSG_CLOEXEC);   /* a received fd is close-on-exec (CRuby) */
+#else
         const ssize_t n = recvmsg(fd, &msg, 0);
+#endif
         if (n >= 0) break;
         if (errno == EINTR) continue;
         if (korb_io_would_block(errno)) {               /* park like the other reads do */

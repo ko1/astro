@@ -91,7 +91,13 @@ class BasicSocket < IO
   def getsockopt(level, optname)
     lv = Socket.__level_strict(level)
     nm = Socket.__optname(optname, lv)
-    Socket::Option.new(:INET, lv, nm, __sock_getopt_raw(fileno, lv, nm))
+    Socket::Option.new(__own_family, lv, nm, __sock_getopt_raw(fileno, lv, nm))
+  end
+
+  # rsock_getfamily: the socket's own family (getsockname), AF_UNSPEC when it has none
+  private def __own_family
+    f = (getsockname_ary[0] rescue nil)
+    f.is_a?(String) && Socket.const_defined?(f) ? Socket.const_get(f) : Socket::AF_UNSPEC
   end
 
   def shutdown(how = Socket::SHUT_RDWR)
@@ -441,7 +447,11 @@ class UNIXSocket < BasicSocket
   # Descriptor passing over SCM_RIGHTS.  #recv_io answers `klass.for_fd`, or the
   # raw Integer when klass is nil.
   def send_io(io)
-    __sock_send_fd(fileno, io.respond_to?(:fileno) ? io.fileno : io.to_int)
+    fd = if io.is_a?(IO) then io.fileno                  # unix_send_io: an IO or an Integer fd, nothing else
+         elsif io.is_a?(Integer) then io
+         else raise TypeError, "neither IO nor file descriptor"
+         end
+    __sock_send_fd(fileno, fd)
     nil
   end
 
@@ -669,6 +679,13 @@ class Socket < BasicSocket
         if @level == Socket::SOL_SOCKET && @optname == Socket::SO_LINGER && @data.bytesize >= 8
           on, secs = @data.unpack("ii")
           "#{on != 0 ? "on" : "off"} #{secs}sec"
+        elsif @level == Socket::SOL_SOCKET && @optname == Socket::SO_TYPE && @data.bytesize == 4   # inspect_socktype
+          t = @data.unpack1("i")
+          Option.__cname(t, %w[SOCK_]).then { |n| n ? "SOCK_#{n}" : t.to_s }
+        elsif defined?(Socket::SO_PEERCRED) && @level == Socket::SOL_SOCKET && @optname == Socket::SO_PEERCRED &&
+              @data.bytesize == 12                                                                   # inspect_peercred (struct ucred)
+          pid, uid, gid = @data.unpack("iII")
+          "pid=#{pid} euid=#{uid} egid=#{gid} (ucred)"
         elsif @data.bytesize == 4
           @data.unpack("i")[0].to_s
         else
