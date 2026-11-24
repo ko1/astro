@@ -1226,10 +1226,14 @@ class ARGFClass
   private :__inplace_close
 
   def __finish_current
-    @current.close if @current && !@current.equal?(STDIN) && !@current.closed?
+    @current.close if @current && !@current.equal?(STDIN) && !__generic_input? && !@current.closed?
     @advance = true
   end
   private :__finish_current
+
+  # ARGF_GENERIC_INPUT_P: reading a $stdin that is not an IO (a StringIO, a mock);
+  # the line readers then forward to its own method of the same name (argf_forward)
+  private def __generic_input? = @current.equal?($stdin) && !@current.is_a?(IO)
 
   # The IO to read from, skipping over files already at EOF; nil when the whole
   # stream is exhausted.
@@ -1240,6 +1244,7 @@ class ARGFClass
       if @current.nil? || @advance
         return nil unless __next_file
       end
+      return @current if __generic_input?
       return @current unless @current.closed? || (probe && @current.eof?)
       __finish_current
     end
@@ -1341,12 +1346,14 @@ class ARGFClass
       end
       @lineno += 1
       @file_lineno += 1
-      $. = equal?(::ARGF) ? @lineno : io.lineno   # another ARGF object leaves $. at its file's line (CRuby's IO#gets)
+      $. = equal?(::ARGF) || __generic_input? ? @lineno : io.lineno   # another ARGF object leaves $. at its file's line (CRuby's IO#gets)
       return line
     end
   end
 
   def readline(*args, **kw)
+    io = __stream
+    return io.readline(*args, **kw) if io && __generic_input?   # ARGF_FORWARD: the count stays
     line = gets(*args, **kw)
     raise EOFError, "end of file reached" if line.nil?
     line
@@ -1361,7 +1368,16 @@ class ARGFClass
   def each_line(*args, **kw, &blk)
     return to_enum(:each_line, *args, **kw) unless blk
     __zero_limit_check(args, "each_line")
-    while (line = gets(*args, **kw))
+    loop do
+      io = __stream
+      break if io.nil?
+      if __generic_input?
+        io.each_line(*args, **kw) { |l| @lineno += 1; blk.call(l) }
+        __finish_current
+        next
+      end
+      line = gets(*args, **kw)
+      break if line.nil?
       blk.call(line)
     end
     self
@@ -1372,7 +1388,18 @@ class ARGFClass
   def readlines(*args, **kw)
     __zero_limit_check(args, "readlines")
     r = []
-    while (line = gets(*args, **kw))
+    loop do
+      io = __stream
+      break if io.nil?
+      if __generic_input?
+        ls = io.readlines(*args, **kw)
+        r.concat(ls)
+        @lineno += ls.size
+        __finish_current
+        next
+      end
+      line = gets(*args, **kw)
+      break if line.nil?
       r << line
     end
     r

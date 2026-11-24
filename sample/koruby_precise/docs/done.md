@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: IO でない $stdin を読む ARGF
+
+$stdin が IO でない（StringIO・自前のオブジェクト）とき、CRuby の ARGF（ARGF_GENERIC_INPUT_P）は gets / readline / readlines / each_line をその $stdin の同名メソッドへ渡し、closed? / eof? は聞かない。koruby の ARGFClass（prelude/system.rb）は __stream で closed? を呼んで NoMethodError だった。__generic_input?（@current が $stdin で IO でない）を足し、__stream はそのまま返し、each_line / readlines は相手の each_line / readlines を一度呼んで次へ、readline はそのまま渡す（行数は進めない: ARGF_FORWARD）、__finish_current は close しない、gets の $. は ARGF の数。core/argf 1F 5E → 0、test_argf は前後で同じ。t/hand/argf_generic_stdin_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: Struct.new / Data.define の inherited・ENV.replace の途中の例外
 
 (1) Struct.new / Data.define の作ったクラスで superclass.inherited(cls) が呼ばれていなかった（CRuby は rb_class_inherited）。members を設定し class 側の members などを定義した後、ブロックの前に korb_fire_inherited（4.1 はメンバをクラスに持つので inherited の中で k.members が使える）。core/class/inherited_spec 2 F → 0、core/struct / data は前後で同じ。t/hand/struct_data_inherited_1124.rb。(2) ENV.replace（prelude/system.rb）は全体を検査してから入れ替えていた。新しい spec は CRuby の env_replace どおり、組を検査しながら順に入れ、最後に言及の無い名前を消す（途中の例外の前の組は残り、削除は起きない）。言及済みの名前はバイト列で突き合わせる（key.b でも同じ変数）。core/env 1 F → 0、test_env は前後で同じ。t/hand/env_replace_partial_1124.rb。いずれも素・STRESS 64 / 7。
