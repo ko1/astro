@@ -38,6 +38,7 @@ struct kp_frame {
                                * name) → the invoke path saves and restores the caller's */
     bool uses_lastline;       /* … and `$_` (read / written, gets / readline): it is parked too */
     bool caller_backref;      /* `__caller_backref` in the body: like a C method, `$~` is the caller's (no own cell) */
+    uint32_t saved_cov_last;  /* the enclosing body's last coverage line (this body starts its own) */
     bool block_backref;       /* a block (or a frame between it and its method) touches `$~`:
                                * node_bref_block points the cell at the home method's */
     bool it_param;            /* `{ it * 2 }` — slot 0 is the implicit `it` (prism lists no name for it) */
@@ -164,6 +165,7 @@ struct kp_ctx {
     const uint32_t *seed_chain;
     uint32_t seed_chain_len;
     int32_t cov_fi;           /* Coverage: this source's entry in vm->cov_files, -1 = not measured */
+    uint32_t cov_last;        /* the last line given a coverage event in this body (CRuby's per-iseq last_line) */
     const pm_node_t *cov_blk; /* Coverage methods: the block literal transduce_block_parts is about to build */
     int cov_br_mute;          /* Coverage branches: > 0 inside a branch CRuby does not compile (a folded condition's dead side) */
     size_t ln_idx;            /* kp_line: the line offset index found last */
@@ -692,6 +694,7 @@ push_frame(struct kp_ctx *tc, const pm_constant_id_list_t *locals)
     f->blk_fwd_name = 0;
     f->block_backref = false;
     f->caller_backref = false;
+    f->saved_cov_last = tc->cov_last; tc->cov_last = 0;
     f->it_param = false;
     f->module_function_mode = false;
     f->method_mid = 0;
@@ -856,6 +859,7 @@ static uint32_t
 pop_frame(struct kp_ctx *tc)
 {
     struct kp_frame *f = tc->frame;
+    tc->cov_last = f->saved_cov_last;
     /* `{ it }`: prism lists no local for the implicit param, but the body binds
      * it at slot 0 — count it. */
     const uint32_t it_slot = kp_it_shift(f);
@@ -1249,12 +1253,21 @@ transduce_statements(struct kp_ctx *tc, const pm_statements_node_t *stmts)
     NODE *few[16];
     NODE **const ones = stmts->body.size <= 16 ? few : malloc(sizeof(NODE *) * stmts->body.size);
     if (!ones) abort();
-    uint32_t cov_last = 0, tr_last = 0;
+    uint32_t tr_last = 0;
     for (size_t i = 0; i < stmts->body.size; i++) {
         const pm_node_t *const st = stmts->body.nodes[i];
         const bool tr_line = tc->tr_ok && PM_NODE_FLAG_P(st, PM_NODE_FLAG_NEWLINE) && !PM_NODE_TYPE_P(st, PM_BEGIN_NODE);
         const uint32_t tr_ln = tr_line ? kp_line(tc, st) : 0;   /* before its insides move kp_line's cursor on */
         NODE *one;
+        /* Coverage: a statement starting a new line is a line event; a begin block is not one itself (its
+         * statements are).  Decided before its insides, which on the same line (a ternary's branches) then
+         * add none: CRuby's last_line is per body, not per statement list. */
+        uint32_t cov_ln = 0;
+        if (UNLIKELY(tc->cov_fi >= 0) && !PM_NODE_TYPE_P(st, PM_BEGIN_NODE) &&
+            !(i + 1 < stmts->body.size && kp_cov_void_literal(st))) {   /* a discarded literal compiles to nothing (CRuby) */
+            const uint32_t ln = kp_line(tc, st);
+            if (ln != tc->cov_last && korb_cov_mark_line(tc->c->vm, (uint32_t)tc->cov_fi, ln)) { cov_ln = ln; tc->cov_last = ln; }
+        }
         /* A `defined?(...)` whose value is discarded is not evaluated at all (prism warns) */
         if (i + 1 < stmts->body.size && PM_NODE_TYPE_P(st, PM_DEFINED_NODE)) {
             one = lit_nil(tc);
@@ -1264,16 +1277,7 @@ transduce_statements(struct kp_ctx *tc, const pm_statements_node_t *stmts)
             one = transduce(tc, st);
             tc->void_stmt = saved_void;
         }
-        /* Coverage: a statement starting a new line is a line event; a begin block is
-         * not one itself (its statements are) */
-        if (UNLIKELY(tc->cov_fi >= 0) && !PM_NODE_TYPE_P(st, PM_BEGIN_NODE) &&
-            !(i + 1 < stmts->body.size && kp_cov_void_literal(st))) {   /* a discarded literal compiles to nothing (CRuby) */
-            const uint32_t ln = kp_line(tc, st);
-            if (ln != cov_last && korb_cov_mark_line(tc->c->vm, (uint32_t)tc->cov_fi, ln)) {
-                cov_last = ln;
-                one = ALLOC_node_seq(tc->na, ALLOC_node_cov_line(tc->na, (uint32_t)tc->cov_fi, ln), one);
-            }
-        }
+        if (cov_ln != 0) one = ALLOC_node_seq(tc->na, ALLOC_node_cov_line(tc->na, (uint32_t)tc->cov_fi, cov_ln), one);
         if (tr_line && tr_ln != tr_last) { kp_trace_note(tc, one, KORB_TR_LINE, tr_ln); tr_last = tr_ln; }   /* one line event per line (CRuby) */
         ones[i] = one;
     }

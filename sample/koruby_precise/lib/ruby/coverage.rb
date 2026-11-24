@@ -41,6 +41,7 @@ module Coverage
 
   def self.resume
     raise RuntimeError, "coverage measurement is not set up yet" if @state == :idle
+    raise RuntimeError, "coverage measurement is already running" if @state == :running
     @state = :running
     __cov_set_state(2)
     nil

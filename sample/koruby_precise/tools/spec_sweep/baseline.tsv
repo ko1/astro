@@ -581,7 +581,7 @@ core/fiber/inspect_spec.rb	6	0	0	6
 core/fiber/kill_spec.rb	7	0	0	7
 core/fiber/new_spec.rb	5	0	0	5
 core/fiber/raise_spec.rb	58	0	0	58
-core/fiber/resume_spec.rb	19	0	1	18
+core/fiber/resume_spec.rb	19	0	0	19
 core/fiber/schedule_spec.rb	6	0	0	6
 core/fiber/scheduler_spec.rb	0	0	0	0
 core/fiber/set_scheduler_spec.rb	5	0	0	5
@@ -1479,7 +1479,7 @@ core/process/daemon_spec.rb	27	0	0	27
 core/process/detach_spec.rb	9	0	0	9
 core/process/egid_spec.rb	7	0	0	7
 core/process/euid_spec.rb	7	0	0	7
-core/process/exec_spec.rb	29	0	2	27
+core/process/exec_spec.rb	29	0	0	29
 core/process/exit_spec.rb	14	0	0	14
 core/process/fork_spec.rb	8	0	0	8
 core/process/getpgid_spec.rb	3	0	0	3
@@ -2394,16 +2394,16 @@ library/cgi/unescape_spec.rb	1	0	0	1
 library/coverage/line_stub_spec.rb	17	9	0	8
 library/coverage/peek_result_spec.rb	4	0	0	4
 library/coverage/result/branches_spec.rb	36	0	0	36
-library/coverage/result/lines_spec.rb	34	18	0	16
+library/coverage/result/lines_spec.rb	34	15	0	19
 library/coverage/result/methods_spec.rb	17	3	0	14
 library/coverage/result_spec.rb	29	0	0	29
-library/coverage/resume_spec.rb	7	2	0	5
+library/coverage/resume_spec.rb	7	0	0	7
 library/coverage/running_spec.rb	3	0	0	3
 library/coverage/setup_spec.rb	7	0	0	7
 library/coverage/start_spec.rb	14	0	0	14
 library/coverage/state_spec.rb	7	0	0	7
 library/coverage/supported_spec.rb	3	0	0	3
-library/coverage/suspend_spec.rb	8	1	0	7
+library/coverage/suspend_spec.rb	8	0	0	8
 library/csv/basicwriter/close_on_terminate_spec.rb	0	0	0	0
 library/csv/basicwriter/initialize_spec.rb	0	0	0	0
 library/csv/basicwriter/terminate_spec.rb	0	0	0	0
@@ -3306,7 +3306,7 @@ library/socket/socket/listen_spec.rb	7	0	0	7
 library/socket/socket/local_address_spec.rb	7	0	0	7
 library/socket/socket/pack_sockaddr_in_spec.rb	1	0	0	1
 library/socket/socket/pack_sockaddr_un_spec.rb	1	0	0	1
-library/socket/socket/pair_spec.rb	19	0	1	18
+library/socket/socket/pair_spec.rb	19	0	0	19
 library/socket/socket/recvfrom_nonblock_spec.rb	31	0	0	31
 library/socket/socket/recvfrom_spec.rb	25	0	0	25
 library/socket/socket/remote_address_spec.rb	14	0	0	14
@@ -3367,7 +3367,7 @@ library/socket/unixsocket/inspect_spec.rb	1	0	0	1
 library/socket/unixsocket/local_address_spec.rb	13	0	0	13
 library/socket/unixsocket/new_spec.rb	2	0	0	2
 library/socket/unixsocket/open_spec.rb	2	0	0	2
-library/socket/unixsocket/pair_spec.rb	10	0	1	9
+library/socket/unixsocket/pair_spec.rb	10	0	0	10
 library/socket/unixsocket/partially_closable_spec.rb	2	0	0	2
 library/socket/unixsocket/path_spec.rb	2	0	0	2
 library/socket/unixsocket/peeraddr_spec.rb	2	0	0	2

@@ -3,6 +3,18 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: 行の coverage の同じ行の重複・Coverage.resume の二重・Socket.pair の close の例外
+
+(1) parse.c transduce_statements の coverage の「直前の行」は文の並びごとのローカルで、三項演算子の枝（別の StatementsNode）が同じ行を 2 度数えた（`x < 0 ? :a : :b` が 1 回の呼び出しで 2）。CRuby は本体（iseq）ごとの last_line: kp_ctx.cov_last にして push_frame / pop_frame で退避・復元し、外側の文の行は中身より先に決める。(2) Coverage.resume は動いている間は RuntimeError「coverage measurement is already running」。library/coverage 33F → 27F、test_coverage 10F → 9F（残りは CRuby のコンパイラの最適化に沿った行の決め方: todo）。t/hand/coverage_ternary_resume_1124.rb（fixture は t/hand/cov_fixture/）。(3) Socket.pair / UNIXSocket.pair のブロック形は片方の #close の StandardError を無視してもう片方も閉じる（rsock_close_pair）。library/socket/socket/pair・unixsocket/pair 各 1E → 0。t/hand/socket_pair_close_error_1124.rb。いずれも素・STRESS 64 / 7。
+
+## 2026-11-24 に入れたもの: spawn の umask: の変換（NUM2UINT）
+
+builtins/process.c は umask: に fixnum しか受けず、他は TypeError だった。CRuby は rb_num2uint: Float は切り捨て、NaN / Inf は「float NaN out of range of integer」、long を超える Float は「float 1e+30 …」（%-.10g）、unsigned int の外は「integer N too big / too small to convert to 'unsigned int'」、2**64 以上は「bignum too big to convert into 'unsigned long'」、-2**63 未満は「bignum out of range of unsigned long」、#to_int を聞く。korb_spawn_num2uint。core/process/exec_spec 2E → 0、test_process は前後で同じ。t/hand/spawn_umask_range_1124.rb（素・STRESS 64 / 7）。
+
+## 2026-11-24 に入れたもの: transfer 中の fiber の resume の文面
+
+transfer で離れた fiber を resume すると、CRuby（fiber_resume_kw）は「attempt to resume a transferring fiber」。koruby は Fiber.yield 用の「attempt to yield on a not resumed fiber」を出していた（builtins/fiber.c）。core/fiber 1E → 0、test_fiber は前後で同じ。t/hand/fiber_resume_transferring_1124.rb。
+
 ## 2026-11-24 に入れたもの: BigDecimal と Float の比較・#precision_scale（bigdecimal 4.1.3）
 
 基準の CRuby が同梱する bigdecimal 4.1.3 に合わせた（koruby は lib/ruby/bigdecimal.rb の純 Ruby）。(1) 比較・演算の Float は BigDecimal(other.to_s) で全桁を使っていた: 4.1.3 の rb_float_convert_to_BigDecimal は最短の 10 進表現（dtoa mode 0）を 16 桁で切る。Kernel#BigDecimal(Float)（既にその切り方）に揃えた: BigDecimal("1.2345678901234567") <=> 1.2345678901234567 は 1。(2) BigDecimal#precision_scale = [precision, scale]。library/bigdecimal 2F 2E → 0。t/hand/bigdecimal_float_cmp_1124.rb（素・STRESS 64 / 7）。
