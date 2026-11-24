@@ -37,6 +37,7 @@ struct kp_frame {
     bool uses_backref;        /* the body can set `$~` (regexp literal / =~ / a matching method
                                * name) → the invoke path saves and restores the caller's */
     bool uses_lastline;       /* … and `$_` (read / written, gets / readline): it is parked too */
+    bool caller_backref;      /* `__caller_backref` in the body: like a C method, `$~` is the caller's (no own cell) */
     bool block_backref;       /* a block (or a frame between it and its method) touches `$~`:
                                * node_bref_block points the cell at the home method's */
     bool it_param;            /* `{ it * 2 }` — slot 0 is the implicit `it` (prism lists no name for it) */
@@ -690,6 +691,7 @@ push_frame(struct kp_ctx *tc, const pm_constant_id_list_t *locals)
     f->uses_lastline = false;
     f->blk_fwd_name = 0;
     f->block_backref = false;
+    f->caller_backref = false;
     f->it_param = false;
     f->module_function_mode = false;
     f->method_mid = 0;
@@ -740,7 +742,7 @@ push_frame(struct kp_ctx *tc, const pm_constant_id_list_t *locals)
 static void kp_note_backref(struct kp_ctx *tc) {
     struct kp_frame *mf = tc->frame;
     while (mf && mf->method_mid == 0 && !mf->dm_body && mf->prev) { mf->block_backref = true; mf = mf->prev; }
-    if (mf) mf->uses_backref = true;
+    if (mf && !mf->caller_backref) mf->uses_backref = true;
 }
 /* The same for `$_` (CRuby's other svar): the method frame also parks the caller's `$_`.  Not in the
  * prelude, whose gets stands for CRuby's C method and sets the caller's. */
@@ -2994,6 +2996,14 @@ kp_kwsplat_arg_p(const pm_node_t *const a)
 static NODE *
 transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
 {
+    /* `__caller_backref()` at the top of a def: like a C method, this method keeps no `$~` of its own, so the
+     * matching methods it calls set the caller's (lib/ruby/pathname_builtin.rb's sub — CRuby's path_sub is C) */
+    if (cn->arguments == NULL && cn->block == NULL && strcmp(kp_cid_cstr(tc, cn->name), "__caller_backref") == 0) {
+        struct kp_frame *mf = tc->frame;
+        while (mf && mf->method_mid == 0 && mf->prev) mf = mf->prev;
+        if (mf && mf->method_mid != 0) mf->caller_backref = true;
+        return ALLOC_node_lit(tc->na, KORB_NIL);
+    }
     uint32_t mid = kp_intern_cid(tc, cn->name);
     uint32_t line = kp_line(tc, (const pm_node_t *)cn);
     const pm_arguments_node_t *args = cn->arguments;

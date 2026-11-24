@@ -381,8 +381,8 @@ class Pathname
   end
 
   def sub(pattern, *rest, &block)
-    path = block ? @path.sub(pattern, *rest) { |*a| block.call(*a) } : @path.sub(pattern, *rest)
-    self.class.new(path)
+    __caller_backref()   # CRuby's path_sub is C: String#sub's $~ is the caller's, so the block sees it
+    self.class.new(@path.sub(pattern, *rest, &block))
   end
 
   # 't.tmp'.sub_ext('.txt') -> 't.txt';  'temp'.sub_ext('.txt') -> 'temp.txt'

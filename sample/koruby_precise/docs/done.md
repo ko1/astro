@@ -3,6 +3,18 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: Enumerable#grep / grep_v のブロックの $~
+
+`klass.new.grep(/(b.)/) { svars << $1 }` の $1 が nil（test_enum の test_ruby_svar）。CRuby の enum_grep は C で、ブロックがあるときの === は呼び出し元の $~ に書く。prelude の grep / grep_v に `__caller_backref()`（Pathname#sub と同じ印）を付けた。ブロックが無く素の Regexp のときは CRuby（rb_reg_match_p）と同じく $~ を変えない（match?）。test_enum 1F → 0。t/hand/enum_grep_backref_1124.rb（素・STRESS 64 / 7）。
+
+## 2026-11-24 に入れたもの: Date#step の比較・DateTime の細かい端数・offset の to_r・RFC3339 の区切りの警告
+
+lib/ruby/date.rb: (1) Date#step は向きを `by <=> 0` の rb_cmpint で決める（nil は ArgumentError「comparison of Object with 0 failed: comparator returned nil」、0 は同じ日を出し続ける。以前は zero? を呼んで NoMethodError / ArgumentError「step can't be 0」）、limit との比較も <=>。(2) DateTime + Rational は端数をナノ秒に丸めていた: そのまま @sf に持つ（to_time.subsec が CRuby と同じ）。(3) offset の Integer / Float / Rational 以外の Numeric は #to_r、Rational でなければ TypeError「wrong argument type X (expected Rational)」（以前は < -1 の比較で ArgumentError）。(4) Date._rfc3339 の日付と時刻の間が t / T / 空白以外の空白文字なら deprecated の警告を呼び出し元の行に出す（DateTime.rfc3339 から呼んでも利用者の行）。test/date は全ファイル 0F0E。t/hand/date_step_subsec_rfc3339_1124.rb（素・STRESS 64 / 7）。
+
+## 2026-11-24 に入れたもの: Pathname#sub のブロックの $~（`__caller_backref()`）
+
+`Pathname("abc.gif").sub(/\..*/) { $~ }` のブロックの $~ が nil（CRuby は MatchData、test_pathname の test_sub_matchdata）。CRuby の path_sub は C で、String#sub はブロックをそのまま受けて呼び出し元（ユーザ）のフレームの $~ に書く。koruby の lib/ruby/pathname_builtin.rb は Ruby で、sub を呼ぶメソッドは自分の $~ のセルを持つ（呼び出し元の $~ を退避して戻す）ので、ブロックが読む home の $~ に届かない。parse.c に `__caller_backref()`（def の本体に書く印。そのメソッドは $~ のセルを持たない = C のメソッドと同じ扱い。式としては nil）を足し、Pathname#sub に書いてブロックを包まずに渡す。test_pathname 1F → 0。t/hand/pathname_sub_backref_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: pp の再帰の印を C の inspect も見る
 
 `a = []; a << HasInspect.new(a)`（#inspect が中で a.inspect）の `PP.pp(a)` が `[<inspect:[<inspect:[...]>]>]`（CRuby は `[<inspect:[...]>]`）。CRuby の pp は Thread.current[:__recursive_key__][:inspect] に印を積み、C の Array#inspect（rb_exec_recursive）も同じ表を見る。koruby の C の inspect はオブジェクトの KORB_FL_JOIN_VISITING を見るので、pp.rb の push_inspect_key で Array / Hash にその印も立て（新しい組み込み `__inspect_mark(obj, on)`、自分が立てたときだけ表の値を :__koruby_marked にする）、pop_inspect_key と guard_inspect_key の後始末（pop されない最上位と sharing_detection の分）で外す。ふだんの inspect の費用は増えない。lib/ruby/pp.rb は CRuby のものに 3 か所 koruby の行を足した。test_pp 1F → 0F（残る 1E は RubyVM::AbstractSyntaxTree）。t/hand/pp_inspect_recursive_1124.rb（素・STRESS 64 / 7）。
