@@ -3,6 +3,14 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: 非 ASCII のクラス名と非 UTF-8 の ivar 名の inspect
+
+`class Inspectあ; def initialize = @い = 42; end` のオブジェクトに EUC-JP の名前の ivar を足すと inspect が CompatibilityError「US-ASCII and UTF-8」（CRuby は名前を UTF-8 に変換して「#<Inspectあ:… @い=42, @う=6>」、test_object の test_inspect）。builtins/set.c の korb_obj_inspect_negotiated が「#<クラス名:0x…」の先頭を常に US-ASCII にしていたので、非 ASCII のクラス名だと次の UTF-8 の連結で衝突していた。先頭に非 ASCII があれば UTF-8 にする。test_object 2F1E → 2F0E。t/hand/obj_inspect_nonascii_class_1124.rb（素・STRESS 64 / 7）。
+
+## 2026-11-24 に入れたもの: defined?(recv.m) が refinement を見る
+
+`using` の後の `defined?(x.pub)`（pub は有効な refinement の公開メソッド）が nil（CRuby は "method"、test_defined の test_defined_refined_call_with_using）。korb_defined_call_p は korb_responds_to_public（素のメソッド表）だけを見ていた。有効な refinement があるとき（vm->refinements_active）は先に korb_refined_find で引き、公開なら "method"。レシーバ無しの defined?(m) は前から見ていた。test_defined 1F → 0（test_refinement は変わらず）。t/hand/defined_refined_call_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: 成分が利用者の Numeric の Complex・Rational#== の相手への委譲
 
 test_complexrational の SimpleRat（Numeric の子）: (1) Complex 同士の == は成分を C の値の比較で見ていた。CRuby の f_eqeq_p と同じく、両方が組み込みの数（Integer / Float / Rational）のときだけ C で、それ以外は成分の #== を呼ぶ（Complex#== と、`a == b` / `a != b` の node_eq / node_neq の冷えた経路: korb_cpx_user_parts_p）。(2) Complex#** の極形式は成分を korb_num_to_d だけで Float にしていて TypeError「non-numeric components」: 利用者の Numeric は #to_f で（f_to_f）。(3) Rational#==（send で呼ばれる C の korb_m_rat_eq）は組み込みの数以外と Complex なら `other == self` を返す（nurat_eqeq_p。以前は false、`Rational(1,2).send(:==, Complex(1/2r, 0))` も false だった）。test_complexrational 1F → 0、complex / float / rational / integer の spec 1187 例は 0F。t/hand/complex_user_numeric_1124.rb（素・STRESS 64 / 7）。

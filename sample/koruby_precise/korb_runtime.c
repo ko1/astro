@@ -11875,6 +11875,11 @@ bool
 korb_defined_call_p(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off)
 {
     const korb_value recv = slots[0];
+    if (UNLIKELY(c->vm->refinements_active)) {   /* a refinement active here decides first (vm_defined: rb_callable_method_entry_with_refinements) */
+        const korb_value rs = korb_dispatch_class(c, recv);
+        const struct korb_method *const rm = KORB_CLASS_P(rs) ? korb_refined_find(c, rs, mid, NULL) : NULL;
+        if (rm != NULL && rm->kind != KORB_METHOD_UNDEF && rm->visibility == 0) return true;
+    }
     if (korb_responds_to_public(c, recv, mid)) return true;
     const korb_value start = korb_dispatch_class(c, recv);
     if (KORB_CLASS_P(start)) {
