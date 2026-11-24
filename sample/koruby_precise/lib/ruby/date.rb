@@ -436,8 +436,10 @@ class Date
     total = day_fraction + fr
     carry = total.floor
     rest = total - carry
-    ns = (rest * 86400 * 1_000_000_000).round
+    ns = rest * 86400 * 1_000_000_000              # exact: a Rational step keeps its sub-nanosecond part (CRuby)
+    ns = ns.to_i if ns.is_a?(Rational) && ns.denominator == 1
     df, sf = ns.divmod(1_000_000_000)
+    df = df.to_i
     self.class.__new!(@jd + carry, df, sf, @of, @sg)
   end
 
@@ -492,22 +494,33 @@ class Date
     self
   end
 
+  # d_lite_step: the direction is rb_cmpint(by <=> 0); a zero step yields self forever (CRuby)
   def step(limit, by = 1, &block)
     return to_enum(:step, limit, by) unless block
-    raise ArgumentError, "step can't be 0" if by.zero?
+    dir = __cmpint(by <=> 0, by, 0)
     d = self
-    if by > 0
-      while d <= limit
+    if dir == 0
+      loop { block.call(d) }
+    elsif dir > 0
+      while __cmpint(d <=> limit, d, limit) <= 0
         block.call(d)
         d += by
       end
     else
-      while d >= limit
+      while __cmpint(d <=> limit, d, limit) >= 0
         block.call(d)
         d += by
       end
     end
     self
+  end
+
+  private def __cmpint(c, a, b)   # rb_cmpint
+    raise ArgumentError, "comparison of #{a.class} with #{b.inspect} failed: comparator returned nil" if c.nil?
+    return c <=> 0 if c.is_a?(Integer)
+    return 1 if c > 0
+    return -1 if c < 0
+    0
   end
 
   # ---- comparison --------------------------------------------------------
@@ -1953,6 +1966,11 @@ class Date
     def _rfc3339(str)
       h = {}
       if (s = PAT_RFC3339.match(str))
+        unless "tT ".include?(str[s.end(3)])      # rfc3339_cb: rb_category_warn(DEPRECATED) at the caller's line
+          up = (caller_locations(1).index { |l| !l.path.end_with?("/date.rb") } || -1) + 1   # uplevel 0 is this line
+          warn("Invalid RFC3339 date time separator provided, this will raise an error in a future version.",
+               uplevel: up, category: :deprecated)
+        end
         h[:year] = s[1].to_i
         h[:mon] = s[2].to_i
         h[:mday] = s[3].to_i
@@ -2810,6 +2828,11 @@ class DateTime < Date
       sec = __zone_to_offset(of)
       return sec if sec.is_a?(Integer) && sec.abs < 86400
     when Numeric
+      unless of.is_a?(Integer) || of.is_a?(Float) || of.is_a?(Rational)   # offset_to_sec: other Numerics go through #to_r
+        r = of.to_r
+        raise TypeError, "wrong argument type #{of.class} (expected Rational)" unless r.is_a?(Rational)
+        of = r
+      end
       return (of * 86400).round unless of < -1 || of > 1
     else return 0
     end
