@@ -1624,6 +1624,7 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
     /* A Time built from a timezone object names itself through #abbr (a String
      * zone is its own name); %Z prints that instead of libc's abbreviation. */
     char zbuf[64]; bool has_zname = false;
+    uint32_t res_enc = KORB_STR_ENC(KORB_SLICE_GET(a, 0));   /* the result is in the format's encoding */
     slots[0] = korb_ivar_get(c, KORB_REF_GET(self), korb_time_tz_sym(c->vm));
     if (slots[0] != KORB_NIL) {
         if (!KORB_STRING_P(slots[0])) {
@@ -1634,6 +1635,20 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
                 if (UNLIKELY(zr.state != KORB_NORMAL)) return zr;
                 slots[0] = zr.value;
             } else slots[0] = KORB_NIL;
+        }
+        if (KORB_STRING_P(slots[0]) && !korb_str_ascii_only_p(c->vm, slots[0]) &&
+            KORB_STR_ENC(slots[0]) != KORB_STR_ENC(KORB_SLICE_GET(a, 0))) {
+            /* rb_strftime: an ASCII-only format takes a non-ASCII zone name's encoding, any other format gets the
+             * name transcoded into its own */
+            if (korb_str_ascii_only_p(c->vm, KORB_SLICE_GET(a, 0))) res_enc = KORB_STR_ENC(slots[0]);
+            else {
+                const char *const en = korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_SLICE_GET(a, 0)));
+                slots[1] = slots[0];
+                slots[2] = UNWRAP(korb_str_new(c, slots + 2, en, (uint32_t)strlen(en)));
+                const RESULT er = korb_send(c, slots + 3, korb_intern_lit(c->vm, "encode", 6), 0, 1);
+                if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+                slots[0] = er.value;
+            }
         }
         if (KORB_STRING_P(slots[0])) {
             uint32_t zl = VAL2STR(slots[0])->len;
@@ -1846,6 +1861,7 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
     free(efmt);
     RESULT r = korb_str_new(c, slots, out, (uint32_t)n);
     free(out);
+    if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, res_enc);
     return r;
 }
 /* asctime / ctime → the fixed C-locale "Www Mmm dd hh:mm:ss yyyy" form (day
