@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: Fiber scheduler の無い経路を fast path に・Method#inspect の B(A)#f
+
+(1) user（11/24）「fiber scheduler はあんまり推奨したくない機能なので、ないほうを fastpass にしてください」。c5bb56a74 の accept は EAGAIN ごとに Ruby で Fiber.current_scheduler（→ blocking?）を呼んでいた。__sock_accept（builtins/socket.c）が EAGAIN のとき、non-blocking fiber の中なら false、それ以外は従来どおり nil を返し、Ruby 側は false の時だけ __accept_wait_nb で scheduler を見る（scheduler なしは c5bb56a74 以前と同じ wait_readable 直行）。korb_io_park は scheduler の処理を noinline / cold の korb_io_park_sched に出し、本体に残るのは running_fiber の検査 1 回。(2) 新しい master（proc.c method_super_method の mklass = CLASS_OF(recv)）で bound な Method#super_method の inspect が「B(A)#f」になった。koruby は from_super の Method を定義元だけで出していた: 定義元が class なら受け手のクラスと (定義元) を出す（定義元が module なら従来どおり module だけ）。bind した Method（A.instance_method(:f).bind(B.new) は CRuby も e4e11a7 から「B(A)#f」）と super_method.bind の定義元の取り違え（「B#f」）も同時に直った。t/hand/method_inspect_super_class_line.rb が一致。#inspect を出す hand test 57 本・test_method・core/method・core/unboundmethod は前後で同じ。
+
 ## 2026-11-24 に入れたもの: 埋め込みで始まる文字列は source encoding から（CRuby Bug #22519）
 
 新しい master（7a07e456e4「Fix up interpolation in prism compiler」）は、文字列が埋め込みで始まるとき source encoding の空文字列を先頭に置いて concatstrings する（それまでは最初の部分の encoding で始めた）。"#{us_ascii}#{1}" は UTF-8、"#{sjis_ascii}#{1}" も UTF-8 になる。正規表現は埋め込みだけのときに限る（従来どおり）。koruby: parse.c の build_dstr_enc_n が先頭の段（node_dstr_concat の owned >= 2）に KORB_DSTR_SEEDED を立て、korb_str_interp_add はその段で seed（acc の空文字列）と rb_enc_compatible の規則で encoding を決める（部分が空か、seed が ASCII 互換で部分が ASCII だけなら seed、それ以外は部分の encoding）。容量の見積もりはそのまま。hand test の dstr_append_in_place・dstr_encoding_first_part・erubi_template_paths_1114・m17n_compat_1018 が一致（素・STRESS 64 / 7）。test_m17n / m17n_comb / symbol / compile_prism と language/string・regexp・symbol、core/string/encoding の spec は前後で同じ。

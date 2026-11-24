@@ -310,7 +310,8 @@ static RESULT korb_m_sock_accept(CTX *c, korb_value *slots, korb_ref self, korb_
     memset(&ss, 0, sizeof ss);
     const int nfd = accept(fd, (struct sockaddr *)&ss, &len);
     if (nfd < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return RESULT_OK(KORB_NIL);
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)   /* false: a non-blocking fiber, which may have a scheduler */
+            return RESULT_OK(UNLIKELY(c->vm->running_fiber != NULL && !c->vm->running_fiber->blocking) ? KORB_FALSE : KORB_NIL);
         return korb_raise_errno(c, slots, errno, "accept", "");
     }
     (void)fcntl(nfd, F_SETFD, FD_CLOEXEC);

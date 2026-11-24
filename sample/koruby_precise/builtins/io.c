@@ -312,17 +312,24 @@ korb_raise_io_timeout(CTX *c, korb_value *slots, const char *msg)
         korb_exc_class_set(c, VAL2EXC(r.value), slots[0]);
     return r;
 }
+/* A non-blocking fiber's park: scheduler.io_wait when one is set (rb_io_wait); false = none, poll as usual */
+static __attribute__((noinline, cold)) RESULT
+korb_io_park_sched(CTX *c, korb_value *slots, const KorbIORep *const rep, short events, bool *const done) {
+    slots[1] = UNWRAP(korb_fiber_current_scheduler(c, slots + 2));
+    if (slots[1] == KORB_NIL) return RESULT_OK(KORB_NIL);
+    *done = true;
+    slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "IO", 2));
+    slots[2] = LONG2FIX(rep->fd);
+    slots[3] = LONG2FIX(events == POLLOUT ? 4 : 1);   /* IO::WRITABLE / IO::READABLE */
+    slots[4] = KORB_NIL;
+    if (rep->has_timeout) slots[4] = UNWRAP(korb_float_new(c, slots + 5, rep->timeout_s));
+    return korb_send(c, slots + 5, korb_intern_lit(c->vm, "__sched_park", 12), 0, 4);
+}
 static RESULT korb_io_park(CTX *c, korb_value *slots, const KorbIORep *const rep, short events) {
-    if (UNLIKELY(c->vm->running_fiber != NULL && !c->vm->running_fiber->blocking)) {   /* rb_io_wait → scheduler.io_wait */
-        slots[1] = UNWRAP(korb_fiber_current_scheduler(c, slots + 2));
-        if (slots[1] != KORB_NIL) {
-            slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "IO", 2));
-            slots[2] = LONG2FIX(rep->fd);
-            slots[3] = LONG2FIX(events == POLLOUT ? 4 : 1);   /* IO::WRITABLE / IO::READABLE */
-            slots[4] = KORB_NIL;
-            if (rep->has_timeout) slots[4] = UNWRAP(korb_float_new(c, slots + 5, rep->timeout_s));
-            return korb_send(c, slots + 5, korb_intern_lit(c->vm, "__sched_park", 12), 0, 4);
-        }
+    if (UNLIKELY(c->vm->running_fiber != NULL && !c->vm->running_fiber->blocking)) {
+        bool done = false;
+        const RESULT sr = korb_io_park_sched(c, slots, rep, events, &done);
+        if (done || sr.state != KORB_NORMAL) return sr;
     }
     struct pollfd pf; pf.fd = rep->fd; pf.events = events; pf.revents = 0;
     ssize_t ready = 0;

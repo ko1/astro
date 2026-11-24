@@ -9,9 +9,9 @@
 class SocketError < StandardError; end
 
 class BasicSocket < IO
-  # rb_io_maybe_wait_readable(EAGAIN, io, nil) in rsock_s_accept: a non-blocking fiber waits in
-  # scheduler.io_wait (false → IO::TimeoutError, nil → the accept(2) error itself)
-  private def __accept_wait
+  # __sock_accept gave false: a non-blocking fiber.  rb_io_maybe_wait_readable(EAGAIN, io, nil) in
+  # rsock_s_accept waits in scheduler.io_wait (false → IO::TimeoutError, nil → the accept(2) error itself)
+  private def __accept_wait_nb
     if (sched = Fiber.current_scheduler)
       r = sched.io_wait(self, IO::READABLE, nil)
       raise IO::TimeoutError, "Timed out waiting for IO to become readable!" if r == false
@@ -420,7 +420,7 @@ class TCPServer < TCPSocket
         nfd, _addr = pair
         return TCPSocket.for_fd(nfd)
       end
-      __accept_wait
+      pair == false ? __accept_wait_nb : wait_readable
     end
   end
 
@@ -439,7 +439,7 @@ class TCPServer < TCPSocket
     loop do
       pair = __sock_accept(fileno)
       return pair[0] if pair
-      __accept_wait
+      pair == false ? __accept_wait_nb : wait_readable
     end
   end
 
@@ -553,7 +553,7 @@ class UNIXServer < UNIXSocket
         nfd, _addr = pair
         return UNIXSocket.for_fd(nfd)
       end
-      __accept_wait
+      pair == false ? __accept_wait_nb : wait_readable
     end
   end
 
@@ -572,7 +572,7 @@ class UNIXServer < UNIXSocket
     loop do
       pair = __sock_accept(fileno)
       return pair[0] if pair
-      __accept_wait
+      pair == false ? __accept_wait_nb : wait_readable
     end
   end
 
@@ -942,7 +942,7 @@ class Socket < BasicSocket
         nfd, addr = pair
         return [Socket.for_fd(nfd), Addrinfo.__from_ary(addr)]
       end
-      __accept_wait
+      pair == false ? __accept_wait_nb : wait_readable
     end
   end
 
@@ -954,7 +954,7 @@ class Socket < BasicSocket
         nfd, addr = pair
         return [nfd, Addrinfo.__from_ary(addr)]
       end
-      __accept_wait
+      pair == false ? __accept_wait_nb : wait_readable
     end
   end
 
