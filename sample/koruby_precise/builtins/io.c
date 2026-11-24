@@ -41,6 +41,8 @@ typedef struct KorbIORep {
     char    *path;                   /* NUL-terminated copy of the opened path, NULL if unnamed (errno messages) */
     char    *rbuf; uint32_t rpos, rlen, rcapa;   /* read-ahead: live bytes are [rpos, rlen) */
     uint32_t cvt;                    /* univ: rbuf[..cvt) is already newline-converted */
+    char    *uraw; uint32_t uraw_len, uraw_capa, uraw_out;   /* univ: the raw bytes rbuf[0..uraw_out) was converted from (binmode puts back the unread rest) */
+    uint8_t  uraw_skip;              /* the nl_skip that conversion started with */
     char    *wbuf; uint32_t wlen, wcapa;         /* write-behind: wlen bytes pending */
     struct korb_io_rconv *rconv;     /* ext→int on read: rbuf then holds converted text (CRuby's cbuf); NULL = none */
     uint8_t  popen_duplex;           /* an "r+" IO.popen over a socketpair: the child closing with input unread is EOF, not ECONNRESET */
@@ -578,7 +580,16 @@ static __attribute__((noinline)) uint32_t korb_io_fill_text_p(CTX *c, korb_value
         if (avail == 0 || rep->cvt >= rep->rlen) return avail;
         const uint32_t from = rep->cvt > rep->rpos ? rep->cvt : rep->rpos;
         uint8_t skip = (from == 0) ? rep->nl_skip : 0;
+        rep->uraw_len = 0;                                /* a fresh chunk keeps its raw form for #binmode */
+        if (from == 0) {
+            if (rep->rlen > rep->uraw_capa) {
+                char *const nb = realloc(rep->uraw, rep->rlen);
+                if (nb) { rep->uraw = nb; rep->uraw_capa = rep->rlen; }
+            }
+            if (rep->rlen <= rep->uraw_capa) { memcpy(rep->uraw, rep->rbuf, rep->rlen); rep->uraw_len = rep->rlen; rep->uraw_skip = skip; }
+        }
         const uint32_t n = korb_univ_nl_inplace(rep->rbuf + from, rep->rlen - from, &skip);
+        rep->uraw_out = from == 0 ? n : 0;
         rep->nl_skip = skip;
         rep->rlen = from + n;
         rep->cvt = rep->rlen;
@@ -830,6 +841,7 @@ static int korb_io_close_rep_fd(struct korb_vm *const vm, KorbIORep *const rep, 
     }
     rep->fd = -1;
     free(rep->rbuf); rep->rbuf = NULL; rep->rcapa = rep->rpos = rep->rlen = 0;
+    free(rep->uraw); rep->uraw = NULL; rep->uraw_len = rep->uraw_capa = rep->uraw_out = 0;
     free(rep->wbuf); rep->wbuf = NULL; rep->wcapa = rep->wlen = 0;
     korb_io_rconv_free(rep);
     rep->eof = 0;
@@ -3031,13 +3043,40 @@ static RESULT korb_m_io_dup(CTX *c, korb_value *slots, korb_ref self, korb_slice
     return RESULT_OK(slots[0]);
 }
 
+/* Put the unread part of a universal-newline chunk back in its raw form: replay the conversion over the saved
+ * raw bytes up to what was read (CRuby's binmode leaves the rest of the read buffer unconverted). */
+static void korb_io_unconvert_rest(KorbIORep *const rep) {
+    if (rep->rconv || rep->uraw_len == 0 || rep->cvt != rep->uraw_out || rep->rpos >= rep->cvt) return;
+    uint32_t i = 0, o = 0;
+    if (rep->uraw_skip && rep->uraw_len > 0 && rep->uraw[0] == '\n') i = 1;
+    while (i < rep->uraw_len && o < rep->rpos) {
+        if (rep->uraw[i] == '\r' && i + 1 < rep->uraw_len && rep->uraw[i + 1] == '\n') i += 2; else i++;
+        o++;
+    }
+    const uint32_t raw_rest = rep->uraw_len - i, tail = rep->rlen - rep->cvt;   /* tail: bytes past cvt are raw already */
+    char *const nb = malloc((size_t)raw_rest + tail + 1);
+    if (!nb) return;
+    memcpy(nb, rep->uraw + i, raw_rest);
+    memcpy(nb + raw_rest, rep->rbuf + rep->cvt, tail);
+    if (raw_rest + tail > rep->rcapa) {
+        char *const g = realloc(rep->rbuf, (size_t)raw_rest + tail);
+        if (!g) { free(nb); return; }
+        rep->rbuf = g; rep->rcapa = raw_rest + tail;
+    }
+    memcpy(rep->rbuf, nb, (size_t)raw_rest + tail);
+    free(nb);
+    rep->rpos = 0; rep->rlen = raw_rest + tail; rep->cvt = 0;
+    rep->uraw_len = rep->uraw_out = 0; rep->nl_skip = 0;
+}
 /* IO#binmode — switch to byte semantics (reads produce ASCII-8BIT). */
 static RESULT korb_m_io_binmode(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     if (!korb_io_open_p(korb_io_rep(c, KORB_REF_GET(self))))
         return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
     CHECK(korb_ivar_set(c, slots, self, ID2SYM(korb_io_bin_mid(c)), KORB_TRUE));
-    korb_io_rep(c, KORB_REF_GET(self))->univ = 0;          /* binmode ends newline conversion */
+    KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    if (rep->univ) korb_io_unconvert_rest(rep);           /* the read-ahead not read yet is handed out raw from now on */
+    rep->univ = 0;                                         /* binmode ends newline conversion */
     return RESULT_OK(KORB_REF_GET(self));
 }
 /* IO#__io_set_univ(bool) — the prelude's newline:/universal_newline:/textmode: rule */

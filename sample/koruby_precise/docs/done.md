@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: テキストモードで先読みした後の binmode は読み残しを元のバイト列で
+
+`open("t.txt", "rt") { |f| f.getc; f.getc; f.binmode; f.getc }` で CRuby は binmode 以降 "\r" を返す。koruby は先読みのかたまりをその場で universal newline 変換していたので "\n"。変換器の無い経路（builtins/io.c korb_io_fill_text_p）は、位置 0 から変換するかたまりの元のバイト列と変換を始めた時の nl_skip を rep に写して持ち（uraw、universal newline の時だけ）、binmode（korb_io_unconvert_rest）は同じ規則で変換を辿り直して読んだ所が元の何バイト目かを求め、その先を元のバイト列に戻す。写しは cvt がその変換長と一致する時だけ使う（バッファを空にすると無効）。test_io_m17n 5F → 4F（test_binmode）、core/io は前後で同じ。t/hand/io_binmode_after_text_read_1124.rb（fixture は t/hand/bm_fixture/、素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: 深い入れ子の Array / Hash の == が SEGV せず SystemStackError
 
 `a, b = [], []; 100_000.times { a, b = [a], [b] }; a == b` が SEGV（CRuby は SystemStackError、test_exception の test_stackoverflow_by_funcall）。Array#== / #eql?（builtins/array.c）と Hash#== / #eql?（builtins/hash.c）は要素の #== を C の korb_send_impl で呼ぶので Ruby のフレームを作らず、フレームの入口のスタック検査を通らない。入口で C のスタック（cstack_limit）と slots の残りを見て SystemStackError。test_exception 2F → 1F、core/array・core/hash の equal_value / eql の spec は前後で同じ。t/hand/deep_nested_eq_stack_1124.rb（素・STRESS 64 / 7）。
