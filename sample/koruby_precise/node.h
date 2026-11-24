@@ -1571,6 +1571,16 @@ static inline bool korb_frame_escaped(const korb_value *base) {
     return pv != 0 && (pv & 7u) == 0 && VAL2ENV(pv)->loc == base && !VAL2ENV(pv)->closed;
 }
 
+/* a Complex pair with a user Numeric part (SimpleRat): == goes through the parts' #== (f_eqeq_p), not the C compare */
+static inline bool
+korb_cpx_user_parts_p(const korb_value a, const korb_value b)
+{
+    const korb_value p[4] = { VAL2CPX(a)->re, VAL2CPX(a)->im, VAL2CPX(b)->re, VAL2CPX(b)->im };
+    for (int k = 0; k < 4; k++)
+        if (KORB_OBJECT_P(p[k]) && !KORB_RATIONAL_P(p[k]) && !KORB_BIGNUM_P(p[k]) && !KORB_FLOAT_P(p[k])) return true;
+    return false;
+}
+
 /* A user instance whose #== (and, for !=, also #!=) is still BasicObject's: `a == b` of two distinct objects is
  * then false without the send.  The class's answer (both bits) stays while the method serial does. */
 static inline bool

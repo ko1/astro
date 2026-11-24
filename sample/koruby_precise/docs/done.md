@@ -3,6 +3,18 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: 成分が利用者の Numeric の Complex・Rational#== の相手への委譲
+
+test_complexrational の SimpleRat（Numeric の子）: (1) Complex 同士の == は成分を C の値の比較で見ていた。CRuby の f_eqeq_p と同じく、両方が組み込みの数（Integer / Float / Rational）のときだけ C で、それ以外は成分の #== を呼ぶ（Complex#== と、`a == b` / `a != b` の node_eq / node_neq の冷えた経路: korb_cpx_user_parts_p）。(2) Complex#** の極形式は成分を korb_num_to_d だけで Float にしていて TypeError「non-numeric components」: 利用者の Numeric は #to_f で（f_to_f）。(3) Rational#==（send で呼ばれる C の korb_m_rat_eq）は組み込みの数以外と Complex なら `other == self` を返す（nurat_eqeq_p。以前は false、`Rational(1,2).send(:==, Complex(1/2r, 0))` も false だった）。test_complexrational 1F → 0、complex / float / rational / integer の spec 1187 例は 0F。t/hand/complex_user_numeric_1124.rb（素・STRESS 64 / 7）。
+
+## 2026-11-24 に入れたもの: Float#fdiv / quo は / を呼ぶ
+
+CRuby の Float#fdiv と quo は同じ C 関数（flo_quo）で、num_funcall1 で `/` を呼ぶ。`class Float; alias / quo; end` の後の 1.0/2.0 は同じ組での再帰を見つけて NameError「1.0/2.0」（test_float の test_aliased_quo_recursion）。koruby は C の fdiv に直結していて 0.5 を返していた。fdiv を prelude/numeric.rb の Ruby の定義（`/` を呼び、スレッドごとの組の列で同じ組の再帰を NameError に）にし、quo はその別名（rubyspec の「quo is an alias of fdiv」、初版は quo だけ Ruby にして gate80 の rubyspec で退行）。builtins/float.c の korb_m_flt_fdiv は消した（Complex・BigDecimal・Bignum・0 を含め CRuby と同じ結果を確認）。test_float 1F → 0。t/hand/float_quo_alias_1124.rb（素・STRESS 64 / 7）。
+
+## 2026-11-24 に入れたもの: Time#strftime の結果の encoding
+
+builtins/time.c の Time#strftime は結果を常に UTF-8 で作っていた（CRuby は書式の encoding: ISO-8859-1 の書式なら ISO-8859-1、US-ASCII なら US-ASCII）。さらに %Z のゾーン名（timezone オブジェクトの #abbr）が ASCII でなく encoding が書式と違うとき、CRuby は書式が ASCII だけならゾーン名の encoding を採り、そうでなければゾーン名を書式の encoding に変換（String#encode）して埋める。koruby はバイト列をそのままつないで不正な文字列になっていた（test_time_tz の test_strftime_zone_abbreviation）。t/hand/time_strftime_enc_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: Enumerable#grep / grep_v のブロックの $~
 
 `klass.new.grep(/(b.)/) { svars << $1 }` の $1 が nil（test_enum の test_ruby_svar）。CRuby の enum_grep は C で、ブロックがあるときの === は呼び出し元の $~ に書く。prelude の grep / grep_v に `__caller_backref()`（Pathname#sub と同じ印）を付けた。ブロックが無く素の Regexp のときは CRuby（rb_reg_match_p）と同じく $~ を変えない（match?）。test_enum 1F → 0。t/hand/enum_grep_backref_1124.rb（素・STRESS 64 / 7）。
