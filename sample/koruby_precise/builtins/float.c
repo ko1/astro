@@ -289,27 +289,6 @@ static RESULT korb_m_flt_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
     KORB_STR_ENC_SET(s, KORB_ENC_USASCII);
     return RESULT_OK(s);
 }
-static RESULT korb_m_flt_fdiv(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    korb_value arg = KORB_SLICE_GET(a, 0);
-    if (KORB_COMPLEX_P(arg)) {                          /* self / (cr+ci·i) → Complex (Float components) */
-        const double s = SELF_FLT;
-        double cr, ci;
-        if (UNLIKELY(!korb_num_to_d(VAL2CPX(arg)->re, &cr) || !korb_num_to_d(VAL2CPX(arg)->im, &ci)))
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "Complex can't be coerced into Float");
-        const double den = cr * cr + ci * ci;            /* (s+0i)/(cr+ci·i); full formula keeps signed-zero parity with CRuby */
-        slots[0] = UNWRAP(korb_float_new(c, slots, (s * cr + 0.0 * ci) / den));
-        slots[1] = UNWRAP(korb_float_new(c, slots + 1, (0.0 * cr - s * ci) / den));
-        return korb_cpx_new(c, slots + 2, slots[0], slots[1]);
-    }
-    double o; if (UNLIKELY(!korb_num_to_d(arg, &o))) {
-        if (KORB_OBJECT_P(arg)) {                        /* CRuby's flo_quo is `self / other` (coerce there) */
-            slots[0] = KORB_REF_GET(self); slots[1] = arg;
-            return korb_send(c, slots + 2, korb_intern_lit(c->vm, "/", 1), 0, 1);
-        }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, arg));
-    }
-    return korb_float_new(c, slots, SELF_FLT / o);
-}
 static RESULT korb_m_flt_div(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     double o; if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &o))) {
         korb_value ov = KORB_SLICE_GET(a, 0);

@@ -19652,8 +19652,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_FLOAT, "<=", korb_m_num_le, 1);
     korb_def_cmethod(c, KORB_C_FLOAT, ">", korb_m_num_gt, 1);
     korb_def_cmethod(c, KORB_C_FLOAT, ">=", korb_m_num_ge, 1);
-    korb_def_cmethod(c, KORB_C_FLOAT, "fdiv", korb_m_flt_fdiv, 1);
-    korb_def_cmethod(c, KORB_C_FLOAT, "quo", korb_m_flt_fdiv, 1);
+    /* Float#fdiv / quo are prelude/numeric.rb: they call `/` (flo_quo = num_funcall1) */
     korb_def_cmethod(c, KORB_C_FLOAT, "div", korb_m_flt_div, 1);
     korb_def_cmethod(c, KORB_C_FLOAT, "modulo", korb_m_flt_modulo, 1);
     korb_def_cmethod(c, KORB_C_FLOAT, "remainder", korb_m_flt_remainder, 1);

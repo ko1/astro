@@ -192,6 +192,19 @@ class Integer
   private :__iter_enum_gen
 end
 class Float
+  # flo_quo (fdiv and quo both) is num_funcall1(x, '/', y): it calls `/`, so after `alias / quo` the same pair
+  # coming back is a NameError
+  def fdiv(other)
+    stk = (Thread.__current[:__flo_quo] ||= [])
+    raise NameError.new("#{self}/#{other}", :/) if stk.any? { |x, y| x.eql?(self) && y.eql?(other) }
+    stk.push([self, other])
+    begin
+      self / other
+    ensure
+      stk.pop
+    end
+  end
+  alias quo fdiv
   def arg
     return self if nan?
     (self < 0 || (self == 0 && (1.0 / self) < 0)) ? Math::PI : 0
