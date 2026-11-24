@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: TracePoint の「Ruby で書かれた組み込み」の表を新しい master に
+
+builtins/tracepoint.c の korb_trace_rb_core（CRuby で source_location が <internal:…> のメソッド: :c_call ではなく :call / :return）を 868587dd18 で取り直した（`ruby --disable-gems` で全モジュールの自前メソッドの source_location を見る）。足した: Array#each_index・Integer#upto（4e33571f76「ZJIT: Rewrite Integer#upto in Ruby」）・Ractor#alive?・String#initialize。消した: Enumerable#to_set。RubyVM::YJIT / ZJIT のメソッドは新しい build に JIT が入って現れたもので載せない（:c_trace 付きの Integer#downto は source_location が nil なので元から外れる）。t/hand/trace_call_rb_core_1123.rb が一致（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: 定数の再代入は書いてから警告
 
 新しい master（ad531b0f18「Warn about constant redefinition after releasing the VM lock」）は再代入の警告を表の更新の後に出す: Warning.warn が raise しても定数は新しい値になっている（それまでは代入されなかった）。koruby の korb_warn_const_redef_at を、文面を作る korb_const_redef_msg（「previous definition」の位置は更新前に読む）と korb_warn_emit_r に分け、korb_const_assign_at（`X = v`）と Module#const_set（builtins/set.c）は 文面 → 書く → 位置の記録 → 警告 → const_added の順にした。t/hand/warn_raise_propagates_1122.rb が一致（素・STRESS 64 / 7）。定数を扱う hand test と const_set / constants / const_source_location / const_added / warning の spec は前後で同じ。
