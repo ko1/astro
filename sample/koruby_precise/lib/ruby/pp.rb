@@ -151,6 +151,8 @@ class PP < PrettyPrint
         recursive_state[:inspect] = {}.compare_by_identity
         yield
       ensure
+        # koruby: entries left unpopped (the top object, sharing_detection) drop their C marks with the table
+        recursive_state[:inspect].each { |o, v| __inspect_mark(o, false) if v == :__koruby_marked }
         recursive_state[:inspect] = save
       end
     end
@@ -166,12 +168,13 @@ class PP < PrettyPrint
     # Adds the object_id +id+ to the set of objects being pretty printed, so
     # as to not repeat objects.
     def push_inspect_key(id)
-      Thread.current[:__recursive_key__][:inspect][id] = true
+      # koruby: also mark an Array / Hash for the C inspect (CRuby's rb_exec_recursive reads this same table)
+      Thread.current[:__recursive_key__][:inspect][id] = __inspect_mark(id, true) ? :__koruby_marked : true
     end
 
     # Removes an object from the set of objects being pretty printed.
     def pop_inspect_key(id)
-      Thread.current[:__recursive_key__][:inspect].delete id
+      __inspect_mark(id, false) if Thread.current[:__recursive_key__][:inspect].delete(id) == :__koruby_marked
     end
 
     private def guard_inspect(object) # :nodoc:

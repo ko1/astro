@@ -25773,6 +25773,22 @@ korb_bi_objspace_memsize(CTX *c, korb_value *slots, korb_slice args)
     return RESULT_OK(LONG2FIX((korb_sword_t)e.bytes));
 }
 
+/* __inspect_mark(obj, on) — set / clear the Array / Hash recursion mark Array#inspect reads ("[...]"); true if
+ * this call changed it.  pp's push/pop_inspect_key use it so a C inspect inside pp sees pp's marks (rb_exec_recursive). */
+static RESULT
+korb_bi_inspect_mark(CTX *c, korb_value *slots, korb_slice args)
+{
+    (void)c; (void)slots;
+    const korb_value obj = KORB_SLICE_GET(args, 0);
+    if (!(KORB_ARRAY_P(obj) || KORB_HASH_P(obj))) return RESULT_OK(KORB_FALSE);
+    AroObjectHeader *const h = (AroObjectHeader *)(uintptr_t)obj;
+    const bool on = KORB_TRUTHY(KORB_SLICE_GET(args, 1)), was = (h->flags & KORB_FL_JOIN_VISITING) != 0;
+    if (on == was) return RESULT_OK(KORB_FALSE);
+    if (on) h->flags |= KORB_FL_JOIN_VISITING;
+    else h->flags &= ~(uint32_t)KORB_FL_JOIN_VISITING;
+    return RESULT_OK(KORB_TRUE);
+}
+
 /* __objspace_slot_size(obj) — the object's own GC cell (ObjectSpace.dump's "slot_size"), nil for an immediate */
 static RESULT
 korb_bi_objspace_slot_size(CTX *c, korb_value *slots, korb_slice args)
@@ -27249,6 +27265,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__objspace_type_counts", korb_bi_objspace_type_counts, 0);   /* prelude/system.rb: count_objects */
     korb_builtin_define(c, "__objspace_reachable", korb_bi_objspace_reachable, 1);   /* lib/objspace.rb */
     korb_builtin_define(c, "__objspace_slot_size", korb_bi_objspace_slot_size, 1);   /* lib/objspace.rb */
+    korb_builtin_define(c, "__inspect_mark", korb_bi_inspect_mark, 2);             /* lib/ruby/pp.rb */
     korb_builtin_define(c, "__objspace_memsize", korb_bi_objspace_memsize, 1);       /* lib/objspace.rb */
     korb_builtin_define(c, "__undef_new", korb_bi_undef_new, 1);
     korb_builtin_define(c, "__byte_find", korb_bi_byte_find, 3);   /* prelude/stringio.rb #gets */
