@@ -1061,6 +1061,10 @@ static RESULT korb_int_iter_wide(CTX *c, korb_value *slots, korb_ref self, korb_
 /* up==true: self upto to (ascending); else downto (descending). */
 static RESULT korb_int_iter(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, bool up, const char *meth) {
     korb_value lv = KORB_SLICE_GET(a, 0);
+    if (UNLIKELY(c->basic_op_redefined) && block != NULL) {   /* a user's Integer#> / #<: numeric.rb's loop (until from > to) */
+        slots[0] = KORB_REF_GET(self); slots[1] = lv; slots[2] = up ? KORB_TRUE : KORB_FALSE;
+        return korb_send_impl(c, slots + 3, korb_intern_lit(c->vm, "__iter_generic", 14), 0, 2, block, def_env, cself);
+    }
     if (UNLIKELY(!FIXNUM_P(KORB_REF_GET(self)) || KORB_BIGNUM_P(lv) ||
                  (KORB_FLOAT_P(lv) && isfinite(korb_float_val(lv)) && fabs(korb_float_val(lv)) >= 4.0e18)))
         return korb_int_iter_wide(c, slots, self, lv, block, def_env, cself, up, meth);
@@ -1070,8 +1074,8 @@ static RESULT korb_int_iter(CTX *c, korb_value *slots, korb_ref self, korb_slice
     if (block == NULL && up && KORB_FLOAT_P(lv) && isinf(korb_float_val(lv)) && korb_float_val(lv) > 0)
         return korb_arithseq_new(c, slots, KORB_REF_GET(self), KORB_NIL, LONG2FIX(1), 2, 0);
     korb_sword_t to, from = FIX2LONG(KORB_REF_GET(self));
-    if (UNLIKELY(KORB_FLOAT_P(lv) && isinf(korb_float_val(lv)))) {   /* ±Infinity limit: endless one way, empty the other */
-        if ((korb_float_val(lv) > 0) != up) to = up ? from - 1 : from + 1;
+    if (UNLIKELY(KORB_FLOAT_P(lv) && !isfinite(korb_float_val(lv)))) {   /* ±Infinity limit: endless one way, empty the other; NaN: endless (from > NaN is never true) */
+        if (!isnan(korb_float_val(lv)) && (korb_float_val(lv) > 0) != up) to = up ? from - 1 : from + 1;
         else if (block == NULL) {
             slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern(c->vm, meth, (uint32_t)strlen(meth))); slots[2] = lv;
             return korb_send(c, slots + 3, korb_intern_lit(c->vm, "__iter_enum_gen", 15), 0, 2);

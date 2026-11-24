@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: Integer#upto / #downto の NaN と、再定義した比較の nil
+
+新しい master の Integer#upto / #downto は numeric.rb の `until (cmp = from > to)`。(1) 終端が NaN だと止まらない（break で抜ける）: builtins/array.c korb_int_iter は NaN を floor したゴミの値で 1 回も回らなかった。±Infinity の分岐に NaN も入れ、どちら向きにも止まらない側に。(2) 利用者が Integer#> / #< を再定義して nil を返すと ArgumentError「comparison of Integer with X failed: comparator returned nil」（X は即値・Float なら inspect）: c->basic_op_redefined の時だけ、ブロックごと prelude の Integer#__iter_generic（numeric.rb と同じ手順）に回す（その中の判定は < を使わない）。test_integer 2F 1E → 0、core/integer は前後で同じ。1.upto(10_000) のループの命令数は増えていない。t/hand/int_upto_nan_cmp_nil_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: Ripper の `a::C {}` は command_call
 
 parse.y は `primary_value tCOLON2 tCONSTANT brace_block` を引数 nil の command_call にする。Prism の翻訳器は call。lib/ruby/ripper.rb の visit_call_node で、:: と大文字で始まる名前・括弧も引数も無い・波括弧のブロックの時だけ on_command_call(recv, op, name, nil) + on_method_add_block。`a::c {}`・`a.C {}`・`a::C() {}` は従来どおり call。test_sexp 1F → 0、test_parser_events / test_scanner_events は前後で同じ。t/hand/ripper_colon_const_brace_1124.rb（素・STRESS 64 / 7）。

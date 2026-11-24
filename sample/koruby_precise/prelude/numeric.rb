@@ -572,3 +572,22 @@ class Rational
   private_class_method :convert
   private :__with_class
 end
+
+class Integer
+  # numeric.rb's upto / downto loop, taken when an Integer operator was redefined: `until from > to`,
+  # a nil answer is ArgumentError (rb_cmperr_reason)
+  private def __iter_generic(to, up)
+    from = self
+    until (cmp = up ? from > to : from < to)
+      if cmp.nil?
+        special = to.nil? || to == true || to == false || to.is_a?(Float) || to.is_a?(Symbol) ||
+                  (to.is_a?(Integer) && (to.bit_length <=> 62) == -1)   # rb_cmperr: a special const (a Fixnum) or Float shows its inspect; <=>: < itself may be the redefined one
+        desc = special ? to.inspect : to.class
+        raise ArgumentError, "comparison of #{from.class} with #{desc} failed: comparator returned nil"
+      end
+      yield from
+      from = up ? from.succ : from.pred
+    end
+    self
+  end
+end
