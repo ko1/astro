@@ -3,6 +3,7 @@
 #
 #   ruby tools/spec_sweep/gate.rb            exit 1 on a regression
 #   ruby tools/spec_sweep/gate.rb --update   re-record the baseline (refused while there is a regression)
+#   REBASE=1 ... --update                     record it anyway: only when the reference CRuby / spec moved
 #   JOBS=n (default 16)   KEEP=out.tsv (keep this run's table)
 #
 # A regression: a file whose failures + errors rose, a file that no longer reports a summary (WFAIL), or a
@@ -53,5 +54,10 @@ if regress.empty?
   exit 0
 end
 puts "REGRESSIONS (#{regress.size}):", regress.map { "  #{_1}" }
+if update && ENV['REBASE'] == '1'
+  File.write(BASELINE, cur.sort.map { |f, v| v == :wfail ? "#{f}\tWFAIL" : "#{f}\t#{v.join("\t")}\t#{[v[0] - v[1] - v[2], 0].max}" }.join("\n") + "\n")
+  puts "baseline REBASED with the regressions above (#{cur.size} files)"
+  exit 0
+end
 puts 'baseline NOT updated' if update
 exit 1
