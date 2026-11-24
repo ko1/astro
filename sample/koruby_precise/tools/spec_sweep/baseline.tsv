@@ -1265,7 +1265,7 @@ core/module/attr_reader_spec.rb	9	0	0	9
 core/module/attr_spec.rb	13	0	0	13
 core/module/attr_writer_spec.rb	10	0	0	10
 core/module/autoload_relative_spec.rb	16	0	0	16
-core/module/autoload_spec.rb	89	1	0	88
+core/module/autoload_spec.rb	89	0	0	89
 core/module/case_compare_spec.rb	3	0	0	3
 core/module/class_eval_spec.rb	1	0	0	1
 core/module/class_exec_spec.rb	1	0	0	1
@@ -2169,7 +2169,7 @@ language/class_variable_spec.rb	14	0	0	14
 language/comment_spec.rb	1	0	0	1
 language/constants_spec.rb	100	0	0	100
 language/def_spec.rb	72	0	0	72
-language/defined_spec.rb	263	1	0	262
+language/defined_spec.rb	263	0	0	263
 language/delegation_spec.rb	16	0	0	16
 language/encoding_spec.rb	6	0	0	6
 language/ensure_spec.rb	31	0	0	31
@@ -2187,7 +2187,7 @@ language/loop_spec.rb	7	0	0	7
 language/magic_comment_spec.rb	54	0	0	54
 language/match_spec.rb	8	0	0	8
 language/metaclass_spec.rb	21	0	0	21
-language/method_spec.rb	173	1	0	172
+language/method_spec.rb	173	0	0	173
 language/module_spec.rb	16	0	0	16
 language/next_spec.rb	35	0	0	35
 language/not_spec.rb	10	0	0	10

@@ -3,6 +3,14 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: Ripper の終わりの無い setter の定義の文面
+
+`def foo=(v) = v` の parse_error を CRuby の Ripper（parse.y）は「setter method cannot be defined in an endless method definition」、prism は「invalid method name; a …」。lib/ruby/ripper.rb のエラー一覧を作る所に parse.y の文面の表（PARSE_Y_MESSAGE__）を置いた（利用者が on_parse_error を上書きするので event の手前で）。language/method_spec 1F → 0、test_parser_events は前後で同じ。t/hand/ripper_endless_setter_msg_1124.rb（素・STRESS 64 / 7）。
+
+## 2026-11-24 に入れたもの: 本物の定数が入った autoload は autoload? が nil
+
+Module#autoload?（prelude/module.rb）は登録の feature が $LOADED_FEATURES に無ければ path を返していた。ファイルを直接 require して定数を定義した後で raise した場合（feature は載らない）や、定数を直接代入した場合も、CRuby は nil。module 自身の定数の表に本物の定数があるかを答える __const_own_real?(sym, path)（builtins/set.c）を足し、その feature を誰かが読み込み中の間は偽（読み込み中は他のスレッドにはまだ path: 既存の spec）。core/module/autoload 1F → 0、test_autoload は前後で同じ。t/hand/autoload_satisfied_raise_1124.rb（fixture は t/hand/al_fixture/、素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: 行の coverage の同じ行の重複・Coverage.resume の二重・Socket.pair の close の例外
 
 (1) parse.c transduce_statements の coverage の「直前の行」は文の並びごとのローカルで、三項演算子の枝（別の StatementsNode）が同じ行を 2 度数えた（`x < 0 ? :a : :b` が 1 回の呼び出しで 2）。CRuby は本体（iseq）ごとの last_line: kp_ctx.cov_last にして push_frame / pop_frame で退避・復元し、外側の文の行は中身より先に決める。(2) Coverage.resume は動いている間は RuntimeError「coverage measurement is already running」。library/coverage 33F → 27F、test_coverage 10F → 9F（残りは CRuby のコンパイラの最適化に沿った行の決め方: todo）。t/hand/coverage_ternary_resume_1124.rb（fixture は t/hand/cov_fixture/）。(3) Socket.pair / UNIXSocket.pair のブロック形は片方の #close の StandardError を無視してもう片方も閉じる（rsock_close_pair）。library/socket/socket/pair・unixsocket/pair 各 1E → 0。t/hand/socket_pair_close_error_1124.rb。いずれも素・STRESS 64 / 7。

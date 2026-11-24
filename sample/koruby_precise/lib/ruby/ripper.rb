@@ -517,6 +517,10 @@ class Ripper
     def result = @__view || (@result ||= Prism.parse(source, partial_script: true, version: "current", freeze: true,
                                                      encoding: source.encoding, line: @__line0 || 1))
 
+    # parse.y's wording of an error prism words differently
+    PARSE_Y_MESSAGE__ = {
+      "invalid method name; a setter method cannot be defined in an endless method definition" => "setter method cannot be defined in an endless method definition",
+    }.freeze
     UNTERMINATED__ = {
       string_literal_eof: "unterminated string meets end of file", string_literal_term: "unterminated string meets end of file",
       string_interpolated_term: "unterminated string meets end of file", xstring_term: "unterminated string meets end of file",
@@ -544,7 +548,8 @@ class Ripper
         if m.start_with?("unexpected ")
           syntax ||= e
         elsif !m.start_with?("expected ")
-          out << e
+          pm = PARSE_Y_MESSAGE__[m]
+          out << (pm ? ErrorView__.new(e.type, e.location, pm, e.level) : e)
         end
       end
       syntax ||= errs.find { |e| e.message.start_with?("expected ") }
