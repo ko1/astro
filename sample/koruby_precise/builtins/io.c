@@ -1628,16 +1628,7 @@ static RESULT korb_m_io_read(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (na >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
         const korb_value lv = KORB_SLICE_GET(a, 0);
         if (FIXNUM_P(lv)) want = FIX2LONG(lv);
-        else if (!korb_to_index(lv, &want)) {
-            if (!KORB_OBJECT_P(lv) || !korb_responds_to(c, lv, korb_intern_lit(c->vm, "to_int", 6)))
-                return korb_raise_no_int(c, slots, lv);
-            slots[0] = lv;
-            const RESULT ir = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0);
-            if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-            if (!FIXNUM_P(ir.value))
-                return korb_raise_no_int(c, slots + 1, slots[0]);   /* the send may have moved lv */
-            want = FIX2LONG(ir.value);
-        }
+        else CHECK(korb_io_arg_int(c, slots, lv, &want));   /* NUM2LONG: #to_int, its mismatch message */
         if (UNLIKELY(want < 0))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative length %ld given", (long)want);
         bounded = true;
@@ -3172,6 +3163,7 @@ static RESULT korb_m_io_syswrite(CTX *c, korb_value *slots, korb_ref self, korb_
     }
     return RESULT_OK(LONG2FIX((korb_sword_t)w));
 }
+static RESULT korb_io_into_buf(CTX *c, korb_value *slots);   /* below */
 static RESULT korb_m_io_sysread(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     if (UNLIKELY(!korb_io_open_p(rep))) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
@@ -3183,9 +3175,11 @@ static RESULT korb_m_io_sysread(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL)
         CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &want));
     if (want < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative length");
-    if (want == 0) {                          /* a zero-length sysread reads nothing and leaves the buffer alone */
-        if (KORB_SLICE_LEN(a) >= 2 && KORB_STRING_P(KORB_SLICE_GET(a, 1))) return RESULT_OK(KORB_SLICE_GET(a, 1));
-        return korb_str_new(c, slots, "", 0);
+    if (want == 0) {                          /* a zero-length sysread reads nothing; 4.1 empties a given buffer */
+        if (KORB_SLICE_LEN(a) < 2 || KORB_SLICE_GET(a, 1) == KORB_NIL) return korb_str_new(c, slots, "", 0);
+        slots[0] = UNWRAP(korb_str_new(c, slots, "", 0));
+        slots[1] = KORB_SLICE_GET(a, 1);
+        return korb_io_into_buf(c, slots);
     }
     slots[0] = (korb_value)korb_str_alloc(c, slots, (uint32_t)want);
     CHECK(korb_io_fifo_wait(c, slots + 1, rep));
@@ -3509,6 +3503,17 @@ static RESULT korb_m_io_write_nonblock(CTX *c, korb_value *slots, korb_ref self,
     return RESULT_OK(LONG2FIX((korb_sword_t)w));
 }
 
+/* slots[0] (the bytes read) into the caller's buffer slots[1], a String or #to_str object */
+static RESULT korb_io_into_buf(CTX *c, korb_value *slots) {
+    if (UNLIKELY(!KORB_STRING_P(slots[1]))) {
+        const char *const cls = korb_coerce_name(c, slots[1]);
+        const RESULT cr = korb_coerce_to_str(c, slots + 2, &slots[1]);
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (UNLIKELY(cr.value != KORB_TRUE))
+            return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "no implicit conversion of %s into String", cls);
+    }
+    return korb_io_fill_buf(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_SLICE_MAKE(&slots[0], 1));
+}
 /* IO#pread(maxlen, offset[, buf]) — read at an absolute offset without moving
  * the file position.  Buffered writes are drained first so the descriptor holds
  * everything the program has written; the read buffer is untouched (pread does
@@ -3526,8 +3531,12 @@ static RESULT korb_m_io_pread(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (want < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative string size (or size too big)");
     korb_io_flush_rep(rep);
     const korb_value bufv = KORB_SLICE_LEN(a) >= 3 ? KORB_SLICE_GET(a, 2) : KORB_NIL;
-    if (want == 0)          /* CRuby reads nothing and leaves the buffer alone */
-        return bufv == KORB_NIL ? korb_str_new(c, slots, "", 0) : RESULT_OK(bufv);
+    if (want == 0) {        /* reads nothing; 4.1 empties a given buffer */
+        if (bufv == KORB_NIL) return korb_str_new(c, slots, "", 0);
+        slots[0] = UNWRAP(korb_str_new(c, slots, "", 0));
+        slots[1] = KORB_SLICE_GET(a, 2);
+        return korb_io_into_buf(c, slots);
+    }
     slots[0] = (korb_value)korb_str_alloc(c, slots, (uint32_t)want);   /* scratch, rooted */
     ssize_t r;
     do {
@@ -3546,14 +3555,7 @@ static RESULT korb_m_io_pread(CTX *c, korb_value *slots, korb_ref self, korb_sli
       korb_str_ptr_w(s)[r] = '\0'; }
     if (bufv2 == KORB_NIL) return RESULT_OK(slots[0]);
     slots[1] = bufv2;                                             /* replace into the caller's buffer, keeping its encoding */
-    if (UNLIKELY(!KORB_STRING_P(slots[1]))) {                     /* a buffer may be any #to_str object */
-        const char *const cls = korb_coerce_name(c, slots[1]);
-        const RESULT cr = korb_coerce_to_str(c, slots + 2, &slots[1]);
-        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        if (UNLIKELY(cr.value != KORB_TRUE))
-            return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "no implicit conversion of %s into String", cls);
-    }
-    return korb_io_fill_buf(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_SLICE_MAKE(&slots[0], 1));
+    return korb_io_into_buf(c, slots);
 }
 
 /* IO#ioctl(request[, arg]) — arg nil/Integer is passed by value, a String is

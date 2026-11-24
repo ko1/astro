@@ -6,7 +6,7 @@ core/argf/closed_spec.rb	1	0	0	1
 core/argf/each_byte_spec.rb	5	0	0	5
 core/argf/each_char_spec.rb	5	0	0	5
 core/argf/each_codepoint_spec.rb	7	0	0	7
-core/argf/each_line_spec.rb	14	0	2	12
+core/argf/each_line_spec.rb	14	0	0	14
 core/argf/each_spec.rb	1	0	0	1
 core/argf/eof_spec.rb	3	0	0	3
 core/argf/file_spec.rb	1	0	0	1
@@ -21,8 +21,8 @@ core/argf/pos_spec.rb	3	0	0	3
 core/argf/read_nonblock_spec.rb	15	0	0	15
 core/argf/read_spec.rb	16	0	0	16
 core/argf/readchar_spec.rb	2	0	0	2
-core/argf/readline_spec.rb	16	1	1	14
-core/argf/readlines_spec.rb	7	0	2	5
+core/argf/readline_spec.rb	16	0	0	16
+core/argf/readlines_spec.rb	7	0	0	7
 core/argf/readpartial_spec.rb	14	0	0	14
 core/argf/rewind_spec.rb	3	0	0	3
 core/argf/seek_spec.rb	4	0	0	4
@@ -1005,14 +1005,14 @@ core/io/pid_spec.rb	3	0	0	3
 core/io/pipe_spec.rb	26	0	0	26
 core/io/popen_spec.rb	41	0	0	41
 core/io/pos_spec.rb	8	0	0	8
-core/io/pread_spec.rb	23	1	0	22
+core/io/pread_spec.rb	23	0	0	23
 core/io/print_spec.rb	5	0	0	5
 core/io/printf_spec.rb	3	0	0	3
 core/io/putc_spec.rb	9	0	0	9
 core/io/puts_spec.rb	19	0	0	19
 core/io/pwrite_spec.rb	10	0	0	10
 core/io/read_nonblock_spec.rb	20	0	0	20
-core/io/read_spec.rb	114	1	1	112
+core/io/read_spec.rb	114	1	0	113
 core/io/readbyte_spec.rb	3	0	0	3
 core/io/readchar_spec.rb	14	0	0	14
 core/io/readline_spec.rb	12	0	0	12
@@ -1027,7 +1027,7 @@ core/io/set_encoding_spec.rb	63	0	0	63
 core/io/stat_spec.rb	3	0	0	3
 core/io/sync_spec.rb	8	0	0	8
 core/io/sysopen_spec.rb	6	0	0	6
-core/io/sysread_spec.rb	17	1	0	16
+core/io/sysread_spec.rb	17	0	0	17
 core/io/sysseek_spec.rb	13	0	0	13
 core/io/syswrite_spec.rb	18	0	0	18
 core/io/tell_spec.rb	1	0	0	1

@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: 長さ 0 の pread / sysread は buffer を空に・IO#read の #to_int の文面
+
+(1) 4.1 の IO#pread(0, off, buf) / IO#sysread(0, buf) は渡した buffer を空にして返す（それまでは触らなかった）。buffer の encoding はそのまま、凍っていれば FrozenError（String#replace 経由）。読んだ結果を buffer に入れる末尾を korb_io_into_buf にまとめ、長さ 0 の分岐もそれを通る。(2) IO#read(len) は #to_int を自前で呼び、Integer 以外の答えも「no implicit conversion」にしていた: korb_io_arg_int（korb_coerce_to_int）に揃え「can't convert X into Integer (X#to_int gives Y)」。core/io 5F 1E → 3F（残りは scheduler の io_read など、todo）。t/hand/io_zero_len_buf_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: IO でない $stdin を読む ARGF
 
 $stdin が IO でない（StringIO・自前のオブジェクト）とき、CRuby の ARGF（ARGF_GENERIC_INPUT_P）は gets / readline / readlines / each_line をその $stdin の同名メソッドへ渡し、closed? / eof? は聞かない。koruby の ARGFClass（prelude/system.rb）は __stream で closed? を呼んで NoMethodError だった。__generic_input?（@current が $stdin で IO でない）を足し、__stream はそのまま返し、each_line / readlines は相手の each_line / readlines を一度呼んで次へ、readline はそのまま渡す（行数は進めない: ARGF_FORWARD）、__finish_current は close しない、gets の $. は ARGF の数。core/argf 1F 5E → 0、test_argf は前後で同じ。t/hand/argf_generic_stdin_1124.rb（素・STRESS 64 / 7）。
