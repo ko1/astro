@@ -36,8 +36,23 @@ module Enumerable
   alias filter select
   alias find_all select
   def reject(&blk); return __to_enum_sized(:reject) unless blk; r = []; each { |*a| e = a.size <= 1 ? a[0] : a; r << e unless blk.call(e) }; r; end
-  def grep(pattern, &blk); r = []; each { |*a| e = a.size <= 1 ? a[0] : a; r << (blk ? blk.call(e) : e) if pattern === e }; r; end
-  def grep_v(pattern, &blk); r = []; each { |*a| e = a.size <= 1 ? a[0] : a; r << (blk ? blk.call(e) : e) unless pattern === e }; r; end
+  # enum_grep is C: with a block, === sets the caller's $~ (the block reads it); a plain Regexp without one leaves $~ alone
+  def grep(pattern, &blk)
+    __caller_backref()
+    r = []
+    if !blk && Regexp === pattern && Regexp.equal?(pattern.class) then each { |*a| e = a.size <= 1 ? a[0] : a; r << e if pattern.match?(e) }
+    else each { |*a| e = a.size <= 1 ? a[0] : a; r << (blk ? blk.call(e) : e) if pattern === e }
+    end
+    r
+  end
+  def grep_v(pattern, &blk)
+    __caller_backref()
+    r = []
+    if !blk && Regexp === pattern && Regexp.equal?(pattern.class) then each { |*a| e = a.size <= 1 ? a[0] : a; r << e unless pattern.match?(e) }
+    else each { |*a| e = a.size <= 1 ? a[0] : a; r << (blk ? blk.call(e) : e) unless pattern === e }
+    end
+    r
+  end
   # chain(*others) → an Enumerator over self's elements followed by each other's.
   # (koruby's Enumerator is eager, so this materializes; fine for finite sources.)
   def chain(*others) = Enumerator::Chain.new(self, *others)
