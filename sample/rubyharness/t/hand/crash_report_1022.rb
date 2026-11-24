@@ -21,11 +21,16 @@ Dir.mktmpdir do |dir|
   out = IO.popen([{"RUBY_CRASH_REPORT" => "| /bin/cat"}, ruby, "-e", "Process.kill(:BUS, $$); sleep", err: File::NULL], &:read)
   p out.include?("[BUG] Bus Error at"), out.include?(RUBY_DESCRIPTION)
 
-  IO.popen([{"RUBY_CRASH_REPORT" => File.join(dir, "abrt.log")}, ruby, "-e", "STDOUT.sync = true; puts; sleep", err: File::NULL]) do |io|
-    io.gets
-    Process.kill(:ABRT, io.pid)
+  begin   # a flake on the STRESS gate ended the script here with no output (11/23, 11/24): say what was raised
+    got = nil
+    IO.popen([{"RUBY_CRASH_REPORT" => File.join(dir, "abrt.log")}, ruby, "-e", "STDOUT.sync = true; puts; sleep", err: File::NULL]) do |io|
+      got = io.gets
+      Process.kill(:ABRT, io.pid)
+    end
+    r = File.read(File.join(dir, "abrt.log"))
+    p r.include?("[BUG] Aborted"), r.include?("(sent by pid #{Process.pid})")
+    p [:abrt_log, r.bytesize, r[0, 300]] unless r.include?("[BUG] Aborted") && r.include?("(sent by pid #{Process.pid})")   # only when it fails: what the report said
+  rescue => e
+    p [:abrt_error, e.class, e.message, got, $?&.to_s, Dir.children(dir)]
   end
-  r = File.read(File.join(dir, "abrt.log"))
-  p r.include?("[BUG] Aborted"), r.include?("(sent by pid #{Process.pid})")
-  p [:abrt_log, r.bytesize, r[0, 300]] unless r.include?("[BUG] Aborted") && r.include?("(sent by pid #{Process.pid})")   # only when it fails (a flake on the STRESS gate): what the report said
 end
