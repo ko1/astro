@@ -2268,15 +2268,17 @@ static const char *korb_crash_expand(const char *t, char *buf, size_t sz, bool w
     return t;
 }
 
-static FILE *korb_crash_open(pid_t *child) {
+/* The report's fd (-1: none, write stderr).  Signal context: open / pipe / fork / execv only — no stdio, whose
+ * malloc may be the very call the signal interrupted (glibc then aborts and no report is written). */
+static int korb_crash_open(pid_t *child) {
     const char *t = getenv("RUBY_CRASH_REPORT");
-    if (!t || !*t) return NULL;
+    if (!t || !*t) return -1;
     char cmd[4096], words[16][256];
     const char *const script = korb_crash_script(cmd, sizeof cmd);
     if (*t != '|') {
         char path[1024];
         korb_crash_expand(t, path, sizeof path, false, script);
-        return fopen(path, "w");
+        return open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
     }
     char *av[16];
     int ac = 0;
@@ -2288,7 +2290,7 @@ static FILE *korb_crash_open(pid_t *child) {
     }
     av[ac] = NULL;
     int fds[2];
-    if (ac == 0 || pipe(fds) != 0) return NULL;
+    if (ac == 0 || pipe(fds) != 0) return -1;
     const pid_t pid = fork();
     if (pid == 0) {
         dup2(fds[0], 0);
@@ -2297,33 +2299,43 @@ static FILE *korb_crash_open(pid_t *child) {
         _exit(127);
     }
     close(fds[0]);
-    if (pid < 0) { close(fds[1]); return NULL; }
+    if (pid < 0) { close(fds[1]); return -1; }
     *child = pid;
-    return fdopen(fds[1], "w");
+    return fds[1];
+}
+static void korb_crash_write(const int fd, const char *const s) {
+    for (size_t n = strlen(s), o = 0; o < n; ) {
+        const ssize_t w = write(fd, s + o, n - o);
+        if (w <= 0) return;
+        o += (size_t)w;
+    }
 }
 
 static void korb_crash_handler(int sig, siginfo_t *si, void *uc) {
     (void)uc;
     if (sig == SIGSEGV && korb_cstack_guard_hit(si->si_addr)) return;   /* the C stack's soft guard: SystemStackError follows */
     pid_t child = 0;
-    FILE *const rep = korb_crash_open(&child);
-    FILE *const out = rep ? rep : stderr;
-    setvbuf(out, NULL, _IONBF, 0);
+    const int rep = korb_crash_open(&child);
+    const int out = rep >= 0 ? rep : 2;
     const char *const what = sig == SIGSEGV ? "Segmentation fault" : sig == SIGBUS ? "Bus Error" :
                              sig == SIGABRT ? "Aborted" : "Illegal instruction";
     char from[64] = "";   /* kill(2) / tgkill from another process names it */
     if ((si->si_code == SI_USER || si->si_code == SI_TKILL) && si->si_pid != getpid())
         snprintf(from, sizeof from, si->si_pid ? " (sent by pid %d)" : " (sent by another process)", (int)si->si_pid);
-    fprintf(out, "[BUG] %s at %p%s\n%s\n\n", what, si->si_addr, from, KORUBY_RUBY_DESCRIPTION);
-    fputs("-- Control frame information -----------------------------------------------\n\n", out);
-    fputs("-- C level backtrace information -------------------------------------------\n", out);
+    char line[512];
+    snprintf(line, sizeof line, "[BUG] %s at %p%s\n%s\n\n", what, si->si_addr, from, KORUBY_RUBY_DESCRIPTION);
+    korb_crash_write(out, line);
+    korb_crash_write(out, "-- Control frame information -----------------------------------------------\n\n");
+    korb_crash_write(out, "-- C level backtrace information -------------------------------------------\n");
     void *bt[64];
-    backtrace_symbols_fd(bt, backtrace(bt, 64), fileno(out));
-    fputs("\n-- Other runtime information -----------------------------------------------\n\n", out);
+    backtrace_symbols_fd(bt, backtrace(bt, 64), out);
+    korb_crash_write(out, "\n-- Other runtime information -----------------------------------------------\n\n");
     char cmd[4096];
-    fprintf(out, "* Loaded script: %s\n\n", korb_crash_script(cmd, sizeof cmd));
-    if (rep) {
-        fclose(rep);
+    korb_crash_write(out, "* Loaded script: ");
+    korb_crash_write(out, korb_crash_script(cmd, sizeof cmd));
+    korb_crash_write(out, "\n\n");
+    if (rep >= 0) {
+        close(rep);
         if (child > 0) waitpid(child, NULL, 0);
     }
     signal(sig, SIG_DFL);   /* SIGSEGV has no SA_RESETHAND (the soft guard returns); the others are reset already */
