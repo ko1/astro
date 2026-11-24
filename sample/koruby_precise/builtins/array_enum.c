@@ -1721,6 +1721,7 @@ static RESULT korb_find_ifnone(CTX *c, korb_value *slots, korb_slice a) {
     return korb_send(c, slots + 1, korb_intern_lit(c->vm, "call", 4), 0, 0);
 }
 static RESULT korb_m_ary_find(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);   /* find([ifnone]) */
     /* no block → to_enum(:find, ifnone): re-driving replays the ifnone proc */
     if (UNLIKELY(block == NULL)) return korb_ary_to_enum_unsized(c, slots, self, "find", a);
     struct korb_yseq ys;
@@ -1737,6 +1738,7 @@ static RESULT korb_m_ary_find(CTX *c, korb_value *slots, korb_ref self, korb_sli
 }
 
 static RESULT korb_m_ary_rfind(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);   /* rfind([ifnone]) */
     if (UNLIKELY(block == NULL)) return korb_ary_to_enum_unsized(c, slots, self, "rfind", a);
     for (int64_t i = (int64_t)VAL2ARY(KORB_REF_GET(self))->len - 1; i >= 0; i--) {
         const KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
