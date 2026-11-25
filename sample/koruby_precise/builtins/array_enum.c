@@ -1780,10 +1780,9 @@ korb_ary_offset_kw(CTX *c, korb_value *slots, korb_slice *const a, bool *const h
 static RESULT korb_m_ary_find_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     uint32_t pos = 0;
     if (UNLIKELY(KORB_SLICE_LEN(a) >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1)))) {
-        const korb_slice a0 = a;                         /* the Enumerator replays the call with offset: (RETURN_ENUMERATOR) */
+        if (KORB_SLICE_LEN(a) == 1 && block == NULL) return korb_ary_to_enum_unsized(c, slots, self, "find_index", a);   /* RETURN_ENUMERATOR: offset: is replayed, not checked yet */
         bool has; korb_sword_t off;
         CHECK(korb_ary_offset_kw(c, slots, &a, &has, &off));
-        if (KORB_SLICE_LEN(a) == 0 && block == NULL) return korb_ary_to_enum_unsized(c, slots, self, "find_index", a0);
         if (has) {
             const korb_sword_t len = (korb_sword_t)VAL2ARY(KORB_REF_GET(self))->len;
             if (off < 0 && (off += len) < 0) return RESULT_OK(KORB_NIL);
