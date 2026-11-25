@@ -2782,7 +2782,17 @@ static RESULT korb_m_class_remove_method(CTX *c, korb_value *slots, korb_ref sel
         { RESULT fr = korb_check_def_frozen(c, slots, KORB_REF_GET(self)); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }
         if (UNLIKELY(mid == c->vm->mid_object_id || mid == c->vm->mid___id__ || mid == c->vm->mid___send__ || mid == c->vm->mid_initialize))
             korb_warn(c, slots, "removing '%s' may cause serious problems", korb_sym_name(c->vm, mid));   /* before the lookup (CRuby) */
-        KorbClass *const k = VAL2CLASS(KORB_REF_GET(self));   /* re-read: the coercion may have GC-moved the class */
+        {   /* the performance warning (Warning#warn may use the very op being removed) comes before the table changes, as in CRuby */
+            const KorbClass *const k0 = VAL2CLASS(KORB_REF_GET(self));
+            bool has = false;
+            for (uint32_t i = 0; i < k0->method_cnt && !has; i++) has = k0->methods[i]->mid == mid;
+            if (has) {
+                slots[0] = KORB_REF_GET(self);
+                korb_check_basic_op_redef(c, slots[0], mid);   /* removing Hash#empty? is a redefinition too (CRuby warns) */
+                korb_perf_warn_flush_link(c, slots + 1, a.p + KORB_FLINK_OFF);
+            }
+        }
+        KorbClass *const k = VAL2CLASS(KORB_REF_GET(self));   /* re-read: the coercion / the warning may have GC-moved the class */
         bool found = false;
         for (uint32_t i = 0; i < k->method_cnt; i++)
             if (k->methods[i]->mid == mid) { k->methods[i]->mid = UINT32_MAX; found = true; korb_mtab_reindex(k); break; }
@@ -2793,9 +2803,6 @@ static RESULT korb_m_class_remove_method(CTX *c, korb_value *slots, korb_ref sel
         korb_caches_flush(c->vm);
         if (UNLIKELY(c->vm->vis_clone_cnt != 0)) korb_vis_clones_resync(c->vm, mid);   /* a clone of it falls back to the next one up */
         slots[0] = KORB_REF_GET(self);         /* the hook is Ruby code: re-root the class */
-        korb_check_basic_op_redef(c, slots[0], mid);   /* removing Hash#empty? is a redefinition too (CRuby warns) */
-        korb_perf_warn_flush_link(c, slots + 1, a.p + KORB_FLINK_OFF);
-        slots[0] = KORB_REF_GET(self);
         CHECK(korb_fire_def_hook(c, slots + 1, slots[0], mid, "method_removed", 14));
     }
     korb_caches_flush(c->vm);                     /* method table changed → flush caches */
@@ -2853,11 +2860,14 @@ korb_undef_one_link(CTX *c, korb_value *slots, korb_value cls, uint32_t mid, con
         }
         slots[0] = cls;                              /* the warning is Ruby code (Warning#warn): root the class */
         korb_warn_serious_link(c, slots + 1, mid, true, link);   /* undef_method: at its caller */
-        korb_class_undef_slot(c->vm, VAL2CLASS(slots[0]), slots[0], mid);   /* re-read: the warn may have moved it */
+        korb_check_basic_op_redef(c, slots[0], mid);   /* `undef -` on Integer is the redefinition CRuby warns about, before the table changes (Warning#warn may use the op) */
+        if (UNLIKELY(c->vm->perf_warn_mid != 0)) {   /* at the `undef` node's staged link, or undef_method's caller */
+            if (link != NULL) korb_perf_warn_flush_link(c, slots + 1, link);
+            else korb_perf_warn_flush(c, slots + 1, true);
+        }
+        korb_class_undef_slot(c->vm, VAL2CLASS(slots[0]), slots[0], mid);   /* re-read: the warns may have moved it */
         korb_caches_flush(c->vm);
         if (UNLIKELY(c->vm->vis_clone_cnt != 0)) korb_vis_clones_resync(c->vm, mid);   /* a clone of it loses its source */
-        korb_check_basic_op_redef(c, slots[0], mid);   /* `undef -` on Integer is the redefinition CRuby warns about */
-        if (UNLIKELY(c->vm->perf_warn_mid != 0)) korb_perf_warn_flush(c, slots + 1, true);   /* at the `undef` node's staged link, if any */
     }
     CHECK(korb_fire_def_hook(c, slots + 1, slots[0], mid, "method_undefined", 16));   /* the hook is Ruby code too */
     return RESULT_OK(KORB_NIL);
