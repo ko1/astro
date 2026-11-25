@@ -147,6 +147,8 @@ static RESULT korb_m_range_size(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_range_to_a(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* defined below */
 static RESULT korb_m_ary_count(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
 static RESULT korb_m_ary_last(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
+static inline bool korb_range_endless_p(const KorbRange *r);   /* fwd */
+static RESULT korb_range_via_enum(CTX *c, korb_value *slots, korb_ref self, const char *name, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* fwd */
 static RESULT korb_m_range_count(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     korb_sword_t lo, hi;
     if (block == NULL && KORB_SLICE_LEN(a) == 0 &&
@@ -155,6 +157,7 @@ static RESULT korb_m_range_count(CTX *c, korb_value *slots, korb_ref self, korb_
     if (block == NULL && KORB_SLICE_LEN(a) == 0 && KORB_INTEGER_P(SELF_RANGE->rbegin) && KORB_INTEGER_P(SELF_RANGE->rend) &&
         !korb_range_int_bounds(SELF_RANGE, &lo, &hi))
         return korb_range_big_size(c, slots, SELF_RANGE);   /* (1..2**100).count: counted, not iterated */
+    if (block != NULL && korb_range_endless_p(SELF_RANGE)) return korb_range_via_enum(c, slots, self, "count", a, block, def_env, cself);
     if (block != NULL || !korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* block or non-int → via to_a */
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_count(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
@@ -741,8 +744,7 @@ static inline bool korb_range_endless_p(const KorbRange *r);   /* below */
 static RESULT korb_range_via_enum(CTX *c, korb_value *slots, korb_ref self, const char *name, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* below */
 static RESULT korb_m_range_sum(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     korb_sword_t lo, hi;
-    if (UNLIKELY(block != NULL && (korb_range_endless_p(SELF_RANGE) ||
-                                  (korb_range_int_bounds(SELF_RANGE, &lo, &hi) && hi - lo > (1 << 20))))) return korb_range_via_enum(c, slots, self, "sum", a, block, def_env, cself);   /* (1..2**62).sum { break }: walk #each, not to_a */
+    if (UNLIKELY(block != NULL && korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "sum", a, block, def_env, cself);   /* (1..2**62).sum { break }: walk #each, not to_a */
     /* non-fixnum init (e.g. Float, Rational) must accumulate via "+" so the type
      * is preserved: (1..5).sum(0.5) => 15.5, not 15. */
     const bool nonint_init = KORB_SLICE_LEN(a) >= 1 && !FIXNUM_P(KORB_SLICE_GET(a, 0));
@@ -1144,6 +1146,7 @@ static RESULT korb_m_range_max_by(CTX *c, korb_value *slots, korb_ref self, korb
 static RESULT korb_m_ary_sort_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
 static RESULT korb_m_range_sort_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "sort_by", 7)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
+    if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "sort_by", a, block, def_env, cself);
     slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, a));      /* materialize, then Array#sort_by */
     return korb_m_ary_sort_by(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
@@ -1241,7 +1244,8 @@ static RESULT korb_m_range_reverse_each(CTX *c, korb_value *slots, korb_ref self
 static inline bool korb_range_endless_p(const KorbRange *r) {
     return (r->rend == KORB_NIL && r->rbegin != KORB_NIL) ||
            ((FIXNUM_P(r->rbegin) || KORB_BIGNUM_P(r->rbegin)) && (KORB_BIGNUM_P(r->rbegin) || KORB_BIGNUM_P(r->rend)) &&
-            (FIXNUM_P(r->rend) || KORB_BIGNUM_P(r->rend)));
+            (FIXNUM_P(r->rend) || KORB_BIGNUM_P(r->rend))) ||
+           (FIXNUM_P(r->rbegin) && FIXNUM_P(r->rend) && FIX2LONG(r->rend) - FIX2LONG(r->rbegin) > (1 << 20));   /* (1..2**40): too long to build */
 }
 static RESULT
 korb_range_via_enum(CTX *c, korb_value *slots, korb_ref self, const char *name, korb_slice a,
