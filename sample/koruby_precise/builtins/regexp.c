@@ -915,11 +915,17 @@ static int korb_md_name_idx(CTX *c, korb_value mdv, const char *name, uint32_t n
 }
 /* Collect groups [lo, lo+len) into a fresh Array, Array#[start,length]-style:
  * clamp the upper bound to the group count (no trailing nils beyond the end). */
+/* NUM2INT: an index outside int is a RangeError, not a wrapped value (CRuby) */
+static RESULT korb_md_int_range(CTX *c, korb_value *slots, const korb_sword_t i) {
+    if (UNLIKELY(i > INT_MAX)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too big to convert to 'int'", (long)i);
+    if (UNLIKELY(i < INT_MIN)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too small to convert to 'int'", (long)i);
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_md_group_slice(CTX *c, korb_value *slots, korb_value mdv, long lo, long len) {
     slots[0] = mdv;
-    slots[1] = UNWRAP(korb_ary_new(c, slots + 1, (uint32_t)(len > 0 ? len : 0)));
     const int n = korb_md_ngroups(VAL2MD(slots[0]));
-    long hi = lo + len; if (hi > n) hi = n;
+    long hi; if (__builtin_add_overflow(lo, len, &hi) || hi > n) hi = n;   /* [1, 2**63-1]: the sum would wrap */
+    slots[1] = UNWRAP(korb_ary_new(c, slots + 1, (uint32_t)(hi > lo ? hi - lo : 0)));
     for (long gi = lo; gi < hi; gi++) {
         slots[2] = UNWRAP(korb_md_group(c, slots + 2, slots[0], (int)gi));   /* participating→str, else nil */
         CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[1]), slots[2]));
@@ -943,6 +949,7 @@ static RESULT korb_m_md_aref(CTX *c, korb_value *slots, korb_ref self, korb_slic
         if (!korb_to_index(k, &st) || !korb_to_index(KORB_SLICE_GET(a, 1), &ln)) return korb_raise_no_int(c, slots, k);
         if (st < 0) st += n;
         if (st < 0 || st > n || ln < 0) return RESULT_OK(KORB_NIL);
+        { long sum; if (__builtin_add_overflow(st, ln, &sum)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "array size too big"); }   /* CRuby's rb_ary_new2(len) */
         return korb_md_group_slice(c, slots, mdv, st, ln);
     }
     if (KORB_RANGE_P(k)) {                                /* [range] → Array */
@@ -950,7 +957,7 @@ static RESULT korb_m_md_aref(CTX *c, korb_value *slots, korb_ref self, korb_slic
         korb_sword_t b = 0, e;
         if (r->rbegin != KORB_NIL) { if (!korb_to_index(r->rbegin, &b)) return korb_raise_no_int(c, slots, r->rbegin); }
         if (b < 0) b += n;
-        if (r->rend == KORB_NIL) e = n; else { if (!korb_to_index(r->rend, &e)) return korb_raise_no_int(c, slots, r->rend); if (e < 0) e += n; if (!r->exclude_end) e += 1; }
+        if (r->rend == KORB_NIL) e = n; else { if (!korb_to_index(r->rend, &e)) return korb_raise_no_int(c, slots, r->rend); if (e < 0) e += n; if (!r->exclude_end && e < n) e += 1; if (e > n) e = n; }   /* clamped before +1: 1..2**63-1 would wrap */
         if (b < 0 || b > n) return RESULT_OK(KORB_NIL);
         long len = e - b; if (len < 0) len = 0;
         return korb_md_group_slice(c, slots, mdv, b, len);
@@ -961,6 +968,7 @@ static RESULT korb_m_md_aref(CTX *c, korb_value *slots, korb_ref self, korb_slic
         if (KORB_OBJECT_P(kv)) CHECK(korb_coerce_to_int_pub(c, slots, &kv));
         if (!korb_to_index(kv, &i)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));   /* #to_int may GC: re-read */
     }
+    CHECK(korb_md_int_range(c, slots, i));
     if (i < 0) i += n;
     if (i < 0 || i >= n) return RESULT_OK(KORB_NIL);
     return korb_md_group(c, slots, KORB_REF_GET(self), (int)i);
@@ -999,9 +1007,9 @@ static RESULT korb_m_md_values_at(CTX *c, korb_value *slots, korb_ref self, korb
             if (r->rbegin != KORB_NIL) korb_to_index(r->rbegin, &b);
             const korb_sword_t raw_b = b;
             if (b < 0) b += n;
-            if (r->rend == KORB_NIL) e = n; else { e = 0; korb_to_index(r->rend, &e); if (e < 0) e += n; if (!r->exclude_end) e += 1; }
+            if (r->rend == KORB_NIL) e = n; else { e = 0; korb_to_index(r->rend, &e); if (e < 0) e += n; if (!r->exclude_end && e < LONG_MAX) e += 1; }   /* no +1 past LONG_MAX (rb_range_component_beg_len) */
             /* The message names the range as written, not as resolved. */
-            if (UNLIKELY(b < 0 || b > n)) {
+            if (UNLIKELY(b < 0)) {                       /* a start past the last group is nil-filled, not an error (CRuby) */
                 char rs[64];
                 if (r->rend == KORB_NIL) {
                     snprintf(rs, sizeof rs, "%ld%s", (long)raw_b, r->exclude_end ? "..." : "..");
@@ -1012,6 +1020,8 @@ static RESULT korb_m_md_values_at(CTX *c, korb_value *slots, korb_ref self, korb
                 }
                 return korb_raise(c, slots, KORB_E_RANGE, 0, "%s out of range", rs);
             }
+            if (UNLIKELY(e - b > 0 && (long)VAL2ARY(slots[1])->len + (e - b) >= (LONG_MAX / 8)))   /* rb_ary_store's ARY_MAX_SIZE: raised before the nils are laid out */
+                return korb_raise(c, slots + 2, KORB_E_INDEX, 0, "index %ld too big", (long)VAL2ARY(slots[1])->len + (e - b));
             for (long gi = b; gi < e; gi++) {
                 slots[2] = (gi >= 0 && gi < n) ? UNWRAP(korb_md_group(c, slots + 2, slots[0], (int)gi)) : KORB_NIL;
                 CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[1]), slots[2]));
@@ -1033,6 +1043,7 @@ static RESULT korb_m_md_values_at(CTX *c, korb_value *slots, korb_ref self, korb
                 if (!korb_to_index(iv, &i))
                     return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, KORB_SLICE_GET(a, j)));   /* #to_int may GC */
             }
+            CHECK(korb_md_int_range(c, slots + 2, i));
             if (i < 0) i += n;
             if (i >= 0 && i < n) g = UNWRAP(korb_md_group(c, slots + 2, slots[0], (int)i));
         }
@@ -1073,6 +1084,7 @@ static RESULT korb_md_arg_gi(CTX *c, korb_value *slots, korb_value mdv, korb_val
         mdv = slots[0];                                   /* re-read the (moved) MatchData */
         if (!korb_to_index(av, &i)) return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, av));
     }
+    CHECK(korb_md_int_range(c, slots, i));
     const int n = korb_md_ngroups(VAL2MD(mdv));           /* begin/end/offset take no negative index */
     if (i < 0 || i >= n) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %d out of matches", (int)i);
     *gi_out = (int)i; return RESULT_OK(KORB_TRUE);
