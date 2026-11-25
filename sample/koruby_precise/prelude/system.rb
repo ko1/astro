@@ -1594,7 +1594,7 @@ module ObjectSpace
       ps = __pairs
       return self if ps.empty? && blk.nil?
       raise LocalJumpError, "no block given (yield)" if blk.nil?
-      ps.each { |k, v| blk.call(k, v) }
+      ps.each { |k, v| blk.call(k, v) if __wmap_op(self, 3, k) }   # an entry deleted by the block is skipped (CRuby)
       self
     end
     alias_method :each_pair, :each
@@ -1603,7 +1603,7 @@ module ObjectSpace
       ps = __pairs
       return self if ps.empty? && blk.nil?
       raise LocalJumpError, "no block given (yield)" if blk.nil?
-      ps.each { |k, _| blk.call(k) }
+      ps.each { |k, _| blk.call(k) if __wmap_op(self, 3, k) }
       self
     end
 
@@ -1611,7 +1611,7 @@ module ObjectSpace
       ps = __pairs
       return self if ps.empty? && blk.nil?
       raise LocalJumpError, "no block given (yield)" if blk.nil?
-      ps.each { |_, v| blk.call(v) }
+      ps.each { |k, v| blk.call(v) if __wmap_op(self, 3, k) }
       self
     end
 

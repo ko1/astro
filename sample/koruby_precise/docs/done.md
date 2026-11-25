@@ -7,6 +7,10 @@
 
 `3.times.lazy.each_with_index { |*a| ary << a }` は CRuby が即時に走らせるが、koruby は遅延のままブロックを呼ばなかった（prelude に Lazy#each_with_index が 2 つあり、後の遅延版が前の即時版を隠していた）。ブロック付きは即時にして `each` の戻り値を返し（`[1,2].lazy` は `[1, 2]`、map を挟むと nil）、ブロック無しは `with_index` の遅延のまま。test_lazy_enumerator の test_with_index が通る。t/hand/lazy_each_with_index_block_1125.rb。
 
+## 2026-11-25 に入れたもの: WeakMap#each / each_key / each_value はブロックが消した項目を飛ばす
+
+each は項目の写しを歩くので、ブロックの中で delete した項目も渡していた。渡す前に生きているか確かめる。test_weakmap の test_each_skips_entries_deleted_during_iteration が通る。t/hand/weakmap_each_deleted_1125.rb。
+
 ## 2026-11-25 に入れたもの: 巨大な Fixnum の範囲のブロック付き min / max / minmax / uniq
 
 `(1..2**40).min { |a, b| break 7 }`、max、minmax、`uniq { break }` が to_a で止まらなかった。count / sort_by と同じく korb_range_endless_p の道（Enumerable の `__enum_` 別名）に回す（min / max は個数引数なしのときだけ）。t/hand/range_huge_walk2_1125.rb。
