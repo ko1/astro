@@ -835,6 +835,7 @@ static RESULT korb_m_rat_ceil(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static RESULT korb_m_rat_zero(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; return RESULT_OK(SELF_RAT->num == LONG2FIX(0) ? KORB_TRUE : KORB_FALSE); }
 static RESULT korb_m_rat_integerp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)self;(void)a; return RESULT_OK(KORB_FALSE); }
 static void korb_class_qname_into(CTX *c, korb_value cls, char *out, size_t outsz);   /* defined below */
+static RESULT korb_chain_copy(CTX *c, korb_value *slots, const korb_value *srcp, const korb_value *dstp);   /* fwd (stage 1 of the iclass chain) */
 static RESULT korb_raise_attr_arity(CTX *c, korb_value *slots, uint32_t line, uint32_t argc);   /* defined below */
 static RESULT korb_raise_conv_mismatch(CTX *c, korb_value *slots, korb_value recv, korb_value got,
                                        const char *target, const char *meth);   /* fwd (builtins/string.c) */
@@ -8872,6 +8873,7 @@ korb_singleton_copy(CTX *c, korb_value *slots, korb_value dst, korb_value src_si
         ARO_STORE(c, ds, (korb_value *)(uintptr_t)(li == 0 ? &ds->included : &ds->prepended), slots[4]);
         if (!fresh) c->vm->mro_serial++;
     }
+    CHECK(korb_chain_copy(c, slots + 5, &slots[1], &slots[2]));   /* the iclass chain follows (stage 1) */
     const uint32_t sn = VAL2CLASS(slots[1])->method_cnt;
     for (uint32_t i = 0; i < sn; i++) {
         const struct korb_method src_m = *VAL2CLASS(slots[1])->methods[i];   /* snapshot: the slot below may realloc */
@@ -8957,6 +8959,7 @@ korb_class_dup(CTX *c, korb_value *slots, korb_value src)
           ARO_STORE(c, dd, (korb_value *)(uintptr_t)(li == 0 ? &dd->included : &dd->prepended), slots[3]);
           c->vm->mro_serial++;
       } }
+    CHECK(korb_chain_copy(c, slots + 4, &slots[0], &slots[1]));   /* the iclass chain follows (stage 1) */
     { const KorbClass *const s2 = VAL2CLASS(slots[0]);   /* re-read after the array copies above */
       const korb_value srcs[2] = { s2->cvars, s2->class_ivars };
       for (int hi = 0; hi < 2; hi++) {
@@ -11100,14 +11103,109 @@ korb_ext_skip_note(CTX *c, korb_value *slots, korb_ref cref, korb_value mod)
         CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[1]));
     }
 }
+
+/* ---- the iclass chain, stage 1 (ideas/koruby-mro-iclass-chain.md): KorbClass.chain follows CRuby's class.c ---------------
+ * chain = the modules of CRuby's klass → T_CLASS run, in order: prepended ones, the class itself (chain_origin), included ones.
+ * include is do_include_modules_at(klass, origin, M, search_super = true), prepend is (klass, klass, M, false); M's own chain
+ * is walked as RCLASS_SUPER(module) is.  Nothing reads it yet except the KORUBY_MRO_CHAIN_CHECK comparison. */
+static const korb_value *
+korb_chain_of(const korb_value k, uint32_t *restrict n, uint32_t *restrict origin, korb_value *restrict self_cell)
+{
+    const KorbClass *const kc = VAL2CLASS(k);
+    if (KORB_ARRAY_P(kc->chain)) { *n = VAL2ARY(kc->chain)->len; *origin = kc->chain_origin; return korb_ary_ptr(VAL2ARY(kc->chain)); }
+    *self_cell = k; *n = 1; *origin = 0;
+    return self_cell;
+}
+/* is m anywhere in the chains above klass (its superclasses' own runs)? */
+static bool
+korb_chain_in_supers(const korb_value klass, const korb_value m)
+{
+    for (korb_value s = VAL2CLASS(klass)->superclass; KORB_CLASS_P(s); s = VAL2CLASS(s)->superclass) {
+        uint32_t n, o; korb_value cell;
+        const korb_value *const e = korb_chain_of(s, &n, &o, &cell);
+        for (uint32_t i = 0; i < n; i++) if (e[i] == m) return true;
+    }
+    return false;
+}
+/* klass.include(mod) / klass.prepend(mod) on the chain (CRuby's do_include_modules_at); the new Array is allocated first so that
+ * nothing allocates while the chains are read and edited. */
+static RESULT
+korb_chain_note(CTX *c, korb_value *slots, const korb_value klass0, const korb_value mod0, const bool prepend)
+{
+    if (!KORB_CLASS_P(klass0) || !KORB_CLASS_P(mod0) || klass0 == mod0) return RESULT_OK(KORB_NIL);
+    slots[0] = klass0; slots[1] = mod0;
+    uint32_t kn0, ko0, mn0, mo0; korb_value cell;
+    (void)korb_chain_of(klass0, &kn0, &ko0, &cell); (void)korb_chain_of(mod0, &mn0, &mo0, &cell);
+    slots[2] = UNWRAP(korb_ary_new(c, slots + 3, kn0 + mn0));
+    const korb_value klass = slots[0];
+    uint32_t kn, ko, mn, mo; korb_value kcell, mcell;
+    const korb_value *const kb = korb_chain_of(klass, &kn, &ko, &kcell);
+    const korb_value *const mb = korb_chain_of(slots[1], &mn, &mo, &mcell);
+    korb_value *const w = malloc(sizeof(korb_value) * (size_t)(kn + mn + 1));
+    if (w == NULL) abort();
+    memcpy(w, kb, sizeof(korb_value) * kn);
+    uint32_t wn = kn, wo = ko;
+    int32_t cpos = prepend ? -1 : (int32_t)wo;               /* the insertion point: after w[cpos] (-1 = the class head) */
+    for (uint32_t mi = 0; mi < mn; mi++) {
+        const korb_value m = mb[mi];
+        bool found = false;
+        if (!prepend) {
+            bool c_seen = (wo == 0 && cpos == 0);              /* klass == c */
+            for (uint32_t j = wo == 0 ? 1 : 0; j < wn; j++) {  /* from RCLASS_SUPER(klass): an origin of its own is in the run */
+                if ((int32_t)j == cpos) c_seen = true;
+                if (w[j] == m) { if (c_seen) cpos = (int32_t)j; found = true; break; }   /* !superclass_seen holds inside the class's own run */
+            }
+            if (!found && korb_chain_in_supers(klass, m)) found = true;
+        } else {
+            bool c_seen = (cpos == -1);
+            for (uint32_t j = 0; j < wo; j++) {                /* up to the origin: a module prepended before is skipped */
+                if ((int32_t)j == cpos) c_seen = true;
+                if (w[j] == m) { if (c_seen) cpos = (int32_t)j; found = true; break; }
+            }
+        }
+        if (found) continue;
+        memmove(w + cpos + 2, w + cpos + 1, sizeof(korb_value) * (size_t)(wn - (uint32_t)(cpos + 1)));
+        w[cpos + 1] = m; wn++; cpos++;
+        if (prepend) wo++;
+    }
+    KorbArray *const na = VAL2ARY(slots[2]);
+    for (uint32_t i = 0; i < wn; i++) ARO_STORE(c, na, &korb_ary_ptr(na)[i], w[i]);
+    na->len = wn;
+    free(w);
+    KorbClass *const k = VAL2CLASS(slots[0]);
+    ARO_STORE(c, k, (korb_value *)(uintptr_t)&k->chain, slots[2]);
+    k->chain_origin = wo;
+    return RESULT_OK(KORB_NIL);
+}
+/* a dup / clone of a class or singleton gets its own copy of the run, with the source's own entry renamed to the copy */
+static RESULT
+korb_chain_copy(CTX *c, korb_value *slots, const korb_value *srcp, const korb_value *dstp)
+{
+    if (!KORB_CLASS_P(*srcp) || !KORB_ARRAY_P(VAL2CLASS(*srcp)->chain)) return RESULT_OK(KORB_NIL);
+    const uint32_t n0 = VAL2ARY(VAL2CLASS(*srcp)->chain)->len;
+    slots[0] = *srcp; slots[1] = *dstp;
+    slots[2] = UNWRAP(korb_ary_new(c, slots + 3, n0));
+    const KorbClass *const sk = VAL2CLASS(slots[0]);
+    KorbArray *const na = VAL2ARY(slots[2]);
+    const korb_value *const e = korb_ary_ptr(VAL2ARY(sk->chain));
+    const uint32_t n = VAL2ARY(sk->chain)->len;
+    for (uint32_t i = 0; i < n; i++) ARO_STORE(c, na, &korb_ary_ptr(na)[i], e[i] == slots[0] ? slots[1] : e[i]);
+    na->len = n;
+    KorbClass *const dk = VAL2CLASS(slots[1]);
+    ARO_STORE(c, dk, (korb_value *)(uintptr_t)&dk->chain, slots[2]);
+    dk->chain_origin = sk->chain_origin;
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT
 korb_include_apply(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, korb_value mod, bool prepend)
 {
+    slots[0] = mod;                                           /* rooted across the apply and the chain note */
     /* a plain object's singleton without methods owns no clone, and no other class's chain passes through it */
     const KorbClass *const tk = VAL2CLASS(KORB_REF_GET(cref));
     const bool resync = !(tk->sing_plain && tk->method_cnt == 0);
-    const RESULT r = korb_include_apply_raw(c, slots, cref, dst, mod, prepend);
+    const RESULT r = korb_include_apply_raw(c, slots + 1, cref, dst, mod, prepend);
     if (UNLIKELY(c->vm->vis_clone_cnt != 0) && resync && r.state == KORB_NORMAL) korb_vis_clones_resync(c->vm, UINT32_MAX);   /* a clone's source may be in mod now */
+    if (r.state == KORB_NORMAL) CHECK(korb_chain_note(c, slots + 1, KORB_REF_GET(cref), slots[0], prepend));
     return r;
 }
 static RESULT
@@ -11246,6 +11344,7 @@ korb_do_prepend(CTX *c, korb_value *slots, korb_value klass, korb_slice mods)
         } else {                                               /* default insertion (init, before Module methods exist) */
             slots[1] = VAL2CLASS(KORB_REF_GET(kref))->prepended;
             CHECK(korb_include_collect(c, slots + 3, kref, KORB_REF_AT(&slots[1]), slots[2], true));
+            CHECK(korb_chain_note(c, slots + 3, KORB_REF_GET(kref), slots[2], true));
         }
         if (UNLIKELY(korb_responds_to(c, slots[2], prepended_mid))) {   /* fire Module#prepended(base) hook */
             slots[3] = slots[2];                               /* recv = mod */
@@ -11399,6 +11498,75 @@ korb_mro_dedup_pre(korb_value *buf, uint8_t *pre, int n)
     if (w > 0) { memmove(buf, buf + w, sizeof(korb_value) * (size_t)(n - w)); memmove(pre, pre + w, (size_t)(n - w)); }
     return n - w;
 }
+
+/* KORUBY_MRO_CHAIN_CHECK=<path>: whenever a class's MRO is built, compare it with "its chain + its superclasses' chains" and append each
+ * distinct difference to <path> (class, both lists, the current include / prepend lists).  Observation only (stage 1). */
+/* a module's name for the record: its constant path, else anon#N by first appearance within the record */
+static void __attribute__((noinline, cold))
+korb_chk_name(struct korb_vm *vm, const korb_value v, korb_value *anon, int *nanon, char *out, size_t outsz)
+{
+    korb_class_qname_into(vm->ctx, v, out, outsz);
+    if (out[0] != '\0' && out[0] != '#') return;
+    int k = 0;
+    while (k < *nanon && anon[k] != v) k++;
+    if (k == *nanon && *nanon < 64) anon[(*nanon)++] = v;
+    snprintf(out, outsz, "anon#%d%s", k, KORB_CLASS_P(v) && VAL2CLASS(v)->is_singleton ? "(singleton)" : "");
+}
+static void __attribute__((noinline, cold))   /* its 8KB buffer must never join the MRO builder's frame (sstack_rescue_mro) */
+korb_mro_chain_check(struct korb_vm *vm, const korb_value klass, const korb_value *mro, const int n)
+{
+    if (vm->mro_chk_state == 0) {
+        const char *const path = getenv("KORUBY_MRO_CHAIN_CHECK");
+        vm->mro_chk = path && *path ? (void *)fopen(path, "a") : NULL;
+        vm->mro_chk_state = vm->mro_chk ? 2 : 1;
+    }
+    if (vm->mro_chk_state != 2) return;
+    korb_value cw[KORB_MRO_MAX];
+    int cn = 0;
+    for (korb_value s = klass; KORB_CLASS_P(s) && cn < KORB_MRO_MAX; s = VAL2CLASS(s)->superclass) {
+        uint32_t m, o; korb_value cell;
+        const korb_value *const e = korb_chain_of(s, &m, &o, &cell);
+        for (uint32_t i = 0; i < m && cn < KORB_MRO_MAX; i++) cw[cn++] = e[i];
+    }
+    if (cn == n && memcmp(cw, mro, sizeof(korb_value) * (size_t)n) == 0) return;
+    /* the record, with addresses left out so equal differences hash alike */
+    char *rec = NULL; size_t rsz = 0;
+    FILE *const ms = open_memstream(&rec, &rsz);
+    if (ms == NULL) return;
+    char nm[256]; korb_value anon[64]; int nanon = 0;
+    const struct { const char *label; const korb_value *v; int n; } lists[2] = { { "chain", cw, cn }, { "mro  ", mro, n } };
+    korb_chk_name(vm, klass, anon, &nanon, nm, sizeof nm);
+    fprintf(ms, "class %s%s\n", nm, VAL2CLASS(klass)->is_module ? " (module)" : VAL2CLASS(klass)->is_singleton ? " (singleton)" : "");
+    for (int li = 0; li < 2; li++) {
+        fprintf(ms, "  %s:", lists[li].label);
+        for (int i = 0; i < lists[li].n; i++) { korb_chk_name(vm, lists[li].v[i], anon, &nanon, nm, sizeof nm); fprintf(ms, " %s", nm); }
+        fputc('\n', ms);
+    }
+    const korb_value ml[2] = { VAL2CLASS(klass)->prepended, VAL2CLASS(klass)->included };
+    for (int li = 0; li < 2; li++) {
+        fprintf(ms, "  %s:", li == 0 ? "prepended" : "included ");
+        if (KORB_ARRAY_P(ml[li])) for (uint32_t i = 0; i < VAL2ARY(ml[li])->len; i++) { korb_chk_name(vm, korb_ary_ptr(VAL2ARY(ml[li]))[i], anon, &nanon, nm, sizeof nm); fprintf(ms, " %s", nm); }
+        fputc('\n', ms);
+    }
+    fclose(ms);
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < rsz; i++) { h ^= (unsigned char)rec[i]; h *= 1099511628211ull; }
+    h |= 1;
+    if (vm->mro_chk_cnt * 2 >= vm->mro_chk_cap) {   /* grow the seen-set */
+        const uint32_t nc = vm->mro_chk_cap ? vm->mro_chk_cap * 2 : 1024;
+        uint64_t *const nt = calloc(nc, sizeof *nt);
+        if (nt == NULL) abort();
+        for (uint32_t i = 0; i < vm->mro_chk_cap; i++) if (vm->mro_chk_seen[i]) { uint32_t p = (uint32_t)vm->mro_chk_seen[i] & (nc - 1); while (nt[p]) p = (p + 1) & (nc - 1); nt[p] = vm->mro_chk_seen[i]; }
+        free(vm->mro_chk_seen); vm->mro_chk_seen = nt; vm->mro_chk_cap = nc;
+    }
+    uint32_t p = (uint32_t)h & (vm->mro_chk_cap - 1);
+    while (vm->mro_chk_seen[p] && vm->mro_chk_seen[p] != h) p = (p + 1) & (vm->mro_chk_cap - 1);
+    if (vm->mro_chk_seen[p] == 0) {
+        vm->mro_chk_seen[p] = h; vm->mro_chk_cnt++;
+        fwrite(rec, 1, rsz, (FILE *)vm->mro_chk); fputc('\n', (FILE *)vm->mro_chk); fflush((FILE *)vm->mro_chk);
+    }
+    free(rec);
+}
 static int korb_linearize_mro_d(korb_value klass, korb_value *buf, int max, int depth);
 static int
 korb_linearize_mro(korb_value klass, korb_value *buf, int max)
@@ -11449,6 +11617,7 @@ korb_linearize_mro_d(korb_value klass, korb_value *buf, int max, int depth)
             memcpy(nc, buf, sizeof(korb_value) * (size_t)n);
             kc->mro_c = nc; kc->mro_n = (uint32_t)n; kc->mro_ser = kc->vm->mro_serial;
             KORB_SIDE_WB(kc);
+            if (UNLIKELY(kc->vm->mro_chk_state != 1)) korb_mro_chain_check(kc->vm, klass, buf, n);   /* KORUBY_MRO_CHAIN_CHECK (stage 1 of the iclass chain) */
         }
     }
     return n;

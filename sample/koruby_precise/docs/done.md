@@ -3,6 +3,12 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-25 に入れたもの: MRO の iclass 鎖 段 1（観察のみ。ideas/idea/koruby-mro-iclass-chain.md）
+
+`KorbClass.chain`（GC が辿る Array）と `chain_origin` を足した。中身は CRuby の klass から superclass までの iclass の並びをモジュールの値で持ったもの（prepend した順の先頭 → 自分（chain_origin）→ include した順）。`korb_include_apply`（include / extend / append_features / prepend_features の入口）と prepend の既定経路で、CRuby の `do_include_modules_at` と同じ手順（include は origin から search_super、prepend は class の head から origin の手前まで。c_seen / superclass_seen の規則、モジュール自身の鎖を `RCLASS_SUPER` を辿るのと同じに 1 つずつ入れる）で更新する。dup / clone した class・singleton は鎖も写し、自分の項目を写し先に置き換える。新しい Array を先に確保してから編集するので、編集の間は alloc しない。GC の辿り（context.h の KORB_OBJ_CLASS の edge の一覧）に chain を足した（足し忘れると test_module の iclass_memory_leak が SEGV する）。後から既存の includer に足す伝播（段 4）は入れていない。探索・ancestors・super は何も変えていない。
+
+環境変数 `KORUBY_MRO_CHAIN_CHECK=<path>`: MRO のキャッシュを作るたびに「自分の鎖 + 上のクラスの鎖」と現在の結果を比べ、違いを（匿名のモジュールは anon#N にして）重複を除いて追記する。無いときはキャッシュを作る所での分岐 1 つだけで、メソッド探索には触れない。チェックの関数は noinline / cold（8KB の buffer が MRO を作る関数の frame に入ると、SystemStackError の rescue の中の include で C スタックが尽きて SEGV した: sstack_rescue_mro）。結果の表は trials/2026-11-25-koruby-mro-chain-stage1/README.md。t/hand/mro_chain_stage1_1125.rb（include / prepend / extend / dup / clone を大量に回す、素・STRESS 64・7・MAJOR_EVERY=1・NODE_GC、環境変数あり / なしで CRuby と一致）。
+
 ## 2026-11-25 に入れたもの: ObjectSpace::WeakKeyMap を C の表に（1 件 11 µs → 0.30 µs）
 
 prelude の Ruby 実装（WeakMap + Hash + Array の 3 重、1 件 11 µs、test_weakkeymap の test_clear_bug_20691 が 10 秒に収まらない）を、C の表（`korb_wkmap`、context.h）にした。行は map・key（どちらも弱い）・挿入時の `#hash`（sweep では再計算しない）・値の cell（1 要素の Array）。cell は map の `@cells` が強く持ち、値は cell の中。GC の hook は 1 つで、`korb_wmap_sweep` の隣の post-mark sweep（`korb_wkmap_sweep`）: map か cell が死んだ行は捨て、key が死んだ行は cell を空にして捨て（値を放す）、生きている行は移動後の番地に直す。引きは (map, hash) の open addressing（backward-shift 削除）で、`#hash` / `#eql?`（key.eql?(stored)、CRuby の向き）は Ruby を呼ぶので map・key・値・候補の key は slots に置き、呼んだ後は番地で行を引き直す。`@cells` は 64 から倍々で、溢れたら空の cell を捨てて詰める（insert → 死ぬ の繰り返しで増え続けない）。t/hand/weakkeymap_c_1125.rb（API、#hash / #eql? の raise、private #hash、Bignum の #hash、key の死・map の死・churn、番地の再利用で古い行を引かない）を素・STRESS 64・7（PURGE）・MAJOR_EVERY=1・NODE_GC で CRuby と一致。test_weakkeymap は 13 件 0F 0E（以前 1E）、test_weakmap / test_objectspace は同じ。

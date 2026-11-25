@@ -962,6 +962,10 @@ typedef struct KorbClass {
     korb_value ARO_GC_EDGE superclass;    /* KorbClass | nil (nil ⇒ Object) */
     korb_value ARO_GC_EDGE included;      /* KorbArray of included modules | nil */
     korb_value ARO_GC_EDGE prepended;     /* KorbArray of prepended modules | nil (searched before own methods) */
+    korb_value ARO_GC_EDGE chain;         /* stage 1 of the iclass chain (observation only): CRuby's run of iclasses behind this class as a KorbArray of
+                                      * modules — prepended ones, the class itself at chain_origin, included ones — built by CRuby's do_include_modules_at;
+                                      * nil = just [itself].  Nothing reads it but KORUBY_MRO_CHAIN_CHECK. */
+    uint32_t chain_origin;
     korb_value ARO_GC_EDGE members;       /* Struct member-name Array (symbols), or nil */
     korb_value ARO_GC_EDGE cvars;         /* class variables: KorbHash sym→value, or nil */
     korb_value ARO_GC_EDGE class_ivars;   /* the class object's own instance variables: KorbHash sym→value, or nil */
@@ -1817,6 +1821,11 @@ struct korb_vm {
     struct korb_method *public_send_m;   /* in no table: the C frame public_send's redispatch runs under */
     uint32_t mid_include, mid_prepend, mid_ruby2_keywords;   /* korb_call_impl's class-body / main forms */
     uint64_t mro_serial;     /* bumped when any MRO may change: validates KorbClass.mro_c (the GC forwards a current one) */
+    int8_t   mro_chk_state;  /* KORUBY_MRO_CHAIN_CHECK: 0 not read yet, 1 off, 2 on (stage 1 of the iclass chain) */
+    void    *mro_chk;        /* its FILE * */
+    uint64_t *mro_chk_seen;  /* hashes of the mismatches already logged (open addressing) */
+    uint32_t mro_chk_cap;
+    uint32_t mro_chk_cnt;
     korb_value *mro_scratch;   /* the linearizer's KORB_MRO_MAX buffer on a cache miss (korb_mro_scratch) */
     uint64_t gc_serial_bumps;   /* how many method_serial bumps were GCs: method_serial - this changes only on a def / undef / include ... */
     korb_value utf8_ok[8];   /* frozen (not chilled) Strings already found valid UTF-8, by address;
@@ -2891,6 +2900,7 @@ void korb_node_gc_roots(CTX *c);
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->superclass);            \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->included);             \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->prepended);           \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->chain);              \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->members);             \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->cvars);              \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_cl->class_ivars);        \
