@@ -1862,8 +1862,7 @@ static RESULT korb_m_str_byterindex(CTX *c, korb_value *slots, korb_ref self, ko
             if (KORB_REGEXP_P(KORB_SLICE_GET(a, 0))) korb_re_set_lastmatch(c, KORB_NIL);
             return RESULT_OK(KORB_NIL);
         }
-        if (KORB_STR_ENC(KORB_REF_GET(self)) == KORB_ENC_UTF8 && stop < slen &&
-            ((unsigned char)korb_str_ptr(VAL2STR(KORB_REF_GET(self)))[stop] & 0xC0) == 0x80)
+        if (stop < slen && !korb_str_char_head_p(c->vm, KORB_REF_GET(self), (uint32_t)stop))   /* any encoding (CRuby str_ensure_byte_pos) */
             return korb_raise(c, slots + 1, KORB_E_INDEX, 0, "offset %lld does not land on character boundary", (long long)stop);
         have_stop = true;
     }

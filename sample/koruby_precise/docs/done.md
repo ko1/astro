@@ -7,6 +7,10 @@
 
 `class Integer; undef ==; end`（Warning[:performance] = true）の「Redefining 'Integer#==' disables interpreter and JIT optimizations」が出なかった。警告を作る Ruby コード（Warning#warn）がその演算子（Integer#==・Array#[] ほか）を使うので、表を変えた後だと出力自体が壊れていた: CRuby は表を変える前に警告するので、undef / remove_method は korb_check_basic_op_redef と警告の flush を表の変更の前に移した（builtins/set.c）。`undef_method(:op)` の警告に呼んだ行（-e:3）が付くようにした（flush_link）。表に無かった NilClass / TrueClass / FalseClass の `==` を足した。表の全 117 組を undef / def / undef_method / remove_method で CRuby と比べて一致（残りは todo）。test_optimization 11F → 7F（test_fixnum_eq・nil_eq・true_eq・false_eq）。t/hand/perf_warn_undef_remove_1125.rb（素・STRESS 64 / 7）。
 
+## 2026-11-25 に入れたもの: String#byterindex の stop が文字の途中なら IndexError
+
+byterindex の境界の検査は UTF-8 の継続バイトだけを見ていた。korb_str_char_head_p（CESU-8 のサロゲートペア・GB18030 の 4 byte・EUC-JP・UTF-16 を含む）に統一した（CRuby の str_ensure_byte_pos）。test_cesu8 の test_cesu8_left_adjust_char_head_in_low_surrogate が通る。t/hand/str_byterindex_boundary_1125.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-25 に入れたもの: eval / instance_eval / class_eval の fname の符号化が __FILE__ に残る
 
 `eval("__FILE__", nil, fname, 1)`（Binding#eval・instance_eval・class_eval の第 2 引数も）の `__FILE__` は fname の符号化（EUC-JP など）を持つ。koruby は UTF-8 だった。require が使う vm->load_fname_enc を、これらの呼び出しの間だけ立てる（korb_bi_eval_body と korb_obj_eval_fenc の薄い wrapper。UTF-8 の名前では素通し）。test_eval の test_file_encoding 修正。t/hand/eval_file_encoding_1124.rb（素・STRESS 64 / 7）。残り: ASCII だけの非 UTF-8 の名前（`hi` の判定で UTF-8 のまま）、名前を渡さない eval の `__FILE__`（CRuby は ASCII-8BIT）、`__dir__`・backtrace の文字列の符号化（todo）。
