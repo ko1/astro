@@ -5,7 +5,7 @@
 
 ## 2026-11-25 に入れたもの: Process.initgroups の引数の検査と errno の文言
 
-第 1 引数は StringValueCStr（to_str を試し、無ければ TypeError「no implicit conversion of Integer into String」、nil / true / false はその名前）、第 2 引数は OBJ2GID（String はグループ名、Float は切り捨て、Bignum は RangeError「bignum too big to convert into 'unsigned long'」、他は #to_int）。EPERM などの文言は「Operation not permitted」だけ（以前は「… @ initgroups - 」が付いた）。t/hand/process_initgroups_args_1125.rb（uid が 0 でない環境の EPERM を見る）。
+第 1 引数は StringValueCStr（to_str を試し、無ければ TypeError「no implicit conversion of Integer into String」、nil / true / false はその名前）、第 2 引数は OBJ2GID（String はグループ名、Float は切り捨て、Bignum は RangeError「bignum too big to convert into 'unsigned long'」、他は #to_int）。EPERM などの文言は「Operation not permitted」だけ（以前は「… @ initgroups - 」が付いた）。第 2 引数の整数は NUM2GIDT の全域の文言（2**64 以上 / -2**64 以下は「bignum too big…」、-2**63 未満は「bignum out of range…」、32 ビットを超えると「integer V too big / too small to convert to 'unsigned int'」）。監査 122 の指摘で追加（11/25）。t/hand/process_initgroups_args_1125.rb（uid が 0 でない環境の EPERM を見る）。
 
 ## 2026-11-25 に入れたもの: 値を持つ Enumerator の lazy の each { } は元の each の戻り値を返す
 

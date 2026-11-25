@@ -2697,6 +2697,12 @@ module Process
   def self.maxgroups=(v); @__maxgroups = v.to_int; v; end
   def self.initgroups(user, group)
     u = user.is_a?(::String) ? user : (::String.try_convert(user) || raise(::TypeError, "no implicit conversion of #{user.nil? ? 'nil' : user == true ? 'true' : user == false ? 'false' : user.class} into String"))
+    if group.is_a?(::Integer)   # NUM2GIDT: the range checks and their wording (rb_num2ulong, then the 32-bit check)
+      raise ::RangeError, "bignum too big to convert into 'unsigned long'" if group >= (1 << 64) || group <= -(1 << 64)
+      raise ::RangeError, "bignum out of range of unsigned long" if group < -(1 << 63)
+      raise ::RangeError, "integer #{group} too big to convert to 'unsigned int'" if group > 0xFFFFFFFF
+      raise ::RangeError, "integer #{group} too small to convert to 'unsigned int'" if group < -(1 << 31)
+    end
     __initgroups(u, group.is_a?(::String) ? __gid_arg(group) : group)
   end
   def self.setproctitle(title) = __setproctitle(title.is_a?(String) ? title : String.try_convert(title) || raise(TypeError, "no implicit conversion of #{title.class} into String"))

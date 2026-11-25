@@ -18,3 +18,7 @@ t { Process.initgroups("root", true) }
 t { Process.initgroups(nil, 0) }
 t { Process.initgroups("root", "nonexistent_group_zz") }
 t { Process.initgroups("root", -1) }
+VALS = [2**32-1, 2**32, 2**32+1, -2**31, -2**31-1, -1, 2**62-1, 2**62, -2**62, -2**62-1, 2**63-1, 2**63, 2**64-1, 2**64, -2**63, -2**63-1, -2**63-2, -2**64+1, -2**64, -2**64-1]
+VALS.each do |v|
+  begin; Process.initgroups("nobody", v); puts "#{v}: ok"; rescue Exception => e; puts "#{v}: #{e.class} #{e.message}"; end
+end
