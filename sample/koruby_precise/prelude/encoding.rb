@@ -1849,11 +1849,10 @@ class String
       di = Encoding.default_internal
       if di.nil?   # no conversion; invalid: :replace still scrubs and xml: still escapes (CRuby)
         s = __encode_decorate(dup, opts).force_encoding(from_name)
-        s = s.scrub(*[opts[:replace]].compact) if opts[:invalid] == :replace
+        s = s.scrub(*[opts[:replace]].compact) if opts[:invalid] == :replace && !__encode_decorated?(opts)   # decorators alone leave broken bytes (CRuby)
         if (xml = opts[:xml])
           raise ArgumentError, "unexpected value for xml option: #{xml}" unless xml == :text || xml == :attr
-          s = s.gsub("&", "&amp;").gsub("<", "&lt;").gsub(">", "&gt;")
-          s = %Q{"#{s.gsub('"', "&quot;").gsub("'", "&apos;")}"} if xml == :attr
+          s = __xml_escape(s, xml)
         end
         return s
       end
@@ -1875,6 +1874,8 @@ class String
                (senc && !senc.ascii_compatible?) || (tenc && !tenc.ascii_compatible?))
       # str_transcode0: two ASCII-incompatible sides meet in UTF-8; one encoding is decorators only
       src = dup.force_encoding(from_name)
+      same_enc = from_name.casecmp?(to_name) || (senc && senc == tenc)
+      src = src.scrub(*[opts[:replace]].compact) if same_enc && opts[:invalid] == :replace && !src.valid_encoding?   # the UTF-8 meeting below would stop at the broken unit
       if senc && tenc && !senc.ascii_compatible? && !tenc.ascii_compatible?
         src = src.encode(Encoding::UTF_8); from_name = "UTF-8"; senc = Encoding::UTF_8
       end
@@ -1888,9 +1889,11 @@ class String
 
     if xml
       raise ArgumentError, "unexpected value for xml option: #{xml}" unless xml == :text || xml == :attr
-      src = src.gsub("&", "&amp;").gsub("<", "&lt;").gsub(">", "&gt;")
-      src = %Q{"#{src.gsub('"', "&quot;").gsub("'", "&apos;")}"} if xml == :attr
+      src = __xml_escape(src, xml)
     end
+
+    # decorators only (an ASCII-compatible encoding on both sides): the bytes are not checked, invalid ones stay (CRuby)
+    return src.force_encoding(to_name) if same && senc&.ascii_compatible? && __encode_decorated?(opts)
 
     # Same encoding on both sides: CRuby does no conversion at all — invalid
     # bytes survive — UNLESS invalid:/xml: asks for them to be rewritten.
@@ -2019,6 +2022,7 @@ class String
       raise ArgumentError, nl.is_a?(Symbol) ? "unexpected value for newline option: #{nl}" : "unexpected value for newline option" unless %i[universal crlf cr lf].include?(nl)
       opts = { "#{nl}_newline".to_sym => true }
     end
+    return __encode_decorate_broken(r, opts) unless r.valid_encoding?   # a regexp / gsub raises on a broken string
     unless r.encoding.ascii_compatible? || r.encoding.dummy?   # UTF-16 / 32: CR and LF in its own encoding
       cr, lf = "\r".encode(r.encoding), "\n".encode(r.encoding)
       return r.gsub(cr + lf, lf).gsub(cr, lf) if opts[:universal_newline] || opts[:lf_newline]
@@ -2033,6 +2037,52 @@ class String
     end
   end
   private :__encode_decorate
+
+  def __encode_decorated?(opts) = !!(opts[:xml] || opts[:newline] || opts[:universal_newline] || opts[:crlf_newline] || opts[:cr_newline] || opts[:lf_newline])
+  private :__encode_decorated?
+
+  # xml: :text / :attr escapes; on the bytes when the string is broken (a regexp / gsub raises there)
+  def __xml_escape(src, xml)
+    enc = src.encoding
+    r = src.valid_encoding? ? src : src.b
+    r = r.gsub("&", "&amp;").gsub("<", "&lt;").gsub(">", "&gt;")
+    r = %Q{"#{r.gsub('"', "&quot;").gsub("'", "&apos;")}"} if xml == :attr
+    r.force_encoding(enc)
+  end
+  private :__xml_escape
+
+  # the same edits on the bytes of a string with an invalid sequence (the invalid part is dealt with by the conversion after)
+  def __encode_decorate_broken(r, opts)
+    enc = r.encoding
+    b = r.b
+    univ = opts[:universal_newline] || opts[:lf_newline]
+    return r unless univ || opts[:cr_newline] || opts[:crlf_newline]
+    if enc.ascii_compatible? || enc.dummy?
+      b = b.gsub(/\r\n|\r/n, "\n") if univ
+      b = b.gsub("\n", "\r") if opts[:cr_newline]
+      b = b.gsub("\n", "\r\n") if opts[:crlf_newline]
+      return b.force_encoding(enc)
+    end
+    w = enc.name.start_with?("UTF-32") ? 4 : 2           # the other non-ASCII-compatible encodings are fixed-width UTF-16 / 32
+    cr, lf = "\r".encode(enc).b, "\n".encode(enc).b
+    units = b.scan(/.{#{w}}/mn)
+    tail = b.byteslice(units.size * w..) || "".b
+    out = "".b
+    i = 0
+    while i < units.size
+      u = units[i]
+      if univ && u == cr
+        i += 1 if units[i + 1] == lf
+        out << lf
+      elsif opts[:cr_newline] && u == lf then out << cr
+      elsif opts[:crlf_newline] && u == lf then out << cr << lf
+      else out << u
+      end
+      i += 1
+    end
+    (out << tail).force_encoding(enc)
+  end
+  private :__encode_decorate_broken
 
   # `fallback:` lookup: Hash-like via #[], callable via #call, anything else is
   # "no replacement" (nil) and the caller raises UndefinedConversionError.

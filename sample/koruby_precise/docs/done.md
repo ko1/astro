@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: String#encode の newline: / xml: と壊れた入力
+
+(1) 壊れた文字列に newline 装飾（universal / crlf / cr / lf）を掛けると gsub が「invalid byte sequence」で落ちていた: 壊れている時は byte 単位（UTF-16 / 32 は符号単位）で同じ編集をする（prelude/encoding.rb の __encode_decorate_broken）。(2) xml: :text / :attr の escape も同じ（__xml_escape）。(3) 同一の符号化で ASCII 互換のとき、装飾だけの変換は壊れた byte を残す（CRuby は from / to が空の econv で検査しない。koruby は U+FFFD にしたり raise した）。(4) 同一の UTF-16 / 32 で xml: と invalid: :replace を併せると、UTF-8 に寄せる前に scrub する（寄せる所が壊れた符号単位で InvalidByteSequenceError になっていた）。test_transcode 2E → 0（test_newline_option_with_invalid_*）。core/string・library/stringio の spec は前後で同じ。t/hand/encode_newline_xml_broken_1124.rb（素・STRESS 64 / 7）。注: gate の CRuby（868587dd18）は壊れた UTF-16 + newline / xml: で出力が違い、一部は止まらない（上流の bf2a74ee62 / 03f9b9d5c1 で直った）ので、手のテストは両方の CRuby で一致する case だけ。新しい master（89f7ea9a17）でだけ正しい 7 case は trials/2026-11-21-koruby-todo-small/encode_newline_xml_broken_89f7ea.rb（koruby と一致を確認）。
+
 ## 2026-11-24 に入れたもの: Converter#primitive_convert の src と dst が同じ String
 
 primitive_convert(s, s)（to_str が同じ String を返す場合も）は ArgumentError「cannot convert into the source string」。test_econv 1F → 0。t/hand/econv_primitive_convert_same_buffer_1124.rb（素・STRESS 64 / 7）。

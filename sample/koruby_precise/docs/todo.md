@@ -252,7 +252,7 @@
   未定義の後方参照・{,n} の解釈・重複した文字クラスの警告などの細かいエラーと警告、/o の多スレッド。
   astrogre の tests/regex_test.rb はバイナリの文字クラス Regexp.new("[\xc3]".b) で CRuby 拡張の compile が失敗して途中で止まる（既存）。（test/ruby 10/17〜）
 - **行き先の無い break の backtrace にブロックの段が無い**: `pr = m { break 1 }; pr.call` の LocalJumpError の backtrace が、CRuby は「block in <main>」（break を書いた行）から、koruby は呼んだ行の <main> から。11/23 調べ: LocalJumpError はブロックが抜けた後、Proc#call の側（korb_send.c の korb_break_orphan_p の後の korb_raise_break_lje）で作るので、ブロックの段は既に無い。break の時点（node_break_blk）で行き先の無さを判定するには、ブロックの中から自分の Proc を引く手段が要る。（test_enum の残りから 11/22）
-- **変換（test_transcode）の残り**: 変換（2026-10-17、Encoding::Converter を CRuby の econv の写しにした後の残り、test_transcode 5F/22E）:
+- **変換（test_transcode）の残り**: 変換（2026-10-17、Encoding::Converter を CRuby の econv の写しにした後の残り。11/24 時点の test_transcode は 105 件 0F 0E）:
   GBK・GB2312・GB12345・GB18030・EUC-JIS-2004・eucJP-ms・Big5-HKSCS・Big5-UAO・EUC-KR・CP949 などの変換表が無い
   （ConverterNotFoundError）。UTF8-MAC（NFD の合成）・CESU-8 は UTF-8 の別名扱い。CP51932→CP50220 の符号化器は
   半角カナを保留して濁点と合成する処理が無く CP50221 と同じ（test_to_cp50220_partial_output）。
