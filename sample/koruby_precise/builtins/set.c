@@ -3787,11 +3787,21 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
     return r;
 }
 
+/* instance_eval / class_eval(src, fname, ...): a non-UTF-8 fname's encoding rides along to the parse (__FILE__ keeps it, CRuby) */
+static RESULT korb_obj_eval_fenc(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, const bool inst) {
+    if (LIKELY(block != NULL || KORB_SLICE_LEN(a) < 2 || !KORB_STRING_P(KORB_SLICE_GET(a, 1)) || KORB_STR_ENC(KORB_SLICE_GET(a, 1)) == KORB_ENC_UTF8))
+        return korb_obj_eval_impl(c, slots, self, a, block, def_env, cself, inst);
+    const uint32_t saved = c->vm->load_fname_enc;
+    c->vm->load_fname_enc = KORB_STR_ENC(KORB_SLICE_GET(a, 1)) + 1;
+    const RESULT r = korb_obj_eval_impl(c, slots, self, a, block, def_env, cself, inst);
+    c->vm->load_fname_enc = saved;
+    return r;
+}
 static RESULT korb_m_obj_instance_eval(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
-    return korb_obj_eval_impl(c, slots, self, a, block, def_env, cself, true);
+    return korb_obj_eval_fenc(c, slots, self, a, block, def_env, cself, true);
 }
 static RESULT korb_m_mod_class_eval(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
-    return korb_obj_eval_impl(c, slots, self, a, block, def_env, cself, false);
+    return korb_obj_eval_fenc(c, slots, self, a, block, def_env, cself, false);
 }
 
 /* Exception#message / to_s — the stored message, or the class name if none. */

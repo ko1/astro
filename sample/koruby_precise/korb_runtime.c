@@ -24897,8 +24897,21 @@ korb_bi_eval(CTX *c, korb_value *slots, korb_slice args)
     korb_refine_pop(c);
     return r;
 }
+static RESULT korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args);   /* below */
+/* eval(src, b, fname, ...): a non-UTF-8 fname's encoding rides along to the parse (its __FILE__ keeps it, CRuby) */
 static RESULT
 korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args)
+{
+    if (LIKELY(KORB_SLICE_LEN(args) < 3 || !KORB_STRING_P(KORB_SLICE_GET(args, 2)) || KORB_STR_ENC(KORB_SLICE_GET(args, 2)) == KORB_ENC_UTF8))
+        return korb_bi_eval_body_in(c, slots, args);
+    const uint32_t saved = c->vm->load_fname_enc;
+    c->vm->load_fname_enc = KORB_STR_ENC(KORB_SLICE_GET(args, 2)) + 1;
+    const RESULT r = korb_bi_eval_body_in(c, slots, args);
+    c->vm->load_fname_enc = saved;
+    return r;
+}
+static RESULT
+korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args)
 {
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) c->eval_link = args.p + KORB_FLINK_OFF;
     if (UNLIKELY(KORB_SLICE_LEN(args) < 1))

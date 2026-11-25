@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-25 に入れたもの: eval / instance_eval / class_eval の fname の符号化が __FILE__ に残る
+
+`eval("__FILE__", nil, fname, 1)`（Binding#eval・instance_eval・class_eval の第 2 引数も）の `__FILE__` は fname の符号化（EUC-JP など）を持つ。koruby は UTF-8 だった。require が使う vm->load_fname_enc を、これらの呼び出しの間だけ立てる（korb_bi_eval_body と korb_obj_eval_fenc の薄い wrapper。UTF-8 の名前では素通し）。test_eval の test_file_encoding 修正。t/hand/eval_file_encoding_1124.rb（素・STRESS 64 / 7）。残り: ASCII だけの非 UTF-8 の名前（`hi` の判定で UTF-8 のまま）、名前を渡さない eval の `__FILE__`（CRuby は ASCII-8BIT）、`__dir__`・backtrace の文字列の符号化（todo）。
+
 ## 2026-11-24 に入れたもの: String#encode の newline: / xml: と壊れた入力
 
 (1) 壊れた文字列に newline 装飾（universal / crlf / cr / lf）を掛けると gsub が「invalid byte sequence」で落ちていた: 壊れている時は byte 単位（UTF-16 / 32 は符号単位）で同じ編集をする（prelude/encoding.rb の __encode_decorate_broken）。(2) xml: :text / :attr の escape も同じ（__xml_escape）。(3) 同一の符号化で ASCII 互換のとき、装飾だけの変換は壊れた byte を残す（CRuby は from / to が空の econv で検査しない。koruby は U+FFFD にしたり raise した）。(4) 同一の UTF-16 / 32 で xml: と invalid: :replace を併せると、UTF-8 に寄せる前に scrub する（寄せる所が壊れた符号単位で InvalidByteSequenceError になっていた）。test_transcode 2E → 0（test_newline_option_with_invalid_*）。core/string・library/stringio の spec は前後で同じ。t/hand/encode_newline_xml_broken_1124.rb（素・STRESS 64 / 7）。注: gate の CRuby（868587dd18）は壊れた UTF-16 + newline / xml: で出力が違い、一部は止まらない（上流の bf2a74ee62 / 03f9b9d5c1 で直った）ので、手のテストは両方の CRuby で一致する case だけ。新しい master（89f7ea9a17）でだけ正しい 7 case は trials/2026-11-21-koruby-todo-small/encode_newline_xml_broken_89f7ea.rb（koruby と一致を確認）。
