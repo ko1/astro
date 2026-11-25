@@ -13683,6 +13683,12 @@ korb_mul_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t 
         }
         l = KORB_REF_GET(lhs);                          /* re-read: the probes and the dispatch may have moved the array */
     }
+    if (KORB_ARRAY_P(l) && KORB_BIGNUM_P(rhs)) {         /* a count past a Fixnum (2**62) that still fits a long, as for String * above */
+        if (!korb_mp_fits_slong_p(VAL2BIG(rhs)->z)) return korb_raise(c, slots, KORB_E_RANGE, line, "bignum too big to convert into 'long'");
+        if (korb_mp_get_si(VAL2BIG(rhs)->z) < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "negative argument");
+        if (VAL2ARY(l)->len == 0) return korb_ary_new(c, slots, 0);
+        return korb_raise(c, slots, KORB_E_ARGUMENT, line, "argument too big");
+    }
     if (KORB_ARRAY_P(l) && (FIXNUM_P(rhs) || KORB_FLOAT_P(rhs))) {   /* Array * n → repeated array (Float coerced via to_int) */
         korb_sword_t cnt = FIXNUM_P(rhs) ? FIX2LONG(rhs) : (korb_sword_t)korb_float_val(rhs);
         if (cnt < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "negative argument");
