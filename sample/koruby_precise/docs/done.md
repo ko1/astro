@@ -11,6 +11,10 @@
 
 byterindex の境界の検査は UTF-8 の継続バイトだけを見ていた。korb_str_char_head_p（CESU-8 のサロゲートペア・GB18030 の 4 byte・EUC-JP・UTF-16 を含む）に統一した（CRuby の str_ensure_byte_pos）。test_cesu8 の test_cesu8_left_adjust_char_head_in_low_surrogate が通る。t/hand/str_byterindex_boundary_1125.rb（素・STRESS 64 / 7）。
 
+## 2026-11-25 に入れたもの: US-ASCII / BINARY の正規表現の \p{..}
+
+`# coding: US-ASCII` のファイルや /n の正規表現の `\p{Alpha}` が「\p needs UTF-8 mode」の SyntaxError だった（test_regexp.rb が 1360 行で読み込めず、ファイル全体が走らなかった）。ASCII の範囲だけに性質があるので、UTF-8 以外では ASCII 側のビットマップだけを使い、`\P{..}` / `\p{^..}` は上位バイトも含める（byte 単位の補集合。astrogre/parse.c の parse_prop_ref と \p の 2 か所）。t/hand/regexp_prop_ascii_binary_1125.rb（素・STRESS 64 / 7）。test_regexp は読み込めるようになったが個別の test がマッチキャッシュ系で止まる（todo）。
+
 ## 2026-11-25 に入れたもの: eval / instance_eval / class_eval の fname の符号化が __FILE__ に残る
 
 `eval("__FILE__", nil, fname, 1)`（Binding#eval・instance_eval・class_eval の第 2 引数も）の `__FILE__` は fname の符号化（EUC-JP など）を持つ。koruby は UTF-8 だった。require が使う vm->load_fname_enc を、これらの呼び出しの間だけ立てる（korb_bi_eval_body と korb_obj_eval_fenc の薄い wrapper。UTF-8 の名前では素通し）。test_eval の test_file_encoding 修正。t/hand/eval_file_encoding_1124.rb（素・STRESS 64 / 7）。残り: ASCII だけの非 UTF-8 の名前（`hi` の判定で UTF-8 のまま）、名前を渡さない eval の `__FILE__`（CRuby は ASCII-8BIT）、`__dir__`・backtrace の文字列の符号化（todo）。

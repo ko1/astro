@@ -396,7 +396,6 @@ static int parse_class_escape(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps
         return 1;
     case 'p': case 'P':
         if (re_peek(q) != '{') { *out_byte = (uint8_t)c; return 0; }   /* no `{name}`: the letter itself (CRuby warns) */
-        if (q->encoding != AGRE_ENC_UTF8) { re_error(q, "\\p needs UTF-8 mode"); return 1; }
         parse_prop_ref(q, c == 'P', bm, cps);
         return 1;
     case 'n': *out_byte = '\n'; return 0;
@@ -590,6 +589,10 @@ parse_prop_ref(re_parser_t *q, bool negate, uint64_t bm[4], agre_cpsetb_t *cps)
     }
     for (uint32_t b = 0; b < 0x80; b++) {
         if (agre_cpset_contains(&s, b) != negate) bm_set(bm, (uint8_t)b);
+    }
+    if (q->encoding != AGRE_ENC_UTF8) {   /* US-ASCII / binary: only the ASCII half has properties; \P and \p{^} also take every high byte (the byte-level flip) */
+        if (negate) for (uint32_t b = 0x80; b < 0x100; b++) bm_set(bm, (uint8_t)b);
+        return !q->error;
     }
     cls_cp_add_prop_high(q, cps, &s, negate);
     return !q->error;
@@ -1632,7 +1635,6 @@ static ire_node_t *parse_atom(re_parser_t *q) {
                 n->u.lit.ci = q->case_insensitive;
                 return n;
             }
-            if (q->encoding != AGRE_ENC_UTF8) { re_error(q, "\\p needs UTF-8 mode"); return NULL; }
             uint64_t bm[4] = {0};
             agre_cpsetb_t cps = { 0 };
             if (!parse_prop_ref(q, e == 'P', bm, &cps)) { agre_cpsetb_free(&cps); return NULL; }
@@ -1642,6 +1644,8 @@ static ire_node_t *parse_atom(re_parser_t *q) {
                 ire_node_t *n = ire_new(IRE_CLASS);
                 n->u.cls.bm[0] = bm[0];
                 n->u.cls.bm[1] = bm[1];
+                n->u.cls.bm[2] = bm[2];
+                n->u.cls.bm[3] = bm[3];
                 return n;
             }
             return ire_uniclass(bm, &cps);
