@@ -1885,6 +1885,10 @@ class String
     if !same && (__encode_econv?(from_name) || __encode_econv?(to_name))
       return __encode_econv(dup.force_encoding(from_name), from_name, to_name, opts)
     end
+    if same && senc && !senc.ascii_compatible? && !xml && opts[:invalid] != :replace && __encode_decorated?(opts) &&
+       !(raw = dup.force_encoding(from_name)).valid_encoding?
+      raw.encode(Encoding::UTF_8)   # CRuby decorates in UTF-8 for a UTF-16 / 32 string: the broken unit raises there
+    end
     src = __encode_decorate(same ? dup : dup.force_encoding(from_name), opts)
 
     if xml
