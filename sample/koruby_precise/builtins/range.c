@@ -49,6 +49,7 @@ static const char *korb_range_iter_name(CTX *c, korb_value v, char *buf, size_t 
 /* A count argument (first(n)/last(n)/take(n)): Integer, else #to_int (CRuby). */
 static RESULT korb_range_count_arg(CTX *c, korb_value *slots, korb_value v, korb_sword_t *out) {
     if (LIKELY(korb_to_index(v, out))) return RESULT_OK(KORB_TRUE);
+    if (KORB_BIGNUM_P(v) && korb_big_over_long(v)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
     slots[0] = v; slots[1] = v;                          /* the original stays in slots[0] for the message */
     RESULT cr = korb_coerce_to_int(c, slots + 2, &slots[1]);
     if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
@@ -721,9 +722,12 @@ static RESULT korb_range_big_last(CTX *c, korb_value *slots, const korb_value lo
     KORB_BIGOP(slots[4], slots[3], "<=>", LONG2FIX(0));
     if (slots[4] != LONG2FIX(1)) return korb_ary_new(c, slots + 5, 0);   /* empty */
     korb_sword_t k = n;                                                  /* the count to take: min(n, size) */
-    KORB_BIGOP(slots[4], slots[3], "<=>", LONG2FIX(n));
+    slots[5] = UNWRAP(korb_int_from_i128(c, slots + 6, (__int128)n));   /* n can pass a Fixnum */
+    KORB_BIGOP(slots[4], slots[3], "<=>", slots[5]);
     if (slots[4] == LONG2FIX(-1)) { if (!FIXNUM_P(slots[3])) return RESULT_OK(KORB_NIL); k = FIX2LONG(slots[3]); }
-    KORB_BIGOP(slots[5], slots[2], "-", LONG2FIX(k));
+    if (UNLIKELY(k > (korb_sword_t)UINT32_MAX)) return korb_raise(c, slots + 6, KORB_E_ARGUMENT, 0, "array size too big");   /* CRuby: rb_ary_new_capa; koruby's length is 32-bit */
+    slots[5] = UNWRAP(korb_int_from_i128(c, slots + 6, (__int128)k));
+    KORB_BIGOP(slots[5], slots[2], "-", slots[5]);
     KORB_BIGOP(slots[5], slots[5], "+", LONG2FIX(1));                   /* first value to take */
     slots[6] = UNWRAP(korb_ary_new(c, slots + 7, (uint32_t)(k < 1024 ? k : 1024)));   /* the result, rooted in slots[6] */
     const korb_ref dst = KORB_REF_AT(&slots[6]);
