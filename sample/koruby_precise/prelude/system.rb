@@ -2695,7 +2695,10 @@ module Process
   def self.groups=(v); __setgroups(v); end
   def self.maxgroups; @__maxgroups || 65536; end
   def self.maxgroups=(v); @__maxgroups = v.to_int; v; end
-  def self.initgroups(user, group) = __initgroups(user.to_s, __pid_arg(group))
+  def self.initgroups(user, group)
+    u = user.is_a?(::String) ? user : (::String.try_convert(user) || raise(::TypeError, "no implicit conversion of #{user.nil? ? 'nil' : user == true ? 'true' : user == false ? 'false' : user.class} into String"))
+    __initgroups(u, group.is_a?(::String) ? __gid_arg(group) : group)
+  end
   def self.setproctitle(title) = __setproctitle(title.is_a?(String) ? title : String.try_convert(title) || raise(TypeError, "no implicit conversion of #{title.class} into String"))
   def self.getsid(pid = 0); __getpgid(pid); end
   def self.warmup; true; end

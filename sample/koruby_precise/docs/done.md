@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-25 に入れたもの: Process.initgroups の引数の検査と errno の文言
+
+第 1 引数は StringValueCStr（to_str を試し、無ければ TypeError「no implicit conversion of Integer into String」、nil / true / false はその名前）、第 2 引数は OBJ2GID（String はグループ名、Float は切り捨て、Bignum は RangeError「bignum too big to convert into 'unsigned long'」、他は #to_int）。EPERM などの文言は「Operation not permitted」だけ（以前は「… @ initgroups - 」が付いた）。t/hand/process_initgroups_args_1125.rb（uid が 0 でない環境の EPERM を見る）。
+
 ## 2026-11-25 に入れたもの: 値を持つ Enumerator の lazy の each { } は元の each の戻り値を返す
 
 `3.times.lazy.each { }` は CRuby が 3、koruby は [0, 1, 2]（`[1,2].each_slice(1).lazy.each { }` ほかも）だった。値の配列を持つ Enumerator（mode 0）の `lazy` は、元の Enumerator を覚え（prelude の Enumerator#lazy）、Lazy#each がブロック付きなら元の each に回す。map などで派生した lazy は覚えず nil のまま。`lazy.with_index.each { }` は nil（以前は元の値が漏れていた）。t/hand/lazy_each_redrive_1125.rb。

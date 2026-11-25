@@ -2228,10 +2228,20 @@ static RESULT korb_m_process_initgroups(CTX *c, korb_value *slots, korb_ref self
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string contains null byte");   /* StringValueCStr */
     if (!korb_cstr_arg(KORB_SLICE_GET(a, 0), user, sizeof user))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
-    const korb_value g = KORB_SLICE_GET(a, 1);
-    if (UNLIKELY(!FIXNUM_P(g))) return korb_raise_no_int(c, slots, g);
+    korb_value g = KORB_SLICE_GET(a, 1);
+    if (UNLIKELY(!FIXNUM_P(g))) {                      /* OBJ2GID: a Float truncates, a Bignum is out of range, else #to_int */
+        if (KORB_FLOAT_P(g)) g = LONG2FIX((korb_sword_t)korb_float_val(g));
+        else if (KORB_BIGNUM_P(g)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
+        else {
+            slots[0] = g;
+            const RESULT cr = korb_coerce_to_int(c, slots + 1, &slots[0]);
+            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+            if (cr.value != KORB_TRUE || !FIXNUM_P(slots[0])) return korb_raise_no_int(c, slots + 1, g);
+            g = slots[0];
+        }
+    }
     if (initgroups(user, (gid_t)FIX2LONG(g)) != 0)
-        return korb_raise_errno(c, slots, errno, "initgroups", "");
+        return korb_raise_errno(c, slots, errno, NULL, NULL);   /* CRuby: the bare strerror text */
     return korb_m_process_getgroups(c, slots, self, a);
 }
 

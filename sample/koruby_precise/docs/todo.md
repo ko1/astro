@@ -516,7 +516,7 @@
   test_cross_thread_close_stdio の打ち切りは未調査。test_set_stdout は EUC-JP のソースを eval したときの定数名の符号化。（test/ruby 10/17〜）
 - **test_process の残り**: test_process の残り（10/18 夜、164 件中 12F/3E）: GC.stat / ObjectSpace の内部（warmup 系 5 件・rlimit_nofile の
   Test::Sanitizers）、Process._fork のフック（popen・raise は after_fork）、duplex な popen IO をリダイレクトに渡したときの
-  ArgumentError（socketpair 1 本では見分けられない）、setgroups / initgroups の ArgumentError、wait_and_sigchild の self-pipe、
+  ArgumentError（socketpair 1 本では見分けられない）、setgroups（CRuby 4.1 のこの build には無い）、initgroups の検査は 11/25 に直した（done.md）、wait_and_sigchild の self-pipe、
   popen_fork_ensure（fork した子の ensure の出力）、argv0_keep_alive。（test/ruby 10/17〜）
 - **ARGF.dup のストリーム共有**: 11/22 に確かめると、`$.` と ARGF.lineno の連動（`$. =`・ARGF.lineno =・別の IO の gets）、$FILENAME、-i の puts / print / ARGF.puts は CRuby と同じ。残り: ARGF.dup の共有（CRuby は dup が次のファイルへ進むと元の ARGF の今のファイルを閉じ、元の gets / rewind が IOError "closed stream"。koruby は元がそのまま読む）。標準入力のスクリプトの shebang 行の -i（test_inplace_bug_17117）も 11/22 には CRuby と同じ。（test/ruby 10/17〜）
 - **IO の m17n・読み出し変換の残り（test_io_m17n）**: test_io_m17n の残り（31F）: "rt" で読んだ途中の binmode（変換済みの先読みを生のバイトに戻せない）、読みの変換での
