@@ -926,7 +926,7 @@ static RESULT korb_m_enum_size(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[0] = e->size_proc;
         return korb_send(c, slots + 1, korb_intern_lit(c->vm, "call", 4), 0, 0);
     }
-    if (FIXNUM_P(e->size) || KORB_FLOAT_P(e->size)) return RESULT_OK(e->size);   /* explicit size (Enumerator.new(size)/to_enum) or Infinity */
+    if (FIXNUM_P(e->size) || KORB_FLOAT_P(e->size) || KORB_BIGNUM_P(e->size)) return RESULT_OK(e->size);   /* explicit size (Enumerator.new(size)/to_enum, a Bignum range's) or Infinity */
     /* generator (mode 3) / lazy / cycle have no materialized `values`; CRuby
      * returns nil when the size is unknown (no size given to Enumerator.new). */
     if (e->mode != 0 || e->size_unknown || !KORB_ARRAY_P(e->values)) return RESULT_OK(KORB_NIL);

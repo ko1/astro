@@ -7,6 +7,10 @@
 
 `Float::NAN..1` / `1..Float::NAN` / `Range.new(Float::NAN, 1)` は CRuby が ArgumentError「bad value for range」、koruby は作れていた（korb_range_new_at の「自明に比較できる」判定が Float を NaN も含めて通していた）。Float の端が NaN のときは `<=>` を呼ぶ道（nil → 弾く）に回す。Integer の端の範囲リテラルは先頭の 1 判定のままで、命令数は変わらない（同じソースの前後で 452.7M → 450.0M）。t/hand/range_nan_bad_value_1125.rb。
 
+## 2026-11-25 に入れたもの: 終点が Bignum の Range#last(n) / #reverse_each / #reverse_each.size
+
+`(1..2**62).last(2)` / `.reverse_each.first(2)`（始点は Fixnum・終点は Bignum）は全要素を作って止まらなかった。両端が Integer なら、Integer の演算で終点から数える（last は min(n, size) 個、reverse_each は終点から始点まで）。`(1..2**62).reverse_each.size` は「can't iterate from Integer」の TypeError だったのを、end - begin (+1) の Bignum を返すようにし、Enumerator#size が明示の Bignum を返せないのも直した。t/hand/range_bignum_last_reverse_1125.rb。
+
 ## 2026-11-25 に入れたもの: IO#read ほかの length が String の上限を超えても abort しない
 
 `r.read(2**63 - 2, String.new(encoding: UTF_16LE))`（test_io の test_read_with_too_big_length）は「String too long」で abort して test_io 全体が走らなかった。length が KORB_STR_CAPA_MAX（512 MiB）を超えたら、CRuby と同じく NoMemoryError（「failed to allocate memory」、LONG_MAX だけ「too large allocation size」）、UTF-16 / 32 のバッファで length × 1 文字の最小バイト数が溢れる場合は ArgumentError「string size too big」にした（IO#read・readpartial・sysread・read_nonblock・pread・File.read / binread。korb_io_len_huge）。`File.read(path, 2**63 - 1)` は long に収まる Bignum を TypeError にしていたのも直した。test_io は 281 件 0F 3E（残りは -test-/file の拡張が無いもの）。メモリ次第で通る 2**32 などは手のテストに入れない。t/hand/io_read_huge_length_1125.rb（素・STRESS 64 / 7）。
