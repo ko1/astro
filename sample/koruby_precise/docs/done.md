@@ -7,6 +7,10 @@
 
 `/(a)(b)?(?<x>c)?/.match("ac")[2**64]` は CRuby が RangeError「bignum too big to convert into 'long'」、koruby は TypeError「no implicit conversion of Integer into Integer」だった（`values_at(1..2**64)` は黙って別の値になっていた）。`[]`（整数・[start, len]・範囲）・values_at・begin / end / offset / byteoffset の全経路で Bignum と、long に入らない Float（「float 1.844674407e+19 out of range of integer」）を RangeError にした（korb_md_big_err、builtins/regexp.c）。11/25 の監査（re_audit.rb の case 21）。t/hand/matchdata_index_range_1125.rb（素・STRESS 64 / 7）。
 
+## 2026-11-25 に入れたもの: Regexp.timeout / Regexp.new(timeout:) は CRuby と同じ uint64 ナノ秒
+
+CRuby は timeout を uint64 のナノ秒で持つ: 秒が 2**63 以上は上限 ((2**64-1)/1e9 = 18446744073.709553) に丸め、ナノ秒が uint64 に収まらない値（約 1.8446744073709552e10 秒以上 2**63 未満）は none、1 ns 未満も none、NaN は ArgumentError「invalid timeout: NaN」。koruby は Infinity や 1e300 をそのまま持っていた。korb_timeout_norm（20 通りの CRuby の観測値で決めた規則）を Regexp.new と Regexp.timeout=（prelude から Regexp.__timeout_norm）で使う。test_regexp の test_timeout_corner_cases / test_s_timeout_corner_cases。t/hand/regexp_timeout_norm_1125.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-25 に入れたもの: 組み込み演算子の undef / undef_method / remove_method の性能警告
 
 `class Integer; undef ==; end`（Warning[:performance] = true）の「Redefining 'Integer#==' disables interpreter and JIT optimizations」が出なかった。警告を作る Ruby コード（Warning#warn）がその演算子（Integer#==・Array#[] ほか）を使うので、表を変えた後だと出力自体が壊れていた: CRuby は表を変える前に警告するので、undef / remove_method は korb_check_basic_op_redef と警告の flush を表の変更の前に移した（builtins/set.c）。`undef_method(:op)` の警告に呼んだ行（-e:3）が付くようにした（flush_link）。表に無かった NilClass / TrueClass / FalseClass の `==` を足した。表の全 117 組を undef / def / undef_method / remove_method で CRuby と比べて一致（残りは todo）。test_optimization 11F → 7F（test_fixnum_eq・nil_eq・true_eq・false_eq）。t/hand/perf_warn_undef_remove_1125.rb（素・STRESS 64 / 7）。

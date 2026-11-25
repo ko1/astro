@@ -2782,8 +2782,8 @@ class Regexp
       @__timeout = nil
     else
       f = Float(sec)
-      raise ArgumentError, "invalid timeout: #{sec}" if f <= 0
-      @__timeout = f
+      raise ArgumentError, "invalid timeout: #{sec}" if f.nan? || f <= 0
+      @__timeout = __timeout_norm(f)   # the uint64 nanoseconds CRuby keeps: clamped, or none when below 1 ns
     end
     __set_timeout(@__timeout)
     sec

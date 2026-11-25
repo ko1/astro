@@ -647,6 +647,21 @@ static __attribute__((cold, noinline)) void korb_re_timeout_set(const struct kor
 static __attribute__((cold, noinline)) void korb_re_timeout_restore(const struct korb_vm *const vm) {
     if (vm->re_timeout_fn) ((void (*)(double))vm->re_timeout_fn)(vm->re_timeout_sec);
 }
+/* CRuby keeps a timeout as uint64 nanoseconds: seconds >= 2**63 clamp to the maximum ((2**64-1)/1e9), a value whose
+ * nanoseconds overflow the uint64 reads back as none, and anything below 1 ns is none.  Returns 0 for none. */
+static double korb_timeout_norm(const double d) {
+    uint64_t ns;
+    if (d >= 9223372036854775808.0) ns = UINT64_MAX;
+    else { const double x = d * 1e9; ns = x >= 18446744073709551616.0 ? 0 : (uint64_t)x; }
+    return ns == 0 ? 0.0 : (double)ns / 1e9;
+}
+/* Regexp.__timeout_norm(float) → the stored Float, or nil — the prelude's Regexp.timeout= */
+static RESULT korb_m_re_timeout_norm(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    const korb_value v = KORB_SLICE_GET(a, 0);
+    const double r = KORB_FLOAT_P(v) ? korb_timeout_norm(korb_float_val(v)) : 0.0;
+    return r == 0.0 ? RESULT_OK(KORB_NIL) : korb_float_new(c, slots, r);
+}
 /* Regexp.__set_timeout(secs | nil) — the prelude's Regexp.timeout= */
 static RESULT korb_m_re_set_timeout(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots; (void)self;
@@ -2914,13 +2929,14 @@ static RESULT korb_re_timeout_float(CTX *c, korb_value *slots, const korb_value 
         return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into Float", korb_coerce_name(c, tv));
     const RESULT fr = KORB_FLOAT_P(tv) ? RESULT_OK(tv) : korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_f", 4), 0, 0, NULL, NULL, NULL);
     if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
-    if (!KORB_FLOAT_P(fr.value) || korb_float_val(fr.value) <= 0) {
+    if (!KORB_FLOAT_P(fr.value) || isnan(korb_float_val(fr.value)) || korb_float_val(fr.value) <= 0) {
         const RESULT sr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);   /* the value as given */
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
         return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "invalid timeout: %.*s",
                           KORB_STRING_P(sr.value) ? (int)VAL2STR(sr.value)->len : 0, KORB_STRING_P(sr.value) ? korb_str_ptr(VAL2STR(sr.value)) : "");
     }
-    return fr;
+    const double nd = korb_timeout_norm(korb_float_val(fr.value));
+    return nd == 0.0 ? RESULT_OK(KORB_NIL) : korb_float_new(c, slots + 1, nd);
 }
 static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return korb_raise_argc(c, slots, 0, 1, 2);
@@ -3318,6 +3334,7 @@ static void korb_init_regexp(CTX *c, korb_value *slots) {
     korb_class_def_cfn(c, slots[1], "union",   korb_m_re_union, -1);
     korb_class_def_cfn(c, slots[1], "last_match", korb_m_re_last_match, -1);
     korb_class_def_cfn(c, slots[1], "__set_timeout", korb_m_re_set_timeout, 1);
+    korb_class_def_cfn(c, slots[1], "__timeout_norm", korb_m_re_timeout_norm, 1);
 }
 
 /* Parse-time check for a Regexp LITERAL: CRuby rejects a bad pattern while
