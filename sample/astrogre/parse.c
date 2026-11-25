@@ -1291,6 +1291,8 @@ re_resolve_ref(re_parser_t *q, const uint8_t *const s, const uint8_t *const e,
     if (*s == '-') { re_error_nm(q, "invalid group name <", s, ne, ">"); return -1; }
     if (*s == '+' && kind == REF_CALL) {
         if (s + 1 >= ne) { re_error(q, "group name is empty"); return -1; }
+        /* `+` starts a relative number, never a name: with named groups a numbered call is an error (Onigmo) */
+        if (q->n_names > 0) { re_error(q, "numbered backref/call is not allowed. (use name)"); return -1; }
         ns = s + 1; call_plus = true;
     }
     const size_t nl = (size_t)(ne - ns);

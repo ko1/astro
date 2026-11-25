@@ -120,3 +120,8 @@ end
   r = begin; Regexp.new(s); "ok"; rescue RegexpError => e; e.message.sub(/: \/.*/m, ""); end
   puts "#{s.inspect}: #{r}"
 end
+# 名前付きグループがあると `\g<+x>`（`+` は相対番号の印）は番号の呼び出しとして拒否される（監査 11/25）
+['(?<x>a)\g<+x>', '(?<x>a)(b\g<+x>)', '(?<x>a)\g<x>', '(a\g<+x>)', '(?<x>a)\g<+1>'].each do |s|
+  r = begin; Regexp.new(s); "ok"; rescue RegexpError => e; e.message.sub(/: \/.*/m, ""); end
+  puts "#{s.inspect}: #{r}"
+end

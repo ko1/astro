@@ -11,6 +11,10 @@
 
 `(1..2**62).last(2)` / `.reverse_each.first(2)`（始点は Fixnum・終点は Bignum）は全要素を作って止まらなかった。両端が Integer なら、Integer の演算で終点から数える（last は min(n, size) 個、reverse_each は終点から始点まで）。`(1..2**62).reverse_each.size` は「can't iterate from Integer」の TypeError だったのを、end - begin (+1) の Bignum を返すようにし、Enumerator#size が明示の Bignum を返せないのも直した。t/hand/range_bignum_last_reverse_1125.rb。
 
+## 2026-11-25 に入れたもの: 監査（gate113）の指摘 — 名前付きグループがあるときの `\g<+x>`
+
+名前付きグループがあるパターンの `\g<+x>` は、`+` が相対番号の印なので名前の呼び出しではなく、「numbered backref/call is not allowed. (use name)」（以前は名前 x の呼び出しとして受け付けていた）。名前が無いときは従来どおり「undefined group <x> reference」。regexp_syntax_error_msgs_1125.rb に case を足した。残り（todo）: `\g<-x>` の「invalid group name <-x>>」（CRuby は名前の取り方が `\g<-x>` 単独と `(a\g<-x>)` で違う）。
+
 ## 2026-11-25 に入れたもの: IO#read ほかの length が String の上限を超えても abort しない
 
 `r.read(2**63 - 2, String.new(encoding: UTF_16LE))`（test_io の test_read_with_too_big_length）は「String too long」で abort して test_io 全体が走らなかった。length が KORB_STR_CAPA_MAX（512 MiB）を超えたら、CRuby と同じく NoMemoryError（「failed to allocate memory」、LONG_MAX だけ「too large allocation size」）、UTF-16 / 32 のバッファで length × 1 文字の最小バイト数が溢れる場合は ArgumentError「string size too big」にした（IO#read・readpartial・sysread・read_nonblock・pread・File.read / binread。korb_io_len_huge）。`File.read(path, 2**63 - 1)` は long に収まる Bignum を TypeError にしていたのも直した。test_io は 281 件 0F 3E（残りは -test-/file の拡張が無いもの）。メモリ次第で通る 2**32 などは手のテストに入れない。t/hand/io_read_huge_length_1125.rb（素・STRESS 64 / 7）。
