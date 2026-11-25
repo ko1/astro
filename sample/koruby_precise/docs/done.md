@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-25 に入れたもの: IO#read ほかの length が String の上限を超えても abort しない
+
+`r.read(2**63 - 2, String.new(encoding: UTF_16LE))`（test_io の test_read_with_too_big_length）は「String too long」で abort して test_io 全体が走らなかった。length が KORB_STR_CAPA_MAX（512 MiB）を超えたら、CRuby と同じく NoMemoryError（「failed to allocate memory」、LONG_MAX だけ「too large allocation size」）、UTF-16 / 32 のバッファで length × 1 文字の最小バイト数が溢れる場合は ArgumentError「string size too big」にした（IO#read・readpartial・sysread・read_nonblock・pread・File.read / binread。korb_io_len_huge）。`File.read(path, 2**63 - 1)` は long に収まる Bignum を TypeError にしていたのも直した。test_io は 281 件 0F 3E（残りは -test-/file の拡張が無いもの）。メモリ次第で通る 2**32 などは手のテストに入れない。t/hand/io_read_huge_length_1125.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-25 に入れたもの: MatchData の index の Bignum / 範囲外の Float は RangeError
 
 `/(a)(b)?(?<x>c)?/.match("ac")[2**64]` は CRuby が RangeError「bignum too big to convert into 'long'」、koruby は TypeError「no implicit conversion of Integer into Integer」だった（`values_at(1..2**64)` は黙って別の値になっていた）。`[]`（整数・[start, len]・範囲）・values_at・begin / end / offset / byteoffset の全経路で Bignum と、long に入らない Float（「float 1.844674407e+19 out of range of integer」）を RangeError にした（korb_md_big_err、builtins/regexp.c）。11/25 の監査（re_audit.rb の case 21）。t/hand/matchdata_index_range_1125.rb（素・STRESS 64 / 7）。

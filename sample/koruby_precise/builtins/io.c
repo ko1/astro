@@ -1629,6 +1629,15 @@ static RESULT korb_m_io_puts(CTX *c, korb_value *slots, korb_ref self, korb_slic
 /* IO#read([length[, outbuf]]) → `length` bytes (nil at EOF), or the whole rest.
  * With `outbuf` the data replaces that String's contents and the buffer itself is
  * returned; it is cleared (and nil returned) when the read hits EOF. */
+/* A length past what a String can hold (KORB_STR_CAPA_MAX) is CRuby's allocation failure, not an abort here: NoMemoryError, or
+ * ArgumentError "string size too big" when the buffer is UTF-16 / 32 and length * its code unit overflows */
+static RESULT korb_io_len_huge(CTX *c, korb_value *slots, const korb_sword_t want, const korb_value buf) {
+    if (LIKELY(want <= (korb_sword_t)KORB_STR_CAPA_MAX)) return RESULT_OK(KORB_NIL);
+    bool be = true;
+    const uint32_t unit = KORB_STRING_P(buf) ? korb_enc_fixed_unit(c->vm, KORB_STR_ENC(buf), &be) : 0;
+    if (unit > 1 && want > LONG_MAX / (korb_sword_t)unit) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string size too big");
+    return korb_raise_nested(c, slots, "Object", "NoMemoryError", want == LONG_MAX ? "too large allocation size" : "failed to allocate memory");   /* len + 1 overflows only at LONG_MAX */
+}
 static RESULT korb_m_io_read(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KorbIORep *rep = korb_io_rep(c, KORB_REF_GET(self));
     if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
@@ -1643,6 +1652,7 @@ static RESULT korb_m_io_read(CTX *c, korb_value *slots, korb_ref self, korb_slic
         else CHECK(korb_io_arg_int(c, slots, lv, &want));   /* NUM2LONG: #to_int, its mismatch message */
         if (UNLIKELY(want < 0))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative length %ld given", (long)want);
+        CHECK(korb_io_len_huge(c, slots, want, na >= 2 ? KORB_SLICE_GET(a, 1) : KORB_NIL));
         bounded = true;
     }
     /* the output buffer is checked (and its #to_str run) before any read, so a
@@ -3214,6 +3224,7 @@ static RESULT korb_m_io_sysread(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL)
         CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &want));
     if (want < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative length");
+    CHECK(korb_io_len_huge(c, slots, want, KORB_SLICE_LEN(a) >= 2 ? KORB_SLICE_GET(a, 1) : KORB_NIL));
     if (want == 0) {                          /* a zero-length sysread reads nothing; 4.1 empties a given buffer */
         if (KORB_SLICE_LEN(a) < 2 || KORB_SLICE_GET(a, 1) == KORB_NIL) return korb_str_new(c, slots, "", 0);
         slots[0] = UNWRAP(korb_str_new(c, slots, "", 0));
@@ -3383,6 +3394,7 @@ static RESULT korb_m_io_readpartial(CTX *c, korb_value *slots, korb_ref self, ko
     if (UNLIKELY(rep->rconv != NULL) && !korb_io_rconv_bytes(rep))
         return korb_raise(c, slots, KORB_E_IOERROR, 0, "byte oriented read for character buffered IO");
     if (UNLIKELY(want < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative length %ld given", (long)want);
+    CHECK(korb_io_len_huge(c, slots, want, KORB_SLICE_LEN(a) >= 2 ? KORB_SLICE_GET(a, 1) : KORB_NIL));
     slots[0] = KORB_SLICE_LEN(a) >= 2 ? KORB_SLICE_GET(a, 1) : KORB_NIL;   /* park the buffer argument */
     if (want == 0) {
         if (slots[0] == KORB_NIL) return korb_str_new(c, slots + 1, "", 0);
@@ -3465,6 +3477,7 @@ static RESULT korb_m_io_read_nonblock(CTX *c, korb_value *slots, korb_ref self, 
     if (UNLIKELY(rep->rconv != NULL) && !korb_io_rconv_bytes(rep))
         return korb_raise(c, slots, KORB_E_IOERROR, 0, "byte oriented read for character buffered IO");
     if (UNLIKELY(want < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative length %ld given", (long)want);
+    CHECK(korb_io_len_huge(c, slots, want, KORB_SLICE_LEN(a) >= 2 ? KORB_SLICE_GET(a, 1) : KORB_NIL));
     bool exc = true;
     slots[0] = KORB_NIL;                       /* park the buffer argument: every alloc below moves it */
     for (uint32_t i = 1; i < KORB_SLICE_LEN(a); i++) {
@@ -3568,6 +3581,7 @@ static RESULT korb_m_io_pread(CTX *c, korb_value *slots, korb_ref self, korb_sli
     CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 1), &off));
     rep = korb_io_rep(c, KORB_REF_GET(self));                    /* #to_int may have GC'd */
     if (want < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative string size (or size too big)");
+    CHECK(korb_io_len_huge(c, slots, want, KORB_SLICE_LEN(a) >= 3 ? KORB_SLICE_GET(a, 2) : KORB_NIL));
     korb_io_flush_rep(rep);
     const korb_value bufv = KORB_SLICE_LEN(a) >= 3 ? KORB_SLICE_GET(a, 2) : KORB_NIL;
     if (want == 0) {        /* reads nothing; 4.1 empties a given buffer */

@@ -1354,7 +1354,8 @@ static bool korb_mode_writable(const char *m) { return m[0] == 'w' || m[0] == 'a
 static RESULT korb_io_int_arg(CTX *c, korb_value *slots, korb_value v, bool *given, korb_sword_t *out) {
     *given = false;
     if (v == KORB_NIL) return RESULT_OK(KORB_NIL);
-    if (FIXNUM_P(v)) { *out = FIX2LONG(v); *given = true; return RESULT_OK(KORB_NIL); }
+    if (korb_to_index(v, out)) { *given = true; return RESULT_OK(KORB_NIL); }   /* a Fixnum, or a Bignum that still fits a long (2**63-1) */
+    if (KORB_BIGNUM_P(v)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
     if (!KORB_OBJECT_P(v) || !korb_responds_to(c, v, korb_intern_lit(c->vm, "to_int", 6)))
         return korb_raise_no_int(c, slots, v);
     slots[0] = v;
@@ -1384,6 +1385,7 @@ static int korb_file_default_ext_enc(CTX *c, korb_value *slots) {
     return (ix == UINT32_MAX || ix == KORB_ENC_UTF8) ? -1 : (int)ix;
 }
 
+static RESULT korb_io_len_huge(CTX *c, korb_value *slots, const korb_sword_t want, const korb_value buf);   /* builtins/io.c */
 static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
     uint32_t na = KORB_SLICE_LEN(a);
@@ -1408,6 +1410,7 @@ static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "negative offset %ld given", (long)off);
     if (UNLIKELY(has_len && want < 0))
         return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "negative length %ld given", (long)want);
+    if (has_len) CHECK(korb_io_len_huge(c, slots + 1, want, KORB_NIL));   /* past a String's size: NoMemoryError, not an abort */
     uint32_t plen; const char *path = korb_str_cstr_len(slots[0], &plen);   /* re-read: it may have moved */
     int fd = open(path, O_RDONLY);
     char pcopy[PATH_MAX]; const char *rp;
