@@ -2845,15 +2845,32 @@ static __attribute__((noinline)) int korb_re_valid_wide(const struct korb_vm *co
 }
 /* An interpolated literal's pattern is checked when it is built, as Regexp.new does (`/#{"("}/`
  * raises RegexpError there, not at the first match).  `src` must be rooted by the caller. */
+/* The flags a pattern is validated with: a single-byte pattern with a non-ASCII byte is parsed byte-wise (see
+ * korb_re_pat_bytewise_p); a US-ASCII / BINARY one with \p{..} too, so only the ASCII property names exist there (CRuby). */
+static unsigned korb_re_vflags(const struct korb_vm *const vm, const korb_value src, const unsigned flags) {
+    const uint32_t se = KORB_STR_ENC(src);
+    if ((se == KORB_ENC_BINARY || (se >= KORB_ENC_OTHER_MIN && KORB_ENC_SB(vm, se))) && !korb_str_bytes_ascii(src)) return flags | 128u;
+    if ((se == KORB_ENC_BINARY || se == KORB_ENC_USASCII) && !(flags & (64u | 256u | 512u))) {   /* an explicit /e /s /u keeps its own parse */
+        const KorbString *const ps = VAL2STR(src);
+        const char *const b = korb_str_ptr(ps);
+        bool prop = false, uesc = false;
+        for (uint32_t i = 0; i + 2 < ps->len; i++) {
+            if (b[i] != '\\') continue;
+            if ((b[i + 1] == 'p' || b[i + 1] == 'P') && b[i + 2] == '{') prop = true;
+            else if (b[i + 1] == 'u') uesc = true;   /* \u makes the regexp UTF-8: not byte-wise */
+            i++;
+        }
+        if (prop && !uesc) return flags | 128u;
+    }
+    return flags;
+}
 RESULT korb_re_validate_pub(CTX *c, korb_value *slots, korb_value src, uint32_t flags) {
     (void)korb_re_load(c->vm);
     const korb_re_valid_fn_t vf = (korb_re_valid_fn_t)c->vm->re_valid_fn;
     if (!vf || !KORB_STRING_P(src)) return RESULT_OK(KORB_NIL);
     const KorbString *const ps = VAL2STR(src);
     const int wv = UNLIKELY(KORB_STR_ENC(src) >= KORB_ENC_OTHER_MIN) ? korb_re_valid_wide(c->vm, vf, src, flags) : 2;
-    const uint32_t se = KORB_STR_ENC(src);
-    const unsigned vflags = ((se == KORB_ENC_BINARY || (se >= KORB_ENC_OTHER_MIN && KORB_ENC_SB(c->vm, se))) &&
-                             !korb_str_bytes_ascii(src)) ? (flags | 128u) : flags;
+    const unsigned vflags = korb_re_vflags(c->vm, src, flags);
     if (UNLIKELY(wv < 0)) return korb_raise(c, slots, KORB_E_REGEXP, 0, "invalid multibyte character");
     if (wv == 0 || (wv == 2 && !vf(korb_str_ptr(ps), ps->len, vflags))) {
         const char *const m = korb_re_error(c->vm);
@@ -2996,9 +3013,7 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
     if (vf) {
         const KorbString *ps = VAL2STR(slots[0]);
         const int wv = UNLIKELY(KORB_STR_ENC(slots[0]) >= KORB_ENC_OTHER_MIN) ? korb_re_valid_wide(c->vm, vf, slots[0], flags) : 2;
-        const uint32_t se = KORB_STR_ENC(slots[0]);
-        const unsigned vflags = ((se == KORB_ENC_BINARY || (se >= KORB_ENC_OTHER_MIN && KORB_ENC_SB(c->vm, se))) &&
-                                 !korb_str_bytes_ascii(slots[0])) ? (flags | 128u) : flags;   /* see korb_re_pat_bytewise_p */
+        const unsigned vflags = korb_re_vflags(c->vm, slots[0], flags);   /* see korb_re_pat_bytewise_p */
         if (UNLIKELY(wv < 0)) return korb_raise(c, slots, KORB_E_REGEXP, 0, "invalid multibyte character");
         if (wv == 0 || (wv == 2 && !vf(korb_str_ptr(ps), ps->len, vflags))) {
             /* the engine's own reason, quoted like CRuby ("<why>: /<pattern>/") */

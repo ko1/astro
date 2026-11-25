@@ -9,3 +9,22 @@ t(5) { [Regexp.new("\\A\\p{Alpha}\\z".b) =~ "c", Regexp.new("\\A\\p{Alpha}\\z".b
 t(6) { [Regexp.new("\\A\\p{Alpha}\\z".force_encoding("US-ASCII")) =~ "q", Regexp.new("\\A\\p{Digit}+\\z".force_encoding("US-ASCII")) =~ "123"] }
 t(7) { [/\A\p{Alpha}\z/ =~ "a", /\A\p{Alpha}\z/ =~ "é", /\A\P{Alpha}\z/ =~ "é"] }   # UTF-8 は今までどおり Unicode
 t(8) { eval(src.("/\\p{NoSuchProp}/")) }
+# 監査（11/25）: US-ASCII / BINARY で存在するのは ASCII の名前だけ（Hiragana・Greek・L・Any ほかは RegexpError）、未知の名前の文言
+us = ->(str) { str.dup.force_encoding("US-ASCII") }
+bin = ->(str) { str.b }
+%w[Alnum Alpha ascii BLANK Cntrl Digit Graph Lower Print Punct Space Upper XDigit Word alpha ^Alpha].each do |n|
+  t([:ok, n]) { [Regexp.new(us.("\\p{#{n}}")).encoding.name, Regexp.new(bin.("\\p{#{n}}")).encoding.name] }
+end
+%w[Hiragana Greek Han Latin L Lu Any Emoji al_pha Letter Alpha_ Nosuch ^Nosuch].each do |n|
+  t([:ng, n]) { Regexp.new(us.("\\p{#{n}}")) }
+  t([:ngb, n]) { Regexp.new(bin.("\\P{#{n}}")) }
+end
+t(:unterminated) { Regexp.new(bin.("\\p{abc")) }
+t(:unterminated0) { Regexp.new(bin.("\\p{")) }
+t(:empty) { Regexp.new(bin.("\\p{}")) }
+t(:caret2) { Regexp.new(bin.("\\p{^^Alpha}")) }
+t(:class) { Regexp.new(bin.("[\\p{Alpha}\\d]")) =~ "5" }
+t(:class_ng) { Regexp.new(bin.("[\\p{Hiragana}]")) }
+t(:utf8_still) { [Regexp.new("\\p{Hiragana}") =~ "\u3042", Regexp.new("\\p{Nosuch}")] }
+t(:literal_ng) { eval(src.("/\\p{Hiragana}/")) }
+t(:u_escape_ok) { Regexp.new(us.("\\u3042\\p{Hiragana}")) =~ "\u3042" }

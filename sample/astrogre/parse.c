@@ -7,6 +7,7 @@
  */
 
 #include <ctype.h>
+#include <strings.h>
 #include "parse.h"
 #include "aho_corasick.h"
 #include "unicode_fold.h"
@@ -295,6 +296,12 @@ static void bm_add_special(uint64_t bm[4], int c) {
 
 /* Defined below, next to the codepoint-set helpers. */
 static bool parse_prop_ref(re_parser_t *q, bool negate, uint64_t bm[4], agre_cpsetb_t *cps);
+/* CRuby's "invalid character property name {NAME}" (the Regexp layer appends ": /source/") */
+static void prop_name_error(re_parser_t *q, const uint8_t *name, size_t len) {
+    char buf[200];
+    snprintf(buf, sizeof buf, "invalid character property name {%.*s}", (int)(len < 150 ? len : 150), (const char *)name);
+    re_error(q, buf);
+}
 
 static int re_hex_val(int c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -577,14 +584,28 @@ parse_prop_ref(re_parser_t *q, bool negate, uint64_t bm[4], agre_cpsetb_t *cps)
     q->p++;
     const uint8_t *name = q->p;
     while (q->p < q->end && *q->p != '}') q->p++;
-    if (q->p >= q->end) { re_error(q, "unterminated character property"); return false; }
+    if (q->p >= q->end) {   /* CRuby names the text without its last character: \p{abc → {ab} */
+        const size_t rest = (size_t)(q->end - name);
+        prop_name_error(q, name, rest > 0 ? rest - 1 : 0);
+        return false;
+    }
     const uint8_t *const name_end = q->p;
     q->p++;                                   /* consume '}' */
     if (name < name_end && *name == '^') { negate = !negate; name++; }
 
+    /* US-ASCII / binary: only the POSIX-bracket names exist (matched case-insensitively, nothing ignored) */
+    if (q->encoding != AGRE_ENC_UTF8) {
+        static const char *const ascii_props[] = { "alnum", "alpha", "ascii", "blank", "cntrl", "digit", "graph", "lower",
+                                                   "print", "punct", "space", "upper", "xdigit", "word" };
+        const size_t nl = (size_t)(name_end - name);
+        bool ok = false;
+        for (size_t i = 0; i < sizeof ascii_props / sizeof ascii_props[0] && !ok; i++)
+            ok = strlen(ascii_props[i]) == nl && strncasecmp(ascii_props[i], (const char *)name, nl) == 0;
+        if (!ok) { prop_name_error(q, name, nl); return false; }
+    }
     agre_cpset_t s;
     if (!agre_uni_prop_find((const char *)name, (size_t)(name_end - name), &s)) {
-        re_error(q, "unknown character property name");
+        prop_name_error(q, name, (size_t)(name_end - name));
         return false;
     }
     for (uint32_t b = 0; b < 0x80; b++) {

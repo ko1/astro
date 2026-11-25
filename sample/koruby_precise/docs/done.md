@@ -11,9 +11,9 @@
 
 byterindex の境界の検査は UTF-8 の継続バイトだけを見ていた。korb_str_char_head_p（CESU-8 のサロゲートペア・GB18030 の 4 byte・EUC-JP・UTF-16 を含む）に統一した（CRuby の str_ensure_byte_pos）。test_cesu8 の test_cesu8_left_adjust_char_head_in_low_surrogate が通る。t/hand/str_byterindex_boundary_1125.rb（素・STRESS 64 / 7）。
 
-## 2026-11-25 に入れたもの: US-ASCII / BINARY の正規表現の \p{..}
+## 2026-11-25 に入れたもの: US-ASCII / BINARY の正規表現の \p{..}（監査で直した分を含む）
 
-`# coding: US-ASCII` のファイルや /n の正規表現の `\p{Alpha}` が「\p needs UTF-8 mode」の SyntaxError だった（test_regexp.rb が 1360 行で読み込めず、ファイル全体が走らなかった）。ASCII の範囲だけに性質があるので、UTF-8 以外では ASCII 側のビットマップだけを使い、`\P{..}` / `\p{^..}` は上位バイトも含める（byte 単位の補集合。astrogre/parse.c の parse_prop_ref と \p の 2 か所）。t/hand/regexp_prop_ascii_binary_1125.rb（素・STRESS 64 / 7）。test_regexp は読み込めるようになったが個別の test がマッチキャッシュ系で止まる（todo）。
+`# coding: US-ASCII` のファイルや /n の正規表現の `\p{Alpha}` が「\p needs UTF-8 mode」の SyntaxError だった（test_regexp.rb が 1360 行で読み込めず、ファイル全体が走らなかった）。US-ASCII / BINARY にあるのは POSIX 括弧の名前（Alnum Alpha ASCII Blank Cntrl Digit Graph Lower Print Punct Space Upper XDigit Word、大文字小文字を区別しない）だけで、`\p{Hiragana}` / `\p{Greek}` / `\p{L}` / `\p{Any}` は RegexpError（11/25 の監査: 最初の版は Hiragana などを通していた）。`\P{..}` / `\p{^..}` は上位バイトも含める（byte 単位の補集合）。未知の名前の文言を CRuby の「invalid character property name {NAME}」にした（`\p{^^Alpha}` は {^Alpha}、閉じの無い `\p{abc` は末尾 1 文字を落とした {ab}。これは UTF-8 でも同じ）。koruby 側は US-ASCII / BINARY で `\p{` を含み `\u` を含まないパターンを ASCII モードで検証する（builtins/regexp.c の korb_re_vflags）。astrogre/parse.c の parse_prop_ref と \p の 2 か所。t/hand/regexp_prop_ascii_binary_1125.rb（素・STRESS 64 / 7）、astrogre の自己テスト 118 passed。注: gate の手元の後半は `make koruby_precise` だけで koruby_regex.so を作り直さないので、astrogre を触った回は worktree で `make koruby_regex.so` が要る（sp3 は全部作る）。
 
 ## 2026-11-25 に入れたもの: eval / instance_eval / class_eval の fname の符号化が __FILE__ に残る
 
