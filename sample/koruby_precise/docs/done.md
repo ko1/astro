@@ -11,6 +11,10 @@
 
 CRuby は timeout を uint64 のナノ秒で持つ: 秒が 2**63 以上は上限 ((2**64-1)/1e9 = 18446744073.709553) に丸め、ナノ秒が uint64 に収まらない値（約 1.8446744073709552e10 秒以上 2**63 未満）は none、1 ns 未満も none、NaN は ArgumentError「invalid timeout: NaN」。koruby は Infinity や 1e300 をそのまま持っていた。korb_timeout_norm（20 通りの CRuby の観測値で決めた規則）を Regexp.new と Regexp.timeout=（prelude から Regexp.__timeout_norm）で使う。test_regexp の test_timeout_corner_cases / test_s_timeout_corner_cases。t/hand/regexp_timeout_norm_1125.rb（素・STRESS 64 / 7）。
 
+## 2026-11-25 に入れたもの: Regexp.new の構文エラーの文言を Onigmo に
+
+`)(` / `a)` は「unmatched close parenthesis」、`(?` / `(?x` / `(?i` は「end pattern in group」、`(?<` は「end pattern with unmatched parenthesis」、`(?<a` / `\k<a` / `(?<1a>x)` は「invalid group name <NAME>」、`\g<` は「group name is empty」、`\k<x+` は「invalid char in group name <x>」、未定義の名前は「undefined name <NAME> reference」、`\g<2>` は「undefined group <2> reference」、名前付きと番号の併用は「numbered backref/call is not allowed. (use name)」、`[]` は「empty char-class」（先頭の `]` の後ろに `]` が無いとき）。`(?z)` / `(?P<x>a)` のような未知のオプション文字は受け付けていたのを「undefined group option」のエラーにした。astrogre/parse.c。t/hand/regexp_syntax_error_msgs_1125.rb（105 パターン、素・STRESS 64 / 7）、astrogre の自己テスト 118 passed、rubyspec の regexp・string・language・core 系は前後で 0 failures。残り（todo）: look-behind の検査（`(?<=a*)` は CRuby が「invalid pattern in look-behind」）、`(.\g<1>)` の「never ending recursion」、Onigmo の警告（重複範囲・入れ子の繰り返し・\p の不正・未知の escape）。
+
 ## 2026-11-25 に入れたもの: 組み込み演算子の undef / undef_method / remove_method の性能警告
 
 `class Integer; undef ==; end`（Warning[:performance] = true）の「Redefining 'Integer#==' disables interpreter and JIT optimizations」が出なかった。警告を作る Ruby コード（Warning#warn）がその演算子（Integer#==・Array#[] ほか）を使うので、表を変えた後だと出力自体が壊れていた: CRuby は表を変える前に警告するので、undef / remove_method は korb_check_basic_op_redef と警告の flush を表の変更の前に移した（builtins/set.c）。`undef_method(:op)` の警告に呼んだ行（-e:3）が付くようにした（flush_link）。表に無かった NilClass / TrueClass / FalseClass の `==` を足した。表の全 117 組を undef / def / undef_method / remove_method で CRuby と比べて一致（残りは todo）。test_optimization 11F → 7F（test_fixnum_eq・nil_eq・true_eq・false_eq）。t/hand/perf_warn_undef_remove_1125.rb（素・STRESS 64 / 7）。

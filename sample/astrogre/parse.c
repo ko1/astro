@@ -133,6 +133,7 @@ typedef struct re_parser {
     /* Numeric group references are validated once the total group count
      * is known, so that forward references (`/(?:(\2)|(.))+/`) work. */
     int  max_num_ref;
+    int  max_call_ref;   /* the highest group number a \g<N> call named: "undefined group <N> reference" */
     bool used_num_ref;
 
     /* Named-capture (name, idx) pairs.  Names are heap dups; ownership
@@ -160,6 +161,14 @@ static void re_error(re_parser_t *q, const char *msg) {
     snprintf(q->errbuf, sizeof(q->errbuf), "regex parse error: %s (at offset %ld)",
              msg, (long)(q->p - (q->end - (q->end - q->p) - 0)));
     /* offset arithmetic above is just for the message; not exact start-relative */
+}
+
+/* re_error with an Onigmo-style "<name>" argument: "<prefix><NAME><suffix>" */
+static void re_error_nm(re_parser_t *q, const char *prefix, const uint8_t *s, const uint8_t *e, const char *suffix) {
+    char buf[256];
+    const size_t n = (size_t)(e - s) < 150 ? (size_t)(e - s) : 150;
+    snprintf(buf, sizeof buf, "%s%.*s%s", prefix, (int)n, (const char *)s, suffix);
+    re_error(q, buf);
 }
 
 static int re_peek(re_parser_t *q) {
@@ -698,11 +707,13 @@ static void parse_class_body(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps)
      * `\p{}`), which can't be the low end of a range — Ruby rejects
      * `[[:alpha:]-z]` and `[\d-x]` but allows a trailing `[[:alpha:]-]`. */
     bool prev_is_set = false;
+    int nmem = 0; bool lone_rbracket = false; const uint8_t *first_p = NULL;   /* the first member was a `]` */
 
     while (q->p < q->end) {
         int c = re_peek(q);
 
         if (c == ']' && !first) { q->p++; return; }
+        if (++nmem == 1) { lone_rbracket = (c == ']'); first_p = q->p; }
 
         if (prev_is_set && c == '-' && q->p + 1 < q->end && q->p[1] != ']') {
             re_error(q, "unmatched range specifier in char-class");
@@ -879,7 +890,7 @@ static void parse_class_body(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps)
             bm_set_ci(bm, byte_val, q->case_insensitive);
         }
     }
-    re_error(q, "premature end of char-class");
+    re_error(q, lone_rbracket && memchr(first_p + 1, ']', (size_t)(q->end - first_p) - 1) == NULL ? "empty char-class" : "premature end of char-class");   /* a leading `]` and no `]` after it at all */
 }
 
 /* Hand a finished (bitmap, codepoint-set) pair to an IRE_UNICLASS node.
@@ -1267,6 +1278,7 @@ re_resolve_ref(re_parser_t *q, const uint8_t *const s, const uint8_t *const e,
         if (idx < 1) { re_error(q, "invalid backref number/name"); return -1; }
         q->used_num_ref = true;
         if (idx > q->max_num_ref) q->max_num_ref = idx;
+        if (kind == REF_CALL && idx > q->max_call_ref) q->max_call_ref = idx;
         return idx;
     }
 
@@ -1275,7 +1287,7 @@ re_resolve_ref(re_parser_t *q, const uint8_t *const s, const uint8_t *const e,
     for (int i = 0; i < q->n_names; i++) {
         if (strlen(q->names[i]) == nl && memcmp(q->names[i], s, nl) == 0) return q->name_idx[i];
     }
-    re_error(q, "undefined group name reference");
+    re_error_nm(q, "undefined name <", s, ne, "> reference");
     return -1;
 }
 
@@ -1289,7 +1301,15 @@ re_take_ref_body(re_parser_t *q, const uint8_t **out_s, const uint8_t **out_e)
     q->p++;
     *out_s = q->p;
     while (q->p < q->end && *q->p != close) q->p++;
-    if (q->p >= q->end) { re_error(q, "unterminated group reference"); return false; }
+    if (q->p >= q->end) {   /* Onigmo names what it read: empty, a bad char, or the whole tail */
+        const uint8_t *g = *out_s;
+        if (g >= q->p) { re_error(q, "group name is empty"); return false; }
+        const uint8_t *sg = g + 1;
+        while (sg < q->p && *sg != '+' && *sg != '-') sg++;
+        if (sg < q->p) re_error_nm(q, "invalid char in group name <", g, sg, ">");
+        else re_error_nm(q, "invalid group name <", g, q->p, ">");
+        return false;
+    }
     *out_e = q->p;
     q->p++;
     return true;
@@ -1505,14 +1525,19 @@ static ire_node_t *parse_atom(re_parser_t *q) {
                     pending_name_start = q->p;
                     while (q->p < q->end && *q->p != close) q->p++;
                     pending_name_end = q->p;
-                    if (q->p < q->end) q->p++;
+                    if (q->p >= q->end) {   /* no closer: nothing at all, or a name that never ends */
+                        if (pending_name_end == pending_name_start) re_error(q, "end pattern with unmatched parenthesis");
+                        else re_error_nm(q, "invalid group name <", pending_name_start, pending_name_end, ">");
+                        return NULL;
+                    }
+                    q->p++;
                     if (pending_name_end == pending_name_start) {
                         re_error(q, "group name is empty"); return NULL;
                     }
                     /* A leading digit or `-` would collide with numeric and
                      * relative references. */
                     if (isdigit(*pending_name_start) || *pending_name_start == '-') {
-                        re_error(q, "invalid group name"); return NULL;
+                        re_error_nm(q, "invalid group name <", pending_name_start, pending_name_end, ">"); return NULL;
                     }
                     capture = true;
                 }
@@ -1530,7 +1555,9 @@ static ire_node_t *parse_atom(re_parser_t *q) {
                     else if (fc == 'a') q->cc_mode = AGRE_CC_ASCII;
                     else if (fc == 'd') q->cc_mode = AGRE_CC_DEFAULT;
                     else if (fc == 'u') q->cc_mode = AGRE_CC_UNICODE;
+                    else { re_error(q, "undefined group option"); return NULL; }
                 }
+                if (q->p >= q->end) { re_error(q, "end pattern in group"); return NULL; }
                 if (q->p < q->end && *q->p == ':') {
                     q->p++;
                     capture = false; nc = true;
@@ -3306,8 +3333,11 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
     /* Numeric references are only checkable now that the group count is
      * final — and a single named group turns them all into errors. */
     if (!q.error && q.used_num_ref) {
-        if (q.n_names > 0) re_error(&q, "numbered backref/call is not allowed (use name)");
-        else if (q.max_num_ref > q.n_groups) re_error(&q, "invalid backref number/name");
+        if (q.n_names > 0) re_error(&q, "numbered backref/call is not allowed. (use name)");
+        else if (q.max_num_ref > q.n_groups) {
+            if (q.max_call_ref == q.max_num_ref) { char nb[64]; snprintf(nb, sizeof nb, "undefined group <%d> reference", q.max_call_ref); re_error(&q, nb); }
+            else re_error(&q, "invalid backref number/name");
+        }
     }
     if (q.error) {
         astrogre_set_error(q.errbuf);
@@ -3316,7 +3346,8 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
         return NULL;
     }
     if (q.p != q.end) {
-        { char tb[128]; snprintf(tb, sizeof tb, "regex parse: trailing input at offset %ld", (long)(q.p - (const uint8_t *)pat)); astrogre_set_error(tb); }
+        if (*q.p == ')') astrogre_set_error("regex parse error: unmatched close parenthesis (at offset 0)");
+        else { char tb[128]; snprintf(tb, sizeof tb, "regex parse: trailing input at offset %ld", (long)(q.p - (const uint8_t *)pat)); astrogre_set_error(tb); }
         ire_free(ir);
         free(q.groups_by_idx); re_parser_free_names(&q);
         return NULL;
