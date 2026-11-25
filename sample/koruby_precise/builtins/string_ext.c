@@ -495,7 +495,11 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             if (w == -2147483647L - 1) { err = true; errmsg = "width too big"; break; }
             if (w < 0) { if (si < 70) spec[si++] = '-'; w = -w; }                           /* negative width → left-justify */
             si += snprintf(spec + si, sizeof(spec) - (size_t)si, "%ld", (long)w);
-        } else while (i < flen && isdigit((unsigned char)fmt[i])) { if (si < 70) spec[si++] = fmt[i]; i++; saw_width_digits = true; }
+        } else {
+            long long wv = 0;                               /* a literal width must fit an int (CRuby's GETNUM) */
+            while (i < flen && isdigit((unsigned char)fmt[i])) { if (wv < 100000000000LL) wv = wv * 10 + (fmt[i] - '0'); if (si < 70) spec[si++] = fmt[i]; i++; saw_width_digits = true; }
+            if (wv > 2147483647LL) { err = true; errmsg = "width too big"; break; }
+        }
         TRY_NAMED(); if (err) break;                       /* %flagsWIDTH<name>… */
         if (i < flen && fmt[i] == '.') {
             i++;

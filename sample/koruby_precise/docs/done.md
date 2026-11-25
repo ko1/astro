@@ -11,6 +11,10 @@
 
 `[1] * 2**62`（koruby の Fixnum は 2**62 未満なので Bignum）は TypeError「no implicit conversion of Integer into Integer」だった。String#* と同じく、long に収まる Bignum は空配列なら []、それ以外は ArgumentError「argument too big」、負は「negative argument」、long を超えるものは RangeError。t/hand/huge_ary_mul_1125.rb。
 
+## 2026-11-25 に入れたもの: sprintf の幅が int を超えると width too big
+
+`"%9223372036854775807d" % 1` が黙って空の文字列を返していた（C の fprintf が失敗するため）。幅の数字が INT_MAX を超えたら ArgumentError「width too big」（精度は元から「precision too big」）。t/hand/sprintf_width_too_big_1125.rb。
+
 ## 2026-11-25 に入れたもの: MatchData の index の Bignum / 範囲外の Float は RangeError
 
 `/(a)(b)?(?<x>c)?/.match("ac")[2**64]` は CRuby が RangeError「bignum too big to convert into 'long'」、koruby は TypeError「no implicit conversion of Integer into Integer」だった（`values_at(1..2**64)` は黙って別の値になっていた）。`[]`（整数・[start, len]・範囲）・values_at・begin / end / offset / byteoffset の全経路で Bignum と、long に入らない Float（「float 1.844674407e+19 out of range of integer」）を RangeError にした（korb_md_big_err、builtins/regexp.c）。11/25 の監査（re_audit.rb の case 21）。t/hand/matchdata_index_range_1125.rb（素・STRESS 64 / 7）。
