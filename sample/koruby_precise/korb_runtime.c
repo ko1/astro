@@ -5626,7 +5626,7 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
         slots[2] = KORB_CLASS_P(owner) ? owner : KORB_NIL;             /* root across the warning (it allocates) */
         if (korb_const_index_owned(vm, name_id, slots[2]) != UINT32_MAX) {   /* Struct.new("X") twice (CRuby's own wording) */
             char qn[256]; korb_class_qname_into(c, slots[2], qn, sizeof qn);
-            CHECK(korb_warn_r(c, slots + 3, "redefining constant %s::%s", qn, korb_sym_name(vm, name_id)));
+            CHECK(korb_warn_caller_r(c, slots + 3, a.p + KORB_FLINK_OFF, "redefining constant %s::%s", qn, korb_sym_name(vm, name_id)));
         }
         korb_const_define_owned(c, name_id, KORB_REF_GET(cls), slots[2]);
     }

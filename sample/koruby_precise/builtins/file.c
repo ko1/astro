@@ -1197,8 +1197,8 @@ static RESULT korb_open_enc_name(CTX *c, korb_value *slots, korb_value v, char *
 }
 
 /* mode / encoding out of one options Hash (also used for an open_args element) */
-static RESULT korb_open_bom_warn(CTX *c, korb_value *slots, const char *ename);   /* fwd */
-static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struct korb_open_args *o) {
+static RESULT korb_open_bom_warn(CTX *c, korb_value *slots, const char *ename, const korb_value *link);   /* fwd */
+static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struct korb_open_args *o, const korb_value *link) {
     slots[0] = h;                                      /* park: an encoding's #to_s and the BOM warning may GC */
     const KorbHash *const hh = VAL2HASH(h);
     bool mode_has_enc = false;
@@ -1248,7 +1248,7 @@ static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struc
         /* `encoding: "EUC-JP:UTF-8"` names BOTH sides — the read is tagged with
          * the first and transcoded into the second (CRuby rb_io_ext_int_to_encs). */
         char *en = nm;
-        if (i == 0 && strncasecmp(en, "BOM|", 4) == 0) { o->bom = true; en += 4; CHECK(korb_open_bom_warn(c, slots + 1, en)); }   /* encoding: "BOM|UTF-8" as in a mode string */
+        if (i == 0 && strncasecmp(en, "BOM|", 4) == 0) { o->bom = true; en += 4; CHECK(korb_open_bom_warn(c, slots + 1, en, link)); }   /* encoding: "BOM|UTF-8" as in a mode string */
         char *const colon = strchr(en, ':');
         if (colon) { *colon = '\0'; if (colon[1]) o->enc2 = (int)korb_enc_index_for_name(c->vm, colon + 1); }
         o->enc = (int)korb_enc_index_for_name(c->vm, en);
@@ -1285,8 +1285,8 @@ korb_io_check_bt_opts(CTX *c, korb_value *slots, const char *mode, korb_value op
 }
 
 /* parse_mode_enc's warnings for a "BOM|" prefix: only a UTF encoding has a BOM to look for */
-static RESULT korb_open_bom_warn(CTX *c, korb_value *slots, const char *const ename) {
-    if (strncasecmp(ename, "utf-", 4) != 0) return korb_warn_r(c, slots, "BOM with non-UTF encoding %s is nonsense", ename);
+static RESULT korb_open_bom_warn(CTX *c, korb_value *slots, const char *const ename, const korb_value *const link) {
+    if (strncasecmp(ename, "utf-", 4) != 0) return korb_warn_caller_r(c, slots, link, "BOM with non-UTF encoding %s is nonsense", ename);
     else {
         const char *const colon = strchr(ename, ':');
         const size_t n = colon ? (size_t)(colon - ename) : strlen(ename);
@@ -1300,13 +1300,13 @@ static RESULT korb_open_bom_warn(CTX *c, korb_value *slots, const char *const en
                 known = fr.state == KORB_NORMAL && fr.value != KORB_NIL;
             }
         }
-        if (!known) return korb_warn_r(c, slots, "Unsupported encoding %.*s ignored", (int)(n > 200 ? 200 : n), ename);
+        if (!known) return korb_warn_caller_r(c, slots, link, "Unsupported encoding %.*s ignored", (int)(n > 200 ? 200 : n), ename);
     }
     return RESULT_OK(KORB_NIL);
 }
 
 static RESULT
-korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmode, struct korb_open_args *o) {
+korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmode, struct korb_open_args *o, const korb_value *link) {
     snprintf(o->mode, sizeof o->mode, "%s", defmode);
     o->enc = -1;
     o->enc2 = -1;
@@ -1329,10 +1329,10 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
                 o->iflags = (int)FIX2LONG(el);
                 snprintf(o->mode, sizeof o->mode, "%s", (o->iflags & 3) == O_WRONLY ? "w" : (o->iflags & 3) == O_RDWR ? "r+" : "r");
             }
-            else if (KORB_HASH_P(el)) CHECK(korb_open_args_hash(c, slots + 1, el, o));
+            else if (KORB_HASH_P(el)) CHECK(korb_open_args_hash(c, slots + 1, el, o, link));
         }
     } else {
-        CHECK(korb_open_args_hash(c, slots, opts, o));
+        CHECK(korb_open_args_hash(c, slots, opts, o, link));
     }
     /* a "r:UTF-8" style mode carries the external encoding; a "BOM|" prefix on it
      * asks that a byte-order mark decide (and be stripped) instead */
@@ -1340,7 +1340,7 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
     if (colon) {
         *colon = '\0';
         char *ename = colon + 1;
-        if (strncasecmp(ename, "BOM|", 4) == 0) { o->bom = true; ename += 4; CHECK(korb_open_bom_warn(c, slots, ename)); }
+        if (strncasecmp(ename, "BOM|", 4) == 0) { o->bom = true; ename += 4; CHECK(korb_open_bom_warn(c, slots, ename, link)); }
         char *const colon2 = strchr(ename, ':');       /* "r:ext:int" — the second names the internal one */
         if (colon2) { *colon2 = '\0'; if (colon2[1]) o->enc2 = (int)korb_enc_index_for_name(c->vm, colon2 + 1); }
         if (*ename) o->enc = (int)korb_enc_index_for_name(c->vm, ename);
@@ -1400,7 +1400,7 @@ static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_sl
     slots[0] = pv;                                     /* park: the option walk dispatches */
     struct korb_open_args oa;
     if (opts != KORB_NIL) opts = KORB_SLICE_GET(a, na);   /* the path's #to_path / #to_str may GC */
-    CHECK(korb_io_open_args(c, slots + 1, opts, "r", &oa));
+    CHECK(korb_io_open_args(c, slots + 1, opts, "r", &oa, a.p + KORB_FLINK_OFF));
     if (UNLIKELY(!korb_mode_readable(oa.mode)))
         return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "not opened for reading");
     bool has_len = false, has_off = false;
@@ -1509,7 +1509,7 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
     /* an offset without an explicit mode means "r+": writing at a position is
      * meant to leave the rest of the file alone */
     if (opts != KORB_NIL) opts = KORB_SLICE_GET(a, na);   /* the offset's #to_int may GC */
-    CHECK(korb_io_open_args(c, slots + 1, opts, has_off ? "r+" : "w", &oa));
+    CHECK(korb_io_open_args(c, slots + 1, opts, has_off ? "r+" : "w", &oa, a.p + KORB_FLINK_OFF));
     if (UNLIKELY(!korb_mode_writable(oa.mode)))
         return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "not opened for writing");
     slots[1] = KORB_SLICE_GET(a, 1);
@@ -1729,7 +1729,7 @@ static RESULT korb_io_lines_mode_check(CTX *c, korb_value *slots, korb_slice a, 
     const korb_value last = KORB_SLICE_GET(a, n - 1);
     if (!KORB_HASH_P(last) || !korb_kwargs_hash_p(last)) return RESULT_OK(KORB_NIL);
     struct korb_open_args oa;
-    CHECK(korb_io_open_args(c, slots, last, "r", &oa));
+    CHECK(korb_io_open_args(c, slots, last, "r", &oa, a.p + KORB_FLINK_OFF));
     char pb[PATH_MAX];
     snprintf(pb, sizeof pb, "%s", path);
     if (UNLIKELY(oa.iflags >= 0) && korb_mode_readable(oa.mode)) {   /* O_NOFOLLOW and the like: the open itself must fail */
@@ -1764,7 +1764,7 @@ static RESULT korb_file_line_enc(CTX *c, korb_value *slots, korb_slice a, int *e
     const korb_value last = na >= 2 ? KORB_SLICE_GET(a, na - 1) : KORB_NIL;
     if (na >= 2 && KORB_HASH_P(last) && korb_kwargs_hash_p(last)) {
         struct korb_open_args oa;
-        CHECK(korb_io_open_args(c, slots, last, "r", &oa));
+        CHECK(korb_io_open_args(c, slots, last, "r", &oa, a.p + KORB_FLINK_OFF));
         *ext = oa.enc; *intr = oa.enc2; *univ = korb_open_univ(&oa);
         if (*ext < 0 && (oa.bin || strchr(oa.mode, 'b') != NULL)) *ext = (int)KORB_ENC_BINARY;   /* "rb" / binmode: */
     }
@@ -2649,6 +2649,7 @@ struct korb_glob {
     bool dotmatch;
     const char *base;                  /* "" = the process cwd */
     bool has_base;                     /* an explicit base: is itself a double-star hit, spelled "/" */
+    const korb_value *link;            /* the caller's link cell: where a sys_warning is positioned */
 };
 
 /* the filesystem path for a result path (which is relative to base) */
@@ -2670,7 +2671,7 @@ static RESULT korb_glob_stat_warn(struct korb_glob *g, korb_value *slots, const 
     if (err == ENOENT || err == ENOTDIR) return RESULT_OK(KORB_NIL);
     if (korb_const_get(g->c->vm, korb_intern_lit(g->c->vm, "$VERBOSE", 8)) != KORB_TRUE) return RESULT_OK(KORB_NIL);
     char fp[PATH_MAX]; korb_glob_fspath(g, rel, fp, sizeof fp);
-    return korb_warn_r(g->c, slots, "%s: %s: %s", what, fp, strerror(err));
+    return korb_warn_caller_r(g->c, slots, g->link, "%s: %s: %s", what, fp, strerror(err));
 }
 static RESULT korb_glob_emit(struct korb_glob *g, korb_value *slots, const char *rel, bool dir_only) {
     char buf[PATH_MAX];
@@ -2778,7 +2779,7 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
         return korb_raise_errno(g->c, slots, errno, NULL, "");
     if (nent < 0 && errno == EACCES &&                                   /* CRuby's sys_warning, $VERBOSE only */
         korb_const_get(g->c->vm, korb_intern_lit(g->c->vm, "$VERBOSE", 8)) == KORB_TRUE)
-        CHECK(korb_warn_r(g->c, slots, "%s: Permission denied", fp[0] == '/' && fp[1] == '/' ? fp + 1 : fp));
+        CHECK(korb_warn_caller_r(g->c, slots, g->link, "%s: Permission denied", fp[0] == '/' && fp[1] == '/' ? fp + 1 : fp));
     RESULT r = RESULT_OK(KORB_NIL);
     if (rec) {
         /* zero directories: an explicit base: is itself a hit ("/"); without one
@@ -3048,7 +3049,7 @@ static RESULT korb_m_dir_glob(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (basebuf[0]) { struct stat bst; if (stat(basebuf, &bst) != 0 || !S_ISDIR(bst.st_mode)) return korb_ary_new(c, slots, 0); }
 
     slots[0] = UNWRAP(korb_ary_new(c, slots, 8));
-    struct korb_glob g = { c, KORB_REF_AT(&slots[0]), 0, (rflags & 4) != 0, basebuf, basebuf[0] != '\0' };
+    struct korb_glob g = { c, KORB_REF_AT(&slots[0]), 0, (rflags & 4) != 0, basebuf, basebuf[0] != '\0', a.p + KORB_FLINK_OFF };
     if (rflags & 1) g.fnm |= FNM_NOESCAPE;             /* Ruby's bits differ from glibc's */
     if (rflags & 8) g.fnm |= FNM_CASEFOLD;
     if (!(rflags & 4)) g.fnm |= FNM_PERIOD;            /* no FNM_DOTMATCH → '*' skips a leading '.' */

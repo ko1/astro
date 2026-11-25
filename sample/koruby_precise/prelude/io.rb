@@ -345,6 +345,14 @@ class IO
   # 効くもの (encoding 系・autoclose) を適用する。C 側は :mode / :binmode
   # だけを先に見て、残りをここに渡す。
   # encoding option の値: Encoding / nil はそのまま、他は #to_str で String に。
+  # rb_warn from a method written in Ruby: positioned at the first caller outside <internal:, handed to Warning.warn alone
+  private def __rb_warn_at_caller(msg)
+    return nil if $VERBOSE.nil?
+    locs = (::Kernel.caller_locations(1) || []).reject { |l| l.path.start_with?("<internal:") }
+    loc = locs[0]
+    ::Warning.warn("#{loc ? "#{loc.path}:#{loc.lineno}: " : ""}warning: #{msg}\n")
+    nil
+  end
   private def __enc_opt(v)
     if !v.nil? && !v.is_a?(Encoding) && !v.is_a?(String)   # rb_to_encoding: #to_str only, never #to_s
       raise TypeError, "no implicit conversion of #{v == true || v == false ? v : v.class} into String" unless v.respond_to?(:to_str)
@@ -357,7 +365,7 @@ class IO
       if v.downcase.start_with?("utf-")
         @__bom_req = true
       else
-        warn("BOM with non-UTF encoding #{v} is nonsense", uplevel: 0)   # parse_mode_enc
+        __rb_warn_at_caller("BOM with non-UTF encoding #{v} is nonsense")   # parse_mode_enc (rb_warn: Warning.warn(msg), no category)
       end
     end
     v == "-" ? nil : v      # "-" は「指定なし」を意味する (CRuby)
