@@ -51,3 +51,31 @@ t(:b27) { m.values_at(-mx) }
 t(:b28) { m[1, 2**31] }
 t(:b29) { m[2**31, 1] }
 t(:b30) { m[2**40, 1] }
+
+# Bignum / 範囲外の Float の index は RangeError（CRuby の NUM2LONG。監査 11/25）
+mb = /(a)(b)?(?<x>c)?/.match("ac")
+bg = 2**64
+t(:g1) { mb[bg] }
+t(:g2) { mb[-bg] }
+t(:g3) { mb[bg, 1] }
+t(:g4) { mb[1, bg] }
+t(:g5) { mb[bg..bg+1] }
+t(:g6) { mb[1..bg] }
+t(:g7) { mb[-bg..1] }
+t(:g8) { mb.values_at(bg) }
+t(:g9) { mb.values_at(-bg) }
+t(:g10) { mb.values_at(1..bg) }
+t(:g11) { mb.values_at(bg..bg+1) }
+t(:g12) { mb.begin(bg) }
+t(:g13) { mb.end(-bg) }
+t(:g14) { mb.offset(bg) }
+t(:g15) { mb.byteoffset(bg) }
+t(:g16) { mb.bytebegin(bg) rescue $!.class }
+t(:g17) { mb[2**62] }
+t(:g18) { mb[2**31] }
+t(:g19) { mb[1.5] }
+t(:g20) { mb[bg.to_f] }
+t(:g21) { mb[nil] }
+t(:g22) { mb["a"] }
+t(:g23) { mb[:x] }
+t(:g24) { mb[(1..bg) % 2] }
