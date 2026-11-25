@@ -820,7 +820,6 @@
   `tail call` の後に共通の `ret void` へ `br` する形になり、LLVM の wasm backend は ret を複製しない。clang 22.1.0-wasi-sdk、
   trials/2026-10-28-ast-bonsai/tmp/trick/tc/t.c）。tail call の無いブラウザで動かなくなる分の見返りが無いので戻した。
   届かせるには node_seq を本当の末尾呼び出しにする（ASTroGen の生成の形か、文の並びを入れ子にしないノード）必要がある。未着手。（Track A 09/29〜）
-- **`3.times.lazy.each { }` の戻り値が [0, 1, 2]（CRuby は 3）**: Integer#times の Enumerator を元にした Lazy の each が元の戻り値（3）でなく配列を返す。`[1,2].lazy.each { }` / `(1..3).lazy.each { }` は一致。（11/25、test/ruby 全体の流し直しで） 11/25 調べ: `3.times`（値の配列を持つ eager な Enumerator）の lazy は korb_m_to_lazy が values の配列から作る（元の呼び出しを持たない）ので each の戻り値が配列になる。元の recv / meth を Lazy に持たせて再駆動する形（Enumerator#each の __src_recv と同じ）に変える要で、小さくない。
 - **wasm でだけ動かない TRICK の作品**: (2026-11-15) **wasm でだけ動かない TRICK の作品**（native の koruby は CRuby と同じ出力。trials/2026-10-28-ast-bonsai/tmp/trick/page/all1）:
   - (2026-11-16 直した) 2018 の 10-tompng と 2022 の 01-tompng（金魚鉢）: 本体を組み立てる計算が 2**63 を超える整数を使い、
   wasm の多倍長 backend（KORB_BIGNUM=wrap、64 bit で wrap する）では答えが変わって、組み立てた文字列が壊れ SyntaxError だった。

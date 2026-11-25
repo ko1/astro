@@ -474,6 +474,17 @@ class Enumerator
   end
 end
 
+class Enumerator
+  # the lazy of a values-holding Enumerator (3.times) remembers it, so #each { } re-drives the source like CRuby
+  alias_method :__lazy_c, :lazy
+  private :__lazy_c
+  def lazy
+    l = __lazy_c
+    l.instance_variable_set(:@__lazy_src_enum, self) if !l.equal?(self) && l.class == Enumerator::Lazy && __enum_mode == 0
+    l
+  end
+end
+
 class Enumerator::Lazy
   # koruby's Enumerator.new fast path would take the block for a plain generator
   # (called with just the yielder); Lazy.new's block is a TRANSFORM handed the
@@ -504,6 +515,7 @@ class Enumerator::Lazy
 
   # `obj.lazy.each(*args)`: obj's #each with those arguments (CRuby appends them to the source call)
   def each(*extra, &blk)
+    return @__lazy_src_enum.each(&blk) if blk && extra.empty? && defined?(@__lazy_src_enum)   # `3.times.lazy.each {}` is 3 (the source's own return)
     return super if extra.empty? || !defined?(@__lazy_src)
     src = @__lazy_src
     e = Enumerator.new { |y| src.each(*extra) { |*vs| y.yield(*vs) } }
@@ -783,6 +795,7 @@ class Enumerator::Lazy
         end
         i += 1
       end
+      nil   # a derived lazy's #each { } gives nil (CRuby), not the source's value
     end
   end
   def each_with_index(&b)   # chained as each_with_index(0) (#inspect); with a block it is eager and returns what #each returns (CRuby)
