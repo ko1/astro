@@ -1476,6 +1476,18 @@ typedef struct korb_wkmap {
     uint32_t   *idx;
     uint32_t    idx_mask;
 } korb_wkmap;
+/* The reverse index of the iclass chain (stage 4): a row (mod, klass) for every module that entered klass's chain, so that a later
+ * include / prepend into mod can reach every class and module that has it (CRuby's RCLASS_SUBCLASSES of a module).  Both are weak (the
+ * post-mark sweep drops dead ones and renames moved ones); rows of one mod are kept in the order they were added, linked by `next`. */
+typedef struct korb_incl {
+    korb_value *mod, *klass;
+    uint32_t   *next;                 /* the next row of the same mod + 1, 0 = last */
+    uint32_t   *ser;                  /* the serial of the entry in the includer's run (each entry of a run carries one: its iclass identity) */
+    uint32_t    cnt, capa;
+    korb_value *hmod;                 /* open addressing by mod: its first / last row + 1 */
+    uint32_t   *hhead, *htail;
+    uint32_t    hmask, hcnt;
+} korb_incl;
 
 struct korb_pg_file { struct Node *ast; const char *name; };   /* EXPERIMENT PGCOLD */
 struct korb_noderow { const void *key; korb_value val; };
@@ -1670,6 +1682,8 @@ struct korb_vm {
     korb_wtab oid;
     korb_wmap wmap;           /* ObjectSpace::WeakMap (no GC edges at all) */
     korb_wkmap wk;            /* ObjectSpace::WeakKeyMap rows (weak map / key, see korb_wkmap) */
+    korb_incl incl;           /* chain reverse index (see korb_incl) */
+    uint32_t incl_serial;     /* the last serial given to an entry of a chain run */
     korb_wtab fin;            /* define_finalizer: weak obj => [id, callable, ...] */
     korb_value *fin_ready;    /* the lists of the objects a GC found dead, to run (GC roots) */
     uint32_t  fin_ready_n, fin_ready_capa;

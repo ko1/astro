@@ -3,6 +3,15 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-25 に入れたもの: MRO の iclass 鎖 段 4（後から include / prepend した伝播、鎖はまだ読まれない）
+
+CRuby の `rb_include_module` / `rb_prepend_module` の後半（モジュールに後から include / prepend したとき、それを鎖に持つ全クラス・モジュールにも足す）を鎖に入れた。
+- **逆引きの表**（vm->incl、context.h の korb_incl）: 行 = (module, includer, serial)。鎖にモジュールが入るたび（include / prepend / 伝播 / dup の複製）に足す。module の hash で引き、同じ module の行は足した順（= CRuby の subclasses の並び）に並ぶ。弱い: post-mark の sweep（korb_incl_sweep、WeakKeyMap の隣）が、死んだ module / includer の行を捨て、動いたものの address を直す。GC の辺は増やさない。railsbench で 1963 行・約 60KB。
+- **鎖の形**: 鎖の Array は (module, serial) の組（serial は鎖の中のその iclass の identity で、行が指す）。prepend を持つモジュールを取り込むとき、CRuby の head iclass の代わりに head marker（KORB_SUBCLS_ENC と同じ印、GC が見ない値）を入れる。
+- **伝播**: 対象がモジュール M のときだけ。M の行を先に写し取り（伝播で足す行は同じ呼びで辿らない）、足した順に、各行の serial の iclass から後ろに N が無ければ（superclass の鎖も含む。class.c の walk）`include_modules_at(その iclass, 〜)` の手順で N の鎖を入れる。head を持つ iclass は origin の iclass も別に歩かれる（head の後ろに N があっても origin の後ろに無ければ入れる）。prepend は head を c にして origin の手前まで見る。伝播の後で MRO の serial を進める。
+- 結果: fuzz（5 モジュール・3 クラス、late include / prepend あり）で鎖が CRuby の ancestors と一致する割合が 9000 クラス中 6228（段 1）→ **9000**（5 seed × 3000 ケース = 45000 クラスで 100%）。extend / singleton / dup を足した fuzz は 10000 クラス中 0〜5（約 0.03%、head iclass の origin が離れる形。README）。railsbench の起動は鎖なし比 +0.02%。
+- t/hand/mro_chain_stage4_1125.rb（3 段の include、late prepend、同じ module を 2 つ持つ形、prepend を持つモジュール、superclass、extend、dup、seed つきの random 300 ケース、includer / module が同じ周期で死ぬ churn。koruby は鎖、CRuby は ancestors を出して一致）。
+
 ## 2026-11-25 に入れたもの: MRO の iclass 鎖 段 1 の続き（鎖の更新を速く、観察側の直し）
 
 - 鎖の更新（korb_chain_note）: 編集は stack の buffer（128 個まで、超えたら malloc）で行い、鎖の Array に空きがあれば作り直さずにその場で書く（足りなければ 2 倍の Array を先に確保）。変わった所から後ろだけ書く。include 1 回あたりの命令数は約 680 → 約 395（include を大量に作る合成で +6.6% → +3.7%）。railsbench の 1 反復の全命令は +0.02%（3 回ずつ、20.1472〜20.1491B と 20.1493〜20.1545B）。
