@@ -260,9 +260,16 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
         else if (ti < t->len && korb_str_ptr(t)[ti] >= '0' && korb_str_ptr(t)[ti] <= '9') {
             has_cnt = true; cnt = 0;
             while (ti < t->len && korb_str_ptr(t)[ti] >= '0' && korb_str_ptr(t)[ti] <= '9') {
-                if (cnt > (LONG_MAX - 9) / 10) { free(ob); return korb_raise(c, slots, KORB_E_RANGE, 0, "pack length too big"); }
-                cnt = cnt * 10 + (korb_str_ptr(t)[ti++] - '0');
+                if (__builtin_mul_overflow(cnt, 10L, &cnt) || __builtin_add_overflow(cnt, (long)(korb_str_ptr(t)[ti++] - '0'), &cnt)) { free(ob); return korb_raise(c, slots, KORB_E_RANGE, 0, "pack length too big"); }
             }
+        }
+        if (cnt > (long)UINT32_MAX) {   /* counts are 32-bit below: a size directive cannot be built (CRuby: LONG_MAX is "too big", else out of memory) */
+            if (strchr("xaAZ", d)) {
+                free(ob);
+                return cnt == LONG_MAX ? korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string size too big")
+                                       : korb_raise_nested(c, slots, "Object", "NoMemoryError", "failed to allocate memory");
+            }
+            cnt = (long)UINT32_MAX;
         }
         /* Result encoding, CRuby's enc_info state machine: US-ASCII while every
          * directive is 7-bit-clean (U / M / m / u), UTF-8 if a U appeared, and
@@ -719,9 +726,9 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
             ucnt = true;
             cnt = 0;
             while (ti < t->len && korb_str_ptr(t)[ti] >= '0' && korb_str_ptr(t)[ti] <= '9') {
-                if (cnt > (LONG_MAX - 9) / 10) return korb_raise(c, slots + 3, KORB_E_RANGE, 0, "pack length too big");
-                cnt = cnt * 10 + (korb_str_ptr(t)[ti++] - '0');
+                if (__builtin_mul_overflow(cnt, 10L, &cnt) || __builtin_add_overflow(cnt, (long)(korb_str_ptr(t)[ti++] - '0'), &cnt)) return korb_raise(c, slots + 3, KORB_E_RANGE, 0, "pack length too big");
             }
+            if (cnt > (long)UINT32_MAX) cnt = (long)UINT32_MAX;   /* counts are 32-bit below; past the string is the same */
         }
         const uint32_t slen = VAL2STR(slots[1])->len;
         if (d == 'a' || d == 'A' || d == 'Z') {          /* string slice (one value) */

@@ -450,7 +450,8 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
         int explicit_idx = -1;
         if (!has_named) {
             const uint32_t save = i; int num = 0; bool any = false;
-            while (i < flen && isdigit((unsigned char)fmt[i])) { num = num * 10 + (fmt[i] - '0'); any = true; i++; }
+            while (i < flen && isdigit((unsigned char)fmt[i])) { if (__builtin_mul_overflow(num, 10, &num) || __builtin_add_overflow(num, fmt[i] - '0', &num)) { err = true; errmsg = "width too big"; break; } any = true; i++; }
+            if (err) break;
             if (any && i < flen && fmt[i] == '$') { explicit_idx = num ? num - 1 : -2; i++; }
             else i = save;                                 /* plain width digits → reparse below */
         }
@@ -462,7 +463,8 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
         while (i < flen && fmt[i] != '\0' && strchr("-+ 0#", fmt[i])) { if (si < 70) spec[si++] = fmt[i]; i++; }   /* strchr matches the terminator */
         if (explicit_idx < 0 && !has_named && i < flen && isdigit((unsigned char)fmt[i])) {
             const uint32_t save = i; int num = 0;          /* %-N$… : N$ may follow the flags */
-            while (i < flen && isdigit((unsigned char)fmt[i])) { num = num * 10 + (fmt[i] - '0'); i++; }
+            while (i < flen && isdigit((unsigned char)fmt[i])) { if (__builtin_mul_overflow(num, 10, &num) || __builtin_add_overflow(num, fmt[i] - '0', &num)) { err = true; errmsg = "width too big"; break; } i++; }
+            if (err) break;
             if (i < flen && fmt[i] == '$') { explicit_idx = num ? num - 1 : -2; i++; }
             else i = save;                                 /* plain width digits → reparse below */
         }
@@ -542,7 +544,8 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
          * this index (plain width digits were consumed above). */
         if (explicit_idx < 0 && !has_named && i < flen && isdigit((unsigned char)fmt[i])) {
             const uint32_t save = i; int num = 0;
-            while (i < flen && isdigit((unsigned char)fmt[i])) { num = num * 10 + (fmt[i] - '0'); i++; }
+            while (i < flen && isdigit((unsigned char)fmt[i])) { if (__builtin_mul_overflow(num, 10, &num) || __builtin_add_overflow(num, fmt[i] - '0', &num)) { err = true; errmsg = "width too big"; break; } i++; }
+            if (err) break;
             if (i < flen && fmt[i] == '$') { explicit_idx = num ? num - 1 : -2; i++; }
             else i = save;
         }
