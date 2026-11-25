@@ -2720,6 +2720,7 @@ static uint64_t korb_value_hash_d(korb_value v, int depth) {
 static uint64_t korb_value_hash(korb_value v) { return korb_value_hash_d(v, 0); }
 
 bool korb_value_eq(korb_value a, korb_value b);   /* defined below */
+bool korb_md_equal_p(korb_value s, korb_value o);   /* builtins/regexp.c */
 /* n bytes at p and q equal: up to 16 as two overlapping word compares (no memcmp call: "s" == "s" spent as much in it as in the rest) */
 static inline bool korb_bytes_eq(const char *restrict const p, const char *restrict const q, const uint32_t n) {
     if (n >= 8) {
@@ -12632,6 +12633,7 @@ korb_value_eq(korb_value a, korb_value b)
         x->head.flags &= ~KORB_FL_JOIN_VISITING;
         return eq;
     }
+    if (KORB_MATCHDATA_P(a) && KORB_MATCHDATA_P(b)) return korb_md_equal_p(a, b);   /* MatchData#== (a Hash key too) */
     if (KORB_REGEXP_P(a) && KORB_REGEXP_P(b)) {       /* Regexp#==: same source bytes + same identity flags */
         const KorbRegexp *const x = VAL2RE(a), *const y = VAL2RE(b);
         if (KORB_RE_ID_FLAGS(x->flags) != KORB_RE_ID_FLAGS(y->flags)) return false;

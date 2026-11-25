@@ -19,6 +19,10 @@ byterindex の境界の検査は UTF-8 の継続バイトだけを見ていた�
 
 (1) `m[1..2**63-1]` が溢れて（終端の +1）止まらなかった（test_regexp の test_match_aref で test_regexp 全体が止まっていた）: 終端を個数に丸めてから +1 する。`m[1, 2**63-1]` は CRuby と同じ ArgumentError「array size too big」（始点 + 長さが long で溢れるときだけ。`m[1, 2**60]` は通る）。(2) values_at の範囲: 始点が個数を超えても nil で埋める（`m.values_at(5..9)` は nil が 5 個。RangeError は負の始点が範囲外のときだけ）、`values_at(1..2**63-1)` は CRuby と同じ IndexError「index N too big」（既に入れた数 + 長さが 2**60 - 1 以上）。(3) int に収まらない index（m[2**31]・begin(2**31)・offset・byteoffset・values_at(2**31)）は RangeError「integer N too big to convert to 'int'」（以前は黙って切り詰め、`begin(2**31)` は「index -2147483648 out of matches」）。builtins/regexp.c。t/hand/matchdata_index_range_1125.rb（素・STRESS 64 / 7）。残り: 名前に NUL を含む名前付きキャプチャ（todo）。
 
+## 2026-11-25 に入れたもの: Regexp.union の source・MatchData.new / .allocate・MatchData を Hash の key に
+
+(1) `Regexp.union(/\//, "").source` は inner の `/` をエスケープしない（CRuby の rb_reg_str_with_term(e, -1)。#to_s / #inspect は従来どおり `\/`）。korb_re_write_to_s に引数を足した。(2) `MatchData.new` / `.allocate` は未定義（respond_to? も false。サブクラスも）。(3) 同じ subject・正規表現・offsets の MatchData は Hash の key として引ける（korb_value_eq に MatchData の比較を足した。korb_md_equal_p を MatchData#== と共用）。preload を外した worktree と dev で、Regexp の == / key 引きの命令数は同じ（29642 と 29653、30549 と 30530）。test_regexp の test_union・test_uninitialized・test_matchdata のうちこの分。t/hand/matchdata_regexp_misc_1125.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-25 に入れたもの: eval / instance_eval / class_eval の fname の符号化が __FILE__ に残る
 
 `eval("__FILE__", nil, fname, 1)`（Binding#eval・instance_eval・class_eval の第 2 引数も）の `__FILE__` は fname の符号化（EUC-JP など）を持つ。koruby は UTF-8 だった。require が使う vm->load_fname_enc を、これらの呼び出しの間だけ立てる（korb_bi_eval_body と korb_obj_eval_fenc の薄い wrapper。UTF-8 の名前では素通し）。test_eval の test_file_encoding 修正。t/hand/eval_file_encoding_1124.rb（素・STRESS 64 / 7）。残り: ASCII だけの非 UTF-8 の名前（`hi` の判定で UTF-8 のまま）、名前を渡さない eval の `__FILE__`（CRuby は ASCII-8BIT）、`__dir__`・backtrace の文字列の符号化（todo）。

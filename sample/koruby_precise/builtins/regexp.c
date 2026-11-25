@@ -1262,20 +1262,24 @@ static RESULT korb_m_md_named_captures(CTX *c, korb_value *slots, korb_ref self,
     }
     return RESULT_OK(slots[1]);
 }
-static RESULT korb_m_md_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)slots; const korb_value o = KORB_SLICE_GET(a, 0), s = KORB_REF_GET(self);
-    if (!KORB_MATCHDATA_P(o)) return RESULT_OK(KORB_FALSE);
+/* MatchData#== / #eql? (and a Hash key's comparison, korb_value_eq): same subject, same regexp, same offsets */
+bool korb_md_equal_p(const korb_value s, const korb_value o) {
+    if (!KORB_MATCHDATA_P(o)) return false;
     const KorbMatchData *m1 = VAL2MD(s), *m2 = VAL2MD(o);
-    if (m1->slen != m2->slen || memcmp(korb_md_bytes(m1), korb_md_bytes(m2), m1->slen) != 0) return RESULT_OK(KORB_FALSE);
+    if (m1->slen != m2->slen || memcmp(korb_md_bytes(m1), korb_md_bytes(m2), m1->slen) != 0) return false;
     if (KORB_REGEXP_P(m1->regexp) && KORB_REGEXP_P(m2->regexp)) {
-        if (((VAL2RE(m1->regexp)->flags ^ VAL2RE(m2->regexp)->flags) & ~KORB_RE_DERIVED) != 0) return RESULT_OK(KORB_FALSE);
+        if (((VAL2RE(m1->regexp)->flags ^ VAL2RE(m2->regexp)->flags) & ~KORB_RE_DERIVED) != 0) return false;
         const KorbString *p1 = VAL2STR(VAL2RE(m1->regexp)->source), *p2 = VAL2STR(VAL2RE(m2->regexp)->source);
-        if (p1->len != p2->len || memcmp(korb_str_ptr(p1), korb_str_ptr(p2), p1->len) != 0) return RESULT_OK(KORB_FALSE);
-    } else if (m1->regexp != m2->regexp) return RESULT_OK(KORB_FALSE);
+        if (p1->len != p2->len || memcmp(korb_str_ptr(p1), korb_str_ptr(p2), p1->len) != 0) return false;
+    } else if (m1->regexp != m2->regexp) return false;
     const KorbArray *o1 = VAL2ARY(m1->offsets), *o2 = VAL2ARY(m2->offsets);
-    if (o1->len != o2->len) return RESULT_OK(KORB_FALSE);
-    for (uint32_t i = 0; i < o1->len; i++) if (korb_ary_ptr(o1)[i] != korb_ary_ptr(o2)[i]) return RESULT_OK(KORB_FALSE);
-    return RESULT_OK(KORB_TRUE);
+    if (o1->len != o2->len) return false;
+    for (uint32_t i = 0; i < o1->len; i++) if (korb_ary_ptr(o1)[i] != korb_ary_ptr(o2)[i]) return false;
+    return true;
+}
+static RESULT korb_m_md_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)c; (void)slots;
+    return RESULT_OK(korb_md_equal_p(KORB_REF_GET(self), KORB_SLICE_GET(a, 0)) ? KORB_TRUE : KORB_FALSE);
 }
 static RESULT korb_m_md_hash(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)c; (void)slots; (void)a;
@@ -1533,7 +1537,7 @@ static bool korb_re_one_group(const char *restrict s, size_t len) {
  * what makes an embedded copy (Regexp#to_s, Regexp.union) keep them.  Like
  * CRuby, an option group wrapping the whole source is folded into that header
  * instead of being nested: `/(?i:.)/.to_s` is `(?i-mx:.)`. */
-static void korb_re_write_to_s(const struct korb_vm *const vm, FILE *ms, korb_value re) {
+static void korb_re_write_to_s(const struct korb_vm *const vm, FILE *ms, korb_value re, const bool esc_slash) {   /* esc_slash: #to_s / #inspect; Regexp.union's source keeps a bare `/` */
     const uint32_t f = VAL2RE(re)->flags;
     const korb_value srcv = VAL2RE(re)->source;                      /* nil for an allocate'd / never-compiled Regexp */
     const KorbString *const src = KORB_STRING_P(srcv) ? VAL2STR(srcv) : NULL;
@@ -1577,7 +1581,7 @@ static void korb_re_write_to_s(const struct korb_vm *const vm, FILE *ms, korb_va
     fputc(':', ms);
     for (size_t k = 0; k < len; k++) {                 /* a bare `/` is escaped, as in #inspect (CRuby rb_reg_expr_str) */
         if (body[k] == '\\' && k + 1 < len) { fputc('\\', ms); fputc(body[++k], ms); continue; }
-        if (body[k] == '/') fputc('\\', ms);
+        if (body[k] == '/' && esc_slash) fputc('\\', ms);
         const unsigned char b = (unsigned char)body[k];
         if (b < 0x80 && !isprint(b) && !isspace(b)) { fprintf(ms, "\\x%02X", b); continue; }   /* a control byte, as #inspect */
         fputc(body[k], ms);
@@ -1608,7 +1612,7 @@ static RESULT korb_m_re_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slic
         return RESULT_OK((korb_value)s);
     }
     char *buf = NULL; size_t z = 0; FILE *ms = open_memstream(&buf, &z);
-    korb_re_write_to_s(c->vm, ms, slots[0]);
+    korb_re_write_to_s(c->vm, ms, slots[0], true);
     fclose(ms);
     const korb_value srcv = VAL2RE(slots[0])->source;
     const uint32_t senc = KORB_STRING_P(srcv) ? KORB_STR_ENC(srcv) : KORB_ENC_USASCII;
@@ -3160,7 +3164,7 @@ static RESULT korb_m_re_union(CTX *c, korb_value *slots, korb_ref self, korb_sli
         }
         if (KORB_REGEXP_P(slots[4])) {
             if (!korb_re_part_enc(c, slots + 5, KORB_REF_AT(&slots[4]), &e, &part_fixed)) e = KORB_ENC_USASCII;
-            korb_re_write_to_s(c->vm, ms, slots[4]);            /* after the dispatches: slots[4] is re-read */
+            korb_re_write_to_s(c->vm, ms, slots[4], false);     /* after the dispatches: slots[4] is re-read */
             part_asciionly = !part_fixed;
         } else if (KORB_STRING_P(slots[4]) || SYMBOL_P(slots[4]) ||
                    korb_responds_to(c, slots[4], korb_intern_lit(c->vm, "to_str", 6))) {

@@ -403,6 +403,8 @@ end
 # MatchData pattern-matching support.
 class MatchData
   alias_method :deconstruct, :captures
+  __undef_new(self)   # CRuby undefines MatchData.new / .allocate: only a match makes one
+  class << self; undef_method :allocate; end
 end
 
 # CRuby's are C: Refinement#import_methods refuses them
