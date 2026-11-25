@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-25 に入れたもの: ObjectSpace::WeakKeyMap を C の表に（1 件 11 µs → 0.30 µs）
+
+prelude の Ruby 実装（WeakMap + Hash + Array の 3 重、1 件 11 µs、test_weakkeymap の test_clear_bug_20691 が 10 秒に収まらない）を、C の表（`korb_wkmap`、context.h）にした。行は map・key（どちらも弱い）・挿入時の `#hash`（sweep では再計算しない）・値の cell（1 要素の Array）。cell は map の `@cells` が強く持ち、値は cell の中。GC の hook は 1 つで、`korb_wmap_sweep` の隣の post-mark sweep（`korb_wkmap_sweep`）: map か cell が死んだ行は捨て、key が死んだ行は cell を空にして捨て（値を放す）、生きている行は移動後の番地に直す。引きは (map, hash) の open addressing（backward-shift 削除）で、`#hash` / `#eql?`（key.eql?(stored)、CRuby の向き）は Ruby を呼ぶので map・key・値・候補の key は slots に置き、呼んだ後は番地で行を引き直す。`@cells` は 64 から倍々で、溢れたら空の cell を捨てて詰める（insert → 死ぬ の繰り返しで増え続けない）。t/hand/weakkeymap_c_1125.rb（API、#hash / #eql? の raise、private #hash、Bignum の #hash、key の死・map の死・churn、番地の再利用で古い行を引かない）を素・STRESS 64・7（PURGE）・MAJOR_EVERY=1・NODE_GC で CRuby と一致。test_weakkeymap は 13 件 0F 0E（以前 1E）、test_weakmap / test_objectspace は同じ。
+
 ## 2026-11-25 に入れたもの: C から出す警告の Warning.warn への文字列に呼び出し元の位置（file:line）を付ける
 
 remove_method の「removing 'initialize' …」、Struct.new("X") の「redefining constant」、BOM の 2 種（C の File.open / File.read ほか、prelude の encoding: オプション）は、`korb_warn_caller_r`（呼び出し元の link で位置を付ける）にした（CRuby の rb_warn は「file:line: warning: …」）。prelude の BOM の警告は Kernel#warn（category: nil の kwargs が付く）でなく `Warning.warn(msg)` だけを呼ぶ。Dir.glob の sys_warning も位置を付けるが、CRuby は Dir.glob が Ruby なので `<internal:dir>:241` になる（koruby は呼び元の位置。合わせない）。`/.../n` の historical 警告は C の match の深い所で link が無く、位置無しのまま（todo）。t/hand/warn_loc_1125.rb（文字列全体）。

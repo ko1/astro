@@ -3854,6 +3854,7 @@ static void korb_wmap_sweep(CTX *c, korb_wmap *restrict t)
     if (t->idx) korb_wmap_rebuild(t);
 }
 
+static void korb_wkmap_sweep(CTX *c, korb_wkmap *restrict t);   /* fwd (WeakKeyMap rows, below) */
 /* A #subclasses entry is a class address tagged as a Fixnum, so the list does not keep its classes alive
  * (CRuby's subclass list is weak too: Class.new in a loop must not grow the heap). */
 #define KORB_SUBCLS_ENC(k) ((korb_value)((uintptr_t)(k) | 1u))
@@ -3946,6 +3947,7 @@ void korb_weak_walk(CTX *c) {
     korb_wtab_sweep(c, &c->vm->oid, false);
     korb_wtab_sweep(c, &c->vm->alloc_tab, false);
     korb_wmap_sweep(c, &c->vm->wmap);
+    korb_wkmap_sweep(c, &c->vm->wk);
 }
 
 /* __wmap_op(map, op, key, value): 0 get (nil if absent), 1 set, 2 delete, 3 key?,
@@ -3980,6 +3982,177 @@ static RESULT korb_bi_wmap_op(CTX *c, korb_value *slots, korb_slice args)
       }
       case 5: { long n = 0; for (uint32_t i = 0; i < t->cnt; i++) n += t->map[i] == m; return RESULT_OK(LONG2FIX(n)); }
       default: return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "bad weakmap op");
+    }
+}
+
+
+/* ---- ObjectSpace::WeakKeyMap rows (korb_wkmap, see context.h) ----------------------------------------------- */
+static uint32_t korb_wkmap_home(const korb_value m, const uint64_t h)
+{
+    uint64_t x = ((uint64_t)m * 0x9E3779B97F4A7C15ull) ^ (h * 0xC2B2AE3D27D4EB4Full);
+    x ^= x >> 29; x *= 0xBF58476D1CE4E5B9ull; x ^= x >> 32;
+    return (uint32_t)x;
+}
+static void korb_wkmap_rebuild(korb_wkmap *restrict t)
+{
+    uint32_t cap = 16;
+    while (cap < t->cnt * 2 + 2) cap <<= 1;
+    free(t->idx);
+    t->idx = calloc(cap, sizeof *t->idx);
+    if (t->idx == NULL) { fprintf(stderr, "koruby_precise: oom (weakkeymap index)\n"); abort(); }
+    t->idx_mask = cap - 1;
+    for (uint32_t i = 0; i < t->cnt; i++) {
+        uint32_t p = korb_wkmap_home(t->map[i], t->hash[i]) & t->idx_mask;
+        while (t->idx[p]) p = (p + 1) & t->idx_mask;
+        t->idx[p] = i + 1;
+    }
+}
+static void korb_wkmap_add(korb_wkmap *restrict t, const korb_value m, const korb_value k, const korb_value cell, const uint64_t h)
+{
+    if (t->cnt == t->capa) {
+        const uint32_t nc = t->capa ? t->capa * 2 : 16;
+        korb_value *const nm = realloc(t->map, nc * sizeof(korb_value)), *const nk = nm ? realloc(t->key, nc * sizeof(korb_value)) : NULL,
+                   *const nc2 = nk ? realloc(t->cell, nc * sizeof(korb_value)) : NULL;
+        uint64_t *const nh = nc2 ? realloc(t->hash, nc * sizeof(uint64_t)) : NULL;
+        if (nh == NULL) { fprintf(stderr, "koruby_precise: oom (weakkeymap)\n"); abort(); }
+        t->map = nm; t->key = nk; t->cell = nc2; t->hash = nh; t->capa = nc;
+    }
+    t->map[t->cnt] = m; t->key[t->cnt] = k; t->cell[t->cnt] = cell; t->hash[t->cnt] = h; t->cnt++;
+    if (t->idx == NULL || t->cnt * 2 > t->idx_mask + 1) { korb_wkmap_rebuild(t); return; }
+    uint32_t p = korb_wkmap_home(m, h) & t->idx_mask;
+    while (t->idx[p]) p = (p + 1) & t->idx_mask;
+    t->idx[p] = t->cnt;
+}
+/* the idx slot holding row i */
+static uint32_t korb_wkmap_slot_of(const korb_wkmap *restrict t, const uint32_t i)
+{
+    uint32_t p = korb_wkmap_home(t->map[i], t->hash[i]) & t->idx_mask;
+    while (t->idx[p] != i + 1) p = (p + 1) & t->idx_mask;
+    return p;
+}
+static void korb_wkmap_remove(korb_wkmap *restrict t, const uint32_t i)
+{
+    const uint32_t mask = t->idx_mask;
+    uint32_t p = korb_wkmap_slot_of(t, i), j = p;
+    for (;;) {   /* backward-shift delete: close the hole at p */
+        j = (j + 1) & mask;
+        if (t->idx[j] == 0) break;
+        const uint32_t r = t->idx[j] - 1, k = korb_wkmap_home(t->map[r], t->hash[r]) & mask;
+        if (p <= j ? (k <= p || k > j) : (k <= p && k > j)) { t->idx[p] = t->idx[j]; p = j; }
+    }
+    t->idx[p] = 0;
+    const uint32_t last = --t->cnt;
+    if (i != last) {   /* the last row takes row i's place */
+        t->idx[korb_wkmap_slot_of(t, last)] = i + 1;
+        t->map[i] = t->map[last]; t->key[i] = t->key[last]; t->cell[i] = t->cell[last]; t->hash[i] = t->hash[last];
+    }
+}
+/* post-mark, in every GC: a dead map or cell drops its rows; a dead key empties its cell (the value is released) and drops its row;
+ * the rest are renamed to their moved addresses.  The stored hashes stay as they were at insert. */
+static void korb_wkmap_sweep(CTX *c, korb_wkmap *restrict t)
+{
+    uint32_t w = 0;
+    for (uint32_t i = 0; i < t->cnt; i++) {
+        korb_value m = t->map[i], k = t->key[i], cell = t->cell[i];
+        if (!korb_wmap_alive(c, &m)) continue;
+        const bool cell_alive = korb_wmap_alive(c, &cell);
+        if (!korb_wmap_alive(c, &k)) { if (cell_alive) VAL2ARY(cell)->len = 0; continue; }
+        if (!cell_alive) continue;
+        t->map[w] = m; t->key[w] = k; t->cell[w] = cell; t->hash[w] = t->hash[i]; w++;
+    }
+    t->cnt = w;
+    if (t->idx) korb_wkmap_rebuild(t);
+}
+/* The row for `key` in `map` (-1 if none) and the key's #hash.  #hash and #eql? run Ruby: map, key and the candidate keys stay in
+ * slots (a GC moves them and the sweep renames the rows), and the row is looked up again by address after the last call. */
+static RESULT korb_wkmap_find(CTX *c, korb_value *slots, int32_t *restrict row, uint64_t *restrict hv)
+{
+    korb_wkmap *const t = &c->vm->wk;        /* slots[0] = map, slots[1] = key, slots[2] = the caller's value; the rest is scratch */
+    *row = -1;
+    slots[3] = slots[1];
+    const RESULT hr = korb_send(c, slots + 4, korb_intern_lit(c->vm, "hash", 4), 0, 0);
+    if (UNLIKELY(hr.state != KORB_NORMAL)) return hr;
+    const uint64_t h = FIXNUM_P(hr.value) ? (uint64_t)FIX2LONG(hr.value) : korb_value_hash(hr.value);
+    *hv = h;
+    if (t->idx == NULL) return RESULT_OK(KORB_NIL);
+    uint32_t n = 0;
+    for (uint32_t p = korb_wkmap_home(slots[0], h) & t->idx_mask; t->idx[p]; p = (p + 1) & t->idx_mask) {
+        const uint32_t r = t->idx[p] - 1;
+        if (t->map[r] == slots[0] && t->hash[r] == h) n++;
+    }
+    if (n == 0) return RESULT_OK(KORB_NIL);
+    slots[3] = UNWRAP(korb_ary_new(c, slots + 4, n));    /* candidates: rooted, filled without allocating */
+    {
+        KorbArray *const ca = VAL2ARY(slots[3]);
+        for (uint32_t p = korb_wkmap_home(slots[0], h) & t->idx_mask; t->idx[p] && ca->len < n; p = (p + 1) & t->idx_mask) {
+            const uint32_t r = t->idx[p] - 1;
+            if (t->map[r] == slots[0] && t->hash[r] == h) { ARO_STORE(c, ca, &korb_ary_ptr(ca)[ca->len], t->key[r]); ca->len++; }
+        }
+    }
+    korb_value found = KORB_UNDEF;
+    for (uint32_t i = 0; i < VAL2ARY(slots[3])->len; i++) {
+        slots[4] = korb_ary_ptr(VAL2ARY(slots[3]))[i];
+        if (slots[4] == slots[1]) { found = slots[4]; break; }
+        slots[5] = slots[1]; slots[6] = slots[4];          /* key.eql?(stored key): CRuby's direction */
+        const RESULT er = korb_send(c, slots + 7, korb_intern_lit(c->vm, "eql?", 4), 0, 1);
+        if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+        if (KORB_TRUTHY(er.value)) { found = slots[4]; break; }
+    }
+    if (found == KORB_UNDEF) return RESULT_OK(KORB_NIL);
+    if (t->idx == NULL) return RESULT_OK(KORB_NIL);
+    for (uint32_t p = korb_wkmap_home(slots[0], h) & t->idx_mask; t->idx[p]; p = (p + 1) & t->idx_mask) {
+        const uint32_t r = t->idx[p] - 1;
+        if (t->map[r] == slots[0] && t->hash[r] == h && t->key[r] == found) { *row = (int32_t)r; break; }
+    }
+    return RESULT_OK(KORB_NIL);
+}
+/* __wkm_op(map, op, key, value): 0 get → the value cell or nil, 1 set → the new cell (to keep in the map's @cells) or nil when an
+ * existing cell was updated, 2 delete → its cell or nil, 3 getkey, 4 key?, 5 row count, 6 clear (drop the map's rows).
+ * A key that cannot be collected (an Integer, a Symbol, nil …) is absent for reads; set refuses it. */
+static RESULT korb_bi_wkmap_op(CTX *c, korb_value *slots, korb_slice args)
+{
+    const long op = FIXNUM_P(KORB_SLICE_GET(args, 1)) ? FIX2LONG(KORB_SLICE_GET(args, 1)) : -1;
+    korb_wkmap *const t = &c->vm->wk;
+    slots[0] = KORB_SLICE_GET(args, 0);
+    if (op == 5) { long n = 0; for (uint32_t i = 0; i < t->cnt; i++) n += t->map[i] == slots[0]; return RESULT_OK(LONG2FIX(n)); }
+    if (op == 6) {
+        for (uint32_t i = 0; i < t->cnt; ) {
+            if (t->map[i] == slots[0]) { VAL2ARY(t->cell[i])->len = 0; korb_wkmap_remove(t, i); } else i++;
+        }
+        return RESULT_OK(KORB_NIL);
+    }
+    slots[1] = KORB_SLICE_GET(args, 2);
+    const bool coll = AROH_IS_GC_OBJECT(slots[1]) && !KORB_FLOAT_P(slots[1]) && KORB_OBJ_TYPE(slots[1]) != KORB_OBJ_BIGNUM;
+    if (!coll) {
+        if (op == 1) return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "WeakKeyMap keys must be garbage collectable");
+        return RESULT_OK(op == 4 ? KORB_FALSE : KORB_NIL);
+    }
+    if (op == 1) slots[2] = KORB_SLICE_GET(args, 3);       /* the value, rooted across #hash / #eql? */
+    int32_t row; uint64_t h;
+    CHECK(korb_wkmap_find(c, slots, &row, &h));
+    switch (op) {
+      case 0: return RESULT_OK(row >= 0 ? t->cell[row] : KORB_NIL);
+      case 3: return RESULT_OK(row >= 0 ? t->key[row] : KORB_NIL);
+      case 4: return RESULT_OK(row >= 0 ? KORB_TRUE : KORB_FALSE);
+      case 2: {
+        if (row < 0) return RESULT_OK(KORB_NIL);
+        const korb_value cell = t->cell[row];
+        korb_wkmap_remove(t, (uint32_t)row);
+        return RESULT_OK(cell);
+      }
+      case 1: {
+        if (row >= 0) {
+            KorbArray *const ca = VAL2ARY(t->cell[row]);
+            if (ca->len == 0) ca->len = 1;
+            ARO_STORE(c, ca, &korb_ary_ptr(ca)[0], slots[2]);
+            return RESULT_OK(KORB_NIL);
+        }
+        slots[3] = UNWRAP(korb_ary_new(c, slots + 4, 1));
+        { KorbArray *const ca = VAL2ARY(slots[3]); ARO_STORE(c, ca, &korb_ary_ptr(ca)[0], slots[2]); ca->len = 1; }
+        korb_wkmap_add(t, slots[0], slots[1], slots[3], h);
+        return RESULT_OK(slots[3]);
+      }
+      default: return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "bad weakkeymap op");
     }
 }
 
@@ -27366,6 +27539,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__termios_op", korb_bi_termios_op, 3);
     korb_builtin_define(c, "__fin_op", korb_bi_fin_op, -1);            /* ObjectSpace.define_finalizer */
     korb_builtin_define(c, "__wmap_op", korb_bi_wmap_op, -1);          /* ObjectSpace::WeakMap */   /* lib/io/console.rb IO::ConsoleMode */
+    korb_builtin_define(c, "__wkm_op", korb_bi_wkmap_op, -1);          /* ObjectSpace::WeakKeyMap */
     korb_builtin_define(c, "__marshal_mark_plain", korb_bi_marshal_mark_plain, 1);
     korb_builtin_define(c, "__builtin_base", korb_bi_builtin_base, 1);   /* prelude/marshal.rb: cloned core classes */
     korb_builtin_define(c, "__parse_debug_fsl", korb_bi_parse_debug_fsl, 1);   /* prelude/system.rb: ISeq#eval */

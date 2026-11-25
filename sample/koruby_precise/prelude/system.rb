@@ -1637,94 +1637,57 @@ module ObjectSpace
   # when the key is collected (the holder itself stays reachable through @idx).  Dead holders are dropped when their
   # bucket is touched, and all at once when the insertions since the last sweep outnumber the live entries.
   class WeakKeyMap
+    # The keys live in C (korb_wkmap: weak, found by #hash / #eql?); a value lives in a 1-element cell Array that @cells keeps alive,
+    # and the GC empties the cell when its key dies.  Integers / Floats / Symbols / true / false / nil are never collected, so
+    # CRuby refuses them as keys and reports them as absent on reads (decided in C, nothing is dispatched to the key).
     def initialize
-      @idx = {}
-      @w = ObjectSpace::WeakMap.new
-      @ins = 0
+      @cells = []
+      @cap = 64
     end
 
-    def [](key)
-      return nil unless __collectable?(key)
-      h = __find(key, key.__send__(:hash))
-      h && h[0]
-    end
+    def [](key) = (c = __wkm_op(self, 0, key)) && c[0]
 
     def []=(key, value)
-      raise ArgumentError, "WeakKeyMap keys must be garbage collectable" unless __collectable?(key)
-      kh = key.__send__(:hash)                       # once (CRuby), even a private #hash
-      if (h = __find(key, kh))
-        h[0] = value
-        return value
+      if (c = __wkm_op(self, 1, key, value))
+        @cells << c
+        __wkm_compact if @cells.size >= @cap
       end
-      __sweep if (@ins += 1) > 64 && @ins > 2 * @w.size
-      h = [value]
-      (@idx[kh] ||= []) << h
-      @w[h] = key
       value
     end
 
-    def key?(key)
-      return false unless __collectable?(key)
-      !__find(key, key.__send__(:hash)).nil?
-    end
+    def key?(key) = __wkm_op(self, 4, key)
 
-    def getkey(key)
-      return nil unless __collectable?(key)
-      h = __find(key, key.__send__(:hash))
-      h && @w[h]
-    end
+    def getkey(key) = __wkm_op(self, 3, key)
 
-    def delete(key, &blk)
-      kh = __collectable?(key) ? key.__send__(:hash) : nil
-      if kh && (h = __find(key, kh))
-        @idx[kh].delete(h)
-        @idx.delete(kh) if @idx[kh].empty?
-        @w.delete(h)
-        h[0]
-      elsif blk
-        blk.call(key)
+    def delete(key)
+      if (c = __wkm_op(self, 2, key))
+        v = c[0]
+        c.clear
+        v
+      elsif block_given?
+        yield key
       end
     end
 
     def clear
-      @idx.clear
-      @w = ObjectSpace::WeakMap.new
-      @ins = 0
+      __wkm_op(self, 6, nil)
+      @cells = []
+      @cap = 64
       self
     end
 
     # No #size/#length: CRuby's WeakKeyMap exposes the count only via #inspect.
     def inspect
-      __sweep
-      format("#<ObjectSpace::WeakKeyMap:0x%016x size=%d>", object_id, @w.size)
+      format("#<ObjectSpace::WeakKeyMap:0x%016x size=%d>", object_id, __wkm_op(self, 5, nil))
     end
 
     private
 
-    # the holder of an entry for `key` (hash kh): the same object, or one the queried key calls eql? (CRuby's direction);
-    # dead ones in that bucket go
-    def __find(key, kh)
-      b = @idx[kh] or return nil
-      found = nil
-      b.reject! do |h|
-        next true unless @w.key?(h)
-        found ||= h if (k = @w[h]).equal?(key) || key.eql?(k)
-        false
-      end
-      @idx.delete(kh) if b.empty?
-      found
+    # drop the cells whose key died (the GC emptied them), so a loop of inserts that die does not grow @cells without bound
+    def __wkm_compact
+      @cells.reject!(&:empty?)
+      @cap = [64, @cells.size * 2].max
     end
-
-    def __sweep
-      @idx.delete_if { |_, b| b.select! { |h| @w.key?(h) }; b.empty? }
-      @ins = 0
-    end
-
-    # Integers / Floats / Symbols / true / false / nil are never collected, so
-    # CRuby refuses them as keys and reports them as absent on reads.  Tested
-    # in C (__gc_collectable?) so nothing is dispatched to the key itself (a
-    # BasicObject key must fail on #hash, not on #nil?).
-    def __collectable?(key) = __gc_collectable?(key)
   end
 end
 

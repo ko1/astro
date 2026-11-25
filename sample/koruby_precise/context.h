@@ -1462,6 +1462,16 @@ typedef struct korb_wmap {
     uint32_t *idx;
     uint32_t  idx_mask;
 } korb_wmap;
+/* ObjectSpace::WeakKeyMap rows: the map and the key are weak (the post-mark sweep moves or drops them), `hash` is the key's #hash taken at
+ * insert, `cell` is the 1-element Array that holds the value (the map's @cells keeps it alive; the sweep empties it when the key dies).
+ * idx maps (map, hash) to row + 1 (open addressing, backward-shift delete), rebuilt after a GC. */
+typedef struct korb_wkmap {
+    korb_value *map, *key, *cell;
+    uint64_t   *hash;
+    uint32_t    cnt, capa;
+    uint32_t   *idx;
+    uint32_t    idx_mask;
+} korb_wkmap;
 
 struct korb_pg_file { struct Node *ast; const char *name; };   /* EXPERIMENT PGCOLD */
 struct korb_noderow { const void *key; korb_value val; };
@@ -1655,6 +1665,7 @@ struct korb_vm {
     korb_wtab objivar;
     korb_wtab oid;
     korb_wmap wmap;           /* ObjectSpace::WeakMap (no GC edges at all) */
+    korb_wkmap wk;            /* ObjectSpace::WeakKeyMap rows (weak map / key, see korb_wkmap) */
     korb_wtab fin;            /* define_finalizer: weak obj => [id, callable, ...] */
     korb_value *fin_ready;    /* the lists of the objects a GC found dead, to run (GC roots) */
     uint32_t  fin_ready_n, fin_ready_capa;
