@@ -11,6 +11,10 @@
 
 pack / unpack の個数は LONG_MAX まで受け付け（超えると RangeError「pack length too big」）、`x` `a` `A` `Z` で 32 ビットを超える個数は、LONG_MAX なら ArgumentError「string size too big」、それ以外は NoMemoryError。unpack は個数を 32 ビットに丸める（以前は 2**62 が (uint32_t) で 0 になり `"abc".unpack("a#{2**62}")` が [""]）。`"%2147483648$d"` ほかの `N$` の桁あふれは「width too big」。t/hand/huge_counts_1125.rb。
 
+## 2026-11-25 に入れたもの: ブロック付き Range#sum が巨大な範囲で止まらない
+
+`(1..2**62).sum { break x }` などは to_a で止まらなかった。端が Bignum か、Fixnum で長さが 2**20 を超える範囲のブロック付き sum は、Enumerable#sum（`__enum_sum`、#each を歩く）に回す。t/hand/range_sum_block_huge_1125.rb。
+
 ## 2026-11-25 に入れたもの: NaN を端に持つ範囲は作れない
 
 `Float::NAN..1` / `1..Float::NAN` / `Range.new(Float::NAN, 1)` は CRuby が ArgumentError「bad value for range」、koruby は作れていた（korb_range_new_at の「自明に比較できる」判定が Float を NaN も含めて通していた）。Float の端が NaN のときは `<=>` を呼ぶ道（nil → 弾く）に回す。Integer の端の範囲リテラルは先頭の 1 判定のままで、命令数は変わらない（同じソースの前後で 452.7M → 450.0M）。t/hand/range_nan_bad_value_1125.rb。

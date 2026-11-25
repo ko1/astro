@@ -737,8 +737,12 @@ static RESULT korb_range_big_last(CTX *c, korb_value *slots, const korb_value lo
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
+static inline bool korb_range_endless_p(const KorbRange *r);   /* below */
+static RESULT korb_range_via_enum(CTX *c, korb_value *slots, korb_ref self, const char *name, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* below */
 static RESULT korb_m_range_sum(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     korb_sword_t lo, hi;
+    if (UNLIKELY(block != NULL && (korb_range_endless_p(SELF_RANGE) ||
+                                  (korb_range_int_bounds(SELF_RANGE, &lo, &hi) && hi - lo > (1 << 20))))) return korb_range_via_enum(c, slots, self, "sum", a, block, def_env, cself);   /* (1..2**62).sum { break }: walk #each, not to_a */
     /* non-fixnum init (e.g. Float, Rational) must accumulate via "+" so the type
      * is preserved: (1..5).sum(0.5) => 15.5, not 15. */
     const bool nonint_init = KORB_SLICE_LEN(a) >= 1 && !FIXNUM_P(KORB_SLICE_GET(a, 0));
