@@ -470,6 +470,19 @@ static RESULT korb_m_obj_public_method(CTX *c, korb_value *slots, korb_ref self,
 }
 /* Method#call / #[] — re-dispatch to recv.mid(*args).  Stage [recv | args...]
  * below a fresh cursor and reuse the send machinery (polymorphic with Array#[]). */
+/* A Method made by #super_method (or bound from one) can stand for a LATER occurrence of its owner in the receiver's MRO (a module that is
+ * there twice).  Calling it must run as that occurrence, so the `super` inside resumes after it: the copy korb_method_occ makes, which is what
+ * `mro_occ` is read from.  Only the Method object's own call path comes here; an ordinary send never does. */
+static struct korb_method *korb_meth_occ_entry(CTX *c, const KorbMethod *m, struct korb_method *entry, const korb_value recv)
+{
+    const uint32_t pos = m->mro_pos;
+    if (LIKELY(pos < 2) || entry == NULL || !KORB_CLASS_P(m->owner)) return entry;
+    KORB_MRO_OF(mro, n, korb_dispatch_class(c, recv));
+    if (pos > (uint32_t)n || mro[pos - 1] != m->owner) return entry;
+    uint32_t occ = 0;
+    for (uint32_t i = 0; i + 1 < pos; i++) occ += mro[i] == m->owner;
+    return occ != 0 ? korb_method_occ(c->vm, entry, occ) : entry;
+}
 static RESULT korb_m_meth_call(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     const KorbMethod *m = VAL2METH(KORB_REF_GET(self));
     if (UNLIKELY(m->unbound)) return korb_raise(c, slots, KORB_E_NOMETHOD, 0, "undefined method 'call' for an UnboundMethod (use #bind)");
@@ -500,7 +513,8 @@ static RESULT korb_m_meth_call(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (UNLIKELY(owner != KORB_NIL && KORB_CLASS_P(owner))) {   /* invoke the PINNED method from its owner (not virtual) */
         /* the entry pinned at capture, not a fresh lookup: a redefinition of the
          * same name leaves this Method on the definition it was made from (CRuby) */
-        struct korb_method *const entry = m->entry ? m->entry : korb_class_find_method(owner, mid, NULL);
+        struct korb_method *entry = m->entry ? m->entry : korb_class_find_method(owner, mid, NULL);
+        entry = korb_meth_occ_entry(c, m, entry, m->recv);
         if (LIKELY(entry != NULL && entry->kind == KORB_METHOD_ISEQ)) {
             /* korb_invoke_method fills identity + self, so stage the other two
              * header cells (link, EP) below the receiver ourselves. */
@@ -1649,6 +1663,7 @@ static RESULT korb_m_meth_bind(CTX *c, korb_value *slots, korb_ref self, korb_sl
     korb_meth_pin(c, r.value);
     if (pinned != NULL) VAL2METH(r.value)->entry = pinned;         /* the bind must not re-resolve a redefined name */
     VAL2METH(r.value)->from_super = 1;                             /* #inspect: the defining module, not recv's class */
+    VAL2METH(r.value)->mro_pos = VAL2METH(KORB_REF_GET(self))->mro_pos;   /* the occurrence it came from (checked against the receiver's MRO when called) */
     if (VAL2METH(KORB_REF_GET(self))->default_new) {   /* rebinding Class#new runs the ALLOCATOR on the target, not its
                                              * own `def self.new` — rspec-mocks reaches the original this way */
         KorbMethod *const bm = VAL2METH(r.value);
@@ -1685,8 +1700,9 @@ static RESULT korb_m_meth_bind_call(CTX *c, korb_value *slots, korb_ref self, ko
         /* the entry PINNED at capture, not a fresh name lookup: tilt captures a
          * compiled template method and removes it right away, then binds it */
         m = VAL2METH(KORB_REF_GET(self));                 /* the bind check may allocate a singleton class */
-        struct korb_method *const entry = m->entry ? (struct korb_method *)(uintptr_t)m->entry
-                                                   : korb_class_find_method(owner, mid, NULL);
+        struct korb_method *entry = m->entry ? (struct korb_method *)(uintptr_t)m->entry
+                                             : korb_class_find_method(owner, mid, NULL);
+        entry = korb_meth_occ_entry(c, m, entry, KORB_SLICE_GET(a, 0));
         /* the callee window is built here, so its header (identity / link / EP)
          * is staged here too, as Method#call does: korb_invoke_method fills the
          * identity and relies on a zeroed EP */

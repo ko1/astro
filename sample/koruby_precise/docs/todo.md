@@ -63,9 +63,7 @@
   - test_proc の 7 件: Proc#refined の細部（CRuby の test_proc の test_refined_* 7 件）: 本体の using の文言（「using is not permitted in a proc with
     refinements」）、copy の memo と Warning[:performance] の警告の回数、ruby2_keywords が兄弟の copy に漏れない、fiber の中の
     初回呼び出しのエラー。CRuby master で入ったばかりの機能の実装詳細に寄った試験。（test/ruby 10/17〜）
-- **継承順に 2 回出るモジュールの 2 回目の Method の super**: 継承順に 2 回出るモジュール（C と SC の両方に prepend した M）の 2 回目の Method を #call すると、中の super が 1 回目の位置から辿る
-  （`SC.new.method(:m).super_method.super_method.call` が CRuby は [:M, :C]、koruby は [:M, :SC, :M, :C]）。#super_method の連なり自体は
-  10/20 に KorbMethod#mro_pos で直した。呼び出しの super 解決に位置を渡す口が要る。（10/20）
+- **後から superclass に include したモジュールが 2 回出る形の ancestors（段 2 待ち）**: `base.include q` を、既に q を include した mid の superclass に対して後から行うと、CRuby は q が 2 回（mid の鎖と base の鎖）出るが、koruby の MRO（まだ鎖を読んでいない）は 1 回。段 2 で MRO を鎖に切り替えたら t/hand/method_super_occurrence_1125.rb を回し直し、この形（`leaf.new.go` の super が q → base と辿る）も足す。（11/25）
 - **`alias $& $foo` を eval した後も先にコンパイルした `$&` が直前のマッチを読む**: `alias $& $foo` を eval で実行した後も、先にコンパイル済みの `$&` は直前のマッチを読む（gvar の別名をパース時に解決している。
   CRuby の test_parse の test_global_variable）。警告「global variable '$-x' not initialized」に位置（`(eval at f:4):1: `）が無い。（test/ruby 10/17〜） 11/23 調べ: test_global_variable の 925 行目の失敗の根は alias ではなく、assert_warning の `pat === stderr` の $~ が test メソッドに漏れていたこと（`===` が上の名前の一覧に無かった、done.md）。alias の後の `$&` は CRuby も直前のマッチを読む（`"abc" =~ /b/; eval("alias $& $foo"); $&` は両方 "b"）。残りは警告の位置だけ。
 - **flip-flop の状態をノードに持つのでスレッド間で共有する**: flip-flop の状態を node に持つので、同じ proc を 2 つのスレッドで回すと状態を共有する（CRuby はスレッドごと、test_flip の test_shared_thread: 11/21 も koruby は 2 本目が [3, 4]）。CRuby の状態はメソッドの起動ごとの特殊変数（svar、getspecial / setspecial）で、トップレベルではスレッドごとの root_svar に置く。合わせるには $~ と同じ枠ごとの置き場所と、トップレベルのスレッドごとの置き場所が要る。（test/ruby 10/17〜）

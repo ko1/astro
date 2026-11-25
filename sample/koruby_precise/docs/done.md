@@ -9788,3 +9788,10 @@ koruby は prism を C で持っているので、prism の結果を Ruby に出
 `prism/translation/ripper` が 3000 行あることからも分かるとおり、Ripper 互換の
 S 式・トークン列に変換する層は軽くない。**やるなら独立した仕事として計画する。**
 
+## 継承順に 2 回出るモジュールの 2 回目の Method の super (2026-11-25)
+
+C と SC の両方に prepend した M のように、継承順に 2 回出るモジュールの 2 回目から作った Method（`SC.new.method(:m).super_method.super_method`）を #call すると、中の super が 1 回目の位置から辿っていた（CRuby は [:M, :C]、koruby は [:M, :SC, :M, :C]）。#super_method の連なり自体は 10/20 に KorbMethod#mro_pos で正しい。
+
+- 直し: builtins/symbol.c に korb_meth_occ_entry を足し、Method#call / UnboundMethod#bind_call（to_proc の proc は #call を通る）で、mro_pos がレシーバの MRO の 2 回目以降の出現（owner と一致）を指すときだけ korb_method_occ の写しで呼ぶ。UnboundMethod#bind は mro_pos を引き継ぐ。通常の send 経路は触っていない（mro_pos < 2 は即戻り）。
+- 試験: t/hand/method_super_occurrence_1125.rb（C/SC 構成、super_method の長さ 1〜3、bind_call、bind().call、to_proc.call、public_send(:call)、M が 3 回、別レシーバ）。CRuby master と一致（plain・STRESS 64/7・MAJOR_EVERY=1）。
+- 範囲外: 後から superclass に include した形の ancestors 自体の差は MRO 段 2（鎖への切り替え）の話で、todo に移した。段 2 で MRO を切り替えたらこの試験を回し直す。
