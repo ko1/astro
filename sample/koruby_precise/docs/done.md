@@ -9795,3 +9795,12 @@ C と SC の両方に prepend した M のように、継承順に 2 回出る�
 - 直し: builtins/symbol.c に korb_meth_occ_entry を足し、Method#call / UnboundMethod#bind_call（to_proc の proc は #call を通る）で、mro_pos がレシーバの MRO の 2 回目以降の出現（owner と一致）を指すときだけ korb_method_occ の写しで呼ぶ。UnboundMethod#bind は mro_pos を引き継ぐ。通常の send 経路は触っていない（mro_pos < 2 は即戻り）。
 - 試験: t/hand/method_super_occurrence_1125.rb（C/SC 構成、super_method の長さ 1〜3、bind_call、bind().call、to_proc.call、public_send(:call)、M が 3 回、別レシーバ）。CRuby master と一致（plain・STRESS 64/7・MAJOR_EVERY=1）。
 - 範囲外: 後から superclass に include した形の ancestors 自体の差は MRO 段 2（鎖への切り替え）の話で、todo に移した。段 2 で MRO を切り替えたらこの試験を回し直す。
+
+## flip-flop の状態をメソッドの起動ごとにする (2026-11-25)
+
+状態を node に持っていたので、全ての呼び出し・proc・スレッドで共有していた（`f(3), f(4), f(5), f(4)` が koruby [true, true, true, nil]、CRuby [true, nil, nil, nil]。別々の起動から作った proc も共有）。
+
+- 直し: parse.c の PM_FLIP_FLOP_NODE で、メソッド階層の frame（block / lambda / define_method の本体を越えた最初の def・クラス本体・プログラム）に隠しローカル（synth local）を 1 つ割り当て、新ノード node_flipflop_v がその slot を読み書きする。block の中からは外側ローカルと同じ env の道（korb_env_walk）で届くので、proc は定義したメソッドの起動の状態を捕まえる。外側の frame の capture 下限（cap_min）を上げて、脱出した closure にも slot が残る。flip-flop の無いメソッドには何も増えない（frame も、通常の呼び出し経路も変えていない）。
+- eval の束縛より外側の frame が home になる場合だけ、従来の node 状態にフォールバックする（slot を足せないため）。
+- 試験: t/hand/flipflop_per_invocation_1125.rb（メソッド / proc / 別起動の proc / 入れ子ブロック / 複数 flip-flop / `...` / define_method / lambda / while / eval / GC 後の脱出 proc）。CRuby master と一致（plain・STRESS 64/7・MAJOR_EVERY=1）。
+- 残り: スレッドごとの状態（todo に CRuby の仕組みを書いた）。

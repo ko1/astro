@@ -5218,3 +5218,36 @@ node_eset(CTX *c, NODE *n, korb_value *slots, int32_t prev_off, uint32_t depth, 
     else e->loc[index] = val;
     return RESULT_OK(val);
 }
+
+// Flip-flop whose state is a hidden local of the enclosing method-level frame (CRuby keeps it per method
+// invocation).  depth 0: this frame's slot `loff`; else the outer frame's `index` through the env chain, as
+// node_eget does, so a block / proc reads and writes the method's slot.  The cell is re-found after every
+// evaluation (a heap env's vals can move).  Same `..` / `...` rules as node_flipflop.
+NODE_DEF @noinline
+node_flipflop_v(CTX *c, NODE *n, korb_value *slots, NODE *lhs, NODE *rhs, uint32_t excl, int32_t prev_off, int32_t loff, uint32_t depth, uint32_t index)
+{
+    (void)n;
+#define KORB_FF_CELL() ({ korb_value *_cell; \
+        if (depth == 0) _cell = &slots[loff]; \
+        else { const korb_value _h = korb_env_walk(slots, prev_off, depth); \
+               if (_h & 1u) _cell = &((korb_value *)(uintptr_t)(_h & ~(uintptr_t)1u))[index]; \
+               else { KorbEnv *const _e = VAL2ENV(_h); _cell = &(_e->closed ? korb_items_data(((KorbArrayItems *)(uintptr_t)_e->vals)) : _e->loc)[index]; } } \
+        _cell; })
+    if (*KORB_FF_CELL() != KORB_TRUE) {
+        const RESULT l = EVAL_ARG(c, lhs);
+        if (UNLIKELY(l.state != KORB_NORMAL)) return l;
+        if (!KORB_TRUTHY(l.value)) return RESULT_OK(KORB_FALSE);
+        *KORB_FF_CELL() = KORB_TRUE;
+        if (!excl) {
+            const RESULT r = EVAL_ARG(c, rhs);
+            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            if (KORB_TRUTHY(r.value)) *KORB_FF_CELL() = KORB_NIL;
+        }
+        return RESULT_OK(KORB_TRUE);
+    }
+    const RESULT r = EVAL_ARG(c, rhs);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (KORB_TRUTHY(r.value)) *KORB_FF_CELL() = KORB_NIL;
+#undef KORB_FF_CELL
+    return RESULT_OK(KORB_TRUE);
+}

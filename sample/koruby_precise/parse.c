@@ -6250,7 +6250,20 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         const pm_flip_flop_node_t *ff = (const pm_flip_flop_node_t *)node;
         NODE *l = kp_cond_operand(tc, ff->left);       /* evaluated in place (no staging slots) */
         NODE *r = kp_cond_operand(tc, ff->right);
-        return ALLOC_node_flipflop(tc->na, l, r, (ff->base.flags & PM_RANGE_FLAGS_EXCLUDE_END) ? 1u : 0u);
+        const uint32_t excl = (ff->base.flags & PM_RANGE_FLAGS_EXCLUDE_END) ? 1u : 0u;
+        /* The state is a hidden local of the method-level frame (CRuby: per method invocation, via svar); a block
+         * reaches it like an outer local.  Past an eval's binding levels no slot can be added: keep it on the node. */
+        uint32_t d = 0;
+        struct kp_frame *home = tc->frame;
+        while (home && home->block_body && kp_frame_outer(tc, home) != NULL) { d++; home = kp_frame_outer(tc, home); }
+        if (home == NULL || (home >= tc->eval_outer && home < tc->eval_outer + tc->eval_outer_cnt))
+            return ALLOC_node_flipflop(tc->na, l, r, excl);
+        const uint32_t slot = (uint32_t)home->locals->size + kp_it_shift(home) + home->synth_cnt++;
+        if (d > 0) { kp_note_depth(tc, d); if (home->cap_min < slot + 1u) home->cap_min = slot + 1u; }
+        NODE *fn = ALLOC_node_flipflop_v(tc->na, l, r, excl, -2 - tc->chain, (int32_t)slot - tc->chain, d, slot);
+        bake_add(tc, &fn->u.node_flipflop_v.prev_off);
+        bake_add(tc, &fn->u.node_flipflop_v.loff);
+        return fn;
       }
       case PM_SOURCE_LINE_NODE: return ALLOC_node_lit(tc->na, LONG2FIX((korb_sword_t)(int32_t)kp_line(tc, node)));    /* __LINE__ (signed: eval's first line may be negative) */
       case PM_SOURCE_ENCODING_NODE: {   /* __ENCODING__ → Encoding.find(<file encoding>) */
