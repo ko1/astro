@@ -165,21 +165,78 @@ module Enumerable
   def max(n = nil, &blk); return __nmin_stream(n, 1, &blk) if n && blk && is_a?(::Range) && __huge_int_range?; return (blk ? to_a.sort(&blk) : to_a.sort).last(n).reverse if n; r = nil; f = true; __each_el { |x| if f; r = x; f = false; else; c = blk ? blk.call(x, r) : (x <=> r); ::Kernel.__cmperr(x, r) if c.nil?; r = x if c > 0; end }; r; end
   # the 1-element form runs a running min/max so a tie keeps the element that
   # came first out of #each (a sort would hand back the last of the tie group).
-  # min(n) / max(n) { cmp } over a huge Integer range: keep a bounded buffer so a block that breaks stops it (CRuby's nmin)
+  # min(n) / max(n) { cmp } over a huge Integer range: a port of CRuby's enum.c nmin_i / nmin_filter (4n buffer, quickselect), so the
+  # comparison order, the survivors among ties and a breaking block all match
   private def __huge_int_range? = self.begin.is_a?(::Integer) && self.end.is_a?(::Integer) && self.end - self.begin > (1 << 20)
+  private def __nmin_cmp(blk, a, b)   # rb_cmpint of the block's result
+    c = blk.call(a, b)
+    ::Kernel.__cmperr(a, b) if c.nil?
+    c.is_a?(::Integer) ? (c <=> 0) : (c > 0 ? 1 : (c < 0 ? -1 : 0))
+  end
+  private def __nmin_filter(buf, n, rev, blk)   # nmin_filter: leaves the n best in buf[0, n]; returns the limit (the last pivot)
+    left = 0; right = buf.size - 1; store_index = 0
+    while true
+      pivot_index = left + (right - left) / 2
+      num_pivots = 1
+      buf[pivot_index], buf[right] = buf[right], buf[pivot_index]
+      pivot_index = right
+      store_index = left
+      i = left
+      while i <= right - num_pivots
+        c = __nmin_cmp(blk, buf[i], buf[pivot_index])
+        c = -c if rev
+        if c == 0
+          k = right - num_pivots
+          buf[i], buf[k] = buf[k], buf[i]
+          num_pivots += 1
+          next
+        end
+        if c < 0
+          buf[i], buf[store_index] = buf[store_index], buf[i]
+          store_index += 1
+        end
+        i += 1
+      end
+      j = store_index
+      i = right
+      while right - num_pivots < i
+        break if i <= j
+        buf[j], buf[i] = buf[i], buf[j]
+        j += 1
+        i -= 1
+      end
+      break if store_index <= n && n <= store_index + num_pivots
+      if n < store_index
+        right = store_index - 1
+      else
+        left = store_index + num_pivots
+      end
+    end
+    limit = buf[store_index]
+    buf.slice!(n, buf.size - n)
+    limit
+  end
   private def __nmin_stream(n, dir, &blk)
     n = n.to_int
     raise ArgumentError, "negative size (#{n})" if n < 0
     return [] if n == 0
-    cap = n * 4; buf = []
+    rev = dir > 0
+    bufmax = n * 4
+    buf = []; limit = nil; has_limit = false
     each do |x|
+      if has_limit
+        c = __nmin_cmp(blk, x, limit)
+        c = -c if rev
+        next if c >= 0
+      end
       buf << x
-      if buf.size >= cap
-        buf = buf.sort(&blk); buf = dir < 0 ? buf.first(n) : buf.last(n)
+      if buf.size == bufmax
+        limit = __nmin_filter(buf, n, rev, blk); has_limit = true
       end
     end
+    limit = __nmin_filter(buf, n, rev, blk) if buf.size > n
     buf = buf.sort(&blk)
-    dir < 0 ? buf.first(n) : buf.last(n).reverse
+    rev ? buf.reverse : buf
   end
   def min_by(n = nil, &blk); return __to_enum_sized(:min_by) unless blk; return sort_by(&blk).first(n) if n; return __by_extreme_fb(-1, blk) if __fb_spread?(blk); __by_extreme(-1) { |x| yield(x) }; end
   def max_by(n = nil, &blk); return __to_enum_sized(:max_by) unless blk; return sort_by(&blk).last(n).reverse if n; return __by_extreme_fb(1, blk) if __fb_spread?(blk); __by_extreme(1) { |x| yield(x) }; end

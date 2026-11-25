@@ -3,9 +3,9 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
-## 2026-11-25 に入れたもの: 巨大な Integer の範囲の min(n) / max(n) { cmp } は流し読み
+## 2026-11-25 に入れたもの: 巨大な Integer の範囲の min(n) / max(n) { cmp } は CRuby の nmin の移植
 
-`(1..2**40).min(2) { break 7 }` が to_a で止まらなかった。長さが 2**20 を超える Integer の範囲の min(n) / max(n) をブロック付きで呼ぶと、CRuby の nmin と同じく 4n 個の buffer を溜めては整理する流し読みにした（prelude の `__nmin_stream`。小さい範囲と配列は従来の to_a.sort のまま）。`min(0)` は []、`min(-1)` は ArgumentError「negative size (-1)」。t/hand/range_nmin_stream_1125.rb。
+`(1..2**40).min(2) { break }` が to_a で止まらなかった。長さが 2**20 を超える Integer の範囲のブロック付き min(n) / max(n) は、enum.c の nmin_i / nmin_filter の移植（4n の buffer、quickselect の pivot・swap の順、limit との比較）にした（prelude の `__nmin_stream` / `__nmin_filter`）。比較の順、同点の生き残り、nil を返す比較の文言（`comparison of Integer with 4 failed`）が CRuby と一致する（監査 119 の 3 件）。最後の整列だけは Array#sort（CRuby は ruby_qsort）。小さい範囲と配列は従来の to_a.sort のまま。t/hand/range_nmin_stream_1125.rb。
 
 ## 2026-11-25 に入れたもの: ブロック付きの Lazy#each_with_index は即時（戻り値は #each の戻り値）
 
