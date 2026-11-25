@@ -732,9 +732,14 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             } while (0)
             spec[si++] = 's'; spec[si] = '\0';
             if (KORB_STRING_P(arg)) {
+                if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, src_enc)) && VAL2STR(arg)->len > 0 && KORB_STR_ENC(arg) != src_enc &&
+                    korb_str_ascii_only_p(c->vm, arg)) {   /* a wide result (UTF-16 / 32) takes only its own encoding after the first piece */
+                    enc_a = src_enc; enc_b = KORB_STR_ENC(arg);
+                    enc_err = true; err = true; break;
+                }
                 if (!korb_str_ascii_only_p(c->vm, arg)) {   /* only a non-7-bit argument decides */
                     uint32_t ne;
-                    if (UNLIKELY(!korb_str_enc_combine_lraw(c->vm, src_enc, src_empty, src_asc, arg, &ne))) {
+                    if (UNLIKELY(!korb_str_enc_combine_lraw(c->vm, src_enc, src_empty || ftell(ms) == 0, src_asc, arg, &ne))) {
                         enc_a = src_enc; enc_b = KORB_STR_ENC(arg);
                         enc_err = true; err = true; break;
                     }
@@ -855,7 +860,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 const KorbString *cs = VAL2STR(arg);
                 if (!korb_str_ascii_only_p(c->vm, arg)) {     /* the character's encoding decides, as for %s */
                     uint32_t ne;
-                    if (UNLIKELY(!korb_str_enc_combine_lraw(c->vm, src_enc, src_empty, src_asc, arg, &ne))) {
+                    if (UNLIKELY(!korb_str_enc_combine_lraw(c->vm, src_enc, src_empty || ftell(ms) == 0, src_asc, arg, &ne))) {
                         enc_a = src_enc; enc_b = KORB_STR_ENC(arg);
                         enc_err = true; err = true; break;
                     }

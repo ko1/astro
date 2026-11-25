@@ -11,6 +11,10 @@
 
 primitive_convert(s, s)（to_str が同じ String を返す場合も）は ArgumentError「cannot convert into the source string」。test_econv 1F → 0。t/hand/econv_primitive_convert_same_buffer_1124.rb（素・STRESS 64 / 7）。
 
+## 2026-11-24 に入れたもの: "%s" % <UTF-16/32 の文字列>
+
+結果がまだ空（何も書いていない）なら、非 ASCII 互換の引数の符号化がそのまま結果の符号化になる（CRuby は空の文字列とは互換）。koruby は書式の「空」を書式文字列の長さで見ていたので `"%s" % utf16` が CompatibilityError だった。結果が UTF-16 / 32 になった後に ASCII だけの別符号化の引数が来ると CompatibilityError（"UTF-16BE and UTF-8"）。builtins/string_ext.c の %s / %c の符号化の合成。test_sprintf 1F → 0。t/hand/sprintf_wide_arg_empty_result_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: defined?(recv.m) が聞く 1 引数の #respond_to? の非推奨の警告に file:line
 
 node_defined_call に frame link（flink）を足し、聞く間だけ c->carry_base に staged して korb_user_respond_to が呼んだ行を引けるようにした（旧: 先頭の file:line が無かった）。距離 0 は「link 無し」の意味なので slots + 1 から測る（局所変数の無い空のブロックの frame は node の cursor = base で距離 0 になり、最初の版は proc { defined?(...) } だけ位置が落ちた）。呼び出しごとの書き込みは足していない（cold な defined? のノードの中だけ）。t/hand/defined_respond_to_warn_pos_1124.rb（素・STRESS 64 / 7、メソッド・each・proc・lambda・yield の中）。
