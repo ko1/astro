@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-24 に入れたもの: Converter#primitive_convert の src と dst が同じ String
+
+primitive_convert(s, s)（to_str が同じ String を返す場合も）は ArgumentError「cannot convert into the source string」。test_econv 1F → 0。t/hand/econv_primitive_convert_same_buffer_1124.rb（素・STRESS 64 / 7）。
+
 ## 2026-11-24 に入れたもの: defined?(recv.m) が聞く 1 引数の #respond_to? の非推奨の警告に file:line
 
 node_defined_call に frame link（flink）を足し、聞く間だけ c->carry_base に staged して korb_user_respond_to が呼んだ行を引けるようにした（旧: 先頭の file:line が無かった）。距離 0 は「link 無し」の意味なので slots + 1 から測る（局所変数の無い空のブロックの frame は node の cursor = base で距離 0 になり、最初の版は proc { defined?(...) } だけ位置が落ちた）。呼び出しごとの書き込みは足していない（cold な defined? のノードの中だけ）。t/hand/defined_respond_to_warn_pos_1124.rb（素・STRESS 64 / 7、メソッド・each・proc・lambda・yield の中）。

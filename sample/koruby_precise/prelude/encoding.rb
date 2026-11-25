@@ -1600,6 +1600,7 @@ UTF-8>UTF-32 1e
       bsize = size.nil? ? nil : Converter.__int(size)
       dst = Converter.__strval(dst)
       src = Converter.__strval(src) unless src.nil?
+      raise ArgumentError, "cannot convert into the source string" if src.equal?(dst)
       raise FrozenError.new("can't modify frozen String: #{dst.inspect}", receiver: dst) if dst.frozen?
       if bsize.nil?
         bsize = dst.bytesize < 32 ? 32 : dst.bytesize
