@@ -99,3 +99,24 @@ end
   r = begin; Regexp.new(s); "ok"; rescue RegexpError => e; e.message.sub(/: \/.*/m, ""); end
   puts "#{s.inspect}: #{r}"
 end
+
+# 符号つきの名前・相対番号の呼び出し（監査 11/25）
+[
+  '(a\g<+x>)',
+  '(a\g<-x>)',
+  '(a\g<+1>)',
+  '(a)\g<+1>',
+  '(a\k<+x>)',
+  '(a\k<-x>)',
+  '(?<x>a)\k<+x>',
+  '(?<x>a)\k<x+0>',
+  '(a\g<+>)',
+  '(a\g<x+1>)',
+  '\g<+0>',
+  '\g<-0>',
+  '(a)\g<-2>',
+  '(a)\g<-1>'
+].each do |s|
+  r = begin; Regexp.new(s); "ok"; rescue RegexpError => e; e.message.sub(/: \/.*/m, ""); end
+  puts "#{s.inspect}: #{r}"
+end

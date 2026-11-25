@@ -934,7 +934,11 @@ static int korb_md_name_idx(CTX *c, korb_value mdv, const char *name, uint32_t n
 static RESULT korb_md_big_err(CTX *c, korb_value *slots, const korb_value v) {
     if (KORB_BIGNUM_P(v)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
     if (KORB_FLOAT_P(v)) {
-        char b[40]; snprintf(b, sizeof b, "%-.10g", korb_float_val(v));
+        const double d = korb_float_val(v);
+        char b[40];
+        if (isnan(d)) snprintf(b, sizeof b, "NaN");                    /* CRuby's flo_to_s style, not %g's nan / inf */
+        else if (isinf(d)) snprintf(b, sizeof b, d < 0 ? "-Inf" : "Inf");
+        else snprintf(b, sizeof b, "%-.10g", d);
         return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", b);
     }
     return RESULT_OK(KORB_NIL);

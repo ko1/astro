@@ -79,3 +79,16 @@ t(:g21) { mb[nil] }
 t(:g22) { mb["a"] }
 t(:g23) { mb[:x] }
 t(:g24) { mb[(1..bg) % 2] }
+
+# Float の index（NaN / Inf の表示）と、符号つきの名前の呼び出し（監査 11/25）
+mf = /(a)(b)?(?<x>c)?/.match("ac")
+t(:f1) { mf[Float::NAN] }
+t(:f2) { mf[Float::INFINITY] }
+t(:f3) { mf[-Float::INFINITY] }
+t(:f4) { mf[1e19] }
+t(:f5) { mf[-1e19] }
+t(:f6) { mf[1.5e300] }
+t(:f7) { mf[1e-5 * 2**70] }
+t(:f8) { mf.values_at(Float::NAN) }
+t(:f9) { mf.begin(Float::INFINITY) }
+t(:f10) { mf[1, Float::NAN] }

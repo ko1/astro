@@ -133,6 +133,7 @@ typedef struct re_parser {
     /* Numeric group references are validated once the total group count
      * is known, so that forward references (`/(?:(\2)|(.))+/`) work. */
     int  max_num_ref;
+    int  call_raw;       /* the number as written for the highest \g<N> call, for its message */
     int  max_call_ref;   /* the highest group number a \g<N> call named: "undefined group <N> reference" */
     bool used_num_ref;
 
@@ -1268,6 +1269,8 @@ re_resolve_ref(re_parser_t *q, const uint8_t *const s, const uint8_t *const e,
             if (n == 0 && kind == REF_CALL) return 0;
             if (n == 0) { re_error(q, "0 is not a valid backreference"); return -1; }
             idx = n;
+        } else if (n == 0) {
+            re_error_nm(q, "invalid group name <", neg ? s : s + 1, ne, ">"); return -1;   /* \g<+0> \g<-0> */
         } else if (neg) {
             idx = q->n_groups + 1 - n;   /* relative to the groups opened so far */
         } else if (kind == REF_BACKREF) {
@@ -1278,16 +1281,23 @@ re_resolve_ref(re_parser_t *q, const uint8_t *const s, const uint8_t *const e,
         if (idx < 1) { re_error(q, "invalid backref number/name"); return -1; }
         q->used_num_ref = true;
         if (idx > q->max_num_ref) q->max_num_ref = idx;
-        if (kind == REF_CALL && idx > q->max_call_ref) q->max_call_ref = idx;
+        if (kind == REF_CALL && idx > q->max_call_ref) { q->max_call_ref = idx; q->call_raw = n; }
         return idx;
     }
 
-    /* name reference */
-    const size_t nl = (size_t)(ne - s);
-    for (int i = 0; i < q->n_names; i++) {
-        if (strlen(q->names[i]) == nl && memcmp(q->names[i], s, nl) == 0) return q->name_idx[i];
+    /* name reference.  A sign before a name: `\g<+x>` drops it ("undefined group <x>"), `-x` is an invalid name */
+    const uint8_t *ns = s;
+    bool call_plus = false;
+    if (*s == '-') { re_error_nm(q, "invalid group name <", s, ne, ">"); return -1; }
+    if (*s == '+' && kind == REF_CALL) {
+        if (s + 1 >= ne) { re_error(q, "group name is empty"); return -1; }
+        ns = s + 1; call_plus = true;
     }
-    re_error_nm(q, "undefined name <", s, ne, "> reference");
+    const size_t nl = (size_t)(ne - ns);
+    for (int i = 0; i < q->n_names; i++) {
+        if (strlen(q->names[i]) == nl && memcmp(q->names[i], ns, nl) == 0) return q->name_idx[i];
+    }
+    re_error_nm(q, call_plus ? "undefined group <" : "undefined name <", ns, ne, "> reference");
     return -1;
 }
 
@@ -3335,7 +3345,7 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
     if (!q.error && q.used_num_ref) {
         if (q.n_names > 0) re_error(&q, "numbered backref/call is not allowed. (use name)");
         else if (q.max_num_ref > q.n_groups) {
-            if (q.max_call_ref == q.max_num_ref) { char nb[64]; snprintf(nb, sizeof nb, "undefined group <%d> reference", q.max_call_ref); re_error(&q, nb); }
+            if (q.max_call_ref == q.max_num_ref) { char nb[64]; snprintf(nb, sizeof nb, "undefined group <%d> reference", q.call_raw); re_error(&q, nb); }
             else re_error(&q, "invalid backref number/name");
         }
     }

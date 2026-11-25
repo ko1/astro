@@ -19,6 +19,10 @@
 
 `(1..2**62).sum` / `(1..10**30).sum` は両端が Fixnum でないと全要素を作って止まらなかった。block が無く初期値が Integer なら、n * (lo + last) / 2 + init を Integer の演算で計算する（korb_range_big_sum）。t/hand/range_sum_bignum_1125.rb。（`(1..10**30).sum(0.5)` のように浮動小数の初期値は CRuby も全要素を回す。）
 
+## 2026-11-25 に入れたもの: 監査（gate112）の指摘 — Float の NaN / Inf の表示・符号つきの名前の呼び出し
+
+(1) MatchData の index に NaN / Infinity を渡したときの RangeError は「float NaN / Inf / -Inf out of range of integer」（%g の nan / inf ではなく Ruby の表記）。(2) `\g<+x>` は符号を落として「undefined group <x> reference」、`\g<-x>` / `\k<-x>` は「invalid group name <-x>」、`\g<+>` は「group name is empty」、`\g<+1>` の未定義は符号を落とした番号「<1>」、`\g<+0>` / `\g<-0>` は「invalid group name <0>」。t/hand/matchdata_index_range_1125.rb と regexp_syntax_error_msgs_1125.rb に case を足した。
+
 ## 2026-11-25 に入れたもの: MatchData の index の Bignum / 範囲外の Float は RangeError
 
 `/(a)(b)?(?<x>c)?/.match("ac")[2**64]` は CRuby が RangeError「bignum too big to convert into 'long'」、koruby は TypeError「no implicit conversion of Integer into Integer」だった（`values_at(1..2**64)` は黙って別の値になっていた）。`[]`（整数・[start, len]・範囲）・values_at・begin / end / offset / byteoffset の全経路で Bignum と、long に入らない Float（「float 1.844674407e+19 out of range of integer」）を RangeError にした（korb_md_big_err、builtins/regexp.c）。11/25 の監査（re_audit.rb の case 21）。t/hand/matchdata_index_range_1125.rb（素・STRESS 64 / 7）。
