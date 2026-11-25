@@ -7,6 +7,10 @@
 
 `3.times.lazy.each { }` は CRuby が 3、koruby は [0, 1, 2]（`[1,2].each_slice(1).lazy.each { }` ほかも）だった。値の配列を持つ Enumerator（mode 0）の `lazy` は、元の Enumerator を覚え（prelude の Enumerator#lazy）、Lazy#each がブロック付きなら元の each に回す。map などで派生した lazy は覚えず nil のまま。`lazy.with_index.each { }` は nil（以前は元の値が漏れていた）。t/hand/lazy_each_redrive_1125.rb。
 
+## 2026-11-25 に入れたもの: Integer#upto / downto のブロック無しの戻り値と、Bignum の上限
+
+`5.upto(7).each { }` は CRuby が 5（受け手）、koruby は Enumerator を返していた（`with_index { }` / `each_with_index { }` は [nil, nil, nil]）。times と同じ korb_enum_each_like に通した。`1.upto(2**70).size` / `.first(2)` は配列に溜めて止まらなかったので、上限が Bignum か 4e18 以上の Float のブロック無しは `__iter_enum_gen`（流し読みと #size）に回し、`(2**70).upto("a")` は Enumerator を返す（#size / #each で raise）。t/hand/int_upto_wide_enum_1125.rb。
+
 ## 2026-11-25 に入れたもの: 巨大な Integer の範囲の min(n) / max(n) { cmp } は CRuby の nmin の移植
 
 `(1..2**40).min(2) { break }` が to_a で止まらなかった。長さが 2**20 を超える Integer の範囲のブロック付き min(n) / max(n) は、enum.c の nmin_i / nmin_filter の移植（4n の buffer、quickselect の pivot・swap の順、limit との比較）にした（prelude の `__nmin_stream` / `__nmin_filter`）。比較の順、同点の生き残り、nil を返す比較の文言（`comparison of Integer with 4 failed`）が CRuby と一致する（監査 119 の 3 件）。最後の整列だけは Array#sort（CRuby は ruby_qsort）。小さい範囲と配列は従来の to_a.sort のまま。t/hand/range_nmin_stream_1125.rb。

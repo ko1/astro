@@ -1076,7 +1076,17 @@ static RESULT korb_int_iter(CTX *c, korb_value *slots, korb_ref self, korb_slice
     }
     if (UNLIKELY(!FIXNUM_P(KORB_REF_GET(self)) || KORB_BIGNUM_P(lv) ||
                  (KORB_FLOAT_P(lv) && isfinite(korb_float_val(lv)) && fabs(korb_float_val(lv)) >= 4.0e18)))
+    {
+        if (block == NULL && (KORB_INTEGER_P(lv) || KORB_FLOAT_P(lv))) {   /* 1.upto(2**70): streamed with #size, not materialized (it never ended) */
+            slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern(c->vm, meth, (uint32_t)strlen(meth))); slots[2] = lv;
+            return korb_send(c, slots + 3, korb_intern_lit(c->vm, "__iter_enum_gen", 15), 0, 2);
+        }
+        if (block == NULL) {   /* a non-numeric limit: the Enumerator is fine, #size / #each raise (as for a Fixnum receiver) */
+            slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern(c->vm, meth, (uint32_t)strlen(meth))); slots[2] = lv;
+            return korb_send(c, slots + 3, korb_intern_lit(c->vm, "__iter_enum_bad", 15), 0, 2);
+        }
         return korb_int_iter_wide(c, slots, self, lv, block, def_env, cself, up, meth);
+    }
     /* n.upto(Float::INFINITY) without a block → an endless Integer
      * ArithmeticSequence (begin=n, no end, step=+1); zip/first/take pull it
      * lazily by index without materializing.  (CRuby returns an Enumerator.) */
@@ -1121,7 +1131,8 @@ static RESULT korb_int_iter(CTX *c, korb_value *slots, korb_ref self, korb_slice
         if (up) for (korb_sword_t i = from; i <= to; i++) CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX(i)));
         else    for (korb_sword_t i = from; i >= to; i--) CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX(i)));
         slots[1] = UNWRAP(korb_enum_desc(c, slots + 1, KORB_REF_GET(self), meth));
-        return korb_enum_new(c, slots + 2, KORB_REF_GET(dst), slots[1]);
+        const RESULT er = korb_enum_new(c, slots + 2, KORB_REF_GET(dst), slots[1]);
+        return korb_enum_each_like(c, er, KORB_REF_GET(self));   /* `.each {}` / `.with_index {}` give the receiver back, as times does */
     }
     struct korb_yseq ys;
     CHECK(korb_yseq_init(c, slots, &ys, block, def_env, cself));
