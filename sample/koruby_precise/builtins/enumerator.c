@@ -842,7 +842,7 @@ static RESULT korb_enum_desc_args(CTX *c, korb_value *slots, korb_value recv, co
             const uint32_t id = SYM2ID(korb_hash_pairs(VAL2HASH(last))[2 * j]);
             fwrite(korb_sym_name(c->vm, id), 1, c->vm->sym_lens[id], ms);   /* the bare name, unquoted (CRuby) */
             fputs(": ", ms);
-            korb_fprint_inspect(c, ms, korb_hash_pairs(VAL2HASH(last))[2 * j + 1]);
+            korb_fprint_to_s(c, ms, korb_hash_pairs(VAL2HASH(last))[2 * j + 1]);   /* a keyword's value prints with #to_s (CRuby's %"PRIsVALUE") */
         }
         if (n) fputc(')', ms);
         fputc('>', ms);

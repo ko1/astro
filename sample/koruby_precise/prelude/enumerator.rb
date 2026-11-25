@@ -439,7 +439,7 @@ class Enumerator
     if args && !args.empty?
       kw = args.last.is_a?(Hash) && !args.last.empty? && args.last.each_key.all?(Symbol) ? args.last : nil
       parts = (kw ? args[0...-1] : args).map(&:inspect)
-      kw&.each { |k, v| parts << "#{k}: #{v.inspect}" }   # keywords as CRuby prints them
+      kw&.each { |k, v| parts << "#{k}: #{v}" }   # keywords as CRuby prints them (a value with #to_s)
       s << "(#{parts.join(', ')})"
     end
     s << ">"

@@ -582,8 +582,13 @@ class StringIO
     gets(sep, limit, chomp: chomp)
   end
 
-  def each_line(sep = $/, limit = nil, chomp: false)
-    return to_enum(:each_line, sep, limit, chomp: chomp) unless block_given?
+  def each_line(sep = (sep_dflt = true; $/), limit = (limit_dflt = true; nil), chomp: (chomp_dflt = true; false))
+    unless block_given?   # the Enumerator names only the arguments the caller passed (CRuby)
+      given = []
+      given << sep unless sep_dflt
+      given << limit unless limit_dflt
+      return chomp_dflt ? to_enum(:each_line, *given) : to_enum(:each_line, *given, chomp: chomp)
+    end
     sep, limit = __line_args(sep, limit)
     raise ArgumentError, "invalid limit: 0 for each_line" if limit == 0
     while (l = __getline(sep, limit, chomp))

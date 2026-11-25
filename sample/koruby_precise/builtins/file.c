@@ -1886,7 +1886,8 @@ static RESULT korb_m_file_foreach(CTX *c, korb_value *slots, korb_ref self, korb
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     if (block) korb_const_define(c, korb_intern_lit(c->vm, "$_", 2), KORB_NIL);   /* foreach leaves $_ nil */
     if (block == NULL) {
-        const RESULT er = korb_enum_new(c, slots + 3, KORB_REF_GET(arr), KORB_NIL);
+        slots[3] = UNWRAP(korb_enum_desc_args(c, slots + 3, KORB_REF_GET(self), "foreach", a));   /* "#<Enumerator: File:foreach(path, ...)>" */
+        const RESULT er = korb_enum_new(c, slots + 4, KORB_REF_GET(arr), slots[3]);
         if (LIKELY(er.state == KORB_NORMAL)) VAL2ENUM(er.value)->size_unknown = 1;   /* CRuby: #size is nil */
         return er;
     }
