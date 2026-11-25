@@ -2781,7 +2781,7 @@ static RESULT korb_m_class_remove_method(CTX *c, korb_value *slots, korb_ref sel
         { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, ai), &mid); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
         { RESULT fr = korb_check_def_frozen(c, slots, KORB_REF_GET(self)); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }
         if (UNLIKELY(mid == c->vm->mid_object_id || mid == c->vm->mid___id__ || mid == c->vm->mid___send__ || mid == c->vm->mid_initialize))
-            korb_warn(c, slots, "removing '%s' may cause serious problems", korb_sym_name(c->vm, mid));   /* before the lookup (CRuby) */
+            CHECK(korb_warn_r(c, slots, "removing '%s' may cause serious problems", korb_sym_name(c->vm, mid)));   /* before the lookup (CRuby) */
         {   /* the performance warning (Warning#warn may use the very op being removed) comes before the table changes, as in CRuby */
             const KorbClass *const k0 = VAL2CLASS(KORB_REF_GET(self));
             bool has = false;

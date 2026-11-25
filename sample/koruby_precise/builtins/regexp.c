@@ -294,8 +294,8 @@ static RESULT korb_re_check_enc(CTX *c, korb_value *slots, korb_value re, korb_v
             }
         }
         if (high) return korb_re_raise_enc_mismatch(c, slots, KORB_ENC_BINARY, senc);
-        korb_warn(c, slots, "historical binary regexp match /.../n against %s string",
-                  korb_enc_idx_name(c->vm, senc));
+        CHECK(korb_warn_r(c, slots, "historical binary regexp match /.../n against %s string",
+                          korb_enc_idx_name(c->vm, senc)));
     }
     /* CRuby also raises ArgumentError on a broken subject.  Not done here: it
      * needs the whole subject walked, and without CRuby's cached coderange that

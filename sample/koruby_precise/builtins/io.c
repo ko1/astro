@@ -4112,7 +4112,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (UNLIKELY(korb_modestr_has_bom(modestr))) {   /* eat the BOM now, not on the first encoding query */
             const char *bp = modestr;
             while (*bp && strncasecmp(bp, "bom|", 4) != 0) bp++;
-            if (*bp) korb_open_bom_warn(c, slots + 1, bp + 4);
+            if (*bp) CHECK(korb_open_bom_warn(c, slots + 1, bp + 4));
             slots[1] = KORB_REF_GET(io);
             CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "__apply_bom_opt", 15), 0, 0));
         }

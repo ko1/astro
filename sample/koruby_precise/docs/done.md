@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-25 に入れたもの: C から出す警告のうち 9 か所が Warning.warn の raise を呼び出し元に返す（area 1）
+
+`korb_warn_r`（RESULT を返す printf 形式）と `korb_warnf_at_r` を足し、次の所を `CHECK` で伝えるようにした: BOM 付きの mode / encoding（「BOM with non-UTF encoding … is nonsense」「Unsupported encoding … ignored」、File.open / File.read ほか 4 つの呼び手。io.c の 1 か所は呼び手が RESULT を捨てていた）、Dir.glob の sys_warning 2 か所（`Permission denied`、do_stat / do_lstat）、`/.../n` の「historical binary regexp match」、remove_method の「removing 'initialize' may cause serious problems」、Struct.new("X") の 2 回目の「redefining constant」、format の「too many arguments for format string」($VERBOSE true)。どれも冷たい道（警告のときだけ）で、速い道には何も足していない。t/hand/warn_raise_area1_1125.rb（Warning.warn が raise する 10 例、CRuby と一致）。残りは todo.md。
+
 ## 2026-11-25 に入れたもの: Process.initgroups の引数の検査と errno の文言
 
 第 1 引数は StringValueCStr（to_str を試し、無ければ TypeError「no implicit conversion of Integer into String」、nil / true / false はその名前）、第 2 引数は OBJ2GID（String はグループ名、Float は切り捨て、Bignum は RangeError「bignum too big to convert into 'unsigned long'」、他は #to_int）。EPERM などの文言は「Operation not permitted」だけ（以前は「… @ initgroups - 」が付いた）。第 2 引数の整数は NUM2GIDT の全域の文言（2**64 以上 / -2**64 以下は「bignum too big…」、-2**63 未満は「bignum out of range…」、32 ビットを超えると「integer V too big / too small to convert to 'unsigned int'」）。監査 122 の指摘で追加（11/25）。t/hand/process_initgroups_args_1125.rb（uid が 0 でない環境の EPERM を見る）。

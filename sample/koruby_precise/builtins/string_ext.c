@@ -982,7 +982,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
     {
         uint32_t wf, wl;
         if (korb_cur_pos(c, slots + 1, link, carry, carry_lb, &wf, &wl))
-            korb_warn_at(c, slots + 1, korb_sym_name(vm, wf), wl, "too many arguments for format string");
+            CHECK(korb_warnf_at_r(c, slots + 1, korb_sym_name(vm, wf), wl, "too many arguments for format string"));
         else
             CHECK(korb_warn_caller_r(c, slots + 1, link, "too many arguments for format string"));
     }

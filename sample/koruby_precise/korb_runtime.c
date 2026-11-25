@@ -5626,7 +5626,7 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
         slots[2] = KORB_CLASS_P(owner) ? owner : KORB_NIL;             /* root across the warning (it allocates) */
         if (korb_const_index_owned(vm, name_id, slots[2]) != UINT32_MAX) {   /* Struct.new("X") twice (CRuby's own wording) */
             char qn[256]; korb_class_qname_into(c, slots[2], qn, sizeof qn);
-            korb_warn(c, slots + 3, "redefining constant %s::%s", qn, korb_sym_name(vm, name_id));
+            CHECK(korb_warn_r(c, slots + 3, "redefining constant %s::%s", qn, korb_sym_name(vm, name_id)));
         }
         korb_const_define_owned(c, name_id, KORB_REF_GET(cls), slots[2]);
     }
@@ -23381,18 +23381,34 @@ RESULT korb_warn_at_r(CTX *c, korb_value *slots, const char *file, uint32_t line
     if (ml < 0) return RESULT_OK(KORB_NIL);
     return korb_warn_emit_r(c, slots, msg, (size_t)(ml < (int)sizeof msg ? ml : (int)sizeof msg - 1));
 }
-void korb_warn_at(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *fmt, ...) {
-    if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL) { c->vm->warn_category = NULL; return; }
+/* rb_warn / rb_warn at file:line (file NULL: no position) → Warning.warn; a raise from the hook comes back as the RESULT */
+static RESULT korb_vwarn_at_r(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *fmt, va_list ap) {
+    if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL) { c->vm->warn_category = NULL; return RESULT_OK(KORB_NIL); }
     char body[240];
-    va_list ap; va_start(ap, fmt);
     const int bl = vsnprintf(body, sizeof body, fmt, ap);
-    va_end(ap);
-    if (bl < 0) return;
+    if (bl < 0) return RESULT_OK(KORB_NIL);
     char msg[512];
     const int ml = file ? snprintf(msg, sizeof msg, "%s:%u: warning: %s\n", file, line, body)
                         : snprintf(msg, sizeof msg, "warning: %s\n", body);
-    if (ml < 0) return;
-    korb_warn_emit(c, slots, msg, (size_t)(ml < (int)sizeof msg ? ml : (int)sizeof msg - 1));
+    if (ml < 0) return RESULT_OK(KORB_NIL);
+    return korb_warn_emit_r(c, slots, msg, (size_t)(ml < (int)sizeof msg ? ml : (int)sizeof msg - 1));
+}
+RESULT korb_warnf_at_r(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    const RESULT r = korb_vwarn_at_r(c, slots, file, line, fmt, ap);
+    va_end(ap);
+    return r;
+}
+RESULT korb_warn_r(CTX *c, korb_value *slots, const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    const RESULT r = korb_vwarn_at_r(c, slots, NULL, 0, fmt, ap);
+    va_end(ap);
+    return r;
+}
+void korb_warn_at(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    (void)korb_vwarn_at_r(c, slots, file, line, fmt, ap);
+    va_end(ap);
 }
 static bool korb_caller_pos(CTX *c, const korb_value *link, uint32_t *file_sym, uint32_t *line);
 /* rb_warn from a C method: positioned at the Ruby code that called it (`link` = its base[-3], or NULL) */
@@ -23542,18 +23558,9 @@ static void korb_warn_deprecated_at(CTX *c, korb_value *slots, const char *const
     korb_warn_ignore_verbose_at(c, slots, file, line, msg);
 }
 void korb_warn(CTX *c, korb_value *slots, const char *fmt, ...) {
-    if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL) { c->vm->warn_category = NULL; return; }
-    char body[240];
     va_list ap; va_start(ap, fmt);
-    const int bl = vsnprintf(body, sizeof body, fmt, ap);
+    (void)korb_vwarn_at_r(c, slots, NULL, 0, fmt, ap);   /* TODO: CRuby prefixes "file:line: " — the callers carry no link cell */
     va_end(ap);
-    if (bl < 0) return;
-    /* TODO: CRuby prefixes "file:line: ".  Reaching the caller's frame needs a
-     * link cell, which the korb_warn call sites do not thread yet. */
-    char msg[256];
-    const int ml = snprintf(msg, sizeof msg, "warning: %s\n", body);
-    if (ml < 0) return;
-    korb_warn_emit(c, slots, msg, (size_t)(ml < (int)sizeof msg ? ml : (int)sizeof msg - 1));
 }
 /* rb_io_writev for a redirected $stdout: write(data, "\n") when nl, else write(data).  A #write that
  * takes one argument gets the parts one by one, with CRuby's deprecation warning ($VERBOSE true). */

@@ -1081,6 +1081,8 @@ void korb_relocate_object_methods(CTX *c, korb_value *slots);
 RESULT korb_singleton_copy(CTX *c, korb_value *slots, korb_value dst, korb_value src_sing);
 RESULT korb_class_dup(CTX *c, korb_value *slots, korb_value src);
 void korb_warn(CTX *c, korb_value *slots, const char *fmt, ...);
+RESULT korb_warn_r(CTX *c, korb_value *slots, const char *fmt, ...);   /* a raise from Warning.warn is the RESULT */
+RESULT korb_warnf_at_r(CTX *c, korb_value *slots, const char *file, uint32_t line, const char *fmt, ...);   /* printf-style korb_warn_at_r */
 void korb_warn_serious(CTX *c, korb_value *slots, uint32_t mid, bool undefining);
 void korb_warn_serious_redef(CTX *c, korb_value *slots, korb_value klass, uint32_t mid);
 void korb_warn_serious_redef_link(CTX *c, korb_value *slots, korb_value klass, uint32_t mid, const korb_value *link);   /* positioned at the C method's caller */

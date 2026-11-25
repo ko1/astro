@@ -1197,7 +1197,7 @@ static RESULT korb_open_enc_name(CTX *c, korb_value *slots, korb_value v, char *
 }
 
 /* mode / encoding out of one options Hash (also used for an open_args element) */
-static void korb_open_bom_warn(CTX *c, korb_value *slots, const char *ename);   /* fwd */
+static RESULT korb_open_bom_warn(CTX *c, korb_value *slots, const char *ename);   /* fwd */
 static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struct korb_open_args *o) {
     slots[0] = h;                                      /* park: an encoding's #to_s and the BOM warning may GC */
     const KorbHash *const hh = VAL2HASH(h);
@@ -1248,7 +1248,7 @@ static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struc
         /* `encoding: "EUC-JP:UTF-8"` names BOTH sides — the read is tagged with
          * the first and transcoded into the second (CRuby rb_io_ext_int_to_encs). */
         char *en = nm;
-        if (i == 0 && strncasecmp(en, "BOM|", 4) == 0) { o->bom = true; en += 4; korb_open_bom_warn(c, slots + 1, en); }   /* encoding: "BOM|UTF-8" as in a mode string */
+        if (i == 0 && strncasecmp(en, "BOM|", 4) == 0) { o->bom = true; en += 4; CHECK(korb_open_bom_warn(c, slots + 1, en)); }   /* encoding: "BOM|UTF-8" as in a mode string */
         char *const colon = strchr(en, ':');
         if (colon) { *colon = '\0'; if (colon[1]) o->enc2 = (int)korb_enc_index_for_name(c->vm, colon + 1); }
         o->enc = (int)korb_enc_index_for_name(c->vm, en);
@@ -1285,8 +1285,8 @@ korb_io_check_bt_opts(CTX *c, korb_value *slots, const char *mode, korb_value op
 }
 
 /* parse_mode_enc's warnings for a "BOM|" prefix: only a UTF encoding has a BOM to look for */
-static void korb_open_bom_warn(CTX *c, korb_value *slots, const char *const ename) {
-    if (strncasecmp(ename, "utf-", 4) != 0) korb_warn(c, slots, "BOM with non-UTF encoding %s is nonsense", ename);
+static RESULT korb_open_bom_warn(CTX *c, korb_value *slots, const char *const ename) {
+    if (strncasecmp(ename, "utf-", 4) != 0) return korb_warn_r(c, slots, "BOM with non-UTF encoding %s is nonsense", ename);
     else {
         const char *const colon = strchr(ename, ':');
         const size_t n = colon ? (size_t)(colon - ename) : strlen(ename);
@@ -1300,8 +1300,9 @@ static void korb_open_bom_warn(CTX *c, korb_value *slots, const char *const enam
                 known = fr.state == KORB_NORMAL && fr.value != KORB_NIL;
             }
         }
-        if (!known) korb_warn(c, slots, "Unsupported encoding %.*s ignored", (int)(n > 200 ? 200 : n), ename);
+        if (!known) return korb_warn_r(c, slots, "Unsupported encoding %.*s ignored", (int)(n > 200 ? 200 : n), ename);
     }
+    return RESULT_OK(KORB_NIL);
 }
 
 static RESULT
@@ -1339,7 +1340,7 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
     if (colon) {
         *colon = '\0';
         char *ename = colon + 1;
-        if (strncasecmp(ename, "BOM|", 4) == 0) { o->bom = true; ename += 4; korb_open_bom_warn(c, slots, ename); }
+        if (strncasecmp(ename, "BOM|", 4) == 0) { o->bom = true; ename += 4; CHECK(korb_open_bom_warn(c, slots, ename)); }
         char *const colon2 = strchr(ename, ':');       /* "r:ext:int" — the second names the internal one */
         if (colon2) { *colon2 = '\0'; if (colon2[1]) o->enc2 = (int)korb_enc_index_for_name(c->vm, colon2 + 1); }
         if (*ename) o->enc = (int)korb_enc_index_for_name(c->vm, ename);
@@ -2665,11 +2666,11 @@ static bool korb_glob_isdir(const struct korb_glob *g, const char *rel) {
 
 /* A failed lstat / stat of a looked-up path, other than its absence, is CRuby's sys_warning ($VERBOSE only):
  * `do_lstat: dir/x: Permission denied`. */
-static void korb_glob_stat_warn(struct korb_glob *g, korb_value *slots, const char *what, const char *rel, const int err) {
-    if (err == ENOENT || err == ENOTDIR) return;
-    if (korb_const_get(g->c->vm, korb_intern_lit(g->c->vm, "$VERBOSE", 8)) != KORB_TRUE) return;
+static RESULT korb_glob_stat_warn(struct korb_glob *g, korb_value *slots, const char *what, const char *rel, const int err) {
+    if (err == ENOENT || err == ENOTDIR) return RESULT_OK(KORB_NIL);
+    if (korb_const_get(g->c->vm, korb_intern_lit(g->c->vm, "$VERBOSE", 8)) != KORB_TRUE) return RESULT_OK(KORB_NIL);
     char fp[PATH_MAX]; korb_glob_fspath(g, rel, fp, sizeof fp);
-    korb_warn(g->c, slots, "%s: %s: %s", what, fp, strerror(err));
+    return korb_warn_r(g->c, slots, "%s: %s: %s", what, fp, strerror(err));
 }
 static RESULT korb_glob_emit(struct korb_glob *g, korb_value *slots, const char *rel, bool dir_only) {
     char buf[PATH_MAX];
@@ -2733,8 +2734,7 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
     if (si == nseg) {                                  /* pattern exhausted → a hit */
         if (dir_only && !korb_glob_isdir(g, rel)) {
             const int err = errno;   /* korb_glob_isdir's stat */
-            korb_glob_stat_warn(g, slots, "do_stat", rel, err);
-            return RESULT_OK(KORB_NIL);
+            return korb_glob_stat_warn(g, slots, "do_stat", rel, err);   /* a raise in Warning.warn is the result */
         }
         return korb_glob_emit(g, slots, rel, dir_only);
     }
@@ -2766,7 +2766,7 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
         RESULT lr = RESULT_OK(KORB_NIL);
         if (lstat(lp, &lst) == 0 && (si + 1 == nseg || korb_glob_isdir(g, rel)))
             lr = korb_glob_walk(g, slots, rel, rlen, segs, slashed, nseg, si + 1, dir_only, at_base, false, anc);
-        else if (errno != 0) korb_glob_stat_warn(g, slots, dir_only && si + 1 == nseg ? "do_stat" : "do_lstat", rel, errno);   /* `x/` is stat'ed */
+        else if (errno != 0) lr = korb_glob_stat_warn(g, slots, dir_only && si + 1 == nseg ? "do_stat" : "do_lstat", rel, errno);   /* `x/` is stat'ed; a raise in Warning.warn is the result */
         rlen = save; rel[rlen] = '\0';
         return lr;
     }
@@ -2778,7 +2778,7 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
         return korb_raise_errno(g->c, slots, errno, NULL, "");
     if (nent < 0 && errno == EACCES &&                                   /* CRuby's sys_warning, $VERBOSE only */
         korb_const_get(g->c->vm, korb_intern_lit(g->c->vm, "$VERBOSE", 8)) == KORB_TRUE)
-        korb_warn(g->c, slots, "%s: Permission denied", fp[0] == '/' && fp[1] == '/' ? fp + 1 : fp);
+        CHECK(korb_warn_r(g->c, slots, "%s: Permission denied", fp[0] == '/' && fp[1] == '/' ? fp + 1 : fp));
     RESULT r = RESULT_OK(KORB_NIL);
     if (rec) {
         /* zero directories: an explicit base: is itself a hit ("/"); without one
