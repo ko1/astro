@@ -7,6 +7,10 @@
 
 remove_method の「removing 'initialize' …」、Struct.new("X") の「redefining constant」、BOM の 2 種（C の File.open / File.read ほか、prelude の encoding: オプション）は、`korb_warn_caller_r`（呼び出し元の link で位置を付ける）にした（CRuby の rb_warn は「file:line: warning: …」）。prelude の BOM の警告は Kernel#warn（category: nil の kwargs が付く）でなく `Warning.warn(msg)` だけを呼ぶ。Dir.glob の sys_warning も位置を付けるが、CRuby は Dir.glob が Ruby なので `<internal:dir>:241` になる（koruby は呼び元の位置。合わせない）。`/.../n` の historical 警告は C の match の深い所で link が無く、位置無しのまま（todo）。t/hand/warn_loc_1125.rb（文字列全体）。
 
+## 2026-11-25 に入れたもの: Regexp.new / Regexp.compile の 3 つ目の位置引数は ArgumentError
+
+CRuby 3.3 で無くなった第 3 引数（符号化）を koruby は受けて無視していた。`Regexp.new("a", nil, "n")` は「wrong number of arguments (given 3, expected 1..2)」（kwargs は数えない、サブクラスの #initialize 経由も同じ）。t/hand/regexp_new_arity_1125.rb。
+
 ## 2026-11-25 に入れたもの: C から出す警告のうち 9 か所が Warning.warn の raise を呼び出し元に返す（area 1）
 
 `korb_warn_r`（RESULT を返す printf 形式）と `korb_warnf_at_r` を足し、次の所を `CHECK` で伝えるようにした: BOM 付きの mode / encoding（「BOM with non-UTF encoding … is nonsense」「Unsupported encoding … ignored」、File.open / File.read ほか 4 つの呼び手。io.c の 1 か所は呼び手が RESULT を捨てていた）、Dir.glob の sys_warning 2 か所（`Permission denied`、do_stat / do_lstat）、`/.../n` の「historical binary regexp match」、remove_method の「removing 'initialize' may cause serious problems」、Struct.new("X") の 2 回目の「redefining constant」、format の「too many arguments for format string」($VERBOSE true)。どれも冷たい道（警告のときだけ）で、速い道には何も足していない。t/hand/warn_raise_area1_1125.rb（Warning.warn が raise する 10 例、CRuby と一致）。残りは todo.md。

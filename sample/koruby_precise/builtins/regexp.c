@@ -2995,6 +2995,7 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
             timeout_ti = korb_hash_find(oh, ID2SYM(korb_intern_lit(c->vm, "timeout", 7)));
         }
     }
+    if (UNLIKELY(npos > 2)) return korb_raise_argc(c, slots, npos, 1, 2);   /* the 3rd (encoding) argument is gone in 3.3+ */
     /* A Regexp first argument carries its own options; a 2nd positional is ignored (with a warning, as in CRuby). */
     if (from_regexp && npos >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL)
         CHECK(korb_warn_caller_r(c, slots + 1, a.p + KORB_FLINK_OFF, "flags ignored"));
@@ -3102,9 +3103,8 @@ static RESULT korb_m_re_init_pattern(CTX *c, korb_value *slots, korb_ref self, k
     if (UNLIKELY(!KORB_REGEXP_P(KORB_REF_GET(self)) ||
                  !(VAL2RE(KORB_REF_GET(self))->flags & KORB_RE_UNINIT)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "already initialized regexp");
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || KORB_SLICE_LEN(a) > 3))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..3)",
-                          KORB_SLICE_LEN(a));
+    if (UNLIKELY(KORB_SLICE_LEN(a) < 1))
+        return korb_raise_argc(c, slots, 0, 1, 2);                  /* an over-long list is korb_m_re_new's to refuse */
     slots[0] = korb_builtin_class_obj(c->vm, KORB_C_REGEXP);   /* the throwaway is a plain Regexp */
     const RESULT dr = korb_m_re_new(c, slots + 1, KORB_REF_AT(&slots[0]), a);
     if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
