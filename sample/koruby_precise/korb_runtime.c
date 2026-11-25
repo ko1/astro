@@ -12201,10 +12201,10 @@ korb_range_new_at(CTX *c, korb_value *slots, korb_ref bref, korb_value end, uint
      * literal case: integer/float/string/symbol ranges). */
     {
         const korb_value bv = KORB_REF_GET(bref);
-        const bool trivial =
-            (KORB_INTEGER_P(bv) || KORB_FLOAT_P(bv)) ? (KORB_INTEGER_P(end) || KORB_FLOAT_P(end)) :
-            KORB_STRING_P(bv) ? KORB_STRING_P(end) :
-            SYMBOL_P(bv)      ? SYMBOL_P(end) : false;
+        bool trivial;
+        if (LIKELY(KORB_INTEGER_P(bv))) trivial = KORB_INTEGER_P(end) || (KORB_FLOAT_P(end) && !isnan(korb_float_val(end)));   /* a NaN bound is not comparable: bad value for range */
+        else if (KORB_FLOAT_P(bv)) trivial = !isnan(korb_float_val(bv)) && (KORB_INTEGER_P(end) || (KORB_FLOAT_P(end) && !isnan(korb_float_val(end))));
+        else trivial = KORB_STRING_P(bv) ? KORB_STRING_P(end) : SYMBOL_P(bv) ? SYMBOL_P(end) : false;
         if (bv != KORB_NIL && end != KORB_NIL && !trivial) {
             slots[0] = bv; slots[1] = end;
             RESULT cr = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "<=>", 3), 0, 1, NULL, NULL, NULL);
