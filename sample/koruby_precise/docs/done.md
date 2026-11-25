@@ -3,6 +3,12 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-25 に入れたもの: MRO の iclass 鎖 段 1 の続き（鎖の更新を速く、観察側の直し）
+
+- 鎖の更新（korb_chain_note）: 編集は stack の buffer（128 個まで、超えたら malloc）で行い、鎖の Array に空きがあれば作り直さずにその場で書く（足りなければ 2 倍の Array を先に確保）。変わった所から後ろだけ書く。include 1 回あたりの命令数は約 680 → 約 395（include を大量に作る合成で +6.6% → +3.7%）。railsbench の 1 反復の全命令は +0.02%（3 回ずつ、20.1472〜20.1491B と 20.1493〜20.1545B）。
+- 観察側: 鎖の更新を「リストに足した後・vis_clone の再同期（MRO を作る）の前」に移した（その一瞬の差を食い違いとして記録していた）。食い違いの記録に `via`（鎖の中の各モジュールの今の鎖）を付けた。`-DKORB_NO_CHAIN_TEST`（make CPPFLAGS_EXTRA=）で鎖を作らない build を作れる（費用の測定用）。
+- 結果と測り方は trials/2026-11-25-koruby-mro-chain-stage1/README.md。t/hand/mro_chain_big_1125.rb（130 個を超える鎖・Array が伸びる側）。
+
 ## 2026-11-25 に入れたもの: MRO の iclass 鎖 段 1（観察のみ。ideas/idea/koruby-mro-iclass-chain.md）
 
 `KorbClass.chain`（GC が辿る Array）と `chain_origin` を足した。中身は CRuby の klass から superclass までの iclass の並びをモジュールの値で持ったもの（prepend した順の先頭 → 自分（chain_origin）→ include した順）。`korb_include_apply`（include / extend / append_features / prepend_features の入口）と prepend の既定経路で、CRuby の `do_include_modules_at` と同じ手順（include は origin から search_super、prepend は class の head から origin の手前まで。c_seen / superclass_seen の規則、モジュール自身の鎖を `RCLASS_SUPER` を辿るのと同じに 1 つずつ入れる）で更新する。dup / clone した class・singleton は鎖も写し、自分の項目を写し先に置き換える。新しい Array を先に確保してから編集するので、編集の間は alloc しない。GC の辿り（context.h の KORB_OBJ_CLASS の edge の一覧）に chain を足した（足し忘れると test_module の iclass_memory_leak が SEGV する）。後から既存の includer に足す伝播（段 4）は入れていない。探索・ancestors・super は何も変えていない。

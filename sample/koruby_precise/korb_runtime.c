@@ -11132,19 +11132,26 @@ korb_chain_in_supers(const korb_value klass, const korb_value m)
 static RESULT
 korb_chain_note(CTX *c, korb_value *slots, const korb_value klass0, const korb_value mod0, const bool prepend)
 {
+#ifdef KORB_NO_CHAIN_TEST   /* -DKORB_NO_CHAIN_TEST (make CPPFLAGS_EXTRA=...): the build without the chain, to measure its cost */
+    (void)c; (void)slots; (void)klass0; (void)mod0; (void)prepend;
+    return RESULT_OK(KORB_NIL);
+#endif
     if (!KORB_CLASS_P(klass0) || !KORB_CLASS_P(mod0) || klass0 == mod0) return RESULT_OK(KORB_NIL);
     slots[0] = klass0; slots[1] = mod0;
     uint32_t kn0, ko0, mn0, mo0; korb_value cell;
     (void)korb_chain_of(klass0, &kn0, &ko0, &cell); (void)korb_chain_of(mod0, &mn0, &mo0, &cell);
-    slots[2] = UNWRAP(korb_ary_new(c, slots + 3, kn0 + mn0));
+    /* edit in place when the run's Array has room; else a bigger one is allocated first (nothing allocates after this) */
+    const bool grow = !KORB_ARRAY_P(VAL2CLASS(klass0)->chain) || VAL2ARY(VAL2CLASS(klass0)->chain)->capa < kn0 + mn0;
+    if (grow) slots[2] = UNWRAP(korb_ary_new(c, slots + 3, 2 * (kn0 + mn0)));
     const korb_value klass = slots[0];
     uint32_t kn, ko, mn, mo; korb_value kcell, mcell;
     const korb_value *const kb = korb_chain_of(klass, &kn, &ko, &kcell);
     const korb_value *const mb = korb_chain_of(slots[1], &mn, &mo, &mcell);
-    korb_value *const w = malloc(sizeof(korb_value) * (size_t)(kn + mn + 1));
+    korb_value wstack[128];
+    korb_value *const w = kn + mn + 1 <= 128 ? wstack : malloc(sizeof(korb_value) * (size_t)(kn + mn + 1));
     if (w == NULL) abort();
     memcpy(w, kb, sizeof(korb_value) * kn);
-    uint32_t wn = kn, wo = ko;
+    uint32_t wn = kn, wo = ko, lo = kn;                       /* lo: the first slot that changed */
     int32_t cpos = prepend ? -1 : (int32_t)wo;               /* the insertion point: after w[cpos] (-1 = the class head) */
     for (uint32_t mi = 0; mi < mn; mi++) {
         const korb_value m = mb[mi];
@@ -11165,15 +11172,16 @@ korb_chain_note(CTX *c, korb_value *slots, const korb_value klass0, const korb_v
         }
         if (found) continue;
         memmove(w + cpos + 2, w + cpos + 1, sizeof(korb_value) * (size_t)(wn - (uint32_t)(cpos + 1)));
+        if ((uint32_t)(cpos + 1) < lo) lo = (uint32_t)(cpos + 1);
         w[cpos + 1] = m; wn++; cpos++;
         if (prepend) wo++;
     }
-    KorbArray *const na = VAL2ARY(slots[2]);
-    for (uint32_t i = 0; i < wn; i++) ARO_STORE(c, na, &korb_ary_ptr(na)[i], w[i]);
-    na->len = wn;
-    free(w);
     KorbClass *const k = VAL2CLASS(slots[0]);
-    ARO_STORE(c, k, (korb_value *)(uintptr_t)&k->chain, slots[2]);
+    KorbArray *const na = grow ? VAL2ARY(slots[2]) : VAL2ARY(k->chain);
+    for (uint32_t i = grow ? 0 : lo; i < wn; i++) ARO_STORE(c, korb_ary_owner(na), &korb_ary_ptr(na)[i], w[i]);
+    na->len = wn;
+    if (w != wstack) free(w);
+    if (grow) ARO_STORE(c, k, (korb_value *)(uintptr_t)&k->chain, slots[2]);
     k->chain_origin = wo;
     return RESULT_OK(KORB_NIL);
 }
@@ -11181,6 +11189,10 @@ korb_chain_note(CTX *c, korb_value *slots, const korb_value klass0, const korb_v
 static RESULT
 korb_chain_copy(CTX *c, korb_value *slots, const korb_value *srcp, const korb_value *dstp)
 {
+#ifdef KORB_NO_CHAIN_TEST
+    (void)c; (void)slots; (void)srcp; (void)dstp;
+    return RESULT_OK(KORB_NIL);
+#endif
     if (!KORB_CLASS_P(*srcp) || !KORB_ARRAY_P(VAL2CLASS(*srcp)->chain)) return RESULT_OK(KORB_NIL);
     const uint32_t n0 = VAL2ARY(VAL2CLASS(*srcp)->chain)->len;
     slots[0] = *srcp; slots[1] = *dstp;
@@ -11204,8 +11216,8 @@ korb_include_apply(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, korb_
     const KorbClass *const tk = VAL2CLASS(KORB_REF_GET(cref));
     const bool resync = !(tk->sing_plain && tk->method_cnt == 0);
     const RESULT r = korb_include_apply_raw(c, slots + 1, cref, dst, mod, prepend);
+    if (r.state == KORB_NORMAL) CHECK(korb_chain_note(c, slots + 1, KORB_REF_GET(cref), slots[0], prepend));   /* before anything builds an MRO from the new list */
     if (UNLIKELY(c->vm->vis_clone_cnt != 0) && resync && r.state == KORB_NORMAL) korb_vis_clones_resync(c->vm, UINT32_MAX);   /* a clone's source may be in mod now */
-    if (r.state == KORB_NORMAL) CHECK(korb_chain_note(c, slots + 1, KORB_REF_GET(cref), slots[0], prepend));
     return r;
 }
 static RESULT
@@ -11541,6 +11553,20 @@ korb_mro_chain_check(struct korb_vm *vm, const korb_value klass, const korb_valu
         fprintf(ms, "  %s:", lists[li].label);
         for (int i = 0; i < lists[li].n; i++) { korb_chk_name(vm, lists[li].v[i], anon, &nanon, nm, sizeof nm); fprintf(ms, " %s", nm); }
         fputc('\n', ms);
+    }
+    {   /* each module of the class's own run, with its run now: a module that gained members after it was included explains a missing one (stage 4 would propagate) */
+        uint32_t kn, ko; korb_value kcell;
+        const korb_value *const ke = korb_chain_of(klass, &kn, &ko, &kcell);
+        for (uint32_t i = 0; i < kn; i++) {
+            if (ke[i] == klass) continue;
+            uint32_t mn, mo; korb_value mcell;
+            const korb_value *const me = korb_chain_of(ke[i], &mn, &mo, &mcell);
+            if (mn <= 1) continue;
+            korb_chk_name(vm, ke[i], anon, &nanon, nm, sizeof nm);
+            fprintf(ms, "  via %s:", nm);
+            for (uint32_t j = 0; j < mn; j++) { korb_chk_name(vm, me[j], anon, &nanon, nm, sizeof nm); fprintf(ms, " %s", nm); }
+            fputc('\n', ms);
+        }
     }
     const korb_value ml[2] = { VAL2CLASS(klass)->prepended, VAL2CLASS(klass)->included };
     for (int li = 0; li < 2; li++) {
