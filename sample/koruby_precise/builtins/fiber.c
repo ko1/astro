@@ -265,6 +265,7 @@ korb_fiber_destroy(struct korb_vm *const vm, KorbFiberRep *const rep)
         free(rep->ss.refine_saved); free(rep->ss.cref_saved); free(rep->ss.bref_saved); free(rep->ss.bref_base);
         free(rep->ss.bref_ll); free(rep->ss.errinfo);
     }
+    free(rep->ff.bits);
     free(rep);
 }
 /* AROH_WEAK_WALK: the reps whose Fiber object died are unlinked and freed; the live ones follow what they point at. */
@@ -322,6 +323,7 @@ korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb
     rep->body = block;
     rep->def_env = NULL;
     rep->proc = slots[1];
+    rep->ff.proc_p = &rep->proc;
     rep->captured_self = KORB_CSELF_VAL(captured_self);
     rep->transfer = KORB_NIL; rep->tilde = KORB_NIL;
     rep->transferred = 0; rep->killing = 0;
@@ -418,6 +420,7 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
     korb_re_sync_floor(c);   /* astrogre \g<> guard must use the fiber's stack */
     korb_cstack_guard_switched(c);
     c->vm->running_fiber = rep;
+    korb_ff_sync(c);
 
     const uint32_t mask_gen = c->vm->sigmask_gen;
     rep->resumer_mask_gen = mask_gen;
@@ -441,6 +444,7 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
 
     /* === back: fiber yielded or finished === */
     c->vm->running_fiber = prev;
+    korb_ff_sync(c);
     c->slots = s_slots; c->slots_top = s_top; c->slots_limit = s_limit;
     c->slots_high_water = s_hw; c->cstack_limit = s_cstack;
     c->cfunc_link = s_cfunc_link;

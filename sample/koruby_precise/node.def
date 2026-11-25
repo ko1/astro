@@ -5190,6 +5190,33 @@ korb_env_walk(korb_value *slots, int32_t prev_off, uint32_t depth)
     return h;
 }
 
+/* A flip-flop's state when the running thread / fiber was started by a block of the same method scope as the
+ * flip-flop's home env (CRuby: `ec->root_lep == lep` → ec->root_svar): its own byte, not the env's slot.
+ * NULL = the env slot.  The start Proc's env chain ends at its home (the method level has no PREV). */
+static __attribute__((noinline, cold)) uint8_t *
+korb_ff_bits(CTX *const c, korb_value *const slots, const int32_t prev_off, const uint32_t depth, const uint32_t index)
+{
+    struct korb_ffc *const f = c->ff;
+    if (depth == 0 || f->proc_p == NULL || !KORB_PROC_P(*f->proc_p)) return NULL;
+    korb_value root = VAL2PROC(*f->proc_p)->env;
+    if (root == 0 || (root & 1u)) return NULL;
+    for (;;) {
+        const korb_value pv = VAL2ENV(root)->prev;
+        if (pv == 0) break;
+        if (pv & 1u) return NULL;                         /* a live frame in between: not a materialized home */
+        root = pv;
+    }
+    if (korb_env_walk(slots, prev_off, depth) != root) return NULL;
+    if (index >= f->n) {
+        const uint32_t nn = (index + 64u) & ~63u;
+        uint8_t *const nb = realloc(f->bits, nn);
+        if (nb == NULL) abort();
+        memset(nb + f->n, 0, nn - f->n);
+        f->bits = nb; f->n = nn;
+    }
+    return &f->bits[index];
+}
+
 // Outer-variable read.  The PREV handle is either a tagged-odd live-slots
 // region (the common yield/non-escape chain — direct access) or an even
 // KorbEnv* (an escaped Proc's captured chain — access via loc when open /
@@ -5233,21 +5260,27 @@ node_flipflop_v(CTX *c, NODE *n, korb_value *slots, NODE *lhs, NODE *rhs, uint32
                if (_h & 1u) _cell = &((korb_value *)(uintptr_t)(_h & ~(uintptr_t)1u))[index]; \
                else { KorbEnv *const _e = VAL2ENV(_h); _cell = &(_e->closed ? korb_items_data(((KorbArrayItems *)(uintptr_t)_e->vals)) : _e->loc)[index]; } } \
         _cell; })
-    if (*KORB_FF_CELL() != KORB_TRUE) {
+#define KORB_FF_BITS() (UNLIKELY(c->ff != NULL) ? korb_ff_bits(c, slots, prev_off, depth, index) : NULL)
+#define KORB_FF_ON() ({ uint8_t *const _bp = KORB_FF_BITS(); _bp ? *_bp != 0 : *KORB_FF_CELL() == KORB_TRUE; })
+#define KORB_FF_SET(on) do { uint8_t *const _bp = KORB_FF_BITS(); if (_bp) *_bp = (on); else *KORB_FF_CELL() = (on) ? KORB_TRUE : KORB_NIL; } while (0)
+    if (!KORB_FF_ON()) {
         const RESULT l = EVAL_ARG(c, lhs);
         if (UNLIKELY(l.state != KORB_NORMAL)) return l;
         if (!KORB_TRUTHY(l.value)) return RESULT_OK(KORB_FALSE);
-        *KORB_FF_CELL() = KORB_TRUE;
+        KORB_FF_SET(1);
         if (!excl) {
             const RESULT r = EVAL_ARG(c, rhs);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            if (KORB_TRUTHY(r.value)) *KORB_FF_CELL() = KORB_NIL;
+            if (KORB_TRUTHY(r.value)) KORB_FF_SET(0);
         }
         return RESULT_OK(KORB_TRUE);
     }
     const RESULT r = EVAL_ARG(c, rhs);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (KORB_TRUTHY(r.value)) *KORB_FF_CELL() = KORB_NIL;
+    if (KORB_TRUTHY(r.value)) KORB_FF_SET(0);
+#undef KORB_FF_SET
+#undef KORB_FF_ON
+#undef KORB_FF_BITS
 #undef KORB_FF_CELL
     return RESULT_OK(KORB_TRUE);
 }

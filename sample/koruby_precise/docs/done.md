@@ -9804,3 +9804,13 @@ C と SC の両方に prepend した M のように、継承順に 2 回出る�
 - eval の束縛より外側の frame が home になる場合だけ、従来の node 状態にフォールバックする（slot を足せないため）。
 - 試験: t/hand/flipflop_per_invocation_1125.rb（メソッド / proc / 別起動の proc / 入れ子ブロック / 複数 flip-flop / `...` / define_method / lambda / while / eval / GC 後の脱出 proc）。CRuby master と一致（plain・STRESS 64/7・MAJOR_EVERY=1）。
 - 残り: スレッドごとの状態（todo に CRuby の仕組みを書いた）。
+
+## flip-flop の状態をスレッド / fiber ごとにする (2026-11-25)
+
+CRuby は lep_svar_in_env_p で、`ec->root_lep == lep`（スレッド / fiber を起こした block が属するメソッドの local env）のときだけ状態を env でなく ec->root_svar（スレッド / fiber ごと）に置く。他のメソッドの env の状態は共有のまま。koruby も同じ規則にした。
+
+- 置き場: struct korb_ffc（起動 Proc の欄を指す proc_p と、flip-flop の slot 番号で引く 1 byte の配列 bits。要る分だけ伸ばす。GC の値は持たない）を korb_thread と KorbFiberRep に持ち、いま走っている方を CTX の c->ff が指す（context.h の korb_ff_sync。thread の切り替え・fiber の入りと戻りで張り替え。メインスレッドの fiber の外は NULL）。bits は thread の解放・fiber の destroy で free。
+- 判定: node_flipflop_v の中だけ。`c->ff == NULL`（メイン）なら 1 回の load と分岐で従来の env の slot。非 NULL のときだけ korb_ff_bits（cold）が、起動 Proc の env の連なりの端（メソッド階層には PREV が無い）と、flip-flop の home env を korb_env_walk で比べ、一致したときだけ bits を使う。他のノード・経路は変えていない。
+- 試験: t/hand/flipflop_thread_1125.rb（test_shared_thread の形、別メソッドの proc は共有のまま、スレッド内の flip-flop、トップレベル proc、スレッド交互、Fiber 3 種、スレッド内 fiber、多数スレッド + GC）。CRuby master と一致（plain・STRESS 64/7・MAJOR_EVERY=1）。test_flip の test_shared_thread が通る（残りは harness の EnvUtil が無い 1 件）。
+- 限界: 外側の変数を 1 つも捕まえない起動 block は home を見つけられない（todo）。
+

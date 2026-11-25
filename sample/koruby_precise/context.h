@@ -597,7 +597,15 @@ struct korb_scope_stacks {
     const struct korb_method *dm_entry;   /* the running define_method'd method (`super` in its body) */
 };
 
+/* The flip-flop states of a thread / fiber whose start block's home method env is the one a flip-flop belongs
+ * to (CRuby: ec->root_lep / root_svar).  proc_p names the start Proc's field (the GC keeps it current). */
+struct korb_ffc {
+    const korb_value *proc_p;
+    uint8_t *bits;                        /* one byte per flip-flop slot index, grown on demand (no GC values) */
+    uint32_t n;
+};
 typedef struct KorbFiberRep {
+    struct korb_ffc ff;
     uint32_t mask_gen, resumer_mask_gen;   /* vm->sigmask_gen when this fiber / its resumer switched out */
     korb_value transfer;                  /* value passed across resume/yield (root) */
     korb_value captured_self;             /* the block's lexical self (root) */
@@ -653,6 +661,7 @@ typedef struct KorbFiber {
 struct korb_blop;                    /* blop 層 (M2) — fwd */
 enum korb_thread_state { KORB_TH_READY = 0, KORB_TH_RUNNING, KORB_TH_PENDED, KORB_TH_DEAD };
 struct korb_thread {
+    struct korb_ffc ff;
     uint32_t mask_gen;               /* vm->sigmask_gen when it switched out (its saved uc_sigmask's age) */
     /* GC roots (AROH_VISIT_ROOTS が thread_list 経由で visit) */
     korb_value thval;                     /* KorbThread handle (movable) */
@@ -2170,6 +2179,7 @@ static inline uintptr_t korb_exec_ctx_key(const struct korb_vm *const vm) {
 struct ASTroGC;
 
 struct CTX_struct {
+    struct korb_ffc *ff;          /* the running thread / fiber's flip-flop store; NULL on the main thread outside a fiber */
     korb_value *slots;            /* base of the slot stack (fixed mmap — never moves) */
     korb_value *slots_top;        /* GC scan upper bound; written ONLY by korb_alloc */
     korb_value *slots_limit;      /* overflow check bound (frame push compares) */
@@ -2376,6 +2386,15 @@ struct CTX_struct {
     uint8_t      blk_site;                /* korb_send_blk_x → korb_dispatch_method: 1 a literal block's call, 2 `&blk` passing one on */
     uint32_t     trace_ret_line;          /* the line of the `return` unwinding to the traced body (its :return lineno) */
 };
+
+/* Point c->ff at the flip-flop store of the thread / fiber now running (NULL: the main thread outside a fiber). */
+static inline void korb_ff_sync(CTX *const c)
+{
+    const struct korb_vm *const vm = c->vm;
+    if (vm->running_fiber != NULL && vm->running_fiber != vm->root_fiber) c->ff = &vm->running_fiber->ff;
+    else if (vm->cur_thread != NULL && vm->cur_thread != vm->main_thread) c->ff = &vm->cur_thread->ff;
+    else c->ff = NULL;
+}
 
 /* Exchange CTX's scope save stacks with a switched-out thread's / fiber's. */
 static inline void korb_scope_stacks_swap(CTX *const c, struct korb_scope_stacks *const s) {

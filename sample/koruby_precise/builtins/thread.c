@@ -480,7 +480,8 @@ korb_thread_ctx_load(CTX *c, struct korb_thread *t)
     }
     korb_re_sync_floor(c);                    /* astrogre の C-stack floor も切替 */
     korb_cstack_guard_switched(c);
-    vm->root_fiber = t->root_fiber;           /* Fiber.current / storage は thread 毎 */
+    vm->root_fiber = t->root_fiber;
+    korb_ff_sync(c);                          /* flip-flop の thread ごとの置き場 */           /* Fiber.current / storage は thread 毎 */
     /* backtrace: この thread の stack を指すので一緒に載せ替える (未開始なら空) */
     c->cfunc_link = t->started ? t->saved_cfunc_link : 0;
     c->cext_top = t->started ? t->saved_cext_top : NULL;     /* C extension frames live on this thread's C stack */
@@ -644,6 +645,7 @@ korb_thread_free_stacks(struct korb_vm *const vm, struct korb_thread *const t, k
     if (t->cstack == NULL) return;                      /* main: the process stack */
     korb_stacks_give(vm, t->vslots, hw, t->cstack, t->uctx);
     t->vslots = NULL; t->vslots_limit = NULL; t->cstack = NULL; t->uctx = NULL;
+    free(t->ff.bits); t->ff.bits = NULL; t->ff.n = 0;
 }
 static void
 korb_thread_reap_pending(struct korb_vm *const vm)
@@ -1070,6 +1072,7 @@ korb_thread_init_body(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
     }
     t->args = slots[0];
     t->blk = slots[1];
+    t->ff.proc_p = &t->blk;
     korb_scope_stacks_init(c, &t->ss);
     /* the new thread's root fiber starts with a COPY of the creator fiber's
      * storage (CRuby: Fiber.current.storage is inherited across Thread.new) */
