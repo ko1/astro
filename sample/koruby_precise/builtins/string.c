@@ -4327,7 +4327,16 @@ static RESULT korb_enum_desc_args(CTX *c, korb_value *slots, korb_value recv, co
 static RESULT korb_enum_each_like(CTX *c, const RESULT er, const korb_value recv);   /* fwd (enumerator.c) */
 static RESULT korb_str_each_enum(CTX *c, korb_value *slots, korb_ref self,
                                  RESULT (*arr_fn)(CTX *, korb_value *, korb_ref, korb_slice), const char *name, korb_slice a) {
-    slots[0] = UNWRAP(arr_fn(c, slots, self, a));   /* forward sep/chomp args (each_line) */
+    const RESULT ar = arr_fn(c, slots, self, a);   /* forward sep/chomp args (each_line) */
+    if (UNLIKELY(ar.state != KORB_NORMAL)) {
+        if (strcmp(name, "each_line") != 0 || ar.state != KORB_RAISE) return ar;
+        /* CRuby checks each_line's arguments when the Enumerator runs, not when it is made */
+        const uint32_t argc = KORB_SLICE_LEN(a);
+        slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "each_line", 9));
+        for (uint32_t i = 0; i < argc; i++) slots[2 + i] = KORB_SLICE_GET(a, i);
+        return korb_send(c, slots + 2 + argc, korb_intern_lit(c->vm, "to_enum", 7), 0, 1 + argc);
+    }
+    slots[0] = ar.value;
     slots[1] = UNWRAP(korb_enum_desc_args(c, slots + 1, KORB_REF_GET(self), name, a));   /* the call's own arguments, as CRuby names the Enumerator */
     RESULT er = korb_enum_new(c, slots + 2, slots[0], slots[1]);
     /* The array is an implementation detail: CRuby cannot know a line count

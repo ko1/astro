@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-25 に入れたもの: ブロック無しの String#each_line の引数の検査は Enumerator を回すときに
+
+`"a\nb".each_line(1)`（ブロック無し）は CRuby が Enumerator を返し、回したときに TypeError を出す。koruby は呼び出し時に出していた（korb_str_each_enum が行の配列を先に作る）。each_line の配列作りが失敗したら、`to_enum(:each_line, *args)` を返す（引数の検査は回すときの each_line が行う）。`each_line("b", 1)` の引数の数も CRuby と同じく通る。t/hand/each_line_enum_args_1125.rb。
+
 ## 2026-11-25 に入れたもの: Range#last(n) の巨大な個数（2**62 以上）
 
 `(2**64-1..2**64+1).last(2**62)` が止まらなかった（korb_range_big_last の `LONG2FIX(n)` が 62 ビットを超えていた）。個数は `korb_int_from_i128` で Integer にして比べる。個数（min(n, size)）が 32 ビットを超えるときは ArgumentError「array size too big」。個数引数が long に収まらない Bignum は RangeError「bignum too big to convert into 'long'」（以前は TypeError）。t/hand/range_big_last_1125.rb（素・STRESS 64・7 で CRuby と一致）。
