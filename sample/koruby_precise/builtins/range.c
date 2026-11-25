@@ -685,11 +685,34 @@ static RESULT korb_m_range_last(CTX *c, korb_value *slots, korb_ref self, korb_s
 }
 
 static RESULT korb_m_ary_sum_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
+/* (lo..hi).sum on Integers past a Fixnum: n * (lo + last) / 2 + init through Integer sends (GC-safe: operands live in slots) */
+#define KORB_BIGOP(dst, x, op, y) do { slots[8] = (x); slots[9] = (y); \
+    const RESULT _br = korb_send(c, slots + 10, korb_intern_lit(c->vm, op, sizeof(op) - 1), 0, 1); \
+    if (UNLIKELY(_br.state != KORB_NORMAL)) { return _br; } \
+    (dst) = _br.value; } while (0)
+static RESULT korb_range_big_sum(CTX *c, korb_value *slots, const korb_value lo, const korb_value hi, const bool excl, const korb_value initv) {
+    slots[0] = lo; slots[1] = hi; slots[2] = initv;
+    KORB_BIGOP(slots[3], slots[1], "<=>", slots[0]);                    /* hi <=> lo */
+    if (slots[3] == LONG2FIX(-1) || (slots[3] == LONG2FIX(0) && excl)) return RESULT_OK(slots[2]);   /* empty */
+    if (excl) { KORB_BIGOP(slots[4], slots[1], "-", LONG2FIX(1)); }   /* last */
+    else slots[4] = slots[1];
+    KORB_BIGOP(slots[5], slots[4], "-", slots[0]);
+    KORB_BIGOP(slots[5], slots[5], "+", LONG2FIX(1));                    /* n */
+    KORB_BIGOP(slots[6], slots[0], "+", slots[4]);                       /* lo + last */
+    KORB_BIGOP(slots[5], slots[5], "*", slots[6]);
+    KORB_BIGOP(slots[5], slots[5], "/", LONG2FIX(2));
+    KORB_BIGOP(slots[5], slots[5], "+", slots[2]);
+    return RESULT_OK(slots[5]);
+}
 static RESULT korb_m_range_sum(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     korb_sword_t lo, hi;
     /* non-fixnum init (e.g. Float, Rational) must accumulate via "+" so the type
      * is preserved: (1..5).sum(0.5) => 15.5, not 15. */
     const bool nonint_init = KORB_SLICE_LEN(a) >= 1 && !FIXNUM_P(KORB_SLICE_GET(a, 0));
+    if (block == NULL && (KORB_SLICE_LEN(a) == 0 || KORB_INTEGER_P(KORB_SLICE_GET(a, 0))) &&
+        KORB_INTEGER_P(SELF_RANGE->rbegin) && KORB_INTEGER_P(SELF_RANGE->rend) && !korb_range_int_bounds(SELF_RANGE, &lo, &hi))
+        return korb_range_big_sum(c, slots, SELF_RANGE->rbegin, SELF_RANGE->rend, SELF_RANGE->exclude_end,
+                                  KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : LONG2FIX(0));   /* a Bignum end: the series in closed form too */
     if (block != NULL || nonint_init || !korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* block / non-int init / non-int range → via to_a */
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_sum_b(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
