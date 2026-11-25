@@ -1449,7 +1449,7 @@ static RESULT korb_m_range_min_cmp(CTX *c, korb_value *slots, korb_ref self, kor
     korb_value entry;
     if (!korb_range_super_core_p(c, self, korb_intern_lit(c->vm, "min", 3), &entry))
         return korb_range_super(c, slots, self, a, block, def_env, cself, korb_intern_lit(c->vm, "min", 3), entry);
-    if (UNLIKELY(KORB_SLICE_LEN(a) == 0 && korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "min", a, block, def_env, cself);   /* a huge range: the block stops it */
+    if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "min", a, block, def_env, cself);   /* a huge range: the block stops it */
     slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     return korb_m_ary_min(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);   /* min(n) { } too */
 }
@@ -1463,7 +1463,7 @@ static RESULT korb_m_range_max_cmp(CTX *c, korb_value *slots, korb_ref self, kor
     korb_value entry;
     if (!korb_range_super_core_p(c, self, korb_intern_lit(c->vm, "max", 3), &entry))
         return korb_range_super(c, slots, self, a, block, def_env, cself, korb_intern_lit(c->vm, "max", 3), entry);
-    if (UNLIKELY(KORB_SLICE_LEN(a) == 0 && korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "max", a, block, def_env, cself);   /* a huge range: the block stops it */
+    if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "max", a, block, def_env, cself);   /* a huge range: the block stops it */
     slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     return korb_m_ary_max(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);   /* max(n) { } too */
 }
