@@ -819,14 +819,13 @@ static RESULT korb_rat_round_digits(CTX *c, korb_value *slots, korb_value num0, 
  * Rational, <= 0 gives an Integer. */
 static RESULT korb_rat_dig(CTX *c, korb_value *slots, korb_ref self, korb_slice a, int mode) {
     korb_sword_t nd = 0;
-    if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
-        slots[0] = KORB_SLICE_GET(a, 0);
-        CHECK(korb_coerce_to_int_pub(c, slots + 1, &slots[0]));
-        if (KORB_BIGNUM_P(slots[0])) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");   /* 10**(a Bignum) */
-        if (!FIXNUM_P(slots[0]))
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
-                              korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
-        nd = FIX2LONG(slots[0]);
+    const uint32_t n = KORB_SLICE_LEN(a);
+    if (UNLIKELY(n > 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", n);
+    if (n == 1) {
+        const korb_value p = KORB_SLICE_GET(a, 0);
+        if (FIXNUM_P(p)) nd = FIX2LONG(p);
+        else if (UNLIKELY(!KORB_INTEGER_P(p))) return korb_raise(c, slots, KORB_E_TYPE, 0, "not an integer");   /* no #to_int, nil too (CRuby) */
+        else return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");   /* 10**(a Bignum) */
     }
     return korb_rat_round_digits(c, slots, SELF_RAT->num, SELF_RAT->den, nd, mode);
 }
@@ -976,6 +975,7 @@ static RESULT korb_m_rat_round(CTX *c, korb_value *slots, korb_ref self, korb_sl
         }
         n--;
     }
+    if (UNLIKELY(n > 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", n);
     korb_sword_t nd = 0;
     if (n >= 1 && FIXNUM_P(KORB_SLICE_GET(a, 0))) nd = FIX2LONG(KORB_SLICE_GET(a, 0));
     else if (n >= 1 && KORB_INTEGER_P(KORB_SLICE_GET(a, 0))) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");   /* 10**(a Bignum) */
@@ -984,15 +984,7 @@ static RESULT korb_m_rat_round(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 /* truncate([ndigits]) — toward zero (mode 2). ndigits<=0 → Integer, >0 → Rational. */
 static RESULT korb_m_rat_truncate(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    korb_sword_t nd = 0;
-    if (KORB_SLICE_LEN(a) >= 1) {
-        const korb_value p = KORB_SLICE_GET(a, 0);
-        if (FIXNUM_P(p)) nd = FIX2LONG(p);
-        else if (UNLIKELY(!KORB_INTEGER_P(p)))       /* non-Integer precision → TypeError (no #to_int coercion) */
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "not an integer");
-        else return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");   /* 10**(a Bignum) */
-    }
-    return korb_rat_round_digits(c, slots, SELF_RAT->num, SELF_RAT->den, nd, 2);
+    return korb_rat_dig(c, slots, self, a, 2);
 }
 static double korb_cospi(double x);   /* fwd (builtins/int_float_ext.c) */
 static double korb_sinpi(double x);
