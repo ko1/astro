@@ -759,10 +759,10 @@ class IO
     # Ruby 4.1 swapped the order to (offset, length) and made an explicit
     # length of 0 mean zero bytes (it used to mean "to the end of the buffer").
     def read(io, offset = 0, length = nil)
-      raise InvalidatedError, "Buffer is invalid!" unless valid?
-      __writable!
-      io = __to_io(io)
       offset, length = __io_range(offset, length)
+      io = __to_io(io)
+      __io_writable!
+      __io_check_range(offset, length)
       return 0 if length == 0
       __io_errno do
         data = __read_some(io, length)
@@ -784,19 +784,20 @@ class IO
     end
 
     def write(io, offset = 0, length = nil)
-      raise InvalidatedError, "Buffer is invalid!" unless valid?
-      io = __to_io(io)
       offset, length = __io_range(offset, length)
+      io = __to_io(io)
+      raise InvalidatedError, "Buffer is invalid!" unless valid?
+      __io_check_range(offset, length)
       return 0 if length == 0
       __io_errno { io.write(get_string(offset, length)) }
     end
 
     def pread(io, from, offset = 0, length = nil)
-      raise InvalidatedError, "Buffer is invalid!" unless valid?
-      __writable!
-      io = __to_io(io)
       from = __to_int(from)
       offset, length = __io_range(offset, length)
+      io = __to_io(io)
+      __io_writable!
+      __io_check_range(offset, length)
       return 0 if length == 0
       __io_errno do
         pos = io.pos
@@ -809,10 +810,11 @@ class IO
     end
 
     def pwrite(io, to, offset = 0, length = nil)
-      raise InvalidatedError, "Buffer is invalid!" unless valid?
-      io = __to_io(io)
       to = __to_int(to)
       offset, length = __io_range(offset, length)
+      io = __to_io(io)
+      raise InvalidatedError, "Buffer is invalid!" unless valid?
+      __io_check_range(offset, length)
       return 0 if length == 0
       __io_errno do
         pos = io.pos
@@ -835,14 +837,31 @@ class IO
       r
     end
 
+    # CRuby takes Integers only here (no to_int). The default length needs offset <= size; an explicit length goes
+    # through __io_check_range, so the two cases word the error differently.
     def __io_range(offset, length)
       offset = 0 if offset.nil?
+      raise TypeError, "not an Integer" unless Integer === offset
       raise ArgumentError, "Offset can't be negative!" if offset < 0
-      raise ArgumentError, "The given offset is bigger than the buffer size!" if offset > @size
-      length = @size - offset if length.nil?
-      raise ArgumentError, "Length can't be negative!" if length < 0
-      raise ArgumentError, "Specified offset+length is bigger than the buffer size!" if offset + length > @size
+      if length.nil?
+        raise ArgumentError, "The given offset is bigger than the buffer size!" if offset > @size
+        length = @size - offset
+      else
+        raise TypeError, "not an Integer" unless Integer === length
+        raise ArgumentError, "Length can't be negative!" if length < 0
+      end
       [offset, length]
+    end
+
+    def __io_check_range(offset, length)
+      raise ArgumentError, "Specified offset+length is bigger than the buffer size!" if offset + length > @size
+    end
+
+    # like __writable! but a freed buffer is no error (CRuby: a zero-length read on it is 0)
+    def __io_writable!
+      __frozen!
+      raise AccessError, "Buffer is not writable!" if readonly?
+      raise InvalidatedError, "Buffer is invalid!" unless valid?
     end
 
     # an errno from the I/O (EBADF for a wrong-mode IO, ESPIPE for pread on a pipe, ...) is returned negated, as CRuby does
@@ -885,7 +904,7 @@ class IO
       raise AccessError, "Buffer is not writable!" if readonly? || @source.nil?
     end
 
-    private :__mask_op, :__mask_op!, :__type, :__type_name, :__bounds, :__writable!
+    private :__mask_op, :__mask_op!, :__type, :__type_name, :__bounds, :__writable!, :__io_writable!, :__io_check_range
 
     class Storage < Buffer
     end
