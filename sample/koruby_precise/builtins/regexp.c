@@ -2592,7 +2592,8 @@ RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, 
         if (in_place) CHECK(korb_str_md_cow(c, slots + 4, KORB_REF_AT(&slots[0])));   /* $~ keeps the pre-substitution text */
     }
     else korb_re_set_lastmatch(c, KORB_NIL);
-    if (renc_bad) { korb_bb_free(ms); return korb_raise_enc_compat(c, slots + 3, renc_at_bad, renc_other); }
+    if (renc_bad) { korb_bb_free(ms); return global ? korb_raise_enc_compat(c, slots + 3, renc_at_bad, renc_other)
+                                                    : korb_raise_enc_compat(c, slots + 3, senc, renc_other != senc ? renc_other : renc_at_bad); }   /* sub names the receiver first, then the replacement (rb_str_sub_bang) */
     if (in_place && !replaced) { korb_bb_free(ms); return RESULT_OK(KORB_NIL); }   /* self stays: no copy to make */
     RESULT nr = korb_str_new(c, slots + 3, ms->p, ms->len); korb_bb_free(ms);
     if (UNLIKELY(nr.state != KORB_NORMAL)) return nr;
