@@ -3,7 +3,7 @@
 Status: **実装済み** — 本書は 2026-06-12 の設計ドラフトだが、v2 はこの設計どおりに
 実装され、現在の `sample/koruby_precise` そのものになっている (M0 から積み上げ、
 optcarrot が checksum 一致で動き、rubyspec core は実 mspec で 80%)。
-**設計意図を読む文書**として維持しており、実装後に変わった点は本文中に注記がある。
+**設計意図を読む文書**として維持している。実装後に変わった主な点（2026-11-26 時点）: frame はローカル変数の下に 4 語のヘッダを置く形に決着（§7.8、`gc_frame_slots.md` §3）、値スタックの既定は 256 MiB、GC の既定は世代別の `copy_gen`、クラスとモジュールはピン領域（動かない）、rubyharness は `~/ruby/rubyharness`。現行の GC・frame・slots は [gc_frame_slots.md](./gc_frame_slots.md) を正とする。
 現状の機能一覧は [done.md](./done.md)、CLI/gate の仕様は [v2_spec.md](./v2_spec.md)、
 残タスクは [todo.md](./todo.md) を見ること。
 
@@ -17,11 +17,10 @@ optcarrot が checksum 一致で動き、rubyspec core は実 mspec で 80%)。
 
 - [v2_blocks_design.md](./v2_blocks_design.md) — M1 の block / Proc / closure 設計
   (§7.8 の「blk->env 別系統」注記はこちらで具体化: captured 変数は heap KorbEnv)
-- [closure_sp_model.md](./closure_sp_model.md) — v1 の sp 二本問題の総括 (特に §10.7)
-- [sp_transition_analysis.md](./sp_transition_analysis.md) — v1 sp 契約の全経路監査
+- [gc_frame_slots.md](./gc_frame_slots.md) — 現行の GC・frame・slots の説明 (2026-11-26)。v1 の sp 二本問題の総括 (closure_sp_model.md) と sp 契約の監査 (sp_transition_analysis.md) は 2026-11-26 に削除 (git の履歴にある)
 - `../../../docs/idea.md` — ASTro の核心 (EVAL / DISPATCH / SD / 部分評価)
 - `../../../docs/gc_design.md` — 統一 GC 基盤の設計
-- `../../rubyharness/` — 検証基盤 (CRuby オラクル差分テスト + 多モード bench)
+- `~/ruby/rubyharness` — 検証基盤 (CRuby オラクル差分テスト + 多モード bench。2026-11-26 に astro から独立した repo へ)
 
 ---
 
@@ -38,7 +37,7 @@ v2 は「**GC 安全性がコードの構造から自動的に出てくる C ABI
 ### v1 で構造的に解消不能と確定したこと
 
 1. **sp と c->sp_top の二本立て** — sp (frame top、lvar 用) と c->sp_top
-   (動的 staging top) は別概念で、機械置換は原理的に不可 (closure_sp_model.md
+   (動的 staging top) は別概念で、機械置換は原理的に不可 (削除済みの closure_sp_model.md
    §10.7 で実証)。c->sp_top への store は 900+ 箇所
 2. **偽 frame parking** — node body が child の値を GC から守るために
    synthetic frame の last_line に退避する hack が各所に必要だった

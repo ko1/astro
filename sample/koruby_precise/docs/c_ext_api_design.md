@@ -2,7 +2,7 @@
 
 > Status: Track B は設計のみ。Track A（CRuby C 拡張互換層）は §9 のとおり ext/digest まで実装済み（2026-09-29）。
 > 関連: [`v2_design.md`](v2_design.md) §4 (RESULT), §5 (korb_ref/slots ABI),
-> [`rooting_guide.md`](rooting_guide.md), `context.h`, `node.h`, `builtins/*.c`。
+> [`gc_frame_slots.md`](gc_frame_slots.md)（rooting_guide.md の後継、2026-11-26）, `context.h`, `node.h`, `builtins/*.c`。
 
 > **用語（2026-09-29 改名）**: koruby 内部の値（tagged word、moving GC で動く）は `korb_value`、rooted cell への参照は
 > `korb_ref`、その列は `korb_slice`（アクセサは `KORB_REF_GET` / `KORB_SLICE_LEN` など大文字）。旧名は `VALUE` /
@@ -172,7 +172,7 @@ KORB_E_*, line, fmt, …)`。ext コードは自然に合成できる。
 
 ### 4.1 関数 GC-effect 属性 + 静的 borrow 検査(`@nogc` の C 関数への一般化)
 
-**現状**: GC-point を機械が知る箇所は無い。頼りは `rooting_guide.md §2` の手書き
+**現状**: GC-point を機械が知る箇所は無い。頼りは（当時の）`rooting_guide.md §2` の手書き
 リスト + プログラマ規律 + **実行時** `-DKORB_RESULT_AUDIT` のみ。`node.def` の
 `NODE_DEF @nogc` marker はどの生成器/検査器も消費しておらず(出現は node.def と
 生成後コメント 2 行 = 未配線)、`astro_ref_template.h` の "CodeQL layer" も未実装。

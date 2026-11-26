@@ -1,5 +1,7 @@
 # perf.md — koruby 性能改善の記録 (成功 / 失敗)
 
+> 2026-11-26: ベンチ集合の平均（geomean）は指標として使わない方針（user 2026-11-20）に合わせ、本文中の geomean の値を削除した。ベンチごとの値はそのまま残している。
+
 本書は **どんな最適化を試したか** と **その結果** を一覧する。
 成功例だけでなく **見送ったもの** も同じ重みで記録する (再評価のために)。
 
@@ -122,8 +124,7 @@ microbench 53 本 (5 mode, best-of-3, 同 sp4, `rubyharness/tools/run_bench.rb`)
 fix4/base 比は 49/53 本が ±3% 以内。動いたのは exception 0.93、aryidx 1.05、while2 1.04
 (20〜100 ms 級)、poly 1.26。poly は base 自身が 2 回の suite で 0.155 / 0.129 s、fix が
 0.128 / 0.163 s と **二峰性** (fix3 の suite では 0.83 で「速く」出た) で配置ノイズ。
-fix3 で +7% だった sprintfb は fix4 で 1.03 (0.268 → 0.277 s)。geomean は base / fix とも
-CRuby 比 interp 0.78 / AOT warm 0.39 で不変 (send/splat を使わない bench には効かない、が意図どおり)。
+fix3 で +7% だった sprintfb は fix4 で 1.03 (0.268 → 0.277 s)。send/splat を使わない bench は base / fix で変わらない（意図どおり）。
 per-bench の生数字は `logs/final2/compare.md`。
 
 退行なし: corpus 4901 PASS / 1 FAIL (`complex_pow_coerce`, master 同一) / STRESS+PURGE
@@ -187,8 +188,7 @@ all.so 3.32 → 3.86 MB。sp4 (round 3 vs 即値、3 round 交互、YJIT 294〜2
 **+10.6%** (172.9 → 190.0)。一日の累計 97.1 → 190 (**1.96×**)、YJIT 比 0.64×。
 suite (round 3 vs 即値, `logs/r4/`): optcarrot 172.3/177.0/171.2 → 189.8/189.9/190.1 (+9.5%)。
 microbench 53 本 (aot+cached 即値/round3): 12 本が 3% 以上速く (gcd 0.88、method_call 0.90、
-while 0.91、fib 0.92、ivar 0.93 …)、poly 1.07 のみ遅い (二峰性の bench)。geomean は
-AOT warm 0.38 → 0.37、interp 0.77 → 0.76。埋め込み exe (`--build`, send.rb) は出力一致・
+while 0.91、fib 0.92、ivar 0.93 …)、poly 1.07 のみ遅い (二峰性の bench)。埋め込み exe (`--build`, send.rb) は出力一致・
 命令数 3.56G (interp 11.9G)。
 
 ### 格下げの理由
@@ -247,8 +247,7 @@ sp4 (round 2 vs round 3、3 round 交互、YJIT 292〜297 で不変):
 microbench 53 本 (aot+cached, round3/master): 15 本が 3% 以上速く (array_access 0.88、
 str 0.90、iterators 0.91、block 0.93、rangeeach 0.93、ackermann 0.94、hashiter 0.94、
 mapreduce 0.94 …)、5 本が 3% 以上遅い (while 1.09、collatz 1.06、sprintfb 1.05、
-render_span_kernel 1.04; いずれも 70〜280 ms 級で配置ノイズの幅)。geomean は
-interp 0.77 / AOT warm 0.38 で不変。生数字は
+render_span_kernel 1.04; いずれも 70〜280 ms 級で配置ノイズの幅)。生数字は
 `~/ruby/src/trials/2026-09-06-koruby-precise-perf/logs/final3/compare.md`。
 
 ### DOOM (60 frames, headless, sp4, base = master 28e4fea0 vs round 3)
@@ -291,7 +290,7 @@ send/splat の後の profile (fix4) から拾った小物 3 件と、却下 1 �
 
 optcarrot **+2.0%** (163.5 → 166.9)。microbench 53 本 (aot+cached, fix/base): array_access 0.88、
 str 0.92、strcmp 0.94、strops 0.96 が改善、strscan 1.04 / aryidx 1.05 (20〜200 ms 級のノイズ幅)。
-geomean は 0.38 で不変。checksum 59662。corpus / STRESS+PURGE は master と同一。
+checksum 59662。corpus / STRESS+PURGE は master と同一。
 
 ### 却下: korb_method を 64-byte 境界に aligned_alloc
 
@@ -616,7 +615,7 @@ STRESS+PURGE clean、AOT 一致。残: `%x/%o/%b` が fixnum でも GMP 経由
 久々に idle なマシン (load 0.4、fib --plain 変動 ~5%) で AOT vs YJIT を再計測。
 **結論: 定常実行 (aot+cached) は YJIT と競合水準で、ここの低リスク最適化は無く残差は
 architectural floor。一方 cold-bake (aot+compile) は prelude を preload.so に分離して
-大幅短縮した (geomean 2.15x→0.82x、下記「※ 更新」)。**
+大幅短縮した (下記「※ 更新」)。**
 
 **⚠️ 計測トラップ (これで一度ニセの "6× 遅い" gap map を出した)**:
 `make bench BENCHMODES=...,aot+cached` を **`aot+compile` 無しで**回すと AOT でなく
@@ -627,7 +626,7 @@ wipe+bake、aot+cached が warm run を計測)。単体 sanity: `--aot-compile X
 (nested_loop=0.08s=0.5× YJIT)。生 baseline は bench-report/20260624-013411-perf-baseline.txt。
 
 **実測テーブル (`make bench` default 5 mode, best-of-3, 秒)**: CRuby 比は出さない
-(geomean は母集団で動くので判断は per-benchmark)。列は全て**実時間 [秒]、小さいほど速い**:
+(判断は per-benchmark)。列は全て**実時間 [秒]、小さいほど速い**:
 - **cruby** = CRuby (YJIT 無効) / **cruby+yjit** = CRuby + YJIT
 - **interp** = koruby tree-walker (--plain) / **aot+compile** = koruby AOT cold (SD bake 込み +1回)
   / **aot+cached** = koruby AOT warm (bake 償却後の実行のみ)
@@ -646,7 +645,7 @@ wipe+bake、aot+cached が warm run を計測)。単体 sanity: `--aot-compile X
 焼くようになった。下表はこの変更後の値で、本計測前に preload を warm 済み (preload の
 初回ビルド 1.0s は全 run で償却されるため列に含めない)。短い bench で大幅短縮:
 ackermann 1.40→0.49 / aryidx 1.05→0.23 / while 1.07→0.25 / while2 0.99→0.19、
-geomean 2.15x→0.82x。残る重い列 (nbody 2.62 / mandelbrot 0.99 / strfmt 0.91 等) は
+残る重い列 (nbody 2.62 / mandelbrot 0.99 / strfmt 0.91 等) は
 **プログラム自身の SD 量**が多いケース。詳細は [[project_koruby_precise_preload_so]] /
 `docs/code_store_quirks.md §活用1`。
 
@@ -703,9 +702,8 @@ geomean 2.15x→0.82x。残る重い列 (nbody 2.62 / mandelbrot 0.99 / strfmt 0
 | tak | 1.465 | 0.219 | 0.975 | 0.567 | 0.312 |
 | while | 0.768 | 0.792 | 0.833 | 0.246 | 0.072 |
 | while2 | 0.390 | 0.093 | 0.445 | 0.190 | 0.026 |
-| **geomean (参考)** | 1.00x | 0.49x | 0.65x | 0.82x | 0.30x |
 
-(geomean 行は `make bench` の出力をそのまま転記した参考値。raw:
+(raw:
 `bench-report/20260624-062852-96082b53.txt`。)
 
 **所感 (サブ) — profile (worst: ackermann / nbody)**: 時間はほぼ method の SD 自身 (ackermann は ack の

@@ -8,8 +8,7 @@ Status: **設計確定ドラフト** (2026-06-15)。実装未着手。長い設�
 
 関連:
 - [v2_design.md](./v2_design.md) — slots ABI のコア(§7.8 lvar 一本、§13 #6 iterator)
-- [v2_m0_status.md](./v2_m0_status.md) — 土台(M0): frame=直 slots、C スタック制御
-- [closure_sp_model.md](./closure_sp_model.md) — v1 の破綻総括(本設計が排除する対象)
+- [gc_frame_slots.md](./gc_frame_slots.md) — 現行の GC・frame・slots・closure env の説明（2026-11-26。v2_m0_status.md と closure_sp_model.md は同日に削除）
 
 ---
 

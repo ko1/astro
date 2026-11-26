@@ -1,6 +1,6 @@
 # koruby v2 仕様 (v2_spec.md)
 
-Status: 初稿 (2026-06-12)。設計は [v2_design.md](./v2_design.md)。
+Status: 初稿 (2026-06-12)。2026-11-26 に、今と食い違う所（テスト基盤の場所、実装範囲、環境変数、make のターゲット、prism の版）だけ直した。設計は [v2_design.md](./v2_design.md)、GC・frame・slots の現行の説明は [gc_frame_slots.md](./gc_frame_slots.md)。
 場所は `sample/koruby_precise/` (v1 を削除した跡地に in-place で再構築)。
 
 ## 1. 何であるか
@@ -11,8 +11,8 @@ Status: 初稿 (2026-06-12)。設計は [v2_design.md](./v2_design.md)。
 - パーサは prism (v1 と同じ vendored 構成を再導入)
 - バイナリ名は `koruby_precise` (rubyharness の `INTERP ?= ./$(notdir CURDIR))`
   にそのまま乗せるため)
-- テスト・ベンチは `sample/rubyharness/` を使う。サンプル内に独自の
-  テストコーパスは持たない
+- テスト・ベンチは `~/ruby/rubyharness`（独立した repo、2026-11-26 から。Makefile の `RUBYHARNESS` で指す）を使う。
+  サンプル内の `t/hand` は koruby 固有の少数の試験だけ
 
 ## 2. 言語スコープ
 
@@ -29,8 +29,7 @@ Comparable/Enumerable の主要メソッド |
 | M2+ | Module/include、特異メソッド、define_method、Fiber 等 — v1 done.md を
 参考に需要順 |
 
-実装しない (v1 と同じ方針): Regexp 自前実装 (astrogre 統合待ち)、
-C 拡張 API、マルチスレッド。
+初稿では「実装しない: Regexp 自前実装、C 拡張 API、マルチスレッド」としていたが、その後すべて入った（2026-11 時点）: Regexp は libastrogre、C 拡張は CRuby 互換の層（`builtins/cext.c`）、Thread は green thread（`builtins/thread.c`）。
 
 ## 3. コマンドライン仕様
 
@@ -126,13 +125,14 @@ app.rb:3:in 'foo': msg (RuntimeError)
 
 | 変数 | 意味 |
 |---|---|
-| `ASTRO_GC_STRESS[=N]` | 毎 alloc (または N alloc ごと) collect |
-| `ASTRO_GC_PURGE` | PURGE モード (退役 plane を mprotect で殺す) |
-| `KORUBY_SLOTS_BYTES` | slots 仮想予約サイズ (default 8 MiB。深い再帰テスト用) |
+| `BARUBY_GC_STRESS[=N]`（`ASTRO_GC_STRESS` も可） | 毎 alloc (または N alloc ごと) collect |
+| `BARUBY_GC_PURGE`（`ASTRO_GC_PURGE` も可） | PURGE モード (退役 plane を mprotect で殺す) |
+| `KORUBY_SLOTS_BYTES` | slots 仮想予約サイズ (default 256 MiB) |
+| `KORUBY_NODE_GC` | eval などで作ったノードの単位ごとの回収 (0 数えるだけ / 1 解放せず PROT_NONE / 2 解放、既定) |
 | `ASTRO_BUILD_OPTS` | AOT bake 時の C ツールチェインオプション |
 
 GC backend は実行時ではなく **build-time switch** (`make GC=<backend>`、
-baruby_precise と同じ流儀)。**default は初日から copy (moving)** —
+baruby_precise と同じ流儀)。**default は moving**（初日は copy、2026-11-04 から世代別の copy_gen）—
 non-moving は rooting 漏れを発火させないため gate に使えない
 (v2_design.md §9.1)。mark 等は比較・デバッグ用。
 
@@ -141,9 +141,11 @@ non-moving は rooting 漏れを発火させないため gate に使えない
 ```sh
 make                  # default backend でビルド
 make GC=copy          # backend 指定 (marker file で -D 切替の再 link を保証)
-make test [CAT=...] [STRESS=1]   # rubyharness (include ../rubyharness/harness.mk)
+make test [CAT=...] [STRESS=1] RUBY=~/ruby/install/master/bin/ruby   # rubyharness と CRuby master の差分
+make test-gc          # STRESS+PURGE を間隔 64 / 17 と major 毎回で
+make rubyspec         # 実 mspec で spec/ruby（baseline.tsv と比較）
 make bench            # rubyharness 多モード bench
-make codeql           # 静的検査 (v2_design.md §10)
+make codeql-check     # 静的検査 (codeql/README.md)
 ```
 
 Makefile は `*.c` glob ではなく明示列挙 + GC marker file (v1 の
@@ -151,8 +153,7 @@ glob 依存罠を踏まない)。
 
 ### 5.1 prism
 
-koruby_precise は CRuby master と同じ prism を使う: **prism main の 13325f5c3
-(`Prism::VERSION` = "1.9.0")**。submodule `sample/koruby_precise/prism` に固定し、他の sample
+koruby_precise は CRuby master と同じ prism を使う（2026-11-26 時点の submodule は 19396fe2f、`PRISM_VERSION` = "2.1.0"。初稿の時は 13325f5c3 = 1.9.0）。submodule `sample/koruby_precise/prism` に固定し、他の sample
 (naruby / baruby ほか) が共有する `sample/naruby/prism` (1.4.0) とは別。版を上げるときは CRuby master の
 `prism/` と同じ commit に揃える (Ripper / Prism の Ruby 側は `prism/lib` をそのまま読み、
 `builtins/prism_bridge.c` の serialize と版が一致していないと Loader が "Invalid serialization" で落ちる)。

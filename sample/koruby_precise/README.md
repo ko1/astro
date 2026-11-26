@@ -18,7 +18,7 @@
 - **WASI**（wasm32-wasip1）: インタプリタと、AOT を全部埋め込んだ単体 .wasm（[wasi/README.md](./wasi/README.md)）。
   ※ 2026-10-09 以降の `<execinfo.h>` の include で WASI ビルドが止まっている（[docs/todo.md](./docs/todo.md)）。
 
-GC は **precise moving/copy GC**（`GC=copy` が既定）。割り当ての多い経路は
+GC は **precise moving GC**（世代別のコピー GC `GC=copy_gen` が既定。2026-11-04 から）。割り当ての多い経路は
 `BARUBY_GC_STRESS=64 BARUBY_GC_PURGE=1`（64 回の割り当てごとに GC + 旧領域を mprotect）で検証している。
 
 ## 何が動くか（2026-10 時点）
@@ -38,7 +38,7 @@ GC は **precise moving/copy GC**（`GC=copy` が既定）。割り当ての多�
 | 指標 | 値 | 計測 |
 |---|---|---|
 | ruby/spec（core / language / library、3,747 ファイル） | **32,363 / 32,364 例 = 99.997%**（TracePoint の 76 例を除く。含めると 32,438 / 32,440） | 2026-10-17、20b36a9c、本物の mspec で 1 ファイルずつ（`tools/spec_sweep/sweep.rb`） |
-| 手書きの回帰テスト（rubyharness/t、1,220 ファイル） | **17,725 行すべて CRuby master と一致**。GC 負荷試験（STRESS+PURGE）では 41 行が違う（2026-10-16 の作業前の build 1743b846 でも同じ 41 行） | 2026-10-17 / 10-16 |
+| 手書きの回帰テスト（当時の rubyharness/t、1,220 ファイル） | **17,725 行すべて CRuby master と一致**。GC 負荷試験（STRESS+PURGE）では 41 行が違う（2026-10-16 の作業前の build 1743b846 でも同じ 41 行） | 2026-10-17 / 10-16 |
 | CRuby の test/rubygems | koruby だけが落ちるテスト 3 / 3,541 | 2026-10-17 |
 
 - 残りの 1 例は `Proc#binding`（外側を読まないブロックの binding からメソッドの引数が見えない）。直すとブロックを作るたびに
@@ -86,8 +86,7 @@ AOT は先に焼いて（`--aot-compile`）から `--compiled-only` で測る。
 ### その他
 
 - 純 Ruby の DOOM（E1M1、60 フレーム）は画素の checksum が CRuby と一致（2026-09-28）。
-- rubyharness の 53 本の microbench（2026-09-04、0a908f2a）: 実時間の geomean は CRuby = 1.00 に対し
-  YJIT 0.49 / interp 0.74 / AOT 0.37（焼きを含めると 1.04）。値と過去の経過は [docs/perf.md](./docs/perf.md)。
+- rubyharness の microbench のベンチごとの値と過去の経過は [docs/perf.md](./docs/perf.md)。
 - **計測前に対象ディレクトリの `code_store` を消すこと。** 古い store を新しい binary で読むと SEGV か compile-miss になる。
 
 ## 範囲外・制限
@@ -101,7 +100,7 @@ AOT は先に焼いて（`--aot-compile`）から `--compiled-only` で測る。
 ## ビルド・テスト・ベンチ
 
 ```sh
-make                       # koruby_precise を直接ビルド（GC=copy moving default）
+make                       # koruby_precise を直接ビルド（GC=copy_gen が既定）
                            # prism は CRuby master と同じ版の submodule（初回に生成・build。docs/v2_spec.md §5.1）
 make root                  # root/ を作る: CRuby（CRUBY=、既定 ~/ruby/install/master/bin/ruby）の stdlib・rubygems・
                            # default gem の spec と、bundled gem を koruby 自身の `gem install` で入れたもの。
@@ -109,7 +108,7 @@ make root                  # root/ を作る: CRuby（CRUBY=、既定 ~/ruby/ins
                            # root/bin/gem・bundle・rake …（shebang は koruby）。
                            # C 拡張は mkmf で .kompat.so にビルド（ビルドできないものは拡張抜き）。`--user-install` は ~/.gem/koruby/<ver>。
                            # make test は root に依存する
-make test                  # rubyharness 差分テスト（CRuby オラクル。比較先は PATH の ruby なので master の ruby を先に置く）
+make test                  # rubyharness 差分テスト（CRuby master と比べる。RUBY=~/ruby/install/master/bin/ruby を付ける。既知の差は ~/ruby/rubyharness/t/hand/KNOWN_FAIL.koruby）
                            #   CAT=<ファイル名の先頭> / STRESS=1 で絞り込み・GC stress
 make bench                 # 多モード bench（interp / aot+compile / aot+cached / cruby+yjit）
 make optcarrot             # optcarrot をインタプリタで（--plain, FRAMES= 指定可）
@@ -129,9 +128,9 @@ GC 健全性チェック: `BARUBY_GC_STRESS=1 BARUBY_GC_PURGE=1 ./koruby_precise
 - 仕様（CLI / AOT / スコープ / gate）: [docs/v2_spec.md](./docs/v2_spec.md)
 - rubyspec 充足の記録: [docs/rubyspec.md](./docs/rubyspec.md)
 - 性能改善の記録（成功・見送り両方）: [docs/perf.md](./docs/perf.md)
-- GC / rooting: [docs/rooting_guide.md](./docs/rooting_guide.md) / [docs/gc_comparison.md](./docs/gc_comparison.md)
-- closure/sp モデル: [docs/closure_sp_model.md](./docs/closure_sp_model.md)
+- GC・frame・slots（現行の設計、2026-11-26）: [docs/gc_frame_slots.md](./docs/gc_frame_slots.md)
+- GC backend の比較（2026-06 の測定）: [docs/gc_comparison.md](./docs/gc_comparison.md)
 - 実装済み機能の履歴: [docs/done.md](./docs/done.md) / 残作業: [docs/todo.md](./docs/todo.md)
 - 上位フレームワーク: [../../docs/idea.md](../../docs/idea.md)（ASTro 設計思想）/
   [../../docs/usage.md](../../docs/usage.md)（新サンプルの書き方）
-- テスト・ベンチ基盤: [../rubyharness/](../rubyharness/)
+- テスト・ベンチ基盤: `~/ruby/rubyharness`（独立した repo、2026-11-26 から。Makefile の `RUBYHARNESS` で指す）

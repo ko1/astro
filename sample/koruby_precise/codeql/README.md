@@ -255,7 +255,7 @@ heap 値の到達だけで反証される。
   静的には区別できないので上限（ラチェット）で持つ: value 296・objptr 194・parked 20（行の数。value は 10/21 に 301 → 296）。
   条件の相関だけで安全だった数か所（IO.new の opts、spawn の k、split の sepv）は、条件なしに読み直す形に変えて消した。
 
-`docs/rooting_guide.md` の「Hash / Proc / Method / Binding は動かない」は誤りだった（どれも `korb_alloc`）。
+（2026-11-26 に削除した）`docs/rooting_guide.md` の「Hash / Proc / Method / Binding は動かない」は誤りだった（どれも `korb_alloc`）。
 この思い込みで「安全」と仕分けた 18 組を読み直し、8 組が本物だった。表は直した。
 `t/hand/gc_stale_paths_1021.rb` は、利用者のコールバックの中で `GC.start` を呼んで移動を起こし、これらの経路を通す
 （修正前のビルドは Hash#== が false を返し、その後 SEGV する）。

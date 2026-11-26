@@ -1,5 +1,7 @@
 # koruby_precise — GC backend 比較レポート (全 51 bench × 8 backend)
 
+> **歴史的な記録（2026-06 の測定）。** その後 2026-11-04 に既定は世代別の `copy_gen` に変わり、クラスはピン領域に置くようになった（2026-11-04）。結論の「既定は copy が最善」は当時のもの。現行の設計は [gc_frame_slots.md](./gc_frame_slots.md)。ベンチの置き場は今は `~/ruby/rubyharness/bench/`。
+
 2026-06-23。`make GC=<backend>` で切り替わる precise GC を全ベンチで計測。
 
 > ⚠ **当時の 8 backend を測ったレポート**。その後 backend は増えており、現在
