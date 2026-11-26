@@ -1198,9 +1198,8 @@ static RESULT korb_m_deprecate_constant(CTX *c, korb_value *slots, korb_ref self
         uint32_t sym;
         { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, i), &sym); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
         const korb_value owner = KORB_REF_GET(self);      /* after the name's #to_str (it may GC) */
-        if (UNLIKELY(korb_const_index_owned(c->vm, sym, owner) == UINT32_MAX &&
-                     !korb_autoload_registered_p(c, owner, sym) &&
-                     korb_const_in_ancestry(c->vm, owner, sym) == UINT32_MAX)) {
+        if (UNLIKELY(korb_const_index_owned(c->vm, sym, owner) == UINT32_MAX &&      /* the module's own constant, not an inherited one */
+                     !korb_autoload_registered_p(c, owner, sym))) {
             char qn[256]; korb_class_desc_into(c, owner, qn, sizeof qn);
             return korb_raise(c, slots, KORB_E_NAME, 0, "constant %s::%s not defined", qn, korb_sym_name(c->vm, sym));
         }
@@ -2446,6 +2445,7 @@ static RESULT korb_m_cmpbl_between(CTX *c, korb_value *slots, korb_ref self, kor
     return RESULT_OK(c2 <= 0 ? KORB_TRUE : KORB_FALSE);
 }
 static RESULT korb_m_cmpbl_clamp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(KORB_CLAMP_SLOW_P(a))) return korb_clamp_slow(c, slots, self, a);
     if (KORB_SLICE_LEN(a) == 1 && KORB_RANGE_P(KORB_SLICE_GET(a, 0))) {
         const KorbRange *rg = VAL2RANGE(KORB_SLICE_GET(a, 0));
         if (UNLIKELY(rg->exclude_end && rg->rend != KORB_NIL))   /* endless exclusive is fine (no upper bound) */
@@ -3001,6 +3001,8 @@ static RESULT korb_m_mod_const_source_location(CTX *c, korb_value *slots, korb_r
      * final segment and answer for that one */
     korb_value scope = KORB_REF_GET(self);
     if (!SYMBOL_P(name)) {
+        if (UNLIKELY(nlen >= 2 && nm[nlen - 2] == ':' && nm[nlen - 1] == ':'))      /* "Kid::" / "::": the whole name is wrong */
+            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nm, nlen);
         if (nlen >= 2 && nm[0] == ':' && nm[1] == ':') { nm += 2; nlen -= 2; scope = KORB_NIL; }
         for (;;) {
             uint32_t sep = 0;

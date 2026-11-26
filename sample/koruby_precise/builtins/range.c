@@ -589,6 +589,7 @@ static RESULT korb_m_range_take(CTX *c, korb_value *slots, korb_ref self, korb_s
     const bool inf_end = KORB_FLOAT_P(SELF_RANGE->rend) && isinf(korb_float_val(SELF_RANGE->rend)) && korb_float_val(SELF_RANGE->rend) > 0;
     if (SELF_RANGE->rend == KORB_NIL || inf_end) {      /* endless / +Infinity end: take n consecutive from begin */
         korb_sword_t n;
+        if (KORB_BIGNUM_P(SELF_RANGE->rbegin)) return korb_range_via_enum(c, slots, self, "take", a, NULL, NULL, NULL);   /* (2**70..).take(n) */
         if (!FIXNUM_P(SELF_RANGE->rbegin)) {             /* ("a"..).take(n): n #succ steps (String, Symbol, any #succ) */
             slots[0] = UNWRAP(korb_range_strish(c, slots, self));
             if (slots[0] == KORB_NIL) slots[0] = SELF_RANGE->rbegin;

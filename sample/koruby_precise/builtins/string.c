@@ -521,6 +521,11 @@ static RESULT korb_m_str_b(CTX *c, korb_value *slots, korb_ref self, korb_slice 
 static bool korb_str_chilled_p(korb_value v) {
     return KORB_STRING_P(v) && (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_CHILLED) != 0;
 }
+/* prelude-internal: StringIO treats a chilled literal as read-only for the encoding (CRuby). */
+static RESULT korb_m_str_chilled_q(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)c; (void)slots; (void)a;
+    return RESULT_OK(korb_str_chilled_p(KORB_REF_GET(self)) ? KORB_TRUE : KORB_FALSE);
+}
 /* String#-@ / #dedup: the interned (fstring-pool) String for these bytes, as
  * CRuby's rb_fstring.  A bare frozen receiver becomes the pool entry itself. */
 static RESULT korb_m_str_uminus(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -2423,6 +2428,7 @@ static RESULT korb_m_str_between(CTX *c, korb_value *slots, korb_ref self, korb_
 }
 static RESULT korb_m_str_clamp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value lo, hi;
+    if (UNLIKELY(KORB_CLAMP_SLOW_P(a))) return korb_clamp_slow(c, slots, self, a);
     if (KORB_SLICE_LEN(a) == 1) {
         if (UNLIKELY(!KORB_RANGE_P(KORB_SLICE_GET(a, 0))))            /* clamp(x) single non-Range → TypeError */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Range)", korb_type_name(KORB_SLICE_GET(a, 0)));
@@ -3712,12 +3718,34 @@ static int korb_str_parse_c_num(CTX *c, korb_value *outslot, const char *d, uint
     }
     #undef KORB_C_DIGITS
     buf[bi] = '\0';
-    if (!isf && i + 1 < len && d[i] == '/' && isdigit((unsigned char)d[i+1])) {   /* integer p/q rational */
+    if (i + 1 < len && d[i] == '/' && isdigit((unsigned char)d[i+1])) {   /* p/q rational; a decimal / exponent numerator is read exactly ("1.5/2" is 3/4) */
         uint32_t j = i + 1; char *const db = malloc((size_t)(len - j) + 1); uint32_t dbi = 0;
         if (!db) { fprintf(stderr, "koruby_precise: out of memory (to_c)\n"); abort(); }
         while (j < len && (isdigit((unsigned char)d[j]) || d[j] == '_')) { if (d[j] != '_') db[dbi++] = d[j]; j++; }
-        db[dbi] = '\0'; i = j; *pi = i;
-        korb_mp_t zn, zd; korb_mp_init_set_str(zn, buf[0] == '+' ? buf + 1 : buf, 10); korb_mp_init_set_str(zd, db, 10); free(db); free(buf);
+        db[dbi] = '\0';
+        long fr = 0, ex = 0; bool in_frac = false, in_exp = false; int esg = 1;   /* the numerator's text: mantissa digits, fraction length, exponent */
+        char *const mb = malloc((size_t)strlen(buf) + 2); uint32_t mi = 0; const char *q = buf;
+        if (!mb) { fprintf(stderr, "koruby_precise: out of memory (to_c)\n"); abort(); }
+        if (*q == '-') mb[mi++] = *q++; else if (*q == '+') q++;
+        for (; *q; q++) {
+            if (*q == '.') in_frac = true;
+            else if (*q == 'e') in_exp = true;
+            else if (in_exp && (*q == '-' || *q == '+')) esg = *q == '-' ? -1 : 1;
+            else if (in_exp) { if (ex < 100000000L) ex = ex * 10 + (*q - '0'); }
+            else { mb[mi++] = *q; if (in_frac) fr++; }
+        }
+        mb[mi] = '\0';
+        const long k = esg * ex - fr;                        /* value = mantissa * 10**k */
+        if (k > 100000 || k < -100000) { free(mb); free(db); *pi = j; i = j; *outslot = korb_float_new(c, outslot, strtod(buf, NULL)).value; free(buf); return 1; }
+        const size_t zk = (size_t)(k >= 0 ? k : -k);
+        char *const nb = malloc(strlen(mb) + (k >= 0 ? zk : 0) + 1), *const dd = malloc(strlen(db) + (k < 0 ? zk : 0) + 1);
+        if (!nb || !dd) { fprintf(stderr, "koruby_precise: out of memory (to_c)\n"); abort(); }
+        strcpy(nb, mb); strcpy(dd, db);
+        if (k >= 0) memset(nb + strlen(mb), '0', zk), nb[strlen(mb) + zk] = '\0';
+        else memset(dd + strlen(db), '0', zk), dd[strlen(db) + zk] = '\0';
+        i = j; *pi = i;
+        korb_mp_t zn, zd; korb_mp_init_set_str(zn, nb, 10); korb_mp_init_set_str(zd, dd, 10);
+        free(nb); free(dd); free(mb); free(db); free(buf);
         outslot[0] = korb_big_from_mpz(c, outslot, zn).value; korb_mp_clear(zn);
         outslot[1] = korb_big_from_mpz(c, outslot + 1, zd).value; korb_mp_clear(zd);
         const RESULT rr = korb_rat_new_v(c, outslot + 2, outslot[0], outslot[1]);   /* a zero denominator raises (CRuby) */
@@ -3769,8 +3797,11 @@ static RESULT korb_str_to_c_buf(CTX *c, korb_value *slots, const char *const d, 
         if (UNLIKELY(p1 < 0)) return RESULT_RAISE_(slots[3]);
         if (p1 > 0) {
             double m = 0, arg = 0; korb_num_to_d(slots[2], &m); korb_num_to_d(slots[3], &arg);
-            slots[0] = korb_float_new(c, slots + 4, m * cos(arg)).value;
-            slots[1] = korb_float_new(c, slots + 4, m * sin(arg)).value;
+            if (arg == 0.0) { slots[0] = slots[2]; slots[1] = korb_float_new(c, slots + 4, 0.0).value; }   /* "m@0": the modulus as given, imag 0.0 */
+            else {
+                slots[0] = korb_float_new(c, slots + 4, m * cos(arg)).value;
+                slots[1] = korb_float_new(c, slots + 4, m * sin(arg)).value;
+            }
         }
         return korb_cpx_new(c, slots + 2, slots[0], slots[1]);
     }

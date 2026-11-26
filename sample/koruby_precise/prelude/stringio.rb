@@ -60,6 +60,9 @@ class StringIO
       enc_spec = mode[(colon + 1)..]
       mode = mode[0, colon]
     end
+    unless mode.match?(/\A(?:[rwa][+bt]*|w[+bt]*x[+btx]*)\z/) && !(mode.include?("b") && mode.include?("t"))   # rb_io_modestr_fmode
+      raise ArgumentError, "invalid access mode #{mode}"
+    end
     enc_spec ||= opts[:encoding] || opts[:external_encoding]
     mode += "b" if opts[:binmode] && !mode.include?("b")
     @__append = mode.start_with?("a")
@@ -329,7 +332,7 @@ class StringIO
       c = ch[0]
       write(c) if c
     elsif ch.nil?
-      raise TypeError, "no implicit conversion from nil to integer"
+      raise TypeError, "no implicit conversion of nil into Integer"
     elsif ch.is_a?(Numeric) || ch.respond_to?(:to_int)
       write((ch.to_int & 0xff).chr)
     else
@@ -459,7 +462,9 @@ class StringIO
     return nil if eof?
     # @__pos is a BYTE offset; String#[] indexes by character, so slice by bytes
     # and take the first character of the slice (max 4 bytes covers UTF-8).
-    ch = @__buf.byteslice(@__pos, 4).to_s[0]
+    ch = @__buf.byteslice(@__pos, 4).to_s
+    ch.force_encoding(@__enc) if @__enc && ch.encoding != @__enc
+    ch = ch[0]
     return nil if ch.nil?
     @__pos += ch.bytesize
     ch
@@ -584,6 +589,7 @@ class StringIO
       @__pos += line.bytesize
     end
     @__lineno += 1
+    line.force_encoding(@__enc) if @__enc && line.encoding != @__enc   # the io's encoding labels what it returns, not the buffer's
     return line unless chomp
     return line.chomp if sep.nil? || sep == "\n"
     has_sep ? line.byteslice(0, line.bytesize - sep.bytesize) : line.delete_suffix(sep)
@@ -659,7 +665,7 @@ class StringIO
           end
     if enc
       @__enc = enc
-      @__buf.force_encoding(enc) unless @__buf.frozen?   # CRuby leaves a frozen buffer alone
+      @__buf.force_encoding(enc) unless @__buf.frozen? || @__buf.send(:__chilled?) || !@__writable   # a literal / read-only buffer keeps its own label (CRuby)
     end
     self
   end

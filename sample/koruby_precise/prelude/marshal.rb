@@ -9,9 +9,19 @@ module Marshal
   MAJOR_VERSION = 4
   MINOR_VERSION = 8
 
-  def self.dump(obj, an_io = nil, limit = nil)
-    if limit.nil? && an_io.is_a?(Integer)
-      limit = an_io; an_io = nil
+  def self.dump(*args)
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..3)" unless (1..3).cover?(args.size)
+    obj, *rest = args
+    an_io = limit = nil
+    if rest.size == 2                                   # dump(obj, io, limit): an explicit nil io is refused (CRuby)
+      limit = rest[1]
+      raise TypeError, "instance of IO needed" if rest[0].nil?
+      an_io = rest[0]
+    elsif rest.size == 1
+      if rest[0].is_a?(Integer) then limit = rest[0]
+      elsif rest[0].nil? then raise TypeError, "instance of IO needed"
+      else an_io = rest[0]
+      end
     end
     raise TypeError, "instance of IO needed" if an_io && !an_io.respond_to?(:write)
     # plain data (nil/true/false/Integer/Float/String/Symbol/Array/Hash) is
@@ -297,11 +307,11 @@ module Marshal
 
   # CRuby raises TypeError for objects with no _dump_data (unmarshalable core types).
   # (StringIO, StringScanner, Monitor ... are Ruby here but C data objects there.)
-  UNDUMPABLE = %w[MatchData Thread Mutex Thread::Mutex Binding Method UnboundMethod
+  UNDUMPABLE = %w[Thread Mutex Thread::Mutex Binding Method UnboundMethod
                   StringIO StringScanner File::Stat Enumerator Dir Fiber Ractor::Port Monitor
                   ObjectSpace::WeakMap ObjectSpace::WeakKeyMap].freeze
   # these say "can't dump X" instead
-  CANT_DUMP = %w[IO Thread::Queue Thread::ConditionVariable].freeze
+  CANT_DUMP = %w[IO MatchData Thread::Queue Thread::ConditionVariable].freeze
   # the verdict per class (keyed by object_id: stable under a moving GC); a class
   # created later cannot be a subclass of one loaded later, so entries never go stale
   @__undump_verdict = {}
@@ -325,6 +335,7 @@ module Marshal
     b = __builtin_base(Kernel.instance_method(:class).bind_call(o))
     if b && (bn = b.name)
       return (_responds?(o, :marshal_dump, true) ? "can't dump #{o.class}" : "no _dump_data is defined for class #{o.class}") if CANT_DUMP.include?(bn)
+      return "can't dump #{o.class}" if bn == "MatchData"
       return "no _dump_data is defined for class #{o.class}" if UNDUMPABLE.include?(bn)
     end
     nil
@@ -407,7 +418,7 @@ module Marshal
   def self._dump_udump0(o, name, out, st)
     d = o.__send__(:_dump, -1)
     unless String === d
-      raise TypeError, "_dump() must return string, not #{d.class}"
+      raise TypeError, "_dump() must return string"
     end
     enc = _str_enc_marker(d)
     ivars = d.instance_variables
@@ -933,7 +944,7 @@ module Marshal
     when 0x3a                                            # ':' symbol
       n = _rlong(st); sym = _bytes(st, n).b.to_sym     # raw bytes; an 'I' re-tags them
       st[:syms] << sym; sym
-    when 0x3b then st[:link] = true; st[:syms][_rlong(st)]   # ';' symbol link (no proc callback)
+    when 0x3b then st[:link] = true; st[:syms][_rlong(st)] || raise(ArgumentError, "bad symbol")   # ';' symbol link (no proc callback)
     when 0x22                                            # '"' string
       # Unwrapped strings are ASCII-8BIT; an enclosing 'I' with :E / :encoding
       # re-tags them.
@@ -1124,6 +1135,7 @@ module Marshal
         _rlong(st).times { name = _read0(st); ivars[name] = _read(st) }
         RANGE_INIT.bind_call(obj, ivars[:begin], ivars[:end], ivars[:excl])
         ivars.each { |name, val| IVAR_SET.bind_call(obj, name, val) if name.start_with?("@") }
+        obj.freeze if klass.equal?(Range)                # a Range is frozen once built (CRuby)
         return obj
       end
       if klass.equal?(Rational) || klass.equal?(Complex)   # the pre-1.9.3 ivar form (CRuby's compat loader)
@@ -1258,7 +1270,7 @@ module Marshal
       obj.send(:_load_data, _read(st))
       obj
     else
-      raise TypeError, "unsupported Marshal type 0x#{t.to_s(16)}"
+      raise ArgumentError, "dump format error(0x#{t.to_s(16)})"
     end
   end
 

@@ -9883,3 +9883,22 @@ saruby の t/hand（~/ruby/rubyharness）の WHOLE_CRASH 3 件（string / array 
 - sprintf: `"%c" % 1e10` は RangeError "integer 10000000000 too big to convert to 'int'"（負の巨大値は "too small"）、`"%*" % []` は "malformed format string - %*[0-9]"、`"%*d" % []` / `"%1$*2$d" % [1]` は "too few arguments"。
 - 試験: t/hand/cov_misc_round5_1126.rb（~/ruby/rubyharness）と監査の audit_r4.rb。CRuby master と一致（plain・STRESS 64 / 7・MAJOR_EVERY=1。sp3 の dev 木でビルドして確認した）。
 
+
+## t/cov の残り 1 回目 (2026-11-26、gate141 待ち)
+
+- clamp: Integer / Float / String / Symbol / Comparable の引数が 1 個の Range 以外・個数が 1..2 でない形は冷たい経路 `__clamp_slow`（prelude/numeric.rb）へ。range-like（begin/end/exclude_end?）を受け、TypeError「wrong argument type X (expected Range)」・arity「expected 1..2」。速い経路は 2 個 / Range のまま。
+- untrace_var: cmd 指定で見つからなければ nil、一度 trace した名前は hook が空でも定義済み（CRuby）。
+- StringIO: mode の検証（rb_io_modestr_fmode、"invalid access mode zz"）、set_encoding は string の encoding を変えない、putc(nil) の文言。
+- spawn / wait / 逆引用符のエラー名（dup2 / setpgid / setrlimit、"wrong exec option: String"、ECHILD は文言のみ、ENOENT は "- path"）。
+- `(2**70..).first(n)` / `take(n)`（Bignum begin の endless）。
+- 未対応で残す: StringIO#dup の pos 共有、Range#each の Bignum begin + Float end、`("a".."e").step(-1)`、バイナリ String の Range#each encoding、marshal_hash_ivar の 10 件、io_nonblock_gets 3 件、module_const_visibility 2 件、string_lines_graphemes 3 件。
+- 親の監査 (2cec49559) の 2 件: Complex の遅い経路は各部分の `#denominator` / `#numerator`（NaN / Infinity は 1 / そのまま）で lcm を取る。sprintf の `%c` は Float が long を越える / NaN / Infinity で RangeError「float X out of range of integer」、`%*` 幅の後ろが無いと「malformed format string - %*[0-9]」、`%5*d` は「width given twice」。
+- gate141 の退行 2 件の修正: StringIO#set_encoding は writable かつ chilled でない buffer の encoding だけ付け替え（chilled リテラルは据え置き、CRuby）、gets / getc は io の encoding でラベルを付ける。`fd => fd` の EBADF は `fcntl(F_GETFD)`、別 fd への redirect は `dup2`。
+
+## t/cov の残り 2 回目 (2026-11-26、gate143 待ち)
+
+- String#to_c / Complex(): `1.5/2`・`1e2/3`・`1.5e1/2i` の小数・指数の分子は厳密な Rational（`(3/4)`、`(100/3)`、`(0+(15/2)*i)`）。分母 0 は ZeroDivisionError。`m@0`（極形式で偏角 0）は modulus をそのまま実部、虚部は 0.0。
+- Marshal.dump: 明示的な nil の io は TypeError（`dump(1, nil)` / `dump(1, nil, 3)`）、個数 1..3、MatchData は「can't dump MatchData」、`_dump` が String でなければ「_dump() must return string」。Marshal.load: 未知の型は ArgumentError「dump format error(0x..)」、不正な ';' は「bad symbol」、Range は凍結。
+- io/nonblock: `nonblock` はブロック必須（LocalJumpError）、閉じた IO の `nonblock=` は IOError、ブロック内で閉じても終了時に例外を出さない。gets(limit) は binmode なら文字の途中で切る（バイト数）。
+- Module#deprecate_constant は継承した定数では NameError、`const_source_location("Kid::")` / `("::")` は NameError「wrong constant name Kid::」。
+- 未対応で残す: Float#round(half: obj) の #to_str、StringIO#dup の pos 共有、Range の step(-1) / Bignum begin + Float end / binary String の each。

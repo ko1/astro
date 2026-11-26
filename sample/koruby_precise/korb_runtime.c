@@ -20026,6 +20026,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_OBJECT, "private_methods", korb_m_obj_private_methods, -1);
     korb_def_cmethod(c, KORB_C_OBJECT, "protected_methods", korb_m_obj_protected_methods, -1);
     korb_def_cmethod(c, KORB_C_OBJECT, "singleton_methods", korb_m_obj_singleton_methods, -1);
+    korb_def_cmethod(c, KORB_C_STRING, "__chilled?", korb_m_str_chilled_q, 0);
     korb_def_cmethod(c, KORB_C_OBJECT, "__own_singleton__", korb_m_obj_own_singleton, 0);   /* prelude-internal: never materializes */
     korb_def_cmethod(c, KORB_C_CLASS, "===", korb_m_class_case_eq, 1);
     korb_def_cmethod_blk(c, KORB_C_CLASS, "define_method", korb_m_define_method, -1);
@@ -24636,6 +24637,12 @@ static bool korb_cpx_component(CTX *c, korb_value *scratch, const char *s, uint3
         else if (ch == '/') has_slash = true;
         else if ((ch == 'e' || ch == 'E') && k > lo) has_e = true;
     }
+    if (has_slash && (has_dot || has_e)) {                    /* "1.5/2": a decimal numerator, exact (the String#to_c reader) */
+        uint32_t pi2 = 0; scratch[0] = KORB_NIL;
+        const int pr = korb_str_parse_c_num(c, scratch, s + lo, hi - lo, &pi2);
+        if (pr <= 0 || pi2 != hi - lo) return false;
+        *out = scratch[0]; return true;
+    }
     if (has_slash) {                                          /* Rational "n/d" */
         uint32_t sl = lo; while (sl < hi && s[sl] != '/') sl++;
         korb_value nv, dv;
@@ -24685,6 +24692,12 @@ static bool korb_parse_cpx(CTX *c, korb_value *slots, const char *s, uint32_t le
         if (!korb_cpx_component(c, slots + 2, s, k + 1, hi, &av)) return false;
         double m, arg;
         if (!korb_num_to_d(slots[0], &m) || !korb_num_to_d(av, &arg)) return false;
+        if (arg == 0.0) {                                     /* "m@0": the modulus as given, imag 0.0 */
+            const RESULT zr = korb_float_new(c, slots + 2, 0.0);
+            if (zr.state != KORB_NORMAL) return false;
+            slots[1] = zr.value;
+            return true;
+        }
         const RESULT rr = korb_float_new(c, slots + 2, m * cos(arg));
         if (rr.state != KORB_NORMAL) return false;
         slots[0] = rr.value;

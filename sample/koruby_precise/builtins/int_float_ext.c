@@ -115,6 +115,7 @@ static RESULT korb_m_flt_between(CTX *c, korb_value *slots, korb_ref self, korb_
 static RESULT korb_m_flt_clamp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     double s = korb_float_val(KORB_REF_GET(self)), lo, hi;
     korb_value vlo, vhi;
+    if (UNLIKELY(KORB_CLAMP_SLOW_P(a))) return korb_clamp_slow(c, slots, self, a);
     if (KORB_SLICE_LEN(a) == 1 && KORB_RANGE_P(KORB_SLICE_GET(a, 0))) {   /* clamp(lo..hi) */
         const KorbRange *r = VAL2RANGE(KORB_SLICE_GET(a, 0));
         if (UNLIKELY(r->exclude_end && r->rend != KORB_NIL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "cannot clamp with an exclusive range");

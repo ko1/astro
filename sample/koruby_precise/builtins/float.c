@@ -519,8 +519,18 @@ static int korb_int_clamp_cmp(korb_value a, korb_value b) {
     if (KORB_INTEGER_P(a) && KORB_INTEGER_P(b)) return korb_int_cmp(a, b);
     return korb_cmp_values(a, b);
 }
+/* clamp's argument checks (arity 1..2, duck-typed range, TypeError) live in Ruby; only the cold shapes get here */
+#define KORB_CLAMP_SLOW_P(a) (KORB_SLICE_LEN(a) != 2 && !(KORB_SLICE_LEN(a) == 1 && KORB_RANGE_P(KORB_SLICE_GET(a, 0))))
+static RESULT korb_clamp_slow(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const uint32_t n = (uint32_t)KORB_SLICE_LEN(a);
+    if (UNLIKELY(n == 0 || n > 8)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", n);
+    slots[0] = KORB_REF_GET(self);
+    for (uint32_t i = 0; i < n; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
+    return korb_send(c, slots + 1 + n, korb_intern_lit(c->vm, "__clamp_slow", 12), 0, n);
+}
 static RESULT korb_m_int_clamp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value lo, hi;
+    if (UNLIKELY(KORB_CLAMP_SLOW_P(a))) return korb_clamp_slow(c, slots, self, a);
     if (KORB_SLICE_LEN(a) == 1 && KORB_RANGE_P(KORB_SLICE_GET(a, 0))) {   /* clamp(lo..hi) */
         const KorbRange *r = VAL2RANGE(KORB_SLICE_GET(a, 0));
         if (UNLIKELY(r->exclude_end && r->rend != KORB_NIL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "cannot clamp with an exclusive range");

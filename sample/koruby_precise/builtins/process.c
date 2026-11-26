@@ -769,7 +769,7 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
                 if (SYMBOL_P(k))
                     return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec option symbol: %s",
                                       korb_sym_name(c->vm, SYM2ID(k)));
-                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec option");
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec option: %s", korb_coerce_name(c, k));
             }
             if (UNLIKELY(!korb_redir_value(c, p, from, v)))
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec redirect action");
@@ -882,14 +882,14 @@ static RESULT korb_spawn_resolve_child(CTX *c, korb_value *slots, struct korb_sp
  * exiting, because Process.exec runs this in the calling process itself. */
 static bool korb_spawn_child_setup(const struct korb_spawn_plan *p, int keep_fd, int *fail_at, const bool apply_env) {
     korb_child_reset_signals();                     /* the mask survives execve — the child must not start with signals blocked */
-    if (p->pgroup >= 0 && setpgid(0, p->pgroup) != 0) return false;
+    if (p->pgroup >= 0 && setpgid(0, p->pgroup) != 0) { if (fail_at != NULL) *fail_at = -2; return false; }
     if (p->umask_val >= 0) umask((mode_t)p->umask_val);
     /* raw syscalls: glibc's setuid would signal every thread to follow, and a vfork child shares them with us */
     if (p->gid >= 0 && syscall(SYS_setgid, (gid_t)p->gid) != 0) return false;
     if (p->uid >= 0 && syscall(SYS_setuid, (uid_t)p->uid) != 0) return false;
     for (uint32_t r = 0; r < p->nrlim; r++) {
         const struct rlimit rl = { p->rlim[r].cur, p->rlim[r].max };
-        if (setrlimit(p->rlim[r].res, &rl) != 0) return false;
+        if (setrlimit(p->rlim[r].res, &rl) != 0) { if (fail_at != NULL) *fail_at = -3; return false; }
     }
     /* fd → fd redirects act at once, as CRuby's: a cycle (3→4, 4→3) must not see an fd already overwritten,
      * so every source is first copied above them all (close-on-exec copies, gone after the exec) */
@@ -900,7 +900,7 @@ static bool korb_spawn_child_setup(const struct korb_spawn_plan *p, int keep_fd,
         src[i] = to;
         if (to < 0 || p->redir[i].child) continue;
         if (fcntl(to, F_GETFD) < 0) {                /* EBADF: CRuby checks before it execs */
-            if (fail_at != NULL) *fail_at = -1;
+            if (fail_at != NULL) *fail_at = to == p->redir[i].from ? -4 : -1;   /* fd => fd: CRuby's fcntl check; else dup2 fails */
             return false;
         }
         if (to == p->redir[i].from) continue;
@@ -1228,7 +1228,10 @@ static RESULT korb_m_process_set_last_status(CTX *c, korb_value *slots, korb_ref
 /* What a child's failure names: the chdir directory, a redirect's file or descriptor, or the command. */
 static const char *korb_spawn_fail_name(const struct korb_spawn_plan *const p, const int at) {
     if (at == 1) return p->chdir;
-    if (at == -1) return "fcntl(F_GETFD)";
+    if (at == -1) return "dup2";               /* CRuby names the redirect step, not our probe */
+    if (at == -4) return "fcntl(F_GETFD)";
+    if (at == -2) return "setpgid";
+    if (at == -3) return "setrlimit";
     if (at >= 2 && (uint32_t)(at - 2) < p->nredir) return p->redir[at - 2].path;
     return korb_spawn_file(p);
 }
@@ -1312,7 +1315,7 @@ static RESULT korb_process_wait_common(CTX *c, korb_value *slots, korb_slice a, 
         CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 1), &flags));
     int raw = 0; pid_t got;
     CHECK(korb_waitpid_park(c, slots, (pid_t)want, (int)flags, &raw, &got));
-    if (got < 0) return korb_raise_errno(c, slots, errno, "waitpid", "");
+    if (got < 0) return korb_raise_errno(c, slots, errno, NULL, NULL);
     if (got == 0) return RESULT_OK(KORB_NIL);            /* WNOHANG, still running */
     slots[0] = UNWRAP(korb_status_make(c, slots, got, raw));
     if (!pair) return RESULT_OK(LONG2FIX(got));
@@ -1441,7 +1444,7 @@ static RESULT korb_m_kernel_backtick(CTX *c, korb_value *slots, korb_ref self, k
         int raw = 0;
         close(fds[0]);
         waitpid(pid, &raw, 0);
-        return korb_raise_errno(c, slots, cerr, argv[0] ? argv[0] : cmd, "");
+        return korb_raise_errno(c, slots, cerr, NULL, argv[0] ? argv[0] : cmd);
     }
     /* Accumulate into a malloc'd buffer: no Ruby allocation until the child is
        done, so nothing can move underneath us. */

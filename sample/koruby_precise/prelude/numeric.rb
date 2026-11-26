@@ -1,3 +1,22 @@
+module Comparable
+  # clamp's cold argument shapes (builtins/float.c korb_clamp_slow): arity, duck-typed range, TypeError
+  def __clamp_slow(*args)
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)" unless args.size == 1 || args.size == 2
+    return clamp(*args) if args.size == 2
+    arg = args[0]
+    if arg.is_a?(Range)
+      min, max, excl = arg.begin, arg.end, arg.exclude_end?
+    elsif arg.respond_to?(:begin) && arg.respond_to?(:end) && arg.respond_to?(:exclude_end?)
+      min, max, excl = arg.begin, arg.end, !!arg.exclude_end?
+    else
+      name = arg.nil? || arg.equal?(true) || arg.equal?(false) ? arg.inspect : arg.class
+      raise TypeError, "wrong argument type #{name} (expected Range)"
+    end
+    raise ArgumentError, "cannot clamp with an exclusive range" if excl && !max.nil?
+    clamp(min, max)
+  end
+end
+
 # Numeric — generic #coerce for custom Numeric subclasses.  Integer/Float/Rational
 # have their own (C) #coerce; this is the fallback now that Numeric is a real class.
 class Numeric
@@ -255,11 +274,10 @@ end
 # Complex: predicates/conversions valid only when the imaginary part is zero.
 class Complex
   # denominator / numerator when a part's exact fraction does not fit a long (1e-300 is 1 / 2**996 ...): Float#to_r is exact
-  def __cpx_den_slow = real.to_r.denominator.lcm(imaginary.to_r.denominator)
+  def __cpx_den_slow = real.denominator.lcm(imaginary.denominator)   # nucomp_denominator: each part's own #denominator (NaN / Infinity give 1)
   def __cpx_num_slow
-    rr = real.to_r; ir = imaginary.to_r
-    d = rr.denominator.lcm(ir.denominator)
-    Complex(rr.numerator * (d / rr.denominator), ir.numerator * (d / ir.denominator))
+    d = __cpx_den_slow
+    Complex(real.numerator * (d / real.denominator), imaginary.numerator * (d / imaginary.denominator))
   end
   private :__cpx_den_slow, :__cpx_num_slow
   def zero?; real.zero? && imaginary.zero?; end

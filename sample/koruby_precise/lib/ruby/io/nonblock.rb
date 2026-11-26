@@ -15,18 +15,19 @@ class IO
   end
 
   def nonblock=(v)
+    raise IOError, "closed stream" if closed?
     @__nonblock = v ? true : false
     v
   end
 
   def nonblock(nb = true)
-    return (self.nonblock = nb; self) unless block_given?
+    raise LocalJumpError, "no block given" unless block_given?
     prev = nonblock?
     self.nonblock = nb
     begin
       yield self
     ensure
-      self.nonblock = prev
+      self.nonblock = prev unless closed?   # the block may have closed it
     end
   end
 end

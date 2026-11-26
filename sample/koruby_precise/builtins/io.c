@@ -1846,7 +1846,7 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
             korb_str_ptr_w(s2)[len] = rep->rbuf[rep->rpos];
             rep->rpos += 1; len += 1; korb_str_set_len(s2, len);
         }
-    } else if (la->limit >= 0 && len == (uint32_t)la->limit) {
+    } else if (la->limit >= 0 && len == (uint32_t)la->limit && !la->bin) {
         /* a byte limit must not split a character: take the continuation bytes of
          * a truncated UTF-8 sequence as well (CRuby) */
         /* …again while the bytes taken leave another sequence open, at most 16 extra bytes in all */
@@ -1915,6 +1915,7 @@ static void korb_io_line_unit(CTX *c, korb_value *slots, korb_ref self, korb_ref
     bool be_;
     const uint32_t re = korb_io_read_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self)));
     la->unit = korb_re_enc_unit(c->vm, re, &be_);
+    la->bin = re == KORB_ENC_BINARY;                  /* a binary stream: the limit counts bytes, no character to finish */
     /* the default "\n" (and paragraph mode's "\n\n") match in the UTF-16/32 the buffered bytes are in (CRuby's prepare_getline_args) */
     bool wbe = true;
     const uint32_t xe = la->unit > 1 && !la->slurp ? korb_io_byte_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self))) : re;

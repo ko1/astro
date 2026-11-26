@@ -2294,15 +2294,15 @@ module Kernel
     h = ($__traced_vars ||= {})
     k = name.to_sym
     raise NameError.new("undefined global variable #{k}", k) unless h.key?(k) || global_variables.include?(k)
-    return [] unless h.key?(k)
-    r = if cmd
-      h[k].delete(cmd)
-      [cmd]
+    list = (h[k] ||= [])                         # a once-traced name stays defined (CRuby), with no hooks
+    if cmd
+      return nil unless list.delete(cmd)
+      r = [cmd]
     else
-      h.delete(k)
+      r = list.dup
+      list.clear
     end
-    h.delete(k) if h[k] && h[k].empty?
-    __trace_var_on(!h.empty?)
+    __trace_var_on(h.each_value.any? { |l| !l.empty? })
     r
   end
   # The newest hook runs first (CRuby); a String is evaluated at the top level.

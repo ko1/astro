@@ -501,10 +501,12 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             if (w == -2147483647L - 1) { err = true; errmsg = "width too big"; break; }
             if (w < 0) { if (si < 70) spec[si++] = '-'; w = -w; }                           /* negative width → left-justify */
             si += snprintf(spec + si, sizeof(spec) - (size_t)si, "%ld", (long)w);
+            saw_width_digits = true;                        /* a `*` width counts for the %*[0-9] message too */
         } else {
             long long wv = 0;                               /* a literal width must fit an int (CRuby's GETNUM) */
             while (i < flen && isdigit((unsigned char)fmt[i])) { if (wv < 100000000000LL) wv = wv * 10 + (fmt[i] - '0'); if (si < 70) spec[si++] = fmt[i]; i++; saw_width_digits = true; }
             if (wv > 2147483647LL) { err = true; errmsg = "width too big"; break; }
+            if (saw_width_digits && i < flen && fmt[i] == '*') { err = true; errmsg = "width given twice"; break; }   /* %5*d */
         }
         TRY_NAMED(); if (err) break;                       /* %flagsWIDTH<name>… */
         if (i < flen && fmt[i] == '.') {
@@ -868,8 +870,17 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 cp = FIX2LONG(arg);
                 if (cp < 0) { coerce_err = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "invalid character"); has_coerce_err = true; err = true; break; }
             }
-            else if (KORB_FLOAT_P(arg) && isfinite(korb_float_val(arg)) && fabs(korb_float_val(arg)) < 9.0e18) {   /* %c of a Float: truncated, then NUM2INT's range */
-                const long fv = (long)korb_float_val(arg);
+            else if (KORB_FLOAT_P(arg)) {                   /* %c of a Float: truncated, then NUM2INT's range */
+                const double dv = korb_float_val(arg);
+                if (UNLIKELY(!(dv < 9223372036854775808.0 && dv >= -9223372036854775808.0))) {   /* NaN / Infinity / past a long: Float#to_i's RangeError */
+                    char fb[40];
+                    if (isnan(dv)) snprintf(fb, sizeof fb, "NaN");
+                    else if (isinf(dv)) snprintf(fb, sizeof fb, "%s", dv > 0 ? "Inf" : "-Inf");
+                    else snprintf(fb, sizeof fb, "%-.10g", dv);
+                    coerce_err = korb_raise(c, slots + 1, KORB_E_RANGE, 0, "float %s out of range of integer", fb);
+                    has_coerce_err = true; err = true; break;
+                }
+                const long fv = (long)dv;
                 if (fv > 2147483647L || fv < -2147483647L - 1) {
                     coerce_err = korb_raise(c, slots + 1, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", fv, fv > 0 ? "big" : "small");
                     has_coerce_err = true; err = true; break;
@@ -1767,6 +1778,7 @@ static RESULT korb_m_sym_between(CTX *c, korb_value *slots, korb_ref self, korb_
 }
 static RESULT korb_m_sym_clamp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value lo, hi;
+    if (UNLIKELY(KORB_CLAMP_SLOW_P(a))) return korb_clamp_slow(c, slots, self, a);
     if (KORB_SLICE_LEN(a) == 1) {
         if (UNLIKELY(!KORB_RANGE_P(KORB_SLICE_GET(a, 0))))            /* clamp(x) single non-Range → TypeError */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Range)", korb_type_name(KORB_SLICE_GET(a, 0)));
