@@ -956,11 +956,34 @@ static RESULT korb_rat_round_digits(CTX *c, korb_value *slots, korb_value num0, 
     slots[4] = q.value;
     return korb_int_arith(c, slots + 5, slots[4], slots[2], 2, 0);             /* q * 10^-nd */
 }
+/* round's trailing keyword Hash (flagged KWARGS; a braced Hash is a positional digit count) may only hold half: */
+static RESULT korb_round_kw_unknown(CTX *c, korb_value *slots, const korb_value kw) {
+    const korb_value hk = ID2SYM(korb_intern_lit(c->vm, "half", 4));
+    bool any = false;                                      /* the all-half: case leaves slots untouched (callers keep roots there) */
+    for (uint32_t i = 0; i < VAL2HASH(kw)->len; i++) any |= korb_hash_pairs(VAL2HASH(kw))[2 * i] != hk;
+    if (LIKELY(!any)) return RESULT_OK(KORB_NIL);
+    slots[0] = kw;                                         /* root */
+    char msg[256]; uint32_t o = 0, bad = 0;
+    for (uint32_t i = 0; i < VAL2HASH(slots[0])->len; i++) {
+        const korb_value k = korb_hash_pairs(VAL2HASH(slots[0]))[2 * i];
+        if (k == hk) continue;
+        slots[1] = k;
+        const RESULT ir = korb_send(c, slots + 2, korb_intern_lit(c->vm, "inspect", 7), 0, 0);
+        if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+        const KorbString *const is = VAL2STR(ir.value);
+        const int w = snprintf(msg + o, sizeof msg - o, "%s%.*s", bad++ ? ", " : "", (int)is->len, korb_str_ptr(is));
+        if (w > 0 && (uint32_t)w < sizeof msg - o) o += (uint32_t)w;
+    }
+    if (bad) return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", bad > 1 ? "s" : "", msg);
+    return RESULT_OK(KORB_NIL);
+}
 /* round([ndigits], half: :up|:even) — ndigits<=0 → Integer, ndigits>0 → Rational. */
 static RESULT korb_m_rat_round(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     uint32_t n = KORB_SLICE_LEN(a);
     int mode = 3;                                          /* 3 = half up (default), 4 = half even, 5 = half down */
-    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) {   /* trailing half: kwarg */
+    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1)) &&
+        (((const AroObjectHeader *)(uintptr_t)KORB_SLICE_GET(a, n - 1))->flags & KORB_FL_KWARGS)) {   /* trailing half: kwarg */
+        CHECK(korb_round_kw_unknown(c, slots, KORB_SLICE_GET(a, n - 1)));
         const KorbHash *h = VAL2HASH(KORB_SLICE_GET(a, n - 1));
         const int32_t hx = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "half", 4)));
         if (hx >= 0) {

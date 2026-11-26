@@ -118,7 +118,8 @@ static int korb_round_half_v(CTX *c, korb_slice a, uint32_t *npos, korb_value *b
     *bad = KORB_NIL;
     const uint32_t n = KORB_SLICE_LEN(a);
     *npos = n;
-    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) {     /* trailing kwargs Hash */
+    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1)) &&
+        (((const AroObjectHeader *)(uintptr_t)KORB_SLICE_GET(a, n - 1))->flags & KORB_FL_KWARGS)) {     /* trailing kwargs Hash (a braced one is a digit count) */
         *npos = n - 1;
         const KorbHash *h = VAL2HASH(KORB_SLICE_GET(a, n - 1));
         const int32_t idx = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "half", 4)));
@@ -161,15 +162,22 @@ static RESULT korb_raise_bad_rounding(CTX *c, korb_value *slots, korb_value bad)
     korb_value _bad; (void)korb_round_half_v((c), (a), (npos), &_bad); \
     if (UNLIKELY(_bad != KORB_NIL)) return korb_raise_bad_rounding((c), (slots), _bad); \
 } while (0)
+/* round called with keywords (cold): unknown keys, then the half: mode; an Integer receiver ignores keywords given alone (int_round) */
+static __attribute__((noinline)) RESULT korb_round_kw_args(CTX *c, korb_value *slots, korb_slice a, const bool int_recv, int *half, uint32_t *npos) {
+    const uint32_t n = KORB_SLICE_LEN(a);
+    if (int_recv && n == 1) { *half = 0; *npos = 0; return RESULT_OK(KORB_NIL); }
+    CHECK(korb_round_kw_unknown(c, slots, KORB_SLICE_GET(a, n - 1)));
+    *half = korb_round_half(c, a, npos);
+    KORB_ROUND_CHECK_HALF(c, slots, a, npos);
+    return RESULT_OK(KORB_NIL);
+}
 /* round takes a `half:` keyword; floor / ceil / truncate take none, so a trailing Hash is a (bad) digit count and a second argument is an error (CRuby) */
-static inline __attribute__((always_inline)) RESULT korb_round_args(CTX *c, korb_value *slots, korb_slice a, const int kind, int *half, uint32_t *npos) {
-    if (kind == 2) {
-        *half = korb_round_half(c, a, npos);
-        KORB_ROUND_CHECK_HALF(c, slots, a, npos);
-    } else {
-        *half = 0;
-        *npos = KORB_SLICE_LEN(a);
-    }
+static inline __attribute__((always_inline)) RESULT korb_round_args(CTX *c, korb_value *slots, korb_slice a, const int kind, const bool int_recv, int *half, uint32_t *npos) {
+    *half = 0;
+    *npos = KORB_SLICE_LEN(a);
+    if (kind == 2 && UNLIKELY(*npos >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, *npos - 1)) &&
+        (((const AroObjectHeader *)(uintptr_t)KORB_SLICE_GET(a, *npos - 1))->flags & KORB_FL_KWARGS)))
+        CHECK(korb_round_kw_args(c, slots, a, int_recv, half, npos));
     if (UNLIKELY(*npos > 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", *npos);
     return RESULT_OK(KORB_NIL);
 }
@@ -237,7 +245,7 @@ static RESULT korb_flt_round_nd(CTX *c, korb_value *slots, const double d, const
 static RESULT korb_m_int_floor(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
 static RESULT korb_m_int_ceil(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
 static RESULT korb_flt_round_to(CTX *c, korb_value *slots, double d, int kind, korb_slice a) {
-    uint32_t npos; int half; CHECK(korb_round_args(c, slots, a, kind, &half, &npos));
+    uint32_t npos; int half; CHECK(korb_round_args(c, slots, a, kind, false, &half, &npos));
     korb_sword_t ndig = 0;
     if (npos >= 1 && UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &ndig))) {
         korb_value dv = KORB_SLICE_GET(a, 0);
@@ -413,7 +421,7 @@ static RESULT korb_m_int_between(CTX *c, korb_value *slots, korb_ref self, korb_
 /* Integer round/floor/ceil/truncate(ndigits). ndig>=0 → self; ndig<0 → snap to 10^-ndig.
  * kind: 0=floor 1=ceil 2=round 3=trunc */
 static RESULT korb_int_round_to(CTX *c, korb_value *slots, korb_sword_t v, int kind, korb_slice a) {
-    uint32_t npos; int half; CHECK(korb_round_args(c, slots, a, kind, &half, &npos));
+    uint32_t npos; int half; CHECK(korb_round_args(c, slots, a, kind, true, &half, &npos));
     korb_sword_t ndig = 0;
     if (npos >= 1) {
         korb_value dv = KORB_SLICE_GET(a, 0);
@@ -474,7 +482,7 @@ static RESULT korb_int_round_to(CTX *c, korb_value *slots, korb_sword_t v, int k
  * 1 ceil, 2 round, 3 truncate). */
 static RESULT korb_bigint_round_to(CTX *c, korb_value *slots, korb_value bigself, int kind, korb_slice a) {
     slots[0] = bigself;                                  /* root across a possible #to_int digit coercion */
-    uint32_t npos; int half; CHECK(korb_round_args(c, slots, a, kind, &half, &npos));
+    uint32_t npos; int half; CHECK(korb_round_args(c, slots, a, kind, true, &half, &npos));
     korb_sword_t ndig = 0;
     if (npos >= 1) {
         korb_value dv = KORB_SLICE_GET(a, 0);
