@@ -13,11 +13,11 @@
 
 - **saruby の t/cov に残る差（11/26、CRuby master 基準）**: ~/ruby/rubyharness/t/cov の期待出力は 4.0.10 製なので master で取り直してから比べる（trials/2026-11-21-koruby-todo-small/tmp/cov に取り直した出力）。残り:
   - json_gen_parse（10）: script_safe の出力（master は `\u003c/script>` 形、koruby は `<\/script>` 形）、max_nesting のエラーに出す深さが 1 違う（json の版の差）。
-  - sprintf_int_str（14）: `%c` に Float、`"%5%"` の文言（"invalid format character - %"）、`%0$s`（"malformed format string - %$"）、`%*d` に非整数（TypeError）、`"%."` の文言（"malformed format string - %*[0-9]"）、Kernel#format() 引数 0 個（"too few arguments"）。
+  - sprintf_int_str（14）: 11/27 に再確認すると `%c` の Float・`"%5%"`・`%0$s`・`%*d` の非整数・`"%."`・Kernel#format() は直っていた（`%.*` の引数不足の文言は 11/27 に直した）。残り: `%1$.*`（引数なしのとき CRuby は `1$` を取る所で too few arguments、koruby は `*` の所で unnumbered mixed。`%1$.*` に引数 1 個の CRuby は malformed %*[0-9]）。
   - range_struct_hash（10）: Struct.new(keyword_init) に文字列キーの Hash、Hash#find / any? / all? / count / sum に lambda を渡したときの引数の渡し方（yield [k, v] の 1 引数が lambda にどう入るか）。
-  - strscan_misc（4）: 失敗した scan の後の named_captures（master は `{"a" => nil}`。scan は C 実装で最後の Regexp を覚えていない）、非互換 encoding の文言。
+  - strscan_misc（4）: 失敗した scan の後の named_captures（master は `{"a" => nil}`。scan は C 実装で最後の Regexp を覚えていない）、非互換 encoding の文言。 11/27 に見送り: 直すには scan の失敗の道（lib/ruby/strscan.rb と builtins/regexp.c の C の scan）で毎回 Regexp を覚えるか、失敗の道でだけ書く必要があり、strscan の hot path（scan / skip）に触れる。使われ方が稀なので、要望が出るまで保留。
   - zlib_misc（36）: gzip の mtime、Zlib の不正引数（StreamError "stream error"）、GzipReader#gets / each_line の引数（sep / limit / chomp）、external_encoding、Zlib.inflate(nil) の TypeError。
-  - numeric_round_coerce（2）: `half:` に to_str を持つオブジェクト。
+  - numeric_round_coerce（2）: `half:` に to_str を持つオブジェクト（`2.5.round(half: obj)`、CRuby は rb_check_string_type で "up" 等に読む。koruby は korb_round_half_v / korb_m_rat_round が String / Symbol だけを見るので、to_str の呼び出し（GC・例外あり）を Float / Integer / Bignum / Rational の 4 箇所に入れる作業。11/27 に見送り）。
 - **saruby の t/hand が見つけた koruby と CRuby の差（11/26、gate133 で WHOLE_CRASH 3 件と「出力 0 行」6 本のうち 4 本を直した）**: 335 本の新しい hand test の期待出力は CRuby master（4 本を自分で流して確認済み）。症状別の上位 20 ファイルは trials/2026-11-21-koruby-todo-small/saruby_tests_on_koruby_1126.md、行ごとの基準線は `~/ruby/rubyharness/t/hand/KNOWN_FAIL.koruby`。1 つ直したら `tools/known_fail.rb gen` で基準線を縮める。残りの「出力 0 行」:
   - json_resumable_1122d: `JSON::ResumableParser`（json 3.1.0）が無い。
   - socket_addrinfo_1122d: `Addrinfo.new("")`（空の sockaddr）が ArgumentError で落ちる（CRuby は `#<Addrinfo: empty-sockaddr>`）。Addrinfo が生のバイト列でなく展開した配列を持つ作りのため、空・AF_UNSPEC の inspect（`UNSPEC`）、抽象名前空間の UNIX（`UNIX:00:61:...`）、protocol の名前（`IPPROTO_ICMP`）、`canonname`（`TCP (example)`）の表示が違う。持ち方の設計から。
@@ -163,7 +163,9 @@
 
 ## 組み込みクラス・標準ライブラリ（String / Encoding / Regexp / Hash / Array / Enumerator / Time / IO の変換ほか）
 
-- Hash の `find` / `detect` に arity 3 の lambda を渡すと、CRuby は呼べて（`{a: 1}.find(&->(a, b, c) { :x })` は `[:a, 1]`）koruby は ArgumentError (given 2, expected 3)。Array の find や Hash の find_all / each_entry 等は両者とも ArgumentError (given 1)。Enumerable#find の yield の仕方（CRuby の enum_yield）を未調査。2026-11-27 発見。
+- Hash の `find` / `detect` に arity 3 の lambda を渡すと、CRuby は呼べて（`{a: 1}.find(&->(a, b, c) { :x })` は `[:a, 1]`）koruby は ArgumentError (given 2, expected 3)。Array の find や Hash の find_all / each_entry 等は両者とも ArgumentError (given 1)。Enumerable#find の yield の仕方（CRuby の enum_yield）を未調査。2026-11-27 発見。 11/27 追記: 同じ系統で Hash の `take_while` / `drop_while` は lambda の arity 2 で CRuby が ArgumentError (given 1, expected 2)、koruby は通る（arity 3 は両方 ArgumentError だが given が 1 と 2 で違う）。arity 1 の find / take_while は一致。CRuby が find の arity 3 を通す機構は未解明（enum_yield の rb_yield_force_blockarg の可能性、未確認）。
+- **StringIO#dup / clone が pos・lineno・string を元と共有しない**: CRuby は dup が同じ内部状態を指すので、片方の read / gets / rewind / string= が他方に見える（`d = s.dup; d.read(2)` で `s.pos` も進む）。koruby の prelude/stringio.rb は pos・lineno・buffer を @__pos / @__lineno / @__buf（約 100 箇所）に持つので、共有にするには状態を 1 つの共有オブジェクトに寄せる書き換えになる。closed の状態は CRuby も別々（11/27 に見つけて見送り、小さくない）。
+- **String#lines / each_line("")（paragraph モード）が UTF-16 / UTF-32 で効かない**: `"a\n\nb\n\n\nc".encode("UTF-16LE").lines("")` は CRuby が 3 つに分け、koruby は 1 つのまま（`lines("\n".encode("UTF-16LE"))` は両方一致）。builtins/string.c の korb_str_line_span の paragraph 分岐が 1 バイトの `\n` / `\r\n` だけを見る。文字幅と端数のそろえが要る（11/27 に見送り）。
 - **String が持てるエンコーディングは 32 種類まで**: 文字列のエンコーディングは header の 5 bit（KORB_STR_ENC_MASK と HI_MASK、0〜2 は UTF-8 / US-ASCII / BINARY、残り 29 は名前の表）。
   表が埋まると最後の枠（overflow slot）が最新の名前に入れ替わる。その枠にいた古い文字列は別のエンコーディングを名乗る
   （korb_enc_index_for_name の「Registry full」）。（10/25）

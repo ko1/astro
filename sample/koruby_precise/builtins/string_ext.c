@@ -513,14 +513,15 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             i++;
             if (i < flen && fmt[i] == '*') {               /* dynamic precision: `*` or `*N$` */
                 i++;
-                korb_value pv;
+                if (i >= flen) { err = true; errmsg = "malformed format string - %*[0-9]"; break; }   /* CRuby's GETNUM runs before the argument is fetched */
+                korb_value pv; bool pmiss = false;                 /* no argument was there for the precision */
                 { int pnum = 0; bool pany = false; const uint32_t sv = i;
                   while (i < flen && isdigit((unsigned char)fmt[i])) { pnum = pnum * 10 + (fmt[i]-'0'); pany = true; i++; }
                   if (pany && i < flen && fmt[i] == '$' && (i - sv > 9)) { err = true; errmsg = "prec too big"; break; }   /* the index does not fit (CRuby) */
-                  if (pany && i < flen && fmt[i] == '$') { i++; pv = ((uint32_t)(pnum-1) < argn) ? args[pnum-1] : KORB_NIL; saw_numbered = true; }
+                  if (pany && i < flen && fmt[i] == '$') { i++; pmiss = !((uint32_t)(pnum-1) < argn); pv = !pmiss ? args[pnum-1] : KORB_NIL; saw_numbered = true; }
                   else {
                       if (saw_numbered) { snprintf(mixmsg, sizeof mixmsg, "unnumbered(%u) mixed with numbered", ai + 1); errmsg = mixmsg; err = true; break; }
-                      i = sv; pv = (ai < argn) ? args[ai++] : KORB_NIL; saw_unnumbered = true;
+                      i = sv; pmiss = !(ai < argn); pv = !pmiss ? args[ai++] : KORB_NIL; saw_unnumbered = true;
                   } }
                 korb_sword_t pl;
                 if (!korb_to_index(pv, &pl) && KORB_OBJECT_P(pv) && korb_responds_to(c, pv, fmt_to_int)) {
@@ -530,7 +531,11 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                     FMT_REREAD_ARGS();
                     pv = pr.value;
                 }
-                if (!korb_to_index(pv, &pl)) { err = true; errmsg = "precision too big"; break; }
+                if (!korb_to_index(pv, &pl)) {
+                    if (pmiss) { err = true; errmsg = i >= flen ? "malformed format string - %*[0-9]" : "too few arguments"; break; }
+                    if (!KORB_INTEGER_P(pv)) { coerce_err = korb_raise_no_int(c, slots + 1, pv); has_coerce_err = true; err = true; break; }   /* nil / String: not an Integer */
+                    err = true; errmsg = "precision too big"; break;
+                }
                 if (pl > 2147483647L || pl < -2147483647L - 1) {   /* NUM2INT (CRuby) */
                     coerce_err = korb_raise(c, slots + 1, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)pl, pl > 0 ? "big" : "small");
                     has_coerce_err = true; err = true; break;
