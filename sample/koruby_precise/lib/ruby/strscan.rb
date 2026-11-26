@@ -173,6 +173,9 @@ class StringScanner
     unless pattern.is_a?(String)
       raise TypeError, "no implicit conversion of #{pattern.nil? || pattern == true || pattern == false ? pattern.inspect : pattern.class} into String"
     end
+    if pattern.encoding != @string.encoding && Encoding.compatible?(@string, pattern).nil?   # a String pattern is compared as a string (CRuby)
+      raise Encoding::CompatibilityError, "incompatible character encodings: #{@string.encoding} and #{pattern.encoding}"
+    end
     (@str_re_cache ||= {})[pattern] ||= Regexp.new(Regexp.escape(pattern))
   end
   private :__to_pattern

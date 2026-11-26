@@ -3071,7 +3071,7 @@ static RESULT korb_m_str_rpartition(CTX *c, korb_value *slots, korb_ref self, ko
             if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
             sv = r.value;
         }
-        if (UNLIKELY(!KORB_STRING_P(sv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, slots[0]));
+        if (UNLIKELY(!KORB_STRING_P(sv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Regexp)", korb_coerce_name(c, slots[0]));
     }
     slots[0] = sv;                                     /* the (possibly coerced) separator, kept for the result */
     { uint32_t ce;
@@ -3117,7 +3117,7 @@ static RESULT korb_m_str_partition(CTX *c, korb_value *slots, korb_ref self, kor
             if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
             sv = r.value;
         }
-        if (UNLIKELY(!KORB_STRING_P(sv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, slots[0]));
+        if (UNLIKELY(!KORB_STRING_P(sv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Regexp)", korb_coerce_name(c, slots[0]));
     }
     slots[0] = sv;                                     /* the (possibly coerced) separator, kept for the result */
     int32_t at;

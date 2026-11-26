@@ -9902,3 +9902,12 @@ saruby の t/hand（~/ruby/rubyharness）の WHOLE_CRASH 3 件（string / array 
 - io/nonblock: `nonblock` はブロック必須（LocalJumpError）、閉じた IO の `nonblock=` は IOError、ブロック内で閉じても終了時に例外を出さない。gets(limit) は binmode なら文字の途中で切る（バイト数）。
 - Module#deprecate_constant は継承した定数では NameError、`const_source_location("Kid::")` / `("::")` は NameError「wrong constant name Kid::」。
 - 未対応で残す: Float#round(half: obj) の #to_str、StringIO#dup の pos 共有、Range の step(-1) / Bignum begin + Float end / binary String の each。
+- 運用の記録: gate141 の sp3 側が 12:31:42 まで走っているところへ gate142 を 12:29:44 に投入し、同じ worktree の `root/` が重なって `make root` が落ちた（ENOENT の機構は未確認、再実行 3/3 成功で退行ではない）。詳細は trials/2026-11-21-koruby-todo-small/HANDOFF.md。
+
+## t/cov の残り 3 回目 (2026-11-26、gate144 待ち)
+
+- Array#shuffle!: `#rand` の中で凍結されても止まらない（CRuby は開始時だけ確認。長さの変化は従来どおり「modified during shuffle」）。
+- Random.random_number: nil / 0 / 負の数は Float（CRuby）。
+- String#partition / rpartition: String にも Regexp にも変換できない引数は TypeError「wrong argument type X (expected Regexp)」。
+- StringScanner: encoding が合わない String パターンは「incompatible character encodings: UTF-8 and ISO-8859-1」。
+- 未対応: StringScanner#named_captures が失敗後に `{"a" => nil}`（C の scan が最後の正規表現を覚えていない）、Hash の lambda arity、JSON のパースエラー位置、rb_config。

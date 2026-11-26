@@ -1319,7 +1319,6 @@ static RESULT korb_m_ary_shuffle_bang(CTX *c, korb_value *slots, korb_ref self, 
         uint32_t j; CHECK(korb_rand_upto(c, slots, a, i - 1, &j));
         if (UNLIKELY(VAL2ARY(KORB_REF_GET(self))->len != len))     /* #rand ran Ruby that resized it */
             return korb_raise(c, slots, KORB_E_RUNTIME, 0, "modified during shuffle");
-        KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));           /* or froze it (rb_ary_modify) */
         korb_value *const it_d = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)));   /* re-read after any #rand GC */
         const korb_value t = it_d[i - 1]; it_d[i - 1] = it_d[j]; it_d[j] = t;
     }
