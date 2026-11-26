@@ -9856,3 +9856,11 @@ saruby の t/hand（~/ruby/rubyharness）の WHOLE_CRASH 3 件（string / array 
 - 基準 CRuby を 89f7ea9a17 から 4282b7110c に上げた参照のみの gate135: 失敗行の変化は +19（marshal_clone_enc_1021、上の Marshal の変更）と -1（io_enc_options_1123i の 30 行目、EUC-JP の gets(limit) が koruby と同じ分け方に変わった）の 2 ファイルだけ。77 commit 分の差のうち t/hand に効いたのはこれだけ。
 - 試験: t/hand/cov_misc_round2_1126.rb（~/ruby/rubyharness）。CRuby master と一致（plain・STRESS 64 / 7・MAJOR_EVERY=1）。
 
+## t/cov の差の 3 回目: BigDecimal・YAML・Struct (2026-11-26)
+
+- BigDecimal: 丸めモードは Integer（`mode(ROUND_MODE, :half_even)` は 7 を返す）、`0.05.round(0)` が 1 になっていた桁の取り違え（丸める桁の単位が半分でなく二十分の一）、`:up` で 1 未満の値を十の位へ丸めると 0（CRuby の挙動）、`round("a")` / `round(nil)` は TypeError、`-0 + -0` は -0、`BASE` は 1000000000、`BigDecimal(1.0/3, 20)` は ArgumentError "precision too large."、`BigDecimal("1", -1)` は "negative precision"、`"1_"` は 1、BigMath.log(0) は -Infinity と負の引数の文言、`**` の小数の指数は exp(n·log) の既定精度、FloatDomainError の文言（NaN / ±Infinity。例外モードで演算が作った NaN は "to 'NaN'"、NaN の被演算子は "in 'NaN' (Not a Number)"）、EXCEPTION_ZERODIVIDE で `1/0` は FloatDomainError "Divide by zero"。
+- YAML: スタートの無いまま emit される Document node（`YAML.parse("a: 1").to_yaml`）は RuntimeError "expected STREAM-START"。
+- Struct: `S.new("a" => 1, "b" => 2)` の String キーも member を指す。未知のキーは名前だけを列挙する（"unknown keywords: z, y"）。String キーの扱いは「Symbol で見つからなかった側」の cold な関数（korb_send.c の korb_struct_kw_strkeys、korb_runtime.c の korb_struct_init_strkeys）だけに置き、成功する呼び出しの命令列は変えていない。命令数（perf stat instructions:u、1M 回の差分、3 回）: `S.new(1, 2)` 349 → 349、`S.new(a: 1, b: 2)` 2637 → 2636、keyword_init: true の `S.new(a: 1, b: 2)` 2617 → 2615。optcarrot の毎フレームの経路に Struct は無い（FFI::Struct と起動時の MethodDef だけ）。
+  - 最初の版は keyword の成功側にも per-key の strcmp を足し、+16〜17 命令（+0.6%）になった。指摘を受けて cold 側へ移した（上の数字はその後）。
+- 試験: t/hand/cov_misc_round3_1126.rb（~/ruby/rubyharness）。CRuby master と一致（plain・STRESS 64 / 7・MAJOR_EVERY=1）。
+

@@ -158,6 +158,7 @@ module Psych
     public
 
     def start_document version, tag_directives, implicit
+      raise RuntimeError, "expected STREAM-START" if @events.empty?   # libyaml: a document before the stream start
       raise TypeError, "wrong argument type #{version.nil? ? 'nil' : version.class} (expected Array)" unless ::Array === version
       version = [__yaml_int(version[0]), __yaml_int(version[1])] unless version.empty?
       if tag_directives                                    # psych_emitter's start_document: RTEST(tags)

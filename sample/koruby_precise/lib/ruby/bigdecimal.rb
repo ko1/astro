@@ -28,7 +28,7 @@ class BigDecimal < Numeric
   EXCEPTION_OVERFLOW  = 1
   EXCEPTION_ZERODIVIDE = 16
   EXCEPTION_ALL       = 255
-  BASE                = 10000
+  BASE                = 1000000000
   VERSION             = "4.1.2"
 
   # 20 significant digits is the default working precision for division and
@@ -62,9 +62,10 @@ class BigDecimal < Numeric
       raise TypeError, "wrong argument type #{mode.class} (expected Integer)" unless mode.is_a?(Integer)
       if mode == ROUND_MODE
         return @@round_mode if value.nil?
-        __round_kind(value)                              # validates
-        @@round_mode = value
-        return value
+        kind = __round_kind(value)                       # validates
+        @@round_mode = { ceil_abs: ROUND_UP, truncate: ROUND_DOWN, half_up: ROUND_HALF_UP, half_down: ROUND_HALF_DOWN,
+                         ceil: ROUND_CEILING, floor: ROUND_FLOOR, half_even: ROUND_HALF_EVEN }.fetch(kind)   # mode() answers the Integer
+        return @@round_mode
       end
       unless value.nil?
         unless value == true || value == false
@@ -121,10 +122,10 @@ class BigDecimal < Numeric
         end
       end
       if special == :nan && (@@exceptions & EXCEPTION_NaN) != 0
-        raise FloatDomainError, "Computation results in 'NaN'(Not a Number)"
+        raise FloatDomainError, "Computation results to 'NaN'"   # a NaN made by an operation (0/0, Inf - Inf); a NaN operand says "in 'NaN' (Not a Number)"
       end
       if special == :inf && (@@exceptions & EXCEPTION_INFINITY) != 0
-        raise FloatDomainError, "Computation results to 'Infinity'"
+        raise FloatDomainError, "Computation results in 'Infinity'"
       end
       v = allocate
       v.send(:__setup, sign, digits, exp, special)
@@ -132,7 +133,7 @@ class BigDecimal < Numeric
     end
 
     def __parse(str, strict)
-      s = str.to_s.strip.gsub(/(?<=\d)_(?=\d)/, '')     # 12_345.67 like Float()
+      s = str.to_s.strip.gsub(/(?<=\d)_(?=\d|\z)/, '')    # 12_345.67 like Float(); a trailing _ after a digit is dropped too (CRuby)
       m = /\A([+-]?)(Infinity|inf)\z/i.match(s) and
         return __new(m[1] == '-' ? -1 : 1, 0, 0, :inf)
       return __new(1, 0, 0, :nan) if /\ANaN\z/i.match?(s)
@@ -255,7 +256,7 @@ class BigDecimal < Numeric
   def to_json(*) = to_s.dump
 
   def to_i
-    raise FloatDomainError, to_s unless finite?
+    raise FloatDomainError, __domain_msg unless finite?
     return 0 if @exp <= 0 || @digits.zero?
     ds = @digits.to_s
     v = @exp >= ds.length ? @digits * 10**(@exp - ds.length) : ds[0, @exp].to_i
@@ -270,7 +271,7 @@ class BigDecimal < Numeric
   end
 
   def to_r
-    raise FloatDomainError, to_s unless finite?
+    raise FloatDomainError, __domain_msg unless finite?
     ds = @digits.to_s
     Rational(@sign * @digits, 1) * Rational(10) ** (@exp - ds.length)
   end
@@ -334,6 +335,7 @@ class BigDecimal < Numeric
   def +(other)
     o = __coerce_operand(other) or return __coerce_fallback(other, :+)
     return __special_add(o) if !finite? || !o.finite?
+    return BigDecimal.__new(-1, 0, 0) if @digits.zero? && o.__digits.zero? && @sign < 0 && o.__sign < 0   # -0 + -0 is -0
     a, b, e = __aligned(o)
     __from_scaled(a + b, e)
   end
@@ -382,6 +384,7 @@ class BigDecimal < Numeric
     end
     if o.zero?
       return BigDecimal.__new(1, 0, 0, :nan) if zero?     # 0/0 is NaN, not an error
+      raise FloatDomainError, "Divide by zero" if (@@exceptions & EXCEPTION_ZERODIVIDE) != 0   # BigDecimal.mode(EXCEPTION_ZERODIVIDE, true)
       return BigDecimal.__new(@sign * o.__sign, 0, 0, :inf)
     end
     return BigDecimal.__new(@sign * o.__sign, 0, 0) if zero?
@@ -469,7 +472,7 @@ class BigDecimal < Numeric
     raise TypeError, "wrong argument type" unless n.is_a?(Integer) || n.is_a?(Float) || n.is_a?(BigDecimal)
     n = n.to_i if n.is_a?(BigDecimal) && n == n.to_i
     unless n.is_a?(Integer)
-      return BigDecimal((to_f ** n.to_f).to_s)
+      return power(n, 0)                                 # a fractional exponent: exp(n·log(self)) at the default precision
     end
     return BigDecimal("1") if n.zero?
     if n.negative?
@@ -506,7 +509,7 @@ class BigDecimal < Numeric
 
   def sqrt(prec)
     prec = __prec_arg(prec)
-    raise FloatDomainError, "sqrt of NaN" if nan?
+    raise FloatDomainError, "sqrt of 'NaN'(Not a Number)" if nan?
     raise FloatDomainError, "sqrt of negative value" if negative?
     return BigDecimal.__new(1, 0, 0, :inf) if @special == :inf
     return BigDecimal.__new(1, 0, 0) if zero?
@@ -533,8 +536,18 @@ class BigDecimal < Numeric
     yield
   end
 
+  # the FloatDomainError text of a non-finite value (CRuby's VpException)
+  private def __domain_msg
+    return "Computation results in 'NaN' (Not a Number)" if nan?
+    "Computation results in '#{@sign < 0 ? '-' : ''}Infinity'"
+  end
+
   def round(*args, half: (no_half = true; nil))
     n = args[0]
+    unless args.empty? || n.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{BigDecimal.__desc(n)} into Integer" unless n.respond_to?(:to_int)
+      n = n.to_int
+    end
     mode = args.length > 1 ? args[1] : @@round_mode
     kind = BigDecimal.__round_kind(mode)
     unless no_half
@@ -555,8 +568,9 @@ class BigDecimal < Numeric
   end
 
   private def __round_to(n, kind)
-    raise FloatDomainError, to_s unless finite?
+    raise FloatDomainError, __domain_msg unless finite?
     digits = n.nil? ? 0 : n.to_i
+    return BigDecimal.__new(@sign, 0, 0) if kind == :ceil_abs && digits < 0 && @exp <= 0 && !@digits.zero?   # ROUND_UP of a value below 1 to a tens place is 0 (CRuby)
     ds = @digits.to_s
     keep = @exp + digits                      # significant digits to keep
     if keep >= ds.length
@@ -568,7 +582,7 @@ class BigDecimal < Numeric
     else
       kept, dropped = @digits.divmod(10**(ds.length - keep))
     end
-    pow = 10**(ds.length - (keep > 0 ? keep : 0))
+    pow = 10**(ds.length - keep)                       # the unit of the kept place (keep < 0: 0.05.round(0) is a twentieth of it, not half)
     unless dropped.zero?
       up = case kind
            when :truncate  then false
@@ -684,7 +698,13 @@ class BigDecimal < Numeric
     raise TypeError, "#{BigDecimal.__desc(other)} can't be coerced into BigDecimal"
   end
 
+  # BigDecimal.mode(EXCEPTION_NaN, true) and a NaN operand
+  private def __nan_operand!(o)
+    raise FloatDomainError, "Computation results in 'NaN' (Not a Number)" if (nan? || o.nan?) && (@@exceptions & EXCEPTION_NaN) != 0
+  end
+
   private def __special_add(o)
+    __nan_operand!(o)
     return BigDecimal.__new(1, 0, 0, :nan) if nan? || o.nan?
     if @special == :inf && o.__special == :inf
       return @sign == o.__sign ? self : BigDecimal.__new(1, 0, 0, :nan)
@@ -693,6 +713,7 @@ class BigDecimal < Numeric
   end
 
   private def __special_mul(o)
+    __nan_operand!(o)
     return BigDecimal.__new(1, 0, 0, :nan) if nan? || o.nan?
     return BigDecimal.__new(1, 0, 0, :nan) if (zero? && o.__special == :inf) || (o.zero? && @special == :inf)
     BigDecimal.__new(@sign * o.__sign, 0, 0, :inf)
@@ -728,6 +749,7 @@ module Kernel
       return BigDecimal.__new(1, 0, 0, :nan) if value.nan?
       return BigDecimal.__new(value > 0 ? 1 : -1, 0, 0, :inf) if value.infinite?
       raise ArgumentError, "negative precision" if precision.to_i < 0
+      raise ArgumentError, "precision too large." if precision.to_i > Float::DIG + 1
       v = BigDecimal.__parse(value.to_s, false)
       # no precision (bigdecimal 3.3+): the shortest digits, cut at 16 significant (CRuby truncates)
       precision.to_i > 0 ? v.__round_sig(precision.to_i) : v.__round_sig(Float::DIG + 1, :truncate)
@@ -742,6 +764,7 @@ module Kernel
       raise TypeError, "can't convert nil into BigDecimal" if exception
       nil
     when String                                          # the digits as written: the precision is not applied (CRuby)
+      raise ArgumentError, "negative precision" if precision.to_i < 0
       begin
         BigDecimal.__parse(value, true)
       rescue ArgumentError
@@ -806,7 +829,8 @@ module BigMath
   def log(x, prec)
     raise ArgumentError, "Zero or negative precision for log" if prec.to_i <= 0
     x = BigDecimal(x, prec) unless x.is_a?(BigDecimal)
-    raise Math::DomainError, "Zero or negative argument for log" if x.negative? || x.zero?
+    raise Math::DomainError, "Negative argument for log" if x.negative? && !x.zero?
+    return BigDecimal("-Infinity") if x.zero?
     return BigDecimal("Infinity") if x.infinite? == 1
     return BigDecimal("NaN") if x.nan?
     n = prec + 10
