@@ -492,6 +492,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             if (!korb_to_index(wv, &w)) {
                 if (wmiss) { err = true; errmsg = i >= flen ? "malformed format string - %*[0-9]" : "too few arguments"; break; }   /* no argument for the width */
                 if (!KORB_INTEGER_P(wv)) { coerce_err = korb_raise_no_int(c, slots + 1, wv); has_coerce_err = true; err = true; break; }   /* "a" for `*`: not an Integer */
+                if (korb_big_over_long(wv)) { coerce_err = korb_raise(c, slots + 1, KORB_E_RANGE, 0, "bignum too big to convert into 'long'"); has_coerce_err = true; err = true; break; }
                 err = true; errmsg = "width too big"; break;
             }
             if (w > 2147483647L || w < -2147483647L - 1) {   /* NUM2INT (CRuby) */
@@ -534,6 +535,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 if (!korb_to_index(pv, &pl)) {
                     if (pmiss) { err = true; errmsg = i >= flen ? "malformed format string - %*[0-9]" : "too few arguments"; break; }
                     if (!KORB_INTEGER_P(pv)) { coerce_err = korb_raise_no_int(c, slots + 1, pv); has_coerce_err = true; err = true; break; }   /* nil / String: not an Integer */
+                    if (korb_big_over_long(pv)) { coerce_err = korb_raise(c, slots + 1, KORB_E_RANGE, 0, "bignum too big to convert into 'long'"); has_coerce_err = true; err = true; break; }
                     err = true; errmsg = "precision too big"; break;
                 }
                 if (pl > 2147483647L || pl < -2147483647L - 1) {   /* NUM2INT (CRuby) */
