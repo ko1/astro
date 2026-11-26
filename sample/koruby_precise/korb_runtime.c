@@ -1229,30 +1229,39 @@ static RESULT korb_m_cpx_infinite(CTX *c, korb_value *slots, korb_ref self, korb
     return RESULT_OK(inf ? LONG2FIX(1) : KORB_NIL);
 }
 /* num/den of a Complex component (Integer→(v,1), Rational→(num,den)); Fixnum-only. */
-static void korb_cpx_nd(korb_value v, korb_sword_t *num, korb_sword_t *den) {
+static bool korb_cpx_nd(korb_value v, korb_sword_t *num, korb_sword_t *den) {   /* false: not representable in two longs (the Ruby slow path computes it exactly) */
     if (KORB_RATIONAL_P(v) && FIXNUM_P(VAL2RAT(v)->num) && FIXNUM_P(VAL2RAT(v)->den)) {
-        *num = FIX2LONG(VAL2RAT(v)->num); *den = FIX2LONG(VAL2RAT(v)->den);
-    } else if (FIXNUM_P(v)) { *num = FIX2LONG(v); *den = 1; }
+        *num = FIX2LONG(VAL2RAT(v)->num); *den = FIX2LONG(VAL2RAT(v)->den); return true;
+    } else if (FIXNUM_P(v)) { *num = FIX2LONG(v); *den = 1; return true; }
     else if (KORB_FLOAT_P(v) && isfinite(korb_float_val(v))) {        /* a Float is its exact dyadic fraction (1.5 is 3/2) */
         const double d = korb_float_val(v);
-        *num = 0; *den = 1;
         for (int k = 0; k <= 62; k++) {
             const double m = ldexp(d, k);
             if (fabs(m) >= 4611686018427387904.0) break;
-            if (m == floor(m)) { *num = (korb_sword_t)m; *den = (korb_sword_t)1 << k; break; }
+            if (m == floor(m)) { *num = (korb_sword_t)m; *den = (korb_sword_t)1 << k; return true; }
         }
+        *num = 0; *den = 1; return false;                              /* 1e-300 / 1e300: a Bignum numerator or denominator */
     }
-    else { *num = 0; *den = 1; }
+    else if (KORB_RATIONAL_P(v) || KORB_BIGNUM_P(v)) { *num = 0; *den = 1; return false; }
+    *num = 0; *den = 1; return true;
 }
 static korb_sword_t korb_igcd(korb_sword_t a, korb_sword_t b) { a = a < 0 ? -a : a; b = b < 0 ? -b : b; while (b) { korb_sword_t t = a % b; a = b; b = t; } return a ? a : 1; }
 static RESULT korb_m_cpx_denominator(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {   /* lcm of component denominators */
-    (void)c;(void)slots;(void)a;
-    korb_sword_t rn, rd, in, id; korb_cpx_nd(SELF_CPX->re, &rn, &rd); korb_cpx_nd(SELF_CPX->im, &in, &id);
+    (void)a;
+    korb_sword_t rn, rd, in, id;
+    if (UNLIKELY(!korb_cpx_nd(SELF_CPX->re, &rn, &rd) | !korb_cpx_nd(SELF_CPX->im, &in, &id))) {   /* exact, in Ruby (Bignum parts) */
+        slots[0] = KORB_REF_GET(self);
+        return korb_send(c, slots + 1, korb_intern_lit(c->vm, "__cpx_den_slow", 14), 0, 0);
+    }
     return RESULT_OK(LONG2FIX(rd / korb_igcd(rd, id) * id));
 }
 static RESULT korb_m_cpx_numerator(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {   /* Complex(re*d/rd, im*d/id) where d=lcm */
     (void)a;
-    korb_sword_t rn, rd, in, id; korb_cpx_nd(SELF_CPX->re, &rn, &rd); korb_cpx_nd(SELF_CPX->im, &in, &id);
+    korb_sword_t rn, rd, in, id;
+    if (UNLIKELY(!korb_cpx_nd(SELF_CPX->re, &rn, &rd) | !korb_cpx_nd(SELF_CPX->im, &in, &id))) {
+        slots[0] = KORB_REF_GET(self);
+        return korb_send(c, slots + 1, korb_intern_lit(c->vm, "__cpx_num_slow", 14), 0, 0);
+    }
     const korb_sword_t d = rd / korb_igcd(rd, id) * id;
     slots[0] = LONG2FIX(rn * (d / rd)); slots[1] = LONG2FIX(in * (d / id));
     return korb_cpx_new(c, slots + 2, slots[0], slots[1]);

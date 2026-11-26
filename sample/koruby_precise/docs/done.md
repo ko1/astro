@@ -9876,3 +9876,10 @@ saruby の t/hand（~/ruby/rubyharness）の WHOLE_CRASH 3 件（string / array 
 - BigDecimal: NaN のリテラルは例外モードで "in 'NaN' (Not a Number)"（演算が作る NaN は "to 'NaN'" のまま）。
 - 試験: t/hand/cov_misc_round4_1126.rb（~/ruby/rubyharness）。CRuby master と一致（plain・STRESS 64・MAJOR_EVERY=1）。関連する 177 本の hand test に新規の差は無い（random_kwarg_object の回帰は直した）。
 
+## 4 回目の監査で見つかった 3 件 (2026-11-26)
+
+- Complex#denominator / numerator: Float の厳密な分数が long に入らないとき（`Complex(1e-300, 1)`、`Complex(1e300, 1)`）、黙って 0 / 1 を返していた。通常の場合は元の C の経路のまま、入らない場合だけ Ruby の遅い経路（Float#to_r で厳密に出し、Bignum で返す）に回す。
+- json script_safe: CRuby master の generator.c の unsafe_html_tag_p は "<!--"、"</script" に加えて "<script"（後ろは何でもよい、大小文字を区別しない）を見る。`"<scriptx"` が `<` のまま残っていたのを直した。
+- sprintf: `"%c" % 1e10` は RangeError "integer 10000000000 too big to convert to 'int'"（負の巨大値は "too small"）、`"%*" % []` は "malformed format string - %*[0-9]"、`"%*d" % []` / `"%1$*2$d" % [1]` は "too few arguments"。
+- 試験: t/hand/cov_misc_round5_1126.rb（~/ruby/rubyharness）と監査の audit_r4.rb。CRuby master と一致（plain・STRESS 64 / 7・MAJOR_EVERY=1。sp3 の dev 木でビルドして確認した）。
+

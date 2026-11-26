@@ -439,9 +439,9 @@ module JSON
           US_ASCII = ::Encoding::US_ASCII
           BINARY = ::Encoding::BINARY
           BASIC_ESCAPE = /["\\\x00-\x1f]/
-          SCRIPT_SAFE_ESCAPE = /["\\\x00-\x1f]|<(?=\/script|!--)/i   # json 3.2: script_safe escapes the "<" of "</script" and "<!--" only
+          SCRIPT_SAFE_ESCAPE = /["\\\x00-\x1f]|<(?=\/script|script|!--)/i   # json 3.2 (generator.c unsafe_html_tag_p): script_safe escapes the "<" of "<!--", "</script" and "<script" (any case) only
           ASCII_ONLY_ESCAPE = /[^\x20-\x21\x23-\x5b\x5d-\x7e]/
-          ASCII_SCRIPT_SAFE_ESCAPE = /[^\x20-\x21\x23-\x5b\x5d-\x7e]|<(?=\/script|!--)/i
+          ASCII_SCRIPT_SAFE_ESCAPE = /[^\x20-\x21\x23-\x5b\x5d-\x7e]|<(?=\/script|script|!--)/i
           MAP = {
             '"' => '\\"', '\\' => '\\\\', '/' => '\\/', '<' => '\\u003c',
             "\b" => '\\b', "\f" => '\\f', "\n" => '\\n', "\r" => '\\r', "\t" => '\\t',

@@ -254,6 +254,14 @@ end
 
 # Complex: predicates/conversions valid only when the imaginary part is zero.
 class Complex
+  # denominator / numerator when a part's exact fraction does not fit a long (1e-300 is 1 / 2**996 ...): Float#to_r is exact
+  def __cpx_den_slow = real.to_r.denominator.lcm(imaginary.to_r.denominator)
+  def __cpx_num_slow
+    rr = real.to_r; ir = imaginary.to_r
+    d = rr.denominator.lcm(ir.denominator)
+    Complex(rr.numerator * (d / rr.denominator), ir.numerator * (d / ir.denominator))
+  end
+  private :__cpx_den_slow, :__cpx_num_slow
   def zero?; real.zero? && imaginary.zero?; end
   # to_i/to_f require an *exact* zero imaginary part: a Float 0.0 raises (unlike to_r).
   def to_i; (imaginary.zero? && !imaginary.is_a?(Float)) ? real.to_i : raise(RangeError, "can't convert #{self} into Integer"); end

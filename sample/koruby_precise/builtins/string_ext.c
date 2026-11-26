@@ -490,7 +490,8 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 wv = wr.value;
             }
             if (!korb_to_index(wv, &w)) {
-                if (!wmiss && !KORB_INTEGER_P(wv)) { coerce_err = korb_raise_no_int(c, slots + 1, wv); has_coerce_err = true; err = true; break; }   /* "a" for `*`: not an Integer */
+                if (wmiss) { err = true; errmsg = i >= flen ? "malformed format string - %*[0-9]" : "too few arguments"; break; }   /* no argument for the width */
+                if (!KORB_INTEGER_P(wv)) { coerce_err = korb_raise_no_int(c, slots + 1, wv); has_coerce_err = true; err = true; break; }   /* "a" for `*`: not an Integer */
                 err = true; errmsg = "width too big"; break;
             }
             if (w > 2147483647L || w < -2147483647L - 1) {   /* NUM2INT (CRuby) */
@@ -867,8 +868,14 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 cp = FIX2LONG(arg);
                 if (cp < 0) { coerce_err = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "invalid character"); has_coerce_err = true; err = true; break; }
             }
-            else if (KORB_FLOAT_P(arg) && korb_float_val(arg) > -1.0 && korb_float_val(arg) < 4294967296.0) {   /* %c of a Float: truncated, as NUM2INT */
-                cp = (long)korb_float_val(arg);
+            else if (KORB_FLOAT_P(arg) && isfinite(korb_float_val(arg)) && fabs(korb_float_val(arg)) < 9.0e18) {   /* %c of a Float: truncated, then NUM2INT's range */
+                const long fv = (long)korb_float_val(arg);
+                if (fv > 2147483647L || fv < -2147483647L - 1) {
+                    coerce_err = korb_raise(c, slots + 1, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", fv, fv > 0 ? "big" : "small");
+                    has_coerce_err = true; err = true; break;
+                }
+                if (fv < 0) { coerce_err = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "invalid character"); has_coerce_err = true; err = true; break; }
+                cp = fv;
             }
             else if (KORB_STRING_P(arg)) {
                 const KorbString *cs = VAL2STR(arg);
