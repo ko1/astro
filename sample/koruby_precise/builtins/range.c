@@ -851,17 +851,19 @@ static RESULT korb_m_range_each(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (LIKELY(er.state == KORB_NORMAL) && !numeric_begin) VAL2ENUM(er.value)->size_unknown = 1;
         return er;
     }
-    if (UNLIKELY(KORB_INTEGER_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend) && korb_float_val(SELF_RANGE->rend) == -INFINITY))
-        return RESULT_OK(KORB_REF_GET(self));   /* nothing lies below a Bignum begin and -Infinity */
-    if (UNLIKELY(KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend) && isfinite(korb_float_val(SELF_RANGE->rend)))) {
-        /* (2**70..2.0**71).each: iterate the equivalent Integer range (end floored; an integral end stays exclusive when asked) */
-        const double ed = korb_float_val(SELF_RANGE->rend);
-        const bool ex = SELF_RANGE->exclude_end && floor(ed) == ed;
-        slots[0] = SELF_RANGE->rbegin;
-        slots[1] = UNWRAP(korb_flt_toint(c, slots + 2, floor(ed), 0));
-        slots[1] = UNWRAP(korb_range_new(c, slots + 2, KORB_REF_AT(&slots[0]), slots[1], ex));
-        CHECK(korb_m_range_each(c, slots + 2, KORB_REF_AT(&slots[1]), a, block, def_env, captured_self));
-        return RESULT_OK(KORB_REF_GET(self));
+    if (UNLIKELY(KORB_FLOAT_P(SELF_RANGE->rend))) {   /* Float end: kept off the Fixnum..Fixnum path */
+        if (KORB_INTEGER_P(SELF_RANGE->rbegin) && korb_float_val(SELF_RANGE->rend) == -INFINITY)
+            return RESULT_OK(KORB_REF_GET(self));   /* nothing lies below an Integer begin and -Infinity */
+        if (KORB_BIGNUM_P(SELF_RANGE->rbegin) && isfinite(korb_float_val(SELF_RANGE->rend))) {
+            /* (2**70..2.0**71).each: iterate the equivalent Integer range (end floored; an integral end stays exclusive when asked) */
+            const double ed = korb_float_val(SELF_RANGE->rend);
+            const bool ex = SELF_RANGE->exclude_end && floor(ed) == ed;
+            slots[0] = SELF_RANGE->rbegin;
+            slots[1] = UNWRAP(korb_flt_toint(c, slots + 2, floor(ed), 0));
+            slots[1] = UNWRAP(korb_range_new(c, slots + 2, KORB_REF_AT(&slots[0]), slots[1], ex));
+            CHECK(korb_m_range_each(c, slots + 2, KORB_REF_AT(&slots[1]), a, block, def_env, captured_self));
+            return RESULT_OK(KORB_REF_GET(self));
+        }
     }
     if (!FIXNUM_P(SELF_RANGE->rbegin) && !SYMBOL_P(SELF_RANGE->rbegin)) {
         slots[0] = UNWRAP(korb_range_strish(c, slots, self));
