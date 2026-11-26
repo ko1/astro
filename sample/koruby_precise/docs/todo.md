@@ -492,6 +492,7 @@
 
 ## スレッド・Fiber・シグナル・IO・プロセス
 
+- **Fiber scheduler の hook が足りず、t/hand/fiber_scheduler_io_1123f.rb が素で hang する**（gate 前半で 120 s の TIMEOUT、KNOWN_TIMEOUT 行き）: 2026-11-27 に dev の koruby で単体を調べた。最初の「pipe」の節から CRuby と違い、`IO#wait_readable(0.01)` が scheduler の `io_wait`（timeout 付き）を呼ばない。次の `IO.select`（Fiber.schedule の中）は scheduler の `io_select` hook を呼ばず止まる（CRuby は `[:io_select, [1, nil, nil, 0.01]]` を記録して返る）。以降の節（io_close・fiber_interrupt・process_wait・address_resolve・timeout_after）は手前で止まるため未確認。Fiber scheduler は「無い時の fast path を遅くしない」対象で、hook の作り込みは優先しない（user 11/24）。
 - **blop engine の既定と、io_uring の READ / WRITE**: epoll / io_uring の engine は 2026-11-22 に入った（`make BLOP=epoll|uring`、既定は poll）。待つ fd が少ないと poll が速く、多いと epoll / uring が桁違いに速い（trials/2026-11-22-koruby-blop-engines）。残り: 既定をどれにするか（fd の数で切り替える案も）、実行時の probe（uring → epoll → poll）、io_uring の WRITE（READ は 11/22 に入れたが sp4 で速くならなかった。trials の README の r3）。（11/22）
 - **CET のシャドウスタックが有効なら Fiber も ucontext**: CET のシャドウスタックが有効な環境では Fiber も ucontext に戻る（arch_prctl ARCH_SHSTK_STATUS を見る）。（11/20）
 - **RUBY_THREAD_VM_STACK_SIZE を読まない**: test_thread test_vm_machine_stack_size: RUBY_THREAD_VM_STACK_SIZE を読まないので、0 / 既定 / 10 MB で再帰の深さが同じ

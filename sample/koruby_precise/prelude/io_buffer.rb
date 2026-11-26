@@ -759,40 +759,100 @@ class IO
     # Ruby 4.1 swapped the order to (offset, length) and made an explicit
     # length of 0 mean zero bytes (it used to mean "to the end of the buffer").
     def read(io, offset = 0, length = nil)
+      raise InvalidatedError, "Buffer is invalid!" unless valid?
       __writable!
-      length = @size - offset if length.nil?
+      io = __to_io(io)
+      offset, length = __io_range(offset, length)
       return 0 if length == 0
-      data = io.read(length)
-      return 0 if data.nil?
-      set_string(data, offset)
+      __io_errno do
+        data = __read_some(io, length)
+        next data if data.is_a?(Integer)   # -errno (a non-blocking read with no data)
+        next 0 if data.nil?
+        set_string(data, offset)
+      end
+    end
+
+    # CRuby reads once with read(2): a non-blocking IO with no data answers -EAGAIN, a blocking one waits for some bytes
+    def __read_some(io, length)
+      if io.respond_to?(:nonblock?) && io.nonblock?
+        d = io.read_nonblock(length, exception: false)
+        return -Errno::EAGAIN::Errno if d == :wait_readable
+        d
+      else
+        io.read(length)
+      end
     end
 
     def write(io, offset = 0, length = nil)
-      length = @size - offset if length.nil?
+      raise InvalidatedError, "Buffer is invalid!" unless valid?
+      io = __to_io(io)
+      offset, length = __io_range(offset, length)
       return 0 if length == 0
-      io.write(get_string(offset, length))
+      __io_errno { io.write(get_string(offset, length)) }
     end
 
     def pread(io, from, offset = 0, length = nil)
+      raise InvalidatedError, "Buffer is invalid!" unless valid?
       __writable!
-      length = @size - offset if length.nil?
+      io = __to_io(io)
+      from = __to_int(from)
+      offset, length = __io_range(offset, length)
       return 0 if length == 0
-      pos = io.pos
-      io.seek(from)
-      data = io.read(length)
-      io.seek(pos)
-      return 0 if data.nil?
-      set_string(data, offset)
+      __io_errno do
+        pos = io.pos
+        io.seek(from)
+        data = io.read(length)
+        io.seek(pos)
+        next 0 if data.nil?
+        set_string(data, offset)
+      end
     end
 
     def pwrite(io, to, offset = 0, length = nil)
-      length = @size - offset if length.nil?
+      raise InvalidatedError, "Buffer is invalid!" unless valid?
+      io = __to_io(io)
+      to = __to_int(to)
+      offset, length = __io_range(offset, length)
       return 0 if length == 0
-      pos = io.pos
-      io.seek(to)
-      n = io.write(get_string(offset, length))
-      io.seek(pos)
-      n
+      __io_errno do
+        pos = io.pos
+        io.seek(to)
+        n = io.write(get_string(offset, length))
+        io.seek(pos)
+        n
+      end
+    end
+
+    # the offset in the file is checked before any I/O (a pipe's ESPIPE must not hide a bad argument)
+    def __to_int(v)
+      raise TypeError, "no implicit conversion of #{__type_name(v)} into Integer" unless v.respond_to?(:to_int)
+      v.to_int
+    end
+
+    def __to_io(io)
+      r = IO.try_convert(io)
+      raise TypeError, "no implicit conversion of #{__type_name(io)} into IO" if r.nil?
+      r
+    end
+
+    def __io_range(offset, length)
+      offset = 0 if offset.nil?
+      raise ArgumentError, "Offset can't be negative!" if offset < 0
+      raise ArgumentError, "The given offset is bigger than the buffer size!" if offset > @size
+      length = @size - offset if length.nil?
+      raise ArgumentError, "Length can't be negative!" if length < 0
+      raise ArgumentError, "Specified offset+length is bigger than the buffer size!" if offset + length > @size
+      [offset, length]
+    end
+
+    # an errno from the I/O (EBADF for a wrong-mode IO, ESPIPE for pread on a pipe, ...) is returned negated, as CRuby does
+    def __io_errno
+      yield
+    rescue SystemCallError => e
+      -e.errno
+    rescue IOError => e
+      raise unless e.message.start_with?("not opened for")
+      -Errno::EBADF::Errno
     end
 
     # 例外メッセージ用の型名: nil/true/false はクラス名でなくリテラル表記
