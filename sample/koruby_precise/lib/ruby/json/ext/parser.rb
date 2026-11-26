@@ -423,7 +423,7 @@ module JSON
             elsif c == 92
               pos = stop + 2
             else
-              raise_syntax('invalid ASCII control character in string: %s', stop) unless @allow_control_characters
+              raise_syntax('invalid ASCII control character in string: %s', stop, true) unless @allow_control_characters
               pos = stop + 1
             end
             stop = pos < @len ? b.byteindex(@stop, pos) : nil
@@ -491,9 +491,9 @@ module JSON
               c = b.getbyte(pe)
               if c < 0x20 && !@allow_control_characters
                 if c == 10
-                  raise_syntax('Invalid unescaped newline character (\\n) in string: %s', pe - 1)
+                  raise_syntax('Invalid unescaped newline character (\\n) in string: %s', pe - 1, true)
                 end
-                raise_syntax('invalid ASCII control character in string: %s', pe - 1)
+                raise_syntax('invalid ASCII control character in string: %s', pe - 1, true)
               end
               if @allow_invalid_escape
                 buf << c
@@ -597,14 +597,16 @@ module JSON
 
         # ---- errors --------------------------------------------------------
 
-        def raise_syntax(format, at = @pos)
+        def raise_syntax(format, at = @pos, in_string = false)
           @pos = at
+          @err_in_string = in_string
           prefix, suffix = format.split('%s', 2)
           raise_error(suffix ? "#{prefix}#{fragment}#{suffix}" : prefix, NO_KEY)
         end
 
         def raise_error(message, dup_key)
           line, column = cursor_position
+          @err_in_string = false
           message = message.b << " at line #{line} column #{column}"
           message.force_encoding(UTF_8)
           e = ParserError.new(message)
@@ -666,7 +668,7 @@ module JSON
           pos = @pos
           b = @b
           newlines = pos > 0 ? b.byteslice(0, pos).count("\n") : 0
-          if pos < @len && b.getbyte(pos) == 10
+          if !@err_in_string && pos < @len && b.getbyte(pos) == 10   # a control character inside a string reports its own line
             [newlines + 2, 0]
           else
             last_nl = pos > 0 ? b.rindex("\n", pos - 1) : nil

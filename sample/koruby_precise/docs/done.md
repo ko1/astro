@@ -9911,3 +9911,9 @@ saruby の t/hand（~/ruby/rubyharness）の WHOLE_CRASH 3 件（string / array 
 - String#partition / rpartition: String にも Regexp にも変換できない引数は TypeError「wrong argument type X (expected Regexp)」。
 - StringScanner: encoding が合わない String パターンは「incompatible character encodings: UTF-8 and ISO-8859-1」。
 - 未対応: StringScanner#named_captures が失敗後に `{"a" => nil}`（C の scan が最後の正規表現を覚えていない）、Hash の lambda arity、JSON のパースエラー位置、rb_config。
+
+## t/cov の残り 4 回目 (2026-11-26、gate145 待ち)
+
+- Hash の Enumerable 系（any? all? none? count find_all flat_map min_by max_by sum partition group_by find_index filter_map sort_by）に `&->(k, v) {}` を渡すと、CRuby は [k, v] 1 個を渡すので ArgumentError「given 1, expected 2」。冷たい入口確認 `korb_hash_pair_lambda_check`（forwarded lambda のときだけ）。hash_block_enum2 / hash_block_matrix の差が 100 → 76、152 → 107 行に減った。
+- JSON: 文字列中の制御文字（改行を含む）のエラー位置は、その文字の行・桁（line 1 column 4）。
+- 見送り: `h.find(&->(a, b, c) {})`（CRuby は通る）、`->(kv, x = 5)` の任意引数つき lambda（組を展開してしまう）、rb_config の DLEXT = "kompat.so" と TOPDIR = nil（koruby の設計、変えない）。
