@@ -160,7 +160,7 @@ module Marshal
       out << "o"
       uiv = o.instance_variables                     # a subclass's own (MyRange's @v) follow the three
       _symdump(rnm.to_sym, out, st); _long(3 + uiv.length, out)
-      _symdump(:excl, out, st);  _dump(o.exclude_end?, out, st)
+      _symdump(:excl, out, st);  _dump((o.begin.nil? && o.end.nil? && !o.frozen? && !o.exclude_end?) ? nil : o.exclude_end?, out, st)   # an uninitialized Range (allocate) dumps excl nil (CRuby)
       _symdump(:begin, out, st); _dump(o.begin, out, st)
       _symdump(:end, out, st);   _dump(o.end, out, st)
       uiv.each { |iv| _symdump(iv, out, st); _dump(o.instance_variable_get(iv), out, st) }
@@ -1133,9 +1133,10 @@ module Marshal
         st[:partial][obj] = true
         ivars = {}
         _rlong(st).times { name = _read0(st); ivars[name] = _read(st) }
-        RANGE_INIT.bind_call(obj, ivars[:begin], ivars[:end], ivars[:excl])
+        init = !ivars[:excl].nil?                        # excl nil: an uninitialized Range stays uninitialized (CRuby range_loader)
+        RANGE_INIT.bind_call(obj, ivars[:begin], ivars[:end], ivars[:excl]) if init
         ivars.each { |name, val| IVAR_SET.bind_call(obj, name, val) if name.start_with?("@") }
-        obj.freeze if klass.equal?(Range)                # a Range is frozen once built (CRuby)
+        obj.freeze if init && klass.equal?(Range)                # a Range is frozen once built (CRuby)
         return obj
       end
       if klass.equal?(Rational) || klass.equal?(Complex)   # the pre-1.9.3 ivar form (CRuby's compat loader)

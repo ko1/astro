@@ -637,10 +637,11 @@ static RESULT korb_m_range_initialize(CTX *c, korb_value *slots, korb_ref self, 
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2..3)", n);
     const korb_value rv = KORB_REF_GET(self);
     if (UNLIKELY(!KORB_RANGE_P(rv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "not a range");
-    /* Ranges are born frozen, so "already initialized" is (begin, end) != (nil, nil). */
-    if (UNLIKELY(VAL2RANGE(rv)->rbegin != KORB_NIL || VAL2RANGE(rv)->rend != KORB_NIL ||
-                 (((const AroObjectHeader *)(uintptr_t)rv)->flags & KORB_FL_FROZEN)))   /* Range.allocate.freeze */
+    /* "already initialized" for a subclass / singleton Range (unfrozen) is (begin, end) != (nil, nil). */
+    if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)rv)->flags & KORB_FL_FROZEN))   /* an initialized exact Range, or Range.allocate.freeze */
         return korb_raise_frozen_at(c, slots, rv, 0);   /* "can't modify frozen Range: 1..2" (CRuby) */
+    if (UNLIKELY(VAL2RANGE(rv)->rbegin != KORB_NIL || VAL2RANGE(rv)->rend != KORB_NIL))   /* a subclass / singleton Range stays unfrozen; nil..nil twice is not detected (no excl-nil state) */
+        return korb_raise(c, slots, KORB_E_NAME, 0, "'initialize' called twice");
     /* both endpoints must be mutually comparable (nil is the beginless/endless mark) */
     const korb_value bv = KORB_SLICE_GET(a, 0), ev = KORB_SLICE_GET(a, 1);
     if (bv != KORB_NIL && ev != KORB_NIL) {
@@ -653,6 +654,8 @@ static RESULT korb_m_range_initialize(CTX *c, korb_value *slots, korb_ref self, 
     ARO_STORE(c, r, &r->rbegin, KORB_SLICE_GET(a, 0));
     ARO_STORE(c, r, &r->rend,   KORB_SLICE_GET(a, 1));
     r->exclude_end = (n >= 3 && KORB_TRUTHY(KORB_SLICE_GET(a, 2))) ? 1u : 0u;
+    AroObjectHeader *const h = (AroObjectHeader *)(uintptr_t)r;
+    if (!(h->flags & KORB_FL_HAS_KLASS)) h->flags |= KORB_FL_FROZEN;   /* exactly Range (no subclass / singleton): frozen once initialized (CRuby range_init) */
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_range_first(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
