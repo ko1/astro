@@ -161,6 +161,7 @@
 
 ## 組み込みクラス・標準ライブラリ（String / Encoding / Regexp / Hash / Array / Enumerator / Time / IO の変換ほか）
 
+- Hash の `find` / `detect` に arity 3 の lambda を渡すと、CRuby は呼べて（`{a: 1}.find(&->(a, b, c) { :x })` は `[:a, 1]`）koruby は ArgumentError (given 2, expected 3)。Array の find や Hash の find_all / each_entry 等は両者とも ArgumentError (given 1)。Enumerable#find の yield の仕方（CRuby の enum_yield）を未調査。2026-11-27 発見。
 - **String が持てるエンコーディングは 32 種類まで**: 文字列のエンコーディングは header の 5 bit（KORB_STR_ENC_MASK と HI_MASK、0〜2 は UTF-8 / US-ASCII / BINARY、残り 29 は名前の表）。
   表が埋まると最後の枠（overflow slot）が最新の名前に入れ替わる。その枠にいた古い文字列は別のエンコーディングを名乗る
   （korb_enc_index_for_name の「Registry full」）。（10/25）

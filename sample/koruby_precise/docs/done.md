@@ -9926,3 +9926,4 @@ saruby の t/hand（~/ruby/rubyharness）の WHOLE_CRASH 3 件（string / array 
 - 未対応で残す: UTF-16 の `lines("")`（paragraph 判定が byte 単位）、StringIO#dup の pos 共有（内部状態の共有が要る）。
 - 親の監査 (7e6c2d419) の 1 件: `"éa".sub("", "\xff".b)` の文言は sub なら受け手が先（UTF-8 and BINARY）、gsub は結果の encoding が先（BINARY and UTF-8）。
 - 親の監査 (b8b1b7219) の 2 件: 数でない範囲の `step(0)` は先頭 1 個（エラーにしない）、Bignum begin と -Infinity end は空（each / to_a / first）。
+- 親の監査 (52b1bf5b3) の 2 件: Fixnum begin と -Infinity end も空（`(1..-Float::INFINITY).to_a` / each）、Integer begin と -Infinity end の `size` は 0（Infinity ではない）。手のテスト `range_inf_end_1127.rb`。each の -Infinity 判定は Fixnum..Fixnum の経路より前にあり、毎回 1 検査増えている（親の監査で指摘、gate151 で Float end の中にまとめる。撤回した記述: 当初「fast path の前には足していない」と書いたのは誤り）。`h.find(&->(a, b, c) {})` は CRuby が nil を返し（lambda を呼ぶ形）koruby は ArgumentError。Array では両者とも ArgumentError で Hash の find / detect だけの差。機構は未確認、todo に残す。

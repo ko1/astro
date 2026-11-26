@@ -129,8 +129,10 @@ static RESULT korb_m_range_size(CTX *c, korb_value *slots, korb_ref self, korb_s
         const KorbRange *const r = SELF_RANGE;
         if (KORB_FLOAT_P(r->rbegin))                     /* Float begin → not iterable (even endless) */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from %s", korb_type_name(r->rbegin));
-        if ((r->rend == KORB_NIL || (KORB_FLOAT_P(r->rend) && isinf(korb_float_val(r->rend)))) && KORB_INTEGER_P(r->rbegin))   /* endless / +∞-end Integer → Infinity */
+        if ((r->rend == KORB_NIL || (KORB_FLOAT_P(r->rend) && korb_float_val(r->rend) == INFINITY)) && KORB_INTEGER_P(r->rbegin))   /* endless / +∞-end Integer → Infinity */
             return korb_float_new(c, slots, INFINITY);
+        if (KORB_INTEGER_P(r->rbegin) && KORB_FLOAT_P(r->rend) && korb_float_val(r->rend) == -INFINITY)
+            return RESULT_OK(LONG2FIX(0));               /* nothing lies below an Integer begin and -Infinity */
         if (r->rbegin == KORB_NIL)                       /* Ruby 3.4+: a beginless range is not iterable */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from NilClass");
         if (KORB_INTEGER_P(r->rbegin) && KORB_INTEGER_P(r->rend)) return korb_range_big_size(c, slots, r);   /* a Bignum end */
@@ -849,7 +851,7 @@ static RESULT korb_m_range_each(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (LIKELY(er.state == KORB_NORMAL) && !numeric_begin) VAL2ENUM(er.value)->size_unknown = 1;
         return er;
     }
-    if (UNLIKELY(KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend) && korb_float_val(SELF_RANGE->rend) == -INFINITY))
+    if (UNLIKELY(KORB_INTEGER_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend) && korb_float_val(SELF_RANGE->rend) == -INFINITY))
         return RESULT_OK(KORB_REF_GET(self));   /* nothing lies below a Bignum begin and -Infinity */
     if (UNLIKELY(KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend) && isfinite(korb_float_val(SELF_RANGE->rend)))) {
         /* (2**70..2.0**71).each: iterate the equivalent Integer range (end floored; an integral end stays exclusive when asked) */
@@ -975,7 +977,7 @@ static RESULT korb_m_range_to_a(CTX *c, korb_value *slots, korb_ref self, korb_s
         for (korb_sword_t i = lo; i < hi; i++) CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX(i)));
         return RESULT_OK(KORB_REF_GET(dst));
     }
-    if (UNLIKELY(KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend) && korb_float_val(SELF_RANGE->rend) == -INFINITY))
+    if (UNLIKELY(KORB_INTEGER_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend) && korb_float_val(SELF_RANGE->rend) == -INFINITY))
         return korb_ary_new(c, slots, 0);
     if (UNLIKELY(KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend) && isfinite(korb_float_val(SELF_RANGE->rend)))) {
         const double ed = korb_float_val(SELF_RANGE->rend);   /* the equivalent Integer range (end floored) */
