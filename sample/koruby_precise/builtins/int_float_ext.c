@@ -64,7 +64,7 @@ static RESULT korb_m_int_anybits(CTX *c, korb_value *slots, korb_ref self, korb_
 static RESULT korb_m_int_allbits(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_m_int_bits(c, slots, self, a, 2); }
 /* korb_m_int_gcd / korb_m_int_lcm are defined earlier in the TU (integer.c). */
 static RESULT korb_m_int_gcdlcm(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    if (UNLIKELY(!KORB_INTEGER_P(KORB_SLICE_GET(a, 0)))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion");
+    if (UNLIKELY(!KORB_INTEGER_P(KORB_SLICE_GET(a, 0)))) return korb_raise(c, slots, KORB_E_TYPE, 0, "not an integer");
     RESULT gr = korb_m_int_gcd(c, slots, self, a); if (UNLIKELY(gr.state != KORB_NORMAL)) return gr; slots[0] = gr.value;
     RESULT lr = korb_m_int_lcm(c, slots + 1, self, a); if (UNLIKELY(lr.state != KORB_NORMAL)) return lr; slots[1] = lr.value;
     slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 2));

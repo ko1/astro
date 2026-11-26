@@ -530,6 +530,7 @@ RESULT korb_binop_or_nomethod(CTX *c, korb_value *slots, korb_ref lhs, korb_valu
 RESULT korb_try_coerce(CTX *c, korb_value *slots, korb_value l, korb_value *rhs, const char *op, uint32_t line, bool *handled);   /* node_div coerce path */
 RESULT korb_try_coerce_p(CTX *c, korb_value *slots, korb_value *lp, korb_value *rhs, const char *op, uint32_t line, bool *handled);   /* *lp rooted and written back */
 RESULT korb_make_proc(CTX *c, korb_value *slots, struct Node *entry, korb_value *def_env, korb_value self_val, uint32_t is_lambda);
+RESULT korb_hash_dp_arity_check(CTX *c, korb_value *slots, korb_value p);   /* a lambda default_proc takes exactly 2 args (Hash.new(&l), Hash#default_proc=) */
 RESULT korb_make_binding(CTX *c, korb_value *slots, korb_value *frame_base, const uint32_t *scope_tbl, uint32_t name_cnt, korb_value self_val, uint32_t cref_name);
 /* `binding` is an ordinary Kernel method: dispatch a class's own #binding when
  * it has one (*handled = true), else leave the node to build the Binding. */

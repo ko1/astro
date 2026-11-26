@@ -204,6 +204,7 @@ static RESULT korb_m_int_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
     korb_value selfv = KORB_REF_GET(self);
     korb_value ev = KORB_SLICE_GET(a, 0);
     if (KORB_FLOAT_P(ev)) {                            /* Integer ** Float → Float (Complex if neg base) */
+        if (UNLIKELY(KORB_SLICE_LEN(a) >= 2)) return korb_raise(c, slots, KORB_E_TYPE, 0, "Integer#pow() 2nd argument not allowed unless a 1st argument is integer");
         double base; (void)korb_num_to_d(selfv, &base);
         double e = korb_float_val(ev);
         if (base < 0 && e != floor(e)) {
@@ -353,7 +354,7 @@ static RESULT korb_m_int_div(CTX *c, korb_value *slots, korb_ref self, korb_slic
 
 static RESULT korb_m_int_gcd(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value bv = KORB_SLICE_GET(a, 0), sv = KORB_REF_GET(self);
-    if (UNLIKELY(!KORB_INTEGER_P(bv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
+    if (UNLIKELY(!KORB_INTEGER_P(bv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "not an integer");
     if (FIXNUM_P(sv) && FIXNUM_P(bv)) {
         korb_sword_t g = korb_int_gcd(FIX2LONG(sv), FIX2LONG(bv));
         if (LIKELY(FIXABLE(g))) return RESULT_OK(LONG2FIX(g));   /* non-fixable only when both are the min Fixnum (g == 2^62) */
@@ -369,7 +370,7 @@ static RESULT korb_m_int_gcd(CTX *c, korb_value *slots, korb_ref self, korb_slic
 
 static RESULT korb_m_int_lcm(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value bv = KORB_SLICE_GET(a, 0), sv = KORB_REF_GET(self);
-    if (UNLIKELY(!KORB_INTEGER_P(bv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
+    if (UNLIKELY(!KORB_INTEGER_P(bv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "not an integer");
     if (FIXNUM_P(sv) && FIXNUM_P(bv)) {
         korb_sword_t av = FIX2LONG(sv), b = FIX2LONG(bv);
         if (av == 0 || b == 0) return RESULT_OK(LONG2FIX(0));

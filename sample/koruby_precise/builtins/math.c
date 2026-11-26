@@ -90,7 +90,7 @@ KORB_MATH1(sinh, sinh)   KORB_MATH1(cosh, cosh)   KORB_MATH1(tanh, tanh)
 KORB_MATH1(asinh, asinh) KORB_MATH1(acosh, acosh) KORB_MATH1(atanh, atanh)
 KORB_MATH1(exp, exp)
 KORB_MATH1(erf, erf)      KORB_MATH1(erfc, erfc)
-KORB_MATH1(expm1, expm1)  KORB_MATH1(log1p, log1p)
+KORB_MATH1(expm1, expm1)
 
 /* n! for n = 0..22 — the range where a double is still exact.  CRuby returns
  * these verbatim so Math.gamma(n) == (n-1)! holds for small integer n. */
@@ -154,10 +154,22 @@ static RESULT korb_m_math_log10(CTX *c, korb_value *slots, korb_ref self, korb_s
 }
 KORB_MATH2(atan2, atan2) KORB_MATH2(hypot, hypot)
 
+/* Math.log1p: a Bignum past the double range is ln(d·2^e) (CRuby shifts it down and adds numbits·ln2) */
+static RESULT korb_m_math_log1p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self; double d; long e;
+    if (UNLIKELY(!korb_math_frexp_val(c, KORB_SLICE_GET(a, 0), &d, &e))) {
+        RESULT _cr = korb_math_coerce_d(c, slots, KORB_SLICE_GET(a, 0), &d); if (UNLIKELY(_cr.state != KORB_NORMAL)) return _cr; e = 0;
+    }
+    if (UNLIKELY(e != 0)) return korb_float_new(c, slots, log(d) + (double)e * M_LN2);
+    const double r = log1p(d);
+    if (UNLIKELY(isnan(r) && !isnan(d) && !isinf(d))) return korb_raise(c, slots, KORB_E_MATH_DOMAIN, 0, "Numerical argument is out of domain - log1p");
+    return korb_float_new(c, slots, r);
+}
 /* Math.log(x) = ln; Math.log(x, base) = log_base(x).  Bignum-aware via frexp
  * decomposition so ln stays finite past the double range. */
 static RESULT korb_m_math_log(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self; double d; long e;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     if (UNLIKELY(!korb_math_frexp_val(c, KORB_SLICE_GET(a, 0), &d, &e))) {
         RESULT _cr = korb_math_coerce_d(c, slots, KORB_SLICE_GET(a, 0), &d); if (UNLIKELY(_cr.state != KORB_NORMAL)) return _cr; e = 0;
     }

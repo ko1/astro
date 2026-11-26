@@ -128,9 +128,9 @@ static int korb_round_half_v(CTX *c, korb_slice a, uint32_t *npos, korb_value *b
             const char *nm = SYMBOL_P(hv) ? korb_sym_name(c->vm, SYM2ID(hv))
                            : (KORB_STRING_P(hv) ? korb_str_ptr(VAL2STR(hv)) : NULL);
             if (nm) {
-                if (!strcmp(nm, "even")) return 1;
-                if (!strcmp(nm, "down")) return 2;
-                if (!strcmp(nm, "up"))   return 0;
+                if (!strcasecmp(nm, "even")) return 1;
+                if (!strcasecmp(nm, "down")) return 2;
+                if (!strcasecmp(nm, "up"))   return 0;
                 *bad = hv;                                     /* unknown mode name → ArgumentError */
             } else if (hv != KORB_NIL) *bad = hv;              /* non-Symbol/String → ArgumentError */
         }

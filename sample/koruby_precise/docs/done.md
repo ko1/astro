@@ -9831,3 +9831,18 @@ saruby の t/hand（~/ruby/rubyharness）の WHOLE_CRASH 3 件（string / array 
 - harness: rubyharness の run_specs.rb が、CRuby と同じ終了コード・同じ出力で signal 死するテスト（p_flush_sigpipe_1125w）を crash と数えていた。
 - 試験: t/hand/huge_index_count_1126.rb（~/ruby/rubyharness）。CRuby master と一致（plain・STRESS 64・MAJOR_EVERY=1）。
 
+## saruby の t/cov（coverage-gap テスト）が見つけた引数まわりの差 (2026-11-26)
+
+~/ruby/rubyharness/t/cov の 11 本（期待出力は CRuby 4.0.10 製）を CRuby master で取り直し（4.0.10 と master で 2〜10 行違う 6 本あり、master の方を基準にした）、koruby と比べた。差の行数は json_gen_parse 10、math_log 6、numeric_round_coerce 10、pack_base64 4、range_struct_hash 10、rational_ops 8、sprintf_int_str 14、string_gsub_lines 4、strscan_misc 12、zlib_misc 36、sprintf_float 0。直したもの:
+
+- Math.log の個数（0 個・3 個は ArgumentError）、Math.log1p(Bignum)（ln(d·2^e)）。
+- pack / unpack の `<` `>`: 修飾の付く型でなければ「書いた方の」文字で ArgumentError、両方なら RangeError "Can't use both '<' and '>'"。
+- String#lines / each_line の未知のキーワード（ArgumentError "unknown keyword: :foo"）。
+- Rational("1e+")（指数の符号だけが末尾にある形は 1。"1e" と "1e+x" は ArgumentError のまま）、Rational#round の桁が Float / String / nil なら TypeError "not an integer"、桁が Bignum なら ArgumentError "exponent is too large"。
+- Integer#gcd / lcm / gcdlcm の引数が整数でなければ TypeError "not an integer"、`2.pow(2.0, 5)` は TypeError。
+- Float#round / floor / ceil / truncate の Bignum の桁は RangeError（korb_raise_no_int が Bignum を RangeError にする）、`half:` の文字列は大文字小文字を区別しない。
+- Hash.new(&lambda) / Hash#default_proc=: lambda の arity が 2 でなければ TypeError、Proc でない値は "wrong default_proc type X (expected Proc)"。
+- StringScanner: `StringScanner.new(1)` / `scan(1)` は TypeError "no implicit conversion of Integer into String"、scan_integer の base は 10 と 16 だけ、`StringScanner::Id` を無くし Version を master（3.1.9.dev）に。
+- 試験: t/hand/misc_arg_errors_1126.rb（~/ruby/rubyharness）。CRuby master と一致（plain・STRESS 64 / 7・MAJOR_EVERY=1）。
+- t/cov の結果（master 基準の差の行数、前 → 後）: math_log 6 → 0、pack_base64 4 → 0、rational_ops 8 → 0、string_gsub_lines 4 → 0、numeric_round_coerce 10 → 2、strscan_misc 12 → 4。
+

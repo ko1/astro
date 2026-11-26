@@ -221,16 +221,17 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
         const char d = korb_str_ptr(t)[ti++];
         if (d == ' ' || d == '\t' || d == '\n' || d == '\r' || d == '\v' || d == '\f') continue;
         if (d == '#') { while (ti < t->len && korb_str_ptr(t)[ti] != '\n') ti++; continue; }   /* comment to EOL */
-        bool bang = false, force_little = false, force_big = false; char bangch = 0;   /* `!`/`_`=native size, `<`=little, `>`=big (any order) */
+        bool bang = false, force_little = false, force_big = false; char bangch = 0, first_mod = 0;   /* `!`/`_`=native size, `<`=little, `>`=big (any order) */
         for (;;) {
             if (ti < t->len && (korb_str_ptr(t)[ti] == '!' || korb_str_ptr(t)[ti] == '_')) { bang = true; bangch = korb_str_ptr(t)[ti]; ti++; }
-            else if (ti < t->len && korb_str_ptr(t)[ti] == '<') { force_little = true; ti++; }
-            else if (ti < t->len && korb_str_ptr(t)[ti] == '>') { force_big = true; ti++; }
+            else if (ti < t->len && korb_str_ptr(t)[ti] == '<') { if (!first_mod) first_mod = '<'; force_little = true; ti++; }
+            else if (ti < t->len && korb_str_ptr(t)[ti] == '>') { if (!first_mod) first_mod = '>'; force_big = true; ti++; }
             else break;
         }
-        if ((force_little || force_big) && !strchr("sSiIlLqQjJ", d)) {   /* `<`/`>` only after integer types */
-            errtype = KORB_E_ARGUMENT; errmsg = "'<' allowed only after types sSiIlLqQjJ"; break;
+        if ((force_little || force_big) && !strchr("sSiIlLqQjJ", d)) {   /* `<`/`>` only after integer types (names the modifier written) */
+            errtype = KORB_E_ARGUMENT; snprintf(errbuf, sizeof errbuf, "'%c' allowed only after types sSiIlLqQjJ", first_mod); errmsg = errbuf; break;
         }
+        if (force_little && force_big) { errtype = KORB_E_RANGE; errmsg = "Can't use both '<' and '>'"; break; }
         /* 4.1: `x!` / `@!` take an alignment — a positive count or a directive
          * whose natural alignment is used.  Consumed here so the `!` check below
          * (which only knows the native-size meaning) does not see it. */
@@ -702,15 +703,16 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
             continue;
         }
         bool bang = false, force_little = false, force_big = false;   /* `!`/`_`=native size, `<`/`>`=endianness */
-        char bangch = '!';
+        char bangch = '!', first_mod = 0;
         for (;;) {
             if (ti < t->len && (korb_str_ptr(t)[ti] == '!' || korb_str_ptr(t)[ti] == '_')) { bang = true; bangch = korb_str_ptr(t)[ti]; ti++; }
-            else if (ti < t->len && korb_str_ptr(t)[ti] == '<') { force_little = true; ti++; }
-            else if (ti < t->len && korb_str_ptr(t)[ti] == '>') { force_big = true; ti++; }
+            else if (ti < t->len && korb_str_ptr(t)[ti] == '<') { if (!first_mod) first_mod = '<'; force_little = true; ti++; }
+            else if (ti < t->len && korb_str_ptr(t)[ti] == '>') { if (!first_mod) first_mod = '>'; force_big = true; ti++; }
             else break;
         }
         if ((force_little || force_big) && !strchr("sSiIlLqQjJ", d))
-            return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "'<' allowed only after types sSiIlLqQjJ");
+            return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "'%c' allowed only after types sSiIlLqQjJ", first_mod);
+        if (force_little && force_big) return korb_raise(c, slots + 3, KORB_E_RANGE, 0, "Can't use both '<' and '>'");
         long align = 0;                                  /* 4.1 `x!`/`@!` alignment (see korb_pack_align_of) */
         if (bang && bangch == '!' && (d == 'x' || d == '@')) {
             if (ti < t->len && korb_str_ptr(t)[ti] >= '0' && korb_str_ptr(t)[ti] <= '9') {

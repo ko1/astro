@@ -673,6 +673,23 @@ static RESULT korb_m_hash_default_set(CTX *c, korb_value *slots, korb_ref self, 
     ARO_STORE(c, h, (korb_value *)(uintptr_t)&h->default_proc, KORB_NIL);   /* default= clears any default_proc */
     return RESULT_OK(v);
 }
+/* a lambda default_proc must accept exactly 2 args (Hash.new(&l) and Hash#default_proc=) */
+RESULT korb_hash_dp_arity_check(CTX *c, korb_value *slots, const korb_value p) {
+    if (p != KORB_NIL && KORB_PROC_P(p) && VAL2PROC(p)->is_lambda) {
+        const KorbProc *const pp = VAL2PROC(p);
+        korb_sword_t n;
+        if (pp->iseq == NULL) n = -2;                        /* symbol/method proc */
+        else {
+            const NODE *const e = pp->iseq;
+            const bool var = (e->u.node_entry.opt_defaults != NULL) || (e->u.node_entry.rest_slot >= 0 || e->u.node_entry.rest_slot == -2);
+            const uint32_t reqc = var ? e->u.node_entry.req_cnt : e->u.node_entry.params_cnt;
+            n = var ? -((korb_sword_t)reqc + 1) : (korb_sword_t)reqc;
+        }
+        if (n != 2 && (n >= 0 || n < -3))                    /* fixed arity != 2, or needs >2 before a splat */
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "default_proc takes two arguments (2 for %ld)", (long)n);
+    }
+    return RESULT_OK(KORB_NIL);
+}
 /* Hash#initialize (private) — resets ONLY the default value / default_proc;
  * the storage is untouched, so a subclass may fill it before calling super. */
 static RESULT korb_m_hash_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
@@ -686,6 +703,7 @@ static RESULT korb_m_hash_initialize(CTX *c, korb_value *slots, korb_ref self, k
         slots[0] = KORB_REF_GET(self);                  /* park across korb_make_proc's alloc */
         dp = UNWRAP(korb_block_to_proc(c, slots + 1, block, def_env, cself));
         if (def_env != KORB_BLK_FWD && KORB_PROC_P(dp)) VAL2PROC(dp)->brk_orphan = 1;   /* runs after Hash.new returned: its break has no target (CRuby LocalJumpError) */
+        CHECK(korb_hash_dp_arity_check(c, slots + 1, dp));
         KorbHash *const h0 = VAL2HASH(slots[0]);
         ARO_STORE(c, h0, (korb_value *)(uintptr_t)&h0->default_val, KORB_NIL);
         ARO_STORE(c, h0, (korb_value *)(uintptr_t)&h0->default_proc, dp);
@@ -860,7 +878,7 @@ static RESULT korb_m_hash_default_proc_set(CTX *c, korb_value *slots, korb_ref s
     if (p != KORB_NIL && !KORB_PROC_P(p)) {                   /* coerce via #to_proc, else TypeError */
         const uint32_t to_proc = korb_intern_lit(c->vm, "to_proc", 7);
         if (!korb_responds_to_coerce_p(c, slots, &p, to_proc))
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Proc", korb_coerce_name(c, p));
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong default_proc type %s (expected Proc)", korb_coerce_name(c, p));
         slots[0] = p;
         RESULT pr = korb_send_impl(c, slots + 1, to_proc, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
@@ -868,19 +886,7 @@ static RESULT korb_m_hash_default_proc_set(CTX *c, korb_value *slots, korb_ref s
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Proc", korb_coerce_name(c, slots[0]));
         p = pr.value;
     }
-    if (p != KORB_NIL && VAL2PROC(p)->is_lambda) {           /* a lambda default_proc must accept exactly 2 args */
-        const KorbProc *const pp = VAL2PROC(p);
-        korb_sword_t n;
-        if (pp->iseq == NULL) n = -2;                        /* symbol/method proc */
-        else {
-            const NODE *const e = pp->iseq;
-            const bool var = (e->u.node_entry.opt_defaults != NULL) || (e->u.node_entry.rest_slot >= 0 || e->u.node_entry.rest_slot == -2);
-            const uint32_t reqc = var ? e->u.node_entry.req_cnt : e->u.node_entry.params_cnt;
-            n = var ? -((korb_sword_t)reqc + 1) : (korb_sword_t)reqc;
-        }
-        if (n != 2 && (n >= 0 || n < -3))                    /* fixed arity != 2, or needs >2 before a splat */
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "default_proc takes two arguments (2 for %ld)", (long)n);
-    }
+    CHECK(korb_hash_dp_arity_check(c, slots, p));
     KorbHash *const h = VAL2HASH(KORB_REF_GET(self));        /* re-read after the dispatch */
     ARO_STORE(c, h, (korb_value *)(uintptr_t)&h->default_proc, p);
     ARO_STORE(c, h, (korb_value *)(uintptr_t)&h->default_val, KORB_NIL);   /* setting a proc clears the static default */

@@ -2489,6 +2489,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                     slots[1] = UNWRAP(korb_make_proc(c, slots + 1, block, def_env, KORB_CSELF_VAL(captured_self), 0));
                     VAL2PROC(slots[1])->brk_orphan = 1;   /* runs after Hash.new returned: a break has no target */
                 }
+                CHECK(korb_hash_dp_arity_check(c, slots + 2, slots[1]));
                 ARO_STORE(c, VAL2HASH(slots[0]), (korb_value *)(uintptr_t)&VAL2HASH(slots[0])->default_proc, slots[1]);
             } else if (hargc >= 1) {
                 ARO_STORE(c, VAL2HASH(slots[0]), (korb_value *)(uintptr_t)&VAL2HASH(slots[0])->default_val, slots[-(korb_sword_t)argc]);
@@ -2752,6 +2753,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                     if (block != NULL) {
                         slots[2] = UNWRAP(korb_make_proc(c, slots + 2, block, def_env, KORB_CSELF_VAL(captured_self), 0));
                         VAL2PROC(slots[2])->brk_orphan = 1;   /* as Hash.new */
+                        CHECK(korb_hash_dp_arity_check(c, slots + 3, slots[2]));
                         ARO_STORE(c, VAL2HASH(slots[1]), (korb_value *)(uintptr_t)&VAL2HASH(slots[1])->default_proc, slots[2]);
                     } else {
                         ARO_STORE(c, VAL2HASH(slots[1]), (korb_value *)(uintptr_t)&VAL2HASH(slots[1])->default_val, slots[-(korb_sword_t)argc]);

@@ -7,8 +7,7 @@
 # (StringScanner semantics), realised through Regexp#match on the remaining
 # substring with an empty pre_match.
 class StringScanner
-  Version = "3.1.6"
-  Id = "$Id$"
+  Version = "3.1.9.dev"
   class Error < StandardError; end
 
   attr_reader :string
@@ -17,7 +16,11 @@ class StringScanner
   # a character offset, so @cpos mirrors it and is recomputed lazily (nil) after
   # an operation that can land mid-character.
   def initialize(string, _dup = false, fixed_anchor: false)
-    @string = string.to_str
+    unless String === string
+      raise TypeError, "no implicit conversion of #{string.nil? || string == true || string == false ? string.inspect : string.class} into String" unless string.respond_to?(:to_str)
+      string = string.to_str
+    end
+    @string = string
     @pos = 0
     @cpos = 0
     @prev = 0
@@ -168,7 +171,7 @@ class StringScanner
       pattern = pattern.to_str
     end
     unless pattern.is_a?(String)
-      raise TypeError, "wrong argument type #{pattern.class} (expected Regexp)"
+      raise TypeError, "no implicit conversion of #{pattern.nil? || pattern == true || pattern == false ? pattern.inspect : pattern.class} into String"
     end
     (@str_re_cache ||= {})[pattern] ||= Regexp.new(Regexp.escape(pattern))
   end
@@ -359,8 +362,6 @@ class StringScanner
     digits = case base
              when 10 then "[0-9]"
              when 16 then "(?:0[xX])?[0-9a-fA-F]"
-             when 8  then "(?:0[oO])?[0-7]"
-             when 2  then "(?:0[bB])?[01]"
              else raise ArgumentError, "Unsupported integer base: #{base}, expected 10 or 16"
              end
     s = scan(/[+-]?#{digits}+/) or return nil

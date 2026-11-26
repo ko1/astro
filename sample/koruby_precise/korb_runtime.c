@@ -968,9 +968,9 @@ static RESULT korb_m_rat_round(CTX *c, korb_value *slots, korb_ref self, korb_sl
             const korb_value hv = korb_hash_pairs(h)[2 * hx + 1];
             const char *nm = SYMBOL_P(hv) ? korb_sym_name(c->vm, SYM2ID(hv))
                            : (KORB_STRING_P(hv) ? korb_str_ptr(VAL2STR(hv)) : NULL);
-            if (nm && !strcmp(nm, "even")) mode = 4;
-            else if (nm && !strcmp(nm, "down")) mode = 5;
-            else if (nm && !strcmp(nm, "up")) mode = 3;
+            if (nm && !strcasecmp(nm, "even")) mode = 4;
+            else if (nm && !strcasecmp(nm, "down")) mode = 5;
+            else if (nm && !strcasecmp(nm, "up")) mode = 3;
             else if (hv != KORB_NIL) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid rounding mode: %s",
                                                        nm ? nm : korb_type_name(hv));   /* unknown half: mode */
         }
@@ -979,6 +979,7 @@ static RESULT korb_m_rat_round(CTX *c, korb_value *slots, korb_ref self, korb_sl
     korb_sword_t nd = 0;
     if (n >= 1 && FIXNUM_P(KORB_SLICE_GET(a, 0))) nd = FIX2LONG(KORB_SLICE_GET(a, 0));
     else if (n >= 1 && KORB_INTEGER_P(KORB_SLICE_GET(a, 0))) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");   /* 10**(a Bignum) */
+    else if (n >= 1) return korb_raise(c, slots, KORB_E_TYPE, 0, "not an integer");   /* a Float / String / nil digit count */
     return korb_rat_round_digits(c, slots, SELF_RAT->num, SELF_RAT->den, nd, mode);
 }
 /* truncate([ndigits]) — toward zero (mode 2). ndigits<=0 → Integer, >0 → Rational. */
@@ -13012,6 +13013,8 @@ korb_desc_inspect(CTX *c, korb_value v, char *buf, size_t sz)
 RESULT
 korb_raise_no_int(CTX *c, korb_value *slots, korb_value v)
 {
+    if (KORB_BIGNUM_P(v) && korb_big_over_long(v))   /* an Integer that is no long: NUM2LONG's RangeError, not a failed conversion */
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
     return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, v));
 }
 
@@ -24303,9 +24306,9 @@ static bool korb_rat_decimal(const char *restrict *const sp, const char *const e
     if (s < e && (*s == 'r' || *s == 'R')) s++;
     else if (s < e && (*s == 'e' || *s == 'E')) {
         s++;
-        bool neg = false;
-        if (s < e && (*s == '+' || *s == '-')) neg = *s++ == '-';
-        if (s >= e || !isdigit((unsigned char)*s)) return false;
+        bool neg = false, sgn = false;
+        if (s < e && (*s == '+' || *s == '-')) { neg = *s++ == '-'; sgn = true; }
+        if (s >= e ? !sgn : !isdigit((unsigned char)*s)) return false;   /* "1e+" at the end reads as 1 (CRuby); "1e" and "1e+x" do not */
         while (s < e && isdigit((unsigned char)*s)) {
             korb_exp10_digit(&x, *s - '0');
             s++;
