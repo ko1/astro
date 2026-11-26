@@ -615,7 +615,7 @@ static RESULT korb_m_range_take(CTX *c, korb_value *slots, korb_ref self, korb_s
     }
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
-        if (korb_range_endless_p(SELF_RANGE)) return korb_range_via_enum(c, slots, self, "take", a, NULL, NULL, NULL);
+        if (korb_range_endless_p(SELF_RANGE) || (KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend))) return korb_range_via_enum(c, slots, self, "take", a, NULL, NULL, NULL);
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_take(c, slots + 1, KORB_REF_AT(&slots[0]), a);
     }
@@ -836,7 +836,7 @@ static RESULT korb_m_range_each(CTX *c, korb_value *slots, korb_ref self, korb_s
             slots[0] = KORB_REF_GET(self);
             return korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "__each_endless_enum", 19), 0, 0, NULL, NULL, NULL);
         }
-        if (re0 != KORB_NIL && korb_range_endless_p(SELF_RANGE)) {   /* a Bignum bound: drive #each, sized by #size */
+        if (re0 != KORB_NIL && (korb_range_endless_p(SELF_RANGE) || (KORB_BIGNUM_P(rb0) && KORB_FLOAT_P(re0)))) {   /* a Bignum bound: drive #each, sized by #size */
             slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "each", 4));
             return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
         }
@@ -849,6 +849,16 @@ static RESULT korb_m_range_each(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (LIKELY(er.state == KORB_NORMAL) && !numeric_begin) VAL2ENUM(er.value)->size_unknown = 1;
         return er;
     }
+    if (UNLIKELY(KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend) && isfinite(korb_float_val(SELF_RANGE->rend)))) {
+        /* (2**70..2.0**71).each: iterate the equivalent Integer range (end floored; an integral end stays exclusive when asked) */
+        const double ed = korb_float_val(SELF_RANGE->rend);
+        const bool ex = SELF_RANGE->exclude_end && floor(ed) == ed;
+        slots[0] = SELF_RANGE->rbegin;
+        slots[1] = UNWRAP(korb_flt_toint(c, slots + 2, floor(ed), 0));
+        slots[1] = UNWRAP(korb_range_new(c, slots + 2, KORB_REF_AT(&slots[0]), slots[1], ex));
+        CHECK(korb_m_range_each(c, slots + 2, KORB_REF_AT(&slots[1]), a, block, def_env, captured_self));
+        return RESULT_OK(KORB_REF_GET(self));
+    }
     if (!FIXNUM_P(SELF_RANGE->rbegin) && !SYMBOL_P(SELF_RANGE->rbegin)) {
         slots[0] = UNWRAP(korb_range_strish(c, slots, self));
         if (slots[0] != KORB_NIL) {
@@ -856,7 +866,7 @@ static RESULT korb_m_range_each(CTX *c, korb_value *slots, korb_ref self, korb_s
             return RESULT_OK(KORB_REF_GET(self));
         }
     }
-    if (SELF_RANGE->rend == KORB_NIL && !FIXNUM_P(SELF_RANGE->rbegin)) {
+    if ((SELF_RANGE->rend == KORB_NIL || (KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend) && korb_float_val(SELF_RANGE->rend) == INFINITY)) && !FIXNUM_P(SELF_RANGE->rbegin)) {
         /* endless String/etc. range with a block: drive by #succ, re-reading the
          * current value from a rooted slot each round (succ allocates). */
         slots[0] = SELF_RANGE->rbegin;
@@ -963,6 +973,14 @@ static RESULT korb_m_range_to_a(CTX *c, korb_value *slots, korb_ref self, korb_s
         for (korb_sword_t i = lo; i < hi; i++) CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX(i)));
         return RESULT_OK(KORB_REF_GET(dst));
     }
+    if (UNLIKELY(KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend) && isfinite(korb_float_val(SELF_RANGE->rend)))) {
+        const double ed = korb_float_val(SELF_RANGE->rend);   /* the equivalent Integer range (end floored) */
+        const bool ex = SELF_RANGE->exclude_end && floor(ed) == ed;
+        slots[0] = SELF_RANGE->rbegin;
+        slots[1] = UNWRAP(korb_flt_toint(c, slots + 2, floor(ed), 0));
+        slots[1] = UNWRAP(korb_range_new(c, slots + 2, KORB_REF_AT(&slots[0]), slots[1], ex));
+        return korb_m_range_to_a(c, slots + 2, KORB_REF_AT(&slots[1]), a);
+    }
     if (KORB_INTEGER_P(SELF_RANGE->rbegin) && KORB_INTEGER_P(SELF_RANGE->rend)) {   /* a Bignum end: widen as it goes */
         slots[0] = SELF_RANGE->rbegin;
         return korb_int_iter_wide_x(c, slots + 1, KORB_REF_AT(&slots[0]), SELF_RANGE->rend, NULL, NULL, NULL,
@@ -978,6 +996,7 @@ static RESULT korb_m_range_to_a(CTX *c, korb_value *slots, korb_ref self, korb_s
             for (uint32_t ch = b0; ch < end_ch; ch++) {
                 const char cc = (char)ch;
                 slots[1] = UNWRAP(korb_str_new(c, slots + 1, &cc, 1));
+                KORB_STR_ENC_SET(slots[1], KORB_STR_ENC(SELF_RANGE->rbegin));   /* the bound's encoding ("a".b.."c".b is BINARY) */
                 CHECK(korb_ary_push_val(c, slots + 2, out, slots[1]));
             }
             return RESULT_OK(KORB_REF_GET(out));
@@ -2130,9 +2149,10 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
     }
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* non-int (e.g. String) range → stride over to_a */
-        if (st > 0) {                                    /* (backward string stepping not supported here) */
+        {                                                /* a negative step yields just the first element, if any (CRuby) */
+            const uint32_t stride = st > 0 ? (uint32_t)st : UINT32_MAX;
             slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
-            for (uint32_t i = 0; i < VAL2ARY(slots[0])->len; i += (uint32_t)st) {
+            for (uint32_t i = 0; i < VAL2ARY(slots[0])->len; i = i > UINT32_MAX - stride ? UINT32_MAX : i + stride) {
                 korb_value ev = korb_ary_ptr(VAL2ARY(slots[0]))[i];
                 RESULT r = korb_block_yield(c, slots + 1, block, def_env, &ev, 1, captured_self);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;

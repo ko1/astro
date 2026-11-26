@@ -9919,3 +9919,8 @@ saruby の t/hand（~/ruby/rubyharness）の WHOLE_CRASH 3 件（string / array 
 - 見送り: `h.find(&->(a, b, c) {})`（CRuby は通る）、`->(kv, x = 5)` の任意引数つき lambda（組を展開してしまう）、rb_config の DLEXT = "kompat.so" と TOPDIR = nil（koruby の設計、変えない）。
 - 親の監査 (4ebb76d00) の 3 件: `Random.random_number(1..0)`（空の Range）は 0 以下と同じく Float、数でも Range でもない引数は ArgumentError「invalid argument - a」。StringScanner の encoding 不一致の文言は BINARY を「BINARY (ASCII-8BIT)」と書く（String#+ などは元から同じ）。他に見つけた差（未対応）: `"é".index("é".encode("ISO-8859-1"))` / `"é" =~` の文言、`"é".chomp(b)` 系の encoding 検査。
 - sub / gsub / sub! / gsub! の String パターン: encoding が合わなければ（ASCII だけの binary は通る）「incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)」（rb_enc_check）。以前は値が黙って違った（`"é".gsub("\xff".b, "x")` が通る）。冷たい経路（encoding が違うときだけ）。prepend / delete_prefix / delete_suffix も同様。
+
+## t/cov の残り 5 回目 (2026-11-26、gate147 待ち)
+
+- Range: `("a".."e").step(-1)` は先頭 1 個だけ（CRuby）。`("a".b.."e".b).to_a` の要素は始端の encoding（BINARY / US-ASCII）。Bignum begin + Float end（`(2**70..2.0**71)` の each / to_a / first、`..Float::INFINITY` の first）は end を floor した Integer の範囲として扱う。gen/range.rb は CRuby と全行一致。
+- 未対応で残す: UTF-16 の `lines("")`（paragraph 判定が byte 単位）、StringIO#dup の pos 共有（内部状態の共有が要る）。
