@@ -1510,8 +1510,19 @@ static RESULT korb_hash_minmax_by(CTX *c, korb_value *slots, korb_ref self, NODE
     }
     return RESULT_OK(slots[0]);
 }
-static RESULT korb_m_hash_min_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { (void)a; return korb_hash_minmax_by(c, slots, self, block, def_env, cself, -1); }
-static RESULT korb_m_hash_max_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { (void)a; return korb_hash_minmax_by(c, slots, self, block, def_env, cself,  1); }
+/* min_by(n) / max_by(n): the pairs as an Array, then Array's n-extreme (the Enumerable form) */
+static RESULT korb_hash_by_n(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, const bool want_max) {
+    slots[0] = UNWRAP(korb_m_hash_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+    return (want_max ? korb_m_ary_max_by : korb_m_ary_min_by)(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
+}
+static RESULT korb_m_hash_min_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    if (UNLIKELY(KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL && block != NULL)) return korb_hash_by_n(c, slots, self, a, block, def_env, cself, false);
+    return korb_hash_minmax_by(c, slots, self, block, def_env, cself, -1);
+}
+static RESULT korb_m_hash_max_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    if (UNLIKELY(KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL && block != NULL)) return korb_hash_by_n(c, slots, self, a, block, def_env, cself, true);
+    return korb_hash_minmax_by(c, slots, self, block, def_env, cself, 1);
+}
 static RESULT korb_m_hash_minmax_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     (void)a;
     slots[0] = UNWRAP(korb_hash_minmax_by(c, slots, self, block, def_env, cself, -1));      /* min pair */

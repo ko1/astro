@@ -465,7 +465,7 @@ class IO
         raise TypeError, "wrong argument type #{set.class} (expected Array)" unless set.is_a?(Array)
         set.map { |o|
           next [o, o] if o.is_a?(IO)
-          raise TypeError, "can't convert #{o.class} into IO" unless o.respond_to?(:to_io)
+          raise TypeError, "no implicit conversion of #{o.class} into IO" unless o.respond_to?(:to_io)
           io = o.to_io
           raise TypeError, "can't convert #{o.class} into IO (#{o.class}#to_io gives #{io.class})" unless io.is_a?(IO)
           [o, io]

@@ -488,7 +488,21 @@ class BigDecimal < Numeric
     end
     r
   end
-  alias power **
+  # power(n, prec): like ** but rounded to prec significant digits (0 = the default); a fractional exponent is exp(n * log(self))
+  def power(n, prec = nil)
+    return self ** n if prec.nil?
+    raise ArgumentError, "Negative precision for power" if prec.is_a?(Integer) && prec < 0
+    prec = __prec_arg(prec)
+    return self ** n if nan? || !finite?
+    nb = n.is_a?(BigDecimal) ? n : BigDecimal(n.to_s)
+    if nb == nb.to_i
+      r = self ** nb.to_i
+      return prec.zero? ? r : r.__round_sig(prec)
+    end
+    require "bigdecimal/math"
+    digits = prec.zero? ? 32 : prec
+    BigMath.exp(BigMath.log(self, digits + 4) * nb, digits + 4).__round_sig(digits)
+  end
 
   def sqrt(prec)
     prec = __prec_arg(prec)

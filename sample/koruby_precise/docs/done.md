@@ -9846,3 +9846,13 @@ saruby の t/hand（~/ruby/rubyharness）の WHOLE_CRASH 3 件（string / array 
 - 試験: t/hand/misc_arg_errors_1126.rb（~/ruby/rubyharness）。CRuby master と一致（plain・STRESS 64 / 7・MAJOR_EVERY=1）。
 - t/cov の結果（master 基準の差の行数、前 → 後）: math_log 6 → 0、pack_base64 4 → 0、rational_ops 8 → 0、string_gsub_lines 4 → 0、numeric_round_coerce 10 → 2、strscan_misc 12 → 4。
 
+## t/cov の差の 2 回目と、基準 CRuby を 4282b7110c に上げた影響 (2026-11-26)
+
+- BigDecimal#power(n, prec): prec 桁に丸める、小数の指数は exp(n·log(self))（BigMath）、負の prec は ArgumentError "Negative precision for power"。
+- Hash / Range の min_by(n) / max_by(n)（引数 0 個の登録で ArgumentError だった）。
+- IO: `IO.select([obj])` の文言（"no implicit conversion of X into IO"）、EAGAINWaitReadable / Writable の文言に " - read would block" / " - write would block"、write_nonblock の EPIPE から "@ write - " を外す。
+- StringIO: pread（新規）、seek / pos= の Errno::EINVAL の文言（"Invalid argument" 単体、whence は "invalid whence"）、失敗した seek は位置を動かさない。
+- Marshal.load: Regexp の user class は Regexp のサブクラスだけ（master の 20937c9b8e。Regexp.clone は "dump format error (user class)"、String / Array / Hash の clone は通る）。
+- 基準 CRuby を 89f7ea9a17 から 4282b7110c に上げた参照のみの gate135: 失敗行の変化は +19（marshal_clone_enc_1021、上の Marshal の変更）と -1（io_enc_options_1123i の 30 行目、EUC-JP の gets(limit) が koruby と同じ分け方に変わった）の 2 ファイルだけ。77 commit 分の差のうち t/hand に効いたのはこれだけ。
+- 試験: t/hand/cov_misc_round2_1126.rb（~/ruby/rubyharness）。CRuby master と一致（plain・STRESS 64 / 7・MAJOR_EVERY=1）。
+

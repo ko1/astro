@@ -119,7 +119,7 @@ class StringIO
   def pos;    @__pos; end
   def pos=(n)
     n = __to_int(n)
-    raise Errno::EINVAL, "Invalid argument" if n < 0
+    raise Errno::EINVAL if n < 0
     @__pos = n
   end
   alias tell pos
@@ -225,13 +225,14 @@ class StringIO
     raise IOError, "closed stream" if closed?
     amount = __to_int(amount)
     whence = __to_int(whence)
-    raise Errno::EINVAL, "Invalid argument" unless (0..2).cover?(whence)
-    case whence
-    when 1 then @__pos += amount
-    when 2 then @__pos = @__buf.bytesize + amount
-    else        @__pos = amount
-    end
-    raise Errno::EINVAL, "Invalid argument" if @__pos < 0
+    raise Errno::EINVAL, "invalid whence" unless (0..2).cover?(whence)
+    np = case whence
+         when 1 then @__pos + amount
+         when 2 then @__buf.bytesize + amount
+         else        amount
+         end
+    raise Errno::EINVAL if np < 0                 # a failed seek leaves the position
+    @__pos = np
     0
   end
 
@@ -388,6 +389,22 @@ class StringIO
   end
 
   # ---- reading --------------------------------------------------------------
+  # pread(maxlen, offset, outbuf = nil): read at offset without moving the position (binary)
+  def pread(maxlen, offset, outbuf = nil)
+    __check_readable
+    maxlen = __to_int(maxlen)
+    offset = __to_int(offset)
+    outbuf = __to_str(outbuf) unless outbuf.nil?
+    raise ArgumentError, "negative string size (or size too big): #{maxlen}" if maxlen < 0
+    raise Errno::EINVAL, "pread: Invalid offset argument: #{offset}" if offset < 0
+    if maxlen == 0
+      return outbuf ? outbuf.replace("") : +""
+    end
+    raise EOFError, "end of file reached" if offset >= @__buf.bytesize
+    chunk = @__buf.byteslice(offset, maxlen).b
+    outbuf ? outbuf.replace(chunk) : chunk
+  end
+
   def read(length = nil, outbuf = nil)
     __check_readable
     length = __to_int(length) unless length.nil?

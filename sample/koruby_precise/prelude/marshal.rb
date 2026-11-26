@@ -804,7 +804,8 @@ module Marshal
            when Hash   then Hash
            when Regexp then Regexp
            end
-    raise ArgumentError, "dump format error (user class)" if base.nil? || !(cls <= base || __builtin_base(cls) == base)
+    # master (20937c9b8e) refuses a Regexp user class that is no Regexp subclass (a Regexp.clone); String / Array / Hash clones still load
+    raise ArgumentError, "dump format error (user class)" if base.nil? || !(cls <= base || (base != Regexp && __builtin_base(cls) == base))
   end
 
   # #cause has no setter — Kernel#raise's cause: keyword is the only builder, so

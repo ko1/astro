@@ -19636,8 +19636,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_HASH, "delete_if", korb_m_hash_delete_if__it, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "one?", korb_m_hash_one__it, -1);
     korb_def_cmethod_blk(c, KORB_C_HASH, "sort_by", korb_m_hash_sort_by__it, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "min_by", korb_m_hash_min_by__it, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "max_by", korb_m_hash_max_by__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "min_by", korb_m_hash_min_by__it, -1);   /* -1: optional count arg */
+    korb_def_cmethod_blk(c, KORB_C_HASH, "max_by", korb_m_hash_max_by__it, -1);
     korb_def_cmethod_blk(c, KORB_C_HASH, "minmax_by", korb_m_hash_minmax_by__it, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "filter_map", korb_m_hash_filter_map__it, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "partition", korb_m_hash_partition__it, 0);
@@ -19698,8 +19698,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_RANGE, "reverse_each", korb_m_range_reverse_each, 0);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "each_slice", korb_m_range_each_slice, 1);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "bsearch", korb_m_range_bsearch, 0);
-    korb_def_cmethod_blk(c, KORB_C_RANGE, "min_by", korb_m_range_min_by, 0);
-    korb_def_cmethod_blk(c, KORB_C_RANGE, "max_by", korb_m_range_max_by, 0);
+    korb_def_cmethod_blk(c, KORB_C_RANGE, "min_by", korb_m_range_min_by, -1);
+    korb_def_cmethod_blk(c, KORB_C_RANGE, "max_by", korb_m_range_max_by, -1);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "minmax_by", korb_m_range_minmax_by, 0);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "partition", korb_m_range_partition, 0);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "flat_map", korb_m_range_flat_map, 0);

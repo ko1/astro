@@ -3428,7 +3428,7 @@ static RESULT korb_io_raise_wait(CTX *c, korb_value *slots, bool readable) {
     if (!KORB_CLASS_P(cls)) cls = korb_const_get(c->vm, sym);   /* flat namespace fallback */
     if (!KORB_CLASS_P(cls)) return korb_raise_errno(c, slots, EAGAIN, readable ? "read" : "write", "");
     slots[0] = cls;
-    RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "Resource temporarily unavailable");
+    RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, readable ? "Resource temporarily unavailable - read would block" : "Resource temporarily unavailable - write would block");
     if (KORB_CLASS_P(slots[0]) && KORB_EXC_P(r.value))
         korb_exc_class_set(c, VAL2EXC(r.value), slots[0]);
     return r;
@@ -3550,7 +3550,7 @@ static RESULT korb_m_io_write_nonblock(CTX *c, korb_value *slots, korb_ref self,
         if (korb_io_would_block(errno))
             return exc ? korb_io_raise_wait(c, slots + 1, false)
                        : RESULT_OK(ID2SYM(korb_intern_lit(c->vm, "wait_writable", 13)));
-        return korb_raise_errno(c, slots + 1, errno, "write", "");
+        return korb_raise_errno(c, slots + 1, errno, NULL, NULL);
     }
     return RESULT_OK(LONG2FIX((korb_sword_t)w));
 }
