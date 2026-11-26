@@ -1276,8 +1276,11 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
         if (UNLIKELY(KORB_SLICE_LEN(a) == 2))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Range)",
                               korb_type_name(KORB_SLICE_GET(a, 0)));
-        if (UNLIKELY(KORB_SLICE_LEN(a) < 3 || !korb_to_index(KORB_SLICE_GET(a, 0), &start) || !korb_to_index(KORB_SLICE_GET(a, 1), &dellen)))
+        if (UNLIKELY(KORB_SLICE_LEN(a) < 3 || !korb_to_index(KORB_SLICE_GET(a, 0), &start) || !korb_to_index(KORB_SLICE_GET(a, 1), &dellen))) {
+            for (uint32_t k = 0; k < 2 && KORB_SLICE_LEN(a) >= 3; k++)
+                if (KORB_BIGNUM_P(KORB_SLICE_GET(a, k)) && korb_big_over_long(KORB_SLICE_GET(a, k))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+        }
         start_arg = start;
         if (start < 0) start += bn;
         repl = KORB_SLICE_GET(a, 2); repl_pos = 2;
@@ -1384,9 +1387,12 @@ static RESULT korb_m_str_getbyte(CTX *c, korb_value *slots, korb_ref self, korb_
     (void)c;(void)slots;
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
     korb_sword_t i;
-    if (!korb_to_index(KORB_SLICE_GET(a, 0), &i)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
+    if (!korb_to_index(KORB_SLICE_GET(a, 0), &i)) {
+        if (KORB_BIGNUM_P(KORB_SLICE_GET(a, 0)) && korb_big_over_long(KORB_SLICE_GET(a, 0))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+        return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
+    }
     if (i < 0) i += s->len;
-    if (i < 0 || (uint32_t)i >= s->len) return RESULT_OK(KORB_NIL);
+    if (i < 0 || (uintptr_t)i >= (uintptr_t)s->len) return RESULT_OK(KORB_NIL);   /* not (uint32_t)i: 2**32 read as 0, 2**62 went past the buffer */
     return RESULT_OK(LONG2FIX((unsigned char)korb_str_ptr(s)[i]));
 }
 static RESULT korb_m_str_setbyte(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -1395,6 +1401,7 @@ static RESULT korb_m_str_setbyte(CTX *c, korb_value *slots, korb_ref self, korb_
     korb_sword_t i, b;                                          /* index/value coerce via #to_int (Float truncates) */
     slots[0] = KORB_REF_GET(self);                         /* root self across the coercion dispatches */
     if (UNLIKELY(!korb_to_index(iv, &i))) {
+        if (KORB_BIGNUM_P(iv) && korb_big_over_long(iv)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
         RESULT cr = korb_coerce_to_int(c, slots + 1, &iv);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         if (cr.value == KORB_FALSE || !korb_to_index(iv, &i)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
@@ -1412,7 +1419,7 @@ static RESULT korb_m_str_setbyte(CTX *c, korb_value *slots, korb_ref self, korb_
     self = KORB_REF_AT(&slots[0]);                         /* re-root after possible GC */
     KorbString *s = VAL2STR(KORB_REF_GET(self));
     korb_sword_t idx = i; if (idx < 0) idx += s->len;
-    if (UNLIKELY(idx < 0 || (uint32_t)idx >= s->len)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld out of string", (long)i);
+    if (UNLIKELY(idx < 0 || (uintptr_t)idx >= (uintptr_t)s->len)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld out of string", (long)i);
     korb_str_ptr_w(s)[idx] = (char)(b & 0xFF);
     return RESULT_OK(KORB_SLICE_GET(a, 1));                /* returns the original value argument */
 }
@@ -1826,7 +1833,10 @@ static RESULT korb_m_str_byteindex(CTX *c, korb_value *slots, korb_ref self, kor
         if (UNLIKELY(!korb_to_index(ov, &start))) {
             RESULT cr = korb_coerce_to_int(c, slots + 1, &ov);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(ov, &start)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 1));
+            if (!korb_to_index(ov, &start)) {
+                if (KORB_BIGNUM_P(ov) && korb_big_over_long(ov)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+                return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 1));
+            }
         }
         const korb_sword_t slen = (korb_sword_t)VAL2STR(KORB_REF_GET(self))->len;
         if (start < 0) start += slen;

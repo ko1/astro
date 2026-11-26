@@ -212,7 +212,8 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value *slots, korb_ref self, korb_s
             return korb_raise(c, slots, KORB_E_TYPE, 0, "step requires numeric arguments");
     } else {
         if (UNLIKELY(!FIXNUM_P(beginv) || !FIXNUM_P(stepv) || (!endless && !FIXNUM_P(limv)))) {
-            if (korb_aseq_generic_p(beginv) || korb_aseq_generic_p(stepv) || korb_aseq_generic_p(limv))
+            if (korb_aseq_generic_p(beginv) || korb_aseq_generic_p(stepv) || korb_aseq_generic_p(limv)
+                || KORB_BIGNUM_P(beginv) || KORB_BIGNUM_P(stepv) || KORB_BIGNUM_P(limv))   /* an Integer past a Fixnum: begin + i*step in Ruby */
                 return korb_aseq_generic(c, slots, self, "__generic_first", want_n ? 1 : 0, want_n ? LONG2FIX(n) : KORB_NIL);
             return korb_raise(c, slots, KORB_E_TYPE, 0, "step requires numeric arguments");
         }
@@ -240,6 +241,13 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value *slots, korb_ref self, korb_s
     return RESULT_OK(KORB_REF_GET(dst));
 }
 static RESULT korb_m_aseq_last(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    {   /* an all-Integer sequence: CRuby's closed form (no walk: (1..2**62).step(2).last is instant) */
+        korb_value b0, l0, s0; bool e0;
+        korb_aseq_params(VAL2ASEQ(KORB_REF_GET(self)), &b0, &l0, &s0, &e0);
+        if (UNLIKELY(l0 == KORB_NIL)) return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the last element of endless arithmetic sequence");
+        if (KORB_INTEGER_P(b0) && KORB_INTEGER_P(l0) && KORB_INTEGER_P(s0) && s0 != LONG2FIX(0))
+            return korb_aseq_generic(c, slots, self, "__int_last", KORB_SLICE_LEN(a) >= 1 ? 1 : 0, KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_NIL);
+    }
     slots[0] = UNWRAP(korb_aseq_to_array(c, slots, self));
     if (KORB_SLICE_LEN(a) >= 1) {                      /* last(n): an Array, as Array#last(n) */
         slots[1] = KORB_SLICE_GET(a, 0);

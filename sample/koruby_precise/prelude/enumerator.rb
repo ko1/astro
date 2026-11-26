@@ -997,6 +997,27 @@ class Enumerator::ArithmeticSequence
     end
     out
   end
+  # last / last(n) of an all-Integer sequence, as CRuby's arith_seq_last (no walk; Bignum begin / end / step ok)
+  private def __int_last(*args)
+    b = self.begin; e = self.end; s = self.step
+    len_1 = (e - b).div(s)
+    return(args.empty? ? nil : []) if len_1 < 0
+    last = b + s * len_1
+    adjusted = exclude_end? && last == e
+    last -= s if adjusted
+    return last if args.empty?
+    len = adjusted ? len_1 : len_1 + 1
+    nv = args[0]
+    nv = Integer === nv ? nv : nv.to_int
+    nv = len if nv > len
+    raise ArgumentError, "negative array size" if nv < 0
+    raise ArgumentError, "array size too big" if nv > (1 << 60) - 1
+    raise NoMemoryError, "failed to allocate memory" if nv > 0x7fffffff
+    ary = []
+    b = last - s * nv
+    nv.times { b += s; ary << b }
+    ary
+  end
   def __generic_size
     b, e, s = __generic_parts
     return Float::INFINITY if e.nil?

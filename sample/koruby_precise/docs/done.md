@@ -9814,3 +9814,20 @@ CRuby は lep_svar_in_env_p で、`ec->root_lep == lep`（スレッド / fiber �
 - 試験: t/hand/flipflop_thread_1125.rb（test_shared_thread の形、別メソッドの proc は共有のまま、スレッド内の flip-flop、トップレベル proc、スレッド交互、Fiber 3 種、スレッド内 fiber、多数スレッド + GC）。CRuby master と一致（plain・STRESS 64/7・MAJOR_EVERY=1）。test_flip の test_shared_thread が通る（残りは harness の EnvUtil が無い 1 件）。
 - 限界: 外側の変数を 1 つも捕まえない起動 block は home を見つけられない（todo）。
 
+
+
+## long の端の引数で koruby が落ちる・止まらない件と「出力 0 行」の 4 本 (2026-11-26)
+
+saruby の t/hand（~/ruby/rubyharness）の WHOLE_CRASH 3 件（string / array / misc_overflow_1125o）と TIMEOUT の arith_seq_big_1125o を直した。いずれも CRuby master と比べ、境界は CRuby の挙動（確保できない大きさは例外の種類だけ合わせる）に合わせた。
+
+- String#getbyte / setbyte の `(uint32_t)i >= len`: 2**32 が 0 として読まれ、2**62 で SEGV。幅広い比較に直し、Bignum の添字は RangeError。Array の `fetch` / `[]` / `at` / `slice` / `dig` / `values_at` / struct の `values_at` も同じ切り捨てだったので直した（`[1,2,3][2**62]` が 1 を返していた）。bytesplice / byteindex の Bignum 添字は RangeError。
+- Array#insert の巨大 index: `(uint32_t)idx` で wrap して nil を詰め続けた。INT32_MAX 超は IndexError（"index N too big"）、負の方の文言は "; minimum: -N" 付き。
+- `a[-1, 2**63-1]`（SEGV）・`a[i, l] = v`・slice! の start + len の桁あふれ。
+- pack("@") / unpack の巨大な個数: pack は '@' も `x` / `a` と同じ上限に。unpack は個数が ARY_MAX_SIZE 以上で " size too big"、確保できない大きさは NoMemoryError（CRuby の rb_ary_modify_expand と同じ境界）。
+- 整数の等差数列の last / last(n)（Bignum の端も）を CRuby の式（arith_seq_last）で出す。(1..2**62).step(2).last が歩いて止まらなかった。first も Bignum で TypeError だったのを直した。endless は RangeError。
+- Rational#round / floor / ceil / truncate の巨大な桁: 10**n の計算で SIGFPE。Integer#** と同じ上限で ArgumentError "exponent is too large"。
+- first / take / min(n) / max(n) の個数で配列を先に確保する形（Range・Array）: CRuby は ArgumentError "array size too big"（Array#min/max は "too big size"）か NoMemoryError。巨大な範囲を歩いていた。
+- 「出力 0 行」だった 4 本: range_include_to_int（Range#include? は to_int を持つ端を cover? で判定）、cycle_lazy_size（Array#cycle(n) はブロック無しなら個数を変換しない）、bigdecimal_arith、io_console_notty（走り切るようにしただけ、残りは todo）。
+- harness: rubyharness の run_specs.rb が、CRuby と同じ終了コード・同じ出力で signal 死するテスト（p_flush_sigpipe_1125w）を crash と数えていた。
+- 試験: t/hand/huge_index_count_1126.rb（~/ruby/rubyharness）。CRuby master と一致（plain・STRESS 64・MAJOR_EVERY=1）。
+

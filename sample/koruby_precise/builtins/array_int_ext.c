@@ -111,7 +111,7 @@ static RESULT korb_m_ary_fetch(CTX *c, korb_value *slots, korb_ref self, korb_sl
     const KorbArray *ary = VAL2ARY(KORB_REF_GET(self));  /* re-read after possible dispatch */
     korb_sword_t orig = i;
     if (i < 0) i += ary->len;
-    if (i >= 0 && (uint32_t)i < ary->len) return RESULT_OK(korb_ary_ptr(ary)[i]);
+    if (i >= 0 && (uintptr_t)i < (uintptr_t)ary->len) return RESULT_OK(korb_ary_ptr(ary)[i]);   /* not (uint32_t)i: 2**32 read as 0 */
     if (block != NULL)                                    /* out of range: block yields the ORIGINAL arg (wins over a default) */
         return korb_block_yield(c, slots + 2, block, def_env, &slots[0], 1, cself);
     if (have_default) return RESULT_OK(slots[1]);
@@ -156,7 +156,7 @@ static RESULT korb_m_ary_dig(CTX *c, korb_value *slots, korb_ref self, korb_slic
             if (UNLIKELY(!korb_to_index(key, &i))) return korb_raise_no_int(c, slots, key);
             KorbArray *ar = VAL2ARY(cur);
             if (i < 0) i += ar->len;
-            cur = (i < 0 || (uint32_t)i >= ar->len) ? KORB_NIL : korb_ary_ptr(ar)[i];
+            cur = (i < 0 || (uintptr_t)i >= (uintptr_t)ar->len) ? KORB_NIL : korb_ary_ptr(ar)[i];
         } else if (KORB_HASH_P(cur)) {
             int32_t idx = korb_hash_find(VAL2HASH(cur), key);
             cur = idx < 0 ? KORB_NIL : korb_hash_pairs(VAL2HASH(cur))[2 * idx + 1];
@@ -431,7 +431,7 @@ static RESULT korb_m_ary_values_at(CTX *c, korb_value *slots, korb_ref self, kor
         const KorbArray *ary = VAL2ARY(KORB_REF_GET(self));   /* re-read after possible dispatch */
         korb_value e = KORB_NIL;
         if (i < 0) i += ary->len;
-        if (i >= 0 && (uint32_t)i < ary->len) e = korb_ary_ptr(ary)[i];
+        if (i >= 0 && (uintptr_t)i < (uintptr_t)ary->len) e = korb_ary_ptr(ary)[i];
         CHECK(korb_ary_push_val(c, slots + 1, dst, e));
     }
     return RESULT_OK(KORB_REF_GET(dst));
@@ -571,7 +571,7 @@ static RESULT korb_m_hash_dig(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 else cur = hc->default_val;
             }
         }
-        else if (KORB_ARRAY_P(cur)) { korb_sword_t i; if (UNLIKELY(!korb_to_index(key, &i))) return korb_raise_no_int(c, slots, key); KorbArray *ar = VAL2ARY(cur); if (i < 0) i += ar->len; cur = (i < 0 || (uint32_t)i >= ar->len) ? KORB_NIL : korb_ary_ptr(ar)[i]; }
+        else if (KORB_ARRAY_P(cur)) { korb_sword_t i; if (UNLIKELY(!korb_to_index(key, &i))) return korb_raise_no_int(c, slots, key); KorbArray *ar = VAL2ARY(cur); if (i < 0) i += ar->len; cur = (i < 0 || (uintptr_t)i >= (uintptr_t)ar->len) ? KORB_NIL : korb_ary_ptr(ar)[i]; }
         else return korb_dig_dispatch(c, slots, cur, a, k);   /* user object → cur.dig(rest...), else TypeError */
     }
     return RESULT_OK(cur);

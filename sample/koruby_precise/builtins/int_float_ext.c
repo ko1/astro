@@ -153,7 +153,8 @@ static RESULT korb_m_ary_insert(CTX *c, korb_value *slots, korb_ref self, korb_s
     korb_sword_t orig = idx;
     uint32_t oldlen = VAL2ARY(KORB_REF_GET(self))->len;
     if (idx < 0) idx += (korb_sword_t)oldlen + 1;
-    if (UNLIKELY(idx < 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too small for array", (long)orig);
+    if (UNLIKELY(idx < 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too small for array; minimum: -%ld", (long)orig, (long)oldlen + 1);
+    if (UNLIKELY(idx >= (korb_sword_t)INT32_MAX - (korb_sword_t)k)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too big", (long)idx);   /* koruby's array length is 32-bit (as Array#[]=); (uint32_t)idx wrapped and nil-filled forever */
     uint32_t at = (uint32_t)idx;
     uint32_t pad = at > oldlen ? at - oldlen : 0;
     CHECK(korb_ary_ensure(c, slots, self, pad + k));

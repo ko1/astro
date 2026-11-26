@@ -822,6 +822,7 @@ static RESULT korb_rat_dig(CTX *c, korb_value *slots, korb_ref self, korb_slice 
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
         slots[0] = KORB_SLICE_GET(a, 0);
         CHECK(korb_coerce_to_int_pub(c, slots + 1, &slots[0]));
+        if (KORB_BIGNUM_P(slots[0])) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");   /* 10**(a Bignum) */
         if (!FIXNUM_P(slots[0]))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
                               korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
@@ -930,6 +931,8 @@ static RESULT korb_rat_round_digits(CTX *c, korb_value *slots, korb_value num0, 
     if (nd == 0) return korb_rat_intdiv(c, slots, num0, den0, mode);
     slots[0] = num0;
     slots[1] = den0;                                      /* root across allocs */
+    if (UNLIKELY((nd > 0 ? nd : -nd) > (korb_sword_t)(1073741824 / 4)))   /* 10^|nd| past 2^30 bits (as Integer#**): the pow itself overflowed (SIGFPE) */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");
     {
         korb_mp_t p; korb_mp_init(p); korb_mp_ui_pow_ui(p, 10, (unsigned long)(nd > 0 ? nd : -nd));   /* 10^|nd| */
         RESULT pr = korb_big_from_mpz(c, slots + 2, p); korb_mp_clear(p);
@@ -975,6 +978,7 @@ static RESULT korb_m_rat_round(CTX *c, korb_value *slots, korb_ref self, korb_sl
     }
     korb_sword_t nd = 0;
     if (n >= 1 && FIXNUM_P(KORB_SLICE_GET(a, 0))) nd = FIX2LONG(KORB_SLICE_GET(a, 0));
+    else if (n >= 1 && KORB_INTEGER_P(KORB_SLICE_GET(a, 0))) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");   /* 10**(a Bignum) */
     return korb_rat_round_digits(c, slots, SELF_RAT->num, SELF_RAT->den, nd, mode);
 }
 /* truncate([ndigits]) — toward zero (mode 2). ndigits<=0 → Integer, >0 → Rational. */
@@ -984,7 +988,8 @@ static RESULT korb_m_rat_truncate(CTX *c, korb_value *slots, korb_ref self, korb
         const korb_value p = KORB_SLICE_GET(a, 0);
         if (FIXNUM_P(p)) nd = FIX2LONG(p);
         else if (UNLIKELY(!KORB_INTEGER_P(p)))       /* non-Integer precision → TypeError (no #to_int coercion) */
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "not an integer");   /* Bignum precision keeps nd=0 (untested) */
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "not an integer");
+        else return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");   /* 10**(a Bignum) */
     }
     return korb_rat_round_digits(c, slots, SELF_RAT->num, SELF_RAT->den, nd, 2);
 }
@@ -5211,7 +5216,7 @@ static RESULT korb_m_struct_values_at(CTX *c, korb_value *slots, korb_ref self, 
                 return korb_raise(c, slots + 5, KORB_E_RANGE, 0, "%s out of range", KORB_STRING_P(slots[4]) ? (const char *)korb_str_ptr(VAL2STR(slots[4])) : "range");
             }
             for (korb_sword_t i = b; i <= last; i++)
-                CHECK(korb_ary_push_val(c, slots + 3, dst, (i >= 0 && (uint32_t)i < n) ? korb_ary_ptr(VAL2ARY(KORB_REF_GET(vals)))[i] : KORB_NIL));
+                CHECK(korb_ary_push_val(c, slots + 3, dst, (i >= 0 && (uintptr_t)i < (uintptr_t)n) ? korb_ary_ptr(VAL2ARY(KORB_REF_GET(vals)))[i] : KORB_NIL));
             continue;
         }
         korb_sword_t idx;
@@ -5219,7 +5224,7 @@ static RESULT korb_m_struct_values_at(CTX *c, korb_value *slots, korb_ref self, 
             return korb_raise_no_int(c, slots + 3, av);
         const korb_sword_t orig = idx;
         if (idx < 0) idx += n;
-        if (UNLIKELY(idx < 0 || (uint32_t)idx >= n))
+        if (UNLIKELY(idx < 0 || (uintptr_t)idx >= (uintptr_t)n))
             return korb_raise(c, slots + 3, KORB_E_INDEX, 0, orig < 0 ? "offset %ld too small for struct(size:%u)" : "offset %ld too large for struct(size:%u)", (long)orig, n);
         CHECK(korb_ary_push_val(c, slots + 3, dst, korb_ary_ptr(VAL2ARY(KORB_REF_GET(vals)))[idx]));
     }

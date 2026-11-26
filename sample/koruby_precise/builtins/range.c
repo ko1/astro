@@ -355,6 +355,10 @@ static RESULT korb_m_range_include(CTX *c, korb_value *slots, korb_ref self, kor
                 (tim != KORB_NIL && korb_class_has_ancestor(dcls, tim)); })) {
         return korb_m_range_cover(c, slots, self, a);
     }
+    else if (korb_responds_to(c, r->rbegin, korb_intern_lit(c->vm, "to_int", 6)) || korb_responds_to(c, r->rend, korb_intern_lit(c->vm, "to_int", 6))) {
+        /* range_integer_edge_p: an endpoint that converts to an Integer makes the range linear: cover?, never #succ */
+        return korb_m_range_cover(c, slots, self, a);
+    }
     else if (korb_responds_to(c, defb, korb_intern_lit(c->vm, "to_str", 6))) {
         /* a String-coercible Comparable bound (e.g. mspec's SpecVersion) is treated
          * like a String range by CRuby's #include?, which for such objects reduces
@@ -451,6 +455,7 @@ static RESULT korb_m_range_min(CTX *c, korb_value *slots, korb_ref self, korb_sl
                                   korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
         }
         if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");   /* range_first */
+        CHECK(korb_count_alloc_check(c, slots, n));
         if (!korb_range_int_bounds(r, &lo, &hi)) {
             /* Integer begin but endless / Bignum end: min(n) = first n ascending
              * from begin (capped by a Fixnum end); no materialization. */
@@ -489,6 +494,7 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_raise(c, slots, KORB_E_TYPE, 0, "cannot exclude non Integer end value");
     if (KORB_SLICE_LEN(a) >= 1 && FIXNUM_P(KORB_SLICE_GET(a, 0)) && FIX2LONG(KORB_SLICE_GET(a, 0)) < 0)   /* any range, before Enumerable#max's wording */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");
+    { korb_sword_t cn; if (KORB_SLICE_LEN(a) >= 1 && korb_to_index(KORB_SLICE_GET(a, 0), &cn)) CHECK(korb_count_alloc_check(c, slots, cn)); }
     if (UNLIKELY(SELF_RANGE->rbegin == KORB_NIL)) {       /* beginless: count down from the end */
         r = SELF_RANGE;
         if (KORB_SLICE_LEN(a) == 0 || KORB_SLICE_GET(a, 0) == KORB_NIL) {   /* max → the end */
@@ -579,6 +585,7 @@ static inline bool korb_range_endless_p(const KorbRange *r);   /* fwd */
 static RESULT korb_range_via_enum(CTX *c, korb_value *slots, korb_ref self, const char *name, korb_slice a,
                                   NODE *block, korb_value *def_env, korb_value *cself);   /* fwd */
 static RESULT korb_m_range_take(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    { korb_sword_t cn; if (KORB_SLICE_LEN(a) >= 1 && korb_to_index(KORB_SLICE_GET(a, 0), &cn)) CHECK(korb_count_alloc_check(c, slots, cn)); }
     const bool inf_end = KORB_FLOAT_P(SELF_RANGE->rend) && isinf(korb_float_val(SELF_RANGE->rend)) && korb_float_val(SELF_RANGE->rend) > 0;
     if (SELF_RANGE->rend == KORB_NIL || inf_end) {      /* endless / +Infinity end: take n consecutive from begin */
         korb_sword_t n;
@@ -652,6 +659,7 @@ static RESULT korb_m_range_first(CTX *c, korb_value *slots, korb_ref self, korb_
         korb_sword_t n;
         CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));
         if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");
+        CHECK(korb_count_alloc_check(c, slots, n));
         slots[0] = LONG2FIX(n);
         return korb_m_range_take(c, slots + 1, self, KORB_SLICE_MAKE(slots, 1));
     }

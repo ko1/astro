@@ -3,6 +3,10 @@
 # raises Errno::ENOTTY, as CRuby does.
 
 class IO
+  module Console
+    VERSION = "0.9.5".freeze
+  end
+
   def raw(min: nil, time: nil, intr: nil)
     saved = __tty_get
     __tty_mode(0, intr)

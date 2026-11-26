@@ -264,7 +264,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
             }
         }
         if (cnt > (long)UINT32_MAX) {   /* counts are 32-bit below: a size directive cannot be built (CRuby: LONG_MAX is "too big", else out of memory) */
-            if (strchr("xaAZ", d)) {
+            if (strchr("xaAZ@", d)) {
                 free(ob);
                 return cnt == LONG_MAX ? korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string size too big")
                                        : korb_raise_nested(c, slots, "Object", "NoMemoryError", "failed to allocate memory");
@@ -648,6 +648,15 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
  * P/p (pointer deref → nil, meaningless under a moving GC).  Unknown directives
  * push nil rather than raise.  slots[0]=template, slots[1]=subject (both re-read
  * after each result push, which may move them). */
+/* The numeric directives pad with nil when the data runs short, `reps` times (CRuby: rb_ary_resize → rb_ary_modify_expand). */
+static RESULT korb_unpack_room(CTX *const c, korb_value *const slots, const korb_ref res, const long reps)
+{
+    const long len = (long)VAL2ARY(KORB_REF_GET(res))->len;
+    if (UNLIKELY(reps >= LONG_MAX / 8 - len)) return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, " size too big");
+    if (UNLIKELY(reps > (long)INT32_MAX - len))   /* koruby's array length is 32-bit: CRuby would try to allocate it */
+        return korb_raise_nested(c, slots + 3, "Object", "NoMemoryError", "failed to allocate memory");
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     uint32_t na = KORB_SLICE_LEN(a);
     if (UNLIKELY(na < 1))
@@ -721,6 +730,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (bang && !strchr("sSiIlLqQjJ", d))
             return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "'%c' allowed only after types sSiIlLqQjJ", bangch);
         bool star = false, ucnt = false; long cnt = (d == '@') ? 0 : 1;   /* a bare '@' means position 0 (CRuby) */
+        long cnt_big = 0;                                   /* the written count when it exceeds 32 bits (cnt is clamped below) */
         if (ti < t->len && korb_str_ptr(t)[ti] == '*') { star = true; ti++; }
         else if (ti < t->len && korb_str_ptr(t)[ti] >= '0' && korb_str_ptr(t)[ti] <= '9') {
             ucnt = true;
@@ -728,7 +738,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
             while (ti < t->len && korb_str_ptr(t)[ti] >= '0' && korb_str_ptr(t)[ti] <= '9') {
                 if (__builtin_mul_overflow(cnt, 10L, &cnt) || __builtin_add_overflow(cnt, (long)(korb_str_ptr(t)[ti++] - '0'), &cnt)) return korb_raise(c, slots + 3, KORB_E_RANGE, 0, "pack length too big");
             }
-            if (cnt > (long)UINT32_MAX) cnt = (long)UINT32_MAX;   /* counts are 32-bit below; past the string is the same */
+            if (cnt > (long)UINT32_MAX) { cnt_big = cnt; cnt = (long)UINT32_MAX; }   /* counts are 32-bit below; past the string is the same */
         }
         const uint32_t slen = VAL2STR(slots[1])->len;
         if (d == 'a' || d == 'A' || d == 'Z') {          /* string slice (one value) */
@@ -767,6 +777,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
             si = pos;
         } else if (d == 'C' || d == 'c') {                /* unsigned / signed byte */
             const long reps = star ? (long)(slen - si) : cnt;
+            CHECK(korb_unpack_room(c, slots, res, cnt_big > 0 && !star ? cnt_big : reps));
             for (long r = 0; r < reps; r++) {
                 if (si >= VAL2STR(slots[1])->len) { CHECK(korb_ary_push_val(c, slots + 3, res, KORB_NIL)); continue; }
                 int b = (unsigned char)korb_str_ptr(VAL2STR(slots[1]))[si++];
@@ -775,6 +786,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
         } else if (d == 'J' || d == 'j' || d == 'Q' || d == 'q') {   /* 8-byte int (J/Q unsigned, j/q signed); < > override */
             const bool sgn = (d == 'j' || d == 'q'), big = force_big;
             const long reps = star ? (long)((slen - si) / 8) : cnt;
+            CHECK(korb_unpack_room(c, slots, res, cnt_big > 0 && !star ? cnt_big : reps));
             for (long r = 0; r < reps; r++) {
                 const KorbString *s0 = VAL2STR(slots[1]);
                 if (si + 8 > s0->len) { CHECK(korb_ary_push_val(c, slots + 3, res, KORB_NIL)); continue; }   /* nothing consumed: a later directive may still fit (CRuby) */
@@ -869,6 +881,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
             const int sz = (d == 'N' || d == 'V') ? 4 : 2;
             const bool big = (d == 'N' || d == 'n');
             const long reps = star ? (long)((slen - si) / sz) : cnt;
+            CHECK(korb_unpack_room(c, slots, res, cnt_big > 0 && !star ? cnt_big : reps));
             for (long r = 0; r < reps; r++) {
                 const KorbString *s = VAL2STR(slots[1]);
                 if (si + (uint32_t)sz > s->len) { CHECK(korb_ary_push_val(c, slots + 3, res, KORB_NIL)); continue; }
@@ -883,6 +896,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
             const bool big = force_big;                  /* default little (native x86); `>` = big */
             (void)force_little;
             const long reps = star ? (long)((slen - si) / sz) : cnt;
+            CHECK(korb_unpack_room(c, slots, res, cnt_big > 0 && !star ? cnt_big : reps));
             for (long r = 0; r < reps; r++) {
                 const KorbString *s = VAL2STR(slots[1]);
                 if (si + (uint32_t)sz > s->len) { CHECK(korb_ary_push_val(c, slots + 3, res, KORB_NIL)); continue; }
@@ -907,6 +921,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
             const int sz = (d == 'e' || d == 'g' || d == 'f' || d == 'F') ? 4 : 8;
             const bool big = (d == 'g' || d == 'G');
             const long reps = star ? (long)((slen - si) / sz) : cnt;
+            CHECK(korb_unpack_room(c, slots, res, cnt_big > 0 && !star ? cnt_big : reps));
             for (long r = 0; r < reps; r++) {
                 const KorbString *s = VAL2STR(slots[1]);
                 if (si + (uint32_t)sz > s->len) { CHECK(korb_ary_push_val(c, slots + 3, res, KORB_NIL)); continue; }
@@ -1372,7 +1387,7 @@ static RESULT korb_m_ary_delete_at(CTX *c, korb_value *slots, korb_ref self, kor
     if (UNLIKELY(!FIXNUM_P(KORB_SLICE_GET(a, 0)))) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* #to_int ran Ruby (rb_ary_modify) */
     KorbArray *ary = VAL2ARY(KORB_REF_GET(self));       /* re-read after possible dispatch */
     if (i < 0) i += ary->len;
-    if (i < 0 || (uint32_t)i >= ary->len) return RESULT_OK(KORB_NIL);
+    if (i < 0 || (uintptr_t)i >= (uintptr_t)ary->len) return RESULT_OK(KORB_NIL);
     void *const it = korb_ary_owner(ary); korb_value *const it_d = korb_ary_ptr(ary);
     korb_value removed = it_d[i];
     if (i == 0 && korb_ary_deque_ok(ary)) { korb_ary_drop_front(c, ary, 1); return RESULT_OK(removed); }   /* ARYDEQUE, as shift */

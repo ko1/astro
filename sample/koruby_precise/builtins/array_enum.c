@@ -221,8 +221,18 @@ static RESULT korb_ary_minmax_blk(CTX *c, korb_value *slots, korb_ref self, int 
     return RESULT_OK(slots[0]);
 }
 /* min(n)/max(n): the n smallest (want=-1) / largest (want=1), sorted accordingly. */
+/* A count that sizes an Array up front (first(n) / take(n) / min(n) / max(n)): CRuby's rb_ary_new_capa refuses past ARY_MAX_SIZE
+ * (ArgumentError) and fails to allocate far below it (NoMemoryError); koruby's arrays are 32-bit, so past INT32_MAX it is the latter. */
+static RESULT korb_count_alloc_check(CTX *const c, korb_value *const slots, const korb_sword_t n)
+{
+    if (UNLIKELY(n >= ((korb_sword_t)1 << 60))) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "array size too big");
+    if (UNLIKELY(n > (korb_sword_t)INT32_MAX)) return korb_raise_nested(c, slots, "Object", "NoMemoryError", "failed to allocate memory");
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_ary_minmax_n(CTX *c, korb_value *slots, korb_ref self, int want, korb_sword_t n, NODE *block, korb_value *def_env, korb_value *cself) {
     if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative size (%ld)", (long)n);   /* rb_nmin_run */
+    if (UNLIKELY(n > LONG_MAX / 4)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "too big size");   /* rb_nmin_run */
+    CHECK(korb_count_alloc_check(c, slots, n));
     if (n == 0) return korb_ary_new(c, slots, 0);          /* max(0)/min(0) → [] (no comparison) */
     uint32_t len = SELF_ARY->len;
     slots[0] = UNWRAP(korb_ary_new(c, slots, len));        /* sorted-ascending working copy */
@@ -1293,10 +1303,13 @@ static RESULT korb_m_ary_cycle(CTX *c, korb_value *slots, korb_ref self, korb_sl
     korb_value nv = KORB_NIL;
     if (bounded) {
         nv = KORB_SLICE_GET(a, 0);
-        if (UNLIKELY(!korb_to_index(nv, &n))) {          /* coerce count via #to_int */
+        if (UNLIKELY(block != NULL && !korb_to_index(nv, &n))) {   /* coerce count via #to_int (without a block the enumerator takes any count: RETURN_SIZED_ENUMERATOR first) */
             RESULT cr = korb_coerce_to_int(c, slots, &nv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(nv, &n)) return korb_raise_no_int(c, slots, nv);
+            if (!korb_to_index(nv, &n)) {
+                if (KORB_BIGNUM_P(nv) && korb_big_over_long(nv)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+                return korb_raise_no_int(c, slots, nv);
+            }
         }
     }
     if (block == NULL) {

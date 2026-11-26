@@ -9,12 +9,11 @@
 
 ## 言語・評価器（構文、eval / binding、cref・定数・クラス変数、可視性、refinement、Proc / ブロック）
 
-- **【優先: 高】long の端の引数で koruby が落ちる・止まらない（saruby の t/hand の WHOLE_CRASH 3 件、11/26）**: `~/ruby/rubyharness/t/hand` の *_overflow_1125o が koruby を丸ごと落とす。crash は誰の書いたテストでも koruby のバグ（既知にしない）。
-  - string_overflow_1125o: `"abc".getbyte(2**62)` が SEGV（CRuby は nil）。
-  - array_overflow_1125o: `[].insert(2**63-1, :x)` が終わらずメモリが増え続ける（CRuby は IndexError）。`[].insert(2**62, :x)` は例外にならず返る（CRuby は IndexError）。
-  - misc_overflow_1125o: `[1].pack("@#{2**62}")`・`"abc".unpack("C#{2**63-1}")`（N も）・`(1..2**62).step(2).last(2)` が止まらない（CRuby は NoMemoryError / ArgumentError）。丸ごと落ちる引き金は `koruby_precise: String too long (4294967295 bytes)` の abort（RSS 4GB 超、どの式かは未特定）。
-  - 同じ形の TIMEOUT: arith_seq_big_1125o、fiber_scheduler_io_1123f、io_buffer_io_1123b。再現は trials/2026-11-21-koruby-todo-small/saruby_tests_on_koruby_1126.md。
-- **saruby の t/hand が見つけた koruby と CRuby の差（新ファイル 223 本、失敗 5955 行、11/26）**: 335 本の新しい hand test の期待出力は CRuby master（4 本を自分で流して確認済み）。症状別の上位 20 ファイルは trials/2026-11-21-koruby-todo-small/saruby_tests_on_koruby_1126.md、行ごとの基準線は `~/ruby/rubyharness/t/hand/KNOWN_FAIL.koruby`。1 つ直したら `tools/known_fail.rb gen` で基準線を縮める。出力 0 行で落ちる 6 本（bigdecimal_arith・socket_addrinfo・cycle_lazy_size・io_console_notty・json_resumable・range_include_to_int）は 1 つで数十〜百行消える。
+- **saruby の t/hand が見つけた koruby と CRuby の差（11/26、gate133 で WHOLE_CRASH 3 件と「出力 0 行」6 本のうち 4 本を直した）**: 335 本の新しい hand test の期待出力は CRuby master（4 本を自分で流して確認済み）。症状別の上位 20 ファイルは trials/2026-11-21-koruby-todo-small/saruby_tests_on_koruby_1126.md、行ごとの基準線は `~/ruby/rubyharness/t/hand/KNOWN_FAIL.koruby`。1 つ直したら `tools/known_fail.rb gen` で基準線を縮める。残りの「出力 0 行」:
+  - json_resumable_1122d: `JSON::ResumableParser`（json 3.1.0）が無い。
+  - socket_addrinfo_1122d: `Addrinfo.new("")`（空の sockaddr）が ArgumentError で落ちる（CRuby は `#<Addrinfo: empty-sockaddr>`）。Addrinfo が生のバイト列でなく展開した配列を持つ作りのため、空・AF_UNSPEC の inspect（`UNSPEC`）、抽象名前空間の UNIX（`UNIX:00:61:...`）、protocol の名前（`IPPROTO_ICMP`）、`canonname`（`TCP (example)`）の表示が違う。持ち方の設計から。
+  - io_console_notty_1124y: 走り切るようにした（`io/console/size` を足し、VERSION を定義）が、ENOTTY の文言（CRuby は path 無しの "Inappropriate ioctl for device"、koruby は "@ tcgetattr - " 付き）、`IO.ancestors` の `IO::platform_tty`、iflush / oflush / ioflush が pipe でも ENOTTY、が残る。io-console 0.9.5 の ENOTTY 周りを移植する作業。
+  - bigdecimal 系: CRuby master は bigdecimal 4.1.3、koruby の lib/ruby/bigdecimal.rb は 4.1.2 相当。bigdecimal_arith を直した（quo(value, digits)・save_limit / save_rounding_mode / save_exception_mode・round(n <= 0) は Integer・エラー文言）が、bigdecimal_basic / conv / math_util / modes は版の差が残る。
 - **WeakMap / WeakKeyMap / WeakRef が GC 後に回収されたかの判定が STRESS でだけ違う（weakmap_gc_1123o の 1 行目、11/26）**: plain では CRuby と一致、STRESS の 5 構成（gate132）すべてで koruby が false（CRuby は true）。基準線 `~/ruby/rubyharness/t/hand/KNOWN_FAIL.koruby.stress`。原因は未調査（STRESS で回収が遅れる / 集計の取り方、どちらも未確認）。
 - **harness: 終了コード 128 以上を crash と数える誤検出**: p_flush_sigpipe_1125w は SIGPIPE で自分が死ぬのが仕様で、CRuby も exit 141・同じ出力だが、`tools/run_specs.rb` は koruby の exit 128 以上を WHOLE_CRASH にする。CRuby と同じ終了コードなら出力比較へ回す（rubyharness 側の変更、11/26）。
 

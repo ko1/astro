@@ -333,10 +333,10 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
             n = SELF_ARY->len;
         }
         if (len < 0 || i < 0 || i > (korb_sword_t)n) return RESULT_OK(KORB_NIL);
-        if (i + len > (korb_sword_t)n) len = (korb_sword_t)n - i;
+        if (len > (korb_sword_t)n - i) len = (korb_sword_t)n - i;   /* i + len overflowed at len = 2**63-1 */
         return korb_ary_subseq_ro(c, slots, self, (uint32_t)i, (uint32_t)len);
     }
-    if (i < 0 || (uint32_t)i >= n) return RESULT_OK(KORB_NIL);
+    if (i < 0 || (uintptr_t)i >= (uintptr_t)n) return RESULT_OK(KORB_NIL);
     return RESULT_OK(korb_ary_ptr(SELF_ARY)[i]);
 }
 
@@ -348,6 +348,7 @@ static RESULT korb_ary_splice(CTX *c, korb_value *slots, korb_ref self, korb_swo
     if (UNLIKELY(start < 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too small for array; minimum: -%ld", (long)(start - len + len), (long)len);
     if (UNLIKELY(start >= (korb_sword_t)INT32_MAX)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too big", (long)start);   /* before start + n can overflow */
     if (dellen < 0) dellen = 0;
+    if (dellen > len) dellen = len;                    /* a[i, 2**63-1]: start + dellen below must not overflow (start < INT32_MAX here) */
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* the callers' coercions ran Ruby since their check (rb_ary_modify) */
     bool splat = KORB_ARRAY_P(KORB_REF_GET(valref));
     /* fast path: same-length in-range replacement (a[i, n] = n-elem array, or a[i]=v).
@@ -570,7 +571,7 @@ static RESULT korb_m_ary_slice_bang(CTX *c, korb_value *slots, korb_ref self, ko
     }
     if (start < 0 || start > n) return RESULT_OK(KORB_NIL);
     if (dellen < 0) dellen = 0;
-    if (start + dellen > n) dellen = n - start;
+    if (dellen > n - start) dellen = n - start;      /* start + dellen overflowed at dellen = 2**63-1 */
     slots[0] = UNWRAP(korb_ary_subseq(c, slots, self, (uint32_t)start, (uint32_t)dellen));
     slots[1] = UNWRAP(korb_ary_new(c, slots + 1, 1));
     CHECK(korb_ary_splice(c, slots + 2, self, start, dellen, KORB_REF_AT(&slots[1])));

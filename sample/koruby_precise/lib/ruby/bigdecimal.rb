@@ -49,7 +49,7 @@ class BigDecimal < Numeric
     def limit(n = nil)
       old = @@limit
       unless n.nil?
-        raise TypeError, "wrong argument type #{n.class} (expected Integer)" unless n.is_a?(Integer)
+        raise TypeError, "no implicit conversion of #{BigDecimal.__desc(n, true)} into Integer" unless n.is_a?(Integer)
         raise ArgumentError, "argument must be positive" if n < 0
         @@limit = n
       end
@@ -91,6 +91,14 @@ class BigDecimal < Numeric
     end
 
     def double_fig = 16
+
+    # how an error message names an operand: nil / true / false / a Symbol by their inspect, anything else by class
+    def __desc(v, _conv = false) = (v.nil? || v == true || v == false || v.is_a?(Symbol)) ? v.inspect : v.class.to_s
+
+    # run the block, then put the setting back (even on an exception)
+    def save_rounding_mode; old = @@round_mode; yield; ensure @@round_mode = old; end
+    def save_exception_mode; old = @@exceptions; yield; ensure @@exceptions = old; end
+    def save_limit; old = @@limit; yield; ensure @@limit = old; end
 
     # "<precision>:<value>" as #_dump writes it (Psych's !ruby/object:BigDecimal too)
     def _load(str)
@@ -274,7 +282,7 @@ class BigDecimal < Numeric
     when Integer then [BigDecimal(other, 0), self]
     when Rational then [BigDecimal(other, __coerce_prec), self]
     when Float then [BigDecimal(other.to_s), self]
-    else raise TypeError, "#{other.class} can't be coerced into BigDecimal"
+    else raise TypeError, "#{BigDecimal.__desc(other)} can't be coerced into BigDecimal"
     end
   end
 
@@ -351,7 +359,8 @@ class BigDecimal < Numeric
     o = __coerce_operand(other) or return __coerce_fallback(other, :/)
     div_impl(o, 0)
   end
-  alias quo /
+  # quo(value) is `/`; quo(value, digits) rounds to that many significant digits like div(value, digits)
+  def quo(other, digits = nil) = digits.nil? ? self / other : div(other, digits)
 
   def div(other, *rest)
     o = __coerce_operand(other) or return __coerce_fallback(other, :div)
@@ -360,8 +369,7 @@ class BigDecimal < Numeric
       return __unlimited { self / o }.floor            # the global limit must not truncate it
     end
     prec = rest[0]
-    raise TypeError, "wrong argument type #{prec.class} (expected Integer)" unless prec.is_a?(Integer)
-    raise ArgumentError, "argument must be positive" if prec < 0
+    prec = __prec_arg(prec)
     return BigDecimal.__new(1, 0, 0, :nan) if zero? && o.zero?
     div_impl(o, prec)
   end
@@ -483,8 +491,7 @@ class BigDecimal < Numeric
   alias power **
 
   def sqrt(prec)
-    raise TypeError, "wrong argument type #{prec.class} (expected Integer)" unless prec.is_a?(Integer)
-    raise ArgumentError, "argument must be positive" if prec < 0
+    prec = __prec_arg(prec)
     raise FloatDomainError, "sqrt of NaN" if nan?
     raise FloatDomainError, "sqrt of negative value" if negative?
     return BigDecimal.__new(1, 0, 0, :inf) if @special == :inf
@@ -526,8 +533,11 @@ class BigDecimal < Numeric
              end
       n ||= 0                                            # the keyword form answers a BigDecimal
     end
-    return self if !finite? && !n.nil?                   # round(n) leaves NaN/Infinity alone
-    __round_to(n, kind)
+    # round / round(n <= 0) with no mode answers an Integer (so NaN / Infinity raise); a mode, a keyword or n > 0 answers a BigDecimal
+    int_result = no_half && args.length <= 1 && (n.nil? || n.to_i <= 0)
+    return self if !finite? && !int_result               # round(n) leaves NaN/Infinity alone
+    r = __round_to(n, kind)
+    int_result && r.is_a?(BigDecimal) ? r.to_i : r
   end
 
   private def __round_to(n, kind)
@@ -574,20 +584,17 @@ class BigDecimal < Numeric
   def frac = finite? ? self - fix : self
 
   def add(other, prec)
-    raise TypeError, "wrong argument type #{prec.class} (expected Integer)" unless prec.is_a?(Integer)
-    raise ArgumentError, "argument must be positive" if prec < 0
+    prec = __prec_arg(prec)
     r = __unlimited { self + other }
     prec.zero? ? (@@limit.zero? ? r : r.__round_sig(@@limit)) : r.__round_sig(prec)
   end
   def sub(other, prec)
-    raise TypeError, "wrong argument type #{prec.class} (expected Integer)" unless prec.is_a?(Integer)
-    raise ArgumentError, "argument must be positive" if prec < 0
+    prec = __prec_arg(prec)
     r = __unlimited { self - other }
     prec.zero? ? (@@limit.zero? ? r : r.__round_sig(@@limit)) : r.__round_sig(prec)
   end
   def mult(other, prec)
-    raise TypeError, "wrong argument type #{prec.class} (expected Integer)" unless prec.is_a?(Integer)
-    raise ArgumentError, "argument must be positive" if prec < 0
+    prec = __prec_arg(prec)
     r = __unlimited { self * other }
     prec.zero? ? (@@limit.zero? ? r : r.__round_sig(@@limit)) : r.__round_sig(prec)
   end
@@ -636,12 +643,22 @@ class BigDecimal < Numeric
   def >(other)  = __cmp_op(other, :>)
   def >=(other) = __cmp_op(other, :>=)
 
+  # a precision argument: an Integer (or to_int), never negative
+  private def __prec_arg(prec)
+    unless prec.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{BigDecimal.__desc(prec)} into Integer" unless prec.respond_to?(:to_int)
+      prec = prec.to_int
+    end
+    raise ArgumentError, "negative precision" if prec < 0
+    prec
+  end
+
   private def __cmp_op(other, op)
     return false if nan?                                 # any comparison with NaN is false
     o = __coerce_operand(other)
     return false if o&.nan?
     c = (self <=> other)
-    raise ArgumentError, "comparison of BigDecimal with #{other.inspect} failed" if c.nil?
+    raise ArgumentError, "comparison of BigDecimal with #{BigDecimal.__desc(other)} failed: coercion was not possible" if c.nil?
     c.send(op, 0)
   end
 
@@ -650,7 +667,7 @@ class BigDecimal < Numeric
       a, b = other.coerce(self)
       return a.send(op, b)
     end
-    raise TypeError, "#{other.class} can't be coerced into BigDecimal"
+    raise TypeError, "#{BigDecimal.__desc(other)} can't be coerced into BigDecimal"
   end
 
   private def __special_add(o)
