@@ -9925,3 +9925,4 @@ saruby の t/hand（~/ruby/rubyharness）の WHOLE_CRASH 3 件（string / array 
 - Range: `("a".."e").step(-1)` は先頭 1 個だけ（CRuby）。`("a".b.."e".b).to_a` の要素は始端の encoding（BINARY / US-ASCII）。Bignum begin + Float end（`(2**70..2.0**71)` の each / to_a / first、`..Float::INFINITY` の first）は end を floor した Integer の範囲として扱う。gen/range.rb は CRuby と全行一致。
 - 未対応で残す: UTF-16 の `lines("")`（paragraph 判定が byte 単位）、StringIO#dup の pos 共有（内部状態の共有が要る）。
 - 親の監査 (7e6c2d419) の 1 件: `"éa".sub("", "\xff".b)` の文言は sub なら受け手が先（UTF-8 and BINARY）、gsub は結果の encoding が先（BINARY and UTF-8）。
+- 親の監査 (b8b1b7219) の 2 件: 数でない範囲の `step(0)` は先頭 1 個（エラーにしない）、Bignum begin と -Infinity end は空（each / to_a / first）。

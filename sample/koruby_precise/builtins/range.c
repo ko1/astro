@@ -849,6 +849,8 @@ static RESULT korb_m_range_each(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (LIKELY(er.state == KORB_NORMAL) && !numeric_begin) VAL2ENUM(er.value)->size_unknown = 1;
         return er;
     }
+    if (UNLIKELY(KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend) && korb_float_val(SELF_RANGE->rend) == -INFINITY))
+        return RESULT_OK(KORB_REF_GET(self));   /* nothing lies below a Bignum begin and -Infinity */
     if (UNLIKELY(KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend) && isfinite(korb_float_val(SELF_RANGE->rend)))) {
         /* (2**70..2.0**71).each: iterate the equivalent Integer range (end floored; an integral end stays exclusive when asked) */
         const double ed = korb_float_val(SELF_RANGE->rend);
@@ -973,6 +975,8 @@ static RESULT korb_m_range_to_a(CTX *c, korb_value *slots, korb_ref self, korb_s
         for (korb_sword_t i = lo; i < hi; i++) CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX(i)));
         return RESULT_OK(KORB_REF_GET(dst));
     }
+    if (UNLIKELY(KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend) && korb_float_val(SELF_RANGE->rend) == -INFINITY))
+        return korb_ary_new(c, slots, 0);
     if (UNLIKELY(KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend) && isfinite(korb_float_val(SELF_RANGE->rend)))) {
         const double ed = korb_float_val(SELF_RANGE->rend);   /* the equivalent Integer range (end floored) */
         const bool ex = SELF_RANGE->exclude_end && floor(ed) == ed;
@@ -2128,8 +2132,8 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
     if (UNLIKELY(!FIXNUM_P(sv))) return korb_raise_no_int(c, slots, sv);
     korb_sword_t st = FIX2LONG(sv);
     if (UNLIKELY(st == 0)) {
-        if (!b_num) return RESULT_OK(KORB_REF_GET(self));   /* CRuby: no iteration, no error */
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
+        if (!b_num) st = -1;                                /* CRuby: a non-numeric range yields just its first element, no error */
+        else return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
     }
     /* Endless non-numeric range (e.g. ("a"..)): walk with #succ forever — the
      * block is expected to break.  Materializing it would be a RangeError. */
