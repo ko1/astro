@@ -8,7 +8,7 @@ set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 cd "$HERE" || exit 1
 BACKENDS=(${1:?}); BENCHES=(${2:?}); ROUNDS=${3:-3}
-BD="$HERE/../rubyharness/bench"; WORK=/tmp/gc_ab
+BD="${RUBYHARNESS:-$HOME/ruby/rubyharness}/bench"; WORK=/tmp/gc_ab
 declare -A REF; for b in "${BENCHES[@]}"; do REF[$b]=$(ruby "$BD/$b.rb" 2>/dev/null); done
 OUT="bench-report/$(date +%Y%m%d-%H%M%S)-gc-aot-mini.tsv"
 echo -e "bench\tbackend\tmin_elapsed\tgc_count\tmin_gc_seconds\tchecksum_ok" > "$OUT"

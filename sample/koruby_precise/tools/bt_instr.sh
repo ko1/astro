@@ -12,7 +12,7 @@ cd "$HERE"
 BENCHES="fib method_call ackermann ivar"
 : > "$OUT/$TAG.instr.txt"
 for b in $BENCHES; do
-  f="$HERE/../rubyharness/bench/$b.rb"
+  f="${RUBYHARNESS:-$HOME/ruby/rubyharness}/bench/$b.rb"
   rm -rf code_store
   CCACHE_DISABLE=1 ./koruby_precise --aot-compile "$f" >/dev/null 2>"$OUT/$TAG.$b.compile.log" || { echo "$b COMPILE-FAIL" >> "$OUT/$TAG.instr.txt"; continue; }
   txt=$(size -A code_store/op/*.o 2>/dev/null | awk '$1==".text"{s+=$2} END{print s+0}')

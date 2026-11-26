@@ -225,13 +225,14 @@ cext-test: koruby_precise
 	bash cext/test/digest.sh
 .PHONY: cext-test
 
-# rubyharness (shared differential tests + bench)
+# rubyharness (shared differential tests + bench): its own repo, ~/ruby/rubyharness
+RUBYHARNESS ?= $(HOME)/ruby/rubyharness
 INTERP ?= ./koruby_precise
 # koruby reads BARUBY_GC_* (not the harness default ASTRO_GC_*), so override the
 # stress env BEFORE the include (harness uses ?=) — otherwise `make test STRESS=1`
 # would set the wrong vars and silently NOT stress (green but no GC audit).
 GC_STRESS_ENV := BARUBY_GC_STRESS=1 BARUBY_GC_PURGE=1
-include ../rubyharness/harness.mk
+include $(RUBYHARNESS)/harness.mk
 # The stress banner (stderr) lands in the output of every test that runs a child koruby (248 false FAILs in 26
 # files): show it once (proof that the env took effect), then run the corpus with it silenced.
 GCWRAP = $(if $(STRESS),env $(GC_STRESS_ENV) ARO_GC_QUIET=1 ,)

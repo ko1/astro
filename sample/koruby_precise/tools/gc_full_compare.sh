@@ -12,7 +12,7 @@ set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 cd "$HERE" || exit 1
 BACKENDS=(${1:?}); BENCHES=(${2:?}); ROUNDS=${3:-3}
-BD="$HERE/../rubyharness/bench"; WORK=/tmp/gc_fc; mkdir -p "$WORK"
+BD="${RUBYHARNESS:-$HOME/ruby/rubyharness}/bench"; WORK=/tmp/gc_fc; mkdir -p "$WORK"
 OUT="bench-report/$(date +%Y%m%d-%H%M%S)-gc-full.tsv"
 declare -A REF
 for b in "${BENCHES[@]}"; do REF[$b]=$(timeout 120 ruby "$BD/$b.rb" 2>/dev/null); done

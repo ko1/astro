@@ -6,7 +6,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 cd "$HERE" || exit 1
-BD=${1:-../rubyharness/bench}
+BD=${1:-${RUBYHARNESS:-$HOME/ruby/rubyharness}/bench}
 BIN="$HERE/koruby_precise"
 printf '%-16s %10s %7s %7s %7s %9s  %s\n' bench allocMB gc minor major elapsed status
 for f in "$BD"/*.rb; do

@@ -17,7 +17,7 @@
 set -u
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)          # sample/koruby_precise
-HARNESS="$HERE/../rubyharness"
+HARNESS="${RUBYHARNESS:-$HOME/ruby/rubyharness}"
 REPORT_DIR="$HERE/bench-report"
 mkdir -p "$REPORT_DIR"
 

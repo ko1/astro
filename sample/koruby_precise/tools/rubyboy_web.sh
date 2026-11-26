@@ -11,7 +11,7 @@
 set -e
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-APP="$HERE/../rubyharness/apps/rubyboy"
+APP="${RUBYHARNESS:-$HOME/ruby/rubyharness}/apps/rubyboy"
 ROM=${ROM:-/gb/rom.gb}
 OUT=${OUT:-/tmp/rubyboy_web.rb}
 

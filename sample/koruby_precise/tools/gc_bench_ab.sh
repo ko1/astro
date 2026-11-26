@@ -11,7 +11,7 @@ set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 cd "$HERE" || exit 1
 BACKENDS=(${1:?backends}); BENCHES=(${2:?benches}); ROUNDS=${3:-3}
-BD="$HERE/../rubyharness/bench"
+BD="${RUBYHARNESS:-$HOME/ruby/rubyharness}/bench"
 WORK=/tmp/gc_ab; mkdir -p "$WORK"
 OUT="bench-report/$(date +%Y%m%d-%H%M%S)-gc-bench.tsv"
 : > "$OUT"

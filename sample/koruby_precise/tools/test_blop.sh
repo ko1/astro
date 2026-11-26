@@ -5,7 +5,7 @@
 #   RUBY=<reference ruby> bash tools/test_blop.sh
 set -u
 : "${RUBY:?RUBY= the reference ruby}"
-HAND=../rubyharness/t/hand
+HAND=${RUBYHARNESS:-$HOME/ruby/rubyharness}/t/hand
 TESTS=$(ls $HAND/blop_*.rb $HAND/tcp_connect_many_threads_*.rb 2>/dev/null)
 [ -n "$TESTS" ] || { echo "test-blop: no tests"; exit 1; }
 W=$(mktemp -d) || exit 1
