@@ -174,11 +174,15 @@ class StringScanner
       raise TypeError, "no implicit conversion of #{pattern.nil? || pattern == true || pattern == false ? pattern.inspect : pattern.class} into String"
     end
     if pattern.encoding != @string.encoding && Encoding.compatible?(@string, pattern).nil?   # a String pattern is compared as a string (CRuby)
-      raise Encoding::CompatibilityError, "incompatible character encodings: #{@string.encoding} and #{pattern.encoding}"
+      raise Encoding::CompatibilityError, "incompatible character encodings: #{__enc_name(@string.encoding)} and #{__enc_name(pattern.encoding)}"
     end
     (@str_re_cache ||= {})[pattern] ||= Regexp.new(Regexp.escape(pattern))
   end
   private :__to_pattern
+
+  # rb_enc_inspect_name: BINARY is spelled out with its old name
+  def __enc_name(enc) = enc == Encoding::BINARY ? "BINARY (ASCII-8BIT)" : enc.to_s
+  private :__enc_name
 
   def __anchored?(re)
     @anchor_cache ||= {}

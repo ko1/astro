@@ -1654,6 +1654,10 @@ static RESULT korb_m_str_prepend(CTX *c, korb_value *slots, korb_ref self, korb_
             }
             if (!KORB_STRING_P(slots[1])) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, j)));
         }
+        if (UNLIKELY(KORB_STR_ENC(slots[1]) != KORB_STR_ENC(KORB_REF_GET(self)))) {   /* rb_enc_check (cold: encodings differ) */
+            uint32_t ne;
+            if (!korb_str_enc_combine(c->vm, KORB_REF_GET(self), slots[1], &ne)) return korb_raise_enc_compat(c, slots + 2, KORB_STR_ENC(KORB_REF_GET(self)), KORB_STR_ENC(slots[1]));
+        }
         CHECK(korb_ary_push_val(c, slots + 2, arr, slots[1]));
     }
     uint32_t pn = 0;
@@ -2397,6 +2401,10 @@ static RESULT korb_str_delfix(CTX *c, korb_value *slots, korb_ref self, korb_sli
         }
         if (!KORB_STRING_P(pv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
     }
+    if (UNLIKELY(KORB_STR_ENC(pv) != KORB_STR_ENC(KORB_REF_GET(self)))) {   /* rb_enc_check (cold: encodings differ) */
+        uint32_t ne;
+        if (!korb_str_enc_combine(c->vm, KORB_REF_GET(self), pv, &ne)) return korb_raise_enc_compat(c, slots, KORB_STR_ENC(KORB_REF_GET(self)), KORB_STR_ENC(pv));
+    }
     const KorbString *s = VAL2STR(KORB_REF_GET(self)), *p = VAL2STR(pv);
     uint32_t bs = 0, be = s->len; bool match = false;
     /* an empty affix deletes nothing (bang → nil); the cut must land on a
@@ -2871,6 +2879,10 @@ static RESULT korb_str_gsub_into(CTX *c, korb_value *slots, korb_ref self, korb_
             if (!KORB_STRING_P(sr.value)) return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
             pv = sr.value;                             /* the coerced String pattern; downstream roots it like the literal-String path */
         } else return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Regexp)", korb_type_name(pv));
+    }
+    if (UNLIKELY(KORB_STR_ENC(pv) != KORB_STR_ENC(KORB_REF_GET(self)))) {   /* rb_enc_check(str, pat): cold, only when the encodings differ */
+        uint32_t ne;
+        if (!korb_str_enc_combine(c->vm, KORB_REF_GET(self), pv, &ne)) return korb_raise_enc_compat(c, slots, KORB_STR_ENC(KORB_REF_GET(self)), KORB_STR_ENC(pv));
     }
     /* String pattern → route through the engine as an escaped literal Regexp so
      * $~ / MatchData / block-$~ behave exactly as CRuby.  Falls back to the byte

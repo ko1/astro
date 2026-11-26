@@ -3203,10 +3203,20 @@ class Random
     # seed / bytes / new_seed are C (the default generator; new_seed is fresh OS entropy)
     # Like #rand, except that 0 (and a 0.0 max) means "no bound" rather than
     # "the whole Float range is out" — Random::Formatter's entry point.
-    def random_number(n = 0) = (n.nil? || (n.is_a?(Numeric) && n <= 0) ? rand : rand(n))   # an unusable bound gives a Float (CRuby)
+    def random_number(n = 0) = (Random.__rn_default?(n) ? rand : rand(n))   # an unusable bound gives a Float (CRuby)
   end
 
-  def random_number(n = 0) = (n.nil? || (n.is_a?(Numeric) && n <= 0) ? rand : rand(n))
+  # nil / 0 / negative / an empty Range: no bound (a Float); anything that is not a number or a Range is an error
+  def self.__rn_default?(n)
+    case n
+    when nil then true
+    when Numeric then n <= 0
+    when Range then (b = n.begin) && (e = n.end) && ((c = b <=> e).nil? || c > 0 || (c == 0 && n.exclude_end?)) ? true : false
+    else raise ArgumentError, "invalid argument - #{n}"
+    end
+  end
+
+  def random_number(n = 0) = (Random.__rn_default?(n) ? rand : rand(n))
 
   # the state blob is the copy's own: a shallow ivar copy would make both draw from one generator
   def initialize_copy(orig)
