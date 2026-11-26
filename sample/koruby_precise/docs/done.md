@@ -9864,3 +9864,15 @@ saruby の t/hand（~/ruby/rubyharness）の WHOLE_CRASH 3 件（string / array 
   - 最初の版は keyword の成功側にも per-key の strcmp を足し、+16〜17 命令（+0.6%）になった。指摘を受けて cold 側へ移した（上の数字はその後）。
 - 試験: t/hand/cov_misc_round3_1126.rb（~/ruby/rubyharness）。CRuby master と一致（plain・STRESS 64 / 7・MAJOR_EVERY=1）。
 
+## t/cov の差の 4 回目 (2026-11-26)
+
+- Thread#join の引数の文言（rb_num2dbl: "no implicit conversion of String into Float"、to_f 無しは "can't convert Object into Float"）。
+- Comparable#clamp: 終端の無い排他的な範囲（`5.clamp(1...)`）は上限が無いので通る（Integer / Float / String / 汎用の 4 か所）。
+- Complex#denominator は Float を厳密な分数として扱う（`Complex(1.5, 2).denominator` は 2）、rationalize / to_r の文言は値そのもの（"can't convert 1+2i into Rational"）。
+- Array#sample / shuffle の `random:`: 返した Bignum は RangeError "bignum too big to convert into 'unsigned long'"、上限 0 のときは乱数オブジェクトを呼ばない（`[1].sample(random: nil)` は 1）。最初に `random: nil` を既定の乱数にしたが、random_kwarg_object が回帰を示した（master は nil でも rand を呼ぶ、呼ばないのは上限 0 のときだけ）ので直した。
+- Kernel#rand の個数、putc(nil) の文言、sprintf（`%c` に Float、`%5%` の文言、`%0$s`、`%*d` の非整数、`"%."` の文言、`format` / `sprintf` の引数 0 個は "too few arguments"）。
+- json 3.2: script_safe は `</script` と `<!--` の "<" だけを \u003c にし、"/" と U+2028 / 2029 はそのまま。max_nesting のエラーの深さ（超えた深さ）。
+- trace_var(:$x, nil) は hook を全部外す、untrace_var は未知の gvar で NameError、無いときは [] を返す。
+- BigDecimal: NaN のリテラルは例外モードで "in 'NaN' (Not a Number)"（演算が作る NaN は "to 'NaN'" のまま）。
+- 試験: t/hand/cov_misc_round4_1126.rb（~/ruby/rubyharness）。CRuby master と一致（plain・STRESS 64・MAJOR_EVERY=1）。関連する 177 本の hand test に新規の差は無い（random_kwarg_object の回帰は直した）。
+

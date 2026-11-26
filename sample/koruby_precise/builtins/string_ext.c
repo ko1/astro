@@ -455,7 +455,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             if (any && i < flen && fmt[i] == '$') { explicit_idx = num ? num - 1 : -2; i++; }
             else i = save;                                 /* plain width digits → reparse below */
         }
-        if (explicit_idx == -2) { err = true; errmsg = "invalid index - 0$"; break; }   /* `%0$s`: indexes are 1-based */
+        if (explicit_idx == -2) { err = true; errmsg = "malformed format string - %$"; break; }   /* `%0$s`: indexes are 1-based */
         #define FMT_NOTE_NUMBERED() do { if (explicit_idx >= 0 && !saw_unnumbered && !saw_named) saw_numbered = true; } while (0)
         FMT_NOTE_NUMBERED();                               /* a `*` / <name> later in this directive sees it (CRuby's posarg) */
         if (explicit_idx >= 0 && i < flen && fmt[i] == '{' &&
@@ -468,18 +468,18 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             if (i < flen && fmt[i] == '$') { explicit_idx = num ? num - 1 : -2; i++; }
             else i = save;                                 /* plain width digits → reparse below */
         }
-        if (explicit_idx == -2) { err = true; errmsg = "invalid index - 0$"; break; }
+        if (explicit_idx == -2) { err = true; errmsg = "malformed format string - %$"; break; }
         FMT_NOTE_NUMBERED();
         TRY_NAMED(); if (err) break;                       /* %flags<name>… */
         if (i < flen && fmt[i] == '*') {                   /* dynamic width: `*` (next arg) or `*N$` (positional) */
             i++;
-            korb_value wv;
+            korb_value wv; bool wmiss = false;                 /* wmiss: no argument was there for the width (not a nil one) */
             { int wnum = 0; bool wany = false; const uint32_t sv = i;
               while (i < flen && isdigit((unsigned char)fmt[i])) { wnum = wnum * 10 + (fmt[i]-'0'); wany = true; i++; }
-              if (wany && i < flen && fmt[i] == '$') { i++; wv = ((uint32_t)(wnum-1) < argn) ? args[wnum-1] : KORB_NIL; saw_numbered = true; }
+              if (wany && i < flen && fmt[i] == '$') { i++; wmiss = !((uint32_t)(wnum-1) < argn); wv = !wmiss ? args[wnum-1] : KORB_NIL; saw_numbered = true; }
               else {
                   if (saw_numbered) { snprintf(mixmsg, sizeof mixmsg, "unnumbered(%u) mixed with numbered", ai + 1); errmsg = mixmsg; err = true; break; }
-                  i = sv; wv = (ai < argn) ? args[ai++] : KORB_NIL; saw_unnumbered = true;
+                  i = sv; wmiss = !(ai < argn); wv = !wmiss ? args[ai++] : KORB_NIL; saw_unnumbered = true;
               } }
             korb_sword_t w;
             if (!korb_to_index(wv, &w) && KORB_OBJECT_P(wv) && korb_responds_to(c, wv, fmt_to_int)) {
@@ -489,7 +489,10 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 FMT_REREAD_ARGS();
                 wv = wr.value;
             }
-            if (!korb_to_index(wv, &w)) { err = true; errmsg = "width too big"; break; }
+            if (!korb_to_index(wv, &w)) {
+                if (!wmiss && !KORB_INTEGER_P(wv)) { coerce_err = korb_raise_no_int(c, slots + 1, wv); has_coerce_err = true; err = true; break; }   /* "a" for `*`: not an Integer */
+                err = true; errmsg = "width too big"; break;
+            }
             if (w > 2147483647L || w < -2147483647L - 1) {   /* NUM2INT (CRuby) */
                 coerce_err = korb_raise(c, slots + 1, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)w, w > 0 ? "big" : "small");
                 has_coerce_err = true; err = true; break;
@@ -536,6 +539,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                   if (pv2 > 2147483647LL / 2) { err = true; errmsg = "precision too big"; break; }
                   i = ps; }
                 if (si < 70) spec[si++] = '.';
+                saw_width_digits = true;                          /* an unfinished `%.` names %*[0-9] as well (CRuby) */
                 while (i < flen && isdigit((unsigned char)fmt[i])) { if (si < 70) spec[si++] = fmt[i]; i++; }
             }
         }
@@ -863,6 +867,9 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 cp = FIX2LONG(arg);
                 if (cp < 0) { coerce_err = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "invalid character"); has_coerce_err = true; err = true; break; }
             }
+            else if (KORB_FLOAT_P(arg) && korb_float_val(arg) > -1.0 && korb_float_val(arg) < 4294967296.0) {   /* %c of a Float: truncated, as NUM2INT */
+                cp = (long)korb_float_val(arg);
+            }
             else if (KORB_STRING_P(arg)) {
                 const KorbString *cs = VAL2STR(arg);
                 if (!korb_str_ascii_only_p(c->vm, arg)) {     /* the character's encoding decides, as for %s */
@@ -942,7 +949,8 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             break;
           }
           default:
-            snprintf(mixmsg, sizeof mixmsg, "malformed format string - %%%c", conv);
+            if (conv == '%') snprintf(mixmsg, sizeof mixmsg, "invalid format character - %%");   /* flags / width on `%%` (master) */
+            else snprintf(mixmsg, sizeof mixmsg, "malformed format string - %%%c", conv);
             errmsg = mixmsg; err = true; break;
         }
         if (err || ary_mod) break;
@@ -1755,7 +1763,7 @@ static RESULT korb_m_sym_clamp(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (KORB_SLICE_LEN(a) == 1) {
         if (UNLIKELY(!KORB_RANGE_P(KORB_SLICE_GET(a, 0))))            /* clamp(x) single non-Range → TypeError */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Range)", korb_type_name(KORB_SLICE_GET(a, 0)));
-        const KorbRange *r = VAL2RANGE(KORB_SLICE_GET(a, 0)); if (UNLIKELY(r->exclude_end)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "cannot clamp with an exclusive range"); lo = r->rbegin; hi = r->rend;
+        const KorbRange *r = VAL2RANGE(KORB_SLICE_GET(a, 0)); if (UNLIKELY(r->exclude_end && r->rend != KORB_NIL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "cannot clamp with an exclusive range"); lo = r->rbegin; hi = r->rend;
     } else if (KORB_SLICE_LEN(a) == 2) { lo = KORB_SLICE_GET(a, 0); hi = KORB_SLICE_GET(a, 1); }
     else return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2)", (unsigned)KORB_SLICE_LEN(a));
     const char *s = korb_sym_name(c->vm, SYM2ID(KORB_REF_GET(self)));

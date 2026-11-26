@@ -1233,6 +1233,15 @@ static void korb_cpx_nd(korb_value v, korb_sword_t *num, korb_sword_t *den) {
     if (KORB_RATIONAL_P(v) && FIXNUM_P(VAL2RAT(v)->num) && FIXNUM_P(VAL2RAT(v)->den)) {
         *num = FIX2LONG(VAL2RAT(v)->num); *den = FIX2LONG(VAL2RAT(v)->den);
     } else if (FIXNUM_P(v)) { *num = FIX2LONG(v); *den = 1; }
+    else if (KORB_FLOAT_P(v) && isfinite(korb_float_val(v))) {        /* a Float is its exact dyadic fraction (1.5 is 3/2) */
+        const double d = korb_float_val(v);
+        *num = 0; *den = 1;
+        for (int k = 0; k <= 62; k++) {
+            const double m = ldexp(d, k);
+            if (fabs(m) >= 4611686018427387904.0) break;
+            if (m == floor(m)) { *num = (korb_sword_t)m; *den = (korb_sword_t)1 << k; break; }
+        }
+    }
     else { *num = 0; *den = 1; }
 }
 static korb_sword_t korb_igcd(korb_sword_t a, korb_sword_t b) { a = a < 0 ? -a : a; b = b < 0 ? -b : b; while (b) { korb_sword_t t = a % b; a = b; b = t; } return a ? a : 1; }
@@ -1253,7 +1262,13 @@ static RESULT korb_m_cpx_to_rat_via(CTX *c, korb_value *slots, korb_ref self, ko
     /* strict (rationalize) rejects a Float imaginary part even when it is 0.0
      * (an inexact zero is not an exact zero); lenient (to_r) accepts 0.0. */
     if (UNLIKELY(!(korb_num_to_d(SELF_CPX->im, &im) && im == 0.0) || (strict && KORB_FLOAT_P(SELF_CPX->im))))
-        return korb_raise(c, slots, KORB_E_RANGE, 0, "can't convert %s into Rational", korb_coerce_name(c, KORB_REF_GET(self)));
+    {   /* CRuby names the value itself: "can't convert 1+2i into Rational" */
+        slots[0] = KORB_REF_GET(self);
+        const RESULT ts = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
+        if (UNLIKELY(ts.state != KORB_NORMAL)) return ts;
+        slots[1] = ts.value;
+        return korb_raise(c, slots + 2, KORB_E_RANGE, 0, "can't convert %s into Rational", KORB_STRING_P(slots[1]) ? korb_str_ptr(VAL2STR(slots[1])) : "Complex");
+    }
     const uint32_t argc = KORB_SLICE_LEN(a);
     slots[0] = SELF_CPX->re;                                 /* recv below the staged args */
     for (uint32_t j = 0; j < argc; j++) slots[1 + j] = KORB_SLICE_GET(a, j);
@@ -25925,7 +25940,7 @@ static RESULT
 korb_bi_format(CTX *c, korb_value *slots, korb_slice args)
 {
     if (UNLIKELY(KORB_SLICE_LEN(args) < 1))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no format string given");
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "too few arguments");
     korb_value fmt = KORB_SLICE_GET(args, 0);
     if (UNLIKELY(!KORB_STRING_P(fmt))) {                  /* coerce the format via #to_str */
         slots[0] = fmt;

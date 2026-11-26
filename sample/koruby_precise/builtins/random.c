@@ -216,6 +216,7 @@ static KorbRandSrc korb_rand_src_from_kwargs(CTX *const c, korb_slice a) {
 static RESULT korb_rand_upto(CTX *const c, korb_value *slots, korb_slice a, uint32_t bound, uint32_t *out) {
     KorbRandSrc src = korb_rand_src_from_kwargs(c, a);
     if (src.obj == KORB_UNDEF) { *out = korb_mt_limited(src.mt, bound); return RESULT_OK(KORB_NIL); }
+    if (bound == 0) { *out = 0; return RESULT_OK(KORB_NIL); }                 /* rb_random_ulong_limited: a limit of 0 never asks the object (`[1].sample(random: nil)` is 1) */
     {   /* CRuby calls #rand publicly: Kernel#rand is private, so a plain object
          * (nil, 5, Object, …) is a NoMethodError, not a silent fallback. */
         const uint32_t rand_mid = korb_intern_lit(c->vm, "rand", 4);
@@ -240,11 +241,14 @@ static RESULT korb_rand_upto(CTX *const c, korb_value *slots, korb_slice a, uint
     RESULT r = korb_send(c, slots + 2, korb_intern_lit(c->vm, "rand", 4), 0, 1);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     korb_sword_t v;
+    if (UNLIKELY(KORB_BIGNUM_P(r.value) && korb_big_over_long(r.value)))
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
     if (UNLIKELY(!korb_to_index(r.value, &v))) {          /* #to_int on the returned object (CRuby) */
         korb_value rv = r.value;
         const char *const on = korb_coerce_name(c, rv);
         RESULT ci = korb_coerce_to_int(c, slots, &rv);
         if (UNLIKELY(ci.state != KORB_NORMAL)) return ci;
+        if (KORB_BIGNUM_P(rv)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
         if (ci.value == KORB_FALSE || !korb_to_index(rv, &v))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", on);
     }
@@ -567,6 +571,7 @@ static KorbMT *korb_default_rng(struct korb_vm *const vm) {
     return &vm->default_rng;
 }
 static RESULT korb_bi_rand(CTX *c, korb_value *slots, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (KORB_SLICE_LEN(a) >= 1 && KORB_FLOAT_P(KORB_SLICE_GET(a, 0))) {   /* Kernel#rand(1.5) is rand(1): truncated (Random#rand keeps the Float) */
         slots[0] = KORB_SLICE_GET(a, 0);
         const RESULT ir = korb_m_flt_to_i(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0));   /* not a send: Float#to_i may be reopened */

@@ -1150,12 +1150,15 @@ korb_m_thread_join(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
         double d = 0;
         if (!korb_num_to_d(v, &d)) {                /* Integer / Float / Rational, else #to_f (CRuby's rb_num2dbl) */
             const uint32_t to_f = korb_intern_lit(c->vm, "to_f", 4);
-            if (KORB_STRING_P(v) || SYMBOL_P(v) || !AROH_IS_GC_OBJECT(v) || !korb_responds_to(c, v, to_f))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into time interval", korb_coerce_name(c, v));
+            if (KORB_STRING_P(v) || SYMBOL_P(v) || !AROH_IS_GC_OBJECT(v))    /* rb_num2dbl: no implicit conversion of String / Symbol / true into Float */
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Float", korb_coerce_name(c, v));
+            if (!korb_responds_to(c, v, to_f))
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, v));
             slots[0] = v;
+            const char *const cn = korb_coerce_name(c, v);
             const korb_value fv = UNWRAP(korb_send(c, slots + 1, to_f, 0, 0));
             if (!korb_num_to_d(fv, &d))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into time interval", korb_coerce_name(c, slots[0]));
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float (%s#to_f gives %s)", cn, cn, korb_coerce_name(c, fv));
         }
         if (isnan(d)) d = 0;
         tmo = isinf(d) && d > 0 ? -1.0 : (d < 0 ? 0.0 : d);   /* a negative limit only polls once; +Infinity waits for good */

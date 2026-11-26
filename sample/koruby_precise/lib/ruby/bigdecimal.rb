@@ -136,7 +136,10 @@ class BigDecimal < Numeric
       s = str.to_s.strip.gsub(/(?<=\d)_(?=\d|\z)/, '')    # 12_345.67 like Float(); a trailing _ after a digit is dropped too (CRuby)
       m = /\A([+-]?)(Infinity|inf)\z/i.match(s) and
         return __new(m[1] == '-' ? -1 : 1, 0, 0, :inf)
-      return __new(1, 0, 0, :nan) if /\ANaN\z/i.match?(s)
+      if /\ANaN\z/i.match?(s)
+        raise FloatDomainError, "Computation results in 'NaN' (Not a Number)" if (@@exceptions & EXCEPTION_NaN) != 0   # a NaN literal
+        return __new(1, 0, 0, :nan)
+      end
       m = /\A([+-]?)(\d*)(?:\.(\d*))?(?:[eEdD]([+-]?\d+))?/.match(s)
       unless m && (!m[2].empty? || (m[3] && !m[3].empty?))
         raise ArgumentError, "invalid value for BigDecimal(): #{str.inspect}" if strict

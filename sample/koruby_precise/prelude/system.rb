@@ -2281,7 +2281,8 @@ module Kernel
 
   # Global-variable hooks.  The registry lives here; while it is non-empty the
   # assignment path calls __trace_var_fire after the store (korb_gvar_trace_fire).
-  def trace_var(name, cmd = nil, &blk)
+  def trace_var(name, cmd = (omitted = true; nil), &blk)
+    return untrace_var(name) if cmd.nil? && !omitted && blk.nil?          # an explicit nil command drops the hooks
     cmd ||= blk
     raise ArgumentError, "tried to create Proc object without a block" if cmd.nil?
     (($__traced_vars ||= {})[name.to_sym] ||= []) << cmd
@@ -2292,7 +2293,8 @@ module Kernel
   def untrace_var(name, cmd = nil)
     h = ($__traced_vars ||= {})
     k = name.to_sym
-    return nil unless h.key?(k)
+    raise NameError.new("undefined global variable #{k}", k) unless h.key?(k) || global_variables.include?(k)
+    return [] unless h.key?(k)
     r = if cmd
       h[k].delete(cmd)
       [cmd]

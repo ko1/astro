@@ -1214,7 +1214,7 @@ static RESULT korb_bi_format(CTX *c, korb_value *slots, korb_slice args);   /* f
 /* IO#printf(format, *args) → nil: write the sprintf-formatted string to self
  * (was falling back to Kernel#printf, which writes to $stdout, not the file). */
 static RESULT korb_m_io_printf(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no format string given");
+    if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "too few arguments");
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     KORB_IO_NEED_WRITE(c, slots, self);

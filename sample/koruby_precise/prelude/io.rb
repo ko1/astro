@@ -582,7 +582,7 @@ class IO
       c = obj[0]
       write(c) if c
     elsif obj.nil?
-      raise TypeError, "no implicit conversion from nil to integer"
+      raise TypeError, "no implicit conversion of nil into Integer"
     elsif obj.is_a?(Numeric) || obj.respond_to?(:to_int)
       write((obj.to_int & 0xff).chr)
     else

@@ -439,11 +439,11 @@ module JSON
           US_ASCII = ::Encoding::US_ASCII
           BINARY = ::Encoding::BINARY
           BASIC_ESCAPE = /["\\\x00-\x1f]/
-          SCRIPT_SAFE_ESCAPE = /[\/"\\\x00-\x1f  ]/
+          SCRIPT_SAFE_ESCAPE = /["\\\x00-\x1f]|<(?=\/script|!--)/i   # json 3.2: script_safe escapes the "<" of "</script" and "<!--" only
           ASCII_ONLY_ESCAPE = /[^\x20-\x21\x23-\x5b\x5d-\x7e]/
-          ASCII_SCRIPT_SAFE_ESCAPE = /[^\x20-\x21\x23-\x2e\x30-\x5b\x5d-\x7e]/
+          ASCII_SCRIPT_SAFE_ESCAPE = /[^\x20-\x21\x23-\x5b\x5d-\x7e]|<(?=\/script|!--)/i
           MAP = {
-            '"' => '\\"', '\\' => '\\\\', '/' => '\\/',
+            '"' => '\\"', '\\' => '\\\\', '/' => '\\/', '<' => '\\u003c',
             "\b" => '\\b', "\f" => '\\f', "\n" => '\\n', "\r" => '\\r', "\t" => '\\t',
             " " => '\\u2028', " " => '\\u2029',
           }.tap { |m| 0x20.times { |i| m[i.chr] ||= format('\\u%04x', i).freeze } }.freeze
@@ -680,7 +680,7 @@ module JSON
             depth = @depth += 1
             if @max_nesting != 0 && depth > @max_nesting
               @depth -= 1
-              raise NestingError, "nesting of #{@depth} is too deep. Did you try to serialize objects with circular references?"
+              raise NestingError, "nesting of #{depth} is too deep. Did you try to serialize objects with circular references?"
             end
             depth
           end
