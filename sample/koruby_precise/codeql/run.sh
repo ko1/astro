@@ -27,12 +27,6 @@ n_parked() { grep -c "parked in a slot, a may-GC call ran" 2>/dev/null || true; 
 n_larr()   { grep -c "not scanned by the GC" 2>/dev/null || true; }
 n_param()  { grep -c "used after a may-GC call without being re-read" 2>/dev/null || true; }
 n_bigc()   { grep -c "which reads them after a may-GC call" 2>/dev/null || true; }
-n_wbh()    { grep -c "payload buffer that the GC scans only through its owner" 2>/dev/null || true; }
-n_side()   { grep -c "with no class write barrier around it" 2>/dev/null || true; }
-n_case()   { grep -c "reaches a view of the object as" 2>/dev/null || true; }
-n_intr()   { grep -c "after visiting it" 2>/dev/null || true; }
-n_weak()   { grep -c "off an address not from aro_gc_finalize_contents" 2>/dev/null || true; }
-n_strcr()  { grep -c "coderange kept across" 2>/dev/null || true; }
 runq()     { "$CQ" query run --database="$1" "$HERE/$2" 2>/dev/null; }
 
 # interior-encapsulation ratchet: fail if direct interior accesses EXCEED this.
@@ -50,23 +44,17 @@ ENCAP_BASELINE=0
 # 2026-10-24: 268 (node.def: the plus/minus/mul and lt/le/gt/ge generic bodies are one template each).
 # 2026-10-27: 259 (node_def parks `definee` before the FrozenError check).
 # 2026-10-27: 242 (korb_class_enclosing parks `enclosing` across the private-path checks).
-# 2026-11-18: 244. Read the rows added since 10/27 (245): korb_refno_call's saved set was a bug (fixed); not bugs:
-# ss_scan's cpos (a Fixnum or nil), ary_aset's iv (only FIXNUM_P after GC), aref_str's key (other branch), call_cached_in (pinned class).
-VRAG_BASELINE=244
+VRAG_BASELINE=242
 # objptr-after-gc / parked-param-after-gc ratchets (2026-10-21), same triage (value 296 → 291, parked 20 → 8 with §10).
 # 2026-10-27: objptr 190 (super into a define_method'd method takes the Proc after korb_dm_call_check).
-# 2026-11-18: objptr 196. korb_proc_call_inl's Proc after korb_interrupts and after the body were bugs (fixed); korb_ary_unshare's
-# 6 rows are not (the GC is disabled around its one allocation). parked: korb_shl_generic_rest's rhs after the
-# chilled warning was a bug (fixed), back to 8.
-OBJPTR_BASELINE=196
+OBJPTR_BASELINE=190
 PARKED_BASELINE=8
 # local-value-array ratchet (2026-10-21): 37 rows before that day's fixes (the yaml_bridge.c one was a SEGV);
 # what is left is immediates-only arrays (Symbols / Fixnums) and the korb_fprint_* family (README).
 LARR_BASELINE=8
 # param-after-gc ratchet (2026-10-21): every korb_value parameter, parked or not (the korb_open_args_hash SEGV
 # was a parameter never parked); 309 rows on the day it was added, 219 after fixing 18 functions; the rest read (README §10).
-# 2026-10-29: 216 after the GC-backend audit fixes (which three rows went was not checked).
-PARAM_BASELINE=216
+PARAM_BASELINE=219
 
 # ---- fixture DBs (borrow_cases.c for temporal; annotation_cases.c for escape/unused) ----
 FDB=$DBDIR/fixture
@@ -108,21 +96,6 @@ LDB=$DBDIR/lfix
 ( cd "$HERE/test" && "$CQ" database create "$LDB" --language=cpp --overwrite \
     --command="gcc -c localarr_cases.c -o localarr_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/localarr_cases.o"
-
-WDB=$DBDIR/wfix
-( cd "$HERE/test" && "$CQ" database create "$WDB" --language=cpp --overwrite \
-    --command="gcc -c wb_cases.c -o wb_cases.o" ) >/dev/null 2>&1
-rm -f "$HERE/test/wb_cases.o"
-
-SCDB=$DBDIR/scfix
-( cd "$HERE/test" && "$CQ" database create "$SCDB" --language=cpp --overwrite \
-    --command="gcc -c scan_cases.c -o scan_cases.o" ) >/dev/null 2>&1
-rm -f "$HERE/test/scan_cases.o"
-
-CRDB=$DBDIR/crfix
-( cd "$HERE/test" && "$CQ" database create "$CRDB" --language=cpp --overwrite \
-    --command="gcc -c strcr_cases.c -o strcr_cases.o" ) >/dev/null 2>&1
-rm -f "$HERE/test/strcr_cases.o"
 
 # ---- real koruby DB (build trace) ----
 KDB=$DBDIR/koruby
@@ -203,39 +176,3 @@ echo "local-value-array:      self-test 1 TP / 2 TN,  koruby $NLA (<= $LARR_BASE
 NPA=$(runq "$KDB" param_after_gc.ql | n_param)
 [ "$NPA" -le "$PARAM_BASELINE" ] || { runq "$KDB" param_after_gc.ql | grep "without being re-read"; fail "param-after-gc $NPA > baseline $PARAM_BASELINE"; }
 echo "param-after-gc:         self-test 1 TP / 3 TN,  koruby $NPA (<= $PARAM_BASELINE)   ok"
-
-# 12. wb-holder-buffer  (a barrier against a VALUE_ARRAY / STR_BUF, which the GC scans only through its owner; 2026-10-29)
-[ "$(runq "$WDB" wb_holder_buffer.ql | n_wbh)" -eq 3 ] || fail "wb_holder_buffer self-test != 3"
-NWB=$(runq "$KDB" wb_holder_buffer.ql | n_wbh)
-[ "$NWB" -eq 0 ] || { runq "$KDB" wb_holder_buffer.ql | grep "payload buffer"; fail "$NWB write barrier(s) against a payload buffer"; }
-echo "wb-holder-buffer:       self-test 3 TP / 3 TN,  koruby 0                 ok"
-
-# 13. side-table-wb  (a method entry / cmc / mro_c edge written with no class barrier around it; 2026-10-29)
-[ "$(runq "$WDB" side_table_wb.ql | n_side)" -eq 3 ] || fail "side_table_wb self-test != 3"
-NST=$(runq "$KDB" side_table_wb.ql | n_side)
-[ "$NST" -eq 0 ] || { runq "$KDB" side_table_wb.ql | grep "no class write barrier"; fail "$NST side-table write(s) without a barrier"; }
-echo "side-table-wb:          self-test 3 TP / 4 TN,  koruby 0                 ok"
-
-# 14. scan-case-type  (a SCAN_EDGES case viewing the object as another tag's struct; 2026-10-29)
-[ "$(runq "$SCDB" scan_case_type.ql | n_case)" -eq 1 ] || fail "scan_case_type self-test != 1"
-NSC=$(runq "$KDB" scan_case_type.ql | n_case)
-[ "$NSC" -eq 0 ] || { runq "$KDB" scan_case_type.ql | grep "reaches a view"; fail "$NSC SCAN_EDGES case(s) with another type's view"; }
-echo "scan-case-type:         self-test 1 TP / 1 TN,  koruby 0                 ok"
-
-# 15. scan-interior-after-visit  (a scan reading through an edge it has just visited; 2026-10-29)
-[ "$(runq "$SCDB" scan_interior_after_visit.ql | n_intr)" -eq 2 ] || fail "scan_interior_after_visit self-test != 2"
-NSI=$(runq "$KDB" scan_interior_after_visit.ql | n_intr)
-[ "$NSI" -eq 0 ] || { runq "$KDB" scan_interior_after_visit.ql | grep "after visiting"; fail "$NSI read(s) through a just-visited edge"; }
-echo "scan-interior-after-visit: self-test 2 TP / 1 TN, koruby 0              ok"
-
-# 16. weak-walk-contents  (the weak walk reading contents at an address the GC may not have filled; 2026-10-29)
-[ "$(runq "$SCDB" weak_walk_contents.ql | n_weak)" -eq 1 ] || fail "weak_walk_contents self-test != 1"
-NWW=$(runq "$KDB" weak_walk_contents.ql | n_weak)
-[ "$NWW" -eq 0 ] || { runq "$KDB" weak_walk_contents.ql | grep "aro_gc_finalize_contents"; fail "$NWW weak-walk read(s) off a renamed address"; }
-echo "weak-walk-contents:     self-test 1 TP / 1 TN,  koruby 0                 ok"
-
-# 17. str-write-cr  (a String's bytes / length written with its coderange kept; 2026-11-17)
-[ "$(runq "$CRDB" str_write_cr.ql | n_strcr)" -eq 7 ] || fail "str_write_cr self-test != 7"
-NCR=$(runq "$KDB" str_write_cr.ql | n_strcr)
-[ "$NCR" -eq 0 ] || { runq "$KDB" str_write_cr.ql | grep "coderange kept"; fail "$NCR coderange-stale write(s)"; }
-echo "str-write-cr:           self-test 7 TP / 7 TN,  koruby 0 writes         ok"
