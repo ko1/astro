@@ -644,6 +644,33 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
     __int128 sec = 0; long nsec = 0;
     int64_t rn = 0, rd = 1;                                        /* below one ns (@__subns) */
     bool src_utc = false;
+    {   /* positional count: 1..3 (a trailing keyword Hash is not one); the only keyword is in: */
+        uint32_t pn = KORB_SLICE_LEN(a);
+        const bool has_kw = pn >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, pn - 1)) && korb_kwargs_hash_p(KORB_SLICE_GET(a, pn - 1));
+        if (has_kw) pn--;
+        if (UNLIKELY(pn < 1 || pn > 3))
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..3)", (unsigned)pn);
+        if (has_kw) {
+            const korb_value in_sym = ID2SYM(korb_intern_lit(c->vm, "in", 2));
+            char *ub = NULL; size_t ul = 0; unsigned nbad = 0;
+            FILE *const ums = open_memstream(&ub, &ul);
+            for (uint32_t k = 0; ums != NULL; k++) {      /* re-read the Hash each time: an inspect may run Ruby */
+                const KorbHash *const kh = VAL2HASH(KORB_SLICE_GET(a, pn));
+                if (k >= kh->len) break;
+                const korb_value kk = korb_hash_pairs(kh)[2 * k];
+                if (kk == in_sym) continue;
+                if (nbad++) fputs(", ", ums);
+                korb_fprint_inspect(c, ums, kk);
+            }
+            if (ums != NULL) fclose(ums);
+            if (nbad > 0) {
+                const RESULT er = korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", nbad > 1 ? "s" : "", ub ? ub : "");
+                free(ub);
+                return er;
+            }
+            free(ub);
+        }
+    }
     korb_value v = KORB_SLICE_GET(a, 0);
     if (KORB_OBJECT_P(v) && korb_ivar_get(c, v, korb_time_t_sym(c->vm)) != KORB_NIL) {
         sec = korb_time_sec128(c, v);                             /* Time.at(time) — keep its zone */
@@ -670,7 +697,7 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
             char cls[192];
             const korb_value bad = KORB_SLICE_GET(a, 0);
             const korb_value k = KORB_OBJECT_P(bad) ? korb_obj_real_klass(bad) : KORB_NIL;
-            snprintf(cls, sizeof cls, "%s", korb_type_name(bad));   /* before the #to_s dispatch below */
+            snprintf(cls, sizeof cls, "%s", (bad == KORB_NIL || bad == KORB_TRUE || bad == KORB_FALSE) ? korb_coerce_name(c, bad) : korb_type_name(bad));   /* before the #to_s dispatch below */
             if (KORB_CLASS_P(k)) {                       /* PRIsVALUE of rb_obj_class: the class's (overridable) #to_s */
                 slots[0] = k;
                 const RESULT tr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
@@ -685,7 +712,7 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
     /* a trailing Hash is kwargs (only `in:`), never a positional argument */
     uint32_t alen = KORB_SLICE_LEN(a);
     korb_value in_zv = KORB_NIL;
-    if (alen >= 2 && KORB_HASH_P(KORB_SLICE_GET(a, alen - 1))) {
+    if (alen >= 2 && KORB_HASH_P(KORB_SLICE_GET(a, alen - 1)) && korb_kwargs_hash_p(KORB_SLICE_GET(a, alen - 1))) {
         const KorbHash *const h = VAL2HASH(KORB_SLICE_GET(a, alen - 1));
         const int32_t ix = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "in", 2)));
         if (ix >= 0) in_zv = korb_hash_pairs(h)[2 * ix + 1];
@@ -719,9 +746,14 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
         if (alen >= 3) {                                     /* nil is not "unset": CRuby rejects it too */
             const korb_value u = KORB_SLICE_GET(a, 2);
             /* CRuby only accepts a Symbol here — no #to_sym / String coercion */
-            if (UNLIKELY(!SYMBOL_P(u)))
-                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unexpected unit: %s",
-                                  KORB_STRING_P(u) ? korb_str_ptr(VAL2STR(u)) : korb_type_name(u));
+            if (UNLIKELY(!SYMBOL_P(u))) {                        /* PRIsVALUE: the value's #to_s (nil is "") */
+                char us[192] = "";
+                slots[0] = u;
+                const RESULT tr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
+                if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
+                if (KORB_STRING_P(tr.value)) snprintf(us, sizeof us, "%.*s", (int)VAL2STR(tr.value)->len, korb_str_ptr(VAL2STR(tr.value)));
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unexpected unit: %s", us);
+            }
             const char *un = korb_sym_name(c->vm, SYM2ID(u));
             if (!strcmp(un, "millisecond")) { per_ns = 1e6; per_ns_i = 1000000; }
             else if (!strcmp(un, "microsecond") || !strcmp(un, "usec")) { per_ns = 1000.0; per_ns_i = 1000; }
@@ -1631,8 +1663,8 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
             const uint32_t ab = korb_intern_lit(c->vm, "abbr", 4);
             if (korb_responds_to(c, slots[0], ab)) {
                 {   /* #abbr is the user's code: the format is read from a copy taken before it (CRuby keeps its own) */
-                    const KorbString *const f = VAL2STR(KORB_SLICE_GET(a, 0));
-                    slots[1] = UNWRAP(korb_str_new(c, slots + 1, korb_str_ptr(f), f->len));
+                    slots[1] = KORB_SLICE_GET(a, 0);   /* copied from a slot: the allocation may move the source (not korb_str_new on borrowed bytes) */
+                    slots[1] = UNWRAP(korb_str_dup_pub(c, slots + 2, &slots[1]));
                     KORB_STR_ENC_SET(slots[1], KORB_STR_ENC(KORB_SLICE_GET(a, 0)));
                     KORB_SLICE_SET(a, 0, slots[1]);
                 }

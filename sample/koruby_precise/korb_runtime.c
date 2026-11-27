@@ -24769,7 +24769,7 @@ bool korb_str_to_int(CTX *c, korb_value *slots, const char *s, uint32_t len, int
 
 /* Parse one numeric component of a Complex literal (s[lo..hi)) into an
  * Integer / Float / Rational korb_value.  Empty or malformed → false. */
-static bool korb_cpx_component(CTX *c, korb_value *scratch, const char *s, uint32_t lo, uint32_t hi, korb_value *out) {
+static bool korb_cpx_component(CTX *c, korb_value *scratch, const char *s, uint32_t lo, uint32_t hi, korb_value *out, bool *const zd) {
     if (lo >= hi) return false;
     bool has_dot = false, has_slash = false, has_e = false;
     for (uint32_t k = lo; k < hi; k++) {
@@ -24791,6 +24791,7 @@ static bool korb_cpx_component(CTX *c, korb_value *scratch, const char *s, uint3
         scratch[0] = nv;                                      /* root num across den parse / rat alloc */
         if (!korb_str_to_int(c, scratch + 1, s + sl + 1, hi - sl - 1, 10, &dv)) return false;
         scratch[1] = dv;
+        if (dv == LONG2FIX(0)) { *zd = true; return false; }   /* CRuby raises ZeroDivisionError, exception: false or not */
         RESULT r = korb_rat_new_v(c, scratch + 2, scratch[0], scratch[1]);
         if (r.state != KORB_NORMAL) return false;
         *out = r.value; return true;
@@ -24799,6 +24800,7 @@ static bool korb_cpx_component(CTX *c, korb_value *scratch, const char *s, uint3
         char buf[64]; if (hi - lo >= sizeof buf) return false;
         uint32_t bl = 0;                                      /* a single '_' between two digits is a separator ("0.3_3") */
         for (uint32_t k = lo; k < hi; k++) {
+            if (s[k] == '.' && !(k + 1 < hi && isdigit((unsigned char)s[k + 1]))) return false;   /* "5." / "1.e2" are invalid */
             if (s[k] == '_') {
                 if (!(k > lo && k + 1 < hi && isdigit((unsigned char)s[k - 1]) && isdigit((unsigned char)s[k + 1]))) return false;
                 continue;
@@ -24819,7 +24821,7 @@ static bool korb_cpx_component(CTX *c, korb_value *scratch, const char *s, uint3
  * Supports "a", "bi", "a+bi", "a-bi", "+bi", "-bi", "i", "-i" (with 'j'/'J' as
  * the engineers' spelling of the imaginary unit) and the polar form "m@a", with
  * Integer / Float / Rational components.  Returns false on any malformation. */
-static bool korb_parse_cpx(CTX *c, korb_value *slots, const char *s, uint32_t len) {
+static bool korb_parse_cpx(CTX *c, korb_value *slots, const char *s, uint32_t len, bool *const zd) {
     uint32_t lo = 0, hi = len;
     while (lo < hi && isspace((unsigned char)s[lo])) lo++;
     while (hi > lo && isspace((unsigned char)s[hi - 1])) hi--;
@@ -24828,9 +24830,9 @@ static bool korb_parse_cpx(CTX *c, korb_value *slots, const char *s, uint32_t le
     for (uint32_t k = lo + 1; k + 1 < hi; k++) {
         if (s[k] != '@') continue;
         korb_value mv, av;
-        if (!korb_cpx_component(c, slots + 2, s, lo, k, &mv)) return false;
+        if (!korb_cpx_component(c, slots + 2, s, lo, k, &mv, zd)) return false;
         slots[0] = mv;                                        /* root across the next parse's allocs */
-        if (!korb_cpx_component(c, slots + 2, s, k + 1, hi, &av)) return false;
+        if (!korb_cpx_component(c, slots + 2, s, k + 1, hi, &av, zd)) return false;
         double m, arg;
         if (!korb_num_to_d(slots[0], &m) || !korb_num_to_d(av, &arg)) return false;
         if (arg == 0.0) {                                     /* "m@0": the modulus as given, imag 0.0 */
@@ -24855,18 +24857,18 @@ static bool korb_parse_cpx(CTX *c, korb_value *slots, const char *s, uint32_t le
     slots[0] = LONG2FIX(0); slots[1] = LONG2FIX(0);
     if (!last_i) {                                            /* pure real: no internal sign allowed ("1+2" invalid) */
         if (split >= 0) return false;
-        return korb_cpx_component(c, slots + 2, s, lo, end, &slots[0]);
+        return korb_cpx_component(c, slots + 2, s, lo, end, &slots[0], zd);
     }
     uint32_t ilo, ihi;                                       /* imaginary substring range */
     if (split >= 0) {                                        /* real = [lo,split), imag = [split,end) */
-        if (!korb_cpx_component(c, slots + 2, s, lo, (uint32_t)split, &slots[0])) return false;
+        if (!korb_cpx_component(c, slots + 2, s, lo, (uint32_t)split, &slots[0], zd)) return false;
         ilo = (uint32_t)split; ihi = end;
     } else { ilo = lo; ihi = end; }
     if (ihi == ilo) { slots[1] = LONG2FIX(1); return true; }                       /* "i" */
     if (ihi - ilo == 1 && (s[ilo] == '+' || s[ilo] == '-')) {                       /* "+i" / "-i" */
         slots[1] = (s[ilo] == '-') ? LONG2FIX(-1) : LONG2FIX(1); return true;
     }
-    return korb_cpx_component(c, slots + 2, s, ilo, ihi, &slots[1]);
+    return korb_cpx_component(c, slots + 2, s, ilo, ihi, &slots[1], zd);
 }
 
 /* One String operand of Complex(), parsed strictly (CRuby's string_to_c_strict).
@@ -24893,13 +24895,15 @@ korb_cpx_str_operand(CTX *c, korb_value *scratch, korb_value sv, bool exc, korb_
             if (!exc) { *ok = false; return RESULT_OK(KORB_NIL); }
             return korb_raise(c, scratch, KORB_E_ARGUMENT, 0, "string contains null byte");
         }
-    if (fits && korb_parse_cpx(c, scratch, buf, len)) {
+    bool zd = false;
+    if (fits && korb_parse_cpx(c, scratch, buf, len, &zd)) {
         if (scratch[1] == LONG2FIX(0)) { *out = scratch[0]; return RESULT_OK(scratch[0]); }
         const RESULT r = korb_cpx_new(c, scratch + 2, scratch[0], scratch[1]);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         *out = r.value;
         return r;
     }
+    if (zd) return korb_raise(c, scratch, KORB_E_ZERODIV, 0, "divided by 0");
     if (!exc) { *ok = false; return RESULT_OK(KORB_NIL); }
     return korb_raise(c, scratch, KORB_E_ARGUMENT, 0, "invalid value for convert(): \"%.*s\"",
                       (int)(fits ? len : 0), fits ? buf : "");

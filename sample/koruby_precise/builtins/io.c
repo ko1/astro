@@ -2819,7 +2819,7 @@ static RESULT korb_io_mode_coerce(CTX *c, korb_value *slots, korb_value *mv, cha
        : korb_raise(c, (sl), KORB_E_ARGUMENT, 0, "invalid access mode"))
     if (LIKELY(korb_io_mode_arg(*mv, mode, cap))) return RESULT_OK(KORB_TRUE);
     if (KORB_STRING_P(*mv) || FIXNUM_P(*mv)) return KORB_IO_BAD_MODE(slots);
-    if (KORB_OBJECT_P(*mv)) {
+    if (KORB_OBJECT_P(*mv) || KORB_FLOAT_P(*mv) || KORB_BIGNUM_P(*mv)) {   /* a Float / Bignum mode goes through #to_int like CRuby */
         korb_value recv = *mv;
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
         if (korb_responds_to_coerce_p(c, slots, &recv, to_str)) {
@@ -2838,6 +2838,7 @@ static RESULT korb_io_mode_coerce(CTX *c, korb_value *slots, korb_value *mv, cha
             const RESULT r = korb_send(c, slots + 1, to_int, 0, 0);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             *mv = r.value;
+            if (UNLIKELY(KORB_BIGNUM_P(*mv))) return korb_raise(c, slots + 1, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
             if (FIXNUM_P(*mv) && korb_io_mode_arg(*mv, mode, cap)) return RESULT_OK(KORB_TRUE);
             return KORB_IO_BAD_MODE(slots + 1);
         }
@@ -3746,17 +3747,21 @@ static RESULT korb_m_io_s_sysopen(CTX *c, korb_value *slots, korb_ref self, korb
         CHECK(korb_file_path_arg(c, slots, &pv));
         slots[0] = pv;                                     /* root the coerced path */
     }
-    uint32_t plen; const char *path = korb_str_cstr_len(pv, &plen);
+    slots[0] = pv;
     int flags = O_RDONLY;
     if (KORB_SLICE_LEN(a) >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL) {
-        const korb_value mv = KORB_SLICE_GET(a, 1);
-        if (FIXNUM_P(mv)) flags = (int)FIX2LONG(mv);
+        slots[1] = KORB_SLICE_GET(a, 1);
+        if (FIXNUM_P(slots[1])) flags = (int)FIX2LONG(slots[1]);
         else {
             char mode[16];
-            if (!korb_io_mode_arg(mv, mode, sizeof mode) || !korb_io_mode_to_flags(mode, &flags))
+            CHECK(korb_io_mode_coerce(c, slots + 2, &slots[1], mode, sizeof mode));   /* #to_str / #to_int (Float, Rational) may run Ruby */
+            if (FIXNUM_P(slots[1])) flags = (int)FIX2LONG(slots[1]);
+            else if (!korb_io_mode_to_flags(mode, &flags))
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid access mode");
         }
     }
+    pv = slots[0];
+    uint32_t plen; const char *path = korb_str_cstr_len(pv, &plen);
     mode_t perm = 0666;
     if (KORB_SLICE_LEN(a) >= 3 && FIXNUM_P(KORB_SLICE_GET(a, 2))) perm = (mode_t)FIX2LONG(KORB_SLICE_GET(a, 2));
     int fd = open(path, flags, perm);
@@ -4024,19 +4029,35 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         korb_value mv = korb_file_mode_val(c, a, npos, fopts_idx);
         if (FIXNUM_P(mv)) { mode_is_int = true; mode_int = (long)FIX2LONG(mv); }
         else if (mv != KORB_NIL) {
+            bool via_int = false;
             if (!KORB_STRING_P(mv)) {
+                const char *const tn = korb_coerce_name(c, mv);   /* before any Ruby runs */
+                char tnb[96]; snprintf(tnb, sizeof tnb, "%s", tn);
                 const RESULT mr = korb_coerce_to_str(c, slots + 1, &mv);
                 if (UNLIKELY(mr.state != KORB_NORMAL)) return mr;
-                if (mr.value != KORB_TRUE)
-                    return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String",
-                                      korb_coerce_name(c, mv));
+                if (mr.value != KORB_TRUE) {                   /* not a String: Float / Rational / #to_int mode = O_* flags (CRuby) */
+                    korb_value iv = mv;
+                    const uint32_t to_int = korb_intern_lit(c->vm, "to_int", 6);
+                    if (!korb_responds_to_coerce_p(c, slots + 1, &iv, to_int))
+                        return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", tnb);
+                    slots[1] = iv;
+                    const RESULT ir = korb_send(c, slots + 2, to_int, 0, 0);
+                    if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+                    if (UNLIKELY(KORB_BIGNUM_P(ir.value)))
+                        return korb_raise(c, slots + 1, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+                    if (UNLIKELY(!FIXNUM_P(ir.value)))
+                        return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", tnb);
+                    mode_is_int = true; mode_int = (long)FIX2LONG(ir.value); via_int = true;
+                }
                 pv = KORB_SLICE_GET(a, 0); slots[0] = pv;   /* the probe ran Ruby: re-read */
                 if (fopts_idx >= 0) fopts = KORB_SLICE_GET(a, (uint32_t)fopts_idx);
             }
-            const KorbString *const ms = VAL2STR(mv);
-            const uint32_t ml = ms->len < sizeof modestr - 1 ? ms->len : (uint32_t)(sizeof modestr - 1);
-            memcpy(modestr, korb_str_ptr(ms), ml); modestr[ml] = '\0';
-            have_modestr = true;
+            if (!via_int) {
+                const KorbString *const ms = VAL2STR(mv);
+                const uint32_t ml = ms->len < sizeof modestr - 1 ? ms->len : (uint32_t)(sizeof modestr - 1);
+                memcpy(modestr, korb_str_ptr(ms), ml); modestr[ml] = '\0';
+                have_modestr = true;
+            }
         }
     }
     {   /* binmode:/textmode: must not restate what the mode string already says */

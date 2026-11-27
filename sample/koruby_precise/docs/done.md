@@ -3,6 +3,13 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-27: カバレッジの候補のテスト 8 本と CRuby との差 7 件（cov-1、13 本目、gate172）
+
+- 直した差（照合先は CRuby master）: (1) `Regexp.union` の Symbol は 1 引数のときだけ受ける（`union("a", /b/i, :c)` と `union([:c, :d])` は TypeError）。(2) `Time.at` の文言: nil / true / false は "can't convert nil into an exact number"、引数の個数は 1..3（`Time.at` と `Time.at(1,2,3,4)` は "wrong number of arguments (given N, expected 1..3)"）、未知のキーワードは "unknown keyword(s): :foo"、位置引数の Hash（`Time.at(1, {in: ..})`）は kwargs と見なさない、単位が Symbol でないとき "unexpected unit: " + その #to_s（nil は空）。(3) `open(path, 1.5)` / `File.new` / `IO.sysopen` の数値でない mode は #to_str のあと #to_int（Float・Rational）、Bignum は RangeError、NaN は FloatDomainError。(4) `format("%<a>d %d", {a: 1}, 2)`: 名前参照は引数がちょうど 1 つの Hash でないと "one hash required"。(5) `[1].pack("p")`: 文字列でも nil でもない値は TypeError。(6) `Complex("1/0")`（exception: false でも）は ZeroDivisionError、`Complex("5.")` / `"1.e2"` / `"5.i"` は不正。(7) `Warning.warn(msg, category: x)`: Symbol でなければ TypeError、知らない名前は ArgumentError。
+- Ruby を呼ぶ変換（to_str / to_int / to_s）の後は slot から読み直し、エラー文に使う型名は呼ぶ前に取る。hand test に変換の中で GC.start と確保をする形を入れた。
+- strftime の書式の写しは slot から（codeql borrow-into-gc-call、lead）: `korb_m_time_strftime` の #abbr を呼ぶ前の写しを `korb_str_new(…, korb_str_ptr(f), …)` から `korb_str_dup_pub` に変えた。同じ形は新しく書かない。
+- 足したテスト（rubyharness t/hand、素・STRESS 64・7 で CRuby と一致）: cov_fix_union_time_open_1127 / cov_gsub_forms_1127 / cov_sprintf_forms_1127 / cov_pack_directives_1127 / cov_hash_set_range_1127 / cov_file_path_mode_1127 / cov_kernel_rational_complex_warn_1127。狙った関数は trials/2026-11-27-koruby-coverage/README.md の「足したテスト」。
+
 ## 2026-11-27: round の half: の to_str の後に古い値を使っていた（監査 r21、gate171）
 
 - e60134d51（同日、`half:` に #to_str）の korb_round_half_mode が、#to_str を呼んだ後で、呼ぶ前の C ローカルの値（half: に渡されたオブジェクト）をエラー文に使っていた。GC で動いた後の古い番地に to_s を送り、`2.5.round(half: obj)`（obj の to_str が不正な名前を返す）が ArgumentError でなく NoMethodError (undefined method 'to_s' for an instance of Object) になった。監査の 222 行中 19 行（受け手の型と桁指定の組で出たり出なかったりした）。

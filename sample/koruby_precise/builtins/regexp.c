@@ -3186,7 +3186,7 @@ static RESULT korb_m_re_union(CTX *c, korb_value *slots, korb_ref self, korb_sli
         slots[4] = KORB_UNION_ITEM(i);
         if (i) fputc('|', ms);
         uint32_t e = UINT32_MAX; bool part_fixed = false, part_asciionly = false;
-        if (!KORB_REGEXP_P(slots[4]) && !KORB_STRING_P(slots[4]) && !SYMBOL_P(slots[4]) &&
+        if (!KORB_REGEXP_P(slots[4]) && !KORB_STRING_P(slots[4]) && !(SYMBOL_P(slots[4]) && n == 1) &&
             korb_responds_to(c, slots[4], korb_intern_lit(c->vm, "to_regexp", 9))) {
             const RESULT rr = korb_send(c, slots + 5, korb_intern_lit(c->vm, "to_regexp", 9), 0, 0);   /* rb_check_regexp_type */
             if (UNLIKELY(rr.state != KORB_NORMAL)) { fclose(ms); free(buf); return rr; }
@@ -3200,9 +3200,9 @@ static RESULT korb_m_re_union(CTX *c, korb_value *slots, korb_ref self, korb_sli
             if (!korb_re_part_enc(c, slots + 5, KORB_REF_AT(&slots[4]), &e, &part_fixed)) e = KORB_ENC_USASCII;
             korb_re_write_to_s(c->vm, ms, slots[4], false);     /* after the dispatches: slots[4] is re-read */
             part_asciionly = !part_fixed;
-        } else if (KORB_STRING_P(slots[4]) || SYMBOL_P(slots[4]) ||
-                   korb_responds_to(c, slots[4], korb_intern_lit(c->vm, "to_str", 6))) {
-            if (SYMBOL_P(slots[4])) {                    /* a Symbol unions as its name */
+        } else if (KORB_STRING_P(slots[4]) || (SYMBOL_P(slots[4]) && n == 1) ||
+                   (!SYMBOL_P(slots[4]) && korb_responds_to(c, slots[4], korb_intern_lit(c->vm, "to_str", 6)))) {
+            if (SYMBOL_P(slots[4])) {                    /* a lone Symbol unions as its name (CRuby); among several parts it is a TypeError */
                 const char *const sn = korb_sym_name(c->vm, SYM2ID(slots[4]));
                 const RESULT sr = korb_str_new(c, slots + 5, sn, (uint32_t)strlen(sn));
                 if (UNLIKELY(sr.state != KORB_NORMAL)) { fclose(ms); free(buf); return sr; }

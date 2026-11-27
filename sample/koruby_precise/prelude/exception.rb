@@ -332,7 +332,7 @@ module Warning
   def warn(msg, category: nil)
     raise TypeError, "wrong argument type #{msg.nil? ? 'nil' : msg.class} (expected String)" unless String === msg
     raise Encoding::CompatibilityError, "ASCII incompatible encoding: #{msg.encoding}" unless msg.encoding.ascii_compatible?
-    return nil if category && HASH_GET__.bind_call(CATEGORIES__, category).equal?(false)   # an unknown one is not suppressed
+    return nil if category && HASH_GET__.bind_call(CATEGORIES__, Warning.__category!(category)).equal?(false)   # a non-Symbol / unknown one raises (CRuby)
     # #write, not #print: CRuby's rb_write_error_str writes, and a replacement
     # $stderr that only counts writes (rspec-support's StdErrSplitter) must see it
     $stderr.write(msg) if $stderr

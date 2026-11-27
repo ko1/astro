@@ -256,7 +256,7 @@ static int korb_fmt_named_arg(CTX *c, korb_value *slots, const char *fmt, uint32
     i++; const uint32_t nstart = i;                      /* caller guarantees fmt[i] == '<' */
     while (i < flen && fmt[i] != '>') i++;
     korb_value nh = (argn >= 1) ? args[0] : KORB_NIL;
-    if (i >= flen || !KORB_HASH_P(nh)) {
+    if (i >= flen || argn != 1 || !KORB_HASH_P(nh)) {   /* CRuby's get_hash: exactly (fmt, hash) */
         *out_err = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, i >= flen ? "malformed name - unmatched parenthesis" : "one hash required");
         return -1;
     }
@@ -413,7 +413,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             while (i < flen && fmt[i] != '}') i++;
             korb_value nh = (argn >= 1) ? args[0] : KORB_NIL;
             if (i >= flen) { err = true; errmsg = "malformed name - unmatched parenthesis"; break; }
-            if (!KORB_HASH_P(nh)) { err = true; errmsg = "one hash required"; break; }
+            if (argn != 1 || !KORB_HASH_P(nh)) { err = true; errmsg = "one hash required"; break; }
             const korb_value key_sym = ID2SYM(korb_intern_enc(c->vm, fmt + nstart, i - nstart, fenc));
             const int32_t hidx = korb_hash_find(VAL2HASH(nh), key_sym);
             if (hidx >= 0) {
@@ -589,7 +589,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             while (i < flen && fmt[i] != '}') i++;
             const korb_value nh = (argn >= 1) ? args[0] : KORB_NIL;
             if (i >= flen) { err = true; errmsg = "malformed name - unmatched parenthesis"; break; }
-            if (!KORB_HASH_P(nh)) { err = true; errmsg = "one hash required"; break; }
+            if (argn != 1 || !KORB_HASH_P(nh)) { err = true; errmsg = "one hash required"; break; }
             const korb_value ksym = ID2SYM(korb_intern_enc(c->vm, fmt + nstart, i - nstart, fenc));
             const int32_t hidx = korb_hash_find(VAL2HASH(nh), ksym);
             if (UNLIKELY(hidx < 0)) {

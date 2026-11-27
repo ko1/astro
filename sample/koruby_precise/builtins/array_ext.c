@@ -453,6 +453,10 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 snprintf(errbuf, sizeof errbuf, "too short buffer for P(%u for %ld)", VAL2STR(e)->len, has_cnt ? cnt : 1L);
                 errtype = KORB_E_ARGUMENT; errmsg = errbuf; break;
             }
+            if (!KORB_STRING_P(e) && e != KORB_NIL && !korb_responds_to(c, e, korb_intern_lit(c->vm, "to_str", 6))) {   /* StringValue */
+                snprintf(errbuf, sizeof errbuf, "no implicit conversion of %s into String", korb_coerce_name(c, e));
+                errtype = KORB_E_TYPE; errmsg = errbuf; break;
+            }
             if (KORB_STRING_P(e)) {
                 const KorbString *es = VAL2STR(e); idx = korb_pack_ptr_register(c, korb_str_ptr(es), es->len);
                 if (ptr_lo == 0) ptr_lo = idx;
