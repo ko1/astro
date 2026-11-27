@@ -674,22 +674,25 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
     }
     CHECK(korb_str_need_ascii_compat(c, slots + 1, slots[0]));   /* rb_must_asciicompat(fmt) */
-    const korb_value tv = slots[0];
     long off = 0;                                        /* optional offset: keyword */
     if (na >= 2 && KORB_HASH_P(KORB_SLICE_GET(a, na - 1))) {
         const KorbHash *h = VAL2HASH(KORB_SLICE_GET(a, na - 1));
         const int32_t oi = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "offset", 6)));
         if (oi >= 0) {
-            const korb_value ov = korb_hash_pairs(h)[2 * oi + 1];
-            if (UNLIKELY(!FIXNUM_P(ov)))
-                return korb_raise_no_int(c, slots, ov);
+            korb_value ov = korb_hash_pairs(h)[2 * oi + 1];
+            if (UNLIKELY(!FIXNUM_P(ov))) {
+                const char *const tn = korb_coerce_name(c, ov);   /* before #to_int can move it */
+                CHECK(korb_coerce_to_int_pub(c, slots + 1, &ov));   /* runs Ruby: template / subject are re-read from slots / self below */
+                if (UNLIKELY(!FIXNUM_P(ov)))
+                    return KORB_BIGNUM_P(ov) ? korb_raise_no_int(c, slots + 1, ov)
+                                             : korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", tn);
+            }
             off = FIX2LONG(ov);
             if (off < 0) off += (long)VAL2STR(KORB_REF_GET(self))->len;   /* 4.1: counts from the end */
             if (UNLIKELY(off < 0 || (uint32_t)off > VAL2STR(KORB_REF_GET(self))->len))
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "offset outside of string");
         }
     }
-    slots[0] = tv;                                        /* template */
     slots[1] = KORB_REF_GET(self);                      /* subject */
     slots[2] = UNWRAP(korb_ary_new(c, slots + 3, 0));    /* result */
     korb_ref res = KORB_REF_AT(&slots[2]);
