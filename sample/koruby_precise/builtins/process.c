@@ -542,8 +542,8 @@ korb_spawn_num2uint(CTX *c, korb_value *slots, korb_value v, unsigned int *out)
     }
     if (KORB_BIGNUM_P(v)) {
         korb_mp_srcptr z = VAL2BIG(v)->z;
-        if (korb_mp_sgn(z) < 0) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum out of range of unsigned long");
-        if (!korb_mp_fits_ulong_p(z)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
+        if (korb_mp_sgn(z) < 0 && korb_mp_sizeinbase(z, 2) <= 64) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum out of range of unsigned long");   /* big2ulong: one word → "out of range", longer → "too big" */
+        if (korb_mp_sgn(z) < 0 || !korb_mp_fits_ulong_p(z)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
         return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %lu too big to convert to 'unsigned int'", (unsigned long)korb_mp_get_ui(z));
     }
     const long l = FIX2LONG(v);

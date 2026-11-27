@@ -1179,17 +1179,16 @@ static RESULT korb_m_str_byteslice(CTX *c, korb_value *slots, korb_ref self, kor
         if (UNLIKELY(KORB_SLICE_LEN(a) >= 2))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of Range into Integer");
         slots[0] = iv;                                 /* root the Range across the #to_int dispatches */
-        korb_sword_t b = 0, e;
+        korb_sword_t b = 0, e = 0;
         {   const korb_value bv = VAL2RANGE(slots[0])->rbegin;
             if (bv != KORB_NIL) { CHECK(korb_byteslice_bound(c, slots + 1, bv, &b)); } }
+        const bool endless = (VAL2RANGE(slots[0])->rend == KORB_NIL);
+        if (!endless) CHECK(korb_byteslice_bound(c, slots + 1, VAL2RANGE(slots[0])->rend, &e));   /* both ends are NUM2LONG'd before the range check */
         bn = VAL2STR(KORB_REF_GET(self))->len;        /* the dispatch may have moved / grown it */
         if (b < 0) b += bn;
         if (b < 0 || b > (korb_sword_t)bn) return RESULT_OK(KORB_NIL);
-        const KorbRange *const r = VAL2RANGE(slots[0]);
-        if (r->rend == KORB_NIL) e = bn;
-        else { CHECK(korb_byteslice_bound(c, slots + 1, r->rend, &e));
-               bn = VAL2STR(KORB_REF_GET(self))->len;
-               if (e < 0) e += bn;
+        if (endless) e = bn;
+        else { if (e < 0) e += bn;
                if (e > (korb_sword_t)bn) e = bn;          /* byteslice(1..2**63-1): the +1 would overflow */
                else if (!VAL2RANGE(slots[0])->exclude_end) e += 1; }
         korb_sword_t len = e - b; if (len < 0) len = 0; if (len > (korb_sword_t)bn - b) len = (korb_sword_t)bn - b;
@@ -1201,6 +1200,8 @@ static RESULT korb_m_str_byteslice(CTX *c, korb_value *slots, korb_ref self, kor
      * reports as RangeError. */
     if (UNLIKELY(KORB_BIGNUM_P(iv))) {
         if (!korb_mp_fits_slong_p(VAL2BIG(iv)->z))
+            return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+        if (KORB_SLICE_LEN(a) >= 2 && korb_big_over_long(KORB_SLICE_GET(a, 1)))   /* the length is NUM2LONG'd too */
             return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
         return RESULT_OK(KORB_NIL);                      /* |index| > bytesize */
     }
@@ -1308,7 +1309,7 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
         const KorbRange *r = VAL2RANGE(KORB_SLICE_GET(a, 0));
         if (r->rbegin != KORB_NIL && UNLIKELY(!korb_to_index(r->rbegin, &start))) return korb_raise_no_int(c, slots, r->rbegin);
         if (start < 0) start += bn;
-        korb_sword_t e; if (r->rend == KORB_NIL) e = bn; else { if (UNLIKELY(!korb_to_index(r->rend, &e))) return korb_raise_no_int(c, slots, r->rend); if (e < 0) e += bn; if (!r->exclude_end) e += 1; }
+        korb_sword_t e; if (r->rend == KORB_NIL) e = bn; else { if (UNLIKELY(!korb_to_index(r->rend, &e))) return korb_raise_no_int(c, slots, r->rend); if (e < 0) e += bn; if (e > (korb_sword_t)bn) e = bn; else if (!r->exclude_end) e += 1; }   /* clamp first: LONG_MAX + 1 wraps */
         dellen = e - start;
         if (dellen < 0) dellen = 0;                /* a range whose end is before its begin deletes nothing */
         repl = KORB_SLICE_GET(a, 1); repl_pos = 1;
@@ -1336,14 +1337,14 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
     const bool src_is_range = (nafter == 1 && KORB_RANGE_P(KORB_SLICE_GET(a, repl_pos + 1)));
     if (UNLIKELY(!(nafter == 0 || src_is_range || (nafter == 2 && repl_pos == 2))))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2, 3, or 5)", (unsigned)KORB_SLICE_LEN(a));
+    if (UNLIKELY(dellen < 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "negative length %ld", (long)dellen);   /* str_check_beg_len: before the index */
     /* index form uses IndexError; range form uses RangeError (with the range's text). */
     if (UNLIKELY(start < 0 || start > (korb_sword_t)bn)) {
         if (repl_pos == 1) { char rb[96]; korb_range_desc(c, KORB_SLICE_GET(a, 0), rb, sizeof rb); return korb_raise(c, slots, KORB_E_RANGE, 0, "%s out of range", rb); }
         /* CRuby names the index as written, not the one adjusted by bytesize */
         return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld out of string", (long)start_arg);
     }
-    if (UNLIKELY(dellen < 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "negative length %ld", (long)dellen);
-    if (start + dellen > (korb_sword_t)bn) dellen = (korb_sword_t)bn - start;
+    if (dellen > (korb_sword_t)bn - start) dellen = (korb_sword_t)bn - start;   /* start + dellen wraps for LONG_MAX */
     if (KORB_STR_ENC(KORB_REF_GET(self)) == KORB_ENC_UTF8) {   /* the deleted span must be whole codepoints */
         s = VAL2STR(KORB_REF_GET(self));
         if (UNLIKELY(!korb_str_bpos_ok(s, (uint32_t)start)))
@@ -1358,7 +1359,7 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
         korb_sword_t si = 0, e;
         if (sr->rbegin != KORB_NIL && UNLIKELY(!korb_to_index(sr->rbegin, &si))) return korb_raise_no_int(c, slots, sr->rbegin);
         if (si < 0) si += rn;
-        if (sr->rend == KORB_NIL) e = rn; else { if (UNLIKELY(!korb_to_index(sr->rend, &e))) return korb_raise_no_int(c, slots, sr->rend); if (e < 0) e += rn; if (!sr->exclude_end) e += 1; }
+        if (sr->rend == KORB_NIL) e = rn; else { if (UNLIKELY(!korb_to_index(sr->rend, &e))) return korb_raise_no_int(c, slots, sr->rend); if (e < 0) e += rn; if (e > (korb_sword_t)rn) e = rn; else if (!sr->exclude_end) e += 1; }
         if (UNLIKELY(si < 0 || si > (korb_sword_t)rn)) { char rb[96]; korb_range_desc(c, KORB_SLICE_GET(a, repl_pos + 1), rb, sizeof rb); return korb_raise(c, slots, KORB_E_RANGE, 0, "%s out of range", rb); }
         korb_sword_t sl = e - si; if (sl < 0) sl = 0;
         if (si + sl > (korb_sword_t)rn) sl = (korb_sword_t)rn - si;

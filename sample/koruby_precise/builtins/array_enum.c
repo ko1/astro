@@ -1633,15 +1633,8 @@ static RESULT korb_ary_flatten_depth(CTX *c, korb_value *slots, korb_ref dst, ko
 static RESULT korb_m_ary_flatten(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     int depth = -1;
-    korb_sword_t d;
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {   /* depth arg → #to_int, else TypeError */
-        korb_value dv = KORB_SLICE_GET(a, 0);
-        if (!korb_to_index(dv, &d)) {
-            RESULT cr = korb_coerce_to_int(c, slots, &dv);
-            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(dv, &d)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
-        }
-        depth = (int)d;
+        CHECK(korb_num2int(c, slots, KORB_SLICE_GET(a, 0), &depth));
     }
     uint32_t n = SELF_ARY->len;
     slots[0] = UNWRAP(korb_ary_new(c, slots, n));

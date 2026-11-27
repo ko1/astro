@@ -1318,8 +1318,8 @@ korb_range_via_enum(CTX *c, korb_value *slots, korb_ref self, const char *name, 
 static RESULT korb_m_range_each_slice(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "each_slice", a, block, def_env, cself);
     korb_sword_t n;
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || !korb_to_index(KORB_SLICE_GET(a, 0), &n)))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+    if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)");
+    CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
     if (UNLIKELY(n <= 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid slice size");
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {

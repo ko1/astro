@@ -3,6 +3,16 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-28: 既知の失敗の仕分けから kf-1・kf-2（基準線 6,177 → 5,158 行、gate183〜185）
+
+- 仕分け（trials/2026-11-28-koruby-known-fail-triage）: 基準線 229 ファイル 6,177 行のうち 224 ファイルが saruby 側の足したテスト（その 327 本の 68% が不一致。それ以外の約 1,956 本は 5 本）。行の位置で比べるので、片側が 1 行多いと以降が全部ずれる。
+- kf-1（128fd402e、gate183、16 本目）: strftime の幅の検査を CRuby の文法に（150 → 4 行）、Integer#chr(enc) の RangeError の 2 種の文言（korb_chr_too_big、42 → 0・86 → 35）、StringIO#ungetc(Integer)（396 → 271）、`--disable=a,b`（298 → 161）。基準線 6,177 → 5,640。残り: エンコーディングごとの code_to_mbclen（Shift_JIS ほか 271 行）、LoadError の backtrace の rubygems の段。
+- kf-2（gate184・185、17 本目の修正を lead が gate に通した）: 整数の引数の範囲の検査。共通の `korb_num2long` / `korb_num2int`（#to_int、Bignum は "bignum too big to convert into 'long'"、int の外は "integer N too big / too small to convert to 'int'"、long に入らない Float・NaN・±Inf は "float … out of range of integer"）を足し、flatten・String#to_i(radix)・Integer#to_s(radix)・String#sum・round の桁数・Time#round・Enumerator#first・ArithmeticSequence#first・Range#each_slice・cycle(n) を通した。別に: 等差数列の添字の step が Bignum、IndexError の minimum、fill、byteslice / bytesplice / []= / slice! の LONG_MAX の終端、`0.pow(e, 0)`、`1 << 2**64`（NoMemoryError、2**66 から RangeError）。
+  - 戻り（17 本目の計測、行番号ごとの比較）: array_overflow 317 → 0、string_overflow 104 → 0、misc_overflow 66 → 18、cycle_lazy_size 13 → 4。基準線 5,640 → 5,158（gate185 の keep から作り直し、新しく入った行 0）。
+  - gate185: test NEW 0、stress NEW 0、rubyspec NO REGRESSIONS。codeql（sp3、gate185 の木）全 18 検査 ok。手のテスト `t/hand/kf2_int_args_1128.rb`。
+  - 経緯: 17 本目は手元のビルドがメモリ不足で止められ、gate の前で終わった。確かめ残した端の入力（tmp/kf2/edge.rb、30 行）を lead が sp3 のバイナリで流し、Float の NaN / Inf の 2 行の差（FloatDomainError → RangeError）を直して hand test に 8 行足した。
+  - 残り（todo）: misc_overflow の 18 行（take(負)・Hash#first(巨大)・Array.new(2**63)・StringIO の seek / truncate・center / ljust）、process_misc の 43 行は別の族（resolve_feature_path の出力）。
+
 ## 2026-11-28: フレームを作らないブロック（`&:sym`・Method / Symbol の to_proc）の yield に割り込みの検査（gate182）
 
 - `(0...n).each(&:itself)` を Timeout.timeout で囲んでも戻らなかった（saruby 側が足した t/hand/loop_interrupt_1127.rb の symbol_proc の行が TIMEOUT。CRuby は 36 行とも通る）。割り込みの検査（c->interrupt_flag）は、ブロックのフレームを抜ける所（korb_block_preempt）とループのノードにあるが、`&:sym` のブロック（korb_symproc_yield）と転送された Symbol / Method の proc（korb_cproc_yield）はフレームを作らずに send するので、検査を通らなかった。

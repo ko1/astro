@@ -1842,6 +1842,43 @@ korb_big_over_long(korb_value v)
     return KORB_BIGNUM_P(v) && !korb_mp_fits_slong_p(VAL2BIG(v)->z);
 }
 
+/* NUM2LONG: #to_int (may run Ruby; v is the caller's rooted value), then CRuby's "bignum too big" RangeError. */
+static RESULT
+korb_num2long(CTX *c, korb_value *slots, const korb_value v, korb_sword_t *restrict out)
+{
+    if (LIKELY(korb_to_index(v, out))) return RESULT_OK(KORB_NIL);
+    if (UNLIKELY(KORB_BIGNUM_P(v))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+    if (UNLIKELY(KORB_FLOAT_P(v))) {                       /* a Float no long holds (NaN, ±Inf, 1e30): rb_num2long's RangeError, not Float#to_int's */
+        const double d = korb_float_val(v);
+        char b[40];
+        if (isnan(d)) snprintf(b, sizeof b, "NaN");
+        else if (isinf(d)) snprintf(b, sizeof b, d < 0 ? "-Inf" : "Inf");
+        else snprintf(b, sizeof b, "%-.10g", d);
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", b);
+    }
+    korb_value cv = v;
+    const RESULT ci = korb_coerce_to_int(c, slots, &cv);
+    if (UNLIKELY(ci.state != KORB_NORMAL)) return ci;
+    if (UNLIKELY(ci.value != KORB_TRUE || !korb_to_index(cv, out))) {
+        if (ci.value == KORB_TRUE && KORB_BIGNUM_P(cv)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+        return korb_raise_no_int(c, slots, cv);
+    }
+    return RESULT_OK(KORB_NIL);
+}
+
+/* NUM2INT: NUM2LONG, then CRuby's int-range RangeErrors. */
+static RESULT
+korb_num2int(CTX *c, korb_value *slots, const korb_value v, int *restrict out)
+{
+    korb_sword_t l;
+    const RESULT r = korb_num2long(c, slots, v, &l);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (UNLIKELY(l > INT_MAX)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too big to convert to 'int'", (long)l);
+    if (UNLIKELY(l < INT_MIN)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too small to convert to 'int'", (long)l);
+    *out = (int)l;
+    return RESULT_OK(KORB_NIL);
+}
+
 /* CRuby's Float#to_s (flo_to_s): the shortest round-tripping digits, placed by
  * their decimal point — fixed when the point falls inside the digits or within
  * DBL_DIG places, "0.000ddd" down to 1e-4, otherwise d.ddde±XX.  buf must be

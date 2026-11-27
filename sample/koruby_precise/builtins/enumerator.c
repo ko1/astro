@@ -1347,7 +1347,7 @@ static RESULT korb_m_enum_drop_while(CTX *c, korb_value *slots, korb_ref self, k
 }
 /* lazy drop(n) / take(n): chain a counted op (lazy); eager → slice the values. */
 static RESULT korb_lazy_count_op(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const char *op) {
-    korb_sword_t n; if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+    korb_sword_t n; CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
     if (n < 0 && !strcmp(op, "drop")) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to drop negative size");
     if (n < 0) n = 0;
     if (SELF_ENUM->mode == 3) {                          /* plain generator: take = bounded, drop = materialize */
@@ -1373,8 +1373,7 @@ static RESULT korb_m_enum_first(CTX *c, korb_value *slots, korb_ref self, korb_s
     const bool has_n = KORB_SLICE_LEN(a) >= 1;
     korb_sword_t n = 1;
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
-    if (has_n && UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n)))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+    if (has_n) CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
     if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to take negative size");
     if (UNLIKELY(n > (korb_sword_t)(INT64_MAX / (korb_sword_t)sizeof(korb_value))))   /* CRuby preallocates the result */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "array size too big");

@@ -223,8 +223,10 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
         korb_value bv, ev, sv; bool excl;
         korb_aseq_params(VAL2ASEQ(i0), &bv, &ev, &sv, &excl);
         slots[0] = i0;
-        if (UNLIKELY(!FIXNUM_P(sv))) return korb_raise_no_int(c, slots, sv);
-        korb_sword_t s = FIX2LONG(sv);
+        korb_sword_t s;
+        if (LIKELY(FIXNUM_P(sv))) s = FIX2LONG(sv);
+        else if (korb_to_index(sv, &s) && KORB_BIGNUM_P(sv)) s = s > 0 ? (1L << 40) : -(1L << 40);   /* a long past Fixnum: longer than any array either way */
+        else return korb_raise_no_int(c, slots, sv);
         if (UNLIKELY(s == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
         if ((bv != KORB_NIL && !FIXNUM_P(bv)) || (ev != KORB_NIL && !FIXNUM_P(ev))) {   /* bounds via #to_int (NUM2LONG) */
             slots[1] = ev;
@@ -344,8 +346,9 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
  * `valref` must be a rooted slot. Returns the replacement value. */
 static RESULT korb_ary_splice(CTX *c, korb_value *slots, korb_ref self, korb_sword_t start, korb_sword_t dellen, korb_ref valref) {
     korb_sword_t len = VAL2ARY(KORB_REF_GET(self))->len;
+    const korb_sword_t start0 = start;
     if (start < 0) start += len;
-    if (UNLIKELY(start < 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too small for array; minimum: -%ld", (long)(start - len + len), (long)len);
+    if (UNLIKELY(start < 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too small for array; minimum: %ld", (long)start0, (long)-len);   /* CRuby prints -len, so an empty Array says 0 */
     if (UNLIKELY(start >= (korb_sword_t)INT32_MAX)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too big", (long)start);   /* before start + n can overflow */
     if (dellen < 0) dellen = 0;
     if (dellen > len) dellen = len;                    /* a[i, 2**63-1]: start + dellen below must not overflow (start < INT32_MAX here) */
@@ -499,7 +502,7 @@ static RESULT korb_m_ary_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
     KorbArray *ary = SELF_ARY;
     const korb_sword_t i0 = i;
     if (i < 0) i += ary->len;
-    if (UNLIKELY(i < 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too small for array; minimum: -%u", (long)i0, ary->len);
+    if (UNLIKELY(i < 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too small for array; minimum: %ld", (long)i0, -(long)ary->len);
     if (UNLIKELY(i >= (korb_sword_t)INT32_MAX)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld too big", (long)i);   /* koruby's array length is 32-bit */
     if ((uint32_t)i >= ary->len) {
         CHECK(korb_ary_ensure(c, slots, self, (uint32_t)i + 1 - ary->len));

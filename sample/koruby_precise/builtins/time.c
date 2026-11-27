@@ -2078,8 +2078,11 @@ static RESULT korb_m_time_utc_offset(CTX *c, korb_value *slots, korb_ref self, k
     return RESULT_OK(LONG2FIX(korb_time_is_utc(c, KORB_REF_GET(self)) ? 0 : (korb_sword_t)tm.tm_gmtoff));
 }
 static RESULT korb_m_time_round(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    const int nd = (KORB_SLICE_LEN(a) >= 1 && FIXNUM_P(KORB_SLICE_GET(a, 0))) ? (int)FIX2LONG(KORB_SLICE_GET(a, 0)) : 0;
-    if (UNLIKELY(nd < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative ndigits given");
+    korb_sword_t ndl = 0;
+    if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &ndl));   /* ndigits_denominator: NUM2LONG */
+    if (UNLIKELY(ndl < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative ndigits given");
+    if (UNLIKELY(ndl > (1L << 32))) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");   /* 10**ndl past rb_big_pow's BIGLEN_LIMIT (from the source; boundary not run) */
+    const int nd = (int)ndl;
     /* round the exact nanosecond sub-second, not `e * 10**nd`: for a present-day
      * epoch the double has no sub-microsecond bits left to round. */
     korb_sword_t ns = korb_time_nsec_of(c, KORB_REF_GET(self)), carry = 0;

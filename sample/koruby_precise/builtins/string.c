@@ -1977,7 +1977,10 @@ static RESULT korb_str_target_span(CTX *c, korb_value *slots, korb_ref self, kor
             return korb_raise(c, slots, KORB_E_RANGE, 0, "%s%s%s out of range", lo, r->exclude_end ? "..." : "..", hi);
         }
         if (!endless && e < 0) e += korb_span_ncp(c, s, enc, &ncp_cache);
-        st = b; ln = ((endless || r->exclude_end) ? e - 1 : e) - b + 1; if (ln < 0) ln = 0;
+        {   const korb_sword_t ncp = (korb_sword_t)korb_span_ncp(c, s, enc, &ncp_cache);
+            if (e > ncp) e = ncp;                       /* a huge end: e - b + 1 would wrap (0..2**63-1) */
+        }
+        st = b; ln = (b < 0) ? 0 : ((endless || r->exclude_end) ? e - 1 : e) - b + 1; if (ln < 0) ln = 0;   /* b < 0: nil below, and e - b may wrap */
     } else {
         if (UNLIKELY(!korb_to_index(idx, &st))) return korb_raise_no_int(c, slots, idx);
         st_raw = st;                                                 /* the index as written, for the error message */
@@ -3217,16 +3220,8 @@ static RESULT korb_m_str_count(CTX *c, korb_value *slots, korb_ref self, korb_sl
     return RESULT_OK(LONG2FIX(cnt));
 }
 static RESULT korb_m_str_sum(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    korb_sword_t bits = 16;
-    if (KORB_SLICE_LEN(a) >= 1) {
-        korb_value nv = KORB_SLICE_GET(a, 0);
-        if (UNLIKELY(!korb_to_index(nv, &bits))) {            /* #to_int coercion (CRuby's NUM2INT) */
-            RESULT cr = korb_coerce_to_int(c, slots, &nv);
-            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (UNLIKELY(cr.value != KORB_TRUE || !korb_to_index(nv, &bits)))
-                return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
-        }
-    }
+    int bits = 16;
+    if (KORB_SLICE_LEN(a) >= 1) CHECK(korb_num2int(c, slots, KORB_SLICE_GET(a, 0), &bits));   /* NUM2INT */
     const KorbString *s = VAL2STR(KORB_REF_GET(self));        /* re-read: the coercion may have moved self */
     korb_sword_t sum = 0;
     for (uint32_t i = 0; i < s->len; i++) sum += (unsigned char)korb_str_ptr(s)[i];
@@ -3452,14 +3447,8 @@ static RESULT korb_m_str_to_i(CTX *c, korb_value *slots, korb_ref self, korb_sli
     int base = 10;
     bool have_base = false;
     if (KORB_SLICE_LEN(a) >= 1) {                    /* to_i(base): base 0 = auto-detect prefix */
-        korb_sword_t b;
-        if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &b))) {   /* coerce base via #to_int */
-            korb_value bv = KORB_SLICE_GET(a, 0);
-            RESULT cr = korb_coerce_to_int(c, slots, &bv);
-            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(bv, &b)) return korb_raise_no_int(c, slots, bv);
-        }
-        base = (int)b; have_base = true;
+        CHECK(korb_num2int(c, slots, KORB_SLICE_GET(a, 0), &base));   /* NUM2INT: #to_int, then the int range */
+        have_base = true;
     }
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
     const char *const d = korb_str_ptr(s); uint32_t i = 0, end = s->len;

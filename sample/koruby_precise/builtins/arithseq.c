@@ -195,8 +195,7 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value *slots, korb_ref self, korb_s
     korb_aseq_params(as, &beginv, &limv, &stepv, &excl);
     const bool want_n = KORB_SLICE_LEN(a) >= 1;
     korb_sword_t n = 1;
-    if (want_n && UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n)))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+    if (want_n) CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
     if (UNLIKELY(beginv == KORB_NIL)) {                  /* (..10).step(2): no first element; taking one adds to nil */
         if (!want_n) return RESULT_OK(KORB_NIL);
         if (n == 0) return korb_ary_new(c, slots, 0);

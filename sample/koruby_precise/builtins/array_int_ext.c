@@ -183,7 +183,15 @@ static RESULT korb_int_shift_arg(CTX *c, korb_value *slots, korb_ref self, korb_
             *extreme = true;
             if (right) { *ext_val = self_neg ? LONG2FIX(-1) : LONG2FIX(0); return RESULT_OK(KORB_NIL); }
             if (self_zero) { *ext_val = LONG2FIX(0); return RESULT_OK(KORB_NIL); }
-            return korb_raise(c, slots, KORB_E_RANGE, 0, "shift width too big");
+            {   /* rb_big_lshift / big_shift3: only a width whose digit count passes LONG_MAX/8 is "too big"; a smaller one fails to allocate */
+                const bool big_x = KORB_BIGNUM_P(slots[0]);
+                const size_t xn = big_x ? korb_mp_size(VAL2BIG(slots[0])->z) : 1;
+                if (korb_mp_sizeinbase(VAL2BIG(o)->z, 2) > 66) return korb_raise(c, slots, KORB_E_RANGE, 0, "shift width too big");
+                korb_mp_t q; korb_mp_init(q); korb_mp_fdiv_q_2exp(q, VAL2BIG(o)->z, 6);
+                const unsigned long s1 = korb_mp_get_ui(q); korb_mp_clear(q);
+                if ((unsigned long)(LONG_MAX / 8) <= xn + s1) return korb_raise(c, slots, KORB_E_RANGE, 0, "shift width too big");
+                return korb_raise_nested(c, slots, "Object", "NoMemoryError", "failed to allocate memory");
+            }
         }
         if (LIKELY(korb_to_index(o, sh_out))) return RESULT_OK(KORB_NIL);   /* Fixnum / Float / ... */
         /* otherwise coerce once via #to_int, then re-check (Bignum/Fixnum) */
@@ -453,7 +461,7 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (UNLIKELY(KORB_RANGE_P(pos0) && KORB_SLICE_LEN(a) > base + 1))   /* fill(x, range, length) is invalid */
         return korb_raise(c, slots, KORB_E_TYPE, 0, "length invalid with range");
     if (KORB_RANGE_P(pos0)) {
-        korb_sword_t b = 0, e;
+        korb_sword_t b = 0, e = 0;
         slots[0] = v;                                    /* root the filler across the #to_int dispatch */
         slots[1] = VAL2RANGE(pos0)->rbegin;              /* stage bounds (rooted too) */
         slots[2] = VAL2RANGE(pos0)->rend;
@@ -465,20 +473,28 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value *slots, korb_ref self, korb_sli
             if (!korb_to_index(slots[1], &b)) return korb_raise_no_int(c, slots, slots[1]);
             n = VAL2ARY(KORB_REF_GET(self))->len;
         }
-        const korb_sword_t braw = b;
+        if (!endless && UNLIKELY(!korb_to_index(slots[2], &e))) {   /* both ends are NUM2LONG'd before the range check */
+            RESULT cr = korb_coerce_to_int(c, slots + 3, &slots[2]);
+            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+            if (!korb_to_index(slots[2], &e)) return korb_raise_no_int(c, slots, slots[2]);
+            n = VAL2ARY(KORB_REF_GET(self))->len;
+        }
         if (b < 0) b += n;
-        if (b < 0) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld..%ld out of range", (long)braw, (long)(endless ? -1 : 0));   /* begin before array start */
+        if (b < 0) {                                     /* begin before array start: CRuby shows the Range itself */
+            char *ib = NULL; size_t isz = 0; FILE *const im = open_memstream(&ib, &isz);
+            if (im) { korb_fprint_inspect(c, im, KORB_SLICE_GET(a, base)); fclose(im); }
+            const RESULT rr = korb_raise(c, slots + 3, KORB_E_RANGE, 0, "%s out of range", ib ? ib : "");
+            free(ib);
+            return rr;
+        }
         if (endless) {                                   /* endless range → to end of array */
             beg = b; len = n - b; have_len = true;
+            if (len < 0) len = 0;                        /* rb_range_beg_len clamps */
         } else {
-            if (UNLIKELY(!korb_to_index(slots[2], &e))) {
-                RESULT cr = korb_coerce_to_int(c, slots + 3, &slots[2]);
-                if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-                if (!korb_to_index(slots[2], &e)) return korb_raise_no_int(c, slots, slots[2]);
-                n = VAL2ARY(KORB_REF_GET(self))->len;
-            }
             if (e < 0) e += n;
-            beg = b; len = (excl || e == LONG_MAX ? e : e + 1) - b; have_len = true;   /* no ++ past LONG_MAX (rb_range_component_beg_len) */
+            beg = b; have_len = true;
+            if (__builtin_sub_overflow((excl || e == LONG_MAX ? e : e + 1), b, &len)) len = 0;   /* no ++ past LONG_MAX (rb_range_component_beg_len); e = LONG_MIN wraps */
+            if (len < 0) len = 0;                        /* rb_range_beg_len clamps; only a plain negative length returns early */
         }
         v = slots[0];                                    /* reload the (possibly GC-moved) filler */
     } else {
@@ -507,7 +523,7 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (!have_len) len = n - beg;                    /* default: to end of array */
         v = slots[0];
     }
-    if (len < 0) len = 0;
+    if (len < 0) return RESULT_OK(KORB_REF_GET(self));   /* rb_ary_fill: a negative length is a no-op, checked before "argument too big" */
     /* a fill region that would grow the array past what its uint32 index can hold
      * (koruby cap) is refused rather than looped to exhaustion. */
     if (UNLIKELY(beg > 0 && len > INTPTR_MAX - beg)) len = INTPTR_MAX;
@@ -515,6 +531,13 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value *slots, korb_ref self, korb_sli
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "argument too big");
     slots[0] = v;                                        /* root value across any grow */
     KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* the coercions ran Ruby (rb_ary_modify) */
+    if (len == 0 && beg > (korb_sword_t)VAL2ARY(KORB_REF_GET(self))->len) {   /* fill(x, 5, 0) still grows to beg (rb_ary_fill) */
+        const uint32_t cur = VAL2ARY(KORB_REF_GET(self))->len;
+        CHECK(korb_ary_ensure(c, slots + 1, self, (uint32_t)beg - cur));
+        KorbArray *const ga = VAL2ARY(KORB_REF_GET(self));
+        for (uint32_t k = ga->len; k < (uint32_t)beg; k++) ARO_STORE(c, korb_ary_owner(ga), &korb_ary_ptr(ga)[k], KORB_NIL);
+        ga->len = (uint32_t)beg;
+    }
     /* No block and a region already inside the array: nothing in the loop can
      * allocate, so the array cannot move — hoist the per-element re-read and
      * the grow check out (they cost more than the store itself). */
@@ -1186,8 +1209,7 @@ static RESULT korb_m_hash_cycle(CTX *c, korb_value *slots, korb_ref self, korb_s
     const uint32_t np = korb_entry_params_cnt(block);
     bool bounded = KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL;
     korb_sword_t n = 0;
-    if (bounded && UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n)))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+    if (bounded) CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
     if (bounded && n <= 0) return RESULT_OK(KORB_NIL);
     if (VAL2HASH(KORB_REF_GET(self))->len == 0) return RESULT_OK(KORB_NIL);
     for (korb_sword_t pass = 0; !bounded || pass < n; pass++) {
