@@ -3,6 +3,17 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-27: codeql の基準超えの仕分け（#to_int の後の型名 5 か所）、to_enum の名前の to_str（gate160）
+
+- **codeql の value-read-after-gc 263 / objptr-after-gc 203 が基準 244 / 196 を超えていた**（`make codeql-check` が gate に無く、11/18 以降に増えた）。11/18 の基準の commit（1323d4ad8）の DB を作り直して行を突き合わせ（trials/2026-11-21-koruby-todo-small/cq_rows.sh・cq_diff.rb、古い DB は 244 / 196 で基準と一致）、増えた関数を読んだ。
+  - 不具合（直した、d6fc84835）: #to_int などの Ruby を呼んだ後に、動いたかもしれないオブジェクトからエラー文の型名を読んでいた 4 か所（korb_ary_offset_kw = Array#index / rindex / find_index の offset:、korb_m_process_initgroups、korb_spawn_num2uint、korb_m_struct_initialize の未知の String キー）と、korb_m_mod_chain_dbg（push の後に古いクラスから superclass をたどる）。型名は呼ぶ前に取るか、引数から読み直す。落ちる再現は作っていない（読んで判断）。
+  - 不具合でない（基準に入れた）: korb_md_big_err / korb_hash_dp_arity_check の後（例外を出すときだけ確保する）、Symbol・通し番号、即値かの判定だけ、呼び出しの結果を受け直した値。内訳は codeql/run.sh の注釈。
+  - 基準は 256 / 203 に更新（直した後の master d6fc84835 の実測）。
+  - 訂正: 11/27 の agent の報告にあった基準「242 / 190」は、dev の木の古い codeql/run.sh の値（dev の codeql/ は同期の対象外だった）。master の基準は 244 / 196。
+- ついでに見つけた差: Array#index(…, offset: obj) で to_int が Bignum を返すと TypeError だった（CRuby は RangeError）、spawn の umask: のエラー文がクラス名でなく Object。直した。手のテスト `t/hand/stale_name_after_to_int_1127.rb`。
+- **to_enum の名前**: `to_str` を持つオブジェクトも受ける（CRuby の rb_check_id）。`[1,2,3].to_enum(:nosuch).to_a` の NoMethodError は受け手（Array）のもの（Enumerator のものになっていた。method_missing で受ける受け手にも届く）。手のテスト `t/hand/to_enum_name_types_1127.rb`（34 行、CRuby master と一致）。02b6600c6。
+- gate160（sp3 前半のみ、STRESS 64 の shard 1/4、後半なし）: test NEW 0、stress NEW 0、rubyspec NO REGRESSIONS。
+
 ## 2026-11-27: Lazy#to_enum の String 名・with_index の引数の数・名前の型検査
 
 - **`lazy.to_enum("map")` が `[]` だった**（test_lazy_enumerator の test_lazy_to_enum_lazy_methods）。Lazy#to_enum の対応表（`case meth when :map ...`）が Symbol だけを引いていたので、String 名は最後の else（`src.__send__("map")` を yielder へ流す）に落ち、Lazy の map が鎖を作るだけで何も流さなかった。入口で String を `to_sym` にした。

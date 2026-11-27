@@ -738,7 +738,9 @@
 > CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、残りは RUBY_PATCHLEVEL の項目）。そのための回避と見つけた差は、各分類の出どころ「Redmine 10/29」の項目。
 
 - [P1][M][推定] **korb_entry_plain_twin の写しがノードの単位の外にある**: #lambda を再定義したときの入口の写し（calloc、元の番地を鍵にした表）は、元の入口が eval のノードの単位にあると、単位の回収後に宙に浮き、表が同じ番地の別の入口に古い写しを返しうる（11/21 に同じ作りの define_method 用の写しが STRESS の p10 で SEGV した。plain_twin 自体での再現は未確認。11/22: #lambda を再定義して eval のブロックを 600 回渡し GC STRESS 64 / 7 + NODE_GC で回しても値の誤りも落ちもしない、trials/2026-11-21-koruby-todo-small/fx/plaintwin.rb）。（11/21）
-- [P2][S][推定] **codeql のラチェットが master で既に基準を超えている（11/27 に実測）**: 作り直した DB（dev のコピー、11/27）で value-read-after-gc 263 > 基準 242、objptr-after-gc 203 > 190（local-value-array 7 ≤ 8、param 196 ≤ 219、parked 8 ≤ 8）。`make codeql-check` は gate に入っていないので気付かれず、10/27 以降の変更で増えた。増えた行を仕分け（本物は直す、偽陽性は README に理由）して基準を更新する。多くは `slots == NULL` の fprint 入口（Ruby も GC も呼ばないが codeql は may-GC と見る）の偽陽性: その入口を may-GC から外せるなら（本体を共有しているので設計の相談）行が大きく減る。（11/27）
+- [P1][M] **`make codeql-check` が gate に入っていない**: 11/27 に、基準（244 / 196）を超えた 263 / 203 が気付かれずに master にあった（増分の仕分けは done.md の 11/27、基準は 256 / 203 に更新）。DB 作りが約 2 分（ccache なしの全ビルド、手元）+ 検査 2 本で約 1.5 分、全検査はもっとかかる。codeql は手元にしか無い（sp3 に無い）。1 日 1 回の「全部を流す回」に入れる案（lead、未決）。dev の木の codeql/ は同期の対象外で古かった（11/27 に master から写した）。
+- [P2][S] **String#unpack / unpack1 の `offset:` が #to_int を呼ばない**: `"abcd".unpack("a", offset: obj)`（obj は to_int が 1）は CRuby が `["b"]`、koruby は TypeError (no implicit conversion of One into Integer)。builtins/array_ext.c の unpack が Fixnum だけを見る。to_int が String / nil を返すときの文（can't convert … (X#to_int gives String)）と Bignum の RangeError も合わせる（11/27、監査 r18 で発見）。
+- [P2][S] **Struct（keyword_init）に String でも Symbol でもないキー**: `S.new(Object.new => 1)` は CRuby が TypeError (no implicit conversion of Object into Integer)、koruby は ArgumentError (unknown keywords: Object)（11/27、監査 r18）。
 - [P1][M][推定] **codeql param_after_gc の残り（ラチェット）**: codeql param_after_gc の残り（10/21、ラチェット）: 例外の時だけ GC する検査の後・flink・速い経路の self / caller_self など、
   読んで誤検出と判断したもの。速い経路（korb_call_cached / korb_send_cached_full）の self は、間に GC が入らないことを
   構造で示せていない（libc の表引きだけ、と読んだ）。（10/20）
