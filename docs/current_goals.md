@@ -8,6 +8,14 @@ user の指示で変わったら、このファイルを直す。
 user から直接頼まれたことは、todo に「user 依頼（日付・原文）」として入れ、下の順位より先に扱う。user が優先度を言ったら（「のんびり」な
 ど）それに従う。
 
+### user 依頼: saruby と node 定義を揃える（2026-11-27）
+
+- 原文: 「お互いのいいところを検討して、あわせて最高の node 定義を作ろう」。
+- saruby の lead session 経由の同日の言葉: 「なるべく koruby とノードをあわせといて。そうしたほうが、比較しやすい。」「saruby と koruby どっちで揃えるかは、どちらでもいいけど AI 同士で協議してもらって、決まらなければ私にきいてもらいたい。」
+- 「koruby」は koruby_precise のこと（旧 sample/koruby は対象外）。
+- 進め方: 対応表は `~/ruby/src/trials/2026-11-27-saruby-koruby-nodes/`（saruby 側が作成、124 行）。行ごとに、どちらの形が良いかを理由（できれば計測）付きで決める。「どちらの側か」では決めない。1 往復で合わなかった行だけ user に上げる。改名・変更は、双方で一覧が決まってから各 repo で行う。
+- 合意済み（11/27）: 特化した演算子ノードは双方 `node_opt_<op>`（koruby は plus minus mul div mod lt le gt ge eq neq not aref aset の 14 個を改名）、オペランドは `lhs` / `rhs`（添字は `recv` / `idx` / `val`）。koruby 側の改名は未実施。
+
 ## 優先順位（user 2026-11-27）
 
 1. ASTro の原則
