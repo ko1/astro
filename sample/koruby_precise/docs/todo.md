@@ -738,6 +738,7 @@
 > CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、残りは RUBY_PATCHLEVEL の項目）。そのための回避と見つけた差は、各分類の出どころ「Redmine 10/29」の項目。
 
 - [P1][M][推定] **korb_entry_plain_twin の写しがノードの単位の外にある**: #lambda を再定義したときの入口の写し（calloc、元の番地を鍵にした表）は、元の入口が eval のノードの単位にあると、単位の回収後に宙に浮き、表が同じ番地の別の入口に古い写しを返しうる（11/21 に同じ作りの define_method 用の写しが STRESS の p10 で SEGV した。plain_twin 自体での再現は未確認。11/22: #lambda を再定義して eval のブロックを 600 回渡し GC STRESS 64 / 7 + NODE_GC で回しても値の誤りも落ちもしない、trials/2026-11-21-koruby-todo-small/fx/plaintwin.rb）。（11/21）
+- [P1][M] **SIGABRT で死んだ子がクラッシュレポートを書かないことがある（crash_report_1022 の 9・10 行目、STRESS の gate で時々）**: gate131・135・136・156・161 で NEW として出た（161 は 64 + MAJOR_EVERY=1 + NODE_GC の構成）。これまで flake として通していたが、gate161 に残った出力では、子（koruby、`STDOUT.sync = true; puts; sleep`）が親の `Process.kill(:ABRT)` で SIGABRT 死（core dumped）し、`RUBY_CRASH_REPORT` のファイルが作られず、stderr（abrt.err）も空。テストの揺れではなく、レポートを書く側が動いていないか途中で落ちている（どちらかは未調査。STRESS の環境変数は子にも継がれる）。次: 子だけを STRESS + NODE_GC で繰り返し、ハンドラに入ったかを stderr への 1 行で見る（11/27 lead）。
 - [P1][M] **`make codeql-check` が gate に入っていない**: 11/27 に、基準（244 / 196）を超えた 263 / 203 が気付かれずに master にあった（増分の仕分けは done.md の 11/27、基準は 256 / 203 に更新）。DB 作りが約 2 分（ccache なしの全ビルド、手元）+ 検査 2 本で約 1.5 分、全検査はもっとかかる。codeql は手元にしか無い（sp3 に無い）。1 日 1 回の「全部を流す回」に入れる案（lead、未決）。dev の木の codeql/ は同期の対象外で古かった（11/27 に master から写した）。
 - [P1][M][推定] **codeql param_after_gc の残り（ラチェット）**: codeql param_after_gc の残り（10/21、ラチェット）: 例外の時だけ GC する検査の後・flink・速い経路の self / caller_self など、
   読んで誤検出と判断したもの。速い経路（korb_call_cached / korb_send_cached_full）の self は、間に GC が入らないことを

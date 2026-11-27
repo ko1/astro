@@ -5718,7 +5718,6 @@ korb_struct_kw_rekey(CTX *const c, korb_value *const s, korb_value *const hslot,
                 if (!strcmp(korb_sym_name(vm, SYM2ID(korb_ary_ptr(mm)[mi])), kn)) { s[2] = korb_ary_ptr(mm)[mi]; break; }
         } else {
             korb_sword_t idx;
-            const korb_value orig = key;
             const char *const tn = korb_coerce_name(c, key);           /* before #to_int can move it */
             if (!korb_to_index(key, &idx)) {
                 CHECK(korb_coerce_to_int_pub(c, s + 3, &key));
@@ -5729,7 +5728,7 @@ korb_struct_kw_rekey(CTX *const c, korb_value *const s, korb_value *const hslot,
             mm = VAL2ARY(VAL2CLASS(korb_obj_real_klass(KORB_REF_GET(obj)))->members);
             const korb_sword_t ix = idx < 0 ? idx + (korb_sword_t)mm->len : idx;
             if (ix >= 0 && (uint64_t)ix < mm->len) s[2] = korb_ary_ptr(mm)[ix];
-            if (FIXNUM_P(orig)) { snprintf(nb, sizeof nb, "%ld", (long)FIX2LONG(orig)); kn = nb; }
+            snprintf(nb, sizeof nb, "%ld", (long)idx); kn = nb;   /* the index, also for a #to_int key (CRuby) */
         }
         if (s[2] == KORB_NIL) {
             if (un < sizeof unk - 64) un += (size_t)snprintf(unk + un, sizeof unk - un, "%s%s", un ? ", " : "", kn ? kn : korb_type_name(key));

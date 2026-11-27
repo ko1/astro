@@ -680,14 +680,15 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
         const int32_t oi = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "offset", 6)));
         if (oi >= 0) {
             korb_value ov = korb_hash_pairs(h)[2 * oi + 1];
-            if (UNLIKELY(!FIXNUM_P(ov))) {
+            korb_sword_t ox = 0;
+            if (UNLIKELY(!korb_to_index(ov, &ox))) {             /* a Float truncates (NUM2LONG) */
                 const char *const tn = korb_coerce_name(c, ov);   /* before #to_int can move it */
                 CHECK(korb_coerce_to_int_pub(c, slots + 1, &ov));   /* runs Ruby: template / subject are re-read from slots / self below */
-                if (UNLIKELY(!FIXNUM_P(ov)))
+                if (UNLIKELY(!korb_to_index(ov, &ox)))
                     return KORB_BIGNUM_P(ov) ? korb_raise_no_int(c, slots + 1, ov)
                                              : korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", tn);
             }
-            off = FIX2LONG(ov);
+            off = (long)ox;
             if (off < 0) off += (long)VAL2STR(KORB_REF_GET(self))->len;   /* 4.1: counts from the end */
             if (UNLIKELY(off < 0 || (uint32_t)off > VAL2STR(KORB_REF_GET(self))->len))
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "offset outside of string");
