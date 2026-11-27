@@ -3,6 +3,12 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-27: round の half: の to_str の後に古い値を使っていた（監査 r21、gate171）
+
+- e60134d51（同日、`half:` に #to_str）の korb_round_half_mode が、#to_str を呼んだ後で、呼ぶ前の C ローカルの値（half: に渡されたオブジェクト）をエラー文に使っていた。GC で動いた後の古い番地に to_s を送り、`2.5.round(half: obj)`（obj の to_str が不正な名前を返す）が ArgumentError でなく NoMethodError (undefined method 'to_s' for an instance of Object) になった。監査の 222 行中 19 行（受け手の型と桁指定の組で出たり出なかったりした）。
+- 呼んだ後に slot から読み直し、型名は呼ぶ前に取る。手のテスト `t/hand/round_half_to_str_gc_audit_1127.rb`（214 行、to_str の中で GC.start）。gate171（GATE_STRESS=all）: test NEW 0、STRESS 5 構成とも NEW 0、rubyspec NO REGRESSIONS。
+- 同じ形（Ruby を呼んだ後に古い値をエラー文に使う）は、同日の codeql の仕分けで 5 か所直したもの。codeql を gate に入れていれば入る前に見つかった。
+
 ## 2026-11-27: MatchData#inspect が借りたバイト列を呼び出しの後で使っていた（codeql borrow-after-gc、gate169）
 
 - `make codeql-check` を master（5626f2afd）で全部流すと、最初の検査 borrow-after-gc（基準 0）が 1 件で落ちた: korb_fprint_inspect_d の MatchData の節が、`korb_md_bytes(md)` のポインタを先に取り、korb_re_load と名前付きグループの検索（nf）を呼んだ後で使っていた。11/21 の 1a22f9669 で入ったもの。gate に codeql が無いので見えていなかった。

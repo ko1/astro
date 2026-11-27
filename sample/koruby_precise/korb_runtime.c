@@ -1003,7 +1003,7 @@ static RESULT korb_raise_bad_rounding(CTX *c, korb_value *slots, korb_value bad)
     return r;
 }
 /* round's half: value → *half (0 up, 1 even, 2 down). A non-Symbol is read through #to_str (rb_check_string_type). */
-static RESULT korb_round_half_mode(CTX *c, korb_value *slots, const korb_value hv, int *half) {
+static RESULT korb_round_half_mode(CTX *c, korb_value *slots, korb_value hv, int *half) {
     *half = 0;
     if (hv == KORB_NIL) return RESULT_OK(KORB_NIL);
     korb_value sv = hv;
@@ -1011,14 +1011,14 @@ static RESULT korb_round_half_mode(CTX *c, korb_value *slots, const korb_value h
         sv = KORB_NIL;
         const uint32_t mid = korb_intern_lit(c->vm, "to_str", 6);
         if (AROH_IS_GC_OBJECT(hv) && korb_responds_to(c, hv, mid)) {
+            const char *const tn = korb_coerce_name(c, hv);   /* before #to_str can move it */
             slots[1] = hv;                                 /* root; slots[0] stays the caller's (a Bignum self) */
             const RESULT r = korb_send_impl(c, slots + 2, mid, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            hv = slots[1];                                 /* re-read: #to_str ran Ruby (the error paths below show it) */
             sv = r.value;
-            if (sv != KORB_NIL && !KORB_STRING_P(sv)) {
-                const char *const tn = korb_coerce_name(c, hv);
+            if (sv != KORB_NIL && !KORB_STRING_P(sv))
                 return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)", tn, tn, korb_coerce_name(c, sv));
-            }
         }
         if (sv == KORB_NIL) return korb_raise_bad_rounding(c, slots, hv);
     }
