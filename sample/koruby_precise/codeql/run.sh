@@ -66,7 +66,9 @@ VRAG_BASELINE=257
 # 6 rows are not (the GC is disabled around its one allocation). parked: korb_shl_generic_rest's rhs after the
 # chilled warning was a bug (fixed), back to 8.
 # 2026-11-27: objptr 203. +10 are MatchData#[] / #values_at's Range after korb_md_big_err (allocates only when it raises), -3 fixed since.
-OBJPTR_BASELINE=203
+# 2026-11-28: objptr 204. +1 is MatchData#inspect's md at the point where it takes korb_md_bytes (moved there to clear the borrow-after-gc row):
+# the calls in between are korb_re_load (dlopen / dlsym only) and the regex library's names lookup through a function pointer; neither allocates.
+OBJPTR_BASELINE=204
 PARKED_BASELINE=8
 # local-value-array ratchet (2026-10-21): 37 rows before that day's fixes (the yaml_bridge.c one was a SEGV);
 # what is left is immediates-only arrays (Symbols / Fixnums) and the korb_fprint_* family (README).
