@@ -3,10 +3,6 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
-## 2026-11-27: Bignum のリテラルは 1 つのオブジェクト（P2 10 本目）
-
-`def big = 123456789012345678901234567890; big.equal?(big)` は CRuby が true、koruby は false（node_bignum が評価のたびに korb_str_to_int で作り直していた）。node_bignum（node.def）が 1 回目に作った値を `korb_once_set` で once_vals（GC の根、node の単位で回収）に置き、2 回目からは `korb_once_get(c->vm, n)` で返す（node_regexp_once と同じ仕組み。operand は足していない = ノードの形は不変）。`korb_once_get` は once_cnt の線形探索（Bignum リテラルを熱いループで評価する場合は regexp の数に比例して遅くなりうる。気になれば node_regexp と同じ `korb_fscache` の operand を足す案がある = 形の変更なので上げる）。t/hand/bignum_literal_identity_1127.rb（素・STRESS 64 / 7 で CRuby master と一致）。
-
 ## 2026-11-27: MatchData#inspect が借りたバイト列を呼び出しの後で使っていた（codeql borrow-after-gc、gate169）
 
 - `make codeql-check` を master（5626f2afd）で全部流すと、最初の検査 borrow-after-gc（基準 0）が 1 件で落ちた: korb_fprint_inspect_d の MatchData の節が、`korb_md_bytes(md)` のポインタを先に取り、korb_re_load と名前付きグループの検索（nf）を呼んだ後で使っていた。11/21 の 1a22f9669 で入ったもの。gate に codeql が無いので見えていなかった。
