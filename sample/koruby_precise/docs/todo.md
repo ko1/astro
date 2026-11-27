@@ -11,12 +11,11 @@
 
 ## 言語・評価器（構文、eval / binding、cref・定数・クラス変数、可視性、refinement、Proc / ブロック）
 
-- [P1][M][推定] **WeakMap / WeakKeyMap / WeakRef が GC 後に回収されたかの判定が STRESS でだけ違う（weakmap_gc_1123o の 1 行目、11/26）**: plain では CRuby と一致、STRESS の 5 構成（gate132）すべてで koruby が false（CRuby は true）。基準線 `~/ruby/rubyharness/t/hand/KNOWN_FAIL.koruby.stress`。原因は未調査（STRESS で回収が遅れる / 集計の取り方、どちらも未確認）。
 - [P1][S][推定] **クラス本体で書いた define_method の本体の NameError で SEGV することがある**: (2026-11-12) **クラス本体で書いた define_method の本体で未定義の名前を呼ぶと、NameError の文を作るところで SEGV することがある**:
   trials/2026-11-07-koruby-pgo の src/f30_fx.rb の初版（`class DA; x = 10; define_method(:d0) { x } ... end` の後で `class DA; define_method(:d1) { |a| a - x }; end`
   を開き直し、`o.d1(100)` を呼ぶ。CRuby は NameError）。korb_call_impl → korb_frame_local_names → korb_scope_outer → korb_scope_at_handle が 0xa8 を読む。
   ブロックの EP が、もう戻った 2 回目のクラス本体のフレームを指している（korb_block_bodied_p の注釈の「depth-0 の Proc が返ったフレームへの生の link を持つ」）と見るが未確認。
-  入口（node_dm_entry）を作らない版でも同じく落ちるので F30 の前からある。小さく切り出した形（tmp/f30gate/repro/d.rb・e.rb）では落ちず、スタックの残りの値による。11/21: 今の f30_fx.rb の後ろに開き直した define_method（同名 d1 の再定義・rescue あり / なし・3 回）を足した形、GC STRESS 1 / 3 / 7 / 17 / 64 + PURGE、深さを変えたブロックからの呼び出しの形（trials/2026-11-21-koruby-todo-small/fx/dmne*.rb）は、今の版・直す前の版とも落ちない。初版のファイルは残っていない。（Track A 09/29〜）
+  入口（node_dm_entry）を作らない版でも同じく落ちるので F30 の前からある。小さく切り出した形（tmp/f30gate/repro/d.rb・e.rb）では落ちず、スタックの残りの値による。11/21: 今の f30_fx.rb の後ろに開き直した define_method（同名 d1 の再定義・rescue あり / なし・3 回）を足した形、GC STRESS 1 / 3 / 7 / 17 / 64 + PURGE、深さを変えたブロックからの呼び出しの形（trials/2026-11-21-koruby-todo-small/fx/dmne*.rb）は、今の版・直す前の版とも落ちない。初版のファイルは残っていない。11/27: dmne*.rb を素・STRESS 1 / 3 / 7 / 17 / 64 + PURGE で再確認、SEGV なし（rc=1 は未捕捉の NameError で CRuby と同じ）。（Track A 09/29〜）
 - [P2][M] **saruby の t/cov に残る差（11/26、CRuby master 基準）**: ~/ruby/rubyharness/t/cov の期待出力は 4.0.10 製なので master で取り直してから比べる（trials/2026-11-21-koruby-todo-small/tmp/cov に取り直した出力）。残り:
   - json_gen_parse（10）: script_safe の出力（master は `\u003c/script>` 形、koruby は `<\/script>` 形）、max_nesting のエラーに出す深さが 1 違う（json の版の差）。
   - sprintf_int_str（14）: 11/27 に再確認すると `%c` の Float・`"%5%"`・`%0$s`・`%*d` の非整数・`"%."`・Kernel#format() は直っていた（`%.*` の引数不足の文言は 11/27 に直した）。残り: `%1$.*`（引数なしのとき CRuby は `1$` を取る所で too few arguments、koruby は `*` の所で unnumbered mixed。`%1$.*` に引数 1 個の CRuby は malformed %*[0-9]）。
@@ -609,8 +608,6 @@
 - [P1][M][推定] **immix_gen が remset hard-cap で abort**: immix_gen が古い→若いへの書き込み 80 万〜100 万（ovf.rb / groupby.rb）で 5/5 abort: `remset hard-cap (131072) hit between alloc safepoints`。
   groupby は毎回確保しているので「確保しないループだけ」という前提が外れている。（10/30、trials/2026-10-30-gc-backend-perf）
 - [P1][M][推定] **mark_gen_inc の lobsters が 3 巡中 1 巡で HTTP 500**: mark_gen_inc の lobsters が 3 巡中 1 巡で HTTP 500（`TypeError (can't convert nil into String)` in `JSON::Ext::Generator::State.generate`）。他 backend は 0/3。未調査。（10/30、trials/2026-10-30-gc-backend-perf）
-- [P1][M][推定] **korb_fprint_* が #inspect の後に C ローカルの値を使い続ける**: korb_fprint_* の系統（inspect / to_s を FILE に書く）は slots を持たず、#inspect を呼んだ後に C ローカルの値や
-  VAL2* のポインタを使い続ける（arithseq の kv など）。codeql の objptr / local_value_array のラチェットに入っている分。（10/20）
 - [P1][M][推定] **attr_* の入口ノードがクラスが回収されても残る**: メモリ: attr_reader / attr_writer / attr_accessor（Struct・Data のアクセサも）は 1 メソッドごとに入口ノードを合成して code_repo に
   登録するので、クラスが回収されてもノードが残る（`300_000.times { Class.new { attr_accessor :x } }` で 185MB、CRuby 20MB）。
   (ivar, 読み書き) で共有するとインラインキャッシュが多相になる。クラスの回収時にノードを code_repo から外す方が筋。
@@ -741,6 +738,7 @@
 > CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、残りは RUBY_PATCHLEVEL の項目）。そのための回避と見つけた差は、各分類の出どころ「Redmine 10/29」の項目。
 
 - [P1][M][推定] **korb_entry_plain_twin の写しがノードの単位の外にある**: #lambda を再定義したときの入口の写し（calloc、元の番地を鍵にした表）は、元の入口が eval のノードの単位にあると、単位の回収後に宙に浮き、表が同じ番地の別の入口に古い写しを返しうる（11/21 に同じ作りの define_method 用の写しが STRESS の p10 で SEGV した。plain_twin 自体での再現は未確認。11/22: #lambda を再定義して eval のブロックを 600 回渡し GC STRESS 64 / 7 + NODE_GC で回しても値の誤りも落ちもしない、trials/2026-11-21-koruby-todo-small/fx/plaintwin.rb）。（11/21）
+- [P2][S][推定] **codeql のラチェットが master で既に基準を超えている（11/27 に実測）**: 作り直した DB（dev のコピー、11/27）で value-read-after-gc 263 > 基準 242、objptr-after-gc 203 > 190（local-value-array 7 ≤ 8、param 196 ≤ 219、parked 8 ≤ 8）。`make codeql-check` は gate に入っていないので気付かれず、10/27 以降の変更で増えた。増えた行を仕分け（本物は直す、偽陽性は README に理由）して基準を更新する。多くは `slots == NULL` の fprint 入口（Ruby も GC も呼ばないが codeql は may-GC と見る）の偽陽性: その入口を may-GC から外せるなら（本体を共有しているので設計の相談）行が大きく減る。（11/27）
 - [P1][M][推定] **codeql param_after_gc の残り（ラチェット）**: codeql param_after_gc の残り（10/21、ラチェット）: 例外の時だけ GC する検査の後・flink・速い経路の self / caller_self など、
   読んで誤検出と判断したもの。速い経路（korb_call_cached / korb_send_cached_full）の self は、間に GC が入らないことを
   構造で示せていない（libc の表引きだけ、と読んだ）。（10/20）

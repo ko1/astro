@@ -3,6 +3,13 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-27: P1 の不具合 2 件を調べて閉じた（コード変更なし）
+
+- **weakmap_gc_1123o の 1 行目（STRESS でだけ false）= テストの前提が STRESS では成り立たない（弱参照の誤りではない）**。1 行目は `p wm.size == N`（1000 個を入れた直後に全部残っている）。STRESS では入れている最中に GC が走り、誰も持たない鍵が回収される。観測（sandbox なし、dev のバイナリ）: 鍵を持たずに 1000 個入れた直後の `wm.size` と GC 回数は、STRESS 64 で 5 / 47 回、7 で 3 / 429 回、1 で 1 / 3002 回、素で 1000 / 0 回。鍵を配列で持ち続けると全構成で 1000。CRuby も `GC.stress = true` にすると同じ（size 0、GC 3003 回）。よって「STRESS では原理的に一致しない」。基準線 `KNOWN_FAIL.koruby.stress` に残し、理由を書き換えた。
+- **korb_fprint_* の「#inspect の後に C ローカルを使い続ける」= 実害なし（偽陽性）**。codeql の DB を作り直して（dev のコピー、`make clean` + ccache なし、前回は 10/27）objptr / local_value_array / param / value_read の行のうち fprint 系を全部読んだ。出る所は 2 種類で、(1) `slots == NULL` の slots なし入口（`korb_fprint_to_s` / `korb_fprint_inspect`）の呼び出しをまたぐ Complex / ArithSeq / MatchData のポインタと配列 `kv`: この入口は Ruby を呼ばず GC もしない（`korb_inspect_addr` は libc だけ、`korb_oid_assign` の注記）。codeql は同じ本体が `korb_send` に届くので may-GC と見る。(2) slots あり側（inspect_d の klass / v、set の sub）: どれも dispatch の後に slots から読み直している（sub は nil との比較だけ）。slots あり側の本物の取りこぼしは見つからなかった。
+- 試した直し（Complex / ArithSeq のフィールドを呼ぶ前にローカルへ写す）は objptr 203 → 174・local_value_array 7 → 5 と下がるが、写したローカルが value_read の行になり 263 → 285 と増える（合計では動かない）ので戻した。**素の STRESS 64 / 7 / 1 で再現なし、読んで偽陽性と判断**。手のテスト `t/hand/fprint_snapshot_1127.rb`（rubyharness）は ArithSeq / Complex / MatchData の inspect・to_s を GC を挟んで見る回帰で、素・STRESS 64・7・1 で CRuby と一致。
+- 副次の観測: run.sh のラチェットの数は現状の master で既に超えている（value-read 263 > 242、objptr 203 > 190）。他の変更で増えたまま基準が更新されていない。数え直し・基準の更新は別件（todo に足した）。
+
 ## 2026-11-25 に入れたもの: MRO の iclass 鎖 段 4（後から include / prepend した伝播、鎖はまだ読まれない）
 
 CRuby の `rb_include_module` / `rb_prepend_module` の後半（モジュールに後から include / prepend したとき、それを鎖に持つ全クラス・モジュールにも足す）を鎖に入れた。
