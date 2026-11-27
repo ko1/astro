@@ -12,6 +12,7 @@
   - borrow-escape: `korb_chain_of`（11/25 の MRO の鎖）が配列の中身へのポインタを返すのに ARO_BORROW の印が無い。印は関数名と同じ行に要る（query が行で照合する）。印を付けた後も、呼び出し側の borrow-after-gc は 0 件。
   - aro-borrow-unused: `korb_md_bytes` が印付きなのに、バッファの中身を番地の足し算で直接取っていた。`korb_strbuf_data` を通す形に（返す番地は同じ）。
   - value-read-after-gc 257 > 256: 増えた 1 行は korb_m_time_at の in_sym（Symbol）で不具合でない。基準を 257 に。
+- 続き（gate176〜179）: objptr-after-gc は 204 に（MatchData#inspect の md、間の呼び出しは確保しない）。parked-param-after-gc 9 > 8 の増分は本物: korb_raise_bad_rounding が #to_s の後で古い引数を使っていた（slot から読み直す。to_s が非 String のときの文は CRuby の `#<X:0x…>` の形に）。weak-walk-contents 1 件も本物: **korb_wkmap_sweep（11/25、WeakKeyMap の C の表）が、キーの死んだ行の箱を「移動後の番地」で `len = 0` にしていた**。滑らせる方式の GC（mark_compact など）では掃除が中身を動かす前に走るので、別のオブジェクトを書き潰す（10/29 の korb_subclasses_sweep と同じ形）。aro_gc_finalize_contents で今ある番地に書く。既定の copy_gen では表に出ない。再現は作っていない。gate179（GATE_STRESS=all）: 全段 NEW 0。
 - gate173・174・175 とも test NEW 0・stress NEW 0・rubyspec NO REGRESSIONS。ここまでで 7 検査（borrow-after-gc / borrow-into-gc-call / interior-encapsulation / borrow-escape / aro-borrow-unused / value-after-gc / unsequenced-gc-arg）が通過。value-read-after-gc より後ろ（objptr / parked / local-array / param ほか）は、この時点でまだ流れていない。
 
 ## 2026-11-27: カバレッジの候補のテスト 8 本と CRuby との差 7 件（cov-1、13 本目、gate172）

@@ -4157,7 +4157,13 @@ static void korb_wkmap_sweep(CTX *c, korb_wkmap *restrict t)
         korb_value m = t->map[i], k = t->key[i], cell = t->cell[i];
         if (!korb_wmap_alive(c, &m)) continue;
         const bool cell_alive = korb_wmap_alive(c, &cell);
-        if (!korb_wmap_alive(c, &k)) { if (cell_alive) VAL2ARY(cell)->len = 0; continue; }
+        if (!korb_wmap_alive(c, &k)) {                     /* the value is released: empty the cell where its contents are now */
+            if (cell_alive) {                               /* (a sliding compactor has not moved them to the renamed address yet) */
+                KorbArray *const ca = aro_gc_finalize_contents(c, (void *)(uintptr_t)t->cell[i]);
+                if (ca != NULL) ca->len = 0;
+            }
+            continue;
+        }
         if (!cell_alive) continue;
         t->map[w] = m; t->key[w] = k; t->cell[w] = cell; t->hash[w] = t->hash[i]; w++;
     }
