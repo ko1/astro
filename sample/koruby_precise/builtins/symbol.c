@@ -711,7 +711,8 @@ korb_proc_call_ends(CTX *c, korb_value *slots, const korb_value pv, RESULT r, co
         return korb_raise_break_lje(c, slots, r.value);
     if (UNLIKELY(r.state == KORB_BREAK && KORB_PROC_P(pv) && c->break_blk != NULL && c->break_blk != VAL2PROC(pv)->iseq &&
                  korb_break_blk_prelude_p(c) && korb_blk_prelude_p(c, VAL2PROC(pv)->iseq) &&
-                 korb_proc_home_frame(VAL2PROC(pv)->env) == NULL))
+                 korb_proc_home_frame(VAL2PROC(pv)->env) == NULL &&
+                 !korb_gen_break_passing(c)))   /* not a generator relaying its consumer's live break (`o.lazy.find { }`) */
         /* the prelude's relay block (`__each_el`'s, kept by an each and called after `first` returned) yielded to a prelude
          * block whose break ended a call that has returned: CRuby's C block raises "unexpected break" there.  Only prelude
          * blocks: a user's Proc can pass on a break that is still live (an Enumerator generator's `y << x`) */

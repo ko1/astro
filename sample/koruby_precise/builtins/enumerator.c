@@ -28,6 +28,12 @@ static struct korb_gen_sink *korb_gen_sink_at(const CTX *c, korb_value depth) {
     while (s != NULL && s->depth != (uint32_t)FIX2LONG(depth)) s = s->prev;
     return s;
 }
+/* a consumer block's break is passing out through the running generator drive (its call site is live) */
+bool korb_gen_break_passing(const CTX *c) {
+    for (const struct korb_gen_sink *s = c->vm->gen_sink; s != NULL; s = s->prev)   /* an outer sink's, seen before the inner drives */
+        if (s->passthru) return true;
+    return false;
+}
 /* ---- Enumerator (eager): values materialized at creation ----------------- */
 /* Build from a values Array + a desc String (or nil).  vals/desc must be rooted
  * by the caller's slots region; we root-copy into the new object. */
