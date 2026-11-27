@@ -1013,3 +1013,19 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 
 
 
+
+## 既知の失敗の仕分け（11/28）
+
+基準線 `KNOWN_FAIL.koruby`（229 ファイル / 6,177 行）を原因で仕分けた（調査のみ）。方法・表・確かめていないことは `~/ruby/src/trials/2026-11-28-koruby-known-fail-triage/README.md`。失敗は saruby 側が足したテスト（SARUBY_ADDED、327 本）に偏る（224 / 229 ファイル）。戻る行数は推定（実測は注記）で、位置比較なので 1 か所の差で以降がずれる分を含む。上位 25 ファイル（3,574 行）は diff を読み、残り 204 ファイル（2,603 行）は最初の差の 1 行だけ。
+
+- [P2][M] **codepoint 範囲外の RangeError 文言と 1 バイト扱い（約 524 行）**: Integer#chr / StringIO#ungetc(int) / putc で、koruby は "N out of char range"、CRuby は "invalid codepoint 0xN in ENC"。stringio_ungetc_mbcput（396）は Shift_JIS / Windows-31J の 0x80・0xA0 を CRuby は 1 バイト文字として受ける差も。enc_chr_econv 86・int_chr_encodings 42 は文言だけ（S）。
+- [P2][M] **巨大な整数引数の検査（約 487 行）**: array_overflow 317・string_overflow 104・misc_overflow 66。bignum を long / int に変換する所で、koruby は "no implicit conversion of Integer into Integer"（本来 RangeError "bignum too big to convert into 'long'"）や "argument too big"、成功する、CRuby は "integer N too big to convert to 'int'" / "((a..b).%(n)) out of range" / "array size too big"。process_misc（"bignum out of range of unsigned long"、43）・cycle_lazy_size（13）も同族と見たが未確認。変換の共通ヘルパを揃えるのが筋。
+- [P2][M] **IO::Buffer の 128 bit 型（u128 / s128 / U128 / S128、約 387 行）**: io_buffer_types_1123b。size_of / get / set が "Invalid type name!"。型表に 4 つ足す。IO::Buffer の残り（slices・dump・map・string 計 86 行）は別件（既存「IO::Buffer の resize / free ほか」）。
+- [P2][M] **Onigmo の nested repeat 警告（328 行、実測で 324 行戻る）**: regexp_nested_repeat_warn_1125r。`(?:a?)*` などで CRuby は "regular expression has redundant nested repeat operator" / "nested repeat operator '?' and '*' was replaced with '*'" を warn（CRuby の出力から warning 行を除くと koruby との差は 4 行）。既存「正規表現の検査と警告（Onigmo）」と同じ節に足せる。
+- [P2][S] **`--disable=a,b`（カンマ区切り）/ `--disable-did_you_mean` が効かない（最大 298 行）**: did_you_mean_uncaught_1124d。koruby は "unknown argument for --disable: 'did_you_mean,error_highlight'" と "features are [...]" の 2 行を出し、以降がずれる。2 行を除いても 262 行残る（DYM / error_highlight の snippet が消えない、LoadError の backtrace に rubygems の `<internal:...kernel_require.rb>` の段が出る）ので、後者は M。
+- [P2][M] **正規表現の `\x{...}` / `\u{...}` の幅広い escape（212 行）**: regexp_wide_escapes 142・wide_escapes2 70。"invalid hex escape" が全パターン（astrogre 側の字句）。
+- [P2][M] **BigDecimal の版の差（203 行）**: bigdecimal_conv 88・math_util 57・basic 47・modes 11（既存「saruby の t/hand が見つけた差」の bigdecimal 系）。BigDecimal(Complex) の TypeError で止まる、sqrt の文言（"Negative precision for sqrt"）、** の引数。lib/ruby/bigdecimal.rb を 4.1.3 に上げる作業。
+- [P2][M] **GzipReader / Inflate の読み出し（197 行）**: zlib_gzip 121・zlib_stream 47・zlib_checksum 29（既存「zlib_misc」の続き）。zlib_gzip は koruby が途中で例外（zlib.rb の GzipReader#__fill_step の Inflate#inflate）で以降の行が欠ける。mtime / orig_name（"orig\0name.txt"）の読みも差。
+- [P2][M] **Hash#map / flat_map / collect / select に lambda / method を渡したときの引数の渡し方（183 行）**: hash_block_matrix 107・hash_block_enum2 76。yield する形（[k, v] の 1 引数 / 2 引数）が CRuby ではメソッドごとに違う。既存「range_struct_hash」「Hash の find / detect に arity 3 の lambda」と同系統（重複を作らず、そこに足してもよい）。
+- [P2][S] **strftime の幅が 2^31 近いと Errno::ERANGE（150 行）**: compat_shift_strftime_1125q。CRuby は幅が大きくても返す（結果の長さが 12〜14）。koruby は幅 2147483647 以上で ERANGE。
+- 続く候補（上の 10 に入らなかった。戻る行数は 116 以下）: Encoding.default_external が LC_ALL=C に従わない（locale_enc 116。実測: LANG 未設定で koruby は UTF-8、CRuby は US-ASCII）[M]、StringIO.new(nil)（stringio_port 75、S）、TracePoint.stat（tracepoint_events 63、S）、`$,` を設定したときの警告（array_1124c 57 行中 27 行は実測で戻る、S）、Enumerator#size の再計算（enum_size 103、既存「ブロックなしの Array#reverse_each…」と同根の可能性）、Addrinfo（socket_addrinfo 103、既存）。設計・対象外に近いもの: backtrace の段（bt_* と opt_aref 計約 270 行）、基本演算の再定義（redef 系 9 本 183 行、速い道に guard を足さない方針との衝突）、Ractor の分離（約 140 行）、GC.stat_heap（79、対象外）。
