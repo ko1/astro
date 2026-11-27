@@ -379,6 +379,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
     for (uint32_t i = 0; i < flen; i++) {
         if (fmt[i] != '%') { fputc(fmt[i], ms); continue; }
         char spec[80]; int si = 0; spec[si++] = '%';
+        bool saw_prec = false;
         bool saw_width_digits = false;   /* CRuby names %*[0-9] when a width is all it got */
         i++;
         if (i < flen && fmt[i] == '%') { fputc('%', ms); continue; }
@@ -511,9 +512,10 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             if (wv > 2147483647LL) { err = true; errmsg = "width too big"; break; }
             if (saw_width_digits && i < flen && fmt[i] == '*') { err = true; errmsg = "width given twice"; break; }   /* %5*d */
         }
+        if (i < flen && fmt[i] != '\0' && strchr("-+ 0#", fmt[i])) { err = true; errmsg = "flag after width"; break; }   /* CRuby's CHECK_FOR_FLAGS */
         TRY_NAMED(); if (err) break;                       /* %flagsWIDTH<name>… */
         if (i < flen && fmt[i] == '.') {
-            i++;
+            i++; saw_prec = true;
             if (i < flen && fmt[i] == '*') {               /* dynamic precision: `*` or `*N$` */
                 i++;
                 if (i >= flen) { err = true; errmsg = "malformed format string - %*[0-9]"; break; }   /* CRuby's GETNUM runs before the argument is fetched */
@@ -556,6 +558,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 while (i < flen && isdigit((unsigned char)fmt[i])) { if (si < 70) spec[si++] = fmt[i]; i++; }
             }
         }
+        if (i < flen && fmt[i] != '\0' && strchr("-+ 0#", fmt[i])) { err = true; errmsg = saw_prec ? "flag after precision" : "flag after width"; break; }
         /* trailing positional value index `N$` (after width/precision), e.g.
          * `%*1$.*2$3$d` — the value comes from arg N.  Only digits here can be
          * this index (plain width digits were consumed above). */
