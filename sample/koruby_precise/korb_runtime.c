@@ -21720,7 +21720,6 @@ korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         return;
       case KORB_OBJ_MATCHDATA: {                        /* inspect: #<MatchData "g0" 1:"g1" name:"g2"> */
         const KorbMatchData *md = VAL2MD(v);
-        const char *const subj = korb_md_bytes(md);       /* the text at the match */
         const KorbArray *off = VAL2ARY(md->offsets);
         if (KORB_REGEXP_P(md->regexp) && c->vm->re_named_fn == NULL) korb_re_load(c->vm);
         const korb_re_named_fn_t nf = KORB_REGEXP_P(md->regexp) ? (korb_re_named_fn_t)c->vm->re_named_fn : NULL;
@@ -21739,7 +21738,7 @@ korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
             }
             if (i && name) fprintf(fp, " %s:", name);
             else if (i) fprintf(fp, " %u:", i);
-            if (b >= 0) korb_fprint_quoted(fp, subj + b, (uint32_t)(e - b));
+            if (b >= 0) korb_fprint_quoted(fp, korb_md_bytes(md) + b, (uint32_t)(e - b));   /* the text at the match, taken here: not held across korb_re_load / the names lookup */
             else fputs("nil", fp);
         }
         fputc('>', fp);
