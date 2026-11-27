@@ -833,8 +833,11 @@ class Enumerator::Lazy
     private :"_enumerable_#{m}"
   end
   def to_enum(meth = :each, *args, &sz)
-    meth = meth.to_sym if meth.is_a?(String)   # CRuby accepts a String name (rb_to_symbol)
-    raise TypeError, "#{meth.inspect} is not a symbol nor a string" unless meth.is_a?(Symbol)
+    unless meth.is_a?(Symbol)   # CRuby takes a String or a #to_str object as the name (rb_check_id)
+      s = meth.is_a?(String) ? meth : (meth.respond_to?(:to_str) ? meth.to_str : nil)
+      raise TypeError, "#{meth.inspect} is not a symbol nor a string" unless s.is_a?(String)
+      meth = s.to_sym
+    end
     e = __lazy_to_enum(meth, *args, &sz)
     e.instance_variable_set(:@__insp, [self, LAZY_SUPER_OPS__.include?(meth) ? :"_enumerable_#{meth}" : meth, args])   # #inspect (CRuby lazy_to_enum)
     e

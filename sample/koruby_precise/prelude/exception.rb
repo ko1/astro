@@ -414,8 +414,11 @@ class Object
   # that raises does so at iteration time, not at to_enum time (matches CRuby).
   def to_enum(meth = :each, *args, &sz_block)
     this = self
-    meth = meth.to_sym if meth.is_a?(String)
-    raise TypeError, "#{meth.inspect} is not a symbol nor a string" unless meth.is_a?(Symbol)
+    unless meth.is_a?(Symbol)   # CRuby takes a String or a #to_str object as the name (rb_check_id)
+      s = meth.is_a?(String) ? meth : (meth.respond_to?(:to_str) ? meth.to_str : nil)
+      raise TypeError, "#{meth.inspect} is not a symbol nor a string" unless s.is_a?(String)
+      meth = s.to_sym
+    end
     # #size is nil unless a size block was given, and that block stays deferred
     # (#size calls it, not to_enum).  CRuby has no size function for a plain
     # to_enum: only the builtins that build their own enumerator know a size.
@@ -426,7 +429,7 @@ class Object
     # only when the receiver has no such method, so the usual path is unchanged.
     sz = (sz_block && !args.empty?) ? proc { sz_block.call(*args) } : sz_block   # the size block sees the args (CRuby)
     e = Enumerator.new(sz) { |y|
-      src = this.respond_to?(meth, true) ? this : e
+      src = (this.respond_to?(meth, true) || !e.respond_to?(meth, true)) ? this : e   # neither: the receiver's NoMethodError / method_missing
       src.__send__(meth, *args) { |*vs| y.yield(*vs) }
     }
     e.send(:__set_source, this, meth, args)                        # Enumerator#each(*extra) re-drives the source
