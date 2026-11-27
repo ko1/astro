@@ -207,14 +207,17 @@ node_str_enc(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint32_t len
 
 // Integer literal beyond Fixnum range (e.g. 10**100 written literally).  The
 // korb_value (a heap Bignum) can't be baked into an SD, so we bake the source digits
-// (`digits`, base 0 = auto-detect 0x/0b/0o/_) and rebuild the Bignum each eval.
+// (`digits`, base 0 = auto-detect 0x/0b/0o/_) and build the Bignum on the first eval only;
+// later evals return that same object (CRuby: `def f = 1<<70+1; f.equal?(f)`), kept in once_vals (a GC root).
 NODE_DEF @noinline
 node_bignum(CTX *c, NODE *n, korb_value *slots, const char *digits, uint32_t len)
 {
-    (void)n;
+    const korb_value hit = korb_once_get(c->vm, n);
+    if (hit) return RESULT_OK(hit);
     korb_value out;
     if (UNLIKELY(!korb_str_to_int(c, slots, digits, len, 0, &out)))
         return korb_raise(c, slots, KORB_E_RUNTIME, 0, "invalid integer literal");
+    korb_once_set(c->vm, n, out);
     return RESULT_OK(out);
 }
 

@@ -3,6 +3,10 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-27: Bignum のリテラルは 1 つのオブジェクト（P2 10 本目）
+
+`def big = 123456789012345678901234567890; big.equal?(big)` は CRuby が true、koruby は false（node_bignum が評価のたびに korb_str_to_int で作り直していた）。node_bignum（node.def）が 1 回目に作った値を `korb_once_set` で once_vals（GC の根、node の単位で回収）に置き、2 回目からは `korb_once_get(c->vm, n)` で返す（node_regexp_once と同じ仕組み。operand は足していない = ノードの形は不変）。`korb_once_get` は once_cnt の線形探索（Bignum リテラルを熱いループで評価する場合は regexp の数に比例して遅くなりうる。気になれば node_regexp と同じ `korb_fscache` の operand を足す案がある = 形の変更なので上げる）。t/hand/bignum_literal_identity_1127.rb（素・STRESS 64 / 7 で CRuby master と一致）。
+
 ## 2026-11-27: ノードの改名（saruby と揃える、gate163）
 
 - user 依頼「お互いのいいところを検討して、あわせて最高の node 定義を作ろう」（docs/current_goals.md）の 1 件目。saruby の lead と行ごとに協議して決めた名前（対応表と案は ~/ruby/src/trials/2026-11-27-saruby-koruby-nodes/ の plan.md）。動作は変えていない。
