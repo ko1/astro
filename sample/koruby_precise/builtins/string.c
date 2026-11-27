@@ -589,7 +589,7 @@ static RESULT korb_m_str_plus_at(CTX *c, korb_value *slots, korb_ref self, korb_
 }
 /* String#to_sym — the Symbol keeps self's encoding (an ASCII-only name normalises
  * to US-ASCII inside korb_intern_enc), and malformed bytes are refused. */
-RESULT korb_raise_sym_enc(CTX *c, korb_value *slots, korb_value sv) {
+static RESULT korb_raise_sym_enc_at(CTX *c, korb_value *slots, korb_value sv, const uint32_t line) {
     const KorbString *const s = VAL2STR(sv);
     const uint32_t enc = KORB_STR_ENC(sv);
     {
@@ -605,19 +605,23 @@ RESULT korb_raise_sym_enc(CTX *c, korb_value *slots, korb_value sv) {
         char msg[192];
         snprintf(msg, sizeof msg, "invalid symbol in encoding %s :\"%s\"", korb_enc_name_of(c->vm, enc), esc);
         slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "EncodingError", 13));
-        RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "%s", msg);
+        RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, line, "%s", msg);
         if (KORB_CLASS_P(slots[0]) && KORB_EXC_P(r.value))
             korb_exc_class_set(c, VAL2EXC(r.value), slots[0]);
         return r;
     }
 }
-static RESULT korb_m_str_to_sym(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)a;
-    const korb_value sv = KORB_REF_GET(self);
+RESULT korb_raise_sym_enc(CTX *c, korb_value *slots, korb_value sv) { return korb_raise_sym_enc_at(c, slots, sv, 0); }
+/* The String's Symbol (EncodingError for invalid bytes).  node_dsym calls it directly: `:"a#{x}"` is not a #to_sym send. */
+RESULT korb_str_intern_sym(CTX *c, korb_value *slots, const korb_value sv, const uint32_t line) {
     const KorbString *const s = VAL2STR(sv);
     const uint32_t enc = KORB_STR_ENC(sv);
-    if (UNLIKELY(!korb_str_enc_valid(c->vm, s, enc))) return korb_raise_sym_enc(c, slots, sv);
+    if (UNLIKELY(!korb_str_enc_valid(c->vm, s, enc))) return korb_raise_sym_enc_at(c, slots, sv, line);
     return RESULT_OK(ID2SYM(korb_intern_enc(c->vm, korb_str_ptr(s), s->len, enc)));
+}
+static RESULT korb_m_str_to_sym(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)a;
+    return korb_str_intern_sym(c, slots, KORB_REF_GET(self), 0);
 }
 /* Validate case-mapping options (the mapping itself stays ASCII-only).  op:
  * 0=upcase 1=downcase 2=capitalize 3=swapcase.  Accepts () | :ascii | :turkic |

@@ -230,6 +230,7 @@ module Koruby
       if exc
         m = exc.message.to_s
         return $1.to_sym if m =~ /\(\S+#(\w+[?!=]?) gives/ || m =~ /\A(\w+) must return/
+        return :to_sym if exc.is_a?(EncodingError) && m.start_with?("invalid symbol in encoding")   # :"a\#{x}" interns with no #to_sym frame (node_dsym)
       end
       callee = loc.instance_variable_get(:@__callee)
       return nil unless callee

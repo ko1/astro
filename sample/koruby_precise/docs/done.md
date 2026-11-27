@@ -7,6 +7,13 @@
 
 `def big = 123456789012345678901234567890; big.equal?(big)` は CRuby が true、koruby は false（node_bignum が評価のたびに korb_str_to_int で作り直していた）。node_bignum（node.def）が 1 回目に作った値を `korb_once_set` で once_vals（GC の根、node の単位で回収）に置き、2 回目からは `korb_once_get(c->vm, n)` で返す（node_regexp_once と同じ仕組み。operand は足していない = ノードの形は不変）。`korb_once_get` は once_cnt の線形探索（Bignum リテラルを熱いループで評価する場合は regexp の数に比例して遅くなりうる。気になれば node_regexp と同じ `korb_fscache` の operand を足す案がある = 形の変更なので上げる）。t/hand/bignum_literal_identity_1127.rb（素・STRESS 64 / 7 で CRuby master と一致）。
 
+## 2026-11-27: 動的シンボル `:"a#{x}"` は to_sym を呼ばない（node_dsym、gate167）
+
+- `:"#{x}c"` は、String#to_sym を再定義しても `:abc`（CRuby の intern 命令）。koruby は dstr に `to_sym` を send していたので、再定義した結果になっていた（saruby との node 定義の突き合わせ row 15）。
+- 新しいノード `node_dsym(line, str@child)`（saruby の node_dsym と同じ名前）: 子の String を評価し、`korb_str_intern_sym`（String#to_sym の中身を切り出したもの）で直接 intern する。呼び出しのフレームを作らないので、不正なバイト列の EncodingError の行は operand の `line` で付ける（line はハッシュの外）。
+- `to_sym` のフレームが無くなったので、Thread::Backtrace::Location#source_range のノード探し（lib/ruby/koruby/backtrace_node.rb の name_hint）に「EncodingError で文面が invalid symbol in encoding …」→ InterpolatedSymbolNode の手がかりを足した。gate165・166 は rubyspec の source_range_spec の 1 例で落ちた（165: 手がかり無し、166: 行が 0）。
+- 手のテスト `t/hand/dsym_intern_no_send_1127.rb`（24 行: 再定義・エンコーディング・不正なバイト列・`%I[]`・ハッシュのキー・例外の行）。gate167: test NEW 0、stress 17 NEW 0、rubyspec NO REGRESSIONS。
+
 ## 2026-11-27: ノードの改名（saruby と揃える、gate163）
 
 - user 依頼「お互いのいいところを検討して、あわせて最高の node 定義を作ろう」（docs/current_goals.md）の 1 件目。saruby の lead と行ごとに協議して決めた名前（対応表と案は ~/ruby/src/trials/2026-11-27-saruby-koruby-nodes/ の plan.md）。動作は変えていない。

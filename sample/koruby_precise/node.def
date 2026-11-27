@@ -4369,6 +4369,15 @@ node_regexp_concat(CTX *c, NODE *n, korb_value *slots, uint32_t owned, uint32_t 
     return korb_dregx_interp(c, slots, acc, part, owned, flags);
 }
 
+// `:"a#{x}"` — the built String's Symbol, interned directly.  Not a #to_sym send: a redefined String#to_sym
+// does not change it (CRuby's `intern` instruction; saruby's node_dsym).
+NODE_DEF
+node_dsym(CTX *c, NODE *n, korb_value *slots, uint32_t line, korb_value str@child)
+{
+    (void)n;
+    return korb_str_intern_sym(c, slots, str, line);   /* line: the EncodingError's position (no call frame carries it) */
+}
+
 // ---- blocks / yield / closures (M1, docs/v2_blocks_design.md) ---------------
 
 // `body_label` (backtraces only): 0 for an ordinary block; otherwise this entry

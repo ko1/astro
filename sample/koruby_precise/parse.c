@@ -6475,12 +6475,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         }
         return build_dstr(tc, in->parts.nodes, in->parts.size);
       }
-      case PM_INTERPOLATED_SYMBOL_NODE: {     /* :"...#{ }..." → dstr.to_sym */
+      case PM_INTERPOLATED_SYMBOL_NODE: {     /* :"...#{ }..." → the dstr, interned (no #to_sym send) */
         const pm_interpolated_symbol_node_t *in = (const pm_interpolated_symbol_node_t *)node;
-        uint32_t to_sym = korb_intern(tc->c->vm, "to_sym", 6);
-        NODE *str;
-        WITH_CHAIN(tc, KP_SEND0_SC, (str = build_dstr(tc, in->parts.nodes, in->parts.size)));
-        return kp_send0(tc, to_sym, kp_line(tc, node), str);
+        return ALLOC_node_dsym(tc->na, kp_line(tc, node), build_dstr(tc, in->parts.nodes, in->parts.size));
       }
       case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE: {   /* /...#{ }.../ → Regexp(dstr, flags) */
         kp_note_backref(tc);
