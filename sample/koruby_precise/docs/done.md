@@ -3,6 +3,14 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-28: 長い本体で「単位に割る処理」が C のスタックを使い切る（gate188）
+
+- 5 万文のメソッド・10 万文のブロックで SEGV していた（CRuby・saruby は通る。saruby の lead の「連鎖はスタックが伸びないか」という問いから）。落ちていたのはパースの後処理: 大きい本体をコンパイルの単位に割る korb_split_body（node.c）が、右に入れ子の node_seq を文 1 つにつき 1 段再帰し、約 3.5 万段で 8 MB が尽きる。大きさを数える korb_split_count も同じ鎖を再帰でたどっていた。
+- korb_split_count は明示のスタックに、korb_split_body は最後の子（鎖の続き）だけループに。割る位置の判断は変えていない。
+- **AOT への影響の確認**（user「AOT で性能が落ちないことは絶対に確認してね」）: 修正の前後で焼いた SD の名前の一覧が同じ（rubykon 391、400 メソッド + 4,000 文のクラス 1,206、ruby-json 445、prelude 5,624。ruby-json と prelude は、同じ木で node.c だけ戻した対照と比べて差 0。別の木どうしだとライブラリのパスの分だけ違って見える）。checksum も同じ。実行時間は測っていない（機械語が同じなので）。
+- 残り: 評価の側の再帰で、約 20 万文から SEGV（todo の [P1]）。手のテスト `t/hand/long_body_split_1128.rb`（6 万文のメソッド・10 万文のブロック）。gate188: test NEW 0、stress NEW 0、rubyspec NO REGRESSIONS。
+- 訂正の記録: 最初に「評価は -O2 で末尾呼び出しになっている」と書いたのは誤り（トップレベル 10 万文が通ったことからの決めつけ）。trials/2026-11-21-koruby-todo-small/deep_chain_1128.md。
+
 ## 2026-11-28: IO::Buffer の 128 bit 型と数値の変換規則（kf-3、18 本目、gate186・187）
 
 - prelude/io_buffer.rb（Ruby で書かれている）に u128 / s128（little-endian）・U128 / S128（big-endian）を足した。値は Bignum として、下位・上位の 64 bit 2 つの pack / unpack で読み書き（C の確保は無い）。set は Integer だけ（Float・#to_int の物も `TypeError: not an integer`）、符号なしの負は "negative integer cannot be converted to unsigned 128-bit integer"、範囲外は "bignum too big to convert into 'signed|unsigned 128-bit integer'"（CRuby master で確かめた）。

@@ -519,17 +519,35 @@ korb_split_all_fn(NODE *n, void *a)
     return false;
 }
 /* the count korb_node_walk would make (a node reached twice counts twice), saturating; sizes >= KORB_SPLIT_MIN are kept */
+/* An explicit stack, not recursion: a body's statements are a right-nested node_seq chain, as deep as the body is long
+ * (a 50,000-statement method overflowed the C stack here). */
+struct korb_split_fr { NODE *n; uint32_t base, end, i; uint64_t sz; };
 static uint32_t
-korb_split_count(struct korb_split_memo *const m, NODE *const n, struct korb_split_all *const st)
+korb_split_count(struct korb_split_memo *const m, NODE *const root, struct korb_split_all *const st)
 {
-    const uint32_t base = st->n;
-    (*n->head.kind->walk_func)(n, korb_split_all_fn, st);
-    uint64_t sz = 1;
-    for (uint32_t i = base; i < st->n; i++) sz += st->v[i] ? korb_split_count(m, st->v[i], st) : 0;
-    st->n = base;
-    const uint32_t r = sz > UINT32_MAX ? UINT32_MAX : (uint32_t)sz;
-    if (r >= KORB_SPLIT_MIN) { bool fresh; *korb_split_memo_slot(m, n, &fresh) = r; }
-    return r;
+    uint32_t capa = 64, top = 0, ret = 0;
+    struct korb_split_fr *fs = malloc(sizeof(*fs) * capa);
+    if (!fs) abort();
+    NODE *enter = root;
+    for (;;) {
+        if (enter != NULL) {                              /* open a frame: its children go on st */
+            if (top == capa) { capa *= 2; fs = realloc(fs, sizeof(*fs) * capa); if (!fs) abort(); }
+            struct korb_split_fr *const f = &fs[top++];
+            f->n = enter; f->base = st->n; f->sz = 1;
+            (*enter->head.kind->walk_func)(enter, korb_split_all_fn, st);
+            f->end = st->n; f->i = f->base;
+            enter = NULL;
+        }
+        struct korb_split_fr *const f = &fs[top - 1];
+        if (f->i < f->end) { enter = st->v[f->i++]; continue; }   /* a NULL child counts 0 */
+        const uint32_t r = f->sz > UINT32_MAX ? UINT32_MAX : (uint32_t)f->sz;
+        if (r >= KORB_SPLIT_MIN) { bool fresh; *korb_split_memo_slot(m, f->n, &fresh) = r; }
+        st->n = f->base;
+        if (--top == 0) { ret = r; break; }
+        fs[top - 1].sz += r;
+    }
+    free(fs);
+    return ret;
 }
 static uint32_t
 korb_split_size_memo(struct korb_split_memo *const m, NODE *const n, struct korb_split_all *const st)
@@ -544,14 +562,19 @@ korb_split_size_memo(struct korb_split_memo *const m, NODE *const n, struct korb
 static void
 korb_split_body(NODE *n, uint32_t depth, struct korb_split_memo *const m, struct korb_split_all *const st)
 {
-    struct korb_split_kids k = { .n = 0, .over = false };
-    (*n->head.kind->walk_func)(n, korb_split_kid_fn, &k);
-    if (k.over || depth > 100000) return;   /* a node with more children (an array literal's elements): left as it is */
-    for (uint32_t i = 0; i < k.n; i++) {
-        NODE *const ch = k.v[i];
-        const uint32_t sz = korb_split_size_memo(m, ch, st);
-        if (sz > KORB_SPLIT_BIG) korb_split_body(ch, depth + 1, m, st);
-        else if (sz >= KORB_SPLIT_MIN) code_repo_add("split", ch, true);
+    for (;;) {                                               /* the last child (a seq chain's rest) is a loop, not a call: no stack per statement */
+        struct korb_split_kids k = { .n = 0, .over = false };
+        (*n->head.kind->walk_func)(n, korb_split_kid_fn, &k);
+        if (k.over || depth > 100000) return;   /* a node with more children (an array literal's elements): left as it is */
+        NODE *next = NULL;
+        for (uint32_t i = 0; i < k.n; i++) {
+            NODE *const ch = k.v[i];
+            const uint32_t sz = korb_split_size_memo(m, ch, st);
+            if (sz > KORB_SPLIT_BIG) { if (i + 1 == k.n) next = ch; else korb_split_body(ch, depth + 1, m, st); }
+            else if (sz >= KORB_SPLIT_MIN) code_repo_add("split", ch, true);
+        }
+        if (next == NULL) return;
+        n = next; depth++;
     }
 }
 
