@@ -72,11 +72,13 @@ OBJPTR_BASELINE=204
 PARKED_BASELINE=8
 # local-value-array ratchet (2026-10-21): 37 rows before that day's fixes (the yaml_bridge.c one was a SEGV);
 # what is left is immediates-only arrays (Symbols / Fixnums) and the korb_fprint_* family (README).
-LARR_BASELINE=8
+# 2026-11-28: 7 (measured on sp3 after the day's fixes; the number may only go down).
+LARR_BASELINE=7
 # param-after-gc ratchet (2026-10-21): every korb_value parameter, parked or not (the korb_open_args_hash SEGV
 # was a parameter never parked); 309 rows on the day it was added, 219 after fixing 18 functions; the rest read (README §10).
 # 2026-10-29: 216 after the GC-backend audit fixes (which three rows went was not checked).
-PARAM_BASELINE=216
+# 2026-11-28: 195 (measured on sp3; which rows went since 10/29 was not checked).
+PARAM_BASELINE=195
 
 # ---- fixture DBs (borrow_cases.c for temporal; annotation_cases.c for escape/unused) ----
 FDB=$DBDIR/fixture

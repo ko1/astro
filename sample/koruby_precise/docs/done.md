@@ -13,6 +13,8 @@
   - aro-borrow-unused: `korb_md_bytes` が印付きなのに、バッファの中身を番地の足し算で直接取っていた。`korb_strbuf_data` を通す形に（返す番地は同じ）。
   - value-read-after-gc 257 > 256: 増えた 1 行は korb_m_time_at の in_sym（Symbol）で不具合でない。基準を 257 に。
 - 続き（gate176〜179）: objptr-after-gc は 204 に（MatchData#inspect の md、間の呼び出しは確保しない）。parked-param-after-gc 9 > 8 の増分は本物: korb_raise_bad_rounding が #to_s の後で古い引数を使っていた（slot から読み直す。to_s が非 String のときの文は CRuby の `#<X:0x…>` の形に）。weak-walk-contents 1 件も本物: **korb_wkmap_sweep（11/25、WeakKeyMap の C の表）が、キーの死んだ行の箱を「移動後の番地」で `len = 0` にしていた**。滑らせる方式の GC（mark_compact など）では掃除が中身を動かす前に走るので、別のオブジェクトを書き潰す（10/29 の korb_subclasses_sweep と同じ形）。aro_gc_finalize_contents で今ある番地に書く。既定の copy_gen では表に出ない。再現は作っていない。gate179（GATE_STRESS=all）: 全段 NEW 0。
+- **全 18 検査が通った**（sp3、gate179 の木、491 秒、rc=0。str-write-cr まで）。ラチェットは実測に締めた: value-read 257、objptr 204、parked 8、local-value-array 7（8 から）、param 195（216 から）。`gate_run.sh` に `CODEQL=1`（sp3 で全検査を流して合否に入れる）を足した。todo の「`make codeql-check` が gate に入っていない」（[P1]、元の文は trials/2026-11-21-koruby-todo-small/tmp/todo_codeql_item_1128.txt）は、運用に載せる 1 行だけ残して閉じた。
+- この 2 日（11/27 朝〜11/28）に codeql から見つかった本物は 10 か所: #to_int の後の型名 4 + mod_chain_dbg、MatchData#inspect、Time#strftime、round の half:（2 か所: korb_round_half_mode は監査で、korb_raise_bad_rounding は parked-param で）、korb_wkmap_sweep。印・accessor の不備 2（korb_chain_of、korb_md_bytes）。
 - gate173・174・175 とも test NEW 0・stress NEW 0・rubyspec NO REGRESSIONS。ここまでで 7 検査（borrow-after-gc / borrow-into-gc-call / interior-encapsulation / borrow-escape / aro-borrow-unused / value-after-gc / unsequenced-gc-arg）が通過。value-read-after-gc より後ろ（objptr / parked / local-array / param ほか）は、この時点でまだ流れていない。
 
 ## 2026-11-27: カバレッジの候補のテスト 8 本と CRuby との差 7 件（cov-1、13 本目、gate172）
