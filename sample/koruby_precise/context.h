@@ -2070,6 +2070,8 @@ struct korb_vm {
     void     *re_timeout_fn; /* koruby_re_set_timeout — the engine's match time limit */
     double    re_timeout_sec;/* Regexp.timeout (0 = none) */
     struct KorbFiberRep *xfer_to;      /* a transfer down to the root fiber in flight: each fiber it passes steps aside */
+    struct korb_gvar_alias { uint32_t nw, old; } *gvar_alias;   /* `alias $new $old` run so far (one hop to the entry's name); NULL until one runs */
+    uint32_t gvar_alias_cnt, gvar_alias_cap;
     bool gvar_traced;                  /* some global has a trace_var hook: assignments go through korb_gvar_trace_fire */
     /* $LOAD_PATH dir → its realpath (korb_lp_real); malloc'd strings, open addressing */
     struct korb_lp_real_ent { char *dir; char *real; } *lpr_tab;

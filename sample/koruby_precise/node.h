@@ -396,6 +396,11 @@ void korb_seed_provided_features(CTX *c, korb_value *slots);   /* CRuby-parity p
 void   korb_errinfo_push(CTX *c, korb_value v);
 void   korb_errinfo_pop(CTX *c);
 korb_value  korb_errinfo_top(const CTX *c);
+uint32_t korb_gvar_resolve_slow(const struct korb_vm *vm, uint32_t id);
+/* the global an `alias`ed name stands for (one hop); a gvar-less program pays one load + branch */
+static inline uint32_t korb_gvar_resolve(const struct korb_vm *vm, uint32_t id) { return __builtin_expect(vm->gvar_alias_cnt == 0, 1) ? id : korb_gvar_resolve_slow(vm, id); }
+void korb_gvar_alias_set(CTX *c, uint32_t nw, uint32_t old);
+bool korb_gvar_readonly_p(const char *name);
 uint32_t korb_const_index(const struct korb_vm *vm, uint32_t name_sym);  /* UINT32_MAX if absent */
 uint32_t korb_const_index_owned(const struct korb_vm *vm, uint32_t name_sym, korb_value owner);   /* (name, owner) — owner-aware scoped read */
 void korb_const_index_sync(struct korb_vm *vm);   /* rebuild the (name, owner) index after a tombstone */
@@ -1984,7 +1989,8 @@ RESULT korb_div_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs,
 RESULT korb_mod_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only */
 RESULT korb_neg_generic(CTX *c, korb_value *slots, korb_value v, uint64_t flink, struct korb_inlcache *ic);   /* node.def, binary only */
 RESULT korb_for_prepare(CTX *c, korb_value *slots, int32_t orig_off, int32_t iter_off, uint32_t one, NODE *blk, int32_t self_off, int32_t base_off, uint32_t line, bool *done);   /* node.def, binary only */
-RESULT korb_gvar_set_check(CTX *c, korb_value *slots, const char *gn, korb_value val);   /* node.def, binary only */
+RESULT korb_errinfo_bt_read(CTX *c, korb_value *slots);   /* node.def, binary only */
+RESULT korb_gvar_set_check(CTX *c, korb_value *slots, const char *gn, const char *shown, korb_value val);   /* node.def, binary only */
 RESULT korb_regexp_lit_fill(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint32_t len, uint32_t flags, struct korb_fscache *rc);   /* node.def, binary only */
 RESULT korb_match_req_fail(CTX *c, korb_value *slots, uint32_t line);   /* node.def, binary only */
 bool korb_defined_fcall_p(CTX *c, korb_value *slots, int32_t self_off, uint32_t id);   /* node.def, binary only */

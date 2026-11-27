@@ -579,10 +579,8 @@ kp_intern_cpath(struct kp_ctx *tc, const pm_node_t *node)
     return korb_intern(tc->c->vm, buf, len);
 }
 
-/* ---- `alias $NEW $OLD` — parse 時の名前 alias (process-wide、English.rb 用) ----
- * gvar は const table 流用なので、NEW の read/write を OLD の read/write として
- * transduce すれば常に live な alias になる。$! / $& 等の特例 read も解決後の
- * 名前で既存分岐に落ちるため自動で正しく合成される。 */
+/* ---- 起動時から別名の gvar（CRuby 組み込み）— parse 時に解決する固定の表 ----
+ * `alias $a $b` 文はここへは入らず、node_gvar_alias が VM の表へ実行時に登録する。 */
 static struct { uint32_t nw, old; } *kp_gvar_aliases = NULL;
 static uint32_t kp_gvar_alias_cnt = 0, kp_gvar_alias_cap = 0;
 
@@ -599,10 +597,7 @@ kp_gvar_resolve(uint32_t id)
 
 
 
-/* English.rb の標準 alias 集合を先付け seed する。alias は parse 時解決なので、
- * 同一ファイル内で `require "English"` → 即 $ERROR_INFO 使用というパターンに
- * 対応するには、require の実行を待たず最初から解決できる必要がある。
- * (English.rb 本体の alias 文は同じ内容の再登録になるだけ) */
+/* CRuby 組み込みの別名（English.rb の分は含まない: その alias 文は require で実行される）。 */
 static void kp_gvar_alias_add(uint32_t nw, uint32_t old);
 static void
 kp_gvar_alias_seed(struct kp_ctx *tc)
@@ -615,19 +610,7 @@ kp_gvar_alias_seed(struct kp_ctx *tc)
          * pp.rb's `def PP.pp(obj, out=$>)` picks up a replaced $stdout that way.
          * First, so $DEFAULT_OUTPUT below resolves through it. */
         { "$>", "$stdout" },
-        { "$ERROR_INFO", "$!" }, { "$ERROR_POSITION", "$@" },
-        { "$FS", "$;" }, { "$FIELD_SEPARATOR", "$;" },
-        { "$OFS", "$," }, { "$OUTPUT_FIELD_SEPARATOR", "$," },
-        { "$RS", "$/" }, { "$INPUT_RECORD_SEPARATOR", "$/" },
-        { "$ORS", "$\\" }, { "$OUTPUT_RECORD_SEPARATOR", "$\\" },
-        { "$INPUT_LINE_NUMBER", "$." }, { "$NR", "$." },
-        { "$LAST_READ_LINE", "$_" }, { "$DEFAULT_OUTPUT", "$>" },
-        { "$DEFAULT_INPUT", "$<" }, { "$PID", "$$" }, { "$PROCESS_ID", "$$" },
-        { "$CHILD_STATUS", "$?" }, { "$LAST_MATCH_INFO", "$~" },
-        { "$IGNORECASE", "$=" }, { "$ARGV", "$*" }, { "$MATCH", "$&" },
-        { "$PREMATCH", "$`" }, { "$POSTMATCH", "$'" },
-        { "$LAST_PAREN_MATCH", "$+" }, { "$LOADED_FEATURES", "$\"" },
-        { "$PROGRAM_NAME", "$0" },
+        { "$LOADED_FEATURES", "$\"" }, { "$PROGRAM_NAME", "$0" },
         /* command-line switch aliases (CRuby exposes these as the same slot) */
         { "$-d", "$DEBUG" }, { "$-v", "$VERBOSE" }, { "$-w", "$VERBOSE" },
         { "$-I", "$LOAD_PATH" }, { "$:", "$LOAD_PATH" },
@@ -666,16 +649,7 @@ kp_gvar_readonly_write(struct kp_ctx *tc, const pm_node_t *at, pm_constant_id_t 
 {
     const uint32_t resolved = (kp_gvar_alias_seed(tc), kp_gvar_resolve)(kp_intern_cid(tc, cid));
     const char *const r = korb_sym_name(tc->c->vm, resolved);
-    bool ro = (r[0] == '$' && r[1] != '\0' && r[2] == '\0' &&
-               (r[1] == '&' || r[1] == '`' || r[1] == '\'' || r[1] == '+' || r[1] == '!' ||
-                r[1] == ':' || r[1] == '"' || r[1] == '<' || r[1] == '?' || r[1] == '$' ||
-                (r[1] >= '1' && r[1] <= '9')));
-    if (!ro) {                                           /* the multi-char read-only names */
-        /* the prelude reaches these through __set_gvar, which bypasses the check */
-        static const char *const ro_names[] = { "$-a", "$-l", "$-p", "$LOADED_FEATURES",
-                                                "$LOAD_PATH", "$FILENAME", "$:", "$-I", NULL };
-        for (uint32_t i = 0; ro_names[i]; i++) if (strcmp(r, ro_names[i]) == 0) { ro = true; break; }
-    }
+    const bool ro = korb_gvar_readonly_p(r);
     if (!ro) return NULL;
     const char *const written = kp_cid_cstr(tc, cid);
     char *msgname = korb_node_unit_alloc(tc->na, strlen(written) + 1);         /* immortal (baked into the node) */
@@ -6124,7 +6098,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                                           ? KORB_ENC_USASCII : kp_forced_enc(sn->base.flags, tc->src_enc));
         return ALLOC_node_lit(tc->na, ID2SYM(id));
       }
-      case PM_ALIAS_GLOBAL_VARIABLE_NODE: {   /* alias $NEW $OLD — parse 時 alias (English.rb) */
+      case PM_ALIAS_GLOBAL_VARIABLE_NODE: {   /* alias $NEW $OLD — node_gvar_alias at run time */
         const pm_alias_global_variable_node_t *ag = (const pm_alias_global_variable_node_t *)node;
         uint32_t nw = UINT32_MAX, old = UINT32_MAX;
         if (PM_NODE_TYPE_P(ag->new_name, PM_GLOBAL_VARIABLE_READ_NODE))
@@ -6133,10 +6107,10 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             old = kp_intern_cid(tc, ((const pm_global_variable_read_node_t *)ag->old_name)->name);
         else if (PM_NODE_TYPE_P(ag->old_name, PM_BACK_REFERENCE_READ_NODE))
             old = kp_intern_cid(tc, ((const pm_back_reference_read_node_t *)ag->old_name)->name);
-        if (nw == UINT32_MAX || old == UINT32_MAX)
+        if (nw == UINT32_MAX) return lit_nil(tc);      /* `alias $1 $x`: CRuby accepts it and binds nothing */
+        if (old == UINT32_MAX)
             return kp_unsupported(tc, node, "alias of a numbered reference");
-        kp_gvar_alias_add(nw, kp_gvar_resolve(old));
-        return lit_nil(tc);
+        return ALLOC_node_gvar_alias(tc->na, nw, (kp_gvar_alias_seed(tc), kp_gvar_resolve)(old));   /* a built-in alias ($-d) names its entry ($DEBUG) */   /* runs when the statement does (CRuby) */
       }
       case PM_ALIAS_METHOD_NODE: {   /* alias new old — copy a method on the enclosing class */
         const pm_alias_method_node_t *al = (const pm_alias_method_node_t *)node;

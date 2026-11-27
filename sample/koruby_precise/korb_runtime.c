@@ -23905,6 +23905,53 @@ static RESULT korb_bi_date_strftime_fast(CTX *c, korb_value *slots, korb_slice a
         return RESULT_OK(KORB_NIL);
     return korb_str_new(c, slots, out, n);
 }
+/* `alias $new $old` (node_gvar_alias): CRuby binds the entry, so the old name is resolved once, here */
+uint32_t
+korb_gvar_resolve_slow(const struct korb_vm *vm, uint32_t id)
+{
+    for (uint32_t i = 0; i < vm->gvar_alias_cnt; i++)
+        if (vm->gvar_alias[i].nw == id) return vm->gvar_alias[i].old;
+    return id;
+}
+void
+korb_gvar_alias_set(CTX *c, uint32_t nw, uint32_t old)
+{
+    struct korb_vm *const vm = c->vm;
+    const uint32_t target = korb_gvar_resolve(vm, old);
+    uint32_t at = UINT32_MAX;
+    for (uint32_t i = 0; i < vm->gvar_alias_cnt; i++) if (vm->gvar_alias[i].nw == nw) { at = i; break; }
+    if (target == nw) {                                    /* the entry itself: drop a rebinding (`alias $a $a` is a no-op) */
+        if (at == UINT32_MAX) return;
+        vm->gvar_alias[at] = vm->gvar_alias[--vm->gvar_alias_cnt];
+    } else if (at != UINT32_MAX) {
+        vm->gvar_alias[at].old = target;
+    } else {
+        if (vm->gvar_alias_cnt == vm->gvar_alias_cap) {
+            vm->gvar_alias_cap = vm->gvar_alias_cap ? vm->gvar_alias_cap * 2 : 16;
+            vm->gvar_alias = realloc(vm->gvar_alias, sizeof(*vm->gvar_alias) * vm->gvar_alias_cap);
+            if (!vm->gvar_alias) abort();
+        }
+        vm->gvar_alias[vm->gvar_alias_cnt].nw = nw;
+        vm->gvar_alias[vm->gvar_alias_cnt].old = target;
+        vm->gvar_alias_cnt++;
+    }
+    vm->const_serial++;                                    /* cached reads of the old binding */
+}
+/* `$& = 1` and friends: read-only globals (parse.c checks the written name, node_const_set a runtime alias's) */
+bool
+korb_gvar_readonly_p(const char *const r)
+{
+    if (r[0] == '$' && r[1] != '\0' && r[2] == '\0' &&
+        (r[1] == '&' || r[1] == '`' || r[1] == '\'' || r[1] == '+' || r[1] == '!' ||
+         r[1] == ':' || r[1] == '"' || r[1] == '<' || r[1] == '?' || r[1] == '$' ||
+         (r[1] >= '1' && r[1] <= '9')))
+        return true;
+    /* the prelude reaches these through __set_gvar, which bypasses the check */
+    static const char *const ro_names[] = { "$-a", "$-l", "$-p", "$LOADED_FEATURES",
+                                            "$LOAD_PATH", "$FILENAME", "$:", "$-I", NULL };
+    for (uint32_t i = 0; ro_names[i]; i++) if (strcmp(r, ro_names[i]) == 0) return true;
+    return false;
+}
 /* CRuby's built-in globals, in the order its global_variables lists them */
 static const char *const korb_builtin_gvars[] = {
     "$>", "$stderr", "$PROGRAM_NAME", "$stdin", "$,", "$/", "$-0", "$\\", "$<", "$.", "$FILENAME", "$-i",
@@ -23935,6 +23982,13 @@ static RESULT korb_bi_global_variables(CTX *c, korb_value *slots, korb_slice arg
         bool builtin = false;
         for (uint32_t k = 0; korb_builtin_gvars[k] && !builtin; k++) builtin = strcmp(nm, korb_builtin_gvars[k]) == 0;
         if (!builtin) CHECK(korb_ary_push_val(c, slots + 1, arr, ID2SYM(vm->const_names[i])));
+    }
+    for (uint32_t i = 0; i < vm->gvar_alias_cnt; i++) {      /* the names `alias` bound */
+        const uint32_t nw = vm->gvar_alias[i].nw;
+        const char *const nm = korb_sym_name(vm, nw);
+        bool dup = false;
+        for (uint32_t k = 0; korb_builtin_gvars[k] && !dup; k++) dup = strcmp(nm, korb_builtin_gvars[k]) == 0;
+        if (!dup && korb_const_index(vm, nw) == UINT32_MAX) CHECK(korb_ary_push_val(c, slots + 1, arr, ID2SYM(nw)));
     }
     return RESULT_OK(KORB_REF_GET(arr));
 }

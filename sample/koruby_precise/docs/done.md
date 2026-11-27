@@ -3,6 +3,16 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-27: `alias $a $b` は文を実行したときに効く（node_gvar_alias、gate168）
+
+- CRuby は `if false; alias $a $b; end` の後の `$a` が nil、メソッドの中の alias は呼ぶまで効かない。koruby は parse 時に別名を解決していた（parse.c の表）ので実行前から効いた（saruby との node 定義の突き合わせ row 87）。
+- 新ノード `node_gvar_alias(newname@sym, oldname@sym)`（saruby の `node_valias` と同じ形）。実行すると `korb_gvar_alias_set` が VM の表 `vm->gvar_alias`（nw → old の名前、1 hop。CRuby が entry を結ぶのと同じに、old は登録時に 1 回解決する: `alias $e2 $e0; alias $e0 $e1` の `$e2` は元の `$e0` のまま）へ入れ、`const_serial` を上げる。
+- gvar の読み書きは実行時に表を引く: 読みは `korb_const_read_slow`（node_const の per-node cache を外れた道。cache は const_serial で無効になる）、書きは `node_const_set` の gvar の分岐、`defined?($x)`（node_defined kind 3）、`global_variables`（別名の名前を足す）。表が空（alias 文が 1 度も走っていない）なら 1 回の比較で抜ける。メソッド呼び出し・ブロック・ローカル変数・ivar の道は触っていない。
+- 別名の先が `$!` `$@` `$&` `` $` `` `$'` `$+`（cell でない変数）なら読みは専用の関数へ。別名への代入は、先の名前で read-only なら `NameError: $new is a read-only variable`（書いた名前で出す）、型チェック（`$stdout` `$,` `$/` `$;` `$.`）は先の名前で行い、メッセージは書いた名前（`korb_gvar_set_check` に shown を足した）。
+- English.rb の alias 文は require で実行される。parse 時の固定の表（`$>` `$:` `$-I` `$-d` `$-v` `$-w` `$PROGRAM_NAME` `$LOADED_FEATURES`）は CRuby 組み込みの別名だけに縮め、English の分（`$ERROR_INFO` ほか 20 余り）は表から外した（English を require しなければ CRuby と同じに nil）。parse 時の固定の表の別名（`alias $myd $-d`）は old を parse 時に先の名前（`$DEBUG`）へ直して渡す。`alias $1 $x`（CRuby は黙って nil）は何もしない。
+- 手のテスト `t/hand/gvar_alias_runtime_1127.rb`（実行前後・if false・メソッド内・代入の両方向・`||=` `+=` `&&=` 多重代入・defined?・未定義への alias・上書き・別名の別名・張り替え・自分自身・`$~` `$stdout` `$&` `` $` `` `$'` `$!` `$/` `$,`・eval 内・`$1`・English・cache の張り替え。150 行）は CRuby master と全行一致。
+- 残りの差は todo.md の「`alias $a $b`（実行時）の残りの差」。
+
 ## 2026-11-27: Bignum のリテラルは 1 つのオブジェクト（P2 10 本目）
 
 `def big = 123456789012345678901234567890; big.equal?(big)` は CRuby が true、koruby は false（node_bignum が評価のたびに korb_str_to_int で作り直していた）。node_bignum（node.def）が 1 回目に作った値を `korb_once_set` で once_vals（GC の根、node の単位で回収）に置き、2 回目からは `korb_once_get(c->vm, n)` で返す（node_regexp_once と同じ仕組み。operand は足していない = ノードの形は不変）。`korb_once_get` は once_cnt の線形探索（Bignum リテラルを熱いループで評価する場合は regexp の数に比例して遅くなりうる。気になれば node_regexp と同じ `korb_fscache` の operand を足す案がある = 形の変更なので上げる）。t/hand/bignum_literal_identity_1127.rb（素・STRESS 64 / 7 で CRuby master と一致）。

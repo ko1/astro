@@ -349,16 +349,21 @@ node_runtime_error(CTX *c, NODE *n, korb_value *slots, const char *msg, uint32_t
 }
 
 // `$@` — the current exception's backtrace (nil when `$!` is nil).
-NODE_DEF @noinline
-node_errinfo_bt(CTX *c, NODE *n, korb_value *slots, int32_t unused)
+RESULT
+korb_errinfo_bt_read(CTX *c, korb_value *slots)
 {
-    (void)n; (void)unused;
     const korb_value e = korb_errinfo_top(c);
     if (!KORB_EXC_P(e)) return RESULT_OK(KORB_NIL);
     slots[0] = e;
     const korb_value bt = UNWRAP(korb_send(c, slots + 1, korb_intern_lit(c->vm, "backtrace", 9), 0, 0));
     if (bt == KORB_NIL || KORB_ARRAY_P(bt)) return RESULT_OK(bt);   /* an overridden #backtrace answering anything else (CRuby's rb_check_backtrace) */
     return korb_raise(c, slots, KORB_E_TYPE, 0, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
+}
+NODE_DEF @noinline
+node_errinfo_bt(CTX *c, NODE *n, korb_value *slots, int32_t unused)
+{
+    (void)n; (void)unused;
+    return korb_errinfo_bt_read(c, slots);
 }
 
 // `$@ = v` — set the current exception's backtrace (RuntimeError when `$!` is
@@ -382,6 +387,15 @@ node_readonly_gvar(CTX *c, NODE *n, korb_value *slots, const char *name, uint32_
 {
     (void)n;
     return korb_raise(c, slots, KORB_E_NAME, line, "%s is a read-only variable", name);
+}
+
+// `alias $new $old`: runs when the statement does (CRuby), binding $new to $old's entry in the VM's table.
+NODE_DEF @noinline
+node_gvar_alias(CTX *c, NODE *n, korb_value *slots, uint32_t newname@sym, uint32_t oldname@sym)
+{
+    (void)n; (void)slots;
+    korb_gvar_alias_set(c, newname, oldname);
+    return RESULT_OK(KORB_NIL);
 }
 
 // `$/ = v` and friends: CRuby warns (verbose mode) when a deprecated separator
@@ -2550,11 +2564,28 @@ node_errinfo(CTX *c, NODE *n, korb_value *slots)
 RESULT
 korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
 {
-    const uint32_t name_sym = n->u.node_const.name_sym, owner_name = n->u.node_const.owner_name, line = n->u.node_const.line;
+    uint32_t name_sym = n->u.node_const.name_sym;
+    const uint32_t owner_name = n->u.node_const.owner_name, line = n->u.node_const.line;
     const int32_t self_off = n->u.node_const.self_off, dc_off = n->u.node_const.dc_off, fb_off = n->u.node_const.fb_off;
     struct korb_constcache *const cache = &n->u.node_const.cache;
     (void)n;
     struct korb_vm *const vm = c->vm;
+    if (UNLIKELY(vm->gvar_alias_cnt != 0) && owner_name == 0) {   /* `alias $new $old` has run: a global reads its entry's cell */
+        const uint32_t rs = korb_gvar_resolve(vm, name_sym);
+        if (rs != name_sym) {
+            const char *const rn = korb_sym_name(vm, rs);
+            if (rn[0] == '$' && rn[1] && !rn[2]) switch (rn[1]) {   /* the globals that are not cells */
+              case '!': return RESULT_OK(korb_errinfo_top(c));
+              case '&': return korb_backref(c, slots, 0);
+              case '`': return korb_backref(c, slots, 1);
+              case '\'': return korb_backref(c, slots, 2);
+              case '+': return korb_backref(c, slots, 3);
+              case '@': return korb_errinfo_bt_read(c, slots);
+              default: break;
+            }
+            name_sym = rs;
+        }
+    }
     /* self_off is baked ONLY for a read whose cref is unnamed (a `class << obj`
      * body, or a method defined in one).  There the answer depends on which
      * object is running — two singleton classes share the node — so the per-node
@@ -2913,7 +2944,13 @@ node_defined(CTX *c, NODE *n, korb_value *slots, uint32_t kind, uint32_t id@sym,
     switch (kind) {
       case 0: if (korb_defined_fcall_p(c, slots, self_off, id)) res = "method"; break;
       case 2: if (korb_ivar_defined(c, slots[self_off], ID2SYM(id))) res = "instance-variable"; break;   /* membership, not value (nil counts) */
-      case 3: { uint32_t i = korb_const_index(vm, id); if (i != UINT32_MAX) res = "global-variable"; break; }   /* a global assigned nil is still defined */
+      case 3: {
+        const uint32_t rid = korb_gvar_resolve(vm, id);
+        if (UNLIKELY(rid != id)) {                          /* an `alias`: the cell-less globals are always defined */
+            const char *const rn = korb_sym_name(vm, rid);
+            if (rn[0] == '$' && rn[1] && !rn[2] && (rn[1] == '!' || rn[1] == '@' || rn[1] == '~')) { res = "global-variable"; break; }
+        }
+        uint32_t i = korb_const_index(vm, rid); if (i != UINT32_MAX) res = "global-variable"; break; }   /* a global assigned nil is still defined */
       case 4: res = "local-variable"; break;
       case 5: res = "expression"; break;
       case 6: res = "self"; break;
@@ -3151,7 +3188,7 @@ node_defined_yield(CTX *c, NODE *n, korb_value *slots, int32_t biseq_off)
 #ifndef NODE_SKIP_COLD
 // node_const_set: the typed predefined globals are checked on assignment (CRuby).  Returns the value to store.
 RESULT
-korb_gvar_set_check(CTX *c, korb_value *slots, const char *gn, korb_value val)
+korb_gvar_set_check(CTX *c, korb_value *slots, const char *gn, const char *shown, korb_value val)
 {
     if (strcmp(gn, "$stdout") == 0 || strcmp(gn, "$stderr") == 0) {
         slots[0] = val;                       /* park: #respond_to_missing? can run Ruby */
@@ -3163,22 +3200,22 @@ korb_gvar_set_check(CTX *c, korb_value *slots, const char *gn, korb_value val)
             const char *const vn = (val == KORB_NIL) ? "NilClass"
                                  : (val == KORB_TRUE) ? "TrueClass"
                                  : (val == KORB_FALSE) ? "FalseClass" : korb_coerce_name(c, val);
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "%s must have write method, %s given", gn, vn);
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "%s must have write method, %s given", shown, vn);
         }
     }
     if (strcmp(gn, "$~") == 0 && val != KORB_NIL && !KORB_MATCHDATA_P(val))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected MatchData)",
                           korb_coerce_name(c, val));
     if (strcmp(gn, "$,") == 0 && val != KORB_NIL && !KORB_STRING_P(val))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "value of $, must be String");
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "value of %s must be String", shown);
     if (strcmp(gn, "$;") == 0 && val != KORB_NIL && !KORB_STRING_P(val) && !KORB_REGEXP_P(val))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "value of $; must be String or Regexp");
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "value of %s must be String or Regexp", shown);
     if (strcmp(gn, "$/") == 0 || strcmp(gn, "$-0") == 0 || strcmp(gn, "$\\") == 0) {
         /* the record separators take a String (no #to_str) or nil; `$/` also
          * freezes a copy, so a later mutation cannot change the separator */
         if (val != KORB_NIL) {
             if (!KORB_STRING_P(val))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "value of %s must be String", gn);
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "value of %s must be String", shown);
             if (gn[1] != '\\' && !(((const AroObjectHeader *)(uintptr_t)val)->flags & KORB_FL_FROZEN)) {
                 slots[0] = val;                     /* park: the copy allocates (the source can move) */
                 RESULT dup = korb_str_dup_pub(c, slots + 1, &slots[0]);
@@ -3232,9 +3269,22 @@ node_const_set(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym@sym, uint32
                      : (owner_name == 0 && self_off != INT32_MIN && KORB_CLASS_P(slots[self_off])) ? korb_eval_body_ns(c, slots[self_off])   /* an unnamed body: self IS the cref */
                      : KORB_CLASS_P(c->eval_cref) ? c->eval_cref
                      : KORB_NIL;
+    if (UNLIKELY(is_gvar) && UNLIKELY(c->vm->gvar_alias_cnt != 0)) {   /* the entry an `alias` bound the name to */
+        const uint32_t rs = korb_gvar_resolve(c->vm, name_sym);
+        if (rs != name_sym) {
+            const char *const rn = korb_sym_name(c->vm, rs);
+            if (korb_gvar_readonly_p(rn)) return korb_raise(c, slots, KORB_E_NAME, 0, "%s is a read-only variable", gn);
+            if (korb_gvar_checked_name_p(rn)) {
+                const RESULT gr = korb_gvar_set_check(c, slots, rn, gn, val);
+                if (UNLIKELY(gr.state != KORB_NORMAL)) return gr;
+                val = gr.value;
+            }
+            return korb_const_assign_at(c, slots, n, rs, KORB_NIL, val, KORB_FBASE_AT(slots, dc_off));
+        }
+    }
     if (UNLIKELY(is_gvar) && korb_gvar_checked_name_p(gn)) {
         ownc = KORB_NOT_REF(ownc);                    /* a global has no owner (nil): the check may run Ruby */
-        const RESULT gr = korb_gvar_set_check(c, slots, gn, val);
+        const RESULT gr = korb_gvar_set_check(c, slots, gn, gn, val);
         if (UNLIKELY(gr.state != KORB_NORMAL)) return gr;
         val = gr.value;
     }
