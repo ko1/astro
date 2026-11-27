@@ -978,6 +978,7 @@ static RESULT korb_round_kw_unknown(CTX *c, korb_value *slots, const korb_value 
     return RESULT_OK(KORB_NIL);
 }
 /* "invalid rounding mode: xxx" (CRuby's PRIsVALUE: a String/Symbol without the quotes, anything else as its to_s) */
+static unsigned long korb_inspect_addr(CTX *c, const korb_value v);   /* fwd (defined below) */
 static RESULT korb_raise_bad_rounding(CTX *c, korb_value *slots, korb_value bad) {
     if (KORB_STRING_P(bad) && !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(bad))) {   /* rb_must_asciicompat */
         char m[96]; snprintf(m, sizeof m, "ASCII incompatible encoding: %s", korb_enc_name_of(c->vm, KORB_STR_ENC(bad)));
@@ -987,7 +988,8 @@ static RESULT korb_raise_bad_rounding(CTX *c, korb_value *slots, korb_value bad)
         slots[0] = bad;                                    /* root */
         const RESULT sr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-        if (!KORB_STRING_P(sr.value)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid rounding mode: %s", korb_coerce_name(c, bad));   /* to_s gave a non-String */
+        if (!KORB_STRING_P(sr.value))                      /* to_s gave a non-String: CRuby's rb_any_to_s form; slots[0] is the value re-read after the dispatch */
+            return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "invalid rounding mode: #<%s:0x%016zx>", korb_coerce_name(c, slots[0]), korb_inspect_addr(c, slots[0]));
         bad = sr.value;
     }
     char *buf = NULL; size_t sz = 0;
