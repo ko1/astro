@@ -11,8 +11,8 @@
 
 ## 言語・評価器（構文、eval / binding、cref・定数・クラス変数、可視性、refinement、Proc / ブロック）
 
-- [P2][M][推定] **WeakMap / WeakKeyMap / WeakRef が GC 後に回収されたかの判定が STRESS でだけ違う（weakmap_gc_1123o の 1 行目、11/26）**: plain では CRuby と一致、STRESS の 5 構成（gate132）すべてで koruby が false（CRuby は true）。基準線 `~/ruby/rubyharness/t/hand/KNOWN_FAIL.koruby.stress`。原因は未調査（STRESS で回収が遅れる / 集計の取り方、どちらも未確認）。
-- [P2][S][推定] **クラス本体で書いた define_method の本体の NameError で SEGV することがある**: (2026-11-12) **クラス本体で書いた define_method の本体で未定義の名前を呼ぶと、NameError の文を作るところで SEGV することがある**:
+- [P1][M][推定] **WeakMap / WeakKeyMap / WeakRef が GC 後に回収されたかの判定が STRESS でだけ違う（weakmap_gc_1123o の 1 行目、11/26）**: plain では CRuby と一致、STRESS の 5 構成（gate132）すべてで koruby が false（CRuby は true）。基準線 `~/ruby/rubyharness/t/hand/KNOWN_FAIL.koruby.stress`。原因は未調査（STRESS で回収が遅れる / 集計の取り方、どちらも未確認）。
+- [P1][S][推定] **クラス本体で書いた define_method の本体の NameError で SEGV することがある**: (2026-11-12) **クラス本体で書いた define_method の本体で未定義の名前を呼ぶと、NameError の文を作るところで SEGV することがある**:
   trials/2026-11-07-koruby-pgo の src/f30_fx.rb の初版（`class DA; x = 10; define_method(:d0) { x } ... end` の後で `class DA; define_method(:d1) { |a| a - x }; end`
   を開き直し、`o.d1(100)` を呼ぶ。CRuby は NameError）。korb_call_impl → korb_frame_local_names → korb_scope_outer → korb_scope_at_handle が 0xa8 を読む。
   ブロックの EP が、もう戻った 2 回目のクラス本体のフレームを指している（korb_block_bodied_p の注釈の「depth-0 の Proc が返ったフレームへの生の link を持つ」）と見るが未確認。
@@ -460,7 +460,7 @@
 
 ## C 拡張（kompat、Track A）
 
-- [P2][L][推定] **pin は gc_copy だけ**: pin は gc_copy だけ（`aro_gc_alloc_byte_pinned_raw`）。他の moving backend では RSTRING_PTR が NotImplementedError。
+- [P1][L][推定] **pin は gc_copy だけ**: pin は gc_copy だけ（`aro_gc_alloc_byte_pinned_raw`）。他の moving backend では RSTRING_PTR が NotImplementedError。
   large object の登録がソート配列への挿入（O(n)）なので、pin が数万を超えると遅くなる見込み（未計測）。（Track A 09/29〜）
 - [P2][L] **Rust の C 拡張（rb-sys / magnus）が作れない**: commonmarker 2.10 の rb-sys が bindgen で `struct RString` / `RArray` / `RData`
   / `rb_io_internal_buffer` の中身を要求する（koruby の VALUE はハンドルなので構造体を出していない）。Redmine の既定の書式
@@ -598,20 +598,20 @@
 
 ## GC・メモリ
 
-- [P2][M][推定] **Module の漏れの探し方（メモ）**: 探し方: trials/2026-11-19-koruby-node-arena/src/leak/class_features*.rb（形ごとに 300 回作って捨て、GC 後の Module の数の増分を見る）。（11/20）
-- [P2][M][推定] **特異クラスが増え続け、ObjectSpace.each_object(Module) が遅くなる**: gem の回帰検査で simplecov の spec 5 本が 200 秒の時間切れ（10/28 は 1 本 40〜90 秒）。spec/simple_cov/configuration_spec.rb 単独で
+- [P1][M][推定] **Module の漏れの探し方（メモ）**: 探し方: trials/2026-11-19-koruby-node-arena/src/leak/class_features*.rb（形ごとに 300 回作って捨て、GC 後の Module の数の増分を見る）。（11/20）
+- [P1][M][推定] **特異クラスが増え続け、ObjectSpace.each_object(Module) が遅くなる**: gem の回帰検査で simplecov の spec 5 本が 200 秒の時間切れ（10/28 は 1 本 40〜90 秒）。spec/simple_cov/configuration_spec.rb 単独で
   ik2n（92916e48）27 秒、ik2p（317431a1）194 秒、master 1db0bc4b 196 秒。間の 4 commit はクラスの特異クラスを klass 語に置く 2 つと
   ピン領域の 2 つ（KORUBY_QUAR を変えても同じ）。時間の 87% は korb_obj_kind_of_p の superclass を辿るループ（__heap_objects__(Module)
   が 6,409 回、Module#descendants ほかの each_object）。spec の途中で数えると、モジュールが 62,639 個（ik2n は 4,375）、
   `#<Class:#<Class:…` の特異クラスの特異クラスが 80 段まで積み上がっている。小さな例でも each_object(Module) が返す特異クラスは
   CRuby 66・ik2n 93・master 634。korb_dispatch_class は作らない（いちばん近い作られたものを返す）ので、どこで作られるかは未確認。
   trials/2026-11-05-koruby-call-paths（logs/simplecov.data、wt-gcb-fp の --plain）。（11/05）
-- [P2][M][推定] **immix_gen が remset hard-cap で abort**: immix_gen が古い→若いへの書き込み 80 万〜100 万（ovf.rb / groupby.rb）で 5/5 abort: `remset hard-cap (131072) hit between alloc safepoints`。
+- [P1][M][推定] **immix_gen が remset hard-cap で abort**: immix_gen が古い→若いへの書き込み 80 万〜100 万（ovf.rb / groupby.rb）で 5/5 abort: `remset hard-cap (131072) hit between alloc safepoints`。
   groupby は毎回確保しているので「確保しないループだけ」という前提が外れている。（10/30、trials/2026-10-30-gc-backend-perf）
-- [P2][M][推定] **mark_gen_inc の lobsters が 3 巡中 1 巡で HTTP 500**: mark_gen_inc の lobsters が 3 巡中 1 巡で HTTP 500（`TypeError (can't convert nil into String)` in `JSON::Ext::Generator::State.generate`）。他 backend は 0/3。未調査。（10/30、trials/2026-10-30-gc-backend-perf）
-- [P2][M][推定] **korb_fprint_* が #inspect の後に C ローカルの値を使い続ける**: korb_fprint_* の系統（inspect / to_s を FILE に書く）は slots を持たず、#inspect を呼んだ後に C ローカルの値や
+- [P1][M][推定] **mark_gen_inc の lobsters が 3 巡中 1 巡で HTTP 500**: mark_gen_inc の lobsters が 3 巡中 1 巡で HTTP 500（`TypeError (can't convert nil into String)` in `JSON::Ext::Generator::State.generate`）。他 backend は 0/3。未調査。（10/30、trials/2026-10-30-gc-backend-perf）
+- [P1][M][推定] **korb_fprint_* が #inspect の後に C ローカルの値を使い続ける**: korb_fprint_* の系統（inspect / to_s を FILE に書く）は slots を持たず、#inspect を呼んだ後に C ローカルの値や
   VAL2* のポインタを使い続ける（arithseq の kv など）。codeql の objptr / local_value_array のラチェットに入っている分。（10/20）
-- [P2][M][推定] **attr_* の入口ノードがクラスが回収されても残る**: メモリ: attr_reader / attr_writer / attr_accessor（Struct・Data のアクセサも）は 1 メソッドごとに入口ノードを合成して code_repo に
+- [P1][M][推定] **attr_* の入口ノードがクラスが回収されても残る**: メモリ: attr_reader / attr_writer / attr_accessor（Struct・Data のアクセサも）は 1 メソッドごとに入口ノードを合成して code_repo に
   登録するので、クラスが回収されてもノードが残る（`300_000.times { Class.new { attr_accessor :x } }` で 185MB、CRuby 20MB）。
   (ivar, 読み書き) で共有するとインラインキャッシュが多相になる。クラスの回収時にノードを code_repo から外す方が筋。
   test_module の test_complemented_method_entry_memory_leak（refine + using を繰り返す、1.5GB）も未調査。（test/ruby 10/17〜）
@@ -741,10 +741,10 @@
 > CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、残りは RUBY_PATCHLEVEL の項目）。そのための回避と見つけた差は、各分類の出どころ「Redmine 10/29」の項目。
 
 - [P1][M][推定] **korb_entry_plain_twin の写しがノードの単位の外にある**: #lambda を再定義したときの入口の写し（calloc、元の番地を鍵にした表）は、元の入口が eval のノードの単位にあると、単位の回収後に宙に浮き、表が同じ番地の別の入口に古い写しを返しうる（11/21 に同じ作りの define_method 用の写しが STRESS の p10 で SEGV した。plain_twin 自体での再現は未確認。11/22: #lambda を再定義して eval のブロックを 600 回渡し GC STRESS 64 / 7 + NODE_GC で回しても値の誤りも落ちもしない、trials/2026-11-21-koruby-todo-small/fx/plaintwin.rb）。（11/21）
-- [P2][M][推定] **codeql param_after_gc の残り（ラチェット）**: codeql param_after_gc の残り（10/21、ラチェット）: 例外の時だけ GC する検査の後・flink・速い経路の self / caller_self など、
+- [P1][M][推定] **codeql param_after_gc の残り（ラチェット）**: codeql param_after_gc の残り（10/21、ラチェット）: 例外の時だけ GC する検査の後・flink・速い経路の self / caller_self など、
   読んで誤検出と判断したもの。速い経路（korb_call_cached / korb_send_cached_full）の self は、間に GC が入らないことを
   構造で示せていない（libc の表引きだけ、と読んだ）。（10/20）
-- [P2][L][推定] **codeql value_param.ql を gate に入れるか（検討）**: korb_puts_one_to が変換の呼び出しの後で引数 `v` を根に戻していた（2cab5fb8 で修正、STRESS+PURGE で SEGV）。
+- [P1][L][推定] **codeql value_param.ql を gate に入れるか（検討）**: korb_puts_one_to が変換の呼び出しの後で引数 `v` を根に戻していた（2cab5fb8 で修正、STRESS+PURGE で SEGV）。
   value_read_after_gc は局所変数だけを見るので検出しない。value_param.ql は README で「gate 外の実験」。
   全体に流すと 20 分以上かかり、件数・誤検出率は未計測。（10/15）
   - 2 件目: 2 件目: korb_fire_method_added の definee が性能警告（ユーザの Warning.warn を呼びうる）をまたいでいた（2026-10-17 修正、STRESS で SEGV）。（10/15）
