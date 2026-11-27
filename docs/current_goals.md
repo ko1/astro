@@ -19,11 +19,16 @@ user が貼った元の一覧（2026-11-21 付け）には 2 番目に「unsafe 
 
 ## todo の札との対応
 
-- [P1]: user 依頼、ASTro の原則に関わるもの（`docs/idea.md`。koruby_precise では `sample/koruby_precise/docs/gc_frame_slots.md` の設計に反する所）。
-- [P2]: CRuby 互換（CRuby master との挙動の差。`sample/koruby_precise/docs/todo.md`）。
+- [P1]: user 依頼と、ASTro の原則に反する所。原則は `docs/idea.md` §2 の 5 点: (1) 定義は `node.def` に一度だけ書く、(2) specializer は
+  その定義から自動生成する、(3) specializer は dispatcher を特化するだけ（エバリュエータは無変更）、(4) 特化コードは Merkle ハッシュで
+  一意に決まる、(5) 実行時データもハッシュに含めて同じ枠組みで扱う。例: ノードを単位の外に写す、ハッシュに入らないオペランド、
+  ラッパノード、手書きの特化。
+- [P2]: CRuby 互換（CRuby master との挙動の差）。GC の安全性・SEGV などの不具合もここ（原則ではなく正しさの問題。順位表に項目が無いので
+  lead が互換の側に置いた）。
 - [P3]: 性能。
 
-この対応は lead（Claude）が 2026-11-27 に上の順位から起こしたもので、user の言葉ではない。
+この対応は lead（Claude）が上の順位から起こしたもので、user の言葉ではない（2026-11-27。最初は GC・frame・slots の設計も P1 に入れていたが、
+ASTro の原則ではないので同日に外した）。
 
 ## 未定
 
