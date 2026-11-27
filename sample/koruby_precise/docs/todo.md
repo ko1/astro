@@ -11,53 +11,56 @@
 
 ## 言語・評価器（構文、eval / binding、cref・定数・クラス変数、可視性、refinement、Proc / ブロック）
 
-- **saruby の t/cov に残る差（11/26、CRuby master 基準）**: ~/ruby/rubyharness/t/cov の期待出力は 4.0.10 製なので master で取り直してから比べる（trials/2026-11-21-koruby-todo-small/tmp/cov に取り直した出力）。残り:
+- [P1][M][推定] **WeakMap / WeakKeyMap / WeakRef が GC 後に回収されたかの判定が STRESS でだけ違う（weakmap_gc_1123o の 1 行目、11/26）**: plain では CRuby と一致、STRESS の 5 構成（gate132）すべてで koruby が false（CRuby は true）。基準線 `~/ruby/rubyharness/t/hand/KNOWN_FAIL.koruby.stress`。原因は未調査（STRESS で回収が遅れる / 集計の取り方、どちらも未確認）。
+- [P1][S][推定] **クラス本体で書いた define_method の本体の NameError で SEGV することがある**: (2026-11-12) **クラス本体で書いた define_method の本体で未定義の名前を呼ぶと、NameError の文を作るところで SEGV することがある**:
+  trials/2026-11-07-koruby-pgo の src/f30_fx.rb の初版（`class DA; x = 10; define_method(:d0) { x } ... end` の後で `class DA; define_method(:d1) { |a| a - x }; end`
+  を開き直し、`o.d1(100)` を呼ぶ。CRuby は NameError）。korb_call_impl → korb_frame_local_names → korb_scope_outer → korb_scope_at_handle が 0xa8 を読む。
+  ブロックの EP が、もう戻った 2 回目のクラス本体のフレームを指している（korb_block_bodied_p の注釈の「depth-0 の Proc が返ったフレームへの生の link を持つ」）と見るが未確認。
+  入口（node_dm_entry）を作らない版でも同じく落ちるので F30 の前からある。小さく切り出した形（tmp/f30gate/repro/d.rb・e.rb）では落ちず、スタックの残りの値による。11/21: 今の f30_fx.rb の後ろに開き直した define_method（同名 d1 の再定義・rescue あり / なし・3 回）を足した形、GC STRESS 1 / 3 / 7 / 17 / 64 + PURGE、深さを変えたブロックからの呼び出しの形（trials/2026-11-21-koruby-todo-small/fx/dmne*.rb）は、今の版・直す前の版とも落ちない。初版のファイルは残っていない。（Track A 09/29〜）
+- [P2][M] **saruby の t/cov に残る差（11/26、CRuby master 基準）**: ~/ruby/rubyharness/t/cov の期待出力は 4.0.10 製なので master で取り直してから比べる（trials/2026-11-21-koruby-todo-small/tmp/cov に取り直した出力）。残り:
   - json_gen_parse（10）: script_safe の出力（master は `\u003c/script>` 形、koruby は `<\/script>` 形）、max_nesting のエラーに出す深さが 1 違う（json の版の差）。
   - sprintf_int_str（14）: 11/27 に再確認すると `%c` の Float・`"%5%"`・`%0$s`・`%*d` の非整数・`"%."`・Kernel#format() は直っていた（`%.*` の引数不足の文言は 11/27 に直した）。残り: `%1$.*`（引数なしのとき CRuby は `1$` を取る所で too few arguments、koruby は `*` の所で unnumbered mixed。`%1$.*` に引数 1 個の CRuby は malformed %*[0-9]）。
   - range_struct_hash（10）: Struct.new(keyword_init) に文字列キーの Hash、Hash#find / any? / all? / count / sum に lambda を渡したときの引数の渡し方（yield [k, v] の 1 引数が lambda にどう入るか）。
   - strscan_misc（4）: 失敗した scan の後の named_captures（master は `{"a" => nil}`。scan は C 実装で最後の Regexp を覚えていない）、非互換 encoding の文言。 11/27 に見送り: 直すには scan の失敗の道（lib/ruby/strscan.rb と builtins/regexp.c の C の scan）で毎回 Regexp を覚えるか、失敗の道でだけ書く必要があり、strscan の hot path（scan / skip）に触れる。使われ方が稀なので、要望が出るまで保留。
   - zlib_misc（36）: gzip の mtime、Zlib の不正引数（StreamError "stream error"）、GzipReader#gets / each_line の引数（sep / limit / chomp）、external_encoding、Zlib.inflate(nil) の TypeError。
   - numeric_round_coerce（2）: `half:` に to_str を持つオブジェクト（`2.5.round(half: obj)`、CRuby は rb_check_string_type で "up" 等に読む。koruby は korb_round_half_v / korb_m_rat_round が String / Symbol だけを見るので、to_str の呼び出し（GC・例外あり）を Float / Integer / Bignum / Rational の 4 箇所に入れる作業。11/27 に見送り）。
-- **saruby の t/hand が見つけた koruby と CRuby の差（11/26、gate133 で WHOLE_CRASH 3 件と「出力 0 行」6 本のうち 4 本を直した）**: 335 本の新しい hand test の期待出力は CRuby master（4 本を自分で流して確認済み）。症状別の上位 20 ファイルは trials/2026-11-21-koruby-todo-small/saruby_tests_on_koruby_1126.md、行ごとの基準線は `~/ruby/rubyharness/t/hand/KNOWN_FAIL.koruby`。1 つ直したら `tools/known_fail.rb gen` で基準線を縮める。残りの「出力 0 行」:
+- [P2][L] **saruby の t/hand が見つけた koruby と CRuby の差（11/26、gate133 で WHOLE_CRASH 3 件と「出力 0 行」6 本のうち 4 本を直した）**: 335 本の新しい hand test の期待出力は CRuby master（4 本を自分で流して確認済み）。症状別の上位 20 ファイルは trials/2026-11-21-koruby-todo-small/saruby_tests_on_koruby_1126.md、行ごとの基準線は `~/ruby/rubyharness/t/hand/KNOWN_FAIL.koruby`。1 つ直したら `tools/known_fail.rb gen` で基準線を縮める。残りの「出力 0 行」:
   - json_resumable_1122d: `JSON::ResumableParser`（json 3.1.0）が無い。
   - socket_addrinfo_1122d: `Addrinfo.new("")`（空の sockaddr）が ArgumentError で落ちる（CRuby は `#<Addrinfo: empty-sockaddr>`）。Addrinfo が生のバイト列でなく展開した配列を持つ作りのため、空・AF_UNSPEC の inspect（`UNSPEC`）、抽象名前空間の UNIX（`UNIX:00:61:...`）、protocol の名前（`IPPROTO_ICMP`）、`canonname`（`TCP (example)`）の表示が違う。持ち方の設計から。
   - io_console_notty_1124y: 走り切るようにした（`io/console/size` を足し、VERSION を定義）が、ENOTTY の文言（CRuby は path 無しの "Inappropriate ioctl for device"、koruby は "@ tcgetattr - " 付き）、`IO.ancestors` の `IO::platform_tty`、iflush / oflush / ioflush が pipe でも ENOTTY、が残る。io-console 0.9.5 の ENOTTY 周りを移植する作業。
   - bigdecimal 系: CRuby master は bigdecimal 4.1.3、koruby の lib/ruby/bigdecimal.rb は 4.1.2 相当。bigdecimal_arith を直した（quo(value, digits)・save_limit / save_rounding_mode / save_exception_mode・round(n <= 0) は Integer・エラー文言）が、bigdecimal_basic / conv / math_util / modes は版の差が残る。
-- **WeakMap / WeakKeyMap / WeakRef が GC 後に回収されたかの判定が STRESS でだけ違う（weakmap_gc_1123o の 1 行目、11/26）**: plain では CRuby と一致、STRESS の 5 構成（gate132）すべてで koruby が false（CRuby は true）。基準線 `~/ruby/rubyharness/t/hand/KNOWN_FAIL.koruby.stress`。原因は未調査（STRESS で回収が遅れる / 集計の取り方、どちらも未確認）。
-- **harness: 終了コード 128 以上を crash と数える誤検出**: p_flush_sigpipe_1125w は SIGPIPE で自分が死ぬのが仕様で、CRuby も exit 141・同じ出力だが、`tools/run_specs.rb` は koruby の exit 128 以上を WHOLE_CRASH にする。CRuby と同じ終了コードなら出力比較へ回す（rubyharness 側の変更、11/26）。
-
-- **無名モジュールへの module_eval(String) の中の `class << self` のメソッドの cref**: 無名モジュールへの module_eval(String) の中の定数（jira-ruby の全ファイルが落ちていた根は 10/27 に直した auth-sanitizer の方。この再現の `Ly.q` も今は 1 を返し、Module.nesting の中身だけが違う）: `Module.new.module_eval("module Ly; Q = 1;
+- [P2][M][推定] **無名モジュールへの module_eval(String) の中の `class << self` のメソッドの cref**: 無名モジュールへの module_eval(String) の中の定数（jira-ruby の全ファイルが落ちていた根は 10/27 に直した auth-sanitizer の方。この再現の `Ly.q` も今は 1 を返し、Module.nesting の中身だけが違う）: `Module.new.module_eval("module Ly; Q = 1;
   class << self; def q = Q; end; end")` を、モジュールのメソッドの中から呼ぶと `Ly.q` が NameError。`class << self` の中の
   メソッドの cref（Module.nesting）が呼び出し側のモジュール（A）になり、トップレベルから 2 回呼ぶと 2 回目の Ly のメソッドが
   1 回目の無名モジュールの Ly を指す（cref を名前から引き直すため）。再現は ~/ruby/var/kz/w19inv/meval6.rb。（w19 / w20 10/27）
-- **定数の字句スコープを名前で引き直す系統の残り**: 定数の字句スコープを名前で引き直す系統: メソッドの中の修飾の無い読みは 10/27 からメソッドのオーナーと enclosing で引く
+- [P2][M][推定] **定数の字句スコープを名前で引き直す系統の残り**: 定数の字句スコープを名前で引き直す系統: メソッドの中の修飾の無い読みは 10/27 からメソッドのオーナーと enclosing で引く
   （WebMock の差し替え・email_address は直った）。10/27 にクラス本体・eval で定義したメソッド・`class << self`・
   `module X` の入れ先・定数の書きにも広げた（jira-ruby）。残り: トップレベルのブロックと eval のトップレベル（FID_MAIN）の読み、
   defined?（node_defined_const。fb_off のオペランドが無い）、Module.nesting の中身（無名の名前空間で CRuby と違う）。（w19 / w20 10/27）
-- **`class (expr)::C` の本体の Module.nesting から C の段が落ちる**: `class (expr)::C`（式が基の class）を名前のある本体・メソッドの中に書くと、その本体の Module.nesting から C の段が落ちる
+- [P2][S] **`class (expr)::C` の本体の Module.nesting から C の段が落ちる**: `class (expr)::C`（式が基の class）を名前のある本体・メソッドの中に書くと、その本体の Module.nesting から C の段が落ちる
   （`class KzQ; class (Module.new)::C; Module.nesting; end; end` が CRuby `[#<Module>::C, KzQ]`、koruby `[KzQ]`）。メソッドの中の
   eval で同じ形の本体で取った binding も、nesting が `[KzT]`（`@@cvar` を KzT のものとして引くのは 10/28 に直した:
   名前の無い本体で直接取った binding は self を cref にする。repl_type_completor は揃った）。node_nesting / node_binding の nest は段を名前の鎖で引き直していて、その C は名前で
   引けない。トップレベルに書いたものは引ける。フレームのクラス（本体の self）から引けば直る見込み（未着手、10/27）。（w19 / w20 10/27）
-- **instance_eval(String) の Module.nesting に受け手の特異クラスの段が出ない**: instance_eval(String) の Module.nesting に受け手の特異クラスの段が出ない（CRuby は `[Outer::Ctx, Outer::Proc1]`、koruby は
+- [P2][S] **instance_eval(String) の Module.nesting に受け手の特異クラスの段が出ない**: instance_eval(String) の Module.nesting に受け手の特異クラスの段が出ない（CRuby は `[Outer::Ctx, Outer::Proc1]`、koruby は
   `[Outer::Proc1]`。トップレベルで呼ぶと CRuby `[Outer::Proc1]` / koruby `[]`）。定数の探索は 10/27 に直した（sprockets）。
   class_eval(String) は受け手の名前空間（enclosing）も探す（rake の FileUtilsExt のため。CRuby は探さない）。（w19 / w20 10/27）
-- **`Class.method(:new).owner` が Class（CRuby は特異メソッド）**: CRuby master では Class.new・String.new・Array.new・IO.new ほかが特異メソッド（`Class.method(:new).owner` が `#<Class:Class>`、
+- [P2][M] **`Class.method(:new).owner` が Class（CRuby は特異メソッド）**: CRuby master では Class.new・String.new・Array.new・IO.new ほかが特異メソッド（`Class.method(:new).owner` が `#<Class:Class>`、
   unbind した Class.new を別のクラスに bind すると TypeError）。koruby は Class#new。xmlrpc の test_client は CRuby だけが 18 errors（10/28）。11/22 に確かめると、CRuby master で特異メソッドなのは Class・String・Array・Struct の 4 つ（IO・Hash・Object・Module・Exception は Class#new）。Array.new / String.new は速い経路（Class#new の特殊化）を通るので、特異メソッドを置くなら測ってから（見送り）。（w19 / w20 10/27）
   - xmlrpc: `Class.method(:new)` の owner が Class（CRuby は `#<Class:Class>` の特異メソッドで、別のクラスに bind すると TypeError）。
     Class.singleton_methods(false) も CRuby は [:allocate, :new]。xmlrpc の test_client は CRuby だけ 18 errors。（gem 10/26）
-- **自分の `binding` に eval した `using` が、その後の自分のコードに効かない**: `eval("using M", binding)`（top-level で）の後の同じ top-level の `1 + 2` に、CRuby は M を効かせる（binding の cref が
+- [P2][S] **自分の `binding` に eval した `using` が、その後の自分のコードに効かない**: `eval("using M", binding)`（top-level で）の後の同じ top-level の `1 + 2` に、CRuby は M を効かせる（binding の cref が
   その scope と同じもの）。koruby は eval の中の using を binding に書き戻すだけで、eval の後で呼び出し元の
   c->refinements を元に戻すので効かない。11/05 まではこの書き換えが eval の外へ漏れていて（関係のないコードにまで効き、
   test_refinement の後の test/unit の集計が "overridden" + 4 で落ちた）、それで偶然合っていた。直すには、binding のフレームが
   eval を呼んだフレーム自身かを判定する（t/hand/eval_binding_using_scope_1105.rb の最後の行）。（11/05）
-- **Method#super_method / Kernel#method / instance_method が refinement を見ない**: super 本体（korb_super_find_slow）は 10/20 に CRuby の規則（super を書いたメソッドのスコープで有効な refinement を、
+- [P2][M][推定] **Method#super_method / Kernel#method / instance_method が refinement を見ない**: super 本体（korb_super_find_slow）は 10/20 に CRuby の規則（super を書いたメソッドのスコープで有効な refinement を、
   探索で通る各クラスについて調べる。同じ対象の refinement は using の新しい順に連なり、最後に対象そのもの）に合わせた。
   Method オブジェクトの側（builtins/symbol.c の korb_m_meth_super_method、`o.method(:m)` の owner）は独自の探索のままで、
   refinement の連なりも出現位置（mro_occ）も持たない。test_refinement の super_method 系 13 件
   （Feature #22309 と、その後の 2026-09 の一連の修正で増えたテスト）。
   test_string の test_start_with_timeout_memory_leak。（10/20）
-- **include / prepend の組み合わせで MRO が CRuby と違う（二重 include）**: CRuby は include / prepend の時点で iclass の鎖を確定し、既に鎖にあるモジュールは入れない。koruby は毎回 included / prepended
+- [P2][L] **include / prepend の組み合わせで MRO が CRuby と違う（二重 include）**: CRuby は include / prepend の時点で iclass の鎖を確定し、既に鎖にあるモジュールは入れない。koruby は毎回 included / prepended
   の一覧から線形化し直すので、(1) prepend したモジュールが include しているモジュールが落ちる
   （`m1.include m0; sc.include m1; sc.prepend m; sc.prepend m1` で m1 の後の m0 が無い）、(2) include 先で prepend を持つ
   モジュールが重複する（test_module の test_include_with_prepend: `[:p, :a, :s, :q, :q, :p, :r, :c]`）。
@@ -76,40 +79,40 @@
     include 時点の判断で両方を残す（ancestors = [B, M, A, M, Base]）。koruby は線形化のたびに重複を消すので B の M が消える。
     include 時に「その時点で上に居ない」を記録する形にすると直るが、MRO キャッシュと railsbench に響くので未着手。（test/ruby 10/17〜）
   11/22: (2) の「include したモジュールの中の prepend が 2 つ目の写しになる」（`r = Module { prepend q }` を include すると q が 2 回）は直した（done.md）。残りは CRuby が履歴で決める形: prepend した時点で既に include していたモジュールは prepend 側にも新しく入る（`sc.include n1; sc.prepend m; sc.prepend n1` で n0 が 2 回）が、prepend の後でそのモジュールに include したものは入らない（t/hand/cruby_test_ruby_fixes_1017.rb の 108 行目）。koruby は included / prepended の一覧から組むので順を持たず、両方は合わせられない。test_include_with_prepend の p の重複、`prepend z（r を include）; include s（r を include）` の q, r の重複も同じ根。
-- **Proc#refined の細部（test_proc の test_refined_*）**: Proc#refined のメモ化・警告まわり（test_proc の test_refined_memo_* / chain_warning / first_call_error_in_fiber ほか 6 件）。（10/20）
+- [P2][M][推定] **Proc#refined の細部（test_proc の test_refined_*）**: Proc#refined のメモ化・警告まわり（test_proc の test_refined_memo_* / chain_warning / first_call_error_in_fiber ほか 6 件）。（10/20）
   - test_proc の 7 件: Proc#refined の細部（CRuby の test_proc の test_refined_* 7 件）: 本体の using の文言（「using is not permitted in a proc with
     refinements」）、copy の memo と Warning[:performance] の警告の回数、ruby2_keywords が兄弟の copy に漏れない、fiber の中の
     初回呼び出しのエラー。CRuby master で入ったばかりの機能の実装詳細に寄った試験。（test/ruby 10/17〜）
-- **後から superclass に include したモジュールが 2 回出る形の ancestors（段 2 待ち）**: `base.include q` を、既に q を include した mid の superclass に対して後から行うと、CRuby は q が 2 回（mid の鎖と base の鎖）出るが、koruby の MRO（まだ鎖を読んでいない）は 1 回。段 2 で MRO を鎖に切り替えたら t/hand/method_super_occurrence_1125.rb を回し直し、この形（`leaf.new.go` の super が q → base と辿る）も足す。（11/25）
-- **`alias $& $foo` を eval した後も先にコンパイルした `$&` が直前のマッチを読む**: `alias $& $foo` を eval で実行した後も、先にコンパイル済みの `$&` は直前のマッチを読む（gvar の別名をパース時に解決している。
+- [P2][S] **後から superclass に include したモジュールが 2 回出る形の ancestors（段 2 待ち）**: `base.include q` を、既に q を include した mid の superclass に対して後から行うと、CRuby は q が 2 回（mid の鎖と base の鎖）出るが、koruby の MRO（まだ鎖を読んでいない）は 1 回。段 2 で MRO を鎖に切り替えたら t/hand/method_super_occurrence_1125.rb を回し直し、この形（`leaf.new.go` の super が q → base と辿る）も足す。（11/25）
+- [P2][M][推定] **`alias $& $foo` を eval した後も先にコンパイルした `$&` が直前のマッチを読む**: `alias $& $foo` を eval で実行した後も、先にコンパイル済みの `$&` は直前のマッチを読む（gvar の別名をパース時に解決している。
   CRuby の test_parse の test_global_variable）。警告「global variable '$-x' not initialized」に位置（`(eval at f:4):1: `）が無い。（test/ruby 10/17〜） 11/23 調べ: test_global_variable の 925 行目の失敗の根は alias ではなく、assert_warning の `pat === stderr` の $~ が test メソッドに漏れていたこと（`===` が上の名前の一覧に無かった、done.md）。alias の後の `$&` は CRuby も直前のマッチを読む（`"abc" =~ /b/; eval("alias $& $foo"); $&` は両方 "b"）。残りは警告の位置だけ。
-- **flip-flop のスレッド別の状態: 外側の変数を 1 つも捕まえない起動 block は home を見つけられない**: スレッド / fiber を起こした block が外側ローカルを 1 つも参照しない（cap_depth 0 で env の連なりを持たない）と、home env が分からずそのスレッドの状態は共有のまま。（CRuby は root_lep で常に分かる。block の中に flip-flop を書くか proc を捕まえれば連なりはできる。11/25）
-- **test_refinement の残り（精製メソッドからの super ほか）**: test_refinement の残り（10/18、175 件中 22F。うち 12 件は下の zsuper）: 精製メソッドからの super が次の精製（親クラスの
+- [P2][M][推定] **flip-flop のスレッド別の状態: 外側の変数を 1 つも捕まえない起動 block は home を見つけられない**: スレッド / fiber を起こした block が外側ローカルを 1 つも参照しない（cap_depth 0 で env の連なりを持たない）と、home env が分からずそのスレッドの状態は共有のまま。（CRuby は root_lep で常に分かる。block の中に flip-flop を書くか proc を捕まえれば連なりはできる。11/25）
+- [P2][L] **test_refinement の残り（精製メソッドからの super ほか）**: test_refinement の残り（10/18、175 件中 22F。うち 12 件は下の zsuper）: 精製メソッドからの super が次の精製（親クラスの
   精製・後から有効にした精製）を見ない（test_super_to_module、Method#super_method の多段 7 件）。refine(String, &proc) の
   ArgumentError（字面のブロックかが分からない、lambda(&b) と同じ根）、`recv = self; recv.using` の NoMethodError（private の
   判定が値で self を見る、test_method の test_visibility と同じ根）、"1" >= "2" で Comparable の中の <=> に精製が効いてしまう
   （builtin_method_no_local_rebinding）、精製されたモジュールのメソッドからの super の禁止（Bug #22071）。（test/ruby 10/17〜）
-- **zsuper（`public :a` の可視性の写し）の再解決**: zsuper（`public :a` で作る可視性の写し）の再解決（test_refinement 9 件・test_method の zsuper_method_removed 系）: 親での再定義は
+- [P2][L] **zsuper（`public :a` の可視性の写し）の再解決**: zsuper（`public :a` で作る可視性の写し）の再解決（test_refinement 9 件・test_method の zsuper_method_removed 系）: 親での再定義は
   korb_vis_clone_refresh で写すが、remove_method・include・prepend で親側が変わったのは追わない。（test/ruby 10/17〜）
   - refine の中の `public :m` が ZSUPER エントリにならない: refine の中の `public :m`（継承した private メソッドの可視性だけを変える）は CRuby では ZSUPER エントリで、呼ぶたびに
     元のクラス側を引き直す。koruby は定義をその時点で写すだけなので、後から親で再定義・prepend・remove した変化に追従しない
     （test_refinement の *_zsuper_refinement_method_* 13 件）。可視性コピー（vis_clone）の refresh も refinement には届かない。（test/ruby 10/17〜）
-- **空の `**h` をブロックに渡すときの速い経路**: 空の `**h` をブロックに渡す: 一般の束縛（korb_block_yield_full）は捨てて自動展開もしない（10/19）が、単純な引数のブロックの
+- [P2][M][推定] **空の `**h` をブロックに渡すときの速い経路**: 空の `**h` をブロックに渡す: 一般の束縛（korb_block_yield_full）は捨てて自動展開もしない（10/19）が、単純な引数のブロックの
   速い経路（korb_block_yield の yield_simple）は空ハッシュを位置引数のまま渡す（`def m(**kw) = yield(**kw); m { |x| x }` が {}、
   CRuby は nil）。速い経路に検査を足すと全 yield が払うので保留。`pr.call(x, **{})` もリテラルの空 ** が呼び出し側で消えて自動展開する。（test/ruby 10/17〜）
-- **匿名の `*` / `**` / `&` を持つメソッドからの eval の素の `super`**: (2026-10-16 修正) eval の素の `super` は binding のメソッドの引数並びで `super(a, b: b, &blk)` に書き換えて
+- [P2][M][推定] **匿名の `*` / `**` / `&` を持つメソッドからの eval の素の `super`**: (2026-10-16 修正) eval の素の `super` は binding のメソッドの引数並びで `super(a, b: b, &blk)` に書き換えて
   parse、eval の最上位の `return` は binding の鎖の最初の lambda 本体かメソッドへ。匿名の `*` / `**` / `&` を
   持つメソッドからの eval の素の `super` は未対応のまま。（10/16）
-- **refined なスコープで定義した特異メソッドの super に refinement が効かない**: **refined なスコープで定義した特異メソッドの super に refinement が効かない（2026-10-02 発見、以前から）**:
+- [P2][S] **refined なスコープで定義した特異メソッドの super に refinement が効かない**: **refined なスコープで定義した特異メソッドの super に refinement が効かない（2026-10-02 発見、以前から）**:
   `using R`（R は B#m を refine）の後に `o = B.new; def o.m(x) = "o(" + super + ")"` → CRuby は `o(R(B#m…))`、koruby は R を飛ばして
   `o(B#m…)`。CRuby は super の行き先にも呼び出し地点の refinement を当てる。super キャッシュを refinement 下でも効かせた変更の前の
   binary でも同じ（t/hand/super_cache_under_refinements.rb から外した形）。直すときは super キャッシュの鍵に地点の refinement 集合が要る。（09/27）
-- **トップレベルが home のブロックの refinement**: **トップレベルが home のブロックの refinement**: 別ファイルのメソッドが yield するブロックは、書かれたメソッドの
+- [P2][M][推定] **トップレベルが home のブロックの refinement**: **トップレベルが home のブロックの refinement**: 別ファイルのメソッドが yield するブロックは、書かれたメソッドの
   refinement 集合で走るようにした（`korb_block_home_refinements`、vm->refine_cross 表）。home がファイルの
   トップレベル（メソッドの外）だと集合を引けず、呼び出し先の集合のまま走る。
   `using R; [[1]].each_with_index.map { |x, i| x.refined_m }` が NoMethodError（CRuby は refine が効く）。
   ファイル単位の集合を持つ必要がある。w12min/A/02・02b・B/24 の最小化はどれもこの形（実 gem はメソッド内なので直った）。（09/27）
-- **`&b` で受けたブロックの `break` の LocalJumpError の判定の残り**: ~~`&b` で受けたブロックの `break` が、そのメソッドが return した後だと LocalJumpError にならない~~ → Proc に受けたメソッドのフレーム（基底と ID）を記録し、break の時点で呼び出しの鎖を辿って判定（残り: 同じメソッドが同じ番地で呼び直されていると生きている扱いになる。Thread.new のブロックの break）。旧記述: `def get(&b) = b; pr = get { break :done }` の後 `[1].each(&pr)` は :done を返し、`pr.call` は
+- [P2][L][推定] **`&b` で受けたブロックの `break` の LocalJumpError の判定の残り**: ~~`&b` で受けたブロックの `break` が、そのメソッドが return した後だと LocalJumpError にならない~~ → Proc に受けたメソッドのフレーム（基底と ID）を記録し、break の時点で呼び出しの鎖を辿って判定（残り: 同じメソッドが同じ番地で呼び直されていると生きている扱いになる。Thread.new のブロックの break）。旧記述: `def get(&b) = b; pr = get { break :done }` の後 `[1].each(&pr)` は :done を返し、`pr.call` は
   toplevel まで伝播して rescue できない LocalJumpError。`proc {}` / Proc.new の Proc には brk_orphan が付くが、メソッドの
   `&b` 引数で Proc 化したものには付かない。block literal で渡された（FWD でない）&b を、そのメソッドの return 時に
   orphan にする形が候補（転送された &pr を印付けしてはいけない: 外側の呼び出しはまだ生きている）。（09/27）
@@ -120,26 +123,21 @@
     LocalJumpError、koruby は BREAK が外まで抜けて <main> で LocalJumpError になる。`proc { }` /
     Proc.new のブロックは brk_orphan で対処済み（`&b` で作った Proc は作ったメソッドが戻った時点で
     孤児になる — 戻りの境界で判定するには、ブロックの node_entry から定義メソッドの本体を引ける必要がある）。（drop-in 09/26）
-- **無名クラスの class_eval(String) の中で作ったブロックが外に出ると定数が引けない**: 無名クラスの class_eval(String) の中で作ったブロックが外に出ると定数が引けない:
+- [P2][M][推定] **無名クラスの class_eval(String) の中で作ったブロックが外に出ると定数が引けない**: 無名クラスの class_eval(String) の中で作ったブロックが外に出ると定数が引けない:
   `pr = Class.new { self::C = 1 }.class_eval('proc { C }'); Other.class_eval(&pr)` が NameError（CRuby は 1）。
   anon_class_block の定数は実行時の self で cref を引くので、instance_exec / class_eval で self が変わると別の
   cref になる。`proc { def m; C; end }` を他所で評価したときの anon_cref_method も同じ（codex r2 の 5 番）。
   ブロック生成時の cref をブロックフレームから辿れるようにするのが本筋。（drop-in 09/26）
-- **module_eval(String) で定義したメソッドの Module.nesting**: **module_eval(String) で定義したメソッドの Module.nesting** に無名だったモジュールが入らない（定数探索は直した）。
+- [P2][M][推定] **module_eval(String) で定義したメソッドの Module.nesting**: **module_eval(String) で定義したメソッドの Module.nesting** に無名だったモジュールが入らない（定数探索は直した）。
   node_nesting にフレームのオペランドが無い。（w14 09/28）
-- **instance_eval(String) の中で作ったブロックを後で呼ぶと定数の順が違う**: **instance_eval(String) の中で作ったブロックを後で呼ぶ**と、受け手のクラス（自表）の定数が呼び出し元の lexical より後になる
+- [P2][M][推定] **instance_eval(String) の中で作ったブロックを後で呼ぶと定数の順が違う**: **instance_eval(String) の中で作ったブロックを後で呼ぶ**と、受け手のクラス（自表）の定数が呼び出し元の lexical より後になる
   （2026-09-28: eval 中の読みは CRuby 順 = 特異クラス → 受け手のクラスの自表 → 呼び出し元の lexical → 祖先。後で呼ぶブロックは
   特異クラス → 呼び出し元の lexical → 祖先。この「クラスの自表」は instance_eval だけの規則で `class << obj` には無いので、
   ブロックが instance_eval 由来だと知る手段が要る）。Module.nesting にも特異クラスが入らない。（w14 09/28）
-- **`$~` を C の組み込みが呼び出し元のフレームに書く判定は名前の一覧**: **`$~` を C の組み込みが呼び出し元のフレームに書く判定は名前の一覧**（parse.c kp_note_backref_call）。2026-09-29 に byteindex /
+- [P2][M][推定] **`$~` を C の組み込みが呼び出し元のフレームに書く判定は名前の一覧**: **`$~` を C の組み込みが呼び出し元のフレームに書く判定は名前の一覧**（parse.c kp_note_backref_call）。2026-09-29 に byteindex /
   byterindex を足した（json の Ruby port が `b.byteindex(@re, pos)` で JSON.parse の呼び出し元の `$1` を消していた）。
   残り: `String#[]` / `slice` 以外の Regexp 引数（`str[@re]` は `[]` を一覧に入れると全メソッドが遅くなるので未対応）。11/23 に `===` と、case の `when 変数・式` を足した（done.md）。`when 定数`（`when HEADER_RE`）は残り: `when Integer` まで $~ の退避が付き、手元の試しで 1 呼び出しあたり約 33 命令増える（`$~` を読んで返す分も含む）。（w17 09/29）
-- **クラス本体で書いた define_method の本体の NameError で SEGV することがある**: (2026-11-12) **クラス本体で書いた define_method の本体で未定義の名前を呼ぶと、NameError の文を作るところで SEGV することがある**:
-  trials/2026-11-07-koruby-pgo の src/f30_fx.rb の初版（`class DA; x = 10; define_method(:d0) { x } ... end` の後で `class DA; define_method(:d1) { |a| a - x }; end`
-  を開き直し、`o.d1(100)` を呼ぶ。CRuby は NameError）。korb_call_impl → korb_frame_local_names → korb_scope_outer → korb_scope_at_handle が 0xa8 を読む。
-  ブロックの EP が、もう戻った 2 回目のクラス本体のフレームを指している（korb_block_bodied_p の注釈の「depth-0 の Proc が返ったフレームへの生の link を持つ」）と見るが未確認。
-  入口（node_dm_entry）を作らない版でも同じく落ちるので F30 の前からある。小さく切り出した形（tmp/f30gate/repro/d.rb・e.rb）では落ちず、スタックの残りの値による。11/21: 今の f30_fx.rb の後ろに開き直した define_method（同名 d1 の再定義・rescue あり / なし・3 回）を足した形、GC STRESS 1 / 3 / 7 / 17 / 64 + PURGE、深さを変えたブロックからの呼び出しの形（trials/2026-11-21-koruby-todo-small/fx/dmne*.rb）は、今の版・直す前の版とも落ちない。初版のファイルは残っていない。（Track A 09/29〜）
-- **1 つのクラスの祖先は 1024 個まで（超えた分は黙って切り捨て）**: (2026-11-14) **1 つのクラスの祖先は `KORB_MRO_MAX` = 1024 個まで。超えた分は黙って切り捨てる**（korb_linearize_mro_d の `n < max`）。
+- [P2][L][推定] **1 つのクラスの祖先は 1024 個まで（超えた分は黙って切り捨て）**: (2026-11-14) **1 つのクラスの祖先は `KORB_MRO_MAX` = 1024 個まで。超えた分は黙って切り捨てる**（korb_linearize_mro_d の `n < max`）。
   256 だったのを、TRICK 2025 の 05（自分を 255 回 load して Object の祖先が 260 個になる）のために上げた。CRuby に上限はない。
   超えたら例外にするか、バッファを伸ばす。korb_warn_alias_prepended だけは 64 個のまま（警告を出すかどうかの判定）。
   - (2026-11-15) 祖先のバッファ（`korb_value [KORB_MRO_MAX]` = 8KB）は C スタックに置かない。スタックに置いた版は、Fiber / Thread の上で
@@ -154,41 +152,43 @@
   railsbench の起動が +0.9%（korb_vis_clone_source が起動中に 50 万回写した）だった。今の形は railsbench の 1 反復 −0.05%・起動 −0.09%。
   korb_linearize_mro_d は 2 本目のバッファを持たない: 先に superclass のキャッシュを埋め（そのとき buf を下書きに使う）、キャッシュから写す。
   テストは rubyharness/t/hand/sstack_rescue_mro.rb、数字は trials/2026-11-15-bonsai-eval-merge-perf。（Track A 09/29〜）
-- **組み込みクラスのメソッド名を alias_method で入れ替えると prelude が落ちる**: (2026-11-14) **組み込みクラスのメソッド名を alias_method で入れ替えると、Ruby で書いた prelude が入れ替え後の名前を呼んで落ちる**:
+- [P2][S] **組み込みクラスのメソッド名を alias_method で入れ替えると prelude が落ちる**: (2026-11-14) **組み込みクラスのメソッド名を alias_method で入れ替えると、Ruby で書いた prelude が入れ替え後の名前を呼んで落ちる**:
   TRICK 2025 の 12（yhara）は Integer / Float / String / Array / Enumerator / Range / Kernel の全メソッド名を回す。stdout は CRuby と同じだが、
   終了時に `'Kernel#instance_variable_set': wrong number of arguments (given 1, expected 2)`（`'Fiber.scheduler'` から）で status 1。
   CRuby の内部は C の呼び出しなので名前を引かない。prelude の中の呼び出しを名前で引かない形にする手が要る
   （trials/2026-10-28-ast-bonsai/tmp/trick/out/koruby5/12-slide）。11/21: 終了時に通る Fiber.scheduler / set_scheduler を Thread.__current と Thread#__fiber_sched（@ を直接読み書き）にして、この作品は CRuby と同じ stdout・status 0 になった（done.md）。prelude の他の名前での呼び出しは残る。（Track A 09/29〜）
-- **TRICK 2013 の nari・2015 の ko1_1 が ObjectSpace.each_object で空になる**: TRICK 2013 の nari・2015 の ko1_1 は ObjectSpace.each_object（上の「0 を返すだけ」）で出力が空になる。（Track A 09/29〜）
+- [P2][M][推定] **TRICK 2013 の nari・2015 の ko1_1 が ObjectSpace.each_object で空になる**: TRICK 2013 の nari・2015 の ko1_1 は ObjectSpace.each_object（上の「0 を返すだけ」）で出力が空になる。（Track A 09/29〜）
+- [P3][S] **harness: 終了コード 128 以上を crash と数える誤検出**: p_flush_sigpipe_1125w は SIGPIPE で自分が死ぬのが仕様で、CRuby も exit 141・同じ出力だが、`tools/run_specs.rb` は koruby の exit 128 以上を WHOLE_CRASH にする。CRuby と同じ終了コードなら出力比較へ回す（rubyharness 側の変更、11/26）。
+
 
 ## 組み込みクラス・標準ライブラリ（String / Encoding / Regexp / Hash / Array / Enumerator / Time / IO の変換ほか）
 
-- **`Lazy#to_enum` / `enum_for` にメソッド名を String で渡すと空**: `[1,2,3].to_enum.lazy.to_enum("map").first(2)` が `[]`（CRuby は `[1, 2]`。Symbol の `:map` は通る）。test_lazy_enumerator の test_lazy_to_enum_lazy_methods が `args.unshift(args.shift.name); redo` で String 名を試す所で落ちる（with_index・map・select・take_while・drop_while・uniq・grep・filter_map・flat_map・reject・grep_v が `[]`、take・drop・zip は通る）。break とは別の原因で、Lazy の to_enum が名前を Symbol にしていないか、Lazy の対応表が String を引けないかのどちらか（未確認）。（gate158 の後に切り分け、2026-11-27）
-- **test_time の test_new_with_zone_to_str**: `to_str` を持つ zone オブジェクトを `Time.new(…, zone)` / `in:` に渡すと CRuby は "UTC" / "Z" / "-00:00" を UTC として扱い、koruby は zone が nil（TypeError も出る）。手元の CRuby master（4282b7110c）は `Time.new(2000,1,1,0,0,0,zone)` で自身が SEGV するので、照合先が使えず見送り。test_strftime_rational は Time が nsec 精度で、`%29N` が Rational の秒の桁を持たない（Time の保持形式の変更になるので見送り）。
-- **test_pack の test_pack_with_buffer**（`pack('p')` のアドレスの同一性）、test_object の shape 関連 2 件（`ObjectSpace.dump` の embedded / shape variation の警告）、test_proc の refined_* 5 件（Proc の refinement のメモ化）、test_method の prepend 絡み 2 件（MRO）、test_exception の `eval` に 14 万引数（SystemStackError）、test_enumerator の test_fiber_yield_in_external_iteration（外部列挙中の Fiber.yield）、test_eval の instance_eval の cvar 2 件（cref）、test_class の `-test-/class`（C 拡張）: 見送り（設計または対象外。test/ruby の回、2026-11-27）。
-- Hash の `find` / `detect` に arity 3 の lambda を渡すと、CRuby は呼べて（`{a: 1}.find(&->(a, b, c) { :x })` は `[:a, 1]`）koruby は ArgumentError (given 2, expected 3)。Array の find や Hash の find_all / each_entry 等は両者とも ArgumentError (given 1)。Enumerable#find の yield の仕方（CRuby の enum_yield）を未調査。2026-11-27 発見。 11/27 追記: 同じ系統で Hash の `take_while` / `drop_while` は lambda の arity 2 で CRuby が ArgumentError (given 1, expected 2)、koruby は通る（arity 3 は両方 ArgumentError だが given が 1 と 2 で違う）。arity 1 の find / take_while は一致。CRuby が find の arity 3 を通す機構は未解明（enum_yield の rb_yield_force_blockarg の可能性、未確認）。
-- **StringIO#dup / clone が pos・lineno・string を元と共有しない**: CRuby は dup が同じ内部状態を指すので、片方の read / gets / rewind / string= が他方に見える（`d = s.dup; d.read(2)` で `s.pos` も進む）。koruby の prelude/stringio.rb は pos・lineno・buffer を @__pos / @__lineno / @__buf（約 100 箇所）に持つので、共有にするには状態を 1 つの共有オブジェクトに寄せる書き換えになる。closed の状態は CRuby も別々（11/27 に見つけて見送り、小さくない）。
-- **String#lines / each_line("")（paragraph モード）が UTF-16 / UTF-32 で効かない**: `"a\n\nb\n\n\nc".encode("UTF-16LE").lines("")` は CRuby が 3 つに分け、koruby は 1 つのまま（`lines("\n".encode("UTF-16LE"))` は両方一致）。builtins/string.c の korb_str_line_span の paragraph 分岐が 1 バイトの `\n` / `\r\n` だけを見る。文字幅と端数のそろえが要る（11/27 に見送り）。
-- **String が持てるエンコーディングは 32 種類まで**: 文字列のエンコーディングは header の 5 bit（KORB_STR_ENC_MASK と HI_MASK、0〜2 は UTF-8 / US-ASCII / BINARY、残り 29 は名前の表）。
+- [P2][M][推定] **`Lazy#to_enum` / `enum_for` にメソッド名を String で渡すと空**: `[1,2,3].to_enum.lazy.to_enum("map").first(2)` が `[]`（CRuby は `[1, 2]`。Symbol の `:map` は通る）。test_lazy_enumerator の test_lazy_to_enum_lazy_methods が `args.unshift(args.shift.name); redo` で String 名を試す所で落ちる（with_index・map・select・take_while・drop_while・uniq・grep・filter_map・flat_map・reject・grep_v が `[]`、take・drop・zip は通る）。break とは別の原因で、Lazy の to_enum が名前を Symbol にしていないか、Lazy の対応表が String を引けないかのどちらか（未確認）。（gate158 の後に切り分け、2026-11-27）
+- [P2][M] **test_time の test_new_with_zone_to_str**: `to_str` を持つ zone オブジェクトを `Time.new(…, zone)` / `in:` に渡すと CRuby は "UTC" / "Z" / "-00:00" を UTC として扱い、koruby は zone が nil（TypeError も出る）。手元の CRuby master（4282b7110c）は `Time.new(2000,1,1,0,0,0,zone)` で自身が SEGV するので、照合先が使えず見送り。test_strftime_rational は Time が nsec 精度で、`%29N` が Rational の秒の桁を持たない（Time の保持形式の変更になるので見送り）。
+- [P2][L] **test_pack の test_pack_with_buffer**（`pack('p')` のアドレスの同一性）、test_object の shape 関連 2 件（`ObjectSpace.dump` の embedded / shape variation の警告）、test_proc の refined_* 5 件（Proc の refinement のメモ化）、test_method の prepend 絡み 2 件（MRO）、test_exception の `eval` に 14 万引数（SystemStackError）、test_enumerator の test_fiber_yield_in_external_iteration（外部列挙中の Fiber.yield）、test_eval の instance_eval の cvar 2 件（cref）、test_class の `-test-/class`（C 拡張）: 見送り（設計または対象外。test/ruby の回、2026-11-27）。
+- [P2][M] Hash の `find` / `detect` に arity 3 の lambda を渡すと、CRuby は呼べて（`{a: 1}.find(&->(a, b, c) { :x })` は `[:a, 1]`）koruby は ArgumentError (given 2, expected 3)。Array の find や Hash の find_all / each_entry 等は両者とも ArgumentError (given 1)。Enumerable#find の yield の仕方（CRuby の enum_yield）を未調査。2026-11-27 発見。 11/27 追記: 同じ系統で Hash の `take_while` / `drop_while` は lambda の arity 2 で CRuby が ArgumentError (given 1, expected 2)、koruby は通る（arity 3 は両方 ArgumentError だが given が 1 と 2 で違う）。arity 1 の find / take_while は一致。CRuby が find の arity 3 を通す機構は未解明（enum_yield の rb_yield_force_blockarg の可能性、未確認）。
+- [P2][L] **StringIO#dup / clone が pos・lineno・string を元と共有しない**: CRuby は dup が同じ内部状態を指すので、片方の read / gets / rewind / string= が他方に見える（`d = s.dup; d.read(2)` で `s.pos` も進む）。koruby の prelude/stringio.rb は pos・lineno・buffer を @__pos / @__lineno / @__buf（約 100 箇所）に持つので、共有にするには状態を 1 つの共有オブジェクトに寄せる書き換えになる。closed の状態は CRuby も別々（11/27 に見つけて見送り、小さくない）。
+- [P2][M] **String#lines / each_line("")（paragraph モード）が UTF-16 / UTF-32 で効かない**: `"a\n\nb\n\n\nc".encode("UTF-16LE").lines("")` は CRuby が 3 つに分け、koruby は 1 つのまま（`lines("\n".encode("UTF-16LE"))` は両方一致）。builtins/string.c の korb_str_line_span の paragraph 分岐が 1 バイトの `\n` / `\r\n` だけを見る。文字幅と端数のそろえが要る（11/27 に見送り）。
+- [P2][L] **String が持てるエンコーディングは 32 種類まで**: 文字列のエンコーディングは header の 5 bit（KORB_STR_ENC_MASK と HI_MASK、0〜2 は UTF-8 / US-ASCII / BINARY、残り 29 は名前の表）。
   表が埋まると最後の枠（overflow slot）が最新の名前に入れ替わる。その枠にいた古い文字列は別のエンコーディングを名乗る
   （korb_enc_index_for_name の「Registry full」）。（10/25）
   - cgi の test_cgi_escape: cgi の test_cgi_escape は Encoding.list の全部で文字列を作り、define_method に持たせる。そのため IBM037 の文字列が後で
     stateless-ISO-2022-JP-KDDI を名乗り、escapeHTML が素通しし、diff の String#size が NotImplementedError になる（2 F + 2 E）。（10/25）
   - 直し方: String の header の 16 bit は全部使っている。KorbString に 1 byte 足す（今は 32 B で、8 B 境界なので 40 B になる）か、
     capa の上位を使うか。割り当ての大きさが変わるので計測が要る。（10/25）
-- **ENV が koruby の中ではモジュール（is_a?(Module)・name・ancestors）**: 11/22 に特異クラスの inspect / to_s は「#<Class:#<Object:0x…>>」にした（done.md）。残りは下の根の方: rspec-mocks の `receive(:key?)` のように ENV の singleton を差し替えると、ENV の特異クラスの inspect が中身を出す（CRuby は
+- [P2][S] **ENV が koruby の中ではモジュール（is_a?(Module)・name・ancestors）**: 11/22 に特異クラスの inspect / to_s は「#<Class:#<Object:0x…>>」にした（done.md）。残りは下の根の方: rspec-mocks の `receive(:key?)` のように ENV の singleton を差し替えると、ENV の特異クラスの inspect が中身を出す（CRuby は
   `#<Class:#<Object:0x…>>`）。（w19 / w20 10/27）
   11/21 調べ: 根は ENV が koruby の中ではモジュール（builtins/env.c が korb_class_new + is_module）であること。`ENV.is_a?(Module)` / `Module === ENV` / `ENV.respond_to?(:instance_methods)` が true、`ENV.name` が "ENV"（CRuby はどれも false / NoMethodError）。普通の Object にするには、Ractor の共有の印（KorbClass の ivar_isolated）を別に持たせる要。
-- **Ruby::Box（RUBY_BOX=1）が無い**: Ruby::Box（CRuby 4.0 の実験機能、RUBY_BOX=1）が無い。irb の test_irb test_context_mode_ruby_box が koruby だけ落ちる（10/28）。（w19 / w20 10/27）
+- [P2][S] **Ruby::Box（RUBY_BOX=1）が無い**: Ruby::Box（CRuby 4.0 の実験機能、RUBY_BOX=1）が無い。irb の test_irb test_context_mode_ruby_box が koruby だけ落ちる（10/28）。（w19 / w20 10/27）
   - irb: Ruby::Box（RUBY_BOX=1、CRuby 4.0 の実験機能）が無い。irb の test_context_mode_ruby_box（context mode 5）。組み込みクラスのメソッド表を
     box ごとに分ける必要がある。（gem 10/26）
-- **小さい Hash の探索で、入っているオブジェクトのキーの #hash を呼ぶ**: CRuby は挿入時の hash を保存していて、探索で入っているキーの #hash は呼ばない。koruby は 16 件未満の Hash（khints が無い）では、
+- [P2][S] **小さい Hash の探索で、入っているオブジェクトのキーの #hash を呼ぶ**: CRuby は挿入時の hash を保存していて、探索で入っているキーの #hash は呼ばない。koruby は 16 件未満の Hash（khints が無い）では、
   ユーザ定義の #hash のキーを探すときに、入っている各オブジェクトのキーの #hash を呼んで比べる（副作用の回数だけが違う）。
   入っている組み込みのキー（String など）は 10/24 から C で hash を求めて比べ、hash が違えば #eql? を呼ばない（countries）。（10/24）
-- **EUC-JIS-2004 の「1 つのバイト列が 2 文字」の行**: 基底 + 結合文字の 2 文字になる行を表に入れていない（1 文字の行だけ）。UTF8-MAC の合成・分解は 2026-11-21 に入れた（done.md）。
+- [P2][S] **EUC-JIS-2004 の「1 つのバイト列が 2 文字」の行**: 基底 + 結合文字の 2 文字になる行を表に入れていない（1 文字の行だけ）。UTF8-MAC の合成・分解は 2026-11-21 に入れた（done.md）。
   convert の区切りをまたぐ合成は 2026-11-21 に直した。残る差: UTF8-MAC で読む IO の gets の後の read(n) は、CRuby では変換器が持ち越した
   1 文字のバイトを飛ばした位置から返る（koruby は飛ばさない）。CRuby の内部の作りの結果なので合わせていない。（10/20）
-- **Hash#[]= が素の String キーを fstring にしない**: fstring の表は 2026-11-20 に弱参照になった（done.md）。CRuby の Hash#[]= は素の String キーを全部 fstring にする
+- [P2][L] **Hash#[]= が素の String キーを fstring にしない**: fstring の表は 2026-11-20 に弱参照になった（done.md）。CRuby の Hash#[]= は素の String キーを全部 fstring にする
   （test_hash の test_ASET_fstring_key / NEWHASH_fstring_key）。koruby は等しい fstring か 256 件の小さな表だけ。全部を表に入れると、表の sweep
   （GC ごとに全件）がキーの数に比例するので計測つき（~/ruby/src/ideas/idea/koruby-hash-string-keys-all-fstring.md）。
   スロット番号をノード・シンボルが持つ行（リテラル・Symbol#name）は、ノードが解放されても残る（pin を外す仕組みは無い）。（10/20）
@@ -205,25 +205,32 @@
     小さい Hash（CRuby の ar 表）で keep_if / delete_if のブロックが凍結すると CRuby は黙って反復を止めるが、koruby は大きい Hash
     （st 表）と同じく次の削除で FrozenError。delete_if 中の `h.size` は CRuby では減っていくが koruby は最後に詰めるので減らない。
     Hash#filter の Enumerator が :select と名乗る（cfunc から呼ばれた名前が取れない。select と同じ入口であることは rubyspec が要求）。（test/ruby 10/17〜）
-- **`/#{"\u1234"}#{"<SJIS>"}/` が RegexpError（CRuby は Encoding::CompatibilityError）**: CRuby は prism が文字列リテラルの埋め込みを正規表現のソースへ畳み込み、その連結で "incompatible character encodings" になる（test_mixed_unicode_escapes の 26 行目）。koruby は実行時の動的な正規表現として組み、korb_runtime.c の "encoding mismatch in dynamic regexp" を出す（CRuby も実行時の値なら同じ RegexpError）。合わせるには解析の段で同じ畳み込みが要る。（test-all 調べ 11/23） 同じ根: test_m17n の test_regexp_usascii（US-ASCII のソースの `/#{%q"\x80"}/` が US-ASCII、`/a#{%q"\x80"}/` が ASCII-8BIT など、畳み込んだ結果で正規表現の encoding が決まる。11/24）。
-- **Time の 1 ns より細かい部分は分母が int64 に収まる範囲だけ**: `Time.utc(1592,3,14,6,53,"58.97932384626433832795028841971".to_r)` の %29N が「…9793238460000…」（CRuby は全桁、test_time の test_strftime_rational）。@__subns は Rational だが、builtins/time.c の korb_time_subns_parts / korb_subns_add / korb_time_set_subns が int64 の分子・分母で計算するので、10**18 を超える分母は切れる。任意精度（Rational の korb の演算）にする。（test-all 調べ 11/24）
-- **grep に渡したブロックを each が保存して後で呼ぶと $~ が grep の呼び出し元に入らない**: test_variable の test_svar_with_ifunc: each が `@b = b` で grep の内側のブロック（CRuby は C の ifunc）を持ち、grep が返った後で `@b.call('foo')` すると、CRuby はその === の $~ を grep を呼んだフレーム（test メソッド）に入れる（result も $1 も "foo"）。koruby の grep は prelude の Ruby のブロックで、grep に `__caller_backref()` を付けても、grep が返った後に走るブロックの $~ の行き先は grep の呼び出し元にならない。（test-all 調べ 11/24）
-- **文字コードの変換器が入った経路の binmode が先読み分を変換済みのまま返す**: 変換器の無い universal newline の経路は 11/24 に直した（done.md）。`"rt:euc-jp:utf-8"` のように変換器（rep->rconv）が入ると、rbuf は変換後の文字だけを持つので、binmode で元に戻せない（test_io_m17n の test_binmode2）。test_read_mode（1824 行目）は別に調べる。（test-all 調べ 11/24）
-- **行の coverage を CRuby のコンパイラの行の決め方に**: 新しい spec（library/coverage/result/lines・line_stub・methods、27 F）は CRuby の iseq の行イベントそのもの: 代入は値の始まる行、Hash リテラルは値の中の最初の呼び出しの行、効果の無い文（リテラル・変数の読み）は数えない、if / unless の条件の行、偽の定数の条件の枝は数えない（最適化で消える）、modifier unless の真の定数、補間の前の文など。koruby は文の並びの先頭行で数える。（11/24）
-- **C から出す例外が組み込みの例外クラスの #initialize の上書きを通らない**: CRuby の rb_raise は rb_class_new_instance（= .new → #initialize）で例外を作るので、`class EncodingError; def initialize(...) = ($x = true; super); end` の後の `:"#{不正な UTF-8}"` で上書きが呼ばれる（test_insns_leaf の test_intern_is_not_leaf）。koruby の korb_raise は KorbException を直に作る。組み込みの例外クラス（か Exception）に利用者の initialize が定義された時だけ立つ vm の印を見て、立っていれば .new を送る形にする（全部の raise の経路に関わるので速さと再入に注意）。（11/24）
-- **Fiber scheduler の block / unblock（スレッドの同期の待ち）**: non-blocking fiber で Thread#join・Mutex#lock・Queue#pop・SizedQueue#push・ConditionVariable が待つと、CRuby は scheduler.block(blocker, timeout) を呼び、相手が scheduler.unblock(blocker, fiber) で起こす。koruby はその場で眠り「No live threads left. Deadlock?」（core/thread/join・core/mutex/lock・core/queue/pop・core/sizedqueue/push の「with Fiber scheduler」、合わせて 7 E）。Kernel#system / Process.waitall の scheduler.process_wait も同類（core/kernel/system・core/process/waitall）。Addrinfo.getaddrinfo / Socket.getaddrinfo の scheduler.address_resolve（library/socket/addrinfo/getaddrinfo 2F 2E・socket/getaddrinfo 1E）、TCPSocket.new の connect の io_wait（library/socket/tcpsocket/initialize 1F 3E）も。scheduler の無い経路を変えない形で（memory feedback_fiber_scheduler_cold_path）。（11/24）
-- **Fiber scheduler の io_read / io_write hook**: scheduler が io_read を持てば IO#read はそれを通る（core/io/read_spec の「with a Fiber scheduler that implements io_read」）。koruby は io_wait だけ。scheduler は推奨しない機能なので、入れるなら scheduler の無い経路を変えない形で（memory feedback_fiber_scheduler_cold_path）。（11/24）
-- **待っている IO を close したら scheduler.fiber_interrupt**: CRuby は IO ごとに待っている操作を記録し（io->blocking_operations）、close はそれぞれに scheduler.fiber_interrupt（4.1 は interrupt target、IOError「stream closed in another thread」）を送ってから全部が抜けるまで mutex で待つ（thread.c の rb_thread_io_close_interrupt / _wait）。koruby には記録が無い。library/socket/tcpserver/accept_spec の 1 例。（11/24）
-- **基準を新しい master に上げて rubyspec が下がったファイル（48 本、baseline は REBASE=1 で取り直し済み）**: 新しい spec の例が増えた所と CRuby の挙動変更。WFAIL 5 は 11/24 に scheduler の io_wait で解消（done.md）。一覧は trials/2026-11-19-koruby-node-arena/logs/rebase88_regressions.txt: c/argf/each_line_spec.rb c/argf/readline_spec.rb c/argf/readlines_spec.rb c/array/find_index_spec.rb c/array/rindex_spec.rb c/class/inherited_spec.rb c/env/replace_spec.rb c/fiber/resume_spec.rb c/io/pread_spec.rb c/io/read_spec.rb c/io/sysread_spec.rb c/io/write_spec.rb c/kernel/system_spec.rb c/marshal/dump_spec.rb c/method/syntax_tree_spec.rb c/module/autoload_spec.rb c/module/set_temporary_name_spec.rb c/mutex/lock_spec.rb c/proc/syntax_tree_spec.rb c/process/exec_spec.rb c/process/waitall_spec.rb c/queue/pop_spec.rb c/sizedqueue/push_spec.rb c/thread/join_spec.rb c/unboundmethod/syntax_tree_spec.rb lang/defined_spec.rb lang/method_spec.rb l/bigdecimal/comparison_spec.rb l/bigdecimal/equal_value_spec.rb l/io-wait/wait_readable_spec.rb l/io-wait/wait_spec.rb l/io-wait/wait_writable_spec.rb l/socket/addrinfo/getaddrinfo_spec.rb l/socket/addrinfo/to_s_spec.rb l/socket/socket/getaddrinfo_spec.rb l/socket/socket/pair_spec.rb l/socket/tcpserver/accept_spec.rb l/socket/tcpserver/sysaccept_spec.rb l/socket/tcpsocket/initialize_spec.rb l/socket/unixserver/accept_spec.rb l/socket/unixserver/sysaccept_spec.rb l/socket/unixsocket/pair_spec.rb l/bigdecimal/precision_scale_spec.rb l/coverage/line_stub_spec.rb l/coverage/result/lines_spec.rb l/coverage/result/methods_spec.rb l/coverage/resume_spec.rb l/coverage/suspend_spec.rb。（11/24）
-- **基準を新しい master（868587dd18、11/24）に上げて出た hand test の差（15 本）の残り**: 11/24 に 12 本済（dstr の encoding 4・Method#inspect・定数の再代入・TracePoint の表・正規表現のエラー書式と Ruby::Prism（prism 2.1.0）・nil/true/false の ==・singleton_methods の並びはテスト側で sort）。残り: Ractor の 3 本（ractor_isolation_copy_1020 の文言と IsolationError、ractor_select_port の select の順、gem_w20_fixes_1027d の port の id。Ractor は user「今はまだいいや」）と new_backtrace_frames_1021（String.new のフレーム: 並びは互換対象外）。（11/24）
-- **`[str].pack('p')` が同じ文字列でも呼ぶたびに違う値**: koruby の p / P は文字列の写しを側表に入れて 1 始まりの番号を詰める（移動する GC で生ポインタは使えない）ので、同じオブジェクトを 2 回 pack しても番号が違う（test_pack の test_pack_with_buffer 909 行: `addr == [buf].pack('p')`、CRuby はバッファの番地なので同じ）。同じオブジェクトに同じ番号を返すには文字列に印（内部 ivar など）が要るが、pack のループは配列の中身を GC なしで読む前提で、ループ中の ivar 設定は確保（GC）を起こしうる。ループの後でまとめて付けるか、番号を object_id の側表で引くか。（test-all 調べ 11/24）
-- **TCPSocket.new の fast_fallback: / test_mode_settings:（Happy Eyeballs v2）**: CRuby の test_tcp の 13 件は CRuby の C の Happy Eyeballs の実装の試験用の引数（`test_mode_settings: { delay: …, error: … }`）で、名前解決と接続の順番・時機を差し込む。koruby の TCPSocket.new は getaddrinfo の結果を順に試すだけで、この引数を知らない（ArgumentError: unknown keywords）。（test-all 調べ 11/23）
-- **ブロックなしの Array#reverse_each / each_with_index / each_slice がその時点の要素の写しの Enumerator を返す**: 11/23: each_with_index と each_slice も写し（`a.each_with_index` の後の `a << 4` が出ない）。Enumerator の values を読む所は enumerator.c だけで 25 か所（each / to_a / size / next / peek / rewind / with_index / take…）あり、一部だけ作り直すと食い違いが増えるので、作り直す入り口を 1 つに集めてからにする。以前の記述: 11/22 に確かめると Hash#each / each_key / each_pair / each_value は直っていた（後で足したキーが to_a / size に出る）。残りは Array#reverse_each: 後で `<<` した要素が出ない。`__to_enum_sized`（each を呼び直すジェネレータ）にすると正しいが、手元で `a.reverse_each.map { }` 10 万回が 0.57 → 1.09 s（CRuby 0.88）、`.next` が 0.45 → 4.43 s（sys 3.40 s、Fiber のスタック）になったので戻した。C の配列の Enumerator に元の配列と演算を持たせ、反復を始めるたび（each / size / rewind）に作り直す形が要る。StopIteration#cause は 11/21 に直した。（test/ruby 10/17〜）
+- [P2][S] **`/#{"\u1234"}#{"<SJIS>"}/` が RegexpError（CRuby は Encoding::CompatibilityError）**: CRuby は prism が文字列リテラルの埋め込みを正規表現のソースへ畳み込み、その連結で "incompatible character encodings" になる（test_mixed_unicode_escapes の 26 行目）。koruby は実行時の動的な正規表現として組み、korb_runtime.c の "encoding mismatch in dynamic regexp" を出す（CRuby も実行時の値なら同じ RegexpError）。合わせるには解析の段で同じ畳み込みが要る。（test-all 調べ 11/23） 同じ根: test_m17n の test_regexp_usascii（US-ASCII のソースの `/#{%q"\x80"}/` が US-ASCII、`/a#{%q"\x80"}/` が ASCII-8BIT など、畳み込んだ結果で正規表現の encoding が決まる。11/24）。
+- [P2][M][推定] **Time の 1 ns より細かい部分は分母が int64 に収まる範囲だけ**: `Time.utc(1592,3,14,6,53,"58.97932384626433832795028841971".to_r)` の %29N が「…9793238460000…」（CRuby は全桁、test_time の test_strftime_rational）。@__subns は Rational だが、builtins/time.c の korb_time_subns_parts / korb_subns_add / korb_time_set_subns が int64 の分子・分母で計算するので、10**18 を超える分母は切れる。任意精度（Rational の korb の演算）にする。（test-all 調べ 11/24）
+- [P2][S] **grep に渡したブロックを each が保存して後で呼ぶと $~ が grep の呼び出し元に入らない**: test_variable の test_svar_with_ifunc: each が `@b = b` で grep の内側のブロック（CRuby は C の ifunc）を持ち、grep が返った後で `@b.call('foo')` すると、CRuby はその === の $~ を grep を呼んだフレーム（test メソッド）に入れる（result も $1 も "foo"）。koruby の grep は prelude の Ruby のブロックで、grep に `__caller_backref()` を付けても、grep が返った後に走るブロックの $~ の行き先は grep の呼び出し元にならない。（test-all 調べ 11/24）
+- [P2][M][推定] **文字コードの変換器が入った経路の binmode が先読み分を変換済みのまま返す**: 変換器の無い universal newline の経路は 11/24 に直した（done.md）。`"rt:euc-jp:utf-8"` のように変換器（rep->rconv）が入ると、rbuf は変換後の文字だけを持つので、binmode で元に戻せない（test_io_m17n の test_binmode2）。test_read_mode（1824 行目）は別に調べる。（test-all 調べ 11/24）
+- [P2][S] **行の coverage を CRuby のコンパイラの行の決め方に**: 新しい spec（library/coverage/result/lines・line_stub・methods、27 F）は CRuby の iseq の行イベントそのもの: 代入は値の始まる行、Hash リテラルは値の中の最初の呼び出しの行、効果の無い文（リテラル・変数の読み）は数えない、if / unless の条件の行、偽の定数の条件の枝は数えない（最適化で消える）、modifier unless の真の定数、補間の前の文など。koruby は文の並びの先頭行で数える。（11/24）
+- [P2][S] **C から出す例外が組み込みの例外クラスの #initialize の上書きを通らない**: CRuby の rb_raise は rb_class_new_instance（= .new → #initialize）で例外を作るので、`class EncodingError; def initialize(...) = ($x = true; super); end` の後の `:"#{不正な UTF-8}"` で上書きが呼ばれる（test_insns_leaf の test_intern_is_not_leaf）。koruby の korb_raise は KorbException を直に作る。組み込みの例外クラス（か Exception）に利用者の initialize が定義された時だけ立つ vm の印を見て、立っていれば .new を送る形にする（全部の raise の経路に関わるので速さと再入に注意）。（11/24）
+- [P2][L] **Fiber scheduler の block / unblock（スレッドの同期の待ち）**: non-blocking fiber で Thread#join・Mutex#lock・Queue#pop・SizedQueue#push・ConditionVariable が待つと、CRuby は scheduler.block(blocker, timeout) を呼び、相手が scheduler.unblock(blocker, fiber) で起こす。koruby はその場で眠り「No live threads left. Deadlock?」（core/thread/join・core/mutex/lock・core/queue/pop・core/sizedqueue/push の「with Fiber scheduler」、合わせて 7 E）。Kernel#system / Process.waitall の scheduler.process_wait も同類（core/kernel/system・core/process/waitall）。Addrinfo.getaddrinfo / Socket.getaddrinfo の scheduler.address_resolve（library/socket/addrinfo/getaddrinfo 2F 2E・socket/getaddrinfo 1E）、TCPSocket.new の connect の io_wait（library/socket/tcpsocket/initialize 1F 3E）も。scheduler の無い経路を変えない形で（memory feedback_fiber_scheduler_cold_path）。（11/24）
+  - まとめた重複（元の題「Fiber スケジューラの残り（Mutex / Queue / IO 一般 / join ほか）」、元は §6 の項目。2026-11-27 の整理で 6.19 を 1.18 へ）:
+    - **Fiber スケジューラの残り（Mutex / Queue / IO 一般 / join ほか）**: **Fiber スケジューラ**（2026-09-28 一部済）: scheduler は thread ごと、差し替え・thread の終わり・at_exit の前に close、
+      Fiber.schedule は #fiber、非ブロッキング fiber の Kernel#sleep と `cmd` の pipe 読みは scheduler 経由（graphql
+      nonblocking_dataloader の 2 例）。**残り**: Mutex / Queue / ConditionVariable の block・unblock、IO 一般の読み書きの
+      io_wait / io_read、Thread#join、process_wait、address_resolve、timeout_after は scheduler を通らない（その fiber の
+      thread ごと止まる）。（w14 09/28）
+- [P2][L] **Fiber scheduler の io_read / io_write hook**: scheduler が io_read を持てば IO#read はそれを通る（core/io/read_spec の「with a Fiber scheduler that implements io_read」）。koruby は io_wait だけ。scheduler は推奨しない機能なので、入れるなら scheduler の無い経路を変えない形で（memory feedback_fiber_scheduler_cold_path）。（11/24）
+- [P2][L] **待っている IO を close したら scheduler.fiber_interrupt**: CRuby は IO ごとに待っている操作を記録し（io->blocking_operations）、close はそれぞれに scheduler.fiber_interrupt（4.1 は interrupt target、IOError「stream closed in another thread」）を送ってから全部が抜けるまで mutex で待つ（thread.c の rb_thread_io_close_interrupt / _wait）。koruby には記録が無い。library/socket/tcpserver/accept_spec の 1 例。（11/24）
+- [P2][S] **基準を新しい master に上げて rubyspec が下がったファイル（48 本、baseline は REBASE=1 で取り直し済み）**: 新しい spec の例が増えた所と CRuby の挙動変更。WFAIL 5 は 11/24 に scheduler の io_wait で解消（done.md）。一覧は trials/2026-11-19-koruby-node-arena/logs/rebase88_regressions.txt: c/argf/each_line_spec.rb c/argf/readline_spec.rb c/argf/readlines_spec.rb c/array/find_index_spec.rb c/array/rindex_spec.rb c/class/inherited_spec.rb c/env/replace_spec.rb c/fiber/resume_spec.rb c/io/pread_spec.rb c/io/read_spec.rb c/io/sysread_spec.rb c/io/write_spec.rb c/kernel/system_spec.rb c/marshal/dump_spec.rb c/method/syntax_tree_spec.rb c/module/autoload_spec.rb c/module/set_temporary_name_spec.rb c/mutex/lock_spec.rb c/proc/syntax_tree_spec.rb c/process/exec_spec.rb c/process/waitall_spec.rb c/queue/pop_spec.rb c/sizedqueue/push_spec.rb c/thread/join_spec.rb c/unboundmethod/syntax_tree_spec.rb lang/defined_spec.rb lang/method_spec.rb l/bigdecimal/comparison_spec.rb l/bigdecimal/equal_value_spec.rb l/io-wait/wait_readable_spec.rb l/io-wait/wait_spec.rb l/io-wait/wait_writable_spec.rb l/socket/addrinfo/getaddrinfo_spec.rb l/socket/addrinfo/to_s_spec.rb l/socket/socket/getaddrinfo_spec.rb l/socket/socket/pair_spec.rb l/socket/tcpserver/accept_spec.rb l/socket/tcpserver/sysaccept_spec.rb l/socket/tcpsocket/initialize_spec.rb l/socket/unixserver/accept_spec.rb l/socket/unixserver/sysaccept_spec.rb l/socket/unixsocket/pair_spec.rb l/bigdecimal/precision_scale_spec.rb l/coverage/line_stub_spec.rb l/coverage/result/lines_spec.rb l/coverage/result/methods_spec.rb l/coverage/resume_spec.rb l/coverage/suspend_spec.rb。（11/24）
+- [P2][M][推定] **基準を新しい master（868587dd18、11/24）に上げて出た hand test の差（15 本）の残り**: 11/24 に 12 本済（dstr の encoding 4・Method#inspect・定数の再代入・TracePoint の表・正規表現のエラー書式と Ruby::Prism（prism 2.1.0）・nil/true/false の ==・singleton_methods の並びはテスト側で sort）。残り: Ractor の 3 本（ractor_isolation_copy_1020 の文言と IsolationError、ractor_select_port の select の順、gem_w20_fixes_1027d の port の id。Ractor は user「今はまだいいや」）と new_backtrace_frames_1021（String.new のフレーム: 並びは互換対象外）。（11/24）
+- [P2][S] **`[str].pack('p')` が同じ文字列でも呼ぶたびに違う値**: koruby の p / P は文字列の写しを側表に入れて 1 始まりの番号を詰める（移動する GC で生ポインタは使えない）ので、同じオブジェクトを 2 回 pack しても番号が違う（test_pack の test_pack_with_buffer 909 行: `addr == [buf].pack('p')`、CRuby はバッファの番地なので同じ）。同じオブジェクトに同じ番号を返すには文字列に印（内部 ivar など）が要るが、pack のループは配列の中身を GC なしで読む前提で、ループ中の ivar 設定は確保（GC）を起こしうる。ループの後でまとめて付けるか、番号を object_id の側表で引くか。（test-all 調べ 11/24）
+  - まとめた重複（元の題「`[buf].pack("p")` のアドレスが buffer: への書き込みの後で変わる」、元は §1 の項目。2026-11-27 の整理で 1.26 を 1.23 へ）:
+    - **`[buf].pack("p")` のアドレスが buffer: への書き込みの後で変わる**: `[buf].pack("p")` のアドレスが、buffer: への書き込みの後で変わる（test_pack の test_pack_with_buffer）。（test/ruby 10/17〜）
+- [P2][S] **TCPSocket.new の fast_fallback: / test_mode_settings:（Happy Eyeballs v2）**: CRuby の test_tcp の 13 件は CRuby の C の Happy Eyeballs の実装の試験用の引数（`test_mode_settings: { delay: …, error: … }`）で、名前解決と接続の順番・時機を差し込む。koruby の TCPSocket.new は getaddrinfo の結果を順に試すだけで、この引数を知らない（ArgumentError: unknown keywords）。（test-all 調べ 11/23）
+- [P2][M][推定] **ブロックなしの Array#reverse_each / each_with_index / each_slice がその時点の要素の写しの Enumerator を返す**: 11/23: each_with_index と each_slice も写し（`a.each_with_index` の後の `a << 4` が出ない）。Enumerator の values を読む所は enumerator.c だけで 25 か所（each / to_a / size / next / peek / rewind / with_index / take…）あり、一部だけ作り直すと食い違いが増えるので、作り直す入り口を 1 つに集めてからにする。以前の記述: 11/22 に確かめると Hash#each / each_key / each_pair / each_value は直っていた（後で足したキーが to_a / size に出る）。残りは Array#reverse_each: 後で `<<` した要素が出ない。`__to_enum_sized`（each を呼び直すジェネレータ）にすると正しいが、手元で `a.reverse_each.map { }` 10 万回が 0.57 → 1.09 s（CRuby 0.88）、`.next` が 0.45 → 4.43 s（sys 3.40 s、Fiber のスタック）になったので戻した。C の配列の Enumerator に元の配列と演算を持たせ、反復を始めるたび（each / size / rewind）に作り直す形が要る。StopIteration#cause は 11/21 に直した。（test/ruby 10/17〜）
   RbConfig は prelude（system.rb）で、prelude の中でも使っているので移すなら使う側も見直す。（test/ruby 10/17〜）
-- **`[buf].pack("p")` のアドレスが buffer: への書き込みの後で変わる**: `[buf].pack("p")` のアドレスが、buffer: への書き込みの後で変わる（test_pack の test_pack_with_buffer）。（test/ruby 10/17〜）
-- **Hash の探索で hash が等しいとき CRuby は探す側の eql? を呼ぶ**: Hash の探索で `hash` が等しいとき、CRuby は探す側の `eql?` を呼ぶ（`{M[] => 1}.key?([])` は `[].eql?(M[])` で true。M は Array の子で `hash` と `eql?` を定義）。koruby は 2 つの向きとも false で、`M#eql?` も呼ばない（2026-11-17、手で確かめた 1 例だけ）。11/21 調べ: 今は `{[] => 1}.key?(M[])` は CRuby と同じく false、`{M[] => 1}.key?([])` だけが違う。探す側が素の Array なので korb_hash_find_ctx_h は C の探索（korb_hash_find）に行き、入っている M[] の #hash / #eql? を尋ねない。小さい Hash にも「利用者の #hash を持つキーが入っている」印が要る（khints は大きい Hash だけ）。
+- [P2][S] **Hash の探索で hash が等しいとき CRuby は探す側の eql? を呼ぶ**: Hash の探索で `hash` が等しいとき、CRuby は探す側の `eql?` を呼ぶ（`{M[] => 1}.key?([])` は `[].eql?(M[])` で true。M は Array の子で `hash` と `eql?` を定義）。koruby は 2 つの向きとも false で、`M#eql?` も呼ばない（2026-11-17、手で確かめた 1 例だけ）。11/21 調べ: 今は `{[] => 1}.key?(M[])` は CRuby と同じく false、`{M[] => 1}.key?([])` だけが違う。探す側が素の Array なので korb_hash_find_ctx_h は C の探索（korb_hash_find）に行き、入っている M[] の #hash / #eql? を尋ねない。小さい Hash にも「利用者の #hash を持つキーが入っている」印が要る（khints は大きい Hash だけ）。
   hand/builtin_subclass_hash_eql_caseeq の 7 行目（`{M.new([]) => 1}.key?([])`、期待 false）が、統合ブランチを master に merge した試しの STRESS=64+PURGE のゲートで 1 回だけ違った。STRESS ありで直接 90 回・ハーネスで 10 回流しても再現しない。この経路との関係は未確認。（test/ruby 10/17〜）
-- **CRuby の test/ruby/enc/ の残り**: CRuby の test/ruby/enc/（22 ファイル、tools/cruby_tests.sh ruby は test/ruby 直下だけで数えていなかった）: CRuby は全部通り、
+- [P2][M][推定] **CRuby の test/ruby/enc/ の残り**: CRuby の test/ruby/enc/（22 ファイル、tools/cruby_tests.sh ruby は test/ruby 直下だけで数えていなかった）: CRuby は全部通り、
   koruby は emoji 19・gb18030 1・utf16 1（10/23。iso_8859 / windows_1252 / cp949 / case_mapping / case_options は 0）。
   utf16 の 1 件は gsub の結果のエンコーディング: CRuby は置換を書き足すたびに互換を調べ、`"ab\0\ncd"`（UTF-16BE）の
   `gsub(/./, "xy")` は UTF-8 の "xy" の後に UTF-16BE の "\0\n" を足すところで CompatibilityError。全部置き換わると結果は UTF-8。
@@ -231,7 +238,7 @@
   gb18030 の 1 件は壊れたバイト列の chop: 不完全な 4 バイト文字 "\x81\x30" を CRuby は 1 文字として消し、koruby は 1 バイトだけ消す
   （CRuby は Onigmo の gb18030 の後ろ向き状態機械 left_adjust_char_head で文字の頭を探す。koruby は前から数える）。
   shift_jis は 10/23 に 0（done）。（test/ruby 10/17〜）
-- **test/ruby の残り（10/19）: エンコーディングの細部**: test/ruby の残り（10/19 に見て見送ったもの）:
+- [P2][M] **test/ruby の残り（10/19）: エンコーディングの細部**: test/ruby の残り（10/19 に見て見送ったもの）:
   - 文字列のエンコーディングの番号は header の 5 ビット（KORB_STR_ENC_MAX 32）で、それを超えると最後の枠を使い回すので、先に作った
   文字列が後から登録したエンコーディングに見える（gem cgi の test_cgi_escape が Encoding.list の約 100 種の文字列を持ち、
   IBM037 が stateless-ISO-2022-JP-KDDI になる）。広げるには、あふれた分を外の表で持つなど header の外が要る。
@@ -253,9 +260,9 @@
   - private の判定が「受け手 == self」なので `(self).priv` や `o = self; o.priv` も通ってしまう（CRuby は字句的な `self.` だけ）。
   - `Enumerator#lazy` が元の Enumerator を配列にしてしまう（`"foo".each_char.lazy.inspect`）。
   - NoMethodError#private_call? が `self.foo` で false（CRuby は字句的な `self.` を FCALL として true）。上の `(self).priv` と同じく構文の印が要る。（test/ruby 10/17〜）
-- **Rational の残り（大きな指数の上限・派生クラス・coerce）**: 指数が 2^28〜2^32 の `Rational("1e300000000")` は koruby が Integer#** と同じ上限で "exponent is too large"（CRuby は計算する、数秒〜数分）。
+- [P2][S] **Rational の残り（大きな指数の上限・派生クラス・coerce）**: 指数が 2^28〜2^32 の `Rational("1e300000000")` は koruby が Integer#** と同じ上限で "exponent is too large"（CRuby は計算する、数秒〜数分）。
   派生クラスは 11/23 に演算・convert・Marshal で保つようにした（done.md）。残り: `2 ** r` と `Rational(r, 2)`（CRuby は Rational#coerce が子クラスで包み、Kernel#Rational は `r / 2` を通すので子クラス）、`Rational#coerce` 周り。（test/ruby 10/17〜）
-- **test_m17n / test_m17n_comb の残り（正規表現の EUC-JP / Shift_JIS ほか）**: test_m17n / test_m17n_comb の残り（10/18、13F / 12F+1E）: 大半は正規表現（EUC-JP / Shift_JIS の \xHH、埋め込みの escape 検査、
+- [P2][M] **test_m17n / test_m17n_comb の残り（正規表現の EUC-JP / Shift_JIS ほか）**: test_m17n / test_m17n_comb の残り（10/18、13F / 12F+1E）: 大半は正規表現（EUC-JP / Shift_JIS の \xHH、埋め込みの escape 検査、
   Regexp.union の符号化の不一致、/ሴ#{"\x80"}/ の SyntaxError）。それ以外: 不正な UTF-8 の受け手で count / squeeze /
   delete が ArgumentError を出さない（coderange のキャッシュが無いので毎回走査になるため見送り）、UTF-16 の succ と chomp(rs) の
   符号化、ISO-8859-x の casecmp?、EUC-JP の each_line(sep)、split / scan / sub の不正なパターン文字列の RegexpError。
@@ -263,78 +270,82 @@
   - EUC-JP / Windows-31J の正規表現の `\xHH` の escape が合わない: EUC-JP / Windows-31J の正規表現を同じ符号化の文字列に照合すると、`/\xc2\xa1/e` のようなバイトの escape が合わない（nil）。
     照合は UTF-8 に寄せて行うが、パターンの \xHH 列を元の符号化の 1 文字として読み替えていない（test_m17n の regexp_euc / sjis）。
     `/#{s1}#{s2}/` の埋め込みごとの escape 検査（"too short escaped multibyte character"）も無い。（test/ruby 10/17〜）
-- **Time の残り（memsize・秒の上限・Marshal の壊れた値）**: test_time の残り: ObjectSpace.memsize_of（test_memsize）。秒の上限は 2**126（CRuby は無い）。Marshal の壊れた月・offset は未確認。11/22 に確かめると、Rational の subsec（`Time.at(Rational(2,3)).subsec` が (2/3)）・%N / %15N の 10 桁目以降・iso8601(12)・to_r・round・Marshal の往復は CRuby と同じだった。（test/ruby 10/17〜）
-- **Hash を空にしても ObjectSpace.memsize_of が縮まない**: test_hash の test_memory_size_after_delete（1000 件入れて全部 delete すると memsize が 1/10 未満に戻る）。koruby は delete で容量を縮めない（korb_hash_remove_at は len だけ減らす）。縮めるには delete の経路で再確保（GC の点）が要るので見送り。（11/24）
-- **Data.new は initialize を remove_method した後も通る**: test_data の test_new_with_all_positional_arguments_without_data_initialize。`Data.send(:remove_method, :initialize)` の後の `klass.new(1, 2)`（`new(foo: 1, bar: 2)` も）は CRuby が BasicObject#initialize へキーワードを渡して ArgumentError「wrong number of arguments (given 1, expected 0)」、koruby は Data の `new` の速い経路（korb_send.c の korb_class_new 周り、is_data）が initialize を引かず直接埋める。ISEQ の上書きだけ見て CFUNC の既定（korb_m_data_initialize）かどうかを見ていない。直すなら duinit の rfn を比べる 1 分岐（Data.new の経路）で、dispatch の速い経路に触れるので見送り。（11/24）
-- **test_io_m17n の text mode（"r+t"）の cbuf**: test_cbuf（"r+t" で ungetc した後の readpartial / read / each_byte / getbyte ほか全部が IOError「byte oriented read for character buffered IO」）と test_read_mode / test_binmode2（"rt" の変換済み先読み）、test_read_utf16le_invalid_surrogate_split_across_reads（InvalidByteSequenceError#readagain_bytes が次の fill を待たず "A" で出る）。koruby の IO は文字変換済みの先読み（cbuf）の区別を持たない設計。（11/24 調べ）
-- **eval の `__FILE__` の符号化の残り**: eval(src, b, fname) の fname が ASCII だけで UTF-8 でない（`"abc.rb".encode("euc-jp")`）と `__FILE__` は UTF-8（CRuby は EUC-JP）。parse.c の PM_SOURCE_FILE_NODE が非 ASCII の名前だけ符号化を見る（require 側の都合）。名前を渡さない `eval("__FILE__")` は CRuby が ASCII-8BIT（koruby UTF-8）、`[__FILE__, __dir__]` の `__dir__` と eval 内の例外の backtrace の文字列も fname の符号化にならない。（11/25）
-- **`[1,2].index` の Enumerator が find_index と名乗る**: CRuby は `#<Enumerator: [1, 2]:index>`、koruby は `…:find_index`（index と find_index が同じ cfunc で、呼ばれた名前を知らない）。別の cfunc にすると Method#== / UnboundMethod#== が false になる（CRuby は alias で true）ので戻した。直すなら alias の同一視（rfn の組）を Method#== に足す。（11/25）
-- **`def Array#[]` の性能警告が出ない（警告を作る Ruby コードが定義後の `[]` を使う）**: 11/25 に undef / remove_method は警告を表の変更の前に移して CRuby と一致した。`def` は korb_fire_method_added（定義の後）で警告するので、`class Array; def [](*); end; end` は警告の出力が自分で壊れて何も出ない。CRuby は定義の前。node_def が staged した link を定義の前に使う形（korb_perf_warn_flush の carry）に動かす必要がある。ほかに `Array#freeze` / `Hash#freeze` の remove_method は koruby ではそのクラスの自前のメソッドでなく NameError（CRuby は警告して外す）。（11/25）
-- **GB18030 の `chop` が不完全な 4 byte の文字を 1 byte だけ落とす**: `"\x81\x30\x81".b.force_encoding("GB18030").chop` は CRuby が ""、koruby は "\x81\x30"（`"a\x81\x30"` は "a" と "a\x81"）。CRuby は Onigmo の gb18030 の left_adjust_char_head（後ろから状態機械で文字の頭を探す）。test_gb18030 の test_left_adjust_char_head。後方走査の状態表の移植が要る。（11/25）
-- **`/\p{Alpha}/.encoding`（US-ASCII のソース）が CRuby は BINARY、koruby は US-ASCII**: 11/25 に \p が US-ASCII / BINARY で parse できるようになった副次の差。CRuby は \p を含む ASCII だけのリテラルを固定の符号化にしない扱い（未確認）。（11/25）
-- **組み込みクラス（String / Hash / Array）の `initialize` の上書きを `new` が呼ばない**: `class String; def initialize(foo:) ...; end; end` の後の `String.new(foo: "OK")` が koruby は ""（上書きを無視）、Hash.new も Array.new も同じ（test_optimization の test_opt_new_string_initialize / hash_initialize）。`new` の組み込みの速い経路が上書きを見ない。dispatch の速い経路に 1 分岐足すことになるので見送り。（11/25）
-- **test_regexp の残り（11/25 に初めて最後まで走った）**: `\p` の SyntaxError（US-ASCII のソースで 1360 行）と test_match_aref の無限ループを直して、キャッシュ系（test_match_cache_* / linear_performance、マッチキャッシュが無く止まる）を除くと 181 件中 28F 12E（`-n '/\A(?!.*(cache|linear)).*\z/'`）。主な中身: Onigmo の警告・構文エラーを出さない（test_parse・test_unescape・test_posix_bracket・test_dup_warn・test_property_warn・test_initialize・test_parse_look_behind・test_parse_kg・test_too_many_*・test_too_big_compiled_program_length・test_invalid_*_in_utf16 は「RegexpError / 警告が出るはず」）、Regexp.timeout の上限（test_timeout_corner_cases の 18446744073.709553 に丸める）、case fold（ſ・ﬅ の ss / st、test_ss_in_look_behind・test_unicode）、`(?<=\K)` の位置（test_keep_in_lookbehind）、Regexp#to_s の x フラグの中の escape（test_to_s_escape_in_extended_comment・test_to_s_comment_in_char_class）、名前に NUL を含む名前付きキャプチャ（下）、test_once_multithread・test_once_implicit_match（`/o`）、RubyVM::DEFAULT_PARAMS。（11/25）
-- **名前に NUL を含む名前付きキャプチャ**: `Regexp.new("(?<foo\0bar>.*)").names` が CRuby は ["foo\0bar"]、koruby は ["foo"]（名前が C の文字列で NUL で切れる。astrogre の名前の表と koruby_re_named / korb_md_name_idx が NUL 終端）。`m["a\0foo"]` の IndexError の文言も CRuby は「undefined group name reference: a\0foo」、koruby は「a」。test_regexp の test_named_capture_with_nul。直すなら名前に長さを持たせる（`cstr` の切り詰めの罠）。（11/25）
-- **正規表現の検査と警告（Onigmo）**: (1) look-behind の長さの検査: `(?<=.*)` `(?<=a*)` `(?<=(a|bc))` `(?<=a{2,})` `(?<!a+)` は CRuby が「invalid pattern in look-behind」、koruby は受け付ける（astrogre に固定長の解析が要る）。(2) `(.\g<1>)` `((?<v>))\g<0>` は CRuby が「never ending recursion」、koruby は受け付ける。(3) 警告を出さない: 「character class has duplicated range」（`[aa]` `[a-cb]` `[[:alpha:]a-z]`）、「regular expression has redundant nested repeat operator」（`a**` `(?:a*)*`）、「nested repeat operator '+' and '*' was replaced with '*'」（`a+*`）、「invalid Unicode Property \p」、「Unknown escape \y is ignored」（`\y` `[\y]`）、「character class has ']' without escape」（`[]]`）。astrogre の警告は 1 つの文字列（astrogre_warnmsg）だけで、複数の警告と位置を持てない。test_regexp の test_dup_warn・test_posix_bracket・test_parse・test_property_warn ほか。（11/25）
-- **巨大な値の引数で CRuby と違う所（11/25 の調べ、残り）**: (3) `"a" * 2**62` ほかは CRuby が NoMemoryError、koruby は ArgumentError「argument too big」（割り当ての失敗の種類の違い）。(7) `String.new(capacity: 2**62)` は CRuby が NoMemoryError、koruby は空の String。(8) 巨大な Fixnum 範囲（`(1..2**40)`）で、count / sort_by / each_cons ほかは直した（done.md）。sort { break }・chunk_while / slice_when の巨大な範囲など。直した分は done.md（11/25: Range#last の巨大な個数、pack/unpack の個数、sprintf の N$、Range#sum のブロック）。
-- **`\g<-x>` の「invalid group name <-x>>」**: CRuby は `Regexp.new('\g<-x>')` の文言に閉じの `>` が重なる（`<-x>>`）が、`(a\g<-x>)` は `<-x>`、`(a\g<->)` は `<->)>` で、Onigmo が名前を取る範囲が一定でない（パターンの末尾までを含むらしい）。koruby は `<-x>`。（監査 11/25）
-- **test_regexp の残り**: test_regexp の残り（10/18、打ち切り系を除く 143 件中 24F/2E）: マッチキャッシュ（test_cache_opcodes_* と linear_performance が
-  指数時間で止まる）、Regexp.timeout 系（打ち切り）、可変長の後読み（astrogre は are の機能として受け付け、CRuby は
-  "invalid pattern in look-behind"）、複数文字の大文字小文字畳み込み（/(?i:ss)/ と ſS、/\u00df/i と "ss"）、ISO-8859-1 などの /i、
-  未定義の後方参照・{,n} の解釈・重複した文字クラスの警告などの細かいエラーと警告、/o の多スレッド。
-  astrogre の tests/regex_test.rb はバイナリの文字クラス Regexp.new("[\xc3]".b) で CRuby 拡張の compile が失敗して途中で止まる（既存）。（test/ruby 10/17〜）
-- **行き先の無い break の backtrace にブロックの段が無い**: `pr = m { break 1 }; pr.call` の LocalJumpError の backtrace が、CRuby は「block in <main>」（break を書いた行）から、koruby は呼んだ行の <main> から。11/23 調べ: LocalJumpError はブロックが抜けた後、Proc#call の側（korb_send.c の korb_break_orphan_p の後の korb_raise_break_lje）で作るので、ブロックの段は既に無い。break の時点（node_break_blk）で行き先の無さを判定するには、ブロックの中から自分の Proc を引く手段が要る。（test_enum の残りから 11/22）
-- **変換（test_transcode）の残り**: 変換（2026-10-17、Encoding::Converter を CRuby の econv の写しにした後の残り。11/24 時点の test_transcode は 105 件 0F 0E）:
+- [P2][M][推定] **Time の残り（memsize・秒の上限・Marshal の壊れた値）**: test_time の残り: ObjectSpace.memsize_of（test_memsize）。秒の上限は 2**126（CRuby は無い）。Marshal の壊れた月・offset は未確認。11/22 に確かめると、Rational の subsec（`Time.at(Rational(2,3)).subsec` が (2/3)）・%N / %15N の 10 桁目以降・iso8601(12)・to_r・round・Marshal の往復は CRuby と同じだった。（test/ruby 10/17〜）
+- [P2][M] **Hash を空にしても ObjectSpace.memsize_of が縮まない**: test_hash の test_memory_size_after_delete（1000 件入れて全部 delete すると memsize が 1/10 未満に戻る）。koruby は delete で容量を縮めない（korb_hash_remove_at は len だけ減らす）。縮めるには delete の経路で再確保（GC の点）が要るので見送り。（11/24）
+- [P2][M] **Data.new は initialize を remove_method した後も通る**: test_data の test_new_with_all_positional_arguments_without_data_initialize。`Data.send(:remove_method, :initialize)` の後の `klass.new(1, 2)`（`new(foo: 1, bar: 2)` も）は CRuby が BasicObject#initialize へキーワードを渡して ArgumentError「wrong number of arguments (given 1, expected 0)」、koruby は Data の `new` の速い経路（korb_send.c の korb_class_new 周り、is_data）が initialize を引かず直接埋める。ISEQ の上書きだけ見て CFUNC の既定（korb_m_data_initialize）かどうかを見ていない。直すなら duinit の rfn を比べる 1 分岐（Data.new の経路）で、dispatch の速い経路に触れるので見送り。（11/24）
+- [P2][L] **test_io_m17n の text mode（"r+t"）の cbuf**: test_cbuf（"r+t" で ungetc した後の readpartial / read / each_byte / getbyte ほか全部が IOError「byte oriented read for character buffered IO」）と test_read_mode / test_binmode2（"rt" の変換済み先読み）、test_read_utf16le_invalid_surrogate_split_across_reads（InvalidByteSequenceError#readagain_bytes が次の fill を待たず "A" で出る）。koruby の IO は文字変換済みの先読み（cbuf）の区別を持たない設計。（11/24 調べ）
+- [P2][S] **eval の `__FILE__` の符号化の残り**: eval(src, b, fname) の fname が ASCII だけで UTF-8 でない（`"abc.rb".encode("euc-jp")`）と `__FILE__` は UTF-8（CRuby は EUC-JP）。parse.c の PM_SOURCE_FILE_NODE が非 ASCII の名前だけ符号化を見る（require 側の都合）。名前を渡さない `eval("__FILE__")` は CRuby が ASCII-8BIT（koruby UTF-8）、`[__FILE__, __dir__]` の `__dir__` と eval 内の例外の backtrace の文字列も fname の符号化にならない。（11/25）
+- [P2][S] **`[1,2].index` の Enumerator が find_index と名乗る**: CRuby は `#<Enumerator: [1, 2]:index>`、koruby は `…:find_index`（index と find_index が同じ cfunc で、呼ばれた名前を知らない）。別の cfunc にすると Method#== / UnboundMethod#== が false になる（CRuby は alias で true）ので戻した。直すなら alias の同一視（rfn の組）を Method#== に足す。（11/25）
+- [P2][S] **`def Array#[]` の性能警告が出ない（警告を作る Ruby コードが定義後の `[]` を使う）**: 11/25 に undef / remove_method は警告を表の変更の前に移して CRuby と一致した。`def` は korb_fire_method_added（定義の後）で警告するので、`class Array; def [](*); end; end` は警告の出力が自分で壊れて何も出ない。CRuby は定義の前。node_def が staged した link を定義の前に使う形（korb_perf_warn_flush の carry）に動かす必要がある。ほかに `Array#freeze` / `Hash#freeze` の remove_method は koruby ではそのクラスの自前のメソッドでなく NameError（CRuby は警告して外す）。（11/25）
+- [P2][S] **GB18030 の `chop` が不完全な 4 byte の文字を 1 byte だけ落とす**: `"\x81\x30\x81".b.force_encoding("GB18030").chop` は CRuby が ""、koruby は "\x81\x30"（`"a\x81\x30"` は "a" と "a\x81"）。CRuby は Onigmo の gb18030 の left_adjust_char_head（後ろから状態機械で文字の頭を探す）。test_gb18030 の test_left_adjust_char_head。後方走査の状態表の移植が要る。（11/25）
+- [P2][S] **`/\p{Alpha}/.encoding`（US-ASCII のソース）が CRuby は BINARY、koruby は US-ASCII**: 11/25 に \p が US-ASCII / BINARY で parse できるようになった副次の差。CRuby は \p を含む ASCII だけのリテラルを固定の符号化にしない扱い（未確認）。（11/25）
+- [P2][M] **組み込みクラス（String / Hash / Array）の `initialize` の上書きを `new` が呼ばない**: `class String; def initialize(foo:) ...; end; end` の後の `String.new(foo: "OK")` が koruby は ""（上書きを無視）、Hash.new も Array.new も同じ（test_optimization の test_opt_new_string_initialize / hash_initialize）。`new` の組み込みの速い経路が上書きを見ない。dispatch の速い経路に 1 分岐足すことになるので見送り。（11/25）
+- [P2][M][推定] **test_regexp の残り（11/25 に初めて最後まで走った）**: `\p` の SyntaxError（US-ASCII のソースで 1360 行）と test_match_aref の無限ループを直して、キャッシュ系（test_match_cache_* / linear_performance、マッチキャッシュが無く止まる）を除くと 181 件中 28F 12E（`-n '/\A(?!.*(cache|linear)).*\z/'`）。主な中身: Onigmo の警告・構文エラーを出さない（test_parse・test_unescape・test_posix_bracket・test_dup_warn・test_property_warn・test_initialize・test_parse_look_behind・test_parse_kg・test_too_many_*・test_too_big_compiled_program_length・test_invalid_*_in_utf16 は「RegexpError / 警告が出るはず」）、Regexp.timeout の上限（test_timeout_corner_cases の 18446744073.709553 に丸める）、case fold（ſ・ﬅ の ss / st、test_ss_in_look_behind・test_unicode）、`(?<=\K)` の位置（test_keep_in_lookbehind）、Regexp#to_s の x フラグの中の escape（test_to_s_escape_in_extended_comment・test_to_s_comment_in_char_class）、名前に NUL を含む名前付きキャプチャ（下）、test_once_multithread・test_once_implicit_match（`/o`）、RubyVM::DEFAULT_PARAMS。（11/25）
+  - まとめた重複（元の題「test_regexp の残り」、元は §1 の項目。2026-11-27 の整理で 1.47 を 1.42 へ）:
+    - **test_regexp の残り**: test_regexp の残り（10/18、打ち切り系を除く 143 件中 24F/2E）: マッチキャッシュ（test_cache_opcodes_* と linear_performance が
+      指数時間で止まる）、Regexp.timeout 系（打ち切り）、可変長の後読み（astrogre は are の機能として受け付け、CRuby は
+      "invalid pattern in look-behind"）、複数文字の大文字小文字畳み込み（/(?i:ss)/ と ſS、/\u00df/i と "ss"）、ISO-8859-1 などの /i、
+      未定義の後方参照・{,n} の解釈・重複した文字クラスの警告などの細かいエラーと警告、/o の多スレッド。
+      astrogre の tests/regex_test.rb はバイナリの文字クラス Regexp.new("[\xc3]".b) で CRuby 拡張の compile が失敗して途中で止まる（既存）。（test/ruby 10/17〜）
+  - まとめた重複（元の題「test_regexp の残り（11/25 の再確認、cache / linear を除く 181 件中 23F 12E）」、元は §10 の項目。2026-11-27 の整理で 10.36 を 1.42 へ）:
+    - **test_regexp の残り（11/25 の再確認、cache / linear を除く 181 件中 23F 12E）**: 小さく直せるものは無かった。内訳は Onigmo の警告（test_dup_warn / test_property_warn / test_posix_bracket / test_raw_hyphen…）、look-behind の検査（test_parse_look_behind / test_parse_kg）、`(?#\x{7FFFFFFF})` を含む文字クラスの扱い（test_to_s_comment_in_char_class）、`to_s` の拡張モードの escape（test_to_s_escape_in_extended_comment）、複数文字の case fold（test_unicode）、プログラムの大きさの上限（test_too_*）、名前に NUL（test_named_capture_with_nul）。
+- [P2][S] **名前に NUL を含む名前付きキャプチャ**: `Regexp.new("(?<foo\0bar>.*)").names` が CRuby は ["foo\0bar"]、koruby は ["foo"]（名前が C の文字列で NUL で切れる。astrogre の名前の表と koruby_re_named / korb_md_name_idx が NUL 終端）。`m["a\0foo"]` の IndexError の文言も CRuby は「undefined group name reference: a\0foo」、koruby は「a」。test_regexp の test_named_capture_with_nul。直すなら名前に長さを持たせる（`cstr` の切り詰めの罠）。（11/25）
+- [P2][S] **正規表現の検査と警告（Onigmo）**: (1) look-behind の長さの検査: `(?<=.*)` `(?<=a*)` `(?<=(a|bc))` `(?<=a{2,})` `(?<!a+)` は CRuby が「invalid pattern in look-behind」、koruby は受け付ける（astrogre に固定長の解析が要る）。(2) `(.\g<1>)` `((?<v>))\g<0>` は CRuby が「never ending recursion」、koruby は受け付ける。(3) 警告を出さない: 「character class has duplicated range」（`[aa]` `[a-cb]` `[[:alpha:]a-z]`）、「regular expression has redundant nested repeat operator」（`a**` `(?:a*)*`）、「nested repeat operator '+' and '*' was replaced with '*'」（`a+*`）、「invalid Unicode Property \p」、「Unknown escape \y is ignored」（`\y` `[\y]`）、「character class has ']' without escape」（`[]]`）。astrogre の警告は 1 つの文字列（astrogre_warnmsg）だけで、複数の警告と位置を持てない。test_regexp の test_dup_warn・test_posix_bracket・test_parse・test_property_warn ほか。（11/25）
+- [P2][S] **巨大な値の引数で CRuby と違う所（11/25 の調べ、残り）**: (3) `"a" * 2**62` ほかは CRuby が NoMemoryError、koruby は ArgumentError「argument too big」（割り当ての失敗の種類の違い）。(7) `String.new(capacity: 2**62)` は CRuby が NoMemoryError、koruby は空の String。(8) 巨大な Fixnum 範囲（`(1..2**40)`）で、count / sort_by / each_cons ほかは直した（done.md）。sort { break }・chunk_while / slice_when の巨大な範囲など。直した分は done.md（11/25: Range#last の巨大な個数、pack/unpack の個数、sprintf の N$、Range#sum のブロック）。
+- [P2][S] **`\g<-x>` の「invalid group name <-x>>」**: CRuby は `Regexp.new('\g<-x>')` の文言に閉じの `>` が重なる（`<-x>>`）が、`(a\g<-x>)` は `<-x>`、`(a\g<->)` は `<->)>` で、Onigmo が名前を取る範囲が一定でない（パターンの末尾までを含むらしい）。koruby は `<-x>`。（監査 11/25）
+- [P2][S] **行き先の無い break の backtrace にブロックの段が無い**: `pr = m { break 1 }; pr.call` の LocalJumpError の backtrace が、CRuby は「block in <main>」（break を書いた行）から、koruby は呼んだ行の <main> から。11/23 調べ: LocalJumpError はブロックが抜けた後、Proc#call の側（korb_send.c の korb_break_orphan_p の後の korb_raise_break_lje）で作るので、ブロックの段は既に無い。break の時点（node_break_blk）で行き先の無さを判定するには、ブロックの中から自分の Proc を引く手段が要る。（test_enum の残りから 11/22）
+- [P2][M][推定] **変換（test_transcode）の残り**: 変換（2026-10-17、Encoding::Converter を CRuby の econv の写しにした後の残り。11/24 時点の test_transcode は 105 件 0F 0E）:
   GBK・GB2312・GB12345・GB18030・EUC-JIS-2004・eucJP-ms・Big5-HKSCS・Big5-UAO・EUC-KR・CP949 などの変換表が無い
   （ConverterNotFoundError）。UTF8-MAC（NFD の合成）・CESU-8 は UTF-8 の別名扱い。CP51932→CP50220 の符号化器は
   半角カナを保留して濁点と合成する処理が無く CP50221 と同じ（test_to_cp50220_partial_output）。
   Converter は 1 バイトずつ Ruby で回すので CRuby の約 80 倍遅い（400KB で 1 秒）。String#encode は C の経路のままで、
   エラーのときだけ Converter でやり直して例外を作り、stateless-ISO-2022-JP / CP5022x と ASCII 非互換・ISO-2022-JP 側の
   `xml:` だけ Converter に回している。Converter を速くするなら Elem__#run0 の :table 経路を C にする。（test/ruby 10/17〜）
-- **挿入後に特異メソッドで #hash を変えたクラスのキーが Hash で引けてしまう**: `h = { K => 1 }; class << K; def hash = 7; end; h[K]` → CRuby は nil（挿入時のバケットと違う）、koruby は 1。挿入時に hint を記録しない経路で入ったキーは、後の #hash を比べずに eql? で見つかる。master でも同じ。（10/06）
-- **選択肢の `*` が astrogre の generic rep で 1 反復 1 C フレーム**: 大きな入力で選択肢の `*`（`"(?:[^%&"]|%NAME;|&NAME;)*"` など、class でない body）が astrogre の generic rep で
+  - まとめた重複（元の題「Big5 / GBK / EUC-KR の transcoder が無い」、元は §1 の項目。2026-11-27 の整理で 1.53 を 1.49 へ）:
+    - **Big5 / GBK / EUC-KR の transcoder が無い**: Big5 / GBK / EUC-KR の transcoder が無い（w12 A11、csv test_encoding_with_default_internal）。（09/27）
+      - UTF-8 → EUC-KR の変換器が無い: **UTF-8 → EUC-KR の変換器が無い** (erb test_erb_m17n の 2 例、ConverterNotFoundError)。（w13 09/28）
+- [P2][S] **挿入後に特異メソッドで #hash を変えたクラスのキーが Hash で引けてしまう**: `h = { K => 1 }; class << K; def hash = 7; end; h[K]` → CRuby は nil（挿入時のバケットと違う）、koruby は 1。挿入時に hint を記録しない経路で入ったキーは、後の #hash を比べずに eql? で見つかる。master でも同じ。（10/06）
+- [P2][L][推定] **選択肢の `*` が astrogre の generic rep で 1 反復 1 C フレーム**: 大きな入力で選択肢の `*`（`"(?:[^%&"]|%NAME;|&NAME;)*"` など、class でない body）が astrogre の generic rep で
   1 反復 1 C フレームになり stack overflow（rexml parse/test_entity_declaration・test_attribute_list_declaration の
   linear_performance）。設計検討中。（09/27）
-- **UTF-16/32 の Regexp は UTF-8 に decode して offset を戻す方式**: **UTF-16/32 の Regexp は UTF-8 に decode して offset を戻す方式**（builtins/regexp.c korb_re_exec_wide）。subject の decode は
+- [P2][M][推定] **JSON::ResumableParser が無い**: JSON::ResumableParser は未移植 (json 3.0.2 の純 Ruby 移植 lib/json/ext/parser.rb に無い)。（drop-in 09/26）
+- [P2][S] **JSON.generate の深い入れ子で SystemStackError**: JSON.generate の深い入れ子: koruby 4,000〜8,000 段で SystemStackError（CRuby の C 実装は 50,000 段まで）。
+  lib/json/ext/generator.rb の gen ↔ array/object が Ruby 再帰。gen が省略可能引数を持つので汎用の引数束縛経路
+  （korb_invoke_method）を通り、その C フレームが大きかった（エラーメッセージ用の配列: 936 → 424 byte に縮めて
+  2,000〜4,000 段 → 4,000〜8,000 段）。明示スタックの反復に書き直すのが本筋。parse は反復なので 100,000 段でも通る。（drop-in 09/26）
+- [P3][S] **UTF-16/32 の Regexp は UTF-8 に decode して offset を戻す方式**: **UTF-16/32 の Regexp は UTF-8 に decode して offset を戻す方式**（builtins/regexp.c korb_re_exec_wide）。subject の decode は
   VM に 1 entry の cache（中身の memcmp で検証）で、大きな UTF-16 CSV の parse はまだ O(n²)（8000 行 1.36 s、CRuby 0.03 s。
   memcmp が 61%）。O(1) にするには String の変更 epoch か、astrogre の UTF-16 native 対応か、strscan 側の UTF-8 影コピー。
   既知の差: wide な Regexp#inspect が UTF-8（CRuby は US-ASCII）、StringScanner の pos が文字の途中だと CRuby は raise・
   koruby は繰り上げ、gsub の置換文字列の `\k<name>`、Regexp#names が []。（09/27）
-- **Big5 / GBK / EUC-KR の transcoder が無い**: Big5 / GBK / EUC-KR の transcoder が無い（w12 A11、csv test_encoding_with_default_internal）。（09/27）
-  - UTF-8 → EUC-KR の変換器が無い: **UTF-8 → EUC-KR の変換器が無い** (erb test_erb_m17n の 2 例、ConverterNotFoundError)。（w13 09/28）
-- **JSON::ResumableParser が無い**: JSON::ResumableParser は未移植 (json 3.0.2 の純 Ruby 移植 lib/json/ext/parser.rb に無い)。（drop-in 09/26）
-- **JSON.generate の深い入れ子で SystemStackError**: JSON.generate の深い入れ子: koruby 4,000〜8,000 段で SystemStackError（CRuby の C 実装は 50,000 段まで）。
-  lib/json/ext/generator.rb の gen ↔ array/object が Ruby 再帰。gen が省略可能引数を持つので汎用の引数束縛経路
-  （korb_invoke_method）を通り、その C フレームが大きかった（エラーメッセージ用の配列: 936 → 424 byte に縮めて
-  2,000〜4,000 段 → 4,000〜8,000 段）。明示スタックの反復に書き直すのが本筋。parse は反復なので 100,000 段でも通る。（drop-in 09/26）
 
 ## 例外・backtrace・警告
 
-- **C 拡張の代わりの lib/ruby/*.rb の私的なフレームが backtrace に並ぶ**: C 拡張の代わりに Ruby で書いた lib/ruby/*.rb（zlib・date ほか）の中から出た例外の backtrace に、その .rb の私的なフレーム
+- [P2][M][推定] **C 拡張の代わりの lib/ruby/*.rb の私的なフレームが backtrace に並ぶ**: C 拡張の代わりに Ruby で書いた lib/ruby/*.rb（zlib・date ほか）の中から出た例外の backtrace に、その .rb の私的なフレーム
   （`zlib.rb:169:in 'Zlib::ZStream#__run'`…）が並ぶ。CRuby は C のメソッド 1 段（呼び手の file:line に 'Zlib::Inflate.inflate'）。（w19 / w20 10/27）
-- **koruby の標準ライブラリの backtrace のパスが `/lib/ruby/<ver>/` の形にならない**: koruby の標準ライブラリ（lib/erb.rb など）は $LOAD_PATH に木の lib/ そのままで載るので、backtrace のパスが `/lib/ruby/<ver>/` の
+- [P2][L] **koruby の標準ライブラリの backtrace のパスが `/lib/ruby/<ver>/` の形にならない**: koruby の標準ライブラリ（lib/erb.rb など）は $LOAD_PATH に木の lib/ そのままで載るので、backtrace のパスが `/lib/ruby/<ver>/` の
   形にならない。rspec の既定の backtrace の除外（`/lib\d*\/ruby\//`）にかからず、ERB#result の段が CRuby より多く出る
   （rspec-core の documentation / progress formatter の spec 2 本）。root/lib/ruby/<ver>/ に lib を載せて $LOAD_PATH をそちらに
   するのが筋だが、AOT の profile の key がパスを含むので要計測（10/22）。（10/20）
-- **#to_str が nil を返したとき・変換を遅らせる所の文言**: 11/22 に、String でも nil でもない値を返す #to_str は、to_str を送る 59 か所（送った直後の state 確かめに 1 行）とパスの 3 か所で CRuby の「can't convert X into String (X#to_str gives Y)」にした（done.md）。残り: (1) #to_str が nil を返すとき、StringValue 相当の所（`"s" + x`・count・[1].join・File.join ほか）は CRuby が「(X#to_str gives nil)」、koruby は「no implicit conversion」（所ごとに check 型か strict 型かを分ける必要がある）。(2) each_line / upto のブロック無しは 11/25 に直した（done.md）。(3) encode・require・between?（Comparable の <=> が nil 扱い）は別の経路で「no implicit conversion」/ ArgumentError のまま。（10/20）
-- **1 引数の #respond_to? の非推奨の警告に位置が無い（C のメソッドの中の変換）**: Array#concat の to_ary・Kernel#Array・Integer() の中で尋ねた 1 引数の #respond_to? の警告に、CRuby は呼んだ行（Integer() は `<internal:kernel>:279`）を付けるが、koruby は位置なし（korb_user_respond_to は c->carry_base しか見ず、C のメソッドの呼び出し元の印が届かない。届けるには C のメソッドの呼び出しごとに CTX へ書くことになり、それはしない）。Array#first(o) の to_int では koruby は尋ねない（CRuby の Array#first は Ruby、<internal:array>:137）。警告そのものと振る舞いは 11/21 に揃えた。2 行目の「respond_to? is defined here」は 11/23 に category: :deprecated 付きにした（下の訂正）。（10/20）
-- **C から出す警告が Warning.warn の raise を捨てる（korb_warn / korb_warn_at の残り）**: 11/22 に korb_warn_caller（C のメソッドの警告、35 か所）と定数の再定義の警告は伝えるようにした（done.md）。11/25 に area 1（BOM・glob・/n・remove_method・Struct 定数・format の 9 か所）は伝えるようにした（done.md、korb_warn_r / korb_warnf_at_r）。残りは void の関数の中の korb_warn / korb_warn_at と korb_warn_caller（alias の prepended / Object への fallback の非推奨 2 か所、korb_warn_serious_link の def / undef の「may cause serious problems」、korb_perf_warn_flush の performance 警告、定数の deprecated、refinement の「not defined at the refinement」）で、いずれも呼び手（method の定義・undef・定数参照）が void か、速くない道だが多数の呼び手を RESULT にする波及がある（area 2）。（10/20）
-- **crash report の Control frame / Ruby level backtrace が空**: crash report の Control frame / Ruby level backtrace は空（handler から CTX を引く手段が無い: 大域の current ctx は禁止）。（test/ruby 10/17〜）
-- **130000 引数の eval の SystemStackError（test_exception の test_too_many_args_in_eval）**: 11/22 に test/ruby/test_exception.rb を koruby で流すと 99 件中 1F でこれだけ（SyntaxError#detailed_message 経由の表示・$DEBUG の errinfo・NameError の文の NUL は CRuby と同じになっていた）。test_proc の 6F+1E は全部 Proc#refined（別の項目）。koruby は 140000 個の引数が値のスタックに入るので `raise` が ArgumentError（given 140000, expected 0..3）。CRuby の SystemStackError は VM スタックがあふれること由来で、合わせるならわざと上限を設けることになる（要判断）。（test/ruby 10/17〜）
-- **END ブロック中の NameError で error_highlight の抜粋が出ない**: END ブロック中の NameError をファイル実行したとき error_highlight の抜粋が出ない。（test/ruby 10/17〜）11/22 調べ: at_exit の中の例外は korb_drain_report → korb_report_uncaught_fp_shown（#detailed_message を通らない）で出る。korb_report_uncaught_detailed_x に切り替え、先に korb_capture_backtrace すると下線は出るが、余計な「from x.rb:0:in <main>」が付き、cause のある形（shown の数え）とシグナル用の memstream の経路は別に要る。戻した。
-- **実行中のメソッドを再定義するとそのフレームの file が新しい定義になる**: korb_class_method_slot は再定義でエントリを使い回す（in place）ので、走っている古いフレームの
+- [P2][S] **#to_str が nil を返したとき・変換を遅らせる所の文言**: 11/22 に、String でも nil でもない値を返す #to_str は、to_str を送る 59 か所（送った直後の state 確かめに 1 行）とパスの 3 か所で CRuby の「can't convert X into String (X#to_str gives Y)」にした（done.md）。残り: (1) #to_str が nil を返すとき、StringValue 相当の所（`"s" + x`・count・[1].join・File.join ほか）は CRuby が「(X#to_str gives nil)」、koruby は「no implicit conversion」（所ごとに check 型か strict 型かを分ける必要がある）。(2) each_line / upto のブロック無しは 11/25 に直した（done.md）。(3) encode・require・between?（Comparable の <=> が nil 扱い）は別の経路で「no implicit conversion」/ ArgumentError のまま。（10/20）
+- [P2][S] **1 引数の #respond_to? の非推奨の警告に位置が無い（C のメソッドの中の変換）**: Array#concat の to_ary・Kernel#Array・Integer() の中で尋ねた 1 引数の #respond_to? の警告に、CRuby は呼んだ行（Integer() は `<internal:kernel>:279`）を付けるが、koruby は位置なし（korb_user_respond_to は c->carry_base しか見ず、C のメソッドの呼び出し元の印が届かない。届けるには C のメソッドの呼び出しごとに CTX へ書くことになり、それはしない）。Array#first(o) の to_int では koruby は尋ねない（CRuby の Array#first は Ruby、<internal:array>:137）。警告そのものと振る舞いは 11/21 に揃えた。2 行目の「respond_to? is defined here」は 11/23 に category: :deprecated 付きにした（下の訂正）。（10/20）
+- [P2][M][推定] **C から出す警告が Warning.warn の raise を捨てる（korb_warn / korb_warn_at の残り）**: 11/22 に korb_warn_caller（C のメソッドの警告、35 か所）と定数の再定義の警告は伝えるようにした（done.md）。11/25 に area 1（BOM・glob・/n・remove_method・Struct 定数・format の 9 か所）は伝えるようにした（done.md、korb_warn_r / korb_warnf_at_r）。残りは void の関数の中の korb_warn / korb_warn_at と korb_warn_caller（alias の prepended / Object への fallback の非推奨 2 か所、korb_warn_serious_link の def / undef の「may cause serious problems」、korb_perf_warn_flush の performance 警告、定数の deprecated、refinement の「not defined at the refinement」）で、いずれも呼び手（method の定義・undef・定数参照）が void か、速くない道だが多数の呼び手を RESULT にする波及がある（area 2）。（10/20）
+- [P2][M][推定] **crash report の Control frame / Ruby level backtrace が空**: crash report の Control frame / Ruby level backtrace は空（handler から CTX を引く手段が無い: 大域の current ctx は禁止）。（test/ruby 10/17〜）
+- [P2][S] **130000 引数の eval の SystemStackError（test_exception の test_too_many_args_in_eval）**: 11/22 に test/ruby/test_exception.rb を koruby で流すと 99 件中 1F でこれだけ（SyntaxError#detailed_message 経由の表示・$DEBUG の errinfo・NameError の文の NUL は CRuby と同じになっていた）。test_proc の 6F+1E は全部 Proc#refined（別の項目）。koruby は 140000 個の引数が値のスタックに入るので `raise` が ArgumentError（given 140000, expected 0..3）。CRuby の SystemStackError は VM スタックがあふれること由来で、合わせるならわざと上限を設けることになる（要判断）。（test/ruby 10/17〜）
+- [P2][M][推定] **END ブロック中の NameError で error_highlight の抜粋が出ない**: END ブロック中の NameError をファイル実行したとき error_highlight の抜粋が出ない。（test/ruby 10/17〜）11/22 調べ: at_exit の中の例外は korb_drain_report → korb_report_uncaught_fp_shown（#detailed_message を通らない）で出る。korb_report_uncaught_detailed_x に切り替え、先に korb_capture_backtrace すると下線は出るが、余計な「from x.rb:0:in <main>」が付き、cause のある形（shown の数え）とシグナル用の memstream の経路は別に要る。戻した。
+- [P2][M] **実行中のメソッドを再定義するとそのフレームの file が新しい定義になる**: korb_class_method_slot は再定義でエントリを使い回す（in place）ので、走っている古いフレームの
   backtrace は新しい本体のファイルを名乗る（`def m; require "x"（m を再定義）; m; end` の外側の m が x.rb）。
   prelude 由来のメソッドだけは新しいエントリにした（`core` フラグ、irb の Binding#irb）。一般化すると
   再定義のたびに orphan が増える（20 万回の再定義で +126 MB / 2.4×）ので見送り。直すなら「いまスタックに
   いるか」を安く判定するか、古いエントリを参照数で解放する。（09/28）
-- **error_highlight の node id は行からの推定**: **error_highlight の node id は行からの推定**（2026-09-29）: koruby の backtrace は行しか持たない（frame link は 31 ビットの
+- [P2][L] **error_highlight の node id は行からの推定**: **error_highlight の node id は行からの推定**（2026-09-29）: koruby の backtrace は行しか持たない（frame link は 31 ビットの
   即値に行 17 ビット + 距離 12 ビット）ので、`RubyVM::AbstractSyntaxTree.node_id_for_backtrace_location` はファイルを Prism で
   読み直し、例外の name・ブロック・def で 1 つに絞れたときだけ id を返す（絞れなければ下線なし、誤った下線は出さない）。
   残り: 同じ行に同名の呼び出しが 2 つ以上 / 引数の中の呼び出し、eval（module_eval(src, "x.erb", n) の ERB テンプレート）は
   名前のファイルを読むので当たらない（Rails のエラー画面でテンプレートの行に下線が付かない。CRuby は付く）。正確にするには
   呼び出し地点ごとの node id を frame link か側表で持つ設計が要る。（Track A 09/29〜）
-- **`Array.new(n, default) { }` の警告: サブクラスの `super(a, b)` から呼ぶと位置が無い**: 11/21 に確かめると、直接の呼び出しは CRuby と同じく呼び出しごとに file:line 付き。Array のサブクラスの initialize の `super(a, b) { }` から呼ぶと、koruby は位置なし（korb_warn_caller の link が super の経路で置かれていない。11/21 調べ: ブロック付きの super（node_super_blk）は引数を Array にまとめて渡すので、組み込みの引数の並びの手前に呼び出し元の印が無い）。11/23 調べ: `super(a, b, &bl)`（node_super_blkproc）も同じ。super から C のメソッドに入る korb_super_cfunc は引数を呼び出し側の slots のまま slice にするので args.p[-3] に link が無い。置くには引数を写し直して link を積む（super で C に入る毎回の書き込み、railsbench の SafeBuffer → String が通る）ので保留。（trials/2026-11-21-koruby-todo-small/fx/w2.rb、Track A 09/29〜）
-- **同じ行に raise が 2 つあるときの error_highlight の下線**: (2026-11-20) **同じ行に `raise` が 2 つあるとき、full_message / 捕まえない例外の表示の下線（error_highlight）が 1 つ目の `raise` に付く**
+- [P2][S] **`Array.new(n, default) { }` の警告: サブクラスの `super(a, b)` から呼ぶと位置が無い**: 11/21 に確かめると、直接の呼び出しは CRuby と同じく呼び出しごとに file:line 付き。Array のサブクラスの initialize の `super(a, b) { }` から呼ぶと、koruby は位置なし（korb_warn_caller の link が super の経路で置かれていない。11/21 調べ: ブロック付きの super（node_super_blk）は引数を Array にまとめて渡すので、組み込みの引数の並びの手前に呼び出し元の印が無い）。11/23 調べ: `super(a, b, &bl)`（node_super_blkproc）も同じ。super から C のメソッドに入る korb_super_cfunc は引数を呼び出し側の slots のまま slice にするので args.p[-3] に link が無い。置くには引数を写し直して link を積む（super で C に入る毎回の書き込み、railsbench の SafeBuffer → String が通る）ので保留。（trials/2026-11-21-koruby-todo-small/fx/w2.rb、Track A 09/29〜）
+- [P2][S] **同じ行に raise が 2 つあるときの error_highlight の下線**: (2026-11-20) **同じ行に `raise` が 2 つあるとき、full_message / 捕まえない例外の表示の下線（error_highlight）が 1 つ目の `raise` に付く**
   （`begin; raise "inner"; rescue; raise TypeError, "outer"; end` で CRuby は 2 つ目の `raise TypeError, "outer"` の引数の下、koruby は 1 つ目の `"inner"` の下）。
   位置を行だけで引いているためと見るが未確認。trials/2026-11-20-koruby-unmerged-branches（8/31 の backtrace の枝の意図を確かめた試験 bt_intent.rb の唯一の差）。（Track A 09/29〜）
 
@@ -349,24 +360,24 @@
 > （共有ランタイム、既定 NULL）が TracePoint の文の記録（いま走っているユーザコードの文とそのフレーム）から位置を取り、
 > 弱い表 alloc_tab（GC の移動に追従）に入れる。無効時の速い経路は不変。
 
-- **C メソッドの中から呼ぶメソッドの c_call が出ない**: `Array(nil)` の中の `nil.to_a`、`1 == :b` の中の `Symbol#==` のように、C メソッドの中から呼ぶメソッドの c_call が出ない。（10/25、power_assert）
-- **eval の中で作った Proc の #binding に、その eval で初めて代入した局所変数が出ない**: eval(str) の中で作った Proc の #binding に、その eval の中で初めて代入した局所変数が出ない（外の binding の変数は出る）。（10/25、power_assert）
-- **c_like のメソッド: Enumerator の fiber の中の c_call :each が出ない**: CRuby で C の method を prelude の Ruby で書いたもの（c_like。Enumerator#next など）の c_call / c_return は 10/28 から
+- [P2][M][推定] **C メソッドの中から呼ぶメソッドの c_call が出ない**: `Array(nil)` の中の `nil.to_a`、`1 == :b` の中の `Symbol#==` のように、C メソッドの中から呼ぶメソッドの c_call が出ない。（10/25、power_assert）
+- [P2][M][推定] **eval の中で作った Proc の #binding に、その eval で初めて代入した局所変数が出ない**: eval(str) の中で作った Proc の #binding に、その eval の中で初めて代入した局所変数が出ない（外の binding の変数は出る）。（10/25、power_assert）
+- [P2][M][推定] **c_like のメソッド: Enumerator の fiber の中の c_call :each が出ない**: CRuby で C の method を prelude の Ruby で書いたもの（c_like。Enumerator#next など）の c_call / c_return は 10/28 から
   korb_dispatch_method の ISEQ の枝で出す（:c_call を追う間は KORB_TRACE_C_KIND_P が c_like をキャッシュから外す）。CRuby が
   Enumerator の fiber の中で出す `c_call :each`（path が空）はまだ出ない。（10/25、power_assert）
-- **binding.eval の中の例外の backtrace**: `b = binding`（1 行目）… `b.eval("raise")`（3 行目）の backtrace が、CRuby は「(eval at f:3):1」と 'Binding#eval' の 3 段、koruby は「(eval at f:1):1」と 'Kernel#eval'（11/22 までは 'Kernel.eval'）の 4 段。koruby の Binding#eval は prelude の Ruby（__keval = Kernel#eval を自分を受け手に呼ぶ）で、その段と、eval の場所が binding を取った行になる。（11/22）
-- **String.new / Class.new の c_call と owner**: CRuby の String.new / Class.new は特異クラスの C のメソッド（owner #<Class:String> / #<Class:Class>）で、c_call :new と中の c_call :initialize が出る。koruby は汎用の Class#new（owner Class）で、TracePoint の c_call / c_return が 1 つも出ない（Object.new と利用者のクラスの .new は出る）。（11/23）
-- **rbs の読み込みの :call の回数が CRuby と違うメソッドがある**: rbs の読み込みを :call で数えると、CRuby と回数の違うメソッドがある（TypeParam#unchecked? CRuby 612 / koruby 591、
+- [P2][S] **binding.eval の中の例外の backtrace**: `b = binding`（1 行目）… `b.eval("raise")`（3 行目）の backtrace が、CRuby は「(eval at f:3):1」と 'Binding#eval' の 3 段、koruby は「(eval at f:1):1」と 'Kernel#eval'（11/22 までは 'Kernel.eval'）の 4 段。koruby の Binding#eval は prelude の Ruby（__keval = Kernel#eval を自分を受け手に呼ぶ）で、その段と、eval の場所が binding を取った行になる。（11/22）
+- [P2][S] **String.new / Class.new の c_call と owner**: CRuby の String.new / Class.new は特異クラスの C のメソッド（owner #<Class:String> / #<Class:Class>）で、c_call :new と中の c_call :initialize が出る。koruby は汎用の Class#new（owner Class）で、TracePoint の c_call / c_return が 1 つも出ない（Object.new と利用者のクラスの .new は出る）。（11/23）
+- [P2][M] **rbs の読み込みの :call の回数が CRuby と違うメソッドがある**: rbs の読み込みを :call で数えると、CRuby と回数の違うメソッドがある（TypeParam#unchecked? CRuby 612 / koruby 591、
   Namespace#absolute? 35468 / 35349）。koruby の数は毎回同じだが、hook の割り当てを減らすと 602 / 35411 に動く。原因は未調査（10/28）。（10/25、power_assert）
-- **RubyVM::InstructionSequence#to_a に命令列が無い**: koruby の ISeq は構文検査と #eval だけ。to_a の命令列には、Method / Proc の ISeq に限って、本体の静的な Regexp リテラルを
+- [P2][L][推定] **RubyVM::InstructionSequence#to_a に命令列が無い**: koruby の ISeq は構文検査と #eval だけ。to_a の命令列には、Method / Proc の ISeq に限って、本体の静的な Regexp リテラルを
   `[:putobject, re]` として入れる（2026-10-26、net-imap の test_regexps の 45 本）。syntax_tree の Index の ISeqBackend は
   defineclass などの命令を辿るので、index_test の 22 本は空のまま。YARV の命令列は作らない方針。（10/25）
-- **env の無いトップレベルの binding で eval したブロックの binding に外の変数が出ない**: eval の文字列の中で作った lambda の binding に、その文字列の局所変数は 10/27 から出る（identity に vm->eval_locals の番号）。
+- [P2][S] **env の無いトップレベルの binding で eval したブロックの binding に外の変数が出ない**: eval の文字列の中で作った lambda の binding に、その文字列の局所変数は 10/27 から出る（identity に vm->eval_locals の番号）。
   残り: env の無いトップレベルの binding で eval したとき、その中のブロックの binding に外のトップレベルの変数が出ない
   （`eval("items = [1]\n->() { items }", binding).binding.local_variables` が CRuby は [:items, :b, :l, …]、koruby は [:items]。
   env の無い binding の名前は eval のフレームの自前の局所変数として写すので、外の段へ鎖が続かない）。（w19 / w20 10/27）
-- **Kernel#raise の中の c_call**: C のメソッドが投げた例外の :raise の method_id・行と、捕まえられずに終わる C の例外の :raise は 11/23 に直した（done.md）。残り: Kernel#raise の中の c_call :exception / :initialize / :backtrace が出ない。（w19 / w20 10/27）
-- **test_settracefunc がシードによってファイルごと止まる**: 11/24 も同じ（868587dd18 の test で、seed 60321 / 1 は HEAD 3544da103・dev とも 240 秒で打ち切り。別の seed で 1 回は最後まで: 103 tests, 30F 5E。一度「TracePoint の表の更新で直った」と書いたのは seed の違いで撤回）。11/22 にも確かめた（master c556436f3 と dev の両方で、--seed=1〜3 は 120 秒で 8〜9 行のまま止まり、--seed=4 は test_target_different_bmethod_same_iseq の失敗が runner の外へ漏れて終わる）。 `tool/test/runner.rb test/ruby/test_settracefunc.rb --seed=N` で、N=1, 2, 4, 63517 は途中で AssertionFailedError（[Bug #18031] のテストの
+- [P2][M][推定] **Kernel#raise の中の c_call**: C のメソッドが投げた例外の :raise の method_id・行と、捕まえられずに終わる C の例外の :raise は 11/23 に直した（done.md）。残り: Kernel#raise の中の c_call :exception / :initialize / :backtrace が出ない。（w19 / w20 10/27）
+- [P2][L][推定] **test_settracefunc がシードによってファイルごと止まる**: 11/24 も同じ（868587dd18 の test で、seed 60321 / 1 は HEAD 3544da103・dev とも 240 秒で打ち切り。別の seed で 1 回は最後まで: 103 tests, 30F 5E。一度「TracePoint の表の更新で直った」と書いたのは seed の違いで撤回）。11/22 にも確かめた（master c556436f3 と dev の両方で、--seed=1〜3 は 120 秒で 8〜9 行のまま止まり、--seed=4 は test_target_different_bmethod_same_iseq の失敗が runner の外へ漏れて終わる）。 `tool/test/runner.rb test/ruby/test_settracefunc.rb --seed=N` で、N=1, 2, 4, 63517 は途中で AssertionFailedError（[Bug #18031] のテストの
   `<[:tp2, :tp1]> expected but was <[]>`）が run_test の外に抜けて止まる。N=3 は最後まで走る（39 failures）。整理前の 3f1da1d1 でも同じ。
   test/ruby の一括では、通るシードに当たったときだけ数が出る（38 / 39 の差もシード次第）。（10/24）
   - 10/28: test_settracefunc を流すと test_thread_trace の AssertionFailedError が runner の rescue を抜けてファイルごと止まることがある
@@ -376,12 +387,12 @@
     `-n "/#(test_remove_in_trace|test_define_method_on_exception)$/" --seed=1` の 2 本で再現し、CPU 100% で traced な C 呼び出し
     （korb_dispatch_cfunc_traced → korb_trace_rb_core_p）を回り続ける。test_remove_in_trace は hook の中で set_trace_func(nil) を
     呼ぶ。単体のスクリプトに切り出すと再現しない。（w19 / w20 10/27）
-- **外の変数を読まない proc の binding が cref を持たない**: メソッドの中の、外の変数を読まない proc の binding は cref を持たない（定義元の手がかりが proc に残らない）。（10/16）
-- **有効化した時点で走っているフレームの残りの兄弟に効かない**: 有効化した時点で走っているフレームの、同じ node_seq の残りの兄弟には効かない（ASTro は子の dispatcher を親の
+- [P2][M][推定] **外の変数を読まない proc の binding が cref を持たない**: メソッドの中の、外の変数を読まない proc の binding は cref を持たない（定義元の手がかりが proc に残らない）。（10/16）
+- [P2][M][推定] **有効化した時点で走っているフレームの残りの兄弟に効かない**: 有効化した時点で走っているフレームの、同じ node_seq の残りの兄弟には効かない（ASTro は子の dispatcher を親の
   dispatch 開始時に読む）。後から dispatch される文（begin の中、呼んだメソッド）には効く。AOT では走っているフレームの
   融合 SD 全体が対象外。（10/16）
-- **:a_call / :a_return、:fiber_switch、#instruction_sequence ほか**: :a_call / :a_return、:fiber_switch、:call の parameters（instance_method から取る近似）、TracePoint#instruction_sequence。（10/16）
-- **外側の変数を読まないブロックの Proc#binding に引数・局所変数が無い**: `def t(a) = -> {}; eval("a", t(1).binding)` が NameError。cap_depth == 0 のブロックは身元だけの env
+- [P2][M][推定] **:a_call / :a_return、:fiber_switch、#instruction_sequence ほか**: :a_call / :a_return、:fiber_switch、:call の parameters（instance_method から取る近似）、TracePoint#instruction_sequence。（10/16）
+- [P2][L] **外側の変数を読まないブロックの Proc#binding に引数・局所変数が無い**: `def t(a) = -> {}; eval("a", t(1).binding)` が NameError。cap_depth == 0 のブロックは身元だけの env
   （n = 0）を作り、フレームを escape させない（return 時の局所変数の写しを省く高速化）。Proc#binding のために
   常に写すと proc を作るメソッドの return がすべて遅くなる。rubyspec core/proc/binding_spec 1 例。
   2026-10-16 に実装して測った: 非捕捉ブロックの Proc 生成 1 回 +約 270 命令（+22%）で却下（~/ruby/src/ideas/rejected/koruby-proc-binding-nocapture.md）。（10/16）
@@ -392,39 +403,39 @@
     フレームが呼び出し連鎖上に生きている間は Kernel#binding と同じ経路で見えるが、フレームが返った後は
     見えない (`def m(a) = -> {}; eval("a", m(1).binding)` が NameError、CRuby は 1)。Proc 生成時に実 env を
     作れば直るが、その Proc を作るフレームの return に close のコピーが乗る。rubyspec core/proc/binding_spec 1 例。（drop-in 09/26）
-- **trace_object_allocations: 位置が文の粒度、prelude の組み込みの中の割り当て**: 位置は文の粒度（同じ文の中の別の行の割り当ても文の行）。prelude で書いた組み込みメソッドの中の割り当ては
+- [P2][M][推定] **trace_object_allocations: 位置が文の粒度、prelude の組み込みの中の割り当て**: 位置は文の粒度（同じ文の中の別の行の割り当ても文の行）。prelude で書いた組み込みメソッドの中の割り当ては
   呼んだユーザの文とメソッドに付く（CRuby は C メソッドに付く）。（10/16）
-- **trace_object_allocations: 開始時点で走っているフレームの残り**: 記録の開始時点で走っているフレームの残り（AOT では融合 SD 全体）は記録されない（TracePoint と同じ制限）。（10/16）
-- **trace_object_allocations: 記録中は GC の閾値が適応しない**: 記録中は GC の閾値が適応せず、realloc の in-place も使われない（stress の副作用、記録中だけ）。copy GC 以外は未対応。（10/16）
-- **`for x in obj` の each に渡るブロックの Proc#source_range / #syntax_tree**: for は obj.each にブロックを渡して回す（korb_for_each）。範囲も 10/21 から、両端が Integer なら配列を作らずに数え、
+- [P2][M][推定] **trace_object_allocations: 開始時点で走っているフレームの残り**: 記録の開始時点で走っているフレームの残り（AOT では融合 SD 全体）は記録されない（TracePoint と同じ制限）。（10/16）
+- [P2][M][推定] **trace_object_allocations: 記録中は GC の閾値が適応しない**: 記録中は GC の閾値が適応せず、realloc の in-place も使われない（stress の副作用、記録中だけ）。copy GC 以外は未対応。（10/16）
+- [P2][M][推定] **`for x in obj` の each に渡るブロックの Proc#source_range / #syntax_tree**: for は obj.each にブロックを渡して回す（korb_for_each）。範囲も 10/21 から、両端が Integer なら配列を作らずに数え、
   それ以外（endless・Float・String）は each で回す（前は to_a で、`for i in 1..` が止まらなかった）。残りは each に渡る
   ブロックの Proc#source_range / #syntax_tree（ForNode）が prelude を指すこと（rubyspec 2 例）。（10/15）
-- **Thread::Backtrace::Location#source_range**: **Thread::Backtrace::Location#source_range**（Ruby 4.1、`Ruby::SourceRange`）: 呼び出し位置の
+- [P2][L] **Thread::Backtrace::Location#source_range**: **Thread::Backtrace::Location#source_range**（Ruby 4.1、`Ruby::SourceRange`）: 呼び出し位置の
   桁範囲が要る。koruby のフレームは行番号しか持たない（core/thread/backtrace/location/source_range_spec
   113 例が全部 NoMethodError）。Proc/Method#syntax_tree も同系統。（drop-in 09/26）
-- **define_method のメソッドから super で入った define_method で :call / :return が出ない**: (2026-11-12) **TracePoint の :call / :return が、define_method のメソッドから `super` で入った define_method のメソッドでは出ない**:
+- [P2][S] **define_method のメソッドから super で入った define_method で :call / :return が出ない**: (2026-11-12) **TracePoint の :call / :return が、define_method のメソッドから `super` で入った define_method のメソッドでは出ない**:
   `class DA; define_method(:d1) { |a| a }; end; class DB < DA; define_method(:d1) { |a| super(a) * 10 }; end` を TracePoint(:call, :return) の下で
   `DB.new.d1(2)` すると CRuby は [:call, :d1] を 2 回、koruby は 1 回（trials/2026-11-07-koruby-pgo src/f30_fx.rb の初版、F30 の前の binary でも同じ）。（Track A 09/29〜）
 
 ## Ripper・prism
 
-- **params のある def の on_params / on_bodystmt の位置**: syntax_tree の node_test の 2 本は 10/27 に直した（括弧の無い def の空の params、rescue の連鎖の位置）。params のある def の
+- [P2][M][推定] **params のある def の on_params / on_bodystmt の位置**: syntax_tree の node_test の 2 本は 10/27 に直した（括弧の無い def の空の params、rescue の連鎖の位置）。params のある def の
   on_params（`def m(a)` の CRuby は `)` の前の 1:7、`def m a` は改行の後の 1:8）と on_bodystmt の位置はまだ違う。（10/25）
-- **入力の終わりの構文エラーでの Ripper のイベント**: 2026-10-26 から、入力の終わりで止まる誤りでは回復した木を先に辿り、閉じていないノード（閉じの token が無いか長さ 0）の class / def /
+- [P2][M][推定] **入力の終わりの構文エラーでの Ripper のイベント**: 2026-10-26 から、入力の終わりで止まる誤りでは回復した木を先に辿り、閉じていないノード（閉じの token が無いか長さ 0）の class / def /
   if / 配列などのイベントと、prism が補った `end` の kw を出さずに、最後に parse_error を出す（actionview の dependency tracker、
   syntax_tree の parser_test）。ブロックは本体を読んでいれば出す。（10/26）
   - 回復の還元: CRuby（bison）は ERR の後にも回復の還元（stmts_new / stmts_add / bodystmt / program など）を出すが、koruby は出さない。
     イベントの並びは source 順ではなく翻訳器の順（入力途中の誤りの回復と同じ）。（10/26）
   - 入力の終わり: 入力の終わりでの構文エラー: CRuby はそれまでに閉じた def などの event を出す（koruby は何も出さない）。（10/23）
-- **rspec-given の natural_assertion_spec（Ripper の回復）**: rspec-given（w19）の natural_assertion_spec の 1 例（CRuby だけ失敗）も同じ根: 複数行の Then ブロックの先頭 2 行
+- [P2][S] **rspec-given の natural_assertion_spec（Ripper の回復）**: rspec-given（w19）の natural_assertion_spec の 1 例（CRuby だけ失敗）も同じ根: 複数行の Then ブロックの先頭 2 行
   （`FauxThen {` と `ary = nil`、まだ閉じていない）を CRuby の Ripper は [:program, [:stmts_add, [:stmts_new], nil]] に回復するので
   行の取り出しがそこで止まり "Unexpected code" になる。koruby は nil を返して閉じ括弧まで読み、例が通る（1 行だけなら両方 nil、10/28）。（w19 / w20 10/27）
-- **rspec-given の line_extractor_spec（for の誤りの回復）**: rspec-given（w19）の line_extractor_spec: `Ripper::SexpBuilder.new("  for all good men\n").parse` が CRuby は
+- [P2][S] **rspec-given の line_extractor_spec（for の誤りの回復）**: rspec-given（w19）の line_extractor_spec: `Ripper::SexpBuilder.new("  for all good men\n").parse` が CRuby は
   [:program, [:stmts_add, [:stmts_new], nil]]（for の `in` が無いエラーをその場で出して回復）、koruby は nil（prism の
   エラーのうち入力の終わりの "unexpected end-of-input" を選ぶので EOF 扱いになり、on_program まで黙る）。CRuby のエラーは
   次のトークンで "unexpected local variable or method, expecting 'do' or '{' or '('"。残りの 3 本（CRuby が落とし koruby が通る）は
   CRuby の parse.y の振る舞い。（w19 / w20 10/27）
-- **Ripper のイベントの順序と lineno / column、構文エラーの文言**: Ripper のイベントの順序と lineno / column（sord・annotaterb: parser event の column は CRuby では先読みしたトークンの位置。`require 'x'` の on_command が CRuby 1:23 / koruby 1:22）、構文エラーの "expecting ..." の文言（rspec-given。yard-junk の閉じ括弧は 10/27 に直した）。（w19 / w20 10/27）
+- [P2][L][推定] **Ripper のイベントの順序と lineno / column、構文エラーの文言**: Ripper のイベントの順序と lineno / column（sord・annotaterb: parser event の column は CRuby では先読みしたトークンの位置。`require 'x'` の on_command が CRuby 1:23 / koruby 1:22）、構文エラーの "expecting ..." の文言（rspec-given。yard-junk の閉じ括弧は 10/27 に直した）。（w19 / w20 10/27）
   - 試して採らなかった版、10/27: Ripper の位置: parser event を一律に「ノードの次のトークンの終わり」に置く版を試した（10/27、~/ruby/var/kz/pending/
     rejected_g1027p_ripper_lookahead.py）。sord の `-1` の unary は合うが、`end` / `)` で閉じるノード（CRuby は先読みせずに還元）と、
     bounds がもうトークンを指しているもの（do ブロックの呼び出し）で行き過ぎ、annotaterb の 3 ファイルが崩れたので採らない。（w19 / w20 10/27）
@@ -435,12 +446,12 @@
     done.md）。残り: 一般の先読み 1 個ぶんの遅れ（`x = 1` の var_field が `=` の後、vcall が次のトークンの後、`def x()` の
     params が rparen の後、`A::C ||= 2` の const_path_field が値の後）、stmts_new が先頭で出る、補間で始まる `:"#{x}"` の
     string_content が embexpr_beg の前。stdlib 60 ファイルの (event, lineno) 一致は 83,963 / 89,686。（10/20）
-- **CRuby の LALR の先読みで決まるイベントの順**: CRuby の LALR の先読みで決まる順がまだ違う: 多重代入の `,`（CRuby は mlhs_new より前）、`"a": v` の dyna_symbol
+- [P2][M][推定] **CRuby の LALR の先読みで決まるイベントの順**: CRuby の LALR の先読みで決まる順がまだ違う: 多重代入の `,`（CRuby は mlhs_new より前）、`"a": v` の dyna_symbol
   （CRuby は値の後まで遅らせる）、引数の args_new、stmts_new の位置。syntax_tree の formatting の残り 1（`not ()`）と
   node_test 2（コメントの位置・rescue の終わり）、parser_test 1（`foo do 1` で CRuby は誤り回復で on_do_block を先に出す）。（10/23）
-- **構文エラーの "expecting" の文言**: 構文エラーの "expecting" は主な形だけ写している: `a = )` / `1 = 2` の expecting end-of-input の有無、`def f` /
+- [P2][M][推定] **構文エラーの "expecting" の文言**: 構文エラーの "expecting" は主な形だけ写している: `a = )` / `1 = 2` の expecting end-of-input の有無、`def f` /
   `if x` の "expecting '\n' or ';'" 系は違う。（10/23）
-- **Ripper の翻訳器の忠実度（syntax_tree ほか）**: **Ripper の翻訳器の忠実度**（prism 1.4 同梱の Prism::Translation::Ripper）: サブクラスのイベント・既定の _dispatch は 2026-09-28 に対応。
+- [P2][L] **Ripper の翻訳器の忠実度（syntax_tree ほか）**: **Ripper の翻訳器の忠実度**（prism 1.4 同梱の Prism::Translation::Ripper）: サブクラスのイベント・既定の _dispatch は 2026-09-28 に対応。
   残り: syntax_tree は本物の ripper の scanner イベント列（on_symbeg 等が parser イベントの前に来る）に依存し、翻訳器は出さない（19 ファイル、
   prism 1.9 の翻訳器でも同じ）。rufo は squiggly heredoc の dedent と `__END__` の sexp / lex の差（11 例）と、構文エラーの文言
   （prism の文言、CRuby は parse.y の "syntax error, unexpected end-of-input"）。（w14 09/28）
@@ -449,34 +460,36 @@
 
 ## C 拡張（kompat、Track A）
 
-- **Rust の C 拡張（rb-sys / magnus）が作れない**: commonmarker 2.10 の rb-sys が bindgen で `struct RString` / `RArray` / `RData`
+- [P1][L][推定] **pin は gc_copy だけ**: pin は gc_copy だけ（`aro_gc_alloc_byte_pinned_raw`）。他の moving backend では RSTRING_PTR が NotImplementedError。
+  large object の登録がソート配列への挿入（O(n)）なので、pin が数万を超えると遅くなる見込み（未計測）。（Track A 09/29〜）
+- [P2][L] **Rust の C 拡張（rb-sys / magnus）が作れない**: commonmarker 2.10 の rb-sys が bindgen で `struct RString` / `RArray` / `RData`
   / `rb_io_internal_buffer` の中身を要求する（koruby の VALUE はハンドルなので構造体を出していない）。Redmine の既定の書式
   CommonMark はこれ。trial は Gemfile で `require: false` にして textile にした（CRuby 側も同じ設定で比べた）。（Redmine 10/29、trials/2026-10-29-koruby-redmine）
-- **strscan / io-console の gem 版が kompat で作れない**: strscan 3.1.8 の gem 版が kompat で作れない（`struct re_registers`・`onig_region_*`・`rb_reg_region_copy` = Onigmo の内部）。
+- [P2][M] **strscan / io-console の gem 版が kompat で作れない**: strscan 3.1.8 の gem 版が kompat で作れない（`struct re_registers`・`onig_region_*`・`rb_reg_region_copy` = Onigmo の内部）。
   Redmine では koruby 自前の strscan が使われるので止まらない。io-console 0.9.5 の gem 版も extconf が通らない（未調査）。（Redmine 10/29、trials/2026-10-29-koruby-redmine）
-- **C 拡張の TracePoint API（rb_tracepoint_new ほか）が無い**: ruby-coverage（covered gem の下回り）の Ruby_Coverage.so が kompat でビルドできない（tracer.c が rb_tracepoint_* と
+- [P2][M][推定] **C 拡張の TracePoint API（rb_tracepoint_new ほか）が無い**: ruby-coverage（covered gem の下回り）の Ruby_Coverage.so が kompat でビルドできない（tracer.c が rb_tracepoint_* と
   rb_add_event_hook_with_data を使う）。multipart-post の spec_helper が `require "covered/rspec"` するので、harness は両 ruby とも
   w14shims の空の代役を読む（2026-10-26）。（10/26）
   - 足すなら: kompat に足すなら、builtins/tracepoint.c の event を C の hook にも配る形になる。（10/26）
-- **debug gem の debug.so が作れない（設計上の対象外）**: debug gem（CRuby 同梱、1.11.1）の debug.so を koruby 用（kompat）に build できない: rb_debug_inspector_*（open・
+- [P2][L] **debug gem の debug.so が作れない（設計上の対象外）**: debug gem（CRuby 同梱、1.11.1）の debug.so を koruby 用（kompat）に build できない: rb_debug_inspector_*（open・
   backtrace_locations・frame_{self,binding,class,iseq}_get）と rb_make_backtrace が無く、iseq_collector.c は RBASIC と T_IMEMO で
   iseq を集める（10/28、~/ruby/var/kz/kompat_build/debug-1.11.1）。irb（w14）の test_debugger_integration 27 本と test_history の
   4 本が koruby だけ落ちるのはこれ（10/28 に run_w14.sh が CRuby の gems dir を古い ABI 名 4.1.0+4 で探していたのを直して、
   同梱の debug が見えるようになって出た）。debug gem は Ruby の側でも RubyVM::InstructionSequence を前提にする（breakpoint.rb・
   source_repository.rb、:script_compiled の tp.instruction_sequence）ので、debug.so を作っても動かない。設計上の対象外。（w19 / w20 10/27）
-- **client_side_validations（regexp_property_values）・rails_best_practices**: client_side_validations（w20）: regexp_property_values の C 拡張が koruby に無く、Ruby の代替が range_compressor gem を
+- [P2][M][推定] **client_side_validations（regexp_property_values）・rails_best_practices**: client_side_validations（w20）: regexp_property_values の C 拡張が koruby に無く、Ruby の代替が range_compressor gem を
   require して LoadError（harness）。rails_best_practices（w20）の route_prepare の 2 件は、構文の誤った routes.rb を Ripper に
   渡すときの部分木（Ripper の穴）。（w19 / w20 10/27）
-- **C 拡張から見た型（Date / StringIO が T_OBJECT）**: C 拡張から見た型: CRuby で T_DATA の Date / StringIO などが、koruby では T_OBJECT（BigDecimal と Time / Encoding だけ T_DATA に合わせた）。（gem 10/26）
-- **テスト用 C 拡張 -test-/string の半分が作れない**: capacity.c cstr.c fstring.c normalize.c は CRuby の内部ヘッダ（internal.h / internal/string.h / internal/file.h）、
+- [P2][S] **C 拡張から見た型（Date / StringIO が T_OBJECT）**: C 拡張から見た型: CRuby で T_DATA の Date / StringIO などが、koruby では T_OBJECT（BigDecimal と Time / Encoding だけ T_DATA に合わせた）。（gem 10/26）
+- [P2][M][推定] **テスト用 C 拡張 -test-/string の半分が作れない**: capacity.c cstr.c fstring.c normalize.c は CRuby の内部ヘッダ（internal.h / internal/string.h / internal/file.h）、
   rb_str_dup.c は RString の内部（RSTRING_NOEMBED・RUBY_ELTS_SHARED）を使うので Track A では組めない。test_string の
   capacity / cstr_term 系 4 件はこちら。公開 API で足りないのは NUM2LEN / rb_len_t（ellipsize・modify・new・set_len）、
   rb_str_ellipsize、rb_define_dummy_encoding、rb_str_conv_enc_opts、ruby_qsort で、使うのは test/-ext- のテストだけ
   （実際の gem で見たことはない）。（10/20）
-- **未対応 API（rb_define_variable・エンコーディング・IO）**: 未対応 API: `rb_define_variable`、エンコーディング API（`rb_enc_*`・`ruby/encoding.h` は空）、IO API（`ruby/io.h` は空）。
+- [P2][M][推定] **未対応 API（rb_define_variable・エンコーディング・IO）**: 未対応 API: `rb_define_variable`、エンコーディング API（`rb_enc_*`・`ruby/encoding.h` は空）、IO API（`ruby/io.h` は空）。
   ext/openssl は動く（CRuby の test/openssl 35 本が CRuby と同じ要約）。IO の rb_io_t は fd と表だけの最小版、
   エンコーディングは UTF-8 / US-ASCII / BINARY の 3 つだけを rb_encoding として渡している。（Track A 09/29〜）
-- **gem の拡張で足りない API（2026-09-29）**: gem の拡張で足りない API（2026-09-29、gem install で拡張抜きになったもの）:
+- [P2][L] **gem の拡張で足りない API（2026-09-29）**: gem の拡張で足りない API（2026-09-29、gem install で拡張抜きになったもの）:
   strscan: Onigmo の構造体（`RREGEXP_PTR`・`onig_search`・`onig_region_*`）/
   stringio: `rb_io_enc_t`・`rb_io_extract_modeenc`・`FMODE_*`・`RBASIC`・`FL_USER*`・`rb_io_puts/print/printf`・`rb_rs` ほか /
   io-console: `rb_io_t` の `pathv`・`rb_io_gets/getbyte/write/close`・`rb_stdin/stderr`・`rb_default_rs`・`RB_WAITFD_IN` ほか。
@@ -487,20 +500,17 @@
   `FilePathValue`・`rb_syserr_new_str`（10/29: DLEXT・rb_syserr_new_str・rb_syserr_fail_str を足し bootsnap 1.26 がビルドされる）/ ffi: `rb_thread_create` / zlib: `rb_econv_*`・`rb_mutex_*`・rb_io_* / strptime:
   `OBJ_INIT_COPY`・`rb_time_nano_new` / unf_ext: C++（未調査）。**RARRAY_PTR は要素へのポインタを返す**: 拡張側の VALUE は
   ハンドルなので、要素のハンドル配列を作って pin する読み取り専用の写しが要る（書き込みを反映するかは設計が要る）。（Track A 09/29〜）
-- **date の C 拡張（KNOWN_BAD を外せるか）**: date の C 拡張: MatchData の写しは 2026-11-21 に入れた（done.md）。gem install が date の拡張を入れない設定（operating_system.rb の KNOWN_BAD）を
+- [P2][M][推定] **date の C 拡張（KNOWN_BAD を外せるか）**: date の C 拡張: MatchData の写しは 2026-11-21 に入れた（done.md）。gem install が date の拡張を入れない設定（operating_system.rb の KNOWN_BAD）を
   外せるかは未確認（Date._parse の subx が照合範囲を空白で上書きしてから捕獲を読む）。（Track A 09/29〜）
-- **pin は gc_copy だけ**: pin は gc_copy だけ（`aro_gc_alloc_byte_pinned_raw`）。他の moving backend では RSTRING_PTR が NotImplementedError。
-  large object の登録がソート配列への挿入（O(n)）なので、pin が数万を超えると遅くなる見込み（未計測）。（Track A 09/29〜）
-- **代替の lib/digest*.rb・lib/openssl.rb は予備**: 代替の lib/digest*.rb・lib/openssl.rb は、拡張を組めない root（CRUBY_SRC 無し・wasm）用の予備。（Track A 09/29〜）
+- [P3][M][推定] **代替の lib/digest*.rb・lib/openssl.rb は予備**: 代替の lib/digest*.rb・lib/openssl.rb は、拡張を組めない root（CRUBY_SRC 無し・wasm）用の予備。（Track A 09/29〜）
 
 ## スレッド・Fiber・シグナル・IO・プロセス
 
-- **Fiber scheduler の hook が足りず、t/hand/fiber_scheduler_io_1123f.rb が素で hang する**（gate 前半で 120 s の TIMEOUT、KNOWN_TIMEOUT 行き）: 2026-11-27 に dev の koruby で単体を調べた。最初の「pipe」の節から CRuby と違い、`IO#wait_readable(0.01)` が scheduler の `io_wait`（timeout 付き）を呼ばない。次の `IO.select`（Fiber.schedule の中）は scheduler の `io_select` hook を呼ばず止まる（CRuby は `[:io_select, [1, nil, nil, 0.01]]` を記録して返る）。以降の節（io_close・fiber_interrupt・process_wait・address_resolve・timeout_after）は手前で止まるため未確認。Fiber scheduler は「無い時の fast path を遅くしない」対象で、hook の作り込みは優先しない（user 11/24）。
-- **blop engine の既定と、io_uring の READ / WRITE**: epoll / io_uring の engine は 2026-11-22 に入った（`make BLOP=epoll|uring`、既定は poll）。待つ fd が少ないと poll が速く、多いと epoll / uring が桁違いに速い（trials/2026-11-22-koruby-blop-engines）。残り: 既定をどれにするか（fd の数で切り替える案も）、実行時の probe（uring → epoll → poll）、io_uring の WRITE（READ は 11/22 に入れたが sp4 で速くならなかった。trials の README の r3）。（11/22）
-- **CET のシャドウスタックが有効なら Fiber も ucontext**: CET のシャドウスタックが有効な環境では Fiber も ucontext に戻る（arch_prctl ARCH_SHSTK_STATUS を見る）。（11/20）
-- **RUBY_THREAD_VM_STACK_SIZE を読まない**: test_thread test_vm_machine_stack_size: RUBY_THREAD_VM_STACK_SIZE を読まないので、0 / 既定 / 10 MB で再帰の深さが同じ
+- [P2][S] **Fiber scheduler の hook が足りず、t/hand/fiber_scheduler_io_1123f.rb が素で hang する**（gate 前半で 120 s の TIMEOUT、KNOWN_TIMEOUT 行き）: 2026-11-27 に dev の koruby で単体を調べた。最初の「pipe」の節から CRuby と違い、`IO#wait_readable(0.01)` が scheduler の `io_wait`（timeout 付き）を呼ばない。次の `IO.select`（Fiber.schedule の中）は scheduler の `io_select` hook を呼ばず止まる（CRuby は `[:io_select, [1, nil, nil, 0.01]]` を記録して返る）。以降の節（io_close・fiber_interrupt・process_wait・address_resolve・timeout_after）は手前で止まるため未確認。Fiber scheduler は「無い時の fast path を遅くしない」対象で、hook の作り込みは優先しない（user 11/24）。
+- [P2][M][推定] **CET のシャドウスタックが有効なら Fiber も ucontext**: CET のシャドウスタックが有効な環境では Fiber も ucontext に戻る（arch_prctl ARCH_SHSTK_STATUS を見る）。（11/20）
+- [P2][M][推定] **RUBY_THREAD_VM_STACK_SIZE を読まない**: test_thread test_vm_machine_stack_size: RUBY_THREAD_VM_STACK_SIZE を読まないので、0 / 既定 / 10 MB で再帰の深さが同じ
   （14309〜14312）。通るかは環境変数の長さで決まる運（058c4f70 は通り、5fe6a82b は落ちた）。10/28。（10/25、power_assert）
-- **rb_thread_call_without_gvl の後で、nio4r / httpi / savon / statsd を流し直していない**: 11/22 にコードを見ると、kcx_nogvl_call はもう別の pthread で関数を走らせ、終わりを pipe で知らせ、VM の側はその pipe を blop で待つ（ほかの green thread は走る。ubf は RUBY_UBF_IO なら SIGVTALRM）。下は、その前（10/25）に書いた症状。nio4r の selector_spec・httpi・savon・statsd-instrument を流し直して、消えたかを確かめる。以前の記述: C 拡張の blocking 呼び出し（nio4r の libev が epoll_wait を
+- [P2][L] **rb_thread_call_without_gvl の後で、nio4r / httpi / savon / statsd を流し直していない**: 11/22 にコードを見ると、kcx_nogvl_call はもう別の pthread で関数を走らせ、終わりを pipe で知らせ、VM の側はその pipe を blop で待つ（ほかの green thread は走る。ubf は RUBY_UBF_IO なら SIGVTALRM）。下は、その前（10/25）に書いた症状。nio4r の selector_spec・httpi・savon・statsd-instrument を流し直して、消えたかを確かめる。以前の記述: C 拡張の blocking 呼び出し（nio4r の libev が epoll_wait を
   without_gvl で呼ぶ）の間、ほかの green thread が止まる。
   さらにスケジューラの timer signal で EINTR になり、早く戻る。nio4r の selector_spec 2 本（別 thread で `select` → `wakeup`）が、
   `[]` ではなく nil を返す。puma の reactor も同じ経路にいる。（10/25）
@@ -509,7 +519,7 @@
     thread が 1 本のときは今のまま直に呼べば費用はかからない。（10/25）
   - httpi・savon・statsd-instrument: C 拡張の rb_thread_call_without_gvl が他の thread を止める（httpi・savon のハング、既知）。statsd-instrument の UDS sink は
     送信のたびに thread が切り替わらず送信バッファが埋まって止まる（sendmsg の後に Thread.pass を入れると CRuby と同じ回数になる）。（w19 / w20 10/27）
-- **statsd-instrument の uds_sink_test が koruby だけ止まる（スレッドの切り替えの時機）**: statsd-instrument（w19）の uds_sink_test が koruby だけ止まる（未解決、2026-10-28）: BatchedUdsSinkTest#test_flush は
+- [P2][M][推定] **statsd-instrument の uds_sink_test が koruby だけ止まる（スレッドの切り替えの時機）**: statsd-instrument（w19）の uds_sink_test が koruby だけ止まる（未解決、2026-10-28）: BatchedUdsSinkTest#test_flush は
   容量 50 の SizedQueue に 100 個入れ、あふれた分を呼び手が同期で sendmsg する。CRuby では最初の同期 sendmsg の途中で
   待っていた dispatcher スレッドが動いて buffer を 1 つの packet にまとめて送る。koruby は切り替えず、SO_SNDBUF 8192
   （実 16384）が 22 個の datagram で埋まって両方のスレッドが止まる。sendmsg の後に Thread.pass を入れると test は
@@ -518,28 +528,28 @@
   socket を push の後に作ると CRuby は socket の生成・connect か直後の sendmsg の途中で切り替わり、どちらになるかは回ごとに
   違う（3 回中 2 回が生成の途中）。GVL を手放す syscall で、起こされたスレッドが GVL を待ち始めていれば渡る、という時機の
   問題に見えるが確かめていない（trials/2026-09-19-gem-dropin/tmp/dbg/sy4.rb・sy5.rb）。（w19 / w20 10/27）
-- **finalizer を走らせる点が GC.start・配送点・終了時だけ**: finalizer は 10/27 から GC の後に走る。走らせる点は GC.start・スレッドの配送点・終了時だけで、割り当てで起きた GC の後に
+- [P2][S] **finalizer を走らせる点が GC.start・配送点・終了時だけ**: finalizer は 10/27 から GC の後に走る。走らせる点は GC.start・スレッドの配送点・終了時だけで、割り当てで起きた GC の後に
   配送点の無いループを回っている間は走らない（CRuby は postponed job で次の割り込み検査の点）。IO の finalizer（GC で回収された
   IO が fd を閉じる）は 11/22 に確かめると入っていた（test_io の test_autoclose_true_closed_by_finalizer の形で EBADF、trials/2026-11-21-koruby-todo-small の ioft.rb）。（w19 / w20 10/27）
-- **subprocess の test_0020（二重所有の fd を GC が閉じる時機）**: subprocess（w20）の test_0020 が koruby だけ "someone closed our self-pipe!"（test_0026 の子の漏れはその巻き添え）。
+- [P2][M][推定] **subprocess の test_0020（二重所有の fd を GC が閉じる時機）**: subprocess（w20）の test_0020 が koruby だけ "someone closed our self-pipe!"（test_0026 の子の漏れはその巻き添え）。
   test_0006 が Tempfile の fd を `:stdout => tmp.fileno` で渡し、lib が `IO.new(fd)` を作るので同じ fd 4 を 2 つの IO が持つ。
   strace（tmp/dbg/kstrace.sh、10/28）: test_0020 の途中の GC で IO.new の方が close(4)、直後の IO.pipe が [3, 4] を取り、
   あとで走る Tempfile の finalizer（Ruby の proc）が close(4) で self-pipe の書き口を閉じる。テストの側の二重所有で、
   当たるかは GC と finalizer の時機による。CRuby は毎 test 後に GC.start を挟んでも当たらない（GC.start が finalizer まで
   走らせるからか、未確認）。test_0006 と test_0020 の 2 本だけで 3 回とも再現する。（w19 / w20 10/27）
-- **reopen(path, autoclose: false) が残す元の fd が test_io の fd 漏れの検査に出る**: test_io の test_reopen_opt で、`reopen(path, autoclose: false)` が残す元の fd をtool/test の fd 漏れの検査が koruby だけ警告する（失敗にはならないが、後続の試験の ObjectSpace 走査を誘発する）。（10/20、11/23 に signalfd の分と分けた）
-- **Thread.handle_interrupt の :on_blocking と IO の書き出しの配送点**: Thread.handle_interrupt の :on_blocking と、IO への書き出しを配送点にすること（test_thread 2 件）。（10/20）
-- **test_io の残り（10/18）**: test_io の残り（10/18、268 件中 3F/5E。うち 2E は CRuby も落ちる -test-/file 拡張）: IO の finalizer が無い（GC で回収された
+- [P2][M][推定] **reopen(path, autoclose: false) が残す元の fd が test_io の fd 漏れの検査に出る**: test_io の test_reopen_opt で、`reopen(path, autoclose: false)` が残す元の fd をtool/test の fd 漏れの検査が koruby だけ警告する（失敗にはならないが、後続の試験の ObjectSpace 走査を誘発する）。（10/20、11/23 に signalfd の分と分けた）
+- [P2][M][推定] **Thread.handle_interrupt の :on_blocking と IO の書き出しの配送点**: Thread.handle_interrupt の :on_blocking と、IO への書き出しを配送点にすること（test_thread 2 件）。（10/20）
+- [P2][M] **test_io の残り（10/18）**: test_io の残り（10/18、268 件中 3F/5E。うち 2E は CRuby も落ちる -test-/file 拡張）: IO の finalizer が無い（GC で回収された
   IO が fd を閉じない、test_autoclose_true_closed_by_finalizer）。`$stdout` が 1 引数の #write しか持たないときの
   "write is outdated" 警告（puts は writev 相当で 2 引数を渡す）。popen "r+" は socketpair 1 本なので、dup した側の
   close_write が元の側の書き込みも止める（CRuby はパイプ 2 本、test_dup）。select の rss（test_select_memory_leak）と
   test_cross_thread_close_stdio の打ち切りは未調査。test_set_stdout は EUC-JP のソースを eval したときの定数名の符号化。（test/ruby 10/17〜）
-- **test_process の残り**: test_process の残り（10/18 夜、164 件中 12F/3E）: GC.stat / ObjectSpace の内部（warmup 系 5 件・rlimit_nofile の
+- [P2][M][推定] **test_process の残り**: test_process の残り（10/18 夜、164 件中 12F/3E）: GC.stat / ObjectSpace の内部（warmup 系 5 件・rlimit_nofile の
   Test::Sanitizers）、Process._fork のフック（popen・raise は after_fork）、duplex な popen IO をリダイレクトに渡したときの
   ArgumentError（socketpair 1 本では見分けられない）、setgroups（CRuby 4.1 のこの build には無い）、initgroups の検査は 11/25 に直した（done.md）、wait_and_sigchild の self-pipe、
   popen_fork_ensure（fork した子の ensure の出力）、argv0_keep_alive。（test/ruby 10/17〜）
-- **ARGF.dup のストリーム共有**: 11/22 に確かめると、`$.` と ARGF.lineno の連動（`$. =`・ARGF.lineno =・別の IO の gets）、$FILENAME、-i の puts / print / ARGF.puts は CRuby と同じ。残り: ARGF.dup の共有（CRuby は dup が次のファイルへ進むと元の ARGF の今のファイルを閉じ、元の gets / rewind が IOError "closed stream"。koruby は元がそのまま読む）。標準入力のスクリプトの shebang 行の -i（test_inplace_bug_17117）も 11/22 には CRuby と同じ。（test/ruby 10/17〜）
-- **IO の m17n・読み出し変換の残り（test_io_m17n）**: test_io_m17n の残り（31F）: "rt" で読んだ途中の binmode（変換済みの先読みを生のバイトに戻せない）、読みの変換での
+- [P2][S] **ARGF.dup のストリーム共有**: 11/22 に確かめると、`$.` と ARGF.lineno の連動（`$. =`・ARGF.lineno =・別の IO の gets）、$FILENAME、-i の puts / print / ARGF.puts は CRuby と同じ。残り: ARGF.dup の共有（CRuby は dup が次のファイルへ進むと元の ARGF の今のファイルを閉じ、元の gets / rewind が IOError "closed stream"。koruby は元がそのまま読む）。標準入力のスクリプトの shebang 行の -i（test_inplace_bug_17117）も 11/22 には CRuby と同じ。（test/ruby 10/17〜）
+- [P2][M] **IO の m17n・読み出し変換の残り（test_io_m17n）**: test_io_m17n の残り（31F）: "rt" で読んだ途中の binmode（変換済みの先読みを生のバイトに戻せない）、読みの変換での
   InvalidByteSequenceError（getc / gets / read の invalid 系）、ISO-2022-JP など状態を持つ変換の行区切り、ungetc の
   変換後の位置、BOM の検査（Unsupported encoding / BOM のエラー）。（test/ruby 10/17〜）
   - IO の m17n（test_io_m17n）: IO の m17n（test_io_m17n 8 件、xml: の書き出しは 10/21 に直した）: binmode の CRLF（読み先の変換は rbuf を埋めるときに
@@ -566,52 +576,48 @@
     - Module: include と prepend を組み合わせた祖先の並び（test_module の include_with_prepend / prepend_after_include）。
     - Enumerator: delete_if などの Enumerator に with_object を付けたとき元のメソッドの意味で動かない（値を先に集めるため）。
     Enumerator::Product の空の要素の size、Chain の each に lambda。（test/ruby 10/17〜）
-- **test_fiber の残り（-test-/fatal）**: 11/22 に test/ruby/test_fiber.rb を koruby で流すと 36 件中 1F: test_fatal_in_fiber（-test-/fatal の試験用拡張が無い）。Fiber の中の fork（test_fork_from_fiber）・`Fiber.new(&Module.method(:nesting))` は CRuby と同じ。プールの上限は 11/22 に入れた（done.md）。（test/ruby 10/17〜）
-- **autoload 中の定数をノードのキャッシュ経由で見る他スレッド**: const_get / const_source_location は読み込み中のスレッド以外には未定義に見せて require で待たせるようにした
+- [P2][S] **test_fiber の残り（-test-/fatal）**: 11/22 に test/ruby/test_fiber.rb を koruby で流すと 36 件中 1F: test_fatal_in_fiber（-test-/fatal の試験用拡張が無い）。Fiber の中の fork（test_fork_from_fiber）・`Fiber.new(&Module.method(:nesting))` は CRuby と同じ。プールの上限は 11/22 に入れた（done.md）。（test/ruby 10/17〜）
+- [P2][M][推定] **autoload 中の定数をノードのキャッシュ経由で見る他スレッド**: const_get / const_source_location は読み込み中のスレッド以外には未定義に見せて require で待たせるようにした
   （vm->ald）。`Foo::Bar` のような定数ノードは探索結果をキャッシュするので、読み込み中のスレッドが先に
   キャッシュを埋めると他スレッドが中身の無いモジュールを掴みうる（rubyspec は const_get だけで確かめる）。（10/16）
-- **Fiber#transfer でルート Fiber へ戻る経路が swapcontext の失敗に頼っている**: **Fiber#transfer でルート Fiber へ戻る経路が swapcontext の失敗に頼っている**: ルートの
+- [P2][M][推定] **Fiber#transfer でルート Fiber へ戻る経路が swapcontext の失敗に頼っている**: **Fiber#transfer でルート Fiber へ戻る経路が swapcontext の失敗に頼っている**: ルートの
   KorbFiberRep は uctx が NULL で、`swapcontext(&here, NULL)` は sigprocmask の段で EFAULT になり
   切り替えずに -1 で戻る — その「戻った」ことで transfer が成立している。入れ子の transfer
   （`Fiber.new { f = Fiber.current; Fiber.new { f.transfer(:x) }.transfer }.resume`）は SEGV / stack
   smashing（core/fiber/current_spec の 1 失敗と同じ）。ルートにも本物の ucontext を持たせるべき。（drop-in 09/26）
-- **CPU を回している最中の外からのシグナルは OS の既定のまま**: **CPU を回している最中の外からのシグナルは OS の既定のまま**（kill）: 未 trap の INT/TERM などを
+- [P2][S] **CPU を回している最中の外からのシグナルは OS の既定のまま**: **CPU を回している最中の外からのシグナルは OS の既定のまま**（kill）: 未 trap の INT/TERM などを
   例外にするのは pump で眠っている間だけ（ea797363 の次）。CRuby は割り込みフラグをバックエッジ・
   呼び出しで見るので、CPU ループでも Interrupt になり ensure / at_exit が走る。koruby で同じことを
   するには、シグナルハンドラから VM に届く書き込み先（プロセス大域）か、ループ側の検査が要る。（drop-in 09/26）
-- **Ractor は green thread の上の最小実装（分離が無い）**: Ractor は green thread の上の最小実装（prelude/ractor.rb）: 分離が無い（Ractor 間で任意のオブジェクトが見える、
+- [P2][L] **Ractor は green thread の上の最小実装（分離が無い）**: Ractor は green thread の上の最小実装（prelude/ractor.rb）: 分離が無い（Ractor 間で任意のオブジェクトが見える、
   Ractor.new のブロックが外側のローカルを参照しても IsolationError にならない）、`shareable_proc(self:)` は self を
   差し替えられない（Proc の self のまま freeze）、move: は無視、Ractor 内の例外報告の場所表示が prelude の行になる。
   ライブラリの「Ractor の中でも動く」テスト（ostruct / delegate / matrix / prime / time / csv / rack）はこれで通る。（drop-in 09/26）
   - Ractor が無い（`defined?(Ractor)`）: Ractor が無い（`defined?(Ractor)` で分岐する gem は別経路を通る。concurrent-ruby map_spec の 1 例）。（drop-in 09/26）
-- **Fiber スケジューラの残り（Mutex / Queue / IO 一般 / join ほか）**: **Fiber スケジューラ**（2026-09-28 一部済）: scheduler は thread ごと、差し替え・thread の終わり・at_exit の前に close、
-  Fiber.schedule は #fiber、非ブロッキング fiber の Kernel#sleep と `cmd` の pipe 読みは scheduler 経由（graphql
-  nonblocking_dataloader の 2 例）。**残り**: Mutex / Queue / ConditionVariable の block・unblock、IO 一般の読み書きの
-  io_wait / io_read、Thread#join、process_wait、address_resolve、timeout_after は scheduler を通らない（その fiber の
-  thread ごと止まる）。（w14 09/28）
+- [P3][M][推定] **blop engine の既定と、io_uring の READ / WRITE**: epoll / io_uring の engine は 2026-11-22 に入った（`make BLOP=epoll|uring`、既定は poll）。待つ fd が少ないと poll が速く、多いと epoll / uring が桁違いに速い（trials/2026-11-22-koruby-blop-engines）。残り: 既定をどれにするか（fd の数で切り替える案も）、実行時の probe（uring → epoll → poll）、io_uring の WRITE（READ は 11/22 に入れたが sp4 で速くならなかった。trials の README の r3）。（11/22）
 
 ## GC・メモリ
 
-- **Module の漏れの探し方（メモ）**: 探し方: trials/2026-11-19-koruby-node-arena/src/leak/class_features*.rb（形ごとに 300 回作って捨て、GC 後の Module の数の増分を見る）。（11/20）
-- **特異クラスが増え続け、ObjectSpace.each_object(Module) が遅くなる**: gem の回帰検査で simplecov の spec 5 本が 200 秒の時間切れ（10/28 は 1 本 40〜90 秒）。spec/simple_cov/configuration_spec.rb 単独で
+- [P1][M][推定] **Module の漏れの探し方（メモ）**: 探し方: trials/2026-11-19-koruby-node-arena/src/leak/class_features*.rb（形ごとに 300 回作って捨て、GC 後の Module の数の増分を見る）。（11/20）
+- [P1][M][推定] **特異クラスが増え続け、ObjectSpace.each_object(Module) が遅くなる**: gem の回帰検査で simplecov の spec 5 本が 200 秒の時間切れ（10/28 は 1 本 40〜90 秒）。spec/simple_cov/configuration_spec.rb 単独で
   ik2n（92916e48）27 秒、ik2p（317431a1）194 秒、master 1db0bc4b 196 秒。間の 4 commit はクラスの特異クラスを klass 語に置く 2 つと
   ピン領域の 2 つ（KORUBY_QUAR を変えても同じ）。時間の 87% は korb_obj_kind_of_p の superclass を辿るループ（__heap_objects__(Module)
   が 6,409 回、Module#descendants ほかの each_object）。spec の途中で数えると、モジュールが 62,639 個（ik2n は 4,375）、
   `#<Class:#<Class:…` の特異クラスの特異クラスが 80 段まで積み上がっている。小さな例でも each_object(Module) が返す特異クラスは
   CRuby 66・ik2n 93・master 634。korb_dispatch_class は作らない（いちばん近い作られたものを返す）ので、どこで作られるかは未確認。
   trials/2026-11-05-koruby-call-paths（logs/simplecov.data、wt-gcb-fp の --plain）。（11/05）
-- **immix_gen が remset hard-cap で abort**: immix_gen が古い→若いへの書き込み 80 万〜100 万（ovf.rb / groupby.rb）で 5/5 abort: `remset hard-cap (131072) hit between alloc safepoints`。
+- [P1][M][推定] **immix_gen が remset hard-cap で abort**: immix_gen が古い→若いへの書き込み 80 万〜100 万（ovf.rb / groupby.rb）で 5/5 abort: `remset hard-cap (131072) hit between alloc safepoints`。
   groupby は毎回確保しているので「確保しないループだけ」という前提が外れている。（10/30、trials/2026-10-30-gc-backend-perf）
-- **mark_gen_inc の lobsters が 3 巡中 1 巡で HTTP 500**: mark_gen_inc の lobsters が 3 巡中 1 巡で HTTP 500（`TypeError (can't convert nil into String)` in `JSON::Ext::Generator::State.generate`）。他 backend は 0/3。未調査。（10/30、trials/2026-10-30-gc-backend-perf）
-- **世代別 backend が ovf / groupby で copy の 1.8〜3.1 倍**: 世代別 backend は ovf / groupby で copy の 1.8〜3.1 倍（copy_gen の GC 1.1 s 対 copy 0.13 s）。remset の溢れ → tenured 全走査と見ているが回数は未計測。（10/30、trials/2026-10-30-gc-backend-perf）
-- **GC 統計の major の数え方が backend で不揃い**: GC 統計の major の数え方が backend で不揃い: 非世代別でも copy / mark_freelist / mark_compact は毎回 major_count++、mark / immix は数えない（minor=0 major=0）。（10/30、trials/2026-10-30-gc-backend-perf）
-- **korb_fprint_* が #inspect の後に C ローカルの値を使い続ける**: korb_fprint_* の系統（inspect / to_s を FILE に書く）は slots を持たず、#inspect を呼んだ後に C ローカルの値や
+- [P1][M][推定] **mark_gen_inc の lobsters が 3 巡中 1 巡で HTTP 500**: mark_gen_inc の lobsters が 3 巡中 1 巡で HTTP 500（`TypeError (can't convert nil into String)` in `JSON::Ext::Generator::State.generate`）。他 backend は 0/3。未調査。（10/30、trials/2026-10-30-gc-backend-perf）
+- [P1][M][推定] **korb_fprint_* が #inspect の後に C ローカルの値を使い続ける**: korb_fprint_* の系統（inspect / to_s を FILE に書く）は slots を持たず、#inspect を呼んだ後に C ローカルの値や
   VAL2* のポインタを使い続ける（arithseq の kv など）。codeql の objptr / local_value_array のラチェットに入っている分。（10/20）
-- **attr_* の入口ノードがクラスが回収されても残る**: メモリ: attr_reader / attr_writer / attr_accessor（Struct・Data のアクセサも）は 1 メソッドごとに入口ノードを合成して code_repo に
+- [P1][M][推定] **attr_* の入口ノードがクラスが回収されても残る**: メモリ: attr_reader / attr_writer / attr_accessor（Struct・Data のアクセサも）は 1 メソッドごとに入口ノードを合成して code_repo に
   登録するので、クラスが回収されてもノードが残る（`300_000.times { Class.new { attr_accessor :x } }` で 185MB、CRuby 20MB）。
   (ivar, 読み書き) で共有するとインラインキャッシュが多相になる。クラスの回収時にノードを code_repo から外す方が筋。
   test_module の test_complemented_method_entry_memory_leak（refine + using を繰り返す、1.5GB）も未調査。（test/ruby 10/17〜）
-- **Rails 起動後のメモリが CRuby の 2.6 倍**: **Rails 起動後のメモリが CRuby の 2.6 倍**（2026-09-29、railsbench の config/environment 直後: koruby 262 MiB vs CRuby 99 MiB。
+- [P3][L][推定] **世代別 backend が ovf / groupby で copy の 1.8〜3.1 倍**: 世代別 backend は ovf / groupby で copy の 1.8〜3.1 倍（copy_gen の GC 1.1 s 対 copy 0.13 s）。remset の溢れ → tenured 全走査と見ているが回数は未計測。（10/30、trials/2026-10-30-gc-backend-perf）
+- [P3][M][推定] **GC 統計の major の数え方が backend で不揃い**: GC 統計の major の数え方が backend で不揃い: 非世代別でも copy / mark_freelist / mark_compact は毎回 major_count++、mark / immix は数えない（minor=0 major=0）。（10/30、trials/2026-10-30-gc-backend-perf）
+- [P3][M][推定] **Rails 起動後のメモリが CRuby の 2.6 倍**: **Rails 起動後のメモリが CRuby の 2.6 倍**（2026-09-29、railsbench の config/environment 直後: koruby 262 MiB vs CRuby 99 MiB。
   user 判断で後回し）。smaps: malloc の [heap] 198 MiB（CRuby 59）、GC 領域 47 MiB（22）。massif（ASTRO_GC_STRESS=1e9 で
   領域を小さくして取得）: 生きている malloc 185 MB のうち node_allocate（AST）が 6 割以上、うち node_lit 34 MB・
   node_ary_push 34 MB（巨大な定数配列を要素ごとに lit + push で持つ。mail の Ragel 表と推定、未確認）、korb_class_method_slot
@@ -620,13 +626,12 @@
   ASTroGen / runtime 共通なので全サンプルに影響）、(3) 呼ばれないメソッドの AST を作らない。（Track A 09/29〜）
 
 ## 性能
-- **optcarrot の AOT の L1d miss が YJIT の約 3 倍（user 11/23）**: 11/23 に sp4 で裏を取った（1 フレーム koruby 121K〜163K / YJIT 51K〜101K、3 回）。IBS で、ユーザー空間の L1d で外れたロードの 68% が optcarrot 本体の AST ノードの塊（1.6 MB）の中（焼いた SD がノードのオペランド・inline cache を読む）。trials/2026-11-23-koruby-optcarrot-l1d。次はどのフィールドか → 改善案。以下は元の記述: saruby の調査の表（1 フレームあたり、500 フレーム − 200 フレームの差 ÷ 300、bake 済みのコード、ユーザー空間）で koruby AOT は cycles 15641K・instructions 79152K・L1d miss 126K、YJIT は 17631K・74158K・40K（L1i miss は koruby 4K・YJIT 5K）。cycles は koruby が少ないが L1d miss は 3 倍。裏を取る（sp4 で同じ測り方で取り直す、反復とばらつき）→ perf の L1d miss の番地を関数・行に引いて、どのデータ（フレームの slots・IC・オブジェクトのヘッダ・ROM 配列など）か見る → 改善を検討。（user 11/23「ひと段落したら裏を取ってから改善検討」）
+- [P1][L] **optcarrot の AOT の L1d miss が YJIT の約 3 倍（user 11/23）**: 11/23 に sp4 で裏を取った（1 フレーム koruby 121K〜163K / YJIT 51K〜101K、3 回）。IBS で、ユーザー空間の L1d で外れたロードの 68% が optcarrot 本体の AST ノードの塊（1.6 MB）の中（焼いた SD がノードのオペランド・inline cache を読む）。trials/2026-11-23-koruby-optcarrot-l1d。次はどのフィールドか → 改善案。以下は元の記述: saruby の調査の表（1 フレームあたり、500 フレーム − 200 フレームの差 ÷ 300、bake 済みのコード、ユーザー空間）で koruby AOT は cycles 15641K・instructions 79152K・L1d miss 126K、YJIT は 17631K・74158K・40K（L1i miss は koruby 4K・YJIT 5K）。cycles は koruby が少ないが L1d miss は 3 倍。裏を取る（sp4 で同じ測り方で取り直す、反復とばらつき）→ perf の L1d miss の番地を関数・行に引いて、どのデータ（フレームの slots・IC・オブジェクトのヘッダ・ROM 配列など）か見る → 改善を検討。（user 11/23「ひと段落したら裏を取ってから改善検討」）
 
 > 計算量のサーベイ（11/17）: 280 の操作を N と 4N で CRuby（master）と比べた（trials/2026-11-17-koruby-complexity-survey、`src/cases.rb`・`logs/survey1.tsv`、
 > 時間切れの 16 本は N/20 で `logs/survey2-scale20.tsv`、原因の見当は `logs/probe1-*.txt`）。「伸び」は t(4N)/t(N)（線形 ~4、二乗 ~16）。
 > 直し方は CRuby に合わせなくてよい（user 11/17「もっと目が覚めるいい方法があればそっちでもいい」）。案は未計測。
-
-- **Hash#delete / Set#delete を末尾・真ん中から**: Hash#delete を末尾から（2 万件で 0.77 s、先頭からは 0.0006 s）と真ん中から（既知、下の節）。Set#delete も同じ（124 倍）。
+- [P3][L][推定] **Hash#delete / Set#delete を末尾・真ん中から**: Hash#delete を末尾から（2 万件で 0.77 s、先頭からは 0.0006 s）と真ん中から（既知、下の節）。Set#delete も同じ（124 倍）。
   削除は詰め直しなので、墓標（pair を回すループが飛ばす印）か、索引の整数を直さずに済む並びにする。
   11/17 調べ: 対の並びに直に触る所が約 370 か所（korb_hash_pairs と h->len）あり、穴を空けると全部に飛ばす確かめが要る
   （速い道に分岐を足すことになる）。末尾を消すと前の対を全部 1 つ後ろへずらし（idx 個）、索引も全部見直す（容量ぶん）。
@@ -636,7 +641,7 @@
     （Ruby 定義の #hash の鍵）は shift も従来の詰め直しで O(n)。off の足し算の費用（手元の microbench で命令 +0.72%）は sp4 の ruby-bench 5 本の実時間では見えない（10/22、旧版どうしの差 ~1% の中。
     trials/2026-10-21-hash-shift-off）。同じ木での cycles 比較は未。
     （ObjectSpace の finalizer の表はこの 2 つを避けて identity Hash + まとめて取り出すようにした。test_objectspace の test_finalizer）（10/21）
-- **String#[i] などの添字が O(i)（coderange が無い）**: String#[i]（ASCII の文字列でも伸び 15、2.5 万で 20 倍）。`ascii_only?` を先に呼んでも変わらないので、ASCII の印ではなく
+- [P3][L][推定] **String#[i] などの添字が O(i)（coderange が無い）**: String#[i]（ASCII の文字列でも伸び 15、2.5 万で 20 倍）。`ascii_only?` を先に呼んでも変わらないので、ASCII の印ではなく
   添字までのたどり方（未確認）。String#[]= を添字で回す（16、65 倍）、String#index(pat, pos) を pos を進めて回す（16、101 倍）も
   同じ根と見ている。koruby の文字列は 7bit かどうかを覚えていない（`korb_str_ascii_only_p` は毎回全バイトを見る、11/17 確認）。
   案: CRuby の coderange と同じ 4 状態（未知 / 7bit / VALID / BROKEN）をヘッダの flag に持ち、書き換えで未知に戻す。7bit なら添字は O(1)。
@@ -647,30 +652,30 @@
   11/17 調べ: korb_utf8_step_fwd は既に ASCII の続きを 8 バイトずつ飛ばす（korb_ascii_span / prefix）ので、残りは O(i) そのもの。
   O(1) には coderange が要る。文字列のバイトに触る所が 813 か所、ヘッダの flag は encoding の bit でほぼ埋まっている
   （capa_enc の上位 bit を使うなら capa の上限が下がる）。書き換えの経路を洗い出してから入れる。（計算量のサーベイ 11/17）
-- **instance_variable_set で ivar を 1 つずつ増やすと遅い**: instance_variable_set で ivar を 1 つずつ増やす（伸び 13、CRuby 4.7）。読み出しは数に依らない（4000 個で最初も最後も同じ）ので、
+- [P3][L][推定] **instance_variable_set で ivar を 1 つずつ増やすと遅い**: instance_variable_set で ivar を 1 つずつ増やす（伸び 13、CRuby 4.7）。読み出しは数に依らない（4000 個で最初も最後も同じ）ので、
   追加のたびに表を作り直していると見ている（未確認）。
   11/17 調べ: 違った。新しい ivar の「まだ無い」の確かめ（korb_shape_index_cached が外れたとき）が shape の鎖を根までたどる
   （korb_shape_index、O(ivar 数)）。値の配列は倍々で伸ばしている。CRuby のように先祖の索引（永続の木）を持つなら直る。
   1 つの object に何千も足すときだけなので後回し（4N で CRuby の 8 倍）。（計算量のサーベイ 11/17）
-- **String =~ が照合のたびに全体を検査する**: String =~（短い照合を長い文字列に、28 倍）: 照合のたびに全体を検査（下の「korb_re_run の UTF-8 検査」の節。coderange の
+- [P3][L][推定] **String =~ が照合のたびに全体を検査する**: String =~（短い照合を長い文字列に、28 倍）: 照合のたびに全体を検査（下の「korb_re_run の UTF-8 検査」の節。coderange の
   キャッシュが無い）。（計算量のサーベイ 11/17）
-- **実装の定数が大きいもの（min(k)・count・uniq { }・casecmp? ほか）**: Array#min(k)（41 倍）、String#count（42 倍）、Array#uniq { }（39 倍）、String#casecmp?（22 倍）、inject(:+)（16 倍）、
+- [P3][L][推定] **実装の定数が大きいもの（min(k)・count・uniq { }・casecmp? ほか）**: Array#min(k)（41 倍）、String#count（42 倍）、Array#uniq { }（39 倍）、String#casecmp?（22 倍）、inject(:+)（16 倍）、
   UTF-8 の String#length（15 倍）、UTF-8 の String#index（13 倍）。算法は同じで実装の定数（Ruby で書いた本体・1 文字ずつ）。（計算量のサーベイ 11/17）
-- **Hash の O(n²) の残り（Class のキー・型の混ざったキー・uniq）**: （10/21 に対処）#hash / #eql? が Kernel のままのオブジェクトのキー: 16 件以上の Hash では #hash を hint にして kindex で引く。
+- [P3][L][推定] **Hash の O(n²) の残り（Class のキー・型の混ざったキー・uniq）**: （10/21 に対処）#hash / #eql? が Kernel のままのオブジェクトのキー: 16 件以上の Hash では #hash を hint にして kindex で引く。
   残り: Class のキー（Hash#[] の速い経路が CTX なしの線形探索に直行する。条件を足すと全キーの経路が伸びる）、
   キーの型が混ざった Hash（String と並ぶと kindex が作れない）、Array#uniq（自前の重複除去。2 万で 0.39 s、CRuby 0.003 s）。（10/21）
-- **`$_` をフレーム局所にした費用（要計測）**: `$_` を `$~` と同じ退避（korb_bref_push / pop）に載せた。`$_` を使わないメソッドでは bref_base のビットを 1 回見るだけのはず
+- [P3][L] **`$_` をフレーム局所にした費用（要計測）**: `$_` を `$~` と同じ退避（korb_bref_push / pop）に載せた。`$_` を使わないメソッドでは bref_base のビットを 1 回見るだけのはず
   だが、未計測。手元の下見（正規表現を使うメソッドを 300 万回呼ぶ、命令数）は wt-rspec と wt-cqgap という別の木どうしで
   比べてしまい、+0.5% と出たものの astrogre / koruby_regex のビルド差が混ざっている（profile の関数の並びが違った）。
   同じ木の前後で、sp4 の ruby-bench（正規表現の多いもの）で確かめる。（10/21）
-- **`def m(&b) = b.call` が呼ぶたびに Proc を作る**: `def m(&b) = b.call`（`b[]` / `b.yield` / `b === x` も）が呼ぶたびに Proc を作る。CRuby は &b が受け手にしか
+- [P3][L][推定] **`def m(&b) = b.call` が呼ぶたびに Proc を作る**: `def m(&b) = b.call`（`b[]` / `b.yield` / `b === x` も）が呼ぶたびに Proc を作る。CRuby は &b が受け手にしか
   使われないとき getblockparamproxy で Proc を作らない（test_optimization の test_block_param_proxy_should_not_create_objects:
   1000 回で 4000 個）。parse 時に &b の使われ方を見て yield 相当にする。性能の話なので sp4 で測ってから（10/21）。（10/20）
-- **IO の読み出し変換の gets が CRuby の約 2 倍の時間**: IO の読み出し変換（builtins/io.c korb_io_fill_conv_p、2026-10-19）は CRuby と同じく 1 文字ずつ変換するので、変換しながらの gets が
+- [P3][L] **IO の読み出し変換の gets が CRuby の約 2 倍の時間**: IO の読み出し変換（builtins/io.c korb_io_fill_conv_p、2026-10-19）は CRuby と同じく 1 文字ずつ変換するので、変換しながらの gets が
   CRuby の約 2 倍の時間（手元の下見: 4 MB の EUC-JP→UTF-8 で 0.23 s 対 0.11 s、read 一括は 0.073 s 対 0.017 s。sp4 では未計測）。
   内部エンコーディングが UTF-16/32 か ISO-2022-JP、または invalid: / undef: 指定のときは従来の「読んでから String#encode」の経路のまま
   （区切りの検索が ASCII 前提のため）。test_io_m17n の残り 21 件（BOM、xml:、newline と binmode の組み合わせ、書き込み側ほか）。（test/ruby 10/17〜）
-- **ruby-bench run 92 で AOT のマイクロ系 9 本が 9/30 より遅い**: 性能: ruby-bench run 92 で AOT のマイクロ系 9 本が 9/30 より遅い（fib 28 → 71 ms、structaref 24 → 57、attr_accessor 26 → 59 ほか）。
+- [P3][L][推定] **ruby-bench run 92 で AOT のマイクロ系 9 本が 9/30 より遅い**: 性能: ruby-bench run 92 で AOT のマイクロ系 9 本が 9/30 より遅い（fib 28 → 71 ms、structaref 24 → 57、attr_accessor 26 → 59 ほか）。
   attr_accessor・structaref は 18d5470a（CC_SHARE を既定で切った）で、直接呼び出しの束縛が 1 キャッシュ 1 か所だったのが原因。
   2026-10-17 に 4 か所まで束縛するよう直し、sp4 で 61 → 26 ms・59 → 26 ms（nbody −9%、optcarrot −2%）。fib・send_rubyfunc_inline・
   object-new・30k_variables・sudoku・throw は別の原因。fib は速い（11.7 G 命令）・遅い（24.2 G）の二つの状態が中身と無関係な
@@ -678,31 +683,31 @@
   korb_dispatch_class・korb_klass_override_get が上位。速い側の経路は未特定: trials/2026-10-18-micro-aot-regress。
   同じ run で fluentd（yajl の拡張が見つからない）・lobsters（exit 139）・shipit の AOT 焼き（4800 s 打ち切り）が取れず、原因未確認。
   2026-11-05 の run 94（1db0bc4b、sp4）では 3 本とも取れた（lobsters interp 650 / AOT 553 ms、shipit AOT 786 ms・焼き 1,356 s）。直した commit は未特定。（test/ruby 10/17〜）
-- **正規表現のメモ化（CRuby 3.2 の ReDoS 対策）が無い**: `'test1-test2-test3-test4-test_5'.match?(/^([0-9a-zA-Z\-\/]*){1,256}$/)` が astrogre では指数時間で止まる（CRuby は
+- [P3][L][推定] **正規表現のメモ化（CRuby 3.2 の ReDoS 対策）が無い**: `'test1-test2-test3-test4-test_5'.match?(/^([0-9a-zA-Z\-\/]*){1,256}$/)` が astrogre では指数時間で止まる（CRuby は
   Regexp のマッチキャッシュで線形）。CRuby の test/ruby/test_regexp.rb の test_cache_opcodes_* がこれで止まる。
   astrogre に (位置, 分岐点) のメモを入れる大きめの作業。（10/17）
-- **Kernel#caller / 例外の backtrace が作るたびに全フレームのラベルを組む**: Kernel#caller / 例外のバックトレースは作るたびに全フレームのラベルを組む（CRuby は遅延）。（drop-in 09/26）
-- **Marshal.dump のオブジェクトは Ruby の遅い経路**: **Marshal.dump のオブジェクトは Ruby の遅い経路**: C の fast path（__marshal_fast_dump）は nil/true/false/Integer/Float/
+- [P3][L][推定] **Kernel#caller / 例外の backtrace が作るたびに全フレームのラベルを組む**: Kernel#caller / 例外のバックトレースは作るたびに全フレームのラベルを組む（CRuby は遅延）。（drop-in 09/26）
+- [P3][L] **Marshal.dump のオブジェクトは Ruby の遅い経路**: **Marshal.dump のオブジェクトは Ruby の遅い経路**: C の fast path（__marshal_fast_dump）は nil/true/false/Integer/Float/
   String/Symbol/Array/Hash だけで、ivar を持つ普通のオブジェクトが 1 つでも入ると全体が prelude の _dump に落ちる。
   2 万オブジェクト（ivar 2 つ）×5 回で koruby 1.8 s / CRuby 0.09 s（20 倍）。deep copy（Marshal.load(Marshal.dump(x))）や
   parallel のワーカー間通信で効く。**2026-09-28 一部済**: Ruby の dumper が普通の 'o' として書いたクラス（KorbClass.marshal_plain）
   のインスタンスは C が書く（marshal_dump / _dump / 特異クラス / extend があれば Ruby へ）。同じ計測で 1.8 → 0.43 s
   （初回の 1 回は Ruby 経路でクラスに印を付ける）。load 側も 'o' を C で（3.0 → 0.022 s）。残り: Struct / Set / 例外 /
   ivar 付き String などの入ったグラフは全体が Ruby 経路。（w14 09/28）
-- **rb_block_call の catch の固定費（未計測）**: `rb_block_call` はいつも catch で包む（rb_iter_break のため）。その固定費（proc 1 個 + catch）を測る。（Track A 09/29〜）
-- **ruby-bench ruby-json が CRuby の 12 倍**: **ruby-bench ruby-json が CRuby の 12 倍（ローカル 1584 ms、修正前 sp4 10791 ms 対 CRuby 133 ms）**（2026-09-30）: 81 倍の
+- [P3][L] **rb_block_call の catch の固定費（未計測）**: `rb_block_call` はいつも catch で包む（rb_iter_break のため）。その固定費（proc 1 個 + catch）を測る。（Track A 09/29〜）
+- [P3][L][推定] **ruby-bench ruby-json が CRuby の 12 倍**: **ruby-bench ruby-json が CRuby の 12 倍（ローカル 1584 ms、修正前 sp4 10791 ms 対 CRuby 133 ms）**（2026-09-30）: 81 倍の
   主因は 2 つで、どちらも直した: (1) 正規表現リテラルが評価のたびに新しい Regexp を作っていた（CRuby は 1 リテラル 1 オブジェクト）
   ので strscan の identity キャッシュが毎回外れ、`\G` 付きの正規表現をコンパイルし直していた（skip 1 回 14 µs → 1.3 µs）、
   (2) String パターンの正規表現をスキャナごとに作っていた（ruby-json は parse ごとに新しいスキャナ）。残りは純 Ruby の
   StringScanner を解釈するコスト（skip 1 回 ~0.9 µs 対 CRuby 0.1 µs、perf は send/dispatch が上位）。詰めるなら
   **StringScanner の scan / skip / match? / check / getch / [] を C で書く**（状態を ivar でなく C 構造体に持つ）。（Track A 09/29〜）
-- **ruby-bench shipit が CRuby の 6.4 倍**: **ruby-bench shipit が CRuby の 6.4 倍（sp4 6579 ms 対 1036 ms）**（2026-09-30、ローカル 3303 → 2608 ms まで）: 直したもの:
+- [P3][L][推定] **ruby-bench shipit が CRuby の 6.4 倍**: **ruby-bench shipit が CRuby の 6.4 倍（sp4 6579 ms 対 1036 ms）**（2026-09-30、ローカル 3303 → 2608 ms まで）: 直したもの:
   (1) `#clone` が特異クラスをコピーするたびに `method_serial++`（全メソッドキャッシュが外れる、~700 回/s）→ その場で作った特異クラスなら
   上げない。定数表全体の走査も、定数を持ったことのあるクラスだけに。(2) `A::B` の private 判定が private 定数の表を線形走査（6.6%）→
   名前のブルームを前段に。(3) 読み込み済みの feature の `require` が `|$LOAD_PATH| x |$LOADED_FEATURES|` の比較 → 末尾一致で候補を先に絞る。
   残り: 新しい特異クラスごとのメソッド探索 miss（korb_mro_seg_find 3.5%、CRuby も同じ miss はするが探索が軽い）、カーネル時間 3.8%（未調査）。
   GC 後に mcache を付け替えて残す案は activerecord / railsbench で差が無く却下（ideas/rejected/mcache-survive-gc.md）。（Track A 09/29〜）
-- **30k_ifelse: 定常でも AOT が interp の 2 倍（iTLB）**: ~~**ruby-bench 30k_ifelse の AOT が遅い: 6941 ms（インタプリタ 226 ms の 30 倍）**~~（2026-10-01 主因は済、sp4 の取り直しは未）: 本体を
+- [P3][L][推定] **30k_ifelse: 定常でも AOT が interp の 2 倍（iTLB）**: ~~**ruby-bench 30k_ifelse の AOT が遅い: 6941 ms（インタプリタ 226 ms の 30 倍）**~~（2026-10-01 主因は済、sp4 の取り直しは未）: 本体を
   初めて呼んだときの実体化（korb_first_dispatch）が毎回 method_serial を上げて全キャッシュを捨て、そのたびにグローバル表を線形に引き直していた
   （本体の数 × 呼び出し地点の数）。上げずに、古い入口から入り直したら転送する形に。3 段 × 1000 形の最初の反復 270〜330 → 70 ms。
   **残り**: 定常でも AOT（22 ms）が interp（11 ms）の 2 倍。命令数は AOT が少ない（11.3 億 vs 12.2 億）が、iTLB ミス 31 倍・L1 命令ミス 9 倍
@@ -710,67 +715,79 @@
   元の記録:（2026-09-30、sp4、master 754eaa48、
   trials/2026-09-29-rubybench/logs/53-sp4-latest）: 反復ごとに 35.8 → 20.2 → 13.6 → 11.4 → … → 8.9 s と縮む。原因は未調査。
   30k_methods の AOT は 141 ms（インタプリタ 118 ms）で、同じ現象は出ていない。（Track A 09/29〜）
-- **ruby-bench activerecord: AOT が効かない**: **ruby-bench activerecord: AOT が効かない（sp4: interp 244 ms、AOT 225 ms、CRuby 168、YJIT 61）**（2026-09-30、perf、ローカル interp）:
+- [P3][L][推定] **ruby-bench activerecord: AOT が効かない**: **ruby-bench activerecord: AOT が効かない（sp4: interp 244 ms、AOT 225 ms、CRuby 168、YJIT 61）**（2026-09-30、perf、ローカル interp）:
   send・呼び出しの経路 37%（korb_invoke_method・korb_send_impl_vis・korb_dispatch_method ほか）、ノードの解釈 13%、GC・確保 8%、
   Hash 4%、SQLite + C 拡張層 4〜5%。AOT が消せるのは主に解釈の部分なので効かない。GC は 12 回/s（GC 自体 3.6%）で、そのたびに
   method_serial++ で全インラインキャッシュが外れる（gdb の watch で上げているのは GC だけ）。次: 汎用経路に落ちる呼び出しの種類
   （kwargs / ブロック / super / respond_to? / method_missing）を数えてから直す。（Track A 09/29〜）
-- **optcarrot の AOT が sp4 で 737 → 776 ms**: **optcarrot の AOT が sp4 で 737 → 776 ms**（run 54 の 754eaa48 → run 56 の ef7cd0a6、各 1 回）: ローカル A/B では AOT インライン send で
+- [P3][L][推定] **optcarrot の AOT が sp4 で 737 → 776 ms**: **optcarrot の AOT が sp4 で 737 → 776 ms**（run 54 の 754eaa48 → run 56 の ef7cd0a6、各 1 回）: ローカル A/B では AOT インライン send で
   −5%（ef7cd0a6 の前後）。間の変更か単発の揺れか未確認。sp4 で 754eaa48 と現 HEAD を同じ回に交互に測って切り分ける。（Track A 09/29〜）
-- **chunky-png の interp が 318 → 397 ms**: **chunky-png の interp が 318 → 397 ms に戻った**（sp4 run 55 → 56）: getbyte / setbyte の専用ノードを AOT だけのインライン send に
+- [P3][L][推定] **chunky-png の interp が 318 → 397 ms**: **chunky-png の interp が 318 → 397 ms に戻った**（sp4 run 55 → 56）: getbyte / setbyte の専用ノードを AOT だけのインライン send に
   置き換えたため（ノードの種類を増やさない方針、2026-10-01 user）。interp も速くしたいなら node_send の汎用の早道で拾う必要がある。（Track A 09/29〜）
-- **main からの呼び出しの残り**: **main からの呼び出しの残り**（2026-09-30）: 同じ呼び出しを main と普通のオブジェクトから比べた命令数（1 反復、起動込み）で、
+- [P3][L][推定] **main からの呼び出しの残り**: **main からの呼び出しの残り**（2026-09-30）: 同じ呼び出しを main と普通のオブジェクトから比べた命令数（1 反復、起動込み）で、
   `send(:f0)` が main 1825 / obj 853（korb_call_send の速い道が klass != nil だけ）、ブロック付き `fb { 1 }` が 1096 / 985
   （main + ブロックは korb_responds_to を毎回）。ruby-bench では熱くないので後回し。undef 後の NoMethodError の文言が
   「for an instance of Object」（CRuby は「for main」、前から）。（Track A 09/29〜）
-- **C 拡張の呼び出しの固定費（未計測）**: 呼び出しの固定費（トランポリン + ハンドル表 + setjmp）は未計測。sp4 で測る。（Track A 09/29〜）
-- **AOT の attr_get が 102 → 105 命令**: **AOT の attr_get（`o.v` を attr_reader で）が e10646b9 → e64a6135 で 1 回 102 → 105 命令**（2026-10-03、trials/2026-10-02-koruby-unit-cost
+- [P3][L] **C 拡張の呼び出しの固定費（未計測）**: 呼び出しの固定費（トランポリン + ハンドル表 + setjmp）は未計測。sp4 で測る。（Track A 09/29〜）
+- [P3][L][推定] **AOT の attr_get が 102 → 105 命令**: **AOT の attr_get（`o.v` を attr_reader で）が e10646b9 → e64a6135 で 1 回 102 → 105 命令**（2026-10-03、trials/2026-10-02-koruby-unit-cost
   の「attr_get の退行の切り分け」）。増分は SD 側。L 経路で記号が引けなかったので、P 経路（ASTRO_CS_LOADER_ONLY=0 で all.so を焼く）で
   どの SD かを特定する。（Track A 09/29〜）
-- **`Integer.sqrt` の小さな Fixnum も GMP と malloc を通る**: (2026-11-03) **`Integer.sqrt` の小さな Fixnum も GMP と malloc を通る**: klass_bench3 の scfn が YJIT の 3.8 倍。perf は `__gmpn_sqrtrem` 12%、malloc/free 10%（trials/2026-10-31-method-cache-invalidation 結果 17）。double の sqrt と ±1 の補正で Fixnum を先に返す。（Track A 09/29〜）
+- [P3][M][推定] **`Integer.sqrt` の小さな Fixnum も GMP と malloc を通る**: (2026-11-03) **`Integer.sqrt` の小さな Fixnum も GMP と malloc を通る**: klass_bench3 の scfn が YJIT の 3.8 倍。perf は `__gmpn_sqrtrem` 12%、malloc/free 10%（trials/2026-10-31-method-cache-invalidation 結果 17）。double の sqrt と ±1 の補正で Fixnum を先に返す。（Track A 09/29〜）
+
 
 ## ビルド・AOT・wasm・harness・ツール
 
 > Redmine（Rails 8.1.4）を koruby で動かしたときの状況（10/29）: trials/2026-10-29-koruby-redmine。puma + sqlite3 の production で 31 ページ（匿名・admin、PDF、フォームからのチケット作成）が
 > CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、残りは RUBY_PATCHLEVEL の項目）。そのための回避と見つけた差は、各分類の出どころ「Redmine 10/29」の項目。
 
-- **korb_entry_plain_twin の写しがノードの単位の外にある**: #lambda を再定義したときの入口の写し（calloc、元の番地を鍵にした表）は、元の入口が eval のノードの単位にあると、単位の回収後に宙に浮き、表が同じ番地の別の入口に古い写しを返しうる（11/21 に同じ作りの define_method 用の写しが STRESS の p10 で SEGV した。plain_twin 自体での再現は未確認。11/22: #lambda を再定義して eval のブロックを 600 回渡し GC STRESS 64 / 7 + NODE_GC で回しても値の誤りも落ちもしない、trials/2026-11-21-koruby-todo-small/fx/plaintwin.rb）。（11/21）
-- **`--build`（exe）のリンクも引数の数に上限がある**: Redmine の店は SD 84,020 本で、all.so のリンクが `Argument list too long` で落ちた
-  （10/29、応答ファイルで直した）。koruby_do_build（main.c）は objs[] を argv でそのまま cc に渡すので、同じ規模の program を `--build` すると同じく落ちるはず（未確認）。（Redmine 10/29、trials/2026-10-29-koruby-redmine）
-- **bootsnap を有効にすると koruby 自前の stdlib の .rb が gem の C 拡張に勝つ**: bootsnap の load path cache は全パスの `feature.rb` を
+- [P1][M][推定] **korb_entry_plain_twin の写しがノードの単位の外にある**: #lambda を再定義したときの入口の写し（calloc、元の番地を鍵にした表）は、元の入口が eval のノードの単位にあると、単位の回収後に宙に浮き、表が同じ番地の別の入口に古い写しを返しうる（11/21 に同じ作りの define_method 用の写しが STRESS の p10 で SEGV した。plain_twin 自体での再現は未確認。11/22: #lambda を再定義して eval のブロックを 600 回渡し GC STRESS 64 / 7 + NODE_GC で回しても値の誤りも落ちもしない、trials/2026-11-21-koruby-todo-small/fx/plaintwin.rb）。（11/21）
+- [P1][M][推定] **codeql param_after_gc の残り（ラチェット）**: codeql param_after_gc の残り（10/21、ラチェット）: 例外の時だけ GC する検査の後・flink・速い経路の self / caller_self など、
+  読んで誤検出と判断したもの。速い経路（korb_call_cached / korb_send_cached_full）の self は、間に GC が入らないことを
+  構造で示せていない（libc の表引きだけ、と読んだ）。（10/20）
+- [P1][L][推定] **codeql value_param.ql を gate に入れるか（検討）**: korb_puts_one_to が変換の呼び出しの後で引数 `v` を根に戻していた（2cab5fb8 で修正、STRESS+PURGE で SEGV）。
+  value_read_after_gc は局所変数だけを見るので検出しない。value_param.ql は README で「gate 外の実験」。
+  全体に流すと 20 分以上かかり、件数・誤検出率は未計測。（10/15）
+  - 2 件目: 2 件目: korb_fire_method_added の definee が性能警告（ユーザの Warning.warn を呼びうる）をまたいでいた（2026-10-17 修正、STRESS で SEGV）。（10/15）
+  - 3 件目: 3 件目: korb_io_rs_check の区切り `sep` が korb_io_read_enc（読み出し変換器の用意で send・割り当て）をまたいでいた（2026-10-19 修正、STRESS+PURGE で SEGV）。
+    3 件とも「引数の値 → may-GC 呼び出し → 引数を使う」で、gate 化の費用（全体 20 分超）を測る価値は上がっている。（10/15）
+  - 10/21 の parked_param_after_gc.ql: 2026-10-21: 種を「関数自身が slot に置いた引数」に絞った parked_param_after_gc.ql を gate に入れた（30 秒、codeql/README §8）。
+    slot に置かない引数（上の 3 件の形）はまだ見えない。（10/15）
+- [P2][S][推定] **bootsnap を有効にすると koruby 自前の stdlib の .rb が gem の C 拡張に勝つ**: bootsnap の load path cache は全パスの `feature.rb` を
   `feature.kompat.so` より先に引く。koruby は json の C 拡張の代わりに lib/ruby/json/ext/generator.rb を持つので、gem の json-3.1.0 の
   generator.kompat.so より古い Ruby 版が読まれ `rfc8785_number_formatter_proc=` が無い（CRuby には同名の .rb が無いので起きない）。
   trial は DISABLE_BOOTSNAP=1。C 拡張の代わりの .rb を、gem 版が有効になったときに $LOAD_PATH の検索で選ばれない名前にする等が要る。（Redmine 10/29、trials/2026-10-29-koruby-redmine）
-- **prism-1.9.0 に koruby の拡張の印が無く Bundler が missing extensions**: prism-1.9.0（lockfile にある）は koruby の拡張の印が無く Bundler が「missing extensions」と言う。root/ の gem dir を GEM_PATH に
+- [P2][M][推定] **test_call の test_call_rb_call_bmethod_large_array_splat_fail がテストの順序で落ちる**: test_call の test_call_rb_call_bmethod_large_array_splat_fail がテストの順序で落ちる（`--seed=26325` で再現、単独では通る）:
+  `TypeError: wrong argument type nil (expected koruby/cblock)`。902e2c99 の binary でも同じなので今日の変更による退行ではない（10/19 確認）。（test/ruby 10/17〜）
+- [P2][S] **左に自分を呼ぶ部分式 `(?<x>\g<x>?a)` の誤りの出る時点**: CRuby（Onigmo）は Regexp.new の時点で RegexpError "never ending recursion"、koruby（astrogre）は match の時点で "regexp match stack overflow"。astrogre の tests/regex_test.rb の 884 行（"optional self-ref" は match を期待）も Onigmo と合っていない。（11/22）
+- [P3][M][推定] **`--build`（exe）のリンクも引数の数に上限がある**: Redmine の店は SD 84,020 本で、all.so のリンクが `Argument list too long` で落ちた
+  （10/29、応答ファイルで直した）。koruby_do_build（main.c）は objs[] を argv でそのまま cc に渡すので、同じ規模の program を `--build` すると同じく落ちるはず（未確認）。（Redmine 10/29、trials/2026-10-29-koruby-redmine）
+- [P3][M][推定] **prism-1.9.0 に koruby の拡張の印が無く Bundler が missing extensions**: prism-1.9.0（lockfile にある）は koruby の拡張の印が無く Bundler が「missing extensions」と言う。root/ の gem dir を GEM_PATH に
   足すと、そちらの 1.9.0 で依存解決が通る（require "prism" は koruby 自前の 2.0.0.rc1 を読む）。（Redmine 10/29、trials/2026-10-29-koruby-redmine）
-- **C 拡張の gem は build_kompat.sh と mark_ext_built.sh が要る**: C 拡張の gem は CRuby の bundle install の後に build_kompat.sh（.kompat.so）と mark_ext_built.sh（4.1.0-static の印）が要る。（Redmine 10/29、trials/2026-10-29-koruby-redmine）
-- **i18n-tasks の prism の spec は harness の非対称**: i18n-tasks（w19）の prism_scanner_spec / used_keys_erb_prism_spec は、CRuby 側が gemhome の prism-1.9.0（MissingNode がある）を、
+- [P3][S] **C 拡張の gem は build_kompat.sh と mark_ext_built.sh が要る**: C 拡張の gem は CRuby の bundle install の後に build_kompat.sh（.kompat.so）と mark_ext_built.sh（4.1.0-static の印）が要る。（Redmine 10/29、trials/2026-10-29-koruby-redmine）
+- [P3][S] **i18n-tasks の prism の spec は harness の非対称**: i18n-tasks（w19）の prism_scanner_spec / used_keys_erb_prism_spec は、CRuby 側が gemhome の prism-1.9.0（MissingNode がある）を、
   koruby が自前の prism を読む非対称（harness。CRuby 側の失敗は visit_missing_node が無いこと）。（w19 / w20 10/27）
-- **harness: pkg-config / jaro_winkler / racc / gemhome_k の symlink**: harness: pkg-config / mini_portile2 の RbConfig::MAKEFILE_CONFIG は 10/28 から KORUBY_PREFIX の側に無ければ koruby 自身の root の
+- [P3][M][推定] **harness: pkg-config / jaro_winkler / racc / gemhome_k の symlink**: harness: pkg-config / mini_portile2 の RbConfig::MAKEFILE_CONFIG は 10/28 から KORUBY_PREFIX の側に無ければ koruby 自身の root の
   ものを読む。jaro_winkler の kompat .so は 10/28 に build（~/ruby/var/kz/kompat_build/jaro_winkler-w19）。racc/cparse.kompat.so は
   build_stdlib_fb.sh が stdlib_fb に張る（brakeman・rkelly-remix）。activesupport の backtrace_cleaner_test・activejob の logging_test は
   gemhome_k/gems が gemhome/gems への symlink なので、koruby の Gem.path（gemhome_k）が minitest の実パスを覆わない（未対処）。
   minitest-retry の子プロセスに w14shims が効かない件は 10/28 に
   w19_gems.tsv の行に -rw14_child_rubyopt を足して揃えた（子は本物の debug gem を読み、koruby は debug.so を読めない）。（w19 / w20 10/27）
-- **rkelly-remix / brakeman の racc の cparse（harness）**: rkelly-remix（w19）の 3 件は harness: koruby の GEM_PATH が CRuby の gemhome の racc 1.8.1 を先に取り、その cparse は koruby で
+- [P3][M][推定] **rkelly-remix / brakeman の racc の cparse（harness）**: rkelly-remix（w19）の 3 件は harness: koruby の GEM_PATH が CRuby の gemhome の racc 1.8.1 を先に取り、その cparse は koruby で
   読めないので pure Ruby の racc で動く。rkelly の文法は pure Ruby の racc の誤り回復で ASI が効かず、CRuby でも
   `Racc_No_Extensions = true` にすると同じく nil を返す（koruby の root/ の racc は cparse.kompat.so を持つ）。
   brakeman（w18）の test/tests/file_parser.rb の test_parse_error_shows_newer_failure も同じ: test の中では gemhome の
   racc 1.8.1 の `require "racc/cparse"` が CRuby 用の cparse.so で LoadError になり pure Ruby の racc が走って、EOF の値が
   CRuby の "$" でなく nil（tmp/dbg/rpdbg.rb で on_error を覗いた、10/28）。単体のスクリプトでは root/ の cparse.kompat.so を
   読んで "$" になる。10/26 の w18 では一致していて、何が変わったかは調べていない。（w19 / w20 10/27）
-- **prism の default gem の登録**: prism の default gem: 10/26 に root/ が内蔵の prism（Prism::VERSION = 2.0.0.rc1、files は内蔵の全ファイル）を default gem として登録し、
+- [P3][M][推定] **prism の default gem の登録**: prism の default gem: 10/26 に root/ が内蔵の prism（Prism::VERSION = 2.0.0.rc1、files は内蔵の全ファイル）を default gem として登録し、
   `gem "irb"`・rubocop-ast など prism に依存する gem が activate できるようになった。残り: `~> 1.0` で縛る gem（repl_type_completor）は
   2.0.0.rc1 が条件を満たさず activate できない。版を指定しない `gem "prism"` は正式版を優先して root の bundled gem の 1.9.0 を選ぶ
   （読まれるのは内蔵の prism なので動作は同じ）。harness はまだ koruby にだけ prism の gemspec を抜いた gemhome_k を見せている。
   そのため Gem.path の実パスが CRuby と違い、ActiveSupport の BacktraceCleaner の gem silencer が minitest の行を消さない
   （AS の backtrace_cleaner_test 2 本、activejob の logging_test 1 本。harness の非対称）。（gem 10/26）
-- **AS の backtrace_cleaner_test（gemhome_k に minitest が入らない）**: AS の backtrace_cleaner_test（2）: ハーネスの koruby 側 GEM_HOME（prism を抜いた gemhome_k）に -I で読む minitest が入らず、
+- [P3][M][推定] **AS の backtrace_cleaner_test（gemhome_k に minitest が入らない）**: AS の backtrace_cleaner_test（2）: ハーネスの koruby 側 GEM_HOME（prism を抜いた gemhome_k）に -I で読む minitest が入らず、
   gem の行として消されない。（w18 / corpus131 10/24）
-- **codeql param_after_gc の残り（ラチェット）**: codeql param_after_gc の残り（10/21、ラチェット）: 例外の時だけ GC する検査の後・flink・速い経路の self / caller_self など、
-  読んで誤検出と判断したもの。速い経路（korb_call_cached / korb_send_cached_full）の self は、間に GC が入らないことを
-  構造で示せていない（libc の表引きだけ、と読んだ）。（10/20）
-- **test/ruby の assert_no_memory_leak と GC のしきい値**: test/ruby の assert_no_memory_leak: copy GC の発動しきい値の下限を 16 MiB → 4 MiB にして（Makefile の -DGC_THRESHOLD_MIN、
+- [P3][L] **test/ruby の assert_no_memory_leak と GC のしきい値**: test/ruby の assert_no_memory_leak: copy GC の発動しきい値の下限を 16 MiB → 4 MiB にして（Makefile の -DGC_THRESHOLD_MIN、
   2026-10-19、trials/2026-10-19-koruby-gc-threshold-min）、半空間 2 つの常駐で比 2.0 を超えていた分は通るようになった。
   残りは本当に伸びるもの: eval を 10 万回まわすと 19 → 100 MB（eval したコードのノードが残る。test_eval の
   test_syntax_error_no_memory_leak、test_method の test_kwarg_eval_memory_leak）、test_string の start_with の timeout
@@ -782,51 +799,40 @@
   10/23: 1 回あたり lit 150 B・メソッド呼び出し 450 B・ブロック 1 KB（eval 2 万回の RSS の差）。同じソースを繰り返す eval
   （ERB#result を毎回呼ぶ使い方）で際限なく伸びる。案: ソース・ファイル名・行・エンコーディング・バインディングの名前表
   （eval で足された局所変数を含む）・cref を鍵にコンパイル結果を使い回す（未着手。鍵の漏れが誤動作になるので要設計）。（test/ruby 10/17〜）
-- **test_call の test_call_rb_call_bmethod_large_array_splat_fail がテストの順序で落ちる**: test_call の test_call_rb_call_bmethod_large_array_splat_fail がテストの順序で落ちる（`--seed=26325` で再現、単独では通る）:
-  `TypeError: wrong argument type nil (expected koruby/cblock)`。902e2c99 の binary でも同じなので今日の変更による退行ではない（10/19 確認）。（test/ruby 10/17〜）
-- **左に自分を呼ぶ部分式 `(?<x>\g<x>?a)` の誤りの出る時点**: CRuby（Onigmo）は Regexp.new の時点で RegexpError "never ending recursion"、koruby（astrogre）は match の時点で "regexp match stack overflow"。astrogre の tests/regex_test.rb の 884 行（"optional self-ref" は match を期待）も Onigmo と合っていない。（11/22）
-- **codeql value_param.ql を gate に入れるか（検討）**: korb_puts_one_to が変換の呼び出しの後で引数 `v` を根に戻していた（2cab5fb8 で修正、STRESS+PURGE で SEGV）。
-  value_read_after_gc は局所変数だけを見るので検出しない。value_param.ql は README で「gate 外の実験」。
-  全体に流すと 20 分以上かかり、件数・誤検出率は未計測。（10/15）
-  - 2 件目: 2 件目: korb_fire_method_added の definee が性能警告（ユーザの Warning.warn を呼びうる）をまたいでいた（2026-10-17 修正、STRESS で SEGV）。（10/15）
-  - 3 件目: 3 件目: korb_io_rs_check の区切り `sep` が korb_io_read_enc（読み出し変換器の用意で send・割り当て）をまたいでいた（2026-10-19 修正、STRESS+PURGE で SEGV）。
-    3 件とも「引数の値 → may-GC 呼び出し → 引数を使う」で、gate 化の費用（全体 20 分超）を測る価値は上がっている。（10/15）
-  - 10/21 の parked_param_after_gc.ql: 2026-10-21: 種を「関数自身が slot に置いた引数」に絞った parked_param_after_gc.ql を gate に入れた（30 秒、codeql/README §8）。
-    slot に置かない引数（上の 3 件の形）はまだ見えない。（10/15）
-- **`--compiled-only` の DOOM が master でも compile-miss**: 合併前の確認で見つけた既存の差。原因未調査。（10/14）
-- **simplecov static_coverage_extractor_spec（prism のバージョン差）**: simplecov static_coverage_extractor_spec の 1 失敗は prism のバージョン差（koruby は 1.4.0 の
+- [P3][M] **`--compiled-only` の DOOM が master でも compile-miss**: 合併前の確認で見つけた既存の差。原因未調査。（10/14）
+- [P3][S] **simplecov static_coverage_extractor_spec（prism のバージョン差）**: simplecov static_coverage_extractor_spec の 1 失敗は prism のバージョン差（koruby は 1.4.0 の
   Prism::Visitor = compact_child_nodes、CRuby master の prism は each_child_node）。（drop-in 09/26）
-- **ruby2ruby（RubyParser、sexp_processor が要る）**: **ruby2ruby**: テストが `Prism::Translation::RubyParser#process` を呼ぶ。同梱 prism 1.4.0 には無い（1.9.0 にはある）。同梱 prism の更新待ち。（11/21: 同梱の prism は 2.0.0.rc1 になった。RubyParser は sexp_processor の gem が要り、手元では未確認）（w17 09/29）
-- **typeprof（rbs の C 拡張が要る）**: **typeprof**: C 拡張（rbs）が要る。（w17 09/29）
-- **extconf.rb を koruby で走らせると gem の ext/ に code_store/ ができる**: extconf.rb を koruby で走らせると gem の ext/ に code_store/ ができる（AOT のストアが CWD 相対）。（Track A 09/29〜）
-- **--pg-compile は M0 では AOT と同じ「全部焼く」**: **--pg-compile は M0 では AOT と同じ「全部焼く」**（実行したかに関係なく parse した全メソッド）。railsbench で C が 8000 個超、
+- [P3][M][推定] **ruby2ruby（RubyParser、sexp_processor が要る）**: **ruby2ruby**: テストが `Prism::Translation::RubyParser#process` を呼ぶ。同梱 prism 1.4.0 には無い（1.9.0 にはある）。同梱 prism の更新待ち。（11/21: 同梱の prism は 2.0.0.rc1 になった。RubyParser は sexp_processor の gem が要り、手元では未確認）（w17 09/29）
+- [P3][M][推定] **typeprof（rbs の C 拡張が要る）**: **typeprof**: C 拡張（rbs）が要る。（w17 09/29）
+- [P3][M][推定] **extconf.rb を koruby で走らせると gem の ext/ に code_store/ ができる**: extconf.rb を koruby で走らせると gem の ext/ に code_store/ ができる（AOT のストアが CWD 相対）。（Track A 09/29〜）
+- [P3][M][推定] **--pg-compile は M0 では AOT と同じ「全部焼く」**: **--pg-compile は M0 では AOT と同じ「全部焼く」**（実行したかに関係なく parse した全メソッド）。railsbench で C が 8000 個超、
   焼くのに 18 分以上。2026-09-30（f017cfea 相当）にローカル（30 GB）で再試行し、SD 20093 個を書いたところでメモリが尽きて止まった。
   30k 系と同じ記述子の O(N²) が効いていた可能性が高いが、railsbench では未確認（記述子の修正後に取り直す）。実行したものだけを焼く
   PG（PGSD / HOPT、M1）が焼きの量を減らすのは別の話。（Track A 09/29〜）
-- **ruby-bench の各ベンチ dir に code_store/version ができる**: **ruby-bench の各ベンチ dir に code_store/version ができる**（2026-09-30）: `--plain` の本体は作らない（確認済み）。
+- [P3][M][推定] **ruby-bench の各ベンチ dir に code_store/version ができる**: **ruby-bench の各ベンチ dir に code_store/version ができる**（2026-09-30）: `--plain` の本体は作らない（確認済み）。
   ハーネスの子（PATH の `ruby` = --plain なしの koruby、bundle など）が作ると推定、未確認。（Track A 09/29〜）
-- **30k 系の AOT の焼きでメモリが爆発する**: **30k 系（ruby-bench の 30k_variables / 30k_ifelse / 30k_methods）の AOT の焼きでメモリが爆発する**（2026-09-30）:
+- [P3][M][推定] **30k 系の AOT の焼きでメモリが爆発する**: **30k 系（ruby-bench の 30k_variables / 30k_ifelse / 30k_methods）の AOT の焼きでメモリが爆発する**（2026-09-30）:
   ローカルで `--aot-compile 30k_variables.rb`（300 メソッド × ローカル 100 個）の koruby 本体が anon-rss 26 GB で
   OOM kill（gcc ではなく koruby の SD 生成側）。sp4（59 GB）では `--pg-compile` の 30k_ifelse / 30k_methods が
   signal 9、30k_variables は 53 GB（GNU time の %M）で通った。結果の値は CRuby と一致（2624）。
   **2026-09-30 に大半を解消**（runtime 199176e4）: hole 記述子の 1 命令が path[192] を抱え、子の記述子を丸ごと
   コピーするので深さの 2 乗で増えていた。path をリテラルへのポインタにして 30k_variables 全体が 4.8 GB / 132 s。
   コピーが 2 乗で増える構造そのもの（記述子の平坦化）は残っている。（Track A 09/29〜）
-- **ruby-bench を回すと root/bin/bundle の shebang が書き換わる**: **ruby-bench を回すと root/bin/bundle の shebang が `#!/usr/bin/env koruby_precise` に書き換わる**（2026-09-30、発生条件は
+- [P3][M][推定] **ruby-bench を回すと root/bin/bundle の shebang が書き換わる**: **ruby-bench を回すと root/bin/bundle の shebang が `#!/usr/bin/env koruby_precise` に書き換わる**（2026-09-30、発生条件は
   未確認）: make root の直後の最初の gem 付きベンチで起きる。ロックファイルの BUNDLED WITH（4.0.3）に合わせて bundler が
   自分を root に入れ直すときに、rubygems の既定の shebang（env + ruby_install_name）で書くと見ている。PATH に
   koruby_precise が無いと次の `bundle check` が `env: 'koruby_precise': No such file` で落ちる（/tmp/kz/kbin に symlink を
   置いて回避）。（Track A 09/29〜）
-- **AOT の焼きが終わらない 4 本（mail・rubocop は未確認）**: ~~**AOT の焼きが 3600 s で終わらない 4 本**~~（2026-10-01 原因 2 つを直した、sp4 での取り直しは未）（sp4、754eaa48、
+- [P3][M][推定] **AOT の焼きが終わらない 4 本（mail・rubocop は未確認）**: ~~**AOT の焼きが 3600 s で終わらない 4 本**~~（2026-10-01 原因 2 つを直した、sp4 での取り直しは未）（sp4、754eaa48、
   trials/2026-09-29-rubybench/logs/54-sp4-aot-gemfile）: addressable-equality・addressable-normalize（SD 6005 個で止まる）、mail（9.1 GB）、
   rubocop（61 GB、子込み）。**原因**: (1) 焼きの実行中、require / 文字列 eval のたびに全 SD を all.so にリンクし直していた（25ed62c2 で終了時 1 回に）。
   (2) 巨大なリテラル表（unicode_normalize/tables.rb の Hash、約 2 万ノード）が 20 MB の SD 1 つになり cc1 が 8 分・8.5 GB、rubocop では cc1 が
   40 GB を超えて make が失敗（sp4 で見張りが cc1 を 40 GB で 2 回止めたのを確認）→ efc58bf6 で 1 SD 4000 ノードまで。addressable-equality の
   焼きはローカルで 396 s に（最大の SD 3.8 MB、最大 RSS 7.1 GB はほぼ cc1）。mail・rubocop は未確認。（Track A 09/29〜）
-- **WASI: `/dev/null` が無い**: (2026-11-14) **WASI: `/dev/null` が無い**。TRICK 2025 の 05 は最後に `/dev/null` を load し、02 は入力に使う。wasmtime は空の `null` を置いた
+- [P3][M][推定] **WASI: `/dev/null` が無い**: (2026-11-14) **WASI: `/dev/null` が無い**。TRICK 2025 の 05 は最後に `/dev/null` を load し、02 は入力に使う。wasmtime は空の `null` を置いた
   ディレクトリを `--dir <dir>::/dev` で渡す。盆栽のビューアは worker が `/dev` を preopen して空の `null` を置いている。koruby 側で `/dev/null` を
   特別扱いはしていない。（Track A 09/29〜）
-- **wasm: 深い再帰はエンジンの呼び出しスタックが先に尽きる**: (2026-11-14) **wasm: 深い再帰は koruby の SystemStackError より先にエンジンの呼び出しスタックが尽きる**。koruby の番人（`c->cstack_limit`）が
+- [P3][L][推定] **wasm: 深い再帰はエンジンの呼び出しスタックが先に尽きる**: (2026-11-14) **wasm: 深い再帰は koruby の SystemStackError より先にエンジンの呼び出しスタックが尽きる**。koruby の番人（`c->cstack_limit`）が
   見ているのは線形メモリ上の shadow stack（16 MiB）で、wasm の関数呼び出しのフレームはエンジン側の別のスタックに積まれ、koruby からは見えない。
   - `def f(n) = f(n + 1)` は wasmtime で `wasm trap: call stack exhausted`（既定でも `-W max-wasm-stack=33554432` でも）、Chrome では
   `RangeError: Maximum call stack size exceeded`。今回の変更の前の wasm でも同じ。
@@ -840,7 +846,7 @@
   `tail call` の後に共通の `ret void` へ `br` する形になり、LLVM の wasm backend は ret を複製しない。clang 22.1.0-wasi-sdk、
   trials/2026-10-28-ast-bonsai/tmp/trick/tc/t.c）。tail call の無いブラウザで動かなくなる分の見返りが無いので戻した。
   届かせるには node_seq を本当の末尾呼び出しにする（ASTroGen の生成の形か、文の並びを入れ子にしないノード）必要がある。未着手。（Track A 09/29〜）
-- **wasm でだけ動かない TRICK の作品**: (2026-11-15) **wasm でだけ動かない TRICK の作品**（native の koruby は CRuby と同じ出力。trials/2026-10-28-ast-bonsai/tmp/trick/page/all1）:
+- [P3][L][推定] **wasm でだけ動かない TRICK の作品**: (2026-11-15) **wasm でだけ動かない TRICK の作品**（native の koruby は CRuby と同じ出力。trials/2026-10-28-ast-bonsai/tmp/trick/page/all1）:
   - (2026-11-16 直した) 2018 の 10-tompng と 2022 の 01-tompng（金魚鉢）: 本体を組み立てる計算が 2**63 を超える整数を使い、
   wasm の多倍長 backend（KORB_BIGNUM=wrap、64 bit で wrap する）では答えが変わって、組み立てた文字列が壊れ SyntaxError だった。
   native を BIGNUM=wrap で作っても同じ所で同じように落ちた（trials/2026-10-28-ast-bonsai/tmp/trick/wt10・fish）。
@@ -858,27 +864,26 @@
   - 2022 の 06-mame: `RangeError: Maximum call stack size exceeded`（上の「深い再帰はエンジンの呼び出しスタックが先に尽きる」）。（Track A 09/29〜）
 
 ## 合わせないもの・CRuby 側の揺れ・記録
-- **GC.stat のキーと GC.stat_heap**: CRuby 4.1 の GC.stat にある global_gc_count / global_gc_invocation_count / heap_allocatable_bytes / heap_empty_pages / total_free_bytes / total_malloc_bytes が無く、koruby だけ heap_allocatable_pages / heap_sorted_length / heap_tomb_pages がある。GC.stat_heap は未定義（NoMethodError。CRuby は 12 個の size pool の Hash）。koruby にスロットの size pool は無いので、値は作らない限り形だけの実装になる（test_process の test_warmup_*、test_gc、test_gc_compact）。（11/25） user 11/25: GC 集計まわりは skip
-- **Enumerable のメソッドの backtrace の #each の段**: CRuby の Enumerable#group_by などは #each を経るので「Array#each」の段があるが、koruby は Array / Hash / Range にC で直に持つので無い（test_backtrace の cfunc_iseq_no_pc 2 件）。段の並びは合わせない。段の名前（Enumerable#group_by）は 11/23 に CRuby と同じにした（done.md）。（10/20）
-- **RubyVM::InstructionSequence.compile_option（specialized_instruction: false）を見ない**: test_settracefunc は setup で specialized_instruction を切るので、`X.new` の c-call :new を期待する（test_thread_trace の 8 行目）。既定の CRuby は opt_new で c-call :new を出さず、koruby の出力は既定の CRuby（e4e11a7147）と 47 行一致（11/23 に runner の下で確かめた）。test_thread_trace は 11/22 に 2 → 29 assertion まで来て、残りはこの差。（11/23）
-
-- **callcc（continuation）が無い**: `require "continuation"` / callcc は入れない（test_array の *_with_callcc 8 件ほか）。（test/ruby 10/17〜）
-- **BasicObject のサブクラスの instance_methods の並び**: CRuby は内部の表（id_table）の順で、定義の順でも名前の順でもない（11/21: `def zz; def aa; def mm` が CRuby `[:mm, :zz, :aa]`、koruby は定義の順）。合わせない。（w19 / w20 10/27）
-- **IO::Buffer の resize / free ほか 8 つの持ち主**: 11/21 に確かめると CRuby master にもある（`respond_to?` は真）。CRuby は `IO::Buffer::Storage`（祖先に出ない）が持つので `IO::Buffer.instance_methods(false)` に出ない、koruby は IO::Buffer が持つ。呼べることは同じで反省だけの差。合わせない。（11/20 棚卸し）
-- **字面の `{ Regexp.allocate => 1 }` で CRuby は #hash を呼ばない**: 11/21 に確かめると逆になっていた。koruby は `[]=` でも字面でも TypeError（uninitialized Regexp）、CRuby master は `h[r] = 1` で TypeError、字面の 1 組の Hash では #hash を呼ばず通る（CRuby の内部の都合）。合わせない。（drop-in 09/26）
-- **sorbet-runtime の割り当ての数（CRuby の call cache の分）**: sorbet-runtime の edge_cases の 6 本は、割り当ての数が 1 であることを見る（10/27 から koruby は数えるが 0）。CRuby の 1 は
+- [P2][S] **GC.stat のキーと GC.stat_heap**: CRuby 4.1 の GC.stat にある global_gc_count / global_gc_invocation_count / heap_allocatable_bytes / heap_empty_pages / total_free_bytes / total_malloc_bytes が無く、koruby だけ heap_allocatable_pages / heap_sorted_length / heap_tomb_pages がある。GC.stat_heap は未定義（NoMethodError。CRuby は 12 個の size pool の Hash）。koruby にスロットの size pool は無いので、値は作らない限り形だけの実装になる（test_process の test_warmup_*、test_gc、test_gc_compact）。（11/25） user 11/25: GC 集計まわりは skip
+- [P2][M] **Enumerable のメソッドの backtrace の #each の段**: CRuby の Enumerable#group_by などは #each を経るので「Array#each」の段があるが、koruby は Array / Hash / Range にC で直に持つので無い（test_backtrace の cfunc_iseq_no_pc 2 件）。段の並びは合わせない。段の名前（Enumerable#group_by）は 11/23 に CRuby と同じにした（done.md）。（10/20）
+- [P2][S] **RubyVM::InstructionSequence.compile_option（specialized_instruction: false）を見ない**: test_settracefunc は setup で specialized_instruction を切るので、`X.new` の c-call :new を期待する（test_thread_trace の 8 行目）。既定の CRuby は opt_new で c-call :new を出さず、koruby の出力は既定の CRuby（e4e11a7147）と 47 行一致（11/23 に runner の下で確かめた）。test_thread_trace は 11/22 に 2 → 29 assertion まで来て、残りはこの差。（11/23）
+- [P2][M][推定] **callcc（continuation）が無い**: `require "continuation"` / callcc は入れない（test_array の *_with_callcc 8 件ほか）。（test/ruby 10/17〜）
+- [P2][M] **BasicObject のサブクラスの instance_methods の並び**: CRuby は内部の表（id_table）の順で、定義の順でも名前の順でもない（11/21: `def zz; def aa; def mm` が CRuby `[:mm, :zz, :aa]`、koruby は定義の順）。合わせない。（w19 / w20 10/27）
+- [P2][M] **IO::Buffer の resize / free ほか 8 つの持ち主**: 11/21 に確かめると CRuby master にもある（`respond_to?` は真）。CRuby は `IO::Buffer::Storage`（祖先に出ない）が持つので `IO::Buffer.instance_methods(false)` に出ない、koruby は IO::Buffer が持つ。呼べることは同じで反省だけの差。合わせない。（11/20 棚卸し）
+- [P2][M] **字面の `{ Regexp.allocate => 1 }` で CRuby は #hash を呼ばない**: 11/21 に確かめると逆になっていた。koruby は `[]=` でも字面でも TypeError（uninitialized Regexp）、CRuby master は `h[r] = 1` で TypeError、字面の 1 組の Hash では #hash を呼ばず通る（CRuby の内部の都合）。合わせない。（drop-in 09/26）
+- [P2][M] **sorbet-runtime の割り当ての数（CRuby の call cache の分）**: sorbet-runtime の edge_cases の 6 本は、割り当ての数が 1 であることを見る（10/27 から koruby は数えるが 0）。CRuby の 1 は
   呼び出し位置の初回に作る call cache（imemo）で、同じ位置の 2 回目は 0。合わせない。
   eval の top level の frame は名前の表を持たない（identity が即値）ので、表を持たせる手段が要る。（10/25、power_assert）
-- **ObjectSpace.memsize_of の値（実装ごとに違う）**: rspec-benchmark の perform_allocation(...).bytes が CRuby の大きさ（Object 40、Array 40）を期待する。koruby は Object 32、
+- [P2][M] **ObjectSpace.memsize_of の値（実装ごとに違う）**: rspec-benchmark の perform_allocation(...).bytes が CRuby の大きさ（Object 40、Array 40）を期待する。koruby は Object 32、
   Array 48。実装ごとに違う値なので合わせない。（10/25）
-- **誰も持っていない一時オブジェクトは文の途中でも回収される（precise GC）**: `IO.for_fd(File.open(IO::NULL).fileno, autoclose: false)` は、GC がちょうど引数を作る途中に走ると、fileno の後の File が回収されて fd が閉じ、
+- [P2][M][推定] **誰も持っていない一時オブジェクトは文の途中でも回収される（precise GC）**: `IO.for_fd(File.open(IO::NULL).fileno, autoclose: false)` は、GC がちょうど引数を作る途中に走ると、fileno の後の File が回収されて fd が閉じ、
   EBADF になる（STRESS=2/3/4/6 で再現）。CRuby は保守的なスタック走査のため、文の終わりまで生きているように見える。
   hand test（io_gc_closes_fd_1021）は File を変数に持つ形に直した。実際の gem で問題になったら考える。（10/25）
-- **10/28 の gem の残りの切り分けで合わせないとしたもの**: 合わせないもの（10/28 の gem の残りの切り分け、trials/2026-10-28-gem-residual/NOTES.md）: Module#constants・public_instance_methods の
+- [P2][M] **10/28 の gem の残りの切り分けで合わせないとしたもの**: 合わせないもの（10/28 の gem の残りの切り分け、trials/2026-10-28-gem-residual/NOTES.md）: Module#constants・public_instance_methods の
   並び（CRuby は id_table の順。geocoder の test_order :random、hexapdf）、Ripper の誤り回復と parse.y の先読み位置（koruby の Ripper は
   Prism::Translation::Ripper。rspec-given の line_extractor、sord が YARD の `-1,` を補う）、Onigmo の内部 API を使う C 拡張
   （regexp_property_values → client_side_validations）、捨てた `IO.new(fd)` の GC での close が再利用済みの fd を閉じる時機（subprocess）。（w19 / w20 10/27）
-- **割り当ての正確な数・デッドロックの検出など、設計上合わせないもの**: 設計上合わせないもの: 割り当ての正確な数（minitest-gcstats の 0 / 3、dogstatsd-ruby の allocation_spec は 16 までのところ
+- [P2][L] **割り当ての正確な数・デッドロックの検出など、設計上合わせないもの**: 設計上合わせないもの: 割り当ての正確な数（minitest-gcstats の 0 / 3、dogstatsd-ruby の allocation_spec は 16 までのところ
   27。GC.stat(:total_allocated_objects) は 10/27 から数え、
   10/28 から中身の領域を数えない。dogstatsd-ruby は 10/28 に揃った）。CRuby は $~ の MatchData を、Ruby から触られていない
   間は次の照合で使い回す（`=~` が 0 個、`"a:b".gsub(":", "_")` を 10 回で 11 個）が、koruby は照合ごとに作る（10 回で 20 個）、ObjectSpace.memsize_of（benchmark-malloc）、
@@ -886,52 +891,12 @@
   他のスレッドが全部終わると、CRuby（3.1〜4.1 で同じ）は fatal を出さずに止まったままになる（`Thread.new { sleep 0.1 };
   Queue.new.pop`）。koruby は fatal "No live threads left" を出す。sequel の migration_spec は CRuby が timeout で 51 例、koruby は
   91 例を回し切る（10/27 に確かめた）。止まったままに合わせる価値はないので合わせない。（w19 / w20 10/27）
-- **builtin_subclass_hash_eql_caseeq の 7 行目（CRuby のハッシュの種）**: builtin_subclass_hash_eql_caseeq（hand test）の 7 行目 `{M.new([]) => 1}.key?([])` は、CRuby でも `[].hash`（プロセスごとの seed）の
-  下位 8 bit が 42 と一致した回だけ true になる（ar_table の hint の一致で eql? が呼ばれる）。10/26 の stress3-76 で CRuby 側が true を出して差になった。
-  テストの方を seed に依らない形に直す。（gem 10/26）
-- **signal_default_raise_while_blocked が STRESS=3 の 8 並列で違う**: signal_default_raise_while_blocked（hand test）が GC STRESS=3 で 8 本同時に走らせると毎回 CRuby と違う（TERM の rescue が出ない）。10/26 時点の版と 24bee0d6 の両方で同じ。単独では一致する。（gem 10/26）
-- **hexapdf の test_type（Module#constants の順）**: 対象外: hexapdf の test_type は CRuby の Module#constants の順（id_table の内部順）に依存して CRuby だけ失敗する。koruby は登録順。（gem 10/26）
-- **rake-compiler の extensiontask_spec（DLEXT）**: rake-compiler の extensiontask_spec（14）: koruby の `RbConfig::CONFIG["DLEXT"]` は C 拡張を区別するための "kompat.so"。spec は
-  DLEXT から名前を作り、lib は linux で "so" を決め打ちする。（w18 / corpus131 10/24）
-- **memory_profiler（erb / strscan が Ruby）**: memory_profiler（5 ファイル）: 割り当ての追跡は動くが、koruby の erb / strscan が Ruby で書かれているので集計の行が CRuby と違う。（w18 / corpus131 10/24）
-- **covered / ruby-coverage（rb_add_event_hook2 と ISeq）**: covered 0.30（multipart-post の spec_helper）: 連れてくる ruby-coverage は rb_add_event_hook2 の raw 引数と ISeq を直接使う C 拡張。（w18 / corpus131 10/24）
-- **CRuby だけが落ちるもの（mocha の ENV.stubs、geocoder ほか）**: CRuby だけが落ちるもの: airbrussh console_test・capistrano の 2 本（mocha の `ENV.stubs` が Ractor::IsolationError）、geocoder の pelias、
-  rspec-retry、rspec-mocks の receive_spec の 1 例（`respond_to?` を stub したときの再帰）、oj の test_object の 2 errors、
-  irb の test_raise_exception・test_option・test_workspace（子の ruby で `require "prism"` が LoadError。test-unit-ruby-core の
-  assert_in_out_err は子を既定で --disable=gems で起こし、この CRuby master の install は lib/ruby/4.1.0+6/ に prism.rb を
-  持たない。`ruby --disable-gems -e 'require "prism"'` も LoadError。koruby は自前の prism を読む。ハーネスの非対称、10/28）、
-  graphql（w14）の ractor_shareable_spec（CRuby master が context.rb:98 で `[BUG] rb_objspace_reachable_objects_from_local:
-  set is owned by another Ractor`、10/28）、actionpack（w18）の render_template_test の
-  test_rendering_a_template_with_error_properly_excerts_the_code（CRuby は "500 error fixture" を返す。原因は未確認、10/28）、
-  rspec-benchmark の perform_linear_spec の 1 例（時間を測る。10/28 の 1 回だけ CRuby が落ちた）。（w18 / corpus131 10/24）
-- **両側で揺れるもの（activerecord の timestamp_test）**: 両側で揺れるもの: activerecord の timestamp_test の assertions の数（85 / 86 が CRuby・koruby のどちらにも出る、10/28）。（w18 / corpus131 10/24）
-- **CRuby だけが skip するもの（minitest-power_assert）**: CRuby だけが skip するもの: minitest-power_assert の test_power_assert_failed。ファイルを通しで走らせると CRuby の power_assert の
-  メッセージに `.class` の値（String / Array）が出ず、test が `skip if RUBY_VERSION >= '3.4'`（power_assert issue #53）に入る。
-  単独で走らせると CRuby も全部出す。koruby はどちらでも全部出すので skip せず、数が 16 / 22 assertions・1 skip で食い違う（10/27）。（w18 / corpus131 10/24）
-- **STRESS の gate で一度だけの builtin_subclass_hash_eql_caseeq の不一致**: STRESS の gate（g1021k）で一度だけ: builtin_subclass_hash_eql_caseeq が 7 行違い（同じ binary の STRESS 全体 4 回・単独 20 回・
-  パス長を変えた 18 回では再現しない、10/21）。dir_glob_enc_1019 の WHOLE_CRASH は BARUBY_GC_STRESS=1 で毎回再現し、直した（done）。
-  間隔の短い STRESS（=1〜8）を hand テストに一通り当てると、64 では隠れる取りこぼしが出る。（10/20）
-- **生成コーパスの比較にならないもの（getpgid・GC.config）**: master の木の生成コーパスの残り: Process.getpgid（プロセスグループは実行ごとに違う）と GC.config の implementation は
+- [P2][M][推定] **生成コーパスの比較にならないもの（getpgid・GC.config）**: master の木の生成コーパスの残り: Process.getpgid（プロセスグループは実行ごとに違う）と GC.config の implementation は
   比較にならない（spec/process_000・gc_000）。Range#bsearch の件は 10/22 に直した。（test/ruby 10/17〜）
-- **`[1, "a"].max` のエラーの比べる向き（user 11/17 合わせない）**: （11/17 合わせないことにした（user）。テストは変数を通す形に変更。CRuby でも Enumerable#max と opt_newarray_send は `e <=> best`、Array#max だけが 2020-07 の a63f520971（Optimize Array#max）から `best <=> e` で、仕様は向きを決めていない。koruby は Array#max の向き）動的な要素を含む配列リテラルに直接 `.max` / `.min`（`[1, "a"].max`）: CRuby は opt_newarray_send で `e <=> best` と比べ、
+- [P2][M] **`[1, "a"].max` のエラーの比べる向き（user 11/17 合わせない）**: （11/17 合わせないことにした（user）。テストは変数を通す形に変更。CRuby でも Enumerable#max と opt_newarray_send は `e <=> best`、Array#max だけが 2020-07 の a63f520971（Optimize Array#max）から `best <=> e` で、仕様は向きを決めていない。koruby は Array#max の向き）動的な要素を含む配列リテラルに直接 `.max` / `.min`（`[1, "a"].max`）: CRuby は opt_newarray_send で `e <=> best` と比べ、
   エラーは (e, best) を名指す（"String with 1"）。koruby は rb_ary_max と同じ (best, e)（"Integer with String"）。
   パーサでその形を別の経路にし、Array#max の再定義と backtrace のフレーム名を合わせる必要がある（hand/comparison_failed_reason の 15・16 行目）。（test/ruby 10/17〜）
-- **test_time_tz の test_america_managua が不安定（両方で）**: test_time_tz の test_america_managua が不安定（10/19 HEAD で 3 回中 1 回 `Time.local(1993,1,1)` が -0600 になる）。
-  以前の binary で出るかは未確認。（test/ruby 10/17〜）
-- **crash_report_1022.rb の ABRT の 2 行がまれに落ちる（STRESS の gate）**: t/hand/crash_report_1022.rb の 9・10 行目（ほかのプロセスから送った SIGABRT の crash report の「[BUG] Aborted」と「sent by pid」）が、STRESS 64 の gate で 40 回に 2 回ほど false になる（gate30 は stress 64 MAJOR、gate40 は stress 64）。手で STRESS 64 + PURGE を 8 回流すと 8 回とも通る。gate42（stress 64 MAJOR + NODE_GC）でも 3 回目。単独 12 回・6 本並列 ×4 でも再現しない。harness は試験ごとの出力を残さないので、落ちた回の abrt.log の中身は不明。読んで分かったこと: korb_crash_handler はシグナルの中で fopen（malloc）と fprintf を呼ぶ（async-signal-safe でない。本体が malloc の最中なら止まりうるが、それなら false ではなく時間切れになるはず）。次に落ちたら出力を残すよう、試験を一時的に abrt.log の中身を p する形にして調べる。（11/22） 11/23 の gate76 でも sp3 の stress 17 で 1 回（試験には失敗時に abrt.log の頭を p する行が入ったが、gate の出力に試験ごとの出力が残らないので中身は見られず）。手元の STRESS 17 では 8 回とも通る。 11/24 の gate78 でも sp3 の stress 64 MAJOR + NODE_GC で 1 回（sp3 で続けて 2 回、どちらも pp / warn の変更とは無関係な場所）。 gate の RUN_SPECS_KEEP_FAIL が残した出力（sp3 の ~/ruby/var/kz/gate_sp3/gate76/keep_s17、gate78/keep_s64…）は 2 回とも 8 行で終わっていた: 時間切れ（harness は :timeout として別扱い）ではなく、ABRT の節でスクリプトが例外で終わった（stderr は捨てられている）。sp3 で単独 60 回・8 並列 80 回では再現せず。11/24 に試験を、ABRT の節の例外・io.gets の値・$?・dir の中身を p する形にした（成功時の出力は同じ）。次に落ちたら keep_* の .out を見る。 11/24 gate83（stress 7）で残った出力で ENOENT・子は core dumped と分かり、ハンドラを async-signal-safe にした（done.md）。以後の gate で出ないかを見て、出なければこの項目を消す。 → 11/24 gate102（sp3、素の make test、gate84〜101 の 18 回は出なかった）でまた出た: 子は SIGABRT で core dumped、abrt.log は無い（ENOENT）。async-signal-safe にしても消えないので、ハンドラが走る前に ABRT が届く（puts の後・sleep に入る前に、ハンドラの登録がまだ／別の場所で SIG_DFL に戻している）か、ハンドラの中で再び ABRT が出ている疑い。ハンドラは最後に raise(sig) で既定の動作に戻すので「SIGABRT で core dumped」はハンドラを通った普通の終わり方でもあり、その場合は korb_crash_open の open が失敗して報告が stderr に出た（試験は stderr を捨てていた）ことになる。11/24 に試験の子の stderr を abrt.err に受け、失敗時だけその頭も p するようにした（成功時の出力は同じ）: 次に落ちたら「ハンドラが走らなかった」か「open に失敗した」かが分かる。
-- **thread_time_quantum.rb はロード平均 30 以上で落ちる**: t/hand/thread_time_quantum.rb はロード平均 30 以上で落ちる（子スレッドが :main2 より先に走る）。10/16 の binary でも
-  同じなので負荷による偽の失敗。make test が落ちたら負荷を見てから単独で再実行する。（test/ruby 10/17〜）
-- **dup_bulk_copy の STRESS での食い違いも CRuby 側の揺れ**: （10/29）t/hand/dup_bulk_copy.rb の 16・37 行目（挿入後に変えた配列キーの dup）が mark_gen_inc の STRESS で食い違ったのも
-  CRuby 側の 1/256 の揺れ（CRuby 単独 1,024 回中 8 回が [:v, :v, :v]）。64 個のキーで「ほぼ見つからない」を見る形にした。（test/ruby 10/17〜）
-- **hash_hints_after_compact の一度だけの不一致**: 一度だけの不一致: 2026-10-18 の make test（gate60、JOBS=12）で t/hand/hash_hints_after_compact.rb の 31 行目
-  （delete_if の後の配列キー検索）が CRuby と違った。単独・並列 16 で計 340 回、STRESS+PURGE 2 回は全部一致で再現せず。
-  ハッシュのキーヒントか移動 GC のタイミング依存を疑う（未確認）。再発したら出力を保存する。
-  → 11/23 撤回: 再発（gate51）で原因は CRuby 側と分かった。31 行目は delete_if ではなく、挿入後に書き換えたキー `h[a]` を
-  shift の後に引く値で、CRuby 自身が 2000 回中 10 回 1 を返す（koruby は 300 回中 300 回 nil）。期待値（CRuby の出力）が揺れていた。
-  試験からその値を外した（done.md 11/23）。dup_bulk_copy と同じ型。
-  同じ型の一度きりの不一致: 2026-10-18 の make test（並列 16）で t/hand/hash_mutated_key.rb の 6 行目（要素を足した配列キーの
-  検索は nil のはず）。単独 5 回は一致。どちらも「中身が変わったキー」なので同じ根の可能性（未確認）。（test/ruby 10/17〜）
-- **変数経由の self に private が呼べる（user 11/21 直さない）**: 変数経由の self に private が呼べる（`o = self; o.priv`。CRuby は字句の `self.` だけ）: 直さない（user 2026-11-21「まぁ、これはいいかなぁ」）。
+- [P2][M] **変数経由の self に private が呼べる（user 11/21 直さない）**: 変数経由の self に private が呼べる（`o = self; o.priv`。CRuby は字句の `self.` だけ）: 直さない（user 2026-11-21「まぁ、これはいいかなぁ」）。
   直すなら送信サイトに「受け手が self ノードか」を持たせる（node_send 系の全サイト）。test_refinement の test_main_using_is_private。（§0）
   - 実行時の同一性: private の判定が実行時の同一性（korb_check_call_vis の `recv != caller_self`）: `recv = self; recv.priv` が通る
     （CRuby は構文上の `self.` / 暗黙の受け手だけ許す。test_module の test_private_top_methods）。直すには node_send 系に
@@ -941,9 +906,9 @@
     呼び出しだけ）。直すには構文上の印を send に持たせる要があり、熱い経路なので保留（test_method の test_visibility）。（test/ruby 10/17〜）
   - korb_check_call_vis: private メソッドの呼び出し可否を「受け手の値が self か」で決めている（korb_check_call_vis）。CRuby は字面の `self.` だけを許すので、
     `(self).m` や `o = self; o.m` は NoMethodError（test_method の test_visibility）。呼び出し点に「字面が self」の印が要り、send の本道に触る。（test/ruby 10/17〜）
-- **中身を変えた Array のキーが Hash の探索の連なりの上で偶然引ける（user 11/21 直さない）**: 中身を変えた Array のキーが Hash の探索の連なりの上で偶然引ける（CRuby は挿入時のハッシュを先に比べる）: 直さない（user 2026-11-21、
+- [P2][M] **中身を変えた Array のキーが Hash の探索の連なりの上で偶然引ける（user 11/21 直さない）**: 中身を変えた Array のキーが Hash の探索の連なりの上で偶然引ける（CRuby は挿入時のハッシュを先に比べる）: 直さない（user 2026-11-21、
   キーを変えてから引くのは Ruby でも不正な使い方で、直すと Hash#[] の速い道の当たりに検査が 1 つ増える）。索引の作り直しは 11/21 に合わせた。（§0）
-- **`/k/i` `/[s]/i` が Kelvin 記号・長い s に当たらない（user 11/21 直さない）**: `/k/i` `/[s]/i` が Kelvin 記号（U+212A）・長い s（U+017F）に当たらない: 直さない（user 2026-11-21。astrogre は ASCII だけのクラス・リテラルを
+- [P2][M] **`/k/i` `/[s]/i` が Kelvin 記号・長い s に当たらない（user 11/21 直さない）**: `/k/i` `/[s]/i` が Kelvin 記号（U+212A）・長い s（U+017F）に当たらない: 直さない（user 2026-11-21。astrogre は ASCII だけのクラス・リテラルを
   バイトの bitmap で持つ。k / s を含む /i（`/[a-z]/i` も）が UTF-8 で多バイトの確認を通るようになる。直すなら astrogre のベンチで /i を測ってから）。
   これらは TODO ではなく **scope の外**。 触らない。
   | 項目 | 理由 |
@@ -965,17 +930,57 @@
   | Process / spawn / fork / `ruby_exe` 子プロセス起動 | 範囲外 (子プロセスを介する spec は skip / 0 pass で許容) |
   | IRB (`Binding#irb`) | 対話的 IRB は対象外 |
   mspec_shim はこの一覧の constant を未定義時に skip 扱いにする。（§0）
-- **`IO#each_line("aa", 1)`（CRuby IO 側の癖）**: `IO#each_line("aa", 1)`: CRuby の IO は複数文字 sep + limit 1 で `["ababa"]`（StringIO は 1 バイトずつで
+- [P2][S] **`IO#each_line("aa", 1)`（CRuby IO 側の癖）**: `IO#each_line("aa", 1)`: CRuby の IO は複数文字 sep + limit 1 で `["ababa"]`（StringIO は 1 バイトずつで
   koruby と同じ）。CRuby IO 側の癖とみて追わない。`String#each_line` / `#lines` に limit を渡すと
   CRuby は ArgumentError（koruby は受けていた → 直した。block 付き each_line が漏れていたのも直した）。（drop-in 09/26）
-- **CRuby の zlib が SEGV する（報告候補、未報告）**: **CRuby の zlib が SEGV する（報告候補、未報告）**（2026-09-30）: `z = Zlib::Deflate.new(9); z.deflate("x"); z.params(9, 0)` で
+- [P2][S] **MatchData の「undefined group name reference」の文言の符号化**: CRuby は名前が default_internal（無ければ external）と同じ符号化なら生の byte でその符号化、違う符号化なら inspect の escape（`\x{82A0}` / `\u3042`）で BINARY。ASCII だけの名前も BINARY。koruby は UTF-8 の生の byte（UTF-16 の名前は先頭の 1 文字で切れる）。test_regexp の test_match_without_regexp（ArgumentError invalid byte sequence）。call site が 8 か所（builtins/regexp.c）。（11/25）
+- [P2][S] **小さい入力の `min(n)` / `max(n)` { cmp } の同点の順（Enumerable / Array）**: `(1..10).max(3) { |a, b| (a % 3) <=> (b % 3) }` は CRuby が [8, 2, 5]、koruby が [8, 5, 2]（to_a.sort の順。CRuby は nmin_filter の後に ruby_qsort）。巨大な範囲の道は nmin の移植（11/25）だが、小さい入力は 11/25 の依頼で触っていない。揃えるには同じ移植を全 Enumerable / Array に使い、ruby_qsort の同点の順も合わせる要。（11/25）
+- [P2][M] **`/.../n` の historical 警告に位置が無い・Dir.glob の警告の位置**: `/a/n.match("\u3042")` の「historical binary regexp match」は CRuby が呼び出し元の位置を付けるが、koruby は korb_re_check_enc（match の深い所）に link が届かず位置無し（`Warning.warn` の raise は伝わる）。Dir.glob の sys_warning の位置は CRuby が `<internal:dir>:241`（Dir.glob が Ruby）、koruby は呼び元で、合わせない。（11/25、監査 124 の続き）
+- [P2][M] **`Float::INFINITY.round(half: :even)` の FloatDomainError は CRuby が "NaN"**: koruby は "Infinity"。-Infinity でも CRuby は "NaN"（half: :up と引数なしは "Infinity"）。親が CRuby 4.0.10 と master で確認した CRuby 側の癖で、合わせない（2026-11-27）。
+- [P3][M][推定] **builtin_subclass_hash_eql_caseeq の 7 行目（CRuby のハッシュの種）**: builtin_subclass_hash_eql_caseeq（hand test）の 7 行目 `{M.new([]) => 1}.key?([])` は、CRuby でも `[].hash`（プロセスごとの seed）の
+  下位 8 bit が 42 と一致した回だけ true になる（ar_table の hint の一致で eql? が呼ばれる）。10/26 の stress3-76 で CRuby 側が true を出して差になった。
+  テストの方を seed に依らない形に直す。（gem 10/26）
+- [P3][M][推定] **signal_default_raise_while_blocked が STRESS=3 の 8 並列で違う**: signal_default_raise_while_blocked（hand test）が GC STRESS=3 で 8 本同時に走らせると毎回 CRuby と違う（TERM の rescue が出ない）。10/26 時点の版と 24bee0d6 の両方で同じ。単独では一致する。（gem 10/26）
+- [P3][S][推定] **hexapdf の test_type（Module#constants の順）**: 対象外: hexapdf の test_type は CRuby の Module#constants の順（id_table の内部順）に依存して CRuby だけ失敗する。koruby は登録順。（gem 10/26）
+- [P3][M][推定] **rake-compiler の extensiontask_spec（DLEXT）**: rake-compiler の extensiontask_spec（14）: koruby の `RbConfig::CONFIG["DLEXT"]` は C 拡張を区別するための "kompat.so"。spec は
+  DLEXT から名前を作り、lib は linux で "so" を決め打ちする。（w18 / corpus131 10/24）
+- [P3][S][推定] **memory_profiler（erb / strscan が Ruby）**: memory_profiler（5 ファイル）: 割り当ての追跡は動くが、koruby の erb / strscan が Ruby で書かれているので集計の行が CRuby と違う。（w18 / corpus131 10/24）
+- [P3][M][推定] **covered / ruby-coverage（rb_add_event_hook2 と ISeq）**: covered 0.30（multipart-post の spec_helper）: 連れてくる ruby-coverage は rb_add_event_hook2 の raw 引数と ISeq を直接使う C 拡張。（w18 / corpus131 10/24）
+- [P3][L][推定] **CRuby だけが落ちるもの（mocha の ENV.stubs、geocoder ほか）**: CRuby だけが落ちるもの: airbrussh console_test・capistrano の 2 本（mocha の `ENV.stubs` が Ractor::IsolationError）、geocoder の pelias、
+  rspec-retry、rspec-mocks の receive_spec の 1 例（`respond_to?` を stub したときの再帰）、oj の test_object の 2 errors、
+  irb の test_raise_exception・test_option・test_workspace（子の ruby で `require "prism"` が LoadError。test-unit-ruby-core の
+  assert_in_out_err は子を既定で --disable=gems で起こし、この CRuby master の install は lib/ruby/4.1.0+6/ に prism.rb を
+  持たない。`ruby --disable-gems -e 'require "prism"'` も LoadError。koruby は自前の prism を読む。ハーネスの非対称、10/28）、
+  graphql（w14）の ractor_shareable_spec（CRuby master が context.rb:98 で `[BUG] rb_objspace_reachable_objects_from_local:
+  set is owned by another Ractor`、10/28）、actionpack（w18）の render_template_test の
+  test_rendering_a_template_with_error_properly_excerts_the_code（CRuby は "500 error fixture" を返す。原因は未確認、10/28）、
+  rspec-benchmark の perform_linear_spec の 1 例（時間を測る。10/28 の 1 回だけ CRuby が落ちた）。（w18 / corpus131 10/24）
+- [P3][S][推定] **両側で揺れるもの（activerecord の timestamp_test）**: 両側で揺れるもの: activerecord の timestamp_test の assertions の数（85 / 86 が CRuby・koruby のどちらにも出る、10/28）。（w18 / corpus131 10/24）
+- [P3][S][推定] **CRuby だけが skip するもの（minitest-power_assert）**: CRuby だけが skip するもの: minitest-power_assert の test_power_assert_failed。ファイルを通しで走らせると CRuby の power_assert の
+  メッセージに `.class` の値（String / Array）が出ず、test が `skip if RUBY_VERSION >= '3.4'`（power_assert issue #53）に入る。
+  単独で走らせると CRuby も全部出す。koruby はどちらでも全部出すので skip せず、数が 16 / 22 assertions・1 skip で食い違う（10/27）。（w18 / corpus131 10/24）
+- [P3][M][推定] **STRESS の gate で一度だけの builtin_subclass_hash_eql_caseeq の不一致**: STRESS の gate（g1021k）で一度だけ: builtin_subclass_hash_eql_caseeq が 7 行違い（同じ binary の STRESS 全体 4 回・単独 20 回・
+  パス長を変えた 18 回では再現しない、10/21）。dir_glob_enc_1019 の WHOLE_CRASH は BARUBY_GC_STRESS=1 で毎回再現し、直した（done）。
+  間隔の短い STRESS（=1〜8）を hand テストに一通り当てると、64 では隠れる取りこぼしが出る。（10/20）
+- [P3][M][推定] **test_time_tz の test_america_managua が不安定（両方で）**: test_time_tz の test_america_managua が不安定（10/19 HEAD で 3 回中 1 回 `Time.local(1993,1,1)` が -0600 になる）。
+  以前の binary で出るかは未確認。（test/ruby 10/17〜）
+- [P3][M][推定] **crash_report_1022.rb の ABRT の 2 行がまれに落ちる（STRESS の gate）**: t/hand/crash_report_1022.rb の 9・10 行目（ほかのプロセスから送った SIGABRT の crash report の「[BUG] Aborted」と「sent by pid」）が、STRESS 64 の gate で 40 回に 2 回ほど false になる（gate30 は stress 64 MAJOR、gate40 は stress 64）。手で STRESS 64 + PURGE を 8 回流すと 8 回とも通る。gate42（stress 64 MAJOR + NODE_GC）でも 3 回目。単独 12 回・6 本並列 ×4 でも再現しない。harness は試験ごとの出力を残さないので、落ちた回の abrt.log の中身は不明。読んで分かったこと: korb_crash_handler はシグナルの中で fopen（malloc）と fprintf を呼ぶ（async-signal-safe でない。本体が malloc の最中なら止まりうるが、それなら false ではなく時間切れになるはず）。次に落ちたら出力を残すよう、試験を一時的に abrt.log の中身を p する形にして調べる。（11/22） 11/23 の gate76 でも sp3 の stress 17 で 1 回（試験には失敗時に abrt.log の頭を p する行が入ったが、gate の出力に試験ごとの出力が残らないので中身は見られず）。手元の STRESS 17 では 8 回とも通る。 11/24 の gate78 でも sp3 の stress 64 MAJOR + NODE_GC で 1 回（sp3 で続けて 2 回、どちらも pp / warn の変更とは無関係な場所）。 gate の RUN_SPECS_KEEP_FAIL が残した出力（sp3 の ~/ruby/var/kz/gate_sp3/gate76/keep_s17、gate78/keep_s64…）は 2 回とも 8 行で終わっていた: 時間切れ（harness は :timeout として別扱い）ではなく、ABRT の節でスクリプトが例外で終わった（stderr は捨てられている）。sp3 で単独 60 回・8 並列 80 回では再現せず。11/24 に試験を、ABRT の節の例外・io.gets の値・$?・dir の中身を p する形にした（成功時の出力は同じ）。次に落ちたら keep_* の .out を見る。 11/24 gate83（stress 7）で残った出力で ENOENT・子は core dumped と分かり、ハンドラを async-signal-safe にした（done.md）。以後の gate で出ないかを見て、出なければこの項目を消す。 → 11/24 gate102（sp3、素の make test、gate84〜101 の 18 回は出なかった）でまた出た: 子は SIGABRT で core dumped、abrt.log は無い（ENOENT）。async-signal-safe にしても消えないので、ハンドラが走る前に ABRT が届く（puts の後・sleep に入る前に、ハンドラの登録がまだ／別の場所で SIG_DFL に戻している）か、ハンドラの中で再び ABRT が出ている疑い。ハンドラは最後に raise(sig) で既定の動作に戻すので「SIGABRT で core dumped」はハンドラを通った普通の終わり方でもあり、その場合は korb_crash_open の open が失敗して報告が stderr に出た（試験は stderr を捨てていた）ことになる。11/24 に試験の子の stderr を abrt.err に受け、失敗時だけその頭も p するようにした（成功時の出力は同じ）: 次に落ちたら「ハンドラが走らなかった」か「open に失敗した」かが分かる。
+- [P3][M][推定] **thread_time_quantum.rb はロード平均 30 以上で落ちる**: t/hand/thread_time_quantum.rb はロード平均 30 以上で落ちる（子スレッドが :main2 より先に走る）。10/16 の binary でも
+  同じなので負荷による偽の失敗。make test が落ちたら負荷を見てから単独で再実行する。（test/ruby 10/17〜）
+- [P3][M][推定] **dup_bulk_copy の STRESS での食い違いも CRuby 側の揺れ**: （10/29）t/hand/dup_bulk_copy.rb の 16・37 行目（挿入後に変えた配列キーの dup）が mark_gen_inc の STRESS で食い違ったのも
+  CRuby 側の 1/256 の揺れ（CRuby 単独 1,024 回中 8 回が [:v, :v, :v]）。64 個のキーで「ほぼ見つからない」を見る形にした。（test/ruby 10/17〜）
+- [P3][M][推定] **hash_hints_after_compact の一度だけの不一致**: 一度だけの不一致: 2026-10-18 の make test（gate60、JOBS=12）で t/hand/hash_hints_after_compact.rb の 31 行目
+  （delete_if の後の配列キー検索）が CRuby と違った。単独・並列 16 で計 340 回、STRESS+PURGE 2 回は全部一致で再現せず。
+  ハッシュのキーヒントか移動 GC のタイミング依存を疑う（未確認）。再発したら出力を保存する。
+  → 11/23 撤回: 再発（gate51）で原因は CRuby 側と分かった。31 行目は delete_if ではなく、挿入後に書き換えたキー `h[a]` を
+  shift の後に引く値で、CRuby 自身が 2000 回中 10 回 1 を返す（koruby は 300 回中 300 回 nil）。期待値（CRuby の出力）が揺れていた。
+  試験からその値を外した（done.md 11/23）。dup_bulk_copy と同じ型。
+  同じ型の一度きりの不一致: 2026-10-18 の make test（並列 16）で t/hand/hash_mutated_key.rb の 6 行目（要素を足した配列キーの
+  検索は nil のはず）。単独 5 回は一致。どちらも「中身が変わったキー」なので同じ根の可能性（未確認）。（test/ruby 10/17〜）
+- [P3][S][推定] **CRuby の zlib が SEGV する（報告候補、未報告）**: **CRuby の zlib が SEGV する（報告候補、未報告）**（2026-09-30）: `z = Zlib::Deflate.new(9); z.deflate("x"); z.params(9, 0)` で
   CRuby 4.1.0dev（910741083c）が ext/zlib/zlib.c:1948 rb_deflate_params の RSTRING_LEN(nil) で落ちる（#deflate が出力
   バッファを手放した後）。level を変えると同じ経路で Zlib::StreamError（koruby はこちらだけ真似た）。（Track A 09/29〜）
+- [P3][L][推定] **test/ruby の E（メッセージ無し）の中身（11/25 に単独で流して確認、いずれも Timeout）**: test_alias の test_alias_memory_leak（assert_no_memory_leak の 10 秒）、test_weakkeymap の test_clear_bug_20691（11/25 に WeakKeyMap を C の表にして 0.30 µs / 件になり通る（done.md）。以前は `WeakKeyMap#[]=` が 1 件 11 µs で 100 万件 11 秒、CRuby は 0.15 µs。prelude の Ruby 実装の定数倍で、直すなら C に持つ設計）、test_require の test_loading_fifo_*（FIFO を load して threading で raise / fd 数制限。IO の設計）。
 
 
-- **test/ruby の E（メッセージ無し）の中身（11/25 に単独で流して確認、いずれも Timeout）**: test_alias の test_alias_memory_leak（assert_no_memory_leak の 10 秒）、test_weakkeymap の test_clear_bug_20691（11/25 に WeakKeyMap を C の表にして 0.30 µs / 件になり通る（done.md）。以前は `WeakKeyMap#[]=` が 1 件 11 µs で 100 万件 11 秒、CRuby は 0.15 µs。prelude の Ruby 実装の定数倍で、直すなら C に持つ設計）、test_require の test_loading_fifo_*（FIFO を load して threading で raise / fd 数制限。IO の設計）。
-- **MatchData の「undefined group name reference」の文言の符号化**: CRuby は名前が default_internal（無ければ external）と同じ符号化なら生の byte でその符号化、違う符号化なら inspect の escape（`\x{82A0}` / `\u3042`）で BINARY。ASCII だけの名前も BINARY。koruby は UTF-8 の生の byte（UTF-16 の名前は先頭の 1 文字で切れる）。test_regexp の test_match_without_regexp（ArgumentError invalid byte sequence）。call site が 8 か所（builtins/regexp.c）。（11/25）
-- **test_regexp の残り（11/25 の再確認、cache / linear を除く 181 件中 23F 12E）**: 小さく直せるものは無かった。内訳は Onigmo の警告（test_dup_warn / test_property_warn / test_posix_bracket / test_raw_hyphen…）、look-behind の検査（test_parse_look_behind / test_parse_kg）、`(?#\x{7FFFFFFF})` を含む文字クラスの扱い（test_to_s_comment_in_char_class）、`to_s` の拡張モードの escape（test_to_s_escape_in_extended_comment）、複数文字の case fold（test_unicode）、プログラムの大きさの上限（test_too_*）、名前に NUL（test_named_capture_with_nul）。
-- **小さい入力の `min(n)` / `max(n)` { cmp } の同点の順（Enumerable / Array）**: `(1..10).max(3) { |a, b| (a % 3) <=> (b % 3) }` は CRuby が [8, 2, 5]、koruby が [8, 5, 2]（to_a.sort の順。CRuby は nmin_filter の後に ruby_qsort）。巨大な範囲の道は nmin の移植（11/25）だが、小さい入力は 11/25 の依頼で触っていない。揃えるには同じ移植を全 Enumerable / Array に使い、ruby_qsort の同点の順も合わせる要。（11/25）
-- **`/.../n` の historical 警告に位置が無い・Dir.glob の警告の位置**: `/a/n.match("\u3042")` の「historical binary regexp match」は CRuby が呼び出し元の位置を付けるが、koruby は korb_re_check_enc（match の深い所）に link が届かず位置無し（`Warning.warn` の raise は伝わる）。Dir.glob の sys_warning の位置は CRuby が `<internal:dir>:241`（Dir.glob が Ruby）、koruby は呼び元で、合わせない。（11/25、監査 124 の続き）
-- **`Float::INFINITY.round(half: :even)` の FloatDomainError は CRuby が "NaN"**: koruby は "Infinity"。-Infinity でも CRuby は "NaN"（half: :up と引数なしは "Infinity"）。親が CRuby 4.0.10 と master で確認した CRuby 側の癖で、合わせない（2026-11-27）。
+
