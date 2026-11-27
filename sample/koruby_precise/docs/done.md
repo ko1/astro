@@ -3,6 +3,13 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-27: Lazy#to_enum の String 名・with_index の引数の数・名前の型検査
+
+- **`lazy.to_enum("map")` が `[]` だった**（test_lazy_enumerator の test_lazy_to_enum_lazy_methods）。Lazy#to_enum の対応表（`case meth when :map ...`）が Symbol だけを引いていたので、String 名は最後の else（`src.__send__("map")` を yielder へ流す）に落ち、Lazy の map が鎖を作るだけで何も流さなかった。入口で String を `to_sym` にした。
+- **`lazy.to_enum(:with_index, 10).map(&pr)` の yield が `[v, i]` 1 引数**だったのを CRuby の Enumerator#with_index と同じ 2 引数（`y.yield(v, i)`）に。`proc { |x| x * 2 }` が `[1, 10]` を 2 倍して `[1, 10, 1, 10]` になっていた（CRuby は `[2, 4]`）。`first(2)` や `|a, b|` は変わらない。
+- **`to_enum(1)` / `to_enum(nil)`（Object と Lazy）は TypeError「1 is not a symbol nor a string」**（CRuby と同じ。koruby は受け付けて空の Enumerator を返していた）。どちらも prelude の Ruby で冷たい経路。
+- test_lazy_enumerator は 68 tests・0 failures（残る 3 errors は assert_separately / assert_ruby_status / assert_warning が runner に無いだけ）。手のテスト `t/hand/lazy_to_enum_string_name_1127.rb`（素・STRESS 64・7 で CRuby と一致）。
+
 ## 2026-11-27: P1 の不具合 2 件を調べて閉じた（コード変更なし）
 
 - **weakmap_gc_1123o の 1 行目（STRESS でだけ false）= テストの前提が STRESS では成り立たない（弱参照の誤りではない）**。1 行目は `p wm.size == N`（1000 個を入れた直後に全部残っている）。STRESS では入れている最中に GC が走り、誰も持たない鍵が回収される。観測（sandbox なし、dev のバイナリ）: 鍵を持たずに 1000 個入れた直後の `wm.size` と GC 回数は、STRESS 64 で 5 / 47 回、7 で 3 / 429 回、1 で 1 / 3002 回、素で 1000 / 0 回。鍵を配列で持ち続けると全構成で 1000。CRuby も `GC.stress = true` にすると同じ（size 0、GC 3003 回）。よって「STRESS では原理的に一致しない」。基準線 `KNOWN_FAIL.koruby.stress` に残し、理由を書き換えた。

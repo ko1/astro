@@ -36,6 +36,7 @@
   （WebMock の差し替え・email_address は直った）。10/27 にクラス本体・eval で定義したメソッド・`class << self`・
   `module X` の入れ先・定数の書きにも広げた（jira-ruby）。残り: トップレベルのブロックと eval のトップレベル（FID_MAIN）の読み、
   defined?（node_defined_const。fb_off のオペランドが無い）、Module.nesting の中身（無名の名前空間で CRuby と違う）。（w19 / w20 10/27）
+- [P2][M] **Thread#name= が native thread の名前（/proc/self/task/<tid>/comm）に出ない**: test_thread の test_thread_name_native / test_thread_name_after_join / test_thread_name_set_before_start。koruby は green thread で、native_thread_id は走っている thread だけ整数を返し（止まっている thread は nil）、名前も pthread_setname_np へ流していない。M:N の設計の帰結で、直すなら「今 native に載った thread の名前を載った時に設定」になる（要設計）。（11/27）
 - [P2][S] **`class (expr)::C` の本体の Module.nesting から C の段が落ちる**: `class (expr)::C`（式が基の class）を名前のある本体・メソッドの中に書くと、その本体の Module.nesting から C の段が落ちる
   （`class KzQ; class (Module.new)::C; Module.nesting; end; end` が CRuby `[#<Module>::C, KzQ]`、koruby `[KzQ]`）。メソッドの中の
   eval で同じ形の本体で取った binding も、nesting が `[KzT]`（`@@cvar` を KzT のものとして引くのは 10/28 に直した:
@@ -162,7 +163,6 @@
 
 ## 組み込みクラス・標準ライブラリ（String / Encoding / Regexp / Hash / Array / Enumerator / Time / IO の変換ほか）
 
-- [P2][M][推定] **`Lazy#to_enum` / `enum_for` にメソッド名を String で渡すと空**: `[1,2,3].to_enum.lazy.to_enum("map").first(2)` が `[]`（CRuby は `[1, 2]`。Symbol の `:map` は通る）。test_lazy_enumerator の test_lazy_to_enum_lazy_methods が `args.unshift(args.shift.name); redo` で String 名を試す所で落ちる（with_index・map・select・take_while・drop_while・uniq・grep・filter_map・flat_map・reject・grep_v が `[]`、take・drop・zip は通る）。break とは別の原因で、Lazy の to_enum が名前を Symbol にしていないか、Lazy の対応表が String を引けないかのどちらか（未確認）。（gate158 の後に切り分け、2026-11-27）
 - [P2][M] **test_time の test_new_with_zone_to_str**: `to_str` を持つ zone オブジェクトを `Time.new(…, zone)` / `in:` に渡すと CRuby は "UTC" / "Z" / "-00:00" を UTC として扱い、koruby は zone が nil（TypeError も出る）。手元の CRuby master（4282b7110c）は `Time.new(2000,1,1,0,0,0,zone)` で自身が SEGV するので、照合先が使えず見送り。test_strftime_rational は Time が nsec 精度で、`%29N` が Rational の秒の桁を持たない（Time の保持形式の変更になるので見送り）。
 - [P2][L] **test_pack の test_pack_with_buffer**（`pack('p')` のアドレスの同一性）、test_object の shape 関連 2 件（`ObjectSpace.dump` の embedded / shape variation の警告）、test_proc の refined_* 5 件（Proc の refinement のメモ化）、test_method の prepend 絡み 2 件（MRO）、test_exception の `eval` に 14 万引数（SystemStackError）、test_enumerator の test_fiber_yield_in_external_iteration（外部列挙中の Fiber.yield）、test_eval の instance_eval の cvar 2 件（cref）、test_class の `-test-/class`（C 拡張）: 見送り（設計または対象外。test/ruby の回、2026-11-27）。
 - [P2][M] Hash の `find` / `detect` に arity 3 の lambda を渡すと、CRuby は呼べて（`{a: 1}.find(&->(a, b, c) { :x })` は `[:a, 1]`）koruby は ArgumentError (given 2, expected 3)。Array の find や Hash の find_all / each_entry 等は両者とも ArgumentError (given 1)。Enumerable#find の yield の仕方（CRuby の enum_yield）を未調査。2026-11-27 発見。 11/27 追記: 同じ系統で Hash の `take_while` / `drop_while` は lambda の arity 2 で CRuby が ArgumentError (given 1, expected 2)、koruby は通る（arity 3 は両方 ArgumentError だが given が 1 と 2 で違う）。arity 1 の find / take_while は一致。CRuby が find の arity 3 を通す機構は未解明（enum_yield の rb_yield_force_blockarg の可能性、未確認）。

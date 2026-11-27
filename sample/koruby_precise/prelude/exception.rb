@@ -414,6 +414,8 @@ class Object
   # that raises does so at iteration time, not at to_enum time (matches CRuby).
   def to_enum(meth = :each, *args, &sz_block)
     this = self
+    meth = meth.to_sym if meth.is_a?(String)
+    raise TypeError, "#{meth.inspect} is not a symbol nor a string" unless meth.is_a?(Symbol)
     # #size is nil unless a size block was given, and that block stays deferred
     # (#size calls it, not to_enum).  CRuby has no size function for a plain
     # to_enum: only the builtins that build their own enumerator know a size.

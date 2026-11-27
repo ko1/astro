@@ -833,6 +833,8 @@ class Enumerator::Lazy
     private :"_enumerable_#{m}"
   end
   def to_enum(meth = :each, *args, &sz)
+    meth = meth.to_sym if meth.is_a?(String)   # CRuby accepts a String name (rb_to_symbol)
+    raise TypeError, "#{meth.inspect} is not a symbol nor a string" unless meth.is_a?(Symbol)
     e = __lazy_to_enum(meth, *args, &sz)
     e.instance_variable_set(:@__insp, [self, LAZY_SUPER_OPS__.include?(meth) ? :"_enumerable_#{meth}" : meth, args])   # #inspect (CRuby lazy_to_enum)
     e
@@ -847,7 +849,7 @@ class Enumerator::Lazy
       __lazy_gen(sz) { |y| m.call(*args) { |*vs| y.yield(vs.size <= 1 ? vs[0] : vs) } }   # yield: the block's value back (CRuby)
     when :with_index, :each_with_index
       off = (meth == :with_index && !args.empty? && args[0]) ? args[0] : 0
-      __lazy_gen(sz) { |y| i = off; src.each { |*vs| r = y.yield([(vs.size <= 1 ? vs[0] : vs), i]); i += 1; r } }
+      __lazy_gen(sz) { |y| i = off; src.each { |*vs| r = y.yield((vs.size <= 1 ? vs[0] : vs), i); i += 1; r } }
     else
       __lazy_gen(sz) { |y| src.__send__(meth, *args) { |*vs| y.yield(vs.size <= 1 ? vs[0] : vs) } }
     end
