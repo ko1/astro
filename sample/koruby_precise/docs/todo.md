@@ -871,6 +871,24 @@
   - 2015 の eregon: Fiber を作ると `mmap fiber vslots: Invalid argument`（WASI の mmap エミュレーション）。
   - 2022 の 06-mame: `RangeError: Maximum call stack size exceeded`（上の「深い再帰はエンジンの呼び出しスタックが先に尽きる」）。（Track A 09/29〜）
 
+## カバレッジ（やることが無いときの常時の作業。手順と基準: trials/2026-11-27-koruby-coverage）
+
+user 2026-11-27: 「やることない時の常時 todo としてカバレッジ増やすためのテスト追加」（saruby 側も同じ）。手順は `bash ~/ruby/src/trials/2026-11-27-koruby-coverage/src/cov_run.sh`（sp3、gcov、`-O1`、約 15 分、木は終わると消える）。基準の数字（interp の make test のみ、master e60134d51）は同 README の表。足したテストは `~/ruby/rubyharness/t/hand/cov_<題>_<月日>.rb`（CRuby master と素・STRESS 64 で一致するものだけ。差が出たら直すか、ここに書く）。下の候補は通っていない行の多い関数から選んだもの（未実行の関数は `logs/out/uncovered_functions.tsv`）。
+
+- [P3][S] **差の 4 件（11/27 に見つけた。直すか合わせない理由を書く）**: (1) `Regexp.union("a", /b/i, :c)`: CRuby は TypeError（no implicit conversion of Symbol into String）、koruby は `/a|(?i-mx:b)|c/`。(2) `Time.at(nil)`: CRuby は "can't convert nil into an exact number"、koruby は "NilClass"。(3) `Time.at(1, 2, 3, 4)` / `Time.at`: CRuby は "wrong number of arguments (given 4, expected 1..3)" / "(given 0, expected 1..3)"、koruby は "unexpected unit: Integer" / 1970-01-01 を返す。(4) `open("/dev/null", 1.5)`: CRuby は開く（数値の mode は整数の flags）、koruby は "no implicit conversion of Float into String"。再現は trials/2026-11-21-koruby-todo-small/tmp/c1.rb。
+- [P3][M] **`korb_str_format_at`（string_ext.c、61 行が未実行）**: sprintf / format の分岐（`%a` / `%e` の桁、`%b` の負数と flag、`%c` の多バイト、`%<name>` と `%{name}` の混在、`%s` の precision、`*` の組み合わせ）を CRuby と突き合わせるテスト。
+- [P3][M] **`korb_str_gsub_into`（string.c、60 行）**: gsub / sub の Hash 置換・ブロック内の `$~`・`\k<name>` / `\0` / `\\` の置換文字列・空マッチ・マルチバイト。
+- [P3][M] **`korb_m_ary_pack`（array_ext.c、46 行）と `parse.c transduce_1`（93 行）/ `pattern_binds_var`（30 行）**: pack の directive（`w` / `U` / `m0` / `u` / `@` / `x` / `X` と count `*`）と、パターンマッチ・multiple assignment・rescue 修飾などの構文の組み合わせ（t/syntax に足す形でもよい）。
+- [P3][M] **process.c: `korb_spawn_plan_build_x`（65 行）・`korb_m_kernel_backtick`（42）・`IO.popen`（31）・`korb_redir_value`（21）・`Process.test`（29）**: spawn のオプション（`:in/:out/:err` のリダイレクトの種類、`chdir:`、`unsetenv_others:`、`pgroup:`、`close_others:`、`[:child, :out]`）と popen の配列・env 引数・エラー経路。fork / 子プロセスなので、fixture は CRuby でも最後まで走るか先に確かめる。
+- [P3][M] **`korb_lazy_run`（enumerator.c、42 行）**: Enumerator::Lazy の zip / uniq / flat_map / take_while / drop_while / with_index / compact / filter_map / eager / chunk_while を、無限 Range 上で CRuby と突き合わせる。
+- [P3][S] **`korb_mro_chain_check`（korb_runtime.c、48 行）と `korb_class_name`（28 行）**: include / prepend の循環・重複・frozen・anonymous module の名前付け（`Module.new.name`、代入で名が付く順序）のエラー経路。
+- [P3][S] **`Kernel#Rational` / `Complex`（korb_bi_rational 26 行・korb_bi_complex 19 行）と `abort` / `warn`（23 / 19 行）**: 文字列からの変換（`"1/3"`、`"1e2"`、`exception: false`）、`warn(uplevel:, category:)`、`abort` の引数。
+- [P3][S] **`korb_m_zlib_inflate`（33 行）・digest（`korb_dg_run` 49 行）・`korb_m_sock_hostent` / `hostbyaddr`（41 / 35 行）**: Zlib::Inflate の stream 経路（`<<`・`finish`・`set_dictionary`）、Digest の各アルゴリズムと `file` / `base64digest`、Socket の hostent 系（ネットワークに依らない `127.0.0.1` / `localhost` だけを使う）。
+- [P3][S] **`korb_deep_hash_d`（hash.c 23 行）・`korb_set_binop`（set.c 22）・`korb_range_step_impl`（range.c 20）・`korb_path_clean`（file.c 20）・`korb_io_mode_coerce`（io.c 22）**: 再帰 Hash の `hash` / `eql?`、Set の `|` `&` `-` `^` の引数の種類（Enumerable / 非 Enumerable）、`Range#step` の Float / 文字列 / 無限、`File.expand_path` / `File.absolute_path?` の `.` `..` `~`、`File.open` の mode 文字列（`"r:bom|utf-8"`、`"rb:iso-8859-1:utf-8"`、不正な文字）。
+- [P3][S] **`main.c`（53.5%）**: CLI オプション（`-e` の複数・`-n` / `-p` / `-l` / `-a` / `-F` / `-i` / `-x` / `-s` / `-C` / `-I` / `-r` / `-W`・`--version` / `--help` など）を子プロセスで起動し、CRuby と出力を比べる。`--build` / `--aot-compile` の経路は AOT の gate 側。
+- [P3][S] **AOT / code_store 側のカバレッジ**: 今の表は interp だけ（`runtime/astro_code_store.c` などが 0〜8%、生成された node_specialize.c / hopt.c / dump.c が 0%）。`--aot-compile` と PG を回した後の `*.gcda` を足し合わせた値が未計測（`cov_remote.sh` の make test の後ろに足す）。
+- [P3][S] **`-O0` の計装ビルドが起動しない原因**: `-O0 --coverage` の binary が `p 1` で起動直後に SEGV し、`--emit-prelude-ast` が止まらない（trials/2026-11-27-koruby-coverage/logs/attempt1_O0）。-O0 でも動く形なら gcov の行の帰属が正確になる。原因は未調査（frame の大きさか、最適化を前提にした構造か）。
+
 ## 合わせないもの・CRuby 側の揺れ・記録
 - [P2][S] **GC.stat のキーと GC.stat_heap**: CRuby 4.1 の GC.stat にある global_gc_count / global_gc_invocation_count / heap_allocatable_bytes / heap_empty_pages / total_free_bytes / total_malloc_bytes が無く、koruby だけ heap_allocatable_pages / heap_sorted_length / heap_tomb_pages がある。GC.stat_heap は未定義（NoMethodError。CRuby は 12 個の size pool の Hash）。koruby にスロットの size pool は無いので、値は作らない限り形だけの実装になる（test_process の test_warmup_*、test_gc、test_gc_compact）。（11/25） user 11/25: GC 集計まわりは skip
 - [P2][M] **Enumerable のメソッドの backtrace の #each の段**: CRuby の Enumerable#group_by などは #each を経るので「Array#each」の段があるが、koruby は Array / Hash / Range にC で直に持つので無い（test_backtrace の cfunc_iseq_no_pc 2 件）。段の並びは合わせない。段の名前（Enumerable#group_by）は 11/23 に CRuby と同じにした（done.md）。（10/20）
