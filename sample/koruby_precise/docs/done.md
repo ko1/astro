@@ -3,6 +3,16 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-28: IO::Buffer の 128 bit 型と数値の変換規則（kf-3、18 本目、gate186・187）
+
+- prelude/io_buffer.rb（Ruby で書かれている）に u128 / s128（little-endian）・U128 / S128（big-endian）を足した。値は Bignum として、下位・上位の 64 bit 2 つの pack / unpack で読み書き（C の確保は無い）。set は Integer だけ（Float・#to_int の物も `TypeError: not an integer`）、符号なしの負は "negative integer cannot be converted to unsigned 128-bit integer"、範囲外は "bignum too big to convert into 'signed|unsigned 128-bit integer'"（CRuby master で確かめた）。
+- 128 bit を足すと、隠れていた別の差が 238 行出た: 8〜64 bit の整数・浮動小数の set の変換規則が CRuby と違っていた（pack に渡すだけで、範囲外は黙って切り詰めていた）。`__pack_num` / `__to_integer` / `__to_dbl` で NUM2INT / NUM2UINT / NUM2LL / NUM2ULL / NUM2DBL の規則（範囲外の RangeError の 3 種の文言、Float の範囲と "%.10g" の表示、#to_int、nil / true / String / Symbol の TypeError、Float だけ #to_f）に。
+- そのほか: size_of / get_value の型が Symbol でないときの TypeError、get_values / set_values の引数名の文言（buffer_types）、offset の検査（Float は "not an Integer"、2**64 以上は RangeError）を `__chk_offset` に、each / values の count 検査（負・非整数）と offset > size の ArgumentError、count 0 は型も範囲も見ない（`__each_args`）。
+- 戻り（dev_sp3.sh、行番号ごとの比較）: io_buffer_types_1123b 387 → 0（見込み 387）。新しい手のテスト t/hand/io_buffer_128_1128.rb（変換の中の GC.start と確保を含む、不一致 0）、io_buffer_each_args_1128.rb。
+- gate186 は FAIL: 補助メソッドを `__offset` と名付けたら、既存の公開アクセサ `IO::Buffer#__offset`（@offset を返す）を上書きし、slices / dump / io / storage_slice / string / set_iobuf_exit の 7 ファイル 116 行が NEW（NoMethodError）。`__chk_offset` に改名（dev_sp3 で 10 ファイルが基準線と一致）。教訓: prelude の `__` 付き補助名は grep で衝突を確かめる。
+- gate187（CODEQL=1）: build 110 s、test 130 s（NEW 0、387 行は「もう落ちない」）、stress 17 の shard 1/4 21 s（NEW 0）、rubyspec NO REGRESSIONS、codeql 全 18 検査 ok（475 s、value 257 / objptr 204 / param 195 は上限どおり）。基準線 5,158 行 223 ファイル → 4,771 行 222 ファイル（新しく入る行 0、rubyharness 7788fc0、push なし）。
+- 変えなかった: IO::Buffer の slices / dump / map / string（計 86 行、別件）。misc_overflow の 18 行（kf-2 の残り）は触っていない。
+
 ## 2026-11-28: 既知の失敗の仕分けから kf-1・kf-2（基準線 6,177 → 5,158 行、gate183〜185）
 
 - 仕分け（trials/2026-11-28-koruby-known-fail-triage）: 基準線 229 ファイル 6,177 行のうち 224 ファイルが saruby 側の足したテスト（その 327 本の 68% が不一致。それ以外の約 1,956 本は 5 本）。行の位置で比べるので、片側が 1 行多いと以降が全部ずれる。

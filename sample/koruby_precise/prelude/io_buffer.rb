@@ -40,6 +40,7 @@ class IO
       U16: [2, 'S>'], u16: [2, 'S<'], S16: [2, 's>'], s16: [2, 's<'],
       U32: [4, 'L>'], u32: [4, 'L<'], S32: [4, 'l>'], s32: [4, 'l<'],
       U64: [8, 'Q>'], u64: [8, 'Q<'], S64: [8, 'q>'], s64: [8, 'q<'],
+      U128: [16, :U128], u128: [16, :u128], S128: [16, :S128], s128: [16, :s128],
       F32: [4, 'g'],  f32: [4, 'e'],  F64: [8, 'G'],  f64: [8, 'E'],
     }.freeze
 
@@ -49,6 +50,7 @@ class IO
         type.each { |t| total += size_of(t) }
         return total
       end
+      raise TypeError, "wrong argument type #{type.class} (expected Symbol)" unless type.is_a?(Symbol)
       entry = DATA_TYPES[type]
       raise ArgumentError, "Invalid type name!" unless entry
       entry[0]
@@ -501,11 +503,13 @@ class IO
       __valid!
       __bounds(offset, width)
       __map_in(@offset + offset, width)
-      @source.byteslice(@offset + offset, width).unpack1(fmt)
+      bytes = @source.byteslice(@offset + offset, width)
+      return __get128(bytes, fmt) if width == 16
+      bytes.unpack1(fmt)
     end
 
     def get_values(types, offset)
-      raise ArgumentError, "Argument types should be an array!" unless types.is_a?(Array)
+      raise ArgumentError, "Argument buffer_types should be an array!" unless types.is_a?(Array)
       types.map do |t|
         v = get_value(t, offset)
         offset += self.class.size_of(t)
@@ -517,14 +521,105 @@ class IO
       width, fmt = __type(type)
       __writable!
       __bounds(offset, width)
-      __splice(@offset + offset, width, [value].pack(fmt))
+      bytes = width == 16 ? __pack128(value, fmt) : __pack_num(value, width, fmt)
+      __splice(@offset + offset, width, bytes)
       offset + width
     end
 
+    # 128 bit 整数 (u128 / s128 = little-endian、U128 / S128 = big-endian)
+    def __get128(bytes, kind)
+      if kind == :u128 || kind == :s128
+        lo, hi = bytes.unpack("Q<Q<")
+      else
+        hi, lo = bytes.unpack("Q>Q>")
+      end
+      v = (hi << 64) | lo
+      v -= (1 << 128) if (kind == :s128 || kind == :S128) && v >= (1 << 127)
+      v
+    end
+
+    # CRuby の NUM2INT / NUM2UINT / NUM2LL / NUM2ULL / NUM2DBL に合わせた変換
+    def __pack_num(value, width, fmt)
+      if fmt == 'g' || fmt == 'e' || fmt == 'G' || fmt == 'E'
+        return [__to_dbl(value)].pack(fmt)
+      end
+      unsigned = fmt == fmt.upcase
+      kind = width == 8 ? (unsigned ? :ull : :ll) : (unsigned ? :uint : :int)
+      n = __to_integer(value, kind)
+      [n & ((1 << (8 * width)) - 1)].pack(fmt.upcase)
+    end
+
+    def __to_dbl(v)
+      case v
+      when Float then v
+      when Integer then v.to_f
+      when nil, true, false, String, Symbol
+        raise TypeError, "no implicit conversion of #{__type_name(v)} into Float"
+      else
+        raise TypeError, "can't convert #{v.class} into Float" unless v.respond_to?(:to_f)
+        v.to_f
+      end
+    end
+
+    def __to_integer(v, kind)
+      lo = -(1 << 63)
+      hi = (kind == :uint || kind == :ull) ? (1 << 64) : (1 << 63)
+      unless v.is_a?(Integer)
+        if v.is_a?(Float)
+          unless v >= lo && v < hi
+            what = kind == :ll ? "long long" : kind == :ull ? "unsigned long long" : "integer"
+            raise RangeError, "float #{'%.10g' % v} out of range of #{what}"
+          end
+          v = v.to_i
+        else
+          if v.nil? || v == true || v == false || !v.respond_to?(:to_int)
+            raise TypeError, "no implicit conversion of #{v.nil? || v == true || v == false ? __type_name(v) : v.class} into Integer"
+          end
+          v = v.to_int
+        end
+      end
+      case kind
+      when :ll
+        raise RangeError, "bignum too big to convert into 'long long'" unless v >= lo && v < hi
+      when :ull
+        unless v >= lo && v < hi
+          raise RangeError, "bignum too big to convert into 'unsigned long long'" if v.abs >= (1 << 64)
+          raise RangeError, "bignum out of range of unsigned long long"
+        end
+      when :int
+        raise RangeError, "bignum too big to convert into 'long'" unless v >= lo && v < hi
+        raise RangeError, "integer #{v} too big to convert to 'int'" if v > 0x7fff_ffff
+        raise RangeError, "integer #{v} too small to convert to 'int'" if v < -0x8000_0000
+      else
+        unless v >= lo && v < hi
+          raise RangeError, "bignum too big to convert into 'unsigned long'" if v.abs >= (1 << 64)
+          raise RangeError, "bignum out of range of unsigned long"
+        end
+        raise RangeError, "integer #{v} too big to convert to 'unsigned int'" if v > 0xffff_ffff
+        raise RangeError, "integer #{v} too small to convert to 'unsigned int'" if v < -0x8000_0000
+      end
+      v
+    end
+
+    def __pack128(value, kind)
+      raise TypeError, "not an integer" unless value.is_a?(Integer)
+      if kind == :s128 || kind == :S128
+        if value >= (1 << 127) || value < -(1 << 127)
+          raise RangeError, "bignum too big to convert into 'signed 128-bit integer'"
+        end
+      else
+        raise RangeError, "negative integer cannot be converted to unsigned 128-bit integer" if value < 0
+        raise RangeError, "bignum too big to convert into 'unsigned 128-bit integer'" if value >= (1 << 128)
+      end
+      lo = value & 0xffff_ffff_ffff_ffff
+      hi = (value >> 64) & 0xffff_ffff_ffff_ffff
+      (kind == :u128 || kind == :s128) ? [lo, hi].pack("Q<Q<") : [hi, lo].pack("Q>Q>")
+    end
+
     def set_values(types, offset, values)
-      raise ArgumentError, "Argument types should be an array!" unless types.is_a?(Array)
+      raise ArgumentError, "Argument buffer_types should be an array!" unless types.is_a?(Array)
       raise ArgumentError, "Argument values should be an array!" unless values.is_a?(Array)
-      raise ArgumentError, "Argument types and values should have the same length!" unless types.size == values.size
+      raise ArgumentError, "Argument buffer_types and values should have the same length!" unless types.size == values.size
       i = 0
       while i < types.size
         offset = set_value(types[i], offset, values[i])
@@ -533,21 +628,21 @@ class IO
       offset
     end
 
-    def each(type = :U8, offset = 0, count = nil)
+    NO_COUNT = Object.new.freeze
+
+    def each(type = :U8, offset = 0, count = NO_COUNT)
       return enum_for(:each, type, offset, count) unless block_given?
-      width = self.class.size_of(type)
-      remaining = count || (@size - offset) / width
-      while remaining > 0
+      offset, count, width = __each_args(type, offset, count)
+      while count > 0
         yield offset, get_value(type, offset)
         offset += width
-        remaining -= 1
+        count -= 1
       end
       self
     end
 
-    def values(type = :U8, offset = 0, count = nil)
-      width = self.class.size_of(type)
-      count ||= (@size - offset) / width
+    def values(type = :U8, offset = 0, count = NO_COUNT)
+      offset, count, width = __each_args(type, offset, count)
       result = []
       while count > 0
         result << get_value(type, offset)
@@ -555,6 +650,21 @@ class IO
         count -= 1
       end
       result
+    end
+
+    # [offset, count, width]。count == 0 のときは型も範囲も検査しない（CRuby と同じ）
+    def __each_args(type, offset, count)
+      offset = __chk_offset(offset)
+      unless count.equal?(NO_COUNT)
+        raise TypeError, "not an Integer" unless count.is_a?(Integer)
+        raise ArgumentError, "Count can't be negative!" if count < 0
+        raise RangeError, "bignum too big to convert into 'unsigned long long'" if count >= (1 << 64)
+        return [offset, 0, 1] if count == 0
+      end
+      width = self.class.size_of(type)
+      raise ArgumentError, "The given offset is bigger than the buffer size!" if offset > @size
+      count = (@size - offset) / width if count.equal?(NO_COUNT)
+      [offset, count, width]
     end
 
     def each_byte(offset = 0, count = nil)
@@ -886,13 +996,21 @@ class IO
     end
 
     def __type(type)
+      raise TypeError, "wrong argument type #{type.class} (expected Symbol)" unless type.is_a?(Symbol)
       entry = DATA_TYPES[type]
       raise ArgumentError, "Invalid type name!" unless entry
       entry
     end
 
-    def __bounds(offset, width)
+    def __chk_offset(offset)
+      raise TypeError, "not an Integer" unless offset.is_a?(Integer)
       raise ArgumentError, "Offset can't be negative!" if offset < 0
+      raise RangeError, "bignum too big to convert into 'unsigned long long'" if offset >= (1 << 64)
+      offset
+    end
+
+    def __bounds(offset, width)
+      __chk_offset(offset)
       if offset + width > @size
         raise ArgumentError, "Type extends beyond end of buffer! (offset=#{offset} > size=#{@size})"
       end
@@ -904,7 +1022,7 @@ class IO
       raise AccessError, "Buffer is not writable!" if readonly? || @source.nil?
     end
 
-    private :__mask_op, :__mask_op!, :__type, :__type_name, :__bounds, :__writable!, :__io_writable!, :__io_check_range
+    private :__each_args, :__get128, :__pack128, :__pack_num, :__to_dbl, :__to_integer, :__chk_offset, :__mask_op, :__mask_op!, :__type, :__type_name, :__bounds, :__writable!, :__io_writable!, :__io_check_range
 
     class Storage < Buffer
     end
