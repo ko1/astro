@@ -11266,8 +11266,8 @@ korb_ext_skip_note(CTX *c, korb_value *slots, korb_ref cref, korb_value mod)
  * is walked as RCLASS_SUPER(module) is.  Nothing reads it yet except the KORUBY_MRO_CHAIN_CHECK comparison. */
 /* A run is a KorbArray of (module, serial) pairs: entry i is e[2*i], its serial e[2*i+1] (0: none).  The serial is the identity of that
  * iclass inside the run: a row of the reverse index names it, so a later include / prepend into the module finds the very iclass. */
-static const korb_value *
-korb_chain_of(const korb_value k, uint32_t *restrict n, uint32_t *restrict origin, korb_value *restrict self_cell /* two cells */)
+/* ARO_BORROW (on the name's line: codeql/borrow_escape.ql matches by line): into the chain Array's payload, not held across a may-GC call */
+static ARO_BORROW const korb_value *korb_chain_of(const korb_value k, uint32_t *restrict n, uint32_t *restrict origin, korb_value *restrict self_cell /* two cells */)
 {
     const KorbClass *const kc = VAL2CLASS(k);
     if (KORB_ARRAY_P(kc->chain)) { *n = VAL2ARY(kc->chain)->len / 2; *origin = kc->chain_origin; return korb_ary_ptr(VAL2ARY(kc->chain)); }

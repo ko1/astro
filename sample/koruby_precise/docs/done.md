@@ -3,6 +3,17 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-28: codeql の全検査を sp3 で流して 1 件ずつ潰す（gate173〜175）
+
+- sp3 に CodeQL（CLI 2.26.2 と query pack）を手元から写した（user 11/27「もちろんいいよ」）。`trials/2026-11-21-koruby-todo-small/codeql_sp3.sh` が gate の木を写して `codeql/run.sh` を流す（全体で約 5〜6 分、手元のメモリを使わない）。`run.sh` は違反が 1 つでも出るとそこで止まるので、1 回に 1 件ずつ。
+- 見つけて直したもの（どれも gate に codeql が無いので見えていなかった）:
+  - borrow-after-gc: MatchData#inspect（11/27 の gate169、別の節）。
+  - borrow-into-gc-call: Time#strftime が、#abbr の前に書式を写すとき `korb_str_new(…, korb_str_ptr(f), …)`（借りたバイト列を確保する関数へ）。slot からの `korb_str_dup_pub` に（11/24 の 28fc8c8c0 で入った。389fb521f に同梱）。
+  - borrow-escape: `korb_chain_of`（11/25 の MRO の鎖）が配列の中身へのポインタを返すのに ARO_BORROW の印が無い。印は関数名と同じ行に要る（query が行で照合する）。印を付けた後も、呼び出し側の borrow-after-gc は 0 件。
+  - aro-borrow-unused: `korb_md_bytes` が印付きなのに、バッファの中身を番地の足し算で直接取っていた。`korb_strbuf_data` を通す形に（返す番地は同じ）。
+  - value-read-after-gc 257 > 256: 増えた 1 行は korb_m_time_at の in_sym（Symbol）で不具合でない。基準を 257 に。
+- gate173・174・175 とも test NEW 0・stress NEW 0・rubyspec NO REGRESSIONS。ここまでで 7 検査（borrow-after-gc / borrow-into-gc-call / interior-encapsulation / borrow-escape / aro-borrow-unused / value-after-gc / unsequenced-gc-arg）が通過。value-read-after-gc より後ろ（objptr / parked / local-array / param ほか）は、この時点でまだ流れていない。
+
 ## 2026-11-27: カバレッジの候補のテスト 8 本と CRuby との差 7 件（cov-1、13 本目、gate172）
 
 - 直した差（照合先は CRuby master）: (1) `Regexp.union` の Symbol は 1 引数のときだけ受ける（`union("a", /b/i, :c)` と `union([:c, :d])` は TypeError）。(2) `Time.at` の文言: nil / true / false は "can't convert nil into an exact number"、引数の個数は 1..3（`Time.at` と `Time.at(1,2,3,4)` は "wrong number of arguments (given N, expected 1..3)"）、未知のキーワードは "unknown keyword(s): :foo"、位置引数の Hash（`Time.at(1, {in: ..})`）は kwargs と見なさない、単位が Symbol でないとき "unexpected unit: " + その #to_s（nil は空）。(3) `open(path, 1.5)` / `File.new` / `IO.sysopen` の数値でない mode は #to_str のあと #to_int（Float・Rational）、Bignum は RangeError、NaN は FloatDomainError。(4) `format("%<a>d %d", {a: 1}, 2)`: 名前参照は引数がちょうど 1 つの Hash でないと "one hash required"。(5) `[1].pack("p")`: 文字列でも nil でもない値は TypeError。(6) `Complex("1/0")`（exception: false でも）は ZeroDivisionError、`Complex("5.")` / `"1.e2"` / `"5.i"` は不正。(7) `Warning.warn(msg, category: x)`: Symbol でなければ TypeError、知らない名前は ArgumentError。

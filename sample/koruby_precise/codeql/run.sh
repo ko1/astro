@@ -58,7 +58,8 @@ ENCAP_BASELINE=0
 # and korb_m_mod_chain_dbg's class after a push. Not bugs: after korb_md_big_err / korb_hash_dp_arity_check (allocate only when
 # they raise), Symbols / serials (round_kw_unknown hk, chain_propagate want), a tag test (send_impl_vis name), values taken again
 # from the call's result (path_coerce v, make_binding bp).
-VRAG_BASELINE=256
+# 2026-11-27 (night): 257. korb_m_time_at's in_sym is a Symbol (ID2SYM), compared after the inspect of an unknown keyword: not a bug.
+VRAG_BASELINE=257
 # objptr-after-gc / parked-param-after-gc ratchets (2026-10-21), same triage (value 296 → 291, parked 20 → 8 with §10).
 # 2026-10-27: objptr 190 (super into a define_method'd method takes the Proc after korb_dm_call_check).
 # 2026-11-18: objptr 196. korb_proc_call_inl's Proc after korb_interrupts and after the body were bugs (fixed); korb_ary_unshare's

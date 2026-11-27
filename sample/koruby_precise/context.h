@@ -1113,7 +1113,8 @@ static inline ARO_BORROW char *korb_str_ptr(const KorbString *s) {
 }
 /* the subject's bytes at the match (md->slen of them) */
 static inline ARO_BORROW const char *korb_md_bytes(const KorbMatchData *md) {
-    return md->sbuf ? (const char *)(uintptr_t)md->sbuf + KORB_STR_DATA_OFF : (const char *)(md + 1);
+    /* through the buffer accessor (codeql aro_borrow_unused: a borrow reaches the payload by an accessor); same address as buf + KORB_STR_DATA_OFF */
+    return md->sbuf ? korb_strbuf_data((KorbStrBuf *)(uintptr_t)md->sbuf) + (KORB_STR_DATA_OFF - offsetof(KorbStrBuf, data_priv)) : (const char *)(md + 1);
 }
 static inline ARO_BORROW char  *korb_str_data   (korb_value v)           { return korb_str_ptr(VAL2STR(v)); }
 /* the bytes for writing: the coderange is no longer known (reads take korb_str_ptr) */
