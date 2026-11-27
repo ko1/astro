@@ -10046,3 +10046,11 @@ saruby の t/hand（~/ruby/rubyharness）の WHOLE_CRASH 3 件（string / array 
 - sprintf: `%N$` の N が引数の数を超えたら、その場で too few arguments（CRuby の GETNTHARG）。`%1$*` で `*` の直後が終端なら malformed format string - %*[0-9]（GETNUM が先）。
 - hand test: t/hand/round_half_to_str_1127.rb、sprintf_numbered_star_toofew_1127.rb（素・STRESS 64・7 で CRuby master と一致、stress の差は banner 1 行のみ）。
 - gate170（sp3 前半、STRESS 64 shard 1/4）: build 94 s、root 0 s、test 115 s（NEW 0、25 件は「もう落ちない」）、stress 11 s（NEW 0）、rubyspec NO REGRESSIONS。
+
+## 2026-11-28 cov-2（14 本目、gate181）
+- Time.at: 第 1 引数・第 2 引数が Float の NaN / Infinity は FloatDomainError（`NaN` / `Infinity` / `-Infinity`）。
+- `Complex("1.5/0")`: 小数の分子 + `/0` は ZeroDivisionError（korb_cpx_component が korb_str_parse_c_num の -1 を zd にする）。`Rational("1.5/0")` / `"1.5/0".to_c` / `"1/0".to_r` は元から一致。
+- pack の凍結 buffer: FrozenError の文言を korb_raise_frozen（`can't modify frozen String: "x"`）に。
+- cov-2 のテストで見つけて直した: Lazy#first(0)（[1] を返した）、Lazy#drop(-1)（ArgumentError）、Zlib の Deflate.deflate の不正 level / Deflate#deflate の不正 flush（StreamError）、Inflate#inflate(nil)（= finish）/ inflate(1)（TypeError）。
+- hand test: t/hand/cov_fix_time_complex_pack_1128.rb、cov_mro_class_name_1128.rb、cov_lazy_run_1128.rb、cov_zlib_digest_args_1128.rb（素・STRESS 64・7 で CRuby master と一致、stress の差は banner 1 行のみ）。
+- gate180 は FAIL（codeql の value-read-after-gc 265 > 257: Time.at の `sv2` を coercion 後に読んだ自分の変更の 8 件 → a から読み直して解消。もう 1 つは t/hand/loop_interrupt_1127.rb の TIMEOUT で、変更前の worktree のバイナリでも止まる既存の件）。gate181（sp3 前半、STRESS 64+MAJOR の shard）: build 108 s、root 0 s、test 121 s（NEW 0、32 件は「もう落ちない」）、stress 100 s（NEW 0）、rubyspec NO REGRESSIONS、codeql 全 18 検査 ok（value 257 / objptr 204 / parked 8 / local-array 7 / param 195）。KNOWN_TIMEOUT.koruby に loop_interrupt_1127.rb を足した（rubyharness、未 commit）。

@@ -181,6 +181,7 @@ module Zlib
 
   class Deflate < ZStream
     def self.deflate(str, level = DEFAULT_COMPRESSION, &blk)
+      raise Zlib::StreamError, "stream error" if level.is_a?(Integer) && (level < -1 || level > 9)
       Zlib.__chunked(__zlib_deflate(str.to_s.b, level == DEFAULT_COMPRESSION ? 6 : level, MAX_WBITS), &blk)
     end
 
@@ -206,6 +207,7 @@ module Zlib
 
     def deflate(str, flush = NO_FLUSH, &blk)
       __check_open
+      raise Zlib::StreamError, "stream error" if flush.is_a?(Integer) && (flush < 0 || flush > 5)
       @out << __run(str.nil? ? nil : str.to_s.b, str.nil? ? FINISH : flush)
       __emit(flush_next_out, blk)
     end
@@ -289,6 +291,10 @@ module Zlib
 
     def inflate(str, buffer = nil, &blk)
       __check_open
+      return finish(&blk) if str.nil?          # inflate(nil) is finish (CRuby)
+      unless str.respond_to?(:to_str)
+        raise TypeError, "no implicit conversion of #{str == true ? 'true' : str == false ? 'false' : str.class} into String"
+      end
       self << str
       return __emit(flush_next_out, blk) if blk
       r = flush_next_out

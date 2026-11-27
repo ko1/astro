@@ -24789,7 +24789,8 @@ static bool korb_cpx_component(CTX *c, korb_value *scratch, const char *s, uint3
     if (has_slash && (has_dot || has_e)) {                    /* "1.5/2": a decimal numerator, exact (the String#to_c reader) */
         uint32_t pi2 = 0; scratch[0] = KORB_NIL;
         const int pr = korb_str_parse_c_num(c, scratch, s + lo, hi - lo, &pi2);
-        if (pr <= 0 || pi2 != hi - lo) return false;
+        if (pr < 0) { *zd = true; return false; }          /* "1.5/0": ZeroDivisionError like "1/0" */
+        if (pr == 0 || pi2 != hi - lo) return false;
         *out = scratch[0]; return true;
     }
     if (has_slash) {                                          /* Rational "n/d" */

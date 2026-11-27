@@ -601,7 +601,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
             if (UNLIKELY(!KORB_STRING_P(slots[1]))) { free(ob); return korb_raise(c, slots, KORB_E_TYPE, 0, "buffer must be String, not %s", korb_type_name(slots[1])); }
             if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)slots[1])->flags & KORB_FL_FROZEN)) {
                 free(ob);
-                return korb_raise(c, slots, KORB_E_FROZEN, 0, "can't modify frozen String: %s", "buffer");
+                return korb_raise_frozen(c, slots, slots[1]);   /* CRuby: can't modify frozen String: "x" */
             }
             /* A leading `@N` positions the write INSIDE the buffer: keep the
              * first N bytes (NUL-padded), drop whatever followed them. */

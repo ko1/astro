@@ -672,6 +672,8 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
         }
     }
     korb_value v = KORB_SLICE_GET(a, 0);
+    if (KORB_FLOAT_P(v) && !isfinite(korb_float_val(v)))   /* CRuby: FloatDomainError */
+        return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, "%s", isnan(korb_float_val(v)) ? "NaN" : (korb_float_val(v) < 0 ? "-Infinity" : "Infinity"));
     if (KORB_OBJECT_P(v) && korb_ivar_get(c, v, korb_time_t_sym(c->vm)) != KORB_NIL) {
         sec = korb_time_sec128(c, v);                             /* Time.at(time) — keep its zone */
         nsec = korb_time_nsec_of(c, v);
@@ -741,6 +743,8 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into an exact number",
                                   korb_coerce_name(c, KORB_SLICE_GET(a, 1)));
         }
+        if (KORB_FLOAT_P(KORB_SLICE_GET(a, 1)) && !isfinite(subv))   /* re-read: sv2 is stale after the coercion's Ruby calls */
+            return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, "%s", isnan(subv) ? "NaN" : (subv < 0 ? "-Infinity" : "Infinity"));
         double per_ns = 1000.0;                                  /* default unit = :microsecond */
         int64_t per_ns_i = 1000;
         if (alen >= 3) {                                     /* nil is not "unset": CRuby rejects it too */
