@@ -164,7 +164,7 @@ static RESULT korb_m_obj_freeze(CTX *c, korb_value *slots, korb_ref self, korb_s
          * real FrozenError, not a deprecation warning */
         ((AroObjectHeader *)(uintptr_t)v)->flags &= (uint16_t)~(KORB_FL_CHILLED | KORB_FL_CHILLED_SYM);
         ((AroObjectHeader *)(uintptr_t)v)->flags |= KORB_FL_FROZEN;
-        /* A frozen Array gets capa=len so node_shl's existing `len < capa` room
+        /* A frozen Array gets capa=len so node_opt_ltlt's existing `len < capa` room
          * check fails → the (rare) slow path does the FrozenError raise.  Keeps
          * the hot `a << x` fast path free of any frozen test. */
         if (KORB_ARRAY_P(v) && VAL2ARY(v)->capa != 0) VAL2ARY(v)->capa = VAL2ARY(v)->len;   /* 0: lent / borrowed elements (ARYSHARE) stay without room */

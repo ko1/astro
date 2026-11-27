@@ -2810,7 +2810,7 @@ main(int argc, char *argv[])
          * bakes that SD once and korb_synth_node_ready binds each real entry to it
          * (--aot-compile does not run the program, so it cannot see the real ones). */
         code_repo_add("attr_reader", ALLOC_node_ivar_get(c->vm->node_arena, -1, 0), true);
-        code_repo_add("attr_writer", ALLOC_node_ivar_set(c->vm->node_arena, -2, 0, ALLOC_node_lget(c->vm->node_arena, -1), 0), true);
+        code_repo_add("attr_writer", ALLOC_node_ivar_set(c->vm->node_arena, -2, 0, ALLOC_node_lvar_get(c->vm->node_arena, -1), 0), true);
         OPTION.baking = baking;
         if (OPTION.emit_prelude_ast)
             return koruby_emit_prelude_ast(c, OPTION.emit_prelude_ast, prelude_ast, prelude_locals,

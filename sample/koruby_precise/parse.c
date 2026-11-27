@@ -977,8 +977,8 @@ lvar_index_at(struct kp_ctx *tc, const pm_node_t *node, pm_constant_id_t cid, ui
 static NODE *
 bake_lget(struct kp_ctx *tc, uint32_t index)
 {
-    NODE *n = ALLOC_node_lget(tc->na, (int32_t)index - tc->chain);
-    bake_add(tc, &n->u.node_lget.off);
+    NODE *n = ALLOC_node_lvar_get(tc->na, (int32_t)index - tc->chain);
+    bake_add(tc, &n->u.node_lvar_get.off);
     return n;
 }
 
@@ -993,8 +993,8 @@ alloc_synth_local(struct kp_ctx *tc)
 static NODE *
 bake_lset(struct kp_ctx *tc, uint32_t index, NODE *rval)
 {
-    NODE *n = ALLOC_node_lset(tc->na, (int32_t)index - tc->chain, rval);
-    bake_add(tc, &n->u.node_lset.off);
+    NODE *n = ALLOC_node_lvar_set(tc->na, (int32_t)index - tc->chain, rval);
+    bake_add(tc, &n->u.node_lvar_set.off);
     return n;
 }
 
@@ -1004,16 +1004,16 @@ bake_lset(struct kp_ctx *tc, uint32_t index, NODE *rval)
 static NODE *
 bake_eget(struct kp_ctx *tc, uint32_t depth, uint32_t index)
 {
-    NODE *n = ALLOC_node_eget(tc->na, -2 - tc->chain, depth, index);
-    bake_add(tc, &n->u.node_eget.prev_off);
+    NODE *n = ALLOC_node_lvar_get_outer(tc->na, -2 - tc->chain, depth, index);
+    bake_add(tc, &n->u.node_lvar_get_outer.prev_off);
     return n;
 }
 
 static NODE *
 bake_eset(struct kp_ctx *tc, uint32_t depth, uint32_t index, NODE *rval)
 {
-    NODE *n = ALLOC_node_eset(tc->na, -2 - tc->chain, depth, index, rval);
-    bake_add(tc, &n->u.node_eset.prev_off);
+    NODE *n = ALLOC_node_lvar_set_outer(tc->na, -2 - tc->chain, depth, index, rval);
+    bake_add(tc, &n->u.node_lvar_set_outer.prev_off);
     return n;
 }
 
@@ -1430,11 +1430,11 @@ static uint32_t alloc_synth_local(struct kp_ctx *tc);
 static uint32_t *kp_nesting_baked(const struct kp_ctx *tc, uint32_t *out_n);
 static NODE *bake_lset(struct kp_ctx *tc, uint32_t idx, NODE *val);
 
-/* Build a node_rescue chain from a prism rescue-clause list (one clause per
+/* Build a node_resbody chain from a prism rescue-clause list (one clause per
  * `rescue ...`, threaded via ->subsequent).  Each clause tests its class(es)
  * against the exception node_begin parks at slots[0]; the terminal `next` is
  * node_reraise (re-propagate when nothing matched).  `rescue A, B => e` expands
- * to one node_rescue per class, all sharing the body + `=> e` binding, with the
+ * to one node_resbody per class, all sharing the body + `=> e` binding, with the
  * first listed class tried first. */
 static NODE *
 build_rescue_chain(struct kp_ctx *tc, const pm_rescue_node_t *rc)
@@ -1446,7 +1446,7 @@ build_rescue_chain(struct kp_ctx *tc, const pm_rescue_node_t *rc)
     int32_t resc_var = 0;
     uint32_t flags = (uint32_t)kp_line(tc, (const pm_node_t *)rc) << 8;   /* bits 8..: the clause's line (the :rescue event's) */
     if (rc->reference && !PM_NODE_TYPE_P(rc->reference, PM_LOCAL_VARIABLE_TARGET_NODE)) {
-        /* `rescue => @ivar / CONST / $g / obj.x= / obj[k]=`: node_rescue has
+        /* `rescue => @ivar / CONST / $g / obj.x= / obj[k]=`: node_resbody has
          * already pushed $! when the body runs, so stash it in a synth local and
          * plumb it out with the same target writer multi-assign uses. */
         const uint32_t tmp = alloc_synth_local(tc);
@@ -1462,7 +1462,7 @@ build_rescue_chain(struct kp_ctx *tc, const pm_rescue_node_t *rc)
             flags |= 1u;
         } else {
             /* `=> e` where e is an ENCLOSING local (e.g. a block reusing an outer
-             * name): node_rescue pushes $! before running the body, so bind via
+             * name): node_resbody pushes $! before running the body, so bind via
              * `e = $!` prepended to the body using the depth-aware lvar_write.
              * flags bit 0 stays 0 (no frame-slot binding). */
             NODE *assign = lvar_write(tc, rc->reference, ref->name, ref->depth, ALLOC_node_errinfo(tc->na));
@@ -1470,27 +1470,27 @@ build_rescue_chain(struct kp_ctx *tc, const pm_rescue_node_t *rc)
         }
     }
 
-    /* bare `rescue` catches StandardError; otherwise one node_rescue per listed
+    /* bare `rescue` catches StandardError; otherwise one node_resbody per listed
      * class.  Build classes back-to-front so the first listed is tried first. */
     if (rc->exceptions.size == 0) {
         NODE *cls = KP_CONST(tc, korb_intern(tc->c->vm, "StandardError", 13), 0, INT32_MIN, INT32_MIN, 0);
-        NODE *nd = ALLOC_node_rescue(tc->na, cls, body, next, resc_var, flags, -tc->chain);   /* base_off: this frame's own base (backtrace) */
-        bake_add(tc, &nd->u.node_rescue.base_off);
-        if (flags & 1u) bake_add(tc, &nd->u.node_rescue.resc_var);
+        NODE *nd = ALLOC_node_resbody(tc->na, cls, body, next, resc_var, flags, -tc->chain);   /* base_off: this frame's own base (backtrace) */
+        bake_add(tc, &nd->u.node_resbody.base_off);
+        if (flags & 1u) bake_add(tc, &nd->u.node_resbody.resc_var);
         return nd;
     }
     for (size_t k = rc->exceptions.size; k-- > 0; ) {
-        /* node_rescue evaluates the matcher one slot up (slots+1), so bake its
+        /* node_resbody evaluates the matcher one slot up (slots+1), so bake its
          * offsets at chain+1 — otherwise a local / captured-var matcher (e.g.
          * `rescue klass`) reads the wrong slot and crashes. */
         const pm_node_t *ex = rc->exceptions.nodes[k];
         const bool splat = PM_NODE_TYPE_P(ex, PM_SPLAT_NODE);          /* `rescue *list` */
         if (splat) ex = ((const pm_splat_node_t *)ex)->expression;
         NODE *cls = WITH_CHAIN(tc, 1, transduce_opt(tc, ex));
-        NODE *nd = splat ? ALLOC_node_rescue_splat(tc->na, cls, body, next, resc_var, flags, -tc->chain)
-                         : ALLOC_node_rescue(tc->na, cls, body, next, resc_var, flags, -tc->chain);
-        bake_add(tc, splat ? &nd->u.node_rescue_splat.base_off : &nd->u.node_rescue.base_off);
-        if (flags & 1u) bake_add(tc, splat ? &nd->u.node_rescue_splat.resc_var : &nd->u.node_rescue.resc_var);
+        NODE *nd = splat ? ALLOC_node_resbody_splat(tc->na, cls, body, next, resc_var, flags, -tc->chain)
+                         : ALLOC_node_resbody(tc->na, cls, body, next, resc_var, flags, -tc->chain);
+        bake_add(tc, splat ? &nd->u.node_resbody_splat.base_off : &nd->u.node_resbody.base_off);
+        if (flags & 1u) bake_add(tc, splat ? &nd->u.node_resbody_splat.resc_var : &nd->u.node_resbody.resc_var);
         next = nd;
     }
     return next;
@@ -1930,15 +1930,15 @@ kp_strdup_pm(struct kp_ctx *const tc, const pm_string_t *s, uint32_t *len_out)
 
 /* ---- operators --------------------------------------------------------- */
 
-extern const struct NodeKind kind_node_plus;         /* all binops share slot_count */
+extern const struct NodeKind kind_node_opt_plus;         /* all binops share slot_count */
 extern const struct NodeKind kind_node_ivar_arith;   /* fused `@x +=` / `@x -=` */
 extern const struct NodeKind kind_node_const_set_on;   /* `A::B = v`, A read like a constant */
 extern const struct NodeKind kind_node_caseeq;       /* case/when `v === subj` */
 extern const struct NodeKind kind_node_entry;        /* block/lambda entry — guards proc/block reify */
-extern const struct NodeKind kind_node_aref;         /* recv[idx] */
+extern const struct NodeKind kind_node_opt_aref;         /* recv[idx] */
 extern const struct NodeKind kind_node_aref_str;     /* recv["lit"] (EXPERIMENT AREFSTR) */
 extern const struct NodeKind kind_node_str, kind_node_str_chilled;
-extern const struct NodeKind kind_node_aset;         /* recv[idx] = val */
+extern const struct NodeKind kind_node_opt_aset;         /* recv[idx] = val */
 extern const struct NodeKind kind_node_ary_push;     /* array-literal push chain */
 extern const struct NodeKind kind_node_massign, kind_node_massign_het, kind_node_massign_splat, kind_node_splat_view;   /* frame-link staging (to_ary / to_a) */
 extern const struct NodeKind kind_node_ary_concat;   /* array-literal splat (*) chain */
@@ -2077,7 +2077,7 @@ static NODE *kp_make_binding_node(struct kp_ctx *tc, uint32_t line);
 static NODE *kp_make_binding_node_x(struct kp_ctx *tc, uint32_t line, uint32_t user_dispatch);
 extern const struct NodeKind kind_node_hash_merge;   /* hash literal ** splat chain */
 extern const struct NodeKind kind_node_dstr_concat;  /* string-interp concat chain */
-extern const struct NodeKind kind_node_dregx_concat;  /* the same for a dynamic regexp source */
+extern const struct NodeKind kind_node_regexp_concat;  /* the same for a dynamic regexp source */
 extern const struct NodeKind kind_node_hash_set;     /* hash-literal set chain */
 extern const struct NodeKind kind_node_hash_set_sym; /* hash-literal set chain, distinct Symbol keys */
 extern const struct NodeKind kind_node_range_new;    /* range literal */
@@ -2151,24 +2151,24 @@ static bool kp_pure_rhs_p(struct kp_ctx *const tc, const pm_node_t *const v, con
 static NODE *
 alloc_binop(struct kp_ctx *tc, enum kp_binop op, NODE *lhs, NODE *rhs, uint32_t line)
 {
-    const uint64_t fl = kp_flink_at(tc, line, kind_node_plus.slot_count);
+    const uint64_t fl = kp_flink_at(tc, line, kind_node_opt_plus.slot_count);
     switch (op) {
-      case KP_PLUS:  return KP_LINK(tc, node_plus, lhs, rhs, fl);
-      case KP_MINUS: return KP_LINK(tc, node_minus, lhs, rhs, fl);
-      case KP_MUL:   return KP_LINK(tc, node_mul, lhs, rhs, fl);
-      case KP_DIV:   return KP_LINK(tc, node_div, lhs, rhs, fl);
-      case KP_MOD:   return KP_LINK(tc, node_mod, lhs, rhs, fl);
-      case KP_LT:    return KP_LINK(tc, node_lt, lhs, rhs, fl);
-      case KP_LE:    return KP_LINK(tc, node_le, lhs, rhs, fl);
-      case KP_GT:    return KP_LINK(tc, node_gt, lhs, rhs, fl);
-      case KP_GE:    return KP_LINK(tc, node_ge, lhs, rhs, fl);
-      case KP_EQ:    return KP_LINK(tc, node_eq, lhs, rhs, fl);
-      case KP_NEQ:   return KP_LINK(tc, node_neq, lhs, rhs, fl);
-      case KP_BAND:  return KP_LINK(tc, node_band, lhs, rhs, fl);
-      case KP_BOR:   return KP_LINK(tc, node_bor, lhs, rhs, fl);
-      case KP_BXOR:  return KP_LINK(tc, node_bxor, lhs, rhs, fl);
-      case KP_SHL:   return KP_LINK(tc, node_shl, lhs, rhs, fl);
-      case KP_SHR:   return KP_LINK(tc, node_shr, lhs, rhs, fl);
+      case KP_PLUS:  return KP_LINK(tc, node_opt_plus, lhs, rhs, fl);
+      case KP_MINUS: return KP_LINK(tc, node_opt_minus, lhs, rhs, fl);
+      case KP_MUL:   return KP_LINK(tc, node_opt_mul, lhs, rhs, fl);
+      case KP_DIV:   return KP_LINK(tc, node_opt_div, lhs, rhs, fl);
+      case KP_MOD:   return KP_LINK(tc, node_opt_mod, lhs, rhs, fl);
+      case KP_LT:    return KP_LINK(tc, node_opt_lt, lhs, rhs, fl);
+      case KP_LE:    return KP_LINK(tc, node_opt_le, lhs, rhs, fl);
+      case KP_GT:    return KP_LINK(tc, node_opt_gt, lhs, rhs, fl);
+      case KP_GE:    return KP_LINK(tc, node_opt_ge, lhs, rhs, fl);
+      case KP_EQ:    return KP_LINK(tc, node_opt_eq, lhs, rhs, fl);
+      case KP_NEQ:   return KP_LINK(tc, node_opt_neq, lhs, rhs, fl);
+      case KP_BAND:  return KP_LINK(tc, node_opt_and, lhs, rhs, fl);
+      case KP_BOR:   return KP_LINK(tc, node_opt_or, lhs, rhs, fl);
+      case KP_BXOR:  return KP_LINK(tc, node_opt_xor, lhs, rhs, fl);
+      case KP_SHL:   return KP_LINK(tc, node_opt_ltlt, lhs, rhs, fl);
+      case KP_SHR:   return KP_LINK(tc, node_opt_gtgt, lhs, rhs, fl);
       default:       abort();
     }
 }
@@ -3578,7 +3578,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
     enum kp_binop op = kp_binop_kind(name);
     if (!sn && op != KP_BINOP_NONE && argc == 1 &&
         kp_no_splat_p(cn->arguments->arguments.nodes, 1)) {
-        uint32_t n_slots = kind_node_plus.slot_count;   /* lhs staging (all binops alike) */
+        uint32_t n_slots = kind_node_opt_plus.slot_count;   /* lhs staging (all binops alike) */
         NODE *lhs, *rhs;
         WITH_CHAIN(tc, n_slots, (lhs = transduce(tc, cn->receiver),
                                  rhs = transduce(tc, cn->arguments->arguments.nodes[0])));
@@ -3590,7 +3590,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
     }
     if (!sn && strcmp(name, "!") == 0 && argc == 0) {
         NODE *const v = transduce(tc, cn->receiver);
-        return KP_LINK(tc, node_not, v, kp_flink_at(tc, line, 1));
+        return KP_LINK(tc, node_opt_not, v, kp_flink_at(tc, line, 1));
     }
 
     /* recv[idx] / recv[idx] = val → type-fast-path nodes (Array+fixnum inline,
@@ -3600,34 +3600,34 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
             kp_no_splat_p(cn->arguments->arguments.nodes, 1) &&
             !PM_NODE_TYPE_P(cn->arguments->arguments.nodes[0], PM_KEYWORD_HASH_NODE)) {   /* `x[**h]`: the send drops an empty one */
             NODE *recv, *idx;
-            WITH_CHAIN(tc, kind_node_aref.slot_count,
+            WITH_CHAIN(tc, kind_node_opt_aref.slot_count,
                        (recv = transduce(tc, cn->receiver),
                         idx  = transduce(tc, cn->arguments->arguments.nodes[0])));
             /* EXPERIMENT AREFSTR: an unfrozen plain literal index is not built for a Hash (the literal node is dropped) */
             if ((idx->head.kind == &kind_node_str_chilled || idx->head.kind == &kind_node_str) &&
-                kind_node_aref_str.slot_count == kind_node_aref.slot_count) {
+                kind_node_aref_str.slot_count == kind_node_opt_aref.slot_count) {
                 const bool ch = idx->head.kind == &kind_node_str_chilled;
-                NODE *const ars = KP_LINK(tc, node_aref_str, kp_flink_at(tc, line, kind_node_aref.slot_count + 1), recv,
+                NODE *const ars = KP_LINK(tc, node_aref_str, kp_flink_at(tc, line, kind_node_opt_aref.slot_count + 1), recv,
                                ch ? idx->u.node_str_chilled.bytes : idx->u.node_str.bytes,
                                ch ? idx->u.node_str_chilled.len : idx->u.node_str.len, ch);
             if (!PM_NODE_TYPE_P(cn->receiver, PM_SELF_NODE)) ars->u.node_aref_str.ic.nonself = 1;
             return ars;
             }
             /* the deopt stages `recv.[](idx)` with a header, its link cell one above the node's cursor */
-            NODE *const ar = KP_LINK(tc, node_aref, kp_flink_at(tc, line, kind_node_aref.slot_count + 1), recv, idx);
-            if (!PM_NODE_TYPE_P(cn->receiver, PM_SELF_NODE)) ar->u.node_aref.ic.nonself = 1;   /* a private [] only via `self[i]` */
+            NODE *const ar = KP_LINK(tc, node_opt_aref, kp_flink_at(tc, line, kind_node_opt_aref.slot_count + 1), recv, idx);
+            if (!PM_NODE_TYPE_P(cn->receiver, PM_SELF_NODE)) ar->u.node_opt_aref.ic.nonself = 1;   /* a private [] only via `self[i]` */
             return ar;
         }
         if (mid == tc->c->vm->mid_aset && argc == 2 &&
             kp_no_splat_p(cn->arguments->arguments.nodes, 2)) {
             NODE *recv, *idx, *val;
-            WITH_CHAIN(tc, kind_node_aset.slot_count,
+            WITH_CHAIN(tc, kind_node_opt_aset.slot_count,
                        (recv = transduce(tc, cn->receiver),
                         idx  = transduce(tc, cn->arguments->arguments.nodes[0]),
                         val  = transduce(tc, cn->arguments->arguments.nodes[1])));
-            /* as node_aref; the value kept below the window puts the link cell two above */
-            NODE *const as = KP_LINK(tc, node_aset, kp_flink_at(tc, line, kind_node_aset.slot_count + 2), recv, idx, val);
-            if (!PM_NODE_TYPE_P(cn->receiver, PM_SELF_NODE)) as->u.node_aset.ic.nonself = 1;   /* a private []= only via `self[i] =` */
+            /* as node_opt_aref; the value kept below the window puts the link cell two above */
+            NODE *const as = KP_LINK(tc, node_opt_aset, kp_flink_at(tc, line, kind_node_opt_aset.slot_count + 2), recv, idx, val);
+            if (!PM_NODE_TYPE_P(cn->receiver, PM_SELF_NODE)) as->u.node_opt_aset.ic.nonself = 1;   /* a private []= only via `self[i] =` */
             return as;
         }
         /* `recv[i, j, ...] = v` (more than one index): an element assignment
@@ -4478,7 +4478,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
         for (uint32_t a = req_cnt; a <= params_cnt; a++) {
             NODE *b = body;
             for (uint32_t pi = params_cnt; pi-- > a; )
-                b = ALLOC_node_seq(tc->na, ALLOC_node_lset(tc->na, (int32_t)pi - (int32_t)frame_size, opt_defaults[pi - req_cnt]), b);
+                b = ALLOC_node_seq(tc->na, ALLOC_node_lvar_set(tc->na, (int32_t)pi - (int32_t)frame_size, opt_defaults[pi - req_cnt]), b);
             es[a - req_cnt] = ALLOC_node_simple_entry(tc->na, b, a, frame_size, ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
             code_repo_add("opt_entry", es[a - req_cnt], true);
         }
@@ -4884,7 +4884,7 @@ index_opassign_splat(struct kp_ctx *tc, const pm_index_operator_write_node_t *iw
     stores = ALLOC_node_seq(tc->na, stores, bake_lset(tc, ta, arr));
     NODE *newval;
     const uint32_t bsc = logic ? 0u                                 /* node_or/and build their children in place */
-                       : (op != KP_BINOP_NONE) ? kind_node_plus.slot_count : KP_SEND1_SC;
+                       : (op != KP_BINOP_NONE) ? kind_node_opt_plus.slot_count : KP_SEND1_SC;
     WITH_CHAIN(tc, bsc, ({
         NODE *g_recv, *g_arr, *get, *val;
         { const int32_t _s = tc->chain; tc->chain = _s + 2;
@@ -4965,7 +4965,7 @@ static NODE *
 build_fwd_args(struct kp_ctx *tc, uint32_t np, int32_t rest_slot, uint32_t post_base, uint32_t pc,
                struct korb_kw_info *kw, uint32_t total, uint32_t depth)
 {
-    if (total == 0) return ALLOC_node_array_new(tc->na, 0);
+    if (total == 0) return ALLOC_node_ary_new(tc->na, 0);
     const uint32_t bi = total - 1;                        /* build index of the last element */
     const uint32_t has_rest = (rest_slot >= 0) ? 1u : 0u;
     const bool has_kw = (kw && (kw->count || kw->kwrest_slot >= 0));
@@ -5019,7 +5019,7 @@ emit_super_fwd(struct kp_ctx *tc, uint32_t m_mid, uint32_t line, NODE *arr)
 }
 
 /* `super(a, b)` written directly in a method body with plain positional
- * args: stage them like a call's (node_super_n) instead of building an Array per call
+ * args: stage them like a call's (node_super) instead of building an Array per call
  * (node_super_fwd); the method's incoming block is forwarded the same way.  NULL = not
  * that shape (splat / keywords / &blk / ... / inside a block). */
 static NODE *
@@ -5038,8 +5038,8 @@ emit_super_staged(struct kp_ctx *tc, const uint32_t m_mid, const uint32_t line, 
     const int32_t N = (int32_t)argc;
     const int32_t soff = -1 - tc->chain - N, dco = -4 - tc->chain - N;
     const int32_t bo = -3 - tc->chain - N, deo = -2 - tc->chain - N, cso = -1 - tc->chain - N;
-    NODE *const s = ALLOC_node_super_n(tc->na, m_mid, line, soff, dco, bo, deo, cso, a, argc);
-    bake_add(tc, &s->u.node_super_n.self_off); bake_add(tc, &s->u.node_super_n.dc_off);
+    NODE *const s = ALLOC_node_super(tc->na, m_mid, line, soff, dco, bo, deo, cso, a, argc);
+    bake_add(tc, &s->u.node_super.self_off); bake_add(tc, &s->u.node_super.dc_off);
     return s;
 }
 
@@ -5105,7 +5105,7 @@ transduce_module(struct kp_ctx *tc, const pm_module_node_t *mn)
 static NODE *
 build_array(struct kp_ctx *tc, struct pm_node **elems, size_t n, uint32_t capa)
 {
-    if (n == 0) return ALLOC_node_array_new(tc->na, capa);
+    if (n == 0) return ALLOC_node_ary_new(tc->na, capa);
     if (n <= KP_ARY_CHUNK && capa == n) {   /* EXPERIMENT ARYLIT: no splat / keywords bundle → stage all, allocate once */
         bool plain = true;
         for (size_t i = 0; i < n && plain; i++)
@@ -5489,15 +5489,15 @@ build_dstr_enc_n(struct kp_ctx *tc, struct pm_node **parts, size_t n, uint8_t se
     const uint32_t seeded = (n == 1 && !PM_NODE_TYPE_P(parts[0], PM_STRING_NODE)) ? KORB_DSTR_SEEDED : 0;
     return ALLOC_node_dstr_concat(tc->na, n > 1 ? 1 : (total > 1 ? (2 + est) | seeded : 0), acc, part);
 }
-/* build_dstr_enc_n for a dynamic regexp's source: node_dregx_concat checks each piece. */
+/* build_dstr_enc_n for a dynamic regexp's source: node_regexp_concat checks each piece. */
 static NODE *
 build_dregx_n(struct kp_ctx *tc, struct pm_node **parts, size_t n, uint8_t seed_enc, size_t total, uint32_t flags)
 {
     if (n == 0) return seed_enc != KORB_ENC_UTF8 ? ALLOC_node_str_enc(tc->na, "", 0, seed_enc, 0) : ALLOC_node_str(tc->na, "", 0);
     NODE *acc, *part;
-    WITH_CHAIN(tc, kind_node_dregx_concat.slot_count, (acc  = build_dregx_n(tc, parts, n - 1, seed_enc, total, flags),
+    WITH_CHAIN(tc, kind_node_regexp_concat.slot_count, (acc  = build_dregx_n(tc, parts, n - 1, seed_enc, total, flags),
                                                       part = transduce(tc, parts[n - 1])));
-    return ALLOC_node_dregx_concat(tc->na, n > 1 ? 1 : (total > 1 ? 2 : 0), flags, acc, part);
+    return ALLOC_node_regexp_concat(tc->na, n > 1 ? 1 : (total > 1 ? 2 : 0), flags, acc, part);
 }
 static NODE *
 build_dstr_enc(struct kp_ctx *tc, struct pm_node **parts, size_t n, uint8_t seed_enc)
@@ -6260,9 +6260,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             return ALLOC_node_flipflop(tc->na, l, r, excl);
         const uint32_t slot = (uint32_t)home->locals->size + kp_it_shift(home) + home->synth_cnt++;
         if (d > 0) { kp_note_depth(tc, d); if (home->cap_min < slot + 1u) home->cap_min = slot + 1u; }
-        NODE *fn = ALLOC_node_flipflop_v(tc->na, l, r, excl, -2 - tc->chain, (int32_t)slot - tc->chain, d, slot);
-        bake_add(tc, &fn->u.node_flipflop_v.prev_off);
-        bake_add(tc, &fn->u.node_flipflop_v.loff);
+        NODE *fn = ALLOC_node_flipflop_outer(tc->na, l, r, excl, -2 - tc->chain, (int32_t)slot - tc->chain, d, slot);
+        bake_add(tc, &fn->u.node_flipflop_outer.prev_off);
+        bake_add(tc, &fn->u.node_flipflop_outer.loff);
         return fn;
       }
       case PM_SOURCE_LINE_NODE: return ALLOC_node_lit(tc->na, LONG2FIX((korb_sword_t)(int32_t)kp_line(tc, node)));    /* __LINE__ (signed: eval's first line may be negative) */
@@ -6305,7 +6305,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             return a;
         }
         if (op != KP_BINOP_NONE) {
-            WITH_CHAIN(tc, kind_node_plus.slot_count, (lhs = bake_ivar_get(tc, name),
+            WITH_CHAIN(tc, kind_node_opt_plus.slot_count, (lhs = bake_ivar_get(tc, name),
                                                        rhs = transduce(tc, ow->value)));
             comb = alloc_binop(tc, op, lhs, rhs, line);
         } else {   /* &= |= ^= <<= >>= → method send */
@@ -6350,7 +6350,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         uint32_t name = kp_intern_cid(tc, ow->name), line = kp_line(tc, node);
         NODE *lhs, *rhs, *comb;
         if (op != KP_BINOP_NONE) {
-            WITH_CHAIN(tc, kind_node_plus.slot_count, (lhs = bake_cvar_get(tc, name, 0),
+            WITH_CHAIN(tc, kind_node_opt_plus.slot_count, (lhs = bake_cvar_get(tc, name, 0),
                                                        rhs = transduce(tc, ow->value)));
             comb = alloc_binop(tc, op, lhs, rhs, line);
         } else {   /* &= |= ^= <<= >>= → method send */
@@ -6679,7 +6679,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         uint32_t line = kp_line(tc, node);
         NODE *lhs, *rhs, *comb;
         if (op != KP_BINOP_NONE) {
-            WITH_CHAIN(tc, kind_node_plus.slot_count, (lhs = lvar_read(tc, node, ow->name, ow->depth),
+            WITH_CHAIN(tc, kind_node_opt_plus.slot_count, (lhs = lvar_read(tc, node, ow->name, ow->depth),
                                                        rhs = transduce(tc, ow->value)));
             comb = alloc_binop(tc, op, lhs, rhs, line);
         } else {   /* &= |= ^= <<= >>= → method send */
@@ -6782,7 +6782,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         /* t_new = (recv[k...]) op value — into a temp first so the expression yields
          * the ASSIGNED value, not `[]=`'s return (CRuby). */
         NODE *newval;
-        const uint32_t bsc = (op != KP_BINOP_NONE) ? kind_node_plus.slot_count : KP_SEND1_SC;
+        const uint32_t bsc = (op != KP_BINOP_NONE) ? kind_node_opt_plus.slot_count : KP_SEND1_SC;
         WITH_CHAIN(tc, bsc, ({
             NODE *g_recv, **g_k = malloc(sizeof(NODE *) * argc), *get, *val;
             if (!g_k) abort();
@@ -6826,7 +6826,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         /* t1 = (recv.attr) op value — compute the new value first so the whole
          * expression yields the ASSIGNED value, not the setter's return (CRuby). */
         NODE *newval;
-        const uint32_t bsc = (op != KP_BINOP_NONE) ? kind_node_plus.slot_count : KP_SEND1_SC;
+        const uint32_t bsc = (op != KP_BINOP_NONE) ? kind_node_opt_plus.slot_count : KP_SEND1_SC;
         WITH_CHAIN(tc, bsc, ({
             NODE *g_recv, *get, *val;
             WITH_CHAIN(tc, KP_SEND0_SC, (g_recv = bake_lget(tc, t0)));
@@ -6954,7 +6954,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             NODE *test = ALLOC_node_match_pred(tc->na, bake_lget(tc, tmp), (void *)desc);
             if (guard) {                                       /* match binds first (lazy &&), then the guard reads bindings */
                 NODE *g = transduce(tc, guard);
-                if (guard_unless) g = KP_LINK(tc, node_not, g, kp_flink_at(tc, kp_line(tc, guard), 1));
+                if (guard_unless) g = KP_LINK(tc, node_opt_not, g, kp_flink_at(tc, kp_line(tc, guard), 1));
                 test = ALLOC_node_and(tc->na, test, g);
             }
             itests[i] = test;
@@ -7586,7 +7586,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             for (size_t i = 0; i < yargc; i++) argv[i] = transduce(tc, yn->arguments->arguments.nodes[i]);
             tc->chain = saved;
             const int32_t off = tc->chain + (int32_t)yargc;
-            return KP_LINK(tc, node_yield_n, kp_flink_at(tc, line, (uint32_t)yargc), -3 - off, -2 - off, -1 - off, argv, (uint32_t)yargc);
+            return KP_LINK(tc, node_yield, kp_flink_at(tc, line, (uint32_t)yargc), -3 - off, -2 - off, -1 - off, argv, (uint32_t)yargc);
         }
         /* yield inside a block: trio_base = method frame_size - 3 (add-baked at
          * the method's pop); prev_off addresses this block frame's EP (base[-2]). */
@@ -7596,9 +7596,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         tc->chain = saved + (int32_t)yargc;
         for (size_t i = 0; i < yargc; i++) argv[i] = transduce(tc, yn->arguments->arguments.nodes[i]);
         tc->chain = saved;
-        NODE *yo = ALLOC_node_yield_outer_n(tc->na, line, -2 - (tc->chain + (int32_t)yargc), depth, etrio < 0 ? -3 : etrio, argv, (uint32_t)yargc);
-        bake_add(tc, &yo->u.node_yield_outer_n.prev_off);
-        if (etrio < 0) add_bake_to(mf, &yo->u.node_yield_outer_n.trio_base);
+        NODE *yo = ALLOC_node_yield_outer(tc->na, line, -2 - (tc->chain + (int32_t)yargc), depth, etrio < 0 ? -3 : etrio, argv, (uint32_t)yargc);
+        bake_add(tc, &yo->u.node_yield_outer.prev_off);
+        if (etrio < 0) add_bake_to(mf, &yo->u.node_yield_outer.trio_base);
         return yo;
       }
       case PM_NEXT_NODE: {
@@ -7609,11 +7609,11 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         const pm_break_node_t *bn = (const pm_break_node_t *)node;
         if (tc->frame->loop_depth == 0 && tc->frame->block_body) {   /* the block's own break (not a loop's) */
             NODE *const v = kp_jump_args_value(tc, bn->arguments);
-            NODE *const b = ALLOC_node_break_blk(tc->na, -4 - tc->chain, v, kp_line(tc, node));
-            bake_add(tc, &b->u.node_break_blk.dc_off);
+            NODE *const b = ALLOC_node_block_break(tc->na, -4 - tc->chain, v, kp_line(tc, node));
+            bake_add(tc, &b->u.node_block_break.dc_off);
             return b;
         }
-        return ALLOC_node_break(tc->na, kp_jump_args_value(tc, bn->arguments));   /* `break a, b` → [a, b] */
+        return ALLOC_node_loop_break(tc->na, kp_jump_args_value(tc, bn->arguments));   /* `break a, b` → [a, b] */
       }
       case PM_REDO_NODE:  return ALLOC_node_redo(tc->na);      /* re-run the block / loop body */
       case PM_RETRY_NODE:                               /* `retry` in a rescue → re-run the begin body */
@@ -7778,7 +7778,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         uint32_t name = (kp_gvar_alias_seed(tc), kp_gvar_resolve)(kp_intern_cid(tc, gw->name)), line = kp_line(tc, node);
         NODE *binop = WITH_CHAIN(tc, kind_node_const_set.slot_count, ({
             NODE *lhs, *rhs;
-            WITH_CHAIN(tc, kind_node_plus.slot_count,
+            WITH_CHAIN(tc, kind_node_opt_plus.slot_count,
                        (lhs = KP_CONST(tc, name, 0, INT32_MIN, INT32_MIN, kp_line(tc, node)), rhs = transduce(tc, gw->value)));
             alloc_binop(tc, op, lhs, rhs, line);
         }));
@@ -7834,7 +7834,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         uint32_t name = kp_intern_cid(tc, ow->name), line = kp_line(tc, node);
         NODE *binop = WITH_CHAIN(tc, kind_node_const_set.slot_count, ({
             NODE *lhs, *rhs;
-            WITH_CHAIN(tc, kind_node_plus.slot_count,
+            WITH_CHAIN(tc, kind_node_opt_plus.slot_count,
                        (lhs = build_const_read(tc, name, kp_line(tc, node)), rhs = transduce(tc, ow->value)));
             (op != KP_BINOP_NONE) ? alloc_binop(tc, op, lhs, rhs, line) : kp_send1(tc, opmid, line, lhs, rhs);
         }));
@@ -7929,7 +7929,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             WITH_CHAIN(tc, kind_node_const_set_on.slot_count, ({
                 r2 = bake_lget(tc, mtmp);
                 NODE *lhs2, *rhs2;
-                WITH_CHAIN(tc, kind_node_plus.slot_count, (lhs2 = kp_dyn_const_opread(tc, mtmp, name, line2),
+                WITH_CHAIN(tc, kind_node_opt_plus.slot_count, (lhs2 = kp_dyn_const_opread(tc, mtmp, name, line2),
                                                            rhs2 = transduce(tc, ow->value)));
                 v2 = (op2 != KP_BINOP_NONE) ? alloc_binop(tc, op2, lhs2, rhs2, line2) : kp_send1(tc, opmid2, line2, lhs2, rhs2);
             }));
@@ -7939,7 +7939,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         uint32_t opmid = kp_intern_cid(tc, ow->binary_operator), line = kp_line(tc, node);
         NODE *binop = WITH_CHAIN(tc, kind_node_const_set.slot_count, ({
             NODE *lhs, *rhs;
-            WITH_CHAIN(tc, kind_node_plus.slot_count,
+            WITH_CHAIN(tc, kind_node_opt_plus.slot_count,
                        (lhs = KP_CONST(tc, name, owner, INT32_MIN, INT32_MIN, kp_line(tc, node)), rhs = transduce(tc, ow->value)));
             (op != KP_BINOP_NONE) ? alloc_binop(tc, op, lhs, rhs, line) : kp_send1(tc, opmid, line, lhs, rhs);
         }));
@@ -7953,8 +7953,8 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         NODE *body = transduce(tc, rm->expression);
         NODE *cls = KP_CONST(tc, korb_intern(tc->c->vm, "StandardError", 13), 0, INT32_MIN, INT32_MIN, 0);
         NODE *resc = transduce(tc, rm->rescue_expression);
-        NODE *rescues = ALLOC_node_rescue(tc->na, cls, resc, ALLOC_node_reraise(tc->na), 0, (uint32_t)kp_line(tc, node) << 8, -tc->chain);  /* catch StandardError; the :rescue line */
-        bake_add(tc, &rescues->u.node_rescue.base_off);   /* base_off: this frame's own base (backtrace), as build_rescue_chain */
+        NODE *rescues = ALLOC_node_resbody(tc->na, cls, resc, ALLOC_node_reraise(tc->na), 0, (uint32_t)kp_line(tc, node) << 8, -tc->chain);  /* catch StandardError; the :rescue line */
+        bake_add(tc, &rescues->u.node_resbody.base_off);   /* base_off: this frame's own base (backtrace), as build_rescue_chain */
         return ALLOC_node_begin(tc->na, body, rescues, lit_nil(tc), lit_nil(tc), 1u);
       }
 

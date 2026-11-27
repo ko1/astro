@@ -379,7 +379,7 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink,
                       struct korb_inlcache *ic, korb_value caller_self)
 {
     struct korb_vm *const vm = c->vm;
-    const bool framed = KORB_FLINK_FRAMED(flink);   /* node_shl stages flush: no header to mark */
+    const bool framed = KORB_FLINK_FRAMED(flink);   /* node_opt_ltlt stages flush: no header to mark */
     korb_value recv = slots[-(korb_sword_t)argc - 1];
     if (UNLIKELY(vm->refinements_active) && c->refinements != KORB_NIL) {   /* refined receiver dispatch (only under `using`) */
         /* EXPERIMENT REFIC: the site's last answer for this class was "no refinement, public method m" (the tail below);

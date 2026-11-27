@@ -1062,7 +1062,7 @@ korb_thread_init_body(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
     /* &blk / &method(:m) / &sym: どちらも既に Proc が captured_self にある */
     if (def_env == KORB_BLK_FWD || block == KORB_BLK_CPROC) slots[1] = KORB_CSELF_VAL(captured_self);
     else slots[1] = UNWRAP(korb_make_proc(c, slots + 1, block, def_env, KORB_CSELF_VAL(captured_self), 0));
-    {                                                 /* a `break` in the body raises where it stands (node_break_blk) */
+    {                                                 /* a `break` in the body raises where it stands (node_block_break) */
         NODE *const body = (def_env != KORB_BLK_FWD && block != KORB_BLK_CPROC) ? block
                          : KORB_PROC_P(slots[1]) ? VAL2PROC(slots[1])->iseq : NULL;
         if (body != NULL && body != KORB_BLK_CPROC && body->head.kind == &kind_node_entry && !body->head.flags.thread_body) {

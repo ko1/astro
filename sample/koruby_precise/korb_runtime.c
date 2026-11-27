@@ -2573,7 +2573,7 @@ korb_ary_new_vals(CTX *c, korb_value *slots, uint32_t n)
     return r;
 }
 /* In-place store ary[i] = val (write-barriered).  Caller guarantees i is in
- * range.  Exported for node_aset's fast path (node_eval.c lacks the GC macros). */
+ * range.  Exported for node_opt_aset's fast path (node_eval.c lacks the GC macros). */
 void
 korb_ary_store_at(CTX *c, korb_value ary, uint32_t i, korb_value val)
 {
@@ -8830,40 +8830,40 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
     }
     if (vm->boot_done && !vm->reflect_owner_redef && korb_reflect_owner_mid_p(vm, klass, mid))
         vm->reflect_owner_redef = true;
-    /* A user-defined `!` (Delegator, BasicObject proxies) makes node_not dispatch
+    /* A user-defined `!` (Delegator, BasicObject proxies) makes node_opt_not dispatch
      * instead of negating in place; one flag for the whole VM keeps the common
      * `!bool` free. */
     if (!vm->ctx->bang_redefined && mid == korb_intern_lit(vm, "!", 1)) vm->ctx->bang_redefined = true;
-    /* Array#[] / Array#[]= redefinition deopts the node_aref/node_aset fast path. */
+    /* Array#[] / Array#[]= redefinition deopts the node_opt_aref/node_opt_aset fast path. */
     if (!vm->aref_redefined && klass == korb_builtin_class_obj(vm, KORB_C_ARRAY) &&
         (mid == vm->mid_aref || mid == vm->mid_aset))
         vm->aref_redefined = true;
-    /* Array#<< redefinition deopts the node_shl Array fast path. */
+    /* Array#<< redefinition deopts the node_opt_ltlt Array fast path. */
     if (!vm->arr_shl_redefined && klass == korb_builtin_class_obj(vm, KORB_C_ARRAY) &&
         mid == vm->mid_shl)
         vm->arr_shl_redefined = true;
     if (!vm->str_shl_redefined && klass == korb_builtin_class_obj(vm, KORB_C_STRING) &&
         mid == vm->mid_shl)
         vm->str_shl_redefined = true;
-    /* Hash#[] redefinition deopts the node_aref Hash fast path. */
+    /* Hash#[] redefinition deopts the node_opt_aref Hash fast path. */
     if (!vm->hash_aref_redefined && klass == korb_builtin_class_obj(vm, KORB_C_HASH) &&
         mid == vm->mid_aref)
         vm->hash_aref_redefined = true;
     if (!vm->hash_aset_redefined && klass == korb_builtin_class_obj(vm, KORB_C_HASH) &&
         mid == vm->mid_aset)
         vm->hash_aset_redefined = true;
-    /* Method#[] redefinition deopts the node_aref Method fast path. */
+    /* Method#[] redefinition deopts the node_opt_aref Method fast path. */
     if (!vm->method_aref_redefined && klass == korb_builtin_class_obj(vm, KORB_C_METHOD) &&
         mid == vm->mid_aref)
         vm->method_aref_redefined = true;
-    /* Integer#[] redefinition deopts the node_aref Integer bit-test fast path. */
+    /* Integer#[] redefinition deopts the node_opt_aref Integer bit-test fast path. */
     if (!vm->int_aref_redefined && klass == korb_builtin_class_obj(vm, KORB_C_INTEGER) &&
         mid == vm->mid_aref)
         vm->int_aref_redefined = true;
-    /* `==` reopened on a builtin whose values node_eq compares structurally
+    /* `==` reopened on a builtin whose values node_opt_eq compares structurally
      * (korb_value_eq) instead of dispatching.  Deliberately NOT any class: a
      * singleton `==` (every mspec mock defines one) must not deopt the VM. */
-    if (!vm->ctx->value_eq_redefined && (mid == vm->mid_eq || (vm->boot_done && mid == korb_intern_lit(vm, "!=", 2)))) {   /* node_neq compares these too */
+    if (!vm->ctx->value_eq_redefined && (mid == vm->mid_eq || (vm->boot_done && mid == korb_intern_lit(vm, "!=", 2)))) {   /* node_opt_neq compares these too */
         static const int eq_classes[] = { KORB_C_STRING, KORB_C_SYMBOL, KORB_C_RANGE,
                                           KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE,
                                           KORB_C_RATIONAL, KORB_C_COMPLEX };
@@ -8903,7 +8903,7 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
         for (size_t i = 0; i < sizeof(eqq_classes) / sizeof(eqq_classes[0]); i++)
             if (klass == korb_builtin_class_obj(vm, eqq_classes[i])) { vm->ctx->eqq_redefined = true; break; }
     }
-    /* String / Array: node_plus / node_mod / node_lt ... have "a" + "b", "%s" % x, [1] + [2] paths.  A
+    /* String / Array: node_opt_plus / node_opt_mod / node_opt_lt ... have "a" + "b", "%s" % x, [1] + [2] paths.  A
      * flag of their own, so reopening String#% does not deopt Integer arithmetic; after boot only (the
      * prelude's String/Array operators are what those paths implement). */
     if (vm->boot_done && !vm->ctx->strary_op_redefined &&
@@ -8929,14 +8929,14 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
 }
 
 /* BasicObject#! — the default negation, reachable through send/respond_to?.
- * `!x` itself is node_not, which only dispatches for a user-defined `!`. */
+ * `!x` itself is node_opt_not, which only dispatches for a user-defined `!`. */
 static RESULT korb_m_obj_not(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)c; (void)slots; (void)a;
     return RESULT_OK(KORB_TRUTHY(KORB_REF_GET(self)) ? KORB_FALSE : KORB_TRUE);
 }
 
 static struct korb_method *korb_find_method_c(struct korb_vm *vm, korb_value klass, uint32_t mid, korb_value *out_def);   /* fwd */
-/* True when `v`'s class (or singleton) defines `!` — node_not's deopt check.
+/* True when `v`'s class (or singleton) defines `!` — node_opt_not's deopt check.
  * Only reached while c->bang_redefined is set. */
 bool
 korb_find_bang_override(CTX *c, korb_value v)
@@ -9327,7 +9327,7 @@ korb_kwd_entry_build(struct korb_node_arena *const na, const struct korb_kw_info
         for (uint32_t j = kw->count; j-- > 0; ) {
             NODE *const d = kw->entries[j].deflt;
             if ((d->head.kind == &kind_node_lit) == (lit == 1))
-                b = ALLOC_node_seq(na, ALLOC_node_lset(na, (int32_t)kw->entries[j].slot - (int32_t)locals_cnt, d), b);
+                b = ALLOC_node_seq(na, ALLOC_node_lvar_set(na, (int32_t)kw->entries[j].slot - (int32_t)locals_cnt, d), b);
         }
     NODE *const e = ALLOC_node_simple_entry(na, b, params_cnt, locals_cnt, flags);
     korb_node_unit_restore(na, pu);
@@ -9457,7 +9457,7 @@ korb_opt_entries_build(CTX *c, const struct korb_method *m, uint32_t uses_block)
         korb_node_unit_reopen(c->vm->node_arena, m->body);   /* korb_synth_node_ready below may parse or build elsewhere */
         NODE *b = m->body;
         for (uint32_t pi = np; pi-- > a; )
-            b = ALLOC_node_seq(c->vm->node_arena, ALLOC_node_lset(c->vm->node_arena, (int32_t)pi - (int32_t)m->locals_cnt, dflts[pi - req]), b);
+            b = ALLOC_node_seq(c->vm->node_arena, ALLOC_node_lvar_set(c->vm->node_arena, (int32_t)pi - (int32_t)m->locals_cnt, dflts[pi - req]), b);
         NODE *const e = ALLOC_node_simple_entry(c->vm->node_arena, b, a, m->locals_cnt, ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
         code_repo_add("opt_entry", e, true);
         korb_node_unit_restore(c->vm->node_arena, pu);
@@ -9568,7 +9568,7 @@ korb_class_def_attr(CTX *c, korb_value klass, uint32_t mid, uint32_t ivar_sym, i
      * binds its SD.  Without one a writer went through korb_dispatch_method
      * (Struct setters 3.7x CRuby, ruby-bench structaset). */
     struct korb_node_unit *const pu = korb_node_unit_begin_owned(c->vm->node_arena, 0);   /* kept by this entry (korb_node_gc_method) */
-    NODE *const entry = is_writer ? ALLOC_node_ivar_set(c->vm->node_arena, -2, ivar_sym, ALLOC_node_lget(c->vm->node_arena, -1), 0)
+    NODE *const entry = is_writer ? ALLOC_node_ivar_set(c->vm->node_arena, -2, ivar_sym, ALLOC_node_lvar_get(c->vm->node_arena, -1), 0)
                                   : ALLOC_node_ivar_get(c->vm->node_arena, -1, ivar_sym);
     korb_node_unit_end(c->vm->node_arena, pu);
     code_repo_add(is_writer ? "attr_writer" : "attr_reader", entry, true);
@@ -9660,7 +9660,7 @@ korb_class_undef_slot(struct korb_vm *vm, KorbClass *k, korb_value cls, uint32_t
         vm->mid_undefed = p; vm->mid_undefed_cap = cap;
     }
     vm->mid_undefed[mid] = 1;
-    if (mid == korb_intern_lit(vm, "!", 1)) vm->ctx->bang_redefined = true;   /* node_not must send it now */
+    if (mid == korb_intern_lit(vm, "!", 1)) vm->ctx->bang_redefined = true;   /* node_opt_not must send it now */
     if (UNLIKELY(korb_universal_send_p(vm, mid))) vm->send_undef_cnt++;
     else if (UNLIKELY(mid == vm->mid_new)) vm->new_undef_cnt++;   /* .new is a dispatch special case too */
     um->mid = mid; um->orig_mid = mid;
@@ -14256,7 +14256,7 @@ korb_plus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t
 }
 
 /* `@x += v` / `@x -= v` off node_ivar_arith's tagged-fixnum fast path: read the
- * ivar, apply the operator through the same ladder node_plus / node_minus use,
+ * ivar, apply the operator through the same ladder node_opt_plus / node_opt_minus use,
  * then store.  `self` is re-read from the frame for the store because the
  * operator can run Ruby and move the object. */
 static __attribute__((noinline)) RESULT
@@ -14338,7 +14338,7 @@ korb_ivar_arith_slow(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
     return korb_ivar_arith_rest(c, slots, self_off, name, sub, rhs, ic, line);
 }
 
-/* `-` cold ladder, kept out-of-line so node_minus's SD stays small (mirrors
+/* `-` cold ladder, kept out-of-line so node_opt_minus's SD stays small (mirrors
  * korb_plus_slow).  Reached only for non-(fixnum/float) operands. */
 RESULT
 korb_minus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t line)
@@ -15674,7 +15674,7 @@ korb_flink_hand_on(CTX *c, const korb_value *src)
 
 /* The link a node_send-family site stored in its header cell, as a FORWARD to
  * that cell — or 0 when the site baked no link (a distance past the field, or a
- * node that reserves no header: node_shl's String fast path). */
+ * node that reserves no header: node_opt_ltlt's String fast path). */
 static inline korb_value
 korb_flink_site_link(const korb_value flink, const korb_value *const cell)
 {
@@ -18004,7 +18004,7 @@ korb_yield_kw(CTX *c, korb_value *slots, uint32_t argc, uint32_t line,
 }
 
 /* `yield` from INSIDE a block: the block frame carries no method block trio, so
- * walk `depth` env links (like node_eget) to the enclosing method frame and read
+ * walk `depth` env links (like node_lvar_get_outer) to the enclosing method frame and read
  * its trio (block_entry/def_env/captured_self at node[trio_base..trio_base+2]),
  * then yield.  An OPEN KorbEnv (a Proc captured a local, so the frame
  * materialized while still live) still names its frame through `loc`, and the
@@ -18047,7 +18047,7 @@ korb_yield_outer(CTX *c, korb_value *slots, uint32_t argc, uint32_t line,
     return korb_raise(c, slots, KORB_E_LOCALJUMP, line, "no block given (yield)");
 }
 
-/* Walk `depth` env links (like node_eget / korb_yield_outer) to the enclosing
+/* Walk `depth` env links (like node_lvar_get_outer / korb_yield_outer) to the enclosing
  * method frame's base — the target a block's `return` must unwind to.  Returns
  * NULL for an escaped (KorbEnv) chain (home frame gone), in which case the
  * return falls back to nearest-method semantics. */
@@ -18422,7 +18422,7 @@ static inline __attribute__((always_inline)) RESULT
 korb_send_blk_ic_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                    uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value flink,
                    korb_value caller_self, struct korb_inlcache *ic, const bool own);
-/* A type-fast-path node's deopt (node_aref / node_aset) on a plain String / Array / Hash:
+/* A type-fast-path node's deopt (node_opt_aref / node_opt_aset) on a plain String / Array / Hash:
  * call `mid` through the node's own inline cache when it resolves to a public C method.
  * Those nodes' slot windows have no room for a Ruby callee's frame header, so anything
  * else returns false and the node takes the full send.  The uncached send looked the
@@ -19830,7 +19830,7 @@ korb_register_core_methods(CTX *c)
     { struct korb_method *const m = korb_class_find_method(korb_builtin_class_obj(c->vm, KORB_C_OBJECT), korb_intern_lit(c->vm, "method_missing", 14), NULL);
       if (m) m->visibility = 1; }                         /* BasicObject#method_missing is private (CRuby) */
     korb_def_cmethod(c, KORB_C_OBJECT, "==", korb_m_obj_eq, 1);
-    korb_def_cmethod(c, KORB_C_OBJECT, "!",  korb_m_obj_not, 0);   /* node_not handles `!x` inline; this is for reflection + send */
+    korb_def_cmethod(c, KORB_C_OBJECT, "!",  korb_m_obj_not, 0);   /* node_opt_not handles `!x` inline; this is for reflection + send */
     korb_def_cmethod(c, KORB_C_OBJECT, "!~", korb_m_obj_nmatch, 1);
     korb_def_cmethod(c, KORB_C_OBJECT, "===", korb_m_obj_case_eq, 1);   /* default: self == other, honouring an overridden #== (Class/Range/Regexp/Set override) */
     korb_def_cmethod(c, KORB_C_OBJECT, "!=", korb_m_obj_neq, 1);

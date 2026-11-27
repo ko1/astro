@@ -2189,7 +2189,7 @@ static RESULT korb_m_ary_all(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_ary_none(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) { return korb_ary_quant(c, slots, self, a, block, def_env, captured_self, 2); }
 
 /* Numeric binop for send/symbol dispatch (op: 0+ 1- 2* 3/ 4%). Int op int → Int
- * (overflow→error), Float involved → Float; matches the node_plus/minus/... paths. */
+ * (overflow→error), Float involved → Float; matches the node_opt_plus/minus/... paths. */
 static RESULT korb_num_binop(CTX *c, korb_value *slots, korb_value l, korb_value r, int op) {
     if (FIXNUM_P(l) && FIXNUM_P(r)) {
         korb_sword_t a = FIX2LONG(l), b = FIX2LONG(r), res;

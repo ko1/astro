@@ -730,7 +730,7 @@ self 読み出し後は消費可)** に置く。return は `korb_frame_escaped(b
 base[-1] の slot 走査で GC-root)。
 - 全 call 形態が self/recv を base[-1] に積む (node_send は元々、node_call/kw/splat/blk/
   blkproc は self を argv[0] として積むよう変更、super は restage、eval は fb=slots+1)。
-- node_eget/eset は mixed-chain (odd=live base / even=KorbEnv を level 毎に切替)。
+- node_lvar_get_outer/eset は mixed-chain (odd=live base / even=KorbEnv を level 毎に切替)。
 - korb_make_proc/binding が base[-1]=E (E->prev に元の外側リンク)。
 - toplevel/fiber slots は先頭スラック1セル (base[-1] OOB 回避、走査も -1 から)。
 
@@ -1329,7 +1329,7 @@ YJIT に勝てる余地はある。 残っている主な技術:
 * **method body inlining** — abruby compiled でもやっていない、 YJIT 専有の
   技。 hot な caller-callee ペアで callee の body を caller の SD に直接
   インライン化する。 polymorphic ならガード付きで 2-3 件まで対応。
-* **型に基づくノード rewrite** (`node_plus` → `node_fixnum_plus`) — 算術
+* **型に基づくノード rewrite** (`node_opt_plus` → `node_fixnum_plus`) — 算術
   演算でメソッドディスパッチを完全省略。
 * **FLONUM 即値化** — 現在 Float はヒープ。 即値化すればアロケーションが
   消える。
@@ -1368,7 +1368,7 @@ YJIT に勝てる余地はある。 残っている主な技術:
 - 各 AST ノードに対し `SD_<hash>(c, n)` という関数を生成
 - 子ノードへのディスパッチも特化された `SD_<child_hash>` を直接呼ぶ
 - 関数は static inline 連鎖になるので、C コンパイラがツリー全体を 1 関数にインライン化できる
-- 特に `node_plus(node_lvar_get, node_int_lit)` のような閉じた小さなサブツリーは数行のアセンブリに畳まれる
+- 特に `node_opt_plus(node_lvar_get, node_int_lit)` のような閉じた小さなサブツリーは数行のアセンブリに畳まれる
 
 実装ファイル:
 - `node.def` / `koruby_gen.rb` で SPECIALIZE タスク
@@ -1407,7 +1407,7 @@ if (mc->serial == method_serial && mc->klass == klass) {
 
 ```c
 NODE_DEF
-node_plus(...) {
+node_opt_plus(...) {
     VALUE l = EA(c, lhs); VALUE r = EA(c, rhs);
     if (LIKELY(FIXNUM_P(l) && FIXNUM_P(r))) {
         long a = FIX2LONG(l), b = FIX2LONG(r), s;
@@ -1532,7 +1532,7 @@ yield 用に共有 fp 方式を採用した結果、**escape する Proc では 
 
 1. **PG-baked call_static**: プロファイル後に call site の dispatcher を呼出先 SD に焼き直す → YJIT 並みを狙う
 2. **RESULT 構造体化**: state を 2 レジスタ伝搬で
-3. **型に基づくノード rewrite** (`node_plus` → `node_fixnum_plus`)
+3. **型に基づくノード rewrite** (`node_opt_plus` → `node_fixnum_plus`)
 4. **FLONUM 即値化**
 5. **polymorphic IC** (mc->klass[2] 程度)
 

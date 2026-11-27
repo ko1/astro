@@ -26,7 +26,7 @@
 
 AOT の SD は木の形 (hash) ごとに 1 つを共有し、site 固有の値 — メソッド名 ID
 (`mid@sym`)、行番号、Symbol リテラル、inline cache のアドレス、子ノードのアドレス —
-は実行時に NODE から読む (`n->u.node_call.mid` / `n->u.node_plus.lhs->u.node_ivar_get.ic`
+は実行時に NODE から読む (`n->u.node_call.mid` / `n->u.node_opt_plus.lhs->u.node_ivar_get.ic`
 …)。これは code store を intern 順に依存させない (順序非依存、1b327c48) ための設計だが、
 実行時には次のコストになる:
 

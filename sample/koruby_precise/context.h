@@ -1007,7 +1007,7 @@ typedef struct KorbClass {
 static inline korb_value korb_hdr_klass(const korb_value v) { return ((const korb_value *)(uintptr_t)v)[1]; }
 #define KORB_CLASS_P(v)    (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_CLASS)
 /* `x == x` can still have to dispatch: a user instance, or a Class/Module whose
- * singleton mixes in a #==.  One header load for both (see node_eq). */
+ * singleton mixes in a #==.  One header load for both (see node_opt_eq). */
 #define KORB_USER_EQ_CANDIDATE(v) \
     (AROH_IS_GC_OBJECT(v) && (KORB_OBJ_TYPE(v) == KORB_OBJ_OBJECT || KORB_OBJ_TYPE(v) == KORB_OBJ_CLASS))
 #define KORB_FLOAT_P(v)    (FLONUM_P(v) || (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_FLOAT))
@@ -1867,7 +1867,7 @@ struct korb_vm {
     uint32_t mid_dm_super;   /* sentinel name a `super` with no lexical `def` is baked with:
                               * a define_method body IS a method, but only at run time. */
     uint32_t mid_band, mid_bor, mid_bxor, mid_shl, mid_shr;   /* bit-op dispatch fallbacks (avoid per-call korb_intern) */
-    uint32_t mid_eq;                                          /* "==" — node_eq/node_neq user-object dispatch (avoid per-call korb_intern) */
+    uint32_t mid_eq;                                          /* "==" — node_opt_eq/node_opt_neq user-object dispatch (avoid per-call korb_intern) */
     struct korb_inlcache *op_ic;                              /* EXPERIMENT OPALL: [enum korb_opic] a user binary operator's cache */
     uint32_t ss_ids[9];                                       /* EXPERIMENT SSCAN: strscan.rb ivar names, interned on first use (0 = not yet) */
     uint32_t ss_shape[9], ss_slot[9];                         /* EXPERIMENT SSCAN: the last scanner shape each name was found in */
@@ -1879,7 +1879,7 @@ struct korb_vm {
     uint32_t name_fiber;   /* class name_sym of Fiber (class-receiver fast check) */
     uint32_t name_struct;  /* class name_sym of Struct (class-receiver fast check) */
     uint32_t name_module;  /* class name_sym of Module (Module.new anonymous module) */
-    uint32_t mid_aref, mid_aset;   /* "[]" / "[]=" — node_aref/node_aset deopt target */
+    uint32_t mid_aref, mid_aset;   /* "[]" / "[]=" — node_opt_aref/node_opt_aset deopt target */
     uint32_t mid_uminus;           /* "-@" — node_neg deopt target */
     korb_method_fn sdi_fn[KORB_SDI_N][KORB_SDI_FN_MAX];   /* the builtins each AOT inline send stands for (korb_sdi_init) */
     uint32_t sdi_mid[KORB_SDI_N];                          /* the name each AOT inline send stands for */
@@ -1892,24 +1892,24 @@ struct korb_vm {
     uint32_t optent_cap, optent_n;
     uint32_t optent_hits, optent_builds;   /* KORUBY_CC_STATS: korb_opt_entries_build reused the parser's / built its own */
     KorbObject sdi_imm_obj;        /* what korb_sdi_klass dereferences for an immediate (klass word 0) */
-    /* set when Array#[] / Array#[]= is redefined: node_aref/node_aset then deopt
+    /* set when Array#[] / Array#[]= is redefined: node_opt_aref/node_opt_aset then deopt
      * to a real send so the redefinition is honored (CRuby compat). */
     bool aref_redefined;
-    /* set when Array#<< is redefined: node_shl's Array fast path then deopts. */
+    /* set when Array#<< is redefined: node_opt_ltlt's Array fast path then deopts. */
     bool arr_shl_redefined;
-    bool str_shl_redefined;                                   /* String#<< reopened: node_shl stops appending in place */
+    bool str_shl_redefined;                                   /* String#<< reopened: node_opt_ltlt stops appending in place */
     /* C calls traced: CTX's op deopt flags are forced on, their own values parked here (korb_trace_force_ops) */
     bool ops_trace_forced;
     uint16_t ops_trace_saved;
     bool module_in_module;   /* some module includes / prepends a module: is_a? must look through nested ones */
-    /* set when Hash#[] is redefined: node_aref's Hash fast path then deopts. */
+    /* set when Hash#[] is redefined: node_opt_aref's Hash fast path then deopts. */
     bool hash_aref_redefined;
-    /* set when Method#[] is redefined: node_aref's Method fast path then deopts.
+    /* set when Method#[] is redefined: node_opt_aref's Method fast path then deopts.
      * optcarrot's memory dispatch is `@fetch[addr][addr]` = Method#[] (= .call),
      * megamorphic and ~7M/run; the fast path collapses the [] + meth_call double
      * dispatch into a single recv.mid send. */
     bool method_aref_redefined;
-    /* EXPERIMENT KORB_TYHINT: observe operand kinds per node_eq / node_aref site (KORUBY_TYHINT); the observed
+    /* EXPERIMENT KORB_TYHINT: observe operand kinds per node_opt_eq / node_opt_aref site (KORUBY_TYHINT); the observed
      * nodes, for the exit dump and the bake */
     bool ty_observe;
     struct korb_dc_ent *dc_tab; uint32_t dc_cap, dc_n; uint64_t dc_calls, dc_patches, dc_unbound, dc_resets;   /* dc_*: EXPERIMENT acct48 (direct entry calls) */
@@ -1926,7 +1926,7 @@ struct korb_vm {
     struct Node **ty_nodes; uint32_t ty_n, ty_capa;
     struct korb_pg_file *pg_files; uint32_t pg_files_n, pg_files_capa;   /* EXPERIMENT PGCOLD: loaded files' top levels, baked at exit */
     double pg_emit_s;                                              /* EXPERIMENT PGCOLD: time in astro_cs_compile (C emission) */
-    /* set when Integer#[] is redefined: node_aref's Integer bit-test fast path
+    /* set when Integer#[] is redefined: node_opt_aref's Integer bit-test fast path
      * then deopts.  optcarrot does ~5M Fixnum n[bit] tests/run; the fast path
      * computes (n>>i)&1 inline, skipping the send + dispatch + builtin. */
     bool int_aref_redefined;
@@ -2064,7 +2064,7 @@ struct korb_vm {
      * Last so no offset moves: inserted after mro_serial it shifted the fields below by 8 bytes
      * and optcarrot AOT took +4% cycles at the same instruction count. */
     uint64_t cvar_serial;
-    bool hash_aset_redefined;   /* Hash#[]= redefined: node_aset's plain-Hash store sends again (at the end: no layout shift) */
+    bool hash_aset_redefined;   /* Hash#[]= redefined: node_opt_aset's plain-Hash store sends again (at the end: no layout shift) */
     /* the regexp bridge, kept at the tail so the hot fields above keep their offsets */
     void     *re_warn_fn;    /* koruby_re_warning — Onigmo's compile warning for the last compile */
     void     *re_timeout_fn; /* koruby_re_set_timeout — the engine's match time limit */
@@ -2091,7 +2091,7 @@ struct korb_vm {
     uint32_t twin_n, twin_cap;
     bool lambda_lit_any;               /* some block body is a lambda by a call (`lambda {}` / send(:lambda)): a
                                         * block's `return` checks for one on its way out (node_return_outer) */
-    bool thread_body_any;              /* some block is a thread's body: node_break_blk checks its frame */
+    bool thread_body_any;              /* some block is a thread's body: node_block_break checks its frame */
     uint64_t *ub_seen;                 /* unused-block warnings given: (method, class, call shape) keys, 0 = empty */
     uint32_t ub_n, ub_cap;
     uint8_t *ub_mid_used;              /* by mid: some def parsed after boot uses its block (no unused-block warning for the name) */
@@ -2192,10 +2192,10 @@ struct CTX_struct {
     /* builtin op reopened: the node computing it in place sends instead.  VM-wide; here (one CTX per VM) so a node reads it off c */
     bool basic_op_redefined;    /* Integer/Float/Rational + - * / % < <= > >= == != -@ & | ^ << >> === (korb_check_basic_op_redef) */
     bool strary_op_redefined;   /* a String/Array basic operator, after boot */
-    bool value_eq_redefined;    /* `==` on another builtin (String, Complex, …): node_eq's korb_value_eq shortcut */
+    bool value_eq_redefined;    /* `==` on another builtin (String, Complex, …): node_opt_eq's korb_value_eq shortcut */
     bool eqq_redefined;         /* `===` on a builtin that case/when and `in` compare without a send (Symbol, String, nil, …) */
     bool eqq_defined_any;       /* some `===` defined after boot (`def self.===`): a pattern looks its #=== up (korb_pat_caseeq) */
-    bool bang_redefined;        /* `!` in any class: node_not (BasicObject proxies such as Delegator) */
+    bool bang_redefined;        /* `!` in any class: node_opt_not (BasicObject proxies such as Delegator) */
     uint8_t sched_busy;         /* VM-wide: runq_head || blop_npending — a method entry / block return / loop must yield now and then */
     uint32_t interrupt_flag;    /* CRuby's ec->interrupt_flag: the timer thread (korb_timer_start) sets it while others wait;
                                  * method entries, block returns and loop back edges poll it (korb_interrupts) */

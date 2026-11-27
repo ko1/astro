@@ -486,24 +486,24 @@ v2 の @child 機構はこの構造の上に乗る。staging は DISPATCH / SD �
 
 ### 7.3 生成される glue (staging = rooting) ✅
 
-`node_plus(… korb_ref lhs@child, korb_value rhs@child …)` (slot_count = 1) なら:
+`node_opt_plus(… korb_ref lhs@child, korb_value rhs@child …)` (slot_count = 1) なら:
 
 ```c
 RESULT
-DISPATCH_node_plus(CTX *c, NODE *n, korb_value *slots)
+DISPATCH_node_opt_plus(CTX *c, NODE *n, korb_value *slots)
 {
     slots += 1;                              /* 自分の slot area (lhs 用) を確保 */
-    RESULT r0 = EVAL_ARG(c, n->u.node_plus.lhs, slots);
+    RESULT r0 = EVAL_ARG(c, n->u.node_opt_plus.lhs, slots);
     if (UNLIKELY(r0.state != KORB_NORMAL)) return r0;
     slots[-1] = r0.value;                    /* staging = rooting */
-    RESULT r1 = EVAL_ARG(c, n->u.node_plus.rhs, slots);
+    RESULT r1 = EVAL_ARG(c, n->u.node_opt_plus.rhs, slots);
     /* ↑ rhs 評価中、lhs は slots[-1] に居るので GC されても fixup される。
        v1 の偽 frame parking はこの構造で消滅する */
     if (UNLIKELY(r1.state != KORB_NORMAL)) return r1;
-    return EVAL_node_plus(c, n, slots,
+    return EVAL_node_opt_plus(c, n, slots,
                           KORB_REF_AT(&slots[-1]),  /* korb_ref @child */
                           r1.value,                 /* korb_value @child (register) */
-                          n->u.node_plus.arg_index);
+                          n->u.node_opt_plus.arg_index);
 }
 ```
 
@@ -519,7 +519,7 @@ DISPATCH_node_plus(CTX *c, NODE *n, korb_value *slots)
 
 ```c
 NODE_DEF
-node_lset(CTX *c, NODE *n, korb_value *slots, korb_value rval@child, uint32_t lvar_off)
+node_lvar_set(CTX *c, NODE *n, korb_value *slots, korb_value rval@child, uint32_t lvar_off)
 {
     slots[lvar_off] = rval;     /* 唯一の child + body は GC しない (@nogc) */
     return RESULT_OK(rval);
@@ -527,7 +527,7 @@ node_lset(CTX *c, NODE *n, korb_value *slots, korb_value rval@child, uint32_t lv
 ```
 
 唯一の @child なので korb_value でよく、staging slot 自体が無い。v1 で
-「node_lset は @child 化できない」とされた lset destination と staging
+「node_lvar_set は @child 化できない」とされた lset destination と staging
 slot の aliasing 問題も、slot が消えるので一緒に消える。
 SD では rval の評価が定数に畳まれ `slots[off] = INT2FIX(1);` 1 命令になる。
 
@@ -535,7 +535,7 @@ SD では rval の評価が定数に畳まれ `slots[off] = INT2FIX(1);` 1 命�
 
 ```c
 NODE_DEF
-node_plus(CTX *c, NODE *n, korb_value *slots,
+node_opt_plus(CTX *c, NODE *n, korb_value *slots,
           korb_ref lhs@child, korb_value rhs@child, uint32_t arg_index)
 {
     korb_value l = KORB_REF_GET(lhs);
@@ -589,7 +589,7 @@ node_and(CTX *c, NODE *n, korb_value *slots, korb_value lhs@child, NODE *rhs)
 NODE_DEF 行 option に書く (既存の `@canonical=` / `@noinline` と同じ置き場):
 
 - デフォルト = may_gc true (保守的・安全側)
-- `NODE_DEF @nogc` で opt-out (node_lvar, node_lset, 比較系など)
+- `NODE_DEF @nogc` で opt-out (node_lvar, node_lvar_set, 比較系など)
 - 部分木レベルは specialize 時に kind レベルから畳むだけなので宣言不要
 
 ### 7.7 specialize 時の staging 省略 (将来) 🤔

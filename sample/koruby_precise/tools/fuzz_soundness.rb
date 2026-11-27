@@ -32,7 +32,7 @@ def add(snips, name, setup, body)
 end
 
 # 1) every binop as a value in a 2-/3-target massign and an array literal, in
-#    every context — the node_shl class of bug.
+#    every context — the node_opt_ltlt class of bug.
 BINOPS.each do |op|
   add(snips, "massign_#{op}",  defop(op), "k=K.new\na,b = k #{op} 1, k #{op} 2\np [a,b]")
   add(snips, "arraylit_#{op}", defop(op), "k=K.new\np [k #{op} 1, k #{op} 2, k #{op} 3]")

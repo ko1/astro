@@ -179,8 +179,8 @@ corpus（`make test`）は golden **93,399 件 0 fail / 0 crash**、STRESS+PURGE
 - **send/block-path の `Class#new` が builtin singleton `new`(CFUNC) を honor**（Regexp/Time/File/Dir）。shared-example が `send(:new)` で construct するため **core +2,302**（time/new 49→2222 等）。
 - **言語のクラッシュ3ファイルを実行ベース bisect で根治**（`describe/it→xit` で構造保持二分）:
   - `$stdout=obj; print/puts` の無限再帰(redirect 時 Kernel#print 自己ループ)→ buffer+`.write`。
-  - massign/array-literal RHS の user `<<`(node_shl の send_cached frame 衝突)。
-  - proc 内 `rescue <captured-var>`(node_rescue が matcher を slots+1 で eval、chain 不整合)→ matcher を chain+1 bake + 非Module→TypeError。
+  - massign/array-literal RHS の user `<<`(node_opt_ltlt の send_cached frame 衝突)。
+  - proc 内 `rescue <captured-var>`(node_resbody が matcher を slots+1 で eval、chain 不整合)→ matcher を chain+1 bake + 非Module→TypeError。
   → **language 68.8%→76.1%**。
 - **`defined?`** の regexp match global(`$~/$&/$1..`)・nil 代入 ivar/global(231→276)。
 - **`!=` override** を honor + `Object#!=` の identity 比較 latent バグ修正（差分ファザーが検出）。

@@ -3,6 +3,15 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-27: ノードの改名（saruby と揃える、gate163）
+
+- user 依頼「お互いのいいところを検討して、あわせて最高の node 定義を作ろう」（docs/current_goals.md）の 1 件目。saruby の lead と行ごとに協議して決めた名前（対応表と案は ~/ruby/src/trials/2026-11-27-saruby-koruby-nodes/ の plan.md）。動作は変えていない。
+- 特化した演算子ノードは `node_opt_<op>`（opt = 型で特化した速い道を持ち、外れたら一般の send に落ちるメソッド呼び出し。CRuby の opt_plus と同じ接頭辞）: plus minus mul div mod lt le gt ge eq neq not aref aset はそのまま接頭辞を付け、band → opt_and、bor → opt_or、bxor → opt_xor、shl → opt_ltlt、shr → opt_gtgt。論理の node_and / node_or は制御なのでそのまま。
+- 変数: lget / lset → lvar_get / lvar_set、eget / eset → lvar_get_outer / lvar_set_outer（外側のスコープに届くものは `_outer`）。lvar_set のオペランド rval → val。
+- break → loop_break、break_blk → block_break（`_blk` は「リテラルのブロックを取る」の意味に限る）。rescue / rescue_splat → resbody / resbody_splat（節 1 つ。CRuby の NODE_RESBODY）。array_new → ary_new、dregx_concat → regexp_concat、flipflop_v → flipflop_outer、super_n / yield_n / yield_outer_n → super / yield / yield_outer。
+- 置き換えは識別子の単位のスクリプト（trials/2026-11-21-koruby-todo-small/rename_nodes_1127.rb、17 ファイル 235 か所）。**これより前の記録（この done.md の下の節、docs/experiments、trials、perf の報告）は古い名前のまま**。ノードの名前は構造ハッシュに入るので、code store / preload は作り直しになる。
+- gate163（GATE_STRESS=all + BACK=1）: test NEW 0、STRESS 5 構成とも NEW 0、rubyspec NO REGRESSIONS、cext 222 件 差 0、blop 0 differ、DOOM / rubykon / ruby-json の AOT の checksum は gate150 と同じ、patterns SAME。wasi は gate の中では rc=2（後半のスクリプトが、作り直す前の古い node_head.h でビルドした。順番を直して流し直すと rc=0、`p [1, 2].sum` が 3）。
+
 ## 2026-11-27: codeql の基準超えの仕分け（#to_int の後の型名 5 か所）、to_enum の名前の to_str（gate160）
 
 - **codeql の value-read-after-gc 263 / objptr-after-gc 203 が基準 244 / 196 を超えていた**（`make codeql-check` が gate に無く、11/18 以降に増えた）。11/18 の基準の commit（1323d4ad8）の DB を作り直して行を突き合わせ（trials/2026-11-21-koruby-todo-small/cq_rows.sh・cq_diff.rb、古い DB は 244 / 196 で基準と一致）、増えた関数を読んだ。

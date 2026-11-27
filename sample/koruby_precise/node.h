@@ -392,7 +392,7 @@ void   korb_load_path_unshift(CTX *c, korb_value *slots, const char *dir, bool e
 RESULT korb_require_feature(CTX *c, korb_value *slots, const char *name);
 void korb_seed_provided_features(CTX *c, korb_value *slots);   /* CRuby-parity pre-required features */
 /* `$!` stack (per-CTX, GC-visited): push the exception on entering a rescue
- * body, pop on exit; top == `$!`.  See node_rescue / node_errinfo. */
+ * body, pop on exit; top == `$!`.  See node_resbody / node_errinfo. */
 void   korb_errinfo_push(CTX *c, korb_value v);
 void   korb_errinfo_pop(CTX *c);
 korb_value  korb_errinfo_top(const CTX *c);
@@ -498,7 +498,7 @@ RESULT korb_do_prepend(CTX *c, korb_value *slots, korb_value klass, korb_slice m
 RESULT korb_super(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                   korb_value def_class, korb_value self, NODE *block, korb_value *def_env, korb_value captured_self,
                   const korb_value *frame_top, struct korb_supcache *const sc);
-/* node_super_n: argc args staged at slots[-argc..-1]; bi/de/cs are the method's block trio cells */
+/* node_super: argc args staged at slots[-argc..-1]; bi/de/cs are the method's block trio cells */
 static inline RESULT korb_super_staged(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                                        korb_value dc, korb_value self, korb_value bi, korb_value de, korb_value cs,
                                        const korb_value *frame_base, struct korb_supcache *const sc) {
@@ -528,7 +528,7 @@ RESULT korb_minus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, 
 RESULT korb_ivar_arith_slow(CTX *c, korb_value *slots, int32_t self_off, uint32_t name, uint32_t sub, korb_value rhs, struct korb_ivcache *ic, uint32_t line);   /* `@x +=`/`-=` off the fixnum fast path */
 RESULT korb_user_binop(CTX *c, korb_value *slots, korb_value l, korb_value rhs, const char *op, uint32_t line, bool *handled);
 RESULT korb_binop_or_nomethod(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, const char *op, uint32_t line);
-RESULT korb_try_coerce(CTX *c, korb_value *slots, korb_value l, korb_value *rhs, const char *op, uint32_t line, bool *handled);   /* node_div coerce path */
+RESULT korb_try_coerce(CTX *c, korb_value *slots, korb_value l, korb_value *rhs, const char *op, uint32_t line, bool *handled);   /* node_opt_div coerce path */
 RESULT korb_try_coerce_p(CTX *c, korb_value *slots, korb_value *lp, korb_value *rhs, const char *op, uint32_t line, bool *handled);   /* *lp rooted and written back */
 RESULT korb_make_proc(CTX *c, korb_value *slots, struct Node *entry, korb_value *def_env, korb_value self_val, uint32_t is_lambda);
 RESULT korb_hash_dp_arity_check(CTX *c, korb_value *slots, korb_value p);   /* a lambda default_proc takes exactly 2 args (Hash.new(&l), Hash#default_proc=) */
@@ -568,7 +568,7 @@ void   korb_def_cmethod_blk(CTX *c, enum korb_class cls, const char *name,
 /* Dispatch `recv.mid(args)`: recv at slots[-argc-1], args at slots[-argc..]. */
 RESULT korb_send(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc);
 RESULT korb_send_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_value caller_self);
-RESULT korb_str_shl_str(CTX *c, korb_value *slots, korb_ref self, korb_ref arg);   /* node_shl: String#<< String */
+RESULT korb_str_shl_str(CTX *c, korb_value *slots, korb_ref self, korb_ref arg);   /* node_opt_ltlt: String#<< String */
 bool korb_caseeq_class_cached(CTX *c, korb_value w, korb_value subj, struct korb_inlcache *ic, RESULT *out);   /* node_caseeq */
 RESULT korb_caseeq_memo_miss(CTX *c, korb_value subj, korb_value k, korb_value w, struct korb_inlcache *ic);   /* node_caseeq */
 bool korb_kind_of_p(CTX *c, korb_value obj, korb_value klass);   /* obj.is_a?(klass), klass a class / module (AOT inline is_a?) */
@@ -616,7 +616,7 @@ void korb_sdi_init(CTX *c);                                                     
 bool korb_deopt_send_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                        struct korb_inlcache *ic, RESULT *out);   /* the same for any other non-class receiver / public method */
 bool korb_deopt_cfunc_cached(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
-                             struct korb_inlcache *ic, RESULT *out);   /* node_aref / node_aset deopt on String/Array/Hash */
+                             struct korb_inlcache *ic, RESULT *out);   /* node_opt_aref / node_opt_aset deopt on String/Array/Hash */
 bool korb_deopt_cfunc_cached_any(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                                  struct korb_inlcache *ic, RESULT *out);   /* the same for any receiver (node_caseeq) */
 /* A one-argument operator deopt (`==` / `!=` / `===` on a user object) through the node's cache */
@@ -783,7 +783,7 @@ NODE    *korb_entry_body(NODE *entry);
 RESULT korb_raise_arity(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid,
                         uint32_t line, const char *fmt, ...)
                         __attribute__((format(printf, 6, 7)));
-/* An operator node (node_plus / node_div / node_lt …) whose cold path answered
+/* An operator node (node_opt_plus / node_opt_div / node_opt_lt …) whose cold path answered
  * with a raise having dispatched nothing: a frame is pushed only at a dispatch
  * site, so the method CRuby shows ("Integer#/") would be missing.  No-op unless
  * nothing has named a frame for this exception yet AND the receiver really has
@@ -1320,7 +1320,7 @@ static inline const korb_value *korb_flink_ptr(const korb_value f) { return (con
 
 /* True when a baked link carries a distance, which a call site only does when it
  * also reserved the callee's header cells (@framehdr).  A site that stages its
- * args flush against its own cursor (node_shl) bakes distance 0 — the cells below
+ * args flush against its own cursor (node_opt_ltlt) bakes distance 0 — the cells below
  * ITS window are the caller's live slots, not a header to write into.  Only the
  * low field is tested: a baked link never uses the wide one. */
 #define KORB_FLINK_FRAMED(f) (((f) & ((korb_value)(KORB_FLINK_DIST_MAX - 1u) << 2)) != 0)
@@ -1341,7 +1341,7 @@ static inline void korb_flink_stage(CTX *c, const korb_value flink, const korb_v
 }
 /* An operator node's caller self for the private/protected check: base[-1] of the frame its deopt staged (UNDEF = unchecked) */
 static inline korb_value korb_carry_self(const CTX *c) { return c->carry_base ? c->carry_base[-1] : KORB_UNDEF; }
-/* Same, from the baked link and the link cell it is measured from (node_aref / node_aset) */
+/* Same, from the baked link and the link cell it is measured from (node_opt_aref / node_opt_aset) */
 static inline korb_value korb_flink_self(const korb_value flink, const korb_value *const cell)
 {
     const korb_value *const b = korb_flink_base(flink, cell);
@@ -1660,7 +1660,7 @@ korb_yield_staged(CTX *c, korb_value *slots, uint32_t argc, uint32_t line, uint6
     korb_flink_stage(c, flink, slots);
     return korb_yield(c, slots, argc, line, block_entry, def_env, captured_self);
 }
-/* korb_yield for node_yield_n: korb_block_yield's binding in the yield's own SD (argc a constant there) for a literal
+/* korb_yield for node_yield: korb_block_yield's binding in the yield's own SD (argc a constant there) for a literal
  * block whose shape korb_block_yield already found simple, taking exactly argc params; anything else is korb_yield */
 static inline __attribute__((always_inline, no_stack_protector)) RESULT
 korb_yield_inl(CTX *c, korb_value *slots, const uint32_t argc, uint32_t line, const uint64_t flink,
