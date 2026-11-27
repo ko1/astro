@@ -24,6 +24,10 @@
 - 手のテスト `t/hand/gvar_alias_runtime_1127.rb`（実行前後・if false・メソッド内・代入の両方向・`||=` `+=` `&&=` 多重代入・defined?・未定義への alias・上書き・別名の別名・張り替え・自分自身・`$~` `$stdout` `$&` `` $` `` `$'` `$!` `$/` `$,`・eval 内・`$1`・English・cache の張り替え。150 行）は CRuby master と全行一致。
 - 残りの差は todo.md の「`alias $a $b`（実行時）の残りの差」。
 
+## 2026-11-27: Bignum のリテラルは 1 つのオブジェクト（P2 10 本目）
+
+`def big = 123456789012345678901234567890; big.equal?(big)` は CRuby が true、koruby は false（node_bignum が評価のたびに korb_str_to_int で作り直していた）。node_bignum（node.def）が 1 回目に作った値を `korb_once_set` で once_vals（GC の根、node の単位で回収）に置き、2 回目からは `korb_once_get(c->vm, n)` で返す（node_regexp_once と同じ仕組み。operand は足していない = ノードの形は不変）。`korb_once_get` は once_cnt の線形探索（Bignum リテラルを熱いループで評価する場合は regexp の数に比例して遅くなりうる。気になれば node_regexp と同じ `korb_fscache` の operand を足す案がある = 形の変更なので上げる）。t/hand/bignum_literal_identity_1127.rb（素・STRESS 64 / 7 で CRuby master と一致）。
+
 ## 2026-11-27: 動的シンボル `:"a#{x}"` は to_sym を呼ばない（node_dsym、gate167）
 
 - `:"#{x}c"` は、String#to_sym を再定義しても `:abc`（CRuby の intern 命令）。koruby は dstr に `to_sym` を send していたので、再定義した結果になっていた（saruby との node 定義の突き合わせ row 15）。
