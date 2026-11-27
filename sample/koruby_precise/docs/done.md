@@ -3,6 +3,13 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-28: フレームを作らないブロック（`&:sym`・Method / Symbol の to_proc）の yield に割り込みの検査（gate182）
+
+- `(0...n).each(&:itself)` を Timeout.timeout で囲んでも戻らなかった（saruby 側が足した t/hand/loop_interrupt_1127.rb の symbol_proc の行が TIMEOUT。CRuby は 36 行とも通る）。割り込みの検査（c->interrupt_flag）は、ブロックのフレームを抜ける所（korb_block_preempt）とループのノードにあるが、`&:sym` のブロック（korb_symproc_yield）と転送された Symbol / Method の proc（korb_cproc_yield）はフレームを作らずに send するので、検査を通らなかった。
+- korb_block_yield と korb_block_yield_full の 3 か所の戻りを korb_block_preempt で包んだ（フラグが立っていなければ 1 回の判定）。gate182: test NEW 0（loop_interrupt_1127.rb を含む、TIMEOUT なし）、stress NEW 0、rubyspec NO REGRESSIONS。
+- 元の todo の項目（14 本目が書いたもの）:
+  - [P1][M] **t/hand/loop_interrupt_1127.rb が koruby で止まる（gate180 で発見、cov-2 の変更とは無関係）**: 素・STRESS 64 とも TIMEOUT。`enum_next signal: fast` の次の `symbol_proc timeout` で戻らない（Timeout が call-free な Symbol#to_proc のループに届かない形。CRuby は全 36 行が fast）。変更前の worktree のバイナリ（11/27 09:09）でも同じ所で止まるので退行ではない。gate が通るよう rubyharness の KNOWN_TIMEOUT.koruby に 1 行足した（未 commit。直したら消す）。
+
 ## 2026-11-28: codeql の全検査を sp3 で流して 1 件ずつ潰す（gate173〜175）
 
 - sp3 に CodeQL（CLI 2.26.2 と query pack）を手元から写した（user 11/27「もちろんいいよ」）。`trials/2026-11-21-koruby-todo-small/codeql_sp3.sh` が gate の木を写して `codeql/run.sh` を流す（全体で約 5〜6 分、手元のメモリを使わない）。`run.sh` は違反が 1 つでも出るとそこで止まるので、1 回に 1 件ずつ。
