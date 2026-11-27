@@ -1116,6 +1116,7 @@ void korb_desc_inspect(CTX *c, korb_value v, char *buf, size_t sz);
 RESULT korb_raise_not_sym(CTX *c, korb_value *slots, korb_value v);
 RESULT korb_raise_sym_enc(CTX *c, korb_value *slots, korb_value str);   /* EncodingError: a malformed name String */
 RESULT korb_raise_no_int(CTX *c, korb_value *slots, korb_value v);
+RESULT korb_struct_kw_rekey(CTX *c, korb_value *s, korb_value *hslot, korb_ref obj, uint32_t line);
 /* Loop preemption: cheap probe + the actual yield (builtins/thread.c). */
 bool   korb_loop_wants_yield(const CTX *c);
 RESULT korb_loop_yield(CTX *c, korb_value *slots);

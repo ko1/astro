@@ -83,7 +83,6 @@ korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off, uint32
     return korb_send_alt(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], argc, ic, caller_self);
 }
 
-static RESULT korb_struct_kw_strkeys(CTX *c, korb_value *slots, uint32_t argc, uint32_t line);   /* fwd: Struct keyword call with String keys (cold) */
 static inline bool korb_send_user_p(struct korb_vm *const vm, const korb_value klass, const uint32_t mid);   /* fwd */
 /* `o.send(:m, ...)` / `__send__` whose (class, name) the site's KORB_IC_SEND holds, with korb_send_cached_full's guards */
 static inline bool
@@ -2374,7 +2373,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 }
                 if (UNLIKELY(ukn > 0)) {
                     if (!is_data) {                            /* a String key may name a member: the cold side decides */
-                        const RESULT sr = korb_struct_kw_strkeys(c, slots, argc, line);
+                        const RESULT sr = korb_struct_kw_rekey(c, slots + 1, &slots[-(korb_sword_t)argc], KORB_REF_AT(&slots[0]), line);
                         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
                         if (sr.value == KORB_TRUE) ukn = 0;
                     }
@@ -4331,42 +4330,6 @@ korb_raise_arity_count(CTX *c, korb_value *slots, const struct korb_method *m, u
                             "wrong number of arguments (given %u, expected %u..%u%s)", pos_argc, min_pos, max_pos, rk);
 }
 
-
-/* Struct.new(…) keyword call whose keys name no member as Symbols: the miss side only.  A String key "a" names member :a (CRuby): rebuild the
- * kwargs hash with Symbol keys (TRUE); a key that names no member at all raises "unknown keywords: …" (the members' own words); FALSE = leave it. */
-static __attribute__((noinline, cold)) RESULT
-korb_struct_kw_strkeys(CTX *const c, korb_value *const slots, const uint32_t argc, const uint32_t line)
-{
-    struct korb_vm *const vm = c->vm;
-    korb_value *const hslot = &slots[-(korb_sword_t)argc];
-    const KorbHash *kh = VAL2HASH(*hslot);
-    bool any_str = false;
-    for (uint32_t i = 0; i < kh->len; i++) if (KORB_STRING_P(korb_hash_pairs(kh)[2 * i])) { any_str = true; break; }
-    if (!any_str) return RESULT_OK(KORB_FALSE);
-    char unk[256]; size_t un = 0; unk[0] = '\0';
-    for (uint32_t i = 0; i < kh->len; i++) {
-        const korb_value key = korb_hash_pairs(kh)[2 * i];
-        const char *const kn = SYMBOL_P(key) ? korb_sym_name(vm, SYM2ID(key)) : (KORB_STRING_P(key) ? korb_str_ptr(VAL2STR(key)) : NULL);
-        bool found = false;
-        const KorbArray *const mm = VAL2ARY(VAL2CLASS(korb_obj_real_klass(slots[0]))->members);
-        for (uint32_t mi = 0; mi < mm->len && kn != NULL; mi++)
-            if (!strcmp(korb_sym_name(vm, SYM2ID(korb_ary_ptr(mm)[mi])), kn)) { found = true; break; }
-        if (!found && un < sizeof unk - 64) un += (size_t)snprintf(unk + un, sizeof unk - un, "%s%s", un ? ", " : "", kn ? kn : korb_type_name(key));
-    }
-    if (un > 0) return korb_raise(c, slots + 3, KORB_E_ARGUMENT, line, "unknown keywords: %s", unk);
-    /* every key names a member: the same pairs with Symbol keys, in order */
-    const uint32_t n = kh->len;
-    slots[1] = UNWRAP(korb_hash_new(c, slots + 2, n));
-    for (uint32_t i = 0; i < n; i++) {
-        kh = VAL2HASH(*hslot);                                         /* re-read: the allocations below can move it */
-        const korb_value key = korb_hash_pairs(kh)[2 * i], val = korb_hash_pairs(kh)[2 * i + 1];
-        slots[2] = val;
-        slots[3] = SYMBOL_P(key) ? key : ID2SYM(korb_intern(vm, korb_str_ptr(VAL2STR(key)), VAL2STR(key)->len));
-        CHECK(korb_hash_set(c, slots + 4, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[3]), slots[2]));
-    }
-    *hslot = slots[1];
-    return RESULT_OK(KORB_TRUE);
-}
 
 static __attribute__((noinline)) RESULT
 korb_check_unknown_kw(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid, uint32_t line,

@@ -5686,37 +5686,59 @@ static inline bool korb_struct_kw_call_p(uint8_t kwinit_flag, uint32_t argc, kor
  * shortfall leaves the rest nil; more than N → "struct size differs"), or by
  * keyword for a keyword_init struct.  Registered on every Struct class so a
  * subclass's custom #initialize can reach the member assignment via super(...). */
-/* Struct#initialize with keywords naming no member as Symbols (the miss side): a String key "a" names member :a (CRuby).  The kwargs hash is
- * slots[0].  TRUE = rebuilt with Symbol keys into slots[0]; a key that names no member raises "unknown keywords: …"; FALSE = no String keys. */
-static __attribute__((noinline, cold)) RESULT
-korb_struct_init_strkeys(CTX *const c, korb_value *const slots, const korb_ref self)
+/* Struct keyword call whose keys are not all Symbols (the miss side only), CRuby's rb_struct_pos: a String names a member, an Integer (or
+ * anything with #to_int, Float truncated) is a member index (negative from the end), else TypeError / RangeError; a key that names no member
+ * raises "unknown keywords: …" after the walk.  *hslot = the kwargs hash; s = 4 free slots (+ call scratch); obj = the Struct instance.  TRUE = *hslot is the
+ * Symbol-keyed rebuild; FALSE = every key was a Symbol. */
+__attribute__((noinline, cold)) RESULT
+korb_struct_kw_rekey(CTX *const c, korb_value *const s, korb_value *const hslot, const korb_ref obj, const uint32_t line)
 {
     struct korb_vm *const vm = c->vm;
-    const KorbHash *kh = VAL2HASH(slots[0]);
-    bool any_str = false;
-    for (uint32_t i = 0; i < kh->len; i++) if (KORB_STRING_P(korb_hash_pairs(kh)[2 * i])) { any_str = true; break; }
-    if (!any_str) return RESULT_OK(KORB_FALSE);
-    char unk[256]; size_t un = 0; unk[0] = '\0';
-    const KorbArray *const mm = VAL2ARY(VAL2CLASS(korb_obj_real_klass(KORB_REF_GET(self)))->members);
-    for (uint32_t i = 0; i < kh->len; i++) {
-        const korb_value key = korb_hash_pairs(kh)[2 * i];
-        const char *const kn = SYMBOL_P(key) ? korb_sym_name(vm, SYM2ID(key)) : (KORB_STRING_P(key) ? korb_str_ptr(VAL2STR(key)) : NULL);
-        bool found = false;
-        for (uint32_t mi = 0; mi < mm->len && kn != NULL; mi++)
-            if (!strcmp(korb_sym_name(vm, SYM2ID(korb_ary_ptr(mm)[mi])), kn)) { found = true; break; }
-        if (!found && un < sizeof unk - 64) un += (size_t)snprintf(unk + un, sizeof unk - un, "%s%s", un ? ", " : "", kn ? kn : korb_type_name(key));
-    }
-    if (un > 0) return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "unknown keywords: %s", unk);
+    const KorbHash *kh = VAL2HASH(*hslot);
+    bool any_nonsym = false;
+    for (uint32_t i = 0; i < kh->len; i++) if (!SYMBOL_P(korb_hash_pairs(kh)[2 * i])) { any_nonsym = true; break; }
+    if (!any_nonsym) return RESULT_OK(KORB_FALSE);
     const uint32_t n = kh->len;
-    slots[1] = UNWRAP(korb_hash_new(c, slots + 3, n));
+    s[0] = UNWRAP(korb_hash_new(c, s + 3, n));
+    char unk[256]; size_t un = 0; unk[0] = '\0';
     for (uint32_t i = 0; i < n; i++) {
-        kh = VAL2HASH(slots[0]);                                         /* re-read: the allocations below can move it */
-        const korb_value key = korb_hash_pairs(kh)[2 * i], val = korb_hash_pairs(kh)[2 * i + 1];
-        slots[3] = val;
-        slots[4] = SYMBOL_P(key) ? key : ID2SYM(korb_intern(vm, korb_str_ptr(VAL2STR(key)), VAL2STR(key)->len));
-        CHECK(korb_hash_set(c, slots + 5, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[4]), slots[3]));
+        kh = VAL2HASH(*hslot);                                         /* re-read: #to_int / the allocations below can move it */
+        if (UNLIKELY(i >= kh->len)) break;
+        korb_value key = korb_hash_pairs(kh)[2 * i];
+        s[1] = korb_hash_pairs(kh)[2 * i + 1];
+        s[2] = KORB_NIL;                                               /* the member's Symbol, once found */
+        const KorbArray *mm = VAL2ARY(VAL2CLASS(korb_obj_real_klass(KORB_REF_GET(obj)))->members);
+        char nb[32]; const char *kn = NULL;
+        if (SYMBOL_P(key)) {
+            kn = korb_sym_name(vm, SYM2ID(key));
+            for (uint32_t mi = 0; mi < mm->len; mi++) if (korb_ary_ptr(mm)[mi] == key) { s[2] = key; break; }
+        } else if (KORB_STRING_P(key)) {
+            kn = korb_str_ptr(VAL2STR(key));
+            for (uint32_t mi = 0; mi < mm->len; mi++)
+                if (!strcmp(korb_sym_name(vm, SYM2ID(korb_ary_ptr(mm)[mi])), kn)) { s[2] = korb_ary_ptr(mm)[mi]; break; }
+        } else {
+            korb_sword_t idx;
+            const korb_value orig = key;
+            const char *const tn = korb_coerce_name(c, key);           /* before #to_int can move it */
+            if (!korb_to_index(key, &idx)) {
+                CHECK(korb_coerce_to_int_pub(c, s + 3, &key));
+                if (UNLIKELY(!korb_to_index(key, &idx)))
+                    return KORB_BIGNUM_P(key) ? korb_raise_no_int(c, s + 3, key)
+                                              : korb_raise(c, s + 3, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", tn);
+            }
+            mm = VAL2ARY(VAL2CLASS(korb_obj_real_klass(KORB_REF_GET(obj)))->members);
+            const korb_sword_t ix = idx < 0 ? idx + (korb_sword_t)mm->len : idx;
+            if (ix >= 0 && (uint64_t)ix < mm->len) s[2] = korb_ary_ptr(mm)[ix];
+            if (FIXNUM_P(orig)) { snprintf(nb, sizeof nb, "%ld", (long)FIX2LONG(orig)); kn = nb; }
+        }
+        if (s[2] == KORB_NIL) {
+            if (un < sizeof unk - 64) un += (size_t)snprintf(unk + un, sizeof unk - un, "%s%s", un ? ", " : "", kn ? kn : korb_type_name(key));
+            continue;
+        }
+        CHECK(korb_hash_set(c, s + 3, KORB_REF_AT(&s[0]), KORB_REF_AT(&s[2]), s[1]));
     }
-    slots[0] = slots[1];
+    if (un > 0) return korb_raise(c, s + 3, KORB_E_ARGUMENT, line, "unknown keywords: %s", unk);
+    *hslot = s[0];
     return RESULT_OK(KORB_TRUE);
 }
 static RESULT korb_m_struct_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -5737,7 +5759,7 @@ static RESULT korb_m_struct_initialize(CTX *c, korb_value *slots, korb_ref self,
             for (uint32_t mi = 0; mi < mm->len; mi++) if (korb_ary_ptr(mm)[mi] == key) { found = true; break; }
             if (UNLIKELY(!found)) {                                      /* the miss side only: a String key may name a member */
                 const char *const kn = SYMBOL_P(key) ? korb_sym_name(vm, SYM2ID(key)) : korb_type_name(key);   /* before the rebuild can move it */
-                const RESULT sr = korb_struct_init_strkeys(c, slots, self);
+                const RESULT sr = korb_struct_kw_rekey(c, slots + 1, &slots[0], self, 0);   /* slots[0] becomes the Symbol-keyed hash */
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
                 if (sr.value == KORB_TRUE) break;                          /* slots[0] now holds the Symbol-keyed hash */
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keywords: %s", kn);
