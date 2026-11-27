@@ -640,7 +640,7 @@ static RESULT korb_m_range_initialize(CTX *c, korb_value *slots, korb_ref self, 
     /* "already initialized" for a subclass / singleton Range (unfrozen) is (begin, end) != (nil, nil). */
     if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)rv)->flags & KORB_FL_FROZEN))   /* an initialized exact Range, or Range.allocate.freeze */
         return korb_raise_frozen_at(c, slots, rv, 0);   /* "can't modify frozen Range: 1..2" (CRuby) */
-    if (UNLIKELY(VAL2RANGE(rv)->rbegin != KORB_NIL || VAL2RANGE(rv)->rend != KORB_NIL))   /* a subclass / singleton Range stays unfrozen; nil..nil twice is not detected (no excl-nil state) */
+    if (UNLIKELY(!(((const AroObjectHeader *)(uintptr_t)rv)->flags & KORB_FL_RANGE_UNINIT)))   /* only Range.allocate's result is uninitialized */
         return korb_raise(c, slots, KORB_E_NAME, 0, "'initialize' called twice");
     /* both endpoints must be mutually comparable (nil is the beginless/endless mark) */
     const korb_value bv = KORB_SLICE_GET(a, 0), ev = KORB_SLICE_GET(a, 1);
@@ -655,6 +655,7 @@ static RESULT korb_m_range_initialize(CTX *c, korb_value *slots, korb_ref self, 
     ARO_STORE(c, r, &r->rend,   KORB_SLICE_GET(a, 1));
     r->exclude_end = (n >= 3 && KORB_TRUTHY(KORB_SLICE_GET(a, 2))) ? 1u : 0u;
     AroObjectHeader *const h = (AroObjectHeader *)(uintptr_t)r;
+    h->flags &= ~(uint32_t)KORB_FL_RANGE_UNINIT;
     if (!(h->flags & KORB_FL_HAS_KLASS)) h->flags |= KORB_FL_FROZEN;   /* exactly Range (no subclass / singleton): frozen once initialized (CRuby range_init) */
     return RESULT_OK(KORB_NIL);
 }
@@ -789,6 +790,10 @@ static RESULT korb_m_range_sum(CTX *c, korb_value *slots, korb_ref self, korb_sl
     slots[1] = initv;
     return korb_send(c, slots + 2, plus, 0, 1);
 }
+static RESULT korb_m_range_uninitialized(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)c;(void)slots;(void)a;                          /* Marshal: Range.allocate dumps excl nil */
+    return RESULT_OK((((const AroObjectHeader *)(uintptr_t)KORB_REF_GET(self))->flags & KORB_FL_RANGE_UNINIT) ? KORB_TRUE : KORB_FALSE);
+}
 static RESULT korb_m_range_frozen(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)c;(void)slots;(void)a;                          /* frozen literals/Range.new carry the flag; a dup'd Range does not */
     return RESULT_OK((((const AroObjectHeader *)(uintptr_t)KORB_REF_GET(self))->flags & KORB_FL_FROZEN) ? KORB_TRUE : KORB_FALSE);
@@ -841,7 +846,7 @@ static RESULT korb_m_range_each(CTX *c, korb_value *slots, korb_ref self, korb_s
             slots[0] = KORB_REF_GET(self);
             return korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "__each_endless_enum", 19), 0, 0, NULL, NULL, NULL);
         }
-        if (re0 != KORB_NIL && (korb_range_endless_p(SELF_RANGE) || (KORB_BIGNUM_P(rb0) && KORB_FLOAT_P(re0)))) {   /* a Bignum bound: drive #each, sized by #size */
+        if (rb0 == KORB_NIL || (re0 != KORB_NIL && (korb_range_endless_p(SELF_RANGE) || (KORB_BIGNUM_P(rb0) && KORB_FLOAT_P(re0))))) {   /* a Bignum bound (or a beginless range, whose #each raises): drive #each, sized by #size */
             slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "each", 4));
             return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
         }
@@ -876,6 +881,7 @@ static RESULT korb_m_range_each(CTX *c, korb_value *slots, korb_ref self, korb_s
         }
     }
     if ((SELF_RANGE->rend == KORB_NIL || (KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend) && korb_float_val(SELF_RANGE->rend) == INFINITY)) && !FIXNUM_P(SELF_RANGE->rbegin)) {
+        if (UNLIKELY(SELF_RANGE->rbegin == KORB_NIL)) return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from NilClass");   /* nil..nil */
         /* endless String/etc. range with a block: drive by #succ, re-reading the
          * current value from a rooted slot each round (succ allocates). */
         slots[0] = SELF_RANGE->rbegin;

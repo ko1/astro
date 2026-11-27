@@ -160,7 +160,7 @@ module Marshal
       out << "o"
       uiv = o.instance_variables                     # a subclass's own (MyRange's @v) follow the three
       _symdump(rnm.to_sym, out, st); _long(3 + uiv.length, out)
-      _symdump(:excl, out, st);  _dump((o.begin.nil? && o.end.nil? && !o.frozen? && !o.exclude_end?) ? nil : o.exclude_end?, out, st)   # an uninitialized Range (allocate) dumps excl nil (CRuby)
+      _symdump(:excl, out, st);  _dump(o.__send__(:__uninitialized__) ? nil : o.exclude_end?, out, st)   # an uninitialized Range (allocate) dumps excl nil (CRuby)
       _symdump(:begin, out, st); _dump(o.begin, out, st)
       _symdump(:end, out, st);   _dump(o.end, out, st)
       uiv.each { |iv| _symdump(iv, out, st); _dump(o.instance_variable_get(iv), out, st) }

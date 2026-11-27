@@ -1734,7 +1734,7 @@ static RESULT korb_m_class_allocate(CTX *c, korb_value *slots, korb_ref self, ko
           case KORB_C_RANGE:  slots[1] = KORB_NIL;   /* nil..nil until #initialize; not frozen yet */
                               inst = korb_range_new(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_NIL, 0);
                               if (inst.state == KORB_NORMAL && inst.value != KORB_NIL)
-                                  ((AroObjectHeader *)(uintptr_t)inst.value)->flags &= ~(uint32_t)KORB_FL_FROZEN;
+                                  ((AroObjectHeader *)(uintptr_t)inst.value)->flags = (((AroObjectHeader *)(uintptr_t)inst.value)->flags & ~(uint32_t)KORB_FL_FROZEN) | KORB_FL_RANGE_UNINIT;
                               break;
           default: break;
         }

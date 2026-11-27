@@ -669,6 +669,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         KorbRange *nr = korb_alloc(c, slots + 2, sizeof(KorbRange), KORB_OBJ_RANGE);
         const KorbRange *sr = VAL2RANGE(slots[1]);         /* re-read: alloc may have GC-moved the source */
         nr->exclude_end = sr->exclude_end;
+        nr->head.flags |= sr->head.flags & KORB_FL_RANGE_UNINIT;   /* dup of Range.allocate stays uninitialized */
         ARO_STORE(c, nr, (korb_value *)(uintptr_t)&nr->rbegin, sr->rbegin);
         ARO_STORE(c, nr, (korb_value *)(uintptr_t)&nr->rend,   sr->rend);
         slots[1] = (korb_value)nr;

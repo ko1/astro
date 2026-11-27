@@ -227,6 +227,8 @@ enum korb_obj_type {
 /* bit 8 (IO only): this is the init-time default $stdout/$stderr — output methods
  * take the fast direct-fwrite path while $stdout/$stderr still holds it. */
 #define KORB_FL_DEFAULT_IO 0x100u
+/* bit 8 (Range only): Range.allocate's result, not yet #initialize'd (cleared by it) — nil..nil alone can't tell. */
+#define KORB_FL_RANGE_UNINIT 0x100u
 /* bit 15 (avoids the STR_ENC field 0x7000 so strings can use it too): a
  * non-KorbObject (String/Array/Hash/Proc/...) carries @ivars in the vm generic-ivar
  * side table.  Cheap "has ivars?" gate before the linear scan. */

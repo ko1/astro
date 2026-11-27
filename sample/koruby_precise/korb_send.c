@@ -2709,7 +2709,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                     RESULT rr = korb_range_new(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_NIL, 0);
                     if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
                     slots[1] = rr.value;
-                    ((AroObjectHeader *)(uintptr_t)slots[1])->flags &= ~(uint32_t)KORB_FL_FROZEN;   /* #initialize writes it */
+                    ((AroObjectHeader *)(uintptr_t)slots[1])->flags = (((AroObjectHeader *)(uintptr_t)slots[1])->flags & ~(uint32_t)KORB_FL_FROZEN) | KORB_FL_RANGE_UNINIT;   /* #initialize writes it */
                     korb_klass_override_set(c, slots[1], slots[0]);
                     korb_value *const ibase = slots - argc;
                     RESULT ir = korb_invoke_method(c, slots, uinit, argc, line, vm->mid_initialize,
