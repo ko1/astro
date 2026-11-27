@@ -1783,9 +1783,10 @@ korb_ary_offset_kw(CTX *c, korb_value *slots, korb_slice *const a, bool *const h
     if (hx < 0) return RESULT_OK(KORB_NIL);
     korb_value v = korb_hash_pairs(VAL2HASH(h))[2 * hx + 1];
     if (!korb_to_index(v, off)) {
-        const korb_value orig = v;
+        const char *const tn = korb_coerce_name(c, v);   /* before #to_int can move it */
         CHECK(korb_coerce_to_int_pub(c, slots, &v));
-        if (!korb_to_index(v, off)) return korb_raise_no_int(c, slots, orig);
+        if (!korb_to_index(v, off)) return KORB_BIGNUM_P(v) ? korb_raise_no_int(c, slots, v)   /* #to_int gave a Bignum: RangeError */
+                                                           : korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", tn);
     }
     *has = true;
     return RESULT_OK(KORB_NIL);

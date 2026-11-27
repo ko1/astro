@@ -533,10 +533,11 @@ korb_spawn_num2uint(CTX *c, korb_value *slots, korb_value v, unsigned int *out)
     }
     if (!FIXNUM_P(v) && !KORB_BIGNUM_P(v)) {
         if (v == KORB_NIL || !korb_responds_to(c, v, korb_intern_lit(c->vm, "to_int", 6)))
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", v == KORB_NIL ? "nil" : korb_type_name(v));
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, v));
         korb_value t = v;
+        const char *const tn = korb_coerce_name(c, v);   /* before #to_int can move it */
         CHECK(korb_coerce_to_int_pub(c, slots, &t));
-        if (!FIXNUM_P(t) && !KORB_BIGNUM_P(t)) return korb_raise_no_int(c, slots, v);
+        if (!FIXNUM_P(t) && !KORB_BIGNUM_P(t)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", tn);
         v = t;
     }
     if (KORB_BIGNUM_P(v)) {
@@ -2239,7 +2240,7 @@ static RESULT korb_m_process_initgroups(CTX *c, korb_value *slots, korb_ref self
             slots[0] = g;
             const RESULT cr = korb_coerce_to_int(c, slots + 1, &slots[0]);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (cr.value != KORB_TRUE || !FIXNUM_P(slots[0])) return korb_raise_no_int(c, slots + 1, g);
+            if (cr.value != KORB_TRUE || !FIXNUM_P(slots[0])) return korb_raise_no_int(c, slots + 1, KORB_SLICE_GET(a, 1));   /* re-read: #to_int ran */
             g = slots[0];
         }
     }

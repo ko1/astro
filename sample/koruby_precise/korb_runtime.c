@@ -5736,11 +5736,11 @@ static RESULT korb_m_struct_initialize(CTX *c, korb_value *slots, korb_ref self,
             const KorbArray *const mm = VAL2ARY(slots[2]);
             for (uint32_t mi = 0; mi < mm->len; mi++) if (korb_ary_ptr(mm)[mi] == key) { found = true; break; }
             if (UNLIKELY(!found)) {                                      /* the miss side only: a String key may name a member */
+                const char *const kn = SYMBOL_P(key) ? korb_sym_name(vm, SYM2ID(key)) : korb_type_name(key);   /* before the rebuild can move it */
                 const RESULT sr = korb_struct_init_strkeys(c, slots, self);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
                 if (sr.value == KORB_TRUE) break;                          /* slots[0] now holds the Symbol-keyed hash */
-                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keywords: %s",
-                                  SYMBOL_P(key) ? korb_sym_name(vm, SYM2ID(key)) : korb_type_name(key));
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keywords: %s", kn);
             }
         }
     } else if (UNLIKELY(argc > mlen)) {
@@ -11726,7 +11726,7 @@ static RESULT korb_m_mod_chain_dbg(CTX *c, korb_value *slots, korb_ref self, kor
 {
     (void)a;
     slots[0] = UNWRAP(korb_ary_new(c, slots + 1, 16));
-    for (korb_value s = KORB_REF_GET(self); KORB_CLASS_P(s); s = VAL2CLASS(s)->superclass) {
+    for (korb_value s = KORB_REF_GET(self); KORB_CLASS_P(s); s = VAL2CLASS(slots[1])->superclass) {   /* slots[1]: the pushes below may move it */
         slots[1] = s;
         uint32_t n, o; korb_value cell[2];
         for (uint32_t i = 0; ; i++) {
