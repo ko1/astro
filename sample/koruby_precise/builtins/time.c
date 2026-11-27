@@ -1719,15 +1719,35 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
     if (fl == 0 && korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_TRUE)
         CHECK(korb_warn_caller_r(c, slots + 1, a.p + KORB_FLINK_OFF, "strftime called with empty format string"));
     uint64_t wsum = 0;   /* 64-bit: size_t is 32 bits on wasm32 */
-    for (uint32_t i = 0; i < fl; ) {
-        if (korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i++] != '%') continue;
-        while (i < fl && strchr("-_0^#:", korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i])) i++;   /* flags (0 included) */
+    for (uint32_t i = 0; i < fl; ) {   /* CRuby's directive grammar: only a width that is really padded counts */
+        const char *const fp = korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)));
+        if (fp[i++] != '%') continue;
+        bool left = false;
         uint64_t w = 0;
-        while (i < fl && korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i] >= '0' && korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i] <= '9') {
-            if (w < ((uint64_t)1 << 40)) w = w * 10 + (uint64_t)(korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)))[i] - '0');
-            i++;
+        for (; i < fl; ) {
+            const char ch = fp[i];
+            if (ch == '-') { left = true; w = 0; i++; }
+            else if (ch == '_' || ch == '^' || ch == '#') i++;
+            else if (ch == ':') {
+                uint32_t k = 1;
+                while (k <= 3 && i + k < fl && fp[i + k] == ':') k++;
+                if (i + k < fl && fp[i + k] == 'z' && k <= 3) { i += k; break; }
+                i++; w = 0; break;   /* a colon not before z: literal */
+            }
+            else if (ch >= '0' && ch <= '9') {
+                uint64_t v = 0; uint32_t k = i;
+                while (k < fl && fp[k] >= '0' && fp[k] <= '9') { if (v <= (uint64_t)INT_MAX) v = v * 10 + (uint64_t)(fp[k] - '0'); k++; }
+                if (v > (uint64_t)INT_MAX) { i++; w = 0; goto next_dir; }   /* not a width: literal from the first digit on */
+                w = v; i = k; break;
+            }
+            else break;
         }
-        wsum += w;
+        if (i < fl) {
+            const char sc = fp[i++];
+            /* with `-`, only the composites and %N %L %z %Z still pad (CRuby FMT / FILL_PADDING skip it) */
+            if (!left || strchr("cxXDFTRrv+NLz", sc)) wsum += w;
+        }
+      next_dir: ;
     }
     const uint64_t limit = (uint64_t)(fl ? fl : 1) * ((uint64_t)1 << 20);
     if (UNLIKELY(wsum > limit)) {
@@ -1756,7 +1776,14 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
             }
             i++;
         }
-        int width = -1; { int w = 0; bool any = false; while (i < fl && isdigit((unsigned char)fmt[i])) { w = w*10 + (fmt[i]-'0'); any = true; i++; } if (any) width = w; }
+        int width = -1;
+        { int64_t w = 0; bool any = false; const uint32_t d0 = i;
+          while (i < fl && isdigit((unsigned char)fmt[i])) { if (w <= INT_MAX) w = w*10 + (fmt[i]-'0'); any = true; i++; }
+          if (w > INT_MAX) {   /* CRuby: over INT_MAX is not a width; "%" + flags + the first digit are literal, the rest is read afresh */
+              for (uint32_t k = start; k <= d0 && o + 2 < ecap; k++) { if (fmt[k] == '%') efmt[o++] = '%'; efmt[o++] = fmt[k]; }
+              i = d0; continue;
+          }
+          if (any) width = (int)w; }
         const uint32_t colon_at = i;
         int ncolon = 0; while (i < fl && fmt[i] == ':') { ncolon++; i++; }   /* %:z colons, right before the z */
         if (ncolon > 0 && (ncolon > 3 || i >= fl || fmt[i] != 'z')) i = colon_at;   /* copied up to the first colon */
@@ -1863,8 +1890,10 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
              * is what makes "%0-^5h" and "%_010h" agree with CRuby. */
             if (o + 8 < ecap) {
                 efmt[o++] = '%';
-                if (f_dash)          efmt[o++] = '-';
-                else if (f_pad == ' ') efmt[o++] = '_';
+                /* a composite (%c %x ...) pads to the width even under `-` (CRuby's STRFTIME), with the pad flag or blanks */
+                const bool dash_pad = f_dash && width >= 0 && strchr("cxXDFTRrv+", fmt[i]) != NULL;
+                if (f_dash && !dash_pad) efmt[o++] = '-';
+                else if (f_pad == ' ' || (dash_pad && f_pad == 0)) efmt[o++] = '_';
                 else if (f_pad == '0') efmt[o++] = '0';
                 if (f_upper) efmt[o++] = '^';
                 if (f_swap)  efmt[o++] = '#';
@@ -1873,7 +1902,7 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
                 /* Ruby pads the year forms to 4 digits by default; glibc does not. */
                 int w = width;
                 if (w < 0 && !f_dash && f_pad != ' ' && (fmt[i] == 'Y' || fmt[i] == 'G')) w = 4;
-                if (w >= 0 && !f_dash) o += (uint32_t)snprintf(efmt + o, ecap - o, "%d", w);
+                if (w >= 0 && (!f_dash || dash_pad)) o += (uint32_t)snprintf(efmt + o, ecap - o, "%d", w);
                 if (o + 1 < ecap) efmt[o++] = fmt[i];
             }
         }

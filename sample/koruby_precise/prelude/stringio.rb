@@ -514,7 +514,14 @@ class StringIO
   def ungetc(ch)
     __check_readable
     return nil if ch.nil?
-    s = ch.is_a?(Integer) ? ch.chr : __to_str(ch)
+    if ch.is_a?(Integer)                            # a codepoint of the string's encoding (rb_enc_uint_chr's messages)
+      raise RangeError, "integer #{ch} too big to convert to 'int'" if ch > 0x7fffffff
+      raise RangeError, "integer #{ch} too small to convert to 'int'" if ch < -0x80000000
+      cp = ch & 0xffffffff
+      s = cp < 0x100 ? cp.chr : cp.chr(@__buf.encoding)
+    else
+      s = __to_str(ch)
+    end
     __unget_bytes(s)
   end
   def ungetbyte(b)

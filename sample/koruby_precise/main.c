@@ -67,7 +67,7 @@ static const char *korb_progname = "ruby";
 #define KORUBY_COPYRIGHT_YEAR 2026   /* RUBY_RELEASE_YEAR of the CRuby it follows */
 static bool koruby_fsl_given;   /* --enable/--disable named frozen_string_literal (or all): the cli's then beats RUBYOPT's */
 static void
-koruby_apply_feature(const char *const name, const bool on)
+koruby_apply_feature_one(const char *const name, const bool on)
 {
     static const char *const features[] = {
         "gems", "error_highlight", "did_you_mean", "syntax_suggest",
@@ -102,6 +102,24 @@ koruby_apply_feature(const char *const name, const bool on)
             on ? "enable" : "disable", name);
     fprintf(stderr, "%s: warning: features are [gems, error_highlight, did_you_mean, "
                     "syntax_suggest, rubyopt, frozen_string_literal, yjit, zjit].\n", korb_progname);
+}
+
+/* CRuby's ruby_each_words: the argument is a list split at blanks and commas (`--disable=did_you_mean,error_highlight`). */
+static void
+koruby_apply_feature(const char *const names, const bool on)
+{
+    const char *p = names;
+    while (*p) {
+        while (isspace((unsigned char)*p) || *p == ',') p++;
+        if (!*p) break;
+        const char *e = p;
+        while (*e && !isspace((unsigned char)*e) && *e != ',') e++;
+        char *const word = strndup(p, (size_t)(e - p));
+        if (!word) abort();
+        koruby_apply_feature_one(word, on);
+        free(word);
+        p = e;
+    }
 }
 
 /* -I / -r lists: CRuby caps neither, and a fixed array silently DROPS the
