@@ -14,6 +14,16 @@
 - gate169: test NEW 0、stress NEW 0、rubyspec NO REGRESSIONS。**直した後の codeql の全検査は未確認**（流し直しが手元のメモリ不足で止められた。borrow-after-gc の後ろの検査も、この日はまだ 1 度も最後まで流れていない）。
 - 道具: trials/2026-11-21-koruby-todo-small/codeql_check.sh（使い捨ての木で `codeql/run.sh` を流す。head = master、wt = commit 前の worktree。全体で約 6 分）。
 
+## 2026-11-27: `alias $a $b` は文を実行したときに効く（node_gvar_alias、gate168）
+
+- CRuby は `if false; alias $a $b; end` の後の `$a` が nil、メソッドの中の alias は呼ぶまで効かない。koruby は parse 時に別名を解決していた（parse.c の表）ので実行前から効いた（saruby との node 定義の突き合わせ row 87）。
+- 新ノード `node_gvar_alias(newname@sym, oldname@sym)`（saruby の `node_valias` と同じ形）。実行すると `korb_gvar_alias_set` が VM の表 `vm->gvar_alias`（nw → old の名前、1 hop。CRuby が entry を結ぶのと同じに、old は登録時に 1 回解決する: `alias $e2 $e0; alias $e0 $e1` の `$e2` は元の `$e0` のまま）へ入れ、`const_serial` を上げる。
+- gvar の読み書きは実行時に表を引く: 読みは `korb_const_read_slow`（node_const の per-node cache を外れた道。cache は const_serial で無効になる）、書きは `node_const_set` の gvar の分岐、`defined?($x)`（node_defined kind 3）、`global_variables`（別名の名前を足す）。表が空（alias 文が 1 度も走っていない）なら 1 回の比較で抜ける。メソッド呼び出し・ブロック・ローカル変数・ivar の道は触っていない。
+- 別名の先が `$!` `$@` `$&` `` $` `` `$'` `$+`（cell でない変数）なら読みは専用の関数へ。別名への代入は、先の名前で read-only なら `NameError: $new is a read-only variable`（書いた名前で出す）、型チェック（`$stdout` `$,` `$/` `$;` `$.`）は先の名前で行い、メッセージは書いた名前（`korb_gvar_set_check` に shown を足した）。
+- English.rb の alias 文は require で実行される。parse 時の固定の表（`$>` `$:` `$-I` `$-d` `$-v` `$-w` `$PROGRAM_NAME` `$LOADED_FEATURES`）は CRuby 組み込みの別名だけに縮め、English の分（`$ERROR_INFO` ほか 20 余り）は表から外した（English を require しなければ CRuby と同じに nil）。parse 時の固定の表の別名（`alias $myd $-d`）は old を parse 時に先の名前（`$DEBUG`）へ直して渡す。`alias $1 $x`（CRuby は黙って nil）は何もしない。
+- 手のテスト `t/hand/gvar_alias_runtime_1127.rb`（実行前後・if false・メソッド内・代入の両方向・`||=` `+=` `&&=` 多重代入・defined?・未定義への alias・上書き・別名の別名・張り替え・自分自身・`$~` `$stdout` `$&` `` $` `` `$'` `$!` `$/` `$,`・eval 内・`$1`・English・cache の張り替え。150 行）は CRuby master と全行一致。
+- 残りの差は todo.md の「`alias $a $b`（実行時）の残りの差」。
+
 ## 2026-11-27: 動的シンボル `:"a#{x}"` は to_sym を呼ばない（node_dsym、gate167）
 
 - `:"#{x}c"` は、String#to_sym を再定義しても `:abc`（CRuby の intern 命令）。koruby は dstr に `to_sym` を send していたので、再定義した結果になっていた（saruby との node 定義の突き合わせ row 15）。
