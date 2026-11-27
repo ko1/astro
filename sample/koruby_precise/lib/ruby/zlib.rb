@@ -57,7 +57,10 @@ module Zlib
   private_constant :SEED_MAX__, :SEED_MIN__
   def self.__check_seed(v)
     return if v.nil?
-    v = v.to_int unless v.is_a?(Integer)
+    unless v.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{v == true ? 'true' : v == false ? 'false' : v.class} into Integer" unless v.respond_to?(:to_int)
+      v = v.to_int
+    end
     raise RangeError, "bignum too big to convert into 'unsigned long'" if v >= SEED_MAX__ || v < SEED_MIN__
   end
 
@@ -92,7 +95,11 @@ module Zlib
     def initialize(deflating, level, window_bits, mem_level = DEF_MEM_LEVEL, strategy = DEFAULT_STRATEGY)
       @mem_level = mem_level
       @strategy = strategy
-      @h = __zstream_open(deflating, level, window_bits, mem_level, strategy)
+      begin
+        @h = __zstream_open(deflating, level, window_bits, mem_level, strategy)
+      rescue ArgumentError
+        raise Zlib::StreamError, "stream error"      # deflateInit2 / inflateInit2 refused the parameters (Z_STREAM_ERROR)
+      end
       @out = +"".b
       @closed = false
     end
@@ -238,6 +245,7 @@ module Zlib
 
   class Inflate < ZStream
     def self.inflate(str, &blk)
+      raise TypeError, "no implicit conversion of nil into String" if str.nil?   # StringValue(src); the instance #inflate(nil) is #finish
       raise Zlib::BufError, "buffer error" if str.nil? || str.empty?
       z = new
       begin
@@ -427,7 +435,7 @@ module Zlib
       args.flatten.each { |a| s = a.to_s; write(s); write("\n") unless s.end_with?("\n") }
       nil
     end
-    def pos = @size
+    def pos = (raise Zlib::GzipFile::Error, "closed gzip stream" if @closed; @size)
     alias tell pos
     # the compressed data so far reaches the IO (CRuby: Z_SYNC_FLUSH by default)
     def flush(flush = SYNC_FLUSH)
@@ -524,9 +532,15 @@ module Zlib
       @lineno = 0
       @crc = 0
       @z_end = false
-      @external_encoding = opts[:external_encoding]
-      @internal_encoding = opts[:internal_encoding]
-      @encoding = opts[:encoding]
+      ext, int = opts[:external_encoding], opts[:internal_encoding]
+      if (e = opts[:encoding])
+        e, i = e.to_str.split(":", 2) if e.respond_to?(:to_str)
+        ext ||= e
+        int ||= i
+      end
+      @ext_enc = ext && (ext.is_a?(Encoding) ? ext : Encoding.find(ext))
+      @int_enc = int && (int.is_a?(Encoding) ? int : Encoding.find(int))
+      @int_enc = nil if @int_enc == (@ext_enc || Encoding.default_external)   # no conversion to itself
       __read_header
       @inflater = Zlib::Inflate.new(-MAX_WBITS)
     end
@@ -542,7 +556,7 @@ module Zlib
         __at_end if @pos >= @data.bytesize
         s = @data.byteslice(@pos..) || +"".b
         @pos = @data.bytesize
-        s = s.dup.force_encoding(__enc)
+        s = __newstr(s)
       else
         raise ArgumentError, "negative length #{len} given" if len < 0
         return outbuf ? outbuf.replace(+"".b) : +"".b if len == 0
@@ -560,44 +574,117 @@ module Zlib
       read(len, outbuf)
     end
 
-    def gets(sep = $/, limit = nil)
-      __check
-      if sep.nil? || sep == "" then __fill_all                    # the rest / paragraph mode
-      else
-        s = sep.b
-        __fill_step until @z_end || @data.index(s, @pos) || (limit && @data.bytesize - @pos >= limit + 4)
+    # gzreader_gets's rb_scan_args("11") + NUM2LEN: a lone argument that is no String is the limit
+    private def __gets_args(args)
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)" if args.size > 2
+      return [$/, nil] if args.empty?
+      rs, lim = args
+      if !lim.nil?
+        rs = __to_str(rs) unless rs.nil?
+      elsif !rs.nil?
+        if (tmp = __check_str(rs)).nil?
+          lim = rs
+          rs = $/
+        else
+          rs = tmp
+        end
       end
-      if sep == ""                      # paragraph mode: skip blank lines, stop at "\n\n"
-        @pos += 1 while @pos < @data.bytesize && @data.getbyte(@pos) == 10
-        (__at_end; return nil) if @pos >= @data.bytesize
-        rest = @data.byteslice(@pos..)
-        i = rest.index("\n\n".b)
-        line = i ? rest.byteslice(0, i + 2) : rest
-        @pos += line.bytesize
-        # the run of newlines after the paragraph is consumed but not returned
-        @pos += 1 while @pos < @data.bytesize && @data.getbyte(@pos) == 10
-        @lineno += 1
-        return ($_ = line.dup.force_encoding(__enc))
-      end
-      (__at_end; return nil) if @pos >= @data.bytesize
-      rest = @data.byteslice(@pos..)
-      i = sep ? rest.index(sep) : nil
-      line = i ? rest[0, i + sep.length] : rest
-      line = line[0, limit] if limit && line.length > limit
-      @pos += line.bytesize
-      @lineno += 1
-      $_ = line.dup.force_encoding(__enc)
+      [rs, lim.nil? ? nil : __to_len(lim)]
+    end
+    private def __check_str(v) = v.is_a?(String) ? v : (v.respond_to?(:to_str) ? v.to_str : nil)
+    private def __to_str(v)
+      r = __check_str(v)
+      raise TypeError, "no implicit conversion of #{__tname(v)} into String" if r.nil?
+      r
+    end
+    private def __to_len(v)
+      return v if v.is_a?(Integer)
+      return v.to_int if v.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{__tname(v)} into Integer"
+    end
+    private def __tname(v) = v.nil? ? "nil" : (v == true ? "true" : (v == false ? "false" : v.class))
+    # each_line / readlines refuse a zero limit (gzreader_check_limit)
+    private def __check_limit(args, name)
+      return if args.empty?
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)" if args.size > 2
+      rs, lim = args
+      lim = rs if lim.nil? && !rs.nil? && __check_str(rs).nil?
+      raise ArgumentError, "invalid limit: 0 for #{name}" if !lim.nil? && __to_len(lim) == 0
     end
 
-    def readline(sep = $/) = (gets(sep) or raise EOFError, "end of file reached")
-    def each(sep = $/, &blk)
-      return to_enum(:each, sep) unless blk
-      while (l = gets(sep)); blk.call(l); end
+    def gets(*args)
+      line = __gets(args)
+      $_ = line if line
+      line
+    end
+
+    private def __gets(args)
+      __check
+      sep, limit = __gets_args(args)
+      limit = nil if limit && limit < 0
+      return +"".b if limit == 0
+      if sep.nil?
+        if limit.nil?
+          __fill_all
+        else
+          __fill_upto(@pos + limit + 8)
+        end
+        avail = @data.bytesize - @pos
+        (__at_end; return nil) if avail <= 0
+        n = limit.nil? || avail <= limit ? avail : __char_end(limit)
+        return __take(n, false)
+      end
+      para = sep.empty?                                  # paragraph mode: skip blank lines, stop at "\n\n"
+      sb = para ? "\n\n".b : sep.b
+      if para
+        __fill_all
+        @pos += 1 while @pos < @data.bytesize && @data.getbyte(@pos) == 10
+      else
+        __fill_step until @z_end || @data.index(sb, @pos) || (limit && @data.bytesize - @pos >= limit + 8)
+      end
+      avail = @data.bytesize - @pos
+      (__at_end; return nil) if avail <= 0
+      i = @data.index(sb, @pos)
+      if i && (limit.nil? || i - @pos + sb.bytesize <= limit)
+        n = i - @pos + sb.bytesize
+      elsif limit.nil? || avail <= limit
+        n = avail
+      else
+        n = __char_end(limit)                            # cut at the limit, then on to the end of that character
+      end
+      __take(n, para)
+    end
+
+    # n bytes from @pos extended to the end of the character the last of them is in
+    private def __char_end(n)
+      acc = 0
+      @data.byteslice(@pos, n + 8).force_encoding(__enc).each_char { |ch| acc += ch.bytesize; break if acc >= n }
+      acc < n ? n : acc
+    end
+    private def __take(n, para)
+      b = @data.byteslice(@pos, n)
+      @pos += n
+      @lineno += 1
+      @pos += 1 while para && @pos < @data.bytesize && @data.getbyte(@pos) == 10   # the run of newlines after the paragraph
+      __newstr(b)
+    end
+    private def __newstr(b) = @int_enc ? b.dup.force_encoding(external_encoding).encode(@int_enc) : b.dup.force_encoding(__enc)
+
+    def readline(*args) = (gets(*args) or raise EOFError, "end of file reached")
+    def each(*args, &blk)
+      return to_enum(:each, *args) unless blk
+      __check_limit(args, "each_line")
+      while (l = __gets(args)); blk.call(l); end
       self
     end
     alias each_line each
-    def readlines(sep = $/) = (a = []; each(sep) { |l| a << l }; a)
-    def lines(sep = $/) = readlines(sep)
+    def readlines(*args)
+      __check_limit(args, "readlines")
+      a = []
+      while (l = __gets(args)); a << l; end
+      a
+    end
+    def lines(*args) = readlines(*args)
 
     def getc
       __check
@@ -651,7 +738,7 @@ module Zlib
       0
     end
     def unused = (@z_end && @pos >= @data.bytesize ? (__at_end; @unused) : nil)   # what follows this member, once it is read through
-    def external_encoding = @encoding || @external_encoding || Encoding.default_external
+    def external_encoding = @ext_enc || Encoding.default_external
 
     def close
       return nil if @closed
@@ -668,7 +755,7 @@ module Zlib
       @io
     end
 
-    private def __enc = @encoding || @external_encoding || Encoding.default_external
+    private def __enc = @int_enc || @ext_enc || Encoding.default_external
     private def __check
       raise Zlib::GzipFile::Error, "closed gzip stream" if @closed
     end
@@ -783,7 +870,7 @@ module Zlib
     s = str.b
     raise GzipFile::Error, "unexpected end of string" if s.bytesize < 10   # CRuby zlib_gunzip checks the sizes of the String itself
     r = GzipReader.new(StringIO.new(s))
-    out = r.read
+    out = r.read.force_encoding(Encoding::BINARY)                            # zlib_gunzip returns raw bytes (GzipReader#read would tag the external encoding)
     fe = r.instance_variable_get(:@footer_err)                             # the trailer: a short one ends the String, a wrong one is its own error
     raise GzipFile::Error, "unexpected end of string" if fe && fe[0] == GzipFile::NoFooter
     raise(*fe) if fe
