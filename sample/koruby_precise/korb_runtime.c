@@ -24296,6 +24296,12 @@ void korb_warn_caller(CTX *c, korb_value *slots, const korb_value *link, const c
     const char *const file = link != NULL && korb_caller_pos(c, link, &fs, &ln) ? korb_sym_name(c->vm, fs) : NULL;
     korb_warn_at(c, slots, file, ln, "%s", body);
 }
+RESULT korb_warn_caller_text_r(CTX *c, korb_value *slots, const korb_value *link, const char *body) {
+    if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL) return RESULT_OK(KORB_NIL);
+    uint32_t fs = 0, ln = 0;
+    const char *const file = link != NULL && korb_caller_pos(c, link, &fs, &ln) ? korb_sym_name(c->vm, fs) : NULL;
+    return korb_warn_at_r(c, slots, file, ln, body);
+}
 /* korb_warn_caller with Warning.warn's result: a raise there is the C method's (CRuby's rb_warn) */
 RESULT korb_warn_caller_r(CTX *c, korb_value *slots, const korb_value *link, const char *fmt, ...) {
     if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL) return RESULT_OK(KORB_NIL);

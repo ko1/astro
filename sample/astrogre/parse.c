@@ -6,6 +6,7 @@
  * heavy.
  */
 
+#include <stdarg.h>
 #include <ctype.h>
 #include <strings.h>
 #include "parse.h"
@@ -80,7 +81,7 @@ typedef struct ire_node {
         struct { struct ire_node **xs; size_t n; size_t cap; } cat;
         struct { struct ire_node *body; int32_t min; int32_t max; bool greedy; } rep;
         struct { int idx; struct ire_node *body; } group;
-        struct { struct ire_node *body; } nc;
+        struct { struct ire_node *body; bool opt; } nc;   /* opt: `(?i:..)`, its own node in Onigmo (no nested-repeat warning) */
         struct { int idx; bool lv0; int lvl; } backref;   /* lv0: `\k<name±N>`, the capture N \g recursion levels from this one */
         /* `.` captures /m where it appears: `(?m)` only applies from that
          * point on, and `(?m:…)` only inside the group. */
@@ -1444,7 +1445,7 @@ static ire_node_t *parse_atom(re_parser_t *q) {
         bool lookahead = false, neg_lookahead = false;
         bool lookbehind = false, neg_lookbehind = false;
         bool atomic = false;
-        bool nc = false;
+        bool nc = false, optgrp = false;
         int saved_ci = q->case_insensitive, saved_ml = q->multiline, saved_x = q->extended;
         const int saved_cc = q->cc_mode;
         bool saved_flags = false;
@@ -1572,7 +1573,7 @@ static ire_node_t *parse_atom(re_parser_t *q) {
                 if (q->p >= q->end) { re_error(q, "end pattern in group"); return NULL; }
                 if (q->p < q->end && *q->p == ':') {
                     q->p++;
-                    capture = false; nc = true;
+                    capture = false; nc = true; optgrp = true;
                 } else if (q->p < q->end && *q->p == ')') {
                     q->p++;
                     /* flag-only group: empty match.  Flags persist. */
@@ -1637,6 +1638,7 @@ static ire_node_t *parse_atom(re_parser_t *q) {
         } else if (nc) {
             ire_node_t *g = ire_new(IRE_NCGROUP);
             g->u.nc.body = body;
+            g->u.nc.opt = optgrp;
             return g;
         }
         return body;
@@ -1950,7 +1952,18 @@ static ire_node_t *parse_atom(re_parser_t *q) {
 
 /* Onigmo's warning for a quantifier applied straight to another (`a{0,1}+`,
  * `(?:a*)*`): its "popular" quantifier numbers and reduction table. */
-static char astrogre_warnmsg[256];
+static char astrogre_warnmsg[1024];   /* one message per nested pair, '\n'-separated (Onigmo warns once per pair) */
+static void ire_add_warn(const char *const fmt, ...) __attribute__((format(printf, 1, 2)));
+static void ire_add_warn(const char *const fmt, ...) {
+    size_t n = strlen(astrogre_warnmsg);
+    char one[256];
+    va_list ap; va_start(ap, fmt);
+    const int l = vsnprintf(one, sizeof one, fmt, ap);
+    va_end(ap);
+    if (l < 0 || n + (n ? 1 : 0) + (size_t)l + 1 > sizeof astrogre_warnmsg) return;
+    if (n) astrogre_warnmsg[n++] = '\n';
+    memcpy(astrogre_warnmsg + n, one, (size_t)l + 1);
+}
 static int ire_popular_q(const int32_t mn, const int32_t mx, const bool greedy) {
     if (mn == 0 && mx == 1)  return greedy ? 0 : 3;
     if (mn == 0 && mx == -1) return greedy ? 1 : 4;
@@ -1958,7 +1971,7 @@ static int ire_popular_q(const int32_t mn, const int32_t mx, const bool greedy) 
     return -1;
 }
 static void ire_warn_nested_rep(const ire_node_t *target, const int32_t mn, const int32_t mx, const bool greedy) {
-    while (target && (target->kind == IRE_NCGROUP || (target->kind == IRE_CONCAT && target->u.cat.n == 1)))
+    while (target && ((target->kind == IRE_NCGROUP && !target->u.nc.opt) || (target->kind == IRE_CONCAT && target->u.cat.n == 1)))
         target = target->kind == IRE_NCGROUP ? target->u.nc.body : target->u.cat.xs[0];
     if (!target || target->kind != IRE_REP) return;
     static const char *const qs[] = { "?", "*", "+", "??", "*?", "+?" };
@@ -1969,8 +1982,8 @@ static void ire_warn_nested_rep(const ire_node_t *target, const int32_t mn, cons
     const int t = ire_popular_q(target->u.rep.min, target->u.rep.max, target->u.rep.greedy);
     const int n = ire_popular_q(mn, mx, greedy);
     if (t < 0 || n < 0 || tbl[t][n] == 0) return;
-    if (tbl[t][n] == 1) snprintf(astrogre_warnmsg, sizeof astrogre_warnmsg, "regular expression has redundant nested repeat operator '%s'", qs[t]);
-    else snprintf(astrogre_warnmsg, sizeof astrogre_warnmsg, "nested repeat operator '%s' and '%s' was replaced with '%s' in regular expression", qs[t], qs[n], rs[tbl[t][n]]);
+    if (tbl[t][n] == 1) ire_add_warn("regular expression has redundant nested repeat operator '%s'", qs[t]);
+    else ire_add_warn("nested repeat operator '%s' and '%s' was replaced with '%s' in regular expression", qs[t], qs[n], rs[tbl[t][n]]);
 }
 
 /* Try to consume a quantifier *after* an atom; if found, wrap in IRE_REP. */

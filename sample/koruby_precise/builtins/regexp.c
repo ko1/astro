@@ -517,6 +517,69 @@ static bool korb_re_mb_hex_escapes(const struct korb_vm *const vm, const uint32_
     pw->u8 = out; pw->len = w;
     return true;
 }
+/* UTF-16/32 patterns reach Onigmo's own escape reader, where `\x{H..}` is a code point (the ASCII-compatible
+ * encodings go through rb_reg_preprocess, which rejects it).  The engine sees UTF-8, so rewrite each `\x{H..}`
+ * to the character itself; `\x{` without hex digits and `}` is a literal `x`.  1 ok, 0 error (*why set), -1 no memory. */
+static int korb_re_wide_xbrace(korb_re_wide_buf *const restrict pw, const bool extended, const uint32_t unit, const char **const restrict why)
+{
+    if (memmem(pw->u8, pw->len, "\\x", 2) == NULL && memmem(pw->u8, pw->len, "\\u", 2) == NULL) return 1;
+    const char *const src = pw->u8;
+    const uint32_t n = pw->len;
+    char *const out = malloc((size_t)n + 1);
+    if (out == NULL) return -1;
+    uint32_t w = 0, i = 0, cls = 0;
+    bool ext = extended;
+    while (i < n) {
+        const char ch = src[i];
+        if (ch == '(' && i + 2 < n && src[i + 1] == '?' && src[i + 2] == '#') {   /* (?#...) is skipped unread */
+            while (i < n && src[i] != ')') { if (src[i] == '\\' && i + 1 < n) out[w++] = src[i++]; out[w++] = src[i++]; }
+            continue;
+        }
+        if (ch == '(' && i + 2 < n && src[i + 1] == '?') {                       /* (?x) / (?x:..): extended from here on */
+            for (uint32_t j = i + 2; j < n && (isalpha((unsigned char)src[j]) || src[j] == '-'); j++) {
+                if (src[j] == '-') break;
+                if (src[j] == 'x') { ext = true; break; }
+            }
+        }
+        if (ch == '[') cls++;
+        else if (ch == ']' && cls) cls--;
+        else if (ch == '#' && ext && !cls) {                                      /* a comment to the end of the line */
+            while (i < n && src[i] != '\n') out[w++] = src[i++];
+            continue;
+        }
+        if (ch != '\\' || i + 1 >= n) { out[w++] = src[i++]; continue; }
+        if (src[i + 1] == 'u') { out[w++] = 'u'; i += 2; continue; }   /* no \uHHHH here: a literal u (observed in CRuby) */
+        if (src[i + 1] == 'x' && i + 2 < n && src[i + 2] != '{') {              /* a run of raw bytes \xHH must fill whole code units */
+            uint32_t j = i, nb = 0;
+            while (j + 2 < n && src[j] == '\\' && src[j + 1] == 'x' && isxdigit((unsigned char)src[j + 2])) {
+                j += 3; if (j < n && isxdigit((unsigned char)src[j])) j++;
+                nb++;
+            }
+            if (nb % unit != 0) { free(out); *why = "too short multibyte code string"; return 0; }
+            if (nb > 0) { memcpy(out + w, src + i, j - i); w += j - i; i = j; continue; }   /* the whole run is one unit of work */
+        }
+        if (src[i + 1] != 'x' || i + 2 >= n || src[i + 2] != '{') { out[w++] = src[i++]; out[w++] = src[i++]; continue; }
+        uint32_t j = i + 3, nd = 0;
+        uint64_t v = 0;
+        bool big = false;
+        while (j < n && nd < 8 && isxdigit((unsigned char)src[j])) {
+            v = v * 16 + (uint64_t)(isdigit((unsigned char)src[j]) ? src[j] - '0' : (src[j] | 0x20) - 'a' + 10);
+            j++; nd++;
+        }
+        if (v > 0x7FFFFFFFu) big = true;
+        if (big) { free(out); *why = "too big wide-char value"; return 0; }
+        if (j < n && isxdigit((unsigned char)src[j])) { free(out); *why = "too long wide-char value"; return 0; }
+        if (nd > 0 && j < n && src[j] == '}') {
+            if (v > 0x10FFFFu || (v >= 0xD800u && v <= 0xDFFFu)) { free(out); *why = "invalid code point value"; return 0; }
+            if (v < 0x80) w += (uint32_t)sprintf(out + w, "\\x%02X", (unsigned)v);
+            else w += korb_re_u8_put(out + w, (uint32_t)v);
+            i = j + 1;
+        } else { out[w++] = 'x'; i += 2; }                                         /* a literal x; the `{` is read next */
+    }
+    free(pw->u8);
+    pw->u8 = out; pw->len = w;
+    return 1;
+}
 /* The code unit (2/4) when `re` is a UTF-16/32 pattern and `senc` is its own
  * encoding; 1 for an ASCII-compatible multi-byte `senc` with a pattern in it or
  * ASCII-only; else 0. */
@@ -592,6 +655,10 @@ korb_re_exec_wide(struct korb_vm *const vm, const korb_re_exec_fn_t fn, const ko
     } else if (!(unit == 1 ? korb_re_mb_decode(vm, senc, (const unsigned char *)korb_str_ptr(pat), pat->len, false, &pw)
                            : korb_re_wide_decode((const unsigned char *)korb_str_ptr(pat), pat->len, unit, be, false, &pw))) return -4;
     if (unit == 1 && !korb_re_mb_hex_escapes(vm, senc, &pw)) { free(pw.u8); return -4; }
+    if (unit != 1) {
+        const char *xwhy = NULL;
+        if (korb_re_wide_xbrace(&pw, (VAL2RE(re)->flags & 8u) != 0, unit, &xwhy) != 1) { free(pw.u8); return -4; }
+    }
     const korb_re_wide_buf *const sw = korb_re_wide_subject(vm, sb, slen, senc, unit, be);
     if (sw == NULL) { free(pw.u8); return -3; }
     uint32_t lo = 0, hi = sw->len;                       /* first UTF-8 offset whose character starts at/after startb */
@@ -1716,6 +1783,25 @@ static bool korb_re_has_u80(const char *const p, const uint32_t n)
 }
 /* "<why>: /<pattern>/" (rb_reg_desc), the pattern quoted as #inspect does */
 static RESULT korb_re_raise_desc(CTX *c, korb_value *slots, const char *const why, const korb_value pat) {
+    bool wbe = false;
+    if (UNLIKELY(korb_re_enc_unit(c->vm, KORB_STR_ENC(pat), &wbe) != 0)) {   /* UTF-16/32: Onigmo copies the raw bytes (NULs and all) */
+        const KorbString *const wp = VAL2STR(pat);
+        const size_t wl = strlen(why), tl = wl + 3 + wp->len + 1;
+        char *const wb = malloc(tl);
+        if (wb == NULL) abort();
+        memcpy(wb, why, wl); memcpy(wb + wl, ": /", 3); memcpy(wb + wl + 3, korb_str_ptr(wp), wp->len); wb[tl - 1] = '/';
+        const uint32_t wenc = KORB_STR_ENC(pat);
+        const RESULT wr = korb_raise(c, slots, KORB_E_REGEXP, 0, "%s", why);
+        if (wr.state == KORB_NORMAL || !KORB_EXC_P(wr.value)) { free(wb); return wr; }
+        slots[0] = wr.value;                                 /* rooted across the string alloc */
+        const RESULT sr = korb_str_new(c, slots + 1, wb, (uint32_t)tl);
+        free(wb);
+        if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+        KORB_STR_ENC_SET(sr.value, wenc);
+        KorbException *const we = VAL2EXC(slots[0]);
+        ARO_STORE(c, we, &we->msg, sr.value);
+        return RESULT_RAISE_(slots[0]);
+    }
     char *buf = NULL; size_t z = 0; FILE *const ms = open_memstream(&buf, &z);
     const KorbString *const ps = VAL2STR(pat);
     fprintf(ms, "%s: /", why);
@@ -2869,7 +2955,7 @@ static RESULT korb_m_re_escape(CTX *c, korb_value *slots, korb_ref self, korb_sl
 /* Regexp.new of a UTF-16/32 source: it is matched as UTF-8, so validate that
  * form.  1 ok, 0 engine rejects, -1 malformed, 2 not UTF-16/32 (caller validates). */
 static __attribute__((noinline)) int korb_re_valid_wide(const struct korb_vm *const vm, const korb_re_valid_fn_t vf,
-                                                        const korb_value src, const uint32_t flags) {
+                                                        const korb_value src, const uint32_t flags, const char **const restrict why) {
     bool be = false;
     const uint32_t enc = KORB_STR_ENC(src);
     const uint32_t unit = korb_re_enc_unit(vm, enc, &be);
@@ -2888,6 +2974,8 @@ static __attribute__((noinline)) int korb_re_valid_wide(const struct korb_vm *co
         return ok ? 1 : 0;
     }
     if (!korb_re_wide_decode((const unsigned char *)korb_str_ptr(ps), ps->len, unit, be, false, &pw)) return -1;
+    const int xr = korb_re_wide_xbrace(&pw, (flags & 8u) != 0, unit, why);   /* -2: *why is the error (Onigmo's wording) */
+    if (xr != 1) { free(pw.u8); return xr == 0 ? -2 : -1; }
     const bool ok = vf(pw.u8, pw.len, flags);
     free(pw.u8);
     return ok ? 1 : 0;
@@ -2918,8 +3006,10 @@ RESULT korb_re_validate_pub(CTX *c, korb_value *slots, korb_value src, uint32_t 
     const korb_re_valid_fn_t vf = (korb_re_valid_fn_t)c->vm->re_valid_fn;
     if (!vf || !KORB_STRING_P(src)) return RESULT_OK(KORB_NIL);
     const KorbString *const ps = VAL2STR(src);
-    const int wv = UNLIKELY(KORB_STR_ENC(src) >= KORB_ENC_OTHER_MIN) ? korb_re_valid_wide(c->vm, vf, src, flags) : 2;
+    const char *xwhy = NULL;
+    const int wv = UNLIKELY(KORB_STR_ENC(src) >= KORB_ENC_OTHER_MIN) ? korb_re_valid_wide(c->vm, vf, src, flags, &xwhy) : 2;
     const unsigned vflags = korb_re_vflags(c->vm, src, flags);
+    if (UNLIKELY(wv == -2)) return korb_re_raise_desc(c, slots, xwhy, src);
     if (UNLIKELY(wv < 0)) return korb_raise(c, slots, KORB_E_REGEXP, 0, "invalid multibyte character");
     if (wv == 0 || (wv == 2 && !vf(korb_str_ptr(ps), ps->len, vflags))) {
         const char *const m = korb_re_error(c->vm);
@@ -2942,6 +3032,55 @@ static RESULT korb_re_timeout_float(CTX *c, korb_value *slots, const korb_value 
     }
     const double nd = korb_timeout_norm(korb_float_val(fr.value));
     return nd == 0.0 ? RESULT_OK(KORB_NIL) : korb_float_new(c, slots + 1, nd);
+}
+/* Onigmo's onig_vsnprintf_with_pattern: "<msg>: /<pat>/", the pattern only when 4 bytes per byte fit in WARN_BUFSIZE 256 */
+static size_t korb_re_warn_text(char *const restrict out, const size_t cap, const char *const restrict msg,
+                                const char *const restrict pat, const uint32_t len, const bool wide)
+{
+    size_t n = (size_t)snprintf(out, cap, "%s", msg);
+    if (n >= cap) return cap - 1;
+    if (n + (size_t)len * 4 + 4 >= 256 || n + (size_t)len * 4 + 8 >= cap) return n;
+    char *s = out + n;
+    s += sprintf(s, ": /");
+    for (uint32_t i = 0; i < len;) {
+        const unsigned char ch = (unsigned char)pat[i];
+        if (wide) { s += sprintf(s, "\\x%02x", ch); i++; }
+        else if (ch >= 0xC2 && ch < 0xF8) {
+            uint32_t l = ch < 0xE0 ? 2 : ch < 0xF0 ? 3 : 4;
+            if (i + l > len) l = len - i;
+            memcpy(s, pat + i, l); s += l; i += l;
+        }
+        else if (ch == '\\') { *s++ = '\\'; i++; if (i < len) *s++ = pat[i++]; }
+        else if (ch == '/') { *s++ = '\\'; *s++ = '/'; i++; }
+        else if ((ch < 0x20 && !(ch >= 9 && ch <= 13)) || ch >= 0x7F) { s += sprintf(s, "\\x%02x", ch); i++; }
+        else { *s++ = (char)ch; i++; }
+    }
+    *s++ = '/'; *s = 0;
+    return (size_t)(s - out);
+}
+/* The compile warnings (one per line of `w`) of the pattern korb_m_re_new just validated, as rb_warn calls at the caller */
+static RESULT korb_re_emit_warnings(CTX *c, korb_value *slots, const korb_value *link, const korb_value src)
+{
+    const char *const w0 = korb_re_literal_warning(c);
+    if (LIKELY(w0 == NULL)) return RESULT_OK(KORB_NIL);
+    char *const wcopy = strdup(w0);                         /* the engine's buffer is clobbered by the warn hook's own regexps */
+    if (wcopy == NULL) return RESULT_OK(KORB_NIL);
+    const KorbString *const ps = VAL2STR(src);
+    char *const pcopy = malloc(ps->len ? ps->len : 1);
+    if (pcopy == NULL) { free(wcopy); return RESULT_OK(KORB_NIL); }
+    memcpy(pcopy, korb_str_ptr(ps), ps->len);
+    bool be = false;
+    const bool wide = korb_re_enc_unit(c->vm, KORB_STR_ENC(src), &be) != 0;
+    const uint32_t plen = ps->len;
+    RESULT r = RESULT_OK(KORB_NIL);
+    char *save = NULL;
+    for (const char *m = strtok_r(wcopy, "\n", &save); m != NULL && r.state == KORB_NORMAL; m = strtok_r(NULL, "\n", &save)) {
+        char buf[600];
+        korb_re_warn_text(buf, sizeof buf, m, pcopy, plen, wide);
+        r = korb_warn_caller_text_r(c, slots, link, buf);
+    }
+    free(wcopy); free(pcopy);
+    return r;
 }
 static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return korb_raise_argc(c, slots, 0, 1, 2);
@@ -3063,14 +3202,17 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
     korb_re_valid_fn_t vf = vf0;
     if (vf) {
         const KorbString *ps = VAL2STR(slots[0]);
-        const int wv = UNLIKELY(KORB_STR_ENC(slots[0]) >= KORB_ENC_OTHER_MIN) ? korb_re_valid_wide(c->vm, vf, slots[0], flags) : 2;
+        const char *xwhy = NULL;
+        const int wv = UNLIKELY(KORB_STR_ENC(slots[0]) >= KORB_ENC_OTHER_MIN) ? korb_re_valid_wide(c->vm, vf, slots[0], flags, &xwhy) : 2;
         const unsigned vflags = korb_re_vflags(c->vm, slots[0], flags);   /* see korb_re_pat_bytewise_p */
+        if (UNLIKELY(wv == -2)) return korb_re_raise_desc(c, slots, xwhy, slots[0]);
         if (UNLIKELY(wv < 0)) return korb_raise(c, slots, KORB_E_REGEXP, 0, "invalid multibyte character");
         if (wv == 0 || (wv == 2 && !vf(korb_str_ptr(ps), ps->len, vflags))) {
             /* the engine's own reason, quoted like CRuby ("<why>: /<pattern>/") */
             const char *const m = korb_re_error(c->vm);
             return korb_re_raise_desc(c, slots, m ? m : "invalid regular expression", slots[0]);
         }
+        if (wv == 2 && !from_regexp) CHECK(korb_re_emit_warnings(c, slots + 1, a.p + KORB_FLINK_OFF, slots[0]));
     }
     slots[1] = KORB_NIL;                                  /* the timeout as a Float (CRuby's NUM2DBL), rooted across the alloc */
     if (timeout_ti >= 0) {

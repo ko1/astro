@@ -132,7 +132,7 @@ astrogre_pattern *astrogre_parse(const char *pat, size_t pat_len, uint32_t flags
  * not print: the caller decides (are prints it; koruby raises RegexpError). */
 const char *astrogre_last_error(void);
 /* Onigmo's compile-time warning for the last astrogre_parse (NULL if none),
- * without the trailing ": /pattern/". */
+ * without the trailing ": /pattern/"; several (one per nested pair) are separated by newlines. */
 const char *astrogre_last_warning(void);
 
 /* Hash of the compiled pattern AST root — same value `astro_cs_load`
