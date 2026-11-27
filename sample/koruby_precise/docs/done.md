@@ -3,6 +3,11 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-28: zlib の GzipReader / GzipWriter / checksum の差（kf-4、lib/ruby/zlib.rb は Ruby 実装）
+
+- 照合先は CRuby master（zlib 3.2.4）。zlib_gzip_1122d 121 → 1、zlib_stream_1122d 47 → 2、zlib_checksum_1122d 29 → 1（見込み 197、実測 193 戻り）。原因ごと: (1) writer の `mtime` は未設定なら Time.at(0)、`mtime = nil` は TypeError、orig_name / comment は NUL で切る（切らないと NUL 入りのヘッダを書いて読み戻せなかった。これが zlib_gzip の 121 行の本体）、level は未指定で -1、strategy を deflate に渡す、`sync = true` は write ごとに SYNC_FLUSH。(2) reader: FHCRC の誤った分岐を消し、flag 0x02 / 0x20 / 0xc0 を multi-part / encrypted / unknown flags（char の符号拡張で 0xffffff80）のエラーに、"not in gzip format" の例外に `input`（inspect にも出る）、`each_line(sep, limit)` の enumerator は引数を落とす（CRuby の RETURN_ENUMERATOR(0, 0)）、`external_encoding` は internal があればそれ。(3) `crc32(nil, seed)` は seed を無視、`crc32(io)` / `adler32(io)` は IO のみ 8192 byte ずつ（StringIO は TypeError）、`Zlib.gzip(1)` / `deflate(1)` / `deflate("x", "y")` の TypeError、`Zlib.deflate` / `Zlib.inflate` がブロックを落としていた、OS_* 定数と OS_UNKNOWN、VERSION 3.2.4、ZLIB_VERSION は BINARY で非 frozen。(4) 閉じた Deflate / Inflate の total_in / total_out / data_type / adler / finished? / avail_out= は Zlib::Error "stream is not ready"、`Inflate#inflate(str, buffer:)` は keyword（Hash を positional に受けていた）で buffer の encoding を保つ、`Inflate#add_dictionary`（NeedDict で adler32 から辞書を引く）、`Deflate#params` の不正 level は StreamError、`ZStream.new` / `GzipFile.new` は "allocator undefined"。(5) prelude の Enumerable#minmax_by（Array / Hash 以外）がブロックを要素ごとに 1 回だけ呼ぶ。
+- 手のテスト `t/hand/kf4_zlib_minmax_1128.rb`（素と STRESS 7+PURGE で CRuby と一致）。残りは todo「zlib の残り」。Hash#map などの lambda の件は直さず、規則の表だけ trials/2026-11-28-koruby-hash-lambda-arity/ に残した（todo）。
+
 ## 2026-11-28: 長い本体で「単位に割る処理」が C のスタックを使い切る（gate188）
 
 - 5 万文のメソッド・10 万文のブロックで SEGV していた（CRuby・saruby は通る。saruby の lead の「連鎖はスタックが伸びないか」という問いから）。落ちていたのはパースの後処理: 大きい本体をコンパイルの単位に割る korb_split_body（node.c）が、右に入れ子の node_seq を文 1 つにつき 1 段再帰し、約 3.5 万段で 8 MB が尽きる。大きさを数える korb_split_count も同じ鎖を再帰でたどっていた。

@@ -433,7 +433,24 @@ module Enumerable
     [mn, mx]
   end
   private def __mm_cmp(a, b, blk); c = blk ? blk.call(a, b) : (a <=> b); ::Kernel.__cmperr(a, b) if c.nil?; c; end
-  def minmax_by(&blk); return __to_enum_sized(:minmax_by) unless blk; return [min_by(&blk), max_by(&blk)] if __fb_spread?(blk); [min_by { |x| yield(x) }, max_by { |x| yield(x) }]; end
+  def minmax_by(&blk)
+    return __to_enum_sized(:minmax_by) unless blk
+    sp = __fb_spread?(blk)
+    mn = mx = mnk = mxk = nil; f = true
+    each { |*w|
+      x = w.size <= 1 ? w[0] : w
+      k = sp ? __fbc(blk, w) : yield(x)                  # the block runs once per element
+      if f
+        mn = mx = x; mnk = mxk = k; f = false
+      else
+        c = (k <=> mnk); ::Kernel.__cmperr(k, mnk) if c.nil?
+        (mn = x; mnk = k) if c < 0
+        c = (k <=> mxk); ::Kernel.__cmperr(k, mxk) if c.nil?
+        (mx = x; mxk = k) if c > 0
+      end
+    }
+    [mn, mx]
+  end
   def find_index(*v, &blk); raise ArgumentError, "wrong number of arguments (given #{v.size}, expected 1)" if v.size > 1; return __to_enum_sized(:find_index) if !blk && v.empty?; i = 0; if blk && v.empty?; idx = nil; each { |*ar| if blk.call(*ar); idx = i; break; end; i += 1 }; return idx; else; warn("given block not used", uplevel: 1) if blk; t = v[0]; __each_el { |x| return i if x == t; i += 1 }; end; nil; end
   def each_slice(n, &blk); n = __as_int(n); raise ArgumentError, "invalid slice size" unless n > 0; unless blk; this = self; sz = (respond_to?(:size) && (z = size)) ? (z + n - 1) / n : nil; return Enumerator.new(sz) { |y| this.each_slice(n) { |s| y << s } }; end; s = []; __each_el { |x| s << x; if s.size == n; yield s; s = []; end }; yield s unless s.empty?; self; end
   def each_cons(n, &blk); n = __as_int(n); raise ArgumentError, "invalid size" unless n > 0; unless blk; this = self; sz = (respond_to?(:size) && (z = size)) ? (z >= n ? z - n + 1 : 0) : nil; return Enumerator.new(sz) { |y| this.each_cons(n) { |c| y << c } }; end; buf = []; __each_el { |x| buf << x; if buf.size == n; yield buf.dup; buf.shift; end }; self; end
