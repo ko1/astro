@@ -459,6 +459,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
         if (explicit_idx == -2) { err = true; errmsg = "malformed format string - %$"; break; }   /* `%0$s`: indexes are 1-based */
         #define FMT_NOTE_NUMBERED() do { if (explicit_idx >= 0 && !saw_unnumbered && !saw_named) saw_numbered = true; } while (0)
         FMT_NOTE_NUMBERED();                               /* a `*` / <name> later in this directive sees it (CRuby's posarg) */
+        if (explicit_idx >= 0 && (uint32_t)explicit_idx >= argn && !saw_unnumbered && !saw_named) { err = true; errmsg = "too few arguments"; break; }   /* CRuby's GETNTHARG runs at the `N$` */
         if (explicit_idx >= 0 && i < flen && fmt[i] == '{' &&
             (errmsg = korb_fmt_name_mix(mixmsg, sizeof mixmsg, fmt, flen, i, saw_unnumbered, saw_numbered, ai))) { err = true; break; }
         while (i < flen && fmt[i] != '\0' && strchr("-+ 0#", fmt[i])) { if (si < 70) spec[si++] = fmt[i]; i++; }   /* strchr matches the terminator */
@@ -471,9 +472,11 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
         }
         if (explicit_idx == -2) { err = true; errmsg = "malformed format string - %$"; break; }
         FMT_NOTE_NUMBERED();
+        if (explicit_idx >= 0 && (uint32_t)explicit_idx >= argn && !saw_unnumbered && !saw_named) { err = true; errmsg = "too few arguments"; break; }   /* CRuby's GETNTHARG runs at the `N$` */
         TRY_NAMED(); if (err) break;                       /* %flags<name>… */
         if (i < flen && fmt[i] == '*') {                   /* dynamic width: `*` (next arg) or `*N$` (positional) */
             i++;
+            if (i >= flen) { err = true; errmsg = "malformed format string - %*[0-9]"; break; }   /* CRuby's GETNUM runs before the argument is fetched */
             korb_value wv; bool wmiss = false;                 /* wmiss: no argument was there for the width (not a nil one) */
             { int wnum = 0; long long wl = 0; bool wany = false; const uint32_t sv = i;
               while (i < flen && isdigit((unsigned char)fmt[i])) { if (wl <= 2147483647LL) wl = wl * 10 + (fmt[i]-'0'); wany = true; i++; }

@@ -977,6 +977,67 @@ static RESULT korb_round_kw_unknown(CTX *c, korb_value *slots, const korb_value 
     if (bad) return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", bad > 1 ? "s" : "", msg);
     return RESULT_OK(KORB_NIL);
 }
+/* "invalid rounding mode: xxx" (CRuby's PRIsVALUE: a String/Symbol without the quotes, anything else as its to_s) */
+static RESULT korb_raise_bad_rounding(CTX *c, korb_value *slots, korb_value bad) {
+    if (KORB_STRING_P(bad) && !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(bad))) {   /* rb_must_asciicompat */
+        char m[96]; snprintf(m, sizeof m, "ASCII incompatible encoding: %s", korb_enc_name_of(c->vm, KORB_STR_ENC(bad)));
+        return korb_raise_enc_compat_msg(c, slots, m);
+    }
+    if (!SYMBOL_P(bad) && !KORB_STRING_P(bad)) {
+        slots[0] = bad;                                    /* root */
+        const RESULT sr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
+        if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+        if (!KORB_STRING_P(sr.value)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid rounding mode: %s", korb_coerce_name(c, bad));   /* to_s gave a non-String */
+        bad = sr.value;
+    }
+    char *buf = NULL; size_t sz = 0;
+    FILE *const ms = open_memstream(&buf, &sz);
+    if (!ms) { fprintf(stderr, "koruby_precise: open_memstream failed\n"); abort(); }
+    if (SYMBOL_P(bad)) bad = UNWRAP(korb_str_new(c, slots, korb_sym_name(c->vm, SYM2ID(bad)), (uint32_t)strlen(korb_sym_name(c->vm, SYM2ID(bad)))));
+    const bool is_str = KORB_STRING_P(bad);           /* before the print (a may-GC call to the analysis) */
+    korb_fprint_inspect(c, ms, bad);
+    fclose(ms);
+    const bool q = is_str && sz >= 2 && buf[0] == '"' && buf[sz - 1] == '"';
+    const RESULT r = korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid rounding mode: %.*s", (int)(q ? sz - 2 : sz), q ? buf + 1 : buf);
+    free(buf);
+    return r;
+}
+/* round's half: value → *half (0 up, 1 even, 2 down). A non-Symbol is read through #to_str (rb_check_string_type). */
+static RESULT korb_round_half_mode(CTX *c, korb_value *slots, const korb_value hv, int *half) {
+    *half = 0;
+    if (hv == KORB_NIL) return RESULT_OK(KORB_NIL);
+    korb_value sv = hv;
+    if (!SYMBOL_P(hv) && !KORB_STRING_P(hv)) {
+        sv = KORB_NIL;
+        const uint32_t mid = korb_intern_lit(c->vm, "to_str", 6);
+        if (AROH_IS_GC_OBJECT(hv) && korb_responds_to(c, hv, mid)) {
+            slots[1] = hv;                                 /* root; slots[0] stays the caller's (a Bignum self) */
+            const RESULT r = korb_send_impl(c, slots + 2, mid, 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            sv = r.value;
+            if (sv != KORB_NIL && !KORB_STRING_P(sv)) {
+                const char *const tn = korb_coerce_name(c, hv);
+                return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)", tn, tn, korb_coerce_name(c, sv));
+            }
+        }
+        if (sv == KORB_NIL) return korb_raise_bad_rounding(c, slots, hv);
+    }
+    if (KORB_STRING_P(sv) && !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(sv))) return korb_raise_bad_rounding(c, slots, sv);
+    const char *nm; size_t len;
+    if (SYMBOL_P(sv)) { nm = korb_sym_name(c->vm, SYM2ID(sv)); len = strlen(nm); }
+    else { nm = korb_str_ptr(VAL2STR(sv)); len = VAL2STR(sv)->len; }
+    if (len == 4 && !strncasecmp(nm, "even", 4)) *half = 1;
+    else if (len == 4 && !strncasecmp(nm, "down", 4)) *half = 2;
+    else if (!(len == 2 && !strncasecmp(nm, "up", 2))) return korb_raise_bad_rounding(c, slots, hv);
+    return RESULT_OK(KORB_NIL);
+}
+/* the `half:` of a trailing keyword Hash (absent → 0) */
+static RESULT korb_round_half_kw(CTX *c, korb_value *slots, const korb_value kw, int *half) {
+    const KorbHash *const h = VAL2HASH(kw);
+    const int32_t idx = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "half", 4)));
+    *half = 0;
+    return idx < 0 ? RESULT_OK(KORB_NIL) : korb_round_half_mode(c, slots, korb_hash_pairs(h)[2 * idx + 1], half);
+}
 /* round([ndigits], half: :up|:even) — ndigits<=0 → Integer, ndigits>0 → Rational. */
 static RESULT korb_m_rat_round(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     uint32_t n = KORB_SLICE_LEN(a);
@@ -984,18 +1045,8 @@ static RESULT korb_m_rat_round(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1)) &&
         (((const AroObjectHeader *)(uintptr_t)KORB_SLICE_GET(a, n - 1))->flags & KORB_FL_KWARGS)) {   /* trailing half: kwarg */
         CHECK(korb_round_kw_unknown(c, slots, KORB_SLICE_GET(a, n - 1)));
-        const KorbHash *h = VAL2HASH(KORB_SLICE_GET(a, n - 1));
-        const int32_t hx = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "half", 4)));
-        if (hx >= 0) {
-            const korb_value hv = korb_hash_pairs(h)[2 * hx + 1];
-            const char *nm = SYMBOL_P(hv) ? korb_sym_name(c->vm, SYM2ID(hv))
-                           : (KORB_STRING_P(hv) ? korb_str_ptr(VAL2STR(hv)) : NULL);
-            if (nm && !strcasecmp(nm, "even")) mode = 4;
-            else if (nm && !strcasecmp(nm, "down")) mode = 5;
-            else if (nm && !strcasecmp(nm, "up")) mode = 3;
-            else if (hv != KORB_NIL) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid rounding mode: %s",
-                                                       nm ? nm : korb_type_name(hv));   /* unknown half: mode */
-        }
+        int half; CHECK(korb_round_half_kw(c, slots, KORB_SLICE_GET(a, n - 1), &half));
+        mode = 3 + half;
         n--;
     }
     if (UNLIKELY(n > 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", n);

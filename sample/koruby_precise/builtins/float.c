@@ -109,66 +109,13 @@ static RESULT korb_flt_toint(CTX *c, korb_value *slots, double d, int kind) {
 }
 /* round/floor/ceil/trunc with an optional digit count.
  * ndig>0 → Float to ndig decimals; ndig<=0 → Integer (rounded to 10^-ndig). */
-/* round()'s `half:` keyword → 0=up (default, ties away from zero), 1=even
- * (banker's), 2=down (ties toward zero).  *npos = positional arg count with any
- * trailing keyword Hash excluded. */
-/* npos = positional count (excl. trailing kwargs Hash).  *bad ← the invalid
- * `half:` value if any (else KORB_NIL), for the caller to raise ArgumentError. */
-static int korb_round_half_v(CTX *c, korb_slice a, uint32_t *npos, korb_value *bad) {
-    *bad = KORB_NIL;
-    const uint32_t n = KORB_SLICE_LEN(a);
-    *npos = n;
-    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1)) &&
-        (((const AroObjectHeader *)(uintptr_t)KORB_SLICE_GET(a, n - 1))->flags & KORB_FL_KWARGS)) {     /* trailing kwargs Hash (a braced one is a digit count) */
-        *npos = n - 1;
-        const KorbHash *h = VAL2HASH(KORB_SLICE_GET(a, n - 1));
-        const int32_t idx = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "half", 4)));
-        if (idx >= 0) {
-            const korb_value hv = korb_hash_pairs(h)[2 * idx + 1];
-            if (KORB_STRING_P(hv) && !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(hv))) { *bad = hv; return 0; }
-            const char *nm = SYMBOL_P(hv) ? korb_sym_name(c->vm, SYM2ID(hv))
-                           : (KORB_STRING_P(hv) ? korb_str_ptr(VAL2STR(hv)) : NULL);
-            if (nm) {
-                if (!strcasecmp(nm, "even")) return 1;
-                if (!strcasecmp(nm, "down")) return 2;
-                if (!strcasecmp(nm, "up"))   return 0;
-                *bad = hv;                                     /* unknown mode name → ArgumentError */
-            } else if (hv != KORB_NIL) *bad = hv;              /* non-Symbol/String → ArgumentError */
-        }
-    }
-    return 0;
-}
-static int korb_round_half(CTX *c, korb_slice a, uint32_t *npos) { korb_value bad; return korb_round_half_v(c, a, npos, &bad); }
-/* "invalid rounding mode: xxx" — CRuby's "% "PRIsVALUE: a String/Symbol shown as its inspect without the quotes ("\\0xxx"),
- * anything else as its inspect ("Object") */
-static RESULT korb_raise_bad_rounding(CTX *c, korb_value *slots, korb_value bad) {
-    if (KORB_STRING_P(bad) && !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(bad))) {   /* rb_must_asciicompat */
-        char m[96]; snprintf(m, sizeof m, "ASCII incompatible encoding: %s", korb_enc_name_of(c->vm, KORB_STR_ENC(bad)));
-        return korb_raise_enc_compat_msg(c, slots, m);
-    }
-    char *buf = NULL; size_t sz = 0;
-    FILE *const ms = open_memstream(&buf, &sz);
-    if (!ms) { fprintf(stderr, "koruby_precise: open_memstream failed\n"); abort(); }
-    if (SYMBOL_P(bad)) bad = UNWRAP(korb_str_new(c, slots, korb_sym_name(c->vm, SYM2ID(bad)), (uint32_t)strlen(korb_sym_name(c->vm, SYM2ID(bad)))));
-    const bool is_str = KORB_STRING_P(bad);           /* before the print (a may-GC call to the analysis) */
-    korb_fprint_inspect(c, ms, bad);
-    fclose(ms);
-    const bool q = is_str && sz >= 2 && buf[0] == '"' && buf[sz - 1] == '"';
-    const RESULT r = korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid rounding mode: %.*s", (int)(q ? sz - 2 : sz), q ? buf + 1 : buf);
-    free(buf);
-    return r;
-}
-#define KORB_ROUND_CHECK_HALF(c, slots, a, npos) do { \
-    korb_value _bad; (void)korb_round_half_v((c), (a), (npos), &_bad); \
-    if (UNLIKELY(_bad != KORB_NIL)) return korb_raise_bad_rounding((c), (slots), _bad); \
-} while (0)
 /* round called with keywords (cold): unknown keys, then the half: mode; an Integer receiver ignores keywords given alone (int_round) */
 static __attribute__((noinline)) RESULT korb_round_kw_args(CTX *c, korb_value *slots, korb_slice a, const bool int_recv, int *half, uint32_t *npos) {
     const uint32_t n = KORB_SLICE_LEN(a);
     if (int_recv && n == 1) { *half = 0; *npos = 0; return RESULT_OK(KORB_NIL); }
     CHECK(korb_round_kw_unknown(c, slots, KORB_SLICE_GET(a, n - 1)));
-    *half = korb_round_half(c, a, npos);
-    KORB_ROUND_CHECK_HALF(c, slots, a, npos);
+    *npos = n - 1;
+    CHECK(korb_round_half_kw(c, slots, KORB_SLICE_GET(a, n - 1), half));
     return RESULT_OK(KORB_NIL);
 }
 /* round takes a `half:` keyword; floor / ceil / truncate take none, so a trailing Hash is a (bad) digit count and a second argument is an error (CRuby) */

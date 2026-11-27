@@ -10012,3 +10012,10 @@ saruby の t/hand（~/ruby/rubyharness）の WHOLE_CRASH 3 件（string / array 
 - zlib（lib/ruby/zlib.rb）: `Zlib.gunzip` は BINARY を返す（UTF-8 になっていて rnd / bin の round trip が == で偽だった）、`Deflate.new` の不正な level / wbits / memlevel は Zlib::StreamError、`Inflate.inflate(nil)` は TypeError、`crc32(s, "b")` は TypeError、GzipWriter#pos は close 後に GzipFile::Error、GzipReader#gets / each_line / readline / readlines は (sep, limit)・to_str / to_int・limit のバイト数（文字境界まで延長）・paragraph + limit・limit 0 の "invalid limit: 0 for each_line"、`external_encoding` は Encoding、`external_encoding:` + `internal_encoding:` / `encoding: "A:B"` で変換する。
 - 確認: 手のテスト unpack_offset_struct_key_1127b.rb・zlib_gunzip_gets_args_1127b.rb は dev で CRuby と全行一致、素・STRESS 64・7 とも一致。t/cov の zlib_misc は 36 → 4 行差（残りは todo）。
 
+
+## 2026-11-27: round の `half:` に #to_str・sprintf の `%N$` の引数不足（gate170）
+
+- round の `half:`（Float / Integer / Bignum / Rational の 4 か所）: Symbol / String 以外は #to_str を呼ぶ（rb_check_string_type）。nil を返す・持たない値は "invalid rounding mode: <to_s>"、String でも nil でもない値は "can't convert X into String (X#to_str gives Y)"、to_str の例外はそのまま。Rational は型名で出していた文言も合わせた。korb_round_half_mode / korb_round_half_kw / korb_raise_bad_rounding を korb_runtime.c に集約（float.c の重複を削除）。名前は長さも見る（"up\0x" は不正）。floor / ceil / truncate は half: を取らない（CRuby も）。slots[0] は Bignum 自身の根なので to_str は slots[1] / slots+2 を使う（最初に slots[0] を使って Bignum の round が壊れ、手のテストで見つけた）。
+- sprintf: `%N$` の N が引数の数を超えたら、その場で too few arguments（CRuby の GETNTHARG）。`%1$*` で `*` の直後が終端なら malformed format string - %*[0-9]（GETNUM が先）。
+- hand test: t/hand/round_half_to_str_1127.rb、sprintf_numbered_star_toofew_1127.rb（素・STRESS 64・7 で CRuby master と一致、stress の差は banner 1 行のみ）。
+- gate170（sp3 前半、STRESS 64 shard 1/4）: build 94 s、root 0 s、test 115 s（NEW 0、25 件は「もう落ちない」）、stress 11 s（NEW 0）、rubyspec NO REGRESSIONS。
