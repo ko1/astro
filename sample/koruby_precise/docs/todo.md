@@ -1440,3 +1440,9 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_branch42_1128.rb:rm9 / rm25（出力 2 行）: `(nil..nil).minmax` が CRuby は RangeError "cannot get the maximum of endless range"、koruby は "cannot get the minimum of beginless range"（どちらを先に検査するか）。`(1.0...1.0).minmax` は CRuby が TypeError（cannot exclude non Integer end value）、koruby は [nil, nil]
 - [P3][S] cov_branch42_1128.rb:rn21（出力 1 行）: `("a"..).min(2)` が CRuby は ["a","b"]、koruby は TypeError "can't iterate from String"（begin が Integer 以外の endless range の min(n)）
 - [P3][S] cov_branch42_1128.rb:es14（出力 1 行）: `x=[1,2,3,4]; x.each_slice(2) { |s| r << s; x.clear }` の r が CRuby は [[1, 2]]、koruby は [[1, 2], [3, 4]]（each_slice が先に全スライスを作るため、ブロック内で self を変えても続く）
+- [P3][S] cov_branch43_1128.rb:cp31（出力 1 行）: UTF-16LE の String を UTF-16LE の String パターンで `scan(".".encode("UTF-16LE"))` すると、CRuby は 1 件（リテラルに一致）、koruby は 3 件（パターンの '.' が正規表現のメタ文字のまま働く）
+- [P3][S] cov_branch43_1128.rb:hx35〜hx37（出力 3 行）: UTF-16LE の Regexp で `Regexp.new('\x41\x00'.encode("UTF-16LE"))` が "A".encode("UTF-16LE") に CRuby は一致、koruby は nil。`'\x{}'` の inspect は CRuby が `/\ x { } /`、koruby は NUL 付きの `/\ x\x00{\x00}\x00/`。`'\x{zz}'` は CRuby が "x{zz}" に一致、koruby は NUL 入りの文字列に一致
+- [P3][S] cov_branch43_1128.rb:lp27（出力 1 行）: `require "a" * 5000` の LoadError の文面が CRuby は 5000 文字全部、koruby は約 4096 文字で切れる
+- [P3][S] cov_branch43_1128.rb:pv9（出力 1 行）: `Class.new { private_class_method :nosuch }` の NameError が CRuby は "undefined method 'nosuch' for class '#<Class:#<Class:0x…>>'"（singleton class の名前）、koruby は "for class 'Object'"
+- [P3][S] cov_branch43_1128.rb:pv20（出力 1 行）: frozen のクラスへ引数なしの `private_class_method` を送ると、CRuby は FrozenError、koruby は何も起きずクラスを返す
+- [P3][S] cov_branch43_1128.rb:pv28（出力 1 行）: `Class.new(Pcm) { public_class_method :c, :b }.singleton_methods(false)` が CRuby は []、koruby は [:b, :c]（継承した private なクラスメソッドを public にしたときの写しを singleton_methods(false) に出す）
