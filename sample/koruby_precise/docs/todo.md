@@ -1172,3 +1172,22 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_branch18_1128.rb:ri28（814 行）: ("a".."c").include?(o)（o.to_str が nil）が CRuby false、koruby TypeError "can't convert Object into String (Object#to_str gives nil)"。
 - [P3][S] cov_branch18_1128.rb:tt6（854 行）: (nil..nil).to_a が CRuby RangeError "cannot convert endless range to an array"、koruby TypeError "can't iterate from NilClass"。
 - [P3][S] cov_branch18_1128.rb:st32（939 行）: Struct.new(o, :a)（o.to_str が nil）の TypeError が CRuby "can't convert Object into String (Object#to_str gives nil)"、koruby "no implicit conversion of Object into String"。
+- [P3][S] cov_branch19_1128.rb:re28（出力 28 行）: (1.5..).each { } の TypeError が CRuby "can't iterate from Float"、koruby は NoMethodError "undefined method 'succ' for an instance of Float"。
+- [P3][S] cov_branch19_1128.rb:st24（130 行）: 1.step(Float::INFINITY, 2) { } は CRuby が Integer のまま [1, 3, 5]（無限の limit は整数ループ）、koruby は Float [1.0, 3.0, 5.0]。
+- [P3][S] cov_branch19_1128.rb:st55（161 行）: 1.step(Complex(3, 0), 1) { } が CRuby NoMethodError "undefined method '>' for an instance of Complex"、koruby ArgumentError "comparison of Integer with Complex failed: coercion was not possible"。
+- [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
+- [P3][S] cov_branch19_1128.rb:ar68（234 行）: Array#[] の添字の to_int が 1.5 を返すと CRuby TypeError "can't convert Object into Integer (Object#to_int gives Float)"、koruby は 1 に切り捨てて通す。
+- [P3][S] cov_branch19_1128.rb:ar88（254 行）: a[(1..4).step(o)]（o は to_int を持つ非数値 step）が CRuby TypeError "no implicit conversion of Enumerator into Integer"（ArithmeticSequence にならない）、koruby は ArithmeticSequence 扱いで RangeError "((1..4).step(4)) out of range"。
+- [P3][S] cov_branch19_1128.rb:ml38（294 行）: [1, 2] * o（o.to_int が 2**70）が CRuby RangeError "bignum too big to convert into 'long'"、koruby ArgumentError "argument too big"。
+- [P3][S] cov_branch19_1128.rb:ml67（322 行）: [1, 2] * Rational(3, 2) が CRuby [1, 2]（Numeric#to_int 経由で 1）、koruby TypeError "no implicit conversion of Rational into Integer"。
+- [P3][S] cov_branch19_1128.rb:ml69/ml70（324-325 行）: "ab" * Float::NAN が CRuby RangeError "float NaN out of range of integer"、koruby FloatDomainError "NaN"。[1] * Float::INFINITY は CRuby RangeError "float Inf out of range of integer"、koruby ArgumentError "negative argument"。
+- [P3][S] cov_branch19_1128.rb:rf21（408 行）: Module#refine のブロックは CRuby では引数を受け取らない（|x| が nil で x.equal?(self) は false）、koruby は refinement を引数に渡す（true）。
+- [P3][S] cov_branch19_1128.rb:rf28（416 行）: import_methods(Comparable) の ArgumentError が CRuby "…Comparable#between?"、koruby "…Comparable#<"（最初に見つかるメソッドの順が違う）。
+- [P3][S] cov_branch19_1128.rb:rf36/rf37（424-425 行）: refinement の inspect が CRuby "#<refinement:String@#<Module:…>>"、koruby "#<Module:…>"（NoMethodError の文言に出る）。Refinement.instance_methods(false) が CRuby [:target]、koruby [:import_methods, :include, :instance_methods, :prepend, :target]。
+- [P3][S] cov_branch19_1128.rb:en26（459 行）: Enumerator.new { |y| y << 1; break :brk } の to_a が CRuby LocalJumpError "break from proc-closure"、koruby は [1] を返す。
+- [P3][S] cov_branch19_1128.rb:en38（471 行）: ジェネレータの中の raise StopIteration を to_a が、CRuby は StopIteration のまま伝える、koruby は [1] で正常終了として握りつぶす。
+- [P3][S] cov_branch19_1128.rb:pm04（506 行）: [].method(:first).parameters が CRuby [[:opt, :n]]（Ruby で書かれた組み込み）、koruby [[:rest]]。
+- [P3][S] cov_branch19_1128.rb:pm37（563 行）: Method#to_proc.parameters(lambda: false) が CRuby は必須引数も :opt、koruby は :req のまま。
+- [P3][S] cov_branch19_1128.rb:ex31/ex36/ex37/ex79（617, 622, 623, 665 行）: Exception.new("a", "b")・e.exception("a", "b")・SystemExit.new(1, 2, 3) が CRuby ArgumentError "wrong number of arguments (given 2, expected 0..1)"、koruby は受け付ける。e.exception(e).equal?(e) が CRuby true、koruby false。
+- [P3][S] cov_branch19_1128.rb:ex81（667 行）: UncaughtThrowError.new(:t, 1, "m %p").message が CRuby "m :t"、koruby "uncaught throw nil"。
+- [P3][S] cov_branch19_1128.rb:exc1（707 行）: SignalException.new("NOPE") の ArgumentError が CRuby "unsupported signal 'SIGNOPE'"、koruby "unsupported name 'NOPE'"。
