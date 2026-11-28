@@ -1301,3 +1301,15 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P2][S] **`v != v` が `==` を呼ばずに false を返す**（lead 11/28 に P3 から上げた: 同一物の近道が `==` の再定義を無視する、意味の違い）。cov_branch28_1128.rb:eq18（出力 286 行）: `v = V28.new; v != v`（V28#== が常に false）は CRuby が true（!= は == の否定を呼ぶ）、koruby は false（同一物の shortcut）
 - [P3][S] cov_branch28_1128.rb:wi36（出力 384 行）: `[3,4].each.with_index.with_index(10) { |(a, i), j| p [a, i, j] }` は CRuby が [3, 4] を返すだけでブロックの出力が出ない（p が出ない）、koruby は [[3,0,10],[4,1,11]] を返す。※CRuby 側が妙なので要確認
 - [P3][S] cov_branch28_1128.rb:gb3（出力 421 行）: `Enumerator.new { |y| y << 1; break 9; y << 2 }.to_a` は CRuby が LocalJumpError "break from proc-closure"、koruby は [1]
+- [P3][S] cov_branch29_1128.rb:bs16・bs18（出力 36・38 行）: bytesplice の引数の数のエラーが CRuby は "expected 2..5"、koruby は "expected 2, 3, or 5"。
+- [P3][S] cov_branch29_1128.rb:bs26・bs27・bs42・ib29・ib30（出力 46・47・62・154・155 行）: bytesplice / Integer#[] の型エラーのメッセージ。CRuby は "wrong argument type String (expected Range)" や "no implicit conversion of String into Integer"（nil も "of nil"）、koruby は "no implicit conversion into Integer"（型名なし）。
+- [P3][S] cov_branch29_1128.rb:bs56（出力 76 行）: UTF-16LE の文字列に UTF-8 の "a" を bytesplice すると CRuby は Encoding::CompatibilityError、koruby は通って "\x61"。
+- [P3][S] cov_branch29_1128.rb:dg37（出力 125 行）: `5.digits(2, 3)` は CRuby が ArgumentError (given 2, expected 0..1)、koruby は [1,0,1]（余計な引数を見ない）。ib63（188 行）の `3[]` も CRuby は ArgumentError (given 0, expected 1..2)、koruby は TypeError。
+- [P3][S] cov_branch29_1128.rb:ib7・ib8・ib13（出力 132・133・138 行）: `5[nil..nil]` 系（beginless かつ endless）は CRuby が ArgumentError "comparison of NilClass with 0 failed"、koruby は "The beginless range ... results in infinity"（ib8 の `0[nil..nil]` は 0 を返す）。
+- [P3][S] cov_branch29_1128.rb:ib37（出力 162 行）: `5[..-Float::INFINITY]` は CRuby が 0、koruby は FloatDomainError。
+- [P3][S] cov_branch29_1128.rb:ib56〜ib59（出力 181〜184 行）: `3[(2**70)..]`・`3[1..(2**70)]`・`3["a".."b"]`・`3[0, 2**70]`。CRuby は 0 / RangeError "shift width too big" / TypeError "String can't be coerced into String" / RangeError "shift width too big"、koruby は 3 / 1 / 3 / RangeError "bignum too big to convert into 'long'"。Bignum や非整数の範囲端を見ていない。
+- [P3][S] cov_branch29_1128.rb:af23（出力 211 行）: `(1..10).step(3).first(-1)` は CRuby が ArgumentError "attempt to take negative size"、koruby は []。
+- [P3][S] cov_branch29_1128.rb:tr10・tr11・in13（出力 245・246・265 行）: to_ary が Array 以外（Integer・nil）を返したときのメッセージ。CRuby は "can't convert Object into Array (Object#to_ary gives Integer)"、koruby は "no implicit conversion of Object into Array"。
+- [P3][S] cov_branch29_1128.rb:su24・su28（出力 339・343 行）: ISO-8859-1 の "\xFF".succ と UTF-16LE の "￿".succ。CRuby は [248,248]・[255,255,255,255]（元のバイトのまま繰り上がりなし）、koruby は [1,0]・[1,0,0,8]。
+- [P2][S] cov_branch29_1128.rb:va2（出力 415 行）: `/(?<a>x)(?<b>y)(z)?/.match("xy").values_at(-3)` は CRuby が全体 "xy"、koruby は nil（名前付きだと無名は捕まえないので組は 3 つ、-3 は 0 番）。負の添字が 1 つずれている。
+- [P3][S] cov_branch29_1128.rb:va43（出力 456 行）: `/(?<é>é)/.match("é").values_at("é".encode("ISO-8859-1"))` は CRuby が IndexError "undefined group name reference: \xE9"、koruby は出力 455 行で終わる（行が足りない＝この行を出さずに終わる。例外の種類か終了の違い、未確認）。
