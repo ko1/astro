@@ -1054,3 +1054,5 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_builtins4_1128.rb:ie_noblk（出力 258 行）: ブロック無しの `instance_exec` の LocalJumpError の文言。CRuby "no block given"、koruby "no block given (yield)"。
 - [P3][S] cov_builtins4_1128.rb:remove_mm（出力 270 行）: 既に undef 済みのメソッドへの `remove_method :x` が koruby は成功して UM を返す。CRuby は NameError "method 'x' not defined in UM"。
 - [P3][S] cov_builtins4_1128.rb:const_remove / const_remove_missing（出力 391・392 行）: 無い定数への `remove_const` の NameError の文言。CRuby "constant PC::Y not defined"、koruby "constant Y not defined"（クラス名の接頭辞が無い）。
+- [P3][S] cov_builtins5_1128.rb:ib13 / ib14 / ib15（出力 50〜52 行）: 両端 nil の範囲 `5[(nil..nil)]`・`(2**70)[(nil..nil)]`・`0[(nil..nil)]` が、CRuby は ArgumentError "comparison of NilClass with 0 failed: unable to compare with zero"（3 件とも）。koruby は 5・2**70 で "The beginless range for Integer#[] results in infinity"、0 では 0 を返す。
+- [P3][S] cov_builtins5_1128.rb:ib27（出力 64 行）: `5["a"]` の TypeError の文言。CRuby "no implicit conversion of String into Integer"、koruby "no implicit conversion into Integer"（型名が無い）。
