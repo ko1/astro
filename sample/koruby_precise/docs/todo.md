@@ -1110,3 +1110,10 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_prelude13_1128.rb:mod_clone_arg, mod_dup_bi（出力 400, 414 行）: Class#clone(1) は CRuby が ArgumentError、koruby は通る。Integer.dup.new は CRuby が NoMethodError（new が undef）、koruby は new できる。
 - [P3][S] cov_prelude13_1128.rb:set_divide2, set_divide_cycle, set_replace_self（出力 445, 452, 454 行）: arity 2 の Set#divide の各部分集合の要素順が CRuby は [1, 2]、koruby は [2, 1]（[3, 2, 1] vs [1, 2, 3]）。（Set#replace(self) は下の [P2] に分けた）
 - [P2][S] **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
+- [P3][S] cov_branch14_1128.rb:f47, f60（出力 47, 60 行）: format の番号混在の文言。`"%d %*2$d"` は CRuby が "numbered(2) after unnumbered(1)"、koruby は "unnumbered(2) mixed with numbered"。`"%1$*2$.*3$4$d"` は CRuby が "value given twice - 4$"、koruby は "malformed format string - %4"。
+- [P3][S] cov_branch14_1128.rb:f96（出力 94 行）: `to_s` が String 以外を返すオブジェクトを `format("%s", o)` に渡すと、CRuby は `#<Object:...>`（any_to_s）、koruby は返った値の to_s（"1"）。
+- [P3][S] cov_branch14_1128.rb:p66, p77, p78（出力 192, 203, 204 行）: `[1].pack("%")` の文言が違う（CRuby "% is not supported"、koruby "unknown pack directive '%' in '%'"）。`pack(..., buffer: "ab".b)` の `@1` は CRuby が buffer の先頭からの位置（"a\x02"）、koruby は buffer の後ろからの位置（"ab\x01\x02"）。`"C X2"` は CRuby が buffer を削って "a"、koruby は ArgumentError。
+- [P3][S] cov_branch14_1128.rb:u84（出力 306 行）: `"abc".unpack("a*", "x")` は CRuby が引数の数の ArgumentError、koruby は第 2 引数を無視して通る。
+- [P3][S] cov_branch14_1128.rb:c06（出力 327 行）: `Object#clone(1)`（位置引数）は CRuby が ArgumentError（given 1, expected 0）、koruby は通る（c06 の Class#clone と同じ型の差が、Object#clone にもある）。
+- [P3][S] cov_branch14_1128.rb:m43, m44（出力 454, 455 行）: `define_method` / `define_singleton_method` のブロックの Method#inspect は、CRuby が引数 `(a, b)` / `(x, y=...)` を出し、koruby は `(*)`。
+- [P3][S] cov_branch14_1128.rb:c81, m38 は差が出たがパス・アドレスが出るのでテストから外した: `Thread.current.dup` は CRuby が TypeError（allocator undefined for Thread）、koruby は Thread を返す。Kernel#then の Method#inspect は CRuby が `<internal:kernel>:111` を付け、koruby は付けない。
