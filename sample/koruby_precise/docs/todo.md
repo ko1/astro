@@ -1041,3 +1041,9 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_builtins_1128.rb:bitref_err（出力 108 行）: `5["a"]` の TypeError の文言。CRuby は "no implicit conversion of String into Integer"、koruby は "no implicit conversion into Integer"（型名が抜ける）。
 - [P3][S] cov_builtins_1128.rb:time_utc_err（出力 188 行）: 引数なしの `Time.utc` が、CRuby は ArgumentError（"wrong number of arguments (given 0, expected 1..8)"）、koruby は 1970-01-01 00:00:00 UTC を返す。
 - [P3][S] cov_builtins_1128.rb:str_tr_err（出力 238 行）: `String#tr` の逆順の範囲のエラーの文言。CRuby は "invalid range \"c-a\" in string transliteration"、koruby は範囲を出さない（agent の報告から漏れていた 4 件目、lead が sp3 の出力で確認）。
+- [P3][S] cov_builtins3_1128.rb:sysseek_bad（出力 40 行）: `IO#sysseek(-100)` の EINVAL の文言。CRuby は "Invalid argument @ rb_io_sysseek - パス"、koruby は "Invalid argument - sysseek"（pipe_sysseek 270 行も同様に "Illegal seek - sysseek"）。
+- [P3][S] cov_builtins3_1128.rb:sysread_neg（出力 46 行）: `IO#sysread(-1)` の ArgumentError の文言。CRuby は "negative length -1 given"、koruby は "negative length"。
+- [P3][S] cov_builtins3_1128.rb:foreach_bad（出力 84 行）: `File.foreach(f, 1, 2, 3)` の引数個数エラー。CRuby は "given 4, expected 1..3"、koruby は "given 3, expected 0..2"（path を数えていない）。
+- [P3][S] cov_builtins3_1128.rb:realpath_none / stat_none（出力 135・154 行）: ENOENT の `@` 以降の関数名。CRuby は "rb_check_realpath_internal" / "rb_file_s_stat"、koruby は "realpath" / "stat"。
+- [P3][S] cov_builtins3_1128.rb:fnmatch5（出力 141 行）: `File.fnmatch("a\\", "a")`（末尾が単独のバックスラッシュ）が CRuby は true、koruby は false。
+- [P3][S] cov_builtins3_1128.rb:pipe_pread（出力 271 行）: pipe への `IO#pread` の ESPIPE の文言。CRuby は "Illegal seek"、koruby は "Illegal seek @ pread - "（空のパスが付く）。
