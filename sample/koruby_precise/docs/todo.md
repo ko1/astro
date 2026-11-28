@@ -1156,3 +1156,19 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_branch17_1128.rb:dm method other class / dm method superclass（613・615 行）: define_method に別クラスの UnboundMethod を渡したときの TypeError "bind argument must be a subclass of #<Class:0x...>" で、koruby は無名クラスの名前が空になる。
 - [P3][S] cov_branch17_1128.rb:dm private in method（631 行）: `def self.mk = (private; define_method(:a) { 1 })` は CRuby が public（メソッド内の private は効かない）、koruby は private になる。
 - [P3][S] cov_branch17_1128.rb:dm inspect（697 行）: define_method で作ったメソッドの Method#inspect が CRuby "#<Method: #<C>#a(x) FILE:LINE>"、koruby "#<Method: #<C>#a(*)>"（引数名と位置が出ない）。
+- [P3][S] cov_branch18_1128.rb:g73（出力 73 行）: UTF-32LE の "あい".gsub(//, "-") の結果バイト数が CRuby 20、koruby 44（空マッチで 1 文字ずつ進むときの幅が UTF-32 で違う）。
+- [P3][S] cov_branch18_1128.rb:i16・i27（89・100 行）: File#gets(0) を繰り返したあとの lineno が CRuby 0、koruby 6（limit 0 の空文字列で lineno を数えている）。
+- [P3][S] cov_branch18_1128.rb:i81（154 行）: File.readlines(path, "", chomp: true) の最後の要素が CRuby "a\n"、koruby "a"（段落モードの chomp で末尾の改行 1 つを残す規則が readlines 経路で効いていない）。
+- [P3][S] cov_branch18_1128.rb:n13（177 行）: Integer(Complex(3.0, 0.0)) が CRuby RangeError "can't convert 3.0+0.0i into Integer"、koruby 3。
+- [P3][S] cov_branch18_1128.rb:n33・n38・n52・n88（197・202・216・252 行）: Integer("12", -8) が CRuby 10（負の base は絶対値で解釈）・koruby ArgumentError "invalid radix -8"。Integer("12", nil) は CRuby TypeError "no implicit conversion of nil into Integer"・koruby 12。Integer(1, 2, 3) は CRuby が引数個数の ArgumentError "(given 3, expected 1..2)"・koruby は "base specified for non string value"。Integer("12", 8.5) は CRuby 10（to_int で 8）・koruby TypeError。
+- [P3][S] cov_branch18_1128.rb:cc 3,1（567 行）: Complex(0,0).fdiv(Complex(1.5,-2)) の実部が CRuby 0.0、koruby -0.0。
+- [P3][S] cov_branch18_1128.rb:c59（643 行）: Complex(3.0,4.0) ** -3 の虚部が CRuby -0.002815999999999999、koruby -0.002816（累乗の計算順が違い浮動小数点の末尾が違う）。
+- [P3][S] cov_branch18_1128.rb:s19・s75（663・728 行）: "a,b".split(",", nil) の TypeError 文言が CRuby "no implicit conversion of nil into Integer"、koruby "no implicit conversion from nil to integer"。
+- [P3][S] cov_branch18_1128.rb:s22〜s24（666〜668 行）: split の limit が 2**70・2**31・-2**31-1 のときの RangeError 文言が CRuby "bignum too big to convert into 'long'" / "integer 2147483648 too big to convert to 'int'" / "integer -2147483649 too small to convert to 'int'"、koruby は全て "integer overflow: limit too big for int"。
+- [P3][S] cov_branch18_1128.rb:s27・s31（671・675 行）: "a,b".split(1) / to_str が nil の Object を渡したときの TypeError が CRuby "wrong argument type Integer (expected Regexp)"、koruby "no implicit conversion of Integer into String"。
+- [P3][S] cov_branch18_1128.rb:s62（715 行）: "  ".split(" ", -1) が CRuby [""]、koruby []。
+- [P3][S] cov_branch18_1128.rb:u16〜u18・u21・u26（745〜747・750・756 行）: String#upto の引数検査と inspect。upto() は CRuby ArgumentError "(given 0, expected 1..2)"・koruby TypeError。upto(nil)・upto(1) は ブロック無しなら CRuby は Enumerator を返し（走らせたときに TypeError）、koruby はその場で TypeError。to_str が nil の Object は CRuby "can't convert Object into String (Object#to_str gives nil)"、koruby "no implicit conversion of Object into String"。Enumerator の inspect は CRuby `upto("c")`、koruby `upto`（引数が出ない）。
+- [P3][S] cov_branch18_1128.rb:u45（775 行）: "9"*19 の upto "9"*19 の succ が CRuby ["9999999999999999999", "10000000000000000000"]、koruby []（19 桁の数字文字列を数として扱う分岐の境界）。
+- [P3][S] cov_branch18_1128.rb:ri28（814 行）: ("a".."c").include?(o)（o.to_str が nil）が CRuby false、koruby TypeError "can't convert Object into String (Object#to_str gives nil)"。
+- [P3][S] cov_branch18_1128.rb:tt6（854 行）: (nil..nil).to_a が CRuby RangeError "cannot convert endless range to an array"、koruby TypeError "can't iterate from NilClass"。
+- [P3][S] cov_branch18_1128.rb:st32（939 行）: Struct.new(o, :a)（o.to_str が nil）の TypeError が CRuby "can't convert Object into String (Object#to_str gives nil)"、koruby "no implicit conversion of Object into String"。
