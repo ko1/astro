@@ -1071,3 +1071,8 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_syntax7_1128.rb:g16, g17（出力 183〜184 行）: `$DEBUG = 1` の読み戻しが CRuby は 1、koruby は true。`$* = 1` が CRuby は NameError（$* is a read-only variable）、koruby は代入が通って 1。
 - [P3][S] cov_syntax7_1128.rb:f20（出力 220 行）: `for i in (1..3).each_slice(2); end` の値が CRuby は 1..3（each の戻り）、koruby は Enumerator 自身。
 - [P3][S] cov_mixed8_1128.rb:rnd_big, rnd_big2（出力 116〜117 行）: `Random#rand(-(2**70))`（負の Bignum）の ArgumentError の文言が CRuby は "invalid argument - -1180591620717411303424"（値）、koruby は "invalid argument - a negative Integer"。
+- [P3][S] cov_mixed9_1128.rb:eo_feed（出力 157 行）: `e = [1,2].map; e.next; e.feed(:a); e.next; e.feed(:b)` の 2 回目の feed が koruby は TypeError "feed value already set"、CRuby は通って結果 [:a, :b]（next が feed 値を消費したのを数えていない）。
+- [P3][S] cov_mixed9_1128.rb:eo_inspect（出力 159 行）: `[1].each.with_index(1).inspect` が CRuby は "#<Enumerator: #<Enumerator: [1]:each>:with_index(1)>"、koruby は "#<Enumerator>"。
+- [P3][S] cov_mixed9_1128.rb:case_wide_opt4, case_wide_dup（出力 198, 205 行）: `"ß".upcase(:fold)` の ArgumentError の文言が CRuby は "option :fold only allowed for downcasing"、koruby は "invalid option"。`"a".upcase(:turkic, :ascii)` が CRuby は "invalid second option"、koruby は "invalid option"。
+- [P3][S] cov_mixed9_1128.rb:k_instance_exec_none（出力 326 行）: `1.instance_exec`（ブロック無し）の LocalJumpError の文言が CRuby は "no block given"、koruby は "no block given (yield)"。
+- [P3][S] cov_mixed9_1128.rb:k_remove_const（出力 370 行）: `Class.new{}.send(:remove_const, :Q9)`（無い定数）の NameError の文言が CRuby は "constant #<Class:0x…>::Q9 not defined"、koruby は "constant Q9 not defined"（クラス修飾が無い）。
