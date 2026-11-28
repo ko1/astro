@@ -1327,3 +1327,17 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P2][S] cov_branch31_1128.rb:chrs4（出力 216 行）: `$/ = ""` のとき `"abc\r\n\r\n\n".chomp` は CRuby が "abc"、koruby は "abc\r\n\r"（段落モードで末尾の改行の並びを \n 単位で落とし、\r\n を対で落とす順が違う）。
 - [P3][S] cov_branch31_1128.rb:sv29（出力 282 行）: `Struct#values_at(obj)`（obj が to_int を持つ）は CRuby が [3]、koruby は TypeError（#to_int を呼ばない）。
 - [P3][S] cov_branch31_1128.rb:cm55（出力 341 行）: `Rational(1,2) < obj`（obj の coerce が [Cmpy, self] を返し Cmpy#< が定義済み）は CRuby が ArgumentError（comparator returned nil）、koruby は Cmpy#< の結果（Array）を返す。
+- [P1][S] cov_branch32_1128.rb:rl26（テストから外した）: `(1..2**70).take(2**70)` が koruby で終わらない（10 秒で打ち切り。CRuby は RangeError "bignum too big to convert into 'long'"）。`(1..2**70).take(2**40)` なども同じ形のはず（未確認）。
+- [P3][S] cov_branch32_1128.rb:fe19,fe20（出力 2 行）: 300 文字の `~user` 名で CRuby は「user aaa… doesn't exist」、koruby は「user name too long」。
+- [P3][S] cov_branch32_1128.rb:fe22,fe23（出力 2 行）: `File.expand_path("a".force_encoding("ASCII-8BIT"), "/x").encoding` が CRuby は UTF-8、koruby は BINARY。1100 段のパスの長さが CRuby は 2202、koruby は 2048 で打ち切り（starts[1024] / out の上限）。
+- [P3][S] cov_branch32_1128.rb:ip32（出力 1 行）: `5.pow(3, 4, 5)` が koruby は 1 を返す。CRuby は ArgumentError（given 3, expected 1..2）。
+- [P3][S] cov_branch32_1128.rb:ip36（出力 1 行）: `(2**64).pow(Rational(1, 1))` が koruby は Integer、CRuby は Rational (…/1)。fixnum の底では Rational を返している。
+- [P3][S] cov_branch32_1128.rb:fl16（出力 1 行）: `Float("1.5\0")` のメッセージが CRuby「string for Float contains null byte」、koruby「string contains null byte」。
+- [P3][S] cov_branch32_1128.rb:fl35,fl36（出力 2 行）: `Float(Complex(3, 0.0))` は CRuby が RangeError「can't convert 3+0.0i into Float」、koruby は 3.0。`Float(Complex(3, 1))` のメッセージは CRuby「can't convert 3+1i into Float」、koruby「can't convert Complex into Float」。
+- [P3][S] cov_branch32_1128.rb:fl43（出力 1 行）: to_f が Integer を返すとき、メッセージのクラス名が CRuby は元のクラス（FtoFbad）、koruby は Object。
+- [P3][S] cov_branch32_1128.rb:fl57（出力 1 行）: `Float(1, 2)` が koruby は 1.0、CRuby は ArgumentError（given 2, expected 1）。
+- [P3][S] cov_branch32_1128.rb:pp16（出力 1 行）: `proc { |x| }.parameters(foo: 1)` が koruby は黙って受け取る。CRuby は ArgumentError「unknown keyword: :foo」。
+- [P3][S] cov_branch32_1128.rb:pp23（出力 1 行）: `method(:m).to_proc.parameters(lambda: false)` で CRuby は req を全部 opt にする、koruby は req のまま（proc / lambda の parameters では効くが Method#to_proc 由来では効かない）。
+- [P3][S] cov_branch32_1128.rb:ai10,ai11（出力 2 行）: `[].send(:initialize, 2**70)` / `-(2**70)` が CRuby は RangeError「bignum too big to convert into 'long'」、koruby は ArgumentError「array size too big」/「negative array size」。
+- [P3][S] cov_branch32_1128.rb:tz14（出力 1 行）: `Time.new(2000,1,1,0,0,0,"+09:00".encode("UTF-16LE"))` が CRuby は「string contains null byte」、koruby は「string should have ASCII compatible encoding」。
+- [P3][S] cov_branch32_1128.rb:tz16（出力 1 行）: to_r だけを持つオブジェクトを utc_offset に渡すと、CRuby は TypeError「can't convert Object into an exact number」、koruby は 3600 として受ける。
