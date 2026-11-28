@@ -1056,3 +1056,13 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_builtins4_1128.rb:const_remove / const_remove_missing（出力 391・392 行）: 無い定数への `remove_const` の NameError の文言。CRuby "constant PC::Y not defined"、koruby "constant Y not defined"（クラス名の接頭辞が無い）。
 - [P3][S] cov_builtins5_1128.rb:ib13 / ib14 / ib15（出力 50〜52 行）: 両端 nil の範囲 `5[(nil..nil)]`・`(2**70)[(nil..nil)]`・`0[(nil..nil)]` が、CRuby は ArgumentError "comparison of NilClass with 0 failed: unable to compare with zero"（3 件とも）。koruby は 5・2**70 で "The beginless range for Integer#[] results in infinity"、0 では 0 を返す。
 - [P3][S] cov_builtins5_1128.rb:ib27（出力 64 行）: `5["a"]` の TypeError の文言。CRuby "no implicit conversion of String into Integer"、koruby "no implicit conversion into Integer"（型名が無い）。
+- [P3][S] cov_builtins5_1128.rb:bs5/bs14/bs21（出力 72・81・88 行）: String#bytesplice の引数検査。個数の文言（"2..5"）、Range でない引数の TypeError "wrong argument type String (expected Range)"（koruby は "no implicit conversion into Integer" / 個数エラー）。
+- [P3][S] cov_builtins5_1128.rb:env5〜7（出力 142〜144 行）: ENV.replace(nil) の文言（"of nil"、koruby は "of NilClass"）、setenv の EINVAL の名前の引用（CRuby は引用なし）。
+- [P3][S] cov_builtins5_1128.rb:md13（出力 159 行）: MatchData の整数の添字の取り出しに String を渡すと、CRuby は TypeError、koruby は名前付きとして "a" を返す。
+- [P3][S] cov_builtins5_1128.rb:an6（出力 177 行）: Array.new(巨大な Bignum) が、CRuby は RangeError "bignum too big to convert into 'long'"、koruby は ArgumentError "array size too big"。
+- [P3][S] cov_builtins5_1128.rb:ec2（出力 204 行）: IO#each_char の結果（CRuby 8、koruby 0）。中身は未確認。
+- [P3][M] cov_builtins5_1128.rb:ss1〜ss13（出力 208〜220 行）: 読み込みのバッファがある IO への sysseek を、CRuby は IOError "sysseek for buffered IO" にする。koruby は検査せずに seek する。whence に不正な Symbol の文言も違う。
+- [P3][S] cov_builtins5_1128.rb:dir5/dir7（出力 229・231 行）: Dir.new(path, encoding: "bogus-enc") を CRuby は ArgumentError にする（koruby は開けて、出力に一時ディレクトリのパスが出る）。Dir.new の引数無しの文言。
+- [P3][S] cov_builtins5_1128.rb:tn4/tn35（出力 328・359 行）: Time.new の引数（tn4 は値が違う 30 と 1、tn35 は 8 個の引数を CRuby は ArgumentError、koruby は受けて "+000007" を作る）。
+- [P3][S] cov_builtins5_1128.rb:cg24（出力 402 行）: const_get / const_defined? の真偽が違う（CRuby false、koruby true）。どの形かは未確認。
+- 注: 上の 9 件は agent の報告から漏れていた（dev_sp3 は「不一致 30」、agent は 4 行だけ拾った）。lead が sp3 の出力の diff で確認して足した（2026-11-28）。
