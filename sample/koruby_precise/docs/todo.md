@@ -1291,3 +1291,13 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_branch27_1128.rb:m40（出力 393 行）: `[1, 2] * obj`（to_int が 2**70 を返す）は CRuby が RangeError "bignum too big to convert into 'long'"、koruby は ArgumentError "argument too big"
 - [P3][S] cov_branch27_1128.rb:m53（出力 406 行）: `[1] * Float::NAN` は CRuby が RangeError "float NaN out of range of integer"、koruby は ArgumentError "negative argument"
 - [P3][S] cov_branch27_1128.rb:m83・m85・m86（出力 436・438・439 行）: `"a" * Complex(2, 0)`・`[1] * Rational(5, 2)`・`[1] * Complex(2, 0)` は CRuby が to_int で畳んで繰り返す（"aa"・[1, 1]・[1, 1]）、koruby は TypeError
+- [P3][S] cov_branch28_1128.rb:rm27（出力 26 行）: `(1.0...3).max` は CRuby が TypeError "cannot exclude end value with non Integer begin value"、koruby は "can't iterate from Float"
+- [P3][S] cov_branch28_1128.rb:cs11（出力 46 行）: `Object.const_source_location("Nope::X")`（途中の定数が無い）は CRuby が NameError "uninitialized constant Nope"、koruby は nil
+- [P3][S] cov_branch28_1128.rb:cs21・st9・wi23（出力 56・228・367 行）: to_str が nil / to_int が String を返すときの TypeError の文言。CRuby は "can't convert Object into String (Object#to_str gives nil)" / "... Integer (Object#to_int gives String)"、koruby は "no implicit conversion of Object into ..."
+- [P3][S] cov_branch28_1128.rb:l1bang（出力 84・108・132・156 行）: ISO-8859-1 の "\xB5\xDF" に upcase!/downcase!/capitalize!/swapcase!。CRuby は自分の encoding のまま（upcase! は "AB\xB5SS"、downcase!/capitalize! は変化なし）、koruby は UTF-8 の多バイト（"\xC2\xB5" など）になって壊れる
+- [P3][S] cov_branch28_1128.rb:w16fold（出力 88・136・160 行）: UTF-16LE の文字列に upcase/capitalize/swapcase(:fold)。CRuby は ArgumentError "option :fold only allowed for downcasing"、koruby は "invalid option"
+- [P3][S] cov_branch28_1128.rb:g22（出力 195 行）: `Enumerator.new { |y| y << 1; raise StopIteration }.to_a` は CRuby が StopIteration を伝える、koruby は [1] を返して握る
+- [P3][S] cov_branch28_1128.rb:st23〜st26（出力 242〜245 行）: `Struct.new(:==)` / `:<=` / `:!=` は CRuby が NameError "cannot make operator ID :== attrset"、`Struct.new(:[]=)` は通って [:[]=]。koruby は前三者を通し、後者を ArgumentError "invalid struct member: []=" にする
+- [P3][S] cov_branch28_1128.rb:eq18（出力 286 行）: `v = V28.new; v != v`（V28#== が常に false）は CRuby が true（!= は == の否定を呼ぶ）、koruby は false（同一物の shortcut）
+- [P3][S] cov_branch28_1128.rb:wi36（出力 384 行）: `[3,4].each.with_index.with_index(10) { |(a, i), j| p [a, i, j] }` は CRuby が [3, 4] を返すだけでブロックの出力が出ない（p が出ない）、koruby は [[3,0,10],[4,1,11]] を返す。※CRuby 側が妙なので要確認
+- [P3][S] cov_branch28_1128.rb:gb3（出力 421 行）: `Enumerator.new { |y| y << 1; break 9; y << 2 }.to_a` は CRuby が LocalJumpError "break from proc-closure"、koruby は [1]
