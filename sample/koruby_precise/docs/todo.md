@@ -1313,3 +1313,11 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_branch29_1128.rb:su24・su28（出力 339・343 行）: ISO-8859-1 の "\xFF".succ と UTF-16LE の "￿".succ。CRuby は [248,248]・[255,255,255,255]（元のバイトのまま繰り上がりなし）、koruby は [1,0]・[1,0,0,8]。
 - [P2][S] cov_branch29_1128.rb:va2（出力 415 行）: `/(?<a>x)(?<b>y)(z)?/.match("xy").values_at(-3)` は CRuby が全体 "xy"、koruby は nil（名前付きだと無名は捕まえないので組は 3 つ、-3 は 0 番）。負の添字が 1 つずれている。
 - [P3][S] cov_branch29_1128.rb:va43（出力 456 行）: `/(?<é>é)/.match("é").values_at("é".encode("ISO-8859-1"))` の IndexError の message で、CRuby は無効なバイトを `\xE9` と書き、koruby は生のバイトを出す。lead 11/28 に確認（trials/2026-11-27-koruby-coverage/repro_va43_raw_byte_1128.rb）: koruby が行を出さずに終わったように見えたのは、比較スクリプト dev_sp3.sh の `grep -v` が無効なバイトを含む行を落としていたため（`grep -a` に直した）。koruby は落ちていない。
+- [P3][S] cov_branch30_1128.rb:w24（出力 57 行）: `File.write(path, obj)` で `obj.to_s` が String 以外を返すとき、CRuby は既定の `#<Object:0x…>` を書く（28 バイト）。koruby は TypeError。
+- [P3][S] cov_branch30_1128.rb:r9（出力 67 行）: `File.read(f, 1, 2, 3)` の ArgumentError の message。CRuby は `given 3, expected 0..2`（path を数えない）、koruby は `given 4, expected 1..3`。
+- [P2][S] cov_branch30_1128.rb:r10b（出力 69 行）: `File.read(f, mode: "w")` は CRuby が open で file を 0 バイトに切ってから IOError、koruby は IOError を先に出して file が元のまま（サイズ 3）。
+- [P3][S] cov_branch30_1128.rb:r24（出力 83 行）: `File.read(f, mode: "r:UTF-8:UTF-16BE", universal_newline: true)` の長さ。CRuby は 32、koruby は 36（改行変換が効いていない）。
+- [P3][S] cov_branch30_1128.rb:d25（出力 113 行）: `7.divmod(Complex(1, 0))` は CRuby が NoMethodError（Complex に divmod が無い）、koruby は TypeError "Complex can't be coerced into Integer"。
+- [P2][S] cov_branch30_1128.rb:e33・e35・e39（出力 150・152・156 行）: `force_encoding` の引数。@name を持つだけの Object を koruby は Encoding として受け入れる（CRuby は TypeError）。e35 は message のクラス名（CRuby は引数の class 名、koruby は "Object"）。NUL を含む名前 "UTF-8\0" は CRuby が ArgumentError "invalid encoding name (NUL byte)"、koruby は NUL で切って成功。
+- [P3][S] cov_branch30_1128.rb:u13（出力 170 行）: `Regexp.union("q", obj)` で `obj.to_regexp` が Integer を返すとき、CRuby の TypeError の message は末尾に ` (Object#to_regexp gives Integer)` が付く。koruby は付かない。
+- [P3][S] cov_branch30_1128.rb:tc20（出力 333 行）: `"1e+".to_c` は CRuby が (1.0+0i)、koruby が (1+0i)（指数部が空でも Float と見なすか）。
