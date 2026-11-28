@@ -1047,3 +1047,10 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_builtins3_1128.rb:realpath_none / stat_none（出力 135・154 行）: ENOENT の `@` 以降の関数名。CRuby は "rb_check_realpath_internal" / "rb_file_s_stat"、koruby は "realpath" / "stat"。
 - [P3][S] cov_builtins3_1128.rb:fnmatch5（出力 141 行）: `File.fnmatch("a\\", "a")`（末尾が単独のバックスラッシュ）が CRuby は true、koruby は false。
 - [P3][S] cov_builtins3_1128.rb:pipe_pread（出力 271 行）: pipe への `IO#pread` の ESPIPE の文言。CRuby は "Illegal seek"、koruby は "Illegal seek @ pread - "（空のパスが付く）。
+- [P3][S] cov_builtins4_1128.rb:enum_feed（出力 122 行）: `[1,2,3].map` の外部列挙で `e.feed(:a)` を next の後に繰り返すと koruby は TypeError "feed value already set"。CRuby は feed した値が map の結果に入り `[:a, :b, :c]`。
+- [P3][S] cov_builtins4_1128.rb:enum_with_idx_inspect（出力 129 行）: `[1].each.with_index(1).inspect` が koruby は `#<Enumerator>`、CRuby は `#<Enumerator: #<Enumerator: [1]:each>:with_index(1)>`。
+- [P3][S] cov_builtins4_1128.rb:fiber_yield_root（出力 137 行）: root で `Fiber.yield` の FiberError の文言。CRuby "attempt to yield on a not resumed fiber"、koruby "can't yield from root fiber"。
+- [P3][S] cov_builtins4_1128.rb:fiber_no_blk（出力 147 行）: `Fiber.new` をブロック無しで呼ぶ ArgumentError の文言。CRuby "tried to create Proc object without a block"、koruby "tried to create a Fiber without a block"。
+- [P3][S] cov_builtins4_1128.rb:ie_noblk（出力 258 行）: ブロック無しの `instance_exec` の LocalJumpError の文言。CRuby "no block given"、koruby "no block given (yield)"。
+- [P3][S] cov_builtins4_1128.rb:remove_mm（出力 270 行）: 既に undef 済みのメソッドへの `remove_method :x` が koruby は成功して UM を返す。CRuby は NameError "method 'x' not defined in UM"。
+- [P3][S] cov_builtins4_1128.rb:const_remove / const_remove_missing（出力 391・392 行）: 無い定数への `remove_const` の NameError の文言。CRuby "constant PC::Y not defined"、koruby "constant Y not defined"（クラス名の接頭辞が無い）。
