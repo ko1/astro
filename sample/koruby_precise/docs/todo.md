@@ -1321,3 +1321,9 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P2][S] cov_branch30_1128.rb:e33・e35・e39（出力 150・152・156 行）: `force_encoding` の引数。@name を持つだけの Object を koruby は Encoding として受け入れる（CRuby は TypeError）。e35 は message のクラス名（CRuby は引数の class 名、koruby は "Object"）。NUL を含む名前 "UTF-8\0" は CRuby が ArgumentError "invalid encoding name (NUL byte)"、koruby は NUL で切って成功。
 - [P3][S] cov_branch30_1128.rb:u13（出力 170 行）: `Regexp.union("q", obj)` で `obj.to_regexp` が Integer を返すとき、CRuby の TypeError の message は末尾に ` (Object#to_regexp gives Integer)` が付く。koruby は付かない。
 - [P3][S] cov_branch30_1128.rb:tc20（出力 333 行）: `"1e+".to_c` は CRuby が (1.0+0i)、koruby が (1+0i)（指数部が空でも Float と見なすか）。
+- [P2][S] cov_branch31_1128.rb:cdv8（出力 152 行）: `(2**70).ceildiv(3.0)` は CRuby が 393530540239137079296、koruby が 0（Float の商を long にキャストして溢れる。Integer 範囲を超える結果は Bignum にする）。
+- [P3][S] cov_branch31_1128.rb:cdv20・cdv21（出力 164・165 行）: `7.ceildiv(Complex(2,0))` は CRuby が NoMethodError（undefined method 'div' for Complex）、koruby は TypeError（Complex can't be coerced into Integer）。
+- [P3][S] cov_branch31_1128.rb:cdv25（出力 169 行）: `7.ceildiv(Float::NAN)` は CRuby が FloatDomainError "NaN"、koruby は 0 を返す。
+- [P2][S] cov_branch31_1128.rb:chrs4（出力 216 行）: `$/ = ""` のとき `"abc\r\n\r\n\n".chomp` は CRuby が "abc"、koruby は "abc\r\n\r"（段落モードで末尾の改行の並びを \n 単位で落とし、\r\n を対で落とす順が違う）。
+- [P3][S] cov_branch31_1128.rb:sv29（出力 282 行）: `Struct#values_at(obj)`（obj が to_int を持つ）は CRuby が [3]、koruby は TypeError（#to_int を呼ばない）。
+- [P3][S] cov_branch31_1128.rb:cm55（出力 341 行）: `Rational(1,2) < obj`（obj の coerce が [Cmpy, self] を返し Cmpy#< が定義済み）は CRuby が ArgumentError（comparator returned nil）、koruby は Cmpy#< の結果（Array）を返す。
