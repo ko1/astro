@@ -1520,5 +1520,21 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_marshal63_1129.rb:68 exception（行 276）: CRuby のバイト列（RuntimeError.new("boom")）を load して、もう一度 dump したバイト列が元のバイト列と **CRuby は一致しない（false）、koruby は一致する（true）**。load した例外の中身（bt など）の持ち方が違う。何が違うかは未調査（dump の差は元の値では 0 なので、load 後の内部状態の差）。
 - 63 本目の他の 302 行（往復の結果・CRuby のバイト列の load・リンク・自己参照・不正入力 15 本の例外クラス）は一致。koruby が落ちた・止まった組は 0。往復の結果が違うのは Encoding の frozen? の 1 件のみ（上の P1 と同じ原因）。
 - [P1][M] cov_sig64_1129.rb（出力 1848 行 = 仮引数 80 形 × 実引数 22 形 + attr_writer 22。不一致 176。koruby が落ちた・止まった組は 0。**通常の `def` は 22 形すべて一致**、差は `define_method`（lambda と proc の両方、同じ 58 組ずつ）と `(a, ...)` の転送だけ）: **CRuby は ArgumentError なのに koruby が通し、足りない引数を黙って nil / 別の位置に束縛する 58 件**（値が違うのではなく、片方が例外）。`define_method` の仮引数が **後ろの必須引数を持つ形** のとき、必須数を後ろの分だけ数え損ねている。組: `(a = 1, b)` に `()`・`(*[])`・`(**{})` → koruby は `[1, nil]`（CRuby は expected 1..2）、`(*r, z)` に `()` → `[[], nil]`、`(a, *r, z)` と `(a, b = 2, *r, z)` に `(1)` → `[1, [], nil]` / `[1, 2, [], nil]`（expected 2+）、同 `(k: 9)` / `({k: 9})` / `("k" => 9)` → `a` にその Hash が入る、`(a, b = 2, *r, z, k:, l: 3, **kw, &blk)` に `(1, k: 9)` → koruby は `[1, 2, [], nil, 9, 3, {}, nil]`（CRuby は given 1 expected 2+; required keyword: k）。`(a, ...)` を転送する `def fwd2(a, ...) = n(a, ...)` に `(k: 9)`・`(**{k: 9})`・`("k" => 9)` → koruby は a にキーワードの Hash を取って通す（`[[], {k: 9}, nil]`）、CRuby は given 0, expected 1+。通常の `def (a, *r, z)` では起きないので、define_method 側の arity 検査（と転送の a の検査）が別経路。
+- [P1][M] cov_defm66_1129.rb（出力 4945 行 = メソッドを作る 15 経路 × 仮引数 14 形 × 実引数 22 形 + meta（arity / parameters）。不一致 316。koruby が落ちた・止まった組は 0）: **CRuby は ArgumentError なのに koruby が通す 105 件**。64 本目と同じ原因（define_method の後置必須引数の数え損ね、`(a, ...)` の kw を位置引数にする）が、`define_method` のどの形でも出る。経路ごと（一致 = 差 0）:
+
+  | 経路 | 差 | 代表 |
+  |---|---|---|
+  | 1 `define_method(:m) { }` | 15 | `(a = 1, b)` に `()` → `[1, nil]`、`(a, *r, z)` に `(1)` → `[1, [], nil]` |
+  | 2 `define_method(:m, &lambda)` | 15 | 1 と同じ 15 組 |
+  | 3 `define_method(:m, proc)` | 15 | 同じ |
+  | 7 `define_singleton_method` | 15 | 同じ |
+  | 8 `Module.new { define_method }` を include | 15 | 同じ |
+  | 15 `def m(a, ...) = orig(a, ...)` | 30 | `(a)` / `(a, &blk)` 等 14 形に `(k: 9)`・`(**{k: 9})`・`("k" => 9)`・`(:s => 1, k: 9)` → koruby は a に Hash を取って通す（CRuby は given 0, expected 1+）。うち 30 組は値で通る、残り 26 は例外同士（P3 の文言） |
+  | 4 UnboundMethod / 5 Method を define_method / 6 alias_method / 9a・9b super / 10 bind_call / 11 to_proc / 12 curry / 13 `(*, **, &)` / 14 `(...)` | 0 | 全 22 形一致（`def` 由来の引数検査が効く経路は全て一致） |
+
+  つまり **ブロック / lambda / proc を本体にする define_method（経路 1・2・3・7・8）と `(a, ...)` の転送だけ**が差で、`def` を経由する経路（4〜6・9〜14）は一致。1・2・3・7・8 は同じ 15 組: `(a = 1, b)` 3（`()`・`(*[])`・`(**{})`）、`(a, *r, z)` 9、`(a, b = 2, *r, z, k:, l: 3, **kw, &blk)` 3。
+- [P1][M] cov_defm66_1129.rb: **束縛された値の差は 0 件**（CRuby も値を返した組は全て同じ値）。差 316 は全て「片方が ArgumentError」か文言違い。
+- [P3][S] cov_defm66_1129.rb: `arity` / `parameters` の差 0 件（14 形 × 全経路の meta 行が一致。curry は arity 確定の 5 形のみ）。
+- [P3][S] cov_defm66_1129.rb（文言のみ 211 件）: 経路 1・2・3・7・8 が各 37、経路 15 が 26。64 本目と同じ: `(a = 1, b)` は koruby `expected 0..2`（CRuby `1..2`）、`(a, *r, z)` 系は `expected 1+`（CRuby `2+`）、必須キーワードの `; required keyword: k` 欠落、`(**nil)` の `no keywords accepted`。経路 15 は `(a, ...)` に kw だけを渡したとき koruby が `given 1, expected 0`（CRuby は `given 0, expected 1+`）。
 - [P3][S] cov_sig64_1129.rb（118 件）: ArgumentError の文言だけ違う。(1) define_method の `(a = 1, b)`: koruby は `expected 0..2`（CRuby は `1..2`）、`(a, *r, z)` 系は `expected 1+`（CRuby は `2+`）。(2) 必須キーワードがあるとき CRuby は `expected 0; required keyword: k` を付けるが koruby は付けない（`(k:)`・`(a, k:)` に位置引数を渡した 88 行）。(3) `(**nil)`・`(a, **nil)` にキーワードを渡すと CRuby は `no keywords accepted`、koruby は `given 1, expected 0` / `given 0, expected 1`（18 行、どちらも define_method 側）。
 - 64 本目の他の 1672 行は一致（`def` の全形・`ruby2_keywords`・`(...)`・`(*, **, &)`・attr_writer・`*r` へのキーワード→Hash 化・フラグ）。通常の `def` と define_method で挙動が分かれるのが要点。
