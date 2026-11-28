@@ -1070,3 +1070,4 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_syntax7_1128.rb:g13（出力 180 行）: `$-i = 1` が CRuby は TypeError（no implicit conversion of Integer into String）、koruby は代入が通って 1。
 - [P3][S] cov_syntax7_1128.rb:g16, g17（出力 183〜184 行）: `$DEBUG = 1` の読み戻しが CRuby は 1、koruby は true。`$* = 1` が CRuby は NameError（$* is a read-only variable）、koruby は代入が通って 1。
 - [P3][S] cov_syntax7_1128.rb:f20（出力 220 行）: `for i in (1..3).each_slice(2); end` の値が CRuby は 1..3（each の戻り）、koruby は Enumerator 自身。
+- [P3][S] cov_mixed8_1128.rb:rnd_big, rnd_big2（出力 116〜117 行）: `Random#rand(-(2**70))`（負の Bignum）の ArgumentError の文言が CRuby は "invalid argument - -1180591620717411303424"（値）、koruby は "invalid argument - a negative Integer"。
