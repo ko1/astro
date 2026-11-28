@@ -1040,3 +1040,4 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_builtins_1128.rb:bytesplice_argc（出力 102 行）: `String#bytesplice` の引数個数エラーの文言。CRuby は "expected 2..5"、koruby は "expected 2, 3, or 5"。
 - [P3][S] cov_builtins_1128.rb:bitref_err（出力 108 行）: `5["a"]` の TypeError の文言。CRuby は "no implicit conversion of String into Integer"、koruby は "no implicit conversion into Integer"（型名が抜ける）。
 - [P3][S] cov_builtins_1128.rb:time_utc_err（出力 188 行）: 引数なしの `Time.utc` が、CRuby は ArgumentError（"wrong number of arguments (given 0, expected 1..8)"）、koruby は 1970-01-01 00:00:00 UTC を返す。
+- [P3][S] cov_builtins_1128.rb:str_tr_err（出力 238 行）: `String#tr` の逆順の範囲のエラーの文言。CRuby は "invalid range \"c-a\" in string transliteration"、koruby は範囲を出さない（agent の報告から漏れていた 4 件目、lead が sp3 の出力で確認）。
