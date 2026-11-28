@@ -1415,3 +1415,11 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_branch39_1128.rb:yd19（出力 1 行）: `Enumerator.new(3) { }.lazy.size` が CRuby は 3、koruby は nil
 - [P3][S] cov_branch39_1128.rb:yd37（出力 1 行）: `Enumerator.new { |y| y.yield(1, 2); ... }.each { |a| raise StopIteration }` が CRuby は StopIteration を投げ、koruby は握りつぶして [] を返す
 - [P3][S] cov_branch39_1128.rb:pc15（出力 1 行・末尾に移した）: home の無い `proc { return 1 }` を `[3].map(&pr)` に渡すと、CRuby は LocalJumpError（unexpected return）、koruby は出力の行が丸ごと消える（`t` の中で return が通り抜ける）
+- [P1][S] cov_branch40_1128.rb:ch_break（テストから外した）: `(1..20).lazy.map { |x| break :stopped if x == 2; x }.first(3)` を `begin/rescue Exception` で包んでも、koruby は LocalJumpError（break from proc-closure）を rescue できず main まで抜けて終了する（CRuby は rescue できる）
+- [P3][S] cov_branch40_1128.rb:cx_to_c_part（出力 1 行）: `"1e+".to_c` が CRuby は (1.0+0i)、koruby は (1+0i)（不完全な指数部のとき実数を Float にしない）
+- [P3][S] cov_branch40_1128.rb:fc_cpx_lt / fc_cpx_lt_bad（出力 2 行）: `1.0 < Complex(2, 0)` が CRuby は NoMethodError（undefined method '<' for Complex）、koruby は ArgumentError（comparison of Float with Complex failed）
+- [P3][S] cov_branch40_1128.rb:fcoerce_cpx / fcoerce_cpx2 / icoerce_cpx / icoerce_cpx0（出力 4 行）: `1.5.coerce(Complex(1, 0))` は CRuby が [1.0, 1.5]、虚部が 0 でない Complex は RangeError（can't convert 1+2i into Float）。koruby は常に TypeError（can't convert Complex into Float）。`1.coerce(Complex(3, 0))` も CRuby は [3.0, 1.0]
+- [P3][S] cov_branch40_1128.rb:fcoerce_tof_bad / fcoerce_tof_nil / icoerce_tof_bad（出力 3 行）: `#to_f` が Float 以外を返したときの TypeError のメッセージが、CRuby は末尾に「 (ToF#to_f gives Integer)」を付け、koruby は付けない
+- [P3][S] cov_branch40_1128.rb:sb_incomparable2（出力 1 行）: `[1, 2, 3].sort_by { |x| x == 2 ? :a : 1 }` の ArgumentError のメッセージが、CRuby は「comparison of Symbol with 1 failed」、koruby は「comparison of Integer with :a failed」（比べる順が逆）
+- [P3][S] cov_branch40_1128.rb:hd_to_int（出力 1 行）: `{a: 1, b: 2, c: 3}.drop(obj)`（obj は #to_int が 2 を返す）が CRuby は [[:c, 3]]、koruby は TypeError（no implicit conversion of Object into Integer）
+- [P3][S] cov_branch40_1128.rb:lg_cycle_uniq / lg_cycle_grep（出力 2 行）: `[1, 2, 1].cycle.lazy.uniq.first(2)` / `[1, 2, 3].cycle.lazy.grep(2..3).first(3)` が CRuby は [1, 2] / [2, 3, 2]、koruby は NotImplementedError（cycle without a count）
