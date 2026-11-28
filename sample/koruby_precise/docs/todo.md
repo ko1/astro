@@ -1108,4 +1108,5 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_prelude13_1128.rb:mod_refinement_import, mod_refinement_import_bi（出力 360, 363 行）: import_methods の C 定義メソッドの拒否で、どのメソッド名を先に報告するかが CRuby（between? / instance_variables_to_inspect）と koruby（< / require_relative）で違う（メソッドの列挙順）。
 - [P3][S] cov_prelude13_1128.rb:mod_autoload_p_bad, mod_autoload_p_lower（出力 376, 377 行）: autoload?(1) は CRuby が TypeError「1 is not a symbol nor a string」、koruby は NoMethodError（to_str）。autoload?(:lower) は CRuby が nil、koruby は NameError。
 - [P3][S] cov_prelude13_1128.rb:mod_clone_arg, mod_dup_bi（出力 400, 414 行）: Class#clone(1) は CRuby が ArgumentError、koruby は通る。Integer.dup.new は CRuby が NoMethodError（new が undef）、koruby は new できる。
-- [P3][S] cov_prelude13_1128.rb:set_divide2, set_divide_cycle, set_replace_self（出力 445, 452, 454 行）: arity 2 の Set#divide の各部分集合の要素順が CRuby は [1, 2]、koruby は [2, 1]（[3, 2, 1] vs [1, 2, 3]）。Set#replace(self) は CRuby が [1, 2] のまま、koruby は空になる（自分を clear してから読む）。
+- [P3][S] cov_prelude13_1128.rb:set_divide2, set_divide_cycle, set_replace_self（出力 445, 452, 454 行）: arity 2 の Set#divide の各部分集合の要素順が CRuby は [1, 2]、koruby は [2, 1]（[3, 2, 1] vs [1, 2, 3]）。（Set#replace(self) は下の [P2] に分けた）
+- [P2][S] **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
