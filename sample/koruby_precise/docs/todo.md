@@ -1191,3 +1191,21 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_branch19_1128.rb:ex31/ex36/ex37/ex79（617, 622, 623, 665 行）: Exception.new("a", "b")・e.exception("a", "b")・SystemExit.new(1, 2, 3) が CRuby ArgumentError "wrong number of arguments (given 2, expected 0..1)"、koruby は受け付ける。e.exception(e).equal?(e) が CRuby true、koruby false。
 - [P3][S] cov_branch19_1128.rb:ex81（667 行）: UncaughtThrowError.new(:t, 1, "m %p").message が CRuby "m :t"、koruby "uncaught throw nil"。
 - [P3][S] cov_branch19_1128.rb:exc1（707 行）: SignalException.new("NOPE") の ArgumentError が CRuby "unsupported signal 'SIGNOPE'"、koruby "unsupported name 'NOPE'"。
+- [P3][S] cov_branch20_1128.rb:tr_bad_rng（9 行）: tr("c-a") の ArgumentError が CRuby `invalid range "c-a" in string transliteration`、koruby は範囲の文字列なし。
+- [P3][S] cov_branch20_1128.rb:tr_mb_del（19 行）: "こんにちは".delete("ん-ち") の逆順範囲（ん U+3093 > ち U+3061）が CRuby ArgumentError、koruby は範囲を黙って空にして何も消さない。
+- [P3][S] cov_branch20_1128.rb:tr_sym/tr_type/tr_type2（46-48 行）: tr に Symbol/Integer/nil を渡した TypeError が CRuby "no implicit conversion of Symbol into String" 等、koruby は "no implicit conversion into String"（型名なし）。
+- [P3][S] cov_branch20_1128.rb:scrub_longrep（104 行）: scrub に 100 バイトの置換文字列を渡すと CRuby は全長を使う（size 102）、koruby は 64 バイトで切る（66）。
+- [P3][S] cov_branch20_1128.rb:ie_fn_nil/ie_ln_big/ie_long_fn（119, 128, 129 行）: instance_eval("1", nil) が CRuby は通る（nil のファイル名）、koruby は TypeError。行番号に 2**70 は CRuby RangeError "bignum too big to convert into 'long'"、koruby は TypeError "no implicit conversion of Integer into Integer"。ファイル名が 255 バイトを超えると koruby は切る（CRuby は 300 のまま）。
+- [P3][S] cov_branch20_1128.rb:ie_exec_noblk/ce_exec_noblk（160, 165 行）: ブロック無しの instance_exec/class_exec の LocalJumpError が CRuby "no block given"、koruby "no block given (yield)"。
+- [P3][S] cov_branch20_1128.rb:alloc_fiber/alloc_module/alloc_modsub/alloc_kernel（179, 182, 194, 223 行）: Fiber.allocate が CRuby FiberError "uninitialized fiber"（koruby TypeError "allocator undefined for Fiber"）、Module.allocate と Class.new(Module).allocate が CRuby は NoMethodError "undefined method 'allocate' for class Module"（koruby は Module を返す）、Kernel.allocate の文言が CRuby "for module Kernel"、koruby "for Kernel"。
+- [P3][S] cov_branch20_1128.rb:alloc_method/alloc_umethod/alloc_binding/alloc_encoding（217-219 行、alloc_encoding はテストから外した）: Method/UnboundMethod/Binding/Encoding.allocate が CRuby TypeError "allocator undefined for X"、koruby は未初期化の object を返す（Encoding のそれは inspect が TypeError "no implicit conversion of nil into String"）。
+- [P3][S] cov_branch20_1128.rb:iv_utf8name（301 行）: "@ü" の ivar の instance_variables が CRuby [:@ü]、koruby [:"@ü"]（Symbol#inspect が非 ASCII の識別子を引用する）。
+- [P3][S] cov_branch20_1128.rb:fill_rng_len（336 行）: [1,2,3].fill(0, 1..2, 1) が CRuby TypeError "no implicit conversion of Range into Integer"、koruby "length invalid with range"。
+- [P3][S] cov_branch20_1128.rb:fill_4args（361 行）: fill(0,1,1,1) の ArgumentError が CRuby "expected 1..3"、koruby "expected 0..3"。
+- [P3][S] cov_branch20_1128.rb:fill_blk_shrink（377 行）: fill のブロック内で配列を clear すると CRuby は [] で終わる、koruby は [0, 1, 2]（縮んだ後に書き戻して伸ばす）。
+- [P3][S] cov_branch20_1128.rb:send_to_str_bad/ps_to_str_bad（406, 409 行）: send/public_send の名前の #to_str が Integer を返すと CRuby "can't convert Object into String (Object#to_str gives Integer)"、koruby "#<Object:0x…> is not a symbol nor a string"。
+- [P3][S] cov_branch20_1128.rb:send_mm_sym（460 行）: private メソッドを持つ method_missing 無しのオブジェクトで method_missing(:abc) を send した NoMethodError が CRuby "private method 'abc' called for…"、koruby "undefined method 'abc' for…"。
+- [P3][S] cov_branch20_1128.rb:send_mod_priv2（509 行）: Module.new.public_send(:module_function) が CRuby NoMethodError（private）、koruby は nil を返す（module_function が public）。
+- [P3][S] cov_branch20_1128.rb:join_empty_badsep（516 行）: [].join(1) が CRuby TypeError "no implicit conversion of Integer into String"、koruby は "" を返す（空配列で区切りを検査しない）。
+- [P3][S] cov_branch20_1128.rb:join_sep_to_str_nil（530 行）: join の区切りの #to_str が nil を返すと CRuby "can't convert Object into String (Object#to_str gives nil)"、koruby "no implicit conversion of Object into String"。
+- [P3][S] cov_branch20_1128.rb:join_to_ary_bad（535 行）: 要素の #to_ary が Integer を返すと CRuby TypeError "can't convert Object into Array (Object#to_ary gives Integer)"、koruby は例外にせず #<Object> を連結する。
