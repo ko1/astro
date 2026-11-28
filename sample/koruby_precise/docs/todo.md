@@ -1341,3 +1341,20 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_branch32_1128.rb:ai10,ai11（出力 2 行）: `[].send(:initialize, 2**70)` / `-(2**70)` が CRuby は RangeError「bignum too big to convert into 'long'」、koruby は ArgumentError「array size too big」/「negative array size」。
 - [P3][S] cov_branch32_1128.rb:tz14（出力 1 行）: `Time.new(2000,1,1,0,0,0,"+09:00".encode("UTF-16LE"))` が CRuby は「string contains null byte」、koruby は「string should have ASCII compatible encoding」。
 - [P3][S] cov_branch32_1128.rb:tz16（出力 1 行）: to_r だけを持つオブジェクトを utc_offset に渡すと、CRuby は TypeError「can't convert Object into an exact number」、koruby は 3600 として受ける。
+- [P3][S] cov_branch33_1128.rb:ap7（出力 1 行）: to_ary が Integer を返す Array#product の引数が、CRuby は「can't convert Object into Array (Object#to_ary gives Integer)」、koruby は「no implicit conversion of Object into Array」。
+- [P3][S] cov_branch33_1128.rb:ap11（出力 1 行）: `[1].product(*16 個の配列)`（17 個）が CRuby は結果を返し、koruby は NotImplementedError「>16 arrays」。
+- [P3][S] cov_branch33_1128.rb:rb27（出力 1 行）: `(nil..nil).bsearch { }` が CRuby は TypeError「can't do binary search for NilClass」、koruby は NoMethodError「undefined method '+' for nil」。
+- [P3][S] cov_branch33_1128.rb:sl13,sl29（出力 2 行）: String#slice! の引数 0 個は CRuby が「(given 0, expected 1..2)」付きの ArgumentError で koruby は付かない。3 個は CRuby が ArgumentError、koruby は 2 個として受ける。
+- [P3][S] cov_branch33_1128.rb:he26,he27（出力 2 行）: `{a: 1}.compare_by_identity.eql?({a: 1})`（と逆）が CRuby は false、koruby は true。
+- [P3][S] cov_branch33_1128.rb:fn27,fn29,fn36（出力 3 行）: File.fnmatch の第 3 引数で nil は「of nil」でなく「of NilClass」、2**70 は RangeError でなく TypeError「Integer into Integer」、to_int が String を返す場合は「can't convert Object into Integer (Object#to_int gives String)」でなく単純な文言。
+- [P3][S] cov_branch33_1128.rb:fn37（出力 1 行）: `File.fnmatch("*", "a" * 5000)` が CRuby は true、koruby は false（4096 バイトを超える文字列を黙って false にする）。
+- [P3][S] cov_branch33_1128.rb:fn41（出力 1 行）: `File.fnmatch("[]a]", "]")` が CRuby は false、koruby は true（cruby_suspects の fnmatch と同じ件）。
+- [P3][S] cov_branch33_1128.rb:gc5（出力 1 行）: Shift_JIS の getc で不正な先頭バイト 0xF0 0x9F の続きを、CRuby は 2 バイトで返し、koruby は 1 バイトで返す。
+- [P3][S] cov_branch33_1128.rb:ug23,ug30（出力 2 行）: US-ASCII の IO#ungetc(200) が CRuby は RangeError、koruby は 200 を戻す。UTF-8→UTF-16LE の stream に ungetc("a") して getc すると CRuby は [97]、koruby は [97, 0]。
+- [P3][S] cov_branch33_1128.rb:ud22,ud31（出力 2 行）: String#undump の末尾が `\` は CRuby が「invalid escape」、koruby が「unterminated dumped string」。`.force_encoding("")` は CRuby が「unknown encoding name」、koruby が「invalid dumped string; not wrapped…」。
+- [P3][S] cov_branch33_1128.rb:at34（出力 1 行）: `attr_accessor :Ä` の writer 名が CRuby は `:Ä=`、koruby は `:"Ä="` と inspect される（シンボルの inspect の差）。
+- [P3][S] cov_branch33_1128.rb:ch5-ch8,ch13-ch15,ch20（出力 8 行）: Array#chunk_while / slice_when が、CRuby はブロックなしで「tried to create Proc object without a block」、ブロック付きは遅延（Enumerator::Generator を返し、size は nil、inspect は Generator）。koruby は ブロック無しで「no block given」、ブロック付きでその場で走らせ（ブロックの例外や break が呼んだ時点で出る）、size は 3、inspect は `[1, 2, 3]:chunk_while`。
+- [P3][S] cov_branch33_1128.rb:ei10,ei11（出力 2 行）: to_s が nil / Integer を返す Exception の inspect が CRuby は「#<EiN: #<EiN:0x…>>」、koruby は「EiN」。
+- [P3][S] cov_branch33_1128.rb:ei24,ei27（出力 2 行）: UTF-16LE のメッセージの Exception#inspect は CRuby が CompatibilityError、koruby は "UTF-8" の文字列。クラスの singleton の to_s を差し替えた匿名クラスで CRuby は「#<#<Class:0x…>: m>」、koruby は差し替えた名前を使う。
+- [P3][S] cov_branch33_1128.rb:tr10-tr13,tr21,tr26,tr27（出力 7 行）: String#tr の例外の文言が違う: 範囲エラーは CRuby が `invalid range "z-a" in string transliteration`（koruby は範囲を出さない）、型エラーは CRuby が「no implicit conversion of Integer/Hash into String」・「can't convert Object into String (Object#to_str gives nil)」、koruby は「no implicit conversion into String」。
+- [P3][S] cov_branch33_1128.rb:tr54,tr55（出力 2 行）: `"hello".b.tr("l", "é")` / US-ASCII の tr で非 ASCII の置換文字を、CRuby は UTF-8 の "heééo" にし、koruby は先頭バイトだけの "he\xC3\xC3o"。
