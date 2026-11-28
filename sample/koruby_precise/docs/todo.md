@@ -1089,3 +1089,11 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_mixed11_1128.rb:ev_line_nil（出力 113 行）: `eval("__LINE__", nil, "f.rb", nil)` が CRuby は TypeError "no implicit conversion of nil into Integer"、koruby は nil を既定の 1 として通す。
 - [P3][S] cov_mixed11_1128.rb:rp_missing, rp_dirpath_missing_dir（出力 127, 129 行）: File.realpath / realdirpath の ENOENT の文言が CRuby は "@ rb_check_realpath_internal - /nonexistent_cov11/x" / "@ realpath_rec - /nonexistent_cov11"（realdirpath は存在しない最後でなく途中の dir のパス）、koruby は両方 "@ realpath - <渡したパス>"。
 - [P3][S] cov_mixed11_1128.rb:new_module（出力 150 行）: `Module.new.new` の NoMethodError の文言が CRuby は "undefined method 'new' for module #<Module:0x…>"、koruby は "for module "（無名 module の名前が空）。
+- [P3][S] cov_prelude12_1128.rb:sio pos= nil, e take nil（出力 7, 118 行）: nil を整数に変換する TypeError の文言が CRuby は "no implicit conversion of nil into Integer"、koruby の StringIO#pos= と Enumerable#take は "of NilClass into Integer"。
+- [P3][S] cov_prelude12_1128.rb:sio bom pos nonzero（出力 40 行）: pos=1 のとき set_encoding_by_bom の後の pos が CRuby は 3（BOM を読み飛ばす）、koruby は 1（pos が 0 のときだけ飛ばす）。
+- [P3][S] cov_prelude12_1128.rb:sio each_line chomp（出力 65 行）: `each_line("", chomp: true)`（段落モード）が CRuby は ["a", "b\n"]、koruby は ["a\n\n", "b\n"]（chomp が効かない）。
+- [P3][S] cov_prelude12_1128.rb:e slice_before both, e slice_after both（出力 82, 89 行）: パターンとブロックを両方渡したときの ArgumentError の文言が違う。CRuby は slice_before が "wrong number of arguments (given 1, expected 0)"、slice_after が "both pattern and block are given"。koruby は両方 "(given 1, expected 1)"。
+- [P3][S] cov_prelude12_1128.rb:e minmax_by cmp fail（出力 96 行）: Integer と String を比べて失敗したときの文言が CRuby は "comparison of Integer with String failed: comparator returned nil"、koruby は "comparison of String with 1 failed: ..."（引数の順と表記が違う）。
+- [P3][S] cov_prelude12_1128.rb:m minmax_by, m reverse_each（出力 98, 110 行）: each が引数なしの `yield` をするとき、CRuby は minmax_by / reverse_each の要素を nil、koruby は minmax_by が [1, 2] を最小に、reverse_each が [] を渡す（0 個の yield を nil でなく空配列として扱う）。
+- [P3][S] cov_prelude12_1128.rb:lazy slice_before none, lazy slice_after both（出力 128, 129 行）: Lazy#slice_before / slice_after の引数検査が無く、CRuby は ArgumentError（"given 0, expected 1" / "both pattern and block are given"）、koruby は Lazy を返す。
+- [P3][S] cov_prelude12_1128.rb:lazy tap_each size（出力 140 行）: `(1..3).lazy.tap_each { }.size` が CRuby は nil、koruby は 3。
