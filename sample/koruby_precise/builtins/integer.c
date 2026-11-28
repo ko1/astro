@@ -100,6 +100,116 @@ static bool korb_chr_too_big(const char *restrict ename, uint32_t n) {
     return false;
 }
 static RESULT korb_open_enc_name(CTX *c, korb_value *slots, korb_value v, char *out, size_t cap);   /* fwd: builtins/file.c */
+/* The bytes of Integer#chr(enc) for a non-ASCII, non-binary encoding (also String#<<): RangeError as rb_enc_uint_chr.
+ * `want_enc` UINT32_MAX = UTF-8. */
+static RESULT korb_chr_bytes(CTX *c, korb_value *slots, const korb_sword_t n, const uint32_t want_enc,
+                             unsigned char *restrict b, uint32_t *restrict lenp) {
+    if (n < 0 || n > 0xFFFFFFFFL) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)n);
+    const char *const ename = (want_enc != UINT32_MAX) ? korb_enc_name_of(c->vm, want_enc) : "UTF-8";
+    /* Unicode targets take a codepoint; every other encoding takes the
+     * integer as its own byte sequence (CRuby's rb_enc_uint_chr). */
+    static const char *const dummies[] = { "UTF-7", "UTF-16", "UTF-32", "IBM037", "ISO-2022-JP", "ISO-2022-JP-2",
+                                           "ISO-2022-JP-KDDI", "CP50220", "CP50221" };   /* Encoding#dummy? */
+    for (size_t i = 0; i < sizeof dummies / sizeof dummies[0]; i++) {
+        if (strcasecmp(ename, dummies[i]) != 0) continue;
+        if (n > 0xFF) return korb_raise(c, slots, KORB_E_RANGE, 0, "invalid codepoint 0x%lX in %s", (unsigned long)n, ename);
+        b[0] = (unsigned char)n; *lenp = 1;
+        return RESULT_OK(KORB_NIL);
+    }
+    bool unicode = false;
+    uint32_t len = korb_tc_bytes_chr(ename, (uint32_t)n, b, &unicode);
+    if (unicode && n > 0x10FFFF) {   /* UTF-8 family: "out of char range" (but not the invalid-code markers); UTF-16 / 32: invalid */
+        if (korb_chr_too_big(ename, (uint32_t)n)) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)n);
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "invalid codepoint 0x%lX in %s", (unsigned long)n, ename);
+    }
+    if (unicode) len = (n >= 0xD800 && n <= 0xDFFF) ? 0 : korb_tc_encode_name(ename, (uint32_t)n, b);   /* a surrogate is no character */
+    else if (len == 0) {                          /* no converter (GB18030 3/4-byte, EUC-JP 0x8F…): the byte structure decides */
+        const signed char (*const tr)[256] = korb_enc_trans_by_name(ename);
+        uint32_t k = 0;
+        for (int sh = 24; sh >= 0; sh -= 8) if (k || (n >> sh) & 0xFF || sh == 0) b[k++] = (unsigned char)((n >> sh) & 0xFF);
+        if (tr != NULL && korb_enc_trans_len(tr, b, 0, k) == (int32_t)k) len = k;
+    }
+    if (len == 0) {
+        if (korb_chr_too_big(ename, (uint32_t)n)) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)n);
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "invalid codepoint 0x%lX in %s", (unsigned long)n, ename);
+    }
+    *lenp = len;
+    return RESULT_OK(KORB_NIL);
+}
+static bool korb_enc_is_sjis(const struct korb_vm *vm, uint32_t enc);   /* fwd: builtins/string.c */
+static bool korb_enc_is_euc(const struct korb_vm *vm, uint32_t enc);    /* fwd */
+static uint32_t korb_utf8_encode(uint32_t cp, char *out);               /* fwd */
+static bool korb_name_in(const char *restrict nm, const char *const *list, size_t n) {
+    for (size_t i = 0; i < n; i++) if (strcasecmp(nm, list[i]) == 0) return true;
+    return false;
+}
+/* rb_enc_codelen + rb_enc_mbcput (StringIO#ungetc, sprintf %c): Onigmo's code_to_mbclen / code_to_mbc, the bytes unchecked.
+ * Returns the byte count (written to out, 8 bytes), 0 = invalid code, -1 = too big, -2 = no rule here (the caller uses Integer#chr). */
+static int korb_cp_mbcput(const struct korb_vm *vm, const uint32_t enc, const uint32_t cp, unsigned char *restrict out) {
+    static const char *const sbs[] = { "UTF-7", "UTF-16", "UTF-32", "IBM037", "ISO-2022-JP", "ISO-2022-JP-2", "ISO-2022-JP-KDDI", "CP50220", "CP50221" };
+    static const char *const db[] = { "EUC-KR", "GB2312", "GB12345", "Big5", "Big5-HKSCS", "Big5-UAO", "CP950", "CP951", "CP949", "GBK" };
+    static const char *const mb4[] = { "EUC-TW", "GB18030" };
+    const char *const nm = korb_enc_name_of(vm, enc);
+    int n = 0;
+    if (KORB_ENC_SB(vm, enc) || korb_name_in(nm, sbs, sizeof sbs / sizeof sbs[0])) {
+        if (cp > 0xFF) return 0;
+        out[0] = (unsigned char)cp; return 1;
+    }
+    if (enc == KORB_ENC_UTF8) {
+        if (cp > 0x10FFFF) return -1;
+        return (int)korb_utf8_encode(cp, (char *)out);
+    }
+    if (strcasecmp(nm, "UTF-16LE") == 0 || strcasecmp(nm, "UTF-16BE") == 0) {
+        const bool be = strcasecmp(nm, "UTF-16BE") == 0;
+        uint32_t u[2]; int nu = 1;
+        if (cp <= 0xFFFF) u[0] = cp;
+        else { u[0] = (0xD800u + ((cp - 0x10000u) >> 10)) & 0xFFFFu; u[1] = (0xDC00u + (cp & 0x3FFu)) & 0xFFFFu; nu = 2; }   /* 16-bit wrap, as Onigmo */
+        for (int i = 0; i < nu; i++) { out[n++] = (unsigned char)(be ? u[i] >> 8 : u[i]); out[n++] = (unsigned char)(be ? u[i] : u[i] >> 8); }
+        return n;
+    }
+    if (strcasecmp(nm, "UTF-32LE") == 0 || strcasecmp(nm, "UTF-32BE") == 0) {
+        const bool be = strcasecmp(nm, "UTF-32BE") == 0;
+        for (int i = 0; i < 4; i++) out[i] = (unsigned char)(cp >> (be ? 24 - 8 * i : 8 * i));
+        return 4;
+    }
+    int len;
+    if (korb_enc_is_sjis(vm, enc)) {
+        if (cp < 0x80) len = 1;
+        else if (cp < 0x100) { if (cp >= 0x81 && cp <= 0x9F) return 0; if (cp >= 0xE0 && cp <= 0xFC) return 0; len = 1; }
+        else if (cp > 0xFFFF) return -1;
+        else { const uint32_t lo = cp & 0xFF; if (lo < 0x40 || lo == 0x7F || lo > 0xFC) return 0; len = 2; }
+    } else if (korb_enc_is_euc(vm, enc)) {
+        if (cp < 0x80) len = 1;
+        else if (cp > 0xFFFFFF) return -1;
+        else if ((cp & 0xFF808080u) == 0x808080u) len = 3;
+        else if ((cp & 0xFFFF8080u) == 0x8080u) len = 2;
+        else return 0;
+    } else if (korb_name_in(nm, db, sizeof db / sizeof db[0])) {
+        if (cp > 0xFFFF) return -1;
+        len = cp > 0xFF ? 2 : 1;
+    } else if (korb_name_in(nm, mb4, sizeof mb4 / sizeof mb4[0])) {
+        len = cp > 0xFFFFFF ? 4 : cp > 0xFFFF ? 3 : cp > 0xFF ? 2 : 1;
+    } else return -2;
+    for (int i = 0; i < len; i++) out[i] = (unsigned char)(cp >> (8 * (len - 1 - i)));
+    return len;
+}
+/* Integer#__mbcput(enc): the bytes StringIO#ungetc(int) writes (nil = no rule: use #chr) */
+static RESULT korb_m_int_mbcput(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const korb_sword_t n = SELF_INT;
+    char eb[64];
+    slots[0] = KORB_SLICE_GET(a, 0);
+    CHECK(korb_open_enc_name(c, slots + 1, slots[0], eb, sizeof eb));
+    const uint32_t enc = korb_enc_index_pub(c->vm, eb);
+    if (n < 0 || n > 0xFFFFFFFFL) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)n);
+    unsigned char b[8];
+    const int len = korb_cp_mbcput(c->vm, enc, (uint32_t)n, b);
+    if (len == -2) return RESULT_OK(KORB_NIL);
+    if (len == -1) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)n);
+    if (len == 0) return korb_raise(c, slots, KORB_E_RANGE, 0, "invalid codepoint 0x%lX in %s", (unsigned long)n, korb_enc_name_of(c->vm, enc));
+    RESULT r = korb_str_new(c, slots, (const char *)b, (uint32_t)len);
+    if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, enc);
+    return r;
+}
 static RESULT korb_m_int_chr(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(KORB_BIGNUM_P(KORB_REF_GET(self))))          /* CRuby: "bignum out of char range" */
         return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum out of char range");
@@ -136,38 +246,9 @@ static RESULT korb_m_int_chr(CTX *c, korb_value *slots, korb_ref self, korb_slic
         want_enc = korb_enc_index_pub(c->vm, eb);       /* the result carries the requested encoding verbatim */
     }
     if (kind == 2) {                                  /* encode the codepoint in the requested encoding */
-        if (n < 0 || n > 0xFFFFFFFFL) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)n);
-        unsigned char b[8];
-        const char *const ename = (want_enc != UINT32_MAX) ? korb_enc_name_of(c->vm, want_enc) : "UTF-8";
-        /* Unicode targets take a codepoint; every other encoding takes the
-         * integer as its own byte sequence (CRuby's rb_enc_uint_chr). */
-        static const char *const dummies[] = { "UTF-7", "UTF-16", "UTF-32", "IBM037", "ISO-2022-JP", "ISO-2022-JP-2",
-                                               "ISO-2022-JP-KDDI", "CP50220", "CP50221" };   /* Encoding#dummy? */
-        for (size_t i = 0; i < sizeof dummies / sizeof dummies[0]; i++) {
-            if (strcasecmp(ename, dummies[i]) != 0) continue;
-            if (n > 0xFF) return korb_raise(c, slots, KORB_E_RANGE, 0, "invalid codepoint 0x%lX in %s", (unsigned long)n, ename);
-            const char ch = (char)n;
-            RESULT dr = korb_str_new(c, slots, &ch, 1);
-            if (LIKELY(dr.state == KORB_NORMAL)) KORB_STR_ENC_SET(dr.value, want_enc);
-            return dr;
-        }
-        bool unicode = false;
-        uint32_t len = korb_tc_bytes_chr(ename, (uint32_t)n, b, &unicode);
-        if (unicode && n > 0x10FFFF) {   /* UTF-8 family: "out of char range" (but not the invalid-code markers); UTF-16 / 32: invalid */
-            if (korb_chr_too_big(ename, (uint32_t)n)) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)n);
-            return korb_raise(c, slots, KORB_E_RANGE, 0, "invalid codepoint 0x%lX in %s", (unsigned long)n, ename);
-        }
-        if (unicode) len = (n >= 0xD800 && n <= 0xDFFF) ? 0 : korb_tc_encode_name(ename, (uint32_t)n, b);   /* a surrogate is no character */
-        else if (len == 0) {                          /* no converter (GB18030 3/4-byte, EUC-JP 0x8F…): the byte structure decides */
-            const signed char (*const tr)[256] = korb_enc_trans_by_name(ename);
-            uint32_t k = 0;
-            for (int sh = 24; sh >= 0; sh -= 8) if (k || (n >> sh) & 0xFF || sh == 0) b[k++] = (unsigned char)((n >> sh) & 0xFF);
-            if (tr != NULL && korb_enc_trans_len(tr, b, 0, k) == (int32_t)k) len = k;
-        }
-        if (len == 0) {
-            if (korb_chr_too_big(ename, (uint32_t)n)) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)n);
-            return korb_raise(c, slots, KORB_E_RANGE, 0, "invalid codepoint 0x%lX in %s", (unsigned long)n, ename);
-        }
+        unsigned char b[8]; uint32_t len;
+        const RESULT er = korb_chr_bytes(c, slots, n, want_enc, b, &len);
+        if (UNLIKELY(er.state != KORB_NORMAL)) return er;
         RESULT ur = korb_str_new(c, slots, (const char *)b, len);
         if (LIKELY(ur.state == KORB_NORMAL) && want_enc != UINT32_MAX) KORB_STR_ENC_SET(ur.value, want_enc);
         return ur;

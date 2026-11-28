@@ -518,7 +518,7 @@ class StringIO
       raise RangeError, "integer #{ch} too big to convert to 'int'" if ch > 0x7fffffff
       raise RangeError, "integer #{ch} too small to convert to 'int'" if ch < -0x80000000
       cp = ch & 0xffffffff
-      s = cp < 0x100 ? cp.chr : cp.chr(@__buf.encoding)
+      s = cp.__send__(:__mbcput, @__buf.encoding) || (cp < 0x100 ? cp.chr : cp.chr(@__buf.encoding))   # rb_enc_mbcput's bytes; no rule: Integer#chr
     else
       s = __to_str(ch)
     end

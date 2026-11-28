@@ -1764,6 +1764,7 @@ struct korb_vm {
      * in RESULT.value) */
     struct korb_bt_entry *bt;
     uint32_t bt_cnt, bt_capa;
+    bool fscratch0_internal;   /* the innermost live frame sat in an <internal:...> file (rubygems' require wrapper) */
 
     /* Fiber support: list of all live fibers (suspended ones' value-stacks are
      * GC roots), the currently-running fiber (NULL = main), the main stack's

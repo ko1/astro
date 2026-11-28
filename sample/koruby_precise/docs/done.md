@@ -3,6 +3,16 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-28: codepoint の範囲外と多バイト encoding の ungetc / %c / <<、DYM の uncaught（kf-6、21 本目、gate191）
+
+- 照合先は CRuby master。仕分けの見込みと実測（行番号ごとの比較、dev_sp3）: stringio_ungetc_mbcput 見込み 396 → 実測 396 → 21（375 戻り。残りは Emacs-Mule だけ）、enc_chr_econv 86 → 0（86）、int_chr_encodings 42 → 着手時点で既に 0（kf-1 で戻っていた。見込みの 42 は古い）、did_you_mean_uncaught 298 → 0（298。見込みの「余計な warning 2 行」は着手時点で既に出なくなっていて、残りは LoadError の段と `ENV.fetch` のラベルだった）。
+- **原因 1（ungetc / %c）**: CRuby は `rb_enc_codelen` + `rb_enc_mbcput` = Onigmo の code_to_mbclen / code_to_mbc の先頭 mbclen バイトを、文字として妥当かを見ずに書く。Integer#chr（妥当性まで見る）と同じ扱いにしていたのが差。encoding 族ごとに CRuby で表にして合わせた（`korb_cp_mbcput`、integer.c）: 単バイト（US-ASCII / binary / ISO-8859 / dummy）= 0..0xFF が 1 バイト・それ以上は invalid; Shift_JIS 系 = 0x81-9F・0xE0-FC の単独は invalid、2 バイトは下位が 0x40-0x7E / 0x80-0xFC のとき、0x10000 以上は too big; EUC-JP 系 = ASCII 以外は全バイトが 0x80 以上でなければ invalid（2 / 3 バイト）、0x1000000 以上は too big; EUC-KR・Big5・GB2312・GBK・CP949 = 0xFFFF までを big-endian（0x80-0xFF は 1 バイト）、それ以上は too big; EUC-TW・GB18030 = 4 バイトまで; UTF-8 = 0x10FFFF まで（サロゲートも書く）; UTF-16 は 0x10000 以上を 16 bit に丸めた式（0x110000 以上も 4 バイト）、UTF-32 は 4 バイト。メッセージ: ungetc は invalid → "invalid codepoint 0x.. in ENC"、too big → "N out of char range"、sprintf %c はどちらも ArgumentError "invalid character"（US-ASCII / binary の 0x100 以上だけ RangeError "out of char range"）。
+- **原因 2（String#<<(int)）**: UTF-8 / US-ASCII / binary 以外の encoding を単バイト・多バイトの別の分岐で扱っていた（ISO-8859-1 に 0x80 を足すと RangeError、dummy は 1 バイト、EUC-JP は 0xD800 を黙って通した）。Integer#chr(enc) と同じ `korb_chr_bytes` に統一。UTF-8 の surrogate も invalid（`(uint64)cp > 0x10FFFF || cp - 0xD800 < 0x800` の 1 比較を足しただけ）。
+- **原因 3（その他、enc_chr_econv）**: Encoding::Converter#inspect が transcoder 名（WINDOWS-1252 / MAC*）にしていなかった、UTF-32 の壊れた文字列の lstrip / strip が ArgumentError にならなかった。
+- **原因 4（did_you_mean_uncaught）**: (1) 未捕捉の LoadError で、rubygems の `<internal:…/kernel_require.rb>` の Ruby 側 `Kernel#require` が 2 段出て位置も rubygems 側の行（139）だった。CRuby は 1 段で呼び出し位置（`s5.rb:1:in 'Kernel#require'`）。`<internal:` のファイルの frame は prelude と同じに呼び元の位置で出し、C の `gem_original_require`（同名）との 2 段を 1 段に畳む。koruby が rubygems の本物の kernel_require.rb を動かしていること自体は変えていない（backtrace の段の並びは互換の対象外。メッセージと最初の行が合えばよい、の方針どおり）。(2) ENV のメソッドのラベルが `ENV.fetch`（koruby の ENV は class）で、CRuby は `fetch`。
+- 手のテスト `t/hand/kf6_codepoint_mbc_1128.rb`（24 encoding × 約 45 codepoint の ungetc / %c / `<<` を、各 codepoint の間に確保と GC.start を挟んで）。素と STRESS 7 + PURGE で CRuby と一致（dev_sp3）。
+- 残り: Emacs-Mule（stringio_ungetc 21 行。CRuby の binary は enc/emacs_mule.c の code_to_mbclen と違う答えを返す（0x10FFFF が 2 バイト等）ので規則を表から起こす必要）、`"".encode("UTF-16")` が空でなく BOM を返す（CRuby は ""）。todo に書いた。
+
 ## 2026-11-28: 正規表現の入れ子の繰り返しの警告と UTF-16/32 の `\x{…}`（kf-5、20 本目、gate190）
 
 - 照合先は CRuby master。**入れ子の繰り返しの警告**（regexp_nested_repeat_warn_1125r、見込み 324、実測 328 → 0 = 328 戻り）: 警告そのものは astrogre が持っていたが、(1) Regexp.new が出さなかった（リテラルだけ parse 時に出していた）、(2) 1 パターンに複数あっても最後の 1 つだけ（`(?:(?:a+)+)+` は CRuby が 2 回）、(3) `(?i:a?)*` `(?-mix:a+)?` のようなオプション付きの群は Onigmo では別のノードで警告しないのに、`(?:` と同じに潜って警告していた。直し: astrogre_warnmsg を改行区切りで複数持つ（1024 バイト）、NCGROUP に opt を持たせる、korb_m_re_new が検証の後に 1 つずつ Warning 経由で出す（korb_warn_caller_text_r）。

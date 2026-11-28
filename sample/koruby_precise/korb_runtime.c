@@ -14858,6 +14858,7 @@ korb_bt_label_slow(CTX *c, uint32_t mid, const struct korb_method *m)
         sep = '.';
         const korb_value att = korb_sklass_attached(vm, owner);
         if (!KORB_CLASS_P(att)) return nm;        /* singleton of a plain object: CRuby prints the bare name */
+        if (att == korb_const_get(vm, korb_intern_lit(vm, "ENV", 3))) return nm;   /* koruby's ENV is a class, CRuby's an Object */
         owner = att;
     }
     const KorbClass *const k = VAL2CLASS(owner);
@@ -15129,6 +15130,12 @@ korb_eval_frame_id(CTX *const c, const korb_value bind)
     return korb_fid_main(0, true);   /* no scope to name: the frame below the eval supplies one */
 }
 
+/* The prelude, or a file named "<internal:...>" (rubygems' core_ext/kernel_require.rb): CRuby shows its frames at the caller's position. */
+static bool korb_bt_internal_file_p(const char *const file)
+{
+    return strcmp(file, KORB_PRELUDE_FILE) == 0 || strncmp(file, "<internal:", 10) == 0;
+}
+
 /* koruby's own plumbing (`def __each_el` in the prelude, a `__x` C builtin, blocks in them): CRuby has
  * no such frame, so backtraces leave it out. */
 static bool korb_bt_internal_frame_p(const char *const file, const char *const label)
@@ -15155,7 +15162,7 @@ korb_bt_push(struct korb_vm *const vm, const char *const file, const uint32_t li
     }
     if (korb_bt_internal_frame_p(file, name)) return;
     /* a prelude frame shows at its caller's position, like a C frame (CRuby's <internal:>) */
-    const bool prelude = file != NULL && strcmp(file, KORB_PRELUDE_FILE) == 0;
+    const bool prelude = file != NULL && korb_bt_internal_file_p(file);
     if (prelude && name != NULL && strncmp(name, "block ", 6) == 0) {   /* a block in a prelude method: no frame in CRuby (C) */
         for (uint32_t i = vm->bt_cnt; i > 0 && vm->bt[i - 1].file == NULL; ) vm->bt[--i].borrow_line = 1;
         return;
@@ -15390,9 +15397,10 @@ korb_frames_snapshot_at(CTX *c, const korb_value *const lo, const korb_value *co
       n = w; }
     /* A prelude frame stands in for a CRuby core method written in Ruby, whose
      * <internal:...> frame CRuby likewise shows at its caller's position. */
+    vm->fscratch0_internal = n > 0 && vm->fscratch[0].file != NULL && korb_bt_internal_file_p(vm->fscratch[0].file);
     for (uint32_t i = n; i-- > 0; )
         if (vm->fscratch[i].kind == KORB_FID_CFUNC ||
-            (vm->fscratch[i].file != NULL && strcmp(vm->fscratch[i].file, KORB_PRELUDE_FILE) == 0)) {
+            (vm->fscratch[i].file != NULL && korb_bt_internal_file_p(vm->fscratch[i].file))) {
             if (i + 1 < n) { vm->fscratch[i].file = vm->fscratch[i + 1].file; vm->fscratch[i].line = vm->fscratch[i + 1].line; }
             else if (vm->fscratch[i].file != NULL) { vm->fscratch[i].file = NULL; vm->fscratch[i].line = 0; }   /* a fiber's bottom: nothing to borrow */
         }
@@ -15865,7 +15873,14 @@ korb_capture_backtrace_core(CTX *c, korb_value *slots, const korb_value *fbase, 
     /* [0, nb) are the frames the raise unwound out of, recorded as it went; the
      * rest are the frames still live, starting with the rescuing one — `fbase`
      * is its base and e->line the position the raise reached it at. */
-    const uint32_t d = korb_frames_snapshot_at(c, c->slots, c->slots_limit, fbase, VAL2EXC(slots[0])->line, NULL);
+    uint32_t d = korb_frames_snapshot_at(c, c->slots, c->slots_limit, fbase, VAL2EXC(slots[0])->line, NULL);
+    if (d > 0 && nb > 0 && vm->fscratch0_internal && vm->bt[nb - 1].file == NULL && vm->bt[nb - 1].name != NULL &&
+        vm->fscratch[0].label != NULL && strcmp(vm->bt[nb - 1].name, vm->fscratch[0].label) == 0) {
+        /* a C method (gem_original_require) under the <internal:> Ruby wrapper of the same name: CRuby shows one frame, at the caller */
+        vm->bt[nb - 1].borrow_line = 1;
+        memmove(&vm->fscratch[0], &vm->fscratch[1], (d - 1) * sizeof vm->fscratch[0]);
+        d--;
+    }
     const uint32_t n = nb + d;
     slots[1] = UNWRAP(korb_ary_new(c, slots + 1, n + 1));
     char buf[600];
@@ -19306,6 +19321,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_INTEGER, "to_s", korb_m_int_to_s, -1);
     korb_def_cmethod(c, KORB_C_INTEGER, "inspect", korb_m_int_to_s, -1);
     korb_def_cmethod(c, KORB_C_INTEGER, "chr", korb_m_int_chr, -1);
+    korb_def_cmethod(c, KORB_C_INTEGER, "__mbcput", korb_m_int_mbcput, 1);
     korb_def_cmethod(c, KORB_C_INTEGER, "**", korb_m_int_pow, 1);
     korb_def_cmethod(c, KORB_C_INTEGER, "pow", korb_m_int_pow, -1);
     korb_def_cmethod(c, KORB_C_INTEGER, "divmod", korb_m_int_divmod, 1);

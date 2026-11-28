@@ -960,16 +960,21 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 if (fenc == KORB_ENC_UTF8) {
                     if (cp > 0x10FFFF) { coerce_err = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "invalid character"); has_coerce_err = true; err = true; break; }
                     cnbytes = (int)korb_utf8_encode((uint32_t)cp, enc); cbytes = enc;
-                } else if (fenc == KORB_ENC_USASCII || KORB_ENC_SB(c->vm, fenc)) {   /* one byte, any value */
-                    if (cp > 0xFF) { coerce_err = korb_raise(c, slots + 1, KORB_E_RANGE, 0, "%ld out of char range", cp); has_coerce_err = true; err = true; break; }
-                    enc[0] = (char)cp; cnbytes = 1; cbytes = enc;
-                } else {                                   /* multibyte "other": the code IS the byte sequence (big-endian) */
-                    cnbytes = 0;
-                    for (int sh = 24; sh >= 0; sh -= 8) { const int b = (int)((cp >> sh) & 0xFF); if (b || cnbytes || sh == 0) enc[cnbytes++] = (char)b; }
-                    cbytes = enc;
-                    const signed char (*const tr)[256] = korb_enc_trans_of(c->vm, fenc);   /* Shift_JIS 0xC2 is one (kana) character */
-                    if (tr != NULL ? korb_enc_trans_len(tr, (const unsigned char *)enc, 0, (uint32_t)cnbytes) != cnbytes : (cp >= 0x80 && cp <= 0xFF)) {
-                        coerce_err = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "invalid character"); has_coerce_err = true; err = true; break;
+                } else if ((fenc == KORB_ENC_USASCII || fenc == KORB_ENC_BINARY) && cp > 0xFF) {   /* the one-byte ASCII encodings: RangeError */
+                    coerce_err = korb_raise(c, slots + 1, KORB_E_RANGE, 0, "%ld out of char range", cp); has_coerce_err = true; err = true; break;
+                } else {                                   /* rb_enc_codelen + rb_enc_mbcput: the code's bytes, unchecked; none = ArgumentError */
+                    unsigned char mb[8];
+                    const int ml = korb_cp_mbcput(c->vm, fenc, (uint32_t)cp, mb);
+                    if (ml > 0) { memcpy(enc, mb, (size_t)ml); cnbytes = ml; cbytes = enc; }
+                    else if (ml != -2) { coerce_err = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "invalid character"); has_coerce_err = true; err = true; break; }
+                    else {                                 /* no rule for this encoding: the code IS the byte sequence (big-endian) */
+                        cnbytes = 0;
+                        for (int sh = 24; sh >= 0; sh -= 8) { const int b = (int)((cp >> sh) & 0xFF); if (b || cnbytes || sh == 0) enc[cnbytes++] = (char)b; }
+                        cbytes = enc;
+                        const signed char (*const tr)[256] = korb_enc_trans_of(c->vm, fenc);   /* Shift_JIS 0xC2 is one (kana) character */
+                        if (tr != NULL ? korb_enc_trans_len(tr, (const unsigned char *)enc, 0, (uint32_t)cnbytes) != cnbytes : (cp >= 0x80 && cp <= 0xFF)) {
+                            coerce_err = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "invalid character"); has_coerce_err = true; err = true; break;
+                        }
                     }
                 }
             }

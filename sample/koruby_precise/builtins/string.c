@@ -1467,7 +1467,7 @@ static RESULT korb_str_append_one(CTX *c, korb_value *slots, korb_ref self, korb
     if (FIXNUM_P(o)) {
         korb_sword_t cp = FIX2LONG(o);
         const uint32_t enc = KORB_STR_ENC(KORB_REF_GET(self));
-        if (KORB_ENC_SB(c->vm, enc)) {          /* ASCII-8BIT / US-ASCII: append ONE byte, no UTF-8 encoding */
+        if (enc == KORB_ENC_USASCII || enc == KORB_ENC_BINARY) {   /* append ONE byte, no UTF-8 encoding */
             /* a US-ASCII string that takes a high byte becomes BINARY (CRuby) */
             if (enc == KORB_ENC_USASCII && cp >= 128 && cp <= 255) {
                 const char b = (char)(uint8_t)cp;
@@ -1480,33 +1480,17 @@ static RESULT korb_str_append_one(CTX *c, korb_value *slots, korb_ref self, korb
             char b = (char)(uint8_t)cp;
             return korb_str_cat(c, slots, self, &b, 1);
         }
-        if (enc != KORB_ENC_UTF8) {
-            bool be = true;
-            const uint32_t unit = korb_enc_fixed_unit(c->vm, enc, &be);
-            if (unit == 2 || unit == 4) {        /* UTF-16/32: the scalar in code units of that byte order */
-                if (cp < 0) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)cp);
-                if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
-                    return korb_raise(c, slots, KORB_E_RANGE, 0, "invalid codepoint 0x%lX in %s", (long)cp, korb_enc_name_of(c->vm, enc));
-                uint32_t units[2], nu = 1;
-                if (unit == 4) units[0] = (uint32_t)cp;
-                else if (cp < 0x10000) units[0] = (uint32_t)cp;
-                else { units[0] = 0xD800u + (((uint32_t)cp - 0x10000u) >> 10); units[1] = 0xDC00u + (((uint32_t)cp - 0x10000u) & 0x3FF); nu = 2; }
-                char mb[8]; uint32_t n = 0;
-                for (uint32_t u = 0; u < nu; u++)
-                    for (uint32_t k = 0; k < unit; k++)
-                        mb[n++] = (char)(uint8_t)(units[u] >> (8 * (be ? unit - 1 - k : k)));
-                return korb_str_cat(c, slots, self, mb, n);
-            }
+        if (enc != KORB_ENC_UTF8) {              /* every other encoding: Integer#chr(enc) (rb_enc_uint_chr's bytes and RangeErrors) */
+            unsigned char mb[8]; uint32_t n;
+            const RESULT er = korb_chr_bytes(c, slots, cp, enc, mb, &n);
+            if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+            return korb_str_cat(c, slots, self, (const char *)mb, n);
         }
-        if (enc != KORB_ENC_UTF8) {              /* multibyte "other" (EUC-JP, SJIS, …): the code IS the byte sequence */
-            if (cp < 0 || cp > 0xFFFFFFFFL) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)cp);
-            if (cp >= 0x80 && cp <= 0xFF)
-                return korb_raise(c, slots, KORB_E_RANGE, 0, "invalid codepoint 0x%lX in %s", (long)cp, korb_enc_name_of(c->vm, enc));
-            char mb[4]; uint32_t n = 0;
-            for (int sh = 24; sh >= 0; sh -= 8) { const int b = (int)((cp >> sh) & 0xFF); if (b || n || sh == 0) mb[n++] = (char)b; }
-            return korb_str_cat(c, slots, self, mb, n);
+        if (UNLIKELY((uint64_t)cp > 0x10FFFF || (uint64_t)cp - 0xD800u < 0x800u)) {   /* out of range, or a surrogate: no character */
+            unsigned char mb[8]; uint32_t n;
+            const RESULT er = korb_chr_bytes(c, slots, cp, UINT32_MAX, mb, &n);
+            if (UNLIKELY(er.state != KORB_NORMAL)) return er;
         }
-        if (cp < 0 || cp > 0x10FFFF) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)cp);
         char buf[4]; uint32_t n = korb_utf8_encode((uint32_t)cp, buf);   /* stable C buffer */
         return korb_str_cat(c, slots, self, buf, n);
     }
@@ -2141,6 +2125,29 @@ static void korb_str_strip_span(const struct korb_vm *vm, uint32_t enc, const Ko
 static RESULT korb_str_strip_enc_check(CTX *c, korb_value *slots, korb_value v, int mode) {
     const uint32_t enc = KORB_STR_ENC(v);
     const signed char (*const trans)[256] = enc >= KORB_ENC_OTHER_MIN ? korb_enc_trans_of(c->vm, enc) : NULL;   /* EUC-JP, Shift_JIS … */
+    bool be32 = true;
+    if (enc >= KORB_ENC_OTHER_MIN && korb_enc_fixed_unit(c->vm, enc, &be32) == 4) {   /* UTF-32: a unit above U+10FFFF / a surrogate / a partial tail is broken */
+        const KorbString *const s32 = VAL2STR(v);
+        const unsigned char *const q = (const unsigned char *)korb_str_ptr(s32);
+        uint32_t bad = s32->len, i = 0;                     /* offset of the first broken unit; len = none */
+        for (; i + 4 <= s32->len; i += 4) {
+            const uint32_t u = be32 ? ((uint32_t)q[i] << 24 | q[i + 1] << 16 | q[i + 2] << 8 | q[i + 3])
+                                    : ((uint32_t)q[i + 3] << 24 | q[i + 2] << 16 | q[i + 1] << 8 | q[i]);
+            if (u > 0x10FFFF || (u >= 0xD800 && u <= 0xDFFF)) { bad = i; break; }
+        }
+        if (bad == s32->len && i < s32->len) bad = i;       /* the partial tail */
+        if (bad == s32->len) return RESULT_OK(KORB_NIL);
+        char m32[96];
+        snprintf(m32, sizeof m32, "invalid byte sequence in %s", korb_enc_name_of(c->vm, enc));
+        if (mode != 2) {                                    /* lstrip reaches the broken unit only through leading spaces */
+            uint32_t j = 0;
+            while (j < bad && j + 4 <= s32->len && (be32 ? (q[j] | q[j + 1] | q[j + 2]) == 0 && q[j + 3] <= ' '
+                                                         : (q[j + 1] | q[j + 2] | q[j + 3]) == 0 && q[j] <= ' ')) j += 4;
+            if (j >= bad) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s", m32);
+        }
+        if (mode != 1) return korb_raise_enc_compat_msg(c, slots, m32);
+        return RESULT_OK(KORB_NIL);
+    }
     if (enc != KORB_ENC_UTF8 && trans == NULL) return RESULT_OK(KORB_NIL);
     const KorbString *const s = VAL2STR(v);
     const unsigned char *const p = (const unsigned char *)korb_str_ptr(s);

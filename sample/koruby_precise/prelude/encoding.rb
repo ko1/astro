@@ -1274,7 +1274,8 @@ UTF-8>UTF-32 1e
 
     attr_reader :source_encoding, :destination_encoding
 
-    def inspect = "#<#{self.class}: #{Converter.__description(@src_name, @dst_name, @flags)}>"
+    # the transcoders are registered as WINDOWS-* / MAC* (as in the error messages)
+    def inspect = "#<#{self.class}: #{Converter.__description(*[@src_name, @dst_name].map { |n| n.match?(/\A(?:Windows-(?!31J)|mac)/) ? n.upcase : n }, @flags)}>"
 
     def convpath
       @elems.map { |e| e.deco ? e.dst.dup : [Encoding.find(e.src), Encoding.find(e.dst)] }
