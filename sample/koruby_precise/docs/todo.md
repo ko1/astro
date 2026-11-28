@@ -1404,3 +1404,14 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_branch38_1128.rb:u12（出力 1 行）: `1.upto(Float::INFINITY).class` は CRuby が Enumerator、koruby が Enumerator::ArithmeticSequence（korb_int_iter のコメントに既知の差として書いてある。`first` / `zip` が値を作らず遅延させるための選択）。
 - [P3][S] cov_branch38_1128.rb:c34, c35（出力 2 行）: `Complex("1." + "0" * 70)` は CRuby が `(1.0+0i)`、koruby が nil（`exception: false`）。`Complex("0." + "1" * 70)` は CRuby が `(0.1111111111111111+0i)`、koruby が ArgumentError。korb_cpx_component の Float 成分が 64 バイトのバッファ（`hi - lo >= sizeof buf`）で打ち切るため、70 桁の小数が通らない。
 - [P3][S] cov_branch38_1128.rb:st6（出力 1 行）: 存在しないパスの `File.stat` の Errno::ENOENT メッセージが、CRuby は `@ rb_file_s_stat - <path>`、koruby は `@ stat - <path>`（`File::Stat.new` の `@ rb_stat_init` は一致）。
+- [P3][S] cov_branch39_1128.rb:bc11（出力 1 行）: `"\xFF\x0F\xF0\x01".b.bit_count(1.5, 2.5)` は CRuby が 2（#to_int で切り捨て）、koruby が TypeError（Float を Integer に暗黙変換できない）
+- [P3][S] cov_branch39_1128.rb:dp15（出力 1 行）: `"hello".delete_prefix(o)`（`o.to_str` が nil）の TypeError が、CRuby は `can't convert Object into String (Object#to_str gives nil)`、koruby は `no implicit conversion of Object into String`
+- [P3][S] cov_branch39_1128.rb:rn9, rn20, rn26（出力 3 行）: `Random#rand(-2**70)` のメッセージが CRuby は数値、koruby は `a negative Integer`。`rand(:a..:c)` は CRuby が TypeError（Range into Integer）、koruby が Symbol の `-` の NoMethodError。`Random.new.rand(1, 2)` は CRuby が ArgumentError（given 2, expected 0..1）、koruby が 0 を返す
+- [P3][S] cov_branch39_1128.rb:cm8（出力 1 行）: `[2**70, Float::NAN].max` の ArgumentError のメッセージの並び（CRuby は `Float with Integer`、koruby は `Integer with NaN`）
+- [P3][S] cov_branch39_1128.rb:st16, st21, st24, st25, st27（出力 5 行）: `String(1, 2)` は CRuby が ArgumentError、koruby が "1"。`respond_to?` が例外を投げるオブジェクトを `String()` に渡すと CRuby はその RuntimeError、koruby は TypeError。無名クラスのインスタンスの `String()` の TypeError に出るクラス名が、CRuby は `#<Class:0x…>`、koruby は `Object`
+- [P3][S] cov_branch39_1128.rb:hz18（出力 1 行）: `{a: 1, b: 2, c: 3}.zip([1, 2, 3], 4..6, 7.step(9))` の最後の列が、CRuby は 9、koruby は nil（`7.step(9)` の 3 つ目の要素が落ちる）
+- [P3][S] cov_branch39_1128.rb:io34（出力 1 行）: UTF-16LE の外部エンコーディング付きの IO に、UTF-16LE の不完全なバイト列（`"x".force_encoding("UTF-16LE")`）を `puts` すると、CRuby は InvalidByteSequenceError、koruby は何も起こさず nil
+- [P3][S] cov_branch39_1128.rb:yd17, yd40（出力 2 行）: `Enumerator.new { |y| y.yield(1, ..., 10) }`（引数 10 個以上）の `lazy.map { |*a| a.size }` と `each { |*a| a.size }` が、CRuby は 10（11 個なら 11）、koruby は 1（引数が 8 個を超えると 1 つの配列に畳まれる）
+- [P3][S] cov_branch39_1128.rb:yd19（出力 1 行）: `Enumerator.new(3) { }.lazy.size` が CRuby は 3、koruby は nil
+- [P3][S] cov_branch39_1128.rb:yd37（出力 1 行）: `Enumerator.new { |y| y.yield(1, 2); ... }.each { |a| raise StopIteration }` が CRuby は StopIteration を投げ、koruby は握りつぶして [] を返す
+- [P3][S] cov_branch39_1128.rb:pc15（出力 1 行・末尾に移した）: home の無い `proc { return 1 }` を `[3].map(&pr)` に渡すと、CRuby は LocalJumpError（unexpected return）、koruby は出力の行が丸ごと消える（`t` の中で return が通り抜ける）
