@@ -1066,3 +1066,4 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_builtins5_1128.rb:tn4/tn35（出力 328・359 行）: Time.new の引数（tn4 は値が違う 30 と 1、tn35 は 8 個の引数を CRuby は ArgumentError、koruby は受けて "+000007" を作る）。
 - [P3][S] cov_builtins5_1128.rb:cg24（出力 402 行）: const_get / const_defined? の真偽が違う（CRuby false、koruby true）。どの形かは未確認。
 - 注: 上の 9 件は agent の報告から漏れていた（dev_sp3 は「不一致 30」、agent は 4 行だけ拾った）。lead が sp3 の出力の diff で確認して足した（2026-11-28）。
+- [P3][S] cov_builtins6_1128.rb:binread_off_neg（出力 195 行）: File.binread(path, 1, -1) の Errno::EINVAL の文言が違う。CRuby は "Invalid argument @ rb_io_seek - <path>"、koruby は末尾の path が空（"... @ rb_io_seek - "）。
