@@ -1466,3 +1466,5 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_branch46_1129.rb:sidx-argc3,ri-argc2,hsum-argc（出力 3 行）: 引数の個数の検査が無い。`"a".index("a", 0, 0)` は 0、`[1].rindex(1, 2)` は 0（CRuby は "given 3, expected 1..2" / "given 2, expected 0..1"）、`{a: 1}.sum(1, 2)` は 2 個目を無視して TypeError "Array can't be coerced into Integer"（CRuby は "given 2, expected 0..1"）。
 - [P3][S] cov_branch46_1129.rb:fdm-cpx,fdm-cpx2（出力 2 行）: `7.5.divmod(Complex(1, 0))` が CRuby は NoMethodError "undefined method 'divmod' for an instance of Complex"（coerce 後に Complex#divmod を呼ぶ）、koruby は TypeError "Complex can't be coerced into Float"。
 - [P3][S] cov_branch46_1129.rb:merge-self-lk（出力 1 行）: 受け手の key の #hash が（作った後で）raise するようになった Hash に `merge` すると、CRuby は保存してあるハッシュ値のまま写して成功し、koruby は key を再ハッシュして RuntimeError を伝える。
+
+- [P1][M] **族: 可変長引数の組み込みが引数の数を見ずに、渡していない slot の古い値を読む**（lead 11/29）: `File.readlines`（引数なし）、`"a".index`（引数なし）が ArgumentError にならず、前に置かれた値（Integer）を引数として読んで TypeError になる（cov_branch45 / cov_branch46、再現 trials/2026-11-27-koruby-coverage/repro_readlines_noarg_1129.rb）。同じ形は他にもあるはず: 組み込みを全部、引数 0 個と多すぎで呼んで CRuby と比べる網（cov_argc47）で洗い出す。直すときは、個々に足すより登録側（arity の宣言と argc の検査）で塞げないかを先に見る。
