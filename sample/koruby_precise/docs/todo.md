@@ -1245,3 +1245,16 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_branch23_1128.rb:r71（392 行）: EUC-JP の名前で LoadError を出したとき、CRuby は message が ASCII-8BIT・path が EUC-JP、koruby は両方 UTF-8。
 - [P3][S] cov_branch23_1128.rb:r73・r74（394・395 行）: 4096 文字を超える名前の require の LoadError の message が、CRuby は名前の全文、koruby は 4095 文字で切る（namebuf の上限）。
 - [P3][S] cov_branch23_1128.rb:r88（409・412 行）: load(path, 1, 2) は CRuby が ArgumentError（given 3, expected 1..2）、koruby は余った引数を無視して読み込む。
+- [P3][S] cov_branch24_1128.rb:[:fiber_noblk, *]・[:subfib_noblk, *]（229〜234・469〜474 行）: ブロック無しの Fiber.new / Fiber サブクラスの new を CRuby は "tried to create Proc object without a block" で拒否し、koruby は "tried to create a Fiber without a block"。
+- [P3][S] cov_branch24_1128.rb:[:*, :meth]（304〜352・526 行）: new を持たないクラス（Integer・Symbol・Float・Rational・Method・Binding・MatchData・undef した class・Comparable）の `k.method(:new)` の NameError の message が、CRuby は "#<Class:Integer>"（Comparable は 'Module'）、koruby は無名の "#<Class:0x…>"。
+- [P3][S] cov_branch24_1128.rb:[:io, *]（367〜372 行）: IO.new(99999) の EBADF の message が CRuby は "Bad file descriptor"、koruby は "Bad file descriptor @  - " （空の位置と名前が付く）。
+- [P3][S] cov_branch24_1128.rb:g02・g05（533・536 行）: to_s が String 以外（5）を返すオブジェクトを %{a} / %s に渡すと、CRuby は "#<ToSBad:0x…>"（any_to_s）、koruby は "5"。
+- [P3][S] cov_branch24_1128.rb:g18（549 行）: format("%<a>1$d", {a: 5}) は CRuby が "value given twice - 1$"、koruby が "malformed format string - %$"。
+- [P3][S] cov_branch24_1128.rb:g28（559 行）: format("%<a>", {a: 1}) は CRuby が "malformed format string"、koruby が "incomplete format specifier; use %% (double %) instead"。
+- [P3][S] cov_branch24_1128.rb:h03・h05（568・570 行）: `*` / `.*` に to_int が String を返すオブジェクトを渡すと、CRuby は "can't convert WBad into Integer (WBad#to_int gives String)"、koruby は "no implicit conversion of String into Integer"。
+- [P3][S] cov_branch24_1128.rb:n14（611 行）: format("%f", Complex(1, 1)) の RangeError の message が CRuby は "can't convert 1+1i into Float"、koruby は "can't convert Complex into Float"。
+- [P3][S] cov_branch24_1128.rb:n44（641 行）: to_int が raise するオブジェクトを %d に渡すと、CRuby は raise を握って TypeError "can't convert Object into Integer"、koruby は元の RuntimeError を伝える。
+- [P3][S] cov_branch24_1128.rb:c10・c14（657・661 行）: %c に to_ary が [66, 1] を返す / to_str が 5 を返すオブジェクトを渡すと、CRuby は TypeError、koruby は "B" / "\u0005" を返す。
+- [P3][S] cov_branch24_1128.rb:c34（681 行）: format("%c", "é".b) は CRuby が先頭 1 バイト "\xC3"、koruby は文字 2 バイト "\xC3\xA9"。
+- [P3][S] cov_branch24_1128.rb:m32・m33（733・734 行）: format("%1$%|", 1) と format("%<a>%", {a: 1}) は CRuby が "%|" / "%"、koruby が ArgumentError "invalid format character - %"。
+- [P3][S] 参考（cov_branch24 の初版で外した）: Class.instance_method(:new).bind(k).call は Data・Proc・Thread・Class・Integer・Regexp 等で CRuby とほぼ全て違う（CRuby は allocator undefined の TypeError 等、koruby は通常の new と同じ動き）。
