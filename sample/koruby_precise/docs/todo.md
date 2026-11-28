@@ -1067,3 +1067,6 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_builtins5_1128.rb:cg24（出力 402 行）: const_get / const_defined? の真偽が違う（CRuby false、koruby true）。どの形かは未確認。
 - 注: 上の 9 件は agent の報告から漏れていた（dev_sp3 は「不一致 30」、agent は 4 行だけ拾った）。lead が sp3 の出力の diff で確認して足した（2026-11-28）。
 - [P3][S] cov_builtins6_1128.rb:binread_off_neg（出力 195 行）: File.binread(path, 1, -1) の Errno::EINVAL の文言が違う。CRuby は "Invalid argument @ rb_io_seek - <path>"、koruby は末尾の path が空（"... @ rb_io_seek - "）。
+- [P3][S] cov_syntax7_1128.rb:g13（出力 180 行）: `$-i = 1` が CRuby は TypeError（no implicit conversion of Integer into String）、koruby は代入が通って 1。
+- [P3][S] cov_syntax7_1128.rb:g16, g17（出力 183〜184 行）: `$DEBUG = 1` の読み戻しが CRuby は 1、koruby は true。`$* = 1` が CRuby は NameError（$* is a read-only variable）、koruby は代入が通って 1。
+- [P3][S] cov_syntax7_1128.rb:f20（出力 220 行）: `for i in (1..3).each_slice(2); end` の値が CRuby は 1..3（each の戻り）、koruby は Enumerator 自身。
