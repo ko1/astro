@@ -1138,3 +1138,21 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_branch16_1128.rb:sup send none（898 行）: `def send(*a); super; end` を引数なしで呼ぶと CRuby は ArgumentError "no method name given"、koruby は NoMethodError "super: no superclass method 'send'"。
 - [P3][S] cov_branch16_1128.rb:sup toplevel def（957 行）: トップレベルの def の中の super の NoMethodError で receiver が CRuby は "main"、koruby は "an instance of Object"。
 - [P3][S] cov_branch16_1128.rb:sup dm mod ieval（972 行）: module の define_method 内で `Object.new.instance_eval { super(*a) }` すると CRuby は TypeError "self has wrong type to call super in this context: Object (expected #<Class:0x…>)"、koruby は NoMethodError。
+- [P3][S] cov_branch17_1128.rb:te の eval 文字列の構文エラー・Proc#inspect（出力 43〜56・64・175 行）: `eval(src, binding)` の既定ファイル名 "(eval at FILE:LINE)" の LINE が、CRuby は eval を呼んだ行、koruby は binding を作った行（korb_eval_binding_core の「callsite ≈ binding's site」の近似）。
+- [P3][S] cov_branch17_1128.rb:sn ::method upper（104 行）: `n::Foo`（Foo は定数でなくメソッド名の大文字）の TypeError の本文で、CRuby は inspect に ivar が出る（`#<CN:0x @v=8, @w=10>`）、koruby は出ない（`#<CN:0x>`）。
+- [P3][S] cov_branch17_1128.rb:ca Hash to_hash bad / to_ary bad / ca sub Hash to_hash bad（254・256・301 行）: `Hash[obj]` で obj.to_hash / to_ary が非 Hash / 非 Array を返すと CRuby は TypeError "can't convert Object into Hash (Object#to_hash gives Integer)"、koruby は ArgumentError "odd number of arguments for Hash"。
+- [P3][S] cov_branch17_1128.rb:ev bad binding（326 行）: `eval("1", 5)` の TypeError は CRuby "expected binding"、koruby "expected Binding"。
+- [P3][S] cov_branch17_1128.rb:ev line nil / ev fname nil（336・337 行）: `eval(s, binding, "f", nil)` と `eval(s, binding, nil)` は CRuby が TypeError（nil を Integer / String に変換できない）、koruby は受け付ける。
+- [P3][S] cov_branch17_1128.rb:ev too many / ev too few（343・344 行）: `eval` の引数の数の検査が CRuby は 1..4（5 個は ArgumentError）、koruby は 5 個を受け付け、0 個のとき期待値を "1..3" と書く。
+- [P3][S] cov_branch17_1128.rb:ev const in instance_eval（368 行）: `EvM.instance_eval("EvC")` の NameError の本文が CRuby は "uninitialized constant #<Class:EvM>::EvC"、koruby は "uninitialized constant EvC"。
+- [P3][S] cov_branch17_1128.rb:ev binding eval err（388 行）: `binding.eval` を引数なしで呼ぶと期待値の表記が CRuby は "1..3"、koruby は "1+"。
+- [P3][S] cov_branch17_1128.rb:ev binding lv get bad name / lv defined bad（398・399・406 行）: `local_variable_get(:A)` / `("a b")` は CRuby が NameError "wrong local variable name 'A' for ..."、koruby は "local variable 'A' is not defined for ..."。`local_variable_defined?(:A)` は CRuby が同じ NameError、koruby は false。
+- [P3][S] cov_branch17_1128.rb:ev instance_exec str / module_exec str（460・495 行）: `instance_exec("1")`（ブロックなし）の LocalJumpError の本文が CRuby "no block given"、koruby "no block given (yield)"。
+- [P3][S] cov_branch17_1128.rb:Module.nesting を eval 文字列の中で見た結果（469・489・500・507・514〜517 行）: `Class.new.class_eval("Module.nesting.size")` は CRuby 1・koruby 0、`EvN::In.module_eval("Module.nesting")` は CRuby [EvN::In]・koruby [EvN::In, EvN]、`instance_eval("Module.nesting")` は CRuby [#<Class:X>] か [Object]・koruby [] か [EvT]、singleton メソッド内の eval は CRuby [#<Class:EvS>, EvS]・koruby [EvS]。
+- [P3][S] cov_branch17_1128.rb:ev eval zsuper blk（539 行）: メソッド内の `eval("super")` で呼び出し側のブロックが super 先へ渡らず、koruby は LocalJumpError "no block given (yield)"（CRuby は :blk を返す）。
+- [P2][S] cov_branch17_1128.rb:ev eval proc ret from method（567 行）: `def m = eval("proc { return 3 }").call` は CRuby が 3、koruby は LocalJumpError "unexpected return"。
+- [P2][S] cov_branch17_1128.rb（除外した件）: トップレベルの block の中で `eval("[1].each { return 9 }; 3")` を呼ぶと CRuby は LocalJumpError "unexpected return"、koruby は例外にならずスクリプトが黙って rc=0 で終了する（以降の出力が全部消える）。
+- [P3][S] cov_branch17_1128.rb:ev eval line big / big2（593・594 行）: `eval(s, b, "x", 2**31)` は CRuby が RangeError "too big to convert to 'int'"、koruby は黙って桁あふれ（-2147483648 / 0）。
+- [P3][S] cov_branch17_1128.rb:dm method other class / dm method superclass（613・615 行）: define_method に別クラスの UnboundMethod を渡したときの TypeError "bind argument must be a subclass of #<Class:0x...>" で、koruby は無名クラスの名前が空になる。
+- [P3][S] cov_branch17_1128.rb:dm private in method（631 行）: `def self.mk = (private; define_method(:a) { 1 })` は CRuby が public（メソッド内の private は効かない）、koruby は private になる。
+- [P3][S] cov_branch17_1128.rb:dm inspect（697 行）: define_method で作ったメソッドの Method#inspect が CRuby "#<Method: #<C>#a(x) FILE:LINE>"、koruby "#<Method: #<C>#a(*)>"（引数名と位置が出ない）。
