@@ -1081,6 +1081,7 @@ static RESULT korb_m_obj_initialize_copy(CTX *c, korb_value *slots, korb_ref sel
 static RESULT korb_m_obj_define_singleton_method(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     RESULT sc = korb_m_obj_singleton_class(c, slots, self, KORB_SLICE_MAKE(NULL, 0));
     if (UNLIKELY(sc.state != KORB_NORMAL)) return sc;
+    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));    /* the object itself, not its (frozen) singleton class; after the singleton check (a Float: TypeError) */
     slots[0] = sc.value;                                  /* root the singleton class across define_method */
     /* always public, even inside that singleton's own `class << x; private` body (CRuby) */
     const uint8_t sv = VAL2CLASS(slots[0])->cur_visibility;
