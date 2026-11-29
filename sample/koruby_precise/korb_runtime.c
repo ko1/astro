@@ -1879,6 +1879,15 @@ korb_num2int(CTX *c, korb_value *slots, const korb_value v, int *restrict out)
     return RESULT_OK(KORB_NIL);
 }
 
+/* the Float in rb_num2long's "float %s out of range of integer": "%-.10g", with Inf / -Inf / NaN */
+static void
+korb_float_range_str(double d, char *buf, size_t cap)
+{
+    if (isnan(d)) snprintf(buf, cap, "NaN");
+    else if (isinf(d)) snprintf(buf, cap, "%s", d < 0 ? "-Inf" : "Inf");
+    else snprintf(buf, cap, "%-.10g", d);
+}
+
 /* CRuby's Float#to_s (flo_to_s): the shortest round-tripping digits, placed by
  * their decimal point — fixed when the point falls inside the digits or within
  * DBL_DIG places, "0.000ddd" down to 1e-4, otherwise d.ddde±XX.  buf must be
@@ -14477,6 +14486,10 @@ korb_mul_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t 
     if (KORB_STRING_P(l)) {
         korb_sword_t cnt;
         if (UNLIKELY(!korb_to_index(rhs, &cnt))) {       /* coerce the count via #to_int (lhs is a korb_ref → GC-safe) */
+            if (KORB_FLOAT_P(rhs) && !(korb_float_val(rhs) > -0x1p63 && korb_float_val(rhs) < 0x1p63)) {   /* NaN, ±Inf, 1e30: rb_num2long's RangeError */
+                char fb[40]; korb_float_range_str(korb_float_val(rhs), fb, sizeof fb);
+                return korb_raise(c, slots, KORB_E_RANGE, line, "float %s out of range of integer", fb);
+            }
             RESULT cr = korb_coerce_to_int(c, slots, &rhs);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (!korb_to_index(rhs, &cnt)) {
@@ -14512,6 +14525,10 @@ korb_mul_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t 
         return korb_raise(c, slots, KORB_E_ARGUMENT, line, "argument too big");
     }
     if (KORB_ARRAY_P(l) && (FIXNUM_P(rhs) || KORB_FLOAT_P(rhs))) {   /* Array * n → repeated array (Float coerced via to_int) */
+        if (KORB_FLOAT_P(rhs) && !(korb_float_val(rhs) > -0x1p63 && korb_float_val(rhs) < 0x1p63)) {   /* NaN, ±Inf, 1e30 */
+            char fb[40]; korb_float_range_str(korb_float_val(rhs), fb, sizeof fb);
+            return korb_raise(c, slots, KORB_E_RANGE, line, "float %s out of range of integer", fb);
+        }
         korb_sword_t cnt = FIXNUM_P(rhs) ? FIX2LONG(rhs) : (korb_sword_t)korb_float_val(rhs);
         if (cnt < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "negative argument");
         uint32_t len = VAL2ARY(l)->len;

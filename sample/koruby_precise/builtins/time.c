@@ -838,7 +838,7 @@ static RESULT korb_time_validate(CTX *c, korb_value *slots, const korb_sword_t *
 /* a Float component as NUM2INT reads it: past a long it names the float */
 static RESULT korb_time_float_comp(CTX *c, korb_value *slots, const double d, korb_sword_t *const out) {
     if (!(d > -9223372036854775808.0 && d < 9223372036854775808.0)) {
-        char fb[40]; korb_float_to_s(d, fb);
+        char fb[40]; korb_float_range_str(d, fb, sizeof fb);
         return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", fb);
     }
     *out = (korb_sword_t)d;

@@ -304,13 +304,13 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
     korb_sword_t i;
     if (UNLIKELY(!korb_to_index(i0, &i))) {
         if (KORB_INTEGER_P(i0)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-        if (KORB_FLOAT_P(i0)) { char fb[40]; korb_float_to_s(korb_float_val(i0), fb);
+        if (KORB_FLOAT_P(i0)) { char fb[40]; korb_float_range_str(korb_float_val(i0), fb, sizeof fb);
                                 return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", fb); }
         RESULT cr = korb_coerce_to_int(c, slots, &i0);     /* coerce via #to_int */
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         if (!korb_to_index(i0, &i)) {
             if (KORB_INTEGER_P(i0)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-        if (KORB_FLOAT_P(i0)) { char fb[40]; korb_float_to_s(korb_float_val(i0), fb);
+        if (KORB_FLOAT_P(i0)) { char fb[40]; korb_float_range_str(korb_float_val(i0), fb, sizeof fb);
                                 return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", fb); }
             return korb_raise_no_int(c, slots, i0);
         }
@@ -322,13 +322,13 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
         korb_sword_t len;
         if (UNLIKELY(!korb_to_index(lv, &len))) {
             if (KORB_INTEGER_P(lv)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-            if (KORB_FLOAT_P(lv)) { char fb[40]; korb_float_to_s(korb_float_val(lv), fb);
+            if (KORB_FLOAT_P(lv)) { char fb[40]; korb_float_range_str(korb_float_val(lv), fb, sizeof fb);
                                     return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", fb); }
             RESULT cr = korb_coerce_to_int(c, slots, &lv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (!korb_to_index(lv, &len)) {
             if (KORB_INTEGER_P(lv)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-            if (KORB_FLOAT_P(lv)) { char fb[40]; korb_float_to_s(korb_float_val(lv), fb);
+            if (KORB_FLOAT_P(lv)) { char fb[40]; korb_float_range_str(korb_float_val(lv), fb, sizeof fb);
                                     return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", fb); }
             return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 1));
         }

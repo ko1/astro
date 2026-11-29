@@ -2424,7 +2424,7 @@ static RESULT korb_m_io_advise(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (UNLIKELY(KORB_FLOAT_P(v))) {                 /* NUM2OFFT truncates a Float that fits */
             const double d = korb_float_val(v);
             if (!(d > -9223372036854775808.0 && d < 9223372036854775808.0)) {
-                char fb[40]; korb_float_to_s(d, fb);
+                char fb[40]; korb_float_range_str(d, fb, sizeof fb);
                 return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", fb);
             }
             n = (korb_sword_t)d;
