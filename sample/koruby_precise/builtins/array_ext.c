@@ -83,7 +83,15 @@ static void korb_pack_rat_trunc(korb_value r, korb_mp_t out) {
 }
 static RESULT korb_pack_int_val(CTX *c, korb_value *sc, korb_value e, int64_t *out) {
     if (FIXNUM_P(e)) { *out = FIX2LONG(e); return RESULT_OK(KORB_NIL); }
-    if (KORB_FLOAT_P(e)) { *out = (int64_t)korb_float_val(e); return RESULT_OK(KORB_NIL); }
+    if (KORB_FLOAT_P(e)) {
+        const double dv = korb_float_val(e);
+        if (UNLIKELY(!isfinite(dv)))   /* Integer() of Inf/NaN, as CRuby's rb_to_int */
+            return korb_raise(c, sc, KORB_E_FLOAT_DOMAIN, 0, "%s", isnan(dv) ? "NaN" : (dv < 0 ? "-Infinity" : "Infinity"));
+        if (dv >= -9.2e18 && dv <= 9.2e18) { *out = (int64_t)dv; return RESULT_OK(KORB_NIL); }
+        korb_mp_t z; korb_mp_init_set_d(z, dv);   /* beyond int64: the low 64 bits of the Bignum, like the branch below */
+        const uint64_t lo = (uint64_t)korb_mp_get_ui(z); *out = (korb_mp_sgn(z) < 0) ? -(int64_t)lo : (int64_t)lo;
+        korb_mp_clear(z); return RESULT_OK(KORB_NIL);
+    }
     if (KORB_RATIONAL_P(e)) {
         korb_mp_t z; korb_mp_init(z); korb_pack_rat_trunc(e, z);
         const uint64_t lo = (uint64_t)korb_mp_get_ui(z); *out = (korb_mp_sgn(z) < 0) ? -(int64_t)lo : (int64_t)lo;
@@ -350,6 +358,9 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
             for (uint32_t k = 0; k < emit; k++) {
                 if (ai >= ary->len) { errtype = KORB_E_ARGUMENT; errmsg = "too few arguments"; break; }
                 korb_value e = korb_ary_ptr(ary)[ai++];
+                if (KORB_FLOAT_P(e) && (korb_float_val(e) >= 0x1p63 || korb_float_val(e) < -0x1p63) && isfinite(korb_float_val(e))) {   /* the Bignum conversion of a huge Float */
+                    errtype = KORB_E_RANGE; errmsg = "bignum too big to convert into 'long'"; break;
+                }
                 if (KORB_BIGNUM_P(e)) {   /* not wrapped to 64 bits; one past `long` fails the conversion first (CRuby) */
                     errtype = KORB_E_RANGE;
                     errmsg = korb_mp_fits_slong_p(VAL2BIG(e)->z) ? "pack(U): value out of range" : "bignum too big to convert into 'long'";
@@ -389,6 +400,18 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
             for (uint32_t rr = 0; rr < emit; rr++) {
                 if (ai >= ary->len) { errtype = KORB_E_ARGUMENT; errmsg = "too few arguments"; break; }
                 korb_value e = korb_ary_ptr(ary)[ai++];
+                if (KORB_FLOAT_P(e) && isfinite(korb_float_val(e))) {   /* a Float is its truncated Integer; beyond int64 that is a Bignum */
+                    const double fv = korb_float_val(e);
+                    if (fv <= -1.0) { errtype = KORB_E_ARGUMENT; errmsg = "can't compress negative numbers"; break; }
+                    if (fv >= 0x1p63) {
+                        korb_mp_t fz; korb_mp_init_set_d(fz, fv);
+                        size_t n = 0;
+                        uint8_t *const g = korb_mp_groups7(fz, 1, &n);
+                        while (n) { n--; PK_PUT((uint8_t)(g[n] | (n ? 0x80 : 0))); }
+                        free(g); korb_mp_clear(fz);
+                        continue;
+                    }
+                }
                 if (KORB_BIGNUM_P(e)) {                        /* beyond 64 bits: 7-bit groups off the mpz */
                     if (korb_mp_sgn(VAL2BIG(e)->z) < 0) { errtype = KORB_E_ARGUMENT; errmsg = "can't compress negative numbers"; break; }
                     size_t n = 0;
