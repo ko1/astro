@@ -2109,7 +2109,7 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
          * falls through; anything else goes through #+, which is also how a Float
          * step gets the element type's own TypeError ("Float into String"). */
         /* CRuby walks with #+ / #<=> unless all three are numbers the Fixnum/Float paths cover (a Rational/Bignum walks too) */
-        const bool all_num = numeric_begin && (rng->rend == KORB_NIL || e_num) && s_num &&
+        const bool all_num = numeric_begin && (rng->rend == KORB_NIL || FIXNUM_P(rng->rend) || KORB_FLOAT_P(rng->rend)) && s_num &&   /* a Bignum end walks with #+ (the Fixnum loop below can't hold it) */
                              FIXNUM_P(bg) && (FIXNUM_P(sv) || KORB_FLOAT_P(sv));
         if (block != NULL && bg != KORB_NIL && !all_num && !(int_step && (KORB_STRING_P(bg) || SYMBOL_P(bg)))) {   /* #succ stepping is String/Symbol only */
             const bool excl = rng->exclude_end;       /* value copy — safe across GC */
