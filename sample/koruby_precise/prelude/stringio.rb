@@ -133,7 +133,12 @@ class StringIO
   def eof?;    @__st[0] >= @__buf.bytesize; end
   alias eof eof?
   def lineno; @__st[1]; end
-  def lineno=(n); __check_frozen; @__st[1] = __to_int(n); end
+  def lineno=(n)
+    __check_frozen
+    n = __to_int(n)
+    raise RangeError, "bignum too big to convert into 'long'" if n >= 2**63 || n < -2**63
+    @__st[1] = n
+  end
   def fileno; nil; end
   def pid; nil; end
   def tty?; false; end
@@ -303,6 +308,7 @@ class StringIO
     n = 0
     args.each do |a|
       s = a.is_a?(String) ? a : a.to_s
+      s = __obj_info(a) unless s.is_a?(String)   # a #to_s that isn't a String: rb_any_to_s
       next if s.empty?
       s = __transcode(s)
       __adopt_encoding(s) if @__append || @__st[0] == @__buf.bytesize
@@ -363,14 +369,20 @@ class StringIO
   # renders as "[...]" instead of recursing forever (CRuby).
   private def __puts_each(args, seen)
     args.each do |a|
-      ary = a.is_a?(Array) ? a : (a.respond_to?(:to_ary) ? a.to_ary : nil)
+      ary = a
+      unless a.is_a?(Array)
+        ary = a.respond_to?(:to_ary) ? a.to_ary : nil
+        unless ary.nil? || ary.is_a?(Array)
+          raise TypeError, "can't convert #{a.class} into Array (#{a.class}#to_ary gives #{ary.class})"
+        end
+      end
       if ary
         if seen.any? { |s| s.equal?(a) }
           write("[...]\n")
         else
           seen.push(a)
           begin
-            ary.empty? ? write("\n") : __puts_each(ary, seen)
+            __puts_each(ary, seen)                  # an empty Array writes nothing (CRuby)
           ensure
             seen.pop
           end
@@ -388,7 +400,7 @@ class StringIO
   end
 
   # CRuby falls back to the address-only form of #inspect (no ivars).
-  private def __obj_info(o) = o.inspect.split(" ")[0] + ">"
+  private def __obj_info(o) = ::Kernel.instance_method(:to_s).bind_call(o)   # rb_any_to_s
 
   def truncate(n)
     __check_writable
