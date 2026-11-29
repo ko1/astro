@@ -3673,7 +3673,16 @@ static RESULT korb_m_io_fcntl(CTX *c, korb_value *slots, korb_ref self, korb_sli
             CHECK(korb_io_fill_buf(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 1)));
         }
         KorbString *const sb = VAL2STR(slots[0]);                 /* no alloc from here to the call */
-        r = fcntl(korb_io_rep(c, KORB_REF_GET(self))->fd, (int)cmd, korb_str_ptr(sb));
+        const int ffd = korb_io_rep(c, KORB_REF_GET(self))->fd;
+        if (sb->len < 256) {                                      /* a struct flock longer than the String reads zeros, not heap (CRuby's 256-byte buffer) */
+            char buf[256];
+            memset(buf, 0, sizeof buf);
+            memcpy(buf, korb_str_ptr(sb), sb->len);
+            r = fcntl(ffd, (int)cmd, buf);
+            if (r >= 0 && memcmp(korb_str_ptr(sb), buf, sb->len) != 0) memcpy(korb_str_ptr_w(sb), buf, sb->len);   /* F_GETLK writes the struct back */
+        } else {
+            r = fcntl(ffd, (int)cmd, korb_str_ptr(sb));
+        }
     } else {
         korb_sword_t iv = 0;
         if (av == KORB_TRUE) iv = 1;
