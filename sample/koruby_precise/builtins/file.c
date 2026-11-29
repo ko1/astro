@@ -2513,10 +2513,12 @@ static RESULT korb_dir_open_yield(CTX *c, korb_value *slots, korb_ref dir,
 static RESULT korb_m_dir_open(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                               struct Node *block, korb_value *def_env, korb_value *captured_self) {
     uint32_t denc = UINT32_MAX;
-    if (KORB_SLICE_LEN(a) >= 2 && KORB_HASH_P(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1))) {
+    if (KORB_SLICE_LEN(a) >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1)) &&
+        (KORB_SLICE_LEN(a) >= 2 || korb_kwargs_hash_p(KORB_SLICE_GET(a, 0)))) {
         CHECK(korb_dir_enc_kw(c, slots, KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1), &denc));
         a = KORB_SLICE_MAKE(a.p, KORB_SLICE_LEN(a) - 1);
     }
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 1);
     RESULT err; const char *path = korb_path_arg(c, slots, a, &err); if (!path) return err;
     char pbuf[4096]; size_t pl = strlen(path); if (pl >= sizeof pbuf) pl = sizeof pbuf - 1;
     memcpy(pbuf, path, pl); pbuf[pl] = '\0';                     /* path is a movable interior ptr */
