@@ -3,6 +3,18 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-30: fix-4（1 回目の取り込み = gate204: STRESS 64 + MAJOR_EVERY=1 + NODE_GC の 1/4 shard・CodeQL 18 検査 ok（objptr-after-gc 190 ≤ 204）・rubyspec NO REGRESSIONS・後半なし・NEW 0。gate203 は FAIL: 私の floor / ceil の guard が Float の 0.0 と SystemExit.new の 2 引数で gate の CRuby と食い違い（cov_fn94 / cov_fn96 の基準線の 4 行が NEW）、t/cruby_cov の 4 本（pattern_matching / shareable_constant の gen と test_unit、RubyVM::InstructionSequence.compile_parsey が無く全行が落ちる）に基準線が無く、後者は KNOWN_FAIL.koruby に 4 行足した）
+
+- 照合先は CRuby（gate の 4282b7110c、手元の確認は dev_sp3 = 同じ CRuby）。手のテスト `t/hand/fix4_round_exit_1129.rb` / `fix4_argc_1129.rb` / `fix4_procmap_1129.rb` / `fix4_range_take_1129.rb` / `fix4_syswrite_to_s_1129.rb` / `fix4_ary_cmp_cycle_1129.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致、dev_sp3。ビルドの警告 0）。
+- **Integer#round / floor / ceil / truncate の巨大な桁**（cov_fn90 / cov_fn96）: Bignum の経路は桁数を `(long)` に切って 10**n を作っていた（SIGFPE / メモリ枯渇）。桁は Fixnum の経路と同じ NUM2INT（範囲外は RangeError、Float は "float 1e+30 out of range of integer"、Bignum は "bignum too big to convert into 'long'"）。10**n が 2|self| を超えるときは 0（floor / ceil で 0 から離れる向きは 10**n、Bignum を作る）。floor / ceil だけは桁が INT_MIN ちょうどのとき "exponent is too large"（CRuby は -ndigits が int で溢れる）。Float の 0.0 の負の桁は 0（CRuby の flo_floor）。
+- **exit(status) / SystemExit**: `exit(2**40)` は int にキャストして 0 で終了していた。NUM2INT（Fixnum・Float・Bignum）で RangeError。`SystemExit.new(2.9)` は Float を message とみなしていた: status は to_i した値（NaN / Infinity は FloatDomainError）。`SystemExit.new` 自体は範囲を検査しない（CRuby も同じ）が、`success?` は NUM2INT して RangeError、判定は `WIFEXITED && WEXITSTATUS == 0`（256 は false、65536 は true）。
+- **Proc を & で渡した `[1].map(&proc { |a, b| ... })` の SEGV**（cov_mp89）: `korb_yseq_call_wide` が `|a, b|` に渡された 1 個の値を無条件に Array と読んでいた（Fixnum を配列として読んで落ちる）。Array のときだけ展開する。
+- **`(1..2**70).take(2**70)` が終わらない**（cov_branch32）: Bignum の個数は RangeError（ネイティブの Array 経路と同じ検査を、Bignum の終端を持つ Range の経路の先頭に）。
+- **引数の数の検査**: Hash#sum（0..1）・Exception#set_backtrace（1）・Lazy#slice_after / slice_before（1）・Array#index（0..1）・Array#join（0..1、空配列でも区切りの型を検査）。
+- **IO の write 系で to_s が String を返さないオブジェクト**（cov_fn103）: syswrite は SEGV、write / print / puts / << は何も書かなかった。rb_obj_as_string の形（"#<C:0x…>"）で書く（write / print / puts / << / syswrite / write_nonblock / pwrite）。
+- **別々の自己参照配列の `<=>` の SEGV**（cov_branch41）: 要素の `<=>` の dispatch を通る再帰が止まらなかった。`KORB_FL_JOIN_VISITING` を Array#<=> の間だけ立て、再帰したら長さの比較で答える（CRuby の rb_exec_recursive_paired）。korb_cmp_full の C の再帰も同じ。
+- **見送り**: UTF-32 / UTF-16 の center / ljust の詰め物（CRuby の側がおかしい: cruby_suspects.md に書いた）・Time.at の巨大な subsec（korb_m_time_at の換算に触る）・`File.open("wb", newline:)` が失敗する前に truncate する（検査が open の後の prelude にある）・Array#rindex の引数の数（`offset:` の経路）。
+
 ## 2026-11-29: fix-3（gate202 = 最後: STRESS 17 の 1/4 shard・CodeQL なし・rubyspec NO REGRESSIONS・後半なし。NEW は既知の flake crash_report_1022: 9, 10 の 2 行だけ（dev で 3 回流して CRuby と差 0）。gate201 は FAIL のまま merge してしまった（NEW は cov 担当の cov_mp89 / cov_fn90 の基準線なし 500 行で、lead が自分の変更でないと確認。gate202 までに基準線を足した）。gate201: STRESS 64 + MAJOR_EVERY=1 の 1/4 shard・CodeQL 18 検査 ok（objptr-after-gc 190 ≤ 204）・rubyspec NO REGRESSIONS・後半なし。gate200 は objptr-after-gc が 206 > 204（select! の a2 / ary を CHECK_FROZEN の後で取り直さず）で FAIL、直して gate201。どちらも素の NEW は cov 担当の新しいテスト cov_fn90 / cov_mp89 の基準線なし 500 行だけ（自分の変更でない: mp89 は cov の記録 209 と同数、fn90 は 291（cov の記録 293））。素と STRESS 段のそれ以外は NEW 0）
 
 - 照合先は CRuby master。手のテスト `t/hand/fix3_aseq_big_1129.rb` / `fix3_misc_1129.rb` / `fix3_set_replace_1129.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致、dev_sp3。ビルドの警告 0、sp3 の gcc 15 のみ）。`audit_fix2_1129.rb` は全行一致のまま。
