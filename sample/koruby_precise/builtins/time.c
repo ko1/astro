@@ -955,9 +955,13 @@ static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, ko
     return RESULT_OK(slots[1]);
 }
 static RESULT korb_m_time_utc(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(KORB_SLICE_LEN(a) == 0 || KORB_SLICE_LEN(a) == 9 || KORB_SLICE_LEN(a) > 10))   /* 1..8, or the 10-argument form */
+        return korb_raise_argc(c, slots, KORB_SLICE_LEN(a), 1, 8);
     return korb_time_from_parts(c, slots, KORB_REF_GET(self), a, true, -1);
 }
 static RESULT korb_m_time_local(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(KORB_SLICE_LEN(a) == 0 || KORB_SLICE_LEN(a) == 9 || KORB_SLICE_LEN(a) > 10))
+        return korb_raise_argc(c, slots, KORB_SLICE_LEN(a), 1, 8);
     return korb_time_from_parts(c, slots, KORB_REF_GET(self), a, false, -1);
 }
 /* `can't parse: <inspect>` — the catch-all for a string that is not a timestamp. */

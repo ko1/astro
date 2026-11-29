@@ -99,6 +99,7 @@ static RESULT korb_m_env_key_p(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_m_env_fetch(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                struct Node *block, korb_value *def_env, korb_value *captured_self) {
     (void)self;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     RESULT err; const char *name = korb_env_name(c, slots, KORB_SLICE_GET(a, 0), &err);
     if (!name) return err;
     const char *v = getenv(name);

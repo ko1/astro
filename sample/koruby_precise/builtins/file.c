@@ -280,7 +280,7 @@ static RESULT korb_file_realpath(CTX *c, korb_value *slots, korb_ref self, korb_
                 char *const slash = strrchr(head, '/');
                 const char *tail;
                 if (slash == NULL) { tail = cur; head[0] = '.'; head[1] = '\0'; }
-                else if (slash == head) { tail = slash + 1; head[1] = '\0'; }
+                else if (slash == head) { tail = cur + 1; head[1] = '\0'; }   /* not head + 1: the NUL would cut the tail */
                 else { tail = slash + 1; *slash = '\0'; }
                 char dreal[4096];
                 if (!realpath(head, dreal)) break;                 /* the directory part is the real ENOENT */
@@ -319,9 +319,11 @@ static RESULT korb_file_realpath(CTX *c, korb_value *slots, korb_ref self, korb_
     return rr;
 }
 static RESULT korb_m_file_realpath(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     return korb_file_realpath(c, slots, self, a, false);
 }
 static RESULT korb_m_file_realdirpath(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     return korb_file_realpath(c, slots, self, a, true);
 }
 /* `tilde`: File.expand_path expands ~ / ~user; File.absolute_path does not. */
@@ -436,10 +438,10 @@ static RESULT korb_file_expand(CTX *c, korb_value *slots, korb_slice a, bool til
     return er;
 }
 static RESULT korb_m_file_expand_path(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)self; return korb_file_expand(c, slots, a, true);
+    (void)self; KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2); return korb_file_expand(c, slots, a, true);
 }
 static RESULT korb_m_file_absolute_path(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)self; return korb_file_expand(c, slots, a, false);   /* no ~ expansion (CRuby) */
+    (void)self; KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2); return korb_file_expand(c, slots, a, false);   /* no ~ expansion (CRuby) */
 }
 
 /* File.join(*parts) → parts joined with a single '/'. */
@@ -539,6 +541,7 @@ static RESULT korb_m_file_join(CTX *c, korb_value *slots, korb_ref self, korb_sl
 /* File.dirname(path) → everything before the last '/', or "." if none. */
 static RESULT korb_m_file_dirname(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     korb_value pv;
     KORB_PATH_ARG(c, slots, a, 0, pv);
     korb_sword_t level = 1;                            /* optional 2nd arg: strip that many components */
@@ -1713,6 +1716,7 @@ static RESULT korb_m_file_rename(CTX *c, korb_value *slots, korb_ref self, korb_
 }
 
 static RESULT korb_m_file_binread(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 3);
     if (KORB_SLICE_LEN(a) >= 3 && FIXNUM_P(KORB_SLICE_GET(a, 2)) && FIX2LONG(KORB_SLICE_GET(a, 2)) < 0)
         return korb_raise_errno(c, slots, EINVAL, "rb_io_seek", "");   /* binread seeks, it does not validate */
     RESULT r = korb_m_file_read(c, slots, self, a);
