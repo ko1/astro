@@ -1811,6 +1811,7 @@ static RESULT korb_m_sym_between(CTX *c, korb_value *slots, korb_ref self, korb_
     (void)lo; (void)hi;
     return korb_num_between(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), KORB_SLICE_GET(a, 1));
 }
+static RESULT korb_m_cmpbl_clamp(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (set.c) */
 static RESULT korb_m_sym_clamp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value lo, hi;
     if (UNLIKELY(KORB_CLAMP_SLOW_P(a))) return korb_clamp_slow(c, slots, self, a);
@@ -1820,7 +1821,11 @@ static RESULT korb_m_sym_clamp(CTX *c, korb_value *slots, korb_ref self, korb_sl
         const KorbRange *r = VAL2RANGE(KORB_SLICE_GET(a, 0)); if (UNLIKELY(r->exclude_end && r->rend != KORB_NIL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "cannot clamp with an exclusive range"); lo = r->rbegin; hi = r->rend;
     } else if (KORB_SLICE_LEN(a) == 2) { lo = KORB_SLICE_GET(a, 0); hi = KORB_SLICE_GET(a, 1); }
     else return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2)", (unsigned)KORB_SLICE_LEN(a));
+    if (UNLIKELY((lo != KORB_NIL && !SYMBOL_P(lo)) || (hi != KORB_NIL && !SYMBOL_P(hi))))
+        return korb_m_cmpbl_clamp(c, slots, self, a);        /* non-Symbol bounds: Comparable's comparison error */
     const char *s = korb_sym_name(c->vm, SYM2ID(KORB_REF_GET(self)));
+    if (UNLIKELY(lo != KORB_NIL && hi != KORB_NIL && strcmp(korb_sym_name(c->vm, SYM2ID(lo)), korb_sym_name(c->vm, SYM2ID(hi))) > 0))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "min argument must be less than or equal to max argument");
     if (lo != KORB_NIL && SYMBOL_P(lo) && strcmp(s, korb_sym_name(c->vm, SYM2ID(lo))) < 0) return RESULT_OK(lo);
     if (hi != KORB_NIL && SYMBOL_P(hi) && strcmp(s, korb_sym_name(c->vm, SYM2ID(hi))) > 0) return RESULT_OK(hi);
     return RESULT_OK(KORB_REF_GET(self));
