@@ -125,6 +125,7 @@ typedef struct re_parser {
      * friends stay ASCII. */
     enum { AGRE_CC_DEFAULT, AGRE_CC_ASCII, AGRE_CC_UNICODE } cc_mode;
     agre_encoding_t encoding;
+    bool cls_and;        /* the class being parsed has `&&`: Onigmo folds no member of it */
     int in_lookbehind;   /* Onigmo does not widen "ss" to ß inside (?<=…) / (?<!…) */
 
     int n_groups;     /* # of capturing groups assigned so far */
@@ -203,6 +204,7 @@ static ire_node_t *parse_alt(re_parser_t *q);
 
 /* Bitmap helpers */
 static void bm_set(uint64_t bm[4], uint8_t b) { bm[b >> 6] |= (1ULL << (b & 63)); }
+static bool bm_test(const uint64_t bm[4], uint8_t b) { return (bm[b >> 6] >> (b & 63)) & 1; }
 static void bm_set_range(uint64_t bm[4], uint8_t lo, uint8_t hi) {
     for (int i = lo; i <= hi; i++) bm_set(bm, (uint8_t)i);
 }
@@ -223,6 +225,12 @@ static void bm_set_ci(uint64_t bm[4], uint8_t b, bool ci) {
         if (b >= 'A' && b <= 'Z') bm_set(bm, b + 32);
         else if (b >= 'a' && b <= 'z') bm_set(bm, b - 32);
     }
+}
+
+/* Close an ASCII bitmap under case folding (A <-> a) */
+static void bm_ascii_ci_close(uint64_t bm[4]) {
+    for (uint8_t b = 'A'; b <= 'Z'; b++)
+        if (bm_test(bm, b) || bm_test(bm, (uint8_t)(b + 32))) { bm_set(bm, b); bm_set(bm, (uint8_t)(b + 32)); }
 }
 
 /* POSIX bracket-class names.  ASCII semantics only (no Unicode). */
@@ -306,7 +314,9 @@ static void bm_add_special(uint64_t bm[4], int c) {
 }
 
 /* Defined below, next to the codepoint-set helpers. */
-static bool parse_prop_ref(re_parser_t *q, bool negate, uint64_t bm[4], agre_cpsetb_t *cps);
+static bool parse_prop_ref(re_parser_t *q, bool negate, uint64_t bm[4], agre_cpsetb_t *cps, bool standalone);
+static void cls_ci_close(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps);
+static void cls_negate(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps);
 /* CRuby's "invalid character property name {NAME}" (the Regexp layer appends ": /source/") */
 static void prop_name_error(re_parser_t *q, const uint8_t *name, size_t len) {
     char buf[200];
@@ -414,7 +424,7 @@ static int parse_class_escape(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps
         return 1;
     case 'p': case 'P':
         if (re_peek(q) != '{') { *out_byte = (uint8_t)c; return 0; }   /* no `{name}`: the letter itself (CRuby warns) */
-        parse_prop_ref(q, c == 'P', bm, cps);
+        parse_prop_ref(q, c == 'P', bm, cps, false);
         return 1;
     case 'n': *out_byte = '\n'; return 0;
     case 't': *out_byte = '\t'; return 0;
@@ -589,7 +599,7 @@ cls_cp_add_prop_high(re_parser_t *q, agre_cpsetb_t *cps, const agre_cpset_t *s, 
  * property (complemented when `negate`) to the caller's byte bitmap (ASCII
  * half) and codepoint accumulator (the rest).  `\p{^NAME}` flips too. */
 static bool
-parse_prop_ref(re_parser_t *q, bool negate, uint64_t bm[4], agre_cpsetb_t *cps)
+parse_prop_ref(re_parser_t *q, bool negate, uint64_t bm[4], agre_cpsetb_t *cps, bool standalone)
 {
     if (re_peek(q) != '{') { re_error(q, "invalid character property"); return false; }
     q->p++;
@@ -618,6 +628,21 @@ parse_prop_ref(re_parser_t *q, bool negate, uint64_t bm[4], agre_cpsetb_t *cps)
     if (!agre_uni_prop_find((const char *)name, (size_t)(name_end - name), &s)) {
         prop_name_error(q, name, (size_t)(name_end - name));
         return false;
+    }
+    if (standalone && q->case_insensitive) {   /* Onigmo folds the property, then \P / \p{^} complements it */
+        uint64_t pos[4] = {0};
+        for (uint32_t b = 0; b < 0x80; b++)
+            if (agre_cpset_contains(&s, b)) bm_set(pos, (uint8_t)b);
+        bm_ascii_ci_close(pos);
+        if (q->encoding != AGRE_ENC_UTF8) {
+            if (negate) bm_invert(pos);
+        } else {
+            cls_cp_add_prop_high(q, cps, &s, false);
+            cls_ci_close(q, pos, cps);
+            if (negate) cls_negate(q, pos, cps);
+        }
+        bm_or(bm, pos);
+        return !q->error;
     }
     for (uint32_t b = 0; b < 0x80; b++) {
         if (agre_cpset_contains(&s, b) != negate) bm_set(bm, (uint8_t)b);
@@ -728,6 +753,7 @@ static void parse_class_body(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps)
          * it in.  The recursive call consumes the closing `]`, so we return immediately. */
         if (q->p + 1 < q->end && q->p[0] == '&' && q->p[1] == '&') {
             q->p += 2;
+            q->cls_and = true;
             uint64_t rhs_bm[4] = {0};
             agre_cpsetb_t rhs_cps = { 0 };
             if (re_peek(q) == ']') q->p++;                 /* `[a&&]`: an empty right side */
@@ -1155,7 +1181,9 @@ static ire_node_t *parse_class(re_parser_t *q) {
      * class stays byte-level and `\u{80+}` / `\p{}` are parse errors. */
     agre_cpsetb_t cps = { 0 };
     const bool utf8 = q->encoding == AGRE_ENC_UTF8;
+    q->cls_and = false;
     parse_class_body(q, n->u.cls.bm, utf8 ? &cps : NULL);
+    if (q->case_insensitive && !q->cls_and) bm_ascii_ci_close(n->u.cls.bm);   /* [[:upper:]]/i takes a-z too */
     if (utf8 && q->case_insensitive) cls_ci_close(q, n->u.cls.bm, &cps);
     size_t mf[AGRE_MFOLD_N], nmf = 0;            /* members with a full fold to several codepoints: [ß] ~ "ss" */
     if (utf8 && q->case_insensitive && !negate && cps.n > 0)
@@ -1699,7 +1727,7 @@ static ire_node_t *parse_atom(re_parser_t *q) {
             }
             uint64_t bm[4] = {0};
             agre_cpsetb_t cps = { 0 };
-            if (!parse_prop_ref(q, e == 'P', bm, &cps)) { agre_cpsetb_free(&cps); return NULL; }
+            if (!parse_prop_ref(q, e == 'P', bm, &cps, true)) { agre_cpsetb_free(&cps); return NULL; }
             /* A property with no member past U+007F (`\p{ASCII}`) is just a
              * byte class; anything else needs the codepoint matcher. */
             if (cps.n == 0) {
