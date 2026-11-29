@@ -650,6 +650,7 @@ static RESULT korb_m_range_take(CTX *c, korb_value *slots, korb_ref self, korb_s
             return korb_range_via_enum(c, slots, self, "take", a, NULL, NULL, NULL);
         }
         if (korb_range_endless_p(SELF_RANGE) || (KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend))) return korb_range_via_enum(c, slots, self, "take", a, NULL, NULL, NULL);
+        if (KORB_OBJECT_P(SELF_RANGE->rbegin)) return korb_range_via_enum(c, slots, self, "take", a, NULL, NULL, NULL);   /* a #succ that never ends: take n, not to_a */
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_take(c, slots + 1, KORB_REF_AT(&slots[0]), a);
     }
@@ -699,6 +700,13 @@ static RESULT korb_m_range_first(CTX *c, korb_value *slots, korb_ref self, korb_
         CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));
         if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");
         CHECK(korb_count_alloc_check(c, slots, n));
+        if (n > 0 && KORB_OBJECT_P(SELF_RANGE->rbegin) && SELF_RANGE->rend != KORB_NIL) {   /* CRuby's first_i stops at the (n+1)th yield, so #succ runs n times */
+            slots[0] = LONG2FIX(n + 1);
+            slots[0] = UNWRAP(korb_range_via_enum(c, slots + 1, self, "take", KORB_SLICE_MAKE(slots, 1), NULL, NULL, NULL));
+            if (VAL2ARY(slots[0])->len <= (uint32_t)n) return RESULT_OK(slots[0]);
+            slots[1] = LONG2FIX(n);
+            return korb_m_ary_take(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 1));
+        }
         slots[0] = LONG2FIX(n);
         return korb_m_range_take(c, slots + 1, self, KORB_SLICE_MAKE(slots, 1));
     }
