@@ -627,6 +627,11 @@ static RESULT korb_m_range_take(CTX *c, korb_value *slots, korb_ref self, korb_s
     }
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
+        if (KORB_BIGNUM_P(SELF_RANGE->rend) && (FIXNUM_P(SELF_RANGE->rbegin) || KORB_BIGNUM_P(SELF_RANGE->rbegin))) {   /* (1..2**70).take(n): n elements, not the whole to_a */
+            korb_sword_t n;
+            CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));   /* a Bignum n: RangeError as in CRuby */
+            return korb_range_via_enum(c, slots, self, "take", a, NULL, NULL, NULL);
+        }
         if (korb_range_endless_p(SELF_RANGE) || (KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend))) return korb_range_via_enum(c, slots, self, "take", a, NULL, NULL, NULL);
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_take(c, slots + 1, KORB_REF_AT(&slots[0]), a);
