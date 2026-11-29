@@ -722,8 +722,10 @@ class SystemExit
   def initialize(*args)
     st = args.first
     st = st.to_i if st.is_a?(Float)   # CRuby: a Float status truncates (NaN / Infinity raise FloatDomainError)
+    st = st.to_int if !st.nil? && !st.is_a?(Integer) && st != true && st != false && !st.is_a?(String) && !st.is_a?(Symbol) && st.respond_to?(:to_int)   # rb_check_to_int
     if st.is_a?(Integer) || st == true || st == false
       @__status = (st == true ? 0 : st == false ? 1 : st)
+      raise ArgumentError, "wrong number of arguments (given #{args.size - 1}, expected 0..1)" if args.size > 2
       super(*args[1..])
     else
       @__status = 0

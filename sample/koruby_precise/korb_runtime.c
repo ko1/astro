@@ -23708,6 +23708,7 @@ static RESULT
 korb_bi_exit(CTX *c, korb_value *slots, korb_slice args)
 {
     int code = 0;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(args), 0, 1);
     CHECK(korb_exit_status_arg(c, slots, args, &code));
     return korb_make_system_exit(c, slots, code);
 }
@@ -23715,6 +23716,7 @@ static RESULT
 korb_bi_exit_bang(CTX *c, korb_value *slots, korb_slice args)
 {
     int code = 0;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(args), 0, 1);
     CHECK(korb_exit_status_arg(c, slots, args, &code));
     if (KORB_SLICE_LEN(args) < 1) code = 1;   /* exit!(status = false) */
     _exit(code);                /* unflushed output is dropped, as CRuby does */
@@ -23725,6 +23727,7 @@ static RESULT korb_out_emit(CTX *c, korb_value *slots, korb_value out, uint32_t 
 static RESULT
 korb_bi_abort(CTX *c, korb_value *slots, korb_slice args)
 {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(args), 0, 1);
     bool has_msg = KORB_SLICE_LEN(args) >= 1;
     if (has_msg && !KORB_STRING_P(KORB_SLICE_GET(args, 0))) {   /* #to_str, else TypeError */
         korb_value mv = KORB_SLICE_GET(args, 0);
