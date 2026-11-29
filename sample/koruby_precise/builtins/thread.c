@@ -2226,6 +2226,7 @@ korb_m_io_wait_ev(CTX *c, korb_value *slots, korb_ref self, korb_slice a, short 
     if (ev == POLLIN) KORB_IO_NEED_READ(c, slots, self); else KORB_IO_NEED_WRITE(c, slots, self);   /* rb_io_check_readable / writable */
     double tmo = -1.0;
     if (KORB_SLICE_LEN(a) >= 1) CHECK(korb_thread_tmo_arg(c, slots, KORB_SLICE_GET(a, 0), &tmo));
+    if (tmo < 0) { const KorbIORep *const trep = korb_io_rep(c, KORB_REF_GET(self)); if (trep && trep->has_timeout) tmo = trep->timeout_s; }   /* no timeout given: IO#timeout (rb_io_wait) */
     if (ev == POLLIN && korb_io_read_pending_p(c, KORB_REF_GET(self))) return RESULT_OK(KORB_TRUE);   /* io_wait_readable: rb_io_read_pending */
     struct pollfd p; p.fd = wfd; p.events = ev; p.revents = 0;
     ssize_t ready = 0;
@@ -2256,6 +2257,7 @@ korb_m_io_poll_raw(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
         return korb_raise(c, slots, KORB_E_TYPE, 0, "events must be an Integer");
     double tmo = -1.0;
     if (KORB_SLICE_LEN(a) >= 2) CHECK(korb_thread_tmo_arg(c, slots, KORB_SLICE_GET(a, 1), &tmo));
+    if (tmo < 0) { const KorbIORep *const trep = korb_io_rep(c, KORB_REF_GET(self)); if (trep && trep->has_timeout) tmo = trep->timeout_s; }   /* rb_io_wait */
     struct pollfd p;
     p.fd = wfd;
     p.events = (short)FIX2LONG(KORB_SLICE_GET(a, 0));
