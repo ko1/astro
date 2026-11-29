@@ -17666,7 +17666,7 @@ korb_yseq_call_wide(CTX *c, const struct korb_yseq *ys, const korb_value *argv, 
     bf[-2] = ys->link;
     bf[-1] = ys->mode == 2 ? VAL2PROC(*ys->cself)->env : ys->prev;
     bf[0] = ys->mode == 2 ? VAL2PROC(*ys->cself)->self : *ys->cself;
-    if (argc == 1 && np > 1) {
+    if (argc == 1 && np > 1 && KORB_ARRAY_P(argv[0])) {   /* a forwarded Proc also gets a plain value here */
         const KorbArray *const ar = VAL2ARY(argv[0]);
         for (uint32_t k = 0; k < np; k++) bf[1 + k] = k < ar->len ? korb_ary_ptr(ar)[k] : KORB_NIL;
     } else {
