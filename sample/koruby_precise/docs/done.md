@@ -3,6 +3,16 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-30: fix-5（gate207: STRESS 17 の 1/4 shard・CodeQL なし・後半なし。最初の gate は fix-4 の e1afc026e（IO#fcntl、gate206 が FAIL のあとに gate なしで入った分）の確認も兼ねる）
+
+- 照合先は CRuby（gate の 4282b7110c、手元の確認は dev_sp3 = 同じ CRuby）。手のテスト `t/hand/fix5_misc_1130.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致、dev_sp3。ビルドの警告 0）。
+- **`"a,b,c".split(" ", 2)` の末尾の ""**（cov_split110）: awk 形式で、最後の欄が文字列の終端まで続くとき、欄を push したあとの次の周で limit に達したとして "" を足していた。CRuby は欄をそのまま remainder として 1 回だけ push する。欄の後で終端なら break。空白だけの文字列は limit != 0 で [""]（CRuby の remainder）。
+- **-(2**62) の境界**（cov_arith108）: `(-(2**62)).pow(-1)` は korb_rat_new_v の Fixnum 経路が分母 FIXNUM_MIN の符号反転で溢れて `(-1/-4611686018427387904)`（正規化されない Rational）。分子・分母のどちらかが FIXNUM_MIN で d < 0 のときは GMP の経路へ。`(-(2**62)).ceildiv(-1)` は商 2**62 を LONG2FIX して符号が逆、Fixnum に収まらなければ Bignum。
+- **Rational / Infinity 終端の ArithmeticSequence#last**（cov_range106）: begin / end / step に Rational が混じると to_a で全部歩いて止まっていた。Integer / Float と同じ `__int_last`（CRuby の閉じた式）へ。`(1..Float::INFINITY).step(1r).last` は FloatDomainError。
+- **終端が Bignum のブロックつき Range#step**（cov_range106）: begin / step が Fixnum だと Fixnum のループに入り、Bignum の終端を扱えず止まっていた。終端が Bignum のときは #+ の経路（break で抜けられる）。
+- **確かめたこと（dev 木）**: `Exception#full_message`（cause つき）は dev の sp2 / sp3 で RuntimeError "Invalid serialization" にならない（todo の件の本体は再現せず）。残る差は error_highlight の下線の位置。
+- **見送り**: Infinity 終端の `step(2).last(2)`（メモリ枯渇の恐れ・手元で流さない）・Rational の `last(n)` が CRuby で Float になる件（合わせていない）。
+
 ## 2026-11-30: fix-4（2 回目の取り込み = gate206: GATE_STRESS=all（5 構成 × 全ファイル）・CodeQL 18 検査 ok（objptr-after-gc 190 ≤ 204）・rubyspec NO REGRESSIONS・後半なし。verdict は FAIL: NEW は cov 担当の cov_fn94_1129.rb 1147 行（`fcntl:setlk:str`）の 1 行だけで、MAJOR_EVERY=1 の 2 構成（素・NODE_GC つき）にだけ出た。fcntl に渡した短い String の後ろをカーネルがヒープから読む（struct flock の残り）ので、ヒープの中身で結果が変わる。gate の後に 256 バイトの 0 埋めの一時バッファを経由する修正を入れ（別 commit）、dev で同じ STRESS 64 + PURGE + MAJOR_EVERY=1 を 3 回流して 1147 行は CRuby と一致（gate は流し直していない）。gate205 は FAIL: trap の私の変更で signal_trap_1124t の 9 行と cov_proc102 の 311 行が NEW（trap_noargs の message と、PIPE の stored の SYSTEM_DEFAULT を nil にしていた）、直して gate206。1 回目の取り込み = gate204: STRESS 64 + MAJOR_EVERY=1 + NODE_GC の 1/4 shard・CodeQL 18 検査 ok（objptr-after-gc 190 ≤ 204）・rubyspec NO REGRESSIONS・後半なし・NEW 0。gate203 は FAIL: 私の floor / ceil の guard が Float の 0.0 と SystemExit.new の 2 引数で gate の CRuby と食い違い（cov_fn94 / cov_fn96 の基準線の 4 行が NEW）、t/cruby_cov の 4 本（pattern_matching / shareable_constant の gen と test_unit、RubyVM::InstructionSequence.compile_parsey が無く全行が落ちる）に基準線が無く、後者は KNOWN_FAIL.koruby に 4 行足した）
 
 - 照合先は CRuby（gate の 4282b7110c、手元の確認は dev_sp3 = 同じ CRuby）。手のテスト `t/hand/fix4_round_exit_1129.rb` / `fix4_argc_1129.rb` / `fix4_procmap_1129.rb` / `fix4_range_take_1129.rb` / `fix4_syswrite_to_s_1129.rb` / `fix4_ary_cmp_cycle_1129.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致、dev_sp3。ビルドの警告 0）。
