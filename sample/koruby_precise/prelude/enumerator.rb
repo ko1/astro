@@ -469,6 +469,7 @@ class Enumerator
     # generator would wrap it in a |*vs| forwarder, and the source would then see
     # arity -1 instead of the block's real arity (Set#divide branches on it).
     return @__src_recv.__send__(@__src_meth, *@__src_args, &block) if block && defined?(@__src_recv)
+    raise ArgumentError, "wrong number of arguments (given #{extra.size}, expected 0)" if block && !extra.empty? && __enum_mode == 0   # a builtin each takes none
     return __each_orig(&block) if block
     self
   end

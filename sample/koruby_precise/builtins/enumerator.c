@@ -870,6 +870,8 @@ static RESULT korb_m_enum_to_a(CTX *c, korb_value *slots, korb_ref self, korb_sl
 __attribute__((cold, noinline)) static RESULT korb_m_enum_to_a_args(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const uint32_t n = KORB_SLICE_LEN(a);
     const KorbEnumerator *const e = SELF_ENUM;
+    if (e->mode == 0)                                   /* a builtin's own each takes no arguments (CRuby hands them to it) */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n);
     if (e->mode == 1 || e->mode == 4) {                 /* Lazy: only a bare `enum.lazy` hands them on to enum's each */
         const bool bare = (e->ops == KORB_NIL || (KORB_ARRAY_P(e->ops) && VAL2ARY(e->ops)->len == 0)) &&
                           (e->head.flags & KORB_FL_HAS_IVARS);
