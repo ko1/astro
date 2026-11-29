@@ -476,6 +476,12 @@ static RESULT korb_m_range_min(CTX *c, korb_value *slots, korb_ref self, korb_sl
                 if (r->rend != KORB_NIL && FIXNUM_P(r->rend)) {   /* clamp before narrowing */
                     const korb_sword_t e = r->exclude_end ? FIX2LONG(r->rend) : FIX2LONG(r->rend) + 1;
                     if (n > e - b) n = e > b ? e - b : 0;
+                } else if (r->rend != KORB_NIL && KORB_BIGNUM_P(r->rend)) {   /* a Bignum end just past a Fixnum: clamp in 128 bits */
+                    if (!korb_big_over_long(r->rend)) {
+                        const __int128 e = (__int128)korb_mp_get_si(VAL2BIG(r->rend)->z) + (r->exclude_end ? 0 : 1);
+                        const __int128 cnt = e > b ? e - b : 0;
+                        if ((__int128)n > cnt) n = (korb_sword_t)cnt;
+                    } else if (korb_mp_sgn(VAL2BIG(r->rend)->z) < 0) n = 0;
                 }
                 const uint32_t take = (uint32_t)n;
                 return korb_range_seq(c, slots, b, take, 1);
@@ -501,6 +507,17 @@ static RESULT korb_m_ary_max(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const KorbRange *r = SELF_RANGE;
     if (UNLIKELY(r->rend == KORB_NIL)) return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the maximum of endless range");
+    if (UNLIKELY(r->rbegin != KORB_NIL && (KORB_SLICE_LEN(a) == 0 || KORB_SLICE_GET(a, 0) == KORB_NIL)   /* max of a non-Integer numeric end: the end itself (CRuby range_max: cmp first) */
+                 && !KORB_INTEGER_P(r->rend) && korb_range_num_p(c, r->rend) && korb_range_num_p(c, r->rbegin))) {
+        int cmp; RESULT cr = korb_range_cmp(c, slots, r->rbegin, r->rend, &cmp);
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        r = SELF_RANGE;
+        if (cmp == 1) return RESULT_OK(KORB_NIL);
+        if (cmp != 2) {
+            if (r->exclude_end) return korb_raise(c, slots, KORB_E_TYPE, 0, "cannot exclude non Integer end value");
+            return RESULT_OK(r->rend);
+        }
+    }
     /* An exclusive numeric range needs end-1, which only exists for an Integer end. */
     if (UNLIKELY(r->exclude_end && !KORB_INTEGER_P(r->rend) && korb_range_num_p(c, r->rend)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "cannot exclude non Integer end value");
