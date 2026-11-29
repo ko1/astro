@@ -13797,8 +13797,8 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
             if (!has_dk) { korb_pat_note(c, 5, KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); }
             cur[0] = KORB_REF_GET(subjref);              /* recv (scanned slot) */
             /* CRuby passes the pattern's keys as an Array so the object may build
-             * a minimal hash; a *named* **rest needs every key → pass nil. */
-            if ((p->npost == 1 && p->bind_off != INT32_MIN) || (p->n == 0 && p->npost != 1)) {   /* `in {}` too (but `{**}` is []) */
+             * a minimal hash; a *named* **rest (or **nil) needs every key → pass nil. */
+            if ((p->npost == 1 && p->bind_off != INT32_MIN) || p->npost == 2 || (p->n == 0 && p->npost != 1)) {   /* `**nil` needs every key; `in {}` too (but `{**}` is []) */
                 cur[1] = KORB_NIL;
             } else {
                 cur[1] = UNWRAP(korb_ary_new(c, cur + 1, p->n));
