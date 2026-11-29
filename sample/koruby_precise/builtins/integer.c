@@ -510,7 +510,15 @@ static RESULT korb_m_int_ceildiv(CTX *c, korb_value *slots, korb_ref self, korb_
         double f = korb_float_val(bv), s;
         if (UNLIKELY(f == 0.0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
         (void)korb_num_to_d(KORB_REF_GET(self), &s);  /* works for Bignum self too */
-        return RESULT_OK(LONG2FIX((korb_sword_t)ceil(s / f)));
+        const double q = ceil(s / f);
+        if (UNLIKELY(!isfinite(q))) return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, "%s", isnan(q) ? "NaN" : (q < 0 ? "-Infinity" : "Infinity"));
+        if (UNLIKELY(fabs(q) >= 2.0e18)) {                  /* near or beyond Fixnum (2**61 = 2.3e18): a Bignum (normalized) */
+            korb_mp_t z; korb_mp_init_set_d(z, q);
+            const RESULT r = korb_big_from_mpz(c, slots, z);
+            korb_mp_clear(z);
+            return r;
+        }
+        return RESULT_OK(LONG2FIX((korb_sword_t)q));
     }
     if (KORB_RATIONAL_P(bv)) {                         /* Integer#ceildiv(Rational p/q) → ceil(self*q / p), exact */
         korb_mp_t za, zp, zq, prod, res;
