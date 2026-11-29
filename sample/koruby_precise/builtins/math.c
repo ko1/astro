@@ -190,20 +190,10 @@ static RESULT korb_m_math_log(CTX *c, korb_value *slots, korb_ref self, korb_sli
 }
 /* Math.ldexp(frac, exp) = frac * 2**exp. */
 static RESULT korb_m_math_ldexp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)self; double x; korb_sword_t n;
+    (void)self; double x; int ni;
     { RESULT _cr = korb_math_coerce_d(c, slots, KORB_SLICE_GET(a, 0), &x); if (UNLIKELY(_cr.state != KORB_NORMAL)) return _cr; }
-    korb_value nv = KORB_SLICE_GET(a, 1);
-    if (KORB_FLOAT_P(nv)) {                       /* CRuby NUM2INT: NaN/Infinity are out of range */
-        const double d = korb_float_val(nv);
-        if (isnan(d)) return korb_raise(c, slots, KORB_E_RANGE, 0, "float NaN out of range of integer");
-        if (isinf(d)) return korb_raise(c, slots, KORB_E_RANGE, 0, "float %sInf out of range of integer", d < 0 ? "-" : "");
-    }
-    if (UNLIKELY(!korb_to_index(nv, &n))) {       /* #to_int coercion, else TypeError */
-        RESULT cr = korb_coerce_to_int(c, slots, &nv);
-        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        if (!korb_to_index(nv, &n)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 1));
-    }
-    return korb_float_new(c, slots, ldexp(x, (int)n));
+    CHECK(korb_num2int(c, slots, KORB_SLICE_GET(a, 1), &ni));   /* NUM2INT: #to_int, then the int range ("integer 2147483648 too big to convert to 'int'") */
+    return korb_float_new(c, slots, ldexp(x, ni));
 }
 /* Math.frexp(x) → [fraction, exponent]. */
 static RESULT korb_m_math_frexp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
