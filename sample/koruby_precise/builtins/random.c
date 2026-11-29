@@ -78,7 +78,7 @@ static void korb_mt_seed_int(KorbMT *const st, korb_value seed) {
         korb_sword_t s = FIX2LONG(seed);
         uint64_t a = (s < 0) ? (~(uint64_t)s + 1u) : (uint64_t)s;   /* abs (two's complement) */
         if (a <= 0xFFFFFFFFULL) korb_mt_init_genrand(st, (uint32_t)a);
-        else { uint32_t key[2] = { (uint32_t)(a & 0xFFFFFFFFu), (uint32_t)(a >> 32) }; korb_mt_init_by_array(st, key, 2); }
+        else { uint32_t key[2] = { (uint32_t)(a & 0xFFFFFFFFu), (uint32_t)(a >> 32) }; korb_mt_init_by_array(st, key, key[1] == 1 ? 1 : 2); }   /* a top word of 1 is dropped (rand_init's zero guard) */
         return;
     }
     if (KORB_BIGNUM_P(seed)) {
@@ -88,7 +88,7 @@ static void korb_mt_seed_int(KorbMT *const st, korb_value seed) {
         korb_mp_clear(z);
         if (count == 0) korb_mt_init_genrand(st, 0);
         else if (count == 1) korb_mt_init_genrand(st, w[0]);
-        else korb_mt_init_by_array(st, w, (int)count);
+        else korb_mt_init_by_array(st, w, (int)(w[count - 1] == 1 ? count - 1 : count));   /* the leading-zero guard word */
         free(w);
         return;
     }
