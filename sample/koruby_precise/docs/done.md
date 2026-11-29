@@ -3,7 +3,7 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
-## 2026-11-30: fix-5（1 回目の取り込み = gate207: STRESS 17 の 1/4 shard・CodeQL なし・後半なし・NEW 0（verdict PASS）。2 回目 = gate208。最初の gate は fix-4 の e1afc026e（IO#fcntl、gate206 が FAIL のあとに gate なしで入った分）の確認も兼ねる）
+## 2026-11-30: fix-5（1 回目の取り込み = gate207: STRESS 17 の 1/4 shard・CodeQL なし・後半なし・NEW 0（verdict PASS）。2 回目 = gate208（PASS・NEW 0）、3 回目 = gate209。最初の gate は fix-4 の e1afc026e（IO#fcntl、gate206 が FAIL のあとに gate なしで入った分）の確認も兼ねる）
 
 - 照合先は CRuby（gate の 4282b7110c、手元の確認は dev_sp3 = 同じ CRuby）。手のテスト `t/hand/fix5_misc_1130.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致、dev_sp3。ビルドの警告 0）。
 - **`"a,b,c".split(" ", 2)` の末尾の ""**（cov_split110）: awk 形式で、最後の欄が文字列の終端まで続くとき、欄を push したあとの次の周で limit に達したとして "" を足していた。CRuby は欄をそのまま remainder として 1 回だけ push する。欄の後で終端なら break。空白だけの文字列は limit != 0 で [""]（CRuby の remainder）。
@@ -16,6 +16,8 @@
 - **Rational step の ArithmeticSequence#size**: double 経由で `((2**64)..(2**64+5)).step(1r).size` が 1 などになっていた。Rational が混じり Float が無いときは `__generic_size`（厳密）。
 - **load の引数の数**（1..2）: 引数なしは前の slot を読んでいた。
 - 手のテスト `t/hand/fix5_range_1130.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致）。
+- **IO#timeout が wait 系に効かない**（cov_fn96）: `r.timeout = 0.02; r.wait_readable`（引数なし / nil）が止まっていた。CRuby の rb_io_wait は timeout が省略か nil のとき IO#timeout を使う。`korb_m_io_wait_ev` と `__io_poll`（wait / wait_priority の元）で tmo < 0 のとき rep->timeout_s。手のテスト `t/hand/fix5_io_wait_1130.rb`。
+- **Range#step の引数の数**（0..1）と **空の範囲の last(負)**: `(10..1).last(-1)` は [] （rb_int_range_last は空を先に見る）、空でないと従来どおり ArgumentError。手のテスト `t/hand/fix5_range2_1130.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致）。
 - **見送り**: Infinity 終端の `step(2).last(2)`（メモリ枯渇の恐れ・手元で流さない）・Rational の `last(n)` が CRuby で Float になる件（合わせていない）。
 
 ## 2026-11-30: fix-4（2 回目の取り込み = gate206: GATE_STRESS=all（5 構成 × 全ファイル）・CodeQL 18 検査 ok（objptr-after-gc 190 ≤ 204）・rubyspec NO REGRESSIONS・後半なし。verdict は FAIL: NEW は cov 担当の cov_fn94_1129.rb 1147 行（`fcntl:setlk:str`）の 1 行だけで、MAJOR_EVERY=1 の 2 構成（素・NODE_GC つき）にだけ出た。fcntl に渡した短い String の後ろをカーネルがヒープから読む（struct flock の残り）ので、ヒープの中身で結果が変わる。gate の後に 256 バイトの 0 埋めの一時バッファを経由する修正を入れ（別 commit）、dev で同じ STRESS 64 + PURGE + MAJOR_EVERY=1 を 3 回流して 1147 行は CRuby と一致（gate は流し直していない）。gate205 は FAIL: trap の私の変更で signal_trap_1124t の 9 行と cov_proc102 の 311 行が NEW（trap_noargs の message と、PIPE の stored の SYSTEM_DEFAULT を nil にしていた）、直して gate206。1 回目の取り込み = gate204: STRESS 64 + MAJOR_EVERY=1 + NODE_GC の 1/4 shard・CodeQL 18 検査 ok（objptr-after-gc 190 ≤ 204）・rubyspec NO REGRESSIONS・後半なし・NEW 0。gate203 は FAIL: 私の floor / ceil の guard が Float の 0.0 と SystemExit.new の 2 引数で gate の CRuby と食い違い（cov_fn94 / cov_fn96 の基準線の 4 行が NEW）、t/cruby_cov の 4 本（pattern_matching / shareable_constant の gen と test_unit、RubyVM::InstructionSequence.compile_parsey が無く全行が落ちる）に基準線が無く、後者は KNOWN_FAIL.koruby に 4 行足した）
