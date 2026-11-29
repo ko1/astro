@@ -2905,6 +2905,7 @@ static RESULT korb_m_class_undefined_imethods(CTX *c, korb_value *slots, korb_re
  * visibility, so any defined method counts; public_method_defined? aliases it). */
 /* want: -1 = method_defined? (public or protected, not private); 0/1/2 = exact. */
 static RESULT korb_method_defined_vis(CTX *c, korb_value *slots, korb_ref self, korb_slice a, int want) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, want < 0 ? 3 : 2);   /* CRuby: method_defined? alone takes 1..3 */
     uint32_t mid;                                        /* Symbol/String, or #to_str-coercible */
     { RESULT r = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, 0), &mid); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
     const korb_value cls = KORB_REF_GET(self);
@@ -2981,6 +2982,7 @@ static RESULT korb_m_mod_lexical_parent(CTX *c, korb_value *slots, korb_ref self
  * when the constant is not defined at all. */
 static const struct korb_ald *korb_autoload_busy_other(const struct korb_vm *vm, korb_value owner, uint32_t name);   /* fwd */
 static RESULT korb_m_mod_const_source_location(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     struct korb_vm *const vm = c->vm;
     korb_value name = KORB_SLICE_GET(a, 0);
     const bool inherit = !(KORB_SLICE_LEN(a) >= 2 && !KORB_TRUTHY(KORB_SLICE_GET(a, 1)));
@@ -3154,6 +3156,7 @@ static RESULT korb_m_mod_const_reg_loc(CTX *c, korb_value *slots, korb_ref self,
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     struct korb_vm *const vm = c->vm;
     korb_value name = KORB_SLICE_GET(a, 0);
     /* inherit (2nd arg, default true): false → search only the receiver's own
@@ -3378,6 +3381,7 @@ static korb_value korb_autoload_owner(CTX *c, korb_value mod, uint32_t id, bool 
     return korb_autoload_registered_p(c, objc, id) ? objc : KORB_NIL;
 }
 static RESULT korb_m_class_const_defined(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     struct korb_vm *const vm = c->vm;
     korb_value name = KORB_SLICE_GET(a, 0);
     if (!SYMBOL_P(name) && !KORB_STRING_P(name)) {         /* coerce a non-Symbol/String name via #to_str */

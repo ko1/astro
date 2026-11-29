@@ -3396,6 +3396,7 @@ static uint32_t korb_str_cbyte(CTX *c, korb_value v, korb_sword_t cidx) {
 }
 
 static RESULT korb_m_str_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     uint32_t boff = 0;
     if (KORB_REGEXP_P(KORB_SLICE_GET(a, 0))) {       /* index(regexp[, start]) → char index of the match (builtins/regexp.c) */
         long startc = 0;

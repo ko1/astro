@@ -3,7 +3,7 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
-## 2026-11-29: カバレッジのテストで見つかった差の小さい分（fix-1、gate192、STRESS 1 構成・後半なし）
+## 2026-11-29: カバレッジのテストで見つかった差の小さい分（fix-1、gate196: STRESS 全構成（5 構成 × 全ファイル）・CodeQL 18 検査・後半なし。途中の gate192〜195 は sp3 の t/cov の混入・cov 担当の新しいテストの基準線・StringIO の凍結の退行で流し直した）
 
 - 照合先は CRuby master。手のテスト `t/hand/fix_frozen_write_1129.rb` / `fix_index_eql_1129.rb` / `fix_set_block_1129.rb` / `fix_thread_enc_1129.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で一致、dev_sp3）。
 - 凍結した StringIO の write 系は書く前に FrozenError（`__check_writable` で先に見る。以前は書いた後の ivar 更新で初めて落ちて中身が変わっていた）。凍結クラスの remove_const / remove_class_variable も FrozenError（`korb_check_def_frozen`）。
@@ -13,6 +13,9 @@
 - Set の count / sum、Hash#to_set がブロックを呼ぶ。Hash#inject の `|*a|` は acc と [k,v] の両方を受ける。
 - Thread#dup / clone は TypeError、`Queue#pop(timeout: 負)` は nil、`Thread.exclusive` を消した（CRuby に無い）。Thread の中の `raise` は Thread#raise なので `::Kernel.raise` を使う。
 - 7bit の US-ASCII の `tr` は置換側の encoding の結果（"éBé" UTF-8）。UTF-16 / UTF-32 の `bytesplice` は文字境界（code unit）を見る。
+- 引数の数を見なかった組み込みのうち String#index / rindex / byteindex / byterindex / match?・Regexp#match / match?・MatchData#[]・const_get / const_defined? / const_source_location / method_defined? 系に ArgumentError（`t/hand/fix_argc_1129.rb`）。
+- **lead の監査の 2 件**（`t/hand/fix_audit1_1129.rb`、63 行で CRuby と一致）: (1) 凍結した StringIO の read が FrozenError になっていた（`@__pos` の更新が凍結した自分の ivar への書き込みで落ちる。CRuby は位置を C の構造体に持つので読める）。StringIO の `freeze` を自分の凍結ではなくフラグ（`@__fz`）にし、`frozen?` がそれを返す、dup は凍結なしにした。書く側は `__check_writable` が FrozenError。(2) 置き換え側に範囲を渡す bytesplice（5 引数 / 範囲）で UTF-16 / UTF-32 の置き換え側の (offset, len) が code unit の境界かを見ていなかった。受け手側と同じ検査を足した。
+- astrogre の parse.c `agre_backref_ci_len` の `uint32_t a, b;` を `= 0` で初期化（gcc 13 だけが出す maybe-uninitialized の誤検知。lead 依頼）。
 - 見送り: Mutex.new(1) / ConditionVariable.new(1)（korb_send の `.new` 特例）、`Thread#join(-1)`・handle_interrupt の引数の検査（未調査）。
 
 ## 2026-11-28: codepoint の範囲外と多バイト encoding の ungetc / %c / <<、DYM の uncaught（kf-6、21 本目、gate191）

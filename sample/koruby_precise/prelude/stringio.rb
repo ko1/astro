@@ -109,6 +109,7 @@ class StringIO
 
   def string; @__buf; end
   def string=(s)
+    __check_frozen
     unless s.is_a?(String)                     # #to_str-coercible, else TypeError
       raise TypeError, "no implicit conversion of #{s.nil? ? 'nil' : s.class} into String" unless s.respond_to?(:to_str)
       s = s.to_str
@@ -121,16 +122,17 @@ class StringIO
   alias length size
   def pos;    @__pos; end
   def pos=(n)
+    __check_frozen
     n = __to_int(n)
     raise Errno::EINVAL if n < 0
     @__pos = n
   end
   alias tell pos
-  def rewind;  @__pos = 0; @__lineno = 0; 0; end
+  def rewind; __check_frozen; @__pos = 0; @__lineno = 0; 0; end
   def eof?;    @__pos >= @__buf.bytesize; end
   alias eof eof?
   def lineno; @__lineno; end
-  def lineno=(n); @__lineno = n; end
+  def lineno=(n); __check_frozen; @__lineno = n; end
   def fileno; nil; end
   def pid; nil; end
   def tty?; false; end
@@ -144,6 +146,7 @@ class StringIO
   end
   # CRuby's #binmode also relabels a writable buffer as BINARY.
   def binmode
+    __check_frozen
     @__enc = Encoding::BINARY
     @__buf.force_encoding(Encoding::BINARY) if @__writable && !@__buf.frozen?
     self
@@ -151,13 +154,15 @@ class StringIO
   def internal_encoding; nil; end
   def external_encoding; @__enc || @__buf.encoding; end
 
-  def close; @__closed_read = true; @__closed_write = true; nil; end
+  def close; __check_frozen; @__closed_read = true; @__closed_write = true; nil; end
   def close_read
+    __check_frozen
     raise IOError, "closing non-duplex IO for reading" unless @__readable
     @__closed_read = true
     nil
   end
   def close_write
+    __check_frozen
     raise IOError, "closing non-duplex IO for writing" unless @__writable
     @__closed_write = true
     nil
@@ -167,6 +172,7 @@ class StringIO
   def closed_write?; !@__writable || @__closed_write; end
 
   def reopen(*args)
+    __check_frozen
     other = args.empty? ? +"" : args[0]
     mode = args.length > 1 ? args[1] : nil
     # one non-String argument is converted with #to_strio, never #to_str (CRuby)
@@ -219,13 +225,22 @@ class StringIO
   def __check_readable
     raise IOError, "not opened for reading" if !@__readable || @__closed_read
   end
+  def __check_frozen
+    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?   # before any change
+  end
   def __check_writable
-    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?   # before any change to the buffer
+    __check_frozen
     raise IOError, "not opened for writing" if !@__writable || @__closed_write
   end
-  private :__check_readable, :__check_writable
+  private :__check_readable, :__check_writable, :__check_frozen
+
+  # CRuby keeps the position in a C struct, so a frozen StringIO still reads: freeze is a flag here, not the object's own (the @__pos update would raise)
+  def freeze; @__fz = true; self; end
+  def frozen? = @__fz == true
+  def initialize_copy(other); super; @__fz = nil; self; end
 
   def seek(amount, whence = 0)
+    __check_frozen
     raise IOError, "closed stream" if closed?
     amount = __to_int(amount)
     whence = __to_int(whence)
@@ -666,6 +681,7 @@ class StringIO
 
   # ---- encoding --------------------------------------------------------------
   def set_encoding(ext, int = nil, **opts)
+    __check_frozen
     enc = if ext.nil?
             Encoding.default_external
           else

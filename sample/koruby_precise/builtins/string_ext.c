@@ -1392,6 +1392,12 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
             return korb_raise(c, slots, KORB_E_INDEX, 0, "offset %u does not land on character boundary", roff);
         if (UNLIKELY(!korb_str_bpos_ok(rs, roff + rn)))
             return korb_raise(c, slots, KORB_E_INDEX, 0, "offset %u does not land on character boundary", roff + rn);
+    } else {   /* UTF-16 / UTF-32 replacement: the sub-span must land on code units too */
+        bool be_; const uint32_t unit = korb_enc_fixed_unit(c->vm, KORB_STR_ENC(repl), &be_);
+        if (UNLIKELY(unit != 0)) {
+            if (UNLIKELY(roff % unit != 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "offset %u does not land on character boundary", roff);
+            if (UNLIKELY((roff + rn) % unit != 0 && roff + rn < rs->len)) return korb_raise(c, slots, KORB_E_INDEX, 0, "offset %u does not land on character boundary", roff + rn);
+        }
     }
     /* CRuby associates rb_enc_check(str, val): splicing a UTF-8 run into a
      * US-ASCII receiver leaves the result UTF-8.  Computed before the splice,
@@ -1881,6 +1887,7 @@ static bool korb_str_search_coerce(CTX *c, korb_value *slots) {
     return KORB_STRING_P(slots[0]);
 }
 static RESULT korb_m_str_byteindex(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     /* CRuby order: start offset is converted and range-checked BEFORE the
      * pattern is type-checked ("".byteindex(1, -1) → nil, no TypeError). */
     korb_sword_t start = 0;
@@ -1921,6 +1928,7 @@ static RESULT korb_m_str_byteindex(CTX *c, korb_value *slots, korb_ref self, kor
     return RESULT_OK(b < 0 ? KORB_NIL : LONG2FIX(off + (uint32_t)b));
 }
 static RESULT korb_m_str_byterindex(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     korb_sword_t stop = 0; bool have_stop = false;
     if (KORB_SLICE_LEN(a) >= 2) {                    /* stop offset first (CRuby order) */
         korb_value ov = KORB_SLICE_GET(a, 1);
@@ -1999,6 +2007,7 @@ static RESULT korb_m_str_ord(CTX *c, korb_value *slots, korb_ref self, korb_slic
     return RESULT_OK(LONG2FIX((korb_sword_t)cp));
 }
 static RESULT korb_m_str_rindex(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     if (KORB_REGEXP_P(KORB_SLICE_GET(a, 0))) {       /* rindex(regexp[, stop_char]) */
         long stop = 0; bool have_stop = false;
         if (KORB_SLICE_LEN(a) >= 2) {                 /* an explicit nil offset is a TypeError, not "absent" */

@@ -924,7 +924,7 @@ size_t agre_backref_ci_len(const uint8_t *const cap, const size_t cap_len, const
 {
     size_t i = 0, j = 0;
     while (i < cap_len) {
-        uint32_t a, b;
+        uint32_t a = 0, b = 0;
         const int la = agre_utf8_decode(cap + i, cap_len - i, &a);
         if (j >= avail) return SIZE_MAX;
         const int lb = agre_utf8_decode(s + j, avail - j, &b);

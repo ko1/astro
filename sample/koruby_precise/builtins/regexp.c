@@ -1028,6 +1028,7 @@ static RESULT korb_md_group_slice(CTX *c, korb_value *slots, korb_value mdv, lon
     return RESULT_OK(slots[1]);
 }
 static RESULT korb_m_md_aref(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     const korb_value mdv = KORB_REF_GET(self);
     const korb_value k = KORB_SLICE_GET(a, 0);
     if (SYMBOL_P(k) || KORB_STRING_P(k)) {                /* [name] → named group */
@@ -1529,6 +1530,7 @@ static long korb_re_ncp(const struct korb_vm *const vm, korb_value sv) {
     return (long)korb_enc_charcount(vm, KORB_STR_ENC(sv), korb_str_ptr(s), s->len);
 }
 static RESULT korb_m_re_match_q(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {   /* match?(str[, pos]) — no $~ */
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     KORB_RE_CHECK(c, slots, self);
     korb_value subj; slots[0] = KORB_REF_GET(self);
     if (UNWRAP(korb_re_subject(c, slots + 1, KORB_SLICE_GET(a, 0), &subj)) != KORB_TRUE) {
@@ -1899,6 +1901,7 @@ static RESULT korb_m_re_hash(CTX *c, korb_value *slots, korb_ref self, korb_slic
 }
 /* Regexp#match(str[,pos]) → MatchData|nil (sets $~); block form yields it. */
 static RESULT korb_m_re_match(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     KORB_RE_CHECK(c, slots, self);
     slots[0] = KORB_REF_GET(self); korb_value subj;
     if (KORB_SLICE_GET(a, 0) == KORB_NIL) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
@@ -2273,6 +2276,7 @@ static RESULT korb_m_str_match(CTX *c, korb_value *slots, korb_ref self, korb_sl
     return RESULT_OK(slots[2]);
 }
 static RESULT korb_m_str_match_q(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     korb_value subj;
     if (UNWRAP(korb_re_subject(c, slots, KORB_REF_GET(self), &subj)) != KORB_TRUE) return RESULT_OK(KORB_FALSE);
     slots[0] = subj; korb_value re; RESULT cr = korb_re_coerce_pat(c, slots + 1, KORB_SLICE_GET(a, 0), &re);
