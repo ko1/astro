@@ -29,23 +29,29 @@ class Set
     r
   end
   private :__same_kind
+  # CRuby's rb_check_frozen on a Set (the C Set methods check inside)
+  private def __check_frozen
+    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
+  end
   # subtract — remove every element of the enumerable in place, returning self.
   def subtract(enum)
+    __check_frozen
     raise ArgumentError, "value must be enumerable" unless enum.respond_to?(:each)
     enum.each { |x| delete(x) }
     self
   end
   # in-place filters: collect the positions first, then drop them back to front.
-  def delete_if; return to_enum(:delete_if) { size } unless block_given?; rm = []; each_with_index { |x, i| rm << i if yield(x) }; rm.reverse_each { |i| __delete_at(i) }; self; end
-  def keep_if; return to_enum(:keep_if) { size } unless block_given?; rm = []; each_with_index { |x, i| rm << i unless yield(x) }; rm.reverse_each { |i| __delete_at(i) }; self; end
+  def delete_if; return to_enum(:delete_if) { size } unless block_given?; __check_frozen; rm = []; each_with_index { |x, i| rm << i if yield(x) }; rm.reverse_each { |i| __delete_at(i) }; self; end
+  def keep_if; return to_enum(:keep_if) { size } unless block_given?; __check_frozen; rm = []; each_with_index { |x, i| rm << i unless yield(x) }; rm.reverse_each { |i| __delete_at(i) }; self; end
   def reject!; return to_enum(:reject!) { size } unless block_given?; n = size; delete_if { |x| yield(x) }; size == n ? nil : self; end
   def select!; return to_enum(:select!) { size } unless block_given?; n = size; keep_if { |x| yield(x) }; size == n ? nil : self; end
   alias filter! select!                    # CRuby: #filter! is the same UnboundMethod as #select!
-  def collect!; return to_enum(:collect!) { size } unless block_given?; old = []; each { |x| old << x }; nw = old.map { |e| yield(e) }; clear; nw.each { |x| self << x }; self; end
+  def collect!; return to_enum(:collect!) { size } unless block_given?; __check_frozen; old = []; each { |x| old << x }; nw = old.map { |e| yield(e) }; clear; nw.each { |x| self << x }; self; end
   alias map! collect!                      # CRuby: #map! and #collect! share one UnboundMethod
   def classify; return to_enum(:classify) { size } unless block_given?; h = {}; each { |e| k = yield(e); (h[k] ||= __same_kind) << e }; h; end
   # replace self's contents with the given enumerable's, in place.
   def replace(enum)
+    __check_frozen
     raise ArgumentError, "value must be enumerable" unless enum.respond_to?(:each)
     return self if enum.equal?(self)                   # clearing first would empty the source too
     raise RuntimeError, "cannot replace set during iteration" if __iterating?

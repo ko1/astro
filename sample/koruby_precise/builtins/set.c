@@ -291,12 +291,14 @@ static RESULT korb_m_set_each(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (block == NULL) REQUIRE_BLOCK("Set#each");
     if (SELF_SET->iter_lev != UINT8_MAX) SELF_SET->iter_lev++;
     RESULT r = RESULT_OK(KORB_NIL);
-    for (uint32_t i = 0; ; i++) {
+    for (uint32_t i = 0; ; ) {
         const KorbArray *ar = VAL2ARY(SELF_SET->elems);
         if (i >= ar->len) break;
         slots[0] = korb_ary_ptr(ar)[i];
         r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) break;
+        ar = VAL2ARY(SELF_SET->elems);
+        if (i < ar->len && korb_ary_ptr(ar)[i] == slots[0]) i++;   /* deleted by the block: the next member slid into i (CRuby's Hash skips no one) */
     }
     if (SELF_SET->iter_lev != UINT8_MAX) SELF_SET->iter_lev--;   /* SELF_SET re-reads: the block may have moved it */
     return r.state != KORB_NORMAL ? r : RESULT_OK(KORB_REF_GET(self));
