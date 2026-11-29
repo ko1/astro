@@ -1031,7 +1031,7 @@ static RESULT korb_m_md_aref(CTX *c, korb_value *slots, korb_ref self, korb_slic
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     const korb_value mdv = KORB_REF_GET(self);
     const korb_value k = KORB_SLICE_GET(a, 0);
-    if (SYMBOL_P(k) || KORB_STRING_P(k)) {                /* [name] → named group */
+    if ((SYMBOL_P(k) || KORB_STRING_P(k)) && KORB_SLICE_LEN(a) == 1) {   /* [name] → named group ([name, n] is Array#[]: TypeError below) */
         const char *nm; uint32_t nl;
         if (SYMBOL_P(k)) { nm = korb_sym_name(c->vm, SYM2ID(k)); nl = c->vm->sym_lens[SYM2ID(k)]; }
         else { nm = korb_str_ptr(VAL2STR(k)); nl = VAL2STR(k)->len; }
@@ -1483,14 +1483,14 @@ static RESULT korb_m_str_match_op(CTX *c, korb_value *slots, korb_ref self, korb
     const bool str_recv = KORB_STRING_P(KORB_REF_GET(self));   /* shared with NilClass#=~ / Symbol#=~ */
     if (UNLIKELY(str_recv && KORB_STRING_P(pat)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "type mismatch: String given");
-    if (UNLIKELY(str_recv && !KORB_REGEXP_P(pat) && KORB_OBJECT_P(pat))) {
+    if (UNLIKELY(str_recv && !KORB_REGEXP_P(pat))) {                      /* an immediate too: `"a" =~ 1` is 1's #=~ (NoMethodError) */
         slots[0] = pat; slots[1] = KORB_REF_GET(self);
         return korb_send(c, slots + 2, korb_intern_lit(c->vm, "=~", 2), 0, 1);
     }
     if (UNLIKELY(SYMBOL_P(KORB_REF_GET(self)) && !KORB_REGEXP_P(pat))) {   /* Symbol#=~ is its String's (CRuby rb_sym_match) */
         if (KORB_STRING_P(pat)) return korb_raise(c, slots, KORB_E_TYPE, 0, "type mismatch: String given");
         korb_value subj;
-        if (KORB_OBJECT_P(pat) && UNWRAP(korb_re_subject(c, slots, KORB_REF_GET(self), &subj)) == KORB_TRUE) {
+        if (UNWRAP(korb_re_subject(c, slots, KORB_REF_GET(self), &subj)) == KORB_TRUE) {
             slots[1] = subj; slots[0] = KORB_SLICE_GET(a, 0);
             return korb_send(c, slots + 2, korb_intern_lit(c->vm, "=~", 2), 0, 1);
         }
@@ -2881,6 +2881,13 @@ RESULT korb_re_str_rindex(CTX *c, korb_value *slots, korb_ref self, korb_value r
         if (m.starts[0] > stopb) break;                  /* start past the limit → later ones are too */
         korb_re_match_copy(&last_m, &m); have = true;
         off = m.starts[0] + 1;                            /* allow overlapping starts (progress: starts[0] >= off) */
+        if (KORB_STR_ENC(slots[0]) == KORB_ENC_UTF8) {    /* start the next try on a character, not inside one (\X) */
+            const KorbString *const sm = VAL2STR(slots[0]);
+            const unsigned char *const bp = (const unsigned char *)korb_str_ptr(sm);
+            const unsigned char lead = bp[off - 1];
+            const long nc = lead >= 0xF0 ? 3 : lead >= 0xE0 ? 2 : lead >= 0xC2 ? 1 : 0;   /* continuation bytes of that character */
+            for (long k = 0; k < nc && off < slen && (bp[off] & 0xC0) == 0x80; k++) off++;
+        }
     }
     if (!have) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
     slots[2] = UNWRAP(korb_re_build_md(c, slots + 2, slots[0], slots[1], &last_m)); korb_re_set_lastmatch(c, slots[2]);

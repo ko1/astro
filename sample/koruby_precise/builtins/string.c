@@ -2459,6 +2459,8 @@ static RESULT korb_m_str_clamp(CTX *c, korb_value *slots, korb_ref self, korb_sl
     } else if (KORB_SLICE_LEN(a) == 2) { lo = KORB_SLICE_GET(a, 0); hi = KORB_SLICE_GET(a, 1); }
     else return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2)", (unsigned)KORB_SLICE_LEN(a));
     korb_value s = KORB_REF_GET(self);
+    if (UNLIKELY(KORB_STRING_P(lo) && KORB_STRING_P(hi) && korb_cmp_values(lo, hi) > 0))   /* Comparable#clamp checks the bounds first */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "min argument must be less than or equal to max argument");
     if (lo != KORB_NIL) {                              /* nil bound = unbounded that side */
         if (UNLIKELY(!KORB_STRING_P(lo))) return korb_raise_cmperr(c, slots, 0, s, lo, false);
         if (korb_cmp_values(s, lo) < 0) return RESULT_OK(lo);
@@ -5007,6 +5009,7 @@ static bool korb_line_midchar_skip(const struct korb_vm *vm, korb_value sv, uint
     *np = n;
     return true;
 }
+static bool korb_line_sep_nl_p(const KorbString *const sep) { return sep->len == 1 && korb_str_ptr(sep)[0] == '\n'; }
 static RESULT korb_m_str_each_line(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     if (block == NULL) return korb_str_each_enum(c, slots, self, korb_m_str_lines, "each_line", a);
     CHECK(korb_str_lines_argc(c, slots, a));
@@ -5021,7 +5024,7 @@ static RESULT korb_m_str_each_line(CTX *c, korb_value *slots, korb_ref self, kor
     CHECK(korb_line_sep_str(c, slots, self, a));     /* slots[0] the separator, slots[1] its source */
     const uint32_t srclen = slots[1] != KORB_NIL ? VAL2STR(slots[1])->len : 0;
     const bool chomp = korb_line_chomp(c, a);
-    const bool universal = !(KORB_SLICE_LEN(a) >= 1 && KORB_STRING_P(KORB_SLICE_GET(a, 0)));   /* default $/ → \r\n chomped as a unit */
+    const bool universal = !(KORB_SLICE_LEN(a) >= 1 && KORB_STRING_P(KORB_SLICE_GET(a, 0))) || korb_line_sep_nl_p(VAL2STR(slots[0]));   /* default $/ or "\n" → \r\n chomped as a unit */
     /* iterate over a snapshot (CRuby: rb_str_new_frozen): the block may mutate self */
     slots[2] = UNWRAP(korb_str_slice_new(c, slots + 2, self, 0, SELF_STR->len));
     const korb_ref snap = KORB_REF_AT(&slots[2]);
@@ -5054,7 +5057,7 @@ static RESULT korb_m_str_lines(CTX *c, korb_value *slots, korb_ref self, korb_sl
     const korb_ref sepr = KORB_REF_AT(&slots[0]);
     slots++;
     const bool chomp = korb_line_chomp(c, a);
-    const bool universal = !(KORB_SLICE_LEN(a) >= 1 && KORB_STRING_P(KORB_SLICE_GET(a, 0)));   /* default $/ → \r\n chomped as a unit */
+    const bool universal = !(KORB_SLICE_LEN(a) >= 1 && KORB_STRING_P(KORB_SLICE_GET(a, 0))) || korb_line_sep_nl_p(VAL2STR(KORB_REF_GET(sepr)));   /* default $/ or "\n" → \r\n chomped as a unit */
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
     uint32_t pos = 0;
     for (;;) {

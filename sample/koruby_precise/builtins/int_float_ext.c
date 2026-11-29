@@ -9,8 +9,14 @@ static RESULT korb_m_immed_clone(CTX *c, korb_value *slots, korb_ref self, korb_
     const uint32_t n = KORB_SLICE_LEN(a);
     if (n >= 1) {
         const korb_value last = KORB_SLICE_GET(a, n - 1);
-        if (UNLIKELY(!KORB_HASH_P(last)))
+        if (UNLIKELY(!KORB_HASH_P(last) || !korb_kwargs_hash_p(last)))   /* a braced Hash is a positional argument */
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n);
+        const korb_value freeze_k = ID2SYM(korb_intern_lit(c->vm, "freeze", 6));
+        const KorbHash *const lh = VAL2HASH(last);
+        for (uint32_t i = 0; i < lh->len; i++) {
+            const korb_value k = korb_hash_pairs(lh)[2 * i];
+            if (k != freeze_k && SYMBOL_P(k)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(k)));
+        }
         const int32_t fi = korb_hash_find(VAL2HASH(last), ID2SYM(korb_intern_lit(c->vm, "freeze", 6)));
         if (fi >= 0) {
             const korb_value fv = korb_hash_pairs(VAL2HASH(last))[2 * fi + 1];
@@ -36,7 +42,7 @@ static RESULT korb_m_int_bits(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (UNLIKELY(!KORB_INTEGER_P(o))) {                   /* coerce a Float / #to_int object to an Integer (CRuby rb_to_int) */
         const uint32_t to_int_id = korb_intern_lit(c->vm, "to_int", 6);
         /* honors #respond_to?: without #to_int CRuby raises TypeError, not NoMethodError */
-        if ((KORB_OBJECT_P(o) || KORB_FLOAT_P(o)) && korb_responds_to_coerce_p(c, slots, &o, to_int_id)) {
+        if ((KORB_OBJECT_P(o) || KORB_FLOAT_P(o) || KORB_RATIONAL_P(o)) && korb_responds_to_coerce_p(c, slots, &o, to_int_id)) {
             slots[0] = o;
             RESULT tr = korb_send_impl(c, slots + 1, to_int_id, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;

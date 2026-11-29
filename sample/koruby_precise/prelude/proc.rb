@@ -81,6 +81,12 @@ end
 # written, or nil for a method with no Ruby source.
 class Method
   class << self; undef_method :new; end   # made only by #method (CRuby)
+  # Method#clone takes no arguments in CRuby (not even freeze:)
+  def clone(*a, **k)
+    n = a.size + (k.empty? ? 0 : 1)
+    raise ArgumentError, "wrong number of arguments (given #{n}, expected 0)" if n > 0
+    super()
+  end
   def source_range = Ruby::SourceRange.__send__(:__build, __source_range_info)
   private :__source_range_info
   def syntax_tree
@@ -114,6 +120,12 @@ class Method
 end
 
 class UnboundMethod
+  # Method#clone takes no arguments in CRuby (not even freeze:)
+  def clone(*a, **k)
+    n = a.size + (k.empty? ? 0 : 1)
+    raise ArgumentError, "wrong number of arguments (given #{n}, expected 0)" if n > 0
+    super()
+  end
   class << self; undef_method :new; end   # made only by #instance_method / #unbind (CRuby)
   def source_range = Ruby::SourceRange.__send__(:__build, __source_range_info)
   private :__source_range_info

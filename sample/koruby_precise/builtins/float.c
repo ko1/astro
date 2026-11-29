@@ -571,6 +571,7 @@ static RESULT korb_m_int_bit_count(CTX *c, korb_value *slots, korb_ref self, kor
 }
 static RESULT korb_m_int_digits(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_sword_t base = 10;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (KORB_BIGNUM_P(KORB_REF_GET(self)) ? korb_mp_sgn(VAL2BIG(KORB_REF_GET(self))->z) < 0 : SELF_INT < 0)   /* the receiver's sign comes before the radix (CRuby) */
         return korb_raise(c, slots, KORB_E_MATH_DOMAIN, 0, "out of domain");
     if (KORB_SLICE_LEN(a) >= 1 && KORB_BIGNUM_P(KORB_SLICE_GET(a, 0))) {   /* a Bignum radix: divmod by it (CRuby) */

@@ -65,6 +65,7 @@ static RESULT korb_m_bool_false_or(CTX *c, korb_value *slots, korb_ref self, kor
 static RESULT korb_m_int_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     int base = 10;
     if (KORB_SLICE_LEN(a) >= 1) {
+        KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
         korb_value b = KORB_SLICE_GET(a, 0);
         CHECK(korb_num2int(c, slots, b, &base));
         if (base < 2 || base > 36) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid radix %d", base);
@@ -244,6 +245,12 @@ static RESULT korb_m_int_chr(CTX *c, korb_value *slots, korb_ref self, korb_slic
         else kind = 2;   /* other ascii-compatible → treat like UTF-8 for the codepoint */
         #undef ENC_IS
         want_enc = korb_enc_index_pub(c->vm, eb);       /* the result carries the requested encoding verbatim */
+        if (UNLIKELY(KORB_STRING_P(slots[0]) && n >= 0 && n <= 0xFFFFFFFFL)) {   /* a name no encoding has (after the code's own range check): Encoding.find raises ArgumentError */
+            slots[1] = slots[0];
+            slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
+            CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "find", 4), 0, 1));
+            slots[0] = slots[1];
+        }
     }
     if (kind == 2) {                                  /* encode the codepoint in the requested encoding */
         unsigned char b[8]; uint32_t len;
