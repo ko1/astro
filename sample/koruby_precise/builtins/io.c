@@ -2463,6 +2463,7 @@ static RESULT korb_m_io_readchar(CTX *c, korb_value *slots, korb_ref self, korb_
 }
 /* IO#seek(offset, whence = SEEK_SET) → 0. */
 static RESULT korb_m_io_seek(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));   /* any mode may seek */
     korb_sword_t off;

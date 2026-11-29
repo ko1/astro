@@ -1739,6 +1739,7 @@ static RESULT korb_m_hash_s_try_convert(CTX *c, korb_value *slots, korb_ref self
 
 static RESULT korb_m_cpx_polar(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     double ab, ar = 0;
     if (UNLIKELY(!korb_polar_real_d(KORB_SLICE_GET(a, 0), &ab))) return korb_raise(c, slots, KORB_E_TYPE, 0, "not a real");
     if (KORB_SLICE_LEN(a) < 2) {                                    /* no angle → real part keeps its type, imag 0.0 */
