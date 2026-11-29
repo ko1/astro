@@ -3,6 +3,22 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-30: fix-7（1 回目 = gate214: FAIL・merge せず（NEW は私の変更 2 件 = bt_frames_1125f 8・9 の Array#min / max の引数の数の順と cov_int122 2862 の chr の範囲検査の順、と cov_fn141 3438・3440 = `Object.subclasses` の GC 時機。前者 2 件は直して再流し）。2 回目 = gate215: STRESS 64 の 1/4 shard・CodeQL 18 検査 ok（objptr-after-gc 190 ≤ 204）・rubyspec NO REGRESSIONS・NEW 0・後半なし・verdict PASS・test の「もう落ちない」527 行・stress 192 行）
+
+- 照合先は CRuby（gate の 4282b7110c、手元の確認は dev_sp3 = 同じ CRuby）。手のテスト `t/hand/fix7_misc_1130.rb` / `fix7b_misc_1130.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致、ビルドの警告 0）。
+- **Enumerator#to_a(1) / entries(1)**（cov_fn123 ea12）: builtin の each-like な Enumerator（値を先に溜めた eager のもの）は each の引数を捨てていた。CRuby は引数を元の #each に渡すので `[1,2,3].each.to_a(1)` は ArgumentError（given 1, expected 0）。mode 0 の Enumerator#each（prelude）と `korb_m_enum_to_a_args`（C）で ArgumentError。to_enum 由来の generator は従来どおり source を再駆動。
+- **/i の `[[:upper:]]` / `[[:lower:]]` / `\p{Upper}` / `\p{Lu}` ほか**（cov_re132 op *.10）: 大文字小文字の閉包を class の最後に ASCII へも掛ける（`bm_ascii_ci_close`）。Onigmo の順序に合わせた: class の中の `[[:^upper:]]` / `[\P{Lu}]` は否定してから閉じる、単独の `\P{Lu}` / `\p{^Lu}` は閉じてから否定する、`&&` を含む class は閉じない（`[[:upper:]&&[:lower:]]` は /i でも空）。non-UTF-8 でも同じ。astrogre の self-test 118 / tests/run.rb 155 は通る。
+- **`"ａｂ".rindex(/\X/)`**（cov_re132 op *.24）: 次の試行を 1 バイト進めて文字の途中から始めていた（\X は継続バイトにも一致して 3 / \x83）。UTF-8 の継続バイトを飛ばす（byterindex も境界の位置）。
+- **Array#min / max の引数**（cov_fn125 mm16 / mm18）: `min("a")` は TypeError、`min(2**70)` は RangeError（NUM2LONG）、引数の数は 0..1（bt_frames_1125f の順序: 数の検査が先）。
+- **`lines("\n", chomp: true)` / each_line**（cov_strsep126）: 区切りが明示の "\n" でも "\r\n" ごと chomp する（CRuby は rsnewline）。
+- **Integer**: `allbits? / anybits? / nobits?` に Rational（to_int 経由）、`digits(2, 3)` / `to_s(2, 3)` の引数の数（0..1。to_s は引数ありの枝の中だけ。速い道は触らない）、`65.chr("nonexistent")` は ArgumentError "unknown encoding name"（`Encoding.find`。範囲外の数は先に RangeError）。
+- **MatchData#[](name, n)** は Array#[] の形（TypeError）。
+- **`"abc" =~ 1 / :sym / [1]`**（相手の #=~ を呼ぶ: NoMethodError / TypeError）、`:a =~ :a`（TypeError）、`:abc =~ 1`（NoMethodError）。**String#clamp** の min > max は ArgumentError。
+- **Method / UnboundMethod#clone** は引数 0 個（`clone(freeze: true)` も ArgumentError、CRuby の癖）。**Integer / Symbol などの clone** は braced Hash を位置引数として数え（`:a.clone({freeze: false})` は ArgumentError given 1）、未知のキーワードは "unknown keyword: :foo"。
+- **`[x].to_h { nil }`** の class 名は NilClass（Array 経由）、Enumerable#to_h は nil / true / false を inspect の形（CRuby の rb_builtin_class_name）。
+- **基準線**: 直った行は gate215 の test で 527 行・stress で 192 行（cov の 10 本: cov_int122 / fn123 / conv124 / fn125 / strsep126 / fn127 / meth128 / sym130 / re132 / scmp142）。
+- **見送り**: `# shareable_constant_value:` の `::CC3 = v` / `Mod::CC6 += …`（parser / 定数探索）、Range#max(n) と Hash（Enumerable）の min(n) の引数の型、非 Array の引数の `to_ary` が Integer を返すときの message（Array の演算 20 以上）。
+
 ## 2026-11-30: fix-6（1 回目 = gate211: fix-5 の流し直し・verdict FAIL（NEW は cov 担当の cov_acmp136_1130.rb 4371・4372 と cov_branch34_1128.rb 596 の STRESS 64+MAJOR だけ。test は NEW 0）・merge せず。2 回目 = gate212: Range first の初版が cov_fn125_1130.rb 666 を壊して FAIL。3 回目 = gate213: STRESS 7 の 1/4 shard・CodeQL 18 検査 ok（objptr-after-gc 190 ≤ 204）・rubyspec NO REGRESSIONS・NEW 0・verdict PASS・後半なし）
 
 - 照合先は CRuby（gate の 4282b7110c、手元の確認は dev_sp3 = 同じ CRuby）。手のテスト `t/hand/fix6_misc_1130.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致、45 行、ビルドの警告 0）。
