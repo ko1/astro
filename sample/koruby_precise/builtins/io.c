@@ -2479,10 +2479,14 @@ static RESULT korb_m_io_seek(CTX *c, korb_value *slots, korb_ref self, korb_slic
             else if (strcmp(wn, "END") == 0)  whence = SEEK_END;
             else if (strcmp(wn, "DATA") == 0) whence = 3;
             else if (strcmp(wn, "HOLE") == 0) whence = 4;
-            else return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "symbol must be :SET, :CUR, :END, :DATA, or :HOLE");
+            else return korb_raise_no_int(c, slots, wv);   /* interpret_seek_whence falls back to NUM2INT */
+        } else {
+            int wi;
+            CHECK(korb_num2int(c, slots, wv, &wi));        /* nil / String: TypeError; Float / #to_int: converted */
+            whence = wi;
         }
     }
-    if (korb_io_seek_rep(rep, (off_t)off, whence) < 0) return korb_raise_errno(c, slots, errno, "seek", NULL);
+    if (korb_io_seek_rep(rep, (off_t)off, whence) < 0) return korb_raise_write_errno_f(c, slots, rep, errno, "rb_io_seek");
     return RESULT_OK(LONG2FIX(0));
 }
 static RESULT korb_m_io_pos(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -2498,7 +2502,7 @@ static RESULT korb_m_io_pos_set(CTX *c, korb_value *slots, korb_ref self, korb_s
     korb_sword_t off;
     CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &off));   /* #to_int coercion */
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (rep) (void)korb_io_seek_rep(rep, (off_t)off, SEEK_SET);
+    if (rep && korb_io_seek_rep(rep, (off_t)off, SEEK_SET) < 0) return korb_raise_write_errno_f(c, slots, rep, errno, "rb_io_set_pos");
     return RESULT_OK(KORB_SLICE_GET(a, 0));
 }
 static RESULT korb_m_io_rewind(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {

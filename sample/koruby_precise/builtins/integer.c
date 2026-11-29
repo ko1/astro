@@ -498,8 +498,11 @@ static RESULT korb_m_int_lcm(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_int_fdiv(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value sv = KORB_REF_GET(self);
     korb_value bv = KORB_SLICE_GET(a, 0);   /* korb_try_coerce writes back a moved bv */
-    if (KORB_INTEGER_P(bv) && bv != LONG2FIX(0))          /* rb_int_fdiv_double, rounding as CRuby does */
+    if (KORB_INTEGER_P(bv) && bv != LONG2FIX(0)) {        /* rb_int_fdiv_double, rounding as CRuby does */
+        if (UNLIKELY(sv == LONG2FIX(0)))                  /* 0.0 / negative is -0.0 */
+            return korb_float_new(c, slots, korb_int_cmp(bv, LONG2FIX(0)) < 0 ? -0.0 : 0.0);
         return korb_float_new(c, slots, korb_cr_int_fdiv(sv, bv));
+    }
     double s; korb_num_to_d(sv, &s);                      /* self may be a Bignum */
     double o;
     if (UNLIKELY(!korb_num_to_d(bv, &o))) {               /* non-numeric arg → the coerce protocol (a,b = arg.coerce(self); a.fdiv(b)) */
@@ -597,6 +600,7 @@ static RESULT korb_m_int_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (KORB_INTEGER_P(o)) return RESULT_OK(LONG2FIX(korb_int_cmp(selfv, o)));   /* exact */
     if (KORB_COMPLEX_P(o) && !korb_cpx_real_part(o, &o)) return RESULT_OK(KORB_NIL);
     if (KORB_INTEGER_P(o)) return RESULT_OK(LONG2FIX(korb_int_cmp(selfv, o)));
+    if (KORB_RATIONAL_P(o)) return RESULT_OK(LONG2FIX(korb_rat_cmp(selfv, o)));   /* exact: a double loses the low bits near 2**62 */
     double y, x;
     if (!korb_num_to_d(o, &y)) {                            /* coercible object → a, b = o.coerce(self); a <=> b */
         if (KORB_OBJECT_P(o)) { bool h; RESULT cr = korb_try_coerce(c, slots, selfv, &o, "<=>", 0, &h); if (h) return cr; }

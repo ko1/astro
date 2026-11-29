@@ -1079,12 +1079,14 @@ static RESULT korb_m_file_umask(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (UNLIKELY(KORB_SLICE_LEN(a) > 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)",
                           KORB_SLICE_LEN(a));
-    if (KORB_SLICE_LEN(a) >= 1 && !FIXNUM_P(KORB_SLICE_GET(a, 0)) && KORB_BIGNUM_P(KORB_SLICE_GET(a, 0)))
-        return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-    if (KORB_SLICE_LEN(a) >= 1 && FIXNUM_P(KORB_SLICE_GET(a, 0))) {
-        const korb_sword_t m = FIX2LONG(KORB_SLICE_GET(a, 0));
-        if (UNLIKELY(m < 0 || m > 07777))                      /* CRuby: mode_t range, not a silent truncation */
-            return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too big to convert to `mode_t'", (long)m);
+    if (KORB_SLICE_LEN(a) >= 1) {                              /* NUM2MODET = NUM2UINT: #to_int, then the 32-bit range (the kernel keeps 0777) */
+        korb_sword_t m;
+        const korb_value mv = KORB_SLICE_GET(a, 0);
+        if (KORB_BIGNUM_P(mv) && !korb_big_over_long(mv)) m = korb_mp_get_si(VAL2BIG(mv)->z);
+        else if (KORB_BIGNUM_P(mv) && korb_mp_sgn(VAL2BIG(mv)->z) > 0) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
+        else CHECK(korb_num2long(c, slots, mv, &m));
+        if (UNLIKELY(m > (korb_sword_t)UINT_MAX)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too big to convert to 'unsigned int'", (long)m);
+        if (UNLIKELY(m < (korb_sword_t)INT_MIN)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too small to convert to 'unsigned int'", (long)m);
         return RESULT_OK(LONG2FIX((korb_sword_t)umask((mode_t)m)));
     }
     const mode_t cur = umask(0); umask(cur);                  /* read current without changing it */
@@ -2364,6 +2366,11 @@ static RESULT korb_dir_enc_kw(CTX *c, korb_value *slots, korb_value h, uint32_t 
     if (v == KORB_NIL) return RESULT_OK(KORB_NIL);
     char nm[64];
     CHECK(korb_open_enc_name(c, slots, v, nm, sizeof nm));
+    if (KORB_STRING_P(v)) {                                   /* a name no encoding has: Encoding.find raises ArgumentError */
+        slots[1] = v;
+        slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
+        CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "find", 4), 0, 1));
+    }
     if (nm[0]) *out = korb_enc_index_for_name(c->vm, nm);
     return RESULT_OK(KORB_NIL);
 }
@@ -2371,7 +2378,7 @@ static RESULT korb_dir_list(CTX *c, korb_value *slots, korb_slice a, bool with_d
     /* a trailing kwargs Hash carries `encoding:`, which names the result strings'
      * encoding — the listing itself is the same either way */
     uint32_t enc = UINT32_MAX;
-    if (KORB_SLICE_LEN(a) >= 2 && KORB_HASH_P(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1))) {
+    if (KORB_SLICE_LEN(a) >= 2 && korb_kwargs_hash_p(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1))) {   /* a braced Hash is a positional argument */
         CHECK(korb_dir_enc_kw(c, slots, KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1), &enc));
         a = KORB_SLICE_MAKE(a.p, KORB_SLICE_LEN(a) - 1);
     }

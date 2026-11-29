@@ -4144,6 +4144,8 @@ static RESULT korb_m_str_chars(CTX *c, korb_value *slots, korb_ref self, korb_sl
     return RESULT_OK(KORB_REF_GET(dst));
 }
 
+/* CRuby's encoding index order: ASCII-8BIT 0, UTF-8 1, US-ASCII 2 (koruby's own indexes are UTF-8 0, US-ASCII 1, BINARY 2) */
+static inline uint32_t korb_enc_cr_rank(const uint32_t e) { return e == KORB_ENC_BINARY ? 0 : e == KORB_ENC_UTF8 ? 1 : e == KORB_ENC_USASCII ? 2 : e; }
 static RESULT korb_m_str_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value o = KORB_SLICE_GET(a, 0);
     if (!KORB_STRING_P(o)) {                              /* coerce via #to_str, else incomparable */
@@ -4191,7 +4193,7 @@ static RESULT korb_m_str_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slic
      * encoding index (that is what makes String#== / #=== report false). */
     if (UNLIKELY(r == 0 && KORB_STR_ENC(KORB_REF_GET(self)) != KORB_STR_ENC(o) &&
                  !korb_str_comparable(c->vm, KORB_REF_GET(self), o)))
-        return RESULT_OK(LONG2FIX(KORB_STR_ENC(KORB_REF_GET(self)) > KORB_STR_ENC(o) ? 1 : -1));
+        return RESULT_OK(LONG2FIX(korb_enc_cr_rank(KORB_STR_ENC(KORB_REF_GET(self))) > korb_enc_cr_rank(KORB_STR_ENC(o)) ? 1 : -1));
     return RESULT_OK(LONG2FIX(r));
 }
 

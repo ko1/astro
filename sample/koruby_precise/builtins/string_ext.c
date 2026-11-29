@@ -1141,6 +1141,8 @@ static RESULT korb_m_str_casecmp_p(CTX *c, korb_value *slots, korb_ref self, kor
      * #casecmp which compares the simple lowercase forms.  Non-Unicode
      * encodings fold ASCII only. */
     const int mode = korb_casecmp_fold_mode(c, KORB_REF_GET(self), o);
+    if (UNLIKELY(mode == 2 && (korb_str_case_invalid(c, KORB_REF_GET(self)) || korb_str_case_invalid(c, o))))   /* folding reads every character */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "input string invalid");
     {   /* Latin-1 & co. fold in their own repertoire: compare the two downcase(:fold) forms */
         const uint32_t e1 = KORB_STR_ENC(KORB_REF_GET(self)), e2 = KORB_STR_ENC(o);
         const bool sb1 = KORB_ENC_SB(c->vm, e1) && e1 != KORB_ENC_BINARY && e1 != KORB_ENC_USASCII && !korb_str_bytes_ascii(KORB_REF_GET(self));
