@@ -119,6 +119,9 @@ static RESULT korb_m_aseq_size(CTX *c, korb_value *slots, korb_ref self, korb_sl
     }
     if (limv == KORB_NIL) return korb_float_new(c, slots, INFINITY);          /* endless numeric */
     if (UNLIKELY(sd == 0.0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
+    if ((KORB_RATIONAL_P(beginv) || KORB_RATIONAL_P(limv) || KORB_RATIONAL_P(stepv))   /* exact Rational count, not through doubles */
+        && !KORB_FLOAT_P(beginv) && !KORB_FLOAT_P(limv) && !KORB_FLOAT_P(stepv))
+        return korb_aseq_generic(c, slots, self, "__generic_size", 0, KORB_NIL);
     if (FIXNUM_P(beginv) && FIXNUM_P(limv) && FIXNUM_P(stepv)) {              /* exact integer count */
         const __int128 span = (__int128)FIX2LONG(limv) - FIX2LONG(beginv), st = FIX2LONG(stepv);
         __int128 cnt;
