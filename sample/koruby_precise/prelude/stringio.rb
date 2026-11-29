@@ -575,6 +575,13 @@ class StringIO
       limit = limit.to_int
     end
     limit = nil if limit && limit < 0               # a negative limit means "no limit"
+    if sep && @__buf
+      enc_io = @__enc || @__buf.encoding            # CRuby's prepare_getline_args: the separator must be in the io's encoding
+      if sep.encoding != enc_io && (!sep.ascii_only? || (sep.bytesize > 0 && !enc_io.ascii_compatible?))
+        raise ArgumentError, "encoding mismatch: #{enc_io.name} IO with #{sep.encoding.name} RS" unless sep.equal?($/)
+        sep = "\n".encode(enc_io)
+      end
+    end
     [sep, limit]
   end
 
@@ -599,7 +606,7 @@ class StringIO
       line = __limit_cut(line, limit) if limit
       @__st[0] += line.bytesize
     elsif sep == ""                                 # paragraph mode
-      rest = @__buf.byteslice(@__st[0], @__buf.bytesize - @__st[0])
+      rest = @__buf.byteslice(@__st[0], @__buf.bytesize - @__st[0]).b   # bytewise (memchr), also in UTF-16 / UTF-32
       lead = rest[/\A\n*/].length                    # leading blank lines are skipped
       body = rest[lead..]
       i = body.index("\n\n")
@@ -610,6 +617,7 @@ class StringIO
       else
         line = body
       end
+      line.force_encoding(@__buf.encoding)
       line = __limit_cut(line, limit) if limit
       @__st[0] += lead + line.bytesize
     else
