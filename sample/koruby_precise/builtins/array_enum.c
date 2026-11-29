@@ -916,8 +916,14 @@ static RESULT korb_m_ary_tally(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[1] = korb_ary_ptr(ary)[i];                 /* elem (root) */
         RESULT ferr; int32_t idx = korb_hash_find_ctx(c, slots + 2, h, slots[1], &ferr);   /* CTX-aware key */
         if (UNLIKELY(ferr.state != KORB_NORMAL)) return ferr;
-        korb_sword_t cnt = idx < 0 ? 0 : FIX2LONG(korb_hash_pairs(VAL2HASH(KORB_REF_GET(h)))[2*idx+1]);
-        CHECK(korb_hash_set(c, slots + 2, h, KORB_REF_AT(&slots[1]), LONG2FIX(cnt + 1)));
+        if (idx < 0) slots[2] = LONG2FIX(1);
+        else {
+            const korb_value cur = korb_hash_pairs(VAL2HASH(KORB_REF_GET(h)))[2*idx+1];
+            if (FIXNUM_P(cur) && FIX2LONG(cur) >= 0 && FIX2LONG(cur) < FIXNUM_MAX) slots[2] = LONG2FIX(FIX2LONG(cur) + 1);   /* CRuby compares VALUEs unsigned: negatives raise */
+            else if (KORB_INTEGER_P(cur) && !FIXNUM_P(cur)) slots[2] = UNWRAP(korb_int_arith(c, slots + 3, cur, LONG2FIX(1), 0, 0));
+            else return korb_raise(c, slots + 3, KORB_E_TYPE, 0, "wrong argument type %s (expected Integer)", korb_coerce_name(c, cur));
+        }
+        CHECK(korb_hash_set(c, slots + 3, h, KORB_REF_AT(&slots[1]), slots[2]));
     }
     return RESULT_OK(KORB_REF_GET(h));
 }
