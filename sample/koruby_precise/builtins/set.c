@@ -1502,6 +1502,7 @@ static RESULT korb_m_throw(CTX *c, korb_value *slots, korb_ref self, korb_slice 
  * returns its value here.  With no tag a fresh Object is used as the tag. */
 static RESULT korb_m_catch(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     (void)self;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (UNLIKELY(block == NULL))
         return korb_raise(c, slots, KORB_E_LOCALJUMP, 0, "no block given (yield)");
     if (KORB_SLICE_LEN(a) >= 1) { slots[0] = KORB_SLICE_GET(a, 0); korb_kwargs_unmark(slots[0]); }   /* the tag: yielded */
