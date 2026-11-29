@@ -355,6 +355,7 @@ static RESULT korb_m_hash_take_while(CTX *c, korb_value *slots, korb_ref self, k
     return RESULT_OK(KORB_REF_GET(dst));
 }
 static RESULT korb_m_hash_sum(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     CHECK(korb_hash_pair_lambda_check(c, slots, block, def_env, cself));
     if (block == NULL) {                              /* sum(init): fold init + [k,v] over pairs via + */
         uint32_t plus_mid = korb_intern_lit(c->vm, "+", 1);

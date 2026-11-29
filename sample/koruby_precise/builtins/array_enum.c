@@ -1043,15 +1043,11 @@ static RESULT korb_join_rec(CTX *c, korb_value *slots, struct korb_bb *const ms,
     return rr;
 }
 static RESULT korb_m_ary_join(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     /* CRuby warns about a non-nil $, before it looks at self, so `[].join` warns too */
     if ((KORB_SLICE_LEN(a) == 0 || KORB_SLICE_GET(a, 0) == KORB_NIL) &&
         KORB_STRING_P(korb_const_get(c->vm, korb_intern_lit(c->vm, "$,", 2))))
         CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "$, is set to non-nil value"));
-    if (SELF_ARY->len == 0) {                                       /* [].join(anything) → "" (sep not validated) */
-        RESULT e = korb_str_new(c, slots, "", 0);
-        if (LIKELY(e.state == KORB_NORMAL)) KORB_STR_ENC_SET(e.value, KORB_ENC_USASCII);   /* CRuby starts at US-ASCII */
-        return e;
-    }
     /* coerced separator parked in slots[0] so it survives the per-element to_s allocs */
     slots[0] = KORB_NIL;
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
@@ -1068,6 +1064,11 @@ static RESULT korb_m_ary_join(CTX *c, korb_value *slots, korb_ref self, korb_sli
             if (UNLIKELY(!KORB_STRING_P(sv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
         }
         slots[0] = sv;                                              /* the (possibly coerced) String sep */
+    }
+    if (SELF_ARY->len == 0) {                                       /* [].join → "" (the separator is still validated above) */
+        RESULT e = korb_str_new(c, slots, "", 0);
+        if (LIKELY(e.state == KORB_NORMAL)) KORB_STR_ENC_SET(e.value, KORB_ENC_USASCII);   /* CRuby starts at US-ASCII */
+        return e;
     }
     if (slots[0] == KORB_NIL) {                                    /* no explicit separator → fall back to $, */
         const korb_value ofs = korb_const_get(c->vm, korb_intern_lit(c->vm, "$,", 2));
@@ -1796,6 +1797,7 @@ static RESULT korb_m_ary_find_index(CTX *c, korb_value *slots, korb_ref self, ko
             pos = off > (korb_sword_t)UINT32_MAX ? UINT32_MAX : (uint32_t)off;
         }
     }
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (KORB_SLICE_LEN(a) >= 1) {                    /* find_index(obj): first index == obj */
         if (block != NULL) CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "given block not used"));   /* arg wins */
         slots[0] = KORB_SLICE_GET(a, 0);            /* needle (root across element == dispatch) */

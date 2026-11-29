@@ -670,6 +670,7 @@ class Enumerator::Lazy
   end
 
   def slice_before(*pat, &b)
+    raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected 1)" if b ? !pat.empty? : pat.size != 1
     src = self
     __lazy_gen do |y|
       cur = nil
@@ -686,6 +687,7 @@ class Enumerator::Lazy
   end
 
   def slice_after(*pat, &b)
+    raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected 1)" if b ? !pat.empty? : pat.size != 1
     src = self
     __lazy_gen do |y|
       cur = nil

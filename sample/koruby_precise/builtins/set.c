@@ -3899,8 +3899,9 @@ static RESULT korb_m_exc_backtrace_locations(CTX *c, korb_value *slots, korb_ref
 }
 static RESULT korb_m_exc_set_backtrace(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value v = KORB_REF_GET(self);
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 1);
     if (!KORB_EXC_P(v)) return RESULT_OK(KORB_NIL);
-    korb_value bt = KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_NIL;
+    korb_value bt = KORB_SLICE_GET(a, 0);
     /* nil, a String (wrapped in a one-element Array), or an Array whose elements
      * are all Strings / Thread::Backtrace::Location. */
     if (KORB_STRING_P(bt)) {
