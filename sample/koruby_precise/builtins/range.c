@@ -727,7 +727,11 @@ static RESULT korb_m_range_last(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (KORB_INTEGER_P(SELF_RANGE->rbegin) && KORB_INTEGER_P(SELF_RANGE->rend)) {   /* a Bignum bound: the last n values, not the whole range */
             korb_sword_t bn;
             CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &bn));
-            if (UNLIKELY(bn < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size");
+            if (UNLIKELY(bn < 0)) {
+                const int bc = korb_int_cmp(SELF_RANGE->rbegin, SELF_RANGE->rend);
+                if (bc > 0 || (bc == 0 && SELF_RANGE->exclude_end)) return korb_ary_new(c, slots, 0);   /* empty: [] first (CRuby) */
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size");
+            }
             return korb_range_big_last(c, slots, SELF_RANGE->rbegin, SELF_RANGE->rend, SELF_RANGE->exclude_end, bn);
         }
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
@@ -735,7 +739,10 @@ static RESULT korb_m_range_last(CTX *c, korb_value *slots, korb_ref self, korb_s
     }
     korb_sword_t n;
     CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));
-    if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size");
+    if (UNLIKELY(n < 0)) {
+        if (hi <= lo) return korb_ary_new(c, slots, 0);   /* rb_int_range_last: an empty range answers [] before the count is checked */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size");
+    }
     korb_sword_t start = hi - n; if (start < lo) start = lo;
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, (uint32_t)(hi > start ? hi - start : 0))));
     for (korb_sword_t i = start; i < hi; i++) CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX(i)));
@@ -2003,6 +2010,7 @@ static RESULT korb_m_range_all(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_m_range_none(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) { return korb_range_quant(c, slots, self, a, block, def_env, captured_self, 2); }
 
 static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self, uint8_t is_pct) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     uint8_t na = KORB_SLICE_LEN(a) >= 1 ? 1 : 0;
     korb_value sv = na ? KORB_SLICE_GET(a, 0) : LONG2FIX(1);
     if (na && !FIXNUM_P(sv) && !KORB_FLOAT_P(sv) && !KORB_BIGNUM_P(sv) && !KORB_RATIONAL_P(sv) && !KORB_COMPLEX_P(sv)) {   /* coerce a non-numeric step via #to_int */
