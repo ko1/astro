@@ -411,9 +411,10 @@ static bool korb_io_wbuf_grow(KorbIORep *const rep, uint32_t need) {
  * whole run into the rep's buffer first and only then drain, so every park
  * happens with no borrowed pointer live. */
 static inline bool korb_io_tty_p(KorbIORep *rep);
+static void korb_io_unconvert_rest(KorbIORep *const rep);
 static bool korb_io_wr_p(CTX *c, korb_value *slots, KorbIORep *const rep, const char *p, size_t n, RESULT *perr) {
     if (UNLIKELY(!korb_io_open_p(rep))) return false;
-    if (UNLIKELY(rep->rpos < rep->rlen) && !rep->noseek && !rep->univ && rep->fd >= 0) {   /* io_unread: write where the reader is */
+    if (UNLIKELY(rep->rpos < rep->rlen) && !rep->noseek && rep->fd >= 0 && (!rep->univ || (korb_io_unconvert_rest(rep), rep->cvt == 0))) {   /* io_unread: write where the reader is (a text stream gets its raw bytes back first) */
         if (lseek(rep->fd, -(off_t)(rep->rlen - rep->rpos), SEEK_CUR) >= 0) rep->rpos = rep->rlen = rep->cvt = 0;
         else if (errno == ESPIPE) rep->noseek = 1;
     }
