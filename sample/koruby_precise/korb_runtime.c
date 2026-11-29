@@ -23543,6 +23543,7 @@ static RESULT korb_m_mod_autoload_relative(CTX *c, korb_value *slots, korb_ref s
 static RESULT
 korb_bi_load(CTX *c, korb_value *slots, korb_slice args)
 {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(args), 1, 2);
     korb_value nv = KORB_SLICE_GET(args, 0);
     if (UNLIKELY(!KORB_STRING_P(nv))) { CHECK(korb_load_path_arg(c, slots, &nv)); slots[0] = nv; }
     const uint32_t name_enc = KORB_STR_ENC(nv);           /* for the LoadError's text */
