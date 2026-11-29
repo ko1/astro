@@ -515,14 +515,25 @@ module Process
     GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID: CLOCK_PROCESS_CPUTIME_ID,
     TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID: CLOCK_PROCESS_CPUTIME_ID,
     CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID: CLOCK_PROCESS_CPUTIME_ID, TIMES_BASED_CLOCK_MONOTONIC: CLOCK_MONOTONIC,
+    CLOCK_REALTIME: CLOCK_REALTIME, CLOCK_MONOTONIC: CLOCK_MONOTONIC, CLOCK_PROCESS_CPUTIME_ID: CLOCK_PROCESS_CPUTIME_ID,   # CRuby also takes these names as Symbols
   }.freeze
   private_constant :CLOCK_EMULATIONS__
+  CLOCK_IDS__ = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11].freeze   # what clock_gettime(2) accepts on Linux
+  private_constant :CLOCK_IDS__
   def self.__clock_id(clk, who)
-    return clk if clk.is_a?(Integer)
-    CLOCK_EMULATIONS__.fetch(clk) { raise Errno::EINVAL, "#{who}(#{clk.inspect})" }
+    if clk.is_a?(Symbol)
+      return CLOCK_EMULATIONS__.fetch(clk) { raise Errno::EINVAL, "#{who}(#{clk.inspect})" }
+    end
+    id = if clk.is_a?(Integer) then clk
+         elsif clk.is_a?(Float) then clk.to_i
+         elsif !clk.nil? && clk != true && clk != false && clk.respond_to?(:to_int) then clk.to_int
+         else raise TypeError, "no implicit conversion of #{clk.nil? ? 'nil' : clk == true ? 'true' : clk == false ? 'false' : clk.class} into Integer"
+         end
+    raise Errno::EINVAL, "#{who}(#{id})" unless CLOCK_IDS__.include?(id)
+    id
   end
   private_class_method :__clock_id
-  def self.clock_gettime(clk = CLOCK_MONOTONIC, unit = :float_second)
+  def self.clock_gettime(clk, unit = :float_second)
     t = __clock_gettime(__clock_id(clk, :clock_gettime))
     case unit
     when :float_second, nil then t          # nil は既定 (:float_second)
@@ -596,16 +607,18 @@ module Process
   }.freeze
   private_constant :PSEUDO_CLOCK_RES__
 
-  def self.clock_getres(_clk = CLOCK_MONOTONIC, unit = :float_second)
+  def self.clock_getres(_clk, unit = :float_second)
     __clock_id(_clk, :clock_getres)
     ns = PSEUDO_CLOCK_RES__[_clk] || 1
     case unit
-    when :float_second      then ns / 1_000_000_000.0
+    when :float_second, nil then ns / 1_000_000_000.0
     when :float_millisecond then ns / 1_000_000.0
     when :float_microsecond then ns / 1000.0
-    when :millisecond       then 0
-    when :microsecond       then 0
-    else ns
+    when :second            then ns / 1_000_000_000
+    when :millisecond       then ns / 1_000_000
+    when :microsecond       then ns / 1000
+    when :nanosecond        then ns
+    else raise ArgumentError, "unexpected unit: #{unit}"
     end
   end
 
@@ -2120,15 +2133,18 @@ module Signal
     if command.is_a?(Symbol) || command.is_a?(String)
       case command.to_s
       when "SIG_DFL", "DEFAULT"     then return "DEFAULT"
-      when "SIG_IGN", "IGNORE"      then return "IGNORE"
+      when "SIG_IGN", "IGNORE", ""  then return "IGNORE"   # "" is ignore too (CRuby trap_handler)
       when "SYSTEM_DEFAULT"         then return "SYSTEM_DEFAULT"
       when "EXIT"                   then return "EXIT"
       end
+      return command.to_s if command.is_a?(Symbol)        # an unknown name is kept (and handed back) as a String
     end
     command
   end
 
-  def self.trap(sig, command = nil, &blk)
+  def self.trap(sig, command = (no_command = true; nil), &blk)
+    raise ArgumentError, "tried to create Proc object without a block" if no_command && blk.nil?
+    raise ArgumentError, "signal name with null byte" if (sig.is_a?(String) || sig.is_a?(Symbol)) && sig.to_s.include?("\0")
     short = __signame_arg(sig)
     raise ArgumentError, "can't trap reserved signal: SIG#{short}" if RESERVED__.include?(short)
     if short == "KILL" || short == "STOP"
@@ -2136,7 +2152,7 @@ module Signal
     end
     h = __command_arg(command, blk)
     prev = @@handlers.key?(short) ? @@handlers[short] : (ARMED__.include?(short) ? "DEFAULT" : "SYSTEM_DEFAULT")
-    prev = nil if short == "PIPE" && prev == "DEFAULT"   # Ruby's SIGPIPE default is its own no-op handler: reported as nil
+    prev = nil if (short == "PIPE" || short == "SYS") && prev == "DEFAULT"   # Ruby's own no-op handlers (SIGPIPE, SIGSYS): reported as nil
     @@handlers[short] = h
     if short == "EXIT"
       # CRuby keeps the EXIT trap in a separate list that runs before every
@@ -2145,7 +2161,7 @@ module Signal
       $__at_exit.pop if $__exit_trap && $__at_exit.last.equal?($__exit_trap)
       $__exit_trap = h.respond_to?(:call) ? h : nil   # what it raises is reported after the rest (korb_drain_at_exit_x)
       $__at_exit << $__exit_trap if $__exit_trap
-      return prev
+      return prev.respond_to?(:call) ? prev : nil    # CRuby's EXIT slot only ever holds a Proc
     end
     n = list[short]
     if n && n > 0
@@ -2271,7 +2287,10 @@ module Kernel
   def instance_variables_to_inspect = nil
   private :instance_variables_to_inspect
 
-  def trap(sig, command = nil, &blk) = Signal.trap(sig, command, &blk)
+  def trap(*args, &blk)
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)" if args.empty? || args.size > 2
+    Signal.trap(*args, &blk)
+  end
   module_function :trap
 
   # test(cmd, file[, file2]) — the file predicates, spelled as a character.
