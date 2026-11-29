@@ -3,7 +3,8 @@
 
 /* CRuby's ruby_float_step: how many values a float step yields, and the i-th one
  * (an inclusive range clamps an overshooting last value back to `end`). */
-korb_sword_t korb_float_step_n(double beg, double end, double unit, bool excl) {   /* not long: 32 bits on wasm32 */
+/* the count as CRuby's double (no int64 clamp: a size past 2**63 is a Bignum) */
+double korb_float_step_nd(double beg, double end, double unit, bool excl) {
     if (UNLIKELY(isinf(unit))) return (unit > 0 ? beg <= end : beg >= end) ? 1 : 0;
     double n = (end - beg) / unit;
     if (UNLIKELY(isnan(n))) return 0;             /* both ends the same infinity */
@@ -16,13 +17,15 @@ korb_sword_t korb_float_step_n(double beg, double end, double unit, bool excl) {
         if (n < 0) return 0;
         n = floor(n + err);
     }
-    /* an infinite endpoint means "yield until the block breaks"; (int64_t)inf is UB */
-    if (UNLIKELY(n >= (double)INT64_MAX)) return INT64_MAX;
+    if (UNLIKELY(isinf(n))) return n;             /* an infinite endpoint: yield until the block breaks */
     /* one more step may still fit within the rounding error (CRuby) */
     const double d = (n + 1) * unit + beg;
     if (beg < end) { if (excl ? d < end : d <= end) n++; }
     else if (beg > end) { if (excl ? d > end : d >= end) n++; }
-    const double r = n + 1;                       /* in doubles, as CRuby: past 2**53 the +1 can vanish */
+    return n + 1;                                 /* in doubles, as CRuby: past 2**53 the +1 can vanish */
+}
+korb_sword_t korb_float_step_n(double beg, double end, double unit, bool excl) {   /* not long: 32 bits on wasm32 */
+    const double r = korb_float_step_nd(beg, end, unit, excl);
     return r >= (double)INT64_MAX ? INT64_MAX : (korb_sword_t)r;
 }
 double korb_float_step_at(double beg, double end, double unit, korb_sword_t i, bool excl) {
@@ -136,8 +139,12 @@ static RESULT korb_m_range_size(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (r->rbegin == KORB_NIL)                       /* Ruby 3.4+: a beginless range is not iterable */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from NilClass");
         if (KORB_INTEGER_P(r->rbegin) && KORB_INTEGER_P(r->rend)) return korb_range_big_size(c, slots, r);   /* a Bignum end */
+        if (KORB_INTEGER_P(r->rbegin) && KORB_FLOAT_P(r->rend)) {   /* ruby_float_step_size(b, e, 1.0) */
+            double bd; korb_num_to_d(r->rbegin, &bd);
+            return korb_flt_toint(c, slots, korb_float_step_nd(bd, korb_float_val(r->rend), 1.0, r->exclude_end), 0);
+        }
         if (KORB_INTEGER_P(r->rbegin))
-            return RESULT_OK(KORB_NIL);                  /* Bignum begin, Float end: not computed (gap) */
+            return RESULT_OK(KORB_NIL);
         /* other begin: iterable-by-succ (String/Symbol) → nil; else (nil/Array/…) can't iterate → TypeError */
         slots[0] = r->rbegin;                            /* root across the respond_to check */
         if (korb_responds_to(c, slots[0], korb_intern_lit(c->vm, "succ", 4)))
@@ -159,6 +166,9 @@ static RESULT korb_m_range_count(CTX *c, korb_value *slots, korb_ref self, korb_
     if (block == NULL && KORB_SLICE_LEN(a) == 0 && KORB_INTEGER_P(SELF_RANGE->rbegin) && KORB_INTEGER_P(SELF_RANGE->rend) &&
         !korb_range_int_bounds(SELF_RANGE, &lo, &hi))
         return korb_range_big_size(c, slots, SELF_RANGE);   /* (1..2**100).count: counted, not iterated */
+    if (block == NULL && KORB_SLICE_LEN(a) == 0 && KORB_INTEGER_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend) &&
+        !korb_range_int_bounds(SELF_RANGE, &lo, &hi))
+        return korb_m_range_size(c, slots, self, a);   /* CRuby: an Integer begin counts by #size (Bignum begin / huge Float end) */
     if (block != NULL && korb_range_endless_p(SELF_RANGE)) return korb_range_via_enum(c, slots, self, "count", a, block, def_env, cself);
     if (block != NULL || !korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* block or non-int → via to_a */
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
