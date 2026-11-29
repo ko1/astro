@@ -62,7 +62,7 @@ static RESULT korb_m_ary_initialize(CTX *c, korb_value *slots, korb_ref self, ko
 }
 static RESULT korb_m_ary_len(CTX *c, korb_value *slots, korb_ref self, korb_slice a)   { (void)c;(void)slots;(void)a; return RESULT_OK(LONG2FIX(SELF_ARY->len)); }
 static RESULT korb_m_ary_empty(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; return RESULT_OK(SELF_ARY->len == 0 ? KORB_TRUE : KORB_FALSE); }
-static RESULT korb_m_ary_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+static RESULT korb_m_ary_cmp_body(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value o = KORB_SLICE_GET(a, 0);
     if (!KORB_ARRAY_P(o)) {                            /* coerce via #to_ary, else nil */
         const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
@@ -94,6 +94,19 @@ static RESULT korb_m_ary_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slic
     }
     const uint32_t xl = VAL2ARY(slots[0])->len, yl = VAL2ARY(slots[1])->len;   /* re-read post-dispatch */
     return RESULT_OK(LONG2FIX((xl > yl) - (xl < yl)));
+}
+/* separate cycles (x = [1, x] <=> y = [1, y]) recurse through the element <=> dispatch: a recursive pair answers by length (CRuby's rb_exec_recursive_paired) */
+static RESULT korb_m_ary_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KorbArray *const x = SELF_ARY;
+    if (UNLIKELY(x->head.flags & KORB_FL_JOIN_VISITING)) {
+        const korb_value o = KORB_SLICE_GET(a, 0);
+        if (KORB_ARRAY_P(o)) { const uint32_t yl = VAL2ARY(o)->len; return RESULT_OK(LONG2FIX((x->len > yl) - (x->len < yl))); }
+    }
+    const bool mine = !(x->head.flags & KORB_FL_JOIN_VISITING);
+    if (mine) x->head.flags |= KORB_FL_JOIN_VISITING;
+    const RESULT r = korb_m_ary_cmp_body(c, slots, self, a);
+    if (mine) SELF_ARY->head.flags &= (uint16_t)~KORB_FL_JOIN_VISITING;   /* re-read: the dispatch may have moved self */
+    return r;
 }
 static RESULT korb_m_ary_self(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { (void)c;(void)slots;(void)a; return RESULT_OK(KORB_REF_GET(self)); }
 /* True when `v`'s class (singletons peeled) is exactly the builtin `cls`. */

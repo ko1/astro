@@ -13391,15 +13391,20 @@ korb_cmp_full(CTX *c, korb_value a, korb_value b)
         return (r > 0) - (r < 0);
     }
     if (KORB_ARRAY_P(a) && KORB_ARRAY_P(b)) {         /* Array#<=>: element-wise, shorter < longer */
-        const KorbArray *x = VAL2ARY(a), *y = VAL2ARY(b);
+        KorbArray *const x = VAL2ARY(a);
+        const KorbArray *const y = VAL2ARY(b);
+        const int lencmp = (x->len > y->len) - (x->len < y->len);
+        if (UNLIKELY(x->head.flags & KORB_FL_JOIN_VISITING)) return lencmp;   /* recursive pair: CRuby's rb_exec_recursive_paired answers by length */
         uint32_t m = x->len < y->len ? x->len : y->len;
-        for (uint32_t i = 0; i < m; i++) {
+        int r = 0;
+        x->head.flags |= KORB_FL_JOIN_VISITING;
+        for (uint32_t i = 0; i < m && r == 0; i++) {
             const korb_value xi = korb_ary_ptr(x)[i], yi = korb_ary_ptr(y)[i];
             if (xi == yi && !KORB_FLOAT_P(xi)) continue;   /* identical element → equal here (also breaks self-referential Array#<=>); NaN re-checks below */
-            int r = korb_cmp_full(c, xi, yi);
-            if (r != 0) return r;
+            r = korb_cmp_full(c, xi, yi);
         }
-        return (x->len > y->len) - (x->len < y->len);
+        x->head.flags &= (uint16_t)~KORB_FL_JOIN_VISITING;
+        return r != 0 ? r : lencmp;
     }
     return korb_cmp_values(a, b);
 }
