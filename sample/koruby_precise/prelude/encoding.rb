@@ -1822,6 +1822,13 @@ class String
 
   def encode(*args, **opts)
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..2)" if args.size > 2
+    raise TypeError, "no implicit conversion of nil into String" if !args.empty? && args[0].nil?
+    unless opts.empty?                                  # rb_econv_prepare_options, before any early return
+      v = opts[:invalid]
+      raise ArgumentError, "unknown value for invalid character option" unless v.nil? || v == :replace
+      v = opts[:undef]
+      raise ArgumentError, "unknown value for undefined character option" unless v.nil? || v == :replace
+    end
     # nothing to convert (CRuby copies): the string's own encoding, or no target while default_internal is
     # unset or is that encoding (Rails sets it to UTF-8; ActionView's OutputBuffer does `encode!` with no
     # argument) — no Encoding.find either side
