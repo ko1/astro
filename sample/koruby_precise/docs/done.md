@@ -3,6 +3,18 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-29: fix-2（gate198: STRESS は 7 の shard 1/4 だけ・CodeQL なし・後半なし。gate197 は私の define_singleton_method の凍結検査が Float の TypeError を FrozenError にして cov_fn86 の 4027 行が NEW、直して gate198。gate198 の NEW は既知の flake crash_report_1022: 9, 10 の 2 行だけ）
+
+- 照合先は CRuby master。手のテスト `t/hand/fix2_misc_1129.rb` / `stringio_frozen_state_1129.rb` / `fix_argc2_1129.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致、dev_sp3。ビルドの警告 0。sp2 の gcc 13 と sp3 の gcc 15）。
+- **fix-1 の退行（lead の監査）**: 凍結した StringIO を「`@__fz` を立てるだけ」にしたので、clone の凍結・`Kernel#frozen?`・instance_variable_set / extend / define_singleton_method の FrozenError・Ractor.shareable? が CRuby と違っていた（audit_fix2 の 6 行）。freeze は本当の freeze に戻し、位置と lineno を `@__st = [pos, lineno]` の別の配列に置いた（読み出しはこの配列だけを書き換える。書き込み系は今までどおり先に FrozenError）。dup / clone は配列を共有する。これは CRuby の `ptr` の共有と同じで、CRuby で `a.dup` の後に `a.read(1)` すると `b.pos` も 1 になることを確かめた（以前の koruby は写しごとに独立だった）。audit_fix1（63 行）・audit_fix2（38 行）・cov_frz51 が CRuby と全行一致。cov_sio78 は 852 → 819 行。
+- `Ractor.shareable?` は StringIO を false にする（`@__` の隠れた状態は辿らないので、凍結しただけで true になっていた）。`StringIO#lineno=` は #to_int（"a" は TypeError）、`gets(0)` は lineno を進めず "" を返す（空の StringIO でも）。
+- `define_singleton_method` を凍結したオブジェクトで呼ぶと、オブジェクト自身の FrozenError（以前は凍結した特異クラスの "frozen Class: #<Class:#<Object…>>"）。特異クラスを取る検査（Float・Integer・Symbol は TypeError "can't define singleton"）の後に凍結を見る（先に見ると Float が FrozenError になり、gate197 の cov_fn86 4027 行が NEW になった）。
+- **整数の pack 指示子に NaN / Infinity**（cov_pack76: 39 → 17 行）: `korb_pack_int_val` の Float 枝が long にキャストしていた。FloatDomainError にした。int64 を超える有限の Float は Bignum の下位 64 bit（C c S s L l Q q J j N n V v I i）、U は "bignum too big to convert into 'long'"、w は Bignum として BER、負は "can't compress negative numbers"。
+- **`File.realdirpath("/x")`**: 最後の要素が `/` 直下のとき、`tail` が `head[1] = '\0'` で切れて "/" を返していた。
+- **`File.open(f, "r+t")` の書き込み位置**: universal newline の stream は先読みの分を戻さず末尾に書いていた。生の bytes に戻してから lseek する（CRLF のファイルでも CRuby と同じ位置）。
+- **引数の数の検査**（cov_argc47 69 → 62 行・cov_argc48 23 → 19 行）: `Time.utc / gm / local / mktime`（0 個・9 個・11 個以上。10 個の形は通す）、`File.expand_path / absolute_path / realpath / realdirpath / dirname`（1..2）、`File.binread`（1..3）、`ENV.fetch`（1..2）。
+- 見送り: `Integer#[]` / `pow`（Integer の速い道）、`Dir.glob` / `File.new`（キーワードが位置引数に数えられる）、`Object#respond_to?`（速い道の近く）。w / U に Float の 2**63 以上を渡す形は、上の対応で CRuby と一致。
+
 ## 2026-11-29: カバレッジのテストで見つかった差の小さい分（fix-1、gate196: STRESS 全構成（5 構成 × 全ファイル）・CodeQL 18 検査・後半なし。途中の gate192〜195 は sp3 の t/cov の混入・cov 担当の新しいテストの基準線・StringIO の凍結の退行で流し直した）
 
 - 照合先は CRuby master。手のテスト `t/hand/fix_frozen_write_1129.rb` / `fix_index_eql_1129.rb` / `fix_set_block_1129.rb` / `fix_thread_enc_1129.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で一致、dev_sp3）。
