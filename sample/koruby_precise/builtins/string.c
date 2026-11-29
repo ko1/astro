@@ -4050,8 +4050,8 @@ static RESULT korb_m_str_split(CTX *c, korb_value *slots, korb_ref self, korb_sl
             if (last_field) {   /* positive limit: remainder (incl. any trailing ws) is the last field, even if empty */
                 CHECK(korb_ary_push_val(c, slots + 1, dst, UNWRAP(korb_str_slice_new(c, slots + 1, self, pos, slen - pos)))); break;
             }
-            if (pos >= slen) {  /* end reached; a non-zero limit (+ or -) keeps one trailing "" when trailing ws followed ≥1 field */
-                if (limit != 0 && pos > ws_start && VAL2ARY(KORB_REF_GET(dst))->len > 0)
+            if (pos >= slen) {  /* end reached; a non-zero limit (+ or -) keeps one trailing "" after trailing ws (even when no field came first) */
+                if (limit != 0 && pos > ws_start)
                     CHECK(korb_ary_push_val(c, slots + 1, dst, UNWRAP(korb_str_new(c, slots + 1, "", 0))));
                 break;
             }
@@ -4059,6 +4059,7 @@ static RESULT korb_m_str_split(CTX *c, korb_value *slots, korb_ref self, korb_sl
             while (pos < slen && !korb_split_ws_at(korb_str_ptr(s), pos, slen, wu, wbe)) pos += wu;
             if (pos > slen) pos = slen;                    /* a truncated last unit */
             CHECK(korb_ary_push_val(c, slots + 1, dst, UNWRAP(korb_str_slice_new(c, slots + 1, self, start, pos - start))));
+            if (pos >= slen) break;                        /* a field ending at EOS is CRuby's remainder: no extra "" at the limit */
         } else {
             const KorbString *sep = VAL2STR(KORB_REF_GET(sepref));
             uint32_t seplen = sep->len;
