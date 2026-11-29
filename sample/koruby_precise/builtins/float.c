@@ -212,6 +212,8 @@ static RESULT korb_flt_round_to(CTX *c, korb_value *slots, double d, int kind, k
         return ik == 0 ? korb_m_int_floor(c, slots + 1, KORB_REF_AT(&slots[0]), a)
                        : korb_m_int_ceil(c, slots + 1, KORB_REF_AT(&slots[0]), a);
     }
+    if (UNLIKELY(ndig > 14 && ndig < DBL_DIG + 3 && !isfinite(d)))   /* rb_float_floor / ceil: 15..17 digits go through the exact Rational (can't hold it); from 18 float_round_overflow returns self */
+        return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, isnan(d) ? "NaN" : (d < 0 ? "-Infinity" : "Infinity"));
     if (ndig > 0 && isfinite(d)) {                         /* CRuby's rb_float_floor / rb_float_ceil, step for step */
         const int fk = kind == 3 ? (d < 0 ? 1 : 0) : kind;   /* truncate: toward zero */
         if (d == 0.0) return korb_float_new(c, slots, d);
@@ -281,7 +283,8 @@ static RESULT korb_m_flt_remainder(CTX *c, korb_value *slots, korb_ref self, kor
      * of self and o differ.  This reconstruction (not a plain fmod) reproduces
      * CRuby's exact rounding, e.g. 0.333.remainder(-1) == 0.33299999999999996. */
     const double x = SELF_FLT;
-    if (isinf(o) && isfinite(x)) return korb_float_new(c, slots, x);   /* x.remainder(±Infinity) is x (CRuby) */
+    if (UNLIKELY(o == 0.0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");   /* CRuby: any receiver, NaN / Infinity too */
+    if (isinf(o) && (isfinite(x) || (x < 0) != (o < 0))) return korb_float_new(c, slots, x);   /* x.remainder(±Infinity) is x; so is ∓Infinity (CRuby) */
     double z = fmod(x, o);
     if (z != 0.0 && ((z < 0) != (o < 0))) z += o;             /* → floored mod */
     if (z != 0.0 && ((x < 0) != (o < 0))) z -= o;             /* differ-sign adjust back to dividend-signed */
