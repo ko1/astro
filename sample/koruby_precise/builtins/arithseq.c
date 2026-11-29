@@ -241,7 +241,7 @@ static RESULT korb_m_aseq_last(CTX *c, korb_value *slots, korb_ref self, korb_sl
         korb_value b0, l0, s0; bool e0;
         korb_aseq_params(VAL2ASEQ(KORB_REF_GET(self)), &b0, &l0, &s0, &e0);
         if (UNLIKELY(l0 == KORB_NIL)) return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the last element of endless arithmetic sequence");
-        if ((KORB_INTEGER_P(b0) || KORB_FLOAT_P(b0)) && (KORB_INTEGER_P(l0) || KORB_FLOAT_P(l0)) && (KORB_INTEGER_P(s0) || KORB_FLOAT_P(s0)) && s0 != LONG2FIX(0))   /* CRuby has one generic closed form */
+        if ((KORB_INTEGER_P(b0) || KORB_FLOAT_P(b0) || KORB_RATIONAL_P(b0)) && (KORB_INTEGER_P(l0) || KORB_FLOAT_P(l0) || KORB_RATIONAL_P(l0)) && (KORB_INTEGER_P(s0) || KORB_FLOAT_P(s0) || KORB_RATIONAL_P(s0)) && s0 != LONG2FIX(0))   /* CRuby has one generic closed form */
             return korb_aseq_generic(c, slots, self, "__int_last", KORB_SLICE_LEN(a) >= 1 ? 1 : 0, KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_NIL);
     }
     slots[0] = UNWRAP(korb_aseq_to_array(c, slots, self));
