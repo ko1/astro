@@ -998,11 +998,24 @@ static RESULT korb_io_read_all_bytes(CTX *c, korb_value *slots, KorbIORep *rep) 
 /* Read one line, up to and including '\n' (nil at EOF).  The scan runs over the
  * rep's buffer, which stays put across the String growth below. */
 
+/* obj.to_s as a String for a write (CRuby's rb_obj_as_string): a non-String #to_s gives rb_any_to_s's "#<C:0x…>".  The object is in slots[0]. */
+static RESULT korb_io_obj_as_string(CTX *c, korb_value *slots) {
+    RESULT r = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
+    if (UNLIKELY(r.state != KORB_NORMAL) || LIKELY(KORB_STRING_P(r.value))) return r;
+    if (!AROH_IS_GC_OBJECT(slots[0])) {
+        char cn[192], b[240];
+        korb_class_qname_into(c, korb_class_obj_of(c, slots[0]), cn, sizeof cn);
+        const int bl = snprintf(b, sizeof b, "#<%s:0x%016zx>", cn, (size_t)(uintptr_t)slots[0]);
+        return korb_str_new(c, slots + 1, b, (uint32_t)bl);
+    }
+    return korb_m_obj_to_s(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(slots + 1, 0));
+}
+
 /* coerce v to a String (to_s if needed) and write it; accumulate bytes. */
 static RESULT korb_io_emit(CTX *c, korb_value *slots, korb_value v, KorbIORep *rep, size_t *nbytes) {
     if (!KORB_STRING_P(v)) {
         slots[0] = v;
-        RESULT r = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
+        const RESULT r = korb_io_obj_as_string(c, slots);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         v = r.value;
     }
@@ -3194,7 +3207,7 @@ static RESULT korb_m_io_syswrite(CTX *c, korb_value *slots, korb_ref self, korb_
     KORB_IO_NEED_WRITE(c, slots, self);
     slots[0] = KORB_SLICE_GET(a, 0);
     if (!KORB_STRING_P(slots[0])) {                       /* #to_s first (may GC) */
-        const RESULT r = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
+        const RESULT r = korb_io_obj_as_string(c, slots);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         slots[0] = r.value;
     }
@@ -3539,10 +3552,9 @@ static RESULT korb_m_io_write_nonblock(CTX *c, korb_value *slots, korb_ref self,
         if (KORB_HASH_P(v)) CHECK(korb_io_exception_opt(c, slots + 1, v, &exc));
     }
     if (!KORB_STRING_P(slots[0])) {
-        const RESULT sr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
+        const RESULT sr = korb_io_obj_as_string(c, slots);
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
         slots[0] = sr.value;
-        if (UNLIKELY(!KORB_STRING_P(slots[0]))) return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion into String");
     }
     korb_io_flush_rep(rep);                         /* keep ordering with buffered writes */
     if (!rep->nonblk) korb_io_set_nonblock(rep);    /* a full pipe must give EAGAIN, not block */
@@ -3685,10 +3697,9 @@ static RESULT korb_m_io_pwrite(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2)", KORB_SLICE_LEN(a));
     slots[0] = KORB_SLICE_GET(a, 0);
     if (!KORB_STRING_P(slots[0])) {                               /* CRuby writes obj.to_s */
-        const RESULT sr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
+        const RESULT sr = korb_io_obj_as_string(c, slots);
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
         slots[0] = sr.value;
-        if (UNLIKELY(!KORB_STRING_P(slots[0]))) return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion into String");
     }
     korb_sword_t off;
     CHECK(korb_io_arg_int(c, slots + 1, KORB_SLICE_GET(a, 1), &off));   /* slots[0] holds the String */
