@@ -549,7 +549,9 @@ static RESULT korb_m_int_ceildiv(CTX *c, korb_value *slots, korb_ref self, korb_
     }
     korb_sword_t b = FIX2LONG(bv);
     if (UNLIKELY(b == 0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
-    return RESULT_OK(LONG2FIX(-korb_int_fdiv(-SELF_INT, b)));   /* ceil = -floor(-a/b) */
+    const korb_sword_t cq = -korb_int_fdiv(-SELF_INT, b);   /* ceil = -floor(-a/b) */
+    if (UNLIKELY(!FIXABLE(cq))) return korb_intptr_to_val(c, slots, cq);   /* FIXNUM_MIN.ceildiv(-1) */
+    return RESULT_OK(LONG2FIX(cq));
 }
 /* coerce(other) → [other, self] both as Integer, or both Float if other is Float */
 static RESULT korb_m_int_coerce(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {

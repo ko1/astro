@@ -500,7 +500,10 @@ korb_rat_new_v(CTX *c, korb_value *slots, korb_value num, korb_value den)
     if (LIKELY(FIXNUM_P(num) && FIXNUM_P(den))) {
         korb_sword_t n = FIX2LONG(num), d = FIX2LONG(den);
         if (UNLIKELY(d == 0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
-        if (d < 0) { n = -n; d = -d; }
+        if (d < 0) {
+            if (UNLIKELY(n == FIXNUM_MIN || d == FIXNUM_MIN)) goto big;   /* -FIXNUM_MIN is a Bignum */
+            n = -n; d = -d;
+        }
         korb_sword_t g = korb_gcd_pos(n, d);
         if (g > 1) { n /= g; d /= g; }
         KorbRational *r = korb_alloc(c, slots, sizeof(KorbRational), KORB_OBJ_RATIONAL);
@@ -508,6 +511,7 @@ korb_rat_new_v(CTX *c, korb_value *slots, korb_value num, korb_value den)
         ARO_STORE(c, r, (korb_value *)(uintptr_t)&r->den, LONG2FIX(d));
         return RESULT_OK((korb_value)r);
     }
+big:;
     korb_mp_t zn, zd, zg;
     korb_to_mpz(num, zn); korb_to_mpz(den, zd);
     if (UNLIKELY(korb_mp_sgn(zd) == 0)) { korb_mp_clear(zn); korb_mp_clear(zd); return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0"); }
