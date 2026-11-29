@@ -206,6 +206,7 @@ static RESULT korb_flt_round_to(CTX *c, korb_value *slots, double d, int kind, k
     }
     if (kind == 2) return korb_flt_round_nd(c, slots, d, ndig, half, a);
     if (ndig < 0) {                                        /* CRuby: to an Integer first, then Integer#floor/ceil exactly */
+        if (d == 0.0) return RESULT_OK(LONG2FIX(0));         /* CRuby flo_floor / flo_ceil: a zero is 0 before any digit check */
         const int ik = kind == 3 ? (d < 0 ? 1 : 0) : kind;
         slots[0] = UNWRAP(korb_flt_toint(c, slots, d, ik));
         return ik == 0 ? korb_m_int_floor(c, slots + 1, KORB_REF_AT(&slots[0]), a)
@@ -366,15 +367,9 @@ static RESULT korb_int_round_to(CTX *c, korb_value *slots, korb_sword_t v, int k
     korb_sword_t ndig = 0;
     if (npos >= 1) {
         korb_value dv = KORB_SLICE_GET(a, 0);
-        if (KORB_FLOAT_P(dv)) {                        /* a non-finite Float digits count is out of range */
-            const double d = korb_float_val(dv);
-            if (UNLIKELY(isinf(d) || isnan(d))) return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", isnan(d) ? "NaN" : "Infinity");
-            ndig = (korb_sword_t)d;
-        } else {                                       /* NUM2INT: a Bignum that fits long is "integer N too big", not "bignum" */
-            int nd;
-            CHECK(korb_num2int(c, slots, dv, &nd));
-            ndig = nd;
-        }
+        int nd;                                        /* NUM2INT (also for a finite Float: "float 1e+30 out of range"); a Bignum that fits long is "integer N too big" */
+        CHECK(korb_num2int(c, slots, dv, &nd));
+        ndig = nd;
     }
     if (UNLIKELY(ndig > INT32_MAX || ndig < INT32_MIN)) /* a Float count outside int (CRuby) */
         return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)ndig, ndig < 0 ? "small" : "big");
@@ -385,7 +380,10 @@ static RESULT korb_int_round_to(CTX *c, korb_value *slots, korb_sword_t v, int k
             /* 10^-ndig exceeds every Fixnum, so |v| < 10^-ndig / 2: the result is
              * 0, or ±10^-ndig for a floor/ceil that moves away from zero. */
             const int sign = (kind == 0 && v < 0) ? -1 : (kind == 1 && v > 0) ? 1 : 0;
-            if (sign == 0) return RESULT_OK(LONG2FIX(0));
+            if (sign == 0) {
+                if (UNLIKELY(kind <= 1 && ndig == INT32_MIN)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");   /* CRuby floor / ceil: -ndigits overflows int */
+                return RESULT_OK(LONG2FIX(0));
+            }
             slots[0] = UNWRAP(korb_int_pow(c, slots, LONG2FIX(10), LONG2FIX(-ndig), 0));
             return sign > 0 ? RESULT_OK(slots[0]) : korb_send(c, slots + 1, korb_intern_lit(c->vm, "-@", 2), 0, 0);
         }
@@ -425,21 +423,27 @@ static RESULT korb_bigint_round_to(CTX *c, korb_value *slots, korb_value bigself
     korb_sword_t ndig = 0;
     if (npos >= 1) {
         korb_value dv = KORB_SLICE_GET(a, 0);
-        if (KORB_FLOAT_P(dv)) {
-            const double d = korb_float_val(dv);
-            if (UNLIKELY(isinf(d) || isnan(d))) return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", isnan(d) ? "NaN" : "Infinity");
-            ndig = (korb_sword_t)d;
-        } else if (UNLIKELY(KORB_BIGNUM_P(dv))) {
-            return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-        } else if (UNLIKELY(!korb_to_index(dv, &ndig))) {
-            RESULT cr = korb_coerce_to_int(c, slots + 1, &dv);
-            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(dv, &ndig)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
-        }
+        int nd;                                        /* NUM2INT, as in korb_int_round_to */
+        CHECK(korb_num2int(c, slots + 1, dv, &nd));
+        ndig = nd;
     }
+    if (UNLIKELY(ndig > INT32_MAX || ndig < INT32_MIN))   /* a Float count outside int (CRuby) */
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)ndig, ndig < 0 ? "small" : "big");
     if (ndig >= 0) return RESULT_OK(slots[0]);            /* an Integer has no fractional digits */
     korb_mp_t z, f, q, r, res;
     korb_to_mpz(slots[0], z);
+    if (UNLIKELY((long)-ndig > (long)korb_mp_sizeinbase(z, 2) / 3 + 2)) {
+        /* 10^-ndig > 2|self|: 0, or ±10^-ndig for a floor/ceil that moves away from zero */
+        const bool neg = korb_mp_sgn(z) < 0;
+        korb_mp_clear(z);
+        const int sign = (kind == 0 && neg) ? -1 : (kind == 1 && !neg) ? 1 : 0;
+        if (sign == 0) {
+            if (UNLIKELY(kind <= 1 && ndig == INT32_MIN)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");   /* CRuby floor / ceil: -ndigits overflows int */
+            return RESULT_OK(LONG2FIX(0));
+        }
+        slots[0] = UNWRAP(korb_int_pow(c, slots, LONG2FIX(10), LONG2FIX(-ndig), 0));
+        return sign > 0 ? RESULT_OK(slots[0]) : korb_send(c, slots + 1, korb_intern_lit(c->vm, "-@", 2), 0, 0);
+    }
     korb_mp_init(f); korb_mp_ui_pow_ui(f, 10, (unsigned long)(-ndig));
     korb_mp_init(q); korb_mp_init(r); korb_mp_init(res);
     korb_mp_tdiv_qr(q, r, z, f);                              /* truncated: q toward 0, r has sign of z */

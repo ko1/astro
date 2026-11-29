@@ -712,9 +712,16 @@ end
 class SystemExit
   # Kernel#exit が積んだ終了ステータス (既定 0)。
   def status; defined?(@__status) ? @__status : 0; end
-  def success?; status == 0; end
+  def success?   # NUM2INT(status), then WIFEXITED && WEXITSTATUS == 0
+    s = status
+    if s > 2**31 - 1 || s < -2**31
+      raise RangeError, (s.bit_length < 64 ? "integer #{s} too #{s < 0 ? 'small' : 'big'} to convert to 'int'" : "bignum too big to convert into 'long'")
+    end
+    (s & 0x7f) == 0 && ((s >> 8) & 0xff) == 0
+  end
   def initialize(*args)
     st = args.first
+    st = st.to_i if st.is_a?(Float)   # CRuby: a Float status truncates (NaN / Infinity raise FloatDomainError)
     if st.is_a?(Integer) || st == true || st == false
       @__status = (st == true ? 0 : st == false ? 1 : st)
       super(*args[1..])

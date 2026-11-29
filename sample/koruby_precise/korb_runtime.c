@@ -23684,8 +23684,10 @@ static RESULT korb_exit_status_arg(CTX *c, korb_value *slots, korb_slice args, i
     korb_value s = KORB_SLICE_GET(args, 0);
     if (s == KORB_TRUE)  { *out = 0; return RESULT_OK(KORB_TRUE); }
     if (s == KORB_FALSE) { *out = 1; return RESULT_OK(KORB_TRUE); }
-    if (FIXNUM_P(s))     { *out = (int)FIX2LONG(s); return RESULT_OK(KORB_TRUE); }
-    if (KORB_FLOAT_P(s)) { *out = (int)korb_float_val(s); return RESULT_OK(KORB_TRUE); }
+    if (FIXNUM_P(s) || KORB_FLOAT_P(s) || KORB_BIGNUM_P(s)) {   /* NUM2INT: RangeError outside int */
+        int nd; CHECK(korb_num2int(c, slots, s, &nd));
+        *out = nd; return RESULT_OK(KORB_TRUE);
+    }
     {
         const char *const cls = s == KORB_NIL ? "nil" : korb_type_name(s);   /* before the #to_int dispatch */
         korb_value t = s;
