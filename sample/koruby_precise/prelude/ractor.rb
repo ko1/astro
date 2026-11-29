@@ -175,7 +175,7 @@ class Ractor
     end
     return true if seen.key?(obj)
     return false if obj.is_a?(IO)                     # never shareable, frozen or not
-    return false if obj.instance_variable_defined?(:@__st)   # StringIO: T_DATA in CRuby, never shareable (its hidden state is not traced)
+    return false if (sio = Kernel.instance_variable_get(:@__korb_stringio)) && sio === obj   # StringIO: T_DATA in CRuby, never shareable (class kept aside until require)
     return false unless obj.frozen?
     seen[obj] = true
     __refs(obj).all? { |o| __shareable?(o, seen) }
