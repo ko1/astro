@@ -3,7 +3,7 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
-## 2026-11-29: fix-3（gate201: STRESS 64 + MAJOR_EVERY=1 の 1/4 shard・CodeQL 18 検査 ok（objptr-after-gc 190 ≤ 204）・rubyspec NO REGRESSIONS・後半なし。gate200 は objptr-after-gc が 206 > 204（select! の a2 / ary を CHECK_FROZEN の後で取り直さず）で FAIL、直して gate201。どちらも素の NEW は cov 担当の新しいテスト cov_fn90 / cov_mp89 の基準線なし 500 行だけ（自分の変更でない: mp89 は cov の記録 209 と同数、fn90 は 291（cov の記録 293））。素と STRESS 段のそれ以外は NEW 0）
+## 2026-11-29: fix-3（gate202 = 最後: STRESS 17 の 1/4 shard・CodeQL なし・rubyspec NO REGRESSIONS・後半なし。NEW は既知の flake crash_report_1022: 9, 10 の 2 行だけ（dev で 3 回流して CRuby と差 0）。gate201 は FAIL のまま merge してしまった（NEW は cov 担当の cov_mp89 / cov_fn90 の基準線なし 500 行で、lead が自分の変更でないと確認。gate202 までに基準線を足した）。gate201: STRESS 64 + MAJOR_EVERY=1 の 1/4 shard・CodeQL 18 検査 ok（objptr-after-gc 190 ≤ 204）・rubyspec NO REGRESSIONS・後半なし。gate200 は objptr-after-gc が 206 > 204（select! の a2 / ary を CHECK_FROZEN の後で取り直さず）で FAIL、直して gate201。どちらも素の NEW は cov 担当の新しいテスト cov_fn90 / cov_mp89 の基準線なし 500 行だけ（自分の変更でない: mp89 は cov の記録 209 と同数、fn90 は 291（cov の記録 293））。素と STRESS 段のそれ以外は NEW 0）
 
 - 照合先は CRuby master。手のテスト `t/hand/fix3_aseq_big_1129.rb` / `fix3_misc_1129.rb` / `fix3_set_replace_1129.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致、dev_sp3。ビルドの警告 0、sp3 の gcc 15 のみ）。`audit_fix2_1129.rb` は全行一致のまま。
 - **Ractor.shareable? の StringIO 判定**（lead の監査）: `@__st` の有無をやめ、クラス（`Kernel` に退避してある StringIO、require 前でも NameError にならない）の `===` で判定。利用者の `@__st` を持つ凍結オブジェクトは CRuby と同じく true。
@@ -13,6 +13,8 @@
 - **Random の seed**: 先頭の 32 bit 語が 1 のとき 1 語削って init_by_array（`Random.new(2**32)` 〜 `2**64` など。CRuby の rand_init の leading-zero-guard）。
 - **StringIO の gets / each_line / readlines**: 区切りが io の encoding と違い（非 ASCII か、io が ASCII 非互換）、既定の `$/` なら io の encoding の "\n" に、そうでなければ ArgumentError "encoding mismatch"（prepare_getline_args）。UTF-16 / 32 の段落モードもバイト単位。
 - **Set#replace(self)** は何もしない（clear してから読むので空になっていた）。
+- **gate202（2 回目の取り込み）**: (1) `Complex({a: 1})` の波括弧の Hash は位置引数（`korb_kwargs_hash_p` のときだけ `exception:` / 未知のキーを見る）で、CRuby と同じ TypeError "can't convert Hash into Complex" / "not a real"。(2) `File.read` / `write` / `binwrite` / `readlines`（`IO.` も）の頭に `KORB_ARGC_CHECK`（キーワードの Hash は数えない。read 1..4・write 2..3・readlines 1..3）。引数なしで古い slot をパスとして読み ENAMETOOLONG / TypeError になっていた。手のテスト `fix3_complex_hash_1129.rb` / `fix3_file_argc_1129.rb`（素・STRESS 7 / 64+PURGE で一致）。
+- 調べて合わせなかった: `"-0x1f".to_f` が CRuby master は -31.0（`"0x1f".to_f` は 0.0 なので CRuby 側の癖に見える）。`/(?<a>x)(?<b>y)(z)?/.match("xy").values_at(-3)` は手元の master が [nil]・todo の記録は "xy"（CRuby の版で答えが違う）なので未着手。
 - 見送り: `Class#new` の差し替えを戻すと `Class.new {}` が TypeError（上の todo に原因: korb_m_class_new_alias が Class を allocate する）。`Float#rationalize`（引数なし）は rb_flt_rationalize の区間の作り方が別で未着手。
 
 ## 2026-11-29: fix-2（gate199 = 最後: GATE_STRESS=all（5 構成 × 全ファイル）・CodeQL 全検査 ok（488 s）・後半なし・NEW 0。最初の取り込みは gate198: STRESS は 7 の shard 1/4 だけ・CodeQL なし。gate197 は私の define_singleton_method の凍結検査が Float の TypeError を FrozenError にして cov_fn86 の 4027 行が NEW、直して gate198。gate198 の NEW は既知の flake crash_report_1022: 9, 10 の 2 行だけ）
