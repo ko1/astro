@@ -24676,7 +24676,7 @@ korb_bi_rational(CTX *c, korb_value *slots, korb_slice args)
 {
     uint32_t n = KORB_SLICE_LEN(args);
     bool exc = true;                                          /* trailing exception: kwarg */
-    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(args, n - 1))) {
+    if (n >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(args, n - 1))) {   /* a braced `{a: 1}` is a positional Hash */
         const KorbHash *h = VAL2HASH(KORB_SLICE_GET(args, n - 1));
         const int32_t kx = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "exception", 9)));
         if (kx >= 0) {
@@ -25004,7 +25004,7 @@ korb_bi_complex(CTX *c, korb_value *slots, korb_slice args)
 {
     uint32_t n = KORB_SLICE_LEN(args);
     bool exc = true;                                          /* trailing exception: kwarg */
-    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(args, n - 1))) {
+    if (n >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(args, n - 1))) {   /* a braced `{a: 1}` is a positional Hash */
         const KorbHash *h = VAL2HASH(KORB_SLICE_GET(args, n - 1));
         const int32_t kx = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "exception", 9)));
         if (kx >= 0) {
@@ -26047,7 +26047,7 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
     /* trailing `exception:` keyword (default true) — when false, a conversion
      * failure returns nil instead of raising (matching Kernel#Integer). */
     bool exc = true;
-    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(args, n - 1))) {
+    if (n >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(args, n - 1))) {   /* a braced `{a: 1}` is a positional Hash */
         const KorbHash *h = VAL2HASH(KORB_SLICE_GET(args, n - 1));
         const int32_t kx = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "exception", 9)));
         if (kx >= 0) {
@@ -26367,7 +26367,7 @@ korb_bi_float(CTX *c, korb_value *slots, korb_slice args)
 {
     uint32_t n = KORB_SLICE_LEN(args);
     bool exc = true;                                          /* trailing exception: kwarg */
-    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(args, n - 1))) {
+    if (n >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(args, n - 1))) {   /* a braced `{a: 1}` is a positional Hash */
         const KorbHash *h = VAL2HASH(KORB_SLICE_GET(args, n - 1));
         const int32_t kx = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "exception", 9)));
         if (kx >= 0) {
