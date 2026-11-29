@@ -3,7 +3,7 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
-## 2026-11-29: fix-2（gate198: STRESS は 7 の shard 1/4 だけ・CodeQL なし・後半なし。gate197 は私の define_singleton_method の凍結検査が Float の TypeError を FrozenError にして cov_fn86 の 4027 行が NEW、直して gate198。gate198 の NEW は既知の flake crash_report_1022: 9, 10 の 2 行だけ）
+## 2026-11-29: fix-2（gate199 = 最後: GATE_STRESS=all（5 構成 × 全ファイル）・CodeQL 全検査 ok（488 s）・後半なし・NEW 0。最初の取り込みは gate198: STRESS は 7 の shard 1/4 だけ・CodeQL なし。gate197 は私の define_singleton_method の凍結検査が Float の TypeError を FrozenError にして cov_fn86 の 4027 行が NEW、直して gate198。gate198 の NEW は既知の flake crash_report_1022: 9, 10 の 2 行だけ）
 
 - 照合先は CRuby master。手のテスト `t/hand/fix2_misc_1129.rb` / `stringio_frozen_state_1129.rb` / `fix_argc2_1129.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致、dev_sp3。ビルドの警告 0。sp2 の gcc 13 と sp3 の gcc 15）。
 - **fix-1 の退行（lead の監査）**: 凍結した StringIO を「`@__fz` を立てるだけ」にしたので、clone の凍結・`Kernel#frozen?`・instance_variable_set / extend / define_singleton_method の FrozenError・Ractor.shareable? が CRuby と違っていた（audit_fix2 の 6 行）。freeze は本当の freeze に戻し、位置と lineno を `@__st = [pos, lineno]` の別の配列に置いた（読み出しはこの配列だけを書き換える。書き込み系は今までどおり先に FrozenError）。dup / clone は配列を共有する。これは CRuby の `ptr` の共有と同じで、CRuby で `a.dup` の後に `a.read(1)` すると `b.pos` も 1 になることを確かめた（以前の koruby は写しごとに独立だった）。audit_fix1（63 行）・audit_fix2（38 行）・cov_frz51 が CRuby と全行一致。cov_sio78 は 852 → 819 行。
@@ -13,6 +13,7 @@
 - **`File.realdirpath("/x")`**: 最後の要素が `/` 直下のとき、`tail` が `head[1] = '\0'` で切れて "/" を返していた。
 - **`File.open(f, "r+t")` の書き込み位置**: universal newline の stream は先読みの分を戻さず末尾に書いていた。生の bytes に戻してから lseek する（CRLF のファイルでも CRuby と同じ位置）。
 - **引数の数の検査**（cov_argc47 69 → 62 行・cov_argc48 23 → 19 行）: `Time.utc / gm / local / mktime`（0 個・9 個・11 個以上。10 個の形は通す）、`File.expand_path / absolute_path / realpath / realdirpath / dirname`（1..2）、`File.binread`（1..3）、`ENV.fetch`（1..2）。
+- **gate199（2 回目の取り込み）**: (1) 範囲外の Float を整数に読むときの文言: `korb_float_range_str`（CRuby の `"%-.10g"` と Inf / -Inf / NaN）を足し、Array の添字・`IO#advise` 等・Time の成分で使う。`"ab" * NaN` / `[1] * Float::INFINITY` は RangeError（korb_mul_slow に 2 か所、以前は未定義のキャスト）。(2) `Integer#ceildiv(Float)`: 商が NaN / Inf なら FloatDomainError、Fixnum を超えるなら Bignum（`(2**70).ceildiv(3.0)`）。(3) `Integer#digits`: 受け手の符号（Math::DomainError）が基数の検査より先。(4) `center` / `ljust` / `rjust` の明示の nil は TypeError。(5) `String#replace(obj)` は #to_str の後でもう一度凍結を見る（中で自分を freeze されると FrozenError）。(6) `StringIO#lineno=` は long に収まらないと RangeError。(7) `StringIO#puts` の空の配列は何も書かない・to_ary が Array でない値を返すと TypeError・#to_s が文字列でないとき `#<C:0x…>`（`>` が 1 つ多かった）、`write` / `print` も同じ。手のテスト `fix2_float_range_1129.rb` / `fix2_conv_1129.rb` / `fix2_puts_1129.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で一致）。
 - 見送り: `Integer#[]` / `pow`（Integer の速い道）、`Dir.glob` / `File.new`（キーワードが位置引数に数えられる）、`Object#respond_to?`（速い道の近く）。w / U に Float の 2**63 以上を渡す形は、上の対応で CRuby と一致。
 
 ## 2026-11-29: カバレッジのテストで見つかった差の小さい分（fix-1、gate196: STRESS 全構成（5 構成 × 全ファイル）・CodeQL 18 検査・後半なし。途中の gate192〜195 は sp3 の t/cov の混入・cov 担当の新しいテストの基準線・StringIO の凍結の退行で流し直した）
