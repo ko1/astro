@@ -2761,7 +2761,10 @@ static RESULT korb_m_str_tr(CTX *c, korb_value *slots, korb_ref self, korb_slice
     CHECK(korb_str_tr_enc_check(c, slots + 2, KORB_REF_GET(self), slots[0], slots[1]));
     const korb_value fv = slots[0], tv = slots[1];
     const KorbString *fs = VAL2STR(fv), *ts = VAL2STR(tv);
-    const bool bytes = KORB_ENC_SB(c->vm, KORB_STR_ENC(KORB_REF_GET(self)));   /* binary / Latin-1: tr works on bytes */
+    bool bytes = KORB_ENC_SB(c->vm, KORB_STR_ENC(KORB_REF_GET(self)));   /* binary / Latin-1: tr works on bytes */
+    uint32_t res_enc = KORB_STR_ENC(KORB_REF_GET(self));
+    { uint32_t ce;   /* a 7-bit receiver takes the replacement's encoding ("a".force_encoding("US-ASCII").tr("a", "é") is UTF-8) */
+      if (korb_str_enc_combine(c->vm, KORB_REF_GET(self), tv, &ce) && ce != res_enc) { res_enc = ce; bytes = KORB_ENC_SB(c->vm, ce); } }
     { uint32_t rlo, rhi;
       if (UNLIKELY(korb_charset_bad_range_cp(korb_str_ptr(fs), fs->len, &rlo, &rhi, bytes) || korb_charset_bad_range_cp(korb_str_ptr(ts), ts->len, &rlo, &rhi, bytes)))
           return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid range in string transliteration"); }
@@ -2790,7 +2793,7 @@ static RESULT korb_m_str_tr(CTX *c, korb_value *slots, korb_ref self, korb_slice
     }
     RESULT r = korb_str_new(c, slots, buf, (uint32_t)sz);
     if (buf != sbuf) free(buf);
-    if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, KORB_STR_ENC(KORB_REF_GET(self)));
+    if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, res_enc);
     return r;
 }
 /* tr_s: like tr, but runs of *translated* chars that map to the same output are

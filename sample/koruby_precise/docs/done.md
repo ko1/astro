@@ -3,6 +3,18 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-29: カバレッジのテストで見つかった差の小さい分（fix-1、gate192、STRESS 1 構成・後半なし）
+
+- 照合先は CRuby master。手のテスト `t/hand/fix_frozen_write_1129.rb` / `fix_index_eql_1129.rb` / `fix_set_block_1129.rb` / `fix_thread_enc_1129.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で一致、dev_sp3）。
+- 凍結した StringIO の write 系は書く前に FrozenError（`__check_writable` で先に見る。以前は書いた後の ivar 更新で初めて落ちて中身が変わっていた）。凍結クラスの remove_const / remove_class_variable も FrozenError（`korb_check_def_frozen`）。
+- `Array#at` は Range / 等差数列で TypeError（`[]` と共用だった登録を `korb_m_ary_at` に分けた）。
+- `Range#eql?` を Hash のキー・uniq・Set で使う `korb_value_eql_d` に足した（`1..2` と `1..2.0` は別のキー）。
+- 比べられないキーの `Hash#sort` は ArgumentError（キーが比べられないときは Array#<=> に任せる。以前は順序を変えずに通していた）。
+- Set の count / sum、Hash#to_set がブロックを呼ぶ。Hash#inject の `|*a|` は acc と [k,v] の両方を受ける。
+- Thread#dup / clone は TypeError、`Queue#pop(timeout: 負)` は nil、`Thread.exclusive` を消した（CRuby に無い）。Thread の中の `raise` は Thread#raise なので `::Kernel.raise` を使う。
+- 7bit の US-ASCII の `tr` は置換側の encoding の結果（"éBé" UTF-8）。UTF-16 / UTF-32 の `bytesplice` は文字境界（code unit）を見る。
+- 見送り: Mutex.new(1) / ConditionVariable.new(1)（korb_send の `.new` 特例）、`Thread#join(-1)`・handle_interrupt の引数の検査（未調査）。
+
 ## 2026-11-28: codepoint の範囲外と多バイト encoding の ungetc / %c / <<、DYM の uncaught（kf-6、21 本目、gate191）
 
 - 照合先は CRuby master。仕分けの見込みと実測（行番号ごとの比較、dev_sp3）: stringio_ungetc_mbcput 見込み 396 → 実測 396 → 21（375 戻り。残りは Emacs-Mule だけ）、enc_chr_econv 86 → 0（86）、int_chr_encodings 42 → 着手時点で既に 0（kf-1 で戻っていた。見込みの 42 は古い）、did_you_mean_uncaught 298 → 0（298。見込みの「余計な warning 2 行」は着手時点で既に出なくなっていて、残りは LoadError の段と `ENV.fetch` のラベルだった）。

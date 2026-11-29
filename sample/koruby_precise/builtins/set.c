@@ -458,14 +458,16 @@ static RESULT korb_m_ary_select(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_ary_reject(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
 static RESULT korb_m_ary_find(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
 static RESULT korb_m_ary_sort(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
-static RESULT korb_m_ary_sum(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
+static RESULT korb_m_ary_sum_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
+static RESULT korb_m_ary_count(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
 static RESULT korb_m_ary_minmax(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
 KORB_SET_DELEG_BLK(korb_m_set_map, korb_m_ary_map)
 KORB_SET_DELEG_BLK(korb_m_set_select, korb_m_ary_select)
 KORB_SET_DELEG_BLK(korb_m_set_reject, korb_m_ary_reject)
 KORB_SET_DELEG_BLK(korb_m_set_find, korb_m_ary_find)
 KORB_SET_DELEG_BLK(korb_m_set_sort, korb_m_ary_sort)
-KORB_SET_DELEG(korb_m_set_sum, korb_m_ary_sum)
+KORB_SET_DELEG_BLK(korb_m_set_sum, korb_m_ary_sum_b)
+KORB_SET_DELEG_BLK(korb_m_set_count, korb_m_ary_count)
 KORB_SET_DELEG_BLK(korb_m_set_minmax, korb_m_ary_minmax)
 static RESULT korb_hash_first_n(CTX *c, korb_value *slots, korb_ref self, uint32_t limit);
 static RESULT korb_m_range_to_a(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
@@ -484,9 +486,9 @@ static RESULT korb_m_ary_to_set(CTX *c, korb_value *slots, korb_ref self, korb_s
     }
     return korb_set_from_array(c, slots + 1, mapped);
 }
-static RESULT korb_m_hash_to_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)a;
+static RESULT korb_m_hash_to_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     slots[0] = UNWRAP(korb_hash_first_n(c, slots, self, 0xFFFFFFFFu));   /* [k,v] pairs */
+    if (block != NULL) return korb_m_ary_to_set(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);   /* each pair through the block */
     return korb_set_from_array(c, slots + 1, KORB_REF_AT(&slots[0]));
 }
 static RESULT korb_m_range_to_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
@@ -2689,6 +2691,7 @@ static RESULT korb_m_class_remove_cvar(CTX *c, korb_value *slots, korb_ref self,
     uint32_t id;   /* Symbol/String, or #to_str-coercible */
     { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, 0), &id); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
     { RESULT r = korb_cvar_name_check(c, slots, id, KORB_REF_GET(self), KORB_SLICE_GET(a, 0)); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
+    { RESULT fr = korb_check_def_frozen(c, slots, KORB_REF_GET(self)); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }
     const korb_value cls = KORB_REF_GET(self);
     if (UNLIKELY(!KORB_CLASS_P(cls))) return korb_raise(c, slots, KORB_E_TYPE, 0, "not a class/module");
     const korb_value cvars = VAL2CLASS(cls)->cvars;
@@ -3284,6 +3287,7 @@ static RESULT korb_m_class_remove_const(CTX *c, korb_value *slots, korb_ref self
     uint32_t id;
     { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, 0), &id);   /* Symbol / String / #to_str */
       if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
+    { RESULT fr = korb_check_def_frozen(c, slots, KORB_REF_GET(self)); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }
     struct korb_vm *const vm = c->vm;
     /* only a constant defined DIRECTLY in this module can be removed; the
      * top-level ones (owner nil) belong to Object.  A real definition wins over

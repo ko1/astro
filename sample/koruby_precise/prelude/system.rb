@@ -56,7 +56,9 @@ class Thread
   @__ignore_deadlock = false
   def self.ignore_deadlock; @__ignore_deadlock; end
   def self.ignore_deadlock=(v); __ignore_deadlock_set(v); @__ignore_deadlock = v; end
-  def self.exclusive; yield; end
+  # CRuby: a Thread is not copyable
+  def dup = ::Kernel.raise(TypeError, "allocator undefined for Thread")   # not Thread#raise
+  def clone(freeze: nil) = ::Kernel.raise(TypeError, "allocator undefined for Thread")
   def self.exit; current.kill; end        # 明示定義 (無いと explicit-recv quirk で Kernel#exit に落ちる)
   def self.kill(th)
     raise TypeError, "wrong argument type #{th.nil? ? 'nil' : th.class} (expected VM/thread)" unless th.is_a?(Thread)
@@ -190,7 +192,7 @@ class Queue
         raise ThreadError, "queue empty" if non_block
         return nil if @__closed
         if timeout
-          @__cond.wait(@__mutex, timeout)
+          @__cond.wait(@__mutex, timeout) if timeout >= 0   # a negative timeout does not wait (CRuby: nil)
           return @__items.shift unless @__items.empty?
           return nil                    # timed out (single-shot; clock は秒精度)
         end
@@ -298,7 +300,7 @@ class SizedQueue < Queue
         raise ThreadError, "queue empty" if non_block
         return nil if @__closed
         if timeout
-          @__cond.wait(@__mutex, timeout)
+          @__cond.wait(@__mutex, timeout) if timeout >= 0   # a negative timeout does not wait (CRuby: nil)
           break unless @__items.empty?
           return nil
         end

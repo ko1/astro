@@ -220,6 +220,7 @@ class StringIO
     raise IOError, "not opened for reading" if !@__readable || @__closed_read
   end
   def __check_writable
+    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?   # before any change to the buffer
     raise IOError, "not opened for writing" if !@__writable || @__closed_write
   end
   private :__check_readable, :__check_writable

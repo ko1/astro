@@ -13509,6 +13509,11 @@ static bool korb_value_eql_d(korb_value a, korb_value b, int depth) {
     }
     if (!ta && KORB_COMPLEX_P(a) && KORB_COMPLEX_P(b))   /* Complex#eql?: the parts eql? (0+0i and 0.0+0.0i are two keys) */
         return korb_value_eql_d(VAL2CPX(a)->re, VAL2CPX(b)->re, depth + 1) && korb_value_eql_d(VAL2CPX(a)->im, VAL2CPX(b)->im, depth + 1);
+    if (!ta && KORB_RANGE_P(a) && KORB_RANGE_P(b)) {   /* Range#eql?: the endpoints eql? (1..2 and 1..2.0 are two keys) */
+        if (depth > 8) return true;                  /* a range holding itself */
+        const KorbRange *const x = VAL2RANGE(a), *const y = VAL2RANGE(b);
+        return x->exclude_end == y->exclude_end && korb_value_eql_d(x->rbegin, y->rbegin, depth + 1) && korb_value_eql_d(x->rend, y->rend, depth + 1);
+    }
     return korb_value_eq(a, b);
 }
 static bool korb_value_eql(korb_value a, korb_value b) { return korb_value_eql_d(a, b, 0); }
@@ -19622,7 +19627,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_ARRAY, "last", korb_m_ary_last, -1);
     korb_def_cmethod(c, KORB_C_ARRAY, "[]", korb_m_ary_aref, -1);
     korb_def_cmethod(c, KORB_C_ARRAY, "slice", korb_m_ary_aref, -1);
-    korb_def_cmethod(c, KORB_C_ARRAY, "at", korb_m_ary_aref, 1);
+    korb_def_cmethod(c, KORB_C_ARRAY, "at", korb_m_ary_at, 1);
     korb_def_cmethod(c, KORB_C_ARRAY, "values_at", korb_m_ary_values_at, -1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "fill", korb_m_ary_fill, -1);
     korb_def_cmethod(c, KORB_C_ARRAY, "[]=", korb_m_ary_aset, -1);
@@ -20736,7 +20741,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_SET, "to_a", korb_m_set_to_a, 0);
     korb_def_cmethod(c, KORB_C_SET, "size", korb_m_set_size, 0);
     korb_def_cmethod(c, KORB_C_SET, "length", korb_m_set_size, 0);
-    korb_def_cmethod(c, KORB_C_SET, "count", korb_m_set_size, 0);
+    korb_def_cmethod_blk(c, KORB_C_SET, "count", korb_m_set_count, -1);
     korb_def_cmethod(c, KORB_C_SET, "empty?", korb_m_set_empty, 0);
     korb_def_cmethod(c, KORB_C_SET, "include?", korb_m_set_include, 1);
     korb_def_cmethod(c, KORB_C_SET, "member?", korb_m_set_include, 1);
@@ -20762,7 +20767,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_SET, "find", korb_m_set_find, 0);
     korb_def_cmethod_blk(c, KORB_C_SET, "detect", korb_m_set_find, 0);
     korb_def_cmethod_blk(c, KORB_C_SET, "sort", korb_m_set_sort, 0);
-    korb_def_cmethod(c, KORB_C_SET, "sum", korb_m_set_sum, -1);
+    korb_def_cmethod_blk(c, KORB_C_SET, "sum", korb_m_set_sum, -1);
     korb_def_cmethod_blk(c, KORB_C_SET, "minmax", korb_m_set_minmax, 0);
     korb_def_cmethod(c, KORB_C_SET, "|", korb_m_set_union, 1);
     korb_def_cmethod(c, KORB_C_SET, "union", korb_m_set_union, 1);
@@ -20795,7 +20800,7 @@ korb_register_core_methods(CTX *c)
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_HASH), "[]", korb_m_builtin_class_aref, -1);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_SET), "[]", korb_m_builtin_class_aref, -1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "to_set", korb_m_ary_to_set, 0);
-    korb_def_cmethod(c, KORB_C_HASH, "to_set", korb_m_hash_to_set, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "to_set", korb_m_hash_to_set, 0);
     /* Array/Hash: #to_s is an alias of #inspect (same rfn → instance_method ==), and
      * both are owned by Array/Hash (not Object).  Container path renders "[1, 2]" / "{a: 1}". */
     korb_def_cmethod(c, KORB_C_ARRAY, "inspect", korb_m_obj_inspect, 0);

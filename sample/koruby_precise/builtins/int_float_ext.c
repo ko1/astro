@@ -173,13 +173,15 @@ static RESULT korb_m_ary_insert(CTX *c, korb_value *slots, korb_ref self, korb_s
     return RESULT_OK(KORB_REF_GET(self));
 }
 
-/* Hash#sort without a block: by key; an incomparable pair keeps its order */
+/* Hash#sort without a block: by key (CRuby compares the whole [k,v] pairs) */
 static RESULT korb_hash_sort_cmp_key(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out) {
     (void)ud;
     const korb_value ka = korb_ary_ptr(VAL2ARY(a))[0], kb = korb_ary_ptr(VAL2ARY(b))[0];
     if (UNLIKELY(korb_eq_needs_send(ka) || korb_eq_needs_send(kb) || KORB_CLASS_P(ka) || KORB_CLASS_P(kb)))
         return korb_cmp_spaceship(c, slots, a, b, out);   /* whole pairs: Array#<=> dispatches the keys' own <=> (Gem::Version) */
-    *out = korb_cmp_full(c, ka, kb) == 1 ? 1 : 0;
+    const int cmp = korb_cmp_full(c, ka, kb);
+    if (UNLIKELY(cmp == 2)) return korb_cmp_spaceship(c, slots, a, b, out);   /* incomparable keys: Array#<=> fails the whole-pair comparison (CRuby) */
+    *out = cmp == 1 ? 1 : 0;
     return RESULT_OK(KORB_NIL);
 }
 /* Hash#sort → array of [k,v] pairs sorted by key; fetch_values(*keys) */

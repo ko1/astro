@@ -341,6 +341,13 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (i < 0 || (uintptr_t)i >= (uintptr_t)n) return RESULT_OK(KORB_NIL);
     return RESULT_OK(korb_ary_ptr(SELF_ARY)[i]);
 }
+/* Array#at takes only an Integer: a Range / step is a TypeError (unlike #[]) */
+static RESULT korb_m_ary_at(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const korb_value i0 = KORB_SLICE_GET(a, 0);
+    if (UNLIKELY(KORB_RANGE_P(i0))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of Range into Integer");
+    if (UNLIKELY(KORB_ARITHSEQ_P(i0))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of Enumerator::ArithmeticSequence into Integer");
+    return korb_m_ary_aref(c, slots, self, a);
+}
 
 /* Replace self[start, dellen) with valref (spliced if Array, else single element).
  * `valref` must be a rooted slot. Returns the replacement value. */

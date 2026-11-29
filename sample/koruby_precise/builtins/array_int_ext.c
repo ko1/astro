@@ -1908,7 +1908,7 @@ static RESULT korb_m_hash_reduce(CTX *c, korb_value *slots, korb_ref self, korb_
         CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), slots[2]));
         if (!have_acc) { slots[0] = slots[3]; have_acc = true; continue; }
         slots[4] = slots[0]; slots[5] = slots[3];
-        RESULT r = korb_block_yield(c, slots + 6, block, def_env, &slots[4], np >= 2 ? 2 : 1, captured_self);
+        RESULT r = korb_block_yield(c, slots + 6, block, def_env, &slots[4], (np >= 2 || (block != KORB_BLK_CPROC && korb_entry_has_rest(block))) ? 2 : 1, captured_self);   /* |*a| gets acc and pair */
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         slots[0] = r.value;
     }

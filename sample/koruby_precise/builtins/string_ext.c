@@ -1356,6 +1356,13 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
             return korb_raise(c, slots, KORB_E_INDEX, 0, "offset %ld does not land on character boundary", (long)start);
         if (UNLIKELY(!korb_str_bpos_ok(s, (uint32_t)(start + dellen))))
             return korb_raise(c, slots, KORB_E_INDEX, 0, "offset %ld does not land on character boundary", (long)(start + dellen));
+    } else {   /* UTF-16 / UTF-32: the span must start and end on a code unit (a surrogate pair is not looked at) */
+        bool be_; const uint32_t unit = korb_enc_fixed_unit(c->vm, KORB_STR_ENC(KORB_REF_GET(self)), &be_);
+        if (UNLIKELY(unit != 0)) {
+            if (UNLIKELY((uint32_t)start % unit != 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "offset %ld does not land on character boundary", (long)start);
+            if (UNLIKELY((uint32_t)(start + dellen) % unit != 0 && (uint32_t)(start + dellen) < VAL2STR(KORB_REF_GET(self))->len))
+                return korb_raise(c, slots, KORB_E_INDEX, 0, "offset %ld does not land on character boundary", (long)(start + dellen));
+        }
     }
     if (UNLIKELY(!KORB_STRING_P(repl))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, repl));
     const KorbString *rs = VAL2STR(repl); uint32_t rn = rs->len, roff = 0;
