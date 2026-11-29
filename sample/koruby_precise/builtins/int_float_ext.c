@@ -296,9 +296,10 @@ static RESULT korb_ary_filter_bang(CTX *c, korb_value *slots, korb_ref self, NOD
              * ([r,len), incl. the current element), dropping the already-deleted
              * ones ([w,r)); then propagate the non-normal state. */
             KorbArray *a2 = VAL2ARY(KORB_REF_GET(self));
-            if (w < r) {                                   /* left-shift the tail down over the deleted gap */
+            if (w < r && w < a2->len) {                    /* left-shift the tail down over the deleted gap */
                 KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* frozen in the block: CRuby's ensure raises */
-                const uint32_t tail = a2->len - r;
+                a2 = VAL2ARY(KORB_REF_GET(self));              /* the raise path may have collected */
+                const uint32_t tail = r < a2->len ? a2->len - r : 0;   /* the block may have shrunk it */
                 for (uint32_t k = 0; k < tail; k++) ARO_STORE(c, korb_ary_owner(a2), &korb_ary_ptr(a2)[w + k], korb_ary_ptr(a2)[r + k]);
                 const uint32_t newlen = w + tail;
                 for (uint32_t k = newlen; k < a2->len; k++) ARO_STORE(c, korb_ary_owner(a2), &korb_ary_ptr(a2)[k], KORB_NIL);
@@ -311,15 +312,22 @@ static RESULT korb_ary_filter_bang(CTX *c, korb_value *slots, korb_ref self, NOD
             KorbArray *a2 = VAL2ARY(KORB_REF_GET(self));
             if (w != r) {
                 KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* the block may have frozen it (rb_ary_store) */
-                ARO_STORE(c, korb_ary_owner(a2), &korb_ary_ptr(a2)[w], slots[0]);
+                a2 = VAL2ARY(KORB_REF_GET(self));
+                if (UNLIKELY(w >= a2->len)) {                  /* the block shrank it: rb_ary_store grows it, nil-filled */
+                    while (VAL2ARY(KORB_REF_GET(self))->len < w) CHECK(korb_ary_push_val(c, slots + 1, self, KORB_NIL));
+                    CHECK(korb_ary_push_val(c, slots + 1, self, slots[0]));
+                } else ARO_STORE(c, korb_ary_owner(a2), &korb_ary_ptr(a2)[w], slots[0]);
             }
             w++;
         } else changed = true;
     }
     KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
-    if (w < ary->len) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
-    for (uint32_t r = w; r < ary->len; r++) ARO_STORE(c, korb_ary_owner(ary), &korb_ary_ptr(ary)[r], KORB_NIL);
-    ary->len = w;
+    if (w < ary->len) {                                    /* a block that shrank it leaves len <= w: nothing to cut (CRuby's ensure) */
+        KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+        ary = VAL2ARY(KORB_REF_GET(self));
+        for (uint32_t r = w; r < ary->len; r++) ARO_STORE(c, korb_ary_owner(ary), &korb_ary_ptr(ary)[r], KORB_NIL);
+        ary->len = w;
+    }
     if (ret_nil_if_unchanged && !changed) return RESULT_OK(KORB_NIL);
     return RESULT_OK(KORB_REF_GET(self));
 }
