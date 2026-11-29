@@ -271,12 +271,18 @@ static RESULT korb_m_integer_sqrt(CTX *c, korb_value *slots, korb_ref self, korb
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)");
     korb_value n = KORB_SLICE_GET(a, 0);
-    if (KORB_FLOAT_P(n)) n = LONG2FIX((korb_sword_t)korb_float_val(n));   /* Integer.sqrt(8.5) → isqrt(8) (CRuby truncates) */
-    else if (!KORB_INTEGER_P(n)) CHECK(korb_coerce_to_int(c, slots, &n));   /* #to_int */
-    if (UNLIKELY(!KORB_INTEGER_P(n)))   /* Integer.sqrt words this one "of X into Integer" */
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
     korb_mp_t z, r;
-    korb_to_mpz(n, z);
+    if (KORB_FLOAT_P(n)) {   /* Integer.sqrt(8.5) → isqrt(8) (CRuby truncates; NaN / Infinity raise) */
+        const double d = korb_float_val(n);
+        if (UNLIKELY(!isfinite(d)))
+            return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, "%s", isnan(d) ? "NaN" : (d < 0 ? "-Infinity" : "Infinity"));
+        korb_mp_init(z); korb_mp_set_d(z, trunc(d));
+    } else {
+        if (!KORB_INTEGER_P(n)) CHECK(korb_coerce_to_int(c, slots, &n));   /* #to_int */
+        if (UNLIKELY(!KORB_INTEGER_P(n)))   /* Integer.sqrt words this one "of X into Integer" */
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
+        korb_to_mpz(n, z);
+    }
     if (UNLIKELY(korb_mp_sgn(z) < 0)) { korb_mp_clear(z); return korb_raise(c, slots, KORB_E_MATH_DOMAIN, 0, "Numerical argument is out of domain - \"isqrt\""); }
     korb_mp_init(r);
     korb_mp_sqrt(r, z);
