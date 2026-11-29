@@ -2297,7 +2297,7 @@ static RESULT korb_str_pad(CTX *c, korb_value *slots, korb_ref self, korb_slice 
     korb_sword_t width;
     if (UNLIKELY(!korb_to_index(wv, &width))) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
     korb_value padv = (KORB_SLICE_LEN(a) >= 2) ? KORB_SLICE_GET(a, 1) : KORB_NIL;
-    if (padv != KORB_NIL && !KORB_STRING_P(padv)) {       /* padstr #to_str */
+    if (KORB_SLICE_LEN(a) >= 2 && !KORB_STRING_P(padv)) {  /* padstr #to_str (an explicit nil is a TypeError, not the default) */
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
         if (KORB_OBJECT_P(padv) && korb_responds_to_coerce_p(c, slots, &padv, to_str)) {
             slots[0] = padv;
