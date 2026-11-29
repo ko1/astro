@@ -47,6 +47,7 @@ class Set
   # replace self's contents with the given enumerable's, in place.
   def replace(enum)
     raise ArgumentError, "value must be enumerable" unless enum.respond_to?(:each)
+    return self if enum.equal?(self)                   # clearing first would empty the source too
     raise RuntimeError, "cannot replace set during iteration" if __iterating?
     clear
     if enum.is_a?(Set)                                 # CRuby: the argument's compare_by_identity comes along
