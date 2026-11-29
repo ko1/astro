@@ -1390,8 +1390,15 @@ static int korb_file_default_ext_enc(CTX *c, korb_value *slots) {
 }
 
 static RESULT korb_io_len_huge(CTX *c, korb_value *slots, const korb_sword_t want, const korb_value buf);   /* builtins/io.c */
+/* positional argument count: a trailing keyword Hash is not one (rb_scan_args "...:") */
+static uint32_t korb_file_pos_argc(const korb_slice a) {
+    uint32_t n = KORB_SLICE_LEN(a);
+    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1)) && korb_kwargs_hash_p(KORB_SLICE_GET(a, n - 1))) n--;
+    return n;
+}
 static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
+    KORB_ARGC_CHECK(c, slots, korb_file_pos_argc(a), 1, 4);
     uint32_t na = KORB_SLICE_LEN(a);
     korb_value opts = KORB_NIL;
     if (na >= 2 && KORB_HASH_P(KORB_SLICE_GET(a, na - 1)) && korb_kwargs_hash_p(KORB_SLICE_GET(a, na - 1)))
@@ -1497,6 +1504,7 @@ static char *korb_file_slurp(const char *path, size_t *out_len) {
  * into the existing file instead of truncating it. */
 static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
+    KORB_ARGC_CHECK(c, slots, korb_file_pos_argc(a), 2, 3);
     korb_value pv;
     KORB_PATH_ARG(c, slots, a, 0, pv);
     slots[0] = pv;                                     /* park: the coercions below dispatch */
@@ -1795,6 +1803,7 @@ static RESULT korb_file_line_apply_enc(CTX *c, korb_value *slots, korb_value *vs
 }
 static RESULT korb_m_file_readlines(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
+    KORB_ARGC_CHECK(c, slots, korb_file_pos_argc(a), 1, 3);
     korb_value pv;
     KORB_PATH_ARG(c, slots, a, 0, pv);
     slots[0] = pv;                                     /* park: parsing the arguments dispatches */
