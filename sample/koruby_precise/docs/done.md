@@ -3,6 +3,17 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-30: fix-6（1 回目 = gate211: fix-5 の流し直し・verdict FAIL（NEW は cov 担当の cov_acmp136_1130.rb 4371・4372 と cov_branch34_1128.rb 596 の STRESS 64+MAJOR だけ。test は NEW 0）・merge せず。2 回目 = gate212: Range first の初版が cov_fn125_1130.rb 666 を壊して FAIL。3 回目 = gate213: STRESS 7 の 1/4 shard・CodeQL 18 検査 ok（objptr-after-gc 190 ≤ 204）・rubyspec NO REGRESSIONS・NEW 0・verdict PASS・後半なし）
+
+- 照合先は CRuby（gate の 4282b7110c、手元の確認は dev_sp3 = 同じ CRuby）。手のテスト `t/hand/fix6_misc_1130.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致、45 行、ビルドの警告 0）。
+- **gate210 の 5 commit（fix-5）は gate213 で通った**（gate210 の FAIL の原因だった Float#floor / ceil / truncate の Infinity / NaN は fix-5 の最後の直しで解消し、cov_fmt57 / cov_fn96 の NEW は消えた）。
+- **`tally(hash)` の既存の値**（cov_conv124）: 値を型も見ずに Fixnum として読んでいた。CRuby は 0 <= v < FIXNUM_MAX の Fixnum だけ +1（VALUE を符号なしで比べるので負数・FIXNUM_MAX は TypeError）、Bignum は加算、それ以外は TypeError `wrong argument type X (expected Integer)`。Bignum の結果は slots[2] に根を置いて hash_set へ。
+- **Integer.sqrt(Float)**（cov_int122）: Float を `(long)` に切っていた（1e30 は 0、NaN / Infinity も 0）。Float は trunc して mpz へ直接（1e30 → 10**15、NaN / ±Infinity は FloatDomainError）。
+- **IO#seek の引数の数**（1..2）・**Complex.polar の引数の数**（1..2）: 関数の頭に `KORB_ARGC_CHECK`。`Enumerator#to_a(1)`（ea12）は未着手。
+- **#succ を持つ object の Range の first(n) / take(n)**（cov_fn125）: 全部を to_a してから take していた（succ が自分を返す範囲で止まる）。take は each の break（n 個で止める）。first は CRuby の first_i が n+1 個目で止まるので、take(n+1) して n 個に切る（#succ が n 回呼ばれる）。初版は first も take と同じ n 個で止めて cov_fn125 666（`first(1)` で #succ が raise する）を壊し gate212 が FAIL した（撤回して直した）。
+- **gate210〜211 の NEW の調べ**（todo の末尾に 3 行）: cov_modrefl118 の 2014・2159 は `Object.subclasses` の中身が GC の時機で変わるテストの書き方（koruby の誤りではない）。cov_acmp136 の 4371・4372 は gate の CRuby が 1 回だけ違う値を返した（配列キーを変えた後の Hash 検索、CRuby 側の揺れと推定）。cov_branch34 の 596 は gate の並列のときだけ EBADF（原因は未確認）。
+- **見送り**: ISO-8859-1 の capitalize / swapcase（[P1][M]・値の表現に近い）、NUL を含む Symbol（C 文字列の NUL 切り詰め）、flip-flop の端なし範囲の SEGV（parser）、`Hash#grep` の break（Hash の each 系 + ブロックの規則）。
+
 ## 2026-11-30: fix-5（1 回目の取り込み = gate207: STRESS 17 の 1/4 shard・CodeQL なし・後半なし・NEW 0（verdict PASS）。2 回目 = gate208（PASS・NEW 0）、3 回目 = gate209（PASS・NEW 0）、4 回目 = gate210（GATE_STRESS=all・CODEQL=1・CodeQL 18 検査 ok・rubyspec NO REGRESSIONS だが **verdict FAIL なので master に入れていない**。下の「Float の端」「Math.ldexp」「catch」「Symbol#clamp」の 4 件は worktree の branch に commit してあるだけ）。最初の gate は fix-4 の e1afc026e（IO#fcntl、gate206 が FAIL のあとに gate なしで入った分）の確認も兼ねる）
 
 - 照合先は CRuby（gate の 4282b7110c、手元の確認は dev_sp3 = 同じ CRuby）。手のテスト `t/hand/fix5_misc_1130.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致、dev_sp3。ビルドの警告 0）。
