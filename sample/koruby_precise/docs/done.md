@@ -3,6 +3,18 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-29: fix-3（gate201: STRESS 64 + MAJOR_EVERY=1 の 1/4 shard・CodeQL 18 検査 ok（objptr-after-gc 190 ≤ 204）・rubyspec NO REGRESSIONS・後半なし。gate200 は objptr-after-gc が 206 > 204（select! の a2 / ary を CHECK_FROZEN の後で取り直さず）で FAIL、直して gate201。どちらも素の NEW は cov 担当の新しいテスト cov_fn90 / cov_mp89 の基準線なし 500 行だけ（自分の変更でない: mp89 は cov の記録 209 と同数、fn90 は 291（cov の記録 293））。素と STRESS 段のそれ以外は NEW 0）
+
+- 照合先は CRuby master。手のテスト `t/hand/fix3_aseq_big_1129.rb` / `fix3_misc_1129.rb` / `fix3_set_replace_1129.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致、dev_sp3。ビルドの警告 0、sp3 の gcc 15 のみ）。`audit_fix2_1129.rb` は全行一致のまま。
+- **Ractor.shareable? の StringIO 判定**（lead の監査）: `@__st` の有無をやめ、クラス（`Kernel` に退避してある StringIO、require 前でも NameError にならない）の `===` で判定。利用者の `@__st` を持つ凍結オブジェクトは CRuby と同じく true。
+- **ArithmeticSequence#size が int64 で頭打ち**: `korb_float_step_nd`（double のまま返す）を足し、size は Integer に直す（Bignum 可）。(end-begin)/step が溢れるときは Infinity（CRuby と同じ）。**last / last(n)**: Float を含む数列も CRuby の一般形（`(e-b).div(s)` から）に回した。`((1.0..Float::INFINITY) % 2).last(2)` は FloatDomainError、`((1..2**70) % 1.5).last(2)` は即座に返る（止まっていた原因は全要素を作ろうとしたため）。`(1.0..2.0) % 0.1).last(2)` の `[1.9000000000000001, 2.0]` も同じ形で一致。**Range#size / count**: Bignum 始点 + Float 終点は `ruby_float_step_size`（nil を返していた）。`(2**70..2.5e21).last(2)` は CRuby も止まるのでテストに入れない。
+- **select! / keep_if / filter! でブロック内の clear**: 最後に `len = w` と書いて nil 詰めの長さにしていた。CRuby の ensure と同じく `w < len` のときだけ詰める（途中で縮んだ配列の保持分の書き込みは末尾に足す、例外の経路の tail の引き算も同じ）。
+- **`{a: 1, **nil}` のパターン**: deconstruct_keys に nil を渡す（Struct / Data で余分なキーが無視されていた）。
+- **Random の seed**: 先頭の 32 bit 語が 1 のとき 1 語削って init_by_array（`Random.new(2**32)` 〜 `2**64` など。CRuby の rand_init の leading-zero-guard）。
+- **StringIO の gets / each_line / readlines**: 区切りが io の encoding と違い（非 ASCII か、io が ASCII 非互換）、既定の `$/` なら io の encoding の "\n" に、そうでなければ ArgumentError "encoding mismatch"（prepare_getline_args）。UTF-16 / 32 の段落モードもバイト単位。
+- **Set#replace(self)** は何もしない（clear してから読むので空になっていた）。
+- 見送り: `Class#new` の差し替えを戻すと `Class.new {}` が TypeError（上の todo に原因: korb_m_class_new_alias が Class を allocate する）。`Float#rationalize`（引数なし）は rb_flt_rationalize の区間の作り方が別で未着手。
+
 ## 2026-11-29: fix-2（gate199 = 最後: GATE_STRESS=all（5 構成 × 全ファイル）・CodeQL 全検査 ok（488 s）・後半なし・NEW 0。最初の取り込みは gate198: STRESS は 7 の shard 1/4 だけ・CodeQL なし。gate197 は私の define_singleton_method の凍結検査が Float の TypeError を FrozenError にして cov_fn86 の 4027 行が NEW、直して gate198。gate198 の NEW は既知の flake crash_report_1022: 9, 10 の 2 行だけ）
 
 - 照合先は CRuby master。手のテスト `t/hand/fix2_misc_1129.rb` / `stringio_frozen_state_1129.rb` / `fix_argc2_1129.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致、dev_sp3。ビルドの警告 0。sp2 の gcc 13 と sp3 の gcc 15）。
