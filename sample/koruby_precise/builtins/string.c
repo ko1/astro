@@ -3939,6 +3939,7 @@ static bool korb_warn_deprecated_p(struct korb_vm *vm) {
     return hi >= 0 && KORB_TRUTHY(korb_hash_pairs(VAL2HASH(vm->const_vals[ci]))[2 * hi + 1]);
 }
 static RESULT korb_m_str_split(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 2);
     korb_value sepv = KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_NIL;
     if (sepv == KORB_NIL) {                                  /* default: $; (deprecated; warns when set) */
         const uint32_t fs = korb_const_index(c->vm, korb_intern_lit(c->vm, "$;", 2));
@@ -5103,7 +5104,7 @@ static RESULT korb_m_str_each_char(CTX *c, korb_value *slots, korb_ref self, kor
 /* upto(other[, exclusive]) — yield self, self.succ, ... up to other (String
  * range semantics: stop when current > other or its length exceeds other's). */
 static RESULT korb_m_str_upto(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
-    if (KORB_SLICE_LEN(a) < 1) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of nil into String");
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     const bool excl = KORB_SLICE_LEN(a) >= 2 && KORB_TRUTHY(KORB_SLICE_GET(a, 1));
     slots[0] = KORB_REF_GET(self);          /* cur (rooted) */
     slots[1] = KORB_SLICE_GET(a, 0);        /* end (rooted) */
@@ -5175,6 +5176,8 @@ static RESULT korb_m_str_upto(CTX *c, korb_value *slots, korb_ref self, korb_sli
     {   /* rb_str_upto_each: the edges are compared once, then succ runs to the end */
         const int cmp0 = korb_cmp_values(slots[0], slots[1]);
         if (cmp0 > 0 || (excl && cmp0 == 0) || VAL2STR(slots[1])->len == 0) goto done;   /* "": succ(end) is the start */
+        slots[3] = UNWRAP(korb_m_str_succ(c, slots + 3, KORB_REF_AT(&slots[1]), KORB_SLICE_MAKE(NULL, 0)));
+        if (korb_str_eq_bytes(VAL2STR(slots[0]), VAL2STR(slots[3]), slots[0], slots[3])) goto done;   /* beg == end.succ ("aa".."z"): the loop stops before the first yield */
     }
     slots[0] = UNWRAP(korb_str_dup_pub(c, slots + 3, &slots[0]));   /* the block gets a copy, never self (rb_str_dup(beg)) */
     for (int guard = 0; guard < 100000000; guard++) {
