@@ -544,16 +544,10 @@ static RESULT korb_m_file_dirname(CTX *c, korb_value *slots, korb_ref self, korb
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     korb_value pv;
     KORB_PATH_ARG(c, slots, a, 0, pv);
-    korb_sword_t level = 1;                            /* optional 2nd arg: strip that many components */
-    if (KORB_SLICE_LEN(a) >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL) {
-        korb_value lv = KORB_SLICE_GET(a, 1);
-        if (UNLIKELY(!korb_to_index(lv, &level))) {
-            RESULT cr = korb_coerce_to_int_pub(c, slots, &lv);
-            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(lv, &level))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
-                                  korb_coerce_name(c, KORB_SLICE_GET(a, 1)));
-        }
+    korb_sword_t level = 1;                            /* optional 2nd arg: strip that many components (nil is a TypeError, as NUM2LONG) */
+    if (KORB_SLICE_LEN(a) >= 2) {
+        slots[1] = KORB_SLICE_GET(a, 1);               /* rooted across #to_int */
+        CHECK(korb_num2long(c, slots + 2, slots[1], &level));
         if (UNLIKELY(level < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative level: %ld", (long)level);
         KORB_PATH_ARG(c, slots, a, 0, pv);             /* re-read: the coercion may have moved it */
     }
@@ -2257,7 +2251,7 @@ static RESULT korb_file_path_arg(CTX *c, korb_value *slots, korb_value *v) {
                           : korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, *v));
         if (KORB_STRING_P(*v)) { slots[0] = *v; CHECK(korb_path_enc_check(c, slots + 1, slots[0])); CHECK(korb_path_nul_check(c, slots + 1, slots[0])); *v = slots[0]; return RESULT_OK(KORB_TRUE); }
     }
-    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", cls);
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, *v));   /* nil / true / false by value (CRuby) */
 }
 
 /* File.stat(path) / File.lstat(path) → a File::Stat. */
@@ -2305,6 +2299,7 @@ static RESULT korb_m_file_abs_path_p(CTX *c, korb_value *slots, korb_ref self, k
     korb_value pv = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_STRING_P(pv))) { CHECK(korb_file_path_arg(c, slots, &pv)); slots[0] = pv; }   /* #to_path / #to_str */
     const KorbString *const s = VAL2STR(pv);
+    if (UNLIKELY(memchr(korb_str_ptr(s), '\0', s->len) != NULL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "path name contains null byte");
     return RESULT_OK((s->len > 0 && korb_str_ptr(s)[0] == '/') ? KORB_TRUE : KORB_FALSE);
 }
 /* File.birthtime(path) — statx's birth time (NotImplementedError without it). */

@@ -26640,7 +26640,12 @@ korb_bi_float(CTX *c, korb_value *slots, korb_slice args)
         if (im == LONG2FIX(0) || (KORB_FLOAT_P(im) && korb_float_val(im) == 0.0)) {
             double d; (void)korb_num_to_d(VAL2CPX(a0)->re, &d); return korb_float_new(c, slots, d);
         }
-        FLT_FAIL(KORB_E_RANGE, 0, "can't convert %s into Float", korb_coerce_name(c, a0));
+        char *cb = NULL; size_t cl = 0;
+        FILE *const cms = open_memstream(&cb, &cl);
+        if (cms) { korb_fprint_to_s(c, cms, a0); fclose(cms); }   /* CRuby names the value: "1+2i" */
+        RESULT cr = exc ? korb_raise(c, slots, KORB_E_RANGE, 0, "can't convert %s into Float", cb ? cb : "Complex") : RESULT_OK(KORB_NIL);
+        free(cb);
+        return cr;
     }
     if (KORB_OBJECT_P(a0)) {                                  /* object with #to_f → use it (nil/true/false excluded: not objects) */
         const uint32_t to_f = korb_intern_lit(c->vm, "to_f", 4);
