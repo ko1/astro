@@ -129,6 +129,8 @@ static RESULT korb_m_flt_clamp(CTX *c, korb_value *slots, korb_ref self, korb_sl
     } else { vlo = KORB_SLICE_GET(a, 0); vhi = KORB_SLICE_GET(a, 1); }
     if (vlo != KORB_NIL && vhi != KORB_NIL) {          /* CRuby: min must be <= max */
         double al, ah;
+        if (korb_num_to_d(vlo, &al) && korb_num_to_d(vhi, &ah) && (isnan(al) || isnan(ah)))   /* min <=> max is nil */
+            return korb_raise_cmperr(c, slots, 0, vlo, vhi, false);
         if (korb_num_to_d(vlo, &al) && korb_num_to_d(vhi, &ah) && al > ah)
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "min argument must be less than or equal to max argument");
     }
@@ -136,10 +138,12 @@ static RESULT korb_m_flt_clamp(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_raise_cmperr(c, slots, 0, KORB_REF_GET(self), vlo != KORB_NIL ? vlo : vhi, false);
     if (vlo != KORB_NIL) {
         if (UNLIKELY(!korb_num_to_d(vlo, &lo))) return korb_raise_cmperr(c, slots, 0, KORB_REF_GET(self), vlo, false);
+        if (UNLIKELY(isnan(lo))) return korb_raise_cmperr(c, slots, 0, KORB_REF_GET(self), vlo, false);
         if (s < lo) return RESULT_OK(vlo);
     }
     if (vhi != KORB_NIL) {
         if (UNLIKELY(!korb_num_to_d(vhi, &hi))) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "comparison failed");
+        if (UNLIKELY(isnan(hi))) return korb_raise_cmperr(c, slots, 0, KORB_REF_GET(self), vhi, false);
         if (s > hi) return RESULT_OK(vhi);
     }
     return RESULT_OK(KORB_REF_GET(self));
