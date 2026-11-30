@@ -2113,8 +2113,8 @@ static bool korb_io_duplex_other_writer(const struct korb_vm *const vm, const Ko
 static RESULT korb_io_close_half(CTX *c, korb_value *slots, korb_ref self, int keep_bit, const char *what) {
     const int rw = korb_io_rw(c, KORB_REF_GET(self));
     const int drop_bit = (keep_bit == 1) ? 2 : 1;
-    if (keep_bit == 1 && (rw & 1) && (rw & 2)) {
-        /* close_write on a stream that is also readable: only a duplex one (a
+    if ((rw & 1) && (rw & 2)) {
+        /* close_read / close_write on a read-write stream: only a duplex one (a
          * socket, or a popen'd "r+" child) may half-close (CRuby). */
         const KorbIORep *const rep0 = korb_io_rep(c, KORB_REF_GET(self));
         int sty; socklen_t stl = sizeof sty;
@@ -2400,15 +2400,16 @@ static RESULT korb_m_io_sysseek(CTX *c, korb_value *slots, korb_ref self, korb_s
 }
 
 /* IO#fsync / #fdatasync — flush our buffer, then ask the kernel. */
-static RESULT korb_m_io_fsync(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)a;
+static RESULT korb_io_sync_common(CTX *c, korb_value *slots, korb_ref self, const bool data) {
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     korb_io_flush_rep(rep);
-    if (rep->fd >= 0 && fsync(rep->fd) != 0 && errno != EINVAL)   /* EINVAL: pipes/ttys can't sync */
-        return korb_raise_errno(c, slots, errno, "fsync", "");
+    if (rep->fd >= 0 && (data ? fdatasync(rep->fd) : fsync(rep->fd)) != 0)   /* EINVAL (a pipe / tty / /dev/null) is raised too, as CRuby does */
+        return korb_raise_write_errno_f(c, slots, rep, errno, "rb_io_fsync");   /* fdatasync reports as rb_io_fsync too (CRuby) */
     return RESULT_OK(LONG2FIX(0));
 }
+static RESULT korb_m_io_fsync(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)a; return korb_io_sync_common(c, slots, self, false); }
+static RESULT korb_m_io_fdatasync(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)a; return korb_io_sync_common(c, slots, self, true); }
 
 /* IO#advise(advice, offset = 0, len = 0) — posix_fadvise; the advice symbols
  * follow CRuby's names.  Advice is advisory: unknown offsets never raise. */
@@ -4244,7 +4245,7 @@ void korb_init_io(CTX *c, korb_value *slots) {
     IOB("each_char", each_char, 0);   IOM("getc", getc, 0);
     IOM("getbyte", getbyte, 0);
     IOM("sysseek", sysseek, -1);      IOM("fsync", fsync, 0);
-    IOM("fdatasync", fsync, 0);       IOM("advise", advise, -1);
+    IOM("fdatasync", fdatasync, 0);       IOM("advise", advise, -1);
     IOM("readline", readline, -1);    IOM("readchar", readchar, 0);
     IOM("binmode?", binmode_p, 0);   IOM("__io_binmode_raw?", binmode_raw_p, 0);
     IOM("__io_enc_reset", enc_reset, 0);
