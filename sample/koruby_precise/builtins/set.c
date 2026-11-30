@@ -119,8 +119,8 @@ static RESULT korb_set_make_identity(CTX *c, korb_value *slots, korb_ref sref) {
 /* compare_by_identity — switch the set to identity comparison (returns self). */
 static RESULT korb_m_set_cbi(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
+    if (SELF_SET->by_identity) return RESULT_OK(KORB_REF_GET(self));   /* already: a frozen set is fine (CRuby) */
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
-    if (SELF_SET->by_identity) return RESULT_OK(KORB_REF_GET(self));
     if (UNLIKELY(SELF_SET->iter_lev)) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "compare_by_identity during iteration");
     CHECK(korb_set_make_identity(c, slots, self));
     return RESULT_OK(KORB_REF_GET(self));
