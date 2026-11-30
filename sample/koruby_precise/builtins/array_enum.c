@@ -1197,8 +1197,8 @@ static RESULT korb_m_ary_comb_size(CTX *c, korb_value *slots, korb_ref self, kor
     if (strcmp(meth, "combination") == 0) return korb_ary_npk(c, slots, n, k, true);
     if (k < 0) return RESULT_OK(LONG2FIX(0));
     if (strcmp(meth, "repeated_permutation") == 0) {   /* n ** k */
-        korb_mp_t z; korb_mp_init(z); korb_mp_ui_pow_ui(z, (unsigned long)n, (unsigned long)k);
-        RESULT r = korb_big_from_mpz(c, slots, z); korb_mp_clear(z); return r;
+        const korb_value kv = UNWRAP(korb_intptr_to_val(c, slots, k));   /* korb_int_pow raises "exponent is too large" like CRuby */
+        return korb_int_pow(c, slots, LONG2FIX(n), kv, 0);
     }
     if (k == 0) return RESULT_OK(LONG2FIX(1));                  /* repeated_combination: C(n+k-1, k) */
     return n == 0 ? RESULT_OK(LONG2FIX(0)) : korb_ary_npk(c, slots, n + k - 1, k, true);

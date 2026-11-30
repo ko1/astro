@@ -7926,6 +7926,7 @@ korb_const_define_owned(CTX *c, uint32_t name_sym, korb_value val, korb_value ow
     if (vm->const_nfree != 0) {                       /* a tombstone: rows keep their index, so a dead one is filled again */
         const uint32_t i = vm->const_free[--vm->const_nfree];
         vm->const_names[i] = name_sym; vm->const_vals[i] = val; vm->const_owners[i] = owner;
+        vm->cgc[(name_sym * 2654435761u) >> 23].name = 0;   /* const_cnt is unchanged: a cached miss for this name would stay stale */
         if (KORB_CLASS_P(owner)) VAL2CLASS(owner)->owns_consts = 1;
         korb_const_index_sync(vm);
         return;
@@ -21333,6 +21334,7 @@ static bool
 korb_fprint_user_inspect(CTX *c, korb_value *slots, FILE *fp, korb_value v)
 {
     if (slots == NULL) return false;
+    slots[0] = v;                                                /* callers re-read slots[0] after a false return, also from the early ones below */
     if (KORB_CLASS_P(v) ||                                       /* a class, or a builtin subclass's instance (Sexp < Array), */
         (!KORB_OBJECT_P(v) && AROH_IS_GC_OBJECT(v) && (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_KLASS))) {
         const struct korb_method *const m = korb_class_find_method(korb_dispatch_class(c, v), korb_intern_lit(c->vm, "inspect", 7), NULL);

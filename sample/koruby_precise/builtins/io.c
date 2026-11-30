@@ -2495,7 +2495,7 @@ static RESULT korb_m_io_pos(CTX *c, korb_value *slots, korb_ref self, korb_slice
     if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     if (rep->fd >= 0 && lseek(rep->fd, 0, SEEK_CUR) < 0)   /* a pipe / socket / tty: ESPIPE (CRuby) */
         return korb_raise_errno(c, slots, errno, NULL, NULL);
-    return RESULT_OK(LONG2FIX((korb_sword_t)korb_io_tell_rep(rep)));
+    return korb_intptr_to_val(c, slots, (korb_sword_t)korb_io_tell_rep(rep));   /* 2**62 and up is a Bignum */
 }
 static RESULT korb_m_io_pos_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_IO_NEED_OPEN(c, slots, self);
@@ -4011,6 +4011,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (block == NULL) return RESULT_OK(slots[0]);
         return korb_file_open_yield(c, slots + 1, KORB_REF_AT(&slots[0]), block, def_env, captured_self);
     }
+    if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return korb_raise_argc(c, slots, 0, 1, 3);   /* else slice[0] is a stale slot */
     korb_value pv = KORB_SLICE_GET(a, 0);
     /* File.open(fd[, mode]) wraps an existing descriptor, exactly like IO.new. */
     if (FIXNUM_P(pv)) {

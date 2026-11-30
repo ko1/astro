@@ -1005,6 +1005,7 @@ static RESULT korb_m_file_utime(CTX *c, korb_value *slots, korb_ref self, korb_s
 /* File.mkfifo(path, mode = 0666) */
 static RESULT korb_m_file_mkfifo(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     korb_value pv;
     KORB_PATH_ARG(c, slots, a, 0, pv);
     uint32_t plen; const char *const path = korb_str_cstr_len(pv, &plen);
@@ -2324,6 +2325,7 @@ ARO_BORROW static const char *korb_path_arg(CTX *c, korb_value *slots, korb_slic
 /* Dir.mkdir(path[, mode]) → 0 (raises on failure). */
 static RESULT korb_m_dir_mkdir(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     long mode = 0777;
     if (KORB_SLICE_LEN(a) >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL) {
         korb_value mv = KORB_SLICE_GET(a, 1);
@@ -2344,6 +2346,7 @@ static RESULT korb_m_dir_mkdir(CTX *c, korb_value *slots, korb_ref self, korb_sl
 /* Dir.rmdir(path) → 0 (raises on failure). */
 static RESULT korb_m_dir_rmdir(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 1);
     RESULT err; const char *path = korb_path_arg(c, slots, a, &err); if (!path) return err;
     if (rmdir(path) != 0) return korb_raise_errno(c, slots, errno, "dir_s_rmdir", path);
     return RESULT_OK(LONG2FIX(0));
