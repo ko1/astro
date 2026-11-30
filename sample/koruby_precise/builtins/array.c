@@ -141,14 +141,7 @@ static RESULT korb_m_ary_first(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
     if (KORB_SLICE_LEN(a) >= 1) {                    /* first(n) → first n as array */
         korb_sword_t n;
-        if (UNLIKELY(korb_big_over_long(KORB_SLICE_GET(a, 0)))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-        if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) {   /* coerce count via #to_int */
-            korb_value nv = KORB_SLICE_GET(a, 0);
-            RESULT cr = korb_coerce_to_int(c, slots, &nv);
-            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (UNLIKELY(korb_big_over_long(nv))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-            if (!korb_to_index(nv, &n)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
-        }
+        if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));   /* #to_int, NaN / Inf / Bignum are RangeError */
         if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size");
         if (n > (korb_sword_t)SELF_ARY->len) n = (korb_sword_t)SELF_ARY->len;   /* clamp BEFORE narrowing: a 62-bit count truncates to 0 */
         const uint32_t take = (uint32_t)n;
@@ -165,13 +158,7 @@ static RESULT korb_m_ary_last(CTX *c, korb_value *slots, korb_ref self, korb_sli
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
     if (KORB_SLICE_LEN(a) >= 1) {                    /* last(n) → last n as array */
         korb_sword_t n;
-        if (UNLIKELY(korb_big_over_long(KORB_SLICE_GET(a, 0)))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-        if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) {   /* coerce count via #to_int */
-            korb_value nv = KORB_SLICE_GET(a, 0);
-            RESULT cr = korb_coerce_to_int(c, slots, &nv);
-            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(nv, &n)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
-        }
+        if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));   /* #to_int, NaN / Inf / Bignum are RangeError */
         if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size");
         uint32_t len = SELF_ARY->len;
         if (n > (korb_sword_t)len) n = (korb_sword_t)len;   /* clamp before narrowing */

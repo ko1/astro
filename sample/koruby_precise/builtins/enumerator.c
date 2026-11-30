@@ -1350,8 +1350,7 @@ static RESULT korb_m_enum_drop_while(CTX *c, korb_value *slots, korb_ref self, k
 /* lazy drop(n) / take(n): chain a counted op (lazy); eager → slice the values. */
 static RESULT korb_lazy_count_op(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const char *op) {
     korb_sword_t n; CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
-    if (n < 0 && !strcmp(op, "drop")) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to drop negative size");
-    if (n < 0) n = 0;
+    if (n < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to %s negative size", op);
     if (SELF_ENUM->mode == 3) {                          /* plain generator: take = bounded, drop = materialize */
         if (!strcmp(op, "take")) return korb_enum_gen_run(c, slots, self, n);
         RESULT fr = korb_enum_force_gen(c, slots, self); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;

@@ -1694,21 +1694,34 @@ static RESULT korb_m_ary_flatten_b(CTX *c, korb_value *slots, korb_ref self, kor
     return RESULT_OK(changed ? KORB_REF_GET(self) : KORB_NIL);
 }
 
+/* concat's argument as an Array: itself, else #to_ary (a wrong-typed one raises) */
+static RESULT korb_concat_arg_ary(CTX *c, korb_value *slots, const korb_value v) {
+    if (LIKELY(KORB_ARRAY_P(v))) return RESULT_OK(v);
+    slots[0] = v;                                        /* root */
+    korb_value av = v;
+    const RESULT cr = korb_coerce_to_ary(c, slots + 1, &av);
+    if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+    if (cr.value != KORB_TRUE) return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into Array", korb_coerce_name(c, av));
+    return RESULT_OK(av);
+}
 static RESULT korb_m_ary_concat(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    const uint32_t argc = KORB_SLICE_LEN(a);
     const uint32_t self_len0 = VAL2ARY(KORB_REF_GET(self))->len;   /* initial length: concat(self, self) appends the original, not the growing, self */
-    for (uint32_t k = 0; k < KORB_SLICE_LEN(a); k++) {   /* concat(*arrays) */
-        slots[0] = KORB_SLICE_GET(a, k);                 /* arg (rooted; possibly coerced) */
-        if (UNLIKELY(!KORB_ARRAY_P(slots[0]))) {          /* coerce via #to_ary (a wrong-typed one raises) */
-            korb_value av = slots[0];
-            const RESULT cr = korb_coerce_to_ary(c, slots + 1, &av);
-            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            slots[0] = av;
-            if (cr.value != KORB_TRUE) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Array", korb_coerce_name(c, av));
+    slots[0] = KORB_NIL;
+    if (argc > 1) {                                       /* rb_ary_concat_multi: every argument is converted before self changes */
+        slots[0] = UNWRAP(korb_ary_new(c, slots + 1, argc));
+        for (uint32_t k = 0; k < argc; k++) {
+            const RESULT r = korb_concat_arg_ary(c, slots + 1, KORB_SLICE_GET(a, k));
+            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[0]), r.value));
         }
-        const uint32_t n = (slots[0] == KORB_REF_GET(self)) ? self_len0 : VAL2ARY(slots[0])->len;   /* self-arg → its original length */
+    }
+    for (uint32_t k = 0; k < argc; k++) {                 /* concat(*arrays) */
+        slots[1] = slots[0] != KORB_NIL ? korb_ary_ptr(VAL2ARY(slots[0]))[k] : UNWRAP(korb_concat_arg_ary(c, slots + 2, KORB_SLICE_GET(a, k)));   /* arg (rooted) */
+        const uint32_t n = (slots[1] == KORB_REF_GET(self)) ? self_len0 : VAL2ARY(slots[1])->len;   /* self-arg → its original length */
         for (uint32_t i = 0; i < n; i++)
-            CHECK(korb_ary_push_val(c, slots + 1, self, korb_ary_ptr(VAL2ARY(slots[0]))[i]));   /* re-read other (rooted) */
+            CHECK(korb_ary_push_val(c, slots + 2, self, korb_ary_ptr(VAL2ARY(slots[1]))[i]));   /* re-read other (rooted) */
     }
     return RESULT_OK(KORB_REF_GET(self));
 }

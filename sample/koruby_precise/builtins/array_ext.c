@@ -1218,14 +1218,8 @@ korb_method_fn korb_kw1_twin(struct korb_vm *vm, const struct korb_method *m, ui
 }
 
 static RESULT korb_m_ary_take(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    korb_value nv = KORB_SLICE_GET(a, 0);
     korb_sword_t n;
-    if (UNLIKELY(korb_big_over_long(nv))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-    if (UNLIKELY(!korb_to_index(nv, &n))) {              /* coerce count via #to_int (like Array#drop) */
-        RESULT cr = korb_coerce_to_int(c, slots, &nv);
-        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        if (!korb_to_index(nv, &n)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
-    }
+    if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));   /* #to_int; NaN / Inf / Bignum are RangeError */
     if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to take negative size");
     uint32_t len = VAL2ARY(KORB_REF_GET(self))->len;
     if (n > (korb_sword_t)len) n = (korb_sword_t)len;   /* clamp before narrowing */
@@ -1356,14 +1350,8 @@ static RESULT korb_m_ary_shuffle_bang(CTX *c, korb_value *slots, korb_ref self, 
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_ary_drop(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    korb_value nv = KORB_SLICE_GET(a, 0);
     korb_sword_t n;
-    if (UNLIKELY(korb_big_over_long(nv))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-    if (UNLIKELY(!korb_to_index(nv, &n))) {              /* coerce count via #to_int */
-        RESULT cr = korb_coerce_to_int(c, slots, &nv);
-        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        if (!korb_to_index(nv, &n)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
-    }
+    if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));   /* #to_int; NaN / Inf / Bignum are RangeError */
     if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to drop negative size");
     uint32_t len = VAL2ARY(KORB_REF_GET(self))->len;
     if (n > (korb_sword_t)len) n = (korb_sword_t)len;   /* clamp before narrowing */
@@ -1478,12 +1466,7 @@ static RESULT korb_m_ary_rotate(CTX *c, korb_value *slots, korb_ref self, korb_s
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     korb_sword_t sh = 1;
     if (KORB_SLICE_LEN(a) >= 1) {
-        korb_value cv = KORB_SLICE_GET(a, 0);
-        if (UNLIKELY(!korb_to_index(cv, &sh))) {         /* coerce via #to_int */
-            RESULT cr = korb_coerce_to_int(c, slots, &cv);
-            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(cv, &sh)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));   /* the original, re-read */
-        }
+        if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &sh))) CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &sh));   /* #to_int; NaN / Inf / Bignum are RangeError */
     }
     const uint32_t len = VAL2ARY(KORB_REF_GET(self))->len;   /* read after any coercion dispatch */
     if (len == 0) return korb_ary_subseq(c, slots, self, 0, 0);
