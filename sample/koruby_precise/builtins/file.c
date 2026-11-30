@@ -1034,23 +1034,23 @@ static RESULT korb_m_file_mode_bits(CTX *c, korb_value *slots, korb_ref self, ko
 }
 
 /* File.chmod(mode, *paths) → chmod each; returns the number of files. */
-/* A mode argument: Integer as is, else #to_int; a Bignum cannot be a mode. */
+/* A mode argument as NUM2UINT / NUM2MODET reads it: #to_int (a Float truncates), then the 32-bit range. */
 static RESULT korb_file_mode_arg(CTX *c, korb_value *slots, korb_value v, mode_t *out) {
-    if (UNLIKELY(KORB_BIGNUM_P(v)))
-        return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
-    if (!FIXNUM_P(v)) {
-        const char *const cls = korb_type_name(v);
-        korb_value t = v;
-        const RESULT cr = korb_coerce_to_int(c, slots, &t);
+    korb_sword_t m;
+    if (!FIXNUM_P(v) && !KORB_BIGNUM_P(v) && !KORB_FLOAT_P(v)) {   /* #to_int first (a Bignum from it is out of range too) */
+        slots[0] = v;
+        korb_value cv = v;
+        const RESULT cr = korb_coerce_to_int(c, slots + 1, &cv);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        if (cr.value != KORB_TRUE || !FIXNUM_P(t)) {
-            if (KORB_BIGNUM_P(t))
-                return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", cls);
-        }
-        v = t;
+        if (cr.value != KORB_TRUE && !KORB_BIGNUM_P(cv)) return korb_raise_no_int(c, slots + 1, slots[0]);
+        v = cv;
     }
-    *out = (mode_t)FIX2LONG(v);
+    if (KORB_BIGNUM_P(v) && korb_big_over_long(v)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
+    if (KORB_BIGNUM_P(v)) m = korb_mp_get_si(VAL2BIG(v)->z);
+    else CHECK(korb_num2long(c, slots, v, &m));
+    if (UNLIKELY(m > (korb_sword_t)UINT_MAX)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too big to convert to 'unsigned int'", (long)m);
+    if (UNLIKELY(m < (korb_sword_t)INT_MIN)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too small to convert to 'unsigned int'", (long)m);
+    *out = (mode_t)m;
     return RESULT_OK(KORB_TRUE);
 }
 static RESULT korb_file_chmod_impl(CTX *c, korb_value *slots, korb_slice a, const bool follow) {
