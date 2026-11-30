@@ -2046,6 +2046,7 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
         if (KORB_OBJECT_P(sv) && korb_responds_to_coerce_p(c, slots, &sv, to_int)) {
             slots[0] = sv;
             RESULT sr = korb_send_impl(c, slots + 1, to_int, 0, 0, NULL, NULL, NULL);
+            sv = slots[0];   /* #to_int ran Ruby: reload the moved step */
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
             if (KORB_INTEGER_P(sr.value)) { sv = sr.value; got = true; }
         }
@@ -2056,6 +2057,7 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
             slots[0] = sv;
             slots[1] = SELF_RANGE->rbegin != KORB_NIL ? SELF_RANGE->rbegin : LONG2FIX(1);
             RESULT cr = korb_send_impl(c, slots + 2, co, 0, 1, NULL, NULL, NULL);
+            sv = slots[0];   /* #coerce ran Ruby: reload the moved step */
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (KORB_ARRAY_P(cr.value) && VAL2ARY(cr.value)->len == 2)
                 sv = korb_ary_ptr(VAL2ARY(cr.value))[1];
@@ -2117,7 +2119,7 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
                     if (UNLIKELY(!FIXABLE(i + st))) break;   /* |i|, |st| <= 2**62: no int64 overflow */
                     i += st;
                 }
-                slots[0] = LONG2FIX(i); slots[1] = sv;       /* past a Fixnum: on Integers (Bignum) */
+                slots[0] = LONG2FIX(i); slots[1] = LONG2FIX(st);   /* past a Fixnum: on Integers (Bignum); sv is this Fixnum */
                 for (;;) {
                     slots[0] = UNWRAP(korb_plus_slow(c, slots + 2, KORB_REF_AT(&slots[0]), slots[1], 0));
                     RESULT r = korb_block_yield(c, slots + 2, block, def_env, &slots[0], 1, captured_self);
