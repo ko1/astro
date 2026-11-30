@@ -282,11 +282,14 @@ module Zlib
         out = z.inflate(str)
         # a stream that never reached its end was truncated
         raise Zlib::BufError, "buffer error" unless z.stream_end?
+        z.__drop_trailing                # Zlib.inflate drops what follows the stream's end (CRuby)
         Zlib.__chunked(out + z.finish, &blk)
       ensure
         z.close unless z.closed?
       end
     end
+
+    def __drop_trailing = (@passthrough = +"".b)
 
     def initialize(window_bits = MAX_WBITS)
       window_bits = MAX_WBITS if window_bits.nil?
