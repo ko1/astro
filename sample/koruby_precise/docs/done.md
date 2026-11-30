@@ -54,7 +54,9 @@
 - `Hash#take_while` のブロック内の全 key の `delete`: 消えた添字の組を後から読んでいた（SEGV）。yield の前に k / v を slots に取る。
 - `String#each_char`: 始めの文字列の snapshot を回す（伸ばしても止まる、clear しても CRuby と同じ 6 回）。snapshot は slots[0]、1 文字は slots[1]（scratch が snapshot の根に届かない並び。最初に逆にして STRESS で SEGV した）。
 - `Zlib::Inflate.inflate`（`Zlib.inflate`）は stream の終わりの後ろの余りを捨てる。インスタンスの `inflate` は従来どおり余りを出力に足す。
-- Encoding: initialize の最後に `@__ac` を計算して freeze（`frozen?` true、ivar・特異メソッドは FrozenError）、`Encoding.allocate` は TypeError。
+- Encoding: initialize の最後に `@__ac` を計算して freeze（`frozen?` true、ivar・特異メソッドは FrozenError）。`Encoding.allocate` の TypeError は gate267 で `Encoding.methods(false)` に :allocate が出て cov_encapi332 2718 が NEW になったので外した（gate267 の他は NEW 0）。
+- `Float#clamp`: 端（片方 nil でも）が NaN なら ArgumentError（comparison of Float with NaN failed）。
+- Set の `map` / `select` / `reject` / `find` / `sort` / `sum` / `count` / `minmax`（elems 配列への委譲）のブロック中の新しい要素の add は RuntimeError「can't add a new item into set during iteration」（以前は止まらずに増え続けた）。`KORB_SET_DELEG_BLK`（korb_runtime.h、使うのは builtins/set.c の 8 か所のみ）がブロックありのときだけ iter_lev を上げ下げする。Array / Hash / yield の道には触れていない。手のテスト `fix24_clamp_set_1201.rb`（素・STRESS 7・64 で差は `delete_if` / `reject!` の既存 member の add の 2 行だけ → テストから外して todo。最後の版は gate で確認）。
 - 見送り: WeakKeyMap の `proc {}` の key（外の局所変数を読まない proc は env が無く identity を区別できない、設計）。Set の反復中の `map` での add・StringScanner・利用者の `<=>`・Fiber#backtrace は着手していない。
 - 手のテスト: `fix24_iter_1201.rb`。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0（sp3、警告 0）。触った領域の dev での rubyspec は流していない（gate の段のみ）。
 
