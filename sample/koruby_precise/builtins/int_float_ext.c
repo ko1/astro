@@ -357,10 +357,13 @@ static RESULT korb_m_hash_take_while(CTX *c, korb_value *slots, korb_ref self, k
     for (uint32_t i = 0; ; i++) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
         if (i >= h->len) break;
-        RESULT r = korb_hash_yield(c, slots + 1, block, def_env, cself, np, korb_hash_pairs(h)[2*i], korb_hash_pairs(h)[2*i+1]);
+        slots[1] = korb_hash_pairs(h)[2*i]; slots[2] = korb_hash_pairs(h)[2*i+1];   /* the block may delete them */
+        RESULT r = korb_hash_yield(c, slots + 3, block, def_env, cself, np, slots[1], slots[2]);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         if (!KORB_TRUTHY(r.value)) break;
-        korb_value pair; CHECK(korb_hash_pair_at(c, slots + 1, self, i, &pair));   /* pair at slots[3] */
+        slots[3] = UNWRAP(korb_ary_new(c, slots + 3, 2));
+        CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), slots[1]));
+        CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), slots[2]));
         CHECK(korb_ary_push_val(c, slots + 4, dst, slots[3]));
     }
     return RESULT_OK(KORB_REF_GET(dst));
