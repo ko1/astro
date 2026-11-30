@@ -3486,7 +3486,9 @@ static RESULT korb_m_re_union(CTX *c, korb_value *slots, korb_ref self, korb_sli
     return korb_re_alloc(c, slots + 1, slots[0], ufix != UINT32_MAX ? KORB_RE_FIXENC : 0);
 }
 static RESULT korb_m_re_last_match(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)self; korb_value md = korb_re_get_lastmatch(c);
+    (void)self;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
+    korb_value md = korb_re_get_lastmatch(c);
     if (KORB_SLICE_LEN(a) == 0) return RESULT_OK(md == 0 ? KORB_NIL : md);
     if (md == 0 || md == KORB_NIL || !KORB_MATCHDATA_P(md)) return RESULT_OK(KORB_NIL);
     slots[0] = md;

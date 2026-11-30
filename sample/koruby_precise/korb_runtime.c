@@ -15977,6 +15977,7 @@ korb_capture_backtrace_core(CTX *c, korb_value *slots, const korb_value *fbase, 
 {
     if (!KORB_EXC_P(slots[0])) return RESULT_OK(KORB_NIL);
     if (VAL2EXC(slots[0])->backtrace != KORB_NIL) return RESULT_OK(KORB_NIL);
+    if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)slots[0])->flags & KORB_FL_FROZEN)) return RESULT_OK(KORB_NIL);   /* CRuby leaves a frozen exception's backtrace nil */
     struct korb_vm *const vm = c->vm;
     const uint32_t nb = vm->bt_cnt;
     /* [0, nb) are the frames the raise unwound out of, recorded as it went; the
