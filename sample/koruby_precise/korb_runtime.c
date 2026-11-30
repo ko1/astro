@@ -14415,9 +14415,10 @@ korb_plus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t
         }
         return korb_raise(c, slots, KORB_E_TYPE, line, "no implicit conversion of %s into String", rcls);
     }
-    if (KORB_COMPLEX_P(l) || KORB_COMPLEX_P(rhs)) return korb_cpx_arith(c, slots, l, rhs, 0);
-    if (KORB_FLOAT_P(l) || KORB_FLOAT_P(rhs)) return korb_num_arith(c, slots, l, rhs, 0, line);
-    if (KORB_RATIONAL_P(l) || KORB_RATIONAL_P(rhs)) return korb_rat_arith(c, slots, l, rhs, 0);
+    const bool lnum = KORB_INTEGER_P(l) || KORB_FLOAT_P(l) || KORB_RATIONAL_P(l) || KORB_COMPLEX_P(l);   /* an Array / nil / Symbol on the left is not numeric arithmetic */
+    if (lnum && (KORB_COMPLEX_P(l) || KORB_COMPLEX_P(rhs))) return korb_cpx_arith(c, slots, l, rhs, 0);
+    if (lnum && (KORB_FLOAT_P(l) || KORB_FLOAT_P(rhs))) return korb_num_arith(c, slots, l, rhs, 0, line);
+    if (lnum && (KORB_RATIONAL_P(l) || KORB_RATIONAL_P(rhs))) return korb_rat_arith(c, slots, l, rhs, 0);
     if (KORB_SET_P(l)) { slots[0] = rhs; return korb_m_set_union(c, slots + 1, lhs, KORB_SLICE_MAKE(&slots[0], 1)); }   /* Set + → union */
     if (KORB_ARRAY_P(l)) {
         if (!KORB_ARRAY_P(rhs)) {                    /* Array + non-Array → coerce via #to_ary (lhs is a korb_ref) */
@@ -14545,9 +14546,10 @@ korb_minus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_
         return korb_binop_or_nomethod(c, slots, lhs, rhs, "-", line);
     }
     if (KORB_INTEGER_P(l) && KORB_INTEGER_P(rhs)) return korb_int_arith(c, slots, l, rhs, 1, line);   /* fixnum overflow / bignum */
-    if (KORB_COMPLEX_P(l) || KORB_COMPLEX_P(rhs)) return korb_cpx_arith(c, slots, l, rhs, 1);
-    if (KORB_FLOAT_P(l) || KORB_FLOAT_P(rhs)) return korb_num_arith(c, slots, l, rhs, 1, line);   /* mixed Float (e.g. Float-Rational) */
-    if (KORB_RATIONAL_P(l) || KORB_RATIONAL_P(rhs)) return korb_rat_arith(c, slots, l, rhs, 1);
+    const bool lnum = KORB_INTEGER_P(l) || KORB_FLOAT_P(l) || KORB_RATIONAL_P(l) || KORB_COMPLEX_P(l);   /* an Array / nil / Symbol on the left is not numeric arithmetic */
+    if (lnum && (KORB_COMPLEX_P(l) || KORB_COMPLEX_P(rhs))) return korb_cpx_arith(c, slots, l, rhs, 1);
+    if (lnum && (KORB_FLOAT_P(l) || KORB_FLOAT_P(rhs))) return korb_num_arith(c, slots, l, rhs, 1, line);   /* mixed Float (e.g. Float-Rational) */
+    if (lnum && (KORB_RATIONAL_P(l) || KORB_RATIONAL_P(rhs))) return korb_rat_arith(c, slots, l, rhs, 1);
     if (KORB_ARRAY_P(l) || KORB_SET_P(l)) return korb_sub_slow(c, slots, lhs, rhs, line);
     if (KORB_INTEGER_P(l)) {                          /* Fixnum or Bignum: coerce protocol, else TypeError */
         bool h; RESULT cr = korb_try_coerce(c, slots, l, &rhs, "-", line, &h);
