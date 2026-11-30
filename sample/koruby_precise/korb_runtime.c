@@ -26258,8 +26258,10 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
         }
     }
 #define INT_FAIL(...) do { return exc ? korb_raise(c, slots, __VA_ARGS__) : RESULT_OK(KORB_NIL); } while (0)
-    if (UNLIKELY(n < 1))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..2)");
+    if (UNLIKELY(n < 1 || n > 2))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", n);
+    if (UNLIKELY(n == 2 && KORB_SLICE_GET(args, 1) == KORB_NIL))   /* NUM2INT(nil): the base is never "none" */
+        return korb_raise_no_int(c, slots, KORB_NIL);
     korb_value a0 = KORB_SLICE_GET(args, 0);
     /* A base (2nd arg) is only meaningful for a String value → reject numerics. */
     if (n >= 2 && KORB_SLICE_GET(args, 1) != KORB_NIL && KORB_SLICE_GET(args, 1) != LONG2FIX(0) &&
@@ -26302,7 +26304,11 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
         if (b == KORB_NIL) base_given = false;             /* explicit nil base == none */
         else {
             korb_sword_t bi;
-            if (FIXNUM_P(b)) bi = FIX2LONG(b);
+            if (FIXNUM_P(b) && FIX2LONG(b) >= INT_MIN && FIX2LONG(b) <= INT_MAX) bi = FIX2LONG(b);
+            else if (FIXNUM_P(b) || KORB_BIGNUM_P(b) || KORB_RATIONAL_P(b)) {   /* NUM2INT: out of the int range is a RangeError */
+                int bn; CHECK(korb_num2int(c, slots, b, &bn));
+                bi = bn;
+            }
             else if (KORB_OBJECT_P(b)) {                    /* #to_int on the base */
                 korb_value bv = b; RESULT bc = korb_coerce_to_int(c, slots, &bv);
                 if (UNLIKELY(bc.state != KORB_NORMAL)) return bc;
