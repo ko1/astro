@@ -430,8 +430,9 @@ static RESULT korb_m_obj_method(CTX *c, korb_value *slots, korb_ref self, korb_s
         /* the probe above can run #respond_to_missing?: name the class from the
          * rooted self cell, not from a C local read before it */
         char cnm[192]; korb_class_desc_into(c, korb_dispatch_class(c, KORB_REF_GET(self)), cnm, sizeof cnm);
-        return korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",
-                          korb_sym_name(c->vm, mid), cnm);
+        const RESULT ne = korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",
+                                     korb_sym_name(c->vm, mid), cnm);
+        return korb_name_err_with(c, slots, ne, ID2SYM(mid), korb_dispatch_class(c, KORB_REF_GET(self)));
     }
     RESULT r = korb_method_new(c, slots, KORB_REF_GET(self), mid);   /* self re-read (coercion may GC) */
     if (!defined && LIKELY(r.state == KORB_NORMAL)) VAL2METH(r.value)->missing = 1;   /* method_missing-backed */
@@ -446,8 +447,9 @@ static RESULT korb_m_obj_public_method(CTX *c, korb_value *slots, korb_ref self,
     const struct korb_method *const m = KORB_CLASS_P(cls) ? korb_class_find_method(cls, mid, NULL) : NULL;
     if (m != NULL && m->visibility != 0) {
         char cnm[192]; korb_class_desc_into(c, cls, cnm, sizeof cnm);
-        return korb_raise(c, slots, KORB_E_NAME, 0, "method '%s' for class '%s' is %s",
-                          korb_sym_name(c->vm, mid), cnm, m->visibility == 1 ? "private" : "protected");
+        const RESULT ne = korb_raise(c, slots, KORB_E_NAME, 0, "method '%s' for class '%s' is %s",
+                                     korb_sym_name(c->vm, mid), cnm, m->visibility == 1 ? "private" : "protected");
+        return korb_name_err_with(c, slots, ne, ID2SYM(mid), korb_dispatch_class(c, KORB_REF_GET(self)));
     }
     /* Same fallback as #method: an unknown name still answers when the object
      * claims it — but asked PUBLICLY (`respond_to?(name, false)`), so a name only
@@ -460,8 +462,9 @@ static RESULT korb_m_obj_public_method(CTX *c, korb_value *slots, korb_ref self,
         if (!KORB_TRUTHY(rr.value)) {
             /* the probe ran Ruby: name the class from the rooted self cell */
             char cnm[192]; korb_class_desc_into(c, korb_dispatch_class(c, KORB_REF_GET(self)), cnm, sizeof cnm);
-            return korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",
-                              korb_sym_name(c->vm, mid), cnm);
+            const RESULT ne = korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",
+                                         korb_sym_name(c->vm, mid), cnm);
+            return korb_name_err_with(c, slots, ne, ID2SYM(mid), korb_dispatch_class(c, KORB_REF_GET(self)));
         }
     }
     RESULT r = korb_method_new(c, slots, KORB_REF_GET(self), mid);
@@ -1565,12 +1568,7 @@ static RESULT korb_m_class_instance_method(CTX *c, korb_value *slots, korb_ref s
         RESULT ne = korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for %s '%s'",   /* CRuby: NameError, not NoMethodError */
                           korb_sym_name(c->vm, mid),
                           (KORB_CLASS_P(cls) && VAL2CLASS(cls)->is_module) ? "module" : "class", cnm);
-        if (LIKELY(KORB_EXC_P(ne.value))) {              /* NameError#name → the missing method symbol */
-            slots[0] = ne.value;
-            korb_exc_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), ID2SYM(korb_intern_lit(c->vm, "@__name", 7)), ID2SYM(mid));
-            ne.value = slots[0];
-        }
-        return ne;
+        return korb_name_err_with(c, slots, ne, ID2SYM(mid), KORB_REF_GET(self));   /* #name = the missing method, #receiver = the class */
     }
     return korb_unbound_new(c, slots, cls, mid);
 }

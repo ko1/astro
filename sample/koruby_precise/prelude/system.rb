@@ -2393,7 +2393,7 @@ class Object
       own = sup ? sc.ancestors - sup.ancestors : sc.ancestors
       return m if own.any? { |mod| mod.equal?(m.owner) }
     end
-    raise NameError.new("undefined singleton method '#{name}' for '#{inspect}'", sym)
+    raise NameError.new("undefined singleton method '#{name}' for '#{inspect}'", sym, receiver: self)
   end
 end
 

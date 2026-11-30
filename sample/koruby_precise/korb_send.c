@@ -566,6 +566,14 @@ korb_check_call_vis_blk(CTX *c, korb_value *slots, const struct korb_method *m, 
         korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(c->vm, "@__name", 7)), ID2SYM(mid));
         korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(c->vm, "@__has_recv", 11)), KORB_TRUE);
         korb_exc_ivar_set(c, slots + 2, eref, ID2SYM(korb_intern_lit(c->vm, "@__receiver", 11)), slots[0]);
+        const RESULT ar = korb_ary_new(c, slots + 2, argc);   /* @__args = the args of the refused call */
+        if (LIKELY(ar.state == KORB_NORMAL)) {
+            slots[2] = ar.value;
+            const korb_ref argsref = KORB_REF_AT(&slots[2]);
+            for (uint32_t j = 0; j < argc; j++)
+                korb_ary_push_val(c, slots + 3, argsref, slots[-(korb_sword_t)argc + (korb_sword_t)j]);
+            korb_exc_ivar_set(c, slots + 3, eref, ID2SYM(korb_intern_lit(c->vm, "@__args", 7)), KORB_REF_GET(argsref));
+        }
         r.value = KORB_REF_GET(eref);
     }
     return r;
