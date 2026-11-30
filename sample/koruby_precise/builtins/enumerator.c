@@ -114,6 +114,12 @@ static RESULT korb_m_yielder_packed(CTX *c, korb_value *slots, korb_ref self, ko
     korb_enum_mark_multi(slots[0]);
     return korb_m_yielder_push_impl(c, slots + 1, self, KORB_SLICE_MAKE(&slots[0], 1), false);
 }
+/* Yielder#__multi?(x) — x is a packed / multi-value element (see korb_enum_yield_el) */
+static RESULT korb_m_yielder_multi_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 1);
+    return RESULT_OK(korb_enum_el_multi(KORB_SLICE_GET(a, 0)) ? KORB_TRUE : KORB_FALSE);
+}
 /* The yielder hit its bound: a StopIteration only the drive that owns this
  * yielder's tuple (slots[1]) catches — not a generator nested inside it, and
  * not a `loop` in the generator body (CRuby stops with rb_iter_break). */
@@ -284,6 +290,7 @@ static RESULT korb_enum_gen_run(CTX *c, korb_value *slots, korb_ref self, korb_s
         korb_class_def_cfn(c, slots[0], "yield", korb_m_yielder_yield, -1);
         korb_class_def_cfn(c, slots[0], "<<",    korb_m_yielder_push, -1);
         korb_class_def_cfn(c, slots[0], "__packed", korb_m_yielder_packed, -1);
+        korb_class_def_cfn(c, slots[0], "__multi?", korb_m_yielder_multi_p, -1);
         vm->yielder_class = slots[0];
     }
     /* deferred lazy ops carried by the generator + a fresh per-run op_state

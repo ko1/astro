@@ -564,7 +564,7 @@ class Enumerator::Lazy
     # (i.e. another lazy); everything else is one element.
     __lazy_gen(nil, [__callee__]) do |y|
       each do |x|
-        r = blk.call(x)
+        r = y.__send__(:__multi?, x) ? blk.call(*x) : blk.call(x)   # a packed [v, i] (with_index) reaches the block spread (CRuby)
         # koruby registers the lazy ops on Enumerator itself, so a PLAIN
         # Enumerator answers #force too — CRuby's duck test would wrongly
         # flatten it (the spec keeps `each_char` elements whole).
