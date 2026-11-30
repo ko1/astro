@@ -1371,6 +1371,7 @@ static RESULT korb_cpx_part_to_d(CTX *c, korb_value *slots, const korb_value v, 
 /* f_eqeq_p: a builtin number compares in C, anything else (a user Numeric component) through its #== */
 static RESULT korb_cpx_part_eq(CTX *c, korb_value *slots, const korb_value p, const korb_value q) {
 #define KORB_CPX_BUILTIN_PART(v) (!KORB_OBJECT_P(v) || KORB_RATIONAL_P(v) || KORB_BIGNUM_P(v) || KORB_FLOAT_P(v))
+    if (UNLIKELY(KORB_FLOAT_P(p) && KORB_FLOAT_P(q))) return RESULT_OK(korb_float_val(p) == korb_float_val(q) ? KORB_TRUE : KORB_FALSE);   /* NaN is never equal, even to itself */
     if (KORB_CPX_BUILTIN_PART(p) && KORB_CPX_BUILTIN_PART(q)) return RESULT_OK(korb_value_eq(p, q) ? KORB_TRUE : KORB_FALSE);
 #undef KORB_CPX_BUILTIN_PART
     slots[0] = p; slots[1] = q;
