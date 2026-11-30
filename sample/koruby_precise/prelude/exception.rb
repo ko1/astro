@@ -657,7 +657,7 @@ class Binding
     src, *rest = args
     __keval(src, self, *rest)
   end
-  def self.allocate = raise(TypeError, "allocator undefined for Binding")
+  def self.allocate = raise(TypeError, singleton_class? ? "can't create instance of singleton class" : "allocator undefined for Binding")
 
   alias_method :__lvars_all, :local_variables
   # `it` is the implicit parameter only where the table marks it so; `it = 1` makes a plain local (CRuby)
