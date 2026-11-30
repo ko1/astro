@@ -623,8 +623,14 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
             slots[1] = korb_hash_pairs(kh)[2 * bi + 1];                 /* root the buffer String across the cat's GC */
             if (UNLIKELY(!KORB_STRING_P(slots[1]))) { free(ob); return korb_raise(c, slots, KORB_E_TYPE, 0, "buffer must be String, not %s", korb_type_name(slots[1])); }
             if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)slots[1])->flags & KORB_FL_FROZEN)) {
-                free(ob);
-                return korb_raise_frozen(c, slots, slots[1]);   /* CRuby: can't modify frozen String: "x" */
+                if (((const AroObjectHeader *)(uintptr_t)slots[1])->flags & KORB_FL_CHILLED) {   /* a literal: warn and unfreeze, as <<  does */
+                    const RESULT fr = korb_unchill(c, slots + 2, slots[1]);
+                    if (UNLIKELY(fr.state != KORB_NORMAL)) { free(ob); return fr; }
+                    t = VAL2STR(slots[0]);                        /* the warning may have moved the template */
+                } else {
+                    free(ob);
+                    return korb_raise_frozen(c, slots, slots[1]);   /* CRuby: can't modify frozen String: "x" */
+                }
             }
             /* A leading `@N` positions the write INSIDE the buffer: keep the
              * first N bytes (NUL-padded), drop whatever followed them. */
@@ -717,7 +723,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
             }
             off = (long)ox;
             if (off < 0) off += (long)VAL2STR(KORB_REF_GET(self))->len;   /* 4.1: counts from the end */
-            if (UNLIKELY(off < 0 || (uint32_t)off > VAL2STR(KORB_REF_GET(self))->len))
+            if (UNLIKELY(off < 0 || off > (long)VAL2STR(KORB_REF_GET(self))->len))   /* (uint32_t)2**40 would wrap to 0 */
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "offset outside of string");
         }
     }
