@@ -25398,6 +25398,9 @@ korb_node_gc_purge(CTX *c)
     for (uint32_t k = 0; k < vm->refine_cross_cnt; k++)
         if (!korb_node_dead_p(vm->node_arena, vm->refine_cross[k])) vm->refine_cross[w++] = vm->refine_cross[k];
     vm->refine_cross_cnt = w;
+    w = 0;   /* super-site caches live in nodes: a dead one would be cleared by korb_quar_release after its memory is reused */
+    for (uint32_t k = 0; k < vm->screg_n; k++) if (!korb_node_dead_p(vm->node_arena, vm->screg[k])) vm->screg[w++] = vm->screg[k];
+    vm->screg_n = w;
     /* tables keyed by a node's address: a later unit may get the same address */
     w = 0;
     for (uint32_t k = 0; k < vm->srcloc_cnt; k++) if (!korb_node_dead_p(vm->node_arena, vm->srclocs[k].node)) vm->srclocs[w++] = vm->srclocs[k];
