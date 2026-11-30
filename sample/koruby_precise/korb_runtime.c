@@ -7372,7 +7372,10 @@ static RESULT korb_bind_check_numparam(CTX *c, korb_value *slots, uint32_t sym) 
 static RESULT korb_bind_check_lvname(CTX *c, korb_value *slots, korb_ref self, uint32_t sym) {
     const char *const nm = korb_sym_name(c->vm, sym);
     const unsigned char c0 = (unsigned char)nm[0];
-    if (LIKELY(c0 == '_' || (c0 >= 'a' && c0 <= 'z') || c0 >= 0x80)) return RESULT_OK(KORB_TRUE);
+    bool ok = (c0 == '_' || (c0 >= 'a' && c0 <= 'z') || c0 >= 0x80);   /* the rest: [A-Za-z0-9_] or non-ASCII, so a?, a!, a=, a-b fail */
+    for (const unsigned char *q = (const unsigned char *)nm + 1; ok && *q; q++)
+        ok = (*q == '_' || (*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9') || *q >= 0x80);
+    if (LIKELY(ok)) return RESULT_OK(KORB_TRUE);
     char db[224]; korb_desc_inspect(c, KORB_REF_GET(self), db, sizeof db);
     return korb_raise(c, slots, KORB_E_NAME, 0, "wrong local variable name '%s' for %s", nm, db);
 }
@@ -7389,6 +7392,7 @@ static RESULT korb_m_bind_lvget(CTX *c, korb_value *slots, korb_ref self, korb_s
     uint32_t sym;   /* Symbol/String, or #to_str-coercible */
     { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, 0), &sym); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
     CHECK(korb_bind_check_numparam(c, slots, sym));
+    CHECK(korb_bind_check_lvname(c, slots, self, sym));
     return korb_bind_lvget_sym(c, slots, self, sym, false);
 }
 /* Binding#implicit_parameter_get's reader: the same lookup, minus the numbered
@@ -7402,6 +7406,7 @@ static RESULT korb_m_bind_lvdefined(CTX *c, korb_value *slots, korb_ref self, ko
     uint32_t sym;   /* Symbol/String, or #to_str-coercible */
     { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, 0), &sym); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
     CHECK(korb_bind_check_numparam(c, slots, sym));
+    CHECK(korb_bind_check_lvname(c, slots, self, sym));
     const KorbBinding *b = VAL2BIND(KORB_REF_GET(self));   /* re-read after the coercion (may GC) */
     if (korb_bind_find(b, sym) >= 0) return RESULT_OK(KORB_TRUE);
     if (b->extra != KORB_NIL && korb_hash_find(VAL2HASH(b->extra), ID2SYM(sym)) >= 0) return RESULT_OK(KORB_TRUE);
