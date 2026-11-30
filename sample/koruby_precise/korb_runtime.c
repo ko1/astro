@@ -1140,7 +1140,7 @@ static RESULT korb_m_rat_abs(CTX *c, korb_value *slots, korb_ref self, korb_slic
 }
 static RESULT korb_m_rat_neg(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a; slots[0] = SELF_RAT->num; slots[1] = SELF_RAT->den;
-    if (FIXNUM_P(slots[0])) return korb_rat_new_v(c, slots + 2, LONG2FIX(-FIX2LONG(slots[0])), slots[1]);
+    if (FIXNUM_P(slots[0]) && FIX2LONG(slots[0]) != FIXNUM_MIN) return korb_rat_new_v(c, slots + 2, LONG2FIX(-FIX2LONG(slots[0])), slots[1]);
     slots[2] = UNWRAP(korb_int_arith(c, slots + 2, LONG2FIX(0), slots[0], 1, 0));   /* 0 - num */
     return korb_rat_new_v(c, slots + 3, slots[2], slots[1]);
 }
@@ -1285,7 +1285,7 @@ static RESULT korb_m_cpx_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slic
     } else if (FIXNUM_P(o) || KORB_FLOAT_P(o) || KORB_RATIONAL_P(o) || KORB_BIGNUM_P(o)) {
         ore = o;
     } else return RESULT_OK(KORB_NIL);
-    const int r = korb_cmp_full(c, x->re, ore);
+    const int r = (KORB_RATIONAL_P(x->re) || KORB_RATIONAL_P(ore)) && !KORB_FLOAT_P(x->re) && !KORB_FLOAT_P(ore) ? korb_rat_cmp(x->re, ore) : korb_cmp_full(c, x->re, ore);   /* exact */
     return RESULT_OK(r == 2 ? KORB_NIL : LONG2FIX(r));
 }
 static RESULT korb_m_cpx_abs2(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {   /* re² + im² (exact when components are) */
@@ -1973,6 +1973,18 @@ korb_float_to_s(double d, char *buf)
     return (uint32_t)(o - buf);
 }
 
+/* A NameError that carries #name and #receiver (#method / #instance_method / Struct.new); `ne` is korb_raise's result. */
+static RESULT korb_name_err_with(CTX *c, korb_value *slots, const RESULT ne, const korb_value name, const korb_value recv) {
+    if (UNLIKELY(!KORB_EXC_P(ne.value))) return ne;
+    slots[0] = ne.value; slots[1] = name; slots[2] = recv;   /* rooted across the ivar allocs */
+    const korb_ref eref = KORB_REF_AT(&slots[0]);
+    korb_exc_ivar_set(c, slots + 3, eref, ID2SYM(korb_intern_lit(c->vm, "@__name", 7)), slots[1]);
+    korb_exc_ivar_set(c, slots + 3, eref, ID2SYM(korb_intern_lit(c->vm, "@__has_recv", 11)), KORB_TRUE);
+    korb_exc_ivar_set(c, slots + 3, eref, ID2SYM(korb_intern_lit(c->vm, "@__receiver", 11)), slots[2]);
+    RESULT r = ne;
+    r.value = KORB_REF_GET(eref);
+    return r;
+}
 /* An operator the receiver does not have ("undefined method '+' for nil"), with the #name / #receiver / #args
  * a missed send carries.  `arg` is KORB_UNDEF for a unary operator. */
 static const char *korb_nomethod_recv_desc(CTX *c, korb_value *scratch, korb_value v, char *buf, size_t sz);   /* fwd */
@@ -5947,7 +5959,11 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
                 const unsigned char ch = (unsigned char)korb_str_ptr(ns)[k];
                 if (!(isalnum(ch) || ch == '_' || ch >= 0x80)) valid = false;
             }
-            if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_NAME, 0, "identifier %.*s needs to be constant", (int)ns->len, korb_str_ptr(ns));
+            if (UNLIKELY(!valid)) {
+                const RESULT ne = korb_raise(c, slots, KORB_E_NAME, 0, "identifier %.*s needs to be constant", (int)ns->len, korb_str_ptr(ns));
+                const korb_value nm0 = KORB_SLICE_GET(a, 0);   /* the argument itself (not a #to_str result) */
+                return korb_name_err_with(c, slots, ne, KORB_STRING_P(nm0) ? nm0 : KORB_NIL, KORB_REF_GET(bref));
+            }
             name_id = korb_intern(vm, korb_str_ptr(ns), ns->len); has_name = true; mstart = 1;
         } else if (first == KORB_NIL) {
             mstart = 1;                                       /* explicit anonymous */
@@ -13352,6 +13368,7 @@ korb_cmp_values(korb_value a, korb_value b)
     if (UNLIKELY(KORB_BIGNUM_P(a) || KORB_BIGNUM_P(b))) {   /* a Bignum never fits the double path below */
         if (KORB_INTEGER_P(a) && KORB_INTEGER_P(b)) return korb_int_cmp(a, b);
         double d;
+        if ((KORB_BIGNUM_P(a) && KORB_RATIONAL_P(b)) || (KORB_RATIONAL_P(a) && KORB_BIGNUM_P(b))) return korb_rat_cmp(a, b);   /* exact */
         if (KORB_BIGNUM_P(a) && (KORB_FLOAT_P(b) || KORB_RATIONAL_P(b)) && korb_num_to_d(b, &d))
             return (d != d) ? 2 : korb_big_flo_cmp(a, d);
         if (KORB_BIGNUM_P(b) && (KORB_FLOAT_P(a) || KORB_RATIONAL_P(a)) && korb_num_to_d(a, &d)) {
@@ -13371,6 +13388,7 @@ korb_cmp_values(korb_value a, korb_value b)
                 const __int128 l = (__int128)FIX2LONG(an) * FIX2LONG(bd), r = (__int128)FIX2LONG(bn) * FIX2LONG(ad);
                 return (l > r) - (l < r);
             }
+            return korb_rat_cmp(a, b);   /* a Bignum num / den: exact, not via double */
         }
         double x = 0, y = 0; korb_num_to_d(a, &x); korb_num_to_d(b, &y);
         if (UNLIKELY(x != x || y != y)) return 2;   /* NaN → incomparable (<=> nil; sort raises) */
@@ -13411,7 +13429,12 @@ korb_cmp_full(CTX *c, korb_value a, korb_value b)
         x->head.flags &= (uint16_t)~KORB_FL_JOIN_VISITING;
         return r != 0 ? r : lencmp;
     }
-    return korb_cmp_values(a, b);
+    const int cv = korb_cmp_values(a, b);
+    if (UNLIKELY(cv == 2) && (KORB_COMPLEX_P(a) || KORB_COMPLEX_P(b))) {   /* a Complex with a zero imaginary part orders with the reals */
+        korb_value x = a, y = b;
+        if ((!KORB_COMPLEX_P(x) || korb_cpx_real_part(x, &x)) && (!KORB_COMPLEX_P(y) || korb_cpx_real_part(y, &y))) return korb_cmp_values(x, y);
+    }
+    return cv;
 }
 
 bool
@@ -13526,6 +13549,7 @@ static bool korb_value_eql_d(korb_value a, korb_value b, int depth) {
         }
         return true;
     }
+    if (!ta && (KORB_COMPLEX_P(a) ^ KORB_COMPLEX_P(b))) return false;   /* Complex#eql? is false for a non-Complex (2**62 vs Complex(2**62, 0)) */
     if (!ta && KORB_COMPLEX_P(a) && KORB_COMPLEX_P(b))   /* Complex#eql?: the parts eql? (0+0i and 0.0+0.0i are two keys) */
         return korb_value_eql_d(VAL2CPX(a)->re, VAL2CPX(b)->re, depth + 1) && korb_value_eql_d(VAL2CPX(a)->im, VAL2CPX(b)->im, depth + 1);
     if (!ta && KORB_RANGE_P(a) && KORB_RANGE_P(b)) {   /* Range#eql?: the endpoints eql? (1..2 and 1..2.0 are two keys) */
@@ -14037,7 +14061,6 @@ korb_raise_cmperr(CTX *c, korb_value *slots, uint32_t line, korb_value l, korb_v
                       lnm, rnm, coercion ? "coercion was not possible" : "comparator returned nil");
 }
 
-static bool korb_hash_is_subset(const KorbHash *sub, const KorbHash *sup);
 static RESULT korb_hash_cmp_op(CTX *c, korb_value *slots, korb_ref self, korb_slice a, int op);
 static RESULT korb_m_set_subset(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
 static RESULT korb_m_set_superset(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
