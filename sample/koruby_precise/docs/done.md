@@ -46,6 +46,15 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
+## 2026-12-01: fix-21 の 2 回目（gate258: verdict FAIL ではあるが自分の変更に関わる NEW は 0。NEW は cov_fn289_1201.rb の gvar の 15 行（$? / $> の defined?・$LOAD_PATH の絶対パスなど、gate の木のパスを含む出力で機械依存）だけで、lead の判断待ち・master 未 merge。CODEQL=1 全 18 検査 ok（value-read 254 ≤ 257）・build 119 s 警告 0・STRESS 7 の 1/4 shard で NEW 0・rubyspec NO REGRESSIONS。gate257 は FAIL: 手で足した `Lazy#to_a(*args)` が cov の lazy_basic_1124z 191 / core_small_1016c 12 を退行させた（CRuby は to_a の引数を each に渡す。`[1,2].lazy.to_a(1)` の ArgumentError は Array#each のもの）→ 消して gate258）
+
+- `Marshal.load` の 'l'（Bignum）: 符号が '+' / '-' 以外なら ArgumentError「invalid Bignum sign」。
+- `File.dirname(path, level)`: level は NUM2LONG（nil は TypeError、long を超える Bignum は RangeError）。`File.absolute_path?` は NUL を含む path で ArgumentError。File の path 引数の TypeError は nil / true / false を値で名指す。
+- `Float(Complex(1, 2))` の RangeError の message は "1+2i"（CRuby）。
+- `String#lstrip` で UTF-16 / UTF-32 の全部が空白の文字列は空にする。US-ASCII の不正バイトの rstrip / strip は Encoding::CompatibilityError。`chomp(sep)` は sep が受け手より長ければ（newline でも）何もしない。
+- gc 担当の patch gc_handle_interrupt_1201（起動前に kill した thread を runq から外す。cov_fn279 の STRESS 7 の SEGV の原因）を入れた。手のテスト fix21c_thread_kill_1201.rb。
+- 手のテスト: rubyharness `t/hand/fix21b_misc_1201.rb`、`fix21c_thread_kill_1201.rb`。触った領域の rubyspec（core/string・file・dir・marshal・enumerator・kernel Float / Integer・mutex / queue / sizedqueue / conditionvariable）は 0 failures（core/string の `String#bit_count` 1 件と core/thread の `source_range` は今回の変更と無関係の既存）。
+
 ## 2026-12-01: fix-21（gate256 PASS: CODEQL=1 全 18 検査 ok（value-read 254 ≤ 257）・build 123 s 警告 0・test NEW 0（もう落ちない 38 行）・STRESS 64 + MAJOR_EVERY=1 の 1/4 shard で NEW 0・rubyspec NO REGRESSIONS・後半なし。手の確認は素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、警告 0。触った領域の rubyspec（core/enumerator/lazy・kernel Integer / Float / Rational / Complex / sprintf / format・marshal・file dirname / path・string modulo）は 0 failures）
 
 - `lazy.with_index.flat_map { |x| }`: packed の [要素, index] はブロックに 2 引数として渡る（CRuby）。`Enumerator::Yielder#__multi?`（内部）を足した。
