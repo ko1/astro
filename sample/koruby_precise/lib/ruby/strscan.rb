@@ -314,6 +314,10 @@ class StringScanner
       raise IndexError, "undefined group name reference: #{i}" unless i.is_a?(Integer)
       return i == 0 || i == -1 ? @md.dup : nil
     end
+    if i.is_a?(Integer) && i < 0   # strscan.c: -n is group 0 (MatchData#[] gives nil for it)
+      i += @md.size
+      return nil if i < 0
+    end
     @md[i]
   end
 

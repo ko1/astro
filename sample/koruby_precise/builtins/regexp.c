@@ -1067,8 +1067,8 @@ static RESULT korb_m_md_aref(CTX *c, korb_value *slots, korb_ref self, korb_slic
         if (!korb_to_index(kv, &i)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));   /* #to_int may GC: re-read */
     }
     CHECK(korb_md_int_range(c, slots, i));
-    if (i < 0) i += n;
-    if (i < 0 || i >= n) return RESULT_OK(KORB_NIL);
+    if (i < 0) { i += n; if (i <= 0) return RESULT_OK(KORB_NIL); }   /* rb_reg_nth_match: m[-n] is nil, not m[0] */
+    if (i >= n) return RESULT_OK(KORB_NIL);
     return korb_md_group(c, slots, KORB_REF_GET(self), (int)i);
 }
 static RESULT korb_m_md_to_a(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -1143,7 +1143,7 @@ static RESULT korb_m_md_values_at(CTX *c, korb_value *slots, korb_ref self, korb
                     return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, KORB_SLICE_GET(a, j)));   /* #to_int may GC */
             }
             CHECK(korb_md_int_range(c, slots + 2, i));
-            if (i < 0) i += n;
+            if (i < 0) { i += n; if (i <= 0) i = n; }   /* m[-n] is nil, not m[0] */
             if (i >= 0 && i < n) g = UNWRAP(korb_md_group(c, slots + 2, slots[0], (int)i));
         }
         slots[2] = g;
@@ -1534,6 +1534,7 @@ static RESULT korb_m_re_match_op(CTX *c, korb_value *slots, korb_ref self, korb_
 static size_t korb_re_startb(const struct korb_vm *const vm, korb_value sv, long startc) {
     if (startc <= 0) return 0;
     const KorbString *const s = VAL2STR(sv);
+    if (startc > (long)s->len) startc = (long)s->len + 1;   /* a char index never exceeds the byte length; (uint32_t) would wrap 2**40 to 0 */
     return korb_enc_byteoff(vm, KORB_STR_ENC(sv), korb_str_ptr(s), s->len, (uint32_t)startc);
 }
 /* Character count in the subject's own encoding (same rule as above). */
@@ -2154,7 +2155,7 @@ static RESULT korb_m_ss_scan_cf(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_ss_skip_cf(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_ss_entry(c, slots, self, a, 1); }
 static RESULT korb_m_ss_aref_cf(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value ss = KORB_REF_GET(self), i = KORB_SLICE_GET(a, 0);
-    if (KORB_OBJECT_P(ss) && FIXNUM_P(i)) {
+    if (KORB_OBJECT_P(ss) && FIXNUM_P(i) && FIX2LONG(i) >= 0)   /* a negative index: __aref_rb (strscan.c wraps it onto group 0, MatchData#[] does not) */ {
         const korb_value md = korb_ss_iv(c, ss, KSS_MD, false);
         if (KORB_MATCHDATA_P(md)) {
             slots[0] = md; slots[1] = i;
