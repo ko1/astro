@@ -19,20 +19,22 @@ static RESULT korb_math_coerce_d(CTX *c, korb_value *slots, korb_value v, double
     slots[0] = v;                                   /* root for the dispatch + error message */
     /* CRuby rb_to_float: only a Numeric (subclass) is coerced via #to_f — a plain
      * object that merely defines #to_f is still rejected with TypeError. */
+    bool numeric_to_f = KORB_COMPLEX_P(v);               /* Complex#to_f: the real part when the imaginary part is an exact 0, else RangeError */
+    const uint32_t to_f = korb_intern_lit(c->vm, "to_f", 4);
     if (KORB_OBJECT_P(v)) {
-        const uint32_t to_f = korb_intern_lit(c->vm, "to_f", 4);
         const korb_value numeric = korb_const_get(c->vm, korb_intern_lit(c->vm, "Numeric", 7));
         const korb_value vcls = korb_class_obj_of(c, v);
-        if (KORB_CLASS_P(numeric) && KORB_CLASS_P(vcls) && korb_class_le(vcls, numeric)
-            && korb_responds_to(c, v, to_f)) {
-            RESULT fr = korb_send_impl(c, slots + 1, to_f, 0, 0, NULL, NULL, NULL);
-            if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
-            if (LIKELY(korb_num_to_d(fr.value, out))) return RESULT_OK(KORB_NIL);
-        }
+        numeric_to_f = KORB_CLASS_P(numeric) && KORB_CLASS_P(vcls) && korb_class_le(vcls, numeric) && korb_responds_to(c, v, to_f);
+    }
+    if (numeric_to_f) {
+        RESULT fr = korb_send_impl(c, slots + 1, to_f, 0, 0, NULL, NULL, NULL);
+        if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
+        if (LIKELY(korb_num_to_d(fr.value, out))) return RESULT_OK(KORB_NIL);
+        const char *const on = korb_coerce_name(c, slots[0]);   /* rb_to_float's conversion_mismatch */
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float (%s#to_f gives %s)", on, on, korb_coerce_name(c, fr.value));
     }
     /* CRuby names nil/true/false literally, other types by class */
-    const char *const tn = slots[0] == KORB_NIL ? "nil" : slots[0] == KORB_TRUE ? "true"
-                         : slots[0] == KORB_FALSE ? "false" : korb_type_name(slots[0]);
+    const char *const tn = korb_coerce_name(c, slots[0]);
     return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float", tn);
 }
 
@@ -59,8 +61,8 @@ static double korb_cbrt(double f) {
 #define KORB_MATH2(nm, fn)                                                              \
     static RESULT korb_m_math_##nm(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { \
         (void)self; double x, y;                                                        \
+        { RESULT _c2 = korb_math_coerce_d(c, slots, KORB_SLICE_GET(a, 1), &y); if (UNLIKELY(_c2.state != KORB_NORMAL)) return _c2; } /* the 2nd argument first (C's evaluation order in CRuby) */ \
         { RESULT _c1 = korb_math_coerce_d(c, slots, KORB_SLICE_GET(a, 0), &x); if (UNLIKELY(_c1.state != KORB_NORMAL)) return _c1; } \
-        { RESULT _c2 = korb_math_coerce_d(c, slots, KORB_SLICE_GET(a, 1), &y); if (UNLIKELY(_c2.state != KORB_NORMAL)) return _c2; } \
         return korb_float_new(c, slots, fn(x, y));                                      \
     }
 
@@ -162,7 +164,10 @@ static RESULT korb_m_math_log1p(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (UNLIKELY(!korb_math_frexp_val(c, KORB_SLICE_GET(a, 0), &d, &e))) {
         RESULT _cr = korb_math_coerce_d(c, slots, KORB_SLICE_GET(a, 0), &d); if (UNLIKELY(_cr.state != KORB_NORMAL)) return _cr; e = 0;
     }
-    if (UNLIKELY(e != 0)) return korb_float_new(c, slots, log(d) + (double)e * M_LN2);
+    if (UNLIKELY(e != 0)) {
+        if (UNLIKELY(d < 0)) return korb_raise(c, slots, KORB_E_MATH_DOMAIN, 0, "Numerical argument is out of domain - log1p");   /* a negative Bignum */
+        return korb_float_new(c, slots, log(d) + (double)e * M_LN2);
+    }
     const double r = log1p(d);
     if (UNLIKELY(isnan(r) && !isnan(d))) return korb_raise(c, slots, KORB_E_MATH_DOMAIN, 0, "Numerical argument is out of domain - log1p");
     return korb_float_new(c, slots, r);
@@ -193,8 +198,8 @@ static RESULT korb_m_math_log(CTX *c, korb_value *slots, korb_ref self, korb_sli
 /* Math.ldexp(frac, exp) = frac * 2**exp. */
 static RESULT korb_m_math_ldexp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self; double x; int ni;
+    CHECK(korb_num2int(c, slots, KORB_SLICE_GET(a, 1), &ni));   /* NUM2INT first (CRuby's evaluation order): #to_int, then the int range ("integer 2147483648 too big to convert to 'int'") */
     { RESULT _cr = korb_math_coerce_d(c, slots, KORB_SLICE_GET(a, 0), &x); if (UNLIKELY(_cr.state != KORB_NORMAL)) return _cr; }
-    CHECK(korb_num2int(c, slots, KORB_SLICE_GET(a, 1), &ni));   /* NUM2INT: #to_int, then the int range ("integer 2147483648 too big to convert to 'int'") */
     return korb_float_new(c, slots, ldexp(x, ni));
 }
 /* Math.frexp(x) → [fraction, exponent]. */
