@@ -197,11 +197,12 @@ static RESULT korb_m_yielder_push_impl(CTX *c, korb_value *slots, korb_ref self,
          * site.  Mark it so the driver re-raises instead of ending the drive. */
         if (yr.state == KORB_BREAK) sink->passthru = true;
         if (UNLIKELY(yr.state != KORB_NORMAL)) return yr;     /* StopIteration / real error propagates */
+        slots[4] = yr.value;                                  /* rooted: the pushes below may move it */
         if (sink->kind == 1) {                                /* take_while: collect while truthy */
             if (!KORB_TRUTHY(yr.value))
                 return korb_gen_bound_raise(c, slots);
             slots[3] = slots[2];                              /* the value (block result was the predicate) */
-            CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(sink->collect), slots[3]));
+            CHECK(korb_ary_push_val(c, slots + 5, KORB_REF_AT(sink->collect), slots[3]));
         } else if (sink->kind >= 2) {                         /* map(2) / select(3) / reject(4) / filter_map(5) */
             bool push = true;
             switch (sink->kind) {
@@ -210,10 +211,10 @@ static RESULT korb_m_yielder_push_impl(CTX *c, korb_value *slots, korb_ref self,
               case 4: push = !KORB_TRUTHY(yr.value); slots[3] = slots[2]; break;
               default: push = KORB_TRUTHY(yr.value); slots[3] = yr.value; break;
             }
-            if (push) CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(sink->collect), slots[3]));
+            if (push) CHECK(korb_ary_push_val(c, slots + 5, KORB_REF_AT(sink->collect), slots[3]));
         }
         if (term) return korb_gen_bound_raise(c, slots);   /* take's last value: streamed, now stop */
-        return RESULT_OK(want_value ? yr.value : KORB_REF_GET(self));
+        return RESULT_OK(want_value ? slots[4] : KORB_REF_GET(self));
     }
     slots[2] = v;                                             /* root across the push alloc, and for the return below */
     if (keep) CHECK(korb_ary_push_val(c, slots + 6, KORB_REF_AT(&slots[0]), slots[2]));
