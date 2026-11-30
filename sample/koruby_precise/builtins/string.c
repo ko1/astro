@@ -3740,7 +3740,7 @@ static int korb_str_parse_c_num(CTX *c, korb_value *outslot, const char *d, uint
             isf = true; buf[bi++] = 'e'; i++;
             if (i < len && (d[i] == '+' || d[i] == '-')) { buf[bi++] = d[i]; i++; }
             KORB_C_DIGITS();
-        }
+        } else if (j > i + 1) { isf = true; i = len; }                    /* "1e+" / "1e-": CRuby reads a Float and stops there */
     }
     #undef KORB_C_DIGITS
     buf[bi] = '\0';

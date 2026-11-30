@@ -46,6 +46,14 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
+## 2026-11-30: fix-16（gate243 PASS: CODEQL=1 全 18 検査 ok（value-read 257 ≤ 257）・build 122 s・test NEW 0（もう落ちない 371 行）・STRESS 7 の 1/4 shard で NEW 0・rubyspec NO REGRESSIONS・後半なし。gate242 は FAIL: Complex(String) の ArgumentError の message を inspect 形にしていなかった（cov_fn147 の 2725 行が NEW）→ 直して gate243。手の確認は素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0）
+- Integer(s, base): 不正な基数（1・37 など）は exception: false でも ArgumentError、負の基数（-2..-36、-1 は 10。接頭辞が優先）、Float の基数（NUM2INT）。
+- Complex(String): 成分の中の空白・16 進・0d / 0b / 0o・`@` で終わる文字列を ArgumentError に、128 byte 以上の文字列も strict に読む。`"1e+"`.to_c は (1.0+0i)。（t/hand/fix16_numstr_1130.rb。cov_numstr232 238 → 40 行）
+- Struct#dig の範囲外の添字は nil、Data#with は上書きした to_h を通らない（fix16_stdh_1130.rb）。
+- Complex.rect / rectangular の引数の数 1..2、Rational / Complex の marshal_dump は private（fix16_cpx_rect_1130.rb）。
+- Struct / Data#deconstruct_keys の TypeError の message は利用者定義クラスの名前（fix16_dk_name_1130.rb。cov_stdh230 90 → 53 行）。Complex(String) の ArgumentError の message は inspect 形（改行を \\n と出す）。
+- Array / Range の bsearch で NaN は ArgumentError、`loop` の StopIteration#result の上書きが効く（fix16_misc_1130.rb）。
+- 見送り（todo に理由）: format の to_hash（根の置き場が無い）・Set.new / Exception.new の引数の数（.new 特例・kwargs）・`-0x1`.to_f の CRuby の癖。
 ## 2026-11-30: fix-15（gate241 PASS: CODEQL=1 全 18 検査 ok（value-read 257 ≤ 257）・build 0 警告・test NEW 0（もう落ちない 107 行）・STRESS 64 + MAJOR_EVERY=1 の 1/4 shard で NEW 0・rubyspec NO REGRESSIONS・後半なし。gate240 は FAIL: 私の `Binding.allocate` の上書きが singleton class の cov_fn86 3956 を退行させた → singleton なら元の message にして gate241。手の確認は素・STRESS 7+PURGE で CRuby と差 0）
 - Hash#slice / except: 利用者の hash / eql? を korb_hash_find_ctx で呼ぶ（t/hand/fix15_hash_pick_1130.rb）。
 - Binding#eval / Kernel#eval: 引数の個数（Binding は 1..3、Kernel は 1..4）・file が nil なら TypeError・line の nil は TypeError・int の範囲外は RangeError。Binding.allocate は TypeError（t/hand/fix15_bind_eval_args_1130.rb）。cov_bind206 の (2)(5)。
