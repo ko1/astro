@@ -644,26 +644,31 @@ static RESULT korb_hash_pick(CTX *c, korb_value *slots, korb_ref self, korb_slic
         ((AroObjectHeader *)(uintptr_t)KORB_REF_GET(dst))->flags |= KORB_FL_CMP_BY_ID;
     if (keep) {                                           /* slice: walk the requested keys (preserve their order) */
         for (uint32_t j = 0; j < KORB_SLICE_LEN(a); j++) {
-            const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
-            const int32_t idx = korb_hash_find(h, KORB_SLICE_GET(a, j));
+            RESULT ferr; const int32_t idx = korb_hash_find_ctx(c, slots + 1, self, KORB_SLICE_GET(a, j), &ferr);   /* user hash / eql? */
+            if (UNLIKELY(ferr.state != KORB_NORMAL)) return ferr;
             if (idx < 0) continue;
+            const KorbHash *h = VAL2HASH(KORB_REF_GET(self));   /* re-read after possible eql? dispatch */
             slots[0] = korb_hash_pairs(h)[2 * idx];           /* the hash's own key (root) */
             korb_value val = korb_hash_pairs(h)[2 * idx + 1];
             CHECK(korb_hash_set(c, slots + 1, dst, KORB_REF_AT(&slots[0]), val));
         }
     } else {                                              /* except: walk self, drop listed keys (self's order) */
-        uint32_t n = VAL2HASH(KORB_REF_GET(self))->len;
-        for (uint32_t i = 0; i < n; i++) {
-            const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
-            korb_value key = korb_hash_pairs(h)[2 * i];
-            bool listed = false;
-            for (uint32_t j = 0; j < KORB_SLICE_LEN(a); j++) if (korb_value_eq(KORB_SLICE_GET(a, j), key)) { listed = true; break; }
-            if (!listed) {
-                slots[0] = key;                           /* root key (scratch above dst) */
-                korb_value val = korb_hash_pairs(VAL2HASH(KORB_REF_GET(self)))[2 * i + 1];
-                CHECK(korb_hash_set(c, slots + 1, dst, KORB_REF_AT(&slots[0]), val));
-            }
+        const uint32_t n = VAL2HASH(KORB_REF_GET(self))->len;
+        uint8_t *const drop = (uint8_t *)calloc(n ? n : 1, 1);   /* indices hit by the listed keys (looked up with user hash / eql?) */
+        if (UNLIKELY(drop == NULL)) return korb_raise_nested(c, slots, "Object", "NoMemoryError", "failed to allocate memory");
+        for (uint32_t j = 0; j < KORB_SLICE_LEN(a); j++) {
+            RESULT ferr; const int32_t idx = korb_hash_find_ctx(c, slots + 1, self, KORB_SLICE_GET(a, j), &ferr);
+            if (UNLIKELY(ferr.state != KORB_NORMAL)) { free(drop); return ferr; }
+            if (idx >= 0 && (uint32_t)idx < n) drop[idx] = 1;
         }
+        for (uint32_t i = 0; i < n && i < VAL2HASH(KORB_REF_GET(self))->len; i++) {
+            if (drop[i]) continue;
+            slots[0] = korb_hash_pairs(VAL2HASH(KORB_REF_GET(self)))[2 * i];   /* root key (scratch above dst) */
+            const korb_value val = korb_hash_pairs(VAL2HASH(KORB_REF_GET(self)))[2 * i + 1];
+            const RESULT sr = korb_hash_set(c, slots + 1, dst, KORB_REF_AT(&slots[0]), val);
+            if (UNLIKELY(sr.state != KORB_NORMAL)) { free(drop); return sr; }
+        }
+        free(drop);
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
