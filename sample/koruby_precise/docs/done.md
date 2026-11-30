@@ -46,6 +46,18 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
+## 2026-12-01: fix-24 1 回目（gate は未実施。fix-23 の 2 件 [Complex の remainder・`@x += n`] と合わせて gate267 に載せる）
+
+- 最初の件: gate266 の `cov_hcmp244_1130.rb` 3428（STRESS 64+MAJOR+NODE_GC）は、dev で同じ構成を 3 回流して 3 回とも出なかった（差は既知の 2296・3446 の 2 行のみ）= 揺れ。
+- `File.write` / `File.binwrite`: `mode:` が Integer のときは open の flags をそのまま使う（`WRONLY|CREAT|EXCL` で既存なら EEXIST、TRUNC 無しなら切り詰めない）、`flags:` は OR、`mode: "wx"` は O_EXCL。
+- Hash の `delete_if` / `keep_if` / `select!` / `reject!` のブロック内の `clear` / 全 key の `delete`: 「現在の組が消えた」枝で w が len を超えたまま flush して len が壊れ（後の inspect が SEGV）、`select!` / `reject!` が nil を返していた。w を len に切り詰め、changed にする。
+- `Hash#take_while` のブロック内の全 key の `delete`: 消えた添字の組を後から読んでいた（SEGV）。yield の前に k / v を slots に取る。
+- `String#each_char`: 始めの文字列の snapshot を回す（伸ばしても止まる、clear しても CRuby と同じ 6 回）。snapshot は slots[0]、1 文字は slots[1]（scratch が snapshot の根に届かない並び。最初に逆にして STRESS で SEGV した）。
+- `Zlib::Inflate.inflate`（`Zlib.inflate`）は stream の終わりの後ろの余りを捨てる。インスタンスの `inflate` は従来どおり余りを出力に足す。
+- Encoding: initialize の最後に `@__ac` を計算して freeze（`frozen?` true、ivar・特異メソッドは FrozenError）、`Encoding.allocate` は TypeError。
+- 見送り: WeakKeyMap の `proc {}` の key（外の局所変数を読まない proc は env が無く identity を区別できない、設計）。Set の反復中の `map` での add・StringScanner・利用者の `<=>`・Fiber#backtrace は着手していない。
+- 手のテスト: `fix24_iter_1201.rb`。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0（sp3、警告 0）。触った領域の dev での rubyspec は流していない（gate の段のみ）。
+
 ## 2026-12-01: fix-23 3 回目（**merge していない**: gate266（GATE_STRESS=all CODEQL=1）は FAIL。NEW は crash_report_1022 の 9, 10（許可済み）と cov_hcmp244_1130 3428（STRESS 64+MAJOR+NODE_GC の `mut48` の末尾が 1 でなく nil、許可外）。dev で同じ構成を 2 回流すと 3428 は出ず既知の 2296・3446 のみ。test NEW 0・CodeQL 全 18 ok（value-read 254）・rubyspec NO REGRESSIONS・build 120 s 警告 0。基準線の「もう落ちない」99 行は、このブランチの変更に依るので消していない）
 
 - `Float#remainder(Complex)` / `Integer#remainder(Complex)`: CRuby は coerce の後 Complex#% を呼ぶので NoMethodError（"undefined method '%' for an instance of Complex"）。TypeError だった。残り: `Float % Complex`・`Integer < Complex` の同種の差（% は Integer の速い道なので見送り）、`Rational % Complex`・`Rational ** Complex` の値。
