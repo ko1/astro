@@ -945,7 +945,7 @@ static RESULT korb_enum_desc(CTX *c, korb_value *slots, korb_value recv, const c
 /* shared engine: chunk_while closes a chunk where the block is FALSE; slice_when
  * closes where it is TRUE (slice_when = chunk_while with the predicate negated). */
 static RESULT korb_ary_chunk_impl(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_value *def_env, korb_value *captured_self, bool slice_when, const char *desc) {
-    if (UNLIKELY(block == NULL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no block given");
+    if (UNLIKELY(block == NULL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to create Proc object without a block");
     /* slots[0]=out (chunks), slots[1]=captured_self (root across yields/allocs),
      * slots[2]=current chunk, yield args + scratch at slots+3. */
     slots[0] = UNWRAP(korb_ary_new(c, slots, 0));

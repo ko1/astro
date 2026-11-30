@@ -352,9 +352,14 @@ class StringIO
     elsif ch.nil?
       raise TypeError, "no implicit conversion of nil into Integer"
     elsif ch.is_a?(Numeric) || ch.respond_to?(:to_int)
-      write((ch.to_int & 0xff).chr)
+      if ch.is_a?(Float) && (!ch.finite? || ch >= 2**63 || ch < -(2**63))   # NUM2LONG
+        raise RangeError, "float #{format('%-.10g', ch)} out of range of integer"
+      end
+      n = ch.to_int
+      raise RangeError, "bignum too big to convert into 'long'" if n.is_a?(Integer) && (n >= 2**63 || n < -(2**63))
+      write((n & 0xff).chr)
     else
-      raise TypeError, "no implicit conversion of #{ch.class} into Integer"
+      raise TypeError, "no implicit conversion of #{ch.equal?(true) || ch.equal?(false) ? ch.inspect : ch.class} into Integer"
     end
     ch
   end

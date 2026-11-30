@@ -581,7 +581,10 @@ static RESULT korb_m_hash_dig(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (k > 0 && AROH_IS_GC_OBJECT(cur) && (((const AroObjectHeader *)(uintptr_t)cur)->flags & KORB_FL_HAS_KLASS))
             return korb_dig_dispatch(c, slots, cur, a, k);   /* may redefine #dig (see Array#dig) */
         if (KORB_HASH_P(cur)) {
-            int32_t idx = korb_hash_find(VAL2HASH(cur), key);
+            slots[0] = cur;                                   /* rooted: a user key's #hash / #eql? run Ruby (as #[] does) */
+            RESULT ferr; const int32_t idx = korb_hash_find_ctx(c, slots + 1, KORB_REF_AT(&slots[0]), key, &ferr);
+            if (UNLIKELY(ferr.state != KORB_NORMAL)) return ferr;
+            cur = slots[0]; key = KORB_SLICE_GET(a, k);       /* re-read: they may have moved */
             if (idx >= 0) cur = korb_hash_pairs(VAL2HASH(cur))[2 * idx + 1];
             else {                                            /* miss → Hash's default (value or proc), as #[] would */
                 KorbHash *const hc = VAL2HASH(cur);

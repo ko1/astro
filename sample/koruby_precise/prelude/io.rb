@@ -584,9 +584,14 @@ class IO
     elsif obj.nil?
       raise TypeError, "no implicit conversion of nil into Integer"
     elsif obj.is_a?(Numeric) || obj.respond_to?(:to_int)
-      write((obj.to_int & 0xff).chr)
+      if obj.is_a?(Float) && (!obj.finite? || obj >= 2**63 || obj < -(2**63))   # NUM2LONG
+        raise RangeError, "float #{format('%-.10g', obj)} out of range of integer"
+      end
+      n = obj.to_int
+      raise RangeError, "bignum too big to convert into 'long'" if n.is_a?(Integer) && (n >= 2**63 || n < -(2**63))
+      write((n & 0xff).chr)
     else
-      raise TypeError, "no implicit conversion of #{obj.class} into Integer"
+      raise TypeError, "no implicit conversion of #{obj.equal?(true) || obj.equal?(false) ? obj.inspect : obj.class} into Integer"
     end
     obj
   end
