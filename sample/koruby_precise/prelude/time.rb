@@ -2,7 +2,19 @@
 class Time
   # Truncate the time to ndigits decimal places, exactly (Time#+ takes the Rational
   # difference, so the zone and any digits below one ns are kept as CRuby does).
+  # NUM2LONG on the digits (nil is 0; a Float / Rational is truncated)
+  private def __time_ndigits(nd)
+    nd = 0 if nd.nil?
+    unless nd.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{nd.class} into Integer" unless nd.respond_to?(:to_int)
+      nd = nd.to_int
+    end
+    raise RangeError, "bignum too big to convert into 'long'" if nd.bit_length > 63
+    nd
+  end
+
   def floor(ndigits = 0)
+    ndigits = __time_ndigits(ndigits)
     raise ArgumentError, "negative ndigits given" if ndigits < 0
     return self + 0 if ndigits >= 9 && !@__subns     # a new plain Time, as CRuby
     r = to_r
@@ -11,6 +23,7 @@ class Time
   end
 
   def ceil(ndigits = 0)
+    ndigits = __time_ndigits(ndigits)
     raise ArgumentError, "negative ndigits given" if ndigits < 0
     return self + 0 if ndigits >= 9 && !@__subns
     r = to_r
