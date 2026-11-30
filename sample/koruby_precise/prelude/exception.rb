@@ -652,9 +652,12 @@ class Binding
 
   alias_method :__keval, :eval   # Kernel#eval with this binding as the receiver (CRuby's Binding#eval is C: :script_compiled's self)
   private :__keval
-  def eval(src, *rest)
+  def eval(*args)
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..3)" unless (1..3).cover?(args.size)
+    src, *rest = args
     __keval(src, self, *rest)
   end
+  def self.allocate = raise(TypeError, "allocator undefined for Binding")
 
   alias_method :__lvars_all, :local_variables
   # `it` is the implicit parameter only where the table marks it so; `it = 1` makes a plain local (CRuby)

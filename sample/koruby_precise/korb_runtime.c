@@ -25962,7 +25962,9 @@ korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args)
     /* optional 3rd/4th args: the filename and first line the source is reported
      * as (CRuby uses them for __FILE__ / __LINE__ / backtraces) */
     const char *fname = "(eval)"; int32_t eline = 1;
-    if (KORB_SLICE_LEN(args) >= 3 && KORB_SLICE_GET(args, 2) != KORB_NIL) {
+    if (UNLIKELY(KORB_SLICE_LEN(args) > 4))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..4)", KORB_SLICE_LEN(args));
+    if (KORB_SLICE_LEN(args) >= 3) {                    /* file: nil is a TypeError too (CRuby) */
         slots[0] = KORB_SLICE_GET(args, 2);
         if (!KORB_STRING_P(slots[0])) {
             const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
@@ -25979,10 +25981,12 @@ korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args)
         fname = korb_sym_name(c->vm, korb_intern(c->vm, korb_str_ptr(fs), fs->len));   /* interned → outlives the frame */
         sv = KORB_SLICE_GET(args, 0);                 /* the dispatch above may have moved the source */
     }
-    if (KORB_SLICE_LEN(args) >= 4 && KORB_SLICE_GET(args, 3) != KORB_NIL) {
+    if (KORB_SLICE_LEN(args) >= 4) {
         korb_sword_t l = 1;
         if (!korb_to_index(KORB_SLICE_GET(args, 3), &l))
             return korb_raise_no_int(c, slots, KORB_SLICE_GET(args, 3));
+        if (UNLIKELY(l > INT32_MAX || l < INT32_MIN))     /* CRuby: NUM2INT */
+            return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)l, l > 0 ? "big" : "small");
         eline = (int32_t)l;
     }
     const KorbString *s = VAL2STR(sv);
