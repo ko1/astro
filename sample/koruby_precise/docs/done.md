@@ -46,6 +46,13 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
+## 2026-11-30: fix-14（gate239: CODEQL=1 全 18 検査 ok（value-read 257 ≤ 257、objptr 190 ≤ 204、parked-param 8 ≤ 8、param 195 ≤ 195）・build 128 s・test の NEW は cov_fn225_1130 の 1750 の 1 行だけ（cov 担当のテストの側の揺れ: `glob "**/*/" {base: ""}` が cwd の一覧を出す。lead が確かめて merge）・test の「もう落ちない」1154 行・STRESS 64 + MAJOR_EVERY=1 + NODE_GC の 1/4 shard で NEW 0（もう落ちない 217 行）・rubyspec NO REGRESSIONS・後半なし・verdict FAIL（1750 のため）。gate238 は CODEQL=1 の付け忘れで無効（止めた。sp3 側も止めた）。master ae917266e）
+- `Enumerable#zip`（bce5c23c7）: to_ary の無い引数を to_a せず next で 1 つずつ引く（端のない Range・無限の列で止まらない）。
+- `Binding#local_variable_get` / `local_variable_defined?`（0757d2d4c）: 名前を検査して NameError「wrong local variable name」。set の検査も全文字に。
+- `String#tr(hash)`（ae917266e）: key / value の to_str 変換が slots[4] を壊して abort していた。slots + 5 へ。
+- 見送り（todo に理由）: deep include 33 段（メソッド探索の領域）・`cov_bind206` の (2)〜(5)（未着手。(3)(4) は frame / eval の領域）。
+- 手のテスト: rubyharness `t/hand/fix14_zip_lvname_1130.rb`（cb80ff8）。この回の基準線の整理は fix-15（KNOWN_FAIL.koruby から 1154 行を消した。cov_fn225_1130 は cov 担当が直している最中なので触っていない）。
+
 ## 2026-11-30: fix-13 の 3 回目（gate237: GATE_STRESS=all・CODEQL=1 全 18 検査 ok・build 123 s・test NEW 0・stress 5 構成すべて NEW 0・rubyspec NO REGRESSIONS・後半なし・verdict PASS）
 
 - define_method で作った Method / UnboundMethod の `hash` が GC をまたぐと変わる件（cov_comp198 466 の原因）: `korb_m_meth_hash`（builtins/symbol.c）が moving GC で動く `dm_proc` のアドレスを hash の元にしていた → Proc の object_id（side table）から作る。gc 担当の patch（gc_addr_hash_1130.patch / .md）を適用。手のテスト fix13_meth_hash_gc。
