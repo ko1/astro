@@ -653,6 +653,10 @@ static bool korb_epoch_parts_w(korb_value v, __int128 *sec, long *nsec, int64_t 
         korb_mp_clear(n); korb_mp_clear(d); korb_mp_clear(q); korb_mp_clear(rm);
         if (ok) return true;
     }
+    if (KORB_FLOAT_P(v)) {                /* past int64 a Float is a whole number: exact in 128 bits */
+        const double d = korb_float_val(v);
+        if (isfinite(d) && fabs(d) > 9.2e18 && fabs(d) < 1e29) { *sec = (__int128)d; *nsec = 0; *rn = 0; *rd = 1; return true; }
+    }
     int64_t s64 = 0;
     if (!korb_epoch_parts_x(v, &s64, nsec, rn, rd)) return false;
     *sec = s64;
