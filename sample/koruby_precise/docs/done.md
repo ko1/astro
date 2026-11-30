@@ -3,7 +3,9 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
-## 2026-11-30: fix-8（1 回目 = gate218: fix-7 の流し直し（gate217 FAIL の分）+ korb_dir_enc_kw の CodeQL 退行の修正 + 2 件）
+## 2026-11-30: fix-8（gate220 PASS・merge 済み。fix-7 の gate217 FAIL の分の流し直し + korb_dir_enc_kw の CodeQL 退行の修正 + 2 件）
+
+- 経過: gate218 = FAIL（test / stress NEW 0・rubyspec 異常なし・CodeQL は param-after-gc 196 > 195 だけ。原因は私の `\N` 判定が `korb_re_expand_repl` のループの中で `re` を読んでいたこと → ループの前に 1 回だけ判定）。gate219 = FAIL（CodeQL 全 18 ok、STRESS 64+MAJOR+NODE_GC の shard 3/4 で cov_fn141 3438・3440 だけ NEW = cov のテストの揺れ、todo 末尾に書いた）。gate220 = PASS（STRESS 64 の shard 0/4・CODEQL=1 で全 18 ok・test NEW 0・stress NEW 0・rubyspec NO REGRESSIONS・後半なし。cov_fn141 は shard 0 に入らない）。
 
 - **korb_dir_enc_kw（builtins/file.c）の GC の安全**: `v`（Dir の `encoding:` の値）を `korb_open_enc_name`（GC を起こしうる）の後に読んでいた（CodeQL value-read-after-gc 261 > 基準 257）。名前かどうかを先に取り、`v` を slots[1] に根として置く。
 - fix-7 の 4 回目（gate217 で FAIL した分）を再投入: Hash#dig の object キー（`korb_hash_find_ctx`）・IO#putc / StringIO#putc の範囲検査・chunk_while / slice_when のブロックなしの文言。gate217 の NEW のうち cov_range106 の 9 行は、その gate に載っていた Range#to_a の `(nil..nil)` 変更（既に revert）のせいで、dev_sp3（revert 後）では 171 行 = 基準線と同じ（ずれ 0）。
