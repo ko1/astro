@@ -2671,10 +2671,10 @@ static RESULT korb_str_tr_hash(CTX *c, korb_value *slots, korb_ref self, korb_va
             slots[2] = korb_hash_pairs(VAL2HASH(slots[0]))[2 * i + half];
             if (!KORB_STRING_P(slots[2])) {               /* #to_str, else TypeError (CRuby wording) */
                 korb_value cv = slots[2];
-                const RESULT cr = korb_coerce_to_str(c, slots + 3, &cv);
+                const RESULT cr = korb_coerce_to_str(c, slots + 5, &cv);   /* above slots[4]: the callee's frame must not clobber it */
                 if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
                 if (UNLIKELY(cr.value != KORB_TRUE))
-                    return korb_raise(c, slots + 3, KORB_E_TYPE, 0, "no implicit conversion of %s into String",
+                    return korb_raise(c, slots + 5, KORB_E_TYPE, 0, "no implicit conversion of %s into String",
                                       korb_coerce_name(c, cv));
                 slots[2] = cv;
             }
