@@ -1073,7 +1073,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
                 else if (ch == '+') v = 62;
                 else if (ch == '/') v = 63;
                 else if (ch == '=') {
-                    if (!strict) break;                   /* padding → done */
+                    if (!strict) { if (qn < 2) continue; break; }   /* CRuby skips an '=' before the 3rd char of a unit; later it ends the data */
                     padded = true;
                     if (qn < 2) { bad = true; break; }     /* "=" / "a=" is not a unit */
                     /* the rest must be padding only, and the unit must be complete */
