@@ -562,6 +562,7 @@ static RESULT korb_m_file_dirname(CTX *c, korb_value *slots, korb_ref self, korb
     size_t n = n0 < sizeof out ? n0 : sizeof out - 1;
     memcpy(out, p0, n);                                /* copy off the movable source once */
     const uint32_t enc = KORB_STR_ENC(pv);
+    if (n == 0) { n = 1; out[0] = '.'; }                /* "" is "." at any level (CRuby) */
     for (korb_sword_t lv = 0; lv < level; lv++) {
         while (n > 1 && out[n - 1] == '/') n--;        /* strip trailing slashes */
         size_t last = (size_t)-1;

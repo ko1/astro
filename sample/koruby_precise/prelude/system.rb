@@ -1124,7 +1124,7 @@ class File
       raise Encoding::CompatibilityError, "path name must be ASCII-compatible (#{s.encoding}): #{s.inspect}"
     end
     raise ArgumentError, "path name contains null byte" if s.include?("\0")
-    s
+    s.frozen? ? s : s.dup.freeze   # CRuby's rb_str_new_frozen: the caller's String stays mutable
   end
 end
 
