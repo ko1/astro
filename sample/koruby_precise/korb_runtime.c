@@ -24780,6 +24780,21 @@ static int korb_arg_to_mpq(korb_value v, korb_mq_t out) {
     }
     return 0;
 }
+/* Kernel#Integer / #Float / #Rational / #Complex take only exception:; the other keys of the keyword Hash are unknown (kx: where exception: is, or -1) */
+static RESULT korb_conv_unknown_kw(CTX *c, korb_value *slots, const KorbHash *const h, const int32_t kx) {
+    if (LIKELY(h->len <= (uint32_t)(kx >= 0))) return RESULT_OK(KORB_NIL);
+    char buf[256]; int off = 0; uint32_t nu = 0;
+    for (uint32_t i = 0; i < h->len; i++) {
+        if ((int32_t)i == kx) continue;
+        const korb_value key = korb_hash_pairs(h)[2 * i];
+        if (off < (int)sizeof buf - 1)
+            off += snprintf(buf + off, sizeof buf - off, "%s%s%s", nu ? ", " : "", SYMBOL_P(key) ? ":" : "",
+                            SYMBOL_P(key) ? korb_sym_name(c->vm, SYM2ID(key)) : korb_coerce_name(c, key));
+        nu++;
+    }
+    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", nu > 1 ? "s" : "", buf);
+}
+
 static RESULT korb_rat_arg_raise(CTX *c, korb_value *slots, const int st) {
     if (st == -KORB_EXP10_BIG) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");
     return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, "%s", st == -10 ? "NaN" : st == -12 ? "-Infinity" : "Infinity");
@@ -24792,6 +24807,7 @@ korb_bi_rational(CTX *c, korb_value *slots, korb_slice args)
     if (n >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(args, n - 1))) {   /* a braced `{a: 1}` is a positional Hash */
         const KorbHash *h = VAL2HASH(KORB_SLICE_GET(args, n - 1));
         const int32_t kx = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "exception", 9)));
+        if (n >= 2) CHECK(korb_conv_unknown_kw(c, slots, h, kx));   /* a lone Hash is the sprintf / positional argument */
         if (kx >= 0) {
             const korb_value ev = korb_hash_pairs(h)[2 * kx + 1];   /* only true / false (CRuby) */
             if (UNLIKELY(ev != KORB_TRUE && ev != KORB_FALSE)) {
@@ -25137,6 +25153,7 @@ korb_bi_complex(CTX *c, korb_value *slots, korb_slice args)
     if (n >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(args, n - 1))) {   /* a braced `{a: 1}` is a positional Hash */
         const KorbHash *h = VAL2HASH(KORB_SLICE_GET(args, n - 1));
         const int32_t kx = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "exception", 9)));
+        if (n >= 2) CHECK(korb_conv_unknown_kw(c, slots, h, kx));   /* a lone Hash is the sprintf / positional argument */
         if (kx >= 0) {
             const korb_value ev = korb_hash_pairs(h)[2 * kx + 1];   /* only true / false (CRuby) */
             if (UNLIKELY(ev != KORB_TRUE && ev != KORB_FALSE)) {
@@ -26207,6 +26224,7 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
     if (n >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(args, n - 1))) {   /* a braced `{a: 1}` is a positional Hash */
         const KorbHash *h = VAL2HASH(KORB_SLICE_GET(args, n - 1));
         const int32_t kx = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "exception", 9)));
+        if (n >= 2) CHECK(korb_conv_unknown_kw(c, slots, h, kx));   /* a lone Hash is the sprintf / positional argument */
         if (kx >= 0) {
             const korb_value ev = korb_hash_pairs(h)[2 * kx + 1];   /* only true / false (CRuby) */
             if (UNLIKELY(ev != KORB_TRUE && ev != KORB_FALSE)) {
@@ -26425,8 +26443,7 @@ korb_user_rtm_true_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
 static RESULT
 korb_bi_array(CTX *c, korb_value *slots, korb_slice args)
 {
-    if (UNLIKELY(KORB_SLICE_LEN(args) < 1))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)");
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(args), 1, 1);
     korb_value a0 = KORB_SLICE_GET(args, 0);
     if (a0 == KORB_NIL) return korb_ary_new(c, slots, 0);
     if (KORB_ARRAY_P(a0)) return RESULT_OK(a0);
@@ -26533,6 +26550,7 @@ korb_bi_float(CTX *c, korb_value *slots, korb_slice args)
     if (n >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(args, n - 1))) {   /* a braced `{a: 1}` is a positional Hash */
         const KorbHash *h = VAL2HASH(KORB_SLICE_GET(args, n - 1));
         const int32_t kx = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "exception", 9)));
+        if (n >= 2) CHECK(korb_conv_unknown_kw(c, slots, h, kx));   /* a lone Hash is the sprintf / positional argument */
         if (kx >= 0) {
             const korb_value ev = korb_hash_pairs(h)[2 * kx + 1];   /* only true / false (CRuby) */
             if (UNLIKELY(ev != KORB_TRUE && ev != KORB_FALSE)) {
