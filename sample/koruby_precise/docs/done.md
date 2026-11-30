@@ -46,7 +46,7 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
-## 2026-11-30: fix-18（gate248 の結果は節の末尾に追記）
+## 2026-11-30: fix-18（gate249: CODEQL=1 全 18 検査 ok（value-read 257 ≤ 257）・build 119 s 警告 0・test NEW 0（もう落ちない 784 行）・STRESS 64 + MAJOR_EVERY=1 + NODE_GC の 1/4 shard で NEW 0・rubyspec NO REGRESSIONS・後半なし。verdict は FAIL: cov_fn255_1130.rb の TIMEOUT 1 件のみ（master の binary でも同じ構成で 330 s で止まる = 自分の変更と無関係）。gate248 は FAIL: ENV.delete の結果の確保が parked の名前を潰した（STRESS 7 で cov_fn193 が SEGV）+ ENV.update(BasicObject) が NoMethodError（cov_argty49 473）→ 直して gate249。cov_nmcap242 1345・1405 は gsub の GC の既存の不具合（todo））
 
 - `Kernel#puts`（$stdout を write だけの object にしたとき）: Array は要素ごとに `write(行, "\n")`、空文字・nil は `write("\n")`、`puts []` は何も書かない。KorbIORep に `nl_added` を足した（メモリ sink の puts が改行を自分で足したか）。write を上書きした StringIO の子クラスの `puts` も同じ writev（arity 1 の write は 1 つずつ）。
 - ENV: `delete` が 1024 バイト超の名前でも消す、`ENV.dig` を消した（CRuby に無い）、`update` / `merge!` が #to_hash を持つ object を受ける、`ENV[k] = 値` は値の型（TypeError）→ 値の中身（NUL・encoding）→ 名前の EINVAL の順。
