@@ -2365,9 +2365,10 @@ static RESULT korb_dir_enc_kw(CTX *c, korb_value *slots, korb_value h, uint32_t 
     const korb_value v = korb_hash_pairs(VAL2HASH(h))[2 * ix + 1];
     if (v == KORB_NIL) return RESULT_OK(KORB_NIL);
     char nm[64];
-    CHECK(korb_open_enc_name(c, slots, v, nm, sizeof nm));
-    if (KORB_STRING_P(v)) {                                   /* a name no encoding has: Encoding.find raises ArgumentError */
-        slots[1] = v;
+    const bool by_name = KORB_STRING_P(v);
+    slots[1] = v;                                             /* rooted for Encoding.find below */
+    CHECK(korb_open_enc_name(c, slots + 2, v, nm, sizeof nm));
+    if (by_name) {                                            /* a name no encoding has: Encoding.find raises ArgumentError */
         slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
         CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "find", 4), 0, 1));
     }
