@@ -939,6 +939,7 @@ module Marshal
       v
     when 0x6c                                            # 'l' Bignum
       sign = _byte(st)
+      raise ArgumentError, "invalid Bignum sign" unless sign == 0x2b || sign == 0x2d
       nwords = _rlong(st)
       mag = _bytes(st, 2 * nwords).b.reverse.unpack1("H*").to_i(16)
       _reg(st, sign == 0x2d ? -mag : mag)
