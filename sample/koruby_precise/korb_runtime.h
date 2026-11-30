@@ -54,7 +54,11 @@
  * elements array (Set is array-backed). */
 #define KORB_SET_DELEG_BLK(name, target) \
     static RESULT name(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { \
-        slots[0] = SELF_SET->elems; return target(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself); }
+        slots[0] = SELF_SET->elems; \
+        if (block != NULL && SELF_SET->iter_lev != UINT8_MAX) SELF_SET->iter_lev++;   /* an add in the block raises, as in #each (CRuby) */ \
+        const RESULT dr_ = target(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself); \
+        if (block != NULL && SELF_SET->iter_lev != UINT8_MAX) SELF_SET->iter_lev--;   /* SELF_SET re-reads: the block may have moved it */ \
+        return dr_; }
 #define KORB_SET_DELEG(name, target) \
     static RESULT name(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { \
         slots[0] = SELF_SET->elems; return target(c, slots + 1, KORB_REF_AT(&slots[0]), a); }
