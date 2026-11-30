@@ -512,6 +512,8 @@ static RESULT korb_m_int_fdiv(CTX *c, korb_value *slots, korb_ref self, korb_sli
         }
         return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
     }
+    if (UNLIKELY(isinf(s) && o == 0.0 && (FIXNUM_P(bv) || KORB_FLOAT_P(bv))))   /* a Bignum past the double range goes through big_fdiv, which divides exactly */
+        return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
     return korb_float_new(c, slots, s / o);
 }
 static RESULT korb_m_int_ceildiv(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {

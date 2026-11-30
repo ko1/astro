@@ -45,15 +45,17 @@ static double korb_cbrt(double f) {
     return r;
 }
 
-#define KORB_MATH1(nm, fn)                                                              \
+/* inf_dom: ±Infinity input that gives NaN is out of domain too (asin / acos / acosh / atanh; sin / cos / tan of Infinity are plain NaN) */
+#define KORB_MATH1X(nm, fn, inf_dom)                                                    \
     static RESULT korb_m_math_##nm(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { \
         (void)self; double x;                                                           \
         { RESULT _cr = korb_math_coerce_d(c, slots, KORB_SLICE_GET(a, 0), &x); if (UNLIKELY(_cr.state != KORB_NORMAL)) return _cr; } \
         const double r_ = fn(x);                                                        \
-        if (UNLIKELY(isnan(r_) && !isnan(x) && !isinf(x)))   /* finite input → NaN = out of domain */ \
+        if (UNLIKELY(isnan(r_) && !isnan(x) && ((inf_dom) || !isinf(x))))   /* non-NaN input → NaN = out of domain */ \
             return korb_raise(c, slots, KORB_E_MATH_DOMAIN, 0, "Numerical argument is out of domain - %s", #nm); \
         return korb_float_new(c, slots, r_);                                            \
     }
+#define KORB_MATH1(nm, fn) KORB_MATH1X(nm, fn, false)
 #define KORB_MATH2(nm, fn)                                                              \
     static RESULT korb_m_math_##nm(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { \
         (void)self; double x, y;                                                        \
@@ -85,9 +87,9 @@ static RESULT korb_m_math_sqrt(CTX *c, korb_value *slots, korb_ref self, korb_sl
     return korb_float_new(c, slots, x == 0.0 ? 0.0 : sqrt(x));
 }
 KORB_MATH1(sin, sin)     KORB_MATH1(cos, cos)     KORB_MATH1(tan, tan)
-KORB_MATH1(asin, asin)   KORB_MATH1(acos, acos)   KORB_MATH1(atan, atan)
+KORB_MATH1X(asin, asin, true) KORB_MATH1X(acos, acos, true) KORB_MATH1(atan, atan)
 KORB_MATH1(sinh, sinh)   KORB_MATH1(cosh, cosh)   KORB_MATH1(tanh, tanh)
-KORB_MATH1(asinh, asinh) KORB_MATH1(acosh, acosh) KORB_MATH1(atanh, atanh)
+KORB_MATH1(asinh, asinh) KORB_MATH1X(acosh, acosh, true) KORB_MATH1X(atanh, atanh, true)
 KORB_MATH1(exp, exp)
 KORB_MATH1(erf, erf)      KORB_MATH1(erfc, erfc)
 KORB_MATH1(expm1, expm1)
@@ -162,7 +164,7 @@ static RESULT korb_m_math_log1p(CTX *c, korb_value *slots, korb_ref self, korb_s
     }
     if (UNLIKELY(e != 0)) return korb_float_new(c, slots, log(d) + (double)e * M_LN2);
     const double r = log1p(d);
-    if (UNLIKELY(isnan(r) && !isnan(d) && !isinf(d))) return korb_raise(c, slots, KORB_E_MATH_DOMAIN, 0, "Numerical argument is out of domain - log1p");
+    if (UNLIKELY(isnan(r) && !isnan(d))) return korb_raise(c, slots, KORB_E_MATH_DOMAIN, 0, "Numerical argument is out of domain - log1p");
     return korb_float_new(c, slots, r);
 }
 /* Math.log(x) = ln; Math.log(x, base) = log_base(x).  Bignum-aware via frexp
