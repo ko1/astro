@@ -1465,7 +1465,7 @@ static RESULT korb_hash_filter_bang(CTX *c, korb_value *slots, korb_ref self, NO
             if (w != r) { korb_hash_filter_flush(c, h2, w, r, hints_moved, len0);
                           return korb_raise(c, slots, KORB_E_RUNTIME, 0, "hash modified during iteration"); }
             hints_moved = false;
-            if (r >= h2->len || korb_hash_pairs(h2)[2*r] != slots[0]) { w = r; continue; }   /* the current pair is gone */
+            if (r >= h2->len || korb_hash_pairs(h2)[2*r] != slots[0]) { w = r = (r < h2->len ? r : h2->len); changed = true; continue; }   /* the current pair is gone (a clear / delete-all leaves fewer than r) */
         }
         if (KORB_TRUTHY(res.value) == keep_truthy) {
             if (w != r) {
