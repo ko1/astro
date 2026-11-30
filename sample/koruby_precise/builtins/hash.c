@@ -815,13 +815,24 @@ static RESULT korb_m_hash_key(CTX *c, korb_value *slots, korb_ref self, korb_sli
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_hash_rassoc(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    korb_value needle = KORB_SLICE_GET(a, 0);
-    const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
-    for (uint32_t i = 0; i < h->len; i++) {
-        if (korb_value_eq(korb_hash_pairs(h)[2*i+1], needle)) {
-            slots[0] = korb_hash_pairs(h)[2*i]; slots[1] = korb_hash_pairs(h)[2*i+1];
-            CHECK(korb_hash_make_pair(c, slots + 3, &slots[0], &slots[1], &slots[2]));
-            return RESULT_OK(slots[2]);
+    slots[0] = KORB_SLICE_GET(a, 0);                    /* needle (root across value == dispatch) */
+    const uint32_t n = VAL2HASH(KORB_REF_GET(self))->len;
+    const bool eqr = KORB_EQ_REDEF(c);   /* read once: the loop calls out of line */
+    for (uint32_t i = 0; i < n && i < VAL2HASH(KORB_REF_GET(self))->len; i++) {
+        const KorbHash *const h = VAL2HASH(KORB_REF_GET(self));   /* re-read each iter */
+        slots[1] = korb_hash_pairs(h)[2 * i]; slots[2] = korb_hash_pairs(h)[2 * i + 1];
+        bool hit;
+        if (korb_eq_send_p_(eqr, slots[2], slots[0])) {   /* user == (CRuby rb_equal: value == needle) */
+            slots[3] = slots[0];
+            const RESULT r = korb_send_impl(c, slots + 4, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
+            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            hit = KORB_TRUTHY(r.value);
+        } else {
+            hit = korb_value_eq(slots[2], slots[0]);
+        }
+        if (hit) {
+            CHECK(korb_hash_make_pair(c, slots + 4, &slots[1], &slots[2], &slots[3]));
+            return RESULT_OK(slots[3]);
         }
     }
     return RESULT_OK(KORB_NIL);

@@ -1969,6 +1969,7 @@ static RESULT korb_m_range_select(CTX *c, korb_value *slots, korb_ref self, korb
 static RESULT korb_m_range_reject(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) { (void)a; return korb_range_filter(c, slots, self, block, def_env, captured_self, false); }
 
 static RESULT korb_m_range_find(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "find", a, block, def_env, captured_self);
     if (UNLIKELY(block == NULL)) {
         slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "find", 4));
