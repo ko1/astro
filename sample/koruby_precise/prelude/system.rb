@@ -2139,6 +2139,10 @@ module Signal
     command
   end
 
+  # a String left by __command_arg that is not one of its special names: a command to eval (CRuby's rb_eval_cmd_kw)
+  def self.__trap_cmd?(h) = h.is_a?(String) && !%w[DEFAULT IGNORE SYSTEM_DEFAULT EXIT].include?(h)
+  private_class_method :__trap_cmd?
+
   def self.trap(sig, command = (no_command = true; nil), &blk)
     raise ArgumentError, "tried to create Proc object without a block" if no_command && blk.nil?
     raise ArgumentError, "signal name with null byte" if (sig.is_a?(String) || sig.is_a?(Symbol)) && sig.to_s.include?("\0")
@@ -2156,9 +2160,9 @@ module Signal
       # at_exit block.  Here it is parked at the tail of $__at_exit (the drain
       # pops from the end) and Kernel#at_exit inserts underneath it.
       $__at_exit.pop if $__exit_trap && $__at_exit.last.equal?($__exit_trap)
-      $__exit_trap = h.respond_to?(:call) ? h : nil   # what it raises is reported after the rest (korb_drain_at_exit_x)
+      $__exit_trap = h.respond_to?(:call) ? h : (__trap_cmd?(h) ? proc { TOPLEVEL_BINDING.eval(h) } : nil)   # what it raises is reported after the rest (korb_drain_at_exit_x)
       $__at_exit << $__exit_trap if $__exit_trap
-      return prev.respond_to?(:call) ? prev : nil    # CRuby's EXIT slot only ever holds a Proc
+      return prev.respond_to?(:call) || __trap_cmd?(prev) ? prev : nil    # a Proc or a command String
     end
     n = list[short]
     if n && n > 0
@@ -2195,7 +2199,7 @@ module Signal
     else
       __trap_ctx(true)   # Mutex#lock refuses inside the handler (CRuby's trap context)
       begin
-        h.call(signo)   # a non-callable handler is a NoMethodError at the point of use (CRuby)
+        if __trap_cmd?(h) then TOPLEVEL_BINDING.eval(h) else h.call(signo) end   # a non-callable handler is a NoMethodError at the point of use (CRuby)
       ensure
         __trap_ctx(false)
       end

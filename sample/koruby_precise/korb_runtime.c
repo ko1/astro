@@ -23710,7 +23710,7 @@ korb_system_exit_status(CTX *c, korb_value exc)
     const korb_value ec = VAL2EXC(exc)->exc_class;
     if (!KORB_CLASS_P(cls) || !KORB_CLASS_P(ec) || !korb_class_le(ec, cls)) return -1;
     const korb_value st = korb_ivar_get(c, exc, ID2SYM(korb_intern_lit(c->vm, "@__status", 9)));
-    return FIXNUM_P(st) ? (int)FIX2LONG(st) : 0;
+    return FIXNUM_P(st) ? (int)(FIX2LONG(st) & 0xff) : 0;   /* exit(-1) is 255; a negative here would read as "not a SystemExit" */
 }
 
 /* The signal an uncaught `exc` ends the process by, or 0: a SignalException's
