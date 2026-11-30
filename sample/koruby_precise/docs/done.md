@@ -46,6 +46,18 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
+## 2026-11-30: fix-19（gate253 は FAIL: GATE_STRESS=all・CODEQL=1 全 18 検査 ok（value-read 257 ≤ 257）・build 121 s 警告 0・rubyspec NO REGRESSIONS・後半なし。NEW 5 件（cov_thr71 464・cov_fn261 の 5 行・cov_fn249 638/639・cov_fn245 445・cov_branch26 285）は lead が生の出力を読んで自分の変更とは別と判断して merge。gate250 は strscan の [-n] と fix19_misc、gate251 は strscan の C の速い道で FAIL → 直して gate252・253）
+
+- `MatchData#[]` / `values_at` の `-n`（n = グループ数）は nil（rb_reg_nth_match: 足して 0 以下は nil。m[0] を返していた）。`Regexp#match(str, 2**40)` など巨大な pos は nil（korb_re_startb の (uint32_t) で 0 に丸まっていた。match / match? / index / rindex に効く）。
+- `Time.at(sec, 2**70, :nsec)`: korb_exact_ns に Bignum（2**80 まで）の分岐を足した（double の fallback が int64 であふれていた）。
+- `exit(-1)` の status は 255（korb_system_exit_status を & 0xff。負の値は「SystemExit でない」の -1 と区別がつかず status 1 になっていた）。`trap(:EXIT, "exit 12")` / `trap(:USR1, "$x = 5")` の文字列コマンドは TOPLEVEL_BINDING.eval（EXIT の戻りの prev も文字列）。
+- spawn / system / popen の env: 256 個・8 KB の固定長の表をやめ、1 つずつ malloc（上限なし。CRuby は execve の E2BIG だけ）。
+- `unpack(fmt, offset: 2**40)` は ArgumentError（(uint32_t)off で 0 に丸まっていた）。`pack(fmt, buffer: "é")`（chilled の literal）は警告して追記し buffer を返す（frozen 扱いで nil を返していた）。
+- gc 担当の patch gc_gsub_block_1130（enumerator.c の yielder push: 結果を slots[4] に根づけ）を入れた。
+- 見送り: 閉じた $stdout への puts の status（`$stdout.close` は std 流を閉じない設計: io.c korb_m_io_close の idx >= 3）。pack の buffer の X・m/M/u の encoding・未知の keyword（cov_packc252 (2)(3) の残り）。
+- `StringScanner#[]` の負の index は strscan.c のとおり m[0] に回る（C の速い道は負の index を Ruby 側へ、`__aref_rb` で足す）。
+- 手のテスト: rubyharness `t/hand/fix19_misc_1130.rb`・`fix19_gsub_enum_1130.rb`。手の確認は素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0（警告 0、sp3）。基準線: gate249 でもう落ちない 784 行を KNOWN_FAIL.koruby から消した（rubyharness f4a935d）。
+
 ## 2026-11-30: fix-18（gate249: CODEQL=1 全 18 検査 ok（value-read 257 ≤ 257）・build 119 s 警告 0・test NEW 0（もう落ちない 784 行）・STRESS 64 + MAJOR_EVERY=1 + NODE_GC の 1/4 shard で NEW 0・rubyspec NO REGRESSIONS・後半なし。verdict は FAIL: cov_fn255_1130.rb の TIMEOUT 1 件のみ（master の binary でも同じ構成で 330 s で止まる = 自分の変更と無関係）。gate248 は FAIL: ENV.delete の結果の確保が parked の名前を潰した（STRESS 7 で cov_fn193 が SEGV）+ ENV.update(BasicObject) が NoMethodError（cov_argty49 473）→ 直して gate249。cov_nmcap242 1345・1405 は gsub の GC の既存の不具合（todo））
 
 - `Kernel#puts`（$stdout を write だけの object にしたとき）: Array は要素ごとに `write(行, "\n")`、空文字・nil は `write("\n")`、`puts []` は何も書かない。KorbIORep に `nl_added` を足した（メモリ sink の puts が改行を自分で足したか）。write を上書きした StringIO の子クラスの `puts` も同じ writev（arity 1 の write は 1 つずつ）。
