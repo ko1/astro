@@ -2,7 +2,7 @@
 class Exception
   # koruby keeps an exception's internals in these ivars; CRuby's are hidden (NameError#instance_variables is [])
   KORB_INTERNAL_IVARS__ = %i[@__name @__has_recv @__receiver @__args @__key @__priv_call @__lvars @__status @__path
-                             @__matchee @__callee @__caller @__exc @__bt_locs @__deco_loaded].freeze
+                             @__matchee @__callee @__caller @__exc @__bt_locs @__deco_loaded @__utfmt].freeze
   def instance_variables = super - KORB_INTERNAL_IVARS__
   # true when stderr is a terminal — the default for :highlight.
   def self.to_tty?
@@ -159,7 +159,8 @@ class Exception
   # no arg → self; with a message → a clone with the message replaced (CRuby
   # runs Exception#initialize on the clone, never the subclass's #initialize).
   def exception(*args)
-    return self if args.empty?
+    return self if args.empty? || (args.size == 1 && args[0].equal?(self))
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1
     e = clone
     Exception.instance_method(:initialize).bind_call(e, *args)
     e
@@ -746,9 +747,24 @@ end
 
 # Kernel#throw with no matching catch: the C raise path stashes the tag/value.
 class UncaughtThrowError < ArgumentError
+  def initialize(*args)
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 2+)" if args.size < 2
+    @tag = args[0]
+    @value = args[1]
+    @__utfmt = args.size > 2 ? :fmt : :nil
+    super(*args[2..])
+  end
   def tag = @tag
   def value = @value
-  def to_s = "uncaught throw #{@tag.inspect}"
+  def instance_variables = super - [:@tag, :@value]
+  # a user-built one formats its message with the tag (CRuby); the raise from #throw has the text already
+  def to_s
+    case @__utfmt
+    when :nil then raise TypeError, "no implicit conversion of nil into String"
+    when :fmt then format(super, @tag)
+    else super
+    end
+  end
 end
 
 class StopIteration

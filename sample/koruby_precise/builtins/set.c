@@ -1504,7 +1504,7 @@ static RESULT korb_m_catch(CTX *c, korb_value *slots, korb_ref self, korb_slice 
     (void)self;
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (UNLIKELY(block == NULL))
-        return korb_raise(c, slots, KORB_E_LOCALJUMP, 0, "no block given (yield)");
+        return korb_raise(c, slots, KORB_E_LOCALJUMP, 0, "no block given");
     if (KORB_SLICE_LEN(a) >= 1) { slots[0] = KORB_SLICE_GET(a, 0); korb_kwargs_unmark(slots[0]); }   /* the tag: yielded */
     else slots[0] = UNWRAP(korb_obj_new(c, slots, korb_builtin_class_obj(c->vm, KORB_C_OBJECT)));
     if (UNLIKELY(c->catch_n == c->catch_cap)) {        /* push our tag (active-catch stack) */
@@ -4055,7 +4055,7 @@ static RESULT korb_m_exc_inspect(CTX *c, korb_value *slots, korb_ref self, korb_
 /* Exception#initialize([msg]) — stores msg (the super target for a user
  * exception's `def initialize(msg); super; end`). */
 static RESULT korb_m_exc_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)slots;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     const korb_value sv = KORB_REF_GET(self);
     if (KORB_EXC_P(sv) && KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL)
         ARO_STORE(c, VAL2EXC(sv), &VAL2EXC(sv)->msg, KORB_SLICE_GET(a, 0));
