@@ -1166,12 +1166,12 @@ static RESULT korb_m_time_new(CTX *c, korb_value *slots, korb_ref self, korb_sli
         const bool eff_has = (slots[5] != KORB_NIL);
         korb_sword_t eff_off = 0; bool utcish = false;
         const __int128 wall = korb_time_civil(comp[0], comp, true, false, -1);
-        if (eff_has) CHECK(korb_time_zone_arg(c, slots, slots[5], KORB_REF_GET(self), (double)wall, true, &eff_off, &utcish));
-        const __int128 e = eff_has ? wall - eff_off : korb_time_civil(comp[0], comp, false, false, -1);
         /* digits past the nanosecond: the exact remainder (0.123456789876 → subsec 30864197469/250000000000);
-         * read before korb_time_make_ns, whose scratch covers slots[4] */
+         * read before korb_time_zone_arg / korb_time_make_ns, whose scratch covers slots[4] */
         int64_t rn = 0, rd = 1;
         korb_time_str_subns(korb_str_ptr(VAL2STR(slots[4])), VAL2STR(slots[4])->len, prec, &rn, &rd);
+        if (eff_has) CHECK(korb_time_zone_arg(c, slots, slots[5], KORB_REF_GET(self), (double)wall, true, &eff_off, &utcish));
+        const __int128 e = eff_has ? wall - eff_off : korb_time_civil(comp[0], comp, false, false, -1);
         slots[2] = UNWRAP(korb_time_make_ns(c, slots + 2, KORB_REF_GET(self), (double)e, nsec, utcish));
         CHECK(korb_time_set_subns(c, slots + 3, KORB_REF_AT(&slots[2]), rn, rd));
         CHECK(korb_time_set_wide(c, slots + 3, KORB_REF_AT(&slots[2]), e));
