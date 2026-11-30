@@ -291,6 +291,7 @@ static RESULT korb_m_range_include(CTX *c, korb_value *slots, korb_ref self, kor
     if (KORB_STRING_P(r->rbegin) || KORB_STRING_P(r->rend)) {
         if (r->rbegin == KORB_NIL || r->rend == KORB_NIL)
             return korb_raise(c, slots, KORB_E_TYPE, 0, "cannot determine inclusion in beginless/endless ranges");
+        if (!(KORB_STRING_P(r->rbegin) && KORB_STRING_P(r->rend))) goto not_both_strings;   /* only one end is a String: the generic path (the loop below reads both as strings) */
         slots[0] = KORB_REF_GET(self);                  /* root the range (holds begin/end) */
         slots[1] = x;                                    /* the (maybe to_str-coerced) argument */
         if (!KORB_STRING_P(slots[1])) {                  /* coerce via #to_str; non-convertible → false */
@@ -351,6 +352,7 @@ static RESULT korb_m_range_include(CTX *c, korb_value *slots, korb_ref self, kor
         }
         return RESULT_OK(KORB_FALSE);
     }
+not_both_strings: ;
     /* Non-string range: classify by the DEFINED bound (either may be nil for an
      * open range).  Numeric → cover (works for open ranges).  Custom Comparable
      * → succ-membership, but an open bound can't be walked → TypeError. */
