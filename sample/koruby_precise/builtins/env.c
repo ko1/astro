@@ -187,7 +187,10 @@ static RESULT korb_m_env_each(CTX *c, korb_value *slots, korb_ref self, korb_sli
         uint32_t klen; const char *val; const char *key = korb_env_split(*e, &klen, &val);
         slots[0] = UNWRAP(korb_env_str_new(c, slots, key, klen));
         slots[1] = UNWRAP(korb_env_str_new(c, slots + 1, val, (uint32_t)strlen(val)));
-        CHECK(korb_block_yield(c, slots + 2, block, def_env, &slots[0], 2, captured_self));
+        slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 2));   /* yields one [k, v] (rb_assoc_new); |k, v| destructures it */
+        CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[0]));
+        CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[1]));
+        CHECK(korb_block_yield(c, slots + 3, block, def_env, &slots[2], 1, captured_self));
     }
     return RESULT_OK(KORB_REF_GET(self));
 }
