@@ -85,13 +85,14 @@ static void korb_fmt_radix(FILE *ms, const korb_mp_t z, int base, bool upper,
 /* Emit `nbytes` of a single %c character to `ms`, honouring width + '-' parsed
  * from `spec` (a %c pads to `width` characters, one char here). */
 static void korb_fmt_emit_c(FILE *ms, const char *bytes, int nbytes, const char *spec, int si) {
-    bool left = false; int width = 0;
+    bool left = false, dot = false; int width = 0;
     for (int k = 1; k < si; k++) {
         const char sc = spec[k];
-        if (sc == '-') left = true;
-        else if (isdigit((unsigned char)sc)) width = width * 10 + (sc - '0');
+        if (sc == '.') dot = true;                            /* a precision does not widen %c */
+        else if (sc == '-') left = true;
+        else if (!dot && isdigit((unsigned char)sc)) width = width * 10 + (sc - '0');
     }
-    const int pad = width > 1 ? width - 1 : 0;
+    const int pad = width > (nbytes > 0 ? 1 : 0) ? width - (nbytes > 0 ? 1 : 0) : 0;   /* an empty %c still pads the whole width */
     if (left) { fwrite(bytes, 1, (size_t)nbytes, ms); for (int p = 0; p < pad; p++) fputc(' ', ms); }
     else      { for (int p = 0; p < pad; p++) fputc(' ', ms); fwrite(bytes, 1, (size_t)nbytes, ms); }
 }
