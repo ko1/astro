@@ -203,11 +203,15 @@ static RESULT korb_range_cover_value(CTX *c, korb_value *slots, const korb_value
     if (*beg != KORB_NIL) {
         int lc; RESULT cl = korb_range_cmp(c, slots, *beg, *x, &lc);
         if (UNLIKELY(cl.state != KORB_NORMAL)) return cl;
+        if (UNLIKELY(lc == 2 && KORB_FLOAT_P(*beg) && KORB_FLOAT_P(*x) && isnan(korb_float_val(*x))))   /* a Float begin vs NaN raises (CRuby) */
+            return korb_raise_cmperr(c, slots, 0, *beg, *x, false);
         if (lc == 2 || lc > 0) return RESULT_OK(KORB_NIL);
     }
     if (*end != KORB_NIL) {                       /* re-read: the compare above may have moved them */
         int uc; RESULT cu = korb_range_cmp(c, slots, *x, *end, &uc);
         if (UNLIKELY(cu.state != KORB_NORMAL)) return cu;
+        if (UNLIKELY(uc == 2 && *beg == KORB_NIL && KORB_FLOAT_P(*end) && KORB_FLOAT_P(*x) && isnan(korb_float_val(*x))))
+            return korb_raise_cmperr(c, slots, 0, *x, *end, false);
         if (uc == 2 || (excl ? uc >= 0 : uc > 0)) return RESULT_OK(KORB_NIL);
     }
     *out = true;

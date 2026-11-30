@@ -546,6 +546,19 @@ static RESULT korb_m_time_now(CTX *c, korb_value *slots, korb_ref self, korb_sli
         const KorbHash *const h = VAL2HASH(KORB_SLICE_GET(a, n - 1));
         const int32_t ix = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "in", 2)));
         if (ix >= 0) in_zv = korb_hash_pairs(h)[2 * ix + 1];
+        if (UNLIKELY(h->len > (ix >= 0 ? 1u : 0u))) {                 /* any other key is unknown (CRuby lists them all) */
+            char kn[256]; int off = 0; uint32_t un = 0;
+            kn[0] = '\0';
+            for (uint32_t i = 0; i < h->len; i++) {
+                const korb_value key = korb_hash_pairs(h)[2 * i];
+                if ((int32_t)i == ix) continue;
+                if (off < (int)sizeof kn - 1)
+                    off += snprintf(kn + off, sizeof kn - (size_t)off, "%s:%s", un ? ", " : "",
+                                    SYMBOL_P(key) ? korb_sym_name(c->vm, SYM2ID(key)) : korb_coerce_name(c, key));
+                un++;
+            }
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, un == 1 ? "unknown keyword: %s" : "unknown keywords: %s", kn);
+        }
     } else if (UNLIKELY(n >= 1)) {
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n);
     }
