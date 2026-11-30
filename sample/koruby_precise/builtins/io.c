@@ -3064,6 +3064,23 @@ static RESULT korb_m_io_dup(CTX *c, korb_value *slots, korb_ref self, korb_slice
     slots[0] = UNWRAP(korb_io_make(c, slots, korb_class_obj_of(c, KORB_REF_GET(self)), fd, rw));
     korb_io_rep(c, slots[0])->univ = univ;
     korb_io_rep(c, slots[0])->popen_duplex = korb_io_rep(c, KORB_REF_GET(self))->popen_duplex;   /* re-read: the make may move reps */
+    {   /* the user's ivars too (an IO is a plain object with shapes); its own fp / mode ivars stay the copy's */
+        const bool obj = KORB_OBJECT_P(KORB_REF_GET(self));
+        const uint32_t sid0 = obj ? VAL2OBJ(KORB_REF_GET(self))->shape_id : 0;
+        const uint32_t nv = obj ? c->vm->shapes[sid0].ivar_count : 0;
+        uint32_t *const syms = nv ? (uint32_t *)malloc((size_t)nv * sizeof(uint32_t)) : NULL;   /* libc: stable across GC */
+        if (UNLIKELY(nv && !syms)) return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "out of memory");
+        for (uint32_t sid = sid0; sid; ) { const struct korb_shape *sh = &c->vm->shapes[sid]; if (sh->ivar_count >= 1 && sh->ivar_count <= nv) syms[sh->ivar_count - 1] = sh->edge_sym; sid = sh->parent; }
+        const uint32_t fp_id = korb_io_fp_mid(c), mode_id = korb_io_mode_mid(c);
+        for (uint32_t i = 0; i < nv; i++) {
+            const char *const nm = korb_sym_name(c->vm, syms[i]);   /* the internal @__io_* ivars: only the list below is copied (a dup is autoclose again) */
+            if (syms[i] == fp_id || syms[i] == mode_id || strncmp(nm, "@__", 3) == 0 || strncmp(nm, "__", 2) == 0 || strcmp(nm, "@autoclose") == 0) continue;
+            slots[1] = korb_obj_iv(VAL2OBJ(KORB_REF_GET(self)))[i];   /* re-read self (ivar_set GCs) */
+            const RESULT ir = korb_ivar_set(c, slots + 2, KORB_REF_AT(&slots[0]), ID2SYM(syms[i]), slots[1]);
+            if (UNLIKELY(ir.state != KORB_NORMAL)) { free(syms); return ir; }
+        }
+        free(syms);
+    }
     /* the copy keeps the original byte semantics and name (CRuby copies the fptr) */
     if (bin) CHECK(korb_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), ID2SYM(korb_io_bin_mid(c)), KORB_TRUE));
     static const char *const copied[] = { "@__io_path", "@__io_timeout", "@__io_modestr", "@__enc", "@__enc2", "@__enc_done",
