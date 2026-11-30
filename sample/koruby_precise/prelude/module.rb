@@ -279,6 +279,7 @@ class Module
 
   def autoload?(name, inherit = true)
     n = name.is_a?(Symbol) ? name : name.to_str.to_sym
+    return nil unless n.match?(/\A[[:upper:]][[:alnum:]_]*\z/)   # not a constant name: nil, not NameError (rb_check_id)
     # 自分の登録が先: const_defined? は未ロードの autoload も真を返すので、
     # 先に問うと自分の登録を見失う
     if __autoload_table_r.key?(n)

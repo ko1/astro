@@ -109,7 +109,6 @@ class Thread
       raise TypeError, "no implicit conversion of #{hash.nil? ? 'nil' : hash.class} into Hash" unless hash.respond_to?(:to_hash)
       hash = hash.to_hash
     end
-    raise ArgumentError, "unknown mask signature" if hash.empty?
     hash.each do |k, v|
       raise TypeError, "class or module required for rescue clause" unless k.is_a?(Module)
       raise ArgumentError, "unknown mask signature" unless [:immediate, :on_blocking, :never].include?(v)

@@ -1680,7 +1680,17 @@ korb_thread_hkeys(CTX *c, korb_value *slots, const korb_value *hp)
 
 static RESULT
 korb_m_thread_keys(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
-{ (void)a; return korb_thread_hkeys(c, slots, korb_thread_tls_slot(c, KORB_REF_GET(self))); }
+{
+    (void)a;
+    const RESULT r = korb_thread_hkeys(c, slots, korb_thread_tls_slot(c, KORB_REF_GET(self)));
+    if (UNLIKELY(r.state != KORB_NORMAL) || !KORB_ARRAY_P(r.value)) return r;
+    KorbArray *const ka = VAL2ARY(r.value);                 /* hide the prelude's autoload bookkeeping key (immediates: no write barrier) */
+    const korb_value hidden = ID2SYM(korb_intern_lit(c->vm, "__autoload_paths", 16));
+    uint32_t w = 0;
+    for (uint32_t i = 0; i < ka->len; i++) if (korb_ary_ptr(ka)[i] != hidden) korb_ary_ptr(ka)[w++] = korb_ary_ptr(ka)[i];
+    ka->len = w;
+    return r;
+}
 
 static RESULT
 korb_m_thread_tvars(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
