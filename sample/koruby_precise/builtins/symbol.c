@@ -967,7 +967,8 @@ static RESULT korb_m_proc_source_range_info(CTX *c, korb_value *slots, korb_ref 
 /* Proc#parameters — [[kind, name], ...] from the parse-time param_info (cold;
  * never on the call/yield hot path).  A non-lambda proc reports a required
  * positional as :opt (CRuby semantics); keyreq/rest/block keep their kind. */
-static RESULT korb_push_method_params(CTX *c, korb_value *slots, korb_ref res, const struct korb_method *km);   /* fwd (below) */
+static RESULT korb_push_method_params(CTX *c, korb_value *slots, korb_ref res, const struct korb_method *km, bool lam);   /* fwd (below) */
+static RESULT korb_conv_unknown_kw(CTX *c, korb_value *slots, const KorbHash *const h, const int32_t kx);   /* fwd (korb_runtime.c) */
 static RESULT korb_m_proc_parameters(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_CFUNC_SIGS_ENSURE(c, slots);
     /* Capture everything off the proc BEFORE the first alloc — korb_ary_new GCs
@@ -980,6 +981,7 @@ static RESULT korb_m_proc_parameters(CTX *c, korb_value *slots, korb_ref self, k
     if (KORB_SLICE_LEN(a) >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1))) {
         const KorbHash *const h = VAL2HASH(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1));
         const int32_t li = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "lambda", 6)));
+        if (korb_kwargs_hash_p(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1))) CHECK(korb_conv_unknown_kw(c, slots, h, li));   /* only lambda: is a keyword */
         if (li >= 0 && korb_hash_pairs(h)[2 * li + 1] != KORB_NIL) lam = KORB_TRUTHY(korb_hash_pairs(h)[2 * li + 1]);
     }
     const bool symproc = (p->iseq == NULL);
@@ -997,7 +999,7 @@ static RESULT korb_m_proc_parameters(CTX *c, korb_value *slots, korb_ref self, k
             const korb_value dc = korb_dispatch_class(c, slots[0]);
             const struct korb_method *const km =
                 KORB_CLASS_P(dc) ? korb_class_find_method(dc, mproc_mid, NULL) : NULL;
-            return korb_push_method_params(c, slots + 2, res, km);
+            return korb_push_method_params(c, slots + 2, res, km, lam);
         }
         if (symproc) {
             const char *const sp[] = { "req", "rest" };
@@ -1438,7 +1440,8 @@ static RESULT korb_param_push2(CTX *c, korb_value *slots, korb_ref res, const ch
  * fixed-arity → [[:req]]×n; ISEQ → positional kinds (names not retained). */
 /* Push `km`'s parameter descriptors into `res` — shared by Method#parameters and
  * Proc#parameters for a Method#to_proc (which carries no iseq of its own). */
-static RESULT korb_push_method_params(CTX *c, korb_value *slots, korb_ref res, const struct korb_method *km) {
+static RESULT korb_push_method_params(CTX *c, korb_value *slots, korb_ref res, const struct korb_method *km, const bool lam) {
+    const char *const reqn = lam ? "req" : "opt";     /* Method#to_proc.parameters(lambda: false): a required positional is :opt */
     if (km == NULL) return RESULT_OK(KORB_REF_GET(res));
     if (UNLIKELY(km->c_like)) {                    /* C in CRuby: nameless, from the arity */
         if (km->c_arity < 0) { CHECK(korb_param_push(c, slots + 1, res, "rest")); }
@@ -1480,7 +1483,7 @@ static RESULT korb_push_method_params(CTX *c, korb_value *slots, korb_ref res, c
                 CHECK(korb_param_push2(c, slots + 1, res, "keyrest", korb_intern_lit(c->vm, "**", 2)));
                 r2k_pending = false;
             }
-            const char *const kn = knames[kind];
+            const char *const kn = kind == 0 ? reqn : knames[kind];
             const uint32_t nm = pi->e[i].name;
             slots[1] = UNWRAP(korb_ary_new(c, slots + 1, nm ? 2 : 1));
             korb_ref sub = KORB_REF_AT(&slots[1]);
@@ -1510,7 +1513,7 @@ static RESULT korb_m_meth_parameters(CTX *c, korb_value *slots, korb_ref self, k
         CHECK(korb_param_push(c, slots + 1, res, "rest"));
         return RESULT_OK(KORB_REF_GET(res));
     }
-    return korb_push_method_params(c, slots, res, km);
+    return korb_push_method_params(c, slots, res, km, true);
 }
 /* An UnboundMethod of a refined definition: #owner is the refinement, but it stays an UnboundMethod OF `cls`
  * (bind checks and #super_method walk cls's chain; from the refinement itself the chain ended at the refined module). */
