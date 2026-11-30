@@ -24783,16 +24783,19 @@ static int korb_arg_to_mpq(korb_value v, korb_mq_t out) {
 /* Kernel#Integer / #Float / #Rational / #Complex take only exception:; the other keys of the keyword Hash are unknown (kx: where exception: is, or -1) */
 static RESULT korb_conv_unknown_kw(CTX *c, korb_value *slots, const KorbHash *const h, const int32_t kx) {
     if (LIKELY(h->len <= (uint32_t)(kx >= 0))) return RESULT_OK(KORB_NIL);
-    char buf[256]; int off = 0; uint32_t nu = 0;
-    for (uint32_t i = 0; i < h->len; i++) {
-        if ((int32_t)i == kx) continue;
-        const korb_value key = korb_hash_pairs(h)[2 * i];
-        if (off < (int)sizeof buf - 1)
-            off += snprintf(buf + off, sizeof buf - off, "%s%s%s", nu ? ", " : "", SYMBOL_P(key) ? ":" : "",
-                            SYMBOL_P(key) ? korb_sym_name(c->vm, SYM2ID(key)) : korb_coerce_name(c, key));
-        nu++;
+    char *ib = NULL; size_t il = 0; uint32_t nu = 0;
+    FILE *const ms = open_memstream(&ib, &il);
+    if (ms) {
+        for (uint32_t i = 0; i < h->len; i++) {
+            if ((int32_t)i == kx) continue;
+            if (nu++) fputs(", ", ms);
+            korb_fprint_inspect(c, ms, korb_hash_pairs(h)[2 * i]);   /* CRuby names every key by #inspect */
+        }
+        fclose(ms);
     }
-    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", nu > 1 ? "s" : "", buf);
+    const RESULT r = korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", nu > 1 ? "s" : "", ib ? ib : "");
+    free(ib);
+    return r;
 }
 
 static RESULT korb_rat_arg_raise(CTX *c, korb_value *slots, const int st) {
@@ -26567,6 +26570,7 @@ korb_bi_float(CTX *c, korb_value *slots, korb_slice args)
 #define FLT_FAIL(...) do { return exc ? korb_raise(c, slots, __VA_ARGS__) : RESULT_OK(KORB_NIL); } while (0)
     if (UNLIKELY(n < 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)");
+    if (UNLIKELY(n > 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1)", n);
     korb_value a0 = KORB_SLICE_GET(args, 0);
     if (KORB_FLOAT_P(a0)) return RESULT_OK(a0);
     if (FIXNUM_P(a0)) return korb_float_new(c, slots, (double)FIX2LONG(a0));
