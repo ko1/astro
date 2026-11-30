@@ -786,6 +786,7 @@ module Marshal
       h = (cls.allocate rescue cls.new)
       inner.each { |k, v| h[k] = v }
       h.compare_by_identity if inner.compare_by_identity?   # nested 'C:SubHash' + 'C:Hash'
+      h.default = inner.default                          # '}' carries it
       h
     when Regexp                                        # the subclass's own #initialize may take other arguments
       r = ALLOC.bind_call(cls); (cls <= Regexp ? Regexp : cls).instance_method(:initialize).bind_call(r, inner.source, inner.options); r   # Regexp.clone: its own copy   # looked up now: not yet defined when this file loads
