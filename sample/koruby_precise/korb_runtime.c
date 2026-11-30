@@ -1497,6 +1497,10 @@ static RESULT korb_cpx_binop(CTX *c, korb_value *slots, korb_value x, korb_value
         slots[0] = x; slots[1] = y;
         return korb_send(c, slots + 2, korb_intern(c->vm, opn[op], 1), 0, 1);
     }
+    const bool xnum = KORB_INTEGER_P(x) || KORB_FLOAT_P(x) || KORB_RATIONAL_P(x);
+    if (op == 0 && y == LONG2FIX(0) && xnum) return RESULT_OK(x);   /* f_add / f_sub: an exact zero operand leaves the other as it is (-0.0 + 0 stays -0.0) */
+    if (op == 0 && x == LONG2FIX(0)) return RESULT_OK(y);
+    if (op == 1 && y == LONG2FIX(0) && xnum) return RESULT_OK(x);
     return korb_num_binop(c, slots, x, y, op);
 }
 static bool korb_cpx_zero_p(const korb_value v) {
