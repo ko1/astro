@@ -1951,7 +1951,7 @@ static bool korb_bsearch_num_sign(korb_value rv, int *const sign) {
     if (KORB_BIGNUM_P(rv)) { *sign = korb_mp_sgn(VAL2BIG(rv)->z); return true; }
     double d;
     if (!(FIXNUM_P(rv) || KORB_FLOAT_P(rv) || KORB_RATIONAL_P(rv)) || !korb_num_to_d(rv, &d)) return false;
-    *sign = (d < 0) ? -1 : (d > 0) ? 1 : 0;
+    *sign = (d < 0) ? -1 : (d > 0) ? 1 : isnan(d) ? 2 : 0;   /* 2: NaN, an incomparable answer (the caller raises) */
     return true;
 }
 
@@ -1972,6 +1972,7 @@ static RESULT korb_m_ary_bsearch(CTX *c, korb_value *slots, korb_ref self, korb_
             if (KORB_TRUTHY(rv)) { slots[1] = slots[0]; have = true; hi = mid; }
             else lo = mid + 1;
         } else if (korb_bsearch_num_sign(rv, &cmp)) {                  /* find-any (numeric) */
+            if (UNLIKELY(cmp == 2)) return korb_raise_cmperr(c, slots + 2, 0, rv, LONG2FIX(0), false);
             if (cmp == 0) return RESULT_OK(slots[0]);
             else if (cmp < 0) hi = mid;
             else lo = mid + 1;
@@ -1996,6 +1997,7 @@ static RESULT korb_m_ary_bsearch_index(CTX *c, korb_value *slots, korb_ref self,
         if (rv == KORB_TRUE || rv == KORB_FALSE || rv == KORB_NIL) {
             if (KORB_TRUTHY(rv)) { found = mid; have = true; hi = mid; } else lo = mid + 1;
         } else if (korb_bsearch_num_sign(rv, &cmp)) {
+            if (UNLIKELY(cmp == 2)) return korb_raise_cmperr(c, slots + 1, 0, rv, LONG2FIX(0), false);
             if (cmp == 0) return RESULT_OK(LONG2FIX(mid));
             else if (cmp < 0) hi = mid; else lo = mid + 1;
         } else {

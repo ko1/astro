@@ -1414,7 +1414,7 @@ static double korb_i2d(const int64_t i) {
 static int korb_bsearch_dir(korb_value v, bool *cand, bool *valid) {
     *cand = false; *valid = true;
     if (FIXNUM_P(v)) { korb_sword_t n = FIX2LONG(v); return n == 0 ? 0 : (n < 0 ? -1 : 1); }
-    if (KORB_FLOAT_P(v)) { double d = korb_float_val(v); return d == 0 ? 0 : (d < 0 ? -1 : 1); }
+    if (KORB_FLOAT_P(v)) { double d = korb_float_val(v); return isnan(d) ? 2 : d == 0 ? 0 : (d < 0 ? -1 : 1); }   /* 2: NaN (the caller raises) */
     if (v == KORB_TRUE) { *cand = true; return -1; }   /* find-minimum: true → record + go left */
     if (v == KORB_FALSE || v == KORB_NIL) return 1;    /* go right */
     *valid = false; return 1;                          /* Object/String/etc. → invalid (caller raises) */
@@ -1456,7 +1456,7 @@ static RESULT korb_m_range_bsearch(CTX *c, korb_value *slots, korb_ref self, kor
             korb_value fv = UNWRAP(korb_float_new(c, slots, korb_i2d(mid)));
             RESULT r = korb_block_yield(c, slots + 1, block, def_env, &fv, 1, cself);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_coerce_name(c, r.value));
+            bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(dir == 2)) return korb_raise_cmperr(c, slots, 0, r.value, LONG2FIX(0), false); if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_coerce_name(c, r.value));
             if (dir == 0) return korb_float_new(c, slots, korb_i2d(mid));
             if (dir < 0) { high = mid; if (cand) { found = true; ans = korb_i2d(mid); } }
             else low = mid;
@@ -1475,7 +1475,7 @@ static RESULT korb_m_range_bsearch(CTX *c, korb_value *slots, korb_ref self, kor
         korb_value iv = LONG2FIX(mid);
         RESULT r = korb_block_yield(c, slots, block, def_env, &iv, 1, cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_coerce_name(c, r.value));
+        bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(dir == 2)) return korb_raise_cmperr(c, slots, 0, r.value, LONG2FIX(0), false); if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_coerce_name(c, r.value));
         if (dir == 0) return RESULT_OK(LONG2FIX(mid));
         if (dir < 0) { hi = mid; if (cand) { found = true; ans = mid; } }
         else lo = mid;
