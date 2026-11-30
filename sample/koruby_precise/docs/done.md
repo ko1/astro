@@ -46,6 +46,13 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
+## 2026-12-01: fix-23 3 回目（**merge していない**: gate266（GATE_STRESS=all CODEQL=1）は FAIL。NEW は crash_report_1022 の 9, 10（許可済み）と cov_hcmp244_1130 3428（STRESS 64+MAJOR+NODE_GC の `mut48` の末尾が 1 でなく nil、許可外）。dev で同じ構成を 2 回流すと 3428 は出ず既知の 2296・3446 のみ。test NEW 0・CodeQL 全 18 ok（value-read 254）・rubyspec NO REGRESSIONS・build 120 s 警告 0。基準線の「もう落ちない」99 行は、このブランチの変更に依るので消していない）
+
+- `Float#remainder(Complex)` / `Integer#remainder(Complex)`: CRuby は coerce の後 Complex#% を呼ぶので NoMethodError（"undefined method '%' for an instance of Complex"）。TypeError だった。残り: `Float % Complex`・`Integer < Complex` の同種の差（% は Integer の速い道なので見送り）、`Rational % Complex`・`Rational ** Complex` の値。
+- `@x += n` / `@x -= n` で @x が Array / nil / String / Symbol のとき: korb_plus_slow / korb_minus_slow が rhs が Float / Rational / Complex だと数値計算の道（korb_num_arith など）に入っていた。受け手が数値のときだけ入るようにして、`[1] + 0.5` の TypeError・`nil + 1r` の NoMethodError が `@x += n` でも CRuby と同じ（cold な関数のみ）。
+- 見送り: `(1..3).sum("")` が CRuby は ArgumentError「invalid value for Float(): ""」（CRuby の癖に見える、cruby_suspects 行きの候補。未確認）、`Struct#[]` の NaN / Infinity は着手時点で既に一致。
+- 手のテスト: `fix23_num_misc_1201.rb` `fix23_opassign_1201.rb`。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0（sp3、警告 0）。
+
 ## 2026-12-01: fix-23 2 回目（gate265 PASS: CODEQL=1・build 115 s 警告 0・test NEW 0（「もう落ちない」27 行を基準線から消した）・STRESS 64 の 1/4 shard で NEW 0・rubyspec NO REGRESSIONS・CodeQL 全 18 ok（value-read 254 ≤ 257）。後半なし）
 
 - `delete_prefix` / `delete_suffix`（と !）の壊れた接辞: CRuby は、壊れた接頭辞（接尾辞は常に）なら encoding の互換検査をしない（接頭辞は両方 ASCII 互換のとき）ので `"é".b.delete_prefix("\xa9")` は CompatibilityError でなく文字列を返す。壊れた接尾辞は一致しても消さない、壊れた接頭辞は壊れた String のときだけ、境界は char head。
