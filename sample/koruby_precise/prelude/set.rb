@@ -40,9 +40,9 @@ class Set
     enum.each { |x| delete(x) }
     self
   end
-  # in-place filters: collect the positions first, then drop them back to front.
-  def delete_if; return to_enum(:delete_if) { size } unless block_given?; __check_frozen; rm = []; each_with_index { |x, i| rm << i if yield(x) }; rm.reverse_each { |i| __delete_at(i) }; self; end
-  def keep_if; return to_enum(:keep_if) { size } unless block_given?; __check_frozen; rm = []; each_with_index { |x, i| rm << i unless yield(x) }; rm.reverse_each { |i| __delete_at(i) }; self; end
+  # in-place filters: drop each member as it is visited (the position is tracked by hand).
+  def delete_if; return to_enum(:delete_if) { size } unless block_given?; __check_frozen; i = 0; each { |x| yield(x) ? __delete_at(i) : (i += 1) }; self; end   # drop at once (CRuby): a later add of a dropped member is then new
+  def keep_if; return to_enum(:keep_if) { size } unless block_given?; __check_frozen; i = 0; each { |x| yield(x) ? (i += 1) : __delete_at(i) }; self; end
   def reject!; return to_enum(:reject!) { size } unless block_given?; n = size; delete_if { |x| yield(x) }; size == n ? nil : self; end
   def select!; return to_enum(:select!) { size } unless block_given?; n = size; keep_if { |x| yield(x) }; size == n ? nil : self; end
   alias filter! select!                    # CRuby: #filter! is the same UnboundMethod as #select!
