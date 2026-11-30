@@ -455,6 +455,7 @@ static RESULT korb_range_seq(CTX *c, korb_value *slots, korb_sword_t from, uint3
 static RESULT korb_m_range_min(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const KorbRange *r = SELF_RANGE;
     if (UNLIKELY(r->rbegin == KORB_NIL)) return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the minimum of beginless range");
+    if (UNLIKELY(KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) == KORB_NIL)) return korb_raise_no_int(c, slots, KORB_NIL);   /* min(nil): Enumerable#min's NUM2LONG */
     korb_sword_t lo, hi;
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {   /* min(n) → first n ascending */
         korb_sword_t n;
@@ -507,6 +508,8 @@ static RESULT korb_m_ary_max(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const KorbRange *r = SELF_RANGE;
     if (UNLIKELY(r->rend == KORB_NIL)) return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the maximum of endless range");
+    if (UNLIKELY(KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) == KORB_NIL && !(r->exclude_end && !korb_range_num_p(c, r->rend))))
+        return korb_raise_no_int(c, slots, KORB_NIL);   /* max(nil): only an exclusive range with a non-numeric end goes to Enumerable#max, which ignores nil (CRuby) */
     if (UNLIKELY(r->rbegin != KORB_NIL && (KORB_SLICE_LEN(a) == 0 || KORB_SLICE_GET(a, 0) == KORB_NIL)   /* max of a non-Integer numeric end: the end itself (CRuby range_max: cmp first) */
                  && !KORB_INTEGER_P(r->rend) && korb_range_num_p(c, r->rend) && korb_range_num_p(c, r->rbegin))) {
         int cmp; RESULT cr = korb_range_cmp(c, slots, r->rbegin, r->rend, &cmp);
