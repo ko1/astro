@@ -2110,7 +2110,7 @@ static void korb_str_strip_span(const struct korb_vm *vm, uint32_t enc, const Ko
             if (!trim) { if (first_keep == hi) first_keep = i; last_keep_end = i + cl; }
             i += cl;
         }
-        if (first_keep == hi) { *lo_out = 0; *hi_out = (mode == 1) ? hi : 0; return; }   /* everything trimmable */
+        if (first_keep == hi) { *lo_out = (mode == 1) ? hi : 0; *hi_out = (mode == 1) ? hi : 0; return; }   /* everything trimmable: empty */
         *lo_out = (mode != 2) ? first_keep : 0;
         *hi_out = (mode != 1) ? last_keep_end : hi;
         return;
@@ -2158,6 +2158,13 @@ static RESULT korb_str_strip_enc_check(CTX *c, korb_value *slots, korb_value v, 
             if (j >= bad) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s", m32);
         }
         if (mode != 1) return korb_raise_enc_compat_msg(c, slots, m32);
+        return RESULT_OK(KORB_NIL);
+    }
+    if (enc == KORB_ENC_USASCII && mode != 1) {              /* a byte >= 0x80 is broken in US-ASCII: rstrip / strip refuse it */
+        const KorbString *const as = VAL2STR(v);
+        const unsigned char *const ap = (const unsigned char *)korb_str_ptr(as);
+        for (uint32_t i = 0; i < as->len; i++)
+            if (ap[i] >= 0x80) return korb_raise_enc_compat_msg(c, slots, "invalid byte sequence in US-ASCII");
         return RESULT_OK(KORB_NIL);
     }
     if (enc != KORB_ENC_UTF8 && trans == NULL) return RESULT_OK(KORB_NIL);
@@ -2209,7 +2216,7 @@ static RESULT korb_str_chomp_sep_len(CTX *c, korb_value *slots, korb_ref self, k
     const uint32_t su = korb_enc_fixed_unit(c->vm, KORB_STR_ENC(sv), &sbe);
     const bool nl_sep = su ? (sep->len == su && korb_fixed_ascget((const unsigned char *)korb_str_ptr(sep), 0, su, sbe) == '\n')
                            : (sep->len == 1 && korb_str_ptr(sep)[0] == '\n');
-    if (len == 0 || (sep->len > len && !nl_sep && sep->len != 0)) { *out = len; return RESULT_OK(KORB_NIL); }
+    if (len == 0 || (sep->len > len && sep->len != 0)) {   /* rslen > len comes first, even for a newline (CRuby) */ *out = len; return RESULT_OK(KORB_NIL); }
     if (!nl_sep && sep->len != 0) {
         uint32_t ce;                              /* rb_enc_check(str, rs) */
         if (UNLIKELY(!korb_str_enc_combine(c->vm, KORB_REF_GET(self), sv, &ce)))
