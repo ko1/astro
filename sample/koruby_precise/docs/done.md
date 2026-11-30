@@ -55,6 +55,8 @@
 - `Time#floor` / `ceil` の桁: NUM2LONG（Float・Rational は切り捨て、nil は 0、非数は TypeError、Bignum は RangeError）。
 - `format("%c")`: 精度（`%.2c`）を幅として使わない、空文字の `%03c` は幅いっぱいに空白。
 - `Method#to_proc.parameters(lambda: false)` は必須の位置引数を :opt に、`Proc#parameters(foo: 1)` は未知のキーワードで ArgumentError。
+- gate269 PASS（CODEQL=1: build 109 s 警告 0・test NEW 0（「もう落ちない」956 行、基準線から 523 行消した）・STRESS 64+MAJOR+NODE_GC の 1/4 shard で NEW 0・rubyspec NO REGRESSIONS・CodeQL 全 ok（value-read 254）。後半なし）で merge。
+- **未 gate・未 commit（dev にだけある。lead 指示で fix-25 はここで停止）**: `trials/2026-11-21-koruby-todo-small/fix25_uncommitted_1201.patch`（korb_runtime.c のみ）。(1) `Float("1\n2")` の message を inspect に、NUL は "string for Float contains null byte"（CRuby）。(2) `Rational(10, 3) ** 100_000_000_000` の SIGFPE → ArgumentError "exponent is too large"（結果が 2^30 bit を超えるとき。|base|=1・0 は従来どおり）。どちらも dev でビルドも手のテストも流していない。次の担当は todo の cruby_cov/rational_more:huge_integer_exponent と cov_flt353 の行に「patch あり・未検証」と読む。
 - 見送り: `Encoding.allocate` の TypeError（`new` が allocate を呼ぶ）。`unpack` / `unpack1` の未知のキーワード・余りの位置引数（実験用のキーワード twin の道 = protoboeuf の速い道に触れる）。`unpack1("C X2")` の失敗する書式（unpack1 が先頭の値だけ作る遅延評価が要る）・`"L>>"`・`loop` が回し切った `StopIteration#result`（Enumerator の戻り値の保持）。
 
 ## 2026-12-01: fix-24 1 回目（gate は未実施。fix-23 の 2 件 [Complex の remainder・`@x += n`] と合わせて gate267 に載せる）
