@@ -1249,9 +1249,12 @@ static uint32_t korb_enc_char_bytes_other(const struct korb_vm *vm, uint32_t enc
     if (korb_enc_is_utf8_family(vm, enc)) {
         if (i + 6 <= n && p[i] == 0xED && (p[i+1] & 0xF0) == 0xA0 && p[i+3] == 0xED && (p[i+4] & 0xF0) == 0xB0)
             return 6;                                /* CESU-8 surrogate pair: one character */
-        uint32_t cl = 1;
-        (void)korb_utf8_decode((const char *)p + i, n - i, &cl);
-        return cl ? cl : 1;
+        const unsigned char b0 = p[i];   /* a broken sequence is one character per byte, never past n */
+        const uint32_t need = b0 < 0x80 ? 1 : (b0 >= 0xC2 && b0 <= 0xDF) ? 2 : (b0 & 0xF0) == 0xE0 ? 3 : (b0 >= 0xF0 && b0 <= 0xF4 && strcasecmp(korb_sym_name(vm, vm->str_enc_names[enc]), "CESU-8") != 0) ? 4 : 1;
+        if (need == 1 || i + need > n) return 1;
+        for (uint32_t k = 1; k < need; k++) if ((p[i + k] & 0xC0) != 0x80) return 1;
+        if ((b0 == 0xE0 && p[i + 1] < 0xA0) || (b0 == 0xF0 && p[i + 1] < 0x90) || (b0 == 0xF4 && p[i + 1] > 0x8F)) return 1;
+        return need;
     }
     const signed char (*const trans)[256] = korb_enc_trans_of(vm, enc);   /* GBK, Big5, EUC-KR, EUC-TW, GB18030 … */
     if (trans) { const int32_t l = korb_enc_trans_len(trans, p, i, n); return l > 0 ? (uint32_t)l : 1; }
@@ -2061,9 +2064,10 @@ static RESULT korb_m_str_slice_bang(CTX *c, korb_value *slots, korb_ref self, ko
     KORB_STR_MODIFY(c, slots, self);
     uint32_t na = KORB_SLICE_LEN(a);
     if (UNLIKELY(na < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
+    const bool re_idx = KORB_REGEXP_P(KORB_SLICE_GET(a, 0));   /* decided before the span call allocates */
+    if (re_idx) CHECK(korb_re_check_subject(c, slots, KORB_REF_GET(self)));
     korb_value idx = KORB_SLICE_GET(a, 0);
     korb_value len_v = (na >= 2) ? KORB_SLICE_GET(a, 1) : KORB_NIL;
-    const bool re_idx = KORB_REGEXP_P(idx);            /* decided before the span call allocates (idx is a C local) */
     bool found; uint32_t bs = 0, be = 0;
     RESULT sp = korb_str_target_span(c, slots, self, idx, len_v, &found, &bs, &be, false);
     if (UNLIKELY(sp.state != KORB_NORMAL)) return sp;
@@ -2900,11 +2904,8 @@ static RESULT korb_str_gsub_into(CTX *c, korb_value *slots, korb_ref self, korb_
     if (in_place) KORB_STR_MODIFY(c, slots, self);   /* gsub!/sub! on a frozen string → FrozenError, even when nothing matches */
     korb_value pv = KORB_SLICE_GET(a, 0);
     if (KORB_REGEXP_P(pv)) {                            /* regex pattern → astrogre engine (builtins/regexp.c) */
-        const korb_value sv = KORB_REF_GET(self);           /* a regexp search over a broken UTF-8 subject raises (a String pattern doesn't) */
-        if (UNLIKELY(KORB_STR_ENC(sv) == KORB_ENC_UTF8 && !korb_str_utf8_valid(VAL2STR(sv))))
-            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in UTF-8");
-        if (UNLIKELY(korb_str_mb_broken_p(c->vm, sv)))
-            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, KORB_STR_ENC(sv)));
+        CHECK(korb_re_check_subject(c, slots, KORB_REF_GET(self)));   /* a regexp search over a broken subject raises (a String pattern doesn't) */
+        pv = KORB_SLICE_GET(a, 0);
         NODE *const eff_block = (KORB_SLICE_LEN(a) >= 2) ? NULL : block;   /* a replacement arg wins over a block */
         return korb_re_str_gsub(c, slots, self, a, pv, global, in_place, eff_block, def_env, cself);
     }
@@ -3061,6 +3062,7 @@ static RESULT korb_str_partition_re(CTX *c, korb_value *slots, korb_ref self, ko
     slots[0] = re;                                     /* root the regexp */
     KORB_RE_MATCH(m); KORB_RE_MATCH(last); last.matched = 0;
     size_t start = 0;
+    CHECK(korb_re_check_subject(c, slots + 1, KORB_REF_GET(self)));
     for (;;) {
         RESULT rr = korb_re_run(c, slots + 1, slots[0], KORB_REF_GET(self), start, &m);
         if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
@@ -3350,7 +3352,8 @@ static RESULT korb_m_str_start_with(CTX *c, korb_value *slots, korb_ref self, ko
         if (KORB_REGEXP_P(pv)) {                          /* Regexp prefix: matches iff it anchors at byte 0 */
             KORB_RE_MATCH(m);
             slots[1] = pv;
-            RESULT rr = korb_re_run(c, slots + 2, pv, KORB_REF_GET(self), 0, &m);
+            CHECK(korb_re_check_subject(c, slots + 2, KORB_REF_GET(self)));
+            RESULT rr = korb_re_run(c, slots + 2, slots[1], KORB_REF_GET(self), 0, &m);
             if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
             if (rr.value == KORB_TRUE && m.matched && m.starts[0] == 0) {
                 slots[0] = KORB_REF_GET(self);

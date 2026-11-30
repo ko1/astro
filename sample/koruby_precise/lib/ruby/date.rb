@@ -353,10 +353,14 @@ class Date
   def mjd = Date.jd_to_mjd(@jd)
   def ld = Date.jd_to_ld(@jd)
 
-  def ajd = @jd + day_fraction - Rational(@of, 86400) - Rational(1, 2)
-  def amjd = Date.ajd_to_amjd(ajd)
+  # a whole ajd is an Integer and a plain Date's day_fraction is 0 (CRuby); the arithmetic below keeps the Rationals
+  def ajd = (r = __ajd).denominator == 1 ? r.numerator : r
+  def amjd = Date.ajd_to_amjd(__ajd)
 
-  def day_fraction = Rational(@df, 86400) + Rational(@sf, 86400 * 1_000_000_000)
+  def day_fraction = (is_a?(DateTime) || @df != 0 || @sf != 0 || @of != 0) ? __day_fraction : 0   # a "simple" Date has none
+
+  protected def __ajd = @jd + __day_fraction - Rational(@of, 86400) - Rational(1, 2)
+  protected def __day_fraction = Rational(@df, 86400) + Rational(@sf, 86400 * 1_000_000_000)
 
   def year = __civil[0]
   def mon = __civil[1]
@@ -422,7 +426,7 @@ class Date
   def -(other)
     case other
     when Integer then self.class.__new!(@jd - other, @df, @sf, @of, @sg)
-    when Date    then ajd - other.ajd
+    when Date    then __ajd - other.__ajd
     when Numeric then __plus_fraction(-other)
     else raise TypeError, "expected numeric or date"
     end
@@ -444,7 +448,7 @@ class Date
       secs = o.floor
       fr = Rational(sg * ((days * 86400 + secs) * 1_000_000_000 + ((o - secs) * 1_000_000_000).round), NS_PER_DAY__)
     end
-    total = day_fraction + fr
+    total = __day_fraction + fr
     carry = total.floor
     rest = total - carry
     ns = rest * 86400 * 1_000_000_000              # exact: a Rational step keeps its sub-nanosecond part (CRuby)

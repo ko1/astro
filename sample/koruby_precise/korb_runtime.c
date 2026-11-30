@@ -3092,6 +3092,17 @@ korb_hash_find_obj_hinted(CTX *c, korb_value *slots, korb_ref href, korb_value k
     return korb_hash_find(VAL2HASH(KORB_REF_GET(href)), key);
 }
 #endif
+/* rb_to_int on a user #hash result that is no Integer: a Float truncates (#to_int), anything else is a TypeError.  slots: 2 cells */
+static RESULT korb_hash_result_int(CTX *c, korb_value *slots, const korb_value v)
+{
+    const uint32_t to_int = korb_intern_lit(c->vm, "to_int", 6);
+    slots[0] = v;
+    if (!korb_responds_to(c, v, to_int)) return korb_raise_no_int(c, slots + 1, slots[0]);
+    const RESULT r = korb_send_impl(c, slots + 1, to_int, 0, 0, NULL, NULL, NULL);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (UNLIKELY(!FIXNUM_P(r.value) && !KORB_BIGNUM_P(r.value))) return korb_raise_no_int(c, slots + 1, slots[0]);   /* v moved: the rooted copy */
+    return r;
+}
 /* CTX-aware find: a key whose equality Ruby code owns (a user object, or a
  * container holding one) is matched by dispatching `stored.eql?(searched)` over
  * a linear scan; every other key type uses the CTX-free fast find.  `href` is
@@ -3148,9 +3159,10 @@ korb_hash_find_ctx_h(CTX *c, korb_value *slots, korb_ref href, korb_value key, R
     slots[2] = slots[0];
     RESULT khr = korb_send_impl(c, slots + 3, hashm, 0, 0, NULL, NULL, NULL);
     if (UNLIKELY(khr.state != KORB_NORMAL)) { *out_err = khr; return -1; }
-    if (UNLIKELY(!FIXNUM_P(khr.value) && !KORB_BIGNUM_P(khr.value))) {   /* CRuby: rb_to_int on the result */
-        *out_err = korb_raise(c, slots + 3, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, khr.value));
-        return -1;
+    if (UNLIKELY(!FIXNUM_P(khr.value) && !KORB_BIGNUM_P(khr.value))) {   /* CRuby: rb_to_int on the result (a Float truncates) */
+        const RESULT cr = korb_hash_result_int(c, slots + 3, khr.value);
+        if (UNLIKELY(cr.state != KORB_NORMAL)) { *out_err = cr; return -1; }
+        khr.value = cr.value;
     }
     slots[1] = khr.value;                                 /* searched key's #hash (rooted) */
     const uint64_t khint = korb_value_hash(khr.value) | 1u;   /* 0 is reserved for "not recorded" */
@@ -6493,6 +6505,7 @@ static korb_re_exec_fn_t korb_re_load(struct korb_vm *vm) {
 /* fwd (defined in builtins/regexp.c, included after string.c) — lets String#/
  * Symbol#start_with? take a Regexp prefix. */
 static RESULT korb_re_run(CTX *c, korb_value *slots, korb_value re, korb_value subj, size_t startb, korb_re_match_t *m);
+static RESULT korb_re_check_subject(CTX *c, korb_value *slots, korb_value subj);
 static RESULT korb_re_build_md(CTX *c, korb_value *slots, korb_value subj, korb_value re, const korb_re_match_t *m);
 static uint32_t korb_re_wide_unit(const struct korb_vm *vm, korb_value re, uint32_t senc, bool *be);   /* regexp.c */
 static inline bool korb_re_pat_bytewise_p(const struct korb_vm *const vm, const korb_value re);   /* regexp.c */

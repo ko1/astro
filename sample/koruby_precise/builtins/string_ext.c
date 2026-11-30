@@ -1733,9 +1733,16 @@ static RESULT korb_m_str_bitwise_and_b(CTX *c, korb_value *slots, korb_ref self,
 static RESULT korb_m_str_bitwise_or_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { return korb_str_bitwise(c, slots, self, a, 1, true); }
 static RESULT korb_m_str_bitwise_xor_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_str_bitwise(c, slots, self, a, 2, true); }
 static RESULT korb_m_str_bitwise_not_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_str_bitwise(c, slots, self, a, 3, true); }
+/* a Symbol with bytes that are no UTF-8 is a binary / legacy-encoding one in CRuby, never a broken one: a Regexp must not raise on it */
+static void korb_sym_str_unbroken(const korb_value sv, const korb_slice a)
+{
+    if (KORB_SLICE_LEN(a) >= 1 && KORB_REGEXP_P(KORB_SLICE_GET(a, 0)) && KORB_STR_ENC(sv) == KORB_ENC_UTF8 && !korb_str_utf8_valid(VAL2STR(sv)))
+        KORB_STR_ENC_SET(sv, KORB_ENC_BINARY);
+}
 static RESULT korb_m_sym_slice(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const char *nm = korb_sym_name(c->vm, SYM2ID(KORB_REF_GET(self)));
     slots[0] = UNWRAP(korb_str_new(c, slots, nm, (uint32_t)strlen(nm)));
+    korb_sym_str_unbroken(slots[0], a);
     return korb_m_str_aref(c, slots + 1, KORB_REF_AT(&slots[0]), a);
 }
 static RESULT korb_m_str_succ(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
@@ -1879,6 +1886,7 @@ static RESULT korb_m_sym_start_with(CTX *c, korb_value *slots, korb_ref self, ko
     const int f = korb_sym_affix_fast(c, KORB_REF_GET(self), a, false);
     if (f >= 0) return RESULT_OK(f ? KORB_TRUE : KORB_FALSE);
     slots[0] = UNWRAP(korb_sym_name_str(c, slots, KORB_REF_GET(self)));
+    korb_sym_str_unbroken(slots[0], a);
     return korb_m_str_start_with(c, slots + 1, KORB_REF_AT(&slots[0]), a);
 }
 static RESULT korb_m_sym_end_with(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {

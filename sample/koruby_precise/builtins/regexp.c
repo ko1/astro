@@ -313,7 +313,11 @@ static RESULT korb_re_check_subject(CTX *c, korb_value *slots, korb_value subj)
 {
     if (UNLIKELY(KORB_STRING_P(subj) && korb_str_mb_broken_p(c->vm, subj)))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, KORB_STR_ENC(subj)));
-    if (LIKELY(!KORB_STRING_P(subj) || KORB_STR_ENC(subj) != KORB_ENC_UTF8)) return RESULT_OK(KORB_NIL);
+    if (LIKELY(!KORB_STRING_P(subj) || KORB_STR_ENC(subj) != KORB_ENC_UTF8)) {
+        if (UNLIKELY(KORB_STRING_P(subj) && KORB_STR_ENC(subj) == KORB_ENC_USASCII && !korb_str_bytes_ascii(subj)))
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in US-ASCII");
+        return RESULT_OK(KORB_NIL);
+    }
     /* a frozen subject cannot change: remember it was valid (graphql's lexer matches one
      * frozen 100 KB query at thousands of positions — the walk was 15% of its time) */
     const uint16_t fl = ((const AroObjectHeader *)(uintptr_t)subj)->flags;
@@ -2842,6 +2846,7 @@ RESULT korb_re_str_span(CTX *c, korb_value *slots, korb_ref self, korb_value re,
 }
 RESULT korb_re_str_aref(CTX *c, korb_value *slots, korb_ref self, korb_value re, korb_value group_or_nil) {
     slots[0] = KORB_REF_GET(self); slots[1] = re; slots[2] = group_or_nil; KORB_RE_MATCH(m);   /* group arg: rooted across the match run */
+    CHECK(korb_re_check_subject(c, slots + 3, slots[0]));
     RESULT rr = korb_re_run(c, slots + 3, slots[1], slots[0], 0, &m);
     if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
     if (rr.value != KORB_TRUE) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
@@ -2891,6 +2896,7 @@ RESULT korb_re_str_index(CTX *c, korb_value *slots, korb_ref self, korb_value re
  * (char position for rindex, byte for byterindex). Considers overlapping starts. */
 RESULT korb_re_str_rindex(CTX *c, korb_value *slots, korb_ref self, korb_value re, long stop, bool bytes, bool have_stop) {
     slots[0] = KORB_REF_GET(self); slots[1] = re;
+    CHECK(korb_re_check_subject(c, slots + 2, slots[0]));
     const KorbString *s0 = VAL2STR(slots[0]); const long slen = (long)s0->len;
     const long ncp = bytes ? slen : korb_re_ncp(c->vm, slots[0]);
     if (!have_stop) stop = ncp;

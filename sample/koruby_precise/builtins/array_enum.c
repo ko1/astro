@@ -1430,7 +1430,11 @@ static RESULT korb_elem_hash(CTX *c, korb_value *slots, korb_value v, uint64_t *
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     if (FIXNUM_P(r.value)) *out = (uint64_t)FIX2LONG(r.value);
     else if (KORB_BIGNUM_P(r.value)) *out = (uint64_t)korb_mp_get_ui(VAL2BIG(r.value)->z);
-    else *out = korb_value_hash(r.value);
+    else {   /* CRuby: rb_to_int on the result (a Float truncates, a String / nil is a TypeError) */
+        const RESULT cr = korb_hash_result_int(c, slots + 1, r.value);
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        *out = FIXNUM_P(cr.value) ? (uint64_t)FIX2LONG(cr.value) : (uint64_t)korb_mp_get_ui(VAL2BIG(cr.value)->z);
+    }
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_ary_uniq_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* fwd */

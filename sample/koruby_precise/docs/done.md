@@ -46,6 +46,15 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
+## 2026-12-01: fix-22（gate259〜262 の 4 回。**merge していない**: gate262（GATE_STRESS=all CODEQL=1）に自分の変更と別と思われる NEW が 2 件（cov_fn249_1130 365 = STRESS 64 の `Process.wait(nohang)` の戻り、cov_hcmp138_1130 3707 = STRESS 64+MAJOR+NODE_GC の `def hash = rand(...)` の結果）。plain は NEW が crash_report_1022 の 9, 10 だけ・rubyspec NO REGRESSIONS・CodeQL 全 18 ok（value-read 254 ≤ 257）・build 128 s 警告 0。gate259 は FAIL: Symbol#[] / start_with? の Regexp が、binary / ISO-8859-1 の Symbol（koruby では UTF-8 のまま壊れた並び）で ArgumentError（cov_sym130 4 行）と value-read 258 > 257 → 直して gate260。gate260 は STRESS 64 で cov_re62_1129 の 30 行が NEW: plain の基準線から消した行が STRESS 64 だけでは master の木でも同じ 30 行で落ちる（`(?<=a+)b` などの RegexpError が出ない）ので KNOWN_FAIL.koruby.stress に移した + value-read 258 のまま → 直して gate261。gate261 は cov_fn245_1130 11 が NEW（dev で 4 回流して差 0、gate262 では出ず = 揺れ））
+
+- JSON.generate の自己参照 + `max_nesting: false / 0` の SEGV: C の生成の再帰（json_native.c kjg_nest）に KJ_MAX_DEPTH の上限。超えたら Ruby の生成に任せ SystemStackError。
+- CESU-8 / UTF8-MAC 系の壊れた並びの `reverse` / `chars` / `length`: korb_enc_char_bytes_other が残りより長い幅を返して未初期化を読んでいた。壊れた並びは 1 バイト 1 文字。CESU-8 の 4 バイト先頭は不正。
+- 壊れた String への Regexp: `rindex` / `[]` / `slice!` / `partition` / `rpartition` / `start_with?` / `sub` / `gsub` に korb_re_check_subject を足し、US-ASCII の 0x80 以上も ArgumentError。Symbol#[] / start_with? は壊れた並びの Symbol を binary にして渡す（CRuby では壊れた Symbol は無い）。残り: `Regexp.union(broken)` が CRuby は RegexpError（5 行）。
+- 利用者の `#hash` が Float / String / nil を返すとき（rb_to_int）: Float は切り捨て、他は TypeError（Array#uniq・Hash のキー・Set）。
+- Date#ajd は整数なら Integer、素の Date の day_fraction は 0。内部の演算は `__ajd` / `__day_fraction`（protected、Rational のまま）。残り: `DateTime + Rational` が 0 時ちょうどのときの simple 扱い。
+- 手のテスト: rubyharness `t/hand/fix22_misc_1201.rb`。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0（sp3 / sp2、警告 0）。触った領域の rubyspec は gate の rubyspec 段（NO REGRESSIONS）のみで、dev での単独の実行はしていない。
+
 ## 2026-12-01: fix-21 の 2 回目（gate258 は FAIL、`cov_fn289` の 15 行は環境で行がずれるテストの問題（`$LOAD_PATH` などで出力が gate では 1356 行・cov 担当の比較では 1362 行）と lead が判断して merge。自分の変更に関わる NEW は 0。NEW は cov_fn289_1201.rb の 15 行だけ。CODEQL=1 全 18 検査 ok（value-read 254 ≤ 257）・build 119 s 警告 0・STRESS 7 の 1/4 shard で NEW 0・rubyspec NO REGRESSIONS。gate257 は FAIL: 手で足した `Lazy#to_a(*args)` が cov の lazy_basic_1124z 191 / core_small_1016c 12 を退行させた（CRuby は to_a の引数を each に渡す。`[1,2].lazy.to_a(1)` の ArgumentError は Array#each のもの）→ 消して gate258）
 
 - `Marshal.load` の 'l'（Bignum）: 符号が '+' / '-' 以外なら ArgumentError「invalid Bignum sign」。

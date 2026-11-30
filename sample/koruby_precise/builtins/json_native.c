@@ -616,7 +616,8 @@ static void kjg_value(struct kjg *g, korb_value v);
 static bool kjg_nest(struct kjg *const g)
 {
     g->depth++;
-    if (g->max_nesting != 0 && g->depth > g->max_nesting) { g->fail = true; return false; }
+    /* no stack check in this recursion: deeper goes to the Ruby generator */
+    if (g->depth > KJ_MAX_DEPTH || (g->max_nesting != 0 && g->depth > g->max_nesting)) { g->fail = true; return false; }
     return true;
 }
 
