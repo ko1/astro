@@ -12501,17 +12501,22 @@ korb_obj_eq_default_fill(CTX *c, const korb_value dcls, const bool neq)
     k->eq_dflt = bits; k->eq_dflt_serial = (uint32_t)vm->method_serial + 1u;
     return (bits & (neq ? 2u : 1u)) != 0;
 }
+static RESULT korb_m_class_case_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (builtins/set.c) */
+static RESULT korb_m_obj_case_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a);     /* fwd (builtins/symbol.c) */
 bool
 korb_rescue_custom_eqq(CTX *c, korb_value cls)
 {
     const korb_value dcls = korb_dispatch_class(c, cls);
     if (!KORB_CLASS_P(dcls)) return false;
     korb_value owner = KORB_NIL;
-    if (korb_class_find_method(dcls, korb_intern_lit(c->vm, "===", 3), &owner) == NULL) return false;
+    const struct korb_method *const m = korb_class_find_method(dcls, korb_intern_lit(c->vm, "===", 3), &owner);
+    if (m == NULL) return false;
     struct korb_vm *const vm = c->vm;
-    return owner != korb_const_get(vm, korb_intern_lit(vm, "Module", 6)) &&
-           owner != korb_const_get(vm, korb_intern_lit(vm, "Class", 5)) &&
-           owner != korb_builtin_class_obj(vm, KORB_C_OBJECT);
+    if (owner != korb_const_get(vm, korb_intern_lit(vm, "Module", 6)) &&
+        owner != korb_const_get(vm, korb_intern_lit(vm, "Class", 5)) &&
+        owner != korb_builtin_class_obj(vm, KORB_C_OBJECT)) return true;
+    /* a user `def Class#===` replaces the builtin in the same owner */
+    return !(m->kind == KORB_METHOD_CFUNC && (m->rfn == korb_m_class_case_eq || m->rfn == korb_m_obj_case_eq));
 }
 
 static RESULT korb_m_obj_respond_to(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (builtins/set.c) */
