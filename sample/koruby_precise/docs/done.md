@@ -46,6 +46,17 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
+## 2026-12-01: fix-25 1 回目（gate は未実施。手のテスト: fix25_misc_1201・fix25_proc_params_1201・fix24_clamp_set_1201。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、警告 0（sp3）。触った領域の rubyspec は dev と gate268 の木で同じ: Integer / sprintf / String#% / time 66 ファイル / proc・method の parameters・to_proc / core/set [6 failures は両方同じ] / format）
+
+- `KORB_SET_DELEG_BLK`（korb_runtime.h）と `Set#each` の `iter_lev`: 255 のときに上げずに下げていた（254 で入ると 255 のまま残る）のを、上げたかどうかの bool を持って上げたときだけ下げる形に。
+- `Set#delete_if` / `keep_if`（`reject!` / `select!` も）: 位置を集めてから消す形をやめ、1 つずつ消す（位置は手で数える）。ブロック内で消した member を add すると CRuby と同じく新しい要素として RuntimeError。
+- `Time.new("…", in: Complex(1, 0))` の SEGV: `korb_time_zone_arg` の scratch が文字列を置いた slots[4] を壊し、その後の subsec の計算が壊れた値を読んでいた。subsec の計算を zone_arg の前へ。
+- `Kernel#Integer(str, base)`: base が int の範囲外なら RangeError（"integer N too big to convert to 'int'"）・Bignum は "bignum too big to convert into 'long'"・Rational は to_int・nil は TypeError・引数 3 個以上は ArgumentError（exception: false でも）。
+- `Time#floor` / `ceil` の桁: NUM2LONG（Float・Rational は切り捨て、nil は 0、非数は TypeError、Bignum は RangeError）。
+- `format("%c")`: 精度（`%.2c`）を幅として使わない、空文字の `%03c` は幅いっぱいに空白。
+- `Method#to_proc.parameters(lambda: false)` は必須の位置引数を :opt に、`Proc#parameters(foo: 1)` は未知のキーワードで ArgumentError。
+- 見送り: `Encoding.allocate` の TypeError（`new` が allocate を呼ぶ）。`unpack` / `unpack1` の未知のキーワード・余りの位置引数（実験用のキーワード twin の道 = protoboeuf の速い道に触れる）。`unpack1("C X2")` の失敗する書式（unpack1 が先頭の値だけ作る遅延評価が要る）・`"L>>"`・`loop` が回し切った `StopIteration#result`（Enumerator の戻り値の保持）。
+
 ## 2026-12-01: fix-24 1 回目（gate は未実施。fix-23 の 2 件 [Complex の remainder・`@x += n`] と合わせて gate267 に載せる）
 
 - 最初の件: gate266 の `cov_hcmp244_1130.rb` 3428（STRESS 64+MAJOR+NODE_GC）は、dev で同じ構成を 3 回流して 3 回とも出なかった（差は既知の 2296・3446 の 2 行のみ）= 揺れ。
