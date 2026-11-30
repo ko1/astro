@@ -633,6 +633,10 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 FMT_REREAD_ARGS(); arg = ir.value;
             }
             if (KORB_BIGNUM_P(arg)) {                     /* Bignum: let GMP honour the flags/width via %Zd */
+                if (memchr(spec, '.', (size_t)si) != NULL) {   /* a precision cancels the 0 flag, as C does for a Fixnum (GMP pads with 0) */
+                    for (int k = 1; k < si && strchr("-+ #0", spec[k]); k++)
+                        if (spec[k] == '0') { memmove(spec + k, spec + k + 1, (size_t)(si - k)); si--; k--; }
+                }
                 spec[si++] = 'Z'; spec[si++] = 'd'; spec[si] = '\0';
                 korb_mp_t z; korb_to_mpz(arg, z);
                 korb_mp_fprintf(ms, spec, z);
@@ -919,7 +923,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 else { cnbytes = (int)korb_re_char_len(c->vm, KORB_STR_ENC(arg), (const unsigned char *)korb_str_ptr(cs), 0, cs->len);
                        cbytes = korb_str_ptr(cs); }
             }
-            else if (KORB_OBJECT_P(arg) && fmt_stable) {
+            else if ((KORB_OBJECT_P(arg) || KORB_RATIONAL_P(arg) || KORB_COMPLEX_P(arg)) && fmt_stable) {
                 /* Root arg in slots[1] across the (GC-point) respond_to?/coerce
                  * dispatches — a bare C-local would go stale when a prior arg's
                  * allocation triggers a moving GC (real bug, hit by mock chains). */
