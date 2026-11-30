@@ -702,11 +702,24 @@ static RESULT korb_ary_minmax_by(CTX *c, korb_value *slots, korb_ref self, NODE 
     }
     return RESULT_OK(slots[0]);
 }
+/* A count argument (NUM2LONG): #to_int, a Bignum is a RangeError, anything else TypeError naming the class. */
+static RESULT korb_ary_count_arg(CTX *c, korb_value *slots, const korb_value v, korb_sword_t *out) {
+    if (LIKELY(korb_to_index(v, out))) return RESULT_OK(KORB_NIL);
+    slots[0] = v;                                         /* the original, rooted for the message */
+    korb_value iv = v;
+    if (!KORB_INTEGER_P(v)) {
+        const RESULT cr = korb_coerce_to_int(c, slots + 1, &iv);
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (cr.value == KORB_FALSE) return korb_raise_no_int(c, slots + 1, slots[0]);
+    }
+    if (!korb_to_index(iv, out)) return korb_raise(c, slots + 1, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+    return RESULT_OK(KORB_NIL);
+}
 /* min_by(n)/max_by(n): sort by the block key (ascending), then take the first n
  * (min) or the last n reversed (max).  `want_max` picks the end + reversal. */
 static RESULT korb_ary_minmax_by_n(CTX *c, korb_value *slots, korb_ref self, korb_value nv, NODE *block, korb_value *def_env, korb_value *cself, bool want_max) {
     korb_sword_t n;
-    if (UNLIKELY(!korb_to_index(nv, &n))) return korb_raise_no_int(c, slots, nv);
+    CHECK(korb_ary_count_arg(c, slots, nv, &n));
     if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative size (%ld)", (long)n);
     if (UNLIKELY(n == 0)) return korb_ary_new(c, slots, 0);   /* the block is never called */
     RESULT sr = korb_m_ary_sort_by(c, slots, self, KORB_SLICE_MAKE(NULL, 0), block, def_env, cself);   /* ascending by key */
@@ -1188,11 +1201,7 @@ static RESULT korb_m_ary_comb_size(CTX *c, korb_value *slots, korb_ref self, kor
     const char *const meth = KORB_SLICE_LEN(a) >= 1 && SYMBOL_P(KORB_SLICE_GET(a, 0)) ? korb_sym_name(c->vm, SYM2ID(KORB_SLICE_GET(a, 0))) : "";
     korb_sword_t k = n;
     if (KORB_SLICE_LEN(a) >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL) {
-        korb_value kv = KORB_SLICE_GET(a, 1);
-        if (UNLIKELY(!korb_to_index(kv, &k))) {
-            CHECK(korb_coerce_to_int(c, slots, &kv));
-            if (!korb_to_index(kv, &k)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
-        }
+        CHECK(korb_ary_count_arg(c, slots, KORB_SLICE_GET(a, 1), &k));
     }
     if (strcmp(meth, "permutation") == 0) return korb_ary_npk(c, slots, n, k, false);
     if (strcmp(meth, "combination") == 0) return korb_ary_npk(c, slots, n, k, true);
@@ -1263,7 +1272,7 @@ static RESULT korb_m_ary_permutation(CTX *c, korb_value *slots, korb_ref self, k
     uint32_t len = SELF_ARY->len;
     korb_sword_t want = len;
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
-        { korb_value _iv = KORB_SLICE_GET(a, 0); if (UNLIKELY(!korb_to_index(_iv, &want))) { RESULT _cr = korb_coerce_to_int(c, slots, &_iv); if (UNLIKELY(_cr.state != KORB_NORMAL)) return _cr; if (!korb_to_index(_iv, &want)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer"); len = SELF_ARY->len; } }
+        CHECK(korb_ary_count_arg(c, slots, KORB_SLICE_GET(a, 0), &want)); len = SELF_ARY->len;
     }
     if (block == NULL) return korb_ary_comb_enum(c, slots, self, a, "permutation");
     return korb_ary_tuples_stream(c, slots, self, want, 1, block, def_env, cself);
@@ -1271,7 +1280,7 @@ static RESULT korb_m_ary_permutation(CTX *c, korb_value *slots, korb_ref self, k
 static RESULT korb_m_ary_combination(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     korb_sword_t want = 0;
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
-        { korb_value _iv = KORB_SLICE_GET(a, 0); if (UNLIKELY(!korb_to_index(_iv, &want))) { RESULT _cr = korb_coerce_to_int(c, slots, &_iv); if (UNLIKELY(_cr.state != KORB_NORMAL)) return _cr; if (!korb_to_index(_iv, &want)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer"); } }
+        CHECK(korb_ary_count_arg(c, slots, KORB_SLICE_GET(a, 0), &want));
     }
     if (block == NULL) return korb_ary_comb_enum(c, slots, self, a, "combination");
     return korb_ary_tuples_stream(c, slots, self, want, 0, block, def_env, cself);
@@ -1279,7 +1288,7 @@ static RESULT korb_m_ary_combination(CTX *c, korb_value *slots, korb_ref self, k
 static RESULT korb_m_ary_repeated(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, bool perm) {
     korb_sword_t want = 0;
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
-        { korb_value _iv = KORB_SLICE_GET(a, 0); if (UNLIKELY(!korb_to_index(_iv, &want))) { RESULT _cr = korb_coerce_to_int(c, slots, &_iv); if (UNLIKELY(_cr.state != KORB_NORMAL)) return _cr; if (!korb_to_index(_iv, &want)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer"); } }
+        CHECK(korb_ary_count_arg(c, slots, KORB_SLICE_GET(a, 0), &want));
     }
     if (block == NULL) return korb_ary_comb_enum(c, slots, self, a, perm ? "repeated_permutation" : "repeated_combination");
     return korb_ary_tuples_stream(c, slots, self, want, perm ? 3 : 2, block, def_env, cself);
