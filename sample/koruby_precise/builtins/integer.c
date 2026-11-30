@@ -234,6 +234,8 @@ static RESULT korb_m_int_chr(CTX *c, korb_value *slots, korb_ref self, korb_slic
     }
     if (KORB_SLICE_LEN(a) > 1) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %d, expected 0..1)", (int)KORB_SLICE_LEN(a));
     if (KORB_SLICE_LEN(a) == 1) {
+        if (UNLIKELY(n < 0 || n > 0xFFFFFFFFL))      /* the code's range comes before the encoding argument (CRuby) */
+            return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)n);
         slots[0] = KORB_SLICE_GET(a, 0);
         if (UNLIKELY(slots[0] == KORB_NIL)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of nil into String");
         char eb[64];                                   /* an Encoding, a String, or #to_str; else TypeError (rb_to_encoding) */
