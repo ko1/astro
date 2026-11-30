@@ -2,7 +2,7 @@
 # specs that mention Encoding::X in setup don't crash.  Per-string encoding
 # tracking is out of scope (String#encoding returns UTF-8, the default).
 class Encoding
-  def initialize(name); @name = name.dup.force_encoding("US-ASCII").freeze; end   # frozen US-ASCII, as CRuby's
+  def initialize(name); @name = name.dup.force_encoding("US-ASCII").freeze; ascii_compatible?; freeze; end   # frozen US-ASCII, as CRuby's; the Encoding itself is frozen (its @__ac is computed first)
   def name; @name; end
   def to_s; @name; end
   def inspect
@@ -2337,6 +2337,7 @@ module UnicodeNormalize; end
 
 # CRuby undefines Encoding's allocator: an Encoding cannot be copied (`e.dup`, `e.clone` raise)
 class Encoding
+  def self.allocate = raise(TypeError, "allocator undefined for #{self}")
   def dup = raise(TypeError, "allocator undefined for Encoding")
   def clone(freeze: nil) = raise(TypeError, "allocator undefined for Encoding")
   # Marshal writes only the name, and loading finds the one Encoding (CRuby's enc_dump / enc_load)
