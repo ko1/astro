@@ -1588,8 +1588,13 @@ static RESULT korb_m_meth_hash(CTX *c, korb_value *slots, korb_ref self, korb_sl
         case KORB_METHOD_BUILTIN: def_id = (uintptr_t)e->bfn; break;
         case KORB_METHOD_ATTR_R:
         case KORB_METHOD_ATTR_W:  def_id = (uintptr_t)e->attr_ivar; break;
-        case KORB_METHOD_DM:      def_id = (uintptr_t)e->dm_proc; break;
+        case KORB_METHOD_DM:      def_id = (uintptr_t)e->dm_proc; break;   /* a moving heap Proc: by #object_id below */
         default: break;
+    }
+    if (e != NULL && e->kind == KORB_METHOD_DM && AROH_IS_GC_OBJECT(e->dm_proc)) {
+        korb_value id = korb_oid_find(c->vm, e->dm_proc);
+        if (id == KORB_NIL) id = korb_oid_assign(c->vm, e->dm_proc);   /* libc only, no GC */
+        def_id = (uintptr_t)FIX2LONG(id);
     }
     uintptr_t h = def_id * 0x9e3779b97f4a7c15ULL;
     if (!m->unbound) {                                             /* bound: fold in the receiver's #hash */
