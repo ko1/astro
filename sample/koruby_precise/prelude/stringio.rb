@@ -383,7 +383,7 @@ class StringIO
       end
       if ary
         if seen.any? { |s| s.equal?(a) }
-          write("[...]\n")
+          instance_of?(StringIO) ? write("[...]\n") : __puts_writev("[...]")
         else
           seen.push(a)
           begin
@@ -399,8 +399,26 @@ class StringIO
         t = s.to_s
         s = t.is_a?(String) ? t : __obj_info(a)     # a #to_s that isn't a String
       end
+      if instance_of?(StringIO)
+        write(s)
+        write("\n") unless s.end_with?("\n")
+      else
+        __puts_writev(s)
+      end
+    end
+  end
+
+  # rb_io_writev: a subclass's #write sees write(line, "\n") in one call (an arity-1 #write gets them one by one)
+  private def __puts_writev(s)
+    if s.empty?
+      write("\n")
+    elsif s.end_with?("\n")
       write(s)
-      write("\n") unless s.end_with?("\n")
+    elsif method(:write).arity == 1
+      write(s)
+      write("\n")
+    else
+      write(s, "\n")
     end
   end
 

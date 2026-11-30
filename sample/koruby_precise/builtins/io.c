@@ -51,6 +51,7 @@ typedef struct KorbIORep {
     uint8_t  has_timeout;            /* IO#timeout is set: a park waits at most timeout_s, then IO::TimeoutError */
     uint8_t  timed_out;              /* the last park gave up: a read puts back what it had (CRuby keeps it buffered) */
     uint8_t  keep_fd;                /* autoclose = false: an IO collected unclosed leaves the descriptor open */
+    uint8_t  nl_added;               /* in-memory sink: korb_puts_one_to appended the line's "\n" itself (the text did not end in one) */
     double   timeout_s;
 } KorbIORep;
 /* read(2) failed: a duplex popen's ECONNRESET reads as EOF (CRuby's two pipes give EOF) */

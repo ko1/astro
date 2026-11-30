@@ -22089,7 +22089,11 @@ korb_puts_one_to(CTX *c, korb_value *slots, korb_value v, struct KorbIORep *rep)
         slots[0] = v;                                   /* root across the coercion dispatch */
         RESULT ar = korb_coerce_to_ary_x(c, slots + 1, &av, true);   /* rb_check_array_type: nil → print #to_s */
         if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
-        if (ar.value == KORB_TRUE) return korb_puts_one_to(c, slots + 1, av, rep);
+        if (ar.value == KORB_TRUE) {
+            const RESULT er = korb_puts_one_to(c, slots + 1, av, rep);
+            rep->nl_added = 0;                           /* several lines: the caller writes them whole */
+            return er;
+        }
         /* slots[0] still roots the receiver: the coercion may have run Ruby and moved it (`v` is stale) */
         RESULT r = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
@@ -22108,7 +22112,7 @@ korb_puts_one_to(CTX *c, korb_value *slots, korb_value v, struct KorbIORep *rep)
                              korb_fixed_ascget((const unsigned char *)korb_str_ptr(s), s->len - u, u, be) == '\n')
                           : (s->len > 0 && korb_str_ptr(s)[s->len - 1] == '\n');
         CHECK(korb_io_wr_checked(c, slots, rep, korb_str_ptr(s), s->len));
-        if (!nl) CHECK(korb_io_wr_checked(c, slots, rep, "\n", 1));
+        if (!nl) { CHECK(korb_io_wr_checked(c, slots, rep, "\n", 1)); rep->nl_added = 1; }
         return RESULT_OK(KORB_NIL);
     }
     /* Everything else renders through the FILE*-based printer, which builds a
@@ -22122,6 +22126,7 @@ korb_puts_one_to(CTX *c, korb_value *slots, korb_value v, struct KorbIORep *rep)
     fclose(ms);
     { const RESULT pe = korb_inspect_take_exc(c);        /* an element's #inspect raised: propagate it */
       if (UNLIKELY(pe.state != KORB_NORMAL)) { free(buf); return pe; } }
+    rep->nl_added = 1;                                   /* the printer always ends the line itself */
     const RESULT wr = korb_io_wr_checked(c, slots, rep, buf, sz);
     free(buf);
     return wr;
@@ -24577,6 +24582,7 @@ void korb_warn(CTX *c, korb_value *slots, const char *fmt, ...) {
 static RESULT
 korb_out_writev(CTX *c, korb_value *slots, const korb_value *const link, const char *data, size_t len, size_t nl)
 {
+    if (len == 0 && nl) { data = "\n"; len = 1; nl = 0; }   /* an empty line is write("\n"), not write("", "\n") */
     bool def; korb_value out = korb_out_target(c, "$stdout", 7, &def);
     if (nl == 0 || !AROH_IS_GC_OBJECT(out)) {
         CHECK(korb_out_emit(c, slots, out, 1, data, len));
@@ -24609,6 +24615,31 @@ korb_out_writev(CTX *c, korb_value *slots, const korb_value *const link, const c
     slots[2] = UNWRAP(korb_str_new(c, slots + 2, "\n", 1));
     const RESULT r = korb_send(c, slots + 3, mid_write, 0, 2);
     return r.state == KORB_NORMAL ? RESULT_OK(KORB_NIL) : r;
+}
+/* puts of one argument to a redirected $stdout: an Array is written element by element (rb_io_puts recurses), the rest as one writev */
+static RESULT
+korb_puts_redirected_one(CTX *c, korb_value *slots, const korb_value v, const korb_value *const link)
+{
+    if (KORB_ARRAY_P(v)) {
+        if (VAL2ARY(v)->head.flags & KORB_FL_JOIN_VISITING) return korb_out_writev(c, slots, link, "[...]", 5, 1);
+        slots[0] = v;                                    /* root across the writes */
+        VAL2ARY(slots[0])->head.flags |= KORB_FL_JOIN_VISITING;
+        RESULT r = RESULT_OK(KORB_NIL);
+        for (uint32_t i = 0; i < VAL2ARY(slots[0])->len; i++) {
+            r = korb_puts_redirected_one(c, slots + 1, korb_ary_ptr(VAL2ARY(slots[0]))[i], link);
+            if (UNLIKELY(r.state != KORB_NORMAL)) break;
+        }
+        VAL2ARY(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING;   /* re-deref: the writes may have moved it */
+        return r;
+    }
+    KorbIORep mem = KORB_IO_MEM_SINK;
+    const RESULT pr = korb_puts_one_to(c, slots, v, &mem);
+    if (UNLIKELY(pr.state != KORB_NORMAL)) { free(mem.wbuf); return pr; }
+    if (mem.wlen == 0) { free(mem.wbuf); return RESULT_OK(KORB_NIL); }   /* a #to_ary that answered [] writes nothing */
+    const size_t nl = mem.nl_added ? 1 : 0;              /* puts appended the newline: write(line, "\n") */
+    const RESULT er = korb_out_writev(c, slots, link, mem.wbuf, mem.wlen - nl, nl);
+    free(mem.wbuf);
+    return er;
 }
 static RESULT
 korb_bi_puts(CTX *c, korb_value *slots, korb_slice args)
@@ -24644,18 +24675,7 @@ korb_bi_puts(CTX *c, korb_value *slots, korb_slice args)
     }
     /* otherwise $stdout.write, one call per argument: a String without its "\n" as write(str, "\n") (rb_io_writev) */
     if (n == 0) return korb_out_writev(c, slots, args.p + KORB_FLINK_OFF, "\n", 1, 0);
-    for (uint32_t i = 0; i < n; i++) {
-        KorbIORep mem = KORB_IO_MEM_SINK;
-        const korb_value v = KORB_SLICE_GET(args, i);
-        const bool vstr = KORB_STRING_P(v);              /* read before #to_s, which may GC */
-        const uint32_t sl = vstr ? VAL2STR(v)->len : 0;
-        RESULT pr = korb_puts_one_to(c, slots, v, &mem);
-        if (UNLIKELY(pr.state != KORB_NORMAL)) { free(mem.wbuf); return pr; }
-        const size_t nl = vstr && mem.wlen == (size_t)sl + 1 ? 1 : 0;   /* puts appended the newline */
-        RESULT er = korb_out_writev(c, slots, args.p + KORB_FLINK_OFF, mem.wbuf, mem.wlen - nl, nl);
-        free(mem.wbuf);
-        CHECK(er);
-    }
+    for (uint32_t i = 0; i < n; i++) CHECK(korb_puts_redirected_one(c, slots, KORB_SLICE_GET(args, i), args.p + KORB_FLINK_OFF));
     return RESULT_OK(KORB_NIL);
 }
 
