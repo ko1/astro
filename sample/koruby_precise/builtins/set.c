@@ -289,7 +289,8 @@ static RESULT korb_m_set_delete_at(CTX *c, korb_value *slots, korb_ref self, kor
 static RESULT korb_m_set_each(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     (void)a;
     if (block == NULL) REQUIRE_BLOCK("Set#each");
-    if (SELF_SET->iter_lev != UINT8_MAX) SELF_SET->iter_lev++;
+    const bool up = SELF_SET->iter_lev != UINT8_MAX;   /* only what was raised is lowered */
+    if (up) SELF_SET->iter_lev++;
     RESULT r = RESULT_OK(KORB_NIL);
     for (uint32_t i = 0; ; ) {
         const KorbArray *ar = VAL2ARY(SELF_SET->elems);
@@ -300,7 +301,7 @@ static RESULT korb_m_set_each(CTX *c, korb_value *slots, korb_ref self, korb_sli
         ar = VAL2ARY(SELF_SET->elems);
         if (i < ar->len && korb_ary_ptr(ar)[i] == slots[0]) i++;   /* deleted by the block: the next member slid into i (CRuby's Hash skips no one) */
     }
-    if (SELF_SET->iter_lev != UINT8_MAX) SELF_SET->iter_lev--;   /* SELF_SET re-reads: the block may have moved it */
+    if (up) SELF_SET->iter_lev--;   /* SELF_SET re-reads: the block may have moved it */
     return r.state != KORB_NORMAL ? r : RESULT_OK(KORB_REF_GET(self));
 }
 /* __iterating? — inside #each (Set#replace refuses then, as CRuby) */
