@@ -53,6 +53,7 @@
 - 壊れた String への Regexp: `rindex` / `[]` / `slice!` / `partition` / `rpartition` / `start_with?` / `sub` / `gsub` に korb_re_check_subject を足し、US-ASCII の 0x80 以上も ArgumentError。Symbol#[] / start_with? は壊れた並びの Symbol を binary にして渡す（CRuby では壊れた Symbol は無い）。残り: `Regexp.union(broken)` が CRuby は RegexpError（5 行）。
 - 利用者の `#hash` が Float / String / nil を返すとき（rb_to_int）: Float は切り捨て、他は TypeError（Array#uniq・Hash のキー・Set）。
 - Date#ajd は整数なら Integer、素の Date の day_fraction は 0。内部の演算は `__ajd` / `__day_fraction`（protected、Rational のまま）。残り: `DateTime + Rational` が 0 時ちょうどのときの simple 扱い。
+- 結果（fix-23 が追記）: gate262 は FAIL（`cov_fn249_1130` 365 と `cov_hcmp138_1130` 3707 は lead が別と判断して master に merge、82be9c1ec）。素の「もう落ちない」419 行は fix-23 で基準線から消した。
 - 手のテスト: rubyharness `t/hand/fix22_misc_1201.rb`。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0（sp3 / sp2、警告 0）。触った領域の rubyspec は gate の rubyspec 段（NO REGRESSIONS）のみで、dev での単独の実行はしていない。
 
 ## 2026-12-01: fix-21 の 2 回目（gate258 は FAIL、`cov_fn289` の 15 行は環境で行がずれるテストの問題（`$LOAD_PATH` などで出力が gate では 1356 行・cov 担当の比較では 1362 行）と lead が判断して merge。自分の変更に関わる NEW は 0。NEW は cov_fn289_1201.rb の 15 行だけ。CODEQL=1 全 18 検査 ok（value-read 254 ≤ 257）・build 119 s 警告 0・STRESS 7 の 1/4 shard で NEW 0・rubyspec NO REGRESSIONS。gate257 は FAIL: 手で足した `Lazy#to_a(*args)` が cov の lazy_basic_1124z 191 / core_small_1016c 12 を退行させた（CRuby は to_a の引数を each に渡す。`[1,2].lazy.to_a(1)` の ArgumentError は Array#each のもの）→ 消して gate258）
