@@ -5126,6 +5126,14 @@ static RESULT korb_m_str_each_char(CTX *c, korb_value *slots, korb_ref self, kor
 }
 /* upto(other[, exclusive]) — yield self, self.succ, ... up to other (String
  * range semantics: stop when current > other or its length exceeds other's). */
+/* compare two ASCII digit strings as numbers (leading zeros ignored) */
+static int korb_dec_cmp(const char *a, uint32_t al, const char *b, uint32_t bl) {
+    while (al > 1 && *a == '0') { a++; al--; }
+    while (bl > 1 && *b == '0') { b++; bl--; }
+    if (al != bl) return al < bl ? -1 : 1;
+    const int r = memcmp(a, b, al);
+    return r < 0 ? -1 : r > 0 ? 1 : 0;
+}
 static RESULT korb_m_str_upto(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     const bool excl = KORB_SLICE_LEN(a) >= 2 && KORB_TRUTHY(KORB_SLICE_GET(a, 1));
@@ -5170,11 +5178,46 @@ static RESULT korb_m_str_upto(CTX *c, korb_value *slots, korb_ref self, korb_sli
      * width of the receiver ("8".upto("11") = 8 9 10 11, not succ semantics). */
     {
         const KorbString *const bs = VAL2STR(slots[0]), *const es = VAL2STR(slots[1]);
-        bool digits = bs->len > 0 && es->len > 0 && bs->len < 19 && es->len < 19;
+        bool digits = bs->len > 0 && es->len > 0;
         for (uint32_t i = 0; digits && i < bs->len; i++)
             digits = korb_str_ptr(bs)[i] >= '0' && korb_str_ptr(bs)[i] <= '9';
         for (uint32_t i = 0; digits && i < es->len; i++)
             digits = korb_str_ptr(es)[i] >= '0' && korb_str_ptr(es)[i] <= '9';
+        if (digits && (bs->len >= 19 || es->len >= 19)) {   /* beyond long long: the same loop on decimal strings (CRuby: Bignum, "%.*d") */
+            slots[0] = UNWRAP(korb_str_dup_pub(c, slots + 3, &slots[0]));
+            for (;;) {
+                const int dc = korb_dec_cmp(korb_str_ptr(VAL2STR(slots[0])), VAL2STR(slots[0])->len, korb_str_ptr(VAL2STR(slots[1])), VAL2STR(slots[1])->len);
+                if (dc > 0 || (excl && dc == 0)) break;
+                const uint32_t curlen = VAL2STR(slots[0])->len;
+                KorbString *o = korb_str_alloc(c, slots + 3, curlen);   /* the yielded copy */
+                memcpy(korb_str_ptr_w(o), korb_str_ptr(VAL2STR(slots[0])), curlen);
+                slots[3] = (korb_value)o;
+                KORB_STR_ENC_SET(slots[3], KORB_ENC_USASCII);
+                bool nines = true;
+                for (uint32_t i = 0; nines && i < curlen; i++) nines = korb_str_ptr(VAL2STR(slots[0]))[i] == '9';
+                const uint32_t nlen = nines ? curlen + 1 : curlen;
+                KorbString *n = korb_str_alloc(c, slots + 4, nlen);   /* the successor, before the yield */
+                char *const nd = korb_str_ptr_w(n);
+                const char *const od = korb_str_ptr(VAL2STR(slots[0]));
+                if (nines) {
+                    nd[0] = '1';
+                    memset(nd + 1, '0', curlen);
+                } else {
+                    memcpy(nd, od, curlen);
+                    uint32_t i = curlen;
+                    while (nd[i - 1] == '9') nd[--i] = '0';
+                    nd[i - 1]++;
+                }
+                slots[0] = (korb_value)n;
+                if (block) {
+                    RESULT r = korb_block_yield(c, slots + 4, block, def_env, &slots[3], 1, cself);
+                    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+                } else {
+                    CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[2]), slots[3]));
+                }
+            }
+            goto done;
+        }
         if (digits) {
             const int width = (int)bs->len;
             long long bi = 0, ei = 0;
