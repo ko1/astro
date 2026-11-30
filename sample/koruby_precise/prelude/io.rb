@@ -529,8 +529,15 @@ class IO
   def timeout = @__io_timeout
   def timeout=(v)
     unless v.nil?
-      raise TypeError, "can't convert #{v == true || v == false ? v.inspect : v.class} into time interval" unless v.is_a?(Numeric)
-      raise ArgumentError, "time interval must not be negative" if v < 0
+      raise TypeError, "can't convert #{v == true || v == false ? v.inspect : v.class} into time interval" unless v.is_a?(Numeric) && !v.is_a?(Complex)
+      if v.is_a?(Float)   # rb_time_interval: negative first, then the Time range
+        raise ArgumentError, "time interval must not be negative" if v < 0
+        raise RangeError, "#{format('%f', v)} out of Time range" if v.nan? || v.infinite? || v >= 9223372036854775808.0
+      else                # the whole seconds must fit a long (NUM2TIMET), before the sign
+        i = v.is_a?(Rational) ? v.floor : v
+        raise RangeError, "bignum too big to convert into 'long'" if i.is_a?(Integer) && (i >= 9223372036854775808 || i < -9223372036854775808)
+        raise ArgumentError, "time interval must not be negative" if v < 0
+      end
     end
     __io_timeout_set(v)   # what a blocking wait on this stream gives up after
     @__io_timeout = v
