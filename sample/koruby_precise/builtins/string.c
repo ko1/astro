@@ -2440,7 +2440,10 @@ static RESULT korb_str_delfix(CTX *c, korb_value *slots, korb_ref self, korb_sli
     }
     if (UNLIKELY(KORB_STR_ENC(pv) != KORB_STR_ENC(KORB_REF_GET(self)))) {   /* rb_enc_check (cold: encodings differ) */
         uint32_t ne;
-        if (!korb_str_enc_combine(c->vm, KORB_REF_GET(self), pv, &ne)) return korb_raise_enc_compat(c, slots, KORB_STR_ENC(KORB_REF_GET(self)), KORB_STR_ENC(pv));
+        /* CRuby skips the check for a broken affix (the suffix: always; the prefix: when both are ASCII-compatible) */
+        const bool skip = !korb_str_enc_valid(c->vm, VAL2STR(pv), KORB_STR_ENC(pv)) &&
+            (mode == 1 || (korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(pv)) && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_REF_GET(self)))));
+        if (!skip && !korb_str_enc_combine(c->vm, KORB_REF_GET(self), pv, &ne)) return korb_raise_enc_compat(c, slots, KORB_STR_ENC(KORB_REF_GET(self)), KORB_STR_ENC(pv));
     }
     const KorbString *s = VAL2STR(KORB_REF_GET(self)), *p = VAL2STR(pv);
     uint32_t bs = 0, be = s->len; bool match = false;
@@ -2448,9 +2451,14 @@ static RESULT korb_str_delfix(CTX *c, korb_value *slots, korb_ref self, korb_sli
      * character boundary, so a partial multi-byte sequence never matches */
     if (p->len > 0 && p->len <= s->len) {
         const uint32_t cut = (mode == 0) ? p->len : s->len - p->len;
-        if (korb_str_char_head_p(c->vm, KORB_REF_GET(self), cut)) {
-            if (mode == 0 && memcmp(korb_str_ptr(s), korb_str_ptr(p), p->len) == 0) { bs = cut; match = true; }
-            else if (mode == 1 && memcmp(korb_str_ptr(s) + cut, korb_str_ptr(p), p->len) == 0) { be = cut; match = true; }
+        const bool same = (mode == 0) ? memcmp(korb_str_ptr(s), korb_str_ptr(p), p->len) == 0
+                                      : memcmp(korb_str_ptr(s) + cut, korb_str_ptr(p), p->len) == 0;
+        /* CRuby: a broken suffix never matches; a broken prefix only in a broken String; both then stop on a character boundary */
+        const bool pbroken = same && !korb_str_enc_valid(c->vm, p, KORB_STR_ENC(pv));
+        const bool ok = same && (!pbroken || (mode == 0 && !korb_str_enc_valid(c->vm, s, KORB_STR_ENC(KORB_REF_GET(self)))));
+        if (ok && korb_str_char_head_p(c->vm, KORB_REF_GET(self), cut)) {
+            if (mode == 0) bs = cut; else be = cut;
+            match = true;
         }
     }
     if (!in_place) return korb_str_slice_new(c, slots, self, bs, be - bs);
