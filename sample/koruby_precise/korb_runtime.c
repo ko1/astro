@@ -25234,6 +25234,8 @@ korb_bi_p(CTX *c, korb_value *slots, korb_slice args)
     char *buf = NULL; size_t sz = 0; FILE *ms = open_memstream(&buf, &sz);
     if (!ms) return RESULT_OK(KORB_NIL);
     FILE *const out = ms;
+    size_t *const ends = malloc(n * sizeof *ends);        /* where each argument's line ends, to write them one by one to a redirected $stdout */
+    if (!ends) abort();
     for (uint32_t i = 0; i < n; i++) {
         const korb_value v = KORB_SLICE_GET(args, i);
         /* user-class instance → honour a (possibly user-defined) #inspect via
@@ -25242,12 +25244,12 @@ korb_bi_p(CTX *c, korb_value *slots, korb_slice args)
         if ((KORB_OBJECT_P(v) && !KORB_OBJ_MAIN_P(v)) || (!KORB_OBJECT_P(v) && korb_inspect_ruby_p(c, v))) {
             slots[0] = v;
             RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7), 0, 0, NULL, NULL, NULL);
-            if (UNLIKELY(r.state != KORB_NORMAL)) { fclose(ms); free(buf); return r; }
+            if (UNLIKELY(r.state != KORB_NORMAL)) { fclose(ms); free(buf); free(ends); return r; }
             if (LIKELY(KORB_STRING_P(r.value))) korb_fwrite_inspected(c, out, r.value);   /* rb_inspect escapes what $stdout cannot show */
             else {                                   /* non-String #inspect → #to_s, as rb_inspect does */
                 slots[1] = r.value;
                 RESULT r2 = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);
-                if (UNLIKELY(r2.state != KORB_NORMAL)) { fclose(ms); free(buf); return r2; }
+                if (UNLIKELY(r2.state != KORB_NORMAL)) { fclose(ms); free(buf); free(ends); return r2; }
                 if (KORB_STRING_P(r2.value)) korb_fwrite_inspected(c, out, r2.value);
                 else korb_fprint_inspect(c, out, slots[1]);
             }
@@ -25255,19 +25257,28 @@ korb_bi_p(CTX *c, korb_value *slots, korb_slice args)
             korb_fprint_inspect_s(c, slots, out, v);   /* containers dispatch element #inspect */
         }
         fputc('\n', out);
+        fflush(out);
+        ends[i] = (size_t)ftell(out);
     }
     fclose(ms);
     /* $stdout is read HERE, not before the loop: the #inspect dispatches above
      * run Ruby, and a moving GC relocates the IO object under a C local. */
-    bool def; const korb_value outobj = korb_out_target(c, "$stdout", 7, &def);
+    bool def; (void)korb_out_target(c, "$stdout", 7, &def);
     if (def) {
         KorbIORep *const rep1 = korb_io_std_rep(c->vm, 1);
         const RESULT wr = korb_io_wr_checked(c, slots, rep1, buf, sz);
-        if (UNLIKELY(wr.state != KORB_NORMAL)) { free(buf); return wr; }
+        if (UNLIKELY(wr.state != KORB_NORMAL)) { free(buf); free(ends); return wr; }
         (void)korb_io_flush_rep(rep1);                   /* rb_p flushes (a forked child's `p; exit!` still shows) */
     }
-    else { RESULT er = korb_out_emit(c, slots, outobj, 1, buf, sz); if (UNLIKELY(er.state != KORB_NORMAL)) { free(buf); return er; } }
-    free(buf);
+    else {                                               /* rb_p: one write(inspect, "\n") per argument */
+        size_t from = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            const RESULT er = korb_out_writev(c, slots, args.p + KORB_FLINK_OFF, buf + from, ends[i] - from - 1, 1);
+            if (UNLIKELY(er.state != KORB_NORMAL)) { free(buf); free(ends); return er; }
+            from = ends[i];
+        }
+    }
+    free(buf); free(ends);
     { const RESULT pe = korb_inspect_take_exc(c);   /* an argument's #inspect raised: propagate it */
       if (UNLIKELY(pe.state != KORB_NORMAL)) return pe; }
     if (!def) {                                          /* CRuby's rb_p flushes; a File sink would otherwise hold the bytes */

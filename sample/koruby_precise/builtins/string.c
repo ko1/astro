@@ -633,19 +633,21 @@ static RESULT korb_str_case_opts(CTX *c, korb_value *slots, korb_slice a, int op
     const uint32_t s_ascii = korb_intern_lit(vm, "ascii", 5), s_turkic = korb_intern_lit(vm, "turkic", 6),
                    s_lith = korb_intern_lit(vm, "lithuanian", 10), s_fold = korb_intern_lit(vm, "fold", 4);
     uint32_t id[2] = {0, 0};
-    for (uint32_t i = 0; i < n && i < 2; i++) {
+    if (UNLIKELY(n > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "too many options");
+    for (uint32_t i = 0; i < n; i++) {
         const korb_value v = KORB_SLICE_GET(a, i);
-        if (UNLIKELY(!SYMBOL_P(v))) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid option");
-        id[i] = SYM2ID(v);
+        if (UNLIKELY(!SYMBOL_P(v)) && i == 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid option");
+        id[i] = SYMBOL_P(v) ? SYM2ID(v) : 0;           /* a non-Symbol second option is "invalid second option" below */
     }
-    if (n == 1) {
-        const bool ok = id[0] == s_ascii || id[0] == s_turkic || id[0] == s_lith || (id[0] == s_fold && op == 1);
-        if (UNLIKELY(!ok)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid option");
-    } else if (n == 2) {
-        const bool ok = (id[0] == s_turkic && id[1] == s_lith) || (id[0] == s_lith && id[1] == s_turkic);
-        if (UNLIKELY(!ok)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid option");
-    } else {
+    if (id[0] == s_turkic || id[0] == s_lith) {        /* the order rb_check_case_options reads them in */
+        if (n == 2 && id[1] != (id[0] == s_turkic ? s_lith : s_turkic))
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid second option");
+    } else if (UNLIKELY(n == 2)) {
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "too many options");
+    } else if (id[0] == s_fold) {
+        if (UNLIKELY(op != 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "option :fold only allowed for downcasing");
+    } else if (UNLIKELY(id[0] != s_ascii)) {
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid option");
     }
     /* 1 = :ascii (restrict to a-z/A-Z), 2 = :fold (case folding), 3 = :turkic
      * (dotless i), 0 = the default full mapping.  :lithuanian falls back to the
@@ -903,7 +905,8 @@ static bool korb_sb_enc_cases_p(const struct korb_vm *vm, const uint32_t enc) {
 }
 static RESULT korb_str_transform(CTX *c, korb_value *slots, korb_ref self, int op, int mode) {
     CHECK(korb_str_dummy_check(c, slots, KORB_REF_GET(self)));   /* rb_str_check_dummy_enc */
-    if (op >= 0 && op <= 3 && UNLIKELY(korb_str_case_invalid(c, KORB_REF_GET(self))))
+    if (op >= 0 && op <= 3 && UNLIKELY(korb_str_case_invalid(c, KORB_REF_GET(self))) &&
+        !(mode == 1 && op != 3 && KORB_STR_ENC(KORB_REF_GET(self)) == KORB_ENC_UTF8))   /* UTF-8 :ascii up/down/capitalize map bytes, broken or not (swapcase still refuses, as CRuby) */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "input string invalid");
     /* ASCII-8BIT / US-ASCII hold no multi-byte characters and no accented
      * repertoire: CRuby maps only the ASCII range and leaves high bytes alone. */
@@ -1676,7 +1679,8 @@ static RESULT korb_m_str_clear(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_str_transform_bang(CTX *c, korb_value *slots, korb_ref self, int op, int mode) {
     CHECK(korb_str_dummy_check(c, slots, KORB_REF_GET(self)));   /* rb_str_check_dummy_enc */
     KORB_STR_MODIFY(c, slots, self);     /* bang mutators check frozen upfront */
-    if (op >= 0 && op <= 3 && UNLIKELY(korb_str_case_invalid(c, KORB_REF_GET(self))))
+    if (op >= 0 && op <= 3 && UNLIKELY(korb_str_case_invalid(c, KORB_REF_GET(self))) &&
+        !(mode == 1 && op != 3 && KORB_STR_ENC(KORB_REF_GET(self)) == KORB_ENC_UTF8))   /* UTF-8 :ascii up/down/capitalize map bytes, broken or not (swapcase still refuses, as CRuby) */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "input string invalid");
     /* ASCII-8BIT / US-ASCII hold no multi-byte characters and no accented
      * repertoire: CRuby maps only the ASCII range and leaves high bytes alone. */

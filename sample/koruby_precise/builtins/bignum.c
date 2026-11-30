@@ -81,7 +81,17 @@ double korb_big_to_d(korb_value v) {
     const double lo = korb_mp_get_d(z);                       /* |lo| <= |z| (toward zero) */
     if (isinf(lo)) return lo;                             /* magnitude overflows double */
     const double hi = nextafter(lo, lo < 0 ? -HUGE_VAL : HUGE_VAL);
-    if (isinf(hi)) return lo;                             /* lo already the max finite */
+    if (isinf(hi)) {                                      /* lo is the max finite: from half an ulp above (tie → even) it is Inf */
+        korb_mp_t zh2, dl2, dh2;
+        korb_mp_init(zh2); korb_mp_init(dl2); korb_mp_init(dh2);
+        korb_mp_set_ui(zh2, 1); korb_mp_mul_2exp(zh2, zh2, DBL_MAX_EXP);
+        korb_mp_set_d(dl2, fabs(lo)); korb_mp_abs(dh2, z);
+        korb_mp_sub(dl2, dh2, dl2);                       /* |z| - |lo| */
+        korb_mp_sub(dh2, zh2, dh2);                       /* 2^1024 - |z| */
+        const bool over = korb_mp_cmp(dh2, dl2) <= 0;
+        korb_mp_clear(zh2); korb_mp_clear(dl2); korb_mp_clear(dh2);
+        return over ? (lo < 0 ? -HUGE_VAL : HUGE_VAL) : lo;
+    }
     korb_mp_t zl, zh, dl, dh;
     korb_mp_init(zl); korb_mp_init(zh); korb_mp_init(dl); korb_mp_init(dh);
     korb_mp_set_d(zl, lo); korb_mp_set_d(zh, hi);

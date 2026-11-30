@@ -703,6 +703,7 @@ static bool kfnm_core(const struct kfnm_enc *x, const char *p, const char *pe, c
     const bool noesc = flags & KFNM_NOESCAPE, fold = flags & KFNM_CASEFOLD;
     while (p < pe) {
         char pc = *p;
+        if (pc == '\\' && !noesc && p + 1 == pe) break;   /* a lone trailing backslash is dropped (CRuby) */
         if (pc == '*') {
             while (p < pe && *p == '*') p++;           /* collapse runs of '*' */
             if (p == pe) return true;
@@ -954,9 +955,22 @@ static RESULT korb_m_file_writable_p(CTX *c, korb_value *slots, korb_ref self, k
 static RESULT korb_m_file_executable_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)self; return korb_m_file_access(c, slots, a, X_OK); }
 /* File.chown / File.lchown(owner, group, *paths) — nil/-1 for "leave unchanged". */
 static RESULT korb_file_chown_impl(CTX *c, korb_value *slots, korb_slice a, const bool follow) {
-    const korb_value ov = KORB_SLICE_GET(a, 0), gv = KORB_SLICE_GET(a, 1);
-    const uid_t uid = FIXNUM_P(ov) ? (uid_t)FIX2LONG(ov) : (uid_t)-1;
-    const gid_t gid = FIXNUM_P(gv) ? (gid_t)FIX2LONG(gv) : (gid_t)-1;
+    long idv[2];
+    for (int k = 0; k < 2; k++) {                        /* nil → -1 (unchanged); else NUM2UIDT: #to_int, RangeError past a long */
+        if (KORB_SLICE_GET(a, k) == KORB_NIL) { idv[k] = -1; continue; }
+        if (KORB_FLOAT_P(KORB_SLICE_GET(a, k))) {           /* NUM2LONG truncates a Float */
+            const double d = korb_float_val(KORB_SLICE_GET(a, k));
+            if (UNLIKELY(!(fabs(d) < 9.2e18))) return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", isnan(d) ? "NaN" : d < 0 ? "-Inf" : "Inf");
+            idv[k] = (long)d; continue;
+        }
+        slots[0] = KORB_SLICE_GET(a, k);
+        CHECK(korb_coerce_to_int_pub(c, slots + 1, &slots[0]));
+        if (UNLIKELY(KORB_BIGNUM_P(slots[0]))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
+        if (UNLIKELY(!FIXNUM_P(slots[0]))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, KORB_SLICE_GET(a, k)));
+        idv[k] = FIX2LONG(slots[0]);
+    }
+    const uid_t uid = (uid_t)idv[0];
+    const gid_t gid = (gid_t)idv[1];
     uint32_t n = 0;
     for (uint32_t i = 2; i < KORB_SLICE_LEN(a); i++) {
         korb_value pv;
@@ -986,8 +1000,10 @@ static RESULT korb_m_file_utime(CTX *c, korb_value *slots, korb_ref self, korb_s
             ts[i].tv_sec = (time_t)FIX2LONG(korb_ary_ptr(VAL2ARY(tv))[0]);   /* a Time's exact [sec, nsec] (prelude __utime_t) */
             ts[i].tv_nsec = (long)FIX2LONG(korb_ary_ptr(VAL2ARY(tv))[1]);
         }
+        else if (KORB_BIGNUM_P(tv)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+        else if (korb_num_to_d(tv, &d) && !isfinite(d)) return korb_raise(c, slots, KORB_E_RANGE, 0, "%s out of Time range", isnan(d) ? "NaN" : d < 0 ? "-Inf" : "Inf");
         else if (korb_num_to_d(tv, &d)) { ts[i].tv_sec = (time_t)d; ts[i].tv_nsec = (long)((d - (double)(time_t)d) * 1e9); }
-        else return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into time");
+        else return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into time", korb_coerce_name(c, tv));
     }
     const bool follow = KORB_TRUTHY(KORB_SLICE_GET(a, 2));
     uint32_t n = 0;

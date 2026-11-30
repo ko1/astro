@@ -1662,6 +1662,20 @@ static RESULT korb_m_class_allocate(CTX *c, korb_value *slots, korb_ref self, ko
             KORB_IS_BC(KORB_C_PROC) ||                    /* Proc is built from a block, not allocate'd */
             KORB_IS_BC(KORB_C_THREAD) || KORB_IS_BC(KORB_C_FIBER))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "allocator undefined for %s", korb_sym_name(c->vm, cn));
+        {   /* a subclass of an immediate-valued class, or Method / UnboundMethod, has no allocator either */
+            static const enum korb_class imm[] = { KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE, KORB_C_INTEGER, KORB_C_FLOAT, KORB_C_SYMBOL };
+            bool noalloc = false;
+            for (size_t i = 0; i < sizeof imm / sizeof imm[0] && !noalloc; i++) noalloc = korb_class_le(cv, korb_builtin_class_obj(c->vm, imm[i]));
+            for (int i = 0; i < 2 && !noalloc; i++) {
+                const korb_value mc = i ? korb_const_get(c->vm, korb_intern_lit(c->vm, "UnboundMethod", 13)) : korb_const_get(c->vm, korb_intern_lit(c->vm, "Method", 6));
+                noalloc = KORB_CLASS_P(mc) && korb_class_le(cv, mc);
+            }
+            if (noalloc) {
+                char cnm[192];
+                if (cn) korb_class_qname_into(c, cv, cnm, sizeof cnm); else korb_desc_inspect(c, cv, cnm, sizeof cnm);
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "allocator undefined for %s", cnm);
+            }
+        }
         if (KORB_IS_BC(KORB_C_MATCHDATA))   /* MatchData has no allocator (built only by a match) → NoMethodError */
             return korb_raise(c, slots, KORB_E_NOMETHOD, 0, "undefined method 'allocate' for class %s", korb_sym_name(c->vm, cn));
         {   /* Struct / Data themselves (and bare subclasses) have no members to lay out */
@@ -1700,6 +1714,8 @@ static RESULT korb_m_class_allocate(CTX *c, korb_value *slots, korb_ref self, ko
     if (KORB_CLASS_P(KORB_REF_GET(self)) &&
         korb_class_le(KORB_REF_GET(self), korb_const_get(c->vm, korb_intern_lit(c->vm, "Module", 6))) &&
         !korb_class_le(KORB_REF_GET(self), korb_const_get(c->vm, korb_intern_lit(c->vm, "Class", 5)))) {
+        if (UNLIKELY(KORB_REF_GET(self) == korb_const_get(c->vm, korb_intern_lit(c->vm, "Module", 6))))   /* Module.allocate is undefined (CRuby) */
+            return korb_raise(c, slots, KORB_E_NOMETHOD, 0, "undefined method 'allocate' for class Module");
         slots[0] = KORB_REF_GET(self);                          /* root the class across the alloc */
         RESULT mr = korb_class_new(c, slots + 1, 0, KORB_NIL);
         if (UNLIKELY(mr.state != KORB_NORMAL)) return mr;
@@ -2802,7 +2818,10 @@ static RESULT korb_m_class_remove_method(CTX *c, korb_value *slots, korb_ref sel
         KorbClass *const k = VAL2CLASS(KORB_REF_GET(self));   /* re-read: the coercion / the warning may have GC-moved the class */
         bool found = false;
         for (uint32_t i = 0; i < k->method_cnt; i++)
-            if (k->methods[i]->mid == mid) { k->methods[i]->mid = UINT32_MAX; found = true; korb_mtab_reindex(k); break; }
+            if (k->methods[i]->mid == mid) {
+                if (k->methods[i]->kind == KORB_METHOD_UNDEF) break;   /* an undef tombstone is "not defined" (CRuby) */
+                k->methods[i]->mid = UINT32_MAX; found = true; korb_mtab_reindex(k); break;
+            }
         if (!found) {
             char cnm[256]; korb_class_desc_into(c, KORB_REF_GET(self), cnm, sizeof cnm);
             return korb_raise(c, slots, KORB_E_NAME, 0, "method '%s' not defined in %s", korb_sym_name(c->vm, mid), cnm);
@@ -3310,6 +3329,7 @@ static RESULT korb_m_class_remove_const(CTX *c, korb_value *slots, korb_ref self
                 korb_const_deprecated_warn(c, slots + 1, vm->const_owners[i], id, 0, a.p + KORB_FLINK_OFF);
                 korb_const_deprecated_drop(vm, vm->const_owners[i], id);
             }
+            if (UNLIKELY(vm->privconst_cnt != 0)) korb_const_set_private(c, KORB_REF_GET(self), id, false);   /* a name set again is public */
             vm->const_names[i] = 0;            /* tombstone (interned ids are >0) */
             korb_const_free_push(vm, i); vm->const_owners[i] = KORB_NIL;   /* reused by the next new constant */
             korb_const_index_sync(vm);         /* the (name, owner) index must drop the row */

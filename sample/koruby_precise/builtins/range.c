@@ -505,8 +505,10 @@ static RESULT korb_m_range_min(CTX *c, korb_value *slots, korb_ref self, korb_sl
     }
     if (korb_range_int_bounds(r, &lo, &hi)) return RESULT_OK(hi > lo ? LONG2FIX(lo) : KORB_NIL);
     if (r->rend != KORB_NIL) {                            /* non-int: begin, unless begin > end → empty → nil */
-        const int cmp = korb_cmp_values(r->rbegin, r->rend);
-        if (cmp == 1 || (r->exclude_end && cmp == 0)) return RESULT_OK(KORB_NIL);
+        int cmp; const RESULT cr = korb_range_cmp(c, slots, r->rbegin, r->rend, &cmp);   /* r_less: a nil <=> counts as greater */
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        r = SELF_RANGE;
+        if (cmp == 1 || cmp == 2 || (r->exclude_end && cmp == 0)) return RESULT_OK(KORB_NIL);
     }
     return RESULT_OK(r->rbegin);
 }
@@ -592,6 +594,7 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
             (KORB_SLICE_LEN(a) == 0 || KORB_SLICE_GET(a, 0) == KORB_NIL)) {
             int cmp; RESULT cr = korb_range_cmp(c, slots, r->rbegin, r->rend, &cmp);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+            r = SELF_RANGE;   /* #<=> ran Ruby: the range may have moved */
             if (cmp != 2) return RESULT_OK(cmp <= 0 ? r->rend : KORB_NIL);
         }
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));   /* non-integer (String …) → via to_a */
@@ -1419,6 +1422,12 @@ static int korb_bsearch_dir(korb_value v, bool *cand, bool *valid) {
     *cand = false; *valid = true;
     if (FIXNUM_P(v)) { korb_sword_t n = FIX2LONG(v); return n == 0 ? 0 : (n < 0 ? -1 : 1); }
     if (KORB_FLOAT_P(v)) { double d = korb_float_val(v); return isnan(d) ? 2 : d == 0 ? 0 : (d < 0 ? -1 : 1); }   /* 2: NaN (the caller raises) */
+    if (KORB_BIGNUM_P(v)) { const int sg = korb_mp_sgn(VAL2BIG(v)->z); return sg < 0 ? -1 : 1; }   /* a Bignum is never 0 */
+    if (KORB_RATIONAL_P(v)) {                          /* by the numerator's sign (a tiny Rational is not 0) */
+        const korb_value num = VAL2RAT(v)->num;
+        const int sg = FIXNUM_P(num) ? (FIX2LONG(num) > 0) - (FIX2LONG(num) < 0) : korb_mp_sgn(VAL2BIG(num)->z);
+        return sg;
+    }
     if (v == KORB_TRUE) { *cand = true; return -1; }   /* find-minimum: true → record + go left */
     if (v == KORB_FALSE || v == KORB_NIL) return 1;    /* go right */
     *valid = false; return 1;                          /* Object/String/etc. → invalid (caller raises) */

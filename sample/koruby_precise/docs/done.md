@@ -46,6 +46,17 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
+## 2026-11-30: fix-17（gate247: 自分の変更に関わる NEW 0。NEW は cov_fn251_1130 の 393〜397（新しい cov のテスト。出力に Dir.mktmpdir の乱数の名前が残る）と STRESS 17 の cov_fn161_1130 の 16・17（同じく一時ディレクトリの名前）だけで、lead の判断待ち（master に未 merge）。gate246 は FAIL: codeql の value-read 258 > 257（remove_const で selfv を使った）→ KORB_REF_GET(self) にして gate247。build 120 s・codeql 全 18 検査 ok・rubyspec NO REGRESSIONS・後半なし。手の確認は素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0）
+
+- 逆順の範囲の `Range#min`: `<=>` を呼んで（CRuby の r_less、nil は大きい扱い）nil を返す（範囲の取り直しも）。gc 担当の `Range#max` の取り直しの patch（gc_range_max_1130.patch）も同じ gate に入れた。
+- `(2**1024 - 2**970).to_f` など最大値から半 ulp 以上上の Bignum は Infinity（korb_big_to_d）。
+- `private_constant` した定数を `remove_const` → `const_set` し直すと public。
+- `Class.new(Integer).allocate`（Float / Symbol / nil / true / false / Method / UnboundMethod の子クラスも）は TypeError、`Module.allocate` は NoMethodError。undef 済みのメソッドへの `remove_method` は NameError。
+- `:ascii` の大小変換は UTF-8 の不正なバイトを許す（swapcase は CRuby も拒否）。大小変換の option の message（`:fold` は downcase のみ・`invalid second option`・`too many options` の順）。
+- `Range#bsearch` のブロックが Bignum / Rational を返す。`File.fnmatch` の末尾の単独の `\`。`File.chown` / `lchown` の引数（to_int・Float・Bignum の RangeError）、`File.utime` / `lutime` の String / Bignum / NaN。
+- `$stdout` が write だけを持つ object のときの `putc`（Kernel#putc は private の putc も呼ぶ）、`p` は引数ごとに `write(inspect, "\n")`。
+- 手のテスト: rubyharness `t/hand/fix17_*_1130.rb` 8 本。見送り: `puts [配列]` を要素ごとの write にする件、`Time.allocate` の未初期化、`File.fnmatch("{a,b}{", "a{", FNM_EXTGLOB)`（CRuby は false）、Class.new(String, 1) の引数の数（`.new` の特例）。
+
 ## 2026-11-30: fix-16（gate243 PASS: CODEQL=1 全 18 検査 ok（value-read 257 ≤ 257）・build 122 s・test NEW 0（もう落ちない 371 行）・STRESS 7 の 1/4 shard で NEW 0・rubyspec NO REGRESSIONS・後半なし。gate242 は FAIL: Complex(String) の ArgumentError の message を inspect 形にしていなかった（cov_fn147 の 2725 行が NEW）→ 直して gate243。手の確認は素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0。Range の NaN と Time.now は gate244 PASS: CODEQL=1 全 18 検査 ok・build 120 s・test NEW 0（もう落ちない 30 行）・STRESS 64 + MAJOR_EVERY=1 + NODE_GC の 1/4 shard で NEW 0・rubyspec NO REGRESSIONS・後半なし）
 - Integer(s, base): 不正な基数（1・37 など）は exception: false でも ArgumentError、負の基数（-2..-36、-1 は 10。接頭辞が優先）、Float の基数（NUM2INT）。
 - Complex(String): 成分の中の空白・16 進・0d / 0b / 0o・`@` で終わる文字列を ArgumentError に、128 byte 以上の文字列も strict に読む。`"1e+"`.to_c は (1.0+0i)。（t/hand/fix16_numstr_1130.rb。cov_numstr232 238 → 40 行）

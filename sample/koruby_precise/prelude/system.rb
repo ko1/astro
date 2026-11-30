@@ -2484,7 +2484,7 @@ class File
     def lutime(atime, mtime, *paths)
       __utime(__utime_t(atime), __utime_t(mtime), false, *paths)
     end
-    private def __utime_t(t) = t.is_a?(Time) ? [t.to_i, t.nsec] : t&.to_f
+    private def __utime_t(t) = t.is_a?(Time) ? [t.to_i, t.nsec] : (t.is_a?(Rational) ? t.to_f : t)   # others reach the C check (a String is a TypeError, a Bignum a RangeError)
   end
 
   # Instance-side chown/chmod go through the path (koruby IOs keep their path).

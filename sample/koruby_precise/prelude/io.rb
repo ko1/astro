@@ -577,24 +577,7 @@ class IO
   # putc writes a character: a String's first character, or an Integer chr.
   # String なら先頭 1 文字、それ以外は #to_int したバイト値を書く。
   # 空文字列は何も書かない。戻り値は常に引数そのもの。
-  def putc(obj)
-    if obj.is_a?(String)
-      c = obj[0]
-      write(c) if c
-    elsif obj.nil?
-      raise TypeError, "no implicit conversion of nil into Integer"
-    elsif obj.is_a?(Numeric) || obj.respond_to?(:to_int)
-      if obj.is_a?(Float) && (!obj.finite? || obj >= 2**63 || obj < -(2**63))   # NUM2LONG
-        raise RangeError, "float #{format('%-.10g', obj)} out of range of integer"
-      end
-      n = obj.to_int
-      raise RangeError, "bignum too big to convert into 'long'" if n.is_a?(Integer) && (n >= 2**63 || n < -(2**63))
-      write((n & 0xff).chr)
-    else
-      raise TypeError, "no implicit conversion of #{obj.equal?(true) || obj.equal?(false) ? obj.inspect : obj.class} into Integer"
-    end
-    obj
-  end
+  def putc(obj) = __putc_write(obj)
 
   def to_io = self
 
@@ -722,7 +705,28 @@ module Kernel
   # Kernel#putc — $stdout.putc の private ショートカット (CRuby と同じく
   # Kernel の private instance method)。
   private def putc(obj)
-    $stdout.putc(obj)
+    out = $stdout
+    out.equal?(self) ? __putc_write(obj) : out.__send__(:putc, obj)   # rb_f_putc: forward() calls even a private #putc
+  end
+
+  # rb_io_putc: writes through #write, so a write-only $stdout works
+  private def __putc_write(obj)
+    if obj.is_a?(String)
+      c = obj[0]
+      write(c) if c
+    elsif obj.nil?
+      raise TypeError, "no implicit conversion of nil into Integer"
+    elsif obj.is_a?(Numeric) || obj.respond_to?(:to_int)
+      if obj.is_a?(Float) && (!obj.finite? || obj >= 2**63 || obj < -(2**63))   # NUM2LONG
+        raise RangeError, "float #{format('%-.10g', obj)} out of range of integer"
+      end
+      n = obj.to_int
+      raise RangeError, "bignum too big to convert into 'long'" if n.is_a?(Integer) && (n >= 2**63 || n < -(2**63))
+      write((n & 0xff).chr)
+    else
+      raise TypeError, "no implicit conversion of #{obj.equal?(true) || obj.equal?(false) ? obj.inspect : obj.class} into Integer"
+    end
+    obj
   end
 
   # -n/-p's $_-editing helpers (CRuby ruby.c), defined by main.c's wrapper.  Here, not in that
