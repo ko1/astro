@@ -8,22 +8,27 @@ extern char **environ;
 /* arg → a NUL-terminated env name, coercing with #to_str.  The (possibly
  * coerced) String is parked in slots[park] so the borrowed pointer stays valid
  * across the rest of the caller. */
-ARO_BORROW static const char *korb_env_name_at(CTX *c, korb_value *slots, uint32_t park, korb_value v, RESULT *err) {
+static bool korb_env_coerce_at(CTX *c, korb_value *slots, const uint32_t park, korb_value v, RESULT *err) {
     if (UNLIKELY(!KORB_STRING_P(v))) {
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
         if (AROH_IS_GC_OBJECT(v) && korb_responds_to(c, v, to_str)) {
             slots[park] = v;
             const RESULT r = korb_send(c, slots + park + 1, to_str, 0, 0);
-            if (UNLIKELY(r.state != KORB_NORMAL)) { *err = r; return NULL; }
-            if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) { *err = korb_raise_conv_mismatch(c, slots + park + 1, slots[park], r.value, "String", "to_str"); return NULL; }
+            if (UNLIKELY(r.state != KORB_NORMAL)) { *err = r; return false; }
+            if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) { *err = korb_raise_conv_mismatch(c, slots + park + 1, slots[park], r.value, "String", "to_str"); return false; }
             v = r.value;
         }
         if (UNLIKELY(!KORB_STRING_P(v))) {
             *err = korb_raise(c, slots + park, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, v));
-            return NULL;
+            return false;
         }
     }
-    slots[park] = v;                                  /* root: the pointer below borrows its bytes */
+    slots[park] = v;                                  /* root: the pointer taken later borrows its bytes */
+    return true;
+}
+/* the String parked in slots[park] → its NUL-terminated bytes, or NULL with *err raised */
+ARO_BORROW static const char *korb_env_check_at(CTX *c, korb_value *slots, const uint32_t park, RESULT *err) {
+    const korb_value v = slots[park];
     if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(v)))) {   /* UTF-16 / ISO-2022-JP: not an OS string */
         *err = korb_raise(c, slots + park + 1, KORB_E_ARGUMENT, 0, "bad environment variable %s: ASCII incompatible encoding: %s",
                           park == 1 ? "value" : "name", korb_enc_name_of(c->vm, KORB_STR_ENC(v)));
@@ -35,6 +40,10 @@ ARO_BORROW static const char *korb_env_name_at(CTX *c, korb_value *slots, uint32
     }
     err->state = KORB_NORMAL;
     uint32_t len; return korb_str_cstr_len(slots[park], &len);
+}
+ARO_BORROW static const char *korb_env_name_at(CTX *c, korb_value *slots, const uint32_t park, const korb_value v, RESULT *err) {
+    if (!korb_env_coerce_at(c, slots, park, v, err)) return NULL;
+    return korb_env_check_at(c, slots, park, err);
 }
 ARO_BORROW static const char *korb_env_name(CTX *c, korb_value *slots, korb_value v, RESULT *err) {
     return korb_env_name_at(c, slots, 0, v, err);
@@ -73,16 +82,23 @@ static RESULT korb_m_env_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
 /* ENV[name] = value / ENV.store(name, value) — nil value deletes.  Returns value. */
 static RESULT korb_m_env_aset(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
-    RESULT err; const char *name = korb_env_name(c, slots, KORB_SLICE_GET(a, 0), &err);
-    if (!name) return err;
+    RESULT err;
+    if (!korb_env_coerce_at(c, slots, 0, KORB_SLICE_GET(a, 0), &err)) return err;
     const korb_value val = KORB_SLICE_GET(a, 1);
     c->vm->tz_known = 0;   /* TZ may change: the next local Time re-reads it */
-    if (val == KORB_NIL) { unsetenv(name); return RESULT_OK(KORB_NIL); }   /* a nil value deletes, even for a bad name (CRuby) */
+    if (val == KORB_NIL) {   /* a nil value deletes, even for a bad name (CRuby) */
+        const char *const name = korb_env_check_at(c, slots, 0, &err);
+        if (!name) return err;
+        unsetenv(name);
+        return RESULT_OK(KORB_NIL);
+    }
+    if (!korb_env_coerce_at(c, slots, 1, val, &err)) return err;   /* CRuby: the value's type before the name's contents */
+    if (!korb_env_check_at(c, slots, 0, &err)) return err;
+    const char *const v = korb_env_check_at(c, slots, 1, &err);   /* the value's contents before setenv's EINVAL for the name */
+    if (!v) return err;
+    const char *const name = korb_str_cstr_len(slots[0], &(uint32_t){0});
     if (UNLIKELY(name[0] == '\0' || strchr(name, '=') != NULL))
         return korb_raise_errno(c, slots + 2, EINVAL, "setenv", name);   /* CRuby: Errno::EINVAL */
-    RESULT verr; const char *const v = korb_env_name_at(c, slots, 1, val, &verr);
-    if (!v) return verr;
-    name = korb_str_cstr_len(slots[0], &(uint32_t){0});   /* re-borrow: the value coercion may have GC'd */
     setenv(name, v, 1);
     return RESULT_OK(slots[1]);
 }
@@ -198,16 +214,12 @@ static RESULT korb_m_env_each(CTX *c, korb_value *slots, korb_ref self, korb_sli
 /* ENV.delete(name) → the removed value String, or nil. */
 static RESULT korb_m_env_delete(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
-    RESULT err; const char *name0 = korb_env_name(c, slots, KORB_SLICE_GET(a, 0), &err);
-    if (!name0) return err;
-    /* name0 points into the (movable) arg String; copy it — korb_str_new below
-     * GCs and may relocate that String, but unsetenv still needs the name. */
-    char name[1024]; const size_t nl = strlen(name0);
-    if (nl >= sizeof(name)) return RESULT_OK(KORB_NIL);   /* absurdly long → not a live env name */
-    memcpy(name, name0, nl + 1);
-    const char *v = getenv(name);
+    RESULT err; const char *name = korb_env_name_at(c, slots, 2, KORB_SLICE_GET(a, 0), &err);   /* parked in slots[2]: the result String is allocated in slots[0] */
+    if (!name) return err;
+    const char *const v = getenv(name);
     if (!v) return RESULT_OK(KORB_NIL);
-    slots[0] = UNWRAP(korb_env_str_new(c, slots, v, (uint32_t)strlen(v)));
+    slots[0] = UNWRAP(korb_env_str_new(c, slots + 4, v, (uint32_t)strlen(v)));   /* scratch above the parked name */
+    name = korb_str_cstr_len(slots[2], &(uint32_t){0});   /* re-borrow: the allocation may have moved the name */
     unsetenv(name); c->vm->tz_known = 0;
     return RESULT_OK(slots[0]);
 }

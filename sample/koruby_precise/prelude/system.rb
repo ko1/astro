@@ -3309,7 +3309,13 @@ class << ENV
   end
 
   def to_a = to_h.to_a
-  def dig(*args) = to_h.dig(*args)
+  # update / merge! take anything with #to_hash (rb_to_hash_type)
+  alias __update update
+  def update(*hashes, &blk)
+    hashes = hashes.map { |h| Hash === h ? h : (Hash.try_convert(h) || h) }   # not convertible: the C side raises the TypeError (a BasicObject too)
+    __update(*hashes, &blk)
+  end
+  alias merge! update
   def rehash = nil
   def first(n = nil) = n.nil? ? to_a.first : to_a.first(n)
   def any?(&b) = b ? to_h.any?(&b) : !empty?
