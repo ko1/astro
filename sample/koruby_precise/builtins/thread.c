@@ -379,6 +379,21 @@ korb_thread_joiners_wake(struct korb_vm *vm, struct korb_thread *t)
     t->joiners = NULL;
 }
 
+/* A killed-before-start thread's rep is freed once its handle is gone, so it must not stay on the queue. */
+static void
+korb_thread_runq_remove(struct korb_vm *const vm, struct korb_thread *const t)
+{
+    struct korb_thread *prev = NULL;
+    for (struct korb_thread *q = vm->runq_head; q != NULL; prev = q, q = q->rq_next) {
+        if (q != t) continue;
+        if (prev) prev->rq_next = t->rq_next; else vm->runq_head = t->rq_next;
+        if (vm->runq_tail == t) vm->runq_tail = prev;
+        t->rq_next = NULL;
+        korb_sched_refresh(vm);
+        return;
+    }
+}
+
 static struct korb_thread *
 korb_thread_runq_pop(struct korb_vm *vm)
 {
@@ -1416,7 +1431,8 @@ korb_m_thread_kill(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     korb_thread_boot(c);
     if (t->state == KORB_TH_DEAD) return RESULT_OK(KORB_REF_GET(self));
     if (!t->started && t->state == KORB_TH_READY) {    /* 未起動: 走らせず葬る */
-        t->state = KORB_TH_DEAD;                       /* runq からは pop 時に skip */
+        t->state = KORB_TH_DEAD;
+        korb_thread_runq_remove(c->vm, t);
         t->ended = 1;
         KORB_THREAD_REP_WB(c, t);
         korb_thread_joiners_wake(c->vm, t);
