@@ -1309,11 +1309,12 @@ static RESULT korb_process_int_arg(CTX *c, korb_value *slots, korb_value v, korb
 
 /* Process.wait(pid = -1) → pid ($? gets the status).  wait2 returns [pid, status]. */
 static RESULT korb_process_wait_common(CTX *c, korb_value *slots, korb_slice a, bool pair) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 2);   /* before waiting for a child */
     korb_sword_t want = -1, flags = 0;
-    if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL)
-        CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 0), &want));
+    if (KORB_SLICE_LEN(a) >= 1)                           /* NUM2PIDT: nil is a TypeError, a Float truncates */
+        CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &want));
     if (KORB_SLICE_LEN(a) >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL)
-        CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 1), &flags));
+        CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 1), &flags));
     int raw = 0; pid_t got;
     CHECK(korb_waitpid_park(c, slots, (pid_t)want, (int)flags, &raw, &got));
     if (got < 0) return korb_raise_errno(c, slots, errno, NULL, NULL);
@@ -1377,6 +1378,7 @@ static RESULT korb_m_kernel_backtick(CTX *c, korb_value *slots, korb_ref self, k
     CHECK(korb_spawn_to_str(c, slots));                        /* the command may be a #to_str object */
     char cmd[8192];
     uint32_t n; const char *s = korb_str_cstr_len(slots[0], &n);
+    if (UNLIKELY(korb_spawn_arg_has_nul(s, n))) return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "string contains null byte");
     if (n >= sizeof cmd) n = sizeof cmd - 1;
     memcpy(cmd, s, n); cmd[n] = '\0';
     /* CRuby only goes through the shell when the command has a metacharacter;
