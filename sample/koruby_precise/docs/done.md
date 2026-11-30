@@ -3,6 +3,15 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-11-30: fix-8（1 回目 = gate218: fix-7 の流し直し（gate217 FAIL の分）+ korb_dir_enc_kw の CodeQL 退行の修正 + 2 件）
+
+- **korb_dir_enc_kw（builtins/file.c）の GC の安全**: `v`（Dir の `encoding:` の値）を `korb_open_enc_name`（GC を起こしうる）の後に読んでいた（CodeQL value-read-after-gc 261 > 基準 257）。名前かどうかを先に取り、`v` を slots[1] に根として置く。
+- fix-7 の 4 回目（gate217 で FAIL した分）を再投入: Hash#dig の object キー（`korb_hash_find_ctx`）・IO#putc / StringIO#putc の範囲検査・chunk_while / slice_when のブロックなしの文言。gate217 の NEW のうち cov_range106 の 9 行は、その gate に載っていた Range#to_a の `(nil..nil)` 変更（既に revert）のせいで、dev_sp3（revert 後）では 171 行 = 基準線と同じ（ずれ 0）。
+- **名前つきグループがあると置換の `\1`〜`\9` は空**（cov_fn153 sub16）: `"abc".sub(/(?<x>b)(c)/, '\k<x>\1')` は "ab"（CRuby の rb_reg_regsub は onig_noname_group_capture_is_active が偽のとき数字の参照を飛ばす）。名前つきかどうかは re_named_fn で見る。`\0` `\&` `\+` は変えない。
+- **File.join / File.basename などの path 変換が respond_to_missing? を見る**（cov_vis70 3248）: `korb_responds_to` → `korb_responds_to_coerce_p`（method_missing + respond_to_missing? だけで to_str / to_path を持つ値）。
+- cov の 3 本の STRESS だけの NEW の切り分け（gate217 の keep_* の生の出力）: 全部テストの揺れ。内容は todo 末尾の「cov テストの揺れ（fix-8 の切り分け）」に書いた。
+- 手のテスト `t/hand/fix7d_misc_1130.rb`（Dir の encoding: の 4 行を追加）・`t/hand/fix8_misc_1130.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致、ビルドの警告 0、dev_sp3 = sp3）。
+
 ## 2026-11-30: fix-7（1 回目 = gate214: FAIL・merge せず（NEW は私の変更 2 件 = bt_frames_1125f 8・9 の Array#min / max の引数の数の順と cov_int122 2862 の chr の範囲検査の順、と cov_fn141 3438・3440 = `Object.subclasses` の GC 時機。前者 2 件は直して再流し）。3 回目 = gate216（PASS・merge 済み・下の「gate216」の項）。4 回目 = gate217（GATE_STRESS=all・CODEQL=1・FAIL・merge せず: NEW は私の Range#to_a 変更の cov_range106 1468〜1481（9 行、直して revert 済み）と cov 側の cov_fn141 3438・3440（Object.subclasses の GC 時機）・cov_fn115 111〜120（STRESS 17 だけ・dev では出ない）・cov_fn121 106・538（STRESS 7 だけ・dev で 2 回流して出ない））。2 回目 = gate215: STRESS 64 の 1/4 shard・CodeQL 18 検査 ok（objptr-after-gc 190 ≤ 204）・rubyspec NO REGRESSIONS・NEW 0・後半なし・verdict PASS・test の「もう落ちない」527 行・stress 192 行）
 
 - 照合先は CRuby（gate の 4282b7110c、手元の確認は dev_sp3 = 同じ CRuby）。手のテスト `t/hand/fix7_misc_1130.rb` / `fix7b_misc_1130.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致、ビルドの警告 0）。
