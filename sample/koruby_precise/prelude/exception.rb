@@ -3,7 +3,10 @@ class Exception
   # koruby keeps an exception's internals in these ivars; CRuby's are hidden (NameError#instance_variables is [])
   KORB_INTERNAL_IVARS__ = %i[@__name @__has_recv @__receiver @__args @__key @__priv_call @__lvars @__status @__path
                              @__matchee @__callee @__caller @__exc @__bt_locs @__deco_loaded @__utfmt].freeze
-  def instance_variables = super - KORB_INTERNAL_IVARS__
+  def instance_variables
+    v = super - KORB_INTERNAL_IVARS__
+    is_a?(UncaughtThrowError) ? v - [:@tag, :@value] : v   # CRuby keeps these two hidden
+  end
   # true when stderr is a terminal — the default for :highlight.
   def self.to_tty?
     $stderr.tty?
@@ -756,13 +759,12 @@ class UncaughtThrowError < ArgumentError
   end
   def tag = @tag
   def value = @value
-  def instance_variables = super - [:@tag, :@value]
-  # a user-built one formats its message with the tag (CRuby); the raise from #throw has the text already
+  # a user-built one formats its message with the tag (CRuby); the raise from #throw inspects the tag when asked
   def to_s
     case @__utfmt
     when :nil then raise TypeError, "no implicit conversion of nil into String"
     when :fmt then format(super, @tag)
-    else super
+    else "uncaught throw #{@tag.inspect}"
     end
   end
 end
