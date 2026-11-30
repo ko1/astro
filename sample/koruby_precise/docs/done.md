@@ -46,6 +46,17 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
+## 2026-12-01: fix-20（gate255 PASS: CODEQL=1 全 18 検査 ok（value-read 254 ≤ 257）・build 118 s 警告 0・test NEW 0（もう落ちない 36 行）・STRESS 64 の 1/4 shard で NEW 0（もう落ちない 1 行）・rubyspec NO REGRESSIONS・後半なし。gate254 は FAIL: sprintf の %d に渡した Hash に unknown keyword を出した（cov_fmtn226 1903・1904）・IO#dup が @autoclose を写した（rubyspec core/io/dup_spec）・range.c の sv の読み直しで value-read 259 → 直して gate255。cov_succ268 の TIMEOUT（STRESS 64+MAJOR+NODE_GC）は master の木でも同じ所で止まる（gate254 だけに出た）。手の確認は素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、警告 0、sp3）
+
+- `String#upto`: どちらかの端が 19 桁以上の数字だけの文字列は、10 進文字列のまま数える（幅は受け手、CRuby は Bignum と "%.*d"）。`"99999999999999999999".upto("100000000000000000001")` が 3 件。ブロック無しは今も全部を配列に集める（todo P2）。
+- `Array(1, 2)` は ArgumentError（KORB_ARGC_CHECK 1..1）。
+- `IO#dup` / `#clone` は利用者の ivar を写す（IO は shape の ivar を持つ普通の object。fp / mode の内部 ivar は写さない）。
+- `Integer()` / `Float()` / `Rational()` / `Complex()` は exception: 以外のキーワードで `unknown keyword: :zzz`（korb_conv_unknown_kw）。
+- `IO#timeout=`: Integer / Rational は秒の整数部が long を超えたら RangeError（符号の検査より先）、Float は NaN / Inf / 2**63 以上で「%f out of Time range」、Complex は TypeError。
+- gc 担当の patch gc_range_step_toint_1201（range.c の step の `#to_int` / `#coerce` の後に sv を読み直す）を入れた。cov_branch26 285 が直る見込み。
+- 見送り: `Float::NAN` の step の first（CRuby の不具合、ページ 63）、凍結した Module への `m::A = 1`（node.def:3229）、`Integer ** Rational`（Integer の速い道）、2**127 以上の Time（作り直し）。
+- 手のテスト: rubyharness `t/hand/fix20_misc_1201.rb`。IO#dup は `@autoclose` と `@__` で始まる内部 ivar を写さない（dup は autoclose に戻る）。unknown keyword の検査は引数 2 個以上のときだけ（1 個の Hash は sprintf の引数）。
+
 ## 2026-11-30: fix-19（gate253 は FAIL: GATE_STRESS=all・CODEQL=1 全 18 検査 ok（value-read 257 ≤ 257）・build 121 s 警告 0・rubyspec NO REGRESSIONS・後半なし。NEW 5 件（cov_thr71 464・cov_fn261 の 5 行・cov_fn249 638/639・cov_fn245 445・cov_branch26 285）は lead が生の出力を読んで自分の変更とは別と判断して merge。gate250 は strscan の [-n] と fix19_misc、gate251 は strscan の C の速い道で FAIL → 直して gate252・253）
 
 - `MatchData#[]` / `values_at` の `-n`（n = グループ数）は nil（rb_reg_nth_match: 足して 0 以下は nil。m[0] を返していた）。`Regexp#match(str, 2**40)` など巨大な pos は nil（korb_re_startb の (uint32_t) で 0 に丸まっていた。match / match? / index / rindex に効く）。
