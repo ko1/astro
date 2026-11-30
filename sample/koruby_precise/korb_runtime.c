@@ -5590,8 +5590,13 @@ static RESULT korb_raise_struct_member(CTX *c, korb_value *slots, korb_value rec
  * IndexError for a position outside the members. */
 static RESULT korb_struct_pos(CTX *c, korb_value *slots, korb_ref self, korb_value k, korb_sword_t *out) {
     korb_sword_t orig;
-    if (KORB_FLOAT_P(k)) orig = (korb_sword_t)korb_float_val(k);
-    else if (!korb_to_index(k, &orig)) {
+    if (KORB_FLOAT_P(k)) {
+        const double fd = korb_float_val(k);
+        if (UNLIKELY(!(fd > -9.2e18 && fd < 9.2e18))) {  /* NaN / Infinity / past a long: rb_num2long's RangeError */
+            const RESULT nr = korb_num2long(c, slots, k, &orig);
+            if (UNLIKELY(nr.state != KORB_NORMAL)) return nr;
+        } else orig = (korb_sword_t)fd;
+    } else if (!korb_to_index(k, &orig)) {
         if (!KORB_INTEGER_P(k)) {
             slots[0] = k;                                /* the original, rooted for the message */
             const RESULT cr = korb_coerce_to_int(c, slots + 1, &k);
