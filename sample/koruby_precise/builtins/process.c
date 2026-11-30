@@ -17,7 +17,6 @@
 #include <pwd.h>
 #include <sys/syscall.h>
 
-#define KORB_SPAWN_MAX_ARGV 256
 
 /* ---- signal delivery -------------------------------------------------------
  * koruby delivers signals at interpreter check points rather than from a C
@@ -296,13 +295,12 @@ struct korb_spawn_plan {
     char  *argbuf;
     size_t argbuf_len, argbuf_cap;
     bool  use_shell;
-    char *envp[KORB_SPAWN_MAX_ARGV];
-    char  envbuf[8192];
-    size_t envbuf_len;
+    char **envp;                            /* heap, NULL-terminated, each entry malloc'd "K=V" (no count / size limit, as in CRuby) */
+    uint32_t envc, env_cap;
     bool  have_env;
     bool  unsetenv_others;                  /* start the child from an empty environment */
-    char *unsetv[64];                       /* names to remove (a nil value in the env Hash) */
-    uint32_t nunset;
+    char **unsetv;                          /* names to remove (a nil value in the env Hash), malloc'd */
+    uint32_t nunset, unset_cap;
     struct korb_redir redir[32];
     uint32_t nredir;
     int   pgroup;                           /* setpgid(0, pgroup) in the child; -1 = inherit */
@@ -347,29 +345,41 @@ static bool korb_spawn_push_arg(struct korb_spawn_plan *p, const char *s, uint32
 static void korb_spawn_plan_free(struct korb_spawn_plan *const p) {
     free(p->argv);
     free(p->argbuf);
+    for (uint32_t i = 0; i < p->envc; i++) free(p->envp[i]);
+    free(p->envp);
+    for (uint32_t i = 0; i < p->nunset; i++) free(p->unsetv[i]);
+    free(p->unsetv);
 }
 #define KORB_SPAWN_PLAN __attribute__((cleanup(korb_spawn_plan_free))) struct korb_spawn_plan
 
 static bool korb_spawn_push_env(struct korb_spawn_plan *p, const char *k, uint32_t kn,
                                 const char *v, uint32_t vn) {
-    uint32_t i = 0;
-    while (p->envp[i] != NULL && i < KORB_SPAWN_MAX_ARGV - 1) i++;
-    if (i >= KORB_SPAWN_MAX_ARGV - 1 || p->envbuf_len + kn + vn + 2 > sizeof p->envbuf) return false;
-    char *dst = p->envbuf + p->envbuf_len;
+    if (p->envc + 2 > p->env_cap) {
+        const uint32_t cap = p->env_cap ? p->env_cap * 2 : 16;
+        char **const ne = realloc(p->envp, sizeof(char *) * cap);
+        if (ne == NULL) return false;
+        p->envp = ne; p->env_cap = cap;
+    }
+    char *const dst = malloc((size_t)kn + vn + 2);
+    if (dst == NULL) return false;
     memcpy(dst, k, kn); dst[kn] = '=';
     memcpy(dst + kn + 1, v, vn); dst[kn + 1 + vn] = '\0';
-    p->envbuf_len += kn + vn + 2;
-    p->envp[i] = dst;
-    p->envp[i + 1] = NULL;
+    p->envp[p->envc++] = dst;
+    p->envp[p->envc] = NULL;
     return true;
 }
 
 /* Record a name the child should drop from its environment (`{"FOO" => nil}`). */
 static bool korb_spawn_push_unset(struct korb_spawn_plan *p, const char *k, uint32_t kn) {
-    if (p->nunset >= 64 || p->envbuf_len + kn + 1 > sizeof p->envbuf) return false;
-    char *const dst = p->envbuf + p->envbuf_len;
+    if (p->nunset + 1 > p->unset_cap) {
+        const uint32_t cap = p->unset_cap ? p->unset_cap * 2 : 16;
+        char **const nu = realloc(p->unsetv, sizeof(char *) * cap);
+        if (nu == NULL) return false;
+        p->unsetv = nu; p->unset_cap = cap;
+    }
+    char *const dst = malloc((size_t)kn + 1);
+    if (dst == NULL) return false;
     memcpy(dst, k, kn); dst[kn] = '\0';
-    p->envbuf_len += kn + 1;
     p->unsetv[p->nunset++] = dst;
     return true;
 }
@@ -952,10 +962,10 @@ static bool korb_spawn_child_setup(const struct korb_spawn_plan *p, int keep_fd,
         }
     }
     if (!apply_env) return true;                    /* a vfork child execs with an env built by the parent */
-    for (uint32_t i = 0; p->envp[i] != NULL; i++) putenv(p->envp[i]);
+    for (uint32_t i = 0; i < p->envc; i++) putenv(p->envp[i]);
     if (p->unsetenv_others) { extern char **environ; environ = NULL; }   /* start from nothing */
     for (uint32_t i = 0; i < p->nunset; i++) unsetenv(p->unsetv[i]);
-    for (uint32_t i = 0; p->envp[i] != NULL; i++) putenv(p->envp[i]);
+    for (uint32_t i = 0; i < p->envc; i++) putenv(p->envp[i]);
     return true;
 }
 
@@ -971,7 +981,7 @@ static char **korb_spawn_build_env(const struct korb_spawn_plan *p) {
     extern char **environ;
     size_t n = 0, m = 0;
     if (!p->unsetenv_others && environ != NULL) while (environ[n] != NULL) n++;
-    while (p->envp[m] != NULL) m++;
+    m = p->envc;
     char **const env = malloc(sizeof(char *) * (n + m + 1));
     if (env == NULL) return NULL;
     size_t k = 0;
