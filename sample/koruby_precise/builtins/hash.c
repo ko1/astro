@@ -501,6 +501,9 @@ static RESULT korb_m_hash_eql(CTX *c, korb_value *slots, korb_ref self, korb_sli
         return RESULT_OK(KORB_TRUTHY(r.value) ? KORB_TRUE : KORB_FALSE);
     }
     if (VAL2HASH(KORB_REF_GET(self))->len != VAL2HASH(other)->len) return RESULT_OK(KORB_FALSE);
+    if (VAL2HASH(KORB_REF_GET(self))->len != 0 &&        /* as Hash#==: a compare_by_identity Hash is not eql? to a plain one */
+        ((VAL2HASH(KORB_REF_GET(self))->head.flags ^ VAL2HASH(other)->head.flags) & KORB_FL_CMP_BY_ID))
+        return RESULT_OK(KORB_FALSE);
     if (VAL2HASH(KORB_REF_GET(self))->head.flags & KORB_FL_JOIN_VISITING) return RESULT_OK(KORB_TRUE);   /* recursive → assume equal */
     slots[0] = KORB_REF_GET(self); slots[1] = other;
     const uint32_t mid_eql = korb_intern_lit(c->vm, "eql?", 4);
@@ -534,6 +537,7 @@ static RESULT korb_m_hash_value_q(CTX *c, korb_value *slots, korb_ref self, korb
     const bool eqr = KORB_EQ_REDEF(c);   /* read once: the loop calls out of line */
     for (uint32_t i = 0; i < n; i++) {
         const korb_value v = korb_hash_pairs(VAL2HASH(KORB_REF_GET(self)))[2 * i + 1];
+        if (v == slots[0]) return RESULT_OK(KORB_TRUE);   /* rb_equal: the same object is equal (a shared NaN) */
         if (korb_eq_send_p_(eqr, v, slots[0])) {  /* user == → dispatch (value == needle) */
             slots[1] = v; slots[2] = slots[0];
             RESULT r = korb_send_impl(c, slots + 3, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
