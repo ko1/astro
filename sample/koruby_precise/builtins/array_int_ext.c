@@ -138,7 +138,7 @@ static RESULT korb_dig_dispatch(CTX *c, korb_value *slots, korb_value cur, korb_
         if (rest != 0) korb_kwargs_unmark(slots[rest]);   /* rb_obj_dig passes positionals: a `**h` arrives as a Hash */
         return korb_send_impl(c, slots + rest + 1, dig_id, 0, rest, NULL, NULL, NULL);
     }
-    return korb_raise(c, slots, KORB_E_TYPE, 0, "%s does not have #dig method", korb_type_name(cur));
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "%s does not have #dig method", cur == KORB_TRUE || cur == KORB_FALSE ? korb_type_name(cur) : korb_coerce_name(c, cur));
 }
 /* dig: recursive index into nested Array/Hash */
 static RESULT korb_m_ary_dig(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -153,7 +153,13 @@ static RESULT korb_m_ary_dig(CTX *c, korb_value *slots, korb_ref self, korb_slic
             return korb_dig_dispatch(c, slots, cur, a, k);
         if (KORB_ARRAY_P(cur)) {
             korb_sword_t i;
-            if (UNLIKELY(!korb_to_index(key, &i))) return korb_raise_no_int(c, slots, key);
+            if (UNLIKELY(!korb_to_index(key, &i))) {           /* a non-Integer index goes through #to_int */
+                slots[0] = cur; korb_value iv2 = key;
+                const RESULT cr = korb_coerce_to_int(c, slots + 1, &iv2);
+                if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+                if (!korb_to_index(iv2, &i)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, k));   /* re-read: #to_int may have moved key */
+                cur = slots[0];
+            }
             KorbArray *ar = VAL2ARY(cur);
             if (i < 0) i += ar->len;
             cur = (i < 0 || (uintptr_t)i >= (uintptr_t)ar->len) ? KORB_NIL : korb_ary_ptr(ar)[i];
@@ -451,7 +457,7 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (UNLIKELY(!block && KORB_SLICE_LEN(a) < 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..3)");
     if (UNLIKELY(!block && KORB_SLICE_LEN(a) > 3))        /* filler + start + length */
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..3)", KORB_SLICE_LEN(a));
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..3)", KORB_SLICE_LEN(a));
     if (UNLIKELY(block && KORB_SLICE_LEN(a) > 2))         /* start + length */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..2)", KORB_SLICE_LEN(a));
     korb_value v = block ? KORB_NIL : KORB_SLICE_GET(a, 0);
@@ -597,7 +603,17 @@ static RESULT korb_m_hash_dig(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 else cur = hc->default_val;
             }
         }
-        else if (KORB_ARRAY_P(cur)) { korb_sword_t i; if (UNLIKELY(!korb_to_index(key, &i))) return korb_raise_no_int(c, slots, key); KorbArray *ar = VAL2ARY(cur); if (i < 0) i += ar->len; cur = (i < 0 || (uintptr_t)i >= (uintptr_t)ar->len) ? KORB_NIL : korb_ary_ptr(ar)[i]; }
+        else if (KORB_ARRAY_P(cur)) {
+            korb_sword_t i;
+            if (UNLIKELY(!korb_to_index(key, &i))) {          /* a non-Integer index goes through #to_int */
+                slots[0] = cur; korb_value iv2 = key;
+                const RESULT cr = korb_coerce_to_int(c, slots + 1, &iv2);
+                if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+                if (!korb_to_index(iv2, &i)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, k));   /* re-read: #to_int may have moved key */
+                cur = slots[0];
+            }
+            KorbArray *ar = VAL2ARY(cur); if (i < 0) i += ar->len; cur = (i < 0 || (uintptr_t)i >= (uintptr_t)ar->len) ? KORB_NIL : korb_ary_ptr(ar)[i];
+        }
         else return korb_dig_dispatch(c, slots, cur, a, k);   /* user object → cur.dig(rest...), else TypeError */
     }
     return RESULT_OK(cur);
