@@ -3479,10 +3479,8 @@ static RESULT korb_m_re_last_match(CTX *c, korb_value *slots, korb_ref self, kor
         return korb_md_group(c, slots + 1, slots[0], gi);
     }
     slots[1] = k;
-    CHECK(korb_coerce_to_int_pub(c, slots + 2, &slots[1]));
-    if (!FIXNUM_P(slots[1]))
-        return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "no implicit conversion into Integer");
-    korb_sword_t i = FIX2LONG(slots[1]);
+    int ii; CHECK(korb_num2int(c, slots + 2, slots[1], &ii));   /* NUM2INT: a Float truncates */
+    korb_sword_t i = ii;
     const int n = korb_md_ngroups(VAL2MD(slots[0]));
     if (i < 0) i += n;
     if (i < 0 || i >= n) return RESULT_OK(KORB_NIL);

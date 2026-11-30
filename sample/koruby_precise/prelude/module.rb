@@ -277,8 +277,16 @@ class Module
     nil
   end
 
+  # rb_check_id: a Symbol or String (#to_str too), else TypeError
+  private def __autoload_id(name)
+    return name if name.is_a?(Symbol)
+    str = name.is_a?(String) ? name : (name.respond_to?(:to_str) ? name.to_str : nil)
+    raise TypeError, "#{name.inspect} is not a symbol nor a string" unless str.is_a?(String)
+    str.to_sym
+  end
+
   def autoload?(name, inherit = true)
-    n = name.is_a?(Symbol) ? name : name.to_str.to_sym
+    n = __autoload_id(name)
     return nil unless n.match?(/\A[[:upper:]][[:alnum:]_]*\z/)   # not a constant name: nil, not NameError (rb_check_id)
     # 自分の登録が先: const_defined? は未ロードの autoload も真を返すので、
     # 先に問うと自分の登録を見失う
