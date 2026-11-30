@@ -46,6 +46,13 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
+## 2026-12-01: fix-23 2 回目（gate265 PASS: CODEQL=1・build 115 s 警告 0・test NEW 0（「もう落ちない」27 行を基準線から消した）・STRESS 64 の 1/4 shard で NEW 0・rubyspec NO REGRESSIONS・CodeQL 全 18 ok（value-read 254 ≤ 257）。後半なし）
+
+- `delete_prefix` / `delete_suffix`（と !）の壊れた接辞: CRuby は、壊れた接頭辞（接尾辞は常に）なら encoding の互換検査をしない（接頭辞は両方 ASCII 互換のとき）ので `"é".b.delete_prefix("\xa9")` は CompatibilityError でなく文字列を返す。壊れた接尾辞は一致しても消さない、壊れた接頭辞は壊れた String のときだけ、境界は char head。
+- `Integer#chr(enc)` は値の範囲（負・2**32 以上）を encoding 引数の検査より先に見る（RangeError、TypeError でなく）。
+- `unpack("m")`（lenient）: 4 文字の組の先頭 2 文字の位置の `=` は読み飛ばす（`"=YQ=="` → "a"）。3 文字目以降の `=` は従来どおり終端。残り: `pack("X2a", buffer: "abcd")` / `pack("a@1", buffer: ...)` は buffer を出力の先頭として扱う必要があり（今は `@N` が先頭のときだけ特別扱い）、見送り。
+- 手のテスト: `fix23_delprefix_1201.rb` `fix23_chr_order_1201.rb` `fix23_b64_1201.rb`。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0（sp3、警告 0）。rubyspec は gate の段のみ。
+
 ## 2026-12-01: fix-23 1 回目（gate263 は FAIL、gate264 は PASS。264: CODEQL=1・build 116 s 警告 0・test NEW 0（「もう落ちない」189 行を基準線から消した）・STRESS 64+MAJOR+NODE_GC の 1/4 shard で NEW 0・rubyspec NO REGRESSIONS・CodeQL 全 18 ok（value-read 254 ≤ 257）。後半なし。gate263 の NEW 12 行: cov_exc154 の 9 行・cov_resc315 1376 は自分の UncaughtThrowError の変更（#throw 由来の message が tag の inspect でなくなった・instance_methods(false) に :instance_variables が出た）→ 直して gate264。cov_objeq218 の 2627・3555（`{a: obj}.include?(obj)` の eql 呼び出し有無）は gate264 では出ず、dev で 4 回流して差 28 行（基準線どおり）= 揺れ）
 
 - `Time.at(Float)` が |x| > 9.2e18（2**63 など）で負の年: korb_epoch_parts_w に 128 ビットの経路（Float が 1e29 未満なら整数のまま）。2**127 以上は従来どおり見送り。
