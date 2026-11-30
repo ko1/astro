@@ -406,6 +406,11 @@ static bool korb_time_subns_parts(CTX *c, korb_value t, int64_t *rn, int64_t *rd
 static bool korb_exact_ns(korb_value v, int64_t mul, __int128 *tot, int64_t *rn, int64_t *rd) {
     *rn = 0; *rd = 1;
     if (FIXNUM_P(v)) { *tot = (__int128)FIX2LONG(v) * mul; return true; }
+    if (KORB_BIGNUM_P(v)) {                                  /* Time.at(1, 2**70, :nsec): the double fallback overflowed int64 */
+        __int128 x;
+        if (!korb_int_to_i128(v, &x) || x > ((__int128)1 << 80) || x < -((__int128)1 << 80)) return false;
+        *tot = x * mul; return true;
+    }
     __int128 num, den;
     if (KORB_RATIONAL_P(v)) {
         const korb_value nv = VAL2RAT(v)->num, dv = VAL2RAT(v)->den;
