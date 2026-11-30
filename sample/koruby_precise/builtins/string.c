@@ -5129,14 +5129,16 @@ static RESULT korb_m_str_each_char(CTX *c, korb_value *slots, korb_ref self, kor
         && !korb_str_bytes_ascii(KORB_REF_GET(self))) return korb_str_enc_notimpl(c, slots, KORB_REF_GET(self));
     const bool plain = (enc == KORB_ENC_UTF8);
     uint32_t pos = 0;
+    slots[0] = UNWRAP(korb_str_slice_new(c, slots, self, 0, SELF_STR->len));   /* iterate a snapshot: the block may grow self (CRuby: rb_str_new_frozen) */
+    const korb_ref snap = KORB_REF_AT(&slots[0]);
     for (;;) {
-        const KorbString *s = SELF_STR;
+        const KorbString *s = VAL2STR(KORB_REF_GET(snap));
         if (pos >= s->len) break;
         uint32_t cl = plain ? korb_utf8_seq_len((const unsigned char *)korb_str_ptr(s), pos, s->len)
                             : korb_str_char_bytes(c->vm, enc, (const unsigned char *)korb_str_ptr(s), pos, s->len);
         if (!cl) cl = 1;
-        slots[0] = UNWRAP(korb_str_slice_new(c, slots, self, pos, cl));   /* root the char */
-        RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, captured_self);
+        slots[1] = UNWRAP(korb_str_slice_new(c, slots + 1, snap, pos, cl));   /* root the char; the scratch must not reach the snapshot in slots[0] */
+        RESULT r = korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, captured_self);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         pos += cl;
     }
