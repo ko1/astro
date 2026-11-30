@@ -46,6 +46,17 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
+## 2026-11-30: fix-11（gate227 は FAIL: STRESS 17 の cov_hcmp138 3593 だけ NEW、dev 3 回では出ず。gate228 に載せ直し）
+
+- 経過: gate227（CODEQL=1、STRESS 17 の 1/4 shard）= build 121 s・警告 0・test NEW 0（760 行は「もう落ちない」）・rubyspec NO REGRESSIONS・codeql 全 18 ok。FAIL の理由は stress 17 の cov_hcmp138_1130 3593 行（`hash as key mutated` の `h[k]` が CRuby 1・koruby nil）だけ。fix-9 で merge 済みのテストで、Hash のキーを後から変更する形の GC 時機依存。dev_sp3（STRESS 17+PURGE）を 3 回流して差は出なかった。
+- **repeated_permutation(k).size**（cov_fn165）: `n ** k` を korb_int_pow に（k=2**62 で SIGFPE → ArgumentError "exponent is too large"）。
+- **引数なしの Dir.mkdir / Dir.rmdir / File.mkfifo / File.open（File.new）**（cov_fn183）: 渡していない slot の古い値をパスに読んでいた → 引数の数の検査。
+- **IO#pos が 2**62 以上**（cov_fn171）: `korb_intptr_to_val` で Bignum に。
+- **main を要素に持つ配列の inspect**（cov_fn173 warn 39）: `korb_fprint_user_inspect` が main / 非 Object で早く false を返すとき slots[0] を書いておらず、呼び手が `v = slots[0]` で古い値（配列の根など）を読んでいた。先頭で slots[0] = v。
+- **定数の探索キャッシュ**（cov_const172 の SEGV、gc 担当の patch を lead 指示で取り込み）: tombstone 行の再利用で cgc の miss を消す。手のテスト fix11_const_cache_1130。
+- 手のテスト `t/hand/fix11_misc_1130.rb` / `fix11_const_cache_1130.rb`（素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致、警告 0、dev_sp3）。
+- 見送り: rt モードの pos= / each_char.first(3) 後の gets（IO の読み込みバッファの設計）。
+
 ## 2026-11-30: fix-9（gate221〜224 は FAIL、gate225・226 は cov_fn177 の 2 行だけ NEW（テストの環境依存）で lead が確かめて merge 済み。元の patch = trials/2026-11-21-koruby-todo-small/fix9_unmerged_1130.patch、手のテストは同 dir の fix9*_misc_1130.rb.copy と KNOWN_FAIL.koruby.fix9）
 
 - 経過: gate221（CODEQL=1、STRESS 64+MAJOR の 1/4 shard）= FAIL: NEW は私の Regexp の `\x{CP}` 出力が Regexp#inspect（default_external と同じ encoding は生のまま）を変えた inspect_resenc_eucjp / internal 1125e の 22 行（直した）と crash_report_1022 の 9・10（既知の flake）。gate222（STRESS 17）= FAIL: bt_prelude_1125s2 の 88・108（下記: `Array#min_by(1, 2)` の検査で出力の行数が揃い、前から違った 2 行が偶然一致でなくなった。基準線を更新）。gate223（STRESS 7）= FAIL: NEW は cov_const172_1130 の 4753（STRESS 7 だけ、master の木でも同じ: 840 行）。gate224（GATE_STRESS=all・CODEQL=1）= FAIL: cov_const172 が STRESS 64 / 17 / 64+MAJOR / 64+MAJOR+NODE_GC で SEGV（WHOLE_CRASH、master の木でも rc=139）+ STRESS 7 の 4753 + plain の cov_fn137 129（dev で 3 回流して再現せず）。test の NEW は gate223 で 0（gate221 の inspect_resenc 2 本は直し、gate222 の bt_prelude は基準線を更新）、rubyspec は全回 NO REGRESSIONS、CodeQL は全回 18 検査 ok（value-read 257 ≤ 257、objptr 190 ≤ 204、param 195 ≤ 195）、ビルドの警告 0。後半なし。
