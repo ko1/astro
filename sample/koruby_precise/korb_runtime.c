@@ -5746,12 +5746,23 @@ static inline bool korb_struct_eq_leaf_p(CTX *c, const korb_value v) {
 /* Member-wise Struct/Data equality of slots[0] and slots[1] (rooted: a member's
  * own #== / #eql? runs Ruby).  `strict` selects eql? over ==.  A seen pair is a
  * cycle, answered true as CRuby's recursion guard does. */
+static RESULT korb_m_struct_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a);    /* fwd */
+static RESULT korb_m_struct_eql(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd */
+/* A nested Struct member whose class redefines #== / #eql? is compared by that method (CRuby rb_equal per member). */
+static struct korb_method *korb_find_method_c(struct korb_vm *vm, korb_value klass, uint32_t mid, korb_value *out_def);   /* fwd */
+static bool korb_struct_user_cmp_p(CTX *c, const korb_value x, const bool strict) {
+    if (!KORB_OBJECT_P(x) || !KORB_ARRAY_P(VAL2CLASS(korb_obj_real_klass(x))->members)) return false;
+    const korb_value dcls = korb_dispatch_class(c, x);
+    if (!KORB_CLASS_P(dcls)) return false;
+    const struct korb_method *const m = korb_find_method_c(c->vm, dcls, strict ? korb_intern_lit(c->vm, "eql?", 4) : korb_intern_lit(c->vm, "==", 2), NULL);
+    return m != NULL && !(m->kind == KORB_METHOD_CFUNC && m->rfn == (strict ? korb_m_struct_eql : korb_m_struct_eq));
+}
 static RESULT korb_struct_cmp_rec(CTX *c, korb_value *slots, bool strict, const struct korb_struct_seen *seen, int depth, bool *out) {
     const korb_value x = slots[0], y = slots[1];
     *out = true;
     if (x == y) return RESULT_OK(KORB_NIL);
     if (!KORB_OBJECT_P(x) || !KORB_OBJECT_P(y) || korb_obj_real_klass(x) != korb_obj_real_klass(y) ||
-        !KORB_ARRAY_P(VAL2CLASS(korb_obj_real_klass(x))->members)) {
+        !KORB_ARRAY_P(VAL2CLASS(korb_obj_real_klass(x))->members) || (depth > 0 && korb_struct_user_cmp_p(c, x, strict))) {
         if (korb_struct_eq_leaf_p(c, x)) {                  /* x.==(y): the receiver decides */
             *out = strict ? korb_value_eql(x, y) : korb_value_eq(x, y);
             return RESULT_OK(KORB_NIL);
