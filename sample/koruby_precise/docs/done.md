@@ -46,6 +46,10 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
+## 2026-11-30: fix-13 の 3 回目（gate237: GATE_STRESS=all・CODEQL=1 全 18 検査 ok・build 123 s・test NEW 0・stress 5 構成すべて NEW 0・rubyspec NO REGRESSIONS・後半なし・verdict PASS）
+
+- define_method で作った Method / UnboundMethod の `hash` が GC をまたぐと変わる件（cov_comp198 466 の原因）: `korb_m_meth_hash`（builtins/symbol.c）が moving GC で動く `dm_proc` のアドレスを hash の元にしていた → Proc の object_id（side table）から作る。gc 担当の patch（gc_addr_hash_1130.patch / .md）を適用。手のテスト fix13_meth_hash_gc。
+
 ## 2026-11-30: fix-13 の 2 回目（gate236: PASS。gate235 は CodeQL value-read-after-gc 259 > 257 で FAIL: Array#dig / Hash#dig の #to_int の後で添字（key）を読み直さず message に使っていた → slice から読み直して gate236。STRESS は 64 + MAJOR_EVERY=1 の 1/4 shard・CodeQL 全 18 検査 ok・build 128 s・test NEW 0（1053 行は「もう落ちない」）・stress NEW 0・rubyspec NO REGRESSIONS・後半なし。gate236 の途中で gc 担当が lease を返してしまい lead が取り直した。所要時間（build 128 s・test 130 s・stress 119 s）は gate234 / 235 と同程度で、重なった形跡は見えない）
 
 - Struct のメンバーが ==/eql? を再定義した Struct のとき、外側の Struct の比較はそのメソッドを呼ぶ（cov_stcmp202 (1)。手のテスト fix13_struct_member_eq）。
