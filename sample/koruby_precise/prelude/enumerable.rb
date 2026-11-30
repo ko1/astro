@@ -455,13 +455,23 @@ module Enumerable
   def each_slice(n, &blk); n = __as_int(n); raise ArgumentError, "invalid slice size" unless n > 0; unless blk; this = self; sz = (respond_to?(:size) && (z = size)) ? (z + n - 1) / n : nil; return Enumerator.new(sz) { |y| this.each_slice(n) { |s| y << s } }; end; s = []; __each_el { |x| s << x; if s.size == n; yield s; s = []; end }; yield s unless s.empty?; self; end
   def each_cons(n, &blk); n = __as_int(n); raise ArgumentError, "invalid size" unless n > 0; unless blk; this = self; sz = (respond_to?(:size) && (z = size)) ? (z >= n ? z - n + 1 : 0) : nil; return Enumerator.new(sz) { |y| this.each_cons(n) { |c| y << c } }; end; buf = []; __each_el { |x| buf << x; if buf.size == n; yield buf.dup; buf.shift; end }; self; end
   def zip(*others, &blk)
-    os = others.map do |o|                          # to_ary, else drive #each via to_enum(:each), else TypeError
-      if o.respond_to?(:to_ary) then o.to_ary
-      elsif o.respond_to?(:each) then o.to_enum(:each).to_a
+    lists = []; iters = []                          # to_ary, else pull #each lazily with next (endless sources), else TypeError
+    others.each_with_index do |o, k|
+      if o.respond_to?(:to_ary) then lists[k] = o.to_ary
+      elsif o.respond_to?(:each) then iters[k] = o.to_enum(:each)
       else raise TypeError, "wrong argument type #{o.class} (must respond to :each)"
       end
     end
-    r = []; i = 0; __each_el { |x| row = [x]; os.each { |o| row << o[i] }; r << row; i += 1 }
+    r = []; i = 0
+    __each_el do |x|
+      row = [x]
+      others.each_index do |k|
+        if lists[k] then row << lists[k][i]
+        elsif iters[k] then row << (begin; iters[k].next; rescue ::StopIteration; iters[k] = nil; nil; end)
+        else row << nil end
+      end
+      r << row; i += 1
+    end
     return r unless blk
     if __fb_spread?(blk) then r.each { |row| blk.call(*row) } else r.each { |row| yield row } end   # each row is spread for a lambda
     nil
