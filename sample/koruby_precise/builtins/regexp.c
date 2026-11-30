@@ -3374,7 +3374,7 @@ static RESULT korb_m_re_union(CTX *c, korb_value *slots, korb_ref self, korb_sli
     /* rb_reg_s_union's three buckets: an ASCII-incompatible part, an
      * ASCII-compatible part that pins its encoding, and plain ASCII-only parts. */
     uint32_t incompat = UINT32_MAX, cfixed = UINT32_MAX;
-    bool asciionly = false;
+    bool asciionly = false, broken = false;
     #define KORB_UNION_FAIL(...) do { fclose(ms); free(buf); \
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, __VA_ARGS__); } while (0)
     for (uint32_t i = 0; i < n; i++) {
@@ -3412,6 +3412,9 @@ static RESULT korb_m_re_union(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 slots[4] = sr.value;
             }
             const KorbString *const s2 = VAL2STR(slots[4]);   /* no dispatch below: the borrow is safe */
+            if (!korb_str_enc_valid(c->vm, s2, KORB_STR_ENC(slots[4]))) broken = true;
+            else if (KORB_STR_ENC(slots[4]) == KORB_ENC_USASCII)   /* not a valid US-ASCII String: byte >= 0x80 */
+                for (uint32_t j = 0; j < s2->len; j++) if ((unsigned char)korb_str_ptr(s2)[j] >= 0x80) broken = true;
             bool nonascii = false, pbe = false;
             korb_re_wide_buf pw;
             if (UNLIKELY(korb_re_enc_unit(c->vm, KORB_STR_ENC(slots[4]), &pbe)) &&   /* escaped as UTF-8, re-encoded below */
@@ -3457,6 +3460,17 @@ static RESULT korb_m_re_union(CTX *c, korb_value *slots, korb_ref self, korb_sli
     #undef KORB_UNION_FAIL
     #undef KORB_UNION_ITEM
     fclose(ms);
+    if (UNLIKELY(broken)) {              /* the quoted source holds a broken character: CRuby's Regexp refuses it */
+        char mb[200]; size_t mz = 0;
+        for (size_t i = 0; i < z && mz + 5 < sizeof mb; i++) {
+            const unsigned char ch = (unsigned char)buf[i];
+            if (ch >= 0x20 && ch < 0x7F) mb[mz++] = (char)ch;
+            else mz += (size_t)snprintf(mb + mz, sizeof mb - mz, "\\x%02X", ch);
+        }
+        mb[mz] = '\0';
+        free(buf);
+        return korb_raise(c, slots, KORB_E_REGEXP, 0, "invalid multibyte character: /%s/", mb);
+    }
     const uint32_t renc = (incompat != UINT32_MAX) ? incompat : cfixed;
     bool wbe = false;
     const uint32_t wunit = renc != UINT32_MAX ? korb_re_enc_unit(c->vm, renc, &wbe) : 0;
