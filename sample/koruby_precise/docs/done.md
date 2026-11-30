@@ -46,6 +46,16 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
+## 2026-12-01: fix-21（gate256 PASS: CODEQL=1 全 18 検査 ok（value-read 254 ≤ 257）・build 123 s 警告 0・test NEW 0（もう落ちない 38 行）・STRESS 64 + MAJOR_EVERY=1 の 1/4 shard で NEW 0・rubyspec NO REGRESSIONS・後半なし。手の確認は素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、警告 0。触った領域の rubyspec（core/enumerator/lazy・kernel Integer / Float / Rational / Complex / sprintf / format・marshal・file dirname / path・string modulo）は 0 failures）
+
+- `lazy.with_index.flat_map { |x| }`: packed の [要素, index] はブロックに 2 引数として渡る（CRuby）。`Enumerator::Yielder#__multi?`（内部）を足した。
+- Hash 派生の Marshal: default（'}' の record）を復元する。
+- `File.path(s)` は凍結した複製（凍結済みならそのもの）を返す。`File.dirname("", 0)` は "."。
+- `Integer()` / `Float()` / `Rational()` / `Complex()` の unknown keyword: キーは全て inspect（fix-20 の「非 Symbol はクラス名」は誤りで訂正）。`Float(x, y)` は引数の数の ArgumentError。
+- `format("%c", Rational / Complex)` は #to_int を通す。Bignum の `%.Nd` は 0 フラグを落とす（負の `%024.1d` など）。
+- 見送り: Encoding.default_internal の読み込みの変換（IO の速い道）、cov_fmtr276 の %a / %#g / Complex の message、cov_strip274。
+- 手のテスト: rubyharness `t/hand/fix21_misc_1201.rb`。
+
 ## 2026-12-01: fix-20（gate255 PASS: CODEQL=1 全 18 検査 ok（value-read 254 ≤ 257）・build 118 s 警告 0・test NEW 0（もう落ちない 36 行）・STRESS 64 の 1/4 shard で NEW 0（もう落ちない 1 行）・rubyspec NO REGRESSIONS・後半なし。gate254 は FAIL: sprintf の %d に渡した Hash に unknown keyword を出した（cov_fmtn226 1903・1904）・IO#dup が @autoclose を写した（rubyspec core/io/dup_spec）・range.c の sv の読み直しで value-read 259 → 直して gate255。cov_succ268 の TIMEOUT（STRESS 64+MAJOR+NODE_GC）は master の木でも同じ所で止まる（gate254 だけに出た）。手の確認は素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、警告 0、sp3）
 
 - `String#upto`: どちらかの端が 19 桁以上の数字だけの文字列は、10 進文字列のまま数える（幅は受け手、CRuby は Bignum と "%.*d"）。`"99999999999999999999".upto("100000000000000000001")` が 3 件。ブロック無しは今も全部を配列に集める（todo P2）。
