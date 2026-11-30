@@ -1340,6 +1340,18 @@ static bool korb_kw_bool(CTX *c, korb_slice a, const char *name, bool dflt) {
     return KORB_TRUTHY(korb_hash_pairs(VAL2HASH(KORB_SLICE_GET(a, n - 1)))[2 * idx + 1]);
 }
 static RESULT korb_m_md_named_captures(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    uint32_t npos = KORB_SLICE_LEN(a);
+    if (npos >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, npos - 1))) {   /* only symbolize_names: is a keyword */
+        const KorbHash *const kh = VAL2HASH(KORB_SLICE_GET(a, npos - 1));
+        for (uint32_t k = 0; k < kh->len; k++) {
+            const korb_value key = korb_hash_pairs(kh)[2 * k];
+            if (SYMBOL_P(key) && SYM2ID(key) == korb_intern_lit(c->vm, "symbolize_names", 15)) continue;
+            slots[1] = key;
+            return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", SYMBOL_P(key) ? korb_sym_name(c->vm, SYM2ID(key)) : "?");
+        }
+        npos--;
+    }
+    KORB_ARGC_CHECK(c, slots, npos, 0, 0);
     const bool symkeys = korb_kw_bool(c, a, "symbolize_names", false);
     slots[0] = KORB_REF_GET(self); slots[1] = UNWRAP(korb_hash_new(c, slots + 1, 0));
     KorbMatchData *md = VAL2MD(slots[0]);
@@ -1742,6 +1754,7 @@ static RESULT korb_m_re_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slic
 }
 /* CRuby rb_reg_expr_str: a pattern's text between the slashes.  A printable character or a space as is, `/` escaped, "\x"
  * pairs verbatim, any other byte as \xHH (all of 0x80.. in an ASCII-8BIT / US-ASCII pattern, an invalid byte in a UTF-8 one) */
+static uint32_t korb_inspect_resenc(const struct korb_vm *vm);   /* fwd */
 static void korb_re_fprint_src(CTX *c, FILE *ms, const char *p, const char *const end, const uint32_t senc) {
     while (p < end) {
         const unsigned char b = (unsigned char)*p;
@@ -1759,7 +1772,12 @@ static void korb_re_fprint_src(CTX *c, FILE *ms, const char *p, const char *cons
             else { fprintf(ms, "\\x%02X", b); p++; }
             continue;
         }
-        fputc(*p++, ms);
+        if (senc == korb_inspect_resenc(c->vm) || !korb_enc_ascii_compat_idx(c->vm, senc)) { fputc(*p++, ms); continue; }   /* the result encoding itself, and UTF-16/32 sources, print raw */
+        const uint32_t cl = korb_str_char_bytes(c->vm, senc, (const unsigned char *)p, 0, (uint32_t)(end - p));   /* rb_reg_expr_str: a valid multibyte char is \x{CP}, anything else \xNN */
+        if (cl > 1 && korb_enc_bytes_valid(c->vm, senc, p, cl)) {
+            uint32_t ul; const uint32_t cp = korb_enc_codepoint_at(c->vm, senc, (const unsigned char *)p, 0, (uint32_t)(end - p), &ul);
+            fprintf(ms, "\\x{%X}", cp); p += cl;
+        } else { fprintf(ms, "\\x%02X", b); p++; }
     }
 }
 /* a \uXXXX / \u{X ...} escape naming a code point >= 0x80 in pattern source p[0, n) */
@@ -1783,8 +1801,20 @@ static bool korb_re_has_u80(const char *const p, const uint32_t n)
     }
     return false;
 }
+/* a RegexpError whose message is `msg` (len bytes) tagged with encoding `enc` (CRuby: the pattern's) */
+static RESULT korb_re_raise_msg(CTX *c, korb_value *slots, const char *const why, const char *const msg, const size_t len, const uint32_t enc) {
+    const RESULT wr = korb_raise(c, slots, KORB_E_REGEXP, 0, "%s", why);
+    if (wr.state == KORB_NORMAL || !KORB_EXC_P(wr.value)) return wr;
+    slots[0] = wr.value;                                 /* rooted across the string alloc */
+    const RESULT sr = korb_str_new(c, slots + 1, msg, (uint32_t)len);
+    if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+    KORB_STR_ENC_SET(sr.value, enc);
+    KorbException *const we = VAL2EXC(slots[0]);
+    ARO_STORE(c, we, &we->msg, sr.value);
+    return RESULT_RAISE_(slots[0]);
+}
 /* "<why>: /<pattern>/" (rb_reg_desc), the pattern quoted as #inspect does */
-static RESULT korb_re_raise_desc(CTX *c, korb_value *slots, const char *const why, const korb_value pat) {
+static RESULT korb_re_raise_desc_enc(CTX *c, korb_value *slots, const char *const why, const korb_value pat, const uint32_t tag_enc) {
     bool wbe = false;
     if (UNLIKELY(korb_re_enc_unit(c->vm, KORB_STR_ENC(pat), &wbe) != 0)) {   /* UTF-16/32: Onigmo copies the raw bytes (NULs and all) */
         const KorbString *const wp = VAL2STR(pat);
@@ -1792,26 +1822,21 @@ static RESULT korb_re_raise_desc(CTX *c, korb_value *slots, const char *const wh
         char *const wb = malloc(tl);
         if (wb == NULL) abort();
         memcpy(wb, why, wl); memcpy(wb + wl, ": /", 3); memcpy(wb + wl + 3, korb_str_ptr(wp), wp->len); wb[tl - 1] = '/';
-        const uint32_t wenc = KORB_STR_ENC(pat);
-        const RESULT wr = korb_raise(c, slots, KORB_E_REGEXP, 0, "%s", why);
-        if (wr.state == KORB_NORMAL || !KORB_EXC_P(wr.value)) { free(wb); return wr; }
-        slots[0] = wr.value;                                 /* rooted across the string alloc */
-        const RESULT sr = korb_str_new(c, slots + 1, wb, (uint32_t)tl);
+        const RESULT wr = korb_re_raise_msg(c, slots, why, wb, tl, tag_enc);
         free(wb);
-        if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-        KORB_STR_ENC_SET(sr.value, wenc);
-        KorbException *const we = VAL2EXC(slots[0]);
-        ARO_STORE(c, we, &we->msg, sr.value);
-        return RESULT_RAISE_(slots[0]);
+        return wr;
     }
     char *buf = NULL; size_t z = 0; FILE *const ms = open_memstream(&buf, &z);
     const KorbString *const ps = VAL2STR(pat);
     fprintf(ms, "%s: /", why);
     korb_re_fprint_src(c, ms, korb_str_ptr(ps), korb_str_ptr(ps) + ps->len, KORB_STR_ENC(pat));
     fputc('/', ms); fclose(ms);
-    const RESULT r = korb_raise(c, slots, KORB_E_REGEXP, 0, "%s", buf);
+    const RESULT r = korb_re_raise_msg(c, slots, why, buf, z, tag_enc);
     free(buf);
     return r;
+}
+static RESULT korb_re_raise_desc(CTX *c, korb_value *slots, const char *const why, const korb_value pat) {
+    return korb_re_raise_desc_enc(c, slots, why, pat, KORB_STR_ENC(pat));
 }
 /* /source/flags: Regexp#inspect and the C printer (p, Array#inspect) */
 static void korb_re_fprint_inspect(CTX *c, FILE *ms, const KorbRegexp *const re) {
@@ -3207,6 +3232,7 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
         if (UNLIKELY(why != NULL)) return korb_re_raise_desc(c, slots, why, slots[0]);
         if (fixed != UINT32_MAX && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(slots[0]))) flags |= KORB_RE_FIXENC;
     }
+    const uint32_t src_enc = KORB_STR_ENC(slots[0]);   /* the error message keeps this, not the US-ASCII retag below */
     /* CRuby tags a 7-bit ASCII pattern US-ASCII, and #source reports that — so
      * the pattern String cannot be shared with the caller's. */
     if (!(flags & (64u | 128u | 256u | 512u | KORB_RE_FIXENC)) &&   /* /n /u /e /s pin their own */
@@ -3225,12 +3251,12 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
         const char *xwhy = NULL;
         const int wv = UNLIKELY(KORB_STR_ENC(slots[0]) >= KORB_ENC_OTHER_MIN) ? korb_re_valid_wide(c->vm, vf, slots[0], flags, &xwhy) : 2;
         const unsigned vflags = korb_re_vflags(c->vm, slots[0], flags);   /* see korb_re_pat_bytewise_p */
-        if (UNLIKELY(wv == -2)) return korb_re_raise_desc(c, slots, xwhy, slots[0]);
+        if (UNLIKELY(wv == -2)) return korb_re_raise_desc_enc(c, slots, xwhy, slots[0], src_enc);
         if (UNLIKELY(wv < 0)) return korb_raise(c, slots, KORB_E_REGEXP, 0, "invalid multibyte character");
         if (wv == 0 || (wv == 2 && !vf(korb_str_ptr(ps), ps->len, vflags))) {
             /* the engine's own reason, quoted like CRuby ("<why>: /<pattern>/") */
             const char *const m = korb_re_error(c->vm);
-            return korb_re_raise_desc(c, slots, m ? m : "invalid regular expression", slots[0]);
+            return korb_re_raise_desc_enc(c, slots, m ? m : "invalid regular expression", slots[0], src_enc);
         }
         if (wv == 2 && !from_regexp) CHECK(korb_re_emit_warnings(c, slots + 1, a.p + KORB_FLINK_OFF, slots[0]));
     }
