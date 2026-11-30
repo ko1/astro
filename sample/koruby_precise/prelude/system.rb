@@ -2048,8 +2048,6 @@ module Process
     def success? = exited? ? exitstatus == 0 : nil
     def coredump? = signaled? && (@raw & 0x80) != 0
     def ==(other) = other.is_a?(Status) ? to_i == other.to_i : to_i == other
-    def &(mask) = @raw & mask
-    def >>(n) = @raw >> n
   end
 
   def self.__mkstatus(pid, raw) = Status.new(pid, raw)
