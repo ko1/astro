@@ -142,7 +142,7 @@ static RESULT korb_path_coerce(CTX *c, korb_value *slots, korb_slice a, uint32_t
     static const struct { const char *name; uint32_t len; } conv[] = { { "to_path", 7 }, { "to_str", 6 } };
     for (size_t i = 0; i < sizeof conv / sizeof conv[0] && !KORB_STRING_P(v); i++) {
         const uint32_t mid = korb_intern(c->vm, conv[i].name, conv[i].len);
-        if (!korb_responds_to(c, v, mid)) continue;
+        if (!korb_responds_to_coerce_p(c, slots, &v, mid)) continue;   /* respond_to_missing? too (rb_check_funcall) */
         slots[0] = v;                              /* receiver, rooted across the dispatch */
         const RESULT r = korb_send_impl(c, slots + 1, mid, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
@@ -474,7 +474,7 @@ static RESULT korb_file_join_str(CTX *c, korb_value *slots, korb_value pv, char 
         const char *const tname = korb_coerce_name(c, pv);   /* interned: before any dispatch */
         for (uint32_t k = 0; k < 2 && !KORB_STRING_P(pv); k++) {
             const uint32_t mid = korb_intern(c->vm, conv[k], (uint32_t)strlen(conv[k]));
-            if (!AROH_IS_GC_OBJECT(pv) || !korb_responds_to(c, pv, mid)) continue;
+            if (!AROH_IS_GC_OBJECT(pv) || !korb_responds_to_coerce_p(c, slots, &pv, mid)) continue;   /* respond_to_missing? too (rb_check_funcall) */
             slots[0] = pv;
             const RESULT r = korb_send(c, slots + 1, mid, 0, 0);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
