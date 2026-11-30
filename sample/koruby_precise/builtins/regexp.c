@@ -2452,9 +2452,18 @@ static RESULT korb_m_str_scan(CTX *c, korb_value *slots, korb_ref self, korb_sli
 /* 0, or a \k<name> CRuby rejects: 1 = no such group (*bad_at / *bad_len name it), 2 = malformed */
 static int korb_re_expand_repl(CTX *c, struct korb_bb *const ms, const char *rep, uint32_t rn, const char *subj, uint32_t slen, const korb_re_match_t *m, korb_value re,
                                uint32_t *const bad_at, uint32_t *const bad_len) {
+    bool named = false;   /* decided before the loop: `re` is not read again after a may-GC call */
+    if (KORB_REGEXP_P(re) && c->vm->re_named_fn != NULL) {
+        for (uint32_t k = 0; k + 1 < rn; k++) if (rep[k] == '\\' && rep[k + 1] >= '1' && rep[k + 1] <= '9') {
+            const korb_re_named_fn_t nf0 = (korb_re_named_fn_t)c->vm->re_named_fn; const KorbString *const pat0 = VAL2STR(VAL2RE(re)->source); int idx0 = -1;
+            named = nf0(korb_str_ptr(pat0), pat0->len, VAL2RE(re)->flags, 0, &idx0) != NULL;
+            break;
+        }
+    }
     for (uint32_t i = 0; i < rn; i++) {
         if (rep[i] == '\\' && i + 1 < rn) {
             char nx = rep[i + 1];
+            if (nx >= '1' && nx <= '9' && named) { i++; continue; }   /* named groups make plain \N empty (CRuby) */
             if (nx >= '0' && nx <= '9') { int g = nx - '0'; if (g <= m->n_groups && m->starts[g] >= 0) korb_bb_put(ms, subj + m->starts[g], (size_t)(m->ends[g] - m->starts[g])); i++; continue; }
             else if (nx == '&') { if (m->starts[0] >= 0) korb_bb_put(ms, subj + m->starts[0], (size_t)(m->ends[0] - m->starts[0])); i++; continue; }
             else if (nx == '+') { for (int g = m->n_groups; g >= 1; g--) if (m->starts[g] >= 0) { korb_bb_put(ms, subj + m->starts[g], (size_t)(m->ends[g] - m->starts[g])); break; } i++; continue; }
