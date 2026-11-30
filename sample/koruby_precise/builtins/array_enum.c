@@ -724,11 +724,13 @@ static RESULT korb_ary_minmax_by_n(CTX *c, korb_value *slots, korb_ref self, kor
     return RESULT_OK(KORB_REF_GET(dst));
 }
 static RESULT korb_m_ary_min_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (block == NULL) return korb_ary_to_enum(c, slots, self, "min_by");
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) return korb_ary_minmax_by_n(c, slots, self, KORB_SLICE_GET(a, 0), block, def_env, cself, false);
     return korb_ary_minmax_by(c, slots, self, block, def_env, cself, -1);
 }
 static RESULT korb_m_ary_max_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (block == NULL) return korb_ary_to_enum(c, slots, self, "max_by");
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) return korb_ary_minmax_by_n(c, slots, self, KORB_SLICE_GET(a, 0), block, def_env, cself, true);
     return korb_ary_minmax_by(c, slots, self, block, def_env, cself,  1);
@@ -1827,7 +1829,7 @@ static RESULT korb_m_ary_find_index(CTX *c, korb_value *slots, korb_ref self, ko
                 RESULT r = korb_send_impl(c, slots + 3, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 if (KORB_TRUTHY(r.value)) return RESULT_OK(LONG2FIX(i));
-            } else if (korb_value_eq(e, slots[0])) {
+            } else if (e == slots[0] || korb_value_eq(e, slots[0])) {   /* rb_equal: the same object is equal (a shared NaN) */
                 return RESULT_OK(LONG2FIX(i));
             }
         }
@@ -2210,10 +2212,10 @@ static RESULT korb_num_binop(CTX *c, korb_value *slots, korb_value l, korb_value
           case 0: if (LIKELY(!__builtin_add_overflow(a, b, &res) && FIXABLE(res))) return RESULT_OK(LONG2FIX(res)); break;
           case 1: if (LIKELY(!__builtin_sub_overflow(a, b, &res) && FIXABLE(res))) return RESULT_OK(LONG2FIX(res)); break;
           case 2: if (LIKELY(!__builtin_mul_overflow(a, b, &res) && FIXABLE(res))) return RESULT_OK(LONG2FIX(res)); break;
-          case 3: if (UNLIKELY(b == 0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0"); return RESULT_OK(LONG2FIX(korb_int_fdiv(a, b)));
+          case 3: if (UNLIKELY(b == 0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0"); if (UNLIKELY(b == -1 && a == FIXNUM_MIN)) break; return RESULT_OK(LONG2FIX(korb_int_fdiv(a, b)));
           default: if (UNLIKELY(b == 0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0"); return RESULT_OK(LONG2FIX(korb_int_fmod(a, b)));
         }
-        return korb_int_arith(c, slots, l, r, op, 0);    /* +,-,* overflow → promote to Bignum */
+        return korb_int_arith(c, slots, l, r, op, 0);    /* overflow (and -2**62 / -1) → promote to Bignum */
     }
     if (KORB_INTEGER_P(l) && KORB_INTEGER_P(r))          /* Bignum operand(s) → exact integer arith */
         return korb_int_arith(c, slots, l, r, op, 0);

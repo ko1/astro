@@ -1286,8 +1286,12 @@ static RESULT korb_m_time_to_r(CTX *c, korb_value *slots, korb_ref self, korb_sl
     else {                                                 /* sec + nsec/10**9 in Integer / Rational arithmetic */
         const long ns = korb_time_nsec_of(c, t);
         slots[0] = UNWRAP(korb_int_from_i128(c, slots, sec));
-        slots[1] = ns == 0 ? LONG2FIX(0) : UNWRAP(korb_rat_new(c, slots + 1, ns, 1000000000));
-        base = UNWRAP(korb_send(c, slots + 2, korb_intern_lit(c->vm, "+", 1), 0, 1));
+        if (ns == 0) {                                     /* still a Rational (n/1), as the near-epoch path answers */
+            base = UNWRAP(korb_rat_new_v(c, slots + 1, slots[0], LONG2FIX(1)));
+        } else {
+            slots[1] = UNWRAP(korb_rat_new(c, slots + 1, ns, 1000000000));
+            base = UNWRAP(korb_send(c, slots + 2, korb_intern_lit(c->vm, "+", 1), 0, 1));
+        }
     }
     return korb_time_add_subns(c, slots, self, base);
 }

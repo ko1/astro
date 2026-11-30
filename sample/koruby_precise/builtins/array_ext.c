@@ -1408,7 +1408,6 @@ static RESULT korb_m_ary_delete(CTX *c, korb_value *slots, korb_ref self, korb_s
     return RESULT_OK(slots[2]);
 }
 static RESULT korb_m_ary_delete_at(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     korb_value iv = KORB_SLICE_GET(a, 0);
     korb_sword_t i;
     if (!korb_to_index(iv, &i)) {                        /* coerce index via #to_int */
@@ -1416,10 +1415,11 @@ static RESULT korb_m_ary_delete_at(CTX *c, korb_value *slots, korb_ref self, kor
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         if (!korb_to_index(iv, &i)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
     }
-    if (UNLIKELY(!FIXNUM_P(KORB_SLICE_GET(a, 0)))) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* #to_int ran Ruby (rb_ary_modify) */
-    KorbArray *ary = VAL2ARY(KORB_REF_GET(self));       /* re-read after possible dispatch */
-    if (i < 0) i += ary->len;
-    if (i < 0 || (uintptr_t)i >= (uintptr_t)ary->len) return RESULT_OK(KORB_NIL);
+    const KorbArray *const ary0 = VAL2ARY(KORB_REF_GET(self));   /* re-read after possible dispatch */
+    if (i < 0) i += ary0->len;
+    if (i < 0 || (uintptr_t)i >= (uintptr_t)ary0->len) return RESULT_OK(KORB_NIL);   /* an index past the end is nil even when frozen (rb_ary_delete_at) */
+    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    KorbArray *const ary = VAL2ARY(KORB_REF_GET(self));
     void *const it = korb_ary_owner(ary); korb_value *const it_d = korb_ary_ptr(ary);
     korb_value removed = it_d[i];
     if (i == 0 && korb_ary_deque_ok(ary)) { korb_ary_drop_front(c, ary, 1); return RESULT_OK(removed); }   /* ARYDEQUE, as shift */

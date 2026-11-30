@@ -826,14 +826,30 @@ static RESULT korb_m_hash_rassoc(CTX *c, korb_value *slots, korb_ref self, korb_
     }
     return RESULT_OK(KORB_NIL);
 }
-/* true if every pair of `sub` appears in `sup` with an equal value */
-static bool korb_hash_is_subset(const KorbHash *sub, const KorbHash *sup) {
-    for (uint32_t i = 0; i < sub->len; i++) {
-        int32_t idx = korb_hash_find(sup, korb_hash_pairs(sub)[2*i]);
-        if (idx < 0) return false;
-        if (!korb_value_eq(korb_hash_pairs(sub)[2*i+1], korb_hash_pairs(sup)[2*idx+1])) return false;
+/* every pair of slots[0] appears in slots[1] with a value == (rb_equal: identical is equal); keys via #hash/#eql? */
+static RESULT korb_hash_is_subset(CTX *c, korb_value *slots) {
+    if (UNLIKELY(KORB_STACK_ADDR() < c->cstack_limit || slots + 64 > c->slots_limit))   /* recursion through values runs no Ruby frame */
+        return korb_raise(c, slots, KORB_E_SYSSTACK, 0, "stack level too deep");
+    const uint32_t n = VAL2HASH(slots[0])->len;
+    const bool eqr = KORB_EQ_REDEF(c);   /* read once: the loop calls out of line */
+    for (uint32_t i = 0; i < n && i < VAL2HASH(slots[0])->len; i++) {
+        const korb_value k = korb_hash_pairs(VAL2HASH(slots[0]))[2 * i];
+        RESULT ferr; const int32_t j = korb_hash_find_ctx(c, slots + 2, KORB_REF_AT(&slots[1]), k, &ferr);
+        if (UNLIKELY(ferr.state != KORB_NORMAL)) return ferr;
+        if (j < 0) return RESULT_OK(KORB_FALSE);
+        const korb_value v = korb_hash_pairs(VAL2HASH(slots[0]))[2 * i + 1];   /* after the find: user #hash may GC */
+        const korb_value v2 = korb_hash_pairs(VAL2HASH(slots[1]))[2 * j + 1];
+        if (v == v2) continue;
+        if (korb_eq_send_p_(eqr, v, v2)) {
+            slots[2] = v; slots[3] = v2;
+            const RESULT r = korb_send_impl(c, slots + 4, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
+            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            if (!KORB_TRUTHY(r.value)) return RESULT_OK(KORB_FALSE);
+        } else if (!korb_value_eq(v, v2)) {
+            return RESULT_OK(KORB_FALSE);
+        }
     }
-    return true;
+    return RESULT_OK(KORB_TRUE);
 }
 /* op: 0 `<`  1 `<=`  2 `>`  3 `>=` (subset/superset comparison) */
 static RESULT korb_hash_cmp_op(CTX *c, korb_value *slots, korb_ref self, korb_slice a, int op) {
@@ -849,16 +865,18 @@ static RESULT korb_hash_cmp_op(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (UNLIKELY(!KORB_HASH_P(ov)))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Hash", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
     }
-    slots[0] = ov;                                              /* root the (possibly coerced) operand across the compare */
-    const KorbHash *me = VAL2HASH(KORB_REF_GET(self)), *other = VAL2HASH(slots[0]);
-    bool res;
+    const uint32_t mylen = VAL2HASH(KORB_REF_GET(self))->len, olen = VAL2HASH(ov)->len;
+    bool pre;                                                    /* size precondition, checked before any #== call */
     switch (op) {
-      case 0: res = me->len <  other->len && korb_hash_is_subset(me, other); break;
-      case 1: res = me->len <= other->len && korb_hash_is_subset(me, other); break;
-      case 2: res = me->len >  other->len && korb_hash_is_subset(other, me); break;
-      default: res = me->len >= other->len && korb_hash_is_subset(other, me); break;
+      case 0: pre = mylen <  olen; break;
+      case 1: pre = mylen <= olen; break;
+      case 2: pre = mylen >  olen; break;
+      default: pre = mylen >= olen; break;
     }
-    return RESULT_OK(res ? KORB_TRUE : KORB_FALSE);
+    if (!pre) return RESULT_OK(KORB_FALSE);
+    if (op <= 1) { slots[0] = KORB_REF_GET(self); slots[1] = ov; }   /* root both across #hash / #eql? / #== dispatch */
+    else         { slots[0] = ov; slots[1] = KORB_REF_GET(self); }
+    return korb_hash_is_subset(c, slots);
 }
 static RESULT korb_m_hash_lt(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { return korb_hash_cmp_op(c, slots, self, a, 0); }
 static RESULT korb_m_hash_le(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { return korb_hash_cmp_op(c, slots, self, a, 1); }

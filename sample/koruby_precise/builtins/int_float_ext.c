@@ -214,6 +214,11 @@ static RESULT korb_m_hash_to_h(CTX *c, korb_value *slots, korb_ref self, korb_sl
         const korb_value sv = KORB_REF_GET(self);
         if (LIKELY(!(AROH_IS_GC_OBJECT(sv) && (((const AroObjectHeader *)(uintptr_t)sv)->flags & KORB_FL_HAS_KLASS))))
             return RESULT_OK(sv);
+        {   /* a singleton class alone (`def h.foo`) leaves the class a plain Hash: self (rb_obj_class) */
+            korb_value rk = korb_hdr_klass(sv);
+            while (KORB_CLASS_P(rk) && VAL2CLASS(rk)->is_singleton) rk = VAL2CLASS(rk)->superclass;
+            if (rk == korb_builtin_class_obj(c->vm, KORB_C_HASH)) return RESULT_OK(sv);
+        }
         slots[0] = UNWRAP(korb_hash_new(c, slots, VAL2HASH(sv)->len));
         korb_ref plain = KORB_REF_AT(&slots[0]);
         for (uint32_t i = 0; ; i++) {

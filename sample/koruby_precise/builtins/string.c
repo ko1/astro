@@ -2003,6 +2003,13 @@ static RESULT korb_str_target_span(CTX *c, korb_value *slots, korb_ref self, kor
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_str_aset(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const uint32_t fl = ((const AroObjectHeader *)(uintptr_t)KORB_REF_GET(self))->flags;
+    if (UNLIKELY((fl & KORB_FL_FROZEN) && !(fl & KORB_FL_CHILLED)) && KORB_SLICE_LEN(a) >= 2 && KORB_SLICE_LEN(a) <= 3) {
+        bool ff; uint32_t fbs, fbe;   /* CRuby locates the target first: a bad range / index is RangeError / IndexError, not FrozenError */
+        const RESULT fsp = korb_str_target_span(c, slots, self, KORB_SLICE_GET(a, 0), KORB_SLICE_LEN(a) == 3 ? KORB_SLICE_GET(a, 1) : KORB_NIL, &ff, &fbs, &fbe, true);
+        if (UNLIKELY(fsp.state != KORB_NORMAL)) return fsp;
+        if (!ff) return korb_raise(c, slots, KORB_E_INDEX, 0, "index out of string");
+    }
     KORB_STR_MODIFY(c, slots, self);
     uint32_t na = KORB_SLICE_LEN(a);
     if (UNLIKELY(na < 2 || na > 3)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2..3)", na);
