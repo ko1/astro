@@ -46,6 +46,15 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
+## 2026-11-30: fix-18（gate248 の結果は節の末尾に追記）
+
+- `Kernel#puts`（$stdout を write だけの object にしたとき）: Array は要素ごとに `write(行, "\n")`、空文字・nil は `write("\n")`、`puts []` は何も書かない。KorbIORep に `nl_added` を足した（メモリ sink の puts が改行を自分で足したか）。write を上書きした StringIO の子クラスの `puts` も同じ writev（arity 1 の write は 1 つずつ）。
+- ENV: `delete` が 1024 バイト超の名前でも消す、`ENV.dig` を消した（CRuby に無い）、`update` / `merge!` が #to_hash を持つ object を受ける、`ENV[k] = 値` は値の型（TypeError）→ 値の中身（NUL・encoding）→ 名前の EINVAL の順。
+- `Hash#value?` は同じ object なら true（NaN）、`Hash#eql?` は compare_by_identity の違いで false。
+- `Regexp.last_match(1.5)` は NUM2INT、`Object.autoload?(3)` は TypeError・`:lower` は nil。
+- Complex の部分の加減算は CRuby の f_add / f_sub と同じく exact zero の相手を省く（`-0.0 * Complex(0, 1)` が (-0.0-0.0i)）。
+- 手のテスト: rubyharness `t/hand/fix18_{env,hash,puts_writev,misc}_1130.rb`。手の確認は素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0（ビルド警告 0）。基準線: gate247 でもう落ちない 875 行を KNOWN_FAIL.koruby から消した（rubyharness f3e9e14）。
+
 ## 2026-11-30: fix-17（gate247: 自分の変更に関わる NEW 0。NEW は cov_fn251_1130 の 393〜397（新しい cov のテスト。出力に Dir.mktmpdir の乱数の名前が残る）と STRESS 17 の cov_fn161_1130 の 16・17（同じく一時ディレクトリの名前）だけで、lead の判断待ち（master に未 merge）。gate246 は FAIL: codeql の value-read 258 > 257（remove_const で selfv を使った）→ KORB_REF_GET(self) にして gate247。build 120 s・codeql 全 18 検査 ok・rubyspec NO REGRESSIONS・後半なし。手の確認は素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0）
 
 - 逆順の範囲の `Range#min`: `<=>` を呼んで（CRuby の r_less、nil は大きい扱い）nil を返す（範囲の取り直しも）。gc 担当の `Range#max` の取り直しの patch（gc_range_max_1130.patch）も同じ gate に入れた。
