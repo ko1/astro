@@ -46,6 +46,15 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
+## 2026-11-30: fix-13 の 2 回目（gate236: PASS。gate235 は CodeQL value-read-after-gc 259 > 257 で FAIL: Array#dig / Hash#dig の #to_int の後で添字（key）を読み直さず message に使っていた → slice から読み直して gate236。STRESS は 64 + MAJOR_EVERY=1 の 1/4 shard・CodeQL 全 18 検査 ok・build 128 s・test NEW 0（1053 行は「もう落ちない」）・stress NEW 0・rubyspec NO REGRESSIONS・後半なし。gate236 の途中で gc 担当が lease を返してしまい lead が取り直した。所要時間（build 128 s・test 130 s・stress 119 s）は gate234 / 235 と同程度で、重なった形跡は見えない）
+
+- Struct のメンバーが ==/eql? を再定義した Struct のとき、外側の Struct の比較はそのメソッドを呼ぶ（cov_stcmp202 (1)。手のテスト fix13_struct_member_eq）。
+- Hash#rassoc は値の #== を呼ぶ・Range#find / detect の引数は 0..1（cov_ex205。fix13_rassoc_find_argc）。
+- Array#dig / Hash#dig の Array の添字は #to_int / Float を通す、fill の引数の数の message は 1..3（cov_afill196。fix13_dig_toint_fill_msg）。
+- ENV.each / each_pair は [k, v] の 1 引数を yield（cov_fn201 (1)。fix13_env_each_pair）。
+- permutation / combination / repeated_* / min_by(n) / max_by(n) の個数の引数: #to_int・Bignum は RangeError・型名つきの TypeError（cov_ex205 (1)(6)。fix13_count_args）。
+- tr! / tr_s! の to_str を持つ from が nil を返していた件、非 String の message の型名、dig の「does not have #dig method」のクラス名（cov_fn193 (2)(3)。fix13_tr_bang_to_str）。
+
 ## 2026-11-30: fix-13（1 回目 = gate234: fix-12 の未 merge の 7 commit + vm->screg の GC の直し。GATE_STRESS=all・CODEQL=1・build 118 s・警告 0・test NEW 0（835 行は「もう落ちない」）・stress 5 構成のうち NEW は STRESS 7 の cov_comp198 466 の 1 行だけ（lead が許した 2 行のうちの 1 つ。cov_fn187 42 は今回は出なかった）・WHOLE_CRASH なし（cov_mod194 は MAJOR_EVERY=1 の 2 構成とも通過）・rubyspec NO REGRESSIONS・CodeQL 全 18 検査 ok（value-read 257 ≤ 257、objptr 190 ≤ 204、parked-param 8 ≤ 8、param 195 ≤ 195）・後半なし・verdict は FAIL（cov_comp198 466 のため）だが brief の 4. のとおり他の NEW が 0 であることを log で確かめて merge）
 
 - fix-12 の gate233 で FAIL したため未 merge だった 7 commit（Rational / Complex の ivar の FrozenError、Complex(NaN, 1) の ==、Process::Status#& / #>> の削除、File.chmod の mode、バッククォートの NUL、Process.wait の引数、片方だけ String の端を持つ Range#include?）を、手のテスト fix12e / fix12f（rubyharness に追加）と KNOWN_FAIL.koruby の 4 行の更新（fix12_unmerged_KNOWN_FAIL_1130.patch）と一緒に入れた。
