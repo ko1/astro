@@ -377,6 +377,10 @@ static RESULT korb_m_int_remainder(CTX *c, korb_value *slots, korb_ref self, kor
     }
     if (KORB_RATIONAL_P(o)) return korb_int_rat_divmod(c, slots, KORB_REF_GET(self), o, 3);
     if (UNLIKELY(!KORB_INTEGER_P(o))) {                /* non-numeric arg → the coerce protocol */
+        if (KORB_COMPLEX_P(o)) {                        /* CRuby coerces, then calls Complex#% (undefined): NoMethodError */
+            slots[0] = o; slots[1] = KORB_REF_GET(self);
+            return korb_send(c, slots + 2, korb_intern_lit(c->vm, "%", 1), 0, 1);
+        }
         if (KORB_OBJECT_P(o)) {                         /* num_remainder: coerce, then % and the sign tests */
             slots[0] = KORB_REF_GET(self); slots[1] = o;
             return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__num_remainder", 15), 0, 1);

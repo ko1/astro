@@ -276,6 +276,10 @@ static RESULT korb_m_flt_modulo(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_flt_remainder(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     double o; if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &o))) {
         korb_value ov = KORB_SLICE_GET(a, 0);
+        if (KORB_COMPLEX_P(ov)) {                       /* CRuby coerces, then calls Complex#% (undefined): NoMethodError */
+            slots[0] = ov; slots[1] = KORB_REF_GET(self);
+            return korb_send(c, slots + 2, korb_intern_lit(c->vm, "%", 1), 0, 1);
+        }
         if (KORB_OBJECT_P(ov)) { bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &ov, "remainder", 0, &h); if (h) return cr; }
         return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, ov));
     }
