@@ -2767,7 +2767,7 @@ static RESULT korb_m_str_tr(CTX *c, korb_value *slots, korb_ref self, korb_slice
         slots[1] = r.value;
     }
     if (UNLIKELY(!KORB_STRING_P(slots[0]) || !KORB_STRING_P(slots[1])))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_STRING_P(slots[0]) ? slots[1] : slots[0]));
     CHECK(korb_str_tr_enc_check(c, slots + 2, KORB_REF_GET(self), slots[0], slots[1]));
     const korb_value fv = slots[0], tv = slots[1];
     const KorbString *fs = VAL2STR(fv), *ts = VAL2STR(tv);
@@ -2826,7 +2826,7 @@ static RESULT korb_m_str_tr_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
         slots[1] = r.value;
     }
     if (UNLIKELY(!KORB_STRING_P(slots[0]) || !KORB_STRING_P(slots[1])))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_STRING_P(slots[0]) ? slots[1] : slots[0]));
     CHECK(korb_str_tr_enc_check(c, slots + 2, KORB_REF_GET(self), slots[0], slots[1]));
     const korb_value fv = slots[0], tv = slots[1];
     const KorbString *fs = VAL2STR(fv), *ts = VAL2STR(tv);
@@ -4778,6 +4778,31 @@ static bool korb_str_tr_matched(korb_ref self, korb_value fv) {
     }
     return false;
 }
+/* tr! / tr_s! (two sets): convert a #to_str `from` once here so the "did anything match" test sees the String. */
+static RESULT korb_tr_bang_two(CTX *c, korb_value *slots, korb_ref self, korb_slice a, RESULT (*const fn)(CTX *, korb_value *, korb_ref, korb_slice)) {
+    korb_slice ea = a;
+    const korb_value f0 = KORB_SLICE_GET(a, 0);
+    if (KORB_SLICE_LEN(a) == 2 && !KORB_STRING_P(f0) && KORB_OBJECT_P(f0) && !KORB_HASH_P(f0)) {
+        const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
+        slots[0] = f0;                                    /* the receiver sits at base[-1] of the calls below */
+        if (korb_responds_to_coerce(c, slots + 1, slots[0], to_str)) {
+            const RESULT r = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
+            slots[0] = r.value;
+        }
+        slots[1] = KORB_SLICE_GET(a, 1);
+        ea = KORB_SLICE_MAKE(&slots[0], 2);
+        const bool matched = korb_str_tr_matched(self, slots[0]);
+        const RESULT tr = korb_str_bang_from(c, slots + 2, self, fn(c, slots + 2, self, ea), false);
+        if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
+        return RESULT_OK(matched ? KORB_REF_GET(self) : KORB_NIL);
+    }
+    const bool matched = korb_str_tr_matched(self, f0);
+    const RESULT tr = korb_str_bang_from(c, slots, self, fn(c, slots, self, ea), false);
+    if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
+    return RESULT_OK(matched ? KORB_REF_GET(self) : KORB_NIL);
+}
 static RESULT korb_m_str_tr_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_STR_MODIFY(c, slots, self);
     KORB_STR_WIDE_TR("tr!");
@@ -4794,18 +4819,12 @@ static RESULT korb_m_str_tr_bang(CTX *c, korb_value *slots, korb_ref self, korb_
         KORB_STR_ENC_SET(KORB_REF_GET(self), renc);
         return RESULT_OK(KORB_REF_GET(self));
     }
-    const bool matched = korb_str_tr_matched(self, KORB_SLICE_GET(a, 0));
-    RESULT r = korb_str_bang_from(c, slots, self, korb_m_str_tr(c, slots, self, a), false);
-    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    return RESULT_OK(matched ? KORB_REF_GET(self) : KORB_NIL);
+    return korb_tr_bang_two(c, slots, self, a, korb_m_str_tr);
 }
 static RESULT korb_m_str_tr_s_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_STR_MODIFY(c, slots, self);
     KORB_STR_WIDE_TR("tr_s!");
-    const bool matched = korb_str_tr_matched(self, KORB_SLICE_GET(a, 0));
-    RESULT r = korb_str_bang_from(c, slots, self, korb_m_str_tr_s(c, slots, self, a), false);
-    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    return RESULT_OK(matched ? KORB_REF_GET(self) : KORB_NIL);
+    return korb_tr_bang_two(c, slots, self, a, korb_m_str_tr_s);
 }
 /* the enumerator form must not raise at construction, so the check is a flag */
 static RESULT korb_str_codepoints_impl(CTX *c, korb_value *slots, korb_ref self, bool check) {
