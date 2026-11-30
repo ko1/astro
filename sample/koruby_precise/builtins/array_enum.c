@@ -708,6 +708,7 @@ static RESULT korb_ary_minmax_by_n(CTX *c, korb_value *slots, korb_ref self, kor
     korb_sword_t n;
     if (UNLIKELY(!korb_to_index(nv, &n))) return korb_raise_no_int(c, slots, nv);
     if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative size (%ld)", (long)n);
+    if (UNLIKELY(n == 0)) return korb_ary_new(c, slots, 0);   /* the block is never called */
     RESULT sr = korb_m_ary_sort_by(c, slots, self, KORB_SLICE_MAKE(NULL, 0), block, def_env, cself);   /* ascending by key */
     if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
     slots[0] = sr.value;                                 /* sorted copy (rooted) */

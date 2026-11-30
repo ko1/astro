@@ -3479,7 +3479,7 @@ static RESULT korb_m_str_to_i(CTX *c, korb_value *slots, korb_ref self, korb_sli
     /* Radix is validated for a truly-EMPTY string or when there's content to
      * parse; a non-empty whitespace/sign-only string returns 0 without checking
      * (CRuby quirk: ""..to_i(1) raises, but "  ".to_i(1) → 0). */
-    if (UNLIKELY(have_base && base != 0 && (base < 2 || base > 36) && (end == 0 || i < end)))
+    if (UNLIKELY(have_base && (base < 0 || (base != 0 && (base < 2 || base > 36) && (end == 0 || i < end)))))   /* a negative radix is always invalid (rb_str_to_i) */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid radix %d", base);
     if (i >= end) return RESULT_OK(LONG2FIX(0));      /* blank / sign-only (non-empty) → 0 */
     if (i + 1 < end && d[i] == '0') {                /* base prefix */
