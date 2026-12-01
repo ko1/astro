@@ -5,6 +5,10 @@
 実 migration から抽出した cookbook。 詳細設計は `docs/gc_design.md`、 audit 機構の
 理屈は `docs/gc_design.md §3.3` を参照。
 
+> **2026-12-01 監査**: `ARO_GC_VALUE_TYPEDEFED` (今は無い) → `ARO_VALUE`、 PURGE が効くのは
+> `GC=copy` だけであること、 koruby_precise の状況、 壊れた参照を直した。 移行で守る規則の一覧は
+> `gc_design.md` §4 (A)〜(G) を正とする。
+
 ## 全体像
 
 precise GC への移行は **6 phase** に分けて漸進的に進めるのが安全 (= 各 phase
@@ -71,9 +75,10 @@ heap object base struct (= 例: `RBasic`、 `sobj` 等) の先頭 field を
 // context.h (sample 側)
 #include "precise_gc/gc_types.h"   // AroObjectHeader 等の型定義 のみ
 
-// VALUE 型が sample 固有 (= intptr_t / uintptr_t / int64_t 等) なら:
-typedef uintptr_t VALUE;
-#define ARO_GC_VALUE_TYPEDEFED 1   // gc.h の forward decl をスキップ
+// 値の型が sample 固有なら、 gc.h より前に ARO_VALUE でその名前を教える
+// (無ければ gc.h が `typedef intptr_t VALUE; #define ARO_VALUE VALUE` を置く):
+typedef uintptr_t my_value;
+#define ARO_VALUE my_value         // koruby_precise: #define ARO_VALUE korb_value
 
 struct RBasic {
     AroObjectHeader head;          // 8 B、 framework controlled
@@ -244,8 +249,11 @@ process(a->ptr);
 
 ```sh
 make ARO_GC_WB_AUDIT=1 GC=copy           # compile error で漏れ check
-BARUBY_GC_PURGE=1 BARUBY_GC_STRESS=1 ./your_sample script.rb   # runtime audit
+ASTRO_GC_PURGE=1 ASTRO_GC_STRESS=1 ./your_sample script.rb   # runtime audit (PURGE は GC=copy のときだけ効く)
 ```
+
+env は `ASTRO_GC_*` が正、 `BARUBY_GC_*` も読む。 `ASTRO_GC_STRESS=N` で N 回の確保ごと。
+1 つの間隔は特定の時機しか突かないので、 間隔を変えて流す (koruby は 64 / 17 / 7)。
 
 ## Phase 4: 特殊機構
 
@@ -307,13 +315,17 @@ VALUE korb_bignum_new(...) {
     if ((_h->flags & T_MASK) == T_BIGNUM) {                          \
         struct korb_bignum *_b = (struct korb_bignum *)(payload);    \
         mpz_clear(_b->mpz);                                          \
-        aro_gc_account_external(NULL, -(...));                       \
+        aro_gc_account_external(c, -(...));  /* NULL は不可 (deref する)。 \
+           koruby は展開先 aro_gc_finalize_walk の引数 c を使う */    \
     }                                                                 \
     /* FILE * close 等も同様 */                                       \
 } while (0)
 ```
 
-詳細は `docs/gc_design.md §7.7.5` を参照。
+詳細は `docs/gc_design.md §7.7` の「finalizer / external resource 注意」 を参照。
+利用者のコードを走らせる finalizer (Ruby の `define_finalizer` など) は `AROH_FINALIZE` の中で
+走らせず、 GC の後に sample 側で走らせる (GC の最中に確保できないため)。
+弱い表・ephemeron は `docs/gc_design.md` §3.4。
 
 ## Phase 6: 全 backend 検証
 
@@ -329,11 +341,13 @@ done
 ```
 
 全 backend × audit × stress × purge で全 test pass = precise GC migration 完了。
+(PURGE は copy だけで効く。 世代別 backend の STRESS は barrier の漏れを見る。 copy_gen なら
+`ARO_GC_VERIFY_WB=1` と `ARO_GC_MAJOR_EVERY=1` も足せる。 `gc_design.md` §3.3。)
 
 ## Common pitfalls
 
-1. **VALUE typedef mismatch**: sample が `uintptr_t` を使うなら context.h で
-   `#define ARO_GC_VALUE_TYPEDEFED 1` を定義して gc.h の forward decl を skip
+1. **VALUE typedef mismatch**: sample 固有の値の型は gc.h より前に
+   `#define ARO_VALUE <型名>` で教える (旧版の `ARO_GC_VALUE_TYPEDEFED` は今のコードに無い)
 2. **head.flags が 16-bit**: 旧 RBasic.flags が VALUE 幅 (= 64 bit) を仮定
    していた場合、 flag 値が 16-bit に収まるか check (= T_* / FL_* 全て)
 3. **klass / pointer field の ARO_GC_EDGE**: Phase 3 で qualify するが
@@ -344,8 +358,8 @@ done
    で audit build では disable する例 (= ascheme_precise/node.h:140)
 5. **`(uintptr_t)` 中継 cast**: framework macros (`ARO_STORE` 等) のみが const
    抜きの approved bypass。 sample dev が手で書くと audit を抜けるので避ける
-6. **sp[] spill 規律**: GC 跨ぐ前に sp[] に park する `[[feedback_moving_gc_shadow_buf]]`
-   memory も参照
+6. **sp[] spill 規律**: GC 跨ぐ前に sp[] に park する。 「GC が見ない作業用バッファに pointer を
+   一時的に置かない」 も同じ規則 (`sample/koruby_precise/docs/gc_frame_slots.md` §8 の最初の行)
 7. **helper は VALUE * で受ける**: 内部で alloc する helper は VALUE 値ではなく
    sp[] slot pointer で受け、 alloc 後に `*ref` で再 deref。 詳細は
    `docs/gc_design.md §4 (B)`
@@ -357,10 +371,15 @@ done
 - **ascheme_precise**: 9 phase migration、 ~10 heap type + call/cc + GMP + class
   + closure env。 詳細は `sample/ascheme_precise/docs/migration.md`
 - **koruby_precise**: ~15 heap type + fiber + GMP + class hierarchy + method
-  table + method cache。 Phase 1 (= 字面移行 + build pass) は実施済、 Phase 2-6
-  が future work
+  table + method cache。 2026-05 の v1 の移行は 5/28 に全 test を STRESS+PURGE で通したが、
+  2026-06 から v2 (slots ABI) として作り直した。 今の設計は
+  `sample/koruby_precise/docs/gc_frame_slots.md`、 v1 の失敗の総括は同 `docs/v2_design.md` §0
 
-### koruby_precise から得た追加教訓
+### koruby_precise から得た追加教訓 (2026-05 の v1 のもの)
+
+下の 3・4・5 の関数名・macro 名は v1 のもので、 今のコードには無い (v2 の root と走査は
+`context.h` の `AROH_VISIT_ROOTS` / `AROH_SCAN_EDGES`、 ランタイムは `korb_runtime.c`)。
+v2 以降の規則は `gc_design.md` §4 (C)〜(G)。
 
 1. **Bootstrap CTX の早期作成が必須**: class 階層 (BasicObject / Object / Class) を
    作るタイミングで current_ctx が NULL だと、 libc fallback で alloc されて
@@ -387,8 +406,8 @@ done
 ```sh
 # CI 用 audit run
 make ARO_GC_WB_AUDIT=1 GC=copy             # compile-time STORE 漏れ
-BARUBY_GC_STRESS=1 BARUBY_GC_PURGE=1 ./your_sample script.rb
-# = 高頻度 GC + 64 GiB round-robin mprotect で stale ptr SEGV 確定化
+ASTRO_GC_STRESS=1 ASTRO_GC_PURGE=1 ./your_sample script.rb
+# = 高頻度 GC + 64 GiB round-robin mprotect で stale ptr SEGV 確定化 (GC=copy のとき)
 ```
 
 audit 体制の理屈は `docs/gc_design.md §3.3`。 Phase 2a (const) + Phase 3
