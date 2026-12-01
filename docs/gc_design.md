@@ -2,7 +2,16 @@
 
 ASTro framework が precise GC についてどんな抽象を提供し、 sample (= 言語実装)
 側が何を差し込むかをまとめた設計ドキュメント。 実装は `runtime/precise_gc/`
-配下に 16 backend、 reference sample は `sample/baruby_precise/`。
+配下に 15 backend (ID 1..16、 7 は欠番)、 使う sample は `sample/baruby_precise/`
+(最小の reference)・`sample/ascheme_precise/`・`sample/koruby_precise/` (最大の利用者)。
+
+> **2026-12-01 監査**: 名前 (`ASTRO_GC_*` / `ASTroObjectHeader` → `ARO_*` / `AROH_*` /
+> `AroObjectHeader`、 2026-05-23 の 95404ff56)・root 規約・API 一覧・env を今のコードに
+> 合わせた。 6 月以降に koruby_precise で足された仕組みは §3.4 / §4 (C)〜(G)。
+> 各 backend の中身は `gc_runtime.md`、 koruby 固有の話は
+> `sample/koruby_precise/docs/gc_frame_slots.md` を正とする。 記録は
+> `~/ruby/src/trials/2026-12-01-astro-gc-doc-audit/README.md`。 監査で足した日付は
+> `git log --date=short` の commit 日 (UTC。 JST では翌日のことがある)。
 
 関連: `idea_future.md` §2 (統一 GC 基盤)、 `code_store_quirks.md` (AST NODE 不動制約)、
 `sample/baruby/` (conservative libgc 比較対象)、
@@ -13,13 +22,13 @@ ASTro framework が precise GC についてどんな抽象を提供し、 sample
 ## 0. 概要
 
 ASTro の precise GC は **MMTk 流の VMBinding 抽象** を C macro で実現する形
-を取る。 大きく 2 層に分離:
+を取る (MMTk との同じ所・違う所は [gc_vs_mmtk.md](gc_vs_mmtk.md))。 大きく 2 層に分離:
 
 ```
 ┌──────────────────────────────────────────────┐
 │ sample (= 言語実装)                          │
 │  - VALUE 表現                                │
-│  - object struct (先頭に ASTroObjectHeader)  │
+│  - object struct (先頭に AroObjectHeader)  │
 │  - object shape macro (SCAN_EDGES)           │
 │  - root scan (= sp[] + globals 等)           │
 │  - AstroGc instance の allocation + bind     │
@@ -29,11 +38,11 @@ ASTro の precise GC は **MMTk 流の VMBinding 抽象** を C macro で実現�
                   ▼
 ┌──────────────────────────────────────────────┐
 │ framework (= runtime/precise_gc/)            │
-│  - GC algorithm (16 backend: copy / mark /   │
+│  - GC algorithm (15 backend: copy / mark /   │
 │    immix / immix_gen / mark_compact / ...)   │
 │  - mmap / region 管理                        │
 │  - allocator API (aro_gc_alloc(c, size))     │
-│  - ASTroObjectHeader 共通型 (gc_types.h)     │
+│  - AroObjectHeader 共通型 (gc_types.h)     │
 └──────────────────────────────────────────────┘
 ```
 
@@ -45,14 +54,15 @@ monomorphization と等価)。
 
 これにより:
 
-- 同一 framework で異言語 sample が動く (baruby / koruby / pystro / etc)
-- 同 sample 内で 16 GC backend を `-DBARUBY_GC=<n>` で切替可能
+- 同一 framework で異言語 sample が動く (baruby_precise / ascheme_precise / koruby_precise)
+- 同 sample 内で 15 GC backend を `-DBARUBY_GC=<n>` で切替可能 (Makefile の `GC=<name>`。
+  既定は baruby_precise / ascheme_precise が `copy`、 koruby_precise が `copy_gen` (2026-11-04 の 1db0bc4b9 から))
 - 将来 multi-instance (= 同 process で複数 GC) 拡張も「**AstroGc** struct を
   複数 allocate するだけ」 で対応 (= framework は module-static 持たない)
 
 ### 0.1 設計の核心 4 つ
 
-1. **統一 ASTroObjectHeader**: 全 GC object の先頭 8 B (or 16 B) に置く header。
+1. **統一 AroObjectHeader**: 全 GC object の先頭 8 B (or 16 B) に置く header。
    sample 用 `flags` (16b) と framework 用 `gc_flags` (16b) + `gc_size` (32b)
    + (mark_compact 系のみ) `gc_fwd` を持つ。 旧来の「framework GCHeader prefix
    + sample ObjectHeader」 の 2 層を 1 層に統合。
@@ -61,7 +71,7 @@ monomorphization と等価)。
 3. **`struct ASTroGC`**: GC algorithm が必要とする process-scope state を
    1 つの struct にまとめる。 sample が instance を 1 つ (or 複数) 確保し、
    `aro_gc_init` で初期化。 framework module-static は **持たない**。
-4. **edges 経由の object scan**: `ASTRO_GC_SCAN_EDGES(h, size, ctx, visit)`
+4. **edges 経由の object scan**: `AROH_SCAN_EDGES(h, size, ctx, visit)`
    macro が outgoing reference を slot pointer で列挙、 mark / forward /
    update 全 phase が同 macro + 違う visit callback で済む (= MMTk 流)。
 
@@ -73,12 +83,15 @@ monomorphization と等価)。
   sample が `head.flags` の type tag (e.g. `OBJ_ARRAY`) で全 dispatch を所有。
   `aro_gc_alloc_vals` / `AstroGcCategory` 等の framework-side 分類を全廃。
 - **Step C** (iter 75): framework GCHeader prefix を廃止し、 統一
-  `ASTroObjectHeader` を payload offset 0 に置く。 sample 構造体は
-  `ASTroObjectHeader head` を先頭 field に持つ。
+  `AroObjectHeader` を payload offset 0 に置く。 sample 構造体は
+  `AroObjectHeader head` を先頭 field に持つ。
 - **Step C+** (iter 75): Cheney 系 backend (= copy / copy_gen / copy_gen_inc /
   mark_bump_gen / immix_gen) の fwd ptr を payload[8..15] に overlay。
-  ASTroObjectHeader が 16 B → 8 B に縮む。 mark_compact 系 (= phase 3 で fwd と
+  AroObjectHeader が 16 B → 8 B に縮む。 mark_compact 系 (= phase 3 で fwd と
   sample data 両方アクセス) のみ dedicated `gc_fwd` field を残す。
+- 以後: `ARO_` / `AROH_` への改名 (2026-05-23)、 framework の CTX-opaque 化
+  (iter 76: root の範囲は sample の `AROH_VISIT_ROOTS` だけが知る)、 `copy_gen_inc` 削除
+  (2026-05-26 の e60fa1508)、 `copy_scramble` 削除 (2026-05-27 の 8d53eb134)。
 
 ---
 
@@ -94,25 +107,27 @@ GC は **object graph (= 頂点 = GC object、 辺 = inter-object pointer)**
 ### 1.1 1 GC object = 1 つの連続アロケーション
 
 **用語**: 本ドキュメントでは「 **payload** 」 を **GC object のメモリ領域
-全体** (= `ASTroObjectHeader head` を含む先頭から末尾まで) として一貫して
+全体** (= `AroObjectHeader head` を含む先頭から末尾まで) として一貫して
 使う。 「head」 は payload offset 0 にある 8 B (non-moving) / 16 B (moving)
 の framework-controlled 領域、 「post-head 領域」 は payload[8..] / payload[16..]
 の sample-controlled 領域 (= iter 75 で framework GCHeader prefix 廃止、
-ASTroObjectHeader を payload offset 0 に embed する設計)。
+AroObjectHeader を payload offset 0 に embed する設計)。
 
 ```c
-void *aro_gc_alloc(CTX *c, size_t payload_size);
-void *aro_gc_alloc_byte(CTX *c, size_t payload_size);   /* zero-fill 省略 */
+ARO_VALUE aro_gc_alloc(CTX *c, size_t payload_size);       /* = (ARO_VALUE)aro_gc_alloc_raw(c, size) */
+ARO_VALUE aro_gc_alloc_byte(CTX *c, size_t payload_size);  /* zero-fill 省略、 中を走査しない */
+void *aro_gc_alloc_raw(CTX *c, size_t payload_size);       /* backend の本体 (payload 先頭を返す) */
 ```
 
 `payload_size` は **head を含む** 全体サイズ (= `sizeof(struct sobj)`
 そのまま)。 1 回の `aro_gc_alloc` 呼び出しが **1 つの GC object** を作る。
-返り値は **payload 先頭 (= head の先頭、 sample 構造体の先頭)**。 sample
+返り値は **payload 先頭 (= head の先頭、 sample 構造体の先頭)** (`aro_gc_alloc` はそれを
+`ARO_VALUE` に cast したもの)。 sample
 構造体は `head` を先頭 field に持ち、 残りに自身のデータを並べる:
 
 ```c
 typedef struct BaArray {
-    ASTroObjectHeader head;   /* byte offset  0,  size 8 B (non-moving) */
+    AroObjectHeader head;   /* byte offset  0,  size 8 B (non-moving) */
     uint32_t          len;    /* byte offset  8,  size 4 B */
     uint32_t          capa;   /* byte offset 12,  size 4 B */
     BaArrayItems     *items;  /* byte offset 16,  size 8 B */
@@ -125,14 +140,14 @@ typedef struct BaArray {
 
 ```
 ┌─ BaArray (head.flags = OBJ_ARRAY) ──┐
-│ ASTroObjectHeader head              │
+│ AroObjectHeader head              │
 │ uint32_t len                        │
 │ uint32_t capa                       │
 │ BaArrayItems *items ────────────────┼──┐
 └─────────────────────────────────────┘  │
                                          ▼
                 ┌─ BaArrayItems (head.flags = OBJ_VALUE_ARRAY) ─┐
-                │ ASTroObjectHeader head                        │
+                │ AroObjectHeader head                        │
                 │ VALUE data[0]                                 │
                 │ VALUE data[1]                                 │
                 │ ...                                           │
@@ -152,19 +167,19 @@ typedef struct BaArray {
 同様に BaString は header (= head + len + capa + bytes pointer) + BaByteData
 (= head + bytes[]) の 2 object 構造 (例外: SSO で小文字列だけ 1 object に inline)。
 
-### 1.2 ASTroObjectHeader layout
+### 1.2 AroObjectHeader layout
 
 `runtime/precise_gc/gc_types.h` 定義:
 
 ```c
-typedef struct ASTroObjectHeader {
+typedef struct AroObjectHeader {
     uint16_t flags;        /* sample-controlled (type tag + sample bits) */
     uint16_t gc_flags;     /* framework-controlled (marked/old/dirty/fwd 等) */
     uint32_t gc_size;      /* allocation size in bytes */
-#ifdef ASTRO_GC_HAS_FWD
+#ifdef ARO_GC_HAS_FWD
     void    *gc_fwd;       /* mark_compact 系のみ (= phase 3 で fwd 必要) */
 #endif
-} ASTroObjectHeader;
+} AroObjectHeader;
 ```
 
 | field | width | controller | 用途 |
@@ -174,28 +189,28 @@ typedef struct ASTroObjectHeader {
 | `gc_size` | 32b | framework | sample が `aro_gc_alloc(c, sz)` で渡した size。 heap walk で次 object 位置算出 |
 | `gc_fwd` | 64b | framework | mark_compact 系のみ。 forwarding pointer (= phase 2 で書き、 phase 3 / 4 で読む) |
 
-**サイズ統計**: 14 / 16 backend が **8 B** (`ASTRO_GC_HAS_FWD` 未定義)、
+**サイズ統計**: 13 / 15 backend が **8 B** (`ARO_GC_HAS_FWD` 未定義)、
 mark_compact + mark_compact_gen のみ **16 B**。
 
-Cheney 系 moving backend (copy / copy_gen / copy_gen_inc / mark_bump_gen /
+Cheney 系 moving backend (copy / copy_gen / mark_bump_gen /
 immix_gen) は from-space を破棄する性質を利用して、 fwd ptr を payload
 offset 8 (= 先頭 sample field の場所) に **overlay 配置** することで dedicated
-field 不要に。 ASTroObjectHeader が 8 B のまま保てる:
+field 不要に。 AroObjectHeader が 8 B のまま保てる:
 
 ```c
 /* Cheney forward (gc_copy.c 等): */
 static void *
 forward_payload(ASTroGC *gc, void *old_payload)
 {
-    ASTroObjectHeader *oldh = (ASTroObjectHeader *)old_payload;
+    AroObjectHeader *oldh = (AroObjectHeader *)old_payload;
     if (oldh->gc_flags & HDR_FORWARDED) {
-        return *(void **)((char *)oldh + sizeof(ASTroObjectHeader));  /* overlay */
+        return *(void **)((char *)oldh + sizeof(AroObjectHeader));  /* overlay */
     }
     /* memcpy old → new in to-space, then mark old + write overlay */
     void *new_payload = ...;
     memcpy(new_payload, old_payload, ALIGN8(oldh->gc_size));
     oldh->gc_flags |= HDR_FORWARDED;
-    *(void **)((char *)oldh + sizeof(ASTroObjectHeader)) = new_payload;
+    *(void **)((char *)oldh + sizeof(AroObjectHeader)) = new_payload;
     return new_payload;
 }
 ```
@@ -219,15 +234,18 @@ overlay 不可、 dedicated `gc_fwd` field が必要 (= head 16 B)。
 | mark_freelist | MARKED / FREE | 8 B |
 | mark_bitmap_gen / mark_card_gen | FREE のみ (mark/old/dirty は per-page bitmap) | 8 B |
 | immix | mark_epoch (8b, low byte) | 8 B |
-| immix_gen | mark_epoch (8b) + OLD / DIRTY / FORWARDED | 8 B |
-| copy | FORWARDED / MARKED (large only) | 8 B |
-| copy_gen / copy_gen_inc | OLD / DIRTY / FORWARDED | 8 B |
-| mark_bump_gen | MARKED / OLD / DIRTY / FREE / FORWARDED | 8 B |
-| mark_compact | MARKED + `gc_fwd` field | 16 B |
-| mark_compact_gen | MARKED / OLD / DIRTY + `gc_fwd` field | 16 B |
+| immix_gen | mark_epoch (8b) + OLD / DIRTY / FORWARDED / AGE / PINNED | 8 B |
+| copy | FORWARDED / MARKED / LARGE / QUAR / PFREE | 8 B |
+| copy_gen | OLD / DIRTY / FORWARDED / AGE / PINNED / PIN_MARK / PS_QUAR / PS_FREE | 8 B |
+| mark_bump_gen | MARKED / OLD / DIRTY / FREE / FORWARDED / AGE / PINNED | 8 B |
+| mark_compact | MARKED / LARGE + `gc_fwd` field | 16 B |
+| mark_compact_gen | MARKED / OLD / DIRTY / AGE + `gc_fwd` field | 16 B |
 
 `FORWARDED` bit は Cheney 系で「from-space から copy 済」 marker。
-`MARKED` (large object) は copy.c で「移動しない large が live」 marker。
+`MARKED` (large object / ピン領域) は copy.c で「移動しない object が live」 marker。
+`QUAR` / `PFREE` / `PS_*` はピン領域 (§3.4) の隔離中 / 空きの印、 `PINNED` は
+`aro_gc_alloc_byte_pinned_raw` の動かない byte payload の印 (全 backend 化は 2026-10-30 の
+a6a5b84dd、 ピン領域は 2026-11-03 の fe8808edd)。
 
 backend 内 file-local に `HDR_<X>` macro として定義。
 
@@ -241,17 +259,19 @@ compile-time inline 展開して使う。
 ### 2.1 VALUE 表現
 
 ```c
-typedef intptr_t VALUE;   /* sample 固有の値表現 (LSB tag / NaN-box / etc) */
+/* sample が gc.h より前に ARO_VALUE を定義する (koruby: korb_value)。 無ければ VALUE = intptr_t */
+#define ARO_VALUE korb_value
 
-#define IS_PTR(v)   /* heap pointer (= 8-aligned non-singleton) 判定 */
+#define AROH_IS_GC_OBJECT(v)   /* heap pointer (= 8-aligned 非 0) 判定 */
 ```
 
-framework は VALUE の tagging 戦略を知らない。 sample が `IS_PTR` で
-「heap pointer かどうか」 を判定する macro を提供。 GC scan の visit
-callback は `IS_PTR` 通過した slot のみ heap として扱う。
+framework は VALUE の tagging 戦略を知らない。 sample が `AROH_IS_GC_OBJECT` で
+「heap pointer かどうか」 を判定する macro を提供し、 backend の mark / forward は
+これを通った値だけを heap として扱う。 ただし `ARO_GC_VISIT_EDGE` (gc.h) は自前で
+「下位 3 bit が 0 かつ非 0」 で絞る (heap pointer は 8-aligned、 即値は下位 bit が立つ前提)。
 
-VALUE → ASTroObjectHeader* の変換は **plain cast** (= header は payload
-offset 0 にいるので、 VALUE をそのまま `(ASTroObjectHeader *)v` できる)。
+VALUE → AroObjectHeader* の変換は **plain cast** (= header は payload
+offset 0 にいるので、 VALUE をそのまま `(AroObjectHeader *)v` できる)。
 
 ### 2.2 Object shape
 
@@ -260,12 +280,12 @@ offset 0 にいるので、 VALUE をそのまま `(ASTroObjectHeader *)v` で�
  * (= mark phase なら read のみ、 forward phase なら read + write back)。
  * sample が head.flags の type tag で switch して、 各 type の edges を
  * visit する。 */
-#define ASTRO_GC_SCAN_EDGES(payload, payload_size, ctx, edge_visit) do {  \
-    ASTroObjectHeader *_h = (ASTroObjectHeader *)(payload);                \
+#define AROH_SCAN_EDGES(payload, payload_size, ctx, edge_visit) do {  \
+    AroObjectHeader *_h = (AroObjectHeader *)(payload);                \
     switch (_h->flags & OBJ_TYPE_MASK) {                                   \
       case OBJ_ARRAY: {                                                    \
           BaArray *_a = (BaArray *)(payload);                              \
-          edge_visit((ctx), (void **)&_a->items);                          \
+          ARO_GC_VISIT_EDGE_PTR((ctx), edge_visit, &_a->items);            \
           break;                                                            \
       }                                                                     \
       case OBJ_STRING: { /* ... */ break; }                                \
@@ -276,21 +296,28 @@ offset 0 にいるので、 VALUE をそのまま `(ASTroObjectHeader *)v` で�
 
 /* 新 payload を scan-safe な値で初期化 (alloc 直後 GC が走っても安全)。
  * head は backend が init するので、 sample 側は post-head 領域のみ zero。 */
-#define ASTRO_GC_INIT_PAYLOAD(payload, size_bytes)                          \
-    memset((char *)(payload) + sizeof(ASTroObjectHeader), 0,                 \
-           (size_bytes) - sizeof(ASTroObjectHeader))
+#define AROH_INIT_PAYLOAD(payload, size_bytes)                          \
+    memset((char *)(payload) + sizeof(AroObjectHeader), 0,                 \
+           (size_bytes) - sizeof(AroObjectHeader))
 
 /* byte payload (= scan 対象外) の初期化、 通常 no-op */
-#define ASTRO_GC_INIT_BYTE_PAYLOAD(payload, size_bytes) ((void)0)
+#define AROH_INIT_BYTE_PAYLOAD(payload, size_bytes) ((void)0)
 ```
 
 `SCAN_EDGES` の visit callback signature は `void (void *ctx, void **slot)`。
+sample は slot ごとに `ARO_GC_VISIT_EDGE(ctx, fn, slot)` (`ARO_VALUE` の slot。
+即値を飛ばす) か `ARO_GC_VISIT_EDGE_PTR(ctx, fn, slot)` (型付き pointer の slot) を呼ぶ。
 slot pointer なので visit 内部で deref / 書き換え両方できる。 これにより:
 
 - **mark phase**: `mark_edge` は `*slot` を読んで grey push (slot は変えない)
 - **forward phase** (moving): `forward_edge` は `*slot = forward(*slot)` で書き換え
 
 3 phase とも **同じ SCAN_EDGES + 違う visit** で済む (= MMTk 流)。
+
+SCAN_EDGES が「辺を visit した後に、 その先 (例: 要素バッファ) の中身を読む」 ときは、
+読む場所を `ARO_GC_INTERIOR_AT(fn, old, new)` から取る。 Cheney / 非 moving では
+visit 後の `new`、 sliding compactor (mark_compact 系) では全 pointer を書き換えてから
+動かすので `old` を返す (2026-10-30 の a6a5b84dd。 §4 (E))。
 
 `INIT_PAYLOAD` は言語の VALUE 規約に依存:
 - baruby (`VAL_FALSE == 0`): `memset 0` で OK
@@ -299,18 +326,27 @@ slot pointer なので visit 内部で deref / 書き換え両方できる。 �
 
 ### 2.3 Root scan
 
-framework の `aro_gc_alloc` 内で GC が trigger される際、 caller が `c->sp`
-を「現スレッドの scan 上限」 として set してから alloc を呼ぶ約束。
-backend の root scan は `c->env..c->sp` を iterate する:
+framework は CTX の中身を見ない (iter 76 以降。 読むのは `c->astro_gc` だけ)。
+root の在処は sample が `AROH_VISIT_ROOTS(c, ctx, edge_visit)` で与え、 backend は
+GC の入口でこれを呼ぶ。 定義が無いと gc.h が `#error` にする。
 
 ```c
-for (VALUE *p = c->env; p < c->sp; p++) {
-    mark_value(gc, *p);   /* IS_PTR チェック後に visit */
-}
+/* baruby_precise: 値スタック c->env..c->sp */
+#define AROH_VISIT_ROOTS(c, ctx, edge_visit) do {              \
+    for (VALUE *_p = (c)->env; _p < (c)->sp; _p++)              \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, _p);               \
+} while (0)
 ```
 
-multi-thread 対応はこの walk 部分で thread list を iterate するだけ —
-framework に手は入らない。
+「確保の前に scan 上限を公開する」 規約も sample 側のもの (baruby_precise は `c->sp`、
+koruby_precise は確保の関数だけが書く `c->slots_top`、 `gc_frame_slots.md` §2)。
+backend は `c->sp` / `c->env` を読まない。 スレッド / Fiber のスタックを足すのも
+この macro の中だけで済む (koruby は止まっている Fiber / スレッドの値スタックも根にする)。
+
+root stack を持つ sample は `ARO_ROOT_SCOPE_START(c, r, n)` / `ARO_ROOT(r, i)` /
+`ARO_ROOT_SCOPE_END` (gc.h) で C の関数から一時 slot を借りられる。 要るのは
+`AROH_ROOT_STACK_TOP` / `_SET_TOP` / `_LIMIT` の 3 つ (baruby_precise / ascheme_precise が使う。
+koruby_precise v2 は使わず、 slots と `korb_ref` で同じことをする)。
 
 ### 2.4 Instance accessor
 
@@ -332,12 +368,12 @@ multi-instance への拡張余地を framework 側で塞がないため。
 
 ```c
 /* CTX → ASTroGC * (= GC instance pointer) */
-#define ASTRO_GC_INSTANCE(c) ((c)->astro_gc)
+#define ARO_GC_INSTANCE(c) ((c)->astro_gc)
 ```
 
 `aro_gc_init(c)` が `c->astro_gc = calloc(sizeof(ASTroGC))` で 1 instance
 を heap alloc して bind する。 backend 内の helper はすべて
-`ASTroGC *gc = ASTRO_GC_INSTANCE(c)` (or `ASTroGC *gc` を引数受け取り)
+`ASTroGC *gc = ARO_GC_INSTANCE(c)` (or `ASTroGC *gc` を引数受け取り)
 して `gc->field` でアクセスする。 module-static な `g_astro_gc` を持たない
 ので、 別 instance を別 CTX に bind しても干渉しない。
 
@@ -359,16 +395,23 @@ stats / stress / timer の保管場所は backend 横断で gc.h 側からも触
 
 | 分類 | macro / typedef | 役割 |
 |---|---|---|
-| **A. VALUE** | `VALUE` typedef | sample の値表現 |
-| | `IS_PTR(v)` | heap pointer 判定 |
-| **B. Shape** | `ASTRO_GC_SCAN_EDGES(payload, size, ctx, visit)` | children traversal |
-| | `ASTRO_GC_INIT_PAYLOAD(p, n)` | scan-safe init (post-head 領域のみ) |
-| | `ASTRO_GC_INIT_BYTE_PAYLOAD(p, n)` | byte init (通常 skip) |
-| **C. Object header** | `ASTroObjectHeader` (gc_types.h) | sample 構造体先頭 field |
+| **A. VALUE** | `ARO_VALUE` (無ければ `VALUE` = intptr_t) | sample の値表現 |
+| | `AROH_IS_GC_OBJECT(v)` | heap pointer 判定 |
+| **B. Shape** | `AROH_SCAN_EDGES(payload, size, ctx, visit)` | children traversal |
+| | `AROH_INIT_PAYLOAD(p, n)` | scan-safe init (post-head 領域のみ) |
+| | `AROH_INIT_BYTE_PAYLOAD(p, n)` | byte init (通常 skip) |
+| **C. Object header** | `AroObjectHeader` (gc_types.h) | sample 構造体先頭 field |
 | | `head.flags`, `head.gc_flags`, `head.gc_size` | accessor は plain field アクセス |
-| **D. Instance** | `ASTRO_GC_INSTANCE(c)` | CTX → ASTroGC * |
-| **E. Common state** | `ASTRO_GC_COMMON(c)` | stats / stress / timer accessor |
+| **D. Instance** | `ARO_GC_INSTANCE(c)` | CTX → ASTroGC * |
+| **E. Common state** | `ARO_GC_COMMON(c)` (gc.h) | stats / stress / timer accessor |
 | **F. Algorithm** | `-DBARUBY_GC=<n>` | backend 選択 |
+| **G. Roots** | `AROH_VISIT_ROOTS(c, ctx, visit)` (必須) | root slot の列挙 (§2.3) |
+| | `AROH_ROOT_STACK_TOP` / `_SET_TOP` / `_LIMIT` | `ARO_ROOT_SCOPE_*` を使うときだけ |
+| **H. 後始末** | `AROH_FINALIZE(payload)` (必須、 無ければ `((void)0)`) | finalizer 登録 object が死んだとき |
+| | `AROH_WEAK_WALK(c)` (任意) | 弱い表の掃除 (§3.4) |
+| | `AROH_EPHEMERON_WALK(c)` (任意) | ephemeron の行を辿る (§3.4) |
+| **I. 通知** (任意) | `AROH_GC_SAFEPOINT()` | 確保のたびに呼ばれる (koruby の RESULT-audit) |
+| | `AROH_MAJOR_BEGIN(c)` / `AROH_MAJOR_END(c)` | copy_gen の major の前後 (koruby の node GC) |
 
 ---
 
@@ -378,40 +421,61 @@ framework は state-less (= module-static 持たない)。 全 state は `CTX *c
 + `c->astro_gc` 経由でアクセス。
 
 ```c
-/* 初期化 */
+/* 初期化 / fini */
 void  aro_gc_init(CTX *c);
+void  aro_gc_fini(CTX *c);
 
 /* allocation (sample 構造体の sizeof をそのまま渡す)
- * 返り値は payload 先頭 (= ASTroObjectHeader head の位置)。
+ * 返り値は payload 先頭 (= AroObjectHeader head の位置)。
  * caller は head.flags に type tag を書き込んでから次の alloc に進む。 */
-void *aro_gc_alloc(CTX *c, size_t payload_size);
+ARO_VALUE aro_gc_alloc(CTX *c, size_t payload_size);
+ARO_VALUE aro_gc_alloc_byte(CTX *c, size_t payload_size);   /* post-head zero-fill 省略 */
+void *aro_gc_alloc_raw(CTX *c, size_t payload_size);         /* backend の本体 */
+void *aro_gc_alloc_byte_raw(CTX *c, size_t payload_size);
+/* bump 系の速い道を呼び出し側に inline (copy / copy_gen / mark_compact* / bump /
+ * mark_bump_gen / immix*、 2026-11-14 の 86b883ee9)。 flags も書く */
+void *aro_gc_alloc_inline_f(CTX *c, size_t payload_size, uint16_t flags);
+void *aro_gc_alloc_byte_inline_f(CTX *c, size_t payload_size, uint16_t flags);
 
-/* byte payload (post-head zero-fill を省略) */
-void *aro_gc_alloc_byte(CTX *c, size_t payload_size);
+/* 動かない確保 (§3.4)。 無い backend は weak default が NULL を返す */
+void *aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size);
+bool  aro_gc_pinned_p(const void *payload);
+void *aro_gc_alloc_pinned_raw(CTX *c, size_t payload_size);  /* copy / copy_gen のみ */
+size_t aro_gc_quarantine_n(CTX *c);
+void   aro_gc_quarantine_release(CTX *c);
 
-/* resize (scan-safe init: 増分は zero-fill) */
-void *aro_gc_realloc_payload(CTX *c, void *old, size_t new_size);
-/* resize (byte: 増分 init 省略) */
-void *aro_gc_realloc_byte_payload(CTX *c, void *old, size_t new_size);
+/* resize: 本体は sample 側 (iter 76: park の仕方が sample の stack 規約に依存)。
+ * framework は in-place 成長の hook と header の初期化だけ持つ */
+void *aro_gc_realloc_in_place(CTX *c, void *old, size_t new_size);   /* weak default = NULL */
+void  aro_gc_reset_payload_header(void *payload, size_t new_size);
 
-/* write barrier — caller writes via aro_gc_store / aro_gc_store_bulk for any
- * heap-pointer assignment.  Implementation depends on backend (see §3.2). */
-void  aro_gc_store     (CTX *c, void *holder, VALUE *slot, VALUE v);
-void  aro_gc_store_bulk(CTX *c, void *holder, VALUE *dst, const VALUE *src, size_t n);
+/* write barrier (§3.1)。 sample は ARO_STORE / ARO_STORE_BULK / ARO_WB_HOLDER で呼ぶ */
+void  aro_gc_store     (CTX *c, void *holder, ARO_VALUE *slot, ARO_VALUE v);
+void  aro_gc_store_bulk(CTX *c, void *holder, ARO_VALUE *dst, const ARO_VALUE *src, size_t n);
 
 /* size accessor (sample / framework 共通) */
 size_t aro_gc_size_of(void *payload);
 
-/* 明示 collect (主に test / stress 用) */
+/* 明示 collect / heap walk (ObjectSpace.each_object。 visitor は確保してはならない) */
 void  aro_gc_collect(CTX *c);
+bool  aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg);
 
-/* fini */
-void  aro_gc_fini(CTX *c);
+/* finalizer / 弱い表 / ephemeron (§3.4) */
+void  aro_gc_finalize_register(CTX *c, void *payload);
+void *aro_gc_finalize_check(CTX *c, void *payload);    /* 新しい番地 / 死んでいれば NULL */
+void *aro_gc_finalize_contents(CTX *c, void *payload); /* 弱い表の掃除で中身を読む番地 */
+bool  aro_gc_reached_p(CTX *c, const void *payload);
+void  aro_gc_ephemeron_mark(CTX *c, void *payload);
+void  aro_gc_account_external(CTX *c, ssize_t delta);  /* GC heap 外の memory の圧力 */
+
+/* その他: aro_gc_stress_init (env の読み込み)、 aro_gc_request_collect (次の確保で GC。
+ * copy_gen のみ効く)、 aro_gc_addr_retired (PURGE の退役面か。 copy のみ定義)、
+ * stat reader (aro_gc_count など) */
 ```
 
-**c->sp 規約**: 各 API は内部で GC を発火し得る。 caller は alloc 直前に
-`c->sp` を「自分が握ってる scratch top」 に set する責任を持つ。 backend は
-`c->env..c->sp` を root scan 範囲として参照する。
+**root 公開の規約**: 各 API は内部で GC を発火し得る。 caller は alloc の前に、
+生きている値をすべて `AROH_VISIT_ROOTS` が見る場所に置いておく責任を持つ (§2.3)。
+「どこまでが生きているか」 の公開の仕方 (`c->sp` / `c->slots_top`) は sample が決める。
 
 ### 3.1 Write barrier の inline pattern
 
@@ -420,11 +484,11 @@ void  aro_gc_fini(CTX *c);
 | パターン | 該当 backend | 形 |
 |---|---|---|
 | **collapse to store** | non-WB (none, bump, mark, copy, mark_compact, mark_freelist, immix) | `static inline { *slot = v; }` (= cost 0) |
-| **inline fast-path + cold remember** | bit-in-head gen (mark_gen / copy_gen / copy_gen_inc / mark_compact_gen / mark_bump_gen / immix_gen) | `static inline { *slot=v; if (!(old && !dirty)) return; aro_gc_remember(c, h); }` |
+| **inline fast-path + cold remember** | bit-in-head gen (mark_gen / copy_gen / mark_compact_gen / mark_bump_gen / immix_gen) | `static inline { *slot=v; if (!(old && !dirty)) return; aro_gc_remember(c, h); }` |
 | **fully extern** | bitmap-based / SATB (mark_bitmap_gen / mark_card_gen / mark_gen_inc) | `extern void aro_gc_store(...)` (LTO 任せの inline) |
 
-bit-in-head 系の fast path は `gc_types.h` の `ASTRO_GC_WB_OLD_MASK` /
-`ASTRO_GC_WB_DIRTY_MASK` を使って:
+bit-in-head 系の fast path は `gc_types.h` の `ARO_GC_WB_OLD_MASK` /
+`ARO_GC_WB_DIRTY_MASK` を使って:
 
 ```c
 /* gc.h — inline fast path: */
@@ -433,10 +497,10 @@ aro_gc_store(CTX *c, void *holder, VALUE *slot, VALUE v)
 {
     *slot = v;
     if (__builtin_expect(holder == NULL, 1)) return;
-    ASTroObjectHeader *h = (ASTroObjectHeader *)holder;
+    AroObjectHeader *h = (AroObjectHeader *)holder;
     if (__builtin_expect(
-        (h->gc_flags & (ASTRO_GC_WB_OLD_MASK | ASTRO_GC_WB_DIRTY_MASK))
-            != ASTRO_GC_WB_OLD_MASK, 1)) return;
+        (h->gc_flags & (ARO_GC_WB_OLD_MASK | ARO_GC_WB_DIRTY_MASK))
+            != ARO_GC_WB_OLD_MASK, 1)) return;
     aro_gc_remember(c, h);   /* ← WB 本体: cold + noinline */
 }
 ```
@@ -444,7 +508,22 @@ aro_gc_store(CTX *c, void *holder, VALUE *slot, VALUE v)
 cold 関数 `aro_gc_remember(c, h)` は各 backend の .c に置き、 `DIRTY` bit
 set + remset push のみ実施。 disassembly で `baruby_ary_push` 等の hot
 write 周辺に `addr32 call aro_gc_remember` が分散配置され、 cold 部分
-は `.cold` section に move される (= i-cache 配置最適化)。
+は `.cold` section に move される (= i-cache 配置最適化。 出典の日付・commit は
+2026-12-01 の監査で確かめられず)。
+
+sample が使う形 (gc.h):
+
+| macro | 用途 |
+|---|---|
+| `ARO_STORE(c, holder, &slot, v)` / `ARO_STORE_BULK` | 辺の欄への書き込み (mutator の通常の道) |
+| `ARO_WB_HOLDER(c, holder)` | 書き込みは済んでいて barrier だけ掛ける。 holder の SCAN_EDGES が payload の外 (malloc の表) を歩く場合 (2026-10-30、 koruby の `KORB_SIDE_WB`) |
+| `ARO_GC_RAW_STORE(slot, v)` | barrier も const も外す。 alloca の struct の初期化・GC 中の書き戻し・heap を指さない値 (NULL / タグ付きの印) だけ (2026-06-20 の bd6060c64) |
+| `ARO_LOAD(c, &slot)` | 読み。 今は素の deref (将来の read barrier の差し込み口) |
+
+**holder の規則**: holder は「その辺を SCAN_EDGES で visit する object」 でなければならない。
+自分では走査されない要素バッファ (koruby の `KorbArrayItems` など、 持ち主が走査する) を
+holder にすると minor GC は辺 0 本の object を覚えるだけで、 若い値を見落とす
+(2026-10-30 に世代別 backend で全件見つかった。 §4 (D))。
 
 ### 3.2 ASTroGC struct
 
@@ -452,19 +531,21 @@ backend ごとに「algorithm が必要とする process-scope state」 が違�
 `ASTroGC` struct の中身は backend 依存:
 
 ```c
-/* gc_copy.c 内 */
+/* gc_copy.c 内 (抜粋。 全体は gc_copy.c の struct ASTroGC) */
 typedef struct ASTroGC {
     AroGcCommonState common;          /* MUST be first field */
     char *active_base, *active_top, *active_end;
     char *space0, *space1;
     int   active_idx;
+    char *purge_arena_base, *purge_arena_end;   /* PURGE の 64 GiB 予約 */
     size_t bytes_since_gc;
     size_t gc_threshold;
     CTX *ctx;
     /* Cheney scratch */
-    char *to_top, *to_base, *from_base_cur;
-    VALUE *sp_high_water;
+    char *to_top, *to_base, *scan_cur, *from_base_cur;
     LargeObj *large_head, *large_gray;
+    AroPinSpace ps;                   /* ピン領域 (§3.4) */
+    void **large_addrs;               /* large の番地の索引 (deref せずに判定する) */
 } ASTroGC;
 
 /* gc_mark.c 内 (別 backend なので異なる) */
@@ -479,7 +560,11 @@ typedef struct ASTroGC {
 ```
 
 multi-instance シナリオは「異なる ASTroGC を別 CTX に bind する」 だけで
-成立。
+成立 (ただし copy の `edge_check_seen` など file-static が 2026-12-01 時点で少し残る)。
+
+inline の速い道 (`aro_gc_alloc_inline_f`) を持つ backend は、 gc.h の `AroGcFront` が
+ASTroGC の先頭の一部を写し、 backend が `ARO_GC_FRONT_CHECK()` で offset の一致を
+`_Static_assert` する。 ASTroGC の field を並べ替えるときは gc.h も直す。
 
 ### 3.3 audit 機構 (= 設計の正しさ検証)
 
@@ -519,9 +604,12 @@ approved bypass は `ARO_STORE` macro 内 `(VALUE *)(uintptr_t)(slot)` の
 release build (= audit flag なし) では `ARO_GC_EDGE` が空展開、 const なし
 で plain field と同じ optimizer 扱い (= CSE 安全)。
 
-#### Layer 2: runtime `BARUBY_GC_PURGE=1` (= 64 GiB round-robin mprotect)
+#### Layer 2: runtime `ASTRO_GC_PURGE=1` (= 64 GiB round-robin mprotect)
 
-`gc_copy` backend は PURGE mode で **stale pointer 確定 SEGV** 機構を提供:
+env の名前は `ASTRO_GC_*` が正、 `BARUBY_GC_*` も読む (2026-05-31 の ecaf61054。
+ただし gc_none.c / gc_bump.c は `BARUBY_GC_*` しか読まない)。
+
+`gc_copy` backend **だけ**が PURGE mode で **stale pointer 確定 SEGV** 機構を提供:
 
 ```
 init で mmap(64 GiB, PROT_NONE, MAP_NORESERVE) 一括 reserve。
@@ -554,20 +642,37 @@ runtime audit。
 
 ##### audit knobs
 
-| env var | 効果 | cost |
+| env var | 効果 | 効く backend |
 |---|---|---|
-| `BARUBY_GC_STRESS=1` | GC trigger 点ごとに必ず GC 発火 (= threshold=0) | 重い (= GC per alloc) |
-| `BARUBY_GC_PURGE=1` | gc_copy で 64 GiB round-robin mprotect、 stale ptr SEGV 確定化 | 軽い (= mprotect/madvise per GC) |
-| 両方 | 高頻度 GC + 確実 SEGV = 最強 audit | 中 (= STRESS + 軽い PURGE) |
+| `ASTRO_GC_STRESS=1` (または値なし) | 確保ごとに GC | none / bump 以外の全部 |
+| `ASTRO_GC_STRESS=N` (N > 1) | N 回の確保ごとに GC (2026-05-28 の 763880ed8、 全 backend 化は 2026-10-30) | 同上 |
+| `ASTRO_GC_PURGE=1` | 64 GiB round-robin mprotect、 stale ptr SEGV 確定化 | **copy のみ** |
+| `ARO_GC_QUIET=1` | STRESS / PURGE の banner を出さない (2026-09-16 の 980da9f07) | 全部 |
+| `ASTRO_GC_EDGE_CHECK=1` / `=abort` | 辺が object の先頭を指さなければ警告 / abort | copy のみ |
+| `ARO_GC_MAJOR_EVERY=n` | n 回ごとの GC を major に (STRESS は minor しか起こさないため。 2026-11-20 の 26ffd354e) | copy_gen のみ |
+| `ARO_GC_VERIFY_WB=1` | minor の入口で、 dirty でない tenured の辺が young を指していれば abort | copy_gen のみ |
 
 ```
 $ make ARO_GC_WB_AUDIT=1 GC=copy            # compile-time STORE 漏れ catch
-$ BARUBY_GC_STRESS=1 BARUBY_GC_PURGE=1 ./baruby_precise script.rb  # 最強 audit
+$ ASTRO_GC_STRESS=1 ASTRO_GC_PURGE=1 ./baruby_precise script.rb  # 最強 audit
 ```
 
-PURGE は `gc_copy` のみ実効 (= from-space を持つ Cheney backend)。 他
-backend では env parse のみで no-op (= 将来 generational Cheney 系に展開
-可能)。
+**PURGE は `gc_copy` だけが実装している。** 他の backend は env を読んで
+`common.purge` を立て、 banner に ` PURGE` と出すが、 退役した領域を保護しない
+(2026-12-01 の監査で `gc_copy_gen.c` などに PURGE の処理が無いことを確認)。 koruby_precise の
+既定 `copy_gen` で `BARUBY_GC_PURGE=1` を付けても PURGE の確定 SEGV は得られない。
+stale ptr を確定させたいときは `GC=copy` でビルドして流す。
+
+ほかに性能評価用の env がある (copy: `ASTRO_GC_THRESHOLD_MIN`・`ASTRO_GC_RELEASE_FROM`、
+copy_gen: `ARO_GC_YOUNG_INIT_MB`・`ARO_GC_YOUNG_LOG`・`ARO_GC_YOUNG_FIXED`・
+`ARO_GC_YOUNG_GROW` / `_SHRINK` / `_SHRINK_N`)。 中身は `gc_runtime.md` §2.4 / §2.5。
+
+#### Layer 3: 静的検査 (koruby_precise の CodeQL)
+
+`sample/koruby_precise/codeql/` (`make codeql-check`) が、 GC をまたいだ古い値・
+借りた生 pointer の持ち越し・holder の取り違え・SCAN_EDGES の形・弱い表の読み方を
+CodeQL の規則で見る (規則の一覧と由来は同 README)。 koruby の型名に結び付いた規則が
+多いが、 規則の考え方 (§4 (C)〜(F)) は他の sample にも当てはまる。
 
 ##### 歴史
 
@@ -577,6 +682,33 @@ backend では env parse のみで no-op (= 将来 generational Cheney 系に展
 SEGV させる + 検出範囲が広い (= visit 漏れを次 GC scan 時点で catch する)。
 ARO_TOUCH / ARO_ENCODE 等の TOUCH-style API も同 Phase で削除、 sample
 API は `ARO_LOAD` / `ARO_STORE` の 2 軸に集約。
+
+### 3.4 2026-06〜11 に足された仕組み (koruby_precise から)
+
+どれも framework 側は言語中立で、 sample は使うときだけ hook を定義する。
+
+- **finalizer と弱い表**: `aro_gc_finalize_register` した payload は辺として数えず、
+  印付け / forward の後の `aro_gc_finalize_walk` で死んでいれば `AROH_FINALIZE`。
+  同じ walk の中で sample の `AROH_WEAK_WALK(c)` が呼ばれ、 sample の弱い表の各行を
+  `aro_gc_finalize_check` (生きていれば新しい番地、 死んでいれば NULL) で直す / 捨てる。
+  行の object の**中身**を読むときは `aro_gc_finalize_contents` の番地から読む
+  (sliding compactor は滑らせる前にこの walk を走らせるため。 2026-10-30)。
+- **ephemeron** (2026-10-30 の 95045024b): 「key が生きている間だけ value を生かす」 行。
+  全 backend が drain の後・弱い walk の前に `aro_gc_ephemeron_fixpoint` を呼び、
+  sample の `AROH_EPHEMERON_WALK(c)` が `aro_gc_reached_p(key)` の行の value を
+  `aro_gc_ephemeron_mark` する。 何か新しく届いたら true を返し、 届かなくなるまで繰り返す。
+- **動かない確保**: `aro_gc_alloc_byte_pinned_raw` (C 拡張の RSTRING_PTR などの byte。
+  2026-10-30 に全 backend) と `aro_gc_alloc_pinned_raw` (走査する object。 copy / copy_gen のみ、
+  `ARO_GC_HAS_PIN_SPACE`、 2026-11-03 の fe8808edd)。 後者のピン領域 (`gc_pinspace.h`) は
+  根ではなく、 届かなくなった slot は**隔離** (quarantine) され、 `aro_gc_quarantine_release`
+  まで番地を再利用しない。 番地を鍵にする cache は release の前に捨てればよい
+  (koruby はクラスをここに置き、 隔離が `KORUBY_QUAR` 個を超えたら cache を全部捨てて release)。
+- **GC の要求**: `aro_gc_request_collect(c)` は次の確保 (安全点) で GC させる
+  (stress の flag を 1 回借りる。 効くのは copy_gen だけ、 2026-11-16 の fd3a87b5f)。
+  `aro_gc_account_external` も GC heap 外の圧力を次の確保の閾値に足すだけで、 その場では GC しない。
+- **GC.disable** (`common.disabled`)・**確保の hook** (`common.alloc_hook`、
+  ObjectSpace.trace_object_allocations)・**heap walk** (`aro_gc_each_object`) は
+  2026-10-30 に全 backend へ (それまでは copy だけ)。
 
 ---
 
@@ -656,11 +788,37 @@ baruby_str_concat(CTX *c, VALUE *lhs_ref, VALUE *rhs_ref) {
 
 ### 副次的な注意点
 
-- **stress mode**: `BARUBY_GC_STRESS=1` で毎 alloc に GC 発火。 stale pointer
+- **stress mode**: `ASTRO_GC_STRESS=1` で毎 alloc に GC 発火。 stale pointer
   access が即 SIGSEGV になりやすく、 ルール遵守を強制検証する debug 手段。
 - **AOT SD**: framework-generated SD chain でも (A)(B) は守られている (= ASTroGen
   が `@child` snapshot を sp[] に出力)。 手書き node_slowpath.c で抜けがちなので
   注意。
+
+### (C) 〜 (G): koruby_precise で確かめた追加の規則 (2026-06〜11)
+
+koruby の STRESS gate・CodeQL・backend 15 種の点検で見つかった不具合から。
+koruby 固有の書き方は `sample/koruby_precise/docs/gc_frame_slots.md`、 検出する
+CodeQL の規則は `sample/koruby_precise/codeql/README.md`。
+
+- **(C) 動きうる呼び出しの後は読み直す。** 「確保」 だけでなく、 Ruby のメソッド・
+  ブロック・`#to_int` / `#<=>` / `#hash` / `#inspect`・警告 (`Warning.warn`) など、
+  利用者のコードを走らせうる呼び出しはすべて GC を起こしうる。 その後で、 前に取った
+  C ローカルの値・`VAL2*` の object pointer・引数を使わない (エラー文言を作るときも)。
+  C 引数の評価順は決まっていないので、 一つの引数リストに may-GC 呼び出しと heap 値の
+  読みを同居させない。 C ローカルの値の配列 (`v[N]`) は根ではない。
+- **(D) barrier の holder は辺を走査する object。** payload の外 (malloc の表) にある辺を
+  書いたら `ARO_WB_HOLDER(c, 持ち主)` を掛け、 barrier と書き込みの間に may-GC 呼び出しを
+  挟まない (minor GC が先に印を消す)。 copy (barrier 無し) だけで試すと見えない。
+- **(E) SCAN_EDGES は visit した辺の先を `ARO_GC_INTERIOR_AT` から読む**、 別 type の struct
+  として読まない (mark_compact / immix で初めて壊れる)。
+- **(F) 弱い表は `AROH_WEAK_WALK`、 「key が生かす値」 は `AROH_EPHEMERON_WALK`。** 弱い行は
+  印付けの間は辺として数えない。 中身を読むときは `aro_gc_finalize_contents`。 表の行が
+  他の寿命 (koruby のノードの単位など) に結び付くなら、 その解放でも行を消す
+  (koruby: super の cache の登録表が解放済みの単位を指したまま書いて SEGV、 2026-11-30 の d63b09799)。
+- **(G) 動く object の番地を「保たれるべき値」 にしない。** 番地を鍵にする cache は、
+  object を動かない領域に置く (§3.4) か、 GC の世代を鍵に入れる。 `#hash` の元にも
+  番地を使わない (koruby: `define_method` の Method#hash が Proc の番地で、 GC の後に
+  変わった。 object_id の side table の id に変えた、 2026-11-30 の 6612f660e)。
 
 ---
 
@@ -670,10 +828,10 @@ baruby_str_concat(CTX *c, VALUE *lhs_ref, VALUE *rhs_ref) {
 
 `sample/baruby_precise/` は precise *moving* GC の testbed。 仕様は baruby と
 同じ Ruby サブセット (= naruby fork 由来 + Array / String + LSB tag VALUE)。
-GC backend を 17 個切替可能 (`make GC=<name>`):
+GC backend を 15 個切替可能 (`make GC=<name>`。 copy_gen_inc は 2026-05-26 に削除):
 
 ```
-copy, copy_gen, copy_gen_inc (= clone of copy_gen),
+copy, copy_gen,
 mark, mark_gen, mark_gen_inc,
 mark_compact, mark_compact_gen,
 mark_bump_gen, bump,
@@ -681,8 +839,8 @@ immix, immix_gen,
 mark_bitmap_gen, mark_card_gen, mark_freelist, none
 ```
 
-audit run は `make GC=copy ARO_GC_WB_AUDIT=1` + `BARUBY_GC_PURGE=1
-BARUBY_GC_STRESS=1` で実施 (= 旧 copy_scramble backend は Phase 3 で削除)。
+audit run は `make GC=copy ARO_GC_WB_AUDIT=1` + `ASTRO_GC_PURGE=1
+ASTRO_GC_STRESS=1` で実施 (= 旧 copy_scramble backend は Phase 3 で削除)。
 
 35 bench × 15 backend のマトリクス検証で動作確認 (`bench/matrix.rb`)。
 詳細 perf は [sample/baruby_precise/docs/perf.md](../sample/baruby_precise/docs/perf.md)。
@@ -702,23 +860,23 @@ enum obj_type {
 #define OBJ_FLAG_SSO   0x08u    /* head.flags bit 3: BaString SSO */
 
 typedef struct BaArrayItems {
-    ASTroObjectHeader head;
+    AroObjectHeader head;
     VALUE             data[];    /* flex array */
 } BaArrayItems;
 
 typedef struct BaByteData {
-    ASTroObjectHeader head;
+    AroObjectHeader head;
     char              data[];
 } BaByteData;
 
 typedef struct BaArray {
-    ASTroObjectHeader head;
+    AroObjectHeader head;
     uint32_t          len, capa;
     BaArrayItems     *items;
 } BaArray;
 
 typedef struct BaString {
-    ASTroObjectHeader head;
+    AroObjectHeader head;
     uint32_t          len, capa;
     union {
         BaByteData *bytes;       /* heap-allocated */
@@ -735,8 +893,8 @@ gc_copy backend (= 16 B GCHeader prefix だった moving 系) での 1 BaArray
 | 設計 | overhead | BaArray | 削減率 |
 |---|---|---|---|
 | iter 74 まで | 16 B framework GCHeader prefix + 8 B sample ObjectHeader | 16 + 24 = **40 B** | (baseline) |
-| iter 75 Step C (head 16 B) | 16 B ASTroObjectHeader (dedicated gc_fwd) | 32 B | −20% |
-| iter 75 Step C+ (overlay) | 8 B ASTroObjectHeader (fwd overlay) | **24 B** | **−40%** |
+| iter 75 Step C (head 16 B) | 16 B AroObjectHeader (dedicated gc_fwd) | 32 B | −20% |
+| iter 75 Step C+ (overlay) | 8 B AroObjectHeader (fwd overlay) | **24 B** | **−40%** |
 
 mark / mark_gen 系 (= non-moving、 元から 8 B GCHeader) は overhead が
 8 + 8 = 16 B → 8 B に縮む (−50%)。
@@ -745,7 +903,8 @@ mark / mark_gen 系 (= non-moving、 元から 8 B GCHeader) は overhead が
 
 各 backend × 8 test (T_array / T_string / T_methods / ...) × { plain, stress }
 の **256/256 PASS** を維持。 AOT bake (= code_store 経由 SD compile + dlopen)
-も全 backend × stress mode で動作確認済み。
+も全 backend × stress mode で動作確認済み。 (iter 75 当時の記録。 2026-12-01 の監査では
+再実行していない。 backend 数 16 の頃の数で、 今の 15 backend とは合わない。)
 
 ---
 
@@ -753,7 +912,7 @@ mark / mark_gen 系 (= non-moving、 元から 8 B GCHeader) は overhead が
 
 ### ✅ Step 1: contract 抽象化 PoC (iter 62)
 
-gc_copy.c で `struct ASTroGC` + `ASTRO_GC_SCAN_EDGES` macro 化を実証。
+gc_copy.c で `struct ASTroGC` + `AROH_SCAN_EDGES` macro 化を実証。
 他 backend は無修正のまま動作継続。
 
 ### ✅ Step 2: 全 backend を contract に port (iter 63-73)
@@ -768,7 +927,7 @@ oracle pass を確認しつつ port。
 
 ```
 runtime/precise_gc/
-  gc_types.h            # ASTroObjectHeader + AroGcCommonState + AroGcStats
+  gc_types.h            # AroObjectHeader + AroGcCommonState + AroGcStats
   gc.h                  # public API (aro_gc_alloc / wb / collect / ...)
   gc_common.c           # default realloc_payload (header-aware)
   gc_inplace_mremap.h   # LargeObj realloc(3) / mremap(2) template
@@ -776,7 +935,8 @@ runtime/precise_gc/
   gc_none.c             # libc malloc
   gc_copy.c             # Cheney semispace
   gc_copy_gen.c         # gen Cheney
-  gc_copy_gen_inc.c     # placeholder (= copy_gen の clone)
+  (gc_copy_gen_inc.c    # copy_gen の clone。 2026-05-26 の e60fa1508 で削除)
+  gc_pinspace.h         # ピン領域 (copy / copy_gen が include、 2026-11-03 追加)
   gc_mark.c             # mark+sweep
   gc_mark_gen.c         # gen mark+sweep
   gc_mark_gen_inc.c     # SATB infra
@@ -790,7 +950,7 @@ runtime/precise_gc/
   gc_immix_gen.c        # gen Immix
 
 sample/baruby_precise/
-  context.h             # contract macros (ASTRO_GC_SCAN_EDGES, ObjectType)
+  context.h             # contract macros (AROH_SCAN_EDGES, ObjectType)
                         #   + sample struct (BaArray / BaString / ...)
   Makefile              # $(RUNTIME)/precise_gc/gc_$(GC).c を build に組み込む
   node.h                # #include "precise_gc/gc.h"
@@ -798,8 +958,9 @@ sample/baruby_precise/
 
 実装は **直接 `gc.c` umbrella を持たず**、 各 backend `.c` をそのまま
 build に組み込む形 (= Makefile が `GC_SRC := $(PRECISE_GC_DIR)/gc_$(GC).c`
-で選択)。 共通 utility (`aro_gc_realloc_payload` の default 実装) は
-`gc_common.c` に集約。
+で選択)。 共通 utility は `gc_common.c` に集約 (今は `aro_gc_alloc` の wrapper・
+weak default 群・STRESS の env・finalizer / ephemeron の walk。 `aro_gc_realloc_payload` は
+iter 76 で sample 側へ移った)。
 
 ### ✅ Step B (iter 75): framework から kind 排除
 
@@ -807,17 +968,17 @@ build に組み込む形 (= Makefile が `GC_SRC := $(PRECISE_GC_DIR)/gc_$(GC).c
 `head.flags` の type tag で全 dispatch を所有。 framework は category
 (SCAN / BYTE / FREE) すら知らず、 SCAN_EDGES の callback dispatch で完結。
 
-### ✅ Step C (iter 75): 統一 ASTroObjectHeader
+### ✅ Step C (iter 75): 統一 AroObjectHeader
 
-framework GCHeader prefix 廃止 → `ASTroObjectHeader` を payload offset 0
+framework GCHeader prefix 廃止 → `AroObjectHeader` を payload offset 0
 に置く統一 header に。 sample 構造体は `head` を先頭 field に持つ。
 gc_types.h を新設し、 sample の context.h が directly include。
 
 ### ✅ Step C+ (iter 75): Cheney 系 fwd overlay
 
-`ASTRO_GC_HAS_FWD` を mark_compact / mark_compact_gen のみに限定。 Cheney
+`ARO_GC_HAS_FWD` を mark_compact / mark_compact_gen のみに限定。 Cheney
 系 5 backend で fwd ptr を payload[8..15] overlay 配置に変更。 14 / 16
-backend で ASTroObjectHeader = **8 B**。
+backend で AroObjectHeader = **8 B**。
 
 ### ✅ Phase 2a (2026-05): compile-time STORE 漏れ audit
 
@@ -843,14 +1004,12 @@ memcpy bypass も含む 3 種の WB 漏れパターンを compile error 化。 �
   SEGV)
 - 16 → 15 backend、 net -550 行
 
-### Step 4 (未着手): 他 sample で採用
+### ✅ Step 4: 他 sample で採用 (ascheme_precise・koruby_precise)
 
-`koruby` / `pystro` / `abruby` 等で `runtime/precise_gc/` を使ってみる。
-sample-specific な部分 (= VALUE 表現、 root layout、 object shape) を contract
-で表現できるかを検証。 不足する macro があれば framework 側に追加。
-
-各 sample で利用可能になれば、 各 sample が自前で書いてた libgc 経由 alloc /
-mark&sweep ロジックを framework に統一できる。
+`sample/ascheme_precise` (Scheme) と `sample/koruby_precise` (2026-05-27 の 7940ab1f0 で fork、
+2026-06 から v2 として作り直し) が採用。 koruby で足りなかった hook は framework に
+足した (`ARO_VALUE`、 `AROH_WEAK_WALK` / `AROH_EPHEMERON_WALK` / `AROH_GC_SAFEPOINT` /
+`AROH_MAJOR_BEGIN`・`_END`、 ピン領域など。 §3.4)。 pystro / abruby などは未採用。
 
 ---
 
@@ -870,13 +1029,10 @@ mark&sweep ロジックを framework に統一できる。
 TLAB は contract に optional macro として後付け可能、 STW は framework
 内部実装で吸収できる見込み。
 
-### 7.2 walker (sp_offset bake) の framework 化
+### 7.2 (解決済) walker (sp_offset bake) の framework 化
 
-`sample/baruby_precise/baruby_parse.c::walk_bake_sp_offset` は hand-write
-で全 NODE kind を列挙 (~200 行)。 HASH 系と同じ仕組みで astrogen.rb に
-per-kind child-walk callback の gen task を追加して自動生成に畳む。
-
-これは GC とは独立した別 todo (iter 61 fp 削除に付随)。
+`walk_bake_sp_offset` は iter 72 (2026-05-22) で削除され、 sp_offset は parse 中に
+決まるようになった (`sample/baruby_precise/docs/done.md` の (72))。 この項は不要。
 
 ### 7.3 `VALUE_DEF` 採否
 
@@ -885,11 +1041,13 @@ ASTroGen に「`VALUE_DEF` で値の構造宣言」 を追加すれば、 contra
 manual macro でも実用可能性が確認できたので、 価値判断は他 sample が
 contract を採用する段で再評価。
 
-### 7.4 finalizer / weak ref
+### 7.4 (実装済) finalizer / weak ref
 
-ASTro が finalizable object や weak reference を必要とするかは現状未定。
-必要になったら contract に `ASTRO_GC_FINALIZE_OBJECT` / `ASTRO_GC_WEAK_*`
-を追加。 BDW 風の topological finalization が default 想定。
+finalizer (`aro_gc_finalize_register` + `AROH_FINALIZE`)、 sample の弱い表
+(`AROH_WEAK_WALK`)、 ephemeron (`AROH_EPHEMERON_WALK`) が入った (§3.4)。
+finalizer は順序付け (topological) をしない。 Ruby の `ObjectSpace.define_finalizer` の
+ような「利用者のコードを走らせる」 finalizer は sample 側で GC の後に走らせる
+(koruby: 2026-10-27 の d4724800a)。
 
 ### 7.5 backend-local `HDR_*` macro の統一
 
@@ -943,8 +1101,8 @@ migration の各 phase で **「test 全 PASS」だけ**を成功判定にする
 testing** で gap が露呈せず、 後で massive な debug loop が必要になる
 (= ascheme_precise でこれを経験)。
 
-**Phase 1 から `make ARO_GC_WB_AUDIT=1 GC=copy` build + `BARUBY_GC_STRESS=1
-BARUBY_GC_PURGE=1` で全 test を回す** こと:
+**Phase 1 から `make ARO_GC_WB_AUDIT=1 GC=copy` build + `ASTRO_GC_STRESS=1
+ASTRO_GC_PURGE=1` で全 test を回す** こと:
 - `ARO_GC_WB_AUDIT=1` build = STORE 漏れ compile-time catch (= Phase 2a、 §3.3 Layer 1)
 - `STRESS=1` = GC trigger point ごとに必ず GC 発火 (= gap 露呈確率 max)
 - `PURGE=1` = gc_copy で 64 GiB round-robin、 stale ptr 確定 SEGV (= §3.3 Layer 2)
@@ -955,7 +1113,7 @@ BARUBY_GC_PURGE=1` で全 test を回す** こと:
 ### 推奨 migration 工程
 
 ```
-Phase 1. ASTroObjectHeader 追加 + GC_malloc → aro_gc_alloc
+Phase 1. AroObjectHeader 追加 + GC_malloc → aro_gc_alloc
          → audit + stress + purge で 1 test PASS まで
 
 Phase 2. precise root tracking (sp[] / sframe / VISIT_ROOTS)
@@ -970,18 +1128,19 @@ Phase 4. 特殊機構 (call/cc / continuation / etc.)
 Phase 5. 外部 resource (GMP / FILE * / etc.)
          → finalizer hook + aro_gc_account_external、 stress で leak 検証
 
-Phase 6. 全 16 backend で stress + 通常 mode 両方 PASS
+Phase 6. 全 15 backend で stress + 通常 mode 両方 PASS
 ```
 
-各 phase で stress + scramble PASS を必須にする。 これを破ると後段で
-返ってくる。
+各 phase で stress + purge (GC=copy) PASS を必須にする (旧版の 「scramble」 は
+2026-05-27 に廃止)。 これを破ると後段で返ってくる。 世代別 backend の barrier の漏れは
+copy では見えないので、 最後に copy_gen などでも STRESS を流す (§4 (D))。
 
 ### finalizer / external resource 注意
 
 GMP buffer のような外部 libc-malloc'd memory は:
 1. libc malloc (= GC heap 外) で確保
 2. owning obj (= OBJ_BIGNUM) を `aro_gc_finalize_register` で登録
-3. `ASTRO_GC_FINALIZE` macro で sweep 時に free
+3. `AROH_FINALIZE` macro で sweep 時に free
 4. `aro_gc_account_external(c, +sz / -sz)` で framework に外部 memory pressure
    を通知 (= さもないと bignum-heavy code で GC trigger せず leak)
 
@@ -995,12 +1154,13 @@ obj から SCAN_EDGES edge がないので sweep で free され、 owning obj �
 
 - [MMTk](https://www.mmtk.io/) — Memory Management Toolkit (Rust)。 ASTro の
   contract macro 抽象は MMTk の VMBinding trait と概念的に同じ (= callback
-  semantics + compile-time monomorphization、 C では macro/inline で代替)
+  semantics + compile-time monomorphization、 C では macro/inline で代替)。
+  同じ所・違う所の表は [gc_vs_mmtk.md](gc_vs_mmtk.md)
 - [HotSpot Klass](https://wiki.openjdk.org/display/HotSpot/Class+Loading) —
   oop offset table の layout-table 派の例
 - [sample/baruby_precise/docs/runtime.md](../sample/baruby_precise/docs/runtime.md)
   — semi-space (Cheney) GC の実装詳細、 §5.7 に必須二大パターンの code 例
 - [sample/baruby_precise/docs/perf.md](../sample/baruby_precise/docs/perf.md)
-  — 16 backend × 35 bench の matrix 実測
+  — backend × 35 bench の matrix 実測 (同 doc は 15 backend = 11 実用 + 4 特殊用途)
 - [sample/baruby_precise/docs/todo.md](../sample/baruby_precise/docs/todo.md)
   — 個別 backend 改善の todo
