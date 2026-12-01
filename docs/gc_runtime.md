@@ -1,7 +1,12 @@
 # ASTro precise GC runtime: backend ガイド
 
-ASTro `runtime/precise_gc/` には 16 個の GC backend が同居しており、 build 時に
-`-DBARUBY_GC=<n>` で切替する (build option ID 1..17 のうち ID 7 は予約 hole)。 すべて同じ framework API (= `aro_gc_alloc`,
+> **2026-12-01 監査**: backend 数 (15)・copy の PURGE・copy_gen の若い領域 (伸び縮みする)・
+> ピン領域・ephemeron・sample の対応表を今のコードに合わせた。 framework の API と
+> 規約は `gc_design.md` を正とする。 記録は `~/ruby/src/trials/2026-12-01-astro-gc-doc-audit/README.md`。
+> 監査で足した日付は commit 日 (UTC)。
+
+ASTro `runtime/precise_gc/` には 15 個の GC backend が同居しており、 build 時に
+`-DBARUBY_GC=<n>` で切替する (ID 1..16。 7 は旧 copy_gen_inc、 17 は旧 copy_scramble で、 どちらも欠番)。 すべて同じ framework API (= `aro_gc_alloc`,
 `aro_gc_store`, `aro_gc_collect`, `AROH_VISIT_ROOTS`, `AROH_SCAN_EDGES`,
 `aro_gc_finalize_*`) を実装し、 sample 側は backend 切替に透明。
 
@@ -38,7 +43,12 @@ ASTro `runtime/precise_gc/` には 16 個の GC backend が同居しており、
 | 3.2 | `bump` | bump allocator のみ。 解放しない (= `none` strictly faster baseline) |
 | 3.3 | `mark_bump_gen` | Cheney nursery (= active + alt) + bump tenured + linear sweep。 tenured は monotonic 増加 (= sweep が free しない testbed)。 N-survive |
 | 3.4 | `mark_freelist` | mark&sweep、 region + size-class freelist。 fragmentation 対策なし (= no coalescing / size-class isolation / region_top never retreats) の fragmentation testbed |
-| -   | (旧 `copy_scramble` は Phase 3 で廃止、 `gc_copy` + `BARUBY_GC_PURGE=1` の 64 GiB round-robin に subsume。 §3.3 参照) | - |
+| -   | (旧 `copy_scramble` は Phase 3 で廃止、 `gc_copy` + `ASTRO_GC_PURGE=1` の 64 GiB round-robin に subsume。 §3.5 参照) | - |
+
+**全 backend 共通の流れ** (2026-10-30 の a6a5b84dd / 95045024b 以降): 印付け / forward の drain が
+終わったら `aro_gc_ephemeron_fixpoint` → `aro_gc_finalize_walk` (中で sample の `AROH_WEAK_WALK`)。
+以下の各 backend の phase の列挙ではこの ephemeron の段を省いている。 STRESS=N・GC.disable・
+確保の hook・`aro_gc_each_object`・`aro_gc_alloc_byte_pinned_raw` も同じ commit で全 backend に入った。
 
 8 個の `_gen` backend (mark_gen, mark_gen_inc, copy_gen,
 mark_compact_gen, mark_bump_gen, immix_gen, mark_bitmap_gen, mark_card_gen) は
@@ -69,33 +79,37 @@ commit a8914250 で完了)。 first-survival promote の variant は現存しな
 - **FORWARDED bit** — moving GC で 「この obj は new addr に copy 済」 マーク。 詳細位置は backend ごと
 - **fwd overlay** — `HDR_FORWARDED` 設定後、 旧 obj の payload[0..8] に new addr を上書き保存する手法 (= 専用 `gc_fwd` field 不要)
 - **force_promote** — major で young を強制 promote するための flag (= 世代別 backend で major fold-young 時に true)
-- **PURGE round-robin** — `gc_copy` の audit mode。 64 GiB virtual 領域から各 GC で 64 MiB plane を mprotect R/W で切出し、 旧 from-space を mprotect PROT_NONE + madvise DONTNEED。 stale ptr deref が確定 SEGV、 visit_edge 漏れは次 GC scan 時の forward read で SEGV。 旧 `scramble` (= per-cycle XOR + R rotation、 Phase 3 で廃止) の上位互換
+- **PURGE round-robin** — `gc_copy` **だけ**の audit mode (他の backend は env を読んで banner に出すが何もしない)。 64 GiB virtual 領域から各 GC で 64 MiB plane を mprotect R/W で切出し、 旧 from-space を mprotect PROT_NONE + madvise DONTNEED。 stale ptr deref が確定 SEGV、 visit_edge 漏れは次 GC scan 時の forward read で SEGV。 旧 `scramble` (= per-cycle XOR + R rotation、 Phase 3 で廃止) の上位互換
 - **AGE bits** — gc_flags 内の 2 bit (= 値域 0..3)。 N-survive で promote 判定に使う
 - **promote-time WB** — minor 中の promote で生じる tenured→young 辺を GC 自身が remset へ push する処理 (= ユーザ WB は user write しか拾えない)
 
 ### 1.3 sample と GC backend の対応
 
-ASTro 全 sample (= 24 個) の GC 方式を分類:
+ASTro 全 sample の GC 方式を分類 (§1.3.2〜1.3.5 は 2026-05-26 時点の分類。 その後に足された
+sample (abc / anlox / ancaml / anpy など) は入っていない。 2026-12-01 の監査では 1.3.1 だけ確かめた):
 
-#### 1.3.1 precise_gc を使う sample (= 本 doc の対象、 2 個)
+#### 1.3.1 precise_gc を使う sample (= 本 doc の対象、 3 個)
 
-`runtime/precise_gc/` を `make GC=<name>` で build-time 切替する。 16 backend 全てに対応。
+`runtime/precise_gc/` を `make GC=<name>` で build-time 切替する (15 backend。 Makefile の `GC_NUM_*`)。
 
 | sample | 位置 | 用途 | default `GC` |
 |--------|------|------|--------------|
 | `baruby_precise` | `sample/baruby_precise/` | naruby fork + Array/String + precise rooting。 **GC algorithm 比較 testbed** (本 doc の primary 対象) | `copy` |
 | `ascheme_precise` | `sample/ascheme_precise/` | Scheme サブセット (= `ascheme`) の precise rooting 版。 GC kernel 単体測定 + 細粒度 alloc bench に有用 | `copy` |
+| `koruby_precise` | `sample/koruby_precise/` | Ruby (CRuby drop-in を目指す)。 最大の利用者。 `GC_YOUNG_MB=8`・`GC_THRESHOLD_MIN=4 MiB` で build。 設計は `sample/koruby_precise/docs/gc_frame_slots.md` | `copy_gen` (2026-11-04 から) |
 
 備考:
-- bench matrix (`sample/<sample>/benchmark/`) は 16 × {plain, AOT cached} の組合せで回す
-- `BARUBY_GC_STRESS=1` で全 alloc 毎に GC 発火 stress mode、 `BARUBY_GC_PURGE=1` で zero-fill audit
-- 本 doc は §2 / §3 でこの 16 backend を解説
+- bench matrix (`sample/<sample>/benchmark/`) は backend × {plain, AOT cached} の組合せで回す
+- `ASTRO_GC_STRESS=N` (`BARUBY_GC_STRESS` も可) で N 回の確保ごとに GC、 `ASTRO_GC_PURGE=1` で
+  退役した semispace を mprotect (copy のみ。 §2.4)
+- 本 doc は §2 / §3 でこの 15 backend を解説
 
 #### 1.3.2 libgc (= Boehm-Demers-Weiser conservative GC) を使う sample (10 個)
 
 リンク時に `-lgc` で `libgc` を呼び出し、 `GC_MALLOC` で alloc。 mark phase は stack を保守的に scan するため precise rooting 不要。
 
 `arawk` / `ascheme` / `asom` / `astocaml` / `astr` / `baruby` / `koruby` / `nuq` / `pascalast` / `pystro`
+(`koruby` は旧版で、 今の Ruby 実装は §1.3.1 の `koruby_precise`)
 
 備考:
 - `baruby` は `baruby_precise` の libgc 比較対象 (= bench v11 で `libgc` 列として並列)
@@ -129,7 +143,7 @@ CRuby に組み込む C 拡張形式で、 alloc / mark は CRuby (= MRI) の GC
 
 ## 2. 各アルゴリズム紹介
 
-§2 には 11 個の実用 GC algorithm を記載 (= 旧 13 個から `mark_bump_gen` と `mark_freelist` を §3 特殊用途に移動済、 build option ID 7 は将来追加時のために予約 hole)。
+§2 には 11 個の実用 GC algorithm を記載 (= 旧 13 個から `mark_bump_gen` と `mark_freelist` を §3 特殊用途に移動済、 build option ID 7 は旧 copy_gen_inc の欠番)。
 
 各 backend は 5 subsection に分けて記述する:
 
@@ -368,19 +382,27 @@ Cheney semi-space copying GC。 2 つの tenured semi-space (= 64 GiB 仮想 ×
 #### 2.4.2 パラメータ
 
 - `REGION_BYTES = 64 GiB` 仮想 × 2 面 (`MAP_NORESERVE` で lazy paged)
-- stress 時は `STRESS_REGION_BYTES = 64 MiB` (= mmap/munmap を毎 GC 行うため)
-- `LARGE_THRESHOLD = 4 KiB`
-- `GC_THRESHOLD_MIN = 16 MiB`、 `GC_THRESHOLD_FACTOR = 2`
+- stress 時は `STRESS_REGION_BYTES = 64 MiB` × 2 面。 PURGE 時は 64 GiB の予約から 64 MiB の面
+  (`PURGE_PLANE_BYTES`) を GC ごとに順に使う
+- `LARGE_THRESHOLD = 4 KiB` (`-D` で上書き可)
+- `GC_THRESHOLD_MIN = 16 MiB` (`-DGC_THRESHOLD_MIN`、 koruby_precise は 4 MiB。 実行時は
+  `ASTRO_GC_THRESHOLD_MIN=bytes`)、 `GC_THRESHOLD_FACTOR = 2`
+- `ASTRO_GC_RELEASE_FROM=1`: GC の後に退役した semispace を `MADV_DONTNEED`
+- `ASTRO_GC_EDGE_CHECK=1|abort`: 辺が object の先頭を指さなければ報告 (2026-09-07)
 
 #### 2.4.3 データ構造
 
 **Heap layout**:
 - `space0` / `space1` — 2 面の pre-mmap、 `active_idx` で alternation
 - `LargeObj` linked list (= malloc-backed): `{LargeObj *next, LargeObj *next_gray}` + payload
+- `large_addrs[]` — large の番地の索引。 確保は追記だけ、 GC の始めに sort して二分探索
+  (辺の候補を deref せずに「自分の large か」 を判定する。 2026-09-29 の 9c9e52411)
+- `ps` — ピン領域 (`gc_pinspace.h`、 `aro_gc_alloc_pinned_raw`。 動かさずに走査、 死んだ slot は隔離)
 
 **Object layout**:
 - 8 B header + 8 B fwd overlay (= forward 時に旧 payload[0..8] に new addr 上書き)
-- `gc_flags` bit: `HDR_FORWARDED = 0x1`、 large 用 `HDR_MARKED = 0x2`
+- `gc_flags` bit: `HDR_FORWARDED = 0x1`、 `HDR_MARKED = 0x2` (large / ピン領域)、
+  `HDR_LARGE = 0x4`、 `HDR_QUAR = 0x8` / `HDR_PFREE = 0x10` (ピン領域の隔離中 / 空き)
 
 **Allocator state**:
 - `active_base` / `active_top` / `active_end` — 現在 alloc 中の semispace の base / bump / 上限
@@ -392,9 +414,10 @@ Cheney semi-space copying GC。 2 つの tenured semi-space (= 64 GiB 仮想 ×
 **共通**: finalize_list
 
 stress と purge の区別:
-- stress (= GC every alloc): space alternation で再利用、 GC 頻度は最大
-- purge (= 旧 STRESS 相当): 毎 GC で `mmap_region` 新規 + 旧 region `munmap` (=
-  stale slot は SEGV 確実)。 stress と組合せ可能
+- stress (= GC every N alloc): space alternation で再利用
+- purge: 64 GiB の予約 (`PROT_NONE`) から次の 64 MiB 面を `mprotect R/W` して to-space に、
+  退役した from-space を `mprotect PROT_NONE` + `MADV_DONTNEED` (= stale slot は SEGV 確実、
+  1024 面で一巡)。 stress と組合せ可能 (旧版の毎 GC mmap/munmap は 2026-05-27 に置き換え)
 
 #### 2.4.4 アルゴリズム詳細
 
@@ -402,14 +425,14 @@ alloc: `gc_bump`。 閾値 / region 超 / stress で `gc_bump_cold` → `gc_coll
 large は閾値で `large_alloc`。
 
 collect (= 常に major、 single generation):
-1. **setup**: `to_base = next_to_base` (= alternation で他面、 purge では fresh mmap)
+1. **setup**: `large_addrs` を sort、 `to_base = next_to_base` (= alternation で他面、 purge では次の面を mprotect R/W)
 2. **roots forward**: `AROH_VISIT_ROOTS` で `forward_edge` を全 root に適用 →
    `forward_payload` が ① already-forwarded → fwd_overlay を返す、 ② large + !MARKED → SET_MARKED + `large_gray` push (= 非 moving)、 ③ from-space 内 → memcpy + SET_FORWARDED + overlay
 3. **Cheney scan-loop**: `scan` cursor を `to_base` から `to_top` まで進めつつ各 obj の `AROH_SCAN_EDGES` を `forward_edge` で適用。 forward 時に `to_top` が前進 → cursor < to_top の間 loop が継続 → 「forward queue として `to_top` と `scan` cursor の差を使う」が Cheney の核心
 4. **large gray drain**: `large_gray` から取り出し scan + to-space 側を再 drain (= 新規 forward が更に large_gray を増やす可能性を考慮)
-5. `aro_gc_finalize_walk`
-6. **large sweep**: `HDR_MARKED` clear、 unmarked は `free`
-7. **swap**: active_idx 反転 (purge では from を `munmap`)
+5. `aro_gc_ephemeron_fixpoint` → `aro_gc_finalize_walk`
+6. **large sweep**: `HDR_MARKED` clear、 unmarked は `free`。 ピン領域: marked は clear、 unmarked は隔離
+7. **swap**: active_idx 反転 (purge では from を `mprotect PROT_NONE` + `MADV_DONTNEED`)
 
 Cheney scan-loop の背景 (Cheney 1970): 明示的な gray queue を持たず、 to-space
 自体を queue として使うのが核心。 `forward_payload` は ① 未 forward の obj を
@@ -433,8 +456,9 @@ queue cost ゼロ (= to-space 自身が代行)、 の 2 点。 large obj は移�
 semispace で `gc_bump` が threshold 超 or region 末で発火)。 ただし virtual
 予約が 64 GiB なので heap 自体は閾値で grow させない (= virt 上限のみ)。
 
-heap growth/shrink: 64 GiB virt 予約。 grow 不要、 shrink なし (= madvise
-DONTNEED は未呼出)。 大 obj だけ free で物理解放。
+heap growth/shrink: 64 GiB virt 予約。 grow 不要、 shrink なし (= 既定では madvise
+DONTNEED を呼ばない。 `ASTRO_GC_RELEASE_FROM=1` か PURGE のときだけ退役面を返す)。
+大 obj は free で物理解放。 GC.disable 中は閾値で GC せず active を伸ばす。
 
 #### 2.4.5 finalizer 実装
 
@@ -460,11 +484,20 @@ age >= PROMOTE_AGE の obj は tenured 側に promote (= tenured も Cheney scan
 
 #### 2.5.2 パラメータ
 
-- `YOUNG_BYTES = 16 MiB` × 2
+- 若い領域 (`young_bytes`、 各半分): **伸び縮みする** (2026-11-16〜17)。 初期値は
+  `ARO_GC_YOUNG_MB` (既定 16、 koruby_precise は 8)。 minor の後、 生き残りが
+  `young/4` を超える間は倍に、 `young/16` 未満が 8 回続けば半分に (初期値より下げない)。
+  境は `ARO_GC_YOUNG_GROW` / `_SHRINK` / `_SHRINK_N` で変えられる (評価用。 既定 4 / 16 / 8 は
+  sp4 2026-11-17 の比較、 `gc_copy_gen.c:251`)。 `ARO_GC_YOUNG_FIXED=1` で固定、
+  `ARO_GC_YOUNG_LOG=1` で minor ごとに stderr へ記録。 仮想の予約は各半分 64 GiB
+- pretenure: `ARO_GC_YOUNG_MB/2` を超える確保は直接 tenured (inline の速い道が焼き込むので固定)
 - `TENURED_BYTES = 64 GiB` × 2 (`MAP_NORESERVE` lazy paged)
-- `PROMOTE_AGE = 3`
+- `PROMOTE_AGE = 3`。 ただし minor の生存率が 0.6 を超える間は昇格の年齢を 1 ずつ下げ、
+  0.4 を下回ると 3 に戻す (EXPERIMENT ADAPTAGE、 STRESS 中は動かさない)
 - `MAJOR_THRESHOLD_MIN = 16 MiB`、 `MAJOR_THRESHOLD_FACTOR = 2`
 - `MAX_REMSET_ENTRIES = 1 << 17`
+- 試験用: `ARO_GC_MAJOR_EVERY=n` (n 回ごとの GC を major に)、 `ARO_GC_VERIFY_WB=1`
+  (minor の入口で barrier の漏れを abort)。 PURGE は無い
 
 #### 2.5.3 データ構造
 
@@ -476,12 +509,17 @@ age >= PROMOTE_AGE の obj は tenured 側に promote (= tenured も Cheney scan
   - `tenured_base` / `tenured_end` — active semispace の base / 上限
   - `tenured_alt_base` — alt semispace の base (= 次 major の to-space になる)
 
+- `pinned_head` — `aro_gc_alloc_byte_pinned_raw` の malloc した byte (動かない、 major だけが free)
+- `ps` — ピン領域 (`aro_gc_alloc_pinned_raw`)。 young の間は minor が辿り、 PROMOTE_AGE で
+  その場で old に。 届かなかった slot は隔離
+
 **Object layout**:
 - 8 B header + fwd overlay
-- `gc_flags` layout: OLD=0x1, DIRTY=0x2, FORWARDED=0x4, AGE=bits 3-4
+- `gc_flags` layout: OLD=0x1, DIRTY=0x2, FORWARDED=0x4, AGE=bits 3-4, PINNED=0x20,
+  PIN_MARK=0x40, PS_QUAR=0x100, PS_FREE=0x200
 
 **Allocator state**:
-- `young_top` — active young semispace 内の bump pointer (= 次 alloc 位置)
+- `young_top` / `young_limit` — active young semispace 内の bump pointer と上限 (= base + young_bytes)
 - `tenured_top` — active tenured semispace 内の bump pointer
 
 **GC 中の auxiliary 構造**:
@@ -516,24 +554,29 @@ minor phases:
    結果として remset_buf は古い dirty entry を含む長さから、 今 minor 終了時点で
    実際に young child を持つ entry のみに縮む。 remset overflow (= 過去に WB が
    buf を溢れさせた) の場合、 個別 entry の場所が分からないので `tenured_base..
-   old_tenured_top` を slot prefix で heap-walk して同等の filter を実行
+   old_tenured_top` (とピン領域) を slot prefix で heap-walk して同等の filter を実行。
+   walk の前に `remset_overflow` を下ろす (立てたままだと push が全部捨てられ、 表が空になって
+   いた。 世代別 6 backend で 2026-10-30 の 63b50eadf が直した)
 3. **Cheney scan-loop**: `young_scan` cursor と `tenured_scan` cursor の 2 つ。
    各 round で young_to_top と tenured_top が動かなくなるまで loop。
    `process_object_promoted` (= tenured 側) は scan 後に `scan_saw_young` を
    観察し、 立てば `HDR_SET_DIRTY` + `remset_push` (= **promote-time WB**)
-4. `aro_gc_finalize_walk`
-5. **young swap**: 旧 alt が次回 active、 旧 active は次回 GC で to-space になる alt
+4. `aro_gc_ephemeron_fixpoint` → `aro_gc_finalize_walk`
+5. ピン領域の young: 届かなければ隔離、 生き残りは age++、 PROMOTE_AGE で old にして young を指せば remset へ
+6. **young swap**: 旧 alt が次回 active、 旧 active は次回 GC で to-space になる alt。 続けて若い領域の大きさを見直す (§2.5.2)
 
 major phases (`major_gc`):
 1. `to_base/top = tenured_alt_base`、 `from_base_cur/end_cur = old tenured`
-2. roots → `forward_edge_major` で young AND from-tenured を to-tenured へ forward
-3. Cheney scan over to-tenured で edges を transitive forward
-4. finalize_walk
-5. swap: 新 tenured = alt、 young は空 (= 全 promote 済)
+2. `AROH_MAJOR_BEGIN(c)` (sample の hook。 koruby はノードの単位の生死判定を始める)
+3. roots → `forward_edge_major` で young AND from-tenured を to-tenured へ forward
+4. Cheney scan over to-tenured で edges を transitive forward
+5. ephemeron fixpoint → finalize_walk → `AROH_MAJOR_END(c)`
+6. ピン領域: 届かなかった slot を隔離。 誰も届かなかった pinned byte を free
+7. swap: 新 tenured = alt、 young は空 (= 全 promote 済)
 
 minor / major の選択は `nursery_collect_cold` で「tenured worst-case
-overflow」「累積 tenured alloc 閾値」「external_bytes 閾値」 の OR で
-判定。 DIRTY bit は「remset_buf 在席」のマーカで invariant 維持に使う。
+overflow」「累積 tenured alloc 閾値」「external_bytes 閾値」「`ARO_GC_MAJOR_EVERY`」 の OR で
+判定。 `aro_gc_request_collect` (次の確保で GC。 この backend だけ効く) もこの道に入る。 DIRTY bit は「remset_buf 在席」のマーカで invariant 維持に使う。
 設計上の論点 (DIRTY の意義、 minor/major 選択基準、 major と N-survive の
 関係) は §6 Q2 参照。
 
@@ -543,10 +586,11 @@ overflow」「累積 tenured alloc 閾値」「external_bytes 閾値」 の OR �
 - major: O(tenured live × 1 + young live × 1)
 - WB hot path: bit-in-head (= 2.2 と同形式)、 cold path `aro_gc_remember`
 
-**GC 発火閾値**: 2.2 と同じ世代別 pattern (= young 側 `YOUNG_BYTES = 16 MiB`
-固定、 tenured 側 `old_major_threshold` は live × 2 heuristic)。
+**GC 発火閾値**: young 側は `young_limit` (伸び縮みする若い領域の端、 §2.5.2)、
+tenured 側 `old_major_threshold` は live × 2 heuristic。
 
-heap growth/shrink: 64 GiB virtual 予約のため成長/縮小なし。
+heap growth/shrink: 64 GiB virtual 予約。 若い領域は minor ごとに伸び縮みし、 縮めた分は
+`MADV_DONTNEED` で返す。 tenured は縮めない。
 
 #### 2.5.5 finalizer 実装
 
@@ -579,7 +623,9 @@ Lisp-2 sliding compactor: 単一 region に bump alloc、 collect で
 
 **Object layout**:
 - 16 B header (`ARO_GC_HAS_FWD` 定義、 専用 `gc_fwd` field 持ち)
-- mark bit は `gc_flags` の bit 0 (`HDR_MARKED_BIT`)
+- mark bit は `gc_flags` の bit 0 (`HDR_MARKED_BIT`)、 bit 1 は `HDR_LARGE_BIT` (LargeObj は滑らせない、 `aro_gc_pinned_p`)
+- sliding のため、 SCAN_EDGES は辺の先を `ARO_GC_INTERIOR_AT` の `old` から読み、 弱い表の掃除
+  (`aro_gc_finalize_walk`) は pointer の書き換えの前に走る (`finalize_in_place`、 2026-10-30)
 
 **Allocator state**:
 - `region_top` — region 内の bump pointer (= slide で前進・後退の両方あり)
@@ -597,8 +643,8 @@ alloc: bump、 大は LargeObj。 閾値で `gc_collect_internal`。
 collect (5 phase):
 1. **mark**: roots → process_gray (= 標準 BFS mark)
 2. **forward-addr 計算**: region 線形 walk、 各 marked obj に新 addr (= packed dst) を `gc_fwd` 経由保存。 large obj は marked なら `gc_fwd = self` (= 非 moving、 後段で identity 解決)
-3. **pointer update**: 各 live obj の edges を `fwd_edge` で書換 (= `gc_fwd` 経由)。 roots も同様
-4. `aro_gc_finalize_walk` (= gc_fwd 含めて整合状態で実行)
+3. `aro_gc_finalize_walk` (`finalize_in_place` を立てて、 pointer 更新の**前**に。 中身は旧番地のまま読める。 2026-10-30 に順を入れ替えた)
+4. **pointer update**: 各 live obj の edges を `fwd_edge` で書換 (= `gc_fwd` 経由)。 roots も同様
 5. **slide**: 連続 marked 列 (= "run") を 1 回の `memmove` で動かす最適化。 各 run の `dst = run_first.gc_fwd`、 `src = run_start`、 size = 累積 ALIGN8。 移動後 MARKED + gc_fwd を clear
 6. **large sweep**: marked → clear bits / unmarked → `free`
 
@@ -666,11 +712,12 @@ minor: 2.5 と同じ流れ (= nursery Cheney + remset 整理 + promote-time WB)�
 major phases:
 1. `major_fold_young`: `force_promote=true` で minor 相当を呼出。 全 young を
    tenured に Cheney copy + 既存 tenured DIRTY を全 scan + 新規 promoted
-   tenured を Cheney drain。 完了時 young は空
+   tenured を Cheney drain。 完了時 young は空。 fold の後にも finalize_walk を 1 回
+   (sample の弱い表を付け替えずに young の gc_fwd を消していたのを 2026-10-30 に直した)
 2. **mark**: roots → process_gray_major で全 tenured BFS mark
 3. **forward-addr**: 各 marked tenured obj に packed dst を gc_fwd 保存
-4. **update interior + roots**: `fwd_edge_compact` で書換
-5. `aro_gc_finalize_walk`
+4. `aro_gc_finalize_walk` (`finalize_in_place`、 pointer 更新の前。 §2.6.4 と同じ)
+5. **update interior + roots**: `fwd_edge_compact` で書換
 6. **slide**: run-based memmove、 MARKED + gc_fwd + DIRTY clear
 7. `tenured_top = fwd`、 閾値更新
 
@@ -745,7 +792,8 @@ fragmentation が重い workload では memory 効率が下がるが v1 はこ�
 
 **Heap layout**:
 - `arena_base` (= 64 GiB virt MAP_NORESERVE)
-- `blocks[]` (= 別 mmap、 `BlockMeta { state, line_marks[256] }` × N_BLOCKS、 lazy paged)
+- `blocks[]` (= 別 mmap、 `BlockMeta { state, line_marks[256], starts[64] }` × N_BLOCKS、 lazy paged。
+  `starts` は 8 B 単位の object 先頭の bitmap で、 heap walk / 辺の検査用。 確保の速い道も立てる (gc.h の `AroGcFrontBlock`))
 - block state: `BLK_FREE` / `BLK_RECYCLABLE` / `BLK_USED`
 - `max_touched_block` (= 既 touch 上限。 sweep は 0..max_touched_block 範囲のみ)
 - LargeObj linked list (= mmap-backed、 > MEDIUM_MAX 用)
@@ -1185,7 +1233,8 @@ major phases:
 2. mark + transitive scan (`major_process` × gray_buf + scan_buf)
 3. finalize_walk
 4. **"sweep"**: tenured を線形走査、 marked は MARKED + DIRTY clear、 **unmarked
-   は何もしない**(= bump pointer は戻らない、 freelist もない)
+   は gc_flags を FREE だけにする** (= 領域は再利用しない。 bump pointer は戻らない、 freelist もない。
+   FREE の印は heap walk と remset overflow の walk が死骸を飛ばすため、 2026-10-30 の a6a5b84dd)
 
 計算量:
 - minor: O(young live + remset)
@@ -1339,9 +1388,10 @@ doc を書く過程で見つけた実装と doc / コメントの乖離。 後�
 ### 5.1 mark_bump_gen の C コメントが実装と乖離
 
 `mark_bump_gen` は §3.3 (特殊用途) で「sweep が free しない testbed」 として
-位置付け済 (= 設計意図通り)。 ただし `gc_mark_bump_gen.c:586` の C コメントは
+位置付け済 (= 設計意図通り)。 ただし `gc_mark_bump_gen.c:604` (2026-12-01 時点、 旧 586) の C コメントは
 「Linear sweep tenured: free unmarked, clear bits on survivors」 と書いており、
-実装 (MARKED clear + live bytes 集計のみ) と乖離している。 testbed の意図を
+実装 (MARKED clear + live bytes 集計、 死骸には FREE の印だけ。 領域は再利用しない) と乖離している
+(2026-12-01 時点でも未修正)。 testbed の意図を
 誤読させない為に C コメントを修正するのが material (= "free unmarked" の
 記述を削る or "no-op for unmarked (testbed)" に書換)。
 
