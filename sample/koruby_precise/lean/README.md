@@ -23,8 +23,9 @@ make lean-check          # = cd lean && lake build（elan の Lean 4.36.0）
 | ファイル | 関心ごと | 主な定理 | C の側 |
 |---|---|---|---|
 | `KorubyGC/Rooting.lean` | GC をまたいで C のローカルに残る値（根は slots[0, top) と CTX、呼び出しは作業領域を壊してよい） | `run_sound`: `check` を通る命令列は、どの GC でも古い番地を読まない・根に書かない | `codeql/` の value-read / param / objptr-after-gc ほか。「GC を起こさない」印の正直さは `ARO_NOGC_FN`・`codeql/nogc*.ql`（`codeql/README.md` §13） |
+| `KorubyGC/RootingCF.lean` | 上に分岐（1 回の実行で変わらない旗）とループを足す | `exec_sound`: 経路を区別する検査器 `checkS` を通るなら、その旗の下のどの実行も fault しない。`kw_safe`: `korb_invoke_method` の kwhash の形は、経路を区別しない検査器（CodeQL の近似 `checkPI`）は弾くが、どの実行も fault しない | value-read-after-gc の上限に残る kwhash の 8 件（codeql/run.sh） |
 
-限界: 命令列は分岐・ループの無い 1 本で、関数をまたがない。古い番地に別の object が来る（番地の再利用）は捕まらない。
+限界: 関数をまたがない。古い番地に別の object が来る（番地の再利用）は捕まらない。
 C のコードとは自動ではつながっていない（クエリが検査器と同じことをしているのは人の判断）。
 
 経緯: `~/ruby/src/trials/2026-12-02-koruby-gc-lean-model/`。
@@ -33,8 +34,8 @@ C のコードとは自動ではつながっていない（クエリが検査器
 
 過去に踏んだバグと、今 CodeQL や実行時の検査が経験則で守っているものから選んだ。
 
-1. **Rooting の強化**: 分岐とループ（経路の条件で安全な形、たとえば `korb_invoke_method` の `kwhash` を表す）、
-   「GC があってもなくても同じ object を読む」（GC の透明性）を定理にして番地の再利用も含める。
+1. **Rooting の強化**: 分岐とループは RootingCF.lean で済み（2026-12-02）。残りは「GC があってもなくても同じ object を読む」
+   （GC の透明性）を定理にして番地の再利用も含めることと、関数をまたぐこと。
 2. **借用（`ARO_BORROW`）**: 動く buffer の中を指す生のポインタは、GC が起きうる呼び出しをまたいで使えない。
    「借用を渡した先が、確保してから読む」（2026-10-22 の korb_bi_print の SEGV、borrow-into-gc-call）も含める。
 3. **世代別 GC の write barrier**: 「old → young の辺はすべて remembered set にある」を、barrier 付きの書き込みが保ち、

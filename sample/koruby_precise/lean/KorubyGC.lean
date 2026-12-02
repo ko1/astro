@@ -3,3 +3,4 @@
   `lake build`（または `make lean-check`）で全部を検査する。各ファイルの書き方と一覧は README.md。
 -/
 import KorubyGC.Rooting
+import KorubyGC.RootingCF
