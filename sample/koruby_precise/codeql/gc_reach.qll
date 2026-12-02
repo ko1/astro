@@ -1,20 +1,15 @@
 /** Shared may-GC reachability for the stale-after-GC queries. */
 import cpp
 import semmle.code.cpp.controlflow.SSA
+import nogc
 
 predicate calls(Function f, Function g) {
   exists(FunctionCall c | c.getEnclosingFunction() = f and c.getTarget() = g)
 }
 
-predicate mayGcFn(Function f) {
-  f.hasName("korb_alloc") or f.hasName("aro_gc_collect")   /* GC.start, korb_gc_for_fd */
-  or
-  exists(Function g | mayGcFn(g) and calls(f, g))
-}
+predicate mayGcFn(Function f) { mayGcFnNogc(f) }   /* nogc.qll */
 
-predicate mayGcNode(ControlFlowNode n) {
-  exists(Call c | c = n | mayGcFn(c.getTarget()) or not exists(c.getTarget()))
-}
+predicate mayGcNode(ControlFlowNode n) { exists(Call c | c = n | mayGcCall(c)) }
 
 /** korb_value, also `const korb_value` (missed before 2026-10-21). */
 predicate isValueType(Type t) {

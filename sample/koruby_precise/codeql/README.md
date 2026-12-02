@@ -59,7 +59,9 @@ the `interior_encapsulation` query is the CodeQL backstop.
 | `interior_encapsulation.ql` | **spatial** | Direct access to a raw payload field (`KorbStrBuf`/`KorbArrayItems` `::data`/`::data_priv`) **outside an `ARO_BORROW` function** → warning.  Backstops the compiler (field rename): all interior access must go through the accessor chokepoint, so the representation can change by editing accessors alone. |
 | `borrow_escape.ql` | **escape** | A raw borrow that **escapes a non-`ARO_BORROW` function** — returned from it, or stored into a struct field / global — hands the caller a borrow without its lifetime → warning.  Fix: mark the function `ARO_BORROW` (if it is deliberately an accessor) or copy the bytes out. |
 | `aro_borrow_unused.ql` | **hygiene** | A function marked `ARO_BORROW` whose body **touches no raw payload and calls no accessor** — the annotation is a lie that needlessly exempts it from `interior_encapsulation` and makes `borrow_after_gc` treat its return as a borrow (false positives on callers) → warning.  Fix: remove `ARO_BORROW`. |
-| `maygc.ql` | helper | Infers the may-gc effect of every function by transitive closure over direct calls from the single seed `korb_alloc` (the only GC publish point).  Used by `borrow_after_gc` to decide what a "may-GC call" is; not a pass/fail gate. |
+| `maygc.ql` | helper | Lists every function that may GC under the shared closure of `nogc.qll` (§13); not a pass/fail gate. |
+| `nogc_fn.ql` | **no-GC callback** | `ARO_NOGC_FN(T, f)` given an `f` that may GC (or not a function name), or a store into a no-GC `fn` outside the macro → error (§13). |
+| `nogc_kind.ql` | **no-GC callback** | A function stored in `NodeKind`'s hash / hopt / walk / specializer / dumper member, or becoming a `node_walk_fn_t`, that may GC (or a value that is not a function name) → error (§13). |
 | `wb_holder_buffer.ql` | **write barrier** | A barrier whose holder is a payload buffer (`KorbArrayItems` / `KorbStrBuf`, directly or from an accessor) — the GC scans those only through their owner → error (§11). |
 | `side_table_wb.ql` | **write barrier** | A method-entry / cmc / mro_c edge written with no `KORB_SIDE_WB` (or `korb_class_method_slot`) around it, or with a may-GC call in between → error (§11). |
 | `scan_case_type.ql` | **scan shape** | A SCAN_EDGES case reaching a view of the object as another tag's struct (`KORB_OBJ_FIBER` read as `KorbThread`) → error (§12). |
@@ -132,6 +134,9 @@ parked_param_after_gc.ql    ratchet: a parameter parked in a slot, then used bar
 param_after_gc.ql           ratchet: any korb_value parameter used after a may-GC call (§10)
 local_value_array.ql        ratchet: a C-local korb_value array handed to a may-GC callee (§9)
 gc_reach.qll                shared may-GC reachability (Stale<seed>) for the three above
+nogc.qll                    the may-GC closure every query shares (§13)
+nogc_fn.ql                  ARO_NOGC_FN given a function that may GC (§13)
+nogc_kind.ql                NodeKind member / walk callback that may GC (§13)
 interior_encapsulation.ql   spatial check
 borrow_escape.ql            escape check
 aro_borrow_unused.ql        annotation-hygiene check
@@ -342,3 +347,19 @@ copy は WB を使わないので、既定の構成では見えていなかっ�
   直す前の master では `korb_subclasses_sweep` で 4 件。
 
 fixture は `test/wb_cases.c`（§11）と `test/scan_cases.c`（§12）。
+
+## 13. 関数ポインタの先も「GC が起きうる」に数える: nogc.qll / nogc-fn / nogc-kind (2026-12-02)
+
+- **以前の閉包の穴**。「GC が起きうる関数」は、`korb_alloc` / `aro_gc_collect` から直接呼び出しだけを遡って作っていた。
+  関数ポインタ経由の呼び出しは、その呼び出しの場所でだけ GC が起きうると見ていた。
+  そのため、GC に至る道が関数ポインタ経由しかない関数（`EVAL`、ブロックの呼び出しなど）を呼ぶ関数が、GC を起こさないと数えられていた。
+- **今の閉包**（`nogc.qll` の `mayGcFnNogc` / `mayGcCall`。`gc_reach.qll` と自前で閉包を持っていた 5 つのクエリが共有する）。
+  関数ポインタ経由の呼び出しは、次の 3 つを除いて GC が起きうると数える。
+  - 1 要素の構造体 `T { fn }` の `fn` を通る呼び出し。`T` を作れるのは `ARO_NOGC_FN(T, f)`（`nogc_fn.ql` が f を検査）と `ARO_NOGC_TRUST(T, p)`（中が見えない dlsym・C 拡張の dmark を信じる）だけ（`runtime/aro_gc_effect.h`）。
+    今の利用: GC の辺の訪問関数、C 拡張の dmark、prism の診断コールバック、正規表現エンジン（koruby_regex.so）の入口 10 個、GMP の free。
+  - `NodeKind` の `hash_func` / `hopt_func` / `walk_func` / `specializer` / `dumper` と `node_walk_fn_t`。astrogen が全サンプルに生成する型なので包まず、そこに入る関数を `nogc_kind.ql` が全部検査する（178 種類 × 5 欄と walk の関数 17 か所）。
+  - `_Generic(...)(...)` と `(a, f)(...)`。呼び先が決まっているので直接呼び出しに数える。
+- 切り替えで、ラチェットの数は value-read 254 → 262、objptr 201 → 171、param 195 → 189（同じソースで旧・新の閉包）になった。
+  増えた 8 は `korb_invoke_method` の `kwhash`（どの経路でも slot か park から読み直すか、既定値の式を走らせない。クエリが条件を見ないための誤検出）。
+  仕分けの記録は `~/ruby/src/trials/2026-12-02-koruby-gc-lean-model/README.md`。
+- fixture は `test/nogc_cases.c`（BAD 4）と `test/nogc_kind_cases.c`（BAD 4・UNCHECKED 2）。

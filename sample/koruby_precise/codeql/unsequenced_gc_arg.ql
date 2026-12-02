@@ -20,20 +20,17 @@
  * @id koruby/unsequenced-gc-arg
  */
 import cpp
+import nogc
 
 predicate calls(Function f, Function g) {
   exists(FunctionCall c | c.getEnclosingFunction() = f and c.getTarget() = g)
 }
 
-predicate mayGcFn(Function f) {
-  f.hasName("korb_alloc")
-  or
-  exists(Function g | mayGcFn(g) and calls(f, g))
-}
+predicate mayGcFn(Function f) { mayGcFnNogc(f) }   /* nogc.qll */
 
 /** `e` performs, at any depth, a call that can collect. */
 predicate containsGc(Expr e) {
-  exists(FunctionCall c | c = e.getAChild*() and mayGcFn(c.getTarget()))
+  exists(Call c | c = e.getAChild*() and mayGcCall(c))
 }
 
 /** A korb_value the collector can relocate: constants (KORB_NIL, LONG2FIX of a

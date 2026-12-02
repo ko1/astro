@@ -33,6 +33,8 @@ n_case()   { grep -c "reaches a view of the object as" 2>/dev/null || true; }
 n_intr()   { grep -c "after visiting it" 2>/dev/null || true; }
 n_weak()   { grep -c "off an address not from aro_gc_finalize_contents" 2>/dev/null || true; }
 n_strcr()  { grep -c "coderange kept across" 2>/dev/null || true; }
+n_nogcbad() { grep -c "BAD" 2>/dev/null || true; }
+n_unchk()  { grep -c "UNCHECKED" 2>/dev/null || true; }
 runq()     { "$CQ" query run --database="$1" "$HERE/$2" 2>/dev/null; }
 
 # interior-encapsulation ratchet: fail if direct interior accesses EXCEED this.
@@ -59,7 +61,10 @@ ENCAP_BASELINE=0
 # they raise), Symbols / serials (round_kw_unknown hk, chain_propagate want), a tag test (send_impl_vis name), values taken again
 # from the call's result (path_coerce v, make_binding bp).
 # 2026-11-27 (night): 257. korb_m_time_at's in_sym is a Symbol (ID2SYM), compared after the inspect of an unknown keyword: not a bug.
-VRAG_BASELINE=257
+# 2026-12-02: 262. The may-GC closure now also follows indirect calls (nogc.qll): with the old one this source
+# gives 254; +8 are korb_invoke_method's kwhash, which every path re-reads from its slot / the park or reaches
+# without running a default (not a bug; the query does not follow the conditions).  trials/2026-12-02-koruby-gc-lean-model.
+VRAG_BASELINE=262
 # objptr-after-gc / parked-param-after-gc ratchets (2026-10-21), same triage (value 296 → 291, parked 20 → 8 with §10).
 # 2026-10-27: objptr 190 (super into a define_method'd method takes the Proc after korb_dm_call_check).
 # 2026-11-18: objptr 196. korb_proc_call_inl's Proc after korb_interrupts and after the body were bugs (fixed); korb_ary_unshare's
@@ -68,7 +73,9 @@ VRAG_BASELINE=257
 # 2026-11-27: objptr 203. +10 are MatchData#[] / #values_at's Range after korb_md_big_err (allocates only when it raises), -3 fixed since.
 # 2026-11-28: objptr 204. +1 is MatchData#inspect's md at the point where it takes korb_md_bytes (moved there to clear the borrow-after-gc row):
 # the calls in between are korb_re_load (dlopen / dlsym only) and the regex library's names lookup through a function pointer; neither allocates.
-OBJPTR_BASELINE=204
+# 2026-12-02: objptr 171 with the closure of nogc.qll (201 with the old one on this source): the regex library's
+# calls, counted as may-GC at their own site before, are now known not to (koruby_regex.so cannot reach the heap).
+OBJPTR_BASELINE=171
 PARKED_BASELINE=8
 # local-value-array ratchet (2026-10-21): 37 rows before that day's fixes (the yaml_bridge.c one was a SEGV);
 # what is left is immediates-only arrays (Symbols / Fixnums) and the korb_fprint_* family (README).
@@ -78,7 +85,8 @@ LARR_BASELINE=7
 # was a parameter never parked); 309 rows on the day it was added, 219 after fixing 18 functions; the rest read (README §10).
 # 2026-10-29: 216 after the GC-backend audit fixes (which three rows went was not checked).
 # 2026-11-28: 195 (measured on sp3; which rows went since 10/29 was not checked).
-PARAM_BASELINE=195
+# 2026-12-02: 189 with the closure of nogc.qll (195 with the old one on this source; the 6 gone are regex calls).
+PARAM_BASELINE=189
 
 # ---- fixture DBs (borrow_cases.c for temporal; annotation_cases.c for escape/unused) ----
 FDB=$DBDIR/fixture
@@ -135,6 +143,15 @@ CRDB=$DBDIR/crfix
 ( cd "$HERE/test" && "$CQ" database create "$CRDB" --language=cpp --overwrite \
     --command="gcc -c strcr_cases.c -o strcr_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/strcr_cases.o"
+
+NGDB=$DBDIR/ngfix
+( cd "$HERE/test" && "$CQ" database create "$NGDB" --language=cpp --overwrite \
+    --command="gcc -c -w nogc_cases.c -o nogc_cases.o" ) >/dev/null 2>&1
+rm -f "$HERE/test/nogc_cases.o"
+NKDB=$DBDIR/nkfix
+( cd "$HERE/test" && "$CQ" database create "$NKDB" --language=cpp --overwrite \
+    --command="gcc -c -w nogc_kind_cases.c -o nogc_kind_cases.o" ) >/dev/null 2>&1
+rm -f "$HERE/test/nogc_kind_cases.o"
 
 # ---- real koruby DB (build trace) ----
 KDB=$DBDIR/koruby
@@ -251,3 +268,16 @@ echo "weak-walk-contents:     self-test 1 TP / 1 TN,  koruby 0                 o
 NCR=$(runq "$KDB" str_write_cr.ql | n_strcr)
 [ "$NCR" -eq 0 ] || { runq "$KDB" str_write_cr.ql | grep "coderange kept"; fail "$NCR coderange-stale write(s)"; }
 echo "str-write-cr:           self-test 7 TP / 7 TN,  koruby 0 writes         ok"
+
+# 18. nogc-fn  (ARO_NOGC_FN(T, f) given a function that may GC, or a store into a no-GC `fn` outside it; 2026-12-02)
+[ "$(runq "$NGDB" nogc_fn.ql | n_nogcbad)" -eq 4 ] || fail "nogc_fn self-test != 4"
+NNF=$(runq "$KDB" nogc_fn.ql | n_nogcbad)
+[ "$NNF" -eq 0 ] || { runq "$KDB" nogc_fn.ql | grep "BAD"; fail "$NNF no-GC callback(s) that may GC"; }
+echo "nogc-fn:                self-test 4 TP / 3 TN,  koruby 0                 ok"
+
+# 19. nogc-kind  (a NodeKind hash / walk / specializer / dumper member or a node_walk_fn_t that may GC; 2026-12-02)
+[ "$(runq "$NKDB" nogc_kind.ql | n_nogcbad)" -eq 4 ] || fail "nogc_kind self-test BAD != 4"
+[ "$(runq "$NKDB" nogc_kind.ql | n_unchk)" -eq 2 ] || fail "nogc_kind self-test UNCHECKED != 2"
+NNK=$(runq "$KDB" nogc_kind.ql | grep -c "BAD\|UNCHECKED" || true)
+[ "$NNK" -eq 0 ] || { runq "$KDB" nogc_kind.ql | grep "BAD\|UNCHECKED"; fail "$NNK NodeKind member(s) / walk callback(s) that may GC"; }
+echo "nogc-kind:              self-test 6 TP / 4 TN,  koruby 0                 ok"

@@ -9,17 +9,14 @@
  * @id koruby/may-gc
  */
 import cpp
+import nogc
 
 predicate calls(Function f, Function g) {
   exists(FunctionCall c | c.getEnclosingFunction() = f and c.getTarget() = g)
 }
 
-predicate mayGc(Function f) {
-  f.hasName("korb_alloc")
-  or
-  exists(Function g | mayGc(g) and calls(f, g))
-}
+predicate mayGc(Function f) { mayGcFnNogc(f) }   /* nogc.qll */
 
 from Function f
 where mayGc(f)
-select f, "may-gc: transitively reaches korb_alloc"
+select f, "may-gc: reaches korb_alloc / aro_gc_collect or an indirect call not known not to GC (nogc.qll)"

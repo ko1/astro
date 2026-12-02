@@ -13,20 +13,15 @@
  */
 import cpp
 import semmle.code.cpp.controlflow.SSA
+import nogc
 
 predicate calls(Function f, Function g) {
   exists(FunctionCall c | c.getEnclosingFunction() = f and c.getTarget() = g)
 }
 
-predicate mayGcFn(Function f) {
-  f.hasName("korb_alloc")
-  or
-  exists(Function g | mayGcFn(g) and calls(f, g))
-}
+predicate mayGcFn(Function f) { mayGcFnNogc(f) }   /* nogc.qll */
 
-predicate mayGcNode(ControlFlowNode n) {
-  exists(Call c | c = n | mayGcFn(c.getTarget()) or not exists(c.getTarget()))
-}
+predicate mayGcNode(ControlFlowNode n) { exists(Call c | c = n | mayGcCall(c)) }
 
 /** A call returning a fresh, potentially-movable heap korb_value (a may-GC fn → korb_value). */
 class HeapValueExpr extends FunctionCall {
