@@ -1505,8 +1505,16 @@ struct korb_pg_file { struct Node *ast; const char *name; };   /* EXPERIMENT PGC
 struct korb_noderow { const void *key; korb_value val; };
 struct korb_nodetab { struct korb_noderow *rows; uint32_t cnt, cap; };   /* keyed by node address; rows die with the node's unit */
 /* the regex library's entry points (koruby_regex.so): it cannot reach koruby's heap */
+struct korb_re_match;
 typedef struct { int (*fn)(const char *, size_t, unsigned); } korb_nogc_re_valid;
 typedef struct { const char *(*fn)(void); } korb_nogc_re_msg;
+typedef struct { int (*fn)(const char *, size_t, unsigned, const char *, size_t, size_t, struct korb_re_match *); } korb_re_exec_fn_t;
+typedef struct { int (*fn)(const char *, size_t, unsigned, unsigned *, unsigned *); } korb_re_handle_fn_t;
+typedef struct { int (*fn)(unsigned, unsigned, const char *, size_t, size_t, struct korb_re_match *, const void *); } korb_re_exec_h_fn_t;
+typedef struct { const char *(*fn)(const char *, size_t, unsigned, int, int *); } korb_re_named_fn_t;
+typedef struct { int (*fn)(const char *, size_t, unsigned, const char *, size_t, int *, int); } korb_re_name_groups_fn_t;
+typedef struct { void (*fn)(const void *); } korb_nogc_re_floor;
+typedef struct { void (*fn)(double); } korb_nogc_re_timeout;
 struct korb_vm {
     /* symbol intern table: id -> name (libc strings, never freed).  `sym_lens`
      * caches each name's length; `sym_hash` is an open-addressing index
@@ -1715,14 +1723,14 @@ struct korb_vm {
     /* Regexp engine: lazily dlopen'd koruby_regex.so (→ libastrogre.so).  re_fn is
      * the koruby_re_exec entry, or (void*)-1 if the .so failed to load; the named/
      * valid helpers share the same handle. */
-    void     *re_fn;         /* koruby_re_exec */
-    void     *re_named_fn;   /* koruby_re_named */
-    void     *re_name_groups_fn;   /* koruby_re_name_groups */
+    korb_re_exec_fn_t re_fn;         /* koruby_re_exec */
+    korb_re_named_fn_t re_named_fn;   /* koruby_re_named */
+    korb_re_name_groups_fn_t re_name_groups_fn;   /* koruby_re_name_groups */
     korb_nogc_re_valid re_valid_fn;   /* koruby_re_valid */
     korb_nogc_re_msg re_err_fn;       /* koruby_re_error — why the last compile failed */
-    void     *re_floor_fn;   /* koruby_re_set_stack_floor */
-    void     *re_handle_fn;  /* koruby_re_handle (NULL with an older engine) */
-    void     *re_exec_h_fn;  /* koruby_re_exec_h */
+    korb_nogc_re_floor re_floor_fn;   /* koruby_re_set_stack_floor */
+    korb_re_handle_fn_t re_handle_fn;  /* koruby_re_handle (NULL with an older engine) */
+    korb_re_exec_h_fn_t re_exec_h_fn;  /* koruby_re_exec_h */
 
     /* exception etype → constant name (class looked up via the const table, so
      * no separate GC root needed).  Index by enum korb_etype. */
@@ -2072,7 +2080,7 @@ struct korb_vm {
     bool hash_aset_redefined;   /* Hash#[]= redefined: node_opt_aset's plain-Hash store sends again (at the end: no layout shift) */
     /* the regexp bridge, kept at the tail so the hot fields above keep their offsets */
     korb_nogc_re_msg re_warn_fn;      /* koruby_re_warning — Onigmo's compile warning for the last compile */
-    void     *re_timeout_fn; /* koruby_re_set_timeout — the engine's match time limit */
+    korb_nogc_re_timeout re_timeout_fn; /* koruby_re_set_timeout — the engine's match time limit */
     double    re_timeout_sec;/* Regexp.timeout (0 = none) */
     struct KorbFiberRep *xfer_to;      /* a transfer down to the root fiber in flight: each fiber it passes steps aside */
     struct korb_gvar_alias { uint32_t nw, old; } *gvar_alias;   /* `alias $new $old` run so far (one hop to the entry's name); NULL until one runs */

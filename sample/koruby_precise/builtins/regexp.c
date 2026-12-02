@@ -668,7 +668,7 @@ korb_re_exec_wide(struct korb_vm *const vm, const korb_re_exec_fn_t fn, const ko
     uint32_t lo = 0, hi = sw->len;                       /* first UTF-8 offset whose character starts at/after startb */
     while (lo < hi) { const uint32_t mid = lo + (hi - lo) / 2; if (sw->back[mid] < startb) lo = mid + 1; else hi = mid; }
     const uint32_t *const back = sw->back;               /* the engine does not re-enter here: sw stays live */
-    const int rc = fn(pw.u8, pw.len, VAL2RE(re)->flags & ~(KORB_RE_DERIVED | 128u), sw->u8, sw->len, lo, m);
+    const int rc = fn.fn(pw.u8, pw.len, VAL2RE(re)->flags & ~(KORB_RE_DERIVED | 128u), sw->u8, sw->len, lo, m);
     if (rc == 1 && m)
         for (int g = 0; g <= m->n_groups; g++)
             if (m->starts[g] >= 0) { m->starts[g] = back[m->starts[g]]; m->ends[g] = back[m->ends[g]]; }
@@ -711,12 +711,12 @@ static inline bool korb_re_pat_bytewise_p(const struct korb_vm *const vm, const 
 /* The engine's match time limit: a Regexp.new(timeout:) one for its own matches,
  * Regexp.timeout otherwise. */
 static __attribute__((cold, noinline)) void korb_re_timeout_set(const struct korb_vm *const vm, const korb_value secs) {
-    if (vm->re_timeout_fn == NULL) return;
+    if (vm->re_timeout_fn.fn == NULL) return;
     const double d = FIXNUM_P(secs) ? (double)FIX2LONG(secs) : KORB_FLOAT_P(secs) ? korb_float_val(secs) : vm->re_timeout_sec;
-    ((void (*)(double))vm->re_timeout_fn)(d);
+    vm->re_timeout_fn.fn(d);
 }
 static __attribute__((cold, noinline)) void korb_re_timeout_restore(const struct korb_vm *const vm) {
-    if (vm->re_timeout_fn) ((void (*)(double))vm->re_timeout_fn)(vm->re_timeout_sec);
+    if (vm->re_timeout_fn.fn) vm->re_timeout_fn.fn(vm->re_timeout_sec);
 }
 /* CRuby keeps a timeout as uint64 nanoseconds: seconds >= 2**63 clamp to the maximum ((2**64-1)/1e9), a value whose
  * nanoseconds overflow the uint64 reads back as none, and anything below 1 ns is none.  Returns 0 for none. */
@@ -756,7 +756,7 @@ korb_re_run_timed(CTX *c, korb_value *slots, const KorbRegexp *const rp, const K
                   const korb_re_exec_fn_t fn)
 {
     korb_re_timeout_set(c->vm, rp->timeout);
-    const int rc = fn(korb_str_ptr(pat), pat->len, eff_flags, korb_str_ptr(s), s->len, startb, m);
+    const int rc = fn.fn(korb_str_ptr(pat), pat->len, eff_flags, korb_str_ptr(s), s->len, startb, m);
     korb_re_timeout_restore(c->vm);
     if (UNLIKELY(rc < 0)) return korb_re_run_raise(c, slots, rc);
     return RESULT_OK(rc == 1 ? KORB_TRUE : KORB_FALSE);
@@ -765,7 +765,7 @@ korb_re_run_timed(CTX *c, korb_value *slots, const KorbRegexp *const rp, const K
 static RESULT korb_re_run(CTX *c, korb_value *slots, korb_value re, korb_value subj, size_t startb, korb_re_match_t *m) {
     if (UNLIKELY(!KORB_REGEXP_P(re) || !KORB_STRING_P(subj))) return RESULT_OK(KORB_FALSE);
     const korb_re_exec_fn_t fn = korb_re_load(c->vm);
-    if (UNLIKELY(fn == NULL)) return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "Regexp engine (koruby_regex.so) unavailable");
+    if (UNLIKELY(fn.fn == NULL)) return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "Regexp engine (koruby_regex.so) unavailable");
     /* EXPERIMENT REFLOOR: the handle path hands this stack's floor to the engine per call; the other paths set it first */
     /* Also gate on the SUBJECT: rule 2 (ASCII-incompatible subject) does not
      * depend on the pattern, so a plain ASCII regexp must reach the check too. */
@@ -792,9 +792,9 @@ static RESULT korb_re_run(CTX *c, korb_value *slots, korb_value re, korb_value s
      * source (railsbench: kre_get 0.6% of cycles) goes away; a stale handle (-3: the slot was reused) is re-taken. */
     int rc = -3;
     KorbRegexp *const rp = VAL2RE(re);
-    if (LIKELY(c->vm->re_exec_h_fn != NULL)) {
+    if (LIKELY(c->vm->re_exec_h_fn.fn != NULL)) {
         if (LIKELY(rp->rvalid && rp->rflags == eff_flags))
-            rc = ((korb_re_exec_h_fn_t)c->vm->re_exec_h_fn)(rp->rslot, rp->rgen, korb_str_ptr(s), s->len, startb, m, c->cstack_limit);
+            rc = c->vm->re_exec_h_fn.fn(rp->rslot, rp->rgen, korb_str_ptr(s), s->len, startb, m, c->cstack_limit);
         if (rc == -3) {
             /* a Regexp.new(timeout:) never keeps a handle, so its matches all come here */
             if (UNLIKELY(rp->timeout != KORB_NIL)) {
@@ -802,13 +802,13 @@ static RESULT korb_re_run(CTX *c, korb_value *slots, korb_value re, korb_value s
                 return korb_re_run_timed(c, slots, rp, pat, eff_flags, s, startb, m, fn);
             }
             unsigned slot, gen;
-            if (((korb_re_handle_fn_t)c->vm->re_handle_fn)(korb_str_ptr(pat), pat->len, eff_flags, &slot, &gen) == 0) {
+            if (c->vm->re_handle_fn.fn(korb_str_ptr(pat), pat->len, eff_flags, &slot, &gen) == 0) {
                 rp->rslot = slot; rp->rgen = gen; rp->rflags = eff_flags; rp->rvalid = 1;
-                rc = ((korb_re_exec_h_fn_t)c->vm->re_exec_h_fn)(slot, gen, korb_str_ptr(s), s->len, startb, m, c->cstack_limit);
+                rc = c->vm->re_exec_h_fn.fn(slot, gen, korb_str_ptr(s), s->len, startb, m, c->cstack_limit);
             }
         }
     }
-    if (rc == -3) { korb_re_sync_floor(c); rc = fn(korb_str_ptr(pat), pat->len, eff_flags, korb_str_ptr(s), s->len, startb, m); }
+    if (rc == -3) { korb_re_sync_floor(c); rc = fn.fn(korb_str_ptr(pat), pat->len, eff_flags, korb_str_ptr(s), s->len, startb, m); }
     if (UNLIKELY(rc < 0)) return korb_re_run_raise(c, slots, rc);
     return RESULT_OK(rc == 1 ? KORB_TRUE : KORB_FALSE);
 }
@@ -917,7 +917,7 @@ bool korb_re_caseeq_backref(CTX *c, korb_value *slots, korb_value pat, korb_valu
     } else if (!KORB_STRING_P(val)) { korb_re_set_lastmatch(c, KORB_NIL); return false; }
     slots[0] = val;                                        /* subject (may have just been allocated) */
     const korb_re_exec_fn_t fn = korb_re_load(c->vm);
-    if (UNLIKELY(fn == NULL)) return false;
+    if (UNLIKELY(fn.fn == NULL)) return false;
     korb_re_sync_floor(c);
     KORB_RE_MATCH(m);
     bool wbe = false;
@@ -936,7 +936,7 @@ bool korb_re_caseeq_backref(CTX *c, korb_value *slots, korb_value pat, korb_valu
           (!(korb_re_u8_flags(c->vm, slots[1]) & (512u | KORB_RE_U8FIX)) || !korb_str_bytes_ascii(slots[0]))) eff |= 128u;
       if (UNLIKELY(KORB_STR_ENC(VAL2RE(slots[1])->source) != KORB_ENC_UTF8) && korb_re_pat_bytewise_p(c->vm, slots[1])) eff |= 128u;
       eff &= ~KORB_RE_DERIVED;
-      const int r = fn(korb_str_ptr(p), p->len, eff,
+      const int r = fn.fn(korb_str_ptr(p), p->len, eff,
                        korb_str_ptr(s), s->len, 0, &m);   /* fn does not allocate → borrows stable */
       if (r != 1) { korb_re_set_lastmatch(c, KORB_NIL); return false; } }
     const RESULT mdr = korb_re_build_md(c, slots + 2, slots[0], slots[1], &m);
@@ -976,21 +976,21 @@ static int korb_md_name_idx(CTX *c, korb_value mdv, const char *name, uint32_t n
     KorbMatchData *md = VAL2MD(mdv);
     if (!KORB_REGEXP_P(md->regexp)) return -1;
     if (memchr(name, 0, nlen) != NULL) return -1;          /* no group name holds a NUL (the C lookups would stop there) */
-    korb_re_named_fn_t nf = (korb_re_named_fn_t)c->vm->re_named_fn;
-    if (nf == NULL) return -1;
+    korb_re_named_fn_t nf = c->vm->re_named_fn;
+    if (nf.fn == NULL) return -1;
     const KorbString *pat = VAL2STR(VAL2RE(md->regexp)->source);
     const uint32_t flags = VAL2RE(md->regexp)->flags;
     int best = -1, last_defined = -1;   /* duplicate names → the last group that participated (else last defined → nil) */
-    const korb_re_name_groups_fn_t gf = (korb_re_name_groups_fn_t)c->vm->re_name_groups_fn;
+    const korb_re_name_groups_fn_t gf = c->vm->re_name_groups_fn;
     int gis[32];
-    const int gn = gf != NULL ? gf(korb_str_ptr(pat), pat->len, flags, name, nlen, gis, 32) : -2;
+    const int gn = gf.fn != NULL ? gf.fn(korb_str_ptr(pat), pat->len, flags, name, nlen, gis, 32) : -2;
     if (gn >= 0 && gn < 32) {
         for (int j = 0; j < gn; j++) { last_defined = gis[j]; if (korb_md_off(md, gis[j], 0) >= 0) best = gis[j]; }
         return best >= 0 ? best : last_defined;
     }
     for (int k = 0; ; k++) {
         int gi = -1;
-        const char *gn = nf(korb_str_ptr(pat), pat->len, flags, k, &gi);
+        const char *gn = nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi);
         if (gn == NULL) break;
         if (strlen(gn) == nlen && memcmp(gn, name, nlen) == 0) {
             last_defined = gi;
@@ -1310,15 +1310,15 @@ static RESULT korb_m_md_string(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 static RESULT korb_m_md_regexp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; return RESULT_OK(VAL2MD(KORB_REF_GET(self))->regexp); }
 static RESULT korb_md_names_into(CTX *c, korb_value *slots, korb_value mdv_or_re, bool is_md, korb_ref dst_ary) {
-    if (c->vm->re_named_fn == NULL) korb_re_load(c->vm);   /* ensure the engine is loaded (names before any match) */
-    korb_re_named_fn_t nf = (korb_re_named_fn_t)c->vm->re_named_fn;
+    if (c->vm->re_named_fn.fn == NULL) korb_re_load(c->vm);   /* ensure the engine is loaded (names before any match) */
+    korb_re_named_fn_t nf = c->vm->re_named_fn;
     korb_value rev = is_md ? VAL2MD(mdv_or_re)->regexp : mdv_or_re;
-    if (!nf || !KORB_REGEXP_P(rev)) return RESULT_OK(KORB_REF_GET(dst_ary));
+    if (!nf.fn || !KORB_REGEXP_P(rev)) return RESULT_OK(KORB_REF_GET(dst_ary));
     slots[0] = rev;
     for (int k = 0; ; k++) {
         const KorbString *pat = VAL2STR(VAL2RE(slots[0])->source);   /* re-fetch (korb_str_new below moves GC) */
         const uint32_t flags = VAL2RE(slots[0])->flags;
-        int gi = -1; const char *gn = nf(korb_str_ptr(pat), pat->len, flags, k, &gi);
+        int gi = -1; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi);
         if (!gn) break;
         const uint32_t gnl = (uint32_t)strlen(gn);
         bool dup = false;                                /* each name only once */
@@ -1359,14 +1359,14 @@ static RESULT korb_m_md_named_captures(CTX *c, korb_value *slots, korb_ref self,
     const bool symkeys = korb_kw_bool(c, a, "symbolize_names", false);
     slots[0] = KORB_REF_GET(self); slots[1] = UNWRAP(korb_hash_new(c, slots + 1, 0));
     KorbMatchData *md = VAL2MD(slots[0]);
-    korb_re_named_fn_t nf = (korb_re_named_fn_t)c->vm->re_named_fn;
-    if (nf && KORB_REGEXP_P(md->regexp)) {
+    korb_re_named_fn_t nf = c->vm->re_named_fn;
+    if (nf.fn && KORB_REGEXP_P(md->regexp)) {
         for (int k = 0; ; k++) {
             /* re-fetch pattern bytes each iteration: korb_md_group below allocates
              * and the moving GC can relocate the Regexp's source string. */
             const KorbString *pat = VAL2STR(VAL2RE(VAL2MD(slots[0])->regexp)->source);
             const uint32_t flags = VAL2RE(VAL2MD(slots[0])->regexp)->flags;
-            int gi = -1; const char *gn = nf(korb_str_ptr(pat), pat->len, flags, k, &gi);
+            int gi = -1; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi);
             if (!gn) break;
             /* duplicate names → the value of the last group that participated */
             const int best = korb_md_name_idx(c, slots[0], gn, (uint32_t)strlen(gn));
@@ -1414,15 +1414,15 @@ static RESULT korb_m_md_deconstruct_keys(CTX *c, korb_value *slots, korb_ref sel
     if (keys != KORB_NIL && !KORB_ARRAY_P(keys)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Array)", korb_coerce_name(c, keys));
     slots[0] = KORB_REF_GET(self); slots[1] = UNWRAP(korb_hash_new(c, slots + 1, 0));
     KorbMatchData *md = VAL2MD(slots[0]);
-    korb_re_named_fn_t nf = (korb_re_named_fn_t)c->vm->re_named_fn;
-    if (!nf || !KORB_REGEXP_P(md->regexp)) return RESULT_OK(slots[1]);
+    korb_re_named_fn_t nf = c->vm->re_named_fn;
+    if (!nf.fn || !KORB_REGEXP_P(md->regexp)) return RESULT_OK(slots[1]);
     if (keys != KORB_NIL) {                               /* subset by the given Symbol keys */
         const uint32_t klen = VAL2ARY(KORB_SLICE_GET(a, 0))->len;   /* re-fetch: korb_hash_new above moved GC */
         uint32_t ng = 0;                                  /* count named groups: more keys than groups → {} */
         for (int k = 0; ; k++) {
             const KorbString *pat = VAL2STR(VAL2RE(VAL2MD(slots[0])->regexp)->source);
             const uint32_t flags = VAL2RE(VAL2MD(slots[0])->regexp)->flags;
-            int gi = -1; if (!nf(korb_str_ptr(pat), pat->len, flags, k, &gi)) break;
+            int gi = -1; if (!nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi)) break;
             ng++;
         }
         if (klen > ng) return RESULT_OK(slots[1]);
@@ -1441,7 +1441,7 @@ static RESULT korb_m_md_deconstruct_keys(CTX *c, korb_value *slots, korb_ref sel
     for (int k = 0; ; k++) {
         const KorbString *pat = VAL2STR(VAL2RE(VAL2MD(slots[0])->regexp)->source);   /* re-fetch (GC-moving) */
         const uint32_t flags = VAL2RE(VAL2MD(slots[0])->regexp)->flags;
-        int gi = -1; const char *gn = nf(korb_str_ptr(pat), pat->len, flags, k, &gi);
+        int gi = -1; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi);
         if (!gn) break;
         const int best = korb_md_name_idx(c, slots[0], gn, (uint32_t)strlen(gn));
         slots[2] = ID2SYM(korb_intern(c->vm, gn, (uint32_t)strlen(gn)));
@@ -1884,14 +1884,14 @@ static RESULT korb_m_re_names(CTX *c, korb_value *slots, korb_ref self, korb_sli
 /* Regexp#named_captures → { "name" => [group numbers] } (dup names accumulate). */
 static RESULT korb_m_re_named_captures(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a; KORB_RE_CHECK(c, slots, self);
-    if (c->vm->re_named_fn == NULL) korb_re_load(c->vm);
+    if (c->vm->re_named_fn.fn == NULL) korb_re_load(c->vm);
     slots[0] = KORB_REF_GET(self); slots[1] = UNWRAP(korb_hash_new(c, slots + 1, 0));
-    korb_re_named_fn_t nf = (korb_re_named_fn_t)c->vm->re_named_fn;
-    if (!nf) return RESULT_OK(slots[1]);
+    korb_re_named_fn_t nf = c->vm->re_named_fn;
+    if (!nf.fn) return RESULT_OK(slots[1]);
     for (int k = 0; ; k++) {
         const KorbString *pat = VAL2STR(VAL2RE(slots[0])->source);   /* re-fetch (GC-moving) */
         const uint32_t flags = VAL2RE(slots[0])->flags;
-        int gi = -1; const char *gn = nf(korb_str_ptr(pat), pat->len, flags, k, &gi);
+        int gi = -1; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi);
         if (!gn) break;
         slots[2] = UNWRAP(korb_str_new(c, slots + 2, gn, (uint32_t)strlen(gn)));   /* name key */
         int32_t idx = korb_hash_find(VAL2HASH(slots[1]), slots[2]);
@@ -2483,10 +2483,10 @@ static RESULT korb_m_str_scan(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static int korb_re_expand_repl(CTX *c, struct korb_bb *const ms, const char *rep, uint32_t rn, const char *subj, uint32_t slen, const korb_re_match_t *m, korb_value re,
                                uint32_t *const bad_at, uint32_t *const bad_len) {
     bool named = false;   /* decided before the loop: `re` is not read again after a may-GC call */
-    if (KORB_REGEXP_P(re) && c->vm->re_named_fn != NULL) {
+    if (KORB_REGEXP_P(re) && c->vm->re_named_fn.fn != NULL) {
         for (uint32_t k = 0; k + 1 < rn; k++) if (rep[k] == '\\' && rep[k + 1] >= '1' && rep[k + 1] <= '9') {
-            const korb_re_named_fn_t nf0 = (korb_re_named_fn_t)c->vm->re_named_fn; const KorbString *const pat0 = VAL2STR(VAL2RE(re)->source); int idx0 = -1;
-            named = nf0(korb_str_ptr(pat0), pat0->len, VAL2RE(re)->flags, 0, &idx0) != NULL;
+            const korb_re_named_fn_t nf0 = c->vm->re_named_fn; const KorbString *const pat0 = VAL2STR(VAL2RE(re)->source); int idx0 = -1;
+            named = nf0.fn(korb_str_ptr(pat0), pat0->len, VAL2RE(re)->flags, 0, &idx0) != NULL;
             break;
         }
     }
@@ -2503,14 +2503,14 @@ static int korb_re_expand_repl(CTX *c, struct korb_bb *const ms, const char *rep
             else if (nx == 'k' && i + 2 < rn && rep[i + 2] == '<') {
                 uint32_t j = i + 3; while (j < rn && rep[j] != '>') j++;
                 if (j >= rn || j == i + 3) return 2;          /* "\k<" with no name / no closing '>' */
-                int gi = -1; korb_re_named_fn_t nf = (korb_re_named_fn_t)c->vm->re_named_fn;
-                if (nf && KORB_REGEXP_P(re)) { const KorbString *pat = VAL2STR(VAL2RE(re)->source); const uint32_t fl = VAL2RE(re)->flags;
+                int gi = -1; korb_re_named_fn_t nf = c->vm->re_named_fn;
+                if (nf.fn && KORB_REGEXP_P(re)) { const KorbString *pat = VAL2STR(VAL2RE(re)->source); const uint32_t fl = VAL2RE(re)->flags;
                     /* A name may be on SEVERAL groups (one per alternative, as in
                      * rubocop's `(?<name>..)::#<Class:\k<name>>|#<Class:(?<name>..)>`);
                      * the one that took part is the answer, last match winning —
                      * same rule MatchData#[name] follows.  Stopping at the first
                      * name match emitted the empty unmatched alternative. */
-                    for (int k = 0; ; k++) { int idx = -1; const char *gn = nf(korb_str_ptr(pat), pat->len, fl, k, &idx); if (!gn) break;
+                    for (int k = 0; ; k++) { int idx = -1; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, fl, k, &idx); if (!gn) break;
                         if (strlen(gn) != j - (i + 3) || memcmp(gn, rep + i + 3, j - (i + 3)) != 0) continue;
                         if (idx <= m->n_groups && m->starts[idx] >= 0) gi = idx;   /* participated */
                         else if (gi < 0) gi = idx; } }

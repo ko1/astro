@@ -6402,7 +6402,7 @@ static RESULT korb_data_define(CTX *c, korb_value *slots, korb_ref self, korb_sl
  * The bridge (regex_bridge.c) exposes koruby_re_exec (per-group captures),
  * koruby_re_ngroups, koruby_re_named, koruby_re_valid. */
 #define KORB_RE_INL 256      /* groups a match result holds in place; more: a heap block (koruby_re_match in regex_bridge.c) */
-typedef struct { int matched; int n_groups; long *starts, *ends, *heap; unsigned cap; long kept; long inl[2 * KORB_RE_INL]; } korb_re_match_t;   /* kept: koruby_re_match's */
+typedef struct korb_re_match { int matched; int n_groups; long *starts, *ends, *heap; unsigned cap; long kept; long inl[2 * KORB_RE_INL]; } korb_re_match_t;   /* kept: koruby_re_match's */
 static inline void korb_re_match_init(korb_re_match_t *const m) {
     m->starts = m->inl; m->ends = m->inl + KORB_RE_INL; m->heap = NULL; m->cap = KORB_RE_INL; m->kept = -1;
 }
@@ -6421,19 +6421,14 @@ static inline void korb_re_match_copy(korb_re_match_t *restrict d, const korb_re
     memcpy(d->starts, s->starts, sizeof(long) * ng);
     memcpy(d->ends, s->ends, sizeof(long) * ng);
 }
-typedef int (*korb_re_exec_fn_t)(const char *, size_t, unsigned, const char *, size_t, size_t, korb_re_match_t *);
-typedef int (*korb_re_handle_fn_t)(const char *, size_t, unsigned, unsigned *, unsigned *);
-typedef int (*korb_re_exec_h_fn_t)(unsigned, unsigned, const char *, size_t, size_t, korb_re_match_t *, const void *);   /* koruby_re_exec_hf (EXPERIMENT REFLOOR) */
-typedef const char *(*korb_re_named_fn_t)(const char *, size_t, unsigned, int, int *);
-typedef int (*korb_re_name_groups_fn_t)(const char *, size_t, unsigned, const char *, size_t, int *, int);
 /* Tell astrogre the C-stack floor of the fiber/thread we currently run on, so
  * its \g<> recursion guard fails gracefully instead of overflowing.  Cheap; no
  * regex engine load is forced (skips if the bridge was never dlopen'd). */
 void korb_re_sync_floor(CTX *c) {
     if (c->vm == NULL) return;   /* called from korb_ctx_new before the VM exists */
-    void *const fn = c->vm->re_floor_fn;
-    if (fn && fn != (void *)(korb_sword_t)-1)
-        ((void (*)(const void *))fn)(c->cstack_limit);
+    const korb_nogc_re_floor fn = c->vm->re_floor_fn;
+    if (fn.fn && (void *)fn.fn != (void *)(korb_sword_t)-1)
+        fn.fn(c->cstack_limit);
 }
 /* The engine's message for the last failed compile (NULL if unavailable). */
 /* The engine's reason for the last parse failure, trimmed to the bare wording
@@ -6456,7 +6451,7 @@ static const char *korb_re_error(struct korb_vm *vm) {
 /* No dlopen: the bridge + astrogre are statically linked (wasi/Makefile's
  * libkoruby-regex-wasm.a; astrogre internals renamed to avoid symbol
  * clashes).  Same koruby_re_* API the dlsym path resolves. */
-extern int koruby_re_exec(const char *, size_t, unsigned, const char *, size_t, size_t, void *);
+extern int koruby_re_exec(const char *, size_t, unsigned, const char *, size_t, size_t, struct korb_re_match *);
 extern const char *koruby_re_named(const char *, size_t, unsigned, int, int *);
 extern int koruby_re_name_groups(const char *, size_t, unsigned, const char *, size_t, int *, int);
 extern int koruby_re_valid(const char *, size_t, unsigned);
@@ -6465,40 +6460,47 @@ extern const char *koruby_re_error(void);
 extern const char *koruby_re_warning(void);
 extern void koruby_re_set_timeout(double);
 extern int koruby_re_handle(const char *, size_t, unsigned, unsigned *, unsigned *);
-extern int koruby_re_exec_hf(unsigned, unsigned, const char *, size_t, size_t, void *, const void *);
+extern int koruby_re_exec_hf(unsigned, unsigned, const char *, size_t, size_t, struct korb_re_match *, const void *);
 static korb_re_exec_fn_t korb_re_load(struct korb_vm *vm) {
-    if (vm->re_fn == NULL) {
-        vm->re_handle_fn = (void *)koruby_re_handle;
-        vm->re_exec_h_fn = (void *)koruby_re_exec_hf;
-        vm->re_fn       = (void *)koruby_re_exec;
-        vm->re_named_fn = (void *)koruby_re_named;
-        vm->re_name_groups_fn = (void *)koruby_re_name_groups;
+    if (vm->re_fn.fn == NULL) {
+        vm->re_handle_fn = ARO_NOGC_FN(korb_re_handle_fn_t, koruby_re_handle);
+        vm->re_exec_h_fn = ARO_NOGC_FN(korb_re_exec_h_fn_t, koruby_re_exec_hf);
+        vm->re_fn       = ARO_NOGC_FN(korb_re_exec_fn_t, koruby_re_exec);
+        vm->re_named_fn = ARO_NOGC_FN(korb_re_named_fn_t, koruby_re_named);
+        vm->re_name_groups_fn = ARO_NOGC_FN(korb_re_name_groups_fn_t, koruby_re_name_groups);
         vm->re_valid_fn = ARO_NOGC_FN(korb_nogc_re_valid, koruby_re_valid);
-        vm->re_floor_fn = (void *)koruby_re_set_stack_floor;
+        vm->re_floor_fn = ARO_NOGC_FN(korb_nogc_re_floor, koruby_re_set_stack_floor);
         vm->re_err_fn   = ARO_NOGC_FN(korb_nogc_re_msg, koruby_re_error);
         vm->re_warn_fn  = ARO_NOGC_FN(korb_nogc_re_msg, koruby_re_warning);
-        vm->re_timeout_fn = (void *)koruby_re_set_timeout;
+        vm->re_timeout_fn = ARO_NOGC_FN(korb_nogc_re_timeout, koruby_re_set_timeout);
     }
-    return (korb_re_exec_fn_t)vm->re_fn;
+    return vm->re_fn;
 }
 #else
 static korb_re_exec_fn_t korb_re_load(struct korb_vm *vm) {
-    if (vm->re_fn == NULL) {
+    if (vm->re_fn.fn == NULL) {
         void *h = dlopen(KORUBY_SRC_DIR "/koruby_regex.so", RTLD_NOW | RTLD_LOCAL);
-        vm->re_fn       = h ? dlsym(h, "koruby_re_exec")  : NULL;
-        vm->re_named_fn = h ? dlsym(h, "koruby_re_named") : NULL;
-        vm->re_name_groups_fn = h ? dlsym(h, "koruby_re_name_groups") : NULL;
-        vm->re_valid_fn = ARO_NOGC_TRUST(korb_nogc_re_valid, h ? (int (*)(const char *, size_t, unsigned))dlsym(h, "koruby_re_valid") : NULL);
-        vm->re_floor_fn = h ? dlsym(h, "koruby_re_set_stack_floor") : NULL;
-        vm->re_err_fn   = ARO_NOGC_TRUST(korb_nogc_re_msg, h ? (const char *(*)(void))dlsym(h, "koruby_re_error") : NULL);
-        vm->re_warn_fn  = ARO_NOGC_TRUST(korb_nogc_re_msg, h ? (const char *(*)(void))dlsym(h, "koruby_re_warning") : NULL);
-        vm->re_timeout_fn = h ? dlsym(h, "koruby_re_set_timeout") : NULL;
-        vm->re_handle_fn = h ? dlsym(h, "koruby_re_handle") : NULL;
-        vm->re_exec_h_fn = h ? dlsym(h, "koruby_re_exec_hf") : NULL;
-        if (vm->re_handle_fn == NULL || vm->re_exec_h_fn == NULL) vm->re_handle_fn = vm->re_exec_h_fn = NULL;
-        if (vm->re_fn == NULL) vm->re_fn = (void *)(korb_sword_t)-1;   /* mark load failure */
+        /* the library's symbols: koruby_regex.so cannot reach koruby's heap */
+#define KORB_RE_SYM(T, name) ARO_NOGC_TRUST(T, h ? (__typeof__(((T *)0)->fn))dlsym(h, name) : NULL)
+        vm->re_fn       = KORB_RE_SYM(korb_re_exec_fn_t, "koruby_re_exec");
+        vm->re_named_fn = KORB_RE_SYM(korb_re_named_fn_t, "koruby_re_named");
+        vm->re_name_groups_fn = KORB_RE_SYM(korb_re_name_groups_fn_t, "koruby_re_name_groups");
+        vm->re_valid_fn = KORB_RE_SYM(korb_nogc_re_valid, "koruby_re_valid");
+        vm->re_floor_fn = KORB_RE_SYM(korb_nogc_re_floor, "koruby_re_set_stack_floor");
+        vm->re_err_fn   = KORB_RE_SYM(korb_nogc_re_msg, "koruby_re_error");
+        vm->re_warn_fn  = KORB_RE_SYM(korb_nogc_re_msg, "koruby_re_warning");
+        vm->re_timeout_fn = KORB_RE_SYM(korb_nogc_re_timeout, "koruby_re_set_timeout");
+        vm->re_handle_fn = KORB_RE_SYM(korb_re_handle_fn_t, "koruby_re_handle");
+        vm->re_exec_h_fn = KORB_RE_SYM(korb_re_exec_h_fn_t, "koruby_re_exec_hf");
+#undef KORB_RE_SYM
+        if (vm->re_handle_fn.fn == NULL || vm->re_exec_h_fn.fn == NULL) {
+            vm->re_handle_fn = ARO_NOGC_TRUST(korb_re_handle_fn_t, NULL);
+            vm->re_exec_h_fn = ARO_NOGC_TRUST(korb_re_exec_h_fn_t, NULL);
+        }
+        if (vm->re_fn.fn == NULL)   /* mark load failure */
+            vm->re_fn = ARO_NOGC_TRUST(korb_re_exec_fn_t, (__typeof__(vm->re_fn.fn))(korb_sword_t)-1);
     }
-    return vm->re_fn == (void *)(korb_sword_t)-1 ? NULL : (korb_re_exec_fn_t)vm->re_fn;
+    return (void *)vm->re_fn.fn == (void *)(korb_sword_t)-1 ? ARO_NOGC_TRUST(korb_re_exec_fn_t, NULL) : vm->re_fn;
 }
 #endif
 /* fwd (defined in builtins/regexp.c, included after string.c) — lets String#/
@@ -13636,7 +13638,7 @@ korb_case_eq(CTX *c, korb_value pat, korb_value val)
         else if (SYMBOL_P(val)) { sdata = korb_sym_name(c->vm, SYM2ID(val)); slen = (uint32_t)strlen(sdata); }
         else return false;
         const korb_re_exec_fn_t fn = korb_re_load(c->vm);
-        if (UNLIKELY(fn == NULL)) return false;
+        if (UNLIKELY(fn.fn == NULL)) return false;
         korb_re_sync_floor(c);
         if (UNLIKELY(KORB_STRING_P(val) && KORB_STR_ENC(val) >= KORB_ENC_OTHER_MIN)) {   /* UTF-16/32 pattern on its own encoding */
             bool be = false;
@@ -13649,7 +13651,7 @@ korb_case_eq(CTX *c, korb_value pat, korb_value val)
             (!(korb_re_u8_flags(c->vm, pat) & (512u | KORB_RE_U8FIX)) || !korb_str_bytes_ascii_p(sdata, slen))) eff |= 128u;
         if (UNLIKELY(KORB_STR_ENC(p) != KORB_ENC_UTF8) && korb_re_pat_bytewise_p(c->vm, pat)) eff |= 128u;
         eff &= ~KORB_RE_DERIVED;
-        return fn(korb_str_ptr(p), p->len, eff, sdata, slen, 0, NULL) == 1;
+        return fn.fn(korb_str_ptr(p), p->len, eff, sdata, slen, 0, NULL) == 1;
     }
     return korb_value_eq(pat, val);
 }
@@ -21957,17 +21959,17 @@ korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
       case KORB_OBJ_MATCHDATA: {                        /* inspect: #<MatchData "g0" 1:"g1" name:"g2"> */
         const KorbMatchData *md = VAL2MD(v);
         const KorbArray *off = VAL2ARY(md->offsets);
-        if (KORB_REGEXP_P(md->regexp) && c->vm->re_named_fn == NULL) korb_re_load(c->vm);
-        const korb_re_named_fn_t nf = KORB_REGEXP_P(md->regexp) ? (korb_re_named_fn_t)c->vm->re_named_fn : NULL;
+        if (KORB_REGEXP_P(md->regexp) && c->vm->re_named_fn.fn == NULL) korb_re_load(c->vm);
+        const korb_re_named_fn_t nf = KORB_REGEXP_P(md->regexp) ? c->vm->re_named_fn : ARO_NOGC_TRUST(korb_re_named_fn_t, NULL);
         fputs("#<MatchData ", fp);
         for (uint32_t i = 0; 2 * i + 1 < off->len; i++) {
             const long b = FIX2LONG(korb_ary_ptr(off)[2 * i]), e = FIX2LONG(korb_ary_ptr(off)[2 * i + 1]);
             const char *name = NULL;                      /* a named group shows its name */
-            if (i && nf) {
+            if (i && nf.fn) {
                 const KorbString *const pat = VAL2STR(VAL2RE(md->regexp)->source);
                 for (int k = 0; ; k++) {
                     int gi = -1;
-                    const char *const gn = nf(korb_str_ptr(pat), pat->len, VAL2RE(md->regexp)->flags, k, &gi);
+                    const char *const gn = nf.fn(korb_str_ptr(pat), pat->len, VAL2RE(md->regexp)->flags, k, &gi);
                     if (gn == NULL) break;
                     if (gi == (int)i) { name = gn; break; }
                 }
