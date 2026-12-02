@@ -30,6 +30,11 @@ for so in "$OUT/cruby/cext_api_test.so" "$OUT/misnamed/cext_api_test.so"; do
     refuse=$("$KDIR/koruby_precise" -e 'begin; require ARGV[0]; puts "LOADED"; rescue LoadError => e; puts "refused"; end' "$so" 2>&1)
     [ "$refuse" = refused ] || { echo "CRuby-built $so was not refused: $refuse"; st=1; }
 done
+# negative control: a dmark that allocates during a collection run from inside an extension call must abort
+cc $CFLAGS -I"$KDIR/cext/include" "$HERE/bad_dmark.c" -o "$OUT/koruby/cext_bad_dmark.kompat.so" || exit 1
+bad=$( (ulimit -c 0; "$KDIR/koruby_precise" -e 'require ARGV[0]; o = CextBadDmark.new; CextBadDmark.churn(3_000_000); p o' \
+        "$OUT/koruby/cext_bad_dmark.kompat.so" 2>&1) 2>&1 | grep -c 'allocation or collection during a GC')
+[ "$bad" = 1 ] || { echo "a dmark that allocates was not caught"; st=1; }
 n=$(grep -c ': ' "$OUT/cruby.out")
 echo "cases: $n  diff: $(grep -c '^>' "$OUT/diff.txt")  diff(STRESS+PURGE): $(grep -c '^>' "$OUT/diff_stress.txt")"
 [ $st = 0 ] && echo OK || { echo "see $OUT/diff.txt $OUT/diff_stress.txt"; }

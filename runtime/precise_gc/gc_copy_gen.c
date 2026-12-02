@@ -167,6 +167,8 @@ typedef struct ASTroGC {
     AroPinSpace ps;                  /* aro_gc_alloc_pinned_raw's: young (traced by a minor) until PROMOTE_AGE, then old */
     size_t ps_new_bytes;             /* pinned bytes since the last collection: they count toward the minor trigger */
     bool in_minor;
+    bool in_gc;                                       /* gc_enter .. gc_leave */
+    bool stress_saved, gc_request_saved, disabled_saved;   /* the user's, while gc_enter borrows them */
     uint16_t promote_age;            /* EXPERIMENT ADAPTAGE: 0..PROMOTE_AGE */
     char *young_scan, *tenured_scan;   /* drain's Cheney cursors */
     bool verify_wb;          /* ARO_GC_VERIFY_WB: abort on a clean tenured edge into young */
@@ -269,10 +271,18 @@ aro_gc_init(CTX *c)
 static void minor_gc(CTX *c);
 static void major_gc(CTX *c);
 
+static void __attribute__((noreturn, cold))
+alloc_in_gc(void)
+{
+    fprintf(stderr, "aro_gc=copy_gen: allocation or collection during a GC (a dmark / dfree must not allocate)\n");
+    abort();
+}
+
 static AroObjectHeader * __attribute__((noinline, cold))
 pretenure_alloc(CTX *c, size_t payload_size, size_t total)
 {
     ASTroGC *gc = ARO_GC_INSTANCE(c);
+    if (__builtin_expect(gc->in_gc, 0)) alloc_in_gc();
     if (tenured_top + total > tenured_end) {
         major_gc(c);
         if (tenured_top + total > tenured_end) {
@@ -678,7 +688,7 @@ young_resize(ASTroGC *const gc, const size_t kept, const size_t used, const size
 }
 
 static void __attribute__((noinline))
-minor_gc(CTX *c)
+minor_collect(CTX *c)
 {
     ASTroGC *gc = ARO_GC_INSTANCE(c);
     if (__builtin_expect(gc->verify_wb, 0)) verify_wb(gc);
@@ -785,7 +795,7 @@ minor_gc(CTX *c)
 
     /* Commit. */
     old_alloc_since_major += (size_t)(tenured_top - old_tenured_top);
-    if (!gc->common.stress) {   /* EXPERIMENT ADAPTAGE */
+    if (!gc->stress_saved) {   /* EXPERIMENT ADAPTAGE */
         const size_t used = (size_t)(young_from_end - young_from_base);
         const size_t kept = (size_t)(young_to_top - young_to_base) + (size_t)(tenured_top - old_tenured_top);
         if (used >= ADAPT_AGE_MIN_USED) {
@@ -813,7 +823,7 @@ minor_gc(CTX *c)
 // ---------------------------------------------------------------------------
 
 static void
-major_gc(CTX *c)
+major_collect(CTX *c)
 {
     ASTroGC *gc = ARO_GC_INSTANCE(c);
     struct timespec t0 = aro_gc_time_begin(c);
@@ -874,7 +884,7 @@ major_gc(CTX *c)
     size_t live = (size_t)(tenured_top - tenured_base);
     gc->common.stats.heap_bytes = live;
     old_alloc_since_major = 0;
-    if (!gc->common.stress) {
+    if (!gc->stress_saved) {
         size_t next = live * MAJOR_THRESHOLD_FACTOR;
         old_major_threshold = next < MAJOR_THRESHOLD_MIN ? MAJOR_THRESHOLD_MIN : next;
     }
@@ -883,6 +893,51 @@ major_gc(CTX *c)
     gc->common.stats.major_count++;
     if (__builtin_expect(gc->young_log, 0)) fprintf(stderr, "ygc major=%zu live=%zuK\n", (size_t)gc->common.stats.major_count, live >> 10);
     aro_gc_time_end(c, t0);
+}
+
+/* An allocation inside a collection (a C extension's dmark or dfree) would land in a space being copied.  Raise
+ * `stress` + a request as aro_gc_request_collect does, so it takes the slow path into a collection, which
+ * gc_enter refuses: the fast path pays nothing.  The collection reads the user's `stress` from stress_saved. */
+static void
+gc_enter(ASTroGC *const gc)
+{
+    if (__builtin_expect(gc->in_gc, 0)) alloc_in_gc();
+    AroGcCommonState *const cs = &gc->common;
+    gc->stress_saved = cs->stress;
+    gc->gc_request_saved = cs->gc_request;
+    gc->disabled_saved = cs->disabled;
+    cs->stress = true;
+    cs->gc_request = true;
+    cs->disabled = false;
+    gc->in_gc = true;
+}
+
+static void
+gc_leave(ASTroGC *const gc)
+{
+    AroGcCommonState *const cs = &gc->common;
+    cs->stress = gc->stress_saved;
+    cs->gc_request = gc->gc_request_saved;
+    cs->disabled = gc->disabled_saved;
+    gc->in_gc = false;
+}
+
+static void
+minor_gc(CTX *c)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    gc_enter(gc);
+    minor_collect(c);
+    gc_leave(gc);
+}
+
+static void
+major_gc(CTX *c)
+{
+    ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    gc_enter(gc);
+    major_collect(c);
+    gc_leave(gc);
 }
 
 void
@@ -942,6 +997,7 @@ void *
 aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size)
 {
     ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    if (__builtin_expect(gc->in_gc, 0)) alloc_in_gc();   /* a minor's end would free it unmarked */
     PinnedObj *const po = malloc(sizeof(PinnedObj) + ALIGN8(payload_size));
     if (po == NULL) { fprintf(stderr, "aro_gc=copy_gen: OOM (pinned %zu)\n", payload_size); abort(); }
     po->next = gc->pinned_head;
