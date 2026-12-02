@@ -735,6 +735,9 @@
 
 ## ビルド・AOT・wasm・harness・ツール
 
+- [P3][S] **`make test` の objspace_misc_1123o.rb は毎回 TIMEOUT（制限 15 s）**: 単独で 21〜27 s かかる（2c201ddfe とその上の no-GC 型の変更の両方、出力は同じ）。もとから制限を超えるテストで、変更の退行ではない。KNOWN_TIMEOUT に足すか、テストを軽くする（2026-12-02、trials/2026-12-02-koruby-gc-lean-model/nogc）。
+- [P3][S] **`make rubyspec` が core/string/bit_get_spec.rb を退行と出す**: baseline.tsv は ex=6 F=0 E=0、今は ex=18 F=0 E=11（2c201ddfe とその上の変更で同じ）。例の数が増えているので spec の側が新しくなったと見るが未確認。E の中身は todo の bit_get の項（Float・to_int を受けない）と同じかを確かめてから baseline を取り直す（2026-12-02）。
+
 > Redmine（Rails 8.1.4）を koruby で動かしたときの状況（10/29）: trials/2026-10-29-koruby-redmine。puma + sqlite3 の production で 31 ページ（匿名・admin、PDF、フォームからのチケット作成）が
 > CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、残りは RUBY_PATCHLEVEL の項目）。そのための回避と見つけた差は、各分類の出どころ「Redmine 10/29」の項目。
 

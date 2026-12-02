@@ -2166,9 +2166,10 @@ struct korb_cov_file {
 };
 
 /* builtins/cext.c — reached from the AROH_* hooks, i.e. from the GC backends' TUs */
-void korb_cext_visit_roots(CTX *c, void *ctx, void (*visit)(void *, void **));
+typedef struct { void (*fn)(void *, void **); } korb_nogc_visit;   /* a GC's edge visitor (ARO_NOGC_FN) */
+void korb_cext_visit_roots(CTX *c, void *ctx, korb_nogc_visit visit);
 void korb_cext_weak_walk(CTX *c);
-void korb_cext_scan(void *payload, void *ctx, void (*visit)(void *, void **));
+void korb_cext_scan(void *payload, void *ctx, korb_nogc_visit visit);
 void korb_cext_finalize(void *payload);
 size_t korb_cext_dsize(const void *payload);
 /* The thread / fiber running now, as one word (main thread and root fiber are 0,
@@ -2500,7 +2501,7 @@ void korb_node_gc_roots(CTX *c);
 #define AROH_MAJOR_END(c) korb_node_gc_end(c)
 #define AROH_VISIT_ROOTS(c, ctx, edge_visit) do {                            \
     if (korb_node_gc_tracing) korb_node_gc_roots(c);                           \
-    if ((c)->vm->cext) korb_cext_visit_roots((c), (ctx), (void (*)(void *, void **))(edge_visit)); \
+    if ((c)->vm->cext) korb_cext_visit_roots((c), (ctx), ARO_NOGC_FN(korb_nogc_visit, (void (*)(void *, void **))(edge_visit))); \
     korb_value *_aro_top = (c)->slots_top;                                        \
     if (_aro_top > (c)->slots_high_water) (c)->slots_high_water = _aro_top;  \
     for (korb_value *_p = _aro_top; _p < (c)->slots_high_water; _p++) *_p = 0;    \
@@ -2929,7 +2930,7 @@ void korb_node_gc_roots(CTX *c);
                 ARO_GC_VISIT_EDGE((ctx), edge_visit, &_od[_oi2]);           \
         }                                                                    \
         if (UNLIKELY(_ob->head.flags & KORB_FL_CDATA))   /* the extension's dmark */ \
-            korb_cext_scan(_ob, (ctx), (void (*)(void *, void **))(edge_visit)); \
+            korb_cext_scan(_ob, (ctx), ARO_NOGC_FN(korb_nogc_visit, (void (*)(void *, void **))(edge_visit))); \
         (void)(payload_size);                                               \
         break;                                                               \
       }                                                                      \

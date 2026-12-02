@@ -56,7 +56,7 @@ struct korb_cext_vm {
     uintptr_t pending_state;              /* what rb_protect caught, for rb_jump_tag */
     uint32_t serial;
     /* set around a dmark call so rb_gc_mark can visit */
-    void *gc_ctx; void (*gc_visit)(void *, void **);
+    void *gc_ctx; korb_nogc_visit gc_visit;
     bool roots_pending;                   /* a sliding compactor's weak walk ran before its root update */
     uint32_t map_n_gc;                    /* map_n after the last collection */
 };
@@ -273,7 +273,7 @@ kcx_handle_p(const struct korb_cext_vm *x, KVALUE h)
 static void
 kcx_cells_settle(struct korb_cext_vm *x)
 {
-    x->gc_ctx = NULL; x->gc_visit = NULL;
+    x->gc_ctx = NULL; x->gc_visit.fn = NULL;
     korb_cext_gc_vm = NULL;
     memset(x->map, 0, x->map_capa * sizeof *x->map);
     x->map_n = 0;
@@ -287,7 +287,7 @@ kcx_cells_settle(struct korb_cext_vm *x)
 }
 
 void
-korb_cext_visit_roots(CTX *c, void *ctx, void (*visit)(void *, void **))
+korb_cext_visit_roots(CTX *c, void *ctx, const korb_nogc_visit visit)
 {
     struct korb_cext_vm *const x = c->vm->cext;
     for (uint32_t r = 0; r < x->reg_n; r++) {
@@ -304,9 +304,9 @@ korb_cext_visit_roots(CTX *c, void *ctx, void (*visit)(void *, void **))
         for (uint32_t i = 0; i < KCX_CELLS; i++) {
             const uint8_t st = b->state[i];
             if (KCX_STATE(st) == KCX_LOCAL || KCX_STATE(st) == KCX_PERM || (st & KCX_REG) || (update && (st & KCX_MARKED)))
-                ARO_GC_VISIT_EDGE(ctx, visit, &b->cells[i]);
+                ARO_GC_VISIT_EDGE(ctx, visit.fn, &b->cells[i]);
         }
-    ARO_GC_VISIT_EDGE(ctx, visit, &x->errinfo);
+    ARO_GC_VISIT_EDGE(ctx, visit.fn, &x->errinfo);
     if (update) {
         x->roots_pending = false;
         kcx_cells_settle(x);
@@ -320,7 +320,7 @@ korb_cext_weak_walk(CTX *c)
 {
     struct korb_cext_vm *const x = c->vm->cext;
     if (!x) return;
-    x->gc_ctx = NULL; x->gc_visit = NULL;
+    x->gc_ctx = NULL; x->gc_visit.fn = NULL;
     korb_cext_gc_vm = NULL;
     for (struct korb_cext_block *b = x->blocks; b; b = b->next)
         for (uint32_t i = 0; i < KCX_CELLS; i++) {
@@ -341,11 +341,12 @@ korb_cext_weak_walk(CTX *c)
 
 /* ---- T_DATA objects ------------------------------------------------------- */
 /* A KorbObject (class, ivars) with the C payload after it; KORB_FL_CDATA marks it. */
+typedef struct { void (*fn)(void *); } kcx_nogc_dmark;
 typedef struct KorbCData {
     KorbObject obj;
     const struct rb_data_type_struct *type;   /* NULL: untyped Data_Wrap_Struct */
     void *data;
-    void (*dmark)(void *);
+    kcx_nogc_dmark dmark;                       /* the extension's: trusted not to GC (CRuby's rule too) */
     void (*dfree)(void *);
     KVALUE user_flags;                          /* FL_USER0..19 (FL_SET / FL_TEST) */
 } KorbCData;
@@ -361,13 +362,13 @@ struct rb_data_type_struct {
 
 /* From the OBJECT scan: run the extension's dmark with rb_gc_mark wired to this collection. */
 void
-korb_cext_scan(void *payload, void *ctx, void (*visit)(void *, void **))
+korb_cext_scan(void *payload, void *ctx, const korb_nogc_visit visit)
 {
     KorbCData *const d = payload;
     struct korb_cext_vm *const x = korb_cext_gc_vm;
-    if (!d->dmark || !d->data || !x) return;
+    if (!d->dmark.fn || !d->data || !x) return;
     x->gc_ctx = ctx; x->gc_visit = visit;
-    d->dmark(d->data);
+    d->dmark.fn(d->data);
 }
 
 /* the typed data's dsize (ObjectSpace.memsize_of), 0 without one */
@@ -795,14 +796,14 @@ KCX_API void
 rb_gc_mark(KVALUE h)
 {
     struct korb_cext_vm *const x = korb_cext_gc_vm;
-    if (!x || kcx_imm_p(h) || !x->gc_visit || !kcx_handle_p(x, h)) return;
+    if (!x || kcx_imm_p(h) || !x->gc_visit.fn || !kcx_handle_p(x, h)) return;
     korb_value *const cell = (korb_value *)(uintptr_t)h;
     struct korb_cext_block *const b = kcx_block_of(cell);
     const uint32_t i = kcx_index(cell);
     const uint8_t st = b->state[i];
     if (KCX_STATE(st) != KCX_RETIRED || (st & (KCX_MARKED | KCX_REG))) return;   /* roots were visited already */
     b->state[i] = (uint8_t)(st | KCX_MARKED);
-    ARO_GC_VISIT_EDGE(x->gc_ctx, x->gc_visit, cell);
+    ARO_GC_VISIT_EDGE(x->gc_ctx, x->gc_visit.fn, cell);
 }
 KCX_API void rb_gc_mark_movable(KVALUE h) { rb_gc_mark(h); }
 KCX_API void rb_gc_mark_locations(const KVALUE *start, const KVALUE *end) { for (const KVALUE *p = start; p < end; p++) rb_gc_mark(*p); }
@@ -3034,7 +3035,7 @@ kcx_cdata_new(KVALUE klass, const struct rb_data_type_struct *type, void *data, 
     d->obj.shape_id = 1;
     d->obj.head.flags |= KORB_FL_CDATA;
     if (s[0] != KORB_NIL) ARO_STORE(c, d, (korb_value *)(uintptr_t)&d->obj.klass, s[0]);
-    d->type = type; d->data = data; d->dmark = dmark; d->dfree = dfree; d->user_flags = 0;
+    d->type = type; d->data = data; d->dmark = ARO_NOGC_TRUST(kcx_nogc_dmark, dmark); d->dfree = dfree; d->user_flags = 0;
     if (dfree) aro_gc_finalize_register(c, d);
     return W((korb_value)d);
 }

@@ -29,4 +29,11 @@
 #  define ARO_BORROW
 #endif
 
+/* A callback that must not trigger a GC is a 1-member struct `T { fn }`, so a plain
+ * function pointer does not compile there.  ARO_NOGC_FN(T, f) is the one way in and
+ * CodeQL checks f; ARO_NOGC_TRUST(T, p) takes a pointer whose target cannot be seen
+ * (a C extension's dmark) on trust. */
+#define ARO_NOGC_FN(T, f)    ((T){ .fn = (f) })
+#define ARO_NOGC_TRUST(T, p) ((T){ .fn = (p) })
+
 #endif /* ARO_GC_EFFECT_H */

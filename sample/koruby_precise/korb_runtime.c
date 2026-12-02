@@ -28963,9 +28963,9 @@ static RESULT korb_cext_load(CTX *c, korb_value *slots, const char *path)
 { return korb_raise(c, slots, KORB_E_LOADERR, 0, "C extensions are not supported on wasm -- %s", path); }
 static bool korb_cext_has_alloc(CTX *c, korb_value klass) { (void)c; (void)klass; return false; }
 static RESULT korb_cext_obj_alloc(CTX *c, korb_value *slots, korb_value klass) { return korb_obj_new(c, slots, klass); }
-void korb_cext_visit_roots(CTX *c, void *ctx, void (*visit)(void *, void **)) { (void)c; (void)ctx; (void)visit; }
+void korb_cext_visit_roots(CTX *c, void *ctx, korb_nogc_visit visit) { (void)c; (void)ctx; (void)visit; }
 void korb_cext_weak_walk(CTX *c) { (void)c; }
-void korb_cext_scan(void *payload, void *ctx, void (*visit)(void *, void **)) { (void)payload; (void)ctx; (void)visit; }
+void korb_cext_scan(void *payload, void *ctx, korb_nogc_visit visit) { (void)payload; (void)ctx; (void)visit; }
 void korb_cext_finalize(void *payload) { (void)payload; }
 #endif
 
