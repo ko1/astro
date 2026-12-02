@@ -4,3 +4,4 @@
 -/
 import KorubyGC.Rooting
 import KorubyGC.RootingCF
+import KorubyGC.Borrow

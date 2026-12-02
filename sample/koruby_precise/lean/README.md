@@ -24,8 +24,9 @@ make lean-check          # = cd lean && lake build（elan の Lean 4.36.0）
 |---|---|---|---|
 | `KorubyGC/Rooting.lean` | GC をまたいで C のローカルに残る値（根は slots[0, top) と CTX、呼び出しは作業領域を壊してよい） | `run_sound`: `check` を通る命令列は、どの GC でも古い番地を読まない・根に書かない | `codeql/` の value-read / param / objptr-after-gc ほか。「GC を起こさない」印の正直さは `ARO_NOGC_FN`・`codeql/nogc*.ql`（`codeql/README.md` §13） |
 | `KorubyGC/RootingCF.lean` | 上に分岐（1 回の実行で変わらない旗）とループを足す | `exec_sound`: 経路を区別する検査器 `checkS` を通るなら、その旗の下のどの実行も fault しない。`kw_safe`: `korb_invoke_method` の kwhash の形は、経路を区別しない検査器（CodeQL の近似 `checkPI`）は弾くが、どの実行も fault しない | value-read-after-gc の上限に残る kwhash の 8 件（codeql/run.sh） |
+| `KorubyGC/Borrow.lean` | 借用（`ARO_BORROW`、動く buffer の中を指す生のポインタ）を GC の後で読まない。関数をまたぐ（引数ごとの要約 `rag f i` = GC の後で読みうる、`mg f` = GC を起こしうる） | `main_sound`: 要約が閉じていて各本体が検査を通るなら、どの GC の起き方でも古い借用を読まない。`gap_rejected`: 引数をローカルに写してから GC の後で読む形は、写しを追わない検査器は通すが壊れる実行があり、写しを追う検査器はどの要約でも通さない | `codeql/borrow_after_gc.ql`・`borrow_into_gc_call.ql`。後者は 2026-12-02 まで写しを追っていなかった（このモデルを書いていて見つけ、直した。koruby に該当箇所は 0） |
 
-限界: 関数をまたがない。古い番地に別の object が来る（番地の再利用）は捕まらない。
+限界: Rooting / RootingCF は関数をまたがない（Borrow はまたぐが、分岐とループを持たない）。古い番地に別の object が来る（番地の再利用）は捕まらない。
 C のコードとは自動ではつながっていない（クエリが検査器と同じことをしているのは人の判断）。
 
 経緯: `~/ruby/src/trials/2026-12-02-koruby-gc-lean-model/`。
@@ -36,8 +37,8 @@ C のコードとは自動ではつながっていない（クエリが検査器
 
 1. **Rooting の強化**: 分岐とループは RootingCF.lean で済み（2026-12-02）。残りは「GC があってもなくても同じ object を読む」
    （GC の透明性）を定理にして番地の再利用も含めることと、関数をまたぐこと。
-2. **借用（`ARO_BORROW`）**: 動く buffer の中を指す生のポインタは、GC が起きうる呼び出しをまたいで使えない。
-   「借用を渡した先が、確保してから読む」（2026-10-22 の korb_bi_print の SEGV、borrow-into-gc-call）も含める。
+2. **借用（`ARO_BORROW`）**: Borrow.lean で済み（2026-12-02）。残りは分岐とループ、引数の評価順
+   （unsequenced_gc_arg.ql）、構造体・大域への逃げ（borrow_escape.ql）。
 3. **世代別 GC の write barrier**: 「old → young の辺はすべて remembered set にある」を、barrier 付きの書き込みが保ち、
    その不変条件の下で minor GC が生きている young を失わない（copy_gen、VERIFY_WB・wb-holder-buffer・side-table-wb）。
 4. **「GC を起こさない」の閉包**: `codeql/nogc.qll` の閉包の定義（直接呼び出し・GC を起こさない型・表の欄）が、
@@ -50,4 +51,8 @@ C のコードとは自動ではつながっていない（クエリが検査器
    弱参照の掃除は書き換え前の中身を読む（weak-walk-contents）。
 8. **コピー GC そのものの正しさ**（Cheney の forwarding で object の graph が同型に写る）。古典的だが重い。
 
-おすすめの順は 1 → 2 → 3 → 4。1・2 は今のモデルの延長で書け、3 は copy_gen 特有の不変条件で、4 は CodeQL とのつながりを作る。
+おすすめの順は 3 → 4 → 1。3 は copy_gen 特有の不変条件で、4 は CodeQL とのつながりを作る。
+
+モデルを書くと、検査器（CodeQL のクエリ）が何を追い、何を追わないかを 1 つずつ書き出すことになる。
+Borrow ではその途中でクエリの穴が見つかった。新しい関心ごとでは、まずクエリを読んで検査器を書き、
+「検査器が通すのに壊れる形」を fixture で CodeQL に流して確かめるとよい。
