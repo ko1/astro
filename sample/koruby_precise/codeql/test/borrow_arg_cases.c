@@ -54,3 +54,21 @@ korb_value refind_after_alloc(CTX *c, korb_value *s, korb_value owner, const cha
 }
 /* OK: the callee re-derives the pointer after its allocation */
 korb_value case_ok_refind(CTX *c, korb_value *s, korb_value str) { return refind_after_alloc(c, s, str, sb_data(str)); }
+
+/* missed until 2026-12-02: the parameter copied to a local was not followed (found writing the Lean model of borrow) */
+/* the callee copies the parameter to a local, allocates, then reads through the local */
+korb_value alias_then_alloc(CTX *c, korb_value *s, const char *bytes) {
+  const char *q = bytes;
+  void *x = korb_alloc(c, s, 8, 1);
+  sink(q[0]);
+  return (korb_value)x;
+}
+/* BUG: the callee reads its local copy after allocating */
+korb_value case_gap_alias(CTX *c, korb_value *s, korb_value str) { return alias_then_alloc(c, s, sb_data(str)); }
+/* the callee copies the parameter to a local and hands the local on to a reader-after-alloc */
+korb_value alias_then_pass(CTX *c, korb_value *s, const char *bytes, unsigned n) {
+  const char *q = bytes;
+  return mk_str(c, s, q, n);
+}
+/* BUG: the callee hands its local copy on to mk_str */
+korb_value case_gap_alias_pass(CTX *c, korb_value *s, korb_value str) { return alias_then_pass(c, s, sb_data(str), 3); }

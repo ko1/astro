@@ -4,6 +4,8 @@
  *              result, e.g. korb_str_ptr) handed to a function that allocates before it reads that argument —
  *              korb_str_new(c, s, korb_str_ptr(t), n) copies from where t's bytes were before the collection.
  *              2026-10-22: korb_bi_print passed `$,`'s bytes to korb_out_emit → korb_str_new (GC STRESS SEGV).
+ *              2026-12-02: the callee's parameter is also followed through pointer locals copied from it
+ *              (missed until the Lean model lean/KorubyGC/Borrow.lean; koruby had no such site).
  * @kind problem
  * @problem.severity error
  * @id koruby/borrow-into-gc-call
@@ -79,7 +81,17 @@ predicate paramFlows(Expr e, Parameter p) {
   paramFlows(e.(Conversion).getExpr(), p)
   or
   paramFlows(e.(PointerArithmeticOperation).getAnOperand(), p)
+  or
+  exists(SsaDefinition d2, StackVariable v2 |
+    e = d2.getAUse(v2) and
+    not v2 instanceof Parameter and
+    v2.getUnspecifiedType() instanceof PointerType and
+    paramFlows(d2.getDefiningValue(v2), p)
+  )
 }
+
+/** A read of p's incoming value: p itself or a pointer local copied from it. */
+predicate paramUse(VariableAccess a, Parameter p) { paramFlows(a, p) }
 
 /**
  * Functions whose may-GC point cannot come before the read on any real path, which the CFG walk cannot see:
@@ -95,7 +107,7 @@ predicate readsAfterGc(Function f, int i) {
     p = f.getParameter(i) and
     p.getUnspecifiedType() instanceof PointerType and
     (
-      exists(VariableAccess use | incoming(use, p) and not testOnly(use) and reachG(f, use, true))
+      exists(VariableAccess use | paramUse(use, p) and not testOnly(use) and reachG(f, use, true))
       or
       exists(FunctionCall fc, int j |
         fc.getEnclosingFunction() = f and
