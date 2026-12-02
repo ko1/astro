@@ -215,6 +215,12 @@ codeql-check:
 	sh codeql/run.sh
 .PHONY: codeql-check
 
+# Lean proofs of the GC rules (lean/README.md): one file per concern, checked by lake (elan's Lean 4.36.0).
+LAKE ?= $(HOME)/.elan/bin/lake
+lean-check:
+	cd lean && $(LAKE) build
+.PHONY: lean-check
+
 # CRuby C-extension layer (builtins/cext.c, docs/c_ext_api_design.md §9):
 # cext/test/run.sh builds one C-API test extension for CRuby and for koruby and
 # diffs the outputs (then again under STRESS+PURGE); cext/test/digest.sh builds
