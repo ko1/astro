@@ -7,6 +7,7 @@
 #define KORB_BIGNUM_GMP_H
 
 #include <gmp.h>
+#include "aro_gc_effect.h"   /* ARO_NOGC_TRUST */
 
 typedef mpz_t       korb_mp_t;
 typedef mpz_srcptr  korb_mp_srcptr;
@@ -99,10 +100,11 @@ typedef mpq_ptr    korb_mq_ptr;
 #define korb_mq_sgn            mpq_sgn
 
 /* get_str が返した文字列の解放 (GMP の allocator 経由) */
+typedef struct { void (*fn)(void *, size_t); } korb_nogc_mp_free;   /* GMP's allocator: koruby installs none, so libc's */
 static inline void korb_mp_strfree(char *s, size_t n) {
     void (*freefn)(void *, size_t);
     mp_get_memory_functions(NULL, NULL, &freefn);
-    freefn(s, n);
+    ARO_NOGC_TRUST(korb_nogc_mp_free, freefn).fn(s, n);
 }
 
 /* GC hooks: the limbs are external malloc, so the collector needs their size

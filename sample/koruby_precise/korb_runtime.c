@@ -6426,7 +6426,6 @@ typedef int (*korb_re_handle_fn_t)(const char *, size_t, unsigned, unsigned *, u
 typedef int (*korb_re_exec_h_fn_t)(unsigned, unsigned, const char *, size_t, size_t, korb_re_match_t *, const void *);   /* koruby_re_exec_hf (EXPERIMENT REFLOOR) */
 typedef const char *(*korb_re_named_fn_t)(const char *, size_t, unsigned, int, int *);
 typedef int (*korb_re_name_groups_fn_t)(const char *, size_t, unsigned, const char *, size_t, int *, int);
-typedef int (*korb_re_valid_fn_t)(const char *, size_t, unsigned);
 /* Tell astrogre the C-stack floor of the fiber/thread we currently run on, so
  * its \g<> recursion guard fails gracefully instead of overflowing.  Cheap; no
  * regex engine load is forced (skips if the bridge was never dlopen'd). */
@@ -6441,7 +6440,7 @@ void korb_re_sync_floor(CTX *c) {
  * CRuby's RegexpError carries: astrogre prefixes "regex parse error: " and
  * appends " (at offset N)" for its own CLI, neither of which Onigmo prints. */
 static const char *korb_re_error(struct korb_vm *vm) {
-    const char *const m = vm->re_err_fn ? ((const char *(*)(void))vm->re_err_fn)() : NULL;
+    const char *const m = vm->re_err_fn.fn ? vm->re_err_fn.fn() : NULL;
     if (m == NULL) return NULL;
     static char buf[288];
     const char *p = m;
@@ -6474,10 +6473,10 @@ static korb_re_exec_fn_t korb_re_load(struct korb_vm *vm) {
         vm->re_fn       = (void *)koruby_re_exec;
         vm->re_named_fn = (void *)koruby_re_named;
         vm->re_name_groups_fn = (void *)koruby_re_name_groups;
-        vm->re_valid_fn = (void *)koruby_re_valid;
+        vm->re_valid_fn = ARO_NOGC_FN(korb_nogc_re_valid, koruby_re_valid);
         vm->re_floor_fn = (void *)koruby_re_set_stack_floor;
-        vm->re_err_fn   = (void *)koruby_re_error;
-        vm->re_warn_fn  = (void *)koruby_re_warning;
+        vm->re_err_fn   = ARO_NOGC_FN(korb_nogc_re_msg, koruby_re_error);
+        vm->re_warn_fn  = ARO_NOGC_FN(korb_nogc_re_msg, koruby_re_warning);
         vm->re_timeout_fn = (void *)koruby_re_set_timeout;
     }
     return (korb_re_exec_fn_t)vm->re_fn;
@@ -6489,10 +6488,10 @@ static korb_re_exec_fn_t korb_re_load(struct korb_vm *vm) {
         vm->re_fn       = h ? dlsym(h, "koruby_re_exec")  : NULL;
         vm->re_named_fn = h ? dlsym(h, "koruby_re_named") : NULL;
         vm->re_name_groups_fn = h ? dlsym(h, "koruby_re_name_groups") : NULL;
-        vm->re_valid_fn = h ? dlsym(h, "koruby_re_valid") : NULL;
+        vm->re_valid_fn = ARO_NOGC_TRUST(korb_nogc_re_valid, h ? (int (*)(const char *, size_t, unsigned))dlsym(h, "koruby_re_valid") : NULL);
         vm->re_floor_fn = h ? dlsym(h, "koruby_re_set_stack_floor") : NULL;
-        vm->re_err_fn   = h ? dlsym(h, "koruby_re_error") : NULL;
-        vm->re_warn_fn  = h ? dlsym(h, "koruby_re_warning") : NULL;
+        vm->re_err_fn   = ARO_NOGC_TRUST(korb_nogc_re_msg, h ? (const char *(*)(void))dlsym(h, "koruby_re_error") : NULL);
+        vm->re_warn_fn  = ARO_NOGC_TRUST(korb_nogc_re_msg, h ? (const char *(*)(void))dlsym(h, "koruby_re_warning") : NULL);
         vm->re_timeout_fn = h ? dlsym(h, "koruby_re_set_timeout") : NULL;
         vm->re_handle_fn = h ? dlsym(h, "koruby_re_handle") : NULL;
         vm->re_exec_h_fn = h ? dlsym(h, "koruby_re_exec_hf") : NULL;

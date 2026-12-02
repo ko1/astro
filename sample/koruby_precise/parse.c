@@ -8117,15 +8117,16 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
 /* ---------------------------------------------------------------------- */
 
 /* prism 2.1 iterates diagnostics with *_first / pm_diagnostic_next */
+typedef struct { void (*fn)(const pm_diagnostic_t *, void *); } kp_nogc_diag;   /* runs inside a no-GC parse (ARO_NOGC_FN) */
 static void
-pm_parser_errors_each(const pm_parser_t *const parser, void (*const cb)(const pm_diagnostic_t *, void *), void *const data)
+pm_parser_errors_each(const pm_parser_t *const parser, const kp_nogc_diag cb, void *const data)
 {
-    for (const pm_diagnostic_t *d = pm_parser_errors_first(parser); d != NULL; d = pm_diagnostic_next(d)) cb(d, data);
+    for (const pm_diagnostic_t *d = pm_parser_errors_first(parser); d != NULL; d = pm_diagnostic_next(d)) cb.fn(d, data);
 }
 static void
-pm_parser_warnings_each(const pm_parser_t *const parser, void (*const cb)(const pm_diagnostic_t *, void *), void *const data)
+pm_parser_warnings_each(const pm_parser_t *const parser, const kp_nogc_diag cb, void *const data)
 {
-    for (const pm_diagnostic_t *d = pm_parser_warnings_first(parser); d != NULL; d = pm_diagnostic_next(d)) cb(d, data);
+    for (const pm_diagnostic_t *d = pm_parser_warnings_first(parser); d != NULL; d = pm_diagnostic_next(d)) cb.fn(d, data);
 }
 static void
 kp_diag_first(const pm_diagnostic_t *const d, void *const data)
@@ -8138,7 +8139,7 @@ static int32_t
 kp_first_error_line(const pm_parser_t *const parser)
 {
     const pm_diagnostic_t *d0 = NULL;
-    pm_parser_errors_each(parser, kp_diag_first, &d0);
+    pm_parser_errors_each(parser, ARO_NOGC_FN(kp_nogc_diag, kp_diag_first), &d0);
     return d0 ? kp_line_column(parser, pm_diagnostic_location(d0).start).line : 0;
 }
 
@@ -8184,7 +8185,7 @@ kp_stash_warnings(CTX *const c, const pm_parser_t *const parser, const char *con
 {
     if (strcmp(fname, KORB_PRELUDE_FILE) == 0) return;
     struct kp_warn_ctx w = { c, parser, fname };
-    pm_parser_warnings_each(parser, kp_warn_one, &w);
+    pm_parser_warnings_each(parser, ARO_NOGC_FN(kp_nogc_diag, kp_warn_one), &w);
 }
 
 static void kp_note_argerr(const pm_diagnostic_t *const d, void *const data) {
@@ -8209,7 +8210,7 @@ kp_stash_syntax_msg(CTX *c, const pm_parser_t *parser)
     msg = m;
     c->vm->last_syntax_msg = msg;
     bool argerr = false;
-    pm_parser_errors_each(parser, kp_note_argerr, &argerr);
+    pm_parser_errors_each(parser, ARO_NOGC_FN(kp_nogc_diag, kp_note_argerr), &argerr);
     c->vm->last_syntax_argerr = argerr;
 }
 

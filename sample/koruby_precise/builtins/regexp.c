@@ -3006,7 +3006,7 @@ static RESULT korb_m_re_escape(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 /* Regexp.new of a UTF-16/32 source: it is matched as UTF-8, so validate that
  * form.  1 ok, 0 engine rejects, -1 malformed, 2 not UTF-16/32 (caller validates). */
-static __attribute__((noinline)) int korb_re_valid_wide(const struct korb_vm *const vm, const korb_re_valid_fn_t vf,
+static __attribute__((noinline)) int korb_re_valid_wide(const struct korb_vm *const vm, const korb_nogc_re_valid vf,
                                                         const korb_value src, const uint32_t flags, const char **const restrict why) {
     bool be = false;
     const uint32_t enc = KORB_STR_ENC(src);
@@ -3021,14 +3021,14 @@ static __attribute__((noinline)) int korb_re_valid_wide(const struct korb_vm *co
             (KORB_ENC_SB(vm, enc) ? !korb_re_sb_table(vm, enc, &st) : korb_enc_trans_of(vm, enc) == NULL)) return 2;
         if (!korb_re_mb_decode(vm, enc, (const unsigned char *)korb_str_ptr(ps), ps->len, false, &pw)) return -1;
         if (!korb_re_mb_hex_escapes(vm, enc, &pw)) { free(pw.u8); return -1; }
-        const bool ok = vf(pw.u8, pw.len, flags);
+        const bool ok = vf.fn(pw.u8, pw.len, flags);
         free(pw.u8);
         return ok ? 1 : 0;
     }
     if (!korb_re_wide_decode((const unsigned char *)korb_str_ptr(ps), ps->len, unit, be, false, &pw)) return -1;
     const int xr = korb_re_wide_xbrace(&pw, (flags & 8u) != 0, unit, why);   /* -2: *why is the error (Onigmo's wording) */
     if (xr != 1) { free(pw.u8); return xr == 0 ? -2 : -1; }
-    const bool ok = vf(pw.u8, pw.len, flags);
+    const bool ok = vf.fn(pw.u8, pw.len, flags);
     free(pw.u8);
     return ok ? 1 : 0;
 }
@@ -3055,15 +3055,15 @@ static unsigned korb_re_vflags(const struct korb_vm *const vm, const korb_value 
 }
 RESULT korb_re_validate_pub(CTX *c, korb_value *slots, korb_value src, uint32_t flags) {
     (void)korb_re_load(c->vm);
-    const korb_re_valid_fn_t vf = (korb_re_valid_fn_t)c->vm->re_valid_fn;
-    if (!vf || !KORB_STRING_P(src)) return RESULT_OK(KORB_NIL);
+    const korb_nogc_re_valid vf = c->vm->re_valid_fn;
+    if (!vf.fn || !KORB_STRING_P(src)) return RESULT_OK(KORB_NIL);
     const KorbString *const ps = VAL2STR(src);
     const char *xwhy = NULL;
     const int wv = UNLIKELY(KORB_STR_ENC(src) >= KORB_ENC_OTHER_MIN) ? korb_re_valid_wide(c->vm, vf, src, flags, &xwhy) : 2;
     const unsigned vflags = korb_re_vflags(c->vm, src, flags);
     if (UNLIKELY(wv == -2)) return korb_re_raise_desc(c, slots, xwhy, src);
     if (UNLIKELY(wv < 0)) return korb_raise(c, slots, KORB_E_REGEXP, 0, "invalid multibyte character");
-    if (wv == 0 || (wv == 2 && !vf(korb_str_ptr(ps), ps->len, vflags))) {
+    if (wv == 0 || (wv == 2 && !vf.fn(korb_str_ptr(ps), ps->len, vflags))) {
         const char *const m = korb_re_error(c->vm);
         return korb_re_raise_desc(c, slots, m ? m : "invalid regular expression", src);
     }
@@ -3251,16 +3251,16 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
         KORB_STR_ENC_SET(slots[0], KORB_ENC_USASCII);
     }
     (void)korb_re_load(c->vm);
-    korb_re_valid_fn_t vf0 = (korb_re_valid_fn_t)c->vm->re_valid_fn;
-    korb_re_valid_fn_t vf = vf0;
-    if (vf) {
+    const korb_nogc_re_valid vf0 = c->vm->re_valid_fn;
+    const korb_nogc_re_valid vf = vf0;
+    if (vf.fn) {
         const KorbString *ps = VAL2STR(slots[0]);
         const char *xwhy = NULL;
         const int wv = UNLIKELY(KORB_STR_ENC(slots[0]) >= KORB_ENC_OTHER_MIN) ? korb_re_valid_wide(c->vm, vf, slots[0], flags, &xwhy) : 2;
         const unsigned vflags = korb_re_vflags(c->vm, slots[0], flags);   /* see korb_re_pat_bytewise_p */
         if (UNLIKELY(wv == -2)) return korb_re_raise_desc_enc(c, slots, xwhy, slots[0], src_enc);
         if (UNLIKELY(wv < 0)) return korb_raise(c, slots, KORB_E_REGEXP, 0, "invalid multibyte character");
-        if (wv == 0 || (wv == 2 && !vf(korb_str_ptr(ps), ps->len, vflags))) {
+        if (wv == 0 || (wv == 2 && !vf.fn(korb_str_ptr(ps), ps->len, vflags))) {
             /* the engine's own reason, quoted like CRuby ("<why>: /<pattern>/") */
             const char *const m = korb_re_error(c->vm);
             return korb_re_raise_desc_enc(c, slots, m ? m : "invalid regular expression", slots[0], src_enc);
@@ -3558,8 +3558,8 @@ const char *
 korb_re_literal_error(CTX *c, const char *pat, uint32_t len, uint32_t flags)
 {
     (void)korb_re_load(c->vm);
-    const korb_re_valid_fn_t vf = (korb_re_valid_fn_t)c->vm->re_valid_fn;
-    if (vf == NULL) return NULL;
+    const korb_nogc_re_valid vf = c->vm->re_valid_fn;
+    if (vf.fn == NULL) return NULL;
     if (flags & (64u | 256u | KORB_RE_SRCENC)) {         /* a literal of another encoding: matched decoded, checked so */
         const uint32_t enc = (flags & KORB_RE_SRCENC) ? KORB_RE_SRCENC_IDX(flags) :
                              korb_enc_index_known(c->vm, (flags & 64u) ? "EUC-JP" : "Windows-31J");
@@ -3568,14 +3568,14 @@ korb_re_literal_error(CTX *c, const char *pat, uint32_t len, uint32_t flags)
         for (uint32_t i = 0; i < len && !hi; i++) hi = (unsigned char)pat[i] >= 0x80;
         korb_re_wide_buf pw;
         if (hi && enc != UINT32_MAX && korb_re_mb_decode(c->vm, enc, (const unsigned char *)pat, len, false, &pw)) {
-            const bool ok = korb_re_mb_hex_escapes(c->vm, enc, &pw) && vf(pw.u8, pw.len, flags);
+            const bool ok = korb_re_mb_hex_escapes(c->vm, enc, &pw) && vf.fn(pw.u8, pw.len, flags);
             free(pw.u8);
             if (ok) return NULL;
             const char *const m = korb_re_error(c->vm);
             return m ? m : "invalid regular expression";
         }
     }
-    if (vf(pat, len, flags)) return NULL;
+    if (vf.fn(pat, len, flags)) return NULL;
     const char *const m = korb_re_error(c->vm);
     return m ? m : "invalid regular expression";
 }
@@ -3584,5 +3584,5 @@ korb_re_literal_error(CTX *c, const char *pat, uint32_t len, uint32_t flags)
 const char *
 korb_re_literal_warning(CTX *c)
 {
-    return c->vm->re_warn_fn ? ((const char *(*)(void))c->vm->re_warn_fn)() : NULL;
+    return c->vm->re_warn_fn.fn ? c->vm->re_warn_fn.fn() : NULL;
 }

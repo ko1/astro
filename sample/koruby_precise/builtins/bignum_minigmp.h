@@ -19,6 +19,7 @@
 #include <float.h>
 #include "vendor/mini-gmp/mini-gmp.h"
 #include "vendor/mini-gmp/mini-mpq.h"
+#include "aro_gc_effect.h"   /* ARO_NOGC_TRUST */
 
 typedef mpz_t       korb_mp_t;
 typedef mpz_srcptr  korb_mp_srcptr;
@@ -253,10 +254,11 @@ static inline void korb_mq_set_si(mpq_ptr q, const korb_mp_si_t n, const korb_mp
     korb_mpg_set_u64(mpq_denref(q), d);
 }
 
+typedef struct { void (*fn)(void *, size_t); } korb_nogc_mp_free;   /* GMP's allocator: koruby installs none, so libc's */
 static inline void korb_mp_strfree(char *s, size_t n) {
     void (*freefn)(void *, size_t);
     mp_get_memory_functions(NULL, NULL, &freefn);
-    freefn(s, n);
+    ARO_NOGC_TRUST(korb_nogc_mp_free, freefn).fn(s, n);
 }
 
 static inline size_t korb_mp_extbytes(korb_mp_srcptr z) {

@@ -1504,6 +1504,9 @@ typedef struct korb_incl {
 struct korb_pg_file { struct Node *ast; const char *name; };   /* EXPERIMENT PGCOLD */
 struct korb_noderow { const void *key; korb_value val; };
 struct korb_nodetab { struct korb_noderow *rows; uint32_t cnt, cap; };   /* keyed by node address; rows die with the node's unit */
+/* the regex library's entry points (koruby_regex.so): it cannot reach koruby's heap */
+typedef struct { int (*fn)(const char *, size_t, unsigned); } korb_nogc_re_valid;
+typedef struct { const char *(*fn)(void); } korb_nogc_re_msg;
 struct korb_vm {
     /* symbol intern table: id -> name (libc strings, never freed).  `sym_lens`
      * caches each name's length; `sym_hash` is an open-addressing index
@@ -1715,8 +1718,8 @@ struct korb_vm {
     void     *re_fn;         /* koruby_re_exec */
     void     *re_named_fn;   /* koruby_re_named */
     void     *re_name_groups_fn;   /* koruby_re_name_groups */
-    void     *re_valid_fn;   /* koruby_re_valid */
-    void     *re_err_fn;     /* koruby_re_error — why the last compile failed */
+    korb_nogc_re_valid re_valid_fn;   /* koruby_re_valid */
+    korb_nogc_re_msg re_err_fn;       /* koruby_re_error — why the last compile failed */
     void     *re_floor_fn;   /* koruby_re_set_stack_floor */
     void     *re_handle_fn;  /* koruby_re_handle (NULL with an older engine) */
     void     *re_exec_h_fn;  /* koruby_re_exec_h */
@@ -2068,7 +2071,7 @@ struct korb_vm {
     uint64_t cvar_serial;
     bool hash_aset_redefined;   /* Hash#[]= redefined: node_opt_aset's plain-Hash store sends again (at the end: no layout shift) */
     /* the regexp bridge, kept at the tail so the hot fields above keep their offsets */
-    void     *re_warn_fn;    /* koruby_re_warning — Onigmo's compile warning for the last compile */
+    korb_nogc_re_msg re_warn_fn;      /* koruby_re_warning — Onigmo's compile warning for the last compile */
     void     *re_timeout_fn; /* koruby_re_set_timeout — the engine's match time limit */
     double    re_timeout_sec;/* Regexp.timeout (0 = none) */
     struct KorbFiberRep *xfer_to;      /* a transfer down to the root fiber in flight: each fiber it passes steps aside */
