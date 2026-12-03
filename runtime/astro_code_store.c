@@ -426,8 +426,8 @@ astro_ld_arena_near(void)
     return !(e && e[0] && strcmp(e, "0") == 0);
 }
 
-// Loader-only store: all.so carries the descriptors and nothing else; the code
-// lives in op/<SD>.o and is woven per node.  Two separate questions:
+// Loader-only store: all.so carries only the SD names (which shapes are baked); the
+// code and its descriptor live in op/<SD>.o, woven per node.  Two separate questions:
 //   - what to bake here.  The loader is the better path where it exists, so a
 //     backend that supports it bakes loader-only; ASTRO_CS_LOADER_ONLY=0 opts
 //     back to the pool build.
@@ -462,16 +462,43 @@ astro_cs_static_desc_lookup(const char *sym)
     return NULL;
 }
 
-// The shape's descriptor lives next to its dispatcher, as data.
+// A loader-only all.so has the SD_<h>_desc names and no bytes behind them (absolute symbols); it says so with
+// this symbol.  Its descriptors are in op/<SD>.o.
+static bool
+astro_cs_names_only(void *const handle, const bool preload)
+{
+    static const void *seen[2];
+    static bool names_only[2];
+    if (seen[preload] != handle) {
+        seen[preload] = handle;
+        names_only[preload] = handle && astro_cs_handle_sym(handle, "astro_cs_names_only", preload) != NULL;
+    }
+    return names_only[preload];
+}
+
+// The shape's descriptor lives next to its dispatcher, as data (pool stores, static tables).
 static const uint8_t *
 astro_cs_dlsym_desc(const char *sd_sym)
 {
     char sym[160];
     snprintf(sym, sizeof(sym), "%s_desc", sd_sym);
     const uint8_t *d = astro_cs_static_desc_lookup(sym);
-    if (!d) d = (const uint8_t *)astro_cs_handle_sym(astro_cs.all_handle, sym, false);
-    if (!d) d = (const uint8_t *)astro_cs_handle_sym(astro_cs.preload_handle, sym, true);
+    if (!d && !astro_cs_names_only(astro_cs.all_handle, false))
+        d = (const uint8_t *)astro_cs_handle_sym(astro_cs.all_handle, sym, false);
+    if (!d && !astro_cs_names_only(astro_cs.preload_handle, true))
+        d = (const uint8_t *)astro_cs_handle_sym(astro_cs.preload_handle, sym, true);
     return d;
+}
+
+// Is there a baked SD of this name: its descriptor's name, bytes or not.
+__attribute__((unused))
+static bool
+astro_cs_sd_baked(const char *sd_sym)
+{
+    char sym[160];
+    snprintf(sym, sizeof(sym), "%s_desc", sd_sym);
+    return astro_cs_static_desc_lookup(sym) || astro_cs_handle_sym(astro_cs.all_handle, sym, false)
+        || astro_cs_handle_sym(astro_cs.preload_handle, sym, true);
 }
 
 // Replay a shape's descriptor against one node (see astro_node.c for the ops).
@@ -765,7 +792,7 @@ static uint64_t
 astro_cs_effective_version(uint64_t version)
 {
 #ifdef ASTRO_NODEHEAD_POOL
-    return version ^ 0x504F4F4C00000002ULL;   // "POOL" format salt, never 0; 2: op/<SD>.o carries its descriptor
+    return version ^ 0x504F4F4C00000003ULL;   // "POOL" format salt, never 0; 2: op/<SD>.o carries its descriptor, 3: names-only all.so
 #else
     return version;
 #endif
@@ -911,14 +938,13 @@ astro_cs_load(NODE *n, const char *file)
                 return true;
             }
 #if ASTRO_LOADER_SUPPORTED
-            // Loader-only store (EXPERIMENT KORB_TYHINT): bind the PGSD name + pool as the AOT branch below does.
-            if (astro_cs_loader_only && astro_cs_dlsym_desc(sym_name)) {
+            // Loader-only store (EXPERIMENT KORB_TYHINT): bind the PGSD name as the AOT branch below does (no pool).
+            if (astro_cs_loader_only && astro_cs_sd_baked(sym_name)) {
                 char *name = malloc(strlen(sym_name) + 1);
                 strcpy(name, sym_name);
                 n->head.dispatcher_name = name;
                 n->head.hash_opt = hopt;
                 n->head.flags.has_hash_opt = true;
-                astro_cs_bind_pool(n, sym_name);
                 if (n->head.dispatcher == NULL && n->head.kind->default_dispatcher)
                     n->head.dispatcher = n->head.kind->default_dispatcher;
                 n->head.flags.is_specialized = true;
@@ -942,12 +968,12 @@ astro_cs_load(NODE *n, const char *file)
     }
 #if ASTRO_LOADER_SUPPORTED
     // Loader-only store: there is no dispatcher to bind — the shape is baked
-    // iff its descriptor is there.  Keep the interpreter dispatcher; the
+    // iff its name is in all.so.  Keep the interpreter dispatcher; the
     // embedder weaves the body (astro_cs_instantiate) when it is first
     // reached.  Binding the name and the pool here is what makes that possible.
     // No pool either: the weave fills the holes from the descriptor (astro_ld_values_get), so a body never
     // reached never walks it.
-    if (astro_cs_loader_only && astro_cs_dlsym_desc(sym_name)) {
+    if (astro_cs_loader_only && astro_cs_sd_baked(sym_name)) {
         n->head.dispatcher_name = alloc_dispatcher_name(n);
         if (n->head.dispatcher == NULL && n->head.kind->default_dispatcher)
             n->head.dispatcher = n->head.kind->default_dispatcher;
@@ -1260,22 +1286,14 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     fprintf(fp, "op:\n");
     fprintf(fp, "\tmkdir -p op\n");
     fprintf(fp, "\n");
-    // Descriptor-only objects: the same sources with the SD text preprocessed
-    // away, so all.so carries the shape descriptors and no code at all.  One
-    // object per group of sources (od/desc_XX.c, astro_cs_group_descs): one per
-    // source paid the headers each time, ~19% of the store's compile.
-    fprintf(fp, "CFLAGS_DESC ?= $(CFLAGS) -DASTRO_SD_DESC_ONLY\n");
-    fprintf(fp, "DOBJS = $(patsubst %%.c,%%.o,$(wildcard od/desc_*.c))\n");
-    fprintf(fp, "od/desc_%%.o: od/desc_%%.c\n");
-    fprintf(fp, "\t$(CC) $(CFLAGS_DESC) -c $< -o $@\n");
-    fprintf(fp, "od:\n");
-    fprintf(fp, "\tmkdir -p od\n");
+    // Names-only all.so: which shapes are baked, as absolute symbols SD_<h>_desc (value 1, no bytes) from a
+    // generated linker script; the code and the descriptors are in op/.  Linked after op/ so a name means its
+    // object is there.  The empty object is what makes ld emit the dynamic sections at all.
+    fprintf(fp, "define ASTRO_NL\n\n\nendef\n");
+    fprintf(fp, "NAMES = astro_cs_names_only = 1;$(ASTRO_NL)$(foreach o,$(POBJS),$(basename $(notdir $(o)))_desc = 1;$(ASTRO_NL))\n");
+    fprintf(fp, "all.names.o:\n");
+    fprintf(fp, "\t$(CC) -c -fPIC -x c /dev/null -o $@\n");
     fprintf(fp, "\n");
-#endif
-#if ASTRO_LOADER_SUPPORTED
-    fprintf(fp, "LINKOBJS = $(%s)\n\n", astro_cs_bake_loader_only() ? "DOBJS" : "OBJS");
-#else
-    fprintf(fp, "LINKOBJS = $(OBJS)\n\n");
 #endif
     // Link to a temp file then atomically rename it over all.so.  This gives
     // two things:
@@ -1285,11 +1303,23 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     //   2. No observer ever sees a half-linked / missing all.so — the path
     //      always resolves to a complete .so, old or new.
     // The object list goes through a response file: Redmine's 84k objects overflowed ARG_MAX (E2BIG).
-    fprintf(fp, "all.so: $(LINKOBJS)\n");
-    fprintf(fp, "\t$(file >all.link.rsp,$^)\n");
-    fprintf(fp, "\t$(CC) -shared $(LDFLAGS) -o all.tmp.so @all.link.rsp\n");
-    fprintf(fp, "\tmv all.tmp.so $@\n");
-    fprintf(fp, "\n");
+#if ASTRO_LOADER_SUPPORTED
+    if (astro_cs_bake_loader_only()) {
+        fprintf(fp, "all.so: $(POBJS) all.names.o\n");
+        fprintf(fp, "\t$(file >all.names.ld,$(NAMES))\n");
+        // -s: .symtab only repeats .dynsym (−46%); no code, so no separate code page (−4 KB)
+        fprintf(fp, "\t$(CC) -shared -nostdlib -s -Wl,-z,noseparate-code $(LDFLAGS) -o all.tmp.so all.names.o all.names.ld\n");
+        fprintf(fp, "\tmv all.tmp.so $@\n");
+        fprintf(fp, "\n");
+    } else
+#endif
+    {
+        fprintf(fp, "all.so: $(OBJS)\n");
+        fprintf(fp, "\t$(file >all.link.rsp,$^)\n");
+        fprintf(fp, "\t$(CC) -shared $(LDFLAGS) -o all.tmp.so @all.link.rsp\n");
+        fprintf(fp, "\tmv all.tmp.so $@\n");
+        fprintf(fp, "\n");
+    }
     fprintf(fp, "o/%%.o: c/%%.c | o $(PCH_O)\n");
     fprintf(fp, "\t$(CC) $(CFLAGS) $(PCH_INC) -c $< -o $@\n");
     fprintf(fp, "ifeq ($(PCH_OK),1)\n");
@@ -1307,7 +1337,7 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     fprintf(fp, "\tmkdir -p o\n");
     fprintf(fp, "\n");
     fprintf(fp, "clean:\n");
-    fprintf(fp, "\trm -rf o op all.so all.link.rsp\n");
+    fprintf(fp, "\trm -rf o op all.so all.link.rsp all.names.ld all.names.o\n");
 
     fclose(fp);
 
@@ -1334,82 +1364,6 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
 #endif
 }
 
-#if ASTRO_LOADER_SUPPORTED
-static int
-astro_cs_strcmp_p(const void *a, const void *b)
-{
-    return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
-
-// od/desc_XX.c = the store's sources whose hash starts with XX, each #included (its
-// descriptor only, under ASTRO_SD_DESC_ONLY).  A group's file is rewritten only when
-// its list changed, so make recompiles just the groups a bake added to.
-static void
-astro_cs_group_descs(void)
-{
-    char cdir[ASTRO_CS_PATH_MAX], odir[ASTRO_CS_PATH_MAX];
-    astro_cs_path(cdir, sizeof(cdir), astro_cs.store_dir, "c");
-    astro_cs_path(odir, sizeof(odir), astro_cs.store_dir, "od");
-    DIR *const d = opendir(cdir);
-    if (!d) return;
-    mkdir(odir, 0755);
-    size_t n = 0, cap = 1024;
-    char **names = malloc(cap * sizeof(*names));
-    if (!names) { closedir(d); return; }
-    for (struct dirent *e; (e = readdir(d)) != NULL; ) {
-        const char *const nm = e->d_name;
-        const size_t len = strlen(nm);
-        if (len < 4 || strcmp(nm + len - 2, ".c") != 0) continue;
-        if (strncmp(nm, "SD_", 3) != 0 && strncmp(nm, "PGSD_", 5) != 0) continue;
-        if (n == cap) {
-            char **const nn = realloc(names, (cap *= 2) * sizeof(*names));
-            if (!nn) break;
-            names = nn;
-        }
-        names[n++] = strdup(nm);
-    }
-    closedir(d);
-    qsort(names, n, sizeof(*names), astro_cs_strcmp_p);
-    for (unsigned g = 0; g < 256; g++) {
-        char key[3];
-        snprintf(key, sizeof(key), "%02x", g);
-        size_t blen = 0, bcap = 0;
-        char *buf = NULL;
-        for (size_t i = 0; i < n; i++) {
-            const char *const hex = strchr(names[i], '_') + 1;
-            if (hex[0] != key[0] || hex[1] != key[1]) continue;
-            const size_t need = strlen(names[i]) + 32;
-            if (blen + need > bcap) {
-                bcap = (blen + need) * 2;
-                char *const nb = realloc(buf, bcap);
-                if (!nb) break;
-                buf = nb;
-            }
-            blen += (size_t)snprintf(buf + blen, bcap - blen, "#include \"../c/%s\"\n", names[i]);
-        }
-        if (blen == 0) { free(buf); continue; }
-        char path[ASTRO_CS_PATH_MAX], fname[32];
-        snprintf(fname, sizeof(fname), "od/desc_%s.c", key);
-        astro_cs_path(path, sizeof(path), astro_cs.store_dir, fname);
-        bool same = false;
-        FILE *const rf = fopen(path, "r");
-        if (rf) {
-            char *const old = malloc(blen + 1);
-            same = old && fread(old, 1, blen + 1, rf) == blen && memcmp(old, buf, blen) == 0;
-            free(old);
-            fclose(rf);
-        }
-        if (!same) {
-            FILE *const wf = fopen(path, "w");
-            if (wf) { fwrite(buf, 1, blen, wf); fclose(wf); }
-        }
-        free(buf);
-    }
-    for (size_t i = 0; i < n; i++) free(names[i]);
-    free(names);
-}
-#endif
-
 void
 astro_cs_build(const char *extra_cflags)
 {
@@ -1429,9 +1383,7 @@ astro_cs_build(const char *extra_cflags)
 #if ASTRO_LOADER_SUPPORTED
     // ASTRO_CS_PATCH=1: also build the loader-path objects (op/).  A
     // loader-only store has no other code, so they are not optional there.
-    // One make for both, so the descriptors and the code compile side by side.
     const char *patch = getenv("ASTRO_CS_PATCH");
-    if (astro_cs_loader_only) astro_cs_group_descs();
     if (astro_cs_loader_only || (patch && patch[0] && strcmp(patch, "0") != 0))
         astro_cs_build_target(extra_cflags, "all.so patch");
     else

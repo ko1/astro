@@ -387,6 +387,10 @@ L1i miss は 1.84M → 14.0M (7.6×)。
   `op/` は必須。`ASTRO_CS_LOADER_ONLY=0` で従来の pool ビルドに戻る。ストアに `loader_only`
   marker を置くので、消費側は環境変数なしで同じ判断ができる (焼く意図と、手元のストアが何で
   あるかは別問題なので、コード上も別の値にしてある)。
+- (2026-12-03 改) `all.so` は名前だけ: `SD_<h>_desc` を値 1 の絶対記号として生成したリンカスクリプトから
+  リンクし (`od/` のコンパイルは無くなった)、`astro_cs_names_only` 記号で名前だけの .so だと示す。記述子は
+  `op/<SD>.o` の `.astro_desc` 節から取る。PGSD の束縛も pool を作らない。preload の `all.so` 3.3 MB → 324 KB。
+  記号は .so の DT_GNU_HASH を直接引く (起動時に表を作らない)。trials/2026-12-03-koruby-allso-gnuhash。
 - ロード: `SD_<h>` が無く `SD_<h>_desc` がある形は「焼いてあるが未ロード」。名前と pool だけ結び、
   dispatcher はインタプリタのまま返す。埋め込み側が初回ディスパッチで織り込む。
 
