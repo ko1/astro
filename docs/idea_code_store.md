@@ -296,7 +296,61 @@ inline cache のアドレス、子 NODE のアドレス — は SD の中でノ�
   (`ASTRO_LD_SCRATCH=1` で常にスクラッチを通し、両者の一致をテストする)。
 - **記述子の置き場**: pool SD は `all.so` (`SD_<h>_desc`)、patch SD は `op/<SD>.o` の `.astro_desc` 節。
 
-### 2.4.4 なぜノードを値の供給源にするのか
+### 2.4.4 記述子の仕様
+
+記述子 `SD_<h>_desc` は「ノードから穴の値を順に取り出すプログラム」のバイト列である。
+書き手は `runtime/astro_node.c` (`astro_hole_alloc` / `astro_hole_sub` / `astro_hole_flush_descs`)、
+読み手は `runtime/astro_code_store.c` の `astro_hole_walk` 1 本。
+
+**形式** (多バイトの数はリトルエンディアン):
+
+```
+header:  nholes : u32      穴の数 (= EMIT / ADDR / EMIT_AT の数)
+         depth  : u16      DOWN / DOWN_AT の最大の入れ子 (walker のノードスタックの大きさ)
+ops:     op : u8, 引数 …   (下表)、END で終わる
+```
+
+| op | 値 | 引数 | 動作 (`n` = 今いるノード、`k` = 次の穴番号) |
+|---|---|---|---|
+| `END` | 0 | — | 終わり |
+| `EMIT` | 1 | `off:u16, size:u8` | `P[k++] = *(uintN *)((char *)n + off)`。size は 1 / 2 / 4 / 8 (それ以外は 8 として読む)、ゼロ拡張 |
+| `ADDR` | 2 | `off:u16` | `P[k++] = (char *)n + off` — フィールドのアドレス (`&n->u.X.ic` など) |
+| `DOWN` | 3 | `off:u16` | `n` を積み、`n = *(NODE **)((char *)n + off)` — 子ノードへ降りる |
+| `DOWN_AT` | 4 | `off:u16, i:u16` | `n` を積み、`n = (*(NODE ***)((char *)n + off))[i]` — `@children` の i 番目へ |
+| `UP` | 5 | — | `n` を積んだものに戻す |
+| `EMIT_AT` | 6 | `off:u16, i:u16` | `P[k++] = (*(void ***)((char *)n + off))[i]` — `@children` の i 番目の値 |
+
+- **穴の番号は出てきた順**: `k` は 0 から、EMIT / ADDR / EMIT_AT のたびに 1 増える。SD 側の `HOLE_*(k)` はこの順で
+  番号を振るので、番号の真実は記述子のストリーム順の 1 箇所にある。
+- **オフセットはコンパイラが決める**: 生成 `.c` には数値でなく `ASTRO_OFF_B(path, 0/1)`・`ASTRO_SZ(path)`
+  (`offsetof` / `sizeof` の式、`runtime/astro_hole.h`) で書く。焼く先のコンパイラのレイアウトになるので cross ビルド
+  (wasm32 の 4 バイトポインタ) でも正しい。代わりに **`struct Node` 内のオフセットは 64 KiB 未満**、`@children` の
+  添字は 65,536 未満という制約がある。
+- **inline 子は埋め込む**: 親は inline 子 SD の記述子を `DOWN … UP` (または `DOWN_AT … UP`) で挟んでそのまま展開する
+  (生成中は `SPLICE` 参照で持ち、書き出すときに展開する。`SPLICE` = 0xff はファイルには現れない)。public SD の記述子は
+  部分木全体の平坦な 1 本で、他の記述子を参照しない。子の穴は親の通し番号の中に連続して入る (子 SD は `P + off` を受け取る)。
+- **検査**: 書き手は書いた穴の数とヘッダの `nholes` が違えば焼きを止める (abort)。walker はヘッダを超える穴・深さ・
+  未知の op で abort する (壊れたストア)。`P == NULL` で呼ぶと `nholes` だけを返す (表の大きさを決めるため)。
+- **置き場**: pool ストアは `all.so` のデータ記号 `SD_<h>_desc`。patch SD は `op/<SD>.o` の `.astro_desc` 節
+  (`ASTRO_SD_DESC_ATTR`)。ローダは読んだ `.o` から取り、インスタンスには写さない。
+
+**例** (koruby の preload ストアから、`@x[…]` の形 = 受け手が ivar で添字は穴の無い子、`SD_555bd2a9cb91ca38_desc`):
+
+```
+5,0,0,0, 1,0                      nholes = 5, depth = 1
+EMIT    u.node_aref.recv          P[0] = 受け手の子 NODE*
+DOWN    u.node_aref.recv          受け手 (node_ivar_get) へ降りる
+  EMIT  u.node_ivar_get.name      P[1] = ivar の名前 (ID)
+  ADDR  u.node_ivar_get.ic        P[2] = &ivar の inline cache
+UP
+EMIT    u.node_aref.idx           P[3] = 添字の子 NODE*
+DOWN    u.node_aref.idx           添字 (穴の無い子) へ降りて
+UP                                すぐ戻る
+ADDR    u.node_aref.ic            P[4] = &[] の inline cache
+END
+```
+
+### 2.4.5 なぜノードを値の供給源にするのか
 
 記述子はノードを読むプログラムで、そのノードがいつできたかを問わない。実行中に `def` / `eval` / `Class.new` /
 `define_method` が作ったノードでも、形が既知ならその場で値の供給源になる。別のメタデータもシリアライズも
