@@ -13,6 +13,13 @@
 
 ## 言語・評価器（構文、eval / binding、cref・定数・クラス変数、可視性、refinement、Proc / ブロック）
 
+- [P2][S] **eval(String) の中の `@@` が特殊定数・`class << c` の中で外のクラスを引かない（11/04 からの退行）**: `true` / `false` / `nil` への
+  `instance_eval("@@cvar")` が koruby は NameError「uninitialized class variable @@cvar in TrueClass」/ RuntimeError「class variable access from toplevel」
+  （CRuby は呼び出し側のクラスの 13。Object・[]・7・:sym は一致）。メソッドの中の `eval "c = Class.new; class << c; @@b = 2; end"` も koruby は
+  「class variable access from toplevel」（CRuby は外のクラス T に入る。eval を通さずに書けば一致）。CRuby の test_eval の test_instance_eval_string_basic・
+  test_instance_eval_cvar、test_parse の test_assign_in_conditional（3 つとも 2022 年以前のテストで、11/04 の回は通っていた）。37eb5ab59 と 171e0e772 の両方で再現。
+  11/20〜22 の instance_eval(String) の @@ の変更（efebf55f9・5ba7631b3・83dfbf2f0・598d79fb6）のどれかと見るが未確認。
+  再現 trials/2026-12-02-koruby-status-v80/tmp/triage/cvar_ie.rb・cvar_sclass.rb（2026-12-03、status v80）。
 - [P1][S][推定] **クラス本体で書いた define_method の本体の NameError で SEGV することがある**: (2026-11-12) **クラス本体で書いた define_method の本体で未定義の名前を呼ぶと、NameError の文を作るところで SEGV することがある**:
   trials/2026-11-07-koruby-pgo の src/f30_fx.rb の初版（`class DA; x = 10; define_method(:d0) { x } ... end` の後で `class DA; define_method(:d1) { |a| a - x }; end`
   を開き直し、`o.d1(100)` を呼ぶ。CRuby は NameError）。korb_call_impl → korb_frame_local_names → korb_scope_outer → korb_scope_at_handle が 0xa8 を読む。
@@ -94,6 +101,11 @@
   （builtin_method_no_local_rebinding）、精製されたモジュールのメソッドからの super の禁止（Bug #22071）。（test/ruby 10/17〜）
 - [P2][L] **zsuper（`public :a` の可視性の写し）の再解決**: zsuper（`public :a` で作る可視性の写し）の再解決（test_refinement 9 件・test_method の zsuper_method_removed 系）: 親での再定義は
   korb_vis_clone_refresh で写すが、remove_method・include・prepend で親側が変わったのは追わない。（test/ruby 10/17〜）
+  - 2026-12-03 追記（status v80）: test_method の test_zsuper_method_removed が 11/04 の回は通り、今は Error（テストは 2022 年から変わっていない）。
+    `class A; private def foo = 1; end; class B < A; public :foo; end; A.remove_method(:foo)` の後の `B.remove_method(:foo)` が koruby は
+    NameError「method 'foo' not defined in B」（CRuby は消せる。instance_methods(false) の [:foo] と instance_method の NameError は一致）。
+    消せずに残った foo のため、後に走る test_method_list も Error になる（instance_method(:foo) の NameError）。37eb5ab59・171e0e772 とも。
+    再現 trials/2026-12-02-koruby-status-v80/tmp/triage/zsuper_remove.rb。
   - refine の中の `public :m` が ZSUPER エントリにならない: refine の中の `public :m`（継承した private メソッドの可視性だけを変える）は CRuby では ZSUPER エントリで、呼ぶたびに
     元のクラス側を引き直す。koruby は定義をその時点で写すだけなので、後から親で再定義・prepend・remove した変化に追従しない
     （test_refinement の *_zsuper_refinement_method_* 13 件）。可視性コピー（vis_clone）の refresh も refinement には届かない。（test/ruby 10/17〜）
@@ -162,6 +174,23 @@
 
 ## 組み込みクラス・標準ライブラリ（String / Encoding / Regexp / Hash / Array / Enumerator / Time / IO の変換ほか）
 
+- [P1][S] **`Struct#values_at` に終端の巨大な Range を渡すとメモリを食い尽くす**: `Struct.new(:a, :b).new(1, 2).values_at(0..2**63-1)` が
+  CRuby は IndexError「index 9223372036854775806 too big」、koruby は korb_m_struct_values_at（korb_runtime.c）の `for (i = b; i <= last; i++)` が
+  範囲の要素を 1 つずつ push し続け、4G の上限で殺される（gdb: korb_ary_push_val → korb_ary_ensure → korb_ary_set_capa、1 秒で RSS 1.6 GB）。
+  Array#values_at は 11/24 に直した（done.md「終端が 2**63-1 の範囲」）が Struct は別の道で残っていた。CRuby の test_struct の
+  test_values_at_range_with_len_max_end（11/27 の 14f57d20f9 で追加）でファイルごと殺される（12/02 の回 rc=143。37eb5ab59・171e0e772 とも）。
+  このテストを除くと test_struct は 106 件 0F 0E（171e0e772）。再現 trials/2026-12-02-koruby-status-v80/tmp/triage/struct_values_at_max.rb（2026-12-03、status v80）。
+- [P2][M] **Regexp の `timeout:` が照合を打ち切らない**: `Regexp.new('B{10}|(a|aa)+\\1Z', timeout: 0.01)` で `("x"*15 + "B"*10 + "a"*5000).match?(re, 25)` が
+  CRuby は 0.01 秒で Regexp::TimeoutError、koruby は 15 秒の上限まで返らない（指数時間のまま）。CRuby の test_string の test_scan_timeout（11/09 の 28da40d217 で追加）で
+  test_string がファイルごと 300 秒で打ち切られる（lookbehind の `\K` の SEGV を除いても止まる。171e0e772）。test_regexp の「Regexp.timeout 系（打ち切り）」と同じ根と見る（未確認）。
+  再現 trials/2026-12-02-koruby-status-v80/tmp/triage/scan_timeout.rb（2026-12-03、status v80）。
+- [P2][S] **US-ASCII の文字列の `tr` で置き換えが起きないのに結果が UTF-8 になる（11/04 からの退行）**: `"abc".force_encoding("US-ASCII").tr("z", "ā").encoding` が
+  CRuby は US-ASCII、koruby は UTF-8。CRuby の test_string の test_tr（[ruby-core:22326]、2022 年からのテスト、11/04 の回は通っていた）。37eb5ab59・171e0e772 とも。
+  原因の commit は未確認（11/30 の fix-13 の tr! の変更などが候補）。再現 trials/2026-12-02-koruby-status-v80/tmp/triage/gvar_alias_warn.rb の末尾の行（2026-12-03、status v80）。
+- [P2][S] **koruby の lib/ruby/cgi.rb・cgi/util.rb が Gem::BUNDLED_GEMS を参照し、`$VERBOSE` のとき `require "cgi"` が NameError**: 11/23 の 52088a4b4（lib/ruby の写しを CRuby の今の版に）で
+  入った `warn <<-WARNING, uplevel: Gem::BUNDLED_GEMS.uplevel if $VERBOSE` が、Gem::BUNDLED_GEMS の無い koruby で「uninitialized constant Gem::BUNDLED_GEMS」になる
+  （CRuby は警告を出して読み込む）。gem の回帰検査の hanami-utils / utils の spec/unit/hanami/utils/query_string_spec.rb（11/04 は一致、今は 0 examples, 1 error）。
+  再現 trials/2026-12-02-koruby-status-v80/tmp/triage/cgi_verbose.rb（2026-12-03、status v80）。
 - [P2][M] **test_time の test_new_with_zone_to_str**: `to_str` を持つ zone オブジェクトを `Time.new(…, zone)` / `in:` に渡すと CRuby は "UTC" / "Z" / "-00:00" を UTC として扱い、koruby は zone が nil（TypeError も出る）。手元の CRuby master（4282b7110c）は `Time.new(2000,1,1,0,0,0,zone)` で自身が SEGV するので、照合先が使えず見送り。test_strftime_rational は Time が nsec 精度で、`%29N` が Rational の秒の桁を持たない（Time の保持形式の変更になるので見送り）。
 - [P2][L] **test_pack の test_pack_with_buffer**（`pack('p')` のアドレスの同一性）、test_object の shape 関連 2 件（`ObjectSpace.dump` の embedded / shape variation の警告）、test_proc の refined_* 5 件（Proc の refinement のメモ化）、test_method の prepend 絡み 2 件（MRO）、test_exception の `eval` に 14 万引数（SystemStackError）、test_enumerator の test_fiber_yield_in_external_iteration（外部列挙中の Fiber.yield）、test_eval の instance_eval の cvar 2 件（cref）、test_class の `-test-/class`（C 拡張）: 見送り（設計または対象外。test/ruby の回、2026-11-27）。
 - [P2][M] Hash の `find` / `detect` に arity 3 の lambda を渡すと、CRuby は呼べて（`{a: 1}.find(&->(a, b, c) { :x })` は `[:a, 1]`）koruby は ArgumentError (given 2, expected 3)。Array の find や Hash の find_all / each_entry 等は両者とも ArgumentError (given 1)。Enumerable#find の yield の仕方（CRuby の enum_yield）を未調査。2026-11-27 発見。 11/27 追記: 同じ系統で Hash の `take_while` / `drop_while` は lambda の arity 2 で CRuby が ArgumentError (given 1, expected 2)、koruby は通る（arity 3 は両方 ArgumentError だが given が 1 と 2 で違う）。arity 1 の find / take_while は一致。CRuby が find の arity 3 を通す機構は未解明（enum_yield の rb_yield_force_blockarg の可能性、未確認）。
@@ -319,6 +348,21 @@
 
 ## 例外・backtrace・警告
 
+- [P2][S] **`module Warning; def warn(str) ... end; end` の後も `Warning.method(:warn).arity` が -1 のまま（Kernel#warn が category: を渡して ArgumentError）**:
+  再定義してから初めて arity を尋ねると koruby は -1（CRuby は 1）。Kernel#warn は arity が 1 でないので `Warning.warn(msg, category: nil)` を呼び、
+  利用者の `warn(str)` が「wrong number of arguments (given 2, expected 1)」で落ちる。prelude/cfunc_sigs.rb の `Warning, "#warn -1 ..."`（11/23 の 1ddd227e0 で入った）が、
+  利用者が書き換えた後の定義にも当たっていると推定（未確認。再定義の前に一度 arity を尋ねると、再定義の後は 1 になる）。
+  CRuby の test/rubygems の test_require.rb の test_no_crash_when_overriding_warn_with_warning_module（11/04 の回は通っていた）。37eb5ab59・171e0e772 とも。
+  再現 trials/2026-12-02-koruby-status-v80/tmp/triage/warning_warn_override.rb・warning_warn_arity.rb・cfunc_sig_redef2.rb（2026-12-03、status v80）。
+- [P3][S] **koruby の lib/ruby/koruby/backtrace_node.rb:82 が `-w` で「assigned but unused variable - parent」を出す**: node_of_range の `n, parent = stack.pop` の parent が使われていない。
+  `$VERBOSE` のときにこのファイルが読まれる（エラーの表示など）と、利用者の stderr に koruby 自身の警告が混ざる。CRuby の test_proc_syntax_tree の
+  test_eval_with_keep_script_lines（stderr が空であることを見る、11/04 の回は通っていた）が落ちる。37eb5ab59・171e0e772 とも（2026-12-03、status v80）。
+- [P3][S] **`Thread.to_enum(:each_caller_location).to_a` に `Enumerable#to_a` のフレームが無い（11/04 からの退行）**: メソッド b の中で呼ぶと CRuby は
+  `["Enumerable#to_a", "Object#b", ...]`、koruby は `["Object#b", ...]`。CRuby の test_backtrace の test_each_backtrace_location の最後の assert（`to_a[2..3]` と
+  caller_locations(1, 2) の比較）で 1 つずれる。テストは 2022 年から変わらず、11/04 の回は通っていた。再現 trials/2026-12-02-koruby-status-v80/tmp/triage/each_caller_enum.rb（2026-12-03、status v80）。
+- [P3][S] **finalizer の中で受けた Interrupt を「Exception in finalizer」の警告にして続ける（11/04 からの退行）**: CRuby の test_gc の test_interrupt_in_finalizer
+  （INT を 0.1 秒ごとに送りながら define_finalizer を繰り返す）で、CRuby は stderr の 1 行目が Interrupt、koruby は「warning: Exception in finalizer ... Interrupt」を 3 回出してから
+  main が Interrupt で終わる。テストは 2014 年から、11/04 の回は通っていた。171e0e772 で 1 回再現。原因の commit は未確認（2026-12-03、status v80）。
 - [P2][M][推定] **C 拡張の代わりの lib/ruby/*.rb の私的なフレームが backtrace に並ぶ**: C 拡張の代わりに Ruby で書いた lib/ruby/*.rb（zlib・date ほか）の中から出た例外の backtrace に、その .rb の私的なフレーム
   （`zlib.rb:169:in 'Zlib::ZStream#__run'`…）が並ぶ。CRuby は C のメソッド 1 段（呼び手の file:line に 'Zlib::Inflate.inflate'）。（w19 / w20 10/27）
 - [P2][L] **koruby の標準ライブラリの backtrace のパスが `/lib/ruby/<ver>/` の形にならない**: koruby の標準ライブラリ（lib/erb.rb など）は $LOAD_PATH に木の lib/ そのままで載るので、backtrace のパスが `/lib/ruby/<ver>/` の
@@ -504,6 +548,14 @@
 
 ## スレッド・Fiber・シグナル・IO・プロセス
 
+- [P2][S] **終わった Fiber が lock した Mutex を、新しい Fiber が `owned?` と見る（ABA、11/04 からの退行）**: 1000 個の Fiber でそれぞれ Mutex を lock して終わらせ、
+  GC.start の後に新しい Fiber 1000 個で `mutexes.any?(&:owned?)` を数えると CRuby は 0、koruby は 990〜994。持ち主の印が、使い回された Fiber（または Fiber の置き場）と
+  一致してしまうと見る。11/20 の efebf55f9「Fiber のスタックをスレッドと同じ置き場で使い回す」が候補（未確認）。新しい Fiber が他人の Mutex を unlock できてしまう恐れがある。
+  CRuby の test_thread の test_mutexes_locked_in_fiber_dont_have_aba_issue_with_new_fibers（2025-08 のテスト、11/04 の回は通っていた）。37eb5ab59・171e0e772 とも。
+  再現 trials/2026-12-02-koruby-status-v80/tmp/triage/mutex_fiber_aba.rb（2026-12-03、status v80）。
+- [P2][S] **`Process.clock_getres(clk, :hertz)` が ArgumentError「unexpected unit: hertz」（11/29 からの退行）**: 416e6f1cb（11/29）で未知の単位を ArgumentError にしたとき、
+  CRuby にある :hertz（1 秒あたりの刻みの数、Float）を入れ忘れた（前は `else ns` で整数を返していたのでテストは通っていた）。CRuby の test_process の
+  test_clock_getres_TIMES_BASED_CLOCK_MONOTONIC・TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID・CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID（3 E）。prelude/system.rb の clock_getres（2026-12-03、status v80）。
 - [P2][S] **Fiber scheduler の hook が足りず、t/hand/fiber_scheduler_io_1123f.rb が素で hang する**（gate 前半で 120 s の TIMEOUT、KNOWN_TIMEOUT 行き）: 2026-11-27 に dev の koruby で単体を調べた。最初の「pipe」の節から CRuby と違い、`IO#wait_readable(0.01)` が scheduler の `io_wait`（timeout 付き）を呼ばない。次の `IO.select`（Fiber.schedule の中）は scheduler の `io_select` hook を呼ばず止まる（CRuby は `[:io_select, [1, nil, nil, 0.01]]` を記録して返る）。以降の節（io_close・fiber_interrupt・process_wait・address_resolve・timeout_after）は手前で止まるため未確認。Fiber scheduler は「無い時の fast path を遅くしない」対象で、hook の作り込みは優先しない（user 11/24）。
 - [P2][M][推定] **CET のシャドウスタックが有効なら Fiber も ucontext**: CET のシャドウスタックが有効な環境では Fiber も ucontext に戻る（arch_prctl ARCH_SHSTK_STATUS を見る）。（11/20）
 - [P2][M][推定] **RUBY_THREAD_VM_STACK_SIZE を読まない**: test_thread test_vm_machine_stack_size: RUBY_THREAD_VM_STACK_SIZE を読まないので、0 / 既定 / 10 MB で再帰の深さが同じ
@@ -599,6 +651,11 @@
 
 ## GC・メモリ
 
+- [P3][S][推定] **rspec-core の「memory leaks」の例で、例の ivar（before_all / after_all の値）が GC の後も残る（gem の回帰検査、11/04 は一致）**:
+  rspec-core の spec/rspec/core/example_spec.rb:472（`GC.start(full_mark: true, immediate_sweep: true)` を 20 回してから ObjectSpace で数える）が
+  koruby は `["after_all", "before_all"]` が残り、CRuby は `[]`。37eb5ab59・171e0e772 とも毎回。似た形の小さい再現（トップレベルから呼んだメソッドの中で作った proc が
+  捕まえた object の ivar の Struct が、GC 20 回の後も ObjectSpace.each_object に 1 個残る。CRuby は 0）は trials/2026-12-02-koruby-status-v80/tmp/triage/gc_start_retain.rb。
+  rspec の例と同じ原因か、11/04 から何が変わったかは未確認（2026-12-03、status v80）。
 - [P1][M][推定] **Module の漏れの探し方（メモ）**: 探し方: trials/2026-11-19-koruby-node-arena/src/leak/class_features*.rb（形ごとに 300 回作って捨て、GC 後の Module の数の増分を見る）。（11/20）
 - [P1][M][推定] **特異クラスが増え続け、ObjectSpace.each_object(Module) が遅くなる**: gem の回帰検査で simplecov の spec 5 本が 200 秒の時間切れ（10/28 は 1 本 40〜90 秒）。spec/simple_cov/configuration_spec.rb 単独で
   ik2n（92916e48）27 秒、ik2p（317431a1）194 秒、master 1db0bc4b 196 秒。間の 4 commit はクラスの特異クラスを klass 語に置く 2 つと
@@ -741,9 +798,16 @@
 - [P2][M] **CRuby master の新機能 4 つが rubyspec で落ちる（spec は ~/ruby/src/master の 12/02 の更新）**: `Dir.mkdir` の親ディレクトリの作成（ea058c7b3f、mkdir_spec E 3）、
   `Dir.rmdir` の親の削除のオプション（8ad4d1ac5b、rmdir_spec E 10）、再帰の `File.unlink`（ebc7d13b80、unlink_spec E 3）、Array の offset（[Feature #17056]、1453aa9b99、rindex_spec F 3）。
   baseline.tsv（11/24）は 0。11/30 の gate269 の koruby（c64227956）でも同じ数なので koruby の退行ではない。実装するか baseline に載せる（2026-12-02、status v80、trials/2026-12-02-koruby-status-v80/logs/local-c1202/sweep.tsv）。
+  2026-12-03 追記: CRuby の test/ruby でも同じ 4 つが落ちる。test_dir 6F 16E（test_mkdir_parents*・test_mkdir_perm*・test_rmdir_parents*・test_rmdir_ignore_non_empty*。
+  `Dir.mkdir(path, parents: true)` が TypeError「no implicit conversion of Hash into Integer」、rmdir は ArgumentError）、新しいファイル test_file_unlink.rb 15E
+  （`File.unlink(path, recursive: true)` が TypeError「no implicit conversion of Hash into String」）、test_array の test_rindex 2F（offset、TestArray と TestArraySubclass）。
+  test_dir と test_file_unlink のテストは ea058c7b3f・8ad4d1ac5b・dc543d5d69 ほか（author は 9 月、master への commit は 12/02）で入り、11/04 の回の CRuby（e4e11a7147）には無い。
 - [P1][S] **lookbehind の中の `\K` で gsub が SEGV**: `"aaaa".gsub(/(?<=\Ka)a/, "x")`（CRuby "axxx"）と `"abc".gsub(/(?<=a\Kb)/, "X")`（CRuby "abXc"）が
   `[BUG] Segmentation fault`。`=~` だけなら 1 で CRuby と同じ。CRuby の test_string.rb の test_gsub_keep_in_lookbehind（11/25 の f5467b99d9 で追加）で
   test/ruby の test_string.rb ごと落ちる（37eb5ab59 と 11/30 の c64227956 の両方、2026-12-03 status v80）。
+  2026-12-03 追記: これを除いても test_string は test_scan_timeout で止まる（上の「Regexp の `timeout:` が照合を打ち切らない」）。両方を除くと 171e0e772 で
+  543 件 17F 8E（11/04 は 509 件 15F）。増えた分: test_tr（US-ASCII の tr、退行・上の項）、test_rs / test_fs（alias した `$/` / `$;` の警告、退行・galias の項の追記）、
+  新しい upstream のテスト（下の「12/02 の CRuby の test/ruby で増えたテスト」）、String#bit_get の範囲の形（bit_get の項）。
 - [P2][S] **STRESS 64 で cov_hcmp244_1130.rb の 3382 行（mut2）が CRuby と違う**: `k = [1]; h = {k => 1}; k << 2` の後の `h[k]`・`h[[1, 2]]`・`h.key?(k)` が
   CRuby は 1・1・true、koruby は STRESS 64+PURGE のときだけ nil・nil・false（素では一致）。8ac262ce4（変更前）の binary でも 2 回とも同じ（変更後は 4 回とも同じ）なので、Hash の #eql? の件の修正とは別。
   KNOWN_FAIL.koruby.stress に無いので STRESS の check で NEW 1 行として出る（2026-12-03）。
@@ -751,6 +815,38 @@
   t/cov は gate が流さない別のコーパスで、t/cov/cruby の多くは test-unit の経過時間の行）。gate269 の koruby（c64227956）でも NEW の一覧が行まで同じなので、koruby の退行ではない。
   NEW の t/hand の行の多くは、koruby の出力が 11/25 の CRuby と同じ（基準の CRuby が動いた。trials/2026-12-02-koruby-status-v80/src/oldref_cmp.rb）。gate の CRuby を上げるときに基準線を取り直す。
   あわせて TIMEOUT 4 本（cov_re62_1129・fiber_scheduler_io_1123f・objspace_misc_1123o・uniprop_forms_1125p2、並列 2 の手元）も両方の koruby で同じ（2026-12-02）。
+- [P2][S] **gem の回帰検査（run_rspec_batch.sh）の koruby 側の環境が 12/02 の CRuby に追いついていない**: 食い違うファイルが 11/04 の 12 → 28。新しく食い違った 26 本の多くは環境:
+  (1) 12/02 の CRuby の bundled gem（bigdecimal 4.1.3・debug 1.11.1・fiddle 1.1.8・nkf 0.3.0・prism 2.1.0・racc 1.8.1・rbs 4.2.0・syslog 0.4.0）に koruby 用の
+  「拡張はビルド済み」の印（mark_ext_built.sh、上の C 拡張の項）が無く、koruby だけ「Ignoring ... because its extensions are not built」を stderr に出す
+  （rspec-core の core_spec の stderr 比較・pry の cli_spec 4 本・dry-monads の `Warning.process { raise _1 }` で確認）。rdoc 8.1.0 が rbs (>= 4.0.0) を要るので
+  koruby は `require "irb"` が Gem::MissingSpecError（pry の completion_spec で確認。yard の rdoc 系 3 本も同じと見るが未確認）。
+  (2) KORUBY_RUBYLIB の先頭の stdlib_fb/coverage.rb（no-op のスタブ、`line_stub` は []）が koruby 自前の lib/ruby/coverage.rb を隠す。simplecov の 12 本
+  （simulate_coverage_spec は stdlib_fb から coverage.rb を抜いた写しで 26 例 0F に戻るのを確認。残り 11 本は未確認）。11/04 にこのスタブで一致していた理由は未確認。
+  (3) rspec-core の configuration・failed_example_notification・html_formatter・syntax_highlighter の 4 本は verify_no_warnings! の RuntimeError（stderr に何かが出た）。
+  (1) の Ignoring か、backtrace_node.rb の警告（例外・backtrace の項）かは未確認。
+  koruby 自身の差は別の項にした: hanami-utils / utils の cgi（Gem::BUNDLED_GEMS）、rspec-core の example_spec（GC の後に残る ivar）。
+  mark_ext_built.sh を 12/02 の CRuby の gem に掛け直し、スタブを外すか koruby の coverage を通すようにしてから測り直す（2026-12-03、status v80、
+  ~/ruby/src/trials/2026-10-15-koruby-rubyspec/gems_c1202.tsv）。
+- [P2][M] **12/02 の CRuby の test/ruby で増えたテストの失敗（upstream の新しいテスト。11/04 の回の CRuby e4e11a7147 には無いので退行ではない）**:
+  37eb5ab59 の回（tr-c1202）で新しく落ちたもののうち、テストが 10/19 より後に入ったもの。名前の後ろの括弧はテストを入れた upstream の commit の日付。
+  - test_argf test_closed_without_opened_file（12/02）: ファイルを開く前の `ARGF.closed?` が koruby は NoMethodError「closed? for nil」。
+  - test_data test_new_with_all_positional_arguments_without_data_initialize（10/20）: Data#initialize を remove_method した後の `klass.new(1, 2)` が ArgumentError にならない。
+  - test_enumerator test_fiber_yield_in_external_iteration（11/25）: 外部反復の中の Fiber.yield。7 のはずが 1。
+  - test_gc test_gc_stress_converts_objects_to_true（11/30、`GC.stress = Object.new` の後の GC.stress が true でなく Object）、test_stat_process_is_unsupported_by_non_default_gc（GC.stat の引数 2 個を受けない）。
+  - test_m17n test_byterindex_match_inside_char（11/25、文字の途中を指す byterindex が 2 でなく 4）、test_scrub_replace_argument_converted_under_gc_stress（11/27、scrub の置き換えに to_str を持つ Object を渡すと TypeError）。
+  - test_method test_bind_superclass_method_on_subclass_instance_with_same_prepend（11/03、`[:m, :c]` のはずが `[:m, :sc, :m, :c]`）、test_super_method_after_bind_module_method_to_another_class（11/21、super_method が nil）。
+  - test_objectspace test_finalizers_after_exception_in_finalizer（11/26、1 つの finalizer が raise した後の finalizer）。
+  - test_optimization test_opt_new_string_initialize / test_opt_new_hash_initialize（10/28、上の「組み込みクラスの initialize の上書きを new が呼ばない」の項）、
+    test_performance_warning_after_ractor_created_refinement / _prepend（11/04、Integer#+ の再定義の警告が Ractor の後に出ない）、test_fixnum_eq（10/17、Integer#== を再定義した
+    assert_separately の子で、core_assertions の `marshal_dump.call($!)` が「instance of IO needed」。koruby の Marshal.dump が中で Integer#== を使っていると推定、未確認）。
+  - test_parse test_false_interpolation（11/18）、test_magic_comment_value_with_nul（12/01、`# encoding: binary` の後の NUL 入りの値）。
+  - test_super test_super_in_keyword_default_forwarding（11/27）: キーワードの既定値の中の zsuper（`def m(a: 1, b: super)`）が親へ `{a: 1, b: nil}` でなく `{}` を渡す。
+  - test_string test_tr_modify_receiver / test_tr_hash_broken_pairs / test_tr_hash_modify_receiver（11/24、tr / tr! の Hash の壊れたキー・反復中の変更）、
+    test_grapheme_clusters_modified_in_match（11/25、別スレッドが照合の最中を backtrace で見つけるまで回るテストで、green thread の koruby は 10 秒の上限で打ち切られる）。
+  - test_ractor の新しいテスト 18 本（Ractor#alive?・port の close / reinitialize・select・IsolationError・require の fast path・move の多バイト終端・MatchData の make_shareable ほか）と、
+    書き換わった test_stillborn_ractor_gc（`Ractor.new(Thread.current) { }` が Ractor::Error にならない）。
+  - test_thread の thread_name 2 本は上の「Thread#name= が native thread の名前に出ない」の項。test_time の test_new_with_zone_to_str は組み込みの項に既出。
+  （2026-12-03、status v80。各テストの入った commit は ~/ruby/src/master の `git log -S "def <名前>"` で確かめた。中身の切り分けはしていない）
 
 > Redmine（Rails 8.1.4）を koruby で動かしたときの状況（10/29）: trials/2026-10-29-koruby-redmine。puma + sqlite3 の production で 31 ページ（匿名・admin、PDF、フォームからのチケット作成）が
 > CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、残りは RUBY_PATCHLEVEL の項目）。そのための回避と見つけた差は、各分類の出どころ「Redmine 10/29」の項目。
@@ -1934,6 +2030,9 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_fn161_1130.rb:p25・nn2・cx 7 8・sc 8 *: `File.stat` の Errno の message「@ rb_file_s_stat」、Complex の符号付きゼロの足し算（`Complex(1, 0) + Complex(0.0, -0.0)` の虚部が CRuby -0.0・koruby +0.0、80 本目既出）、Numeric のサブクラスの coerce が `[o, 1]` を返すときの Complex との積・商。
 - [P2][S] cov_resub162_1130.rb:`\k<>`・i31・i38: `"a".sub(/(a)/, '\k<>')` が CRuby IndexError「undefined group name reference: 」・koruby RuntimeError「invalid group name reference format」、gsub のブロックの中で受け手を upcase! すると CRuby は書き換わった文字列を返す・koruby は元のまま、`"abc".sub(nil, "x")` の message（CRuby「wrong argument type nil (expected Regexp)」・koruby「NilClass」、P3）。名前つきグループがあるときの `\1`〜`\9`（CRuby は空）は fix-8 が 11/30 に直した件（153 本目の sub16、gate218）と同じで、master の木ではまだ 100 件ほど出る（gate が通れば KNOWN_FAIL から消える）。
 - [P2][M] cov_galias164_1130.rb:wr・trace・op_asgn・masgn・rescue_var・for_var（約 150 行）: **alias を通した書き込みは元の変数の setter を通らない**。`alias $va $VERBOSE; $va = 1` が `$VERBOSE` を true に直さない（1 のまま）、`alias $za $0; $za = 1` が TypeError にならない、`alias $ra $*; $ra = 1` が NameError にならない（`$* = 1` 自体も読み取り専用なのに通る）、`alias $ea $@; $ea = [...]` が「$! not set」の ArgumentError にならない、`$-i` / `$-F` / `$-w` の型検査・正規化が無い、`trace_var(:$alias)` が呼ばれない（repro_alias_setter_hook_1130.rb、repro_trace_var_alias_1130.rb。alias を作った後で元の変数に trace_var しても呼ばれない: trace_t）。`$DEBUG = 1` は CRuby が 1 のまま・koruby が true（repro_verbose_debug_assign_1130.rb）。
+  - 2026-12-03 追記（status v80）: `alias $分行 $/` の後の `$分行 = ""` が koruby は deprecated の警告「non-nil '$分行' is deprecated」を出さない（`$/ = ""` は出す。
+    `$分行 = 1` の TypeError「value of $分行 must be String」は CRuby と同じ）。CRuby の test_string の test_rs・test_fs（同じ形の `$;`）が落ちる。
+    どちらも 2025-12 からのテストで 11/04 の回は通っていた（退行）。37eb5ab59・171e0e772 とも。再現 trials/2026-12-02-koruby-status-v80/tmp/triage/gvar_alias_warn.rb。
 - [P2][M] cov_galias164_1130.rb:frame2・read0・$_・$~ の alias（約 40 行）: frame-local の特殊変数（`$~` `$&` `$1` `` $` `` `$'` `$+` `$_`）の alias を別の frame（メソッドの中）から読むと、koruby は呼び出し元の値を返す（CRuby は nil。`alias $al_m $~; "abc" =~ /b/; def m = $al_m; m`、repro_alias_framelocal_1130.rb）。`alias $x $_` の chain / twice で `$_` の値が globals 扱いになる。
 - [P3][S] cov_galias164_1130.rb:defd・s24・s28・s33〜s43・s79・s80: `defined?($alias)` が、元が `$?` / `$-w` / `$-v` / `$-d` / `$>` / 一致の無い `$&` 等のとき koruby は nil（CRuby は alias 自身を "global-variable"）、`defined?($alias_of_&)` が一致後でも nil（s79・s80）。`$FILENAME` が koruby nil（CRuby "-"）。`alias $a $*; $a.equal?(ARGV)` が false。`$@ = ["x"]` の後の `$!.backtrace` が書き換わらない（s24）。rescue => $stdout の TypeError の message が実際の class 名でなく「Exception given」。
 - [P1][S] cov_rcmp166_1130.rb:cmp 24 22・cmp 25 21・key 5 25・c17・c20・c40・c29（出力 4782 行、repro_num_cmp_boundary_1130.rb） 【2026-11-30 fix-9 で一部直した（Complex <=> Rational と korb_cmp_values の Rational（Bignum の分子・分母）を exact に、Complex と Integer の eql?（Hash のキー）を偽に、`-Rational(-(2**62))`、Array#index の同一の NaN。gate225・226（cov_fn177 の 2 行だけ NEW、テストの環境依存）を lead が確かめて merge 済み）。残りの行は未確認】: `Complex(1, 0) <=> Rational(2**64 + 1, 2**64)`・`Complex(2**62, 0) <=> Rational(2**62 + 1)` が CRuby -1・koruby 0（140 本目の `2**62 <=> Rational(2**62 + 1)` と同じ族。Rational を Float に落として比べている推定）、そのため `(2**62).clamp(Rational(2**62 + 1), 2**63)` と `[…, 2**62, Rational(2**62 + 1)].max` が違う値。`{ 2**62 => 1 }[Complex(2**62, 0)]` が koruby 1・CRuby nil（Complex の hash / eql? が Integer と同一視）。`-Rational(-(2**62), 1)` の符号が逆（-(2**62) の境界、repro_neg2pow62_1130.rb の族）。`[Float::NAN].index(Float::NAN)` が koruby nil・CRuby 0（同一オブジェクトは index で一致する）。
