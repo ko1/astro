@@ -525,9 +525,13 @@ astro_hole_flush_descs(FILE *const fp)
 {
     if (astro_hole_pending_n == 0) return;
     fprintf(fp, "#ifndef ASTRO_SD_NO_DESC\n#include <stdint.h>\n");
+    // op/<SD>.o: a section of its own, which the loader reads and does not copy into an instance
+    fprintf(fp, "#ifndef ASTRO_SD_DESC_ATTR\n#ifdef ASTRO_SD_PATCH\n"
+                "#define ASTRO_SD_DESC_ATTR __attribute__((section(\".astro_desc\")))\n"
+                "#else\n#define ASTRO_SD_DESC_ATTR\n#endif\n#endif\n");
     for (uint32_t j = 0; j < astro_hole_pending_n; j++) {
         const uint32_t nh = astro_hole_pending[j].nholes, dp = astro_hole_pending[j].depth;
-        fprintf(fp, "const uint8_t %s_desc[] = {%uU,%uU,%uU,%uU,%uU,%uU",
+        fprintf(fp, "ASTRO_SD_DESC_ATTR const uint8_t %s_desc[] = {%uU,%uU,%uU,%uU,%uU,%uU",
                 astro_hole_pending[j].name, nh & 0xff, (nh >> 8) & 0xff, (nh >> 16) & 0xff,
                 (nh >> 24) & 0xff, dp & 0xff, (dp >> 8) & 0xff);
 const uint32_t w = astro_hole_write_ops(fp, astro_hole_pending[j].v, astro_hole_pending[j].n);

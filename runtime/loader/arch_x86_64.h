@@ -13,8 +13,8 @@
 // the value can be patched per instance; -fno-pic/-fno-plt keep calls and data
 // references direct; -fno-jump-tables keeps .rodata free of code addresses that
 // would need their own relocation pass.
-// ASTRO_SD_NO_DESC: the hole descriptor is data the loader reads from the
-// all.so side, so emitting it here too would just be copied into the object.
+// The hole descriptor stays in the object (section .astro_desc, never copied
+// into an instance): the loader reads it from the .o it weaves.
 // -fpie: data is rip-relative, so an instance runs correctly at any address
 // (an absolute 32-bit datum reference would pin the arena below 4 GB, which
 // buys 16 bytes of code per SD and costs the freedom to place it), and host
@@ -24,7 +24,7 @@
 // Measured on optcarrot (sp4): near 231.0 fps, far (stubs) 228.1, and the
 // -fno-plt/GOT shape this replaced 223.7.
 #define ASTRO_ARCH_CFLAGS \
-    "-fpie -fno-jump-tables -fno-asynchronous-unwind-tables -DASTRO_SD_NO_DESC"
+    "-fpie -fno-jump-tables -fno-asynchronous-unwind-tables"
 
 // The medium code model reaches .rodata with 32-bit absolute addresses, so the
 // executable view of an instance has to live in the low 2 GB.

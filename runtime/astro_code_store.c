@@ -765,7 +765,7 @@ static uint64_t
 astro_cs_effective_version(uint64_t version)
 {
 #ifdef ASTRO_NODEHEAD_POOL
-    return version ^ 0x504F4F4C00000001ULL;   // "POOL" format salt, never 0
+    return version ^ 0x504F4F4C00000002ULL;   // "POOL" format salt, never 0; 2: op/<SD>.o carries its descriptor
 #else
     return version;
 #endif

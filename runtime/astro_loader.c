@@ -466,14 +466,42 @@ static struct { uint32_t n, failed; size_t bytes; } astro_ld_stats;
 struct astro_ld_values { const astro_hole_t *v; uint32_t n; astro_hole_t *owned; };
 
 static bool
-astro_ld_values_get(NODE *n, const char *sd_sym, struct astro_ld_values *out)
+astro_ld_is_desc(const struct astro_ld_obj *const o, const Elf64_Shdr *const s)
+{
+    const Elf64_Shdr *const ss = &o->sh[o->eh->e_shstrndx];
+    static const char nm[] = ".astro_desc";
+    return s->sh_name < ss->sh_size && ss->sh_size - s->sh_name >= sizeof(nm)
+        && memcmp(o->shstr + s->sh_name, nm, sizeof(nm)) == 0;
+}
+
+// <name>_desc in the object itself (its .astro_desc section); NULL: an object built without it.
+static const uint8_t *
+astro_ld_obj_desc(const struct astro_ld_obj *const o, const char *const name)
+{
+    const size_t len = strlen(name);
+    for (size_t k = 0; k < o->nsym; k++) {
+        const Elf64_Sym *const sym = &o->sym[k];
+        if (sym->st_shndx == SHN_UNDEF || sym->st_shndx >= o->eh->e_shnum || sym->st_name >= o->strsz) continue;
+        const char *const s = o->str + sym->st_name;
+        if (strncmp(s, name, len) != 0 || strcmp(s + len, "_desc") != 0) continue;
+        const Elf64_Shdr *const sh = &o->sh[sym->st_shndx];
+        if (sh->sh_type != SHT_PROGBITS || !astro_ld_is_desc(o, sh) || sym->st_size < 6
+            || sym->st_value > sh->sh_size || sym->st_size > sh->sh_size - sym->st_value) return NULL;
+        return o->data + sh->sh_offset + sym->st_value;
+    }
+    return NULL;
+}
+
+static bool
+astro_ld_values_get(NODE *n, const struct astro_ld_obj *const o, struct astro_ld_values *out)
 {
     // ASTRO_LD_SCRATCH=1 takes the scratch path even when a pool exists, so the
     // pool-independent route is exercised by the test suite (both must agree).
     static int scratch = -1;
     if (scratch < 0) { const char *e = getenv("ASTRO_LD_SCRATCH"); scratch = (e && *e && strcmp(e, "0")) ? 1 : 0; }
     if (n->head.pool && !scratch) { out->v = n->head.pool; out->n = n->head.nholes; out->owned = NULL; return true; }
-    const uint8_t *const desc = astro_cs_dlsym_desc(sd_sym);
+    const uint8_t *desc = astro_ld_obj_desc(o, o->name);
+    if (!desc) desc = astro_cs_dlsym_desc(o->name);   // an object of an older store
     if (!desc) return false;
     const uint32_t cnt = astro_hole_walk(n, desc, NULL);
     astro_hole_t *buf = malloc(sizeof(*buf) * (cnt ? cnt : 1));
@@ -497,7 +525,7 @@ astro_cs_instantiate(NODE *n)
     struct astro_ld_obj *const o = &obj;
     if (!astro_ld_obj_open(o, name)) { astro_ld_stats.failed++; return false; }
     struct astro_ld_values hv;
-    if (!astro_ld_values_get(n, name, &hv)) {
+    if (!astro_ld_values_get(n, o, &hv)) {
         astro_ld_obj_close(o); astro_ld_stats.failed++; return false;
     }
 #define ASTRO_LD_RETURN(v) do { free(hv.owned); astro_ld_obj_close(o); return (v); } while (0)
@@ -515,6 +543,7 @@ astro_cs_instantiate(NODE *n)
         place[i] = -1;
         if (!(s->sh_flags & SHF_ALLOC)) continue;
         if (s->sh_type != SHT_PROGBITS && s->sh_type != SHT_NOBITS) continue;
+        if (astro_ld_is_desc(o, s)) continue;
         if ((s->sh_flags & SHF_WRITE) && s->sh_size > 0) { free(place); free(cold); astro_ld_stats.failed++; ASTRO_LD_RETURN(false); }
         if (s->sh_size == 0) continue;
         const size_t align = s->sh_addralign > 1 ? s->sh_addralign : 1;
