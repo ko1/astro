@@ -741,6 +741,9 @@
 - [P2][M] **CRuby master の新機能 4 つが rubyspec で落ちる（spec は ~/ruby/src/master の 12/02 の更新）**: `Dir.mkdir` の親ディレクトリの作成（ea058c7b3f、mkdir_spec E 3）、
   `Dir.rmdir` の親の削除のオプション（8ad4d1ac5b、rmdir_spec E 10）、再帰の `File.unlink`（ebc7d13b80、unlink_spec E 3）、Array の offset（[Feature #17056]、1453aa9b99、rindex_spec F 3）。
   baseline.tsv（11/24）は 0。11/30 の gate269 の koruby（c64227956）でも同じ数なので koruby の退行ではない。実装するか baseline に載せる（2026-12-02、status v80、trials/2026-12-02-koruby-status-v80/logs/local-c1202/sweep.tsv）。
+- [P1][S] **lookbehind の中の `\K` で gsub が SEGV**: `"aaaa".gsub(/(?<=\Ka)a/, "x")`（CRuby "axxx"）と `"abc".gsub(/(?<=a\Kb)/, "X")`（CRuby "abXc"）が
+  `[BUG] Segmentation fault`。`=~` だけなら 1 で CRuby と同じ。CRuby の test_string.rb の test_gsub_keep_in_lookbehind（11/25 の f5467b99d9 で追加）で
+  test/ruby の test_string.rb ごと落ちる（37eb5ab59 と 11/30 の c64227956 の両方、2026-12-03 status v80）。
 - [P1][S] **CRuby の test_hash.rb の test_delete_eql_deletes_entry（11/30 の 5326943685 で追加）で koruby のメモリが際限なく増える**:
   key の `eql?` が比べている最中の entry を `h.delete(other)` で消す形（hash は全部 1、n = 0..40）。2 GB・6 GB の上限で止められる
   （37eb5ab59 と 11/30 の c64227956 の両方）。同じ時期に足された test_aset_eql_deletes_entry は 1 failure。
