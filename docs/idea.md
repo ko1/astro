@@ -190,6 +190,7 @@ NODE ポインタ（`n->u.node_add.lv` 等）はプロセスを跨げないた�
 |---|---|
 | [idea_astrogen.md](./idea_astrogen.md) | ASTroGen の生成物、`node.def` の形式、NodeHead 構造 |
 | [idea_code_store.md](./idea_code_store.md) | Code Store — 特化コードの保存・ロード機構 (API・利用フロー・ファイル構成)。§7 は**ロード時ノード束縛** (load-time node binding): ノードごとの値をロード時に結びつける技法と、その 2 実装 (パッチ束縛 / 間接束縛) |
+| [code_store_loading.md](./code_store_loading.md) | Code Store のロード戦略 — 名前だけの `all.so` を GNU hash で引き、`op/<SD>.o` から機械語と記述子を初回ディスパッチ時に読む。費用の実測と採らなかった案 |
 | [idea_jit.md](./idea_jit.md) | JIT の設計 — L0/L1/L2 階層、通信プロトコル、状態遷移、トリガー条件 |
 | [idea_evaluation.md](./idea_evaluation.md) | 論文評価 — naruby の構成とベンチマーク結果 |
 | [idea_variadic.md](./idea_variadic.md) | 可変長子ノード列 (variadic node) のための ASTroGen 拡張 |
