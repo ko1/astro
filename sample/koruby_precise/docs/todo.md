@@ -651,6 +651,11 @@
 
 ## GC・メモリ
 
+- [P1][S] **`make test STRESS=1`（既定の BARUBY_GC_STRESS=1 = 確保ごとに GC、+ PURGE）で 6 本が SEGV（WHOLE_CRASH）**: cov_branch34_1128・cov_fn111_1130・
+  cov_fn149_1130・cov_fn241_1130・cov_fn257_1130・regexp_enc_mods_1123r。base 3b9bb66f1 でも同じ 6 本、`--plain`（code store なし）でも
+  cov_fn111・regexp_enc_mods・cov_branch34 は rc=139（STRESS なしは rc=0）。sp3、rubyharness b75383e、JOBS=12、preload あり。
+  code store の変更とは無関係（trials/2026-12-03-koruby-allso-gnuhash/logs/sp3-stress）。どの GC の段で落ちるかは未調査（2026-12-03）。
+
 - [P1][S][推定] **ruby-bench の string_malloc_pressure で最大 RSS 59.8 GB（CRuby 0.58 GB）、反復 0.7〜27 s**: run 99（91531c570）は String.new(capacity:) の容量を
   確保せず 7 ms・0.1 GB。ab06093c2 で容量を確保するようになってから。捨てた String の容量の malloc を GC が数えていない（malloc 圧で GC が走らない）か、
   解放されていないかは未確認。sp4 の status v80（37eb5ab59、trials/2026-12-02-koruby-status-v80/logs/sp4/all-r1/string_malloc_pressure.koruby.log）（2026-12-03）。
