@@ -741,6 +741,10 @@
 - [P2][M] **CRuby master の新機能 4 つが rubyspec で落ちる（spec は ~/ruby/src/master の 12/02 の更新）**: `Dir.mkdir` の親ディレクトリの作成（ea058c7b3f、mkdir_spec E 3）、
   `Dir.rmdir` の親の削除のオプション（8ad4d1ac5b、rmdir_spec E 10）、再帰の `File.unlink`（ebc7d13b80、unlink_spec E 3）、Array の offset（[Feature #17056]、1453aa9b99、rindex_spec F 3）。
   baseline.tsv（11/24）は 0。11/30 の gate269 の koruby（c64227956）でも同じ数なので koruby の退行ではない。実装するか baseline に載せる（2026-12-02、status v80、trials/2026-12-02-koruby-status-v80/logs/local-c1202/sweep.tsv）。
+- [P1][S] **CRuby の test_hash.rb の test_delete_eql_deletes_entry（11/30 の 5326943685 で追加）で koruby のメモリが際限なく増える**:
+  key の `eql?` が比べている最中の entry を `h.delete(other)` で消す形（hash は全部 1、n = 0..40）。2 GB・6 GB の上限で止められる
+  （37eb5ab59 と 11/30 の c64227956 の両方）。同じ時期に足された test_aset_eql_deletes_entry は 1 failure。
+  status v80 の test/ruby が 16 GB の scope ごと OOM killer に止められた原因。tools/cruby_tests.sh に 1 ファイルずつのメモリの上限（TEST_MEM、既定 4G）を足した（2026-12-03）。
 - [P2][S] **make test の基準線（KNOWN_FAIL.koruby）は CRuby 4282b7110c（11/25）のもの。12/02 の CRuby（df8409fedd）で流すと NEW 1,433 行・69 ファイル**（t/hand 22・t/cov 47。
   t/cov は gate が流さない別のコーパスで、t/cov/cruby の多くは test-unit の経過時間の行）。gate269 の koruby（c64227956）でも NEW の一覧が行まで同じなので、koruby の退行ではない。
   NEW の t/hand の行の多くは、koruby の出力が 11/25 の CRuby と同じ（基準の CRuby が動いた。trials/2026-12-02-koruby-status-v80/src/oldref_cmp.rb）。gate の CRuby を上げるときに基準線を取り直す。

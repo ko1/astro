@@ -21,10 +21,13 @@ one() {
   for k in ko cr; do
     local r=$KO inc=$KO_INC; [ $k = cr ] && { r=$CR; inc=$CR_INC; }
     # RUBYLIB too: a test's child ruby (assert_in_out_err) gets no -I, and -r-test-/fatal must load there
-    (cd "$SRC" && RUBYLIB=${inc#-I } timeout -s KILL 300 "$r" $inc -I tool/lib -I test/lib tool/test/runner.rb "$f" > "$OUT/$b.$k" 2>&1); echo "rc=$?" >> "$OUT/$b.$k"
+    (cd "$SRC" && RUBYLIB=${inc#-I } $CAP timeout -s KILL 300 "$r" $inc -I tool/lib -I test/lib tool/test/runner.rb "$f" > "$OUT/$b.$k" 2>&1); echo "rc=$?" >> "$OUT/$b.$k"
   done
 }
-export -f one; export OUT KO SRC CR KO_INC CR_INC
+# One file's memory is capped (TEST_MEM, default 4G): 2026-12-03 test_hash's test_delete_eql_deletes_entry grew koruby
+# without bound and the OOM killer took the whole run's 16 G scope.
+CAP=""; systemd-run --user --scope -q true 2>/dev/null && CAP="systemd-run --user --scope -q -p MemoryMax=${TEST_MEM:-4G} -p MemorySwapMax=0"
+export -f one; export OUT KO SRC CR KO_INC CR_INC CAP
 ls "$SRC"/test/"$DIR"/test_*.rb | sed "s|$SRC/||" | xargs -P "$J" -I{} bash -c 'one {}'
 for f in "$OUT"/*.ko; do
   b=$(basename "$f" .ko)
