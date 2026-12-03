@@ -36,6 +36,12 @@
 //     write (= same as before).
 //   - GC: Cheney scan in minor step 3 above pushes newly-promoted objs
 //     with young refs.
+//
+// PURGE (ASTRO_GC_PURGE / BARUBY_GC_PURGE): the four spaces are planes cut
+// round-robin from one PROT_NONE arena.  A space whose objects were moved
+// out (a minor's young-from; a major's young and from-tenured) is made
+// PROT_NONE + MADV_DONTNEED, and a fresh plane takes its place, so a stale
+// address faults until the cursor comes around again.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,9 +54,19 @@
 
 #define YOUNG_BYTES    (gc->young_bytes)   /* per young half now: starts at ARO_GC_FRONT_YOUNG_BYTES, see young_resize */
 #define PRETENURE_BYTES (ARO_GC_FRONT_YOUNG_BYTES / 2)   /* fixed: the inline fast path bakes it */
-#define YOUNG_VIRT_BYTES ARO_GC_REGION_VIRT_BYTES  /* reserved per half: GC.disable keeps allocating past YOUNG_BYTES */
-#define TENURED_BYTES  ARO_GC_REGION_VIRT_BYTES   /* 64 GiB virt per tenured half */
+#define YOUNG_VIRT_BYTES (gc->young_virt)  /* reserved per half: GC.disable keeps allocating past YOUNG_BYTES */
+#define TENURED_BYTES  (gc->tenured_virt)  /* virt per tenured half */
 #define ALIGN8(n)      (((n) + 7u) & ~(size_t)7u)
+
+#if SIZE_MAX > 0xffffffffu
+#  define PURGE_SUPPORTED     1
+/* Smaller planes than the 64 GiB halves so the arena holds thousands of minors' worth before an address is reused. */
+#  define PURGE_YOUNG_PLANE   ((size_t)1u << 30)
+#  define PURGE_TENURED_PLANE ((size_t)16u << 30)
+#  define PURGE_ARENA_BYTES   ((size_t)8u << 40)
+#else
+#  define PURGE_SUPPORTED     0   /* 32-bit: no room for an arena */
+#endif
 
 /* iter 75 Step C+: fwd overlay (8 B head、 no dedicated gc_fwd field). */
 _Static_assert(sizeof(AroObjectHeader) == 8, "Cheney: head must be 8 bytes");
@@ -175,6 +191,8 @@ typedef struct ASTroGC {
     bool scan_saw_young;     /* set by forward_edge_minor when target lands
                               * in young-to; consumed by process_object's
                               * "promote needs WB" check.  Per-scan-pass. */
+    size_t young_virt, tenured_virt;   /* bytes reserved per young / tenured space (smaller under PURGE) */
+    char *purge_arena_base, *purge_arena_end, *purge_cursor;   /* PURGE only */
 } ASTroGC;
 ARO_GC_FRONT_CHECK();
 
@@ -222,6 +240,47 @@ mmap_region(size_t bytes)
     return p;
 }
 
+#if PURGE_SUPPORTED
+static inline bool
+ranges_overlap(const char *const a, const size_t an, const char *const b, const size_t bn)
+{
+    return b != NULL && a < b + bn && b < a + an;
+}
+
+/* A fresh RW plane at the arena cursor, past every space in use and `avoid` (the one about to be retired). */
+static char *
+purge_plane(ASTroGC *const gc, const size_t bytes, char *const avoid, const size_t avoid_bytes)
+{
+    char *p = gc->purge_cursor;
+    for (unsigned tries = 0;; tries++) {
+        if (tries > 16) { fprintf(stderr, "aro_gc=copy_gen: PURGE arena exhausted\n"); abort(); }
+        if (p + bytes > gc->purge_arena_end) p = gc->purge_arena_base;
+        const struct { char *base; size_t bytes; } used[5] = {
+            { young_active_base, YOUNG_VIRT_BYTES }, { young_alt_base, YOUNG_VIRT_BYTES },
+            { tenured_base, TENURED_BYTES }, { tenured_alt_base, TENURED_BYTES }, { avoid, avoid_bytes },
+        };
+        bool clash = false;
+        for (int i = 0; i < 5 && !clash; i++) {
+            if (ranges_overlap(p, bytes, used[i].base, used[i].bytes)) { p = used[i].base + used[i].bytes; clash = true; }
+        }
+        if (!clash) break;
+    }
+    if (mprotect(p, bytes, PROT_READ|PROT_WRITE) != 0) { perror("mprotect PURGE plane"); abort(); }
+    gc->purge_cursor = p + bytes;
+    return p;
+}
+
+/* Replace space `old` (bytes reserved, `used` written) by a fresh plane; `old` faults from now on. */
+static char *
+purge_swap(ASTroGC *const gc, char *const old, const size_t bytes, const size_t used)
+{
+    char *const fresh = purge_plane(gc, bytes, old, bytes);
+    if (mprotect(old, bytes, PROT_NONE) != 0) { perror("mprotect PURGE retire"); abort(); }
+    if (used > 0 && madvise(old, (used + 4095u) & ~(size_t)4095u, MADV_DONTNEED) != 0) { perror("madvise PURGE retire"); abort(); }
+    return fresh;
+}
+#endif
+
 static unsigned
 young_knob(const char *const name, const unsigned dflt, const unsigned min)
 {
@@ -241,8 +300,30 @@ aro_gc_init(CTX *c)
     old_major_threshold = MAJOR_THRESHOLD_MIN;
     gc->promote_age = PROMOTE_AGE;
 
-    young_active_base = mmap_region(YOUNG_VIRT_BYTES);
-    young_alt_base    = mmap_region(YOUNG_VIRT_BYTES);
+    aro_gc_stress_init(c, "copy_gen");
+    if (PURGE_SUPPORTED && gc->common.purge) {
+#if PURGE_SUPPORTED
+        gc->young_virt   = PURGE_YOUNG_PLANE;
+        gc->tenured_virt = PURGE_TENURED_PLANE;
+        char *const arena = (char *)mmap(NULL, PURGE_ARENA_BYTES, PROT_NONE,
+                                         MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE, -1, 0);
+        if (arena == MAP_FAILED) { perror("mmap PURGE arena"); abort(); }
+        gc->purge_arena_base = gc->purge_cursor = arena;
+        gc->purge_arena_end  = arena + PURGE_ARENA_BYTES;
+        young_active_base = purge_plane(gc, YOUNG_VIRT_BYTES, NULL, 0);
+        young_alt_base    = purge_plane(gc, YOUNG_VIRT_BYTES, NULL, 0);
+        tenured_base      = purge_plane(gc, TENURED_BYTES, NULL, 0);
+        tenured_alt_base  = purge_plane(gc, TENURED_BYTES, NULL, 0);
+#endif
+    }
+    else {
+        gc->young_virt   = ARO_GC_REGION_VIRT_BYTES;
+        gc->tenured_virt = ARO_GC_REGION_VIRT_BYTES;
+        young_active_base = mmap_region(YOUNG_VIRT_BYTES);
+        young_alt_base    = mmap_region(YOUNG_VIRT_BYTES);
+        tenured_base      = mmap_region(TENURED_BYTES);
+        tenured_alt_base  = mmap_region(TENURED_BYTES);
+    }
     young_top         = young_active_base;
     gc->young_bytes   = ARO_GC_FRONT_YOUNG_BYTES;
     if (getenv("ARO_GC_YOUNG_INIT_MB")) gc->young_bytes = (size_t)atoi(getenv("ARO_GC_YOUNG_INIT_MB")) << 20;   /* observation only */
@@ -255,12 +336,9 @@ aro_gc_init(CTX *c)
     gc->young_shrink_div = young_knob("ARO_GC_YOUNG_SHRINK", 16, 1);
     gc->young_shrink_n   = young_knob("ARO_GC_YOUNG_SHRINK_N", 8, 0);
 
-    tenured_base     = mmap_region(TENURED_BYTES);
     tenured_top      = tenured_base;
     tenured_end      = tenured_base + TENURED_BYTES;
-    tenured_alt_base = mmap_region(TENURED_BYTES);
 
-    aro_gc_stress_init(c, "copy_gen");
     gc->verify_wb = getenv("ARO_GC_VERIFY_WB") != NULL;
 }
 
@@ -664,6 +742,7 @@ young_resize(ASTroGC *const gc, const size_t kept, const size_t used, const size
     }
     else if (kept > before / gc->young_grow_div) {
         while (kept > gc->young_bytes / gc->young_grow_div) gc->young_bytes *= 2;
+        if (gc->young_bytes > YOUNG_VIRT_BYTES) gc->young_bytes = YOUNG_VIRT_BYTES;   /* young_limit stays in the space */
         gc->young_sparse = 0;
     }
     else if (gc->young_shrink_n && kept < before / gc->young_shrink_div && before > ARO_GC_FRONT_YOUNG_BYTES) {
@@ -809,6 +888,9 @@ minor_collect(CTX *c)
     young_active_base = young_to_base;
     young_top         = young_to_top;
     young_alt_base    = old_active;
+#if PURGE_SUPPORTED
+    if (gc->common.purge) young_alt_base = purge_swap(gc, old_active, YOUNG_VIRT_BYTES, (size_t)(young_from_end - young_from_base));
+#endif
     young_resize(gc, (size_t)(young_to_top - young_to_base), (size_t)(young_from_end - young_from_base), (size_t)(tenured_top - old_tenured_top), &ts);
 
     in_minor = false;
@@ -876,10 +958,18 @@ major_collect(CTX *c)
     }
 
     tenured_top = to_top;
-    /* Reset young: active stays active, but empty (= survivors all promoted). */
-    young_top = young_active_base;
     tenured_alt_base = old_active_base;
-    (void)old_active_top;
+#if PURGE_SUPPORTED
+    if (gc->common.purge) {
+        tenured_alt_base = purge_swap(gc, old_active_base, TENURED_BYTES, (size_t)(old_active_top - old_active_base));
+        char *const old_young = young_active_base;   /* every young object moved: retire it, the fresh alt takes over */
+        young_active_base = young_alt_base;
+        young_alt_base = purge_swap(gc, old_young, YOUNG_VIRT_BYTES, (size_t)(young_top - old_young));
+        gc->young_limit = young_active_base + gc->young_bytes;
+    }
+#endif
+    /* Reset young: empty (= survivors all promoted). */
+    young_top = young_active_base;
 
     size_t live = (size_t)(tenured_top - tenured_base);
     gc->common.stats.heap_bytes = live;
@@ -974,12 +1064,15 @@ aro_gc_fini(CTX *c)
     ASTroGC *gc = ARO_GC_INSTANCE(c);
     if (!gc) return;
     aro_gc_finalize_fini(c);
-    if (young_active_base) munmap(young_active_base, YOUNG_VIRT_BYTES);
-    if (young_alt_base)    munmap(young_alt_base,    YOUNG_VIRT_BYTES);
     for (PinnedObj *po = gc->pinned_head, *nx; po != NULL; po = nx) { nx = po->next; free(po); }
     ps_fini(&gc->ps);
-    if (tenured_base)      munmap(tenured_base,      TENURED_BYTES);
-    if (tenured_alt_base)  munmap(tenured_alt_base,  TENURED_BYTES);
+    if (gc->purge_arena_base) munmap(gc->purge_arena_base, (size_t)(gc->purge_arena_end - gc->purge_arena_base));
+    else {
+        if (young_active_base) munmap(young_active_base, YOUNG_VIRT_BYTES);
+        if (young_alt_base)    munmap(young_alt_base,    YOUNG_VIRT_BYTES);
+        if (tenured_base)      munmap(tenured_base,      TENURED_BYTES);
+        if (tenured_alt_base)  munmap(tenured_alt_base,  TENURED_BYTES);
+    }
     free(remset_buf);
     free(gc);
     c->astro_gc = NULL;
