@@ -737,6 +737,14 @@
 
 - [P3][S] **`make test` の objspace_misc_1123o.rb は毎回 TIMEOUT（制限 15 s）**: 単独で 21〜27 s かかる（2c201ddfe とその上の no-GC 型の変更の両方、出力は同じ）。もとから制限を超えるテストで、変更の退行ではない。KNOWN_TIMEOUT に足すか、テストを軽くする（2026-12-02、trials/2026-12-02-koruby-gc-lean-model/nogc）。
 - [P3][S] **`make rubyspec` が core/string/bit_get_spec.rb を退行と出す**: baseline.tsv は ex=6 F=0 E=0、今は ex=18 F=0 E=11（2c201ddfe とその上の変更で同じ）。例の数が増えているので spec の側が新しくなったと見るが未確認。E の中身は todo の bit_get の項（Float・to_int を受けない）と同じかを確かめてから baseline を取り直す（2026-12-02）。
+  2026-12-02 追記: spec の側が新しくなったのは確かめた（~/ruby/src/master の 1074dc11f5、11/27「[Feature #22483] Add specs for the region forms of String#bit_get」）。
+- [P2][M] **CRuby master の新機能 4 つが rubyspec で落ちる（spec は ~/ruby/src/master の 12/02 の更新）**: `Dir.mkdir` の親ディレクトリの作成（ea058c7b3f、mkdir_spec E 3）、
+  `Dir.rmdir` の親の削除のオプション（8ad4d1ac5b、rmdir_spec E 10）、再帰の `File.unlink`（ebc7d13b80、unlink_spec E 3）、Array の offset（[Feature #17056]、1453aa9b99、rindex_spec F 3）。
+  baseline.tsv（11/24）は 0。11/30 の gate269 の koruby（c64227956）でも同じ数なので koruby の退行ではない。実装するか baseline に載せる（2026-12-02、status v80、trials/2026-12-02-koruby-status-v80/logs/local-c1202/sweep.tsv）。
+- [P2][S] **make test の基準線（KNOWN_FAIL.koruby）は CRuby 4282b7110c（11/25）のもの。12/02 の CRuby（df8409fedd）で流すと NEW 1,433 行・69 ファイル**（t/hand 22・t/cov 47。
+  t/cov は gate が流さない別のコーパスで、t/cov/cruby の多くは test-unit の経過時間の行）。gate269 の koruby（c64227956）でも NEW の一覧が行まで同じなので、koruby の退行ではない。
+  NEW の t/hand の行の多くは、koruby の出力が 11/25 の CRuby と同じ（基準の CRuby が動いた。trials/2026-12-02-koruby-status-v80/src/oldref_cmp.rb）。gate の CRuby を上げるときに基準線を取り直す。
+  あわせて TIMEOUT 4 本（cov_re62_1129・fiber_scheduler_io_1123f・objspace_misc_1123o・uniprop_forms_1125p2、並列 2 の手元）も両方の koruby で同じ（2026-12-02）。
 
 > Redmine（Rails 8.1.4）を koruby で動かしたときの状況（10/29）: trials/2026-10-29-koruby-redmine。puma + sqlite3 の production で 31 ページ（匿名・admin、PDF、フォームからのチケット作成）が
 > CRuby と同じ応答になる（compare.rb で 62 ファイル中 61 一致、残りは RUBY_PATCHLEVEL の項目）。そのための回避と見つけた差は、各分類の出どころ「Redmine 10/29」の項目。
