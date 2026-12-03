@@ -349,6 +349,7 @@ node_runtime_error(CTX *c, NODE *n, korb_value *slots, const char *msg, uint32_t
 }
 
 // `$@` — the current exception's backtrace (nil when `$!` is nil).
+#ifndef NODE_SKIP_COLD
 RESULT
 korb_errinfo_bt_read(CTX *c, korb_value *slots)
 {
@@ -359,6 +360,7 @@ korb_errinfo_bt_read(CTX *c, korb_value *slots)
     if (bt == KORB_NIL || KORB_ARRAY_P(bt)) return RESULT_OK(bt);   /* an overridden #backtrace answering anything else (CRuby's rb_check_backtrace) */
     return korb_raise(c, slots, KORB_E_TYPE, 0, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
 }
+#endif
 NODE_DEF @noinline
 node_errinfo_bt(CTX *c, NODE *n, korb_value *slots, int32_t unused)
 {
