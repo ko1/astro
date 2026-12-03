@@ -483,9 +483,12 @@ void  aro_gc_collect(CTX *c);
 bool  aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg);
 
 /* STRESS / PURGE from the environment, alike in every backend: ASTRO_GC_STRESS (or BARUBY_GC_STRESS) = N
- * collects at every Nth allocation (1, or no number: every one), *_PURGE sets `purge`; the banner names
- * `backend` unless ARO_GC_QUIET.  Returns whether STRESS is on. */
+ * collects at every Nth allocation (1, or no number: every one); the banner names `backend` unless
+ * ARO_GC_QUIET.  Returns whether STRESS is on.  Only a backend that implements PURGE calls the _purging
+ * variant, which sets `purge` from *_PURGE; the plain one leaves it false, so the banner never says PURGE
+ * for a backend that ignores it. */
 bool  aro_gc_stress_init(CTX *c, const char *backend);
+bool  aro_gc_stress_init_purging(CTX *c, const char *backend);
 
 /* The stress part of an allocation-driven trigger: this allocation is the Nth (call once per allocation). */
 static inline bool

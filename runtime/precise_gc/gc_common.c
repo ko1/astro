@@ -116,13 +116,14 @@ aro_gc_each_object(CTX *c, void (*visit)(void *arg, void *payload), void *arg)
     return false;
 }
 
-bool
-aro_gc_stress_init(CTX *c, const char *backend)
+static bool
+stress_init(CTX *const c, const char *const backend, const bool can_purge)
 {
     AroGcCommonState *const cs = ARO_GC_COMMON(c);
     const char *env = getenv("ASTRO_GC_STRESS");
     if (!env) env = getenv("BARUBY_GC_STRESS");
-    cs->purge = getenv("ASTRO_GC_PURGE") != NULL || getenv("BARUBY_GC_PURGE") != NULL;
+    /* a backend without PURGE must not claim it in the banner */
+    cs->purge = can_purge && (getenv("ASTRO_GC_PURGE") != NULL || getenv("BARUBY_GC_PURGE") != NULL);
     cs->stress = env != NULL;
     cs->stress_interval = 1;
     cs->stress_count = 0;
@@ -139,6 +140,18 @@ aro_gc_stress_init(CTX *c, const char *backend)
             fprintf(stderr, "[aro_gc=%s]%s%s\n", backend, cs->stress ? " STRESS (GC every alloc)" : "", cs->purge ? " PURGE" : "");
     }
     return cs->stress;
+}
+
+bool
+aro_gc_stress_init(CTX *c, const char *backend)
+{
+    return stress_init(c, backend, false);
+}
+
+bool
+aro_gc_stress_init_purging(CTX *c, const char *backend)
+{
+    return stress_init(c, backend, true);
 }
 
 /* Restore framework-owned head fields after a `aro_gc_alloc` + memcpy

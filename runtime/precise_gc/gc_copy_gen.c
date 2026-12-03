@@ -300,8 +300,12 @@ aro_gc_init(CTX *c)
     old_major_threshold = MAJOR_THRESHOLD_MIN;
     gc->promote_age = PROMOTE_AGE;
 
+#if PURGE_SUPPORTED
+    aro_gc_stress_init_purging(c, "copy_gen");
+#else
     aro_gc_stress_init(c, "copy_gen");
-    if (PURGE_SUPPORTED && gc->common.purge) {
+#endif
+    if (gc->common.purge) {
 #if PURGE_SUPPORTED
         gc->young_virt   = PURGE_YOUNG_PLANE;
         gc->tenured_virt = PURGE_TENURED_PLANE;

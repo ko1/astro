@@ -179,7 +179,7 @@ typedef struct AroGcCommonState {
      *  reuse from-space, alloc-per-collect cost を testing で露呈)。
      * purge:  Cheney 系 moving backend で from-space を munmap、 to-space を
      *  fresh mmap (= stale heap pointer の deref を即 SEGV で検出)。 GC
-     *  trigger 頻度には影響しない。
+     *  trigger 頻度には影響しない。 実装は copy と copy_gen だけ (他は false のまま)。
      *
      * 通常組合せ:
      *   stress         = 高頻度 GC、 ただし from-space 再利用 (= cheap audit)
