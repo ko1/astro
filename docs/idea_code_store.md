@@ -8,7 +8,7 @@ AOT / PG / JIT ([idea_jit.md](./idea_jit.md)) はすべてこの上に乗る。
 この文書は 2 部に分かれる。
 
 - **第 I 部 (§1–§6) code store から読む** — ストアに何が置いてあり、プロセスがそれをどう見つけ、
-  いつ読み込むか。API・ストアの形・引く仕組みと費用。
+  いつ読み込むか。ストアの 3 つの形・名前の引き方 (GNU hash)・loader-only の読み込みと費用。
 - **第 II 部 (§7) code store を実現する** — SD は木の**形**ごとに 1 つを共有する。それでいて
   ノードごとの**値**を速く使えるようにする仕組み (ロード時ノード束縛)。生成器・記述子・ローダ。
 
@@ -25,14 +25,28 @@ dlopen / リンクまわりの罠は [`code_store_quirks.md`](./code_store_quirk
   共通する部分木は複数ファイルに重複するが `static` なのでリンク問題は無い。
 - **エントリの選択・コンパイルの時期**: 言語側が決める。code store は「ハッシュ → コード」の管理と読み込みに専念する。
 - **鍵**: 形のハッシュ `Horg` (AOT)。PG では `(Horg, file, line)` から引く `Hopt` (`hopt_index.txt`)。
-- **2 つの構成** があり、ストアに置く物と読み方が違う:
 
-| 構成 | 使う環境 | `all.so` の中身 | 機械語の在り処 | 読む時期 |
+### 1.1 ストアの 3 つの形
+
+ストアには 3 つの形がある。名前を引く道 (§4) は 3 つとも同じで、違うのは**引いて何が得られ、ノードの値を
+どう使うか**である。
+
+| 形 | 使う所 | `all.so` の中身 | 名前を引いて得るもの | ノードの値 |
 |---|---|---|---|---|
-| **loader-only** (既定) | ローダのある環境 (x86-64 Linux) | 名前だけ | `op/SD_<h>.o`、ノードごとに写して織り込む | その body の初回ディスパッチ |
-| **pool** | ローダの無い環境 (wasm / `--build` / x86-64 以外) | SD 本体 + 記述子 | `all.so` (共有) | ノードを作るとき |
+| **素** | ロード時ノード束縛を使わないサンプル (koruby_precise 以外の全部) | SD 本体 (関数 `SD_<h>`) | dispatcher | SD が実行のたびにノードから読む |
+| **pool** | koruby_precise で、ローダの無い環境 (x86-64 以外・`ASTRO_CS_LOADER_ONLY=0`) | SD 本体 + 記述子 `SD_<h>_desc` | dispatcher + 記述子 → pool を作る | SD が `P[k]` で表から引く (§7.3) |
+| **loader-only** | koruby_precise で、ローダのある環境 (x86-64 Linux) の既定 | 名前 `SD_<h>_desc` だけ | 「焼いてある」ことだけ | 初回ディスパッチで `op/SD_<h>.o` を写し、即値で織り込む (§5, §7.4) |
 
-どちらでも生成 `.c`・ハッシュ・記述子は同じで、違うのは最後の表現だけ (§7.3)。
+- 素と pool は「`all.so` に全部入れて `dlopen` し、名前で関数を引く」形で、読み方は同じ。違いは中身だけ:
+  pool の SD は同じ `.c` を `ASTRO_SD_POOL` で焼いたもので、ノードの値を `n->u.X.f` でなく `P[k]` から読み、
+  `all.so` には SD と並んで記述子 `SD_<h>_desc` (データ) が入る。結んだあと pool を作る 1 手間が増える (§4.3)。
+- loader-only は `all.so` を名前の表としてだけ使い、機械語は別の場所 (`op/`) から読む。
+- どの形になるか: サンプルが `ASTRO_NODEHEAD_POOL` を定義すると pool 系 (pool / loader-only) になる。そのうえで
+  ローダが使える (`ASTRO_LOADER_SUPPORTED` = pool 系 + Linux + dlopen あり + arch backend あり) なら、焼くとき既定で
+  loader-only にし、ストアに印 `loader_only` を置く。読む側はこの印でストアの形を知る。
+- dlopen の無いホスト (wasm32-wasip1) は `all.so` の代わりに、SD を本体にリンクして生成した表
+  (`astro_cs_static_sd_lookup` / `astro_cs_static_desc_lookup`) で引く。中身は pool と同じ。
+  koruby の wasm `--build` は表も引かず、生成した AST 組み立てコードが `SD_<h>` と `SD_<h>_desc` を直接名指しする。
 
 ## 2. API
 
@@ -43,17 +57,15 @@ dlopen / リンクまわりの罠は [`code_store_quirks.md`](./code_store_quirk
 //   version : ホストバイナリの mtime 等。前回と違えばストアを消す (形式の salt も混ぜる)
 void astro_cs_init(const char *store_dir, const char *src_dir, uint64_t version);
 
-// prelude など固定部分の SD を別ストア (preload) に置き、引けなかったときの 2 番目として探す
+// prelude など固定部分の SD を別ストア (preload) に置き、プログラムのストアで引けなかったときに探す
 void astro_cs_set_preload(const char *path);
 bool astro_cs_preload_has(NODE *n);          // 焼くとき preload にある形を飛ばす
 
-// 形を引いてノードに結ぶ。file != NULL なら PGSD_<Hopt> を先に試す
-//   pool       : dispatcher を差し替え、pool (穴の表) を作る
-//   loader-only: 名前を結んで is_specialized を立てるだけ。dispatcher はインタプリタのまま
+// 形を引いてノードに結ぶ (§4.3)。file != NULL なら PGSD_<Hopt> を先に試す
 bool astro_cs_load(NODE *n, const char *file);
 bool astro_cs_is_loader_only(void);
 
-// op/SD_<h>.o をノード用に写し、ノードの値で再配置して dispatcher に据える (§7.4)
+// op/SD_<h>.o をノード用に写し、ノードの値で再配置して dispatcher に据える (§5, §7.4)
 bool astro_cs_instantiate(NODE *n);
 
 // 焼く側: C を生成 → make → (必要なら) 読み直し
@@ -62,64 +74,95 @@ void astro_cs_build(const char *extra_cflags);        // 生成 Makefile で mak
 void astro_cs_build_objs(const char *extra_cflags);   // .o だけ (exe ビルド・cross 用)
 void astro_cs_reload(void);                           // 世代別の名前で dlopen し直す
 
-// dlopen の無いホスト (wasm): SD を本体にリンクし、生成した表で引く
+// dlopen の無いホスト: SD を本体にリンクし、生成した表で引く
 node_dispatcher_func_t astro_cs_static_sd_lookup(const char *sym);
 ```
 
-## 3. ストアの形
+## 3. ストアの形 (ファイル)
 
 ```
 code_store/
-  c/SD_<h>.c          生成した C (両構成共通)。PG は c/PGSD_<Hopt>.c
-  op/SD_<h>.o         loader-only: 機械語 + .astro_desc 節 (記述子)。-DASTRO_SD_PATCH
-  o/SD_<h>.o          pool: all.so にリンクする PIC オブジェクト
-  all.so              loader-only: 名前だけ / pool: 全 o/ をまとめたもの
-  loader_only         loader-only で焼いたストアであることの印
+  c/SD_<h>.c          生成した C (3 つの形で共通)。PG は c/PGSD_<Hopt>.c
   hopt_index.txt      PG: (Horg, file, line) → Hopt
   Makefile, sdpre.h   astro_cs_build が生成。pch/ に sdpre.h のプリコンパイル済みヘッダ
+
+  素・pool:
+  o/SD_<h>.o          PIC オブジェクト
+  all.so              全 o/ をまとめたもの (SD_<h>、pool なら SD_<h>_desc も)
+  op/SD_<h>.o         (pool で ASTRO_CS_PATCH=1 のときだけ) ローダ用。pool の上で織り込みを試せる
+
+  loader-only:
+  op/SD_<h>.o         機械語 + .astro_desc 節 (記述子)。-DASTRO_SD_PATCH
+  all.so              名前だけ: SD_<h>_desc (値 1 の絶対記号) と astro_cs_names_only
+  loader_only         この形で焼いたストアの印
 ```
 
 - loader-only の `all.so` は、生成したリンカスクリプト (`SD_<h>_desc = 1;` の並び) と空の `.o` からリンクする
-  (`-shared -nostdlib -s -Wl,-z,noseparate-code -Wl,--hash-style=gnu`)。名前が `SD_<h>` でなく `SD_<h>_desc` なのは、
-  `SD_<h>` があると「関数として結べる」(pool) と読まれるため。`astro_cs_names_only` 記号で名前だけの .so だと示す。
-- `op/` を作ってから `all.so` をリンクするので、名前があれば `.o` もある。
-- 印 `loader_only` はストアに置く。焼く意図 (`ASTRO_CS_LOADER_ONLY`) と、手元のストアが何かは別の値として扱い、
-  読む側は環境変数なしで判断できる。
-- 大きさ (prelude の 5,657 名): `all.so` 324,368 バイト (記述子入りだった頃は 3,322,736)。
+  (`-shared -nostdlib -s -Wl,-z,noseparate-code -Wl,--hash-style=gnu`)。
+  - 名前が `SD_<h>` でなく `SD_<h>_desc` なのは、`SD_<h>` があると「関数として結べる」(素・pool) と読まれるため。
+  - `op/` を作ってから `all.so` をリンクするので、名前があれば `.o` もある。
+  - 大きさ (prelude の 5,657 名): 324,368 バイト (記述子入りだった頃は 3,322,736)。
+- 焼く意図 (`ASTRO_CS_LOADER_ONLY`) と手元のストアの形 (印 `loader_only`) は別の値として扱う。
+  pool な `code_store` と loader-only な `preload_store` が混ざる構成もありうる (§7.6)。
 
-## 4. 起動から実行まで
+## 4. 名前を引く (3 つの形で共通)
 
-1. `astro_cs_init` / `astro_cs_set_preload`: プログラムの `code_store/all.so` と prelude の `preload_store/all.so` を
-   `dlopen(RTLD_LAZY)`。名前だけの .so は再配置がほぼ無く、温かいときで約 60 µs (大きさによらない)。
-2. ノードを作るとき `astro_cs_load`: `PGSD_<Hopt>` (索引にあれば) → `SD_<Horg>` の順に、
-   プログラムの `all.so` → preload の `all.so` で名前を引く (§5.1)。
-   - loader-only: 名前を結んで `is_specialized` を立てる。dispatcher も pool も作らない。
-   - pool: dispatcher を `SD_<h>` に差し替え、記述子から pool を作って `n->head.pool` に置く (§7.3)。
-3. loader-only では、その body が初めて走るとき一度きりのトランポリンが `astro_cs_instantiate` を呼ぶ:
-   `op/<SD>.o` を読む (プログラムの store → 無ければ preload の store) → `.astro_desc` の記述子でノードを辿って
-   値を作る → `.text` 等を arena に写して再配置 → dispatcher を差し替え (§7.4)。
-   `.astro_desc` は arena に写さない。読んだ `.o` はすぐ捨てる (同じ形の再利用は 1.1 回/形で、残す得が無い)。
-4. 一度も走らない body は何も読まない。
+### 4.1 順序
 
-時期の選び方 (なぜ初回ディスパッチか) は §7.5。
+`astro_cs_load` はノードの形の名前を次の順で引く:
 
-## 5. 引く仕組みと費用
+1. 名前: `PGSD_<Hopt>` (`file` があり、`hopt_index.txt` に載っていれば) → `SD_<Horg>`。
+2. 引く先: 静的な表 (リンクされていれば) → プログラムの `code_store/all.so` → preload の `preload_store/all.so`。
 
-### 5.1 GNU hash を直接引く
+起動時に `astro_cs_init` / `astro_cs_set_preload` が両方の `all.so` を `dlopen(RTLD_LAZY)` しておく。
+名前だけの .so は再配置がほぼ無く、温かいときで約 60 µs (大きさによらない)。
 
-「この形は焼いてあるか」は、リンカが作った `all.so` の `DT_GNU_HASH` (bloom → bucket → chain) を、
-`dlinfo(RTLD_DI_LINKMAP)` で得た `.dynamic` から直接辿って答える (`astro_cs_handle_sym` / `astro_cs_gnuhash_find`)。
-glibc の `dlsym` も同じ表を辿るので形式の追加は無い。局所・hidden 記号は飛ばし、`SHN_ABS` は値をそのまま返す。
-`DT_GNU_HASH` が無い .so と `ASTRO_CS_NO_SYMIDX=1` は `dlsym` に落ちる (検査用)。起動時に表は作らない。
+### 4.2 GNU hash を直接引く
 
-1 回あたり (sp4、ns、時計の約 20 ns を含む):
+`dlopen` した `all.so` から名前を引くとき、`dlsym` を呼ばず、リンカが作った `DT_GNU_HASH` (bloom → bucket → chain) を
+`dlinfo(RTLD_DI_LINKMAP)` で得た `.dynamic` から直接辿る (`astro_cs_handle_sym` / `astro_cs_gnuhash_find`)。
+**素・pool・loader-only のどの `all.so` でも同じ**で、素・pool なら関数の番地が、loader-only なら値 1 の絶対記号が返る。
 
-| | prelude 無い | prelude ある | railsbench 無い | railsbench ある |
-|---|---|---|---|---|
-| `dlsym` | 90 | 60 | 90〜140 | 80〜150 |
-| GNU hash を直接 | 30 | 40 | 30 | 60 |
+- glibc の `dlsym` も同じ表を辿るので形式の追加は無い。局所・hidden 記号は飛ばし、`SHN_ABS` は値をそのまま返す。
+- `DT_GNU_HASH` が無い .so と `ASTRO_CS_NO_SYMIDX=1` は `dlsym` に落ちる (検査用)。起動時に表は作らない。
+- 1 回あたり (sp4、ns、時計の約 20 ns を含む):
 
-「無い」は bloom でほぼ即座に落ちる。
+  | | prelude 無い | prelude ある | railsbench 無い | railsbench ある |
+  |---|---|---|---|---|
+  | `dlsym` | 90 | 60 | 90〜140 | 80〜150 |
+  | GNU hash を直接 | 30 | 40 | 30 | 60 |
+
+  「無い」は bloom でほぼ即座に落ちる。
+
+### 4.3 引いたあと (形ごと)
+
+- **素**: `SD_<h>` が見つかれば dispatcher に据え、`is_specialized` を立てる。
+- **pool**: 同じく dispatcher を据え、さらに `SD_<h>_desc` を引いて pool を作り `n->head.pool` に置く (§7.3)。
+  記述子が無ければ古いストアとみなして abort する。
+- **loader-only**: `SD_<h>` は無い。`SD_<h>_desc` があれば「焼いてある」として名前を結び `is_specialized` を立てるが、
+  dispatcher は**インタプリタのまま**で、pool も作らない。機械語はその body が走るときに読む (§5)。
+  名前だけの `all.so` (`astro_cs_names_only`) には記述子のバイト列を探しに行かない。
+
+### 4.4 採らなかったもの
+
+- **起動時に記号表を自前のハッシュ表へ写す**: 引く速さは直接引きと同じ (40〜60 ns) で、写す費用
+  (1 記号約 45 ns: prelude 0.3 ms、railsbench 6.4 万記号で 3 ms) だけが残る。
+- **ファイルの有無で「焼いてあるか」を決める**: 「無い」が 5 µs (§5.2) と、表で引く 0.01〜0.04 µs より 2 桁遅い。
+- **別形式の索引ファイル (bloom filter・trie)**: 1 回引く速さは GNU hash と数 ns〜数十 ns しか違わない。
+  GNU hash は bloom を前段に持っている。
+
+## 5. loader-only で機械語を読む
+
+### 5.1 手順
+
+その body が初めて走るとき、一度きりのトランポリンが `astro_cs_instantiate` を呼ぶ:
+
+1. `op/<SD>.o` を読む (プログラムの store → 無ければ preload の store)。
+2. `.astro_desc` 節の記述子でノードを辿り、穴の値を作る。
+3. `.text` 等を arena に写して再配置し、dispatcher を差し替える (§7.4)。
+
+`.astro_desc` は arena に写さない。読んだ `.o` はすぐ捨てる (同じ形の再利用は 1.1 回/形で、残す得が無い)。
+一度も走らない body は何も読まない。初回ディスパッチを選ぶ理由は §7.5。
 
 ### 5.2 1 形ずつ読む費用 (sp4、温かいとき、300 形の中央値)
 
@@ -135,14 +178,9 @@ glibc の `dlsym` も同じ表を辿るので形式の追加は無い。局所�
 
 ### 5.3 採らなかったもの
 
-- **起動時に記号表を自前のハッシュ表へ写す**: 引く速さは直接引きと同じ (40〜60 ns) で、写す費用
-  (1 記号約 45 ns: prelude 0.3 ms、railsbench 6.4 万記号で 3 ms) だけが残る。
-- **記述子を `all.so` に入れる**: 記述子は `.o` を読むときにどうせ手元にあり、`.o` から取っても 4.4 µs のまま
-  (300/300 形でバイト列一致、記述子の節に再配置 0)。`all.so` が 10 倍になり、焼きも遅い。
+- **記述子を `all.so` に入れる** (pool と同じ置き方): 記述子は `.o` を読むときにどうせ手元にあり、`.o` から取っても
+  4.4 µs のまま (300/300 形でバイト列一致、記述子の節に再配置 0)。`all.so` が 10 倍になり、焼きも遅い。
 - **形ごとの `.so`**: `dlopen` が `.o` の読みの約 6 倍、焼くたびにリンクも要る。
-- **ファイルの有無で「焼いてあるか」を決める**: 「無い」が 5 µs と、表で引く 0.01〜0.04 µs より 2 桁遅い。
-- **別形式の索引ファイル (bloom filter・trie)**: 1 回引く速さは GNU hash と数 ns〜数十 ns しか違わない。
-  GNU hash は bloom を前段に持っている。
 - **`all.so` をさらに縮める候補** (prelude 5,657 名):
 
   | 手 | バイト |
@@ -166,7 +204,7 @@ glibc の `dlsym` も同じ表を辿るので形式の追加は無い。局所�
 ```
 [1 回目]  astro_cs_init → load は miss → 実行
           astro_cs_compile(entry, NULL)   c/SD_<Horg>.c
-          astro_cs_build(NULL)            op/ (と pool なら o/) → all.so
+          astro_cs_build(NULL)            o/ か op/ → all.so
           astro_cs_reload()               新しい世代名で dlopen し直す (dlopen はパス名でキャッシュする)
 [2 回目]  astro_cs_init → load は hit
 ```
@@ -177,9 +215,9 @@ glibc の `dlsym` も同じ表を辿るので形式の追加は無い。局所�
 | PG | 1 回目の実行後 (Hopt 込み) | 同左 | 2 回目の起動時 (`file` 引数あり) |
 | JIT | 実行中に非同期 | バックグラウンド | 完了通知のあと |
 
-- 最小サンプル (calc の REPL) は入力ごとに `compile → build → reload → load` を呼ぶ。
+- 最小サンプル (calc の REPL、素の形) は入力ごとに `compile → build → reload → load` を呼ぶ。
 - JIT で焼いたものは JIT server からの Compiled 通知で届くので、`all.so` に「あるか」を聞く必要は無い。
-  届いた `.o` は §4 の 3 と同じ手順で読む。別プロセスが後から焼いたものは起動時の `all.so` に無く、L1 への query で知る。
+  届いた `.o` は §5.1 と同じ手順で読む。別プロセスが後から焼いたものは起動時の `all.so` に無く、L1 への query で知る。
   idea_jit.md §4 の「ローカルは `<hash>.so`」は、作るときに記述子入りの `.o` に直す (§5.3 の形ごとの `.so`)。
 
 ---
@@ -266,7 +304,9 @@ intern 済み ID、inline cache のアドレス、子 NODE のポインタで、
   GOT 形の参照は arena 全体で共有する GOT スロットで解く。扱う種類は R_X86_64_64 / 32 / 32S / PC32 / PLT32 /
   GOTPCREL(X)。書き込み可能な節・未対応の再配置・範囲外の addend は false を返す。
 - **arena**: memfd の同じページを RW と RX の 2 ビューで持つ (W^X を保ちつつ、チャンクごとの `mprotect` が要らない)。
-  RX 側は低位の窓 (x86-64: `0x2000_0000`〜`0x7000_0000`) に置く。再配置は RX ビューの番地で計算して RW ビューへ書く。
+  RX 側はホストの text から ±2 GB に収まる場所を探して置き (ホストへの呼び出しを rel32 の直呼びにするため。
+  `ASTRO_LD_NEAR=0` で探さない)、見つからなければどこでもよい (届かない呼び出しはスタブを通る)。
+  再配置は RX ビューの番地で計算して RW ビューへ書く。
   インスタンスは 16B 詰め (object の最大 `sh_addralign` を尊重、`.rodata.cst32` を持つものは 32B)。
   インスタンスは immortal。
 - **arch backend**: 命令セットに触る部分は `runtime/loader/arch_<isa>.h` に閉じ込め、契約は `runtime/loader/arch.h`:
@@ -274,7 +314,7 @@ intern 済み ID、inline cache のアドレス、子 NODE のポインタで、
   | | 中身 |
   |---|---|
   | コンパイル側 | `ASTRO_ARCH_HOLE_IMM(k)` — 穴 k を他の穴から導出されない即値にする。`ASTRO_ARCH_CFLAGS` |
-  | ロード側 | `ASTRO_ARCH_ELF_MACHINE`、`astro_arch_reloc_width/needs_got/apply`、`ASTRO_ARCH_ARENA_LO/HI`、`astro_arch_sync_icache` |
+  | ロード側 | `ASTRO_ARCH_ELF_MACHINE`、`astro_arch_reloc_width/needs_got/apply`、`ASTRO_ARCH_STUB_SIZE` (届かない呼び出しのスタブ)、`astro_arch_sync_icache` |
 
   `ASTRO_ARCH_SUPPORTED 0` の backend (`arch_none.h`、`arch_aarch64.h`) では `op/` を作らず、
   `astro_cs_instantiate` は常に false、ストアは pool で焼く。x86-64 でも `-DASTRO_ARCH_FORCE_NONE` でその状態を再現できる。
