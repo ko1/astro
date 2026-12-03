@@ -651,6 +651,9 @@
 
 ## GC・メモリ
 
+- [P1][S][推定] **ruby-bench の string_malloc_pressure で最大 RSS 59.8 GB（CRuby 0.58 GB）、反復 0.7〜27 s**: run 99（91531c570）は String.new(capacity:) の容量を
+  確保せず 7 ms・0.1 GB。ab06093c2 で容量を確保するようになってから。捨てた String の容量の malloc を GC が数えていない（malloc 圧で GC が走らない）か、
+  解放されていないかは未確認。sp4 の status v80（37eb5ab59、trials/2026-12-02-koruby-status-v80/logs/sp4/all-r1/string_malloc_pressure.koruby.log）（2026-12-03）。
 - [P3][S][推定] **rspec-core の「memory leaks」の例で、例の ivar（before_all / after_all の値）が GC の後も残る（gem の回帰検査、11/04 は一致）**:
   rspec-core の spec/rspec/core/example_spec.rb:472（`GC.start(full_mark: true, immediate_sweep: true)` を 20 回してから ObjectSpace で数える）が
   koruby は `["after_all", "before_all"]` が残り、CRuby は `[]`。37eb5ab59・171e0e772 とも毎回。似た形の小さい再現（トップレベルから呼んだメソッドの中で作った proc が
