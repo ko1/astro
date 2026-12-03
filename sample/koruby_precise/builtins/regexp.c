@@ -772,7 +772,9 @@ static RESULT korb_re_run(CTX *c, korb_value *slots, korb_value re, korb_value s
     const bool sb_subj = KORB_ENC_SB(c->vm, KORB_STR_ENC(subj));
     if (sb_subj) korb_re_u8_flags(c->vm, re);            /* U8FIX decides the pin and the mode below */
     if (UNLIKELY(korb_re_enc_pinned(re) || KORB_STR_ENC(subj) >= KORB_ENC_OTHER_MIN)) {
-        CHECK(korb_re_check_enc(c, slots, re, subj));
+        slots[0] = re; slots[1] = subj;                   /* the /n warning allocates: re and subj may move */
+        CHECK(korb_re_check_enc(c, slots + 2, re, subj));
+        re = slots[0]; subj = slots[1];
         if (KORB_STR_ENC(subj) >= KORB_ENC_OTHER_MIN && KORB_STRING_P(VAL2RE(re)->source)) {
             korb_re_sync_floor(c);
             const RESULT wr = korb_re_run_wide(c, slots, re, subj, startb, m, fn);

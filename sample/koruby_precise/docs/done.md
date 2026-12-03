@@ -3,6 +3,16 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-12-03: STRESS=1（確保ごと）の 6 本の SEGV（korb_re_run の GC 安全）
+
+- [済 12/03] `make test STRESS=1` で 6 本（cov_branch34_1128・cov_fn111_1130・cov_fn149_1130・cov_fn241_1130・cov_fn257_1130・regexp_enc_mods_1123r）が
+  SEGV（WHOLE_CRASH）。原因: `korb_re_run` が引数の `re` / `subj` を持ったまま `korb_re_check_enc` を呼び、その中の `/n` の警告（`korb_warn_r`）の確保で
+  GC が走ると古い番地を読む（gdb で `re` が空になった元の場所、slots は新しい番地）。直し: 呼ぶ間だけ自分の slots に置いて読み直す。
+  6 本とも `/n` の正規表現を使い、直す前の落ち方はすべて `korb_re_run` の中（またはそこから渡した古い文字列を読むエンジンの中）。
+  確認（sp3、同じ木で修正の有無だけ替えて）: STRESS=1 の WHOLE_CRASH 6 → 0・CRASH 0、make test・STRESS の各出力の違いは 6 本と走行ごとに変わる値（一時名・pid・時刻・番地）、修正版だけ digest の拡張が無かった 5 本、
+  深さの境目で揺れる cov_branch16 の ml depth hash だけ、
+  rubyspec NO REGRESSIONS（trials/2026-12-03-koruby-stress-segv6）。
+
 ## 2026-11-30: todo の整理（groom）で移した済みの項目（元の文のまま、元の節ごと。trials/2026-11-21-koruby-todo-small/groom_1130/REPORT.md）
 
 
