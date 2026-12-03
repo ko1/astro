@@ -3123,6 +3123,10 @@ static bool korb_ary_sub_plain_key_p(CTX *c, const korb_value key) {
     for (uint32_t i = 0; i < a->len; i++) if (korb_eq_needs_send(korb_ary_ptr(a)[i])) return false;
     return true;
 }
+/* pair i still holds `key` (a dispatch may have deleted or moved it) */
+static inline bool korb_hash_pair_key_is(const KorbHash *const h, const uint32_t i, const korb_value key) {
+    return i < h->len && korb_hash_pairs(h)[2 * i] == key;
+}
 static int32_t
 korb_hash_find_ctx_h(CTX *c, korb_value *slots, korb_ref href, korb_value key, RESULT *out_err, uint64_t *out_hint)
 {
@@ -3178,12 +3182,16 @@ korb_hash_find_ctx_h(CTX *c, korb_value *slots, korb_ref href, korb_value key, R
             if (((const uint64_t *)korb_strbuf_data(h->khints))[e - 1] != khint) continue;
             const korb_value existing = korb_hash_pairs(h)[2 * (e - 1)];
             if (existing == slots[0]) return (int32_t)(e - 1);
-            slots[3] = slots[0]; slots[4] = existing;
-            const RESULT r = korb_send_impl(c, slots + 5, eqm, 0, 1, NULL, NULL, NULL);   /* searched.eql?(stored) */
+            slots[3] = existing; slots[4] = slots[0]; slots[5] = existing;
+            const RESULT r = korb_send_impl(c, slots + 6, eqm, 0, 1, NULL, NULL, NULL);   /* searched.eql?(stored) */
             if (UNLIKELY(r.state != KORB_NORMAL)) { *out_err = r; return -1; }
-            if (KORB_TRUTHY(r.value)) return (int32_t)(e - 1);
+            if (KORB_TRUTHY(r.value)) {
+                if (korb_hash_pair_key_is(VAL2HASH(KORB_REF_GET(href)), e - 1, slots[3])) return (int32_t)(e - 1);
+                break;                                    /* the #eql? moved or deleted that pair: rescan */
+            }
         }
     }
+rescan:
     for (uint32_t i = 0; ; i++) {
         const KorbHash *const h = VAL2HASH(KORB_REF_GET(href));
         if (i >= h->len) return -1;
@@ -3205,19 +3213,23 @@ korb_hash_find_ctx_h(CTX *c, korb_value *slots, korb_ref href, korb_value key, R
             const RESULT hr = korb_send_impl(c, slots + 5, hashm, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(hr.state != KORB_NORMAL)) { *out_err = hr; return -1; }
             if (!korb_value_eq(hr.value, slots[1])) continue;
-            slots[3] = slots[0]; slots[4] = korb_hash_pairs(VAL2HASH(KORB_REF_GET(href)))[2 * i];
+            if (!korb_hash_pair_key_is(VAL2HASH(KORB_REF_GET(href)), i, slots[3])) goto rescan;   /* #hash reshaped the table */
         } else if (!same_hash) {                          /* a builtin key: its #hash in C (CRuby's any_hash), no dispatch */
             slots[3] = existing;
             const RESULT hr = korb_m_obj_hash(c, slots + 4, KORB_REF_AT(&slots[3]), KORB_SLICE_MAKE(NULL, 0));
             if (UNLIKELY(hr.state != KORB_NORMAL)) { *out_err = hr; return -1; }
             if (!korb_value_eq(hr.value, slots[1])) continue;
-            slots[3] = slots[0]; slots[4] = korb_hash_pairs(VAL2HASH(KORB_REF_GET(href)))[2 * i];
+            if (!korb_hash_pair_key_is(VAL2HASH(KORB_REF_GET(href)), i, slots[3])) goto rescan;
         } else {
-            slots[3] = slots[0]; slots[4] = existing;
+            slots[3] = existing;
         }
-        const RESULT r = korb_send_impl(c, slots + 5, eqm, 0, 1, NULL, NULL, NULL);   /* searched.eql?(stored) */
+        slots[4] = slots[0]; slots[5] = slots[3];
+        const RESULT r = korb_send_impl(c, slots + 6, eqm, 0, 1, NULL, NULL, NULL);   /* searched.eql?(stored) */
         if (UNLIKELY(r.state != KORB_NORMAL)) { *out_err = r; return -1; }
-        if (KORB_TRUTHY(r.value)) return (int32_t)i;
+        if (KORB_TRUTHY(r.value)) {
+            if (korb_hash_pair_key_is(VAL2HASH(KORB_REF_GET(href)), i, slots[3])) return (int32_t)i;
+            goto rescan;                                  /* the #eql? moved or deleted that pair (CRuby searches again) */
+        }
     }
 }
 

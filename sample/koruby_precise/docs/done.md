@@ -46,6 +46,20 @@
 - [P3][S] cov_branch19_1128.rb:ar35/ar36（201-202 行）: **【2026-11-29 fix-2 で直した】`korb_float_range_str`（"%-.10g"、Inf / -Inf / NaN）を足して Array の添字・io・time の範囲外 Float の文言を CRuby に。t/hand/fix2_float_range_1129.rb。** 以下は直す前の記録: A[Float::INFINITY, 1] の RangeError が CRuby "float Inf out of range of integer"、koruby "float Infinity out of range of integer"。
 - [P2][S] **【2026-11-29 fix-3 で直した】** **`s.replace(s)` で Set が空になる**（データを壊す）: CRuby は [1, 2] のまま、koruby は空（自分を clear してから読む）。cov_prelude13_1128.rb:set_replace_self（出力 454 行）。lead 11/28 に P3 から分けた。
 
+## 2026-12-03: Hash のキーの #eql? が探している最中の表を変える（gate は未実施。手元で make test・STRESS 64+PURGE・rubyspec、下の数字）
+
+- [P1][S] **【2026-12-03 直した】CRuby の test_hash.rb の test_delete_eql_deletes_entry（11/30 の 5326943685 で追加）で koruby のメモリが際限なく増える**:
+  原因はリークでなく、`korb_hash_find_ctx_h` が user の `#eql?`（と `#hash`）を呼んだ後に、呼ぶ前の位置をそのまま返していたこと。`#eql?` がその entry を
+  `h.delete` すると、`Hash#delete` は縮んだ表に古い位置で `korb_hash_remove_at` を呼び、n = 0 では `h->len--` が 0 から UINT32_MAX に巻き戻って
+  key hint の `memmove` が約 32 GB 先まで走った（RSS が上限まで増えた）。n >= 1 では次の entry を黙って消した（size が n−1）。`[]=`（test_aset_eql_deletes_entry）・
+  `Set#delete` も同じ穴。直し方: dispatch の後で「その位置にまだ比べたキーがあるか」を見て、無ければ最初から探し直す（CRuby も表が変わったら探し直す）。
+  比べたキーは slots に置いて GC を越える。user の dispatch の無い道（`korb_hash_find_inl` など）には何も足していない。
+  確認: test_hash.rb の `/eql_|reinitialize/` 6 本は 0 failures（変更前は test_delete_eql_deletes_entry でメモリ上限 2G に止められ、aset は 1 failure）。
+  test_hash.rb 全体は 308 本・1 failure（既知の test_memory_size_after_delete だけ。変更前は全体が上限で止まった）。
+  t/hand/hash_eql_mutate_1203.rb（rubyharness b75383e）は CRuby と一致、変更前の binary は上限で止まる。STRESS 1 / 64+PURGE でも一致。
+  make test（12/02 の CRuby df8409fedd）は NEW 1,433 行・69 ファイルで 12/02 の基準と行まで同じ。STRESS 64+PURGE の NEW は cov_hcmp244_1130 3382 の 1 行が増えるが、
+  変更前の binary でも同じに出る（todo に別件で記録）。rubyspec は既知の 5 ファイル（rindex・mkdir・rmdir・unlink・bit_get）だけ。
+
 ## 2026-12-01: fix-25 1 回目（gate は未実施。手のテスト: fix25_misc_1201・fix25_proc_params_1201・fix24_clamp_set_1201。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、警告 0（sp3）。触った領域の rubyspec は dev と gate268 の木で同じ: Integer / sprintf / String#% / time 66 ファイル / proc・method の parameters・to_proc / core/set [6 failures は両方同じ] / format）
 
 - `KORB_SET_DELEG_BLK`（korb_runtime.h）と `Set#each` の `iter_lev`: 255 のときに上げずに下げていた（254 で入ると 255 のまま残る）のを、上げたかどうかの bool を持って上げたときだけ下げる形に。
