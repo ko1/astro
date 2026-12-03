@@ -291,30 +291,27 @@ astro_cs_static_sd_count(void)
 }
 
 #if !ASTRO_CS_NO_DLOPEN && defined(__linux__) && defined(__GLIBC__)
-// A store's SD_ / PGSD_ symbols, read once from its ELF dynamic symbol table: a dlsym per bound body (two, with
-// the descriptor) was a fifth of a startup that binds the ~5,700 prelude bodies.
+// A store's SD_ / PGSD_ symbols, looked up in the .so's own DT_GNU_HASH (all.so is linked --hash-style=gnu): a
+// dlsym per bound body was a fifth of a startup that binds the ~5,700 prelude bodies, and copying the symbol
+// table into a table of our own cost 45 ns per symbol at startup (railsbench 64k symbols: 3 ms).
 #include <link.h>
 #ifndef RTLD_DI_LINKMAP
 #define RTLD_DI_LINKMAP 2
 int dlinfo(void *restrict handle, int request, void *restrict arg);   // _GNU_SOURCE is the host's to set
 #endif
-#define ASTRO_CS_SYMIDX 1
-struct astro_cs_symidx {
-    const void *handle;               // the handle indexed (NULL: none yet)
-    bool ok;                          // false: could not read it, ask dlsym
-    uint32_t mask;
-    const char **name;
-    const void **addr;
+#define ASTRO_CS_GNUHASH 1
+struct astro_cs_gnuhash {
+    const void *handle;               // the handle read (NULL: none yet)
+    bool ok;                          // false: no DT_GNU_HASH (or ASTRO_CS_NO_SYMIDX), ask dlsym
+    uintptr_t base;
+    const ElfW(Sym) *sym;
+    const char *str;
+    const ElfW(Half) *versym;
+    const ElfW(Addr) *bloom;
+    const uint32_t *buckets, *chains;
+    uint32_t nbuckets, symoffset, bloom_size, bloom_shift;
 };
-static struct astro_cs_symidx astro_cs_symidx_all, astro_cs_symidx_pre;
-
-static uint32_t
-astro_cs_symidx_hash(const char *s)
-{
-    uint32_t h = 2166136261u;
-    while (*s) { h ^= (unsigned char)*s++; h *= 16777619u; }
-    return h;
-}
+static struct astro_cs_gnuhash astro_cs_gnuhash_all, astro_cs_gnuhash_pre;
 
 static uintptr_t
 astro_cs_dyn_ptr(const struct link_map *const lm, const ElfW(Dyn) *const d)
@@ -324,71 +321,59 @@ astro_cs_dyn_ptr(const struct link_map *const lm, const ElfW(Dyn) *const d)
 }
 
 static void
-astro_cs_symidx_build(struct astro_cs_symidx *const ix, void *const handle)
+astro_cs_gnuhash_open(struct astro_cs_gnuhash *const g, void *const handle)
 {
-    free(ix->name); free(ix->addr);
-    *ix = (struct astro_cs_symidx){ .handle = handle };
+    *g = (struct astro_cs_gnuhash){ .handle = handle };
     struct link_map *lm = NULL;
     if (getenv("ASTRO_CS_NO_SYMIDX") || dlinfo(handle, RTLD_DI_LINKMAP, &lm) != 0 || !lm) return;
-    const ElfW(Sym) *symtab = NULL;
-    const char *strtab = NULL;
-    const uint32_t *hash = NULL, *gnu = NULL;
+    const uint32_t *gnu = NULL;
     for (const ElfW(Dyn) *d = lm->l_ld; d->d_tag != DT_NULL; d++) {
         switch (d->d_tag) {
-        case DT_SYMTAB:   symtab = (const ElfW(Sym) *)astro_cs_dyn_ptr(lm, d); break;
-        case DT_STRTAB:   strtab = (const char *)astro_cs_dyn_ptr(lm, d); break;
-        case DT_HASH:     hash = (const uint32_t *)astro_cs_dyn_ptr(lm, d); break;
+        case DT_SYMTAB:   g->sym = (const ElfW(Sym) *)astro_cs_dyn_ptr(lm, d); break;
+        case DT_STRTAB:   g->str = (const char *)astro_cs_dyn_ptr(lm, d); break;
+        case DT_VERSYM:   g->versym = (const ElfW(Half) *)astro_cs_dyn_ptr(lm, d); break;
         case DT_GNU_HASH: gnu = (const uint32_t *)astro_cs_dyn_ptr(lm, d); break;
         default: break;
         }
     }
-    if (!symtab || !strtab || (!hash && !gnu)) return;
-    uint32_t nsym;
-    if (hash) nsym = hash[1];
-    else {   // the GNU table has no count: the highest bucket's chain ends at the last symbol
-        const uint32_t nbuckets = gnu[0], symoffset = gnu[1], bloom = gnu[2];
-        const uint32_t *const buckets = gnu + 4 + bloom * (sizeof(ElfW(Addr)) / 4);
-        const uint32_t *const chains = buckets + nbuckets;
-        uint32_t last = 0;
-        for (uint32_t b = 0; b < nbuckets; b++) if (buckets[b] > last) last = buckets[b];
-        if (last < symoffset) nsym = symoffset;
-        else { while (!(chains[last - symoffset] & 1)) last++; nsym = last + 1; }
-    }
-    uint32_t cnt = 0;
-    for (uint32_t i = 0; i < nsym; i++) cnt += symtab[i].st_shndx != SHN_UNDEF && symtab[i].st_name != 0;
-    uint32_t cap = 16;
-    while (cap < cnt * 2) cap *= 2;
-    ix->name = calloc(cap, sizeof(*ix->name));
-    ix->addr = malloc(cap * sizeof(*ix->addr));
-    if (!ix->name || !ix->addr) { free(ix->name); free(ix->addr); ix->name = NULL; ix->addr = NULL; return; }
-    ix->mask = cap - 1;
-    for (uint32_t i = 0; i < nsym; i++) {
-        const ElfW(Sym) *const s = &symtab[i];
-        if (s->st_shndx == SHN_UNDEF || s->st_name == 0) continue;
-        const char *const nm = strtab + s->st_name;
-        uint32_t k = astro_cs_symidx_hash(nm) & ix->mask;
-        while (ix->name[k] && strcmp(ix->name[k], nm) != 0) k = (k + 1) & ix->mask;
-        if (ix->name[k]) continue;   // a version's second entry: the first (default) one wins, as dlsym
-        ix->name[k] = nm;
-        ix->addr[k] = (const void *)(lm->l_addr + s->st_value);
-    }
-    ix->ok = true;
+    if (!g->sym || !g->str || !gnu || gnu[0] == 0 || gnu[2] == 0 || (gnu[2] & (gnu[2] - 1)) != 0) return;
+    g->base = lm->l_addr;
+    g->nbuckets = gnu[0]; g->symoffset = gnu[1]; g->bloom_size = gnu[2]; g->bloom_shift = gnu[3];
+    g->bloom = (const ElfW(Addr) *)(gnu + 4);
+    g->buckets = (const uint32_t *)(g->bloom + g->bloom_size);
+    g->chains = g->buckets + g->nbuckets;
+    g->ok = true;
 }
 
-// true: the answer is in *out (NULL = not in this object); false: ask dlsym
-static bool
-astro_cs_symidx_find(struct astro_cs_symidx *const ix, void *const handle, const char *const sym, const void **const out)
+// Bloom, bucket, chain, as ld.so does for an unversioned lookup.  *out = NULL: not in this object.
+static void
+astro_cs_gnuhash_find(const struct astro_cs_gnuhash *const g, const char *const name, const void **const out)
 {
-    if (ix->handle != handle) astro_cs_symidx_build(ix, handle);
-    if (!ix->ok) return false;
-    uint32_t k = astro_cs_symidx_hash(sym) & ix->mask;
-    while (ix->name[k] && strcmp(ix->name[k], sym) != 0) k = (k + 1) & ix->mask;
-    *out = ix->name[k] ? ix->addr[k] : NULL;
-    return true;
+    *out = NULL;
+    uint32_t h = 5381;
+    for (const unsigned char *p = (const unsigned char *)name; *p; p++) h = h * 33 + *p;
+    const unsigned W = sizeof(ElfW(Addr)) * 8;
+    const ElfW(Addr) w = g->bloom[(h / W) & (g->bloom_size - 1)];
+    if (!((w >> (h % W)) & (w >> ((h >> g->bloom_shift) % W)) & 1)) return;
+    uint32_t i = g->buckets[h % g->nbuckets];
+    if (i < g->symoffset) return;
+    for (;; i++) {
+        const uint32_t c = g->chains[i - g->symoffset];
+        if ((c | 1) == (h | 1)) {
+            const ElfW(Sym) *const s = &g->sym[i];
+            if (s->st_shndx != SHN_UNDEF && ELF64_ST_BIND(s->st_info) != STB_LOCAL
+                && !(g->versym && (g->versym[i] & 0x8000)) && strcmp(g->str + s->st_name, name) == 0) {
+                // ld.so: an absolute symbol's value is its address
+                *out = (const void *)(s->st_shndx == SHN_ABS ? (uintptr_t)s->st_value : g->base + s->st_value);
+                return;
+            }
+        }
+        if (c & 1) return;
+    }
 }
 #endif
 
-// dlsym on a store's handle, through its symbol index when there is one
+// dlsym on a store's handle, through its DT_GNU_HASH when it has one
 static const void *
 astro_cs_handle_sym(void *const handle, const char *const sym, const bool preload)
 {
@@ -397,9 +382,14 @@ astro_cs_handle_sym(void *const handle, const char *const sym, const bool preloa
     return NULL;
 #else
     if (!handle) return NULL;
-#ifdef ASTRO_CS_SYMIDX
-    const void *p;
-    if (astro_cs_symidx_find(preload ? &astro_cs_symidx_pre : &astro_cs_symidx_all, handle, sym, &p)) return p;
+#ifdef ASTRO_CS_GNUHASH
+    struct astro_cs_gnuhash *const g = preload ? &astro_cs_gnuhash_pre : &astro_cs_gnuhash_all;
+    if (g->handle != handle) astro_cs_gnuhash_open(g, handle);
+    if (g->ok) {
+        const void *p;
+        astro_cs_gnuhash_find(g, sym, &p);
+        return p;
+    }
 #else
     (void)preload;
 #endif
@@ -1212,6 +1202,9 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     // -Wl,-Bsymbolic via ASTRO_EXTRA_LDFLAGS so intra-.so symbol
     // references bind locally without a GOT round-trip.
     fprintf(fp, "LDFLAGS ?= ");
+#if defined(__linux__)
+    fprintf(fp, "-Wl,--hash-style=gnu ");   // astro_cs_handle_sym reads DT_GNU_HASH
+#endif
     const char *env_ld = getenv("ASTRO_EXTRA_LDFLAGS");
     if (env_ld && env_ld[0]) {
         fprintf(fp, "%s", env_ld);
