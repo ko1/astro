@@ -189,7 +189,7 @@ NODE ポインタ（`n->u.node_add.lv` 等）はプロセスを跨げないた�
 | ドキュメント | 内容 |
 |---|---|
 | [idea_astrogen.md](./idea_astrogen.md) | ASTroGen の生成物、`node.def` の形式、NodeHead 構造 |
-| [idea_code_store.md](./idea_code_store.md) | Code Store — 特化コードの保存・ロード機構。第 I 部 (§1–§6) は**読む側**: API・ストアの形・ロード戦略 (既定の loader-only: 名前だけの `all.so` を GNU hash で引き、`op/<SD>.o` から機械語と記述子を初回ディスパッチ時に読む。費用の実測と採らなかった案)。第 II 部 (§7) は**実現**: **ロード時ノード束縛** (形で共有した SD にノードごとの値を結ぶ技法。記述子と、その 2 実装 = 間接束縛 (pool) / パッチ束縛 (ローダ)) |
+| [idea_code_store.md](./idea_code_store.md) | Code Store — 特化コードの保存・ロード機構。第 I 部 (§1–§6) は**読む側**: SD の 3 種類 (plain / pool を dlopen、patch をコピー)・ストアの形・ロード戦略 (既定の patch ストア: 名前だけの `all.so` を GNU hash で引き、`op/<SD>.o` から機械語と記述子を初回ディスパッチ時に読む。費用の実測と採らなかった案)。第 II 部 (§7) は**実現**: **ロード時ノード束縛** (形で共有した SD にノードごとの値を結ぶ技法。記述子と、その 2 実装 = 間接束縛 (pool) / パッチ束縛 (ローダ)) |
 | [idea_jit.md](./idea_jit.md) | JIT の設計 — L0/L1/L2 階層、通信プロトコル、状態遷移、トリガー条件 |
 | [idea_evaluation.md](./idea_evaluation.md) | 論文評価 — naruby の構成とベンチマーク結果 |
 | [idea_variadic.md](./idea_variadic.md) | 可変長子ノード列 (variadic node) のための ASTroGen 拡張 |

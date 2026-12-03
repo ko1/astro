@@ -8,7 +8,7 @@ AOT / PG / JIT ([idea_jit.md](./idea_jit.md)) はすべてこの上に乗る。
 この文書は 2 部に分かれる。
 
 - **第 I 部 (§1–§6) code store から読む** — ストアに何が置いてあり、プロセスがそれをどう見つけ、
-  いつ読み込むか。ストアの 3 つの形・名前の引き方 (GNU hash)・loader-only の読み込みと費用。
+  いつ読み込むか。SD の 3 種類 (plain / pool / patch) とストアの形・名前の引き方 (GNU hash)・patch SD のコピーと費用。
 - **第 II 部 (§7) code store を実現する** — SD は木の**形**ごとに 1 つを共有する。それでいて
   ノードごとの**値**を速く使えるようにする仕組み (ロード時ノード束縛)。生成器・記述子・ローダ。
 
@@ -26,26 +26,39 @@ dlopen / リンクまわりの罠は [`code_store_quirks.md`](./code_store_quirk
 - **エントリの選択・コンパイルの時期**: 言語側が決める。code store は「ハッシュ → コード」の管理と読み込みに専念する。
 - **鍵**: 形のハッシュ `Horg` (AOT)。PG では `(Horg, file, line)` から引く `Hopt` (`hopt_index.txt`)。
 
-### 1.1 ストアの 3 つの形
+### 1.1 SD の 3 種類: plain / pool / patch
 
-ストアには 3 つの形がある。名前を引く道 (§4) は 3 つとも同じで、違うのは**引いて何が得られ、ノードの値を
-どう使うか**である。
+SD は、ノードごとの値をどう得るかで 3 種類に焼き分ける。種類が決まればロードの仕方も決まる。
 
-| 形 | 使う所 | `all.so` の中身 | 名前を引いて得るもの | ノードの値 |
-|---|---|---|---|---|
-| **素** | ロード時ノード束縛を使わないサンプル (koruby_precise 以外の全部) | SD 本体 (関数 `SD_<h>`) | dispatcher | SD が実行のたびにノードから読む |
-| **pool** | koruby_precise で、ローダの無い環境 (x86-64 以外・`ASTRO_CS_LOADER_ONLY=0`) | SD 本体 + 記述子 `SD_<h>_desc` | dispatcher + 記述子 → pool を作る | SD が `P[k]` で表から引く (§7.3) |
-| **loader-only** | koruby_precise で、ローダのある環境 (x86-64 Linux) の既定 | 名前 `SD_<h>_desc` だけ | 「焼いてある」ことだけ | 初回ディスパッチで `op/SD_<h>.o` を写し、即値で織り込む (§5, §7.4) |
+| SD | ノードの値の得方 (コンパイル) | ロード | 使う所 |
+|---|---|---|---|
+| **plain** | 実行のたびにノードを辿って読む (`n->u.X.f`) | **dlopen** (`all.so` の関数を同じ形の全ノードで共有) | ロード時ノード束縛を使わないサンプル (koruby_precise 以外の全部) |
+| **pool** | 先頭で `P = n->head.pool` を 1 回読み、`P[k]` で表から引く (`ASTRO_SD_POOL`) | **dlopen** + ノードごとに表を作る | koruby_precise で、ローダの無い環境 (x86-64 以外・wasm) |
+| **patch** | 値を即値の再配置として残す (`ASTRO_SD_PATCH`) | **コピー** (`op/SD_<h>.o` をノードごとに写して再配置) | koruby_precise で、ローダのある環境 (x86-64 Linux) の既定 |
 
-- 素と pool は「`all.so` に全部入れて `dlopen` し、名前で関数を引く」形で、読み方は同じ。違いは中身だけ:
-  pool の SD は同じ `.c` を `ASTRO_SD_POOL` で焼いたもので、ノードの値を `n->u.X.f` でなく `P[k]` から読み、
-  `all.so` には SD と並んで記述子 `SD_<h>_desc` (データ) が入る。結んだあと pool を作る 1 手間が増える (§4.3)。
-- loader-only は `all.so` を名前の表としてだけ使い、機械語は別の場所 (`op/`) から読む。
-- どの形になるか: サンプルが `ASTRO_NODEHEAD_POOL` を定義すると pool 系 (pool / loader-only) になる。そのうえで
-  ローダが使える (`ASTRO_LOADER_SUPPORTED` = pool 系 + Linux + dlopen あり + arch backend あり) なら、焼くとき既定で
-  loader-only にし、ストアに印 `loader_only` を置く。読む側はこの印でストアの形を知る。
+- ロードは dlopen とコピーの 2 通り。plain と pool はどちらも dlopen で、違うのは結んだあとに表を作るかだけ (§4.3)。
+  patch は値をコードに焼くので共有できず、コピーとしか組まない。
+- plain の `.c` は束縛を使わない生成物で、pool / patch とは別物。pool と patch は**同じ `.c`** を `-D` だけ変えて焼き、
+  記述子 `SD_<h>_desc` も共通 (§7.3)。どちらもノード `n` は受け取る (呼び出し規約 `(CTX *, NODE *, VALUE *)`、
+  node.def の本体が遅い経路で `n` を使う) が、速い経路は `n` を辿らない。
+- pool が plain より速いのは、値を読む場所が「散らばったノードを辿る依存ロードの連鎖」から「ノード 1 つぶんの
+  密な表」になるため (§7.9: 命令数はほぼ同じで L1d miss −63%)。
+
+### 1.2 ストアの形 = どの種類の SD を持つか
+
+| ストア | 中身 | `all.so` | コード上の名前 |
+|---|---|---|---|
+| **plain ストア** | plain SD | plain SD 本体 | — |
+| **pool ストア** | pool SD | pool SD 本体 + 記述子 | — |
+| **patch ストア** (既定) | patch SD | 名前 `SD_<h>_desc` だけ (§3) | loader-only (`ASTRO_CS_LOADER_ONLY`、印 `loader_only`) |
+| pool + patch | 両方 | pool SD 本体 + 記述子 | pool ストアを `ASTRO_CS_PATCH=1` で焼く。dlopen で動きつつ一部をコピーで織り込める |
+
+- 名前を引く道 (§4) はどのストアでも同じ。違うのは引いて何が得られるか。
+- どれになるか: サンプルが `ASTRO_NODEHEAD_POOL` を定義すると pool / patch 系になる。そのうえでローダが使える
+  (`ASTRO_LOADER_SUPPORTED` = pool 系 + Linux + dlopen あり + arch backend あり) なら、焼くとき既定で patch ストアにし、
+  印 `loader_only` を置く。読む側はこの印でストアの形を知る。
 - dlopen の無いホスト (wasm32-wasip1) は `all.so` の代わりに、SD を本体にリンクして生成した表
-  (`astro_cs_static_sd_lookup` / `astro_cs_static_desc_lookup`) で引く。中身は pool と同じ。
+  (`astro_cs_static_sd_lookup` / `astro_cs_static_desc_lookup`) で引く。中身は pool ストアと同じ。
   koruby の wasm `--build` は表も引かず、生成した AST 組み立てコードが `SD_<h>` と `SD_<h>_desc` を直接名指しする。
 
 ## 2. API
@@ -86,24 +99,24 @@ code_store/
   hopt_index.txt      PG: (Horg, file, line) → Hopt
   Makefile, sdpre.h   astro_cs_build が生成。pch/ に sdpre.h のプリコンパイル済みヘッダ
 
-  素・pool:
+  plain / pool ストア:
   o/SD_<h>.o          PIC オブジェクト
   all.so              全 o/ をまとめたもの (SD_<h>、pool なら SD_<h>_desc も)
   op/SD_<h>.o         (pool で ASTRO_CS_PATCH=1 のときだけ) ローダ用。pool の上で織り込みを試せる
 
-  loader-only:
+  patch ストア (コード上は loader-only):
   op/SD_<h>.o         機械語 + .astro_desc 節 (記述子)。-DASTRO_SD_PATCH
   all.so              名前だけ: SD_<h>_desc (値 1 の絶対記号) と astro_cs_names_only
   loader_only         この形で焼いたストアの印
 ```
 
-- loader-only の `all.so` は、生成したリンカスクリプト (`SD_<h>_desc = 1;` の並び) と空の `.o` からリンクする
+- patch ストアの `all.so` は、生成したリンカスクリプト (`SD_<h>_desc = 1;` の並び) と空の `.o` からリンクする
   (`-shared -nostdlib -s -Wl,-z,noseparate-code -Wl,--hash-style=gnu`)。
-  - 名前が `SD_<h>` でなく `SD_<h>_desc` なのは、`SD_<h>` があると「関数として結べる」(素・pool) と読まれるため。
+  - 名前が `SD_<h>` でなく `SD_<h>_desc` なのは、`SD_<h>` があると「関数として結べる」(plain / pool) と読まれるため。
   - `op/` を作ってから `all.so` をリンクするので、名前があれば `.o` もある。
   - 大きさ (prelude の 5,657 名): 324,368 バイト (記述子入りだった頃は 3,322,736)。
 - 焼く意図 (`ASTRO_CS_LOADER_ONLY`) と手元のストアの形 (印 `loader_only`) は別の値として扱う。
-  pool な `code_store` と loader-only な `preload_store` が混ざる構成もありうる (§7.6)。
+  pool ストアの `code_store` と patch ストアの `preload_store` が混ざる構成もありうる (§7.6)。
 
 ## 4. 名前を引く (3 つの形で共通)
 
@@ -121,7 +134,7 @@ code_store/
 
 `dlopen` した `all.so` から名前を引くとき、`dlsym` を呼ばず、リンカが作った `DT_GNU_HASH` (bloom → bucket → chain) を
 `dlinfo(RTLD_DI_LINKMAP)` で得た `.dynamic` から直接辿る (`astro_cs_handle_sym` / `astro_cs_gnuhash_find`)。
-**素・pool・loader-only のどの `all.so` でも同じ**で、素・pool なら関数の番地が、loader-only なら値 1 の絶対記号が返る。
+**どのストアの `all.so` でも同じ**で、plain / pool ストアなら関数の番地が、patch ストアなら値 1 の絶対記号が返る。
 
 - glibc の `dlsym` も同じ表を辿るので形式の追加は無い。局所・hidden 記号は飛ばし、`SHN_ABS` は値をそのまま返す。
 - `DT_GNU_HASH` が無い .so と `ASTRO_CS_NO_SYMIDX=1` は `dlsym` に落ちる (検査用)。起動時に表は作らない。
@@ -136,10 +149,10 @@ code_store/
 
 ### 4.3 引いたあと (形ごと)
 
-- **素**: `SD_<h>` が見つかれば dispatcher に据え、`is_specialized` を立てる。
+- **plain**: `SD_<h>` が見つかれば dispatcher に据え、`is_specialized` を立てる。
 - **pool**: 同じく dispatcher を据え、さらに `SD_<h>_desc` を引いて pool を作り `n->head.pool` に置く (§7.3)。
   記述子が無ければ古いストアとみなして abort する。
-- **loader-only**: `SD_<h>` は無い。`SD_<h>_desc` があれば「焼いてある」として名前を結び `is_specialized` を立てるが、
+- **patch ストア**: `SD_<h>` は無い。`SD_<h>_desc` があれば「焼いてある」として名前を結び `is_specialized` を立てるが、
   dispatcher は**インタプリタのまま**で、pool も作らない。機械語はその body が走るときに読む (§5)。
   名前だけの `all.so` (`astro_cs_names_only`) には記述子のバイト列を探しに行かない。
 
@@ -151,7 +164,7 @@ code_store/
 - **別形式の索引ファイル (bloom filter・trie)**: 1 回引く速さは GNU hash と数 ns〜数十 ns しか違わない。
   GNU hash は bloom を前段に持っている。
 
-## 5. loader-only で機械語を読む
+## 5. patch SD をコピーして読む
 
 ### 5.1 手順
 
@@ -178,7 +191,7 @@ code_store/
 
 ### 5.3 採らなかったもの
 
-- **記述子を `all.so` に入れる** (pool と同じ置き方): 記述子は `.o` を読むときにどうせ手元にあり、`.o` から取っても
+- **記述子を `all.so` に入れる** (pool ストアと同じ置き方): 記述子は `.o` を読むときにどうせ手元にあり、`.o` から取っても
   4.4 µs のまま (300/300 形でバイト列一致、記述子の節に再配置 0)。`all.so` が 10 倍になり、焼きも遅い。
 - **形ごとの `.so`**: `dlopen` が `.o` の読みの約 6 倍、焼くたびにリンクも要る。
 - **`all.so` をさらに縮める候補** (prelude 5,657 名):
@@ -215,7 +228,7 @@ code_store/
 | PG | 1 回目の実行後 (Hopt 込み) | 同左 | 2 回目の起動時 (`file` 引数あり) |
 | JIT | 実行中に非同期 | バックグラウンド | 完了通知のあと |
 
-- 最小サンプル (calc の REPL、素の形) は入力ごとに `compile → build → reload → load` を呼ぶ。
+- 最小サンプル (calc の REPL、plain) は入力ごとに `compile → build → reload → load` を呼ぶ。
 - JIT で焼いたものは JIT server からの Compiled 通知で届くので、`all.so` に「あるか」を聞く必要は無い。
   届いた `.o` は §5.1 と同じ手順で読む。別プロセスが後から焼いたものは起動時の `all.so` に無く、L1 への query で知る。
   idea_jit.md §4 の「ローカルは `<hash>.so`」は、作るときに記述子入りの `.o` に直す (§5.3 の形ごとの `.so`)。
@@ -243,8 +256,8 @@ inline cache のアドレス、子 NODE のアドレス — は SD の中でノ�
 | **ロード時ノード束縛** | 技法全体。ノード由来の値をロード時に SD に結びつける |
 | **束縛オペランド** (bound operand) | 結びつける値。形の特殊化のあとに残ったオペランド。コード上の名前は **穴** (`HOLE_*`, `astro_hole_*`) |
 | **記述子** (`SD_<h>_desc`) | ノードからその値をどう取り出すかのレシピ (データ) |
-| **間接束縛** (indirect binding, **pool**) | 共有コード + ノードごとの表。SD は `P[k]` で引く。型クラスでいう辞書渡し |
-| **パッチ束縛** (patch binding, **ローダ**) | ノードごとのコードのコピーに即値で焼く。型クラスでいう単相化 |
+| **間接束縛** (indirect binding) = **pool SD** | 共有コード + ノードごとの表。SD は `P[k]` で引く。型クラスでいう辞書渡し |
+| **パッチ束縛** (patch binding) = **patch SD** + ローダ | ノードごとのコードのコピーに即値で焼く。型クラスでいう単相化 |
 
 パッチ束縛は copy-and-patch (Xu & Kjolstad, OOPSLA 2021) から「穴を外部シンボルで表し、ELF 再配置を頼りに
 実値でパッチする」技法だけを借りている。stencil の選択は構造ハッシュが、連結はベイク時の C コンパイラ
@@ -282,8 +295,8 @@ inline cache のアドレス、子 NODE のアドレス — は SD の中でノ�
   (`ASTRO_LD_SCRATCH=1` で常にスクラッチを通し、両者の一致をテストする)。
 - pool の要素は `unsigned long long` (LP64 で VALUE = long と TBAA が別クラスになり、slot への store が
   `P[k]` の再ロードを強いない。wasm32 でも 64 bit)。
-- 記述子の置き場: loader-only では `op/<SD>.o` の `.astro_desc` 節 (ローダが読んだ `.o` から取る)。
-  pool では `all.so` (`astro_cs_load` が `SD_<h>_desc` を引いて pool を作る)。
+- 記述子の置き場: patch SD は `op/<SD>.o` の `.astro_desc` 節 (ローダが読んだ `.o` から取る)。
+  pool SD は `all.so` (`astro_cs_load` が `SD_<h>_desc` を引いて pool を作る)。
 
 ### 7.4 パッチ束縛の実装: ローダ (`runtime/astro_loader.c`)
 
@@ -295,7 +308,7 @@ intern 済み ID、inline cache のアドレス、子 NODE のポインタで、
 - **`op/` のビルド**: 同じ `c/SD_<h>.c` を `-DASTRO_SD_PATCH` と arch のフラグ (x86-64: `-fpie -fno-jump-tables
   -fno-asynchronous-unwind-tables`) でコンパイルする。
 - **穴の表現**: `P` は `extern char _astro_hole_base[]`、穴 k は `P + k` (再配置の addend = 穴番号)。
-  素の C 式だと gcc が `base+k` を addressing の displacement に畳んだり、別の穴から `lea` で導出したりして、
+  普通の C 式だと gcc が `base+k` を addressing の displacement に畳んだり、別の穴から `lea` で導出したりして、
   即値を独立にパッチすると別ノードの値を読むコードになる。そこで各穴を
   `asm("movabsq $%p1, %0" : "=r" : "i"(P + k))` で不透明な即値にする。"i" 制約のため、このモードの inline SD は
   `always_inline`。32 bit に収まる値の store は `movq $imm32, m64` (R_X86_64_32S、範囲外なら読み込み失敗)。
@@ -317,14 +330,14 @@ intern 済み ID、inline cache のアドレス、子 NODE のポインタで、
   | ロード側 | `ASTRO_ARCH_ELF_MACHINE`、`astro_arch_reloc_width/needs_got/apply`、`ASTRO_ARCH_STUB_SIZE` (届かない呼び出しのスタブ)、`astro_arch_sync_icache` |
 
   `ASTRO_ARCH_SUPPORTED 0` の backend (`arch_none.h`、`arch_aarch64.h`) では `op/` を作らず、
-  `astro_cs_instantiate` は常に false、ストアは pool で焼く。x86-64 でも `-DASTRO_ARCH_FORCE_NONE` でその状態を再現できる。
+  `astro_cs_instantiate` は常に false、pool ストアで焼く。x86-64 でも `-DASTRO_ARCH_FORCE_NONE` でその状態を再現できる。
   `arch_aarch64.h` は未実装で、必要な調査結果 (MOVZ+MOVK 4 本の `_MOVW_UABS_G*`、BL の ±128MB、
   i-cache が非コヒーレントなので `astro_arch_sync_icache` が必須) をヘッダに書いてある。
 
 ### 7.5 束縛の時期: 初回ディスパッチで織り込む
 
-loader-only では、ストアのある body の dispatcher にワンショットのトランポリンを置き、最初に到達したときだけ
-`astro_cs_instantiate` してトランポリンを外す (koruby `main.c` の `korb_inst_mode`。loader-only なら既定で `first`、
+patch ストアでは、焼いてある body の dispatcher にワンショットのトランポリンを置き、最初に到達したときだけ
+`astro_cs_instantiate` してトランポリンを外す (koruby `main.c` の `korb_inst_mode`。patch ストアなら既定で `first`、
 `KORUBY_INSTANTIATE` で `all` / `second` / `hot[:N]` を選べる)。
 
 | (sp4、optcarrot 180f、5 ラウンド交互、2026-09-07) | fps max / median | 織り込み | 起動 (`-e 'p 1'`) |
@@ -341,8 +354,8 @@ loader-only では、ストアのある body の dispatcher にワンショッ�
   (`second` / `hot`)、1 回だけ呼ばれて中でループを回す body を取り逃がし (例: 2000 万回ループで `first` 0.05 s、
   `second` 0.31 s)、実行中のアクティベーションを差し替える手段 (OSR) も無い。body は AST 部分木を評価する 1 個の
   C 関数で、ループの内側は SD に inline 展開されているので、対応づける PC が無い。
-- loader-only では選ばれなかった body の逃げ場が pool でなくインタプリタになる (`hot` で 172.5 fps)。
-  `hot` / `second` は pool 構成でのみ意味を持つ。
+- patch ストアでは選ばれなかった body の逃げ場が pool SD でなくインタプリタになる (`hot` で 172.5 fps)。
+  `hot` / `second` は pool + patch ストアでのみ意味を持つ。
 
 束縛の時期はスケジューリングの選択で、機構の性質ではない (動的リンカの lazy PLT binding と同じ形)。
 
@@ -353,8 +366,8 @@ loader-only では、ストアのある body の dispatcher にワンショッ�
   トランポリンを外した以上キャッシュは古い。成功時にしか呼ばないと、失敗する body が毎回トランポリンに再入し
   `op/<SD>.o` を開き直す (2026-09-08 に修正。ループ 32,000 回で 0.20 s → 0.04 s)。
 - **`--compiled-only` の保証**: 織り込みに失敗した body には poison dispatcher を据える (`@noinline` body は除外)。
-  条件は「戻した dispatcher がインタプリタ既定か」で判断する。loader-only 判定はプロセス単位なので、
-  pool な `code_store` と loader-only な `preload_store` が混ざる構成で誤判定する。
+  条件は「戻した dispatcher がインタプリタ既定か」で判断する。patch ストアかの判定 (`astro_cs_is_loader_only`) はプロセス単位なので、
+  pool ストアの `code_store` と patch ストアの `preload_store` が混ざる構成で誤判定する。
 - `hot` の終了処理で entry 配列を並べ替えると、生きているトランポリンが持つ entry ポインタが別 body を指す。
   元の dispatcher を先に読み、添字の配列を並べ替える。
 
@@ -396,9 +409,9 @@ loader-only では、ストアのある body の dispatcher にワンショッ�
 
 | 構成 | fps | 主な変化 |
 |---|---|---|
-| 値をノードから読む (束縛なし、2026-09-06) | 172 | — |
-| 間接束縛 (pool) | 206 | L1d miss −63%、命令数 −1.1% |
-| パッチ束縛 (loader-only、`first`、2026-09-07) | 234 (max) | L1d miss は pool からさらに −55% (`all` で測定) |
+| plain SD (束縛なし、2026-09-06) | 172 | — |
+| pool SD (間接束縛) | 206 | L1d miss −63%、命令数 −1.1% |
+| patch SD (パッチ束縛、patch ストア、`first`、2026-09-07) | 234 (max) | L1d miss は pool からさらに −55% (`all` で測定) |
 
 pool が即値の実験 (+10.6%) を超えたのは、ic や子 NODE* まで密な表に載り、SD の複製が無いため。
 ローダは残りの依存ロードも即値に変える。ベンチ毎の数字・microbench・経緯は
