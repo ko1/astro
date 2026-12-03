@@ -5,7 +5,7 @@
 > **用語**: この文書が扱うのは **ロード時ノード束縛 (load-time node binding)** の
 > うち、束縛先がコードである **パッチ束縛** である。もう一方の **間接束縛** (共有コード +
 > ノードごとの表を `P[k]` で引く) とは上流のオペランド抽出を共有し、違うのは最終表現。
-> 全体の設計と語彙は `docs/idea_code_store.md` §7.2 を参照。
+> 全体の設計と語彙は `docs/idea_code_store.md` §2.4.2 を参照。
 >
 > **文献との関係**: copy-and-patch (Xu & Kjolstad, **OOPSLA 2021**) から借りているのは
 > **「穴を外部シンボルで表し、ELF 再配置レコードを頼りに実値でパッチする」技法だけ**で
@@ -108,7 +108,7 @@ copy-and-patch ならそれも即値にできるので、上限はもう少し�
 
 ## 判断
 
-(framework 側の設計は `docs/idea_code_store.md` §7: 穴の抽象、dlopen+初期化コード (pool) 経路と
+(framework 側の設計は `docs/idea_code_store.md` §2.4〜2.6: 穴の抽象、dlopen+初期化コード (pool) 経路と
 ローダ経路の両対応。)
 
 B は +10.6% だが、**SD を 1 プログラムの intern 順に鍵づけする**ので、別プログラムの
@@ -149,7 +149,7 @@ koruby は require 不要 bundle (koruby 専用の File shim を含むので CRu
 - interp 行 (`--plain`) は user code を木で歩く。ただし固定 prelude は baked SD のまま
   (prelude は preload.so の SD)、つまり 72.2 fps は**インタプリタ側に有利**な値。
 
-## 結果: 経路 P (穴 + pool、2026-09-06、`docs/idea_code_store.md` §7.9)
+## 結果: 経路 P (穴 + pool、2026-09-06、`docs/idea_code_store.md` §2.9)
 
 SD は site 固有値を NODE から読まず、SD インスタンスの穴の表 `n->head.pool` (`astro_hole_t[]`、
 load 時に記述子 `SD_<h>_desc` を walker が再生して埋める) から `P[k]` で読む。inline SD には
@@ -197,7 +197,7 @@ rubyspec 6 ディレクトリ (language / core/kernel / array / module / proc / 
 ホスト側 `korb_runtime.o` が WASI 未対応シンボル (`pwd.h` / `chroot` / `fchdir` / `tzset` /
 `LONG_MAX` / `CLOCK_*_CPUTIME_ID`) で落ちるため .wasm の実行確認は未 (P とは無関係)。
 
-## 結果: 経路 L (ローダ、spike、2026-09-06、`docs/idea_code_store.md` §7.4)
+## 結果: 経路 L (ローダ、spike、2026-09-06、`docs/idea_code_store.md` §2.6)
 
 `runtime/astro_loader.c`。bake 時 `ASTRO_CS_PATCH=1` で store に `op/` (`-fno-pic -mcmodel=medium
 -DASTRO_SD_PATCH` の .o、穴 = `_astro_hole_base + k` への R_X86_64_64) を作り、`KORUBY_INSTANTIATE=hot`

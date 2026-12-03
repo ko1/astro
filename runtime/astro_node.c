@@ -296,7 +296,7 @@ alloc_dispatcher_name_hash(NODE *n)
 
 #ifdef ASTRO_NODEHEAD_POOL
 // ---------------------------------------------------------------------------
-// Holes (pool mode, docs/idea_code_store.md §7)
+// Holes (pool mode, docs/idea_code_store.md §2.4)
 // ---------------------------------------------------------------------------
 //
 // Which values a hole table holds is a property of the node's SHAPE, so it does

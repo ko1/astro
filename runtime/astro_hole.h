@@ -1,7 +1,7 @@
 #ifndef ASTRO_HOLE_H
 #define ASTRO_HOLE_H
 
-// Holes (docs/idea_code_store.md §7): site-specific values an SD template
+// Holes (docs/idea_code_store.md §2.4): site-specific values an SD template
 // used to read from the NODE tree (symbol IDs, line numbers, cache addresses,
 // child NODE pointers ...).  In pool mode each SD *instance* owns a table of
 // hole values (`n->head.pool`), filled once at load by the generated

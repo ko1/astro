@@ -1,4 +1,4 @@
-// ASTro node-weaving loader (docs/idea_code_store.md §7).
+// ASTro node-weaving loader (docs/idea_code_store.md §2.6).
 //
 // A normal loader resolves an object's relocations from a symbol table, once,
 // when a module is mapped.  This one instantiates the SAME object once per AST

@@ -1,4 +1,4 @@
-// Architecture backend for the loader path (docs/idea_code_store.md §7).
+// Architecture backend for the loader path (docs/idea_code_store.md §2.6).
 //
 // The pool path is portable C and needs nothing from here.  The loader path —
 // copy an SD's object per AST node and write the hole values into the code as

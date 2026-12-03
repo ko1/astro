@@ -105,7 +105,7 @@ by `requestAnimationFrame` anyway.
 wasm has no `dlopen` and no runtime C compiler, so the loader (copy-and-patch)
 does not exist there: `ASTRO_LOADER_SUPPORTED` is 0 and every hole is read from
 the per-instance table, `n->head.pool`, filled at startup by replaying each
-shape's descriptor. See `docs/idea_code_store.md` §7.
+shape's descriptor. See `docs/idea_code_store.md` §2.4.
 
 The descriptors are emitted as `offsetof`/`sizeof` expressions, not as numbers,
 precisely so this cross build works: the store is baked by a native x86-64

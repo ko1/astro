@@ -198,7 +198,7 @@ hash に ID を含めると SD が 1 プログラムの intern 順に鍵づけ�
 減る。ASTro の Reusable の原則に反するのでツリーには入れず (tag
 `perf-send-cache-bake-experiment` と trials の patch に保存)、上限の参照値として残す。
 `--build` の `data_offset` 未宣言 (master でもコンパイル不能) だけは別 commit で修正。
-本命は共有テンプレート + 穴 (docs/idea_code_store.md §7、copy_and_patch.md)。
+本命は共有テンプレート + 穴 (docs/idea_code_store.md §2.4、copy_and_patch.md)。
 
 ## 2026-09-06 (round 3): fat inline cache + block 形状 flag (成功・optcarrot +3.2%)
 

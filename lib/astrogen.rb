@@ -84,7 +84,7 @@ module ASTroGen
         def ref? = @ref
         def child? = @child
 
-        # Pool mode (docs/idea_code_store.md §7): a `hole?` operand is not
+        # Pool mode (docs/idea_code_store.md §2.4): a `hole?` operand is not
         # read from the NODE by the SD but from the SD instance's hole table
         # (`P[k]`, filled at load by SD_<h>_fill).  Embedders decide per
         # operand (koruby: @sym, line, caches, void *, Symbol literals, child
@@ -402,7 +402,7 @@ module ASTroGen
       def specializer_epilogue = nil
 
       # --------------------------------------------------------------------
-      # Pool mode (docs/idea_code_store.md §7).  Off by default; an embedder
+      # Pool mode (docs/idea_code_store.md §2.4).  Off by default; an embedder
       # opts in by overriding the class method (and answering Operand#hole?).
       # The dispatcher ABI is unchanged: the public SD reads its instance's
       # hole table from n->head.pool; inline SDs take it as an extra `P`

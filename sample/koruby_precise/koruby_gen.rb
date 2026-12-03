@@ -118,7 +118,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       C
     end
 
-    # Pool mode (docs/idea_code_store.md §7): site-specific operands come from
+    # Pool mode (docs/idea_code_store.md §2.4): site-specific operands come from
     # the SD instance's hole table.  `KORUBY_POOL=0` at codegen restores the
     # runtime NODE references (A/B only).
     def self.pool_mode? = ENV['KORUBY_POOL'] != '0'

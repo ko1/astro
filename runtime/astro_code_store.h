@@ -80,7 +80,7 @@ bool astro_cs_preload_has(NODE *n);
 node_dispatcher_func_t astro_cs_static_sd_lookup(const char *sym);
 uint32_t               astro_cs_static_sd_count(void);
 
-// Pool mode (ASTRO_NODEHEAD_POOL, docs/idea_code_store.md §7): a static table
+// Pool mode (ASTRO_NODEHEAD_POOL, docs/idea_code_store.md §2.5): a static table
 // must also resolve "SD_<hash>_desc", the shape's hole descriptor —
 // astro_cs_load aborts on an SD that has none.  Weak no-table default.
 // (koruby's wasm --build bypasses the table: the emitted AST builder names
@@ -95,7 +95,7 @@ const uint8_t *astro_cs_static_desc_lookup(const char *sym);
 // body (astro_cs_instantiate) before it can run compiled.
 bool astro_cs_is_loader_only(void);
 
-// Loader path (docs/idea_code_store.md §7, pool mode, x86-64 Linux): copy the
+// Loader path (docs/idea_code_store.md §2.6, pool mode, x86-64 Linux): copy the
 // SD's op/<SD>.o per instance with n's hole values patched in as immediates
 // and install the copy as n->head.dispatcher.  Needs op/ built (ASTRO_CS_PATCH=1
 // at bake) and n already bound by astro_cs_load.  Returns false — leaving the

@@ -65,7 +65,7 @@ struct NodeHead {
     uint32_t nholes;            /* SPECIALIZE-time: hole count of this subtree's SD */
     const char *dispatcher_name;
     node_dispatcher_func_t dispatcher;
-    const astro_hole_t *pool;   /* hole table of this SD instance (idea_code_store.md §7) */
+    const astro_hole_t *pool;   /* hole table of this SD instance (idea_code_store.md §2.4) */
 };
 _Static_assert(sizeof(struct NodeFlags) <= 8, "NodeFlags must not grow the node head");
 /* NodeHead carries pool/nholes: enables the framework's pool-mode paths. */

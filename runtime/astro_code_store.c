@@ -1270,7 +1270,7 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     fprintf(fp, "all: all.so\n");
     fprintf(fp, "\n");
 #if ASTRO_LOADER_SUPPORTED
-    // Loader-path objects (docs/idea_code_store.md §7, astro_cs_instantiate):
+    // Loader-path objects (docs/idea_code_store.md §2.6, astro_cs_instantiate):
     // the same sources, non-PIC with holes left as relocations.  Kept in op/
     // (never linked into all.so).  Built by `make patch`.
     fprintf(fp, "POBJS = $(patsubst c/%%.c,op/%%.o,$(SRCS))\n");
