@@ -9239,11 +9239,11 @@ korb_class_dup(CTX *c, korb_value *slots, korb_value src)
     /* The mutable containers get COPIES: the copy must be able to include a
      * module, set a class ivar or a class variable without writing through to
      * the source (`K.dup.instance_variable_set(:@x, 1)` changed K). */
-    { const KorbClass *const s1 = VAL2CLASS(slots[0]);   /* re-read: every block below allocates */
-      const korb_value lists[2] = { s1->included, s1->prepended };
-      for (int li = 0; li < 2; li++) {
-          if (!KORB_ARRAY_P(lists[li])) continue;
-          slots[2] = lists[li];
+    { for (int li = 0; li < 2; li++) {
+          const KorbClass *const s1 = VAL2CLASS(slots[0]);   /* re-read each round: the previous round allocated */
+          const korb_value l = li == 0 ? s1->included : s1->prepended;
+          if (!KORB_ARRAY_P(l)) continue;
+          slots[2] = l;
           slots[3] = UNWRAP(korb_ary_new(c, slots + 4, VAL2ARY(slots[2])->len));
           korb_ref dst = KORB_REF_AT(&slots[3]);
           for (uint32_t i = 0; i < VAL2ARY(slots[2])->len; i++)
@@ -9253,11 +9253,11 @@ korb_class_dup(CTX *c, korb_value *slots, korb_value src)
           c->vm->mro_serial++;
       } }
     CHECK(korb_chain_copy(c, slots + 4, &slots[0], &slots[1]));   /* the iclass chain follows (stage 1) */
-    { const KorbClass *const s2 = VAL2CLASS(slots[0]);   /* re-read after the array copies above */
-      const korb_value srcs[2] = { s2->cvars, s2->class_ivars };
-      for (int hi = 0; hi < 2; hi++) {
-          if (!KORB_HASH_P(srcs[hi])) continue;
-          slots[2] = srcs[hi];
+    { for (int hi = 0; hi < 2; hi++) {
+          const KorbClass *const s2 = VAL2CLASS(slots[0]);   /* re-read each round: the previous round allocated */
+          const korb_value h = hi == 0 ? s2->cvars : s2->class_ivars;
+          if (!KORB_HASH_P(h)) continue;
+          slots[2] = h;
           slots[3] = UNWRAP(korb_hash_new(c, slots + 4, VAL2HASH(slots[2])->len + 1));
           korb_ref dst = KORB_REF_AT(&slots[3]);
           for (uint32_t i = 0; i < VAL2HASH(slots[2])->len; i++) {
