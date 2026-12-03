@@ -8,11 +8,8 @@
 #define ASTRO_ARCH_SUPPORTED 1
 #define ASTRO_ARCH_NAME      "x86-64"
 
-// op/*.o build flags.  -mcmodel=medium makes the compiler address the hole
-// symbol with a 64-bit immediate (movabs) instead of a RIP-relative form, so
-// the value can be patched per instance; -fno-pic/-fno-plt keep calls and data
-// references direct; -fno-jump-tables keeps .rodata free of code addresses that
-// would need their own relocation pass.
+// op/*.o build flags.  -fno-jump-tables keeps .rodata free of code addresses
+// that would need their own relocation pass.
 // The hole descriptor stays in the object (section .astro_desc, never copied
 // into an instance): the loader reads it from the .o it weaves.
 // -fpie: data is rip-relative, so an instance runs correctly at any address
@@ -26,14 +23,10 @@
 #define ASTRO_ARCH_CFLAGS \
     "-fpie -fno-jump-tables -fno-asynchronous-unwind-tables"
 
-// The medium code model reaches .rodata with 32-bit absolute addresses, so the
-// executable view of an instance has to live in the low 2 GB.
 // A call whose target is out of rel32 range needs a trampoline, exactly as a
 // linker's PLT entry does: movabs $target,%r11 ; jmp *%r11.  %r11 is the ABI's
 // scratch register, so no argument or return register is disturbed.
 #define ASTRO_ARCH_STUB_SIZE 16
-#define ASTRO_ARCH_ARENA_LO 0x20000000u
-#define ASTRO_ARCH_ARENA_HI 0x70000000u
 
 #endif /* ASTRO_HOLE_ARCH_X86_64_H */
 

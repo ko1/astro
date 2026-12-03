@@ -20,11 +20,11 @@
 //  2. Calls.  BL reaches ±128 MB (R_AARCH64_CALL26/JUMP26).  Either place the
 //     arena within ±128 MB of the host text, or route every host call through
 //     the per-instance GOT with ADRP+LDR (R_AARCH64_ADR_GOT_PAGE +
-//     LD64_GOT_LO12_NC), which is the portable choice and matches what the
-//     x86-64 backend already does with -fno-plt.
+//     LD64_GOT_LO12_NC).  x86-64 calls direct and falls back to a stub
+//     (ASTRO_ARCH_STUB_SIZE); the same shape works here.
 //  3. Data addressing.  ADRP+ADD (R_AARCH64_ADR_PREL_PG_HI21 + ADD_ABS_LO12_NC)
 //     reaches ±4 GB from the instruction, so .rodata inside the same chunk is
-//     fine and no low-address arena window is needed: ARENA_LO/HI stay 0.
+//     fine and the arena may sit anywhere.
 //  4. I-cache.  Unlike x86, the two views are NOT coherent: after patching an
 //     instance the backend must run `dc cvau` / `dsb ish` / `ic ivau` / `isb`
 //     over the copied range (__builtin___clear_cache covers this) before the

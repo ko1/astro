@@ -437,8 +437,7 @@ astro_hole_sub(struct astro_hole_buf *const d, uint32_t *const h,
 }
 
 // Public descriptors wait here until the whole file is written: they go after
-// the SD text, so a build can drop the text (-DASTRO_SD_DESC_ONLY) and keep the
-// data.  That is what a loader-only store links into all.so.
+// the SD text.  A loader-only store keeps them in op/<SD>.o (.astro_desc).
 static struct { const char *name; const struct astro_hole_op *v; uint32_t n, nholes, depth; } *astro_hole_pending;
 static uint32_t astro_hole_pending_n, astro_hole_pending_capa;
 

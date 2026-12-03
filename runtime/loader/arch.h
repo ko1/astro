@@ -13,17 +13,13 @@
 //                              relocation carries k as its addend, in a form
 //                              the compiler cannot fold into another hole's
 //                              (see arch_x86_64.h for why that matters)
-//     ASTRO_ARCH_CFLAGS_LOW    same, for the below-4GB arena placement
-//                              (defaults to ASTRO_ARCH_CFLAGS)
 //     ASTRO_ARCH_CFLAGS        flags the store must use for op/*.o so the
-//                              holes survive as relocations (code model, no
-//                              PIC/PLT indirection, no jump tables, ...)
+//                              holes survive as relocations (no jump tables, ...)
 //
 //   load side (in the loader)
 //     ASTRO_ARCH_ELF_MACHINE   EM_* this backend accepts
-//     ASTRO_ARCH_ARENA_LO/HI   address window the executable view must sit in
-//                              (0/0 = anywhere).  Set it when the code model
-//                              addresses data with a limited-width immediate.
+//     ASTRO_ARCH_STUB_SIZE     bytes of a far-call stub (0 = none: every
+//                              pc-relative call must reach as placed)
 //     astro_arch_reloc_width(t)      bytes a relocation of type t writes (0 = unsupported)
 //     astro_arch_reloc_needs_got(t)  true if t resolves through a GOT slot
 //     astro_arch_reloc_apply(...)    write one relocation; false = out of range
@@ -58,12 +54,6 @@
 #ifndef ASTRO_ARCH_NAME
 #define ASTRO_ARCH_NAME "unknown"
 #endif
-#ifndef ASTRO_ARCH_ARENA_LO
-#define ASTRO_ARCH_ARENA_LO 0
-#endif
-#ifndef ASTRO_ARCH_ARENA_HI
-#define ASTRO_ARCH_ARENA_HI 0
-#endif
 #ifndef ASTRO_ARCH_GOT_SLOT
 #define ASTRO_ARCH_GOT_SLOT 8
 #endif
@@ -72,12 +62,7 @@
 #endif
 #endif
 
-#ifndef ASTRO_ARCH_CFLAGS_LOW
-#define ASTRO_ARCH_CFLAGS_LOW ASTRO_ARCH_CFLAGS
-#endif
-
-// Backends without far-call trampolines: every pc-relative call is assumed to
-// reach, which is true when the arena sits inside the code model's window.
+// Backends without far-call trampolines: every pc-relative call is assumed to reach.
 #if defined(ASTRO_LOADER_IMPL) && ASTRO_ARCH_STUB_SIZE == 0
 #define astro_arch_reloc_is_pcrel32(t)          (false)
 #define astro_arch_reloc_pcrel32_fits(S, A, w)  (true)

@@ -1088,9 +1088,8 @@ astro_cs_compile(NODE *entry, const char *file)
     fprintf(fp, "#include \"%s/node.h\"\n", astro_cs.src_dir);
     fprintf(fp, "#endif\n\n");
 #ifdef ASTRO_NODEHEAD_POOL
-    // Everything from here to the descriptors is the SD text.  A loader-only
-    // store compiles this file with -DASTRO_SD_DESC_ONLY and keeps only the
-    // data: the code it needs lives in op/<SD>.o, woven per node.
+    // Everything from here to the descriptors is the SD text.  No store build defines
+    // ASTRO_SD_DESC_ONLY now (the descriptor-only od/ is gone); it still drops the text.
     fprintf(fp, "#ifndef ASTRO_SD_DESC_ONLY\n");
 #endif
     // NODE_SKIP_COLD: skip the cold helper definitions that node.def guards.
