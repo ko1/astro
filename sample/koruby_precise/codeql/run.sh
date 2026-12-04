@@ -77,6 +77,9 @@ VRAG_BASELINE=253
 # the calls in between are korb_re_load (dlopen / dlsym only) and the regex library's names lookup through a function pointer; neither allocates.
 # 2026-12-02: objptr 171 with the closure of nogc.qll (201 with the old one on this source): the regex library's
 # calls, counted as may-GC at their own site before, are now known not to (koruby_regex.so cannot reach the heap).
+# 2026-12-04: the query also seeds a SELF_* macro (it wraps VAL2*; the outer macro was the only one looked at).
+# Its new rows were Range#min / #max's and String#[]'s object after the #to_int on an argument, and the case
+# transform's after korb_str_case_wide: all fixed, so the count is back to 171.  trials/2026-12-04-codeql-widen.
 OBJPTR_BASELINE=171
 PARKED_BASELINE=8
 # local-value-array ratchet (2026-10-21): 37 rows before that day's fixes (the yaml_bridge.c one was a SEGV);
@@ -222,10 +225,10 @@ NXA=$(runq "$KDB" addr_value_after_gc.ql | n_hits)
 echo "addr-value-after-gc:    self-test 2 TP / 7 TN,  koruby 0 hazards        ok"
 
 # 8. objptr-after-gc  (ratchet: a VAL2* object pointer held across a may-GC call)
-[ "$(runq "$SDB" objptr_after_gc.ql | n_hits)" -eq 1 ] || fail "objptr_after_gc self-test != 1"
+[ "$(runq "$SDB" objptr_after_gc.ql | n_hits)" -eq 2 ] || fail "objptr_after_gc self-test != 2"
 NOP=$(runq "$KDB" objptr_after_gc.ql | n_hits)
 [ "$NOP" -le "$OBJPTR_BASELINE" ] || { runq "$KDB" objptr_after_gc.ql | grep "stale under"; fail "objptr-after-gc $NOP > baseline $OBJPTR_BASELINE"; }
-echo "objptr-after-gc:        self-test 1 TP / 1 TN,  koruby $NOP (<= $OBJPTR_BASELINE)   ok"
+echo "objptr-after-gc:        self-test 2 TP / 1 TN,  koruby $NOP (<= $OBJPTR_BASELINE)   ok"
 
 # 9. parked-param-after-gc  (ratchet: a parameter parked in a slot, then used bare after a may-GC call)
 [ "$(runq "$SDB" parked_param_after_gc.ql | n_parked)" -eq 1 ] || fail "parked_param_after_gc self-test != 1"

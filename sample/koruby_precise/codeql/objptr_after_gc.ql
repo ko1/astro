@@ -12,7 +12,7 @@ import gc_reach
 predicate seed(SsaDefinition def, StackVariable v, ControlFlowNode start) {
   v.getType().getUnspecifiedType() instanceof PointerType and
   exists(Expr src, MacroInvocation mi |
-    src = def.getDefiningValue(v) and mi.getMacroName().matches("VAL2%") and
+    src = def.getDefiningValue(v) and (mi.getMacroName().matches("VAL2%") or mi.getMacroName().matches("SELF_%")) and
     mi.getExpr() = src.getUnconverted()) and
   start = def.getDefinition()
 }

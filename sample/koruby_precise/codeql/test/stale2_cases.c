@@ -20,6 +20,9 @@ void bad_phi(void) { korb_value v = slots[0]; may_gc(); if (cond()) v = slots[1]
 void ok_addr(void) { korb_value v = slots[0]; reroot(&v); sink(v); }
 /* BAD (objptr_after_gc): the Range pointer is taken before the collection. */
 void bad_obj(void) { const KorbRange *r = VAL2RANGE(slots[0]); may_gc(); sink(r->rbegin); }
+/* BAD (objptr_after_gc): through a SELF_* macro wrapping VAL2* (Range#min, 2026-12-04). */
+#define SELF_RANGE VAL2RANGE(slots[0])
+void bad_self(void) { const KorbRange *r = SELF_RANGE; may_gc(); sink(r->rbegin); }
 /* GOOD: re-derived from the slot after it. */
 void ok_obj(void) { const KorbRange *r = VAL2RANGE(slots[0]); may_gc(); r = VAL2RANGE(slots[0]); sink(r->rbegin); }
 /* BAD (parked_param_after_gc): parked, collected, then the bare parameter used. */
