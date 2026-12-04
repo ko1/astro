@@ -17867,10 +17867,11 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
      * three meta cells land in fresh scratch — no caller reservation needed. */
     korb_value *const bf = slots + 3;
     char cstack_probe;
-    if (UNLIKELY(bf + 1 + blocals + KORB_FRAME_SLACK > c->slots_limit ||
-                 &cstack_probe < c->cstack_limit)) {
+    korb_value *const resv = bf + 1 + blocals + KORB_FRAME_SLACK;
+    if (UNLIKELY(resv > c->slots_limit || &cstack_probe < c->cstack_limit)) {
         return korb_raise(c, slots, KORB_E_SYSSTACK, 0, "stack level too deep");
     }
+    if (UNLIKELY(resv > c->slots_high_water)) c->slots_high_water = resv;
     /* keyword params: a trailing Hash is consumed as kwargs (like methods), so
      * the positional binding below sees only the positional args. */
     const struct korb_kw_info *const kw = korb_entry_kw_info(block);

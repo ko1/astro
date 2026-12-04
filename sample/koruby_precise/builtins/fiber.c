@@ -382,6 +382,8 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
 
     KorbFiberRep *const prev = c->vm->running_fiber;
     korb_value *const s_slots = c->slots; korb_value *const s_top = c->slots_top;
+    /* the recorded top is `slots`: the high water must cover it, or what lies between is never zeroed */
+    if (slots > c->slots_high_water) c->slots_high_water = slots;
     korb_value *const s_limit = c->slots_limit; korb_value *const s_hw = c->slots_high_water;
     const char *const s_cstack = c->cstack_limit;
     const korb_value s_cfunc_link = c->cfunc_link;          /* names a frame in the resumer's stack */
@@ -837,6 +839,7 @@ korb_fiber_suspend(CTX *c, korb_value *slots, KorbFiberRep *const rep)
      * is this yield frame's cursor — above all of the fiber's live data and below
      * its (unscanned) scratch — the same role c->slots_top plays for the active
      * stack at a korb_alloc-triggered GC. */
+    if (slots > c->slots_high_water) c->slots_high_water = slots;   /* hw covers the recorded top */
     rep->vslots_top = slots; rep->vslots_hw = c->slots_high_water;
     rep->vcfunc_link = c->cfunc_link;                  /* travels with this fiber's stack */
     rep->vcarry_base = c->carry_base; rep->vcarry_line_bits = c->carry_line_bits;

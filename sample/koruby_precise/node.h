@@ -1911,6 +1911,7 @@ korb_invoke_blk_entry_ic(CTX *c, korb_value *slots, const struct korb_inlcache *
                          const NODE *block, korb_value *def_env, const korb_value *captured_self, const bool recv_site)
 {
     korb_value *const top = slots - argc + ic->m->locals_cnt;
+    if (UNLIKELY(top + KORB_FRAME_SLACK > c->slots_high_water)) c->slots_high_water = top + KORB_FRAME_SLACK;
     top[-3] = (korb_value)((uintptr_t)block | 1u);
     top[-2] = (korb_value)(uintptr_t)def_env;
     top[-1] = *captured_self;

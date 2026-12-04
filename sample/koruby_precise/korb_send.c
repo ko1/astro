@@ -3041,6 +3041,8 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
      * the gap.  recv lands at slots[3] (= new base[-1]); slots[0..2] become the
      * header.  Cheap (argc small) and only on this slow dispatch path — the
      * @framehdr fast path inlines korb_invoke_simple and never gets here. */
+    /* a C method sending from C (Hash#eql? on nested hashes) reserves no frame: reserve like one, for the callee's scratch too */
+    if (UNLIKELY(slots + 4 + argc + KORB_FRAME_SLACK > c->slots_high_water)) c->slots_high_water = slots + 4 + argc + KORB_FRAME_SLACK;
     memmove(slots + 3, slots - (korb_sword_t)argc - 1, ((size_t)argc + 1) * sizeof(korb_value));
     slots[0] = 0;                                       /* callee base[-4] (identity) */
     /* base[-3] is the callee's frame link (node.h): only what the caller handed

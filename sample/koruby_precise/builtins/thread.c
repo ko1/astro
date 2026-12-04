@@ -515,6 +515,7 @@ korb_thread_ctx_save(CTX *c, struct korb_thread *cur, korb_value *slots)
     struct korb_vm *const vm = c->vm;
     KorbFiberRep *const f = vm->running_fiber;
     korb_tl_gvars_swap(c, cur, true);
+    if (slots > c->slots_high_water) c->slots_high_water = slots;   /* hw covers the recorded top */
     cur->saved_fiber = f;
     cur->root_fiber = vm->root_fiber;
     if (f != NULL) {
