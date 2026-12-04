@@ -178,6 +178,7 @@
 
 ## 組み込みクラス・標準ライブラリ（String / Encoding / Regexp / Hash / Array / Enumerator / Time / IO の変換ほか）
 
+- [P3][S] **`Math.log(2**2000, 2**1500)` が koruby 10.615384615384615、CRuby 1.3333333333333333**（range_duck_compat_1018.rb の log 行）: 手元・sp3 の両方で同じ。gate は NEW にしていないので、gate が使い回す CRuby 出力も古いか既知扱いの可能性（未確認、2026-12-04）。底が大きな Bignum のときの換算の誤り。
 - [P1][S] **`Struct#values_at` に終端の巨大な Range を渡すとメモリを食い尽くす**: `Struct.new(:a, :b).new(1, 2).values_at(0..2**63-1)` が
   CRuby は IndexError「index 9223372036854775806 too big」、koruby は korb_m_struct_values_at（korb_runtime.c）の `for (i = b; i <= last; i++)` が
   範囲の要素を 1 つずつ push し続け、4G の上限で殺される（gdb: korb_ary_push_val → korb_ary_ensure → korb_ary_set_capa、1 秒で RSS 1.6 GB）。
