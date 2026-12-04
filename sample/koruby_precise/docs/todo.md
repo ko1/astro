@@ -655,6 +655,7 @@
 
 ## GC・メモリ
 
+- [P3][S] **sp3 で codeql/run.sh を流すと borrow-into-gc-call が 3 件出る（手元は 0、同じソース 7c6267730）**: korb_bi_eval_body_in・korb_eval_binding_core・korb_eval_str_self が korb_str_ptr の bytes を koruby_parse_source_at / koruby_parse_binding_eval に渡す所。sp3 では PATH の ruby が古く、koruby_gen.rb が `it` で落ちるので gate の ruby を PATH の先に置いて流した。ビルドの何か（parse 側の構成か、koruby_regex.so の有無で nogc.qll の閉包が変わるか）が手元と違う。どちらの結果が正しいかは未確認（2026-12-04、trials/2026-12-04-codeql-widen/codeql_cq3.log）。
 - [P3][S] **codeql addr_value_after_gc はクラスが動かない前提で、メソッド探索の `out_def`（と cvar の `front_out`）を追わない**: copy / copy_gen（ピン領域あり）では正しい。ピン領域の無い backend ではクラスも動くので、korb_send.c の send 経路（korb_send_cached_full・korb_call_cached_in・korb_send_impl_vis・korb_send_new_cascade・korb_refined_dispatch）が may-GC の呼び出しをまたいで C の局所変数に持つ def_class は古くなりうる（2026-12-04 に 11 か所、trials/2026-12-04-codeql-widen）。その backend を gate で回すようになったら、ここを直すか、その backend をやめる。
 - [P1][S][推定] **ruby-bench の string_malloc_pressure で最大 RSS 59.8 GB（CRuby 0.58 GB）、反復 0.7〜27 s**: run 99（91531c570）は String.new(capacity:) の容量を
   確保せず 7 ms・0.1 GB。ab06093c2 で容量を確保するようになってから。捨てた String の容量の malloc を GC が数えていない（malloc 圧で GC が走らない）か、
