@@ -49,3 +49,16 @@ void ok_after(CTX *c, KorbClass *k, korb_value *nc) { k->mro_c = nc; KORB_SIDE_W
 void ok_const(KorbClass *k) { k->methods[0]->dm_proc = 8; }
 /* OK: a struct on the C stack */
 void ok_local(korb_value p) { struct korb_method tmp; tmp.owner = p; (void)tmp; }
+
+/* ---- koruby/side-table-wb: an ended thread rep's edges (scanned through its Thread object) ---- */
+struct korb_thread { korb_value thval, tls, name, tl_gv[3]; int state; };
+#define KORB_THREAD_REP_WB(c, t) do { if ((t)->state) aro_gc_store_bulk((c), (void *)(t)->thval, 0, 0, 0); } while (0)
+korb_value korb_hash_new(CTX *c);
+static void tset(CTX *c, korb_value *hp) { if (*hp == 8) *hp = korb_hash_new(c); }
+
+/* BAD 7: the 0f6d4e751 shape: the table made through &t->tls, no barrier */
+void bad_thread_tls(CTX *c, struct korb_thread *t) { tset(c, &t->tls); }
+/* BAD 8: a direct store, no barrier */
+void bad_thread_name(struct korb_thread *t, korb_value v) { t->name = v; }
+/* OK: the store, then the barrier */
+void ok_thread_name(CTX *c, struct korb_thread *t, korb_value v) { t->name = v; KORB_THREAD_REP_WB(c, t); }

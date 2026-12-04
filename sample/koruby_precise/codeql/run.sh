@@ -64,7 +64,9 @@ ENCAP_BASELINE=0
 # 2026-12-02: 262. The may-GC closure now also follows indirect calls (nogc.qll): with the old one this source
 # gives 254; +8 are korb_invoke_method's kwhash, which every path re-reads from its slot / the park or reaches
 # without running a default (not a bug; the query does not follow the conditions).  trials/2026-12-02-koruby-gc-lean-model.
-VRAG_BASELINE=262
+# 2026-12-04: 253.  The tree had grown to 268 (Time.at's v was one); the addr_value_after_gc triage fixed or rewrote
+# 25 sites, which also took 15 off this one.  trials/2026-12-04-codeql-widen.
+VRAG_BASELINE=253
 # objptr-after-gc / parked-param-after-gc ratchets (2026-10-21), same triage (value 296 → 291, parked 20 → 8 with §10).
 # 2026-10-27: objptr 190 (super into a define_method'd method takes the Proc after korb_dm_call_check).
 # 2026-11-18: objptr 196. korb_proc_call_inl's Proc after korb_interrupts and after the body were bugs (fixed); korb_ary_unshare's
@@ -113,6 +115,10 @@ VDB=$DBDIR/vfix
 ( cd "$HERE/test" && "$CQ" database create "$VDB" --language=cpp --overwrite \
     --command="gcc -c value_cases.c -o value_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/value_cases.o"
+XDB=$DBDIR/xfix
+( cd "$HERE/test" && "$CQ" database create "$XDB" --language=cpp --overwrite \
+    --command="gcc -c addr_cases.c -o addr_cases.o" ) >/dev/null 2>&1
+rm -f "$HERE/test/addr_cases.o"
 
 PDB=$DBDIR/pfix
 ( cd "$HERE/test" && "$CQ" database create "$PDB" --language=cpp --overwrite \
@@ -209,6 +215,12 @@ NVR=$(runq "$KDB" value_read_after_gc.ql | n_hits)
 [ "$NVR" -le "$VRAG_BASELINE" ] || { runq "$KDB" value_read_after_gc.ql | grep "stale under"; fail "value-read-after-gc $NVR > baseline $VRAG_BASELINE"; }
 echo "value-read-after-gc:    self-test 4 TP / 3 TN,  koruby $NVR (<= $VRAG_BASELINE)   ok"
 
+# 7b. addr-value-after-gc  (a korb_value written back through &v, then held across a may-GC call; 2026-12-04)
+[ "$(runq "$XDB" addr_value_after_gc.ql | n_hits)" -eq 2 ] || fail "addr_value_after_gc self-test != 2"
+NXA=$(runq "$KDB" addr_value_after_gc.ql | n_hits)
+[ "$NXA" -eq 0 ] || { runq "$KDB" addr_value_after_gc.ql | grep "stale under"; fail "$NXA addr-value-after-gc hazard(s)"; }
+echo "addr-value-after-gc:    self-test 2 TP / 7 TN,  koruby 0 hazards        ok"
+
 # 8. objptr-after-gc  (ratchet: a VAL2* object pointer held across a may-GC call)
 [ "$(runq "$SDB" objptr_after_gc.ql | n_hits)" -eq 1 ] || fail "objptr_after_gc self-test != 1"
 NOP=$(runq "$KDB" objptr_after_gc.ql | n_hits)
@@ -240,10 +252,10 @@ NWB=$(runq "$KDB" wb_holder_buffer.ql | n_wbh)
 echo "wb-holder-buffer:       self-test 3 TP / 3 TN,  koruby 0                 ok"
 
 # 13. side-table-wb  (a method entry / cmc / mro_c edge written with no class barrier around it; 2026-10-29)
-[ "$(runq "$WDB" side_table_wb.ql | n_side)" -eq 3 ] || fail "side_table_wb self-test != 3"
+[ "$(runq "$WDB" side_table_wb.ql | n_side)" -eq 5 ] || fail "side_table_wb self-test != 5"
 NST=$(runq "$KDB" side_table_wb.ql | n_side)
 [ "$NST" -eq 0 ] || { runq "$KDB" side_table_wb.ql | grep "no class write barrier"; fail "$NST side-table write(s) without a barrier"; }
-echo "side-table-wb:          self-test 3 TP / 4 TN,  koruby 0                 ok"
+echo "side-table-wb:          self-test 5 TP / 5 TN,  koruby 0                 ok"
 
 # 14. scan-case-type  (a SCAN_EDGES case viewing the object as another tag's struct; 2026-10-29)
 [ "$(runq "$SCDB" scan_case_type.ql | n_case)" -eq 1 ] || fail "scan_case_type self-test != 1"

@@ -41,6 +41,34 @@ predicate sideWrite(Assignment a) {
   exists(ArrayExpr ae, FieldAccess fa | ae = a.getLValue() and fa = ae.getArrayBase() |
     fa.getTarget().getDeclaringType().getName() = "KorbClass" and fa.getTarget().getName() = "methods"
   )
+  or
+  threadRepWrite(a)
+}
+
+/* An ended thread rep's edges are scanned through its Thread object (SCAN_EDGES of
+ * KORB_OBJ_THREAD), so a write to one needs KORB_THREAD_REP_WB (0f6d4e751: Thread#[]= on
+ * an ended thread created its table through `&t->tls` with no barrier). */
+predicate threadEdgeField(Field f) {
+  f.getDeclaringType().getName() = "korb_thread" and
+  f.getName() = ["args", "blk", "captured_self", "result", "exc", "tls", "tvars", "tl_gv", "name",
+                 "pending_ints", "tgroup", "int_masks"]
+}
+
+predicate threadEdgeLoc(Expr e) {
+  threadEdgeField(e.(FieldAccess).getTarget())
+  or
+  threadEdgeField(e.(ArrayExpr).getArrayBase().(FieldAccess).getTarget())
+}
+
+predicate threadRepWrite(Assignment a) {
+  threadEdgeLoc(a.getLValue()) and not a.getRValue().isConstant()
+  or
+  /* through a pointer parameter some caller binds to `&t->field` */
+  exists(Parameter p, int i, Call c |
+    a.getLValue().(PointerDereferenceExpr).getOperand().(VariableAccess).getTarget() = p and
+    p = a.getEnclosingFunction().getParameter(i) and c.getTarget() = a.getEnclosingFunction() and
+    threadEdgeLoc(c.getArgument(i).(AddressOfExpr).getOperand()) and
+    not a.getRValue().isConstant())
 }
 
 /** ARO_WB_HOLDER / KORB_SIDE_WB: the barrier alone */
