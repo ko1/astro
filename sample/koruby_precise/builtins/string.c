@@ -927,6 +927,7 @@ static RESULT korb_str_transform(CTX *c, korb_value *slots, korb_ref self, int o
                       !korb_str_bytes_ascii(KORB_REF_GET(self))))) {
             const RESULT wr = korb_str_case_wide(c, slots, self, op, mode);
             if (UNLIKELY(wr.state != KORB_NORMAL) || wr.value != KORB_NIL) return wr;
+            s = SELF_STR;                           /* declined, possibly after allocating */
         }
         char *buf; uint32_t blen;
         korb_case_transform_buf(c->vm, KORB_STR_ENC(KORB_REF_GET(self)), korb_str_ptr(s), len, op, mode, &buf, &blen);
@@ -4360,6 +4361,7 @@ static RESULT korb_m_str_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
     }
     korb_sword_t i;
     { RESULT cr = korb_str_idx_conv(c, slots, i0, &i); if (UNLIKELY(cr.state != KORB_NORMAL)) return cr; }
+    s = SELF_STR;                                   /* #to_int on the index may have moved it */
     if (i < 0) i += korb_span_ncp(c, s, XENC, &ncp_cache);
 
     if (KORB_SLICE_LEN(a) >= 2) {                  /* s[start, len] */

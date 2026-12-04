@@ -475,6 +475,7 @@ static RESULT korb_m_range_min(CTX *c, korb_value *slots, korb_ref self, korb_sl
         }
         if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");   /* range_first */
         CHECK(korb_count_alloc_check(c, slots, n));
+        r = SELF_RANGE;                                   /* #to_int on n may have moved it */
         if (!korb_range_int_bounds(r, &lo, &hi)) {
             /* Integer begin but endless / Bignum end: min(n) = first n ascending
              * from begin (capped by a Fixnum end); no materialization. */
@@ -552,11 +553,13 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
                                   korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
         }
+            r = SELF_RANGE;                               /* #to_int on n may have moved it */
             if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");   /* range_first */
             const korb_sword_t top = FIX2LONG(r->rend) - (r->exclude_end ? 1 : 0);
             return korb_range_seq(c, slots, top, (uint32_t)n, -1);
         }
     }
+    r = SELF_RANGE;                                       /* after korb_count_alloc_check (it allocates to raise) */
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(r, &lo, &hi)) {            /* non-fixnum bounds */
         /* Bignum-bounded Integer range (e.g. 0...2**64): max is end / end-1 with
@@ -611,6 +614,7 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
                                   korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
         }
         if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");   /* range_max */
+        r = SELF_RANGE;                                   /* #to_int on n may have moved it */
         if (!korb_range_int_bounds(r, &lo, &hi)) return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate");
         if (n > hi - lo) n = hi > lo ? hi - lo : 0;   /* clamp before narrowing */
         const uint32_t take = (uint32_t)n;
