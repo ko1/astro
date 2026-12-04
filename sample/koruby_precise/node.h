@@ -187,7 +187,7 @@ struct korb_fscache { uint32_t idx_plus1; };
  * neither.  flink: the link korb_super stores for the site (a function of it: its line and frame distance).  Only the
  * fixed-argc nodes read them (korb_super_sd_ok), on korb_super's own window. */
 struct korb_supcache { uint64_t serial; korb_value klass; const struct korb_method *cur; struct korb_method *m; korb_value def_class;
-                       korb_value ecell[2]; struct Node *e; korb_value flink; bool cfn; };
+                       korb_value ecell[2]; struct Node *e; korb_flink flink; bool cfn; };
 void korb_supcache_register(struct korb_vm *vm, struct korb_supcache *sc);
 
 /* Fat inline cache: besides the resolved entry it copies what the simple-ISEQ
@@ -578,36 +578,36 @@ bool korb_caseeq_class_cached(CTX *c, korb_value w, korb_value subj, struct korb
 RESULT korb_caseeq_memo_miss(CTX *c, korb_value subj, korb_value k, korb_value w, struct korb_inlcache *ic);   /* node_caseeq */
 bool korb_kind_of_p(CTX *c, korb_value obj, korb_value klass);   /* obj.is_a?(klass), klass a class / module (AOT inline is_a?) */
 RESULT korb_send_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block,
-                        korb_value *def_env, korb_value *captured_self, korb_value flink, korb_value caller_self,
+                        korb_value *def_env, korb_value *captured_self, korb_flink flink, korb_value caller_self,
                         struct korb_inlcache *ic);   /* node_send_blk */
 RESULT korb_send_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block,
-                         korb_value *def_env, korb_value *captured_self, korb_value flink, korb_value caller_self,
+                         korb_value *def_env, korb_value *captured_self, korb_flink flink, korb_value caller_self,
                          struct korb_inlcache *ic);   /* node_send_blkfwd: the method's own block passed on */
 RESULT korb_call_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                         korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic);   /* node_call_blk / _blkproc */
 /* EXPERIMENT BLKSITE: node_send_blk / node_call_blk past the entry hit; the node's operands are read back from its cache */
 RESULT korb_send_blk_site(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t argv_cnt);
 RESULT korb_call_blk_site(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t argv_cnt);
-RESULT korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_method *m);   /* EXPERIMENT acct46 */
+RESULT korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_method *m);   /* EXPERIMENT acct46 */
 RESULT korb_send_entry_hit(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc, uint32_t mid);
-RESULT korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+RESULT korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
                      struct korb_inlcache *ic, korb_value caller_self);   /* sdi20: node_send's miss side */
 struct korb_ivgcache;
 korb_value korb_ivar_get_alt(CTX *c, korb_value self, uint32_t name, struct korb_ivgcache *ic);   /* sdi20: node_ivar_get's miss side */
 struct korb_ivcache;
 RESULT korb_ivar_set_alt(CTX *c, korb_value *slots, korb_value *selfp, uint32_t name, korb_value val, struct korb_ivcache *ic, uint32_t line);   /* sdi22 */
-RESULT korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+RESULT korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
                         struct korb_inlcache *ic, korb_value caller_self);   /* caller_self = KORB_UNDEF → no visibility check (shared-cc patch key) or NULL */
 /* `site` is the call node, or NULL when there is none; read ONLY on the
  * method-miss path (for head.flags.is_vcall), never on the hot path. */
-RESULT korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct korb_inlcache *ic,
+RESULT korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, struct korb_inlcache *ic,
                         uint32_t argc, korb_value self, const NODE *site);
 struct korb_inlcache *korb_ic_fill_site(CTX *c, struct korb_inlcache *ic, uint64_t serial, korb_value klass,
                                         struct korb_method *m, korb_value def_class, uint8_t kind, uint32_t argc, uint32_t mid, uint32_t smid);
 /* Implicit-self keyword call: positionals at base[0..pos_argc), keyword korb_values at
  * base[pos_argc..+kw_argc) named by kw_syms[]; binds keywords without a Hash when
  * the callee allows (else materializes one). */
-RESULT korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct korb_inlcache *ic,
+RESULT korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, struct korb_inlcache *ic,
                     uint32_t pos_argc, const uint32_t *kw_syms, uint32_t kw_argc, korb_value caller_self);   /* node_send_kw */
 RESULT korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                     struct korb_inlcache *ic, uint32_t pos_argc, const uint32_t *kw_syms,
@@ -632,7 +632,7 @@ static inline RESULT korb_send1_ic(CTX *c, korb_value *slots, uint32_t mid, uint
     return korb_send(c, slots, mid, 0, 1);
 }
 RESULT korb_send_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,   /* flink: the site's baked link (0 = staged by the node) */
-                     uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value flink,
+                     uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_flink flink,
                      korb_value caller_self);   /* caller_self: the private/protected guard (KORB_UNDEF = none) */
 
 /* &block forwarding sentinel: when passed as `def_env`, the block was forwarded
@@ -1336,12 +1336,12 @@ static inline const korb_value *korb_flink_ptr(const korb_value f) { return (con
  * (a splat call reserves no header cells to store it in; a yield hands one to
  * korb_block_yield).  `slots` is the node's own cursor, which is what the baked
  * distance is measured from. */
-static inline const korb_value *korb_flink_base(const korb_value flink, const korb_value *const slots)
+static inline const korb_value *korb_flink_base(const korb_flink flink, const korb_value *const slots)
 {
     const uint32_t d = korb_flink_dist(flink);
     return d ? slots - d : NULL;
 }
-static inline void korb_flink_stage(CTX *c, const korb_value flink, const korb_value *const slots)
+static inline void korb_flink_stage(CTX *c, const korb_flink flink, const korb_value *const slots)
 {
     c->carry_base = korb_flink_base(flink, slots);
     c->carry_line_bits = korb_flink_line_bits_of(flink);
@@ -1349,7 +1349,7 @@ static inline void korb_flink_stage(CTX *c, const korb_value flink, const korb_v
 /* An operator node's caller self for the private/protected check: base[-1] of the frame its deopt staged (UNDEF = unchecked) */
 static inline korb_value korb_carry_self(const CTX *c) { return c->carry_base ? c->carry_base[-1] : KORB_UNDEF; }
 /* Same, from the baked link and the link cell it is measured from (node_opt_aref / node_opt_aset) */
-static inline korb_value korb_flink_self(const korb_value flink, const korb_value *const cell)
+static inline korb_value korb_flink_self(const korb_flink flink, const korb_value *const cell)
 {
     const korb_value *const b = korb_flink_base(flink, cell);
     return b ? b[-1] : KORB_UNDEF;
@@ -1438,7 +1438,7 @@ RESULT korb_invoke_ret_cold(CTX *c, korb_value *base, uint32_t locals_cnt, RESUL
 RESULT korb_entry_ret_cold(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT r);
 /* 呼び出し側に残る冷たい尾: RAISE のバックトレースだけ。base も locals_cnt も
  * 要らないので、dispatch をまたいで生存させる値が無くなる。 */
-RESULT korb_call_ret_cold(CTX *c, RESULT r, korb_value flink, uint32_t mid, korb_value fid);
+RESULT korb_call_ret_cold(CTX *c, RESULT r, korb_flink flink, uint32_t mid, korb_value fid);
 RESULT korb_call_ret_cold_s(CTX *c, RESULT r, const korb_value *slots, uint32_t argc, uint32_t mid);   /* sdi28 */
 RESULT korb_call_ret_cold_e(CTX *c, RESULT r, const korb_value *slots, uint32_t argc);   /* the name from the callee's identity */
 RESULT korb_entry_exit(CTX *c, korb_value *top, uint32_t locals_cnt, RESULT r);   /* sdi28: node_simple_entry's slow exit (base = top - locals_cnt) */
@@ -1983,7 +1983,7 @@ void korb_site_observe(CTX *c, struct Node *n, const struct korb_inlcache *ic, k
 RESULT korb_eq_generic(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t flink, struct korb_inlcache *ic);   /* node.def, binary only */
 RESULT korb_neq_generic(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi23) */
 RESULT korb_aset_generic(CTX *c, korb_value *slots, uint64_t flink, korb_ref recv, korb_ref idx, korb_value val, struct korb_inlcache *ic);   /* sdi27 */
-RESULT korb_caseeq_generic(CTX *c, korb_value *slots, korb_ref wv, korb_value subj, struct korb_inlcache *ic, korb_value flink);   /* sdi27 */
+RESULT korb_caseeq_generic(CTX *c, korb_value *slots, korb_ref wv, korb_value subj, struct korb_inlcache *ic, korb_flink flink);   /* sdi27 */
 RESULT korb_plus_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
 RESULT korb_minus_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */
 RESULT korb_mul_generic(CTX *c, korb_value *below, korb_ref lhs, korb_value rhs, uint64_t flink);   /* node.def, binary only (sdi26) */

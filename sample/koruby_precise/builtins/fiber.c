@@ -721,8 +721,8 @@ static RESULT korb_m_fiber_storage(CTX *c, korb_value *slots, korb_ref self, kor
 static RESULT korb_m_fiber_storage_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value h = KORB_SLICE_GET(a, 0);
     CHECK(korb_fiber_check_storage(c, slots, h));
-    VAL2FIBER(KORB_REF_GET(self))->rep->storage = h;
-    return RESULT_OK(h);
+    VAL2FIBER(KORB_REF_GET(self))->rep->storage = KORB_SLICE_GET(a, 0);
+    return RESULT_OK(KORB_SLICE_GET(a, 0));
 }
 /* Fiber[key] / Fiber[key] = value — the RUNNING fiber's storage. */
 static RESULT korb_fiber_storage_key(CTX *c, korb_value *slots, korb_value k, korb_value *out) {

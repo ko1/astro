@@ -1217,7 +1217,9 @@ static RESULT korb_m_deprecate_constant(CTX *c, korb_value *slots, korb_ref self
  * with args set those named methods' visibility.  vis: 1 priv / 2 prot / 0 pub. */
 /* One name (Symbol/String) → set its visibility on self; NameError if undefined. */
 static RESULT korb_set_visibility1(CTX *c, korb_value *slots, korb_value selfv, KorbClass *k, korb_value arg, uint8_t vis) {
-    KORB_CHECK_FROZEN(c, slots, selfv);
+    slots[0] = selfv; slots[1] = arg;                   /* the frozen check may warn (Ruby) */
+    KORB_CHECK_FROZEN(c, slots + 2, slots[0]);
+    selfv = slots[0]; arg = slots[1];
     uint32_t mid;
     if (SYMBOL_P(arg)) mid = SYM2ID(arg);
     else if (KORB_STRING_P(arg)) { const KorbString *s = VAL2STR(arg); mid = korb_intern_enc(c->vm, korb_str_ptr(s), s->len, KORB_STR_ENC(arg)); }
@@ -1485,7 +1487,7 @@ static RESULT korb_m_throw(CTX *c, korb_value *slots, korb_ref self, korb_slice 
         char tb[200]; char *ib = NULL; size_t il = 0;     /* "uncaught throw :tag" — the tag inspected (CRuby) */
         FILE *const ms = open_memstream(&ib, &il);
         if (ms) { korb_fprint_inspect(c, ms, tag); fclose(ms); }
-        snprintf(tb, sizeof tb, "%s", ib ? ib : korb_type_name(tag));
+        snprintf(tb, sizeof tb, "%s", ib ? ib : korb_type_name(KORB_SLICE_GET(a, 0)));   /* the #inspect ran Ruby */
         free(ib);
         RESULT r = korb_raise(c, slots + 2, KORB_E_UNCAUGHT_THROW, 0, "uncaught throw %s", tb);
         if (r.state == KORB_RAISE && KORB_EXC_P(r.value)) {   /* #tag / #value (prelude readers) */
@@ -2865,8 +2867,10 @@ RESULT
 korb_undef_one_link(CTX *c, korb_value *slots, korb_value cls, uint32_t mid, const korb_value *const link)
 {
     {
+        slots[0] = cls;                               /* the frozen check may warn (Ruby) */
+        KORB_CHECK_FROZEN(c, slots + 1, slots[0]);    /* undef on a frozen class → FrozenError (even for a missing name) */
+        cls = slots[0];
         KorbClass *const k = VAL2CLASS(cls);
-        KORB_CHECK_FROZEN(c, slots, cls);             /* undef on a frozen class → FrozenError (even for a missing name) */
         korb_value mdef = KORB_NIL;                         /* NameError only when the method exists nowhere (self/ancestors/global/Object/intrinsic) */
         const korb_value rtgt = k->is_module ? korb_class_ivar_get(cls, ID2SYM(korb_intern_lit(c->vm, "@__refine_target", 16))) : KORB_NIL;
         if (UNLIKELY(korb_class_find_method(cls, mid, &mdef) == NULL) &&

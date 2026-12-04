@@ -502,12 +502,12 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 slots[1] = e;
                 if (!korb_responds_to_coerce(c, slots + 2, slots[1], korb_intern_lit(c->vm, "to_str", 6))) {
                     snprintf(errbuf, sizeof errbuf, "no implicit conversion of %s into String", korb_coerce_name(c, slots[1]));
-                    errtype = KORB_E_TYPE; errmsg = errbuf; break;
+                    free(ob); return korb_raise(c, slots, KORB_E_TYPE, 0, "%s", errbuf);   /* here: the probe may have collected (t) */
                 }
                 RESULT sr = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) { free(ob); return sr; }
                 if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) { free(ob); return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], sr.value, "String", "to_str"); }
-                if (!KORB_STRING_P(sr.value)) { errtype = KORB_E_TYPE; errmsg = "no implicit conversion into String"; break; }
+                if (!KORB_STRING_P(sr.value)) { free(ob); return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String"); }
                 slots[1] = sr.value;                      /* root the coerced String; ed used immediately (no GC before emit) */
                 ed = korb_str_ptr(VAL2STR(slots[1])); elen = VAL2STR(slots[1])->len;
                 ary = SELF_ARY; t = VAL2STR(slots[0]); if (UNLIKELY(t->len != tlen0)) { free(ob); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "format string modified"); }    /* re-read: the dispatch may have moved them */

@@ -1383,7 +1383,7 @@ rb_exc_raise(KVALUE exc)
     CTX *const c = kcx_c();
     const korb_value e = K(exc);
     (void)kcx_send_name(c, e, "raise", 1, &exc);
-    kcx_throw(c, RESULT_RAISE_(e));       /* raise always unwinds; not reached */
+    kcx_throw(c, RESULT_RAISE_(K(exc)));   /* raise always unwinds; not reached */
 }
 KCX_API KVALUE rb_exc_new_str(KVALUE klass, KVALUE str) { CTX *const c = kcx_c(); return W(kcx_send_name(c, K(klass), "new", 1, &str)); }
 KCX_API KVALUE rb_exc_new(KVALUE klass, const char *ptr, long len) { return rb_exc_new_str(klass, rb_utf8_str_new(ptr, len)); }

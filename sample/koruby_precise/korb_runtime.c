@@ -1513,7 +1513,7 @@ static RESULT korb_cpx_safe_mul(CTX *c, korb_value *slots, korb_value a, korb_va
     slots[0] = a; slots[1] = b;                        /* the other one is rooted across a Float alloc */
     if (!az && bz && KORB_FLOAT_P(a) && !isnan(korb_float_val(a)))
         slots[0] = UNWRAP(korb_float_new(c, slots + 2, signbit(korb_float_val(a)) ? -1.0 : 1.0));
-    if (!bz && az && KORB_FLOAT_P(b) && !isnan(korb_float_val(b)))
+    else if (!bz && az && KORB_FLOAT_P(b) && !isnan(korb_float_val(b)))
         slots[1] = UNWRAP(korb_float_new(c, slots + 2, signbit(korb_float_val(slots[1])) ? -1.0 : 1.0));
     return korb_cpx_binop(c, slots + 2, slots[0], slots[1], 2);
 }
@@ -4166,9 +4166,8 @@ static RESULT korb_bi_wmap_op(CTX *c, korb_value *slots, korb_slice args)
         uint32_t n = 0;
         for (uint32_t i = 0; i < t->cnt; i++) n += t->map[i] == m;
         slots[0] = UNWRAP(korb_ary_new(c, slots + 1, 2 * n));   /* flat [k, v, k, v, ...]; no alloc per pair */
-        const korb_value mm = KORB_SLICE_GET(args, 0);              /* re-read: the alloc may have moved the map (and the rows) */
         for (uint32_t i = 0; i < c->vm->wmap.cnt; i++) {
-            if (c->vm->wmap.map[i] != mm) continue;
+            if (c->vm->wmap.map[i] != KORB_SLICE_GET(args, 0)) continue;   /* re-read: an alloc may move the map (and the rows) */
             CHECK(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&slots[0]), c->vm->wmap.key[i]));
             CHECK(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&slots[0]), c->vm->wmap.val[i]));
         }
@@ -8498,7 +8497,9 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
     if (!KORB_CLASS_P(klass)) klass = korb_class_obj_of(c, klass);   /* top-level (self=main) → alias on its class (Object), not main's singleton */
     if (UNLIKELY(!KORB_CLASS_P(klass)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "alias on a non-class");
-    { RESULT fr = korb_check_def_frozen(c, slots, klass); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* alias in a frozen class → FrozenError */
+    slots[0] = klass;                                    /* the check may warn (Ruby) before it lets the def through */
+    { RESULT fr = korb_check_def_frozen(c, slots + 1, slots[0]); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* alias in a frozen class → FrozenError */
+    klass = slots[0];
     if (UNLIKELY(newm == c->vm->mid_object_id || newm == c->vm->mid___id__ || newm == c->vm->mid___send__)) {
         slots[0] = klass;                                /* the warning is Ruby (Warning.warn) */
         korb_warn_serious_redef_link(c, slots + 1, slots[0], newm, where);   /* alias_method: at its caller */
@@ -8682,7 +8683,7 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
         mid = korb_intern_enc(c->vm, korb_str_ptr(VAL2STR(sr.value)), VAL2STR(sr.value)->len, KORB_STR_ENC(sr.value));
         klass = KORB_REF_GET(self);                     /* to_str dispatch may have moved the class (self is rooted) */
     }
-    slots[0] = klass;                                    /* root class across allocs */
+    slots[0] = klass = KORB_REF_GET(self);               /* root class across allocs; re-read: the frozen check / #to_str ran Ruby */
     korb_warn_serious_redef_link(c, slots + 1, slots[0], mid, a.p + KORB_FLINK_OFF);   /* redefining __send__ / __id__ / object_id */
     klass = slots[0];                                    /* re-read: the warning is Ruby (Warning.warn) */
     /* An explicit 2nd argument wins over a block (CRuby): `define_method(:x, pr) { }`
@@ -10424,27 +10425,27 @@ korb_kernel_reachable_p(CTX *c, const korb_value start_cls)
 __attribute__((noinline)) RESULT
 korb_send_site(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off, uint32_t argv_cnt, struct korb_inlcache *ic);
 __attribute__((noinline, no_stack_protector)) RESULT
-korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
               struct korb_inlcache *ic, korb_value caller_self);
 __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_entry_hit(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc, uint32_t mid);
 __attribute__((noinline, no_stack_protector)) RESULT
-korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_method *m);
+korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_method *m);
 __attribute__((no_stack_protector)) RESULT
-korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
                  struct korb_inlcache *ic, korb_value caller_self);
 static inline RESULT
-korb_send_ic_dispatch(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+korb_send_ic_dispatch(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
                  struct korb_inlcache *ic, korb_value recv, korb_value caller_self);
 static __attribute__((noinline, no_stack_protector)) RESULT
-korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
                       struct korb_inlcache *ic, korb_value caller_self);
 static RESULT
 korb_check_call_vis(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid,
                     uint32_t line, korb_value recv, korb_value caller_self, korb_value def_class,
                     uint32_t argc, bool *mm_handled, korb_value link);
 static __attribute__((noinline, no_stack_protector)) RESULT
-korb_new_with_init(CTX *c, korb_value *slots, korb_value flink, uint32_t argc, struct korb_method *init,
+korb_new_with_init(CTX *c, korb_value *slots, korb_flink flink, uint32_t argc, struct korb_method *init,
                    korb_value idef, korb_value recv, bool framed);
 static uint8_t korb_class_new_kind(CTX *const c, const korb_value cls);
 static void korb_new_entry_install(struct korb_vm *vm, struct korb_inlcache *ic, korb_value cls, korb_value klass,
@@ -10452,7 +10453,7 @@ static void korb_new_entry_install(struct korb_vm *vm, struct korb_inlcache *ic,
 static __attribute__((noinline)) RESULT
 korb_attr_write(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t line);
 static __attribute__((noinline, no_stack_protector)) RESULT
-korb_invoke_dm_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc, uint32_t mid, korb_value flink);
+korb_invoke_dm_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc, uint32_t mid, korb_flink flink);
 static __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_entry_direct(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t argc, uint32_t mid);
 bool
@@ -10462,33 +10463,33 @@ bool
 korb_deopt_send_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                    struct korb_inlcache *ic, RESULT *out);
 RESULT
-korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct korb_inlcache *ic,
+korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, struct korb_inlcache *ic,
              uint32_t pos_argc, const uint32_t *kw_syms, uint32_t kw_argc, korb_value caller_self);
 RESULT
 korb_send_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-                 uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value flink,
+                 uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_flink flink,
                  korb_value caller_self, struct korb_inlcache *ic);
 RESULT
 korb_send_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-                  uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value flink,
+                  uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_flink flink,
                   korb_value caller_self, struct korb_inlcache *ic);
 static inline __attribute__((always_inline)) RESULT
 korb_send_blk_ic_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-                   uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value flink,
+                   uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_flink flink,
                    korb_value caller_self, struct korb_inlcache *ic, const bool own);
 static inline __attribute__((always_inline)) RESULT
 korb_blk_cfunc_call(CTX *c, korb_value *slots, struct korb_method *const m, uint32_t mid, uint32_t line,
                     uint32_t argc, korb_value def_class, NODE *block, korb_value *def_env, korb_value *captured_self);
 RESULT
 korb_send_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-              uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value flink,
+              uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_flink flink,
               korb_value caller_self);
 static RESULT
 korb_send_blk_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-                uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value flink,
+                uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_flink flink,
                 korb_value caller_self, const bool own);
 __attribute__((no_stack_protector)) RESULT
-korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct korb_inlcache *ic,
+korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, struct korb_inlcache *ic,
                  uint32_t argc, korb_value self, const NODE *site);
 __attribute__((no_stack_protector)) RESULT
 korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
@@ -10605,7 +10606,7 @@ korb_raise_unknown_kw_syms(CTX *c, korb_value *slots, const struct korb_method *
 RESULT
 korb_invoke_ret_cold(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT r, uint32_t line, uint32_t mid);
 RESULT
-korb_call_ret_cold(CTX *c, RESULT r, korb_value flink, uint32_t mid, korb_value fid);
+korb_call_ret_cold(CTX *c, RESULT r, korb_flink flink, uint32_t mid, korb_value fid);
 __attribute__((noinline, cold)) RESULT
 korb_call_ret_cold_s(CTX *c, RESULT r, const korb_value *slots, uint32_t argc, uint32_t mid);
 RESULT
@@ -11623,7 +11624,7 @@ korb_chain_propagate(CTX *c, korb_value *slots, const korb_value mod0, const kor
     const uint32_t nk = VAL2ARY(slots[2])->len / 2;
     for (uint32_t ki = 0; ki < nk; ki++) {
         slots[4] = korb_ary_ptr(VAL2ARY(slots[2]))[2 * ki];            /* the includer */
-        const korb_value want = korb_ary_ptr(VAL2ARY(slots[2]))[2 * ki + 1];   /* the serial of its iclass of the module */
+        const korb_value want = KORB_NOT_REF(korb_ary_ptr(VAL2ARY(slots[2]))[2 * ki + 1]);   /* the serial (a Fixnum) of its iclass of the module */
         if (slots[4] == slots[0] || slots[4] == slots[1] || !KORB_CLASS_P(slots[4])) continue;
         korb_value kcell[2], mcell[2]; uint32_t kn, ko, mn, mo, an, ao;
         const korb_value *e = korb_chain_of(slots[4], &kn, &ko, kcell);
@@ -11790,8 +11791,9 @@ korb_do_include(CTX *c, korb_value *slots, korb_value klass, korb_slice mods)
     if (KORB_CLASS_P(klass) && VAL2CLASS(klass)->is_module) c->vm->module_in_module = true;
     if (UNLIKELY(KORB_SLICE_LEN(mods) == 0))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1+)");
-    { RESULT fr = korb_check_def_frozen(c, slots, klass); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* include/extend on a frozen class/object → FrozenError */
-    slots[0] = klass;                            /* root klass across allocs */
+    slots[0] = klass;                            /* root klass across allocs (and the check, which may warn) */
+    { RESULT fr = korb_check_def_frozen(c, slots + 1, slots[0]); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* include/extend on a frozen class/object → FrozenError */
+    klass = slots[0];
     korb_ref kref = KORB_REF_AT(&slots[0]);
     if (VAL2CLASS(klass)->included == KORB_NIL) {
         korb_value arr = UNWRAP(korb_ary_new(c, slots + 1, 4));
@@ -11838,8 +11840,9 @@ korb_do_prepend(CTX *c, korb_value *slots, korb_value klass, korb_slice mods)
     if (KORB_CLASS_P(klass) && VAL2CLASS(klass)->is_module) c->vm->module_in_module = true;
     if (UNLIKELY(KORB_SLICE_LEN(mods) == 0))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1+)");
-    { RESULT fr = korb_check_def_frozen(c, slots, klass); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* prepend on a frozen class → FrozenError */
-    slots[0] = klass;                            /* root klass across allocs */
+    slots[0] = klass;                            /* root klass across allocs (and the check, which may warn) */
+    { RESULT fr = korb_check_def_frozen(c, slots + 1, slots[0]); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* prepend on a frozen class → FrozenError */
+    klass = slots[0];
     korb_ref kref = KORB_REF_AT(&slots[0]);
     if (VAL2CLASS(klass)->prepended == KORB_NIL) {
         korb_value arr = UNWRAP(korb_ary_new(c, slots + 1, 4));
@@ -11912,8 +11915,8 @@ static RESULT korb_mod_features(CTX *c, korb_value *slots, korb_ref self, korb_s
         return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Module)", korb_coerce_name(c, base));
     if (UNLIKELY(base == KORB_REF_GET(self) || korb_class_has_ancestor(KORB_REF_GET(self), base)))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "cyclic include detected");
-    KORB_CHECK_FROZEN(c, slots, base);           /* frozen target → FrozenError before any change */
-    slots[0] = base;                             /* [0] base (rooted) */
+    slots[0] = base;                             /* [0] base (rooted; the frozen check may warn) */
+    KORB_CHECK_FROZEN(c, slots + 1, slots[0]);   /* frozen target → FrozenError before any change */
     slots[1] = KORB_REF_GET(self);              /* [1] self = the module */
     korb_value *const listp = prepend ? (korb_value *)(uintptr_t)&VAL2CLASS(slots[0])->prepended
                                  : (korb_value *)(uintptr_t)&VAL2CLASS(slots[0])->included;
@@ -15919,7 +15922,7 @@ korb_flink_hand_on(CTX *c, const korb_value *src)
  * that cell — or 0 when the site baked no link (a distance past the field, or a
  * node that reserves no header: node_opt_ltlt's String fast path). */
 static inline korb_value
-korb_flink_site_link(const korb_value flink, const korb_value *const cell)
+korb_flink_site_link(const korb_flink flink, const korb_value *const cell)
 {
     return korb_flink_dist(flink) ? korb_flink_fwd(cell) : 0;
 }
@@ -18670,11 +18673,11 @@ static RESULT korb_m_obj_method_missing(CTX *c, korb_value *slots, korb_ref self
             (ic)->klass == (klass)))
 
 static __attribute__((noinline, no_stack_protector)) RESULT
-korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
                       struct korb_inlcache *ic, korb_value caller_self);
 
 static RESULT korb_send_blk_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block,
-                              korb_value *def_env, korb_value *captured_self, korb_value flink, korb_value caller_self, bool own);
+                              korb_value *def_env, korb_value *captured_self, korb_flink flink, korb_value caller_self, bool own);
 /* `recv.m(args) { }` through the site's inline cache: a public Ruby method, or a C method
  * taking the block, on an instance receiver.  korb_send_impl_vis looked the method up on
  * every call (each / fetch / find / map in the Rails benchmarks; a block call was 6x YJIT).
@@ -18682,7 +18685,7 @@ static RESULT korb_send_blk_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t 
  * private / protected and misses take the full send. */
 static inline __attribute__((always_inline)) RESULT
 korb_send_blk_ic_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-                   uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value flink,
+                   uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_flink flink,
                    korb_value caller_self, struct korb_inlcache *ic, const bool own);
 /* A type-fast-path node's deopt (node_opt_aref / node_opt_aset) on a plain String / Array / Hash:
  * call `mid` through the node's own inline cache when it resolves to a public C method.
@@ -21571,9 +21574,9 @@ korb_fprint_inspect_d(CTX *c, korb_value *slots, FILE *fp, korb_value v, int dep
             if (klass != KORB_NIL && KORB_ARRAY_P(VAL2CLASS(klass)->members)) {
                 const struct korb_method *const um =
                     korb_class_find_method(klass, korb_intern_lit(c->vm, "inspect", 7), NULL);
-                if (um != NULL && (um->kind == KORB_METHOD_ISEQ || um->kind == KORB_METHOD_DM)) {
+                if (slots && um != NULL && (um->kind == KORB_METHOD_ISEQ || um->kind == KORB_METHOD_DM)) {   /* slots-less: no dispatch */
                     if (korb_fprint_user_inspect(c, slots, fp, v)) return;
-                    if (slots) { v = slots[0]; klass = korb_obj_real_klass(v); }   /* the #inspect ran Ruby */
+                    v = slots[0]; klass = korb_obj_real_klass(v);   /* the #inspect ran Ruby */
                 }
             }
             if (klass != KORB_NIL && KORB_ARRAY_P(VAL2CLASS(klass)->members)) {
@@ -21611,8 +21614,10 @@ korb_fprint_inspect_d(CTX *c, korb_value *slots, FILE *fp, korb_value v, int dep
                 fputc('>', fp);
                 return;
             }
-            if (korb_fprint_user_inspect(c, slots, fp, v)) return;   /* plain object → its (overridable) #inspect */
-            if (slots) v = slots[0];   /* it dispatched Ruby before giving up: re-read the (moved) object */
+            if (slots) {                                  /* plain object → its (overridable) #inspect (slots-less: none) */
+                if (korb_fprint_user_inspect(c, slots, fp, v)) return;
+                v = slots[0];                             /* it dispatched Ruby before giving up: re-read the (moved) object */
+            }
             if (UNLIKELY(c->inspect_exc != KORB_NIL)) {   /* its #inspect/#to_s raised: write the default form and
                                                           * stop — the fall-through would dispatch #to_s again, and
                                                           * the entry point re-raises what was parked. */
@@ -21751,7 +21756,7 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         return;
       case KORB_OBJ_PROC: {                            /* #<Proc:0x.. file:line (lambda)> */
         char *kl = NULL;                                 /* a Proc subclass is named as itself (rb_obj_class, via #to_s) */
-        if (korb_class_obj_of(c, v) != korb_builtin_class_obj(c->vm, KORB_C_PROC)) { slots[0] = v; kl = korb_class_label(c, slots + 1, v); v = slots[0]; }
+        if (slots && korb_class_obj_of(c, v) != korb_builtin_class_obj(c->vm, KORB_C_PROC)) { slots[0] = v; kl = korb_class_label(c, slots + 1, v); v = slots[0]; }   /* slots-less: no dispatch */
         const char *const pn = kl ? kl : "Proc";
         const KorbProc *const p = VAL2PROC(v);
         const char *const lam = p->is_lambda ? " (lambda)" : "";
@@ -25458,7 +25463,10 @@ korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_va
     korb_load_time_specialize(c, ast, repo_before, fname);
     code_repo_window(c->vm->node_arena, false);
     const uint32_t locals = koruby_toplevel_locals_cnt;
-    if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) CHECK(korb_trace_script_compiled(c, slots, str));
+    if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) {   /* the hook is Ruby: scratch above the parked cells */
+        CHECK(korb_trace_script_compiled(c, slots + 3, slots[0]));
+        self_val = slots[1]; cref = slots[2];
+    }
     slots[0] = (korb_value)korb_node_unit_frame_word(c, c->parsed_unit); slots++;   /* the unit this frame runs: the GC finds it here */
     slots[0] = 0; slots[1] = 0; slots[2] = 0; slots[3] = 0;   /* eval frame meta: fb[-4..-1] */
     korb_value *const fb = slots + 4;

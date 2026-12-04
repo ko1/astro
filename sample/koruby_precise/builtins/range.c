@@ -834,10 +834,10 @@ static RESULT korb_m_range_sum(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_sum_b(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
-    const korb_value initv = KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : LONG2FIX(0);
-    if (hi <= lo) return RESULT_OK(initv);
+    const korb_sword_t init_n = KORB_SLICE_LEN(a) >= 1 ? FIX2LONG(KORB_SLICE_GET(a, 0)) : 0;   /* a Fixnum here (nonint_init above) */
+    if (hi <= lo) return RESULT_OK(LONG2FIX(init_n));
     /* the arithmetic series in closed form (CRuby): n * (lo + last) / 2, exact in 128 bits */
-    const __int128 sum = (__int128)(hi - lo) * ((__int128)lo + (hi - 1)) / 2 + FIX2LONG(initv);
+    const __int128 sum = (__int128)(hi - lo) * ((__int128)lo + (hi - 1)) / 2 + init_n;
     if (LIKELY(sum >= FIXNUM_MIN && sum <= FIXNUM_MAX)) return RESULT_OK(LONG2FIX((korb_sword_t)sum));
     /* past a Fixnum: the same formula on Integers (Bignum); recv at slots[0], arg at slots[1] */
     const uint32_t plus = korb_intern_lit(c->vm, "+", 1);
@@ -850,7 +850,7 @@ static RESULT korb_m_range_sum(CTX *c, korb_value *slots, korb_ref self, korb_sl
     slots[0] = UNWRAP(korb_send(c, slots + 2, korb_intern_lit(c->vm, "*", 1), 0, 1));
     slots[1] = LONG2FIX(2);
     slots[0] = UNWRAP(korb_send(c, slots + 2, korb_intern_lit(c->vm, "/", 1), 0, 1));
-    slots[1] = initv;
+    slots[1] = LONG2FIX(init_n);
     return korb_send(c, slots + 2, plus, 0, 1);
 }
 static RESULT korb_m_range_uninitialized(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -1519,9 +1519,8 @@ static RESULT korb_m_range_minmax(CTX *c, korb_value *slots, korb_ref self, korb
                 slots[1] = UNWRAP(korb_ary_new(c, slots + 1, 2));
                 korb_ref dst = KORB_REF_AT(&slots[1]);
                 rr = VAL2RANGE(slots[0]);
-                const korb_value lo = empty ? KORB_NIL : rr->rbegin, hi = empty ? KORB_NIL : rr->rend;
-                slots[2] = lo; CHECK(korb_ary_push_val(c, slots + 3, dst, slots[2]));
-                slots[2] = hi; CHECK(korb_ary_push_val(c, slots + 3, dst, slots[2]));
+                slots[2] = empty ? KORB_NIL : rr->rbegin; CHECK(korb_ary_push_val(c, slots + 3, dst, slots[2]));
+                slots[2] = empty ? KORB_NIL : VAL2RANGE(slots[0])->rend; CHECK(korb_ary_push_val(c, slots + 3, dst, slots[2]));   /* re-read: the push may GC */
                 return RESULT_OK(KORB_REF_GET(dst));
             }
             /* non-empty exclusive → fall through to the min/max path */

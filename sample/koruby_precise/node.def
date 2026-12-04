@@ -1505,7 +1505,7 @@ korb_caseeq_body(CTX *c, korb_value *slots, korb_ref wv, korb_value subj, struct
     }}
 #ifndef NODE_SKIP_COLD
 RESULT
-korb_caseeq_generic(CTX *c, korb_value *slots, korb_ref wv, korb_value subj, struct korb_inlcache *ic, const korb_value flink)
+korb_caseeq_generic(CTX *c, korb_value *slots, korb_ref wv, korb_value subj, struct korb_inlcache *ic, const korb_flink flink)
 {
     return KP_DEOPT(c, flink, slots, korb_caseeq_body(c, slots, wv, subj, ic, korb_flink_line(flink)));   /* a #=== it sends links to this frame */
 }

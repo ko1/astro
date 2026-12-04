@@ -96,7 +96,7 @@ korb_send_sym_hit_p(CTX *c, const korb_value *slots, uint32_t mid, uint32_t argc
 /* the name dropped (the args slide down one cell, the receiver and the window's header stay), then m: its entry when the
  * rest is its fixed arity, as a plain cached send would take it */
 static __attribute__((noinline, no_stack_protector)) RESULT
-korb_send_sym_hit(CTX *c, korb_value *slots, korb_value flink, uint32_t argc, const struct korb_inlcache *ic, korb_value recv)
+korb_send_sym_hit(CTX *c, korb_value *slots, korb_flink flink, uint32_t argc, const struct korb_inlcache *ic, korb_value recv)
 {
     struct korb_method *const m = ic->m;
     korb_value *const a = slots - argc;
@@ -122,7 +122,7 @@ korb_send_sym_hit(CTX *c, korb_value *slots, korb_value flink, uint32_t argc, co
 /* `Klass.new` of a plain user class on its NEW cache: korb_send_cached's NEW hit without its instance-kind tests and the
  * korb_class_new_kind call (railsbench: 150k an iteration) */
 static __attribute__((noinline, no_stack_protector)) RESULT
-korb_send_new_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+korb_send_new_hit(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
                   struct korb_inlcache *ic, korb_value caller_self)
 {
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
@@ -137,10 +137,10 @@ korb_send_new_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uin
 /* node_send past its instance hit (sdi20): the receiver's class against the cache's — a C method, an immediate's Ruby
  * method with an entry — then the NEW cache, then korb_send_cached.  One copy for every site. */
 __attribute__((noinline, no_stack_protector)) RESULT
-korb_send_refno(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+korb_send_refno(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
                 struct korb_inlcache *ic, korb_value caller_self);   /* fwd */
 __attribute__((noinline, no_stack_protector)) RESULT
-korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
               struct korb_inlcache *ic, korb_value caller_self)
 {
     if (LIKELY(c->refinements == KORB_NIL) &&   /* refinements are lexical: only a refined scope's call can see one */
@@ -166,7 +166,7 @@ korb_send_entry_hit(CTX *c, korb_value *slots, const struct korb_inlcache *ic, u
 
 /* a cached C method's call: under its C frame when the site is framed; a block-taking one is called without one */
 static inline __attribute__((always_inline)) RESULT
-korb_cfunc_call(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_method *m)
+korb_cfunc_call(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_method *m)
 {
     korb_value *const cbase = &slots[-(korb_sword_t)argc];
     const bool framed = KORB_FLINK_FRAMED(flink);
@@ -182,7 +182,7 @@ korb_cfunc_call(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint3
 /* the C-method hit of korb_send_alt's class test (node_send's miss side): its own frame holds framed / saved /
  * flink / mid across the method.  6 arguments: no stack slot. */
 __attribute__((noinline, no_stack_protector)) RESULT
-korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_method *m)
+korb_send_cfunc_hit(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_method *m)
 {
     return korb_cfunc_call(c, slots, mid, flink, argc, m);
 }
@@ -227,7 +227,7 @@ korb_ptab_put(CTX *const c, const struct korb_inlcache *const ic, const korb_val
     return e;
 }
 static __attribute__((noinline, no_stack_protector)) RESULT
-korb_ptab_call(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc, const struct korb_ptab_ent *const e)
+korb_ptab_call(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_ptab_ent *const e)
 {
     if (e->body == NULL) return korb_cfunc_call(c, slots, mid, flink, argc, e->m);
     if (argc != 0) korb_kwargs_unmark_pos(c, slots, &slots[-1]);
@@ -255,7 +255,7 @@ korb_ic_same_method(CTX *c, struct korb_inlcache *ic, const korb_value key, cons
 /* every cache hit node_send's SD and korb_send_alt's class test leave: one key compare, then the cached kind picks
  * the call; anything else is korb_send_cached_full's lookup and fill */
 __attribute__((no_stack_protector)) RESULT
-korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
                  struct korb_inlcache *ic, korb_value caller_self)
 {
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
@@ -296,7 +296,7 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint
 
 /* What to do after an instance-kind ic hit (korb_send_cached's other kinds, korb_send_cached_full's refined site). */
 static inline RESULT
-korb_send_ic_dispatch(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+korb_send_ic_dispatch(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
                  struct korb_inlcache *ic, korb_value recv, korb_value caller_self)
 {
     const bool framed = KORB_FLINK_FRAMED(flink);
@@ -334,7 +334,7 @@ korb_refine_set_eq(const korb_value a, const korb_value b)
 }
 /* EXPERIMENT REFIC: a REFNO hit takes an instance hit's short calls; a Ruby method defined under the caller's own set swaps nothing */
 static inline RESULT
-korb_refno_call(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+korb_refno_call(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
                 const struct korb_inlcache *ic, korb_value recv)
 {
     struct korb_method *const m = ic->m;
@@ -366,7 +366,7 @@ korb_refno_call(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint3
 /* EXPERIMENT REFSHORT: a refined site's REFNO hit straight from korb_send_alt (it went korb_send_cached → korb_send_cached_full
  * first: hexapdf's NumericRefinements scope, 12.5M sends an iteration) */
 __attribute__((noinline, no_stack_protector)) RESULT
-korb_send_refno(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+korb_send_refno(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
                 struct korb_inlcache *ic, korb_value caller_self)
 {
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
@@ -375,7 +375,7 @@ korb_send_refno(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint3
     return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self);
 }
 static __attribute__((noinline, no_stack_protector)) RESULT
-korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, uint32_t argc,
+korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
                       struct korb_inlcache *ic, korb_value caller_self)
 {
     struct korb_vm *const vm = c->vm;
@@ -622,7 +622,7 @@ korb_new_bt(CTX *c, const RESULT r, const struct korb_new_frames f, const uint32
 /* Klass.new of a plain user class once `initialize` is resolved: allocate, then the short
  * invoke the initialize's shape allows.  korb_send_cached's small entry calls it on a NEW hit. */
 static __attribute__((noinline, no_stack_protector)) RESULT
-korb_new_with_init(CTX *c, korb_value *slots, korb_value flink, uint32_t argc, struct korb_method *init,
+korb_new_with_init(CTX *c, korb_value *slots, korb_flink flink, uint32_t argc, struct korb_method *init,
                    korb_value idef, korb_value recv, bool framed)
 {
     struct korb_vm *const vm = c->vm;
@@ -853,7 +853,7 @@ korb_attr_write(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t
 /* korb_dispatch_method's define_method case for korb_dm_simple_p's shape, called without a block, from an instance
  * cache hit: korb_send_ic_dispatch and the dispatch switch were 30% of such a call (mb66 d1). */
 static __attribute__((noinline, no_stack_protector)) RESULT
-korb_invoke_dm_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc, uint32_t mid, korb_value flink)
+korb_invoke_dm_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc, uint32_t mid, korb_flink flink)
 {
     const KorbProc *const p = VAL2PROC(m->dm_proc);
     const struct korb_method *const dm_saved = c->dm_entry;
@@ -1068,7 +1068,7 @@ korb_kw_site_dense_p(CTX *c, struct korb_method *m, uint32_t pos_argc, const uin
  * Hash was built on every call before (a kwargs call was 15x YJIT). */
 korb_method_fn korb_kw1_twin(struct korb_vm *vm, const struct korb_method *m, uint32_t kw);   /* builtins/array_ext.c (EXPERIMENT KWTWIN) */
 RESULT
-korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct korb_inlcache *ic,
+korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, struct korb_inlcache *ic,
              uint32_t pos_argc, const uint32_t *kw_syms, uint32_t kw_argc, korb_value caller_self)
 {
     struct korb_vm *const vm = c->vm;
@@ -1140,7 +1140,7 @@ korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct k
 
 RESULT
 korb_send_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-                 uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value flink,
+                 uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_flink flink,
                  korb_value caller_self, struct korb_inlcache *ic)
 {
     return korb_send_blk_ic_x(c, slots, mid, line, argc, block, def_env, captured_self, flink, caller_self, ic, true);
@@ -1151,7 +1151,7 @@ korb_send_blk_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
  * this call's (node_send_blkfwd). */
 RESULT
 korb_send_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-                  uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value flink,
+                  uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_flink flink,
                   korb_value caller_self, struct korb_inlcache *ic)
 {
     return korb_send_blk_ic_x(c, slots, mid, line, argc, block, def_env, captured_self, flink, caller_self, ic, false);
@@ -1163,10 +1163,10 @@ static inline struct korb_method *korb_blk_ic_find(CTX *c, korb_value *slots, ui
 static inline RESULT korb_blk_ic_invoke(CTX *c, korb_value *slots, struct korb_method *m, korb_value def_class, uint32_t mid, uint32_t line,
     uint32_t argc, korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self, bool own);
 static RESULT korb_send_blk_miss(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block,
-    korb_value *def_env, korb_value *captured_self, korb_value flink, korb_value caller_self, struct korb_inlcache *ic, bool own);
+    korb_value *def_env, korb_value *captured_self, korb_flink flink, korb_value caller_self, struct korb_inlcache *ic, bool own);
 static inline __attribute__((always_inline)) RESULT
 korb_send_blk_ic_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-                   uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value flink,
+                   uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_flink flink,
                    korb_value caller_self, struct korb_inlcache *ic, const bool own)
 {
     const korb_value recv = slots[-(korb_sword_t)argc - 1];
@@ -1178,7 +1178,7 @@ korb_send_blk_ic_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
 }
 static __attribute__((noinline)) RESULT
 korb_send_blk_miss(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-                   uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value flink,
+                   uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_flink flink,
                    korb_value caller_self, struct korb_inlcache *ic, const bool own)
 {
     struct korb_vm *const vm = c->vm;
@@ -1321,7 +1321,7 @@ static __attribute__((noinline)) RESULT
 korb_send_blk_site_slow(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t argv_cnt)
 {
     const struct node_send_blk_struct *const s = KORB_SEND_BLK_OF(ic);
-    const korb_value flink = slots[-(korb_sword_t)argv_cnt - 2];   /* the @framehdr window's link cell = the site's flink */
+    const korb_flink flink = slots[-(korb_sword_t)argv_cnt - 2];   /* the @framehdr window's link cell = the site's flink */
     return korb_send_blk_ic_x(c, slots, s->mid, korb_flink_line(flink), argv_cnt - 1, s->block, KORB_SITE_DEF_ENV(slots, s),
                               &slots[s->self_off], flink, slots[s->self_off], ic, true);
 }
@@ -1338,7 +1338,7 @@ korb_send_blk_site(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t
 
 RESULT
 korb_send_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-              uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value flink,
+              uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_flink flink,
               korb_value caller_self)
 {
     return korb_send_blk_x(c, slots, mid, line, argc, block, def_env, captured_self, flink, caller_self, true);
@@ -1348,7 +1348,7 @@ korb_send_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
  * and passes on as is (node_send_blkfwd) belongs to whoever wrote it: its break passes through. */
 static RESULT
 korb_send_blk_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
-                uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_value flink,
+                uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_flink flink,
                 korb_value caller_self, const bool own)
 {
     /* `flink` is the site's baked link when its window has a header cell (the
@@ -1368,7 +1368,7 @@ korb_send_blk_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
  * ==================================================================================================== */
 
 static inline __attribute__((always_inline, no_stack_protector)) RESULT
-korb_call_cached_in(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct korb_inlcache *ic,
+korb_call_cached_in(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, struct korb_inlcache *ic,
                     uint32_t argc, korb_value self, const NODE *site)
 {
     struct korb_vm *const vm = c->vm;
@@ -1454,7 +1454,7 @@ korb_call_cached_in(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, s
 }
 
 __attribute__((no_stack_protector)) RESULT
-korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_value flink, struct korb_inlcache *ic,
+korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, struct korb_inlcache *ic,
                  uint32_t argc, korb_value self, const NODE *site)
 {
     return korb_call_cached_in(c, slots, mid, flink, ic, argc, self, site);
@@ -4399,7 +4399,7 @@ korb_invoke_ret_cold(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT r, ui
 /* 呼び出し側に残る冷たい尾: 例外にこのサイトの行番号を積むだけ。base も
  * locals_cnt も要らないので、dispatch をまたいで生存する値が無くなる。 */
 RESULT
-korb_call_ret_cold(CTX *c, RESULT r, korb_value flink, uint32_t mid, korb_value fid)
+korb_call_ret_cold(CTX *c, RESULT r, korb_flink flink, uint32_t mid, korb_value fid)
 {
     const uint32_t line = korb_flink_line(flink);   /* decoded once here, not in every inlined tail */
     /* Nothing but line/mid/fid survives the dispatch by design.  `fid` is the

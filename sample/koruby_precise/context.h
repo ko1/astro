@@ -55,6 +55,7 @@
  * with (v & 7) != 0 or v == 0 — exactly the non-heap encodings above.
  * --------------------------------------------------------------------------- */
 typedef int64_t  korb_value;
+typedef korb_value korb_flink;   /* a frame link word (node.h, KORB_FLINK_*): bit 0 set, never a reference (the CodeQL queries skip it) */
 #define ARO_VALUE korb_value
 /* korb_value is a 64-bit word, NOT a pointer: on a 32-bit target (wasm32) a tagged
  * Float still needs all 64 bits.  Tag arithmetic therefore goes through

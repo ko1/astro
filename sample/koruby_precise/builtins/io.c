@@ -1474,7 +1474,7 @@ static RESULT korb_m_io_write(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 if (!ecopts && !stateful) {
                     const RESULT tr = korb_tc_convert(c, slots + 2, slots[1], korb_enc_name_of(c->vm, se), wenc, &ok);
                     if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
-                    if (ok) v = tr.value;
+                    v = ok ? tr.value : slots[1];
                 }
                 if (!ok) {   /* invalid:/undef:/replace: or a failed conversion: String#encode's options and errors */
                     slots[2] = KORB_REF_GET(self); slots[3] = slots[1];
@@ -4109,7 +4109,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         }
     }
     {   /* binmode:/textmode: must not restate what the mode string already says */
-        CHECK(korb_io_check_bt_opts(c, slots + 2, modestr, fopts));
+        CHECK(korb_io_check_bt_opts(c, slots + 2, modestr, fopts_idx >= 0 ? KORB_SLICE_GET(a, fopts_idx) : KORB_NIL));   /* re-read: the mode coercion may GC */
     }
     pv = slots[0];                                         /* the checks may GC: the rooted copy */
     uint32_t plen; const char *path = korb_str_cstr_len(pv, &plen);

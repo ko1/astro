@@ -1219,9 +1219,10 @@ static RESULT korb_md_offset_impl(CTX *c, korb_value *slots, korb_ref self, korb
     if (b >= 0 && !bytes) (void)UNWRAP(korb_md_subject(c, slots, KORB_REF_GET(self)));   /* chars count over the match's text */
     slots[0] = KORB_REF_GET(self); slots[1] = UNWRAP(korb_ary_new(c, slots + 1, 2));
     if (b < 0) { CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_NIL)); CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_NIL)); }
-    else { const KorbString *s = VAL2STR(VAL2MD(slots[0])->subject);
-           CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[1]), LONG2FIX(bytes ? b : korb_re_bchar(c->vm, s, b))));
-           CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[1]), LONG2FIX(bytes ? e : korb_re_bchar(c->vm, s, e)))); }
+    else { const KorbString *const s = VAL2STR(VAL2MD(slots[0])->subject);
+           const long bo = bytes ? b : korb_re_bchar(c->vm, s, b), eo = bytes ? e : korb_re_bchar(c->vm, s, e);   /* before the pushes (may GC) */
+           CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[1]), LONG2FIX(bo)));
+           CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[1]), LONG2FIX(eo))); }
     return RESULT_OK(slots[1]);
 }
 static RESULT korb_m_md_offset(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_md_offset_impl(c, slots, self, KORB_SLICE_GET(a, 0), false); }
@@ -1513,7 +1514,7 @@ static RESULT korb_m_str_match_op(CTX *c, korb_value *slots, korb_ref self, korb
             return korb_send(c, slots + 2, korb_intern_lit(c->vm, "=~", 2), 0, 1);
         }
     }
-    return korb_re_match_set(c, slots, pat, KORB_REF_GET(self));
+    return korb_re_match_set(c, slots, KORB_SLICE_GET(a, 0), KORB_REF_GET(self));   /* not pat: korb_re_subject may have run Ruby */
 }
 /* `Regexp.allocate` leaves a plain object behind, and a subclass whose
  * #initialize never reached `super` leaves a KORB_RE_UNINIT payload: every
