@@ -709,12 +709,14 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
             slots[0] = v;
             RESULT rr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_r", 4), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
+            v = slots[0];                                  /* the send may have moved it */
             got = korb_epoch_parts_w(rr.value, &sec, &nsec, &rn, &rd);
         }
         if (!got && korb_responds_to_coerce_p(c, slots, &v, korb_intern_lit(c->vm, "to_int", 6))) {
             slots[0] = v;
             RESULT ir = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+            v = slots[0];                                  /* the send may have moved it */
             got = korb_epoch_parts_w(ir.value, &sec, &nsec, &rn, &rd);
         }
         if (!got) {   /* name the real class (korb_type_name says "Object" for any instance) */
