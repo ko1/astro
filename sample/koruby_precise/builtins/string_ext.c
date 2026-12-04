@@ -483,11 +483,14 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
               while (i < flen && isdigit((unsigned char)fmt[i])) { if (wl <= 2147483647LL) wl = wl * 10 + (fmt[i]-'0'); wany = true; i++; }
               if (wany && i < flen && fmt[i] == '$' && wl > 2147483647LL) { err = true; errmsg = "width too big"; break; }   /* the index does not fit (CRuby's GETNUM) */
               if (wany && i < flen && fmt[i] == '$' && wl == 0) { err = true; errmsg = "invalid index - 0$"; break; }
+              if (has_named && wany && i < flen && fmt[i] == '$') { snprintf(mixmsg, sizeof mixmsg, "numbered(%d) after named", (int)wl); errmsg = mixmsg; err = true; break; }   /* CRuby's GETPOSARG, before any #to_int */
+              if (has_named && !(wany && i < flen && fmt[i] == '$')) { snprintf(mixmsg, sizeof mixmsg, "unnumbered(%u) mixed with named", ai + 1); errmsg = mixmsg; err = true; break; }
               if (wany && i < flen && fmt[i] == '$') { wnum = (int)wl; i++; wmiss = !((uint32_t)(wnum-1) < argn); wv = !wmiss ? args[wnum-1] : KORB_NIL; saw_numbered = true; }
               else {
                   if (saw_numbered) { snprintf(mixmsg, sizeof mixmsg, "unnumbered(%u) mixed with numbered", ai + 1); errmsg = mixmsg; err = true; break; }
                   i = sv; wmiss = !(ai < argn); wv = !wmiss ? args[ai++] : KORB_NIL; saw_unnumbered = true;
               } }
+            named_arg = KORB_NIL;                           /* none here (a named one broke out above); codeql addr_value_after_gc */
             korb_sword_t w;
             if (!korb_to_index(wv, &w) && KORB_OBJECT_P(wv) && korb_responds_to(c, wv, fmt_to_int)) {
                 slots[1] = wv;                              /* a `*` width may be any #to_int object */
@@ -528,11 +531,14 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                   while (i < flen && isdigit((unsigned char)fmt[i])) { pnum = pnum * 10 + (fmt[i]-'0'); pany = true; i++; }
                   if (pany && i < flen && fmt[i] == '$' && (i - sv > 9)) { err = true; errmsg = "prec too big"; break; }   /* the index does not fit (CRuby) */
                   if (pany && i < flen && fmt[i] == '$' && pnum == 0) { err = true; errmsg = "invalid index - 0$"; break; }
+                  if (has_named && pany && i < flen && fmt[i] == '$') { snprintf(mixmsg, sizeof mixmsg, "numbered(%d) after named", pnum); errmsg = mixmsg; err = true; break; }   /* CRuby's GETPOSARG, before any #to_int */
+                  if (has_named && !(pany && i < flen && fmt[i] == '$')) { snprintf(mixmsg, sizeof mixmsg, "unnumbered(%u) mixed with named", ai + 1); errmsg = mixmsg; err = true; break; }
                   if (pany && i < flen && fmt[i] == '$') { i++; pmiss = !((uint32_t)(pnum-1) < argn); pv = !pmiss ? args[pnum-1] : KORB_NIL; saw_numbered = true; }
                   else {
                       if (saw_numbered) { snprintf(mixmsg, sizeof mixmsg, "unnumbered(%u) mixed with numbered", ai + 1); errmsg = mixmsg; err = true; break; }
                       i = sv; pmiss = !(ai < argn); pv = !pmiss ? args[ai++] : KORB_NIL; saw_unnumbered = true;
                   } }
+                named_arg = KORB_NIL;                       /* as for the width */
                 korb_sword_t pl;
                 if (!korb_to_index(pv, &pl) && KORB_OBJECT_P(pv) && korb_responds_to(c, pv, fmt_to_int)) {
                     slots[1] = pv;                          /* a `*` precision may be any #to_int object, like the width */

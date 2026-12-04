@@ -933,8 +933,8 @@ static RESULT korb_m_ary_tally(CTX *c, korb_value *slots, korb_ref self, korb_sl
             if (UNLIKELY(cr.value != KORB_TRUE))
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Hash", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
         }
-        KORB_CHECK_FROZEN(c, slots, hv);
         slots[0] = hv;
+        KORB_CHECK_FROZEN(c, slots + 1, slots[0]);
     } else
         slots[0] = UNWRAP(korb_hash_new(c, slots, 4));
     korb_ref h = KORB_REF_AT(&slots[0]);

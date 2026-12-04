@@ -157,7 +157,7 @@ static RESULT korb_path_coerce(CTX *c, korb_value *slots, korb_slice a, uint32_t
     if (UNLIKELY(c->vm->enc_internal != UINT32_MAX)) v = UNWRAP(korb_path_to_os(c, slots, v));
     KORB_REF_SET(KORB_SLICE_REF(a, idx), v);     /* keep the coerced String where the caller reads it */
     CHECK(korb_path_enc_check(c, slots, v));
-    return korb_path_nul_check(c, slots, v);
+    return korb_path_nul_check(c, slots, KORB_SLICE_GET(a, idx));
 }
 
 /* Coerce argument `idx` to a path String, propagating a raise. */

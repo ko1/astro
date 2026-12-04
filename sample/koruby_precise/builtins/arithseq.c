@@ -157,7 +157,7 @@ static RESULT korb_m_aseq_each(CTX *c, korb_value *slots, korb_ref self, korb_sl
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             }
             if (!endless) return RESULT_OK(KORB_REF_GET(self));   /* a Fixnum limit was passed first */
-            slots[0] = UNWRAP(korb_int_from_i128(c, slots, (__int128)i)); slots[1] = sv;   /* endless: on as Bignums */
+            slots[0] = UNWRAP(korb_int_from_i128(c, slots, (__int128)i)); slots[1] = LONG2FIX(st);   /* endless: on as Bignums */
             for (;;) {
                 const RESULT r = korb_block_yield(c, slots + 2, block, def_env, &slots[0], 1, cself);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
@@ -190,12 +190,12 @@ static RESULT korb_m_aseq_each(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 /* first / first(n): lazy — take from the front without materializing the whole seq. */
 static RESULT korb_m_aseq_first(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    const KorbArithSeq *as = VAL2ASEQ(KORB_REF_GET(self));
-    korb_value beginv, limv, stepv; bool excl;
-    korb_aseq_params(as, &beginv, &limv, &stepv, &excl);
     const bool want_n = KORB_SLICE_LEN(a) >= 1;
     korb_sword_t n = 1;
     if (want_n) CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
+    const KorbArithSeq *as = VAL2ASEQ(KORB_REF_GET(self));   /* after the #to_int: it may have moved them */
+    korb_value beginv, limv, stepv; bool excl;
+    korb_aseq_params(as, &beginv, &limv, &stepv, &excl);
     if (UNLIKELY(beginv == KORB_NIL)) {                  /* (..10).step(2): no first element; taking one adds to nil */
         if (!want_n) return RESULT_OK(KORB_NIL);
         if (n == 0) return korb_ary_new(c, slots, 0);

@@ -1512,6 +1512,7 @@ static RESULT korb_str_append_one(CTX *c, korb_value *slots, korb_ref self, korb
               korb_ref sref = SLOTS_PUSH(slots, sr.value);      /* coerced String (self stays rooted) */
               return korb_str_append_negotiated(c, slots, self, sref);
           }
+          o = slots[0];                                          /* nil: the send may have moved it */
       }
     }
     return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, o));
@@ -1620,6 +1621,7 @@ static RESULT korb_m_str_replace(CTX *c, korb_value *slots, korb_ref self, korb_
             if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], sr.value, "String", "to_str");
             KORB_CHECK_FROZEN(c, slots + 2, slots[0]);   /* #to_str ran Ruby: it may have frozen self */
             if (LIKELY(KORB_STRING_P(sr.value))) { KORB_REF_SET(KORB_SLICE_REF(a, 0), sr.value); o = sr.value; self = KORB_REF_AT(&slots[0]); }
+            else o = slots[1];                       /* nil: the send may have moved it */
         }
         if (UNLIKELY(!KORB_STRING_P(o))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
     }
@@ -1921,6 +1923,7 @@ static RESULT korb_str_target_span(CTX *c, korb_value *slots, korb_ref self, kor
         if (cr.value == KORB_FALSE) return korb_raise_no_int(c, slots + 2, slots[0]);   /* no #to_int, or it gave a non-Integer */
         len_v = slots[1];
     }
+    const bool has_len = (len_v != KORB_NIL);
     if (len_v != KORB_NIL) {
         slots[0] = len_v; slots[1] = idx;              /* both rooted across the #to_int */
         RESULT cr = korb_coerce_to_int(c, slots + 2, &len_v);
@@ -1981,7 +1984,7 @@ static RESULT korb_str_target_span(CTX *c, korb_value *slots, korb_ref self, kor
             if (UNLIKELY(!korb_to_index(len_v, &ln))) return korb_raise_no_int(c, slots, len_v);
         } else ln = 1;
     }
-    const bool single = (len_v == KORB_NIL && !KORB_RANGE_P(idx));   /* str[i]: one char, nil at end (read only) */
+    const bool single = (!has_len && !KORB_RANGE_P(idx));   /* str[i]: one char, nil at end (read only) */
     /* Resolve the start byte first: ncp <= s->len, so a start that lands before
      * the last byte already satisfies every bound below and the O(n) character
      * count is never needed. */
@@ -4992,6 +4995,7 @@ static RESULT korb_line_coerce_sep(CTX *c, korb_value *slots, korb_slice a) {
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
         if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
         if (LIKELY(KORB_STRING_P(sr.value))) { KORB_REF_SET(KORB_SLICE_REF(a, 0), sr.value); return RESULT_OK(KORB_NIL); }
+        s0 = slots[0];                                   /* nil: the send may have moved it */
     }
     return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, s0));
 }

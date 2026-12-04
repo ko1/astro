@@ -229,14 +229,14 @@ static RESULT korb_m_ary_aref(CTX *c, korb_value *slots, korb_ref self, korb_sli
         else return korb_raise_no_int(c, slots, sv);
         if (UNLIKELY(s == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
         if ((bv != KORB_NIL && !FIXNUM_P(bv)) || (ev != KORB_NIL && !FIXNUM_P(ev))) {   /* bounds via #to_int (NUM2LONG) */
-            slots[1] = ev;
+            slots[1] = ev; slots[2] = bv;
             korb_sword_t t;
             /* a long past Fixnum (2**63-1) is far past any array either way: kept beyond it, not truncated */
 #define KORB_ASEQ_FIX(t) LONG2FIX((t) > (1L << 40) ? (1L << 40) : (t) < -(1L << 40) ? -(1L << 40) : (t))
-            if (bv != KORB_NIL && !FIXNUM_P(bv)) { CHECK(korb_index_coerce(c, slots + 2, bv, &t)); bv = KORB_ASEQ_FIX(t); }
-            if (slots[1] != KORB_NIL && !FIXNUM_P(slots[1])) { CHECK(korb_index_coerce(c, slots + 2, slots[1], &t)); slots[1] = KORB_ASEQ_FIX(t); }
+            if (slots[2] != KORB_NIL && !FIXNUM_P(slots[2])) { CHECK(korb_index_coerce(c, slots + 3, slots[2], &t)); slots[2] = KORB_ASEQ_FIX(t); }
+            if (slots[1] != KORB_NIL && !FIXNUM_P(slots[1])) { CHECK(korb_index_coerce(c, slots + 3, slots[1], &t)); slots[1] = KORB_ASEQ_FIX(t); }
 #undef KORB_ASEQ_FIX
-            ev = slots[1];
+            ev = slots[1]; bv = slots[2];
         }
         /* CRuby (rb_arithmetic_sequence_beg_len_step): a negative step reverses the
          * range first, folding the exclusion into the new begin.  The usual

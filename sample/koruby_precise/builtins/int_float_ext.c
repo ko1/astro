@@ -46,7 +46,7 @@ static RESULT korb_m_int_bits(CTX *c, korb_value *slots, korb_ref self, korb_sli
             slots[0] = o;
             RESULT tr = korb_send_impl(c, slots + 1, to_int_id, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
-            if (KORB_INTEGER_P(tr.value)) o = tr.value;
+            o = tr.value;                                 /* the old o may have moved under the send */
         }
         if (UNLIKELY(!KORB_INTEGER_P(o)))
             return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));

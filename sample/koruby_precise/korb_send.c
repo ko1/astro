@@ -3070,8 +3070,9 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                                               : korb_raise(c, slots, KORB_E_ARGUMENT, line, "no method name given");
         {
             korb_value name = slots[-(korb_sword_t)argc];           /* arg0 */
+            const bool sym_name = SYMBOL_P(name);
             uint32_t rmid;
-            if (SYMBOL_P(name)) rmid = SYM2ID(name);
+            if (sym_name) rmid = SYM2ID(name);
             else if (KORB_STRING_P(name)) rmid = korb_intern_enc(vm, korb_str_ptr(VAL2STR(name)), VAL2STR(name)->len, KORB_STR_ENC(name));
             else {                                          /* coerce a #to_str name (scratch above the args; args/self are GC-rooted below) */
                 const uint32_t to_str = korb_intern_lit(vm, "to_str", 6);
@@ -3117,7 +3118,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
             slots[-(korb_sword_t)argc] = self;                 /* recv → arg0 slot; args shift down by one */
             korb_flink_hand_on(c, slots - (korb_sword_t)argc - 3);   /* the re-stage below shifts the cell out of reach */
             return korb_send_impl_vis(c, slots, rmid, line, argc - 1, block, def_env, captured_self,
-                                      SYMBOL_P(name) ? self : KORB_UNDEF);   /* a Symbol name: a call on self, a miss is a private call (CRuby) */
+                                      sym_name ? self : KORB_UNDEF);   /* a Symbol name: a call on self, a miss is a private call (CRuby) */
         }
     }
 

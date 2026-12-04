@@ -1074,14 +1074,14 @@ static RESULT korb_m_hash_replace(CTX *c, korb_value *slots, korb_ref self, korb
         if (UNLIKELY(!KORB_HASH_P(ov)))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Hash", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
     }
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));            /* re-check (self could move under the dispatch) */
-    if (ov == KORB_REF_GET(self)) return RESULT_OK(KORB_REF_GET(self));   /* h.replace(h) is a no-op (clear-then-copy would empty it) */
+    slots[0] = ov;
+    KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));        /* re-check (self could move under the dispatch) */
+    if (slots[0] == KORB_REF_GET(self)) return RESULT_OK(KORB_REF_GET(self));   /* h.replace(h) is a no-op (clear-then-copy would empty it) */
     KORB_HASH_DROP_INDEX(VAL2HASH(KORB_REF_GET(self)));
     VAL2HASH(KORB_REF_GET(self))->len = 0;                       /* clear, then copy other's pairs */
-    slots[0] = ov;
     {   /* replace adopts the source's compare_by_identity setting (set or clear) */
         AroObjectHeader *const sh = (AroObjectHeader *)(uintptr_t)KORB_REF_GET(self);
-        if (VAL2HASH(ov)->head.flags & KORB_FL_CMP_BY_ID) sh->flags |= KORB_FL_CMP_BY_ID;
+        if (VAL2HASH(slots[0])->head.flags & KORB_FL_CMP_BY_ID) sh->flags |= KORB_FL_CMP_BY_ID;
         else                                              sh->flags &= (uint16_t)~KORB_FL_CMP_BY_ID;
     }
     for (uint32_t i = 0; ; i++) {

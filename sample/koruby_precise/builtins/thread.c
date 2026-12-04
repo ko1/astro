@@ -421,6 +421,7 @@ korb_thread_boot(CTX *c)
     m->result = KORB_NIL; m->exc = KORB_NIL; m->tls = KORB_NIL; m->tvars = KORB_NIL;
     m->tl_gv[0] = m->tl_gv[1] = m->tl_gv[2] = KORB_NIL;
     m->name = KORB_NIL; m->pending_ints = KORB_NIL; m->tgroup = KORB_NIL;
+    KORB_THREAD_REP_WB(c, m);   /* not ended: a no-op the codeql side_table_wb gate reads */
     /* main の stack base: fiber 内から boot されたら c->slots は fiber base なので
      * 保留し、最初の切替 (fiber 外が保証される) で埋める */
     if (vm->running_fiber == NULL) { m->vslots = c->slots; m->vslots_limit = c->slots_limit; }
@@ -462,7 +463,7 @@ korb_tl_gvars_swap(CTX *c, struct korb_thread *const t, const bool save)
     }
     for (int k = 0; k < 3; k++) {
         const uint32_t idx = korb_const_index(vm, vm->tl_gv_sym[k]);
-        if (save) t->tl_gv[k] = idx != UINT32_MAX ? vm->const_vals[idx] : KORB_NIL;
+        if (save) { t->tl_gv[k] = idx != UINT32_MAX ? vm->const_vals[idx] : KORB_NIL; KORB_THREAD_REP_WB(c, t); }
         else if (idx != UINT32_MAX) vm->const_vals[idx] = t->tl_gv[k];
         else if (t->tl_gv[k] != KORB_NIL) korb_const_define(c, vm->tl_gv_sym[k], t->tl_gv[k]);
     }
@@ -821,7 +822,7 @@ korb_m_thread_int_mask_push(CTX *c, korb_value *slots, korb_ref self, korb_slice
     slots[0] = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_HASH_P(slots[0])))
         return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "unknown mask signature");
-    if (t->int_masks == KORB_NIL) t->int_masks = UNWRAP(korb_ary_new(c, slots + 1, 8));
+    if (t->int_masks == KORB_NIL) { t->int_masks = UNWRAP(korb_ary_new(c, slots + 1, 8)); KORB_THREAD_REP_WB(c, t); }   /* any Thread can be sent it */
     const uint32_t n = VAL2HASH(slots[0])->len;
     for (uint32_t i = 0; i < 2 * n; i++)                 /* Hash は slots[0] で rooted: 毎回読み直す */
         CHECK(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&t->int_masks), korb_hash_pairs(VAL2HASH(slots[0]))[i]));
@@ -1044,12 +1045,14 @@ korb_thread_alloc_handle(CTX *c, korb_value *slots)
     t->tl_gv[0] = t->tl_gv[1] = t->tl_gv[2] = KORB_NIL;   /* a new thread's block starts with no $~ (CRuby) */
     t->name = KORB_NIL; t->pending_ints = KORB_NIL; t->int_masks = KORB_NIL;
     t->tgroup = c->vm->cur_thread ? c->vm->cur_thread->tgroup : KORB_NIL;   /* 親 group を継承 (CRuby) */
+    KORB_THREAD_REP_WB(c, t);   /* not ended: a no-op the codeql side_table_wb gate reads */
     t->roe = !c->vm->thread_roe_off;         /* a new thread takes the class-level default (CRuby) */
     t->state = KORB_TH_DEAD;                 /* 初期化まで scheduler から不可視 (queue にも入れない) */
     t->next = c->vm->thread_list; c->vm->thread_list = t;
     if (c->vm->cur_thread && c->vm->cur_thread->int_masks != KORB_NIL) {   /* the creator's handle_interrupt masks */
         slots[0] = c->vm->cur_thread->int_masks;
         t->int_masks = UNWRAP(korb_ary_subseq(c, slots + 1, KORB_REF_AT(&slots[0]), 0, VAL2ARY(slots[0])->len));
+        KORB_THREAD_REP_WB(c, t);
     }
     CHECK(korb_thread_handle(c, slots, t));
     return RESULT_OK(t->thval);
@@ -1088,6 +1091,7 @@ korb_thread_init_body(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
     }
     t->args = slots[0];
     t->blk = slots[1];
+    KORB_THREAD_REP_WB(c, t);   /* Thread.allocate + #kill ends one before it starts */
     t->ff.proc_p = &t->blk;
     korb_scope_stacks_init(c, &t->ss);
     /* the new thread's root fiber starts with a COPY of the creator fiber's
@@ -1279,7 +1283,7 @@ korb_m_thread_name_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
                 RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
                 if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
-                if (KORB_STRING_P(sr.value)) v = sr.value;
+                v = KORB_STRING_P(sr.value) ? sr.value : slots[0];   /* nil: the arg, which the send may have moved */
             }
             if (UNLIKELY(!KORB_STRING_P(v)))
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
@@ -1667,6 +1671,7 @@ korb_m_thread_fetch(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
     if (UNLIKELY(block != NULL && KORB_SLICE_LEN(a) >= 2))
         CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "block supersedes default value argument"));
     korb_value k; CHECK(korb_thread_tls_key(c, slots, KORB_SLICE_GET(a, 0), &k));
+    k = KORB_NOT_REF(k);   /* a Symbol: immediate */
     const korb_value *const hp = korb_thread_tls_slot(c, KORB_REF_GET(self));
     if (*hp != KORB_NIL) {
         const int32_t i = korb_hash_find(VAL2HASH(*hp), k);

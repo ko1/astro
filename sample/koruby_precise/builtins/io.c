@@ -4094,7 +4094,9 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
                     if (UNLIKELY(!FIXNUM_P(ir.value)))
                         return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", tnb);
                     mode_is_int = true; mode_int = (long)FIX2LONG(ir.value); via_int = true;
-                }
+                } else
+                    slots[1] = mv;
+                mv = slots[1];                                 /* the String (unused when via_int) */
                 pv = KORB_SLICE_GET(a, 0); slots[0] = pv;   /* the probe ran Ruby: re-read */
                 if (fopts_idx >= 0) fopts = KORB_SLICE_GET(a, (uint32_t)fopts_idx);
             }

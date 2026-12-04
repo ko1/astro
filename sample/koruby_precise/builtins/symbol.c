@@ -267,6 +267,7 @@ static RESULT korb_m_obj_ivar_set(CTX *c, korb_value *slots, korb_ref self, korb
     korb_value sym, name = KORB_SLICE_GET(a, 0);
     bool ok; RESULT nr = korb_ivar_name_arg(c, slots, name, &sym, &ok);
     if (UNLIKELY(nr.state != KORB_NORMAL)) return nr;
+    sym = KORB_NOT_REF(sym);   /* a Symbol: immediate */
     if (UNLIKELY(!ok))
         return korb_raise_not_sym(c, slots, KORB_SLICE_GET(a, 0));
     if (UNLIKELY(!korb_valid_ivar_name(c->vm, SYM2ID(sym))))
@@ -282,6 +283,7 @@ static RESULT korb_m_obj_ivar_get(CTX *c, korb_value *slots, korb_ref self, korb
     korb_value sym, name = KORB_SLICE_GET(a, 0);
     bool ok; RESULT nr = korb_ivar_name_arg(c, slots, name, &sym, &ok);
     if (UNLIKELY(nr.state != KORB_NORMAL)) return nr;
+    sym = KORB_NOT_REF(sym);   /* a Symbol: immediate */
     if (UNLIKELY(!ok))
         return korb_raise_not_sym(c, slots, KORB_SLICE_GET(a, 0));
     if (UNLIKELY(!korb_valid_ivar_name(c->vm, SYM2ID(sym))))
@@ -294,6 +296,7 @@ static RESULT korb_m_obj_ivar_defined(CTX *c, korb_value *slots, korb_ref self, 
     korb_value sym; bool ok;
     { RESULT nr = korb_ivar_name_arg(c, slots, KORB_SLICE_GET(a, 0), &sym, &ok); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
     if (UNLIKELY(!ok)) return korb_raise_not_sym(c, slots, KORB_SLICE_GET(a, 0));
+    sym = KORB_NOT_REF(sym);   /* a Symbol: immediate */
     if (UNLIKELY(!korb_valid_ivar_name(c->vm, SYM2ID(sym))))
         return korb_raise_bad_ivar_name(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), SYM2ID(sym));
     return RESULT_OK(korb_ivar_defined(c, KORB_REF_GET(self), sym) ? KORB_TRUE : KORB_FALSE);   /* membership, not value (an ivar set to nil is defined) */
@@ -303,6 +306,7 @@ static RESULT korb_m_obj_remove_ivar(CTX *c, korb_value *slots, korb_ref self, k
     korb_value sym; bool ok;
     { RESULT nr = korb_ivar_name_arg(c, slots, KORB_SLICE_GET(a, 0), &sym, &ok); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
     if (UNLIKELY(!ok)) return korb_raise_not_sym(c, slots, KORB_SLICE_GET(a, 0));
+    sym = KORB_NOT_REF(sym);   /* a Symbol: immediate */
     if (UNLIKELY(!korb_valid_ivar_name(c->vm, SYM2ID(sym))))
         return korb_raise_bad_ivar_name(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), SYM2ID(sym));
     if (UNLIKELY(!AROH_IS_GC_OBJECT(KORB_REF_GET(self)) || KORB_RATIONAL_P(KORB_REF_GET(self)) || KORB_COMPLEX_P(KORB_REF_GET(self))))

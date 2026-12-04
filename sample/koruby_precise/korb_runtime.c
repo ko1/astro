@@ -2029,8 +2029,8 @@ korb_num_arith(CTX *c, korb_value *slots, korb_value l, korb_value rhs, int op, 
     if (UNLIKELY(!korb_num_to_d(rhs, &b))) {  /* rhs not numeric → coerce protocol, else coercion error */
         bool h; RESULT cr = korb_try_coerce_p(c, slots, &l, &rhs, opn[op], line, &h);
         if (h) return cr;
-        return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into %s", korb_coerce_fail_name(c, rhs),
-                          korb_coerce_name(c, l));   /* the receiver's class: Integer for `1.send(:+, [])` */
+        const char *const lname = korb_coerce_name(c, l);   /* the receiver's class: Integer for `1.send(:+, [])` */
+        return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into %s", korb_coerce_fail_name(c, rhs), lname);
     }
     (void)korb_num_to_d(l, &a);
     double r;
@@ -6003,7 +6003,7 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
                 RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
                 if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
-                if (KORB_STRING_P(sr.value)) first = sr.value;
+                first = KORB_STRING_P(sr.value) ? sr.value : slots[0];   /* nil: the arg, which the send may have moved */
             }
         }
         if (KORB_STRING_P(first)) {
