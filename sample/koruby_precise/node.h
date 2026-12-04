@@ -138,6 +138,11 @@ struct korb_ivgcache {
  * table is append-only, so a name's index is permanent once assigned; we cache
  * idx+1 (0 = empty) and never need to revalidate (const_vals[idx] is re-derived
  * each read, so reassignment and GC-forwarding are both seen). */
+/* node_gvar_get's cache: the global's cell in vm->const_vals, valid while const_serial is unchanged (0 never matches) */
+struct korb_gvarcache {
+    const korb_value *cell;
+    uint64_t serial;
+};
 /* node_const_path's cache (`A::B`): the owner by its GC-stable class serial */
 struct korb_cpcache {
     uint32_t idx_plus1;
@@ -401,6 +406,7 @@ uint32_t korb_gvar_resolve_slow(const struct korb_vm *vm, uint32_t id);
 static inline uint32_t korb_gvar_resolve(const struct korb_vm *vm, uint32_t id) { return __builtin_expect(vm->gvar_alias_cnt == 0, 1) ? id : korb_gvar_resolve_slow(vm, id); }
 void korb_gvar_alias_set(CTX *c, uint32_t nw, uint32_t old);
 bool korb_gvar_readonly_p(const char *name);
+RESULT korb_gvar_assign(CTX *c, korb_value *slots, uint32_t name_sym, korb_value val);
 uint32_t korb_const_index(const struct korb_vm *vm, uint32_t name_sym);  /* UINT32_MAX if absent */
 uint32_t korb_const_index_owned(const struct korb_vm *vm, uint32_t name_sym, korb_value owner);   /* (name, owner) — owner-aware scoped read */
 void korb_const_index_sync(struct korb_vm *vm);   /* rebuild the (name, owner) index after a tombstone */
@@ -1371,8 +1377,6 @@ static inline void korb_flink_stage_at(CTX *c, const korb_value *const base, con
  * caller already fills to hand the callee over. */
 #define KORB_FID_METHOD 1u   /* korb_method * | 1 */
 #define KORB_FID_BLOCK  3u   /* node_entry NODE * | 3 */
-/* node_const dc_off of the `$x ||=` / `$x &&=` read: it does not warn when $x is unset */
-#define KORB_GVAR_QUIET INT32_MAX
 #define KORB_FID_MAIN   5u   /* a file's top-level frame: (file sym << 32) | (locals << 4) | (required << 3) | tag */
 #define KORB_FID_CFUNC  7u   /* a C method running a block: korb_method * | 7.  Its "frame" is the argument
                               * window, which has no Ruby locals — so it has no EP. */

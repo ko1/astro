@@ -22305,9 +22305,6 @@ void korb_warn_refine_outer(CTX *c, korb_value *slots, const struct Node *n, uin
         korb_warn_at(c, slots, korb_sym_name(c->vm, wf), line ? line : wl, "not defined at the refinement, but at the outer class/module");
     else korb_warn(c, slots, "not defined at the refinement, but at the outer class/module");
 }
-/* The common tail of a constant assignment at node `n`: warn on reassignment
- * (with the assignment's position), define, record the position for
- * Module#const_source_location, and fire a custom const_added. */
 /* Kernel#trace_var hooks: run the prelude's registry for `$name` after the store
  * (CRuby calls them with the new value).  Returns the assigned value. */
 static __attribute__((cold, noinline)) RESULT
@@ -22321,32 +22318,37 @@ korb_gvar_trace_fire(CTX *c, korb_value *slots, const uint32_t name_sym, const k
     return RESULT_OK(slots[0]);
 }
 
+/* `$x = v`: an owner-less cell of the constant table; no warning, location or const_added */
+RESULT
+korb_gvar_assign(CTX *c, korb_value *slots, const uint32_t name_sym, const korb_value val)
+{
+    const uint32_t idx = korb_const_index_owned(c->vm, name_sym, KORB_NIL);
+    if (idx != UINT32_MAX) c->vm->const_vals[idx] = val;   /* root cell (scanned); no WB needed */
+    else korb_const_define_owned(c, name_sym, val, KORB_NIL);
+    if (UNLIKELY(c->vm->gvar_traced)) return korb_gvar_trace_fire(c, slots, name_sym, val);
+    return RESULT_OK(val);
+}
+
+/* The common tail of a constant assignment at node `n`: warn on reassignment
+ * (with the assignment's position), define, record the position for
+ * Module#const_source_location, and fire a custom const_added. */
 RESULT
 korb_const_assign_at(CTX *c, korb_value *slots, const struct Node *n, uint32_t name_sym, korb_value ownc, korb_value val,
                      const korb_value *const fbase)
 {
-    /* reassigning an existing constant warns (the name table doubles as the
-     * global-variable table — `$x = 1` is a plain assignment, never a warning) */
-    const uint32_t idx = korb_const_index_owned(c->vm, name_sym, ownc);
-    const bool gvar = korb_sym_name(c->vm, name_sym)[0] == '$';
-    if (gvar && idx != UINT32_MAX) {                     /* `$x = v` again: no naming, location or hook */
-        c->vm->const_vals[idx] = val;                    /* root cell (scanned); no WB needed */
-        if (UNLIKELY(c->vm->gvar_traced)) return korb_gvar_trace_fire(c, slots, name_sym, val);
-        return RESULT_OK(val);
-    }
-    if (UNLIKELY(!gvar && c->def_definee != KORB_NIL)) {   /* `FOO = 1` in a refine block lands on the outer module */
+    const uint32_t idx = korb_const_index_owned(c->vm, name_sym, ownc);   /* reassigning an existing constant warns */
+    if (UNLIKELY(c->def_definee != KORB_NIL)) {   /* `FOO = 1` in a refine block lands on the outer module */
         slots[0] = val; slots[1] = ownc;
         korb_warn_refine_outer(c, slots + 2, n, 0);
         val = slots[0]; ownc = slots[1];
     }
     char wmsg[1024]; size_t wlen = 0;                    /* reassignment: the warning goes out after the store */
-    if (UNLIKELY(idx != UINT32_MAX) && !gvar) {
+    if (UNLIKELY(idx != UINT32_MAX)) {
         uint32_t wf, wl;                                 /* with this assignment's position */
         wlen = korb_get_srcloc(c->vm, n, &wf, &wl) ? korb_const_redef_msg(c, name_sym, ownc, korb_sym_name(c->vm, wf), wl, wmsg, sizeof wmsg)
                                                    : korb_const_redef_msg(c, name_sym, ownc, NULL, 0, wmsg, sizeof wmsg);
     }
     korb_const_define_owned(c, name_sym, val, ownc);
-    if (UNLIKELY(gvar && c->vm->gvar_traced)) return korb_gvar_trace_fire(c, slots, name_sym, val);
     { uint32_t fsym, fline;                              /* Module#const_source_location */
       if (korb_get_srcloc(c->vm, n, &fsym, &fline)) korb_const_reg_loc(c->vm, name_sym, ownc, fsym, fline); }
     if (UNLIKELY(wlen != 0)) {                           /* park: Warning.warn / $stderr may run Ruby */
@@ -22354,7 +22356,7 @@ korb_const_assign_at(CTX *c, korb_value *slots, const struct Node *n, uint32_t n
         CHECK(korb_warn_emit_r(c, slots + 2, wmsg, wlen));
         val = slots[0]; ownc = slots[1];
     }
-    if (korb_sym_name(c->vm, name_sym)[0] != '$') {      /* fire const_added(name) if the module defines the hook */
+    {                                                    /* fire const_added(name) if the module defines the hook */
         const uint32_t ca = korb_intern_lit(c->vm, "const_added", 11);
         const korb_value hook_owner = ownc != KORB_NIL ? ownc : korb_builtin_class_obj(c->vm, KORB_C_OBJECT);   /* top level: Object */
         if (UNLIKELY(korb_mod_hook_custom(c, hook_owner, ca))) {

@@ -346,6 +346,15 @@ static uint32_t kp_block_label(const struct kp_ctx *tc, uint32_t *const top_leve
  * const_missing, and the hook's `caller` must start at the reference site. */
 #define KP_CONST(tc, ...) __extension__({ NODE *const _cn = ALLOC_node_const(tc->na, __VA_ARGS__, -(tc)->chain); \
                                           bake_add((tc), &_cn->u.node_const.fb_off); _cn; })
+static void
+kp_gvar_srcloc(struct kp_ctx *const tc, NODE *const gn, const uint32_t line)
+{
+    if (line != 0 && !gn->u.node_gvar_get.quiet)
+        korb_reg_srcloc(tc->c->vm, gn, korb_intern(tc->c->vm, tc->fname, (uint32_t)strlen(tc->fname)), line);
+}
+/* a global read: the frame base and position for -w's "not initialized" warning */
+#define KP_GVAR(tc, NAME, QUIET, LINE) __extension__({ NODE *const _gn = ALLOC_node_gvar_get(tc->na, (NAME), (QUIET), -(tc)->chain); \
+                                                     bake_add((tc), &_gn->u.node_gvar_get.fb_off); kp_gvar_srcloc((tc), _gn, (LINE)); _gn; })
 #define KP_CONST_PATH(tc, NAME, LINE, PARENT) __extension__({ \
     NODE *const _cp = ALLOC_node_const_path(tc->na, (NAME), (LINE), -(tc)->chain, (PARENT)); \
     bake_add((tc), &_cp->u.node_const_path.fb_off); _cp; })
@@ -2042,6 +2051,7 @@ kp_dyn_const_opassign(struct kp_ctx *tc, const pm_node_t *node, const pm_node_t 
 }
 
 extern const struct NodeKind kind_node_const_set;    /* FOO = expr */
+extern const struct NodeKind kind_node_gvar_set;     /* $x = expr */
 static NODE *build_array(struct kp_ctx *tc, struct pm_node **elems, size_t n, uint32_t capa);
 static NODE *build_array_with_fwd(struct kp_ctx *tc, struct pm_node **elems, size_t n,
                                   uint32_t depth, int32_t slot);
@@ -4765,8 +4775,8 @@ assign_target_from_synth_r(struct kp_ctx *tc, const pm_node_t *t, uint32_t src_l
     }
     if (PM_NODE_TYPE_P(t, PM_GLOBAL_VARIABLE_TARGET_NODE)) {
         uint32_t name = (kp_gvar_alias_seed(tc), kp_gvar_resolve)(kp_intern_cid(tc, ((const pm_global_variable_target_node_t *)t)->name));
-        NODE *v; WITH_CHAIN(tc, kind_node_const_set.slot_count, (v = bake_lget(tc, src_local)));
-        return build_const_set(tc, name, kp_gvar_coerce_wrap(tc, name, v));   /* `a, $0 = …` */
+        NODE *v; WITH_CHAIN(tc, kind_node_gvar_set.slot_count, (v = bake_lget(tc, src_local)));
+        return ALLOC_node_gvar_set(tc->na, name, kp_gvar_coerce_wrap(tc, name, v));   /* `a, $0 = …` */
     }
     if (PM_NODE_TYPE_P(t, PM_CALL_TARGET_NODE)) {
         const pm_call_target_node_t *ct = (const pm_call_target_node_t *)t;
@@ -5690,7 +5700,7 @@ kp_cond_operand(struct kp_ctx *tc, const pm_node_t *node)
 {
     if (node == NULL || !PM_NODE_TYPE_P(node, PM_INTEGER_NODE)) return transduce(tc, node);
     NODE *recv, *arg;
-    WITH_CHAIN(tc, KP_SEND1_SC, (recv = KP_CONST(tc, korb_intern(tc->c->vm, "$.", 2), 0, INT32_MIN, INT32_MIN, 0),
+    WITH_CHAIN(tc, KP_SEND1_SC, (recv = KP_GVAR(tc, korb_intern(tc->c->vm, "$.", 2), 0, 0),
                                  arg = transduce(tc, node)));
     return kp_send1(tc, korb_intern(tc->c->vm, "==", 2), kp_line(tc, node), recv, arg);
 }
@@ -6023,7 +6033,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         re.base.type = PM_REGULAR_EXPRESSION_NODE;
         NODE *recv, *arg;
         WITH_CHAIN(tc, KP_SEND1_SC, (recv = transduce(tc, (const pm_node_t *)&re),
-                                     arg = KP_CONST(tc, korb_intern(tc->c->vm, "$_", 2), 0, INT32_MIN, INT32_MIN, 0)));
+                                     arg = KP_GVAR(tc, korb_intern(tc->c->vm, "$_", 2), 0, 0)));
         return kp_send1(tc, korb_intern(tc->c->vm, "=~", 2), kp_line(tc, node), recv, arg);
       }
       case PM_REGULAR_EXPRESSION_NODE: {   /* /pat/ → Regexp (matching via astrogre) */
@@ -7667,11 +7677,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             return kp_send0(tc, korb_intern(tc->c->vm, "filename", 8), kp_line(tc, node),
                             KP_CONST(tc, korb_intern(tc->c->vm, "ARGF", 4), 0, INT32_MIN, INT32_MIN, 0));
         if (gn == korb_intern(tc->c->vm, "$-W", 3)) {             /* 0 / 1 / 2 from $VERBOSE (CRuby's opt_W_getter) */
-            return ALLOC_node_gvar_coerce(tc->na, 3, KP_CONST(tc, korb_intern(tc->c->vm, "$VERBOSE", 8), 0, INT32_MIN, INT32_MIN, 0));
+            return ALLOC_node_gvar_coerce(tc->na, 3, KP_GVAR(tc, korb_intern(tc->c->vm, "$VERBOSE", 8), 0, 0));
         }
-        NODE *const gread = KP_CONST(tc, gn, 0, INT32_MIN, INT32_MIN, 0);
-        korb_reg_srcloc(tc->c->vm, gread, korb_intern(tc->c->vm, tc->fname, (uint32_t)strlen(tc->fname)), kp_line(tc, node));   /* -w's warning */
-        return gread;
+        return KP_GVAR(tc, gn, 0, kp_line(tc, node));
       }
       case PM_NUMBERED_REFERENCE_READ_NODE: {   /* $1..$9 → group n of the last match ($~) */
         const uint32_t num = ((const pm_numbered_reference_read_node_t *)node)->number;
@@ -7721,25 +7729,25 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 if (!msgname) abort();
                 strcpy(msgname, written);
                 NODE *v2, *warn;
-                /* node_const_set stages its value child; the warn node stages
+                /* node_gvar_set stages its value child; the warn node stages
                  * ITS child one deeper (its own slot_count on top). */
-                WITH_CHAIN(tc, kind_node_const_set.slot_count,
+                WITH_CHAIN(tc, kind_node_gvar_set.slot_count,
                            ({ NODE *inner = transduce(tc, gw->value);   /* @child: evaluated at this cursor */
                               warn = ALLOC_node_deprecated_gvar_warn(tc->na, msgname, kp_line(tc, node),
                                                                      rn[1] == ';' || strcmp(rn, "$-F") == 0, inner); v2 = warn; }));
                 (void)v2;
-                return build_const_set(tc, name, warn);
+                return ALLOC_node_gvar_set(tc->na, name, warn);
             }
         }
         NODE *val;
-        WITH_CHAIN(tc, kind_node_const_set.slot_count, (val = transduce(tc, gw->value)));
+        WITH_CHAIN(tc, kind_node_gvar_set.slot_count, (val = transduce(tc, gw->value)));
         {   /* `$> = v` / `alias $out $stdout; $out = v`: the TypeError names what was written */
             const uint32_t written = kp_intern_cid(tc, gw->name);
             const char *const rn = korb_sym_name(tc->c->vm, name);
             if (written != name && (strcmp(rn, "$stdout") == 0 || strcmp(rn, "$stderr") == 0))
                 val = ALLOC_node_gvar_out_check(tc->na, written, val);
         }
-        return build_const_set(tc, name, kp_gvar_coerce_wrap(tc, name, val));
+        return ALLOC_node_gvar_set(tc->na, name, kp_gvar_coerce_wrap(tc, name, val));
       }
       case PM_GLOBAL_VARIABLE_OPERATOR_WRITE_NODE: {     /* `$x op= v` */
         const pm_global_variable_operator_write_node_t *gw =
@@ -7747,27 +7755,27 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         enum kp_binop op = kp_binop_kind(kp_cid_cstr(tc, gw->binary_operator));
         if (op == KP_BINOP_NONE) return kp_unsupported(tc, node, "global operator-assign");
         uint32_t name = (kp_gvar_alias_seed(tc), kp_gvar_resolve)(kp_intern_cid(tc, gw->name)), line = kp_line(tc, node);
-        NODE *binop = WITH_CHAIN(tc, kind_node_const_set.slot_count, ({
+        NODE *binop = WITH_CHAIN(tc, kind_node_gvar_set.slot_count, ({
             NODE *lhs, *rhs;
             WITH_CHAIN(tc, kind_node_opt_plus.slot_count,
-                       (lhs = KP_CONST(tc, name, 0, INT32_MIN, INT32_MIN, kp_line(tc, node)), rhs = transduce(tc, gw->value)));
+                       (lhs = KP_GVAR(tc, name, 0, kp_line(tc, node)), rhs = transduce(tc, gw->value)));
             alloc_binop(tc, op, lhs, rhs, line);
         }));
-        return build_const_set(tc, name, binop);
+        return ALLOC_node_gvar_set(tc->na, name, binop);
       }
       case PM_GLOBAL_VARIABLE_OR_WRITE_NODE: {          /* `$x ||= v` (globals live in the const table) */
         const pm_global_variable_or_write_node_t *gw = (const pm_global_variable_or_write_node_t *)node;
         uint32_t name = (kp_gvar_alias_seed(tc), kp_gvar_resolve)(kp_intern_cid(tc, gw->name));
         NODE *val;
-        WITH_CHAIN(tc, kind_node_const_set.slot_count, (val = transduce(tc, gw->value)));
-        return ALLOC_node_or(tc->na, KP_CONST(tc, name, 0, INT32_MIN, KORB_GVAR_QUIET, kp_line(tc, node)), build_const_set(tc, name, val));
+        WITH_CHAIN(tc, kind_node_gvar_set.slot_count, (val = transduce(tc, gw->value)));
+        return ALLOC_node_or(tc->na, KP_GVAR(tc, name, 1, kp_line(tc, node)), ALLOC_node_gvar_set(tc->na, name, val));
       }
       case PM_GLOBAL_VARIABLE_AND_WRITE_NODE: {         /* `$x &&= v` */
         const pm_global_variable_and_write_node_t *gw = (const pm_global_variable_and_write_node_t *)node;
         uint32_t name = (kp_gvar_alias_seed(tc), kp_gvar_resolve)(kp_intern_cid(tc, gw->name));
         NODE *val;
-        WITH_CHAIN(tc, kind_node_const_set.slot_count, (val = transduce(tc, gw->value)));
-        return ALLOC_node_and(tc->na, KP_CONST(tc, name, 0, INT32_MIN, INT32_MIN, kp_line(tc, node)), build_const_set(tc, name, val));
+        WITH_CHAIN(tc, kind_node_gvar_set.slot_count, (val = transduce(tc, gw->value)));
+        return ALLOC_node_and(tc->na, KP_GVAR(tc, name, 0, kp_line(tc, node)), ALLOC_node_gvar_set(tc->na, name, val));
       }
 
       case PM_CONSTANT_WRITE_NODE: {     /* `FOO = expr` → VM const table */
