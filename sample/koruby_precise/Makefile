@@ -237,7 +237,7 @@ INTERP ?= ./koruby_precise
 # koruby reads BARUBY_GC_* (not the harness default ASTRO_GC_*), so override the
 # stress env BEFORE the include (harness uses ?=) — otherwise `make test STRESS=1`
 # would set the wrong vars and silently NOT stress (green but no GC audit).
-GC_STRESS_ENV := BARUBY_GC_STRESS=1 BARUBY_GC_PURGE=1
+GC_STRESS_ENV := BARUBY_GC_STRESS=1 BARUBY_GC_PURGE=1 KORUBY_HW_CHECK=4096
 include $(RUBYHARNESS)/harness.mk
 # The stress banner (stderr) lands in the output of every test that runs a child koruby (248 false FAILs in 26
 # files): show it once (proof that the env took effect), then run the corpus with it silenced.
@@ -253,9 +253,9 @@ STRESS_INTERVALS ?= 64 17
 STRESS_MAJOR_INTERVALS ?= 64
 test-gc: koruby_precise root
 	@set -e; export RUN_SPECS_KEEP_FAIL=$(CURDIR)/tmp/test-gc-fail; for iv in $(STRESS_INTERVALS); do echo "== STRESS=$$iv"; \
-	  $(MAKE) --no-print-directory test STRESS=1 TIMEOUT=300 GC_STRESS_ENV="BARUBY_GC_STRESS=$$iv BARUBY_GC_PURGE=1"; done; \
+	  $(MAKE) --no-print-directory test STRESS=1 TIMEOUT=300 GC_STRESS_ENV="BARUBY_GC_STRESS=$$iv BARUBY_GC_PURGE=1 KORUBY_HW_CHECK=4096"; done; \
 	for iv in $(STRESS_MAJOR_INTERVALS); do echo "== STRESS=$$iv, every GC a major"; \
-	  $(MAKE) --no-print-directory test STRESS=1 TIMEOUT=300 GC_STRESS_ENV="BARUBY_GC_STRESS=$$iv BARUBY_GC_PURGE=1 ARO_GC_MAJOR_EVERY=1"; done
+	  $(MAKE) --no-print-directory test STRESS=1 TIMEOUT=300 GC_STRESS_ENV="BARUBY_GC_STRESS=$$iv BARUBY_GC_PURGE=1 KORUBY_HW_CHECK=4096 ARO_GC_MAJOR_EVERY=1"; done
 .PHONY: test-gc
 test bench: koruby_precise root prelude_ast.so ruby_prism/.done   # Ruby::Prism: error_highlight, #syntax_tree
 
