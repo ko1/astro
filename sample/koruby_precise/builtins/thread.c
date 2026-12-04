@@ -1355,13 +1355,16 @@ korb_thread_hdel(CTX *c, korb_value *hp, korb_value k)
 
 /* CRuby stores nil by REMOVING the key, so #key? / #thread_variable? go false. */
 static RESULT
-korb_thread_hset(CTX *c, korb_value *slots, korb_value *hp, korb_value key, korb_value val)
+korb_thread_hset(CTX *c, korb_value *slots, struct korb_thread *const t, korb_value *hp, korb_value key, korb_value val)
 {
     slots[0] = val;
     korb_value k; CHECK(korb_thread_tls_key(c, slots + 1, key, &k));
     slots[1] = k;
     if (slots[0] == KORB_NIL) { korb_thread_hdel(c, hp, slots[1]); return RESULT_OK(KORB_NIL); }
-    if (*hp == KORB_NIL) *hp = UNWRAP(korb_hash_new(c, slots + 2, 4));
+    if (*hp == KORB_NIL) {
+        *hp = UNWRAP(korb_hash_new(c, slots + 2, 4));
+        KORB_THREAD_REP_WB(c, t);                      /* an ended thread's table is reached only from its (old) Thread */
+    }
     CHECK(korb_hash_set(c, slots + 2, KORB_REF_AT(hp), KORB_REF_AT(&slots[1]), slots[0]));
     return RESULT_OK(slots[0]);
 }
@@ -1402,7 +1405,7 @@ korb_m_thread_aref(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 static RESULT
 korb_m_thread_aset(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 { CHECK(korb_thread_check_frozen(c, slots, KORB_REF_GET(self)));
-  return korb_thread_hset(c, slots, korb_thread_tls_slot(c, KORB_REF_GET(self)), KORB_SLICE_GET(a, 0), KORB_SLICE_GET(a, 1)); }
+  return korb_thread_hset(c, slots, VAL2THREAD(KORB_REF_GET(self))->rep, korb_thread_tls_slot(c, KORB_REF_GET(self)), KORB_SLICE_GET(a, 0), KORB_SLICE_GET(a, 1)); }
 
 static RESULT
 korb_m_thread_key_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
@@ -1416,7 +1419,7 @@ korb_m_thread_tvar_get(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 static RESULT
 korb_m_thread_tvar_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 { CHECK(korb_thread_check_frozen(c, slots, KORB_REF_GET(self)));
-  return korb_thread_hset(c, slots, &VAL2THREAD(KORB_REF_GET(self))->rep->tvars, KORB_SLICE_GET(a, 0), KORB_SLICE_GET(a, 1)); }
+  return korb_thread_hset(c, slots, VAL2THREAD(KORB_REF_GET(self))->rep, &VAL2THREAD(KORB_REF_GET(self))->rep->tvars, KORB_SLICE_GET(a, 0), KORB_SLICE_GET(a, 1)); }
 
 static RESULT
 korb_m_thread_tvar_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
