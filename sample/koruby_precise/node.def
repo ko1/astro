@@ -4389,11 +4389,11 @@ node_range_new(CTX *c, NODE *n, korb_value *slots, uint32_t exclude_end, korb_re
 // `1..3` / `1..` / `..3`: bounds are Integer literals or nil, so the Range is
 // one frozen object made on first run (CRuby: the same object every time).
 NODE_DEF
-node_range_lit(CTX *c, NODE *n, korb_value *slots, uint32_t exclude_end, korb_value rb, korb_value re, struct korb_fscache *rc@ref)
+node_range_lit(CTX *c, NODE *n, korb_value *slots, uint32_t exclude_end, korb_value rbegin, korb_value rend, struct korb_fscache *rc@ref)
 {
     if (LIKELY(rc->idx_plus1 != 0)) return RESULT_OK(c->vm->once_vals[rc->idx_plus1 - 1]);
-    slots[0] = rb;
-    const korb_value r = UNWRAP(korb_range_new(c, slots + 1, KORB_REF_AT(&slots[0]), re, exclude_end));
+    slots[0] = rbegin;
+    const korb_value r = UNWRAP(korb_range_new(c, slots + 1, KORB_REF_AT(&slots[0]), rend, exclude_end));
     rc->idx_plus1 = korb_once_set(c->vm, n, r);                              /* once_vals is a GC root */
     return RESULT_OK(r);
 }
@@ -4491,7 +4491,7 @@ node_bref_block(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t frame_s
 // `alias new old` — copy the method `old` to `new` on the enclosing class
 // (self at base[self_off]).  Bare names are interned to ids at parse time.
 NODE_DEF @noinline
-node_alias(CTX *c, NODE *n, korb_value *slots, uint32_t new_sym@sym, uint32_t old_sym@sym, int32_t self_off, uint32_t line)
+node_alias(CTX *c, NODE *n, korb_value *slots, uint32_t newname@sym, uint32_t oldname@sym, int32_t self_off, uint32_t line)
 {
     /* `alias` is a keyword: it targets the DEFAULT DEFINEE, exactly as `def`
      * does.  Inside instance_eval / instance_exec that is the receiver's
@@ -4507,7 +4507,7 @@ node_alias(CTX *c, NODE *n, korb_value *slots, uint32_t new_sym@sym, uint32_t ol
     if (!KORB_CLASS_P(definee)) definee = slots[self_off];
     (void)n;
     korb_flink_stage_at(c, &slots[self_off + 1], line);   /* hand method_added this frame (see node_def) */
-    CHECK(korb_do_alias(c, slots, definee, new_sym, old_sym, &slots[self_off + 1], line));
+    CHECK(korb_do_alias(c, slots, definee, newname, oldname, &slots[self_off + 1], line));
     return RESULT_OK(KORB_NIL);                           /* the alias statement's value (alias_method answers the name) */
 }
 
