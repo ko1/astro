@@ -351,6 +351,10 @@
   既知の差: wide な Regexp#inspect が UTF-8（CRuby は US-ASCII）、StringScanner の pos が文字の途中だと CRuby は raise・
   koruby は繰り上げ、gsub の置換文字列の `\k<name>`、Regexp#names が []。（09/27）
 
+- [P3][S] **Range#sum の init が Fixnum でないとき**（2026-12-04、trials/2026-12-04-codeql-triage/t）: `(3..2**33).sum(2**70)` が to_a で
+  2^33 要素を作ろうとして終わらない（CRuby は閉じた式ですぐ返す）。`(1..10).sum(Rational(1, 3))` は koruby (166/3)、CRuby master は Float 55.333…。
+- [P3][S] **Fiber#storage= の「experimental」警告が出ない**（CRuby は `warning: Fiber#storage= is experimental and may be removed in the future!`）。
+
 ## 例外・backtrace・警告
 
 - [P2][S] **`module Warning; def warn(str) ... end; end` の後も `Warning.method(:warn).arity` が -1 のまま（Kernel#warn が category: を渡して ArgumentError）**:
@@ -690,6 +694,16 @@
   9 MB、prism の arena 4 MB。案: (1) 全要素が定数の配列リテラルは parse 時に作った凍結配列 1 つのノードに（〜70 MB）、
   (2) NodeHead 64 バイトを削る（line・hash_opt は未使用、dispatcher_name / pool / nholes は特殊化ノードだけ要るか要確認。
   ASTroGen / runtime 共通なので全サンプルに影響）、(3) 呼ばれないメソッドの AST を作らない。（Track A 09/29〜）
+- [P2][M] **CodeQL の上限内の行を読んで残った、確かめていない候補**（2026-12-04、trials/2026-12-04-codeql-triage）: 検査は不具合かもしれないと言うが、
+  手元のテストでは落とせていない、または経路を詰め切れていないもの。
+  - korb_send_cached_full: クラス受け手のメタクラスを作る korb_obj_singleton の後に、引数の `caller_self` をそのまま可視性の判定へ渡す（re-read は recv だけ）。
+  - korb_ivar_set_alt: self が chilled String で非推奨の警告が有効なとき、警告（Ruby）の後に引数の `val` を書く。`"lit".instance_eval { @a = v }` では落ちなかった。
+  - korb_invoke_self（korb_raise_frozen の後の self）、korb_trace_c_raise（backtrace を取った後の self）、korb_call_blk_ic / korb_send_blk_miss
+    （korb_blk_ic_find の後の self / caller_self）、korb_send_ic_dispatch（korb_check_call_vis の後の recv）。
+  - korb_eval_str_self の `:script_compiled` の hook と File.open の `fopts` は直した（テストでは修正前も落ちなかった）。
+- [P3][S] **フラグの bit 0x200 を String の CHILLED・Array の ARY_COW・Hash の HASH_NOINDEX が共有する**: KORB_CHECK_FROZEN(_HEAP) は FROZEN の次に
+  この bit を見て korb_unchill へ行く（Array は意図どおり korb_ary_unshare）。凍結した Hash に NOINDEX が立っていると、FrozenError でなく
+  korb_unchill（String 扱いで FROZEN を外す）へ行くはず。Float キー・#hash を持つキーで試したが再現しなかった（NOINDEX が立つ条件を詰めていない）。
 
 ## 性能
 - [P1][L] **optcarrot の AOT の L1d miss が YJIT の約 3 倍（user 11/23）**: 11/23 に sp4 で裏を取った（1 フレーム koruby 121K〜163K / YJIT 51K〜101K、3 回）。IBS で、ユーザー空間の L1d で外れたロードの 68% が optcarrot 本体の AST ノードの塊（1.6 MB）の中（焼いた SD がノードのオペランド・inline cache を読む）。trials/2026-11-23-koruby-optcarrot-l1d。次はどのフィールドか → 改善案。以下は元の記述: saruby の調査の表（1 フレームあたり、500 フレーム − 200 フレームの差 ÷ 300、bake 済みのコード、ユーザー空間）で koruby AOT は cycles 15641K・instructions 79152K・L1d miss 126K、YJIT は 17631K・74158K・40K（L1i miss は koruby 4K・YJIT 5K）。cycles は koruby が少ないが L1d miss は 3 倍。裏を取る（sp4 で同じ測り方で取り直す、反復とばらつき）→ perf の L1d miss の番地を関数・行に引いて、どのデータ（フレームの slots・IC・オブジェクトのヘッダ・ROM 配列など）か見る → 改善を検討。（user 11/23「ひと段落したら裏を取ってから改善検討」）

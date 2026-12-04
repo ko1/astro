@@ -32,13 +32,18 @@ predicate ends(StackVariable v, ControlFlowNode n) {
   addrCall(n, v)
 }
 
+/** a collection at n by a call other than c0 (c0's own collection ran before it wrote &v back; a tested call's
+ * collection sits on its branch, gc_outcome.qll) */
+bindingset[c0]
+predicate gcNotOf(ControlFlowNode n, Call c0) { exists(Call g | n = gcPoint(g) and g != c0) }
+
 predicate reach(Call c0, StackVariable v, ControlFlowNode n, boolean sawGc) {
   addrCall(c0, v) and isValueType(v.getType()) and not pinnedOut(c0, v) and
-  n = c0.getASuccessor() and (if mayGcNode(n) then sawGc = true else sawGc = false)
+  n = c0.getASuccessor() and (if gcNotOf(n, c0) then sawGc = true else sawGc = false)
   or
   exists(ControlFlowNode prev, boolean s0 |
     reach(c0, v, prev, s0) and not ends(v, prev) and
-    n = prev.getASuccessor() and (if mayGcNode(n) then sawGc = true else sawGc = s0))
+    n = prev.getASuccessor() and (if gcNotOf(n, c0) then sawGc = true else sawGc = s0))
 }
 
 /** the callee reads `*p` (or has no body to tell): a pure out-parameter is not a use */

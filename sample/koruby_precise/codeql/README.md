@@ -135,6 +135,8 @@ parked_param_after_gc.ql    ratchet: a parameter parked in a slot, then used bar
 param_after_gc.ql           ratchet: any korb_value parameter used after a may-GC call (§10)
 local_value_array.ql        ratchet: a C-local korb_value array handed to a may-GC callee (§9)
 gc_reach.qll                shared may-GC reachability (Stale<seed>) for the three above
+gc_outcome.qll              where a call's collection is visible: a raise path the caller returns from, NULL scratch, GC off (§7b)
+explain_stale.ql            triage aid (not in the gate): the may-GC calls between a stale row's definition and its use
 nogc.qll                    the may-GC closure every query shares (§13)
 nogc_fn.ql                  ARO_NOGC_FN given a function that may GC (§13)
 nogc_kind.ql                NodeKind member / walk callback that may GC (§13)
@@ -187,6 +189,31 @@ korb_value を GC 後に使う形で、そちらは検出されていなかっ�
 **これだけはゼロにできない。** 静的には即値 (絶対に動かない) と heap オブジェクトを
 区別できず、実際に GC する経路かどうかも分からないため。`VRAG_BASELINE` として
 run.sh に置き、**増えたら落ちる**ようにしてある。
+
+### 7b. 誤検出を減らす規則（2026-12-04、`gc_outcome.qll`・`gc_reach.qll`、trials/2026-12-04-codeql-triage）
+
+上限内の行（value_read 253・objptr 171・param 176）を全部読み、多かった誤検出の形を検査に教えた（40・0・37 に）。
+自己テストは `test/outcome_cases.c`（BAD 6 関数・GOOD 10 関数）。
+
+- **例外の経路でだけ確保する呼び出し**: 関数が KORB_NORMAL を返しうるかを返り値の出どころから計算し（`return korb_raise(..)`・
+  `RESULT_RAISE_`・調べた RESULT をそのまま返す枝）、「GC してから正常に返る」関数（normalGc）でなければ、
+  `if (UNLIKELY(r.state != KORB_NORMAL)) return r;`（UNWRAP / CHECK、`|| …` 付きも）で調べた呼び出しの GC は異常の枝にだけ置く。
+  名前（korb_raise*）では決めない: korb_raise_frozen_at は korb_unchill（正常に返る）を返す。
+- **true を返す途中でだけ確保する bool 関数**（korb_refined_dispatch・kcx_send_fast）: `if (f(..)) return ..;` の GC は then の枝だけ。
+  `&v` で書き戻す呼び出し自身の GC は、addr_value_after_gc では数えない（書き戻しは GC の後）。
+- **即値・定数・クラス**: ID2SYM / LONG2FIX 等で作った値は種にしない。タグだけ読む使い方（FIXNUM_P(v)、`v == KORB_NIL`）・
+  `(void)v` は使用としない。FIXNUM_P / SYMBOL_P / `== 定数` / KORB_CLASS_P で分かった枝（UNLIKELY(!…) も剥がす）の上の
+  GC と使用は数えず、`if (o != KORB_NIL) o = 読み直し;` の else の辺で保持を切る。
+  **クラスはピン領域（copy / copy_gen）にある前提**（addr_value_after_gc と同じ。ピン領域の無い backend を gate で回すなら見直す: todo）。
+- `v = c ? f() : g()`: SSA の定義は `?:` にあり CFG では枝より前に来るので、定義の式の中の GC は数えない（UNWRAP の `({…})` も）。
+- **GC を止めた区間**（`cs->disabled = true` … `= was`）の確保は GC としない（korb_ary_unshare）。
+- **NULL の scratch**: 引数 i が NULL のとき GC しうるか（mayGcCtx）を、`if (slots)` の下を除き、NULL・`slots + k`・
+  `slots ? slots + k : NULL` を渡す先へ文脈付きで追って計算する。korb_fprint_to_s / korb_fprint_inspect（slots なしの印字）は GC しない。
+- `korb_flink`（context.h、korb_value と同じ型）: フレームのリンク語（bit 0 が常に 1）。korb_value でないので検査の対象外。
+
+残りは読んだうえで不具合でないもの: korb_invoke_method の kwhash（上の 12/02 の注）、型の分かった受け手（Array / Hash /
+Enumerator）の凍結検査（chilled の枝は String 以外では警告にならない）、Symbol（Struct のメンバ名）、検査が関係づけない条件
+（Time.at の ok、time_zone_arg の Float→Rational）。調べ切れていない候補は todo（GC・メモリ）。
 
 **件数は use の数なので、そのまま「箇所の数」ではない。** 最初の実測は 189 行
 だったが、(ファイル, 変数, 定義行) で束ねると **36 箇所**しかなく、しかも

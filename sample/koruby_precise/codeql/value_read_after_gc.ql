@@ -18,7 +18,7 @@ import gc_reach
  * is a real function in the release build the database is extracted from. */
 predicate seed(SsaDefinition def, StackVariable v, ControlFlowNode start) {
   isValueType(v.getType()) and
-  exists(Expr src | src = def.getDefiningValue(v) and not src.isConstant() and not notRefCall(src)) and
+  exists(Expr src | src = def.getDefiningValue(v) and not src.isConstant() and not notRefCall(src) and not immediateExpr(src)) and
   start = def.getDefinition()
 }
 

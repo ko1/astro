@@ -36,6 +36,8 @@ n_strcr()  { grep -c "coderange kept across" 2>/dev/null || true; }
 n_nogcbad() { grep -c "BAD" 2>/dev/null || true; }
 n_unchk()  { grep -c "UNCHECKED" 2>/dev/null || true; }
 runq()     { "$CQ" query run --database="$1" "$HERE/$2" 2>/dev/null; }
+# CODEQL_REUSE_DB=1: keep a DB that exists (iterating on the queries; the source must not have changed)
+cqcreate() { if [ "${CODEQL_REUSE_DB:-}" = 1 ] && [ -d "$1" ]; then return 0; fi; "$CQ" database create "$@"; }
 
 # interior-encapsulation ratchet: fail if direct interior accesses EXCEED this.
 # 0 now that every payload access goes through an ARO_BORROW accessor.
@@ -66,7 +68,12 @@ ENCAP_BASELINE=0
 # without running a default (not a bug; the query does not follow the conditions).  trials/2026-12-02-koruby-gc-lean-model.
 # 2026-12-04: 253.  The tree had grown to 268 (Time.at's v was one); the addr_value_after_gc triage fixed or rewrote
 # 25 sites, which also took 15 off this one.  trials/2026-12-04-codeql-widen.
-VRAG_BASELINE=253
+# 2026-12-04 (evening): 40.  The checks now see a collection that happens only on a raise path the caller returns from,
+# immediates / constants / classes proven by a test, a GC-off region, a callee handed NULL scratch, `if (f()) return` with f
+# collecting only on its way to true (gc_outcome.qll, gc_reach.qll), and korb_flink.  Every row left was read: the 12 of
+# korb_invoke_method's kwhash (above), a typed receiver's frozen check (Array / Hash / Enumerator: the chilled branch is
+# never a warning there), Symbols, conditions the query does not relate.  trials/2026-12-04-codeql-triage.
+VRAG_BASELINE=40
 # objptr-after-gc / parked-param-after-gc ratchets (2026-10-21), same triage (value 296 → 291, parked 20 → 8 with §10).
 # 2026-10-27: objptr 190 (super into a define_method'd method takes the Proc after korb_dm_call_check).
 # 2026-11-18: objptr 196. korb_proc_call_inl's Proc after korb_interrupts and after the body were bugs (fixed); korb_ary_unshare's
@@ -80,8 +87,10 @@ VRAG_BASELINE=253
 # 2026-12-04: the query also seeds a SELF_* macro (it wraps VAL2*; the outer macro was the only one looked at).
 # Its new rows were Range#min / #max's and String#[]'s object after the #to_int on an argument, and the case
 # transform's after korb_str_case_wide: all fixed, so the count is back to 171.  trials/2026-12-04-codeql-widen.
-OBJPTR_BASELINE=171
-PARKED_BASELINE=8
+# 2026-12-04 (evening): 0 (the 96 of Array#pack were its error exits after #to_str: they return at once now; the rest
+# went with gc_outcome.qll).  trials/2026-12-04-codeql-triage.
+OBJPTR_BASELINE=0
+PARKED_BASELINE=1
 # local-value-array ratchet (2026-10-21): 37 rows before that day's fixes (the yaml_bridge.c one was a SEGV);
 # what is left is immediates-only arrays (Symbols / Fixnums) and the korb_fprint_* family (README).
 # 2026-11-28: 7 (measured on sp3 after the day's fixes; the number may only go down).
@@ -91,81 +100,88 @@ LARR_BASELINE=7
 # 2026-10-29: 216 after the GC-backend audit fixes (which three rows went was not checked).
 # 2026-11-28: 195 (measured on sp3; which rows went since 10/29 was not checked).
 # 2026-12-02: 189 with the closure of nogc.qll (195 with the old one on this source; the 6 gone are regex calls).
-PARAM_BASELINE=189
+# 2026-12-04 (evening): 37 (176 on this source before gc_outcome.qll and korb_flink).  trials/2026-12-04-codeql-triage.
+PARAM_BASELINE=37
 
 # ---- fixture DBs (borrow_cases.c for temporal; annotation_cases.c for escape/unused) ----
 FDB=$DBDIR/fixture
-( cd "$HERE/test" && "$CQ" database create "$FDB" --language=cpp --overwrite \
+( cd "$HERE/test" && cqcreate "$FDB" --language=cpp --overwrite \
     --command="gcc -c borrow_cases.c -o borrow_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/borrow_cases.o"
 ADB=$DBDIR/annot
-( cd "$HERE/test" && "$CQ" database create "$ADB" --language=cpp --overwrite \
+( cd "$HERE/test" && cqcreate "$ADB" --language=cpp --overwrite \
     --command="gcc -c annotation_cases.c -o annotation_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/annotation_cases.o"
 GDB=$DBDIR/gfix
-( cd "$HERE/test" && "$CQ" database create "$GDB" --language=cpp --overwrite \
+( cd "$HERE/test" && cqcreate "$GDB" --language=cpp --overwrite \
     --command="gcc -c gap_cases.c -o gap_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/gap_cases.o"
 UDB=$DBDIR/ufix
-( cd "$HERE/test" && "$CQ" database create "$UDB" --language=cpp --overwrite \
+( cd "$HERE/test" && cqcreate "$UDB" --language=cpp --overwrite \
     --command="gcc -c unseq_cases.c -o unseq_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/unseq_cases.o"
 SDB=$DBDIR/sfix
-( cd "$HERE/test" && "$CQ" database create "$SDB" --language=cpp --overwrite \
+( cd "$HERE/test" && cqcreate "$SDB" --language=cpp --overwrite \
     --command="gcc -c stale2_cases.c -o stale2_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/stale2_cases.o"
 VDB=$DBDIR/vfix
-( cd "$HERE/test" && "$CQ" database create "$VDB" --language=cpp --overwrite \
+( cd "$HERE/test" && cqcreate "$VDB" --language=cpp --overwrite \
     --command="gcc -c value_cases.c -o value_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/value_cases.o"
+ODB=$DBDIR/ofix
+( cd "$HERE/test" && cqcreate "$ODB" --language=cpp --overwrite \
+    --command="gcc -c -w outcome_cases.c -o outcome_cases.o" ) >/dev/null 2>&1
+rm -f "$HERE/test/outcome_cases.o"
 XDB=$DBDIR/xfix
-( cd "$HERE/test" && "$CQ" database create "$XDB" --language=cpp --overwrite \
+( cd "$HERE/test" && cqcreate "$XDB" --language=cpp --overwrite \
     --command="gcc -c addr_cases.c -o addr_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/addr_cases.o"
 
 PDB=$DBDIR/pfix
-( cd "$HERE/test" && "$CQ" database create "$PDB" --language=cpp --overwrite \
+( cd "$HERE/test" && cqcreate "$PDB" --language=cpp --overwrite \
     --command="gcc -c param_cases.c -o param_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/param_cases.o"
 
 BADB=$DBDIR/bafix
-( cd "$HERE/test" && "$CQ" database create "$BADB" --language=cpp --overwrite \
+( cd "$HERE/test" && cqcreate "$BADB" --language=cpp --overwrite \
     --command="gcc -c borrow_arg_cases.c -o borrow_arg_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/borrow_arg_cases.o"
 
 LDB=$DBDIR/lfix
-( cd "$HERE/test" && "$CQ" database create "$LDB" --language=cpp --overwrite \
+( cd "$HERE/test" && cqcreate "$LDB" --language=cpp --overwrite \
     --command="gcc -c localarr_cases.c -o localarr_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/localarr_cases.o"
 
 WDB=$DBDIR/wfix
-( cd "$HERE/test" && "$CQ" database create "$WDB" --language=cpp --overwrite \
+( cd "$HERE/test" && cqcreate "$WDB" --language=cpp --overwrite \
     --command="gcc -c wb_cases.c -o wb_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/wb_cases.o"
 
 SCDB=$DBDIR/scfix
-( cd "$HERE/test" && "$CQ" database create "$SCDB" --language=cpp --overwrite \
+( cd "$HERE/test" && cqcreate "$SCDB" --language=cpp --overwrite \
     --command="gcc -c scan_cases.c -o scan_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/scan_cases.o"
 
 CRDB=$DBDIR/crfix
-( cd "$HERE/test" && "$CQ" database create "$CRDB" --language=cpp --overwrite \
+( cd "$HERE/test" && cqcreate "$CRDB" --language=cpp --overwrite \
     --command="gcc -c strcr_cases.c -o strcr_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/strcr_cases.o"
 
 NGDB=$DBDIR/ngfix
-( cd "$HERE/test" && "$CQ" database create "$NGDB" --language=cpp --overwrite \
+( cd "$HERE/test" && cqcreate "$NGDB" --language=cpp --overwrite \
     --command="gcc -c -w nogc_cases.c -o nogc_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/nogc_cases.o"
 NKDB=$DBDIR/nkfix
-( cd "$HERE/test" && "$CQ" database create "$NKDB" --language=cpp --overwrite \
+( cd "$HERE/test" && cqcreate "$NKDB" --language=cpp --overwrite \
     --command="gcc -c -w nogc_kind_cases.c -o nogc_kind_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/nogc_kind_cases.o"
 
 # ---- real koruby DB (build trace) ----
 KDB=$DBDIR/koruby
-"$CQ" database create "$KDB" --language=cpp --overwrite \
-  --command="sh $HERE/cqbuild.sh" >/dev/null 2>&1
+cqcreate "$KDB" --language=cpp --overwrite \
+  --command="sh $HERE/cqbuild.sh" >/dev/null 2>&1 || { echo "FAIL: koruby DB build failed (cqbuild.sh: astrogen needs a ruby with \`it\`)"; exit 1; }
+# an unfinished DB (a killed or failed build kept by CODEQL_REUSE_DB) gives 0 rows everywhere: refuse it
+[ -d "$KDB/db-cpp" ] || { echo "FAIL: $KDB is not a finished database"; exit 1; }
 
 fail() { echo "FAIL: $1"; exit 1; }
 
@@ -214,9 +230,11 @@ echo "unsequenced-gc-arg:     self-test 4 TP / 4 TN,  koruby 0 hazards        ok
 [ "$(runq "$GDB" value_after_gc.ql | n_hits)" -eq 0 ] || fail "gap fixture should be invisible to value_after_gc.ql"
 [ "$(runq "$GDB" value_read_after_gc.ql | n_hits)" -eq 2 ] || fail "value_read_after_gc self-test != 2"
 [ "$(runq "$SDB" value_read_after_gc.ql | n_hits)" -eq 2 ] || fail "value_read_after_gc const/phi self-test != 2"
+# gc_outcome.qll / the immediate and NULL-scratch rules: 6 BAD functions (7 rows) must stay, 10 GOOD must not appear
+[ "$(runq "$ODB" value_read_after_gc.ql | n_hits)" -eq 7 ] || fail "value_read_after_gc outcome self-test != 7"
 NVR=$(runq "$KDB" value_read_after_gc.ql | n_hits)
 [ "$NVR" -le "$VRAG_BASELINE" ] || { runq "$KDB" value_read_after_gc.ql | grep "stale under"; fail "value-read-after-gc $NVR > baseline $VRAG_BASELINE"; }
-echo "value-read-after-gc:    self-test 4 TP / 3 TN,  koruby $NVR (<= $VRAG_BASELINE)   ok"
+echo "value-read-after-gc:    self-test 10 TP / 13 TN,  koruby $NVR (<= $VRAG_BASELINE)   ok"
 
 # 7b. addr-value-after-gc  (a korb_value written back through &v, then held across a may-GC call; 2026-12-04)
 [ "$(runq "$XDB" addr_value_after_gc.ql | n_hits)" -eq 2 ] || fail "addr_value_after_gc self-test != 2"
