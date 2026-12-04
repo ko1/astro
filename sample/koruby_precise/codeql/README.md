@@ -6,6 +6,7 @@ raw pointer into them is only valid until the next allocation.  These queries,
 plus the `ARO_BORROW` accessor discipline, make that safe by construction.
 
 Design & rationale: [`../docs/c_ext_api_design.md`](../docs/c_ext_api_design.md) §4.1.
+各ルールが何を違反とし何を見ていないかの文章での説明と、不足の検討は [`RULES.md`](RULES.md)。
 
 ## Run it after changes
 
@@ -123,6 +124,7 @@ in Integer under a redefined `Warning.warn`).
 ## Files
 
 ```
+RULES.md                    what each rule flags / does not flag / cannot see, and the gaps (日本語)
 qlpack.yml                  CodeQL pack (deps: codeql/cpp-all)
 run.sh                      the gate (invoked by `make codeql-check`)
 cqbuild.sh                  clean, ccache-disabled build for DB extraction
