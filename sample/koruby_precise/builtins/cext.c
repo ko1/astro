@@ -1888,6 +1888,7 @@ rb_io_printf(int argc, const KVALUE *argv, KVALUE out)
 KCX_API void ruby_vm_at_exit(void (*func)(void *)) { (void)func; }
 
 KCX_SEND0(rb_io_flush, "flush")
+KCX_SEND0(rb_io_closed_p, "closed?")
 KCX_SEND0(rb_hash, "hash")
 KCX_API KVALUE rb_struct_aset(KVALUE st, KVALUE i, KVALUE v) { CTX *const c = kcx_c(); const KVALUE a[2] = { i, v }; (void)kcx_send_name(c, K(st), "[]=", 2, a); return v; }
 KCX_API KVALUE rb_struct_getmember(KVALUE st, KVALUE id) { return rb_struct_aref(st, rb_id2sym(id)); }

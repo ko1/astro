@@ -1203,6 +1203,7 @@ VALUE rb_io_printf(int argc, const VALUE *argv, VALUE out);
 typedef struct ruby_vm_struct ruby_vm_t;
 void ruby_vm_at_exit(void (*func)(ruby_vm_t *));
 VALUE rb_io_flush(VALUE io);
+VALUE rb_io_closed_p(VALUE io);
 #define rb_usascii_str_new2(s) rb_usascii_str_new_cstr(s)
 #define STRTOUL(str, endptr, base) strtoul((str), (endptr), (base))
 #define ruby_strtoul(str, endptr, base) strtoul((str), (endptr), (base))
