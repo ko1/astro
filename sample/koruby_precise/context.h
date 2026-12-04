@@ -1783,6 +1783,7 @@ struct korb_vm {
     struct KorbFiberRep *fiber_list;
     uint32_t fiber_new_since_gc;       /* Fiber.new calls since the last GC (korb_fiber_new asks for one) */
     uint32_t fiber_stacks_live;        /* fibers holding stacks (taken in korb_fiber_new, given back on release / destroy) */
+    uint32_t hw_check;                 /* KORUBY_HW_CHECK=N: every GC, abort on a non-zero slot in [high water, +N) */
     uint32_t fiber_pool_max;           /* RUBY_SHARED_FIBER_POOL_MAXIMUM_COUNT, 0 = none; UINT32_MAX until read */
     uint32_t load_fname_enc;           /* while require runs: its name's encoding (__FILE__ of the file it parses), else 0 */
     struct KorbFiberRep *root_fiber;   /* stand-in rep for the main stack (Fiber.current) */
@@ -2508,6 +2509,7 @@ void code_repo_window(struct korb_node_arena *na, bool open);
 int korb_node_gc_mode(const struct korb_node_arena *na);
 void korb_node_gc_class(const KorbClass *k);
 void korb_node_gc_roots(CTX *c);
+void korb_hw_check(const CTX *c);   /* KORUBY_HW_CHECK (korb_runtime.c) */
 #define AROH_MAJOR_BEGIN(c) korb_node_gc_begin(c)
 #define AROH_MAJOR_END(c) korb_node_gc_end(c)
 #define AROH_VISIT_ROOTS(c, ctx, edge_visit) do {                            \
@@ -2516,6 +2518,7 @@ void korb_node_gc_roots(CTX *c);
     korb_value *_aro_top = (c)->slots_top;                                        \
     if (_aro_top > (c)->slots_high_water) (c)->slots_high_water = _aro_top;  \
     for (korb_value *_p = _aro_top; _p < (c)->slots_high_water; _p++) *_p = 0;    \
+    if (UNLIKELY((c)->vm->hw_check)) korb_hw_check(c);                        \
     /* start four cells early: bottom-header frames keep self at base[-1], the   \
      * EP at base[-2], the link at base[-3] and the identity at base[-4]; the     \
      * toplevel frame sits at c->slots, so those four lie below it (every other   \

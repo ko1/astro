@@ -12622,6 +12622,21 @@ korb_responds_to_coerce_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t
 }
 /* CRuby's rb_respond_to: an own #respond_to? is authoritative (a mock answering nil for :to_str makes
  * String#== false without calling the other's #==); otherwise as korb_responds_to_coerce_p. */
+/* KORUBY_HW_CHECK=N: a slot written above the high water escapes the zeroing in AROH_VISIT_ROOTS and is
+ * read as a root once a later top covers it.  Catch the write at the next GC instead. */
+void __attribute__((cold, noinline))
+korb_hw_check(const CTX *const c)
+{
+    const korb_value *const hw = c->slots_high_water;
+    const korb_value *const end = hw + c->vm->hw_check < c->slots_limit ? hw + c->vm->hw_check : c->slots_limit;
+    for (const korb_value *p = hw; p < end; p++) {
+        if (*p != 0) {
+            fprintf(stderr, "[BUG] KORUBY_HW_CHECK: slot base+%td above the high water (base+%td, top base+%td) holds %#lx\n",
+                    p - c->slots, hw - c->slots, c->slots_top - c->slots, (unsigned long)*p);
+            abort();
+        }
+    }
+}
 bool
 korb_respond_to_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
 {
@@ -28414,6 +28429,7 @@ korb_ctx_new(void)
     c->vm->ctx = c;
     c->vm->sigfd = -1;                                  /* calloc's 0 is a real fd */
     korb_sdi_preinit(c->vm);
+    { const char *const e = getenv("KORUBY_HW_CHECK"); c->vm->hw_check = e ? (uint32_t)strtoul(e, NULL, 10) : 0; }   /* see AROH_VISIT_ROOTS */
     { const char *const e = getenv("KORUBY_QUAR"); c->vm->quar_max = e ? (uint32_t)strtoul(e, NULL, 10) : 16384u; }   /* dead classes held back per ic clear */
     /* EXPERIMENT KORB_TYHINT; TYOBS: only a baking run (or a dump) reads the observations, a consuming run's interpreted sites paid a call each */
     { const char *const e = getenv("KORUBY_TYHINT"); c->vm->ty_observe = e && *e && strcmp(e, "0") != 0 && (OPTION.baking || getenv("KORUBY_TYHINT_DUMP") != NULL); }
