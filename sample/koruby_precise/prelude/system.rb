@@ -3234,12 +3234,18 @@ class Random
           span = hi - lo + (n.exclude_end? ? 0 : 1)
           return span > 0 ? lo + __fmt_int(span) : nil
         end
+        raise ArgumentError, "invalid argument - #{n}" unless lo.is_a?(Numeric) && hi.is_a?(Numeric)   # CRuby rand_range: false → invalid_argument
         span = hi.to_f - lo.to_f
         return nil if span < 0
         return lo + __fmt_float(n.exclude_end?) * span
       when Float
         return n * __fmt_float if n > 0
       when Numeric
+        i = n.to_int
+        return __fmt_int(i) if i > 0
+        return __fmt_float if i == 0
+      else
+        raise ArgumentError, "invalid argument - #{n}" unless n.respond_to?(:to_int)   # CRuby: neither rb_check_to_int nor a Range
         i = n.to_int
         return __fmt_int(i) if i > 0
         return __fmt_float if i == 0
