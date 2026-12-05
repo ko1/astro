@@ -326,6 +326,9 @@ static RESULT korb_m_file_realdirpath(CTX *c, korb_value *slots, korb_ref self, 
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     return korb_file_realpath(c, slots, self, a, true);
 }
+static void korb_file_free_charp(char **const p) { free(*p); }
+static void korb_file_free_szp(size_t **const p) { free(*p); }
+
 /* `tilde`: File.expand_path expands ~ / ~user; File.absolute_path does not. */
 static RESULT korb_file_expand(CTX *c, korb_value *slots, korb_slice a, bool tilde) {
     /* both arguments take a #to_path object; coerce (and root) them up front so
@@ -343,7 +346,16 @@ static RESULT korb_file_expand(CTX *c, korb_value *slots, korb_slice a, bool til
     uint32_t plen; const char *path = korb_str_cstr_len(pv, &plen);
     if (tilde && plen > 0 && path[0] == '~') penc = KORB_ENC_UTF8;   /* a home directory is in the filesystem's */
 
-    char raw[8192]; size_t r = 0;
+    /* heap buffers sized from the inputs (no fixed path limit): the path, the base, HOME or a pw_dir (clamped), a cwd */
+    const char *const home_env = getenv("HOME");
+    const size_t cap = (size_t)plen + (KORB_STRING_P(slots[1]) ? VAL2STR(slots[1])->len : 0) + (home_env ? strlen(home_env) : 0) + 3 * (size_t)PATH_MAX + 64;
+    char *raw __attribute__((cleanup(korb_file_free_charp))) = malloc(cap);
+    char *basebuf __attribute__((cleanup(korb_file_free_charp))) = malloc(cap);
+    char *out __attribute__((cleanup(korb_file_free_charp))) = malloc(cap + 2);
+    size_t *starts __attribute__((cleanup(korb_file_free_szp))) = malloc(sizeof(size_t) * (cap / 2 + 2));
+    char *res __attribute__((cleanup(korb_file_free_charp))) = malloc(cap + 2 + 64);
+    if (UNLIKELY(!raw || !basebuf || !out || !starts || !res)) return korb_raise_nested(c, slots, "Object", "NoMemoryError", "failed to allocate memory");
+    size_t r = 0;
     if (plen > 0 && path[0] == '/') {                 /* already absolute */
         memcpy(raw, path, plen); r = plen;
     } else if (tilde && plen > 0 && path[0] == '~' && (plen == 1 || path[1] == '/')) {
@@ -362,11 +374,12 @@ static RESULT korb_file_expand(CTX *c, korb_value *slots, korb_slice a, bool til
         memcpy(user, path + 1, nl - 1); user[nl - 1] = '\0';
         const struct passwd *const pw = getpwnam(user);
         if (!pw) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "user %s doesn't exist", user);
-        const size_t hl = strlen(pw->pw_dir);
+        size_t hl = strlen(pw->pw_dir);
+        if (hl > PATH_MAX) hl = PATH_MAX;
         memcpy(raw, pw->pw_dir, hl); r = hl;
         if (nl < plen) { memcpy(raw + r, path + nl, plen - nl); r += plen - nl; }
     } else {                                          /* relative → resolve against base (or cwd) */
-        char basebuf[8192]; size_t bl = 0;
+        size_t bl = 0;
         const bool have_base = KORB_STRING_P(slots[1]);
         if (have_base) {
             uint32_t blen; const char *base = korb_str_cstr_len(slots[1], &blen);
@@ -388,29 +401,27 @@ static RESULT korb_file_expand(CTX *c, korb_value *slots, korb_slice a, bool til
                 const struct passwd *const pw = getpwnam(user);
                 if (!pw) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "user %s doesn't exist", user);
                 bl = strlen(pw->pw_dir);
-                if (bl + blen >= sizeof basebuf) bl = sizeof basebuf - blen - 1;
+                if (bl > PATH_MAX) bl = PATH_MAX;
                 memcpy(basebuf, pw->pw_dir, bl);
                 memcpy(basebuf + bl, base + nl, blen - nl); bl += blen - nl;
             } else {                                  /* relative base → cwd + base */
-                if (getcwd(basebuf, sizeof basebuf)) bl = strlen(basebuf); else { basebuf[0] = '/'; bl = 1; }
+                if (getcwd(basebuf, 2 * PATH_MAX)) bl = strlen(basebuf); else { basebuf[0] = '/'; bl = 1; }
                 basebuf[bl++] = '/'; memcpy(basebuf + bl, base, blen); bl += blen;
             }
         } else {
             if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, c->vm->enc_external)))   /* the cwd is in the fs encoding */
                 return korb_raise_enc_compat(c, slots + 2, KORB_ENC_UTF8, c->vm->enc_external);
-            if (getcwd(basebuf, sizeof basebuf)) bl = strlen(basebuf); else { basebuf[0] = '/'; bl = 1; }
+            if (getcwd(basebuf, 2 * PATH_MAX)) bl = strlen(basebuf); else { basebuf[0] = '/'; bl = 1; }
         }
         memcpy(raw, basebuf, bl); r = bl;
         if (r == 0 || raw[r - 1] != '/') raw[r++] = '/';   /* base "/" must not become "//" */
         memcpy(raw + r, path, plen); r += plen;
     }
-    if (r >= sizeof raw) r = sizeof raw - 1;
     /* CRuby keeps the leading run of separators as the root ("//", "////a") until a ".." pops the
      * first component under it ("//a/.." is "/"); a ".." at the root itself stays there */
     size_t lead = 0;
     while (lead < r && raw[lead] == '/') lead++;
-    char out[8192];
-    size_t ol = 0, starts[1024];
+    size_t ol = 0;
     uint32_t depth = 0;
     bool collapsed = false;
     for (size_t i = lead; i < r; ) {
@@ -421,7 +432,7 @@ static RESULT korb_file_expand(CTX *c, korb_value *slots, korb_slice a, bool til
             /* skip */
         } else if (n == 2 && raw[i] == '.' && raw[i + 1] == '.') {
             if (depth > 0) { ol = starts[--depth]; if (depth == 0) collapsed = true; }
-        } else if (depth < sizeof starts / sizeof starts[0] && ol + n + 2 < sizeof out) {
+        } else {
             starts[depth++] = ol;
             if (ol > 0) out[ol++] = '/';
             memcpy(out + ol, raw + i, n); ol += n;
@@ -429,7 +440,6 @@ static RESULT korb_file_expand(CTX *c, korb_value *slots, korb_slice a, bool til
         i = j + 1;
     }
     const size_t root = (lead >= 2 && !collapsed) ? lead : 1;
-    char res[8192 + 64];
     size_t olen = 0;
     for (size_t k = 0; k < root && olen < 64; k++) res[olen++] = '/';
     memcpy(res + olen, out, ol); olen += ol;
