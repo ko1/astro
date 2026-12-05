@@ -2443,3 +2443,11 @@ gate の CRuby を 4282b7110c（11/25）から 61edb1923a（12/04）に上げた
 - [x] 済み（2026-12-05、原因: on_load が同じ Array を key に返すと CRuby は object を閉じるときに一括で入れて重複を検出する。koruby は 1 件ずつ入れて hash 値がずれ見逃していた。parser.rb の close で rehash。json_load_proc_dupkey_1205c・json_gc_hold_values_1205 が一致） [P3][S] `JSON.load(doc, proc)`（json_gc_hold_values_1205 155-162、2026-12-05、gate285（CRuby 61edb1923a へ更新）、原因は未調査）: CRuby は JSON::ParserError、koruby は parse して値を返す。CRuby は旧・新で同じ（test が 12/05 に追加）。
 - [x] 合わせない: method の列挙順（`instance_methods` / `methods`）の入れ替わり（2026-12-05、gate285（CRuby 61edb1923a へ更新））: CRuby 9948a3b10e（id_table の統合、候補）で `[:a, :a=]` → `[:a=, :a]` など順序だけ変わった。順序は仕様にない。cov_ivar264_1130 1015,1028 / cov_mixed9_1128 320 は KNOWN_FAIL に理由付きで入れてよい。
 - [x] 合わせない: crash_report_1022 9,10（ABRT の `RUBY_CRASH_REPORT` の file が無い）は既知のフレーク（2026-12-05、gate285（CRuby 61edb1923a へ更新））: 子が `puts` した直後に ABRT を送る競争で、test のコメントに 11/23・11/24 のフレークの記録がある。KNOWN_FAIL に理由付きで入れてよい。
+
+## GC=mark（動かさない backend）の koruby で出る差（2026-12-05、gate291）
+
+coruby（保守的 GC）との比較で「正確・動かさない」の枠に使う。既定（copy_gen）の gate290 には無く、GC=mark の gate291（master bc2ff8cdb、sp3）で出た。記録は ~/ruby/src/trials/2026-12-05-coruby/。
+
+- [ ] [P2][S] STRESS 64 + ARO_GC_MAJOR_EVERY=1 で cov_branch16_1128 611（`["ml depth obj", Plain]` が SystemStackError「stack level too deep」）。隣の 610・612 は copy_gen でも既知。深さの境目が backend で動く（スタックの使い方の差）のか、GC の不具合かは未確認。
+- [ ] [P3][S] rubyspec core/gc/stat_spec が F=1（copy_gen は 0）。GC.stat の key・値は backend で違うので、spec が何を見ているかを読んで、合わせないなら理由を書く。
+- [ ] [P2][S] rubyspec library/coverage/result/methods_spec が F=4（copy_gen は 3）。原因は未調査。
