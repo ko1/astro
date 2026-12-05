@@ -1272,6 +1272,7 @@ static RESULT korb_m_cpx_to_polar(CTX *c, korb_value *slots, korb_ref self, korb
     return RESULT_OK(KORB_REF_GET(arr));
 }
 static int korb_cmp_full(CTX *c, korb_value a, korb_value b);   /* fwd (defined below) */
+static inline uint32_t korb_enc_cr_rank(const uint32_t e);   /* fwd (string.c) */
 /* Complex#<=>: comparable only when both are real (imaginary part 0) → compare
  * the real parts; otherwise nil (CRuby). */
 static RESULT korb_m_cpx_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -9083,6 +9084,12 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
     if (!vm->str_freeze_redefined && vm->boot_done && klass == korb_builtin_class_obj(vm, KORB_C_STRING) &&
         mid == korb_intern_lit(vm, "freeze", 6))
         vm->str_freeze_redefined = true;
+    if (!vm->cmp_redefined && vm->boot_done && mid == vm->mid_cmp) {   /* Array#<=> compares these elements without a send */
+        static const int cmp_classes[] = { KORB_C_INTEGER, KORB_C_FLOAT, KORB_C_STRING, KORB_C_SYMBOL, KORB_C_ARRAY,
+                                           KORB_C_RATIONAL, KORB_C_COMPLEX };
+        for (size_t i = 0; i < sizeof(cmp_classes) / sizeof(cmp_classes[0]); i++)
+            if (klass == korb_builtin_class_obj(vm, cmp_classes[i])) { vm->cmp_redefined = true; break; }
+    }
     if (!vm->str_uminus_redefined && vm->boot_done && klass == korb_builtin_class_obj(vm, KORB_C_STRING) &&
         mid == korb_intern_lit(vm, "-@", 2))
         vm->str_uminus_redefined = true;
@@ -13524,6 +13531,8 @@ korb_cmp_full(CTX *c, korb_value a, korb_value b)
         return r != 0 ? r : lencmp;
     }
     const int cv = korb_cmp_values(a, b);
+    if (UNLIKELY(cv == 0) && KORB_STRING_P(a) && KORB_STRING_P(b) && KORB_STR_ENC(a) != KORB_STR_ENC(b) && !korb_str_comparable(c->vm, a, b))
+        return korb_enc_cr_rank(KORB_STR_ENC(a)) > korb_enc_cr_rank(KORB_STR_ENC(b)) ? 1 : -1;   /* rb_str_cmp: byte-equal, incomparable encodings */
     if (UNLIKELY(cv == 2) && (KORB_COMPLEX_P(a) || KORB_COMPLEX_P(b))) {   /* a Complex with a zero imaginary part orders with the reals */
         korb_value x = a, y = b;
         if ((!KORB_COMPLEX_P(x) || korb_cpx_real_part(x, &x)) && (!KORB_COMPLEX_P(y) || korb_cpx_real_part(y, &y))) return korb_cmp_values(x, y);

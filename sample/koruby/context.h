@@ -1626,6 +1626,7 @@ struct korb_vm {
     bool class_new_redefined;   /* Class#new defined again or in a refinement of Class: traced, `X.new` is Class#new's c_call */
     bool str_freeze_redefined;      /* String#freeze reopened: "lit".freeze sends it (opt_str_freeze) */
     bool str_uminus_redefined;      /* String#-@ reopened: -"lit" sends it (opt_str_uminus) */
+    bool cmp_redefined;             /* <=> reopened on Integer/Float/String/...: Array#<=> sends it per element */
     /* the newest parse of every path (korb_note_source): Location#source_range */
     struct korb_srcrec { uint32_t fsym; uint8_t kind; int32_t first_line; uint64_t digest; char *src; uint32_t len; } *srcrecs;
     uint32_t srcrec_cnt, srcrec_cap;
