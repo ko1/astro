@@ -191,7 +191,8 @@ static RESULT korb_m_math_log(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (UNLIKELY(db < 0)) return korb_raise(c, slots, KORB_E_MATH_DOMAIN, 0, "Numerical argument is out of domain - log");
         if (d == 0.0) return korb_float_new(c, slots, db != 0.0 ? -HUGE_VAL : NAN);
         if (db == 0.0) return korb_float_new(c, slots, -0.0);
-        return korb_float_new(c, slots, log2(d) / log2(db) + (double)(e - eb) / log2(db));
+        if (e || eb) return korb_float_new(c, slots, (log2(d) + (double)e) / (log2(db) + (double)eb));   /* a shift of the base belongs to the denominator (CRuby ea478fb205) */
+        return korb_float_new(c, slots, log2(d) / log2(db));
     }
     return korb_float_new(c, slots, lnx);
 }
