@@ -3,13 +3,13 @@
 ASTro framework が precise GC についてどんな抽象を提供し、 sample (= 言語実装)
 側が何を差し込むかをまとめた設計ドキュメント。 実装は `runtime/precise_gc/`
 配下に 15 backend (ID 1..16、 7 は欠番)、 使う sample は `sample/baruby_precise/`
-(最小の reference)・`sample/ascheme_precise/`・`sample/koruby_precise/` (最大の利用者)。
+(最小の reference)・`sample/ascheme_precise/`・`sample/koruby/` (最大の利用者)。
 
 > **2026-12-01 監査**: 名前 (`ASTRO_GC_*` / `ASTroObjectHeader` → `ARO_*` / `AROH_*` /
 > `AroObjectHeader`、 2026-05-23 の 95404ff56)・root 規約・API 一覧・env を今のコードに
-> 合わせた。 6 月以降に koruby_precise で足された仕組みは §3.4 / §4 (C)〜(G)。
+> 合わせた。 6 月以降に koruby で足された仕組みは §3.4 / §4 (C)〜(G)。
 > 各 backend の中身は `gc_runtime.md`、 koruby 固有の話は
-> `sample/koruby_precise/docs/gc_frame_slots.md` を正とする。 記録は
+> `sample/koruby/docs/gc_frame_slots.md` を正とする。 記録は
 > `~/ruby/src/trials/2026-12-01-astro-gc-doc-audit/README.md`。 監査で足した日付は
 > `git log --date=short` の commit 日 (UTC。 JST では翌日のことがある)。
 
@@ -54,9 +54,9 @@ monomorphization と等価)。
 
 これにより:
 
-- 同一 framework で異言語 sample が動く (baruby_precise / ascheme_precise / koruby_precise)
+- 同一 framework で異言語 sample が動く (baruby_precise / ascheme_precise / koruby)
 - 同 sample 内で 15 GC backend を `-DBARUBY_GC=<n>` で切替可能 (Makefile の `GC=<name>`。
-  既定は baruby_precise / ascheme_precise が `copy`、 koruby_precise が `copy_gen` (2026-11-04 の 1db0bc4b9 から))
+  既定は baruby_precise / ascheme_precise が `copy`、 koruby が `copy_gen` (2026-11-04 の 1db0bc4b9 から))
 - 将来 multi-instance (= 同 process で複数 GC) 拡張も「**AstroGc** struct を
   複数 allocate するだけ」 で対応 (= framework は module-static 持たない)
 
@@ -339,14 +339,14 @@ GC の入口でこれを呼ぶ。 定義が無いと gc.h が `#error` にする
 ```
 
 「確保の前に scan 上限を公開する」 規約も sample 側のもの (baruby_precise は `c->sp`、
-koruby_precise は確保の関数だけが書く `c->slots_top`、 `gc_frame_slots.md` §2)。
+koruby は確保の関数だけが書く `c->slots_top`、 `gc_frame_slots.md` §2)。
 backend は `c->sp` / `c->env` を読まない。 スレッド / Fiber のスタックを足すのも
 この macro の中だけで済む (koruby は止まっている Fiber / スレッドの値スタックも根にする)。
 
 root stack を持つ sample は `ARO_ROOT_SCOPE_START(c, r, n)` / `ARO_ROOT(r, i)` /
 `ARO_ROOT_SCOPE_END` (gc.h) で C の関数から一時 slot を借りられる。 要るのは
 `AROH_ROOT_STACK_TOP` / `_SET_TOP` / `_LIMIT` の 3 つ (baruby_precise / ascheme_precise が使う。
-koruby_precise v2 は使わず、 slots と `korb_ref` で同じことをする)。
+koruby v2 は使わず、 slots と `korb_ref` で同じことをする)。
 
 ### 2.4 Instance accessor
 
@@ -659,7 +659,7 @@ $ ASTRO_GC_STRESS=1 ASTRO_GC_PURGE=1 ./baruby_precise script.rb  # 最強 audit
 
 **PURGE は `gc_copy` だけが実装している。** 他の backend は env を読んで
 `common.purge` を立て、 banner に ` PURGE` と出すが、 退役した領域を保護しない
-(2026-12-01 の監査で `gc_copy_gen.c` などに PURGE の処理が無いことを確認)。 koruby_precise の
+(2026-12-01 の監査で `gc_copy_gen.c` などに PURGE の処理が無いことを確認)。 koruby の
 既定 `copy_gen` で `BARUBY_GC_PURGE=1` を付けても PURGE の確定 SEGV は得られない。
 stale ptr を確定させたいときは `GC=copy` でビルドして流す。
 
@@ -667,9 +667,9 @@ stale ptr を確定させたいときは `GC=copy` でビルドして流す。
 copy_gen: `ARO_GC_YOUNG_INIT_MB`・`ARO_GC_YOUNG_LOG`・`ARO_GC_YOUNG_FIXED`・
 `ARO_GC_YOUNG_GROW` / `_SHRINK` / `_SHRINK_N`)。 中身は `gc_runtime.md` §2.4 / §2.5。
 
-#### Layer 3: 静的検査 (koruby_precise の CodeQL)
+#### Layer 3: 静的検査 (koruby の CodeQL)
 
-`sample/koruby_precise/codeql/` (`make codeql-check`) が、 GC をまたいだ古い値・
+`sample/koruby/codeql/` (`make codeql-check`) が、 GC をまたいだ古い値・
 借りた生 pointer の持ち越し・holder の取り違え・SCAN_EDGES の形・弱い表の読み方を
 CodeQL の規則で見る (規則の一覧と由来は同 README)。 koruby の型名に結び付いた規則が
 多いが、 規則の考え方 (§4 (C)〜(F)) は他の sample にも当てはまる。
@@ -683,7 +683,7 @@ SEGV させる + 検出範囲が広い (= visit 漏れを次 GC scan 時点で c
 ARO_TOUCH / ARO_ENCODE 等の TOUCH-style API も同 Phase で削除、 sample
 API は `ARO_LOAD` / `ARO_STORE` の 2 軸に集約。
 
-### 3.4 2026-06〜11 に足された仕組み (koruby_precise から)
+### 3.4 2026-06〜11 に足された仕組み (koruby から)
 
 どれも framework 側は言語中立で、 sample は使うときだけ hook を定義する。
 
@@ -794,11 +794,11 @@ baruby_str_concat(CTX *c, VALUE *lhs_ref, VALUE *rhs_ref) {
   が `@child` snapshot を sp[] に出力)。 手書き node_slowpath.c で抜けがちなので
   注意。
 
-### (C) 〜 (G): koruby_precise で確かめた追加の規則 (2026-06〜11)
+### (C) 〜 (G): koruby で確かめた追加の規則 (2026-06〜11)
 
 koruby の STRESS gate・CodeQL・backend 15 種の点検で見つかった不具合から。
-koruby 固有の書き方は `sample/koruby_precise/docs/gc_frame_slots.md`、 検出する
-CodeQL の規則は `sample/koruby_precise/codeql/README.md`。
+koruby 固有の書き方は `sample/koruby/docs/gc_frame_slots.md`、 検出する
+CodeQL の規則は `sample/koruby/codeql/README.md`。
 
 - **(C) 動きうる呼び出しの後は読み直す。** 「確保」 だけでなく、 Ruby のメソッド・
   ブロック・`#to_int` / `#<=>` / `#hash` / `#inspect`・警告 (`Warning.warn`) など、
@@ -1004,9 +1004,9 @@ memcpy bypass も含む 3 種の WB 漏れパターンを compile error 化。 �
   SEGV)
 - 16 → 15 backend、 net -550 行
 
-### ✅ Step 4: 他 sample で採用 (ascheme_precise・koruby_precise)
+### ✅ Step 4: 他 sample で採用 (ascheme_precise・koruby)
 
-`sample/ascheme_precise` (Scheme) と `sample/koruby_precise` (2026-05-27 の 7940ab1f0 で fork、
+`sample/ascheme_precise` (Scheme) と `sample/koruby` (2026-05-27 の 7940ab1f0 で fork、
 2026-06 から v2 として作り直し) が採用。 koruby で足りなかった hook は framework に
 足した (`ARO_VALUE`、 `AROH_WEAK_WALK` / `AROH_EPHEMERON_WALK` / `AROH_GC_SAFEPOINT` /
 `AROH_MAJOR_BEGIN`・`_END`、 ピン領域など。 §3.4)。 pystro / abruby などは未採用。

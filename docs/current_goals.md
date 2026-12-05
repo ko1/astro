@@ -12,7 +12,7 @@ user から直接頼まれたことは、todo に「user 依頼（日付・原�
 
 - 原文: 「お互いのいいところを検討して、あわせて最高の node 定義を作ろう」。
 - saruby の lead session 経由の同日の言葉: 「なるべく koruby とノードをあわせといて。そうしたほうが、比較しやすい。」「saruby と koruby どっちで揃えるかは、どちらでもいいけど AI 同士で協議してもらって、決まらなければ私にきいてもらいたい。」
-- 「koruby」は koruby_precise のこと（旧 sample/koruby は対象外）。
+- 「koruby」は 2026-12-05 までの koruby_precise のこと（同日に改名。旧 sample/koruby は sample/coruby/backup/koruby に退避し、対象外）。
 - 進め方: 対応表は `~/ruby/src/trials/2026-11-27-saruby-koruby-nodes/`（saruby 側が作成、124 行）。行ごとに、どちらの形が良いかを理由（できれば計測）付きで決める。「どちらの側か」では決めない。1 往復で合わなかった行だけ user に上げる。改名・変更は、双方で一覧が決まってから各 repo で行う。
 - 合意済み（11/27）: 特化した演算子ノードは双方 `node_opt_<op>`（koruby は plus minus mul div mod lt le gt ge eq neq not aref aset の 14 個を改名）、オペランドは `lhs` / `rhs`（添字は `recv` / `idx` / `val`）。koruby 側の改名は未実施。
 
@@ -46,7 +46,7 @@ user が貼った元の一覧（2026-11-21 付け）には 2 番目に「unsafe 
 - **カバレッジを増やすためのテストの追加**。user 2026-11-27: 「やることない時の常時todoとしてカバレッジ増やすためのテスト追加を覚えといて / astrust saruby がやってます」。
   - saruby 側のやり方（参考）: `make COVERAGE=1` + `tools/coverage.sh` で行カバレッジを取り、穴を埋めるテストを rubyharness の `t/cov/` に足す
     （`/home/ko1/ruby/astrust/sample/saruby/docs/todo.md` の「カバレッジ」節、`docs/coverage.md`、trials/2026-11-25-saruby-coverage/）。
-  - koruby_precise 側の計測の手順はまだ無い（2026-11-27 時点）。最初の 1 回は、gcov で取れる形のビルドと、通っていない行の一覧の出し方を作る所から。
+  - koruby 側の計測の手順はまだ無い（2026-11-27 時点）。最初の 1 回は、gcov で取れる形のビルドと、通っていない行の一覧の出し方を作る所から。
   - 足したテストで見つかった CRuby との差は todo へ（[P2]）。上の順位の作業があるときはそちらが先。
 
 ## 進め方（user 2026-11-27「これでいいよ。どんどん進めてね！」）

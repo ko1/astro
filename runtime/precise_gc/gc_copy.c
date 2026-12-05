@@ -96,7 +96,7 @@ fwd_overlay_set(AroObjectHeader *h, void *new_payload)
 
 /* Adaptive GC trigger.  Match the mark / immix policy: trigger at
  * `bytes_since_gc > gc_threshold`, gc_threshold = max(16 MiB, 2 × live_post_cheney). */
-#ifndef GC_THRESHOLD_MIN             /* koruby_precise builds with 4 MiB (its Makefile) */
+#ifndef GC_THRESHOLD_MIN             /* koruby builds with 4 MiB (its Makefile) */
 #define GC_THRESHOLD_MIN     (16u * 1024u * 1024u)
 #endif
 #define GC_THRESHOLD_FACTOR  2
@@ -801,7 +801,7 @@ forward_payload(ASTroGC *gc, void *old_payload)
      *
      * baruby_precise / ascheme_precise have fully arena-allocated
      * containers so this branch is unreachable for them; only sample-
-     * specific mixed-allocation code paths hit it.  koruby_precise's
+     * specific mixed-allocation code paths hit it.  koruby's
      * Phase 3 (= migrate all containers to arena) is the proper fix;
      * until then this fallback prevents abort. */
     if ((char *)old_payload >= gc->to_base &&

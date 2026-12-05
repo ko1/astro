@@ -1,5 +1,5 @@
 /* astro_ref_template.h — rooted-reference types derived from a sample's
- * value type name (v2 slots ABI; see sample/koruby_precise/docs/v2_design.md
+ * value type name (v2 slots ABI; see sample/koruby/docs/v2_design.md
  * §5).  Include from the sample's context.h AFTER typedef'ing the value
  * type:
  *

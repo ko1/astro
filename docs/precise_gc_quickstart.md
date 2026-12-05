@@ -1,12 +1,12 @@
 # Precise GC migration quickstart
 
 ある sample (= 例: libgc / leak-on-exit) を ASTro precise GC framework に
-移行する手順を、 baruby_precise / ascheme_precise / koruby_precise の 3 つの
+移行する手順を、 baruby_precise / ascheme_precise / koruby の 3 つの
 実 migration から抽出した cookbook。 詳細設計は `docs/gc_design.md`、 audit 機構の
 理屈は `docs/gc_design.md §3.3` を参照。
 
 > **2026-12-01 監査**: `ARO_GC_VALUE_TYPEDEFED` (今は無い) → `ARO_VALUE`、 PURGE が効くのは
-> `GC=copy` だけであること、 koruby_precise の状況、 壊れた参照を直した。 移行で守る規則の一覧は
+> `GC=copy` だけであること、 koruby の状況、 壊れた参照を直した。 移行で守る規則の一覧は
 > `gc_design.md` §4 (A)〜(G) を正とする。
 
 ## 全体像
@@ -35,7 +35,7 @@ rm -rf .built_gc code_store binaries gcov_data    # 古い build artifacts 掃�
 
 ### 1.2 Makefile 改造
 
-baruby_precise / ascheme_precise / koruby_precise の Makefile が参考。 必要な変更:
+baruby_precise / ascheme_precise / koruby の Makefile が参考。 必要な変更:
 
 ```makefile
 # GC backend selector (= 15 種類から選択、 audit run 用 ARO_GC_WB_AUDIT もここ)
@@ -78,7 +78,7 @@ heap object base struct (= 例: `RBasic`、 `sobj` 等) の先頭 field を
 // 値の型が sample 固有なら、 gc.h より前に ARO_VALUE でその名前を教える
 // (無ければ gc.h が `typedef intptr_t VALUE; #define ARO_VALUE VALUE` を置く):
 typedef uintptr_t my_value;
-#define ARO_VALUE my_value         // koruby_precise: #define ARO_VALUE korb_value
+#define ARO_VALUE my_value         // koruby: #define ARO_VALUE korb_value
 
 struct RBasic {
     AroObjectHeader head;          // 8 B、 framework controlled
@@ -359,7 +359,7 @@ done
 5. **`(uintptr_t)` 中継 cast**: framework macros (`ARO_STORE` 等) のみが const
    抜きの approved bypass。 sample dev が手で書くと audit を抜けるので避ける
 6. **sp[] spill 規律**: GC 跨ぐ前に sp[] に park する。 「GC が見ない作業用バッファに pointer を
-   一時的に置かない」 も同じ規則 (`sample/koruby_precise/docs/gc_frame_slots.md` §8 の最初の行)
+   一時的に置かない」 も同じ規則 (`sample/koruby/docs/gc_frame_slots.md` §8 の最初の行)
 7. **helper は VALUE * で受ける**: 内部で alloc する helper は VALUE 値ではなく
    sp[] slot pointer で受け、 alloc 後に `*ref` で再 deref。 詳細は
    `docs/gc_design.md §4 (B)`
@@ -370,12 +370,12 @@ done
   最小限の sample。 移行の reference 実装
 - **ascheme_precise**: 9 phase migration、 ~10 heap type + call/cc + GMP + class
   + closure env。 詳細は `sample/ascheme_precise/docs/migration.md`
-- **koruby_precise**: ~15 heap type + fiber + GMP + class hierarchy + method
+- **koruby**: ~15 heap type + fiber + GMP + class hierarchy + method
   table + method cache。 2026-05 の v1 の移行は 5/28 に全 test を STRESS+PURGE で通したが、
   2026-06 から v2 (slots ABI) として作り直した。 今の設計は
-  `sample/koruby_precise/docs/gc_frame_slots.md`、 v1 の失敗の総括は同 `docs/v2_design.md` §0
+  `sample/koruby/docs/gc_frame_slots.md`、 v1 の失敗の総括は同 `docs/v2_design.md` §0
 
-### koruby_precise から得た追加教訓 (2026-05 の v1 のもの)
+### koruby から得た追加教訓 (2026-05 の v1 のもの)
 
 下の 3・4・5 の関数名・macro 名は v1 のもので、 今のコードには無い (v2 の root と走査は
 `context.h` の `AROH_VISIT_ROOTS` / `AROH_SCAN_EDGES`、 ランタイムは `korb_runtime.c`)。

@@ -50,7 +50,7 @@ ASTro samples span a wide range of language families to exercise the framework a
 | Group | Count | Samples |
 |---|---:|---|
 | Tutorial / calculators | 2 | `calc`, `abc` |
-| Ruby family | 6 | `naruby`, `baruby`, `baruby_precise`, `abruby`, `koruby`, `koruby_precise` |
+| Ruby family | 6 | `naruby`, `baruby`, `baruby_precise`, `abruby`, `koruby`, `coruby` (planned) |
 | Other dynamic scripting | 4 | `luastro`, `jstro`, `pystro`, `anlox` |
 | Functional / OO academic | 6 | `ascheme`, `ascheme_precise`, `astocaml`, `asml`, `ancaml`, `asom` |
 | Statically-typed imperative | 3 | `pascalast`, `castro`, `anpy` |
@@ -72,10 +72,9 @@ ASTro samples span a wide range of language families to exercise the framework a
   Precise rooting via shared `sp[]` spill (Lua/Rust-style; see [`docs/gc_design.md`](./docs/gc_design.md)). Ships a 14-bench × 14-backend perf matrix and per-collector wall time / pause / collection-count breakdown.
 - [`abruby`](./sample/abruby/) — ***a bit Ruby***: larger Ruby subset as a CRuby C extension (107 nodes), reusing CRuby's `VALUE` / Prism / GC.
   PGC-baked optcarrot **86.5 fps** vs CRuby (no-JIT) 45.6 fps; integer-loop microbenches 4–8×.
-- [`koruby`](./sample/koruby/) — ***kind of Ruby***: standalone (non-CRuby) Ruby with Boehm GC + GMP + Prism (119 nodes).
-  **Runs optcarrot end-to-end at ~100 fps** (gcc-15 -O3, vs CRuby 42 fps ≈ 2.4×; YJIT 175 fps).
-- [`koruby_precise`](./sample/koruby_precise/) — **the flagship sample**: koruby rebuilt from scratch (v2) on a slots ABI with **precise rooting + moving/copy GC** (16 build-time selectable backends) and `RESULT`-based error propagation — no `setjmp`/`longjmp`, no machine-stack scanning, every alloc path audited under GC-stress + page-purge.  Aims to be a **CRuby drop-in**: core classes + regex ([`astrogre`](./sample/astrogre/)-backed) + stdlib subset; **optcarrot runs checksum-identical** (AOT 77 fps = 1.8× plain CRuby; YJIT still wins on optcarrot, while on microbenches AOT beats YJIT except recursion / object-heavy), pure-Ruby **DOOM and a Game Boy emulator render pixel-perfect**, and unmodified **rubyspec core via real mspec passes 80.2%**.
-  `--build` emits **standalone executables** (program + prelude ASTs and all specialized code embedded — zero parsing at startup) and cross-compiles to **wasm32-wasip1**: the AOT .wasm starts in 0.014 s (ruby.wasm 0.09 s) and runs 2–37× faster than ruby.wasm on loop/alloc benches; a browser demo (WASI shim, main-thread vs Worker) is included ([`wasi/`](./sample/koruby_precise/wasi/)).
+- [`coruby`](./sample/coruby/) — (planned, 2026-12-05) koruby with a **conservative GC**, to compare against koruby's precise rooting. The old Boehm-GC koruby (optcarrot ~100 fps) is kept in [`sample/coruby/backup/koruby/`](./sample/coruby/backup/koruby/).
+- [`koruby`](./sample/koruby/) — ***kind of Ruby***, **the flagship sample** (named koruby_precise until 2026-12-05): a standalone Ruby built from scratch (v2) on a slots ABI with **precise rooting + moving/copy GC** (16 build-time selectable backends) and `RESULT`-based error propagation — no `setjmp`/`longjmp`, no machine-stack scanning, every alloc path audited under GC-stress + page-purge.  Aims to be a **CRuby drop-in**: core classes + regex ([`astrogre`](./sample/astrogre/)-backed) + stdlib subset; **optcarrot runs checksum-identical** (AOT 77 fps = 1.8× plain CRuby; YJIT still wins on optcarrot, while on microbenches AOT beats YJIT except recursion / object-heavy), pure-Ruby **DOOM and a Game Boy emulator render pixel-perfect**, and unmodified **rubyspec core via real mspec passes 80.2%**.
+  `--build` emits **standalone executables** (program + prelude ASTs and all specialized code embedded — zero parsing at startup) and cross-compiles to **wasm32-wasip1**: the AOT .wasm starts in 0.014 s (ruby.wasm 0.09 s) and runs 2–37× faster than ruby.wasm on loop/alloc benches; a browser demo (WASI shim, main-thread vs Worker) is included ([`wasi/`](./sample/koruby/wasi/)).
 
 **Other dynamic scripting.**
 - [`luastro`](./sample/luastro/) — **Lua 5.4** (74 nodes) with tagged 8-byte `LuaValue`.

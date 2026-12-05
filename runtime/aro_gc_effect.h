@@ -1,7 +1,7 @@
 /* aro_gc_effect.h — GC-effect / borrow annotations for ASTro samples.
  *
  * Opt-in markers used by the CodeQL static checks (see a sample's codeql/ dir
- * and sample/koruby_precise/docs/c_ext_api_design.md §4.1).  They expand to
+ * and sample/koruby/docs/c_ext_api_design.md §4.1).  They expand to
  * nothing under GCC (which has no `annotate` attribute — an unknown-attribute
  * warning would violate -Werror), and to Clang's `annotate` under Clang so a
  * clang-based extraction carries a richer signal.  The CodeQL queries key on

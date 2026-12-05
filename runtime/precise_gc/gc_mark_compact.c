@@ -47,7 +47,7 @@ _Static_assert(sizeof(AroObjectHeader) == 16, "moving GC: head must be 16 B");
 
 /* Adaptive GC trigger: max(16 MiB, 2 × live_post_compact).  Previously
  * region-fill basis only (= effectively never with 64 GiB virtual). */
-#ifndef GC_THRESHOLD_MIN             /* koruby_precise builds with 4 MiB (its Makefile) */
+#ifndef GC_THRESHOLD_MIN             /* koruby builds with 4 MiB (its Makefile) */
 #define GC_THRESHOLD_MIN     (16u * 1024u * 1024u)
 #endif
 #define GC_THRESHOLD_FACTOR  2

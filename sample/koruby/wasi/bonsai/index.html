@@ -1,0 +1,1956 @@
+<title>AST Bonsai</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Shippori+Mincho+B1:wght@600&family=Zen+Kaku+Gothic+New:wght@400;500&family=JetBrains+Mono:wght@400&display=swap">
+<style>
+/* Layout: full-bleed WebGL stage; one floating sheet (code in, controls, stats) top-left; labels float over the tree. */
+:root {
+  --stage: #0d1114;      /* night behind the tree */
+  --sheet: rgba(20, 26, 30, .9);
+  --line: #2a343b;
+  --ink: #dfe6e2;
+  --mute: #8c9a97;
+  --moss: #8fbf6a;       /* accent: young growth */
+  --warn: #e8a15a;
+  --glow: #ffd98a;       /* a node that is running */
+  --f-display: "Shippori Mincho B1", "Hiragino Mincho ProN", serif;
+  --f-body: "Zen Kaku Gothic New", "Hiragino Sans", system-ui, sans-serif;
+  --f-data: "JetBrains Mono", ui-monospace, "Zen Kaku Gothic New", monospace;
+  color-scheme: dark;
+}
+html, body { height: 100%; }
+[hidden] { display: none !important; }
+body { background: var(--stage); color: var(--ink); font-family: var(--f-body); overflow: hidden; }
+#stage { position: fixed; inset: 0; }
+#stage canvas { display: block; }
+#labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+#labels span {
+  position: absolute; left: 0; top: 0; white-space: nowrap; font-family: var(--f-data); font-size: 11px;
+  color: var(--ink); text-shadow: 0 0 3px var(--stage), 0 0 3px var(--stage);
+}
+#labels span i { font-style: normal; color: var(--moss); }
+#labels span.ent { color: var(--glow); }
+#rootlab { position: fixed; left: 0; top: 0; pointer-events: none; }
+#rootlab::before {   /* a thin ring around the root node */
+  content: ""; position: absolute; left: -9px; top: -9px; width: 16px; height: 16px;
+  border: 1.5px solid var(--glow); border-radius: 50%; opacity: .85;
+}
+#rootlab span {
+  position: absolute; left: 14px; top: -8px; white-space: nowrap; font-family: var(--f-data); font-size: 11px;
+  color: var(--ink); text-shadow: 0 0 3px var(--stage), 0 0 3px var(--stage);
+}
+#rootlab span b { font-weight: 400; font-size: 9px; letter-spacing: .14em; color: var(--glow); margin-right: 6px; }
+#rootlab span i { font-style: normal; color: var(--moss); }
+#sheet {
+  position: fixed;
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  left: max(16px, env(safe-area-inset-left, 0px));
+  width: 360px; max-width: calc(100% - 32px);
+  max-height: calc(100% - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  overflow-y: auto; box-sizing: border-box;
+  background: var(--sheet); backdrop-filter: blur(8px);
+  border: 1px solid var(--line); border-radius: 6px;
+  padding: 14px 16px; display: grid; gap: 12px; font-size: 13px;
+}
+#sheet.folded > :not(header) { display: none; }
+header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+header h1 { white-space: nowrap; }
+.tools { display: flex; gap: 8px; align-items: center; }
+.lang { display: inline-flex; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.lang button { border: 0; border-radius: 0; padding: 2px 7px; font-size: 11px; background: transparent; color: var(--mute); }
+.lang button[aria-pressed="true"] { background: var(--line); color: var(--ink); }
+h1 { margin: 0; font-family: var(--f-display); font-weight: 600; font-size: 22px; letter-spacing: .04em; text-wrap: balance; }
+h1 small { font-family: var(--f-body); font-size: 12px; color: var(--mute); font-weight: 400; letter-spacing: 0; margin-left: 8px; }
+#sheet, #sheet > div { grid-template-columns: minmax(0, 1fr); }   /* a long option label must not widen the sheet */
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+select, button { max-width: 100%;
+  font: inherit; color: var(--ink); background: #182025; border: 1px solid var(--line);
+  border-radius: 4px; padding: 4px 8px; cursor: pointer;
+}
+button.go { background: #2c3f26; border-color: #4d6b3c; }
+button:hover, select:hover { border-color: var(--moss); }
+button:disabled { opacity: .5; cursor: progress; }
+:focus-visible { outline: 2px solid var(--moss); outline-offset: 1px; }
+input[type=checkbox], input[type=radio] { accent-color: var(--moss); }
+textarea {
+  width: 100%; box-sizing: border-box; min-height: 9.5em; resize: vertical;
+  font-family: var(--f-data); font-size: 12px; line-height: 1.5; tab-size: 2;
+  color: var(--ink); background: #11171a; border: 1px solid var(--line); border-radius: 4px; padding: 8px;
+}
+.cap { font-size: 11px; letter-spacing: .08em; color: var(--mute); }
+dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-family: var(--f-data); font-size: 12px; font-variant-numeric: tabular-nums; }
+dt { color: var(--mute); font-family: var(--f-body); }
+dd { margin: 0; text-align: right; }
+#kinds { display: flex; flex-wrap: wrap; gap: 4px 10px; font-family: var(--f-data); font-size: 11px; }
+#kinds span { display: inline-flex; align-items: center; gap: 4px; }
+#kinds b { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.hint { color: var(--mute); font-size: 12px; line-height: 1.6; }
+.hint code { font-family: var(--f-data); font-size: 11px; }
+.hint a { color: var(--glow); }
+#msg { font-family: var(--f-data); font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; color: var(--warn); max-height: 10em; overflow: auto; }
+#pick { font-family: var(--f-data); font-size: 12px; line-height: 1.55; word-break: break-all; }
+#pick b, #tip b { font-weight: 400; color: var(--moss); }
+#tip {
+  position: fixed; pointer-events: none; background: var(--sheet); border: 1px solid var(--line);
+  border-radius: 4px; padding: 6px 8px; font-family: var(--f-data); font-size: 12px; line-height: 1.5;
+  max-width: 360px; word-break: break-all;
+}
+#runbox { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
+#runbox .ctl { display: grid; grid-template-columns: 5.5em minmax(0, 1fr) 4.5em; align-items: center; gap: 6px; font-size: 12px; }
+#runbox .ctl output { font-family: var(--f-data); font-size: 11px; text-align: right; color: var(--mute); font-variant-numeric: tabular-nums; }
+#runbox .ctl select { width: 100%; min-width: 0; }
+#runbox input[type=range] { width: 100%; accent-color: var(--moss); }
+#runstat { font-family: var(--f-data); font-size: 11px; line-height: 1.5; color: var(--mute); font-variant-numeric: tabular-nums; }
+#runstat b { font-weight: 400; color: var(--glow); }
+#prog { margin: 0; font-family: var(--f-data); font-size: 11px; line-height: 1.45; max-height: 7.5em; overflow: auto; white-space: pre-wrap; word-break: break-all; background: #11171a; border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; }
+#prog.art { white-space: pre; word-break: normal; line-height: 1.2; max-height: 46vh; }   /* a TRICK entry: its output is a picture */
+#prog:empty { display: none; }
+button.glow { background: #4a3a1c; border-color: #8a6a2c; }
+#drop { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(13,17,20,.8); font-size: 18px; border: 2px dashed var(--moss); }
+#busy { position: fixed; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px)); color: var(--mute); font-size: 12px; }
+.help { font-size: 12px; line-height: 1.6; color: var(--mute); border-top: 1px solid var(--line); padding-top: 10px; }
+.help summary { cursor: pointer; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--mute); }
+.help summary:hover { color: var(--ink); }
+.help p { margin: 8px 0 0; }
+.keys { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 10px 0 0; }
+.keys dt { font-family: var(--f-data); font-size: 11px; color: var(--ink); }
+.keys dd { margin: 0; text-align: left; font-family: var(--f-body); font-size: 12px; color: var(--mute); }
+.dumpcmd code { font-family: var(--f-data); font-size: 11px; word-break: break-all; }
+@media (max-width: 480px) { #sheet { font-size: 12px; } .hint { display: none; } }
+</style>
+
+<div id="stage"></div>
+<div id="labels"></div>
+<div id="rootlab" hidden></div>
+<aside id="sheet">
+  <header>
+    <h1><span data-i18n="title">AST Bonsai</span><small>koruby</small></h1>
+    <div class="tools"><span class="lang" role="group" aria-label="Language"><button type="button" data-lang="en">EN</button><button type="button" data-lang="ja">JA</button></span><button id="fold" type="button" aria-expanded="true">Fold</button></div>
+  </header>
+  <div style="display:grid;gap:6px">
+    <label class="cap" for="code" data-i18n="codeCap"></label>
+    <textarea id="code" spellcheck="false"></textarea>
+    <div class="row">
+      <button id="run" class="go" type="button" data-i18n="run"></button>
+      <button id="exec" class="glow" type="button" data-i18n="exec"></button>
+      <button id="stop" type="button" hidden data-i18n="stop"></button>
+      <select id="src" data-i18n-aria="samples">
+        <option value="" data-i18n="pick"></option>
+        <option value="code:fib" data-i18n="s_fib"></option>
+        <option value="code:class" data-i18n="s_class"></option>
+        <option value="code:phases" data-i18n="s_phases"></option>
+        <option value="code:nqueens:20" data-i18n="s_nqueens"></option>
+        <option value="code:mandelbrot:50" data-i18n="s_mandelbrot"></option>
+        <option value="code:life:100" data-i18n="s_life"></option>
+        <option value="code:sorts:50" data-i18n="s_sorts"></option>
+        <option value="code:calc:500" data-i18n="s_calc"></option>
+        <option value="code:bf:20" data-i18n="s_bf"></option>
+        <option value="code:binary_trees:200" data-i18n="s_binary_trees"></option>
+        <option value="code:wordcount:20" data-i18n="s_wordcount"></option>
+        <option value="code:hanoi:50" data-i18n="s_hanoi"></option>
+        <option value="code:sieve:200" data-i18n="s_sieve"></option>
+        <option value="code:sudoku:20" data-i18n="s_sudoku"></option>
+        <option value="code:lisp:50" data-i18n="s_lisp"></option>
+        <option value="code:raytrace:20" data-i18n="s_raytrace"></option>
+        <option value="code:maze:100" data-i18n="s_maze"></option>
+        <option value="code:editdist:20" data-i18n="s_editdist"></option>
+        <option value="code:exceptions:5" data-i18n="s_exceptions"></option>
+        <option value="code:nbody:200" data-i18n="s_nbody"></option>
+        <option value="src:data/rubyboy_run.txt:10000" data-i18n="s_rubyboy"></option>
+        <option value="src:data/optcarrot_run.txt:10000" data-i18n="s_optcarrot"></option>
+        <optgroup label="TRICK 2025">
+          <option value="trick:2025/01-omoikane" data-i18n="t:2025/01-omoikane"></option>
+          <option value="trick:2025/05-tompng" data-i18n="t:2025/05-tompng"></option>
+          <option value="trick:2025/06-mame" data-i18n="t:2025/06-mame"></option>
+          <option value="trick:2025/07-ko1" data-i18n="t:2025/07-ko1"></option>
+          <option value="trick:2025/08-beta_chelsea" data-i18n="t:2025/08-beta_chelsea"></option>
+          <option value="trick:2025/11-shinh" data-i18n="t:2025/11-shinh"></option>
+          <option value="trick:2025/13-yoshi-taka" data-i18n="t:2025/13-yoshi-taka"></option>
+        </optgroup>
+        <optgroup label="TRICK 2022">
+          <option value="trick:2022/01-tompng" data-i18n="t:2022/01-tompng"></option>
+          <option value="trick:2022/03-mame" data-i18n="t:2022/03-mame"></option>
+          <option value="trick:2022/04-tompng" data-i18n="t:2022/04-tompng"></option>
+          <option value="trick:2022/05-yhara" data-i18n="t:2022/05-yhara"></option>
+          <option value="trick:2022/07-lonelyelk" data-i18n="t:2022/07-lonelyelk"></option>
+          <option value="trick:2022/08-yhara" data-i18n="t:2022/08-yhara"></option>
+          <option value="trick:2022/10-jimlock" data-i18n="t:2022/10-jimlock"></option>
+        </optgroup>
+        <optgroup label="TRICK 2018">
+          <option value="trick:2018/02-mame" data-i18n="t:2018/02-mame"></option>
+          <option value="trick:2018/06-mame" data-i18n="t:2018/06-mame"></option>
+          <option value="trick:2018/09-yhara" data-i18n="t:2018/09-yhara"></option>
+          <option value="trick:2018/10-tompng" data-i18n="t:2018/10-tompng"></option>
+          <option value="trick:2018/11-tompng" data-i18n="t:2018/11-tompng"></option>
+        </optgroup>
+        <optgroup label="TRICK 2015">
+          <option value="trick:2015/ko1_2" data-i18n="t:2015/ko1_2"></option>
+          <option value="trick:2015/ksk_1" data-i18n="t:2015/ksk_1"></option>
+          <option value="trick:2015/ksk_2" data-i18n="t:2015/ksk_2"></option>
+          <option value="trick:2015/monae" data-i18n="t:2015/monae"></option>
+          <option value="trick:2015/unak" data-i18n="t:2015/unak"></option>
+        </optgroup>
+        <optgroup label="TRICK 2013">
+          <option value="trick:2013/kinaba" data-i18n="t:2013/kinaba"></option>
+          <option value="trick:2013/yoshi-taka" data-i18n="t:2013/yoshi-taka"></option>
+        </optgroup>
+      </select>
+    </div>
+    <div id="msg" hidden></div>
+    <p class="hint" id="credit" hidden></p>
+  </div>
+  <div id="runbox" hidden>
+    <div class="ctl"><label for="speed" data-i18n="speed"></label><input type="range" id="speed" min="1" max="5" step="0.05" value="3"><output id="speedv"></output></div>
+    <div class="ctl"><label for="sync" data-i18n="sync"></label><select id="sync"><option value="live" selected data-i18n="y_live"></option><option value="buffer" data-i18n="y_buffer"></option><option value="output" data-i18n="y_output"></option></select><span></span></div>
+    <div class="ctl"><label for="hue" data-i18n="hue"></label><select id="hue"><option value="warm" selected data-i18n="h_warm"></option><option value="cool" data-i18n="h_cool"></option><option value="leaf" data-i18n="h_leaf"></option><option value="sakura" data-i18n="h_sakura"></option><option value="rainbow" data-i18n="h_rainbow"></option><option value="orange" data-i18n="h_orange"></option><option value="pale" data-i18n="h_pale"></option></select><span></span></div>
+    <div class="ctl"><label for="decay" data-i18n="decay"></label><input type="range" id="decay" min="0.05" max="3" step="0.05" value="0.5"><output id="decayv"></output></div>
+    <div class="ctl"><label for="period" data-i18n="period"></label><select id="period">
+      <option value="1" data-i18n="per" data-n="1"></option><option value="2" data-i18n="per" data-n="2"></option><option value="5" data-i18n="per" data-n="5"></option><option value="20" data-i18n="per" data-n="20"></option><option value="50" selected data-i18n="per" data-n="50"></option><option value="100" data-i18n="per" data-n="100"></option>
+      <option value="200" data-i18n="per" data-n="200"></option><option value="500" data-i18n="per" data-n="500"></option><option value="1000" data-i18n="per" data-n="1000"></option><option value="10000" data-i18n="per" data-n="10000"></option>
+    </select><output data-i18n="nextRun"></output></div>
+    <div id="runstat"></div>
+    <pre id="prog"></pre>
+  </div>
+  <div style="display:grid;gap:6px">
+    <label><input type="checkbox" id="flat" checked><span data-i18n="flat"></span></label>
+    <div class="row" id="labelmode"><span data-i18n="labels"></span>
+      <label><input type="radio" name="labels" value="0"><span data-i18n="l0"></span></label>
+      <label><input type="radio" name="labels" value="1" checked><span data-i18n="l1"></span></label>
+      <label><input type="radio" name="labels" value="2"><span data-i18n="l2"></span></label>
+    </div>
+  </div>
+  <div id="kinds"></div>
+  <dl id="stats"></dl>
+  <div id="pick" hidden></div>
+  <details class="help" id="help" open>
+    <summary data-i18n="helpTitle"></summary>
+    <p data-i18n="helpWhat"></p>
+    <dl class="keys"><dt data-i18n="k_drag"></dt><dd data-i18n="d_drag"></dd><dt data-i18n="k_wheel"></dt><dd data-i18n="d_wheel"></dd><dt data-i18n="k_rdrag"></dt><dd data-i18n="d_rdrag"></dd><dt data-i18n="k_click"></dt><dd data-i18n="d_click"></dd><dt data-i18n="k_ctrl"></dt><dd data-i18n="d_ctrl"></dd><dt data-i18n="k_drop"></dt><dd data-i18n="d_drop"></dd></dl>
+    <p class="dumpcmd" data-i18n-html="helpDump"></p>
+    <p class="dumpcmd" data-i18n-html="helpLicense"></p>
+  </details>
+</aside>
+<div id="tip" hidden></div>
+<div id="drop" hidden data-i18n="drop"></div>
+<div id="busy" hidden></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// ---------- language: EN (default) / JA ----------
+const I18N = {
+  en: {
+    title: "AST Bonsai", fold: "Fold", unfold: "Open", samples: "Samples",
+    codeCap: "Ruby code (parsed by koruby.wasm in your browser)", run: "Grow tree", exec: "Run and glow", stop: "Stop", pick: "Choose a sample…",
+    s_fib: "fib", s_class: "class and block", s_phases: "sort, then count primes (the scene changes)",
+    s_nqueens: "N queens (backtracking)", s_mandelbrot: "Mandelbrot (nested float loops)", s_life: "Game of Life",
+    s_sorts: "quicksort and merge sort", s_calc: "calculator (lex → parse → eval)", s_bf: "Brainfuck interpreter",
+    s_binary_trees: "build and count binary trees", s_wordcount: "word count (Hash and String)",
+    s_hanoi: "Tower of Hanoi (plain recursion)", s_sieve: "sieve of Eratosthenes (while and Array)",
+    s_sudoku: "sudoku solver (narrow candidates, backtrack)", s_lisp: "tiny Lisp (read and eval/apply)",
+    s_raytrace: "ASCII ray tracer (Vec operators)", s_maze: "dig a maze, solve it breadth-first", s_editdist: "edit distance (dynamic programming)",
+    s_exceptions: "unwinding (rescue, ensure, retry, throw)", s_nbody: "planet orbits (n-body)",
+    s_rubyboy: "rubyboy (Game Boy, 15,500 nodes)", s_optcarrot: "optcarrot (NES, 22,326 nodes)",
+    "t:2025/01-omoikane": "rot13 = rotate by π/13 (reads itself)", "t:2025/05-tompng": "FizzBuzz that loads itself 255 times (a browser's call stack ends near 233)",
+    "t:2025/06-mame": "a picture for irb's coloring", "t:2025/07-ko1": "what time is it? (evals itself)",
+    "t:2025/08-beta_chelsea": "flowers (runs until stopped)", "t:2025/11-shinh": "the alphabet disappears",
+    "t:2025/13-yoshi-taka": "goto", "t:2022/03-mame": "a shaking string (runs until stopped)",
+    "t:2022/04-tompng": "a cellular automaton, rule 30", "t:2022/05-yhara": "an animated quine in Braille",
+    "t:2022/07-lonelyelk": "a reaction-diffusion quine (random each run)", "t:2022/08-yhara": "kumimoji (squared characters such as ㍍)",
+    "t:2022/10-jimlock": "prints TRICK2022, by calculating", "t:2018/02-mame": "a quine drawn in a spiral (moves the cursor)",
+    "t:2018/06-mame": "sorts the lines of a file (here itself)", "t:2018/09-yhara": "a self-referential quine",
+    "t:2018/11-tompng": "a Christmas tree (runs until stopped)", "t:2018/10-tompng": "a FizzBuzz hidden in non-ASCII spaces",
+    "t:2022/01-tompng": "a fishbowl quine that repairs itself (runs until stopped)", "t:2015/ko1_2": "a “find the exceptions” quiz",
+    "t:2015/ksk_1": "the Collatz sequence from 27", "t:2015/ksk_2": "a SAT solver (uf20-01.cnf)",
+    "t:2015/monae": "a quine that about doubles each run", "t:2015/unak": "“the real meta programming”",
+    "t:2013/kinaba": "every printable ASCII character", "t:2013/yoshi-taka": "a table-flipping storm",
+    speed: "Playback", hue: "Glow color", sync: "Timing",
+    y_live: "Live: skip what falls behind", y_buffer: "Buffered: glow every sample", y_output: "Output waits for the glow", decay: "Afterglow", period: "Sampling", nextRun: "next run",
+    h_warm: "Warm, cycling", h_cool: "Cool, cycling", h_leaf: "Leaf green, cycling", h_sakura: "Cherry pink, cycling",
+    h_rainbow: "Rainbow, cycling", h_orange: "Orange only", h_pale: "Pale blue only",
+    per: n => `1 in ${num(+n)}`, perSec: s => `${s}/s`, sec: s => `${s} s`,
+    flat: "Fold same-kind chains to the right (seq etc.)", labels: "Labels:", l0: "None", l1: "Entries only (def, class, blocks…)", l2: "All",
+    helpTitle: "How it works",
+    helpWhat: "The tree is the AST koruby builds from your code: the program is the root, and children fan out clockwise in source order. “Run and glow” runs it in your browser and lights up the node being executed, about one dispatch in N.",
+    k_drag: "Drag", d_drag: "rotate around the root", k_wheel: "Wheel", d_wheel: "zoom", k_rdrag: "Right-drag", d_rdrag: "move up and down the trunk",
+    k_click: "Click a node", d_click: "go to its height", k_ctrl: "Ctrl+Enter", d_ctrl: "grow the tree", k_drop: "Drop a file", d_drop: "load a .rb or a dump",
+    helpDump: "Dump from the command line: <code>KORUBY_BONSAI_DUMP=out.tsv koruby --dump-ast foo.rb</code>",
+    helpLicense: 'koruby.wasm is <a href="https://github.com/ko1/astro/tree/master/sample/koruby" target="_blank" rel="noopener">koruby</a> built for WASI (<code>make -C wasi bonsai</code>). Its Integer uses mini-gmp from GNU MP 6.3.0, under the <a href="data/lgpl-3.0.txt" target="_blank" rel="noopener">LGPLv3</a> (with the <a href="data/gpl-3.0.txt" target="_blank" rel="noopener">GPLv3</a>); the source is in the repository at <code>sample/koruby/vendor/mini-gmp</code>.',
+    drop: "Drop a dump or .rb", loading: "Loading…", loadingWasm: "Loading koruby.wasm…", loadingSrc: "Loading the source…", parsing: "Parsing…", starting: "Starting…",
+    errNotDump: "Not a koruby bonsai dump (the first line is not # koruby bonsai v1–v3)", errSeq: (a, b) => `Node numbers are not sequential: ${a} (expected ${b})`,
+    errEmpty: "There are no nodes", mainProg: "(main program)", unknownLoc: "(unknown location)",
+    stNodes: "Nodes", stShown: "Shown (after folding)", stDepth: "Depth (before folding)", stKinds: "Node kinds", stRoots: "Roots", stFiles: "Files",
+    moreKinds: n => `${n} more kinds`,
+    running: "Running", recv: (a, b) => ` · received ${a} samples (about ${b} dispatches)`,
+    played: (a, rest, out, skip) => `played ${a}${rest ? ` (${rest} left)` : ""}${skip ? ` · skipped ${skip}` : ""} · outside the tree ${out}%`,
+    grafts: (g, left) => `grafted from eval / require: ${g}${left !== "0" ? ` · left out (too big): ${left} nodes` : ""}`,
+    done: "Finished", doneRc: rc => `Finished (exit code ${rc})`, stopped: "Stopped", crashed: "Crashed", loadFailed: "Load failed",
+    loc: (f, line, def) => `${f} line ${line}${def ? " (start of the definition)" : ""}`, input: "input", file: "File", bodyRoot: " (root of the body)",
+    subtree: n => `subtree ${n} nodes`,
+    cantRead: (l, m) => `Could not read ${l}: ${m}`, cantFetch: (u, m) => `Could not fetch ${u}: ${m}`,
+    timeout30: "Did not finish in 30 seconds", workerDied: "The worker crashed", noDump: rc => `Exit code ${rc} (no dump came out)`, runTree: "the tree at run time",
+    c_trick: (e, cmd) => `<a href="${e.url}" target="_blank" rel="noopener">TRICK ${e.year}</a> ${e.award ? escapeHtml(e.award) + " " : ""}by ${escapeHtml(e.author)} (MIT) · run as <code>${escapeHtml(cmd)}</code>${gemCredit(e)}`,
+    c_optcarrot: 'Emulator: <a href="https://github.com/mame/optcarrot" target="_blank" rel="noopener">optcarrot</a> (MIT) · ROM: Lan Master (public domain)',
+    c_rubyboy: 'Emulator: <a href="https://github.com/sacckey/rubyboy" target="_blank" rel="noopener">rubyboy</a> (MIT) · ROM: <a href="https://tangramgames.dk/tobutobugirl/" target="_blank" rel="noopener">Tobu Tobu Girl</a> (Tangram Games; code MIT, assets CC BY 4.0)',
+  },
+  ja: {
+    title: "AST 盆栽", fold: "たたむ", unfold: "ひらく", samples: "見本",
+    codeCap: "Ruby のコード（ブラウザ内の koruby.wasm がパースする）", run: "木にする", exec: "実行して光らせる", stop: "止める", pick: "見本を選ぶ…",
+    s_fib: "fib", s_class: "class と block", s_phases: "ソートして素数を数える（場面が変わる）",
+    s_nqueens: "N クイーン（バックトラック）", s_mandelbrot: "マンデルブロ（浮動小数の二重ループ）", s_life: "ライフゲーム",
+    s_sorts: "クイックソートとマージソート", s_calc: "電卓（字句解析 → 構文解析 → 評価）", s_bf: "Brainfuck インタプリタ",
+    s_binary_trees: "二分木を作って数える", s_wordcount: "単語を数える（Hash と文字列）",
+    s_hanoi: "ハノイの塔（素直な再帰）", s_sieve: "エラトステネスの篩（while と配列）",
+    s_sudoku: "数独を解く（候補を絞ってバックトラック）", s_lisp: "小さな Lisp（read と eval/apply）",
+    s_raytrace: "文字のレイトレーサ（Vec の演算子）", s_maze: "迷路を掘って幅優先で解く", s_editdist: "編集距離（動的計画法）",
+    s_exceptions: "例外で巻き戻す（rescue・ensure・retry・throw）", s_nbody: "惑星の軌道（n 体問題）",
+    s_rubyboy: "rubyboy（ゲームボーイ・15,500 ノード）", s_optcarrot: "optcarrot（ファミコン・22,326 ノード）",
+    "t:2025/01-omoikane": "rot13 = π/13 回す（自分を読む）", "t:2025/05-tompng": "自分を 255 回 load する FizzBuzz（ブラウザの呼び出しスタックは 233 回あたりで尽きる）",
+    "t:2025/06-mame": "irb の色づけ用の絵", "t:2025/07-ko1": "いま何時？（自分を eval する）",
+    "t:2025/08-beta_chelsea": "花（止めるまで続く）", "t:2025/11-shinh": "アルファベットが消えていく",
+    "t:2025/13-yoshi-taka": "goto", "t:2022/03-mame": "揺れる文字列（止めるまで続く）",
+    "t:2022/04-tompng": "セル・オートマトン（rule 30）", "t:2022/05-yhara": "点字で動くクワイン",
+    "t:2022/07-lonelyelk": "反応拡散のクワイン（毎回違う）", "t:2022/08-yhara": "組文字（㍍ のような文字）",
+    "t:2022/10-jimlock": "計算して TRICK2022 と出す", "t:2018/02-mame": "渦巻きに描かれるクワイン（カーソルを動かす）",
+    "t:2018/06-mame": "ファイルの行を並べ替える（ここでは自分自身）", "t:2018/09-yhara": "自己言及的なクワイン",
+    "t:2018/11-tompng": "クリスマスツリー（止めるまで続く）", "t:2018/10-tompng": "見えない空白に隠した FizzBuzz",
+    "t:2022/01-tompng": "欠けても直る金魚鉢の quine（止めるまで続く）", "t:2015/ko1_2": "「例外を探せ」クイズ",
+    "t:2015/ksk_1": "27 から始まるコラッツ数列", "t:2015/ksk_2": "SAT ソルバ（uf20-01.cnf を解く）",
+    "t:2015/monae": "実行するたびに約 2 倍になるクワイン", "t:2015/unak": "「本当のメタプログラミング」",
+    "t:2013/kinaba": "印字できる ASCII 文字を全部出す", "t:2013/yoshi-taka": "ちゃぶ台返しの嵐",
+    speed: "再生の速さ", hue: "発光色", sync: "合わせ方",
+    y_live: "実時間に追従（遅れた分は飛ばす）", y_buffer: "溜めて再生（全部光らせる）", y_output: "出力を光に合わせる", decay: "残光", period: "間引き", nextRun: "次の実行から",
+    h_warm: "暖色で巡る", h_cool: "寒色で巡る", h_leaf: "若葉色で巡る", h_sakura: "桜色で巡る",
+    h_rainbow: "虹色で巡る", h_orange: "橙の一色", h_pale: "青白の一色",
+    per: n => `${num(+n)} 回に 1 回`, perSec: s => `${s}/秒`, sec: s => `${s} 秒`,
+    flat: "同じ種類の右への連鎖を畳む（seq など）", labels: "ラベル:", l0: "なし", l1: "入口だけ（def・class・ブロックなど）", l2: "全部",
+    helpTitle: "使いかた",
+    helpWhat: "木は koruby がコードから作る AST。根がプログラム全体で、子は時計回りにソースの順で並ぶ。「実行して光らせる」はブラウザ内で実際に走らせ、約 N 回に 1 回、実行中のノードを光らせる。",
+    k_drag: "ドラッグ", d_drag: "根を軸に回す", k_wheel: "ホイール", d_wheel: "拡大・縮小", k_rdrag: "右ドラッグ", d_rdrag: "幹に沿って上下",
+    k_click: "ノードをクリック", d_click: "その高さへ寄る", k_ctrl: "Ctrl+Enter", d_ctrl: "木にする", k_drop: "ファイルをドロップ", d_drop: ".rb か dump を読む",
+    helpDump: "コマンドラインで dump を作る: <code>KORUBY_BONSAI_DUMP=out.tsv koruby --dump-ast foo.rb</code>",
+    helpLicense: 'koruby.wasm は <a href="https://github.com/ko1/astro/tree/master/sample/koruby" target="_blank" rel="noopener">koruby</a> を WASI 向けにビルドしたもの（<code>make -C wasi bonsai</code>）。Integer に GNU MP 6.3.0 の mini-gmp を使っていて、それは <a href="data/lgpl-3.0.txt" target="_blank" rel="noopener">LGPLv3</a>（と <a href="data/gpl-3.0.txt" target="_blank" rel="noopener">GPLv3</a>）。ソースは repository の <code>sample/koruby/vendor/mini-gmp</code>。',
+    drop: "dump か .rb をドロップ", loading: "読み込み中…", loadingWasm: "koruby.wasm を読み込み中…", loadingSrc: "ソースを読み込み中…", parsing: "パース中…", starting: "起動中…",
+    errNotDump: "koruby bonsai の dump ではありません（先頭行が # koruby bonsai v1〜v3 でない）", errSeq: (a, b) => `ノード番号が連番でない: ${a}（期待 ${b}）`,
+    errEmpty: "ノードが 1 つもありません", mainProg: "（プログラム本体）", unknownLoc: "（場所不明）",
+    stNodes: "ノード", stShown: "表示中（畳んだ後）", stDepth: "深さ（畳む前）", stKinds: "ノードの種類", stRoots: "根", stFiles: "ファイル",
+    moreKinds: n => `ほか ${n} 種`,
+    running: "実行中", recv: (a, b) => `・受信 ${a} サンプル（約 ${b} dispatch）`,
+    played: (a, rest, out, skip) => `再生 ${a}${rest ? `（残り ${rest}）` : ""}${skip ? `・飛ばした ${skip}` : ""}・木の外 ${out}%`,
+    grafts: (g, left) => `eval・require から接ぎ木 ${g} 本${left !== "0" ? `・大きすぎて省いた ${left} ノード` : ""}`,
+    done: "終了", doneRc: rc => `終了（終了コード ${rc}）`, stopped: "止めた", crashed: "異常終了", loadFailed: "読み込み失敗",
+    loc: (f, line, def) => `${f} の ${line} 行目${def ? "（定義の先頭）" : ""}`, input: "入力", file: "ファイル", bodyRoot: "（本体の根）",
+    subtree: n => `部分木 ${n} ノード`,
+    cantRead: (l, m) => `${l} を読めませんでした: ${m}`, cantFetch: (u, m) => `${u} を取得できませんでした: ${m}`,
+    timeout30: "30 秒で終わりませんでした", workerDied: "Worker が落ちました", noDump: rc => `終了コード ${rc}（dump が出ませんでした）`, runTree: "実行時の木",
+    c_trick: (e, cmd) => `<a href="${e.url}" target="_blank" rel="noopener">TRICK ${e.year}</a> ${e.award ? escapeHtml(e.award) + "・" : ""}${escapeHtml(e.author)}（MIT）・<code>${escapeHtml(cmd)}</code> として実行${gemCredit(e)}`,
+    c_optcarrot: 'エミュレータ: <a href="https://github.com/mame/optcarrot" target="_blank" rel="noopener">optcarrot</a>（MIT）・ROM: Lan Master（public domain）',
+    c_rubyboy: 'エミュレータ: <a href="https://github.com/sacckey/rubyboy" target="_blank" rel="noopener">rubyboy</a>（MIT）・ROM: <a href="https://tangramgames.dk/tobutobugirl/" target="_blank" rel="noopener">Tobu Tobu Girl</a>（Tangram Games、コード MIT・素材 CC BY 4.0）',
+  },
+};
+// the first comment line of each built-in sample, in English (the Japanese one is in the source)
+const NOTE_EN = {
+  nqueens: "N queens: place where you can, back up when stuck (backtracking)",
+  mandelbrot: "the Mandelbrot set in characters: nested float loops",
+  life: "Game of Life: a glider moves diagonally across the board",
+  sorts: "two divide-and-conquer sorts: quicksort first, then merge sort",
+  calc: "a calculator in three stages: lex → parse (recursive descent) → eval",
+  bf: "a Brainfuck interpreter: an interpreter inside an interpreter (each instruction lights its case branch)",
+  binary_trees: "build binary trees and count them: building (recursion) and walking (recursion) take turns",
+  wordcount: "count words: build a string, split it, count with a Hash, sort",
+  hanoi: "Tower of Hanoi: the plainest recursion (the same three lines keep glowing at every depth)",
+  sieve: "sieve of Eratosthenes: just while and an Array (the inner loop glows all the time)",
+  sudoku: "solve a sudoku: narrow the candidates, then backtrack",
+  lisp: "a tiny Lisp: read, then eval/apply. A Lisp tree runs on top of the Ruby tree",
+  raytrace: "an ASCII ray tracer: the operator methods of class Vec light up",
+  maze: "dig a maze, then solve it breadth-first: the glow moves from digging (recursion) to searching (a queue)",
+  editdist: "edit distance (dynamic programming): fill the table with a nested loop, then trace back",
+  exceptions: "unwinding with exceptions: raise / rescue / ensure / retry and catch / throw",
+  nbody: "planet orbits (the n-body problem): a nested loop over floats and instance variables",
+};
+let LANG = "en";
+try { const l = localStorage.getItem("bonsai.lang"); if (l === "ja" || l === "en") LANG = l; } catch {}
+const num = x => x.toLocaleString(LANG === "ja" ? "ja-JP" : "en-US");
+function t(key, ...a) { const v = I18N[LANG][key] ?? I18N.en[key] ?? key; return typeof v === "function" ? v(...a) : v; }
+function sampleCode(name) {
+  const src = SAMPLES[name];
+  return LANG === "en" && NOTE_EN[name] ? src.replace(/^# .*\n/, `# ${NOTE_EN[name]}\n`) : src;
+}
+let creditUrl = null, curSample = null;
+let runSpec = null;   // a TRICK entry: { script, argv, files, entry }.  The code box is run as that file, with those arguments
+const runArgs = () => runSpec ? { script: runSpec.script, argv: runSpec.argv, env: runSpec.env } : {};
+const gemCredit = e => e.gems.map(g => ` · <a href="${g.url}" target="_blank" rel="noopener">${escapeHtml(g.name)} ${escapeHtml(g.version)}</a> (Ruby / BSD-2-Clause)`).join("");
+function showCredit() {
+  const key = creditUrl && "c_" + creditUrl.replace(/^data\//, "").replace(/_run\.txt$/, "");
+  const html = runSpec ? t("c_trick", runSpec.entry, ["ruby", runSpec.script, ...runSpec.argv].join(" ")) : key && I18N.en[key] ? t(key) : "";
+  $("credit").innerHTML = html; $("credit").hidden = !html;
+}
+function applyLang() {
+  document.documentElement.lang = LANG;
+  document.title = t("title");
+  for (const el of document.querySelectorAll("[data-i18n]")) el.textContent = t(el.dataset.i18n, el.dataset.n);
+  for (const el of document.querySelectorAll("[data-i18n-html]")) el.innerHTML = t(el.dataset.i18nHtml);
+  for (const el of document.querySelectorAll("[data-i18n-aria]")) el.setAttribute("aria-label", t(el.dataset.i18nAria));
+  for (const b of document.querySelectorAll(".lang button")) b.setAttribute("aria-pressed", String(b.dataset.lang === LANG));
+  $("fold").textContent = t($("sheet").classList.contains("folded") ? "unfold" : "fold");
+  $("busy").textContent = t("loading");
+  showCredit();
+}
+
+
+const SAMPLES = {
+  fib: `def fib(n)
+  if n < 2
+    n
+  else
+    fib(n - 1) + fib(n - 2)
+  end
+end
+
+p fib(20)
+`,
+  class: `class Point
+  attr_reader :x, :y
+
+  def initialize(x, y)
+    @x, @y = x, y
+  end
+
+  def +(o) = Point.new(@x + o.x, @y + o.y)
+end
+
+pts = (1..5).map { |i| Point.new(i, i * i) }
+sum = pts.reduce { |a, b| a + b }
+puts "#{sum.x}, #{sum.y}"
+`,
+  phases: `def bubble(a)
+  a = a.dup
+  n = a.size
+  n.times do |i|
+    (n - 1 - i).times do |j|
+      a[j], a[j + 1] = a[j + 1], a[j] if a[j] > a[j + 1]
+    end
+  end
+  a
+end
+
+def prime?(n)
+  return false if n < 2
+  d = 2
+  while d * d <= n
+    return false if n % d == 0
+    d += 1
+  end
+  true
+end
+
+srand(1)
+sorted = bubble(Array.new(120) { rand(1000) })
+p sorted.first(5)
+p (1..20000).count { |i| prime?(i) }
+`,
+  nqueens: `# N クイーン: 置けるところに置いて、だめなら戻る（バックトラック）
+def solve(n, row, cols, d1, d2)
+  return 1 if row == n
+  count = 0
+  n.times do |c|
+    next if cols[c] || d1[row + c] || d2[row - c + n]
+    cols[c] = d1[row + c] = d2[row - c + n] = true
+    count += solve(n, row + 1, cols, d1, d2)
+    cols[c] = d1[row + c] = d2[row - c + n] = false
+  end
+  count
+end
+
+(4..8).each do |n|
+  puts "#{n} queens: #{solve(n, 0, [], [], [])}"
+end
+`,
+  mandelbrot: `# マンデルブロ集合を文字で描く: 浮動小数の二重ループ
+def escape(cr, ci, limit)
+  zr = zi = 0.0
+  limit.times do |i|
+    zr, zi = zr * zr - zi * zi + cr, 2.0 * zr * zi + ci
+    return i if zr * zr + zi * zi > 4.0
+  end
+  limit
+end
+
+CHARS = " .:-=+*#%@"
+(-12..12).each do |y|
+  line = +""
+  (-39..20).each do |x|
+    n = escape(x / 20.0, y / 10.0, 60)
+    line << CHARS[[n, CHARS.size - 1].min]
+  end
+  puts line
+end
+`,
+  life: `# ライフゲーム: グライダーが盤面を斜めに進む
+W, H = 24, 12
+
+def step(cells)
+  Array.new(H) do |y|
+    Array.new(W) do |x|
+      n = 0
+      (-1..1).each do |dy|
+        (-1..1).each do |dx|
+          next if dx == 0 && dy == 0
+          n += 1 if cells[(y + dy) % H][(x + dx) % W]
+        end
+      end
+      cells[y][x] ? (n == 2 || n == 3) : n == 3
+    end
+  end
+end
+
+cells = Array.new(H) { Array.new(W, false) }
+[[1, 0], [2, 1], [0, 2], [1, 2], [2, 2]].each { |x, y| cells[y][x] = true }
+[[10, 5], [11, 5], [12, 5]].each { |x, y| cells[y][x] = true }   # blinker
+
+40.times { cells = step(cells) }
+cells.each { |row| puts row.map { |c| c ? "#" : "." }.join }
+`,
+  sorts: `# 分割統治を 2 つ: 前半はクイックソート、後半はマージソート
+def quicksort(a)
+  return a if a.size <= 1
+  pivot = a[a.size / 2]
+  left = []
+  mid = []
+  right = []
+  a.each do |x|
+    if x < pivot
+      left << x
+    elsif x > pivot
+      right << x
+    else
+      mid << x
+    end
+  end
+  quicksort(left) + mid + quicksort(right)
+end
+
+def merge_sort(a)
+  return a if a.size <= 1
+  l = merge_sort(a[0, a.size / 2])
+  r = merge_sort(a[a.size / 2..])
+  out = []
+  i = j = 0
+  while i < l.size && j < r.size
+    if l[i] <= r[j]
+      out << l[i]; i += 1
+    else
+      out << r[j]; j += 1
+    end
+  end
+  out.concat(l[i..]).concat(r[j..])
+end
+
+srand(2)
+data = Array.new(3000) { rand(100000) }
+q = quicksort(data)
+m = merge_sort(data)
+p q.first(5), q == m, q == data.sort
+`,
+  calc: `# 電卓: 字句解析 → 構文解析（再帰下降）→ 評価、の 3 段
+def tokenize(src)
+  toks = []
+  i = 0
+  while i < src.size
+    c = src[i]
+    if c == " "
+      i += 1
+    elsif c >= "0" && c <= "9"
+      j = i
+      j += 1 while j < src.size && src[j] >= "0" && src[j] <= "9"
+      toks << [:num, src[i...j].to_i]
+      i = j
+    else
+      toks << [:op, c]
+      i += 1
+    end
+  end
+  toks
+end
+
+class Parser
+  def initialize(toks) = (@toks = toks; @pos = 0)
+  def peek = @toks[@pos]
+  def take = (@pos += 1; @toks[@pos - 1])
+
+  def expr
+    node = term
+    while peek && (peek[1] == "+" || peek[1] == "-")
+      node = [take[1], node, term]
+    end
+    node
+  end
+
+  def term
+    node = factor
+    while peek && (peek[1] == "*" || peek[1] == "/")
+      node = [take[1], node, factor]
+    end
+    node
+  end
+
+  def factor
+    t = take
+    if t[1] == "("
+      node = expr
+      take
+      node
+    else
+      t[1]
+    end
+  end
+end
+
+def evaluate(node)
+  return node if node.is_a?(Integer)
+  op, l, r = node
+  a = evaluate(l)
+  b = evaluate(r)
+  case op
+  when "+" then a + b
+  when "-" then a - b
+  when "*" then a * b
+  when "/" then a / b
+  end
+end
+
+src = (1..300).map { |i| "(#{i} * #{i % 7 + 1} - #{i % 5}) / #{i % 3 + 1}" }.join(" + ")
+toks = tokenize(src)
+tree = Parser.new(toks).expr
+p toks.size
+p 200.times.sum { evaluate(tree) }
+`,
+  bf: `# Brainfuck のインタプリタ: インタプリタの中のインタプリタ（case の枝が命令ごとに光る）
+def run_bf(prog)
+  jump = {}
+  stack = []
+  prog.each_char.with_index do |c, i|
+    if c == "["
+      stack.push(i)
+    elsif c == "]"
+      j = stack.pop
+      jump[i] = j
+      jump[j] = i
+    end
+  end
+  tape = Array.new(300, 0)
+  ptr = pc = 0
+  out = +""
+  while pc < prog.size
+    case prog[pc]
+    when ">" then ptr += 1
+    when "<" then ptr -= 1
+    when "+" then tape[ptr] = (tape[ptr] + 1) & 255
+    when "-" then tape[ptr] = (tape[ptr] - 1) & 255
+    when "." then out << tape[ptr].chr
+    when "[" then pc = jump[pc] if tape[ptr] == 0
+    when "]" then pc = jump[pc] if tape[ptr] != 0
+    end
+    pc += 1
+  end
+  out
+end
+
+hello = "++++++++[>++++[>++>+++>+++>+<<<<-]>+>+>->>+[<]<-]>>.>---.+++++++..+++.>>.<-.<.+++.------.--------.>>+.>++."
+print run_bf(hello)
+# A to Z: make 65, then 26 times "print, +1"
+alpha = "++++++++[>++++++++<-]>+>++++++++++++++++++++++++++[<.+>-]"
+20.times { run_bf(alpha) }
+puts run_bf(alpha)
+`,
+  binary_trees: `# 二分木を作って数える: 生成（再帰）と走査（再帰）が交互に光る
+Node = Struct.new(:left, :right)
+
+def make(depth)
+  depth == 0 ? Node.new(nil, nil) : Node.new(make(depth - 1), make(depth - 1))
+end
+
+def check(node)
+  node.left ? 1 + check(node.left) + check(node.right) : 1
+end
+
+max = 12
+long_lived = make(max)
+4.step(max, 2) do |d|
+  iters = 1 << (max - d + 2)
+  total = 0
+  iters.times { total += check(make(d)) }
+  puts "#{iters} trees of depth #{d}: #{total}"
+end
+puts "long lived tree of depth #{max}: #{check(long_lived)}"
+`,
+  wordcount: `# 単語を数える: 文字列を作って、分けて、Hash で数えて、並べる
+WORDS = %w[ast node tree root leaf branch eval dispatch ruby koruby astro bonsai]
+
+srand(3)
+text = Array.new(20000) { WORDS[(rand * rand * WORDS.size).to_i] }.join(" ")
+
+counts = Hash.new(0)
+text.split(" ").each { |w| counts[w] += 1 }
+
+lengths = Hash.new(0)
+counts.each { |w, n| lengths[w.size] += n }
+
+counts.sort_by { |w, n| [-n, w] }.first(6).each do |w, n|
+  puts "#{w.ljust(9)} #{"*" * (n / 200)} #{n}"
+end
+p lengths.sort.to_h
+`,
+  hanoi: `# ハノイの塔: 一番素直な再帰（同じ 3 行が深さを変えて光り続ける）
+def hanoi(n, from, to, via, moves)
+  return if n == 0
+  hanoi(n - 1, from, via, to, moves)
+  moves << [from, to]
+  hanoi(n - 1, via, to, from, moves)
+end
+
+pegs = { a: (1..14).to_a.reverse, b: [], c: [] }
+moves = []
+hanoi(14, :a, :c, :b, moves)
+moves.each { |f, t| pegs[t].push(pegs[f].pop) }
+puts "#{moves.size} moves"
+p moves.first(5)
+p pegs.transform_values(&:size)
+`,
+  sieve: `# エラトステネスの篩: while と配列だけ（内側のループがずっと光る）
+def sieve(n)
+  flags = Array.new(n + 1, true)
+  flags[0] = flags[1] = false
+  i = 2
+  while i * i <= n
+    if flags[i]
+      j = i * i
+      while j <= n
+        flags[j] = false
+        j += i
+      end
+    end
+    i += 1
+  end
+  primes = []
+  flags.each_with_index { |f, k| primes << k if f }
+  primes
+end
+
+ps = sieve(200_000)
+puts "#{ps.size} primes"
+p ps.last(5)
+twins = ps.each_cons(2).count { |a, b| b - a == 2 }
+puts "#{twins} twin pairs"
+`,
+  sudoku: `# 数独を解く: 候補を絞ってバックトラック
+PUZZLE = <<~P
+  53..7....
+  6..195...
+  .98....6.
+  8...6...3
+  4..8.3..1
+  7...2...6
+  .6....28.
+  ...419..5
+  ....8..79
+P
+
+def candidates(g, r, c)
+  used = {}
+  9.times do |k|
+    used[g[r][k]] = true
+    used[g[k][c]] = true
+  end
+  br, bc = r / 3 * 3, c / 3 * 3
+  3.times { |i| 3.times { |j| used[g[br + i][bc + j]] = true } }
+  (1..9).reject { |v| used[v] }
+end
+
+def solve(g)
+  best = nil
+  9.times do |r|
+    9.times do |c|
+      next if g[r][c] != 0
+      cs = candidates(g, r, c)
+      return false if cs.empty?
+      best = [r, c, cs] if best.nil? || cs.size < best[2].size
+    end
+  end
+  return true unless best
+  r, c, cs = best
+  cs.each do |v|
+    g[r][c] = v
+    return true if solve(g)
+  end
+  g[r][c] = 0
+  false
+end
+
+grid = PUZZLE.lines.map { |l| l.chomp.chars.map { |ch| ch == "." ? 0 : ch.to_i } }
+solve(grid)
+grid.each { |row| puts row.join(" ") }
+`,
+  lisp: `# 小さな Lisp: 読んで（read）、評価する（eval/apply）。Ruby の木の上で Lisp の木が動く
+def tokenize(s) = s.gsub("(", " ( ").gsub(")", " ) ").split
+
+def read(tokens)
+  t = tokens.shift
+  if t == "("
+    list = []
+    list << read(tokens) while tokens.first != ")"
+    tokens.shift
+    list
+  elsif t =~ /\\A-?\\d+\\z/
+    t.to_i
+  else
+    t.to_sym
+  end
+end
+
+class Env
+  def initialize(vars, outer = nil)
+    @vars, @outer = vars, outer
+  end
+
+  def find(k) = @vars.key?(k) ? @vars : @outer.find(k)
+  def [](k) = find(k)[k]
+  def []=(k, v)
+    @vars[k] = v
+  end
+end
+
+Lambda = Struct.new(:params, :body, :env)
+
+def evaluate(x, env)
+  case x
+  when Symbol then env[x]
+  when Integer then x
+  else
+    op, *args = x
+    case op
+    when :if
+      evaluate(args[0], env) ? evaluate(args[1], env) : evaluate(args[2], env)
+    when :define then env[args[0]] = evaluate(args[1], env)
+    when :lambda then Lambda.new(args[0], args[1], env)
+    else
+      f = evaluate(op, env)
+      vals = args.map { |a| evaluate(a, env) }
+      if f.is_a?(Lambda)
+        evaluate(f.body, Env.new(f.params.zip(vals).to_h, f.env))
+      else
+        f.call(*vals)
+      end
+    end
+  end
+end
+
+GLOBAL = Env.new({
+  :+ => ->(a, b) { a + b }, :- => ->(a, b) { a - b }, :* => ->(a, b) { a * b },
+  :< => ->(a, b) { a < b }, :"=" => ->(a, b) { a == b },
+})
+
+def run(src) = evaluate(read(tokenize(src)), GLOBAL)
+
+run "(define fib (lambda (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))))"
+run "(define fact (lambda (n) (if (< n 2) 1 (* n (fact (- n 1))))))"
+run "(define twice (lambda (f) (lambda (x) (f (f x)))))"
+p run("(fib 15)")
+p run("(fact 20)")
+p run("((twice (twice (lambda (x) (* x 2)))) 1)")
+`,
+  raytrace: `# 文字のレイトレーサ: Vec クラスの演算子メソッドが光る
+class Vec
+  attr_reader :x, :y, :z
+
+  def initialize(x, y, z)
+    @x, @y, @z = x, y, z
+  end
+
+  def +(o) = Vec.new(@x + o.x, @y + o.y, @z + o.z)
+  def -(o) = Vec.new(@x - o.x, @y - o.y, @z - o.z)
+  def *(k) = Vec.new(@x * k, @y * k, @z * k)
+  def dot(o) = @x * o.x + @y * o.y + @z * o.z
+  def norm = self * (1.0 / Math.sqrt(dot(self)))
+end
+
+Sphere = Struct.new(:center, :radius)
+
+def hit(sphere, orig, dir)
+  oc = orig - sphere.center
+  b = oc.dot(dir)
+  c = oc.dot(oc) - sphere.radius * sphere.radius
+  d = b * b - c
+  return nil if d < 0
+  t = -b - Math.sqrt(d)
+  t > 0 ? t : nil
+end
+
+SCENE = [Sphere.new(Vec.new(0.0, -0.3, 3.0), 1.0), Sphere.new(Vec.new(1.6, 0.6, 4.0), 0.7)]
+LIGHT = Vec.new(-1.0, 1.0, -1.0).norm
+SHADES = ".:-=+*#%@"
+EYE = Vec.new(0.0, 0.0, 0.0)
+
+(-5..8).each do |j|
+  line = +""
+  (-30..30).each do |i|
+    dir = Vec.new(i / 30.0, -j / 11.0 * 0.75, 1.0).norm
+    best = nil
+    SCENE.each do |s|
+      t = hit(s, EYE, dir)
+      best = [t, s] if t && (best.nil? || t < best[0])
+    end
+    if best
+      n = (dir * best[0] - best[1].center).norm
+      l = [n.dot(LIGHT), 0.0].max
+      line << SHADES[(l * (SHADES.size - 1)).round]
+    else
+      line << " "
+    end
+  end
+  puts line.rstrip
+end
+`,
+  maze: `# 迷路を掘って、幅優先探索で解く: 掘る（再帰）と探す（キュー）で光る場所が入れ替わる
+W, H = 19, 11
+srand(7)
+grid = Array.new(H * 2 + 1) { Array.new(W * 2 + 1, "#") }
+
+def carve(grid, x, y)
+  grid[y * 2 + 1][x * 2 + 1] = " "
+  [[1, 0], [-1, 0], [0, 1], [0, -1]].shuffle.each do |dx, dy|
+    nx, ny = x + dx, y + dy
+    next if nx < 0 || ny < 0 || nx >= W || ny >= H
+    next if grid[ny * 2 + 1][nx * 2 + 1] == " "
+    grid[y * 2 + 1 + dy][x * 2 + 1 + dx] = " "
+    carve(grid, nx, ny)
+  end
+end
+
+def solve(grid, start, goal)
+  prev = { start => nil }
+  queue = [start]
+  until queue.empty?
+    cur = queue.shift
+    break if cur == goal
+    x, y = cur
+    [[1, 0], [-1, 0], [0, 1], [0, -1]].each do |dx, dy|
+      nxt = [x + dx, y + dy]
+      next if grid[nxt[1]][nxt[0]] == "#" || prev.key?(nxt)
+      prev[nxt] = cur
+      queue << nxt
+    end
+  end
+  path = []
+  cur = goal
+  while cur
+    path << cur
+    cur = prev[cur]
+  end
+  path
+end
+
+carve(grid, 0, 0)
+start, goal = [1, 1], [W * 2 - 1, H * 2 - 1]
+path = []
+30.times { path = solve(grid, start, goal) }
+path.each { |x, y| grid[y][x] = "." }
+grid.each { |row| puts row.join }
+puts "#{path.size} steps"
+`,
+  editdist: `# 編集距離（動的計画法）: 二重ループで表を埋めて、最後に辿り直す
+def distance(a, b)
+  d = Array.new(a.size + 1) { |i| Array.new(b.size + 1) { |j| i == 0 ? j : (j == 0 ? i : 0) } }
+  (1..a.size).each do |i|
+    (1..b.size).each do |j|
+      cost = a[i - 1] == b[j - 1] ? 0 : 1
+      d[i][j] = [d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost].min
+    end
+  end
+  d
+end
+
+def script(a, b, d)
+  i, j, ops = a.size, b.size, []
+  while i > 0 || j > 0
+    if i > 0 && j > 0 && a[i - 1] == b[j - 1] && d[i][j] == d[i - 1][j - 1]
+      ops.unshift("=#{a[i - 1]}"); i -= 1; j -= 1
+    elsif i > 0 && j > 0 && d[i][j] == d[i - 1][j - 1] + 1
+      ops.unshift("~#{b[j - 1]}"); i -= 1; j -= 1
+    elsif i > 0 && d[i][j] == d[i - 1][j] + 1
+      ops.unshift("-#{a[i - 1]}"); i -= 1
+    else
+      ops.unshift("+#{b[j - 1]}"); j -= 1
+    end
+  end
+  ops
+end
+
+WORDS = %w[kitten sitting saturday sunday abstract syntax tree interpreter partial evaluation]
+WORDS.each_cons(2) do |a, b|
+  d = nil
+  20.times { d = distance(a, b) }
+  puts "#{a} -> #{b}: #{d[a.size][b.size]}  #{script(a, b, d).join(" ")}"
+end
+`,
+  exceptions: `# 例外で巻き戻す: raise / rescue / ensure / retry と catch / throw
+class Overdrawn < StandardError
+  attr_reader :short
+
+  def initialize(short)
+    @short = short
+    super("short by #{short}")
+  end
+end
+
+class Account
+  attr_reader :balance, :log
+
+  def initialize(balance)
+    @balance, @log = balance, []
+  end
+
+  def withdraw(n)
+    raise ArgumentError, "bad amount" if n <= 0
+    raise Overdrawn.new(n - @balance) if n > @balance
+    @balance -= n
+  ensure
+    @log << n
+  end
+end
+
+acct = Account.new(1000)
+stats = Hash.new(0)
+srand(5)
+3000.times do
+  tries = 0
+  begin
+    tries += 1
+    acct.withdraw(rand(-20..60))
+    stats[:ok] += 1
+  rescue Overdrawn => e
+    stats[:overdrawn] += 1
+    acct.instance_variable_set(:@balance, acct.balance + e.short + 500)
+    retry if tries < 3
+  rescue ArgumentError
+    stats[:bad] += 1
+  end
+end
+
+found = catch(:found) do
+  acct.log.each_with_index { |n, i| throw :found, i if n == 59 }
+  nil
+end
+p stats.sort.to_h
+puts "balance #{acct.balance}, log #{acct.log.size}, first 59 at #{found}"
+`,
+  nbody: `# 惑星の軌道（n 体問題）: 浮動小数とインスタンス変数の二重ループ
+SOLAR_MASS = 4 * Math::PI**2
+DAYS = 365.24
+
+class Body
+  attr_accessor :x, :y, :z, :vx, :vy, :vz, :mass
+
+  def initialize(x, y, z, vx, vy, vz, mass)
+    @x, @y, @z = x, y, z
+    @vx, @vy, @vz = vx * DAYS, vy * DAYS, vz * DAYS
+    @mass = mass * SOLAR_MASS
+  end
+end
+
+BODIES = [
+  Body.new(0, 0, 0, 0, 0, 0, 1),
+  Body.new(4.84143144246472090e+00, -1.16032004402742839e+00, -1.03622044471123109e-01,
+           1.66007664274403694e-03, 7.69901118419740425e-03, -6.90460016972063023e-05, 9.54791938424326609e-04),
+  Body.new(8.34336671824457987e+00, 4.12479856412430479e+00, -4.03523417114321381e-01,
+           -2.76742510726862411e-03, 4.99852801234917238e-03, 2.30417297573763929e-05, 2.85885980666130812e-04),
+  Body.new(1.28943695621391310e+01, -1.51111514016986312e+01, -2.23307578892655734e-01,
+           2.96460137564761618e-03, 2.37847173959480950e-03, -2.96589568540237556e-05, 4.36624404335156298e-05),
+  Body.new(1.53796971148509165e+01, -2.59193146099879641e+01, 1.79258772950371181e-01,
+           2.68067772490389322e-03, 1.62824170038242295e-03, -9.51592254519715870e-05, 5.15138902046611451e-05),
+]
+
+def energy(bodies)
+  e = 0.0
+  bodies.each_with_index do |b, i|
+    e += 0.5 * b.mass * (b.vx * b.vx + b.vy * b.vy + b.vz * b.vz)
+    bodies[(i + 1)..].each do |b2|
+      dx, dy, dz = b.x - b2.x, b.y - b2.y, b.z - b2.z
+      e -= b.mass * b2.mass / Math.sqrt(dx * dx + dy * dy + dz * dz)
+    end
+  end
+  e
+end
+
+def advance(bodies, dt)
+  n = bodies.size
+  n.times do |i|
+    b = bodies[i]
+    (i + 1).upto(n - 1) do |j|
+      b2 = bodies[j]
+      dx, dy, dz = b.x - b2.x, b.y - b2.y, b.z - b2.z
+      d2 = dx * dx + dy * dy + dz * dz
+      mag = dt / (d2 * Math.sqrt(d2))
+      b.vx -= dx * b2.mass * mag; b.vy -= dy * b2.mass * mag; b.vz -= dz * b2.mass * mag
+      b2.vx += dx * b.mass * mag; b2.vy += dy * b.mass * mag; b2.vz += dz * b.mass * mag
+    end
+  end
+  bodies.each do |b|
+    b.x += dt * b.vx; b.y += dt * b.vy; b.z += dt * b.vz
+  end
+end
+
+px = py = pz = 0.0
+BODIES.each { |b| px += b.vx * b.mass; py += b.vy * b.mass; pz += b.vz * b.mass }
+sun = BODIES[0]
+sun.vx, sun.vy, sun.vz = -px / SOLAR_MASS, -py / SOLAR_MASS, -pz / SOLAR_MASS
+
+printf("%.9f\\n", energy(BODIES))
+2000.times { advance(BODIES, 0.01) }
+printf("%.9f\\n", energy(BODIES))
+`,
+};
+
+// ---------- colors ----------
+const kindRGB = new Map();
+function kindColorOf(name) {   // stable across inputs: hue from the kind's name
+  let c = kindRGB.get(name);
+  if (!c) {
+    let h = 2166136261; for (let i = 0; i < name.length; i++) { h ^= name.charCodeAt(i); h = Math.imul(h, 16777619); }
+    const col = new THREE.Color().setHSL(((h >>> 0) % 360) / 360, 0.6, 0.62);
+    c = [col.r, col.g, col.b]; kindRGB.set(name, c);
+  }
+  return c;
+}
+
+// ---------- parse the koruby bonsai dump (v1: 8 columns, v2: + label, v3: v2 without the ran column) ----------
+function unescapeLabel(s) { return s.replace(/\\([tnr\\])/g, (_, c) => c === "t" ? "\t" : c === "n" ? "\n" : c === "r" ? "\r" : "\\").trim(); }
+function parse(text) {
+  const lines = text.split("\n");
+  const ver = /^# koruby bonsai v([123])/.exec(lines[0]);
+  if (!ver) throw new Error(t("errNotDump"));
+  const o = ver[1] === "3" ? -1 : 0;   // v1/v2 have the ran column (5th), which is skipped
+  const cap = lines.length;
+  const par = new Int32Array(cap), kind = new Uint16Array(cap);
+  const ent = new Uint8Array(cap), file = new Uint32Array(cap), line = new Uint32Array(cap);
+  const label = [], kinds = [], kmap = new Map(), files = new Map();
+  let n = 0;
+  for (const l of lines) {
+    if (l.startsWith("n\t")) {
+      const f = l.split("\t");
+      if (+f[1] !== n) throw new Error(t("errSeq", f[1], n));
+      par[n] = +f[2];
+      const kn = f[3].replace(/^DISPATCH_node_/, "");
+      let ki = kmap.get(kn); if (ki === undefined) { ki = kinds.length; kinds.push(kn); kmap.set(kn, ki); }
+      kind[n] = ki; ent[n] = +f[5 + o]; file[n] = +f[6 + o]; line[n] = +f[7 + o];
+      label.push(f.length > 8 + o ? unescapeLabel(f.slice(8 + o).join("\t")) : "");
+      n++;
+    } else if (l.startsWith("f\t")) {
+      const f = l.split("\t"); files.set(+f[1], f.slice(2).join("\t"));
+    }
+  }
+  if (n === 0) throw new Error(t("errEmpty"));
+  const D = { n, par, kind, ent, file, line, label, kinds, kmap, files, dead: new Uint8Array(n), groot: new Uint8Array(n), grafts: 0, left: 0 };
+  D.entryName = entryNames(D);
+  return D;
+}
+// a tree parsed while the program runs (eval, require): its ids follow on from the tree's, and its root hangs from the call
+const EVAL_CALL = /^:(__\w*eval\w*|eval|instance_eval|class_eval|module_eval|instance_exec|class_exec|require|require_relative|load)$/;
+function graftSite(D, g) {
+  if (g.site >= 0 && g.site < D.n && !D.dead[g.site]) {   // the site is the eval's last argument: climb to the call
+    for (let i = g.site, k = 0; i >= 0 && k < 8; i = D.par[i], k++) if (EVAL_CALL.test(D.label[i].split(" ")[0] || "")) return i;
+    return D.par[g.site] >= 0 ? D.par[g.site] : g.site;
+  }
+  const m = /^\(eval at (.*):(\d+)\)$/.exec(g.file);   // the site ran in the prelude (Binding#eval): the caller's line
+  if (m) {
+    const ln = +m[2], base = m[1].replace(/^.*\//, "");
+    for (let i = 0; i < D.n; i++) if (!D.dead[i] && D.line[i] === ln && (D.files.get(D.file[i]) || "").replace(/^.*\//, "") === base) return i;
+  }
+  return 0;
+}
+function graftData(D, g) {
+  if (g.base !== D.n) throw new Error(`graft base ${g.base} != ${D.n}`);
+  if (!g.n) { D.left += g.left; return D; }
+  const at = graftSite(D, g), n = D.n + g.n;
+  const grow = (a, T) => { const b = new T(n); b.set(a.subarray(0, D.n)); return b; };   // parse() leaves slack after D.n
+  const E = { ...D, n, par: grow(D.par, Int32Array), kind: grow(D.kind, Uint16Array), ent: grow(D.ent, Uint8Array), file: grow(D.file, Uint32Array),
+              line: grow(D.line, Uint32Array), dead: grow(D.dead, Uint8Array), groot: grow(D.groot, Uint8Array), label: D.label.slice(), grafts: D.grafts + 1 };
+  for (const l of g.lines) {
+    const f = l.split("\t");
+    if (f[0] === "f") { E.files.set(+f[1], f.slice(2).join("\t")); continue; }
+    const i = g.base + +f[1], p = +f[2];
+    E.par[i] = p < 0 ? at : g.base + p; if (p < 0) E.groot[i] = 1;
+    const kn = f[3].replace(/^DISPATCH_node_/, "");
+    let ki = E.kmap.get(kn); if (ki === undefined) { ki = E.kinds.length; E.kinds.push(kn); E.kmap.set(kn, ki); }
+    E.kind[i] = ki; E.ent[i] = +f[4]; E.file[i] = +f[5]; E.line[i] = +f[6];
+    E.label[i] = f.length > 7 ? unescapeLabel(f.slice(7).join("\t")) : "";
+  }
+  E.entryName = entryNames(E);
+  return E;
+}
+function dropData(D, d) { D.dead.fill(1, d.base, Math.min(D.n, d.base + d.n)); D.grafts--; return D; }
+
+// ---------- display tree: chain folding, file groups when there are several roots ----------
+function buildTree(D, opt) {
+  const { n, par, kind } = D;
+  const lastChild = new Int32Array(n).fill(-1), dead = new Uint8Array(n);
+  for (let i = 0; i < n; i++) if (par[i] >= 0 && !D.groot[i]) lastChild[par[i]] = i;   // pre-order: the largest id is the last child
+  for (let i = 0; i < n; i++) dead[i] = D.dead[i] || (par[i] >= 0 && dead[par[i]]);   // a graft's parent comes before it
+  const roots = []; for (let i = 0; i < n; i++) if (par[i] < 0) roots.push(i);
+  const groupName = [], groupOfRoot = new Map();
+  if (roots.length > 1) {   // a dump with KORUBY_BONSAI_ALL: group the roots by file
+    const rootOf = new Int32Array(n), rootFile = new Map(), groups = new Map();
+    for (let i = 0; i < n; i++) {
+      const r = par[i] < 0 ? i : rootOf[par[i]]; rootOf[i] = r;
+      if (!rootFile.get(r) && D.file[i]) rootFile.set(r, D.file[i]);
+    }
+    for (const r of roots) {
+      const key = r === 0 ? "(main)" : (rootFile.get(r) || "?");
+      if (!groups.has(key)) { groups.set(key, groupName.length); groupName.push(r === 0 ? t("mainProg") : (D.files.get(key) || t("unknownLoc"))); }
+      groupOfRoot.set(r, groups.get(key));
+    }
+  }
+  const G = groupName.length, N = n + G + 1, SUPER = n + G;
+  const merged = new Uint8Array(n), dp = new Int32Array(N).fill(-1);
+  for (let i = 0; i < n; i++) {
+    const p = par[i];
+    if (p < 0) { dp[i] = G ? n + groupOfRoot.get(i) : SUPER; continue; }
+    if (dead[i]) { dp[i] = p; continue; }
+    if (opt.flat && kind[i] === kind[p] && lastChild[p] === i) merged[i] = 1;   // a right-leaning chain joins its head
+    dp[i] = merged[p] ? dp[p] : p;
+  }
+  for (let g = 0; g < G; g++) dp[n + g] = SUPER;
+  const vis = i => i >= n || (!merged[i] && !dead[i]);
+  const cnt = new Int32Array(N + 1);
+  for (let i = 0; i < SUPER; i++) if (vis(i)) cnt[dp[i]]++;
+  const start = new Int32Array(N + 1); for (let i = 0; i < N; i++) start[i + 1] = start[i] + cnt[i];
+  const kids = new Int32Array(start[N]), fill = start.slice(0, N);
+  for (let g = 0; g < G; g++) kids[fill[SUPER]++] = n + g;
+  for (let i = 0; i < n; i++) if (vis(i)) kids[fill[dp[i]]++] = i;
+  const w = new Float64Array(N).fill(1);
+  for (let i = n - 1; i >= 0; i--) if (vis(i)) w[dp[i]] += w[i];
+  for (let g = 0; g < G; g++) w[SUPER] += w[n + g];
+  // single: one root, so the super node is only the anchor the program's root grows from
+  return { N, SUPER, G, groupName, dp, start, kids, w, vis, dead, single: G === 0 };
+}
+
+// ---------- 3D layout: each subtree gets a cone whose width follows its weight ----------
+function rnd(i) { let x = (i + 1) * 2654435761 >>> 0; x ^= x >>> 15; x = Math.imul(x, 2246822519) >>> 0; x ^= x >>> 13; return (x >>> 0) / 4294967296; }
+function layout(T, prev) {   // prev (a graft): { L: the old layout, oldN, newN }; what it placed keeps its place
+  const { N, SUPER, start, kids, w } = T;
+  const pos = new Float32Array(N * 3), dir = new Float32Array(N * 3), ang = new Float32Array(N), placed = new Uint8Array(N);
+  const was = i => !prev ? -1 : i < prev.newN ? (i < prev.oldN ? i : -1) : i - prev.newN + prev.oldN;   // index in the old layout
+  const keep = (i, o) => { for (let c = 0; c < 3; c++) { pos[i * 3 + c] = prev.L.pos[o * 3 + c]; dir[i * 3 + c] = prev.L.dir[o * 3 + c]; } ang[i] = prev.L.ang[o]; };
+  placed[SUPER] = 1;
+  const order = new Int32Array(N); let head = 0, tail = 0;
+  dir[SUPER * 3 + 1] = 1; ang[SUPER] = 1.25; order[tail++] = SUPER;
+  const up = new THREE.Vector3(0, 1, 0), D = new THREE.Vector3(), U = new THREE.Vector3(), V = new THREE.Vector3(), c = new THREE.Vector3();
+  while (head < tail) {
+    const p = order[head++];
+    const s = start[p], e = start[p + 1], k = e - s;
+    if (!k) continue;
+    D.set(dir[p * 3], dir[p * 3 + 1], dir[p * 3 + 2]);
+    U.set(1, 0, 0); if (Math.abs(D.x) > 0.9) U.set(0, 0, 1);
+    U.crossVectors(D, U).normalize(); V.crossVectors(D, U);
+    let W = 0; for (let j = s; j < e; j++) W += w[kids[j]];
+    const A = ang[p], az0 = rnd(p) * 6.283, pOld = prev && placed[p] === 2;
+    for (let j = 0; j < k; j++) {   // source order runs clockwise around the parent's axis
+      const ch = kids[s + j], share = w[ch] / W, o = was(ch);
+      if ((p === SUPER || pOld) && o >= 0 && prev.L.placed[o]) { keep(ch, o); placed[ch] = 2; order[tail++] = ch; continue; }
+      placed[ch] = 1;
+      let phi, a, az = az0 - j * 6.2832 / k;
+      if (pOld) { phi = A * 0.55; a = Math.min(1.1, Math.max(0.16, A * Math.sqrt(share) * 1.5)); az = rnd(ch) * 6.283; }   // a graft beside the kept branches
+      else if (k === 1) { phi = 0.06; a = Math.max(A * 0.94, 0.2); }
+      else { phi = A * (0.25 + 0.75 * Math.sqrt(1 - share)); a = Math.min(1.1, Math.max(0.16, A * Math.sqrt(share) * 1.5)); }
+      c.copy(D).multiplyScalar(Math.cos(phi)).addScaledVector(U, Math.sin(phi) * Math.cos(az)).addScaledVector(V, Math.sin(phi) * Math.sin(az));
+      c.addScaledVector(up, 0.10).normalize();   // a little upward tropism
+      const L = (p === SUPER && !T.single ? 3 : 0.5) + 0.5 * Math.cbrt(w[ch]);
+      pos[ch * 3] = pos[p * 3] + c.x * L; pos[ch * 3 + 1] = pos[p * 3 + 1] + c.y * L; pos[ch * 3 + 2] = pos[p * 3 + 2] + c.z * L;
+      dir[ch * 3] = c.x; dir[ch * 3 + 1] = c.y; dir[ch * 3 + 2] = c.z; ang[ch] = a;
+      order[tail++] = ch;
+    }
+  }
+  return { pos, dir, ang, placed, order: order.subarray(0, tail) };
+}
+
+// ---------- three.js scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+$("stage").appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d1114);
+const camera = new THREE.PerspectiveCamera(50, 1, 0.01, 5000);
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.dampingFactor = 0.08;
+scene.add(new THREE.HemisphereLight(0xdfe8e0, 0x1a2024, 1.0));
+const sun = new THREE.DirectionalLight(0xffffff, 0.6); sun.position.set(3, 10, 5); scene.add(sun);
+let labelsDirty = true;
+// bloom only while something glows: the static tree stays crisp
+const composer = new THREE.EffectComposer(renderer);
+composer.addPass(new THREE.RenderPass(scene, camera));
+const bloom = new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.9, 0.35, 0.8);
+composer.addPass(bloom);
+function resize() {
+  renderer.setSize(innerWidth, innerHeight); composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  const sheetW = innerWidth > 760 ? $("sheet").offsetWidth + 16 : 0;   // center the tree in the space right of the sheet
+  if (sheetW) camera.setViewOffset(innerWidth, innerHeight, -sheetW / 2, 0, innerWidth, innerHeight); else camera.clearViewOffset();
+  camera.updateProjectionMatrix(); labelsDirty = true;
+}
+addEventListener("resize", resize); resize();
+
+let DATA = null, TREE = null, LAY = null, objs = [], growth = { t: 1 }, pts = null, ptIndex = null;
+function clearScene() { for (const o of objs) { scene.remove(o); o.geometry.dispose(); o.material.dispose(); } objs = []; }
+function nodeColor(i, out) {
+  if (i >= DATA.n) { out[0] = 0.45; out[1] = 0.5; out[2] = 0.48; return out; }
+  const c = kindColorOf(DATA.kinds[DATA.kind[i]]); out[0] = c[0]; out[1] = c[1]; out[2] = c[2]; return out;
+}
+
+function rebuild(recolorOnly, keepView, prev) {
+  if (!recolorOnly) { TREE = buildTree(DATA, { flat: $("flat").checked }); LAY = layout(TREE, prev); }
+  clearScene();
+  for (const el of labelPool) el._node = -1;   // node numbers mean something else in the new tree
+  const { n } = DATA, { dp, SUPER } = TREE, { pos, order } = LAY;
+  const nodes = [], edges = [];   // BFS order: the tree grows outward from the root
+  for (const i of order) if (i !== SUPER) { nodes.push(i); if (!(TREE.single && dp[i] === SUPER)) edges.push(i); }
+  // thin lines: every edge
+  const lp = new Float32Array(edges.length * 6), lc = new Float32Array(edges.length * 6), c = [0, 0, 0];
+  edges.forEach((i, k) => {
+    const p = dp[i];
+    lp.set([pos[p * 3], pos[p * 3 + 1], pos[p * 3 + 2], pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]], k * 6);
+    nodeColor(p, c); lc.set(c, k * 6); nodeColor(i, c); lc.set(c, k * 6 + 3);
+  });
+  const lg = new THREE.BufferGeometry();
+  lg.setAttribute("position", new THREE.BufferAttribute(lp, 3)); lg.setAttribute("color", new THREE.BufferAttribute(lc, 3));
+  const lines = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.8 }));
+  scene.add(lines); objs.push(lines);
+  // branches: a cylinder per edge; the radius follows the subtree size
+  const thick = edges.filter(i => i < n);
+  const cyl = new THREE.CylinderGeometry(1, 1, 1, 6, 1, true); cyl.translate(0, 0.5, 0);
+  const mesh = new THREE.InstancedMesh(cyl, new THREE.MeshLambertMaterial(), Math.max(1, thick.length));
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), yv = new THREE.Vector3(0, 1, 0), a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3(), sc = new THREE.Vector3(), col = new THREE.Color();
+  thick.forEach((i, k) => {
+    const p = dp[i];
+    a.set(pos[p * 3], pos[p * 3 + 1], pos[p * 3 + 2]); b.set(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]);
+    d.subVectors(b, a); const len = d.length(); d.divideScalar(len || 1);
+    q.setFromUnitVectors(yv, d);
+    const r = 0.006 + 0.01 * Math.log10(TREE.w[i] + 1);
+    m.compose(a, q, sc.set(r, len, r)); mesh.setMatrixAt(k, m);
+    nodeColor(i, c); mesh.setColorAt(k, col.setRGB(c[0], c[1], c[2]));
+  });
+  mesh.count = thick.length; mesh.instanceMatrix.needsUpdate = true; if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  scene.add(mesh); objs.push(mesh);
+  // ground rings at the origin and a line up to the program's root: the root reads as the base, not just another node
+  addPot(nodes);
+  // points: picking targets and label anchors
+  const pp = new Float32Array(nodes.length * 3), pc = new Float32Array(nodes.length * 3);
+  nodes.forEach((i, k) => { pp.set([pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]], k * 3); nodeColor(i, c); pc.set(c, k * 3); });
+  const pg = new THREE.BufferGeometry();
+  pg.setAttribute("position", new THREE.BufferAttribute(pp, 3)); pg.setAttribute("color", new THREE.BufferAttribute(pc, 3));
+  pts = new THREE.Points(pg, new THREE.PointsMaterial({ size: 5, sizeAttenuation: false, vertexColors: true }));
+  scene.add(pts); objs.push(pts); ptIndex = nodes;
+  // glow: an additive soft-dot layer over the points, colored by each node's current intensity
+  const gg = new THREE.BufferGeometry();
+  gg.setAttribute("position", new THREE.BufferAttribute(pp, 3));
+  gg.setAttribute("gcolor", new THREE.BufferAttribute(new Float32Array(nodes.length * 3), 3));
+  gg.setAttribute("gsize", new THREE.BufferAttribute(new Float32Array(nodes.length), 1));
+  const glowPts = new THREE.Points(gg, glowMaterial());
+  glowPts.frustumCulled = false; glowPts.renderOrder = 10;
+  scene.add(glowPts); objs.push(glowPts);
+  setupGlow(nodes, edges, lc, glowPts, lines, mesh, thick, prev);
+  Object.assign(growth, { lines, mesh, pts, nl: edges.length, nh: thick.length, np: nodes.length });
+  if (!recolorOnly) growth.t = reduced || keepView ? 1 : 0;
+  applyGrowth();
+  if (!recolorOnly && !keepView) fit(pp);
+  stats(); kindsLegend(); labelsDirty = true;
+}
+function applyGrowth() {
+  const g = growth, t = g.t * g.t * (3 - 2 * g.t);
+  g.lines.geometry.setDrawRange(0, Math.ceil(g.nl * t) * 2);
+  g.pts.geometry.setDrawRange(0, Math.ceil(g.np * t));
+  g.mesh.count = Math.ceil(g.nh * t);
+  labelsDirty = true;
+}
+function fit(pp) {
+  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(pp, 3)); g.computeBoundingSphere();
+  const s = g.boundingSphere; g.dispose();
+  const r = Math.max(s.radius + Math.hypot(s.center.x, s.center.z), 1);
+  s.center.x = 0; s.center.z = 0;   // the root sits at the origin; keep the pivot on its vertical axis
+  controls.target.copy(s.center);
+  camera.position.copy(s.center).add(new THREE.Vector3(0.6, 0.3, 1).normalize().multiplyScalar(r * 1.9));
+  camera.near = r / 2000; camera.far = r * 20; camera.updateProjectionMatrix();
+  controls.update();
+}
+function stats() {
+  const D = DATA, T = TREE;
+  let roots = 0, shown = 0, maxd = 0;
+  const dep = new Int32Array(D.n);
+  for (let i = 0; i < D.n; i++) { if (D.par[i] < 0) roots++; else dep[i] = dep[D.par[i]] + 1; if (dep[i] > maxd) maxd = dep[i]; if (T.vis(i)) shown++; }
+  const f = num;
+  let s = `<dt>${t("stNodes")}</dt><dd>${f(D.n)}</dd><dt>${t("stShown")}</dt><dd>${f(shown)}</dd><dt>${t("stDepth")}</dt><dd>${f(maxd)}</dd><dt>${t("stKinds")}</dt><dd>${f(D.kinds.length)}</dd>`;
+  if (roots > 1) s += `<dt>${t("stRoots")}</dt><dd>${f(roots)}</dd><dt>${t("stFiles")}</dt><dd>${f(T.G)}</dd>`;
+  $("stats").innerHTML = s;
+}
+function kindsLegend() {
+  const box = $("kinds");
+  const cnt = new Map(); for (let i = 0; i < DATA.n; i++) { const k = DATA.kinds[DATA.kind[i]]; cnt.set(k, (cnt.get(k) || 0) + 1); }
+  const top = [...cnt].sort((a, b) => b[1] - a[1]).slice(0, 12);
+  box.innerHTML = top.map(([k, c]) => { const r = kindColorOf(k); return `<span><b style="background:rgb(${r[0] * 255 | 0},${r[1] * 255 | 0},${r[2] * 255 | 0})"></b>${k} ${c}</span>`; }).join("") + (cnt.size > 12 ? `<span style="color:var(--mute)">${t("moreKinds", cnt.size - 12)}</span>` : "");
+}
+
+// ---------- the ground: faint rings where the tree is rooted, a thin line up to the root ----------
+let ROOT = null;   // { i: display node of the program root (or -1 for several roots), at: Vector3 }
+function addPot(nodes) {
+  const P = LAY.pos, T = TREE;
+  let ext = 0; for (const i of nodes) ext = Math.max(ext, Math.hypot(P[i * 3], P[i * 3 + 2]));
+  const R = Math.max(0.5, ext * 0.3), mat = new THREE.LineBasicMaterial({ color: 0x8fa08c, transparent: true, opacity: 0.22 });
+  for (const f of [0.33, 0.66, 1]) {
+    const pts = []; for (let a = 0; a < 96; a++) pts.push(new THREE.Vector3(Math.cos(a / 96 * 6.2832) * R * f, 0, Math.sin(a / 96 * 6.2832) * R * f));
+    const o = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), f === 1 ? mat : mat.clone());
+    if (f !== 1) o.material.opacity = 0.22 * (1.4 - f);
+    scene.add(o); objs.push(o);
+  }
+  const r0 = T.single ? T.kids[T.start[T.SUPER]] : -1;
+  const at = r0 >= 0 ? new THREE.Vector3(P[r0 * 3], P[r0 * 3 + 1], P[r0 * 3 + 2]) : new THREE.Vector3(0, 0, 0);
+  if (r0 >= 0) {
+    const stem = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), at]), new THREE.LineBasicMaterial({ color: 0xc9b98a, transparent: true, opacity: 0.55 }));
+    scene.add(stem); objs.push(stem);
+  }
+  ROOT = { i: r0, at };
+}
+function rootLabel() {
+  const el = $("rootlab");
+  if (!ROOT || !DATA) { el.hidden = true; return; }
+  vtmp.copy(ROOT.at).project(camera);
+  if (vtmp.z < -1 || vtmp.z > 1) { el.hidden = true; return; }
+  const D = DATA, i = ROOT.i;
+  const what = i >= 0 ? `${D.kinds[D.kind[i]]}${D.label[i] ? ` <i>${escapeHtml(D.label[i])}</i>` : ""}` : `${TREE.G} roots`;
+  const html = `<span><b>ROOT</b>${what}</span>`;
+  if (el._html !== html) { el.innerHTML = html; el._html = html; }
+  el.style.transform = `translate(${(vtmp.x + 1) / 2 * innerWidth | 0}px, ${(1 - vtmp.y) / 2 * innerHeight | 0}px)`;
+  el.hidden = false;
+}
+
+// ---------- glow: samples light their node, which then fades ----------
+let GLOW = null;
+let spriteTex = null;
+function glowSprite() {
+  if (spriteTex) return spriteTex;
+  const cv = document.createElement("canvas"); cv.width = cv.height = 64;
+  const g = cv.getContext("2d"), r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  r.addColorStop(0, "rgba(255,255,255,1)"); r.addColorStop(0.12, "rgba(255,255,255,.9)"); r.addColorStop(0.35, "rgba(255,255,255,.35)"); r.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = r; g.fillRect(0, 0, 64, 64);
+  return spriteTex = new THREE.CanvasTexture(cv);
+}
+// per-point size and color; drawn over the branches (no depth test) so a lit node is never hidden
+function glowMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: { map: { value: glowSprite() }, px: { value: renderer.getPixelRatio() } },
+    vertexShader: `attribute float gsize; attribute vec3 gcolor; uniform float px; varying vec3 vc;
+      void main() { vc = gcolor; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = gsize * px; if (gsize <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }`,
+    fragmentShader: `uniform sampler2D map; varying vec3 vc;
+      void main() { float a = texture2D(map, gl_PointCoord).a; gl_FragColor = vec4(vc * a, a); }`,
+    transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending });
+}
+function setupGlow(nodes, edges, lc, glowPts, lines, mesh, thick, prev) {
+  const D = DATA, T = TREE, n = D.n;
+  const nodeK = new Int32Array(T.N).fill(-1); nodes.forEach((i, k) => { nodeK[i] = k; });
+  const edgeK = new Int32Array(nodes.length).fill(-1); edges.forEach((i, e) => { edgeK[nodeK[i]] = e; });
+  const instK = new Int32Array(nodes.length).fill(-1); thick.forEach((i, m) => { instK[nodeK[i]] = m; });
+  const parK = new Int32Array(nodes.length); nodes.forEach((i, k) => { parK[k] = nodeK[T.dp[i]]; });
+  const reprK = new Int32Array(n);   // a folded node lights the node it was folded into
+  for (let i = 0; i < n; i++) { let r = i; while (r >= 0 && !T.vis(r)) r = D.par[r]; reprK[i] = r >= 0 && !T.dead[i] ? nodeK[r] : -1; }
+  const old = GLOW;
+  GLOW = { reprK, edgeK, instK, parK, nodes, glow: new Float32Array(nodes.length), hue: new Float32Array(nodes.length), path: new Float32Array(nodes.length), active: new Set(),
+           baseLC: lc.slice(), baseIC: mesh.instanceColor ? mesh.instanceColor.array.slice() : null, dim: 1, mesh, pts,
+           gcol: glowPts.geometry.attributes.gcolor, gsz: glowPts.geometry.attributes.gsize, lcol: lines.geometry.attributes.color,
+           queue: old ? old.queue : [], qpos: old ? old.qpos : 0, carry: 0, played: old ? old.played : 0,
+           outside: old ? old.outside : 0, recv: old ? old.recv : 0, skipped: old ? old.skipped : 0, lastGraft: old ? old.lastGraft : 0 };
+  if (prev && old) for (const k of old.active) {   // a graft: what was lit stays lit
+    const i = old.nodes[k], j = i < prev.oldN ? i : i - prev.oldN + prev.newN, k2 = j < nodeK.length ? nodeK[j] : -1;
+    if (k2 < 0) continue;
+    GLOW.glow[k2] = old.glow[k]; GLOW.hue[k2] = old.hue[k]; GLOW.path[k2] = old.path[k]; GLOW.active.add(k2);
+  }
+}
+// grafts and drops wait in the sample queue, so the tree changes when the playback reaches them; one rebuild per 250 ms at most
+function applyGrafts(G, now) {
+  if (now - G.lastGraft < 250) return false;
+  const oldN = DATA.n, L = LAY;
+  while (G.queue.length && (G.queue[0].graft || G.queue[0].drop)) {
+    const ev = G.queue.shift();
+    DATA = ev.graft ? graftData(DATA, ev.graft) : dropData(DATA, ev.drop);
+  }
+  G.qpos = 0; G.lastGraft = now;
+  rebuild(false, true, { L, oldN, newN: DATA.n });
+  return true;
+}
+const HOT = [1.0, 0.62, 0.22], PATH_V = 0.45, DIM = 0.28, HUE_STEP = 0.2, LIVE_LAG = 500;
+// each hit moves the node's hue a step, so a node that keeps being hit cycles through colors instead of just staying lit;
+// the hue swings back and forth within the palette's band [a, b] (in turns); a fixed color instead when the palette has one
+const PALETTES = { warm: [-0.03, 0.15], cool: [0.47, 0.70], leaf: [0.17, 0.40], sakura: [0.80, 0.98], rainbow: [0, 1],
+                   orange: HOT, pale: [0.6, 0.8, 1.0] };
+const HC = new Float32Array(3);
+function hotColor(G, k) {
+  const p = G.palette;
+  if (p.length === 3) return p;
+  const t = G.hue[k], h = p[0] + (p[1] - p[0]) * (t < 0.5 ? 2 * t : 2 - 2 * t);
+  for (let c = 0; c < 3; c++) {   // fully saturated hue, lifted a little so no channel is black
+    const x = ((h * 6 + [0, 4, 2][c]) % 6 + 6) % 6;
+    HC[c] = 0.12 + 0.88 * Math.min(1, Math.max(0, Math.abs(x - 3) - 1));
+  }
+  return HC;
+}
+// edge k (and its cylinder) blended from the dimmed base toward a hot color brighter than 1, which the bloom picks up
+function paintEdge(G, k, v, pv) {
+  const lcA = G.lcol.array, base = G.baseLC, d = G.dim, e = G.edgeK[k];
+  const hot = 1.3 * v + 0.8 * pv, u = Math.min(1, v + pv), HOT = hotColor(G, k);
+  if (e >= 0) for (let c = 0; c < 3; c++) {
+    const b = base[e * 6 + 3 + c] * d, bp = base[e * 6 + c] * d;
+    lcA[e * 6 + 3 + c] = b + (HOT[c] * hot - b) * u; lcA[e * 6 + c] = bp + (HOT[c] * hot - bp) * u * 0.7;
+  }
+  const m = G.instK[k], ic = G.mesh.instanceColor;
+  if (m >= 0 && ic) for (let c = 0; c < 3; c++) { const b = G.baseIC[m * 3 + c] * d; ic.array[m * 3 + c] = b + (HOT[c] * hot * 1.4 - b) * u; }
+}
+function setDim(G, d) {
+  if (G.dim === d) return;
+  G.dim = d; G.pts.material.color.setScalar(d < 1 ? 0.4 : 1);
+  for (let k = 0; k < G.edgeK.length; k++) paintEdge(G, k, 0, 0);
+  G.lcol.needsUpdate = true; if (G.mesh.instanceColor) G.mesh.instanceColor.needsUpdate = true;
+}
+function playGlow(dt) {
+  const G = GLOW; if (!G) return;
+  G.palette = PALETTES[$("hue").value] || PALETTES.warm;   // before setDim, which repaints the edges
+  setDim(G, running || G.queue.length || G.active.size ? DIM : 1);
+  const decay = Math.exp(-dt / +$("decay").value);
+  for (const k of G.active) {
+    G.glow[k] *= decay; G.path[k] *= decay;
+    if (G.glow[k] < 0.01 && G.path[k] < 0.01) { G.glow[k] = G.path[k] = 0; G.active.delete(k); }
+  }
+  if (G.queue.length && $("sync").value === "live") {   // samples that came more than LIVE_LAG ago are skipped, so the glow stays with the program
+    const old = performance.now() - LIVE_LAG;
+    while (G.queue.length && G.queue[0] instanceof Int32Array && G.queue[0].t < old) { G.skipped += G.queue[0].length - G.qpos; G.qpos = 0; G.queue.shift(); }
+  }
+  if (G.queue.length) {
+    G.carry += Math.pow(10, +$("speed").value) * dt;
+    let budget = Math.floor(G.carry); G.carry -= budget;
+    while (budget > 0 && G.queue.length) {
+      const chunk = G.queue[0];
+      if (chunk.out || chunk.end) { G.queue.shift(); if (chunk.out) appendProg(chunk.out); else endProg(); continue; }   // "output waits for the glow"
+      if (!(chunk instanceof Int32Array)) { if (applyGrafts(G, performance.now())) { runStat(); return; } break; }
+      const take = Math.min(budget, chunk.length - G.qpos);
+      for (let j = 0; j < take; j++) {
+        const id = chunk[G.qpos + j];
+        const k = id >= 0 && id < G.reprK.length ? G.reprK[id] : -1;
+        if (k < 0) { G.outside++; continue; }
+        G.glow[k] = Math.min(1.2, G.glow[k] + 0.3); G.hue[k] = (G.hue[k] + HUE_STEP) % 1; G.active.add(k);   // small steps, so hot nodes stay brighter than warm ones
+        // the path back to the root: ancestors were lit at least as recently, so stop at the first one still lit
+        for (let a = G.parK[k]; a >= 0 && G.path[a] < PATH_V * 0.9; a = G.parK[a]) { G.path[a] = PATH_V; G.active.add(a); }
+      }
+      G.qpos += take; G.played += take; budget -= take;
+      if (G.qpos >= chunk.length) { G.queue.shift(); G.qpos = 0; } else break;
+    }
+  }
+  const gc = G.gcol.array, gs = G.gsz.array;
+  for (const k of G.touched || []) if (!G.active.has(k)) { gc[k * 3] = gc[k * 3 + 1] = gc[k * 3 + 2] = 0; gs[k] = 0; paintEdge(G, k, 0, 0); }
+  for (const k of G.active) {
+    const v = Math.min(1, G.glow[k]), pv = G.path[k], w = v * v * v;   // white only at the hottest, orange as it fades
+    const br = 0.15 + 1.1 * v + 0.3 * pv;
+    const HOT = hotColor(G, k);
+    for (let c = 0; c < 3; c++) gc[k * 3 + c] = (HOT[c] + (1 - HOT[c]) * w) * br;
+    gs[k] = v > 0.01 ? 10 + 32 * v : 8 * pv;
+    paintEdge(G, k, v, pv);
+  }
+  G.touched = new Set(G.active);
+  G.gcol.needsUpdate = true; G.gsz.needsUpdate = true; G.lcol.needsUpdate = true;
+  if (G.mesh.instanceColor) G.mesh.instanceColor.needsUpdate = true;
+  bloomOn = G.dim !== 1;
+  if (running || G.recv) runStat();
+}
+let bloomOn = false;
+function runStat() {
+  const G = GLOW, f = num, N = +runPeriod;
+  const pend = G.recv - G.played - G.skipped;
+  $("runstat").innerHTML = `${running ? `<b>${t("running")}</b>` : (exitNote ? t(...exitNote) : "")}${t("recv", f(G.recv), f(G.recv * N))}<br>` +
+    t("played", f(G.played), pend > 0 ? f(pend) : "", G.played ? (100 * G.outside / G.played).toFixed(1) : "0", G.skipped ? f(G.skipped) : "") +
+    (DATA.grafts || DATA.left ? `<br>${t("grafts", f(DATA.grafts), f(DATA.left))}` : "");
+}
+
+// ---------- labels: every node when small, else the nearest ones on screen ----------
+const LABEL_MAX = 260, labelPool = [];
+const vtmp = new THREE.Vector3();
+function escapeHtml(s) { return s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
+// def / class / module / entry-like nodes: the "names" of the tree.  An entry has no name of its own,
+// so it borrows the nearest enclosing def's (pre-order: a parent's name is set before its children).
+const ENTRY_KIND = /(^|_)(def|entry|class|module|sclass)$/;
+function entryNames(D) {
+  const isE = D.kinds.map(k => ENTRY_KIND.test(k) && k !== "simple_entry"), own = new Array(D.n), names = new Array(D.n).fill(null);
+  for (let i = 0; i < D.n; i++) {
+    const k = D.kinds[D.kind[i]], p = D.par[i];
+    const first = (D.label[i].split(" ")[0] || "").replace(/^:/, "");
+    own[i] = /def$|class$|module$/.test(k) && first ? first : p >= 0 ? own[p] : null;
+    if (!isE[D.kind[i]]) continue;
+    names[i] = D.label[i] ? `${k} <i>${escapeHtml(D.label[i].length > 40 ? D.label[i].slice(0, 40) + "…" : D.label[i])}</i>`
+                          : `${k} <i>‹${escapeHtml(own[i] || "main")}›</i>`;
+  }
+  return names;
+}
+function labelMode() { const r = document.querySelector("input[name=labels]:checked"); return r ? +r.value : 1; }
+function labelText(i) {
+  const D = DATA;
+  if (i >= D.n) return `<i>${escapeHtml(TREE.groupName[i - D.n] || "")}</i>`;
+  const l = D.label[i];
+  return D.kinds[D.kind[i]] + (l ? ` <i>${escapeHtml(l.length > 40 ? l.slice(0, 40) + "…" : l)}</i>` : "");
+}
+function updateLabels() {
+  labelsDirty = false;
+  const box = $("labels");
+  let used = 0;
+  const mode = labelMode();
+  if (mode && DATA) {
+    const P = LAY.pos, cand = [], limit = Math.ceil(ptIndex.length * (growth.t * growth.t * (3 - 2 * growth.t)));
+    const cp = camera.position;
+    for (let k = 0; k < limit; k++) {
+      const i = ptIndex[k];
+      if (mode === 1 && !(i < DATA.n && DATA.entryName[i])) continue;
+      vtmp.set(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]).project(camera);
+      if (vtmp.z < -1 || vtmp.z > 1 || vtmp.x < -1.05 || vtmp.x > 1.05 || vtmp.y < -1.05 || vtmp.y > 1.05) continue;
+      const dx = P[i * 3] - cp.x, dy = P[i * 3 + 1] - cp.y, dz = P[i * 3 + 2] - cp.z;
+      cand.push([dx * dx + dy * dy + dz * dz, i, (vtmp.x + 1) / 2 * innerWidth, (1 - vtmp.y) / 2 * innerHeight]);
+    }
+    if (cand.length > LABEL_MAX) { cand.sort((a, b) => a[0] - b[0]); cand.length = LABEL_MAX; }
+    for (const [, i, x, y] of cand) {
+      if (ROOT && i === ROOT.i) continue;   // the root has its own tag
+      let el = labelPool[used];
+      if (!el) { el = document.createElement("span"); box.appendChild(el); labelPool.push(el); }
+      if (el._node !== i) {
+        const en = i < DATA.n ? DATA.entryName[i] : null;
+        el.innerHTML = en || labelText(i); el.className = en ? "ent" : ""; el._node = i;
+      }
+      el.style.transform = `translate(${x + 6 | 0}px, ${y - 7 | 0}px)`;
+      el.hidden = false; used++;
+    }
+  }
+  for (let k = used; k < labelPool.length; k++) labelPool[k].hidden = true;
+  rootLabel();
+}
+controls.addEventListener("change", () => { labelsDirty = true; });
+
+// ---------- picking ----------
+const ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
+function pickAt(x, y) {
+  if (!pts) return -1;
+  mouse.set(x / innerWidth * 2 - 1, -(y / innerHeight) * 2 + 1);
+  ray.setFromCamera(mouse, camera);
+  ray.params.Points.threshold = camera.position.distanceTo(controls.target) * 0.008;
+  const hit = ray.intersectObject(pts)[0];
+  return hit ? ptIndex[hit.index] : -1;
+}
+function locOf(i) {
+  const D = DATA; let j = i;
+  while (j >= 0 && !D.line[j]) j = D.par[j];
+  if (j < 0) return "";
+  const f = D.files.get(D.file[j]) || "?";
+  return t("loc", f === "-e" ? t("input") : f.replace(/^.*\/(?=[^/]+\/[^/]+$)/, "…/"), D.line[j], j !== i);
+}
+function describe(i) {
+  const D = DATA, T = TREE;
+  if (i >= D.n) return `<b>${t("file")}</b> ${escapeHtml(T.groupName[i - D.n] || "")}`;
+  const loc = locOf(i);
+  return `<b>${D.kinds[D.kind[i]]}</b>${D.label[i] ? " " + escapeHtml(D.label[i]) : ""}${D.ent[i] ? t("bodyRoot") : ""}` +
+    (loc ? `<br>${escapeHtml(loc)}` : "") + `<br>${t("subtree", num(T.w[i] | 0))}`;
+}
+let hoverReq = null;
+renderer.domElement.addEventListener("pointermove", e => {
+  if (e.buttons) { $("tip").hidden = true; return; }
+  if (hoverReq) return;
+  hoverReq = requestAnimationFrame(() => {
+    hoverReq = null;
+    const i = pickAt(e.clientX, e.clientY), tip = $("tip");
+    if (i < 0) { tip.hidden = true; return; }
+    tip.innerHTML = describe(i); tip.hidden = false;
+    tip.style.left = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px";
+    tip.style.top = Math.min(e.clientY + 14, innerHeight - tip.offsetHeight - 8) + "px";
+  });
+});
+// root stays fixed: horizontal pans are undone, so the pivot only moves up and down the trunk axis
+function pinRoot() {
+  const t = controls.target, dx = t.x, dz = t.z;
+  if (dx || dz) { t.x = 0; t.z = 0; camera.position.x -= dx; camera.position.z -= dz; }
+}
+let downAt = null, fly = null;
+renderer.domElement.addEventListener("pointerdown", e => { downAt = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener("pointerup", e => {
+  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) return;
+  const i = pickAt(e.clientX, e.clientY); if (i < 0) return;
+  const P = LAY.pos, to = new THREE.Vector3(0, P[i * 3 + 1], 0);
+  const dist = Math.max(1.2, Math.cbrt(TREE.w[i]) * 2) + Math.hypot(P[i * 3], P[i * 3 + 2]);
+  const toC = to.clone().add(camera.position.clone().sub(controls.target).normalize().multiplyScalar(dist));
+  fly = { t: 0, fromT: controls.target.clone(), fromC: camera.position.clone(), to, toC };
+  $("pick").innerHTML = describe(i); $("pick").hidden = false;
+});
+
+// ---------- loop ----------
+let last = performance.now(), lastLabel = 0;
+renderer.setAnimationLoop(now => {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (growth.lines && growth.t < 1) { growth.t = Math.min(1, growth.t + dt / 2.0); applyGrowth(); }
+  playGlow(dt);
+  if (fly) {
+    fly.t = Math.min(1, fly.t + dt / (reduced ? 0.01 : 0.8)); const u = fly.t * fly.t * (3 - 2 * fly.t);
+    controls.target.lerpVectors(fly.fromT, fly.to, u); camera.position.lerpVectors(fly.fromC, fly.toC, u);
+    if (fly.t >= 1) fly = null;
+    labelsDirty = true;
+  }
+  controls.update();
+  pinRoot();
+  if (bloomOn) composer.render(); else renderer.render(scene, camera);
+  if (labelsDirty && DATA && now - lastLabel > (ptIndex.length > 3000 ? 120 : 0)) { lastLabel = now; updateLabels(); }
+});
+
+// ---------- loading ----------
+function showMsg(t) { $("msg").textContent = t; $("msg").hidden = !t; }
+let shownCode = null;   // source of the tree on screen; re-running the same code keeps the view
+function load(text, label, code) {
+  const keep = code != null && code === shownCode;
+  try { DATA = parse(text); rebuild(false, keep); shownCode = code ?? null; $("pick").hidden = true; showMsg(""); }
+  catch (err) { showMsg(t("cantRead", label, err.message)); }
+}
+async function loadUrl(u) {
+  $("busy").hidden = false;
+  try { const r = await fetch(u); if (!r.ok) throw new Error(`HTTP ${r.status}`); load(await r.text(), u); }
+  catch (err) { showMsg(t("cantFetch", u, err.message)); }
+  $("busy").hidden = true;
+}
+// koruby.wasm: compiled once here, instantiated per run inside a module Worker
+let wasmMod = null;
+async function getWasm() {
+  if (!wasmMod) {
+    const r = await fetch("koruby.wasm");
+    if (!r.ok) throw new Error(`koruby.wasm: HTTP ${r.status}`);
+    wasmMod = await WebAssembly.compile(await r.arrayBuffer());
+  }
+  return wasmMod;
+}
+async function runCode() {
+  const code = $("code").value;
+  $("run").disabled = true; $("busy").hidden = false; $("busy").textContent = wasmMod ? t("parsing") : t("loadingWasm");
+  try {
+    const mod = await getWasm();
+    $("busy").textContent = t("parsing");
+    const res = await new Promise((resolve, reject) => {
+      const w = new Worker("bonsai_worker.js", { type: "module" });
+      const timer = setTimeout(() => { w.terminate(); reject(new Error(t("timeout30"))); }, 30000);
+      w.onmessage = ev => { clearTimeout(timer); w.terminate(); resolve(ev.data); };
+      w.onerror = ev => { clearTimeout(timer); w.terminate(); reject(new Error(ev.message || t("workerDied"))); };
+      w.postMessage({ mode: "dump", mod, code, files: runSpec && runSpec.files, ...runArgs() });
+    });
+    if (res.out.startsWith("# koruby bonsai")) {
+      stopRun(null); load(res.out, t("input"), code); if (res.err) showMsg(res.err);
+      Object.assign(GLOW, { queue: [], qpos: 0, played: 0, outside: 0, recv: 0, skipped: 0 }); $("runbox").hidden = true;
+    }
+    else showMsg(res.err || t("noDump", res.rc));
+  } catch (err) { showMsg(String(err.message || err)); }
+  $("run").disabled = false; $("busy").hidden = true; $("busy").textContent = t("loading");
+}
+// a large sample: its source goes into the code box (so it can be run), with a sparser default sampling
+async function loadSource(url, period) {
+  creditUrl = url; runSpec = null; showCredit();
+  $("busy").hidden = false; $("busy").textContent = t("loadingSrc");
+  try {
+    const r = await fetch(url); if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+    $("code").value = await r.text();
+    if (period) $("period").value = period;
+    await runCode();
+  } catch (err) { showMsg(String(err.message || err)); $("busy").hidden = true; }
+}
+// a TRICK entry (MIT; data/trick.txt is made by trick.rb): entry.rb in the code box, run with the entry's arguments
+let trickData = null;
+async function loadTrick(id) {
+  $("busy").hidden = false; $("busy").textContent = t("loadingSrc");
+  try {
+    if (!trickData) { const r = await fetch("data/trick.txt"); if (!r.ok) throw new Error(`data/trick.txt: HTTP ${r.status}`); trickData = await r.json(); }
+    const e = trickData.entries[id], { [trickData.script]: code, ...files } = e.files;
+    creditUrl = null; curSample = null; runSpec = { script: trickData.script, argv: e.argv, env: e.env || [], files, entry: { ...e, gems: (e.gems || []).map(g => ({ name: g, ...trickData.gems[g] })) } }; showCredit();
+    $("code").value = code; $("period").value = e.period;
+    await runCode();
+  } catch (err) { showMsg(String(err.message || err)); $("busy").hidden = true; }
+}
+// files the programs read: optcarrot's ROM (Lan Master, public domain homebrew) and rubyboy's (Tobu Tobu Girl, MIT / CC BY 4.0)
+const ROMS = { "examples/Lan_Master.nes": "data/Lan_Master.b64.txt", "roms/tobu.gb": "data/tobu.b64.txt" }, romCache = {};   // base64: binary files are not served
+async function filesFor(code) {
+  const files = {};
+  for (const [path, url] of Object.entries(ROMS)) {
+    if (!code.includes(path)) continue;
+    if (!romCache[path]) { const r = await fetch(url); if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`); romCache[path] = Uint8Array.from(atob((await r.text()).replace(/\s+/g, "")), c => c.charCodeAt(0)); }
+    files[path] = romCache[path];
+  }
+  if (runSpec) Object.assign(files, runSpec.files);
+  return files;
+}
+let running = false, worker = null, runPeriod = 50, exitNote = null;   // exitNote: [i18n key, ...args]
+const SGR = { 30: "#8a949a", 31: "#e0796b", 32: "#8fc27a", 33: "#d9b65c", 34: "#7fa6dd", 35: "#c592d6", 36: "#6fc7c9", 37: "" };
+// The output pane is a small terminal: rows of characters and a cursor, with the CSI codes the TRICK entries use
+// (cursor moves, erase, ESC [ 2 J; SGR 30-37 colors the whole pane).  Rows a clear erased stay shown until written
+// over (a frame is drawn across several batches), and are dropped when the program ends.
+const TERM_ROWS = 300;
+let scr = [], stale = [], cur = { r: 0, c: 0 }, redrawn = false;
+function termReset() { scr = []; stale = []; cur = { r: 0, c: 0 }; redrawn = false; }
+function termRow(r) {
+  while (scr.length <= r) { scr.push([]); stale.push(false); }
+  if (stale[r]) { scr[r] = []; stale[r] = false; }
+  return scr[r];
+}
+function termWrite(s, el) {
+  for (const m of s.matchAll(/\x1b\[([0-9;?]*)([@-~])|\x1b.|[\r\n\b\t]|[^\x1b\r\n\b\t]+/gs)) {
+    const tok = m[0];
+    if (tok === "\n") { cur.r++; cur.c = 0; }
+    else if (tok === "\r") cur.c = 0;
+    else if (tok === "\b") cur.c = Math.max(0, cur.c - 1);
+    else if (tok === "\t") cur.c = (cur.c >> 3 << 3) + 8;
+    else if (m[2]) {
+      const p = m[1].replace("?", "").split(";").map(x => +x || 0), n = Math.max(1, p[0]);
+      switch (m[2]) {
+        case "H": case "f": cur.r = Math.max(0, (p[0] || 1) - 1); cur.c = Math.max(0, (p[1] || 1) - 1); redrawn = true; break;
+        case "A": cur.r = Math.max(0, cur.r - n); break;
+        case "B": cur.r += n; break;
+        case "C": cur.c += n; break;
+        case "D": cur.c = Math.max(0, cur.c - n); break;
+        case "G": cur.c = n - 1; break;
+        case "d": cur.r = n - 1; break;
+        case "J":
+          if (p[0] === 2 || p[0] === 3) { stale.fill(true); cur = { r: 0, c: 0 }; redrawn = true; }   // the old programs clear and draw from the top
+          else if (p[0] === 0) { termRow(cur.r).length = Math.min(scr[cur.r].length, cur.c); for (let r = cur.r + 1; r < scr.length; r++) stale[r] = true; }
+          break;
+        case "K": { const row = termRow(cur.r); if (p[0] === 0) row.length = Math.min(row.length, cur.c); else if (p[0] === 2) row.length = 0; else for (let c = 0; c < Math.min(cur.c + 1, row.length); c++) row[c] = " "; break; }
+        case "m": for (const c of p) if (c in SGR) el.style.color = SGR[c]; else if (c === 0) el.style.color = ""; break;
+      }
+    }
+    else if (tok[0] !== "\x1b") {
+      const row = termRow(cur.r);
+      while (row.length < cur.c) row.push(" ");
+      for (const ch of tok) row[cur.c++] = ch;
+    }
+  }
+  if (scr.length > TERM_ROWS) { const k = scr.length - TERM_ROWS; scr.splice(0, k); stale.splice(0, k); cur.r = Math.max(0, cur.r - k); }
+}
+function termShow() {
+  const el = $("prog"), atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+  let n = scr.length; while (n && !scr[n - 1].length) n--;
+  const rows = scr.slice(0, n).map(r => r.join(""));
+  el.textContent = rows.join("\n");
+  if (el.classList.contains("art")) {   // fit the widest line
+    const cols = rows.reduce((m, l) => Math.max(m, l.length), 1);
+    el.style.fontSize = Math.max(5, Math.min(11, (el.clientWidth - 18) / (cols * 0.62))).toFixed(2) + "px";
+  }
+  if (atEnd && !redrawn) el.scrollTop = el.scrollHeight;
+}
+function appendProg(lines) {
+  if (!lines.length) return;
+  for (const l of lines) termWrite(l + "\n", $("prog"));   // stdout comes line by line
+  termShow();
+}
+function endProg() {
+  for (let r = 0; r < scr.length; r++) if (stale[r]) scr[r] = [];
+  termShow();
+}
+// Stop (and a new run) drops the samples and output not played yet; grafts still apply, so the tree keeps what the program loaded
+function dropPending(G) {
+  for (const e of G.queue) if (e instanceof Int32Array) G.skipped += e.length;
+  G.skipped -= G.qpos; G.qpos = 0;
+  if (G.queue.some(e => e.end)) endProg();
+  G.queue = G.queue.filter(e => e.graft || e.drop);
+}
+function stopRun(note) {
+  if (worker) { worker.terminate(); worker = null; }
+  if (GLOW && (note === null || note[0] === "stopped")) dropPending(GLOW);
+  running = false; exitNote = note; $("stop").hidden = true; $("exec").disabled = false; $("run").disabled = false;
+  if (GLOW) runStat();
+}
+async function execCode() {
+  stopRun(null);
+  const code = $("code").value;
+  runPeriod = +$("period").value;
+  $("exec").disabled = true; $("run").disabled = true; $("runbox").hidden = false; showMsg("");
+  termReset(); $("prog").textContent = ""; $("prog").style.color = ""; $("prog").style.fontSize = ""; $("prog").classList.toggle("art", !!runSpec);
+  $("busy").hidden = false; $("busy").textContent = wasmMod ? t("starting") : t("loadingWasm");
+  let mod, files;
+  try { mod = await getWasm(); files = await filesFor(code); }
+  catch (err) { showMsg(String(err.message || err)); stopRun(["loadFailed"]); $("busy").hidden = true; return; }
+  $("busy").hidden = true; $("busy").textContent = t("loading");
+  running = true; $("stop").hidden = false; exitNote = null;
+  let treeIn = false;
+  worker = new Worker("bonsai_worker.js", { type: "module" });
+  worker.onmessage = ev => {
+    const m = ev.data;
+    if (m.tree !== undefined) {
+      load(m.tree, t("runTree"), code);
+      growth.t = 1; applyGrowth();
+      GLOW.queue = []; GLOW.qpos = 0; GLOW.played = 0; GLOW.outside = 0; GLOW.recv = 0; GLOW.skipped = 0; treeIn = true;
+    }
+    if (m.samples && GLOW) { if (m.samples.length) { m.samples.t = performance.now(); GLOW.queue.push(m.samples); GLOW.recv += m.samples.length; } }
+    if ((m.graft || m.drop) && GLOW) GLOW.queue.push(m);
+    const lines = (m.out || []).concat((m.err || []).map(l => "! " + l));
+    const wait = treeIn && GLOW && $("sync").value === "output";   // the lines come out when the playback reaches them
+    if (lines.length) { if (wait) GLOW.queue.push({ out: lines }); else appendProg(lines); }
+    if (m.done) { worker = null; if (wait) GLOW.queue.push({ end: true }); else endProg(); stopRun(m.rc === 0 ? ["done"] : ["doneRc", m.rc]); if (m.error) showMsg(m.error); }
+  };
+  worker.onerror = ev => { showMsg(ev.message || t("workerDied")); stopRun(["crashed"]); };
+  worker.postMessage({ mode: "run", mod, code, period: runPeriod, files, ...runArgs() });
+}
+$("exec").addEventListener("click", execCode);
+$("stop").addEventListener("click", () => stopRun(["stopped"]));
+const fmtSpeed = () => { $("speedv").textContent = t("perSec", num(Math.round(Math.pow(10, +$("speed").value)))); };
+const fmtDecay = () => { $("decayv").textContent = t("sec", (+$("decay").value).toFixed(2)); };
+if (matchMedia("(max-width: 480px)").matches) $("help").open = false;
+applyLang();
+$("speed").addEventListener("input", fmtSpeed); $("decay").addEventListener("input", fmtDecay); fmtSpeed(); fmtDecay();
+for (const b of document.querySelectorAll(".lang button")) b.addEventListener("click", () => {
+  const before = curSample && sampleCode(curSample);
+  LANG = b.dataset.lang; try { localStorage.setItem("bonsai.lang", LANG); } catch {}
+  if (before && $("code").value === before) $("code").value = sampleCode(curSample);   // untouched sample: swap its comment too
+  applyLang(); fmtSpeed(); fmtDecay();
+  if (DATA) { stats(); kindsLegend(); }
+  if (GLOW) runStat();
+});
+$("run").addEventListener("click", runCode);
+$("code").addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runCode(); } });
+$("src").addEventListener("change", e => {
+  const v = e.target.value; e.target.value = "";
+  if (v.startsWith("trick:")) loadTrick(v.slice(6));
+  else if (v.startsWith("code:")) { creditUrl = null; runSpec = null; showCredit(); const [name, period] = v.slice(5).split(":"); curSample = name; $("code").value = sampleCode(name); $("period").value = period || "50"; runCode(); }
+  else if (v.startsWith("src:")) loadSource(...v.slice(4).split(":"));
+  else if (v) loadUrl(v);
+});
+$("flat").addEventListener("change", () => DATA && rebuild(false));
+for (const r of document.querySelectorAll("input[name=labels]")) r.addEventListener("change", () => { labelsDirty = true; });
+$("fold").addEventListener("click", () => {
+  const f = $("sheet").classList.toggle("folded");
+  $("fold").textContent = t(f ? "unfold" : "fold"); $("fold").setAttribute("aria-expanded", String(!f));
+  resize();
+});
+let dragDepth = 0;
+addEventListener("dragenter", e => { e.preventDefault(); dragDepth++; $("drop").hidden = false; });
+addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("drop").hidden = true; } });
+addEventListener("dragover", e => e.preventDefault());
+addEventListener("drop", e => {
+  e.preventDefault(); dragDepth = 0; $("drop").hidden = true;
+  const f = e.dataTransfer.files[0]; if (!f) return;
+  const r = new FileReader();
+  r.onload = () => { if (/\.rb$/.test(f.name)) { creditUrl = null; runSpec = null; showCredit(); $("code").value = r.result; runCode(); } else load(r.result, f.name); };
+  r.readAsText(f);
+});
+$("code").value = SAMPLES.fib;
+runCode();
+</script>

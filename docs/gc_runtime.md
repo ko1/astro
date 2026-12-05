@@ -96,7 +96,7 @@ sample (abc / anlox / ancaml / anpy など) は入っていない。 2026-12-01 
 |--------|------|------|--------------|
 | `baruby_precise` | `sample/baruby_precise/` | naruby fork + Array/String + precise rooting。 **GC algorithm 比較 testbed** (本 doc の primary 対象) | `copy` |
 | `ascheme_precise` | `sample/ascheme_precise/` | Scheme サブセット (= `ascheme`) の precise rooting 版。 GC kernel 単体測定 + 細粒度 alloc bench に有用 | `copy` |
-| `koruby_precise` | `sample/koruby_precise/` | Ruby (CRuby drop-in を目指す)。 最大の利用者。 `GC_YOUNG_MB=8`・`GC_THRESHOLD_MIN=4 MiB` で build。 設計は `sample/koruby_precise/docs/gc_frame_slots.md` | `copy_gen` (2026-11-04 から) |
+| `koruby` | `sample/koruby/` | Ruby (CRuby drop-in を目指す)。 最大の利用者。 `GC_YOUNG_MB=8`・`GC_THRESHOLD_MIN=4 MiB` で build。 設計は `sample/koruby/docs/gc_frame_slots.md` | `copy_gen` (2026-11-04 から) |
 
 備考:
 - bench matrix (`sample/<sample>/benchmark/`) は backend × {plain, AOT cached} の組合せで回す
@@ -104,12 +104,12 @@ sample (abc / anlox / ancaml / anpy など) は入っていない。 2026-12-01 
   退役した semispace を mprotect (copy のみ。 §2.4)
 - 本 doc は §2 / §3 でこの 15 backend を解説
 
-#### 1.3.2 libgc (= Boehm-Demers-Weiser conservative GC) を使う sample (10 個)
+#### 1.3.2 libgc (= Boehm-Demers-Weiser conservative GC) を使う sample (9 個)
 
 リンク時に `-lgc` で `libgc` を呼び出し、 `GC_MALLOC` で alloc。 mark phase は stack を保守的に scan するため precise rooting 不要。
 
-`arawk` / `ascheme` / `asom` / `astocaml` / `astr` / `baruby` / `koruby` / `nuq` / `pascalast` / `pystro`
-(`koruby` は旧版で、 今の Ruby 実装は §1.3.1 の `koruby_precise`)
+`arawk` / `ascheme` / `asom` / `astocaml` / `astr` / `baruby` / `nuq` / `pascalast` / `pystro`
+(旧 `koruby` は 2026-12-05 に `sample/coruby/backup/koruby/` へ退避。 今の Ruby 実装は §1.3.1 の `koruby`、 旧名 koruby_precise)
 
 備考:
 - `baruby` は `baruby_precise` の libgc 比較対象 (= bench v11 で `libgc` 列として並列)
@@ -385,7 +385,7 @@ Cheney semi-space copying GC。 2 つの tenured semi-space (= 64 GiB 仮想 ×
 - stress 時は `STRESS_REGION_BYTES = 64 MiB` × 2 面。 PURGE 時は 64 GiB の予約から 64 MiB の面
   (`PURGE_PLANE_BYTES`) を GC ごとに順に使う
 - `LARGE_THRESHOLD = 4 KiB` (`-D` で上書き可)
-- `GC_THRESHOLD_MIN = 16 MiB` (`-DGC_THRESHOLD_MIN`、 koruby_precise は 4 MiB。 実行時は
+- `GC_THRESHOLD_MIN = 16 MiB` (`-DGC_THRESHOLD_MIN`、 koruby は 4 MiB。 実行時は
   `ASTRO_GC_THRESHOLD_MIN=bytes`)、 `GC_THRESHOLD_FACTOR = 2`
 - `ASTRO_GC_RELEASE_FROM=1`: GC の後に退役した semispace を `MADV_DONTNEED`
 - `ASTRO_GC_EDGE_CHECK=1|abort`: 辺が object の先頭を指さなければ報告 (2026-09-07)
@@ -485,7 +485,7 @@ age >= PROMOTE_AGE の obj は tenured 側に promote (= tenured も Cheney scan
 #### 2.5.2 パラメータ
 
 - 若い領域 (`young_bytes`、 各半分): **伸び縮みする** (2026-11-16〜17)。 初期値は
-  `ARO_GC_YOUNG_MB` (既定 16、 koruby_precise は 8)。 minor の後、 生き残りが
+  `ARO_GC_YOUNG_MB` (既定 16、 koruby は 8)。 minor の後、 生き残りが
   `young/4` を超える間は倍に、 `young/16` 未満が 8 回続けば半分に (初期値より下げない)。
   境は `ARO_GC_YOUNG_GROW` / `_SHRINK` / `_SHRINK_N` で変えられる (評価用。 既定 4 / 16 / 8 は
   sp4 2026-11-17 の比較、 `gc_copy_gen.c:251`)。 `ARO_GC_YOUNG_FIXED=1` で固定、

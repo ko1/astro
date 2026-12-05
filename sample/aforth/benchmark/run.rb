@@ -1,5 +1,5 @@
 #!/usr/bin/env ruby
-# aforth benchmark runner.  Modeled on sample/koruby/benchmark/run.rb.
+# aforth benchmark runner.  Modeled on sample/coruby/backup/koruby/benchmark/run.rb (the old koruby).
 #
 # Usage:
 #   ruby benchmark/run.rb               # run all benches, all runners

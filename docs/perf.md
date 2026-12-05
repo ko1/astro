@@ -487,7 +487,7 @@ luastro の `@always_inline`）は **callee 単体での gcc compilability**
 していない。SIMD/AVX を多用する数値 kernel では「親 SD が肥大化したとき
 gcc YMM allocator が破綻するか」という別軸の判断が要る。
 
-### 4.10 SD の SLP ベクトル化は staged slot の store-forwarding を壊す（koruby_precise、2026-09-06）
+### 4.10 SD の SLP ベクトル化は staged slot の store-forwarding を壊す（koruby、2026-09-06）
 
 SD は子の値を `slots[-2] = ...; slots[-1] = ...;` と scalar store で staging し、直後の body が
 両方を読む。`-O3` の SLP ベクトル化がこの 2 本の load を 1 本の 16B `vmovdqu` にまとめると、
@@ -1074,7 +1074,7 @@ arjsv の境界値事例で明確になった。一方 arjsv の `consts[]` パ�
 「AOT-1st が遅い」のは正しい。性能を稼ぎたいなら AOT-cached を見る。
 
 **hot 関数の「開始アドレス」は性能パラメタである。無関係な変更でも動く。**
-2026-09-13 の koruby_precise: caller 修正で block / iterators / methodchain の cycles が
+2026-09-13 の koruby: caller 修正で block / iterators / methodchain の cycles が
 +4%、命令数も block で +0.5% 増えた。`objdump` で hot な `korb_block_yield` を base と
 突き合わせると、**実命令は完全に一致**していて違いは中の nop パディングが 1 個多いことだけ。
 関数の開始が 32 バイト境界から 16 バイトずれ (`0x…ab0` vs `0x…b00`)、その分だけ**中の

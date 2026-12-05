@@ -79,7 +79,7 @@ large_payload(LargeObj *lo)
 }
 
 /* iter 62: process-scope state を struct ASTroGC に集約 */
-#ifndef GC_THRESHOLD_MIN             /* koruby_precise builds with 4 MiB (its Makefile) */
+#ifndef GC_THRESHOLD_MIN             /* koruby builds with 4 MiB (its Makefile) */
 #define GC_THRESHOLD_MIN     (16u * 1024u * 1024u)
 #endif
 #define GC_THRESHOLD_FACTOR  2

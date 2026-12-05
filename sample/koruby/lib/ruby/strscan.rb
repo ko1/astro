@@ -1,0 +1,454 @@
+# frozen_string_literal: true
+#
+# strscan.rb — a pure-Ruby StringScanner for koruby (koruby ships no C
+# strscan extension).  Covers the common surface: scan / skip / check / match? /
+# scan_until / skip_until / getch / peek / pos / eos? / rest / terminate / reset
+# and capture access via [].  Matching is anchored at the current position
+# (StringScanner semantics), realised through Regexp#match on the remaining
+# substring with an empty pre_match.
+class StringScanner
+  Version = "3.1.9.dev"
+  class Error < StandardError; end
+
+  attr_reader :string
+
+  # CRuby's scan pointer counts BYTES, so @pos is a byte offset.  Matching needs
+  # a character offset, so @cpos mirrors it and is recomputed lazily (nil) after
+  # an operation that can land mid-character.
+  def initialize(string, _dup = false, fixed_anchor: false)
+    unless String === string
+      raise TypeError, "no implicit conversion of #{string.nil? || string == true || string == false ? string.inspect : string.class} into String" unless string.respond_to?(:to_str)
+      string = string.to_str
+    end
+    @string = string
+    @pos = 0
+    @cpos = 0
+    @prev = 0
+    @md = nil
+    @fixed_anchor = fixed_anchor ? true : false
+  end
+
+  def self.must_C_version; self; end
+
+  def fixed_anchor? = @fixed_anchor
+
+  def string=(s)
+    @string = s.to_str
+    @venc_size = nil
+    @pos = 0
+    @cpos = 0
+    @prev = 0
+    @md = nil
+    s
+  end
+
+  def __cpos
+    @cpos ||= @string.byteslice(0, @pos).to_s.length
+  end
+  private :__cpos
+
+  def pos; @pos; end
+  def __pos_set_rb(n)   # EXPERIMENT SSMSZ: #pos= / #pointer= are C (Class#__ss_install); this takes what C does not
+    n = n.to_int if !n.is_a?(Integer) && n.respond_to?(:to_int)
+    raise TypeError, "no implicit conversion into Integer" unless n.is_a?(Integer)
+    n += @string.bytesize if n < 0
+    raise RangeError, "index out of range" if n < 0 || n > @string.bytesize
+    @cpos = nil
+    @pos = n
+  end
+  alias_method :pointer, :pos
+
+  def eos?; @pos >= @string.bytesize; end
+  def rest; @string.byteslice(@pos, @string.bytesize - @pos) || ""; end
+  def rest_size; @string.bytesize - @pos; end
+  # reset / terminate / string= / << forget the cached validity: the subject may
+  # have been mutated in between (same length included)
+  def reset; @pos = 0; @cpos = 0; @prev = 0; @md = nil; @venc_size = nil; self; end
+  def terminate; @pos = @string.bytesize; @cpos = nil; @md = nil; @venc_size = nil; self; end
+  def beginning_of_line?
+    @pos == 0 || @string.byteslice(@pos - 1, 1) == "\n"
+  end
+  alias bol? beginning_of_line?
+
+  # --- anchored match at @pos -----------------------------------------------
+  # Both Regexp and String patterns are accepted (String → literal match at the
+  # current position, like CRuby StringScanner).  Returns [matched, md|nil] or nil.
+  # Matches via Regexp#match(string, pos) + begin(0)==pos so there is NO O(n)
+  # substring copy per scan (the naive `@string[@pos..]` slice made scanning a
+  # large subject O(n^2)).
+  # A Regexp match on a broken string raises (a String pattern does not).  The
+  # validity is cached per (bytesize, encoding): valid_encoding? walks the string.
+  def __check_encoding(pattern)
+    return unless pattern.is_a?(Regexp)
+    sz = @string.bytesize
+    enc = @string.encoding
+    unless @venc_size == sz && @venc_enc == enc
+      @venc_size = sz; @venc_enc = enc; @venc_ok = @string.valid_encoding?; @venc_ei = @string.send(:__enc_idx)
+    end
+    raise ArgumentError, "invalid byte sequence in #{enc}" unless @venc_ok
+  end
+  private :__check_encoding
+
+  # `\G(?:pat)`: the engine then tries only @pos.  Searching forward from @pos
+  # and checking where the match began made every failing scan O(rest), so a
+  # tokenizer was O(n^2) (w12 A09).  Cached by identity, bounded.
+  G_CACHE = {}.compare_by_identity
+  def self.__anchored(re)
+    G_CACHE[re] ||= begin
+      G_CACHE.clear if G_CACHE.size >= 4096
+      src = re.source
+      tail = (re.options & Regexp::EXTENDED) != 0 ? "\n)" : ")"
+      if src.encoding.ascii_compatible?
+        Regexp.new("\\G(?:#{src}#{tail}", re.options)
+      else                                             # UTF-16/32: the wrapper must be in the source's encoding
+        Regexp.new("\\G(?:".encode(src.encoding) + src + tail.encode(src.encoding), re.options)
+      end
+    end
+  end
+
+  def try(pattern)
+    __check_encoding(pattern)
+    # A String pattern still produces match data in CRuby (#matched? is true and
+    # #[0] is the text), so it goes through an escaped Regexp.
+    pattern = __to_pattern(pattern)
+    if !@fixed_anchor && __anchored?(pattern)
+      # \A / ^ / $ refer to the REST of the string unless fixed_anchor is set,
+      # so those patterns have to match a real slice (the offset form below
+      # would anchor them to the original string).
+      m = pattern.match(rest)
+      @md_base = @pos                    # m was taken on the rest: #pre_match puts the head back
+      (m && m.begin(0) == 0) ? [m[0], m] : nil
+    else
+      # BYTE-offset match: converting @pos to a character index here walked the
+      # subject on every scan, which made scanning a large string O(n^2).
+      m = StringScanner.__anchored(pattern).send(:__match_byte, @string, @pos)
+      @md_base = 0
+      m ? [m[0], m] : nil
+    end
+  end
+  private :try
+
+  # Anchor detection is per-Regexp and memoized: the offset form of #match
+  # avoids an O(n) slice per scan, and only anchored patterns give it up.
+  # \A \G ^ outside a character class ("[^a]" is a negation, not an anchor: taking
+  # it for one sent rexml's ATTLISTDECL_END down the slicing path).  The end anchors
+  # $ \Z \z mean the same on the rest as on the whole string; counting them sliced
+  # the rest on every scan (tinygql's `\#.*$`: O(n^2), 10.8x CRuby).
+  def self.__anchor_in?(src)
+    src = src.encode(Encoding::UTF_8) unless src.encoding.ascii_compatible?
+    i = 0; n = src.length; depth = 0
+    while i < n
+      ch = src[i]
+      if ch == "\\"
+        return true if depth == 0 && i + 1 < n && "AG".include?(src[i + 1])
+        i += 2
+        next
+      end
+      if depth > 0
+        if ch == "[" then depth += 1
+        elsif ch == "]" then depth -= 1
+        end
+      elsif ch == "["
+        depth = 1
+        i += 1
+        i += 1 if src[i] == "^"
+        i += 1 if src[i] == "]"                        # a leading ] is a member
+        next
+      elsif ch == "^"
+        return true
+      end
+      i += 1
+    end
+    false
+  end
+
+  # scan/skip/check/match? take a Regexp or a String (which still produces match
+  # data in CRuby, so it goes through an escaped Regexp); anything else is a
+  # TypeError.
+  def __to_pattern(pattern)
+    return pattern if pattern.is_a?(Regexp)
+    if !pattern.is_a?(String) && pattern.respond_to?(:to_str)
+      pattern = pattern.to_str
+    end
+    unless pattern.is_a?(String)
+      raise TypeError, "no implicit conversion of #{pattern.nil? || pattern == true || pattern == false ? pattern.inspect : pattern.class} into String"
+    end
+    if pattern.encoding != @string.encoding && Encoding.compatible?(@string, pattern).nil?   # a String pattern is compared as a string (CRuby)
+      raise Encoding::CompatibilityError, "incompatible character encodings: #{__enc_name(@string.encoding)} and #{__enc_name(pattern.encoding)}"
+    end
+    (@str_re_cache ||= {})[pattern] ||= Regexp.new(Regexp.escape(pattern))
+  end
+  private :__to_pattern
+
+  # rb_enc_inspect_name: BINARY is spelled out with its old name
+  def __enc_name(enc) = enc == Encoding::BINARY ? "BINARY (ASCII-8BIT)" : enc.to_s
+  private :__enc_name
+
+  def __anchored?(re)
+    @anchor_cache ||= {}
+    c = @anchor_cache[re]
+    return c unless c.nil?
+    @anchor_cache[re] = StringScanner.__anchor_in?(re.source)
+  end
+  private :__anchored?
+
+  # Pattern → its \G form, by identity, for a Regexp without anchors and a frozen
+  # String (literals are one object); false = #try.  One lookup per scan instead of
+  # the helper chain in #try, which was ~10x the match itself (ruby-bench ruby-json).
+  FAST = {}.compare_by_identity
+  def self.__fast(pat)
+    FAST.clear if FAST.size >= 4096
+    FAST[pat] =
+      if pat.is_a?(Regexp)
+        __anchor_in?(pat.source) ? false : __anchored(pat)
+      elsif pat.is_a?(String) && pat.frozen?
+        __anchored(Regexp.new(Regexp.escape(pat)))
+      else
+        false
+      end
+  end
+
+  # EXPERIMENT SSCF: #scan / #skip / #[] are C methods (Class#__ss_install below; SSCAN's Regexp#_ss_scan on the \G form
+  # remembered in the pattern, SSSTR's String#_ss_scan = memcmp at the cursor).  What C does not take comes here.
+  def __scan_rb(pattern)
+    g = FAST[pattern]
+    g = StringScanner.__fast(pattern) if g.nil?
+    if g
+      pattern._ss_g_set(g) if pattern.is_a?(Regexp)
+      __check_encoding(pattern) unless @venc_ok && @venc_size == @string.bytesize && @venc_enc == @string.encoding
+      m = g.send(:__match_byte, @string, @pos) or return (@md = nil)
+      @md = m
+      @md_base = 0
+      s = m[0]
+      @prev = @pos
+      @pos += s.bytesize
+      @cpos += s.length if @cpos
+      return s
+    end
+    r = try(pattern) or return (@md = nil)
+    @md = r[1]
+    @prev = @pos
+    @pos += r[0].bytesize
+    @cpos += r[0].length if @cpos
+    r[0]
+  end
+
+  def __skip_rb(pattern)
+    s = __scan_rb(pattern)
+    s && s.bytesize
+  end
+  private :__scan_rb, :__skip_rb
+
+  def check(pattern)
+    r = try(pattern)
+    @md = r && r[1]
+    r && r[0]
+  end
+
+  def match?(pattern)
+    r = try(pattern)
+    @md = r && r[1]
+    r && r[0].bytesize
+  end
+
+  def scan_until(re)
+    __check_encoding(re)
+    if !@fixed_anchor && re.is_a?(Regexp) && __anchored?(re)
+      sub = rest
+      m = re.match(sub) or return (@md = nil)
+      @md = m
+      @md_base = @pos
+      stop_b = @pos + m.byteoffset(0)[1]
+      ncp = nil
+    else
+      m = __to_pattern(re).send(:__match_byte, @string, @pos) or return (@md = nil)
+      @md = m
+      @md_base = 0
+      stop_b = m.byteoffset(0)[1]        # end of the match, absolute bytes
+      ncp = nil                          # character cursor is recomputed on demand
+    end
+    s = @string.byteslice(@pos, stop_b - @pos)
+    @prev = @pos
+    @pos = stop_b
+    @cpos = ncp
+    s
+  end
+
+  def skip_until(re)
+    s = scan_until(re)
+    s && s.bytesize
+  end
+
+  def getch
+    return nil if eos?
+    # Slice by BYTES: @string[__cpos] walked the subject from the start on every
+    # call, which made scanning a large multibyte string O(n^2).  No character is
+    # wider than 4 bytes in any encoding koruby knows, so the first character of
+    # a 4-byte window is always whole.
+    c = @string.byteslice(@pos, 4)[0]
+    @prev = @pos
+    @pos += c.bytesize
+    @cpos += 1 if @cpos
+    @md = c
+    c
+  end
+
+  # #peek counts BYTES (CRuby), so a multibyte character can be cut in half.
+  def peek(n)
+    n = n.to_int if !n.is_a?(Integer) && n.respond_to?(:to_int)
+    raise TypeError, "no implicit conversion into Integer" unless n.is_a?(Integer)
+    raise ArgumentError, "negative string size (or size too big)" if n < 0
+    @string.byteslice(@pos, n) || ""
+  end
+  alias peep peek
+
+  # #getch / #get_byte also set the last-match state, but with no capture groups;
+  # those store the read text directly in @md instead of a MatchData.
+  def __aref_rb(i)
+    return nil unless @md
+    unless i.is_a?(Integer) || i.is_a?(String) || i.is_a?(Symbol)
+      raise TypeError, "no implicit conversion of #{i.class} into Integer" unless i.respond_to?(:to_int)
+      i = i.to_int
+    end
+    if @md.is_a?(String)
+      raise IndexError, "undefined group name reference: #{i}" unless i.is_a?(Integer)
+      return i == 0 || i == -1 ? @md.dup : nil
+    end
+    if i.is_a?(Integer) && i < 0   # strscan.c: -n is group 0 (MatchData#[] gives nil for it)
+      i += @md.size
+      return nil if i < 0
+    end
+    @md[i]
+  end
+
+  private :__aref_rb
+  send(:__ss_install)
+
+  def matched;    @md && (@md.is_a?(String) ? @md.dup : @md[0]); end
+  def matched?;   !@md.nil?; end
+  def pre_match
+    return nil unless @md
+    return @string.byteslice(0, @pos - @md.bytesize) if @md.is_a?(String)
+    @md_base.to_i > 0 ? @string.byteslice(0, @md_base) + @md.pre_match : @md.pre_match
+  end
+  def post_match; @md && (@md.is_a?(String) ? rest : @md.post_match); end
+
+  def __matched_size_rb; @md && (@md.is_a?(String) ? @md.bytesize : @md[0].bytesize); end   # EXPERIMENT SSMSZ: #matched_size's miss
+  private :__pos_set_rb, :__matched_size_rb
+  def size;         @md && (@md.is_a?(String) ? 1 : @md.size); end
+  def captures;     @md && (@md.is_a?(String) ? [] : @md.captures); end
+  def named_captures; @md && !@md.is_a?(String) ? @md.named_captures : {}; end
+
+  # values_at(*idx) — the given capture groups (nil when nothing matched).
+  def values_at(*idx)
+    return nil unless @md
+    idx.map { |i| self[i] }
+  end
+
+  # check_until — scan_until without moving the pointer.
+  def check_until(re)
+    save = @pos
+    r = scan_until(re)
+    @pos = save
+    r
+  end
+
+  # peek_byte / scan_byte — the byte at the pointer as an Integer.
+  def peek_byte
+    b = @string.byteslice(@pos, 1)
+    b && !b.empty? ? b.getbyte(0) : nil
+  end
+
+  def scan_byte
+    b = get_byte
+    b && !b.empty? ? b.getbyte(0) : nil
+  end
+
+  # scan_integer(base: 10) — an optionally-signed integer literal in `base`.
+  def scan_integer(base: 10)
+    unless @string.encoding.ascii_compatible?
+      raise Encoding::CompatibilityError,
+            "ASCII incompatible encoding: #{@string.encoding.name}"
+    end
+    digits = case base
+             when 10 then "[0-9]"
+             when 16 then "(?:0[xX])?[0-9a-fA-F]"
+             else raise ArgumentError, "Unsupported integer base: #{base}, expected 10 or 16"
+             end
+    s = scan(/[+-]?#{digits}+/) or return nil
+    Integer(s, base)
+  end
+
+  # get_byte — one BYTE (unlike #getch, which is a character).
+  def get_byte
+    b = @string.byteslice(@pos, 1)
+    return nil if b.nil? || b.empty?
+    @prev = @pos
+    @pos += 1
+    @cpos = nil                                       # may land mid-character
+    @md = b
+    b
+  end
+  alias getbyte get_byte
+
+  # scan_full(pattern, advance_pointer_p, return_string_p)
+  def scan_full(pattern, advance_pointer_p = true, return_string_p = true)
+    save = @pos
+    savec = @cpos
+    r = scan(pattern)
+    (@pos = save; @cpos = savec) unless advance_pointer_p
+    return nil if r.nil?
+    return_string_p ? r : r.bytesize
+  end
+
+  # search_full(pattern, advance_pointer_p, return_string_p)
+  def search_full(pattern, advance_pointer_p = true, return_string_p = true)
+    save = @pos
+    savec = @cpos
+    r = scan_until(pattern)
+    (@pos = save; @cpos = savec) unless advance_pointer_p
+    return nil if r.nil?
+    return_string_p ? r : r.bytesize
+  end
+
+  # << / concat — append to the scanned string (position untouched).
+  def concat(str)
+    raise TypeError, "no implicit conversion of #{str.class} into String" unless str.is_a?(String)
+    @string << str                                     # the caller's String grows too (FrozenError if frozen)
+    self
+  end
+  alias << concat
+
+  # unscan — undo the last match (CRuby raises when there is none).
+  def unscan
+    raise StringScanner::Error, "unscan failed: previous match record not exist" unless @md
+    @pos = @prev
+    @cpos = nil
+    @md = nil
+    self
+  end
+
+  def exist?(pattern)
+    save = @pos
+    savec = @cpos
+    r = skip_until(pattern)
+    @pos = save
+    @cpos = savec
+    r
+  end
+
+  def rest?; !eos?; end
+  def charpos; __cpos; end
+
+  # CRuby shows at most 5 bytes on each side of the pointer, String#dump-ed.
+  def inspect
+    return "#<StringScanner fin>" if eos?
+    len = @string.bytesize
+    tail = len - @pos > 5 ? @string.byteslice(@pos, 5) + "..." : rest
+    return "#<StringScanner #{@pos}/#{len} @ #{tail.dump}>" if @pos == 0
+    head = @pos > 5 ? "..." + @string.byteslice(@pos - 5, 5) : @string.byteslice(0, @pos)
+    "#<StringScanner #{@pos}/#{len} #{head.dump} @ #{tail.dump}>"
+  end
+end
+
+ScanError = StringScanner::Error unless defined?(ScanError)

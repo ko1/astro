@@ -518,7 +518,7 @@ module ASTroGen
       # references in NODE_DEF bodies substitute against (and that the
       # default child_storage_expr of slot-threading samples indexes).
       # Neutral default is "sp"; a sample whose dispatcher names the
-      # cursor differently (e.g. koruby_precise v2's `slots`) overrides
+      # cursor differently (e.g. koruby v2's `slots`) overrides
       # this in its lang_gen.rb.
       def cursor_name
         "sp"

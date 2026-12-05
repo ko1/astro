@@ -317,7 +317,7 @@ example):
 Two implementations.  abruby NULLs every node's dispatcher at allocation
 (`OPTION.compiled_only ? NULL : DISPATCH_node_X`) and lets the swap fill
 the SDs, so any unfilled node crashes.  Samples with per-body SDs
-(koruby_precise etc.) instead post-pass *after* the swap: point each
+(koruby etc.) instead post-pass *after* the swap: point each
 unswapped `code_repo` body (+ the program root) at a poison dispatcher —
 cheaper, and a clean diagnostic (node kind + location) instead of a raw
 NULL deref.
@@ -428,10 +428,10 @@ including the run convention.
 |---|---|---|
 | calc | ✅ done | `--no-compile` → `--plain`.  [main.c](../sample/calc/main.c). |
 | naruby | ✅ done | Canonical run convention (`--aot-compile` bakes only; `--run` to also run).  Old `-i`/`-c`/`-p`/`--aot`/`--aot-compile-first`/`--pg` removed; sample-only `--ccs`/`-s`/`-b`/`-j` kept.  [main.c](../sample/naruby/main.c). |
-| koruby | ✅ done | Old `-c`/`--aot-compile` (alone)/`-q`/`-v` removed; `--dump`→`--dump-ast`.  [main.c](../sample/koruby/main.c). |
+| koruby | ✅ done | Old `-c`/`--aot-compile` (alone)/`-q`/`-v` removed; `--dump`→`--dump-ast`.  [main.c](../sample/coruby/backup/koruby/main.c)（旧 koruby、2026-12-05 に退避）. |
 | baruby | ⏳ pending | naruby fork — same flag set / mapping as naruby. |
 | baruby_precise | ✅ done | naruby-pattern (canonical run convention).  [main.c](../sample/baruby_precise/main.c). |
-| koruby_precise | ✅ done | Canonical run convention (`--aot-compile` bakes without running — the code repo is populated at *parse* time, so the no-run bake is still complete; `--run` to also run).  `--build` unsupported (M0).  [main.c](../sample/koruby_precise/main.c). |
+| koruby | ✅ done | Canonical run convention (`--aot-compile` bakes without running — the code repo is populated at *parse* time, so the no-run bake is still complete; `--run` to also run).  `--build` unsupported (M0).  [main.c](../sample/koruby/main.c). |
 | **ascheme** | ⚠️ **deviates** | "koruby pattern" — AOT always implies run.  To align to the `--run` convention.  [main.c](../sample/ascheme/main.c). |
 | **ascheme_precise** | ⚠️ **deviates** | "koruby pattern" — AOT always implies run.  To align to the `--run` convention.  [main.c](../sample/ascheme_precise/main.c). |
 | abruby | n/a | CRuby C extension (ships its own standalone `--compiled-only`). |
@@ -453,7 +453,7 @@ including the run convention.
 | nuq | ⏳ pending | `--no-compile`; mostly jq-style flags otherwise. |
 
 `--compiled-only` wiring: framework flag `bcfg.compiled_only`
-(`runtime/astro_build.{c,h}`) is **implemented**; **koruby_precise is
+(`runtime/astro_build.{c,h}`) is **implemented**; **koruby is
 wired** (post-swap poison of unswapped `code_repo` bodies + program root
 → exit 7 with the body name on the first interpreter dispatch).  Other
 standalone samples still need the one-line `if (bcfg.compiled_only) …`

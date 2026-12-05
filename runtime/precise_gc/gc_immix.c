@@ -91,7 +91,7 @@ large_payload(LargeObj *lo)
 }
 
 /* Adaptive threshold: same heuristic as gc_mark.c.  Starts at 16 MiB. */
-#ifndef GC_THRESHOLD_MIN             /* koruby_precise builds with 4 MiB (its Makefile) */
+#ifndef GC_THRESHOLD_MIN             /* koruby builds with 4 MiB (its Makefile) */
 #define GC_THRESHOLD_MIN     (16u * 1024u * 1024u)
 #endif
 #define GC_THRESHOLD_FACTOR  2

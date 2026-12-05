@@ -42,7 +42,7 @@ ruby benchmark/run.rb                # full benchmark table
 | `test/` | Smoke tests covering arithmetic / stack / control-flow / definitions |
 | `docs/` | done.md / todo.md / perf.md / runtime.md |
 
-The directory layout follows `sample/koruby/`.
+The directory layout follows `sample/coruby/backup/koruby/` (the old koruby).
 
 ## Forth subset
 

@@ -6,7 +6,7 @@
 
 **見た版**
 
-- A: astro master c64227956 (2026-12-01)。 koruby_precise の使い方も含む。
+- A: astro master c64227956 (2026-12-01)。 koruby の使い方も含む。
 - M: mmtk-core `42c1ac176c4d931c5503e880e650bb9e84bf802c` (2026-10-14、 CRuby master の
   `gc/mmtk/Cargo.toml` が指す版。 `~/.cargo/git/db/mmtk-core-e070c0ac3da07192` から読んだ)。
   M の行番号はこの版の `src/` から。
@@ -47,7 +47,7 @@
 | 28 | STRESS | 似ている (A は確保の回数、 M はバイト数) | `ASTRO_GC_STRESS=N`: N 回の確保ごと (gc_common.c:120-142) | `stress_factor` (バイト)、 `precise_stress` (util/options.rs:936-945) |
 | 29 | 古い pointer の検出 | 似ている (どちらも死んだ所を mprotect する。 A は copy の退役した半空間、 M は object ごとのページ) | `ASTRO_GC_PURGE=1` (copy のみ、 gc_copy.c:81-93, 902-1005) | `PageProtect` plan (util/options.rs:42-44) |
 | 30 | heap の検査 | 似ている (A は部分的) | copy の `ASTRO_GC_EDGE_CHECK`、 copy_gen の `ARO_GC_VERIFY_WB` (`gc_design.md` §3.3) | `sanity` feature の全 heap 検査 (mmtk.rs:21, 33、 util/sanity/sanity_checker.rs)、 `extreme_assertions` feature |
-| 31 | 静的検査 (koruby の CodeQL の 18 規則に当たるもの) | A だけ (M 側は未確認の部分あり) | `sample/koruby_precise/codeql/` (GC をまたぐ古い値・借りた pointer・holder の取り違え・SCAN_EDGES の形・弱い表の読み方) | mmtk-core の src/ と docs/ に CodeQL は無い。 Rust の型と所有で守る範囲は広いが、 binding 側 (C の CRuby など) の検査は M の外。 CI の設定は見ていない |
+| 31 | 静的検査 (koruby の CodeQL の 18 規則に当たるもの) | A だけ (M 側は未確認の部分あり) | `sample/koruby/codeql/` (GC をまたぐ古い値・借りた pointer・holder の取り違え・SCAN_EDGES の形・弱い表の読み方) | mmtk-core の src/ と docs/ に CodeQL は無い。 Rust の型と所有で守る範囲は広いが、 binding 側 (C の CRuby など) の検査は M の外。 CI の設定は見ていない |
 
 ### GC の種類の対応 (行 10 の内訳)
 

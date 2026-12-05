@@ -13,12 +13,12 @@
 > **2026-12-01 監査で足したその後** (本文は当時の提案のまま残す。 下の §6 の `#define aro_gc_store …` や
 > 「WB-less 8 個」 は当時の形で、 今は gc.h の static inline `*slot = v`、 WB の無い backend は copy_scramble が消えて 7 個、 世代別は 8 個):
 > - `ARO_GC_RAW_STORE(slot, v)`: barrier も const も外す例外の道 (alloca の初期化・GC 中の書き戻し・
->   NULL / タグ付きの印)。 koruby_precise の `-DARO_GC_WB_AUDIT` build が通るようにした (2026-06-20 の bd6060c64。
+>   NULL / タグ付きの印)。 koruby の `-DARO_GC_WB_AUDIT` build が通るようにした (2026-06-20 の bd6060c64。
 >   その後この build を流し直したかは 2026-12-01 の監査で確かめていない)
 > - `ARO_WB_HOLDER(c, holder)`: payload の外の表に書いた辺の barrier だけを掛ける (2026-10-30)
 > - const では捕まらない barrier の誤りが 2 種あった (2026-10-30): holder の取り違え (要素バッファを holder にする) と
->   payload の外の辺。 koruby_precise の CodeQL `wb_holder_buffer.ql` / `side_table_wb.ql` が見る
->   (`sample/koruby_precise/codeql/README.md` §11)
+>   payload の外の辺。 koruby の CodeQL `wb_holder_buffer.ql` / `side_table_wb.ql` が見る
+>   (`sample/koruby/codeql/README.md` §11)
 > - 実行時の検査: copy_gen の `ARO_GC_VERIFY_WB=1` (minor の入口で、 dirty でない tenured の辺が young を指せば abort)
 > - 本文の memory 参照 `[[project_aro_gc_edge_audit]]` は repo の外 (個人の memory) を指す
 

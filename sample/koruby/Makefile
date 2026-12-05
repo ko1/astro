@@ -1,168 +1,323 @@
-all: koruby
+# koruby v2 — build (docs/v2_spec.md §5).
+#
+# Sources are explicitly listed (no *.c glob) and the GC backend selection
+# is tracked through a marker file so `make GC=foo` after `make GC=bar`
+# relinks even when no source changed.
 
-NODE_GENFILES = node_eval.c node_dispatch.c node_dump.c node_specialize.c \
-                node_replace.c node_alloc.c node_hash.c node_emit_ast.c \
+all: koruby koruby_regex.so ruby_prism/.done prelude_ast.so
+
+# root/: CRuby's stdlib + rubygems + the bundled gems, so koruby alone requires what
+# CRuby would (tools/make_root.sh; needs a CRuby of the same version, CRUBY=).
+CRUBY ?= $(HOME)/ruby/install/master/bin/ruby
+root: root/.complete
+root/.complete: koruby koruby_regex.so tools/make_root.sh lib/ruby/rubygems/defaults/operating_system.rb $(wildcard cext/include/*.h cext/include/ruby/*.h)
+	bash tools/make_root.sh $(CRUBY)
+.PHONY: root
+
+.PHONY: all run clean
+
+# Regexp engine — koruby's thin bridge links libastrogre.so (astrogre's generic
+# ASTro symbols stay local to that library, so they never clash with koruby's).
+# koruby dlopen()s koruby_regex.so RTLD_LOCAL; an absolute rpath lets its loader
+# find libastrogre.so at runtime.
+ASTROGRE = ../astrogre
+ASTROGRE_ABS := $(abspath $(ASTROGRE))
+$(ASTROGRE)/libastrogre.so: $(ASTROGRE)/parse.c $(ASTROGRE)/node.c $(ASTROGRE)/match.c \
+                            $(ASTROGRE)/backend_astrogre.c $(ASTROGRE)/aho_corasick.c $(ASTROGRE)/node.def \
+                            $(ASTROGRE)/unicode_prop.c $(ASTROGRE)/unicode_tables.c \
+                            $(ASTROGRE)/unicode_prop.h $(ASTROGRE)/unicode_gcb.h \
+                            $(ASTROGRE)/unicode_grapheme.h
+	$(MAKE) -C $(ASTROGRE) lib
+koruby_regex.so: regex_bridge.c $(ASTROGRE)/libastrogre.so
+	cc -shared -fPIC -O2 -mavx2 -I$(ASTROGRE) -I$(RUNTIME) \
+	    regex_bridge.c \
+	    -L$(ASTROGRE) -lastrogre -Wl,-rpath,$(ASTROGRE_ABS) \
+	    -o koruby_regex.so
+
+NODE_GENFILES = node_eval.c \
+                node_dispatch.c \
+                node_dump.c \
+                node_specialize.c \
+                node_replace.c \
+                node_alloc.c \
+                node_hash.c \
+                node_hopt.c \
+                node_walk.c \
+                node_label.c \
+                node_emit_ast.c \
                 node_head.h
 
-KORUBY_SRC_DIR := $(abspath .)
-ASTRO_RUNTIME_DIR := $(abspath ../../runtime)
+RUNTIME = ../../runtime
+LIB     = ../../lib
 
 CC ?= gcc
-optflags ?= -O2
-PRISM_DIR = ./prism
-PGO_DIR = $(CURDIR)/pgo-data
+optflags = -O2
 
-# Bignum backend: by default link the system GMP (`-lgmp`); set
-# `MINI_GMP=1` to compile the in-tree mini-gmp (single .c file) instead.
-# mini-gmp is ABI-incompatible with full GMP — choose once at build
-# time.  Useful when targeting wasm / embedded / GMP-less environments.
-# Performance: mini-gmp is ~10x slower than GMP on large bignums but
-# parity-ish for the small Bignums koruby actually produces.
-MINI_GMP ?= 0
-ifeq ($(MINI_GMP),1)
-  GMP_CFLAGS = -DKORB_USE_MINI_GMP -Ivendor/mini-gmp
-  GMP_SRCS = vendor/mini-gmp/mini-gmp.c
-  GMP_LIBS =
-else
-  GMP_CFLAGS =
-  GMP_SRCS =
-  GMP_LIBS = -lgmp
+# 多倍長整数 backend (builtins/bignum_backend.h): gmp = 真の任意精度 (既定),
+# wrap = Bignum 非対応 (外部依存なし)。fixnum (±2^62) 内は CRuby と一致、超えると
+# 結果は保証されない (2**62→0 等; wasi/README.md 参照)、minigmp = 同梱の mini-gmp
+# による真の任意精度 (外部依存なし、wasm の既定。minigmp.c がそれだけ中身を持つ)
+BIGNUM ?= gmp
+# blop engine (builtins/blop_engine.h): poll | epoll | uring — what a thread parked on an fd waits in
+BLOP ?= poll
+BLOP_NUM_poll  := 0
+BLOP_NUM_epoll := 1
+BLOP_NUM_uring := 2
+BLOP_NUM := $(BLOP_NUM_$(BLOP))
+BIGNUM_NUM_gmp  := 1
+BIGNUM_NUM_wrap := 2
+BIGNUM_NUM_minigmp := 3
+BIGNUM_NUM := $(BIGNUM_NUM_$(BIGNUM))
+ifeq ($(BIGNUM_NUM),)
+  $(error unknown BIGNUM=$(BIGNUM) (gmp|wrap|minigmp))
+endif
+BIGNUM_LIBS_gmp  := -lgmp
+BIGNUM_LIBS_wrap :=
+BIGNUM_LIBS_minigmp :=
+BIGNUM_LIBS := $(BIGNUM_LIBS_$(BIGNUM))
+
+# ASTRO_DEBUG: ASTRO_ASSERT + invariant checks.  Off by default (perf-true
+# builds); enable with `make ASTRO_DEBUG=1` for bug hunts.
+ASTRO_DEBUG ?= 0
+
+# GC backend selector — default copy_gen (generational copying; copy was the default until 2026-11-04).
+GC ?= copy_gen
+# copy_gen's initial young half (it doubles when a minor keeps > 1/4, gc_copy_gen.c young_resize; 64 MB fixed was 2026-11-16)
+GC_YOUNG_MB ?= 8
+GC_NUM_none             := 1
+GC_NUM_mark             := 2
+GC_NUM_mark_gen         := 3
+GC_NUM_mark_gen_inc     := 4
+GC_NUM_copy             := 5
+GC_NUM_copy_gen         := 6
+GC_NUM_mark_compact     := 8
+GC_NUM_mark_compact_gen := 9
+GC_NUM_bump             := 10
+GC_NUM_mark_bump_gen    := 11
+GC_NUM_immix            := 12
+GC_NUM_immix_gen        := 13
+GC_NUM_mark_bitmap_gen  := 14
+GC_NUM_mark_card_gen    := 15
+GC_NUM_mark_freelist    := 16
+GC_NUM := $(GC_NUM_$(GC))
+ifeq ($(GC_NUM),)
+$(error Unknown GC backend "$(GC)")
 endif
 
-CFLAGS = -I$(PRISM_DIR)/include -I. $(optflags) -flto=auto -ggdb3 -Wall -Wno-unused-function -Wno-unused-variable -Wno-unused-parameter -Wno-unused-but-set-variable $(GMP_CFLAGS) \
-         -DKORUBY_SRC_DIR_DEFAULT='"$(KORUBY_SRC_DIR)"' \
-         -DASTRO_RUNTIME_DIR='"$(ASTRO_RUNTIME_DIR)"'
-LDFLAGS = -L $(PRISM_DIR)/build -Wl,-rpath=$(CURDIR)/$(PRISM_DIR)/build -flto=auto
-LIBS = -lprism -lgc $(GMP_LIBS) -lm
+PRECISE_GC_DIR := $(RUNTIME)/precise_gc
+GC_SRC         := $(PRECISE_GC_DIR)/gc_$(GC).c
+GC_COMMON_SRC  := $(PRECISE_GC_DIR)/gc_common.c
 
-SRCS = main.c node.c parse.c object.c builtins.c bootstrap_src.c koruby_runtime.c $(GMP_SRCS)
-# builtins/*.c are #included from builtins.c, but list them here so
-# `make` rebuilds when any of them changes.  Same for the shared
-# runtime files included from node.c.
-BUILTINS_INCLUDED = $(wildcard builtins/*.c)
-RUNTIME_INCLUDED = ../../runtime/astro_node.c ../../runtime/astro_code_store.c ../../runtime/astro_code_store.h
+# Marker file: rebuild when the GC / bignum selection (or debug level) changes.
+GC_VARIANT := $(GC)-b$(BIGNUM)-d$(ASTRO_DEBUG)-blop$(BLOP)
+GC_MARKER  := $(shell test -f .built_gc && cat .built_gc 2>/dev/null)
+ifneq ($(GC_MARKER),$(GC_VARIANT))
+$(shell echo "$(GC_VARIANT)" > .built_gc)
+endif
 
-koruby: $(SRCS) $(BUILTINS_INCLUDED) $(RUNTIME_INCLUDED) $(NODE_GENFILES) Makefile
-	$(CC) $(CFLAGS) -rdynamic -o $@ $(SRCS) $(LDFLAGS) $(LIBS) -ldl
+KORUBY_SRC_DIR     := $(abspath .)
+RUNTIME_ABSPATH    := $(abspath $(RUNTIME))
+PRISM_INC_ABSPATH  := $(abspath ./prism/include)
 
-# Profile-guided optimization build.  Two-pass:
-# 1) build with -fprofile-generate, run optcarrot to collect profile
-# 2) rebuild with -fprofile-use using the collected data
-# Result: ~15-20% faster on optcarrot than plain -O2 alone.
-PGO_BENCH = ../abruby/benchmark/optcarrot/bin/optcarrot-bench
-# Cover warmup + steady state of PPU/CPU dispatch loops.
-PGO_BENCH_ARGS = --frames 60 --headless --no-print-fps --no-print-video-checksum
+SRCS = main.c node.c korb_runtime.c parse.c minigmp.c
+# builtins/*.c are #included into korb_runtime.c's TU (not compiled separately);
+# list them + korb_runtime.h so edits trigger a rebuild.
+BUILTINS_INCLUDED = $(wildcard builtins/*.c) $(wildcard builtins/*.h)
 
-koruby-pgo: $(SRCS) $(NODE_GENFILES) Makefile
-	@echo "==> Pass 1: instrumented build for profile collection"
-	mkdir -p $(PGO_DIR)
-	$(CC) $(CFLAGS) -fprofile-generate=$(PGO_DIR) -rdynamic -o koruby $(SRCS) $(LDFLAGS) $(LIBS) -ldl -fprofile-generate=$(PGO_DIR)
-	@echo "==> Running optcarrot to collect profile data"
-	./koruby $(PGO_BENCH) $(PGO_BENCH_ARGS) >/dev/null 2>&1
-	@echo "==> Pass 2: rebuild with profile data"
-	$(CC) $(CFLAGS) -fprofile-use=$(PGO_DIR) -fprofile-correction -rdynamic -o koruby $(SRCS) $(LDFLAGS) $(LIBS) -ldl
-	@echo "==> PGO build done"
+# prism is a submodule pinned to the commit CRuby master vendors; its generated sources are not in its repo
+PRISM_LIB := ./prism/build/libprism.a
+# the submodule's commit: bumping it must regenerate (a tree kept serialize.rb of the old commit, 10/22)
+PRISM_REV_FILE := ./prism/build/.koruby_rev
+PRISM_REV := $(shell git -C prism rev-parse HEAD 2>/dev/null)
+$(shell mkdir -p prism/build; [ "$$(cat $(PRISM_REV_FILE) 2>/dev/null)" = "$(PRISM_REV)" ] || echo "$(PRISM_REV)" > $(PRISM_REV_FILE))
+$(PRISM_LIB): $(PRISM_REV_FILE)
+	cd prism && ruby templates/template.rb && $(MAKE) static
+# Ruby::Prism (CRuby's lib/ruby/prism*): prism/lib under the Ruby::Prism namespace
+ruby_prism/.done: $(PRISM_LIB) tools/gen_ruby_prism.rb lib/ruby/prism/prism.rb
+	ruby tools/gen_ruby_prism.rb . ruby_prism && touch $@
 
-# AOT (ahead-of-time specialization) build, abruby-style.
-# 1) Build koruby normally
-# 2) Run optcarrot under --aot-compile --run: runs the program once,
-#    then for every entry (toplevel + each method body) writes
-#    code_store/c/SD_<hash>.c and builds code_store/all.so.
-# 3) Subsequent runs auto-detect code_store/all.so via dlopen.
-#
-# Result: ~25% faster on optcarrot than -O2 + LTO alone (54 fps vs 43).
-AOT_BENCH = ../abruby/benchmark/optcarrot/bin/optcarrot-bench
-AOT_BENCH_ARGS = --frames 30 --headless --no-print-fps --no-print-video-checksum
+KORUBY_DEPS = $(PRISM_LIB) .built_gc Makefile $(SRCS) $(wildcard vendor/mini-gmp/*.[ch]) korb_send.c context.h node.h korb_runtime.h $(BUILTINS_INCLUDED) $(NODE_GENFILES) \
+              $(wildcard $(ASTROGRE)/unicode_*.h) \
+              $(GC_COMMON_SRC) $(GC_SRC) $(PRECISE_GC_DIR)/gc.h $(PRECISE_GC_DIR)/gc_types.h \
+              $(RUNTIME)/astro_node.c $(RUNTIME)/astro_code_store.c $(RUNTIME)/astro_code_store.h \
+              $(RUNTIME)/astro_loader.c $(RUNTIME)/astro_hole.h \
+              $(wildcard $(RUNTIME)/loader/*.h) \
+              $(RUNTIME)/astro_build.c $(RUNTIME)/astro_build.h $(RUNTIME)/astro_ref_template.h
+KORUBY_CPPFLAGS = -I. -I./prism/include -I$(RUNTIME) \
+	    -DBARUBY_GC=$(GC_NUM) \
+	    -DARO_GC_YOUNG_MB=$(GC_YOUNG_MB)u \
+	    -DASTRO_DEBUG=$(ASTRO_DEBUG) \
+	    -DKORUBY_SRC_DIR='"$(KORUBY_SRC_DIR)"' \
+	    -DASTRO_RUNTIME_DIR='"$(RUNTIME_ABSPATH)"' \
+	    -DASTRO_PRISM_INC_DIR='"$(PRISM_INC_ABSPATH)"' \
+	    -DKORB_BIGNUM=$(BIGNUM_NUM) \
+	    -DKORB_BLOP_ENGINE=$(BLOP_NUM) \
+	    -DKORUBY_GC_SRC='"$(RUNTIME_ABSPATH)/precise_gc/gc_$(GC).c"' \
+	    -DGC_THRESHOLD_MIN='(4u*1024u*1024u)' \
+	    $(CPPFLAGS_EXTRA)
+# zlib is optional: probe for the header and link it only when present, so a
+# build without it just leaves `require "zlib"` a LoadError.
+ZLIB_OK   := $(shell $(CC) -E -include zlib.h -xc /dev/null >/dev/null 2>&1 && echo yes)
+ZLIB_FLAGS := $(if $(ZLIB_OK),-DKORB_HAVE_ZLIB -lz,)
+# libyaml is optional in the same way: without it `require "yaml"` is a LoadError.
+YAML_OK   := $(shell $(CC) -E -include yaml.h -xc /dev/null >/dev/null 2>&1 && echo yes)
+YAML_FLAGS := $(if $(YAML_OK),-DKORB_HAVE_YAML -lyaml,)
 
-koruby-aot: koruby
-	rm -rf code_store
-	@echo "==> Running optcarrot under --aot-compile"
-	./koruby --aot-compile $(AOT_BENCH) $(AOT_BENCH_ARGS) 2>&1 | tail -3
-	@echo "==> AOT build done.  code_store/all.so:"
-	@ls -la code_store/all.so
+# $@ = output binary; $(1) = extra flags/sources
+define KORUBY_LINK
+	$(CC) $(KORUBY_CPPFLAGS) $(optflags) -flto=auto -ggdb3 -Wall -Wextra \
+	    -Wno-unused-parameter -rdynamic -fno-plt \
+	    -o $@ $(SRCS) $(1) $(GC_COMMON_SRC) $(GC_SRC) $(PRISM_LIB) -ldl -lm $(BIGNUM_LIBS) -lcrypt $(ZLIB_FLAGS) $(YAML_FLAGS)
+endef
 
-# PGO + AOT: both layers profile-driven.  Rebuilds koruby via koruby-pgo
-# (instrument → run → re-link with profile data), then generates the AOT
-# code_store/ on top of the PGO'd koruby.  Optcarrot: ~80 fps median vs
-# ~71 fps for AOT alone.
-koruby-pgo-aot: koruby-pgo
-	rm -rf code_store
-	@echo "==> Running optcarrot under --aot-compile (on PGO'd koruby)"
-	./koruby --aot-compile $(AOT_BENCH) $(AOT_BENCH_ARGS) 2>&1 | tail -3
-	@echo "==> PGO+AOT build done.  code_store/all.so:"
-	@ls -la code_store/all.so
+koruby: $(KORUBY_DEPS)
+	$(call KORUBY_LINK)
 
-# AOT-level PGO: profile-guide all.so itself.  This is the bigger win
-# (~+6 fps optcarrot, 105→112).  Three passes on the AOT layer:
-#   1. Build all.so with -fprofile-generate (instrumented .o + linked .so)
-#   2. Run optcarrot once to write .gcda files into AOT_PGO_DIR
-#   3. Rebuild all.so with -fprofile-use using the collected profile
-# koruby itself is built normally.  Project rule (-fno-lto on all.so) is
-# preserved by passing LDFLAGS=-fno-lto to both compile-link steps.
-AOT_PGO_DIR = $(CURDIR)/aot-pgo-data
-AOT_PGO_FRAMES = 120
-koruby-aot-pgo: koruby
-	@echo "==> AOT-PGO pass 1: instrumented all.so build"
-	rm -rf code_store $(AOT_PGO_DIR)
-	mkdir -p $(AOT_PGO_DIR)
-	CC="$(CC)" \
-	CFLAGS="-O3 -march=native -fPIC -fno-plt -fno-semantic-interposition -fprofile-generate=$(AOT_PGO_DIR)" \
-	LDFLAGS="-fno-lto -fprofile-generate=$(AOT_PGO_DIR)" \
-	./koruby --aot-compile $(AOT_BENCH) $(AOT_BENCH_ARGS)
-	@echo "==> AOT-PGO pass 2: collect profile (optcarrot $(AOT_PGO_FRAMES) frames)"
-	./koruby $(AOT_BENCH) --frames $(AOT_PGO_FRAMES) --headless \
-	    --no-print-fps --no-print-video-checksum >/dev/null
-	@n=$$(find $(AOT_PGO_DIR) -name '*.gcda' | wc -l); \
-	  echo "==> .gcda files written: $$n"; \
-	  test "$$n" -gt 0
-	@echo "==> AOT-PGO pass 3: rebuild all.so with -fprofile-use"
-	rm -f code_store/o/*.o code_store/all.so
-	CC="$(CC)" \
-	CFLAGS="-O3 -march=native -fPIC -fno-plt -fno-semantic-interposition -fprofile-use=$(AOT_PGO_DIR) -fprofile-correction" \
-	LDFLAGS="-fno-lto" \
-	$(MAKE) -C code_store -s all.so
-	@echo "==> AOT-PGO build done.  code_store/all.so:"
-	@ls -la code_store/all.so
+# The prelude's parse, prebuilt (main.c koruby_pa_load): used only while it matches the prelude text and this binary.
+prelude_ast.so: koruby $(wildcard prelude/*.rb)
+	./koruby --emit-prelude-ast=prelude_ast.c -e 0 < /dev/null
+	$(CC) $(KORUBY_CPPFLAGS) -O0 -w -fPIC -shared -o $@ prelude_ast.c
 
-# generated files come from node.def via koruby_gen.rb
-$(NODE_GENFILES): node.def koruby_gen.rb ../../lib/astrogen.rb
-	ruby -I ../../lib -r ./koruby_gen -e 'ASTroGen.start([], node_def_class: KoRubyNodeDef)'
-
-# bootstrap_src.c — embedded Ruby source loaded at startup (Enumerable,
-# Comparable wiring, Rational/Complex, helper methods).
-bootstrap_src.c: bootstrap.rb
-	ruby -e 'src = File.binread("bootstrap.rb"); File.open("bootstrap_src.c","w") { |f| \
-	  f.puts "/* Auto-generated from bootstrap.rb \xe2\x80\x94 do not edit. */"; \
-	  f.puts "#include <stddef.h>"; f.puts "const char koruby_bootstrap_src[] = {"; \
-	  src.each_byte.each_slice(20) { |s| f.puts s.map { |b| "0x%02x" % b }.join(",") + "," }; \
-	  f.puts "0x00};"; \
-	  f.puts "const size_t koruby_bootstrap_len = #{src.bytesize};" }'
-
-clean:
-	rm -fv $(NODE_GENFILES) koruby
-	rm -rf pgo-data code_store
-
-# regenerate (force rebuild)
-regen:
-	rm -fv $(NODE_GENFILES)
-	$(MAKE)
+# Generated files: grouped target (single generator invocation).
+$(NODE_GENFILES) &: node.def koruby_gen.rb $(LIB)/astrogen.rb
+	ruby -I $(LIB) -r ./koruby_gen -e 'ASTroGen.start([], node_def_class: KorubyNodeDef)'
 
 run: koruby
-	./koruby test.ko.rb
+	./koruby -e 'def fib(n) = n < 2 ? n : fib(n-1) + fib(n-2); puts fib(25)'
 
-bench-fib: koruby
-	@echo "=== koruby (interp) ==="
-	@time -p ./koruby fib.ko.rb
-	@echo
-	@echo "=== ruby --yjit ==="
-	@time -p ruby --yjit fib.ko.rb || true
+# Native-memory leak regression check (mpz limbs, class method tables, ...).
+# Churns leak-prone objects under GC stress in valgrind; asserts the
+# definitely-lost block count stays small.  Skips cleanly without valgrind.
+leak-check: koruby
+	tools/leak_check.sh ./koruby
+.PHONY: leak-check
 
-test: koruby
-	@for f in test/test_*.rb; do \
-	    ./koruby "$$f" 2>&1 | tail -1; \
-	done
+# The other blop engines (builtins/blop_engine.h) as binaries of their own, and the blop tests under all three
+# (tools/test_blop.sh: t/hand/blop_*.rb, plain and STRESS, against the reference ruby).  ./koruby is left as built.
+koruby_epoll: BLOP_NUM = 1
+koruby_uring: BLOP_NUM = 2
+koruby_epoll koruby_uring: $(KORUBY_DEPS)
+	$(call KORUBY_LINK)
+test-blop: koruby koruby_epoll koruby_uring
+	RUBY=$(CEXT_RUBY) bash tools/test_blop.sh
+.PHONY: test-blop
 
-bench-optcarrot: koruby
-	@bash tools/bench-optcarrot.sh
+clean:
+	rm -f koruby koruby_epoll koruby_uring $(NODE_GENFILES) .built_gc prelude_ast.c prelude_ast.so
+	rm -rf code_store
 
-.PHONY: all clean regen run bench-fib bench-optcarrot test koruby-pgo koruby-aot koruby-pgo-aot koruby-aot-pgo
+# CodeQL GC-borrow gate (docs/c_ext_api_design.md §4.1).  Run after changes:
+# builds a DB from the koruby build trace and fails if any String/Array byte-
+# buffer pointer is held in a local across a may-GC call.  Also self-tests the
+# query against codeql/test/borrow_cases.c (must find its 2 injected bugs).
+# Needs the CodeQL CLI: gh extension install github/gh-codeql.
+codeql-check:
+	sh codeql/run.sh
+.PHONY: codeql-check
+
+# Lean proofs of the GC rules (lean/README.md): one file per concern, checked by lake (elan's Lean 4.36.0).
+LAKE ?= $(HOME)/.elan/bin/lake
+lean-check:
+	cd lean && $(LAKE) build
+.PHONY: lean-check
+
+# CRuby C-extension layer (builtins/cext.c, docs/c_ext_api_design.md §9):
+# cext/test/run.sh builds one C-API test extension for CRuby and for koruby and
+# diffs the outputs (then again under STRESS+PURGE); cext/test/digest.sh builds
+# CRuby's ext/digest for koruby and runs CRuby's test/digest with it.
+CEXT_RUBY ?= $(HOME)/ruby/install/master/bin/ruby   # the reference CRuby (master, not PATH's)
+cext-test: koruby
+	bash cext/test/run.sh $(CEXT_RUBY)
+	bash cext/test/digest.sh
+.PHONY: cext-test
+
+# rubyharness (shared differential tests + bench): its own repo, ~/ruby/rubyharness
+RUBYHARNESS ?= $(HOME)/ruby/rubyharness
+INTERP ?= ./koruby
+# koruby reads BARUBY_GC_* (not the harness default ASTRO_GC_*), so override the
+# stress env BEFORE the include (harness uses ?=) — otherwise `make test STRESS=1`
+# would set the wrong vars and silently NOT stress (green but no GC audit).
+GC_STRESS_ENV := BARUBY_GC_STRESS=1 BARUBY_GC_PURGE=1 KORUBY_HW_CHECK=4096
+include $(RUBYHARNESS)/harness.mk
+# The stress banner (stderr) lands in the output of every test that runs a child koruby (248 false FAILs in 26
+# files): show it once (proof that the env took effect), then run the corpus with it silenced.
+GCWRAP = $(if $(STRESS),env $(GC_STRESS_ENV) ARO_GC_QUIET=1 ,)
+stress-banner: koruby
+	@$(if $(STRESS),env $(GC_STRESS_ENV) ./koruby --plain -e 0,true)
+.PHONY: stress-banner
+test: stress-banner
+# GC gate: the corpus under STRESS+PURGE at each interval (minors), then with every GC a major (a minor never
+# traces the old generation or the AST node units).  Stops at the first run that fails.  Majors at 17 or below
+# need TIMEOUT well over 300 (a failing file's output and reference are kept in tmp/test-gc-fail/): sstack_rescue_mro takes 706 s alone at 17, io_universal_newline_read 263 s.
+STRESS_INTERVALS ?= 64 17
+STRESS_MAJOR_INTERVALS ?= 64
+test-gc: koruby root
+	@set -e; export RUN_SPECS_KEEP_FAIL=$(CURDIR)/tmp/test-gc-fail; for iv in $(STRESS_INTERVALS); do echo "== STRESS=$$iv"; \
+	  $(MAKE) --no-print-directory test STRESS=1 TIMEOUT=300 GC_STRESS_ENV="BARUBY_GC_STRESS=$$iv BARUBY_GC_PURGE=1 KORUBY_HW_CHECK=4096"; done; \
+	for iv in $(STRESS_MAJOR_INTERVALS); do echo "== STRESS=$$iv, every GC a major"; \
+	  $(MAKE) --no-print-directory test STRESS=1 TIMEOUT=300 GC_STRESS_ENV="BARUBY_GC_STRESS=$$iv BARUBY_GC_PURGE=1 KORUBY_HW_CHECK=4096 ARO_GC_MAJOR_EVERY=1"; done
+.PHONY: test-gc
+test bench: koruby root prelude_ast.so ruby_prism/.done   # Ruby::Prism: error_highlight, #syntax_tree
+
+# rubyspec gate: core / language / library through the real mspec (tools/spec_sweep/sweep.rb, about a minute),
+# compared file by file with tools/spec_sweep/baseline.tsv; any file whose failures + errors rise fails it.
+# `make rubyspec-update` re-records the baseline (refused while there is a regression).
+.PHONY: rubyspec rubyspec-update
+rubyspec: koruby root ruby_prism/.done
+	@$(RUBY) tools/spec_sweep/gate.rb
+rubyspec-update: koruby root ruby_prism/.done
+	@$(RUBY) tools/spec_sweep/gate.rb --update
+
+# Persist a full benchmark sweep to bench-report/<timestamp>-<commit>.txt.
+# (The shared `bench` target only prints to stdout.)  Knobs: BENCHRUNS=, BENCHMODES=.
+BENCHREPORT_MODES ?= $(if $(BENCHMODES),$(BENCHMODES),cruby,cruby+yjit,interp,aot+compile,aot+cached)
+bench-report: koruby
+	@mkdir -p bench-report
+	@f="bench-report/$$(date +%Y%m%d-%H%M%S)-$$(git rev-parse --short HEAD 2>/dev/null || echo nogit).txt"; \
+	{ printf '# koruby bench  %s  %s\n# modes: %s   runs: %s   host: %s\n\n' \
+	    "$$(date '+%Y-%m-%d %H:%M:%S')" "$$(git rev-parse --short HEAD 2>/dev/null || echo nogit)" \
+	    "$(BENCHREPORT_MODES)" "$(BENCHRUNS)" "$$(uname -sr)"; \
+	  $(RUBY) $(H)tools/run_bench.rb --interp "$(GCWRAP)$(INTERP)" --ref "$(RUBY)" \
+	    --dir $(H)bench --runs $(BENCHRUNS) --timeout 180 --modes $(BENCHREPORT_MODES) \
+	    --aot-flags --compiled-only; \
+	} | tee "$$f"; \
+	echo "saved: $$f"
+.PHONY: bench-report
+
+# optcarrot (NES emulator) — the real-workload benchmark.  FRAMES= adjusts the
+# frame count (default 180 ≈ a ~1s+ sustained run).  `optcarrot` = pure
+# tree-walker (--plain); `optcarrot-aot` = bake + --compiled-only (AOT FPS).
+FRAMES ?= 180
+GCROUNDS ?= 7
+optcarrot: koruby
+	tools/optcarrot.sh $(FRAMES)
+optcarrot-aot: koruby
+	OPTC_MODE=aot tools/optcarrot.sh $(FRAMES)
+# Same modes as bench-report (cruby/cruby+yjit/interp/aot+cached) but for the
+# optcarrot workload, reporting BOTH wall time and the emulator fps.  Saved to
+# bench-report/.  Knobs: FRAMES=, BENCHRUNS=.
+optcarrot-report: koruby
+	@mkdir -p bench-report
+	@f="bench-report/$$(date +%Y%m%d-%H%M%S)-$$(git rev-parse --short HEAD 2>/dev/null || echo nogit)-optcarrot.txt"; \
+	{ printf '# koruby optcarrot  %s  %s\n# frames: %s   runs: %s   host: %s\n\n' \
+	    "$$(date '+%Y-%m-%d %H:%M:%S')" "$$(git rev-parse --short HEAD 2>/dev/null || echo nogit)" \
+	    "$(FRAMES)" "$(BENCHRUNS)" "$$(uname -sr)"; \
+	  tools/optcarrot_bench.sh $(FRAMES) $(BENCHRUNS); \
+	} | tee "$$f"; \
+	echo "saved: $$f"
+# GC backend comparison for optcarrot.  gc-compare = rigorous alternating
+# round-robin A/B (robust to fluctuating machine load), reports best+median fps
+# per backend.  But the load-independent answer is gc-stats: run optcarrot AOT
+# per backend with KORUBY_GC_STATS=1 — for optcarrot GC is only 1-4% of runtime
+# (3-17 collections / ~1MB per frame), so the collector algorithm barely matters
+# and generational backends are slightly worse (smaller nursery -> more minors).
+GC_BACKENDS ?= copy copy_gen immix immix_gen mark_gen
+gc-compare:
+	tools/gc_ab.sh $(FRAMES) $(GCROUNDS) $(GC_BACKENDS)
+.PHONY: optcarrot optcarrot-aot optcarrot-report gc-compare
+
+# prelude/cfunc_sigs.rb: the prelude methods that are C in CRuby (reflection shows them as C methods).
+# Rerun after adding prelude methods; commit the result.
+cfunc-sigs: koruby
+	$(CRUBY) tools/gen_cfunc_sigs.rb $(CRUBY) ./koruby > prelude/cfunc_sigs.rb.new && mv prelude/cfunc_sigs.rb.new prelude/cfunc_sigs.rb
+.PHONY: cfunc-sigs

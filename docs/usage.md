@@ -473,7 +473,7 @@ NODE * / const char * cases.  Languages with custom operand types
 (struct pointers, opaque handles, function pointers) override in
 their `node_def_class` subclass — see `sample/naruby/naruby_gen.rb`
 for `struct builtin_func *` and `builtin_func_ptr` examples, and
-`sample/koruby/koruby_gen.rb` for `ID` re-intern + `struct method_cache *`
+`sample/coruby/backup/koruby/koruby_gen.rb（旧 koruby）` for `ID` re-intern + `struct method_cache *`
 re-allocation.
 
 The emitted C is expected to reference functions and tables that

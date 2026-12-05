@@ -9,7 +9,7 @@ AOT / PG / JIT ([idea_jit.md](./idea_jit.md)) はすべてこの上に乗る。
 - **第 2 章 実装** — code store の中身。SD の種類 (plain / pool / patch)、ストアの形、名前の引き方、
   ロード時ノード束縛、ローダ、費用と設計判断。
 
-経緯・過去の計測は `sample/koruby_precise/docs/copy_and_patch.md` と各 trials にある。
+経緯・過去の計測は `sample/koruby/docs/copy_and_patch.md` と各 trials にある。
 dlopen / リンクまわりの罠は [`code_store_quirks.md`](./code_store_quirks.md)。
 
 ---
@@ -85,7 +85,7 @@ extern bool astro_cs_log_compiles;           // compile した SD を記録 (--g
 
 ## 1.4 言語側の約束
 
-今は koruby_precise だけが使っている部分で、他の言語も同じことを守る。こなれてきたら改める。
+今は koruby だけが使っている部分で、他の言語も同じことを守る。こなれてきたら改める。
 
 - **ノード値の束縛を使うなら opt-in する**: NodeHead に `pool` / `nholes` を持ち `ASTRO_NODEHEAD_POOL` を定義する。
   どのオペランドをノードごとの値にするかを `Operand#hole?` で宣言する (§2.4.3)。opt-in しない言語は何も変わらない。
@@ -125,7 +125,7 @@ SD は、ノードごとの値をどう得るかで 3 種類に焼き分ける�
 
 | SD | ノードの値の得方 (コンパイル) | ロード | 使う所 |
 |---|---|---|---|
-| **plain** | 実行のたびにノードを辿って読む (`n->u.X.f`) | **dlopen** (`all.so` の関数を同じ形の全ノードで共有) | 束縛に opt-in しない言語 (koruby_precise 以外の全部) |
+| **plain** | 実行のたびにノードを辿って読む (`n->u.X.f`) | **dlopen** (`all.so` の関数を同じ形の全ノードで共有) | 束縛に opt-in しない言語 (koruby 以外の全部) |
 | **pool** | 先頭で `P = n->head.pool` を 1 回読み、`P[k]` で表から引く (`ASTRO_SD_POOL`) | **dlopen** + ノードごとに表を作る | opt-in した言語で、ローダの無い環境 (x86-64 以外・wasm) |
 | **patch** | 値を即値の再配置として残す (`ASTRO_SD_PATCH`) | **コピー** (`op/SD_<h>.o` をノードごとに写して再配置) | opt-in した言語で、ローダのある環境 (x86-64 Linux) の既定 |
 
@@ -499,11 +499,11 @@ koruby では `KORUBY_INSTANTIATE` で `first` (既定) / `all` / `second` / `ho
 
 pool が即値の実験 (+10.6%) を超えたのは、ic や子 NODE* まで密な表に載り、SD の複製が無いため。
 patch は残りの依存ロードも即値に変える。ベンチ毎の数字・microbench・経緯は
-`sample/koruby_precise/docs/copy_and_patch.md` と `~/ruby/src/trials/2026-09-06-koruby-precise-perf/`。
+`sample/koruby/docs/copy_and_patch.md` と `~/ruby/src/trials/2026-09-06-koruby-precise-perf/`。
 
 ## 2.10 残っていること
 
 - 記述子を `.o` へ移し `all.so` を名前だけにしたことで `p 1` の命令数が 191.18M → 189.04M に減った内訳は見ていない。
 - 起動 1 回で「焼いてあるか」を何回引き、何回「無い」かは数えていない。
 - 大きなストア (railsbench) で直接引きの時間の効果 (見積もり約 3 ms) は測っていない。
-- 第 1 章 §1.4 の約束は koruby_precise でしか使われていない。2 つ目の言語が opt-in したら見直す。
+- 第 1 章 §1.4 の約束は koruby でしか使われていない。2 つ目の言語が opt-in したら見直す。

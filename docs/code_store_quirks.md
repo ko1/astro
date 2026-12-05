@@ -64,7 +64,7 @@ EOF
 
 プログラム間で**不変な AST** (言語の prelude / 標準ライブラリを言語自身で書いた
 もの) は、毎回プログラムの `code_store` に焼くと cold-bake が無駄に膨らむ。実例:
-koruby_precise は Enumerable prelude を Ruby で持ち、`p 1+2` の cold `--aot-compile`
+koruby は Enumerable prelude を Ruby で持ち、`p 1+2` の cold `--aot-compile`
 でも prelude の **SD 73個** + 自分の 1個を焼いていた (時間のほぼ全部が prelude)。
 
 `astro_cs_set_preload(path)` は **2 つ目の .so を fallback handle として dlopen** する
@@ -87,8 +87,8 @@ opt-in API。`astro_cs_load` の dlsym は `all.so` (= プログラムの code s
   `preload_handle == NULL` で完全に従来挙動 (additive な変更)。
 - handle は dlclose しない (罠 3 と同じ。specialize 済みノードが指す)。
 
-koruby_precise の実装は `main.c` の `ensure_preload` / `bake_code_store`、
-仕様は `sample/koruby_precise/docs/v2_spec.md §3.4`。
+koruby の実装は `main.c` の `ensure_preload` / `bake_code_store`、
+仕様は `sample/koruby/docs/v2_spec.md §3.4`。
 
 ## なぜ "自前ローダー" で解消するのか
 
@@ -125,7 +125,7 @@ B が使う prelude のボディがまだ preload に無く、
 正しい手順は、対象プログラムごとに **両方のストアを消してから対象を焼く**:
 
 ```sh
-rm -rf <tree>/sample/koruby_precise/preload_store   # prelude 側
+rm -rf <tree>/sample/koruby/preload_store   # prelude 側
 rm -rf code_store                                   # 実行する cwd 側
 <binary> --aot-compile target.rb
 <binary> --compiled-only target.rb
