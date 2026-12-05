@@ -8,7 +8,7 @@ require "stringio"   # Zlib.gzip / gunzip use it
 module Zlib
   __korb_mark_native(self)   # stands in for CRuby's C extension (Refinement#import_methods refuses it)
   ZLIB_VERSION = __zlib_version.b
-  VERSION      = "3.2.4"
+  VERSION      = "3.3.0"
 
   NO_COMPRESSION      = 0
   BEST_SPEED          = 1
@@ -89,7 +89,13 @@ module Zlib
   end
   def crc_table = __zlib_crc_table
 
-  def crc32_combine(crc1, crc2, len2) = __zlib_combine(false, crc1.to_int, crc2.to_int, len2.to_int)
+  # zlib 1.3.1 loops forever on a negative length (CRuby cda37f537d); NUM2ULEN already rejects below -2**63
+  def crc32_combine(crc1, crc2, len2)
+    len = len2.to_int
+    raise RangeError, "bignum too big to convert into 'unsigned long'" if len < -(1 << 63)
+    raise ArgumentError, "negative length" if len < 0
+    __zlib_combine(false, crc1.to_int, crc2.to_int, len)
+  end
   def adler32_combine(a1, a2, len2) = __zlib_combine(true, a1.to_int, a2.to_int, len2.to_int)
 
   def deflate(str, level = DEFAULT_COMPRESSION, &blk) = Deflate.deflate(str, level, &blk)
@@ -151,7 +157,6 @@ module Zlib
     alias end close
 
     def flush_next_out
-      @__detached = true
       s = @out
       @out = +"".b
       s
@@ -224,7 +229,6 @@ module Zlib
 
     def <<(str)
       __check_open
-      @__detached = false
       @out << __run(str.nil? ? nil : str.to_s.b, NO_FLUSH)
       self
     end
@@ -241,7 +245,7 @@ module Zlib
       @level = level == DEFAULT_COMPRESSION ? 6 : level
       @strategy = strategy
       o = begin
-            __zstream_params(@h, @level, strategy, @__detached)
+            __zstream_params(@h, @level, strategy)
           rescue RuntimeError
             raise Zlib::StreamError, "stream error"
           end
@@ -717,11 +721,11 @@ module Zlib
       @pos += 1 while para && @pos < @data.bytesize && @data.getbyte(@pos) == 10   # the run of newlines after the paragraph
       __newstr(b)
     end
-    private def __newstr(b) = @int_enc ? b.dup.force_encoding(@ext_enc || Encoding.default_external).encode(@int_enc) : b.dup.force_encoding(__enc)
+    private def __newstr(b) = @int_enc ? b.dup.force_encoding(__enc).encode(@int_enc) : b.dup.force_encoding(__enc)
 
     def readline(*args) = (gets(*args) or raise EOFError, "end of file reached")
     def each(*args, &blk)
-      return to_enum(:each) unless blk                 # RETURN_ENUMERATOR(obj, 0, 0): the arguments are dropped (CRuby)
+      return to_enum(__callee__, *args) unless blk     # CRuby 81aba56dea keeps the arguments
       __check_limit(args, "each_line")
       while (l = __gets(args)); blk.call(l); end
       self
@@ -741,7 +745,7 @@ module Zlib
       (__at_end; return nil) if @pos >= @data.bytesize
       c = @data.byteslice(@pos, 4).to_s.force_encoding(__enc)[0]
       @pos += c.bytesize
-      c
+      __newstr(c)
     end
     def readchar = (getc or raise EOFError, "end of file reached")
     def getbyte
@@ -787,7 +791,7 @@ module Zlib
       0
     end
     def unused = (@z_end && @pos >= @data.bytesize ? (__at_end; @unused) : nil)   # what follows this member, once it is read through
-    def external_encoding = @int_enc || @ext_enc || Encoding.default_external   # CRuby's gz->enc is the final one
+    def external_encoding = __enc                      # with a conversion, the encoding before it (CRuby 93850485b2)
 
     def close
       return nil if @closed
@@ -804,7 +808,7 @@ module Zlib
       @io
     end
 
-    private def __enc = @int_enc || @ext_enc || Encoding.default_external
+    private def __enc = @ext_enc || Encoding.default_external   # raw (pre-conversion) encoding: char boundaries use it (CRuby b367b54a09)
     private def __check
       raise Zlib::GzipFile::Error, "closed gzip stream" if @closed
     end
