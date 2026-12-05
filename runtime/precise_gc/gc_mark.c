@@ -122,11 +122,19 @@ large_payload(LargeObj *lo)
 // ASTroGC: process-scope GC instance.  Heap-allocated in aro_gc_init.
 // `common` MUST be first field — contract for ARO_GC_COMMON(c) cast.
 // ----------------------------------------------------------------------------
+/* Page base → its Page, or LargeObj | 1 for each page a large object spans (aro_gc_object_containing).
+ * Open addressing; key 0 = empty, 1 = deleted (bases are PAGE_SIZE-aligned). */
+typedef struct PageEnt { uintptr_t key, owner; } PageEnt;
+#define PTAB_EMPTY 0u
+#define PTAB_DEL   1u
+
 typedef struct ASTroGC {
     AroGcCommonState common;
     Page     *page_head[NUM_SIZE_CLASSES];   // pages of each class chain
     FreeSlot *freelist[NUM_SIZE_CLASSES];    // free slots, head per class
     LargeObj *large_head;
+    PageEnt  *ptab;
+    size_t    ptab_cap, ptab_used;           // used counts deleted entries too
     size_t bytes_since_gc;
     size_t gc_threshold;
     CTX   *ctx;
@@ -170,15 +178,86 @@ size_class_for(size_t slot_total)
     return c;
 }
 
+static inline size_t
+ptab_hash(const uintptr_t key, const size_t cap)
+{
+    return (size_t)(((uint64_t)(key / PAGE_SIZE) * 0x9E3779B97F4A7C15ull) >> 32) & (cap - 1);
+}
+
+static uintptr_t
+ptab_get(const ASTroGC *const gc, const uintptr_t key)
+{
+    if (gc->ptab_cap == 0) return 0;
+    for (size_t i = ptab_hash(key, gc->ptab_cap);; i = (i + 1) & (gc->ptab_cap - 1)) {
+        const PageEnt *const e = &gc->ptab[i];
+        if (e->key == key) return e->owner;
+        if (e->key == PTAB_EMPTY) return 0;
+    }
+}
+
+static void ptab_put(ASTroGC *gc, uintptr_t key, uintptr_t owner);
+
+static void
+ptab_grow(ASTroGC *const gc)
+{
+    PageEnt *const old = gc->ptab;
+    const size_t old_cap = gc->ptab_cap;
+    size_t live = 0;
+    for (size_t i = 0; i < old_cap; i++) live += old[i].key > PTAB_DEL;
+    size_t cap = 1024;
+    while (cap < live * 4) cap *= 2;   /* sized by live entries: large-object churn leaves only deleted ones */
+    gc->ptab_cap = cap;
+    gc->ptab = (PageEnt *)calloc(gc->ptab_cap, sizeof(PageEnt));
+    if (!gc->ptab) { perror("calloc ptab"); abort(); }
+    gc->ptab_used = 0;
+    for (size_t i = 0; i < old_cap; i++)
+        if (old[i].key > PTAB_DEL) ptab_put(gc, old[i].key, old[i].owner);
+    free(old);
+}
+
+static void
+ptab_put(ASTroGC *const gc, const uintptr_t key, const uintptr_t owner)
+{
+    if ((gc->ptab_used + 1) * 2 > gc->ptab_cap) ptab_grow(gc);
+    size_t i = ptab_hash(key, gc->ptab_cap);
+    while (gc->ptab[i].key > PTAB_DEL) i = (i + 1) & (gc->ptab_cap - 1);
+    if (gc->ptab[i].key == PTAB_EMPTY) gc->ptab_used++;
+    gc->ptab[i].key = key;
+    gc->ptab[i].owner = owner;
+}
+
+static void
+ptab_del(ASTroGC *const gc, const uintptr_t key)
+{
+    for (size_t i = ptab_hash(key, gc->ptab_cap);; i = (i + 1) & (gc->ptab_cap - 1)) {
+        PageEnt *const e = &gc->ptab[i];
+        if (e->key == key) { e->key = PTAB_DEL; e->owner = 0; return; }
+        if (e->key == PTAB_EMPTY) return;
+    }
+}
+
+/* PAGE_SIZE-aligned, so an address finds its page by masking. */
+static void *
+mmap_page_aligned(const size_t bytes)
+{
+    char *const raw = mmap(NULL, bytes + PAGE_SIZE, PROT_READ|PROT_WRITE,
+                           MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+    if (raw == MAP_FAILED) { perror("mmap"); abort(); }
+    char *const p = (char *)(((uintptr_t)raw + PAGE_SIZE - 1) & ~(uintptr_t)(PAGE_SIZE - 1));
+    if (p > raw) munmap(raw, (size_t)(p - raw));
+    const size_t tail = (size_t)(raw + bytes + PAGE_SIZE - (p + bytes));
+    if (tail) munmap(p + bytes, tail);
+    return p;
+}
+
 // Allocate a fresh page (mmap), divide into slots, push them to the
 // class's freelist.  Each slot is sb bytes total = payload area.  Head
 // at offset 0 carries the FREE bit; FreeSlot link is at payload+8.
 static void
 new_page(ASTroGC *gc, int class_idx)
 {
-    void *raw = mmap(NULL, PAGE_SIZE, PROT_READ|PROT_WRITE,
-                     MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
-    if (raw == MAP_FAILED) { perror("mmap"); abort(); }
+    void *raw = mmap_page_aligned(PAGE_SIZE);
+    ptab_put(gc, (uintptr_t)raw, (uintptr_t)raw);
     Page *p = (Page *)raw;
     p->class_idx = (uint16_t)class_idx;
     p->next = gc->page_head[class_idx];
@@ -216,9 +295,9 @@ large_alloc(ASTroGC *gc, size_t payload_size)
 {
     size_t need = sizeof(LargeObj) + ALIGN8(payload_size);
     size_t map_bytes = (need + PAGE_SIZE - 1) & ~(size_t)(PAGE_SIZE - 1);
-    void *raw = mmap(NULL, map_bytes, PROT_READ|PROT_WRITE,
-                     MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
-    if (raw == MAP_FAILED) { perror("mmap"); abort(); }
+    void *raw = mmap_page_aligned(map_bytes);
+    for (size_t off = 0; off < map_bytes; off += PAGE_SIZE)
+        ptab_put(gc, (uintptr_t)raw + off, (uintptr_t)raw | 1u);
     LargeObj *lo = (LargeObj *)raw;
     lo->next = gc->large_head;
     lo->map_bytes = map_bytes;
@@ -371,6 +450,7 @@ sweep(ASTroGC *gc)
         } else {
             *link = lo->next;
             gc->common.stats.heap_bytes -= h->gc_size;
+            for (size_t off = 0; off < lo->map_bytes; off += PAGE_SIZE) ptab_del(gc, (uintptr_t)lo + off);
             munmap(lo, lo->map_bytes);
         }
     }
@@ -435,6 +515,7 @@ aro_gc_fini(CTX *c)
         }
     }
     aro_gc_free_large_chain_mmap(gc->large_head);
+    free(gc->ptab);
     free(gc->gray_buf);
     free(gc);
     c->astro_gc = NULL;
@@ -445,6 +526,26 @@ size_t
 aro_gc_size_of(void *p)
 {
     return ((AroObjectHeader *)p)->gc_size;
+}
+
+void *
+aro_gc_object_containing(CTX *c, const void *addr)
+{
+    const ASTroGC *const gc = ARO_GC_INSTANCE(c);
+    const uintptr_t a = (uintptr_t)addr, base = a & ~(uintptr_t)(PAGE_SIZE - 1);
+    const uintptr_t owner = ptab_get(gc, base);
+    if (owner == 0) return NULL;
+    if (owner & 1u) {
+        const LargeObj *const lo = (const LargeObj *)(owner & ~(uintptr_t)1u);
+        void *const payload = large_payload((LargeObj *)lo);
+        return a >= (uintptr_t)payload && a < (uintptr_t)lo + lo->map_bytes ? payload : NULL;
+    }
+    if (a < base + PAGE_HDR_BYTES) return NULL;
+    const size_t sb = size_class_bytes[((const Page *)owner)->class_idx];
+    const size_t i = (a - base - PAGE_HDR_BYTES) / sb;
+    if (i >= (PAGE_SIZE - PAGE_HDR_BYTES) / sb) return NULL;   /* the page's unused tail */
+    AroObjectHeader *const h = (AroObjectHeader *)(base + PAGE_HDR_BYTES + i * sb);
+    return HDR_IS_FREE(h) ? NULL : h;
 }
 
 /* Nothing moves here: an ordinary byte payload is already pinned. */

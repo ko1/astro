@@ -419,6 +419,11 @@ ARO_VALUE aro_gc_alloc_byte(CTX *c, size_t payload_size);
 void *aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size);
 bool  aro_gc_pinned_p(const void *payload);
 
+/* The allocated object whose slot holds `addr` (its payload), or NULL.  For a language that finds roots
+ * conservatively (C stack words): only the backend knows its heap's shape.  Which words to ask about, and whether an
+ * interior address counts, is the language's call.  The weak default aborts (a silent NULL would drop roots). */
+void *aro_gc_object_containing(CTX *c, const void *addr);
+
 /* Scanned payload that never moves, so a cache may key on its address.  Once dead it is finalized but its memory is
  * held back (quarantined) until aro_gc_quarantine_release: no new object reuses an address a cache may still hold.
  * The weak default answers NULL (no such space); aro_gc_quarantine_n counts the held-back payloads. */
