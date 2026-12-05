@@ -179,12 +179,6 @@
 ## 組み込みクラス・標準ライブラリ（String / Encoding / Regexp / Hash / Array / Enumerator / Time / IO の変換ほか）
 
 - [P3][S] **`Math.log(2**2000, 2**1500)` が koruby 10.615384615384615、CRuby 1.3333333333333333**（range_duck_compat_1018.rb の log 行）: 手元・sp3 の両方で同じ。gate は NEW にしていないので、gate が使い回す CRuby 出力も古いか既知扱いの可能性（未確認、2026-12-04）。底が大きな Bignum のときの換算の誤り。
-- [P1][S] **`Struct#values_at` に終端の巨大な Range を渡すとメモリを食い尽くす**: `Struct.new(:a, :b).new(1, 2).values_at(0..2**63-1)` が
-  CRuby は IndexError「index 9223372036854775806 too big」、koruby は korb_m_struct_values_at（korb_runtime.c）の `for (i = b; i <= last; i++)` が
-  範囲の要素を 1 つずつ push し続け、4G の上限で殺される（gdb: korb_ary_push_val → korb_ary_ensure → korb_ary_set_capa、1 秒で RSS 1.6 GB）。
-  Array#values_at は 11/24 に直した（done.md「終端が 2**63-1 の範囲」）が Struct は別の道で残っていた。CRuby の test_struct の
-  test_values_at_range_with_len_max_end（11/27 の 14f57d20f9 で追加）でファイルごと殺される（12/02 の回 rc=143。37eb5ab59・171e0e772 とも）。
-  このテストを除くと test_struct は 106 件 0F 0E（171e0e772）。再現 trials/2026-12-02-koruby-status-v80/tmp/triage/struct_values_at_max.rb（2026-12-03、status v80）。
 - [P2][M] **Regexp の `timeout:` が照合を打ち切らない**: `Regexp.new('B{10}|(a|aa)+\\1Z', timeout: 0.01)` で `("x"*15 + "B"*10 + "a"*5000).match?(re, 25)` が
   CRuby は 0.01 秒で Regexp::TimeoutError、koruby は 15 秒の上限まで返らない（指数時間のまま）。CRuby の test_string の test_scan_timeout（11/09 の 28da40d217 で追加）で
   test_string がファイルごと 300 秒で打ち切られる（lookbehind の `\K` の SEGV を除いても止まる。171e0e772）。test_regexp の「Regexp.timeout 系（打ち切り）」と同じ根と見る（未確認）。
@@ -562,9 +556,6 @@
   一致してしまうと見る。11/20 の efebf55f9「Fiber のスタックをスレッドと同じ置き場で使い回す」が候補（未確認）。新しい Fiber が他人の Mutex を unlock できてしまう恐れがある。
   CRuby の test_thread の test_mutexes_locked_in_fiber_dont_have_aba_issue_with_new_fibers（2025-08 のテスト、11/04 の回は通っていた）。37eb5ab59・171e0e772 とも。
   再現 trials/2026-12-02-koruby-status-v80/tmp/triage/mutex_fiber_aba.rb（2026-12-03、status v80）。
-- [P2][S] **`Process.clock_getres(clk, :hertz)` が ArgumentError「unexpected unit: hertz」（11/29 からの退行）**: 416e6f1cb（11/29）で未知の単位を ArgumentError にしたとき、
-  CRuby にある :hertz（1 秒あたりの刻みの数、Float）を入れ忘れた（前は `else ns` で整数を返していたのでテストは通っていた）。CRuby の test_process の
-  test_clock_getres_TIMES_BASED_CLOCK_MONOTONIC・TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID・CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID（3 E）。prelude/system.rb の clock_getres（2026-12-03、status v80）。
 - [P2][S] **Fiber scheduler の hook が足りず、t/hand/fiber_scheduler_io_1123f.rb が素で hang する**（gate 前半で 120 s の TIMEOUT、KNOWN_TIMEOUT 行き）: 2026-11-27 に dev の koruby で単体を調べた。最初の「pipe」の節から CRuby と違い、`IO#wait_readable(0.01)` が scheduler の `io_wait`（timeout 付き）を呼ばない。次の `IO.select`（Fiber.schedule の中）は scheduler の `io_select` hook を呼ばず止まる（CRuby は `[:io_select, [1, nil, nil, 0.01]]` を記録して返る）。以降の節（io_close・fiber_interrupt・process_wait・address_resolve・timeout_after）は手前で止まるため未確認。Fiber scheduler は「無い時の fast path を遅くしない」対象で、hook の作り込みは優先しない（user 11/24）。
 - [P2][M][推定] **CET のシャドウスタックが有効なら Fiber も ucontext**: CET のシャドウスタックが有効な環境では Fiber も ucontext に戻る（arch_prctl ARCH_SHSTK_STATUS を見る）。（11/20）
 - [P2][M][推定] **RUBY_THREAD_VM_STACK_SIZE を読まない**: test_thread test_vm_machine_stack_size: RUBY_THREAD_VM_STACK_SIZE を読まないので、0 / 既定 / 10 MB で再帰の深さが同じ

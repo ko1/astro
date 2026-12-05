@@ -617,6 +617,7 @@ module Process
     when :millisecond       then ns / 1_000_000
     when :microsecond       then ns / 1000
     when :nanosecond        then ns
+    when :hertz             then 1_000_000_000.0 / ns   # ticks per second (reciprocal of :float_second)
     else raise ArgumentError, "unexpected unit: #{unit}"
     end
   end
