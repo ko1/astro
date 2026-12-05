@@ -3,6 +3,17 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-12-05: Enumerator.allocate の未初期化検査・ObjectSpace.dump(_all) の output の型（gate は未実施。手のテスト: enum_allocate_uninit_1205・objspace_dump_output_type_1205。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、sp3 / sp2 で確認）
+
+- [済 12/05] cruby_cov/error_core:type_data_alloc・enumerator_more: `Enumerator.allocate.next` が SEGV（`[BUG] Segmentation fault at 0x10`）。
+  allocate した Enumerator は mode 0 で `values` も `source` も nil の零初期化で、`next` などが `VAL2ARY(nil)` を読んでいた。
+  直し: `korb_runtime.h` の `KORB_ENUM_INIT_CHECK`（未初期化なら ArgumentError「uninitialized enumerator」）を、
+  builtins/enumerator.c の next・peek・next_values・peek_values・rewind・size・each・to_a（each_slice・each_cons・tally・group_by 等はここ経由）・first・with_index・with_object・map・take・drop・
+  lazy_op（select・reject・filter_map・drop_while）・grep・uniq・flat_map・take_while・compact の先頭と、dup・clone（int_float_ext.c）に足した。`inspect` は従来どおり「uninitialized」。
+  手のテストは 50 行ほどのメソッドで CRuby と一致。残り: `chunk_while` / `slice_when`（CRuby は未初期化でも Enumerator を返す。todo に記録）。
+- [済 12/05] cruby_cov/obj_space_ext:dump_all_stringio: `ObjectSpace.dump_all(output: StringIO.new)` が止まっていた。
+  `lib/ruby/objspace.rb` の `__dump_to` が `respond_to?(:write)` で通していたのを CRuby と同じ `when IO` にし、それ以外は ArgumentError「wrong output option: ...」にした（dump も同じ）。
+
 ## 2026-12-03: STRESS=1（確保ごと）の 6 本の SEGV（korb_re_run の GC 安全）
 
 - [済 12/03] `make test STRESS=1` で 6 本（cov_branch34_1128・cov_fn111_1130・cov_fn149_1130・cov_fn241_1130・cov_fn257_1130・regexp_enc_mods_1123r）が
