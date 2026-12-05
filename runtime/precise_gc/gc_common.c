@@ -82,6 +82,15 @@ aro_gc_pinned_p(const void *payload)
     return false;
 }
 
+__attribute__((weak))
+void *
+aro_gc_object_containing(CTX *c, const void *addr)
+{
+    (void)c; (void)addr;
+    fprintf(stderr, "aro_gc_object_containing: the %s backend cannot map an address to an object\n", aro_gc_backend_name);
+    abort();
+}
+
 /* Default: no non-moving scanned space (see gc.h). */
 __attribute__((weak))
 void *
