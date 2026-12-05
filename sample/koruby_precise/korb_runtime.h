@@ -34,6 +34,10 @@
 #define SELF_CPX   VAL2CPX(KORB_REF_GET(self))
 #define SELF_ENUM  VAL2ENUM(KORB_REF_GET(self))
 #define SELF_SET   VAL2SET(KORB_REF_GET(self))
+/* Enumerator.allocate without #initialize: a zeroed mode-0 enumerator (no values, no source) */
+#define KORB_ENUM_UNINIT_P(v) (KORB_ENUM_P(v) && VAL2ENUM(v)->mode == 0 && VAL2ENUM(v)->values == KORB_NIL && VAL2ENUM(v)->source == KORB_NIL)
+#define KORB_ENUM_INIT_CHECK(c, slots, v) do { \
+    if (UNLIKELY(KORB_ENUM_UNINIT_P(v))) return korb_raise((c), (slots), KORB_E_ARGUMENT, 0, "uninitialized enumerator"); } while (0)
 
 /* ---- block-given guard (yielding methods) -------------------------------- *
  * Used inside a method whose params are (c, slots, ..., block, ...): bail with

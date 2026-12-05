@@ -179,12 +179,6 @@
 ## 組み込みクラス・標準ライブラリ（String / Encoding / Regexp / Hash / Array / Enumerator / Time / IO の変換ほか）
 
 - [P3][S] **`Math.log(2**2000, 2**1500)` が koruby 10.615384615384615、CRuby 1.3333333333333333**（range_duck_compat_1018.rb の log 行）: 手元・sp3 の両方で同じ。gate は NEW にしていないので、gate が使い回す CRuby 出力も古いか既知扱いの可能性（未確認、2026-12-04）。底が大きな Bignum のときの換算の誤り。
-- [P1][S] **`Struct#values_at` に終端の巨大な Range を渡すとメモリを食い尽くす**: `Struct.new(:a, :b).new(1, 2).values_at(0..2**63-1)` が
-  CRuby は IndexError「index 9223372036854775806 too big」、koruby は korb_m_struct_values_at（korb_runtime.c）の `for (i = b; i <= last; i++)` が
-  範囲の要素を 1 つずつ push し続け、4G の上限で殺される（gdb: korb_ary_push_val → korb_ary_ensure → korb_ary_set_capa、1 秒で RSS 1.6 GB）。
-  Array#values_at は 11/24 に直した（done.md「終端が 2**63-1 の範囲」）が Struct は別の道で残っていた。CRuby の test_struct の
-  test_values_at_range_with_len_max_end（11/27 の 14f57d20f9 で追加）でファイルごと殺される（12/02 の回 rc=143。37eb5ab59・171e0e772 とも）。
-  このテストを除くと test_struct は 106 件 0F 0E（171e0e772）。再現 trials/2026-12-02-koruby-status-v80/tmp/triage/struct_values_at_max.rb（2026-12-03、status v80）。
 - [P2][M] **Regexp の `timeout:` が照合を打ち切らない**: `Regexp.new('B{10}|(a|aa)+\\1Z', timeout: 0.01)` で `("x"*15 + "B"*10 + "a"*5000).match?(re, 25)` が
   CRuby は 0.01 秒で Regexp::TimeoutError、koruby は 15 秒の上限まで返らない（指数時間のまま）。CRuby の test_string の test_scan_timeout（11/09 の 28da40d217 で追加）で
   test_string がファイルごと 300 秒で打ち切られる（lookbehind の `\K` の SEGV を除いても止まる。171e0e772）。test_regexp の「Regexp.timeout 系（打ち切り）」と同じ根と見る（未確認）。
@@ -562,9 +556,6 @@
   一致してしまうと見る。11/20 の efebf55f9「Fiber のスタックをスレッドと同じ置き場で使い回す」が候補（未確認）。新しい Fiber が他人の Mutex を unlock できてしまう恐れがある。
   CRuby の test_thread の test_mutexes_locked_in_fiber_dont_have_aba_issue_with_new_fibers（2025-08 のテスト、11/04 の回は通っていた）。37eb5ab59・171e0e772 とも。
   再現 trials/2026-12-02-koruby-status-v80/tmp/triage/mutex_fiber_aba.rb（2026-12-03、status v80）。
-- [P2][S] **`Process.clock_getres(clk, :hertz)` が ArgumentError「unexpected unit: hertz」（11/29 からの退行）**: 416e6f1cb（11/29）で未知の単位を ArgumentError にしたとき、
-  CRuby にある :hertz（1 秒あたりの刻みの数、Float）を入れ忘れた（前は `else ns` で整数を返していたのでテストは通っていた）。CRuby の test_process の
-  test_clock_getres_TIMES_BASED_CLOCK_MONOTONIC・TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID・CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID（3 E）。prelude/system.rb の clock_getres（2026-12-03、status v80）。
 - [P2][S] **Fiber scheduler の hook が足りず、t/hand/fiber_scheduler_io_1123f.rb が素で hang する**（gate 前半で 120 s の TIMEOUT、KNOWN_TIMEOUT 行き）: 2026-11-27 に dev の koruby で単体を調べた。最初の「pipe」の節から CRuby と違い、`IO#wait_readable(0.01)` が scheduler の `io_wait`（timeout 付き）を呼ばない。次の `IO.select`（Fiber.schedule の中）は scheduler の `io_select` hook を呼ばず止まる（CRuby は `[:io_select, [1, nil, nil, 0.01]]` を記録して返る）。以降の節（io_close・fiber_interrupt・process_wait・address_resolve・timeout_after）は手前で止まるため未確認。Fiber scheduler は「無い時の fast path を遅くしない」対象で、hook の作り込みは優先しない（user 11/24）。
 - [P2][M][推定] **CET のシャドウスタックが有効なら Fiber も ucontext**: CET のシャドウスタックが有効な環境では Fiber も ucontext に戻る（arch_prctl ARCH_SHSTK_STATUS を見る）。（11/20）
 - [P2][M][推定] **RUBY_THREAD_VM_STACK_SIZE を読まない**: test_thread test_vm_machine_stack_size: RUBY_THREAD_VM_STACK_SIZE を読まないので、0 / 既定 / 10 MB で再帰の深さが同じ
@@ -2370,9 +2361,8 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 
 `~/ruby/rubyharness/t/cruby_cov/gen/*.rb`（CRuby 側の session が CRuby の C のカバレッジの穴を埋めるために足している。94 本）を、master の koruby（f38be2907）と gate の CRuby（4.1.0dev 4282b7110c、同じ機械・同じ時に流した出力）で 1 本ずつ比べた差。道具・外す一覧・再現・基準線は `~/ruby/src/trials/2026-12-01-koruby-cruby-cov-trial/`（`run_cruby_cov.sh`、`skip_files.txt` = ファイルごと外す 13 本、`skip_cases.txt` = case 85 個、`known_fail_cruby_cov.koruby.txt` = 基準線 1,227 件）。`t/cruby_cov` は CRuby 側の持ち物なので触らない。**外したもの（CRuby の内部・koruby に無い設計）は書かない**: コマンドライン・GC の内部・ObjectSpace・Ractor・Prism / parse.y の dump・ISeq の binary / disasm / compile option（理由は trial の README）。CRuby の版の差（`.out` と gate の CRuby の違い）、CRuby の内部の名前が出る message（`@ rb_sys_fail_on_write`・`apply2files` など）、`Time::tm` のような CRuby の内部の class 名は合わせない。出力の形で割った機械的な件数であり、1 件ずつ読んだわけではない（各ファイルの先頭 12 件ずつと、名前で選んだ一部を読んだ）。
 
-- [P1][S] cruby_cov/error_core:type_data_alloc・enumerator_more:unallocated_and_uninitialized（再現: trials/2026-12-01-koruby-cruby-cov-trial/repro_type_data_alloc.rb）: `Enumerator.allocate.next` が SEGV（`[BUG] Segmentation fault at 0x10`、素の koruby で単独でも rc 139）。CRuby は ArgumentError「uninitialized enumerator」。`Enumerator.allocate` の each / size / inspect / dup / rewind も同じ未初期化の検査が要る（enumerator_more は最初の case が落ちて後続が出ない）。
+- [P2][S] Enumerator.allocate の `chunk_while` / `slice_when`（12/05 の直しの残り）: CRuby は未初期化でも Enumerator を返す（遅延）が、koruby は先に配列化するので ArgumentError「uninitialized enumerator」になる。
 - [P1][M] cruby_cov/regexp:x2_conditional_calls_names（再現: repro_regexp_gcall_zero.rb）: `Regexp.new('\g<0>?a')` が CRuby は RegexpError（再帰する全体の呼び出し）だが、koruby は作れてしまい、`match("aa")` で止まる・メモリを食い続ける（4G で kill）。`\g<0>` の再帰の検査（Onigmo の「never ending recursion」）が無い。
-- [P1][S] cruby_cov/obj_space_ext:dump_all_stringio（再現: repro_dump_all_output_io.rb）: `ObjectSpace.dump_all(output: StringIO.new)` が止まる（CRuby は ArgumentError「wrong output option」）。File / `:string` は通る。output の型の検査が要る。
 - [P1][S] cruby_cov/socket_ancdata:recvmsg_too_big・recvmsg_buffered（再現: repro_recvmsg_negative_len.rb、repro_unixsocket_recvmsg_after_getc.rb）: `UNIXSocket#recvmsg(10, 0, -1)` / `recvmsg(-1)` が止まる（CRuby は ArgumentError）、`getc` で読み込み済みの UNIXSocket に `recvmsg` すると止まる（CRuby は IOError）。
 - [P1][S] cruby_cov/socket_io:ip_recv_buffered・ip_recvfrom_buffered・recvfrom_buffered_udp・recvfrom_buffered_unix（再現: repro_socket_recv_after_getc_tcp.rb、repro_socket_recvfrom_after_getc_dgram.rb）: TCP / UDP / UNIX DGRAM の socket で `getc` した後に `recv` / `recvfrom` すると止まる（CRuby は IOError。バッファに読み込み済みの時の検査）。
 - [P1][S] cruby_cov/ractor:mv_io_popen（再現: repro_ractor_move_popen_io.rb）: `IO.popen("cat", "r+")` の IO を `Ractor#send(io, move: true)` すると、CRuby は Ractor::Error「can not move an IO tied to a writer IO」、koruby は通して IO を返したあとスクリプトが終わらない（rc 137）。（Ractor は別設計だが、終わらない形は P1。）

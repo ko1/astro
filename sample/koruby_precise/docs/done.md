@@ -3,6 +3,17 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-12-05: Enumerator.allocate の未初期化検査・ObjectSpace.dump(_all) の output の型（gate は未実施。手のテスト: enum_allocate_uninit_1205・objspace_dump_output_type_1205。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、sp3 / sp2 で確認）
+
+- [済 12/05] cruby_cov/error_core:type_data_alloc・enumerator_more: `Enumerator.allocate.next` が SEGV（`[BUG] Segmentation fault at 0x10`）。
+  allocate した Enumerator は mode 0 で `values` も `source` も nil の零初期化で、`next` などが `VAL2ARY(nil)` を読んでいた。
+  直し: `korb_runtime.h` の `KORB_ENUM_INIT_CHECK`（未初期化なら ArgumentError「uninitialized enumerator」）を、
+  builtins/enumerator.c の next・peek・next_values・peek_values・rewind・size・each・to_a（each_slice・each_cons・tally・group_by 等はここ経由）・first・with_index・with_object・map・take・drop・
+  lazy_op（select・reject・filter_map・drop_while）・grep・uniq・flat_map・take_while・compact の先頭と、dup・clone（int_float_ext.c）に足した。`inspect` は従来どおり「uninitialized」。
+  手のテストは 50 行ほどのメソッドで CRuby と一致。残り: `chunk_while` / `slice_when`（CRuby は未初期化でも Enumerator を返す。todo に記録）。
+- [済 12/05] cruby_cov/obj_space_ext:dump_all_stringio: `ObjectSpace.dump_all(output: StringIO.new)` が止まっていた。
+  `lib/ruby/objspace.rb` の `__dump_to` が `respond_to?(:write)` で通していたのを CRuby と同じ `when IO` にし、それ以外は ArgumentError「wrong output option: ...」にした（dump も同じ）。
+
 ## 2026-12-03: STRESS=1（確保ごと）の 6 本の SEGV（korb_re_run の GC 安全）
 
 - [済 12/03] `make test STRESS=1` で 6 本（cov_branch34_1128・cov_fn111_1130・cov_fn149_1130・cov_fn241_1130・cov_fn257_1130・regexp_enc_mods_1123r）が
@@ -10503,3 +10514,9 @@ saruby の t/hand（~/ruby/rubyharness）の WHOLE_CRASH 3 件（string / array 
 - cov-2 のテストで見つけて直した: Lazy#first(0)（[1] を返した）、Lazy#drop(-1)（ArgumentError）、Zlib の Deflate.deflate の不正 level / Deflate#deflate の不正 flush（StreamError）、Inflate#inflate(nil)（= finish）/ inflate(1)（TypeError）。
 - hand test: t/hand/cov_fix_time_complex_pack_1128.rb、cov_mro_class_name_1128.rb、cov_lazy_run_1128.rb、cov_zlib_digest_args_1128.rb（素・STRESS 64・7 で CRuby master と一致、stress の差は banner 1 行のみ）。
 - gate180 は FAIL（codeql の value-read-after-gc 265 > 257: Time.at の `sv2` を coercion 後に読んだ自分の変更の 8 件 → a から読み直して解消。もう 1 つは t/hand/loop_interrupt_1127.rb の TIMEOUT で、変更前の worktree のバイナリでも止まる既存の件）。gate181（sp3 前半、STRESS 64+MAJOR の shard）: build 108 s、root 0 s、test 121 s（NEW 0、32 件は「もう落ちない」）、stress 100 s（NEW 0）、rubyspec NO REGRESSIONS、codeql 全 18 検査 ok（value 257 / objptr 204 / parked 8 / local-array 7 / param 195）。KNOWN_TIMEOUT.koruby に loop_interrupt_1127.rb を足した（rubyharness、未 commit）。
+
+## Struct#values_at の巨大な Range・Process.clock_getres の :hertz (2026-12-05、struct-clock)
+- `Struct#values_at(0..2**63-1)` がメモリを食い尽くしていた: korb_m_struct_values_at（korb_runtime.c）が範囲の要素を全部 push していた。Array#values_at（11/24）と同じく、終端を排他の end（LONG_MAX の手前でだけ +1、rb_range_component_beg_len）に直し、メンバー数を超える nil 詰めが INT32_MAX（koruby の配列長の上限）に届くなら push の前に IndexError「index N too big」にする。`values_at(0, 0..max)`（先頭に別の引数がある）は `len + (end - b)` が符号付きで溢れていたので `(end - b) - 1 >= INT32_MAX - len` の形に。範囲の外・終端を含まない・空・負の添字・RangeError は CRuby master と一致。
+- `Process.clock_getres(clk, :hertz)` が ArgumentError（11/29 の 416e6f1cb からの退行）: prelude/system.rb の clock_getres に `:hertz`（1 秒あたりの刻みの数 = `1e9 / ns`、Float）を足した。`clock_gettime` の :hertz は CRuby も ArgumentError のまま。
+- 確認: t/hand/struct_values_at_max_end_1205.rb・clock_getres_hertz_1205.rb（素・STRESS 7+PURGE・STRESS 64+PURGE。dev_cmp.sh -3、sp3）。clock は CRuby と一致。struct は CRuby master（61edb1923a、~/ruby/install/master）と手で比べて一致。gate の CRuby（4282b7110c、11/25）は 14f57d20f9（11/27）より古く `values_at(0, 0..max)` を ArgumentError にするので、dev_cmp の差はその 2 行だけ。test-all は sp3 の dev の木で test_process `-n /test_clock_getres/` 9 tests 0F 0E、test_struct `-n /values_at/` 2 tests 0F 0E。
+- 注意: Array#values_at にも同じ形（`len + (end - beg) - 1` の符号付き加算）が builtins/array_int_ext.c にあり、`[1,2].values_at(0, 0..2**63-1)` は未確認（別件で確かめる）。

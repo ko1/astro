@@ -871,6 +871,7 @@ static RESULT korb_enum_desc(CTX *c, korb_value *slots, korb_value recv, const c
 }
 static RESULT korb_m_enum_to_a(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     if (SELF_ENUM->mode != 0) return korb_lazy_drive(c, slots, self, -1);   /* lazy: force (finite only) */
     return RESULT_OK(SELF_ENUM->values);
 }
@@ -928,7 +929,8 @@ static RESULT korb_m_enum_set_size(CTX *c, korb_value *slots, korb_ref self, kor
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_enum_size(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)c;(void)slots;(void)a;
+    (void)a;
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     const KorbEnumerator *const e = SELF_ENUM;
     if (e->size_inf) {   /* infinite source (endless / Float::INFINITY range) */
         /* Hand back the Float::INFINITY object itself: heap Floats are not
@@ -1026,6 +1028,7 @@ static RESULT korb_m_enum_inspect(CTX *c, korb_value *slots, korb_ref self, korb
 static RESULT korb_m_enum_each(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     (void)a;
     if (block == NULL) return RESULT_OK(KORB_REF_GET(self));
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     if (SELF_ENUM->mode == 3 || SELF_ENUM->mode == 4) {  /* generator: stream (break/StopIteration safe on infinite sources) */
         if (korb_lazy_take0_p(c, SELF_ENUM->ops))        /* take(0): the generator never runs */
             return RESULT_OK(KORB_NIL);
@@ -1207,6 +1210,7 @@ static RESULT korb_enum_force_gen(CTX *c, korb_value *slots, korb_ref self) {
  * enum (0). */
 static RESULT korb_lazy_op(CTX *c, korb_value *slots, korb_ref self, const char *op, bool is_map,
                            NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     if (UNLIKELY(block == NULL)) {
         if (SELF_ENUM->mode == 1 || SELF_ENUM->mode == 4)        /* CRuby: Lazy#select/map/... require a block */
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to call lazy %s without a block", korb_lazy_canon(op));
@@ -1277,6 +1281,7 @@ static RESULT korb_m_ary_grep(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static RESULT korb_m_ary_grep_v(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);    /* fwd */
 static RESULT korb_enum_grep(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, const char *op) {
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)");
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     if (SELF_ENUM->mode == 1 || SELF_ENUM->mode == 4) {          /* lazy (1) / lazy-generator (4) → defer (chain) */
         slots[0] = KORB_SLICE_GET(a, 0);                        /* pattern */
         slots[1] = KORB_NIL;
@@ -1296,6 +1301,7 @@ static RESULT korb_m_enum_grep_v(CTX *c, korb_value *slots, korb_ref self, korb_
  * infinite source stays productive); eager: delegate to Array#uniq. */
 static RESULT korb_m_ary_uniq_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* fwd (array_ext.c) */
 static RESULT korb_m_enum_uniq(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     if (SELF_ENUM->mode == 1 || SELF_ENUM->mode == 4) {          /* lazy → chain "uniq" (proc = block or nil) */
         slots[0] = KORB_NIL;
         if (block != NULL) {
@@ -1312,6 +1318,7 @@ static RESULT korb_m_enum_uniq(CTX *c, korb_value *slots, korb_ref self, korb_sl
  * out an Array block result one level); eager: delegate to Array#flat_map. */
 static RESULT korb_m_ary_flat_map(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* fwd */
 static RESULT korb_m_enum_flat_map(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     if (UNLIKELY(block == NULL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to call lazy flat_map without a block");
     if (SELF_ENUM->mode == 1 || SELF_ENUM->mode == 4) {          /* lazy → chain */
         slots[0] = UNWRAP(korb_block_to_proc(c, slots, block, def_env, cself));
@@ -1330,12 +1337,14 @@ static RESULT korb_m_enum_filter_map(CTX *c, korb_value *slots, korb_ref self, k
 }
 static RESULT korb_m_enum_take_while(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     (void)a;
-    if (block != NULL && SELF_ENUM->mode == 3)                   /* plain generator: eager, but self-bounded — stream + collect (infinite-safe) */
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
+    if (block != NULL && SELF_ENUM->mode == 3)                 /* plain generator: eager, but self-bounded — stream + collect (infinite-safe) */
         return korb_enum_gen_drive_block(c, slots, self, 1, block, def_env, cself);
     return korb_lazy_op(c, slots, self, "take_while", false, block, def_env, cself);
 }
 static RESULT korb_m_enum_compact(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     if (SELF_ENUM->mode == 3) CHECK(korb_enum_force_gen(c, slots, self));   /* plain generator: Enumerable#compact is eager */
     if (SELF_ENUM->mode != 0)
         return korb_lazy_chain(c, slots, self, "compact", KORB_NIL);   /* lazy: chain the op (no-block: drop nils) */
@@ -1357,6 +1366,7 @@ static RESULT korb_m_enum_drop_while(CTX *c, korb_value *slots, korb_ref self, k
 }
 /* lazy drop(n) / take(n): chain a counted op (lazy); eager → slice the values. */
 static RESULT korb_lazy_count_op(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const char *op) {
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     korb_sword_t n; CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
     if (n < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to %s negative size", op);
     if (SELF_ENUM->mode == 3) {                          /* plain generator: take = bounded, drop = materialize */
@@ -1379,6 +1389,7 @@ static RESULT korb_m_enum_drop(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_m_enum_take_l(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_lazy_count_op(c, slots, self, a, "take"); }
 /* Enumerator#first([n]) — lazy: drive up to n; eager: head of values. */
 static RESULT korb_m_enum_first(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     const bool has_n = KORB_SLICE_LEN(a) >= 1;
     korb_sword_t n = 1;
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
@@ -1403,6 +1414,7 @@ static RESULT korb_m_enum_first(CTX *c, korb_value *slots, korb_ref self, korb_s
 }
 
 static RESULT korb_m_enum_map_as(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, const char *const nm) {
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     if (SELF_ENUM->mode != 0) return korb_lazy_op(c, slots, self, nm, true, block, def_env, cself);
     (void)a;
     if (block == NULL) return RESULT_OK(KORB_REF_GET(self));
@@ -1435,6 +1447,7 @@ static RESULT korb_int_off_add(CTX *c, korb_value *slots, const korb_sword_t off
     return korb_int_from_i128(c, slots, (__int128)off + (__int128)i);
 }
 static RESULT korb_m_enum_with_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     korb_sword_t off = 0;
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {   /* nil ≡ no argument (offset 0) */
         korb_value ov = KORB_SLICE_GET(a, 0);
@@ -1502,6 +1515,7 @@ static RESULT korb_m_enum_with_index(CTX *c, korb_value *slots, korb_ref self, k
 /* with_object(o): yield (value, o) for each; return o. */
 static RESULT korb_m_enum_with_object(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     korb_kwargs_unmark(KORB_SLICE_GET(a, 0));             /* positional: yielded with every element */
     /* Materialize the receiver into a rooted array we can iterate over:
        - eager (0): `values` already holds the array
@@ -1600,6 +1614,7 @@ static RESULT korb_enum_stop(CTX *c, korb_value *slots, korb_ref self) {
 }
 static RESULT korb_m_enum_next(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     if (SELF_ENUM->mode != 0) return korb_enum_gen_at_cursor(c, slots, self, true);
     KorbEnumerator *e = SELF_ENUM;
     const KorbArray *v = VAL2ARY(e->values);
@@ -1608,6 +1623,7 @@ static RESULT korb_m_enum_next(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 static RESULT korb_m_enum_peek(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     if (SELF_ENUM->mode != 0) return korb_enum_gen_at_cursor(c, slots, self, false);
     const KorbEnumerator *e = SELF_ENUM;
     const KorbArray *v = VAL2ARY(e->values);
@@ -1616,6 +1632,7 @@ static RESULT korb_m_enum_peek(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 static RESULT korb_m_enum_rewind(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     SELF_ENUM->cursor = 0;
     if (korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__stop_exc", 11))) != KORB_NIL)
         CHECK(korb_ivar_set(c, slots, self, ID2SYM(korb_intern_lit(c->vm, "@__stop_exc", 11)), KORB_NIL));
@@ -1624,6 +1641,7 @@ static RESULT korb_m_enum_rewind(CTX *c, korb_value *slots, korb_ref self, korb_
 /* next_values / peek_values: the yielded value(s) as an Array.  A multi-value
  * yield is stored as an Array already (return it); a single value is wrapped. */
 static RESULT korb_enum_values_at_cursor(CTX *c, korb_value *slots, korb_ref self, bool advance) {
+    KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     if (SELF_ENUM->mode != 0) {   /* generator / lazy / cycle: drive to the cursor, wrap the value */
         slots[0] = UNWRAP(korb_enum_gen_at_cursor(c, slots, self, advance));
         slots[1] = UNWRAP(korb_ary_new(c, slots + 1, 1));

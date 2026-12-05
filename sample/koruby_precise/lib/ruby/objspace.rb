@@ -73,10 +73,11 @@ module ObjectSpace
     when :stdout
       yield $stdout
       nil
-    else
-      raise ArgumentError, "wrong output option: #{output.inspect}" unless output.respond_to?(:write)
+    when IO
       yield output
       output
+    else
+      raise ArgumentError, "wrong output option: #{output.inspect}"
     end
   end
 
