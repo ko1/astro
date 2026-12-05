@@ -14,8 +14,11 @@ puts <<~'BODY'
     MAKEFILE_CONFIG["DLEXT"] = "kompat.so"             # foo.so is CRuby's, foo.ko.so koruby's native API
     # -lkoruby is root/lib/libkoruby.so: link-time stand-ins for the rb_* the koruby
     # binary exports (make_root.sh); at run time the binary's own definitions win
-    MAKEFILE_CONFIG["LIBRUBYARG"] = MAKEFILE_CONFIG["LIBRUBYARG_SHARED"]
-    MAKEFILE_CONFIG["LIBRUBYARG_STATIC"] = MAKEFILE_CONFIG["LIBRUBYARG_SHARED"]
+    # set directly: CRuby's own LIBRUBYARG_SHARED is empty when it is not built --enable-shared
+    libkoruby = "-Wl,-rpath,$(libdir) -L$(libdir) -lkoruby"
+    MAKEFILE_CONFIG["LIBRUBYARG_SHARED"] = libkoruby
+    MAKEFILE_CONFIG["LIBRUBYARG"] = libkoruby
+    MAKEFILE_CONFIG["LIBRUBYARG_STATIC"] = libkoruby
     # an rb_* koruby lacks fails the link (libkoruby.so has every one it has), so gem install
     # leaves the extension out instead of installing a .kompat.so that cannot load
     MAKEFILE_CONFIG["DLDFLAGS"] = "#{MAKEFILE_CONFIG["DLDFLAGS"]} -Wl,--no-undefined".strip
