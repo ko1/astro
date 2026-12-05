@@ -239,23 +239,15 @@ static RESULT korb_m_zstream_run(CTX *c, korb_value *slots, korb_ref self, korb_
     return r;
 }
 
-/* __zstream_params(handle, level, strategy, detached) -> the output deflateParams flushed, or nil
- * (it compresses what is buffered under the old parameters first).  `detached`: CRuby
- * has handed its output buffer to the caller (#deflate returned it), so zlib gets no
- * room and a params change that must flush is Z_STREAM_ERROR there — kept as is. */
+/* __zstream_params(handle, level, strategy) -> the output deflateParams flushed
+ * (it compresses what is buffered under the old parameters first).  CRuby always
+ * hands zlib room to flush into, so a returned buffer no longer makes this an error. */
 static RESULT korb_m_zstream_params(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
     struct korb_zstream *const z = korb_zstream_at(FIX2LONG(KORB_SLICE_GET(a, 0)));
     if (!z || !z->deflating) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "closed zstream");
     const int level = (int)FIX2LONG(KORB_SLICE_GET(a, 1));
     const int strategy = (int)FIX2LONG(KORB_SLICE_GET(a, 2));
-    if (KORB_TRUTHY(KORB_SLICE_GET(a, 3))) {
-        z->zs.next_in = NULL; z->zs.avail_in = 0;
-        z->zs.next_out = NULL; z->zs.avail_out = 0;
-        const int drc = deflateParams(&z->zs, level, strategy);
-        if (drc == Z_STREAM_ERROR) return RESULT_OK(KORB_NIL);   /* the caller raises Zlib::StreamError */
-        if (drc == Z_OK) return korb_str_new(c, slots, "", 0);
-    }
     size_t cap = 4096, len = 0;
     char *out = malloc(cap);
     if (!out) abort();
@@ -330,7 +322,7 @@ static void korb_init_zlib(CTX *c) {
     korb_class_def_cfn(c, obj, "__zlib_inflate",   korb_m_zlib_inflate,    2);
     korb_class_def_cfn(c, obj, "__zlib_version",   korb_m_zlib_version,    0);
     korb_class_def_cfn(c, obj, "__zstream_open",   korb_m_zstream_open,    5);
-    korb_class_def_cfn(c, obj, "__zstream_params", korb_m_zstream_params,  4);
+    korb_class_def_cfn(c, obj, "__zstream_params", korb_m_zstream_params,  3);
     korb_class_def_cfn(c, obj, "__zstream_run",    korb_m_zstream_run,     3);
     korb_class_def_cfn(c, obj, "__zstream_stat",   korb_m_zstream_stat,    1);
     korb_class_def_cfn(c, obj, "__zstream_close",  korb_m_zstream_close,   1);
