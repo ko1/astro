@@ -2448,6 +2448,7 @@ gate の CRuby を 4282b7110c（11/25）から 61edb1923a（12/04）に上げた
 
 coruby（保守的 GC）との比較で「正確・動かさない」の枠に使う。既定（copy_gen）の gate290 には無く、GC=mark の gate291（master bc2ff8cdb、sp3）で出た。記録は ~/ruby/src/trials/2026-12-05-coruby/。
 
+- [ ] [P3][S] rubyharness の cov_implconv349_1202 が CRuby の側で揺れる（2026-12-06、gate294）: `{a: 1}.dig(p)` など Hash を引く 27 行で、CRuby の出力がたまに `p.eql?` を呼んで 1 を返す。CRuby の小さい Hash（ar_table）はハッシュ値の 1 バイトで候補を絞り、`:a` のハッシュ値はプロセスごとに乱数なので、約 1/256 で `p.hash` と重なる（未確認の推定。gate294 の .ref は重なった回、gate293 は重ならない回）。koruby の出力は master と todo-r7 で同じで、手元で 8 回ずつ（素・STRESS 7）揺れない。テストの p の `hash` を `:a` と重ならない作りにするか、この 27 行を比べないかを決める。
 - [ ] [P2][S] STRESS 64 + ARO_GC_MAJOR_EVERY=1 で cov_branch16_1128 611（`["ml depth obj", Plain]` が SystemStackError「stack level too deep」）。隣の 610・612 は copy_gen でも既知。深さの境目が backend で動く（スタックの使い方の差）のか、GC の不具合かは未確認。
 - [ ] [P3][S] rubyspec core/gc/stat_spec が F=1（copy_gen は 0）。GC.stat の key・値は backend で違うので、spec が何を見ているかを読んで、合わせないなら理由を書く。
 - [ ] [P2][S] rubyspec library/coverage/result/methods_spec が F=4（copy_gen は 3）。原因は未調査。
