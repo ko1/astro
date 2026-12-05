@@ -19,6 +19,6 @@ done
 ${CC:-cc} -shared -o "$OUT/openssl.kompat.so" "${objs[@]}" -lssl -lcrypto
 rm -rf "$OUT/lib"; cp -r "$SRC/lib" "$OUT/lib"
 missing=$(nm -Du "$OUT/openssl.kompat.so" | awk '{print $2}' | grep -E '^(rb_|ruby_)' | \
-          grep -vxF -f <(nm -D --defined-only "$KDIR/koruby" | awk '{print $3}') || true)
+          grep -vxF -f <(nm -D --defined-only "${KORUBY_BIN:-$KDIR/koruby}" | awk '{print $3}') || true)
 if [ -n "$missing" ]; then echo "missing C API: $missing"; exit 1; fi
 echo "built $OUT/openssl.kompat.so"

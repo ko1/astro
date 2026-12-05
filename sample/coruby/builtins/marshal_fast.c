@@ -103,7 +103,7 @@ static bool korb_mload_symbol(CTX *c, struct korb_mload *const st, uint32_t *con
 static RESULT korb_mload_entry(CTX *c, korb_value *const links, const korb_value v) {
     korb_value sv[1];
     sv[0] = v;
-    CHECK(korb_ary_push_val(c, KORB_REF_AT(links), sv[0]));
+    CHECK(korb_ary_push_val(c, *(links), sv[0]));
     return RESULT_OK(sv[0]);
 }
 

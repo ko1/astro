@@ -441,7 +441,7 @@ static RESULT korb_m_ary_difference(CTX *c, korb_value self, korb_slice a) {
             RESULT cr = korb_coerce_to_ary(c, &ov);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (cr.value != KORB_TRUE) return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into Array", korb_coerce_name(c, KORB_SLICE_GET(a, k)));
-            KORB_REF_SET(KORB_SLICE_GET(a, k), ov);
+            KORB_SLICE_SET(a, k, ov);
         }
     }
     /* rb_ary_difference_multi: an argument is a set only when both it and self are longer than KORB_ARY_SMALL */
@@ -598,7 +598,7 @@ static RESULT korb_copy_gen_ivars(CTX *c, korb_value self, korb_value *pdst) {
         if (h == KORB_NIL || i >= VAL2HASH(h)->len) break;
         sv[0] = korb_hash_pairs(VAL2HASH(h))[2 * i];
         sv[1] = korb_hash_pairs(VAL2HASH(h))[2 * i + 1];
-        CHECK(korb_ivar_set(c, KORB_REF_AT(pdst), sv[0], sv[1]));
+        CHECK(korb_ivar_set(c, *pdst, sv[0], sv[1]));
     }
     return RESULT_OK(*pdst);
 }

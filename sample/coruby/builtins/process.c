@@ -507,17 +507,19 @@ static bool korb_redir_value(CTX *c, struct korb_spawn_plan *p, int from, korb_v
 
 /* Convert one command argument to a String with #to_str, in place at s[0].
  * s[1] and s+2 are the helper's scratch. */
-static RESULT korb_spawn_to_str(CTX *c, korb_value *s) {
+static RESULT korb_spawn_to_str(CTX *c) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *s = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     if (KORB_STRING_P(s[0])) return RESULT_OK(s[0]);
     const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
     if (UNLIKELY(!KORB_OBJECT_P(s[0]) || !korb_responds_to(c, s[0], to_str)))
-        return korb_raise(c, s, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, s[0]));
+        return (KORB_PUBLISH(c, s), korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, s[0])));
     s[1] = s[0];
-    const RESULT r = korb_send(c, s + 2, to_str, 0, 0);
+    const RESULT r = korb_send_sp(c, s + 2, to_str, 0, 0);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, s + 2, (s + 2)[-1], r.value, "String", "to_str");
+    if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return (KORB_PUBLISH(c, s + 2), korb_raise_conv_mismatch(c, (s + 2)[-1], r.value, "String", "to_str"));
     if (UNLIKELY(!KORB_STRING_P(r.value)))
-        return korb_raise(c, s, KORB_E_TYPE, 0, "can't convert %s into String", korb_coerce_name(c, s[1]));
+        return (KORB_PUBLISH(c, s), korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into String", korb_coerce_name(c, s[1])));
     s[0] = r.value;
     return RESULT_OK(s[0]);
 }
@@ -1403,7 +1405,7 @@ static RESULT korb_m_kernel_backtick(CTX *c, korb_value self, korb_slice a) {
         }
     }
     slots[0] = KORB_SLICE_GET(a, 0);
-    CHECK((KORB_PUBLISH(c, slots), korb_spawn_to_str(c)));                        /* the command may be a #to_str object */
+    CHECK((KORB_PUBLISH(c, slots), korb_spawn_to_str(c)));   /* the command may be a #to_str object */
     char cmd[8192];
     uint32_t n; const char *s = korb_str_cstr_len(slots[0], &n);
     if (UNLIKELY(korb_spawn_arg_has_nul(s, n))) return (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_ARGUMENT, 0, "string contains null byte"));
@@ -1681,7 +1683,7 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value self, korb_slice a,
             slots[an++] = cmdv;
         }
         if (hi < KORB_SLICE_LEN(a) && merged_v == KORB_NIL) slots[an++] = KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1);
-        CHECK(korb_spawn_plan_build_x(c, slots + an, KORB_SLICE_MAKE(slots, an), &plan, KORB_ARRAY_P(cmdv)));
+        CHECK((KORB_PUBLISH(c, slots + an), korb_spawn_plan_build_x(c, KORB_SLICE_MAKE(slots, an), &plan, KORB_ARRAY_P(cmdv))));
     }
 
     const bool reading = (mode[0] == 'r');

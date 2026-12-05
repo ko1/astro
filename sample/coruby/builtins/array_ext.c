@@ -81,12 +81,14 @@ static void korb_pack_rat_trunc(korb_value r, korb_mp_t out) {
     korb_mp_tdiv_qr(out, rem, n, d);
     korb_mp_clear(n); korb_mp_clear(d); korb_mp_clear(rem);
 }
-static RESULT korb_pack_int_val(CTX *c, korb_value *sc, korb_value e, int64_t *out) {
+static RESULT korb_pack_int_val(CTX *c, korb_value e, int64_t *out) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *sc = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     if (FIXNUM_P(e)) { *out = FIX2LONG(e); return RESULT_OK(KORB_NIL); }
     if (KORB_FLOAT_P(e)) {
         const double dv = korb_float_val(e);
         if (UNLIKELY(!isfinite(dv)))   /* Integer() of Inf/NaN, as CRuby's rb_to_int */
-            return korb_raise(c, sc, KORB_E_FLOAT_DOMAIN, 0, "%s", isnan(dv) ? "NaN" : (dv < 0 ? "-Infinity" : "Infinity"));
+            return (KORB_PUBLISH(c, sc), korb_raise(c, KORB_E_FLOAT_DOMAIN, 0, "%s", isnan(dv) ? "NaN" : (dv < 0 ? "-Infinity" : "Infinity")));
         if (dv >= -9.2e18 && dv <= 9.2e18) { *out = (int64_t)dv; return RESULT_OK(KORB_NIL); }
         korb_mp_t z; korb_mp_init_set_d(z, dv);   /* beyond int64: the low 64 bits of the Bignum, like the branch below */
         const uint64_t lo = (uint64_t)korb_mp_get_ui(z); *out = (korb_mp_sgn(z) < 0) ? -(int64_t)lo : (int64_t)lo;
@@ -98,40 +100,42 @@ static RESULT korb_pack_int_val(CTX *c, korb_value *sc, korb_value e, int64_t *o
         korb_mp_clear(z); return RESULT_OK(KORB_NIL);
     }
     if (KORB_BIGNUM_P(e)) { korb_mp_t z; korb_to_mpz(e, z); uint64_t lo = (uint64_t)korb_mp_get_ui(z); *out = (korb_mp_sgn(z) < 0) ? -(int64_t)lo : (int64_t)lo; korb_mp_clear(z); return RESULT_OK(KORB_NIL); }
-    if (KORB_OBJECT_P(e) && korb_responds_to_coerce_p(c, sc, &e, korb_intern_lit(c->vm, "to_int", 6))) {
+    if (KORB_OBJECT_P(e) && (KORB_PUBLISH(c, sc), korb_responds_to_coerce_p(c, &e, korb_intern_lit(c->vm, "to_int", 6)))) {
         const char *const on = korb_coerce_name(c, e);   /* interned: survives the dispatch below, unlike `e` */
         sc[0] = e;
-        RESULT r = korb_send_impl(c, sc + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
+        RESULT r = korb_send_impl_sp(c, sc + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         if (FIXNUM_P(r.value)) { *out = FIX2LONG(r.value); return RESULT_OK(KORB_NIL); }
         if (KORB_BIGNUM_P(r.value)) { korb_mp_t z; korb_to_mpz(r.value, z); uint64_t lo = (uint64_t)korb_mp_get_ui(z); *out = (korb_mp_sgn(z) < 0) ? -(int64_t)lo : (int64_t)lo; korb_mp_clear(z); return RESULT_OK(KORB_NIL); }
-        return korb_raise(c, sc, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)", on, on, korb_coerce_name(c, r.value));
+        return (KORB_PUBLISH(c, sc), korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)", on, on, korb_coerce_name(c, r.value)));
     }
-    return korb_raise_no_int(c, sc, e);
+    return (KORB_PUBLISH(c, sc), korb_raise_no_int(c, e));
 }
 /* Same coercion for the LEB128 directives (r/R), but full precision: the int64
  * path above truncates a Bignum, and pack("r") is specified over any Integer.
  * Initialises `out` only on success (the caller korb_mp_clear's it). */
-static RESULT korb_pack_mpz_val(CTX *c, korb_value *sc, korb_value e, korb_mp_t out) {
+static RESULT korb_pack_mpz_val(CTX *c, korb_value e, korb_mp_t out) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *sc = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     if (FIXNUM_P(e)) { korb_mp_init_set_si(out, (korb_mp_si_t)FIX2LONG(e)); return RESULT_OK(KORB_NIL); }
     if (KORB_BIGNUM_P(e)) { korb_to_mpz(e, out); return RESULT_OK(KORB_NIL); }
     if (KORB_RATIONAL_P(e)) { korb_mp_init(out); korb_pack_rat_trunc(e, out); return RESULT_OK(KORB_NIL); }
     if (KORB_FLOAT_P(e)) {
         const double dv = korb_float_val(e);
         if (UNLIKELY(!isfinite(dv)))                       /* Integer() of Inf/NaN, as CRuby's rb_to_int */
-            return korb_raise(c, sc, KORB_E_FLOAT_DOMAIN, 0, "%s", isnan(dv) ? "NaN" : (dv < 0 ? "-Infinity" : "Infinity"));
+            return (KORB_PUBLISH(c, sc), korb_raise(c, KORB_E_FLOAT_DOMAIN, 0, "%s", isnan(dv) ? "NaN" : (dv < 0 ? "-Infinity" : "Infinity")));
         korb_mp_init_set_d(out, dv);                       /* truncates toward zero */
         return RESULT_OK(KORB_NIL);
     }
-    if (KORB_OBJECT_P(e) && korb_responds_to_coerce_p(c, sc, &e, korb_intern_lit(c->vm, "to_int", 6))) {
+    if (KORB_OBJECT_P(e) && (KORB_PUBLISH(c, sc), korb_responds_to_coerce_p(c, &e, korb_intern_lit(c->vm, "to_int", 6)))) {
         const char *const on = korb_coerce_name(c, e);     /* interned: survives the dispatch below */
         sc[0] = e;
-        const RESULT r = korb_send_impl(c, sc + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
+        const RESULT r = korb_send_impl_sp(c, sc + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         if (FIXNUM_P(r.value) || KORB_BIGNUM_P(r.value)) { korb_to_mpz(r.value, out); return RESULT_OK(KORB_NIL); }
-        return korb_raise(c, sc, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)", on, on, korb_coerce_name(c, r.value));
+        return (KORB_PUBLISH(c, sc), korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)", on, on, korb_coerce_name(c, r.value)));
     }
-    return korb_raise_no_int(c, sc, e);
+    return (KORB_PUBLISH(c, sc), korb_raise_no_int(c, e));
 }
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error "korb_m_ary_pack's Fixnum fast path writes little-endian words"
@@ -1172,21 +1176,16 @@ static RESULT korb_m_str_unpack1(CTX *c, korb_value self, korb_slice a) {
 }/* CORUBY-LEGACY(m3): cursor-io */
 
 /* EXPERIMENT KWTWIN: the general bodies read their keyword from a trailing Hash: { name: v } after the template */
-static RESULT korb_pack_kw_hash(CTX *c, korb_slice a, const char *name, size_t nlen) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
-    slots[0] = KORB_SLICE_GET(a, 0);
-    slots[1] = UNWRAP((KORB_PUBLISH(c, slots + 2), korb_hash_new(c, 1)));
-    slots[2] = ID2SYM(korb_intern_lit(c->vm, name, nlen));
-    slots[3] = KORB_SLICE_GET(a, 1);   /* staged as korb_kw_hashify does */
-    return (KORB_PUBLISH(c, slots + 4), korb_hash_set(c, slots[1], slots[2], slots[3]));
-}/* CORUBY-LEGACY(m3): cursor-io */
-
+/* out[0..1] = { a[0], {name => a[1]} }: the two arguments of the positional + kwargs form */
+static RESULT korb_pack_kw_hash(CTX *c, korb_slice a, const char *name, size_t nlen, korb_value *const out) {
+    out[0] = KORB_SLICE_GET(a, 0);
+    out[1] = UNWRAP(korb_hash_new(c, 1));
+    return korb_hash_set(c, out[1], ID2SYM(korb_intern_lit(c->vm, name, nlen)), KORB_SLICE_GET(a, 1));
+}
 /* String#unpack1(fmt, offset: v) as (fmt, v) — korb_send_kw's twin call: the keyword arrives as a positional, so the
  * call builds no Hash; one float at an in-range offset needs no result Array either (protoboeuf) */
 static RESULT korb_m_str_unpack1_off(CTX *c, korb_value self, korb_slice a) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
+    korb_value sv[2];   /* korb_pack_kw_hash fills both */
     const korb_value ov = KORB_SLICE_GET(a, 1);
     if (LIKELY(FIXNUM_P(ov))) {
         const char d = korb_pack_float1(KORB_SLICE_GET(a, 0));
@@ -1199,21 +1198,19 @@ static RESULT korb_m_str_unpack1_off(CTX *c, korb_value self, korb_slice a) {
             for (uint32_t k = 0; k < sz; k++) tmp[k] = p[(d == 'G' || d == 'g') ? sz - 1 - k : k];
             double dv;
             if (sz == 4) { float f; memcpy(&f, tmp, 4); dv = (double)f; } else memcpy(&dv, tmp, 8);
-            return (KORB_PUBLISH(c, slots), korb_float_new(c, dv));
+            return korb_float_new(c, dv);
         }
-        if (off == 0) return (KORB_PUBLISH(c, slots), korb_m_str_unpack1(c, self, KORB_SLICE_MAKE(a.p, 1)));
+        if (off == 0) return korb_m_str_unpack1(c, self, KORB_SLICE_MAKE(a.p, 1));
     }
-    CHECK((KORB_PUBLISH(c, slots), korb_pack_kw_hash(c, a, "offset", 6)));
-    return (KORB_PUBLISH(c, slots + 2), korb_m_str_unpack1(c, self, KORB_SLICE_MAKE(&slots[0], 2)));
-}/* CORUBY-LEGACY(m3): cursor-io */
-
+    CHECK(korb_pack_kw_hash(c, a, "offset", 6, sv));
+    return korb_m_str_unpack1(c, self, KORB_SLICE_MAKE(&sv[0], 2));
+}
 /* Array#pack(fmt, buffer: v) as (fmt, v): nil = no buffer; one float into a binary buffer is appended in place
  * (protoboeuf-encode) */
 static RESULT korb_m_ary_pack_buf(CTX *c, korb_value self, korb_slice a) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
+    korb_value sv[2];   /* korb_pack_kw_hash fills both */
     const korb_value bv = KORB_SLICE_GET(a, 1);
-    if (bv == KORB_NIL) return (KORB_PUBLISH(c, slots), korb_m_ary_pack(c, self, KORB_SLICE_MAKE(a.p, 1)));
+    if (bv == KORB_NIL) return korb_m_ary_pack(c, self, KORB_SLICE_MAKE(a.p, 1));
     const char d = korb_pack_float1(KORB_SLICE_GET(a, 0));
     const KorbArray *const ary = SELF_ARY;
     if (d && ary->len == 1 && KORB_FLOAT_P(korb_ary_ptr(ary)[0]) && KORB_STRING_P(bv) && KORB_STR_ENC(bv) == KORB_ENC_BINARY &&
@@ -1223,11 +1220,11 @@ static RESULT korb_m_ary_pack_buf(CTX *c, korb_value self, korb_slice a) {
         unsigned char tmp[8], out[8];
         if (sz == 4) { const float f = (float)dv; memcpy(tmp, &f, 4); } else memcpy(tmp, &dv, 8);
         for (int k = 0; k < sz; k++) out[k] = tmp[(d == 'G' || d == 'g') ? sz - 1 - k : k];
-        CHECK((KORB_PUBLISH(c, slots), korb_str_cat(c, a.p[1], (const char *)out, (uint32_t)sz)));
+        CHECK(korb_str_cat(c, a.p[1], (const char *)out, (uint32_t)sz));
         return RESULT_OK(KORB_SLICE_GET(a, 1));
     }
-    CHECK((KORB_PUBLISH(c, slots), korb_pack_kw_hash(c, a, "buffer", 6)));
-    return (KORB_PUBLISH(c, slots + 2), korb_m_ary_pack(c, self, KORB_SLICE_MAKE(&slots[0], 2)));
+    CHECK(korb_pack_kw_hash(c, a, "buffer", 6, sv));
+    return korb_m_ary_pack(c, self, KORB_SLICE_MAKE(&sv[0], 2));
 }
 /* EXPERIMENT KWTWIN (korb_send_kw): the body of C method m that takes its one keyword `kw` as a positional, or NULL */
 korb_method_fn korb_kw1_twin(struct korb_vm *vm, const struct korb_method *m, uint32_t kw) {
@@ -1564,7 +1561,7 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value self, korb_slice a, NODE *block,
                          korb_entry_opt_defaults(block) == NULL)) {   /* a lambda of 2+ required params gets the row spread (CRuby) */
                 const uint32_t rn = ra->len;
                 for (uint32_t j = 0; j < rn; j++) slots[3 + j] = korb_ary_ptr(ra)[j];   /* the row spread in rooted cells */
-                r = korb_block_yield(c, slots + 3 + rn, block, def_env, &slots[3], rn, cself);
+                r = (KORB_PUBLISH(c, slots + 3 + rn), korb_block_yield(c, block, def_env, &slots[3], rn, cself));
             } else r = (KORB_PUBLISH(c, slots + 3), korb_block_yield(c, block, def_env, &slots[2], 1, cself));
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         } else {
@@ -1582,7 +1579,7 @@ static RESULT korb_m_ary_union(CTX *c, korb_value self, korb_slice a) {
             RESULT cr = korb_coerce_to_ary(c, &ov);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (cr.value != KORB_TRUE) return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into Array", korb_coerce_name(c, KORB_SLICE_GET(a, k)));
-            KORB_REF_SET(KORB_SLICE_GET(a, k), ov);
+            KORB_SLICE_SET(a, k, ov);
         }
     }
     uint64_t sum = VAL2ARY(self)->len;

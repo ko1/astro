@@ -11,7 +11,7 @@ all: coruby koruby_regex.so ruby_prism/.done prelude_ast.so
 CRUBY ?= $(HOME)/ruby/install/master/bin/ruby
 root: root/.complete
 root/.complete: coruby koruby_regex.so tools/make_root.sh lib/ruby/rubygems/defaults/operating_system.rb $(wildcard cext/include/*.h cext/include/ruby/*.h)
-	bash tools/make_root.sh $(CRUBY)
+	KORUBY_BIN=$(abspath coruby) bash tools/make_root.sh $(CRUBY)
 .PHONY: root
 
 .PHONY: all run clean

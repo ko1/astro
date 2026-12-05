@@ -11,7 +11,7 @@
 #                                         CRUBY_SRC: its built source tree, default ~/ruby/src/master)
 set -eu
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-K=$HERE/koruby
+K=${KORUBY_BIN:-$HERE/koruby}   # coruby passes its own binary
 CRUBY=${1:-$HOME/ruby/install/master/bin/ruby}
 [ -x "$K" ] || { echo "make_root: build koruby first" >&2; exit 1; }
 SRC_LIB=$("$CRUBY" -e 'print RbConfig::CONFIG["rubylibdir"]')
@@ -66,7 +66,7 @@ for s in "$SRC_GEMS"/specifications/default/*.gemspec; do
 done
 cp -a "$SRC_BIN/gem" "$SRC_BIN/bundle" "$SRC_BIN/bundler" "$ROOT.tmp/bin/" 2>/dev/null || true
 for f in "$ROOT.tmp"/bin/*; do sed -i "1s|^#!.*|#!$K|" "$f"; done
-ln -s ../../koruby "$ROOT.tmp/bin/ruby"   # bindir/ruby_install_name (prelude/system.rb)
+ln -s "../../$(basename "$K")" "$ROOT.tmp/bin/ruby"   # bindir/ruby_install_name (prelude/system.rb)
 rm -rf "$ROOT"; mv "$ROOT.tmp" "$ROOT"
 
 # mkmf: RbConfig::MAKEFILE_CONFIG (CRuby's, with koruby's layout and DLEXT kompat.so;
