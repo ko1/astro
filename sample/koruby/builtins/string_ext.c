@@ -1525,8 +1525,14 @@ static RESULT korb_str_bit_kw(CTX *c, korb_value *slots, const korb_value kw, bo
             if (SYMBOL_P(k)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(k)));
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword");
         }
-        if (v != KORB_TRUE && v != KORB_FALSE)
-            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "lsb_first must be true or false");
+        if (v != KORB_TRUE && v != KORB_FALSE) {
+            char *ib = NULL; size_t il = 0;
+            FILE *const ms = open_memstream(&ib, &il);
+            if (ms) { korb_fprint_inspect_s(c, slots, ms, v); fclose(ms); }
+            const RESULT er = korb_raise(c, slots, KORB_E_ARGUMENT, 0, "expected true or false as lsb_first: %s", ib ? ib : "");
+            free(ib);
+            return er;
+        }
         *lsb_first = (v == KORB_TRUE);
     }
     return RESULT_OK(KORB_NIL);
@@ -1535,7 +1541,11 @@ static RESULT korb_str_bit_kw(CTX *c, korb_value *slots, const korb_value kw, bo
 /* CRuby's str_bit_offset_from_index / str_bit_length_from_index: #to_int, then a non-negative
  * offset (a length when is_len); a Bignum within uint64 saturates (it is past any string). */
 static RESULT korb_str_bit_u64(CTX *c, korb_value *slots, korb_value v, const bool is_len, uint64_t *const out) {
-    if (!KORB_INTEGER_P(v)) {
+    if (KORB_FLOAT_P(v)) {                                /* rb_to_int: Float#to_int truncates */
+        const RESULT fr = korb_flt_toint(c, slots, korb_float_val(v), 3);
+        if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
+        v = fr.value;
+    } else if (!KORB_INTEGER_P(v)) {
         slots[0] = v;                                     /* the original, rooted for the message */
         const RESULT cr = korb_coerce_to_int(c, slots + 1, &v);   /* Float truncates; #to_int otherwise */
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
@@ -1599,7 +1609,76 @@ static RESULT korb_str_bit_read(CTX *c, korb_value *slots, korb_ref self, korb_s
     const bool on = ((unsigned char)korb_str_ptr(s)[off >> 3] & KORB_STR_BITMASK(off, lsb)) != 0;
     return RESULT_OK(as_bool ? (on ? KORB_TRUE : KORB_FALSE) : LONG2FIX(on ? 1 : 0));
 }
-static RESULT korb_m_str_bit_get(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { return korb_str_bit_read(c, slots, self, a, false); }
+/* CRuby's str_bit_region_read: the logical bits beg..beg+len-1 as an Integer, first bit least significant. */
+static RESULT korb_str_bit_region(CTX *c, korb_value *slots, const KorbString *const s, const uint64_t beg, const uint64_t len, const bool lsb) {
+    const unsigned char *const p = (const unsigned char *)korb_str_ptr(s);
+    const uint64_t end = beg + len;
+    uint64_t word = 0;
+    unsigned char *buf = NULL;
+    if (len > 62) {
+        buf = calloc((size_t)((len + 7) / 8), 1);   /* libc-stable: the bignum alloc below may move s */
+        if (!buf) abort();
+    }
+    for (uint64_t pos = beg; pos < end; ) {
+        const uint64_t bi = pos / 8;
+        const unsigned lo = (unsigned)(pos % 8);
+        const unsigned hi = ((end - 1) / 8 == bi) ? (unsigned)((end - 1) % 8) : 7;
+        const unsigned n = hi - lo + 1;
+        unsigned chunk; uint64_t shift;
+        if (lsb) { chunk = (p[bi] >> lo) & ((1u << n) - 1); shift = pos - beg; }
+        else     { chunk = (p[bi] >> (7 - hi)) & ((1u << n) - 1); shift = (end - 1) - (pos + n - 1); }
+        if (buf) {
+            const size_t i = (size_t)(shift / 8); const unsigned off = (unsigned)(shift % 8);
+            buf[i] |= (unsigned char)(chunk << off);
+            if (off + n > 8) buf[i + 1] |= (unsigned char)(chunk >> (8 - off));
+        } else {
+            word |= (uint64_t)chunk << shift;
+        }
+        pos += n;
+    }
+    if (!buf) return RESULT_OK(LONG2FIX((korb_sword_t)word));
+    korb_mp_t z; korb_mp_init(z);
+    korb_mp_import(z, (size_t)((len + 7) / 8), -1, 1, 0, 0, buf);
+    free(buf);
+    const RESULT r = korb_big_from_mpz(c, slots, z);
+    korb_mp_clear(z);
+    return r;
+}
+/* bit_get(offset) / bit_get(offset, length) / bit_get(range): a region that does not fit is nil (no clamp). */
+static RESULT korb_m_str_bit_get(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    uint32_t pos; bool lsb;
+    CHECK(korb_str_bit_split(c, slots, a, &pos, &lsb));
+    KORB_ARGC_CHECK(c, slots, pos, 1, 2);
+    const korb_value target = KORB_SLICE_GET(a, 0);
+    const bool is_range = KORB_RANGE_P(target);
+    uint64_t beg = 0, len = 0, end_excl = 0;
+    bool end_open = false;
+    if (pos == 1 && !is_range) {
+        CHECK(korb_str_bit_u64(c, slots, target, false, &beg));
+        const KorbString *const s = VAL2STR(KORB_REF_GET(self));   /* after #to_int */
+        if (beg / 8 >= (uint64_t)s->len) return RESULT_OK(KORB_NIL);
+        const bool on = ((unsigned char)korb_str_ptr(s)[beg >> 3] & KORB_STR_BITMASK(beg, lsb)) != 0;
+        return RESULT_OK(LONG2FIX(on ? 1 : 0));
+    }
+    if (is_range) {
+        if (UNLIKELY(pos == 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "bit length not allowed with a Range");
+        CHECK(korb_str_bit_range(c, slots, target, &beg, &end_excl, &end_open));
+    } else {
+        CHECK(korb_str_bit_u64(c, slots, target, false, &beg));
+        CHECK(korb_str_bit_u64(c, slots, KORB_SLICE_GET(a, 1), true, &len));
+    }
+    const KorbString *const s = VAL2STR(KORB_REF_GET(self));   /* after #to_int */
+    const uint64_t total = (uint64_t)s->len * 8u;
+    if (beg > total) return RESULT_OK(KORB_NIL);
+    if (is_range) {
+        uint64_t e = end_open ? total : end_excl;
+        if (e < beg) e = beg;
+        len = e - beg;
+    }
+    if (len > total - beg) return RESULT_OK(KORB_NIL);
+    if (len == 0) return RESULT_OK(LONG2FIX(0));
+    return korb_str_bit_region(c, slots, s, beg, len, lsb);
+}
 static RESULT korb_m_str_bit_setp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_str_bit_read(c, slots, self, a, true); }
 
 /* op: +1 set, -1 clear, 0 flip (CRuby's str_mutate_bit).  The frozen check (a chilled string's warning
