@@ -3491,7 +3491,7 @@ korb_dispatch_cfunc_traced(CTX *c, korb_value *slots, const struct korb_method *
         if (UNLIKELY(tr.state != KORB_NORMAL)) { korb_cframe_leave(c, saved); return tr; }
     }
     korb_cframe_leave(c, saved);
-    if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(r.value)) korb_bt_unwind(c, VAL2EXC(r.value), line, mid, m);
+    if (UNLIKELY(r.state == KORB_RAISE) && KORB_EXC_P(slots[0])) korb_bt_unwind(c, VAL2EXC(slots[0]), line, mid, m);   /* the :return hook may have moved it */
     if (!rbc) {
         if (UNLIKELY(r.state == KORB_RAISE) && !mm) CHECK(korb_trace_c_raise(c, slots + 1, link, &slots[0], m, cbase[-1]));
         const RESULT tr = korb_trace_cfunc(c, slots + 1, KORB_TRE_C_RETURN, m, link, cbase[-1], r.state == KORB_NORMAL ? slots[0] : KORB_NIL);
