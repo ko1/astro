@@ -79,8 +79,8 @@ static RESULT korb_m_ary_cmp_body(CTX *c, korb_value *slots, korb_ref self, korb
     const uint32_t m = xl0 < yl0 ? xl0 : yl0;
     for (uint32_t i = 0; i < m; i++) {
         const korb_value xi = korb_ary_ptr(VAL2ARY(slots[0]))[i], yi = korb_ary_ptr(VAL2ARY(slots[1]))[i];
-        if (xi == yi && !KORB_FLOAT_P(xi)) continue;   /* identical (also breaks self-referential) */
-        if (UNLIKELY(korb_eq_needs_send(xi) || korb_eq_needs_send(yi))) {   /* user/Comparable element → dispatch <=> */
+        if (xi == yi && !KORB_FLOAT_P(xi) && (LIKELY(!c->vm->cmp_redefined) || KORB_ARRAY_P(xi)) && !korb_str_sub_p(xi)) continue;   /* identical (also breaks self-referential); CRuby sends <=> even then */
+        if (UNLIKELY(c->vm->cmp_redefined || korb_eq_needs_send(xi) || korb_eq_needs_send(yi) || korb_str_sub_p(xi) || korb_str_sub_p(yi))) {   /* user/Comparable element → dispatch <=> */
             slots[2] = xi; slots[3] = yi;
             RESULT cr = korb_send(c, slots + 4, c->vm->mid_cmp, 0, 1);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
