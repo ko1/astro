@@ -1099,6 +1099,12 @@ static RESULT korb_m_rat_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
         if (n == 0) return korb_rat_new_v(c, slots, LONG2FIX(1), LONG2FIX(1));
         korb_mp_t zn, zd, rn, rd; korb_to_mpz(slots[0], zn); korb_to_mpz(slots[1], zd); korb_mp_init(rn); korb_mp_init(rd);
         const unsigned long an = (unsigned long)(n < 0 ? -n : n);
+        /* same size guard as korb_int_pow: GMP aborts (SIGFPE) on a result it cannot allocate */
+        if ((korb_mp_cmpabs_ui(zn, 1) > 0 && (double)an * (double)korb_mp_sizeinbase(zn, 2) > 1073741824.0) ||
+            (korb_mp_cmpabs_ui(zd, 1) > 0 && (double)an * (double)korb_mp_sizeinbase(zd, 2) > 1073741824.0)) {
+            korb_mp_clear(zn); korb_mp_clear(zd); korb_mp_clear(rn); korb_mp_clear(rd);
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");
+        }
         korb_mp_pow_ui(rn, zn, an); korb_mp_pow_ui(rd, zd, an);
         if (n < 0) { korb_mp_swap(rn, rd); if (korb_mp_sgn(rd) < 0) { korb_mp_neg(rn, rn); korb_mp_neg(rd, rd); } }
         slots[2] = UNWRAP(korb_big_from_mpz(c, slots + 2, rn));

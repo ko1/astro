@@ -2869,6 +2869,33 @@ static RESULT korb_io_mode_coerce(CTX *c, korb_value *slots, korb_value *mv, cha
 #undef KORB_IO_BAD_MODE
 }
 
+/* rb_io_fmode_modestr: "r" "rb" "r+" "w" "wb" "wx" "w+" "a" "ab+" … from a mode string and its rw bits */
+static void korb_io_fmode_str(const char *const ms, const int rw, char *const out) {
+    const bool app = ms[0] == 'a', bin = strchr(ms, 'b') != NULL, excl = strchr(ms, 'x') != NULL;
+    const bool create = ms[0] == 'w' || ms[0] == 'a';
+    char *o = out;
+    *o++ = app ? 'a' : (rw == 3 ? (create ? 'w' : 'r') : (rw == 1 ? 'r' : 'w'));
+    if (bin) *o++ = 'b';
+    if (rw == 3) *o++ = '+';
+    if (excl && !app && (rw & 2)) *o++ = 'x';
+    *o = '\0';
+}
+
+/* the rw bits of an IO: its @__io_mode, else (a std stream carries none) what its fd number implies */
+static int korb_io_rw_by_fd(CTX *c, const korb_value io, const int fd) {
+    const korb_value v = korb_ivar_get(c, io, ID2SYM(korb_io_mode_mid(c)));
+    if (FIXNUM_P(v)) return (int)FIX2LONG(v);
+    return fd == 0 ? 1 : fd <= 2 ? 2 : 3;
+}
+
+/* the mode string of an IO as CRuby prints it (@__io_modestr when set) */
+static void korb_io_cur_fmode_str(CTX *c, const korb_value io, const int fd, char *const out) {
+    char ms[16] = "";
+    const korb_value m = korb_ivar_get(c, io, ID2SYM(korb_intern_lit(c->vm, "@__io_modestr", 13)));
+    if (KORB_STRING_P(m)) (void)korb_io_mode_arg(m, ms, sizeof ms);
+    korb_io_fmode_str(ms, korb_io_rw_by_fd(c, io, fd), out);
+}
+
 /* IO#reopen(path, mode) / IO#reopen(io) — make this stream refer to another
  * file or descriptor, keeping the same IO object identity. */
 static RESULT korb_m_io_reopen(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -2911,6 +2938,18 @@ static RESULT korb_m_io_reopen(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (na_ >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL && !KORB_HASH_P(KORB_SLICE_GET(a, 1)) &&
             !korb_io_mode_arg(KORB_SLICE_GET(a, 1), mode, sizeof mode))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid access mode");
+        if (rep != NULL && rep->fd >= 0 && rep->fd <= 2 && na_ >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL && !KORB_HASH_P(KORB_SLICE_GET(a, 1))) {
+            const int srw = korb_io_rw_by_fd(c, KORB_REF_GET(self), rep->fd), nrw = korb_io_mode_rw(mode);
+            if ((srw & nrw) != srw) {   /* CRuby: a std stream cannot lose a direction */
+                char from[16], to[16];
+                korb_io_cur_fmode_str(c, KORB_REF_GET(self), rep->fd, from);
+                korb_io_fmode_str(mode, nrw, to);
+                return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "<STD%s> can't change access mode from \"%s\" to \"%s\"",
+                                  rep->fd == 0 ? "IN" : rep->fd == 1 ? "OUT" : "ERR", from, to);
+            }
+        }
+        if (rep != NULL && rep->fd >= 0 && rep->fd <= 2 && (korb_io_open_flags(mode) & O_EXCL))   /* CRuby's freopen of a std stream */
+            return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "exclusive access mode is not supported");
         /* Re-point the same descriptor at another file, keeping the fd number
            (a reopened $stdout must stay fd 1).  dup2 does that atomically. */
         const int nfd = open(path, korb_io_open_flags(mode), 0666);
@@ -2968,6 +3007,16 @@ static RESULT korb_m_io_reopen(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (UNLIKELY(was_closed)) return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "closed stream");
     KorbIORep *const other = korb_io_rep(c, slots[0]);
     if (UNLIKELY(!korb_io_open_p(other))) return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "closed stream");
+    if (rep->fd >= 0 && rep->fd <= 2) {
+        const int orw = korb_io_rw_by_fd(c, slots[0], other->fd);
+        if ((rep->fd == 0 && !(orw & 1)) || (rep->fd != 0 && !(orw & 2))) {   /* CRuby: std stream keeps its direction */
+            char from[16], to[16];
+            korb_io_cur_fmode_str(c, KORB_REF_GET(self), rep->fd, from);
+            korb_io_cur_fmode_str(c, slots[0], other->fd, to);
+            return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "<STD%s> can't change access mode from \"%s\" to \"%s\"",
+                              rep->fd == 0 ? "IN" : rep->fd == 1 ? "OUT" : "ERR", from, to);
+        }
+    }
     (void)korb_io_flush_rep(other);
     (void)korb_io_flush_rep(rep);
     /* the other stream's *logical* position (fd offset minus its read-ahead) —

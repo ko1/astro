@@ -387,10 +387,8 @@ static RESULT korb_int_round_to(CTX *c, korb_value *slots, korb_sword_t v, int k
             /* 10^-ndig exceeds every Fixnum, so |v| < 10^-ndig / 2: the result is
              * 0, or ±10^-ndig for a floor/ceil that moves away from zero. */
             const int sign = (kind == 0 && v < 0) ? -1 : (kind == 1 && v > 0) ? 1 : 0;
-            if (sign == 0) {
-                if (UNLIKELY(kind <= 1 && ndig == INT32_MIN)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");   /* CRuby floor / ceil: -ndigits overflows int */
-                return RESULT_OK(LONG2FIX(0));
-            }
+            if (sign == 0) return RESULT_OK(LONG2FIX(0));   /* CRuby int_round_zero_p: 0 before 10**-ndigits is built */
+            if (UNLIKELY(kind <= 1 && ndig == INT32_MIN)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");   /* CRuby floor / ceil: -ndigits overflows int */
             slots[0] = UNWRAP(korb_int_pow(c, slots, LONG2FIX(10), LONG2FIX(-ndig), 0));
             return sign > 0 ? RESULT_OK(slots[0]) : korb_send(c, slots + 1, korb_intern_lit(c->vm, "-@", 2), 0, 0);
         }
@@ -444,10 +442,8 @@ static RESULT korb_bigint_round_to(CTX *c, korb_value *slots, korb_value bigself
         const bool neg = korb_mp_sgn(z) < 0;
         korb_mp_clear(z);
         const int sign = (kind == 0 && neg) ? -1 : (kind == 1 && !neg) ? 1 : 0;
-        if (sign == 0) {
-            if (UNLIKELY(kind <= 1 && ndig == INT32_MIN)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");   /* CRuby floor / ceil: -ndigits overflows int */
-            return RESULT_OK(LONG2FIX(0));
-        }
+        if (sign == 0) return RESULT_OK(LONG2FIX(0));       /* CRuby int_round_zero_p: 0 before 10**-ndigits is built */
+        if (UNLIKELY(kind <= 1 && ndig == INT32_MIN)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");   /* CRuby floor / ceil: -ndigits overflows int */
         slots[0] = UNWRAP(korb_int_pow(c, slots, LONG2FIX(10), LONG2FIX(-ndig), 0));
         return sign > 0 ? RESULT_OK(slots[0]) : korb_send(c, slots + 1, korb_intern_lit(c->vm, "-@", 2), 0, 0);
     }

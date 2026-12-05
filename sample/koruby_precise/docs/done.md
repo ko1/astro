@@ -3,6 +3,27 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-12-05: 条件の端のない範囲 (1..) / (..2) の flip-flop が SEGV（gate は未実施。手のテスト: flipflop_endless_1205。素・STRESS 7+PURGE で CRuby と差 0、sp2 で確認）
+
+- [済 12/05] repro_cov_flipflop_endless_1130: `eval("if (1..) then :t else :f end")` が SEGV（CRuby は :f）。
+  parse.c の kp_cond_operand が、端が無い（prism の left / right が NULL）flip-flop の端を NULL のまま node に渡していた。
+  直し: 端が無ければ nil の lit node（偽）にした。`(1..)` `(..2)` `(nil..nil)` `(1...)` `(...2)` `(..nil)` と if / unless / 三項 / while / `&&` / `!` の形を CRuby と照合（整数リテラルは `$.` との比較なので全部偽、警告も同じ）。node.def・評価器は変更なし。
+
+## 2026-12-05: Integer / Float の floor・ceil に INT_MIN の桁を渡すと 0 でなく ArgumentError（gate は未実施。手のテスト: int_floor_hugendig_1205。素・STRESS 7+PURGE で CRuby master と差 0、sp2 で確認）
+
+- [済 12/05] repro_float_round_bigdigits_1129: `(10**20).floor(-(2**31))` / `1e20.floor(-(2**31))` が CRuby master は 0（CRuby の aa0e4f2bd7「Return 0 early from Integer#floor/#ceil when 10**-ndigits is too large」、12/02 の変更）、koruby は ArgumentError "exponent is too large"。todo の「メモリを使い切る」は今の木では再現せず（ArgumentError で止まる。推定の記述だった）。
+  builtins/float.c の korb_int_round_to / korb_bigint_round_to が、10**-ndigits が 2|self| を超える 0 の返し（CRuby の int_round_zero_p）より先に、桁が INT_MIN なら raise していた。
+  直し: 0 を返す場合（floor の非負・ceil の非正）は先に 0。raise は 0 から離れる向き（floor の負・ceil の正）だけに残した（CRuby master も ArgumentError）。round / truncate は元から 0。
+  注意: sp2 の gate 用 CRuby（4282b7110c）は 12/02 の変更を含まず、`5.floor(-(2**30))` で終わらない。dev_cmp の照合は sp2 の CRuby 側が終わらず使えなかったので、CRuby master（61edb1923a、手元）の出力との diff 0 を素と STRESS 7+PURGE の koruby で確認した。その後 `-(2**30)` の行（旧 CRuby が終わらない）をテストから外した。外した後の版は koruby 側を流し直していない（行を削っただけ）。gate の CRuby を更新するまで、正の floor の非 INT_MIN の桁は旧 CRuby 側の挙動が違う可能性（未確認）。
+
+## 2026-12-05: 無限の元（Enumerator.produce / (1..)）にブロックなしの each_slice / each_cons / with_index / chunk をつないで first(n)（gate は未実施。手のテスト: enum_inf_chain_1205。素・STRESS 7+PURGE で CRuby と差 0、sp2 で確認）
+
+- [済 12/05] repro_produce_each_slice_1129 / repro_produce_with_index_1129 / repro_chunk_inf_first_1201: `Enumerator.produce(1) { _1 + 1 }.each_slice(2).first(1)` が止まり、`.with_index.first(2)` がメモリを使い切り、`(1..).chunk { _1 / 3 }.first(2)` が終わらなかった。
+  原因: Enumerator#each_slice / each_cons / with_index（C）は、元が plain generator（mode 3）でも先に全部を配列にしていた。Enumerable#chunk（prelude）は全 chunk を配列 r に溜めて最後にまとめて yield していた。
+  直し: prelude/enumerator.rb に each_slice / each_cons の wrapper を足し（mode 3 のときだけ each で流す。それ以外は alias した C 版へ）、with_index に mode 3 の枝を足した（ブロックなしは to_enum、ありは each で流す）。prelude/enumerable.rb の chunk は、次の chunk が始まった時点で前の chunk を yield する形にした。generator の駆動の仕組みは変えていない。
+  確かめていない: Enumerator.new の各メソッド全般（each_entry・zip など）で同じ形が無いか、cycle / lazy の元での each_slice。
+  副作用: chunk の予約 Symbol（`:_foo`）の RuntimeError が、それまでの chunk を yield した後に出る（CRuby と同じ順）。
+
 ## 2026-12-05: File.expand_path / absolute_path の長い path（gate は未実施。手のテスト: expand_path_long_1205。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、sp2 で確認）
 
 - [済 12/05] cruby_cov/file_more:expand_path_long: `File.expand_path("a/" * 3000, "/")` が 2048 文字で切れ、`"../" * 3000 + "x"` が buffer overflow（rc 134）だった。
@@ -10549,3 +10570,15 @@ saruby の t/hand（~/ruby/rubyharness）の WHOLE_CRASH 3 件（string / array 
 - `Process.clock_getres(clk, :hertz)` が ArgumentError（11/29 の 416e6f1cb からの退行）: prelude/system.rb の clock_getres に `:hertz`（1 秒あたりの刻みの数 = `1e9 / ns`、Float）を足した。`clock_gettime` の :hertz は CRuby も ArgumentError のまま。
 - 確認: t/hand/struct_values_at_max_end_1205.rb・clock_getres_hertz_1205.rb（素・STRESS 7+PURGE・STRESS 64+PURGE。dev_cmp.sh -3、sp3）。clock は CRuby と一致。struct は CRuby master（61edb1923a、~/ruby/install/master）と手で比べて一致。gate の CRuby（4282b7110c、11/25）は 14f57d20f9（11/27）より古く `values_at(0, 0..max)` を ArgumentError にするので、dev_cmp の差はその 2 行だけ。test-all は sp3 の dev の木で test_process `-n /test_clock_getres/` 9 tests 0F 0E、test_struct `-n /values_at/` 2 tests 0F 0E。
 - 注意: Array#values_at にも同じ形（`len + (end - beg) - 1` の符号付き加算）が builtins/array_int_ext.c にあり、`[1,2].values_at(0, 0..2**63-1)` は未確認（別件で確かめる）。
+
+## 標準入出力の reopen のモード検査 (2026-12-05、reopen)
+- 症状: 読み取り専用の File で `$stdout.reopen(f)` すると CRuby は ArgumentError「<STDOUT> can't change access mode from "w" to "r"」、koruby は黙って通し、以降の `puts` が消えた。`STDIN.reopen(io)` / `STDIN.reopen(path, "a" / "wb" …)` も同じ（cruby_cov/io の reopen_stdout_r・reopen_stdin_wrong_mode・reopen_modestr）。
+- 直し: builtins/io.c の korb_m_io_reopen の入口に、CRuby の io_reopen / rb_io_reopen と同じ検査を足した（fd 0/1/2 の受け手だけ）。IO を渡す形は stdin なら donor が読めること、stdout / stderr なら書けること。path + mode の形は受け手の方向を失うモードを拒む。stdout / stderr に `x` 付き（"wx" "wbx"）は ArgumentError「exclusive access mode is not supported」。文言用に korb_io_fmode_str（rb_io_fmode_modestr 相当）・korb_io_rw_by_fd・korb_io_cur_fmode_str を足した。
+- 確認: t/hand/reopen_std_mode_1205.rb（子 process で流す）と repro_reopen_stdout_readonly.rb を 素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致（dev_cmp.sh -3、sp2、DEV_SP3_DIR=dev_reopen）。
+- 注意: 標準入出力かどうかは fd 番号 0/1/2 で見ている（CRuby は prep された stdio か）。0/1/2 を閉じて File を開き直した場合は区別しない（未確認）。dev_cmp は DEV_SP3_DIR を他の agent と分けないと、同じ木の prelude_ast.c が壊れて build が落ちた。
+
+## Rational ** 巨大な整数の SIGFPE・bytes だけの Random::Formatter の random_number (2026-12-05、rational-random)
+- `Rational(10, 3) ** 100_000_000_000` が GMP の mpz_pow_ui で SIGFPE（GMP の確保失敗の abort）だった: korb_m_rat_pow（korb_runtime.c）に korb_int_pow と同じ大きさの検査（|底| >= 2 で 指数 x ビット長 > 2^30 なら ArgumentError「exponent is too large」）を分子・分母それぞれに足した。0 / ±1 の底は検査に掛からず従来どおり厳密に返る。
+- `Random::Formatter` を extend して `bytes` だけ持つ object の `random_number(2**40)` が止まっていた: lib/ruby/random/formatter.rb に koruby が足していた `random_number` / `rand` / `__rand_float`（CRuby の formatter.rb には無い。prelude の定義を上書きしていた）を消し、prelude/system.rb の `__fmt_int` を CRuby の random_ulong_limited / random_ulong_limited_big（4 / 8 バイトをまとめて読み、残りのビットを使い回す。2^62 以上は 32 ビット語の MSW 先頭の棄却）に合わせた。決まった列を返す bytes で CRuby と同じ値になる。
+- 同じ所で `__fmt_float`（random_real: LE の 2 語 a, b から (a>>5)・(b>>6)。閉じた Float の Range は int_pair_to_real_inclusive）と `__fmt_bytes`（bytes が String 以外で TypeError、長さが違うと RangeError「random data too short / too long N」）も CRuby に合わせた。P2 の random_more（custom_bytes_float / too_short / too_long / not_string）はこれで直る見込み（再走は未確認）。
+- 確認: t/hand/rational_huge_exp_1205.rb・random_number_bytes_1205.rb と repro 2 本（dev_cmp.sh、DEV_SP3_DIR=dev_rational）。
