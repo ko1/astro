@@ -1423,27 +1423,21 @@ static RESULT korb_m_ary_delete_at(CTX *c, korb_value *slots, korb_ref self, kor
 }
 static RESULT korb_m_ary_rindex(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     int32_t start = -1;                              /* -1: the last element */
-    uint32_t end_pos = 0;
     if (UNLIKELY(KORB_SLICE_LEN(a) >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1)))) {
         if (KORB_SLICE_LEN(a) == 1 && block == NULL) return korb_ary_to_enum_unsized(c, slots, self, "rindex", a);   /* RETURN_ENUMERATOR: offset: is replayed, not checked yet */
-        bool has; korb_sword_t off;                  /* rb_ary_rindex's offset: negative → from the end, else the lowest index */
+        bool has; korb_sword_t off;                  /* rb_ary_rindex's offset: where the backward search starts (negative → from the end) */
         CHECK(korb_ary_offset_kw(c, slots, &a, &has, &off));
         if (has) {
             const korb_sword_t len = (korb_sword_t)VAL2ARY(KORB_REF_GET(self))->len;
-            if (off < 0) {
-                if (len + off < 0) return RESULT_OK(KORB_NIL);
-                start = (int32_t)(len + off);
-            } else {
-                if (off >= len) return RESULT_OK(KORB_NIL);
-                end_pos = (uint32_t)off;
-            }
+            if (off < 0 && (off += len) < 0) return RESULT_OK(KORB_NIL);
+            if (off < len - 1) start = (int32_t)off;   /* past the end clamps to the last element */
         }
     }
     if (block != NULL && KORB_SLICE_LEN(a) > 0) CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "given block not used"));   /* arg wins */
     if (block == NULL && KORB_SLICE_LEN(a) == 0)     /* no needle, no block → Enumerator (no size fn) */
         return korb_ary_to_enum_unsized(c, slots, self, "rindex", a);
     if (block != NULL && KORB_SLICE_LEN(a) == 0) {   /* block form (arg, if given, wins per CRuby) */
-        for (int32_t i = start >= 0 ? start : (int32_t)VAL2ARY(KORB_REF_GET(self))->len - 1; i >= (int32_t)end_pos; i--) {
+        for (int32_t i = start >= 0 ? start : (int32_t)VAL2ARY(KORB_REF_GET(self))->len - 1; i >= 0; i--) {
             if (i >= (int32_t)VAL2ARY(KORB_REF_GET(self))->len) continue;   /* re-check size: the block may have shrunk self */
             slots[0] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];
             RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself);
@@ -1454,7 +1448,7 @@ static RESULT korb_m_ary_rindex(CTX *c, korb_value *slots, korb_ref self, korb_s
     }
     slots[0] = KORB_SLICE_GET(a, 0);                    /* needle (root across element == dispatch) */
     const bool eqr = KORB_EQ_REDEF(c);   /* read once: the loop calls out of line */
-    for (int32_t i = start >= 0 ? start : (int32_t)VAL2ARY(KORB_REF_GET(self))->len - 1; i >= (int32_t)end_pos; i--) {
+    for (int32_t i = start >= 0 ? start : (int32_t)VAL2ARY(KORB_REF_GET(self))->len - 1; i >= 0; i--) {
         if (UNLIKELY(i >= (int32_t)VAL2ARY(KORB_REF_GET(self))->len)) continue;   /* an element's == may shrink self */
         const korb_value e = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];
         if (korb_eq_send_p_(eqr, e, slots[0])) {  /* user == → dispatch (element == needle) */
