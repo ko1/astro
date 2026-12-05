@@ -186,7 +186,7 @@ module JSON
               else
                 nest_in
                 stack << {}
-                ostack << (st = [nil, 0, NO_DUP, start])
+                ostack << (st = [nil, 0, NO_DUP, start, on_load ? [] : nil])
                 c = read_key(c, st)
                 next
               end
@@ -276,6 +276,21 @@ module JSON
                   raise_syntax("expected ',' or '}' after object value, got: %s")
                 end
                 @pos += 1
+                # parser.c inserts at close, so a key that on_load mutated meanwhile (the same Array) collides
+                if st[4] && NO_DUP.equal?(st[2])
+                  top.rehash
+                  if top.size != count
+                    seen = {}
+                    st[4].each do |k|
+                      n = seen.size
+                      seen[k] = true
+                      if seen.size == n
+                        st[2] = k
+                        break
+                      end
+                    end
+                  end
+                end
                 if !NO_DUP.equal?(dup = st[2]) && !@allow_duplicate_key
                   dup = dup.name if Symbol === dup
                   @pos = st[3]
@@ -307,6 +322,7 @@ module JSON
             key = parse_string(true)
             key = @on_load.call(key) if @on_load
             st[0] = key
+            st[4] << key if st[4]
             @phase = PHASE_VALUE
           elsif st[1] == 0
             raise_syntax('expected object key, got %s')
