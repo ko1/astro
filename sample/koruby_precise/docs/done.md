@@ -3,6 +3,13 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-12-05: File.expand_path / absolute_path の長い path（gate は未実施。手のテスト: expand_path_long_1205。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、sp2 で確認）
+
+- [済 12/05] cruby_cov/file_more:expand_path_long: `File.expand_path("a/" * 3000, "/")` が 2048 文字で切れ、`"../" * 3000 + "x"` が buffer overflow（rc 134）だった。
+  builtins/file.c の korb_file_expand が raw / basebuf / out を 8192、starts を 1024 の固定長で持ち、超えると黙って切る・depth 1024 超の成分を捨てる・starts を溢れさせていた。
+  直し: 入力（path・base・HOME・PATH_MAX 3 つ分）から容量を出して malloc（cleanup 属性で全ての return で free）。切り詰めと depth の上限を外した。`~user` の pw_dir だけ PATH_MAX で頭打ち。
+  確かめていない: 数 MB 級の path の速さ（成分ごとの memcpy だけで、2 次の処理は足していない）。
+
 ## 2026-12-05: exec("\t\n ")（空白と改行だけ）が ENOENT にならない（gate は未実施。手のテスト: exec_blank_newline_1205。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、sp2 で確認）
 
 - [済 12/05] cruby_cov/process:exec_blank_tab: `exec("\t\n ")` が CRuby は Errno::ENOENT（message は文字列そのまま）、koruby は何も出さずスクリプトごと終わっていた。
