@@ -166,6 +166,7 @@ class BasicSocket < IO
   # Try the non-blocking op first and park only when it says EAGAIN: a POLL
   # wakeup is not a guarantee that the next call won't block.
   def recv(maxlen, flags = 0, outbuf = nil)
+    raise IOError, "recv for buffered IO" if __read_pending?
     loop do
       r = __sock_recv(fileno, maxlen, flags)
       if r
@@ -181,6 +182,7 @@ class BasicSocket < IO
   end
   # Never parks: "would block" is IO::EAGAINWaitReadable, or :wait_readable.
   def recv_nonblock(maxlen, flags = 0, outbuf = nil, exception: true)
+    raise IOError, "recvfrom for buffered IO" if __read_pending?
     r = __sock_recv(fileno, maxlen, flags)
     if r.nil?
       return :wait_readable unless exception
@@ -233,6 +235,7 @@ class BasicSocket < IO
   # An optional third argument is an output buffer: it is filled in place and
   # returned, keeping its own encoding (CRuby).
   def recvfrom(maxlen, flags = 0, outbuf = nil)
+    raise IOError, "recv for buffered IO" if __read_pending?
     loop do
       r = __sock_recvfrom(fileno, maxlen, flags)
       if r
@@ -251,6 +254,7 @@ class BasicSocket < IO
   end
 
   def recvfrom_nonblock(maxlen = 65536, flags = 0, outbuf = nil, exception: true)
+    raise IOError, "recvfrom for buffered IO" if __read_pending?
     r = __sock_recvfrom(fileno, maxlen, flags)
     unless r
       return :wait_readable unless exception
@@ -273,13 +277,35 @@ class BasicSocket < IO
   # there, an AF_UNSPEC one of this socket's type.
   private def __as_addrinfo(a) = a.is_a?(Addrinfo) ? a : __own_addrinfo(a || ["AF_UNSPEC", 0, "", ""])
 
-  def recvmsg(maxlen = nil, flags = 0, opts = nil, scm_rights: false)
+  # CRuby's NUM2SIZET + buffer allocation: a negative or huge length is an ArgumentError.
+  # NUM2SIZET comes first, the buffered-IO check next, the allocation (ArgumentError) last.
+  private def __conv_recvmsg_len(n)
+    return if n.nil?
+    n = Integer.try_convert(n) || raise(TypeError, "no implicit conversion of #{n.class} into Integer")
+    raise RangeError, "bignum too big to convert into 'unsigned long long'" if n >= 2**64 || n < -2**63
+    n
+  end
+  private def __chk_recvmsg_len(n)
+    raise ArgumentError, "negative string size (or size too big)" if n && (n < 0 || n >= 2**63)
+  end
+
+  def recvmsg(maxlen = nil, flags = 0, maxctl = nil, scm_rights: false)
+    maxlen = __conv_recvmsg_len(maxlen)
+    maxctl = __conv_recvmsg_len(maxctl)
+    raise IOError, "recvmsg for buffered IO" if __read_pending?
+    __chk_recvmsg_len(maxlen)
+    __chk_recvmsg_len(maxctl)
     r = recvfrom(maxlen || 65536, flags)
     return nil if r.nil?
     [r[0], __as_addrinfo(r[1]), 0]
   end
 
-  def recvmsg_nonblock(maxlen = nil, flags = 0, opts = nil, scm_rights: false, exception: true)
+  def recvmsg_nonblock(maxlen = nil, flags = 0, maxctl = nil, scm_rights: false, exception: true)
+    maxlen = __conv_recvmsg_len(maxlen)
+    maxctl = __conv_recvmsg_len(maxctl)
+    raise IOError, "recvmsg for buffered IO" if __read_pending?
+    __chk_recvmsg_len(maxlen)
+    __chk_recvmsg_len(maxctl)
     r = recvfrom_nonblock(maxlen || 65536, flags, nil, exception: exception)
     return r unless r.is_a?(Array)      # :wait_readable, or nil at EOF
     [r[0], __as_addrinfo(r[1]), 0]
