@@ -6006,8 +6006,16 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_IMAGINARY_NODE:      /* `3i` / `1.5i` / `2ri` → Complex(0, numeric) */
         return ALLOC_node_imaginary(tc->na, transduce(tc, ((const pm_imaginary_node_t *)node)->numeric));
 
-      case PM_IMPLICIT_NODE:       /* hash shorthand `{x:, y:}` — value = the named local/call */
-        return transduce(tc, ((const pm_implicit_node_t *)node)->value);
+      case PM_IMPLICIT_NODE: {     /* hash shorthand `{x:, y:}` — value = the named local/call */
+        const pm_node_t *const iv = ((const pm_implicit_node_t *)node)->value;
+        if (PM_NODE_TYPE_P(iv, PM_CALL_NODE)) {   /* the lookup fell back to a method: a vcall (NameError on a miss), as prism 17e250d0b3 */
+            pm_call_node_t vc;
+            memcpy(&vc, iv, sizeof vc);
+            vc.base.flags |= PM_CALL_NODE_FLAGS_VARIABLE_CALL;
+            return transduce(tc, (const pm_node_t *)&vc);
+        }
+        return transduce(tc, iv);
+      }
 
       case PM_STRING_NODE: {
         const pm_string_node_t *sn = (const pm_string_node_t *)node;
