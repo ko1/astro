@@ -2502,9 +2502,10 @@ static RESULT korb_m_dir_mkdir(CTX *c, korb_value *slots, korb_ref self, korb_sl
     CHECK(korb_fs_kwargs(c, slots, a, &npos, kwn, 2, kwv, &has));
     KORB_ARGC_CHECK(c, slots, npos, 1, 2);
     long mode = 0777;
-    if (has & 1u) CHECK(korb_dir_mode_arg(c, slots, kwv[0], &mode));
-    else if (npos >= 2) CHECK(korb_dir_mode_arg(c, slots, KORB_SLICE_GET(a, 1), &mode));
-    if (has & 2u) CHECK(korb_fs_bool(c, slots, "parents", kwv[1], &parents));
+    slots[0] = kwv[1];                                 /* parents: rooted across #to_int of the mode */
+    if (has & 1u) CHECK(korb_dir_mode_arg(c, slots + 1, kwv[0], &mode));
+    else if (npos >= 2) CHECK(korb_dir_mode_arg(c, slots + 1, KORB_SLICE_GET(a, 1), &mode));
+    if (has & 2u) CHECK(korb_fs_bool(c, slots + 1, "parents", slots[0], &parents));
     RESULT err; const char *path = korb_path_arg(c, slots, a, &err); if (!path) return err;
     if (parents) {
         const size_t len = strlen(path);
