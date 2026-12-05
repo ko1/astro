@@ -10520,3 +10520,9 @@ saruby の t/hand（~/ruby/rubyharness）の WHOLE_CRASH 3 件（string / array 
 - `Process.clock_getres(clk, :hertz)` が ArgumentError（11/29 の 416e6f1cb からの退行）: prelude/system.rb の clock_getres に `:hertz`（1 秒あたりの刻みの数 = `1e9 / ns`、Float）を足した。`clock_gettime` の :hertz は CRuby も ArgumentError のまま。
 - 確認: t/hand/struct_values_at_max_end_1205.rb・clock_getres_hertz_1205.rb（素・STRESS 7+PURGE・STRESS 64+PURGE。dev_cmp.sh -3、sp3）。clock は CRuby と一致。struct は CRuby master（61edb1923a、~/ruby/install/master）と手で比べて一致。gate の CRuby（4282b7110c、11/25）は 14f57d20f9（11/27）より古く `values_at(0, 0..max)` を ArgumentError にするので、dev_cmp の差はその 2 行だけ。test-all は sp3 の dev の木で test_process `-n /test_clock_getres/` 9 tests 0F 0E、test_struct `-n /values_at/` 2 tests 0F 0E。
 - 注意: Array#values_at にも同じ形（`len + (end - beg) - 1` の符号付き加算）が builtins/array_int_ext.c にあり、`[1,2].values_at(0, 0..2**63-1)` は未確認（別件で確かめる）。
+
+## 標準入出力の reopen のモード検査 (2026-12-05、reopen)
+- 症状: 読み取り専用の File で `$stdout.reopen(f)` すると CRuby は ArgumentError「<STDOUT> can't change access mode from "w" to "r"」、koruby は黙って通し、以降の `puts` が消えた。`STDIN.reopen(io)` / `STDIN.reopen(path, "a" / "wb" …)` も同じ（cruby_cov/io の reopen_stdout_r・reopen_stdin_wrong_mode・reopen_modestr）。
+- 直し: builtins/io.c の korb_m_io_reopen の入口に、CRuby の io_reopen / rb_io_reopen と同じ検査を足した（fd 0/1/2 の受け手だけ）。IO を渡す形は stdin なら donor が読めること、stdout / stderr なら書けること。path + mode の形は受け手の方向を失うモードを拒む。stdout / stderr に `x` 付き（"wx" "wbx"）は ArgumentError「exclusive access mode is not supported」。文言用に korb_io_fmode_str（rb_io_fmode_modestr 相当）・korb_io_rw_by_fd・korb_io_cur_fmode_str を足した。
+- 確認: t/hand/reopen_std_mode_1205.rb（子 process で流す）と repro_reopen_stdout_readonly.rb を 素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と一致（dev_cmp.sh -3、sp2、DEV_SP3_DIR=dev_reopen）。
+- 注意: 標準入出力かどうかは fd 番号 0/1/2 で見ている（CRuby は prep された stdio か）。0/1/2 を閉じて File を開き直した場合は区別しない（未確認）。dev_cmp は DEV_SP3_DIR を他の agent と分けないと、同じ木の prelude_ast.c が壊れて build が落ちた。
