@@ -352,10 +352,9 @@ static RESULT korb_m_int_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
         korb_mp_t zm; korb_to_mpz(mv, zm);
         korb_mp_t ze; korb_to_mpz(ev, ze);
         if (UNLIKELY(korb_mp_sgn(ze) < 0)) { korb_mp_clear(zm); korb_mp_clear(ze); return korb_raise(c, slots, KORB_E_RANGE, 0, "Integer#pow() 1st argument cannot be negative when 2nd argument specified"); }
-        if (UNLIKELY(korb_mp_sgn(zm) == 0)) {   /* CRuby: a zero base with a positive exponent is 0 even for modulus 0 */
-            const bool zero = (selfv == LONG2FIX(0) && korb_mp_sgn(ze) > 0);
+        if (UNLIKELY(korb_mp_sgn(zm) == 0)) {   /* modulus 0 always raises, also for a zero base (Bug #22714) */
             korb_mp_clear(zm); korb_mp_clear(ze);
-            return zero ? RESULT_OK(LONG2FIX(0)) : korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
+            return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
         }
         korb_mp_t zb, zr; korb_to_mpz(selfv, zb); korb_mp_init(zr);
         korb_mp_powm(zr, zb, ze, zm);
@@ -373,7 +372,7 @@ static RESULT korb_m_int_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
         if (UNLIKELY(!FIXNUM_P(mv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, mv));
         korb_sword_t mod = FIX2LONG(mv);
         if (UNLIKELY(exp < 0)) return korb_raise(c, slots, KORB_E_RANGE, 0, "Integer#pow() 1st argument cannot be negative when 2nd argument specified");
-        if (UNLIKELY(mod == 0)) return base == 0 && exp > 0 ? RESULT_OK(LONG2FIX(0)) : korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");   /* CRuby: 0.pow(e, 0) is 0 for e > 0 */
+        if (UNLIKELY(mod == 0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");   /* also for base 0 (Bug #22714) */
         korb_sword_t am = mod < 0 ? -mod : mod;
         __int128 bb = (((__int128)(base % am)) + am) % am, result = 1 % am;
         for (korb_sword_t e = exp; e > 0; e >>= 1) {
