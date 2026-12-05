@@ -129,8 +129,8 @@ GC の辺として数えずにオブジェクトを指す表（弱い表）は�
 
 ## 9. 確かめ方
 
-- **STRESS**：`BARUBY_GC_STRESS=<n>`（`ASTRO_GC_STRESS` も同じ）で n 回の確保ごとに GC を起こします。`BARUBY_GC_PURGE=1` を付けると、`GC=copy` でビルドしたときだけ、捨てた古い領域を `mprotect PROT_NONE` にするので、古い番地を読んだ瞬間に SEGV します（静かに古い値を読み続けない）。
-  **既定の `copy_gen` には PURGE が無く**、banner に ` PURGE` と出ても何もしません（2026-12-01 の監査で `runtime/precise_gc/gc_copy_gen.c` を読んで確認）。`make test-gc` と gate の STRESS は copy_gen の上で回るので、古い番地を読んでも SEGV にならず、古い値（コピー元に残った中身）を読むだけのことがあります。確定させたいときは `make GC=copy` の木で流します。
+- **STRESS**：`BARUBY_GC_STRESS=<n>`（`ASTRO_GC_STRESS` も同じ）で n 回の確保ごとに GC を起こします。`BARUBY_GC_PURGE=1` を付けると、捨てた古い領域を `mprotect PROT_NONE` にするので、古い番地を読んだ瞬間に SEGV します（静かに古い値を読み続けない）。`GC=copy` に加え、既定の `copy_gen` にも 2026-12-03 の e7052aee7 で PURGE が入りました（64-bit のみ。minor の後は若い from、major の後は旧 tenured と若い領域を退役）。
+  2026-12-01 の監査では copy_gen に PURGE が無いと書きましたが、今は古い記述です。`make test-gc` と gate の STRESS で PURGE を付ければ copy_gen の上でも確定 SEGV になるはずですが、その動作は今回の文書更新では走らせて確かめていません（未確認）。
 - **major を混ぜる**：STRESS はほぼ minor しか起こさないので、`ARO_GC_MAJOR_EVERY=1` で毎回 major にした回も流します（major だけがノードの単位と old 世代を辿る）。`ARO_GC_VERIFY_WB=1` は minor の入口で barrier の漏れを abort します（どちらも copy_gen のみ）。
 - **間隔を変えて流す**：1 つの間隔は特定の時機しか突きません。2026-10 に間隔 64 だけで「問題なし」と報告した後、間隔 1〜63 では 63 回中 37 回出る不具合が見つかりました。`make test-gc` は間隔 64 と 17（と major GC を毎回にした回）を流します。koruby の gate はさらに 7 を加え、ノードの GC（`KORUBY_NODE_GC=1`）の構成も流します（gate の構成は 2026-12-01 の監査では確かめていない）。
   `KORUBY_NODE_GC` は 0 数えるだけ / 1 解放の代わりに `PROT_NONE`（検査用）/ 2 解放（既定）/ 3 major は頼むが数えるだけ（`node.c`）。

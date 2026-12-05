@@ -468,8 +468,14 @@ bool  aro_gc_reached_p(CTX *c, const void *payload);
 void  aro_gc_ephemeron_mark(CTX *c, void *payload);
 void  aro_gc_account_external(CTX *c, ssize_t delta);  /* GC heap 外の memory の圧力 */
 
-/* その他: aro_gc_stress_init (env の読み込み)、 aro_gc_request_collect (次の確保で GC。
- * copy_gen のみ効く)、 aro_gc_addr_retired (PURGE の退役面か。 copy のみ定義)、
+/* 番地 → それを含む確保済み object (保守的に根を探す言語向け、 2026-12-05 の ddd518871)。
+ * 先頭の番地か NULL。 調べる番地範囲・内部ポインタを根と数えるかは言語側の判断。
+ * 実装は mark だけ。 他は weak default が abort (NULL だと根が黙って落ちる) */
+void *aro_gc_object_containing(CTX *c, const void *addr);
+
+/* その他: aro_gc_stress_init / aro_gc_stress_init_purging (env の読み込み。 後者は PURGE を
+ * 実装する backend だけが呼ぶ。 前者は PURGE を立てない、 2026-12-03 の 59e636227)、 aro_gc_request_collect (次の確保で GC。
+ * copy_gen のみ効く)、 aro_gc_addr_retired (PURGE の退役面か。 copy のみ定義。 copy_gen の PURGE には無い)、
  * stat reader (aro_gc_count など) */
 ```
 
@@ -609,7 +615,7 @@ release build (= audit flag なし) では `ARO_GC_EDGE` が空展開、 const �
 env の名前は `ASTRO_GC_*` が正、 `BARUBY_GC_*` も読む (2026-05-31 の ecaf61054。
 ただし gc_none.c / gc_bump.c は `BARUBY_GC_*` しか読まない)。
 
-`gc_copy` backend **だけ**が PURGE mode で **stale pointer 確定 SEGV** 機構を提供:
+`gc_copy` と `gc_copy_gen` (2026-12-03 の e7052aee7 から) **だけ**が PURGE mode で **stale pointer 確定 SEGV** 機構を提供する。 以下は `gc_copy` の形 (`gc_copy_gen` は 8 TiB の予約から若い面 1 GiB・tenured 面 16 GiB を切る。 詳細は `gc_runtime.md` §2.5.2):
 
 ```
 init で mmap(64 GiB, PROT_NONE, MAP_NORESERVE) 一括 reserve。
@@ -646,7 +652,7 @@ runtime audit。
 |---|---|---|
 | `ASTRO_GC_STRESS=1` (または値なし) | 確保ごとに GC | none / bump 以外の全部 |
 | `ASTRO_GC_STRESS=N` (N > 1) | N 回の確保ごとに GC (2026-05-28 の 763880ed8、 全 backend 化は 2026-10-30) | 同上 |
-| `ASTRO_GC_PURGE=1` | 64 GiB round-robin mprotect、 stale ptr SEGV 確定化 | **copy のみ** |
+| `ASTRO_GC_PURGE=1` | 64 GiB round-robin mprotect、 stale ptr SEGV 確定化 | **copy / copy_gen** |
 | `ARO_GC_QUIET=1` | STRESS / PURGE の banner を出さない (2026-09-16 の 980da9f07) | 全部 |
 | `ASTRO_GC_EDGE_CHECK=1` / `=abort` | 辺が object の先頭を指さなければ警告 / abort | copy のみ |
 | `ARO_GC_MAJOR_EVERY=n` | n 回ごとの GC を major に (STRESS は minor しか起こさないため。 2026-11-20 の 26ffd354e) | copy_gen のみ |
@@ -657,11 +663,13 @@ $ make ARO_GC_WB_AUDIT=1 GC=copy            # compile-time STORE 漏れ catch
 $ ASTRO_GC_STRESS=1 ASTRO_GC_PURGE=1 ./baruby_precise script.rb  # 最強 audit
 ```
 
-**PURGE は `gc_copy` だけが実装している。** 他の backend は env を読んで
-`common.purge` を立て、 banner に ` PURGE` と出すが、 退役した領域を保護しない
-(2026-12-01 の監査で `gc_copy_gen.c` などに PURGE の処理が無いことを確認)。 koruby の
-既定 `copy_gen` で `BARUBY_GC_PURGE=1` を付けても PURGE の確定 SEGV は得られない。
-stale ptr を確定させたいときは `GC=copy` でビルドして流す。
+**PURGE を実装するのは `gc_copy` と `gc_copy_gen` だけ。** 他の backend は env を読んでも
+`common.purge` を立てず、 banner にも ` PURGE` と出ない (2026-12-03 の 59e636227。
+`aro_gc_stress_init_purging` を呼ぶ backend だけが立てる)。 2026-12-01 の監査時点では
+copy_gen にも PURGE が無かったが、 e7052aee7 で入った。 koruby の既定 `copy_gen` で
+`BARUBY_GC_PURGE=1` を付けると、 退役した若い面・tenured 面が `PROT_NONE` になる (64-bit のみ。
+32-bit の copy_gen は PURGE が立たない)。 copy_gen の PURGE の網羅範囲を copy と
+同じと見なしてよいかは未確認。
 
 ほかに性能評価用の env がある (copy: `ASTRO_GC_THRESHOLD_MIN`・`ASTRO_GC_RELEASE_FROM`、
 copy_gen: `ARO_GC_YOUNG_INIT_MB`・`ARO_GC_YOUNG_LOG`・`ARO_GC_YOUNG_FIXED`・
@@ -703,6 +711,7 @@ API は `ARO_LOAD` / `ARO_STORE` の 2 軸に集約。
   根ではなく、 届かなくなった slot は**隔離** (quarantine) され、 `aro_gc_quarantine_release`
   まで番地を再利用しない。 番地を鍵にする cache は release の前に捨てればよい
   (koruby はクラスをここに置き、 隔離が `KORUBY_QUAR` 個を超えたら cache を全部捨てて release)。
+- **GC 中の確保の禁止** (copy_gen のみ、 2026-12-02 の 444fefc52): minor / major の最中の確保・GC 要求 (C 拡張の dmark / dfree が確保する場合) は abort。 `gc_enter` が `stress` と `gc_request` を立てて確保を遅い道に落とし、 速い道には何も足さない。
 - **GC の要求**: `aro_gc_request_collect(c)` は次の確保 (安全点) で GC させる
   (stress の flag を 1 回借りる。 効くのは copy_gen だけ、 2026-11-16 の fd3a87b5f)。
   `aro_gc_account_external` も GC heap 外の圧力を次の確保の閾値に足すだけで、 その場では GC しない。
