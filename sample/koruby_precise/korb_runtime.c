@@ -5395,10 +5395,10 @@ static RESULT korb_m_struct_values_at(CTX *c, korb_value *slots, korb_ref self, 
         const korb_value av = KORB_SLICE_GET(a, j);
         if (KORB_RANGE_P(av)) {                                /* a Range picks each index in it (nil-filled, like Array) */
             const KorbRange *r = VAL2RANGE(av);
-            korb_sword_t b = 0, e2, last;
+            korb_sword_t b = 0, e2, end;                       /* end is exclusive (rb_range_component_beg_len: no ++ past LONG_MAX) */
             if (r->rbegin != KORB_NIL) { if (UNLIKELY(!korb_to_index(r->rbegin, &b))) return korb_raise_no_int(c, slots + 3, r->rbegin); if (b < 0) b += n; }
-            if (r->rend == KORB_NIL) last = (korb_sword_t)n - 1;
-            else { if (UNLIKELY(!korb_to_index(r->rend, &e2))) return korb_raise_no_int(c, slots + 3, r->rend); if (e2 < 0) e2 += n; last = r->exclude_end ? e2 - 1 : e2; }
+            if (r->rend == KORB_NIL) end = (korb_sword_t)n;
+            else { if (UNLIKELY(!korb_to_index(r->rend, &e2))) return korb_raise_no_int(c, slots + 3, r->rend); if (e2 < 0) e2 += n; end = (r->exclude_end || e2 == LONG_MAX) ? e2 : e2 + 1; }
             if (UNLIKELY(b < 0)) {                             /* a begin still negative after wrap → RangeError (CRuby) */
                 slots[4] = av;                                 /* root the range across #to_s + raise */
                 RESULT ts = korb_send(c, slots + 5, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
@@ -5406,7 +5406,10 @@ static RESULT korb_m_struct_values_at(CTX *c, korb_value *slots, korb_ref self, 
                 slots[4] = ts.value;
                 return korb_raise(c, slots + 5, KORB_E_RANGE, 0, "%s out of range", KORB_STRING_P(slots[4]) ? (const char *)korb_str_ptr(VAL2STR(slots[4])) : "range");
             }
-            for (korb_sword_t i = b; i <= last; i++)
+            if (UNLIKELY(end > (korb_sword_t)n && end - b > 0 &&   /* the nil fill past the members: CRuby's "index N too big" */
+                         (end - b) - 1 >= (korb_sword_t)INT32_MAX - (korb_sword_t)VAL2ARY(KORB_REF_GET(dst))->len))   /* no overflow of len + (end - b) */
+                return korb_raise(c, slots + 3, KORB_E_INDEX, 0, "index %ld too big", (long)(end - 1));
+            for (korb_sword_t i = b; i < end; i++)
                 CHECK(korb_ary_push_val(c, slots + 3, dst, (i >= 0 && (uintptr_t)i < (uintptr_t)n) ? korb_ary_ptr(VAL2ARY(KORB_REF_GET(vals)))[i] : KORB_NIL));
             continue;
         }
