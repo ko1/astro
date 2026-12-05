@@ -925,7 +925,7 @@ class Enumerator
     raise ArgumentError, "invalid slice size" unless n > 0
     return to_enum(:each_slice, n) { (s = size).is_a?(Integer) ? (s + n - 1) / n : s } unless b
     s = []
-    each { |*vs| s << (vs.size <= 1 ? vs[0] : vs); (b.call(s); s = []) if s.size == n }
+    each { |*vs| s << (vs.size <= 1 ? vs[0] : vs); if s.size == n then r = b.call(s); s = []; r end }   # yield's value: the block's on a full slice, else nil (each_slice_i)
     b.call(s) unless s.empty?
     self
   end
@@ -935,7 +935,7 @@ class Enumerator
     raise ArgumentError, "invalid size" unless n > 0
     return to_enum(:each_cons, n) { (s = size).is_a?(Integer) ? [s - n + 1, 0].max : s } unless b
     buf = []
-    each { |*vs| buf << (vs.size <= 1 ? vs[0] : vs); (b.call(buf.dup); buf.shift) if buf.size == n }
+    each { |*vs| buf << (vs.size <= 1 ? vs[0] : vs); if buf.size == n then r = b.call(buf.dup); buf.shift; r end }   # same as each_cons_i
     self
   end
 
