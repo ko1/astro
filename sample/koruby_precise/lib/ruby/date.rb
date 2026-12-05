@@ -1446,7 +1446,7 @@ class Date
       if (m = FAST_OFFSET_RE.match(str))
         hour = m[2].to_i
         min = m[4].to_i
-        return nil if !m[3].empty? && (hour > 23 || min > 59)
+        return nil if hour > 23 || min > 59
         v = hour * 3600 + min * 60
         return m[1] == "-" ? -v : v
       end
@@ -1535,6 +1535,7 @@ class Date
         hour, = scan_digits(s, i, 2 - l % 2)
         min, = scan_digits(s, i + 2 - l % 2, 2) if l >= 3
         sec, = scan_digits(s, i + 4 - l % 2, 2) if l >= 5
+        return nil if hour > 23 || min > 59 || sec > 59   # ruby/date 0bfd64f7d2: same ranges as the colon form
       end
       sec += min * 60 + hour * 3600
       sign ? -sec : sec
@@ -2431,6 +2432,10 @@ class Date
     def rewrite_frags(h)
       seconds = h.delete(:seconds)
       unless seconds.nil?
+        fr = h[:sec_fraction]
+        if !fr.nil? && seconds.is_a?(Integer)   # ruby/date c522cdc865: "%s.%N" keeps the fraction, signed like seconds
+          seconds = seconds < 0 ? seconds - fr : seconds + fr
+        end
         offset = h[:offset]
         seconds += offset unless offset.nil?
         d = seconds.div(86400)
