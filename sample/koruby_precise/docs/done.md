@@ -8,7 +8,7 @@
 - [済 12/05] cruby_cov/file_more:expand_path_long: `File.expand_path("a/" * 3000, "/")` が 2048 文字で切れ、`"../" * 3000 + "x"` が buffer overflow（rc 134）だった。
   builtins/file.c の korb_file_expand が raw / basebuf / out を 8192、starts を 1024 の固定長で持ち、超えると黙って切る・depth 1024 超の成分を捨てる・starts を溢れさせていた。
   直し: 入力（path・base・HOME・PATH_MAX 3 つ分）から容量を出して malloc（cleanup 属性で全ての return で free）。切り詰めと depth の上限を外した。`~user` の pw_dir だけ PATH_MAX で頭打ち。
-  確かめていない: 数 MB 級の path の速さ（成分ごとの memcpy だけで、2 次の処理は足していない）。
+  確かめていない: 数 MB 級の path の速さ（成分ごとの memcpy だけで、2 次の処理は足していない）。呼び出しごとの malloc 5 回の費用（require の多い負荷、lead 12/05）。
 
 ## 2026-12-05: exec("\t\n ")（空白と改行だけ）が ENOENT にならない（gate は未実施。手のテスト: exec_blank_newline_1205。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、sp2 で確認）
 
@@ -21,6 +21,16 @@
 - [済 12/05] `[1,2].values_at(0, 0..2**63-1)` が止まらなかった（CRuby は IndexError。gate の CRuby 4282b7110c は ArgumentError なので、手のテストは型が両方のどちらかで止まることだけ見る）。
   builtins/array_int_ext.c の「nil 詰めが配列長の上限に届くか」の検査が `len + (end - beg) - 1 >= INT32_MAX` で、先に別の引数で結果が len > 0 のとき符号付き加算が溢れて検査を抜けていた。
   直し: Struct#values_at（6a29c3656）と同じ比較の形 `(end - beg) - 1 >= INT32_MAX - len` にし、メッセージの値だけ符号なしで足す。範囲の引数のときだけ通る所で、hot path の変更なし。
+
+## 2026-12-05: socket の recv 系の「バッファ読み込み済み」検査・recvmsg の負 / 巨大な長さ（gate は未実施。手のテスト: socket_recv_buffered_1205。素・STRESS 7+PURGE・STRESS 64+PURGE の確認結果は下記）
+
+- [済 12/05] cruby_cov/socket_io:ip_recv_buffered・ip_recvfrom_buffered・recvfrom_buffered_udp・recvfrom_buffered_unix: `getc` で読み込み済みの socket に `recv` / `recvfrom` すると止まっていた。
+  `lib/ruby/socket.rb` の BasicSocket#recv・recvfrom・recv_nonblock・recvfrom_nonblock の先頭で `__read_pending?`（rb_io_read_pending 相当、既存）を見て IOError。
+  文言は CRuby 通り: recv / recvfrom は「recv for buffered IO」、recv_nonblock / recvfrom_nonblock は「recvfrom for buffered IO」。
+- [済 12/05] cruby_cov/socket_ancdata:recvmsg_too_big・recvmsg_buffered: `recvmsg(10, 0, -1)` / `recvmsg(-1)` が止まる・`getc` 後の `recvmsg` が止まる。
+  BasicSocket#recvmsg / recvmsg_nonblock の引数を CRuby の ext/socket/lib/socket.rb と同じ `(dlen = nil, flags = 0, clen = nil, scm_rights: false)` に直し（第 3 引数が opts になっていた。agent が残した 4 番目の位置引数 opts は CRuby に無いので merge 時に lead が外した）、
+  順序は CRuby と同じ: NUM2SIZET（2**64 以上は RangeError）→ バッファ読み込み済みなら IOError「recvmsg for buffered IO」→ 負・2**63 以上は ArgumentError「negative string size (or size too big)」。
+- 残り（todo に記録）: koruby は TCPSocket / UNIXSocket に `recvfrom_nonblock` がある（CRuby は NoMethodError。UDPSocket / Socket のみ）。
 
 ## 2026-12-05: Enumerator.allocate の未初期化検査・ObjectSpace.dump(_all) の output の型（gate は未実施。手のテスト: enum_allocate_uninit_1205・objspace_dump_output_type_1205。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、sp3 / sp2 で確認）
 
