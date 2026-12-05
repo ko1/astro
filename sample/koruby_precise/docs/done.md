@@ -3,6 +3,19 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-12-05: 条件の端のない範囲 (1..) / (..2) の flip-flop が SEGV（gate は未実施。手のテスト: flipflop_endless_1205。素・STRESS 7+PURGE で CRuby と差 0、sp2 で確認）
+
+- [済 12/05] repro_cov_flipflop_endless_1130: `eval("if (1..) then :t else :f end")` が SEGV（CRuby は :f）。
+  parse.c の kp_cond_operand が、端が無い（prism の left / right が NULL）flip-flop の端を NULL のまま node に渡していた。
+  直し: 端が無ければ nil の lit node（偽）にした。`(1..)` `(..2)` `(nil..nil)` `(1...)` `(...2)` `(..nil)` と if / unless / 三項 / while / `&&` / `!` の形を CRuby と照合（整数リテラルは `$.` との比較なので全部偽、警告も同じ）。node.def・評価器は変更なし。
+
+## 2026-12-05: Integer / Float の floor・ceil に INT_MIN の桁を渡すと 0 でなく ArgumentError（gate は未実施。手のテスト: int_floor_hugendig_1205。素・STRESS 7+PURGE で CRuby master と差 0、sp2 で確認）
+
+- [済 12/05] repro_float_round_bigdigits_1129: `(10**20).floor(-(2**31))` / `1e20.floor(-(2**31))` が CRuby master は 0（CRuby の aa0e4f2bd7「Return 0 early from Integer#floor/#ceil when 10**-ndigits is too large」、12/02 の変更）、koruby は ArgumentError "exponent is too large"。todo の「メモリを使い切る」は今の木では再現せず（ArgumentError で止まる。推定の記述だった）。
+  builtins/float.c の korb_int_round_to / korb_bigint_round_to が、10**-ndigits が 2|self| を超える 0 の返し（CRuby の int_round_zero_p）より先に、桁が INT_MIN なら raise していた。
+  直し: 0 を返す場合（floor の非負・ceil の非正）は先に 0。raise は 0 から離れる向き（floor の負・ceil の正）だけに残した（CRuby master も ArgumentError）。round / truncate は元から 0。
+  注意: sp2 の gate 用 CRuby（4282b7110c）は 12/02 の変更を含まず、`5.floor(-(2**30))` で終わらない。dev_cmp の照合は sp2 の CRuby 側が終わらず使えなかったので、CRuby master（61edb1923a、手元）の出力との diff 0 を素と STRESS 7+PURGE の koruby で確認した。その後 `-(2**30)` の行（旧 CRuby が終わらない）をテストから外した。外した後の版は koruby 側を流し直していない（行を削っただけ）。gate の CRuby を更新するまで、正の floor の非 INT_MIN の桁は旧 CRuby 側の挙動が違う可能性（未確認）。
+
 ## 2026-12-05: File.expand_path / absolute_path の長い path（gate は未実施。手のテスト: expand_path_long_1205。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、sp2 で確認）
 
 - [済 12/05] cruby_cov/file_more:expand_path_long: `File.expand_path("a/" * 3000, "/")` が 2048 文字で切れ、`"../" * 3000 + "x"` が buffer overflow（rc 134）だった。

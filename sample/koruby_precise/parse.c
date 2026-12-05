@@ -5698,7 +5698,8 @@ static NODE *transduce_1(struct kp_ctx *tc, const pm_node_t *node);
 static NODE *
 kp_cond_operand(struct kp_ctx *tc, const pm_node_t *node)
 {
-    if (node == NULL || !PM_NODE_TYPE_P(node, PM_INTEGER_NODE)) return transduce(tc, node);
+    if (node == NULL) return ALLOC_node_lit(tc->na, KORB_NIL);   /* `(1..)` / `(..2)`: an absent end is nil (falsy) */
+    if (!PM_NODE_TYPE_P(node, PM_INTEGER_NODE)) return transduce(tc, node);
     NODE *recv, *arg;
     WITH_CHAIN(tc, KP_SEND1_SC, (recv = KP_GVAR(tc, korb_intern(tc->c->vm, "$.", 2), 0, 0),
                                  arg = transduce(tc, node)));
