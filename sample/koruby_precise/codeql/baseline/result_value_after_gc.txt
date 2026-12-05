@@ -1,0 +1,6 @@
+array_enum.c korb_m_ary_map_bang r
+array_int_ext.c korb_m_hash_transform_values_b r
+file.c korb_m_file_read r
+regexp.c korb_re_str_gsub yr
+set.c korb_m_obj_define_singleton_method sc
+string.c korb_m_str_replace sr

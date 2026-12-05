@@ -39,7 +39,7 @@ README.md は各ルールの経緯（どの不具合から来たか、件数の�
 読み直し（同じ変数への新しい代入）、`&v` を渡す呼び出し（呼び先が根付けて書き戻す）で追跡は切れる。
 `if` の合流（φ）を越えた使用も見る（value_after_gc を除く）。共有の到達判定は gc_reach.qll の `Stale<seed>`。
 
-違反としないもの（gc_reach.qll。value_read / param / parked / objptr に共通）:
+違反としないもの（gc_reach.qll。value_read / param / parked / objptr / result_value に共通）:
 - 即値と分かる値: `ID2SYM` / `LONG2FIX` / `INT2FIX` / `KORB_SPECIAL`（とその `?:`）で作った値は種にしない。
   `v = KORB_NOT_REF(v)` の後も種にしない（`-DKORB_STALE_CHECK` で実行時に検査される主張）。
 - タグだけを読む使い方: `FIXNUM_P(v)` などのタグのマクロ、定数との `==` / `!=`、`(void)v`。
@@ -47,15 +47,18 @@ README.md は各ルールの経緯（どの不具合から来たか、件数の�
   GC と使用。`if (o != KORB_NIL) o = 読み直し;` の else の辺では追跡を切る。**クラスはピン領域にあって動かない前提**
   （copy / copy_gen。ピン領域の無い backend では成り立たない）。
 - 定義の式の中の GC: `v = c ? f() : g()` の f / g の GC（SSA の定義点が `?:` にあり、CFG では枝より前に来るため）。
+- 定義した呼び出し自身の GC: `RESULT r = f();` の f の GC は r ができる前。gc_outcome.qll がそれを異常の枝の上に置いても数えない。
+- `r.value = slots[i]`: RESULT の値の読み直しとして追跡を切る。
 
 | ルール | 種（追い始める値） | gate |
 |---|---|---|
 | value_after_gc | GC しうる関数が返した `korb_value` を入れたローカル | 0 件 |
-| value_read_after_gc | 定数でない式で初期化・代入した `korb_value` のローカル（const も） | 上限 40 行 |
-| param_after_gc | `korb_value` の引数（関数の入口から） | 上限 37 行 |
-| parked_param_after_gc | 関数自身が `slots[i] = p` / `*q = p` と置いた引数（置いた所から） | 上限 1 行 |
+| value_read_after_gc | 定数でない式で初期化・代入した `korb_value` のローカル（const も） | 上限 40 行 + 場所の一覧 |
+| param_after_gc | `korb_value` の引数（関数の入口から） | 上限 37 行 + 場所の一覧 |
+| parked_param_after_gc | 関数自身が `slots[i] = p` / `*q = p` と置いた引数（置いた所から） | 上限 1 行 + 場所の一覧 |
 | objptr_after_gc | `VAL2*` / `SELF_*` マクロで取ったオブジェクトへのポインタのローカル | 上限 0 行 |
 | addr_value_after_gc | `&v` を渡した呼び出しが書き戻した `korb_value`（その呼び出しの後から） | 0 件 |
+| result_value_after_gc | 定数でない式で定義した `RESULT` のローカル（使用は `.value` の読みだけ） | 上限 13 行 + 場所の一覧 |
 
 - **value_after_gc**: 最初のルール。種が狭い（GC しうる呼び出しの戻り値だけ）代わりに誤検出が無く、0 件を要求する。
   φ は辿らない。gc_outcome.qll の枝の区別も使わない（呼び出しはすべて GC 点）。
@@ -68,6 +71,9 @@ README.md は各ルールの経緯（どの不具合から来たか、件数の�
 - **addr_value_after_gc**: `korb_responds_to_coerce_p(&v)` のように書き戻された値。value_read は `&v` の呼び出しで追跡を
   終えるだけで、そこから始めないので、別に追う。使用は普通の読みと、`*p` を読む呼び先への `&v`。メソッド探索の `out_def` /
   `front_out`（クラス）は追わない。書き戻した呼び出し自身の GC は数えない（書き戻しは GC の後）。
+- **result_value_after_gc**（2026-12-05）: `RESULT r = f(..)` の `r.value` を GC の後に読む形。C のスタック上の構造体の中の値も
+  GC は直さない。加えた日に `korb_dispatch_cfunc_traced` が本物だった（TracePoint の :return hook が Ruby を走らせた後、
+  例外の backtrace を移動前の場所に書いた。GC STRESS で SEGV。857714682）。`return r;` のように RESULT を丸ごと渡す使用は見ない。
 
 ## B. GC をまたいだ古い値（名前の無い場所）
 
@@ -114,6 +120,9 @@ borrow とは、`KorbStrBuf::data` / `KorbArrayItems::data`（`data_priv`）の�
   args / blk / … 12 欄。`&t->field` を受けた引数を通す書き込みも）への書き込みで、前後どちらにも barrier
   （`KORB_SIDE_WB`・`korb_class_method_slot`・`KORB_SIDE_ROOTED`）が無いもの。barrier と書き込みの間に GC しうる呼び出しが
   あるものも違反（minor GC が印を先に消す）。定数の書き込み、C のスタック上の構造体への書き込みは除く。0 件。
+- **edge_store_nowb**（2026-12-05）: GC オブジェクト（先頭が `AroObjectHeader` の struct）の `ARO_GC_EDGE` 付きのフィールドへの
+  `o->f = v`（`ARO_STORE` を通らない書き込み）。定数は除く。VM の表（`korb_vm` / `korb_privconst`）は毎回 root として走査されるので
+  対象外。audit build（`ARO_GC_WB_AUDIT` でこれらのフィールドを const にする）を回さなくても release の木で検査できる。0 件。
 
 ## F. GC の走査そのもの
 
@@ -141,6 +150,11 @@ borrow とは、`KorbStrBuf::data` / `KorbArrayItems::data`（`data_priv`）の�
 
 run.sh は各ルールをまず fixture（`test/*.c`）に流し、決まった件数（BAD の数）が出ることを確かめてから、koruby の DB に流す。
 fixture の件数が変わればクエリが壊れたとみなして落ちる。koruby の DB では「0 件」か「上限以下」を要求する。
+上限のあるルールは、件数に加えて、行の（ファイル, 関数, 変数）が `baseline/<クエリ>.txt` の一覧にあることも要求する
+（2026-12-05。行番号は動くので入れない）。一覧に無い場所が出たら落ちる。読んで不具合でないと分かったものだけ一覧に足す。
+一覧にあって出なくなった場所は表示だけするので、一覧から消す。
+koruby の DB を作る前に prism を trace の外でビルドする。prism は libc と同じく本体の無いライブラリとして扱う
+（中の関数ポインタの呼び出しは koruby が設定しない callback と、AST を辿るだけの `kp_*_visit`）。
 
 ## 不足の検討（2026-12-04）
 
@@ -170,7 +184,9 @@ fixture の件数が変わればクエリが壊れたとみなして落ちる。
   を GC の後に使う形は見ていない。`r.value = slots[0]` の読み直しを再定義に数えて測ると 8 か所で、読むと全部誤検出
   （条件の相関 5: 受け手が Array / Hash なので凍結検査は raise しかしない・凍結済みと分かった self の検査も同じ・
   `ok` が偽の経路は確保しない・入口の `KORB_STR_MODIFY` で chilled が解けている、異常の枝で例外を読む 2（下の「規則の作りの癖」）、ピン領域のクラス 1）
-  （result_value_stale.ql）。RESULT 以外の構造体（`korb_sortctx`、`korb_method`）は 5 行で、GC しない経路かクラス。
+  （result_value_stale.ql）。**訂正（2026-12-05）**: この調査は呼び出しで定義した RESULT だけを種にしていて、`?:` で定義した
+  `korb_dispatch_cfunc_traced` の r を見ていなかった。gate に入れた result_value_after_gc（定数でない定義なら何でも）がそれを見つけ、
+  本物だった（上の A）。RESULT 以外の構造体（`korb_sortctx`、`korb_method`）は 5 行で、GC しない経路かクラス。
   String#replace は一度本物と見て、STRESS 1/7/64 と ARO_GC_MAJOR_EVERY=1 で再現しなかったのち、入口で chilled が解けている
   ことを読んで撤回した。
 
@@ -184,13 +200,22 @@ fixture の件数が変わればクエリが壊れたとみなして落ちる。
 
 ### 規則の作りの癖（誤検出・見逃しの元）
 
-- **上限（ラチェット）は行の数で比べている**: value_read 40・param 37・local_value_array 7・parked 1 は件数だけを
-  run.sh で比べる。既存の行が 1 つ消え、新しい本物が 1 つ増えると通ってしまう。（ファイル, 関数, 変数）の一覧で比べれば
-  防げる。
+- **上限（ラチェット）は行の数で比べていた**: 既存の行が 1 つ消え、新しい本物が 1 つ増えると通ってしまった。
+  2026-12-05 から（ファイル, 関数, 変数）の一覧でも比べる（上の「自己テストと gate」）。
 - **誤検出の大半は条件の相関**: 「この分岐では GC しない」「この型の受け手では凍結検査が raise しかしない」「この返り値の
   ときだけ GC した」を、クエリは関係づけない。gc_outcome.qll は RESULT の state と bool の返り値の 2 つの形だけを教えている。
 - **呼び出し自身の GC を異常の枝へ移す規則は、その呼び出しの結果を種にすると誤検出を出す**: `RESULT sr = f(); if (sr.state
   != KORB_NORMAL) { VAL2EXC(sr.value) … }` で、f の GC は sr ができる前なのに、異常の枝の上に置かれる。addr_value_after_gc
-  では呼び出し自身の GC を数えない形で避けている。RESULT を種にするなら同じ扱いが要る。
+  では呼び出し自身の GC を数えない形で避けている。2026-12-05 に gc_reach.qll の共通の規則にした（ownCallGc）。
 - **クラスは動かない前提**: ピン領域の無い backend で gate を回すなら、KORB_CLASS_P の枝・`out_def` を外す規則を見直す。
 - **見ていないもの**: 複数のスレッド（他のスレッドの GC がいつ割り込めるか）、C 拡張（cext.c の K() / W()）の中の値の扱い。
+
+### 対応（2026-12-05、ko1 の判断「おすすめで」）
+
+- 上限のあるルールを場所の一覧でも比べる（value_read 10・param 17・parked 1・local_value_array 6・result_value 6 か所）。
+- result_value_after_gc を足した（上限 13 行）。足した日に本物 1 件（`korb_dispatch_cfunc_traced`、修正 857714682、
+  テスト rubyharness t/hand/trace_cfunc_raise_gc_1205.rb）。
+- edge_store_nowb を足した（0 件）。
+- borrow の φ（287 行）は足していない（誤検出が大半で、上限の一覧が大きくなるだけ）。
+- 付随: borrow_into_gc_call が sp3 で 3 件・手元で 0 件だった件（todo）は、trace したビルドが libprism.a を作り直すかどうかで
+  prism の関数ポインタ呼び出しが DB に入るかが変わっていたため。prism を trace の外でビルドするようにした（run.sh）。

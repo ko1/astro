@@ -136,6 +136,9 @@ objptr_after_gc.ql          ratchet: a VAL2* object pointer held across a may-GC
 parked_param_after_gc.ql    ratchet: a parameter parked in a slot, then used bare (§8)
 param_after_gc.ql           ratchet: any korb_value parameter used after a may-GC call (§10)
 local_value_array.ql        ratchet: a C-local korb_value array handed to a may-GC callee (§9)
+result_value_after_gc.ql    ratchet: a RESULT local's .value read after a may-GC call (RULES.md, 2026-12-05)
+edge_store_nowb.ql          a plain store into a GC object's ARO_GC_EDGE field (RULES.md, 2026-12-05)
+baseline/                   the sites each ratchet accepts: (file function variable), one per line (RULES.md)
 gc_reach.qll                shared may-GC reachability (Stale<seed>) for the three above
 gc_outcome.qll              where a call's collection is visible: a raise path the caller returns from, NULL scratch, GC off (§7b)
 explain_stale.ql            triage aid (not in the gate): the may-GC calls between a stale row's definition and its use

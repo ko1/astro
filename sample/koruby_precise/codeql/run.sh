@@ -32,6 +32,8 @@ n_side()   { grep -c "with no class write barrier around it" 2>/dev/null || true
 n_case()   { grep -c "reaches a view of the object as" 2>/dev/null || true; }
 n_intr()   { grep -c "after visiting it" 2>/dev/null || true; }
 n_weak()   { grep -c "off an address not from aro_gc_finalize_contents" 2>/dev/null || true; }
+n_result() { grep -c "read after a may-GC call (.value)" 2>/dev/null || true; }
+n_edge()   { grep -c "stored without a write barrier" 2>/dev/null || true; }
 n_strcr()  { grep -c "coderange kept across" 2>/dev/null || true; }
 n_nogcbad() { grep -c "BAD" 2>/dev/null || true; }
 n_unchk()  { grep -c "UNCHECKED" 2>/dev/null || true; }
@@ -102,6 +104,11 @@ LARR_BASELINE=7
 # 2026-12-02: 189 with the closure of nogc.qll (195 with the old one on this source; the 6 gone are regex calls).
 # 2026-12-04 (evening): 37 (176 on this source before gc_outcome.qll and korb_flink).  trials/2026-12-04-codeql-triage.
 PARAM_BASELINE=37
+# result-value-after-gc ratchet (2026-12-05): 17 rows when added; korb_dispatch_cfunc_traced's 4 were a bug (TracePoint
+# :return hook, then the exception's backtrace written at its old address: fixed).  The 13 left were read: a typed
+# receiver's frozen check, File.read's `ok` (false only where nothing allocates), String#replace (the entry already
+# unchilled self), a pinned singleton class.  trials/2026-12-04-codeql-rules-review.
+RESULT_BASELINE=13
 
 # ---- fixture DBs (borrow_cases.c for temporal; annotation_cases.c for escape/unused) ----
 FDB=$DBDIR/fixture
@@ -176,14 +183,39 @@ NKDB=$DBDIR/nkfix
     --command="gcc -c -w nogc_kind_cases.c -o nogc_kind_cases.o" ) >/dev/null 2>&1
 rm -f "$HERE/test/nogc_kind_cases.o"
 
+RDB=$DBDIR/rfix
+( cd "$HERE/test" && cqcreate "$RDB" --language=cpp --overwrite \
+    --command="gcc -c -w result_cases.c -o result_cases.o" ) >/dev/null 2>&1
+rm -f "$HERE/test/result_cases.o"
+EDB=$DBDIR/efix
+( cd "$HERE/test" && cqcreate "$EDB" --language=cpp --overwrite \
+    --command="gcc -c -w edge_cases.c -o edge_cases.o" ) >/dev/null 2>&1
+rm -f "$HERE/test/edge_cases.o"
+
 # ---- real koruby DB (build trace) ----
 KDB=$DBDIR/koruby
+# prism is built outside the trace, so it is a library without bodies here (like libc).  When the traced build
+# happened to rebuild libprism.a (its .koruby_rev rewritten), prism's never-set callbacks (encoding / lex / shebang /
+# stream) and pm_visit_node's visitor counted as may-GC calls and borrow-into-gc-call saw 3 eval sites: 0 or 3
+# by chance (todo, 2026-12-04; RULES.md).  The visitors koruby passes are kp_*_visit (AST walks, no allocation).
+[ "${CODEQL_REUSE_DB:-}" = 1 ] && [ -d "$KDB" ] || ( cd "$HERE/.." && make ./prism/build/libprism.a ) >/dev/null 2>&1 || { echo "FAIL: prism build"; exit 1; }
 cqcreate "$KDB" --language=cpp --overwrite \
   --command="sh $HERE/cqbuild.sh" >/dev/null 2>&1 || { echo "FAIL: koruby DB build failed (cqbuild.sh: astrogen needs a ruby with \`it\`)"; exit 1; }
 # an unfinished DB (a killed or failed build kept by CODEQL_REUSE_DB) gives 0 rows everywhere: refuse it
 [ -d "$KDB/db-cpp" ] || { echo "FAIL: $KDB is not a finished database"; exit 1; }
 
 fail() { echo "FAIL: $1"; exit 1; }
+
+# A ratchet compares the count AND the sites: (file, function, variable) of every row must be in baseline/<query>.txt.
+# The count alone let a new site pass when an old one went (2026-12-04, RULES.md).  Lines are left out: they shift.
+keys() { sed -nE "s/^\|[^|]*\| ([^: ]+):[0-9]+ (def@[0-9]+ )?in ([^ ]+) .*'([^']+)'.*/\1 \3 \4/p" | LC_ALL=C sort -u; }
+# sites_check QUERY LABEL: reads the query's koruby output from $KOUT
+sites_check() {
+  NEWK=$(printf '%s\n' "$KOUT" | keys | LC_ALL=C comm -23 - "$HERE/baseline/$1.txt")
+  [ -z "$NEWK" ] || { printf '  %s\n' "$NEWK"; fail "$2: site(s) not in baseline/$1.txt (file function variable) — read them; add only what is not a bug"; }
+  GONE=$(printf '%s\n' "$KOUT" | keys | LC_ALL=C comm -13 - "$HERE/baseline/$1.txt")
+  [ -z "$GONE" ] || { echo "$2: gone (take them out of baseline/$1.txt):"; printf '  %s\n' "$GONE"; }
+}
 
 # 1. borrow-after-gc  (temporal: a raw borrow held across a may-GC call)
 [ "$(runq "$FDB" borrow_after_gc.ql | n_hits)" -eq 5 ] || fail "borrow_after_gc self-test != 5"
@@ -232,8 +264,9 @@ echo "unsequenced-gc-arg:     self-test 4 TP / 4 TN,  koruby 0 hazards        ok
 [ "$(runq "$SDB" value_read_after_gc.ql | n_hits)" -eq 2 ] || fail "value_read_after_gc const/phi self-test != 2"
 # gc_outcome.qll / the immediate and NULL-scratch rules: 6 BAD functions (7 rows) must stay, 10 GOOD must not appear
 [ "$(runq "$ODB" value_read_after_gc.ql | n_hits)" -eq 7 ] || fail "value_read_after_gc outcome self-test != 7"
-NVR=$(runq "$KDB" value_read_after_gc.ql | n_hits)
-[ "$NVR" -le "$VRAG_BASELINE" ] || { runq "$KDB" value_read_after_gc.ql | grep "stale under"; fail "value-read-after-gc $NVR > baseline $VRAG_BASELINE"; }
+KOUT=$(runq "$KDB" value_read_after_gc.ql); NVR=$(printf '%s\n' "$KOUT" | n_hits)
+[ "$NVR" -le "$VRAG_BASELINE" ] || { printf '%s\n' "$KOUT" | grep "stale under"; fail "value-read-after-gc $NVR > baseline $VRAG_BASELINE"; }
+sites_check value_read_after_gc value-read-after-gc
 echo "value-read-after-gc:    self-test 10 TP / 13 TN,  koruby $NVR (<= $VRAG_BASELINE)   ok"
 
 # 7b. addr-value-after-gc  (a korb_value written back through &v, then held across a may-GC call; 2026-12-04)
@@ -250,21 +283,37 @@ echo "objptr-after-gc:        self-test 2 TP / 1 TN,  koruby $NOP (<= $OBJPTR_BA
 
 # 9. parked-param-after-gc  (ratchet: a parameter parked in a slot, then used bare after a may-GC call)
 [ "$(runq "$SDB" parked_param_after_gc.ql | n_parked)" -eq 1 ] || fail "parked_param_after_gc self-test != 1"
-NPP=$(runq "$KDB" parked_param_after_gc.ql | n_parked)
-[ "$NPP" -le "$PARKED_BASELINE" ] || { runq "$KDB" parked_param_after_gc.ql | grep "parked in"; fail "parked-param-after-gc $NPP > baseline $PARKED_BASELINE"; }
+KOUT=$(runq "$KDB" parked_param_after_gc.ql); NPP=$(printf '%s\n' "$KOUT" | n_parked)
+[ "$NPP" -le "$PARKED_BASELINE" ] || { printf '%s\n' "$KOUT" | grep "parked in"; fail "parked-param-after-gc $NPP > baseline $PARKED_BASELINE"; }
+sites_check parked_param_after_gc parked-param-after-gc
 echo "parked-param-after-gc:  self-test 1 TP / 1 TN,  koruby $NPP (<= $PARKED_BASELINE)   ok"
 
 # 10. local-value-array  (ratchet: a C-local korb_value array handed to a may-GC callee)
 [ "$(runq "$LDB" local_value_array.ql | n_larr)" -eq 1 ] || fail "local_value_array self-test != 1"
-NLA=$(runq "$KDB" local_value_array.ql | n_larr)
-[ "$NLA" -le "$LARR_BASELINE" ] || { runq "$KDB" local_value_array.ql | grep "not scanned"; fail "local-value-array $NLA > baseline $LARR_BASELINE"; }
+KOUT=$(runq "$KDB" local_value_array.ql); NLA=$(printf '%s\n' "$KOUT" | n_larr)
+[ "$NLA" -le "$LARR_BASELINE" ] || { printf '%s\n' "$KOUT" | grep "not scanned"; fail "local-value-array $NLA > baseline $LARR_BASELINE"; }
+sites_check local_value_array local-value-array
 echo "local-value-array:      self-test 1 TP / 2 TN,  koruby $NLA (<= $LARR_BASELINE)   ok"
 
 # 11. param-after-gc  (ratchet: a korb_value parameter used after a may-GC call, parked or not)
 [ "$(runq "$PDB" param_after_gc.ql | n_param)" -eq 1 ] || fail "param_after_gc self-test != 1"
-NPA=$(runq "$KDB" param_after_gc.ql | n_param)
-[ "$NPA" -le "$PARAM_BASELINE" ] || { runq "$KDB" param_after_gc.ql | grep "without being re-read"; fail "param-after-gc $NPA > baseline $PARAM_BASELINE"; }
+KOUT=$(runq "$KDB" param_after_gc.ql); NPA=$(printf '%s\n' "$KOUT" | n_param)
+[ "$NPA" -le "$PARAM_BASELINE" ] || { printf '%s\n' "$KOUT" | grep "without being re-read"; fail "param-after-gc $NPA > baseline $PARAM_BASELINE"; }
+sites_check param_after_gc param-after-gc
 echo "param-after-gc:         self-test 1 TP / 3 TN,  koruby $NPA (<= $PARAM_BASELINE)   ok"
+
+# 11b. result-value-after-gc  (ratchet: a RESULT local's .value read after a may-GC call; 2026-12-05, RULES.md)
+[ "$(runq "$RDB" result_value_after_gc.ql | n_result)" -eq 2 ] || fail "result_value_after_gc self-test != 2"
+KOUT=$(runq "$KDB" result_value_after_gc.ql); NRV=$(printf '%s\n' "$KOUT" | n_result)
+[ "$NRV" -le "$RESULT_BASELINE" ] || { printf '%s\n' "$KOUT" | grep "(.value)"; fail "result-value-after-gc $NRV > baseline $RESULT_BASELINE"; }
+sites_check result_value_after_gc result-value-after-gc
+echo "result-value-after-gc:  self-test 2 TP / 3 TN,  koruby $NRV (<= $RESULT_BASELINE)   ok"
+
+# 11c. edge-store-nowb  (a plain store into a GC object's ARO_GC_EDGE field; 2026-12-05, RULES.md)
+[ "$(runq "$EDB" edge_store_nowb.ql | n_edge)" -eq 1 ] || fail "edge_store_nowb self-test != 1"
+NES=$(runq "$KDB" edge_store_nowb.ql | n_edge)
+[ "$NES" -eq 0 ] || { runq "$KDB" edge_store_nowb.ql | grep "without a write barrier"; fail "$NES store(s) into an ARO_GC_EDGE field without ARO_STORE"; }
+echo "edge-store-nowb:        self-test 1 TP / 4 TN,  koruby 0                 ok"
 
 # 12. wb-holder-buffer  (a barrier against a VALUE_ARRAY / STR_BUF, which the GC scans only through its owner; 2026-10-29)
 [ "$(runq "$WDB" wb_holder_buffer.ql | n_wbh)" -eq 3 ] || fail "wb_holder_buffer self-test != 3"

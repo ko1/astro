@@ -120,6 +120,10 @@ module Stale<seedSig/3 seed> {
     exists(SsaDefinition d2 | d2.getDefinition() = n and exists(d2.getDefiningValue(v)))
     or
     exists(Call c | c = n | c.getAnArgument().(AddressOfExpr).getOperand() = v.getAnAccess())
+    or
+    /* a RESULT's value re-read in place: `r.value = slots[0]` */
+    exists(Assignment a, DotFieldAccess fa | a = n and fa = a.getLValue() |
+      fa.getQualifier() = v.getAnAccess() and fa.getTarget().getName() = "value")
   }
 
   /** a collection the value itself comes out of: `v = c ? f() : g()` has its SSA definition at the `?:`,
@@ -136,10 +140,16 @@ module Stale<seedSig/3 seed> {
     exists(SsaDefinition d | flowsTo(def, v, d) and mayGcNode(n) and immediateDominated(d, v, n))
   }
 
+  /** the defining call's own collection: it ran before the value existed (gc_outcome.qll may put it on the
+   * call's abnormal branch, after the definition: `RESULT r = f(); if (r.state != KORB_NORMAL) { .. r.value .. }`) */
+  predicate ownCallGc(SsaDefinition def, StackVariable v, ControlFlowNode n) {
+    seed(def, v, _) and n = gcPoint(def.getDefiningValue(v).getUnconverted())
+  }
+
   /** a collection that cannot leave this value stale (a small set: kept apart from the cross product) */
   pragma[nomagic]
   predicate gcExempt(SsaDefinition def, StackVariable v, ControlFlowNode n) {
-    mayGcNode(n) and (inDefValue(def, v, n) or immediateAt(def, v, n))
+    mayGcNode(n) and (inDefValue(def, v, n) or immediateAt(def, v, n) or ownCallGc(def, v, n))
   }
 
   predicate reach(SsaDefinition def, StackVariable v, ControlFlowNode n, boolean sawGc) {

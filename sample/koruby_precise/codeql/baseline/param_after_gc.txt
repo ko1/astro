@@ -1,0 +1,17 @@
+korb_runtime.c korb_cvar_set self
+korb_runtime.c korb_cvar_set val
+korb_runtime.c korb_ivar_set name_sym
+korb_runtime.c korb_ivar_set_alt val
+korb_runtime.c korb_undef_cref entry_cell
+korb_runtime.c korb_undef_cref self
+korb_send.c korb_call_blk_ic self
+korb_send.c korb_invoke_method captured_self
+korb_send.c korb_invoke_self self
+korb_send.c korb_new_with_init idef
+korb_send.c korb_send_blk_miss caller_self
+korb_send.c korb_send_cached_full caller_self
+korb_send.c korb_send_ic_dispatch recv
+korb_send.c korb_trace_c_raise self
+node_eval.c korb_aset_body val
+node_eval.c korb_shl_generic_rest rhs
+time.c korb_time_zone_arg recv
