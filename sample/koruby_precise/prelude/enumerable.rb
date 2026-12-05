@@ -349,22 +349,24 @@ module Enumerable
     end
     src = self
     Enumerator.new do |y|                                # runs on each iteration, as CRuby's (a bad key raises there)
-      r = []; lastk = nil; f = true
+      cur = nil; lastk = nil; f = true   # cur = the open chunk, yielded when the next one starts (an infinite source streams)
       src.__send__(:__each_el) { |x|
         k = blk.call(x)
-        if k.nil? || k == :_separator; f = true; lastk = nil; next; end
+        if k.nil? || k == :_separator; (y << cur; cur = nil) if cur; f = true; lastk = nil; next; end
         if k.is_a?(Symbol) && k.to_s.start_with?("_") && k != :_alone
           raise RuntimeError, "symbols beginning with an underscore are reserved"
         end
         if k == :_alone
-          r << [k, [x]]; f = true; lastk = nil
+          y << cur if cur
+          cur = [k, [x]]; f = true; lastk = nil
         elsif f || k != lastk
-          r << [k, [x]]; f = false; lastk = k
+          y << cur if cur
+          cur = [k, [x]]; f = false; lastk = k
         else
-          r.last[1] << x; lastk = k
+          cur[1] << x; lastk = k
         end
       }
-      r.each { |ch| y << ch }
+      y << cur if cur
     end
   end
   # CRuby hands back an Enumerator of chunks, not an Array.

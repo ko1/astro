@@ -886,6 +886,10 @@ class Enumerator
     # CRuby converts the offset only when there is a block: the blockless enumerator converts it as it runs
     return to_enum(:with_index, offset) { size } if !blk && defined?(@__src_recv) && __enum_mode != 2
     i = __wi_offset(offset)
+    if __enum_mode == 3                             # plain generator (may be infinite): stream, never force it
+      return to_enum(:with_index, offset) { size } unless blk
+      return each { |*vs| r = blk.call(vs.size <= 1 ? vs[0] : vs, i); i += 1; r }
+    end
     if __enum_mode == 2                             # `ary.cycle.with_index` is infinite: stream it
       src = self
       return Enumerator.new(Float::INFINITY) { |y| src.each { |v| y.yield(v, i); i += 1 } } unless blk
@@ -908,6 +912,31 @@ class Enumerator
 
   def each_with_index(&blk)
     with_index(0, &blk)
+  end
+
+  # each_slice / each_cons force the receiver into an Array in C; a plain generator
+  # (Enumerator.new / produce) may be infinite, so stream it.
+  alias_method :__each_slice_c, :each_slice
+  alias_method :__each_cons_c, :each_cons
+  private :__each_slice_c, :__each_cons_c
+  def each_slice(n, &b)
+    return __each_slice_c(n, &b) unless __enum_mode == 3
+    n = __as_int(n)
+    raise ArgumentError, "invalid slice size" unless n > 0
+    return to_enum(:each_slice, n) { (s = size).is_a?(Integer) ? (s + n - 1) / n : s } unless b
+    s = []
+    each { |*vs| s << (vs.size <= 1 ? vs[0] : vs); (b.call(s); s = []) if s.size == n }
+    b.call(s) unless s.empty?
+    self
+  end
+  def each_cons(n, &b)
+    return __each_cons_c(n, &b) unless __enum_mode == 3
+    n = __as_int(n)
+    raise ArgumentError, "invalid size" unless n > 0
+    return to_enum(:each_cons, n) { (s = size).is_a?(Integer) ? [s - n + 1, 0].max : s } unless b
+    buf = []
+    each { |*vs| buf << (vs.size <= 1 ? vs[0] : vs); (b.call(buf.dup); buf.shift) if buf.size == n }
+    self
   end
 
   # with_object the same way: the block's value goes back to the source method

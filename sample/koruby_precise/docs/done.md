@@ -16,6 +16,14 @@
   直し: 0 を返す場合（floor の非負・ceil の非正）は先に 0。raise は 0 から離れる向き（floor の負・ceil の正）だけに残した（CRuby master も ArgumentError）。round / truncate は元から 0。
   注意: sp2 の gate 用 CRuby（4282b7110c）は 12/02 の変更を含まず、`5.floor(-(2**30))` で終わらない。dev_cmp の照合は sp2 の CRuby 側が終わらず使えなかったので、CRuby master（61edb1923a、手元）の出力との diff 0 を素と STRESS 7+PURGE の koruby で確認した。その後 `-(2**30)` の行（旧 CRuby が終わらない）をテストから外した。外した後の版は koruby 側を流し直していない（行を削っただけ）。gate の CRuby を更新するまで、正の floor の非 INT_MIN の桁は旧 CRuby 側の挙動が違う可能性（未確認）。
 
+## 2026-12-05: 無限の元（Enumerator.produce / (1..)）にブロックなしの each_slice / each_cons / with_index / chunk をつないで first(n)（gate は未実施。手のテスト: enum_inf_chain_1205。素・STRESS 7+PURGE で CRuby と差 0、sp2 で確認）
+
+- [済 12/05] repro_produce_each_slice_1129 / repro_produce_with_index_1129 / repro_chunk_inf_first_1201: `Enumerator.produce(1) { _1 + 1 }.each_slice(2).first(1)` が止まり、`.with_index.first(2)` がメモリを使い切り、`(1..).chunk { _1 / 3 }.first(2)` が終わらなかった。
+  原因: Enumerator#each_slice / each_cons / with_index（C）は、元が plain generator（mode 3）でも先に全部を配列にしていた。Enumerable#chunk（prelude）は全 chunk を配列 r に溜めて最後にまとめて yield していた。
+  直し: prelude/enumerator.rb に each_slice / each_cons の wrapper を足し（mode 3 のときだけ each で流す。それ以外は alias した C 版へ）、with_index に mode 3 の枝を足した（ブロックなしは to_enum、ありは each で流す）。prelude/enumerable.rb の chunk は、次の chunk が始まった時点で前の chunk を yield する形にした。generator の駆動の仕組みは変えていない。
+  確かめていない: Enumerator.new の各メソッド全般（each_entry・zip など）で同じ形が無いか、cycle / lazy の元での each_slice。
+  副作用: chunk の予約 Symbol（`:_foo`）の RuntimeError が、それまでの chunk を yield した後に出る（CRuby と同じ順）。
+
 ## 2026-12-05: File.expand_path / absolute_path の長い path（gate は未実施。手のテスト: expand_path_long_1205。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、sp2 で確認）
 
 - [済 12/05] cruby_cov/file_more:expand_path_long: `File.expand_path("a/" * 3000, "/")` が 2048 文字で切れ、`"../" * 3000 + "x"` が buffer overflow（rc 134）だった。
