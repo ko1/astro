@@ -3177,16 +3177,51 @@ class Random
     def random_number(n = 0) = __fmt_rand(n, false)
     def rand(n = 0) = __fmt_rand(n, true)
 
-    private def __fmt_float = (bytes(8).unpack1("Q<") >> 11) * (1.0 / (1 << 53))
+    # CRuby random_real + int_pair_to_real_exclusive: two LE uint32 words a, b -> (a>>5, b>>6) as 26 + 27 bits
+    private def __fmt_float(excl = true)
+      a, b = __fmt_bytes(8).unpack("L<L<")
+      return ((a >> 5) * 67108864 + (b >> 6)) * (1.0 / 9007199254740992) if excl
+      ((((a << 32) | b) * ((1 << 53) | 1)) >> 64).to_f * (1.0 / 9007199254740992)   # int_pair_to_real_inclusive
+    end
 
+    # CRuby obj_random_bytes: bytes(n) must be a String of exactly n bytes
+    private def __fmt_bytes(n)
+      v = bytes(n)
+      raise TypeError, "wrong argument type #{v.class} (expected String)" unless v.is_a?(String)
+      raise RangeError, "random data too short #{v.bytesize}" if v.bytesize < n
+      raise RangeError, "random data too long #{v.bytesize}" if v.bytesize > n
+      v
+    end
+
+    # [0, n) like random_ulong_limited / random_ulong_limited_big for an object without a generator (reads whole words, keeps spare bits)
     private def __fmt_int(n)
-      nb = (n.bit_length + 7) / 8
-      mask = (1 << n.bit_length) - 1
+      limit = n - 1
+      return 0 if limit == 0
+      w = limit.bit_length
+      if limit < (1 << 62)
+        nb = w > 32 ? 8 : 4
+        mask = (1 << w) - 1
+        full = (1 << (nb * 8)) - 1
+        bits = rest = 0
+        loop do
+          if (mask & ~rest) != 0
+            bits = __fmt_bytes(nb).unpack1(nb == 8 ? "Q<" : "L<")
+            rest = full
+          end
+          val = bits
+          bits >>= w
+          rest >>= w
+          val &= mask
+          return val if val <= limit
+        end
+      end
+      len = (w + 31) / 32
+      mask = 0xffffffff >> (len * 32 - w)
       loop do
-        v = 0
-        bytes(nb).each_byte { |b| v = (v << 8) | b }
-        v &= mask
-        return v if v < n
+        r = __fmt_bytes(len * 4).unpack("L<*")
+        r[0] &= mask
+        val = r.inject(0) { |acc, x| (acc << 32) | x }
+        return val if val <= limit   # word-wise MSW-first compare == integer compare
       end
     end
 
@@ -3201,7 +3236,7 @@ class Random
         end
         span = hi.to_f - lo.to_f
         return nil if span < 0
-        return lo + __fmt_float * span
+        return lo + __fmt_float(n.exclude_end?) * span
       when Float
         return n * __fmt_float if n > 0
       when Numeric
