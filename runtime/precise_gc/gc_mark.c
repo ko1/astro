@@ -477,6 +477,7 @@ gc_collect_internal(CTX *c)
     aro_gc_phase_end(tsweep, &gc->common.stats.reclaim_seconds);
 
     gc->common.stats.gc_count++;
+    gc->common.stats.major_count++;   /* no generations: every collection traces the whole heap */
     gc->bytes_since_gc = 0;
     if (!gc->common.stress) {
         size_t live = gc->common.stats.heap_bytes;
