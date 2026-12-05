@@ -1945,17 +1945,104 @@ static RESULT korb_m_file_foreach(CTX *c, korb_value *slots, korb_ref self, korb
     return RESULT_OK(KORB_NIL);
 }
 
-/* File.delete(*paths) / File.unlink → number removed. */
+/* a trailing keyword Hash of a is split off: *n = positional count, vals[i] = value of names[i] (bit i of *has set when given);
+ * any other key is an ArgumentError. vals point into the Hash, so they are valid until the next allocation. */
+static RESULT korb_fs_kwargs(CTX *c, korb_value *slots, const korb_slice a, uint32_t *n, const char *const *names, const uint32_t nn, korb_value *vals, uint32_t *has) {
+    *n = KORB_SLICE_LEN(a); *has = 0;
+    if (*n == 0 || !KORB_HASH_P(KORB_SLICE_GET(a, *n - 1)) || !korb_kwargs_hash_p(KORB_SLICE_GET(a, *n - 1))) return RESULT_OK(KORB_NIL);
+    (*n)--;
+    const KorbHash *const h = VAL2HASH(KORB_SLICE_GET(a, *n));
+    char ubuf[256]; size_t ulen = 0; uint32_t ucnt = 0;
+    for (uint32_t hi = 0; hi < h->len; hi++) {
+        const korb_value key = korb_hash_pairs(h)[2 * hi];
+        const char *const kn = SYMBOL_P(key) ? korb_sym_name(c->vm, SYM2ID(key)) : NULL;
+        uint32_t k = 0;
+        while (kn && k < nn && strcmp(kn, names[k]) != 0) k++;
+        if (kn && k < nn) { vals[k] = korb_hash_pairs(h)[2 * hi + 1]; *has |= 1u << k; continue; }
+        ucnt++;
+        if (ulen < sizeof ubuf - 1)
+            ulen += (size_t)snprintf(ubuf + ulen, sizeof ubuf - ulen, "%s%s%s", ucnt > 1 ? ", " : "", kn ? ":" : "", kn ? kn : korb_type_name(key));
+    }
+    if (UNLIKELY(ucnt > 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", ucnt > 1 ? "s" : "", ubuf);
+    return RESULT_OK(KORB_NIL);
+}
+/* rb_bool_expected(v, name, raise): only true / false. */
+static RESULT korb_fs_bool(CTX *c, korb_value *slots, const char *const name, const korb_value v, bool *out) {
+    if (LIKELY(v == KORB_TRUE || v == KORB_FALSE)) { *out = (v == KORB_TRUE); return RESULT_OK(KORB_NIL); }
+    char *ib = NULL; size_t il = 0;
+    FILE *const ms = open_memstream(&ib, &il);
+    if (ms) { korb_fprint_inspect_s(c, slots, ms, v); fclose(ms); }
+    const RESULT er = korb_raise(c, slots, KORB_E_ARGUMENT, 0, "expected true or false as %s: %s", name, ib ? ib : "");
+    free(ib);
+    return er;
+}
+
+/* remove name under dfd; a directory is emptied first. lstat-based and openat(O_NOFOLLOW) so a symlink is removed, never followed. */
+static int korb_rm_tree_at(const int dfd, const char *const name) {
+    struct stat st;
+    if (fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return -1;
+    if (!S_ISDIR(st.st_mode)) return unlinkat(dfd, name, 0);
+    const int fd = openat(dfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    DIR *const d = fdopendir(fd);
+    if (!d) { const int e = errno; close(fd); errno = e; return -1; }
+    int ret = 0;
+    const struct dirent *de;
+    while (ret == 0 && (de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        ret = korb_rm_tree_at(fd, de->d_name);
+    }
+    const int e = errno;
+    closedir(d);
+    if (ret != 0) { errno = e; return -1; }
+    return unlinkat(dfd, name, AT_REMOVEDIR);
+}
+/* File.unlink(path, recursive: true) for one path: the root and a trailing "." / ".." are refused as CRuby does. */
+static int korb_unlink_recursive(const char *const path) {
+    char *const copy = strdup(path);
+    if (!copy) return -1;
+    char *end = copy + strlen(copy);
+    char *const root = copy + strspn(copy, "/");
+    while (end > root && end[-1] == '/') end--;
+    *end = '\0';
+    int e = 0, ret = -1;
+    if (end == root) { e = *path ? EBUSY : ENOENT; goto done; }
+    char *name = end;
+    while (name > root && name[-1] != '/') name--;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) { e = EINVAL; goto done; }
+    const char *parent = ".";
+    if (name > copy) {
+        char *slash = name - 1;
+        while (slash > copy && slash[-1] == '/') slash--;
+        if (slash == copy) parent = "/";   /* only leading slashes before name */
+        else { *slash = '\0'; parent = copy; }
+    }
+    const int base = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (base < 0) { e = errno; goto done; }
+    ret = korb_rm_tree_at(base, name);
+    e = errno;
+    close(base);
+done:
+    free(copy);
+    errno = e;
+    return ret;
+}
+
+/* File.delete(*paths, recursive: false) / File.unlink → number removed. */
 static RESULT korb_m_file_delete(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
     korb_sword_t cnt = 0;
-    for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++) {
+    static const char *const kwn[] = { "recursive" };
+    korb_value kwv[1] = { KORB_NIL }; uint32_t npos, has; bool recursive = false;
+    CHECK(korb_fs_kwargs(c, slots, a, &npos, kwn, 1, kwv, &has));
+    if (has) CHECK(korb_fs_bool(c, slots, "recursive", kwv[0], &recursive));
+    for (uint32_t i = 0; i < npos; i++) {
         korb_value pv = KORB_SLICE_GET(a, i);
         CHECK(korb_file_path_arg(c, slots, &pv)); slots[0] = pv;   /* #to_path / #to_str + the encoding check */
         char pb[4096]; uint32_t plen; const char *path = korb_str_cstr_len(pv, &plen);
         if (plen >= sizeof pb) plen = sizeof pb - 1;
         memcpy(pb, path, plen); pb[plen] = '\0';               /* the interior pointer must survive the raise below */
-        if (unlink(pb) != 0)   /* CRuby raises Errno::ENOENT; koruby has no Errno, so RuntimeError (still a StandardError) */
+        if ((recursive ? korb_unlink_recursive(pb) : unlink(pb)) != 0)   /* CRuby raises Errno::ENOENT; koruby has no Errno, so RuntimeError (still a StandardError) */
             return korb_raise_errno(c, slots, errno, "apply2files", pb);
         cnt++;
     }
@@ -2354,34 +2441,142 @@ ARO_BORROW static const char *korb_path_arg(CTX *c, korb_value *slots, korb_slic
     err->state = KORB_NORMAL; uint32_t plen; const char *const ps = korb_str_cstr_len(pr.value, &plen);
     return ps;
 }
-/* Dir.mkdir(path[, mode]) → 0 (raises on failure). */
+/* mode argument: nil → 0777, else Integer / #to_int. */
+static RESULT korb_dir_mode_arg(CTX *c, korb_value *slots, korb_value mv, long *mode) {
+    if (mv == KORB_NIL) { *mode = 0777; return RESULT_OK(KORB_NIL); }
+    korb_sword_t m;
+    if (!korb_to_index(mv, &m)) {                  /* not already an Integer: #to_int */
+        const char *const cls = korb_coerce_name(c, mv);
+        const RESULT cr = korb_coerce_to_int_pub(c, slots, &mv);
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (UNLIKELY(!korb_to_index(mv, &m)))
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", cls);
+    }
+    *mode = (long)m;
+    return RESULT_OK(KORB_NIL);
+}
+/* mkdir that accepts an existing directory (parents: true). */
+static int korb_makedirs_1(const char *const p, const mode_t m) {
+    if (mkdir(p, m) == 0) return 0;
+    if (errno != EEXIST) return -1;
+    struct stat st;
+    if (stat(p, &st) == 0 && S_ISDIR(st.st_mode)) return 0;
+    errno = EEXIST;
+    return -1;
+}
+/* mkdir -p on the writable copy path[0, len); only the last component gets mode (CRuby nogvl_makedirs). */
+static int korb_makedirs(char *const path, const size_t len, const mode_t mode) {
+    char *pend = path + len;
+    while (pend > path + 1 && pend[-1] == '/') pend--;
+    const char pend_ch = *pend; *pend = '\0';
+    char *const root = path + strspn(path, "/");
+    char *p = pend;
+    int ret = korb_makedirs_1(path, mode);
+    while (ret != 0 && errno == ENOENT) {
+        char *q = p;
+        while (q > root && q[-1] != '/') q--;
+        if (q == root) break;
+        while (q > root && q[-1] == '/') q--;
+        p = q;
+        const char sep = *p; *p = '\0';
+        ret = korb_makedirs_1(path, 0777);
+        *p = sep;
+    }
+    while (ret == 0 && p < pend) {
+        while (p < pend && *p == '/') p++;
+        while (p < pend && *p != '/') p++;
+        const char sep = *p; *p = '\0';
+        ret = korb_makedirs_1(path, p < pend ? 0777 : mode);
+        *p = sep;
+    }
+    const int e = errno;
+    *pend = pend_ch;
+    errno = e;
+    return ret;
+}
+/* Dir.mkdir(path[, mode], perm: mode, parents: false) → 0 (raises on failure). */
 static RESULT korb_m_dir_mkdir(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
-    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
+    static const char *const kwn[] = { "perm", "parents" };
+    korb_value kwv[2] = { KORB_NIL, KORB_NIL }; uint32_t npos, has; bool parents = false;
+    CHECK(korb_fs_kwargs(c, slots, a, &npos, kwn, 2, kwv, &has));
+    KORB_ARGC_CHECK(c, slots, npos, 1, 2);
     long mode = 0777;
-    if (KORB_SLICE_LEN(a) >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL) {
-        korb_value mv = KORB_SLICE_GET(a, 1);
-        korb_sword_t m;
-        if (!korb_to_index(mv, &m)) {                  /* not already an Integer: #to_int */
-            const char *const cls = korb_coerce_name(c, mv);
-            const RESULT cr = korb_coerce_to_int_pub(c, slots, &mv);
-            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (UNLIKELY(!korb_to_index(mv, &m)))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", cls);
-        }
-        mode = (long)m;
-    }
+    slots[0] = kwv[1];                                 /* parents: rooted across #to_int of the mode */
+    if (has & 1u) CHECK(korb_dir_mode_arg(c, slots + 1, kwv[0], &mode));
+    else if (npos >= 2) CHECK(korb_dir_mode_arg(c, slots + 1, KORB_SLICE_GET(a, 1), &mode));
+    if (has & 2u) CHECK(korb_fs_bool(c, slots + 1, "parents", slots[0], &parents));
     RESULT err; const char *path = korb_path_arg(c, slots, a, &err); if (!path) return err;
+    if (parents) {
+        const size_t len = strlen(path);
+        char *const buf = malloc(len + 1);
+        if (!buf) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "failed to allocate memory");
+        memcpy(buf, path, len + 1);                    /* path is an interior pointer; the raise may move it */
+        const int r = korb_makedirs(buf, len, (mode_t)mode);
+        const int e = errno;
+        RESULT rr = RESULT_OK(LONG2FIX(0));
+        if (r != 0) rr = korb_raise_errno(c, slots, e, "dir_s_mkdir", buf);
+        free(buf);
+        return rr;
+    }
     if (mkdir(path, (mode_t)mode) != 0) return korb_raise_errno(c, slots, errno, "dir_s_mkdir", path);
     return RESULT_OK(LONG2FIX(0));
 }
-/* Dir.rmdir(path) → 0 (raises on failure). */
+/* rmdir path and then each parent in turn (CRuby nogvl_rmdirs); the writable copy is truncated in place. */
+static int korb_rmdirs(char *const path, const size_t len, const bool ignore_parents) {
+    char *p = path + len;
+    const char *const root = path + strspn(path, "/");
+    int ret = rmdir(path);
+    while (ret == 0) {
+        const char *q = root, *last = NULL;            /* first slash of the last separator run that has a name after it */
+        while (q < p) {
+            if (*q == '/') { const char *const s = q; while (q < p && *q == '/') q++; if (q >= p) break; last = s; }
+            else q++;
+        }
+        if (!last) break;
+        p = path + (last - path);
+        if (p == path + 1 && path[0] == '.') break;
+        const char sep = *p; *p = '\0';
+        ret = rmdir(path);
+        const int e = errno;
+        *p = sep;
+        errno = e;
+        if (ret < 0 && ignore_parents && (e == ENOTEMPTY || e == EEXIST || e == ENOENT)) return 0;
+    }
+    return ret;
+}
+/* Dir.rmdir(path, parents: false, ignore_non_empty: false) → 0 (raises on failure). */
 static RESULT korb_m_dir_rmdir(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
-    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 1);
+    static const char *const kwn[] = { "parents", "ignore_non_empty" };
+    korb_value kwv[2] = { KORB_NIL, KORB_NIL }; uint32_t npos, has; bool parents = false, ignore = false, ignore_parents = false;
+    CHECK(korb_fs_kwargs(c, slots, a, &npos, kwn, 2, kwv, &has));
+    KORB_ARGC_CHECK(c, slots, npos, 1, 1);
+    if (has & 2u) {
+        const korb_value iv = kwv[1];
+        ignore = (iv == KORB_TRUE);
+        ignore_parents = SYMBOL_P(iv) && strcmp(korb_sym_name(c->vm, SYM2ID(iv)), "parents") == 0;
+        if (!ignore && !ignore_parents && iv != KORB_FALSE) {
+            char *ib = NULL; size_t il = 0;
+            FILE *const ms = open_memstream(&ib, &il);
+            if (ms) { korb_fprint_inspect_s(c, slots, ms, iv); fclose(ms); }
+            const RESULT er = korb_raise(c, slots, KORB_E_ARGUMENT, 0, "expected true, false or :parents as ignore_non_empty: %s", ib ? ib : "");
+            free(ib);
+            return er;
+        }
+    }
+    if (has & 1u) CHECK(korb_fs_bool(c, slots, "parents", kwv[0], &parents));
     RESULT err; const char *path = korb_path_arg(c, slots, a, &err); if (!path) return err;
-    if (rmdir(path) != 0) return korb_raise_errno(c, slots, errno, "dir_s_rmdir", path);
-    return RESULT_OK(LONG2FIX(0));
+    const size_t len = strlen(path);
+    char *const buf = malloc(len + 1);
+    if (!buf) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "failed to allocate memory");
+    memcpy(buf, path, len + 1);                        /* path is an interior pointer; the raise may move it */
+    const int r = parents ? korb_rmdirs(buf, len, ignore_parents) : rmdir(buf);
+    const int e = errno;
+    RESULT rr = RESULT_OK(LONG2FIX(0));
+    if (r < 0 && !(ignore && (e == ENOTEMPTY || e == EEXIST))) rr = korb_raise_errno(c, slots, e, "dir_s_rmdir", buf);
+    free(buf);
+    return rr;
 }
 /* Dir.entries(path) [with_dots] / Dir.children(path) [without]. */
 /* `encoding:` from a trailing kwargs Hash → encoding index, UINT32_MAX if absent. */
@@ -3320,9 +3515,9 @@ void korb_init_file(CTX *c, korb_value *slots) {
     korb_class_def_cfn(c, slots[3], "getwd",   korb_m_dir_pwd,     0);
     korb_class_def_cfn(c, slots[3], "exist?",  korb_m_dir_exist_p, 1);
     korb_class_def_cfn(c, slots[3], "mkdir",    korb_m_dir_mkdir,    -1);
-    korb_class_def_cfn(c, slots[3], "rmdir",    korb_m_dir_rmdir,    1);
-    korb_class_def_cfn(c, slots[3], "delete",   korb_m_dir_rmdir,    1);
-    korb_class_def_cfn(c, slots[3], "unlink",   korb_m_dir_rmdir,    1);
+    korb_class_def_cfn(c, slots[3], "rmdir",    korb_m_dir_rmdir,    -1);
+    korb_class_def_cfn(c, slots[3], "delete",   korb_m_dir_rmdir,    -1);
+    korb_class_def_cfn(c, slots[3], "unlink",   korb_m_dir_rmdir,    -1);
     korb_class_def_cfn(c, slots[3], "entries",  korb_m_dir_entries,  -1);
     korb_class_def_cfn(c, slots[3], "children", korb_m_dir_children, -1);
     korb_class_def_cfn_blk(c, slots[3], "glob", korb_m_dir_glob, -1);
