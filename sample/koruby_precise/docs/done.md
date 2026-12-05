@@ -3,6 +3,12 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-12-05: exec("\t\n ")（空白と改行だけ）が ENOENT にならない（gate は未実施。手のテスト: exec_blank_newline_1205。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、sp2 で確認）
+
+- [済 12/05] cruby_cov/process:exec_blank_tab: `exec("\t\n ")` が CRuby は Errno::ENOENT（message は文字列そのまま）、koruby は何も出さずスクリプトごと終わっていた。
+  改行はシェルのメタ文字なので `sh -c "\t\n "` を走らせ、exit 0 で exec が戻らなかった。CRuby は proc_exec_sh が先頭の空白・タブ・改行を飛ばして空なら sh を使わず ENOENT。
+  直し: builtins/process.c の korb_spawn_plan_build で、空白・タブ・改行だけの文字列は shell にせず、その文字列を argv[0] にして ENOENT を出す（spawn・system も同じで、`system("\n")` は nil、`exception: true` は ENOENT）。
+
 ## 2026-12-05: Array#values_at(0, 0..2**63-1) が終わらない（gate は未実施。手のテスト: ary_values_at_max_end_1205。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、sp2 で確認）
 
 - [済 12/05] `[1,2].values_at(0, 0..2**63-1)` が止まらなかった（CRuby は IndexError。gate の CRuby 4282b7110c は ArgumentError なので、手のテストは型が両方のどちらかで止まることだけ見る）。

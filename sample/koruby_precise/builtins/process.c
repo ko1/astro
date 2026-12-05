@@ -801,7 +801,11 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
         uint32_t n; const char *s = korb_str_cstr_len(KORB_SLICE_GET(a, lo), &n);
         if (UNLIKELY(korb_spawn_arg_has_nul(s, n)))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string contains null byte");
-        if (korb_cmd_needs_shell(s, n)) {
+        uint32_t nb = 0;
+        while (nb < n && (s[nb] == ' ' || s[nb] == '\t' || s[nb] == '\n')) nb++;
+        if (nb == n && n > 0 && korb_cmd_needs_shell(s, n)) {   /* blank with a newline: CRuby's proc_exec_sh gives ENOENT, no shell */
+            if (!korb_spawn_push_arg(p, s, n)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "command too long");
+        } else if (korb_cmd_needs_shell(s, n)) {
             p->use_shell = true;
             memcpy(p->exec_path, "/bin/sh", 8);            /* argv[0] is plain "sh", as in CRuby */
             if (!korb_spawn_push_arg(p, "sh", 2) || !korb_spawn_push_arg(p, "-c", 2) ||
