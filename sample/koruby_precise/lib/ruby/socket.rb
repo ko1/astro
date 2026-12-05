@@ -289,7 +289,7 @@ class BasicSocket < IO
     raise ArgumentError, "negative string size (or size too big)" if n && (n < 0 || n >= 2**63)
   end
 
-  def recvmsg(maxlen = nil, flags = 0, maxctl = nil, opts = nil, scm_rights: false)
+  def recvmsg(maxlen = nil, flags = 0, maxctl = nil, scm_rights: false)
     maxlen = __conv_recvmsg_len(maxlen)
     maxctl = __conv_recvmsg_len(maxctl)
     raise IOError, "recvmsg for buffered IO" if __read_pending?
@@ -300,7 +300,7 @@ class BasicSocket < IO
     [r[0], __as_addrinfo(r[1]), 0]
   end
 
-  def recvmsg_nonblock(maxlen = nil, flags = 0, maxctl = nil, opts = nil, scm_rights: false, exception: true)
+  def recvmsg_nonblock(maxlen = nil, flags = 0, maxctl = nil, scm_rights: false, exception: true)
     maxlen = __conv_recvmsg_len(maxlen)
     maxctl = __conv_recvmsg_len(maxctl)
     raise IOError, "recvmsg for buffered IO" if __read_pending?
