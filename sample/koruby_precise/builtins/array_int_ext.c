@@ -430,9 +430,9 @@ static RESULT korb_m_ary_values_at(CTX *c, korb_value *slots, korb_ref self, kor
             if (end < 0) end += olen;
             if (!excl && end < LONG_MAX) end++;             /* rb_range_component_beg_len: no ++ past LONG_MAX */
             if (UNLIKELY(end > olen && end - beg > 0 &&     /* rb_ary_store(result, prevlen + len - 1, nil) */
-                         (korb_sword_t)VAL2ARY(KORB_REF_GET(dst))->len + (end - beg) - 1 >= (korb_sword_t)INT32_MAX))
+                         (end - beg) - 1 >= (korb_sword_t)INT32_MAX - (korb_sword_t)VAL2ARY(KORB_REF_GET(dst))->len))   /* compare without overflowing len + (end - beg) */
                 return korb_raise(c, slots + 2, KORB_E_INDEX, 0, "index %ld too big",
-                                  (long)((korb_sword_t)VAL2ARY(KORB_REF_GET(dst))->len + (end - beg) - 1));
+                                  (long)((unsigned long)VAL2ARY(KORB_REF_GET(dst))->len + (unsigned long)((end - beg) - 1)));
             for (korb_sword_t i = beg; i < end; i++) {   /* self's current length: the conversions may have resized it */
                 const KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
                 CHECK(korb_ary_push_val(c, slots + 2, dst, i < (korb_sword_t)ary->len ? korb_ary_ptr(ary)[i] : KORB_NIL));

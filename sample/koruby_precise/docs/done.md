@@ -3,6 +3,12 @@
 本書は **すでに動く** 言語機能と、**取り入れた性能改善** を一覧する。
 未実装は [todo.md](./todo.md) に分離してある。
 
+## 2026-12-05: Array#values_at(0, 0..2**63-1) が終わらない（gate は未実施。手のテスト: ary_values_at_max_end_1205。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、sp2 で確認）
+
+- [済 12/05] `[1,2].values_at(0, 0..2**63-1)` が止まらなかった（CRuby は IndexError。gate の CRuby 4282b7110c は ArgumentError なので、手のテストは型が両方のどちらかで止まることだけ見る）。
+  builtins/array_int_ext.c の「nil 詰めが配列長の上限に届くか」の検査が `len + (end - beg) - 1 >= INT32_MAX` で、先に別の引数で結果が len > 0 のとき符号付き加算が溢れて検査を抜けていた。
+  直し: Struct#values_at（6a29c3656）と同じ比較の形 `(end - beg) - 1 >= INT32_MAX - len` にし、メッセージの値だけ符号なしで足す。範囲の引数のときだけ通る所で、hot path の変更なし。
+
 ## 2026-12-05: Enumerator.allocate の未初期化検査・ObjectSpace.dump(_all) の output の型（gate は未実施。手のテスト: enum_allocate_uninit_1205・objspace_dump_output_type_1205。素・STRESS 7+PURGE・STRESS 64+PURGE で CRuby と差 0、sp3 / sp2 で確認）
 
 - [済 12/05] cruby_cov/error_core:type_data_alloc・enumerator_more: `Enumerator.allocate.next` が SEGV（`[BUG] Segmentation fault at 0x10`）。
