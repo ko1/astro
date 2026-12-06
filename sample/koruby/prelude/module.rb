@@ -78,7 +78,8 @@ class Module
     # An `autoload :Const, "path"` registration gets its chance here: require the
     # file (once) and retry the constant.  Ancestors are searched too, matching
     # CRuby (an autoload on a superclass answers a subclass's lookup).
-    fired = __autoload_fire(name, false)   # `A::X` / const_get: not A's lexical parents' autoloads
+    # `A::X` / const_get: not A's lexical parents' autoloads.  A non-name (`const_missing(1)`) only raises.
+    fired = name.is_a?(Symbol) || name.is_a?(String) ? __autoload_fire(name, false) : nil
     if fired
       owner, path = fired
       # koruby の const 表は top-level 定数を Object 所有として持たないので、
@@ -259,13 +260,16 @@ class Module
   private :__autoload_open
 
   def autoload(name, path)
-    n = name.is_a?(Symbol) ? name : name.to_str.to_sym
-    raise NameError, "autoload must be constant name: #{n}" unless n.to_s =~ /\A\p{Upper}\p{Word}*\z/
+    n = __autoload_id(name)
+    raise NameError, "autoload must be constant name: #{n.to_s.inspect[1..-2]}" unless n.to_s =~ /\A\p{Upper}\p{Word}*\z/
     unless path.is_a?(String) || path.respond_to?(:to_path) || path.respond_to?(:to_str)
       raise TypeError, "no implicit conversion of #{path.nil? || path == true || path == false ? path.inspect : path.class} into String"
     end
     path = path.respond_to?(:to_path) ? path.to_path : (path.is_a?(String) ? path : path.to_str)
+    raise ArgumentError, "path name contains null byte" if path.include?("\0")
     raise ArgumentError, "empty feature name" if path.empty?
+    # an already defined constant: nothing to do, even on a frozen module (rb_autoload_str)
+    return nil if !__autoload_table_r.key?(n) && const_defined?(n, false)
     raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
     __autoload_table[n] = path
     # CRuby answers #const_source_location with the autoload REGISTRATION site

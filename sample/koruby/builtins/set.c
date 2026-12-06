@@ -1199,17 +1199,32 @@ static RESULT korb_m_obj_extend(CTX *c, korb_value *slots, korb_ref self, korb_s
  * visibility, so these are no-ops returning the arg (for `private :foo` /
  * `private def foo`) or nil (bare `private`). */
 /* Module#deprecate_constant(*names) — mark each so a read warns. */
+/* NameError "constant #<Module:0x…>::Foo not defined" with #name / #receiver (CRuby);
+ * a singleton class is shown by its #to_s ("#<Class:#<Class:0x…>>"). */
+static RESULT korb_const_not_defined_err(CTX *c, korb_value *slots, const korb_value owner, const uint32_t sym) {
+    slots[0] = owner;
+    char qn[256];
+    if (KORB_CLASS_P(owner) && UNLIKELY(VAL2CLASS(owner)->is_singleton)) {
+        const korb_value s = UNWRAP(korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0));
+        if (KORB_STRING_P(s)) {
+            const uint32_t n = VAL2STR(s)->len < sizeof qn - 1 ? VAL2STR(s)->len : (uint32_t)sizeof qn - 1;
+            memcpy(qn, korb_str_ptr(VAL2STR(s)), n); qn[n] = '\0';
+        }
+        else korb_class_desc_into(c, slots[0], qn, sizeof qn);
+    }
+    else korb_class_desc_into(c, owner, qn, sizeof qn);
+    const RESULT ne = korb_raise(c, slots + 1, KORB_E_NAME, 0, "constant %s::%s not defined", qn, korb_sym_name(c->vm, sym));
+    return korb_name_err_with(c, slots + 1, ne, ID2SYM(sym), slots[0]);
+}
 static RESULT korb_m_deprecate_constant(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    if (KORB_SLICE_LEN(a) > 0) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* even with no names (rb_class_modify_check first) */
     for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++) {
         uint32_t sym;
         { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, i), &sym); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
         const korb_value owner = KORB_REF_GET(self);      /* after the name's #to_str (it may GC) */
         if (UNLIKELY(korb_const_index_owned(c->vm, sym, owner) == UINT32_MAX &&      /* the module's own constant, not an inherited one */
-                     !korb_autoload_registered_p(c, owner, sym))) {
-            char qn[256]; korb_class_desc_into(c, owner, qn, sizeof qn);
-            return korb_raise(c, slots, KORB_E_NAME, 0, "constant %s::%s not defined", qn, korb_sym_name(c->vm, sym));
-        }
+                     !korb_autoload_registered_p(c, owner, sym)))
+            return korb_const_not_defined_err(c, slots, owner, sym);
         korb_const_set_deprecated(c, owner, sym);
     }
     return RESULT_OK(KORB_REF_GET(self));
@@ -2008,6 +2023,8 @@ static bool korb_const_ancestor_p(korb_value klass, korb_value owner, korb_value
 }
 
 static RESULT korb_m_mod_constants(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(KORB_SLICE_LEN(a) > 1))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", (unsigned)KORB_SLICE_LEN(a));
     const bool inherit = KORB_SLICE_LEN(a) < 1 || KORB_TRUTHY(KORB_SLICE_GET(a, 0));   /* default: include ancestors */
     struct korb_vm *const vm = c->vm;
     slots[0] = korb_builtin_class_obj(vm, KORB_C_OBJECT);           /* rooted: the allocs below move it */
@@ -3059,11 +3076,17 @@ static RESULT korb_m_mod_const_source_location(CTX *c, korb_value *slots, korb_r
             if (UNLIKELY(!korb_valid_const_name(vm, nm, sep, nenc)))
                 return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nm, sep);
             const uint32_t ssym = korb_intern_enc(vm, nm, sep, nenc);
-            uint32_t six = KORB_CLASS_P(scope) ? korb_const_index_owned(vm, ssym, scope) : UINT32_MAX;
-            if (six == UINT32_MAX && KORB_CLASS_P(scope)) six = korb_const_in_ancestry(vm, scope, ssym);
-            if (six == UINT32_MAX) six = korb_const_index_owned(vm, ssym, KORB_NIL);
-            if (six == UINT32_MAX) return RESULT_OK(KORB_NIL);
-            scope = vm->const_vals[six];
+            /* a leading segment resolves as rb_const_get(_at) does: autoload, const_missing,
+             * NameError "uninitialized constant X::Inner" (CRuby) */
+            const uint32_t off = (uint32_t)(nm - korb_str_ptr(VAL2STR(name)));
+            slots[0] = name;                               /* rooted: const_get may run Ruby and move it */
+            slots[1] = KORB_CLASS_P(scope) ? scope : korb_builtin_class_obj(vm, KORB_C_OBJECT);
+            slots[2] = ID2SYM(ssym); slots[3] = inherit ? KORB_TRUE : KORB_FALSE;
+            const RESULT gr = korb_send(c, slots + 4, korb_intern_lit(vm, "const_get", 9), 0, 2);
+            if (UNLIKELY(gr.state != KORB_NORMAL)) return gr;
+            scope = gr.value;
+            name = slots[0];
+            nm = korb_str_ptr(VAL2STR(name)) + off;
             nm += sep + 2; nlen -= sep + 2;
             if (UNLIKELY(!KORB_CLASS_P(scope))) {         /* `Math::PI::Foo` (CRuby) */
                 const char *const whole = SYMBOL_P(name) ? korb_sym_name(vm, SYM2ID(name)) : korb_str_ptr(VAL2STR(name));
@@ -3244,10 +3267,10 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
         if (is_sym) q = end;                                             /* atomic: whole Symbol is one component */
         else while (q < end && !(q[0] == ':' && q + 1 < end && q[1] == ':')) q++;
         const uint32_t clen = (uint32_t)(q - p);
-        if (UNLIKELY(!is_sym && !(q < end && q + 2 >= end) && !korb_valid_const_name(vm, p, clen, nenc)))   /* a bad component is named alone (CRuby) */
-            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), p, clen);
-        if (UNLIKELY(!korb_valid_const_name(vm, p, clen, nenc) || (q < end && q + 2 >= end)))   /* `String::`: nothing after the last `::` */
+        if (UNLIKELY((q < end && q + 2 >= end) || (clen > 0 && p[0] == ':')))   /* `String::` / `Inner:::Foo`: the whole name */
             return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), buf, len);   /* len: a NUL stays in the name */
+        if (UNLIKELY(!korb_valid_const_name(vm, p, clen, nenc)))   /* CRuby names the bad segment: "Inner::foo" → "foo" */
+            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), p, clen);
         if (UNLIKELY(!first && !KORB_CLASS_P(owner)))      /* `Math::PI::Foo` */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "%s does not refer to class/module", buf);
         const uint32_t cid = is_sym ? sid : korb_intern_enc(vm, p, clen, nenc);   /* a name keeps its encoding */
@@ -3335,6 +3358,11 @@ static RESULT korb_m_class_remove_const(CTX *c, korb_value *slots, korb_ref self
     uint32_t id;
     { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, 0), &id);   /* Symbol / String / #to_str */
       if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
+    if (UNLIKELY(!korb_valid_const_name(c->vm, korb_sym_name(c->vm, id), c->vm->sym_lens[id], c->vm->sym_encs[id]))) {   /* id_for_var: before the frozen check (CRuby) */
+        slots[0] = KORB_REF_GET(self);
+        const RESULT ne = korb_raise(c, slots + 1, KORB_E_NAME, 0, "'%s' is not allowed as a constant variable name", korb_sym_name(c->vm, id));
+        return korb_name_err_with(c, slots + 1, ne, ID2SYM(id), slots[0]);
+    }
     { RESULT fr = korb_check_def_frozen(c, slots, KORB_REF_GET(self)); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }
     struct korb_vm *const vm = c->vm;
     /* only a constant defined DIRECTLY in this module can be removed; the
@@ -3364,8 +3392,7 @@ static RESULT korb_m_class_remove_const(CTX *c, korb_value *slots, korb_ref self
     { const RESULT dr = korb_autoload_unregister(c, slots, KORB_REF_GET(self), id);   /* no value yet: drop the registration */
       if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
       if (dr.value != KORB_NIL) { vm->const_serial++; return RESULT_OK(KORB_NIL); } }
-    { char qn[256]; korb_class_desc_into(c, KORB_REF_GET(self), qn, sizeof qn);
-      return korb_raise(c, slots, KORB_E_NAME, 0, "constant %s::%s not defined", qn, korb_sym_name(vm, id)); }
+    return korb_const_not_defined_err(c, slots, KORB_REF_GET(self), id);
 }
 /* Module#const_defined?(sym|str) — flat table membership. */
 /* Module#private_constant(*names) / #public_constant(*names). */
@@ -3376,22 +3403,20 @@ static RESULT korb_mod_const_vis(CTX *c, korb_value *slots, korb_ref self, korb_
         const korb_value owner = KORB_REF_GET(self);      /* after the name's #to_str (it may GC) */
         /* the constant must be defined in self — an inherited one is a NameError */
         if (UNLIKELY(korb_const_index_owned(c->vm, sym, owner) == UINT32_MAX &&
-                     !korb_autoload_registered_p(c, owner, sym))) {
-            char qn[256]; korb_class_desc_into(c, owner, qn, sizeof qn);
-            return korb_raise(c, slots, KORB_E_NAME, 0, "constant %s::%s not defined", qn, korb_sym_name(c->vm, sym));
-        }
+                     !korb_autoload_registered_p(c, owner, sym)))
+            return korb_const_not_defined_err(c, slots, owner, sym);
         korb_const_set_private(c, owner, sym, private_p);
     }
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_mod_private_constant(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    if (KORB_SLICE_LEN(a) > 0) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* a frozen class's constants keep their visibility */
-    else if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_TRUE)   /* rb_warning: -w only */
+    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));   /* a frozen class's constants keep their visibility (even with no names) */
+    if (KORB_SLICE_LEN(a) == 0 && korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_TRUE)   /* rb_warning: -w only */
         CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "private_constant with no argument is just ignored"));
     return korb_mod_const_vis(c, slots, self, a, true);
 }
 static RESULT korb_m_mod_public_constant(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    if (KORB_SLICE_LEN(a) > 0) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     return korb_mod_const_vis(c, slots, self, a, false);
 }
 /* Is `id` a constant of `owner` — its own table, then (with inherit) the whole
