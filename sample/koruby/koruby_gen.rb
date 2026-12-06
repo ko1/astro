@@ -300,12 +300,17 @@ class KorubyNodeDef < ASTroGen::NodeDef
       C
     end
 
+    # @tailcall: gcc 15's SRA of the inlined EVAL's RESULT turns its last `return EVAL_ARG` into a call, so a long
+    # chain (node_seq) eats the C stack; without SRA it is a jmp
     def build_eval_dispatch
+      c = children_op || @operands.any?(&:child?) ? build_eval_dispatch_1 : super
+      return c unless @option.include?('@tailcall')
+      c.sub(/^static __attribute__\(\(no_stack_protector\)\) /) { "#{$&}__attribute__((optimize(\"no-tree-sra\"))) " }
+    end
+
+    def build_eval_dispatch_1
       return build_children_dispatch(children_op) if children_op
       child_ops = @operands.select(&:child?)
-      if child_ops.empty?
-        return super
-      end
 
       ref_slot = {}
       ref_children.each_with_index { |op, i| ref_slot[op.name] = i }

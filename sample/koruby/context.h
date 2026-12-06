@@ -2014,6 +2014,7 @@ struct korb_vm {
     bool        parsing_main;        /* the main script is being parsed: -K sets its source encoding (not the prelude's, a require's) */
     bool        last_syntax_argerr;  /* that detail is an ArgumentError in CRuby (PM_ERROR_LEVEL_ARGUMENT: a bad magic comment) */
     bool        last_syntax_compile; /* …a compile-time error (Invalid yield): the backtrace is only the path */
+    bool        last_syntax_sysstack; /* the parse failed on cstack_limit: SystemStackError, not SyntaxError */
     char *title_area;                /* the original argv strings' memory, which ps shows ($0 = / setproctitle) */
     size_t title_len;
     bool defer_syntax_exit;          /* main script: a SyntaxError is reported after -r and at_exit run, not at once */

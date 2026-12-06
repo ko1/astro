@@ -498,7 +498,7 @@ node_dollar_eq(CTX *c, NODE *n, korb_value *slots, uint32_t assigned, uint32_t l
 
 // ---- sequencing ------------------------------------------------------------
 
-NODE_DEF
+NODE_DEF @tailcall
 node_seq(CTX *c, NODE *n, korb_value *slots, NODE *a, NODE *b)
 {
     (void)n;

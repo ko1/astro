@@ -26064,6 +26064,10 @@ korb_raise_syntax_at(CTX *c, korb_value *slots, const char *generic, const char 
     const bool argerr = detail != NULL && c->vm->last_syntax_argerr;   /* CRuby raises a bad magic comment as ArgumentError */
     const bool compile = detail != NULL && c->vm->last_syntax_compile;
     c->vm->last_syntax_msg = NULL; c->vm->last_syntax_argerr = false; c->vm->last_syntax_compile = false;
+    if (c->vm->last_syntax_sysstack) {
+        c->vm->last_syntax_sysstack = false;
+        return korb_raise(c, slots, KORB_E_SYSSTACK, 0, "stack level too deep");
+    }
     if (argerr) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s", detail);
     RESULT r = korb_raise(c, slots, KORB_E_SYNTAX, 0, "%s", detail ? detail : generic);
     if (fname != NULL && LIKELY(KORB_EXC_P(r.value))) {

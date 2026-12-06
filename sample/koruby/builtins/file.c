@@ -2946,6 +2946,7 @@ struct korb_glob {
     const char *base;                  /* "" = the process cwd */
     bool has_base;                     /* an explicit base: is itself a double-star hit, spelled "/" */
     const korb_value *link;            /* the caller's link cell: where a sys_warning is positioned */
+    char *tmp;                         /* PATH_MAX: a level's fs paths, dead by its recursion (a frame each would be 16 KB) */
 };
 
 /* the filesystem path for a result path (which is relative to base) */
@@ -2955,7 +2956,7 @@ static void korb_glob_fspath(const struct korb_glob *g, const char *rel, char *o
     else                      snprintf(out, outsz, "%s/%s", g->base, rel);
 }
 
-static bool korb_glob_isdir(const struct korb_glob *g, const char *rel) {
+static __attribute__((noinline)) bool korb_glob_isdir(const struct korb_glob *g, const char *rel) {   /* its buffer out of korb_glob_walk's frame */
     char fp[PATH_MAX]; korb_glob_fspath(g, rel, fp, sizeof fp);
     struct stat st;
     return stat(fp, &st) == 0 && S_ISDIR(st.st_mode);
@@ -3032,6 +3033,7 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
                char *const *segs, const uint8_t *slashed, int nseg, int si, bool dir_only,
                bool at_base, bool via_star2, const struct korb_glob_anc *anc)
 {
+    if (UNLIKELY(KORB_STACK_ADDR() < g->c->cstack_limit)) return korb_entry_overflow(g->c, slots);   /* a deep tree in a Fiber */
     if (si == nseg) {                                  /* pattern exhausted → a hit */
         if (dir_only && !korb_glob_isdir(g, rel)) {
             const int err = errno;   /* korb_glob_isdir's stat */
@@ -3048,7 +3050,7 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
     for (int j = 0; j < si && !after_star2; j++) after_star2 = slashed[j] && korb_glob_rec_p(segs[j]);
     struct korb_glob_anc here;
     if (follow || anc != NULL) {                        /* this level joins the walk's ancestors */
-        char dp[PATH_MAX]; korb_glob_fspath(g, rel, dp, sizeof dp);
+        char *const dp = g->tmp; korb_glob_fspath(g, rel, dp, PATH_MAX);
         struct stat dst;
         if (stat(dp, &dst) != 0 || !S_ISDIR(dst.st_mode)) return RESULT_OK(KORB_NIL);
         here.dev = dst.st_dev; here.ino = dst.st_ino; here.parent = anc;
@@ -3062,7 +3064,7 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
         const size_t save = rlen;
         rlen = korb_glob_sep(rel, rlen, segs, slashed, si, at_base);
         memcpy(rel + rlen, seg, nl); rlen += nl; rel[rlen] = '\0';
-        char lp[PATH_MAX]; korb_glob_fspath(g, rel, lp, sizeof lp);
+        char *const lp = g->tmp; korb_glob_fspath(g, rel, lp, PATH_MAX);
         struct stat lst;
         RESULT lr = RESULT_OK(KORB_NIL);
         if (lstat(lp, &lst) == 0 && (si + 1 == nseg || korb_glob_isdir(g, rel)))
@@ -3072,7 +3074,7 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
         rlen = save; rel[rlen] = '\0';
         return lr;
     }
-    char fp[PATH_MAX]; korb_glob_fspath(g, rel, fp, sizeof fp);
+    char *const fp = g->tmp; korb_glob_fspath(g, rel, fp, PATH_MAX);   /* only up to the first recursion */
     struct dirent **ents = NULL;
     int nent = scandir(fp, &ents, korb_glob_dsel, alphasort);           /* sorted, as CRuby lists */
     if (nent < 0 && korb_gc_for_fd(g->c, slots, errno)) nent = scandir(fp, &ents, korb_glob_dsel, alphasort);
@@ -3110,8 +3112,10 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
             if (!g->dotmatch && nm[0] == '.') continue;
             const size_t nl = strlen(nm);
             if (rlen + nl + 2 >= PATH_MAX) continue;
-            char sub[PATH_MAX]; struct stat lst;
-            snprintf(sub, sizeof sub, "%s/%s", fp, nm);
+            char *const sub = g->tmp; struct stat lst;   /* this level's path again: a walk below reused the buffer */
+            korb_glob_fspath(g, rel, sub, PATH_MAX);
+            const size_t fl = strlen(sub);
+            snprintf(sub + fl, PATH_MAX - fl, "/%s", nm);
             if (lstat(sub, &lst) != 0) continue;
             bool cycle = false;
             if (!S_ISDIR(lst.st_mode)) {                   /* `**` never follows a symlink; `***` one to a directory */
@@ -3229,7 +3233,9 @@ static RESULT korb_glob_one(struct korb_glob *g, korb_value *slots, const char *
         return RESULT_OK(KORB_NIL);
     }
     char rel[PATH_MAX]; rel[0] = '\0';
-    RESULT r = korb_glob_walk(&gl, slots, rel, 0, segs, slashed, nseg, 0, dir_only, true, false, NULL);
+    char tmp[PATH_MAX];
+    gl.tmp = tmp;
+    RESULT r = korb_glob_walk(&gl,slots, rel, 0, segs, slashed, nseg, 0, dir_only, true, false, NULL);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     if (absolute) {                                    /* re-prefix the '/' the walk dropped */
         const uint32_t n = VAL2ARY(KORB_REF_GET(g->arr))->len;
@@ -3373,7 +3379,7 @@ static RESULT korb_dir_glob_impl(CTX *c, korb_value *slots, korb_slice a,
     if (basebuf[0]) { struct stat bst; if (stat(basebuf, &bst) != 0 || !S_ISDIR(bst.st_mode)) return korb_ary_new(c, slots, 0); }
 
     slots[0] = UNWRAP(korb_ary_new(c, slots, 8));
-    struct korb_glob g = { c, KORB_REF_AT(&slots[0]), 0, (rflags & 4) != 0, basebuf, basebuf[0] != '\0', a.p + KORB_FLINK_OFF };
+    struct korb_glob g = { c, KORB_REF_AT(&slots[0]), 0, (rflags & 4) != 0, basebuf, basebuf[0] != '\0', a.p + KORB_FLINK_OFF, NULL };
     if (rflags & 1) g.fnm |= FNM_NOESCAPE;             /* Ruby's bits differ from glibc's */
     /* FNM_CASEFOLD does nothing in Dir.glob on Linux (CRuby: only on case-insensitive filesystems) */
     if (!(rflags & 4)) g.fnm |= FNM_PERIOD;           /* no FNM_DOTMATCH → '*' skips a leading '.' */
