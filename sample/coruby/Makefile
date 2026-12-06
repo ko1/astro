@@ -148,6 +148,7 @@ KORUBY_CPPFLAGS = -I. -I./prism/include -I$(RUNTIME) \
 	    -DARO_GC_YOUNG_MB=$(GC_YOUNG_MB)u \
 	    -DASTRO_DEBUG=$(ASTRO_DEBUG) \
 	    -DKORUBY_SRC_DIR='"$(KORUBY_SRC_DIR)"' \
+	    -DKORUBY_LIB_DIR='"$(realpath lib/ruby)"' \
 	    -DASTRO_RUNTIME_DIR='"$(RUNTIME_ABSPATH)"' \
 	    -DASTRO_PRISM_INC_DIR='"$(PRISM_INC_ABSPATH)"' \
 	    -DKORB_BIGNUM=$(BIGNUM_NUM) \

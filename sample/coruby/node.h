@@ -417,7 +417,9 @@ uint32_t korb_const_in_ancestry_scoped(const struct korb_vm *vm, korb_value recv
 RESULT korb_obj_singleton(CTX *c, korb_value obj);
 /* koruby's own pure-Ruby stdlib.  Under a lib/ruby/ path as CRuby's is: tools match it (rspec's backtrace filter
  * drops `/lib\d*\/ruby\/`, a file of koruby's own lib/ showed up in every failure's backtrace). */
+#ifndef KORUBY_LIB_DIR   /* coruby: lib is a symlink into koruby; the Makefile passes its real path (files are compared after realpath) */
 #define KORUBY_LIB_DIR KORUBY_SRC_DIR "/lib/ruby"
+#endif
 bool korb_gen_break_passing(const CTX *c);   /* builtins/enumerator.c */
 bool korb_break_blk_prelude_p(CTX *c);   /* the pending break is a prelude block's: CRuby's "unexpected break" */
 RESULT korb_cfunc_sigs_apply(CTX *c);   /* prelude/cfunc_sigs.rb, once */
