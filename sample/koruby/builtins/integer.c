@@ -404,6 +404,11 @@ static RESULT korb_m_int_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
     }
     return RESULT_OK(LONG2FIX(r));
 }
+/* Integer#pow takes 1..2; ** (arity 1) skips this check */
+static RESULT korb_m_int_pow_m(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
+    return korb_m_int_pow(c, slots, self, a);
+}
 
 /* floored float modulo (sign follows divisor) — for Integer op Float. */
 static RESULT korb_m_int_divmod(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {

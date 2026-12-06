@@ -1558,19 +1558,20 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_branch31_1128.rb:sv29（出力 282 行）: `Struct#values_at(obj)`（obj が to_int を持つ）は CRuby が [3]、koruby は TypeError（#to_int を呼ばない）。
 - [P3][S] cov_branch31_1128.rb:cm55（出力 341 行）: `Rational(1,2) < obj`（obj の coerce が [Cmpy, self] を返し Cmpy#< が定義済み）は CRuby が ArgumentError（comparator returned nil）、koruby は Cmpy#< の結果（Array）を返す。
 - [P1][S] cov_branch32_1128.rb:rl26（テストから外した）: 【2026-11-30 fix-4 でBignum の個数は RangeError にした】 `(1..2**70).take(2**70)` が koruby で終わらない（10 秒で打ち切り。CRuby は RangeError "bignum too big to convert into 'long'"）。`(1..2**70).take(2**40)` なども同じ形のはず（未確認）。
-- [P3][S] cov_branch32_1128.rb:fe19,fe20（出力 2 行）: 300 文字の `~user` 名で CRuby は「user aaa… doesn't exist」、koruby は「user name too long」。
-- [P3][S] cov_branch32_1128.rb:fe22,fe23（出力 2 行）: `File.expand_path("a".force_encoding("ASCII-8BIT"), "/x").encoding` が CRuby は UTF-8、koruby は BINARY。1100 段のパスの長さが CRuby は 2202、koruby は 2048 で打ち切り（starts[1024] / out の上限）。
-- [P3][S] cov_branch32_1128.rb:ip32（出力 1 行）: `5.pow(3, 4, 5)` が koruby は 1 を返す。CRuby は ArgumentError（given 3, expected 1..2）。
-- [P3][S] cov_branch32_1128.rb:ip36（出力 1 行）: `(2**64).pow(Rational(1, 1))` が koruby は Integer、CRuby は Rational (…/1)。fixnum の底では Rational を返している。
-- [P3][S] cov_branch32_1128.rb:fl16（出力 1 行）: `Float("1.5\0")` のメッセージが CRuby「string for Float contains null byte」、koruby「string contains null byte」。
-- [P3][S] cov_branch32_1128.rb:fl35,fl36（出力 2 行）: `Float(Complex(3, 0.0))` は CRuby が RangeError「can't convert 3+0.0i into Float」、koruby は 3.0。`Float(Complex(3, 1))` のメッセージは CRuby「can't convert 3+1i into Float」、koruby「can't convert Complex into Float」。
-- [P3][S] cov_branch32_1128.rb:fl43（出力 1 行）: to_f が Integer を返すとき、メッセージのクラス名が CRuby は元のクラス（FtoFbad）、koruby は Object。
-- [P3][S] cov_branch32_1128.rb:fl57（出力 1 行）: `Float(1, 2)` が koruby は 1.0、CRuby は ArgumentError（given 2, expected 1）。
-- [P3][S] cov_branch32_1128.rb:pp16（出力 1 行）: `proc { |x| }.parameters(foo: 1)` が koruby は黙って受け取る。CRuby は ArgumentError「unknown keyword: :foo」。
-- [P3][S] cov_branch32_1128.rb:pp23（出力 1 行）: `method(:m).to_proc.parameters(lambda: false)` で CRuby は req を全部 opt にする、koruby は req のまま（proc / lambda の parameters では効くが Method#to_proc 由来では効かない）。
-- [P3][S] cov_branch32_1128.rb:ai10,ai11（出力 2 行）: `[].send(:initialize, 2**70)` / `-(2**70)` が CRuby は RangeError「bignum too big to convert into 'long'」、koruby は ArgumentError「array size too big」/「negative array size」。
-- [P3][S] cov_branch32_1128.rb:tz14（出力 1 行）: `Time.new(2000,1,1,0,0,0,"+09:00".encode("UTF-16LE"))` が CRuby は「string contains null byte」、koruby は「string should have ASCII compatible encoding」。
+- [x] 2026-12-06 済み（todoB4: 長すぎる ~user も「user … doesn't exist」に。path / base の両方） [P3][S] cov_branch32_1128.rb:fe19,fe20（出力 2 行）: 300 文字の `~user` 名で CRuby は「user aaa… doesn't exist」、koruby は「user name too long」。
+- [x] 2026-12-06 済み（todoB4: 相対 path が ASCII だけなら絶対 base の encoding を取る＝CRuby の fs_enc_check。fe23 の長さ 2202 は再現せず＝既に一致） [P3][S] cov_branch32_1128.rb:fe22,fe23（出力 2 行）: `File.expand_path("a".force_encoding("ASCII-8BIT"), "/x").encoding` が CRuby は UTF-8、koruby は BINARY。1100 段のパスの長さが CRuby は 2202、koruby は 2048 で打ち切り（starts[1024] / out の上限）。
+- [x] 2026-12-06 済み（todoB4: Integer#pow を引数 1..2 個の検査付きの入口に。** は従来どおり） [P3][S] cov_branch32_1128.rb:ip32（出力 1 行）: `5.pow(3, 4, 5)` が koruby は 1 を返す。CRuby は ArgumentError（given 3, expected 1..2）。
+- [x] 2026-12-06 再現せず [P3][S] cov_branch32_1128.rb:ip36（出力 1 行）: `(2**64).pow(Rational(1, 1))` が koruby は Integer、CRuby は Rational (…/1)。fixnum の底では Rational を返している。
+- [x] 2026-12-06 済み（todoB4: 文言を「string for Float contains null byte」に） [P3][S] cov_branch32_1128.rb:fl16（出力 1 行）: `Float("1.5\0")` のメッセージが CRuby「string for Float contains null byte」、koruby「string contains null byte」。
+- [x] 2026-12-06 済み（todoB4: 虚部が Float の 0.0 なら RangeError。fl36 の文言は再現せず＝既に一致） [P3][S] cov_branch32_1128.rb:fl35,fl36（出力 2 行）: `Float(Complex(3, 0.0))` は CRuby が RangeError「can't convert 3+0.0i into Float」、koruby は 3.0。`Float(Complex(3, 1))` のメッセージは CRuby「can't convert 3+1i into Float」、koruby「can't convert Complex into Float」。
+- [x] 2026-12-06 済み（todoB4: クラス名を korb_coerce_name で＝元のクラス名） [P3][S] cov_branch32_1128.rb:fl43（出力 1 行）: to_f が Integer を返すとき、メッセージのクラス名が CRuby は元のクラス（FtoFbad）、koruby は Object。
+- [x] 2026-12-06 再現せず [P3][S] cov_branch32_1128.rb:fl57（出力 1 行）: `Float(1, 2)` が koruby は 1.0、CRuby は ArgumentError（given 2, expected 1）。
+- [x] 2026-12-06 再現せず [P3][S] cov_branch32_1128.rb:pp16（出力 1 行）: `proc { |x| }.parameters(foo: 1)` が koruby は黙って受け取る。CRuby は ArgumentError「unknown keyword: :foo」。
+- [x] 2026-12-06 再現せず [P3][S] cov_branch32_1128.rb:pp23（出力 1 行）: `method(:m).to_proc.parameters(lambda: false)` で CRuby は req を全部 opt にする、koruby は req のまま（proc / lambda の parameters では効くが Method#to_proc 由来では効かない）。
+- [x] 2026-12-06 再現せず [P3][S] cov_branch32_1128.rb:ai10,ai11（出力 2 行）: `[].send(:initialize, 2**70)` / `-(2**70)` が CRuby は RangeError「bignum too big to convert into 'long'」、koruby は ArgumentError「array size too big」/「negative array size」。
+- [x] 2026-12-06 済み（todoB4: zone 文字列は NUL の検査を encoding の検査より先に） [P3][S] cov_branch32_1128.rb:tz14（出力 1 行）: `Time.new(2000,1,1,0,0,0,"+09:00".encode("UTF-16LE"))` が CRuby は「string contains null byte」、koruby は「string should have ASCII compatible encoding」。
 - [P3][S] cov_branch32_1128.rb:tz16（出力 1 行）: to_r だけを持つオブジェクトを utc_offset に渡すと、CRuby は TypeError「can't convert Object into an exact number」、koruby は 3600 として受ける。
+- [P3][S] todoB4 で見つけた（2026-12-06）: ASCII 非互換で NUL を含まない zone 文字列（`"\u3042".encode("UTF-16LE")`）を Time.new / localtime に渡すと、CRuby はバイト列のまま読んで「… expected for utc_offset: B0」、koruby は「string should have ASCII compatible encoding」。
 - [P3][S] cov_branch33_1128.rb:ap7（出力 1 行）: to_ary が Integer を返す Array#product の引数が、CRuby は「can't convert Object into Array (Object#to_ary gives Integer)」、koruby は「no implicit conversion of Object into Array」。
 - [P3][S] cov_branch33_1128.rb:ap11（出力 1 行）: `[1].product(*16 個の配列)`（17 個）が CRuby は結果を返し、koruby は NotImplementedError「>16 arrays」。
 - [P3][S] cov_branch33_1128.rb:rb27（出力 1 行）: `(nil..nil).bsearch { }` が CRuby は TypeError「can't do binary search for NilClass」、koruby は NoMethodError「undefined method '+' for nil」。
