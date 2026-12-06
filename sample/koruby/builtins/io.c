@@ -2359,30 +2359,33 @@ static RESULT korb_m_io_getbyte(CTX *c, korb_value *slots, korb_ref self, korb_s
 /* IO#sysseek — lseek(2) without touching the buffers; CRuby raises when there
  * are unread buffered bytes rather than silently desyncing them. */
 static RESULT korb_m_io_sysseek(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
-    if (UNLIKELY(rep->rbuf != NULL && rep->rpos < rep->rlen))   /* read-ahead (an ungetc too) would be lost (CRuby) */
-        return korb_raise(c, slots, KORB_E_IOERROR, 0, "sysseek for buffered IO");
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..2)");
+    /* CRuby converts whence, then offset, and only then looks at the IO's state */
+    int whence = SEEK_SET;
+    if (KORB_SLICE_LEN(a) >= 2) {
+        const korb_value wv = KORB_SLICE_GET(a, 1);
+        const char *const wn = SYMBOL_P(wv) ? korb_sym_name(c->vm, SYM2ID(wv)) : NULL;
+        if (FIXNUM_P(wv)) whence = (int)FIX2LONG(wv);
+        else if (wn && strcmp(wn, "SET") == 0)  whence = SEEK_SET;
+        else if (wn && strcmp(wn, "CUR") == 0)  whence = SEEK_CUR;
+        else if (wn && strcmp(wn, "END") == 0)  whence = SEEK_END;
+        else if (wn && strcmp(wn, "DATA") == 0) whence = 3;
+        else if (wn && strcmp(wn, "HOLE") == 0) whence = 4;
+        else {                                               /* NUM2INT: any other Symbol is a TypeError */
+            korb_sword_t w;
+            CHECK(korb_io_arg_int(c, slots, wv, &w));
+            whence = (int)w;
+        }
+    }
     if (UNLIKELY(KORB_BIGNUM_P(KORB_SLICE_GET(a, 0))))       /* wider than off_t */
         return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
     korb_sword_t off;
     CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &off));
-    int whence = SEEK_SET;
-    if (KORB_SLICE_LEN(a) >= 2) {
-        const korb_value wv = KORB_SLICE_GET(a, 1);
-        if (FIXNUM_P(wv)) whence = (int)FIX2LONG(wv);
-        else if (SYMBOL_P(wv)) {                             /* :SET / :CUR / :END / :DATA / :HOLE */
-            const char *const wn = korb_sym_name(c->vm, SYM2ID(wv));
-            if      (strcmp(wn, "SET") == 0)  whence = SEEK_SET;
-            else if (strcmp(wn, "CUR") == 0)  whence = SEEK_CUR;
-            else if (strcmp(wn, "END") == 0)  whence = SEEK_END;
-            else if (strcmp(wn, "DATA") == 0) whence = 3;
-            else if (strcmp(wn, "HOLE") == 0) whence = 4;
-            else return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "symbol must be :SET, :CUR, :END, :DATA, or :HOLE");
-        }
-    }
+    KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
+    if (UNLIKELY(rep->rbuf != NULL && rep->rpos < rep->rlen))   /* read-ahead (an ungetc too) would be lost (CRuby) */
+        return korb_raise(c, slots, KORB_E_IOERROR, 0, "sysseek for buffered IO");
     /* CRuby's length-limited reads leave nothing buffered, so a sysseek right
      * after one works.  koruby buffers more eagerly; rewind the descriptor by
      * the unread remainder first so the offsets agree. */

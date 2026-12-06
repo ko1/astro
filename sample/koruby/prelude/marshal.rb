@@ -1055,8 +1055,7 @@ module Marshal
       ri = Regexp === v ? st.delete(:regexp_idx) : nil
       st[:objs][ri] = PENDING__ if ri
       ni.times do
-        i0 = st[:i]; name = _read0(st)
-        _bad_symbol(st, i0) unless Symbol === name
+        name = _ivar_name(st)
         val = _read(st)                                 # ivar name is structural; value is data
         tgt = (Regexp === v) ? v.source : v             # a Regexp keeps its encoding on its source
         if name == :E                                   # encoding marker, not a user ivar
@@ -1064,7 +1063,7 @@ module Marshal
             v = self.__resym(st, v, val ? "UTF-8" : "US-ASCII")
           elsif tgt.respond_to?(:force_encoding)
             (tgt.force_encoding(val ? "UTF-8" : "US-ASCII") rescue nil)
-          else
+          elsif !(Module === v)                         # `Ic`/`Im`: the encoding of a class / module name
             raise ArgumentError, "#{v} is not enc_capable"
           end
           next
@@ -1078,6 +1077,7 @@ module Marshal
             v = self.__resym(st, v, val)
             next
           end
+          next if Module === v                          # a class / module name's encoding
           raise ArgumentError, "#{v} is not enc_capable" unless tgt.respond_to?(:force_encoding)
           (tgt.force_encoding(val) rescue nil)
           next
@@ -1168,8 +1168,7 @@ module Marshal
         st[:partial][obj] = true                         # unfinished: a self-link neither freezes nor fires the proc
         __marshal_mark_plain(obj)                        # the C loader may take this class next time
         _rlong(st).times do
-          i0 = st[:i]; name = _read0(st)
-          _bad_symbol(st, i0) unless Symbol === name
+          name = _ivar_name(st)
           val = _read(st)
           IVAR_SET.bind_call(obj, name, val) if name.start_with?("@")   # CRuby keeps any other name as a hidden ivar
         end
@@ -1296,6 +1295,12 @@ module Marshal
   def self._bad_symbol(st, at)
     raise ArgumentError, "dump format error for symbol(0x#{st[:s].getbyte(at).to_s(16)})"
   end
+  # An ivar name; a method of its own so the recursive readers' frames stay small (deep nesting).
+  def self._ivar_name(st)
+    i0 = st[:i]; name = _read0(st)
+    _bad_symbol(st, i0) unless Symbol === name
+    name
+  end
 
   def self._bytes(st, n)
     raise ArgumentError, "negative string size (or size too big)" if n < 0
@@ -1326,7 +1331,7 @@ module Marshal
   end
   # CRuby's Marshal exposes only dump / load / restore; the rest is machinery.
   private_class_method(*%i[
-    __resym _bad_symbol _anon_label _bignum _byte _bytes _check_o_type _class_name _const _dump _dump0 _dump_array
+    __resym _bad_symbol _ivar_name _anon_label _bignum _byte _bytes _check_o_type _class_name _const _dump _dump0 _dump_array
     _dump_class _dump_data _dump_exception _dump_generic _dump_hash _dump_ivars _dump_named
     _dump_regexp _dump_string _dump_struct _dump_udump _dump_udump0 _dump_umarshal _dump_val _enc_marker
     _exc_with_cause _float_str _klass _long _need _raise_if_undumpable _undump_verdict _responds? _read _read0 _read_body _read_body1 _extend _apply_ext

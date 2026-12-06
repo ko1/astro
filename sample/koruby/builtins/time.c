@@ -1727,8 +1727,10 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
                 if (m < fl0 && fp[m] == 'Z') zseen = true;
                 else k = m < fl0 ? m : k;   /* skip the directive (%% included) */
             }
-            if (zseen && ascii_before) res_enc = KORB_STR_ENC(slots[0]);
-            else if (zseen) {
+            /* rb_enc_compatible only adopts an ASCII-compatible zone encoding (not UTF-16); a binary format takes the bytes raw */
+            const uint32_t fenc = KORB_STR_ENC(KORB_SLICE_GET(a, 0));
+            if (zseen && ascii_before && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(slots[0]))) res_enc = KORB_STR_ENC(slots[0]);
+            else if (zseen && fenc != KORB_ENC_BINARY) {
                 const char *const en = korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_SLICE_GET(a, 0)));
                 slots[1] = slots[0];
                 slots[2] = UNWRAP(korb_str_new(c, slots + 2, en, (uint32_t)strlen(en)));
